@@ -1,0 +1,116 @@
+syntax = "proto3";
+
+package zephyr.core.v1;
+
+option go_package = "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1;corev1";
+
+// HarnessKind identifies the underlying Agent execution engine hosted by ZephyrDaemon.
+enum HarnessKind {
+  HARNESS_KIND_UNSPECIFIED = 0;
+  HARNESS_KIND_BAMBOO = 1;
+  HARNESS_KIND_ACP = 2;
+  HARNESS_KIND_ANTIGRAVITY = 3;
+  HARNESS_KIND_PI = 4;
+  HARNESS_KIND_CLAUDE_CODE = 5;
+  HARNESS_KIND_CODEX = 6;
+}
+
+// HarnessCapabilities declares honest runtime capabilities of a harness.
+message HarnessCapabilities {
+  bool supports_steer = 1;
+  bool supports_follow_up = 2;
+  bool supports_approval_rewrite = 3;
+  bool supports_checkpoint_undo = 4;
+  bool uses_core_model_catalog = 5;
+  bool supports_session_resume = 6;
+  bool supports_streaming = 7;
+  bool supports_tool_approval = 8;
+}
+
+// HarnessInfo describes an available or probed harness driver on this Daemon node.
+message HarnessInfo {
+  HarnessKind kind = 1;
+  string id = 2;
+  string display_name = 3;
+  bool available = 4;
+  string version = 5;
+  string unavailable_reason = 6;
+  HarnessCapabilities capabilities = 7;
+  string protocol = 8;
+}
+
+// WorktreeMode specifies Git worktree isolation strategy for a session.
+enum WorktreeMode {
+  WORKTREE_MODE_UNSPECIFIED = 0;
+  WORKTREE_MODE_NONE = 1;
+  WORKTREE_MODE_AUTO = 2;
+  WORKTREE_MODE_EXISTING = 3;
+}
+
+// ApprovalDecisionKind represents a user decision on a pending tool approval.
+enum ApprovalDecisionKind {
+  APPROVAL_DECISION_KIND_UNSPECIFIED = 0;
+  APPROVAL_DECISION_KIND_ALLOW = 1;
+  APPROVAL_DECISION_KIND_ALLOW_ALWAYS = 2;
+  APPROVAL_DECISION_KIND_DENY = 3;
+}
+
+// CommandAckStatus represents the immediate admission outcome of SendSessionCommand.
+enum CommandAckStatus {
+  COMMAND_ACK_STATUS_UNSPECIFIED = 0;
+  COMMAND_ACK_STATUS_ACCEPTED = 1;
+  COMMAND_ACK_STATUS_DUPLICATE = 2;
+  COMMAND_ACK_STATUS_ALREADY_RESOLVED = 3;
+  COMMAND_ACK_STATUS_REJECTED = 4;
+}
+
+// TurnStatus represents the lifecycle state of an Agent turn.
+enum TurnStatus {
+  TURN_STATUS_UNSPECIFIED = 0;
+  TURN_STATUS_RUNNING = 1;
+  TURN_STATUS_COMPLETED = 2;
+  TURN_STATUS_ABORTED = 3;
+  TURN_STATUS_FAILED = 4;
+}
+
+// TaskScope differentiates session-owned background tasks from workspace-owned user PTYs.
+enum TaskScope {
+  TASK_SCOPE_UNSPECIFIED = 0;
+  TASK_SCOPE_SESSION = 1;
+  TASK_SCOPE_WORKSPACE = 2;
+}
+
+// TaskStatus represents the lifecycle state of a managed background task or PTY.
+enum TaskStatus {
+  TASK_STATUS_UNSPECIFIED = 0;
+  TASK_STATUS_RUNNING = 1;
+  TASK_STATUS_EXITED = 2;
+  TASK_STATUS_KILLED = 3;
+  TASK_STATUS_FAILED = 4;
+}
+
+// InstructionSource identifies which user-level global instruction file was selected.
+enum InstructionSource {
+  INSTRUCTION_SOURCE_UNSPECIFIED = 0;
+  INSTRUCTION_SOURCE_ZEPHYR = 1;
+  INSTRUCTION_SOURCE_CLAUDE = 2;
+  INSTRUCTION_SOURCE_AGENTS = 3;
+  INSTRUCTION_SOURCE_NONE = 4;
+}
+
+// InstructionSnapshotMeta carries non-sensitive metadata of a resolved instruction snapshot.
+message InstructionSnapshotMeta {
+  InstructionSource source = 1;
+  string path = 2;
+  string sha256 = 3;
+  uint64 byte_size = 4;
+}
+
+// UsageMetrics captures normalized token and cost usage across harnesses.
+message UsageMetrics {
+  uint64 input_tokens = 1;
+  uint64 output_tokens = 2;
+  uint64 cache_read_tokens = 3;
+  uint64 cache_write_tokens = 4;
+  double cost_usd = 5;
+}

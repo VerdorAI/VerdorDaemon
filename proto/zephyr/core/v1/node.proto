@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package zephyr.core.v1;
+
+import "zephyr/core/v1/common.proto";
+
+option go_package = "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1;corev1";
+
+// NodeService exposes daemon identity handshake and runtime harness discovery.
+service NodeService {
+  rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
+  rpc ListHarnesses(ListHarnessesRequest) returns (ListHarnessesResponse);
+}
+
+message HandshakeRequest {
+  string client_kind = 1;
+  string client_id = 2;
+  string client_version = 3;
+  uint32 protocol_version = 4;
+}
+
+message HandshakeResponse {
+  uint32 protocol_version = 1;
+  string daemon_id = 2;
+  string daemon_epoch = 3;
+  string hostname = 4;
+  repeated string capabilities = 5;
+  bool ephemeral = 6;
+  string daemon_version = 7;
+}
+
+message ListHarnessesRequest {
+  bool force_probe = 1;
+}
+
+message ListHarnessesResponse {
+  repeated HarnessInfo harnesses = 1;
+}

@@ -1,0 +1,323 @@
+package harness_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/harness"
+)
+
+type stubConfigManager struct {
+	contracts.ConfigManager
+	mu       sync.RWMutex
+	settings *contracts.SettingsConfig
+}
+
+func (m *stubConfigManager) Settings(_ context.Context) (*contracts.SettingsConfig, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.settings == nil {
+		return &contracts.SettingsConfig{}, nil
+	}
+	cp := *m.settings
+	if m.settings.Harnesses != nil {
+		cp.Harnesses = make(map[string]contracts.HarnessConfigEntry, len(m.settings.Harnesses))
+		for k, v := range m.settings.Harnesses {
+			cp.Harnesses[k] = v
+		}
+	}
+	return &cp, nil
+}
+
+func (m *stubConfigManager) setSettings(s *contracts.SettingsConfig) {
+	m.mu.Lock()
+	m.settings = s
+	m.mu.Unlock()
+}
+
+type fakeDriver struct {
+	kind       corev1.HarnessKind
+	probeCalls atomic.Int32
+	openCalls  atomic.Int32
+
+	mu          sync.Mutex
+	available   bool
+	version     string
+	reason      string
+	caps        *corev1.HarnessCapabilities
+	lastOpenCfg *contracts.HarnessConfigEntry
+}
+
+func (d *fakeDriver) Kind() corev1.HarnessKind { return d.kind }
+
+func (d *fakeDriver) Probe(_ context.Context, _ *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
+	d.probeCalls.Add(1)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return &corev1.HarnessInfo{
+		Kind:              d.kind,
+		DisplayName:       d.kind.String(),
+		Available:         d.available,
+		Version:           d.version,
+		UnavailableReason: d.reason,
+		Capabilities:      d.caps,
+		Protocol:          "fake",
+	}
+}
+
+func (d *fakeDriver) Open(_ context.Context, _ contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry, _ harness.DriverDeps) (contracts.HarnessSession, error) {
+	d.openCalls.Add(1)
+	d.mu.Lock()
+	d.lastOpenCfg = cfg
+	d.mu.Unlock()
+	return &fakeSession{kind: d.kind, caps: d.caps, events: make(chan contracts.CanonicalEvent)}, nil
+}
+
+type fakeSession struct {
+	kind   corev1.HarnessKind
+	caps   *corev1.HarnessCapabilities
+	events chan contracts.CanonicalEvent
+}
+
+func (s *fakeSession) Kind() corev1.HarnessKind               { return s.kind }
+func (s *fakeSession) Capabilities() *corev1.HarnessCapabilities { return s.caps }
+func (s *fakeSession) ExternalSessionID() string              { return "fake-ext-1" }
+func (s *fakeSession) StartTurn(_ context.Context, in contracts.TurnInput) (contracts.TurnHandle, error) {
+	return contracts.TurnHandle{TurnID: in.TurnID, ExternalSessionID: "fake-ext-1"}, nil
+}
+func (s *fakeSession) Steer(_ context.Context, _ string) error    { return contracts.ErrUnsupported }
+func (s *fakeSession) FollowUp(_ context.Context, _ string) error { return contracts.ErrUnsupported }
+func (s *fakeSession) Interrupt(_ context.Context, _, _ string) error {
+	return nil
+}
+func (s *fakeSession) ResolveApproval(_ context.Context, _ string, _ contracts.ApprovalDecision) error {
+	return contracts.ErrUnsupported
+}
+func (s *fakeSession) Events() <-chan contracts.CanonicalEvent { return s.events }
+func (s *fakeSession) Close(_ context.Context) error           { return nil }
+
+func TestRegistryListHarnessesAndForceProbe(t *testing.T) {
+	cfgMgr := &stubConfigManager{
+		settings: &contracts.SettingsConfig{
+			Harnesses: map[string]contracts.HarnessConfigEntry{
+				"acp": {
+					Enabled:    true,
+					BinaryPath: "/usr/local/bin/mock-acp",
+				},
+				"antigravity": {
+					Enabled: true,
+				},
+			},
+		},
+	}
+
+	acpDrv := &fakeDriver{
+		kind:      corev1.HarnessKind_HARNESS_KIND_ACP,
+		available: true,
+		version:   "1.0.0",
+		caps: &corev1.HarnessCapabilities{
+			SupportsStreaming:     true,
+			SupportsToolApproval:  true,
+			SupportsSessionResume: true,
+			SupportsSteer:         false,
+			SupportsFollowUp:      false,
+		},
+	}
+	agyDrv := &fakeDriver{
+		kind:      corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		available: true,
+		version:   "1.5.21",
+		caps: &corev1.HarnessCapabilities{
+			SupportsStreaming:     true,
+			SupportsToolApproval:  true,
+			SupportsSessionResume: true,
+		},
+	}
+
+	reg := harness.NewRegistry(harness.DriverDeps{Config: cfgMgr}, agyDrv, acpDrv)
+	ctx := context.Background()
+
+	// First call probes both drivers.
+	list, err := reg.ListHarnesses(ctx, false)
+	if err != nil {
+		t.Fatalf("ListHarnesses failed: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 harnesses, got %d", len(list))
+	}
+	// Ordered deterministically by HarnessKind ascending (ACP=2, ANTIGRAVITY=3).
+	if list[0].Kind != corev1.HarnessKind_HARNESS_KIND_ACP || list[1].Kind != corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY {
+		t.Fatalf("unexpected ordering: %v, %v", list[0].Kind, list[1].Kind)
+	}
+	if list[0].Id != "acp" || !list[0].Available || !list[0].Capabilities.SupportsStreaming || list[0].Capabilities.SupportsSteer {
+		t.Fatalf("unexpected ACP info: %+v", list[0])
+	}
+	if list[1].Id != "antigravity" || list[1].Version != "1.5.21" {
+		t.Fatalf("unexpected Antigravity info: %+v", list[1])
+	}
+	if acpDrv.probeCalls.Load() != 1 || agyDrv.probeCalls.Load() != 1 {
+		t.Fatalf("expected 1 probe call each, got acp=%d agy=%d", acpDrv.probeCalls.Load(), agyDrv.probeCalls.Load())
+	}
+
+	// Second call with forceProbe=false hits cache.
+	if _, err := reg.ListHarnesses(ctx, false); err != nil {
+		t.Fatalf("cached ListHarnesses failed: %v", err)
+	}
+	if acpDrv.probeCalls.Load() != 1 || agyDrv.probeCalls.Load() != 1 {
+		t.Fatalf("expected cached probe results, got acp=%d agy=%d", acpDrv.probeCalls.Load(), agyDrv.probeCalls.Load())
+	}
+
+	// Mutating returned HarnessInfo must not corrupt cache.
+	list[0].Version = "mutated"
+	listAgain, err := reg.ListHarnesses(ctx, false)
+	if err != nil {
+		t.Fatalf("ListHarnesses after mutate failed: %v", err)
+	}
+	if listAgain[0].Version != "1.0.0" {
+		t.Fatalf("cache was mutated by caller: got %q", listAgain[0].Version)
+	}
+
+	// forceProbe=true refreshes both drivers.
+	acpDrv.mu.Lock()
+	acpDrv.version = "2.0.0"
+	acpDrv.mu.Unlock()
+
+	refreshed, err := reg.ListHarnesses(ctx, true)
+	if err != nil {
+		t.Fatalf("forceProbe ListHarnesses failed: %v", err)
+	}
+	if refreshed[0].Version != "2.0.0" {
+		t.Fatalf("expected refreshed version 2.0.0, got %q", refreshed[0].Version)
+	}
+	if acpDrv.probeCalls.Load() != 2 || agyDrv.probeCalls.Load() != 2 {
+		t.Fatalf("expected 2 probe calls each after forceProbe, got acp=%d agy=%d", acpDrv.probeCalls.Load(), agyDrv.probeCalls.Load())
+	}
+}
+
+func TestRegistryRejectsMissingUnavailableOrDisabledWithoutSilentFallback(t *testing.T) {
+	cfgMgr := &stubConfigManager{
+		settings: &contracts.SettingsConfig{
+			Harnesses: map[string]contracts.HarnessConfigEntry{
+				"acp": {
+					Enabled: false,
+				},
+				"antigravity": {
+					Enabled: true,
+				},
+				"pi": {
+					Enabled: true,
+				},
+			},
+		},
+	}
+
+	availablePi := &fakeDriver{
+		kind:      corev1.HarnessKind_HARNESS_KIND_PI,
+		available: true,
+		version:   "1.0.0",
+		caps:      &corev1.HarnessCapabilities{SupportsStreaming: true, SupportsSteer: true},
+	}
+	disabledACP := &fakeDriver{
+		kind:      corev1.HarnessKind_HARNESS_KIND_ACP,
+		available: true, // Even if driver claims available, registry must enforce settings.Enabled=false.
+		version:   "1.0.0",
+	}
+	missingAgy := &fakeDriver{
+		kind:      corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		available: false,
+		reason:    "agy binary not found",
+	}
+
+	reg := harness.NewRegistry(harness.DriverDeps{Config: cfgMgr}, availablePi, disabledACP, missingAgy)
+	ctx := context.Background()
+
+	// 1. Unregistered harness (Bamboo) must fail with ErrPreconditionFailed; must not fall back to Pi.
+	if _, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+	}); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed for unregistered harness, got %v", err)
+	}
+
+	// 2. Unspecified harness must fail with ErrPreconditionFailed.
+	if _, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED,
+	}); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed for unspecified harness, got %v", err)
+	}
+
+	// 3. Disabled harness (ACP) must report Available=false and fail OpenSession.
+	infos, err := reg.ListHarnesses(ctx, true)
+	if err != nil {
+		t.Fatalf("ListHarnesses failed: %v", err)
+	}
+	for _, info := range infos {
+		if info.Kind == corev1.HarnessKind_HARNESS_KIND_ACP {
+			if info.Available || info.UnavailableReason == "" {
+				t.Fatalf("expected disabled ACP to report Available=false with reason, got %+v", info)
+			}
+		}
+		if info.Kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY {
+			if info.Available || info.UnavailableReason != "agy binary not found" {
+				t.Fatalf("expected missing Antigravity to report Available=false with reason, got %+v", info)
+			}
+		}
+	}
+
+	if _, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP,
+	}); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed for disabled ACP, got %v", err)
+	}
+
+	// 4. Unavailable harness (Antigravity) must fail with ErrPreconditionFailed.
+	if _, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+	}); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed for unavailable Antigravity, got %v", err)
+	}
+
+	// Confirm the available Pi driver was NEVER silently invoked as a fallback.
+	if availablePi.openCalls.Load() != 0 {
+		t.Fatalf("silent fallback occurred: Pi driver openCalls=%d", availablePi.openCalls.Load())
+	}
+
+	// 5. Explicit request for available Pi succeeds.
+	sess, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_PI,
+	})
+	if err != nil {
+		t.Fatalf("expected Pi OpenSession to succeed, got %v", err)
+	}
+	if sess.Kind() != corev1.HarnessKind_HARNESS_KIND_PI {
+		t.Fatalf("expected Pi session, got %v", sess.Kind())
+	}
+	if availablePi.openCalls.Load() != 1 {
+		t.Fatalf("expected 1 open call on Pi, got %d", availablePi.openCalls.Load())
+	}
+
+	// 6. Updating settings dynamically invalidates cache on next ListHarnesses(ctx, false).
+	cfgMgr.setSettings(&contracts.SettingsConfig{
+		Harnesses: map[string]contracts.HarnessConfigEntry{
+			"acp":         {Enabled: true},
+			"antigravity": {Enabled: true},
+			"pi":          {Enabled: false},
+		},
+	})
+	updated, err := reg.ListHarnesses(ctx, false)
+	if err != nil {
+		t.Fatalf("ListHarnesses after config change failed: %v", err)
+	}
+	for _, info := range updated {
+		if info.Kind == corev1.HarnessKind_HARNESS_KIND_ACP && !info.Available {
+			t.Fatalf("expected ACP to become available after enabling in settings, got %+v", info)
+		}
+		if info.Kind == corev1.HarnessKind_HARNESS_KIND_PI && info.Available {
+			t.Fatalf("expected Pi to become unavailable after disabling in settings, got %+v", info)
+		}
+	}
+}

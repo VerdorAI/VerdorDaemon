@@ -1,0 +1,14 @@
+# Binaries & build outputs
+/bin/
+/zephyr
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Local IDE & OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.tmp

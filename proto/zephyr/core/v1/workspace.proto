@@ -1,0 +1,123 @@
+syntax = "proto3";
+
+package zephyr.core.v1;
+
+option go_package = "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1;corev1";
+
+// WorkspaceService provides workspace file completion, Git/worktree management, skills and commands.
+service WorkspaceService {
+  rpc CompleteMention(CompleteMentionRequest) returns (CompleteMentionResponse);
+  rpc GetGitStatus(GetGitStatusRequest) returns (GetGitStatusResponse);
+  rpc ListWorktrees(ListWorktreesRequest) returns (ListWorktreesResponse);
+  rpc CreateWorktree(CreateWorktreeRequest) returns (CreateWorktreeResponse);
+  rpc RemoveWorktree(RemoveWorktreeRequest) returns (RemoveWorktreeResponse);
+  rpc ListSkills(ListSkillsRequest) returns (ListSkillsResponse);
+  rpc ListCommands(ListCommandsRequest) returns (ListCommandsResponse);
+}
+
+message MentionCandidate {
+  string path = 1;
+  string kind = 2;
+  string label = 3;
+  double score = 4;
+}
+
+message CompleteMentionRequest {
+  string workspace_root = 1;
+  string query = 2;
+  uint32 limit = 3;
+}
+
+message CompleteMentionResponse {
+  repeated MentionCandidate candidates = 1;
+}
+
+message GitFileChange {
+  string path = 1;
+  string status = 2;
+  bool staged = 3;
+  string old_path = 4;
+}
+
+message GetGitStatusRequest {
+  string workspace_root = 1;
+}
+
+message GetGitStatusResponse {
+  bool is_git_repo = 1;
+  string branch = 2;
+  string head_commit = 3;
+  bool dirty = 4;
+  int32 ahead = 5;
+  int32 behind = 6;
+  repeated GitFileChange changes = 7;
+}
+
+message WorktreeInfo {
+  string path = 1;
+  string branch = 2;
+  string head_commit = 3;
+  bool is_main = 4;
+  bool is_detached = 5;
+  bool dirty = 6;
+}
+
+message ListWorktreesRequest {
+  string workspace_root = 1;
+}
+
+message ListWorktreesResponse {
+  repeated WorktreeInfo worktrees = 1;
+}
+
+message CreateWorktreeRequest {
+  string workspace_root = 1;
+  string branch = 2;
+  string base_ref = 3;
+  string path = 4;
+}
+
+message CreateWorktreeResponse {
+  WorktreeInfo worktree = 1;
+}
+
+message RemoveWorktreeRequest {
+  string workspace_root = 1;
+  string worktree_path = 2;
+  bool force = 3;
+}
+
+message RemoveWorktreeResponse {
+  bool removed = 1;
+}
+
+message SkillInfo {
+  string name = 1;
+  string description = 2;
+  string scope = 3;
+  string path = 4;
+}
+
+message ListSkillsRequest {
+  string workspace_root = 1;
+}
+
+message ListSkillsResponse {
+  repeated SkillInfo skills = 1;
+}
+
+message SlashCommandInfo {
+  string name = 1;
+  string description = 2;
+  string usage = 3;
+  bool available = 4;
+  string unavailable_reason = 5;
+}
+
+message ListCommandsRequest {
+  string session_id = 1;
+}
+
+message ListCommandsResponse {
+  repeated SlashCommandInfo commands = 1;
+}

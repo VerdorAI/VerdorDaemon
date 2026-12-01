@@ -1,0 +1,117 @@
+//go:build windows
+
+package supervisor
+
+import (
+	"fmt"
+	"os/exec"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+type windowsJobHandle struct {
+	handle windows.Handle
+}
+
+func (j *windowsJobHandle) Close() error {
+	if j == nil || j.handle == 0 {
+		return nil
+	}
+	h := j.handle
+	j.handle = 0
+	return windows.CloseHandle(h)
+}
+
+func configureCommand(cmd *exec.Cmd, _ bool) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP
+}
+
+func resolvePGID(pid int) int {
+	return pid
+}
+
+func isProcessGroupAlive(pgid int) bool {
+	if pgid <= 0 {
+		return false
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pgid))
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	var code uint32
+	if err := windows.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	return code == 259 // STILL_ACTIVE
+}
+
+func killProcessGroup(pgid int, _ time.Duration) error {
+	if pgid <= 0 {
+		return nil
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pgid))
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(h)
+	return windows.TerminateProcess(h, 1)
+}
+
+func readProcessStartMarker(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	var creation, exit, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", creation.HighDateTime, creation.LowDateTime)
+}
+
+// attachProcessToJob creates a Windows Job Object configured with
+// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and assigns pid to it so closing the
+// job handle or daemon exit tears down the entire process tree.
+func attachProcessToJob(pid int) (platformJobHandle, error) {
+	if pid <= 0 {
+		return nil, nil
+	}
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	_, err = windows.SetInformationJobObject(
+		job,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+	)
+	if err != nil {
+		_ = windows.CloseHandle(job)
+		return nil, err
+	}
+	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		_ = windows.CloseHandle(job)
+		return nil, err
+	}
+	defer windows.CloseHandle(proc)
+	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
+		_ = windows.CloseHandle(job)
+		return nil, err
+	}
+	return &windowsJobHandle{handle: job}, nil
+}

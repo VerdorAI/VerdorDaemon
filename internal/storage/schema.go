@@ -1,0 +1,153 @@
+// Package storage implements ZephyrDaemon's single-owner SQLite persistence
+// layer backed by bamboo-base's SQLite adapter with WAL mode, foreign keys,
+// serialized write transactions, and versioned schema migrations.
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+)
+
+type migration struct {
+	version int
+	name    string
+	sql     string
+}
+
+var schemaMigrations = []migration{
+	{
+		version: 1,
+		name:    "initial_core_tables",
+		sql: `
+CREATE TABLE IF NOT EXISTS sessions (
+	session_id               TEXT PRIMARY KEY,
+	title                    TEXT NOT NULL DEFAULT '',
+	workspace_root           TEXT NOT NULL,
+	effective_cwd            TEXT NOT NULL,
+	worktree_path            TEXT NOT NULL DEFAULT '',
+	worktree_branch          TEXT NOT NULL DEFAULT '',
+	harness_kind             INTEGER NOT NULL DEFAULT 0,
+	harness_capabilities_json TEXT NOT NULL DEFAULT '{}',
+	external_session_id      TEXT NOT NULL DEFAULT '',
+	instruction_source       INTEGER NOT NULL DEFAULT 4,
+	instruction_path         TEXT NOT NULL DEFAULT '',
+	instruction_content      TEXT NOT NULL DEFAULT '',
+	instruction_sha256       TEXT NOT NULL DEFAULT '',
+	instruction_byte_size    INTEGER NOT NULL DEFAULT 0,
+	model_provider           TEXT NOT NULL DEFAULT '',
+	model_id                 TEXT NOT NULL DEFAULT '',
+	latest_seq               INTEGER NOT NULL DEFAULT 0,
+	active_turn_id           TEXT NOT NULL DEFAULT '',
+	turn_status              INTEGER NOT NULL DEFAULT 0,
+	undo_count               INTEGER NOT NULL DEFAULT 0,
+	usage_input_tokens       INTEGER NOT NULL DEFAULT 0,
+	usage_output_tokens      INTEGER NOT NULL DEFAULT 0,
+	usage_cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+	usage_cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+	usage_cost_usd           REAL NOT NULL DEFAULT 0,
+	created_unix_ms          INTEGER NOT NULL,
+	updated_unix_ms          INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_workspace_updated
+	ON sessions(workspace_root, updated_unix_ms DESC);
+
+CREATE TABLE IF NOT EXISTS messages (
+	message_id      TEXT PRIMARY KEY,
+	session_id      TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	turn_id         TEXT NOT NULL DEFAULT '',
+	role            INTEGER NOT NULL,
+	blocks_proto    BLOB NOT NULL,
+	seq             INTEGER NOT NULL,
+	created_unix_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_session_seq
+	ON messages(session_id, seq ASC, created_unix_ms ASC);
+
+CREATE TABLE IF NOT EXISTS events (
+	session_id        TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	seq               INTEGER NOT NULL,
+	turn_id           TEXT NOT NULL DEFAULT '',
+	event_type        TEXT NOT NULL DEFAULT '',
+	timestamp_unix_ms INTEGER NOT NULL,
+	frame_proto       BLOB NOT NULL,
+	PRIMARY KEY (session_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+	approval_id           TEXT PRIMARY KEY,
+	session_id            TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	turn_id               TEXT NOT NULL DEFAULT '',
+	tool_call_id          TEXT NOT NULL DEFAULT '',
+	tool_name             TEXT NOT NULL DEFAULT '',
+	input_json            TEXT NOT NULL DEFAULT '',
+	reason                TEXT NOT NULL DEFAULT '',
+	supports_rewrite      INTEGER NOT NULL DEFAULT 0,
+	status                TEXT NOT NULL DEFAULT 'pending',
+	decision              INTEGER NOT NULL DEFAULT 0,
+	updated_input_json    TEXT NOT NULL DEFAULT '',
+	decision_reason       TEXT NOT NULL DEFAULT '',
+	resolved_by_client_id TEXT NOT NULL DEFAULT '',
+	created_unix_ms       INTEGER NOT NULL,
+	resolved_unix_ms      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_approvals_session_status
+	ON approvals(session_id, status, created_unix_ms ASC);
+`,
+	},
+}
+
+func runMigrations(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+	version         INTEGER PRIMARY KEY,
+	name            TEXT NOT NULL,
+	applied_unix_ms INTEGER NOT NULL
+);`); err != nil {
+		return fmt.Errorf("create schema_migrations table: %w", err)
+	}
+
+	var currentVersion int
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&currentVersion); err != nil {
+		return fmt.Errorf("query schema version: %w", err)
+	}
+
+	latestKnown := 0
+	for _, m := range schemaMigrations {
+		if m.version > latestKnown {
+			latestKnown = m.version
+		}
+	}
+	if currentVersion > latestKnown {
+		return fmt.Errorf("database schema version %d is newer than supported version %d", currentVersion, latestKnown)
+	}
+
+	for _, m := range schemaMigrations {
+		if m.version <= currentVersion {
+			continue
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin migration %d (%s): %w", m.version, m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("apply migration %d (%s): %w", m.version, m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO schema_migrations(version, name, applied_unix_ms) VALUES (?, ?, ?)`,
+			m.version, m.name, time.Now().UnixMilli(),
+		); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("record migration %d (%s): %w", m.version, m.name, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit migration %d (%s): %w", m.version, m.name, err)
+		}
+	}
+	return nil
+}
