@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "demo-wasm-plugin",
+  "displayName": "Verdor Demo Sandbox (WASM)",
+  "version": "0.1.0",
+  "description": "Single-file cross-platform wazero WASM plugin running in-process with zero gRPC and strict host.http@v1 allowlist.",
+  "runtime": {
+    "kind": "wasm",
+    "entrypoint": "./wasm/plugin.wasm",
+    "keepAlive": false,
+    "minHostProtocol": 1
+  },
+  "abilities": {
+    "provides": [
+      "ai.tools@v1",
+      "ui.right_side@v1",
+      "ui.sdui@v1",
+      "link.card@v1"
+    ],
+    "uses": [
+      "host.http@v1",
+      "host.ui_effect@v1"
+    ]
+  },
+  "permissions": [
+    "network:example.com"
+  ],
+  "links": [
+    {
+      "id": "wasm-note",
+      "patterns": ["https://wasm.verdor.dev/notes/{noteId}"],
+      "icon": "Sparkles"
+    }
+  ],
+  "rightSide": {
+    "register": true,
+    "title": "WASM 沙箱",
+    "icon": "Sparkles",
+    "uiMode": "declarative",
+    "sheet": {
+      "enabled": false,
+      "policy": "locked-compact"
+    },
+    "mobileFallback": "declarative",
+    "tuiFallback": "declarative"
+  },
+  "tools": [
+    {
+      "name": "summarize_text",
+      "description": "Pure in-process WASM text statistics & optional proxied HTTP check",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" },
+          "fetchUrl": { "type": "string" }
+        }
+      }
+    }
+  ]
+}

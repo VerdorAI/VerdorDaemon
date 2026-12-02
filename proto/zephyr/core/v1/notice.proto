@@ -3,6 +3,7 @@ syntax = "proto3";
 package zephyr.core.v1;
 
 import "zephyr/core/v1/common.proto";
+import "zephyr/core/v1/plugin.proto";
 
 option go_package = "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1;corev1";
 
@@ -26,6 +27,9 @@ message NoticeFrame {
     ApprovalResolvedNotice approval_resolved = 13;
     BackgroundTaskNotice background_task = 14;
     DaemonStatusNotice daemon_status = 15;
+    PluginStateChangedNotice plugin_state_changed = 16;
+    PluginUiEffectNotice plugin_ui_effect = 17;
+    PluginViewPatchedNotice plugin_view_patched = 18;
   }
 }
 
@@ -69,4 +73,34 @@ message DaemonStatusNotice {
   string daemon_epoch = 1;
   string level = 2;
   string message = 3;
+}
+
+message PluginStateChangedNotice {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  PluginLifecycleState state = 3;
+  bool trusted = 4;
+  bool enabled = 5;
+  string reason = 6;
+  string manifest_hash = 7;
+}
+
+message PluginUiEffectNotice {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string view_id = 3;
+  bool open_tab = 4;
+  bool open_sheet = 5;
+  bool close_sheet = 6;
+  bool refresh_view = 7;
+  string focus_item_id = 8;
+  string toast_message = 9;
+  string toast_level = 10;
+}
+
+message PluginViewPatchedNotice {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string view_id = 3;
+  repeated PluginViewPatch patches = 4;
 }

@@ -1,0 +1,24 @@
+[
+  {
+    "data_rev": 2,
+    "target_node_id": "status-badge",
+    "op": "replace",
+    "path": "",
+    "payload_json": "",
+    "next_cursor": "",
+    "replacement_node": {
+      "id": "status-badge",
+      "kind": "badge",
+      "text": "Synced",
+      "tone": "primary"
+    }
+  },
+  {
+    "data_rev": 3,
+    "target_node_id": "",
+    "op": "append_items",
+    "path": "/items",
+    "payload_json": "[{\"id\":\"VER-103\",\"title\":\"Cross-platform Golden Test\",\"status\":\"done\"}]",
+    "next_cursor": "cursor-page-3"
+  }
+]

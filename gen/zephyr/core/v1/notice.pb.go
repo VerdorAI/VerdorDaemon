@@ -77,6 +77,9 @@ type NoticeFrame struct {
 	//	*NoticeFrame_ApprovalResolved
 	//	*NoticeFrame_BackgroundTask
 	//	*NoticeFrame_DaemonStatus
+	//	*NoticeFrame_PluginStateChanged
+	//	*NoticeFrame_PluginUiEffect
+	//	*NoticeFrame_PluginViewPatched
 	Payload       isNoticeFrame_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -187,6 +190,33 @@ func (x *NoticeFrame) GetDaemonStatus() *DaemonStatusNotice {
 	return nil
 }
 
+func (x *NoticeFrame) GetPluginStateChanged() *PluginStateChangedNotice {
+	if x != nil {
+		if x, ok := x.Payload.(*NoticeFrame_PluginStateChanged); ok {
+			return x.PluginStateChanged
+		}
+	}
+	return nil
+}
+
+func (x *NoticeFrame) GetPluginUiEffect() *PluginUiEffectNotice {
+	if x != nil {
+		if x, ok := x.Payload.(*NoticeFrame_PluginUiEffect); ok {
+			return x.PluginUiEffect
+		}
+	}
+	return nil
+}
+
+func (x *NoticeFrame) GetPluginViewPatched() *PluginViewPatchedNotice {
+	if x != nil {
+		if x, ok := x.Payload.(*NoticeFrame_PluginViewPatched); ok {
+			return x.PluginViewPatched
+		}
+	}
+	return nil
+}
+
 type isNoticeFrame_Payload interface {
 	isNoticeFrame_Payload()
 }
@@ -215,6 +245,18 @@ type NoticeFrame_DaemonStatus struct {
 	DaemonStatus *DaemonStatusNotice `protobuf:"bytes,15,opt,name=daemon_status,json=daemonStatus,proto3,oneof"`
 }
 
+type NoticeFrame_PluginStateChanged struct {
+	PluginStateChanged *PluginStateChangedNotice `protobuf:"bytes,16,opt,name=plugin_state_changed,json=pluginStateChanged,proto3,oneof"`
+}
+
+type NoticeFrame_PluginUiEffect struct {
+	PluginUiEffect *PluginUiEffectNotice `protobuf:"bytes,17,opt,name=plugin_ui_effect,json=pluginUiEffect,proto3,oneof"`
+}
+
+type NoticeFrame_PluginViewPatched struct {
+	PluginViewPatched *PluginViewPatchedNotice `protobuf:"bytes,18,opt,name=plugin_view_patched,json=pluginViewPatched,proto3,oneof"`
+}
+
 func (*NoticeFrame_Heartbeat) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_SessionChanged) isNoticeFrame_Payload() {}
@@ -226,6 +268,12 @@ func (*NoticeFrame_ApprovalResolved) isNoticeFrame_Payload() {}
 func (*NoticeFrame_BackgroundTask) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_DaemonStatus) isNoticeFrame_Payload() {}
+
+func (*NoticeFrame_PluginStateChanged) isNoticeFrame_Payload() {}
+
+func (*NoticeFrame_PluginUiEffect) isNoticeFrame_Payload() {}
+
+func (*NoticeFrame_PluginViewPatched) isNoticeFrame_Payload() {}
 
 type NoticeHeartbeat struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -635,13 +683,289 @@ func (x *DaemonStatusNotice) GetMessage() string {
 	return ""
 }
 
+type PluginStateChangedNotice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PluginId      string                 `protobuf:"bytes,1,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,2,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	State         PluginLifecycleState   `protobuf:"varint,3,opt,name=state,proto3,enum=zephyr.core.v1.PluginLifecycleState" json:"state,omitempty"`
+	Trusted       bool                   `protobuf:"varint,4,opt,name=trusted,proto3" json:"trusted,omitempty"`
+	Enabled       bool                   `protobuf:"varint,5,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	Reason        string                 `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
+	ManifestHash  string                 `protobuf:"bytes,7,opt,name=manifest_hash,json=manifestHash,proto3" json:"manifest_hash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PluginStateChangedNotice) Reset() {
+	*x = PluginStateChangedNotice{}
+	mi := &file_zephyr_core_v1_notice_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginStateChangedNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginStateChangedNotice) ProtoMessage() {}
+
+func (x *PluginStateChangedNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_zephyr_core_v1_notice_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginStateChangedNotice.ProtoReflect.Descriptor instead.
+func (*PluginStateChangedNotice) Descriptor() ([]byte, []int) {
+	return file_zephyr_core_v1_notice_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *PluginStateChangedNotice) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
+func (x *PluginStateChangedNotice) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *PluginStateChangedNotice) GetState() PluginLifecycleState {
+	if x != nil {
+		return x.State
+	}
+	return PluginLifecycleState_PLUGIN_LIFECYCLE_STATE_UNSPECIFIED
+}
+
+func (x *PluginStateChangedNotice) GetTrusted() bool {
+	if x != nil {
+		return x.Trusted
+	}
+	return false
+}
+
+func (x *PluginStateChangedNotice) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *PluginStateChangedNotice) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *PluginStateChangedNotice) GetManifestHash() string {
+	if x != nil {
+		return x.ManifestHash
+	}
+	return ""
+}
+
+type PluginUiEffectNotice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PluginId      string                 `protobuf:"bytes,1,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,2,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	ViewId        string                 `protobuf:"bytes,3,opt,name=view_id,json=viewId,proto3" json:"view_id,omitempty"`
+	OpenTab       bool                   `protobuf:"varint,4,opt,name=open_tab,json=openTab,proto3" json:"open_tab,omitempty"`
+	OpenSheet     bool                   `protobuf:"varint,5,opt,name=open_sheet,json=openSheet,proto3" json:"open_sheet,omitempty"`
+	CloseSheet    bool                   `protobuf:"varint,6,opt,name=close_sheet,json=closeSheet,proto3" json:"close_sheet,omitempty"`
+	RefreshView   bool                   `protobuf:"varint,7,opt,name=refresh_view,json=refreshView,proto3" json:"refresh_view,omitempty"`
+	FocusItemId   string                 `protobuf:"bytes,8,opt,name=focus_item_id,json=focusItemId,proto3" json:"focus_item_id,omitempty"`
+	ToastMessage  string                 `protobuf:"bytes,9,opt,name=toast_message,json=toastMessage,proto3" json:"toast_message,omitempty"`
+	ToastLevel    string                 `protobuf:"bytes,10,opt,name=toast_level,json=toastLevel,proto3" json:"toast_level,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PluginUiEffectNotice) Reset() {
+	*x = PluginUiEffectNotice{}
+	mi := &file_zephyr_core_v1_notice_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginUiEffectNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginUiEffectNotice) ProtoMessage() {}
+
+func (x *PluginUiEffectNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_zephyr_core_v1_notice_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginUiEffectNotice.ProtoReflect.Descriptor instead.
+func (*PluginUiEffectNotice) Descriptor() ([]byte, []int) {
+	return file_zephyr_core_v1_notice_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *PluginUiEffectNotice) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
+func (x *PluginUiEffectNotice) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *PluginUiEffectNotice) GetViewId() string {
+	if x != nil {
+		return x.ViewId
+	}
+	return ""
+}
+
+func (x *PluginUiEffectNotice) GetOpenTab() bool {
+	if x != nil {
+		return x.OpenTab
+	}
+	return false
+}
+
+func (x *PluginUiEffectNotice) GetOpenSheet() bool {
+	if x != nil {
+		return x.OpenSheet
+	}
+	return false
+}
+
+func (x *PluginUiEffectNotice) GetCloseSheet() bool {
+	if x != nil {
+		return x.CloseSheet
+	}
+	return false
+}
+
+func (x *PluginUiEffectNotice) GetRefreshView() bool {
+	if x != nil {
+		return x.RefreshView
+	}
+	return false
+}
+
+func (x *PluginUiEffectNotice) GetFocusItemId() string {
+	if x != nil {
+		return x.FocusItemId
+	}
+	return ""
+}
+
+func (x *PluginUiEffectNotice) GetToastMessage() string {
+	if x != nil {
+		return x.ToastMessage
+	}
+	return ""
+}
+
+func (x *PluginUiEffectNotice) GetToastLevel() string {
+	if x != nil {
+		return x.ToastLevel
+	}
+	return ""
+}
+
+type PluginViewPatchedNotice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PluginId      string                 `protobuf:"bytes,1,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,2,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	ViewId        string                 `protobuf:"bytes,3,opt,name=view_id,json=viewId,proto3" json:"view_id,omitempty"`
+	Patches       []*PluginViewPatch     `protobuf:"bytes,4,rep,name=patches,proto3" json:"patches,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PluginViewPatchedNotice) Reset() {
+	*x = PluginViewPatchedNotice{}
+	mi := &file_zephyr_core_v1_notice_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginViewPatchedNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginViewPatchedNotice) ProtoMessage() {}
+
+func (x *PluginViewPatchedNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_zephyr_core_v1_notice_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginViewPatchedNotice.ProtoReflect.Descriptor instead.
+func (*PluginViewPatchedNotice) Descriptor() ([]byte, []int) {
+	return file_zephyr_core_v1_notice_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *PluginViewPatchedNotice) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
+func (x *PluginViewPatchedNotice) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *PluginViewPatchedNotice) GetViewId() string {
+	if x != nil {
+		return x.ViewId
+	}
+	return ""
+}
+
+func (x *PluginViewPatchedNotice) GetPatches() []*PluginViewPatch {
+	if x != nil {
+		return x.Patches
+	}
+	return nil
+}
+
 var File_zephyr_core_v1_notice_proto protoreflect.FileDescriptor
 
 const file_zephyr_core_v1_notice_proto_rawDesc = "" +
 	"\n" +
-	"\x1bzephyr/core/v1/notice.proto\x12\x0ezephyr.core.v1\x1a\x1bzephyr/core/v1/common.proto\"=\n" +
+	"\x1bzephyr/core/v1/notice.proto\x12\x0ezephyr.core.v1\x1a\x1bzephyr/core/v1/common.proto\x1a\x1bzephyr/core/v1/plugin.proto\"=\n" +
 	"\x13WatchNoticesRequest\x12&\n" +
-	"\x0fafter_notice_id\x18\x01 \x01(\x04R\rafterNoticeId\"\xba\x04\n" +
+	"\x0fafter_notice_id\x18\x01 \x01(\x04R\rafterNoticeId\"\xc5\x06\n" +
 	"\vNoticeFrame\x12\x1b\n" +
 	"\tnotice_id\x18\x01 \x01(\x04R\bnoticeId\x12*\n" +
 	"\x11timestamp_unix_ms\x18\x02 \x01(\x03R\x0ftimestampUnixMs\x12?\n" +
@@ -651,7 +975,10 @@ const file_zephyr_core_v1_notice_proto_rawDesc = "" +
 	"\x10approval_pending\x18\f \x01(\v2%.zephyr.core.v1.ApprovalPendingNoticeH\x00R\x0fapprovalPending\x12U\n" +
 	"\x11approval_resolved\x18\r \x01(\v2&.zephyr.core.v1.ApprovalResolvedNoticeH\x00R\x10approvalResolved\x12O\n" +
 	"\x0fbackground_task\x18\x0e \x01(\v2$.zephyr.core.v1.BackgroundTaskNoticeH\x00R\x0ebackgroundTask\x12I\n" +
-	"\rdaemon_status\x18\x0f \x01(\v2\".zephyr.core.v1.DaemonStatusNoticeH\x00R\fdaemonStatusB\t\n" +
+	"\rdaemon_status\x18\x0f \x01(\v2\".zephyr.core.v1.DaemonStatusNoticeH\x00R\fdaemonStatus\x12\\\n" +
+	"\x14plugin_state_changed\x18\x10 \x01(\v2(.zephyr.core.v1.PluginStateChangedNoticeH\x00R\x12pluginStateChanged\x12P\n" +
+	"\x10plugin_ui_effect\x18\x11 \x01(\v2$.zephyr.core.v1.PluginUiEffectNoticeH\x00R\x0epluginUiEffect\x12Y\n" +
+	"\x13plugin_view_patched\x18\x12 \x01(\v2'.zephyr.core.v1.PluginViewPatchedNoticeH\x00R\x11pluginViewPatchedB\t\n" +
 	"\apayload\"4\n" +
 	"\x0fNoticeHeartbeat\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\"\xbf\x01\n" +
@@ -691,7 +1018,35 @@ const file_zephyr_core_v1_notice_proto_rawDesc = "" +
 	"\x12DaemonStatusNotice\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\x12\x14\n" +
 	"\x05level\x18\x02 \x01(\tR\x05level\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage2c\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\x8b\x02\n" +
+	"\x18PluginStateChangedNotice\x12\x1b\n" +
+	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12%\n" +
+	"\x0eworkspace_root\x18\x02 \x01(\tR\rworkspaceRoot\x12:\n" +
+	"\x05state\x18\x03 \x01(\x0e2$.zephyr.core.v1.PluginLifecycleStateR\x05state\x12\x18\n" +
+	"\atrusted\x18\x04 \x01(\bR\atrusted\x12\x18\n" +
+	"\aenabled\x18\x05 \x01(\bR\aenabled\x12\x16\n" +
+	"\x06reason\x18\x06 \x01(\tR\x06reason\x12#\n" +
+	"\rmanifest_hash\x18\a \x01(\tR\fmanifestHash\"\xdb\x02\n" +
+	"\x14PluginUiEffectNotice\x12\x1b\n" +
+	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12%\n" +
+	"\x0eworkspace_root\x18\x02 \x01(\tR\rworkspaceRoot\x12\x17\n" +
+	"\aview_id\x18\x03 \x01(\tR\x06viewId\x12\x19\n" +
+	"\bopen_tab\x18\x04 \x01(\bR\aopenTab\x12\x1d\n" +
+	"\n" +
+	"open_sheet\x18\x05 \x01(\bR\topenSheet\x12\x1f\n" +
+	"\vclose_sheet\x18\x06 \x01(\bR\n" +
+	"closeSheet\x12!\n" +
+	"\frefresh_view\x18\a \x01(\bR\vrefreshView\x12\"\n" +
+	"\rfocus_item_id\x18\b \x01(\tR\vfocusItemId\x12#\n" +
+	"\rtoast_message\x18\t \x01(\tR\ftoastMessage\x12\x1f\n" +
+	"\vtoast_level\x18\n" +
+	" \x01(\tR\n" +
+	"toastLevel\"\xb1\x01\n" +
+	"\x17PluginViewPatchedNotice\x12\x1b\n" +
+	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12%\n" +
+	"\x0eworkspace_root\x18\x02 \x01(\tR\rworkspaceRoot\x12\x17\n" +
+	"\aview_id\x18\x03 \x01(\tR\x06viewId\x129\n" +
+	"\apatches\x18\x04 \x03(\v2\x1f.zephyr.core.v1.PluginViewPatchR\apatches2c\n" +
 	"\rNoticeService\x12R\n" +
 	"\fWatchNotices\x12#.zephyr.core.v1.WatchNoticesRequest\x1a\x1b.zephyr.core.v1.NoticeFrame0\x01B\xbd\x01\n" +
 	"\x12com.zephyr.core.v1B\vNoticeProtoP\x01Z@github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1;corev1\xa2\x02\x03ZCX\xaa\x02\x0eZephyr.Core.V1\xca\x02\x0eZephyr\\Core\\V1\xe2\x02\x1aZephyr\\Core\\V1\\GPBMetadata\xea\x02\x10Zephyr::Core::V1b\x06proto3"
@@ -708,20 +1063,25 @@ func file_zephyr_core_v1_notice_proto_rawDescGZIP() []byte {
 	return file_zephyr_core_v1_notice_proto_rawDescData
 }
 
-var file_zephyr_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_zephyr_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_zephyr_core_v1_notice_proto_goTypes = []any{
-	(*WatchNoticesRequest)(nil),    // 0: zephyr.core.v1.WatchNoticesRequest
-	(*NoticeFrame)(nil),            // 1: zephyr.core.v1.NoticeFrame
-	(*NoticeHeartbeat)(nil),        // 2: zephyr.core.v1.NoticeHeartbeat
-	(*SessionChangedNotice)(nil),   // 3: zephyr.core.v1.SessionChangedNotice
-	(*ApprovalPendingNotice)(nil),  // 4: zephyr.core.v1.ApprovalPendingNotice
-	(*ApprovalResolvedNotice)(nil), // 5: zephyr.core.v1.ApprovalResolvedNotice
-	(*BackgroundTaskNotice)(nil),   // 6: zephyr.core.v1.BackgroundTaskNotice
-	(*DaemonStatusNotice)(nil),     // 7: zephyr.core.v1.DaemonStatusNotice
-	(TurnStatus)(0),                // 8: zephyr.core.v1.TurnStatus
-	(ApprovalDecisionKind)(0),      // 9: zephyr.core.v1.ApprovalDecisionKind
-	(TaskScope)(0),                 // 10: zephyr.core.v1.TaskScope
-	(TaskStatus)(0),                // 11: zephyr.core.v1.TaskStatus
+	(*WatchNoticesRequest)(nil),      // 0: zephyr.core.v1.WatchNoticesRequest
+	(*NoticeFrame)(nil),              // 1: zephyr.core.v1.NoticeFrame
+	(*NoticeHeartbeat)(nil),          // 2: zephyr.core.v1.NoticeHeartbeat
+	(*SessionChangedNotice)(nil),     // 3: zephyr.core.v1.SessionChangedNotice
+	(*ApprovalPendingNotice)(nil),    // 4: zephyr.core.v1.ApprovalPendingNotice
+	(*ApprovalResolvedNotice)(nil),   // 5: zephyr.core.v1.ApprovalResolvedNotice
+	(*BackgroundTaskNotice)(nil),     // 6: zephyr.core.v1.BackgroundTaskNotice
+	(*DaemonStatusNotice)(nil),       // 7: zephyr.core.v1.DaemonStatusNotice
+	(*PluginStateChangedNotice)(nil), // 8: zephyr.core.v1.PluginStateChangedNotice
+	(*PluginUiEffectNotice)(nil),     // 9: zephyr.core.v1.PluginUiEffectNotice
+	(*PluginViewPatchedNotice)(nil),  // 10: zephyr.core.v1.PluginViewPatchedNotice
+	(TurnStatus)(0),                  // 11: zephyr.core.v1.TurnStatus
+	(ApprovalDecisionKind)(0),        // 12: zephyr.core.v1.ApprovalDecisionKind
+	(TaskScope)(0),                   // 13: zephyr.core.v1.TaskScope
+	(TaskStatus)(0),                  // 14: zephyr.core.v1.TaskStatus
+	(PluginLifecycleState)(0),        // 15: zephyr.core.v1.PluginLifecycleState
+	(*PluginViewPatch)(nil),          // 16: zephyr.core.v1.PluginViewPatch
 }
 var file_zephyr_core_v1_notice_proto_depIdxs = []int32{
 	2,  // 0: zephyr.core.v1.NoticeFrame.heartbeat:type_name -> zephyr.core.v1.NoticeHeartbeat
@@ -730,17 +1090,22 @@ var file_zephyr_core_v1_notice_proto_depIdxs = []int32{
 	5,  // 3: zephyr.core.v1.NoticeFrame.approval_resolved:type_name -> zephyr.core.v1.ApprovalResolvedNotice
 	6,  // 4: zephyr.core.v1.NoticeFrame.background_task:type_name -> zephyr.core.v1.BackgroundTaskNotice
 	7,  // 5: zephyr.core.v1.NoticeFrame.daemon_status:type_name -> zephyr.core.v1.DaemonStatusNotice
-	8,  // 6: zephyr.core.v1.SessionChangedNotice.turn_status:type_name -> zephyr.core.v1.TurnStatus
-	9,  // 7: zephyr.core.v1.ApprovalResolvedNotice.decision:type_name -> zephyr.core.v1.ApprovalDecisionKind
-	10, // 8: zephyr.core.v1.BackgroundTaskNotice.scope:type_name -> zephyr.core.v1.TaskScope
-	11, // 9: zephyr.core.v1.BackgroundTaskNotice.status:type_name -> zephyr.core.v1.TaskStatus
-	0,  // 10: zephyr.core.v1.NoticeService.WatchNotices:input_type -> zephyr.core.v1.WatchNoticesRequest
-	1,  // 11: zephyr.core.v1.NoticeService.WatchNotices:output_type -> zephyr.core.v1.NoticeFrame
-	11, // [11:12] is the sub-list for method output_type
-	10, // [10:11] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	8,  // 6: zephyr.core.v1.NoticeFrame.plugin_state_changed:type_name -> zephyr.core.v1.PluginStateChangedNotice
+	9,  // 7: zephyr.core.v1.NoticeFrame.plugin_ui_effect:type_name -> zephyr.core.v1.PluginUiEffectNotice
+	10, // 8: zephyr.core.v1.NoticeFrame.plugin_view_patched:type_name -> zephyr.core.v1.PluginViewPatchedNotice
+	11, // 9: zephyr.core.v1.SessionChangedNotice.turn_status:type_name -> zephyr.core.v1.TurnStatus
+	12, // 10: zephyr.core.v1.ApprovalResolvedNotice.decision:type_name -> zephyr.core.v1.ApprovalDecisionKind
+	13, // 11: zephyr.core.v1.BackgroundTaskNotice.scope:type_name -> zephyr.core.v1.TaskScope
+	14, // 12: zephyr.core.v1.BackgroundTaskNotice.status:type_name -> zephyr.core.v1.TaskStatus
+	15, // 13: zephyr.core.v1.PluginStateChangedNotice.state:type_name -> zephyr.core.v1.PluginLifecycleState
+	16, // 14: zephyr.core.v1.PluginViewPatchedNotice.patches:type_name -> zephyr.core.v1.PluginViewPatch
+	0,  // 15: zephyr.core.v1.NoticeService.WatchNotices:input_type -> zephyr.core.v1.WatchNoticesRequest
+	1,  // 16: zephyr.core.v1.NoticeService.WatchNotices:output_type -> zephyr.core.v1.NoticeFrame
+	16, // [16:17] is the sub-list for method output_type
+	15, // [15:16] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_zephyr_core_v1_notice_proto_init() }
@@ -749,6 +1114,7 @@ func file_zephyr_core_v1_notice_proto_init() {
 		return
 	}
 	file_zephyr_core_v1_common_proto_init()
+	file_zephyr_core_v1_plugin_proto_init()
 	file_zephyr_core_v1_notice_proto_msgTypes[1].OneofWrappers = []any{
 		(*NoticeFrame_Heartbeat)(nil),
 		(*NoticeFrame_SessionChanged)(nil),
@@ -756,6 +1122,9 @@ func file_zephyr_core_v1_notice_proto_init() {
 		(*NoticeFrame_ApprovalResolved)(nil),
 		(*NoticeFrame_BackgroundTask)(nil),
 		(*NoticeFrame_DaemonStatus)(nil),
+		(*NoticeFrame_PluginStateChanged)(nil),
+		(*NoticeFrame_PluginUiEffect)(nil),
+		(*NoticeFrame_PluginViewPatched)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -763,7 +1132,7 @@ func file_zephyr_core_v1_notice_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_zephyr_core_v1_notice_proto_rawDesc), len(file_zephyr_core_v1_notice_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -22,6 +22,7 @@ type CorePoolConfig struct {
 	Config            contracts.ConfigManager
 	Workspace         contracts.WorkspaceManager
 	Harnesses         contracts.HarnessProvider
+	Plugins           contracts.PluginToolRuntime
 	Background        *background.BackgroundManager
 	NoticeBus         *NoticeBus
 	DaemonEpoch       string
@@ -36,6 +37,7 @@ type DaemonCorePool struct {
 	config            contracts.ConfigManager
 	workspace         contracts.WorkspaceManager
 	harnesses         contracts.HarnessProvider
+	plugins           contracts.PluginToolRuntime
 	background        *background.BackgroundManager
 	noticeBus         *NoticeBus
 	approvals         *ApprovalBroker
@@ -59,6 +61,7 @@ func NewDaemonCorePool(cfg CorePoolConfig) *DaemonCorePool {
 		config:            cfg.Config,
 		workspace:         cfg.Workspace,
 		harnesses:         cfg.Harnesses,
+		plugins:           cfg.Plugins,
 		background:        cfg.Background,
 		noticeBus:         noticeBus,
 		approvals:         NewApprovalBroker(cfg.Store),
@@ -77,6 +80,56 @@ func (p *DaemonCorePool) NoticeBus() *NoticeBus {
 // Approvals returns the shared ApprovalBroker.
 func (p *DaemonCorePool) Approvals() *ApprovalBroker {
 	return p.approvals
+}
+
+// SetPluginRuntime attaches a PluginToolRuntime to inject authorized plugin tools into sessions.
+func (p *DaemonCorePool) SetPluginRuntime(rt contracts.PluginToolRuntime) {
+	p.mu.Lock()
+	p.plugins = rt
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) pluginRuntime() contracts.PluginToolRuntime {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.plugins
+}
+
+// SendPluginSessionPrompt dispatches an authorized plugin prompt into a managed session.
+func (p *DaemonCorePool) SendPluginSessionPrompt(
+	ctx context.Context,
+	pluginID, sessionID, prompt string,
+	mentions []string,
+	quoteOnly bool,
+) (string, error) {
+	if quoteOnly {
+		// Quote-only requests are emitted as UI effects rather than committing a new AI turn.
+		if p.noticeBus != nil {
+			p.noticeBus.PublishPluginUiEffect(&corev1.PluginUiEffectNotice{
+				PluginId:     pluginID,
+				ToastMessage: prompt,
+				ToastLevel:   "info",
+			})
+		}
+		return "", nil
+	}
+	if sessionID == "" {
+		return "", status.Error(codes.InvalidArgument, "session_id is required when sending a turn from a plugin")
+	}
+	resp, err := p.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   sessionID,
+		ClientCmdId: "plugin_" + pluginID + "_" + uuid.NewString(),
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: &corev1.SubmitTurnCommand{
+				Prompt:   prompt,
+				Mentions: mentions,
+			},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	return resp.GetTurnId(), nil
 }
 
 // Close gracefully terminates all active SessionActors, closes the NoticeBus,
@@ -217,6 +270,11 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 	var caps *corev1.HarnessCapabilities
 	var extSessionID string
 	if p.harnesses != nil {
+		var pluginTools []contracts.PluginToolSpec
+		pluginRT := p.pluginRuntime()
+		if pluginRT != nil {
+			pluginTools, _ = pluginRT.ListAITools(ctx, wsRoot)
+		}
 		var err error
 		hSess, err = p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
 			SessionID:      sessionID,
@@ -227,6 +285,8 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 			ModelID:        modelID,
 			Instruction:    instruction,
 			HarnessOptions: req.GetHarnessOptions(),
+			PluginTools:    pluginTools,
+			PluginRuntime:  pluginRT,
 		})
 		if err != nil {
 			return nil, mapDomainError(err)
@@ -519,6 +579,11 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 
 	var hSess contracts.HarnessSession
 	if p.harnesses != nil {
+		var pluginTools []contracts.PluginToolSpec
+		pluginRT := p.pluginRuntime()
+		if pluginRT != nil {
+			pluginTools, _ = pluginRT.ListAITools(ctx, rec.WorkspaceRoot)
+		}
 		hSess, err = p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
 			SessionID:         rec.SessionID,
 			WorkspaceRoot:     rec.WorkspaceRoot,
@@ -528,6 +593,8 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 			ModelProvider:     rec.ModelProvider,
 			ModelID:           rec.ModelID,
 			Instruction:       rec.Instruction,
+			PluginTools:       pluginTools,
+			PluginRuntime:     pluginRT,
 		})
 		if err != nil {
 			return nil, mapDomainError(err)

@@ -410,3 +410,44 @@ func TestSQLiteStoreConcurrentAppendEventMonotonicSeq(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLiteStorePluginGrantsRoundTrip(t *testing.T) {
+	store, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open(:memory:) failed: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	rec := &contracts.PluginGrantRecord{
+		WorkspaceRoot:      "/tmp/ws-plugin",
+		PluginID:           "repo-helper",
+		ManifestHash:       "sha256-deadbeef",
+		GrantedPermissions: []string{"network:api.example.com", "secret:token"},
+		Trusted:            true,
+		Enabled:            true,
+	}
+	if err := store.UpsertPluginGrant(ctx, rec); err != nil {
+		t.Fatalf("UpsertPluginGrant failed: %v", err)
+	}
+
+	got, err := store.GetPluginGrant(ctx, "/tmp/ws-plugin", "repo-helper")
+	if err != nil {
+		t.Fatalf("GetPluginGrant failed: %v", err)
+	}
+	if !got.Trusted || !got.Enabled || got.ManifestHash != "sha256-deadbeef" || len(got.GrantedPermissions) != 2 {
+		t.Fatalf("unexpected grant record: %+v", got)
+	}
+
+	all, err := store.ListPluginGrants(ctx, "/tmp/ws-plugin")
+	if err != nil || len(all) != 1 {
+		t.Fatalf("ListPluginGrants failed: len=%d err=%v", len(all), err)
+	}
+
+	if err := store.DeletePluginGrant(ctx, "/tmp/ws-plugin", "repo-helper"); err != nil {
+		t.Fatalf("DeletePluginGrant failed: %v", err)
+	}
+	if _, err := store.GetPluginGrant(ctx, "/tmp/ws-plugin", "repo-helper"); err != contracts.ErrNotFound {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}

@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "description": "Cross-platform semantic tone and surface token mapping for Electron/Web, Flutter (iOS/Android/HarmonyOS NEXT), and RustTUI.",
+  "tones": {
+    "default": {
+      "cssVar": "--foreground",
+      "flutterColorScheme": "onSurface",
+      "ratatuiRgb": [226, 234, 232]
+    },
+    "primary": {
+      "cssVar": "--primary",
+      "flutterColorScheme": "primary",
+      "ratatuiRgb": [102, 198, 154]
+    },
+    "muted": {
+      "cssVar": "--muted-foreground",
+      "flutterColorScheme": "onSurfaceVariant",
+      "ratatuiRgb": [126, 146, 148]
+    },
+    "destructive": {
+      "cssVar": "--destructive",
+      "flutterColorScheme": "error",
+      "ratatuiRgb": [226, 112, 118]
+    },
+    "amber": {
+      "cssVar": "--verdor-amber",
+      "flutterColorScheme": "tertiary",
+      "ratatuiRgb": [236, 194, 98]
+    }
+  },
+  "surfaces": {
+    "base": { "cssVar": "--background", "flutterColorScheme": "surface" },
+    "card": { "cssVar": "--card", "flutterColorScheme": "surfaceContainerLow" },
+    "elevated": { "cssVar": "--popover", "flutterColorScheme": "surfaceContainerHigh" }
+  },
+  "motionTokens": {
+    "ease": "--verdor-ease",
+    "duration": "--verdor-duration",
+    "mobileRule": "Flutter MUST use native platform physics, gestures, and sheet animations instead of desktop CSS easings."
+  }
+}

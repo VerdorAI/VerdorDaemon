@@ -96,6 +96,12 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_BackgroundTask{BackgroundTask: p}
 	case *corev1.DaemonStatusNotice:
 		frame.Payload = &corev1.NoticeFrame_DaemonStatus{DaemonStatus: p}
+	case *corev1.PluginStateChangedNotice:
+		frame.Payload = &corev1.NoticeFrame_PluginStateChanged{PluginStateChanged: p}
+	case *corev1.PluginUiEffectNotice:
+		frame.Payload = &corev1.NoticeFrame_PluginUiEffect{PluginUiEffect: p}
+	case *corev1.PluginViewPatchedNotice:
+		frame.Payload = &corev1.NoticeFrame_PluginViewPatched{PluginViewPatched: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:
@@ -167,6 +173,27 @@ func (b *NoticeBus) PublishDaemonStatus(level, msg string) {
 		Level:       level,
 		Message:     msg,
 	})
+}
+
+// PublishPluginStateChanged broadcasts a PluginStateChangedNotice.
+func (b *NoticeBus) PublishPluginStateChanged(n *corev1.PluginStateChangedNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
+}
+
+// PublishPluginUiEffect broadcasts a PluginUiEffectNotice.
+func (b *NoticeBus) PublishPluginUiEffect(n *corev1.PluginUiEffectNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
+}
+
+// PublishPluginViewPatched broadcasts a PluginViewPatchedNotice.
+func (b *NoticeBus) PublishPluginViewPatched(n *corev1.PluginViewPatchedNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
 }
 
 // WatchNotices implements corev1.NoticeServiceServer using a single-writer send loop.

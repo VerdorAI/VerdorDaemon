@@ -254,6 +254,17 @@ func (s *memStore) ListPendingApprovals(_ context.Context, sessionID string) ([]
 	return out, nil
 }
 
+func (s *memStore) UpsertPluginGrant(_ context.Context, _ *contracts.PluginGrantRecord) error {
+	return nil
+}
+func (s *memStore) GetPluginGrant(_ context.Context, _, _ string) (*contracts.PluginGrantRecord, error) {
+	return nil, contracts.ErrNotFound
+}
+func (s *memStore) ListPluginGrants(_ context.Context, _ string) ([]*contracts.PluginGrantRecord, error) {
+	return nil, nil
+}
+func (s *memStore) DeletePluginGrant(_ context.Context, _, _ string) error { return nil }
+
 func (s *memStore) IntegrityCheck(_ context.Context) error { return nil }
 func (s *memStore) Close() error                           { return nil }
 

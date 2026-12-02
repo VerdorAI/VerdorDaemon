@@ -1,0 +1,23 @@
+{
+  "ok": true,
+  "source": "PREVIEW_LINK_SOURCE_PLUGIN",
+  "plugin_id": "demo-grpc-plugin",
+  "card": {
+    "template": "LINK_CARD_TEMPLATE_REFERENCE",
+    "label": "Verdor Demo",
+    "end": "VER-101",
+    "title": "Implement Open Plugin API",
+    "subtitle": "In Progress · Assigned to Verdor",
+    "body": "Resolved via external plugin implementing link.card@v1 with semantic tone tokens.",
+    "badges": [
+      { "text": "P1", "tone": "LINK_CARD_TONE_AMBER", "icon": "Flame" },
+      { "text": "Plugin", "tone": "LINK_CARD_TONE_PRIMARY", "icon": "Plug" }
+    ],
+    "fields": [
+      { "label": "Status", "value": "In Progress", "mono": false },
+      { "label": "Ref", "value": "VER-101", "mono": true }
+    ],
+    "footer_text": "demo-grpc-plugin",
+    "canonical_url": "https://demo.verdor.dev/issues/VER-101"
+  }
+}

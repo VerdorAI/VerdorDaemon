@@ -4,11 +4,40 @@ package zephyr.core.v1;
 
 option go_package = "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1;corev1";
 
-// PluginService exposes link preview resolution and future plugin capabilities.
+// PluginService exposes link preview resolution, plugin discovery/trust governance,
+// sandboxed static asset reading, SDUI views/actions, board status aggregation,
+// and RustTUI differential rendering.
 service PluginService {
   // PreviewLink resolves a URL via enabled plugins, built-in entity providers,
   // or the SSRF-guarded WebPreviewService into a unified LinkCard payload.
   rpc PreviewLink(PreviewLinkRequest) returns (PreviewLinkResponse);
+
+  // ListPlugins returns discovered global, workspace, and built-in plugins with
+  // runtime state, abilities, permissions, and trust status.
+  rpc ListPlugins(ListPluginsRequest) returns (ListPluginsResponse);
+
+  // SetPluginTrust updates user trust approval, granted permissions, or enabled state
+  // for a plugin (including hash-pinned workspace plugins under .verdor/plugins/).
+  rpc SetPluginTrust(SetPluginTrustRequest) returns (SetPluginTrustResponse);
+
+  // ReadPluginAsset safely serves a static asset under a plugin's ui/ directory
+  // using os.Root confinement, <= 5 MiB cap, and manifest_hash ETag negotiation.
+  rpc ReadPluginAsset(ReadPluginAssetRequest) returns (ReadPluginAssetResponse);
+
+  // GetPluginView retrieves a plugin's SDUI ViewDocument with (layout_hash, data_rev)
+  // caching negotiation to avoid redundant re-renders on reconnect.
+  rpc GetPluginView(GetPluginViewRequest) returns (GetPluginViewResponse);
+
+  // InvokePluginAction executes an explicit plugin UI action or loads paginated data.
+  rpc InvokePluginAction(InvokePluginActionRequest) returns (InvokePluginActionResponse);
+
+  // RenderPluginTui requests an ANSI/UTF-8 terminal frame or dirty_rows diff from a
+  // plugin providing ui.tui_canvas@v1.
+  rpc RenderPluginTui(RenderPluginTuiRequest) returns (RenderPluginTuiResponse);
+
+  // ListPluginBoardStatus aggregates compact semantic status rows from enabled
+  // plugins providing board.status@v1.
+  rpc ListPluginBoardStatus(ListPluginBoardStatusRequest) returns (ListPluginBoardStatusResponse);
 }
 
 message PreviewLinkRequest {
@@ -77,4 +106,256 @@ message PreviewLinkResponse {
   string plugin_id = 3;
   LinkCard card = 4;
   string failure_reason = 5;
+}
+
+// -----------------------------------------------------------------------------
+// Plugin Management, Trust & Capabilities
+// -----------------------------------------------------------------------------
+
+enum PluginRuntimeKind {
+  PLUGIN_RUNTIME_KIND_UNSPECIFIED = 0;
+  PLUGIN_RUNTIME_KIND_GRPC = 1;
+  PLUGIN_RUNTIME_KIND_WASM = 2;
+  PLUGIN_RUNTIME_KIND_MCP = 3;
+}
+
+enum PluginSourceKind {
+  PLUGIN_SOURCE_KIND_UNSPECIFIED = 0;
+  PLUGIN_SOURCE_KIND_GLOBAL = 1;
+  PLUGIN_SOURCE_KIND_WORKSPACE = 2;
+  PLUGIN_SOURCE_KIND_BUILTIN = 3;
+}
+
+enum PluginLifecycleState {
+  PLUGIN_LIFECYCLE_STATE_UNSPECIFIED = 0;
+  PLUGIN_LIFECYCLE_STATE_READY = 1;
+  PLUGIN_LIFECYCLE_STATE_STOPPED = 2;
+  PLUGIN_LIFECYCLE_STATE_UNTRUSTED = 3;
+  PLUGIN_LIFECYCLE_STATE_DISABLED = 4;
+  PLUGIN_LIFECYCLE_STATE_ERROR = 5;
+}
+
+message PluginRightSideInfo {
+  bool register = 1;
+  string title = 2;
+  string icon = 3;
+  string ui_mode = 4;
+  string entry = 5;
+  bool sheet_enabled = 6;
+  string sheet_policy = 7;
+  double default_width_ratio = 8;
+  string mobile_fallback = 9;
+  string tui_fallback = 10;
+}
+
+message PluginToolInfo {
+  string name = 1;
+  string qualified_name = 2;
+  string description = 3;
+  bool requires_approval = 4;
+  string input_schema_json = 5;
+}
+
+message PluginLinkRuleInfo {
+  string id = 1;
+  repeated string patterns = 2;
+  string icon = 3;
+}
+
+message PluginInfo {
+  string plugin_id = 1;
+  string display_name = 2;
+  string version = 3;
+  string description = 4;
+  PluginSourceKind source = 5;
+  string workspace_root = 6;
+  PluginRuntimeKind runtime_kind = 7;
+  PluginLifecycleState state = 8;
+  bool trusted = 9;
+  bool enabled = 10;
+  string manifest_hash = 11;
+  string last_error = 12;
+  repeated string abilities_provides = 13;
+  repeated string abilities_uses = 14;
+  repeated string permissions = 15;
+  repeated string granted_permissions = 16;
+  PluginRightSideInfo right_side = 17;
+  repeated PluginToolInfo tools = 18;
+  repeated PluginLinkRuleInfo links = 19;
+}
+
+message ListPluginsRequest {
+  string workspace_root = 1;
+  bool include_disabled = 2;
+}
+
+message ListPluginsResponse {
+  repeated PluginInfo plugins = 1;
+  bool plugins_enabled = 2;
+}
+
+message SetPluginTrustRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string manifest_hash = 3;
+  bool trusted = 4;
+  bool enabled = 5;
+  repeated string granted_permissions = 6;
+}
+
+message SetPluginTrustResponse {
+  PluginInfo plugin = 1;
+}
+
+// -----------------------------------------------------------------------------
+// Static Asset Reading (verdor-plugin:// proxy)
+// -----------------------------------------------------------------------------
+
+message ReadPluginAssetRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string asset_path = 3;
+  string if_none_match = 4;
+}
+
+message ReadPluginAssetResponse {
+  bool not_modified = 1;
+  string content_type = 2;
+  string etag = 3;
+  bytes content = 4;
+}
+
+// -----------------------------------------------------------------------------
+// SDUI Views, Patches & Actions
+// -----------------------------------------------------------------------------
+
+message PluginViewNode {
+  string id = 1;
+  string kind = 2;
+  string label = 3;
+  string text = 4;
+  string tone = 5;
+  string surface = 6;
+  string state_key = 7;
+  string visible_when = 8;
+  string disabled_when = 9;
+  string action_id = 10;
+  string action_kind = 11;
+  string action_payload_json = 12;
+  string props_json = 13;
+  repeated PluginViewNode children = 14;
+}
+
+message PluginViewDocument {
+  string view_id = 1;
+  string layout_hash = 2;
+  uint64 data_rev = 3;
+  string title = 4;
+  string subtitle = 5;
+  string state_json = 6;
+  PluginViewNode root = 7;
+  repeated PluginViewNode footer_actions = 8;
+}
+
+message PluginViewPatch {
+  uint64 data_rev = 1;
+  string target_node_id = 2;
+  string op = 3;
+  string path = 4;
+  string payload_json = 5;
+  string next_cursor = 6;
+  PluginViewNode replacement_node = 7;
+}
+
+message GetPluginViewRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string session_id = 3;
+  string view_id = 4;
+  string known_layout_hash = 5;
+  uint64 known_data_rev = 6;
+  string slot = 7;
+  string cursor = 8;
+  uint32 page_size = 9;
+}
+
+message GetPluginViewResponse {
+  bool not_modified = 1;
+  bool layout_unchanged = 2;
+  PluginViewDocument document = 3;
+  repeated PluginViewPatch patches = 4;
+}
+
+message InvokePluginActionRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string session_id = 3;
+  string view_id = 4;
+  string action_id = 5;
+  string payload_json = 6;
+  string state_json = 7;
+  string cursor = 8;
+  uint32 page_size = 9;
+}
+
+message InvokePluginActionResponse {
+  bool ok = 1;
+  string result_json = 2;
+  string error_message = 3;
+  repeated PluginViewPatch patches = 4;
+  PluginViewDocument updated_document = 5;
+  string compose_quote = 6;
+  bool open_sheet = 7;
+  bool close_sheet = 8;
+  string focus_item_id = 9;
+}
+
+// -----------------------------------------------------------------------------
+// RustTUI Differential Canvas
+// -----------------------------------------------------------------------------
+
+message RenderPluginTuiRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string view_id = 3;
+  uint32 cols = 4;
+  uint32 rows = 5;
+  string key_event = 6;
+  string state_json = 7;
+  uint64 last_frame_rev = 8;
+}
+
+message PluginTuiDirtyRow {
+  uint32 row = 1;
+  string ansi_line = 2;
+}
+
+message RenderPluginTuiResponse {
+  uint64 frame_rev = 1;
+  string ansi_frame = 2;
+  repeated PluginTuiDirtyRow dirty_rows = 3;
+  bool close_requested = 4;
+  string compose_quote = 5;
+}
+
+// -----------------------------------------------------------------------------
+// Board Status Aggregation (board.status@v1)
+// -----------------------------------------------------------------------------
+
+message PluginBoardStatusItem {
+  string plugin_id = 1;
+  string id = 2;
+  string label = 3;
+  string value = 4;
+  string tone = 5;
+  string detail = 6;
+  string action_id = 7;
+}
+
+message ListPluginBoardStatusRequest {
+  string workspace_root = 1;
+}
+
+message ListPluginBoardStatusResponse {
+  repeated PluginBoardStatusItem items = 1;
 }

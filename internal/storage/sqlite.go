@@ -1148,3 +1148,168 @@ func isUniqueConstraintError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "unique constraint failed") || strings.Contains(msg, "primary key")
 }
+
+// UpsertPluginGrant inserts or updates a hash-pinned plugin trust grant record.
+func (s *SQLiteStore) UpsertPluginGrant(ctx context.Context, rec *contracts.PluginGrantRecord) error {
+	if rec == nil || strings.TrimSpace(rec.PluginID) == "" {
+		return fmt.Errorf("%w: plugin_id is required", contracts.ErrInvalidArgument)
+	}
+	now := time.Now().UnixMilli()
+	updated := rec.UpdatedUnixMs
+	if updated <= 0 {
+		updated = now
+	}
+	trustedAt := rec.TrustedUnixMs
+	if rec.Trusted && trustedAt <= 0 {
+		trustedAt = updated
+	}
+	permsJSON, err := json.Marshal(rec.GrantedPermissions)
+	if err != nil {
+		return fmt.Errorf("marshal granted_permissions: %w", err)
+	}
+	if len(rec.GrantedPermissions) == 0 {
+		permsJSON = []byte("[]")
+	}
+
+	trustedInt := 0
+	if rec.Trusted {
+		trustedInt = 1
+	}
+	enabledInt := 0
+	if rec.Enabled {
+		enabledInt = 1
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err = s.sqlDB.ExecContext(ctx, `
+INSERT INTO plugin_grants (
+	workspace_root, plugin_id, manifest_hash, granted_permissions_json,
+	trusted, enabled, trusted_unix_ms, updated_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(workspace_root, plugin_id) DO UPDATE SET
+	manifest_hash = excluded.manifest_hash,
+	granted_permissions_json = excluded.granted_permissions_json,
+	trusted = excluded.trusted,
+	enabled = excluded.enabled,
+	trusted_unix_ms = excluded.trusted_unix_ms,
+	updated_unix_ms = excluded.updated_unix_ms`,
+		strings.TrimSpace(rec.WorkspaceRoot),
+		strings.TrimSpace(rec.PluginID),
+		strings.TrimSpace(rec.ManifestHash),
+		string(permsJSON),
+		trustedInt,
+		enabledInt,
+		trustedAt,
+		updated,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert plugin_grant: %w", err)
+	}
+	return nil
+}
+
+// GetPluginGrant fetches a single plugin trust grant by (workspace_root, plugin_id).
+func (s *SQLiteStore) GetPluginGrant(ctx context.Context, workspaceRoot, pluginID string) (*contracts.PluginGrantRecord, error) {
+	row := s.sqlDB.QueryRowContext(ctx, `
+SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json,
+       trusted, enabled, trusted_unix_ms, updated_unix_ms
+FROM plugin_grants
+WHERE workspace_root = ? AND plugin_id = ?`,
+		strings.TrimSpace(workspaceRoot),
+		strings.TrimSpace(pluginID),
+	)
+	rec, err := scanPluginGrantRecord(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, contracts.ErrNotFound
+		}
+		return nil, fmt.Errorf("get plugin_grant: %w", err)
+	}
+	return rec, nil
+}
+
+// ListPluginGrants returns plugin grant records matching workspaceRoot (or all grants if workspaceRoot is empty).
+func (s *SQLiteStore) ListPluginGrants(ctx context.Context, workspaceRoot string) ([]*contracts.PluginGrantRecord, error) {
+	ws := strings.TrimSpace(workspaceRoot)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if ws == "" {
+		rows, err = s.sqlDB.QueryContext(ctx, `
+SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json,
+       trusted, enabled, trusted_unix_ms, updated_unix_ms
+FROM plugin_grants
+ORDER BY workspace_root ASC, plugin_id ASC`)
+	} else {
+		rows, err = s.sqlDB.QueryContext(ctx, `
+SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json,
+       trusted, enabled, trusted_unix_ms, updated_unix_ms
+FROM plugin_grants
+WHERE workspace_root = '' OR workspace_root = ?
+ORDER BY workspace_root ASC, plugin_id ASC`, ws)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list plugin_grants: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*contracts.PluginGrantRecord
+	for rows.Next() {
+		rec, scanErr := scanPluginGrantRecord(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeletePluginGrant deletes a plugin trust grant record.
+func (s *SQLiteStore) DeletePluginGrant(ctx context.Context, workspaceRoot, pluginID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.sqlDB.ExecContext(ctx, `
+DELETE FROM plugin_grants WHERE workspace_root = ? AND plugin_id = ?`,
+		strings.TrimSpace(workspaceRoot),
+		strings.TrimSpace(pluginID),
+	)
+	if err != nil {
+		return fmt.Errorf("delete plugin_grant: %w", err)
+	}
+	return nil
+}
+
+func scanPluginGrantRecord(s rowScanner) (*contracts.PluginGrantRecord, error) {
+	var (
+		rec       contracts.PluginGrantRecord
+		permsJSON string
+		trusted   int
+		enabled   int
+	)
+	if err := s.Scan(
+		&rec.WorkspaceRoot,
+		&rec.PluginID,
+		&rec.ManifestHash,
+		&permsJSON,
+		&trusted,
+		&enabled,
+		&rec.TrustedUnixMs,
+		&rec.UpdatedUnixMs,
+	); err != nil {
+		return nil, err
+	}
+	rec.Trusted = trusted != 0
+	rec.Enabled = enabled != 0
+	if trimmed := strings.TrimSpace(permsJSON); trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal([]byte(trimmed), &rec.GrantedPermissions); err != nil {
+			return nil, fmt.Errorf("unmarshal granted_permissions_json: %w", err)
+		}
+	}
+	return &rec, nil
+}

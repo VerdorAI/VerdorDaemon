@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Demo gRPC Plugin UI</title>
+    <style>
+      :root {
+        --background: #141716;
+        --foreground: #e2eae8;
+        --card: #1b201e;
+        --primary: #66c69a;
+        --border: #364e4c;
+        --radius: 12px;
+        --verdor-ease: cubic-bezier(0.2, 0, 0, 1);
+        --verdor-duration: 180ms;
+      }
+      body {
+        margin: 0;
+        padding: 14px;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: var(--background);
+        color: var(--foreground);
+        transition: background var(--verdor-duration) var(--verdor-ease),
+                    color var(--verdor-duration) var(--verdor-ease);
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 12px;
+      }
+      button {
+        margin-top: 10px;
+        padding: 6px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--primary);
+        background: var(--primary);
+        color: var(--background);
+        cursor: pointer;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h3>Demo gRPC Plugin · Sandboxed iframe</h3>
+      <p id="status">等待宿主主题变量注入…</p>
+      <button id="quoteBtn" type="button">引用到左侧对话</button>
+    </div>
+    <script>
+      const CHANNEL = 'verdor-plugin-v1';
+      window.addEventListener('message', (event) => {
+        const msg = event.data;
+        if (!msg || msg.channel !== CHANNEL) return;
+        if (msg.type === 'host:theme' && msg.payload) {
+          document.documentElement.setAttribute('data-theme', msg.payload.theme || 'dark');
+          const tokens = msg.payload.tokens || {};
+          for (const [k, v] of Object.entries(tokens)) {
+            document.documentElement.style.setProperty(k, v);
+          }
+          document.getElementById('status').textContent =
+            '已同步宿主主题: ' + (msg.payload.theme || 'dark') + ' · slot=' + (msg.payload.slot || 'compact');
+        }
+      });
+
+      document.getElementById('quoteBtn').addEventListener('click', () => {
+        window.parent.postMessage(
+          {
+            channel: CHANNEL,
+            id: String(Date.now()),
+            type: 'composeQuote',
+            payload: { text: '@demo-grpc-plugin 请帮我整理当前待办任务' },
+          },
+          '*',
+        );
+      });
+
+      window.parent.postMessage({ channel: CHANNEL, id: 'init', type: 'ready' }, '*');
+    </script>
+  </body>
+</html>

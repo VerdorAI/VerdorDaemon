@@ -18,6 +18,7 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/background"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/daemon"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/plugin"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/preview"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/transport"
@@ -70,8 +71,9 @@ type Runtime struct {
 	app        *application.App
 	supervisor *supervisor.ProcessSupervisor
 	background *background.BackgroundManager
-	noticeBus  *daemon.NoticeBus
-	corePool   *daemon.DaemonCorePool
+	noticeBus    *daemon.NoticeBus
+	corePool     *daemon.DaemonCorePool
+	pluginBroker *plugin.Broker
 
 	mu         sync.RWMutex
 	directAddr string
@@ -276,7 +278,18 @@ func (r *Runtime) Run(ctx context.Context) error {
 	}
 	pluginServer := r.deps.PluginServer
 	if pluginServer == nil {
-		pluginServer = daemon.NewPluginServer(preview.NewService())
+		broker := plugin.NewBroker(plugin.BrokerConfig{
+			ConfigManager: r.deps.Config,
+			Store:         r.deps.Store,
+			Notices:       r.noticeBus,
+			PromptSink:    r.corePool,
+			SocketDir:     paths.StateDir,
+			HostVersion:   r.deps.DaemonVersion,
+		})
+		r.pluginBroker = broker
+		r.corePool.SetPluginRuntime(broker)
+		previewSvc := preview.NewService(preview.WithPluginResolver(broker))
+		pluginServer = daemon.NewPluginServerWithRuntime(previewSvc, broker)
 	}
 
 	svcs := transport.Services{
@@ -456,6 +469,11 @@ func (t *runtimeCoreTool) Start(_ context.Context) *apperr.Error {
 
 func (t *runtimeCoreTool) Stop(ctx context.Context) *apperr.Error {
 	var errs []error
+	if t.rt.pluginBroker != nil {
+		if err := t.rt.pluginBroker.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if t.rt.corePool != nil {
 		if err := t.rt.corePool.Close(ctx); err != nil {
 			errs = append(errs, err)

@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "id": "demo-grpc-plugin",
+  "displayName": "Verdor Demo Workbench (gRPC)",
+  "version": "0.1.0",
+  "description": "End-to-end reference go-grpc-plugin exercising all open Abilities across Desktop, Web, Flutter, and RustTUI.",
+  "runtime": {
+    "kind": "grpc",
+    "entrypoint": "./bin/plugin-server",
+    "keepAlive": false,
+    "minHostProtocol": 1
+  },
+  "abilities": {
+    "provides": [
+      "ai.tools@v1",
+      "ui.right_side@v1",
+      "ui.sdui@v1",
+      "ui.iframe@v1",
+      "ui.tui_canvas@v1",
+      "link.card@v1",
+      "board.status@v1"
+    ],
+    "uses": [
+      "host.secret@v1",
+      "host.session@v1",
+      "host.ui_effect@v1"
+    ]
+  },
+  "permissions": [
+    "secret:demo_api_token",
+    "session:send",
+    "ui:open_tab"
+  ],
+  "links": [
+    {
+      "id": "demo-task",
+      "patterns": ["https://demo.verdor.dev/tasks/{taskId}"],
+      "icon": "CheckCircle2"
+    }
+  ],
+  "rightSide": {
+    "register": true,
+    "title": "Demo 工作台",
+    "icon": "Kanban",
+    "uiMode": "declarative",
+    "entry": "./ui/index.html",
+    "sheet": {
+      "enabled": true,
+      "policy": "sheet-on-select",
+      "defaultWidthRatio": 0.65
+    },
+    "mobileFallback": "declarative",
+    "tuiFallback": "declarative"
+  },
+  "tools": [
+    {
+      "name": "list_tasks",
+      "description": "List tasks managed by demo-grpc-plugin",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["all", "open", "done"] }
+        }
+      }
+    },
+    {
+      "name": "create_task",
+      "description": "Create a new task and push a live ViewPatch + open_tab UI effect",
+      "requiresApproval": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" }
+        },
+        "required": ["title"]
+      }
+    }
+  ]
+}

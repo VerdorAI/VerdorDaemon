@@ -1,0 +1,96 @@
+{
+  "view_id": "main",
+  "layout_hash": "golden-sdui-v1-demo-layout",
+  "data_rev": 1,
+  "title": "Verdor SDUI Golden View",
+  "subtitle": "Cross-client contract fixture (Electron / Web / Flutter / RustTUI)",
+  "state_json": "{\"activeTab\":\"overview\",\"filter\":\"\",\"showDetails\":true,\"items\":[{\"id\":\"VER-101\",\"title\":\"Implement Open Plugin API\",\"status\":\"in_progress\"},{\"id\":\"VER-102\",\"title\":\"Verify Flutter SDUI Renderer\",\"status\":\"todo\"}]}",
+  "root": {
+    "id": "root",
+    "kind": "stack",
+    "surface": "base",
+    "props_json": "{\"direction\":\"col\"}",
+    "children": [
+      {
+        "id": "header-row",
+        "kind": "stack",
+        "props_json": "{\"direction\":\"row\"}",
+        "children": [
+          {
+            "id": "status-badge",
+            "kind": "badge",
+            "text": "Healthy",
+            "tone": "primary"
+          },
+          {
+            "id": "count-stat",
+            "kind": "stat",
+            "label": "Open Items",
+            "text": "{{len(state.items)}}",
+            "tone": "amber"
+          }
+        ]
+      },
+      {
+        "id": "main-tabs",
+        "kind": "tabs",
+        "state_key": "activeTab",
+        "children": [
+          {
+            "id": "overview",
+            "kind": "stack",
+            "label": "概览",
+            "children": [
+              {
+                "id": "search-box",
+                "kind": "search",
+                "label": "筛选任务",
+                "state_key": "filter",
+                "props_json": "{\"placeholder\":\"输入关键词…\"}"
+              },
+              {
+                "id": "items-table",
+                "kind": "table",
+                "state_key": "items",
+                "action_id": "select_item",
+                "action_kind": "call_plugin_action",
+                "props_json": "{\"row_key\":\"id\",\"cursor\":\"cursor-page-2\",\"has_more\":true,\"columns\":[{\"key\":\"id\",\"label\":\"ID\"},{\"key\":\"title\",\"label\":\"标题\"},{\"key\":\"status\",\"label\":\"状态\"}]}"
+              }
+            ]
+          },
+          {
+            "id": "metrics",
+            "kind": "stack",
+            "label": "指标",
+            "children": [
+              {
+                "id": "detail-toggle",
+                "kind": "switch",
+                "label": "显示详情",
+                "state_key": "showDetails"
+              },
+              {
+                "id": "detail-kv",
+                "kind": "kv",
+                "visible_when": "state.showDetails == true",
+                "surface": "card",
+                "props_json": "{\"items\":[{\"key\":\"Runtime\",\"value\":\"go-grpc-plugins\"},{\"key\":\"Cache\",\"value\":\"NOT_MODIFIED ready\"}]}"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "footer_actions": [
+    {
+      "id": "refresh-btn",
+      "kind": "button",
+      "label": "刷新数据",
+      "tone": "primary",
+      "action_id": "refresh",
+      "action_kind": "call_plugin_action",
+      "disabled_when": "len(state.items) == 0"
+    }
+  ]
+}

@@ -99,6 +99,26 @@ CREATE INDEX IF NOT EXISTS idx_approvals_session_status
 	ON approvals(session_id, status, created_unix_ms ASC);
 `,
 	},
+	{
+		version: 2,
+		name:    "plugin_grants_table",
+		sql: `
+CREATE TABLE IF NOT EXISTS plugin_grants (
+	workspace_root           TEXT NOT NULL DEFAULT '',
+	plugin_id                TEXT NOT NULL,
+	manifest_hash            TEXT NOT NULL DEFAULT '',
+	granted_permissions_json TEXT NOT NULL DEFAULT '[]',
+	trusted                  INTEGER NOT NULL DEFAULT 0,
+	enabled                  INTEGER NOT NULL DEFAULT 1,
+	trusted_unix_ms          INTEGER NOT NULL DEFAULT 0,
+	updated_unix_ms          INTEGER NOT NULL,
+	PRIMARY KEY (workspace_root, plugin_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_plugin_grants_plugin
+	ON plugin_grants(plugin_id, updated_unix_ms DESC);
+`,
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB) error {

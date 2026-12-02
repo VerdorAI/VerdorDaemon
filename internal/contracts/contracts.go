@@ -53,9 +53,13 @@ type Paths struct {
 	IdentityFile      string // ~/.zephyr/daemon/hosts/<hosthash>/identity.json
 	LockFile          string // ~/.zephyr/daemon/hosts/<hosthash>/daemon.lock
 	EndpointFile      string // ~/.zephyr/daemon/hosts/<hosthash>/endpoint.json
-	DirectCertFile    string // ~/.zephyr/daemon/hosts/<hosthash>/direct-cert.pem
-	DirectKeyFile     string // ~/.zephyr/daemon/hosts/<hosthash>/direct-key.pem
-	HostHash          string // 16-char lowercase hex prefix of machine SHA-256
+	DirectCertFile      string // ~/.zephyr/daemon/hosts/<hosthash>/direct-cert.pem
+	DirectKeyFile       string // ~/.zephyr/daemon/hosts/<hosthash>/direct-key.pem
+	PluginsDir          string // ~/.zephyr/daemon/plugins
+	PluginDataDir       string // ~/.zephyr/daemon/plugin-data
+	VerdorPluginsDir    string // ~/.verdor/daemon/plugins
+	VerdorPluginDataDir string // ~/.verdor/daemon/plugin-data
+	HostHash            string // 16-char lowercase hex prefix of machine SHA-256
 }
 
 // HostIdentity is persisted in daemon/hosts/<hosthash>/identity.json.
@@ -300,8 +304,57 @@ type Store interface {
 	ResolveApproval(ctx context.Context, approvalID string, decision ApprovalDecision, resolvedByClientID string, resolvedUnixMs int64) (*ApprovalRecord, bool, error)
 	ListPendingApprovals(ctx context.Context, sessionID string) ([]*ApprovalRecord, error)
 
+	UpsertPluginGrant(ctx context.Context, rec *PluginGrantRecord) error
+	GetPluginGrant(ctx context.Context, workspaceRoot, pluginID string) (*PluginGrantRecord, error)
+	ListPluginGrants(ctx context.Context, workspaceRoot string) ([]*PluginGrantRecord, error)
+	DeletePluginGrant(ctx context.Context, workspaceRoot, pluginID string) error
+
 	IntegrityCheck(ctx context.Context) error
 	Close() error
+}
+
+// PluginGrantRecord persists hash-pinned trust approvals and granted permissions
+// for workspace (.verdor/plugins/) and global plugins in SQLite.
+type PluginGrantRecord struct {
+	WorkspaceRoot      string
+	PluginID           string
+	ManifestHash       string
+	GrantedPermissions []string
+	Trusted            bool
+	Enabled            bool
+	TrustedUnixMs      int64
+	UpdatedUnixMs      int64
+}
+
+// PluginsConfig controls the daemon plugin framework feature flag and per-plugin disables.
+type PluginsConfig struct {
+	Enabled         *bool    `json:"enabled,omitempty"`
+	DisabledPlugins []string `json:"disabled_plugins,omitempty"`
+}
+
+// IsEnabled returns true unless explicitly disabled in settings.json.
+func (c *PluginsConfig) IsEnabled() bool {
+	if c == nil || c.Enabled == nil {
+		return true
+	}
+	return *c.Enabled
+}
+
+// PluginToolSpec describes one AI tool exposed by an authorized plugin (plugin__<id>__<tool>).
+type PluginToolSpec struct {
+	PluginID         string
+	ToolName         string
+	QualifiedName    string
+	Description      string
+	RequiresApproval bool
+	InputSchemaJSON  string
+}
+
+// PluginToolRuntime allows harness drivers and SessionActors to discover and execute
+// authorized plugin tools without importing internal/plugin directly.
+type PluginToolRuntime interface {
+	ListAITools(ctx context.Context, workspaceRoot string) ([]PluginToolSpec, error)
+	ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qualifiedName, inputJSON string) (string, error)
 }
 
 // SettingsConfig maps ~/.zephyr/daemon/settings.json (strictly snake_case, non-secret).
@@ -314,6 +367,7 @@ type SettingsConfig struct {
 	Hub                  *HubConfig                    `json:"hub,omitempty"`
 	Harnesses            map[string]HarnessConfigEntry `json:"harnesses,omitempty"`
 	McpServers           []McpServerConfig             `json:"mcp_servers,omitempty"`
+	Plugins              *PluginsConfig                `json:"plugins,omitempty"`
 }
 
 // DirectConfig configures optional direct TLS TCP access (Tailscale / frp).
@@ -487,6 +541,8 @@ type OpenSessionOptions struct {
 	ModelID           string
 	Instruction       InstructionSnapshot
 	HarnessOptions    map[string]string
+	PluginTools       []PluginToolSpec
+	PluginRuntime     PluginToolRuntime
 }
 
 // TurnInput represents one user turn submitted into a HarnessSession.

@@ -137,26 +137,31 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 	rootDir := filepath.Join(homeDir, ".zephyr")
 	daemonDir := filepath.Join(rootDir, "daemon")
 	hostDir := filepath.Join(daemonDir, "hosts", hostHash)
+	verdorDaemonDir := filepath.Join(homeDir, ".verdor", "daemon")
 
 	paths := contracts.Paths{
-		HomeDir:           homeDir,
-		RootDir:           rootDir,
-		DaemonDir:         daemonDir,
-		HostDir:           hostDir,
-		StateDir:          filepath.Join(hostDir, "state"),
-		LogsDir:           filepath.Join(hostDir, "logs"),
-		ModelsFile:        filepath.Join(daemonDir, "models.json"),
-		AuthFile:          filepath.Join(daemonDir, "auth.json"),
-		SettingsFile:      filepath.Join(daemonDir, "settings.json"),
-		DatabaseFile:      filepath.Join(daemonDir, "database.sqlite3"),
-		AgentsFile:        filepath.Join(daemonDir, "AGENTS.md"),
-		DefaultSocketPath: filepath.Join(daemonDir, fmt.Sprintf("d-%s.sock", hostHash)),
-		IdentityFile:      filepath.Join(hostDir, "identity.json"),
-		LockFile:          filepath.Join(hostDir, "daemon.lock"),
-		EndpointFile:      filepath.Join(hostDir, "endpoint.json"),
-		DirectCertFile:    filepath.Join(hostDir, "direct-cert.pem"),
-		DirectKeyFile:     filepath.Join(hostDir, "direct-key.pem"),
-		HostHash:          hostHash,
+		HomeDir:             homeDir,
+		RootDir:             rootDir,
+		DaemonDir:           daemonDir,
+		HostDir:             hostDir,
+		StateDir:            filepath.Join(hostDir, "state"),
+		LogsDir:             filepath.Join(hostDir, "logs"),
+		ModelsFile:          filepath.Join(daemonDir, "models.json"),
+		AuthFile:            filepath.Join(daemonDir, "auth.json"),
+		SettingsFile:        filepath.Join(daemonDir, "settings.json"),
+		DatabaseFile:        filepath.Join(daemonDir, "database.sqlite3"),
+		AgentsFile:          filepath.Join(daemonDir, "AGENTS.md"),
+		DefaultSocketPath:   filepath.Join(daemonDir, fmt.Sprintf("d-%s.sock", hostHash)),
+		IdentityFile:        filepath.Join(hostDir, "identity.json"),
+		LockFile:            filepath.Join(hostDir, "daemon.lock"),
+		EndpointFile:        filepath.Join(hostDir, "endpoint.json"),
+		DirectCertFile:      filepath.Join(hostDir, "direct-cert.pem"),
+		DirectKeyFile:       filepath.Join(hostDir, "direct-key.pem"),
+		PluginsDir:          filepath.Join(daemonDir, "plugins"),
+		PluginDataDir:       filepath.Join(daemonDir, "plugin-data"),
+		VerdorPluginsDir:    filepath.Join(verdorDaemonDir, "plugins"),
+		VerdorPluginDataDir: filepath.Join(verdorDaemonDir, "plugin-data"),
+		HostHash:            hostHash,
 	}
 
 	return paths, hostname, machineFingerprint, nil

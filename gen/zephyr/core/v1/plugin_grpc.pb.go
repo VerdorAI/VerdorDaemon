@@ -19,18 +19,47 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	PluginService_PreviewLink_FullMethodName = "/zephyr.core.v1.PluginService/PreviewLink"
+	PluginService_PreviewLink_FullMethodName           = "/zephyr.core.v1.PluginService/PreviewLink"
+	PluginService_ListPlugins_FullMethodName           = "/zephyr.core.v1.PluginService/ListPlugins"
+	PluginService_SetPluginTrust_FullMethodName        = "/zephyr.core.v1.PluginService/SetPluginTrust"
+	PluginService_ReadPluginAsset_FullMethodName       = "/zephyr.core.v1.PluginService/ReadPluginAsset"
+	PluginService_GetPluginView_FullMethodName         = "/zephyr.core.v1.PluginService/GetPluginView"
+	PluginService_InvokePluginAction_FullMethodName    = "/zephyr.core.v1.PluginService/InvokePluginAction"
+	PluginService_RenderPluginTui_FullMethodName       = "/zephyr.core.v1.PluginService/RenderPluginTui"
+	PluginService_ListPluginBoardStatus_FullMethodName = "/zephyr.core.v1.PluginService/ListPluginBoardStatus"
 )
 
 // PluginServiceClient is the client API for PluginService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// PluginService exposes link preview resolution and future plugin capabilities.
+// PluginService exposes link preview resolution, plugin discovery/trust governance,
+// sandboxed static asset reading, SDUI views/actions, board status aggregation,
+// and RustTUI differential rendering.
 type PluginServiceClient interface {
 	// PreviewLink resolves a URL via enabled plugins, built-in entity providers,
 	// or the SSRF-guarded WebPreviewService into a unified LinkCard payload.
 	PreviewLink(ctx context.Context, in *PreviewLinkRequest, opts ...grpc.CallOption) (*PreviewLinkResponse, error)
+	// ListPlugins returns discovered global, workspace, and built-in plugins with
+	// runtime state, abilities, permissions, and trust status.
+	ListPlugins(ctx context.Context, in *ListPluginsRequest, opts ...grpc.CallOption) (*ListPluginsResponse, error)
+	// SetPluginTrust updates user trust approval, granted permissions, or enabled state
+	// for a plugin (including hash-pinned workspace plugins under .verdor/plugins/).
+	SetPluginTrust(ctx context.Context, in *SetPluginTrustRequest, opts ...grpc.CallOption) (*SetPluginTrustResponse, error)
+	// ReadPluginAsset safely serves a static asset under a plugin's ui/ directory
+	// using os.Root confinement, <= 5 MiB cap, and manifest_hash ETag negotiation.
+	ReadPluginAsset(ctx context.Context, in *ReadPluginAssetRequest, opts ...grpc.CallOption) (*ReadPluginAssetResponse, error)
+	// GetPluginView retrieves a plugin's SDUI ViewDocument with (layout_hash, data_rev)
+	// caching negotiation to avoid redundant re-renders on reconnect.
+	GetPluginView(ctx context.Context, in *GetPluginViewRequest, opts ...grpc.CallOption) (*GetPluginViewResponse, error)
+	// InvokePluginAction executes an explicit plugin UI action or loads paginated data.
+	InvokePluginAction(ctx context.Context, in *InvokePluginActionRequest, opts ...grpc.CallOption) (*InvokePluginActionResponse, error)
+	// RenderPluginTui requests an ANSI/UTF-8 terminal frame or dirty_rows diff from a
+	// plugin providing ui.tui_canvas@v1.
+	RenderPluginTui(ctx context.Context, in *RenderPluginTuiRequest, opts ...grpc.CallOption) (*RenderPluginTuiResponse, error)
+	// ListPluginBoardStatus aggregates compact semantic status rows from enabled
+	// plugins providing board.status@v1.
+	ListPluginBoardStatus(ctx context.Context, in *ListPluginBoardStatusRequest, opts ...grpc.CallOption) (*ListPluginBoardStatusResponse, error)
 }
 
 type pluginServiceClient struct {
@@ -51,15 +80,107 @@ func (c *pluginServiceClient) PreviewLink(ctx context.Context, in *PreviewLinkRe
 	return out, nil
 }
 
+func (c *pluginServiceClient) ListPlugins(ctx context.Context, in *ListPluginsRequest, opts ...grpc.CallOption) (*ListPluginsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListPluginsResponse)
+	err := c.cc.Invoke(ctx, PluginService_ListPlugins_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) SetPluginTrust(ctx context.Context, in *SetPluginTrustRequest, opts ...grpc.CallOption) (*SetPluginTrustResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetPluginTrustResponse)
+	err := c.cc.Invoke(ctx, PluginService_SetPluginTrust_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) ReadPluginAsset(ctx context.Context, in *ReadPluginAssetRequest, opts ...grpc.CallOption) (*ReadPluginAssetResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadPluginAssetResponse)
+	err := c.cc.Invoke(ctx, PluginService_ReadPluginAsset_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) GetPluginView(ctx context.Context, in *GetPluginViewRequest, opts ...grpc.CallOption) (*GetPluginViewResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetPluginViewResponse)
+	err := c.cc.Invoke(ctx, PluginService_GetPluginView_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) InvokePluginAction(ctx context.Context, in *InvokePluginActionRequest, opts ...grpc.CallOption) (*InvokePluginActionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InvokePluginActionResponse)
+	err := c.cc.Invoke(ctx, PluginService_InvokePluginAction_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) RenderPluginTui(ctx context.Context, in *RenderPluginTuiRequest, opts ...grpc.CallOption) (*RenderPluginTuiResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RenderPluginTuiResponse)
+	err := c.cc.Invoke(ctx, PluginService_RenderPluginTui_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) ListPluginBoardStatus(ctx context.Context, in *ListPluginBoardStatusRequest, opts ...grpc.CallOption) (*ListPluginBoardStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListPluginBoardStatusResponse)
+	err := c.cc.Invoke(ctx, PluginService_ListPluginBoardStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PluginServiceServer is the server API for PluginService service.
 // All implementations must embed UnimplementedPluginServiceServer
 // for forward compatibility.
 //
-// PluginService exposes link preview resolution and future plugin capabilities.
+// PluginService exposes link preview resolution, plugin discovery/trust governance,
+// sandboxed static asset reading, SDUI views/actions, board status aggregation,
+// and RustTUI differential rendering.
 type PluginServiceServer interface {
 	// PreviewLink resolves a URL via enabled plugins, built-in entity providers,
 	// or the SSRF-guarded WebPreviewService into a unified LinkCard payload.
 	PreviewLink(context.Context, *PreviewLinkRequest) (*PreviewLinkResponse, error)
+	// ListPlugins returns discovered global, workspace, and built-in plugins with
+	// runtime state, abilities, permissions, and trust status.
+	ListPlugins(context.Context, *ListPluginsRequest) (*ListPluginsResponse, error)
+	// SetPluginTrust updates user trust approval, granted permissions, or enabled state
+	// for a plugin (including hash-pinned workspace plugins under .verdor/plugins/).
+	SetPluginTrust(context.Context, *SetPluginTrustRequest) (*SetPluginTrustResponse, error)
+	// ReadPluginAsset safely serves a static asset under a plugin's ui/ directory
+	// using os.Root confinement, <= 5 MiB cap, and manifest_hash ETag negotiation.
+	ReadPluginAsset(context.Context, *ReadPluginAssetRequest) (*ReadPluginAssetResponse, error)
+	// GetPluginView retrieves a plugin's SDUI ViewDocument with (layout_hash, data_rev)
+	// caching negotiation to avoid redundant re-renders on reconnect.
+	GetPluginView(context.Context, *GetPluginViewRequest) (*GetPluginViewResponse, error)
+	// InvokePluginAction executes an explicit plugin UI action or loads paginated data.
+	InvokePluginAction(context.Context, *InvokePluginActionRequest) (*InvokePluginActionResponse, error)
+	// RenderPluginTui requests an ANSI/UTF-8 terminal frame or dirty_rows diff from a
+	// plugin providing ui.tui_canvas@v1.
+	RenderPluginTui(context.Context, *RenderPluginTuiRequest) (*RenderPluginTuiResponse, error)
+	// ListPluginBoardStatus aggregates compact semantic status rows from enabled
+	// plugins providing board.status@v1.
+	ListPluginBoardStatus(context.Context, *ListPluginBoardStatusRequest) (*ListPluginBoardStatusResponse, error)
 	mustEmbedUnimplementedPluginServiceServer()
 }
 
@@ -72,6 +193,27 @@ type UnimplementedPluginServiceServer struct{}
 
 func (UnimplementedPluginServiceServer) PreviewLink(context.Context, *PreviewLinkRequest) (*PreviewLinkResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PreviewLink not implemented")
+}
+func (UnimplementedPluginServiceServer) ListPlugins(context.Context, *ListPluginsRequest) (*ListPluginsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListPlugins not implemented")
+}
+func (UnimplementedPluginServiceServer) SetPluginTrust(context.Context, *SetPluginTrustRequest) (*SetPluginTrustResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetPluginTrust not implemented")
+}
+func (UnimplementedPluginServiceServer) ReadPluginAsset(context.Context, *ReadPluginAssetRequest) (*ReadPluginAssetResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadPluginAsset not implemented")
+}
+func (UnimplementedPluginServiceServer) GetPluginView(context.Context, *GetPluginViewRequest) (*GetPluginViewResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetPluginView not implemented")
+}
+func (UnimplementedPluginServiceServer) InvokePluginAction(context.Context, *InvokePluginActionRequest) (*InvokePluginActionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InvokePluginAction not implemented")
+}
+func (UnimplementedPluginServiceServer) RenderPluginTui(context.Context, *RenderPluginTuiRequest) (*RenderPluginTuiResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RenderPluginTui not implemented")
+}
+func (UnimplementedPluginServiceServer) ListPluginBoardStatus(context.Context, *ListPluginBoardStatusRequest) (*ListPluginBoardStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListPluginBoardStatus not implemented")
 }
 func (UnimplementedPluginServiceServer) mustEmbedUnimplementedPluginServiceServer() {}
 func (UnimplementedPluginServiceServer) testEmbeddedByValue()                       {}
@@ -112,6 +254,132 @@ func _PluginService_PreviewLink_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PluginService_ListPlugins_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListPluginsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).ListPlugins(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_ListPlugins_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).ListPlugins(ctx, req.(*ListPluginsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_SetPluginTrust_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetPluginTrustRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).SetPluginTrust(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_SetPluginTrust_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).SetPluginTrust(ctx, req.(*SetPluginTrustRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_ReadPluginAsset_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadPluginAssetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).ReadPluginAsset(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_ReadPluginAsset_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).ReadPluginAsset(ctx, req.(*ReadPluginAssetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_GetPluginView_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPluginViewRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).GetPluginView(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_GetPluginView_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).GetPluginView(ctx, req.(*GetPluginViewRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_InvokePluginAction_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InvokePluginActionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).InvokePluginAction(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_InvokePluginAction_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).InvokePluginAction(ctx, req.(*InvokePluginActionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_RenderPluginTui_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RenderPluginTuiRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).RenderPluginTui(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_RenderPluginTui_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).RenderPluginTui(ctx, req.(*RenderPluginTuiRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_ListPluginBoardStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListPluginBoardStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).ListPluginBoardStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_ListPluginBoardStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).ListPluginBoardStatus(ctx, req.(*ListPluginBoardStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PluginService_ServiceDesc is the grpc.ServiceDesc for PluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -122,6 +390,34 @@ var PluginService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "PreviewLink",
 			Handler:    _PluginService_PreviewLink_Handler,
+		},
+		{
+			MethodName: "ListPlugins",
+			Handler:    _PluginService_ListPlugins_Handler,
+		},
+		{
+			MethodName: "SetPluginTrust",
+			Handler:    _PluginService_SetPluginTrust_Handler,
+		},
+		{
+			MethodName: "ReadPluginAsset",
+			Handler:    _PluginService_ReadPluginAsset_Handler,
+		},
+		{
+			MethodName: "GetPluginView",
+			Handler:    _PluginService_GetPluginView_Handler,
+		},
+		{
+			MethodName: "InvokePluginAction",
+			Handler:    _PluginService_InvokePluginAction_Handler,
+		},
+		{
+			MethodName: "RenderPluginTui",
+			Handler:    _PluginService_RenderPluginTui_Handler,
+		},
+		{
+			MethodName: "ListPluginBoardStatus",
+			Handler:    _PluginService_ListPluginBoardStatus_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
