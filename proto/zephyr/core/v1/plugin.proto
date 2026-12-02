@@ -1,0 +1,80 @@
+syntax = "proto3";
+
+package zephyr.core.v1;
+
+option go_package = "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1;corev1";
+
+// PluginService exposes link preview resolution and future plugin capabilities.
+service PluginService {
+  // PreviewLink resolves a URL via enabled plugins, built-in entity providers,
+  // or the SSRF-guarded WebPreviewService into a unified LinkCard payload.
+  rpc PreviewLink(PreviewLinkRequest) returns (PreviewLinkResponse);
+}
+
+message PreviewLinkRequest {
+  string url = 1;
+  string workspace_id = 2;
+  string locale = 3;
+}
+
+enum PreviewLinkSource {
+  PREVIEW_LINK_SOURCE_UNSPECIFIED = 0;
+  PREVIEW_LINK_SOURCE_PLUGIN = 1;
+  PREVIEW_LINK_SOURCE_BUILTIN = 2;
+  PREVIEW_LINK_SOURCE_WEB_OG = 3;
+}
+
+enum LinkCardTemplate {
+  LINK_CARD_TEMPLATE_UNSPECIFIED = 0;
+  LINK_CARD_TEMPLATE_SUMMARY = 1;
+  LINK_CARD_TEMPLATE_REFERENCE = 2;
+  LINK_CARD_TEMPLATE_MEDIA_ROW = 3;
+  LINK_CARD_TEMPLATE_MEDIA_BANNER = 4;
+  LINK_CARD_TEMPLATE_GRID = 5;
+}
+
+enum LinkCardTone {
+  LINK_CARD_TONE_UNSPECIFIED = 0;
+  LINK_CARD_TONE_DEFAULT = 1;
+  LINK_CARD_TONE_PRIMARY = 2;
+  LINK_CARD_TONE_MUTED = 3;
+  LINK_CARD_TONE_DESTRUCTIVE = 4;
+  LINK_CARD_TONE_AMBER = 5;
+}
+
+message LinkCardBadge {
+  string text = 1;
+  LinkCardTone tone = 2;
+  string icon = 3;
+}
+
+message LinkCardField {
+  string label = 1;
+  string value = 2;
+  bool mono = 3;
+}
+
+message LinkCard {
+  LinkCardTemplate template = 1;
+  string label = 2;
+  string end = 3;
+  string title = 4;
+  string subtitle = 5;
+  string body = 6;
+  repeated LinkCardBadge badges = 7;
+  repeated LinkCardField fields = 8;
+  string media_data_url = 9;
+  uint32 media_width = 10;
+  uint32 media_height = 11;
+  string footer_text = 12;
+  string footer_icon_data_url = 13;
+  string canonical_url = 14;
+}
+
+message PreviewLinkResponse {
+  bool ok = 1;
+  PreviewLinkSource source = 2;
+  string plugin_id = 3;
+  LinkCard card = 4;
+  string failure_reason = 5;
+}

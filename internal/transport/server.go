@@ -24,7 +24,7 @@ const (
 	defaultMaxSendMsgBytes = 16 * 1024 * 1024
 )
 
-// Services bundles the 6 zephyr.core.v1 gRPC service implementations registered
+// Services bundles the zephyr.core.v1 gRPC service implementations registered
 // identically across local UDS and optional Direct TLS TCP listeners.
 type Services struct {
 	Node       corev1.NodeServiceServer
@@ -33,6 +33,7 @@ type Services struct {
 	Background corev1.BackgroundServiceServer
 	Workspace  corev1.WorkspaceServiceServer
 	Config     corev1.ConfigServiceServer
+	Plugin     corev1.PluginServiceServer
 }
 
 // RegisterAllServices binds all non-nil zephyr.core.v1 service implementations onto s.
@@ -54,6 +55,9 @@ func RegisterAllServices(s *grpc.Server, svcs Services) {
 	}
 	if svcs.Config != nil {
 		corev1.RegisterConfigServiceServer(s, svcs.Config)
+	}
+	if svcs.Plugin != nil {
+		corev1.RegisterPluginServiceServer(s, svcs.Plugin)
 	}
 }
 

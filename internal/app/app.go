@@ -18,6 +18,7 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/background"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/daemon"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/preview"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/transport"
 )
@@ -55,6 +56,7 @@ type RuntimeDeps struct {
 	// Optional service overrides (when nil, default adapters built on contracts are used).
 	WorkspaceServer corev1.WorkspaceServiceServer
 	ConfigServer    corev1.ConfigServiceServer
+	PluginServer    corev1.PluginServiceServer
 }
 
 // Runtime orchestrates ZephyrDaemon over bamboo-base/application/v2.
@@ -272,6 +274,10 @@ func (r *Runtime) Run(ctx context.Context) error {
 	if cfgServer == nil {
 		cfgServer = daemon.NewConfigServer(r.deps.Config, r.deps.Store)
 	}
+	pluginServer := r.deps.PluginServer
+	if pluginServer == nil {
+		pluginServer = daemon.NewPluginServer(preview.NewService())
+	}
 
 	svcs := transport.Services{
 		Node: daemon.NewNodeServer(daemon.NodeServerConfig{
@@ -288,6 +294,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 		Background: r.background,
 		Workspace:  wsServer,
 		Config:     cfgServer,
+		Plugin:     pluginServer,
 	}
 
 	// 3. Assemble bamboo-base/application/v2 graph.
