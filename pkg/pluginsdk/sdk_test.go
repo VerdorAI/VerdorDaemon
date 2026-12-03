@@ -8,8 +8,12 @@ import (
 	pluginv1 "github.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1"
 )
 
+// ==============================
+// 测试桩实现
+// ==============================
+
 type stubViewProvider struct {
-	rev uint64
+	rev uint64 // 当前视图数据版本号，用于模拟服务端数据更新
 }
 
 func (p *stubViewProvider) GetView(_ context.Context, _ *HostClient, req *pluginv1.GetViewRequest) (*pluginv1.GetViewResponse, error) {
@@ -33,6 +37,10 @@ func (p *stubViewProvider) GetView(_ context.Context, _ *HostClient, req *plugin
 func (p *stubViewProvider) InvokeAction(_ context.Context, _ *HostClient, _ *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
 	return &pluginv1.InvokeActionResponse{Ok: true}, nil
 }
+
+// ==============================
+// 单元测试用例
+// ==============================
 
 func TestHandshakeLineRoundTrip(t *testing.T) {
 	line := FormatHandshakeLine("unix", "/tmp/p-demo-123.sock")
@@ -78,7 +86,7 @@ func TestServerViewCachingNegotiation(t *testing.T) {
 
 	hash := first.GetDocument().GetLayoutHash()
 
-	// Same layout_hash and same data_rev -> NOT_MODIFIED
+	// 布局哈希与数据版本号均一致时，应直接返回 NOT_MODIFIED。
 	second, err := srv.GetView(ctx, &pluginv1.GetViewRequest{
 		ViewId:          "main",
 		KnownLayoutHash: hash,
@@ -91,7 +99,7 @@ func TestServerViewCachingNegotiation(t *testing.T) {
 		t.Fatalf("expected NOT_MODIFIED when hash and rev match, got %+v", second)
 	}
 
-	// Same layout_hash, newer data_rev -> layout_unchanged=true with root stripped
+	// 布局哈希一致但数据版本号更新时，应标记 layout_unchanged=true 并剥离 root 节点。
 	vp.rev = 2
 	third, err := srv.GetView(ctx, &pluginv1.GetViewRequest{
 		ViewId:          "main",

@@ -13,22 +13,26 @@ import (
 
 var _ corev1.WorkspaceServiceServer = (*WorkspaceServiceHandler)(nil)
 
-// CapabilitiesResolver resolves HarnessCapabilities for a given session_id so
-// WorkspaceService.ListCommands can filter slash commands honestly by capability.
+// ==============================
+// 导出 gRPC 服务处理器与能力解析器
+// ==============================
+
+// CapabilitiesResolver 根据 session_id 查询对应的 [corev1.HarnessCapabilities]，
+// 供 [WorkspaceServiceHandler.ListCommands] 按当前引擎能力过滤可用斜杠命令。
 type CapabilitiesResolver func(ctx context.Context, sessionID string) (*corev1.HarnessCapabilities, error)
 
-// WorkspaceServiceHandler implements zephyr.core.v1.WorkspaceServiceServer.
+// WorkspaceServiceHandler 实现 [corev1.WorkspaceServiceServer] gRPC 接口。
 type WorkspaceServiceHandler struct {
-	corev1.UnimplementedWorkspaceServiceServer
+	corev1.UnimplementedWorkspaceServiceServer // 嵌入默认未实现桩以保障前向兼容
 
-	manager     contracts.WorkspaceManager
-	capResolver CapabilitiesResolver
+	manager     contracts.WorkspaceManager // 工作区目录、Git、Worktree 与技能管理器
+	capResolver CapabilitiesResolver       // 可选的会话能力解析回调，为 nil 时返回全部内置命令
 }
 
-// NewWorkspaceServiceHandler creates a WorkspaceService gRPC handler.
-// capResolver may be nil; when provided, ListCommands queries session capabilities
-// to filter unsupported slash commands (e.g. omitting /undo and /redo when
-// SupportsCheckpointUndo is false).
+// NewWorkspaceServiceHandler 创建基于 manager 与 capResolver 的 [WorkspaceServiceHandler] 实例。
+//
+// capResolver 允许为 nil；若非 nil，[WorkspaceServiceHandler.ListCommands]
+// 将查询指定会话的能力集合并隐藏不支持的斜杠命令（例如在 SupportsCheckpointUndo 为 false 时省略 /undo 与 /redo）。
 func NewWorkspaceServiceHandler(manager contracts.WorkspaceManager, capResolver CapabilitiesResolver) *WorkspaceServiceHandler {
 	return &WorkspaceServiceHandler{
 		manager:     manager,
@@ -36,6 +40,7 @@ func NewWorkspaceServiceHandler(manager contracts.WorkspaceManager, capResolver 
 	}
 }
 
+// CompleteMention 校验请求并委托底层工作区管理器返回排序后的 @mention 文件候选列表。
 func (h *WorkspaceServiceHandler) CompleteMention(ctx context.Context, req *corev1.CompleteMentionRequest) (*corev1.CompleteMentionResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
@@ -50,6 +55,7 @@ func (h *WorkspaceServiceHandler) CompleteMention(ctx context.Context, req *core
 	return &corev1.CompleteMentionResponse{Candidates: candidates}, nil
 }
 
+// GetGitStatus 校验工作区路径并返回指定仓库的 Git 状态与文件变更摘要。
 func (h *WorkspaceServiceHandler) GetGitStatus(ctx context.Context, req *corev1.GetGitStatusRequest) (*corev1.GetGitStatusResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
@@ -64,6 +70,7 @@ func (h *WorkspaceServiceHandler) GetGitStatus(ctx context.Context, req *corev1.
 	return resp, nil
 }
 
+// ListWorktrees 校验工作区路径并返回关联的所有 Git worktree 信息列表。
 func (h *WorkspaceServiceHandler) ListWorktrees(ctx context.Context, req *corev1.ListWorktreesRequest) (*corev1.ListWorktreesResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
@@ -78,6 +85,7 @@ func (h *WorkspaceServiceHandler) ListWorktrees(ctx context.Context, req *corev1
 	return &corev1.ListWorktreesResponse{Worktrees: wts}, nil
 }
 
+// CreateWorktree 校验请求参数并为工作区创建隔离的 Git worktree。
 func (h *WorkspaceServiceHandler) CreateWorktree(ctx context.Context, req *corev1.CreateWorktreeRequest) (*corev1.CreateWorktreeResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
@@ -92,6 +100,7 @@ func (h *WorkspaceServiceHandler) CreateWorktree(ctx context.Context, req *corev
 	return &corev1.CreateWorktreeResponse{Worktree: wt}, nil
 }
 
+// RemoveWorktree 校验请求参数并移除工作区关联的非主 Git worktree。
 func (h *WorkspaceServiceHandler) RemoveWorktree(ctx context.Context, req *corev1.RemoveWorktreeRequest) (*corev1.RemoveWorktreeResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
@@ -105,6 +114,7 @@ func (h *WorkspaceServiceHandler) RemoveWorktree(ctx context.Context, req *corev
 	return &corev1.RemoveWorktreeResponse{Removed: true}, nil
 }
 
+// ListSkills 扫描并返回用户级与可选工作区项目级可用技能列表。
 func (h *WorkspaceServiceHandler) ListSkills(ctx context.Context, req *corev1.ListSkillsRequest) (*corev1.ListSkillsResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
@@ -120,26 +130,8 @@ func (h *WorkspaceServiceHandler) ListSkills(ctx context.Context, req *corev1.Li
 	return &corev1.ListSkillsResponse{Skills: skills}, nil
 }
 
-type slashCommandSpec struct {
-	name            string
-	description     string
-	usage           string
-	requiresCheckpt bool
-	requiresCatalog bool
-}
-
-var builtinSlashCommands = []slashCommandSpec{
-	{name: "/compact", description: "Compact session conversation history to free context window", usage: "/compact [instructions]"},
-	{name: "/undo", description: "Revert the last workspace file checkpoint", usage: "/undo [steps]", requiresCheckpt: true},
-	{name: "/redo", description: "Re-apply a previously undone workspace checkpoint", usage: "/redo [steps]", requiresCheckpt: true},
-	{name: "/model", description: "Switch active model provider and model ID", usage: "/model <provider>/<model_id>", requiresCatalog: true},
-	{name: "/permission", description: "View or change session tool permission mode", usage: "/permission [default|plan|bypass]"},
-	{name: "/status", description: "Show current session, harness, worktree, and model status", usage: "/status"},
-	{name: "/cost", description: "Show cumulative token usage and estimated USD cost", usage: "/cost"},
-	{name: "/clear", description: "Clear active conversation view", usage: "/clear"},
-	{name: "/help", description: "List available slash commands", usage: "/help"},
-}
-
+// ListCommands 返回内置斜杠命令清单；若提供非空 session_id 且配置了 [CapabilitiesResolver]，
+// 则根据会话所属 Harness 的能力按需过滤检查点回滚与核心模型目录相关命令。
 func (h *WorkspaceServiceHandler) ListCommands(ctx context.Context, req *corev1.ListCommandsRequest) (*corev1.ListCommandsResponse, error) {
 	var caps *corev1.HarnessCapabilities
 	if req != nil && strings.TrimSpace(req.GetSessionId()) != "" && h.capResolver != nil {
@@ -168,6 +160,30 @@ func (h *WorkspaceServiceHandler) ListCommands(ctx context.Context, req *corev1.
 		})
 	}
 	return &corev1.ListCommandsResponse{Commands: cmds}, nil
+}
+
+// ==============================
+// 私有斜杠命令定义与错误映射
+// ==============================
+
+type slashCommandSpec struct {
+	name            string // 斜杠命令名称（如 "/help"）
+	description     string // 展示给客户端的命令功能说明
+	usage           string // 命令用法模板字符串
+	requiresCheckpt bool   // 是否依赖 Harness 检查点回滚能力
+	requiresCatalog bool   // 是否依赖内核模型目录切换能力
+}
+
+var builtinSlashCommands = []slashCommandSpec{
+	{name: "/compact", description: "Compact session conversation history to free context window", usage: "/compact [instructions]"},
+	{name: "/undo", description: "Revert the last workspace file checkpoint", usage: "/undo [steps]", requiresCheckpt: true},
+	{name: "/redo", description: "Re-apply a previously undone workspace checkpoint", usage: "/redo [steps]", requiresCheckpt: true},
+	{name: "/model", description: "Switch active model provider and model ID", usage: "/model <provider>/<model_id>", requiresCatalog: true},
+	{name: "/permission", description: "View or change session tool permission mode", usage: "/permission [default|plan|bypass]"},
+	{name: "/status", description: "Show current session, harness, worktree, and model status", usage: "/status"},
+	{name: "/cost", description: "Show cumulative token usage and estimated USD cost", usage: "/cost"},
+	{name: "/clear", description: "Clear active conversation view", usage: "/clear"},
+	{name: "/help", description: "List available slash commands", usage: "/help"},
 }
 
 func mapWorkspaceError(err error) error {

@@ -15,77 +15,57 @@ import (
 	"time"
 )
 
-const (
-	defaultImageTimeout   = 2500 * time.Millisecond
-	maxImageBytes         = 512 * 1024 // 512 KiB hard limit
-	maxImageRedirects     = 2
-	maxImageDimension     = 4096
-	defaultImageCacheCap  = 128
-	defaultImageCacheTTL  = 15 * time.Minute
-	defaultPreviewUA      = "VerdorPreview/1.0"
-)
+// ==============================
+// 导出图片代理错误、结果与配置选项
+// ==============================
 
+// 图片代理校验失败返回的哨兵错误。
 var (
-	ErrImageTooLarge        = errors.New("preview: image exceeds 512 KiB limit")
-	ErrUnsupportedImageType = errors.New("preview: unsupported image magic header")
-	ErrInvalidImageBounds   = errors.New("preview: image dimensions out of allowed range")
+	ErrImageTooLarge        = errors.New("preview: image exceeds 512 KiB limit")           // 图片响应体字节数超过 512 KiB 上限。
+	ErrUnsupportedImageType = errors.New("preview: unsupported image magic header")        // 图片二进制魔数不是 PNG、JPEG 或 WebP（或头解析失败）。
+	ErrInvalidImageBounds   = errors.New("preview: image dimensions out of allowed range") // 图片宽或高小于等于 0 或超过 4096 像素限制。
 )
 
-var pngMagic = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
-
-// ProxiedImage holds a validated, base64-encoded image safe for rendering in data: URLs.
+// ProxiedImage 保存通过魔数、体积与尺寸校验并编码为 base64 data URL 的安全图片结果。
 type ProxiedImage struct {
-	DataURL  string
-	Width    uint32
-	Height   uint32
-	MIMEType string
+	DataURL  string // 可直接用于前端安全渲染的 data:<mime>;base64,... 字符串
+	Width    uint32 // 解码得到的图片像素宽度
+	Height   uint32 // 解码得到的图片像素高度
+	MIMEType string // 由魔数嗅探确定的标准 MIME 类型（image/png、image/jpeg 或 image/webp）
 }
 
-// ImageProxyOption configures CardImageProxy (production defaults have zero SSRF exemptions).
+// ImageProxyOption 用于定制 [CardImageProxy] 行为（生产默认配置零 SSRF 豁免）。
 type ImageProxyOption func(*CardImageProxy)
 
-// WithImageHTTPClientForTest injects a custom HTTP client for isolated tests.
+// WithImageHTTPClientForTest 注入自定义 HTTP 客户端，仅用于隔离单元测试。
 func WithImageHTTPClientForTest(client *http.Client) ImageProxyOption {
 	return func(p *CardImageProxy) {
 		p.client = client
 	}
 }
 
-// WithImageAllowPrivateForTest relaxes URL/IP SSRF guards for local httptest servers only.
+// WithImageAllowPrivateForTest 放宽 URL 与 IP 的 SSRF 限制，仅用于访问本地 httptest 服务。
 func WithImageAllowPrivateForTest() ImageProxyOption {
 	return func(p *CardImageProxy) {
 		p.allowPrivateForTest = true
 	}
 }
 
-func withImageNetHooks(resolver ipResolver, dialRaw dialFunc) ImageProxyOption {
-	return func(p *CardImageProxy) {
-		p.resolver = resolver
-		p.dialRaw = dialRaw
-	}
-}
-
-func withImageClock(nowFn func() time.Time) ImageProxyOption {
-	return func(p *CardImageProxy) {
-		p.nowFn = nowFn
-	}
-}
-
-// CardImageProxy fetches remote card images under strict SSRF, size, magic-header,
-// and dimension guards, encoding valid PNG/JPEG/WebP bytes as base64 data URLs.
+// CardImageProxy 在严格的 SSRF、大小（512 KiB）、二进制魔数与尺寸（4096px）
+// 校验下抓取远端卡片图片，并将合法的 PNG/JPEG/WebP 字节流编码为 base64 data URL。
 type CardImageProxy struct {
-	client              *http.Client
-	cache               *ttlLRU[string, ProxiedImage]
-	timeout             time.Duration
-	cacheTTL            time.Duration
-	userAgent           string
-	allowPrivateForTest bool
-	resolver            ipResolver
-	dialRaw             dialFunc
-	nowFn               func() time.Time
+	client              *http.Client                  // 执行图片抓取的 HTTP 客户端
+	cache               *ttlLRU[string, ProxiedImage] // 15 分钟过期的并发安全 LRU 图片缓存
+	timeout             time.Duration                 // 单次图片抓取请求超时时间
+	cacheTTL            time.Duration                 // 成功图片在 LRU 中的缓存有效期
+	userAgent           string                        // 发起图片请求时附带的 User-Agent 头
+	allowPrivateForTest bool                          // 测试专用私网豁免标志
+	resolver            ipResolver                    // 可选的自定义 DNS 解析钩子
+	dialRaw             dialFunc                      // 可选的自定义拨号钩子
+	nowFn               func() time.Time              // 可选的时钟注入函数，用于确定性测试过期行为
 }
 
-// NewCardImageProxy constructs a CardImageProxy with strict SSRF defaults.
+// NewCardImageProxy 构造遵循生产级 SSRF 默认策略的 [CardImageProxy]。
 func NewCardImageProxy(opts ...ImageProxyOption) *CardImageProxy {
 	p := &CardImageProxy{
 		timeout:   defaultImageTimeout,
@@ -110,8 +90,10 @@ func NewCardImageProxy(opts ...ImageProxyOption) *CardImageProxy {
 	return p
 }
 
-// Fetch retrieves rawURL, verifies its PNG/JPEG/WebP magic bytes and dimensions,
-// and returns a base64 data URL cached for 15 minutes.
+// Fetch 抓取 rawURL 指向的远端图片，校验其 PNG/JPEG/WebP 魔数与像素尺寸上限，
+// 并返回缓存 15 分钟的 base64 data URL 结果。
+//
+// 当未启用测试豁免时，rawURL 须通过 [ValidatePreviewableWebURL] 检查，否则直接返回对应 SSRF 错误。
 func (p *CardImageProxy) Fetch(ctx context.Context, rawURL string) (ProxiedImage, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -153,7 +135,7 @@ func (p *CardImageProxy) Fetch(ctx context.Context, rawURL string) (ProxiedImage
 		return ProxiedImage{}, fmt.Errorf("preview: image http status %d", resp.StatusCode)
 	}
 
-	// Read at most maxImageBytes+1 so any payload exceeding 512 KiB is rejected cleanly.
+	// 最多读取 maxImageBytes+1 字节，确保任何超出 512 KiB 的载荷都能被干净拦截。
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
 	if err != nil {
 		return ProxiedImage{}, err
@@ -188,7 +170,36 @@ func (p *CardImageProxy) Fetch(ctx context.Context, rawURL string) (ProxiedImage
 	return img, nil
 }
 
-// detectImageMIME strictly inspects binary magic headers; Content-Type is never trusted.
+// ==============================
+// 私有图片限制常量、测试钩子与魔数解码
+// ==============================
+
+const (
+	defaultImageTimeout  = 2500 * time.Millisecond // 图片代理单次请求超时时间
+	maxImageBytes        = 512 * 1024              // 允许代理的最大图片字节数（512 KiB）
+	maxImageRedirects    = 2                       // 图片抓取允许跟随的最大重定向跳数
+	maxImageDimension    = 4096                    // 允许的单个维度（宽或高）最大像素值
+	defaultImageCacheCap = 128                     // 图片 LRU 缓存容量上限
+	defaultImageCacheTTL = 15 * time.Minute        // 成功代理图片的缓存有效期
+	defaultPreviewUA     = "VerdorPreview/1.0"     // 预览服务统一使用的 User-Agent 标识
+)
+
+var pngMagic = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+func withImageNetHooks(resolver ipResolver, dialRaw dialFunc) ImageProxyOption {
+	return func(p *CardImageProxy) {
+		p.resolver = resolver
+		p.dialRaw = dialRaw
+	}
+}
+
+func withImageClock(nowFn func() time.Time) ImageProxyOption {
+	return func(p *CardImageProxy) {
+		p.nowFn = nowFn
+	}
+}
+
+// detectImageMIME 严格基于二进制魔数识别图片类型，绝不信任响应头中的 Content-Type。
 func detectImageMIME(data []byte) (string, bool) {
 	if len(data) >= len(pngMagic) && bytes.Equal(data[:len(pngMagic)], pngMagic) {
 		return "image/png", true
@@ -223,7 +234,7 @@ func decodeImageDimensions(mimeType string, data []byte) (int, int, error) {
 	}
 }
 
-// decodeWebPDimensions parses VP8 (lossy), VP8L (lossless), and VP8X (extended) headers without external deps.
+// decodeWebPDimensions 无外部依赖地解析 VP8（有损）、VP8L（无损）与 VP8X（扩展）头部的宽高信息。
 func decodeWebPDimensions(data []byte) (int, int, error) {
 	if len(data) < 20 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
 		return 0, 0, ErrUnsupportedImageType
@@ -232,7 +243,7 @@ func decodeWebPDimensions(data []byte) (int, int, error) {
 	chunkType := string(data[12:16])
 	switch chunkType {
 	case "VP8 ":
-		// Simple lossy bitstream: chunk payload starts at offset 20; 3-byte frame tag + 3-byte start code 0x9d 0x01 0x2a.
+		// 简单有损码流：块负载从偏移 20 开始，含 3 字节帧标签与 3 字节起始码 0x9d 0x01 0x2a。
 		if len(data) < 30 {
 			return 0, 0, ErrUnsupportedImageType
 		}
@@ -244,7 +255,7 @@ func decodeWebPDimensions(data []byte) (int, int, error) {
 		return width, height, nil
 
 	case "VP8L":
-		// Lossless bitstream: signature 0x2f at offset 20, followed by 28-bit packed (width-1, height-1).
+		// 无损码流：偏移 20 为 0x2f 签名，紧随 28 位打包的 (width-1, height-1)。
 		if len(data) < 25 || data[20] != 0x2f {
 			return 0, 0, ErrUnsupportedImageType
 		}
@@ -254,7 +265,7 @@ func decodeWebPDimensions(data []byte) (int, int, error) {
 		return width, height, nil
 
 	case "VP8X":
-		// Extended format: 4-byte flags at 20..23, 24-bit (width-1) at 24..26, 24-bit (height-1) at 27..29.
+		// 扩展格式：偏移 20..23 为标志位，24..26 为 24 位 (width-1)，27..29 为 24 位 (height-1)。
 		if len(data) < 30 {
 			return 0, 0, ErrUnsupportedImageType
 		}

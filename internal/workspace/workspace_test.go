@@ -58,7 +58,7 @@ func TestValidateRootAndCompleteMention(t *testing.T) {
 	mgr := NewManager(WithDaemonDir(t.TempDir()))
 	ctx := context.Background()
 
-	// Invalid roots.
+	// 非法工作区路径校验。
 	if _, err := mgr.ValidateRoot(ctx, "relative/path"); !errors.Is(err, contracts.ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for relative root, got %v", err)
 	}
@@ -66,7 +66,7 @@ func TestValidateRootAndCompleteMention(t *testing.T) {
 		t.Fatalf("expected ErrNotFound for missing root, got %v", err)
 	}
 
-	// Build files including skipped dirs (.git, node_modules, dist).
+	// 构造包含应被跳过的依赖/构建目录（.git、node_modules、dist）的测试文件树。
 	for _, rel := range []string{
 		"cmd/main.go",
 		"internal/auth/handler.go",
@@ -93,7 +93,7 @@ func TestValidateRootAndCompleteMention(t *testing.T) {
 		t.Fatalf("expected internal/auth/handler.go as top candidate, got %+v", cands)
 	}
 
-	// Ensure skipped directories never appear.
+	// 确认忽略目录中的文件不会泄露到补全候选中。
 	allCands, err := mgr.CompleteMention(ctx, ws, "", 100)
 	if err != nil {
 		t.Fatalf("CompleteMention(empty) failed: %v", err)
@@ -109,7 +109,7 @@ func TestGitStatusAndWorktreeLifecycle(t *testing.T) {
 	ctx := context.Background()
 	mgr := NewManager(WithDaemonDir(t.TempDir()))
 
-	// Non-git directory gracefully reports IsGitRepo=false.
+	// 非 Git 目录应优雅返回 IsGitRepo=false。
 	nonGitDir := t.TempDir()
 	st, err := mgr.GitStatus(ctx, nonGitDir)
 	if err != nil {
@@ -119,7 +119,7 @@ func TestGitStatusAndWorktreeLifecycle(t *testing.T) {
 		t.Fatal("expected IsGitRepo=false for non-git directory")
 	}
 
-	// Real temp git repository.
+	// 真实临时 Git 仓库。
 	repo := initTempGitRepo(t)
 	st, err = mgr.GitStatus(ctx, repo)
 	if err != nil {
@@ -129,7 +129,7 @@ func TestGitStatusAndWorktreeLifecycle(t *testing.T) {
 		t.Fatalf("unexpected clean git status: %+v", st)
 	}
 
-	// Modify a tracked file and add an untracked file.
+	// 修改已追踪文件并新增未追踪文件。
 	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# Updated\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestGitStatusAndWorktreeLifecycle(t *testing.T) {
 		t.Fatalf("expected dirty status with >= 2 changes, got %+v", st)
 	}
 
-	// Create isolated worktree on a new branch.
+	// 基于新分支创建隔离 worktree。
 	wt, err := mgr.CreateWorktree(ctx, repo, "feat/isolated", "", "")
 	if err != nil {
 		t.Fatalf("CreateWorktree failed: %v", err)
@@ -158,7 +158,7 @@ func TestGitStatusAndWorktreeLifecycle(t *testing.T) {
 		t.Fatalf("ListWorktrees = (%d, %v), want 2", len(wts), err)
 	}
 
-	// Make worktree dirty and verify RemoveWorktree(force=false) rejects with ErrDirtyWorktree.
+	// 写入未提交文件，验证 RemoveWorktree(force=false) 返回 ErrDirtyWorktree。
 	dirtyFile := filepath.Join(wt.GetPath(), "wip.go")
 	if err := os.WriteFile(dirtyFile, []byte("package wip\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -169,17 +169,17 @@ func TestGitStatusAndWorktreeLifecycle(t *testing.T) {
 	if err := mgr.RemoveWorktree(ctx, repo, wt.GetPath(), false); !errors.Is(err, contracts.ErrDirtyWorktree) {
 		t.Fatalf("expected ErrDirtyWorktree on non-force removal, got %v", err)
 	}
-	// Directory must still exist intact.
+	// 被拒绝移除后，工作树目录与文件必须完好保留。
 	if _, err := os.Stat(dirtyFile); err != nil {
 		t.Fatalf("dirty worktree file should remain after refused removal: %v", err)
 	}
 
-	// Refusing to remove main worktree.
+	// 拒绝移除主 worktree。
 	if err := mgr.RemoveWorktree(ctx, repo, repo, true); !errors.Is(err, contracts.ErrPreconditionFailed) {
 		t.Fatalf("expected ErrPreconditionFailed when removing main worktree, got %v", err)
 	}
 
-	// Force removal succeeds.
+	// 强制移除应成功。
 	if err := mgr.RemoveWorktree(ctx, repo, wt.GetPath(), true); err != nil {
 		t.Fatalf("RemoveWorktree(force=true) failed: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestListSkillsAndWorkspaceGRPCHandler(t *testing.T) {
 	daemonDir := t.TempDir()
 	repo := initTempGitRepo(t)
 
-	// Create user-level and project-level SKILL.md files.
+	// 创建用户级与项目级 SKILL.md 文件。
 	userSkill := filepath.Join(daemonDir, "skills", "code-review", "SKILL.md")
 	projSkill := filepath.Join(repo, ".zephyr", "skills", "deploy-check", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(userSkill), 0o700); err != nil {
@@ -226,7 +226,7 @@ func TestListSkillsAndWorkspaceGRPCHandler(t *testing.T) {
 
 	handler := NewWorkspaceServiceHandler(mgr, capResolver)
 
-	// ListSkills RPC.
+	// ListSkills RPC 验证。
 	skillsResp, err := handler.ListSkills(ctx, &corev1.ListSkillsRequest{WorkspaceRoot: repo})
 	if err != nil {
 		t.Fatalf("ListSkills RPC failed: %v", err)
@@ -241,7 +241,7 @@ func TestListSkillsAndWorkspaceGRPCHandler(t *testing.T) {
 		t.Fatalf("unexpected second skill: %+v", skillsResp.GetSkills()[1])
 	}
 
-	// ListCommands RPC filtered by HarnessCapabilities.
+	// 按 HarnessCapabilities 过滤 ListCommands RPC 返回值。
 	bambooCmds, err := handler.ListCommands(ctx, &corev1.ListCommandsRequest{SessionId: "sess-bamboo"})
 	if err != nil {
 		t.Fatalf("ListCommands(bamboo) failed: %v", err)
@@ -269,7 +269,7 @@ func TestListSkillsAndWorkspaceGRPCHandler(t *testing.T) {
 		t.Fatalf("expected common commands /help and /status for claude session")
 	}
 
-	// Exercise remaining RPCs through gRPC handler.
+	// 通过 gRPC 处理器调用其余工作区 RPC。
 	if _, err := handler.CompleteMention(ctx, &corev1.CompleteMentionRequest{WorkspaceRoot: repo, Query: "auth"}); err != nil {
 		t.Fatalf("CompleteMention RPC failed: %v", err)
 	}

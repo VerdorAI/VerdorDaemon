@@ -6,19 +6,23 @@ import (
 	"time"
 )
 
+// ==============================
+// 私有带过期时间并发安全 LRU 缓存
+// ==============================
+
 type lruEntry[K comparable, V any] struct {
-	key       K
-	value     V
-	expiresAt time.Time
+	key       K         // 缓存项对应的检索键
+	value     V         // 缓存项保存的值
+	expiresAt time.Time // 该缓存项的绝对过期时间点
 }
 
-// ttlLRU is a concurrency-safe LRU cache with per-entry expiration.
+// ttlLRU 是带条目级 TTL 的并发安全泛型 LRU 缓存。
 type ttlLRU[K comparable, V any] struct {
-	mu       sync.Mutex
-	capacity int
-	now      func() time.Time
-	items    map[K]*list.Element
-	order    *list.List
+	mu       sync.Mutex          // 保护 items 与 order 并发访问的互斥锁
+	capacity int                 // 最大可容纳缓存项数量（<=0 时禁用写入）
+	now      func() time.Time    // 当前时钟源（默认 time.Now）
+	items    map[K]*list.Element // 键到链表节点的 O(1) 查找索引
+	order    *list.List          // 维护最近访问顺序的双向链表（队头最新、队尾最旧）
 }
 
 func newTTLLRU[K comparable, V any](capacity int, nowFn func() time.Time) *ttlLRU[K, V] {
@@ -33,7 +37,7 @@ func newTTLLRU[K comparable, V any](capacity int, nowFn func() time.Time) *ttlLR
 	}
 }
 
-// Get returns a non-expired cached value and refreshes its recency.
+// Get 返回未过期的缓存值并将其移至最近使用队头；若条目不存在或已过期则清理并返回零值与 false。
 func (c *ttlLRU[K, V]) Get(key K) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -52,7 +56,7 @@ func (c *ttlLRU[K, V]) Get(key K) (V, bool) {
 	return entry.value, true
 }
 
-// Set inserts or updates key with the given TTL, evicting the least-recently used item when full.
+// Set 插入或刷新指定 key 的缓存值及 ttl；超出容量上限时从队尾逐出最久未使用的条目。
 func (c *ttlLRU[K, V]) Set(key K, val V, ttl time.Duration) {
 	if c.capacity <= 0 || ttl <= 0 {
 		return
@@ -87,14 +91,14 @@ func (c *ttlLRU[K, V]) Set(key K, val V, ttl time.Duration) {
 	c.items[key] = elem
 }
 
-// Len returns the current number of stored entries (including unexpired ones).
+// Len 返回当前链表中存储的条目数量（含尚未被惰性淘汰的已过期条目）。
 func (c *ttlLRU[K, V]) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.order.Len()
 }
 
-// Clear drops all cached entries.
+// Clear 清空全部缓存条目并重置内部索引结构。
 func (c *ttlLRU[K, V]) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()

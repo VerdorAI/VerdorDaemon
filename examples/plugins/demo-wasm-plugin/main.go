@@ -1,11 +1,5 @@
 //go:build wasm
 
-// Reference single-file WASM plugin compiled with standard Go:
-//
-//	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags="-s -w" -o wasm/plugin.wasm .
-//
-// Uses a minimal zero-reflection Protobuf wire encoder/decoder so the compiled
-// single-file plugin.wasm stays tiny and starts in milliseconds under wazero.
 package main
 
 import (
@@ -16,11 +10,20 @@ import (
 	"unsafe"
 )
 
+// ==============================
+// 宿主导入函数与线性内存分配桥
+// ==============================
+
 //go:wasmimport verdor host_http_fetch
 func hostHTTPFetch(reqPtr, reqLen uint32) uint64
 
+// allocStore 保持当前由 verdorAlloc 分配且尚未被 verdorFree 释放的切片引用，
+// 防止 Go 垃圾回收器在宿主或插件跨越 ABI 读写线性内存期间回收底层缓冲区。
 var allocStore = map[uint32][]byte{}
 
+// verdorAlloc 在 WASM 线性内存中分配 size 字节并返回基地址指针。
+// 当 size 为 0 时返回 0。
+//
 //go:wasmexport verdor_alloc
 func verdorAlloc(size uint32) uint32 {
 	if size == 0 {
@@ -32,6 +35,8 @@ func verdorAlloc(size uint32) uint32 {
 	return ptr
 }
 
+// verdorFree 释放先前由 verdorAlloc 分配的内存块引用以便垃圾回收。
+//
 //go:wasmexport verdor_free
 func verdorFree(ptr, _ uint32) {
 	delete(allocStore, ptr)
@@ -53,7 +58,9 @@ func packBytes(raw []byte) uint64 {
 	return (uint64(ptr) << 32) | uint64(len(raw))
 }
 
-// --- Minimal Protobuf wire helpers (zero reflection, 100% verdor.plugin.v1 compatible) ---
+// ==============================
+// 零反射 Protobuf 线协议辅助函数
+// ==============================
 
 func appendTag(dst []byte, fieldNum uint32, wireType byte) []byte {
 	return binary.AppendUvarint(dst, uint64(fieldNum)<<3|uint64(wireType))
@@ -134,6 +141,10 @@ func walkFields(data []byte, fn func(fieldNum uint32, wireType byte, val []byte,
 	}
 }
 
+// ==============================
+// 宿主代理调用与 SDUI 节点编码
+// ==============================
+
 func callHostHTTP(url string) (statusCode int32, body string, errMsg string) {
 	var req []byte
 	req = appendString(req, 1, "GET")
@@ -178,6 +189,13 @@ func encodeViewNode(id, kind, label, text, tone, actionID string, children [][]b
 	return out
 }
 
+// ==============================
+// WASM 导出插件能力入口
+// ==============================
+
+// verdorCallTool 处理来自 VerdorDaemon 的 ai.tools@v1 调用请求。
+// 解析输入 JSON 后返回文本统计结果，并在配置 fetchUrl 时经宿主代理执行 HTTP GET 请求。
+//
 //go:wasmexport verdor_call_tool
 func verdorCallTool(reqPtr, reqLen uint32) uint64 {
 	var inputJSON string
@@ -188,8 +206,8 @@ func verdorCallTool(reqPtr, reqLen uint32) uint64 {
 	})
 
 	var in struct {
-		Text     string `json:"text"`
-		FetchURL string `json:"fetchUrl"`
+		Text     string `json:"text"`     // 待统计单词与字符数的文本内容
+		FetchURL string `json:"fetchUrl"` // 可选的受控外部请求 URL
 	}
 	_ = json.Unmarshal([]byte(inputJSON), &in)
 
@@ -212,6 +230,8 @@ func verdorCallTool(reqPtr, reqLen uint32) uint64 {
 	return packBytes(resp)
 }
 
+// verdorGetView 构建并返回 WASM 零信任沙箱演示界面对应的 ui.sdui@v1 视图文档。
+//
 //go:wasmexport verdor_get_view
 func verdorGetView(reqPtr, reqLen uint32) uint64 {
 	viewID := "main"
@@ -239,6 +259,8 @@ func verdorGetView(reqPtr, reqLen uint32) uint64 {
 	return packBytes(resp)
 }
 
+// verdorInvokeAction 处理来自 SDUI 界面的交互动作并返回确认 JSON 负载。
+//
 //go:wasmexport verdor_invoke_action
 func verdorInvokeAction(reqPtr, reqLen uint32) uint64 {
 	var actionID string
@@ -253,6 +275,9 @@ func verdorInvokeAction(reqPtr, reqLen uint32) uint64 {
 	return packBytes(resp)
 }
 
+// verdorResolveLinkCard 匹配 https://wasm.verdor.dev/notes/ 前缀并构造 link.card@v1 摘要卡片。
+// 未匹配前缀时返回 0。
+//
 //go:wasmexport verdor_resolve_link_card
 func verdorResolveLinkCard(reqPtr, reqLen uint32) uint64 {
 	var rawURL string

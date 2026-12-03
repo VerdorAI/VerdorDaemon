@@ -11,25 +11,29 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 )
 
-// TrustEvaluation summarizes the resolved trust and permission state of a plugin.
+// ==============================
+// 导出插件信任评估与授权管理器
+// ==============================
+
+// TrustEvaluation 汇总单个插件经评估后的信任状态、启用标志与已授权限集合。
 type TrustEvaluation struct {
-	Trusted            bool
-	Enabled            bool
-	HashMismatch       bool
-	GrantedPermissions []string
-	Reason             string
+	Trusted            bool     // 标识该插件在当前作用域是否已被信任
+	Enabled            bool     // 标识该插件当前是否允许被调度执行
+	HashMismatch       bool     // 标识工作区插件清单或入口文件哈希发生变更导致失信
+	GrantedPermissions []string // 与清单声明取交集后的实际已授予权限列表
+	Reason             string   // 未信任或被禁用时的可读原因说明
 }
 
-// GrantManager evaluates and persists plugin trust grants backed by SQLiteStore
-// (with an in-memory fallback for isolated unit tests).
+// GrantManager 负责评估与持久化插件信任授权，底层由 [contracts.Store]（SQLiteStore）支撑，
+// 当 store 为 nil 时自动退化为并发安全的纯内存映射（适用于隔离单元测试）。
 type GrantManager struct {
-	store contracts.Store
+	store contracts.Store // 可选的持久化授权仓库；为 nil 时使用内存表 mem
 
-	mu  sync.RWMutex
-	mem map[string]*contracts.PluginGrantRecord // key: workspaceRoot + "\x00" + pluginID
+	mu  sync.RWMutex                            // 保护内存授权映射 mem 的读写互斥锁
+	mem map[string]*contracts.PluginGrantRecord // 内存回退映射，键格式为 workspaceRoot + "\x00" + pluginID
 }
 
-// NewGrantManager constructs a GrantManager backed by store (may be nil for tests).
+// NewGrantManager 构造基于 store 的 [GrantManager]；测试场景允许传入 nil 启用纯内存存储。
 func NewGrantManager(store contracts.Store) *GrantManager {
 	return &GrantManager{
 		store: store,
@@ -37,11 +41,7 @@ func NewGrantManager(store contracts.Store) *GrantManager {
 	}
 }
 
-func grantKey(workspaceRoot, pluginID string) string {
-	return strings.TrimSpace(workspaceRoot) + "\x00" + strings.TrimSpace(pluginID)
-}
-
-// Get fetches an existing grant record or returns contracts.ErrNotFound.
+// Get 读取指定作用域与 pluginID 的已有授权记录；未找到时返回 [contracts.ErrNotFound]。
 func (g *GrantManager) Get(ctx context.Context, workspaceRoot, pluginID string) (*contracts.PluginGrantRecord, error) {
 	if g.store != nil {
 		return g.store.GetPluginGrant(ctx, workspaceRoot, pluginID)
@@ -57,7 +57,9 @@ func (g *GrantManager) Get(ctx context.Context, workspaceRoot, pluginID string) 
 	return &cp, nil
 }
 
-// Upsert saves or updates a hash-pinned trust grant record.
+// Upsert 保存或更新一条带清单哈希锁定的插件授权记录。
+//
+// 当 rec 为 nil 时返回 [contracts.ErrInvalidArgument]；时间戳字段为 0 时自动填充当前 Unix 毫秒时间。
 func (g *GrantManager) Upsert(ctx context.Context, rec *contracts.PluginGrantRecord) error {
 	if rec == nil {
 		return contracts.ErrInvalidArgument
@@ -84,14 +86,13 @@ func (g *GrantManager) Upsert(ctx context.Context, rec *contracts.PluginGrantRec
 	return nil
 }
 
-// Evaluate determines whether a discovered plugin is trusted, enabled, and which
-// permissions are currently granted under spec/0005 Default-Deny & hash-pinning rules:
-//   - Built-in plugins (`verdor-*` registered internally): trusted & enabled by default unless explicitly disabled.
-//   - Global plugins (`~/.verdor/daemon/plugins/`): trusted & enabled by default with declared permissions,
-//     unless explicitly revoked or disabled in plugin_grants / settings.json.
-//   - Workspace plugins (`<workspace>/.verdor/plugins/`): STRICTLY UNTRUSTED by default.
-//     Must have an explicit grant matching (workspaceRoot, pluginID, currentHash).
-//     If manifest or entrypoint changed by even 1 byte, trust is automatically revoked.
+// Evaluate 依据 spec/0005 的 Default-Deny 与哈希锁定规则判定插件的信任、启用及权限状态：
+//
+//   - 内置插件（"builtin"）：除非在 settings.json 中被禁用或显式撤销信任，否则默认信任并启用；
+//   - 全局插件（"global"）：除非在授权记录或 settings.json 中被撤销或禁用，否则默认信任并授予声明权限；
+//   - 工作区插件（"workspace"）：默认严格不可信（Default-Deny），必须存在与
+//     (workspaceRoot, pluginID, currentHash) 精确匹配的授权记录；若清单或入口变更哪怕 1 字节，
+//     将自动写回撤销授权并在结果中标记 HashMismatch=true。
 func (g *GrantManager) Evaluate(
 	ctx context.Context,
 	source string,
@@ -139,7 +140,7 @@ func (g *GrantManager) Evaluate(
 			}
 		}
 		if grant.ManifestHash == "" || grant.ManifestHash != currentHash {
-			// Auto-revoke stale hash trust so modified workspace plugins are never executed.
+			// 自动撤销过期的哈希信任，确保被修改的工作区插件绝不会被静默执行。
 			revoked := *grant
 			revoked.Trusted = false
 			revoked.Enabled = false
@@ -160,7 +161,7 @@ func (g *GrantManager) Evaluate(
 		}
 	}
 
-	// Global or built-in plugin.
+	// 全局或内置插件。
 	if hasGrant {
 		if !grant.Trusted {
 			return TrustEvaluation{
@@ -185,6 +186,14 @@ func (g *GrantManager) Evaluate(
 		Enabled:            true,
 		GrantedPermissions: append([]string(nil), manifest.Permissions...),
 	}
+}
+
+// ==============================
+// 私有授权键构造与声明权限交集过滤
+// ==============================
+
+func grantKey(workspaceRoot, pluginID string) string {
+	return strings.TrimSpace(workspaceRoot) + "\x00" + strings.TrimSpace(pluginID)
 }
 
 func filterDeclaredPermissions(declared, granted []string) []string {

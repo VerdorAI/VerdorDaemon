@@ -1,5 +1,3 @@
-// Reference external Verdor plugin (go-grpc-plugins) using ONLY pkg/pluginsdk
-// with zero dependencies on VerdorDaemon internal packages.
 package main
 
 import (
@@ -14,18 +12,23 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/pkg/pluginsdk"
 )
 
+// ==============================
+// 内部数据结构与插件实例
+// ==============================
+
 type taskItem struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Status string `json:"status"`
+	ID     string `json:"id"`     // 任务唯一编号（例如 TASK-1）
+	Title  string `json:"title"`  // 任务标题
+	Status string `json:"status"` // 任务状态（open 或 done）
 }
 
+// demoGrpcPlugin 在单个实例内实现全套参考 Ability Provider 接口。
 type demoGrpcPlugin struct {
-	mu       sync.Mutex
-	tasks    []taskItem
-	dataRev  uint64
-	frameRev uint64
-	cursor   int
+	mu       sync.Mutex // 保护任务列表、版本计数与终端游标并发安全
+	tasks    []taskItem // 内存维护的演示任务列表
+	dataRev  uint64     // SDUI 视图数据版本号，随任务变更单调递增
+	frameRev uint64     // TUI 画布帧版本号，用于判断是否输出差分脏行
+	cursor   int        // TUI 列表当前高亮行索引
 }
 
 func newDemoGrpcPlugin() *demoGrpcPlugin {
@@ -38,6 +41,10 @@ func newDemoGrpcPlugin() *demoGrpcPlugin {
 		},
 	}
 }
+
+// ==============================
+// ToolProvider 接口实现
+// ==============================
 
 func (p *demoGrpcPlugin) Tools() []*pluginv1.ToolDefinition {
 	return []*pluginv1.ToolDefinition{
@@ -66,7 +73,7 @@ func (p *demoGrpcPlugin) CallTool(ctx context.Context, host *pluginsdk.HostClien
 
 	case "create_task":
 		var in struct {
-			Title string `json:"title"`
+			Title string `json:"title"` // 待创建任务标题
 		}
 		_ = json.Unmarshal([]byte(req.GetInputJson()), &in)
 		title := strings.TrimSpace(in.Title)
@@ -110,6 +117,10 @@ func (p *demoGrpcPlugin) CallTool(ctx context.Context, host *pluginsdk.HostClien
 		return &pluginv1.CallToolResponse{Ok: false, ErrorMessage: "unknown tool: " + req.GetToolName()}, nil
 	}
 }
+
+// ==============================
+// ViewProvider 接口实现
+// ==============================
 
 func (p *demoGrpcPlugin) GetView(_ context.Context, _ *pluginsdk.HostClient, req *pluginv1.GetViewRequest) (*pluginv1.GetViewResponse, error) {
 	p.mu.Lock()
@@ -205,6 +216,10 @@ func (p *demoGrpcPlugin) InvokeAction(_ context.Context, _ *pluginsdk.HostClient
 	}
 }
 
+// ==============================
+// LinkCard、TUI 与看板能力实现
+// ==============================
+
 func (p *demoGrpcPlugin) ResolveLinkCard(_ context.Context, _ *pluginsdk.HostClient, req *pluginv1.ResolveLinkCardRequest) (*pluginv1.ResolveLinkCardResponse, error) {
 	if !strings.HasPrefix(req.GetUrl(), "https://demo.verdor.dev/tasks/") {
 		return &pluginv1.ResolveLinkCardResponse{Matched: false}, nil
@@ -243,8 +258,8 @@ func (p *demoGrpcPlugin) RenderTui(_ context.Context, _ *pluginsdk.HostClient, r
 	}
 	p.frameRev++
 
+	// 当客户端已完成首帧渲染时，仅下发发生变化的脏行以降低终端重绘开销。
 	if req.GetLastFrameRev() > 0 {
-		// Return differential dirty_rows when geometry is already initialized.
 		return &pluginv1.RenderTuiResponse{
 			FrameRev: p.frameRev,
 			DirtyRows: []*pluginv1.TuiDirtyRow{
@@ -293,6 +308,10 @@ func (p *demoGrpcPlugin) GetBoardStatus(_ context.Context, _ *pluginsdk.HostClie
 		},
 	}, nil
 }
+
+// ==============================
+// 进程入口
+// ==============================
 
 func main() {
 	impl := newDemoGrpcPlugin()

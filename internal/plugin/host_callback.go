@@ -1,28 +1,21 @@
 package plugin
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
-	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	pluginv1 "github.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1"
 	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/preview"
 	"github.com/zephyr-agentic/ZephyrDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -30,82 +23,78 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const (
-	maxCallbackHTTPBodyBytes = 4 * 1024 * 1024 // 4 MiB cap for proxied plugin HTTP responses
-	defaultCallbackHTTPTimeout = 15 * time.Second
-	maxCallbackHTTPRedirects   = 3
-)
+// ==============================
+// 导出回调依赖接口与会话鉴权上下文
+// ==============================
 
-// NoticePublisher broadcasts plugin lifecycle, UI effects, and ViewPatch notices.
+// NoticePublisher 广播插件生命周期变更、UI 副作用指令以及 SDUI 局部视图补丁通知。
 type NoticePublisher interface {
+	// PublishPluginStateChanged 广播插件信任、启用状态或熔断变更通知。
 	PublishPluginStateChanged(*corev1.PluginStateChangedNotice)
+
+	// PublishPluginUiEffect 广播由插件触发的客户端页签、面板展开、刷新或吐司提示指令。
 	PublishPluginUiEffect(*corev1.PluginUiEffectNotice)
+
+	// PublishPluginViewPatched 广播由插件推送的增量 SDUI 节点补丁事件。
 	PublishPluginViewPatched(*corev1.PluginViewPatchedNotice)
 }
 
-// SessionPromptSink dispatches authorized plugin session prompts into DaemonCorePool.
+// SessionPromptSink 将已获授权的插件会话提示词投递至核心会话运行池。
 type SessionPromptSink interface {
+	// SendPluginSessionPrompt 向目标会话投递提示词或仅引用的引用内容并返回回合 ID。
 	SendPluginSessionPrompt(ctx context.Context, pluginID, sessionID, prompt string, mentions []string, quoteOnly bool) (string, error)
 }
 
-// PluginSessionAuth describes the active permission context bound to one plugin token.
+// PluginSessionAuth 描述绑定至单个运行中插件令牌或 WASM 调用上下文的权限上下文。
 type PluginSessionAuth struct {
-	PluginID           string
-	WorkspaceRoot      string
-	DataDir            string
-	Manifest           *Manifest
-	GrantedPermissions []string
+	PluginID           string    // 所属插件的唯一标识符
+	WorkspaceRoot      string    // 关联的工作区根路径；全局或内置插件为空
+	DataDir            string    // 分配给该插件的隔离持久化数据目录
+	Manifest           *Manifest // 解析并验证完成的插件清单快照
+	GrantedPermissions []string  // 当前生效且经用户授予的细粒度权限集合
 }
 
-func (a *PluginSessionAuth) hasAbilityAndPermission(ability, perm string) bool {
-	if a == nil || a.Manifest == nil {
-		return false
-	}
-	if !a.Manifest.HasUsedAbility(ability) {
-		return false
-	}
-	if perm == "" {
-		return true
-	}
-	return a.Manifest.HasPermission(perm) && slices.Contains(a.GrantedPermissions, perm)
-}
-
-// HostCallbackHub hosts HostCallbackService over a local UDS listener for gRPC plugins
-// and exposes the exact same permission-guarded methods in-process for wazero WASM plugins.
-type HostCallbackHub struct {
-	pluginv1.UnimplementedHostCallbackServiceServer
-
-	notices      NoticePublisher
-	promptSink   SessionPromptSink
-	httpClient   *http.Client
-	allowPrivate bool
-
-	mu         sync.RWMutex
-	tokens     map[string]*PluginSessionAuth
-	endpoint   string
-	listener   net.Listener
-	grpcServer *grpc.Server
-	sockPath   string
-}
-
-// HostCallbackOption customizes HostCallbackHub (primarily for isolated tests).
+// HostCallbackOption 用于定制 [HostCallbackHub]（主要用于隔离单元测试）。
 type HostCallbackOption func(*HostCallbackHub)
 
-// WithCallbackHTTPClientForTest overrides the HTTP client used by HttpFetch.
+// WithCallbackHTTPClientForTest 覆盖 HttpFetch 使用的底层 HTTP 客户端，仅用于测试。
 func WithCallbackHTTPClientForTest(client *http.Client) HostCallbackOption {
 	return func(h *HostCallbackHub) {
 		h.httpClient = client
 	}
 }
 
-// WithCallbackAllowPrivateForTest relaxes SSRF host/IP checks for local httptest servers only.
+// WithCallbackAllowPrivateForTest 放宽 SSRF 主机与 IP 拦截限制，仅用于访问本地 httptest 服务。
 func WithCallbackAllowPrivateForTest() HostCallbackOption {
 	return func(h *HostCallbackHub) {
 		h.allowPrivate = true
 	}
 }
 
-// NewHostCallbackHub constructs a HostCallbackHub. Call Start(socketDir) to expose UDS gRPC.
+// ==============================
+// 导出宿主回调中心与令牌生命周期管理
+// ==============================
+
+// HostCallbackHub 在本地 Unix 域套接字上为 gRPC 插件子进程提供 HostCallbackService 服务，
+// 同时向进程内 [WasmRuntime] 暴露完全一致的 `*ForAuth` 权限检查入口。
+type HostCallbackHub struct {
+	pluginv1.UnimplementedHostCallbackServiceServer // 嵌入默认未实现桩以保障前向兼容
+
+	notices      NoticePublisher   // 广播 UI 副作用与视图补丁的通知发布器
+	promptSink   SessionPromptSink // 可选的插件会话提示词投递接收器
+	httpClient   *http.Client      // 代理插件 HTTP 请求的安全客户端
+	allowPrivate bool              // 测试专用的私网访问豁免开关
+
+	mu         sync.RWMutex                  // 保护令牌表与 UDS 监听生命周期字段的互斥锁
+	tokens     map[string]*PluginSessionAuth // 活跃回调令牌到会话权限上下文的映射
+	endpoint   string                        // 对外暴露的 unix:// 监听端点地址
+	listener   net.Listener                  // 本地 Unix 域套接字监听器
+	grpcServer *grpc.Server                  // 承载 HostCallbackService 的 gRPC 服务端实例
+	sockPath   string                        // UDS 套接字文件路径，关闭时自动清理
+}
+
+// NewHostCallbackHub 构造 [HostCallbackHub] 实例；如需向外部 gRPC 子进程暴露服务，
+// 调用方或 [GrpcSupervisor] 需随后调用 [HostCallbackHub.Start]。
 func NewHostCallbackHub(notices NoticePublisher, promptSink SessionPromptSink, opts ...HostCallbackOption) *HostCallbackHub {
 	h := &HostCallbackHub{
 		notices:    notices,
@@ -123,7 +112,8 @@ func NewHostCallbackHub(notices NoticePublisher, promptSink SessionPromptSink, o
 	return h
 }
 
-// Start binds a local UDS socket in socketDir and begins serving HostCallbackService.
+// Start 在 socketDir 中绑定本地 Unix 域套接字并启动 HostCallbackService；
+// 若已启动则幂等返回既有 endpoint。
 func (h *HostCallbackHub) Start(socketDir string) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -164,14 +154,14 @@ func (h *HostCallbackHub) Start(socketDir string) (string, error) {
 	return h.endpoint, nil
 }
 
-// Endpoint returns the bound local callback endpoint (empty if Start was not called).
+// Endpoint 返回当前监听的本地回调端点地址（尚未调用 Start 时返回空字符串）。
 func (h *HostCallbackHub) Endpoint() string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.endpoint
 }
 
-// Close stops the local callback server and removes its socket file.
+// Close 停止本地回调 gRPC 服务、清空所有已签发令牌并移除 UDS 套接字文件。
 func (h *HostCallbackHub) Close() error {
 	h.mu.Lock()
 	srv := h.grpcServer
@@ -196,7 +186,7 @@ func (h *HostCallbackHub) Close() error {
 	return nil
 }
 
-// IssueToken registers an authenticated session context and returns a random hex token.
+// IssueToken 为 auth 签发 256 位随机十六进制回调令牌，用于校验来自 gRPC 子进程的入站请求。
 func (h *HostCallbackHub) IssueToken(auth *PluginSessionAuth) (string, error) {
 	if auth == nil || auth.Manifest == nil {
 		return "", errors.New("plugin session auth requires manifest")
@@ -215,7 +205,7 @@ func (h *HostCallbackHub) IssueToken(auth *PluginSessionAuth) (string, error) {
 	return tok, nil
 }
 
-// RevokeToken invalidates an active plugin callback token.
+// RevokeToken 吊销指定的插件回调令牌；传入空串时静默返回。
 func (h *HostCallbackHub) RevokeToken(token string) {
 	if token == "" {
 		return
@@ -223,6 +213,68 @@ func (h *HostCallbackHub) RevokeToken(token string) {
 	h.mu.Lock()
 	delete(h.tokens, token)
 	h.mu.Unlock()
+}
+
+// HttpFetch 校验 gRPC 入站令牌后委托 [HostCallbackHub.HttpFetchForAuth] 执行受控 HTTP 代理请求。
+func (h *HostCallbackHub) HttpFetch(ctx context.Context, req *pluginv1.HttpFetchRequest) (*pluginv1.HttpFetchResponse, error) {
+	auth, err := h.authenticateContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.HttpFetchForAuth(ctx, auth, req)
+}
+
+// GetSecret 校验 gRPC 入站令牌后委托 [HostCallbackHub.GetSecretForAuth] 读取插件隔离密钥。
+func (h *HostCallbackHub) GetSecret(ctx context.Context, req *pluginv1.GetSecretRequest) (*pluginv1.GetSecretResponse, error) {
+	auth, err := h.authenticateContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.GetSecretForAuth(ctx, auth, req)
+}
+
+// GetSetting 校验 gRPC 入站令牌后委托 [HostCallbackHub.GetSettingForAuth] 读取插件配置项。
+func (h *HostCallbackHub) GetSetting(ctx context.Context, req *pluginv1.GetSettingRequest) (*pluginv1.GetSettingResponse, error) {
+	auth, err := h.authenticateContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.GetSettingForAuth(ctx, auth, req)
+}
+
+// EmitUiEffect 校验 gRPC 入站令牌后委托 [HostCallbackHub.EmitUiEffectForAuth] 广播界面副作用与补丁。
+func (h *HostCallbackHub) EmitUiEffect(ctx context.Context, req *pluginv1.EmitUiEffectRequest) (*pluginv1.EmitUiEffectResponse, error) {
+	auth, err := h.authenticateContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.EmitUiEffectForAuth(ctx, auth, req)
+}
+
+// SendSessionPrompt 校验 gRPC 入站令牌后委托 [HostCallbackHub.SendSessionPromptForAuth] 向会话投递提示词。
+func (h *HostCallbackHub) SendSessionPrompt(ctx context.Context, req *pluginv1.SendSessionPromptRequest) (*pluginv1.SendSessionPromptResponse, error) {
+	auth, err := h.authenticateContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.SendSessionPromptForAuth(ctx, auth, req)
+}
+
+// ==============================
+// 私有入站鉴权与权限判定辅助
+// ==============================
+
+func (a *PluginSessionAuth) hasAbilityAndPermission(ability, perm string) bool {
+	if a == nil || a.Manifest == nil {
+		return false
+	}
+	if !a.Manifest.HasUsedAbility(ability) {
+		return false
+	}
+	if perm == "" {
+		return true
+	}
+	return a.Manifest.HasPermission(perm) && slices.Contains(a.GrantedPermissions, perm)
 }
 
 func (h *HostCallbackHub) authenticateContext(ctx context.Context) (*PluginSessionAuth, error) {
@@ -241,353 +293,4 @@ func (h *HostCallbackHub) authenticateContext(ctx context.Context) (*PluginSessi
 		return nil, status.Error(codes.Unauthenticated, "invalid or revoked plugin token")
 	}
 	return auth, nil
-}
-
-// --- gRPC HostCallbackService methods ---
-
-func (h *HostCallbackHub) HttpFetch(ctx context.Context, req *pluginv1.HttpFetchRequest) (*pluginv1.HttpFetchResponse, error) {
-	auth, err := h.authenticateContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return h.HttpFetchForAuth(ctx, auth, req)
-}
-
-func (h *HostCallbackHub) GetSecret(ctx context.Context, req *pluginv1.GetSecretRequest) (*pluginv1.GetSecretResponse, error) {
-	auth, err := h.authenticateContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return h.GetSecretForAuth(ctx, auth, req)
-}
-
-func (h *HostCallbackHub) GetSetting(ctx context.Context, req *pluginv1.GetSettingRequest) (*pluginv1.GetSettingResponse, error) {
-	auth, err := h.authenticateContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return h.GetSettingForAuth(ctx, auth, req)
-}
-
-func (h *HostCallbackHub) EmitUiEffect(ctx context.Context, req *pluginv1.EmitUiEffectRequest) (*pluginv1.EmitUiEffectResponse, error) {
-	auth, err := h.authenticateContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return h.EmitUiEffectForAuth(ctx, auth, req)
-}
-
-func (h *HostCallbackHub) SendSessionPrompt(ctx context.Context, req *pluginv1.SendSessionPromptRequest) (*pluginv1.SendSessionPromptResponse, error) {
-	auth, err := h.authenticateContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return h.SendSessionPromptForAuth(ctx, auth, req)
-}
-
-// --- Direct permission-guarded methods (shared by gRPC & wazero Host Functions) ---
-
-// HttpFetchForAuth enforces host.http@v1, network:<host> allowlist, and SSRF guards.
-func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.HttpFetchRequest) (*pluginv1.HttpFetchResponse, error) {
-	if req == nil || strings.TrimSpace(req.GetUrl()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "url is required")
-	}
-	rawURL := strings.TrimSpace(req.GetUrl())
-
-	var (
-		parsed *url.URL
-		err    error
-	)
-	if h.allowPrivate {
-		parsed, err = url.Parse(rawURL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return nil, status.Error(codes.InvalidArgument, "invalid http url")
-		}
-	} else {
-		parsed, err = preview.ValidatePreviewableWebURL(rawURL)
-		if err != nil {
-			return nil, status.Errorf(codes.PermissionDenied, "ssrf guard blocked url: %v", err)
-		}
-	}
-
-	host := strings.ToLower(parsed.Hostname())
-	perm := "network:" + host
-	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostHTTP, perm) {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks permission %q (host.http@v1)", auth.PluginID, perm)
-	}
-
-	method := strings.ToUpper(strings.TrimSpace(req.GetMethod()))
-	if method == "" {
-		method = http.MethodGet
-	}
-	switch method {
-	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead:
-	default:
-		return nil, status.Errorf(codes.InvalidArgument, "unsupported http method %q", method)
-	}
-
-	timeout := defaultCallbackHTTPTimeout
-	if req.GetTimeoutMs() > 0 && req.GetTimeoutMs() <= 30_000 {
-		timeout = time.Duration(req.GetTimeoutMs()) * time.Millisecond
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	var bodyReader io.Reader
-	if len(req.GetBody()) > 0 {
-		bodyReader = bytes.NewReader(req.GetBody())
-	}
-	httpReq, err := http.NewRequestWithContext(reqCtx, method, parsed.String(), bodyReader)
-	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "build request: %v", err)
-	}
-	for k, v := range req.GetHeaders() {
-		if strings.EqualFold(k, "Host") {
-			continue
-		}
-		httpReq.Header.Set(k, v)
-	}
-
-	resp, err := h.httpClient.Do(httpReq)
-	if err != nil {
-		return &pluginv1.HttpFetchResponse{
-			StatusCode:   0,
-			ErrorMessage: err.Error(),
-		}, nil
-	}
-	defer resp.Body.Close()
-
-	// Re-check final redirect target against network:<host> allowlist!
-	if resp.Request != nil && resp.Request.URL != nil {
-		finalHost := strings.ToLower(resp.Request.URL.Hostname())
-		if finalHost != host {
-			finalPerm := "network:" + finalHost
-			if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostHTTP, finalPerm) {
-				return nil, status.Errorf(codes.PermissionDenied, "redirect host %q is not in plugin network allowlist", finalHost)
-			}
-		}
-	}
-
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxCallbackHTTPBodyBytes))
-	if err != nil {
-		return &pluginv1.HttpFetchResponse{
-			StatusCode:   int32(resp.StatusCode),
-			ErrorMessage: err.Error(),
-		}, nil
-	}
-
-	respHeaders := make(map[string]string, len(resp.Header))
-	for k, vals := range resp.Header {
-		if len(vals) > 0 {
-			respHeaders[strings.ToLower(k)] = strings.Join(vals, ", ")
-		}
-	}
-	return &pluginv1.HttpFetchResponse{
-		StatusCode: int32(resp.StatusCode),
-		Headers:    respHeaders,
-		Body:       bodyBytes,
-	}, nil
-}
-
-// GetSecretForAuth reads strictly from `<plugin-data>/<plugin-id>/secrets.json` after
-// verifying host.secret@v1 and `secret:<key>` permission. Never accesses daemon auth.json.
-func (h *HostCallbackHub) GetSecretForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.GetSecretRequest) (*pluginv1.GetSecretResponse, error) {
-	key := strings.TrimSpace(req.GetKey())
-	if key == "" {
-		return nil, status.Error(codes.InvalidArgument, "secret key is required")
-	}
-	perm := "secret:" + key
-	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSecret, perm) {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks permission %q (host.secret@v1)", auth.PluginID, perm)
-	}
-	if strings.TrimSpace(auth.DataDir) == "" {
-		return &pluginv1.GetSecretResponse{Found: false}, nil
-	}
-	secretsPath := filepath.Join(auth.DataDir, "secrets.json")
-	raw, err := readRegularFileNoSymlink(secretsPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &pluginv1.GetSecretResponse{Found: false}, nil
-		}
-		return nil, status.Errorf(codes.Internal, "read plugin secrets: %v", err)
-	}
-	var m map[string]string
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, status.Errorf(codes.Internal, "parse plugin secrets: %v", err)
-	}
-	val, ok := m[key]
-	return &pluginv1.GetSecretResponse{Found: ok, Value: val}, nil
-}
-
-// GetSettingForAuth reads a non-secret plugin setting from `<plugin-data>/<plugin-id>/settings.json`.
-func (h *HostCallbackHub) GetSettingForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.GetSettingRequest) (*pluginv1.GetSettingResponse, error) {
-	key := strings.TrimSpace(req.GetKey())
-	if key == "" {
-		return nil, status.Error(codes.InvalidArgument, "setting key is required")
-	}
-	if strings.TrimSpace(auth.DataDir) == "" {
-		return &pluginv1.GetSettingResponse{Found: false}, nil
-	}
-	settingsPath := filepath.Join(auth.DataDir, "settings.json")
-	raw, err := readRegularFileNoSymlink(settingsPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &pluginv1.GetSettingResponse{Found: false}, nil
-		}
-		return nil, status.Errorf(codes.Internal, "read plugin settings: %v", err)
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, status.Errorf(codes.Internal, "parse plugin settings: %v", err)
-	}
-	val, ok := m[key]
-	if !ok {
-		return &pluginv1.GetSettingResponse{Found: false}, nil
-	}
-	return &pluginv1.GetSettingResponse{Found: true, ValueJson: string(val)}, nil
-}
-
-// EmitUiEffectForAuth validates host.ui_effect@v1, ui:open_tab, and rightSide.sheet.enabled
-// before broadcasting PluginUiEffectNotice and optional PluginViewPatchedNotice.
-func (h *HostCallbackHub) EmitUiEffectForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.EmitUiEffectRequest) (*pluginv1.EmitUiEffectResponse, error) {
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "ui effect request is required")
-	}
-	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostUiEffect, "") {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q did not declare host.ui_effect@v1", auth.PluginID)
-	}
-	if req.GetOpenTab() && !auth.hasAbilityAndPermission(pluginsdk.AbilityHostUiEffect, "ui:open_tab") {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks ui:open_tab permission", auth.PluginID)
-	}
-	if req.GetOpenSheet() {
-		sheetEnabled, _, _ := auth.Manifest.EffectiveSheetConfig()
-		if !sheetEnabled {
-			return nil, status.Errorf(codes.PermissionDenied, "plugin %q is locked-compact and cannot open_sheet", auth.PluginID)
-		}
-	}
-
-	if h.notices != nil {
-		h.notices.PublishPluginUiEffect(&corev1.PluginUiEffectNotice{
-			PluginId:      auth.PluginID,
-			WorkspaceRoot: auth.WorkspaceRoot,
-			ViewId:        req.GetViewId(),
-			OpenTab:       req.GetOpenTab(),
-			OpenSheet:     req.GetOpenSheet(),
-			CloseSheet:    req.GetCloseSheet(),
-			RefreshView:   req.GetRefreshView(),
-			FocusItemId:   req.GetFocusItemId(),
-			ToastMessage:  req.GetToastMessage(),
-			ToastLevel:    req.GetToastLevel(),
-		})
-		if len(req.GetPatches()) > 0 {
-			h.notices.PublishPluginViewPatched(&corev1.PluginViewPatchedNotice{
-				PluginId:      auth.PluginID,
-				WorkspaceRoot: auth.WorkspaceRoot,
-				ViewId:        req.GetViewId(),
-				Patches:       pluginViewPatchesToCore(req.GetPatches()),
-			})
-		}
-	}
-	return &pluginv1.EmitUiEffectResponse{Ok: true}, nil
-}
-
-// SendSessionPromptForAuth validates host.session@v1 and enforces session:send for active turns.
-func (h *HostCallbackHub) SendSessionPromptForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.SendSessionPromptRequest) (*pluginv1.SendSessionPromptResponse, error) {
-	if req == nil || strings.TrimSpace(req.GetPrompt()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "prompt is required")
-	}
-	requiredPerm := ""
-	if !req.GetQuoteOnly() {
-		requiredPerm = "session:send"
-	}
-	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSession, requiredPerm) {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks host.session@v1 / %q permission", auth.PluginID, requiredPerm)
-	}
-	if h.promptSink == nil {
-		return &pluginv1.SendSessionPromptResponse{
-			Ok:           false,
-			ErrorMessage: "session prompt sink unavailable",
-		}, nil
-	}
-	turnID, err := h.promptSink.SendPluginSessionPrompt(
-		ctx,
-		auth.PluginID,
-		strings.TrimSpace(req.GetSessionId()),
-		req.GetPrompt(),
-		req.GetMentions(),
-		req.GetQuoteOnly(),
-	)
-	if err != nil {
-		return &pluginv1.SendSessionPromptResponse{
-			Ok:           false,
-			ErrorMessage: err.Error(),
-		}, nil
-	}
-	return &pluginv1.SendSessionPromptResponse{
-		Ok:     true,
-		TurnId: turnID,
-	}, nil
-}
-
-func readRegularFileNoSymlink(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, errors.New("file must be a regular non-symlink file")
-	}
-	return os.ReadFile(path)
-}
-
-func buildSafeCallbackHTTPClient(allowPrivate bool) *http.Client {
-	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
-	tr := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   8 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if allowPrivate {
-				return dialer.DialContext(ctx, network, addr)
-			}
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			if len(ips) == 0 {
-				return nil, preview.ErrInvalidHost
-			}
-			var safeIP netip.Addr
-			for _, ip := range ips {
-				if preview.IsBlockedIP(ip) {
-					return nil, preview.ErrBlockedIP
-				}
-				if !safeIP.IsValid() {
-					safeIP = ip
-				}
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(safeIP.String(), port))
-		},
-	}
-	return &http.Client{
-		Transport: tr,
-		Timeout:   defaultCallbackHTTPTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxCallbackHTTPRedirects {
-				return preview.ErrTooManyRedirects
-			}
-			if !allowPrivate {
-				if _, err := preview.ValidatePreviewableWebURL(req.URL.String()); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-	}
 }

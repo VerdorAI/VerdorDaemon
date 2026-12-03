@@ -1,0 +1,349 @@
+package plugin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	pluginv1 "github.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1"
+	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/preview"
+	"github.com/zephyr-agentic/ZephyrDaemon/pkg/pluginsdk"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// ==============================
+// 导出权限受控宿主回调处理器
+// ==============================
+
+// HttpFetchForAuth 强制校验 `host.http@v1`、`network:<host>` 白名单权限与 SSRF 防护后代理执行 HTTP 请求。
+//
+// 除在请求发起前校验目标 URL 与主机权限外，若上游返回 3xx 重定向且跳转至不同主机，
+// 也会对最终主机再次验证 `network:<host>` 授权；响应体最多读取 4 MiB。
+func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.HttpFetchRequest) (*pluginv1.HttpFetchResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetUrl()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "url is required")
+	}
+	rawURL := strings.TrimSpace(req.GetUrl())
+
+	var (
+		parsed *url.URL
+		err    error
+	)
+	if h.allowPrivate {
+		parsed, err = url.Parse(rawURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return nil, status.Error(codes.InvalidArgument, "invalid http url")
+		}
+	} else {
+		parsed, err = preview.ValidatePreviewableWebURL(rawURL)
+		if err != nil {
+			return nil, status.Errorf(codes.PermissionDenied, "ssrf guard blocked url: %v", err)
+		}
+	}
+
+	host := strings.ToLower(parsed.Hostname())
+	perm := "network:" + host
+	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostHTTP, perm) {
+		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks permission %q (host.http@v1)", auth.PluginID, perm)
+	}
+
+	method := strings.ToUpper(strings.TrimSpace(req.GetMethod()))
+	if method == "" {
+		method = http.MethodGet
+	}
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead:
+	default:
+		return nil, status.Errorf(codes.InvalidArgument, "unsupported http method %q", method)
+	}
+
+	timeout := defaultCallbackHTTPTimeout
+	if req.GetTimeoutMs() > 0 && req.GetTimeoutMs() <= 30_000 {
+		timeout = time.Duration(req.GetTimeoutMs()) * time.Millisecond
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var bodyReader io.Reader
+	if len(req.GetBody()) > 0 {
+		bodyReader = bytes.NewReader(req.GetBody())
+	}
+	httpReq, err := http.NewRequestWithContext(reqCtx, method, parsed.String(), bodyReader)
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "build request: %v", err)
+	}
+	for k, v := range req.GetHeaders() {
+		if strings.EqualFold(k, "Host") {
+			continue
+		}
+		httpReq.Header.Set(k, v)
+	}
+
+	resp, err := h.httpClient.Do(httpReq)
+	if err != nil {
+		return &pluginv1.HttpFetchResponse{
+			StatusCode:   0,
+			ErrorMessage: err.Error(),
+		}, nil
+	}
+	defer resp.Body.Close()
+
+	// 对重定向后的最终目标主机再次校验 network:<host> 白名单，防止跨站权限绕过。
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalHost := strings.ToLower(resp.Request.URL.Hostname())
+		if finalHost != host {
+			finalPerm := "network:" + finalHost
+			if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostHTTP, finalPerm) {
+				return nil, status.Errorf(codes.PermissionDenied, "redirect host %q is not in plugin network allowlist", finalHost)
+			}
+		}
+	}
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxCallbackHTTPBodyBytes))
+	if err != nil {
+		return &pluginv1.HttpFetchResponse{
+			StatusCode:   int32(resp.StatusCode),
+			ErrorMessage: err.Error(),
+		}, nil
+	}
+
+	respHeaders := make(map[string]string, len(resp.Header))
+	for k, vals := range resp.Header {
+		if len(vals) > 0 {
+			respHeaders[strings.ToLower(k)] = strings.Join(vals, ", ")
+		}
+	}
+	return &pluginv1.HttpFetchResponse{
+		StatusCode: int32(resp.StatusCode),
+		Headers:    respHeaders,
+		Body:       bodyBytes,
+	}, nil
+}
+
+// GetSecretForAuth 校验 `host.secret@v1` 与 `secret:<key>` 权限后，
+// 严格从插件隔离目录 `<plugin-data>/<plugin-id>/secrets.json` 读取非符号链接常规文件中的密钥，
+// 绝不读取守护进程全局 auth.json。
+func (h *HostCallbackHub) GetSecretForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.GetSecretRequest) (*pluginv1.GetSecretResponse, error) {
+	key := strings.TrimSpace(req.GetKey())
+	if key == "" {
+		return nil, status.Error(codes.InvalidArgument, "secret key is required")
+	}
+	perm := "secret:" + key
+	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSecret, perm) {
+		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks permission %q (host.secret@v1)", auth.PluginID, perm)
+	}
+	if strings.TrimSpace(auth.DataDir) == "" {
+		return &pluginv1.GetSecretResponse{Found: false}, nil
+	}
+	secretsPath := filepath.Join(auth.DataDir, "secrets.json")
+	raw, err := readRegularFileNoSymlink(secretsPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &pluginv1.GetSecretResponse{Found: false}, nil
+		}
+		return nil, status.Errorf(codes.Internal, "read plugin secrets: %v", err)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, status.Errorf(codes.Internal, "parse plugin secrets: %v", err)
+	}
+	val, ok := m[key]
+	return &pluginv1.GetSecretResponse{Found: ok, Value: val}, nil
+}
+
+// GetSettingForAuth 从插件隔离目录 `<plugin-data>/<plugin-id>/settings.json` 读取非敏感 JSON 配置项。
+func (h *HostCallbackHub) GetSettingForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.GetSettingRequest) (*pluginv1.GetSettingResponse, error) {
+	key := strings.TrimSpace(req.GetKey())
+	if key == "" {
+		return nil, status.Error(codes.InvalidArgument, "setting key is required")
+	}
+	if strings.TrimSpace(auth.DataDir) == "" {
+		return &pluginv1.GetSettingResponse{Found: false}, nil
+	}
+	settingsPath := filepath.Join(auth.DataDir, "settings.json")
+	raw, err := readRegularFileNoSymlink(settingsPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &pluginv1.GetSettingResponse{Found: false}, nil
+		}
+		return nil, status.Errorf(codes.Internal, "read plugin settings: %v", err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, status.Errorf(codes.Internal, "parse plugin settings: %v", err)
+	}
+	val, ok := m[key]
+	if !ok {
+		return &pluginv1.GetSettingResponse{Found: false}, nil
+	}
+	return &pluginv1.GetSettingResponse{Found: true, ValueJson: string(val)}, nil
+}
+
+// EmitUiEffectForAuth 校验 `host.ui_effect@v1`、`ui:open_tab` 与 `rightSide.sheet.enabled` 约束后，
+// 向通知总线广播 [corev1.PluginUiEffectNotice] 及可选的 [corev1.PluginViewPatchedNotice]。
+func (h *HostCallbackHub) EmitUiEffectForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.EmitUiEffectRequest) (*pluginv1.EmitUiEffectResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "ui effect request is required")
+	}
+	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostUiEffect, "") {
+		return nil, status.Errorf(codes.PermissionDenied, "plugin %q did not declare host.ui_effect@v1", auth.PluginID)
+	}
+	if req.GetOpenTab() && !auth.hasAbilityAndPermission(pluginsdk.AbilityHostUiEffect, "ui:open_tab") {
+		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks ui:open_tab permission", auth.PluginID)
+	}
+	if req.GetOpenSheet() {
+		sheetEnabled, _, _ := auth.Manifest.EffectiveSheetConfig()
+		if !sheetEnabled {
+			return nil, status.Errorf(codes.PermissionDenied, "plugin %q is locked-compact and cannot open_sheet", auth.PluginID)
+		}
+	}
+
+	if h.notices != nil {
+		h.notices.PublishPluginUiEffect(&corev1.PluginUiEffectNotice{
+			PluginId:      auth.PluginID,
+			WorkspaceRoot: auth.WorkspaceRoot,
+			ViewId:        req.GetViewId(),
+			OpenTab:       req.GetOpenTab(),
+			OpenSheet:     req.GetOpenSheet(),
+			CloseSheet:    req.GetCloseSheet(),
+			RefreshView:   req.GetRefreshView(),
+			FocusItemId:   req.GetFocusItemId(),
+			ToastMessage:  req.GetToastMessage(),
+			ToastLevel:    req.GetToastLevel(),
+		})
+		if len(req.GetPatches()) > 0 {
+			h.notices.PublishPluginViewPatched(&corev1.PluginViewPatchedNotice{
+				PluginId:      auth.PluginID,
+				WorkspaceRoot: auth.WorkspaceRoot,
+				ViewId:        req.GetViewId(),
+				Patches:       pluginViewPatchesToCore(req.GetPatches()),
+			})
+		}
+	}
+	return &pluginv1.EmitUiEffectResponse{Ok: true}, nil
+}
+
+// SendSessionPromptForAuth 校验 `host.session@v1` 能力（当 QuoteOnly 为 false 发起真实回合时额外要求 `session:send` 权限）
+// 后向目标会话投递提示词。
+func (h *HostCallbackHub) SendSessionPromptForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.SendSessionPromptRequest) (*pluginv1.SendSessionPromptResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetPrompt()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "prompt is required")
+	}
+	requiredPerm := ""
+	if !req.GetQuoteOnly() {
+		requiredPerm = "session:send"
+	}
+	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSession, requiredPerm) {
+		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks host.session@v1 / %q permission", auth.PluginID, requiredPerm)
+	}
+	if h.promptSink == nil {
+		return &pluginv1.SendSessionPromptResponse{
+			Ok:           false,
+			ErrorMessage: "session prompt sink unavailable",
+		}, nil
+	}
+	turnID, err := h.promptSink.SendPluginSessionPrompt(
+		ctx,
+		auth.PluginID,
+		strings.TrimSpace(req.GetSessionId()),
+		req.GetPrompt(),
+		req.GetMentions(),
+		req.GetQuoteOnly(),
+	)
+	if err != nil {
+		return &pluginv1.SendSessionPromptResponse{
+			Ok:           false,
+			ErrorMessage: err.Error(),
+		}, nil
+	}
+	return &pluginv1.SendSessionPromptResponse{
+		Ok:     true,
+		TurnId: turnID,
+	}, nil
+}
+
+// ==============================
+// 私有代理常量、文件读检与安全 HTTP 客户端
+// ==============================
+
+// 反向 HTTP 代理的默认体积、超时与重定向上限常量。
+const (
+	maxCallbackHTTPBodyBytes   = 4 * 1024 * 1024  // 单次代理 HTTP 响应最大读取字节数（4 MiB）
+	defaultCallbackHTTPTimeout = 15 * time.Second // 代理 HTTP 请求默认超时时间
+	maxCallbackHTTPRedirects   = 3                // 代理 HTTP 请求允许跟随的最大重定向跳数
+)
+
+func readRegularFileNoSymlink(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, errors.New("file must be a regular non-symlink file")
+	}
+	return os.ReadFile(path)
+}
+
+func buildSafeCallbackHTTPClient(allowPrivate bool) *http.Client {
+	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          16,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if allowPrivate {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, preview.ErrInvalidHost
+			}
+			var safeIP netip.Addr
+			for _, ip := range ips {
+				if preview.IsBlockedIP(ip) {
+					return nil, preview.ErrBlockedIP
+				}
+				if !safeIP.IsValid() {
+					safeIP = ip
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(safeIP.String(), port))
+		},
+	}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   defaultCallbackHTTPTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxCallbackHTTPRedirects {
+				return preview.ErrTooManyRedirects
+			}
+			if !allowPrivate {
+				if _, err := preview.ValidatePreviewableWebURL(req.URL.String()); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+}

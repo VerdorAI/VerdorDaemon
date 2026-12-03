@@ -8,18 +8,12 @@ import (
 	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
 )
 
-// dangerousAnsiRegex strips terminal escape sequences that could corrupt or escape
-// the outer RustTUI screen: alt-screen switches, full clear screen/scrollback,
-// terminal reset (RIS), OSC hyperlinks/clipboard/window title sequences, and DCS/APC.
-var dangerousAnsiRegex = regexp.MustCompile(
-	`\x1b\[\?(?:1049|1047|47)[hl]` + // alt screen buffer toggle
-		`|\x1b\[[23]J` + // clear entire screen / scrollback
-		`|\x1bc` + // RIS full terminal reset
-		`|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)` + // OSC sequences
-		`|\x1b[PX^_][^\x1b]*\x1b\\`, // DCS / SOS / PM / APC
-)
+// ==============================
+// 导出终端帧安全净化入口
+// ==============================
 
-// SanitizeAnsiFrame removes dangerous escape sequences and enforces the 256 KiB cap.
+// SanitizeAnsiFrame 移除可能破坏宿主终端状态（如切换备用屏幕、全屏清屏、终端重置、
+// OSC 超链接/剪贴板/窗口标题及 DCS/APC 序列）的危险转义序列，并限制输出不超过 [MaxTuiFrameBytes]（256 KiB）。
 func SanitizeAnsiFrame(s string) string {
 	if s == "" {
 		return ""
@@ -30,6 +24,19 @@ func SanitizeAnsiFrame(s string) string {
 	}
 	return cleaned
 }
+
+// ==============================
+// 私有危险转义正则与视图/卡片转换
+// ==============================
+
+// dangerousAnsiRegex 匹配会篡改外层 RustTUI 宿主屏幕的危险 ANSI/OSC/DCS 控制序列。
+var dangerousAnsiRegex = regexp.MustCompile(
+	`\x1b\[\?(?:1049|1047|47)[hl]` + // 备用屏幕缓冲区切换
+		`|\x1b\[[23]J` + // 清空整屏与回滚缓冲区
+		`|\x1bc` + // RIS 终端全量重置
+		`|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)` + // OSC 序列
+		`|\x1b[PX^_][^\x1b]*\x1b\\`, // DCS / SOS / PM / APC 序列
+)
 
 func pluginViewNodeToCore(n *pluginv1.ViewNode) *corev1.PluginViewNode {
 	if n == nil {

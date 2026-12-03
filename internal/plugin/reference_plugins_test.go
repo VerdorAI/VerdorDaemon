@@ -14,9 +14,8 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/preview"
 )
 
-// TestReferenceDualModePluginsEndToEnd compiles both Wave 3 reference plugins
-// (`demo-grpc-plugin` and `demo-wasm-plugin`), drops them into an isolated plugin
-// directory, and verifies zero-core-code-change discovery and full Ability execution.
+// TestReferenceDualModePluginsEndToEnd 编译两款参考示例插件（demo-grpc-plugin 与 demo-wasm-plugin），
+// 部署至隔离插件目录后验证零内核改动的插件发现与全量开放能力端到端执行。
 func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -27,7 +26,7 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 
 	pluginsDir := t.TempDir()
 
-	// 1. Stage and build demo-grpc-plugin (go-grpc-plugins).
+	// 1. 部署并编译 demo-grpc-plugin（go-grpc-plugins 模式）。
 	grpcDest := filepath.Join(pluginsDir, "demo-grpc-plugin")
 	if err := os.MkdirAll(filepath.Join(grpcDest, "bin"), 0o700); err != nil {
 		t.Fatal(err)
@@ -45,7 +44,7 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 		t.Fatalf("build demo-grpc-plugin failed: %v\n%s", err, string(out))
 	}
 
-	// 2. Stage and build demo-wasm-plugin (single-file wasip1/wasm).
+	// 2. 部署并编译 demo-wasm-plugin（单文件 wasip1/wasm 模式）。
 	wasmDest := filepath.Join(pluginsDir, "demo-wasm-plugin")
 	if err := os.MkdirAll(filepath.Join(wasmDest, "wasm"), 0o700); err != nil {
 		t.Fatal(err)
@@ -59,7 +58,7 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 		t.Fatalf("build demo-wasm-plugin failed: %v\n%s", err, string(out))
 	}
 
-	// Spin up local HTTP test server for WASM host.http@v1 verification.
+	// 启动用于 WASM host.http@v1 代理校验的本地测试 HTTP 服务。
 	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("hello-from-proxied-host"))
@@ -80,7 +79,7 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Discover both plugins with zero core changes.
+	// 零内核代码改动自动发现两款参考插件。
 	listResp, err := broker.ListPlugins(ctx, &corev1.ListPluginsRequest{IncludeDisabled: true})
 	if err != nil {
 		t.Fatalf("ListPlugins failed: %v", err)
@@ -89,7 +88,7 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 		t.Fatalf("expected 2 reference plugins, got %d", len(listResp.Plugins))
 	}
 
-	// --- Verify demo-grpc-plugin ---
+	// --- 验证 demo-grpc-plugin ---
 	tools, err := broker.ListAITools(ctx, "")
 	if err != nil {
 		t.Fatalf("ListAITools failed: %v", err)
@@ -109,7 +108,7 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 		t.Fatalf("expected open_tab UI effect & ViewPatch from demo-grpc-plugin, got effects=%d patches=%d", len(notices.effects), len(notices.patches))
 	}
 
-	// SDUI + NOT_MODIFIED negotiation.
+	// SDUI 与 NOT_MODIFIED 协商。
 	gv1, err := broker.GetPluginView(ctx, &corev1.GetPluginViewRequest{PluginId: "demo-grpc-plugin", ViewId: "main", Slot: "compact"})
 	if err != nil || gv1.NotModified || gv1.Document == nil {
 		t.Fatalf("demo-grpc-plugin GetPluginView failed: %+v err=%v", gv1, err)
@@ -125,7 +124,7 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 		t.Fatalf("expected NOT_MODIFIED on second GetPluginView, got %+v err=%v", gv2, err)
 	}
 
-	// ui.iframe@v1 ReadPluginAsset + ETag.
+	// ui.iframe@v1 ReadPluginAsset 与 ETag 协商。
 	asset1, err := broker.ReadPluginAsset(ctx, &corev1.ReadPluginAssetRequest{PluginId: "demo-grpc-plugin", AssetPath: "index.html"})
 	if err != nil || asset1.NotModified || !strings.Contains(string(asset1.Content), "verdor-plugin-v1") {
 		t.Fatalf("demo-grpc-plugin ReadPluginAsset failed: %+v err=%v", asset1, err)
@@ -135,7 +134,7 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 		t.Fatalf("expected ETag hit not_modified=true, got %+v err=%v", asset2, err)
 	}
 
-	// ui.tui_canvas@v1 full frame + dirty_rows.
+	// ui.tui_canvas@v1 完整首帧与增量 dirty_rows。
 	tui1, err := broker.RenderPluginTui(ctx, &corev1.RenderPluginTuiRequest{PluginId: "demo-grpc-plugin", Cols: 80, Rows: 20})
 	if err != nil || tui1.AnsiFrame == "" || tui1.FrameRev == 0 {
 		t.Fatalf("demo-grpc-plugin initial RenderPluginTui failed: %+v err=%v", tui1, err)
@@ -151,20 +150,20 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 		t.Fatalf("expected differential dirty_rows on second RenderPluginTui, got %+v err=%v", tui2, err)
 	}
 
-	// link.card@v1 via preview.Service.
+	// 通过 preview.Service 触发 link.card@v1。
 	previewSvc := preview.NewService(preview.WithPluginResolver(broker))
 	cardGrpc, err := previewSvc.PreviewLink(ctx, &corev1.PreviewLinkRequest{Url: "https://demo.verdor.dev/tasks/TASK-1"})
 	if err != nil || !cardGrpc.Ok || cardGrpc.PluginId != "demo-grpc-plugin" {
 		t.Fatalf("demo-grpc-plugin LinkCard failed: %+v err=%v", cardGrpc, err)
 	}
 
-	// board.status@v1.
+	// board.status@v1 摘要收集。
 	board, err := broker.ListPluginBoardStatus(ctx, &corev1.ListPluginBoardStatusRequest{})
 	if err != nil || len(board.Items) != 1 {
 		t.Fatalf("demo-grpc-plugin BoardStatus failed: %+v err=%v", board, err)
 	}
 
-	// --- Verify demo-wasm-plugin (in-process wazero zero-gRPC) ---
+	// --- 验证 demo-wasm-plugin（进程内 wazero 零 gRPC 沙盒） ---
 	wasmOut, err := broker.ExecuteAITool(ctx, "", "sess-e2e", "plugin__demo-wasm-plugin__summarize_text", `{"text":"Verdor plugin wasm sandbox works","fetchUrl":"http://127.0.0.1:9999/blocked"}`)
 	if err != nil {
 		t.Fatalf("demo-wasm-plugin summarize_text failed: %v", err)
@@ -172,7 +171,7 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 	if !strings.Contains(wasmOut, `"runtime":"wazero-wasm"`) || !strings.Contains(wasmOut, `"words":5`) {
 		t.Fatalf("unexpected demo-wasm-plugin output: %s", wasmOut)
 	}
-	// SSRF guard must have blocked 127.0.0.1 inside host.http@v1 callback!
+	// SSRF 守卫必须在 host.http@v1 回调中拦截 127.0.0.1 访问。
 	if !strings.Contains(wasmOut, "ssrf") && !strings.Contains(wasmOut, "PermissionDenied") {
 		t.Fatalf("expected SSRF block message from WASM host_http_fetch, got: %s", wasmOut)
 	}
@@ -190,16 +189,5 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 	cardWasm, err := previewSvc.PreviewLink(ctx, &corev1.PreviewLinkRequest{Url: "https://wasm.verdor.dev/notes/99"})
 	if err != nil || !cardWasm.Ok || cardWasm.PluginId != "demo-wasm-plugin" || !strings.Contains(cardWasm.Card.Title, "99") {
 		t.Fatalf("demo-wasm-plugin LinkCard failed: %+v err=%v", cardWasm, err)
-	}
-}
-
-func copyTestFile(t *testing.T, src, dst string) {
-	t.Helper()
-	data, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatalf("read %s: %v", src, err)
-	}
-	if err := os.WriteFile(dst, data, 0o600); err != nil {
-		t.Fatalf("write %s: %v", dst, err)
 	}
 }

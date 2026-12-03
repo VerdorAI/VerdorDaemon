@@ -1,6 +1,3 @@
-// Package plugin implements VerdorDaemon's pluggable runtime host (go-grpc-plugins,
-// wazero WASM sandbox, and MCP adapter), manifest/trust governance, HostCallbackService
-// permission proxy, and AI/Preview/UI integration per spec/0005 and design/0014.
 package plugin
 
 import (
@@ -20,123 +17,122 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/pkg/pluginsdk"
 )
 
+// ==============================
+// 导出插件安全阈值与开放能力目录
+// ==============================
+
+// 插件界面面板比例限制与静态资源、TUI 帧尺寸上限常量。
 const (
-	// MinSheetWidthRatio is the lower safety clamp for plugin Right Side Sheet width.
-	MinSheetWidthRatio = 0.45
-	// MaxSheetWidthRatio is the upper safety clamp for plugin Right Side Sheet width.
-	MaxSheetWidthRatio = 0.80
-	// DefaultSheetWidthRatio is the default Right Side Sheet width ratio (3/4 viewport).
-	DefaultSheetWidthRatio = 0.75
-
-	// MaxPluginAssetBytes caps static asset reads served via verdor-plugin:// (5 MiB).
-	MaxPluginAssetBytes = 5 * 1024 * 1024
-	// MaxTuiFrameBytes caps a single RenderTui ANSI/UTF-8 frame payload (256 KiB).
-	MaxTuiFrameBytes = 256 * 1024
+	MinSheetWidthRatio     = 0.45            // 插件右侧 Sheet 面板允许的最小宽度占比下限
+	MaxSheetWidthRatio     = 0.80            // 插件右侧 Sheet 面板允许的最大宽度占比上限
+	DefaultSheetWidthRatio = 0.75            // 未指定或非法比例时使用的默认右侧 Sheet 宽度占比（3/4 视口）
+	MaxPluginAssetBytes    = 5 * 1024 * 1024 // 通过 verdor-plugin:// 提供静态资源读取的单文件上限（5 MiB）
+	MaxTuiFrameBytes       = 256 * 1024      // 单次 RenderTui 帧允许的最大 ANSI/UTF-8 字节长度（256 KiB）
 )
 
-var (
-	pluginIDRegex = regexp.MustCompile(`^[a-z][a-z0-9-]{1,47}$`)
-	abilityRegex  = regexp.MustCompile(`^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*@v[1-9][0-9]*$`)
-	toolNameRegex = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+// KnownOpenAbilities 枚举 spec/0005 冻结的 11 项开放能力标识符及其合法声明方向（provides 或 uses）。
+var KnownOpenAbilities = map[string]string{
+	pluginsdk.AbilityAITools:      "provides",
+	pluginsdk.AbilityUIRightSide:  "provides",
+	pluginsdk.AbilityUISDUI:       "provides",
+	pluginsdk.AbilityUIIframe:     "provides",
+	pluginsdk.AbilityUITuiCanvas:  "provides",
+	pluginsdk.AbilityLinkCard:     "provides",
+	pluginsdk.AbilityBoardStatus:  "provides",
+	pluginsdk.AbilityHostHTTP:     "uses",
+	pluginsdk.AbilityHostSecret:   "uses",
+	pluginsdk.AbilityHostSession:  "uses",
+	pluginsdk.AbilityHostUiEffect: "uses",
+}
 
-	reservedPrefixes = []string{"verdor-", "core-", "builtin-", "system-"}
+// HostSupportedAbilities 列出当前 VerdorDaemon 版本支持并向插件握手返回的全部宿主能力清单。
+var HostSupportedAbilities = []string{
+	pluginsdk.AbilityAITools,
+	pluginsdk.AbilityUIRightSide,
+	pluginsdk.AbilityUISDUI,
+	pluginsdk.AbilityUIIframe,
+	pluginsdk.AbilityUITuiCanvas,
+	pluginsdk.AbilityLinkCard,
+	pluginsdk.AbilityBoardStatus,
+	pluginsdk.AbilityHostHTTP,
+	pluginsdk.AbilityHostSecret,
+	pluginsdk.AbilityHostSession,
+	pluginsdk.AbilityHostUiEffect,
+}
 
-	// KnownOpenAbilities enumerates the 11 open Ability identifiers frozen by spec/0005.
-	KnownOpenAbilities = map[string]string{
-		pluginsdk.AbilityAITools:      "provides",
-		pluginsdk.AbilityUIRightSide:  "provides",
-		pluginsdk.AbilityUISDUI:       "provides",
-		pluginsdk.AbilityUIIframe:     "provides",
-		pluginsdk.AbilityUITuiCanvas:  "provides",
-		pluginsdk.AbilityLinkCard:     "provides",
-		pluginsdk.AbilityBoardStatus:  "provides",
-		pluginsdk.AbilityHostHTTP:     "uses",
-		pluginsdk.AbilityHostSecret:   "uses",
-		pluginsdk.AbilityHostSession:  "uses",
-		pluginsdk.AbilityHostUiEffect: "uses",
-	}
+// ==============================
+// 导出清单结构与能力配置类型
+// ==============================
 
-	// HostSupportedAbilities lists all abilities supported by this VerdorDaemon build.
-	HostSupportedAbilities = []string{
-		pluginsdk.AbilityAITools,
-		pluginsdk.AbilityUIRightSide,
-		pluginsdk.AbilityUISDUI,
-		pluginsdk.AbilityUIIframe,
-		pluginsdk.AbilityUITuiCanvas,
-		pluginsdk.AbilityLinkCard,
-		pluginsdk.AbilityBoardStatus,
-		pluginsdk.AbilityHostHTTP,
-		pluginsdk.AbilityHostSecret,
-		pluginsdk.AbilityHostSession,
-		pluginsdk.AbilityHostUiEffect,
-	}
-)
-
-// Manifest represents a plugin's static manifest.json declaration (design/0014 §Data & Interfaces).
+// Manifest 描述插件根目录 manifest.json 的静态声明结构（对应 design/0014 §Data & Interfaces）。
 type Manifest struct {
-	SchemaVersion int               `json:"schemaVersion"`
-	ID            string            `json:"id"`
-	DisplayName   string            `json:"displayName"`
-	Version       string            `json:"version"`
-	Description   string            `json:"description,omitempty"`
-	Runtime       RuntimeConfig     `json:"runtime"`
-	Abilities     AbilitiesConfig   `json:"abilities"`
-	Permissions   []string          `json:"permissions,omitempty"`
-	Links         []LinkRuleConfig  `json:"links,omitempty"`
-	RightSide     *RightSideConfig  `json:"rightSide,omitempty"`
-	Tools         []ToolConfig      `json:"tools,omitempty"`
+	SchemaVersion int              `json:"schemaVersion"`         // 清单格式版本号（当前仅支持 1）
+	ID            string           `json:"id"`                    // 全局唯一插件标识符（需匹配 ^[a-z][a-z0-9-]{1,47}$）
+	DisplayName   string           `json:"displayName"`           // 展示给用户的插件名称（空时自动回退为 ID）
+	Version       string           `json:"version"`               // 插件语义化版本号（空时默认 "0.1.0"）
+	Description   string           `json:"description,omitempty"` // 插件功能简介
+	Runtime       RuntimeConfig    `json:"runtime"`               // 运行时启动与通信模式配置
+	Abilities     AbilitiesConfig  `json:"abilities"`             // 声明提供与使用的开放能力列表
+	Permissions   []string         `json:"permissions,omitempty"` // 申请的细粒度宿主权限列表（如 network:host、secret:key）
+	Links         []LinkRuleConfig `json:"links,omitempty"`       // 声明用于 link.card@v1 匹配的 URL 规则列表
+	RightSide     *RightSideConfig `json:"rightSide,omitempty"`   // 可选的右侧栏页签与视图宿主配置
+	Tools         []ToolConfig     `json:"tools,omitempty"`       // 声明暴露给模型调用的静态 AI 工具描述列表
 }
 
-// RuntimeConfig declares how VerdorDaemon launches or binds the plugin backend.
+// RuntimeConfig 声明 VerdorDaemon 如何拉起或绑定插件后端运行时。
 type RuntimeConfig struct {
-	Kind            string `json:"kind"` // "grpc" | "wasm" | "mcp"
-	Entrypoint      string `json:"entrypoint,omitempty"`
-	McpServer       string `json:"mcpServer,omitempty"`
-	KeepAlive       bool   `json:"keepAlive,omitempty"`
-	MinHostProtocol uint32 `json:"minHostProtocol,omitempty"`
+	Kind            string `json:"kind"`                      // 运行时类型：须为 "grpc"、"wasm" 或 "mcp"
+	Entrypoint      string `json:"entrypoint,omitempty"`      // grpc 或 wasm 模式下的安全相对入口路径
+	McpServer       string `json:"mcpServer,omitempty"`       // mcp 模式下引用的 settings.json MCP 服务器名称
+	KeepAlive       bool   `json:"keepAlive,omitempty"`       // 为 true 时豁免 gRPC 监督器的空闲超时回收
+	MinHostProtocol uint32 `json:"minHostProtocol,omitempty"` // 插件要求的最低宿主插件协议版本号
 }
 
-// AbilitiesConfig declares open Ability identifiers provided and used by the plugin.
+// AbilitiesConfig 声明插件对外提供（Provides）与向宿主申请（Uses）的开放能力标识符集合。
 type AbilitiesConfig struct {
-	Provides []string `json:"provides,omitempty"`
-	Uses     []string `json:"uses,omitempty"`
+	Provides []string `json:"provides,omitempty"` // 插件向宿主与客户端提供的能力列表
+	Uses     []string `json:"uses,omitempty"`     // 插件向宿主回调代理申请使用的能力列表
 }
 
-// LinkRuleConfig declares URL patterns eligible for link.card@v1 resolution.
+// LinkRuleConfig 声明参与 link.card@v1 链接卡片解析的 URL 匹配规则。
 type LinkRuleConfig struct {
-	ID       string   `json:"id"`
-	Patterns []string `json:"patterns"`
-	Icon     string   `json:"icon,omitempty"`
+	ID       string   `json:"id"`             // 链接规则标识符
+	Patterns []string `json:"patterns"`       // 支持 {var} 占位符与末尾通配符 * 的 URL 模式列表
+	Icon     string   `json:"icon,omitempty"` // 可选的规则展示图标名称
 }
 
-// RightSideSheetConfig configures Right Side expandable Sheet behavior.
+// RightSideSheetConfig 配置右侧栏可扩展 Sheet 面板的行为策略与默认宽度。
 type RightSideSheetConfig struct {
-	Enabled           bool    `json:"enabled"`
-	Policy            string  `json:"policy,omitempty"` // "locked-compact" | "sheet-on-select" | "sheet-on-open"
-	DefaultWidthRatio float64 `json:"defaultWidthRatio,omitempty"`
+	Enabled           bool    `json:"enabled"`                     // 是否启用右侧可展开 Sheet 面板
+	Policy            string  `json:"policy,omitempty"`            // 展开策略："locked-compact"、"sheet-on-select" 或 "sheet-on-open"
+	DefaultWidthRatio float64 `json:"defaultWidthRatio,omitempty"` // 默认视口宽度占比，将被裁剪至 [0.45, 0.80]
 }
 
-// RightSideConfig declares Right Side tab/launchpad registration and UI mode.
+// RightSideConfig 声明右侧栏页签注册属性、UI 渲染模式与降级文案。
 type RightSideConfig struct {
-	Register       bool                  `json:"register"`
-	Title          string                `json:"title,omitempty"`
-	Icon           string                `json:"icon,omitempty"`
-	UIMode         string                `json:"uiMode,omitempty"` // "declarative" | "html"
-	Entry          string                `json:"entry,omitempty"`
-	Sheet          *RightSideSheetConfig `json:"sheet,omitempty"`
-	MobileFallback string                `json:"mobileFallback,omitempty"`
-	TuiFallback    string                `json:"tuiFallback,omitempty"`
+	Register       bool                  `json:"register"`                 // 是否向客户端注册右侧栏入口
+	Title          string                `json:"title,omitempty"`          // 右侧栏页签显示标题
+	Icon           string                `json:"icon,omitempty"`           // 页签图标标识
+	UIMode         string                `json:"uiMode,omitempty"`         // UI 渲染模式："declarative" 或 "html"
+	Entry          string                `json:"entry,omitempty"`          // html 模式下的入口页面相对路径
+	Sheet          *RightSideSheetConfig `json:"sheet,omitempty"`          // 可选的右侧 Sheet 展开配置
+	MobileFallback string                `json:"mobileFallback,omitempty"` // 移动端不可渲染时的回退提示
+	TuiFallback    string                `json:"tuiFallback,omitempty"`    // TUI 环境不可渲染时的回退提示
 }
 
-// ToolConfig declares a static AI tool descriptor exposed by the plugin.
+// ToolConfig 声明由插件暴露给 AI 模型调用的单个静态工具契约。
 type ToolConfig struct {
-	Name             string          `json:"name"`
-	Description      string          `json:"description"`
-	RequiresApproval bool            `json:"requiresApproval,omitempty"`
-	InputSchema      json.RawMessage `json:"inputSchema,omitempty"`
+	Name             string          `json:"name"`                       // 工具原始名称（需匹配 ^[a-z][a-z0-9_-]{0,63}$）
+	Description      string          `json:"description"`                // 面向模型理解的工具用途描述
+	RequiresApproval bool            `json:"requiresApproval,omitempty"` // 标识模型调用前是否必须触发 HITL 审批
+	InputSchema      json.RawMessage `json:"inputSchema,omitempty"`      // 工具输入参数的 JSON Schema 原文
 }
 
-// IsReservedPluginID reports whether id uses an official internal reserved prefix.
+// ==============================
+// 导出清单校验、哈希锁定与路径匹配入口
+// ==============================
+
+// IsReservedPluginID 报告 id 是否使用了仅限官方内置通道使用的保留前缀。
 func IsReservedPluginID(id string) bool {
 	lower := strings.ToLower(strings.TrimSpace(id))
 	for _, prefix := range reservedPrefixes {
@@ -147,7 +143,8 @@ func IsReservedPluginID(id string) bool {
 	return false
 }
 
-// ClampSheetWidthRatio clamps a requested Sheet ratio into [0.45, 0.80] with default 0.75.
+// ClampSheetWidthRatio 将请求的右侧 Sheet 宽度比例限制在 [0.45, 0.80] 之间；
+// 非正数、NaN 或无穷大统一回退至 [DefaultSheetWidthRatio]（0.75）。
 func ClampSheetWidthRatio(ratio float64) float64 {
 	if ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
 		return DefaultSheetWidthRatio
@@ -161,7 +158,10 @@ func ClampSheetWidthRatio(ratio float64) float64 {
 	return ratio
 }
 
-// EffectiveSheetConfig returns normalized Sheet policy and clamped width ratio.
+// EffectiveSheetConfig 返回规范化后的 Sheet 启用状态、策略与限幅后的宽度占比。
+//
+// 当未提供 ui.right_side@v1 能力、未注册右侧栏或策略未显式设为 sheet-on-select / sheet-on-open 时，
+// 统一降级返回 (false, "locked-compact", DefaultSheetWidthRatio)。
 func (m *Manifest) EffectiveSheetConfig() (enabled bool, policy string, ratio float64) {
 	if m == nil || m.RightSide == nil || !m.HasProvidedAbility(pluginsdk.AbilityUIRightSide) || !m.RightSide.Register {
 		return false, "locked-compact", DefaultSheetWidthRatio
@@ -178,22 +178,24 @@ func (m *Manifest) EffectiveSheetConfig() (enabled bool, policy string, ratio fl
 	return true, policy, ClampSheetWidthRatio(m.RightSide.Sheet.DefaultWidthRatio)
 }
 
-// HasProvidedAbility checks whether ability is declared in abilities.provides.
+// HasProvidedAbility 检查 ability 是否在 manifest.abilities.provides 中声明。
 func (m *Manifest) HasProvidedAbility(ability string) bool {
 	return m != nil && slices.Contains(m.Abilities.Provides, ability)
 }
 
-// HasUsedAbility checks whether ability is declared in abilities.uses.
+// HasUsedAbility 检查 ability 是否在 manifest.abilities.uses 中声明。
 func (m *Manifest) HasUsedAbility(ability string) bool {
 	return m != nil && slices.Contains(m.Abilities.Uses, ability)
 }
 
-// HasPermission checks whether perm is statically declared in manifest.permissions.
+// HasPermission 检查 perm 是否已在 manifest.permissions 中静态声明。
 func (m *Manifest) HasPermission(perm string) bool {
 	return m != nil && slices.Contains(m.Permissions, perm)
 }
 
-// LoadManifest reads, parses, validates, and hashes a plugin directory's manifest.json.
+// LoadManifest 读取、解析、校验并计算 pluginDir 下 manifest.json 的防篡改摘要哈希。
+//
+// 严格禁止 manifest.json 为符号链接或非常规文件；allowReserved 为 true 时允许官方内置前缀。
 func LoadManifest(pluginDir string, allowReserved bool) (*Manifest, string, error) {
 	manifestPath := filepath.Join(pluginDir, "manifest.json")
 	info, err := os.Lstat(manifestPath)
@@ -222,7 +224,8 @@ func LoadManifest(pluginDir string, allowReserved bool) (*Manifest, string, erro
 	return &m, hash, nil
 }
 
-// ValidateManifest enforces spec/0005 & design/0014 structural and security invariants.
+// ValidateManifest 对 m 执行 spec/0005 与 design/0014 规定的结构、协议版本及安全不变量校验，
+// 并就地补全缺失的默认 DisplayName、Version 与限幅后的 Sheet 宽度比例。
 func ValidateManifest(m *Manifest, allowReserved bool) error {
 	if m == nil {
 		return errors.New("manifest is nil")
@@ -301,8 +304,8 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 	return nil
 }
 
-// ComputeManifestHash computes sha256(manifest.json || 0x00 || entrypoint bytes)
-// so modifying any byte in either the manifest or entrypoint revokes workspace trust.
+// ComputeManifestHash 计算 `sha256(manifest.json || 0x00 || entrypoint 字节流)` 摘要，
+// 确保工作区插件的清单或入口文件任意字节发生修改时自动令既有信任失效。
 func ComputeManifestHash(pluginDir string, manifestBytes []byte, runtimeKind, entrypointRel string) (string, error) {
 	h := sha256.New()
 	h.Write(manifestBytes)
@@ -331,7 +334,7 @@ func ComputeManifestHash(pluginDir string, manifestBytes []byte, runtimeKind, en
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// ResolveEntrypointPath safely resolves the relative entrypoint inside pluginDir.
+// ResolveEntrypointPath 安全解析位于 pluginDir 内部的可执行或 WASM 入口相对路径，拒绝目录逃逸。
 func ResolveEntrypointPath(pluginDir, entrypointRel string) (string, error) {
 	cleaned := filepath.Clean(entrypointRel)
 	if filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") {
@@ -345,12 +348,12 @@ func ResolveEntrypointPath(pluginDir, entrypointRel string) (string, error) {
 	return abs, nil
 }
 
-// QualifiedToolName returns the canonical AgentHarness tool name: plugin__<id>__<tool>.
+// QualifiedToolName 返回提供给 AgentHarness 的规范化插件工具限定名称：`plugin__<id>__<tool>`。
 func QualifiedToolName(pluginID, toolName string) string {
 	return fmt.Sprintf("plugin__%s__%s", pluginID, toolName)
 }
 
-// ParseQualifiedToolName splits plugin__<id>__<tool> back into (pluginID, toolName).
+// ParseQualifiedToolName 将 `plugin__<id>__<tool>` 拆分还原为 (pluginID, toolName, ok)。
 func ParseQualifiedToolName(qualified string) (pluginID, toolName string, ok bool) {
 	if !strings.HasPrefix(qualified, "plugin__") {
 		return "", "", false
@@ -363,8 +366,10 @@ func ParseQualifiedToolName(qualified string) (pluginID, toolName string, ok boo
 	return rest[:idx], rest[idx+2:], true
 }
 
-// MatchURLPattern checks whether rawURL matches a declarative pattern such as
-// "https://linear.app/{workspace}/issue/{issueId}" or "https://example.com/items/*".
+// MatchURLPattern 判断 rawURL 是否匹配声明式模式（如 `"https://linear.app/{workspace}/issue/{issueId}"`
+// 或 `"https://example.com/items/*"`）。
+//
+// 协议与主机名按大小写不敏感匹配；路径逐段比对，`{name}` 匹配任意非空单段，尾段 `*` 匹配后续任意路径前缀。
 func MatchURLPattern(pattern, rawURL string) bool {
 	p := strings.TrimSpace(pattern)
 	u := strings.TrimSpace(rawURL)
@@ -403,6 +408,17 @@ func MatchURLPattern(pattern, rawURL string) bool {
 	}
 	return len(pSegs) == len(tSegs)
 }
+
+// ==============================
+// 私有正则校验规则与路径分段辅助
+// ==============================
+
+var (
+	pluginIDRegex    = regexp.MustCompile(`^[a-z][a-z0-9-]{1,47}$`)                          // 合法插件 ID 格式正则
+	abilityRegex     = regexp.MustCompile(`^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*@v[1-9][0-9]*$`) // 开放能力标识符格式正则
+	toolNameRegex    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)                         // 插件工具名称格式正则
+	reservedPrefixes = []string{"verdor-", "core-", "builtin-", "system-"}                   // 仅允许内置插件通道使用的保留前缀
+)
 
 func splitPathSegments(p string) []string {
 	trimmed := strings.Trim(p, "/")

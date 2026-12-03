@@ -11,30 +11,29 @@ import (
 	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
 )
 
-const builtinEnrichTimeout = 2 * time.Second
+// ==============================
+// 导出内置实体解析器与补充回调
+// ==============================
 
-var (
-	githubOwnerRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	digitsOnlyPattern      = regexp.MustCompile(`^[1-9][0-9]*$`)
-)
-
-// BuiltinEnricher optionally enriches a built-in entity URL (e.g. GitHub PR/Issue)
-// with live page metadata fetched through WebPreviewService.
+// BuiltinEnricher 为内置高价值实体 URL（如 GitHub PR/Issue）提供可选的实时网页元数据补充能力。
+// 当外部抓取成功且返回有效卡片时返回 (card, true)；否则调用方回退保留内置结构化卡片。
 type BuiltinEnricher func(ctx context.Context, canonicalURL string) (*corev1.LinkCard, bool)
 
-// BuiltinProvider resolves high-value built-in entities (GitHub PR/Issue, internal Verdor/Zephyr
-// session & artifact references) into structured LinkCards without requiring third-party plugins.
+// BuiltinProvider 无需第三方插件即可将高价值内置实体（GitHub PR/Issue、内部 verdor:// 与
+// zephyr:// 会话/产物引用）解析为结构化 [corev1.LinkCard]。
 type BuiltinProvider struct {
-	enrich BuiltinEnricher
+	enrich BuiltinEnricher // 可选的网页元数据补充回调（受 2 秒超时保护）
 }
 
-// NewBuiltinProvider creates a BuiltinProvider with an optional web metadata enricher.
+// NewBuiltinProvider 创建一个 [BuiltinProvider] 实例；enrich 允许为 nil（离线降级模式）。
 func NewBuiltinProvider(enrich BuiltinEnricher) *BuiltinProvider {
 	return &BuiltinProvider{enrich: enrich}
 }
 
-// Resolve attempts to match and resolve rawURL using built-in entity rules.
-// The second return value reports whether rawURL matched a built-in entity pattern.
+// Resolve 尝试使用内置实体规则匹配并解析 rawURL；第二个返回值指示 rawURL 是否命中内置模式。
+//
+// 当前支持的模式包括：`verdor://session/<id>`、`verdor://artifact/<id>`、`zephyr://session/<id>`、
+// `zephyr://artifact/<id>` 以及标准端口上的 `github.com/<owner>/<repo>/pull|issues/<num>`。
 func (p *BuiltinProvider) Resolve(ctx context.Context, rawURL string) (*corev1.PreviewLinkResponse, bool) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" || len(rawURL) > MaxPreviewURLLength {
@@ -56,6 +55,17 @@ func (p *BuiltinProvider) Resolve(ctx context.Context, rawURL string) (*corev1.P
 		return nil, false
 	}
 }
+
+// ==============================
+// 私有实体匹配规则与标题清洗辅助
+// ==============================
+
+const builtinEnrichTimeout = 2 * time.Second
+
+var (
+	githubOwnerRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	digitsOnlyPattern      = regexp.MustCompile(`^[1-9][0-9]*$`)
+)
 
 func (p *BuiltinProvider) resolveInternalRef(u *url.URL, rawURL string) (*corev1.PreviewLinkResponse, bool) {
 	kind := strings.ToLower(strings.TrimSpace(u.Host))
@@ -190,7 +200,7 @@ func (p *BuiltinProvider) resolveGitHubRef(ctx context.Context, u *url.URL) (*co
 		CanonicalUrl: canonicalURL,
 	}
 
-	// Best-effort metadata enrichment; offline or failed fetches keep the structured fallback intact.
+	// 尽最大努力补充实时网页元数据；离线或请求失败时保持结构化回退卡片完整可用。
 	if p.enrich != nil && ctx.Err() == nil {
 		enrichCtx, cancel := context.WithTimeout(ctx, builtinEnrichTimeout)
 		enriched, ok := p.enrich(enrichCtx, canonicalURL)
@@ -224,7 +234,7 @@ func shortReferenceID(id string) string {
 	return string(runes[:12])
 }
 
-// cleanGitHubTitle trims GitHub's boilerplate " · Pull Request #N · owner/repo" suffix when present.
+// cleanGitHubTitle 去除 GitHub 网页标题末尾常见的 " · Pull Request #N · owner/repo" 样板后缀。
 func cleanGitHubTitle(rawTitle, repoFull, number string) string {
 	cleaned := strings.TrimSpace(rawTitle)
 	for _, suffix := range []string{

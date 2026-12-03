@@ -16,65 +16,24 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const (
-	// wasmMemoryLimitPages caps each WASM plugin instance at 64 MiB (1024 * 64 KiB pages).
-	wasmMemoryLimitPages uint32 = 1024
+// ==============================
+// 导出零信任 WASM 沙盒运行时
+// ==============================
 
-	// Linear-memory ABI exported function names expected from a Verdor WASM plugin.
-	wasmFnAlloc           = "verdor_alloc"
-	wasmFnFree            = "verdor_free"
-	wasmFnHandshake       = "verdor_handshake"
-	wasmFnHealthCheck     = "verdor_health_check"
-	wasmFnCallTool        = "verdor_call_tool"
-	wasmFnGetView         = "verdor_get_view"
-	wasmFnInvokeAction    = "verdor_invoke_action"
-	wasmFnRenderTui       = "verdor_render_tui"
-	wasmFnResolveLinkCard = "verdor_resolve_link_card"
-	wasmFnGetBoardStatus  = "verdor_get_board_status"
-)
-
-type wasmAuthCtxKey struct{}
-
-func withWasmAuth(ctx context.Context, auth *PluginSessionAuth) context.Context {
-	return context.WithValue(ctx, wasmAuthCtxKey{}, auth)
-}
-
-func wasmAuthFromContext(ctx context.Context) *PluginSessionAuth {
-	auth, _ := ctx.Value(wasmAuthCtxKey{}).(*PluginSessionAuth)
-	return auth
-}
-
-type warmWasmInstance struct {
-	mu   sync.Mutex
-	hash string
-	rt   wazero.Runtime
-	mod  api.Module
-}
-
-func (inst *warmWasmInstance) close() {
-	if inst.mod != nil {
-		_ = inst.mod.Close(context.Background())
-		inst.mod = nil
-	}
-	if inst.rt != nil {
-		_ = inst.rt.Close(context.Background())
-		inst.rt = nil
-	}
-}
-
-// WasmRuntime executes zero-trust, in-process, zero-CGO WASM plugins via tetratelabs/wazero.
-// It shares a compilation cache and maintains a warm per-plugin instance (evicted immediately
-// on any context timeout or trap) so steady-state calls run in microseconds while still
-// guaranteeing hard interruption of infinite loops via WithCloseOnContextDone(true).
+// WasmRuntime 基于 tetratelabs/wazero 在进程内无 CGO 地执行零信任 WASM 插件。
+//
+// 运行时共享全局编译缓存并按 `(pluginID, wasmPath)` 维护热实例以实现微秒级稳态调用；
+// 当任一次调用触发 Context 超时、取消或 guest trap 时立即驱逐热实例，结合
+// `WithCloseOnContextDone(true)` 确保对无限循环的硬中断能力。
 type WasmRuntime struct {
-	callback  *HostCallbackHub
-	compCache wazero.CompilationCache
+	callback  *HostCallbackHub        // 复用的宿主权限反向代理中心
+	compCache wazero.CompilationCache // 跨模块共享的 wazero 编译缓存
 
-	mu        sync.Mutex
-	instances map[string]*warmWasmInstance // key: pluginID + "\x00" + wasmPath
+	mu        sync.Mutex                   // 保护 instances 注册表并发访问的互斥锁
+	instances map[string]*warmWasmInstance // 热实例表，键格式为 pluginID + "\x00" + wasmPath
 }
 
-// NewWasmRuntime creates a WasmRuntime sharing callback's permission guards.
+// NewWasmRuntime 创建与 callback 共享同一套权限守卫的 [WasmRuntime] 实例。
 func NewWasmRuntime(callback *HostCallbackHub) *WasmRuntime {
 	return &WasmRuntime{
 		callback:  callback,
@@ -83,7 +42,7 @@ func NewWasmRuntime(callback *HostCallbackHub) *WasmRuntime {
 	}
 }
 
-// Close closes all warm WASM instances and releases the compilation cache.
+// Close 关闭全部缓存的热 WASM 实例并释放底层编译缓存；支持安全重复调用。
 func (w *WasmRuntime) Close() error {
 	w.mu.Lock()
 	all := w.instances
@@ -101,9 +60,10 @@ func (w *WasmRuntime) Close() error {
 	return nil
 }
 
-// Invoke loads or reuses a warm wazero instance for wasmPath, writes req protobuf bytes
-// into linear memory via verdor_alloc, invokes fnName(ptr, len) -> (respPtr << 32 | respLen),
-// and unmarshals resp.
+// Invoke 加载或复用 wasmPath 对应的热 wazero 实例，将 req 编码写入线性内存（通过 verdor_alloc），
+// 调用导出函数 `fnName(ptr, len) -> (respPtr << 32 | respLen)` 并将结果反序列化至 resp。
+//
+// 若磁盘文件哈希变更则自动重建实例；若调用被 ctx 取消或模块异常关闭，则立即销毁热实例以便下次冷启动恢复。
 func (w *WasmRuntime) Invoke(
 	ctx context.Context,
 	auth *PluginSessionAuth,
@@ -136,8 +96,7 @@ func (w *WasmRuntime) Invoke(
 
 	if inst.mod == nil || inst.hash != hash {
 		inst.close()
-		// Keep the warm module bound to a non-canceled background context so
-		// WithCloseOnContextDone(true) only interrupts individual guest calls via callCtx.
+		// 热模块绑定至非取消的背景上下文，使 WithCloseOnContextDone(true) 仅在单次调用超时时中断 guest。
 		rt, mod, instErr := w.instantiate(context.Background(), auth, wasmBytes)
 		if instErr != nil {
 			return instErr
@@ -149,7 +108,7 @@ func (w *WasmRuntime) Invoke(
 
 	err = w.callModule(ctx, auth, inst.mod, fnName, req, resp)
 	if err != nil {
-		// Evict the instance on any trap or context cancellation so the next call gets a clean VM.
+		// 发生 trap 或上下文取消时立即驱逐热实例，确保下次调用获得全新隔离 VM。
 		if ctx.Err() != nil || inst.mod.IsClosed() {
 			inst.close()
 		}
@@ -158,7 +117,7 @@ func (w *WasmRuntime) Invoke(
 	return nil
 }
 
-// InvokeBytes executes fnName on a fresh isolated wazero instance built from raw wasmBytes.
+// InvokeBytes 基于原始 wasmBytes 构造一次性隔离 wazero 实例并调用 fnName，调用完成后立即销毁实例。
 func (w *WasmRuntime) InvokeBytes(
 	ctx context.Context,
 	auth *PluginSessionAuth,
@@ -179,6 +138,54 @@ func (w *WasmRuntime) InvokeBytes(
 		_ = rt.Close(context.Background())
 	}()
 	return w.callModule(ctx, auth, mod, fnName, req, resp)
+}
+
+// ==============================
+// 私有 ABI 常量、热实例与宿主桥接
+// ==============================
+
+// WASM 内存上限与线性内存 ABI 导出函数名常量。
+const (
+	wasmMemoryLimitPages  uint32 = 1024                       // 单个 WASM 实例最大线性内存页数（64 MiB）
+	wasmFnAlloc                  = "verdor_alloc"             // 宿主向 guest 申请线性内存块的导出函数名
+	wasmFnFree                   = "verdor_free"              // 宿主释放 guest 线性内存块的导出函数名
+	wasmFnHandshake              = "verdor_handshake"         // 握手探测导出函数名
+	wasmFnHealthCheck            = "verdor_health_check"      // 健康检查导出函数名
+	wasmFnCallTool               = "verdor_call_tool"         // AI 工具调用 ABI 导出函数名
+	wasmFnGetView                = "verdor_get_view"          // SDUI 视图查询 ABI 导出函数名
+	wasmFnInvokeAction           = "verdor_invoke_action"     // UI 动作执行 ABI 导出函数名
+	wasmFnRenderTui              = "verdor_render_tui"        // TUI 帧渲染 ABI 导出函数名
+	wasmFnResolveLinkCard        = "verdor_resolve_link_card" // 链接卡片解析 ABI 导出函数名
+	wasmFnGetBoardStatus         = "verdor_get_board_status"  // 状态面板指标 ABI 导出函数名
+)
+
+type wasmAuthCtxKey struct{}
+
+func withWasmAuth(ctx context.Context, auth *PluginSessionAuth) context.Context {
+	return context.WithValue(ctx, wasmAuthCtxKey{}, auth)
+}
+
+func wasmAuthFromContext(ctx context.Context) *PluginSessionAuth {
+	auth, _ := ctx.Value(wasmAuthCtxKey{}).(*PluginSessionAuth)
+	return auth
+}
+
+type warmWasmInstance struct {
+	mu   sync.Mutex     // 串行化同一热实例并发调用与重置的互斥锁
+	hash string         // 当前实例化模块对应的 WASM 字节码 SHA-256 摘要
+	rt   wazero.Runtime // 承载模块生命周期的 wazero 运行时
+	mod  api.Module     // 已实例化并保留状态的 WASM 模块
+}
+
+func (inst *warmWasmInstance) close() {
+	if inst.mod != nil {
+		_ = inst.mod.Close(context.Background())
+		inst.mod = nil
+	}
+	if inst.rt != nil {
+		_ = inst.rt.Close(context.Background())
+		inst.rt = nil
+	}
 }
 
 func (w *WasmRuntime) instantiate(

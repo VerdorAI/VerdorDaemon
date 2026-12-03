@@ -1,431 +1,66 @@
 package preview
 
 import (
-	"bytes"
-	"compress/flate"
-	"compress/gzip"
-	"compress/zlib"
 	"context"
-	"errors"
-	"fmt"
-	"io"
-	"mime"
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"google.golang.org/protobuf/proto"
 )
 
-const (
-	defaultWebTimeout        = 5 * time.Second
-	defaultPluginTimeout     = 3 * time.Second
-	maxWebRawBytes           = 262144 // 256 KiB raw HTTP response cap
-	maxWebDecompressedBytes  = 524288 // 512 KiB decompressed HTML cap
-	maxWebRedirects          = 3
-	defaultWebCacheCap       = 200
-	defaultWebSuccessTTL     = 30 * time.Minute
-	defaultWebFailureTTL     = 5 * time.Minute
-	defaultMaxConcurrency    = 4
-	minBannerWidth           = 320
-	minBannerAspectRatio     = 1.45
-	maxCardLabelRunes        = 60
-	maxCardEndRunes          = 40
-	maxCardTitleRunes        = 200
-	maxCardSubtitleRunes     = 300
-	maxCardBodyRunes         = 400
-	maxCardFooterTextRunes   = 80
-	maxCardBadges            = 4
-	maxCardFields            = 4
-	maxCardBadgeTextRunes    = 40
-	maxCardBadgeIconRunes    = 40
-	maxCardFieldLabelRunes   = 40
-	maxCardFieldValueRunes   = 120
-	maxFailureReasonRunes    = 300
-	maxPluginIDRunes         = 128
-	maxIconFetchAttempts     = 2
-)
+// ==============================
+// 导出插件扩展点、编排服务与卡片清洗契约
+// ==============================
 
-// PluginLinkCardResolver is the extension point for plan/0005 plugin runtimes to resolve
-// declarative URL patterns into LinkCards before falling back to built-in or web OG providers.
+// PluginLinkCardResolver 为插件运行时提供扩展入口，使其能在内置实体与公开网页 OG
+// 之前优先将声明式 URL 模式解析为 [corev1.LinkCard]。
 type PluginLinkCardResolver interface {
-	ResolveLinkCard(ctx context.Context, req *corev1.PreviewLinkRequest) (*corev1.PreviewLinkResponse, bool, error)
+	// ResolveLinkCard 尝试按插件规则解析 req；matched 为 false 时控制权将回落至后续内置或网页提供方。
+	ResolveLinkCard(ctx context.Context, req *corev1.PreviewLinkRequest) (resp *corev1.PreviewLinkResponse, matched bool, err error)
 }
 
-// WebPreviewOption configures WebPreviewService (production defaults enforce zero SSRF exemptions).
-type WebPreviewOption func(*WebPreviewService)
-
-// WithHTTPClientForTest injects a custom HTTP client for isolated web preview tests.
-func WithHTTPClientForTest(client *http.Client) WebPreviewOption {
-	return func(s *WebPreviewService) {
-		s.client = client
-	}
-}
-
-// WithAllowPrivateForTest relaxes URL/IP SSRF guards for local httptest servers only.
-func WithAllowPrivateForTest() WebPreviewOption {
-	return func(s *WebPreviewService) {
-		s.allowPrivateForTest = true
-	}
-}
-
-// WithImageProxy overrides the CardImageProxy used by WebPreviewService.
-func WithImageProxy(proxy *CardImageProxy) WebPreviewOption {
-	return func(s *WebPreviewService) {
-		s.imageProxy = proxy
-	}
-}
-
-func withWebNetHooks(resolver ipResolver, dialRaw dialFunc) WebPreviewOption {
-	return func(s *WebPreviewService) {
-		s.resolver = resolver
-		s.dialRaw = dialRaw
-	}
-}
-
-func withWebClock(nowFn func() time.Time) WebPreviewOption {
-	return func(s *WebPreviewService) {
-		s.nowFn = nowFn
-	}
-}
-
-func withWebConcurrency(limit int) WebPreviewOption {
-	return func(s *WebPreviewService) {
-		if limit > 0 {
-			s.maxConcurrency = limit
-		}
-	}
-}
-
-func withWebTimeout(d time.Duration) WebPreviewOption {
-	return func(s *WebPreviewService) {
-		if d > 0 {
-			s.timeout = d
-		}
-	}
-}
-
-// WebPreviewService fetches public web HTML <head> metadata under strict SSRF, size,
-// concurrency, timeout, and junk-page guards, proxying images through CardImageProxy.
-type WebPreviewService struct {
-	client              *http.Client
-	imageProxy          *CardImageProxy
-	cache               *ttlLRU[string, *corev1.PreviewLinkResponse]
-	sem                 chan struct{}
-	timeout             time.Duration
-	successTTL          time.Duration
-	failureTTL          time.Duration
-	maxConcurrency      int
-	userAgent           string
-	allowPrivateForTest bool
-	resolver            ipResolver
-	dialRaw             dialFunc
-	nowFn               func() time.Time
-}
-
-// NewWebPreviewService builds a WebPreviewService with strict production SSRF defaults.
-func NewWebPreviewService(opts ...WebPreviewOption) *WebPreviewService {
-	s := &WebPreviewService{
-		timeout:        defaultWebTimeout,
-		successTTL:     defaultWebSuccessTTL,
-		failureTTL:     defaultWebFailureTTL,
-		maxConcurrency: defaultMaxConcurrency,
-		userAgent:      defaultPreviewUA,
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(s)
-		}
-	}
-
-	s.cache = newTTLLRU[string, *corev1.PreviewLinkResponse](defaultWebCacheCap, s.nowFn)
-	s.sem = make(chan struct{}, s.maxConcurrency)
-
-	if s.imageProxy == nil {
-		var imgOpts []ImageProxyOption
-		if s.allowPrivateForTest {
-			imgOpts = append(imgOpts, WithImageAllowPrivateForTest())
-		}
-		if s.resolver != nil || s.dialRaw != nil {
-			imgOpts = append(imgOpts, withImageNetHooks(s.resolver, s.dialRaw))
-		}
-		if s.nowFn != nil {
-			imgOpts = append(imgOpts, withImageClock(s.nowFn))
-		}
-		s.imageProxy = NewCardImageProxy(imgOpts...)
-	}
-
-	if s.client == nil {
-		s.client = newSafeHTTPClient(safeClientConfig{
-			timeout:             s.timeout,
-			maxRedirects:        maxWebRedirects,
-			disableCompression:  true, // Enforces bounded gzip/deflate decompression in WebPreviewService.
-			allowPrivateForTest: s.allowPrivateForTest,
-			resolver:            s.resolver,
-			dialRaw:             s.dialRaw,
-		})
-	}
-	return s
-}
-
-// Preview fetches and builds a LinkCard for a public http(s) URL.
-func (s *WebPreviewService) Preview(ctx context.Context, rawURL string) *corev1.PreviewLinkResponse {
-	rawURL = strings.TrimSpace(rawURL)
-	var (
-		parsed *url.URL
-		err    error
-	)
-	if s.allowPrivateForTest {
-		parsed, err = url.Parse(rawURL)
-		if err != nil || (strings.ToLower(parsed.Scheme) != "http" && strings.ToLower(parsed.Scheme) != "https") || parsed.Host == "" {
-			return webFailure("invalid web url")
-		}
-	} else {
-		parsed, err = ValidatePreviewableWebURL(rawURL)
-		if err != nil {
-			return webFailure(err.Error())
-		}
-	}
-
-	cacheKey := canonicalCacheURL(parsed)
-	if cached, ok := s.cache.Get(cacheKey); ok {
-		return clonePreviewResponse(cached)
-	}
-
-	// Acquire bounded outbound concurrency semaphore while honoring caller cancellation.
-	select {
-	case s.sem <- struct{}{}:
-		defer func() { <-s.sem }()
-	case <-ctx.Done():
-		return webFailure("preview request canceled")
-	}
-
-	// Re-check cache in case another goroutine populated it while we waited for a slot.
-	if cached, ok := s.cache.Get(cacheKey); ok {
-		return clonePreviewResponse(cached)
-	}
-
-	reqCtx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-
-	resp := s.fetchAndBuild(reqCtx, cacheKey, parsed)
-	SanitizeResponse(resp)
-
-	// Do not poison the negative cache if the caller explicitly canceled the parent context.
-	if ctx.Err() == nil {
-		ttl := s.failureTTL
-		if resp.GetOk() {
-			ttl = s.successTTL
-		}
-		s.cache.Set(cacheKey, clonePreviewResponse(resp), ttl)
-	}
-	return resp
-}
-
-func (s *WebPreviewService) fetchAndBuild(ctx context.Context, targetURL string, parsed *url.URL) *corev1.PreviewLinkResponse {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return webFailure(fmt.Sprintf("build request failed: %v", err))
-	}
-	req.Header.Set("User-Agent", s.userAgent)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9")
-	req.Header.Set("Accept-Encoding", "gzip, deflate")
-
-	httpResp, err := s.client.Do(req)
-	if err != nil {
-		return webFailure(fmt.Sprintf("fetch failed: %v", err))
-	}
-	defer httpResp.Body.Close()
-
-	if httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
-		return webFailure(fmt.Sprintf("upstream returned status %d", httpResp.StatusCode))
-	}
-
-	if ct := strings.TrimSpace(httpResp.Header.Get("Content-Type")); ct != "" {
-		mediaType, _, parseErr := mime.ParseMediaType(ct)
-		if parseErr == nil && mediaType != "" && !isHTMLContentType(mediaType) {
-			return webFailure(fmt.Sprintf("unsupported content-type %s", mediaType))
-		}
-	}
-
-	rawBody, err := io.ReadAll(io.LimitReader(httpResp.Body, maxWebRawBytes))
-	if err != nil && len(rawBody) == 0 {
-		return webFailure(fmt.Sprintf("read body failed: %v", err))
-	}
-
-	htmlBytes, err := decodeResponseBody(rawBody, httpResp.Header.Get("Content-Encoding"))
-	if err != nil && len(htmlBytes) == 0 {
-		return webFailure(fmt.Sprintf("decode body failed: %v", err))
-	}
-
-	finalURL := parsed
-	if httpResp.Request != nil && httpResp.Request.URL != nil {
-		finalURL = httpResp.Request.URL
-	}
-
-	meta := ParseHTMLHead(htmlBytes, finalURL)
-	if meta.Title == "" || IsJunkPageTitle(meta.Title) {
-		return webFailure("page title missing or matched anti-bot placeholder")
-	}
-
-	hostLabel := strings.ToLower(strings.TrimPrefix(finalURL.Hostname(), "www."))
-	siteLabel := firstNonEmpty(meta.SiteName, hostLabel)
-
-	card := &corev1.LinkCard{
-		Template:     corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_SUMMARY,
-		Label:        siteLabel,
-		Title:        meta.Title,
-		Body:         meta.Description,
-		FooterText:   siteLabel,
-		CanonicalUrl: firstNonEmpty(meta.CanonicalURL, canonicalCacheURL(finalURL)),
-	}
-
-	// Fetch primary preview image via CardImageProxy; silently degrade on any failure.
-	if meta.ImageURL != "" && s.imageProxy != nil && ctx.Err() == nil {
-		if img, imgErr := s.imageProxy.Fetch(ctx, meta.ImageURL); imgErr == nil && img.DataURL != "" {
-			card.MediaDataUrl = img.DataURL
-			card.MediaWidth = img.Width
-			card.MediaHeight = img.Height
-			if img.Width >= minBannerWidth && img.Height > 0 && float64(img.Width)/float64(img.Height) >= minBannerAspectRatio {
-				card.Template = corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_MEDIA_BANNER
-			} else {
-				card.Template = corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_MEDIA_ROW
-			}
-		}
-	}
-
-	// Fetch site favicon via CardImageProxy; silently strip if unsupported or unreachable.
-	if s.imageProxy != nil && ctx.Err() == nil {
-		attempts := min(len(meta.IconURLs), maxIconFetchAttempts)
-		for i := 0; i < attempts; i++ {
-			if iconImg, iconErr := s.imageProxy.Fetch(ctx, meta.IconURLs[i]); iconErr == nil && iconImg.DataURL != "" {
-				card.FooterIconDataUrl = iconImg.DataURL
-				break
-			}
-		}
-	}
-
-	return &corev1.PreviewLinkResponse{
-		Ok:     true,
-		Source: corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_WEB_OG,
-		Card:   card,
-	}
-}
-
-func isHTMLContentType(mediaType string) bool {
-	mt := strings.ToLower(strings.TrimSpace(mediaType))
-	return mt == "text/html" || mt == "application/xhtml+xml" || mt == "text/plain"
-}
-
-func decodeResponseBody(raw []byte, contentEncoding string) ([]byte, error) {
-	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
-	if idx := strings.Index(enc, ","); idx >= 0 {
-		enc = strings.TrimSpace(enc[:idx])
-	}
-
-	switch enc {
-	case "", "identity":
-		if len(raw) > maxWebDecompressedBytes {
-			return raw[:maxWebDecompressedBytes], nil
-		}
-		return raw, nil
-
-	case "gzip", "x-gzip":
-		gr, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, err
-		}
-		defer gr.Close()
-		out, readErr := io.ReadAll(io.LimitReader(gr, maxWebDecompressedBytes))
-		// Truncated raw HTTP body at 256 KiB may trigger ErrUnexpectedEOF while <head> is already decoded.
-		if readErr != nil && len(out) > 0 && (errors.Is(readErr, io.ErrUnexpectedEOF) || errors.Is(readErr, io.EOF)) {
-			return out, nil
-		}
-		return out, readErr
-
-	case "deflate":
-		if zr, err := zlib.NewReader(bytes.NewReader(raw)); err == nil {
-			defer zr.Close()
-			out, readErr := io.ReadAll(io.LimitReader(zr, maxWebDecompressedBytes))
-			if readErr != nil && len(out) > 0 && (errors.Is(readErr, io.ErrUnexpectedEOF) || errors.Is(readErr, io.EOF)) {
-				return out, nil
-			}
-			return out, readErr
-		}
-		fr := flate.NewReader(bytes.NewReader(raw))
-		defer fr.Close()
-		out, readErr := io.ReadAll(io.LimitReader(fr, maxWebDecompressedBytes))
-		if readErr != nil && len(out) > 0 && (errors.Is(readErr, io.ErrUnexpectedEOF) || errors.Is(readErr, io.EOF)) {
-			return out, nil
-		}
-		return out, readErr
-
-	default:
-		return nil, fmt.Errorf("unsupported content-encoding %q", enc)
-	}
-}
-
-func webFailure(reason string) *corev1.PreviewLinkResponse {
-	resp := &corev1.PreviewLinkResponse{
-		Ok:            false,
-		Source:        corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_WEB_OG,
-		FailureReason: reason,
-	}
-	SanitizeResponse(resp)
-	return resp
-}
-
-func clonePreviewResponse(resp *corev1.PreviewLinkResponse) *corev1.PreviewLinkResponse {
-	if resp == nil {
-		return nil
-	}
-	return proto.Clone(resp).(*corev1.PreviewLinkResponse)
-}
-
-// ServiceOption configures the unified link preview Service.
+// ServiceOption 用于配置统一链接预览编排服务 [Service]。
 type ServiceOption func(*Service)
 
-// WithPluginResolver registers a PluginLinkCardResolver checked ahead of built-in and web OG providers.
+// WithPluginResolver 注册优先于内置实体和网页 OG 执行的 [PluginLinkCardResolver]。
 func WithPluginResolver(resolver PluginLinkCardResolver) ServiceOption {
 	return func(s *Service) {
 		s.pluginResolver = resolver
 	}
 }
 
-// WithWebPreviewService overrides the underlying WebPreviewService.
+// WithWebPreviewService 覆盖 [Service] 内部使用的 [WebPreviewService] 实例。
 func WithWebPreviewService(web *WebPreviewService) ServiceOption {
 	return func(s *Service) {
 		s.web = web
 	}
 }
 
-// WithBuiltinProvider overrides the BuiltinProvider.
+// WithBuiltinProvider 覆盖 [Service] 内部使用的 [BuiltinProvider] 实例。
 func WithBuiltinProvider(provider *BuiltinProvider) ServiceOption {
 	return func(s *Service) {
 		s.builtin = provider
 	}
 }
 
-// WithBuiltinWebEnrichment enables or disables live web metadata enrichment for built-in GitHub links.
+// WithBuiltinWebEnrichment 启用或禁用内置 GitHub 链接的实时网页元数据补充能力。
 func WithBuiltinWebEnrichment(enabled bool) ServiceOption {
 	return func(s *Service) {
 		s.enableBuiltinEnrich = enabled
 	}
 }
 
-// Service orchestrates plugin, built-in entity, and public Web OG link preview resolution.
+// Service 编排插件解析器、内置实体提供方与公开网页 OG 抓取服务，提供统一且安全的链接预览入口。
 type Service struct {
-	pluginResolver      PluginLinkCardResolver
-	builtin             *BuiltinProvider
-	web                 *WebPreviewService
-	pluginTimeout       time.Duration
-	enableBuiltinEnrich bool
+	pluginResolver      PluginLinkCardResolver // 可选的插件级链接卡片解析钩子
+	builtin             *BuiltinProvider       // 内置实体解析器（GitHub PR/Issue 与内部引用）
+	web                 *WebPreviewService     // 具备 SSRF 防护的网页 OG 抓取服务
+	pluginTimeout       time.Duration          // 插件解析单次调用超时上限（默认 3 秒）
+	enableBuiltinEnrich bool                   // 是否允许内置 GitHub 卡片联网补充标题与摘要
 }
 
-// NewService creates a link preview Service with production SSRF defaults.
+// NewService 创建启用完整生产级 SSRF 默认防护的链接预览 [Service]。
 func NewService(opts ...ServiceOption) *Service {
 	s := &Service{
 		pluginTimeout:       defaultPluginTimeout,
@@ -456,7 +91,10 @@ func NewService(opts ...ServiceOption) *Service {
 	return s
 }
 
-// PreviewLink resolves a URL in order: enabled plugin -> built-in entity -> public Web OG.
+// PreviewLink 按「已启用插件 -> 内置实体 -> 公开网页 OG」的固定顺序解析目标 URL。
+//
+// 当请求为空、URL 为空或超长时，返回 Ok=false 并携带清洗后原因的响应而非抛出 gRPC 错误；
+// 所有返回路径均经过 [SanitizeResponse] 清洗。
 func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkRequest) (*corev1.PreviewLinkResponse, error) {
 	if req == nil {
 		return sanitizedInvalid("preview request is empty"), nil
@@ -469,7 +107,7 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 		return sanitizedInvalid(ErrURLTooLong.Error()), nil
 	}
 
-	// 1. Plugin resolver hook (enforces 3s timeout per design/0015 & plan/0005).
+	// 1. 插件解析器优先介入（按 design/0015 与 plan/0005 强制 3 秒超时）。
 	if s.pluginResolver != nil {
 		pluginCtx, cancel := context.WithTimeout(ctx, s.pluginTimeout)
 		pluginResp, matched, err := s.pluginResolver.ResolveLinkCard(pluginCtx, req)
@@ -509,7 +147,7 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 		}
 	}
 
-	// 2. Built-in high-value entity providers (GitHub PR/Issue, internal verdor:// & zephyr:// refs).
+	// 2. 内置高价值实体提供方（GitHub PR/Issue 与内部 verdor://、zephyr:// 引用）。
 	if s.builtin != nil {
 		if builtinResp, matched := s.builtin.Resolve(ctx, rawURL); matched {
 			SanitizeResponse(builtinResp)
@@ -517,7 +155,7 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 		}
 	}
 
-	// 3. Public Web OG preview with strict SSRF and image-proxy guards.
+	// 3. 受严格 SSRF 与图片代理保护的公开网页 OG 预览。
 	if s.web == nil {
 		return webFailure("web preview service unavailable"), nil
 	}
@@ -526,17 +164,7 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 	return resp, nil
 }
 
-func sanitizedInvalid(reason string) *corev1.PreviewLinkResponse {
-	resp := &corev1.PreviewLinkResponse{
-		Ok:            false,
-		Source:        corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_UNSPECIFIED,
-		FailureReason: reason,
-	}
-	SanitizeResponse(resp)
-	return resp
-}
-
-// SanitizeResponse enforces length, count, template, and data-URL caps on a PreviewLinkResponse.
+// SanitizeResponse 对 [corev1.PreviewLinkResponse] 中的插件 ID、失败原因及嵌套卡片执行安全清洗与截断。
 func SanitizeResponse(resp *corev1.PreviewLinkResponse) {
 	if resp == nil {
 		return
@@ -548,7 +176,10 @@ func SanitizeResponse(resp *corev1.PreviewLinkResponse) {
 	}
 }
 
-// SanitizeLinkCard enforces design/0015 field limits, UTF-8 rune truncation, and image URL safety.
+// SanitizeLinkCard 强制执行 design/0015 规定的字段上限、按 UTF-8 rune 安全截断以及图片 URL 安全校验。
+//
+// 未知模板值回退为 LINK_CARD_TEMPLATE_SUMMARY，非安全 PNG/JPEG/WebP base64 data URL 会被剥离；
+// 若媒体类模板（MEDIA_BANNER / MEDIA_ROW）在剥离后无有效图片，则自动降级为 SUMMARY 模板。
 func SanitizeLinkCard(card *corev1.LinkCard) {
 	if card == nil {
 		return
@@ -626,6 +257,39 @@ func SanitizeLinkCard(card *corev1.LinkCard) {
 			card.Template == corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_MEDIA_ROW) {
 		card.Template = corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_SUMMARY
 	}
+}
+
+// ==============================
+// 私有卡片裁剪阈值与响应构建辅助
+// ==============================
+
+// 链接卡片与插件解析超时及文本截断上限常量。
+const (
+	defaultPluginTimeout   = 3 * time.Second // 插件 LinkCard 解析默认超时时间
+	maxCardLabelRunes      = 60              // 卡片顶部来源标签最大 rune 数
+	maxCardEndRunes        = 40              // 卡片顶部右侧短标记最大 rune 数
+	maxCardTitleRunes      = 200             // 卡片标题最大 rune 数
+	maxCardSubtitleRunes   = 300             // 卡片副标题最大 rune 数
+	maxCardBodyRunes       = 400             // 卡片正文摘要最大 rune 数
+	maxCardFooterTextRunes = 80              // 卡片页脚文字最大 rune 数
+	maxCardBadges          = 4               // 卡片最多保留的徽章数量
+	maxCardFields          = 4               // 卡片最多保留的结构化字段数量
+	maxCardBadgeTextRunes  = 40              // 单个徽章文本最大 rune 数
+	maxCardBadgeIconRunes  = 40              // 单个徽章图标标识最大 rune 数
+	maxCardFieldLabelRunes = 40              // 单个字段标签最大 rune 数
+	maxCardFieldValueRunes = 120             // 单个字段值最大 rune 数
+	maxFailureReasonRunes  = 300             // 预览失败原因文本最大 rune 数
+	maxPluginIDRunes       = 128             // 插件标识符最大 rune 数
+)
+
+func sanitizedInvalid(reason string) *corev1.PreviewLinkResponse {
+	resp := &corev1.PreviewLinkResponse{
+		Ok:            false,
+		Source:        corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_UNSPECIFIED,
+		FailureReason: reason,
+	}
+	SanitizeResponse(resp)
+	return resp
 }
 
 func truncateRunes(s string, maxRunes int) string {

@@ -14,9 +14,15 @@ import (
 	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
 )
 
-// ReadSandboxedAsset safely reads a static file from `<pluginDir>/ui/<assetPath>`
-// using Go 1.25+ os.Root confinement, blocking any `../` or symlink escapes,
-// enforcing the <= 5 MiB size limit, and honoring manifest_hash ETag negotiation.
+// ==============================
+// 导出插件沙盒静态资源读取入口
+// ==============================
+
+// ReadSandboxedAsset 基于 os.Root 安全读取 `<pluginDir>/ui/<assetPath>` 下的静态文件。
+//
+// 该函数严格拒绝 `..` 路径穿越、反斜杠、空字节、符号链接以及非常规文件，
+// 强制限制单文件体积不超过 [MaxPluginAssetBytes]（5 MiB），并依据 manifestHash
+// 协商 ETag（命中时返回 NotModified=true 且不读取文件内容）。
 func ReadSandboxedAsset(pluginDir, manifestHash, assetPath, ifNoneMatch string) (*corev1.ReadPluginAssetResponse, error) {
 	etag := formatAssetETag(manifestHash)
 	if etag != "" && matchesETag(ifNoneMatch, etag) {
@@ -75,6 +81,10 @@ func ReadSandboxedAsset(pluginDir, manifestHash, assetPath, ifNoneMatch string) 
 	}, nil
 }
 
+// ==============================
+// 私有路径规范化、ETag 匹配与 MIME 探测
+// ==============================
+
 func sanitizeAssetRelPath(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "/" {
@@ -83,11 +93,11 @@ func sanitizeAssetRelPath(raw string) (string, error) {
 	if strings.ContainsRune(trimmed, '\x00') || strings.Contains(trimmed, "\\") {
 		return "", errors.New("invalid characters in plugin asset path")
 	}
-	// Strip query or fragment if caller passed a URL-ish path.
+	// 当调用方传入类 URL 路径时，剥离 query 与 fragment 参数。
 	if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
 		trimmed = trimmed[:idx]
 	}
-	// Reject raw traversal tokens before cleaning.
+	// 在路径清洗前提前拦截原始 `..` 穿越分段。
 	for _, seg := range strings.Split(trimmed, "/") {
 		if seg == ".." {
 			return "", errors.New("path traversal ('..') is forbidden in plugin asset path")
