@@ -6,7 +6,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
-// WorkspaceManager 负责工作区边界校验、@mention 路径补全、Git 状态检查、worktree 管理与技能列表发现。
+// WorkspaceManager 负责工作区边界校验、@mention 路径补全、文件读取与监听、Git 读写、Worktree 管理与技能发现。
 type WorkspaceManager interface {
 	// ValidateRoot 验证 workspaceRoot 为已存在的绝对目录并返回解析符号链接后的规范化路径。
 	ValidateRoot(ctx context.Context, workspaceRoot string) (string, error)
@@ -16,6 +16,27 @@ type WorkspaceManager interface {
 
 	// GitStatus 查询指定工作区根目录的 Git 仓库状态、分支与工作区变更摘要。
 	GitStatus(ctx context.Context, workspaceRoot string) (*corev1.GetGitStatusResponse, error)
+
+	// GetFileDiff 返回指定文件的统一补丁、统计信息与截断标记。
+	GetFileDiff(ctx context.Context, workspaceRoot, relativePath string, staged bool, contextLines, maxBytes uint32) (*corev1.GetFileDiffResponse, error)
+
+	// StageWorkspaceFiles 暂存或取消暂存指定文件，空 paths 应用于整个工作区。
+	StageWorkspaceFiles(ctx context.Context, workspaceRoot string, paths []string, unstage bool) (*corev1.GetGitStatusResponse, error)
+
+	// DiscardWorkspaceFiles 丢弃指定文件的工作区变更并保留暂存区，paths 必须非空。
+	DiscardWorkspaceFiles(ctx context.Context, workspaceRoot string, paths []string) (*corev1.GetGitStatusResponse, error)
+
+	// CommitWorkspaceChanges 提交暂存区或修订 HEAD，返回提交哈希与最新 Git 状态。
+	CommitWorkspaceChanges(ctx context.Context, workspaceRoot, message string, amend bool) (string, *corev1.GetGitStatusResponse, error)
+
+	// ListDirectory 返回指定相对目录的单层条目，空 relativeDir 表示工作区根。
+	ListDirectory(ctx context.Context, workspaceRoot, relativeDir string, includeIgnored bool) (*corev1.ListDirectoryResponse, error)
+
+	// ReadWorkspaceFile 返回文件元数据和分页文本或受限的完整位图预览。
+	ReadWorkspaceFile(ctx context.Context, workspaceRoot, relativePath string, offsetBytes, maxBytes uint32, allowBinaryImage bool) (*corev1.ReadWorkspaceFileResponse, error)
+
+	// WatchWorkspaceDirs 替换指定工作区的活跃目录监听集合。
+	WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, relativeDirs []string, includeGitDir bool) (*corev1.WatchWorkspaceDirsResponse, error)
 
 	// ListWorktrees 列出工作区关联的所有 Git worktree 信息。
 	ListWorktrees(ctx context.Context, workspaceRoot string) ([]*corev1.WorktreeInfo, error)

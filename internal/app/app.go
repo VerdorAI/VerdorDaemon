@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -164,7 +165,7 @@ func (r *Runtime) Shutdown() error {
 // Run 按序执行 VerdorDaemon 的完整生命周期：获取主机锁（非 Ephemeral 模式）、加载主机身份与配置、
 // 校验 UDS 路径、构建核心子系统与插件图并阻塞运行直至 ctx 取消、调用 [Runtime.Shutdown] 或收到进程退出信号。
 // 返回前自动释放持有的主机锁并确保清理自身发布的端点文件。
-func (r *Runtime) Run(ctx context.Context) error {
+func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	paths := r.deps.Config.Paths()
 
 	// 1. 主机排他锁获取与节点身份加载；--ephemeral 模式严格跳过 daemon.lock 与 endpoint.json。
@@ -236,6 +237,17 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.supervisor = sup
 
 	r.noticeBus = daemon.NewNoticeBus(r.daemonEpoch, r.deps.HeartbeatInterval)
+	if workspace, ok := r.deps.Workspace.(interface {
+		SetNoticePublisher(func(*corev1.WorkspaceFsChangedNotice))
+		io.Closer
+	}); ok {
+		workspace.SetNoticePublisher(r.noticeBus.PublishWorkspaceFsChanged)
+		defer func() {
+			if err := workspace.Close(); err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("app: close workspace watches: %w", err))
+			}
+		}()
+	}
 
 	bg := r.deps.Background
 	if bg == nil {
@@ -326,10 +338,10 @@ func (r *Runtime) Run(ctx context.Context) error {
 		go r.watchEphemeralParent()
 	}
 
-	runErr := baseApp.Run()
+	appErr := baseApp.Run()
 	r.guardOnce.Do(func() { close(r.stopGuard) })
-	if runErr != nil {
-		return runErr
+	if appErr != nil {
+		return appErr
 	}
 	return nil
 }

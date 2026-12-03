@@ -80,6 +80,7 @@ type NoticeFrame struct {
 	//	*NoticeFrame_PluginStateChanged
 	//	*NoticeFrame_PluginUiEffect
 	//	*NoticeFrame_PluginViewPatched
+	//	*NoticeFrame_WorkspaceFsChanged
 	Payload       isNoticeFrame_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -217,6 +218,15 @@ func (x *NoticeFrame) GetPluginViewPatched() *PluginViewPatchedNotice {
 	return nil
 }
 
+func (x *NoticeFrame) GetWorkspaceFsChanged() *WorkspaceFsChangedNotice {
+	if x != nil {
+		if x, ok := x.Payload.(*NoticeFrame_WorkspaceFsChanged); ok {
+			return x.WorkspaceFsChanged
+		}
+	}
+	return nil
+}
+
 type isNoticeFrame_Payload interface {
 	isNoticeFrame_Payload()
 }
@@ -257,6 +267,10 @@ type NoticeFrame_PluginViewPatched struct {
 	PluginViewPatched *PluginViewPatchedNotice `protobuf:"bytes,18,opt,name=plugin_view_patched,json=pluginViewPatched,proto3,oneof"`
 }
 
+type NoticeFrame_WorkspaceFsChanged struct {
+	WorkspaceFsChanged *WorkspaceFsChangedNotice `protobuf:"bytes,19,opt,name=workspace_fs_changed,json=workspaceFsChanged,proto3,oneof"`
+}
+
 func (*NoticeFrame_Heartbeat) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_SessionChanged) isNoticeFrame_Payload() {}
@@ -274,6 +288,8 @@ func (*NoticeFrame_PluginStateChanged) isNoticeFrame_Payload() {}
 func (*NoticeFrame_PluginUiEffect) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_PluginViewPatched) isNoticeFrame_Payload() {}
+
+func (*NoticeFrame_WorkspaceFsChanged) isNoticeFrame_Payload() {}
 
 type NoticeHeartbeat struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -959,13 +975,73 @@ func (x *PluginViewPatchedNotice) GetPatches() []*PluginViewPatch {
 	return nil
 }
 
+type WorkspaceFsChangedNotice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceRoot string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	ChangedDirs   []string               `protobuf:"bytes,2,rep,name=changed_dirs,json=changedDirs,proto3" json:"changed_dirs,omitempty"`
+	GitChanged    bool                   `protobuf:"varint,3,opt,name=git_changed,json=gitChanged,proto3" json:"git_changed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WorkspaceFsChangedNotice) Reset() {
+	*x = WorkspaceFsChangedNotice{}
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkspaceFsChangedNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkspaceFsChangedNotice) ProtoMessage() {}
+
+func (x *WorkspaceFsChangedNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkspaceFsChangedNotice.ProtoReflect.Descriptor instead.
+func (*WorkspaceFsChangedNotice) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *WorkspaceFsChangedNotice) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *WorkspaceFsChangedNotice) GetChangedDirs() []string {
+	if x != nil {
+		return x.ChangedDirs
+	}
+	return nil
+}
+
+func (x *WorkspaceFsChangedNotice) GetGitChanged() bool {
+	if x != nil {
+		return x.GitChanged
+	}
+	return false
+}
+
 var File_verdor_core_v1_notice_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\n" +
 	"\x1bverdor/core/v1/notice.proto\x12\x0everdor.core.v1\x1a\x1bverdor/core/v1/common.proto\x1a\x1bverdor/core/v1/plugin.proto\"=\n" +
 	"\x13WatchNoticesRequest\x12&\n" +
-	"\x0fafter_notice_id\x18\x01 \x01(\x04R\rafterNoticeId\"\xc5\x06\n" +
+	"\x0fafter_notice_id\x18\x01 \x01(\x04R\rafterNoticeId\"\xa3\a\n" +
 	"\vNoticeFrame\x12\x1b\n" +
 	"\tnotice_id\x18\x01 \x01(\x04R\bnoticeId\x12*\n" +
 	"\x11timestamp_unix_ms\x18\x02 \x01(\x03R\x0ftimestampUnixMs\x12?\n" +
@@ -978,7 +1054,8 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\rdaemon_status\x18\x0f \x01(\v2\".verdor.core.v1.DaemonStatusNoticeH\x00R\fdaemonStatus\x12\\\n" +
 	"\x14plugin_state_changed\x18\x10 \x01(\v2(.verdor.core.v1.PluginStateChangedNoticeH\x00R\x12pluginStateChanged\x12P\n" +
 	"\x10plugin_ui_effect\x18\x11 \x01(\v2$.verdor.core.v1.PluginUiEffectNoticeH\x00R\x0epluginUiEffect\x12Y\n" +
-	"\x13plugin_view_patched\x18\x12 \x01(\v2'.verdor.core.v1.PluginViewPatchedNoticeH\x00R\x11pluginViewPatchedB\t\n" +
+	"\x13plugin_view_patched\x18\x12 \x01(\v2'.verdor.core.v1.PluginViewPatchedNoticeH\x00R\x11pluginViewPatched\x12\\\n" +
+	"\x14workspace_fs_changed\x18\x13 \x01(\v2(.verdor.core.v1.WorkspaceFsChangedNoticeH\x00R\x12workspaceFsChangedB\t\n" +
 	"\apayload\"4\n" +
 	"\x0fNoticeHeartbeat\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\"\xbf\x01\n" +
@@ -1046,7 +1123,12 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12%\n" +
 	"\x0eworkspace_root\x18\x02 \x01(\tR\rworkspaceRoot\x12\x17\n" +
 	"\aview_id\x18\x03 \x01(\tR\x06viewId\x129\n" +
-	"\apatches\x18\x04 \x03(\v2\x1f.verdor.core.v1.PluginViewPatchR\apatches2c\n" +
+	"\apatches\x18\x04 \x03(\v2\x1f.verdor.core.v1.PluginViewPatchR\apatches\"\x85\x01\n" +
+	"\x18WorkspaceFsChangedNotice\x12%\n" +
+	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12!\n" +
+	"\fchanged_dirs\x18\x02 \x03(\tR\vchangedDirs\x12\x1f\n" +
+	"\vgit_changed\x18\x03 \x01(\bR\n" +
+	"gitChanged2c\n" +
 	"\rNoticeService\x12R\n" +
 	"\fWatchNotices\x12#.verdor.core.v1.WatchNoticesRequest\x1a\x1b.verdor.core.v1.NoticeFrame0\x01B\xb7\x01\n" +
 	"\x12com.verdor.core.v1B\vNoticeProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
@@ -1063,7 +1145,7 @@ func file_verdor_core_v1_notice_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_notice_proto_rawDescData
 }
 
-var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*WatchNoticesRequest)(nil),      // 0: verdor.core.v1.WatchNoticesRequest
 	(*NoticeFrame)(nil),              // 1: verdor.core.v1.NoticeFrame
@@ -1076,12 +1158,13 @@ var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*PluginStateChangedNotice)(nil), // 8: verdor.core.v1.PluginStateChangedNotice
 	(*PluginUiEffectNotice)(nil),     // 9: verdor.core.v1.PluginUiEffectNotice
 	(*PluginViewPatchedNotice)(nil),  // 10: verdor.core.v1.PluginViewPatchedNotice
-	(TurnStatus)(0),                  // 11: verdor.core.v1.TurnStatus
-	(ApprovalDecisionKind)(0),        // 12: verdor.core.v1.ApprovalDecisionKind
-	(TaskScope)(0),                   // 13: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                  // 14: verdor.core.v1.TaskStatus
-	(PluginLifecycleState)(0),        // 15: verdor.core.v1.PluginLifecycleState
-	(*PluginViewPatch)(nil),          // 16: verdor.core.v1.PluginViewPatch
+	(*WorkspaceFsChangedNotice)(nil), // 11: verdor.core.v1.WorkspaceFsChangedNotice
+	(TurnStatus)(0),                  // 12: verdor.core.v1.TurnStatus
+	(ApprovalDecisionKind)(0),        // 13: verdor.core.v1.ApprovalDecisionKind
+	(TaskScope)(0),                   // 14: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                  // 15: verdor.core.v1.TaskStatus
+	(PluginLifecycleState)(0),        // 16: verdor.core.v1.PluginLifecycleState
+	(*PluginViewPatch)(nil),          // 17: verdor.core.v1.PluginViewPatch
 }
 var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	2,  // 0: verdor.core.v1.NoticeFrame.heartbeat:type_name -> verdor.core.v1.NoticeHeartbeat
@@ -1093,19 +1176,20 @@ var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	8,  // 6: verdor.core.v1.NoticeFrame.plugin_state_changed:type_name -> verdor.core.v1.PluginStateChangedNotice
 	9,  // 7: verdor.core.v1.NoticeFrame.plugin_ui_effect:type_name -> verdor.core.v1.PluginUiEffectNotice
 	10, // 8: verdor.core.v1.NoticeFrame.plugin_view_patched:type_name -> verdor.core.v1.PluginViewPatchedNotice
-	11, // 9: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
-	12, // 10: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	13, // 11: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
-	14, // 12: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
-	15, // 13: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
-	16, // 14: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
-	0,  // 15: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
-	1,  // 16: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
-	16, // [16:17] is the sub-list for method output_type
-	15, // [15:16] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	11, // 9: verdor.core.v1.NoticeFrame.workspace_fs_changed:type_name -> verdor.core.v1.WorkspaceFsChangedNotice
+	12, // 10: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
+	13, // 11: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	14, // 12: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
+	15, // 13: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
+	16, // 14: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
+	17, // 15: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
+	0,  // 16: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
+	1,  // 17: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
+	17, // [17:18] is the sub-list for method output_type
+	16, // [16:17] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_notice_proto_init() }
@@ -1125,6 +1209,7 @@ func file_verdor_core_v1_notice_proto_init() {
 		(*NoticeFrame_PluginStateChanged)(nil),
 		(*NoticeFrame_PluginUiEffect)(nil),
 		(*NoticeFrame_PluginViewPatched)(nil),
+		(*NoticeFrame_WorkspaceFsChanged)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1132,7 +1217,7 @@ func file_verdor_core_v1_notice_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_notice_proto_rawDesc), len(file_verdor_core_v1_notice_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -162,6 +163,78 @@ func (h *WorkspaceServiceHandler) ListCommands(ctx context.Context, req *corev1.
 	return &corev1.ListCommandsResponse{Commands: cmds}, nil
 }
 
+// GetFileDiff 读取指定文件的统一差异与统计信息。
+func (h *WorkspaceServiceHandler) GetFileDiff(ctx context.Context, req *corev1.GetFileDiffRequest) (*corev1.GetFileDiffResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	result, err := h.manager.GetFileDiff(ctx, req.GetWorkspaceRoot(), req.GetRelativePath(), req.GetStaged(), req.GetContextLines(), req.GetMaxBytes())
+	return result, mapWorkspaceError(err)
+}
+
+// StageWorkspaceFiles 暂存或取消暂存工作区文件。
+func (h *WorkspaceServiceHandler) StageWorkspaceFiles(ctx context.Context, req *corev1.StageWorkspaceFilesRequest) (*corev1.StageWorkspaceFilesResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	result, err := h.manager.StageWorkspaceFiles(ctx, req.GetWorkspaceRoot(), req.GetPaths(), req.GetUnstage())
+	if err != nil {
+		return nil, mapWorkspaceError(err)
+	}
+	return &corev1.StageWorkspaceFilesResponse{Status: result}, nil
+}
+
+// DiscardWorkspaceFiles 丢弃指定文件的工作区变更。
+func (h *WorkspaceServiceHandler) DiscardWorkspaceFiles(ctx context.Context, req *corev1.DiscardWorkspaceFilesRequest) (*corev1.DiscardWorkspaceFilesResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	result, err := h.manager.DiscardWorkspaceFiles(ctx, req.GetWorkspaceRoot(), req.GetPaths())
+	if err != nil {
+		return nil, mapWorkspaceError(err)
+	}
+	return &corev1.DiscardWorkspaceFilesResponse{Status: result}, nil
+}
+
+// CommitWorkspaceChanges 提交已暂存变更或修订当前提交。
+func (h *WorkspaceServiceHandler) CommitWorkspaceChanges(ctx context.Context, req *corev1.CommitWorkspaceChangesRequest) (*corev1.CommitWorkspaceChangesResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	hash, result, err := h.manager.CommitWorkspaceChanges(ctx, req.GetWorkspaceRoot(), req.GetMessage(), req.GetAmend())
+	if err != nil {
+		return nil, mapWorkspaceError(err)
+	}
+	return &corev1.CommitWorkspaceChangesResponse{CommitHash: hash, Status: result}, nil
+}
+
+// ListDirectory 列出工作区目录的单层条目。
+func (h *WorkspaceServiceHandler) ListDirectory(ctx context.Context, req *corev1.ListDirectoryRequest) (*corev1.ListDirectoryResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	result, err := h.manager.ListDirectory(ctx, req.GetWorkspaceRoot(), req.GetRelativeDir(), req.GetIncludeIgnored())
+	return result, mapWorkspaceError(err)
+}
+
+// ReadWorkspaceFile 读取工作区文件预览及元数据。
+func (h *WorkspaceServiceHandler) ReadWorkspaceFile(ctx context.Context, req *corev1.ReadWorkspaceFileRequest) (*corev1.ReadWorkspaceFileResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	result, err := h.manager.ReadWorkspaceFile(ctx, req.GetWorkspaceRoot(), req.GetRelativePath(), req.GetOffsetBytes(), req.GetMaxBytes(), req.GetAllowBinaryImage())
+	return result, mapWorkspaceError(err)
+}
+
+// WatchWorkspaceDirs 更新工作区的活跃目录监听集合。
+func (h *WorkspaceServiceHandler) WatchWorkspaceDirs(ctx context.Context, req *corev1.WatchWorkspaceDirsRequest) (*corev1.WatchWorkspaceDirsResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	result, err := h.manager.WatchWorkspaceDirs(ctx, req.GetWorkspaceRoot(), req.GetRelativeDirs(), req.GetIncludeGitDir())
+	return result, mapWorkspaceError(err)
+}
+
 // ==============================
 // 私有斜杠命令定义与错误映射
 // ==============================
@@ -192,6 +265,10 @@ func mapWorkspaceError(err error) error {
 		return nil
 	case errors.Is(err, contracts.ErrInvalidArgument):
 		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, os.ErrPermission):
+		return status.Error(codes.PermissionDenied, err.Error())
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return status.FromContextError(err).Err()
 	case errors.Is(err, contracts.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, contracts.ErrAlreadyExists):

@@ -92,6 +92,7 @@ func (p *mockHarnessProvider) OpenSession(_ context.Context, opts contracts.Open
 }
 
 type mockWorkspace struct {
+	contracts.WorkspaceManager
 	dirty   bool // 控制 IsDirty 返回的脏工作区状态
 	removed bool // 记录 RemoveWorktree 是否被触发
 }

@@ -100,6 +100,8 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_PluginUiEffect{PluginUiEffect: p}
 	case *corev1.PluginViewPatchedNotice:
 		frame.Payload = &corev1.NoticeFrame_PluginViewPatched{PluginViewPatched: p}
+	case *corev1.WorkspaceFsChangedNotice:
+		frame.Payload = &corev1.NoticeFrame_WorkspaceFsChanged{WorkspaceFsChanged: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:
@@ -189,6 +191,13 @@ func (b *NoticeBus) PublishPluginUiEffect(n *corev1.PluginUiEffectNotice) {
 
 // PublishPluginViewPatched 广播插件视图局部增量更新通知；b 或 n 为 nil 时忽略。
 func (b *NoticeBus) PublishPluginViewPatched(n *corev1.PluginViewPatchedNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
+}
+
+// PublishWorkspaceFsChanged 广播工作区目录和 Git 状态失效通知；b 或 n 为 nil 时忽略。
+func (b *NoticeBus) PublishWorkspaceFsChanged(n *corev1.WorkspaceFsChangedNotice) {
 	if b != nil && n != nil {
 		b.Publish(n)
 	}

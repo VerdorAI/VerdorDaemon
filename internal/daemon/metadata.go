@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
@@ -49,6 +50,8 @@ func mapDomainError(err error) error {
 		return err
 	}
 	switch {
+	case errors.Is(err, os.ErrPermission):
+		return status.Error(codes.PermissionDenied, err.Error())
 	case errors.Is(err, contracts.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, contracts.ErrAlreadyExists):

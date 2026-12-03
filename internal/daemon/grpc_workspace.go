@@ -94,6 +94,78 @@ func (s *WorkspaceServer) ListSkills(ctx context.Context, req *corev1.ListSkills
 	return &corev1.ListSkillsResponse{Skills: skills}, nil
 }
 
+// GetFileDiff 读取指定文件的统一差异与统计信息。
+func (s *WorkspaceServer) GetFileDiff(ctx context.Context, req *corev1.GetFileDiffRequest) (*corev1.GetFileDiffResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	result, err := s.workspace.GetFileDiff(ctx, req.GetWorkspaceRoot(), req.GetRelativePath(), req.GetStaged(), req.GetContextLines(), req.GetMaxBytes())
+	return result, mapDomainError(err)
+}
+
+// StageWorkspaceFiles 暂存或取消暂存工作区文件。
+func (s *WorkspaceServer) StageWorkspaceFiles(ctx context.Context, req *corev1.StageWorkspaceFilesRequest) (*corev1.StageWorkspaceFilesResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	result, err := s.workspace.StageWorkspaceFiles(ctx, req.GetWorkspaceRoot(), req.GetPaths(), req.GetUnstage())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.StageWorkspaceFilesResponse{Status: result}, nil
+}
+
+// DiscardWorkspaceFiles 丢弃指定文件的工作区变更。
+func (s *WorkspaceServer) DiscardWorkspaceFiles(ctx context.Context, req *corev1.DiscardWorkspaceFilesRequest) (*corev1.DiscardWorkspaceFilesResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	result, err := s.workspace.DiscardWorkspaceFiles(ctx, req.GetWorkspaceRoot(), req.GetPaths())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.DiscardWorkspaceFilesResponse{Status: result}, nil
+}
+
+// CommitWorkspaceChanges 提交已暂存变更或修订当前提交。
+func (s *WorkspaceServer) CommitWorkspaceChanges(ctx context.Context, req *corev1.CommitWorkspaceChangesRequest) (*corev1.CommitWorkspaceChangesResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	hash, result, err := s.workspace.CommitWorkspaceChanges(ctx, req.GetWorkspaceRoot(), req.GetMessage(), req.GetAmend())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.CommitWorkspaceChangesResponse{CommitHash: hash, Status: result}, nil
+}
+
+// ListDirectory 列出工作区目录的单层条目。
+func (s *WorkspaceServer) ListDirectory(ctx context.Context, req *corev1.ListDirectoryRequest) (*corev1.ListDirectoryResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	result, err := s.workspace.ListDirectory(ctx, req.GetWorkspaceRoot(), req.GetRelativeDir(), req.GetIncludeIgnored())
+	return result, mapDomainError(err)
+}
+
+// ReadWorkspaceFile 读取工作区文件预览及元数据。
+func (s *WorkspaceServer) ReadWorkspaceFile(ctx context.Context, req *corev1.ReadWorkspaceFileRequest) (*corev1.ReadWorkspaceFileResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	result, err := s.workspace.ReadWorkspaceFile(ctx, req.GetWorkspaceRoot(), req.GetRelativePath(), req.GetOffsetBytes(), req.GetMaxBytes(), req.GetAllowBinaryImage())
+	return result, mapDomainError(err)
+}
+
+// WatchWorkspaceDirs 更新工作区的活跃目录监听集合。
+func (s *WorkspaceServer) WatchWorkspaceDirs(ctx context.Context, req *corev1.WatchWorkspaceDirsRequest) (*corev1.WatchWorkspaceDirsResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	result, err := s.workspace.WatchWorkspaceDirs(ctx, req.GetWorkspaceRoot(), req.GetRelativeDirs(), req.GetIncludeGitDir())
+	return result, mapDomainError(err)
+}
+
 // ListCommands 返回指定会话当前可用的内置斜杠命令集合。
 //
 // 当 pool 为 nil 时，回退返回基于空能力集的命令清单（参见 [ListSlashCommandsForCapabilities]）。

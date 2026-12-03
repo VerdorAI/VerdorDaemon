@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -32,9 +33,11 @@ func WithDaemonDir(dir string) Option {
 }
 
 // Manager 实现 [contracts.WorkspaceManager] 契约，负责路径边界校验、
-// @mention 路径补全、Git 与 Worktree 管理及 SKILL.md 技能扫描。
+// @mention 路径补全、Git 与 Worktree 管理、文件读取、目录监听及 SKILL.md 技能扫描。
 type Manager struct {
-	daemonDir string // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
+	watches   watchState // 活跃目录监听与通知发布状态
+	gitWrites sync.Mutex // 串行执行 Git 写操作及其状态读取
+	daemonDir string     // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
 }
 
 // NewManager 创建一个工作区 [Manager] 实例。
@@ -72,6 +75,9 @@ func (m *Manager) ValidateRoot(_ context.Context, workspaceRoot string) (string,
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("%w: workspace_root %q does not exist", contracts.ErrNotFound, cleaned)
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return "", err
 		}
 		return "", fmt.Errorf("%w: resolve workspace_root %q: %v", contracts.ErrInvalidArgument, cleaned, err)
 	}

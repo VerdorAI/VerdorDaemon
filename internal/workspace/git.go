@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/bluekeyes/go-gitdiff/gitdiff"
 )
 
 // ==============================
@@ -29,19 +32,33 @@ func (m *Manager) GitStatus(ctx context.Context, workspaceRoot string) (*corev1.
 		return nil, err
 	}
 
-	ok, _ := isGitRepo(ctx, root)
+	ok, topLevel := isGitRepo(ctx, root)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !ok {
 		return &corev1.GetGitStatusResponse{
 			IsGitRepo: false,
 		}, nil
 	}
 
-	stdout, stderr, err := runGit(ctx, root, "status", "--porcelain=v2", "--branch")
+	stdout, stderr, err := runGit(ctx, root, "--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--", ".")
 	if err != nil {
 		return nil, fmt.Errorf("git status failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 
 	resp := parseGitStatusPorcelainV2(stdout)
+	if prefix, err := filepath.Rel(topLevel, root); err == nil && prefix != "." {
+		prefix = filepath.ToSlash(prefix) + "/"
+		for _, change := range resp.Changes {
+			change.Path = strings.TrimPrefix(change.Path, prefix)
+			if strings.HasPrefix(change.OldPath, prefix) {
+				change.OldPath = strings.TrimPrefix(change.OldPath, prefix)
+			} else {
+				change.OldPath = ""
+			}
+		}
+	}
 	resp.IsGitRepo = true
 	return resp, nil
 }
@@ -251,6 +268,213 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 	return nil
 }
 
+// GetFileDiff 返回单个工作区文件的统一补丁与完整行数统计。contextLines 为零时使用
+// 3 行上下文，maxBytes 为零时使用 512 KiB，超过上限的补丁只截断返回正文。
+func (m *Manager) GetFileDiff(ctx context.Context, workspaceRoot, relativePath string, staged bool, contextLines, maxBytes uint32) (*corev1.GetFileDiffResponse, error) {
+	root, _, err := m.openGitWorkspace(ctx, workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	paths, err := validateGitFiles(root, []string{relativePath})
+	if err != nil {
+		return nil, err
+	}
+	rel := paths[0]
+	if contextLines == 0 {
+		contextLines = 3
+	}
+
+	status, err := m.GitStatus(ctx, root.Name())
+	if err != nil {
+		return nil, err
+	}
+	var change *corev1.GitFileChange
+	for _, candidate := range status.GetChanges() {
+		if candidate.GetPath() == rel {
+			change = candidate
+			break
+		}
+	}
+
+	args := []string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U" + strconv.FormatUint(uint64(contextLines), 10)}
+	noIndex := !staged && change.GetStatus() == "??"
+	switch {
+	case staged:
+		args = append(args, "--cached")
+		if change.GetOldPath() != "" && strings.HasPrefix(change.GetStatus(), "R") {
+			oldPaths, err := validateGitFiles(root, []string{change.GetOldPath()})
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, "--find-renames")
+			paths = append(paths, oldPaths...)
+		}
+	case noIndex:
+		args = append(args, "--no-index")
+		paths = []string{"/dev/null", filepath.Join(root.Name(), filepath.FromSlash(rel))}
+	case isUnmergedStatus(change.GetStatus()):
+		// 普通补丁格式保留工作区冲突标记，也可由 go-gitdiff 解析统计。
+		args = append(args, "--ours")
+	}
+	args = append(append(args, "--"), paths...)
+	patch, stderr, err := runGit(ctx, root.Name(), args...)
+	var exitErr *exec.ExitError
+	if err != nil && !(noIndex && errors.As(err, &exitErr) && exitErr.ExitCode() == 1) {
+		return nil, fmt.Errorf("git diff failed: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	return parsedFileDiff(patch, maxBytes)
+}
+
+// StageWorkspaceFiles 暂存或取消暂存指定文件，空 paths 应用于整个工作区。
+// 未创建首个提交时，取消暂存只移除索引条目并保留磁盘文件。
+func (m *Manager) StageWorkspaceFiles(ctx context.Context, workspaceRoot string, paths []string, unstage bool) (*corev1.GetGitStatusResponse, error) {
+	m.gitWrites.Lock()
+	defer m.gitWrites.Unlock()
+	root, _, err := m.openGitWorkspace(ctx, workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	files, err := validateGitFiles(root, paths)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		files = []string{"."}
+	}
+
+	args := []string{"add", "-A"}
+	if unstage {
+		_, stderr, headErr := runGit(ctx, root.Name(), "rev-parse", "--verify", "--quiet", "HEAD")
+		var exitErr *exec.ExitError
+		switch {
+		case headErr == nil:
+			args = []string{"reset", "-q", "HEAD"}
+		case errors.As(headErr, &exitErr) && exitErr.ExitCode() == 1:
+			args = []string{"rm", "-r", "--cached", "-f", "--ignore-unmatch"}
+		default:
+			return nil, fmt.Errorf("git resolve HEAD failed: %w (%s)", headErr, strings.TrimSpace(stderr))
+		}
+	}
+	if err := runGitWrite(ctx, root.Name(), args, files); err != nil {
+		return nil, err
+	}
+	return m.GitStatus(ctx, root.Name())
+}
+
+// DiscardWorkspaceFiles 恢复指定文件的工作区内容，保留暂存区，移除未跟踪文件。
+// 空 paths 返回 [contracts.ErrInvalidArgument]；执行前校验所有路径及索引归属。
+func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot string, paths []string) (*corev1.GetGitStatusResponse, error) {
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("%w: paths must contain at least one file", contracts.ErrInvalidArgument)
+	}
+	m.gitWrites.Lock()
+	defer m.gitWrites.Unlock()
+	root, _, err := m.openGitWorkspace(ctx, workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	files, err := validateGitFiles(root, paths)
+	if err != nil {
+		return nil, err
+	}
+
+	indexArgs := append([]string{"--literal-pathspecs", "ls-files", "--cached", "-z", "--"}, files...)
+	index, stderr, err := runGit(ctx, root.Name(), indexArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("git ls-files failed: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	tracked := make(map[string]bool)
+	for _, file := range strings.Split(index, "\x00") {
+		tracked[file] = true
+	}
+	status, err := m.GitStatus(ctx, root.Name())
+	if err != nil {
+		return nil, err
+	}
+	untracked := make(map[string]bool)
+	for _, change := range status.GetChanges() {
+		if change.GetStatus() == "??" {
+			untracked[change.GetPath()] = true
+		}
+	}
+
+	var restore, remove []string
+	for _, file := range files {
+		switch {
+		case tracked[file]:
+			restore = append(restore, file)
+		case untracked[file]:
+			remove = append(remove, file)
+		default:
+			return nil, fmt.Errorf("%w: no tracked or untracked file at %q", contracts.ErrNotFound, file)
+		}
+	}
+	if len(restore) > 0 {
+		if err := runGitWrite(ctx, root.Name(), []string{"restore", "--worktree"}, restore); err != nil {
+			return nil, err
+		}
+	}
+	for _, file := range remove {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		info, err := root.Lstat(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, workspacePathError(err)
+		}
+		if info.IsDir() {
+			return nil, fmt.Errorf("%w: %q became a directory", contracts.ErrPreconditionFailed, file)
+		}
+		if err := root.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, workspacePathError(err)
+		}
+	}
+	return m.GitStatus(ctx, root.Name())
+}
+
+// CommitWorkspaceChanges 提交工作树的暂存区并返回新提交哈希及最新状态。
+// amend 为 true 且 message 为空白时保留原提交说明。普通提交需要非空说明。
+func (m *Manager) CommitWorkspaceChanges(ctx context.Context, workspaceRoot, message string, amend bool) (string, *corev1.GetGitStatusResponse, error) {
+	emptyMessage := strings.TrimSpace(message) == ""
+	if (!amend && emptyMessage) || strings.ContainsRune(message, 0) {
+		return "", nil, fmt.Errorf("%w: invalid commit message", contracts.ErrInvalidArgument)
+	}
+	m.gitWrites.Lock()
+	defer m.gitWrites.Unlock()
+	root, topLevel, err := m.openGitWorkspace(ctx, workspaceRoot)
+	if err != nil {
+		return "", nil, err
+	}
+	defer root.Close()
+	if root.Name() != topLevel {
+		return "", nil, fmt.Errorf("%w: commit requires the Git worktree root", contracts.ErrPreconditionFailed)
+	}
+
+	args := []string{"commit"}
+	if amend {
+		args = append(args, "--amend")
+	}
+	if emptyMessage {
+		args = append(args, "--no-edit")
+	} else {
+		args = append(args, "-m", message)
+	}
+	if err := runGitWrite(ctx, root.Name(), args, nil); err != nil {
+		return "", nil, err
+	}
+	status, err := m.GitStatus(ctx, root.Name())
+	if err != nil {
+		return "", nil, err
+	}
+	return status.GetHeadCommit(), status, nil
+}
+
 // ==============================
 // 私有 Git 命令执行与输出解析
 // ==============================
@@ -263,6 +487,9 @@ func runGit(ctx context.Context, dir string, args ...string) (string, string, er
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	return stdout.String(), stderr.String(), err
 }
 
@@ -284,9 +511,9 @@ func isGitRepo(ctx context.Context, dir string) (bool, string) {
 
 func parseGitStatusPorcelainV2(output string) *corev1.GetGitStatusResponse {
 	resp := &corev1.GetGitStatusResponse{}
-	lines := strings.Split(output, "\n")
-	for _, rawLine := range lines {
-		line := strings.TrimRight(rawLine, "\r")
+	records := strings.Split(output, "\x00")
+	for i := 0; i < len(records); i++ {
+		line := records[i]
 		if line == "" {
 			continue
 		}
@@ -328,19 +555,14 @@ func parseGitStatusPorcelainV2(output string) *corev1.GetGitStatusResponse {
 				})
 			}
 		case strings.HasPrefix(line, "2 "):
-			// 格式: 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path><tab><origPath>
+			// -z 模式将原路径放在紧随当前路径的独立记录中。
 			parts := strings.SplitN(line, " ", 10)
-			if len(parts) == 10 {
+			if len(parts) == 10 && i+1 < len(records) {
 				xy := parts[1]
-				pathPair := strings.SplitN(parts[9], "\t", 2)
-				newPath := pathPair[0]
-				oldPath := ""
-				if len(pathPair) == 2 {
-					oldPath = pathPair[1]
-				}
+				i++
 				resp.Changes = append(resp.Changes, &corev1.GitFileChange{
-					Path:    newPath,
-					OldPath: oldPath,
+					Path:    parts[9],
+					OldPath: records[i],
 					Status:  xy,
 					Staged:  len(xy) > 0 && xy[0] != '.',
 				})
@@ -425,4 +647,133 @@ func sanitizeBranchForPath(branch string) string {
 		return "wt"
 	}
 	return s
+}
+
+const maxDiffBytes = 512 * 1024
+
+func (m *Manager) openGitWorkspace(ctx context.Context, workspaceRoot string) (*os.Root, string, error) {
+	root, err := m.openWorkspace(ctx, workspaceRoot)
+	if err != nil {
+		return nil, "", err
+	}
+	ok, topLevel := isGitRepo(ctx, root.Name())
+	if !ok || ctx.Err() != nil {
+		root.Close()
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		return nil, "", fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, workspaceRoot)
+	}
+	return root, topLevel, nil
+}
+
+// validateGitFiles 检查 Git 路径字面量及其各级父目录，允许索引中仍存在的已删除文件。
+func validateGitFiles(root *os.Root, paths []string) ([]string, error) {
+	var files []string
+	seen := make(map[string]bool)
+	for _, input := range paths {
+		rel, err := workspacePath(input, false)
+		if err != nil {
+			return nil, err
+		}
+		if seen[rel] {
+			continue
+		}
+		if err := validateGitFile(root, rel); err != nil {
+			return nil, err
+		}
+		seen[rel] = true
+		files = append(files, rel)
+	}
+	return files, nil
+}
+
+func validateGitFile(root *os.Root, rel string) error {
+	var current string
+	parts := strings.Split(rel, "/")
+	for _, part := range parts {
+		if strings.EqualFold(part, ".git") {
+			return fmt.Errorf("%w: Git metadata path %q", contracts.ErrInvalidArgument, rel)
+		}
+	}
+	for i, part := range parts {
+		current = path.Join(current, part)
+		info, err := root.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return workspacePathError(err)
+		}
+		if i < len(parts)-1 {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: Git path crosses symlink %q", os.ErrPermission, current)
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("%w: %q is not a directory", contracts.ErrInvalidArgument, current)
+			}
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			_, err := root.Stat(current)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return workspacePathError(err)
+			}
+		} else if !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: %q is not a regular file", contracts.ErrInvalidArgument, current)
+		}
+	}
+	return nil
+}
+
+func runGitWrite(ctx context.Context, root string, args, paths []string) error {
+	cmd := append([]string{"--literal-pathspecs"}, args...)
+	if len(paths) > 0 {
+		cmd = append(append(cmd, "--"), paths...)
+	}
+	_, stderr, err := runGit(ctx, root, cmd...)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("%w: git %s failed: %w (%s)", contracts.ErrPreconditionFailed, args[0], err, strings.TrimSpace(stderr))
+}
+
+func isUnmergedStatus(code string) bool {
+	switch code {
+	case "DD", "AU", "UD", "UA", "DU", "AA", "UU":
+		return true
+	default:
+		return false
+	}
+}
+
+func parsedFileDiff(patch string, maxBytes uint32) (*corev1.GetFileDiffResponse, error) {
+	files, _, err := gitdiff.Parse(strings.NewReader(patch))
+	if err != nil {
+		return nil, fmt.Errorf("parse git diff: %w", err)
+	}
+	resp := &corev1.GetFileDiffResponse{}
+	for _, file := range files {
+		resp.IsBinary = resp.IsBinary || file.IsBinary
+		for _, fragment := range file.TextFragments {
+			resp.HunkCount++
+			resp.Additions += uint32(fragment.LinesAdded)
+			resp.Deletions += uint32(fragment.LinesDeleted)
+		}
+	}
+	limit := int(byteLimit(maxBytes, maxDiffBytes))
+	if len(patch) > limit {
+		resp.Truncated = true
+		patch = patch[:limit]
+		patch = patch[:completeUTF8Prefix([]byte(patch))]
+	}
+	if !utf8.ValidString(patch) {
+		resp.IsBinary = true
+		return resp, nil
+	}
+	resp.UnifiedDiff = patch
+	return resp, nil
 }

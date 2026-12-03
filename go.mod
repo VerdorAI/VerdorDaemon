@@ -7,8 +7,11 @@ require (
 	github.com/bamboo-services/bamboo-base-go/foundation/v2 v2.0.0
 	github.com/bamboo-services/bamboo-base-go/plugins/database/adapter/sqlite/v2 v2.0.0
 	github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2 v2.0.0
+	github.com/bluekeyes/go-gitdiff v0.9.0
 	github.com/charmbracelet/x/xpty v0.1.4
 	github.com/coder/acp-go-sdk v0.20.0
+	github.com/fsnotify/fsnotify v1.10.1
+	github.com/git-pkgs/gitignore v1.4.0
 	github.com/google/uuid v1.6.0
 	golang.org/x/sys v0.50.0
 	google.golang.org/grpc v1.84.0

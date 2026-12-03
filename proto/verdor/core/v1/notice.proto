@@ -30,6 +30,7 @@ message NoticeFrame {
     PluginStateChangedNotice plugin_state_changed = 16;
     PluginUiEffectNotice plugin_ui_effect = 17;
     PluginViewPatchedNotice plugin_view_patched = 18;
+    WorkspaceFsChangedNotice workspace_fs_changed = 19;
   }
 }
 
@@ -103,4 +104,10 @@ message PluginViewPatchedNotice {
   string workspace_root = 2;
   string view_id = 3;
   repeated PluginViewPatch patches = 4;
+}
+
+message WorkspaceFsChangedNotice {
+  string workspace_root = 1;
+  repeated string changed_dirs = 2;
+  bool git_changed = 3;
 }

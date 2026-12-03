@@ -19,20 +19,27 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	WorkspaceService_CompleteMention_FullMethodName = "/verdor.core.v1.WorkspaceService/CompleteMention"
-	WorkspaceService_GetGitStatus_FullMethodName    = "/verdor.core.v1.WorkspaceService/GetGitStatus"
-	WorkspaceService_ListWorktrees_FullMethodName   = "/verdor.core.v1.WorkspaceService/ListWorktrees"
-	WorkspaceService_CreateWorktree_FullMethodName  = "/verdor.core.v1.WorkspaceService/CreateWorktree"
-	WorkspaceService_RemoveWorktree_FullMethodName  = "/verdor.core.v1.WorkspaceService/RemoveWorktree"
-	WorkspaceService_ListSkills_FullMethodName      = "/verdor.core.v1.WorkspaceService/ListSkills"
-	WorkspaceService_ListCommands_FullMethodName    = "/verdor.core.v1.WorkspaceService/ListCommands"
+	WorkspaceService_CompleteMention_FullMethodName        = "/verdor.core.v1.WorkspaceService/CompleteMention"
+	WorkspaceService_GetGitStatus_FullMethodName           = "/verdor.core.v1.WorkspaceService/GetGitStatus"
+	WorkspaceService_ListWorktrees_FullMethodName          = "/verdor.core.v1.WorkspaceService/ListWorktrees"
+	WorkspaceService_CreateWorktree_FullMethodName         = "/verdor.core.v1.WorkspaceService/CreateWorktree"
+	WorkspaceService_RemoveWorktree_FullMethodName         = "/verdor.core.v1.WorkspaceService/RemoveWorktree"
+	WorkspaceService_ListSkills_FullMethodName             = "/verdor.core.v1.WorkspaceService/ListSkills"
+	WorkspaceService_ListCommands_FullMethodName           = "/verdor.core.v1.WorkspaceService/ListCommands"
+	WorkspaceService_GetFileDiff_FullMethodName            = "/verdor.core.v1.WorkspaceService/GetFileDiff"
+	WorkspaceService_StageWorkspaceFiles_FullMethodName    = "/verdor.core.v1.WorkspaceService/StageWorkspaceFiles"
+	WorkspaceService_DiscardWorkspaceFiles_FullMethodName  = "/verdor.core.v1.WorkspaceService/DiscardWorkspaceFiles"
+	WorkspaceService_CommitWorkspaceChanges_FullMethodName = "/verdor.core.v1.WorkspaceService/CommitWorkspaceChanges"
+	WorkspaceService_ListDirectory_FullMethodName          = "/verdor.core.v1.WorkspaceService/ListDirectory"
+	WorkspaceService_ReadWorkspaceFile_FullMethodName      = "/verdor.core.v1.WorkspaceService/ReadWorkspaceFile"
+	WorkspaceService_WatchWorkspaceDirs_FullMethodName     = "/verdor.core.v1.WorkspaceService/WatchWorkspaceDirs"
 )
 
 // WorkspaceServiceClient is the client API for WorkspaceService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// WorkspaceService provides workspace file completion, Git/worktree management, skills and commands.
+// WorkspaceService provides workspace file completion, direct filesystem/Git access, worktree management, skills and commands.
 type WorkspaceServiceClient interface {
 	CompleteMention(ctx context.Context, in *CompleteMentionRequest, opts ...grpc.CallOption) (*CompleteMentionResponse, error)
 	GetGitStatus(ctx context.Context, in *GetGitStatusRequest, opts ...grpc.CallOption) (*GetGitStatusResponse, error)
@@ -41,6 +48,13 @@ type WorkspaceServiceClient interface {
 	RemoveWorktree(ctx context.Context, in *RemoveWorktreeRequest, opts ...grpc.CallOption) (*RemoveWorktreeResponse, error)
 	ListSkills(ctx context.Context, in *ListSkillsRequest, opts ...grpc.CallOption) (*ListSkillsResponse, error)
 	ListCommands(ctx context.Context, in *ListCommandsRequest, opts ...grpc.CallOption) (*ListCommandsResponse, error)
+	GetFileDiff(ctx context.Context, in *GetFileDiffRequest, opts ...grpc.CallOption) (*GetFileDiffResponse, error)
+	StageWorkspaceFiles(ctx context.Context, in *StageWorkspaceFilesRequest, opts ...grpc.CallOption) (*StageWorkspaceFilesResponse, error)
+	DiscardWorkspaceFiles(ctx context.Context, in *DiscardWorkspaceFilesRequest, opts ...grpc.CallOption) (*DiscardWorkspaceFilesResponse, error)
+	CommitWorkspaceChanges(ctx context.Context, in *CommitWorkspaceChangesRequest, opts ...grpc.CallOption) (*CommitWorkspaceChangesResponse, error)
+	ListDirectory(ctx context.Context, in *ListDirectoryRequest, opts ...grpc.CallOption) (*ListDirectoryResponse, error)
+	ReadWorkspaceFile(ctx context.Context, in *ReadWorkspaceFileRequest, opts ...grpc.CallOption) (*ReadWorkspaceFileResponse, error)
+	WatchWorkspaceDirs(ctx context.Context, in *WatchWorkspaceDirsRequest, opts ...grpc.CallOption) (*WatchWorkspaceDirsResponse, error)
 }
 
 type workspaceServiceClient struct {
@@ -121,11 +135,81 @@ func (c *workspaceServiceClient) ListCommands(ctx context.Context, in *ListComma
 	return out, nil
 }
 
+func (c *workspaceServiceClient) GetFileDiff(ctx context.Context, in *GetFileDiffRequest, opts ...grpc.CallOption) (*GetFileDiffResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetFileDiffResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_GetFileDiff_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) StageWorkspaceFiles(ctx context.Context, in *StageWorkspaceFilesRequest, opts ...grpc.CallOption) (*StageWorkspaceFilesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StageWorkspaceFilesResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_StageWorkspaceFiles_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) DiscardWorkspaceFiles(ctx context.Context, in *DiscardWorkspaceFilesRequest, opts ...grpc.CallOption) (*DiscardWorkspaceFilesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DiscardWorkspaceFilesResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_DiscardWorkspaceFiles_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) CommitWorkspaceChanges(ctx context.Context, in *CommitWorkspaceChangesRequest, opts ...grpc.CallOption) (*CommitWorkspaceChangesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CommitWorkspaceChangesResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_CommitWorkspaceChanges_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) ListDirectory(ctx context.Context, in *ListDirectoryRequest, opts ...grpc.CallOption) (*ListDirectoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListDirectoryResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_ListDirectory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) ReadWorkspaceFile(ctx context.Context, in *ReadWorkspaceFileRequest, opts ...grpc.CallOption) (*ReadWorkspaceFileResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadWorkspaceFileResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_ReadWorkspaceFile_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) WatchWorkspaceDirs(ctx context.Context, in *WatchWorkspaceDirsRequest, opts ...grpc.CallOption) (*WatchWorkspaceDirsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WatchWorkspaceDirsResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_WatchWorkspaceDirs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WorkspaceServiceServer is the server API for WorkspaceService service.
 // All implementations must embed UnimplementedWorkspaceServiceServer
 // for forward compatibility.
 //
-// WorkspaceService provides workspace file completion, Git/worktree management, skills and commands.
+// WorkspaceService provides workspace file completion, direct filesystem/Git access, worktree management, skills and commands.
 type WorkspaceServiceServer interface {
 	CompleteMention(context.Context, *CompleteMentionRequest) (*CompleteMentionResponse, error)
 	GetGitStatus(context.Context, *GetGitStatusRequest) (*GetGitStatusResponse, error)
@@ -134,6 +218,13 @@ type WorkspaceServiceServer interface {
 	RemoveWorktree(context.Context, *RemoveWorktreeRequest) (*RemoveWorktreeResponse, error)
 	ListSkills(context.Context, *ListSkillsRequest) (*ListSkillsResponse, error)
 	ListCommands(context.Context, *ListCommandsRequest) (*ListCommandsResponse, error)
+	GetFileDiff(context.Context, *GetFileDiffRequest) (*GetFileDiffResponse, error)
+	StageWorkspaceFiles(context.Context, *StageWorkspaceFilesRequest) (*StageWorkspaceFilesResponse, error)
+	DiscardWorkspaceFiles(context.Context, *DiscardWorkspaceFilesRequest) (*DiscardWorkspaceFilesResponse, error)
+	CommitWorkspaceChanges(context.Context, *CommitWorkspaceChangesRequest) (*CommitWorkspaceChangesResponse, error)
+	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
+	ReadWorkspaceFile(context.Context, *ReadWorkspaceFileRequest) (*ReadWorkspaceFileResponse, error)
+	WatchWorkspaceDirs(context.Context, *WatchWorkspaceDirsRequest) (*WatchWorkspaceDirsResponse, error)
 	mustEmbedUnimplementedWorkspaceServiceServer()
 }
 
@@ -164,6 +255,27 @@ func (UnimplementedWorkspaceServiceServer) ListSkills(context.Context, *ListSkil
 }
 func (UnimplementedWorkspaceServiceServer) ListCommands(context.Context, *ListCommandsRequest) (*ListCommandsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListCommands not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) GetFileDiff(context.Context, *GetFileDiffRequest) (*GetFileDiffResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetFileDiff not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) StageWorkspaceFiles(context.Context, *StageWorkspaceFilesRequest) (*StageWorkspaceFilesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StageWorkspaceFiles not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) DiscardWorkspaceFiles(context.Context, *DiscardWorkspaceFilesRequest) (*DiscardWorkspaceFilesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DiscardWorkspaceFiles not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) CommitWorkspaceChanges(context.Context, *CommitWorkspaceChangesRequest) (*CommitWorkspaceChangesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CommitWorkspaceChanges not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListDirectory not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) ReadWorkspaceFile(context.Context, *ReadWorkspaceFileRequest) (*ReadWorkspaceFileResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadWorkspaceFile not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) WatchWorkspaceDirs(context.Context, *WatchWorkspaceDirsRequest) (*WatchWorkspaceDirsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method WatchWorkspaceDirs not implemented")
 }
 func (UnimplementedWorkspaceServiceServer) mustEmbedUnimplementedWorkspaceServiceServer() {}
 func (UnimplementedWorkspaceServiceServer) testEmbeddedByValue()                          {}
@@ -312,6 +424,132 @@ func _WorkspaceService_ListCommands_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkspaceService_GetFileDiff_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetFileDiffRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).GetFileDiff(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_GetFileDiff_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).GetFileDiff(ctx, req.(*GetFileDiffRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkspaceService_StageWorkspaceFiles_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StageWorkspaceFilesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).StageWorkspaceFiles(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_StageWorkspaceFiles_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).StageWorkspaceFiles(ctx, req.(*StageWorkspaceFilesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkspaceService_DiscardWorkspaceFiles_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DiscardWorkspaceFilesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).DiscardWorkspaceFiles(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_DiscardWorkspaceFiles_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).DiscardWorkspaceFiles(ctx, req.(*DiscardWorkspaceFilesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkspaceService_CommitWorkspaceChanges_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CommitWorkspaceChangesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).CommitWorkspaceChanges(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_CommitWorkspaceChanges_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).CommitWorkspaceChanges(ctx, req.(*CommitWorkspaceChangesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkspaceService_ListDirectory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListDirectoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).ListDirectory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_ListDirectory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).ListDirectory(ctx, req.(*ListDirectoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkspaceService_ReadWorkspaceFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadWorkspaceFileRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).ReadWorkspaceFile(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_ReadWorkspaceFile_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).ReadWorkspaceFile(ctx, req.(*ReadWorkspaceFileRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkspaceService_WatchWorkspaceDirs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WatchWorkspaceDirsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).WatchWorkspaceDirs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_WatchWorkspaceDirs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).WatchWorkspaceDirs(ctx, req.(*WatchWorkspaceDirsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // WorkspaceService_ServiceDesc is the grpc.ServiceDesc for WorkspaceService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -346,6 +584,34 @@ var WorkspaceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListCommands",
 			Handler:    _WorkspaceService_ListCommands_Handler,
+		},
+		{
+			MethodName: "GetFileDiff",
+			Handler:    _WorkspaceService_GetFileDiff_Handler,
+		},
+		{
+			MethodName: "StageWorkspaceFiles",
+			Handler:    _WorkspaceService_StageWorkspaceFiles_Handler,
+		},
+		{
+			MethodName: "DiscardWorkspaceFiles",
+			Handler:    _WorkspaceService_DiscardWorkspaceFiles_Handler,
+		},
+		{
+			MethodName: "CommitWorkspaceChanges",
+			Handler:    _WorkspaceService_CommitWorkspaceChanges_Handler,
+		},
+		{
+			MethodName: "ListDirectory",
+			Handler:    _WorkspaceService_ListDirectory_Handler,
+		},
+		{
+			MethodName: "ReadWorkspaceFile",
+			Handler:    _WorkspaceService_ReadWorkspaceFile_Handler,
+		},
+		{
+			MethodName: "WatchWorkspaceDirs",
+			Handler:    _WorkspaceService_WatchWorkspaceDirs_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
