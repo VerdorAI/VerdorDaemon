@@ -2,7 +2,7 @@
 // 设置项目库白名单管理（registered_repos）、跨平台原子挂载/热切 Worktree 原语、
 // 双向路径转义（PathTranslator）以及挂载健康巡检。
 //
-// 本包向上实现 [contracts.ProjectManager] 契约，向下依赖 [contracts.Store]（SQLite 单写者持久化）
+// 本包向上实现 [contracts.ProjectManager] 与 [contracts.ScopeArbiter] 契约，向下依赖 [contracts.Store]（SQLite 单写者持久化）
 // 与可选的 [contracts.WorkspaceManager]（用于按需创建 Git Worktree）。
 //
 // # 目录投影布局与核心设计

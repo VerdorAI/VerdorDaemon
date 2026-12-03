@@ -685,7 +685,13 @@ func TestRegisteredRepoRelocationSummaryAndLegacyWrapper(t *testing.T) {
 		t.Fatalf("expected empty repo_id for unregistered legacy repo, got %+v", legacyUnreg.Mounts)
 	}
 
-	// UnregisterRepo 幂等删除。
+	// UnregisterRepo：仍有未归档虚拟项目持有活跃挂载时必须拦截（ErrPreconditionFailed），卸载/删除后再幂等移除。
+	if removed, err := env.mgr.UnregisterRepo(ctx, reg.RepoID); !errors.Is(err, contracts.ErrPreconditionFailed) || removed {
+		t.Fatalf("UnregisterRepo(while active mount exists) = (%v, %v), want (false, ErrPreconditionFailed)", removed, err)
+	}
+	if _, err := env.mgr.DeleteProject(ctx, legacy1.Project.ProjectID, false); err != nil {
+		t.Fatalf("DeleteProject(legacy1) failed: %v", err)
+	}
 	removed, err := env.mgr.UnregisterRepo(ctx, reg.RepoID)
 	if err != nil || !removed {
 		t.Fatalf("UnregisterRepo = (%v, %v), want (true, nil)", removed, err)

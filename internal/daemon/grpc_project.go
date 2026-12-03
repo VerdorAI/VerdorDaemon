@@ -182,6 +182,17 @@ func (s *ProjectServer) DeleteProject(ctx context.Context, req *corev1.DeletePro
 		return nil, status.Error(codes.InvalidArgument, "project_id is required")
 	}
 	projectID := strings.TrimSpace(req.GetProjectId())
+	// 若存在归属该父项目的顶层父会话名下的活跃子会话，严禁直接删除或归档父项目，防止留下孤儿授权。
+	if s.pool != nil {
+		if hasActive, childSID := s.pool.hasActiveSubSessionsForProject(ctx, projectID); hasActive {
+			return nil, status.Errorf(
+				codes.FailedPrecondition,
+				"project %q has active subsession %q under its parent session; cancel or delete active subsessions before deleting/archiving project",
+				projectID,
+				childSID,
+			)
+		}
+	}
 	deleted, err := s.pm.DeleteProject(ctx, projectID, req.GetArchiveOnly())
 	if err != nil {
 		return nil, mapDomainError(err)
@@ -209,12 +220,27 @@ func (s *ProjectServer) AttachProjectMount(ctx context.Context, req *corev1.Atta
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
+	projectID := strings.TrimSpace(req.GetProjectId())
+	repoID := strings.TrimSpace(req.GetRepoId())
+	mountAlias := strings.TrimSpace(req.GetMountAlias())
+	wtPath := strings.TrimSpace(req.GetWorktreePath())
+	wtBranch := strings.TrimSpace(req.GetWorktreeBranch())
+
+	// 若目标 project_id 属于某 SubSession（subsession_depth >= 1），绝不允许绕过 ScopeArbiter 直接挂载：
+	// 未登记拒签；父范围内原子挂载；越界显式用户 RPC 调用走 ExecuteSyncExpand「先父后子」同步开启并双侧刷新，
+	// 严守 ActiveRepos(Sub) ⊆ ActiveRepos(Parent) 不变式。
+	if s.pool != nil {
+		if subRec := s.pool.findSubSessionForProject(ctx, projectID); subRec != nil {
+			return s.attachSubSessionProjectMount(ctx, subRec, projectID, repoID, mountAlias, wtPath, wtBranch)
+		}
+	}
+
 	details, mount, err := s.pm.AttachProjectMount(ctx, contracts.AttachProjectMountInput{
-		ProjectID:      strings.TrimSpace(req.GetProjectId()),
-		RepoID:         strings.TrimSpace(req.GetRepoId()),
-		MountAlias:     strings.TrimSpace(req.GetMountAlias()),
-		WorktreePath:   strings.TrimSpace(req.GetWorktreePath()),
-		WorktreeBranch: strings.TrimSpace(req.GetWorktreeBranch()),
+		ProjectID:      projectID,
+		RepoID:         repoID,
+		MountAlias:     mountAlias,
+		WorktreePath:   wtPath,
+		WorktreeBranch: wtBranch,
 	})
 	if err != nil {
 		return nil, mapDomainError(err)
@@ -226,7 +252,121 @@ func (s *ProjectServer) AttachProjectMount(ctx context.Context, req *corev1.Atta
 	}, nil
 }
 
-// DetachProjectMount 从虚拟项目安全卸载指定挂载，并在成功后广播通知与排队会话拓扑声明。
+func (s *ProjectServer) attachSubSessionProjectMount(
+	ctx context.Context,
+	subRec *contracts.SessionRecord,
+	subProjectID string,
+	repoID string,
+	mountAlias string,
+	wtPath string,
+	wtBranch string,
+) (*corev1.AttachProjectMountResponse, error) {
+	parentRec, pErr := s.pool.getSessionRecord(ctx, subRec.ParentSessionID)
+	if pErr != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "parent session %q for subsession project %q no longer exists", subRec.ParentSessionID, subProjectID)
+	}
+	arbiter := s.pool.ScopeArbiter()
+	if arbiter == nil {
+		return nil, status.Error(codes.FailedPrecondition, "scope arbiter unavailable for subsession mount")
+	}
+
+	decision, evalErr := arbiter.EvaluateSubSessionMount(ctx, contracts.SubSessionMountEvalRequest{
+		ParentSessionID:     parentRec.SessionID,
+		ParentProjectID:     parentRec.ProjectID,
+		ParentWorkspaceRoot: parentRec.WorkspaceRoot,
+		SubSessionID:        subRec.SessionID,
+		SubProjectID:        subProjectID,
+		Action:              contracts.MountRevisionActionAttach,
+		RepoID:              repoID,
+	})
+	if evalErr != nil {
+		return nil, mapDomainError(evalErr)
+	}
+	if decision == nil || decision.Kind == contracts.ScopeDecisionDenied {
+		reason := "subsession mount denied by scope arbiter"
+		if decision != nil && strings.TrimSpace(decision.Reason) != "" {
+			reason = strings.TrimSpace(decision.Reason)
+		}
+		return nil, status.Error(codes.PermissionDenied, reason)
+	}
+
+	if decision.Kind == contracts.ScopeDecisionAutoAllow {
+		if atomicExec, ok := arbiter.(atomicSubSessionScopeExecutor); ok {
+			details, mount, latestDecision, attachErr := atomicExec.AttachSubSessionMountInScope(ctx, contracts.SubSessionAttachInScopeRequest{
+				ParentSessionID:     parentRec.SessionID,
+				ParentProjectID:     parentRec.ProjectID,
+				ParentWorkspaceRoot: parentRec.WorkspaceRoot,
+				SubSessionID:        subRec.SessionID,
+				SubProjectID:        subProjectID,
+				RepoID:              repoID,
+				MountAlias:          mountAlias,
+				WorktreePath:        wtPath,
+				WorktreeBranch:      wtBranch,
+			})
+			if attachErr != nil {
+				return nil, mapDomainError(attachErr)
+			}
+			if latestDecision == nil || latestDecision.Kind == contracts.ScopeDecisionAutoAllow {
+				s.broadcastTopologyChange(contracts.MountRevisionActionAttach, details, mount, "")
+				return &corev1.AttachProjectMountResponse{
+					Project: details.ToProto(),
+					Mount:   mount.ToProto(),
+				}, nil
+			}
+			if latestDecision.Kind == contracts.ScopeDecisionDenied {
+				return nil, status.Error(codes.PermissionDenied, strings.TrimSpace(latestDecision.Reason))
+			}
+			// 并发期间父卸载导致降级为 NeedsApproval：继续走下方显式用户 RPC 的「先父后子」同步开启。
+			decision = latestDecision
+		} else {
+			details, mount, attachErr := s.pm.AttachProjectMount(ctx, contracts.AttachProjectMountInput{
+				ProjectID:      subProjectID,
+				RepoID:         repoID,
+				MountAlias:     mountAlias,
+				WorktreePath:   wtPath,
+				WorktreeBranch: wtBranch,
+			})
+			if attachErr != nil {
+				return nil, mapDomainError(attachErr)
+			}
+			s.broadcastTopologyChange(contracts.MountRevisionActionAttach, details, mount, "")
+			return &corev1.AttachProjectMountResponse{
+				Project: details.ToProto(),
+				Mount:   mount.ToProto(),
+			}, nil
+		}
+	}
+
+	if decision.Kind != contracts.ScopeDecisionNeedsApproval {
+		return nil, status.Errorf(codes.PermissionDenied, "unsupported scope decision %q", decision.Kind)
+	}
+
+	// 越界显式用户 RPC：走 ExecuteSyncExpand 保证「先父后子」同步开启并双侧刷新 ACP / Skill / 拓扑。
+	parentProjectID, wrapErr := s.pool.ensureParentVirtualProject(ctx, s.pm, parentRec, subProjectID)
+	if wrapErr != nil {
+		return nil, wrapErr
+	}
+	syncRes, syncErr := arbiter.ExecuteSyncExpand(ctx, contracts.SyncExpandRequest{
+		ParentSessionID: parentRec.SessionID,
+		ParentProjectID: parentProjectID,
+		SubSessionID:    subRec.SessionID,
+		SubProjectID:    subProjectID,
+		RepoID:          repoID,
+		MountAlias:      mountAlias,
+	})
+	if syncErr != nil {
+		return nil, mapDomainError(syncErr)
+	}
+	s.pool.broadcastSyncExpandTopology(parentProjectID, subProjectID, syncRes)
+	return &corev1.AttachProjectMountResponse{
+		Project: syncRes.SubDetails.ToProto(),
+		Mount:   syncRes.SubMount.ToProto(),
+	}, nil
+}
+
+// DetachProjectMount 从虚拟项目安全卸载指定挂载；若目标项目绑定有顶层父会话且存在关联子会话，
+// 自动经由 [DaemonCorePool.DetachProjectMountWithCascade] 执行写锁检查与「先子后父」级联摘除，
+// 并分别热刷受影响的父子活 ACP 会话与拓扑变更通知。
 func (s *ProjectServer) DetachProjectMount(ctx context.Context, req *corev1.DetachProjectMountRequest) (*corev1.DetachProjectMountResponse, error) {
 	if s.pm == nil {
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
@@ -237,7 +377,17 @@ func (s *ProjectServer) DetachProjectMount(ctx context.Context, req *corev1.Deta
 	projectID := strings.TrimSpace(req.GetProjectId())
 	mountID := strings.TrimSpace(req.GetMountId())
 
-	// 卸载前预查被摘除挂载的别名，以便通知载荷与 Turn 声明保留人类可读标识。
+	if s.pool != nil {
+		details, _, _, err := s.pool.DetachProjectMountWithCascade(ctx, projectID, mountID, "", req.GetForce())
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &corev1.DetachProjectMountResponse{
+			Project: details.ToProto(),
+		}, nil
+	}
+
+	// 无 pool 注入时的降级路径：卸载前预查别名以便广播保留人类可读标识。
 	var detachedMount *contracts.ProjectMountRecord
 	if prev, err := s.pm.GetProject(ctx, projectID); err == nil && prev != nil {
 		for _, m := range prev.Mounts {

@@ -146,6 +146,13 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			LatestSeq:  seq,
 		})
 	}
+	if a.parentSessionID != "" && a.SubSessionState() != contracts.SubSessionStateRunning {
+		a.session.SubSessionState = contracts.SubSessionStateRunning
+		a.SetSubSessionState(contracts.SubSessionStateRunning)
+		if a.onSubSessionStateChanged != nil {
+			a.onSubSessionStateChanged(a.sessionID, a.parentSessionID, contracts.SubSessionStateRunning, a.session.Title, "")
+		}
+	}
 
 	modelProvider := cmd.GetModelProvider()
 	if modelProvider == "" {
@@ -348,6 +355,22 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	a.session.ActiveTurnID = ""
 	a.setActiveTurnID("")
 	a.session.TurnStatus = abortedStatus
+	if a.parentSessionID != "" {
+		cancelReason := strings.TrimSpace(reason)
+		if cancelReason == "" {
+			cancelReason = "subsession interrupted"
+		}
+		a.session.SubSessionState = contracts.SubSessionStateCancelled
+		a.SetSubSessionState(contracts.SubSessionStateCancelled)
+		// 统一终结该子会话在 SQLite/Broker 中的全部挂起审批、同步父子清卡并唤醒内存等待器，防止留下僵尸待审批记录。
+		a.cancelPendingApprovalsInLoop(ctx, cancelReason)
+		if a.onInterruptCleanupApprovals != nil {
+			a.onInterruptCleanupApprovals(a.sessionID, cancelReason)
+		}
+		if a.onSubSessionStateChanged != nil {
+			a.onSubSessionStateChanged(a.sessionID, a.parentSessionID, contracts.SubSessionStateCancelled, a.session.Title, strings.TrimSpace(reason))
+		}
+	}
 	if a.harness != nil {
 		if err := a.harness.Interrupt(ctx, turnID, reason); err != nil {
 			return nil, mapDomainError(err)
@@ -365,6 +388,85 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 		TurnId:  turnID,
 		Message: "turn interrupted",
 	}, nil
+}
+
+func (a *SessionActor) cancelPendingApprovalsInLoop(ctx context.Context, reason string) {
+	if a.approvals == nil {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+
+	pendingList, err := a.approvals.PendingForSession(cleanupCtx, a.sessionID)
+	if err != nil || len(pendingList) == 0 {
+		return
+	}
+
+	const canceledBy = "daemon_cancelled"
+	decision := contracts.ApprovalDecision{
+		Kind:   corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_DENY,
+		Reason: reason,
+	}
+	nowMs := time.Now().UnixMilli()
+	for _, item := range pendingList {
+		if item == nil || item.ApprovalID == "" {
+			continue
+		}
+		resolvedRec, alreadyResolved, rErr := a.approvals.Resolve(cleanupCtx, a.sessionID, item.ApprovalID, decision, canceledBy)
+		if rErr != nil || alreadyResolved {
+			continue
+		}
+		toolCallID := item.ToolCallID
+		turnID := item.TurnID
+		if resolvedRec != nil {
+			if resolvedRec.ToolCallID != "" {
+				toolCallID = resolvedRec.ToolCallID
+			}
+			if resolvedRec.TurnID != "" {
+				turnID = resolvedRec.TurnID
+			}
+		}
+		frame := &corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			TimestampUnixMs: nowMs,
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_ApprovalResolved{
+				ApprovalResolved: &corev1.ApprovalResolvedEvent{
+					ApprovalId:         item.ApprovalID,
+					ToolCallId:         toolCallID,
+					Decision:           decision.Kind,
+					Reason:             decision.Reason,
+					ResolvedByClientId: canceledBy,
+				},
+			},
+		}
+		_, _ = a.persistAndFanout(cleanupCtx, "approval_resolved", frame, nil, nil)
+		if a.parentSessionID != "" && a.onSubSessionApprovalResolved != nil {
+			a.onSubSessionApprovalResolved(a.parentSessionID, &corev1.SessionServerFrame{
+				SessionId:       a.parentSessionID,
+				Seq:             0,
+				TimestampUnixMs: nowMs,
+				TurnId:          turnID,
+				Event: &corev1.SessionServerFrame_ApprovalResolved{
+					ApprovalResolved: &corev1.ApprovalResolvedEvent{
+						ApprovalId:         item.ApprovalID,
+						ToolCallId:         toolCallID,
+						Decision:           decision.Kind,
+						Reason:             decision.Reason,
+						ResolvedByClientId: canceledBy,
+					},
+				},
+			})
+		}
+		if a.noticeBus != nil {
+			a.noticeBus.PublishApprovalResolved(&corev1.ApprovalResolvedNotice{
+				SessionId:          a.sessionID,
+				ApprovalId:         item.ApprovalID,
+				Decision:           decision.Kind,
+				ResolvedByClientId: canceledBy,
+			})
+		}
+	}
 }
 
 func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.ResolveApprovalCommand) (*corev1.SendSessionCommandResponse, error) {
@@ -442,6 +544,24 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		return nil, mapDomainError(err)
 	}
 
+	if a.parentSessionID != "" && a.onSubSessionApprovalResolved != nil {
+		a.onSubSessionApprovalResolved(a.parentSessionID, &corev1.SessionServerFrame{
+			SessionId:       a.parentSessionID,
+			Seq:             0,
+			TimestampUnixMs: nowMs,
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_ApprovalResolved{
+				ApprovalResolved: &corev1.ApprovalResolvedEvent{
+					ApprovalId:         cmd.GetApprovalId(),
+					ToolCallId:         toolCallID,
+					Decision:           cmd.GetDecision(),
+					UpdatedInputJson:   cmd.GetUpdatedInputJson(),
+					Reason:             cmd.GetReason(),
+					ResolvedByClientId: client.ID,
+				},
+			},
+		})
+	}
 	if a.noticeBus != nil {
 		a.noticeBus.PublishApprovalResolved(&corev1.ApprovalResolvedNotice{
 			SessionId:          a.sessionID,
@@ -449,6 +569,14 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 			Decision:           cmd.GetDecision(),
 			ResolvedByClientId: client.ID,
 		})
+	}
+
+	targetSessionID := a.sessionID
+	if resolvedRec != nil && resolvedRec.SessionID != "" {
+		targetSessionID = resolvedRec.SessionID
+	}
+	if targetSessionID != a.sessionID && a.onResolveChildApproval != nil {
+		a.onResolveChildApproval(ctx, targetSessionID, resolvedRec, cmd.GetApprovalId(), decision, client.ID)
 	}
 
 	handledByBuiltin := false
@@ -460,9 +588,24 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		}
 	}
 
-	if !handledByBuiltin && a.harness != nil {
-		if err := a.harness.ResolveApproval(ctx, cmd.GetApprovalId(), decision); err != nil {
-			return nil, mapDomainError(err)
+	if !handledByBuiltin {
+		if targetSessionID != a.sessionID {
+			if a.onResolveChildHarnessApproval != nil {
+				if err := a.onResolveChildHarnessApproval(ctx, targetSessionID, cmd.GetApprovalId(), decision); err != nil {
+					return nil, mapDomainError(err)
+				}
+			}
+		} else if a.harness != nil {
+			if err := a.harness.ResolveApproval(ctx, cmd.GetApprovalId(), decision); err != nil {
+				return nil, mapDomainError(err)
+			}
+		}
+		// 非内置审批（如子会话自身工具审批）裁决完成后，若子会话仍处于 waiting_approval 则恢复 running。
+		if targetSessionID == a.sessionID && a.parentSessionID != "" && a.CompareAndSwapSubSessionState(contracts.SubSessionStateWaitingApproval, contracts.SubSessionStateRunning) {
+			a.session.SubSessionState = contracts.SubSessionStateRunning
+			if a.onSubSessionStateChanged != nil {
+				a.onSubSessionStateChanged(a.sessionID, a.parentSessionID, contracts.SubSessionStateRunning, a.session.Title, "")
+			}
 		}
 	}
 

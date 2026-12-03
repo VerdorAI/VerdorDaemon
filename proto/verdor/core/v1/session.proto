@@ -78,6 +78,9 @@ message PendingApproval {
   string reason = 7;
   bool supports_rewrite = 8;
   int64 created_unix_ms = 9;
+  string origin_session_id = 10;
+  repeated string sync_project_ids = 11;
+  bool expands_parent_scope = 12;
 }
 
 message SessionSummary {
@@ -102,6 +105,10 @@ message SessionSummary {
   string project_id = 19;
   string project_hash = 20;
   repeated ProjectMount mounted_repos = 21;
+  string parent_session_id = 22;
+  uint32 subsession_depth = 23;
+  string subsession_state = 24;
+  string spawn_purpose = 25;
 }
 
 message CreateSessionRequest {
@@ -115,6 +122,8 @@ message CreateSessionRequest {
   map<string, string> harness_options = 8;
   string project_id = 9;
   repeated string repo_ids = 10;
+  string parent_session_id = 11;
+  string spawn_purpose = 12;
 }
 
 message CreateSessionResponse {
@@ -126,6 +135,8 @@ message ListSessionsRequest {
   uint32 limit = 2;
   uint32 offset = 3;
   string project_id = 4;
+  string parent_session_id = 5;
+  bool include_subsessions = 6;
 }
 
 message ListSessionsResponse {

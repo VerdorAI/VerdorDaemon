@@ -422,6 +422,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	var poolOpts []daemon.PoolOption
 	if projectMgr != nil {
 		poolOpts = append(poolOpts, daemon.WithProjectManager(projectMgr))
+		if concreteMgr, ok := projectMgr.(*project.Manager); ok && r.deps.Store != nil {
+			poolOpts = append(poolOpts, daemon.WithScopeArbiter(project.NewScopeArbiter(concreteMgr, r.deps.Store)))
+		}
 	}
 	if r.skills != nil {
 		poolOpts = append(poolOpts, daemon.WithSkillRegistry(r.skills))
@@ -493,6 +496,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		if r.mcpBridge != nil {
 			r.corePool.SetMCPBridge(r.mcpBridge)
 		}
+	}
+	if r.mcpBridge != nil && r.corePool != nil {
+		r.mcpBridge.SetToolFilter(r.corePool.MCPToolFilter())
 	}
 
 	svcs := transport.Services{

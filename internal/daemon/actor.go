@@ -15,18 +15,25 @@ import (
 
 // SessionActorConfig 定义构造单个 [SessionActor] 所需的会话状态、执行驱动与运行参数。
 type SessionActorConfig struct {
-	Session                *contracts.SessionRecord                                                                // 会话初始元数据快照（构造时会拷贝一份由 Actor 独占维护）
-	Harness                contracts.HarnessSession                                                                // 关联的 Harness 执行会话；允许为 nil（此时 Turn/Steer/FollowUp 返回前置条件失败）
-	Store                  contracts.Store                                                                         // SQLite 持久化接口；为 nil 时仅更新内存状态与环形缓冲
-	Approvals              *ApprovalBroker                                                                         // 跨端审批仲裁器；为 nil 时 ResolveApproval 返回前置条件失败
-	NoticeBus              *NoticeBus                                                                              // 全局通知总线；为 nil 时跳过全局会话及审批通知广播
-	Projects               contracts.ProjectManager                                                                // 可选虚拟项目管理器，用于实时事件路径还原与拓扑同步
-	Skills                 contracts.SkillRegistry                                                                 // 可选动态 Skill 注册表，用于 Turn 前置增量索引注入（通道 B）
-	ProjectionDir          string                                                                                  // 虚拟项目投影根目录绝对路径（为空时默认取 Session.EffectiveCWD）
-	OnResolveMountApproval func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error) // 处理内置 request_project_mount 审批裁决的回调
-	DaemonEpoch            string                                                                                  // 当前守护进程启动纪元标识
-	HeartbeatInterval      time.Duration                                                                           // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
-	SubscriberBufSize      int                                                                                     // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
+	Session                       *contracts.SessionRecord                                                                                                    // 会话初始元数据快照（构造时会拷贝一份由 Actor 独占维护）
+	Harness                       contracts.HarnessSession                                                                                                    // 关联的 Harness 执行会话；允许为 nil（此时 Turn/Steer/FollowUp 返回前置条件失败）
+	Store                         contracts.Store                                                                                                             // SQLite 持久化接口；为 nil 时仅更新内存状态与环形缓冲
+	Approvals                     *ApprovalBroker                                                                                                             // 跨端审批仲裁器；为 nil 时 ResolveApproval 返回前置条件失败
+	NoticeBus                     *NoticeBus                                                                                                                  // 全局通知总线；为 nil 时跳过全局会话及审批通知广播
+	Projects                      contracts.ProjectManager                                                                                                    // 可选虚拟项目管理器，用于实时事件路径还原与拓扑同步
+	Skills                        contracts.SkillRegistry                                                                                                     // 可选动态 Skill 注册表，用于 Turn 前置增量索引注入（通道 B）
+	ProjectionDir                 string                                                                                                                      // 虚拟项目投影根目录绝对路径（为空时默认取 Session.EffectiveCWD）
+	OnResolveMountApproval        func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error)                             // 处理内置挂载、派生越界与需审批插件工具裁决的回调
+	OnResolveChildApproval        func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string) // 父会话代裁决子会话审批时同步通知子会话的回调
+	OnResolveChildHarnessApproval func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error                    // 父会话代裁决子会话底层 Harness 审批时的转发回调
+	OnSubSessionStateChanged      func(sessionID, parentSessionID, newState, title, outcomeSummary string)                                                    // 子会话运行态变化或结算时的池级持久化与父会话通知回调
+	OnListPendingApprovals        func(ctx context.Context, sessionID string) []*corev1.PendingApproval                                                       // 聚合查询待审批列表回调（父会话握手自动包含直属子审批）
+	OnSubSessionApprovalRequested func(parentSessionID string, frame *corev1.SessionServerFrame)                                                              // 子会话产生新审批时向直属父会话活流实时推送帧的回调
+	OnSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)                                                              // 子会话审批结束时向直属父会话活流实时推送消卡帧的回调
+	OnInterruptCleanupApprovals   func(sessionID, reason string)                                                                                              // 会话中止时唤醒并清理池级内存工具审批等待器的回调
+	DaemonEpoch                   string                                                                                                                      // 当前守护进程启动纪元标识
+	HeartbeatInterval             time.Duration                                                                                                               // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
+	SubscriberBufSize             int                                                                                                                         // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
 }
 
 // SessionActor 为单个会话维护单线程 Actor 模型，串行化所有客户端指令、
@@ -36,17 +43,26 @@ type SessionActorConfig struct {
 // 从而在不引入粗粒度锁的情况下保持严格的帧序一致性，并对慢消费者执行单流隔离断路保护。
 type SessionActor struct {
 	sessionID         string        // 所托管会话唯一标识
+	parentSessionID   string        // 发起派生的顶层父会话 ID（不可变，顶层会话为空）
+	subSessionDepth   uint32        // 会话派生深度（不可变，0=顶层，1=SubSession）
 	daemonEpoch       string        // 守护进程启动纪元标识
 	heartbeatInterval time.Duration // 订阅流心跳周期
 	subscriberBufSize int           // 单订阅者缓冲队列容量
 
-	store                  contracts.Store                                                                         // SQLite 持久化契约
-	approvals              *ApprovalBroker                                                                         // 工具审批仲裁器
-	noticeBus              *NoticeBus                                                                              // 全局通知总线
-	projects               contracts.ProjectManager                                                                // 虚拟项目管理器
-	skills                 contracts.SkillRegistry                                                                 // 动态 Skill 注册表（用于 Turn 增量差集消费）
-	onResolveMountApproval func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error) // 内置挂载与需审批插件工具裁决回调
-	harness                contracts.HarnessSession                                                                // 底层执行引擎会话驱动
+	store                         contracts.Store                                                                                                    // SQLite 持久化契约
+	approvals                     *ApprovalBroker                                                                                                    // 工具审批仲裁器
+	noticeBus                     *NoticeBus                                                                                                         // 全局通知总线
+	projects                      contracts.ProjectManager                                                                                           // 虚拟项目管理器
+	skills                        contracts.SkillRegistry                                                                                            // 动态 Skill 注册表（用于 Turn 增量差集消费）
+	onResolveMountApproval        func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error)                    // 内置挂载与需审批插件工具裁决回调
+	onResolveChildApproval        func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string)
+	onResolveChildHarnessApproval func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error
+	onSubSessionStateChanged      func(sessionID, parentSessionID, newState, title, outcomeSummary string)
+	onListPendingApprovals        func(ctx context.Context, sessionID string) []*corev1.PendingApproval
+	onSubSessionApprovalRequested func(parentSessionID string, frame *corev1.SessionServerFrame)
+	onSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)
+	onInterruptCleanupApprovals   func(sessionID, reason string)
+	harness                       contracts.HarnessSession                                                                                           // 底层执行引擎会话驱动
 
 	session               contracts.SessionRecord       // 当前会话元数据与累计使用量状态（仅由 Actor 主循环 goroutine 独占读写）
 	initialSkillsInjected bool                          // 标记无虚拟项目会话是否已完成首轮 Skill 索引提示（仅由 Actor 主循环读写）
@@ -55,11 +71,13 @@ type SessionActor struct {
 	subs                  map[uint64]*sessionSubscriber // 当前活跃的流订阅者集合（仅由 Actor 主循环读写）
 	acc                   turnAccumulator               // 当前回合流式内容块归并器（仅由 Actor 主循环读写）
 
-	metaMu             sync.RWMutex // 轻量保护跨协程只读/排队状态（projectID、workspaceRoot、projectionDir、activeTurnID、pendingTopoUpdates）
+	metaMu             sync.RWMutex // 轻量保护跨协程只读/排队状态（projectID、workspaceRoot、projectionDir、activeTurnID、subSessionState、titleMirror、pendingTopoUpdates）
 	projectID          string       // 关联虚拟项目 ID 镜像
 	workspaceRoot      string       // 会话主工作区根目录镜像
 	projectionDir      string       // 虚拟项目投影目录镜像
 	activeTurnIDMirror string       // 当前活跃回合 ID 镜像（供 HasActiveWriteOnProject 无阻塞查询）
+	subSessionState    string       // 子会话运行态镜像
+	titleMirror        string       // 会话标题镜像
 	pendingTopoUpdates []string     // 待在下一次 SubmitTurn 发送前注入给 Harness 的拓扑变更声明队列
 
 	nextSubID atomic.Uint64 // 递增生成订阅者标识的原子计数器
@@ -67,12 +85,29 @@ type SessionActor struct {
 	cmdCh                 chan commandEnvelope              // 客户端控制指令串行邮箱
 	extApprovalCh         chan externalApprovalRequest      // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
 	extApprovalResolvedCh chan externalApprovalResolvedReq  // 外部工具审批断线取消后向 Actor 写回结束帧的通道
+	sysNoticeCh           chan systemNoticeReq              // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
+	subStateCh            chan subSessionStateSyncReq       // 串行同步更新子会话私有状态与镜像的通道
+	liveFrameCh           chan *corev1.SessionServerFrame   // 实时镜像帧直推通道（用于父会话活流接收直属子审批事件，不修改父 LatestSeq）
 	attachCh              chan attachRequest                // 订阅附着请求通道
 	detachCh              chan detachRequest                // 订阅注销通知通道
 	harnessEvents         chan contracts.CanonicalEvent     // 桥接自 Harness 的规范事件通道
 	stopCh                chan struct{}                     // 触发 Actor 主循环退出的停止信号
 	doneCh                chan struct{}                     // Actor 主循环彻底退出后的完成信号
 	stopOnce              sync.Once                         // 保证 stopCh 仅关闭一次
+}
+
+type subSessionStateSyncReq struct {
+	expectedCurrent string
+	newState        string
+	respCh          chan bool
+}
+
+type systemNoticeReq struct {
+	ctx     context.Context
+	level   string
+	code    string
+	message string
+	respCh  chan error
 }
 
 type externalApprovalRequest struct {
@@ -82,12 +117,13 @@ type externalApprovalRequest struct {
 }
 
 type externalApprovalResolvedReq struct {
-	ctx        context.Context
-	rec        *contracts.ApprovalRecord
-	approvalID string
-	decision   contracts.ApprovalDecision
-	clientID   string
-	respCh     chan error
+	ctx               context.Context
+	rec               *contracts.ApprovalRecord
+	approvalID        string
+	decision          contracts.ApprovalDecision
+	clientID          string
+	skipParentForward bool
+	respCh            chan error
 }
 
 // NewSessionActor 根据 cfg 创建并立即启动专属于单个会话的 [SessionActor] 事件循环协程。
@@ -116,33 +152,47 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 	}
 
 	actor := &SessionActor{
-		sessionID:              rec.SessionID,
-		daemonEpoch:            cfg.DaemonEpoch,
-		heartbeatInterval:      hb,
-		subscriberBufSize:      subBuf,
-		store:                  cfg.Store,
-		approvals:              cfg.Approvals,
-		noticeBus:              cfg.NoticeBus,
-		projects:               cfg.Projects,
-		skills:                 cfg.Skills,
-		onResolveMountApproval: cfg.OnResolveMountApproval,
-		harness:                cfg.Harness,
-		session:                rec,
-		projectID:              rec.ProjectID,
-		workspaceRoot:          rec.WorkspaceRoot,
-		projectionDir:          projDir,
-		activeTurnIDMirror:     rec.ActiveTurnID,
-		idemp:                  newIdempotencyTable(IdempotencyTableCapacity),
-		ring:                   newFrameRing(FrameRingCapacity),
-		subs:                   make(map[uint64]*sessionSubscriber),
-		cmdCh:                 make(chan commandEnvelope, 64),
-		extApprovalCh:         make(chan externalApprovalRequest, 32),
-		extApprovalResolvedCh: make(chan externalApprovalResolvedReq, 32),
-		attachCh:              make(chan attachRequest, 32),
-		detachCh:               make(chan detachRequest, 32),
-		harnessEvents:          make(chan contracts.CanonicalEvent, 256),
-		stopCh:                 make(chan struct{}),
-		doneCh:                 make(chan struct{}),
+		sessionID:                     rec.SessionID,
+		parentSessionID:               rec.ParentSessionID,
+		subSessionDepth:               rec.SubSessionDepth,
+		daemonEpoch:                   cfg.DaemonEpoch,
+		heartbeatInterval:             hb,
+		subscriberBufSize:             subBuf,
+		store:                         cfg.Store,
+		approvals:                     cfg.Approvals,
+		noticeBus:                     cfg.NoticeBus,
+		projects:                      cfg.Projects,
+		skills:                        cfg.Skills,
+		onResolveMountApproval:        cfg.OnResolveMountApproval,
+		onResolveChildApproval:        cfg.OnResolveChildApproval,
+		onResolveChildHarnessApproval: cfg.OnResolveChildHarnessApproval,
+		onSubSessionStateChanged:      cfg.OnSubSessionStateChanged,
+		onListPendingApprovals:        cfg.OnListPendingApprovals,
+		onSubSessionApprovalRequested: cfg.OnSubSessionApprovalRequested,
+		onSubSessionApprovalResolved:  cfg.OnSubSessionApprovalResolved,
+		onInterruptCleanupApprovals:   cfg.OnInterruptCleanupApprovals,
+		harness:                       cfg.Harness,
+		session:                       rec,
+		projectID:                     rec.ProjectID,
+		workspaceRoot:                 rec.WorkspaceRoot,
+		projectionDir:                 projDir,
+		activeTurnIDMirror:            rec.ActiveTurnID,
+		subSessionState:               rec.SubSessionState,
+		titleMirror:                   rec.Title,
+		idemp:                         newIdempotencyTable(IdempotencyTableCapacity),
+		ring:                          newFrameRing(FrameRingCapacity),
+		subs:                          make(map[uint64]*sessionSubscriber),
+		cmdCh:                         make(chan commandEnvelope, 64),
+		extApprovalCh:                 make(chan externalApprovalRequest, 32),
+		extApprovalResolvedCh:         make(chan externalApprovalResolvedReq, 32),
+		sysNoticeCh:                   make(chan systemNoticeReq, 32),
+		subStateCh:                    make(chan subSessionStateSyncReq, 32),
+		liveFrameCh:                   make(chan *corev1.SessionServerFrame, 64),
+		attachCh:                      make(chan attachRequest, 32),
+		detachCh:                      make(chan detachRequest, 32),
+		harnessEvents:                 make(chan contracts.CanonicalEvent, 256),
+		stopCh:                        make(chan struct{}),
+		doneCh:                        make(chan struct{}),
 	}
 
 	if cfg.Harness != nil && cfg.Harness.Events() != nil {
@@ -219,6 +269,149 @@ func (a *SessionActor) ActiveTurnID() string {
 	return a.activeTurnIDMirror
 }
 
+// ParentSessionID 返回发起派生的顶层父会话 ID（顶层会话返回空字符串）。
+func (a *SessionActor) ParentSessionID() string {
+	return a.parentSessionID
+}
+
+// SubSessionDepth 返回当前会话的派生深度（0=顶层会话，1=SubSession）。
+func (a *SessionActor) SubSessionDepth() uint32 {
+	return a.subSessionDepth
+}
+
+// Title 返回当前会话标题镜像。
+func (a *SessionActor) Title() string {
+	a.metaMu.RLock()
+	defer a.metaMu.RUnlock()
+	return a.titleMirror
+}
+
+// SubSessionState 返回子会话当前运行态镜像。
+func (a *SessionActor) SubSessionState() string {
+	a.metaMu.RLock()
+	defer a.metaMu.RUnlock()
+	return a.subSessionState
+}
+
+// SetSubSessionState 更新子会话运行态权威状态（受 metaMu 保护）。
+func (a *SessionActor) SetSubSessionState(state string) {
+	a.metaMu.Lock()
+	a.subSessionState = state
+	a.metaMu.Unlock()
+}
+
+// CompareAndSwapSubSessionState 以原子 CAS 语义更新子会话运行态：
+// 当 expectedCurrent 非空且当前状态不等于 expectedCurrent 时拒绝覆写并返回 false，
+// 既支持在任意协程（含本 Actor 回调栈）无死锁同步更新状态，又严防终态被改回 running。
+func (a *SessionActor) CompareAndSwapSubSessionState(expectedCurrent, newState string) bool {
+	a.metaMu.Lock()
+	defer a.metaMu.Unlock()
+	if expectedCurrent != "" && a.subSessionState != expectedCurrent {
+		return false
+	}
+	a.subSessionState = newState
+	return true
+}
+
+// SyncSubSessionState 通过 Actor 串行主循环同步更新私有会话状态 a.session.SubSessionState 与只读镜像。
+// 当 expectedCurrent 非空且当前私有状态不等于 expectedCurrent 时拒绝覆写并返回 (false, nil)，
+// 既保证同一 Turn 第二次审批能正确切回 waiting_approval，也严防终态（cancelled/completed/failed）被改回 running。
+func (a *SessionActor) SyncSubSessionState(ctx context.Context, expectedCurrent, newState string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	respCh := make(chan bool, 1)
+	req := subSessionStateSyncReq{
+		expectedCurrent: expectedCurrent,
+		newState:        newState,
+		respCh:          respCh,
+	}
+	select {
+	case a.subStateCh <- req:
+	case <-a.doneCh:
+		return false, status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return false, mapDomainError(ctx.Err())
+	}
+	select {
+	case changed := <-respCh:
+		return changed, nil
+	case <-a.doneCh:
+		return false, status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return false, mapDomainError(ctx.Err())
+	}
+}
+
+// PushLiveFrame 将一条实时镜像帧（Seq == 0，不修改本会话持久化序号）扇出给当前所有活跃 WatchSession 订阅者，
+// 供顶层父会话实时接收直属子会话的审批请求与审批结束事件。
+func (a *SessionActor) PushLiveFrame(ctx context.Context, frame *corev1.SessionServerFrame) error {
+	if frame == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case a.liveFrameCh <- frame:
+		return nil
+	case <-a.doneCh:
+		return status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return mapDomainError(ctx.Err())
+	}
+}
+
+// SetProjectBinding 在存量单仓父会话动态包装为虚拟项目后更新内存镜像。
+func (a *SessionActor) SetProjectBinding(projectID, projectionDir string) {
+	a.metaMu.Lock()
+	if projectID != "" {
+		a.projectID = projectID
+	}
+	if projectionDir != "" {
+		a.projectionDir = projectionDir
+	}
+	a.metaMu.Unlock()
+}
+
+// DeliverSystemNotice 向会话流投递一条轻量 SystemNoticeEvent（如子会话完成摘要），绝不中断当前运行中 Turn。
+func (a *SessionActor) DeliverSystemNotice(ctx context.Context, level, code, message string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	respCh := make(chan error, 1)
+	req := systemNoticeReq{
+		ctx:     ctx,
+		level:   level,
+		code:    code,
+		message: message,
+		respCh:  respCh,
+	}
+	select {
+	case a.sysNoticeCh <- req:
+	case <-a.doneCh:
+		return status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return mapDomainError(ctx.Err())
+	}
+	select {
+	case err := <-respCh:
+		return err
+	case <-a.doneCh:
+		return status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return mapDomainError(ctx.Err())
+	}
+}
+
+// ResolveHarnessApproval 将审批裁决直接下发给当前会话底层 Harness（用于父会话代裁决子会话 Harness 审批）。
+func (a *SessionActor) ResolveHarnessApproval(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) error {
+	if a.harness == nil {
+		return nil
+	}
+	return a.harness.ResolveApproval(ctx, approvalID, decision)
+}
+
 // QueueTopologyUpdate 向当前活跃会话排队一条轻量拓扑变更声明，供下一次 SubmitTurn 自动前置注入给底层 Harness，
 // 同时刷新缓存的投影目录路径。
 func (a *SessionActor) QueueTopologyUpdate(summary string, latest *contracts.ProjectDetails) {
@@ -283,17 +476,29 @@ func (a *SessionActor) NotifyExternalApprovalResolved(
 	decision contracts.ApprovalDecision,
 	clientID string,
 ) error {
+	return a.notifyExternalApprovalResolvedWithOpts(ctx, rec, approvalID, decision, clientID, false)
+}
+
+func (a *SessionActor) notifyExternalApprovalResolvedWithOpts(
+	ctx context.Context,
+	rec *contracts.ApprovalRecord,
+	approvalID string,
+	decision contracts.ApprovalDecision,
+	clientID string,
+	skipParentForward bool,
+) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	respCh := make(chan error, 1)
 	req := externalApprovalResolvedReq{
-		ctx:        ctx,
-		rec:        rec,
-		approvalID: approvalID,
-		decision:   decision,
-		clientID:   clientID,
-		respCh:     respCh,
+		ctx:               ctx,
+		rec:               rec,
+		approvalID:        approvalID,
+		decision:          decision,
+		clientID:          clientID,
+		skipParentForward: skipParentForward,
+		respCh:            respCh,
 	}
 	select {
 	case a.extApprovalResolvedCh <- req:
@@ -371,12 +576,47 @@ func (a *SessionActor) loop() {
 			req.respCh <- a.handleExternalApproval(req.ctx, req.rec)
 		case req := <-a.extApprovalResolvedCh:
 			req.respCh <- a.handleExternalApprovalResolved(req)
+		case req := <-a.sysNoticeCh:
+			req.respCh <- a.handleDeliverSystemNotice(req)
+		case req := <-a.subStateCh:
+			if a.CompareAndSwapSubSessionState(req.expectedCurrent, req.newState) {
+				a.session.SubSessionState = req.newState
+				req.respCh <- true
+			} else {
+				req.respCh <- false
+			}
+		case frame := <-a.liveFrameCh:
+			a.fanoutLiveFrame(frame)
 		case ev := <-a.harnessEvents:
 			a.handleHarnessEvent(ev)
 		case req := <-a.attachCh:
 			req.respCh <- a.handleAttach(req)
 		case d := <-a.detachCh:
 			delete(a.subs, d.subID)
+		}
+	}
+}
+
+func (a *SessionActor) fanoutLiveFrame(frame *corev1.SessionServerFrame) {
+	if frame == nil {
+		return
+	}
+	earliest := a.ring.EarliestSeq()
+	for id, sub := range a.subs {
+		if sub.closed.Load() {
+			delete(a.subs, id)
+			continue
+		}
+		select {
+		case sub.ch <- frame:
+		default:
+			sub.triggerGap(&corev1.StreamGapEvent{
+				RequestedAfterSeq:    sub.lastQueuedSeq,
+				EarliestAvailableSeq: earliest,
+				LatestSeq:            a.session.LatestSeq,
+				Reason:               "slow_consumer_buffer_overflow",
+			})
+			delete(a.subs, id)
 		}
 	}
 }

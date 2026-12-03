@@ -62,10 +62,10 @@ INSERT INTO sessions (
 		t.Fatalf("close legacy db: %v", err)
 	}
 
-	// 以新版 Open() 打开库，自动平滑迁移至 v3。
+	// 以新版 Open() 打开库，自动平滑迁移至最新版本（当前已包含 v4 subsession_lineage）。
 	store, err := Open(dbPath)
 	if err != nil {
-		t.Fatalf("Open(upgrade v2->v3) failed: %v", err)
+		t.Fatalf("Open(upgrade v2->latest) failed: %v", err)
 	}
 	defer func() { _ = store.Close() }()
 
@@ -73,8 +73,8 @@ INSERT INTO sessions (
 	if err := store.sqlDB.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
 		t.Fatalf("query schema version: %v", err)
 	}
-	if version != 3 {
-		t.Fatalf("schema version = %d, want 3", version)
+	if version < 3 {
+		t.Fatalf("schema version = %d, want >= 3", version)
 	}
 
 	// 验证存量会话自动获得 project_id == "" 且原有字段完好无损。

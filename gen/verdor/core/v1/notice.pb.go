@@ -82,6 +82,7 @@ type NoticeFrame struct {
 	//	*NoticeFrame_PluginViewPatched
 	//	*NoticeFrame_WorkspaceFsChanged
 	//	*NoticeFrame_ProjectTopologyChanged
+	//	*NoticeFrame_SubSessionChanged
 	Payload       isNoticeFrame_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -237,6 +238,15 @@ func (x *NoticeFrame) GetProjectTopologyChanged() *ProjectTopologyChangedNotice 
 	return nil
 }
 
+func (x *NoticeFrame) GetSubSessionChanged() *SubSessionChangedNotice {
+	if x != nil {
+		if x, ok := x.Payload.(*NoticeFrame_SubSessionChanged); ok {
+			return x.SubSessionChanged
+		}
+	}
+	return nil
+}
+
 type isNoticeFrame_Payload interface {
 	isNoticeFrame_Payload()
 }
@@ -285,6 +295,10 @@ type NoticeFrame_ProjectTopologyChanged struct {
 	ProjectTopologyChanged *ProjectTopologyChangedNotice `protobuf:"bytes,20,opt,name=project_topology_changed,json=projectTopologyChanged,proto3,oneof"`
 }
 
+type NoticeFrame_SubSessionChanged struct {
+	SubSessionChanged *SubSessionChangedNotice `protobuf:"bytes,21,opt,name=sub_session_changed,json=subSessionChanged,proto3,oneof"`
+}
+
 func (*NoticeFrame_Heartbeat) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_SessionChanged) isNoticeFrame_Payload() {}
@@ -306,6 +320,8 @@ func (*NoticeFrame_PluginViewPatched) isNoticeFrame_Payload() {}
 func (*NoticeFrame_WorkspaceFsChanged) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_ProjectTopologyChanged) isNoticeFrame_Payload() {}
+
+func (*NoticeFrame_SubSessionChanged) isNoticeFrame_Payload() {}
 
 type NoticeHeartbeat struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -428,14 +444,17 @@ func (x *SessionChangedNotice) GetLatestSeq() uint64 {
 }
 
 type ApprovalPendingNotice struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	ApprovalId    string                 `protobuf:"bytes,2,opt,name=approval_id,json=approvalId,proto3" json:"approval_id,omitempty"`
-	ToolCallId    string                 `protobuf:"bytes,3,opt,name=tool_call_id,json=toolCallId,proto3" json:"tool_call_id,omitempty"`
-	ToolName      string                 `protobuf:"bytes,4,opt,name=tool_name,json=toolName,proto3" json:"tool_name,omitempty"`
-	Summary       string                 `protobuf:"bytes,5,opt,name=summary,proto3" json:"summary,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	SessionId          string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	ApprovalId         string                 `protobuf:"bytes,2,opt,name=approval_id,json=approvalId,proto3" json:"approval_id,omitempty"`
+	ToolCallId         string                 `protobuf:"bytes,3,opt,name=tool_call_id,json=toolCallId,proto3" json:"tool_call_id,omitempty"`
+	ToolName           string                 `protobuf:"bytes,4,opt,name=tool_name,json=toolName,proto3" json:"tool_name,omitempty"`
+	Summary            string                 `protobuf:"bytes,5,opt,name=summary,proto3" json:"summary,omitempty"`
+	OriginSessionId    string                 `protobuf:"bytes,6,opt,name=origin_session_id,json=originSessionId,proto3" json:"origin_session_id,omitempty"`
+	ParentSessionId    string                 `protobuf:"bytes,7,opt,name=parent_session_id,json=parentSessionId,proto3" json:"parent_session_id,omitempty"`
+	ExpandsParentScope bool                   `protobuf:"varint,8,opt,name=expands_parent_scope,json=expandsParentScope,proto3" json:"expands_parent_scope,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ApprovalPendingNotice) Reset() {
@@ -501,6 +520,27 @@ func (x *ApprovalPendingNotice) GetSummary() string {
 		return x.Summary
 	}
 	return ""
+}
+
+func (x *ApprovalPendingNotice) GetOriginSessionId() string {
+	if x != nil {
+		return x.OriginSessionId
+	}
+	return ""
+}
+
+func (x *ApprovalPendingNotice) GetParentSessionId() string {
+	if x != nil {
+		return x.ParentSessionId
+	}
+	return ""
+}
+
+func (x *ApprovalPendingNotice) GetExpandsParentScope() bool {
+	if x != nil {
+		return x.ExpandsParentScope
+	}
+	return false
 }
 
 type ApprovalResolvedNotice struct {
@@ -1143,13 +1183,89 @@ func (x *ProjectTopologyChangedNotice) GetLayoutMode() string {
 	return ""
 }
 
+type SubSessionChangedNotice struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	SessionId       string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	ParentSessionId string                 `protobuf:"bytes,2,opt,name=parent_session_id,json=parentSessionId,proto3" json:"parent_session_id,omitempty"`
+	Action          string                 `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`                                          // "spawned" | "state_changed" | "scope_expanded" | "cancelled" | "deleted"
+	SubsessionState string                 `protobuf:"bytes,4,opt,name=subsession_state,json=subsessionState,proto3" json:"subsession_state,omitempty"` // "running" | "waiting_approval" | "completed" | "failed" | "cancelled"
+	Title           string                 `protobuf:"bytes,5,opt,name=title,proto3" json:"title,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *SubSessionChangedNotice) Reset() {
+	*x = SubSessionChangedNotice{}
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubSessionChangedNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubSessionChangedNotice) ProtoMessage() {}
+
+func (x *SubSessionChangedNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubSessionChangedNotice.ProtoReflect.Descriptor instead.
+func (*SubSessionChangedNotice) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *SubSessionChangedNotice) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *SubSessionChangedNotice) GetParentSessionId() string {
+	if x != nil {
+		return x.ParentSessionId
+	}
+	return ""
+}
+
+func (x *SubSessionChangedNotice) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *SubSessionChangedNotice) GetSubsessionState() string {
+	if x != nil {
+		return x.SubsessionState
+	}
+	return ""
+}
+
+func (x *SubSessionChangedNotice) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
 var File_verdor_core_v1_notice_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\n" +
 	"\x1bverdor/core/v1/notice.proto\x12\x0everdor.core.v1\x1a\x1bverdor/core/v1/common.proto\x1a\x1bverdor/core/v1/plugin.proto\"=\n" +
 	"\x13WatchNoticesRequest\x12&\n" +
-	"\x0fafter_notice_id\x18\x01 \x01(\x04R\rafterNoticeId\"\x8d\b\n" +
+	"\x0fafter_notice_id\x18\x01 \x01(\x04R\rafterNoticeId\"\xe8\b\n" +
 	"\vNoticeFrame\x12\x1b\n" +
 	"\tnotice_id\x18\x01 \x01(\x04R\bnoticeId\x12*\n" +
 	"\x11timestamp_unix_ms\x18\x02 \x01(\x03R\x0ftimestampUnixMs\x12?\n" +
@@ -1164,7 +1280,8 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x10plugin_ui_effect\x18\x11 \x01(\v2$.verdor.core.v1.PluginUiEffectNoticeH\x00R\x0epluginUiEffect\x12Y\n" +
 	"\x13plugin_view_patched\x18\x12 \x01(\v2'.verdor.core.v1.PluginViewPatchedNoticeH\x00R\x11pluginViewPatched\x12\\\n" +
 	"\x14workspace_fs_changed\x18\x13 \x01(\v2(.verdor.core.v1.WorkspaceFsChangedNoticeH\x00R\x12workspaceFsChanged\x12h\n" +
-	"\x18project_topology_changed\x18\x14 \x01(\v2,.verdor.core.v1.ProjectTopologyChangedNoticeH\x00R\x16projectTopologyChangedB\t\n" +
+	"\x18project_topology_changed\x18\x14 \x01(\v2,.verdor.core.v1.ProjectTopologyChangedNoticeH\x00R\x16projectTopologyChanged\x12Y\n" +
+	"\x13sub_session_changed\x18\x15 \x01(\v2'.verdor.core.v1.SubSessionChangedNoticeH\x00R\x11subSessionChangedB\t\n" +
 	"\apayload\"4\n" +
 	"\x0fNoticeHeartbeat\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\"\xbf\x01\n" +
@@ -1176,7 +1293,7 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\vturn_status\x18\x04 \x01(\x0e2\x1a.verdor.core.v1.TurnStatusR\n" +
 	"turnStatus\x12\x1d\n" +
 	"\n" +
-	"latest_seq\x18\x05 \x01(\x04R\tlatestSeq\"\xb0\x01\n" +
+	"latest_seq\x18\x05 \x01(\x04R\tlatestSeq\"\xba\x02\n" +
 	"\x15ApprovalPendingNotice\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1f\n" +
@@ -1185,7 +1302,10 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\ftool_call_id\x18\x03 \x01(\tR\n" +
 	"toolCallId\x12\x1b\n" +
 	"\ttool_name\x18\x04 \x01(\tR\btoolName\x12\x18\n" +
-	"\asummary\x18\x05 \x01(\tR\asummary\"\xcd\x01\n" +
+	"\asummary\x18\x05 \x01(\tR\asummary\x12*\n" +
+	"\x11origin_session_id\x18\x06 \x01(\tR\x0foriginSessionId\x12*\n" +
+	"\x11parent_session_id\x18\a \x01(\tR\x0fparentSessionId\x120\n" +
+	"\x14expands_parent_scope\x18\b \x01(\bR\x12expandsParentScope\"\xcd\x01\n" +
 	"\x16ApprovalResolvedNotice\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1f\n" +
@@ -1248,7 +1368,14 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x12active_target_path\x18\x05 \x01(\tR\x10activeTargetPath\x124\n" +
 	"\x16active_worktree_branch\x18\x06 \x01(\tR\x14activeWorktreeBranch\x12\x1f\n" +
 	"\vlayout_mode\x18\a \x01(\tR\n" +
-	"layoutMode2c\n" +
+	"layoutMode\"\xbd\x01\n" +
+	"\x17SubSessionChangedNotice\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12*\n" +
+	"\x11parent_session_id\x18\x02 \x01(\tR\x0fparentSessionId\x12\x16\n" +
+	"\x06action\x18\x03 \x01(\tR\x06action\x12)\n" +
+	"\x10subsession_state\x18\x04 \x01(\tR\x0fsubsessionState\x12\x14\n" +
+	"\x05title\x18\x05 \x01(\tR\x05title2c\n" +
 	"\rNoticeService\x12R\n" +
 	"\fWatchNotices\x12#.verdor.core.v1.WatchNoticesRequest\x1a\x1b.verdor.core.v1.NoticeFrame0\x01B\xb7\x01\n" +
 	"\x12com.verdor.core.v1B\vNoticeProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
@@ -1265,7 +1392,7 @@ func file_verdor_core_v1_notice_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_notice_proto_rawDescData
 }
 
-var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*WatchNoticesRequest)(nil),          // 0: verdor.core.v1.WatchNoticesRequest
 	(*NoticeFrame)(nil),                  // 1: verdor.core.v1.NoticeFrame
@@ -1280,12 +1407,13 @@ var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*PluginViewPatchedNotice)(nil),      // 10: verdor.core.v1.PluginViewPatchedNotice
 	(*WorkspaceFsChangedNotice)(nil),     // 11: verdor.core.v1.WorkspaceFsChangedNotice
 	(*ProjectTopologyChangedNotice)(nil), // 12: verdor.core.v1.ProjectTopologyChangedNotice
-	(TurnStatus)(0),                      // 13: verdor.core.v1.TurnStatus
-	(ApprovalDecisionKind)(0),            // 14: verdor.core.v1.ApprovalDecisionKind
-	(TaskScope)(0),                       // 15: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                      // 16: verdor.core.v1.TaskStatus
-	(PluginLifecycleState)(0),            // 17: verdor.core.v1.PluginLifecycleState
-	(*PluginViewPatch)(nil),              // 18: verdor.core.v1.PluginViewPatch
+	(*SubSessionChangedNotice)(nil),      // 13: verdor.core.v1.SubSessionChangedNotice
+	(TurnStatus)(0),                      // 14: verdor.core.v1.TurnStatus
+	(ApprovalDecisionKind)(0),            // 15: verdor.core.v1.ApprovalDecisionKind
+	(TaskScope)(0),                       // 16: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                      // 17: verdor.core.v1.TaskStatus
+	(PluginLifecycleState)(0),            // 18: verdor.core.v1.PluginLifecycleState
+	(*PluginViewPatch)(nil),              // 19: verdor.core.v1.PluginViewPatch
 }
 var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	2,  // 0: verdor.core.v1.NoticeFrame.heartbeat:type_name -> verdor.core.v1.NoticeHeartbeat
@@ -1299,19 +1427,20 @@ var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	10, // 8: verdor.core.v1.NoticeFrame.plugin_view_patched:type_name -> verdor.core.v1.PluginViewPatchedNotice
 	11, // 9: verdor.core.v1.NoticeFrame.workspace_fs_changed:type_name -> verdor.core.v1.WorkspaceFsChangedNotice
 	12, // 10: verdor.core.v1.NoticeFrame.project_topology_changed:type_name -> verdor.core.v1.ProjectTopologyChangedNotice
-	13, // 11: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
-	14, // 12: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	15, // 13: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
-	16, // 14: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
-	17, // 15: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
-	18, // 16: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
-	0,  // 17: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
-	1,  // 18: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
-	18, // [18:19] is the sub-list for method output_type
-	17, // [17:18] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	13, // 11: verdor.core.v1.NoticeFrame.sub_session_changed:type_name -> verdor.core.v1.SubSessionChangedNotice
+	14, // 12: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
+	15, // 13: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	16, // 14: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
+	17, // 15: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
+	18, // 16: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
+	19, // 17: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
+	0,  // 18: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
+	1,  // 19: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
+	19, // [19:20] is the sub-list for method output_type
+	18, // [18:19] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_notice_proto_init() }
@@ -1333,6 +1462,7 @@ func file_verdor_core_v1_notice_proto_init() {
 		(*NoticeFrame_PluginViewPatched)(nil),
 		(*NoticeFrame_WorkspaceFsChanged)(nil),
 		(*NoticeFrame_ProjectTopologyChanged)(nil),
+		(*NoticeFrame_SubSessionChanged)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1340,7 +1470,7 @@ func file_verdor_core_v1_notice_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_notice_proto_rawDesc), len(file_verdor_core_v1_notice_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

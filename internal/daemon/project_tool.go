@@ -61,13 +61,16 @@ func BuiltinProjectMountToolSpec() contracts.PluginToolSpec {
 	}
 }
 
-// SubmitProjectMountApproval 校验 AI 发起的 request_project_mount 入参并强制生成一条 PendingApproval，
+// SubmitProjectMountApproval 校验 AI 发起的 request_project_mount 入参并生成一条 PendingApproval，
 // 广播 ApprovalPendingNotice 后立即返回审批记录与结果接收通道。
+//
+// 当调用方为 SubSession（parent_session_id != ""）且触发越界挂载时，自动填充
+// OriginSessionID、SyncProjectIDs 与 ExpandsParentScope=true，并联动更新子会话状态为 waiting_approval。
 //
 // 安全边界：
 //   - attach 必须提供非空且命中 registered_repos 的 repo_id，并拒绝任何试图携带原始磁盘路径绕过项目库的请求；
 //   - 任何越权或伪造 repo_id 会立即返回 codes.PermissionDenied，绝不生成 PendingApproval；
-//   - 合法请求强制走 PendingApproval 审批闭环，绝不静默执行磁盘投影变更。
+//   - 合法审批请求强制走 PendingApproval 审批闭环，绝不静默执行磁盘投影变更。
 func (p *DaemonCorePool) SubmitProjectMountApproval(
 	ctx context.Context,
 	sessionID string,
@@ -86,10 +89,11 @@ func (p *DaemonCorePool) SubmitProjectMountApproval(
 		return nil, nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 
-	projectID, actor, err := p.resolveSessionProjectContext(ctx, sessionID)
+	sessionRec, actor, err := p.resolveSessionMountContext(ctx, sessionID)
 	if err != nil {
 		return nil, nil, err
 	}
+	projectID := sessionRec.ProjectID
 	if projectID == "" {
 		return nil, nil, status.Error(codes.FailedPrecondition, "session is not bound to a virtual project")
 	}
@@ -99,6 +103,97 @@ func (p *DaemonCorePool) SubmitProjectMountApproval(
 		return nil, nil, err
 	}
 
+	var (
+		isSubSession           bool
+		parentSessionID        string
+		parentProjectID        string
+		expandsParentScope     bool
+		syncProjectIDs         []string
+		resolvedWorktreeBranch string
+	)
+	if sessionRec.ParentSessionID != "" || sessionRec.SubSessionDepth >= contracts.MaxSubSessionDepth {
+		isSubSession = true
+		parentSessionID = sessionRec.ParentSessionID
+		parentRec, pErr := p.getSessionRecord(ctx, parentSessionID)
+		if pErr != nil {
+			return nil, nil, status.Errorf(codes.FailedPrecondition, "parent session %q no longer exists", parentSessionID)
+		}
+		parentProjectID = parentRec.ProjectID
+		if arbiter := p.ScopeArbiter(); arbiter != nil {
+			evalDecision, evalErr := arbiter.EvaluateSubSessionMount(ctx, contracts.SubSessionMountEvalRequest{
+				ParentSessionID:     parentRec.SessionID,
+				ParentProjectID:     parentRec.ProjectID,
+				ParentWorkspaceRoot: parentRec.WorkspaceRoot,
+				SubSessionID:        sessionID,
+				SubProjectID:        projectID,
+				Action:              parsed.Action,
+				RepoID:              parsed.RepoID,
+				MountID:             parsed.MountID,
+				TargetWorktreePath:  parsed.TargetWorktreePath,
+				CreateBranch:        parsed.CreateBranch,
+				BaseRef:             parsed.BaseRef,
+				ResetToOrigin:       parsed.ResetToOrigin,
+			})
+			if evalErr != nil {
+				return nil, nil, mapDomainError(evalErr)
+			}
+			if evalDecision != nil {
+				if evalDecision.Kind == contracts.ScopeDecisionDenied {
+					reason := strings.TrimSpace(evalDecision.Reason)
+					if reason == "" {
+						reason = "mount request denied by scope arbiter"
+					}
+					return nil, nil, status.Errorf(codes.PermissionDenied, "%v: %s", os.ErrPermission, reason)
+				}
+				expandsParentScope = evalDecision.ExpandsParentScope || evalDecision.Kind == contracts.ScopeDecisionNeedsApproval
+				syncProjectIDs = append([]string(nil), evalDecision.SyncProjectIDs...)
+				resolvedWorktreeBranch = strings.TrimSpace(evalDecision.ResolvedWorktreeBranch)
+			}
+		} else if parsed.Action == contracts.MountRevisionActionAttach {
+			expandsParentScope = true
+		}
+		if expandsParentScope && len(syncProjectIDs) == 0 {
+			if parentProjectID != "" {
+				syncProjectIDs = append(syncProjectIDs, parentProjectID)
+			}
+			syncProjectIDs = append(syncProjectIDs, projectID)
+		}
+	}
+
+	return p.registerProjectMountApproval(
+		ctx,
+		sessionRec,
+		actor,
+		toolCallID,
+		parsed,
+		repo,
+		targetMount,
+		isSubSession,
+		parentSessionID,
+		parentProjectID,
+		expandsParentScope,
+		syncProjectIDs,
+		resolvedWorktreeBranch,
+	)
+}
+
+func (p *DaemonCorePool) registerProjectMountApproval(
+	ctx context.Context,
+	sessionRec *contracts.SessionRecord,
+	actor *SessionActor,
+	toolCallID string,
+	parsed ProjectMountToolRequest,
+	repo *contracts.RegisteredRepoRecord,
+	targetMount *contracts.ProjectMountRecord,
+	isSubSession bool,
+	parentSessionID string,
+	parentProjectID string,
+	expandsParentScope bool,
+	syncProjectIDs []string,
+	resolvedWorktreeBranch string,
+) (*contracts.ApprovalRecord, <-chan ProjectMountToolResult, error) {
+	sessionID := sessionRec.SessionID
+	projectID := sessionRec.ProjectID
 	if strings.TrimSpace(toolCallID) == "" {
 		toolCallID = "tc_pm_" + uuid.NewString()
 	}
@@ -107,30 +202,48 @@ func (p *DaemonCorePool) SubmitProjectMountApproval(
 
 	displayInputJSON := buildMountApprovalDisplayJSON(parsed, repo, targetMount)
 	summaryReason := buildMountApprovalSummary(parsed, repo, targetMount)
+	if expandsParentScope {
+		summaryReason += " (approving will sync-attach this repository to both parent and subsession)"
+	}
+
+	originSessionID := ""
+	if isSubSession {
+		originSessionID = sessionID
+	}
 
 	rec := &contracts.ApprovalRecord{
-		ApprovalID:      approvalID,
-		SessionID:       sessionID,
-		ToolCallID:      toolCallID,
-		ToolName:        ToolNameRequestProjectMount,
-		InputJSON:       displayInputJSON,
-		Reason:          summaryReason,
-		SupportsRewrite: false,
-		Status:          "pending",
-		CreatedUnixMs:   nowMs,
+		ApprovalID:         approvalID,
+		SessionID:          sessionID,
+		OriginSessionID:    originSessionID,
+		SyncProjectIDs:     append([]string(nil), syncProjectIDs...),
+		ExpandsParentScope: expandsParentScope,
+		ToolCallID:         toolCallID,
+		ToolName:           ToolNameRequestProjectMount,
+		InputJSON:          displayInputJSON,
+		Reason:             summaryReason,
+		SupportsRewrite:    false,
+		Status:             "pending",
+		CreatedUnixMs:      nowMs,
 	}
 	if actor != nil {
 		rec.TurnID = actor.ActiveTurnID()
 	}
 
 	pending := &pendingProjectMountApproval{
-		approvalID: approvalID,
-		sessionID:  sessionID,
-		projectID:  projectID,
-		req:        parsed,
-		repo:       repo,
-		mount:      targetMount,
-		resultCh:   make(chan ProjectMountToolResult, 1),
+		approvalID:             approvalID,
+		sessionID:              sessionID,
+		projectID:              projectID,
+		isSubSession:           isSubSession,
+		parentSessionID:        parentSessionID,
+		parentProjectID:        parentProjectID,
+		expandsParentScope:     expandsParentScope,
+		syncProjectIDs:         append([]string(nil), syncProjectIDs...),
+		resolvedWorktreeBranch: resolvedWorktreeBranch,
+		subTitle:               sessionRec.Title,
+		req:                    parsed,
+		repo:                   repo,
+		mount:                  targetMount,
+		resultCh:               make(chan ProjectMountToolResult, 1),
 	}
 
 	p.mountApprovalsMu.Lock()
@@ -144,14 +257,44 @@ func (p *DaemonCorePool) SubmitProjectMountApproval(
 		if p.approvals != nil {
 			regErr = p.approvals.Register(ctx, rec)
 		}
-		if regErr == nil && p.noticeBus != nil {
-			p.noticeBus.PublishApprovalPending(&corev1.ApprovalPendingNotice{
-				SessionId:  sessionID,
-				ApprovalId: approvalID,
-				ToolCallId: toolCallID,
-				ToolName:   ToolNameRequestProjectMount,
-				Summary:    summaryReason,
-			})
+		if regErr == nil {
+			if isSubSession && parentSessionID != "" {
+				if p.store != nil {
+					_ = p.store.UpdateSessionSubSessionState(ctx, sessionID, contracts.SubSessionStateWaitingApproval)
+				}
+				if p.noticeBus != nil {
+					p.noticeBus.PublishSubSessionChanged(&corev1.SubSessionChangedNotice{
+						SessionId:       sessionID,
+						ParentSessionId: parentSessionID,
+						Action:          "state_changed",
+						SubsessionState: contracts.SubSessionStateWaitingApproval,
+						Title:           sessionRec.Title,
+					})
+				}
+				p.pushLiveFrameToParent(parentSessionID, &corev1.SessionServerFrame{
+					SessionId:       parentSessionID,
+					Seq:             0,
+					TimestampUnixMs: rec.CreatedUnixMs,
+					TurnId:          rec.TurnID,
+					Event: &corev1.SessionServerFrame_ApprovalRequested{
+						ApprovalRequested: &corev1.ApprovalRequestedEvent{
+							Approval: rec.ToPendingProto(),
+						},
+					},
+				})
+			}
+			if p.noticeBus != nil {
+				p.noticeBus.PublishApprovalPending(&corev1.ApprovalPendingNotice{
+					SessionId:          sessionID,
+					ApprovalId:         approvalID,
+					ToolCallId:         toolCallID,
+					ToolName:           ToolNameRequestProjectMount,
+					Summary:            summaryReason,
+					OriginSessionId:    originSessionID,
+					ParentSessionId:    parentSessionID,
+					ExpandsParentScope: expandsParentScope,
+				})
+			}
 		}
 	}
 	if regErr != nil {
@@ -165,7 +308,12 @@ func (p *DaemonCorePool) SubmitProjectMountApproval(
 }
 
 // ExecuteProjectMountTool 同步执行内置受控工具 request_project_mount：
-// 先校验入参并生成强制 PendingApproval，再阻塞等待用户裁决或 ctx 取消后返回工具结果。
+//   - 顶层会话：强制经 PendingApproval 审批闭环；
+//   - SubSession（配置了 ScopeArbiter）：
+//     - ScopeDecisionDenied → 立即返回 PermissionDenied（零审批卡）；
+//     - ScopeDecisionAutoAllow → 免审批直通执行并热刷子会话活 ACP allowedPaths 与拓扑通知；
+//     - ScopeDecisionNeedsApproval → 挂起 expands_parent_scope=true 审批，双路由至父子会话，
+//       允许后执行 Check-at-Resolve + ScopeArbiter.ExecuteSyncExpand 父子同开。
 func (p *DaemonCorePool) ExecuteProjectMountTool(
 	ctx context.Context,
 	sessionID string,
@@ -175,11 +323,150 @@ func (p *DaemonCorePool) ExecuteProjectMountTool(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	pm := p.projectManager()
+	if pm == nil {
+		return "", status.Error(codes.Unimplemented, "project service unavailable")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", status.Error(codes.InvalidArgument, "session_id is required")
+	}
+
+	sessionRec, actor, err := p.resolveSessionMountContext(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	projectID := sessionRec.ProjectID
+	if projectID == "" {
+		return "", status.Error(codes.FailedPrecondition, "session is not bound to a virtual project")
+	}
+
+	// SubSession 接入 ScopeArbiter 三段确定性策略（Denied / AutoAllow / NeedsApproval）。
+	if (sessionRec.ParentSessionID != "" || sessionRec.SubSessionDepth >= contracts.MaxSubSessionDepth) && p.ScopeArbiter() != nil {
+		parsed, repo, targetMount, valErr := validateProjectMountToolInput(ctx, pm, projectID, inputJSON)
+		if valErr != nil {
+			return "", valErr
+		}
+		parentRec, pErr := p.getSessionRecord(ctx, sessionRec.ParentSessionID)
+		if pErr != nil {
+			return "", status.Errorf(codes.FailedPrecondition, "parent session %q no longer exists", sessionRec.ParentSessionID)
+		}
+		arbiter := p.ScopeArbiter()
+		decision, evalErr := arbiter.EvaluateSubSessionMount(ctx, contracts.SubSessionMountEvalRequest{
+			ParentSessionID:     parentRec.SessionID,
+			ParentProjectID:     parentRec.ProjectID,
+			ParentWorkspaceRoot: parentRec.WorkspaceRoot,
+			SubSessionID:        sessionID,
+			SubProjectID:        projectID,
+			Action:              parsed.Action,
+			RepoID:              parsed.RepoID,
+			MountID:             parsed.MountID,
+			TargetWorktreePath:  parsed.TargetWorktreePath,
+			CreateBranch:        parsed.CreateBranch,
+			BaseRef:             parsed.BaseRef,
+			ResetToOrigin:       parsed.ResetToOrigin,
+		})
+		if evalErr != nil {
+			return "", mapDomainError(evalErr)
+		}
+		if decision == nil {
+			return "", status.Errorf(codes.PermissionDenied, "%v: scope arbiter returned empty decision", os.ErrPermission)
+		}
+
+		switch decision.Kind {
+		case contracts.ScopeDecisionDenied:
+			reason := strings.TrimSpace(decision.Reason)
+			if reason == "" {
+				reason = "mount request denied by scope arbiter"
+			}
+			return "", status.Errorf(codes.PermissionDenied, "%v: %s", os.ErrPermission, reason)
+
+		case contracts.ScopeDecisionAutoAllow:
+			out, recheckDecision, autoErr := p.executeSubSessionAutoAllowMount(ctx, pm, sessionRec, parentRec, parsed, targetMount, decision)
+			if autoErr != nil {
+				return "", autoErr
+			}
+			if recheckDecision != nil && recheckDecision.Kind == contracts.ScopeDecisionNeedsApproval {
+				// 并发期间父作用域刚卸载目标仓：无缝升级至越界审批流，严守 Sub ⊆ Parent 不变式。
+				syncIDs := append([]string(nil), recheckDecision.SyncProjectIDs...)
+				if len(syncIDs) == 0 {
+					if parentRec.ProjectID != "" {
+						syncIDs = append(syncIDs, parentRec.ProjectID)
+					}
+					syncIDs = append(syncIDs, projectID)
+				}
+				rec, resCh, regErr := p.registerProjectMountApproval(
+					ctx,
+					sessionRec,
+					actor,
+					toolCallID,
+					parsed,
+					repo,
+					targetMount,
+					true,
+					parentRec.SessionID,
+					parentRec.ProjectID,
+					true,
+					syncIDs,
+					strings.TrimSpace(recheckDecision.ResolvedWorktreeBranch),
+				)
+				if regErr != nil {
+					return "", regErr
+				}
+				return p.waitProjectMountApprovalResult(ctx, sessionID, parentRec.SessionID, sessionRec.Title, true, rec.ApprovalID, resCh)
+			}
+			return out, nil
+
+		case contracts.ScopeDecisionNeedsApproval:
+			syncIDs := append([]string(nil), decision.SyncProjectIDs...)
+			if len(syncIDs) == 0 {
+				if parentRec.ProjectID != "" {
+					syncIDs = append(syncIDs, parentRec.ProjectID)
+				}
+				syncIDs = append(syncIDs, projectID)
+			}
+			rec, resCh, regErr := p.registerProjectMountApproval(
+				ctx,
+				sessionRec,
+				actor,
+				toolCallID,
+				parsed,
+				repo,
+				targetMount,
+				true,
+				parentRec.SessionID,
+				parentRec.ProjectID,
+				true,
+				syncIDs,
+				strings.TrimSpace(decision.ResolvedWorktreeBranch),
+			)
+			if regErr != nil {
+				return "", regErr
+			}
+			return p.waitProjectMountApprovalResult(ctx, sessionID, parentRec.SessionID, sessionRec.Title, true, rec.ApprovalID, resCh)
+
+		default:
+			return "", status.Errorf(codes.PermissionDenied, "%v: unsupported scope decision %q", os.ErrPermission, decision.Kind)
+		}
+	}
+
 	rec, resCh, err := p.SubmitProjectMountApproval(ctx, sessionID, toolCallID, inputJSON)
 	if err != nil {
 		return "", err
 	}
+	isSub := sessionRec.ParentSessionID != "" || sessionRec.SubSessionDepth >= contracts.MaxSubSessionDepth
+	return p.waitProjectMountApprovalResult(ctx, sessionID, sessionRec.ParentSessionID, sessionRec.Title, isSub, rec.ApprovalID, resCh)
+}
 
+func (p *DaemonCorePool) waitProjectMountApprovalResult(
+	ctx context.Context,
+	sessionID string,
+	parentSessionID string,
+	title string,
+	isSubSession bool,
+	approvalID string,
+	resCh <-chan ProjectMountToolResult,
+) (string, error) {
 	select {
 	case res := <-resCh:
 		if res.Err != nil {
@@ -188,16 +475,210 @@ func (p *DaemonCorePool) ExecuteProjectMountTool(
 		return res.Output, nil
 	case <-ctx.Done():
 		p.mountApprovalsMu.Lock()
-		_, existed := p.mountApprovals[rec.ApprovalID]
+		_, existed := p.mountApprovals[approvalID]
 		if existed {
-			delete(p.mountApprovals, rec.ApprovalID)
+			delete(p.mountApprovals, approvalID)
 		}
 		p.mountApprovalsMu.Unlock()
 		if existed {
-			p.abortPendingExternalApproval(sessionID, rec.ApprovalID, "request_project_mount canceled")
+			p.abortPendingExternalApproval(sessionID, approvalID, "request_project_mount canceled")
+			if isSubSession && parentSessionID != "" {
+				p.restoreSubSessionRunningState(sessionID, parentSessionID, title)
+			}
 		}
 		return "", mapDomainError(ctx.Err())
 	}
+}
+
+func (p *DaemonCorePool) executeSubSessionAutoAllowMount(
+	ctx context.Context,
+	pm contracts.ProjectManager,
+	sessionRec *contracts.SessionRecord,
+	parentRec *contracts.SessionRecord,
+	parsed ProjectMountToolRequest,
+	targetMount *contracts.ProjectMountRecord,
+	decision *contracts.ScopeDecision,
+) (string, *contracts.ScopeDecision, error) {
+	projectID := sessionRec.ProjectID
+	sessionID := sessionRec.SessionID
+	var (
+		details *contracts.ProjectDetails
+		mount   *contracts.ProjectMountRecord
+		execErr error
+	)
+	arbiter := p.ScopeArbiter()
+	atomicExec, hasAtomicExec := arbiter.(atomicSubSessionScopeExecutor)
+
+	switch parsed.Action {
+	case contracts.MountRevisionActionAttach:
+		// 遵守 incidents/0002 与父作用域并发一致性：优先经由 ScopeArbiter.AttachSubSessionMountInScope
+		// 在父作用域互斥锁临界区内原子复核并提交子挂载，彻底消除与父卸载竞态导致 Sub ⊄ Parent 的窗口。
+		if hasAtomicExec {
+			parentSessionID := ""
+			parentProjectID := ""
+			parentWSRoot := ""
+			if parentRec != nil {
+				parentSessionID = parentRec.SessionID
+				parentProjectID = parentRec.ProjectID
+				parentWSRoot = parentRec.WorkspaceRoot
+			}
+			var latestDecision *contracts.ScopeDecision
+			details, mount, latestDecision, execErr = atomicExec.AttachSubSessionMountInScope(ctx, contracts.SubSessionAttachInScopeRequest{
+				ParentSessionID:     parentSessionID,
+				ParentProjectID:     parentProjectID,
+				ParentWorkspaceRoot: parentWSRoot,
+				SubSessionID:        sessionID,
+				SubProjectID:        projectID,
+				RepoID:              parsed.RepoID,
+				MountAlias:          parsed.MountAlias,
+			})
+			if execErr != nil {
+				return "", latestDecision, mapDomainError(execErr)
+			}
+			if latestDecision != nil && latestDecision.Kind != contracts.ScopeDecisionAutoAllow {
+				if latestDecision.Kind == contracts.ScopeDecisionNeedsApproval {
+					return "", latestDecision, nil
+				}
+				reason := strings.TrimSpace(latestDecision.Reason)
+				if reason == "" {
+					reason = "mount request denied by scope arbiter"
+				}
+				return "", latestDecision, status.Errorf(codes.PermissionDenied, "%v: %s", os.ErrPermission, reason)
+			}
+			break
+		}
+		attachIn := contracts.AttachProjectMountInput{
+			ProjectID:  projectID,
+			RepoID:     parsed.RepoID,
+			MountAlias: parsed.MountAlias,
+		}
+		if attachIn.MountAlias == "" && decision != nil && decision.MountAlias != "" {
+			attachIn.MountAlias = decision.MountAlias
+		}
+		if parentRec != nil && parentRec.ProjectID != "" {
+			if pmMount, ok := p.activeMountsByRepo(ctx, pm, parentRec.ProjectID)[parsed.RepoID]; ok && pmMount != nil && pmMount.IsWorktree && pmMount.ActiveTargetPath != "" {
+				attachIn.WorktreePath = pmMount.ActiveTargetPath
+				attachIn.WorktreeBranch = pmMount.ActiveWorktreeBranch
+			}
+		}
+		details, mount, execErr = pm.AttachProjectMount(ctx, attachIn)
+
+	case contracts.MountRevisionActionSwitchWorktree:
+		if active, otherTurnID := p.hasOtherActiveWriteOnProject(projectID, sessionID); active {
+			return "", nil, status.Errorf(codes.FailedPrecondition, "another active turn (%s) is writing to project %q", otherTurnID, projectID)
+		}
+		// 严格区分「回主仓」「切换已有 Worktree」「新建受控隔离 Worktree」三互斥分支。
+		var swIn contracts.SwitchMountWorktreeInput
+		swIn.ProjectID = projectID
+		swIn.MountID = parsed.MountID
+		swIn.Force = true
+		switch {
+		case parsed.ResetToOrigin:
+			swIn.ResetToOrigin = true
+		case parsed.TargetWorktreePath != "" && parsed.CreateBranch == "":
+			swIn.TargetWorktreePath = parsed.TargetWorktreePath
+		default:
+			createBranch := parsed.CreateBranch
+			if decision != nil && strings.TrimSpace(decision.ResolvedWorktreeBranch) != "" {
+				createBranch = strings.TrimSpace(decision.ResolvedWorktreeBranch)
+			}
+			swIn.CreateBranch = createBranch
+			swIn.BaseRef = parsed.BaseRef
+		}
+
+		if hasAtomicExec {
+			parentSessionID := ""
+			parentProjectID := ""
+			parentWSRoot := ""
+			if parentRec != nil {
+				parentSessionID = parentRec.SessionID
+				parentProjectID = parentRec.ProjectID
+				parentWSRoot = parentRec.WorkspaceRoot
+			}
+			details, mount, execErr = atomicExec.SwitchSubSessionWorktree(ctx, contracts.SubSessionSwitchWorktreeRequest{
+				ParentSessionID:     parentSessionID,
+				ParentProjectID:     parentProjectID,
+				ParentWorkspaceRoot: parentWSRoot,
+				SubSessionID:        sessionID,
+				SubProjectID:        projectID,
+				MountID:             swIn.MountID,
+				TargetWorktreePath:  swIn.TargetWorktreePath,
+				CreateBranch:        swIn.CreateBranch,
+				BaseRef:             swIn.BaseRef,
+				ResetToOrigin:       swIn.ResetToOrigin,
+				Force:               true,
+			})
+		} else {
+			details, mount, execErr = pm.SwitchMountWorktree(ctx, swIn)
+		}
+
+	case contracts.MountRevisionActionDetach:
+		// 子会话 detach 仅摘除自身投影，绝不反向影响父会话。
+		if active, otherTurnID := p.hasOtherActiveWriteOnProject(projectID, sessionID); active {
+			return "", nil, status.Errorf(codes.FailedPrecondition, "another active turn (%s) is writing to project %q", otherTurnID, projectID)
+		}
+		details, execErr = pm.DetachProjectMount(ctx, projectID, parsed.MountID, true)
+		mount = targetMount
+
+	default:
+		execErr = status.Errorf(codes.InvalidArgument, "unsupported action %q", parsed.Action)
+	}
+
+	if execErr != nil {
+		return "", nil, mapDomainError(execErr)
+	}
+
+	layoutMode := ""
+	if details != nil && details.Project != nil {
+		layoutMode = details.Project.LayoutMode
+	}
+	mountID := parsed.MountID
+	mountAlias := ""
+	originRootPath := ""
+	activeTargetPath := ""
+	activeWorktreeBranch := ""
+	if mount != nil {
+		if mount.MountID != "" {
+			mountID = mount.MountID
+		}
+		mountAlias = mount.MountAlias
+		originRootPath = mount.OriginRootPath
+		if parsed.Action != contracts.MountRevisionActionDetach {
+			activeTargetPath = mount.ActiveTargetPath
+			activeWorktreeBranch = mount.ActiveWorktreeBranch
+		}
+	}
+
+	if p.noticeBus != nil {
+		p.noticeBus.PublishProjectTopologyChanged(
+			projectID,
+			parsed.Action,
+			mountID,
+			mountAlias,
+			activeTargetPath,
+			activeWorktreeBranch,
+			layoutMode,
+		)
+	}
+	p.NotifyProjectTopologyChanged(
+		projectID,
+		formatTopologyUpdateMessage(parsed.Action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode),
+	)
+
+	resPayload := map[string]any{
+		"approved":               true,
+		"auto_allowed":           true,
+		"action":                 parsed.Action,
+		"project_id":             projectID,
+		"layout_mode":            layoutMode,
+		"mount_id":               mountID,
+		"mount_alias":            mountAlias,
+		"origin_root_path":       originRootPath,
+		"active_target_path":     activeTargetPath,
+		"active_worktree_branch": activeWorktreeBranch,
+	}
+	outBytes, _ := json.Marshal(resPayload)
+	return string(outBytes), nil, nil
 }
 
 // ==============================
@@ -222,34 +703,67 @@ const requestProjectMountSchemaJSON = `{
 }`
 
 type pendingProjectMountApproval struct {
-	approvalID string
-	sessionID  string
-	projectID  string
-	req        ProjectMountToolRequest
-	repo       *contracts.RegisteredRepoRecord
-	mount      *contracts.ProjectMountRecord
-	resultCh   chan ProjectMountToolResult
+	approvalID             string
+	sessionID              string
+	projectID              string
+	isSubSession           bool
+	parentSessionID        string
+	parentProjectID        string
+	expandsParentScope     bool
+	syncProjectIDs         []string
+	resolvedWorktreeBranch string
+	subTitle               string
+	req                    ProjectMountToolRequest
+	repo                   *contracts.RegisteredRepoRecord
+	mount                  *contracts.ProjectMountRecord
+	resultCh               chan ProjectMountToolResult
 }
 
-func (p *DaemonCorePool) resolveSessionProjectContext(ctx context.Context, sessionID string) (string, *SessionActor, error) {
+func (p *DaemonCorePool) resolveSessionMountContext(ctx context.Context, sessionID string) (*contracts.SessionRecord, *SessionActor, error) {
 	p.mu.RLock()
 	actor := p.actors[sessionID]
-	opening, isOpening := p.openingSessions[sessionID]
+	p.mu.RUnlock()
+
+	rec, err := p.getSessionRecord(ctx, sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if actor != nil && rec.ProjectID == "" {
+		rec.ProjectID = actor.ProjectID()
+	}
+	return rec, actor, nil
+}
+
+func (p *DaemonCorePool) restoreSubSessionRunningState(sessionID, parentSessionID, title string) {
+	if sessionID == "" || parentSessionID == "" {
+		return
+	}
+	p.mu.RLock()
+	actor := p.actors[sessionID]
 	p.mu.RUnlock()
 	if actor != nil {
-		return actor.ProjectID(), actor, nil
+		// 仅当子会话仍处于 waiting_approval 时才恢复为 running；若已进入 cancelled/completed/failed 终态绝不覆写。
+		if !actor.CompareAndSwapSubSessionState(contracts.SubSessionStateWaitingApproval, contracts.SubSessionStateRunning) {
+			return
+		}
+	} else if p.store != nil {
+		rec, err := p.store.GetSession(context.Background(), sessionID)
+		if err != nil || rec == nil || rec.SubSessionState != contracts.SubSessionStateWaitingApproval {
+			return
+		}
 	}
-	if isOpening {
-		return opening.projectID, nil, nil
+	if p.store != nil {
+		_ = p.store.UpdateSessionSubSessionState(context.Background(), sessionID, contracts.SubSessionStateRunning)
 	}
-	if p.store == nil {
-		return "", nil, status.Errorf(codes.NotFound, "session %q not found", sessionID)
+	if p.noticeBus != nil {
+		p.noticeBus.PublishSubSessionChanged(&corev1.SubSessionChangedNotice{
+			SessionId:       sessionID,
+			ParentSessionId: parentSessionID,
+			Action:          "state_changed",
+			SubsessionState: contracts.SubSessionStateRunning,
+			Title:           title,
+		})
 	}
-	rec, err := p.store.GetSession(ctx, sessionID)
-	if err != nil {
-		return "", nil, mapDomainError(err)
-	}
-	return rec.ProjectID, nil, nil
 }
 
 func validateProjectMountToolInput(
@@ -316,8 +830,21 @@ func validateProjectMountToolInput(
 		if req.MountID == "" {
 			return req, nil, nil, status.Error(codes.InvalidArgument, "mount_id is required for switch_worktree")
 		}
-		if !req.ResetToOrigin && req.TargetWorktreePath == "" && req.CreateBranch == "" {
+		modeCount := 0
+		if req.ResetToOrigin {
+			modeCount++
+		}
+		if req.TargetWorktreePath != "" {
+			modeCount++
+		}
+		if req.CreateBranch != "" {
+			modeCount++
+		}
+		if modeCount == 0 {
 			return req, nil, nil, status.Error(codes.InvalidArgument, "switch_worktree requires target_worktree_path, create_branch, or reset_to_origin=true")
+		}
+		if modeCount > 1 {
+			return req, nil, nil, status.Error(codes.InvalidArgument, "switch_worktree target_worktree_path, create_branch, and reset_to_origin are mutually exclusive")
 		}
 		mount, err := findActiveProjectMount(ctx, pm, projectID, req.MountID)
 		if err != nil {
@@ -462,6 +989,9 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 		if strings.TrimSpace(decision.Reason) != "" {
 			msg = fmt.Sprintf("%s: %s", msg, strings.TrimSpace(decision.Reason))
 		}
+		if pending.isSubSession && pending.parentSessionID != "" {
+			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
+		}
 		outBytes, _ := json.Marshal(map[string]any{
 			"approved": false,
 			"action":   pending.req.Action,
@@ -482,10 +1012,137 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 		return true, err
 	}
 
+	// SubSession 越界挂载批准：Check-at-Resolve + ScopeArbiter.ExecuteSyncExpand 原子「先父后子」父子同开。
+	if pending.isSubSession && pending.expandsParentScope && pending.req.Action == contracts.MountRevisionActionAttach {
+		parentRec, pErr := p.getSessionRecord(ctx, pending.parentSessionID)
+		if pErr != nil {
+			err := status.Errorf(codes.FailedPrecondition, "parent session %q no longer exists", pending.parentSessionID)
+			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: err}
+			return true, err
+		}
+		// 二次核验目标 repo_id 仍位于项目库白名单内。
+		repos, rErr := pm.ListRegisteredRepos(ctx, "")
+		if rErr != nil {
+			mapped := mapDomainError(rErr)
+			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: mapped}
+			return true, mapped
+		}
+		repoStillRegistered := false
+		for _, r := range repos {
+			if r != nil && r.RepoID == pending.req.RepoID {
+				repoStillRegistered = true
+				break
+			}
+		}
+		if !repoStillRegistered {
+			err := status.Errorf(codes.PermissionDenied, "%v: repo_id %q is no longer in registered_repos", os.ErrPermission, pending.req.RepoID)
+			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
+			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: err}
+			return true, err
+		}
+
+		parentProjectID, wrapErr := p.ensureParentVirtualProject(ctx, pm, parentRec, pending.projectID)
+		if wrapErr != nil {
+			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
+			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: wrapErr}
+			return true, wrapErr
+		}
+
+		arbiter := p.ScopeArbiter()
+		if arbiter == nil {
+			err := status.Error(codes.FailedPrecondition, "scope arbiter unavailable for parent-child sync expand")
+			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
+			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: err}
+			return true, err
+		}
+
+		syncRes, syncErr := arbiter.ExecuteSyncExpand(ctx, contracts.SyncExpandRequest{
+			ParentSessionID: pending.parentSessionID,
+			ParentProjectID: parentProjectID,
+			SubSessionID:    pending.sessionID,
+			SubProjectID:    pending.projectID,
+			RepoID:          pending.req.RepoID,
+			MountAlias:      pending.req.MountAlias,
+			CreateBranch:    pending.resolvedWorktreeBranch,
+			BaseRef:         pending.req.BaseRef,
+		})
+		if syncErr != nil {
+			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
+			mapped := mapDomainError(syncErr)
+			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: mapped}
+			return true, mapped
+		}
+
+		// 成功后双侧热刷活 ACP allowedPaths + QueueTopologyUpdate + Skill 缓存 + 广播拓扑与 scope_expanded 通知。
+		p.broadcastSyncExpandTopology(parentProjectID, pending.projectID, syncRes)
+
+		// 仅当子会话仍处于 waiting_approval 时才恢复为 running；若在审批等待期间已被取消/进入终态则绝不改回 running。
+		p.mu.RLock()
+		subActor := p.actors[pending.sessionID]
+		p.mu.RUnlock()
+		restoredToRunning := false
+		if subActor != nil {
+			restoredToRunning = subActor.CompareAndSwapSubSessionState(contracts.SubSessionStateWaitingApproval, contracts.SubSessionStateRunning)
+		} else if p.store != nil {
+			if sRec, sErr := p.store.GetSession(ctx, pending.sessionID); sErr == nil && sRec != nil && sRec.SubSessionState == contracts.SubSessionStateWaitingApproval {
+				restoredToRunning = true
+			}
+		}
+		if restoredToRunning {
+			if p.store != nil {
+				_ = p.store.UpdateSessionSubSessionState(ctx, pending.sessionID, contracts.SubSessionStateRunning)
+			}
+			if p.noticeBus != nil {
+				p.noticeBus.PublishSubSessionChanged(&corev1.SubSessionChangedNotice{
+					SessionId:       pending.sessionID,
+					ParentSessionId: pending.parentSessionID,
+					Action:          "scope_expanded",
+					SubsessionState: contracts.SubSessionStateRunning,
+					Title:           pending.subTitle,
+				})
+			}
+		}
+
+		subLayout := ""
+		if syncRes != nil && syncRes.SubDetails != nil && syncRes.SubDetails.Project != nil {
+			subLayout = syncRes.SubDetails.Project.LayoutMode
+		}
+		mountID, mountAlias, activeTargetPath, activeWorktreeBranch := extractMountNotifyFields(syncRes.SubMount)
+		originRootPath := ""
+		if syncRes != nil && syncRes.SubMount != nil {
+			originRootPath = syncRes.SubMount.OriginRootPath
+		}
+		syncedIDs := []string{parentProjectID, pending.projectID}
+		if syncRes != nil && len(syncRes.SyncedProjectIDs) > 0 {
+			syncedIDs = syncRes.SyncedProjectIDs
+		}
+
+		resPayload := map[string]any{
+			"approved":               true,
+			"expands_parent_scope":   true,
+			"synced_project_ids":     syncedIDs,
+			"action":                 pending.req.Action,
+			"project_id":             pending.projectID,
+			"layout_mode":            subLayout,
+			"mount_id":               mountID,
+			"mount_alias":            mountAlias,
+			"origin_root_path":       originRootPath,
+			"active_target_path":     activeTargetPath,
+			"active_worktree_branch": activeWorktreeBranch,
+		}
+		outBytes, _ := json.Marshal(resPayload)
+		pending.resultCh <- ProjectMountToolResult{
+			Approved: true,
+			Output:   string(outBytes),
+		}
+		return true, nil
+	}
+
 	var (
 		details *contracts.ProjectDetails
 		mount   *contracts.ProjectMountRecord
 		execErr error
+		alreadyBroadcast bool
 	)
 	switch pending.req.Action {
 	case contracts.MountRevisionActionAttach:
@@ -496,6 +1153,18 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 			MountAlias: pending.req.MountAlias,
 		})
 	case contracts.MountRevisionActionDetach:
+		if !pending.isSubSession {
+			// 顶层父会话卸载：经由 DetachProjectMountWithCascade 保护自身与子会话写锁并按「先子后父」级联摘除。
+			var detachedMount *contracts.ProjectMountRecord
+			details, detachedMount, _, execErr = p.DetachProjectMountWithCascade(ctx, pending.projectID, pending.req.MountID, pending.sessionID, false)
+			if detachedMount != nil {
+				mount = detachedMount
+			} else {
+				mount = pending.mount
+			}
+			alreadyBroadcast = execErr == nil
+			break
+		}
 		// 仅豁免当前正暂停等待审批结果的发起会话自身，若项目内存在其他活跃写 Turn 仍返回 FAILED_PRECONDITION。
 		if active, otherTurnID := p.hasOtherActiveWriteOnProject(pending.projectID, pending.sessionID); active {
 			execErr = fmt.Errorf("%w: another active turn (%s) is writing to project %q", contracts.ErrPreconditionFailed, otherTurnID, pending.projectID)
@@ -522,12 +1191,19 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 	}
 
 	if execErr != nil {
+		if pending.isSubSession && pending.parentSessionID != "" {
+			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
+		}
 		mapped := mapDomainError(execErr)
 		pending.resultCh <- ProjectMountToolResult{
 			Approved: true,
 			Err:      mapped,
 		}
 		return true, mapped
+	}
+
+	if pending.isSubSession && pending.parentSessionID != "" {
+		p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
 	}
 
 	layoutMode := ""
@@ -551,21 +1227,23 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 		}
 	}
 
-	if p.noticeBus != nil {
-		p.noticeBus.PublishProjectTopologyChanged(
+	if !alreadyBroadcast {
+		if p.noticeBus != nil {
+			p.noticeBus.PublishProjectTopologyChanged(
+				pending.projectID,
+				pending.req.Action,
+				mountID,
+				mountAlias,
+				activeTargetPath,
+				activeWorktreeBranch,
+				layoutMode,
+			)
+		}
+		p.NotifyProjectTopologyChanged(
 			pending.projectID,
-			pending.req.Action,
-			mountID,
-			mountAlias,
-			activeTargetPath,
-			activeWorktreeBranch,
-			layoutMode,
+			formatTopologyUpdateMessage(pending.req.Action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode),
 		)
 	}
-	p.NotifyProjectTopologyChanged(
-		pending.projectID,
-		formatTopologyUpdateMessage(pending.req.Action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode),
-	)
 
 	resPayload := map[string]any{
 		"approved":               true,
@@ -632,25 +1310,36 @@ func (p *DaemonCorePool) composeSessionTools(
 	ctx context.Context,
 	workspaceRoot string,
 	pm contracts.ProjectManager,
+	subSessionDepth uint32,
 ) ([]contracts.PluginToolSpec, contracts.PluginToolRuntime) {
 	pluginRT := p.pluginRuntime()
 	var tools []contracts.PluginToolSpec
 	if pluginRT != nil {
 		tools, _ = pluginRT.ListAITools(ctx, workspaceRoot)
 	}
-	if pm == nil {
+	if pm != nil {
+		tools = append(tools, BuiltinProjectMountToolSpec())
+	}
+	// 仅向 depth == 0 顶层会话注入 SubSession 编排工具；子会话不暴露 spawn_subsession 等编排工具。
+	if subSessionDepth == 0 {
+		tools = append(tools, BuiltinSubSessionToolSpecs()...)
+	}
+	if pm == nil && subSessionDepth > 0 {
 		return tools, pluginRT
 	}
-	tools = append(tools, BuiltinProjectMountToolSpec())
 	return tools, &projectAwareToolRuntime{
-		pool:     p,
-		delegate: pluginRT,
+		pool:            p,
+		delegate:        pluginRT,
+		hasProjectMgr:   pm != nil,
+		subSessionDepth: subSessionDepth,
 	}
 }
 
 type projectAwareToolRuntime struct {
-	pool     *DaemonCorePool
-	delegate contracts.PluginToolRuntime
+	pool            *DaemonCorePool
+	delegate        contracts.PluginToolRuntime
+	hasProjectMgr   bool
+	subSessionDepth uint32
 }
 
 func (r *projectAwareToolRuntime) ListAITools(ctx context.Context, workspaceRoot string) ([]contracts.PluginToolSpec, error) {
@@ -662,13 +1351,27 @@ func (r *projectAwareToolRuntime) ListAITools(ctx context.Context, workspaceRoot
 			return nil, err
 		}
 	}
-	tools = append(tools, BuiltinProjectMountToolSpec())
+	if r.hasProjectMgr {
+		tools = append(tools, BuiltinProjectMountToolSpec())
+	}
+	if r.subSessionDepth == 0 {
+		tools = append(tools, BuiltinSubSessionToolSpecs()...)
+	}
 	return tools, nil
 }
 
 func (r *projectAwareToolRuntime) ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qualifiedName, inputJSON string) (string, error) {
-	if qualifiedName == ToolNameRequestProjectMount {
+	switch qualifiedName {
+	case ToolNameRequestProjectMount:
 		return r.pool.ExecuteProjectMountTool(ctx, sessionID, "", inputJSON)
+	case ToolNameSpawnSubSession:
+		return r.pool.ExecuteSpawnSubSessionTool(ctx, sessionID, inputJSON)
+	case ToolNameListSubSessions:
+		return r.pool.ExecuteListSubSessionsTool(ctx, sessionID)
+	case ToolNameMessageSubSession:
+		return r.pool.ExecuteMessageSubSessionTool(ctx, sessionID, inputJSON)
+	case ToolNameCancelSubSession:
+		return r.pool.ExecuteCancelSubSessionTool(ctx, sessionID, inputJSON)
 	}
 	if r.delegate == nil {
 		return "", fmt.Errorf("%w: tool %q not found", contracts.ErrNotFound, qualifiedName)

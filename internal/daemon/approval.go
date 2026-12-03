@@ -18,8 +18,9 @@ import (
 type ApprovalBroker struct {
 	store contracts.Store // 持久化存储接口；为 nil 时启用内存态仲裁回退
 
-	mu      sync.RWMutex                         // 保护内存 pending 缓存映射表的读写锁
-	pending map[string]*contracts.ApprovalRecord // 按 approvalID 索引的待审批记录缓存
+	mu          sync.RWMutex                         // 保护内存 pending 缓存映射表与 parentCheck 的读写锁
+	pending     map[string]*contracts.ApprovalRecord // 按 approvalID 索引的待审批记录缓存
+	parentCheck func(parentID, childID string) bool  // 内存回退模式下校验直属父子会话关系的回调
 }
 
 // NewApprovalBroker 构造由 store 支撑的 [ApprovalBroker] 实例。
@@ -30,6 +31,13 @@ func NewApprovalBroker(store contracts.Store) *ApprovalBroker {
 		store:   store,
 		pending: make(map[string]*contracts.ApprovalRecord),
 	}
+}
+
+// SetParentChecker 注入用于纯内存回退模式的直属父子会话归属校验函数。
+func (b *ApprovalBroker) SetParentChecker(fn func(parentID, childID string) bool) {
+	b.mu.Lock()
+	b.parentCheck = fn
+	b.mu.Unlock()
 }
 
 // Register 持久化并登记一条新产生的待审批工具调用记录。
@@ -78,6 +86,16 @@ func (b *ApprovalBroker) Resolve(
 	nowMs := time.Now().UnixMilli()
 
 	if b.store != nil {
+		type sessionOrParentApprovalStore interface {
+			ResolveApprovalForSessionOrParent(
+				ctx context.Context,
+				actingSessionID string,
+				approvalID string,
+				decision contracts.ApprovalDecision,
+				resolvedByClientID string,
+				resolvedUnixMs int64,
+			) (*contracts.ApprovalRecord, bool, error)
+		}
 		type sessionScopedApprovalStore interface {
 			ResolveApprovalForSession(
 				ctx context.Context,
@@ -89,11 +107,16 @@ func (b *ApprovalBroker) Resolve(
 			) (*contracts.ApprovalRecord, bool, error)
 		}
 		var (
-			rec             *contracts.ApprovalRecord
-			alreadyResolved bool
-			err             error
+			rec               *contracts.ApprovalRecord
+			alreadyResolved   bool
+			err               error
+			parentAuthorized  bool
 		)
-		if scoped, ok := b.store.(sessionScopedApprovalStore); ok && sessionID != "" {
+		if parentScoped, ok := b.store.(sessionOrParentApprovalStore); ok && sessionID != "" {
+			// 单事务原子放行子会话自身或其直属父会话，严阻无关第三方会话且绝不改库（incidents/0006）。
+			rec, alreadyResolved, err = parentScoped.ResolveApprovalForSessionOrParent(ctx, sessionID, approvalID, decision, clientID, nowMs)
+			parentAuthorized = true
+		} else if scoped, ok := b.store.(sessionScopedApprovalStore); ok && sessionID != "" {
 			rec, alreadyResolved, err = scoped.ResolveApprovalForSession(ctx, sessionID, approvalID, decision, clientID, nowMs)
 		} else {
 			rec, alreadyResolved, err = b.store.ResolveApproval(ctx, approvalID, decision, clientID, nowMs)
@@ -101,7 +124,7 @@ func (b *ApprovalBroker) Resolve(
 		if err != nil {
 			return nil, false, err
 		}
-		if rec != nil && sessionID != "" && rec.SessionID != "" && rec.SessionID != sessionID {
+		if !parentAuthorized && rec != nil && sessionID != "" && rec.SessionID != "" && rec.SessionID != sessionID {
 			return nil, false, fmt.Errorf("%w: approval %q does not belong to session %q", contracts.ErrNotFound, approvalID, sessionID)
 		}
 		b.mu.Lock()
@@ -118,7 +141,9 @@ func (b *ApprovalBroker) Resolve(
 		return nil, false, fmt.Errorf("%w: approval %q", contracts.ErrNotFound, approvalID)
 	}
 	if sessionID != "" && rec.SessionID != sessionID {
-		return nil, false, fmt.Errorf("%w: approval %q does not belong to session %q", contracts.ErrNotFound, approvalID, sessionID)
+		if b.parentCheck == nil || !b.parentCheck(sessionID, rec.SessionID) {
+			return nil, false, fmt.Errorf("%w: approval %q does not belong to session %q", contracts.ErrNotFound, approvalID, sessionID)
+		}
 	}
 	if rec.Status == "resolved" {
 		cp := *rec

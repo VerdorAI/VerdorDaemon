@@ -65,6 +65,9 @@ func (a *DaemonMCPToolAdapter) ListTools(ctx context.Context, sessionID string) 
 			Source:           "builtin",
 		})
 	}
+	// 暴露单层 SubSession 编排工具定义，由 MCPBridge.SetToolFilter(pool.MCPToolFilter()) 按会话深度裁剪，
+	// 同时在 CallTool 入口执行服务端二次深度校验（双重防线）。
+	defs = append(defs, BuiltinSubSessionMCPToolDefs()...)
 
 	if pluginRT := a.pool.pluginRuntime(); pluginRT != nil {
 		pluginTools, listErr := pluginRT.ListAITools(ctx, workspaceRoot)
@@ -114,6 +117,37 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 				msg = err.Error()
 			}
 			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
+		}
+		return contracts.MCPToolCallResult{Content: out}, nil
+	}
+
+	switch toolName {
+	case ToolNameSpawnSubSession:
+		out, err := a.pool.ExecuteSpawnSubSessionTool(ctx, sessionID, req.ArgumentsJSON)
+		if err != nil {
+			msg := out
+			if strings.TrimSpace(msg) == "" {
+				msg = err.Error()
+			}
+			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
+		}
+		return contracts.MCPToolCallResult{Content: out}, nil
+	case ToolNameListSubSessions:
+		out, err := a.pool.ExecuteListSubSessionsTool(ctx, sessionID)
+		if err != nil {
+			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
+		}
+		return contracts.MCPToolCallResult{Content: out}, nil
+	case ToolNameMessageSubSession:
+		out, err := a.pool.ExecuteMessageSubSessionTool(ctx, sessionID, req.ArgumentsJSON)
+		if err != nil {
+			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
+		}
+		return contracts.MCPToolCallResult{Content: out}, nil
+	case ToolNameCancelSubSession:
+		out, err := a.pool.ExecuteCancelSubSessionTool(ctx, sessionID, req.ArgumentsJSON)
+		if err != nil {
+			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}
 		return contracts.MCPToolCallResult{Content: out}, nil
 	}
@@ -305,13 +339,16 @@ type externalMCPApprovalResult struct {
 	err     error
 }
 
-// resolveExternalToolApproval 统一分发内置 `request_project_mount`、需审批插件工具与托管外部 MCP 工具裁决。
+// resolveExternalToolApproval 统一分发内置 `request_project_mount`、`spawn_subsession` 越界挂载、需审批插件工具与托管外部 MCP 工具裁决。
 func (p *DaemonCorePool) resolveExternalToolApproval(
 	ctx context.Context,
 	approvalID string,
 	decision contracts.ApprovalDecision,
 ) (bool, error) {
 	if handled, err := p.resolveProjectMountApproval(ctx, approvalID, decision); handled {
+		return true, err
+	}
+	if handled, err := p.resolveSpawnSubSessionApproval(ctx, approvalID, decision); handled {
 		return true, err
 	}
 	if handled, err := p.resolvePluginToolApproval(ctx, approvalID, decision); handled {
@@ -613,6 +650,29 @@ func (p *DaemonCorePool) abortPendingExternalApproval(sessionID, approvalID, rea
 		if actor.NotifyExternalApprovalResolved(cleanupCtx, resolvedRec, approvalID, decision, canceledBy) == nil {
 			return
 		}
+	}
+	if parentID, _, found := p.resolveSessionLineage(cleanupCtx, sessionID); found && parentID != "" {
+		toolCallID := ""
+		turnID := ""
+		if resolvedRec != nil {
+			toolCallID = resolvedRec.ToolCallID
+			turnID = resolvedRec.TurnID
+		}
+		p.pushLiveFrameToParent(parentID, &corev1.SessionServerFrame{
+			SessionId:       parentID,
+			Seq:             0,
+			TimestampUnixMs: time.Now().UnixMilli(),
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_ApprovalResolved{
+				ApprovalResolved: &corev1.ApprovalResolvedEvent{
+					ApprovalId:         approvalID,
+					ToolCallId:         toolCallID,
+					Decision:           decision.Kind,
+					Reason:             decision.Reason,
+					ResolvedByClientId: canceledBy,
+				},
+			},
+		})
 	}
 	if p.noticeBus != nil {
 		p.noticeBus.PublishApprovalResolved(&corev1.ApprovalResolvedNotice{

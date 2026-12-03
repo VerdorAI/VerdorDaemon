@@ -47,22 +47,41 @@ func WithShimBinaryPath(path string) PoolOption {
 	}
 }
 
+// WithScopeArbiter 注入单层 SubSession 作用域仲裁与父子同开/级联卸载执行器。
+func WithScopeArbiter(arbiter contracts.ScopeArbiter) PoolOption {
+	return func(p *DaemonCorePool) {
+		p.scopeArbiter = arbiter
+	}
+}
+
+// WithMaxSubSessionsPerParent 覆盖单个顶层父会话允许并发活跃（running/waiting_approval）的子会话数量上限。
+// 传入小于等于 0 的值时保持默认值 [contracts.DefaultMaxSubSessionsPerParent]。
+func WithMaxSubSessionsPerParent(n int) PoolOption {
+	return func(p *DaemonCorePool) {
+		if n > 0 {
+			p.maxSubSessionsPerParent = n
+		}
+	}
+}
+
 // CorePoolConfig 定义构造 [DaemonCorePool] 所需的全部子系统依赖与运行参数。
 type CorePoolConfig struct {
-	Store             contracts.Store               // 持久化存储接口；为 nil 时仅保留内存态会话且禁用快照与重启恢复
-	Config            contracts.ConfigManager       // 配置管理器，用于读取默认模型与全局指令快照
-	Workspace         contracts.WorkspaceManager    // 工作区管理器，用于校验根目录与管理 Git Worktree
-	Projects          contracts.ProjectManager      // 虚拟项目与项目库管理器；为 nil 时保持存量单仓会话行为
-	Skills            contracts.SkillRegistry       // 动态 Skill 注册表；为 nil 时保留旧版静态工作区扫描行为
-	MCPBridge         contracts.MCPBridge           // 会话作用域 verdor-mcp-bridge 聚合网关；为 nil 时跳过网关 Token 签发
-	ShimBinaryPath    string                        // 可选的 `verdor mcp-bridge` shim 二进制路径覆盖；为空时默认取 os.Executable()
-	Harnesses         contracts.HarnessProvider     // Harness 执行引擎提供者，用于打开或恢复会话执行驱动
-	Plugins           contracts.PluginToolRuntime   // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
-	Background        *background.BackgroundManager // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
-	NoticeBus         *NoticeBus                    // 全局通知总线；为 nil 时构造内部默认实例
-	DaemonEpoch       string                        // 当前守护进程启动纪元标识
-	HeartbeatInterval time.Duration                 // 会话流与通知流心跳间隔；小于等于 0 时采用各组件默认值
-	SubscriberBufSize int                           // 会话订阅者有界发送队列容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
+	Store                   contracts.Store               // 持久化存储接口；为 nil 时仅保留内存态会话且禁用快照与重启恢复
+	Config                  contracts.ConfigManager       // 配置管理器，用于读取默认模型与全局指令快照
+	Workspace               contracts.WorkspaceManager    // 工作区管理器，用于校验根目录与管理 Git Worktree
+	Projects                contracts.ProjectManager      // 虚拟项目与项目库管理器；为 nil 时保持存量单仓会话行为
+	ScopeArbiter            contracts.ScopeArbiter        // 单层 SubSession 作用域仲裁与父子同步扩权执行器
+	MaxSubSessionsPerParent int                           // 单父会话允许并发活跃的子会话上限；小于等于 0 时采用默认 8
+	Skills                  contracts.SkillRegistry       // 动态 Skill 注册表；为 nil 时保留旧版静态工作区扫描行为
+	MCPBridge               contracts.MCPBridge           // 会话作用域 verdor-mcp-bridge 聚合网关；为 nil 时跳过网关 Token 签发
+	ShimBinaryPath          string                        // 可选的 `verdor mcp-bridge` shim 二进制路径覆盖；为空时默认取 os.Executable()
+	Harnesses               contracts.HarnessProvider     // Harness 执行引擎提供者，用于打开或恢复会话执行驱动
+	Plugins                 contracts.PluginToolRuntime   // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
+	Background              *background.BackgroundManager // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
+	NoticeBus               *NoticeBus                    // 全局通知总线；为 nil 时构造内部默认实例
+	DaemonEpoch             string                        // 当前守护进程启动纪元标识
+	HeartbeatInterval       time.Duration                 // 会话流与通知流心跳间隔；小于等于 0 时采用各组件默认值
+	SubscriberBufSize       int                           // 会话订阅者有界发送队列容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
 }
 
 // DaemonCorePool 是 VerdorDaemon 多会话运行时的核心总控池。
@@ -71,39 +90,56 @@ type CorePoolConfig struct {
 // 与 [NoticeBus]，并实现会话的创建、查询、快照读取、懒加载恢复、级联删除与全局关闭。
 // 所有导出方法均通过读写锁或委托到对应线程安全子组件以支持并发调用。
 type DaemonCorePool struct {
-	store             contracts.Store               // SQLite 持久化存储契约
-	config            contracts.ConfigManager       // 全局配置管理器
-	workspace         contracts.WorkspaceManager    // 工作区与 Git Worktree 管理器
-	projects          contracts.ProjectManager      // 虚拟项目与项目库管理器（受 mu 保护）
-	skills            contracts.SkillRegistry       // 多源动态 Skill 注册表（受 mu 保护）
-	mcpBridge         contracts.MCPBridge           // Loopback verdor-mcp-bridge 聚合网关（受 mu 保护）
-	shimBinaryPath    string                        // stdio shim 可执行文件路径覆盖（受 mu 保护）
-	harnesses         contracts.HarnessProvider     // Harness 执行引擎提供者
-	plugins           contracts.PluginToolRuntime   // 插件 AI 工具发现与执行运行时（受 mu 保护）
-	background        *background.BackgroundManager // 后台 PTY 进程管理器
-	noticeBus         *NoticeBus                    // 守护进程全局通知总线
-	approvals         *ApprovalBroker               // 跨端工具审批 First-Decision-Wins 仲裁器
-	daemonEpoch       string                        // 当前守护进程启动纪元标识
-	heartbeatInterval time.Duration                 // 订阅流保活心跳周期
-	subscriberBufSize int                           // 会话订阅者有界通道大小
+	store                   contracts.Store               // SQLite 持久化存储契约
+	config                  contracts.ConfigManager       // 全局配置管理器
+	workspace               contracts.WorkspaceManager    // 工作区与 Git Worktree 管理器
+	projects                contracts.ProjectManager      // 虚拟项目与项目库管理器（受 mu 保护）
+	scopeArbiter            contracts.ScopeArbiter        // SubSession 作用域仲裁器（受 mu 保护）
+	maxSubSessionsPerParent int                           // 单父活跃子会话并发上限（受 mu 保护）
+	skills                  contracts.SkillRegistry       // 多源动态 Skill 注册表（受 mu 保护）
+	mcpBridge               contracts.MCPBridge           // Loopback verdor-mcp-bridge 聚合网关（受 mu 保护）
+	shimBinaryPath          string                        // stdio shim 可执行文件路径覆盖（受 mu 保护）
+	harnesses               contracts.HarnessProvider     // Harness 执行引擎提供者
+	plugins                 contracts.PluginToolRuntime   // 插件 AI 工具发现与执行运行时（受 mu 保护）
+	background              *background.BackgroundManager // 后台 PTY 进程管理器
+	noticeBus               *NoticeBus                    // 守护进程全局通知总线
+	approvals               *ApprovalBroker               // 跨端工具审批 First-Decision-Wins 仲裁器
+	daemonEpoch             string                        // 当前守护进程启动纪元标识
+	heartbeatInterval       time.Duration                 // 订阅流保活心跳周期
+	subscriberBufSize       int                           // 会话订阅者有界通道大小
 
-	mu                sync.RWMutex                            // 保护 actors、openingSessions、restoring、plugins、projects、skills、mcpBridge 与 closed 状态
-	actors            map[string]*SessionActor                // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
-	openingSessions   map[string]openingSessionContext        // 建会握手期只读上下文表（供 ACP session/new 回调查询）
-	restoring         map[string]*restoreActorCall            // 按 sessionID 单飞协调历史会话恢复，避免并发重复签发/吊销 Token
-	closed            bool                                    // 标记池是否已进入关闭状态
-	mountApprovalsMu  sync.Mutex                              // 保护内置 request_project_mount 待审批调用表
-	mountApprovals    map[string]*pendingProjectMountApproval // 按 approvalID 索引的待裁决挂载工具调用
-	pluginApprovalsMu sync.Mutex                              // 保护经 MCP Bridge 调用的需审批插件工具等待表
-	pluginApprovals   map[string]*pendingPluginToolApproval   // 按 approvalID 索引的待裁决插件工具调用
-	extMCPApprovalsMu sync.Mutex                              // 保护经 MCP Bridge 调用的托管外部 MCP 工具审批等待表
-	extMCPApprovals   map[string]*pendingExternalMCPApproval  // 按 approvalID 索引的待裁决外部 MCP 工具调用
+	mu                    sync.RWMutex                             // 保护 actors、openingSessions、restoring、plugins、projects、scopeArbiter、skills、mcpBridge 与 closed 状态
+	actors                map[string]*SessionActor                 // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
+	openingSessions       map[string]openingSessionContext         // 建会握手期只读上下文表（供 ACP session/new 回调查询）
+	restoring             map[string]*restoreActorCall             // 按 sessionID 单飞协调历史会话恢复，避免并发重复签发/吊销 Token
+	closed                bool                                     // 标记池是否已进入关闭状态
+	mountApprovalsMu      sync.Mutex                               // 保护内置 request_project_mount 待审批调用表
+	mountApprovals        map[string]*pendingProjectMountApproval  // 按 approvalID 索引的待裁决挂载工具调用
+	spawnApprovalsMu      sync.Mutex                               // 保护 spawn_subsession 越界挂载待审批调用表
+	spawnApprovals        map[string]*pendingSpawnSubSessionApproval // 按 approvalID 索引的待裁决派生子会话越界审批
+	pluginApprovalsMu     sync.Mutex                               // 保护经 MCP Bridge 调用的需审批插件工具等待表
+	pluginApprovals       map[string]*pendingPluginToolApproval    // 按 approvalID 索引的待裁决插件工具调用
+	extMCPApprovalsMu     sync.Mutex                               // 保护经 MCP Bridge 调用的托管外部 MCP 工具审批等待表
+	extMCPApprovals       map[string]*pendingExternalMCPApproval   // 按 approvalID 索引的待裁决外部 MCP 工具调用
+	subSessionSummariesMu sync.RWMutex                             // 保护子会话终态轻量摘要缓存
+	subSessionSummaries   map[string]subSessionOutcomeSummary      // 按 subSessionID 缓存最近完成/失败/取消摘要
+	subQuotaMu            sync.Mutex                               // 保护单父并发子会话名额预留表与父会话删除阻断表
+	reservingChildren     map[string]int                           // 按 parentSessionID 计数正在创建或复活中的子会话预留名额
+	deletingParents       map[string]int                           // 按 parentSessionID 计数正在级联删除中的父会话，阻断并发新派生
 }
 
 type openingSessionContext struct {
-	projectID     string
-	workspaceRoot string
-	projectionDir string
+	projectID       string
+	workspaceRoot   string
+	projectionDir   string
+	parentSessionID string
+	subSessionDepth uint32
+}
+
+type subSessionOutcomeSummary struct {
+	State       string
+	Summary     string
+	UpdatedAtMs int64
 }
 
 type restoreActorCall struct {
@@ -122,34 +158,48 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if noticeBus == nil {
 		noticeBus = NewNoticeBus(cfg.DaemonEpoch, cfg.HeartbeatInterval)
 	}
+	maxSubSessions := cfg.MaxSubSessionsPerParent
+	if maxSubSessions <= 0 {
+		maxSubSessions = contracts.DefaultMaxSubSessionsPerParent
+	}
 	pool := &DaemonCorePool{
-		store:             cfg.Store,
-		config:            cfg.Config,
-		workspace:         cfg.Workspace,
-		projects:          cfg.Projects,
-		skills:            cfg.Skills,
-		mcpBridge:         cfg.MCPBridge,
-		shimBinaryPath:    strings.TrimSpace(cfg.ShimBinaryPath),
-		harnesses:         cfg.Harnesses,
-		plugins:           cfg.Plugins,
-		background:        cfg.Background,
-		noticeBus:         noticeBus,
-		approvals:         NewApprovalBroker(cfg.Store),
-		daemonEpoch:       cfg.DaemonEpoch,
-		heartbeatInterval: cfg.HeartbeatInterval,
-		subscriberBufSize: cfg.SubscriberBufSize,
-		actors:            make(map[string]*SessionActor),
-		openingSessions:   make(map[string]openingSessionContext),
-		restoring:         make(map[string]*restoreActorCall),
-		mountApprovals:    make(map[string]*pendingProjectMountApproval),
-		pluginApprovals:   make(map[string]*pendingPluginToolApproval),
-		extMCPApprovals:   make(map[string]*pendingExternalMCPApproval),
+		store:                   cfg.Store,
+		config:                  cfg.Config,
+		workspace:               cfg.Workspace,
+		projects:                cfg.Projects,
+		scopeArbiter:            cfg.ScopeArbiter,
+		maxSubSessionsPerParent: maxSubSessions,
+		skills:                  cfg.Skills,
+		mcpBridge:               cfg.MCPBridge,
+		shimBinaryPath:          strings.TrimSpace(cfg.ShimBinaryPath),
+		harnesses:               cfg.Harnesses,
+		plugins:                 cfg.Plugins,
+		background:              cfg.Background,
+		noticeBus:               noticeBus,
+		approvals:               NewApprovalBroker(cfg.Store),
+		daemonEpoch:             cfg.DaemonEpoch,
+		heartbeatInterval:       cfg.HeartbeatInterval,
+		subscriberBufSize:       cfg.SubscriberBufSize,
+		actors:                  make(map[string]*SessionActor),
+		openingSessions:         make(map[string]openingSessionContext),
+		restoring:               make(map[string]*restoreActorCall),
+		mountApprovals:          make(map[string]*pendingProjectMountApproval),
+		spawnApprovals:          make(map[string]*pendingSpawnSubSessionApproval),
+		pluginApprovals:         make(map[string]*pendingPluginToolApproval),
+		extMCPApprovals:         make(map[string]*pendingExternalMCPApproval),
+		subSessionSummaries:     make(map[string]subSessionOutcomeSummary),
+		reservingChildren:       make(map[string]int),
+		deletingParents:         make(map[string]int),
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(pool)
 		}
 	}
+	if pool.maxSubSessionsPerParent <= 0 {
+		pool.maxSubSessionsPerParent = contracts.DefaultMaxSubSessionsPerParent
+	}
+	pool.approvals.SetParentChecker(pool.isDirectParentSession)
 	if pool.projects != nil {
 		pool.projects.SetActiveWriteChecker(pool.HasActiveWriteOnProject)
 	}
@@ -181,6 +231,30 @@ func (p *DaemonCorePool) SetProjectManager(pm contracts.ProjectManager) {
 	if pm != nil {
 		pm.SetActiveWriteChecker(p.HasActiveWriteOnProject)
 	}
+}
+
+// SetScopeArbiter 动态挂载或替换单层 SubSession 作用域仲裁器。
+func (p *DaemonCorePool) SetScopeArbiter(arbiter contracts.ScopeArbiter) {
+	p.mu.Lock()
+	p.scopeArbiter = arbiter
+	p.mu.Unlock()
+}
+
+// ScopeArbiter 返回当前池挂载的 [contracts.ScopeArbiter]；未配置时返回 nil。
+func (p *DaemonCorePool) ScopeArbiter() contracts.ScopeArbiter {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.scopeArbiter
+}
+
+func (p *DaemonCorePool) maxSubSessionsLimit() int {
+	p.mu.RLock()
+	limit := p.maxSubSessionsPerParent
+	p.mu.RUnlock()
+	if limit <= 0 {
+		return contracts.DefaultMaxSubSessionsPerParent
+	}
+	return limit
 }
 
 // SetSkillRegistry 动态挂载或替换多源动态 Skill 注册表。
@@ -379,6 +453,7 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 	p.mu.Unlock()
 
 	p.cancelAllPendingMountApprovals()
+	p.cancelAllPendingSpawnApprovals()
 	p.cancelAllPendingPluginApprovals()
 	p.cancelAllPendingExternalMCPApprovals()
 
@@ -455,12 +530,22 @@ func (p *DaemonCorePool) refreshStoredSessionsForProject(ctx context.Context, pr
 		if rec == nil {
 			continue
 		}
-		if rec.WorkspaceRoot == newWSRoot && rec.WorktreePath == newWTPath && rec.WorktreeBranch == newWTBranch {
+		targetWTPath := newWTPath
+		targetWTBranch := newWTBranch
+		// 子会话仅在明确拥有专属 verdor/sub-* 隔离 Worktree 且未与父会话共享时才登记 WorktreePath，
+		// 严禁把借用的父 Worktree 标记为子会话归属，防止删子会话误删父物理目录。
+		if rec.ParentSessionID != "" || rec.SubSessionDepth > 0 {
+			if targetWTPath == "" || !isOwnedSubSessionWorktreeBranch(targetWTBranch) || p.isWorktreeOwnedOrUsedByParent(ctx, rec.ParentSessionID, targetWTPath) {
+				targetWTPath = ""
+				targetWTBranch = ""
+			}
+		}
+		if rec.WorkspaceRoot == newWSRoot && rec.WorktreePath == targetWTPath && rec.WorktreeBranch == targetWTBranch {
 			continue
 		}
 		rec.WorkspaceRoot = newWSRoot
-		rec.WorktreePath = newWTPath
-		rec.WorktreeBranch = newWTBranch
+		rec.WorktreePath = targetWTPath
+		rec.WorktreeBranch = targetWTBranch
 		rec.UpdatedUnixMs = currentUnixMs()
 		_ = p.store.UpdateSessionMeta(ctx, rec)
 	}
@@ -561,7 +646,7 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 			return nil, mapDomainError(err)
 		}
 
-		pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm)
+		pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm, rec.SubSessionDepth)
 		hSess, err = p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
 			SessionID:              rec.SessionID,
 			ProjectID:              rec.ProjectID,
@@ -611,18 +696,25 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 	}
 	// 注意：此处已持有 p.mu.Lock()，直接读取 p.skills 绝不重入 p.SkillRegistry()（避免自身死锁）。
 	actor := NewSessionActor(SessionActorConfig{
-		Session:                rec,
-		Harness:                hSess,
-		Store:                  p.store,
-		Approvals:              p.approvals,
-		NoticeBus:              p.noticeBus,
-		Projects:               pm,
-		Skills:                 p.skills,
-		ProjectionDir:          projectionDir,
-		OnResolveMountApproval: p.resolveExternalToolApproval,
-		DaemonEpoch:            p.daemonEpoch,
-		HeartbeatInterval:      p.heartbeatInterval,
-		SubscriberBufSize:      p.subscriberBufSize,
+		Session:                       rec,
+		Harness:                       hSess,
+		Store:                         p.store,
+		Approvals:                     p.approvals,
+		NoticeBus:                     p.noticeBus,
+		Projects:                      pm,
+		Skills:                        p.skills,
+		ProjectionDir:                 projectionDir,
+		OnResolveMountApproval:        p.resolveExternalToolApproval,
+		OnResolveChildApproval:        p.notifyChildApprovalResolved,
+		OnResolveChildHarnessApproval: p.resolveChildHarnessApproval,
+		OnSubSessionStateChanged:      p.handleSubSessionStateChanged,
+		OnListPendingApprovals:        p.listAggregatedPendingApprovalsForSession,
+		OnSubSessionApprovalRequested: p.pushLiveFrameToParent,
+		OnSubSessionApprovalResolved:  p.pushLiveFrameToParent,
+		OnInterruptCleanupApprovals:   p.cancelSessionMemoryApprovalWaiters,
+		DaemonEpoch:                   p.daemonEpoch,
+		HeartbeatInterval:             p.heartbeatInterval,
+		SubscriberBufSize:             p.subscriberBufSize,
 	})
 	p.actors[sessionID] = actor
 	p.mu.Unlock()

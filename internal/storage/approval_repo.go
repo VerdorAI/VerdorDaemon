@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -40,14 +41,24 @@ func (s *SQLiteStore) RecordApproval(ctx context.Context, rec *contracts.Approva
 	if rec.SupportsRewrite {
 		supportsRewrite = 1
 	}
+	expandsParentScope := 0
+	if rec.ExpandsParentScope {
+		expandsParentScope = 1
+	}
+	syncTargetsJSON, err := marshalSyncTargets(rec.SyncProjectIDs)
+	if err != nil {
+		return err
+	}
 
-	_, err := s.sqlDB.ExecContext(ctx, `
+	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO approvals (
-	approval_id, session_id, turn_id, tool_call_id, tool_name, input_json, reason,
+	approval_id, session_id, origin_session_id, scope_sync_targets_json, expands_parent_scope,
+	turn_id, tool_call_id, tool_name, input_json, reason,
 	supports_rewrite, status, decision, updated_input_json, decision_reason,
 	resolved_by_client_id, created_unix_ms, resolved_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		rec.ApprovalID, rec.SessionID, rec.TurnID, rec.ToolCallID, rec.ToolName, rec.InputJSON, rec.Reason,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.ApprovalID, rec.SessionID, strings.TrimSpace(rec.OriginSessionID), syncTargetsJSON, expandsParentScope,
+		rec.TurnID, rec.ToolCallID, rec.ToolName, rec.InputJSON, rec.Reason,
 		supportsRewrite, status, int32(rec.Decision), rec.UpdatedInputJSON, rec.DecisionReason,
 		rec.ResolvedByClientID, created, rec.ResolvedUnixMs,
 	)
@@ -73,7 +84,7 @@ func (s *SQLiteStore) ResolveApproval(
 	resolvedByClientID string,
 	resolvedUnixMs int64,
 ) (*contracts.ApprovalRecord, bool, error) {
-	return s.resolveApprovalTx(ctx, "", approvalID, decision, resolvedByClientID, resolvedUnixMs)
+	return s.resolveApprovalTx(ctx, "", false, approvalID, decision, resolvedByClientID, resolvedUnixMs)
 }
 
 // ResolveApprovalForSession 在事务内按 (approval_id, session_id) 原子条件更新 pending 审批，
@@ -87,12 +98,32 @@ func (s *SQLiteStore) ResolveApprovalForSession(
 	resolvedByClientID string,
 	resolvedUnixMs int64,
 ) (*contracts.ApprovalRecord, bool, error) {
-	return s.resolveApprovalTx(ctx, strings.TrimSpace(sessionID), approvalID, decision, resolvedByClientID, resolvedUnixMs)
+	return s.resolveApprovalTx(ctx, strings.TrimSpace(sessionID), false, approvalID, decision, resolvedByClientID, resolvedUnixMs)
+}
+
+// ResolveApprovalForSessionOrParent 在事务内按 (approval_id, session_id) 或「actingSessionID 为审批归属子会话的直属父会话」
+// 原子条件更新 pending 审批，供父会话主视图直接裁决其子会话发起的越界挂载审批；
+// actingSessionID 为空白时直接返回 [contracts.ErrInvalidArgument]，绝不降级为无归属条件更新；
+// 非所属会话且非直属父会话尝试裁决时返回 [contracts.ErrNotFound] 且绝不修改数据库行。
+func (s *SQLiteStore) ResolveApprovalForSessionOrParent(
+	ctx context.Context,
+	actingSessionID string,
+	approvalID string,
+	decision contracts.ApprovalDecision,
+	resolvedByClientID string,
+	resolvedUnixMs int64,
+) (*contracts.ApprovalRecord, bool, error) {
+	trimmed := strings.TrimSpace(actingSessionID)
+	if trimmed == "" {
+		return nil, false, fmt.Errorf("%w: acting_session_id is required", contracts.ErrInvalidArgument)
+	}
+	return s.resolveApprovalTx(ctx, trimmed, true, approvalID, decision, resolvedByClientID, resolvedUnixMs)
 }
 
 func (s *SQLiteStore) resolveApprovalTx(
 	ctx context.Context,
 	sessionID string,
+	allowParent bool,
 	approvalID string,
 	decision contracts.ApprovalDecision,
 	resolvedByClientID string,
@@ -115,7 +146,33 @@ func (s *SQLiteStore) resolveApprovalTx(
 	defer func() { _ = tx.Rollback() }()
 
 	var res sql.Result
-	if sessionID != "" {
+	switch {
+	case sessionID != "" && allowParent:
+		res, err = tx.ExecContext(ctx, `
+UPDATE approvals SET
+	status = 'resolved',
+	decision = ?,
+	updated_input_json = ?,
+	decision_reason = ?,
+	resolved_by_client_id = ?,
+	resolved_unix_ms = ?
+WHERE approval_id = ? AND status = 'pending' AND (
+	session_id = ?
+	OR EXISTS (
+		SELECT 1 FROM sessions s
+		WHERE s.session_id = approvals.session_id AND s.parent_session_id = ?
+	)
+)`,
+			int32(decision.Kind),
+			decision.UpdatedInputJSON,
+			decision.Reason,
+			resolvedByClientID,
+			resolvedUnixMs,
+			approvalID,
+			sessionID,
+			sessionID,
+		)
+	case sessionID != "":
 		res, err = tx.ExecContext(ctx, `
 UPDATE approvals SET
 	status = 'resolved',
@@ -133,7 +190,7 @@ WHERE approval_id = ? AND session_id = ? AND status = 'pending'`,
 			approvalID,
 			sessionID,
 		)
-	} else {
+	default:
 		res, err = tx.ExecContext(ctx, `
 UPDATE approvals SET
 	status = 'resolved',
@@ -161,9 +218,12 @@ WHERE approval_id = ? AND status = 'pending'`,
 	}
 
 	var rec *contracts.ApprovalRecord
-	if sessionID != "" {
+	switch {
+	case sessionID != "" && allowParent:
+		rec, err = queryApprovalRowForSessionOrParent(ctx, tx, approvalID, sessionID)
+	case sessionID != "":
 		rec, err = queryApprovalRowForSession(ctx, tx, approvalID, sessionID)
-	} else {
+	default:
 		rec, err = queryApprovalRow(ctx, tx, approvalID)
 	}
 	if err != nil {
@@ -192,7 +252,8 @@ func (s *SQLiteStore) ListPendingApprovals(ctx context.Context, sessionID string
 // ==============================
 
 const selectApprovalColumns = `SELECT
-	approval_id, session_id, turn_id, tool_call_id, tool_name, input_json, reason,
+	approval_id, session_id, origin_session_id, scope_sync_targets_json, expands_parent_scope,
+	turn_id, tool_call_id, tool_name, input_json, reason,
 	supports_rewrite, status, decision, updated_input_json, decision_reason,
 	resolved_by_client_id, created_unix_ms, resolved_unix_ms`
 
@@ -214,6 +275,24 @@ func queryApprovalRowForSession(ctx context.Context, q queryRower, approvalID, s
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: approval %q does not belong to session %q", contracts.ErrNotFound, approvalID, sessionID)
+		}
+		return nil, err
+	}
+	return rec, nil
+}
+
+func queryApprovalRowForSessionOrParent(ctx context.Context, q queryRower, approvalID, actingSessionID string) (*contracts.ApprovalRecord, error) {
+	row := q.QueryRowContext(ctx, selectApprovalColumns+` FROM approvals WHERE approval_id = ? AND (
+		session_id = ?
+		OR EXISTS (
+			SELECT 1 FROM sessions s
+			WHERE s.session_id = approvals.session_id AND s.parent_session_id = ?
+		)
+	)`, approvalID, actingSessionID, actingSessionID)
+	rec, err := scanApprovalRecord(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: approval %q does not belong to session %q or its child sessions", contracts.ErrNotFound, approvalID, actingSessionID)
 		}
 		return nil, err
 	}
@@ -243,18 +322,50 @@ func queryPendingApprovals(ctx context.Context, q queryRower, sessionID string) 
 
 func scanApprovalRecord(s rowScanner) (*contracts.ApprovalRecord, error) {
 	var (
-		rec             contracts.ApprovalRecord
-		supportsRewrite int
-		decision        int32
+		rec                contracts.ApprovalRecord
+		syncTargetsJSON    string
+		expandsParentScope int
+		supportsRewrite    int
+		decision           int32
 	)
 	if err := s.Scan(
-		&rec.ApprovalID, &rec.SessionID, &rec.TurnID, &rec.ToolCallID, &rec.ToolName, &rec.InputJSON, &rec.Reason,
+		&rec.ApprovalID, &rec.SessionID, &rec.OriginSessionID, &syncTargetsJSON, &expandsParentScope,
+		&rec.TurnID, &rec.ToolCallID, &rec.ToolName, &rec.InputJSON, &rec.Reason,
 		&supportsRewrite, &rec.Status, &decision, &rec.UpdatedInputJSON, &rec.DecisionReason,
 		&rec.ResolvedByClientID, &rec.CreatedUnixMs, &rec.ResolvedUnixMs,
 	); err != nil {
 		return nil, err
 	}
 	rec.SupportsRewrite = supportsRewrite != 0
+	rec.ExpandsParentScope = expandsParentScope != 0
 	rec.Decision = corev1.ApprovalDecisionKind(decision)
+	targets, err := unmarshalSyncTargets(syncTargetsJSON)
+	if err != nil {
+		return nil, err
+	}
+	rec.SyncProjectIDs = targets
 	return &rec, nil
+}
+
+func marshalSyncTargets(targets []string) (string, error) {
+	if len(targets) == 0 {
+		return "[]", nil
+	}
+	raw, err := json.Marshal(targets)
+	if err != nil {
+		return "", fmt.Errorf("marshal scope sync targets: %w", err)
+	}
+	return string(raw), nil
+}
+
+func unmarshalSyncTargets(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || trimmed == "null" {
+		return nil, nil
+	}
+	var targets []string
+	if err := json.Unmarshal([]byte(trimmed), &targets); err != nil {
+		return nil, fmt.Errorf("unmarshal scope sync targets: %w", err)
+	}
+	return targets, nil
 }

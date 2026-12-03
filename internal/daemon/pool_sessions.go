@@ -2,9 +2,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -33,6 +38,45 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		harnessKind = corev1.HarnessKind_HARNESS_KIND_BAMBOO
 	}
 
+	sessionID := "sess_" + uuid.NewString()
+	parentID := strings.TrimSpace(req.GetParentSessionId())
+	spawnPurpose := strings.TrimSpace(req.GetSpawnPurpose())
+	var (
+		parentRec        *contracts.SessionRecord
+		subDepth         uint32
+		subState         string
+		ownedSubProjID   string
+		releaseChildSlot func()
+	)
+	if parentID != "" {
+		var err error
+		parentRec, err = p.getSessionRecord(ctx, parentID)
+		if err != nil {
+			return nil, err
+		}
+		if parentRec == nil {
+			return nil, status.Errorf(codes.NotFound, "parent session %q not found", parentID)
+		}
+		// 严格单层派发红线：仅 depth=0 顶层会话可派生 Verdor SubSession，子会话禁再派生。
+		if parentRec.SubSessionDepth >= contracts.MaxSubSessionDepth || strings.TrimSpace(parentRec.ParentSessionID) != "" {
+			return nil, status.Errorf(
+				codes.FailedPrecondition,
+				"subsession %q cannot spawn nested Verdor SubSession (max_subsession_depth=%d); use the underlying harness's native SubAgent for inner subtasks",
+				parentID,
+				contracts.MaxSubSessionDepth,
+			)
+		}
+		// 单父活跃并发子会话上限与父删除阻断：在池级配额锁内原子预留名额，直至落库并注册 Actor（或失败退出）后释放。
+		releaseChildSlot, err = p.reserveChildSlot(ctx, parentID)
+		if err != nil {
+			return nil, err
+		}
+		defer releaseChildSlot()
+
+		subDepth = contracts.MaxSubSessionDepth
+		subState = contracts.SubSessionStateRunning
+	}
+
 	pm := p.projectManager()
 	var (
 		projectID     string
@@ -48,40 +92,56 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 
 	if pm != nil {
 		reqProjectID := strings.TrimSpace(req.GetProjectId())
-		reqRepoIDs := req.GetRepoIds()
+		reqRepoIDs := dedupeNonEmptyStrings(req.GetRepoIds())
 		reqWSRoot := strings.TrimSpace(req.GetWorkspaceRoot())
 
-		switch {
-		case reqProjectID != "":
-			details, err := pm.GetProject(ctx, reqProjectID)
-			if err != nil {
-				return nil, mapDomainError(err)
+		if parentID != "" {
+			// 子会话必须拥有独立虚拟项目空间 p/<sub_hash>/，仅允许空（0 挂载沙盒）或指定 repo_ids，
+			// 严禁混传不支持的 project_id 或 workspace_root。
+			if reqProjectID != "" || reqWSRoot != "" {
+				return nil, status.Error(codes.InvalidArgument, "subsession CreateSession does not accept project_id or workspace_root; pass repo_ids or leave empty for a 0-mount isolated project")
 			}
-			projDetails = details
-
-		case len(reqRepoIDs) > 0 || (reqWSRoot == "" && reqProjectID == ""):
-			// 三者全空时创建 0 挂载空沙盒（layout_mode = 'empty'），绝不退回 os.Getwd()。
-			details, err := pm.CreateProject(ctx, strings.TrimSpace(req.GetTitle()), append([]string(nil), reqRepoIDs...))
-			if err != nil {
-				return nil, mapDomainError(err)
-			}
-			projDetails = details
-
-		default:
-			// 旧客户端仅传 workspace_root：先按原规则校验根与 Worktree，再兼容包装为单挂载虚拟项目。
-			resolvedRoot, err := p.resolveLegacyWorkspaceRoot(ctx, reqWSRoot)
+			details, err := p.createSubSessionProject(ctx, pm, parentRec, sessionID, strings.TrimSpace(req.GetTitle()), reqRepoIDs)
 			if err != nil {
 				return nil, err
 			}
-			wtPath, wtBranch, _, err = p.resolveLegacyWorktree(ctx, resolvedRoot, req)
-			if err != nil {
-				return nil, err
-			}
-			details, err := pm.EnsureLegacyWorkspaceProject(ctx, resolvedRoot, wtPath, wtBranch)
-			if err != nil {
-				return nil, mapDomainError(err)
-			}
 			projDetails = details
+			if projDetails != nil && projDetails.Project != nil {
+				ownedSubProjID = projDetails.Project.ProjectID
+			}
+		} else {
+			switch {
+			case reqProjectID != "":
+				details, err := pm.GetProject(ctx, reqProjectID)
+				if err != nil {
+					return nil, mapDomainError(err)
+				}
+				projDetails = details
+
+			case len(reqRepoIDs) > 0 || (reqWSRoot == "" && reqProjectID == ""):
+				// 三者全空时创建 0 挂载空沙盒（layout_mode = 'empty'），绝不退回 os.Getwd()。
+				details, err := pm.CreateProject(ctx, strings.TrimSpace(req.GetTitle()), append([]string(nil), reqRepoIDs...))
+				if err != nil {
+					return nil, mapDomainError(err)
+				}
+				projDetails = details
+
+			default:
+				// 旧客户端仅传 workspace_root：先按原规则校验根与 Worktree，再兼容包装为单挂载虚拟项目。
+				resolvedRoot, err := p.resolveLegacyWorkspaceRoot(ctx, reqWSRoot)
+				if err != nil {
+					return nil, err
+				}
+				wtPath, wtBranch, _, err = p.resolveLegacyWorktree(ctx, resolvedRoot, req)
+				if err != nil {
+					return nil, err
+				}
+				details, err := pm.EnsureLegacyWorkspaceProject(ctx, resolvedRoot, wtPath, wtBranch)
+				if err != nil {
+					return nil, mapDomainError(err)
+				}
+				projDetails = details
+			}
 		}
 
 		if projDetails == nil || projDetails.Project == nil {
@@ -92,7 +152,9 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		effectiveCWD = projectionDir
 		if primary := primaryActiveMount(projDetails.Mounts); primary != nil {
 			wsRoot = primary.OriginRootPath
-			if wtPath == "" && primary.IsWorktree {
+			// 子会话继承父挂载的 Worktree 时绝不将借用的父 Worktree 写入子会话专属的 WorktreePath，
+			// 仅当为子会话独占创建 verdor/sub-* 隔离树时才登记归属，防止删子会话误删父物理目录。
+			if parentID == "" && wtPath == "" && primary.IsWorktree {
 				wtPath = primary.ActiveTargetPath
 				wtBranch = primary.ActiveWorktreeBranch
 			}
@@ -104,6 +166,9 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 	} else {
 		// 老单测或未启用 ProjectManager 场景：严格保持原单仓逻辑 100% 兼容。
 		rawWS := req.GetWorkspaceRoot()
+		if rawWS == "" && parentRec != nil && parentRec.WorkspaceRoot != "" {
+			rawWS = parentRec.WorkspaceRoot
+		}
 		if rawWS == "" {
 			rawWS, _ = os.Getwd()
 		}
@@ -123,10 +188,17 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		}
 	}
 
+	cleanupOwnedSubProj := func() {
+		if ownedSubProjID != "" && pm != nil {
+			_, _ = pm.DeleteProject(context.Background(), ownedSubProjID, false)
+		}
+	}
+
 	var instruction contracts.InstructionSnapshot
 	if p.config != nil {
 		snap, err := p.config.ResolveInstruction(ctx)
 		if err != nil {
+			cleanupOwnedSubProj()
 			return nil, mapDomainError(err)
 		}
 		if snap != nil {
@@ -149,30 +221,37 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		}
 	}
 
-	sessionID := "sess_" + uuid.NewString()
 	title := strings.TrimSpace(req.GetTitle())
 	if title == "" {
 		switch {
+		case spawnPurpose != "":
+			title = singleLineSummary(spawnPurpose)
 		case projDetails != nil && projDetails.Project != nil && strings.TrimSpace(projDetails.Project.DisplayName) != "":
 			title = strings.TrimSpace(projDetails.Project.DisplayName)
 		case wsRoot != "":
 			title = filepath.Base(wsRoot)
 		case pm != nil:
-			title = "New Chat"
+			if parentID != "" {
+				title = "SubSession"
+			} else {
+				title = "New Chat"
+			}
 		default:
 			title = filepath.Base(effectiveCWD)
 		}
 	}
 
-	// 建会握手期登记只读上下文，确保外部 ACP 在 session/new 回调 verdor-mcp-bridge tools/list 时可解析尚未落库的会话。
+	// 建会握手期登记只读上下文，确保外部 ACP 在 session/new 回调 verdor-mcp-bridge tools/list 时可解析尚未落库的会话与派生深度。
 	p.mu.Lock()
 	if p.openingSessions == nil {
 		p.openingSessions = make(map[string]openingSessionContext)
 	}
 	p.openingSessions[sessionID] = openingSessionContext{
-		projectID:     projectID,
-		workspaceRoot: wsRoot,
-		projectionDir: projectionDir,
+		projectID:       projectID,
+		workspaceRoot:   wsRoot,
+		projectionDir:   projectionDir,
+		parentSessionID: parentID,
+		subSessionDepth: subDepth,
 	}
 	p.mu.Unlock()
 	defer func() {
@@ -193,10 +272,11 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		mcpSpec, bridgeErr = p.issueMCPBridgeForSession(sessionID)
 		if bridgeErr != nil {
 			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
+			cleanupOwnedSubProj()
 			return nil, mapDomainError(bridgeErr)
 		}
 
-		pluginTools, pluginRT := p.composeSessionTools(ctx, wsRoot, pm)
+		pluginTools, pluginRT := p.composeSessionTools(ctx, wsRoot, pm, subDepth)
 		var err error
 		hSess, err = p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
 			SessionID:              sessionID,
@@ -217,6 +297,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		})
 		if err != nil {
 			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
+			cleanupOwnedSubProj()
 			return nil, mapDomainError(err)
 		}
 		caps = hSess.Capabilities()
@@ -227,6 +308,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		mcpSpec, bridgeErr = p.issueMCPBridgeForSession(sessionID)
 		if bridgeErr != nil {
 			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
+			cleanupOwnedSubProj()
 			return nil, mapDomainError(bridgeErr)
 		}
 		_ = mcpSpec
@@ -236,6 +318,10 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 	rec := &contracts.SessionRecord{
 		SessionID:           sessionID,
 		ProjectID:           projectID,
+		ParentSessionID:     parentID,
+		SubSessionDepth:     subDepth,
+		SubSessionState:     subState,
+		SpawnPurpose:        spawnPurpose,
 		Title:               title,
 		WorkspaceRoot:       wsRoot,
 		EffectiveCWD:        effectiveCWD,
@@ -258,23 +344,31 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 				_ = hSess.Close(ctx)
 			}
 			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
+			cleanupOwnedSubProj()
 			return nil, mapDomainError(err)
 		}
 	}
 
 	actor := NewSessionActor(SessionActorConfig{
-		Session:                rec,
-		Harness:                hSess,
-		Store:                  p.store,
-		Approvals:              p.approvals,
-		NoticeBus:              p.noticeBus,
-		Projects:               pm,
-		Skills:                 p.SkillRegistry(),
-		ProjectionDir:          projectionDir,
-		OnResolveMountApproval: p.resolveExternalToolApproval,
-		DaemonEpoch:            p.daemonEpoch,
-		HeartbeatInterval:      p.heartbeatInterval,
-		SubscriberBufSize:      p.subscriberBufSize,
+		Session:                       rec,
+		Harness:                       hSess,
+		Store:                         p.store,
+		Approvals:                     p.approvals,
+		NoticeBus:                     p.noticeBus,
+		Projects:                      pm,
+		Skills:                        p.SkillRegistry(),
+		ProjectionDir:                 projectionDir,
+		OnResolveMountApproval:        p.resolveExternalToolApproval,
+		OnResolveChildApproval:        p.notifyChildApprovalResolved,
+		OnResolveChildHarnessApproval: p.resolveChildHarnessApproval,
+		OnSubSessionStateChanged:      p.handleSubSessionStateChanged,
+		OnListPendingApprovals:        p.listAggregatedPendingApprovalsForSession,
+		OnSubSessionApprovalRequested: p.pushLiveFrameToParent,
+		OnSubSessionApprovalResolved:  p.pushLiveFrameToParent,
+		OnInterruptCleanupApprovals:   p.cancelSessionMemoryApprovalWaiters,
+		DaemonEpoch:                   p.daemonEpoch,
+		HeartbeatInterval:             p.heartbeatInterval,
+		SubscriberBufSize:             p.subscriberBufSize,
 	})
 
 	p.mu.Lock()
@@ -282,6 +376,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		p.mu.Unlock()
 		_ = actor.Close(ctx)
 		p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
+		cleanupOwnedSubProj()
 		return nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
 	p.actors[sessionID] = actor
@@ -295,36 +390,39 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 			TurnStatus: rec.TurnStatus,
 			LatestSeq:  rec.LatestSeq,
 		})
+		if parentID != "" {
+			p.noticeBus.PublishSubSessionChanged(&corev1.SubSessionChangedNotice{
+				SessionId:       sessionID,
+				ParentSessionId: parentID,
+				Action:          "spawned",
+				SubsessionState: subState,
+				Title:           title,
+			})
+		}
 	}
 
 	return &corev1.CreateSessionResponse{Session: p.buildSessionSummary(ctx, rec, projDetails)}, nil
 }
 
-// ListSessions 从持久化存储分页列举已保存会话；当指定 project_id 时按虚拟项目过滤，
-// 并借助 [contracts.ProjectManager] 填充会话摘要中的 project_hash 与 mounted_repos。
+// ListSessions 从持久化存储分页列举已保存会话；支持按 workspace_root / project_id / parent_session_id 过滤，
+// 默认仅返回顶层会话（include_subsessions = false），并借助 [contracts.ProjectManager] 填充 project_hash 与 mounted_repos。
 func (p *DaemonCorePool) ListSessions(ctx context.Context, req *corev1.ListSessionsRequest) (*corev1.ListSessionsResponse, error) {
 	if p.store == nil {
 		return &corev1.ListSessionsResponse{}, nil
 	}
-	var wsRoot, projectID string
-	var limit, offset uint32
+	var filter contracts.ListSessionsFilter
 	if req != nil {
-		wsRoot = req.GetWorkspaceRoot()
-		projectID = strings.TrimSpace(req.GetProjectId())
-		limit = req.GetLimit()
-		offset = req.GetOffset()
+		filter = contracts.ListSessionsFilter{
+			WorkspaceRoot:      req.GetWorkspaceRoot(),
+			ProjectID:          strings.TrimSpace(req.GetProjectId()),
+			ParentSessionID:    strings.TrimSpace(req.GetParentSessionId()),
+			IncludeSubsessions: req.GetIncludeSubsessions(),
+			Limit:              req.GetLimit(),
+			Offset:             req.GetOffset(),
+		}
 	}
 
-	var (
-		recs  []*contracts.SessionRecord
-		total uint32
-		err   error
-	)
-	if projectID != "" {
-		recs, total, err = p.store.ListSessionsByProject(ctx, projectID, limit, offset)
-	} else {
-		recs, total, err = p.store.ListSessions(ctx, wsRoot, limit, offset)
-	}
+	recs, total, err := p.store.ListSessionsFiltered(ctx, filter)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
@@ -382,13 +480,23 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		msgs = append(msgs, pmMsg)
 	}
 	approvals := make([]*corev1.PendingApproval, 0, len(snap.PendingApprovals))
+	seenApprovalIDs := make(map[string]struct{}, len(snap.PendingApprovals))
 	for _, a := range snap.PendingApprovals {
 		pa := a.ToPendingProto()
-		if pm != nil && snap.Session.ProjectID != "" && pa != nil {
+		if pa == nil {
+			continue
+		}
+		if pm != nil && snap.Session.ProjectID != "" {
 			pa.InputJson = translateJSONVirtualPaths(ctx, pm, snap.Session.ProjectID, projectionDir, pa.InputJson, pa.CreatedUnixMs)
 			pa.Reason = translateFreeTextVirtualPaths(ctx, pm, snap.Session.ProjectID, projectionDir, pa.Reason, pa.CreatedUnixMs)
 		}
+		seenApprovalIDs[pa.GetApprovalId()] = struct{}{}
 		approvals = append(approvals, pa)
+	}
+
+	// 顶层父会话聚合其名下子会话的待裁决审批，与 WatchSession 握手共用同一套聚合逻辑。
+	if snap.Session.SubSessionDepth == 0 && snap.Session.ParentSessionID == "" {
+		approvals = p.appendDirectChildPendingApprovals(ctx, snap.Session.SessionID, approvals, seenApprovalIDs)
 	}
 	recent := make([]*corev1.SessionServerFrame, 0, len(snap.RecentEvents))
 	for _, ev := range snap.RecentEvents {
@@ -430,8 +538,9 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 		}
 	}
 
-	// 在销毁会话资源前预检 Worktree 脏状态，避免部分清理后才失败。
-	if req.GetCleanupWorktree() && rec != nil && rec.WorktreePath != "" && p.workspace != nil {
+	// 在销毁会话资源前预检 Worktree 脏状态：仅当 Worktree 确认归属本会话且未被父会话或任何其他活跃会话/挂载共享时才执行。
+	canRemoveWT := req.GetCleanupWorktree() && p.canSafelyRemoveSessionWorktree(ctx, sessionID, rec)
+	if canRemoveWT && p.workspace != nil {
 		dirty, err := p.workspace.IsDirty(ctx, rec.WorktreePath)
 		if err != nil {
 			return nil, mapDomainError(err)
@@ -441,16 +550,114 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 		}
 	}
 
+	// 0. 若删除顶层父会话，先在池锁内标记 deletingParents 阻断新派生并等待在途预留完成，
+	// 随后级联清理全部直属子会话；任一子会话清理失败立即传播错误，绝不删父记录留下孤儿子会话。
+	var killedTasks uint32
+	if rec == nil || rec.ParentSessionID == "" {
+		endDelete, delErr := p.beginParentDelete(ctx, sessionID)
+		if delErr != nil {
+			return nil, delErr
+		}
+		defer endDelete()
+
+		childRecs := p.collectChildSessionsForCascadeDelete(ctx, sessionID)
+		var childErrs []error
+		for _, child := range childRecs {
+			if child == nil || child.SessionID == "" || child.SessionID == sessionID {
+				continue
+			}
+			childKilled, cErr := p.deleteSingleSessionResources(ctx, child.SessionID, child, false, false)
+			killedTasks += childKilled
+			if cErr != nil && status.Code(cErr) != codes.NotFound {
+				childErrs = append(childErrs, fmt.Errorf("delete child session %q: %w", child.SessionID, cErr))
+			}
+		}
+		if len(childErrs) > 0 {
+			return nil, status.Errorf(codes.Internal, "failed to clean up child sessions before deleting parent %q: %v", sessionID, errors.Join(childErrs...))
+		}
+	}
+
+	selfKilled, worktreeRemoved, err := p.deleteSingleSessionFull(ctx, sessionID, rec, req.GetCleanupWorktree(), req.GetForceDirtyWorktree())
+	if err != nil {
+		return nil, err
+	}
+	killedTasks += selfKilled
+
+	return &corev1.DeleteSessionResponse{
+		Deleted:         true,
+		WorktreeRemoved: worktreeRemoved,
+		KilledTaskCount: killedTasks,
+	}, nil
+}
+
+func (p *DaemonCorePool) collectChildSessionsForCascadeDelete(ctx context.Context, parentID string) []*contracts.SessionRecord {
+	byID := make(map[string]*contracts.SessionRecord)
+	if p.store != nil {
+		if children, err := p.store.ListChildSessions(ctx, parentID); err == nil {
+			for _, c := range children {
+				if c != nil && c.SessionID != "" {
+					cp := *c
+					byID[c.SessionID] = &cp
+				}
+			}
+		}
+	}
+	p.mu.RLock()
+	for sid, a := range p.actors {
+		if a != nil && a.ParentSessionID() == parentID {
+			if _, ok := byID[sid]; !ok {
+				byID[sid] = &contracts.SessionRecord{
+					SessionID:       sid,
+					ProjectID:       a.ProjectID(),
+					ParentSessionID: parentID,
+					SubSessionDepth: a.SubSessionDepth(),
+					SubSessionState: a.SubSessionState(),
+					Title:           a.Title(),
+					WorkspaceRoot:   a.WorkspaceRoot(),
+					EffectiveCWD:    a.currentProjectionDir(),
+				}
+			}
+		}
+	}
+	p.mu.RUnlock()
+
+	out := make([]*contracts.SessionRecord, 0, len(byID))
+	for _, c := range byID {
+		out = append(out, c)
+	}
+	return out
+}
+
+func (p *DaemonCorePool) deleteSingleSessionResources(
+	ctx context.Context,
+	sessionID string,
+	rec *contracts.SessionRecord,
+	cleanupWorktree bool,
+	forceDirtyWorktree bool,
+) (uint32, error) {
+	killed, _, err := p.deleteSingleSessionFull(ctx, sessionID, rec, cleanupWorktree, forceDirtyWorktree)
+	return killed, err
+}
+
+func (p *DaemonCorePool) deleteSingleSessionFull(
+	ctx context.Context,
+	sessionID string,
+	rec *contracts.SessionRecord,
+	cleanupWorktree bool,
+	forceDirtyWorktree bool,
+) (uint32, bool, error) {
 	// 1. 分离并关闭 SessionActor 及其 HarnessSession。
 	p.mu.Lock()
 	actor := p.actors[sessionID]
 	delete(p.actors, sessionID)
 	p.mu.Unlock()
 
-	var projectID, projectionDir string
+	var projectID, projectionDir, parentID, title string
 	if actor != nil {
 		projectID = actor.ProjectID()
 		projectionDir = actor.currentProjectionDir()
+		parentID = actor.ParentSessionID()
+		title = actor.Title()
 		_ = actor.Close(ctx)
 	}
 	if rec != nil {
@@ -460,13 +667,15 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 		if projectionDir == "" && projectID != "" {
 			projectionDir = rec.EffectiveCWD
 		}
+		if parentID == "" {
+			parentID = rec.ParentSessionID
+		}
+		if title == "" {
+			title = rec.Title
+		}
 	}
-	if p.approvals != nil {
-		p.approvals.ClearSession(sessionID)
-	}
-	p.cancelSessionMountApprovals(sessionID)
-	p.cancelSessionPluginApprovals(sessionID)
-	p.cancelSessionExternalMCPApprovals(sessionID)
+	p.cancelAllSessionPendingApprovals(ctx, sessionID, "session deleted")
+	p.deleteSubSessionSummary(sessionID)
 	p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
 
 	// 2. 级联终止 TASK_SCOPE_SESSION 后台任务组（-pgid / Job Object），保留 TASK_SCOPE_WORKSPACE 用户终端。
@@ -474,16 +683,16 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 	if p.background != nil {
 		n, err := p.background.KillBySession(sessionID)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "kill session background tasks: %v", err)
+			return 0, false, status.Errorf(codes.Internal, "kill session background tasks: %v", err)
 		}
 		killedTasks = n
 	}
 
-	// 3. 如请求清理则移除关联的 Git Worktree。
+	// 3. 如请求清理则二次核验 Worktree 确属本会话独占且未被父或任意其他活跃会话/挂载共享后再移除物理目录。
 	worktreeRemoved := false
-	if req.GetCleanupWorktree() && rec != nil && rec.WorktreePath != "" && p.workspace != nil {
-		if err := p.workspace.RemoveWorktree(ctx, rec.WorkspaceRoot, rec.WorktreePath, req.GetForceDirtyWorktree()); err != nil {
-			return nil, mapDomainError(err)
+	if cleanupWorktree && p.workspace != nil && p.canSafelyRemoveSessionWorktree(ctx, sessionID, rec) {
+		if err := p.workspace.RemoveWorktree(ctx, rec.WorkspaceRoot, rec.WorktreePath, forceDirtyWorktree); err != nil {
+			return killedTasks, false, mapDomainError(err)
 		}
 		worktreeRemoved = true
 	}
@@ -491,28 +700,35 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 	// 4. 删除持久化存储中的会话记录。
 	if p.store != nil {
 		if err := p.store.DeleteSession(ctx, sessionID); err != nil {
-			return nil, mapDomainError(err)
+			return killedTasks, worktreeRemoved, mapDomainError(err)
 		}
 	}
 
-	// 5. 向全局订阅者广播会话删除通知。
+	// 4.5 删除子会话后，若其拥有独立的专属子虚拟项目且无其他会话引用，安全单层摘除投影目录（绝不删源仓或父 Worktree）。
+	isSubSession := parentID != "" || (rec != nil && (rec.ParentSessionID != "" || rec.SubSessionDepth > 0))
+	if isSubSession && projectID != "" {
+		p.cleanupOwnedSubSessionProjectIfOrphan(ctx, sessionID, parentID, projectID)
+	}
+
+	// 5. 向全局订阅者广播会话删除通知（子会话同步广播 SubSessionChangedNotice）。
 	if p.noticeBus != nil {
-		title := ""
-		if rec != nil {
-			title = rec.Title
-		}
 		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 			SessionId: sessionID,
 			Action:    "deleted",
 			Title:     title,
 		})
+		if parentID != "" {
+			p.noticeBus.PublishSubSessionChanged(&corev1.SubSessionChangedNotice{
+				SessionId:       sessionID,
+				ParentSessionId: parentID,
+				Action:          "deleted",
+				SubsessionState: contracts.SubSessionStateCancelled,
+				Title:           title,
+			})
+		}
 	}
 
-	return &corev1.DeleteSessionResponse{
-		Deleted:         true,
-		WorktreeRemoved: worktreeRemoved,
-		KilledTaskCount: killedTasks,
-	}, nil
+	return killedTasks, worktreeRemoved, nil
 }
 
 // WatchSession 附着到活跃的或按需懒加载恢复的 [SessionActor] 上订阅会话实时事件流。
@@ -899,4 +1115,477 @@ func (p *DaemonCorePool) buildSessionSummary(
 		summary.WorkspaceRoot = ""
 	}
 	return summary
+}
+
+// ==============================
+// 私有子会话配额、父删除保护、Worktree 安全校验与实时审批聚合辅助
+// ==============================
+
+const subSessionWorktreeBranchPrefix = "verdor/sub-"
+
+func isOwnedSubSessionWorktreeBranch(branch string) bool {
+	b := strings.TrimSpace(branch)
+	b = strings.TrimPrefix(b, "refs/heads/")
+	return strings.HasPrefix(b, subSessionWorktreeBranchPrefix) && len(b) > len(subSessionWorktreeBranchPrefix)
+}
+
+func (p *DaemonCorePool) reserveChildSlot(ctx context.Context, parentID string) (func(), error) {
+	parentID = strings.TrimSpace(parentID)
+	if parentID == "" {
+		return func() {}, nil
+	}
+	p.subQuotaMu.Lock()
+	if p.deletingParents[parentID] > 0 {
+		p.subQuotaMu.Unlock()
+		return nil, status.Errorf(codes.FailedPrecondition, "parent session %q is being deleted", parentID)
+	}
+	activeChildren, err := p.countActiveChildSessions(ctx, parentID)
+	if err != nil {
+		p.subQuotaMu.Unlock()
+		return nil, mapDomainError(err)
+	}
+	maxChildren := p.maxSubSessionsLimit()
+	if int(activeChildren)+p.reservingChildren[parentID] >= maxChildren {
+		p.subQuotaMu.Unlock()
+		return nil, status.Errorf(
+			codes.ResourceExhausted,
+			"parent session %q reached maximum concurrent active subsessions limit (%d)",
+			parentID,
+			maxChildren,
+		)
+	}
+	if p.reservingChildren == nil {
+		p.reservingChildren = make(map[string]int)
+	}
+	p.reservingChildren[parentID]++
+	p.subQuotaMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.subQuotaMu.Lock()
+			if cur := p.reservingChildren[parentID]; cur <= 1 {
+				delete(p.reservingChildren, parentID)
+			} else {
+				p.reservingChildren[parentID] = cur - 1
+			}
+			p.subQuotaMu.Unlock()
+		})
+	}, nil
+}
+
+func (p *DaemonCorePool) beginParentDelete(ctx context.Context, parentID string) (func(), error) {
+	parentID = strings.TrimSpace(parentID)
+	if parentID == "" {
+		return func() {}, nil
+	}
+	p.subQuotaMu.Lock()
+	if p.deletingParents == nil {
+		p.deletingParents = make(map[string]int)
+	}
+	p.deletingParents[parentID]++
+	p.subQuotaMu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			p.subQuotaMu.Lock()
+			if cur := p.deletingParents[parentID]; cur <= 1 {
+				delete(p.deletingParents, parentID)
+			} else {
+				p.deletingParents[parentID] = cur - 1
+			}
+			p.subQuotaMu.Unlock()
+		})
+	}
+
+	// 等待在途的并发子会话创建/复活预留落定，避免漏清理刚创建的子会话。
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		p.subQuotaMu.Lock()
+		inflight := p.reservingChildren[parentID]
+		p.subQuotaMu.Unlock()
+		if inflight == 0 {
+			return release, nil
+		}
+		if time.Now().After(deadline) {
+			release()
+			return nil, status.Errorf(codes.Aborted, "timed out waiting for in-flight child session creation under parent %q", parentID)
+		}
+		select {
+		case <-ctx.Done():
+			release()
+			return nil, mapDomainError(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func (p *DaemonCorePool) isWorktreeOwnedOrUsedByParent(ctx context.Context, parentSessionID, wtPath string) bool {
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	wtPath = strings.TrimSpace(wtPath)
+	if parentSessionID == "" || wtPath == "" {
+		return false
+	}
+	parentRec, err := p.getSessionRecord(ctx, parentSessionID)
+	if err != nil || parentRec == nil {
+		return false
+	}
+	if parentRec.WorktreePath != "" && sameCleanPath(parentRec.WorktreePath, wtPath) {
+		return true
+	}
+	if parentRec.WorkspaceRoot != "" && sameCleanPath(parentRec.WorkspaceRoot, wtPath) {
+		return true
+	}
+	if parentRec.EffectiveCWD != "" && sameCleanPath(parentRec.EffectiveCWD, wtPath) {
+		return true
+	}
+	if pm := p.projectManager(); pm != nil && parentRec.ProjectID != "" {
+		if details, derr := pm.GetProject(ctx, parentRec.ProjectID); derr == nil && details != nil {
+			for _, m := range details.Mounts {
+				if m == nil || m.Status == contracts.MountStatusDetached {
+					continue
+				}
+				if (m.ActiveTargetPath != "" && sameCleanPath(m.ActiveTargetPath, wtPath)) ||
+					(m.OriginRootPath != "" && sameCleanPath(m.OriginRootPath, wtPath)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// canSafelyRemoveSessionWorktree 在物理移除 Worktree 目录前执行双重安全核验：
+//   1. 子会话严禁删除非自身专属 verdor/sub-* 或与父会话/父项目共享的 Worktree；
+//   2. 只要存在任意其他未删除会话或活跃挂载引用同一规范化物理路径，绝不删除物理目录。
+func (p *DaemonCorePool) canSafelyRemoveSessionWorktree(ctx context.Context, sessionID string, rec *contracts.SessionRecord) bool {
+	if rec == nil || strings.TrimSpace(rec.WorktreePath) == "" {
+		return false
+	}
+	wtPath := strings.TrimSpace(rec.WorktreePath)
+	isSubSession := rec.ParentSessionID != "" || rec.SubSessionDepth > 0
+	if isSubSession {
+		if !isOwnedSubSessionWorktreeBranch(rec.WorktreeBranch) {
+			return false
+		}
+		if p.isWorktreeOwnedOrUsedByParent(ctx, rec.ParentSessionID, wtPath) {
+			return false
+		}
+	}
+
+	otherOnSameProject := false
+	if p.store != nil {
+		if allSessions, _, err := p.store.ListSessionsFiltered(ctx, contracts.ListSessionsFilter{
+			IncludeSubsessions: true,
+		}); err == nil {
+			for _, other := range allSessions {
+				if other == nil || other.SessionID == sessionID {
+					continue
+				}
+				if rec.ProjectID != "" && other.ProjectID == rec.ProjectID {
+					otherOnSameProject = true
+				}
+				if (other.WorktreePath != "" && sameCleanPath(other.WorktreePath, wtPath)) ||
+					(other.WorkspaceRoot != "" && sameCleanPath(other.WorkspaceRoot, wtPath)) ||
+					(other.EffectiveCWD != "" && sameCleanPath(other.EffectiveCWD, wtPath)) {
+					return false
+				}
+			}
+		}
+		if activeMounts, err := p.store.ListActiveProjectMounts(ctx); err == nil {
+			for _, m := range activeMounts {
+				if m == nil || m.Status == contracts.MountStatusDetached {
+					continue
+				}
+				// 跳过本会话独占项目的挂载（仅当无其他会话共享该项目时）。
+				if rec.ProjectID != "" && m.ProjectID == rec.ProjectID && !otherOnSameProject {
+					continue
+				}
+				if (m.ActiveTargetPath != "" && sameCleanPath(m.ActiveTargetPath, wtPath)) ||
+					(m.OriginRootPath != "" && sameCleanPath(m.OriginRootPath, wtPath)) {
+					return false
+				}
+			}
+		}
+	}
+
+	p.mu.RLock()
+	for sid, a := range p.actors {
+		if a == nil || sid == sessionID {
+			continue
+		}
+		if (a.WorkspaceRoot() != "" && sameCleanPath(a.WorkspaceRoot(), wtPath)) ||
+			(a.currentProjectionDir() != "" && sameCleanPath(a.currentProjectionDir(), wtPath)) {
+			p.mu.RUnlock()
+			return false
+		}
+	}
+	p.mu.RUnlock()
+
+	return true
+}
+
+func (p *DaemonCorePool) cleanupOwnedSubSessionProjectIfOrphan(ctx context.Context, sessionID, parentID, projectID string) {
+	pm := p.projectManager()
+	if pm == nil || strings.TrimSpace(projectID) == "" {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	// 绝对防护：绝不误删父会话绑定的虚拟项目。
+	if parentID != "" {
+		if parentRec, err := p.getSessionRecord(cleanupCtx, parentID); err == nil && parentRec != nil && parentRec.ProjectID == projectID {
+			return
+		}
+	}
+	if p.hasOtherActiveSessionOnProject(projectID, sessionID) {
+		return
+	}
+	if p.store != nil {
+		if recs, _, err := p.store.ListSessionsByProject(cleanupCtx, projectID, 0, 0); err == nil {
+			for _, r := range recs {
+				if r != nil && r.SessionID != sessionID {
+					return
+				}
+			}
+		}
+	}
+	_, _ = pm.DeleteProject(cleanupCtx, projectID, false)
+}
+
+func (p *DaemonCorePool) listAggregatedPendingApprovalsForSession(ctx context.Context, sessionID string) []*corev1.PendingApproval {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	var (
+		sessionRec    *contracts.SessionRecord
+		projectionDir string
+	)
+	if rec, err := p.getSessionRecord(ctx, sessionID); err == nil && rec != nil {
+		sessionRec = rec
+		projectionDir = rec.EffectiveCWD
+	}
+	pm := p.projectManager()
+	if pm != nil && sessionRec != nil && sessionRec.ProjectID != "" {
+		if d, derr := pm.GetProject(ctx, sessionRec.ProjectID); derr == nil && d != nil && d.Project != nil && d.Project.ProjectionDir != "" {
+			projectionDir = d.Project.ProjectionDir
+		}
+	}
+
+	var ownList []*contracts.ApprovalRecord
+	if p.approvals != nil {
+		if list, err := p.approvals.PendingForSession(ctx, sessionID); err == nil {
+			ownList = list
+		}
+	}
+
+	approvals := make([]*corev1.PendingApproval, 0, len(ownList))
+	seen := make(map[string]struct{}, len(ownList))
+	for _, a := range ownList {
+		pa := a.ToPendingProto()
+		if pa == nil {
+			continue
+		}
+		if pm != nil && sessionRec != nil && sessionRec.ProjectID != "" {
+			pa.InputJson = translateJSONVirtualPaths(ctx, pm, sessionRec.ProjectID, projectionDir, pa.InputJson, pa.CreatedUnixMs)
+			pa.Reason = translateFreeTextVirtualPaths(ctx, pm, sessionRec.ProjectID, projectionDir, pa.Reason, pa.CreatedUnixMs)
+		}
+		seen[pa.GetApprovalId()] = struct{}{}
+		approvals = append(approvals, pa)
+	}
+
+	if sessionRec == nil || (sessionRec.SubSessionDepth == 0 && sessionRec.ParentSessionID == "") {
+		approvals = p.appendDirectChildPendingApprovals(ctx, sessionID, approvals, seen)
+	}
+	return approvals
+}
+
+func (p *DaemonCorePool) appendDirectChildPendingApprovals(
+	ctx context.Context,
+	parentSessionID string,
+	approvals []*corev1.PendingApproval,
+	seenApprovalIDs map[string]struct{},
+) []*corev1.PendingApproval {
+	children := p.listDirectChildSessions(ctx, parentSessionID)
+	if len(children) == 0 {
+		return approvals
+	}
+	pm := p.projectManager()
+	for _, child := range children {
+		if child == nil || child.SessionID == "" {
+			continue
+		}
+		var childApprovals []*contracts.ApprovalRecord
+		if p.approvals != nil {
+			if list, err := p.approvals.PendingForSession(ctx, child.SessionID); err == nil {
+				childApprovals = list
+			}
+		} else if p.store != nil {
+			if list, err := p.store.ListPendingApprovals(ctx, child.SessionID); err == nil {
+				childApprovals = list
+			}
+		}
+		if len(childApprovals) == 0 {
+			continue
+		}
+		childProjDir := ""
+		if pm != nil && child.ProjectID != "" {
+			if cd, cdErr := pm.GetProject(ctx, child.ProjectID); cdErr == nil && cd != nil && cd.Project != nil {
+				childProjDir = cd.Project.ProjectionDir
+			}
+			if childProjDir == "" {
+				childProjDir = child.EffectiveCWD
+			}
+		}
+		for _, ca := range childApprovals {
+			pa := ca.ToPendingProto()
+			if pa == nil {
+				continue
+			}
+			if _, dup := seenApprovalIDs[pa.GetApprovalId()]; dup {
+				continue
+			}
+			if pa.OriginSessionId == "" {
+				pa.OriginSessionId = child.SessionID
+			}
+			if pm != nil && child.ProjectID != "" {
+				pa.InputJson = translateJSONVirtualPaths(ctx, pm, child.ProjectID, childProjDir, pa.InputJson, pa.CreatedUnixMs)
+				pa.Reason = translateFreeTextVirtualPaths(ctx, pm, child.ProjectID, childProjDir, pa.Reason, pa.CreatedUnixMs)
+			}
+			seenApprovalIDs[pa.GetApprovalId()] = struct{}{}
+			approvals = append(approvals, pa)
+		}
+	}
+	sort.Slice(approvals, func(i, j int) bool {
+		return approvals[i].GetCreatedUnixMs() < approvals[j].GetCreatedUnixMs()
+	})
+	return approvals
+}
+
+func (p *DaemonCorePool) pushLiveFrameToParent(parentSessionID string, frame *corev1.SessionServerFrame) {
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" || frame == nil {
+		return
+	}
+	go func() {
+		p.mu.RLock()
+		parentActor := p.actors[parentSessionID]
+		p.mu.RUnlock()
+		if parentActor == nil {
+			return
+		}
+		pushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = parentActor.PushLiveFrame(pushCtx, frame)
+	}()
+}
+
+// cancelSessionMemoryApprovalWaiters 仅唤醒并清理指定会话在池内注册的各类内存工具审批等待器，
+// 绝不回调任何 Actor channel，可安全在 SessionActor 主循环回调中直接调用。
+func (p *DaemonCorePool) cancelSessionMemoryApprovalWaiters(sessionID, _ string) {
+	p.cancelSessionMountApprovals(sessionID)
+	p.cancelSessionSpawnApprovals(sessionID)
+	p.cancelSessionPluginApprovals(sessionID)
+	p.cancelSessionExternalMCPApprovals(sessionID)
+	if p.approvals != nil {
+		p.approvals.ClearSession(sessionID)
+	}
+}
+
+// cancelAllSessionPendingApprovals 统一终结指定会话在内存等待器与 SQLite/ApprovalBroker 中的全部挂起审批，
+// 并同步向子会话、直属父会话活流与全局 NoticeBus 广播 ApprovalResolved 清卡通知。
+func (p *DaemonCorePool) cancelAllSessionPendingApprovals(ctx context.Context, sessionID, reason string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "session cancelled"
+	}
+
+	// 1. 先唤醒并移除内存等待器，防止工具协程继续阻塞。
+	p.cancelSessionMountApprovals(sessionID)
+	p.cancelSessionSpawnApprovals(sessionID)
+	p.cancelSessionPluginApprovals(sessionID)
+	p.cancelSessionExternalMCPApprovals(sessionID)
+
+	if p.approvals == nil {
+		return
+	}
+
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+
+	pendingList, err := p.approvals.PendingForSession(cleanupCtx, sessionID)
+	if err != nil || len(pendingList) == 0 {
+		p.approvals.ClearSession(sessionID)
+		return
+	}
+
+	const canceledBy = "daemon_cancelled"
+	decision := contracts.ApprovalDecision{
+		Kind:   corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_DENY,
+		Reason: reason,
+	}
+	parentID, _, _ := p.resolveSessionLineage(cleanupCtx, sessionID)
+
+	p.mu.RLock()
+	actor := p.actors[sessionID]
+	p.mu.RUnlock()
+
+	nowMs := time.Now().UnixMilli()
+	for _, item := range pendingList {
+		if item == nil || item.ApprovalID == "" {
+			continue
+		}
+		resolvedRec, alreadyResolved, rErr := p.approvals.Resolve(cleanupCtx, sessionID, item.ApprovalID, decision, canceledBy)
+		if rErr != nil || alreadyResolved {
+			continue
+		}
+		if actor != nil {
+			if actor.NotifyExternalApprovalResolved(cleanupCtx, resolvedRec, item.ApprovalID, decision, canceledBy) == nil {
+				continue
+			}
+		}
+		// Actor 已不存在或已关闭时，直接同步广播父会话活流与全局 NoticeBus 清卡。
+		toolCallID := item.ToolCallID
+		turnID := item.TurnID
+		if resolvedRec != nil {
+			if resolvedRec.ToolCallID != "" {
+				toolCallID = resolvedRec.ToolCallID
+			}
+			if resolvedRec.TurnID != "" {
+				turnID = resolvedRec.TurnID
+			}
+		}
+		if parentID != "" {
+			p.pushLiveFrameToParent(parentID, &corev1.SessionServerFrame{
+				SessionId:       parentID,
+				Seq:             0,
+				TimestampUnixMs: nowMs,
+				TurnId:          turnID,
+				Event: &corev1.SessionServerFrame_ApprovalResolved{
+					ApprovalResolved: &corev1.ApprovalResolvedEvent{
+						ApprovalId:         item.ApprovalID,
+						ToolCallId:         toolCallID,
+						Decision:           decision.Kind,
+						Reason:             decision.Reason,
+						ResolvedByClientId: canceledBy,
+					},
+				},
+			})
+		}
+		if p.noticeBus != nil {
+			p.noticeBus.PublishApprovalResolved(&corev1.ApprovalResolvedNotice{
+				SessionId:          sessionID,
+				ApprovalId:         item.ApprovalID,
+				Decision:           decision.Kind,
+				ResolvedByClientId: canceledBy,
+			})
+		}
+	}
+	p.approvals.ClearSession(sessionID)
 }

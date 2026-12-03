@@ -55,26 +55,83 @@ func (s *memStore) GetSession(_ context.Context, sessionID string) (*contracts.S
 	return &cp, nil
 }
 
-func (s *memStore) ListSessions(_ context.Context, wsRoot string, limit, offset uint32) ([]*contracts.SessionRecord, uint32, error) {
+func (s *memStore) ListSessions(ctx context.Context, wsRoot string, limit, offset uint32) ([]*contracts.SessionRecord, uint32, error) {
+	return s.ListSessionsFiltered(ctx, contracts.ListSessionsFilter{
+		WorkspaceRoot: wsRoot,
+		Limit:         limit,
+		Offset:        offset,
+	})
+}
+
+func (s *memStore) ListSessionsFiltered(_ context.Context, filter contracts.ListSessionsFilter) ([]*contracts.SessionRecord, uint32, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var list []*contracts.SessionRecord
 	for _, r := range s.sessions {
-		if wsRoot != "" && r.WorkspaceRoot != wsRoot {
+		if filter.WorkspaceRoot != "" && r.WorkspaceRoot != filter.WorkspaceRoot {
 			continue
+		}
+		if filter.ProjectID != "" && r.ProjectID != filter.ProjectID {
+			continue
+		}
+		if filter.ParentSessionID != "" {
+			if r.ParentSessionID != filter.ParentSessionID {
+				continue
+			}
+		} else if !filter.IncludeSubsessions {
+			if r.SubSessionDepth != 0 || r.ParentSessionID != "" {
+				continue
+			}
 		}
 		cp := *r
 		list = append(list, &cp)
 	}
 	total := uint32(len(list))
-	if offset >= total {
+	if filter.Offset >= total {
 		return nil, total, nil
 	}
 	end := total
-	if limit > 0 && offset+limit < end {
-		end = offset + limit
+	if filter.Limit > 0 && filter.Offset+filter.Limit < end {
+		end = filter.Offset + filter.Limit
 	}
-	return list[offset:end], total, nil
+	return list[filter.Offset:end], total, nil
+}
+
+func (s *memStore) UpdateSessionSubSessionState(_ context.Context, sessionID, state string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok {
+		return contracts.ErrNotFound
+	}
+	rec.SubSessionState = state
+	return nil
+}
+
+func (s *memStore) ListChildSessions(_ context.Context, parentSessionID string) ([]*contracts.SessionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var list []*contracts.SessionRecord
+	for _, r := range s.sessions {
+		if r.ParentSessionID == parentSessionID {
+			cp := *r
+			list = append(list, &cp)
+		}
+	}
+	return list, nil
+}
+
+func (s *memStore) CountActiveChildSessions(_ context.Context, parentSessionID string) (uint32, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var count uint32
+	for _, r := range s.sessions {
+		if r.ParentSessionID == parentSessionID &&
+			(r.SubSessionState == contracts.SubSessionStateRunning || r.SubSessionState == contracts.SubSessionStateWaitingApproval) {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (s *memStore) UpdateSessionMeta(_ context.Context, rec *contracts.SessionRecord) error {
@@ -220,6 +277,14 @@ func (s *memStore) ResolveApproval(_ context.Context, approvalID string, decisio
 }
 
 func (s *memStore) ResolveApprovalForSession(_ context.Context, sessionID, approvalID string, decision contracts.ApprovalDecision, clientID string, resolvedUnixMs int64) (*contracts.ApprovalRecord, bool, error) {
+	return s.resolveApprovalMem(sessionID, false, approvalID, decision, clientID, resolvedUnixMs)
+}
+
+func (s *memStore) ResolveApprovalForSessionOrParent(_ context.Context, actingSessionID, approvalID string, decision contracts.ApprovalDecision, clientID string, resolvedUnixMs int64) (*contracts.ApprovalRecord, bool, error) {
+	return s.resolveApprovalMem(actingSessionID, true, approvalID, decision, clientID, resolvedUnixMs)
+}
+
+func (s *memStore) resolveApprovalMem(sessionID string, allowParent bool, approvalID string, decision contracts.ApprovalDecision, clientID string, resolvedUnixMs int64) (*contracts.ApprovalRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.approvals[approvalID]
@@ -227,7 +292,15 @@ func (s *memStore) ResolveApprovalForSession(_ context.Context, sessionID, appro
 		return nil, false, contracts.ErrNotFound
 	}
 	if sessionID != "" && rec.SessionID != sessionID {
-		return nil, false, contracts.ErrNotFound
+		authorized := false
+		if allowParent {
+			if child, exists := s.sessions[rec.SessionID]; exists && child.ParentSessionID == sessionID {
+				authorized = true
+			}
+		}
+		if !authorized {
+			return nil, false, contracts.ErrNotFound
+		}
 	}
 	if rec.Status == "resolved" {
 		cp := *rec

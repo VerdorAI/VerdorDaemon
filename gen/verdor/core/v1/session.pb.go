@@ -507,18 +507,21 @@ func (x *StoredMessage) GetCreatedUnixMs() int64 {
 }
 
 type PendingApproval struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	ApprovalId      string                 `protobuf:"bytes,1,opt,name=approval_id,json=approvalId,proto3" json:"approval_id,omitempty"`
-	SessionId       string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	TurnId          string                 `protobuf:"bytes,3,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
-	ToolCallId      string                 `protobuf:"bytes,4,opt,name=tool_call_id,json=toolCallId,proto3" json:"tool_call_id,omitempty"`
-	ToolName        string                 `protobuf:"bytes,5,opt,name=tool_name,json=toolName,proto3" json:"tool_name,omitempty"`
-	InputJson       string                 `protobuf:"bytes,6,opt,name=input_json,json=inputJson,proto3" json:"input_json,omitempty"`
-	Reason          string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
-	SupportsRewrite bool                   `protobuf:"varint,8,opt,name=supports_rewrite,json=supportsRewrite,proto3" json:"supports_rewrite,omitempty"`
-	CreatedUnixMs   int64                  `protobuf:"varint,9,opt,name=created_unix_ms,json=createdUnixMs,proto3" json:"created_unix_ms,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	ApprovalId         string                 `protobuf:"bytes,1,opt,name=approval_id,json=approvalId,proto3" json:"approval_id,omitempty"`
+	SessionId          string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	TurnId             string                 `protobuf:"bytes,3,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	ToolCallId         string                 `protobuf:"bytes,4,opt,name=tool_call_id,json=toolCallId,proto3" json:"tool_call_id,omitempty"`
+	ToolName           string                 `protobuf:"bytes,5,opt,name=tool_name,json=toolName,proto3" json:"tool_name,omitempty"`
+	InputJson          string                 `protobuf:"bytes,6,opt,name=input_json,json=inputJson,proto3" json:"input_json,omitempty"`
+	Reason             string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
+	SupportsRewrite    bool                   `protobuf:"varint,8,opt,name=supports_rewrite,json=supportsRewrite,proto3" json:"supports_rewrite,omitempty"`
+	CreatedUnixMs      int64                  `protobuf:"varint,9,opt,name=created_unix_ms,json=createdUnixMs,proto3" json:"created_unix_ms,omitempty"`
+	OriginSessionId    string                 `protobuf:"bytes,10,opt,name=origin_session_id,json=originSessionId,proto3" json:"origin_session_id,omitempty"`
+	SyncProjectIds     []string               `protobuf:"bytes,11,rep,name=sync_project_ids,json=syncProjectIds,proto3" json:"sync_project_ids,omitempty"`
+	ExpandsParentScope bool                   `protobuf:"varint,12,opt,name=expands_parent_scope,json=expandsParentScope,proto3" json:"expands_parent_scope,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *PendingApproval) Reset() {
@@ -614,6 +617,27 @@ func (x *PendingApproval) GetCreatedUnixMs() int64 {
 	return 0
 }
 
+func (x *PendingApproval) GetOriginSessionId() string {
+	if x != nil {
+		return x.OriginSessionId
+	}
+	return ""
+}
+
+func (x *PendingApproval) GetSyncProjectIds() []string {
+	if x != nil {
+		return x.SyncProjectIds
+	}
+	return nil
+}
+
+func (x *PendingApproval) GetExpandsParentScope() bool {
+	if x != nil {
+		return x.ExpandsParentScope
+	}
+	return false
+}
+
 type SessionSummary struct {
 	state               protoimpl.MessageState   `protogen:"open.v1"`
 	SessionId           string                   `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
@@ -637,6 +661,10 @@ type SessionSummary struct {
 	ProjectId           string                   `protobuf:"bytes,19,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
 	ProjectHash         string                   `protobuf:"bytes,20,opt,name=project_hash,json=projectHash,proto3" json:"project_hash,omitempty"`
 	MountedRepos        []*ProjectMount          `protobuf:"bytes,21,rep,name=mounted_repos,json=mountedRepos,proto3" json:"mounted_repos,omitempty"`
+	ParentSessionId     string                   `protobuf:"bytes,22,opt,name=parent_session_id,json=parentSessionId,proto3" json:"parent_session_id,omitempty"`
+	SubsessionDepth     uint32                   `protobuf:"varint,23,opt,name=subsession_depth,json=subsessionDepth,proto3" json:"subsession_depth,omitempty"`
+	SubsessionState     string                   `protobuf:"bytes,24,opt,name=subsession_state,json=subsessionState,proto3" json:"subsession_state,omitempty"`
+	SpawnPurpose        string                   `protobuf:"bytes,25,opt,name=spawn_purpose,json=spawnPurpose,proto3" json:"spawn_purpose,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -818,20 +846,50 @@ func (x *SessionSummary) GetMountedRepos() []*ProjectMount {
 	return nil
 }
 
+func (x *SessionSummary) GetParentSessionId() string {
+	if x != nil {
+		return x.ParentSessionId
+	}
+	return ""
+}
+
+func (x *SessionSummary) GetSubsessionDepth() uint32 {
+	if x != nil {
+		return x.SubsessionDepth
+	}
+	return 0
+}
+
+func (x *SessionSummary) GetSubsessionState() string {
+	if x != nil {
+		return x.SubsessionState
+	}
+	return ""
+}
+
+func (x *SessionSummary) GetSpawnPurpose() string {
+	if x != nil {
+		return x.SpawnPurpose
+	}
+	return ""
+}
+
 type CreateSessionRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceRoot  string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
-	HarnessKind    HarnessKind            `protobuf:"varint,2,opt,name=harness_kind,json=harnessKind,proto3,enum=verdor.core.v1.HarnessKind" json:"harness_kind,omitempty"`
-	Title          string                 `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
-	WorktreeMode   WorktreeMode           `protobuf:"varint,4,opt,name=worktree_mode,json=worktreeMode,proto3,enum=verdor.core.v1.WorktreeMode" json:"worktree_mode,omitempty"`
-	WorktreeBranch string                 `protobuf:"bytes,5,opt,name=worktree_branch,json=worktreeBranch,proto3" json:"worktree_branch,omitempty"`
-	ModelProvider  string                 `protobuf:"bytes,6,opt,name=model_provider,json=modelProvider,proto3" json:"model_provider,omitempty"`
-	ModelId        string                 `protobuf:"bytes,7,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
-	HarnessOptions map[string]string      `protobuf:"bytes,8,rep,name=harness_options,json=harnessOptions,proto3" json:"harness_options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	ProjectId      string                 `protobuf:"bytes,9,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
-	RepoIds        []string               `protobuf:"bytes,10,rep,name=repo_ids,json=repoIds,proto3" json:"repo_ids,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceRoot   string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	HarnessKind     HarnessKind            `protobuf:"varint,2,opt,name=harness_kind,json=harnessKind,proto3,enum=verdor.core.v1.HarnessKind" json:"harness_kind,omitempty"`
+	Title           string                 `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
+	WorktreeMode    WorktreeMode           `protobuf:"varint,4,opt,name=worktree_mode,json=worktreeMode,proto3,enum=verdor.core.v1.WorktreeMode" json:"worktree_mode,omitempty"`
+	WorktreeBranch  string                 `protobuf:"bytes,5,opt,name=worktree_branch,json=worktreeBranch,proto3" json:"worktree_branch,omitempty"`
+	ModelProvider   string                 `protobuf:"bytes,6,opt,name=model_provider,json=modelProvider,proto3" json:"model_provider,omitempty"`
+	ModelId         string                 `protobuf:"bytes,7,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	HarnessOptions  map[string]string      `protobuf:"bytes,8,rep,name=harness_options,json=harnessOptions,proto3" json:"harness_options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ProjectId       string                 `protobuf:"bytes,9,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	RepoIds         []string               `protobuf:"bytes,10,rep,name=repo_ids,json=repoIds,proto3" json:"repo_ids,omitempty"`
+	ParentSessionId string                 `protobuf:"bytes,11,opt,name=parent_session_id,json=parentSessionId,proto3" json:"parent_session_id,omitempty"`
+	SpawnPurpose    string                 `protobuf:"bytes,12,opt,name=spawn_purpose,json=spawnPurpose,proto3" json:"spawn_purpose,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *CreateSessionRequest) Reset() {
@@ -934,6 +992,20 @@ func (x *CreateSessionRequest) GetRepoIds() []string {
 	return nil
 }
 
+func (x *CreateSessionRequest) GetParentSessionId() string {
+	if x != nil {
+		return x.ParentSessionId
+	}
+	return ""
+}
+
+func (x *CreateSessionRequest) GetSpawnPurpose() string {
+	if x != nil {
+		return x.SpawnPurpose
+	}
+	return ""
+}
+
 type CreateSessionResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Session       *SessionSummary        `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
@@ -979,13 +1051,15 @@ func (x *CreateSessionResponse) GetSession() *SessionSummary {
 }
 
 type ListSessionsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceRoot string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
-	Limit         uint32                 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
-	Offset        uint32                 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
-	ProjectId     string                 `protobuf:"bytes,4,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceRoot      string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	Limit              uint32                 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	Offset             uint32                 `protobuf:"varint,3,opt,name=offset,proto3" json:"offset,omitempty"`
+	ProjectId          string                 `protobuf:"bytes,4,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	ParentSessionId    string                 `protobuf:"bytes,5,opt,name=parent_session_id,json=parentSessionId,proto3" json:"parent_session_id,omitempty"`
+	IncludeSubsessions bool                   `protobuf:"varint,6,opt,name=include_subsessions,json=includeSubsessions,proto3" json:"include_subsessions,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ListSessionsRequest) Reset() {
@@ -1044,6 +1118,20 @@ func (x *ListSessionsRequest) GetProjectId() string {
 		return x.ProjectId
 	}
 	return ""
+}
+
+func (x *ListSessionsRequest) GetParentSessionId() string {
+	if x != nil {
+		return x.ParentSessionId
+	}
+	return ""
+}
+
+func (x *ListSessionsRequest) GetIncludeSubsessions() bool {
+	if x != nil {
+		return x.IncludeSubsessions
+	}
+	return false
 }
 
 type ListSessionsResponse struct {
@@ -3541,7 +3629,7 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x04role\x18\x04 \x01(\x0e2\x1b.verdor.core.v1.MessageRoleR\x04role\x124\n" +
 	"\x06blocks\x18\x05 \x03(\v2\x1c.verdor.core.v1.ContentBlockR\x06blocks\x12\x10\n" +
 	"\x03seq\x18\x06 \x01(\x04R\x03seq\x12&\n" +
-	"\x0fcreated_unix_ms\x18\a \x01(\x03R\rcreatedUnixMs\"\xb3\x02\n" +
+	"\x0fcreated_unix_ms\x18\a \x01(\x03R\rcreatedUnixMs\"\xbb\x03\n" +
 	"\x0fPendingApproval\x12\x1f\n" +
 	"\vapproval_id\x18\x01 \x01(\tR\n" +
 	"approvalId\x12\x1d\n" +
@@ -3555,7 +3643,11 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"input_json\x18\x06 \x01(\tR\tinputJson\x12\x16\n" +
 	"\x06reason\x18\a \x01(\tR\x06reason\x12)\n" +
 	"\x10supports_rewrite\x18\b \x01(\bR\x0fsupportsRewrite\x12&\n" +
-	"\x0fcreated_unix_ms\x18\t \x01(\x03R\rcreatedUnixMs\"\xb3\a\n" +
+	"\x0fcreated_unix_ms\x18\t \x01(\x03R\rcreatedUnixMs\x12*\n" +
+	"\x11origin_session_id\x18\n" +
+	" \x01(\tR\x0foriginSessionId\x12(\n" +
+	"\x10sync_project_ids\x18\v \x03(\tR\x0esyncProjectIds\x120\n" +
+	"\x14expands_parent_scope\x18\f \x01(\bR\x12expandsParentScope\"\xda\b\n" +
 	"\x0eSessionSummary\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x14\n" +
@@ -3583,7 +3675,11 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\n" +
 	"project_id\x18\x13 \x01(\tR\tprojectId\x12!\n" +
 	"\fproject_hash\x18\x14 \x01(\tR\vprojectHash\x12A\n" +
-	"\rmounted_repos\x18\x15 \x03(\v2\x1c.verdor.core.v1.ProjectMountR\fmountedRepos\"\xa1\x04\n" +
+	"\rmounted_repos\x18\x15 \x03(\v2\x1c.verdor.core.v1.ProjectMountR\fmountedRepos\x12*\n" +
+	"\x11parent_session_id\x18\x16 \x01(\tR\x0fparentSessionId\x12)\n" +
+	"\x10subsession_depth\x18\x17 \x01(\rR\x0fsubsessionDepth\x12)\n" +
+	"\x10subsession_state\x18\x18 \x01(\tR\x0fsubsessionState\x12#\n" +
+	"\rspawn_purpose\x18\x19 \x01(\tR\fspawnPurpose\"\xf2\x04\n" +
 	"\x14CreateSessionRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12>\n" +
 	"\fharness_kind\x18\x02 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\vharnessKind\x12\x14\n" +
@@ -3596,18 +3692,22 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\n" +
 	"project_id\x18\t \x01(\tR\tprojectId\x12\x19\n" +
 	"\brepo_ids\x18\n" +
-	" \x03(\tR\arepoIds\x1aA\n" +
+	" \x03(\tR\arepoIds\x12*\n" +
+	"\x11parent_session_id\x18\v \x01(\tR\x0fparentSessionId\x12#\n" +
+	"\rspawn_purpose\x18\f \x01(\tR\fspawnPurpose\x1aA\n" +
 	"\x13HarnessOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"Q\n" +
 	"\x15CreateSessionResponse\x128\n" +
-	"\asession\x18\x01 \x01(\v2\x1e.verdor.core.v1.SessionSummaryR\asession\"\x89\x01\n" +
+	"\asession\x18\x01 \x01(\v2\x1e.verdor.core.v1.SessionSummaryR\asession\"\xe6\x01\n" +
 	"\x13ListSessionsRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12\x14\n" +
 	"\x05limit\x18\x02 \x01(\rR\x05limit\x12\x16\n" +
 	"\x06offset\x18\x03 \x01(\rR\x06offset\x12\x1d\n" +
 	"\n" +
-	"project_id\x18\x04 \x01(\tR\tprojectId\"h\n" +
+	"project_id\x18\x04 \x01(\tR\tprojectId\x12*\n" +
+	"\x11parent_session_id\x18\x05 \x01(\tR\x0fparentSessionId\x12/\n" +
+	"\x13include_subsessions\x18\x06 \x01(\bR\x12includeSubsessions\"h\n" +
 	"\x14ListSessionsResponse\x12:\n" +
 	"\bsessions\x18\x01 \x03(\v2\x1e.verdor.core.v1.SessionSummaryR\bsessions\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\rR\x05total\"h\n" +

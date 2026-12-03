@@ -50,14 +50,16 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO sessions (
-	session_id, project_id, title, workspace_root, effective_cwd, worktree_path, worktree_branch,
+	session_id, project_id, parent_session_id, subsession_depth, subsession_state, spawn_purpose,
+	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, harness_capabilities_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_cost_usd,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		rec.SessionID, strings.TrimSpace(rec.ProjectID), rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
+		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
 		int32(rec.HarnessKind), capsJSON, rec.ExternalSessionID,
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
 		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount),
@@ -82,25 +84,46 @@ func (s *SQLiteStore) GetSession(ctx context.Context, sessionID string) (*contra
 	return querySessionRow(ctx, s.sqlDB, sessionID)
 }
 
-// ListSessions 按 updated_unix_ms 降序、created_unix_ms 降序分页列举受管会话。
-// 当 workspaceRoot 非空时仅筛选对应工作区下的会话；limit 为 0 时返回自 offset 起全部匹配记录，
-// 并同时返回未分页前的匹配总行数。
+// ListSessions 按 updated_unix_ms 降序、created_unix_ms 降序分页列举顶层受管会话。
+// 当 workspaceRoot 非空时仅筛选对应工作区下的会话；默认不包含 SubSession（等价于 ListSessionsFiltered）。
 func (s *SQLiteStore) ListSessions(ctx context.Context, workspaceRoot string, limit, offset uint32) ([]*contracts.SessionRecord, uint32, error) {
+	return s.ListSessionsFiltered(ctx, contracts.ListSessionsFilter{
+		WorkspaceRoot: workspaceRoot,
+		Limit:         limit,
+		Offset:        offset,
+	})
+}
+
+// ListSessionsFiltered 按多维度过滤条件分页列举受管会话并返回匹配总行数。
+// 当 ParentSessionID 非空时返回该父会话派生的子会话；否则若 IncludeSubsessions 为 false，仅返回顶层会话。
+func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts.ListSessionsFilter) ([]*contracts.SessionRecord, uint32, error) {
 	var (
-		countSQL string
-		listSQL  string
-		args     []any
+		clauses []string
+		args    []any
 	)
 
-	ws := strings.TrimSpace(workspaceRoot)
-	if ws != "" {
-		countSQL = `SELECT COUNT(*) FROM sessions WHERE workspace_root = ?`
-		listSQL = selectSessionColumns + ` FROM sessions WHERE workspace_root = ? ORDER BY updated_unix_ms DESC, created_unix_ms DESC`
+	if ws := strings.TrimSpace(filter.WorkspaceRoot); ws != "" {
+		clauses = append(clauses, `workspace_root = ?`)
 		args = append(args, ws)
-	} else {
-		countSQL = `SELECT COUNT(*) FROM sessions`
-		listSQL = selectSessionColumns + ` FROM sessions ORDER BY updated_unix_ms DESC, created_unix_ms DESC`
 	}
+	if pid := strings.TrimSpace(filter.ProjectID); pid != "" {
+		clauses = append(clauses, `project_id = ?`)
+		args = append(args, pid)
+	}
+	if parentID := strings.TrimSpace(filter.ParentSessionID); parentID != "" {
+		clauses = append(clauses, `parent_session_id = ?`)
+		args = append(args, parentID)
+	} else if !filter.IncludeSubsessions {
+		clauses = append(clauses, `subsession_depth = 0 AND parent_session_id = ''`)
+	}
+
+	whereSQL := ""
+	if len(clauses) > 0 {
+		whereSQL = " WHERE " + strings.Join(clauses, " AND ")
+	}
+
+	countSQL := `SELECT COUNT(*) FROM sessions` + whereSQL
+	listSQL := selectSessionColumns + ` FROM sessions` + whereSQL + ` ORDER BY updated_unix_ms DESC, created_unix_ms DESC`
 
 	var total int64
 	if err := s.sqlDB.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
@@ -108,12 +131,12 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, workspaceRoot string, li
 	}
 
 	queryArgs := append([]any(nil), args...)
-	if limit > 0 {
+	if filter.Limit > 0 {
 		listSQL += ` LIMIT ? OFFSET ?`
-		queryArgs = append(queryArgs, limit, offset)
-	} else if offset > 0 {
+		queryArgs = append(queryArgs, filter.Limit, filter.Offset)
+	} else if filter.Offset > 0 {
 		listSQL += ` LIMIT -1 OFFSET ?`
-		queryArgs = append(queryArgs, offset)
+		queryArgs = append(queryArgs, filter.Offset)
 	}
 
 	rows, err := s.sqlDB.QueryContext(ctx, listSQL, queryArgs...)
@@ -158,6 +181,7 @@ func (s *SQLiteStore) UpdateSessionMeta(ctx context.Context, rec *contracts.Sess
 	res, err := s.sqlDB.ExecContext(ctx, `
 UPDATE sessions SET
 	project_id = CASE WHEN ? != '' THEN ? ELSE project_id END,
+	subsession_state = CASE WHEN ? != '' THEN ? ELSE subsession_state END,
 	title = ?,
 	effective_cwd = ?,
 	worktree_path = ?,
@@ -178,6 +202,8 @@ UPDATE sessions SET
 WHERE session_id = ?`,
 		strings.TrimSpace(rec.ProjectID),
 		strings.TrimSpace(rec.ProjectID),
+		strings.TrimSpace(rec.SubSessionState),
+		strings.TrimSpace(rec.SubSessionState),
 		rec.Title,
 		rec.EffectiveCWD,
 		rec.WorktreePath,
@@ -208,6 +234,90 @@ WHERE session_id = ?`,
 		return fmt.Errorf("%w: session %q", contracts.ErrNotFound, rec.SessionID)
 	}
 	return nil
+}
+
+// UpdateSessionSubSessionState 更新指定子会话的运行态字段（如 running / waiting_approval / completed / failed / cancelled）。
+// 当 sessionID 为空时返回 [contracts.ErrInvalidArgument]；目标不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) UpdateSessionSubSessionState(ctx context.Context, sessionID, state string) error {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.sqlDB.ExecContext(
+		ctx,
+		`UPDATE sessions SET subsession_state = ?, updated_unix_ms = ? WHERE session_id = ?`,
+		strings.TrimSpace(state),
+		time.Now().UnixMilli(),
+		sid,
+	)
+	if err != nil {
+		return fmt.Errorf("update subsession state %q: %w", sid, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: session %q", contracts.ErrNotFound, sid)
+	}
+	return nil
+}
+
+// ListChildSessions 按 created_unix_ms 降序列举指定父会话派生的全部子会话。
+// 当 parentSessionID 为空时返回 [contracts.ErrInvalidArgument]。
+func (s *SQLiteStore) ListChildSessions(ctx context.Context, parentSessionID string) ([]*contracts.SessionRecord, error) {
+	pid := strings.TrimSpace(parentSessionID)
+	if pid == "" {
+		return nil, fmt.Errorf("%w: parent_session_id is required", contracts.ErrInvalidArgument)
+	}
+
+	rows, err := s.sqlDB.QueryContext(
+		ctx,
+		selectSessionColumns+` FROM sessions WHERE parent_session_id = ? ORDER BY created_unix_ms DESC`,
+		pid,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list child sessions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.SessionRecord
+	for rows.Next() {
+		rec, scanErr := scanSessionRecord(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate child sessions: %w", err)
+	}
+	return out, nil
+}
+
+// CountActiveChildSessions 统计指定父会话下处于活跃运行态（running 或 waiting_approval）的子会话数量。
+// 当 parentSessionID 为空时返回 [contracts.ErrInvalidArgument]。
+func (s *SQLiteStore) CountActiveChildSessions(ctx context.Context, parentSessionID string) (uint32, error) {
+	pid := strings.TrimSpace(parentSessionID)
+	if pid == "" {
+		return 0, fmt.Errorf("%w: parent_session_id is required", contracts.ErrInvalidArgument)
+	}
+
+	var count int64
+	if err := s.sqlDB.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sessions WHERE parent_session_id = ? AND subsession_state IN (?, ?)`,
+		pid,
+		contracts.SubSessionStateRunning,
+		contracts.SubSessionStateWaitingApproval,
+	).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count active child sessions: %w", err)
+	}
+	return uint32(count), nil
 }
 
 // ListSessionsByProject 按 updated_unix_ms 降序、created_unix_ms 降序分页列举绑定指定虚拟项目的受管会话。
@@ -282,7 +392,8 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error
 // ==============================
 
 const selectSessionColumns = `SELECT
-	session_id, project_id, title, workspace_root, effective_cwd, worktree_path, worktree_branch,
+	session_id, project_id, parent_session_id, subsession_depth, subsession_state, spawn_purpose,
+	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, harness_capabilities_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
@@ -318,6 +429,7 @@ func querySessionRow(ctx context.Context, q queryRower, sessionID string) (*cont
 func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	var (
 		rec             contracts.SessionRecord
+		subDepth        int64
 		harnessKind     int32
 		capsJSON        string
 		instSource      int32
@@ -331,7 +443,8 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		usageCacheWrite int64
 	)
 	err := s.Scan(
-		&rec.SessionID, &rec.ProjectID, &rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
+		&rec.SessionID, &rec.ProjectID, &rec.ParentSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
+		&rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
 		&harnessKind, &capsJSON, &rec.ExternalSessionID,
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
 		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount,
@@ -341,6 +454,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	rec.SubSessionDepth = uint32(subDepth)
 	rec.HarnessKind = corev1.HarnessKind(harnessKind)
 	rec.Instruction.Source = corev1.InstructionSource(instSource)
 	rec.Instruction.ByteSize = uint64(instByteSize)

@@ -190,6 +190,24 @@ CREATE INDEX IF NOT EXISTS idx_sessions_project_updated
 	ON sessions(project_id, updated_unix_ms DESC);
 `,
 	},
+	{
+		version: 4,
+		name:    "subsession_lineage",
+		sql: `
+ALTER TABLE sessions ADD COLUMN parent_session_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN subsession_depth  INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN subsession_state  TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN spawn_purpose     TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS idx_sessions_parent_created
+	ON sessions(parent_session_id, created_unix_ms DESC)
+	WHERE parent_session_id != '';
+
+ALTER TABLE approvals ADD COLUMN origin_session_id       TEXT NOT NULL DEFAULT '';
+ALTER TABLE approvals ADD COLUMN scope_sync_targets_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE approvals ADD COLUMN expands_parent_scope    INTEGER NOT NULL DEFAULT 0;
+`,
+	},
 }
 
 // ==============================

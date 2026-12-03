@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -247,6 +248,22 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			})
 		}
 
+		if a.parentSessionID != "" {
+			nextSubState := contracts.SubSessionStateCompleted
+			switch finalStatus {
+			case corev1.TurnStatus_TURN_STATUS_FAILED:
+				nextSubState = contracts.SubSessionStateFailed
+			case corev1.TurnStatus_TURN_STATUS_ABORTED:
+				nextSubState = contracts.SubSessionStateCancelled
+			}
+			a.session.SubSessionState = nextSubState
+			a.SetSubSessionState(nextSubState)
+			if a.onSubSessionStateChanged != nil {
+				summary := extractSubSessionOutcomeSummary(assistantMsg, ev.ErrorMessage)
+				a.onSubSessionStateChanged(a.sessionID, a.parentSessionID, nextSubState, a.session.Title, summary)
+			}
+		}
+
 	case contracts.CanonicalEventSystemNotice:
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -271,6 +288,9 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 	if rec.SessionID == "" {
 		rec.SessionID = a.sessionID
 	}
+	if rec.OriginSessionID == "" && a.parentSessionID != "" {
+		rec.OriginSessionID = a.sessionID
+	}
 	if rec.TurnID == "" {
 		rec.TurnID = a.session.ActiveTurnID
 	}
@@ -282,29 +302,112 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 			return err
 		}
 	}
+	pendingProto := rec.ToPendingProto()
 	frame := &corev1.SessionServerFrame{
 		SessionId:       a.sessionID,
 		TimestampUnixMs: rec.CreatedUnixMs,
 		TurnId:          rec.TurnID,
 		Event: &corev1.SessionServerFrame_ApprovalRequested{
 			ApprovalRequested: &corev1.ApprovalRequestedEvent{
-				Approval: rec.ToPendingProto(),
+				Approval: pendingProto,
 			},
 		},
 	}
 	if _, err := a.persistAndFanout(ctx, "approval_requested", frame, nil, nil); err != nil {
 		return err
 	}
-	if a.noticeBus != nil {
-		a.noticeBus.PublishApprovalPending(&corev1.ApprovalPendingNotice{
-			SessionId:  a.sessionID,
-			ApprovalId: rec.ApprovalID,
-			ToolCallId: rec.ToolCallID,
-			ToolName:   rec.ToolName,
-			Summary:    rec.Reason,
+	if a.parentSessionID != "" && a.onSubSessionApprovalRequested != nil {
+		parentApproval := proto.Clone(pendingProto).(*corev1.PendingApproval)
+		if parentApproval.OriginSessionId == "" {
+			parentApproval.OriginSessionId = a.sessionID
+		}
+		if a.projects != nil && a.session.ProjectID != "" {
+			projDir := a.currentProjectionDir()
+			parentApproval.InputJson = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, projDir, parentApproval.InputJson, parentApproval.CreatedUnixMs)
+			parentApproval.Reason = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, projDir, parentApproval.Reason, parentApproval.CreatedUnixMs)
+		}
+		a.onSubSessionApprovalRequested(a.parentSessionID, &corev1.SessionServerFrame{
+			SessionId:       a.parentSessionID,
+			Seq:             0,
+			TimestampUnixMs: rec.CreatedUnixMs,
+			TurnId:          rec.TurnID,
+			Event: &corev1.SessionServerFrame_ApprovalRequested{
+				ApprovalRequested: &corev1.ApprovalRequestedEvent{
+					Approval: parentApproval,
+				},
+			},
 		})
 	}
+	if a.noticeBus != nil {
+		originID := rec.OriginSessionID
+		if originID == "" && a.parentSessionID != "" {
+			originID = a.sessionID
+		}
+		a.noticeBus.PublishApprovalPending(&corev1.ApprovalPendingNotice{
+			SessionId:          a.sessionID,
+			ApprovalId:         rec.ApprovalID,
+			ToolCallId:         rec.ToolCallID,
+			ToolName:           rec.ToolName,
+			Summary:            rec.Reason,
+			OriginSessionId:    originID,
+			ParentSessionId:    a.parentSessionID,
+			ExpandsParentScope: rec.ExpandsParentScope,
+		})
+	}
+	if a.parentSessionID != "" && a.SubSessionState() != contracts.SubSessionStateWaitingApproval {
+		a.session.SubSessionState = contracts.SubSessionStateWaitingApproval
+		a.SetSubSessionState(contracts.SubSessionStateWaitingApproval)
+		if a.onSubSessionStateChanged != nil {
+			a.onSubSessionStateChanged(a.sessionID, a.parentSessionID, contracts.SubSessionStateWaitingApproval, a.session.Title, "")
+		}
+	}
 	return nil
+}
+
+func (a *SessionActor) handleDeliverSystemNotice(req systemNoticeReq) error {
+	nowMs := time.Now().UnixMilli()
+	level := strings.TrimSpace(req.level)
+	if level == "" {
+		level = "info"
+	}
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          a.session.ActiveTurnID,
+		Event: &corev1.SessionServerFrame_SystemNotice{
+			SystemNotice: &corev1.SystemNoticeEvent{
+				Level:   level,
+				Code:    req.code,
+				Message: req.message,
+			},
+		},
+	}
+	_, err := a.persistAndFanout(req.ctx, "system_notice", frame, nil, nil)
+	return err
+}
+
+func extractSubSessionOutcomeSummary(msg *contracts.StoredMessage, errMsg string) string {
+	var parts []string
+	if msg != nil {
+		for _, blk := range msg.Blocks {
+			if blk == nil {
+				continue
+			}
+			if txt := blk.GetText(); txt != nil && strings.TrimSpace(txt.GetText()) != "" {
+				parts = append(parts, strings.TrimSpace(txt.GetText()))
+			}
+		}
+	}
+	joined := strings.TrimSpace(strings.Join(parts, "\n"))
+	if joined == "" && strings.TrimSpace(errMsg) != "" {
+		joined = strings.TrimSpace(errMsg)
+	}
+	runes := []rune(joined)
+	const maxRunes = 240
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes-3]) + "..."
+	}
+	return joined
 }
 
 func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolvedReq) error {
@@ -334,6 +437,24 @@ func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolv
 	}
 	if _, err := a.persistAndFanout(req.ctx, "approval_resolved", frame, nil, nil); err != nil {
 		return err
+	}
+	if a.parentSessionID != "" && !req.skipParentForward && a.onSubSessionApprovalResolved != nil {
+		a.onSubSessionApprovalResolved(a.parentSessionID, &corev1.SessionServerFrame{
+			SessionId:       a.parentSessionID,
+			Seq:             0,
+			TimestampUnixMs: nowMs,
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_ApprovalResolved{
+				ApprovalResolved: &corev1.ApprovalResolvedEvent{
+					ApprovalId:         req.approvalID,
+					ToolCallId:         toolCallID,
+					Decision:           req.decision.Kind,
+					UpdatedInputJson:   req.decision.UpdatedInputJSON,
+					Reason:             req.decision.Reason,
+					ResolvedByClientId: req.clientID,
+				},
+			},
+		})
 	}
 	if a.noticeBus != nil {
 		a.noticeBus.PublishApprovalResolved(&corev1.ApprovalResolvedNotice{

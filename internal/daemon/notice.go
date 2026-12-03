@@ -104,6 +104,8 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_WorkspaceFsChanged{WorkspaceFsChanged: p}
 	case *corev1.ProjectTopologyChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_ProjectTopologyChanged{ProjectTopologyChanged: p}
+	case *corev1.SubSessionChangedNotice:
+		frame.Payload = &corev1.NoticeFrame_SubSessionChanged{SubSessionChanged: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:
@@ -221,6 +223,13 @@ func (b *NoticeBus) PublishProjectTopologyChanged(
 		ActiveWorktreeBranch: activeWorktreeBranch,
 		LayoutMode:           layoutMode,
 	})
+}
+
+// PublishSubSessionChanged 广播单层派生子会话的创建、状态迁移、联动扩权、中止或删除通知；b 或 n 为 nil 时忽略。
+func (b *NoticeBus) PublishSubSessionChanged(n *corev1.SubSessionChangedNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
 }
 
 // WatchNotices 实现 [corev1.NoticeServiceServer] 流式订阅接口，以单写者循环推送心跳、重放历史与实时通知。

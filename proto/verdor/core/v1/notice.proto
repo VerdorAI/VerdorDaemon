@@ -32,6 +32,7 @@ message NoticeFrame {
     PluginViewPatchedNotice plugin_view_patched = 18;
     WorkspaceFsChangedNotice workspace_fs_changed = 19;
     ProjectTopologyChangedNotice project_topology_changed = 20;
+    SubSessionChangedNotice sub_session_changed = 21;
   }
 }
 
@@ -53,6 +54,9 @@ message ApprovalPendingNotice {
   string tool_call_id = 3;
   string tool_name = 4;
   string summary = 5;
+  string origin_session_id = 6;
+  string parent_session_id = 7;
+  bool expands_parent_scope = 8;
 }
 
 message ApprovalResolvedNotice {
@@ -121,4 +125,12 @@ message ProjectTopologyChangedNotice {
   string active_target_path = 5;
   string active_worktree_branch = 6;
   string layout_mode = 7;
+}
+
+message SubSessionChangedNotice {
+  string session_id = 1;
+  string parent_session_id = 2;
+  string action = 3;           // "spawned" | "state_changed" | "scope_expanded" | "cancelled" | "deleted"
+  string subsession_state = 4; // "running" | "waiting_approval" | "completed" | "failed" | "cancelled"
+  string title = 5;
 }

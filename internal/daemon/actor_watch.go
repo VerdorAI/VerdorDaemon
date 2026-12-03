@@ -156,7 +156,9 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 
 func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 	var pending []*corev1.PendingApproval
-	if a.approvals != nil {
+	if a.onListPendingApprovals != nil {
+		pending = a.onListPendingApprovals(req.ctx, a.sessionID)
+	} else if a.approvals != nil {
 		if list, err := a.approvals.PendingForSession(req.ctx, a.sessionID); err == nil {
 			for _, p := range list {
 				pending = append(pending, p.ToPendingProto())

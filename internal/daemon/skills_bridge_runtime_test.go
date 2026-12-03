@@ -463,8 +463,8 @@ func TestPoolSessionSkillsMCPBridgeLifecycleAndDeltaInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("adapter.ListTools: %v", err)
 	}
-	if len(tools) != 3 {
-		t.Fatalf("expected 3 tools (request_project_mount + 2 plugin tools), got %+v", tools)
+	if len(tools) != 7 {
+		t.Fatalf("expected 7 tools (request_project_mount + 4 subsession tools + 2 plugin tools), got %+v", tools)
 	}
 
 	// 1) 免审批插件工具直通执行。

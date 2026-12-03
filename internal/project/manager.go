@@ -177,12 +177,52 @@ func (m *Manager) UpdateRegisteredRepo(ctx context.Context, req contracts.Update
 }
 
 // UnregisterRepo 从项目库白名单移除指定条目；若目标不存在则返回 (false, nil)。
-// 该操作不修改既有虚拟项目挂载与历史修订记录，以保障历史路径回放完整。
+// 若任意未归档虚拟项目（父或子）仍持有该仓库的 active 挂载，返回 [contracts.ErrPreconditionFailed]，
+// 提示先卸载活跃挂载再移出项目库，防止留下活跃子授权或孤儿引用。
 func (m *Manager) UnregisterRepo(ctx context.Context, repoID string) (bool, error) {
 	repoID = strings.TrimSpace(repoID)
 	if repoID == "" {
 		return false, fmt.Errorf("%w: repo_id is required", contracts.ErrInvalidArgument)
 	}
+
+	m.topoMu.Lock()
+	defer m.topoMu.Unlock()
+
+	repo, err := m.store.GetRegisteredRepo(ctx, repoID)
+	if err != nil {
+		if errors.Is(err, contracts.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	activeMounts, err := m.store.ListActiveProjectMounts(ctx)
+	if err != nil {
+		return false, err
+	}
+	originNormKey := normalizeRepoOriginKey(repo)
+	for _, mt := range activeMounts {
+		if mt == nil || mt.Status != contracts.MountStatusActive {
+			continue
+		}
+		if !mountMatchesRepo(mt, repo.RepoID, originNormKey, repo.OriginRootPath) {
+			continue
+		}
+		proj, pErr := m.store.GetProject(ctx, mt.ProjectID)
+		if pErr != nil {
+			if errors.Is(pErr, contracts.ErrNotFound) {
+				continue
+			}
+			return false, pErr
+		}
+		if proj != nil && proj.ArchivedUnixMs == 0 {
+			return false, fmt.Errorf(
+				"%w: repo %q still has active mount %q in project %q; detach active mounts before unregistering",
+				contracts.ErrPreconditionFailed, repoID, mt.MountID, mt.ProjectID,
+			)
+		}
+	}
+
 	if err := m.store.DeleteRegisteredRepo(ctx, repoID); err != nil {
 		if errors.Is(err, contracts.ErrNotFound) {
 			return false, nil
@@ -372,9 +412,11 @@ func (m *Manager) AttachProjectMount(ctx context.Context, req contracts.AttachPr
 
 	mounts, err := m.store.ListProjectMounts(ctx, proj.ProjectID, false)
 	if err != nil {
+		m.rollbackAttachedMountLocked(ctx, proj, mount)
 		return nil, nil, err
 	}
 	if err := m.syncProjectLayoutAndSnapshotLocked(ctx, proj, mounts); err != nil {
+		m.rollbackAttachedMountLocked(ctx, proj, mount)
 		return nil, nil, err
 	}
 
@@ -382,6 +424,39 @@ func (m *Manager) AttachProjectMount(ctx context.Context, req contracts.AttachPr
 		Project: proj,
 		Mounts:  mounts,
 	}, mount, nil
+}
+
+// rollbackAttachedMountLocked 在 AttachProjectMount 落盘 mount 后、刷新布局或快照失败时，
+// 使用独立有时限上下文安全单层撤销刚创建的软链与挂载记录，防止留下半残活跃挂载。
+func (m *Manager) rollbackAttachedMountLocked(ctx context.Context, proj *contracts.ProjectRecord, mount *contracts.ProjectMountRecord) {
+	if proj == nil || mount == nil {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	linkPath := filepath.Join(proj.ProjectionDir, mount.MountAlias)
+	_ = removeMountLinkSafe(linkPath)
+
+	nowMs := m.now().UnixMilli()
+	detachRev := &contracts.ProjectMountRevisionRecord{
+		RevisionID:          m.newID(),
+		ProjectID:           proj.ProjectID,
+		MountID:             mount.MountID,
+		MountAlias:          mount.MountAlias,
+		TargetPath:          mount.ActiveTargetPath,
+		WorktreeBranch:      mount.ActiveWorktreeBranch,
+		Action:              contracts.MountRevisionActionDetach,
+		EffectiveFromUnixMs: nowMs,
+		EffectiveToUnixMs:   nowMs,
+	}
+	_ = m.store.DetachProjectMount(cleanupCtx, mount.MountID, nowMs, detachRev)
+	if remaining, err := m.store.ListProjectMounts(cleanupCtx, proj.ProjectID, false); err == nil {
+		proj.LayoutMode = computeLayoutMode(remaining)
+		proj.UpdatedUnixMs = m.now().UnixMilli()
+		_ = m.store.UpdateProject(cleanupCtx, proj)
+		_ = m.writeProjectSnapshotLocked(proj, remaining)
+	}
 }
 
 // DetachProjectMount 在校验活跃写锁后安全单层摘除指定子软链/Junction，
@@ -499,6 +574,24 @@ func (m *Manager) SwitchMountWorktree(ctx context.Context, req contracts.SwitchM
 	createBranch := strings.TrimSpace(req.CreateBranch)
 	targetWT := strings.TrimSpace(req.TargetWorktreePath)
 
+	// 严格校验三种切换动作互斥，杜绝同时传入 CreateBranch 与 TargetWorktreePath 等参数导致的路径逃逸或误走分支。
+	modeCount := 0
+	if req.ResetToOrigin {
+		modeCount++
+	}
+	if createBranch != "" {
+		modeCount++
+	}
+	if targetWT != "" {
+		modeCount++
+	}
+	if modeCount == 0 {
+		return nil, nil, fmt.Errorf("%w: one of reset_to_origin, create_branch or target_worktree_path is required", contracts.ErrInvalidArgument)
+	}
+	if modeCount > 1 {
+		return nil, nil, fmt.Errorf("%w: reset_to_origin, create_branch and target_worktree_path are mutually exclusive", contracts.ErrInvalidArgument)
+	}
+
 	switch {
 	case req.ResetToOrigin:
 		originPath, _, valErr := m.validateManagedRepoPath(mount.OriginRootPath)
@@ -513,7 +606,8 @@ func (m *Manager) SwitchMountWorktree(ctx context.Context, req contracts.SwitchM
 		if m.ws == nil {
 			return nil, nil, fmt.Errorf("%w: workspace manager is required to create a new worktree", contracts.ErrPreconditionFailed)
 		}
-		wtInfo, wtErr := m.ws.CreateWorktree(ctx, mount.OriginRootPath, createBranch, strings.TrimSpace(req.BaseRef), targetWT)
+		// 新建隔离 Worktree 始终交由内核在受控 Worktree 根内生成路径，绝不采信外部传入的目标路径。
+		wtInfo, wtErr := m.ws.CreateWorktree(ctx, mount.OriginRootPath, createBranch, strings.TrimSpace(req.BaseRef), "")
 		if wtErr != nil {
 			return nil, nil, wtErr
 		}
@@ -547,9 +641,6 @@ func (m *Manager) SwitchMountWorktree(ctx context.Context, req contracts.SwitchM
 			isWorktree = true
 			newBranch = detectGitBranch(ctx, newTargetPath)
 		}
-
-	default:
-		return nil, nil, fmt.Errorf("%w: one of reset_to_origin, create_branch or target_worktree_path is required", contracts.ErrInvalidArgument)
 	}
 
 	if err := ensurePrivateProjectionDir(proj.ProjectionDir); err != nil {
@@ -638,13 +729,28 @@ func (m *Manager) EnsureLegacyWorkspaceProject(ctx context.Context, workspaceRoo
 	m.topoMu.Lock()
 	defer m.topoMu.Unlock()
 
-	// 优先复用已存在的单挂载未归档虚拟项目，避免老客户端重复创建碎片投影目录。
+	// 优先复用已存在的单挂载未归档顶层虚拟项目，但严格排除已被任何 SubSession（subsession_depth > 0）绑定的项目，
+	// 防止存量单仓父会话包装时误复用其子会话的独立虚拟项目。
 	projects, _, err := m.store.ListProjects(ctx, false, 0, 0)
 	if err != nil {
 		return nil, err
 	}
 	for _, proj := range projects {
 		if proj == nil || proj.LayoutMode != contracts.ProjectLayoutSingle {
+			continue
+		}
+		boundSessions, sessErr := m.listProjectSessionsForReuseCheck(ctx, proj.ProjectID)
+		if sessErr != nil {
+			continue
+		}
+		isSubSessionProject := false
+		for _, s := range boundSessions {
+			if s != nil && (s.SubSessionDepth > 0 || strings.TrimSpace(s.ParentSessionID) != "") {
+				isSubSessionProject = true
+				break
+			}
+		}
+		if isSubSessionProject {
 			continue
 		}
 		mounts, listErr := m.store.ListProjectMounts(ctx, proj.ProjectID, false)
@@ -777,6 +883,17 @@ type projectSnapshotMount struct {
 	IsWorktree           bool   `json:"is_worktree"`
 	SortOrder            int32  `json:"sort_order"`
 	Status               string `json:"status"`
+}
+
+func (m *Manager) listProjectSessionsForReuseCheck(ctx context.Context, projectID string) ([]*contracts.SessionRecord, error) {
+	if m.store == nil || projectID == "" {
+		return nil, nil
+	}
+	sessions, _, err := m.store.ListSessionsByProject(ctx, projectID, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	return sessions, nil
 }
 
 func (m *Manager) enforceNoActiveWrite(ctx context.Context, projectID, mountID string) error {

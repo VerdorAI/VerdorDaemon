@@ -6,6 +6,22 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
+// ==============================
+// SubSession 谱系与运行态常量
+// ==============================
+
+// SubSession 单层派生限制、单父并发上限与生命周期运行态取值常量。
+const (
+	MaxSubSessionDepth             uint32 = 1 // 严格单层派生深度上限（仅 depth=0 顶层会话可派生子会话）
+	DefaultMaxSubSessionsPerParent        = 8 // 单父会话默认允许并发活跃运行的子会话数上限
+
+	SubSessionStateRunning         = "running"          // 子会话正在执行任务
+	SubSessionStateWaitingApproval = "waiting_approval" // 子会话挂起等待越界或工具审批
+	SubSessionStateCompleted       = "completed"        // 子会话已完成执行
+	SubSessionStateFailed          = "failed"           // 子会话执行失败终结
+	SubSessionStateCancelled       = "cancelled"        // 子会话已被主动中止
+)
+
 // UsageTotals 表示会话累计消耗的 Token 数量与美元费用统计。
 type UsageTotals struct {
 	InputTokens      uint64  `json:"input_tokens"`       // 累计输入 Token 数
@@ -30,6 +46,10 @@ func (u UsageTotals) ToProto() *corev1.UsageMetrics {
 type SessionRecord struct {
 	SessionID           string                      // 会话全局唯一标识符
 	ProjectID           string                      // 关联的虚拟项目 ID（存量单仓会话为空字符串）
+	ParentSessionID     string                      // 发起派生的顶层父会话 ID（顶层会话为空字符串）
+	SubSessionDepth     uint32                      // 会话派生深度（0=顶层会话，1=SubSession）
+	SubSessionState     string                      // 子会话运行态（顶层为空，子会话取 SubSessionState* 常量）
+	SpawnPurpose        string                      // 父会话派发该子会话时声明的任务目的摘要
 	Title               string                      // 会话展示标题
 	WorkspaceRoot       string                      // 规范化后的工作区根目录绝对路径
 	EffectiveCWD        string                      // 实际执行命令时的工作目录（可为工作树目录）
@@ -76,6 +96,10 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		ModelId:             r.ModelID,
 		UndoCount:           r.UndoCount,
 		ProjectId:           r.ProjectID,
+		ParentSessionId:     r.ParentSessionID,
+		SubsessionDepth:     r.SubSessionDepth,
+		SubsessionState:     r.SubSessionState,
+		SpawnPurpose:        r.SpawnPurpose,
 	}
 }
 
@@ -122,6 +146,9 @@ func (m *StoredMessage) ToProto() *corev1.StoredMessage {
 type ApprovalRecord struct {
 	ApprovalID         string                      // 审批请求全局唯一标识符
 	SessionID          string                      // 所属会话 ID
+	OriginSessionID    string                      // 发起该审批的子会话 ID（顶层自身发起时为空）
+	SyncProjectIDs     []string                    // 越界审批通过后同步开启挂载的虚拟项目 ID 列表
+	ExpandsParentScope bool                        // 标识该审批通过后是否同步扩展父会话挂载范围
 	TurnID             string                      // 发起审批的回合 ID
 	ToolCallID         string                      // 对应的工具调用 ID
 	ToolName           string                      // 待审批的工具名称
@@ -144,16 +171,29 @@ func (a *ApprovalRecord) ToPendingProto() *corev1.PendingApproval {
 		return nil
 	}
 	return &corev1.PendingApproval{
-		ApprovalId:      a.ApprovalID,
-		SessionId:       a.SessionID,
-		TurnId:          a.TurnID,
-		ToolCallId:      a.ToolCallID,
-		ToolName:        a.ToolName,
-		InputJson:       a.InputJSON,
-		Reason:          a.Reason,
-		SupportsRewrite: a.SupportsRewrite,
-		CreatedUnixMs:   a.CreatedUnixMs,
+		ApprovalId:         a.ApprovalID,
+		SessionId:          a.SessionID,
+		TurnId:             a.TurnID,
+		ToolCallId:         a.ToolCallID,
+		ToolName:           a.ToolName,
+		InputJson:          a.InputJSON,
+		Reason:             a.Reason,
+		SupportsRewrite:    a.SupportsRewrite,
+		CreatedUnixMs:      a.CreatedUnixMs,
+		OriginSessionId:    a.OriginSessionID,
+		SyncProjectIds:     append([]string(nil), a.SyncProjectIDs...),
+		ExpandsParentScope: a.ExpandsParentScope,
 	}
+}
+
+// ListSessionsFilter 封装分页检索会话列表时的多维度过滤参数。
+type ListSessionsFilter struct {
+	WorkspaceRoot      string // 可选工作区根路径过滤
+	ProjectID          string // 可选虚拟项目 ID 过滤
+	ParentSessionID    string // 非空时仅返回该父会话派生的子会话
+	IncludeSubsessions bool   // 为 false 且 ParentSessionID 为空时，仅返回顶层会话
+	Limit              uint32 // 分页大小（0 表示不限条数）
+	Offset             uint32 // 分页偏移量
 }
 
 // SessionStatusUpdate 指定在 [Store.AppendEventTx] 同一事务内随事件同步更新的可变会话字段。
@@ -200,8 +240,20 @@ type Store interface {
 	// ListSessions 按更新时间倒序分页列举会话（workspaceRoot 非空时仅返回对应工作区），并返回总记录数。
 	ListSessions(ctx context.Context, workspaceRoot string, limit, offset uint32) ([]*SessionRecord, uint32, error)
 
+	// ListSessionsFiltered 按多维度过滤条件分页列举会话（默认不平铺 SubSession），并返回总记录数。
+	ListSessionsFiltered(ctx context.Context, filter ListSessionsFilter) ([]*SessionRecord, uint32, error)
+
 	// UpdateSessionMeta 更新既有会话的可变元数据字段；目标不存在时返回 [ErrNotFound]。
 	UpdateSessionMeta(ctx context.Context, rec *SessionRecord) error
+
+	// UpdateSessionSubSessionState 更新指定子会话的运行态字段；目标不存在时返回 [ErrNotFound]。
+	UpdateSessionSubSessionState(ctx context.Context, sessionID, state string) error
+
+	// ListChildSessions 按创建时间倒序列举指定父会话派生的全部子会话。
+	ListChildSessions(ctx context.Context, parentSessionID string) ([]*SessionRecord, error)
+
+	// CountActiveChildSessions 统计指定父会话下处于活跃运行态（running/waiting_approval）的子会话数。
+	CountActiveChildSessions(ctx context.Context, parentSessionID string) (uint32, error)
 
 	// DeleteSession 删除指定会话并级联清理其消息、事件与审批记录；目标不存在时返回 [ErrNotFound]。
 	DeleteSession(ctx context.Context, sessionID string) error
