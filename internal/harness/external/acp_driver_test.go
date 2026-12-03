@@ -108,7 +108,7 @@ func TestACPSessionFullLifecycleAllowAndDeny(t *testing.T) {
 	if settledEv.TurnStatus != corev1.TurnStatus_TURN_STATUS_COMPLETED {
 		t.Fatalf("expected TURN_STATUS_COMPLETED, got %v (err=%s)", settledEv.TurnStatus, settledEv.ErrorMessage)
 	}
-	if settledEv.Usage == nil || settledEv.Usage.InputTokens != 120 || settledEv.Usage.OutputTokens != 45 {
+	if settledEv.Usage == nil || settledEv.Usage.InputTokens != 120 || settledEv.Usage.OutputTokens != 45 || settledEv.Usage.ThoughtTokens != 88 {
 		t.Fatalf("unexpected settled usage: %+v", settledEv.Usage)
 	}
 	foundAllowedTool := false
@@ -154,4 +154,96 @@ func TestACPSessionFullLifecycleAllowAndDeny(t *testing.T) {
 		t.Fatalf("Close failed: %v", err)
 	}
 	assertProcessGroupGone(t, pgid)
+}
+
+func TestACPSessionConfigOptionsHydrationAndHotSwitch(t *testing.T) {
+	mockBin := createMockWrapperScript(t, "acp")
+	ws := t.TempDir()
+	sup := newTestSupervisor(t)
+	drv := external.NewACPDriver()
+
+	cfg := &contracts.HarnessConfigEntry{
+		Enabled:    true,
+		BinaryPath: mockBin,
+	}
+
+	// 验证旧式组合模型 ID（gemini-4-neon-medium）能自动拆解为基础模型与思考等级。
+	sess, err := drv.Open(context.Background(), contracts.OpenSessionOptions{
+		SessionID:     "sess-acp-cfg-1",
+		WorkspaceRoot: ws,
+		EffectiveCWD:  ws,
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+		ModelID:       "gemini-4-neon-medium",
+	}, cfg, harness.DriverDeps{Supervisor: sup})
+	if err != nil {
+		t.Fatalf("ACP Open failed: %v", err)
+	}
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	cfgSess, ok := sess.(contracts.ConfigOptionsSession)
+	if !ok {
+		t.Fatalf("expected acpSession to implement contracts.ConfigOptionsSession")
+	}
+
+	initial := cfgSess.ConfigOptions()
+	if len(initial) != 3 {
+		t.Fatalf("expected 3 hydrated config options, got %d (%+v)", len(initial), initial)
+	}
+	if initial[0].GetId() != "model" || initial[0].GetCurrentValue() != "gemini-4-neon" {
+		t.Fatalf("unexpected model option after composite拆解: %+v", initial[0])
+	}
+	if initial[1].GetId() != "thought_level" || initial[1].GetCurrentValue() != "medium" {
+		t.Fatalf("expected thought_level inferred as medium, got %+v", initial[1])
+	}
+
+	// 热切换 thought_level 为 xhigh，以及 boolean 开关 fast_mode 为 true。
+	updated, err := cfgSess.SetConfigOption(context.Background(), "thought_level", "xhigh", false, false)
+	if err != nil {
+		t.Fatalf("SetConfigOption(thought_level=xhigh) failed: %v", err)
+	}
+	if updated[1].GetCurrentValue() != "xhigh" {
+		t.Fatalf("expected thought_level=xhigh, got %q", updated[1].GetCurrentValue())
+	}
+
+	updated, err = cfgSess.SetConfigOption(context.Background(), "fast_mode", "", true, true)
+	if err != nil {
+		t.Fatalf("SetConfigOption(fast_mode=true) failed: %v", err)
+	}
+	if !updated[2].GetCurrentBool() {
+		t.Fatalf("expected fast_mode=true")
+	}
+
+	// 切换至 gemini-4-carbon 后，代理动态裁剪 xhigh 并把 thought_level 收敛回 high。
+	updated, err = cfgSess.SetConfigOption(context.Background(), "model", "gemini-4-carbon", false, false)
+	if err != nil {
+		t.Fatalf("SetConfigOption(model=gemini-4-carbon) failed: %v", err)
+	}
+	if updated[0].GetCurrentValue() != "gemini-4-carbon" || updated[1].GetCurrentValue() != "high" || len(updated[1].GetChoices()) != 3 {
+		t.Fatalf("expected dynamic model-scoped thought_level refresh, got %+v", updated)
+	}
+
+	// 无效选项 ID 与非法值必须诚实报错。
+	if _, err := cfgSess.SetConfigOption(context.Background(), "nonexistent", "foo", false, false); !errors.Is(err, contracts.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unknown option, got %v", err)
+	}
+	if _, err := cfgSess.SetConfigOption(context.Background(), "thought_level", "xhigh", false, false); !errors.Is(err, contracts.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for disallowed value xhigh on carbon, got %v", err)
+	}
+
+	// 代理主动推送 config_option_update 时应更新缓存并发射 CanonicalEventConfigOptionsUpdated。
+	if _, err := sess.StartTurn(context.Background(), contracts.TurnInput{
+		TurnID: "turn-cfg-push",
+		Prompt: "push_config_update",
+	}); err != nil {
+		t.Fatalf("StartTurn failed: %v", err)
+	}
+	cfgEv, _ := waitForEvent(t, sess.Events(), 5*time.Second, func(ev contracts.CanonicalEvent) bool {
+		return ev.Kind == contracts.CanonicalEventConfigOptionsUpdated
+	})
+	if len(cfgEv.ConfigOptions) != 3 || cfgEv.ConfigOptions[1].GetCurrentValue() != "medium" {
+		t.Fatalf("unexpected ConfigOptionUpdate event payload: %+v", cfgEv.ConfigOptions)
+	}
+	if live := cfgSess.ConfigOptions(); live[1].GetCurrentValue() != "medium" {
+		t.Fatalf("expected live ConfigOptions updated to medium, got %+v", live[1])
+	}
 }

@@ -79,8 +79,8 @@ INSERT INTO approvals (
 	if err := store.sqlDB.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
 		t.Fatalf("query schema version: %v", err)
 	}
-	if version != 4 {
-		t.Fatalf("schema version = %d, want 4", version)
+	if version < 4 {
+		t.Fatalf("schema version = %d, want >= 4", version)
 	}
 
 	// 验证存量会话全部默认获得顶层属性。
@@ -275,5 +275,75 @@ func TestSubSessionFilteringLifecycleAndParentApprovalResolution(t *testing.T) {
 	}, "client-parent", now+70)
 	if err != nil || already || resolved == nil || resolved.Status != "resolved" || !resolved.ExpandsParentScope {
 		t.Fatalf("ResolveApprovalForSessionOrParent(top-1) = (%+v, %v, %v)", resolved, already, err)
+	}
+}
+
+func TestSQLiteMigrationV4ToV5ConfigOptionsAndThoughtTokens(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy_v4.sqlite3")
+	ctx := context.Background()
+
+	adapter := bamboosqlite.New(dbPath)
+	dialector, adpErr := adapter.Open()
+	if adpErr != nil {
+		t.Fatalf("open sqlite adapter: %v", adpErr)
+	}
+	gormDB, err := gorm.Open(dialector, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatalf("gorm open: %v", err)
+	}
+	rawDB, err := gormDB.DB()
+	if err != nil {
+		t.Fatalf("sql.DB: %v", err)
+	}
+
+	if _, err := rawDB.ExecContext(ctx, `
+CREATE TABLE schema_migrations (
+	version         INTEGER PRIMARY KEY,
+	name            TEXT NOT NULL,
+	applied_unix_ms INTEGER NOT NULL
+);`); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	for _, m := range schemaMigrations {
+		if m.version >= 5 {
+			continue
+		}
+		if _, err := rawDB.ExecContext(ctx, m.sql); err != nil {
+			t.Fatalf("apply legacy migration v%d: %v", m.version, err)
+		}
+		if _, err := rawDB.ExecContext(ctx, `INSERT INTO schema_migrations(version, name, applied_unix_ms) VALUES (?, ?, ?)`, m.version, m.name, 1000); err != nil {
+			t.Fatalf("record legacy migration v%d: %v", m.version, err)
+		}
+	}
+	if _, err := rawDB.ExecContext(ctx, `
+INSERT INTO sessions (
+	session_id, project_id, title, workspace_root, effective_cwd, created_unix_ms, updated_unix_ms
+) VALUES ('v4-sess-1', 'proj-v4', 'Top v4 Chat', '/tmp/v4', '/tmp/v4', 1000, 1000)`); err != nil {
+		t.Fatalf("insert v4 session: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close v4 db: %v", err)
+	}
+
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(upgrade v4->v5) failed: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	var version int
+	if err := store.sqlDB.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatalf("query schema version: %v", err)
+	}
+	if version != 5 {
+		t.Fatalf("schema version = %d, want 5", version)
+	}
+
+	gotSess, err := store.GetSession(ctx, "v4-sess-1")
+	if err != nil {
+		t.Fatalf("GetSession(v4-sess-1) failed: %v", err)
+	}
+	if gotSess.Usage.ThoughtTokens != 0 || len(gotSess.ConfigOptions) != 0 {
+		t.Fatalf("unexpected upgraded v4 defaults: usage=%+v configOpts=%+v", gotSess.Usage, gotSess.ConfigOptions)
 	}
 }

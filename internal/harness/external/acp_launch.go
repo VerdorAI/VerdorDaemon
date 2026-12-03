@@ -200,6 +200,11 @@ func OpenACPSession(
 				ReadTextFile:  true,
 				WriteTextFile: true,
 			},
+			Session: &acp.ClientSessionCapabilities{
+				ConfigOptions: &acp.SessionConfigOptionsCapabilities{
+					Boolean: &acp.BooleanConfigOptionCapabilities{},
+				},
+			},
 			Terminal: false,
 		},
 		ClientInfo: &acp.Implementation{
@@ -290,6 +295,7 @@ func OpenACPSession(
 	sess.mu.Lock()
 	sess.externalSessionID = string(acpSessID)
 	sess.mu.Unlock()
+	sess.setConfigOptions(configOptions)
 
 	// 尽力通过 ACP RPC 应用可选的初始 mode/model/effort 参数（并非所有 ACP 代理都实现了这些选择器）。
 	sess.applyInitialSessionOptions(ctx, acpSessID, cfg, configOptions)
@@ -298,7 +304,7 @@ func OpenACPSession(
 }
 
 // ==============================
-// 私有初始选项下发辅助
+// 私有初始选项下发与配置项转换辅助
 // ==============================
 
 func (s *acpSession) applyInitialSessionOptions(
@@ -322,34 +328,83 @@ func (s *acpSession) applyInitialSessionOptions(
 		}
 	}
 
+	currentOpts := configOptions
+	inferredEffort := ""
+
 	if model := strings.TrimSpace(cfg.Model); model != "" {
-		configID := findConfigOptionID(configOptions, "model", acp.SessionConfigOptionCategoryModel)
+		configID := findConfigOptionID(currentOpts, "model", acp.SessionConfigOptionCategoryModel)
 		if configID != "" {
-			_, _ = s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+			resolvedModel, suffixEffort := resolveACPModelConfigValue(currentOpts, configID, model)
+			inferredEffort = suffixEffort
+			resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
 				ValueId: &acp.SetSessionConfigOptionValueId{
 					SessionId: sessionID,
 					ConfigId:  configID,
-					Value:     acp.SessionConfigValueId(model),
+					Value:     acp.SessionConfigValueId(resolvedModel),
 				},
 			})
+			if err != nil {
+				s.emit(contracts.CanonicalEvent{
+					Kind:            contracts.CanonicalEventSystemNotice,
+					NoticeLevel:     "warn",
+					NoticeCode:      "acp_set_model_skipped",
+					NoticeMessage:   fmt.Sprintf("ACP agent did not apply model %q: %v", resolvedModel, err),
+					TimestampUnixMs: time.Now().UnixMilli(),
+				})
+			} else if len(resp.ConfigOptions) > 0 {
+				currentOpts = resp.ConfigOptions
+				s.setConfigOptions(currentOpts)
+			} else {
+				s.updateSelectConfigOptionLocal(string(configID), resolvedModel)
+			}
 		}
 	}
 
-	if effort := strings.TrimSpace(cfg.Effort); effort != "" {
-		configID := findConfigOptionID(configOptions, "effort", acp.SessionConfigOptionCategoryThoughtLevel)
+	effort := strings.TrimSpace(cfg.Effort)
+	if effort == "" {
+		effort = inferredEffort
+	}
+	if effort != "" {
+		configID := findConfigOptionID(currentOpts, "thought_level", acp.SessionConfigOptionCategoryThoughtLevel)
 		if configID == "" {
-			configID = findConfigOptionID(configOptions, "reasoning_effort", "")
+			configID = findConfigOptionID(currentOpts, "effort", "")
+		}
+		if configID == "" {
+			configID = findConfigOptionID(currentOpts, "reasoning_effort", "")
 		}
 		if configID != "" {
-			_, _ = s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+			resp, err := s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
 				ValueId: &acp.SetSessionConfigOptionValueId{
 					SessionId: sessionID,
 					ConfigId:  configID,
 					Value:     acp.SessionConfigValueId(effort),
 				},
 			})
+			if err != nil {
+				s.emit(contracts.CanonicalEvent{
+					Kind:            contracts.CanonicalEventSystemNotice,
+					NoticeLevel:     "warn",
+					NoticeCode:      "acp_set_effort_skipped",
+					NoticeMessage:   fmt.Sprintf("ACP agent did not apply thought_level %q: %v", effort, err),
+					TimestampUnixMs: time.Now().UnixMilli(),
+				})
+			} else if len(resp.ConfigOptions) > 0 {
+				s.setConfigOptions(resp.ConfigOptions)
+			} else {
+				s.updateSelectConfigOptionLocal(string(configID), effort)
+			}
 		}
 	}
+}
+
+func (s *acpSession) updateSelectConfigOptionLocal(optionID, value string) {
+	s.mu.Lock()
+	for _, opt := range s.configOptions {
+		if opt != nil && opt.GetId() == optionID && opt.GetKind() == "select" {
+			opt.CurrentValue = value
+		}
+	}
+	s.mu.Unlock()
 }
 
 func findConfigOptionID(
@@ -369,6 +424,141 @@ func findConfigOptionID(
 		}
 	}
 	return ""
+}
+
+func resolveACPModelConfigValue(
+	options []acp.SessionConfigOption,
+	configID acp.SessionConfigId,
+	rawModel string,
+) (modelValue string, inferredEffort string) {
+	var choices []acp.SessionConfigSelectOption
+	for _, opt := range options {
+		if opt.Select == nil || opt.Select.Id != configID {
+			continue
+		}
+		if opt.Select.Options.Ungrouped != nil {
+			choices = append(choices, (*opt.Select.Options.Ungrouped)...)
+		}
+		if opt.Select.Options.Grouped != nil {
+			for _, grp := range *opt.Select.Options.Grouped {
+				choices = append(choices, grp.Options...)
+			}
+		}
+	}
+	if len(choices) == 0 {
+		return rawModel, ""
+	}
+	for _, ch := range choices {
+		if string(ch.Value) == rawModel {
+			return rawModel, ""
+		}
+	}
+	// 兼容旧式组合模型 ID（如 "gemini-4-neon-high" -> 基础模型 "gemini-4-neon" + 思考等级 "high"）。
+	for _, suffix := range []string{"-xhigh", "-high", "-medium", "-low", "-minimal"} {
+		if strings.HasSuffix(strings.ToLower(rawModel), suffix) {
+			base := rawModel[:len(rawModel)-len(suffix)]
+			for _, ch := range choices {
+				if string(ch.Value) == base {
+					return base, strings.TrimPrefix(suffix, "-")
+				}
+			}
+		}
+	}
+	return rawModel, ""
+}
+
+func acpConfigOptionsToProto(options []acp.SessionConfigOption) []*corev1.SessionConfigOption {
+	if len(options) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SessionConfigOption, 0, len(options))
+	for _, opt := range options {
+		switch {
+		case opt.Select != nil:
+			sel := opt.Select
+			pbOpt := &corev1.SessionConfigOption{
+				Id:           string(sel.Id),
+				Name:         sel.Name,
+				Kind:         "select",
+				CurrentValue: string(sel.CurrentValue),
+			}
+			if sel.Description != nil {
+				pbOpt.Description = *sel.Description
+			}
+			if sel.Category != nil {
+				pbOpt.Category = string(*sel.Category)
+			}
+			if sel.Options.Ungrouped != nil {
+				for _, ch := range *sel.Options.Ungrouped {
+					pbChoice := &corev1.SessionConfigChoice{
+						Value: string(ch.Value),
+						Label: ch.Name,
+					}
+					if ch.Description != nil {
+						pbChoice.Description = *ch.Description
+					}
+					pbOpt.Choices = append(pbOpt.Choices, pbChoice)
+				}
+			}
+			if sel.Options.Grouped != nil {
+				for _, grp := range *sel.Options.Grouped {
+					groupLabel := grp.Name
+					if groupLabel == "" {
+						groupLabel = string(grp.Group)
+					}
+					for _, ch := range grp.Options {
+						pbChoice := &corev1.SessionConfigChoice{
+							Value: string(ch.Value),
+							Label: ch.Name,
+							Group: groupLabel,
+						}
+						if ch.Description != nil {
+							pbChoice.Description = *ch.Description
+						}
+						pbOpt.Choices = append(pbOpt.Choices, pbChoice)
+					}
+				}
+			}
+			out = append(out, pbOpt)
+
+		case opt.Boolean != nil:
+			b := opt.Boolean
+			pbOpt := &corev1.SessionConfigOption{
+				Id:          string(b.Id),
+				Name:        b.Name,
+				Kind:        "boolean",
+				CurrentBool: b.CurrentValue,
+			}
+			if b.Description != nil {
+				pbOpt.Description = *b.Description
+			}
+			if b.Category != nil {
+				pbOpt.Category = string(*b.Category)
+			}
+			out = append(out, pbOpt)
+		}
+	}
+	return out
+}
+
+func parseStrictBool(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1", "yes", "on":
+		return true, nil
+	case "false", "0", "no", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid boolean value %q", raw)
+	}
+}
+
+func hasConfigChoiceValue(choices []*corev1.SessionConfigChoice, value string) bool {
+	for _, ch := range choices {
+		if ch != nil && ch.GetValue() == value {
+			return true
+		}
+	}
+	return false
 }
 
 // buildACPMcpServers 根据会话网关规格与代理在 initialize 阶段声明的 MCP 传输能力构造唯一 `verdor-core` 连接。

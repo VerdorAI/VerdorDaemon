@@ -356,6 +356,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 				"usage_output_tokens = usage_output_tokens + ?",
 				"usage_cache_read_tokens = usage_cache_read_tokens + ?",
 				"usage_cache_write_tokens = usage_cache_write_tokens + ?",
+				"usage_thought_tokens = usage_thought_tokens + ?",
 				"usage_cost_usd = usage_cost_usd + ?",
 			)
 			args = append(args,
@@ -363,8 +364,21 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 				int64(statusUpdate.UsageDelta.OutputTokens),
 				int64(statusUpdate.UsageDelta.CacheReadTokens),
 				int64(statusUpdate.UsageDelta.CacheWriteTokens),
+				int64(statusUpdate.UsageDelta.ThoughtTokens),
 				statusUpdate.UsageDelta.CostUSD,
 			)
+		}
+		if statusUpdate.ConfigOptions != nil {
+			configOptsJSON, err := marshalConfigOptions(*statusUpdate.ConfigOptions)
+			if err != nil {
+				return 0, err
+			}
+			setClauses = append(setClauses, "config_options_json = ?")
+			args = append(args, configOptsJSON)
+		}
+		if statusUpdate.ModelID != nil {
+			setClauses = append(setClauses, "model_id = ?")
+			args = append(args, *statusUpdate.ModelID)
 		}
 	}
 	setClauses = append(setClauses, "updated_unix_ms = ?")

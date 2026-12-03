@@ -109,6 +109,7 @@ message SessionSummary {
   uint32 subsession_depth = 23;
   string subsession_state = 24;
   string spawn_purpose = 25;
+  repeated SessionConfigOption config_options = 26;
 }
 
 message CreateSessionRequest {
@@ -198,6 +199,7 @@ message SessionServerFrame {
     TurnSettledEvent turn_settled = 25;
     SlashCommandOutputEvent slash_command_output = 26;
     SystemNoticeEvent system_notice = 27;
+    ConfigOptionsUpdatedEvent config_options_updated = 28;
   }
 }
 
@@ -210,6 +212,7 @@ message WatchAttachedEvent {
   string active_turn_id = 6;
   TurnStatus turn_status = 7;
   repeated PendingApproval pending_approvals = 8;
+  repeated SessionConfigOption config_options = 9;
 }
 
 message SessionHeartbeatEvent {
@@ -319,6 +322,10 @@ message SystemNoticeEvent {
   string message = 3;
 }
 
+message ConfigOptionsUpdatedEvent {
+  repeated SessionConfigOption config_options = 1;
+}
+
 message SendSessionCommandRequest {
   string session_id = 1;
   string client_cmd_id = 2;
@@ -329,6 +336,7 @@ message SendSessionCommandRequest {
     InterruptCommand interrupt = 13;
     ResolveApprovalCommand resolve_approval = 14;
     SlashCommand slash_command = 15;
+    SetSessionConfigOptionCommand set_config_option = 16;
   }
 }
 
@@ -363,6 +371,13 @@ message SlashCommand {
   string name = 1;
   repeated string args = 2;
   string raw_input = 3;
+}
+
+message SetSessionConfigOptionCommand {
+  string option_id = 1;
+  string value = 2;
+  bool bool_value = 3;
+  bool is_bool = 4;
 }
 
 message SendSessionCommandResponse {

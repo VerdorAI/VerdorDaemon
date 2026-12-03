@@ -201,7 +201,14 @@ func (s *memStore) AppendEventTx(_ context.Context, sessionID string, event *con
 			rec.Usage.OutputTokens += upd.UsageDelta.OutputTokens
 			rec.Usage.CacheReadTokens += upd.UsageDelta.CacheReadTokens
 			rec.Usage.CacheWriteTokens += upd.UsageDelta.CacheWriteTokens
+			rec.Usage.ThoughtTokens += upd.UsageDelta.ThoughtTokens
 			rec.Usage.CostUSD += upd.UsageDelta.CostUSD
+		}
+		if upd.ConfigOptions != nil {
+			rec.ConfigOptions = contracts.CloneSessionConfigOptions(*upd.ConfigOptions)
+		}
+		if upd.ModelID != nil {
+			rec.ModelID = *upd.ModelID
 		}
 		if upd.UpdatedUnixMs > 0 {
 			rec.UpdatedUnixMs = upd.UpdatedUnixMs

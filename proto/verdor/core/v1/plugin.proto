@@ -44,6 +44,7 @@ message PreviewLinkRequest {
   string url = 1;
   string workspace_id = 2;
   string locale = 3;
+  optional bool allow_web_preview = 4;
 }
 
 enum PreviewLinkSource {
@@ -60,6 +61,7 @@ enum LinkCardTemplate {
   LINK_CARD_TEMPLATE_MEDIA_ROW = 3;
   LINK_CARD_TEMPLATE_MEDIA_BANNER = 4;
   LINK_CARD_TEMPLATE_GRID = 5;
+  LINK_CARD_TEMPLATE_CUSTOM_CANVAS = 6;
 }
 
 enum LinkCardTone {
@@ -83,6 +85,23 @@ message LinkCardField {
   bool mono = 3;
 }
 
+message LinkCardAuthor {
+  string name = 1;
+  string avatar_data_url = 2;
+}
+
+message LinkCardDiffStats {
+  uint32 additions = 1;
+  uint32 deletions = 2;
+}
+
+message LinkCardCanvasSlot {
+  string sdui_view_json = 1;
+  string iframe_path = 2;
+  string fallback_summary = 3;
+  uint32 max_height_px = 4;
+}
+
 message LinkCard {
   LinkCardTemplate template = 1;
   string label = 2;
@@ -98,6 +117,9 @@ message LinkCard {
   string footer_text = 12;
   string footer_icon_data_url = 13;
   string canonical_url = 14;
+  LinkCardAuthor author = 15;
+  LinkCardDiffStats diff_stats = 16;
+  LinkCardCanvasSlot canvas_slot = 17;
 }
 
 message PreviewLinkResponse {

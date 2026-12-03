@@ -4,6 +4,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -251,6 +252,7 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		ActiveTurnId:        a.session.ActiveTurnID,
 		TurnStatus:          a.session.TurnStatus,
 		PendingApprovals:    pending,
+		ConfigOptions:       contracts.CloneSessionConfigOptions(a.session.ConfigOptions),
 	}
 	return attachResult{
 		sub:      sub,

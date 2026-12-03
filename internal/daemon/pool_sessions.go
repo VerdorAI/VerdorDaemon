@@ -264,6 +264,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 
 	var hSess contracts.HarnessSession
 	var caps *corev1.HarnessCapabilities
+	var configOpts []*corev1.SessionConfigOption
 	var extSessionID string
 	var mcpSpec *contracts.MCPBridgeSpec
 	if p.harnesses != nil {
@@ -302,6 +303,9 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		}
 		caps = hSess.Capabilities()
 		extSessionID = hSess.ExternalSessionID()
+		if cfgSess, ok := hSess.(contracts.ConfigOptionsSession); ok {
+			configOpts = cfgSess.ConfigOptions()
+		}
 	} else {
 		// 即使未挂载真实 Harness（如单测场景），若已配置 MCPBridge 也照常签发会话令牌。
 		var bridgeErr error
@@ -329,6 +333,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		WorktreeBranch:      wtBranch,
 		HarnessKind:         harnessKind,
 		HarnessCapabilities: caps,
+		ConfigOptions:       configOpts,
 		ExternalSessionID:   extSessionID,
 		Instruction:         instruction,
 		ModelProvider:       modelProvider,

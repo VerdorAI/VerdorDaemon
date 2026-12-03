@@ -48,6 +48,8 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 		return a.handleResolveApproval(ctx, cmdID, client, cmd.ResolveApproval)
 	case *corev1.SendSessionCommandRequest_SlashCommand:
 		return a.handleSlashCommand(ctx, cmdID, client, cmd.SlashCommand)
+	case *corev1.SendSessionCommandRequest_SetConfigOption:
+		return a.handleSetConfigOption(ctx, cmdID, cmd.SetConfigOption)
 	default:
 		return nil, status.Error(codes.InvalidArgument, "command payload is required")
 	}
@@ -622,6 +624,77 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		Message:            "approval resolved",
 		ResolvedByClientId: client.ID,
 	}, nil
+}
+
+func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, cmd *corev1.SetSessionConfigOptionCommand) (*corev1.SendSessionCommandResponse, error) {
+	if cmd == nil || strings.TrimSpace(cmd.GetOptionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "option_id is required")
+	}
+	if a.harness == nil {
+		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
+	}
+	cfgSess, ok := a.harness.(contracts.ConfigOptionsSession)
+	if !ok {
+		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support runtime config options", a.session.HarnessKind.String())
+	}
+
+	updated, err := cfgSess.SetConfigOption(ctx, cmd.GetOptionId(), cmd.GetValue(), cmd.GetBoolValue(), cmd.GetIsBool())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	nowMs := time.Now().UnixMilli()
+	cloned := contracts.CloneSessionConfigOptions(updated)
+	a.session.ConfigOptions = cloned
+	statusUpd := &contracts.SessionStatusUpdate{
+		ConfigOptions: &cloned,
+		UpdatedUnixMs: nowMs,
+	}
+	if modelID := extractModelIDFromConfigOptions(cloned); modelID != "" {
+		a.session.ModelID = modelID
+		statusUpd.ModelID = &modelID
+	}
+
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          a.session.ActiveTurnID,
+		Event: &corev1.SessionServerFrame_ConfigOptionsUpdated{
+			ConfigOptionsUpdated: &corev1.ConfigOptionsUpdatedEvent{
+				ConfigOptions: contracts.CloneSessionConfigOptions(cloned),
+			},
+		},
+	}
+	seq, err := a.persistAndFanout(ctx, "config_options_updated", frame, nil, statusUpd)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	a.idemp.Put(cmdID, cmdAckRecord{
+		seq:     seq,
+		turnID:  a.session.ActiveTurnID,
+		message: "config option updated",
+	})
+	return &corev1.SendSessionCommandResponse{
+		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:     seq,
+		TurnId:  a.session.ActiveTurnID,
+		Message: "config option updated",
+	}, nil
+}
+
+func extractModelIDFromConfigOptions(opts []*corev1.SessionConfigOption) string {
+	for _, opt := range opts {
+		if opt == nil || opt.GetKind() != "select" {
+			continue
+		}
+		if strings.EqualFold(opt.GetCategory(), "model") || strings.EqualFold(opt.GetId(), "model") {
+			if val := strings.TrimSpace(opt.GetCurrentValue()); val != "" {
+				return val
+			}
+		}
+	}
+	return ""
 }
 
 // ==============================

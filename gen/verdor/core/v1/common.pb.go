@@ -808,6 +808,7 @@ type UsageMetrics struct {
 	CacheReadTokens  uint64                 `protobuf:"varint,3,opt,name=cache_read_tokens,json=cacheReadTokens,proto3" json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens uint64                 `protobuf:"varint,4,opt,name=cache_write_tokens,json=cacheWriteTokens,proto3" json:"cache_write_tokens,omitempty"`
 	CostUsd          float64                `protobuf:"fixed64,5,opt,name=cost_usd,json=costUsd,proto3" json:"cost_usd,omitempty"`
+	ThoughtTokens    uint64                 `protobuf:"varint,6,opt,name=thought_tokens,json=thoughtTokens,proto3" json:"thought_tokens,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -877,6 +878,183 @@ func (x *UsageMetrics) GetCostUsd() float64 {
 	return 0
 }
 
+func (x *UsageMetrics) GetThoughtTokens() uint64 {
+	if x != nil {
+		return x.ThoughtTokens
+	}
+	return 0
+}
+
+// SessionConfigChoice describes one selectable choice in a select-type config option.
+type SessionConfigChoice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Value         string                 `protobuf:"bytes,1,opt,name=value,proto3" json:"value,omitempty"`
+	Label         string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	Group         string                 `protobuf:"bytes,4,opt,name=group,proto3" json:"group,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionConfigChoice) Reset() {
+	*x = SessionConfigChoice{}
+	mi := &file_verdor_core_v1_common_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionConfigChoice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionConfigChoice) ProtoMessage() {}
+
+func (x *SessionConfigChoice) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_common_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionConfigChoice.ProtoReflect.Descriptor instead.
+func (*SessionConfigChoice) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *SessionConfigChoice) GetValue() string {
+	if x != nil {
+		return x.Value
+	}
+	return ""
+}
+
+func (x *SessionConfigChoice) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *SessionConfigChoice) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *SessionConfigChoice) GetGroup() string {
+	if x != nil {
+		return x.Group
+	}
+	return ""
+}
+
+// SessionConfigOption describes a runtime-hydrated session configuration item (e.g., model, thought_level, speed, mode).
+type SessionConfigOption struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	Category      string                 `protobuf:"bytes,4,opt,name=category,proto3" json:"category,omitempty"`
+	Kind          string                 `protobuf:"bytes,5,opt,name=kind,proto3" json:"kind,omitempty"`
+	CurrentValue  string                 `protobuf:"bytes,6,opt,name=current_value,json=currentValue,proto3" json:"current_value,omitempty"`
+	Choices       []*SessionConfigChoice `protobuf:"bytes,7,rep,name=choices,proto3" json:"choices,omitempty"`
+	CurrentBool   bool                   `protobuf:"varint,8,opt,name=current_bool,json=currentBool,proto3" json:"current_bool,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionConfigOption) Reset() {
+	*x = SessionConfigOption{}
+	mi := &file_verdor_core_v1_common_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionConfigOption) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionConfigOption) ProtoMessage() {}
+
+func (x *SessionConfigOption) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_common_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionConfigOption.ProtoReflect.Descriptor instead.
+func (*SessionConfigOption) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *SessionConfigOption) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *SessionConfigOption) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SessionConfigOption) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *SessionConfigOption) GetCategory() string {
+	if x != nil {
+		return x.Category
+	}
+	return ""
+}
+
+func (x *SessionConfigOption) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *SessionConfigOption) GetCurrentValue() string {
+	if x != nil {
+		return x.CurrentValue
+	}
+	return ""
+}
+
+func (x *SessionConfigOption) GetChoices() []*SessionConfigChoice {
+	if x != nil {
+		return x.Choices
+	}
+	return nil
+}
+
+func (x *SessionConfigOption) GetCurrentBool() bool {
+	if x != nil {
+		return x.CurrentBool
+	}
+	return false
+}
+
 var File_verdor_core_v1_common_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_common_proto_rawDesc = "" +
@@ -907,13 +1085,28 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\x06source\x18\x01 \x01(\x0e2!.verdor.core.v1.InstructionSourceR\x06source\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x16\n" +
 	"\x06sha256\x18\x03 \x01(\tR\x06sha256\x12\x1b\n" +
-	"\tbyte_size\x18\x04 \x01(\x04R\bbyteSize\"\xcb\x01\n" +
+	"\tbyte_size\x18\x04 \x01(\x04R\bbyteSize\"\xf2\x01\n" +
 	"\fUsageMetrics\x12!\n" +
 	"\finput_tokens\x18\x01 \x01(\x04R\vinputTokens\x12#\n" +
 	"\routput_tokens\x18\x02 \x01(\x04R\foutputTokens\x12*\n" +
 	"\x11cache_read_tokens\x18\x03 \x01(\x04R\x0fcacheReadTokens\x12,\n" +
 	"\x12cache_write_tokens\x18\x04 \x01(\x04R\x10cacheWriteTokens\x12\x19\n" +
-	"\bcost_usd\x18\x05 \x01(\x01R\acostUsd*\xc3\x01\n" +
+	"\bcost_usd\x18\x05 \x01(\x01R\acostUsd\x12%\n" +
+	"\x0ethought_tokens\x18\x06 \x01(\x04R\rthoughtTokens\"y\n" +
+	"\x13SessionConfigChoice\x12\x14\n" +
+	"\x05value\x18\x01 \x01(\tR\x05value\x12\x14\n" +
+	"\x05label\x18\x02 \x01(\tR\x05label\x12 \n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\x12\x14\n" +
+	"\x05group\x18\x04 \x01(\tR\x05group\"\x92\x02\n" +
+	"\x13SessionConfigOption\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\x12\x1a\n" +
+	"\bcategory\x18\x04 \x01(\tR\bcategory\x12\x12\n" +
+	"\x04kind\x18\x05 \x01(\tR\x04kind\x12#\n" +
+	"\rcurrent_value\x18\x06 \x01(\tR\fcurrentValue\x12=\n" +
+	"\achoices\x18\a \x03(\v2#.verdor.core.v1.SessionConfigChoiceR\achoices\x12!\n" +
+	"\fcurrent_bool\x18\b \x01(\bR\vcurrentBool*\xc3\x01\n" +
 	"\vHarnessKind\x12\x1c\n" +
 	"\x18HARNESS_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13HARNESS_KIND_BAMBOO\x10\x01\x12\x14\n" +
@@ -981,7 +1174,7 @@ func file_verdor_core_v1_common_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_verdor_core_v1_common_proto_goTypes = []any{
 	(HarnessKind)(0),                // 0: verdor.core.v1.HarnessKind
 	(HarnessIsolationMode)(0),       // 1: verdor.core.v1.HarnessIsolationMode
@@ -996,16 +1189,19 @@ var file_verdor_core_v1_common_proto_goTypes = []any{
 	(*HarnessInfo)(nil),             // 10: verdor.core.v1.HarnessInfo
 	(*InstructionSnapshotMeta)(nil), // 11: verdor.core.v1.InstructionSnapshotMeta
 	(*UsageMetrics)(nil),            // 12: verdor.core.v1.UsageMetrics
+	(*SessionConfigChoice)(nil),     // 13: verdor.core.v1.SessionConfigChoice
+	(*SessionConfigOption)(nil),     // 14: verdor.core.v1.SessionConfigOption
 }
 var file_verdor_core_v1_common_proto_depIdxs = []int32{
-	0, // 0: verdor.core.v1.HarnessInfo.kind:type_name -> verdor.core.v1.HarnessKind
-	9, // 1: verdor.core.v1.HarnessInfo.capabilities:type_name -> verdor.core.v1.HarnessCapabilities
-	8, // 2: verdor.core.v1.InstructionSnapshotMeta.source:type_name -> verdor.core.v1.InstructionSource
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	0,  // 0: verdor.core.v1.HarnessInfo.kind:type_name -> verdor.core.v1.HarnessKind
+	9,  // 1: verdor.core.v1.HarnessInfo.capabilities:type_name -> verdor.core.v1.HarnessCapabilities
+	8,  // 2: verdor.core.v1.InstructionSnapshotMeta.source:type_name -> verdor.core.v1.InstructionSource
+	13, // 3: verdor.core.v1.SessionConfigOption.choices:type_name -> verdor.core.v1.SessionConfigChoice
+	4,  // [4:4] is the sub-list for method output_type
+	4,  // [4:4] is the sub-list for method input_type
+	4,  // [4:4] is the sub-list for extension type_name
+	4,  // [4:4] is the sub-list for extension extendee
+	0,  // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_common_proto_init() }
@@ -1019,7 +1215,7 @@ func file_verdor_core_v1_common_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_common_proto_rawDesc), len(file_verdor_core_v1_common_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   4,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -279,7 +279,40 @@ func decodeWebPDimensions(data []byte) (int, int, error) {
 }
 
 func isAllowedImageDataURL(s string) bool {
-	return strings.HasPrefix(s, "data:image/png;base64,") ||
-		strings.HasPrefix(s, "data:image/jpeg;base64,") ||
-		strings.HasPrefix(s, "data:image/webp;base64,")
+	trimmed := strings.TrimSpace(s)
+	lower := strings.ToLower(trimmed)
+	var (
+		prefixLen    int
+		declaredMIME string
+	)
+	switch {
+	case strings.HasPrefix(lower, "data:image/png;base64,"):
+		prefixLen = len("data:image/png;base64,")
+		declaredMIME = "image/png"
+	case strings.HasPrefix(lower, "data:image/jpeg;base64,"):
+		prefixLen = len("data:image/jpeg;base64,")
+		declaredMIME = "image/jpeg"
+	case strings.HasPrefix(lower, "data:image/webp;base64,"):
+		prefixLen = len("data:image/webp;base64,")
+		declaredMIME = "image/webp"
+	default:
+		return false
+	}
+	payload := trimmed[prefixLen:]
+	if payload == "" || len(payload) > base64.StdEncoding.EncodedLen(maxImageBytes) {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil || len(raw) == 0 || len(raw) > maxImageBytes {
+		return false
+	}
+	actualMIME, ok := detectImageMIME(raw)
+	if !ok || actualMIME != declaredMIME {
+		return false
+	}
+	w, h, err := decodeImageDimensions(actualMIME, raw)
+	if err != nil || w <= 0 || h <= 0 || w > maxImageDimension || h > maxImageDimension {
+		return false
+	}
+	return true
 }

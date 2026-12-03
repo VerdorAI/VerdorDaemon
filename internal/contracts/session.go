@@ -28,6 +28,7 @@ type UsageTotals struct {
 	OutputTokens     uint64  `json:"output_tokens"`      // 累计输出 Token 数
 	CacheReadTokens  uint64  `json:"cache_read_tokens"`  // 累计命中提示缓存读取的 Token 数
 	CacheWriteTokens uint64  `json:"cache_write_tokens"` // 累计写入提示缓存的 Token 数
+	ThoughtTokens    uint64  `json:"thought_tokens"`     // 累计推理思考消耗的 Token 数
 	CostUSD          float64 `json:"cost_usd"`           // 累计折算美元费用
 }
 
@@ -38,6 +39,7 @@ func (u UsageTotals) ToProto() *corev1.UsageMetrics {
 		OutputTokens:     u.OutputTokens,
 		CacheReadTokens:  u.CacheReadTokens,
 		CacheWriteTokens: u.CacheWriteTokens,
+		ThoughtTokens:    u.ThoughtTokens,
 		CostUsd:          u.CostUSD,
 	}
 }
@@ -55,9 +57,10 @@ type SessionRecord struct {
 	EffectiveCWD        string                      // 实际执行命令时的工作目录（可为工作树目录）
 	WorktreePath        string                      // 关联的 Git worktree 路径（未绑定时为空）
 	WorktreeBranch      string                      // 关联的 Git worktree 分支名（未绑定时为空）
-	HarnessKind         corev1.HarnessKind          // 该会话绑定的执行引擎类型
-	HarnessCapabilities *corev1.HarnessCapabilities // 执行引擎声明的能力集合快照
-	ExternalSessionID   string                      // 外部执行引擎维护的会话 ID（用于恢复续接）
+	HarnessKind         corev1.HarnessKind            // 该会话绑定的执行引擎类型
+	HarnessCapabilities *corev1.HarnessCapabilities   // 执行引擎声明的能力集合快照
+	ConfigOptions       []*corev1.SessionConfigOption // 会话运行时动态配置项快照（如 model、thought_level、mode）
+	ExternalSessionID   string                        // 外部执行引擎维护的会话 ID（用于恢复续接）
 	Instruction         InstructionSnapshot         // 创建会话时冻结的全局指令快照
 	ModelProvider       string                      // 会话默认或当前使用的模型提供商 ID
 	ModelID             string                      // 会话默认或当前使用的模型 ID
@@ -100,6 +103,7 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		SubsessionDepth:     r.SubSessionDepth,
 		SubsessionState:     r.SubSessionState,
 		SpawnPurpose:        r.SpawnPurpose,
+		ConfigOptions:       CloneSessionConfigOptions(r.ConfigOptions),
 	}
 }
 
@@ -199,12 +203,14 @@ type ListSessionsFilter struct {
 // SessionStatusUpdate 指定在 [Store.AppendEventTx] 同一事务内随事件同步更新的可变会话字段。
 // 所有指针字段均采用 nil 表示跳过不更新、非 nil 表示覆写（UsageDelta 为增量累加）。
 type SessionStatusUpdate struct {
-	ActiveTurnID      *string            // 非 nil 时覆写当前活跃回合 ID
-	TurnStatus        *corev1.TurnStatus // 非 nil 时覆写当前回合状态
-	ExternalSessionID *string            // 非 nil 时覆写外部执行引擎会话 ID
-	UndoCount         *uint32            // 非 nil 时覆写可撤销检查点计数
-	UsageDelta        *UsageTotals       // 非 nil 时按字段增量累加至会话累计用量
-	UpdatedUnixMs     int64              // 可选更新时间（为 0 时使用当前时间）
+	ActiveTurnID      *string                        // 非 nil 时覆写当前活跃回合 ID
+	TurnStatus        *corev1.TurnStatus             // 非 nil 时覆写当前回合状态
+	ExternalSessionID *string                        // 非 nil 时覆写外部执行引擎会话 ID
+	UndoCount         *uint32                        // 非 nil 时覆写可撤销检查点计数
+	UsageDelta        *UsageTotals                   // 非 nil 时按字段增量累加至会话累计用量
+	ConfigOptions     *[]*corev1.SessionConfigOption // 非 nil 时覆写会话动态配置项快照
+	ModelID           *string                        // 非 nil 时同步覆写会话当前模型 ID
+	UpdatedUnixMs     int64                          // 可选更新时间（为 0 时使用当前时间）
 }
 
 // CommitTurnParams 封装受理一条用户新回合时执行的原子写入参数。

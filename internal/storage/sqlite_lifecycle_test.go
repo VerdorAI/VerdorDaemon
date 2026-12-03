@@ -57,6 +57,26 @@ func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 		},
 		ModelProvider: "gateway",
 		ModelID:       "claude-sonnet",
+		ConfigOptions: []*corev1.SessionConfigOption{
+			{
+				Id:           "thought_level",
+				Name:         "Thinking Level",
+				Category:     "thought_level",
+				Kind:         "select",
+				CurrentValue: "high",
+				Choices: []*corev1.SessionConfigChoice{
+					{Value: "low", Label: "Low"},
+					{Value: "high", Label: "High"},
+				},
+			},
+			{
+				Id:          "fast_mode",
+				Name:        "Fast Mode",
+				Category:    "speed",
+				Kind:        "boolean",
+				CurrentBool: true,
+			},
+		},
 		CreatedUnixMs: now,
 		UpdatedUnixMs: now,
 	}
@@ -131,6 +151,7 @@ func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 			OutputTokens:     250,
 			CacheReadTokens:  400,
 			CacheWriteTokens: 100,
+			ThoughtTokens:    320,
 			CostUSD:          0.0125,
 		},
 		UpdatedUnixMs: now + 20,
@@ -177,8 +198,11 @@ func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 	if snap.Session.Instruction.Content != "Always write clean Go code." || snap.Session.Instruction.Source != corev1.InstructionSource_INSTRUCTION_SOURCE_VERDOR {
 		t.Fatalf("instruction snapshot not restored: %+v", snap.Session.Instruction)
 	}
-	if snap.Session.Usage.InputTokens != 1000 || snap.Session.Usage.OutputTokens != 250 || snap.Session.UndoCount != 2 {
+	if snap.Session.Usage.InputTokens != 1000 || snap.Session.Usage.OutputTokens != 250 || snap.Session.Usage.ThoughtTokens != 320 || snap.Session.UndoCount != 2 {
 		t.Fatalf("usage/undo not restored: usage=%+v undo=%d", snap.Session.Usage, snap.Session.UndoCount)
+	}
+	if len(snap.Session.ConfigOptions) != 2 || snap.Session.ConfigOptions[0].GetCurrentValue() != "high" || !snap.Session.ConfigOptions[1].GetCurrentBool() {
+		t.Fatalf("config options not restored: %+v", snap.Session.ConfigOptions)
 	}
 	if len(snap.Messages) != 2 || len(snap.Messages[1].Blocks) != 4 {
 		t.Fatalf("structured ContentBlocks not restored: %+v", snap.Messages)

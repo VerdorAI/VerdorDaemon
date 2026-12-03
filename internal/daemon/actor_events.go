@@ -174,6 +174,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			a.session.Usage.OutputTokens += turnUsage.OutputTokens
 			a.session.Usage.CacheReadTokens += turnUsage.CacheReadTokens
 			a.session.Usage.CacheWriteTokens += turnUsage.CacheWriteTokens
+			a.session.Usage.ThoughtTokens += turnUsage.ThoughtTokens
 			a.session.Usage.CostUSD += turnUsage.CostUSD
 		}
 		frame := &corev1.SessionServerFrame{
@@ -278,6 +279,29 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "system_notice", frame, nil, nil)
+
+	case contracts.CanonicalEventConfigOptionsUpdated:
+		cloned := contracts.CloneSessionConfigOptions(ev.ConfigOptions)
+		a.session.ConfigOptions = cloned
+		statusUpd := &contracts.SessionStatusUpdate{
+			ConfigOptions: &cloned,
+			UpdatedUnixMs: nowMs,
+		}
+		if modelID := extractModelIDFromConfigOptions(cloned); modelID != "" {
+			a.session.ModelID = modelID
+			statusUpd.ModelID = &modelID
+		}
+		frame := &corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			TimestampUnixMs: nowMs,
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_ConfigOptionsUpdated{
+				ConfigOptionsUpdated: &corev1.ConfigOptionsUpdatedEvent{
+					ConfigOptions: contracts.CloneSessionConfigOptions(cloned),
+				},
+			},
+		}
+		_, _ = a.persistAndFanout(ctx, "config_options_updated", frame, nil, statusUpd)
 	}
 }
 

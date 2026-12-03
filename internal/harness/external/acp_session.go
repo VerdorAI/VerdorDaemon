@@ -21,7 +21,10 @@ import (
 // 私有契约断言与会话状态结构
 // ==============================
 
-var _ contracts.HarnessSession = (*acpSession)(nil)
+var (
+	_ contracts.HarnessSession       = (*acpSession)(nil)
+	_ contracts.ConfigOptionsSession = (*acpSession)(nil)
+)
 
 type trackedToolCall struct {
 	Name      string    // 工具显示名或内部工具标识
@@ -50,9 +53,10 @@ type acpSession struct {
 
 	events chan contracts.CanonicalEvent // 向上层输出规范化事件的通道
 
-	mu               sync.Mutex                  // 保护活跃回合、工具追踪、审批表与关闭状态标记
-	activeTurn       *activeTurnState            // 当前正在执行的活跃回合状态；空闲时为 nil
-	toolCalls        map[string]*trackedToolCall // 按工具调用 ID 追踪中的工具元数据
+	mu               sync.Mutex                    // 保护活跃回合、工具追踪、审批表、配置项快照与关闭状态标记
+	activeTurn       *activeTurnState              // 当前正在执行的活跃回合状态；空闲时为 nil
+	configOptions    []*corev1.SessionConfigOption // 会话握手及运行中最新水合的动态配置项列表
+	toolCalls        map[string]*trackedToolCall   // 按工具调用 ID 追踪中的工具元数据
 	pendingApprovals map[string]*pendingApproval // 等待用户裁决的阻塞权限请求映射表
 	closing          bool                        // 标记 Close 已被调用并进入收尾阶段
 	closed           bool                        // 标记会话已完全关闭且不再接受发送事件
@@ -85,6 +89,116 @@ func (s *acpSession) ExternalSessionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.externalSessionID
+}
+
+func (s *acpSession) ConfigOptions() []*corev1.SessionConfigOption {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return contracts.CloneSessionConfigOptions(s.configOptions)
+}
+
+func (s *acpSession) setConfigOptions(raw []acp.SessionConfigOption) []*corev1.SessionConfigOption {
+	converted := acpConfigOptionsToProto(raw)
+	s.mu.Lock()
+	s.configOptions = converted
+	cloned := contracts.CloneSessionConfigOptions(s.configOptions)
+	s.mu.Unlock()
+	return cloned
+}
+
+func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string, boolVal, isBool bool) ([]*corev1.SessionConfigOption, error) {
+	trimmedID := strings.TrimSpace(optionID)
+	if trimmedID == "" {
+		return nil, fmt.Errorf("%w: config option_id is required", contracts.ErrInvalidArgument)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	s.mu.Lock()
+	if s.closing || s.closed || s.exited || s.conn == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%w: ACP session is closed", contracts.ErrPreconditionFailed)
+	}
+	extID := s.externalSessionID
+	var matched *corev1.SessionConfigOption
+	for _, opt := range s.configOptions {
+		if opt != nil && opt.GetId() == trimmedID {
+			matched = opt
+			break
+		}
+	}
+	if len(s.configOptions) > 0 && matched == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%w: config option %q not found in session", contracts.ErrNotFound, trimmedID)
+	}
+
+	var req acp.SetSessionConfigOptionRequest
+	if matched != nil && matched.GetKind() == "boolean" {
+		targetBool := boolVal
+		if !isBool {
+			parsed, err := parseStrictBool(value)
+			if err != nil {
+				s.mu.Unlock()
+				return nil, fmt.Errorf("%w: invalid boolean value %q for option %q", contracts.ErrInvalidArgument, value, trimmedID)
+			}
+			targetBool = parsed
+		}
+		req.Boolean = &acp.SetSessionConfigOptionBoolean{
+			Type:      "boolean",
+			SessionId: acp.SessionId(extID),
+			ConfigId:  acp.SessionConfigId(trimmedID),
+			Value:     targetBool,
+		}
+	} else if isBool && matched == nil {
+		req.Boolean = &acp.SetSessionConfigOptionBoolean{
+			Type:      "boolean",
+			SessionId: acp.SessionId(extID),
+			ConfigId:  acp.SessionConfigId(trimmedID),
+			Value:     boolVal,
+		}
+	} else {
+		trimmedVal := strings.TrimSpace(value)
+		if trimmedVal == "" {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("%w: config option value is required for %q", contracts.ErrInvalidArgument, trimmedID)
+		}
+		if matched != nil && len(matched.GetChoices()) > 0 && !hasConfigChoiceValue(matched.GetChoices(), trimmedVal) {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("%w: value %q is not valid for config option %q", contracts.ErrInvalidArgument, trimmedVal, trimmedID)
+		}
+		req.ValueId = &acp.SetSessionConfigOptionValueId{
+			SessionId: acp.SessionId(extID),
+			ConfigId:  acp.SessionConfigId(trimmedID),
+			Value:     acp.SessionConfigValueId(trimmedVal),
+		}
+	}
+	s.mu.Unlock()
+
+	resp, err := s.conn.SetSessionConfigOption(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("acp session/set_config_option(%s): %w", trimmedID, err)
+	}
+
+	if len(resp.ConfigOptions) > 0 {
+		return s.setConfigOptions(resp.ConfigOptions), nil
+	}
+
+	// 部分兼容代理（或测试替身）可能返回空的 configOptions，此时原地更新对应选项快照。
+	s.mu.Lock()
+	for _, opt := range s.configOptions {
+		if opt == nil || opt.GetId() != trimmedID {
+			continue
+		}
+		if req.Boolean != nil {
+			opt.CurrentBool = req.Boolean.Value
+		} else if req.ValueId != nil {
+			opt.CurrentValue = string(req.ValueId.Value)
+		}
+	}
+	cloned := contracts.CloneSessionConfigOptions(s.configOptions)
+	s.mu.Unlock()
+	return cloned, nil
 }
 
 // PGID 返回隔离的操作系统进程组 ID，供测试验证与运行时诊断使用。

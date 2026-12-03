@@ -4,6 +4,7 @@ import (
 	"context"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 // CanonicalEventKind 枚举所有 [HarnessSession] 驱动统一发出的规范化流式事件类型。
@@ -18,8 +19,9 @@ const (
 	CanonicalEventToolCallCompleted CanonicalEventKind = "tool_call_completed" // 工具调用执行完成事件。
 	CanonicalEventApprovalRequested CanonicalEventKind = "approval_requested"  // 工具调用请求人工审批事件。
 	CanonicalEventUsageUpdated      CanonicalEventKind = "usage_updated"       // 模型 Token 与费用统计增量更新事件。
-	CanonicalEventTurnSettled       CanonicalEventKind = "turn_settled"        // 当前回合结束结算（成功、中断或失败）事件。
-	CanonicalEventSystemNotice      CanonicalEventKind = "system_notice"       // 来自执行引擎的系统级提示或警告通知事件。
+	CanonicalEventTurnSettled          CanonicalEventKind = "turn_settled"           // 当前回合结束结算（成功、中断或失败）事件。
+	CanonicalEventSystemNotice         CanonicalEventKind = "system_notice"          // 来自执行引擎的系统级提示或警告通知事件。
+	CanonicalEventConfigOptionsUpdated CanonicalEventKind = "config_options_updated" // 会话动态配置项列表（如 model、thought_level、mode）更新事件。
 )
 
 // OpenSessionOptions 在打开具体执行引擎会话时传递会话作用域参数与插件工具依赖。
@@ -90,8 +92,9 @@ type CanonicalEvent struct {
 	NoticeLevel       string             // 系统通知等级（如 info、warn、error）
 	NoticeCode        string             // 系统通知机器可读代码
 	NoticeMessage     string             // 系统通知面向用户展示的消息内容
-	ExternalSessionID string             // 外部执行引擎更新或回传的会话 ID
-	TimestampUnixMs   int64              // 事件产生时的 Unix 毫秒时间戳
+	ExternalSessionID string                        // 外部执行引擎更新或回传的会话 ID
+	ConfigOptions     []*corev1.SessionConfigOption // 更新后的全量动态配置项列表（用于 config_options_updated）
+	TimestampUnixMs   int64                         // 事件产生时的 Unix 毫秒时间戳
 }
 
 // HarnessSession 表示绑定到单个 SessionActor 的活跃执行引擎会话实例。
@@ -134,4 +137,29 @@ type HarnessProvider interface {
 
 	// OpenSession 按指定 opts 精确开启对应类型的 [HarnessSession]；引擎不可用或已禁用时直接失败而不静默降级。
 	OpenSession(ctx context.Context, opts OpenSessionOptions) (HarnessSession, error)
+}
+
+// ConfigOptionsSession 为支持运行时动态配置项（如 ACP 的 `model`、`thought_level`、`mode` 等）的
+// [HarnessSession] 提供可选扩展接口，避免破坏不支持该协议的存量驱动实现。
+type ConfigOptionsSession interface {
+	// ConfigOptions 返回当前会话已水合的动态配置项深拷贝列表。
+	ConfigOptions() []*corev1.SessionConfigOption
+
+	// SetConfigOption 请求底层执行引擎热切换指定配置项，并返回更新后的全量配置项列表。
+	SetConfigOption(ctx context.Context, optionID, value string, boolVal, isBool bool) ([]*corev1.SessionConfigOption, error)
+}
+
+// CloneSessionConfigOptions 返回配置项切片及其元素的深拷贝，避免跨协程共享可变 Protobuf 指针。
+func CloneSessionConfigOptions(opts []*corev1.SessionConfigOption) []*corev1.SessionConfigOption {
+	if len(opts) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SessionConfigOption, 0, len(opts))
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		out = append(out, proto.Clone(opt).(*corev1.SessionConfigOption))
+	}
+	return out
 }

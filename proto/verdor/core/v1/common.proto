@@ -122,4 +122,25 @@ message UsageMetrics {
   uint64 cache_read_tokens = 3;
   uint64 cache_write_tokens = 4;
   double cost_usd = 5;
+  uint64 thought_tokens = 6;
+}
+
+// SessionConfigChoice describes one selectable choice in a select-type config option.
+message SessionConfigChoice {
+  string value = 1;
+  string label = 2;
+  string description = 3;
+  string group = 4;
+}
+
+// SessionConfigOption describes a runtime-hydrated session configuration item (e.g., model, thought_level, speed, mode).
+message SessionConfigOption {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string category = 4;
+  string kind = 5;
+  string current_value = 6;
+  repeated SessionConfigChoice choices = 7;
+  bool current_bool = 8;
 }

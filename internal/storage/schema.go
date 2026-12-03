@@ -208,6 +208,14 @@ ALTER TABLE approvals ADD COLUMN scope_sync_targets_json TEXT NOT NULL DEFAULT '
 ALTER TABLE approvals ADD COLUMN expands_parent_scope    INTEGER NOT NULL DEFAULT 0;
 `,
 	},
+	{
+		version: 5,
+		name:    "config_options_and_thought_tokens",
+		sql: `
+ALTER TABLE sessions ADD COLUMN usage_thought_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN config_options_json  TEXT NOT NULL DEFAULT '[]';
+`,
+	},
 }
 
 // ==============================

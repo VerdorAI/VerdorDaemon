@@ -47,23 +47,27 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 	if err != nil {
 		return err
 	}
+	configOptsJSON, err := marshalConfigOptions(rec.ConfigOptions)
+	if err != nil {
+		return err
+	}
 
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO sessions (
 	session_id, project_id, parent_session_id, subsession_depth, subsession_state, spawn_purpose,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
-	harness_kind, harness_capabilities_json, external_session_id,
+	harness_kind, harness_capabilities_json, config_options_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
-	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_cost_usd,
+	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
 		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
-		int32(rec.HarnessKind), capsJSON, rec.ExternalSessionID,
+		int32(rec.HarnessKind), capsJSON, configOptsJSON, rec.ExternalSessionID,
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
 		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount),
-		int64(rec.Usage.InputTokens), int64(rec.Usage.OutputTokens), int64(rec.Usage.CacheReadTokens), int64(rec.Usage.CacheWriteTokens), rec.Usage.CostUSD,
+		int64(rec.Usage.InputTokens), int64(rec.Usage.OutputTokens), int64(rec.Usage.CacheReadTokens), int64(rec.Usage.CacheWriteTokens), int64(rec.Usage.ThoughtTokens), rec.Usage.CostUSD,
 		created, updated,
 	)
 	if err != nil {
@@ -173,6 +177,10 @@ func (s *SQLiteStore) UpdateSessionMeta(ctx context.Context, rec *contracts.Sess
 	if err != nil {
 		return err
 	}
+	configOptsJSON, err := marshalConfigOptions(rec.ConfigOptions)
+	if err != nil {
+		return err
+	}
 	updated := rec.UpdatedUnixMs
 	if updated == 0 {
 		updated = time.Now().UnixMilli()
@@ -187,6 +195,7 @@ UPDATE sessions SET
 	worktree_path = ?,
 	worktree_branch = ?,
 	harness_capabilities_json = ?,
+	config_options_json = ?,
 	external_session_id = ?,
 	model_provider = ?,
 	model_id = ?,
@@ -197,6 +206,7 @@ UPDATE sessions SET
 	usage_output_tokens = ?,
 	usage_cache_read_tokens = ?,
 	usage_cache_write_tokens = ?,
+	usage_thought_tokens = ?,
 	usage_cost_usd = ?,
 	updated_unix_ms = ?
 WHERE session_id = ?`,
@@ -209,6 +219,7 @@ WHERE session_id = ?`,
 		rec.WorktreePath,
 		rec.WorktreeBranch,
 		capsJSON,
+		configOptsJSON,
 		rec.ExternalSessionID,
 		rec.ModelProvider,
 		rec.ModelID,
@@ -219,6 +230,7 @@ WHERE session_id = ?`,
 		int64(rec.Usage.OutputTokens),
 		int64(rec.Usage.CacheReadTokens),
 		int64(rec.Usage.CacheWriteTokens),
+		int64(rec.Usage.ThoughtTokens),
 		rec.Usage.CostUSD,
 		updated,
 		rec.SessionID,
@@ -394,10 +406,10 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error
 const selectSessionColumns = `SELECT
 	session_id, project_id, parent_session_id, subsession_depth, subsession_state, spawn_purpose,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
-	harness_kind, harness_capabilities_json, external_session_id,
+	harness_kind, harness_capabilities_json, config_options_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
-	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_cost_usd,
+	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
 	created_unix_ms, updated_unix_ms`
 
 // capabilitiesJSON 定义持久化在 sessions.harness_capabilities_json 列中的扁平 JSON 架构。
@@ -432,6 +444,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		subDepth        int64
 		harnessKind     int32
 		capsJSON        string
+		configOptsJSON  string
 		instSource      int32
 		instByteSize    int64
 		latestSeq       int64
@@ -441,14 +454,15 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		usageOut        int64
 		usageCacheRead  int64
 		usageCacheWrite int64
+		usageThought    int64
 	)
 	err := s.Scan(
 		&rec.SessionID, &rec.ProjectID, &rec.ParentSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
 		&rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
-		&harnessKind, &capsJSON, &rec.ExternalSessionID,
+		&harnessKind, &capsJSON, &configOptsJSON, &rec.ExternalSessionID,
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
 		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount,
-		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &rec.Usage.CostUSD,
+		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &usageThought, &rec.Usage.CostUSD,
 		&rec.CreatedUnixMs, &rec.UpdatedUnixMs,
 	)
 	if err != nil {
@@ -465,12 +479,19 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	rec.Usage.OutputTokens = uint64(usageOut)
 	rec.Usage.CacheReadTokens = uint64(usageCacheRead)
 	rec.Usage.CacheWriteTokens = uint64(usageCacheWrite)
+	rec.Usage.ThoughtTokens = uint64(usageThought)
 
 	caps, err := unmarshalCapabilities(capsJSON)
 	if err != nil {
 		return nil, err
 	}
 	rec.HarnessCapabilities = caps
+
+	configOpts, err := unmarshalConfigOptions(configOptsJSON)
+	if err != nil {
+		return nil, err
+	}
+	rec.ConfigOptions = configOpts
 	return &rec, nil
 }
 
@@ -517,4 +538,99 @@ func unmarshalCapabilities(raw string) (*corev1.HarnessCapabilities, error) {
 		SupportsSkillIsolation:  c.SupportsSkillIsolation,
 		SupportsMcpOverride:     c.SupportsMcpOverride,
 	}, nil
+}
+
+type configChoiceJSON struct {
+	Value       string `json:"value"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Group       string `json:"group,omitempty"`
+}
+
+type configOptionJSON struct {
+	ID           string             `json:"id"`
+	Name         string             `json:"name"`
+	Description  string             `json:"description,omitempty"`
+	Category     string             `json:"category,omitempty"`
+	Kind         string             `json:"kind"`
+	CurrentValue string             `json:"current_value,omitempty"`
+	Choices      []configChoiceJSON `json:"choices,omitempty"`
+	CurrentBool  bool               `json:"current_bool,omitempty"`
+}
+
+func marshalConfigOptions(opts []*corev1.SessionConfigOption) (string, error) {
+	if len(opts) == 0 {
+		return "[]", nil
+	}
+	items := make([]configOptionJSON, 0, len(opts))
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		dto := configOptionJSON{
+			ID:           opt.GetId(),
+			Name:         opt.GetName(),
+			Description:  opt.GetDescription(),
+			Category:     opt.GetCategory(),
+			Kind:         opt.GetKind(),
+			CurrentValue: opt.GetCurrentValue(),
+			CurrentBool:  opt.GetCurrentBool(),
+		}
+		if len(opt.GetChoices()) > 0 {
+			dto.Choices = make([]configChoiceJSON, 0, len(opt.GetChoices()))
+			for _, ch := range opt.GetChoices() {
+				if ch == nil {
+					continue
+				}
+				dto.Choices = append(dto.Choices, configChoiceJSON{
+					Value:       ch.GetValue(),
+					Label:       ch.GetLabel(),
+					Description: ch.GetDescription(),
+					Group:       ch.GetGroup(),
+				})
+			}
+		}
+		items = append(items, dto)
+	}
+	raw, err := json.Marshal(items)
+	if err != nil {
+		return "", fmt.Errorf("marshal session config options: %w", err)
+	}
+	return string(raw), nil
+}
+
+func unmarshalConfigOptions(raw string) ([]*corev1.SessionConfigOption, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || trimmed == "null" {
+		return nil, nil
+	}
+	var items []configOptionJSON
+	if err := json.Unmarshal([]byte(trimmed), &items); err != nil {
+		return nil, fmt.Errorf("unmarshal session config options: %w", err)
+	}
+	out := make([]*corev1.SessionConfigOption, 0, len(items))
+	for _, item := range items {
+		opt := &corev1.SessionConfigOption{
+			Id:           item.ID,
+			Name:         item.Name,
+			Description:  item.Description,
+			Category:     item.Category,
+			Kind:         item.Kind,
+			CurrentValue: item.CurrentValue,
+			CurrentBool:  item.CurrentBool,
+		}
+		if len(item.Choices) > 0 {
+			opt.Choices = make([]*corev1.SessionConfigChoice, 0, len(item.Choices))
+			for _, ch := range item.Choices {
+				opt.Choices = append(opt.Choices, &corev1.SessionConfigChoice{
+					Value:       ch.Value,
+					Label:       ch.Label,
+					Description: ch.Description,
+					Group:       ch.Group,
+				})
+			}
+		}
+		out = append(out, opt)
+	}
+	return out, nil
 }

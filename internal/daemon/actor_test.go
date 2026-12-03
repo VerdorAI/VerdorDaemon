@@ -201,3 +201,165 @@ func TestHonestDegradationReturnsUnimplemented(t *testing.T) {
 		t.Fatalf("expected /status accepted, got ack=%+v err=%v", ack, err)
 	}
 }
+
+type mockConfigOptionsSession struct {
+	*mockHarnessSession
+	opts []*corev1.SessionConfigOption
+}
+
+func (m *mockConfigOptionsSession) ConfigOptions() []*corev1.SessionConfigOption {
+	return contracts.CloneSessionConfigOptions(m.opts)
+}
+
+func (m *mockConfigOptionsSession) SetConfigOption(_ context.Context, optionID, value string, boolVal, isBool bool) ([]*corev1.SessionConfigOption, error) {
+	for _, opt := range m.opts {
+		if opt.GetId() != optionID {
+			continue
+		}
+		if isBool || opt.GetKind() == "boolean" {
+			opt.CurrentBool = boolVal
+		} else {
+			opt.CurrentValue = value
+		}
+		return contracts.CloneSessionConfigOptions(m.opts), nil
+	}
+	return nil, contracts.ErrNotFound
+}
+
+type mockConfigHarnessProvider struct {
+	factory func(opts contracts.OpenSessionOptions) contracts.HarnessSession
+}
+
+func (p *mockConfigHarnessProvider) ListHarnesses(_ context.Context, _ bool) ([]*corev1.HarnessInfo, error) {
+	return []*corev1.HarnessInfo{{Kind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, Available: true}}, nil
+}
+
+func (p *mockConfigHarnessProvider) OpenSession(_ context.Context, opts contracts.OpenSessionOptions) (contracts.HarnessSession, error) {
+	return p.factory(opts), nil
+}
+
+func TestSessionActorSetConfigOptionAndThoughtTokens(t *testing.T) {
+	store := newMemStore()
+	var sess *mockConfigOptionsSession
+	provider := &mockConfigHarnessProvider{
+		factory: func(opts contracts.OpenSessionOptions) contracts.HarnessSession {
+			sess = &mockConfigOptionsSession{
+				mockHarnessSession: newMockHarnessSession(opts.HarnessKind, &corev1.HarnessCapabilities{SupportsStreaming: true}),
+				opts: []*corev1.SessionConfigOption{
+					{
+						Id:           "model",
+						Name:         "Model",
+						Category:     "model",
+						Kind:         "select",
+						CurrentValue: "gemini-4-neon",
+						Choices: []*corev1.SessionConfigChoice{
+							{Value: "gemini-4-neon", Label: "Gemini 4 Neon"},
+							{Value: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen"},
+						},
+					},
+					{
+						Id:           "thought_level",
+						Name:         "Thinking Level",
+						Category:     "thought_level",
+						Kind:         "select",
+						CurrentValue: "high",
+						Choices: []*corev1.SessionConfigChoice{
+							{Value: "low", Label: "Low"},
+							{Value: "high", Label: "High"},
+						},
+					},
+				},
+			}
+			return sess
+		},
+	}
+
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:             store,
+		Harnesses:         provider,
+		DaemonEpoch:       "epoch-cfg-1",
+		HeartbeatInterval: 30 * time.Second,
+	})
+	defer func() { _ = pool.Close(context.Background()) }()
+
+	createResp, err := pool.CreateSession(context.Background(), &corev1.CreateSessionRequest{
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if len(createResp.GetSession().GetConfigOptions()) != 2 {
+		t.Fatalf("expected 2 initial ConfigOptions in CreateSessionResponse, got %+v", createResp.GetSession().GetConfigOptions())
+	}
+	sid := createResp.GetSession().GetSessionId()
+
+	ctx, cancel := context.WithCancel(withClient(context.Background(), "desktop", "desk-1"))
+	defer cancel()
+	st := newFakeSessionStream(ctx, false)
+	go func() { _ = pool.WatchSession(&corev1.WatchSessionRequest{SessionId: sid}, st) }()
+
+	// 1. WatchAttached 必须携带初始 ConfigOptions。
+	var attachedFrame *corev1.SessionServerFrame
+	select {
+	case attachedFrame = <-st.recvCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting WatchAttached")
+	}
+	if len(attachedFrame.GetWatchAttached().GetConfigOptions()) != 2 {
+		t.Fatalf("expected 2 ConfigOptions in WatchAttached, got %+v", attachedFrame.GetWatchAttached().GetConfigOptions())
+	}
+
+	// 2. 通过 SendSessionCommand 热更新 thought_level 与 model，应同步持久化并广播 ConfigOptionsUpdatedEvent。
+	ack, err := pool.SendSessionCommand(context.Background(), &corev1.SendSessionCommandRequest{
+		SessionId:   sid,
+		ClientCmdId: "cfg-cmd-1",
+		Command: &corev1.SendSessionCommandRequest_SetConfigOption{
+			SetConfigOption: &corev1.SetSessionConfigOptionCommand{
+				OptionId: "thought_level",
+				Value:    "low",
+			},
+		},
+	})
+	if err != nil || ack.GetStatus() != corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED {
+		t.Fatalf("SetConfigOption failed: ack=%+v err=%v", ack, err)
+	}
+
+	select {
+	case f := <-st.recvCh:
+		upd := f.GetConfigOptionsUpdated()
+		if upd == nil || len(upd.GetConfigOptions()) != 2 || upd.GetConfigOptions()[1].GetCurrentValue() != "low" {
+			t.Fatalf("expected ConfigOptionsUpdatedEvent with thought_level=low, got %+v", f)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting ConfigOptionsUpdatedEvent")
+	}
+
+	// 3. 验证 UsageUpdated 中的 ThoughtTokens 透传与累计。
+	sess.events <- contracts.CanonicalEvent{
+		Kind:   contracts.CanonicalEventUsageUpdated,
+		TurnID: "turn-t1",
+		Usage: &contracts.UsageTotals{
+			InputTokens:   100,
+			OutputTokens:  20,
+			ThoughtTokens: 64,
+		},
+	}
+	select {
+	case f := <-st.recvCh:
+		u := f.GetUsageUpdated()
+		if u == nil || u.GetTurnUsage().GetThoughtTokens() != 64 || u.GetSessionTotal().GetThoughtTokens() != 64 {
+			t.Fatalf("expected ThoughtTokens=64 in UsageUpdatedEvent, got %+v", f)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting UsageUpdatedEvent")
+	}
+
+	snap, err := pool.GetSessionSnapshot(context.Background(), &corev1.GetSessionSnapshotRequest{SessionId: sid})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot: %v", err)
+	}
+	if len(snap.GetSession().GetConfigOptions()) != 2 || snap.GetSession().GetConfigOptions()[1].GetCurrentValue() != "low" {
+		t.Fatalf("expected persisted ConfigOptions in GetSessionSnapshot, got %+v", snap.GetSession().GetConfigOptions())
+	}
+}

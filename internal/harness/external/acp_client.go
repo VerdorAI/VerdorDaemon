@@ -176,6 +176,14 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 			TimestampUnixMs: nowMs,
 		})
 
+	case u.ConfigOptionUpdate != nil:
+		opts := h.sess.setConfigOptions(u.ConfigOptionUpdate.ConfigOptions)
+		h.sess.emit(contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventConfigOptionsUpdated,
+			ConfigOptions:   opts,
+			TimestampUnixMs: nowMs,
+		})
+
 	case u.UsageUpdate != nil:
 		totals := &contracts.UsageTotals{}
 		if u.UsageUpdate.Used > 0 {
@@ -273,6 +281,9 @@ func acpUsageToTotals(u *acp.Usage) *contracts.UsageTotals {
 	}
 	if u.CachedWriteTokens != nil && *u.CachedWriteTokens > 0 {
 		totals.CacheWriteTokens = uint64(*u.CachedWriteTokens)
+	}
+	if u.ThoughtTokens != nil && *u.ThoughtTokens > 0 {
+		totals.ThoughtTokens = uint64(*u.ThoughtTokens)
 	}
 	return totals
 }

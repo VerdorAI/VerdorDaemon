@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -377,5 +378,252 @@ func TestSanitizeLinkCardUTF8TruncationAndCaps(t *testing.T) {
 	}
 	if card.GetMediaDataUrl() != "" || card.GetFooterIconDataUrl() != "" {
 		t.Fatalf("expected unsafe media/icon URLs to be stripped")
+	}
+}
+
+func TestAllowWebPreviewSwitchAndAuthorDiffStats(t *testing.T) {
+	avatarPNG := encodeTestPNG(t, 64, 64)
+	var webHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webHits.Add(1)
+		switch r.URL.Path {
+		case "/avatar.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(avatarPNG)
+		default:
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><head><title>Public Web Article</title></head></html>`))
+		}
+	}))
+	defer srv.Close()
+
+	res, dial, _ := newTestPublicRouter(srv, "public.example.com")
+	web := NewWebPreviewService(withWebNetHooks(res, dial))
+
+	pluginMock := &stubPluginResolver{
+		fn: func(_ context.Context, req *corev1.PreviewLinkRequest) (*corev1.PreviewLinkResponse, bool, error) {
+			if strings.Contains(req.GetUrl(), "linear.app") {
+				return &corev1.PreviewLinkResponse{
+					Ok:       true,
+					PluginId: "com.verdor.linear",
+					Card: &corev1.LinkCard{
+						Template: corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_SUMMARY,
+						Title:    "Plugin Card",
+					},
+				}, true, nil
+			}
+			return nil, false, nil
+		},
+	}
+
+	var enrichCalled atomic.Int32
+	builtin := NewBuiltinProvider(func(_ context.Context, _ string) (*corev1.LinkCard, bool) {
+		enrichCalled.Add(1)
+		return &corev1.LinkCard{
+			Title: "Fix preview switch",
+			Author: &corev1.LinkCardAuthor{
+				Name:          strings.Repeat("作", 80),
+				AvatarDataUrl: "http://public.example.com/avatar.png",
+			},
+			DiffStats: &corev1.LinkCardDiffStats{
+				Additions: 128,
+				Deletions: 17,
+			},
+		}, true
+	})
+	builtin.SetImageProxy(web.imageProxy)
+
+	svc := NewService(
+		WithPluginResolver(pluginMock),
+		WithBuiltinProvider(builtin),
+		WithWebPreviewService(web),
+	)
+
+	// 1. AllowWebPreview = false 时跳过公网 Web OG 抓取与公网 http(s) 插件调用（杜绝联网插件出网），但离线内置实体与内部 verdor:// 插件正常放行。
+	disabled := false
+	webDisabledResp, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
+		Url:             "http://public.example.com/article",
+		AllowWebPreview: &disabled,
+	})
+	if err != nil || webDisabledResp.GetOk() || !strings.Contains(webDisabledResp.GetFailureReason(), "disabled") {
+		t.Fatalf("expected disabled web preview failure, got %+v err=%v", webDisabledResp, err)
+	}
+	if webHits.Load() != 0 {
+		t.Fatalf("expected zero HTTP requests when AllowWebPreview=false, got %d", webHits.Load())
+	}
+
+	httpPluginBlocked, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
+		Url:             "https://linear.app/verdor/issue/ENG-1",
+		AllowWebPreview: &disabled,
+	})
+	if err != nil || httpPluginBlocked.GetOk() || !strings.Contains(httpPluginBlocked.GetFailureReason(), "disabled") {
+		t.Fatalf("expected http plugin blocked when AllowWebPreview=false, got %+v err=%v", httpPluginBlocked, err)
+	}
+
+	// 验证伪造非位图 base64 头像数据会被 isAllowedImageDataURL 严格剥离（M04）。
+	if isAllowedImageDataURL("data:image/png;base64,bm90LWEtcG5n") {
+		t.Fatalf("expected non-PNG payload disguised as data:image/png to be rejected")
+	}
+	if !isAllowedImageDataURL("data:image/png;base64," + base64.StdEncoding.EncodeToString(avatarPNG)) {
+		t.Fatalf("expected valid PNG data URL to be accepted")
+	}
+
+	offlinePR, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
+		Url:             "https://github.com/verdor-dev/verdor/pull/88",
+		AllowWebPreview: &disabled,
+	})
+	if err != nil || !offlinePR.GetOk() || offlinePR.GetSource() != corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_BUILTIN || enrichCalled.Load() != 0 {
+		t.Fatalf("expected offline builtin PR card without web enrich when AllowWebPreview=false, got %+v enrich=%d err=%v", offlinePR, enrichCalled.Load(), err)
+	}
+
+	// 2. AllowWebPreview 未传（nil）默认视为 true，启用公网 OG 抓取与 Builtin Author 头像转码 + DiffStats 透传。
+	webDefaultResp, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
+		Url: "http://public.example.com/article",
+	})
+	if err != nil || !webDefaultResp.GetOk() || webDefaultResp.GetCard().GetTitle() != "Public Web Article" {
+		t.Fatalf("expected default nil AllowWebPreview to fetch web OG, got %+v err=%v", webDefaultResp, err)
+	}
+
+	enrichedPR, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
+		Url: "https://github.com/verdor-dev/verdor/pull/88",
+	})
+	if err != nil || !enrichedPR.GetOk() {
+		t.Fatalf("expected enriched PR ok, got %+v err=%v", enrichedPR, err)
+	}
+	author := enrichedPR.GetCard().GetAuthor()
+	if author == nil || utf8.RuneCountInString(author.GetName()) != 60 {
+		t.Fatalf("expected author name truncated to 60 runes, got %+v", author)
+	}
+	if !strings.HasPrefix(author.GetAvatarDataUrl(), "data:image/png;base64,") {
+		t.Fatalf("expected proxied PNG data URL for author avatar, got %q", author.GetAvatarDataUrl())
+	}
+	if stats := enrichedPR.GetCard().GetDiffStats(); stats == nil || stats.GetAdditions() != 128 || stats.GetDeletions() != 17 {
+		t.Fatalf("expected diff stats 128/17, got %+v", stats)
+	}
+}
+
+func TestCustomCanvasSanitizationAndDegradation(t *testing.T) {
+	// 1. 合法双轨 custom-canvas 经插件解析透传并钳制高度/摘要长度。
+	pluginMock := &stubPluginResolver{
+		fn: func(_ context.Context, req *corev1.PreviewLinkRequest) (*corev1.PreviewLinkResponse, bool, error) {
+			switch {
+			case strings.Contains(req.GetUrl(), "/valid"):
+				return &corev1.PreviewLinkResponse{
+					Ok:       true,
+					PluginId: "com.verdor.graph",
+					Card: &corev1.LinkCard{
+						Template: corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_CUSTOM_CANVAS,
+						Title:    "Dependency Graph",
+						CanvasSlot: &corev1.LinkCardCanvasSlot{
+							SduiViewJson:    `  {"root":{"kind":"text","text":"ok"}}  `,
+							IframePath:      "ui/graph.html",
+							FallbackSummary: strings.Repeat("图", 450),
+							MaxHeightPx:     999,
+						},
+					},
+				}, true, nil
+			case strings.Contains(req.GetUrl(), "/degrade"):
+				return &corev1.PreviewLinkResponse{
+					Ok:       true,
+					PluginId: "com.verdor.graph",
+					Card: &corev1.LinkCard{
+						Template: corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_CUSTOM_CANVAS,
+						Title:    "Unsafe Graph",
+						CanvasSlot: &corev1.LinkCardCanvasSlot{
+							SduiViewJson:    `{"oversized":"` + strings.Repeat("a", maxCanvasSduiJSONBytes+10) + `"}`,
+							IframePath:      "../../etc/passwd",
+							FallbackSummary: "",
+							MaxHeightPx:     0,
+						},
+					},
+				}, true, nil
+			default:
+				return nil, false, nil
+			}
+		},
+	}
+
+	svc := NewService(WithPluginResolver(pluginMock), WithBuiltinWebEnrichment(false))
+
+	validResp, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
+		Url: "https://plugin.example.com/valid",
+	})
+	if err != nil || !validResp.GetOk() {
+		t.Fatalf("expected valid custom-canvas ok, got %+v err=%v", validResp, err)
+	}
+	validCard := validResp.GetCard()
+	if validCard.GetTemplate() != corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_CUSTOM_CANVAS {
+		t.Fatalf("expected CUSTOM_CANVAS preserved, got %v", validCard.GetTemplate())
+	}
+	slot := validCard.GetCanvasSlot()
+	if slot == nil || slot.GetMaxHeightPx() != 420 || slot.GetIframePath() != "ui/graph.html" || slot.GetSduiViewJson() != `{"root":{"kind":"text","text":"ok"}}` {
+		t.Fatalf("unexpected sanitized canvas slot: %+v", slot)
+	}
+	if utf8.RuneCountInString(slot.GetFallbackSummary()) != 400 {
+		t.Fatalf("expected fallback summary truncated to 400 runes, got %d", utf8.RuneCountInString(slot.GetFallbackSummary()))
+	}
+
+	degradeResp, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
+		Url: "https://plugin.example.com/degrade",
+	})
+	if err != nil || !degradeResp.GetOk() {
+		t.Fatalf("expected degraded custom-canvas ok, got %+v err=%v", degradeResp, err)
+	}
+	if degradeResp.GetCard().GetTemplate() != corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_SUMMARY || degradeResp.GetCard().GetCanvasSlot() != nil {
+		t.Fatalf("expected empty/unsafe canvas_slot cleared and template degraded to SUMMARY, got %+v", degradeResp.GetCard())
+	}
+
+	// 2. 逐一验证各类非法 IframePath、非 JSON 对象 SduiViewJson、高度默认/下限及 Author 非法 SVG 头像清洗。
+	badPaths := []string{
+		"../secret.html",
+		"ui/%2e%2e/secret.html",
+		`ui\graph.html`,
+		"/abs/path.html",
+		"javascript:alert(1)",
+		"https://evil.example/a.html",
+		"ui/bad\x00.html",
+	}
+	for _, bad := range badPaths {
+		card := &corev1.LinkCard{
+			Template: corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_CUSTOM_CANVAS,
+			Author: &corev1.LinkCardAuthor{
+				Name:          " ",
+				AvatarDataUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+			},
+			CanvasSlot: &corev1.LinkCardCanvasSlot{
+				SduiViewJson:    `"not-object-or-array"`,
+				IframePath:      bad,
+				FallbackSummary: "keep fallback",
+				MaxHeightPx:     0,
+			},
+		}
+		SanitizeLinkCard(card)
+		if card.GetAuthor() != nil {
+			t.Fatalf("expected empty/unsafe author stripped, got %+v", card.GetAuthor())
+		}
+		if card.GetCanvasSlot().GetIframePath() != "" {
+			t.Fatalf("expected unsafe iframePath %q cleared, got %q", bad, card.GetCanvasSlot().GetIframePath())
+		}
+		if card.GetCanvasSlot().GetSduiViewJson() != "" {
+			t.Fatalf("expected primitive JSON string cleared, got %q", card.GetCanvasSlot().GetSduiViewJson())
+		}
+		if card.GetCanvasSlot().GetMaxHeightPx() != 280 {
+			t.Fatalf("expected MaxHeightPx=0 to default to 280, got %d", card.GetCanvasSlot().GetMaxHeightPx())
+		}
+		if card.GetTemplate() != corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_CUSTOM_CANVAS {
+			t.Fatalf("expected fallbackSummary to keep CUSTOM_CANVAS, got %v", card.GetTemplate())
+		}
+	}
+
+	minCard := &corev1.LinkCard{
+		Template: corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_CUSTOM_CANVAS,
+		CanvasSlot: &corev1.LinkCardCanvasSlot{
+			SduiViewJson: `[{"kind":"text"}]`,
+			MaxHeightPx:  10,
+		},
+	}
+	SanitizeLinkCard(minCard)
+	if minCard.GetCanvasSlot().GetMaxHeightPx() != 120 {
+		t.Fatalf("expected MaxHeightPx clamped to 120, got %d", minCard.GetCanvasSlot().GetMaxHeightPx())
 	}
 }

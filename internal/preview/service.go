@@ -2,6 +2,9 @@ package preview
 
 import (
 	"context"
+	"encoding/json"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -87,6 +90,9 @@ func NewService(opts ...ServiceOption) *Service {
 			}
 		}
 		s.builtin = NewBuiltinProvider(enrich)
+		if s.web != nil {
+			s.builtin.SetImageProxy(s.web.imageProxy)
+		}
 	}
 	return s
 }
@@ -94,6 +100,7 @@ func NewService(opts ...ServiceOption) *Service {
 // PreviewLink 按「已启用插件 -> 内置实体 -> 公开网页 OG」的固定顺序解析目标 URL。
 //
 // 当请求为空、URL 为空或超长时，返回 Ok=false 并携带清洗后原因的响应而非抛出 gRPC 错误；
+// 当 AllowWebPreview 显式为 false 时仅跳过公开网页 OG 抓取与外部联网补充，不影响插件与内置实体解析；
 // 所有返回路径均经过 [SanitizeResponse] 清洗。
 func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkRequest) (*corev1.PreviewLinkResponse, error) {
 	if req == nil {
@@ -106,9 +113,13 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 	if len(rawURL) > MaxPreviewURLLength {
 		return sanitizedInvalid(ErrURLTooLong.Error()), nil
 	}
+	allowWebPreview := req.AllowWebPreview == nil || req.GetAllowWebPreview()
+	lowerURL := strings.ToLower(rawURL)
+	isHTTPURL := strings.HasPrefix(lowerURL, "http://") || strings.HasPrefix(lowerURL, "https://")
 
 	// 1. 插件解析器优先介入（按 design/0015 与 plan/0005 强制 3 秒超时）。
-	if s.pluginResolver != nil {
+	// 当公网预览总开关显式关闭时，对 http(s):// 跳过外部插件调用，防止已获网络权限的插件通过宿主回调发起公网 HTTP 请求（B01）。
+	if s.pluginResolver != nil && (allowWebPreview || !isHTTPURL) {
 		pluginCtx, cancel := context.WithTimeout(ctx, s.pluginTimeout)
 		pluginResp, matched, err := s.pluginResolver.ResolveLinkCard(pluginCtx, req)
 		cancel()
@@ -142,6 +153,9 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 					out.FailureReason = "plugin returned ok without card"
 				}
 			}
+			if out.GetOk() && out.GetCard() != nil && allowWebPreview && s.web != nil {
+				proxyAuthorAvatarIfRemote(ctx, out.GetCard().GetAuthor(), s.web.imageProxy)
+			}
 			SanitizeResponse(out)
 			return out, nil
 		}
@@ -149,13 +163,18 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 
 	// 2. 内置高价值实体提供方（GitHub PR/Issue 与内部 verdor:// 引用）。
 	if s.builtin != nil {
-		if builtinResp, matched := s.builtin.Resolve(ctx, rawURL); matched {
+		if builtinResp, matched := s.builtin.ResolveWithWebEnrich(ctx, rawURL, allowWebPreview); matched {
 			SanitizeResponse(builtinResp)
 			return builtinResp, nil
 		}
 	}
 
-	// 3. 受严格 SSRF 与图片代理保护的公开网页 OG 预览。
+	// 3. 公网链接自动预览总开关关闭时，跳过公网 Web OG 抓取并返回明确禁用原因。
+	if !allowWebPreview {
+		return webFailure("web link preview is disabled by user preference"), nil
+	}
+
+	// 4. 受严格 SSRF 与图片代理保护的公开网页 OG 预览。
 	if s.web == nil {
 		return webFailure("web preview service unavailable"), nil
 	}
@@ -190,7 +209,8 @@ func SanitizeLinkCard(card *corev1.LinkCard) {
 		corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_REFERENCE,
 		corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_MEDIA_ROW,
 		corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_MEDIA_BANNER,
-		corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_GRID:
+		corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_GRID,
+		corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_CUSTOM_CANVAS:
 	default:
 		card.Template = corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_SUMMARY
 	}
@@ -252,9 +272,30 @@ func SanitizeLinkCard(card *corev1.LinkCard) {
 	if card.FooterIconDataUrl != "" && !isAllowedImageDataURL(card.FooterIconDataUrl) {
 		card.FooterIconDataUrl = ""
 	}
+	if card.Author != nil {
+		card.Author.Name = truncateRunes(collapseWhitespace(card.Author.Name), maxCardLabelRunes)
+		card.Author.AvatarDataUrl = strings.TrimSpace(card.Author.AvatarDataUrl)
+		if card.Author.AvatarDataUrl != "" && !isAllowedImageDataURL(card.Author.AvatarDataUrl) {
+			card.Author.AvatarDataUrl = ""
+		}
+		if card.Author.Name == "" && card.Author.AvatarDataUrl == "" {
+			card.Author = nil
+		}
+	}
+	if card.CanvasSlot != nil {
+		sanitizeCanvasSlot(card.CanvasSlot)
+		if card.CanvasSlot.SduiViewJson == "" &&
+			card.CanvasSlot.IframePath == "" &&
+			card.CanvasSlot.FallbackSummary == "" {
+			card.CanvasSlot = nil
+		}
+	}
 	if card.MediaDataUrl == "" &&
 		(card.Template == corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_MEDIA_BANNER ||
 			card.Template == corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_MEDIA_ROW) {
+		card.Template = corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_SUMMARY
+	}
+	if card.Template == corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_CUSTOM_CANVAS && card.CanvasSlot == nil {
 		card.Template = corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_SUMMARY
 	}
 }
@@ -266,7 +307,7 @@ func SanitizeLinkCard(card *corev1.LinkCard) {
 // 链接卡片与插件解析超时及文本截断上限常量。
 const (
 	defaultPluginTimeout   = 3 * time.Second // 插件 LinkCard 解析默认超时时间
-	maxCardLabelRunes      = 60              // 卡片顶部来源标签最大 rune 数
+	maxCardLabelRunes      = 60              // 卡片顶部来源标签及作者名最大 rune 数
 	maxCardEndRunes        = 40              // 卡片顶部右侧短标记最大 rune 数
 	maxCardTitleRunes      = 200             // 卡片标题最大 rune 数
 	maxCardSubtitleRunes   = 300             // 卡片副标题最大 rune 数
@@ -280,7 +321,88 @@ const (
 	maxCardFieldValueRunes = 120             // 单个字段值最大 rune 数
 	maxFailureReasonRunes  = 300             // 预览失败原因文本最大 rune 数
 	maxPluginIDRunes       = 128             // 插件标识符最大 rune 数
+	minCanvasHeightPx      = 120             // custom-canvas 槽位最小高度（像素）
+	maxCanvasHeightPx      = 420             // custom-canvas 槽位最大高度（像素）
+	defaultCanvasHeightPx  = 280             // custom-canvas 槽位缺省高度（像素）
+	maxCanvasSduiJSONBytes = 32 << 10        // custom-canvas SDUI JSON 最大字节数（32 KiB）
 )
+
+var canvasSchemePrefixPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
+func proxyAuthorAvatarIfRemote(ctx context.Context, author *corev1.LinkCardAuthor, proxy *CardImageProxy) {
+	if author == nil || proxy == nil || ctx.Err() != nil {
+		return
+	}
+	avatar := strings.TrimSpace(author.GetAvatarDataUrl())
+	if avatar == "" || isAllowedImageDataURL(avatar) {
+		return
+	}
+	lower := strings.ToLower(avatar)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		author.AvatarDataUrl = ""
+		return
+	}
+	if img, err := proxy.Fetch(ctx, avatar); err == nil && img.DataURL != "" {
+		author.AvatarDataUrl = img.DataURL
+	} else {
+		author.AvatarDataUrl = ""
+	}
+}
+
+func sanitizeCanvasSlot(slot *corev1.LinkCardCanvasSlot) {
+	if slot == nil {
+		return
+	}
+	switch {
+	case slot.MaxHeightPx == 0:
+		slot.MaxHeightPx = defaultCanvasHeightPx
+	case slot.MaxHeightPx < minCanvasHeightPx:
+		slot.MaxHeightPx = minCanvasHeightPx
+	case slot.MaxHeightPx > maxCanvasHeightPx:
+		slot.MaxHeightPx = maxCanvasHeightPx
+	}
+
+	slot.IframePath = sanitizeCanvasIframePath(slot.IframePath)
+
+	sdui := strings.TrimSpace(slot.SduiViewJson)
+	if sdui == "" || len(sdui) > maxCanvasSduiJSONBytes || (sdui[0] != '{' && sdui[0] != '[') || !json.Valid([]byte(sdui)) {
+		slot.SduiViewJson = ""
+	} else {
+		slot.SduiViewJson = sdui
+	}
+
+	slot.FallbackSummary = truncateRunes(collapseWhitespace(slot.FallbackSummary), maxCardBodyRunes)
+}
+
+func sanitizeCanvasIframePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !isSafeCanvasRelativePath(trimmed) {
+		return ""
+	}
+	unescaped, err := url.PathUnescape(trimmed)
+	if err != nil || !isSafeCanvasRelativePath(unescaped) {
+		return ""
+	}
+	return trimmed
+}
+
+func isSafeCanvasRelativePath(path string) bool {
+	if path == "" {
+		return false
+	}
+	for _, r := range path {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	if strings.Contains(path, "\\") || strings.Contains(path, "..") {
+		return false
+	}
+	if strings.HasPrefix(path, "/") || canvasSchemePrefixPattern.MatchString(path) {
+		return false
+	}
+	return true
+}
 
 func sanitizedInvalid(reason string) *corev1.PreviewLinkResponse {
 	resp := &corev1.PreviewLinkResponse{

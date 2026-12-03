@@ -73,6 +73,70 @@ func (a *mockACPAgent) Logout(_ context.Context, _ acp.LogoutRequest) (acp.Logou
 	return acp.LogoutResponse{}, nil
 }
 
+func (a *mockACPAgent) buildConfigOptions() []acp.SessionConfigOption {
+	a.mu.Lock()
+	model := a.configValues["model"]
+	if model == "" {
+		model = "gemini-4-neon"
+	}
+	thought := a.configValues["thought_level"]
+	if thought == "" {
+		thought = "high"
+	}
+	fastMode := a.configValues["fast_mode"] == "true"
+	a.mu.Unlock()
+
+	thoughtChoices := []acp.SessionConfigSelectOption{
+		{Value: "low", Name: "Low"},
+		{Value: "medium", Name: "Medium"},
+		{Value: "high", Name: "High"},
+	}
+	if model != "gemini-4-carbon" {
+		thoughtChoices = append(thoughtChoices, acp.SessionConfigSelectOption{Value: "xhigh", Name: "Extra"})
+	} else if thought == "xhigh" {
+		thought = "high"
+	}
+
+	return []acp.SessionConfigOption{
+		{
+			Select: &acp.SessionConfigOptionSelect{
+				Id:           "model",
+				Name:         "Model",
+				Category:     acp.Ptr(acp.SessionConfigOptionCategoryModel),
+				Type:         "select",
+				CurrentValue: acp.SessionConfigValueId(model),
+				Options: acp.SessionConfigSelectOptions{
+					Ungrouped: (*acp.SessionConfigSelectOptionsUngrouped)(&[]acp.SessionConfigSelectOption{
+						{Value: "gemini-4-neon", Name: "Gemini 4 Neon"},
+						{Value: "gemini-4-carbon", Name: "Gemini 4 Carbon"},
+					}),
+				},
+			},
+		},
+		{
+			Select: &acp.SessionConfigOptionSelect{
+				Id:           "thought_level",
+				Name:         "Thinking Level",
+				Category:     acp.Ptr(acp.SessionConfigOptionCategoryThoughtLevel),
+				Type:         "select",
+				CurrentValue: acp.SessionConfigValueId(thought),
+				Options: acp.SessionConfigSelectOptions{
+					Ungrouped: (*acp.SessionConfigSelectOptionsUngrouped)(&thoughtChoices),
+				},
+			},
+		},
+		{
+			Boolean: &acp.SessionConfigOptionBoolean{
+				Id:           "fast_mode",
+				Name:         "Fast Mode",
+				Category:     acp.Ptr(acp.SessionConfigOptionCategorySpeed),
+				Type:         "boolean",
+				CurrentValue: fastMode,
+			},
+		},
+	}
+}
+
 func (a *mockACPAgent) NewSession(_ context.Context, req acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	id := acp.SessionId("mock-acp-sess-1")
 	a.mu.Lock()
@@ -80,7 +144,8 @@ func (a *mockACPAgent) NewSession(_ context.Context, req acp.NewSessionRequest) 
 	a.mcpServers = append([]acp.McpServer(nil), req.McpServers...)
 	a.mu.Unlock()
 	return acp.NewSessionResponse{
-		SessionId: id,
+		SessionId:     id,
+		ConfigOptions: a.buildConfigOptions(),
 	}, nil
 }
 
@@ -124,12 +189,21 @@ func (a *mockACPAgent) SetSessionMode(_ context.Context, req acp.SetSessionModeR
 }
 
 func (a *mockACPAgent) SetSessionConfigOption(_ context.Context, req acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
-	if req.ValueId != nil {
-		a.mu.Lock()
+	a.mu.Lock()
+	switch {
+	case req.ValueId != nil:
 		a.configValues[string(req.ValueId.ConfigId)] = string(req.ValueId.Value)
-		a.mu.Unlock()
+	case req.Boolean != nil:
+		if req.Boolean.Value {
+			a.configValues[string(req.Boolean.ConfigId)] = "true"
+		} else {
+			a.configValues[string(req.Boolean.ConfigId)] = "false"
+		}
 	}
-	return acp.SetSessionConfigOptionResponse{}, nil
+	a.mu.Unlock()
+	return acp.SetSessionConfigOptionResponse{
+		ConfigOptions: a.buildConfigOptions(),
+	}, nil
 }
 
 func (a *mockACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptResponse, error) {
@@ -213,9 +287,10 @@ func (a *mockACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 		return acp.PromptResponse{
 			StopReason: acp.StopReasonEndTurn,
 			Usage: &acp.Usage{
-				InputTokens:  120,
-				OutputTokens: 45,
-				TotalTokens:  165,
+				InputTokens:   120,
+				OutputTokens:  45,
+				ThoughtTokens: acp.Ptr(int64(88)),
+				TotalTokens:   165,
 			},
 		}, nil
 
@@ -317,6 +392,21 @@ func (a *mockACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
 			SessionId: req.SessionId,
 			Update:    acp.UpdateAgentMessageText(string(rawSrvs)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+
+	case promptText == "push_config_update":
+		a.mu.Lock()
+		a.configValues["thought_level"] = "medium"
+		a.mu.Unlock()
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update: acp.SessionUpdate{
+				ConfigOptionUpdate: &acp.SessionConfigOptionUpdate{
+					SessionUpdate: "config_option_update",
+					ConfigOptions: a.buildConfigOptions(),
+				},
+			},
 		})
 		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 	}

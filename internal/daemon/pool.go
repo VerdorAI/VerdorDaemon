@@ -671,6 +671,14 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 		if rec.HarnessCapabilities == nil {
 			rec.HarnessCapabilities = hSess.Capabilities()
 		}
+		if cfgSess, ok := hSess.(contracts.ConfigOptionsSession); ok {
+			if liveOpts := cfgSess.ConfigOptions(); len(liveOpts) > 0 {
+				rec.ConfigOptions = liveOpts
+				if p.store != nil {
+					_ = p.store.UpdateSessionMeta(ctx, rec)
+				}
+			}
+		}
 	}
 
 	p.mu.Lock()
