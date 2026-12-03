@@ -13,23 +13,21 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 )
 
-type instructionCandidate struct {
-	source corev1.InstructionSource
-	path   string
-}
+// ==============================
+// 导出全局指令解析入口
+// ==============================
 
-// ResolveGlobalInstruction resolves the user-level global instruction file
-// strictly following design/0002 priority:
+// ResolveGlobalInstruction 严格遵循 design/0002 优先级解析用户级全局指令文件：
+//
 //  1. ~/.zephyr/daemon/AGENTS.md
 //  2. ~/.claude/CLAUDE.md
 //  3. ~/.agents/AGENTS.md
 //
-// It only falls back to the next candidate when Lstat confirms the current
-// candidate does not exist (ENOENT). Dangling/cyclic symlinks, directories,
-// permission errors, I/O errors, or invalid UTF-8 fail immediately without
-// falling back and without leaking file body content in error strings.
-// An existing empty or whitespace-only file is treated as an explicit empty
-// global instruction and does not fall back.
+// 仅当 os.Lstat 确认当前候选路径不存在（os.ErrNotExist）时才继续尝试下一候选；
+// 悬空或循环符号链接、目录、权限错误、I/O 错误或无效 UTF-8 编码均立即返回包装了
+// [contracts.ErrInstructionLoad] 的错误，且错误文本中绝不泄漏指令正文内容。
+// 若已存在文件为空或仅含空白字符，视作显式指定的空全局指令，不会向后回退。
+// 若三个候选路径均不存在，则返回 Source 为 INSTRUCTION_SOURCE_NONE 的空快照。
 func ResolveGlobalInstruction(paths contracts.Paths) (*contracts.InstructionSnapshot, error) {
 	candidates := []instructionCandidate{
 		{
@@ -50,15 +48,15 @@ func ResolveGlobalInstruction(paths contracts.Paths) (*contracts.InstructionSnap
 		linfo, lerr := os.Lstat(cand.path)
 		if lerr != nil {
 			if errors.Is(lerr, os.ErrNotExist) {
-				// Confirmed absent; proceed to next fallback candidate.
+				// 确认候选路径不存在，继续按优先级查找下一候选。
 				continue
 			}
-			// Parent permission error, ELOOP, ENOTDIR, or other stat error must fail loudly.
+			// 父目录权限不足、循环符号链接（ELOOP）或非目录组件等错误必须显式报错。
 			return nil, fmt.Errorf("%w: %s: %v", contracts.ErrInstructionLoad, cand.path, lerr)
 		}
 
-		// If the candidate itself is a symlink, Stat must resolve cleanly to a readable regular file.
-		// A dangling symlink (Stat -> ENOENT) or cyclic symlink (ELOOP) is a configuration error, NOT absent.
+		// 若候选路径为符号链接，os.Stat 必须成功解析至可读常规文件；
+		// 悬空链接或循环链接属于配置错误而非路径缺失。
 		info := linfo
 		if linfo.Mode()&os.ModeSymlink != 0 {
 			sinfo, serr := os.Stat(cand.path)
@@ -96,4 +94,14 @@ func ResolveGlobalInstruction(paths contracts.Paths) (*contracts.InstructionSnap
 	return &contracts.InstructionSnapshot{
 		Source: corev1.InstructionSource_INSTRUCTION_SOURCE_NONE,
 	}, nil
+}
+
+// ==============================
+// 私有全局指令候选定义
+// ==============================
+
+// instructionCandidate 描述单个全局指令候选来源及路径。
+type instructionCandidate struct {
+	source corev1.InstructionSource // 对应的指令来源枚举值
+	path   string                   // 待探测的指令文件绝对路径
 }

@@ -1,0 +1,354 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+)
+
+// ==============================
+// 导出会话元数据仓储方法
+// ==============================
+
+// CreateSession 持久化一条新建会话记录。
+// rec 必须非 nil 且包含非空的 SessionID 与 WorkspaceRoot，否则返回 [contracts.ErrInvalidArgument]；
+// 若 EffectiveCWD 为空则默认回填 WorkspaceRoot，零值 CreatedUnixMs/UpdatedUnixMs 自动补填当前毫秒时间戳；
+// 主键冲突时返回包装了 [contracts.ErrAlreadyExists] 的错误。
+func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionRecord) error {
+	if rec == nil || strings.TrimSpace(rec.SessionID) == "" || strings.TrimSpace(rec.WorkspaceRoot) == "" {
+		return fmt.Errorf("%w: session_id and workspace_root are required", contracts.ErrInvalidArgument)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	now := time.Now().UnixMilli()
+	created := rec.CreatedUnixMs
+	if created == 0 {
+		created = now
+	}
+	updated := rec.UpdatedUnixMs
+	if updated == 0 {
+		updated = created
+	}
+	effectiveCWD := rec.EffectiveCWD
+	if effectiveCWD == "" {
+		effectiveCWD = rec.WorkspaceRoot
+	}
+
+	capsJSON, err := marshalCapabilities(rec.HarnessCapabilities)
+	if err != nil {
+		return err
+	}
+
+	_, err = s.sqlDB.ExecContext(ctx, `
+INSERT INTO sessions (
+	session_id, title, workspace_root, effective_cwd, worktree_path, worktree_branch,
+	harness_kind, harness_capabilities_json, external_session_id,
+	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
+	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
+	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_cost_usd,
+	created_unix_ms, updated_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.SessionID, rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
+		int32(rec.HarnessKind), capsJSON, rec.ExternalSessionID,
+		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
+		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount),
+		int64(rec.Usage.InputTokens), int64(rec.Usage.OutputTokens), int64(rec.Usage.CacheReadTokens), int64(rec.Usage.CacheWriteTokens), rec.Usage.CostUSD,
+		created, updated,
+	)
+	if err != nil {
+		if isUniqueConstraintError(err) {
+			return fmt.Errorf("%w: session %q already exists", contracts.ErrAlreadyExists, rec.SessionID)
+		}
+		return fmt.Errorf("insert session %q: %w", rec.SessionID, err)
+	}
+	return nil
+}
+
+// GetSession 按 sessionID 查询单条会话记录。
+// 当 sessionID 为空时返回 [contracts.ErrInvalidArgument]，记录不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) GetSession(ctx context.Context, sessionID string) (*contracts.SessionRecord, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+	return querySessionRow(ctx, s.sqlDB, sessionID)
+}
+
+// ListSessions 按 updated_unix_ms 降序、created_unix_ms 降序分页列举受管会话。
+// 当 workspaceRoot 非空时仅筛选对应工作区下的会话；limit 为 0 时返回自 offset 起全部匹配记录，
+// 并同时返回未分页前的匹配总行数。
+func (s *SQLiteStore) ListSessions(ctx context.Context, workspaceRoot string, limit, offset uint32) ([]*contracts.SessionRecord, uint32, error) {
+	var (
+		countSQL string
+		listSQL  string
+		args     []any
+	)
+
+	ws := strings.TrimSpace(workspaceRoot)
+	if ws != "" {
+		countSQL = `SELECT COUNT(*) FROM sessions WHERE workspace_root = ?`
+		listSQL = selectSessionColumns + ` FROM sessions WHERE workspace_root = ? ORDER BY updated_unix_ms DESC, created_unix_ms DESC`
+		args = append(args, ws)
+	} else {
+		countSQL = `SELECT COUNT(*) FROM sessions`
+		listSQL = selectSessionColumns + ` FROM sessions ORDER BY updated_unix_ms DESC, created_unix_ms DESC`
+	}
+
+	var total int64
+	if err := s.sqlDB.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count sessions: %w", err)
+	}
+
+	queryArgs := append([]any(nil), args...)
+	if limit > 0 {
+		listSQL += ` LIMIT ? OFFSET ?`
+		queryArgs = append(queryArgs, limit, offset)
+	} else if offset > 0 {
+		listSQL += ` LIMIT -1 OFFSET ?`
+		queryArgs = append(queryArgs, offset)
+	}
+
+	rows, err := s.sqlDB.QueryContext(ctx, listSQL, queryArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list sessions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.SessionRecord
+	for rows.Next() {
+		rec, err := scanSessionRecord(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate sessions: %w", err)
+	}
+	return out, uint32(total), nil
+}
+
+// UpdateSessionMeta 更新既有会话的可变元数据字段。
+// 当 rec 为 nil 或 SessionID 为空时返回 [contracts.ErrInvalidArgument]；目标不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) UpdateSessionMeta(ctx context.Context, rec *contracts.SessionRecord) error {
+	if rec == nil || strings.TrimSpace(rec.SessionID) == "" {
+		return fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	capsJSON, err := marshalCapabilities(rec.HarnessCapabilities)
+	if err != nil {
+		return err
+	}
+	updated := rec.UpdatedUnixMs
+	if updated == 0 {
+		updated = time.Now().UnixMilli()
+	}
+
+	res, err := s.sqlDB.ExecContext(ctx, `
+UPDATE sessions SET
+	title = ?,
+	effective_cwd = ?,
+	worktree_path = ?,
+	worktree_branch = ?,
+	harness_capabilities_json = ?,
+	external_session_id = ?,
+	model_provider = ?,
+	model_id = ?,
+	active_turn_id = ?,
+	turn_status = ?,
+	undo_count = ?,
+	usage_input_tokens = ?,
+	usage_output_tokens = ?,
+	usage_cache_read_tokens = ?,
+	usage_cache_write_tokens = ?,
+	usage_cost_usd = ?,
+	updated_unix_ms = ?
+WHERE session_id = ?`,
+		rec.Title,
+		rec.EffectiveCWD,
+		rec.WorktreePath,
+		rec.WorktreeBranch,
+		capsJSON,
+		rec.ExternalSessionID,
+		rec.ModelProvider,
+		rec.ModelID,
+		rec.ActiveTurnID,
+		int32(rec.TurnStatus),
+		int64(rec.UndoCount),
+		int64(rec.Usage.InputTokens),
+		int64(rec.Usage.OutputTokens),
+		int64(rec.Usage.CacheReadTokens),
+		int64(rec.Usage.CacheWriteTokens),
+		rec.Usage.CostUSD,
+		updated,
+		rec.SessionID,
+	)
+	if err != nil {
+		return fmt.Errorf("update session %q: %w", rec.SessionID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: session %q", contracts.ErrNotFound, rec.SessionID)
+	}
+	return nil
+}
+
+// DeleteSession 删除指定会话，并借助 SQLite 外键级联清理关联的消息、事件与审批记录。
+// 当 sessionID 为空时返回 [contracts.ErrInvalidArgument]，目标不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.sqlDB.ExecContext(ctx, `DELETE FROM sessions WHERE session_id = ?`, sessionID)
+	if err != nil {
+		return fmt.Errorf("delete session %q: %w", sessionID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: session %q", contracts.ErrNotFound, sessionID)
+	}
+	return nil
+}
+
+// ==============================
+// 私有会话查询、行扫描与能力序列化
+// ==============================
+
+const selectSessionColumns = `SELECT
+	session_id, title, workspace_root, effective_cwd, worktree_path, worktree_branch,
+	harness_kind, harness_capabilities_json, external_session_id,
+	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
+	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
+	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_cost_usd,
+	created_unix_ms, updated_unix_ms`
+
+// capabilitiesJSON 定义持久化在 sessions.harness_capabilities_json 列中的扁平 JSON 架构。
+type capabilitiesJSON struct {
+	SupportsSteer           bool `json:"supports_steer"`            // 支持运行中引导指令
+	SupportsFollowUp        bool `json:"supports_follow_up"`        // 支持回合追问排队
+	SupportsApprovalRewrite bool `json:"supports_approval_rewrite"` // 支持审批时改写工具输入参数
+	SupportsCheckpointUndo  bool `json:"supports_checkpoint_undo"`  // 支持检查点回退撤销
+	UsesCoreModelCatalog    bool `json:"uses_core_model_catalog"`   // 使用核心模型目录配置
+	SupportsSessionResume   bool `json:"supports_session_resume"`   // 支持按外部会话 ID 恢复续接
+	SupportsStreaming       bool `json:"supports_streaming"`        // 支持增量流式输出
+	SupportsToolApproval    bool `json:"supports_tool_approval"`    // 支持人工介入工具调用审批
+}
+
+func querySessionRow(ctx context.Context, q queryRower, sessionID string) (*contracts.SessionRecord, error) {
+	row := q.QueryRowContext(ctx, selectSessionColumns+` FROM sessions WHERE session_id = ?`, sessionID)
+	rec, err := scanSessionRecord(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: session %q", contracts.ErrNotFound, sessionID)
+		}
+		return nil, err
+	}
+	return rec, nil
+}
+
+func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
+	var (
+		rec             contracts.SessionRecord
+		harnessKind     int32
+		capsJSON        string
+		instSource      int32
+		instByteSize    int64
+		latestSeq       int64
+		turnStatus      int32
+		undoCount       int64
+		usageIn         int64
+		usageOut        int64
+		usageCacheRead  int64
+		usageCacheWrite int64
+	)
+	err := s.Scan(
+		&rec.SessionID, &rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
+		&harnessKind, &capsJSON, &rec.ExternalSessionID,
+		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
+		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount,
+		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &rec.Usage.CostUSD,
+		&rec.CreatedUnixMs, &rec.UpdatedUnixMs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	rec.HarnessKind = corev1.HarnessKind(harnessKind)
+	rec.Instruction.Source = corev1.InstructionSource(instSource)
+	rec.Instruction.ByteSize = uint64(instByteSize)
+	rec.LatestSeq = uint64(latestSeq)
+	rec.TurnStatus = corev1.TurnStatus(turnStatus)
+	rec.UndoCount = uint32(undoCount)
+	rec.Usage.InputTokens = uint64(usageIn)
+	rec.Usage.OutputTokens = uint64(usageOut)
+	rec.Usage.CacheReadTokens = uint64(usageCacheRead)
+	rec.Usage.CacheWriteTokens = uint64(usageCacheWrite)
+
+	caps, err := unmarshalCapabilities(capsJSON)
+	if err != nil {
+		return nil, err
+	}
+	rec.HarnessCapabilities = caps
+	return &rec, nil
+}
+
+func marshalCapabilities(caps *corev1.HarnessCapabilities) (string, error) {
+	if caps == nil {
+		return "{}", nil
+	}
+	raw, err := json.Marshal(capabilitiesJSON{
+		SupportsSteer:           caps.GetSupportsSteer(),
+		SupportsFollowUp:        caps.GetSupportsFollowUp(),
+		SupportsApprovalRewrite: caps.GetSupportsApprovalRewrite(),
+		SupportsCheckpointUndo:  caps.GetSupportsCheckpointUndo(),
+		UsesCoreModelCatalog:    caps.GetUsesCoreModelCatalog(),
+		SupportsSessionResume:   caps.GetSupportsSessionResume(),
+		SupportsStreaming:       caps.GetSupportsStreaming(),
+		SupportsToolApproval:    caps.GetSupportsToolApproval(),
+	})
+	if err != nil {
+		return "", fmt.Errorf("marshal harness capabilities: %w", err)
+	}
+	return string(raw), nil
+}
+
+func unmarshalCapabilities(raw string) (*corev1.HarnessCapabilities, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return &corev1.HarnessCapabilities{}, nil
+	}
+	var c capabilitiesJSON
+	if err := json.Unmarshal([]byte(trimmed), &c); err != nil {
+		return nil, fmt.Errorf("unmarshal harness capabilities: %w", err)
+	}
+	return &corev1.HarnessCapabilities{
+		SupportsSteer:           c.SupportsSteer,
+		SupportsFollowUp:        c.SupportsFollowUp,
+		SupportsApprovalRewrite: c.SupportsApprovalRewrite,
+		SupportsCheckpointUndo:  c.SupportsCheckpointUndo,
+		UsesCoreModelCatalog:    c.UsesCoreModelCatalog,
+		SupportsSessionResume:   c.SupportsSessionResume,
+		SupportsStreaming:       c.SupportsStreaming,
+		SupportsToolApproval:    c.SupportsToolApproval,
+	}, nil
+}

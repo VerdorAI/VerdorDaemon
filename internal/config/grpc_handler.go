@@ -15,21 +15,25 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-var _ corev1.ConfigServiceServer = (*ConfigServiceHandler)(nil)
+// ==============================
+// 导出类型、构造函数与 RPC 处理器方法
+// ==============================
 
-// ProviderConnectionTester probes connectivity to a configured provider endpoint.
+// ProviderConnectionTester 定义测试已配置模型提供商端点连通性的回调签名。
+// 测试函数应探测 provider 与可选 modelID 在使用 auth 凭据时的可达性，并返回人类可读的探测结果消息。
 type ProviderConnectionTester func(ctx context.Context, provider contracts.ModelProviderConfig, auth *contracts.ModelProviderAuthConfig, modelID string) (string, error)
 
-// ConfigServiceHandler implements zephyr.core.v1.ConfigServiceServer.
+// ConfigServiceHandler 实现 zephyr.core.v1.ConfigServiceServer gRPC 服务端接口，
+// 将配置查询、局部修改、凭据写入、连通性探测与诊断映射到底层 [contracts.ConfigManager]。
 type ConfigServiceHandler struct {
-	corev1.UnimplementedConfigServiceServer
+	corev1.UnimplementedConfigServiceServer // 嵌入 gRPC 未实现桩以保持向前协议兼容
 
-	manager contracts.ConfigManager
-	store   contracts.Store
-	tester  ProviderConnectionTester
+	manager contracts.ConfigManager  // 负责配置读写、锁定与诊断的底层管理器
+	store   contracts.Store          // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
+	tester  ProviderConnectionTester // 模型提供商连通性探测回调，默认使用 HTTP GET 探测
 }
 
-// NewConfigServiceHandler constructs a ConfigService gRPC handler backed by ConfigManager and Store.
+// NewConfigServiceHandler 创建由 manager 与可选 store 驱动的 [ConfigServiceHandler] 实例。
 func NewConfigServiceHandler(manager contracts.ConfigManager, store contracts.Store) *ConfigServiceHandler {
 	return &ConfigServiceHandler{
 		manager: manager,
@@ -38,7 +42,8 @@ func NewConfigServiceHandler(manager contracts.ConfigManager, store contracts.St
 	}
 }
 
-// WithConnectionTester overrides the connection probe used by TestProviderConnection.
+// WithConnectionTester 替换 [ConfigServiceHandler.TestProviderConnection] 所使用的连通性探测函数；
+// 若传入 nil 则保持当前探测函数不变，并返回自身以支持链式调用。
 func (h *ConfigServiceHandler) WithConnectionTester(fn ProviderConnectionTester) *ConfigServiceHandler {
 	if fn != nil {
 		h.tester = fn
@@ -46,6 +51,7 @@ func (h *ConfigServiceHandler) WithConnectionTester(fn ProviderConnectionTester)
 	return h
 }
 
+// GetConfigSummary 返回严格脱敏的全局配置摘要（不含明文密钥及全局指令正文）。
 func (h *ConfigServiceHandler) GetConfigSummary(ctx context.Context, _ *corev1.GetConfigSummaryRequest) (*corev1.GetConfigSummaryResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -57,6 +63,7 @@ func (h *ConfigServiceHandler) GetConfigSummary(ctx context.Context, _ *corev1.G
 	return summary, nil
 }
 
+// UpdateSettings 对 settings.json 应用请求中的非空指针字段并原子持久化，随后返回最新配置摘要。
 func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.UpdateSettingsRequest) (*corev1.UpdateSettingsResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -84,6 +91,7 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	return &corev1.UpdateSettingsResponse{Summary: summary}, nil
 }
 
+// UpsertModelProvider 新增或替换 models.json 中的指定提供商配置，并返回脱敏后的提供商摘要。
 func (h *ConfigServiceHandler) UpsertModelProvider(ctx context.Context, req *corev1.UpsertModelProviderRequest) (*corev1.UpsertModelProviderResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -138,6 +146,7 @@ func (h *ConfigServiceHandler) UpsertModelProvider(ctx context.Context, req *cor
 	}, nil
 }
 
+// SetProviderAuth 写入或更新 auth.json 中 models_provider 分区的指定提供商 API Key 或 OAuth 凭据。
 func (h *ConfigServiceHandler) SetProviderAuth(ctx context.Context, req *corev1.SetProviderAuthRequest) (*corev1.SetProviderAuthResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -190,6 +199,7 @@ func (h *ConfigServiceHandler) SetProviderAuth(ctx context.Context, req *corev1.
 	}, nil
 }
 
+// DeleteProviderAuth 从 auth.json 的 models_provider 分区移除指定提供商认证记录，并返回是否存在并已删除。
 func (h *ConfigServiceHandler) DeleteProviderAuth(ctx context.Context, req *corev1.DeleteProviderAuthRequest) (*corev1.DeleteProviderAuthResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -204,6 +214,8 @@ func (h *ConfigServiceHandler) DeleteProviderAuth(ctx context.Context, req *core
 	return &corev1.DeleteProviderAuthResponse{Deleted: deleted}, nil
 }
 
+// TestProviderConnection 校验目标提供商及可选模型存在性与凭据可用性，并执行连通性探测。
+// 凭据解析失败或连接探测失败时以 Ok=false 的正常响应体返回提示信息与耗时，而非直接失败 RPC。
 func (h *ConfigServiceHandler) TestProviderConnection(ctx context.Context, req *corev1.TestProviderConnectionRequest) (*corev1.TestProviderConnectionResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -261,6 +273,7 @@ func (h *ConfigServiceHandler) TestProviderConnection(ctx context.Context, req *
 	}, nil
 }
 
+// ListMcpServers 列举 settings.json 中配置的全部 MCP 服务器摘要信息。
 func (h *ConfigServiceHandler) ListMcpServers(ctx context.Context, _ *corev1.ListMcpServersRequest) (*corev1.ListMcpServersResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -286,6 +299,7 @@ func (h *ConfigServiceHandler) ListMcpServers(ctx context.Context, _ *corev1.Lis
 	return resp, nil
 }
 
+// UpdateHarnessConfig 更新 settings.json 中指定执行引擎的配置条目并返回更新后的摘要。
 func (h *ConfigServiceHandler) UpdateHarnessConfig(ctx context.Context, req *corev1.UpdateHarnessConfigRequest) (*corev1.UpdateHarnessConfigResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -310,6 +324,7 @@ func (h *ConfigServiceHandler) UpdateHarnessConfig(ctx context.Context, req *cor
 	}, nil
 }
 
+// GetIdentity 返回当前宿主机的持久化守护进程标识、X25519 公钥信息与既有直连 TLS 证书指纹。
 func (h *ConfigServiceHandler) GetIdentity(ctx context.Context, _ *corev1.GetIdentityRequest) (*corev1.GetIdentityResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -329,6 +344,7 @@ func (h *ConfigServiceHandler) GetIdentity(ctx context.Context, _ *corev1.GetIde
 	}, nil
 }
 
+// GetDiagnostics 委托底层配置管理器运行配置、套接字预算、全局指令与数据库完整性检查。
 func (h *ConfigServiceHandler) GetDiagnostics(ctx context.Context, _ *corev1.GetDiagnosticsRequest) (*corev1.GetDiagnosticsResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -339,6 +355,12 @@ func (h *ConfigServiceHandler) GetDiagnostics(ctx context.Context, _ *corev1.Get
 	}
 	return diag, nil
 }
+
+// ==============================
+// 私有接口断言、默认探测与 gRPC 错误映射
+// ==============================
+
+var _ corev1.ConfigServiceServer = (*ConfigServiceHandler)(nil)
 
 func defaultProviderConnectionTester(ctx context.Context, prov contracts.ModelProviderConfig, auth *contracts.ModelProviderAuthConfig, _ string) (string, error) {
 	rawURL := strings.TrimSpace(prov.BaseURL)

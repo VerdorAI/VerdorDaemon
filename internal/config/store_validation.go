@@ -1,0 +1,240 @@
+package config
+
+import (
+	"fmt"
+
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+)
+
+// ==============================
+// 私有严格 snake_case 与模型引用校验器
+// ==============================
+
+// forbiddenCamelCaseKeys 列出常见但禁止出现在 Zephyr 配置文件中的 camelCase 键名。
+var forbiddenCamelCaseKeys = map[string]struct{}{
+	"baseUrl":                       {},
+	"apiKey":                        {},
+	"authHeader":                    {},
+	"contextWindow":                 {},
+	"maxTokens":                     {},
+	"thinkingLevelMap":              {},
+	"modelOverrides":                {},
+	"inputLimits":                   {},
+	"promptCache":                   {},
+	"samplingParams":                {},
+	"samplingParamsByThinkingLevel": {},
+	"cacheRead":                     {},
+	"cacheWrite":                    {},
+	"defaultProvider":               {},
+	"defaultModel":                  {},
+	"defaultThinkingLevel":          {},
+	"credentialRef":                 {},
+	"listenAddr":                    {},
+	"socketPath":                    {},
+	"mcpServers":                    {},
+	"binaryPath":                    {},
+	"defaultPermissionMode":         {},
+	"injectZephyrApi":               {},
+	"injectZephyrAPI":               {},
+	"modelsProvider":                {},
+	"nodeCredential":                {},
+	"bearerToken":                   {},
+	"maxWidth":                      {},
+	"maxHeight":                     {},
+	"authType":                      {},
+	"accessToken":                   {},
+	"refreshToken":                  {},
+}
+
+func isForbiddenCamelKey(key string) bool {
+	if _, bad := forbiddenCamelCaseKeys[key]; bad {
+		return true
+	}
+	// 拒绝受管配置对象中任意其余 camelCase 或 PascalCase 键名。
+	hasLower := false
+	hasUpper := false
+	for i, r := range key {
+		if i == 0 && r >= 'A' && r <= 'Z' {
+			return true
+		}
+		if r >= 'a' && r <= 'z' {
+			hasLower = true
+		}
+		if r >= 'A' && r <= 'Z' {
+			hasUpper = true
+		}
+	}
+	return hasLower && hasUpper
+}
+
+func validateSettingsRawJSON(raw map[string]any) error {
+	for k, v := range raw {
+		if isForbiddenCamelKey(k) {
+			return fmt.Errorf("%w: settings.json key %q must be snake_case", contracts.ErrConfigInvalid, k)
+		}
+		switch k {
+		case "direct", "hub":
+			if obj, ok := v.(map[string]any); ok {
+				if err := validateNoForbiddenCamelCase(obj, k, nil); err != nil {
+					return err
+				}
+			}
+		case "harnesses":
+			if hmap, ok := v.(map[string]any); ok {
+				for hname, hval := range hmap {
+					if hobj, ok := hval.(map[string]any); ok {
+						if err := validateNoForbiddenCamelCase(hobj, "harnesses."+hname, map[string]bool{"options": true}); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		case "mcp_servers":
+			if arr, ok := v.([]any); ok {
+				for idx, elem := range arr {
+					if obj, ok := elem.(map[string]any); ok {
+						if err := validateNoForbiddenCamelCase(obj, fmt.Sprintf("mcp_servers[%d]", idx), map[string]bool{"env": true}); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateModelsRawJSON(raw map[string]any) error {
+	for k, v := range raw {
+		if isForbiddenCamelKey(k) {
+			return fmt.Errorf("%w: models.json key %q must be snake_case", contracts.ErrConfigInvalid, k)
+		}
+		if k == "providers" {
+			pmap, ok := v.(map[string]any)
+			if !ok {
+				if v == nil {
+					continue
+				}
+				return fmt.Errorf("%w: models.json providers must be a JSON object", contracts.ErrConfigInvalid)
+			}
+			for pid, pval := range pmap {
+				pobj, ok := pval.(map[string]any)
+				if !ok {
+					return fmt.Errorf("%w: models.json provider %q must be a JSON object", contracts.ErrConfigInvalid, pid)
+				}
+				// 跳过 HTTP 请求头透传映射及 model_overrides 下的模型 ID 键名。
+				for pk, pv := range pobj {
+					if isForbiddenCamelKey(pk) {
+						return fmt.Errorf("%w: models.json provider %q key %q must be snake_case", contracts.ErrConfigInvalid, pid, pk)
+					}
+					switch pk {
+					case "headers":
+						// 外部 HTTP 请求头按原样大小写保留，不作 snake_case 限制。
+					case "model_overrides":
+						if moMap, ok := pv.(map[string]any); ok {
+							for mid, mval := range moMap {
+								if mobj, ok := mval.(map[string]any); ok {
+									if err := validateNoForbiddenCamelCase(mobj, "providers."+pid+".model_overrides."+mid, map[string]bool{"headers": true}); err != nil {
+										return err
+									}
+								}
+							}
+						}
+					case "models":
+						if arr, ok := pv.([]any); ok {
+							for idx, elem := range arr {
+								if mobj, ok := elem.(map[string]any); ok {
+									if err := validateNoForbiddenCamelCase(mobj, fmt.Sprintf("providers.%s.models[%d]", pid, idx), map[string]bool{"headers": true}); err != nil {
+										return err
+									}
+								}
+							}
+						}
+					default:
+						if sub, ok := pv.(map[string]any); ok {
+							if err := validateNoForbiddenCamelCase(sub, "providers."+pid+"."+pk, map[string]bool{"headers": true}); err != nil {
+								return err
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateAuthRawJSON(raw map[string]any) error {
+	for k, v := range raw {
+		if isForbiddenCamelKey(k) {
+			return fmt.Errorf("%w: auth.json key %q must be snake_case", contracts.ErrConfigInvalid, k)
+		}
+		switch k {
+		case "relay", "direct":
+			if obj, ok := v.(map[string]any); ok {
+				if err := validateNoForbiddenCamelCase(obj, k, nil); err != nil {
+					return err
+				}
+			}
+		case "models_provider":
+			if pmap, ok := v.(map[string]any); ok {
+				for pid, pval := range pmap {
+					if pobj, ok := pval.(map[string]any); ok {
+						if err := validateNoForbiddenCamelCase(pobj, "models_provider."+pid, map[string]bool{"extra": true}); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateNoForbiddenCamelCase(obj map[string]any, prefix string, skipSubtree map[string]bool) error {
+	for k, v := range obj {
+		if isForbiddenCamelKey(k) {
+			return fmt.Errorf("%w: key %q under %s must be snake_case", contracts.ErrConfigInvalid, k, prefix)
+		}
+		if skipSubtree != nil && skipSubtree[k] {
+			continue
+		}
+		switch typed := v.(type) {
+		case map[string]any:
+			if err := validateNoForbiddenCamelCase(typed, prefix+"."+k, skipSubtree); err != nil {
+				return err
+			}
+		case []any:
+			for idx, elem := range typed {
+				if sub, ok := elem.(map[string]any); ok {
+					if err := validateNoForbiddenCamelCase(sub, fmt.Sprintf("%s.%s[%d]", prefix, k, idx), skipSubtree); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateDefaultModelReference(settingsCfg *contracts.SettingsConfig, modelsCfg *contracts.ModelsConfig) error {
+	if settingsCfg.DefaultModel != "" && settingsCfg.DefaultProvider == "" {
+		return fmt.Errorf("default_model %q set without default_provider", settingsCfg.DefaultModel)
+	}
+	if settingsCfg.DefaultProvider == "" {
+		return nil
+	}
+	prov, ok := modelsCfg.Providers[settingsCfg.DefaultProvider]
+	if !ok {
+		return fmt.Errorf("default_provider %q not found in models.json", settingsCfg.DefaultProvider)
+	}
+	if settingsCfg.DefaultModel == "" {
+		return nil
+	}
+	for _, mdl := range prov.Models {
+		if mdl.ID == settingsCfg.DefaultModel {
+			return nil
+		}
+	}
+	return fmt.Errorf("default_model %q not found under provider %q", settingsCfg.DefaultModel, settingsCfg.DefaultProvider)
+}

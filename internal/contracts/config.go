@@ -1,0 +1,190 @@
+package contracts
+
+import (
+	"context"
+
+	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+)
+
+// SettingsConfig 映射 ~/.zephyr/daemon/settings.json 的全局配置结构（严格使用 snake_case 键名且不含明文密钥）。
+type SettingsConfig struct {
+	DefaultProvider      string                        `json:"default_provider,omitempty"`       // 默认选用的模型提供商 ID
+	DefaultModel         string                        `json:"default_model,omitempty"`          // 默认选用的模型 ID；设置时须同时配置 DefaultProvider
+	DefaultThinkingLevel string                        `json:"default_thinking_level,omitempty"` // 默认思考强度级别名称
+	SocketPath           string                        `json:"socket_path,omitempty"`            // 覆盖默认的 Unix 域套接字绝对路径
+	Direct               *DirectConfig                 `json:"direct,omitempty"`                 // 直连 TLS TCP 监听配置
+	Hub                  *HubConfig                    `json:"hub,omitempty"`                    // 零知识 ZephyrHub 中继连接配置
+	Harnesses            map[string]HarnessConfigEntry `json:"harnesses,omitempty"`              // 按 snake_case 引擎键名索引的各执行引擎配置
+	McpServers           []McpServerConfig             `json:"mcp_servers,omitempty"`            // 守护进程托管的 MCP 服务器配置列表
+	Plugins              *PluginsConfig                `json:"plugins,omitempty"`                // 插件子系统功能开关与单插件禁用配置
+}
+
+// DirectConfig 配置可选的直连 TLS TCP 监听参数（用于 Tailscale 或 frp 等直连访问）。
+type DirectConfig struct {
+	Enabled       bool   `json:"enabled"`                  // 是否启用直连 TLS TCP 监听
+	ListenAddr    string `json:"listen_addr,omitempty"`    // 直连监听器绑定的 host:port 地址
+	CredentialRef string `json:"credential_ref,omitempty"` // 可选凭据引用标识（非明文令牌）
+}
+
+// HubConfig 配置可选的零知识 ZephyrHub 中继服务端接入参数。
+type HubConfig struct {
+	Endpoint      string `json:"endpoint,omitempty"`       // ZephyrHub 中继服务端地址
+	CredentialRef string `json:"credential_ref,omitempty"` // 可选节点凭据引用标识（非明文凭据）
+}
+
+// HarnessConfigEntry 保存 settings.json 中单个外部或内置执行引擎的配置项。
+type HarnessConfigEntry struct {
+	Enabled               bool              `json:"enabled"`                           // 标识该执行引擎是否允许调度使用
+	BinaryPath            string            `json:"binary_path,omitempty"`             // 可选的外部驱动二进制绝对路径覆盖项
+	DefaultPermissionMode string            `json:"default_permission_mode,omitempty"` // 该引擎的默认权限审批模式
+	InjectZephyrAPI       bool              `json:"inject_zephyr_api,omitempty"`       // 是否向引擎注入 Zephyr 托管模型与 API 配置
+	Options               map[string]string `json:"options,omitempty"`                 // 透传给具体执行引擎驱动的扩展键值对选项
+}
+
+// McpServerConfig 描述全局配置中声明的一个外部 MCP 服务器连接条目。
+type McpServerConfig struct {
+	Name      string            `json:"name"`              // MCP 服务器在配置中的逻辑名称
+	Transport string            `json:"transport"`         // 传输方式，支持 "stdio"、"sse" 或 "http"
+	Command   string            `json:"command,omitempty"` // stdio 传输模式下启动的可执行命令
+	Args      []string          `json:"args,omitempty"`    // stdio 传输模式下的命令行参数列表
+	URL       string            `json:"url,omitempty"`     // sse 或 http 传输模式下的远端服务 URL
+	Env       map[string]string `json:"env,omitempty"`     // 启动 MCP 进程时注入的环境变量键值对
+	Enabled   bool              `json:"enabled"`           // 标识该 MCP 服务器是否处于启用状态
+}
+
+// ModelsConfig 映射 ~/.zephyr/daemon/models.json 的模型提供商目录配置（采用 snake_case 键名）。
+type ModelsConfig struct {
+	Providers map[string]ModelProviderConfig `json:"providers"` // 按 provider_id 索引的模型提供商配置映射
+}
+
+// ModelProviderConfig 定义单个模型提供商及其下属模型列表，并保留未知扩展字段以支持无损往返写回。
+type ModelProviderConfig struct {
+	BaseURL        string                    `json:"base_url,omitempty"`        // 提供商 API 基础请求地址
+	API            string                    `json:"api,omitempty"`             // 协议方言标识（如 openai-completions 或 anthropic-messages）
+	APIKey         string                    `json:"api_key,omitempty"`         // 提供商级别内联或环境变量引用格式的回退密钥
+	AuthHeader     bool                      `json:"auth_header,omitempty"`     // 指示是否显式附加标准授权请求头
+	Headers        map[string]string         `json:"headers,omitempty"`         // 原样透传的自定义 HTTP 请求头（保留原始大小写）
+	Models         []ModelEntryConfig        `json:"models,omitempty"`          // 该提供商暴露的模型目录条目列表
+	ModelOverrides map[string]map[string]any `json:"model_overrides,omitempty"` // 按模型 ID 覆盖的扩展参数配置
+	Extra          map[string]any            `json:"-"`                         // 反序列化时捕获并在写回时原样保留的未知提供商级字段
+}
+
+// ModelEntryConfig 定义单个模型提供商目录中的具体模型元数据与成本配置。
+type ModelEntryConfig struct {
+	ID            string            `json:"id"`                       // 模型在提供商内的唯一标识符
+	Name          string            `json:"name,omitempty"`           // 面向界面的模型可读显示名称
+	Reasoning     bool              `json:"reasoning,omitempty"`      // 标识该模型是否支持推理思考输出
+	Input         []string          `json:"input,omitempty"`          // 模型支持的输入模态列表（如 text、image）
+	ContextWindow uint64            `json:"context_window,omitempty"` // 模型最大上下文窗口 Token 数
+	MaxTokens     uint64            `json:"max_tokens,omitempty"`     // 单次响应允许生成的最大输出 Token 数
+	Cost          *ModelCostEntry   `json:"cost,omitempty"`           // 按百万 Token 计费的单价配置
+	API           string            `json:"api,omitempty"`            // 模型级别覆盖的协议方言标识
+	BaseURL       string            `json:"base_url,omitempty"`       // 模型级别覆盖的 API 请求地址
+	Headers       map[string]string `json:"headers,omitempty"`        // 模型级别覆盖的自定义 HTTP 请求头
+}
+
+// ModelCostEntry 表示每百万 Token 的美元计费单价。
+type ModelCostEntry struct {
+	Input      float64 `json:"input"`       // 输入 Token 每百万美元单价
+	Output     float64 `json:"output"`      // 输出 Token 每百万美元单价
+	CacheRead  float64 `json:"cache_read"`  // 缓存读取 Token 每百万美元单价
+	CacheWrite float64 `json:"cache_write"` // 缓存写入 Token 每百万美元单价
+}
+
+// AuthConfig 映射 ~/.zephyr/daemon/auth.json 的按域分区凭据配置。
+type AuthConfig struct {
+	Relay          *RelayAuthConfig                   `json:"relay,omitempty"`           // ZephyrHub 中继节点凭据分区
+	Direct         *DirectAuthConfig                  `json:"direct,omitempty"`          // 直连 TLS TCP 访问令牌分区
+	ModelsProvider map[string]ModelProviderAuthConfig `json:"models_provider,omitempty"` // 按 provider_id 分区存储的模型认证凭据
+}
+
+// RelayAuthConfig 存储用于连接 ZephyrHub 中继的节点凭据。
+type RelayAuthConfig struct {
+	NodeCredential string `json:"node_credential,omitempty"` // 节点认证凭据正文或环境变量表达式
+}
+
+// DirectAuthConfig 存储直连 TLS TCP 监听器校验客户端使用的 Bearer 令牌。
+type DirectAuthConfig struct {
+	BearerToken string `json:"bearer_token,omitempty"` // 客户端接入直连端点的 Bearer 访问令牌
+}
+
+// ModelProviderAuthConfig 存储单个模型提供商的 Pi 风格 API Key 或 OAuth 认证记录。
+type ModelProviderAuthConfig struct {
+	Type    string            `json:"type"`              // 认证类型，须为 "api_key" 或 "oauth"
+	Key     string            `json:"key,omitempty"`     // api_key 类型下的密钥值或 ${ENV_VAR} 引用
+	Access  string            `json:"access,omitempty"`  // oauth 类型下的访问令牌或环境变量引用
+	Refresh string            `json:"refresh,omitempty"` // oauth 类型下的刷新令牌或环境变量引用
+	Expires int64             `json:"expires,omitempty"` // oauth 访问令牌过期时间（Unix 毫秒，0 表示不校验过期）
+	Extra   map[string]string `json:"extra,omitempty"`   // 附加的提供商特定认证扩展参数
+}
+
+// SettingsPatch 对 settings.json 执行选择性局部更新；仅非 nil 字段会被写入覆盖。
+type SettingsPatch struct {
+	DefaultProvider      *string // 非 nil 时更新默认模型提供商 ID
+	DefaultModel         *string // 非 nil 时更新默认模型 ID
+	DefaultThinkingLevel *string // 非 nil 时更新默认思考级别
+	DirectListenAddr     *string // 非 nil 时更新直连监听地址
+	DirectEnabled        *bool   // 非 nil 时更新直连开关状态
+	HubEndpoint          *string // 非 nil 时更新 ZephyrHub 中继端点
+	SocketPath           *string // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
+}
+
+// HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。
+type HarnessConfigPatch struct {
+	Enabled               *bool             // 非 nil 时更新引擎启用状态
+	BinaryPath            *string           // 非 nil 时更新驱动二进制路径
+	DefaultPermissionMode *string           // 非 nil 时更新默认权限模式
+	InjectZephyrAPI       *bool             // 非 nil 时更新是否注入 Zephyr API 配置
+	Options               map[string]string // 非 nil 时整体替换该引擎的扩展选项映射
+}
+
+// ConfigManager 管理 ~/.zephyr/daemon/ 下的本地配置目录、宿主机身份、TLS 证书与全局指令解析。
+type ConfigManager interface {
+	// Paths 返回初始化时解析并冻结的宿主机与配置文件路径布局。
+	Paths() Paths
+
+	// Identity 加载或原子生成宿主机静态 X25519 身份文件（identity.json）。
+	Identity(ctx context.Context) (*HostIdentity, error)
+
+	// Settings 读取并校验 ~/.zephyr/daemon/settings.json（不存在时返回零值配置）。
+	Settings(ctx context.Context) (*SettingsConfig, error)
+
+	// Models 读取并校验 ~/.zephyr/daemon/models.json，并保留提供商未知扩展字段至 Extra。
+	Models(ctx context.Context) (*ModelsConfig, error)
+
+	// Auth 读取并校验 ~/.zephyr/daemon/auth.json，强制校验 0600 权限与 snake_case 键名。
+	Auth(ctx context.Context) (*AuthConfig, error)
+
+	// ResolveModelAuth 按 auth.json 优先于 models.json 的规则解析 providerID 的运行时可用凭据。
+	ResolveModelAuth(ctx context.Context, providerID string) (*ModelProviderAuthConfig, error)
+
+	// DirectTLSConfig 加载或生成有效期内（P-256、TLS 1.3）的自签名直连 TLS 服务端配置束。
+	DirectTLSConfig(ctx context.Context) (*DirectTLSBundle, error)
+
+	// ResolveInstruction 按 Zephyr -> Claude -> Agents 优先级解析用户级全局指令快照。
+	ResolveInstruction(ctx context.Context) (*InstructionSnapshot, error)
+
+	// ConfigSummary 构建严格脱敏后的全局配置摘要，绝不携带明文密钥或指令正文。
+	ConfigSummary(ctx context.Context) (*corev1.GetConfigSummaryResponse, error)
+
+	// UpdateSettings 对 settings.json 应用局部字段补丁并原子写回磁盘。
+	UpdateSettings(ctx context.Context, patch SettingsPatch) (*SettingsConfig, error)
+
+	// UpsertModelProvider 新增或更新 models.json 中的指定提供商配置，并保留其余提供商与 Extra 字段。
+	UpsertModelProvider(ctx context.Context, providerID string, cfg ModelProviderConfig) (*ModelProviderConfig, error)
+
+	// SetProviderAuth 仅写入或更新 auth.json 中 models_provider 分区下的指定提供商凭据。
+	SetProviderAuth(ctx context.Context, providerID string, auth ModelProviderAuthConfig) error
+
+	// DeleteProviderAuth 仅移除 auth.json 中 models_provider 分区下的指定提供商，不影响其他分区。
+	DeleteProviderAuth(ctx context.Context, providerID string) (bool, error)
+
+	// UpdateHarnessConfig 按引擎类型更新 settings.json 中对应的执行引擎配置条目。
+	UpdateHarnessConfig(ctx context.Context, kind corev1.HarnessKind, patch HarnessConfigPatch) (*HarnessConfigEntry, error)
+
+	// ListMcpServers 返回 settings.json 中配置的所有 MCP 服务器条目副本。
+	ListMcpServers(ctx context.Context) ([]McpServerConfig, error)
+
+	// Diagnostics 执行配置、套接字长度预算、模型引用、指令与数据库完整性诊断（零密钥泄漏）。
+	Diagnostics(ctx context.Context, store Store) (*corev1.GetDiagnosticsResponse, error)
+}

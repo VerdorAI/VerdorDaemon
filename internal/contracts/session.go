@@ -1,0 +1,245 @@
+package contracts
+
+import (
+	"context"
+
+	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+)
+
+// UsageTotals 表示会话累计消耗的 Token 数量与美元费用统计。
+type UsageTotals struct {
+	InputTokens      uint64  `json:"input_tokens"`       // 累计输入 Token 数
+	OutputTokens     uint64  `json:"output_tokens"`      // 累计输出 Token 数
+	CacheReadTokens  uint64  `json:"cache_read_tokens"`  // 累计命中提示缓存读取的 Token 数
+	CacheWriteTokens uint64  `json:"cache_write_tokens"` // 累计写入提示缓存的 Token 数
+	CostUSD          float64 `json:"cost_usd"`           // 累计折算美元费用
+}
+
+// ToProto 将 UsageTotals 转换为 Protobuf 线协议结构 *corev1.UsageMetrics。
+func (u UsageTotals) ToProto() *corev1.UsageMetrics {
+	return &corev1.UsageMetrics{
+		InputTokens:      u.InputTokens,
+		OutputTokens:     u.OutputTokens,
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+		CostUsd:          u.CostUSD,
+	}
+}
+
+// SessionRecord 表示持久化存储在 SQLite 中的受管会话元数据行。
+type SessionRecord struct {
+	SessionID           string                      // 会话全局唯一标识符
+	Title               string                      // 会话展示标题
+	WorkspaceRoot       string                      // 规范化后的工作区根目录绝对路径
+	EffectiveCWD        string                      // 实际执行命令时的工作目录（可为工作树目录）
+	WorktreePath        string                      // 关联的 Git worktree 路径（未绑定时为空）
+	WorktreeBranch      string                      // 关联的 Git worktree 分支名（未绑定时为空）
+	HarnessKind         corev1.HarnessKind          // 该会话绑定的执行引擎类型
+	HarnessCapabilities *corev1.HarnessCapabilities // 执行引擎声明的能力集合快照
+	ExternalSessionID   string                      // 外部执行引擎维护的会话 ID（用于恢复续接）
+	Instruction         InstructionSnapshot         // 创建会话时冻结的全局指令快照
+	ModelProvider       string                      // 会话默认或当前使用的模型提供商 ID
+	ModelID             string                      // 会话默认或当前使用的模型 ID
+	LatestSeq           uint64                      // 当前会话已持久化的最新事件序号（从 1 单调递增）
+	ActiveTurnID        string                      // 正在执行的回合 ID（空闲时为空）
+	TurnStatus          corev1.TurnStatus           // 当前回合状态枚举
+	UndoCount           uint32                      // 可回退检查点次数
+	Usage               UsageTotals                 // 会话累计 Token 与费用消耗
+	CreatedUnixMs       int64                       // 会话创建时的 Unix 毫秒时间戳
+	UpdatedUnixMs       int64                       // 会话最近变更时的 Unix 毫秒时间戳
+}
+
+// ToSummary 将 SessionRecord 投影为线协议摘要 *corev1.SessionSummary。
+// 若接收器 r 为 nil，则直接返回 nil；其中全局指令会经由 [InstructionSnapshot.Meta] 剥离正文。
+func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
+	if r == nil {
+		return nil
+	}
+	return &corev1.SessionSummary{
+		SessionId:           r.SessionID,
+		Title:               r.Title,
+		WorkspaceRoot:       r.WorkspaceRoot,
+		EffectiveCwd:        r.EffectiveCWD,
+		WorktreePath:        r.WorktreePath,
+		WorktreeBranch:      r.WorktreeBranch,
+		HarnessKind:         r.HarnessKind,
+		HarnessCapabilities: r.HarnessCapabilities,
+		ExternalSessionId:   r.ExternalSessionID,
+		InstructionMeta:     r.Instruction.Meta(),
+		LatestSeq:           r.LatestSeq,
+		ActiveTurnId:        r.ActiveTurnID,
+		TurnStatus:          r.TurnStatus,
+		CreatedUnixMs:       r.CreatedUnixMs,
+		UpdatedUnixMs:       r.UpdatedUnixMs,
+		ModelProvider:       r.ModelProvider,
+		ModelId:             r.ModelID,
+		UndoCount:           r.UndoCount,
+	}
+}
+
+// StoredEvent 表示单条已持久化且按会话内 seq 严格定序的会话事件帧。
+type StoredEvent struct {
+	SessionID       string                     // 所属会话 ID
+	Seq             uint64                     // 会话内单调递增的事件序号
+	TurnID          string                     // 所属回合 ID
+	EventType       string                     // 事件类型分类标识（如 text_delta、turn_settled）
+	TimestampUnixMs int64                      // 事件发生时的 Unix 毫秒时间戳
+	Frame           *corev1.SessionServerFrame // 解码或待编码的 Protobuf 服务端事件帧
+	PayloadBytes    []byte                     // 序列化后的 frame_proto 原始字节荷载
+}
+
+// StoredMessage 保存携带结构化内容块（文本、思考、工具调用与工具结果）的会话消息。
+type StoredMessage struct {
+	MessageID     string                 // 消息全局唯一标识符
+	SessionID     string                 // 所属会话 ID
+	TurnID        string                 // 所属回合 ID
+	Role          corev1.MessageRole     // 消息角色（用户、助手或系统）
+	Blocks        []*corev1.ContentBlock // 按顺序排列的结构化内容块切片
+	Seq           uint64                 // 与该消息关联落盘的事件序号
+	CreatedUnixMs int64                  // 消息创建时的 Unix 毫秒时间戳
+}
+
+// ToProto 将 StoredMessage 转换为 Protobuf 线协议结构 *corev1.StoredMessage。
+// 若接收器 m 为 nil，则返回 nil。
+func (m *StoredMessage) ToProto() *corev1.StoredMessage {
+	if m == nil {
+		return nil
+	}
+	return &corev1.StoredMessage{
+		MessageId:     m.MessageID,
+		SessionId:     m.SessionID,
+		TurnId:        m.TurnID,
+		Role:          m.Role,
+		Blocks:        m.Blocks,
+		Seq:           m.Seq,
+		CreatedUnixMs: m.CreatedUnixMs,
+	}
+}
+
+// ApprovalRecord 追踪 SQLite 中持久化的一条人机协同（HITL）工具调用审批生命周期记录。
+type ApprovalRecord struct {
+	ApprovalID         string                      // 审批请求全局唯一标识符
+	SessionID          string                      // 所属会话 ID
+	TurnID             string                      // 发起审批的回合 ID
+	ToolCallID         string                      // 对应的工具调用 ID
+	ToolName           string                      // 待审批的工具名称
+	InputJSON          string                      // 原始工具调用参数 JSON 字符串
+	Reason             string                      // 触发审批的原因描述
+	SupportsRewrite    bool                        // 标识该工具审批是否支持在批准时改写输入参数
+	Status             string                      // 审批生命周期状态，取值为 "pending" 或 "resolved"
+	Decision           corev1.ApprovalDecisionKind // 裁决结果枚举（允许、拒绝等）
+	UpdatedInputJSON   string                      // 批准且改写后生效的新工具参数 JSON
+	DecisionReason     string                      // 审批人填写的裁决备注原因
+	ResolvedByClientID string                      // 率先完成裁决的客户端 ID
+	CreatedUnixMs      int64                       // 审批请求创建时的 Unix 毫秒时间戳
+	ResolvedUnixMs     int64                       // 审批完成裁决时的 Unix 毫秒时间戳（未裁决时为 0）
+}
+
+// ToPendingProto 将 ApprovalRecord 转换为线协议待处理审批结构 *corev1.PendingApproval。
+// 若接收器 a 为 nil，则返回 nil。
+func (a *ApprovalRecord) ToPendingProto() *corev1.PendingApproval {
+	if a == nil {
+		return nil
+	}
+	return &corev1.PendingApproval{
+		ApprovalId:      a.ApprovalID,
+		SessionId:       a.SessionID,
+		TurnId:          a.TurnID,
+		ToolCallId:      a.ToolCallID,
+		ToolName:        a.ToolName,
+		InputJson:       a.InputJSON,
+		Reason:          a.Reason,
+		SupportsRewrite: a.SupportsRewrite,
+		CreatedUnixMs:   a.CreatedUnixMs,
+	}
+}
+
+// SessionStatusUpdate 指定在 [Store.AppendEventTx] 同一事务内随事件同步更新的可变会话字段。
+// 所有指针字段均采用 nil 表示跳过不更新、非 nil 表示覆写（UsageDelta 为增量累加）。
+type SessionStatusUpdate struct {
+	ActiveTurnID      *string            // 非 nil 时覆写当前活跃回合 ID
+	TurnStatus        *corev1.TurnStatus // 非 nil 时覆写当前回合状态
+	ExternalSessionID *string            // 非 nil 时覆写外部执行引擎会话 ID
+	UndoCount         *uint32            // 非 nil 时覆写可撤销检查点计数
+	UsageDelta        *UsageTotals       // 非 nil 时按字段增量累加至会话累计用量
+	UpdatedUnixMs     int64              // 可选更新时间（为 0 时使用当前时间）
+}
+
+// CommitTurnParams 封装受理一条用户新回合时执行的原子写入参数。
+type CommitTurnParams struct {
+	SessionID       string         // 目标会话 ID
+	TurnID          string         // 新建用户回合 ID
+	ClientCmdID     string         // 客户端幂等命令 ID
+	ClientID        string         // 发起请求的客户端 ID
+	Message         *StoredMessage // 可选随回合一起持久化的用户消息
+	Event           *StoredEvent   // 可选自定义事件；为 nil 时默认构造 UserTurnCommittedEvent
+	TimestampUnixMs int64          // 统一写入时间戳（为 0 时使用当前时间）
+}
+
+// SessionSnapshotData 聚合在单次只读事务中从持久化存储读取的一致会话状态快照。
+type SessionSnapshotData struct {
+	Session          *SessionRecord    // 会话元数据主体
+	LatestSeq        uint64            // 读取时刻的会话最新事件序号
+	Messages         []*StoredMessage  // 按序号升序排列的会话结构化消息列表
+	PendingApprovals []*ApprovalRecord // 仍处于 pending 状态的待裁决审批列表
+	RecentEvents     []*StoredEvent    // 按序号升序排列的最近事件窗口切片
+}
+
+// Store 是 ZephyrDaemon 的单拥有者 SQLite 持久化契约，保证每会话事件的严格单调序号与原子事务语义。
+type Store interface {
+	// CreateSession 插入一条新的会话记录；若会话 ID 已存在则返回 [ErrAlreadyExists]。
+	CreateSession(ctx context.Context, rec *SessionRecord) error
+
+	// GetSession 按 sessionID 检索单条会话记录；不存在时返回 [ErrNotFound]。
+	GetSession(ctx context.Context, sessionID string) (*SessionRecord, error)
+
+	// ListSessions 按更新时间倒序分页列举会话（workspaceRoot 非空时仅返回对应工作区），并返回总记录数。
+	ListSessions(ctx context.Context, workspaceRoot string, limit, offset uint32) ([]*SessionRecord, uint32, error)
+
+	// UpdateSessionMeta 更新既有会话的可变元数据字段；目标不存在时返回 [ErrNotFound]。
+	UpdateSessionMeta(ctx context.Context, rec *SessionRecord) error
+
+	// DeleteSession 删除指定会话并级联清理其消息、事件与审批记录；目标不存在时返回 [ErrNotFound]。
+	DeleteSession(ctx context.Context, sessionID string) error
+
+	// AppendEventTx 在单个事务内为 sessionID 原子分配下一个单调递增 seq，
+	// 写入事件（及可选的结构化消息与会话状态变更），并返回新分配的 seq。
+	AppendEventTx(ctx context.Context, sessionID string, event *StoredEvent, msg *StoredMessage, statusUpdate *SessionStatusUpdate) (uint64, error)
+
+	// CommitTurnTx 在单个事务内原子持久化新受理的用户回合（写入用户消息、UserTurnCommittedEvent 并置会话为运行中）。
+	CommitTurnTx(ctx context.Context, params CommitTurnParams) (uint64, error)
+
+	// ListEventsAfter 按 seq 升序返回 sessionID 在 afterSeq 之后的持久化事件；limit 大于 0 时限制最大返回条数。
+	ListEventsAfter(ctx context.Context, sessionID string, afterSeq uint64, limit int) ([]*StoredEvent, error)
+
+	// GetSnapshotData 在单次只读事务内读取包含会话元数据、历史消息、待审批项与最近事件的一致快照。
+	GetSnapshotData(ctx context.Context, sessionID string, recentEventLimit uint32) (*SessionSnapshotData, error)
+
+	// RecordApproval 插入一条新的待处理 HITL 工具审批记录；主键冲突时返回 [ErrAlreadyExists]。
+	RecordApproval(ctx context.Context, rec *ApprovalRecord) error
+
+	// ResolveApproval 在事务内以先决胜出语义原子将 pending 审批转为 resolved；
+	// 返回最终生效记录，若已有其他客户端率先完成裁决则 alreadyResolved 为 true。
+	ResolveApproval(ctx context.Context, approvalID string, decision ApprovalDecision, resolvedByClientID string, resolvedUnixMs int64) (*ApprovalRecord, bool, error)
+
+	// ListPendingApprovals 返回指定会话中所有尚未裁决的审批记录，按创建时间升序排列。
+	ListPendingApprovals(ctx context.Context, sessionID string) ([]*ApprovalRecord, error)
+
+	// UpsertPluginGrant 按 (workspace_root, plugin_id) 插入或更新插件哈希锁定授权记录。
+	UpsertPluginGrant(ctx context.Context, rec *PluginGrantRecord) error
+
+	// GetPluginGrant 按工作区根路径与插件 ID 获取对应的插件授权记录；不存在时返回 [ErrNotFound]。
+	GetPluginGrant(ctx context.Context, workspaceRoot, pluginID string) (*PluginGrantRecord, error)
+
+	// ListPluginGrants 返回匹配 workspaceRoot 的插件授权记录（workspaceRoot 为空时返回全量记录）。
+	ListPluginGrants(ctx context.Context, workspaceRoot string) ([]*PluginGrantRecord, error)
+
+	// DeletePluginGrant 删除指定工作区与插件 ID 对应的授权记录。
+	DeletePluginGrant(ctx context.Context, workspaceRoot, pluginID string) error
+
+	// IntegrityCheck 执行存储层一致性与结构完整性校验。
+	IntegrityCheck(ctx context.Context) error
+
+	// Close 关闭底层数据库连接并释放持有资源。
+	Close() error
+}

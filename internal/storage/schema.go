@@ -1,6 +1,3 @@
-// Package storage implements ZephyrDaemon's single-owner SQLite persistence
-// layer backed by bamboo-base's SQLite adapter with WAL mode, foreign keys,
-// serialized write transactions, and versioned schema migrations.
 package storage
 
 import (
@@ -10,12 +7,18 @@ import (
 	"time"
 )
 
+// ==============================
+// 内部迁移定义与版本表
+// ==============================
+
+// migration 描述一条按递增版本号顺序执行的不可变 SQLite Schema 迁移脚本。
 type migration struct {
-	version int
-	name    string
-	sql     string
+	version int    // 严格单调递增的 Schema 版本号
+	name    string // 迁移步骤的可读标识名称，记录于 schema_migrations 表
+	sql     string // 在单个事务内执行的 DDL 语句集
 }
 
+// schemaMigrations 保存全部按版本号顺序注册的持久化表结构迁移脚本。
 var schemaMigrations = []migration{
 	{
 		version: 1,
@@ -121,6 +124,12 @@ CREATE INDEX IF NOT EXISTS idx_plugin_grants_plugin
 	},
 }
 
+// ==============================
+// 内部迁移执行器
+// ==============================
+
+// runMigrations 校验数据库当前 Schema 版本并按序在事务中应用尚未执行的迁移。
+// 若现有数据库版本高于本二进制支持的最大版本，则直接返回错误而拒绝降级运行。
 func runMigrations(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, `
 CREATE TABLE IF NOT EXISTS schema_migrations (

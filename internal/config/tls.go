@@ -21,10 +21,15 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 )
 
-const directCertValidity = 10 * 365 * 24 * time.Hour
+// ==============================
+// 导出直连 TLS 证书管理入口
+// ==============================
 
-// EnsureDirectTLS loads or generates a self-signed ECDSA P-256 certificate pair
-// under daemon/hosts/<hosthash>/direct-{cert,key}.pem with TLS 1.3 minimum version.
+// EnsureDirectTLS 加载或生成位于 daemon/hosts/<hosthash>/direct-{cert,key}.pem 下的自签名
+// ECDSA P-256 证书对，并构建强制最低版本为 TLS 1.3 的配置束。
+//
+// 当证书或私钥为符号链接、私钥权限过宽时返回 [contracts.ErrConfigInvalid]；
+// 若现存证书已过有效期或距过期不足 24 小时，则自动原子重新签发新证书。
 func EnsureDirectTLS(paths contracts.Paths, hostname string, extraSANs []string, now time.Time) (*contracts.DirectTLSBundle, error) {
 	if err := EnsureLayout(paths); err != nil {
 		return nil, err
@@ -48,7 +53,7 @@ func EnsureDirectTLS(paths contracts.Paths, hostname string, extraSANs []string,
 			return bundle, nil
 		}
 	} else if keyExists {
-		// Validate existing key permissions/symlink before regenerating.
+		// 重新签发前先行校验既有私钥权限与符号链接边界。
 		if err := ValidateSensitiveFile(paths.DirectKeyFile); err != nil {
 			return nil, err
 		}
@@ -61,8 +66,8 @@ func EnsureDirectTLS(paths contracts.Paths, hostname string, extraSANs []string,
 	return generateDirectTLSBundle(paths, hostname, extraSANs, now)
 }
 
-// ReadDirectCertSHA256 returns the lowercase 64-char hex SHA-256 fingerprint of
-// an existing direct TLS certificate, or "" if no certificate exists yet.
+// ReadDirectCertSHA256 返回既有直连 TLS 证书的小写 64 字符十六进制 SHA-256 指纹；
+// 若证书文件尚不存在则安全返回空字符串与 nil。
 func ReadDirectCertSHA256(paths contracts.Paths) (string, error) {
 	if err := ValidateManagedFileNoSymlink(paths.DirectCertFile); err != nil {
 		return "", err
@@ -86,6 +91,13 @@ func ReadDirectCertSHA256(paths contracts.Paths) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// ==============================
+// 私有直连证书加载与签发助手
+// ==============================
+
+// directCertValidity 定义自动签发的直连自签名证书有效时长（10 年）。
+const directCertValidity = 10 * 365 * 24 * time.Hour
+
 func fileExistsNoFollow(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
@@ -105,7 +117,7 @@ func loadDirectTLSBundle(certPath, keyPath string, now time.Time) (*contracts.Di
 	}
 	pair.Leaf = leaf
 
-	// Regenerate if expired or not yet valid.
+	// 证书尚未生效或距离过期不足 24 小时时触发重新签发。
 	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter.Add(-24*time.Hour)) {
 		return nil, false, nil
 	}

@@ -19,27 +19,26 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 )
 
-const (
-	identitySchemaVersion = 1
-	endpointSchemaVersion = 1
-)
+// ==============================
+// 导出宿主机锁、身份与端点发布方法
+// ==============================
 
-// HostLock provides a non-blocking exclusive per-host daemon instance lock
-// backed by daemon/hosts/<hosthash>/daemon.lock via Unix flock(2).
+// HostLock 基于 daemon/hosts/<hosthash>/daemon.lock 与 Unix flock(2)
+// 提供非阻塞、独占的宿主机单实例互斥锁。
 type HostLock struct {
-	path string
-
-	mu   sync.Mutex
-	file *os.File
+	path string     // 绑定的宿主机锁文件绝对路径
+	mu   sync.Mutex // 保护锁文件描述符状态的进程内互斥锁
+	file *os.File   // 当前持有的已加锁文件句柄，未持锁时为 nil
 }
 
-// NewHostLock creates a HostLock bound to the given lock file path.
+// NewHostLock 创建绑定到指定 lockPath 的 [HostLock] 实例。
 func NewHostLock(lockPath string) *HostLock {
 	return &HostLock{path: lockPath}
 }
 
-// TryLock acquires the non-blocking exclusive host lock.
-// Returns contracts.ErrDaemonLocked if another instance already holds it.
+// TryLock 尝试以非阻塞排他方式获取宿主机实例锁。
+// 若已有其他进程持有锁，则返回包装了 [contracts.ErrDaemonLocked] 的错误；
+// 本实例重复调用时具有幂等性，直接返回 nil。
 func (l *HostLock) TryLock() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -70,7 +69,7 @@ func (l *HostLock) TryLock() error {
 		return fmt.Errorf("flock %s: %w", l.path, err)
 	}
 
-	// Best-effort record PID for local debugging while holding the lock.
+	// 持锁后尽力写入当前 PID 便于本地排障，忽略写入失败以保证锁本身可用。
 	_ = f.Truncate(0)
 	_, _ = f.Seek(0, 0)
 	_, _ = fmt.Fprintf(f, "pid=%d\n", os.Getpid())
@@ -80,8 +79,8 @@ func (l *HostLock) TryLock() error {
 	return nil
 }
 
-// Unlock releases the host lock and closes the descriptor without unlinking the
-// lock file so concurrent waiters keep contending on the same inode.
+// Unlock 释放宿主机互斥锁并关闭底层文件句柄。
+// 本方法刻意保留锁文件本身而不执行 unlink，使并发竞争者始终围绕同一 inode 争用。
 func (l *HostLock) Unlock() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -100,8 +99,9 @@ func (l *HostLock) Unlock() error {
 	return closeErr
 }
 
-// LoadOrCreateIdentity loads daemon/hosts/<hosthash>/identity.json or generates
-// a persistent daemon_id + X25519 static keypair atomically with 0600 permissions.
+// LoadOrCreateIdentity 加载 daemon/hosts/<hosthash>/identity.json，
+// 若不存在则以 0600 权限原子生成包含持久 daemon_id 与 X25519 静态密钥对的身份文件。
+// 既有文件若权限过宽、为符号链接或密钥校验不匹配，则返回 [contracts.ErrConfigInvalid]。
 func LoadOrCreateIdentity(paths contracts.Paths, hostname, machineFingerprint string, now time.Time) (*contracts.HostIdentity, error) {
 	if err := EnsureLayout(paths); err != nil {
 		return nil, err
@@ -157,36 +157,8 @@ func LoadOrCreateIdentity(paths contracts.Paths, hostname, machineFingerprint st
 	return id, nil
 }
 
-func validateIdentity(id *contracts.HostIdentity, expectedHostHash string) error {
-	if id.DaemonID == "" {
-		return fmt.Errorf("%w: identity.json missing daemon_id", contracts.ErrConfigInvalid)
-	}
-	if id.HostHash != "" && expectedHostHash != "" && id.HostHash != expectedHostHash {
-		return fmt.Errorf("%w: identity.json host_hash %q does not match host %q",
-			contracts.ErrConfigInvalid, id.HostHash, expectedHostHash)
-	}
-	pubBytes, err := hex.DecodeString(id.StaticPublicKeyHex)
-	if err != nil || len(pubBytes) != 32 {
-		return fmt.Errorf("%w: identity.json invalid static_public_key_hex", contracts.ErrConfigInvalid)
-	}
-	privBytes, err := hex.DecodeString(id.StaticPrivateKeyHex)
-	if err != nil || len(privBytes) != 32 {
-		return fmt.Errorf("%w: identity.json invalid static_private_key_hex", contracts.ErrConfigInvalid)
-	}
-	if _, err := ecdh.X25519().NewPrivateKey(privBytes); err != nil {
-		return fmt.Errorf("%w: identity.json invalid X25519 private key: %v", contracts.ErrConfigInvalid, err)
-	}
-	fp := sha256.Sum256(pubBytes)
-	expectedFP := hex.EncodeToString(fp[:])
-	if id.StaticPublicKeyFingerprint == "" {
-		id.StaticPublicKeyFingerprint = expectedFP
-	} else if id.StaticPublicKeyFingerprint != expectedFP {
-		return fmt.Errorf("%w: identity.json static_public_key_fingerprint mismatch", contracts.ErrConfigInvalid)
-	}
-	return nil
-}
-
-// WriteEndpointAtomically publishes daemon/hosts/<hosthash>/endpoint.json atomically.
+// WriteEndpointAtomically 将活跃监听端点记录原子发布至 daemon/hosts/<hosthash>/endpoint.json。
+// 当 Transport 为 "unix" 时同步校验套接字路径长度上限，SchemaVersion 为 0 时默认填为 1。
 func WriteEndpointAtomically(paths contracts.Paths, rec contracts.EndpointRecord) error {
 	if strings.TrimSpace(rec.DaemonID) == "" {
 		return fmt.Errorf("%w: endpoint daemon_id is required", contracts.ErrInvalidArgument)
@@ -217,7 +189,8 @@ func WriteEndpointAtomically(paths contracts.Paths, rec contracts.EndpointRecord
 	return WriteFileAtomically(paths.EndpointFile, raw, sensitiveFilePerm)
 }
 
-// ReadEndpoint reads daemon/hosts/<hosthash>/endpoint.json without following symlinks.
+// ReadEndpoint 在不跟随符号链接的前提下读取并解析 daemon/hosts/<hosthash>/endpoint.json。
+// 文件不存在时返回包装了 [contracts.ErrNotFound] 的错误；格式异常或遇符号链接时返回 [contracts.ErrConfigInvalid]。
 func ReadEndpoint(paths contracts.Paths) (*contracts.EndpointRecord, error) {
 	info, err := os.Lstat(paths.EndpointFile)
 	if err != nil {
@@ -243,8 +216,8 @@ func ReadEndpoint(paths contracts.Paths) (*contracts.EndpointRecord, error) {
 	return &rec, nil
 }
 
-// RemoveEndpointIfOwned removes endpoint.json only if its daemon_epoch matches
-// the caller's epoch, preventing a shutting-down instance from deleting a successor's record.
+// RemoveEndpointIfOwned 仅当 endpoint.json 中记录的 daemon_epoch 与调用方传入一致时才将其移除，
+// 防止正在退出的旧守护进程实例误删接任者已发布的新端点文件。
 func RemoveEndpointIfOwned(paths contracts.Paths, daemonEpoch string) (bool, error) {
 	if strings.TrimSpace(daemonEpoch) == "" {
 		return false, fmt.Errorf("%w: daemon_epoch is required", contracts.ErrInvalidArgument)
@@ -266,4 +239,43 @@ func RemoveEndpointIfOwned(paths contracts.Paths, daemonEpoch string) (bool, err
 		return false, err
 	}
 	return true, nil
+}
+
+// ==============================
+// 私有 Schema 版本常量与身份校验助手
+// ==============================
+
+// 宿主机身份与端点文件的持久化格式版本号。
+const (
+	identitySchemaVersion = 1 // identity.json 当前格式版本号。
+	endpointSchemaVersion = 1 // endpoint.json 当前格式版本号。
+)
+
+func validateIdentity(id *contracts.HostIdentity, expectedHostHash string) error {
+	if id.DaemonID == "" {
+		return fmt.Errorf("%w: identity.json missing daemon_id", contracts.ErrConfigInvalid)
+	}
+	if id.HostHash != "" && expectedHostHash != "" && id.HostHash != expectedHostHash {
+		return fmt.Errorf("%w: identity.json host_hash %q does not match host %q",
+			contracts.ErrConfigInvalid, id.HostHash, expectedHostHash)
+	}
+	pubBytes, err := hex.DecodeString(id.StaticPublicKeyHex)
+	if err != nil || len(pubBytes) != 32 {
+		return fmt.Errorf("%w: identity.json invalid static_public_key_hex", contracts.ErrConfigInvalid)
+	}
+	privBytes, err := hex.DecodeString(id.StaticPrivateKeyHex)
+	if err != nil || len(privBytes) != 32 {
+		return fmt.Errorf("%w: identity.json invalid static_private_key_hex", contracts.ErrConfigInvalid)
+	}
+	if _, err := ecdh.X25519().NewPrivateKey(privBytes); err != nil {
+		return fmt.Errorf("%w: identity.json invalid X25519 private key: %v", contracts.ErrConfigInvalid, err)
+	}
+	fp := sha256.Sum256(pubBytes)
+	expectedFP := hex.EncodeToString(fp[:])
+	if id.StaticPublicKeyFingerprint == "" {
+		id.StaticPublicKeyFingerprint = expectedFP
+	} else if id.StaticPublicKeyFingerprint != expectedFP {
+		return fmt.Errorf("%w: identity.json static_public_key_fingerprint mismatch", contracts.ErrConfigInvalid)
+	}
+	return nil
 }

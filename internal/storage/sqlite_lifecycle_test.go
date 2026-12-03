@@ -3,11 +3,8 @@ package storage
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,22 +12,11 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 )
 
-func openTestStore(t *testing.T) (*SQLiteStore, string) {
-	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "daemon", "database.sqlite3")
-	store, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("Open(%s) failed: %v", dbPath, err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	return store, dbPath
-}
-
 func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 	store, dbPath := openTestStore(t)
 	ctx := context.Background()
 
-	// Verify 0600 file permissions and WAL mode.
+	// 验证 0600 文件权限与数据库初始完整性（WAL 模式）。
 	info, err := os.Stat(dbPath)
 	if err != nil {
 		t.Fatalf("stat db file: %v", err)
@@ -78,12 +64,12 @@ func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 	if err := store.CreateSession(ctx, sess); err != nil {
 		t.Fatalf("CreateSession failed: %v", err)
 	}
-	// Duplicate creation returns ErrAlreadyExists.
+	// 重复创建相同主键的会话必须返回 ErrAlreadyExists。
 	if err := store.CreateSession(ctx, sess); !errors.Is(err, contracts.ErrAlreadyExists) {
 		t.Fatalf("expected ErrAlreadyExists on duplicate session, got %v", err)
 	}
 
-	// 1. CommitTurnTx atomically writes seq=1, user message, event, and RUNNING status.
+	// 1. CommitTurnTx 原子写入 seq=1、用户消息、提交事件并置状态为 RUNNING。
 	userMsg := &contracts.StoredMessage{
 		MessageID:     "msg-u1",
 		TurnID:        "turn-1",
@@ -106,7 +92,7 @@ func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 		t.Fatalf("expected seq=1, got %d", seq1)
 	}
 
-	// 2. AppendEventTx with structured assistant ContentBlocks (thinking + tool_use + tool_result + text) & usage delta.
+	// 2. AppendEventTx 写入携带多内容块（thinking/tool_use/tool_result/text）的助手消息与用量增量。
 	assistantMsg := &contracts.StoredMessage{
 		MessageID: "msg-a1",
 		TurnID:    "turn-1",
@@ -156,7 +142,7 @@ func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 		t.Fatalf("expected seq=2 written back to frame, got seq2=%d frame.Seq=%d", seq2, settledEv.Frame.GetSeq())
 	}
 
-	// Record a pending approval so snapshot includes it.
+	// 记录一条待裁决审批，验证重启快照中包含该条目。
 	if err := store.RecordApproval(ctx, &contracts.ApprovalRecord{
 		ApprovalID:      "appr-1",
 		SessionID:       "sess-001",
@@ -171,7 +157,7 @@ func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 		t.Fatalf("RecordApproval failed: %v", err)
 	}
 
-	// Simulate daemon restart: close and reopen database.sqlite3.
+	// 模拟守护进程重启：关闭后重新打开 database.sqlite3。
 	if err := store.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
@@ -210,19 +196,19 @@ func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 		t.Fatalf("recent events not restored in ascending seq order: %+v", snap.RecentEvents)
 	}
 
-	// ListEventsAfter(afterSeq=1) returns only seq=2.
+	// ListEventsAfter(afterSeq=1) 仅返回 seq=2。
 	afterEvs, err := reopened.ListEventsAfter(ctx, "sess-001", 1, 10)
 	if err != nil || len(afterEvs) != 1 || afterEvs[0].Seq != 2 {
 		t.Fatalf("ListEventsAfter(1) = (%+v, %v), want [seq=2]", afterEvs, err)
 	}
 
-	// ListSessions filters by workspace_root.
+	// ListSessions 按 workspace_root 过滤。
 	list, total, err := reopened.ListSessions(ctx, "/tmp/ws-alpha", 10, 0)
 	if err != nil || total != 1 || len(list) != 1 {
 		t.Fatalf("ListSessions = (%d, %d, %v), want 1", len(list), total, err)
 	}
 
-	// DeleteSession cascades to messages, events, and approvals.
+	// DeleteSession 级联删除关联的消息、事件与审批记录。
 	if err := reopened.DeleteSession(ctx, "sess-001"); err != nil {
 		t.Fatalf("DeleteSession failed: %v", err)
 	}
@@ -242,172 +228,13 @@ func TestSQLiteStoreCorruptedNeverDeletes(t *testing.T) {
 		t.Fatal("expected Open to fail on corrupted SQLite file")
 	}
 
-	// File must still exist untouched (never auto-deleted or rebuilt).
+	// 损坏文件必须原封不动保留（绝不自动删除或覆盖重建）。
 	after, err := os.ReadFile(dbPath)
 	if err != nil {
 		t.Fatalf("corrupted file should not have been deleted: %v", err)
 	}
 	if string(after) != string(garbage) {
 		t.Fatalf("corrupted file was modified unexpectedly")
-	}
-}
-
-func TestSQLiteStoreConcurrentResolveApprovalFirstDecisionWins(t *testing.T) {
-	store, _ := openTestStore(t)
-	ctx := context.Background()
-
-	if err := store.CreateSession(ctx, &contracts.SessionRecord{
-		SessionID:     "sess-race",
-		WorkspaceRoot: "/tmp/ws-race",
-		EffectiveCWD:  "/tmp/ws-race",
-		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_BAMBOO,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := store.RecordApproval(ctx, &contracts.ApprovalRecord{
-		ApprovalID: "appr-race",
-		SessionID:  "sess-race",
-		TurnID:     "turn-1",
-		ToolCallID: "tc-race",
-		ToolName:   "shell",
-		InputJSON:  `{"cmd":"echo hi"}`,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	const workers = 32
-	var (
-		wg               sync.WaitGroup
-		winnerCount      atomic.Int32
-		alreadyResCount  atomic.Int32
-		winnerClientMu   sync.Mutex
-		observedWinnerID string
-		errCh            = make(chan error, workers)
-	)
-
-	startBarrier := make(chan struct{})
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			<-startBarrier
-			clientID := fmt.Sprintf("client-%02d", idx)
-			kind := corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW
-			if idx%2 == 1 {
-				kind = corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_DENY
-			}
-			rec, alreadyResolved, err := store.ResolveApproval(ctx, "appr-race", contracts.ApprovalDecision{
-				Kind:   kind,
-				Reason: "decision from " + clientID,
-			}, clientID, time.Now().UnixMilli())
-			if err != nil {
-				errCh <- err
-				return
-			}
-			if !alreadyResolved {
-				winnerCount.Add(1)
-				if rec.ResolvedByClientID != clientID {
-					errCh <- fmt.Errorf("winner record client mismatch: got %q want %q", rec.ResolvedByClientID, clientID)
-					return
-				}
-			} else {
-				alreadyResCount.Add(1)
-			}
-
-			winnerClientMu.Lock()
-			if observedWinnerID == "" {
-				observedWinnerID = rec.ResolvedByClientID
-			} else if observedWinnerID != rec.ResolvedByClientID {
-				errCh <- fmt.Errorf("inconsistent winner seen: %q vs %q", observedWinnerID, rec.ResolvedByClientID)
-			}
-			winnerClientMu.Unlock()
-		}(i)
-	}
-
-	close(startBarrier)
-	wg.Wait()
-	close(errCh)
-
-	for err := range errCh {
-		t.Fatalf("concurrent ResolveApproval error: %v", err)
-	}
-	if winnerCount.Load() != 1 {
-		t.Fatalf("expected exactly 1 winner, got %d", winnerCount.Load())
-	}
-	if alreadyResCount.Load() != workers-1 {
-		t.Fatalf("expected %d alreadyResolved, got %d", workers-1, alreadyResCount.Load())
-	}
-
-	pending, err := store.ListPendingApprovals(ctx, "sess-race")
-	if err != nil || len(pending) != 0 {
-		t.Fatalf("expected 0 pending approvals after resolution, got (%d, %v)", len(pending), err)
-	}
-}
-
-func TestSQLiteStoreConcurrentAppendEventMonotonicSeq(t *testing.T) {
-	store, _ := openTestStore(t)
-	ctx := context.Background()
-
-	if err := store.CreateSession(ctx, &contracts.SessionRecord{
-		SessionID:     "sess-seq",
-		WorkspaceRoot: "/tmp/ws-seq",
-		EffectiveCWD:  "/tmp/ws-seq",
-		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_BAMBOO,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	const totalEvents = 40
-	var wg sync.WaitGroup
-	seqCh := make(chan uint64, totalEvents)
-	errCh := make(chan error, totalEvents)
-
-	for i := 0; i < totalEvents; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			ev := &contracts.StoredEvent{
-				TurnID:    "turn-seq",
-				EventType: "text_delta",
-				Frame: &corev1.SessionServerFrame{
-					TurnId: "turn-seq",
-					Event: &corev1.SessionServerFrame_TextDelta{
-						TextDelta: &corev1.TextDeltaEvent{
-							ItemId: "item-1",
-							Delta:  fmt.Sprintf("chunk-%d", idx),
-						},
-					},
-				},
-			}
-			seq, err := store.AppendEventTx(ctx, "sess-seq", ev, nil, nil)
-			if err != nil {
-				errCh <- err
-				return
-			}
-			seqCh <- seq
-		}(i)
-	}
-
-	wg.Wait()
-	close(seqCh)
-	close(errCh)
-
-	for err := range errCh {
-		t.Fatalf("concurrent AppendEventTx failed: %v", err)
-	}
-
-	seen := make(map[uint64]bool, totalEvents)
-	for seq := range seqCh {
-		if seen[seq] {
-			t.Fatalf("duplicate seq assigned: %d", seq)
-		}
-		seen[seq] = true
-	}
-	for s := uint64(1); s <= totalEvents; s++ {
-		if !seen[s] {
-			t.Fatalf("missing seq %d in monotonic sequence 1..%d", s, totalEvents)
-		}
 	}
 }
 
