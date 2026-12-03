@@ -33,11 +33,11 @@ import (
 )
 
 type stubConfigManager struct {
-	paths     contracts.Paths
-	identity  *contracts.HostIdentity
-	settings  *contracts.SettingsConfig
-	auth      *contracts.AuthConfig
-	tlsBundle *contracts.DirectTLSBundle
+	paths     contracts.Paths            // 测试隔离路径布局
+	identity  *contracts.HostIdentity    // 模拟主机身份记录
+	settings  *contracts.SettingsConfig  // 模拟非秘密运行配置
+	auth      *contracts.AuthConfig      // 模拟认证凭据配置
+	tlsBundle *contracts.DirectTLSBundle // 模拟直连 TLS 1.3 证书包
 }
 
 func newStubConfigManager(t *testing.T, baseDir string) *stubConfigManager {
@@ -159,16 +159,24 @@ func (c *stubConfigManager) Diagnostics(_ context.Context, _ contracts.Store) (*
 }
 
 type stubOnceHarnessSession struct {
-	events chan contracts.CanonicalEvent
+	events chan contracts.CanonicalEvent // 用于推送测试事件的缓冲通道
 }
 
-func (s *stubOnceHarnessSession) Kind() corev1.HarnessKind               { return corev1.HarnessKind_HARNESS_KIND_BAMBOO }
-func (s *stubOnceHarnessSession) Capabilities() *corev1.HarnessCapabilities { return &corev1.HarnessCapabilities{} }
-func (s *stubOnceHarnessSession) ExternalSessionID() string              { return "" }
+func (s *stubOnceHarnessSession) Kind() corev1.HarnessKind {
+	return corev1.HarnessKind_HARNESS_KIND_BAMBOO
+}
+func (s *stubOnceHarnessSession) Capabilities() *corev1.HarnessCapabilities {
+	return &corev1.HarnessCapabilities{}
+}
+func (s *stubOnceHarnessSession) ExternalSessionID() string               { return "" }
 func (s *stubOnceHarnessSession) Events() <-chan contracts.CanonicalEvent { return s.events }
-func (s *stubOnceHarnessSession) Close(_ context.Context) error          { return nil }
-func (s *stubOnceHarnessSession) Steer(_ context.Context, _ string) error { return contracts.ErrUnsupported }
-func (s *stubOnceHarnessSession) FollowUp(_ context.Context, _ string) error { return contracts.ErrUnsupported }
+func (s *stubOnceHarnessSession) Close(_ context.Context) error           { return nil }
+func (s *stubOnceHarnessSession) Steer(_ context.Context, _ string) error {
+	return contracts.ErrUnsupported
+}
+func (s *stubOnceHarnessSession) FollowUp(_ context.Context, _ string) error {
+	return contracts.ErrUnsupported
+}
 func (s *stubOnceHarnessSession) Interrupt(_ context.Context, _, _ string) error { return nil }
 func (s *stubOnceHarnessSession) ResolveApproval(_ context.Context, _ string, _ contracts.ApprovalDecision) error {
 	return nil
@@ -225,7 +233,7 @@ func dialHandshake(t *testing.T, sockPath string) *corev1.HandshakeResponse {
 }
 
 func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *testing.T) {
-	// Keep paths short (<100 bytes for UDS on macOS).
+	// macOS 下 UDS 路径长度受限于 100 字节上限，使用 /tmp 下短临时目录。
 	tmpDir, err := os.MkdirTemp("/tmp", "zapp-*")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
@@ -234,7 +242,7 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 
 	cfgMgr := newStubConfigManager(t, tmpDir)
 
-	// 1. Start persistent daemon.
+	// 1. 启动常驻守护进程实例。
 	persistentRT, err := NewRuntime(RuntimeDeps{
 		Config:        cfgMgr,
 		Harnesses:     &stubHarnessProvider{},
@@ -260,7 +268,7 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 		<-persistentErrCh
 	}()
 
-	// Verify endpoint.json was published and Direct TLS TCP is bound on persistent daemon.
+	// 确认常驻模式已原子发布 endpoint.json 且成功开启 Direct TLS TCP。
 	epBefore, err := ReadEndpoint(cfgMgr.Paths().EndpointFile)
 	if err != nil {
 		t.Fatalf("ReadEndpoint persistent: %v", err)
@@ -272,7 +280,7 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 		t.Fatal("expected Direct TLS TCP enabled on persistent daemon")
 	}
 
-	// 2. A second persistent daemon in the same home must fail with ErrDaemonLocked.
+	// 2. 在同一主目录下启动第二个常驻实例必须因主机锁冲突而返回 ErrDaemonLocked。
 	dupRT, err := NewRuntime(RuntimeDeps{Config: cfgMgr})
 	if err != nil {
 		t.Fatalf("NewRuntime dup: %v", err)
@@ -281,7 +289,7 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 		t.Fatalf("expected ErrDaemonLocked for duplicate persistent daemon, got %v", err)
 	}
 
-	// 3. Start --ephemeral sidecar in the exact same config home with a private temp socket.
+	// 3. 在同一配置主目录下使用私有临时套接字启动 --ephemeral 边车。
 	ephemeralSock := filepath.Join(tmpDir, "sidecar.sock")
 	pipeR, pipeW := io.Pipe()
 	ephemeralRT, err := NewRuntime(RuntimeDeps{
@@ -307,7 +315,7 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 		t.Fatal("ephemeral sidecar did not become ready")
 	}
 
-	// Verify ephemeral did NOT start Direct TLS TCP and did NOT overwrite endpoint.json.
+	// 验证边车关闭了 Direct TLS TCP 且未篡改公共 endpoint.json。
 	if ephemeralRT.DirectAddr() != "" {
 		t.Fatalf("ephemeral sidecar must disable Direct TLS TCP, got %s", ephemeralRT.DirectAddr())
 	}
@@ -316,7 +324,7 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 		t.Fatalf("ephemeral sidecar must not modify endpoint.json: got=%+v err=%v", epDuring, err)
 	}
 
-	// Handshake both sockets simultaneously.
+	// 同时对常驻端点与边车端点执行握手。
 	hsPersist := dialHandshake(t, persistentRT.SocketPath())
 	hsEphem := dialHandshake(t, ephemeralSock)
 	if hsPersist.GetEphemeral() {
@@ -326,7 +334,7 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 		t.Fatalf("unexpected ephemeral Handshake: %+v", hsEphem)
 	}
 
-	// 4. Simulate parent Electron process closing stdin pipe -> ephemeral sidecar must auto-shutdown cleanly.
+	// 4. 模拟父 Electron 进程关闭标准输入管道，验证边车自动触发停机退出。
 	_ = pipeW.Close()
 	select {
 	case err := <-ephemeralErrCh:
@@ -337,13 +345,13 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 		t.Fatal("ephemeral sidecar failed to auto-shutdown after parent pipe EOF")
 	}
 
-	// 5. Persistent daemon must remain completely healthy and Handshakeable after sidecar exit!
+	// 5. 边车退出后常驻守护进程仍保持健康并可正常握手。
 	hsAfter := dialHandshake(t, persistentRT.SocketPath())
 	if hsAfter.GetDaemonEpoch() != persistentRT.DaemonEpoch() {
 		t.Fatalf("persistent daemon epoch changed after sidecar exit: got %s want %s", hsAfter.GetDaemonEpoch(), persistentRT.DaemonEpoch())
 	}
 
-	// 6. Test CLI ctl & once modes against the running persistent daemon.
+	// 6. 验证 CLI ctl 与 once 模式在运行中的常驻实例旁正常工作。
 	var outBuf bytes.Buffer
 	factory := DependencyFactory{
 		DaemonVersion: "0.1.0-cli",

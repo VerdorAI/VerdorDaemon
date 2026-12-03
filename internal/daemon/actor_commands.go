@@ -1,0 +1,438 @@
+package daemon
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+// ==============================
+// 私有客户端控制指令路由与处理器
+// ==============================
+
+func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessionCommandRequest, client ClientIdentity) (*corev1.SendSessionCommandResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
+	cmdID := req.GetClientCmdId()
+
+	// 1. 幂等校验（检查最近 1024 条 client_cmd_id 环形表）。
+	if prev, dup := a.idemp.Get(cmdID); dup {
+		return &corev1.SendSessionCommandResponse{
+			Status:             corev1.CommandAckStatus_COMMAND_ACK_STATUS_DUPLICATE,
+			Seq:                prev.seq,
+			TurnId:             prev.turnID,
+			Message:            prev.message,
+			ResolvedByClientId: prev.resolvedByClientID,
+		}, nil
+	}
+
+	switch cmd := req.Command.(type) {
+	case *corev1.SendSessionCommandRequest_SubmitTurn:
+		return a.handleSubmitTurn(ctx, cmdID, client, cmd.SubmitTurn)
+	case *corev1.SendSessionCommandRequest_Steer:
+		return a.handleSteer(ctx, cmdID, client, cmd.Steer)
+	case *corev1.SendSessionCommandRequest_FollowUp:
+		return a.handleFollowUp(ctx, cmdID, client, cmd.FollowUp)
+	case *corev1.SendSessionCommandRequest_Interrupt:
+		return a.handleInterrupt(ctx, cmdID, client, cmd.Interrupt)
+	case *corev1.SendSessionCommandRequest_ResolveApproval:
+		return a.handleResolveApproval(ctx, cmdID, client, cmd.ResolveApproval)
+	case *corev1.SendSessionCommandRequest_SlashCommand:
+		return a.handleSlashCommand(ctx, cmdID, client, cmd.SlashCommand)
+	default:
+		return nil, status.Error(codes.InvalidArgument, "command payload is required")
+	}
+}
+
+func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.SubmitTurnCommand) (*corev1.SendSessionCommandResponse, error) {
+	if cmd == nil || strings.TrimSpace(cmd.GetPrompt()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "prompt is required")
+	}
+	if a.harness == nil {
+		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
+	}
+
+	nowMs := time.Now().UnixMilli()
+	turnID := "turn_" + uuid.NewString()
+	msgID := "msg_" + uuid.NewString()
+
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          turnID,
+		Event: &corev1.SessionServerFrame_UserTurnCommitted{
+			UserTurnCommitted: &corev1.UserTurnCommittedEvent{
+				MessageId:   msgID,
+				ClientCmdId: cmdID,
+				ClientId:    client.ID,
+				Prompt:      cmd.GetPrompt(),
+				Mentions:    cmd.GetMentions(),
+			},
+		},
+	}
+
+	userMsg := &contracts.StoredMessage{
+		MessageID: msgID,
+		SessionID: a.sessionID,
+		TurnID:    turnID,
+		Role:      corev1.MessageRole_MESSAGE_ROLE_USER,
+		Blocks: []*corev1.ContentBlock{
+			{
+				Block: &corev1.ContentBlock_Text{
+					Text: &corev1.TextContentBlock{Text: cmd.GetPrompt()},
+				},
+			},
+		},
+		CreatedUnixMs: nowMs,
+	}
+
+	var seq uint64
+	if a.store != nil {
+		payloadBytes, _ := proto.Marshal(frame)
+		var err error
+		seq, err = a.store.CommitTurnTx(ctx, contracts.CommitTurnParams{
+			SessionID:   a.sessionID,
+			TurnID:      turnID,
+			ClientCmdID: cmdID,
+			ClientID:    client.ID,
+			Message:     userMsg,
+			Event: &contracts.StoredEvent{
+				SessionID:       a.sessionID,
+				TurnID:          turnID,
+				EventType:       "user_turn_committed",
+				TimestampUnixMs: nowMs,
+				Frame:           frame,
+				PayloadBytes:    payloadBytes,
+			},
+			TimestampUnixMs: nowMs,
+		})
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+	} else {
+		seq = a.session.LatestSeq + 1
+	}
+
+	frame.Seq = seq
+	a.session.LatestSeq = seq
+	a.session.ActiveTurnID = turnID
+	a.session.TurnStatus = corev1.TurnStatus_TURN_STATUS_RUNNING
+	a.session.UpdatedUnixMs = nowMs
+	a.acc.reset(turnID)
+
+	a.recordAndFanout(frame)
+	a.idemp.Put(cmdID, cmdAckRecord{
+		seq:     seq,
+		turnID:  turnID,
+		message: "turn accepted",
+	})
+
+	if a.noticeBus != nil {
+		a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+			SessionId:  a.sessionID,
+			Action:     "turn_started",
+			Title:      a.session.Title,
+			TurnStatus: a.session.TurnStatus,
+			LatestSeq:  seq,
+		})
+	}
+
+	modelProvider := cmd.GetModelProvider()
+	if modelProvider == "" {
+		modelProvider = a.session.ModelProvider
+	}
+	modelID := cmd.GetModelId()
+	if modelID == "" {
+		modelID = a.session.ModelID
+	}
+
+	handle, err := a.harness.StartTurn(ctx, contracts.TurnInput{
+		TurnID:        turnID,
+		Prompt:        cmd.GetPrompt(),
+		Mentions:      cmd.GetMentions(),
+		ModelProvider: modelProvider,
+		ModelID:       modelID,
+	})
+	if err != nil {
+		// 立即记录失败结算帧，防止前端持续停留在 RUNNING 状态。
+		a.handleHarnessEvent(contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventTurnSettled,
+			TurnID:          turnID,
+			TurnStatus:      corev1.TurnStatus_TURN_STATUS_FAILED,
+			ErrorMessage:    err.Error(),
+			TimestampUnixMs: time.Now().UnixMilli(),
+		})
+		return nil, mapDomainError(err)
+	}
+	if handle.ExternalSessionID != "" {
+		a.session.ExternalSessionID = handle.ExternalSessionID
+	}
+
+	return &corev1.SendSessionCommandResponse{
+		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:     seq,
+		TurnId:  turnID,
+		Message: "turn accepted",
+	}, nil
+}
+
+func (a *SessionActor) handleSteer(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.SteerCommand) (*corev1.SendSessionCommandResponse, error) {
+	if !a.capabilities().GetSupportsSteer() {
+		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support steer", a.session.HarnessKind.String())
+	}
+	if cmd == nil || strings.TrimSpace(cmd.GetText()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "steer text is required")
+	}
+	if a.harness == nil {
+		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
+	}
+
+	nowMs := time.Now().UnixMilli()
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          a.session.ActiveTurnID,
+		Event: &corev1.SessionServerFrame_SteerCommitted{
+			SteerCommitted: &corev1.SteerCommittedEvent{
+				ClientCmdId: cmdID,
+				ClientId:    client.ID,
+				Text:        cmd.GetText(),
+			},
+		},
+	}
+
+	seq, err := a.persistAndFanout(ctx, "steer_committed", frame, nil, nil)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if err := a.harness.Steer(ctx, cmd.GetText()); err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	a.idemp.Put(cmdID, cmdAckRecord{
+		seq:     seq,
+		turnID:  a.session.ActiveTurnID,
+		message: "steer accepted",
+	})
+	return &corev1.SendSessionCommandResponse{
+		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:     seq,
+		TurnId:  a.session.ActiveTurnID,
+		Message: "steer accepted",
+	}, nil
+}
+
+func (a *SessionActor) handleFollowUp(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.FollowUpCommand) (*corev1.SendSessionCommandResponse, error) {
+	if !a.capabilities().GetSupportsFollowUp() {
+		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support follow_up", a.session.HarnessKind.String())
+	}
+	if cmd == nil || strings.TrimSpace(cmd.GetText()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "follow_up text is required")
+	}
+	if a.harness == nil {
+		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
+	}
+
+	nowMs := time.Now().UnixMilli()
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          a.session.ActiveTurnID,
+		Event: &corev1.SessionServerFrame_FollowUpCommitted{
+			FollowUpCommitted: &corev1.FollowUpCommittedEvent{
+				ClientCmdId: cmdID,
+				ClientId:    client.ID,
+				Text:        cmd.GetText(),
+			},
+		},
+	}
+
+	seq, err := a.persistAndFanout(ctx, "follow_up_committed", frame, nil, nil)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if err := a.harness.FollowUp(ctx, cmd.GetText()); err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	a.idemp.Put(cmdID, cmdAckRecord{
+		seq:     seq,
+		turnID:  a.session.ActiveTurnID,
+		message: "follow_up accepted",
+	})
+	return &corev1.SendSessionCommandResponse{
+		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:     seq,
+		TurnId:  a.session.ActiveTurnID,
+		Message: "follow_up accepted",
+	}, nil
+}
+
+func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.InterruptCommand) (*corev1.SendSessionCommandResponse, error) {
+	turnID := a.session.ActiveTurnID
+	reason := ""
+	if cmd != nil {
+		if cmd.GetTurnId() != "" {
+			turnID = cmd.GetTurnId()
+		}
+		reason = cmd.GetReason()
+	}
+
+	nowMs := time.Now().UnixMilli()
+	abortedStatus := corev1.TurnStatus_TURN_STATUS_ABORTED
+	emptyTurn := ""
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          turnID,
+		Event: &corev1.SessionServerFrame_TurnAborted{
+			TurnAborted: &corev1.TurnAbortedEvent{
+				ClientCmdId: cmdID,
+				ClientId:    client.ID,
+				Reason:      reason,
+			},
+		},
+	}
+
+	seq, err := a.persistAndFanout(ctx, "turn_aborted", frame, nil, &contracts.SessionStatusUpdate{
+		ActiveTurnID:  &emptyTurn,
+		TurnStatus:    &abortedStatus,
+		UpdatedUnixMs: nowMs,
+	})
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	a.session.ActiveTurnID = ""
+	a.session.TurnStatus = abortedStatus
+	if a.harness != nil {
+		if err := a.harness.Interrupt(ctx, turnID, reason); err != nil {
+			return nil, mapDomainError(err)
+		}
+	}
+
+	a.idemp.Put(cmdID, cmdAckRecord{
+		seq:     seq,
+		turnID:  turnID,
+		message: "turn interrupted",
+	})
+	return &corev1.SendSessionCommandResponse{
+		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:     seq,
+		TurnId:  turnID,
+		Message: "turn interrupted",
+	}, nil
+}
+
+func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.ResolveApprovalCommand) (*corev1.SendSessionCommandResponse, error) {
+	if cmd == nil || cmd.GetApprovalId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "approval_id is required")
+	}
+	if cmd.GetDecision() == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_UNSPECIFIED {
+		return nil, status.Error(codes.InvalidArgument, "decision is required")
+	}
+	if cmd.GetUpdatedInputJson() != "" && !a.capabilities().GetSupportsApprovalRewrite() {
+		return nil, status.Error(codes.Unimplemented, "harness does not support approval input rewrite")
+	}
+	if a.approvals == nil {
+		return nil, status.Error(codes.FailedPrecondition, "approval broker unavailable")
+	}
+
+	decision := contracts.ApprovalDecision{
+		Kind:             cmd.GetDecision(),
+		UpdatedInputJSON: cmd.GetUpdatedInputJson(),
+		Reason:           cmd.GetReason(),
+	}
+	resolvedRec, alreadyResolved, err := a.approvals.Resolve(ctx, a.sessionID, cmd.GetApprovalId(), decision, client.ID)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	if alreadyResolved {
+		winner := ""
+		if resolvedRec != nil {
+			winner = resolvedRec.ResolvedByClientID
+		}
+		a.idemp.Put(cmdID, cmdAckRecord{
+			seq:                a.session.LatestSeq,
+			turnID:             a.session.ActiveTurnID,
+			message:            "approval already resolved",
+			resolvedByClientID: winner,
+		})
+		return &corev1.SendSessionCommandResponse{
+			Status:             corev1.CommandAckStatus_COMMAND_ACK_STATUS_ALREADY_RESOLVED,
+			Seq:                a.session.LatestSeq,
+			TurnId:             a.session.ActiveTurnID,
+			Message:            "approval already resolved",
+			ResolvedByClientId: winner,
+		}, nil
+	}
+
+	nowMs := time.Now().UnixMilli()
+	toolCallID := ""
+	turnID := a.session.ActiveTurnID
+	if resolvedRec != nil {
+		toolCallID = resolvedRec.ToolCallID
+		if resolvedRec.TurnID != "" {
+			turnID = resolvedRec.TurnID
+		}
+	}
+
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          turnID,
+		Event: &corev1.SessionServerFrame_ApprovalResolved{
+			ApprovalResolved: &corev1.ApprovalResolvedEvent{
+				ApprovalId:         cmd.GetApprovalId(),
+				ToolCallId:         toolCallID,
+				Decision:           cmd.GetDecision(),
+				UpdatedInputJson:   cmd.GetUpdatedInputJson(),
+				Reason:             cmd.GetReason(),
+				ResolvedByClientId: client.ID,
+			},
+		},
+	}
+
+	seq, err := a.persistAndFanout(ctx, "approval_resolved", frame, nil, nil)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	if a.noticeBus != nil {
+		a.noticeBus.PublishApprovalResolved(&corev1.ApprovalResolvedNotice{
+			SessionId:          a.sessionID,
+			ApprovalId:         cmd.GetApprovalId(),
+			Decision:           cmd.GetDecision(),
+			ResolvedByClientId: client.ID,
+		})
+	}
+
+	if a.harness != nil {
+		if err := a.harness.ResolveApproval(ctx, cmd.GetApprovalId(), decision); err != nil {
+			return nil, mapDomainError(err)
+		}
+	}
+
+	a.idemp.Put(cmdID, cmdAckRecord{
+		seq:                seq,
+		turnID:             turnID,
+		message:            "approval resolved",
+		resolvedByClientID: client.ID,
+	})
+	return &corev1.SendSessionCommandResponse{
+		Status:             corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:                seq,
+		TurnId:             turnID,
+		Message:            "approval resolved",
+		ResolvedByClientId: client.ID,
+	}, nil
+}

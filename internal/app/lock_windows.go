@@ -13,13 +13,18 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// HostLock holds an exclusive non-blocking OS file lock on daemon.lock.
+// ==============================
+// 导出主机互斥锁类型与操作
+// ==============================
+
+// HostLock 持有对 `daemon.lock` 的非阻塞排他操作系统文件锁。
 type HostLock struct {
-	path string
-	file *os.File
+	path string   // 锁文件完整路径
+	file *os.File // 持有 LockFileEx 锁定的打开文件句柄
 }
 
-// AcquireHostLock acquires an exclusive LockFileEx lock on lockPath without blocking.
+// AcquireHostLock 在 lockPath 上通过 Windows LockFileEx 获取非阻塞排他文件锁，并写入当前进程 PID。
+// 若已有存活守护进程持有该锁，则返回包裹 [contracts.ErrDaemonLocked] 的错误。
 func AcquireHostLock(lockPath string) (*HostLock, error) {
 	if lockPath == "" {
 		return nil, errors.New("app: lock path is empty")
@@ -51,7 +56,7 @@ func AcquireHostLock(lockPath string) (*HostLock, error) {
 	return &HostLock{path: lockPath, file: f}, nil
 }
 
-// Release unlocks and closes the lock file descriptor.
+// Release 解锁并关闭底层文件句柄；对 nil 接收器或已释放锁幂等返回 nil。
 func (l *HostLock) Release() error {
 	if l == nil || l.file == nil {
 		return nil
@@ -62,6 +67,10 @@ func (l *HostLock) Release() error {
 	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)
 	return f.Close()
 }
+
+// ==============================
+// 私有进程终止辅助
+// ==============================
 
 func terminatePID(pid int) error {
 	p, err := os.FindProcess(pid)

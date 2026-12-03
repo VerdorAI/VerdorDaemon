@@ -11,18 +11,21 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// ConfigServer adapts contracts.ConfigManager and contracts.Store to corev1.ConfigServiceServer.
+// ConfigServer 将 [contracts.ConfigManager] 与 [contracts.Store] 适配为 [corev1.ConfigServiceServer]。
+//
+// 当底层 config 管理器为 nil 时，除 ListMcpServers 返回空列表外，其余写操作或查询均返回 [codes.Unimplemented]。
 type ConfigServer struct {
 	corev1.UnimplementedConfigServiceServer
-	config contracts.ConfigManager
-	store  contracts.Store
+	config contracts.ConfigManager // 全局配置、认证与 TLS 证书管理器
+	store  contracts.Store         // 持久化存储接口，用于获取运行诊断统计
 }
 
-// NewConfigServer constructs a ConfigServer backed by contracts.ConfigManager.
+// NewConfigServer 构造基于 cfg 与 store 的 [ConfigServer] 实例。
 func NewConfigServer(cfg contracts.ConfigManager, store contracts.Store) *ConfigServer {
 	return &ConfigServer{config: cfg, store: store}
 }
 
+// GetConfigSummary 读取当前守护进程的聚合配置摘要（不含敏感密钥原文）。
 func (s *ConfigServer) GetConfigSummary(ctx context.Context, _ *corev1.GetConfigSummaryRequest) (*corev1.GetConfigSummaryResponse, error) {
 	if s.config == nil {
 		return nil, status.Error(codes.Unimplemented, "config manager unavailable")
@@ -34,6 +37,7 @@ func (s *ConfigServer) GetConfigSummary(ctx context.Context, _ *corev1.GetConfig
 	return resp, nil
 }
 
+// UpdateSettings 对全局基础设置应用选择性字段补丁，并返回更新后的聚合配置摘要。
 func (s *ConfigServer) UpdateSettings(ctx context.Context, req *corev1.UpdateSettingsRequest) (*corev1.UpdateSettingsResponse, error) {
 	if s.config == nil {
 		return nil, status.Error(codes.Unimplemented, "config manager unavailable")
@@ -57,6 +61,9 @@ func (s *ConfigServer) UpdateSettings(ctx context.Context, req *corev1.UpdateSet
 	return &corev1.UpdateSettingsResponse{Summary: summary}, nil
 }
 
+// UpsertModelProvider 新增或更新指定模型提供商配置及其模型目录，并回填当前认证状态。
+//
+// 若 provider_id 为空，返回 [codes.InvalidArgument]。
 func (s *ConfigServer) UpsertModelProvider(ctx context.Context, req *corev1.UpsertModelProviderRequest) (*corev1.UpsertModelProviderResponse, error) {
 	if s.config == nil {
 		return nil, status.Error(codes.Unimplemented, "config manager unavailable")
@@ -110,6 +117,9 @@ func (s *ConfigServer) UpsertModelProvider(ctx context.Context, req *corev1.Upse
 	return &corev1.UpsertModelProviderResponse{Provider: out}, nil
 }
 
+// SetProviderAuth 为指定模型提供商写入 API Key 或 OAuth 凭据。
+//
+// 当 provider_id 为空或未提供认证载荷时返回 [codes.InvalidArgument]。
 func (s *ConfigServer) SetProviderAuth(ctx context.Context, req *corev1.SetProviderAuthRequest) (*corev1.SetProviderAuthResponse, error) {
 	if s.config == nil {
 		return nil, status.Error(codes.Unimplemented, "config manager unavailable")
@@ -146,6 +156,7 @@ func (s *ConfigServer) SetProviderAuth(ctx context.Context, req *corev1.SetProvi
 	}, nil
 }
 
+// DeleteProviderAuth 删除指定模型提供商已保存的认证凭据。
 func (s *ConfigServer) DeleteProviderAuth(ctx context.Context, req *corev1.DeleteProviderAuthRequest) (*corev1.DeleteProviderAuthResponse, error) {
 	if s.config == nil {
 		return nil, status.Error(codes.Unimplemented, "config manager unavailable")
@@ -157,6 +168,9 @@ func (s *ConfigServer) DeleteProviderAuth(ctx context.Context, req *corev1.Delet
 	return &corev1.DeleteProviderAuthResponse{Deleted: deleted}, nil
 }
 
+// TestProviderConnection 对已配置模型提供商的 BaseURL 发起 5 秒超时的 HTTP HEAD 连通性探测。
+//
+// 提供商不存在时返回 [codes.NotFound]；网络探测失败或返回 5xx 状态码时不报错，而是通过响应中 Ok=false 与诊断信息反馈。
 func (s *ConfigServer) TestProviderConnection(ctx context.Context, req *corev1.TestProviderConnectionRequest) (*corev1.TestProviderConnectionResponse, error) {
 	if s.config == nil {
 		return nil, status.Error(codes.Unimplemented, "config manager unavailable")
@@ -191,6 +205,7 @@ func (s *ConfigServer) TestProviderConnection(ctx context.Context, req *corev1.T
 	}, nil
 }
 
+// ListMcpServers 列举当前配置中的所有 MCP 服务条目；当 config 为 nil 时返回空列表。
 func (s *ConfigServer) ListMcpServers(ctx context.Context, _ *corev1.ListMcpServersRequest) (*corev1.ListMcpServersResponse, error) {
 	if s.config == nil {
 		return &corev1.ListMcpServersResponse{}, nil
@@ -215,6 +230,7 @@ func (s *ConfigServer) ListMcpServers(ctx context.Context, _ *corev1.ListMcpServ
 	return &corev1.ListMcpServersResponse{Servers: out}, nil
 }
 
+// UpdateHarnessConfig 更新指定类型 Harness 的配置项并返回更新后的配置摘要。
 func (s *ConfigServer) UpdateHarnessConfig(ctx context.Context, req *corev1.UpdateHarnessConfigRequest) (*corev1.UpdateHarnessConfigResponse, error) {
 	if s.config == nil {
 		return nil, status.Error(codes.Unimplemented, "config manager unavailable")
@@ -241,6 +257,7 @@ func (s *ConfigServer) UpdateHarnessConfig(ctx context.Context, req *corev1.Upda
 	}, nil
 }
 
+// GetIdentity 返回守护进程宿主机身份、公钥指纹以及 Direct TLS 证书的 SHA-256 指纹。
 func (s *ConfigServer) GetIdentity(ctx context.Context, _ *corev1.GetIdentityRequest) (*corev1.GetIdentityResponse, error) {
 	if s.config == nil {
 		return nil, status.Error(codes.Unimplemented, "config manager unavailable")
@@ -263,6 +280,7 @@ func (s *ConfigServer) GetIdentity(ctx context.Context, _ *corev1.GetIdentityReq
 	}, nil
 }
 
+// GetDiagnostics 收集并返回配置路径、存储完整性及运行时诊断信息。
 func (s *ConfigServer) GetDiagnostics(ctx context.Context, _ *corev1.GetDiagnosticsRequest) (*corev1.GetDiagnosticsResponse, error) {
 	if s.config == nil {
 		return nil, status.Error(codes.Unimplemented, "config manager unavailable")

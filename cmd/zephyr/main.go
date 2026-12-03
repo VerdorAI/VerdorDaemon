@@ -1,6 +1,3 @@
-// Command zephyr is the unified ZephyrDaemon single binary supporting
-// persistent daemon mode, ephemeral Electron sidecar mode, one-shot runs,
-// and local control diagnostics.
 package main
 
 import (
@@ -21,7 +18,11 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/workspace"
 )
 
-const daemonVersion = "0.1.0-phase1"
+// ==============================
+// 私有版本常量、入口函数与驱动装配
+// ==============================
+
+const daemonVersion = "0.1.0-phase1" // 首期二进制发布版本号
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -56,7 +57,7 @@ func main() {
 	}
 }
 
-// defaultHarnessProvider wires the Phase 1 external harness drivers (ACP, Antigravity, Pi).
+// defaultHarnessProvider 装配首期外部 Harness 驱动集合（ACP、Antigravity 与 Pi）。
 func defaultHarnessProvider(cfg contracts.ConfigManager, sup *supervisor.ProcessSupervisor, _ *background.BackgroundManager) (contracts.HarnessProvider, error) {
 	return harness.NewRegistry(
 		harness.DriverDeps{

@@ -22,7 +22,7 @@ func TestSupervisorKillBySessionReapsProcessTree(t *testing.T) {
 	}
 	sup.SetGracePeriod(200 * time.Millisecond)
 
-	// Spawn a shell that spawns a child sleep and ignores SIGTERM to test escalation too.
+	// 启动派生子 sleep 进程的 shell，同时验证 SIGTERM 无效时升级为 SIGKILL 的整树清理链路。
 	mp, err := sup.StartCommand(context.Background(), ProcessSpec{
 		Name:      "/bin/sh",
 		Args:      []string{"-c", "sleep 60 & wait"},
@@ -38,13 +38,13 @@ func TestSupervisorKillBySessionReapsProcessTree(t *testing.T) {
 		t.Fatalf("expected positive pgid, got %d", pgid)
 	}
 
-	// Reap zombie child goroutine so kernel clears process group promptly after kill.
+	// 启动异步等待以回收子进程退出状态，确保内核在强杀后及时释放进程组。
 	done := make(chan error, 1)
 	go func() {
 		done <- mp.Wait()
 	}()
 
-	// Give shell a moment to fork child sleep.
+	// 短暂等待 shell 派生出子 sleep 进程。
 	time.Sleep(100 * time.Millisecond)
 	if err := syscall.Kill(-pgid, 0); err != nil {
 		t.Fatalf("expected process group %d alive before kill: %v", pgid, err)
@@ -64,7 +64,7 @@ func TestSupervisorKillBySessionReapsProcessTree(t *testing.T) {
 		t.Fatal("timed out waiting for killed process to exit")
 	}
 
-	// Confirm entire process group is gone (ESRCH).
+	// 轮询确认整组进程已彻底消失（ESRCH）。
 	var killErr error
 	for i := 0; i < 40; i++ {
 		killErr = syscall.Kill(-pgid, 0)
@@ -81,7 +81,7 @@ func TestSupervisorKillBySessionReapsProcessTree(t *testing.T) {
 func TestSupervisorReapOrphansAcrossEpochs(t *testing.T) {
 	stateDir := t.TempDir()
 
-	// Start an isolated orphan command directly as if left over by epoch-old.
+	// 直接拉起隔离孤儿进程，模拟上一代际 epoch-old 崩溃遗留的子进程树。
 	cmd := exec.Command("/bin/sh", "-c", "sleep 60 & wait")
 	ConfigureCommand(cmd, false)
 	if err := cmd.Start(); err != nil {

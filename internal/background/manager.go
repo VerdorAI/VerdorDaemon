@@ -1,25 +1,17 @@
-// Package background hosts managed workspace User Interactive PTYs and
-// session-scoped Agent Background PTYs using charmbracelet/x/xpty and
-// ProcessSupervisor process-group isolation.
 package background
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/charmbracelet/x/xpty"
-	"github.com/google/uuid"
 	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
@@ -28,140 +20,71 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// 后台 PTY 管理的默认尺寸、保活周期与订阅缓冲参数。
 const (
-	defaultCols              = 120
-	defaultRows              = 36
-	defaultHeartbeatInterval = 25 * time.Second
-	subscriberQueueSize      = 256
-	replayChunkBytes         = 32 * 1024
+	defaultCols              = 120              // 未显式指定时的默认终端列数
+	defaultRows              = 36               // 未显式指定时的默认终端行数
+	defaultHeartbeatInterval = 25 * time.Second // WatchBackground 流默认心跳周期
+	subscriberQueueSize      = 256              // 单个订阅者的有界输出帧队列长度
+	replayChunkBytes         = 32 * 1024        // 历史字节重放时的单帧最大分片大小（32 KiB）
 )
 
-// NoticePublisher publishes background task lifecycle transitions onto the global NoticeBus.
+// ==============================
+// 导出接口、配置与管理器核心
+// ==============================
+
+// NoticePublisher 抽象将后台任务生命周期状态变化推送到全局通知总线的能力。
 type NoticePublisher interface {
+	// PublishBackgroundTask 向通知总线发布一条后台任务状态通知。
 	PublishBackgroundTask(notice *corev1.BackgroundTaskNotice)
 }
 
-// ManagerConfig configures a BackgroundManager instance.
+// ManagerConfig 定义构造 [BackgroundManager] 所需的依赖与运行参数。
 type ManagerConfig struct {
-	Supervisor        *supervisor.ProcessSupervisor
-	Workspace         contracts.WorkspaceManager
-	NoticePublisher   NoticePublisher
-	DaemonEpoch       string
-	HeartbeatInterval time.Duration
-	RingBufferBytes   int
+	Supervisor        *supervisor.ProcessSupervisor // 进程组监控器，用于登记与级联终止后台 PTY 进程树；为 nil 时退化为单进程管理
+	Workspace         contracts.WorkspaceManager    // 工作区管理器，用于校验并解析用户终端的 workspace_root；为 nil 时跳过校验
+	NoticePublisher   NoticePublisher               // 任务状态变更通知发布器；为 nil 时不发布全局通知
+	DaemonEpoch       string                        // 当前守护进程启动纪元标识，写入订阅心跳帧中
+	HeartbeatInterval time.Duration                 // 流订阅心跳发送间隔；小于等于 0 时回退为 25 秒
+	RingBufferBytes   int                           // 单个任务输出环形缓冲区容量；小于等于 0 时采用 [DefaultRingBufferBytes]，否则钳位在最小与最大值之间
 }
 
-// StartSessionPtySpec describes a session-scoped Agent Background PTY to spawn.
+// StartSessionPtySpec 描述待派生的会话级 Agent 后台 PTY 启动规格。
 type StartSessionPtySpec struct {
-	SessionID     string
-	WorkspaceRoot string
-	Command       string
-	Args          []string
-	Env           []string
-	Cols          uint32
-	Rows          uint32
-	Title         string
-	Kind          string
+	SessionID     string   // 所属会话标识（必填，为空时 [BackgroundManager.StartSessionPty] 返回错误）
+	WorkspaceRoot string   // 进程启动工作目录；为空时回退为当前工作目录
+	Command       string   // 待执行命令路径；为空时使用平台默认 Shell
+	Args          []string // 传递给命令的参数列表
+	Env           []string // 进程环境变量列表；为空时继承当前进程环境并附加 TERM=xterm-256color
+	Cols          uint32   // 初始终端列数；为 0 时使用默认值 120
+	Rows          uint32   // 初始终端行数；为 0 时使用默认值 36
+	Title         string   // 任务展示标题；为空时回退为实际执行命令名
+	Kind          string   // 任务类型标签；为空时默认使用 "agent_pty"
 }
 
-type backgroundSubscriber struct {
-	id       uint64
-	clientID string
-	ch       chan *corev1.BackgroundServerFrame
-	closed   atomic.Bool
-}
-
-type managedTask struct {
-	id            string
-	sessionID     string
-	workspaceRoot string
-	scope         corev1.TaskScope
-	kind          string
-	command       string
-	title         string
-	createdUnixMs int64
-
-	pty  xpty.Pty
-	cmd  *exec.Cmd
-	pid  int
-	pgid int
-	ring *ByteRingBuffer
-
-	mu                    sync.RWMutex
-	status                corev1.TaskStatus
-	exitCode              int32
-	cols                  uint32
-	rows                  uint32
-	viewportOwnerClientID string
-	updatedUnixMs         int64
-	subs                  map[uint64]*backgroundSubscriber
-	done                  chan struct{}
-	closeOnce             sync.Once
-}
-
-func (t *managedTask) summaryLocked() *corev1.BackgroundTaskSummary {
-	return &corev1.BackgroundTaskSummary{
-		TaskId:                t.id,
-		SessionId:             t.sessionID,
-		WorkspaceRoot:         t.workspaceRoot,
-		Scope:                 t.scope,
-		Status:                t.status,
-		Title:                 t.title,
-		Kind:                  t.kind,
-		Command:               t.command,
-		Cols:                  t.cols,
-		Rows:                  t.rows,
-		ExitCode:              t.exitCode,
-		ViewportOwnerClientId: t.viewportOwnerClientID,
-		CreatedUnixMs:         t.createdUnixMs,
-		UpdatedUnixMs:         t.updatedUnixMs,
-	}
-}
-
-func (t *managedTask) summary() *corev1.BackgroundTaskSummary {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	return t.summaryLocked()
-}
-
-func (t *managedTask) broadcast(frame *corev1.BackgroundServerFrame) {
-	t.mu.RLock()
-	subs := make([]*backgroundSubscriber, 0, len(t.subs))
-	for _, sub := range t.subs {
-		subs = append(subs, sub)
-	}
-	t.mu.RUnlock()
-
-	for _, sub := range subs {
-		if sub.closed.Load() {
-			continue
-		}
-		select {
-		case sub.ch <- frame:
-		default:
-			// Drop frame for slow PTY watcher without blocking PTY reader or other watchers.
-		}
-	}
-}
-
-// BackgroundManager implements corev1.BackgroundServiceServer and manages both
-// workspace-scoped User Interactive PTYs and session-scoped Agent Background PTYs.
+// BackgroundManager 实现 [corev1.BackgroundServiceServer]，统一托管工作区级用户交互 PTY 与会话级 Agent 后台 PTY。
+//
+// 该类型可安全被多个 gRPC 服务协程及会话管理协程并发访问；内部任务表与各任务运行态均由互斥锁保护，
+// 并结合 [supervisor.ProcessSupervisor] 确保进程组级的可靠隔离与清理。
 type BackgroundManager struct {
 	corev1.UnimplementedBackgroundServiceServer
 
-	supervisor        *supervisor.ProcessSupervisor
-	workspace         contracts.WorkspaceManager
-	noticePublisher   NoticePublisher
-	daemonEpoch       string
-	heartbeatInterval time.Duration
-	ringBufferBytes   int
+	supervisor        *supervisor.ProcessSupervisor // 进程组追踪与级联查杀器
+	workspace         contracts.WorkspaceManager    // 工作区根目录合法性校验器
+	noticePublisher   NoticePublisher               // 全局状态通知发布器
+	daemonEpoch       string                        // 守护进程启动纪元标识
+	heartbeatInterval time.Duration                 // 订阅流心跳周期
+	ringBufferBytes   int                           // 单任务字节环形缓冲区容量
 
-	nextSubID atomic.Uint64
-	mu        sync.RWMutex
-	tasks     map[string]*managedTask
+	nextSubID atomic.Uint64           // 递增分配订阅者 ID 的原子计数器
+	mu        sync.RWMutex            // 保护 tasks 注册表的读写锁
+	tasks     map[string]*managedTask // 以 taskID 为键的受管任务映射表
 }
 
-// NewBackgroundManager constructs a BackgroundManager.
+// NewBackgroundManager 根据 cfg 创建并初始化一个 [BackgroundManager] 实例。
+//
+// 心跳周期小于等于 0 时回退为 25 秒；环形缓冲区容量小于等于 0 时取 [DefaultRingBufferBytes]，
+// 其余情况自动钳位到 [[MinRingBufferBytes], [MaxRingBufferBytes]] 区间内。
 func NewBackgroundManager(cfg ManagerConfig) *BackgroundManager {
 	hb := cfg.HeartbeatInterval
 	if hb <= 0 {
@@ -186,7 +109,10 @@ func NewBackgroundManager(cfg ManagerConfig) *BackgroundManager {
 	}
 }
 
-// CreateUserTerminal creates a TASK_SCOPE_WORKSPACE interactive PTY.
+// CreateUserTerminal 创建一个作用域为 TASK_SCOPE_WORKSPACE 的用户交互式 PTY 终端。
+//
+// 若请求为 nil 返回 [codes.InvalidArgument]；若指定了 workspace_root 且配置了工作区管理器，
+// 将校验并规范化路径。创建者的 x-zephyr-client-id 元数据将作为初始视口所有者记录在任务中。
 func (m *BackgroundManager) CreateUserTerminal(ctx context.Context, req *corev1.CreateUserTerminalRequest) (*corev1.CreateUserTerminalResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
@@ -241,9 +167,10 @@ func (m *BackgroundManager) CreateUserTerminal(ctx context.Context, req *corev1.
 	}, nil
 }
 
-// StartSessionPty spawns a TASK_SCOPE_SESSION Agent Background PTY owned by sessionID.
-// When DeleteSession or KillBySession is invoked for sessionID, the entire process
-// group (-pgid / Job Object) is cascade-terminated.
+// StartSessionPty 派生一个归属于指定会话（TASK_SCOPE_SESSION）的 Agent 后台 PTY 任务。
+//
+// 返回创建后的任务摘要、受管进程组 PGID 以及错误。当后续对对应 sessionID 调用
+// DeleteSession 或 [BackgroundManager.KillBySession] 时，整个进程组（-pgid / Job Object）将被级联终止。
 func (m *BackgroundManager) StartSessionPty(ctx context.Context, spec StartSessionPtySpec) (*corev1.BackgroundTaskSummary, int, error) {
 	if spec.SessionID == "" {
 		return nil, 0, fmt.Errorf("background: session_id is required")
@@ -291,181 +218,9 @@ func (m *BackgroundManager) StartSessionPty(ctx context.Context, spec StartSessi
 	return task.summary(), task.pgid, nil
 }
 
-type spawnSpec struct {
-	scope         corev1.TaskScope
-	sessionID     string
-	workspaceRoot string
-	command       string
-	args          []string
-	env           []string
-	cols          uint32
-	rows          uint32
-	title         string
-	kind          string
-	initialOwner  string
-}
-
-func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
-	pt, err := xpty.NewPty(int(spec.cols), int(spec.rows))
-	if err != nil {
-		return nil, fmt.Errorf("open pty: %w", err)
-	}
-
-	cmd := exec.Command(spec.command, spec.args...)
-	cmd.Dir = spec.workspaceRoot
-	if len(spec.env) > 0 {
-		cmd.Env = spec.env
-	} else {
-		cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	}
-	supervisor.ConfigureCommand(cmd, true)
-
-	if err := pt.Start(cmd); err != nil {
-		_ = pt.Close()
-		return nil, fmt.Errorf("start pty command %q: %w", spec.command, err)
-	}
-
-	// On Unix, close the parent copy of the slave FD right after Start so that
-	// master.Read returns EOF/EIO promptly once the child process exits.
-	if up, ok := pt.(*xpty.UnixPty); ok && up.Slave() != nil {
-		_ = up.Slave().Close()
-	}
-
-	pid := 0
-	if cmd.Process != nil {
-		pid = cmd.Process.Pid
-	}
-	pgid := pid
-	if m.supervisor != nil && pid > 0 {
-		scopeName := "workspace"
-		if spec.scope == corev1.TaskScope_TASK_SCOPE_SESSION {
-			scopeName = "session"
-		}
-		if mp, trackErr := m.supervisor.TrackExternalProcess(pid, pid, scopeName, spec.sessionID, spec.title); trackErr == nil && mp != nil {
-			pgid = mp.Record.PGID
-		}
-	}
-
-	nowMs := time.Now().UnixMilli()
-	taskID := "bg_" + uuid.NewString()
-	task := &managedTask{
-		id:                    taskID,
-		sessionID:             spec.sessionID,
-		workspaceRoot:         spec.workspaceRoot,
-		scope:                 spec.scope,
-		kind:                  spec.kind,
-		command:               spec.command,
-		title:                 spec.title,
-		createdUnixMs:         nowMs,
-		updatedUnixMs:         nowMs,
-		pty:                   pt,
-		cmd:                   cmd,
-		pid:                   pid,
-		pgid:                  pgid,
-		ring:                  NewByteRingBuffer(m.ringBufferBytes),
-		status:                corev1.TaskStatus_TASK_STATUS_RUNNING,
-		cols:                  spec.cols,
-		rows:                  spec.rows,
-		viewportOwnerClientID: spec.initialOwner,
-		subs:                  make(map[uint64]*backgroundSubscriber),
-		done:                  make(chan struct{}),
-	}
-
-	m.mu.Lock()
-	m.tasks[taskID] = task
-	m.mu.Unlock()
-
-	m.publishNotice(task.summary())
-	go m.pumpTask(task)
-	return task, nil
-}
-
-func (m *BackgroundManager) pumpTask(task *managedTask) {
-	readDone := make(chan struct{})
-	go func() {
-		defer close(readDone)
-		buf := make([]byte, 8192)
-		for {
-			n, err := task.pty.Read(buf)
-			if n > 0 {
-				chunk := make([]byte, n)
-				copy(chunk, buf[:n])
-				offset := task.ring.Write(chunk)
-				task.broadcast(&corev1.BackgroundServerFrame{
-					TaskId:          task.id,
-					Offset:          offset,
-					TimestampUnixMs: time.Now().UnixMilli(),
-					Event: &corev1.BackgroundServerFrame_PtyOutput{
-						PtyOutput: &corev1.PtyOutputEvent{Data: chunk},
-					},
-				})
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-
-	waitErr := waitPtyCommand(task.cmd)
-	if m.supervisor != nil && task.pid > 0 {
-		m.supervisor.Untrack(task.pid)
-	}
-
-	// Give reader a short window to flush trailing output before closing master.
-	select {
-	case <-readDone:
-	case <-time.After(150 * time.Millisecond):
-		task.closeOnce.Do(func() { _ = task.pty.Close() })
-		<-readDone
-	}
-	task.closeOnce.Do(func() { _ = task.pty.Close() })
-
-	exitCode := int32(0)
-	finalStatus := corev1.TaskStatus_TASK_STATUS_EXITED
-	msg := "process exited"
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			exitCode = int32(exitErr.ExitCode())
-			if exitCode < 0 {
-				finalStatus = corev1.TaskStatus_TASK_STATUS_KILLED
-				msg = "process killed"
-			}
-		} else {
-			finalStatus = corev1.TaskStatus_TASK_STATUS_FAILED
-			msg = waitErr.Error()
-		}
-	}
-
-	task.mu.Lock()
-	if task.status == corev1.TaskStatus_TASK_STATUS_KILLED {
-		finalStatus = corev1.TaskStatus_TASK_STATUS_KILLED
-		msg = "process killed"
-	} else {
-		task.status = finalStatus
-	}
-	task.exitCode = exitCode
-	task.updatedUnixMs = time.Now().UnixMilli()
-	summary := task.summaryLocked()
-	task.mu.Unlock()
-
-	task.broadcast(&corev1.BackgroundServerFrame{
-		TaskId:          task.id,
-		Offset:          task.ring.LatestOffset(),
-		TimestampUnixMs: time.Now().UnixMilli(),
-		Event: &corev1.BackgroundServerFrame_TaskStateChanged{
-			TaskStateChanged: &corev1.TaskStateChangedEvent{
-				Status:   summary.Status,
-				ExitCode: exitCode,
-				Message:  msg,
-			},
-		},
-	})
-	m.publishNotice(summary)
-	close(task.done)
-}
-
-// ListBackgroundTasks returns filtered background tasks.
+// ListBackgroundTasks 按请求中的会话 ID、工作区根目录与作用域条件过滤并返回后台任务摘要列表。
+//
+// 结果按任务创建时间（CreatedUnixMs）升序排列；req 为 nil 时返回所有已知任务。
 func (m *BackgroundManager) ListBackgroundTasks(_ context.Context, req *corev1.ListBackgroundTasksRequest) (*corev1.ListBackgroundTasksResponse, error) {
 	var sessionFilter, workspaceFilter string
 	var scopeFilter corev1.TaskScope
@@ -505,333 +260,10 @@ func (m *BackgroundManager) ListBackgroundTasks(_ context.Context, req *corev1.L
 	return &corev1.ListBackgroundTasksResponse{Tasks: list}, nil
 }
 
-// WatchBackground replays buffered PTY bytes after after_offset and streams live
-// output, resize/viewport events, state changes, and 25s heartbeats from a single
-// dedicated writer goroutine (this RPC handler goroutine).
-func (m *BackgroundManager) WatchBackground(req *corev1.WatchBackgroundRequest, stream corev1.BackgroundService_WatchBackgroundServer) error {
-	if req == nil || req.GetTaskId() == "" {
-		return status.Error(codes.InvalidArgument, "task_id is required")
-	}
-	task := m.getTask(req.GetTaskId())
-	if task == nil {
-		return status.Errorf(codes.NotFound, "background task %q not found", req.GetTaskId())
-	}
-
-	sub := &backgroundSubscriber{
-		id:       m.nextSubID.Add(1),
-		clientID: extractClientID(stream.Context()),
-		ch:       make(chan *corev1.BackgroundServerFrame, subscriberQueueSize),
-	}
-
-	// Register subscriber before reading ring snapshot so we do not miss bytes
-	// produced concurrently between replay and live streaming.
-	task.mu.Lock()
-	task.subs[sub.id] = sub
-	summary := task.summaryLocked()
-	task.mu.Unlock()
-
-	defer func() {
-		sub.closed.Store(true)
-		task.mu.Lock()
-		delete(task.subs, sub.id)
-		task.mu.Unlock()
-	}()
-
-	// Replay bytes after requested offset.
-	replayData, replayEndOffset, _ := task.ring.ReadSince(req.GetAfterOffset())
-	if len(replayData) > 0 {
-		cursor := replayEndOffset - uint64(len(replayData))
-		for len(replayData) > 0 {
-			n := min(len(replayData), replayChunkBytes)
-			chunk := replayData[:n]
-			replayData = replayData[n:]
-			cursor += uint64(n)
-			if err := stream.Send(&corev1.BackgroundServerFrame{
-				TaskId:          task.id,
-				Offset:          cursor,
-				TimestampUnixMs: time.Now().UnixMilli(),
-				Event: &corev1.BackgroundServerFrame_PtyOutput{
-					PtyOutput: &corev1.PtyOutputEvent{Data: chunk},
-				},
-			}); err != nil {
-				return err
-			}
-		}
-	}
-
-	// Inform watcher of current viewport owner if already set.
-	if summary.ViewportOwnerClientId != "" {
-		if err := stream.Send(&corev1.BackgroundServerFrame{
-			TaskId:          task.id,
-			Offset:          replayEndOffset,
-			TimestampUnixMs: time.Now().UnixMilli(),
-			Event: &corev1.BackgroundServerFrame_ViewportOwnerChanged{
-				ViewportOwnerChanged: &corev1.ViewportOwnerChangedEvent{
-					OwnerClientId: summary.ViewportOwnerClientId,
-					Cols:          summary.Cols,
-					Rows:          summary.Rows,
-				},
-			},
-		}); err != nil {
-			return err
-		}
-	}
-
-	// If task already finished before attach, emit terminal state and close cleanly.
-	if summary.Status != corev1.TaskStatus_TASK_STATUS_RUNNING {
-		return stream.Send(&corev1.BackgroundServerFrame{
-			TaskId:          task.id,
-			Offset:          replayEndOffset,
-			TimestampUnixMs: time.Now().UnixMilli(),
-			Event: &corev1.BackgroundServerFrame_TaskStateChanged{
-				TaskStateChanged: &corev1.TaskStateChangedEvent{
-					Status:   summary.Status,
-					ExitCode: summary.ExitCode,
-					Message:  "task completed",
-				},
-			},
-		})
-	}
-
-	ticker := time.NewTicker(m.heartbeatInterval)
-	defer ticker.Stop()
-
-	ctx := stream.Context()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case frame := <-sub.ch:
-			// Deduplicate bytes already sent during replay.
-			if frame.GetPtyOutput() != nil && frame.GetOffset() <= replayEndOffset {
-				continue
-			}
-			if err := stream.Send(frame); err != nil {
-				return err
-			}
-			if frame.GetTaskStateChanged() != nil {
-				st := frame.GetTaskStateChanged().GetStatus()
-				if st != corev1.TaskStatus_TASK_STATUS_RUNNING {
-					return nil
-				}
-			}
-		case <-ticker.C:
-			if err := stream.Send(&corev1.BackgroundServerFrame{
-				TaskId:          task.id,
-				Offset:          task.ring.LatestOffset(),
-				TimestampUnixMs: time.Now().UnixMilli(),
-				Event: &corev1.BackgroundServerFrame_Heartbeat{
-					Heartbeat: &corev1.BackgroundHeartbeatEvent{
-						DaemonEpoch:  m.daemonEpoch,
-						LatestOffset: task.ring.LatestOffset(),
-					},
-				},
-			}); err != nil {
-				return err
-			}
-		case <-task.done:
-			// Drain any queued frames (including final state change) then exit.
-			for {
-				select {
-				case frame := <-sub.ch:
-					if frame.GetPtyOutput() != nil && frame.GetOffset() <= replayEndOffset {
-						continue
-					}
-					if err := stream.Send(frame); err != nil {
-						return err
-					}
-				default:
-					return nil
-				}
-			}
-		}
-	}
-}
-
-// ControlBackground executes PTY input, viewport claim, resize arbitration, or kill actions.
-func (m *BackgroundManager) ControlBackground(ctx context.Context, req *corev1.ControlBackgroundRequest) (*corev1.ControlBackgroundResponse, error) {
-	if req == nil || req.GetTaskId() == "" {
-		return nil, status.Error(codes.InvalidArgument, "task_id is required")
-	}
-	task := m.getTask(req.GetTaskId())
-	if task == nil {
-		return nil, status.Errorf(codes.NotFound, "background task %q not found", req.GetTaskId())
-	}
-
-	clientID := extractClientID(ctx)
-
-	switch act := req.Action.(type) {
-	case *corev1.ControlBackgroundRequest_WritePtyInput:
-		data := act.WritePtyInput.GetData()
-		if len(data) == 0 {
-			return &corev1.ControlBackgroundResponse{Ok: true, Task: task.summary()}, nil
-		}
-		task.mu.RLock()
-		running := task.status == corev1.TaskStatus_TASK_STATUS_RUNNING
-		task.mu.RUnlock()
-		if !running {
-			return nil, status.Error(codes.FailedPrecondition, "background task is not running")
-		}
-		if _, err := task.pty.Write(data); err != nil {
-			if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrClosed) {
-				return nil, status.Error(codes.FailedPrecondition, "pty is closed")
-			}
-			return nil, status.Errorf(codes.Internal, "write pty input: %v", err)
-		}
-		return &corev1.ControlBackgroundResponse{Ok: true, Task: task.summary()}, nil
-
-	case *corev1.ControlBackgroundRequest_ClaimViewport:
-		if clientID == "" {
-			return nil, status.Error(codes.InvalidArgument, "x-zephyr-client-id metadata is required to claim viewport")
-		}
-		cols := act.ClaimViewport.GetCols()
-		rows := act.ClaimViewport.GetRows()
-
-		task.mu.Lock()
-		task.viewportOwnerClientID = clientID
-		resized := false
-		if cols > 0 && rows > 0 && task.status == corev1.TaskStatus_TASK_STATUS_RUNNING {
-			if err := task.pty.Resize(int(cols), int(rows)); err != nil {
-				task.mu.Unlock()
-				return nil, status.Errorf(codes.Internal, "resize pty on claim: %v", err)
-			}
-			task.cols = cols
-			task.rows = rows
-			resized = true
-		}
-		task.updatedUnixMs = time.Now().UnixMilli()
-		summary := task.summaryLocked()
-		task.mu.Unlock()
-
-		nowMs := time.Now().UnixMilli()
-		offset := task.ring.LatestOffset()
-		task.broadcast(&corev1.BackgroundServerFrame{
-			TaskId:          task.id,
-			Offset:          offset,
-			TimestampUnixMs: nowMs,
-			Event: &corev1.BackgroundServerFrame_ViewportOwnerChanged{
-				ViewportOwnerChanged: &corev1.ViewportOwnerChangedEvent{
-					OwnerClientId: clientID,
-					Cols:          summary.Cols,
-					Rows:          summary.Rows,
-				},
-			},
-		})
-		if resized {
-			task.broadcast(&corev1.BackgroundServerFrame{
-				TaskId:          task.id,
-				Offset:          offset,
-				TimestampUnixMs: nowMs,
-				Event: &corev1.BackgroundServerFrame_PtyResized{
-					PtyResized: &corev1.PtyResizedEvent{
-						Cols:          summary.Cols,
-						Rows:          summary.Rows,
-						OwnerClientId: clientID,
-					},
-				},
-			})
-		}
-		return &corev1.ControlBackgroundResponse{
-			Ok:      true,
-			Message: "viewport claimed",
-			Task:    summary,
-		}, nil
-
-	case *corev1.ControlBackgroundRequest_ResizePty:
-		cols := act.ResizePty.GetCols()
-		rows := act.ResizePty.GetRows()
-		if cols == 0 || rows == 0 {
-			return nil, status.Error(codes.InvalidArgument, "cols and rows must be > 0")
-		}
-
-		task.mu.Lock()
-		if task.status != corev1.TaskStatus_TASK_STATUS_RUNNING {
-			summary := task.summaryLocked()
-			task.mu.Unlock()
-			return &corev1.ControlBackgroundResponse{
-				Ok:      false,
-				Message: "task is not running",
-				Task:    summary,
-			}, nil
-		}
-
-		ownerChanged := false
-		if task.viewportOwnerClientID == "" && clientID != "" {
-			// First active resize claims viewport ownership when unowned.
-			task.viewportOwnerClientID = clientID
-			ownerChanged = true
-		} else if task.viewportOwnerClientID != "" && task.viewportOwnerClientID != clientID {
-			// Reject passive/non-owner resize to prevent multi-client resize thrashing.
-			summary := task.summaryLocked()
-			task.mu.Unlock()
-			return &corev1.ControlBackgroundResponse{
-				Ok:      false,
-				Message: fmt.Sprintf("viewport owned by %s", summary.ViewportOwnerClientId),
-				Task:    summary,
-			}, nil
-		}
-
-		if err := task.pty.Resize(int(cols), int(rows)); err != nil {
-			task.mu.Unlock()
-			return nil, status.Errorf(codes.Internal, "resize pty: %v", err)
-		}
-		task.cols = cols
-		task.rows = rows
-		task.updatedUnixMs = time.Now().UnixMilli()
-		summary := task.summaryLocked()
-		task.mu.Unlock()
-
-		nowMs := time.Now().UnixMilli()
-		offset := task.ring.LatestOffset()
-		if ownerChanged {
-			task.broadcast(&corev1.BackgroundServerFrame{
-				TaskId:          task.id,
-				Offset:          offset,
-				TimestampUnixMs: nowMs,
-				Event: &corev1.BackgroundServerFrame_ViewportOwnerChanged{
-					ViewportOwnerChanged: &corev1.ViewportOwnerChangedEvent{
-						OwnerClientId: summary.ViewportOwnerClientId,
-						Cols:          cols,
-						Rows:          rows,
-					},
-				},
-			})
-		}
-		task.broadcast(&corev1.BackgroundServerFrame{
-			TaskId:          task.id,
-			Offset:          offset,
-			TimestampUnixMs: nowMs,
-			Event: &corev1.BackgroundServerFrame_PtyResized{
-				PtyResized: &corev1.PtyResizedEvent{
-					Cols:          cols,
-					Rows:          rows,
-					OwnerClientId: summary.ViewportOwnerClientId,
-				},
-			},
-		})
-		return &corev1.ControlBackgroundResponse{
-			Ok:      true,
-			Message: "resized",
-			Task:    summary,
-		}, nil
-
-	case *corev1.ControlBackgroundRequest_KillTask:
-		if err := m.killTask(task); err != nil {
-			return nil, status.Errorf(codes.Internal, "kill task: %v", err)
-		}
-		return &corev1.ControlBackgroundResponse{
-			Ok:      true,
-			Message: "task killed",
-			Task:    task.summary(),
-		}, nil
-
-	default:
-		return nil, status.Error(codes.InvalidArgument, "unsupported or missing control action")
-	}
-}
-
-// KillBySession cascade-terminates all TASK_SCOPE_SESSION tasks owned by sessionID.
-// TASK_SCOPE_WORKSPACE user terminals are deliberately untouched.
+// KillBySession 级联终止归属于 sessionID 的所有 TASK_SCOPE_SESSION 后台任务。
+//
+// 返回成功发出终止信号的任务数量与汇总错误；TASK_SCOPE_WORKSPACE 作用域的用户交互终端不会受此操作影响。
+// 当 sessionID 为空时直接返回 (0, nil)。
 func (m *BackgroundManager) KillBySession(sessionID string) (uint32, error) {
 	if sessionID == "" {
 		return 0, nil
@@ -857,7 +289,7 @@ func (m *BackgroundManager) KillBySession(sessionID string) (uint32, error) {
 	return killed, errors.Join(errs...)
 }
 
-// KillAll terminates every managed background task (both workspace and session scopes).
+// KillAll 终止全部受管后台任务（同时包含工作区作用域与会话作用域），通常在守护进程优雅关闭时调用。
 func (m *BackgroundManager) KillAll() error {
 	m.mu.RLock()
 	targets := make([]*managedTask, 0, len(m.tasks))
@@ -875,32 +307,9 @@ func (m *BackgroundManager) KillAll() error {
 	return errors.Join(errs...)
 }
 
-func (m *BackgroundManager) killTask(task *managedTask) error {
-	task.mu.Lock()
-	alreadyDone := task.status != corev1.TaskStatus_TASK_STATUS_RUNNING
-	if !alreadyDone {
-		task.status = corev1.TaskStatus_TASK_STATUS_KILLED
-		task.updatedUnixMs = time.Now().UnixMilli()
-	}
-	task.mu.Unlock()
-
-	var killErr error
-	if m.supervisor != nil && task.pgid > 0 {
-		killErr = m.supervisor.KillGroup(task.pgid)
-	} else if task.cmd != nil && task.cmd.Process != nil {
-		killErr = task.cmd.Process.Kill()
-	}
-
-	task.closeOnce.Do(func() {
-		_ = task.pty.Close()
-	})
-
-	select {
-	case <-task.done:
-	case <-time.After(3 * time.Second):
-	}
-	return killErr
-}
+// ==============================
+// 私有辅助方法
+// ==============================
 
 func (m *BackgroundManager) getTask(taskID string) *managedTask {
 	m.mu.RLock()
@@ -929,24 +338,4 @@ func extractClientID(ctx context.Context) string {
 		}
 	}
 	return ""
-}
-
-func defaultShell() string {
-	if runtime.GOOS == "windows" {
-		if comspec := os.Getenv("COMSPEC"); comspec != "" {
-			return comspec
-		}
-		return "cmd.exe"
-	}
-	if sh := os.Getenv("SHELL"); sh != "" {
-		return sh
-	}
-	return "/bin/sh"
-}
-
-func waitPtyCommand(cmd *exec.Cmd) error {
-	if runtime.GOOS == "windows" {
-		return xpty.WaitProcess(context.Background(), cmd)
-	}
-	return cmd.Wait()
 }

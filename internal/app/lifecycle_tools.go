@@ -1,0 +1,174 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"time"
+
+	"github.com/bamboo-services/bamboo-base-go/application/v2"
+	"github.com/bamboo-services/bamboo-base-go/foundation/v2/apperr"
+	"github.com/bamboo-services/bamboo-base-go/foundation/v2/ctxkey"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/transport"
+)
+
+// ==============================
+// bamboo-base 应用装配与生命周期工具插件
+// ==============================
+
+// bamboo-base 运行时内部工具插件注册键。
+const (
+	pluginKeyRuntimeCore       ctxkey.Key = "zephyr_runtime_core"       // 核心会话池、插件与进程监管生命周期工具键
+	pluginKeyEndpointPublisher ctxkey.Key = "zephyr_endpoint_publisher" // 监听器就绪后负责发布与按代际清理端点的工具键
+)
+
+func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, settings *contracts.SettingsConfig, endpointPath string) (*application.App, error) {
+	baseApp := application.New(
+		application.WithStartTimeout(15*time.Second),
+		application.WithGraceTimeout(5*time.Second),
+		application.WithCleanupTimeout(5*time.Second),
+		application.WithShutdownTimeout(15*time.Second),
+	)
+	r.mu.Lock()
+	r.app = baseApp
+	r.mu.Unlock()
+
+	if err := baseApp.RegisterTool(application.PluginInfo{
+		Key:  pluginKeyRuntimeCore,
+		Name: "ZephyrRuntimeCore",
+	}, func() application.Plugin {
+		return &runtimeCoreTool{rt: r}
+	}); err != nil {
+		return nil, err
+	}
+
+	udsInfo, udsFactory := transport.NewUDSPlugin(transport.UDSPluginConfig{
+		Key:        transport.PluginKeyUDS,
+		SocketPath: sockPath,
+		// 常驻套接字遵守绝不盲删公共路径约束；临时边车仅在设备号与 inode 仍归属自身时清理临时套接字。
+		UnlinkOwnOnClose: r.deps.Ephemeral,
+		Services:         svcs,
+		Requires:         []ctxkey.Key{pluginKeyRuntimeCore},
+	})
+	if err := baseApp.RegisterWorker(udsInfo, udsFactory); err != nil {
+		return nil, err
+	}
+
+	publisherRequires := []ctxkey.Key{transport.PluginKeyUDS}
+
+	// Direct TLS TCP 监听器在 --ephemeral 模式下严格保持关闭。
+	if !r.deps.Ephemeral && settings != nil && settings.Direct != nil && settings.Direct.Enabled && settings.Direct.ListenAddr != "" {
+		tlsInfo, tlsFactory := transport.NewDirectTLSPlugin(transport.DirectTLSPluginConfig{
+			Key:        transport.PluginKeyDirectTLS,
+			ListenAddr: settings.Direct.ListenAddr,
+			TLSBundle: func(c context.Context) (*contracts.DirectTLSBundle, error) {
+				return r.deps.Config.DirectTLSConfig(c)
+			},
+			TokenProvider: func(c context.Context) (string, error) {
+				authCfg, authErr := r.deps.Config.Auth(c)
+				if authErr != nil {
+					return "", authErr
+				}
+				if authCfg == nil || authCfg.Direct == nil {
+					return "", nil
+				}
+				return authCfg.Direct.BearerToken, nil
+			},
+			Services: svcs,
+			Requires: []ctxkey.Key{pluginKeyRuntimeCore},
+			OnListen: func(addr net.Addr) {
+				r.mu.Lock()
+				r.directAddr = addr.String()
+				r.mu.Unlock()
+			},
+		})
+		if err := baseApp.RegisterWorker(tlsInfo, tlsFactory); err != nil {
+			return nil, err
+		}
+		publisherRequires = append(publisherRequires, transport.PluginKeyDirectTLS)
+	}
+
+	if err := baseApp.RegisterTool(application.PluginInfo{
+		Key:      pluginKeyEndpointPublisher,
+		Name:     "ZephyrEndpointPublisher",
+		Requires: publisherRequires,
+	}, func() application.Plugin {
+		return &endpointPublisherTool{
+			rt:           r,
+			endpointPath: endpointPath,
+		}
+	}); err != nil {
+		return nil, err
+	}
+
+	return baseApp, nil
+}
+
+type runtimeCoreTool struct {
+	rt *Runtime // 关联的运行时实例，用于在 Stop 阶段按序释放核心资源
+}
+
+func (t *runtimeCoreTool) Start(_ context.Context) *apperr.Error {
+	return nil
+}
+
+func (t *runtimeCoreTool) Stop(ctx context.Context) *apperr.Error {
+	var errs []error
+	if t.rt.pluginBroker != nil {
+		if err := t.rt.pluginBroker.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if t.rt.corePool != nil {
+		if err := t.rt.corePool.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if t.rt.supervisor != nil {
+		if err := t.rt.supervisor.KillAll(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return apperr.From(apperr.FrameworkInternalError, "runtime core shutdown failed", errors.Join(errs...))
+	}
+	return nil
+}
+
+type endpointPublisherTool struct {
+	rt           *Runtime // 关联的运行时实例，用于读取代际与就绪信号状态
+	endpointPath string   // endpoint.json 的落盘路径
+}
+
+func (t *endpointPublisherTool) Start(ctx context.Context) *apperr.Error {
+	if !t.rt.deps.Ephemeral {
+		rec := contracts.EndpointRecord{
+			SchemaVersion: 1,
+			DaemonID:      t.rt.daemonID,
+			DaemonEpoch:   t.rt.daemonEpoch,
+			PID:           os.Getpid(),
+			Transport:     "unix",
+			Address:       t.rt.SocketPath(),
+			StartedUnixMs: time.Now().UnixMilli(),
+		}
+		if err := WriteEndpointAtomic(t.endpointPath, rec); err != nil {
+			return apperr.From(apperr.FrameworkInternalError, "publish endpoint.json failed", err)
+		}
+		if t.rt.supervisor != nil {
+			_, _ = t.rt.supervisor.ReapOrphans(ctx, t.rt.daemonEpoch)
+		}
+	}
+	t.rt.readyOnce.Do(func() { close(t.rt.readyCh) })
+	return nil
+}
+
+func (t *endpointPublisherTool) Stop(_ context.Context) *apperr.Error {
+	if !t.rt.deps.Ephemeral {
+		if err := RemoveEndpointIfEpoch(t.endpointPath, t.rt.daemonEpoch); err != nil {
+			return apperr.From(apperr.FrameworkInternalError, "cleanup endpoint.json failed", err)
+		}
+	}
+	return nil
+}

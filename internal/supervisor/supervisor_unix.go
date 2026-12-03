@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// ==============================
+// Unix 平台进程组与信号实现
+// ==============================
+
 func configureCommand(cmd *exec.Cmd, withControllingTTY bool) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
@@ -41,7 +45,7 @@ func isProcessGroupAlive(pgid int) bool {
 	if err == nil {
 		return true
 	}
-	// EPERM means processes exist in that group, just owned differently.
+	// EPERM 表明目标进程组内仍有进程存在，只是当前用户无权发信号。
 	return errors.Is(err, syscall.EPERM)
 }
 
@@ -53,7 +57,7 @@ func killProcessGroup(pgid int, gracePeriod time.Duration) error {
 		return nil
 	}
 
-	// Send SIGTERM and SIGHUP to the entire process group (-pgid).
+	// 向整组进程（-pgid）同时投递 SIGTERM 与 SIGHUP 触发优雅退出。
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
 	_ = syscall.Kill(-pgid, syscall.SIGHUP)
 
@@ -69,12 +73,12 @@ func killProcessGroup(pgid int, gracePeriod time.Duration) error {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	// Escalate to SIGKILL on the whole group.
+	// 宽限期耗尽仍存活时，向整组升级发送 SIGKILL。
 	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("supervisor: sigkill pgid %d: %w", pgid, err)
 	}
 
-	// Briefly confirm kernel cleanup of the process group.
+	// 短暂轮询确认内核完成进程组回收。
 	verifyDeadline := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(verifyDeadline) {
 		if !isProcessGroupAlive(pgid) {
@@ -85,8 +89,7 @@ func killProcessGroup(pgid int, gracePeriod time.Duration) error {
 	return nil
 }
 
-// readProcessStartMarker returns a human-stable start timestamp string from ps
-// for PID-reuse verification across daemon restarts.
+// readProcessStartMarker 通过 ps 查询进程精确启动时间戳，供守护进程跨代际重启时校验 PID 是否发生复用。
 func readProcessStartMarker(pid int) string {
 	if pid <= 0 {
 		return ""

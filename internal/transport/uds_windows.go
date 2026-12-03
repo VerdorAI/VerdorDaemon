@@ -7,9 +7,13 @@ import (
 	"os"
 )
 
+// ==============================
+// Windows 平台套接字身份与探活判定
+// ==============================
+
 type fileIdentity struct {
-	path string
-	size int64
+	path string // 套接字文件路径
+	size int64  // 采样时的文件大小
 }
 
 func readFileIdentity(path string) (fileIdentity, bool) {

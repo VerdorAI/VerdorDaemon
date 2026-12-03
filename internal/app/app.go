@@ -2,17 +2,13 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
-	"github.com/bamboo-services/bamboo-base-go/foundation/v2/apperr"
-	"github.com/bamboo-services/bamboo-base-go/foundation/v2/ctxkey"
 	"github.com/google/uuid"
 	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/background"
@@ -24,67 +20,63 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/transport"
 )
 
-const (
-	pluginKeyRuntimeCore       ctxkey.Key = "zephyr_runtime_core"
-	pluginKeyEndpointPublisher ctxkey.Key = "zephyr_endpoint_publisher"
-)
+// ==============================
+// 导出运行时配置、句柄与生命周期方法
+// ==============================
 
-// RuntimeDeps provides dependency-injected subsystems for constructing a Runtime.
-// All cross-module dependencies are strictly typed via internal/contracts interfaces.
+// RuntimeDeps 提供构造 [Runtime] 所需的依赖注入契约集合。
+// 所有跨模块协作均通过 `internal/contracts` 接口进行类型约束。
 type RuntimeDeps struct {
-	Config        contracts.ConfigManager
-	Store         contracts.Store
-	Workspace     contracts.WorkspaceManager
-	Harnesses     contracts.HarnessProvider
-	Supervisor    *supervisor.ProcessSupervisor
-	Background    *background.BackgroundManager
-	DaemonEpoch   string
-	DaemonVersion string
+	Config        contracts.ConfigManager       // 必填，管理本地路径、主机身份、配置与 TLS 证书
+	Store         contracts.Store               // 可选（但持久化会话依赖），SQLite 单写入队列存储实例
+	Workspace     contracts.WorkspaceManager    // 可选，工作区校验、Git 与技能管理实例
+	Harnesses     contracts.HarnessProvider     // 可选，多 Harness 探测与会话开启提供者
+	Supervisor    *supervisor.ProcessSupervisor // 可选，未注入时由 Runtime 按模式自行创建
+	Background    *background.BackgroundManager // 可选，未注入时由 Runtime 结合 NoticeBus 创建
+	DaemonEpoch   string                        // 可选启动代际标识；为空时自动生成 `epoch_<uuid>`
+	DaemonVersion string                        // 对外通告的守护进程版本号；为空时回退为 `"0.1.0-dev"`
 
-	HeartbeatInterval time.Duration
-	SubscriberBufSize int
+	HeartbeatInterval time.Duration // 通知总线与后台任务心跳间隔；零值采用下游默认值
+	SubscriberBufSize int           // 会话事件订阅缓冲容量；零值采用下游默认值
 
-	// Ephemeral enables Electron sidecar isolation mode:
-	// skips daemon.lock, skips endpoint.json, forces Direct TLS TCP and HubConnector off,
-	// binds exclusively to SocketPath, and watches parent stdin/PID for automatic teardown.
-	Ephemeral  bool
-	SocketPath string
+	Ephemeral  bool   // 启用 Electron 临时边车隔离模式：跳过锁与端点发布、禁用 Direct TLS 并监听父进程退出
+	SocketPath string // 监听的 UDS 绝对路径；在 Ephemeral 模式下必填，否则按配置与默认路径回退
 
-	// ParentWatchReader overrides os.Stdin as the parent-liveness pipe in --ephemeral mode.
-	ParentWatchReader     io.Reader
-	DisableParentPIDWatch bool
+	ParentWatchReader     io.Reader // 在 Ephemeral 模式下覆盖 os.Stdin 作为父进程存活管道读取端
+	DisableParentPIDWatch bool      // 是否在 Ephemeral 模式下禁用父进程 PID 变化轮询（多用于测试）
 
-	// Optional service overrides (when nil, default adapters built on contracts are used).
-	WorkspaceServer corev1.WorkspaceServiceServer
-	ConfigServer    corev1.ConfigServiceServer
-	PluginServer    corev1.PluginServiceServer
+	WorkspaceServer corev1.WorkspaceServiceServer // 可选 WorkspaceService 实现覆盖；为 nil 时使用默认适配器
+	ConfigServer    corev1.ConfigServiceServer    // 可选 ConfigService 实现覆盖；为 nil 时使用默认适配器
+	PluginServer    corev1.PluginServiceServer    // 可选 PluginService 实现覆盖；为 nil 时自动装配 Broker 与预览服务
 }
 
-// Runtime orchestrates ZephyrDaemon over bamboo-base/application/v2.
+// Runtime 基于 `bamboo-base/application/v2` 编排 ZephyrDaemon 的完整运行态生命周期。
 type Runtime struct {
-	deps        RuntimeDeps
-	daemonEpoch string
-	daemonID    string
-	hostname    string
-	socketPath  string
+	deps        RuntimeDeps // 冻结的构造依赖配置
+	daemonEpoch string      // 本次启动周期的唯一代际标识
+	daemonID    string      // 从 ConfigManager 加载的持久节点 ID
+	hostname    string      // 节点对外展示主机名
+	socketPath  string      // 实际绑定监听的 UDS 路径
 
-	app        *application.App
-	supervisor *supervisor.ProcessSupervisor
-	background *background.BackgroundManager
-	noticeBus    *daemon.NoticeBus
-	corePool     *daemon.DaemonCorePool
-	pluginBroker *plugin.Broker
+	app          *application.App              // 底层 bamboo-base 应用调度器
+	supervisor   *supervisor.ProcessSupervisor // 进程组隔离与回收监管器
+	background   *background.BackgroundManager // 后台进程与终端任务管理器
+	noticeBus    *daemon.NoticeBus             // 全局系统通知事件总线
+	corePool     *daemon.DaemonCorePool        // 多会话 Actor 池核心调度器
+	pluginBroker *plugin.Broker                // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
 
-	mu         sync.RWMutex
-	directAddr string
-	hostLock   *HostLock
-	readyCh    chan struct{}
-	readyOnce  sync.Once
-	stopGuard  chan struct{}
-	guardOnce  sync.Once
+	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
+	directAddr string        // Direct TLS TCP 成功监听后的实际地址
+	hostLock   *HostLock     // 常驻模式持有的排他主机锁句柄
+	readyCh    chan struct{} // 监听绑定及端点发布完成后关闭的就绪通知通道
+	readyOnce  sync.Once     // 确保 readyCh 只关闭一次
+	stopGuard  chan struct{} // 标识已进入停机或运行结束流程，通知父进程守卫退出
+	guardOnce  sync.Once     // 确保 stopGuard 只关闭一次
 }
 
-// NewRuntime builds a ZephyrDaemon Runtime without performing network I/O or acquiring locks.
+// NewRuntime 校验必填依赖并构建一个尚未执行网络监听或锁获取的 [Runtime] 实例。
+// 当 deps.Config 为 nil 时返回包裹 [contracts.ErrConfigInvalid] 的错误；
+// 当启用 deps.Ephemeral 但 deps.SocketPath 为空时返回包裹 [contracts.ErrInvalidArgument] 的错误。
 func NewRuntime(deps RuntimeDeps) (*Runtime, error) {
 	if deps.Config == nil {
 		return nil, fmt.Errorf("%w: ConfigManager is required", contracts.ErrConfigInvalid)
@@ -114,46 +106,47 @@ func NewRuntime(deps RuntimeDeps) (*Runtime, error) {
 	return rt, nil
 }
 
-// DaemonEpoch returns this runtime's unique per-boot epoch identifier.
+// DaemonEpoch 返回当前运行时实例在本次启动周期的唯一代际标识。
 func (r *Runtime) DaemonEpoch() string {
 	return r.daemonEpoch
 }
 
-// Ready returns a channel closed once listeners are bound (and endpoint.json published in persistent mode).
+// Ready 返回一个在监听器绑定就绪后（常驻模式下还包含完成 `endpoint.json` 发布与孤儿清理）自动关闭的通道。
 func (r *Runtime) Ready() <-chan struct{} {
 	return r.readyCh
 }
 
-// SocketPath returns the bound local UDS path once started.
+// SocketPath 返回启动后实际绑定的本地 Unix Domain Socket 路径。
 func (r *Runtime) SocketPath() string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.socketPath
 }
 
-// DirectAddr returns the bound Direct TLS TCP address if enabled and listening.
+// DirectAddr 返回启用的 Direct TLS TCP 监听器绑定地址；未启用或尚未监听时返回空字符串。
 func (r *Runtime) DirectAddr() string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.directAddr
 }
 
-// CorePool returns the runtime's DaemonCorePool once initialized.
+// CorePool 返回初始化完成后的会话核心调度池 [daemon.DaemonCorePool]；在 [Runtime.Run] 初始化前可能为 nil。
 func (r *Runtime) CorePool() *daemon.DaemonCorePool {
 	return r.corePool
 }
 
-// Background returns the runtime's BackgroundManager once initialized.
+// Background 返回初始化完成后的后台任务管理器 [background.BackgroundManager]；在 [Runtime.Run] 初始化前可能为 nil。
 func (r *Runtime) Background() *background.BackgroundManager {
 	return r.background
 }
 
-// Supervisor returns the runtime's ProcessSupervisor once initialized.
+// Supervisor 返回初始化完成后的进程监管器 [supervisor.ProcessSupervisor]；在 [Runtime.Run] 初始化前可能为 nil。
 func (r *Runtime) Supervisor() *supervisor.ProcessSupervisor {
 	return r.supervisor
 }
 
-// Shutdown triggers graceful application shutdown idempotently.
+// Shutdown 幂等触发底层应用的优雅停机并通知后台守卫协程退出。
+// 若底层 `bamboo-base` 应用尚未创建则直接返回 nil。
 func (r *Runtime) Shutdown() error {
 	r.guardOnce.Do(func() { close(r.stopGuard) })
 	r.mu.RLock()
@@ -168,13 +161,13 @@ func (r *Runtime) Shutdown() error {
 	return nil
 }
 
-// Run executes the full lifecycle of ZephyrDaemon (lock -> app.Run -> cleanup)
-// and blocks until ctx is canceled, Shutdown is called, or an OS signal arrives.
+// Run 按序执行 ZephyrDaemon 的完整生命周期：获取主机锁（非 Ephemeral 模式）、加载主机身份与配置、
+// 校验 UDS 路径、构建核心子系统与插件图并阻塞运行直至 ctx 取消、调用 [Runtime.Shutdown] 或收到进程退出信号。
+// 返回前自动释放持有的主机锁并确保清理自身发布的端点文件。
 func (r *Runtime) Run(ctx context.Context) error {
 	paths := r.deps.Config.Paths()
 
-	// 1. Host lock & identity resolution.
-	// --ephemeral mode STRICTLY skips daemon.lock and endpoint.json.
+	// 1. 主机排他锁获取与节点身份加载；--ephemeral 模式严格跳过 daemon.lock 与 endpoint.json。
 	if !r.deps.Ephemeral {
 		lock, err := AcquireHostLock(paths.LockFile)
 		if err != nil {
@@ -210,7 +203,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 		return fmt.Errorf("app: load settings: %w", err)
 	}
 
-	// Determine target UDS socket path.
+	// 解析并严格校验目标 UDS 套接字路径字节上限。
 	sockPath := r.deps.SocketPath
 	if !r.deps.Ephemeral {
 		if sockPath == "" && settings != nil && settings.SocketPath != "" {
@@ -227,10 +220,10 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.socketPath = sockPath
 	r.mu.Unlock()
 
-	// 2. Construct core runtime subsystems.
+	// 2. 构建核心运行时子系统。
 	stateDir := paths.StateDir
 	if r.deps.Ephemeral {
-		// Ephemeral sidecar keeps process state isolated and does not rewrite persistent stateDir.
+		// 临时边车模式将受管进程追踪严格隔离在内存中，绝不改写常驻 stateDir。
 		stateDir = ""
 	}
 	sup := r.deps.Supervisor
@@ -310,85 +303,13 @@ func (r *Runtime) Run(ctx context.Context) error {
 		Plugin:     pluginServer,
 	}
 
-	// 3. Assemble bamboo-base/application/v2 graph.
-	baseApp := application.New(
-		application.WithStartTimeout(15*time.Second),
-		application.WithGraceTimeout(5*time.Second),
-		application.WithCleanupTimeout(5*time.Second),
-		application.WithShutdownTimeout(15*time.Second),
-	)
-	r.mu.Lock()
-	r.app = baseApp
-	r.mu.Unlock()
-
-	if err := baseApp.RegisterTool(application.PluginInfo{
-		Key:  pluginKeyRuntimeCore,
-		Name: "ZephyrRuntimeCore",
-	}, func() application.Plugin {
-		return &runtimeCoreTool{rt: r}
-	}); err != nil {
+	// 3. 装配 bamboo-base/application/v2 生命周期插件图。
+	baseApp, err := r.assembleBaseApp(svcs, sockPath, settings, paths.EndpointFile)
+	if err != nil {
 		return err
 	}
 
-	udsInfo, udsFactory := transport.NewUDSPlugin(transport.UDSPluginConfig{
-		Key:              transport.PluginKeyUDS,
-		SocketPath:       sockPath,
-		UnlinkOwnOnClose: r.deps.Ephemeral, // Persistent sockets obey Orca never-unlink-public invariant; ephemeral cleans its private tmp socket if still owned.
-		Services:         svcs,
-		Requires:         []ctxkey.Key{pluginKeyRuntimeCore},
-	})
-	if err := baseApp.RegisterWorker(udsInfo, udsFactory); err != nil {
-		return err
-	}
-
-	publisherRequires := []ctxkey.Key{transport.PluginKeyUDS}
-
-	// Direct TLS TCP listener: strictly disabled in --ephemeral mode!
-	if !r.deps.Ephemeral && settings != nil && settings.Direct != nil && settings.Direct.Enabled && settings.Direct.ListenAddr != "" {
-		tlsInfo, tlsFactory := transport.NewDirectTLSPlugin(transport.DirectTLSPluginConfig{
-			Key:        transport.PluginKeyDirectTLS,
-			ListenAddr: settings.Direct.ListenAddr,
-			TLSBundle: func(c context.Context) (*contracts.DirectTLSBundle, error) {
-				return r.deps.Config.DirectTLSConfig(c)
-			},
-			TokenProvider: func(c context.Context) (string, error) {
-				authCfg, authErr := r.deps.Config.Auth(c)
-				if authErr != nil {
-					return "", authErr
-				}
-				if authCfg == nil || authCfg.Direct == nil {
-					return "", nil
-				}
-				return authCfg.Direct.BearerToken, nil
-			},
-			Services: svcs,
-			Requires: []ctxkey.Key{pluginKeyRuntimeCore},
-			OnListen: func(addr net.Addr) {
-				r.mu.Lock()
-				r.directAddr = addr.String()
-				r.mu.Unlock()
-			},
-		})
-		if err := baseApp.RegisterWorker(tlsInfo, tlsFactory); err != nil {
-			return err
-		}
-		publisherRequires = append(publisherRequires, transport.PluginKeyDirectTLS)
-	}
-
-	if err := baseApp.RegisterTool(application.PluginInfo{
-		Key:      pluginKeyEndpointPublisher,
-		Name:     "ZephyrEndpointPublisher",
-		Requires: publisherRequires,
-	}, func() application.Plugin {
-		return &endpointPublisherTool{
-			rt:           r,
-			endpointPath: paths.EndpointFile,
-		}
-	}); err != nil {
-		return err
-	}
-
-	// 4. Hook external context cancellation and --ephemeral parent-exit guard.
+	// 4. 挂接外部 Context 取消监听及 --ephemeral 父进程退场守卫。
 	stopCtxWatch := make(chan struct{})
 	defer close(stopCtxWatch)
 	if ctx != nil {
@@ -412,6 +333,10 @@ func (r *Runtime) Run(ctx context.Context) error {
 	}
 	return nil
 }
+
+// ==============================
+// 私有临时边车父进程守卫
+// ==============================
 
 func (r *Runtime) watchEphemeralParent() {
 	reader := r.deps.ParentWatchReader
@@ -457,71 +382,4 @@ func (r *Runtime) watchEphemeralParent() {
 			}
 		}
 	}
-}
-
-type runtimeCoreTool struct {
-	rt *Runtime
-}
-
-func (t *runtimeCoreTool) Start(_ context.Context) *apperr.Error {
-	return nil
-}
-
-func (t *runtimeCoreTool) Stop(ctx context.Context) *apperr.Error {
-	var errs []error
-	if t.rt.pluginBroker != nil {
-		if err := t.rt.pluginBroker.Close(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if t.rt.corePool != nil {
-		if err := t.rt.corePool.Close(ctx); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if t.rt.supervisor != nil {
-		if err := t.rt.supervisor.KillAll(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if len(errs) > 0 {
-		return apperr.From(apperr.FrameworkInternalError, "runtime core shutdown failed", errors.Join(errs...))
-	}
-	return nil
-}
-
-type endpointPublisherTool struct {
-	rt           *Runtime
-	endpointPath string
-}
-
-func (t *endpointPublisherTool) Start(ctx context.Context) *apperr.Error {
-	if !t.rt.deps.Ephemeral {
-		rec := contracts.EndpointRecord{
-			SchemaVersion: 1,
-			DaemonID:      t.rt.daemonID,
-			DaemonEpoch:   t.rt.daemonEpoch,
-			PID:           os.Getpid(),
-			Transport:     "unix",
-			Address:       t.rt.SocketPath(),
-			StartedUnixMs: time.Now().UnixMilli(),
-		}
-		if err := WriteEndpointAtomic(t.endpointPath, rec); err != nil {
-			return apperr.From(apperr.FrameworkInternalError, "publish endpoint.json failed", err)
-		}
-		if t.rt.supervisor != nil {
-			_, _ = t.rt.supervisor.ReapOrphans(ctx, t.rt.daemonEpoch)
-		}
-	}
-	t.rt.readyOnce.Do(func() { close(t.rt.readyCh) })
-	return nil
-}
-
-func (t *endpointPublisherTool) Stop(_ context.Context) *apperr.Error {
-	if !t.rt.deps.Ephemeral {
-		if err := RemoveEndpointIfEpoch(t.endpointPath, t.rt.daemonEpoch); err != nil {
-			return apperr.From(apperr.FrameworkInternalError, "cleanup endpoint.json failed", err)
-		}
-	}
-	return nil
 }

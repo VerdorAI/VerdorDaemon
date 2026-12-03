@@ -10,16 +10,21 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 )
 
-// ApprovalBroker coordinates cross-client HITL tool approvals with strict
-// First-Decision-Wins arbitration backed by contracts.Store.
+// ApprovalBroker 协调跨客户端的 HITL（Human-in-the-Loop）工具审批仲裁。
+//
+// 依托 [contracts.Store] 的原子条件更新语义严格保证 First-Decision-Wins：
+// 当多个客户端并发对同一审批请求提交决断时，仅有首个成功写入的客户端胜出。
+// 当底层 store 为 nil 时，自动降级为仅由互斥锁保护的内存态仲裁（适用于单元测试或无持久化模式）。
 type ApprovalBroker struct {
-	store contracts.Store
+	store contracts.Store // 持久化存储接口；为 nil 时启用内存态仲裁回退
 
-	mu      sync.RWMutex
-	pending map[string]*contracts.ApprovalRecord // keyed by approvalID
+	mu      sync.RWMutex                         // 保护内存 pending 缓存映射表的读写锁
+	pending map[string]*contracts.ApprovalRecord // 按 approvalID 索引的待审批记录缓存
 }
 
-// NewApprovalBroker creates an ApprovalBroker backed by store.
+// NewApprovalBroker 构造由 store 支撑的 [ApprovalBroker] 实例。
+//
+// store 允许为 nil，此时审批登记、裁决与查询均在进程内存中完成。
 func NewApprovalBroker(store contracts.Store) *ApprovalBroker {
 	return &ApprovalBroker{
 		store:   store,
@@ -27,7 +32,10 @@ func NewApprovalBroker(store contracts.Store) *ApprovalBroker {
 	}
 }
 
-// Register persists and tracks a newly requested approval.
+// Register 持久化并登记一条新产生的待审批工具调用记录。
+//
+// 若 rec 为 nil 或 ApprovalID 为空，返回包装了 [contracts.ErrInvalidArgument] 的错误。
+// 调用前若未填充 Status 或 CreatedUnixMs，将自动补全为 "pending" 与当前 Unix 毫秒时间戳。
 func (b *ApprovalBroker) Register(ctx context.Context, rec *contracts.ApprovalRecord) error {
 	if rec == nil || rec.ApprovalID == "" {
 		return fmt.Errorf("%w: approval_id is required", contracts.ErrInvalidArgument)
@@ -52,9 +60,11 @@ func (b *ApprovalBroker) Register(ctx context.Context, rec *contracts.ApprovalRe
 	return nil
 }
 
-// Resolve attempts to atomically resolve approvalID on behalf of clientID.
-// If another client already won the race, alreadyResolved is true and the
-// returned ApprovalRecord carries the winning ResolvedByClientID.
+// Resolve 代表 clientID 原子性地裁决归属于 sessionID 的 approvalID。
+//
+// 返回值中的 alreadyResolved 表示该审批是否已被其他客户端抢先裁决：
+// 若 alreadyResolved 为 true，返回的 [contracts.ApprovalRecord] 会携带最终胜出的 ResolvedByClientID；
+// 若 approvalID 为空返回 [contracts.ErrInvalidArgument]；若记录不存在或不属于 sessionID，返回 [contracts.ErrNotFound]。
 func (b *ApprovalBroker) Resolve(
 	ctx context.Context,
 	sessionID string,
@@ -81,7 +91,7 @@ func (b *ApprovalBroker) Resolve(
 		return rec, alreadyResolved, nil
 	}
 
-	// Fallback in-memory resolution when Store is nil (unit tests).
+	// Store 为 nil 时的内存态仲裁回退路径（常用于单元测试）。
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	rec, ok := b.pending[approvalID]
@@ -106,8 +116,10 @@ func (b *ApprovalBroker) Resolve(
 	return &cp, false, nil
 }
 
-// PendingForSession returns all currently pending approvals for sessionID,
-// hydrating from Store if available so reconnecting clients recover orphan approvals.
+// PendingForSession 返回指定 sessionID 当前所有处于 pending 状态的审批记录。
+//
+// 当配置了持久化存储时，优先从存储查询并回填内存缓存，
+// 确保守护进程重启或客户端断线重连后能够恢复孤儿审批请求；纯内存模式下按 CreatedUnixMs 升序返回副本切片。
 func (b *ApprovalBroker) PendingForSession(ctx context.Context, sessionID string) ([]*contracts.ApprovalRecord, error) {
 	if b.store != nil {
 		list, err := b.store.ListPendingApprovals(ctx, sessionID)
@@ -140,7 +152,7 @@ func (b *ApprovalBroker) PendingForSession(ctx context.Context, sessionID string
 	return out, nil
 }
 
-// ClearSession removes in-memory pending approval entries for a deleted session.
+// ClearSession 清理指定已删除会话在内存中的待审批缓存条目。
 func (b *ApprovalBroker) ClearSession(sessionID string) {
 	b.mu.Lock()
 	for id, rec := range b.pending {

@@ -14,29 +14,49 @@ import (
 	"google.golang.org/grpc/keepalive"
 )
 
-const (
-	// PluginKeyUDS is the bamboo-base application plugin key for the local UDS gRPC server.
-	PluginKeyUDS ctxkey.Key = "zephyr_grpc_uds"
-	// PluginKeyDirectTLS is the bamboo-base application plugin key for the optional Direct TLS TCP gRPC server.
-	PluginKeyDirectTLS ctxkey.Key = "zephyr_grpc_direct_tls"
+// ==============================
+// 导出常量、配置与插件构造器
+// ==============================
 
-	defaultMaxRecvMsgBytes = 16 * 1024 * 1024
-	defaultMaxSendMsgBytes = 16 * 1024 * 1024
+// bamboo-base 应用上下文中预置的传输插件注册键。
+const (
+	PluginKeyUDS       ctxkey.Key = "zephyr_grpc_uds"        // 本地 UDS gRPC 服务端插件键
+	PluginKeyDirectTLS ctxkey.Key = "zephyr_grpc_direct_tls" // 可选 Direct TLS TCP gRPC 服务端插件键
 )
 
-// Services bundles the zephyr.core.v1 gRPC service implementations registered
-// identically across local UDS and optional Direct TLS TCP listeners.
+// Services 汇总待同时注册到本地 UDS 与可选 Direct TLS TCP 监听器上的全套 zephyr.core.v1 gRPC 服务实现。
 type Services struct {
-	Node       corev1.NodeServiceServer
-	Notice     corev1.NoticeServiceServer
-	Session    corev1.SessionServiceServer
-	Background corev1.BackgroundServiceServer
-	Workspace  corev1.WorkspaceServiceServer
-	Config     corev1.ConfigServiceServer
-	Plugin     corev1.PluginServiceServer
+	Node       corev1.NodeServiceServer       // 节点握手、身份摘要与 Harness 探测服务
+	Notice     corev1.NoticeServiceServer     // 守护进程系统通知订阅流服务
+	Session    corev1.SessionServiceServer    // 会话生命周期、实时事件与指令控制服务
+	Background corev1.BackgroundServiceServer // 后台进程与终端任务管理服务
+	Workspace  corev1.WorkspaceServiceServer  // 工作区校验、Git 状态、Worktree 与技能服务
+	Config     corev1.ConfigServiceServer     // 本地配置读取、更新与诊断服务
+	Plugin     corev1.PluginServiceServer     // 插件授权与扩展预览调用服务
 }
 
-// RegisterAllServices binds all non-nil zephyr.core.v1 service implementations onto s.
+// UDSPluginConfig 描述绑定到原子 UDS 监听器的 bamboo-base xGrpc Worker 插件配置。
+type UDSPluginConfig struct {
+	Key              ctxkey.Key          // 可选自定义插件键；无效时默认使用 [PluginKeyUDS]
+	SocketPath       string              // 目标 Unix Domain Socket 绝对路径
+	UnlinkOwnOnClose bool                // 关闭时是否在 inode 仍归属本监听器时删除套接字文件
+	Services         Services            // 待注册的 gRPC 服务实现集合
+	Requires         []ctxkey.Key        // 前置依赖插件键列表
+	OnListen         func(addr net.Addr) // 监听器绑定成功后的可选回调，接收最终监听地址
+}
+
+// DirectTLSPluginConfig 描述绑定到强制 TLS 1.3 TCP 监听器的 bamboo-base xGrpc Worker 插件配置。
+type DirectTLSPluginConfig struct {
+	Key           ctxkey.Key                                                    // 可选自定义插件键；无效时默认使用 [PluginKeyDirectTLS]
+	ListenAddr    string                                                        // TCP 监听地址（host:port）
+	TLSBundle     func(ctx context.Context) (*contracts.DirectTLSBundle, error) // 动态加载或生成 TLS 1.3 证书包的回调
+	TokenProvider TokenProvider                                                 // 常量时间 Bearer 鉴权令牌提供函数
+	Services      Services                                                      // 待注册的 gRPC 服务实现集合
+	Requires      []ctxkey.Key                                                  // 前置依赖插件键列表
+	OnListen      func(addr net.Addr)                                           // 监听器绑定成功后的可选回调，接收实际 TCP 地址
+}
+
+// RegisterAllServices 将 svcs 中所有非 nil 的 zephyr.core.v1 服务实现绑定到 s。
 func RegisterAllServices(s *grpc.Server, svcs Services) {
 	if svcs.Node != nil {
 		corev1.RegisterNodeServiceServer(s, svcs.Node)
@@ -61,9 +81,9 @@ func RegisterAllServices(s *grpc.Server, svcs Services) {
 	}
 }
 
-// DefaultServerOptions returns ZephyrDaemon's standard gRPC server options,
-// including keepalive EnforcementPolicy{MinTime: 10s, PermitWithoutStream: true}
-// to prevent ENHANCE_YOUR_CALM disconnects across reconnects and NAT/frp hops.
+// DefaultServerOptions 返回 ZephyrDaemon 的标准 gRPC 服务端选项，
+// 包含 MinTime 为 10 秒且允许无流保活的 Keepalive 强控策略，以避免跨重连或 NAT/frp 穿透链路时触发 ENHANCE_YOUR_CALM 断连，
+// 并将单条消息收发上限设为 16 MiB。
 func DefaultServerOptions() []grpc.ServerOption {
 	return []grpc.ServerOption{
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
@@ -75,17 +95,8 @@ func DefaultServerOptions() []grpc.ServerOption {
 	}
 }
 
-// UDSPluginConfig configures the bamboo-base xGrpc Worker bound to an atomic UDS listener.
-type UDSPluginConfig struct {
-	Key              ctxkey.Key
-	SocketPath       string
-	UnlinkOwnOnClose bool
-	Services         Services
-	Requires         []ctxkey.Key
-	OnListen         func(addr net.Addr)
-}
-
-// NewUDSPlugin builds a bamboo-base xGrpc Worker plugin serving zephyr.core.v1 over local UDS.
+// NewUDSPlugin 构建通过本地原子 UDS 提供 zephyr.core.v1 服务的 bamboo-base xGrpc Worker 插件元信息与工厂函数。
+// 未显式提供有效的 cfg.Key 时默认回退为 [PluginKeyUDS]，并自动应用 [DefaultServerOptions] 与关闭反射服务。
 func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() application.RunnablePlugin) {
 	key := cfg.Key
 	if !key.IsValid() {
@@ -118,20 +129,9 @@ func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() applicati
 	return xGrpc.New(opts...)
 }
 
-// DirectTLSPluginConfig configures the bamboo-base xGrpc Worker bound to mandatory TLS 1.3 TCP
-// with constant-time Bearer token authentication.
-type DirectTLSPluginConfig struct {
-	Key           ctxkey.Key
-	ListenAddr    string
-	TLSBundle     func(ctx context.Context) (*contracts.DirectTLSBundle, error)
-	TokenProvider TokenProvider
-	Services      Services
-	Requires      []ctxkey.Key
-	OnListen      func(addr net.Addr)
-}
-
-// NewDirectTLSPlugin builds a bamboo-base xGrpc Worker plugin serving zephyr.core.v1 over
-// mandatory TLS 1.3 TCP protected by BearerUnaryInterceptor & BearerStreamInterceptor.
+// NewDirectTLSPlugin 构建通过强制 TLS 1.3 TCP 提供 zephyr.core.v1 服务的 bamboo-base xGrpc Worker 插件元信息与工厂函数，
+// 并自动挂载 [BearerUnaryInterceptor] 与 [BearerStreamInterceptor] 进行鉴权保护。
+// 未显式提供有效的 cfg.Key 时默认回退为 [PluginKeyDirectTLS]。
 func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func() application.RunnablePlugin) {
 	key := cfg.Key
 	if !key.IsValid() {
@@ -171,3 +171,13 @@ func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func
 	}
 	return xGrpc.New(opts...)
 }
+
+// ==============================
+// 私有默认参数
+// ==============================
+
+// gRPC 默认单消息字节上限。
+const (
+	defaultMaxRecvMsgBytes = 16 * 1024 * 1024 // 默认最大接收消息体积（16 MiB）
+	defaultMaxSendMsgBytes = 16 * 1024 * 1024 // 默认最大发送消息体积（16 MiB）
+)

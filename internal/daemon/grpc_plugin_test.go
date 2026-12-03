@@ -14,7 +14,7 @@ import (
 )
 
 func TestPluginServerPreviewLinkEndToEnd(t *testing.T) {
-	// Nil service returns codes.Unavailable.
+	// 预览服务为 nil 时必须返回 codes.Unavailable。
 	nilSrv := NewPluginServer(nil)
 	if _, err := nilSrv.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{Url: "verdor://session/s1"}); status.Code(err) != codes.Unavailable {
 		t.Fatalf("expected Unavailable for nil preview service, got %v", err)
@@ -46,7 +46,7 @@ func TestPluginServerPreviewLinkEndToEnd(t *testing.T) {
 
 	client := corev1.NewPluginServiceClient(conn)
 
-	// 1. Built-in internal session reference.
+	// 1. 内置内部会话引用链接解析。
 	sessResp, err := client.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
 		Url:         "verdor://session/sess-abc123",
 		WorkspaceId: "ws-1",
@@ -59,7 +59,7 @@ func TestPluginServerPreviewLinkEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected session preview response: %+v", sessResp)
 	}
 
-	// 2. Built-in GitHub PR reference.
+	// 2. 内置 GitHub PR 引用链接解析。
 	ghResp, err := client.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
 		Url: "https://github.com/verdor-dev/verdor/pull/101",
 	})
@@ -70,7 +70,7 @@ func TestPluginServerPreviewLinkEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected github preview response: %+v", ghResp)
 	}
 
-	// 3. SSRF-blocked local URL returns ok=false cleanly without gRPC transport error.
+	// 3. SSRF 拦截本机回环地址时应返回 ok=false 与失败原因，而不产生 gRPC 传输错误。
 	ssrfResp, err := client.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
 		Url: "http://127.0.0.1:8080/admin",
 	})

@@ -8,9 +8,13 @@ import (
 	"syscall"
 )
 
+// ==============================
+// Unix 平台套接字身份与探活判定
+// ==============================
+
 type fileIdentity struct {
-	dev uint64
-	ino uint64
+	dev uint64 // 文件所在设备号
+	ino uint64 // 文件索引节点号（inode）
 }
 
 func readFileIdentity(path string) (fileIdentity, bool) {
@@ -28,9 +32,8 @@ func readFileIdentity(path string) (fileIdentity, bool) {
 	}, true
 }
 
-// isDeadSocketDialError returns true only when dial failure proves no live
-// daemon is accepting connections on the socket path (ECONNREFUSED or ENOENT).
-// EPERM / ETIMEDOUT / unknown errors are treated conservatively as live/unknown.
+// isDeadSocketDialError 仅在拨号失败确凿证明没有存活进程监听该套接字时返回 true（ECONNREFUSED 或 ENOENT）。
+// 对于 EPERM、ETIMEDOUT 等未知或权限错误一律按「可能仍存活」保守处理，拒绝强行覆盖。
 func isDeadSocketDialError(err error) bool {
 	if err == nil {
 		return false

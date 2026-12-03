@@ -8,17 +8,20 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// SessionServer adapts DaemonCorePool to corev1.SessionServiceServer.
+// SessionServer 将 [DaemonCorePool] 适配为 [corev1.SessionServiceServer]。
+//
+// 所有 RPC 在 pool 为 nil 时统一返回 [codes.Unavailable]，否则直接转发至对应的池方法。
 type SessionServer struct {
 	corev1.UnimplementedSessionServiceServer
-	pool *DaemonCorePool
+	pool *DaemonCorePool // 核心会话运行时池
 }
 
-// NewSessionServer constructs a SessionServer backed by pool.
+// NewSessionServer 构造基于 pool 的 [SessionServer] 实例。
 func NewSessionServer(pool *DaemonCorePool) *SessionServer {
 	return &SessionServer{pool: pool}
 }
 
+// CreateSession 创建新会话并启动对应 [SessionActor]，委托给 [DaemonCorePool.CreateSession]。
 func (s *SessionServer) CreateSession(ctx context.Context, req *corev1.CreateSessionRequest) (*corev1.CreateSessionResponse, error) {
 	if s.pool == nil {
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
@@ -26,6 +29,7 @@ func (s *SessionServer) CreateSession(ctx context.Context, req *corev1.CreateSes
 	return s.pool.CreateSession(ctx, req)
 }
 
+// ListSessions 分页列举已持久化会话，委托给 [DaemonCorePool.ListSessions]。
 func (s *SessionServer) ListSessions(ctx context.Context, req *corev1.ListSessionsRequest) (*corev1.ListSessionsResponse, error) {
 	if s.pool == nil {
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
@@ -33,6 +37,7 @@ func (s *SessionServer) ListSessions(ctx context.Context, req *corev1.ListSessio
 	return s.pool.ListSessions(ctx, req)
 }
 
+// GetSessionSnapshot 查询一致的会话快照，委托给 [DaemonCorePool.GetSessionSnapshot]。
 func (s *SessionServer) GetSessionSnapshot(ctx context.Context, req *corev1.GetSessionSnapshotRequest) (*corev1.GetSessionSnapshotResponse, error) {
 	if s.pool == nil {
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
@@ -40,6 +45,7 @@ func (s *SessionServer) GetSessionSnapshot(ctx context.Context, req *corev1.GetS
 	return s.pool.GetSessionSnapshot(ctx, req)
 }
 
+// DeleteSession 销毁会话并清理关联资源，委托给 [DaemonCorePool.DeleteSession]。
 func (s *SessionServer) DeleteSession(ctx context.Context, req *corev1.DeleteSessionRequest) (*corev1.DeleteSessionResponse, error) {
 	if s.pool == nil {
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
@@ -47,6 +53,7 @@ func (s *SessionServer) DeleteSession(ctx context.Context, req *corev1.DeleteSes
 	return s.pool.DeleteSession(ctx, req)
 }
 
+// WatchSession 订阅指定会话的有序增量事件流，委托给 [DaemonCorePool.WatchSession]。
 func (s *SessionServer) WatchSession(req *corev1.WatchSessionRequest, stream corev1.SessionService_WatchSessionServer) error {
 	if s.pool == nil {
 		return status.Error(codes.Unavailable, "daemon core pool unavailable")
@@ -54,6 +61,7 @@ func (s *SessionServer) WatchSession(req *corev1.WatchSessionRequest, stream cor
 	return s.pool.WatchSession(req, stream)
 }
 
+// SendSessionCommand 向目标会话投递幂等控制指令，委托给 [DaemonCorePool.SendSessionCommand]。
 func (s *SessionServer) SendSessionCommand(ctx context.Context, req *corev1.SendSessionCommandRequest) (*corev1.SendSessionCommandResponse, error) {
 	if s.pool == nil {
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")

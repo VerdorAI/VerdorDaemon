@@ -22,8 +22,8 @@ import (
 )
 
 type checkpointHarnessProvider struct {
-	mu       sync.Mutex
-	sessions map[string]*checkpointHarnessSession
+	mu       sync.Mutex                           // 保护 sessions 映射表的互斥锁
+	sessions map[string]*checkpointHarnessSession // 按会话 ID 索引的模拟 Harness 会话表
 }
 
 func newCheckpointHarnessProvider() *checkpointHarnessProvider {
@@ -62,16 +62,18 @@ func (p *checkpointHarnessProvider) OpenSession(_ context.Context, opts contract
 }
 
 type checkpointHarnessSession struct {
-	kind   corev1.HarnessKind
-	caps   *corev1.HarnessCapabilities
-	events chan contracts.CanonicalEvent
-	once   sync.Once
+	kind   corev1.HarnessKind            // 模拟会话所属 Harness 类型
+	caps   *corev1.HarnessCapabilities   // 模拟对外声明的 Harness 能力集
+	events chan contracts.CanonicalEvent // 向 SessionActor 推送规范事件的通道
+	once   sync.Once                     // 确保 Close 仅关闭一次事件通道
 }
 
 func (s *checkpointHarnessSession) Kind() corev1.HarnessKind                  { return s.kind }
 func (s *checkpointHarnessSession) Capabilities() *corev1.HarnessCapabilities { return s.caps }
 func (s *checkpointHarnessSession) ExternalSessionID() string                 { return "ext-cp1" }
-func (s *checkpointHarnessSession) Steer(_ context.Context, _ string) error   { return contracts.ErrUnsupported }
+func (s *checkpointHarnessSession) Steer(_ context.Context, _ string) error {
+	return contracts.ErrUnsupported
+}
 func (s *checkpointHarnessSession) FollowUp(_ context.Context, _ string) error {
 	return contracts.ErrUnsupported
 }
@@ -123,7 +125,7 @@ func dialUDS(t *testing.T, sockPath string) *grpc.ClientConn {
 }
 
 func TestCheckpoint1RealSQLiteRestartAndSidecarCoexistence(t *testing.T) {
-	// Use a short temporary home directory so default UDS path stays strictly < 100 bytes on macOS.
+	// macOS 下默认 UDS 路径长度严格限制在 100 字节内，使用 /tmp 下的短临时主目录。
 	homeDir, err := os.MkdirTemp("/tmp", "zcp1-")
 	if err != nil {
 		t.Fatalf("mkdirtemp: %v", err)
@@ -191,7 +193,7 @@ func TestCheckpoint1RealSQLiteRestartAndSidecarCoexistence(t *testing.T) {
 		return rt, stop
 	}
 
-	// 1. Start persistent daemon #1, create session, submit a turn, wait for settlement.
+	// 1. 启动常驻守护进程 #1，创建会话并提交轮次直至完成落盘。
 	rt1, stop1 := startPersistent(t)
 	conn1 := dialUDS(t, rt1.SocketPath())
 	sessClient1 := corev1.NewSessionServiceClient(conn1)
@@ -234,7 +236,7 @@ func TestCheckpoint1RealSQLiteRestartAndSidecarCoexistence(t *testing.T) {
 		stop1()
 		t.Fatalf("watch session: %v", err)
 	}
-	// First frame must be WatchAttachedEvent.
+	// 首帧必须为 WatchAttachedEvent。
 	first, err := stream.Recv()
 	if err != nil || first.GetWatchAttached() == nil {
 		watchCancel()
@@ -274,7 +276,7 @@ func TestCheckpoint1RealSQLiteRestartAndSidecarCoexistence(t *testing.T) {
 		t.Fatalf("expected settledSeq >= 2, got %d", settledSeq)
 	}
 
-	// 2. While persistent daemon #1 is running, start an --ephemeral sidecar in the same $HOME.
+	// 2. 在常驻守护进程 #1 运行期间，使用同一主目录启动 --ephemeral 边车验证共存。
 	pr, pw := io.Pipe()
 	sidecarSock := filepath.Join(homeDir, "sidecar.sock")
 	cfgSidecar, err := config.NewManager(config.WithHomeDir(homeDir), config.WithMachineID("cp1-machine"))
@@ -329,7 +331,7 @@ func TestCheckpoint1RealSQLiteRestartAndSidecarCoexistence(t *testing.T) {
 		t.Fatalf("sidecar handshake failed: hs=%v err=%v", sidecarHS, err)
 	}
 
-	// Close parent pipe -> sidecar must exit automatically while persistent daemon #1 stays healthy.
+	// 关闭父进程管道，验证边车自动退出且常驻守护进程 #1 仍保持健康。
 	_ = pw.Close()
 	select {
 	case err := <-sidecarErrCh:
@@ -345,13 +347,13 @@ func TestCheckpoint1RealSQLiteRestartAndSidecarCoexistence(t *testing.T) {
 	}
 	_ = storeSidecar.Close()
 
-	// Persistent daemon #1 still responds and endpoint.json still points to daemon #1.
+	// 验证边车退场后常驻守护进程 #1 仍可响应握手且公共 endpoint.json 未受损。
 	if _, err := nodeClient1.Handshake(ctx, &corev1.HandshakeRequest{ClientKind: "cli", ClientId: "cli-check", ProtocolVersion: 1}); err != nil {
 		stop1()
 		t.Fatalf("persistent daemon broken after sidecar exit: %v", err)
 	}
 
-	// 3. Stop persistent daemon #1 and start persistent daemon #2 -> verify SQLite snapshot recovery.
+	// 3. 停止常驻守护进程 #1 并拉起常驻守护进程 #2，验证从 SQLite 恢复完整会话快照。
 	stop1()
 
 	rt2, stop2 := startPersistent(t)

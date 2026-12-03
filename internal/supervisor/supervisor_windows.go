@@ -12,8 +12,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// ==============================
+// Windows 平台进程组与作业对象实现
+// ==============================
+
 type windowsJobHandle struct {
-	handle windows.Handle
+	handle windows.Handle // Windows Job Object 内核句柄，关闭时连带终止关联进程树
 }
 
 func (j *windowsJobHandle) Close() error {
@@ -49,7 +53,7 @@ func isProcessGroupAlive(pgid int) bool {
 	if err := windows.GetExitCodeProcess(h, &code); err != nil {
 		return false
 	}
-	return code == 259 // STILL_ACTIVE
+	return code == 259 // Windows STILL_ACTIVE 退出码
 }
 
 func killProcessGroup(pgid int, _ time.Duration) error {
@@ -80,9 +84,8 @@ func readProcessStartMarker(pid int) string {
 	return fmt.Sprintf("%d:%d", creation.HighDateTime, creation.LowDateTime)
 }
 
-// attachProcessToJob creates a Windows Job Object configured with
-// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and assigns pid to it so closing the
-// job handle or daemon exit tears down the entire process tree.
+// attachProcessToJob 创建配置了 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 标志的 Windows Job Object 并将 pid 绑入其中，
+// 以便关闭作业句柄或守护进程退出时由操作系统自动清理整棵进程树。
 func attachProcessToJob(pid int) (platformJobHandle, error) {
 	if pid <= 0 {
 		return nil, nil

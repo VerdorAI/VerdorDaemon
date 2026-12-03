@@ -1,0 +1,259 @@
+package daemon
+
+import (
+	"time"
+
+	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// WatchSession 将一条 gRPC 服务端流附着到本 [SessionActor]，重放缺失事件并运行唯一专用写循环。
+//
+// 为保证 gRPC 流并发安全，同一流上绝不并发调用 stream.Send。
+// 执行流程依次为：发送 WatchAttachedEvent、检查并上报重放缺口（若存在则以 [codes.ResourceExhausted] 终止）、
+// 顺序重放历史帧，最后进入带周期心跳与慢消费者断路优先检查的实时推送循环。
+func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionService_WatchSessionServer) error {
+	ctx := stream.Context()
+	client := ExtractClientIdentity(ctx)
+
+	respCh := make(chan attachResult, 1)
+	select {
+	case a.attachCh <- attachRequest{ctx: ctx, afterSeq: afterSeq, client: client, respCh: respCh}:
+	case <-a.doneCh:
+		return status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	var res attachResult
+	select {
+	case res = <-respCh:
+	case <-a.doneCh:
+		return status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if res.err != nil {
+		return res.err
+	}
+
+	sub := res.sub
+	defer func() {
+		sub.closed.Store(true)
+		select {
+		case a.detachCh <- detachRequest{subID: sub.id}:
+		case <-a.doneCh:
+		}
+	}()
+
+	// 1. 附着后始终首先下发 WatchAttachedEvent 握手事件。
+	if err := stream.Send(&corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		Seq:             0,
+		TimestampUnixMs: time.Now().UnixMilli(),
+		Event: &corev1.SessionServerFrame_WatchAttached{
+			WatchAttached: res.attached,
+		},
+	}); err != nil {
+		return err
+	}
+
+	// 2. 若请求的 after_seq 无法无缝衔接，补发 StreamGapEvent 后以 ResourceExhausted 退出。
+	if res.gap != nil {
+		_ = stream.Send(&corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			Seq:             0,
+			TimestampUnixMs: time.Now().UnixMilli(),
+			Event: &corev1.SessionServerFrame_StreamGap{
+				StreamGap: res.gap,
+			},
+		})
+		return status.Error(codes.ResourceExhausted, res.gap.GetReason())
+	}
+
+	// 3. 顺序重放缺失的历史帧并维护已发送水位线。
+	watermark := uint64(0)
+	for _, f := range res.replay {
+		if f.GetSeq() > watermark {
+			watermark = f.GetSeq()
+		}
+		if err := stream.Send(f); err != nil {
+			return err
+		}
+	}
+
+	// 4. 单写者实时事件循环与周期性保活心跳。
+	ticker := time.NewTicker(a.heartbeatInterval)
+	defer ticker.Stop()
+
+	for {
+		// 优先检查慢消费者缺口断路器与流退出信号，再消费通道内的普通帧。
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-a.doneCh:
+			return status.Error(codes.Unavailable, "session closed")
+		case gap := <-sub.gapCh:
+			_ = stream.Send(&corev1.SessionServerFrame{
+				SessionId:       a.sessionID,
+				Seq:             0,
+				TimestampUnixMs: time.Now().UnixMilli(),
+				Event: &corev1.SessionServerFrame_StreamGap{
+					StreamGap: gap,
+				},
+			})
+			return status.Error(codes.ResourceExhausted, gap.GetReason())
+		default:
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-a.doneCh:
+			return status.Error(codes.Unavailable, "session closed")
+		case gap := <-sub.gapCh:
+			_ = stream.Send(&corev1.SessionServerFrame{
+				SessionId:       a.sessionID,
+				Seq:             0,
+				TimestampUnixMs: time.Now().UnixMilli(),
+				Event: &corev1.SessionServerFrame_StreamGap{
+					StreamGap: gap,
+				},
+			})
+			return status.Error(codes.ResourceExhausted, gap.GetReason())
+		case frame := <-sub.ch:
+			if watermark > 0 && frame.GetSeq() > 0 && frame.GetSeq() <= watermark {
+				continue
+			}
+			if frame.GetSeq() > watermark {
+				watermark = frame.GetSeq()
+			}
+			if err := stream.Send(frame); err != nil {
+				return err
+			}
+		case <-ticker.C:
+			if err := stream.Send(&corev1.SessionServerFrame{
+				SessionId:       a.sessionID,
+				Seq:             0,
+				TimestampUnixMs: time.Now().UnixMilli(),
+				Event: &corev1.SessionServerFrame_Heartbeat{
+					Heartbeat: &corev1.SessionHeartbeatEvent{
+						DaemonEpoch: a.daemonEpoch,
+						LatestSeq:   watermark,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// ==============================
+// 私有订阅附着与重放协调
+// ==============================
+
+func (a *SessionActor) handleAttach(req attachRequest) attachResult {
+	var pending []*corev1.PendingApproval
+	if a.approvals != nil {
+		if list, err := a.approvals.PendingForSession(req.ctx, a.sessionID); err == nil {
+			for _, p := range list {
+				pending = append(pending, p.ToPendingProto())
+			}
+		}
+	}
+
+	latestSeq := a.session.LatestSeq
+	replayFrom := latestSeq
+	var replay []*corev1.SessionServerFrame
+	var gap *corev1.StreamGapEvent
+
+	if req.afterSeq > latestSeq {
+		earliest := a.ring.EarliestSeq()
+		if earliest == 0 {
+			earliest = latestSeq
+		}
+		gap = &corev1.StreamGapEvent{
+			RequestedAfterSeq:    req.afterSeq,
+			EarliestAvailableSeq: earliest,
+			LatestSeq:            latestSeq,
+			Reason:               "requested after_seq exceeds latest_seq",
+		}
+	} else if req.afterSeq > 0 && req.afterSeq < latestSeq {
+		if ringFrames, covered := a.ring.SliceAfter(req.afterSeq); covered {
+			replay = ringFrames
+			replayFrom = req.afterSeq + 1
+		} else if a.store != nil {
+			stored, err := a.store.ListEventsAfter(req.ctx, a.sessionID, req.afterSeq, 0)
+			if err != nil {
+				return attachResult{err: mapDomainError(err)}
+			}
+			if len(stored) > 0 && stored[0].Seq > req.afterSeq+1 {
+				gap = &corev1.StreamGapEvent{
+					RequestedAfterSeq:    req.afterSeq,
+					EarliestAvailableSeq: stored[0].Seq,
+					LatestSeq:            latestSeq,
+					Reason:               "requested after_seq predates earliest persisted event",
+				}
+			} else if len(stored) == 0 && latestSeq > req.afterSeq {
+				earliest := a.ring.EarliestSeq()
+				if earliest == 0 {
+					earliest = latestSeq
+				}
+				gap = &corev1.StreamGapEvent{
+					RequestedAfterSeq:    req.afterSeq,
+					EarliestAvailableSeq: earliest,
+					LatestSeq:            latestSeq,
+					Reason:               "requested after_seq not found in replay window",
+				}
+			} else {
+				for _, ev := range stored {
+					if f := storedEventToFrame(ev); f != nil {
+						replay = append(replay, f)
+					}
+				}
+				replayFrom = req.afterSeq + 1
+			}
+		} else {
+			earliest := a.ring.EarliestSeq()
+			if earliest == 0 {
+				earliest = latestSeq
+			}
+			gap = &corev1.StreamGapEvent{
+				RequestedAfterSeq:    req.afterSeq,
+				EarliestAvailableSeq: earliest,
+				LatestSeq:            latestSeq,
+				Reason:               "requested after_seq predates memory replay buffer",
+			}
+		}
+	}
+
+	sub := &sessionSubscriber{
+		id:            a.nextSubID.Add(1),
+		client:        req.client,
+		ch:            make(chan *corev1.SessionServerFrame, a.subscriberBufSize),
+		gapCh:         make(chan *corev1.StreamGapEvent, 1),
+		lastQueuedSeq: latestSeq,
+	}
+	if gap == nil {
+		a.subs[sub.id] = sub
+	}
+
+	attached := &corev1.WatchAttachedEvent{
+		DaemonEpoch:         a.daemonEpoch,
+		LatestSeq:           latestSeq,
+		ReplayFromSeq:       replayFrom,
+		HarnessKind:         a.session.HarnessKind,
+		HarnessCapabilities: a.capabilities(),
+		ActiveTurnId:        a.session.ActiveTurnID,
+		TurnStatus:          a.session.TurnStatus,
+		PendingApprovals:    pending,
+	}
+	return attachResult{
+		sub:      sub,
+		attached: attached,
+		replay:   replay,
+		gap:      gap,
+	}
+}

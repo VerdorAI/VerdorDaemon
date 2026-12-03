@@ -1,6 +1,3 @@
-// Package daemon implements ZephyrDaemon's core multi-session runtime host:
-// DaemonCorePool, SessionActor, ApprovalBroker, NoticeBus, and gRPC handlers
-// for zephyr.core.v1 services.
 package daemon
 
 import (
@@ -13,13 +10,19 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// ClientIdentity holds caller client metadata extracted from gRPC incoming headers.
+// ==============================
+// 导出身份结构与提取器
+// ==============================
+
+// ClientIdentity 保存从 gRPC 入站请求元数据中解析出的调用方客户端身份信息。
 type ClientIdentity struct {
-	Kind string
-	ID   string
+	Kind string // 客户端类型标识（对应 x-zephyr-client-kind 请求头）
+	ID   string // 客户端实例唯一标识（对应 x-zephyr-client-id 请求头）
 }
 
-// ExtractClientIdentity reads x-zephyr-client-kind and x-zephyr-client-id from ctx.
+// ExtractClientIdentity 从入站上下文 ctx 的 gRPC 元数据中提取客户端类型与客户端 ID。
+//
+// 当 ctx 不含入站元数据或缺少对应键时，返回零值或部分填充的 [ClientIdentity]。
 func ExtractClientIdentity(ctx context.Context) ClientIdentity {
 	var id ClientIdentity
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
@@ -33,7 +36,11 @@ func ExtractClientIdentity(ctx context.Context) ClientIdentity {
 	return id
 }
 
-// mapDomainError translates domain sentinel errors in contracts into standard gRPC statuses.
+// ==============================
+// 私有领域错误码映射
+// ==============================
+
+// mapDomainError 将 internal/contracts 中的领域哨兵错误及上下文取消错误映射为标准 gRPC 状态错误。
 func mapDomainError(err error) error {
 	if err == nil {
 		return nil

@@ -19,10 +19,10 @@ import (
 
 type fakeWatchStream struct {
 	corev1.BackgroundService_WatchBackgroundServer
-	ctx    context.Context
-	mu     sync.Mutex
-	frames []*corev1.BackgroundServerFrame
-	ch     chan *corev1.BackgroundServerFrame
+	ctx    context.Context                    // 流上下文，控制取消与退出
+	mu     sync.Mutex                         // 保护已接收帧切片
+	frames []*corev1.BackgroundServerFrame    // 录制的已发送帧顺序列表
+	ch     chan *corev1.BackgroundServerFrame // 供测试断言消费的非阻塞帧通道
 }
 
 func newFakeWatchStream(ctx context.Context) *fakeWatchStream {
@@ -99,7 +99,7 @@ func TestUserInteractivePtyEchoAndViewportArbitration(t *testing.T) {
 		t.Fatalf("expected TASK_SCOPE_WORKSPACE, got %v", createResp.GetTask().GetScope())
 	}
 
-	// Start watching the PTY output.
+	// 启动监听协程接收 PTY 实时输出与周期心跳。
 	watchCtx, cancelWatch := context.WithCancel(ctxA)
 	defer cancelWatch()
 	stream := newFakeWatchStream(watchCtx)
@@ -111,7 +111,7 @@ func TestUserInteractivePtyEchoAndViewportArbitration(t *testing.T) {
 		}, stream)
 	}()
 
-	// Write "echo hello_zephyr\n" and verify output arrives.
+	// 写入测试命令并核验回显输出到达订阅流。
 	_, err = mgr.ControlBackground(ctxA, &corev1.ControlBackgroundRequest{
 		TaskId: taskID,
 		Action: &corev1.ControlBackgroundRequest_WritePtyInput{
@@ -143,7 +143,7 @@ func TestUserInteractivePtyEchoAndViewportArbitration(t *testing.T) {
 		}
 	}
 
-	// Viewport arbitration: client-A owns viewport initially; client-B resize must be rejected.
+	// 视口仲裁：初始由 client-A 持有所有权，非所有者 client-B 的 resize 请求必须被拒绝。
 	resizeB, err := mgr.ControlBackground(ctxB, &corev1.ControlBackgroundRequest{
 		TaskId: taskID,
 		Action: &corev1.ControlBackgroundRequest_ResizePty{
@@ -160,7 +160,7 @@ func TestUserInteractivePtyEchoAndViewportArbitration(t *testing.T) {
 		t.Fatalf("expected dimensions unchanged 80x24, got %dx%d", resizeB.GetTask().GetCols(), resizeB.GetTask().GetRows())
 	}
 
-	// Client-B explicitly claims viewport, then resizes successfully.
+	// client-B 显式抢占视口并同步调整尺寸。
 	claimB, err := mgr.ControlBackground(ctxB, &corev1.ControlBackgroundRequest{
 		TaskId: taskID,
 		Action: &corev1.ControlBackgroundRequest_ClaimViewport{
@@ -174,7 +174,7 @@ func TestUserInteractivePtyEchoAndViewportArbitration(t *testing.T) {
 		t.Fatalf("unexpected claim response: %+v", claimB)
 	}
 
-	// Now client-A resize must be rejected while client-B resize succeeds.
+	// 所有权转移后，原所有者 client-A 的 resize 请求必须被拒绝。
 	resizeA, err := mgr.ControlBackground(ctxA, &corev1.ControlBackgroundRequest{
 		TaskId: taskID,
 		Action: &corev1.ControlBackgroundRequest_ResizePty{
@@ -202,7 +202,7 @@ func TestSessionScopePtyCascadeKillPreservesWorkspacePty(t *testing.T) {
 	})
 	defer func() { _ = mgr.KillAll() }()
 
-	// Create a workspace-scoped User Interactive PTY.
+	// 创建一个工作区作用域的用户交互 PTY。
 	userResp, err := mgr.CreateUserTerminal(clientCtx(context.Background(), "cli-1"), &corev1.CreateUserTerminalRequest{
 		WorkspaceRoot: t.TempDir(),
 		Shell:         "/bin/sh",
@@ -212,7 +212,7 @@ func TestSessionScopePtyCascadeKillPreservesWorkspacePty(t *testing.T) {
 	}
 	userTaskID := userResp.GetTask().GetTaskId()
 
-	// Spawn a session-scoped Agent Background PTY with a child process.
+	// 启动一个带子进程的会话级 Agent 后台 PTY。
 	_, sessionPGID, err := mgr.StartSessionPty(context.Background(), StartSessionPtySpec{
 		SessionID:     "sess-bg-1",
 		WorkspaceRoot: t.TempDir(),
@@ -228,7 +228,7 @@ func TestSessionScopePtyCascadeKillPreservesWorkspacePty(t *testing.T) {
 		t.Fatalf("expected session pty pgid %d alive: %v", sessionPGID, err)
 	}
 
-	// KillBySession must wipe the session PTY tree and leave User Interactive PTY alive.
+	// KillBySession 必须级联清理会话进程树，同时保持工作区交互 PTY 存活。
 	killed, err := mgr.KillBySession("sess-bg-1")
 	if err != nil {
 		t.Fatalf("KillBySession: %v", err)
@@ -249,7 +249,7 @@ func TestSessionScopePtyCascadeKillPreservesWorkspacePty(t *testing.T) {
 		t.Fatalf("expected ESRCH for session pgid %d, got %v", sessionPGID, probeErr)
 	}
 
-	// Verify workspace User Interactive PTY is still running.
+	// 验证工作区用户交互终端仍处于 RUNNING 状态。
 	listResp, err := mgr.ListBackgroundTasks(context.Background(), &corev1.ListBackgroundTasksRequest{
 		Scope: corev1.TaskScope_TASK_SCOPE_WORKSPACE,
 	})

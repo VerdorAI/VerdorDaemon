@@ -1,6 +1,3 @@
-// Package app wires ZephyrDaemon's bamboo-base/application/v2 runtime lifecycle,
-// host lock & atomic endpoint publishing, --ephemeral sidecar isolation guard,
-// and four-mode CLI dispatcher (daemon / --ephemeral / once / ctl).
 package app
 
 import (
@@ -14,8 +11,12 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 )
 
-// WriteEndpointAtomic atomically writes endpoint.json with 0600 permissions via
-// sibling temp file + os.Rename.
+// ==============================
+// 导出端点元数据原子读写与清理
+// ==============================
+
+// WriteEndpointAtomic 通过同目录临时文件与 os.Rename 以 0600 权限原子写入 endpoint.json。
+// 当 path 为空时返回错误；若 rec.SchemaVersion 为 0 则默认补全为 1。
 func WriteEndpointAtomic(path string, rec contracts.EndpointRecord) error {
 	if path == "" {
 		return errors.New("app: endpoint path is empty")
@@ -42,7 +43,7 @@ func WriteEndpointAtomic(path string, rec contracts.EndpointRecord) error {
 	return nil
 }
 
-// ReadEndpoint loads endpoint.json from disk.
+// ReadEndpoint 从磁盘读取并解析 endpoint.json。
 func ReadEndpoint(path string) (*contracts.EndpointRecord, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -55,9 +56,9 @@ func ReadEndpoint(path string) (*contracts.EndpointRecord, error) {
 	return &rec, nil
 }
 
-// RemoveEndpointIfEpoch removes endpoint.json ONLY if its recorded daemon_epoch
-// still matches daemonEpoch, preventing a retiring instance from deleting a
-// successor's published endpoint.
+// RemoveEndpointIfEpoch 仅在磁盘 endpoint.json 中记录的 daemon_epoch 仍等于 daemonEpoch 时才删除该文件，
+// 防止退场中的旧守护进程实例误删继任实例刚发布的新端点元数据。
+// 若 path 或 daemonEpoch 为空，或文件已不存在，均直接返回 nil。
 func RemoveEndpointIfEpoch(path, daemonEpoch string) error {
 	if path == "" || daemonEpoch == "" {
 		return nil

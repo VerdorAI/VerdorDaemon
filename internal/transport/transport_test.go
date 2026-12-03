@@ -70,7 +70,7 @@ func generateTestTLSBundle(t *testing.T) *contracts.DirectTLSBundle {
 }
 
 type readySignalTool struct {
-	readyCh chan struct{}
+	readyCh chan struct{} // 启动就绪信号通道
 }
 
 func (r *readySignalTool) Start(_ context.Context) *apperr.Error {
@@ -81,13 +81,13 @@ func (r *readySignalTool) Start(_ context.Context) *apperr.Error {
 func (r *readySignalTool) Stop(_ context.Context) *apperr.Error { return nil }
 
 func TestAtomicUDSValidationLiveRejectionDeadTakeoverAndInodeProtection(t *testing.T) {
-	// 1. Over-length path (>= 100 bytes) must be rejected with ErrSocketPathTooLong.
+	// 1. 超过 100 字节上限的路径必须返回 ErrSocketPathTooLong。
 	tooLong := filepath.Join("/tmp", strings.Repeat("a", 105)+".sock")
 	if _, err := ListenAtomicUDS(tooLong, UDSListenOptions{}); !errors.Is(err, contracts.ErrSocketPathTooLong) {
 		t.Fatalf("expected ErrSocketPathTooLong, got %v", err)
 	}
 
-	// Keep socket directory short (<100 bytes on macOS where t.TempDir() can be long).
+	// macOS 下 t.TempDir() 路径较长，改用 /tmp 下短目录以满足 UDS 字节上限。
 	tmpDir, err := os.MkdirTemp("/tmp", "zuds-*")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
@@ -95,40 +95,38 @@ func TestAtomicUDSValidationLiveRejectionDeadTakeoverAndInodeProtection(t *testi
 	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
 	sockPath := filepath.Join(tmpDir, "d.sock")
 
-	// 2. First listener binds cleanly.
+	// 2. 首个监听器应能正常绑定。
 	ln1, err := ListenAtomicUDS(sockPath, UDSListenOptions{UnlinkOwnOnClose: true})
 	if err != nil {
 		t.Fatalf("ListenAtomicUDS first: %v", err)
 	}
 
-	// 3. Second listener must refuse to clobber a live listener.
+	// 3. 第二个监听器必须拒绝覆盖仍存活的套接字。
 	if _, err := ListenAtomicUDS(sockPath, UDSListenOptions{}); !errors.Is(err, ErrLiveSocketExists) {
 		t.Fatalf("expected ErrLiveSocketExists when active listener holds socket, got %v", err)
 	}
 
-	// 4. Close ln1's underlying socket WITHOUT deleting the file, simulating a crashed daemon leaving a dead socket,
-	//    then test takeover + verify closing ln1 afterwards does NOT delete ln2's socket!
+	// 4. 模拟旧实例未清理套接字文件即崩溃退出后，继任者接管并验证旧实例 Close 不会误删继任者文件。
 	ln1NoUnlink, err := ListenAtomicUDS(filepath.Join(tmpDir, "takeover.sock"), UDSListenOptions{UnlinkOwnOnClose: true})
 	if err != nil {
 		t.Fatalf("ListenAtomicUDS takeover1: %v", err)
 	}
 	_ = ln1.Close()
 
-	// Stop accepting on inner socket so dial gets ECONNREFUSED, leaving stale path on disk.
+	// 直接关闭底层监听句柄以保留磁盘上的失效套接字路径，触发 ECONNREFUSED 探活失败。
 	_ = ln1NoUnlink.inner.Close()
-	// Verify stale path still exists on disk.
 	if _, err := os.Lstat(ln1NoUnlink.sockPath); err != nil {
 		t.Fatalf("expected stale socket path on disk: %v", err)
 	}
 
-	// Successor takes over atomically via rename.
+	// 继任者通过原子重命名完成接管。
 	ln2, err := ListenAtomicUDS(ln1NoUnlink.sockPath, UDSListenOptions{UnlinkOwnOnClose: true})
 	if err != nil {
 		t.Fatalf("ListenAtomicUDS successor takeover: %v", err)
 	}
 	defer func() { _ = ln2.Close() }()
 
-	// Calling Close() on retiring ln1NoUnlink must be idempotent and MUST NOT delete ln2's socket!
+	// 退场中的 ln1NoUnlink 重复调用 Close 必须幂等且绝不能删除 ln2 的新套接字。
 	_ = ln1NoUnlink.Close()
 	_ = ln1NoUnlink.Close()
 
@@ -222,7 +220,7 @@ func TestDualListenerUDSAndDirectTLSTCPBearerAuth(t *testing.T) {
 		<-runDone
 	}()
 
-	// 1. Local UDS connects without Bearer token and completes Handshake.
+	// 1. 本地 UDS 无需 Bearer 令牌即可直接完成 Handshake。
 	udsConn, err := grpc.NewClient(
 		"unix://"+sockPath,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -245,7 +243,7 @@ func TestDualListenerUDSAndDirectTLSTCPBearerAuth(t *testing.T) {
 		t.Fatalf("unexpected UDS Handshake: %+v", hsUDS)
 	}
 
-	// 2. Direct TLS TCP with wrong fingerprint must fail TLS handshake.
+	// 2. Direct TLS TCP 使用错误指纹时必须在 TLS 握手阶段失败。
 	wrongPinConn, err := grpc.NewClient(
 		directAddr,
 		grpc.WithTransportCredentials(credentials.NewTLS(ClientTLSConfigWithPin(strings.Repeat("0", 64)))),
@@ -261,7 +259,7 @@ func TestDualListenerUDSAndDirectTLSTCPBearerAuth(t *testing.T) {
 		t.Fatal("expected TLS handshake failure with wrong certificate fingerprint")
 	}
 
-	// 3. Direct TLS TCP with valid pinned SHA-256 fingerprint.
+	// 3. Direct TLS TCP 使用匹配的 SHA-256 指纹建立连接并测试令牌校验。
 	tlsConn, err := grpc.NewClient(
 		directAddr,
 		grpc.WithTransportCredentials(credentials.NewTLS(ClientTLSConfigWithPin(bundle.CertSHA256))),
@@ -272,13 +270,13 @@ func TestDualListenerUDSAndDirectTLSTCPBearerAuth(t *testing.T) {
 	defer func() { _ = tlsConn.Close() }()
 	tlsClient := corev1.NewNodeServiceClient(tlsConn)
 
-	// 3a. Missing token -> codes.Unauthenticated.
+	// 3a. 缺少令牌应返回 codes.Unauthenticated。
 	_, err = tlsClient.Handshake(context.Background(), &corev1.HandshakeRequest{})
 	if status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("expected Unauthenticated without token, got %v", err)
 	}
 
-	// 3b. Wrong token -> codes.Unauthenticated.
+	// 3b. 错误令牌应返回 codes.Unauthenticated。
 	badCtx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs(
 		contracts.MetadataAuthorization, "Bearer wrong-token",
 	))
@@ -287,7 +285,7 @@ func TestDualListenerUDSAndDirectTLSTCPBearerAuth(t *testing.T) {
 		t.Fatalf("expected Unauthenticated with wrong token, got %v", err)
 	}
 
-	// 3c. Correct Bearer token + pinned TLS fingerprint -> Handshake succeeds!
+	// 3c. 正确 Bearer 令牌配合固定 TLS 指纹应成功完成 Handshake。
 	okCtx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs(
 		contracts.MetadataAuthorization, "Bearer "+secretToken,
 	))
