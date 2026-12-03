@@ -112,14 +112,16 @@ func (s *WorkspaceServer) ListSkills(ctx context.Context, req *corev1.ListSkills
 	if reg := s.resolveSkillRegistry(); reg != nil {
 		if sessionID != "" {
 			if s.pool != nil {
-				resolvedProj, resolvedWS, _, err := s.pool.ResolveSessionSkillContext(ctx, sessionID)
+				resolvedProj, resolvedWS, resolvedProjDir, err := s.pool.ResolveSessionSkillContext(ctx, sessionID)
 				if err != nil {
 					return nil, err
 				}
 				if projectID != "" && projectID != resolvedProj {
 					return nil, status.Errorf(codes.InvalidArgument, "project_id %q does not match session %q", projectID, sessionID)
 				}
-				if workspaceRoot != "" && !sameWorkspacePath(workspaceRoot, resolvedWS) {
+				if workspaceRoot != "" &&
+					!sameWorkspacePath(workspaceRoot, resolvedWS) &&
+					(resolvedProjDir == "" || !sameWorkspacePath(workspaceRoot, resolvedProjDir)) {
 					return nil, status.Errorf(codes.InvalidArgument, "workspace_root %q does not match session %q", workspaceRoot, sessionID)
 				}
 				projectID = resolvedProj

@@ -84,6 +84,26 @@ func TestWorkspaceServiceHandlerDynamicSkillsRPC(t *testing.T) {
 		t.Fatalf("unexpected ListSkills(session_id) response: %+v", listResp.GetSkills())
 	}
 
+	// 1.1 按 session_id + 虚拟项目投影目录（projectionDir）作为 workspace_root 仍应匹配放行。
+	projDirResp, err := handler.ListSkills(context.Background(), &corev1.ListSkillsRequest{
+		SessionId:     "sess-ws-1",
+		WorkspaceRoot: "/daemon/p/hash1",
+	})
+	if err != nil {
+		t.Fatalf("ListSkills(session_id + projectionDir): %v", err)
+	}
+	if len(projDirResp.GetSkills()) != 2 {
+		t.Fatalf("unexpected ListSkills(session_id + projectionDir) response: %+v", projDirResp.GetSkills())
+	}
+
+	// 1.2 矛盾的 workspace_root 仍须拒绝。
+	if _, err := handler.ListSkills(context.Background(), &corev1.ListSkillsRequest{
+		SessionId:     "sess-ws-1",
+		WorkspaceRoot: "/unrelated/repo",
+	}); err == nil {
+		t.Fatalf("expected error for mismatched workspace_root, got nil")
+	}
+
 	// 2. 按 project_id 列出技能。
 	projResp, err := handler.ListSkills(context.Background(), &corev1.ListSkillsRequest{ProjectId: "proj-1"})
 	if err != nil {
