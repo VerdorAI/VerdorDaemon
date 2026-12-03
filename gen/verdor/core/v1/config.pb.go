@@ -298,6 +298,7 @@ type HarnessConfigSummary struct {
 	DefaultPermissionMode string                 `protobuf:"bytes,4,opt,name=default_permission_mode,json=defaultPermissionMode,proto3" json:"default_permission_mode,omitempty"`
 	InjectVerdorApi       bool                   `protobuf:"varint,5,opt,name=inject_verdor_api,json=injectVerdorApi,proto3" json:"inject_verdor_api,omitempty"`
 	Options               map[string]string      `protobuf:"bytes,6,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	IsolationMode         HarnessIsolationMode   `protobuf:"varint,7,opt,name=isolation_mode,json=isolationMode,proto3,enum=verdor.core.v1.HarnessIsolationMode" json:"isolation_mode,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -372,6 +373,13 @@ func (x *HarnessConfigSummary) GetOptions() map[string]string {
 		return x.Options
 	}
 	return nil
+}
+
+func (x *HarnessConfigSummary) GetIsolationMode() HarnessIsolationMode {
+	if x != nil {
+		return x.IsolationMode
+	}
+	return HarnessIsolationMode_HARNESS_ISOLATION_MODE_UNSPECIFIED
 }
 
 type GetConfigSummaryRequest struct {
@@ -1449,6 +1457,7 @@ type UpdateHarnessConfigRequest struct {
 	DefaultPermissionMode *string                `protobuf:"bytes,4,opt,name=default_permission_mode,json=defaultPermissionMode,proto3,oneof" json:"default_permission_mode,omitempty"`
 	InjectVerdorApi       *bool                  `protobuf:"varint,5,opt,name=inject_verdor_api,json=injectVerdorApi,proto3,oneof" json:"inject_verdor_api,omitempty"`
 	Options               map[string]string      `protobuf:"bytes,6,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	IsolationMode         *HarnessIsolationMode  `protobuf:"varint,7,opt,name=isolation_mode,json=isolationMode,proto3,enum=verdor.core.v1.HarnessIsolationMode,oneof" json:"isolation_mode,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -1523,6 +1532,13 @@ func (x *UpdateHarnessConfigRequest) GetOptions() map[string]string {
 		return x.Options
 	}
 	return nil
+}
+
+func (x *UpdateHarnessConfigRequest) GetIsolationMode() HarnessIsolationMode {
+	if x != nil && x.IsolationMode != nil {
+		return *x.IsolationMode
+	}
+	return HarnessIsolationMode_HARNESS_ISOLATION_MODE_UNSPECIFIED
 }
 
 type UpdateHarnessConfigResponse struct {
@@ -1916,7 +1932,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x0fauth_configured\x18\x04 \x01(\bR\x0eauthConfigured\x12\x1b\n" +
 	"\tauth_type\x18\x05 \x01(\tR\bauthType\x12/\n" +
 	"\x14auth_expires_unix_ms\x18\x06 \x01(\x03R\x11authExpiresUnixMs\x127\n" +
-	"\x06models\x18\a \x03(\v2\x1f.verdor.core.v1.ModelDefinitionR\x06models\"\xef\x02\n" +
+	"\x06models\x18\a \x03(\v2\x1f.verdor.core.v1.ModelDefinitionR\x06models\"\xbc\x03\n" +
 	"\x14HarnessConfigSummary\x12/\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\x04kind\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\x12\x1f\n" +
@@ -1924,7 +1940,8 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"binaryPath\x126\n" +
 	"\x17default_permission_mode\x18\x04 \x01(\tR\x15defaultPermissionMode\x12*\n" +
 	"\x11inject_verdor_api\x18\x05 \x01(\bR\x0finjectVerdorApi\x12K\n" +
-	"\aoptions\x18\x06 \x03(\v21.verdor.core.v1.HarnessConfigSummary.OptionsEntryR\aoptions\x1a:\n" +
+	"\aoptions\x18\x06 \x03(\v21.verdor.core.v1.HarnessConfigSummary.OptionsEntryR\aoptions\x12K\n" +
+	"\x0eisolation_mode\x18\a \x01(\x0e2$.verdor.core.v1.HarnessIsolationModeR\risolationMode\x1a:\n" +
 	"\fOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x19\n" +
@@ -2024,7 +2041,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"last_error\x18\x06 \x01(\tR\tlastError\"\x17\n" +
 	"\x15ListMcpServersRequest\"T\n" +
 	"\x16ListMcpServersResponse\x12:\n" +
-	"\aservers\x18\x01 \x03(\v2 .verdor.core.v1.McpServerSummaryR\aservers\"\xdd\x03\n" +
+	"\aservers\x18\x01 \x03(\v2 .verdor.core.v1.McpServerSummaryR\aservers\"\xc2\x04\n" +
 	"\x1aUpdateHarnessConfigRequest\x12/\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\x04kind\x12\x1d\n" +
 	"\aenabled\x18\x02 \x01(\bH\x00R\aenabled\x88\x01\x01\x12$\n" +
@@ -2032,7 +2049,8 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"binaryPath\x88\x01\x01\x12;\n" +
 	"\x17default_permission_mode\x18\x04 \x01(\tH\x02R\x15defaultPermissionMode\x88\x01\x01\x12/\n" +
 	"\x11inject_verdor_api\x18\x05 \x01(\bH\x03R\x0finjectVerdorApi\x88\x01\x01\x12Q\n" +
-	"\aoptions\x18\x06 \x03(\v27.verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntryR\aoptions\x1a:\n" +
+	"\aoptions\x18\x06 \x03(\v27.verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntryR\aoptions\x12P\n" +
+	"\x0eisolation_mode\x18\a \x01(\x0e2$.verdor.core.v1.HarnessIsolationModeH\x04R\risolationMode\x88\x01\x01\x1a:\n" +
 	"\fOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\n" +
@@ -2040,7 +2058,8 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\b_enabledB\x0e\n" +
 	"\f_binary_pathB\x1a\n" +
 	"\x18_default_permission_modeB\x14\n" +
-	"\x12_inject_verdor_api\"]\n" +
+	"\x12_inject_verdor_apiB\x11\n" +
+	"\x0f_isolation_mode\"]\n" +
 	"\x1bUpdateHarnessConfigResponse\x12>\n" +
 	"\aharness\x18\x01 \x01(\v2$.verdor.core.v1.HarnessConfigSummaryR\aharness\"\x14\n" +
 	"\x12GetIdentityRequest\"\x8f\x02\n" +
@@ -2128,55 +2147,58 @@ var file_verdor_core_v1_config_proto_goTypes = []any{
 	nil,                                    // 30: verdor.core.v1.OAuthAuthInput.ExtraEntry
 	nil,                                    // 31: verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
 	(HarnessKind)(0),                       // 32: verdor.core.v1.HarnessKind
-	(*InstructionSnapshotMeta)(nil),        // 33: verdor.core.v1.InstructionSnapshotMeta
-	(InstructionSource)(0),                 // 34: verdor.core.v1.InstructionSource
+	(HarnessIsolationMode)(0),              // 33: verdor.core.v1.HarnessIsolationMode
+	(*InstructionSnapshotMeta)(nil),        // 34: verdor.core.v1.InstructionSnapshotMeta
+	(InstructionSource)(0),                 // 35: verdor.core.v1.InstructionSource
 }
 var file_verdor_core_v1_config_proto_depIdxs = []int32{
 	0,  // 0: verdor.core.v1.ModelDefinition.cost:type_name -> verdor.core.v1.ModelCostConfig
 	1,  // 1: verdor.core.v1.ModelProviderSummary.models:type_name -> verdor.core.v1.ModelDefinition
 	32, // 2: verdor.core.v1.HarnessConfigSummary.kind:type_name -> verdor.core.v1.HarnessKind
 	28, // 3: verdor.core.v1.HarnessConfigSummary.options:type_name -> verdor.core.v1.HarnessConfigSummary.OptionsEntry
-	2,  // 4: verdor.core.v1.GetConfigSummaryResponse.providers:type_name -> verdor.core.v1.ModelProviderSummary
-	3,  // 5: verdor.core.v1.GetConfigSummaryResponse.harnesses:type_name -> verdor.core.v1.HarnessConfigSummary
-	33, // 6: verdor.core.v1.GetConfigSummaryResponse.global_instruction:type_name -> verdor.core.v1.InstructionSnapshotMeta
-	5,  // 7: verdor.core.v1.UpdateSettingsResponse.summary:type_name -> verdor.core.v1.GetConfigSummaryResponse
-	29, // 8: verdor.core.v1.UpsertModelProviderRequest.headers:type_name -> verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
-	1,  // 9: verdor.core.v1.UpsertModelProviderRequest.models:type_name -> verdor.core.v1.ModelDefinition
-	2,  // 10: verdor.core.v1.UpsertModelProviderResponse.provider:type_name -> verdor.core.v1.ModelProviderSummary
-	30, // 11: verdor.core.v1.OAuthAuthInput.extra:type_name -> verdor.core.v1.OAuthAuthInput.ExtraEntry
-	10, // 12: verdor.core.v1.SetProviderAuthRequest.api_key:type_name -> verdor.core.v1.ApiKeyAuthInput
-	11, // 13: verdor.core.v1.SetProviderAuthRequest.oauth:type_name -> verdor.core.v1.OAuthAuthInput
-	18, // 14: verdor.core.v1.ListMcpServersResponse.servers:type_name -> verdor.core.v1.McpServerSummary
-	32, // 15: verdor.core.v1.UpdateHarnessConfigRequest.kind:type_name -> verdor.core.v1.HarnessKind
-	31, // 16: verdor.core.v1.UpdateHarnessConfigRequest.options:type_name -> verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
-	3,  // 17: verdor.core.v1.UpdateHarnessConfigResponse.harness:type_name -> verdor.core.v1.HarnessConfigSummary
-	34, // 18: verdor.core.v1.GetDiagnosticsResponse.instruction_source:type_name -> verdor.core.v1.InstructionSource
-	25, // 19: verdor.core.v1.GetDiagnosticsResponse.checks:type_name -> verdor.core.v1.DiagnosticCheck
-	4,  // 20: verdor.core.v1.ConfigService.GetConfigSummary:input_type -> verdor.core.v1.GetConfigSummaryRequest
-	6,  // 21: verdor.core.v1.ConfigService.UpdateSettings:input_type -> verdor.core.v1.UpdateSettingsRequest
-	8,  // 22: verdor.core.v1.ConfigService.UpsertModelProvider:input_type -> verdor.core.v1.UpsertModelProviderRequest
-	12, // 23: verdor.core.v1.ConfigService.SetProviderAuth:input_type -> verdor.core.v1.SetProviderAuthRequest
-	14, // 24: verdor.core.v1.ConfigService.DeleteProviderAuth:input_type -> verdor.core.v1.DeleteProviderAuthRequest
-	16, // 25: verdor.core.v1.ConfigService.TestProviderConnection:input_type -> verdor.core.v1.TestProviderConnectionRequest
-	19, // 26: verdor.core.v1.ConfigService.ListMcpServers:input_type -> verdor.core.v1.ListMcpServersRequest
-	21, // 27: verdor.core.v1.ConfigService.UpdateHarnessConfig:input_type -> verdor.core.v1.UpdateHarnessConfigRequest
-	23, // 28: verdor.core.v1.ConfigService.GetIdentity:input_type -> verdor.core.v1.GetIdentityRequest
-	26, // 29: verdor.core.v1.ConfigService.GetDiagnostics:input_type -> verdor.core.v1.GetDiagnosticsRequest
-	5,  // 30: verdor.core.v1.ConfigService.GetConfigSummary:output_type -> verdor.core.v1.GetConfigSummaryResponse
-	7,  // 31: verdor.core.v1.ConfigService.UpdateSettings:output_type -> verdor.core.v1.UpdateSettingsResponse
-	9,  // 32: verdor.core.v1.ConfigService.UpsertModelProvider:output_type -> verdor.core.v1.UpsertModelProviderResponse
-	13, // 33: verdor.core.v1.ConfigService.SetProviderAuth:output_type -> verdor.core.v1.SetProviderAuthResponse
-	15, // 34: verdor.core.v1.ConfigService.DeleteProviderAuth:output_type -> verdor.core.v1.DeleteProviderAuthResponse
-	17, // 35: verdor.core.v1.ConfigService.TestProviderConnection:output_type -> verdor.core.v1.TestProviderConnectionResponse
-	20, // 36: verdor.core.v1.ConfigService.ListMcpServers:output_type -> verdor.core.v1.ListMcpServersResponse
-	22, // 37: verdor.core.v1.ConfigService.UpdateHarnessConfig:output_type -> verdor.core.v1.UpdateHarnessConfigResponse
-	24, // 38: verdor.core.v1.ConfigService.GetIdentity:output_type -> verdor.core.v1.GetIdentityResponse
-	27, // 39: verdor.core.v1.ConfigService.GetDiagnostics:output_type -> verdor.core.v1.GetDiagnosticsResponse
-	30, // [30:40] is the sub-list for method output_type
-	20, // [20:30] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	33, // 4: verdor.core.v1.HarnessConfigSummary.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
+	2,  // 5: verdor.core.v1.GetConfigSummaryResponse.providers:type_name -> verdor.core.v1.ModelProviderSummary
+	3,  // 6: verdor.core.v1.GetConfigSummaryResponse.harnesses:type_name -> verdor.core.v1.HarnessConfigSummary
+	34, // 7: verdor.core.v1.GetConfigSummaryResponse.global_instruction:type_name -> verdor.core.v1.InstructionSnapshotMeta
+	5,  // 8: verdor.core.v1.UpdateSettingsResponse.summary:type_name -> verdor.core.v1.GetConfigSummaryResponse
+	29, // 9: verdor.core.v1.UpsertModelProviderRequest.headers:type_name -> verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
+	1,  // 10: verdor.core.v1.UpsertModelProviderRequest.models:type_name -> verdor.core.v1.ModelDefinition
+	2,  // 11: verdor.core.v1.UpsertModelProviderResponse.provider:type_name -> verdor.core.v1.ModelProviderSummary
+	30, // 12: verdor.core.v1.OAuthAuthInput.extra:type_name -> verdor.core.v1.OAuthAuthInput.ExtraEntry
+	10, // 13: verdor.core.v1.SetProviderAuthRequest.api_key:type_name -> verdor.core.v1.ApiKeyAuthInput
+	11, // 14: verdor.core.v1.SetProviderAuthRequest.oauth:type_name -> verdor.core.v1.OAuthAuthInput
+	18, // 15: verdor.core.v1.ListMcpServersResponse.servers:type_name -> verdor.core.v1.McpServerSummary
+	32, // 16: verdor.core.v1.UpdateHarnessConfigRequest.kind:type_name -> verdor.core.v1.HarnessKind
+	31, // 17: verdor.core.v1.UpdateHarnessConfigRequest.options:type_name -> verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
+	33, // 18: verdor.core.v1.UpdateHarnessConfigRequest.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
+	3,  // 19: verdor.core.v1.UpdateHarnessConfigResponse.harness:type_name -> verdor.core.v1.HarnessConfigSummary
+	35, // 20: verdor.core.v1.GetDiagnosticsResponse.instruction_source:type_name -> verdor.core.v1.InstructionSource
+	25, // 21: verdor.core.v1.GetDiagnosticsResponse.checks:type_name -> verdor.core.v1.DiagnosticCheck
+	4,  // 22: verdor.core.v1.ConfigService.GetConfigSummary:input_type -> verdor.core.v1.GetConfigSummaryRequest
+	6,  // 23: verdor.core.v1.ConfigService.UpdateSettings:input_type -> verdor.core.v1.UpdateSettingsRequest
+	8,  // 24: verdor.core.v1.ConfigService.UpsertModelProvider:input_type -> verdor.core.v1.UpsertModelProviderRequest
+	12, // 25: verdor.core.v1.ConfigService.SetProviderAuth:input_type -> verdor.core.v1.SetProviderAuthRequest
+	14, // 26: verdor.core.v1.ConfigService.DeleteProviderAuth:input_type -> verdor.core.v1.DeleteProviderAuthRequest
+	16, // 27: verdor.core.v1.ConfigService.TestProviderConnection:input_type -> verdor.core.v1.TestProviderConnectionRequest
+	19, // 28: verdor.core.v1.ConfigService.ListMcpServers:input_type -> verdor.core.v1.ListMcpServersRequest
+	21, // 29: verdor.core.v1.ConfigService.UpdateHarnessConfig:input_type -> verdor.core.v1.UpdateHarnessConfigRequest
+	23, // 30: verdor.core.v1.ConfigService.GetIdentity:input_type -> verdor.core.v1.GetIdentityRequest
+	26, // 31: verdor.core.v1.ConfigService.GetDiagnostics:input_type -> verdor.core.v1.GetDiagnosticsRequest
+	5,  // 32: verdor.core.v1.ConfigService.GetConfigSummary:output_type -> verdor.core.v1.GetConfigSummaryResponse
+	7,  // 33: verdor.core.v1.ConfigService.UpdateSettings:output_type -> verdor.core.v1.UpdateSettingsResponse
+	9,  // 34: verdor.core.v1.ConfigService.UpsertModelProvider:output_type -> verdor.core.v1.UpsertModelProviderResponse
+	13, // 35: verdor.core.v1.ConfigService.SetProviderAuth:output_type -> verdor.core.v1.SetProviderAuthResponse
+	15, // 36: verdor.core.v1.ConfigService.DeleteProviderAuth:output_type -> verdor.core.v1.DeleteProviderAuthResponse
+	17, // 37: verdor.core.v1.ConfigService.TestProviderConnection:output_type -> verdor.core.v1.TestProviderConnectionResponse
+	20, // 38: verdor.core.v1.ConfigService.ListMcpServers:output_type -> verdor.core.v1.ListMcpServersResponse
+	22, // 39: verdor.core.v1.ConfigService.UpdateHarnessConfig:output_type -> verdor.core.v1.UpdateHarnessConfigResponse
+	24, // 40: verdor.core.v1.ConfigService.GetIdentity:output_type -> verdor.core.v1.GetIdentityResponse
+	27, // 41: verdor.core.v1.ConfigService.GetDiagnostics:output_type -> verdor.core.v1.GetDiagnosticsResponse
+	32, // [32:42] is the sub-list for method output_type
+	22, // [22:32] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_config_proto_init() }

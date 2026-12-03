@@ -15,8 +15,9 @@
 //     [HarnessConfigPatch] 与统一管理接口 [ConfigManager]；
 //   - 会话与持久化：[SessionRecord]、[StoredEvent]、[StoredMessage]、[ApprovalRecord]、
 //     [CommitTurnParams]、[SessionSnapshotData] 与单拥有者存储接口 [Store]；
-//   - 插件与工作区：[PluginGrantRecord]、[PluginsConfig]、[PluginToolSpec]、
-//     [PluginToolRuntime] 与工作区管理接口 [WorkspaceManager]；
+//   - 插件、技能与网关：[PluginGrantRecord]、[PluginsConfig]、[PluginToolSpec]、
+//     [PluginToolRuntime]、[WorkspaceManager]、[SkillRecord]、[SkillRegistry]、
+//     [MCPBridgeSpec]、[MCPToolRouter] 与聚合网关接口 [MCPBridge]；
 //   - 执行引擎驱动：[OpenSessionOptions]、[TurnInput]、[TurnHandle]、[ApprovalDecision]、
 //     [CanonicalEvent] 与会话执行接口 [HarnessSession]、[HarnessProvider]。
 //

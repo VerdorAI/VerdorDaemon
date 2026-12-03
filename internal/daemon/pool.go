@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,12 +26,36 @@ func WithProjectManager(pm contracts.ProjectManager) PoolOption {
 	}
 }
 
+// WithSkillRegistry 注入多源动态 Skill 注册表，用于会话开局软链投射、聊中热开关与 Turn 增量索引。
+func WithSkillRegistry(reg contracts.SkillRegistry) PoolOption {
+	return func(p *DaemonCorePool) {
+		p.skills = reg
+	}
+}
+
+// WithMCPBridge 注入单进程 Loopback `verdor-mcp-bridge` 聚合网关，用于会话级一次性 Token 签发与吊销。
+func WithMCPBridge(bridge contracts.MCPBridge) PoolOption {
+	return func(p *DaemonCorePool) {
+		p.mcpBridge = bridge
+	}
+}
+
+// WithShimBinaryPath 覆盖向外部 ACP 注入 `stdio` shim 时使用的 `verdor` 可执行文件路径（默认 os.Executable）。
+func WithShimBinaryPath(path string) PoolOption {
+	return func(p *DaemonCorePool) {
+		p.shimBinaryPath = strings.TrimSpace(path)
+	}
+}
+
 // CorePoolConfig 定义构造 [DaemonCorePool] 所需的全部子系统依赖与运行参数。
 type CorePoolConfig struct {
 	Store             contracts.Store               // 持久化存储接口；为 nil 时仅保留内存态会话且禁用快照与重启恢复
 	Config            contracts.ConfigManager       // 配置管理器，用于读取默认模型与全局指令快照
 	Workspace         contracts.WorkspaceManager    // 工作区管理器，用于校验根目录与管理 Git Worktree
 	Projects          contracts.ProjectManager      // 虚拟项目与项目库管理器；为 nil 时保持存量单仓会话行为
+	Skills            contracts.SkillRegistry       // 动态 Skill 注册表；为 nil 时保留旧版静态工作区扫描行为
+	MCPBridge         contracts.MCPBridge           // 会话作用域 verdor-mcp-bridge 聚合网关；为 nil 时跳过网关 Token 签发
+	ShimBinaryPath    string                        // 可选的 `verdor mcp-bridge` shim 二进制路径覆盖；为空时默认取 os.Executable()
 	Harnesses         contracts.HarnessProvider     // Harness 执行引擎提供者，用于打开或恢复会话执行驱动
 	Plugins           contracts.PluginToolRuntime   // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
 	Background        *background.BackgroundManager // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
@@ -49,6 +75,9 @@ type DaemonCorePool struct {
 	config            contracts.ConfigManager       // 全局配置管理器
 	workspace         contracts.WorkspaceManager    // 工作区与 Git Worktree 管理器
 	projects          contracts.ProjectManager      // 虚拟项目与项目库管理器（受 mu 保护）
+	skills            contracts.SkillRegistry       // 多源动态 Skill 注册表（受 mu 保护）
+	mcpBridge         contracts.MCPBridge           // Loopback verdor-mcp-bridge 聚合网关（受 mu 保护）
+	shimBinaryPath    string                        // stdio shim 可执行文件路径覆盖（受 mu 保护）
 	harnesses         contracts.HarnessProvider     // Harness 执行引擎提供者
 	plugins           contracts.PluginToolRuntime   // 插件 AI 工具发现与执行运行时（受 mu 保护）
 	background        *background.BackgroundManager // 后台 PTY 进程管理器
@@ -58,11 +87,29 @@ type DaemonCorePool struct {
 	heartbeatInterval time.Duration                 // 订阅流保活心跳周期
 	subscriberBufSize int                           // 会话订阅者有界通道大小
 
-	mu               sync.RWMutex                            // 保护 actors 注册表、plugins、projects 与 closed 状态
-	actors           map[string]*SessionActor                // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
-	closed           bool                                    // 标记池是否已进入关闭状态
-	mountApprovalsMu sync.Mutex                              // 保护内置 request_project_mount 待审批调用表
-	mountApprovals   map[string]*pendingProjectMountApproval // 按 approvalID 索引的待裁决挂载工具调用
+	mu                sync.RWMutex                            // 保护 actors、openingSessions、restoring、plugins、projects、skills、mcpBridge 与 closed 状态
+	actors            map[string]*SessionActor                // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
+	openingSessions   map[string]openingSessionContext        // 建会握手期只读上下文表（供 ACP session/new 回调查询）
+	restoring         map[string]*restoreActorCall            // 按 sessionID 单飞协调历史会话恢复，避免并发重复签发/吊销 Token
+	closed            bool                                    // 标记池是否已进入关闭状态
+	mountApprovalsMu  sync.Mutex                              // 保护内置 request_project_mount 待审批调用表
+	mountApprovals    map[string]*pendingProjectMountApproval // 按 approvalID 索引的待裁决挂载工具调用
+	pluginApprovalsMu sync.Mutex                              // 保护经 MCP Bridge 调用的需审批插件工具等待表
+	pluginApprovals   map[string]*pendingPluginToolApproval   // 按 approvalID 索引的待裁决插件工具调用
+	extMCPApprovalsMu sync.Mutex                              // 保护经 MCP Bridge 调用的托管外部 MCP 工具审批等待表
+	extMCPApprovals   map[string]*pendingExternalMCPApproval  // 按 approvalID 索引的待裁决外部 MCP 工具调用
+}
+
+type openingSessionContext struct {
+	projectID     string
+	workspaceRoot string
+	projectionDir string
+}
+
+type restoreActorCall struct {
+	done  chan struct{}
+	actor *SessionActor
+	err   error
 }
 
 // NewDaemonCorePool 根据 cfg 与可选的 [PoolOption] 创建并初始化一个 [DaemonCorePool] 实例。
@@ -80,6 +127,9 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		config:            cfg.Config,
 		workspace:         cfg.Workspace,
 		projects:          cfg.Projects,
+		skills:            cfg.Skills,
+		mcpBridge:         cfg.MCPBridge,
+		shimBinaryPath:    strings.TrimSpace(cfg.ShimBinaryPath),
 		harnesses:         cfg.Harnesses,
 		plugins:           cfg.Plugins,
 		background:        cfg.Background,
@@ -89,7 +139,11 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		heartbeatInterval: cfg.HeartbeatInterval,
 		subscriberBufSize: cfg.SubscriberBufSize,
 		actors:            make(map[string]*SessionActor),
+		openingSessions:   make(map[string]openingSessionContext),
+		restoring:         make(map[string]*restoreActorCall),
 		mountApprovals:    make(map[string]*pendingProjectMountApproval),
+		pluginApprovals:   make(map[string]*pendingPluginToolApproval),
+		extMCPApprovals:   make(map[string]*pendingExternalMCPApproval),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -127,6 +181,54 @@ func (p *DaemonCorePool) SetProjectManager(pm contracts.ProjectManager) {
 	if pm != nil {
 		pm.SetActiveWriteChecker(p.HasActiveWriteOnProject)
 	}
+}
+
+// SetSkillRegistry 动态挂载或替换多源动态 Skill 注册表。
+func (p *DaemonCorePool) SetSkillRegistry(reg contracts.SkillRegistry) {
+	p.mu.Lock()
+	p.skills = reg
+	p.mu.Unlock()
+}
+
+// SkillRegistry 返回当前池挂载的 [contracts.SkillRegistry]；未配置时返回 nil。
+func (p *DaemonCorePool) SkillRegistry() contracts.SkillRegistry {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.skills
+}
+
+// SetMCPBridge 动态挂载或替换会话作用域 `verdor-mcp-bridge` 聚合网关。
+func (p *DaemonCorePool) SetMCPBridge(bridge contracts.MCPBridge) {
+	p.mu.Lock()
+	p.mcpBridge = bridge
+	p.mu.Unlock()
+}
+
+// MCPBridge 返回当前池挂载的 [contracts.MCPBridge]；未配置时返回 nil。
+func (p *DaemonCorePool) MCPBridge() contracts.MCPBridge {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.mcpBridge
+}
+
+// SetShimBinaryPath 设置向外部 ACP 注入 stdio shim 时使用的 `verdor` 可执行文件路径。
+func (p *DaemonCorePool) SetShimBinaryPath(path string) {
+	p.mu.Lock()
+	p.shimBinaryPath = strings.TrimSpace(path)
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) resolveShimBinaryPath() string {
+	p.mu.RLock()
+	override := p.shimBinaryPath
+	p.mu.RUnlock()
+	if override != "" {
+		return override
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		return exe
+	}
+	return "verdor"
 }
 
 // HasActiveWriteOnProject 检查绑定到指定 projectID 的任一活跃 [SessionActor] 是否存在进行中的 Turn。
@@ -201,6 +303,21 @@ func (p *DaemonCorePool) NotifyProjectTopologyChanged(projectID, summary string)
 		a.QueueTopologyUpdate(summary, latest)
 	}
 
+	// 联动动态 Skill 注册表：失效该项目发现缓存，刷新活跃会话 Skill 差集与通道 A 软链投射。
+	if reg := p.SkillRegistry(); reg != nil {
+		reg.InvalidateProject(projectID)
+		projDir := ""
+		if latest != nil && latest.Project != nil {
+			projDir = latest.Project.ProjectionDir
+		}
+		for _, a := range actors {
+			_, _ = reg.ResolveSessionSkills(context.Background(), a.sessionID, projectID, a.WorkspaceRoot())
+			if projDir != "" {
+				_, _ = reg.ProjectSessionSkills(context.Background(), a.sessionID, projectID, projDir)
+			}
+		}
+	}
+
 	if latest != nil && p.store != nil {
 		p.refreshStoredSessionsForProject(context.Background(), projectID, latest)
 	}
@@ -262,11 +379,30 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 	p.mu.Unlock()
 
 	p.cancelAllPendingMountApprovals()
+	p.cancelAllPendingPluginApprovals()
+	p.cancelAllPendingExternalMCPApprovals()
+
+	bridge := p.MCPBridge()
+	skills := p.SkillRegistry()
+	cleanedProjDirs := make(map[string]struct{})
 
 	var errs []error
 	for _, a := range actors {
 		if err := a.Close(ctx); err != nil {
 			errs = append(errs, err)
+		}
+		if bridge != nil {
+			bridge.RevokeSession(a.sessionID)
+		}
+		if skills != nil {
+			projDir := ""
+			if pd := a.currentProjectionDir(); pd != "" {
+				if _, already := cleanedProjDirs[pd]; !already {
+					cleanedProjDirs[pd] = struct{}{}
+					projDir = pd
+				}
+			}
+			_ = skills.CleanupSessionSkills(ctx, a.sessionID, projDir)
 		}
 	}
 	if p.background != nil {
@@ -331,17 +467,62 @@ func (p *DaemonCorePool) refreshStoredSessionsForProject(ctx context.Context, pr
 }
 
 func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string) (*SessionActor, error) {
-	p.mu.RLock()
-	if p.closed {
+	for {
+		p.mu.RLock()
+		if p.closed {
+			p.mu.RUnlock()
+			return nil, status.Error(codes.Unavailable, "daemon shutting down")
+		}
+		if actor, ok := p.actors[sessionID]; ok {
+			p.mu.RUnlock()
+			return actor, nil
+		}
 		p.mu.RUnlock()
-		return nil, status.Error(codes.Unavailable, "daemon shutting down")
-	}
-	if actor, ok := p.actors[sessionID]; ok {
-		p.mu.RUnlock()
-		return actor, nil
-	}
-	p.mu.RUnlock()
 
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, status.Error(codes.Unavailable, "daemon shutting down")
+		}
+		if actor, ok := p.actors[sessionID]; ok {
+			p.mu.Unlock()
+			return actor, nil
+		}
+		if p.restoring == nil {
+			p.restoring = make(map[string]*restoreActorCall)
+		}
+		if call, inflight := p.restoring[sessionID]; inflight {
+			p.mu.Unlock()
+			select {
+			case <-call.done:
+				if call.err != nil {
+					return nil, call.err
+				}
+				if call.actor != nil {
+					return call.actor, nil
+				}
+				continue
+			case <-ctx.Done():
+				return nil, mapDomainError(ctx.Err())
+			}
+		}
+		call := &restoreActorCall{done: make(chan struct{})}
+		p.restoring[sessionID] = call
+		p.mu.Unlock()
+
+		actor, err := p.restoreActorSingleflight(ctx, sessionID)
+
+		p.mu.Lock()
+		delete(p.restoring, sessionID)
+		call.actor = actor
+		call.err = err
+		close(call.done)
+		p.mu.Unlock()
+		return actor, err
+	}
+}
+
+func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID string) (*SessionActor, error) {
 	if p.store == nil {
 		return nil, status.Errorf(codes.NotFound, "session %q not found", sessionID)
 	}
@@ -371,7 +552,15 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 	}
 
 	var hSess contracts.HarnessSession
+	var mcpSpec *contracts.MCPBridgeSpec
 	if p.harnesses != nil {
+		p.prepareSessionSkills(ctx, rec.SessionID, rec.ProjectID, rec.WorkspaceRoot, projectionDir)
+		isolationMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind)
+		mcpSpec, err = p.issueMCPBridgeForSession(rec.SessionID)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+
 		pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm)
 		hSess, err = p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
 			SessionID:              rec.SessionID,
@@ -387,8 +576,11 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 			SandboxAllowedPaths:    sandboxPaths,
 			PluginTools:            pluginTools,
 			PluginRuntime:          pluginRT,
+			IsolationMode:          isolationMode,
+			MCPBridge:              mcpSpec,
 		})
 		if err != nil {
+			p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)
 			return nil, mapDomainError(err)
 		}
 		if rec.HarnessCapabilities == nil {
@@ -402,6 +594,7 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 		if hSess != nil {
 			_ = hSess.Close(ctx)
 		}
+		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)
 		return nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
 	if existing, ok := p.actors[sessionID]; ok {
@@ -409,12 +602,14 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 		if hSess != nil {
 			_ = hSess.Close(ctx)
 		}
+		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)
 		return existing, nil
 	}
 
 	if projectionDir == "" && projDetails != nil && projDetails.Project != nil {
 		projectionDir = projDetails.Project.ProjectionDir
 	}
+	// 注意：此处已持有 p.mu.Lock()，直接读取 p.skills 绝不重入 p.SkillRegistry()（避免自身死锁）。
 	actor := NewSessionActor(SessionActorConfig{
 		Session:                rec,
 		Harness:                hSess,
@@ -422,8 +617,9 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 		Approvals:              p.approvals,
 		NoticeBus:              p.noticeBus,
 		Projects:               pm,
+		Skills:                 p.skills,
 		ProjectionDir:          projectionDir,
-		OnResolveMountApproval: p.resolveProjectMountApproval,
+		OnResolveMountApproval: p.resolveExternalToolApproval,
 		DaemonEpoch:            p.daemonEpoch,
 		HeartbeatInterval:      p.heartbeatInterval,
 		SubscriberBufSize:      p.subscriberBufSize,
@@ -431,4 +627,19 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 	p.actors[sessionID] = actor
 	p.mu.Unlock()
 	return actor, nil
+}
+
+func (p *DaemonCorePool) revokeMCPBridgeTokenIfMatch(sessionID string, spec *contracts.MCPBridgeSpec) {
+	if spec == nil {
+		return
+	}
+	b := p.MCPBridge()
+	if b == nil {
+		return
+	}
+	if matcher, ok := b.(interface{ RevokeSessionIfMatch(sessionID, token string) bool }); ok && spec.Token != "" {
+		matcher.RevokeSessionIfMatch(sessionID, spec.Token)
+		return
+	}
+	b.RevokeSession(sessionID)
 }

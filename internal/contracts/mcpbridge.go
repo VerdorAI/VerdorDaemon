@@ -1,0 +1,113 @@
+package contracts
+
+import "context"
+
+// ==============================
+// verdor-mcp-bridge 网关标识与环境变量常量
+// ==============================
+
+// 网关默认服务名称与 stdio shim 环境变量键名（Token 严禁暴露在进程命令行参数中）。
+const (
+	// DefaultMCPBridgeServerName 注入外部 ACP McpServers 列表时的唯一托管服务名称。
+	DefaultMCPBridgeServerName = "verdor-core"
+	// EnvMCPBridgeEndpoint 向 `verdor mcp-bridge` stdio shim 传递网关本地 HTTP 端点的环境变量键名。
+	EnvMCPBridgeEndpoint = "VERDOR_MCP_ENDPOINT"
+	// EnvMCPBridgeToken 向 `verdor mcp-bridge` stdio shim 传递会话一次性 Bearer Token 的环境变量键名。
+	EnvMCPBridgeToken = "VERDOR_MCP_TOKEN"
+	// EnvMCPBridgeSessionID 向 `verdor mcp-bridge` stdio shim 传递只读诊断会话标识的环境变量键名。
+	EnvMCPBridgeSessionID = "VERDOR_MCP_SESSION_ID"
+)
+
+// ==============================
+// 会话网关规格、Token 与工具路由数据结构
+// ==============================
+
+// MCPBridgeSpec 描述注入到单个外部 Harness 会话的 `verdor-mcp-bridge` 连接规格与 shim 启动参数。
+type MCPBridgeSpec struct {
+	EndpointURL string            // 仅绑定 127.0.0.1 的网关 Streamable HTTP/SSE 端点 URL
+	Token       string            // 绑定至 SessionID 的高熵一次性 Bearer Token（会话关闭即吊销）
+	SessionID   string            // 网关侧签发并不可伪造绑定的受管会话 ID
+	ServerName  string            // 注入 ACP McpServers 时使用的逻辑名称（默认 "verdor-core"）
+	ShimCommand string            // 兼容旧版仅支持 stdio MCP 客户端的 shim 可执行文件路径
+	ShimArgs    []string          // 启动 stdio shim 的参数切片（严禁包含明文 Token）
+	ShimEnv     map[string]string // 启动 stdio shim 时注入的环境变量（含端点与 Token）
+}
+
+// SessionMCPToken 记录由网关签发的会话级一次性高熵令牌及其关联会话标识。
+type SessionMCPToken struct {
+	SessionID    string // 绑定的真实受管会话 ID
+	Token        string // 高熵 Bearer Token 明文（仅驻留内存并在会话关闭时吊销）
+	IssuedUnixMs int64  // 签发时的 Unix 毫秒时间戳
+}
+
+// MCPToolDefinition 描述经过聚合路由层暴露给外部 Harness 的单个标准 MCP 工具元信息。
+type MCPToolDefinition struct {
+	Name             string // 工具名称（如 verdor_read_skill、request_project_mount、plugin__<id>__<tool>、mcp__<srv>__<tool>）
+	Description      string // 提供给模型理解的工具功能描述
+	InputSchemaJSON  string // 工具入参的 JSON Schema 字符串
+	RequiresApproval bool   // 标识调用前是否必须经 ApprovalBroker 触发人工审批
+	Source           string // 工具来源分类："builtin" | "plugin" | "external_mcp"
+}
+
+// MCPToolCallRequest 封装经网关鉴权后转发至路由器的单次工具调用请求。
+// SessionID 必须来自 Token 查表结果，绝不信任模型入参自报。
+type MCPToolCallRequest struct {
+	SessionID     string // 经网关 Token 鉴权解析出的真实会话 ID
+	ToolName      string // 目标工具限定名
+	ArgumentsJSON string // 模型传入的 JSON 对象参数字符串
+}
+
+// MCPToolCallResult 表示路由器执行单次 MCP 工具调用后返回的标准文本载荷。
+type MCPToolCallResult struct {
+	Content string // 工具返回文本或 JSON 序列化结果
+	IsError bool   // 工具执行失败或被拒绝时为 true
+}
+
+// MCPToolFilterFunc 为会话级动态工具过滤钩子（预留给 plan/0009 按 SubSession 派生深度裁剪工具清单）。
+type MCPToolFilterFunc func(ctx context.Context, sessionID string, tools []MCPToolDefinition) []MCPToolDefinition
+
+// ==============================
+// 聚合网关与工具路由契约接口
+// ==============================
+
+// MCPToolProvider 按会话作用域列举当前允许暴露的工具定义集合。
+type MCPToolProvider interface {
+	// ListTools 返回指定 sessionID 可见且经筛选的工具定义列表。
+	ListTools(ctx context.Context, sessionID string) ([]MCPToolDefinition, error)
+}
+
+// MCPToolExecutor 按会话作用域执行具体的工具调用（含内置工具、插件工具与托管外部 MCP）。
+type MCPToolExecutor interface {
+	// CallTool 在已鉴权的 req.SessionID 作用域内路由执行 req.ToolName 并返回标准结果。
+	CallTool(ctx context.Context, req MCPToolCallRequest) (MCPToolCallResult, error)
+}
+
+// MCPToolRouter 组合工具发现与工具执行能力，作为 [MCPBridge] 背后的统一业务路由器。
+type MCPToolRouter interface {
+	MCPToolProvider
+	MCPToolExecutor
+}
+
+// MCPBridge 定义单进程内嵌 Loopback `verdor-mcp-bridge` 聚合网关的生命周期与会话 Token 契约。
+type MCPBridge interface {
+	// EndpointURL 返回网关当前实际监听的 Loopback HTTP/SSE 端点 URL；尚未启动时返回空字符串。
+	EndpointURL() string
+
+	// IssueSession 为指定 sessionID 签发一次性高熵会话令牌并返回完整连接规格。
+	IssueSession(sessionID string) (MCPBridgeSpec, error)
+
+	// RevokeSession 立即吊销指定 sessionID 的会话令牌；重复调用应安全幂等。
+	RevokeSession(sessionID string)
+
+	// Authenticate 校验请求携带的 Bearer Token 是否有效，成功时返回其唯一绑定的 sessionID 与 true。
+	Authenticate(token string) (sessionID string, ok bool)
+
+	// SetToolFilter 注册或替换会话级动态工具过滤函数（nil 表示不做额外过滤）。
+	SetToolFilter(fn MCPToolFilterFunc)
+
+	// Start 在 127.0.0.1 随机端口启动内嵌 HTTP/SSE 网关服务。
+	Start(ctx context.Context) error
+
+	// Close 优雅关闭网关监听并吊销所有活动会话令牌。
+	Close(ctx context.Context) error
+}

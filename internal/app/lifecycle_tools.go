@@ -107,14 +107,51 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 }
 
 type runtimeCoreTool struct {
-	rt *Runtime // 关联的运行时实例，用于在 Stop 阶段按序释放核心资源
+	rt         *Runtime      // 关联的运行时实例，用于在 Stop 阶段按序释放核心资源
+	reapStopCh chan struct{} // 控制外部 MCP 闲置回收定时协程退出
+	reapDoneCh chan struct{} // 标识外部 MCP 闲置回收协程已退出
 }
 
-func (t *runtimeCoreTool) Start(_ context.Context) *apperr.Error {
+const defaultExternalMCPReapInterval = 2 * time.Minute
+
+func (t *runtimeCoreTool) Start(ctx context.Context) *apperr.Error {
+	if t.rt.mcpBridge != nil && t.rt.mcpBridge.EndpointURL() == "" {
+		if err := t.rt.mcpBridge.Start(ctx); err != nil {
+			return apperr.From(apperr.FrameworkInternalError, "start verdor-mcp-bridge failed", err)
+		}
+	}
+	if t.rt.externalMCPPool != nil {
+		t.reapStopCh = make(chan struct{})
+		t.reapDoneCh = make(chan struct{})
+		pool := t.rt.externalMCPPool
+		stopCh := t.reapStopCh
+		doneCh := t.reapDoneCh
+		guardCh := t.rt.stopGuard
+		go func() {
+			defer close(doneCh)
+			ticker := time.NewTicker(defaultExternalMCPReapInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopCh:
+					return
+				case <-guardCh:
+					return
+				case <-ticker.C:
+					pool.ReapIdle(context.Background())
+				}
+			}
+		}()
+	}
 	return nil
 }
 
 func (t *runtimeCoreTool) Stop(ctx context.Context) *apperr.Error {
+	if t.reapStopCh != nil {
+		close(t.reapStopCh)
+		<-t.reapDoneCh
+		t.reapStopCh = nil
+	}
 	var errs []error
 	if t.rt.pluginBroker != nil {
 		if err := t.rt.pluginBroker.Close(); err != nil {
@@ -123,6 +160,16 @@ func (t *runtimeCoreTool) Stop(ctx context.Context) *apperr.Error {
 	}
 	if t.rt.corePool != nil {
 		if err := t.rt.corePool.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if t.rt.mcpBridge != nil {
+		if err := t.rt.mcpBridge.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if t.rt.externalMCPPool != nil {
+		if err := t.rt.externalMCPPool.Close(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

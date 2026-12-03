@@ -15,6 +15,13 @@ enum HarnessKind {
   HARNESS_KIND_CODEX = 6;
 }
 
+// HarnessIsolationMode controls how an external harness isolates host global skills and MCP configs.
+enum HarnessIsolationMode {
+  HARNESS_ISOLATION_MODE_UNSPECIFIED = 0;
+  HARNESS_ISOLATION_MODE_VERDOR_MANAGED = 1;
+  HARNESS_ISOLATION_MODE_PASSTHROUGH = 2;
+}
+
 // HarnessCapabilities declares honest runtime capabilities of a harness.
 message HarnessCapabilities {
   bool supports_steer = 1;
@@ -25,6 +32,8 @@ message HarnessCapabilities {
   bool supports_session_resume = 6;
   bool supports_streaming = 7;
   bool supports_tool_approval = 8;
+  bool supports_skill_isolation = 9;
+  bool supports_mcp_override = 10;
 }
 
 // HarnessInfo describes an available or probed harness driver on this Daemon node.

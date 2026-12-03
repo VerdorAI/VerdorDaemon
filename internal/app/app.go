@@ -13,9 +13,11 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
+	"github.com/VerdorAI/VerdorDaemon/internal/mcpbridge"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
 	"github.com/VerdorAI/VerdorDaemon/internal/project"
+	"github.com/VerdorAI/VerdorDaemon/internal/skills"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
@@ -26,18 +28,61 @@ import (
 // 导出运行时配置、句柄与生命周期方法
 // ==============================
 
+// RuntimeOption 为 [NewRuntime] 提供可选的运行时契约注入钩子（如动态 Skill 注册表与 MCP Bridge 网关）。
+type RuntimeOption func(*RuntimeDeps)
+
+// WithSkillRegistry 向 [Runtime] 注入实现 [contracts.SkillRegistry] 的多源动态技能注册表。
+func WithSkillRegistry(reg contracts.SkillRegistry) RuntimeOption {
+	return func(d *RuntimeDeps) {
+		d.Skills = reg
+	}
+}
+
+// WithMCPBridge 向 [Runtime] 注入实现 [contracts.MCPBridge] 的会话作用域聚合网关实例。
+func WithMCPBridge(bridge contracts.MCPBridge) RuntimeOption {
+	return func(d *RuntimeDeps) {
+		d.MCPBridge = bridge
+	}
+}
+
+// WithShimBinaryPath 覆盖向外部 ACP 注入 stdio shim 时使用的 `verdor` 可执行文件路径。
+func WithShimBinaryPath(path string) RuntimeOption {
+	return func(d *RuntimeDeps) {
+		d.ShimBinaryPath = path
+	}
+}
+
+// MCPBridgeFactory 在 [Runtime.Run] 完成核心池与 [daemon.DaemonMCPToolAdapter] 装配后延迟构造 [contracts.MCPBridge]。
+type MCPBridgeFactory func(
+	ctx context.Context,
+	cfg contracts.ConfigManager,
+	skills contracts.SkillRegistry,
+	daemonAdapter contracts.MCPToolRouter,
+) (contracts.MCPBridge, error)
+
+// WithMCPBridgeFactory 注册在核心池装配完毕后构造并接入 [contracts.MCPBridge] 的工厂函数。
+func WithMCPBridgeFactory(fn MCPBridgeFactory) RuntimeOption {
+	return func(d *RuntimeDeps) {
+		d.MCPBridgeFactory = fn
+	}
+}
+
 // RuntimeDeps 提供构造 [Runtime] 所需的依赖注入契约集合。
 // 所有跨模块协作均通过 `internal/contracts` 接口进行类型约束。
 type RuntimeDeps struct {
-	Config        contracts.ConfigManager       // 必填，管理本地路径、主机身份、配置与 TLS 证书
-	Store         contracts.Store               // 可选（但持久化会话依赖），SQLite 单写入队列存储实例
-	Workspace     contracts.WorkspaceManager    // 可选，工作区校验、Git 与技能管理实例
-	Projects      contracts.ProjectManager      // 可选，虚拟项目空间与项目库白名单管理器；为 nil 且 Store 非空时自动构造
-	Harnesses     contracts.HarnessProvider     // 可选，多 Harness 探测与会话开启提供者
-	Supervisor    *supervisor.ProcessSupervisor // 可选，未注入时由 Runtime 按模式自行创建
-	Background    *background.BackgroundManager // 可选，未注入时由 Runtime 结合 NoticeBus 创建
-	DaemonEpoch   string                        // 可选启动代际标识；为空时自动生成 `epoch_<uuid>`
-	DaemonVersion string                        // 对外通告的守护进程版本号；为空时回退为 `"0.1.0-dev"`
+	Config           contracts.ConfigManager       // 必填，管理本地路径、主机身份、配置与 TLS 证书
+	Store            contracts.Store               // 可选（但持久化会话依赖），SQLite 单写入队列存储实例
+	Workspace        contracts.WorkspaceManager    // 可选，工作区校验、Git 与技能管理实例
+	Projects         contracts.ProjectManager      // 可选，虚拟项目空间与项目库白名单管理器；为 nil 且 Store 非空时自动构造
+	Skills           contracts.SkillRegistry       // 可选，多源动态 Skill 注册表与热投射引擎
+	MCPBridge        contracts.MCPBridge           // 可选，Loopback verdor-mcp-bridge 聚合网关实例
+	MCPBridgeFactory MCPBridgeFactory              // 可选，在 DaemonMCPToolAdapter 就绪后延迟构造 MCPBridge 的工厂
+	ShimBinaryPath   string                        // 可选，覆盖 stdio shim 可执行文件路径（默认 os.Executable）
+	Harnesses        contracts.HarnessProvider     // 可选，多 Harness 探测与会话开启提供者
+	Supervisor       *supervisor.ProcessSupervisor // 可选，未注入时由 Runtime 按模式自行创建
+	Background       *background.BackgroundManager // 可选，未注入时由 Runtime 结合 NoticeBus 创建
+	DaemonEpoch      string                        // 可选启动代际标识；为空时自动生成 `epoch_<uuid>`
+	DaemonVersion    string                        // 对外通告的守护进程版本号；为空时回退为 `"0.1.0-dev"`
 
 	HeartbeatInterval time.Duration // 通知总线与后台任务心跳间隔；零值采用下游默认值
 	SubscriberBufSize int           // 会话事件订阅缓冲容量；零值采用下游默认值
@@ -65,10 +110,14 @@ type Runtime struct {
 	app          *application.App              // 底层 bamboo-base 应用调度器
 	supervisor   *supervisor.ProcessSupervisor // 进程组隔离与回收监管器
 	background   *background.BackgroundManager // 后台进程与终端任务管理器
-	noticeBus    *daemon.NoticeBus             // 全局系统通知事件总线
-	projects     contracts.ProjectManager      // 虚拟项目空间与项目库白名单管理器
-	corePool     *daemon.DaemonCorePool        // 多会话 Actor 池核心调度器
-	pluginBroker *plugin.Broker                // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
+	noticeBus      *daemon.NoticeBus             // 全局系统通知事件总线
+	projects       contracts.ProjectManager      // 虚拟项目空间与项目库白名单管理器
+	skills          contracts.SkillRegistry      // 多源动态 Skill 注册表
+	mcpBridge       contracts.MCPBridge          // 会话作用域 verdor-mcp-bridge 聚合网关
+	externalMCPPool *mcpbridge.ExternalMCPPool   // 守护进程级外部 MCP 单例复用池
+	mcpToolAdapter  *daemon.DaemonMCPToolAdapter // 面向 MCPBridge 暴露 request_project_mount 与插件工具的适配器
+	corePool        *daemon.DaemonCorePool       // 多会话 Actor 池核心调度器
+	pluginBroker    *plugin.Broker               // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
 
 	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
 	directAddr string        // Direct TLS TCP 成功监听后的实际地址
@@ -82,7 +131,12 @@ type Runtime struct {
 // NewRuntime 校验必填依赖并构建一个尚未执行网络监听或锁获取的 [Runtime] 实例。
 // 当 deps.Config 为 nil 时返回包裹 [contracts.ErrConfigInvalid] 的错误；
 // 当启用 deps.Ephemeral 但 deps.SocketPath 为空时返回包裹 [contracts.ErrInvalidArgument] 的错误。
-func NewRuntime(deps RuntimeDeps) (*Runtime, error) {
+func NewRuntime(deps RuntimeDeps, opts ...RuntimeOption) (*Runtime, error) {
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&deps)
+		}
+	}
 	if deps.Config == nil {
 		return nil, fmt.Errorf("%w: ConfigManager is required", contracts.ErrConfigInvalid)
 	}
@@ -143,6 +197,21 @@ func (r *Runtime) CorePool() *daemon.DaemonCorePool {
 // Projects 返回初始化完成后的虚拟项目空间管理器 [contracts.ProjectManager]；在 [Runtime.Run] 初始化前或未配置 Store 时可能为 nil。
 func (r *Runtime) Projects() contracts.ProjectManager {
 	return r.projects
+}
+
+// Skills 返回注入的动态技能注册表 [contracts.SkillRegistry]；未配置时返回 nil。
+func (r *Runtime) Skills() contracts.SkillRegistry {
+	return r.skills
+}
+
+// MCPBridge 返回初始化完成后的 `verdor-mcp-bridge` 聚合网关实例；未配置时返回 nil。
+func (r *Runtime) MCPBridge() contracts.MCPBridge {
+	return r.mcpBridge
+}
+
+// MCPToolAdapter 返回绑定当前核心池的 [daemon.DaemonMCPToolAdapter]；在 [Runtime.Run] 初始化前可能为 nil。
+func (r *Runtime) MCPToolAdapter() *daemon.DaemonMCPToolAdapter {
+	return r.mcpToolAdapter
 }
 
 // Background 返回初始化完成后的后台任务管理器 [background.BackgroundManager]；在 [Runtime.Run] 初始化前可能为 nil。
@@ -296,9 +365,72 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		}
 	}
 
+	r.skills = r.deps.Skills
+	if r.skills == nil {
+		r.skills = skills.NewRegistry(skills.Options{
+			DaemonDir: paths.DaemonDir,
+			MountProvider: func(c context.Context, projectID string) ([]skills.MountSource, error) {
+				if projectMgr == nil || projectID == "" {
+					return nil, nil
+				}
+				details, pErr := projectMgr.GetProject(c, projectID)
+				if pErr != nil {
+					return nil, pErr
+				}
+				if details == nil {
+					return nil, nil
+				}
+				sources := make([]skills.MountSource, 0, len(details.Mounts))
+				for _, m := range details.Mounts {
+					if m == nil {
+						continue
+					}
+					rootPath := m.ActiveTargetPath
+					if rootPath == "" {
+						rootPath = m.OriginRootPath
+					}
+					sources = append(sources, skills.MountSource{
+						RepoID:     m.RepoID,
+						MountAlias: m.MountAlias,
+						RootPath:   rootPath,
+						Status:     m.Status,
+					})
+				}
+				return sources, nil
+			},
+			PluginProvider: func(c context.Context) ([]skills.PluginSkillSource, error) {
+				r.mu.RLock()
+				broker := r.pluginBroker
+				r.mu.RUnlock()
+				if broker == nil {
+					return nil, nil
+				}
+				dirs := broker.ListEnabledSkillDirs(c)
+				out := make([]skills.PluginSkillSource, 0, len(dirs))
+				for _, d := range dirs {
+					out = append(out, skills.PluginSkillSource{
+						PluginID:  d.PluginID,
+						SkillsDir: d.SkillsDir,
+					})
+				}
+				return out, nil
+			},
+		})
+	}
+	r.mcpBridge = r.deps.MCPBridge
+
 	var poolOpts []daemon.PoolOption
 	if projectMgr != nil {
 		poolOpts = append(poolOpts, daemon.WithProjectManager(projectMgr))
+	}
+	if r.skills != nil {
+		poolOpts = append(poolOpts, daemon.WithSkillRegistry(r.skills))
+	}
+	if r.mcpBridge != nil {
+		poolOpts = append(poolOpts, daemon.WithMCPBridge(r.mcpBridge))
+	}
+	if r.deps.ShimBinaryPath != "" {
+		poolOpts = append(poolOpts, daemon.WithShimBinaryPath(r.deps.ShimBinaryPath))
 	}
 	r.corePool = daemon.NewDaemonCorePool(daemon.CorePoolConfig{
 		Store:             r.deps.Store,
@@ -311,6 +443,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		HeartbeatInterval: r.deps.HeartbeatInterval,
 		SubscriberBufSize: r.deps.SubscriberBufSize,
 	}, poolOpts...)
+	r.mcpToolAdapter = daemon.NewDaemonMCPToolAdapter(r.corePool)
 
 	wsServer := r.deps.WorkspaceServer
 	if wsServer == nil {
@@ -334,10 +467,32 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			SocketDir:     paths.StateDir,
 			HostVersion:   r.deps.DaemonVersion,
 		})
+		r.mu.Lock()
 		r.pluginBroker = broker
+		r.mu.Unlock()
 		r.corePool.SetPluginRuntime(broker)
 		previewSvc := preview.NewService(preview.WithPluginResolver(broker))
 		pluginServer = daemon.NewPluginServerWithRuntime(previewSvc, broker)
+	}
+
+	if r.mcpBridge == nil {
+		if r.deps.MCPBridgeFactory != nil {
+			bridge, bErr := r.deps.MCPBridgeFactory(ctx, r.deps.Config, r.skills, r.mcpToolAdapter)
+			if bErr != nil {
+				return fmt.Errorf("app: initialize mcp bridge: %w", bErr)
+			}
+			r.mcpBridge = bridge
+		} else {
+			bridge, extPool, bErr := r.buildDefaultMCPBridge()
+			if bErr != nil {
+				return fmt.Errorf("app: build default mcp bridge: %w", bErr)
+			}
+			r.externalMCPPool = extPool
+			r.mcpBridge = bridge
+		}
+		if r.mcpBridge != nil {
+			r.corePool.SetMCPBridge(r.mcpBridge)
+		}
 	}
 
 	svcs := transport.Services{
@@ -391,8 +546,93 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 }
 
 // ==============================
-// 私有临时边车父进程守卫
+// 私有默认 MCP Bridge 装配与临时边车父进程守卫
 // ==============================
+
+func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.ExternalMCPPool, error) {
+	router := mcpbridge.NewRouter()
+
+	if r.skills != nil {
+		skillProv, err := mcpbridge.NewSkillToolProvider(r.skills, func(c context.Context, sessionID string) (mcpbridge.SessionSkillContext, error) {
+			if r.corePool == nil {
+				return mcpbridge.SessionSkillContext{}, nil
+			}
+			projID, wsRoot, _, rErr := r.corePool.ResolveSessionSkillContext(c, sessionID)
+			if rErr != nil {
+				return mcpbridge.SessionSkillContext{}, rErr
+			}
+			return mcpbridge.SessionSkillContext{
+				ProjectID:     projID,
+				WorkspaceRoot: wsRoot,
+			}, nil
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
+			Name:     "skills",
+			Provider: skillProv,
+			Executor: skillProv,
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if r.mcpToolAdapter != nil {
+		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
+			Name:     "daemon",
+			Provider: r.mcpToolAdapter,
+			Executor: r.mcpToolAdapter,
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	approvalHook := mcpbridge.ToolApprovalHook(func(c context.Context, req contracts.MCPToolCallRequest, def contracts.MCPToolDefinition) (bool, string, error) {
+		if r.corePool == nil {
+			return false, "approval broker unavailable", nil
+		}
+		return r.corePool.AuthorizeExternalMCPTool(c, req, def)
+	})
+	extPool := mcpbridge.NewExternalMCPPool(mcpbridge.ExternalPoolOptions{
+		ConfigProvider: func(c context.Context) ([]contracts.McpServerConfig, error) {
+			if r.deps.Config == nil {
+				return nil, nil
+			}
+			return r.deps.Config.ListMcpServers(c)
+		},
+		// 遵守 ExternalPoolOptions 约定：仅使用池级 ApprovalHook 拦截 CallTool，不设 RequiresApproval=true 以避免与 Router 二次审批重复触发。
+		ApprovalHook: approvalHook,
+	})
+	if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
+		Name:     "external_mcp",
+		Prefix:   mcpbridge.ExternalMCPToolPrefix,
+		Provider: extPool,
+		Executor: extPool,
+	}); err != nil {
+		_ = extPool.Close(context.Background())
+		return nil, nil, err
+	}
+
+	shimCmd := r.deps.ShimBinaryPath
+	if shimCmd == "" {
+		if exe, err := os.Executable(); err == nil {
+			shimCmd = exe
+		}
+	}
+
+	srv, err := mcpbridge.NewServer(mcpbridge.ServerOptions{
+		Router:        router,
+		ServerName:    contracts.DefaultMCPBridgeServerName,
+		ServerVersion: r.deps.DaemonVersion,
+		ShimCommand:   shimCmd,
+	})
+	if err != nil {
+		_ = extPool.Close(context.Background())
+		return nil, nil, err
+	}
+	return srv, extPool, nil
+}
 
 func (r *Runtime) watchEphemeralParent() {
 	reader := r.deps.ParentWatchReader

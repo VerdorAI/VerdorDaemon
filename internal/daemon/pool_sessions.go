@@ -164,10 +164,38 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		}
 	}
 
+	// 建会握手期登记只读上下文，确保外部 ACP 在 session/new 回调 verdor-mcp-bridge tools/list 时可解析尚未落库的会话。
+	p.mu.Lock()
+	if p.openingSessions == nil {
+		p.openingSessions = make(map[string]openingSessionContext)
+	}
+	p.openingSessions[sessionID] = openingSessionContext{
+		projectID:     projectID,
+		workspaceRoot: wsRoot,
+		projectionDir: projectionDir,
+	}
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.openingSessions, sessionID)
+		p.mu.Unlock()
+	}()
+
+	p.prepareSessionSkills(ctx, sessionID, projectID, wsRoot, projectionDir)
+
 	var hSess contracts.HarnessSession
 	var caps *corev1.HarnessCapabilities
 	var extSessionID string
+	var mcpSpec *contracts.MCPBridgeSpec
 	if p.harnesses != nil {
+		isolationMode := p.resolveHarnessIsolationMode(ctx, harnessKind)
+		var bridgeErr error
+		mcpSpec, bridgeErr = p.issueMCPBridgeForSession(sessionID)
+		if bridgeErr != nil {
+			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
+			return nil, mapDomainError(bridgeErr)
+		}
+
 		pluginTools, pluginRT := p.composeSessionTools(ctx, wsRoot, pm)
 		var err error
 		hSess, err = p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
@@ -184,12 +212,24 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 			HarnessOptions:         req.GetHarnessOptions(),
 			PluginTools:            pluginTools,
 			PluginRuntime:          pluginRT,
+			IsolationMode:          isolationMode,
+			MCPBridge:              mcpSpec,
 		})
 		if err != nil {
+			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
 			return nil, mapDomainError(err)
 		}
 		caps = hSess.Capabilities()
 		extSessionID = hSess.ExternalSessionID()
+	} else {
+		// 即使未挂载真实 Harness（如单测场景），若已配置 MCPBridge 也照常签发会话令牌。
+		var bridgeErr error
+		mcpSpec, bridgeErr = p.issueMCPBridgeForSession(sessionID)
+		if bridgeErr != nil {
+			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
+			return nil, mapDomainError(bridgeErr)
+		}
+		_ = mcpSpec
 	}
 
 	nowMs := currentUnixMs()
@@ -217,6 +257,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 			if hSess != nil {
 				_ = hSess.Close(ctx)
 			}
+			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
 			return nil, mapDomainError(err)
 		}
 	}
@@ -228,8 +269,9 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		Approvals:              p.approvals,
 		NoticeBus:              p.noticeBus,
 		Projects:               pm,
+		Skills:                 p.SkillRegistry(),
 		ProjectionDir:          projectionDir,
-		OnResolveMountApproval: p.resolveProjectMountApproval,
+		OnResolveMountApproval: p.resolveExternalToolApproval,
 		DaemonEpoch:            p.daemonEpoch,
 		HeartbeatInterval:      p.heartbeatInterval,
 		SubscriberBufSize:      p.subscriberBufSize,
@@ -239,6 +281,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 	if p.closed {
 		p.mu.Unlock()
 		_ = actor.Close(ctx)
+		p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
 		return nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
 	p.actors[sessionID] = actor
@@ -404,13 +447,27 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 	delete(p.actors, sessionID)
 	p.mu.Unlock()
 
+	var projectID, projectionDir string
 	if actor != nil {
+		projectID = actor.ProjectID()
+		projectionDir = actor.currentProjectionDir()
 		_ = actor.Close(ctx)
+	}
+	if rec != nil {
+		if projectID == "" {
+			projectID = rec.ProjectID
+		}
+		if projectionDir == "" && projectID != "" {
+			projectionDir = rec.EffectiveCWD
+		}
 	}
 	if p.approvals != nil {
 		p.approvals.ClearSession(sessionID)
 	}
 	p.cancelSessionMountApprovals(sessionID)
+	p.cancelSessionPluginApprovals(sessionID)
+	p.cancelSessionExternalMCPApprovals(sessionID)
+	p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
 
 	// 2. 级联终止 TASK_SCOPE_SESSION 后台任务组（-pgid / Job Object），保留 TASK_SCOPE_WORKSPACE 用户终端。
 	var killedTasks uint32
@@ -506,9 +563,246 @@ func (p *DaemonCorePool) ListCommandsForSession(ctx context.Context, sessionID s
 	return ListSlashCommandsForCapabilities(actor.capabilities()), nil
 }
 
+// ResolveSessionSkillContext 根据 sessionID 解析该会话关联的虚拟项目 ID、工作区根目录与投影目录路径。
+// 若会话不存在则返回 [codes.NotFound]。
+func (p *DaemonCorePool) ResolveSessionSkillContext(ctx context.Context, sessionID string) (projectID, workspaceRoot, projectionDir string, err error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", "", "", status.Error(codes.InvalidArgument, "session_id is required")
+	}
+
+	p.mu.RLock()
+	actor := p.actors[sessionID]
+	opening, isOpening := p.openingSessions[sessionID]
+	p.mu.RUnlock()
+	if actor != nil {
+		projectID = actor.ProjectID()
+		workspaceRoot = actor.WorkspaceRoot()
+		projectionDir = actor.currentProjectionDir()
+		if projectID != "" && projectionDir == "" {
+			if pm := p.projectManager(); pm != nil {
+				if details, derr := pm.GetProject(ctx, projectID); derr == nil && details != nil && details.Project != nil {
+					projectionDir = details.Project.ProjectionDir
+				}
+			}
+		}
+		return projectID, workspaceRoot, projectionDir, nil
+	}
+	if isOpening {
+		return opening.projectID, opening.workspaceRoot, opening.projectionDir, nil
+	}
+
+	if p.store == nil {
+		return "", "", "", status.Errorf(codes.NotFound, "session %q not found", sessionID)
+	}
+	rec, err := p.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return "", "", "", mapDomainError(err)
+	}
+	projectID = rec.ProjectID
+	workspaceRoot = rec.WorkspaceRoot
+	if projectID != "" {
+		projectionDir = rec.EffectiveCWD
+		if pm := p.projectManager(); pm != nil {
+			if details, derr := pm.GetProject(ctx, projectID); derr == nil && details != nil && details.Project != nil && details.Project.ProjectionDir != "" {
+				projectionDir = details.Project.ProjectionDir
+			}
+		}
+	}
+	return projectID, workspaceRoot, projectionDir, nil
+}
+
+// UpdateSessionSkills 更新指定会话的动态 Skill 启停名单，并在绑定虚拟项目时立即同步刷新通道 A 软链投射。
+func (p *DaemonCorePool) UpdateSessionSkills(ctx context.Context, req *corev1.UpdateSessionSkillsRequest) (*corev1.UpdateSessionSkillsResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	reg := p.SkillRegistry()
+	if reg == nil {
+		return nil, status.Error(codes.Unimplemented, "skill registry unavailable")
+	}
+
+	sessionID := strings.TrimSpace(req.GetSessionId())
+	projectID, workspaceRoot, projectionDir, err := p.ResolveSessionSkillContext(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	type sessionSkillSnapshotter interface {
+		SnapshotSessionSkillState(sessionID string) (any, bool)
+		RestoreSessionSkillState(sessionID string, snap any, existed bool)
+	}
+	var (
+		snapshotter sessionSkillSnapshotter
+		prevSnap    any
+		prevExisted bool
+	)
+	if s, ok := reg.(sessionSkillSnapshotter); ok {
+		snapshotter = s
+		prevSnap, prevExisted = s.SnapshotSessionSkillState(sessionID)
+	}
+
+	active, err := reg.UpdateSessionSkills(
+		ctx,
+		sessionID,
+		projectID,
+		workspaceRoot,
+		req.GetEnabledSkillNames(),
+		req.GetDisabledSkillNames(),
+	)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if projectID != "" && projectionDir != "" {
+		if _, projErr := reg.ProjectSessionSkills(ctx, sessionID, projectID, projectionDir); projErr != nil {
+			if snapshotter != nil {
+				snapshotter.RestoreSessionSkillState(sessionID, prevSnap, prevExisted)
+			}
+			return nil, mapDomainError(projErr)
+		}
+	}
+	return &corev1.UpdateSessionSkillsResponse{
+		ActiveSkills: skillRecordsToProto(active),
+	}, nil
+}
+
 // ==============================
-// 私有会话创建与摘要富化辅助
+// 私有会话创建、隔离、网关与摘要富化辅助
 // ==============================
+
+func (p *DaemonCorePool) prepareSessionSkills(ctx context.Context, sessionID, projectID, workspaceRoot, projectionDir string) {
+	reg := p.SkillRegistry()
+	if reg == nil {
+		return
+	}
+	_, _ = reg.ResolveSessionSkills(ctx, sessionID, projectID, workspaceRoot)
+	if projectID != "" && projectionDir != "" {
+		_, _ = reg.ProjectSessionSkills(ctx, sessionID, projectID, projectionDir)
+	}
+}
+
+func (p *DaemonCorePool) cleanupSessionRuntime(ctx context.Context, sessionID, projectID, projectionDir string) {
+	if bridge := p.MCPBridge(); bridge != nil {
+		bridge.RevokeSession(sessionID)
+	}
+	if reg := p.SkillRegistry(); reg != nil {
+		hasSibling := projectID != "" && p.hasOtherActiveSessionOnProject(projectID, sessionID)
+		cleanupDir := ""
+		if projectID != "" && projectionDir != "" && !hasSibling {
+			cleanupDir = projectionDir
+		}
+		_ = reg.CleanupSessionSkills(ctx, sessionID, cleanupDir)
+		// 同项目仍有活跃兄弟会话时，按剩余兄弟会话并集刷新投影，保留其所需软链并摘除已无人引用的软链。
+		if hasSibling && projectionDir != "" {
+			if refresher, ok := reg.(interface {
+				RefreshProjectProjection(ctx context.Context, projectID, projectionDir string) error
+			}); ok {
+				_ = refresher.RefreshProjectProjection(ctx, projectID, projectionDir)
+			}
+		}
+	}
+}
+
+func (p *DaemonCorePool) hasOtherActiveSessionOnProject(projectID, excludeSessionID string) bool {
+	if projectID == "" {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for sid, a := range p.actors {
+		if a != nil && sid != excludeSessionID && a.ProjectID() == projectID {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *DaemonCorePool) resolveHarnessIsolationMode(ctx context.Context, kind corev1.HarnessKind) string {
+	if p.config == nil {
+		return contracts.HarnessIsolationModeVerdorManaged
+	}
+	settings, err := p.config.Settings(ctx)
+	if err != nil || settings == nil || len(settings.Harnesses) == 0 {
+		return contracts.HarnessIsolationModeVerdorManaged
+	}
+	key := harnessKindSettingsKey(kind)
+	if key == "" {
+		return contracts.HarnessIsolationModeVerdorManaged
+	}
+	if entry, ok := settings.Harnesses[key]; ok {
+		return contracts.NormalizeHarnessIsolationMode(entry.IsolationMode)
+	}
+	for k, entry := range settings.Harnesses {
+		if strings.EqualFold(strings.TrimSpace(k), key) {
+			return contracts.NormalizeHarnessIsolationMode(entry.IsolationMode)
+		}
+	}
+	return contracts.HarnessIsolationModeVerdorManaged
+}
+
+func harnessKindSettingsKey(kind corev1.HarnessKind) string {
+	switch kind {
+	case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
+		return "bamboo"
+	case corev1.HarnessKind_HARNESS_KIND_ACP:
+		return "acp"
+	case corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY:
+		return "antigravity"
+	case corev1.HarnessKind_HARNESS_KIND_PI:
+		return "pi"
+	case corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE:
+		return "claude_code"
+	case corev1.HarnessKind_HARNESS_KIND_CODEX:
+		return "codex"
+	default:
+		return ""
+	}
+}
+
+func (p *DaemonCorePool) issueMCPBridgeForSession(sessionID string) (*contracts.MCPBridgeSpec, error) {
+	bridge := p.MCPBridge()
+	if bridge == nil {
+		return nil, nil
+	}
+	spec, err := bridge.IssueSession(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(spec.ServerName) == "" {
+		spec.ServerName = contracts.DefaultMCPBridgeServerName
+	}
+	if strings.TrimSpace(spec.SessionID) == "" {
+		spec.SessionID = sessionID
+	}
+	if strings.TrimSpace(spec.EndpointURL) == "" {
+		spec.EndpointURL = strings.TrimSpace(bridge.EndpointURL())
+	}
+	if strings.TrimSpace(spec.ShimCommand) == "" {
+		spec.ShimCommand = p.resolveShimBinaryPath()
+	}
+	if len(spec.ShimArgs) == 0 {
+		spec.ShimArgs = []string{"mcp-bridge", "--session", sessionID}
+	}
+	if spec.ShimEnv == nil {
+		spec.ShimEnv = make(map[string]string, 3)
+	}
+	if spec.EndpointURL != "" {
+		spec.ShimEnv[contracts.EnvMCPBridgeEndpoint] = spec.EndpointURL
+	}
+	if spec.Token != "" {
+		spec.ShimEnv[contracts.EnvMCPBridgeToken] = spec.Token
+	}
+	spec.ShimEnv[contracts.EnvMCPBridgeSessionID] = sessionID
+	return &spec, nil
+}
+
+func skillRecordsToProto(records []contracts.SkillRecord) []*corev1.SkillInfo {
+	out := make([]*corev1.SkillInfo, 0, len(records))
+	for _, r := range records {
+		out = append(out, r.ToProto())
+	}
+	return out
+}
 
 func (p *DaemonCorePool) resolveLegacyWorkspaceRoot(ctx context.Context, rawWS string) (string, error) {
 	if p.workspace != nil {

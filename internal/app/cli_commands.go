@@ -1,11 +1,15 @@
 package app
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -437,4 +441,282 @@ func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) er
 	default:
 		return fmt.Errorf("unknown ctl command %q (expected status|stop|doctor|harnesses|identity)", sub)
 	}
+}
+
+// ==============================
+// mcp-bridge 轻量 stdio shim 子命令
+// ==============================
+
+const (
+	mcpBridgeReaderBufSize = 64 * 1024
+	mcpBridgeMaxReqBytes   = 4 * 1024 * 1024 // 单帧最大 4 MiB，防止畸形超长行导致 OOM
+	mcpBridgeMaxRespBytes  = 16 * 1024 * 1024
+	mcpBridgeHTTPTimeout   = 5 * time.Minute
+)
+
+// runMCPBridgeCmd 实现 `verdor mcp-bridge [--session <id>]` 轻量 stdio JSON-RPC 2.0 转发 shim。
+//
+// 安全约束：仅从环境变量 VERDOR_MCP_ENDPOINT 与 VERDOR_MCP_TOKEN 读取网关端点和一次性会话 Token，
+// 绝不接受通过命令行参数传入 Token（防止 ps 进程列表泄露）。
+func runMCPBridgeCmd(ctx context.Context, args []string, factory DependencyFactory) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fs := flag.NewFlagSet("mcp-bridge", flag.ContinueOnError)
+	fs.SetOutput(factory.stderr())
+	sessionFlag := fs.String("session", "", "optional diagnostic session id")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	_ = strings.TrimSpace(*sessionFlag)
+
+	endpoint := strings.TrimSpace(os.Getenv(contracts.EnvMCPBridgeEndpoint))
+	token := strings.TrimSpace(os.Getenv(contracts.EnvMCPBridgeToken))
+	if endpoint == "" || token == "" {
+		err := fmt.Errorf("mcp-bridge requires %s and %s environment variables", contracts.EnvMCPBridgeEndpoint, contracts.EnvMCPBridgeToken)
+		_, _ = fmt.Fprintln(factory.stderr(), err.Error())
+		return err
+	}
+
+	client := &http.Client{Timeout: mcpBridgeHTTPTimeout}
+	reader := bufio.NewReaderSize(factory.stdin(), mcpBridgeReaderBufSize)
+	stdout := factory.stdout()
+	stderr := factory.stderr()
+
+	for {
+		line, tooLarge, readErr := readBoundedMCPBridgeLine(reader, mcpBridgeMaxReqBytes)
+		if tooLarge {
+			reqID, _, _ := extractJSONRPCRequestID(line)
+			if wErr := writeJSONRPCErrorLine(stdout, reqID, -32600, "request frame exceeds 4 MiB limit"); wErr != nil {
+				_, _ = fmt.Fprintf(stderr, "mcp-bridge write error: %v\n", wErr)
+				return wErr
+			}
+		} else if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			if err := forwardMCPBridgeFrame(ctx, client, endpoint, token, trimmed, stdout, stderr); err != nil {
+				_, _ = fmt.Fprintf(stderr, "mcp-bridge write error: %v\n", err)
+				return err
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			_, _ = fmt.Fprintf(stderr, "mcp-bridge stdin read error: %v\n", readErr)
+			return readErr
+		}
+	}
+}
+
+func forwardMCPBridgeFrame(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	token string,
+	payload []byte,
+	stdout io.Writer,
+	stderr io.Writer,
+) error {
+	reqID, hasID, parseErr := extractJSONRPCRequestID(payload)
+	if parseErr != nil {
+		return writeJSONRPCErrorLine(stdout, nil, -32700, fmt.Sprintf("invalid JSON-RPC payload: %v", parseErr))
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		if !hasID {
+			_, _ = fmt.Fprintf(stderr, "mcp-bridge build request error: %v\n", err)
+			return nil
+		}
+		return writeJSONRPCErrorLine(stdout, reqID, -32002, fmt.Sprintf("build mcp-bridge request failed: %v", err))
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json, text/event-stream")
+
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		if !hasID {
+			_, _ = fmt.Fprintf(stderr, "mcp-bridge transport error: %v\n", err)
+			return nil
+		}
+		return writeJSONRPCErrorLine(stdout, reqID, -32002, fmt.Sprintf("mcp-bridge transport error: %v", err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, mcpBridgeMaxRespBytes))
+	if readErr != nil {
+		if !hasID {
+			_, _ = fmt.Fprintf(stderr, "mcp-bridge read response error: %v\n", readErr)
+			return nil
+		}
+		return writeJSONRPCErrorLine(stdout, reqID, -32002, fmt.Sprintf("mcp-bridge read response failed: %v", readErr))
+	}
+	trimmedBody := bytes.TrimSpace(body)
+
+	// Notification 或 202/204 空响应不向 stdout 输出任何内容。
+	if !hasID {
+		if resp.StatusCode >= 400 {
+			_, _ = fmt.Fprintf(stderr, "mcp-bridge notification rejected: HTTP %d\n", resp.StatusCode)
+		}
+		return nil
+	}
+	if (resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent) && len(trimmedBody) == 0 {
+		return nil
+	}
+
+	if resp.StatusCode >= 400 {
+		if code, msg, hasErrObj, respHasID := parseJSONRPCErrorObject(trimmedBody); hasErrObj {
+			if respHasID {
+				return writeSingleLineJSON(stdout, trimmedBody)
+			}
+			// 网关返回 413 等未携带原 id 的 JSON-RPC 错误帧时，保留原请求 id 回写合法错误帧。
+			return writeJSONRPCErrorLine(stdout, reqID, code, msg)
+		}
+		code := -32000
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			code = -32001
+		}
+		msg := fmt.Sprintf("mcp-bridge HTTP %d", resp.StatusCode)
+		if len(trimmedBody) > 0 {
+			msg = fmt.Sprintf("%s: %s", msg, string(trimmedBody))
+		}
+		return writeJSONRPCErrorLine(stdout, reqID, code, msg)
+	}
+
+	if len(trimmedBody) == 0 {
+		return nil
+	}
+
+	// 若网关以 text/event-stream 返回事件流，提取全部 data 帧并逐行转发至 stdout。
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		frames := extractSSEDataFrames(trimmedBody)
+		for _, f := range frames {
+			if err := writeSingleLineJSON(stdout, f); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	return writeSingleLineJSON(stdout, trimmedBody)
+}
+
+func extractJSONRPCRequestID(raw []byte) (json.RawMessage, bool, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, false, err
+	}
+	idRaw, exists := envelope["id"]
+	if !exists {
+		return nil, false, nil
+	}
+	trimmed := bytes.TrimSpace(idRaw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, false, nil
+	}
+	return trimmed, true, nil
+}
+
+func readBoundedMCPBridgeLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	var buf bytes.Buffer
+	tooLarge := false
+	for {
+		frag, err := r.ReadSlice('\n')
+		if !tooLarge {
+			if buf.Len()+len(frag) > maxBytes {
+				tooLarge = true
+				buf.Reset()
+			} else {
+				_, _ = buf.Write(frag)
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return buf.Bytes(), tooLarge, err
+	}
+}
+
+func parseJSONRPCErrorObject(raw []byte) (code int, message string, ok bool, hasID bool) {
+	if len(raw) == 0 || raw[0] != '{' {
+		return 0, "", false, false
+	}
+	var obj struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Error   *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil || obj.JSONRPC != "2.0" || obj.Error == nil {
+		return 0, "", false, false
+	}
+	trimmedID := bytes.TrimSpace(obj.ID)
+	hasID = len(trimmedID) > 0 && !bytes.Equal(trimmedID, []byte("null"))
+	return obj.Error.Code, obj.Error.Message, true, hasID
+}
+
+func extractSSEDataFrames(raw []byte) [][]byte {
+	var frames [][]byte
+	var cur bytes.Buffer
+	flush := func() {
+		if cur.Len() > 0 {
+			frames = append(frames, append([]byte(nil), bytes.TrimSpace(cur.Bytes())...))
+			cur.Reset()
+		}
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	scanner.Buffer(make([]byte, 0, 64*1024), mcpBridgeMaxRespBytes)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
+		if strings.HasPrefix(line, "data:") {
+			part := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if cur.Len() > 0 {
+				cur.WriteByte('\n')
+			}
+			cur.WriteString(part)
+		}
+	}
+	flush()
+	return frames
+}
+
+func writeJSONRPCErrorLine(w io.Writer, id json.RawMessage, code int, message string) error {
+	var idVal any
+	if len(id) > 0 {
+		idVal = id
+	}
+	resp := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      idVal,
+		"error": map[string]any{
+			"code":    code,
+			"message": message,
+		},
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(raw, '\n'))
+	return err
+}
+
+func writeSingleLineJSON(w io.Writer, raw []byte) error {
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, raw); err == nil {
+		compacted.WriteByte('\n')
+		_, wErr := w.Write(compacted.Bytes())
+		return wErr
+	}
+	single := bytes.ReplaceAll(raw, []byte("\r"), nil)
+	single = bytes.ReplaceAll(single, []byte("\n"), []byte(" "))
+	single = append(single, '\n')
+	_, wErr := w.Write(single)
+	return wErr
 }

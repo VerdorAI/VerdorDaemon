@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -22,12 +23,18 @@ var _ corev1.WorkspaceServiceServer = (*WorkspaceServiceHandler)(nil)
 // 供 [WorkspaceServiceHandler.ListCommands] 按当前引擎能力过滤可用斜杠命令。
 type CapabilitiesResolver func(ctx context.Context, sessionID string) (*corev1.HarnessCapabilities, error)
 
+// SessionSkillContextResolver 根据 session_id 解析会话关联的虚拟项目 ID、工作区根目录与投影目录路径，
+// 供 [WorkspaceServiceHandler.ListSkills] 与 [WorkspaceServiceHandler.UpdateSessionSkills] 使用。
+type SessionSkillContextResolver func(ctx context.Context, sessionID string) (projectID, workspaceRoot, projectionDir string, err error)
+
 // WorkspaceServiceHandler 实现 [corev1.WorkspaceServiceServer] gRPC 接口。
 type WorkspaceServiceHandler struct {
 	corev1.UnimplementedWorkspaceServiceServer // 嵌入默认未实现桩以保障前向兼容
 
-	manager     contracts.WorkspaceManager // 工作区目录、Git、Worktree 与技能管理器
-	capResolver CapabilitiesResolver       // 可选的会话能力解析回调，为 nil 时返回全部内置命令
+	manager         contracts.WorkspaceManager  // 工作区目录、Git、Worktree 与技能管理器
+	capResolver     CapabilitiesResolver        // 可选的会话能力解析回调，为 nil 时返回全部内置命令
+	skills          contracts.SkillRegistry     // 可选的动态 Skill 注册表，非 nil 时接管 ListSkills 与 UpdateSessionSkills
+	sessionResolver SessionSkillContextResolver // 可选的会话上下文解析回调，用于按 session_id 定位项目与投影目录
 }
 
 // NewWorkspaceServiceHandler 创建基于 manager 与 capResolver 的 [WorkspaceServiceHandler] 实例。
@@ -39,6 +46,16 @@ func NewWorkspaceServiceHandler(manager contracts.WorkspaceManager, capResolver 
 		manager:     manager,
 		capResolver: capResolver,
 	}
+}
+
+// SetSkillRegistry 注入或替换用于会话级动态 Skill 发现与热切换的 [contracts.SkillRegistry]。
+func (h *WorkspaceServiceHandler) SetSkillRegistry(reg contracts.SkillRegistry) {
+	h.skills = reg
+}
+
+// SetSessionSkillContextResolver 注入按 session_id 解析项目 ID、工作区根目录与投影目录的回调。
+func (h *WorkspaceServiceHandler) SetSessionSkillContextResolver(fn SessionSkillContextResolver) {
+	h.sessionResolver = fn
 }
 
 // CompleteMention 校验请求并委托底层工作区管理器返回排序后的 @mention 文件候选列表。
@@ -115,20 +132,110 @@ func (h *WorkspaceServiceHandler) RemoveWorktree(ctx context.Context, req *corev
 	return &corev1.RemoveWorktreeResponse{Removed: true}, nil
 }
 
-// ListSkills 扫描并返回用户级与可选工作区项目级可用技能列表。
+// ListSkills 按会话、虚拟项目或工作区根目录扫描并返回可用技能列表及其启停状态。
+// 当已注入 [contracts.SkillRegistry] 时优先走动态多源汇聚与会话解析；否则保留旧版基于工作区目录的兼容扫描行为。
 func (h *WorkspaceServiceHandler) ListSkills(ctx context.Context, req *corev1.ListSkillsRequest) (*corev1.ListSkillsResponse, error) {
+	var workspaceRoot, sessionID, projectID string
+	if req != nil {
+		workspaceRoot = strings.TrimSpace(req.GetWorkspaceRoot())
+		sessionID = strings.TrimSpace(req.GetSessionId())
+		projectID = strings.TrimSpace(req.GetProjectId())
+	}
+
+	if h.skills != nil {
+		if sessionID != "" {
+			if h.sessionResolver != nil {
+				resolvedProj, resolvedWS, _, err := h.sessionResolver(ctx, sessionID)
+				if err != nil {
+					return nil, mapWorkspaceError(err)
+				}
+				if projectID != "" && projectID != resolvedProj {
+					return nil, status.Errorf(codes.InvalidArgument, "project_id %q does not match session %q", projectID, sessionID)
+				}
+				if workspaceRoot != "" && !sameWorkspacePath(workspaceRoot, resolvedWS) {
+					return nil, status.Errorf(codes.InvalidArgument, "workspace_root %q does not match session %q", workspaceRoot, sessionID)
+				}
+				projectID = resolvedProj
+				workspaceRoot = resolvedWS
+			}
+			records, err := h.skills.ResolveSessionSkills(ctx, sessionID, projectID, workspaceRoot)
+			if err != nil {
+				return nil, mapWorkspaceError(err)
+			}
+			return &corev1.ListSkillsResponse{Skills: skillRecordsToProto(records)}, nil
+		}
+
+		records, err := h.skills.Discover(ctx, workspaceRoot, projectID)
+		if err != nil {
+			return nil, mapWorkspaceError(err)
+		}
+		return &corev1.ListSkillsResponse{Skills: skillRecordsToProto(records)}, nil
+	}
+
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
-	}
-	workspaceRoot := ""
-	if req != nil {
-		workspaceRoot = req.GetWorkspaceRoot()
 	}
 	skills, err := h.manager.ListSkills(ctx, workspaceRoot)
 	if err != nil {
 		return nil, mapWorkspaceError(err)
 	}
 	return &corev1.ListSkillsResponse{Skills: skills}, nil
+}
+
+// UpdateSessionSkills 更新指定会话的动态技能启用/禁用名单，并在绑定虚拟项目时同步刷新通道 A 软链投射。
+func (h *WorkspaceServiceHandler) UpdateSessionSkills(ctx context.Context, req *corev1.UpdateSessionSkillsRequest) (*corev1.UpdateSessionSkillsResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	if h.skills == nil {
+		return nil, status.Error(codes.Unimplemented, "skill registry unavailable")
+	}
+	sessionID := strings.TrimSpace(req.GetSessionId())
+	var projectID, workspaceRoot, projectionDir string
+	if h.sessionResolver != nil {
+		var err error
+		projectID, workspaceRoot, projectionDir, err = h.sessionResolver(ctx, sessionID)
+		if err != nil {
+			return nil, mapWorkspaceError(err)
+		}
+	}
+
+	type sessionSkillSnapshotter interface {
+		SnapshotSessionSkillState(sessionID string) (any, bool)
+		RestoreSessionSkillState(sessionID string, snap any, existed bool)
+	}
+	var (
+		snapshotter sessionSkillSnapshotter
+		prevSnap    any
+		prevExisted bool
+	)
+	if s, ok := h.skills.(sessionSkillSnapshotter); ok {
+		snapshotter = s
+		prevSnap, prevExisted = s.SnapshotSessionSkillState(sessionID)
+	}
+
+	active, err := h.skills.UpdateSessionSkills(
+		ctx,
+		sessionID,
+		projectID,
+		workspaceRoot,
+		req.GetEnabledSkillNames(),
+		req.GetDisabledSkillNames(),
+	)
+	if err != nil {
+		return nil, mapWorkspaceError(err)
+	}
+	if projectID != "" && projectionDir != "" {
+		if _, projErr := h.skills.ProjectSessionSkills(ctx, sessionID, projectID, projectionDir); projErr != nil {
+			if snapshotter != nil {
+				snapshotter.RestoreSessionSkillState(sessionID, prevSnap, prevExisted)
+			}
+			return nil, mapWorkspaceError(projErr)
+		}
+	}
+	return &corev1.UpdateSessionSkillsResponse{
+		ActiveSkills: skillRecordsToProto(active),
+	}, nil
 }
 
 // ListCommands 返回内置斜杠命令清单；若提供非空 session_id 且配置了 [CapabilitiesResolver]，
@@ -257,6 +364,30 @@ var builtinSlashCommands = []slashCommandSpec{
 	{name: "/cost", description: "Show cumulative token usage and estimated USD cost", usage: "/cost"},
 	{name: "/clear", description: "Clear active conversation view", usage: "/clear"},
 	{name: "/help", description: "List available slash commands", usage: "/help"},
+}
+
+func skillRecordsToProto(records []contracts.SkillRecord) []*corev1.SkillInfo {
+	out := make([]*corev1.SkillInfo, 0, len(records))
+	for _, r := range records {
+		out = append(out, r.ToProto())
+	}
+	return out
+}
+
+func sameWorkspacePath(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return a == b
+	}
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if ca == cb {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(ca)
+	rb, errB := filepath.EvalSymlinks(cb)
+	return errA == nil && errB == nil && filepath.Clean(ra) == filepath.Clean(rb)
 }
 
 func mapWorkspaceError(err error) error {

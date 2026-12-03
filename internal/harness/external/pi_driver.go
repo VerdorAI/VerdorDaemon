@@ -244,6 +244,8 @@ func piCapabilities() *corev1.HarnessCapabilities {
 		SupportsSessionResume:   true,
 		SupportsStreaming:       true,
 		SupportsToolApproval:    true,
+		SupportsSkillIsolation:  false,
+		SupportsMcpOverride:     false,
 	}
 }
 

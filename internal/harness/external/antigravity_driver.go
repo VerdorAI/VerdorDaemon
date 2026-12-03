@@ -78,6 +78,15 @@ func (d *AntigravityDriver) Probe(ctx context.Context, cfg *contracts.HarnessCon
 		return info
 	}
 
+	isoProbe := ProbeAntigravityIsolation(ctx, binPath)
+	if protoName == antigravityProtocolStreamJSON {
+		info.Capabilities.SupportsSkillIsolation = isoProbe.SupportsStreamDisableSlashCommands && isoProbe.SupportsStreamGeminiDir
+		info.Capabilities.SupportsMcpOverride = false
+	} else {
+		info.Capabilities.SupportsSkillIsolation = isoProbe.SupportsACPSkillIsolation
+		info.Capabilities.SupportsMcpOverride = true
+	}
+
 	info.Available = true
 	info.Version = version
 	return info
@@ -137,10 +146,27 @@ func openAntigravityACP(
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (contracts.HarnessSession, error) {
-	// 仅传递经 `agy acp --help`（v1.5.21）验证支持的标志：
-	// --stdio、--sandbox、--agent、--add-dir（可重复）、--dangerously-skip-permissions、--log-file。
+	isoProbe := ProbeAntigravityIsolation(ctx, binPath)
+	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
+	isoBuilder := NewIsolationProfileBuilderFromConfig(deps.Config)
+	isoProfile, err := isoBuilder.BuildAntigravityProfile(AntigravityProfileOptions{
+		IsolationMode: isoMode,
+		Protocol:      antigravityProtocolACP,
+		Probe:         isoProbe,
+		RequireAuth:   shouldRequireAntigravityAuth(binPath, cfg, opts.HarnessOptions),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// 仅传递经 `agy acp --help` 验证支持的标志：
+	// --stdio、--include-default-customizations=false、--gemini-dir、--sandbox、--agent、--add-dir（可重复）、
+	// --dangerously-skip-permissions、--log-file。
 	// --mode、--model 与 --effort 不是 `agy acp` 的 CLI 标志，需写入 ACPLaunchConfig 交由 OpenACPSession 经 RPC 下发。
 	args := []string{"acp", "--stdio"}
+	if len(isoProfile.ExtraACPArgs) > 0 {
+		args = append(args, isoProfile.ExtraACPArgs...)
+	}
 
 	if isTruthyOption(firstNonEmpty(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox"))) {
 		args = append(args, "--sandbox")
@@ -175,22 +201,24 @@ func openAntigravityACP(
 	effort := firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
 
 	launchCfg := ACPLaunchConfig{
-		Kind:                corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
-		Command:             binPath,
-		Args:                args,
-		Env:                 buildProcessEnv(cfg, opts.HarnessOptions),
-		SessionID:           opts.SessionID,
-		WorkspaceRoot:       opts.WorkspaceRoot,
-		EffectiveCWD:        opts.EffectiveCWD,
-		ExternalSessionID:   opts.ExternalSessionID,
-		Label:               "antigravity-acp",
-		Protocol:            antigravityProtocolACP,
-		Mode:                mode,
-		Model:               model,
-		Effort:              effort,
-		AdditionalDirs:      addDirs,
-		SandboxAllowedPaths: opts.SandboxAllowedPaths,
-		SystemPrompt:        composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
+		Kind:                   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		Command:                binPath,
+		Args:                   args,
+		Env:                    buildProcessEnv(cfg, opts.HarnessOptions),
+		SessionID:              opts.SessionID,
+		WorkspaceRoot:          opts.WorkspaceRoot,
+		EffectiveCWD:           opts.EffectiveCWD,
+		ExternalSessionID:      opts.ExternalSessionID,
+		Label:                  "antigravity-acp",
+		Protocol:               antigravityProtocolACP,
+		Mode:                   mode,
+		Model:                  model,
+		Effort:                 effort,
+		AdditionalDirs:         addDirs,
+		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
+		SystemPrompt:           composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
+		MCPBridge:              opts.MCPBridge,
+		SupportsSkillIsolation: isoProfile.SupportsSkillIsolation,
 	}
 	return OpenACPSession(ctx, launchCfg, deps)
 }
@@ -250,7 +278,26 @@ func openAntigravityStreamJSON(
 	}
 
 	stderrBuf := newTailBuffer(defaultStderrTailBytes)
+	isoProbe := ProbeAntigravityIsolation(ctx, binPath)
+	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
+	isoProfile, isoErr := NewIsolationProfileBuilderFromConfig(deps.Config).BuildAntigravityProfile(AntigravityProfileOptions{
+		IsolationMode: isoMode,
+		Protocol:      antigravityProtocolStreamJSON,
+		Probe:         isoProbe,
+		RequireAuth:   shouldRequireAntigravityAuth(binPath, cfg, opts.HarnessOptions),
+	})
+	if isoErr != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		return nil, isoErr
+	}
+
 	args := buildAgyStreamJSONArgs(opts, cfg)
+	if len(isoProfile.ExtraStreamArgs) > 0 {
+		args = append(args, isoProfile.ExtraStreamArgs...)
+	}
 
 	mp, err := sup.StartCommand(context.Background(), supervisor.ProcessSpec{
 		Name:      binPath,
@@ -272,21 +319,24 @@ func openAntigravityStreamJSON(
 		return nil, fmt.Errorf("start antigravity stream-json process %q: %w", binPath, err)
 	}
 
+	streamCaps := antigravityCapabilities(antigravityProtocolStreamJSON)
+	streamCaps.SupportsSkillIsolation = isoProfile.SupportsSkillIsolation
+
 	sess := &antigravityStreamSession{
 		workspaceRoot:          workspaceRoot,
 		effectiveCWD:           effectiveCWD,
 		externalSessionID:      strings.TrimSpace(opts.ExternalSessionID),
 		registeredReposSummary: strings.TrimSpace(opts.RegisteredReposSummary),
-		caps:                   antigravityCapabilities(antigravityProtocolStreamJSON),
-		proc:              mp,
-		stdinW:            stdinW,
-		stdoutR:           stdoutR,
-		stderrBuf:         stderrBuf,
-		events:            make(chan contracts.CanonicalEvent, defaultEventBufSize),
-		closedCh:          make(chan struct{}),
-		eventsClosed:      make(chan struct{}),
-		readDone:          make(chan struct{}),
-		watchDone:         make(chan struct{}),
+		caps:                   streamCaps,
+		proc:                   mp,
+		stdinW:                 stdinW,
+		stdoutR:                stdoutR,
+		stderrBuf:              stderrBuf,
+		events:                 make(chan contracts.CanonicalEvent, defaultEventBufSize),
+		closedCh:               make(chan struct{}),
+		eventsClosed:           make(chan struct{}),
+		readDone:               make(chan struct{}),
+		watchDone:              make(chan struct{}),
 	}
 
 	go sess.readLoop()
@@ -306,6 +356,8 @@ func antigravityCapabilities(protoName string) *corev1.HarnessCapabilities {
 			SupportsSessionResume:   true,
 			SupportsStreaming:       true,
 			SupportsToolApproval:    false,
+			SupportsSkillIsolation:  false,
+			SupportsMcpOverride:     false,
 		}
 	}
 	return &corev1.HarnessCapabilities{
@@ -317,6 +369,8 @@ func antigravityCapabilities(protoName string) *corev1.HarnessCapabilities {
 		SupportsSessionResume:   true,
 		SupportsStreaming:       true,
 		SupportsToolApproval:    true,
+		SupportsSkillIsolation:  false,
+		SupportsMcpOverride:     true,
 	}
 }
 

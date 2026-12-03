@@ -73,6 +73,31 @@ func (s *SQLiteStore) ResolveApproval(
 	resolvedByClientID string,
 	resolvedUnixMs int64,
 ) (*contracts.ApprovalRecord, bool, error) {
+	return s.resolveApprovalTx(ctx, "", approvalID, decision, resolvedByClientID, resolvedUnixMs)
+}
+
+// ResolveApprovalForSession 在事务内按 (approval_id, session_id) 原子条件更新 pending 审批，
+// 严防错误会话提前消费归属于其他会话的待审批记录。
+// 当 sessionID 非空且记录不属于该会话时返回 [contracts.ErrNotFound] 且绝不修改数据库行。
+func (s *SQLiteStore) ResolveApprovalForSession(
+	ctx context.Context,
+	sessionID string,
+	approvalID string,
+	decision contracts.ApprovalDecision,
+	resolvedByClientID string,
+	resolvedUnixMs int64,
+) (*contracts.ApprovalRecord, bool, error) {
+	return s.resolveApprovalTx(ctx, strings.TrimSpace(sessionID), approvalID, decision, resolvedByClientID, resolvedUnixMs)
+}
+
+func (s *SQLiteStore) resolveApprovalTx(
+	ctx context.Context,
+	sessionID string,
+	approvalID string,
+	decision contracts.ApprovalDecision,
+	resolvedByClientID string,
+	resolvedUnixMs int64,
+) (*contracts.ApprovalRecord, bool, error) {
 	if strings.TrimSpace(approvalID) == "" {
 		return nil, false, fmt.Errorf("%w: approval_id is required", contracts.ErrInvalidArgument)
 	}
@@ -89,7 +114,27 @@ func (s *SQLiteStore) ResolveApproval(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.ExecContext(ctx, `
+	var res sql.Result
+	if sessionID != "" {
+		res, err = tx.ExecContext(ctx, `
+UPDATE approvals SET
+	status = 'resolved',
+	decision = ?,
+	updated_input_json = ?,
+	decision_reason = ?,
+	resolved_by_client_id = ?,
+	resolved_unix_ms = ?
+WHERE approval_id = ? AND session_id = ? AND status = 'pending'`,
+			int32(decision.Kind),
+			decision.UpdatedInputJSON,
+			decision.Reason,
+			resolvedByClientID,
+			resolvedUnixMs,
+			approvalID,
+			sessionID,
+		)
+	} else {
+		res, err = tx.ExecContext(ctx, `
 UPDATE approvals SET
 	status = 'resolved',
 	decision = ?,
@@ -98,13 +143,14 @@ UPDATE approvals SET
 	resolved_by_client_id = ?,
 	resolved_unix_ms = ?
 WHERE approval_id = ? AND status = 'pending'`,
-		int32(decision.Kind),
-		decision.UpdatedInputJSON,
-		decision.Reason,
-		resolvedByClientID,
-		resolvedUnixMs,
-		approvalID,
-	)
+			int32(decision.Kind),
+			decision.UpdatedInputJSON,
+			decision.Reason,
+			resolvedByClientID,
+			resolvedUnixMs,
+			approvalID,
+		)
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("update approval %q: %w", approvalID, err)
 	}
@@ -114,7 +160,12 @@ WHERE approval_id = ? AND status = 'pending'`,
 		return nil, false, err
 	}
 
-	rec, err := queryApprovalRow(ctx, tx, approvalID)
+	var rec *contracts.ApprovalRecord
+	if sessionID != "" {
+		rec, err = queryApprovalRowForSession(ctx, tx, approvalID, sessionID)
+	} else {
+		rec, err = queryApprovalRow(ctx, tx, approvalID)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -151,6 +202,18 @@ func queryApprovalRow(ctx context.Context, q queryRower, approvalID string) (*co
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: approval %q", contracts.ErrNotFound, approvalID)
+		}
+		return nil, err
+	}
+	return rec, nil
+}
+
+func queryApprovalRowForSession(ctx context.Context, q queryRower, approvalID, sessionID string) (*contracts.ApprovalRecord, error) {
+	row := q.QueryRowContext(ctx, selectApprovalColumns+` FROM approvals WHERE approval_id = ? AND session_id = ?`, approvalID, sessionID)
+	rec, err := scanApprovalRecord(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: approval %q does not belong to session %q", contracts.ErrNotFound, approvalID, sessionID)
 		}
 		return nil, err
 	}

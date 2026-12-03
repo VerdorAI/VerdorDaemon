@@ -36,6 +36,7 @@ type DependencyFactory struct {
 //   - `verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>]`
 //   - `verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--home <dir>] [--model <provider/id>]`
 //   - `verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]`
+//   - `verdor mcp-bridge [--session <id>]`
 //   - `verdor version` 与 `verdor help`
 //
 // 当 args 为空或命中 help 标志时输出用法并返回 nil；未知子命令向错误流输出用法并返回错误。
@@ -51,6 +52,8 @@ func RunCLI(ctx context.Context, args []string, factory DependencyFactory) error
 		return runOnceCmd(ctx, args[1:], factory)
 	case "ctl":
 		return runCtlCmd(ctx, args[1:], factory)
+	case "mcp-bridge":
+		return runMCPBridgeCmd(ctx, args[1:], factory)
 	case "version", "--version", "-v":
 		ver := factory.DaemonVersion
 		if ver == "" {
@@ -99,6 +102,7 @@ Usage:
   verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>]
   verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--model <provider/id>] [--home <dir>]
   verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]
+  verdor mcp-bridge [--session <id>]
   verdor version`)
 }
 

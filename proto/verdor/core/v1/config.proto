@@ -57,6 +57,7 @@ message HarnessConfigSummary {
   string default_permission_mode = 4;
   bool inject_verdor_api = 5;
   map<string, string> options = 6;
+  HarnessIsolationMode isolation_mode = 7;
 }
 
 message GetConfigSummaryRequest {}
@@ -171,6 +172,7 @@ message UpdateHarnessConfigRequest {
   optional string default_permission_mode = 4;
   optional bool inject_verdor_api = 5;
   map<string, string> options = 6;
+  optional HarnessIsolationMode isolation_mode = 7;
 }
 
 message UpdateHarnessConfigResponse {

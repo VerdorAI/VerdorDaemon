@@ -216,10 +216,17 @@ func (s *memStore) RecordApproval(_ context.Context, rec *contracts.ApprovalReco
 }
 
 func (s *memStore) ResolveApproval(_ context.Context, approvalID string, decision contracts.ApprovalDecision, clientID string, resolvedUnixMs int64) (*contracts.ApprovalRecord, bool, error) {
+	return s.ResolveApprovalForSession(context.Background(), "", approvalID, decision, clientID, resolvedUnixMs)
+}
+
+func (s *memStore) ResolveApprovalForSession(_ context.Context, sessionID, approvalID string, decision contracts.ApprovalDecision, clientID string, resolvedUnixMs int64) (*contracts.ApprovalRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.approvals[approvalID]
 	if !ok {
+		return nil, false, contracts.ErrNotFound
+	}
+	if sessionID != "" && rec.SessionID != sessionID {
 		return nil, false, contracts.ErrNotFound
 	}
 	if rec.Status == "resolved" {

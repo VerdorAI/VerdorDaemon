@@ -24,8 +24,28 @@ func runMockAgyCLI(args []string) {
 		}
 	}
 	if len(args) > 0 && args[0] == "acp" {
+		for _, a := range args[1:] {
+			if a == "--help" || a == "-h" {
+				if os.Getenv("VERDOR_MOCK_AGY_NO_ISOLATION") == "1" {
+					fmt.Println("Usage: agy acp [flags]\n  --stdio Use stdio JSON-RPC transport")
+					return
+				}
+				fmt.Println("Usage: agy acp [flags]\n  --stdio Use stdio JSON-RPC transport\n  --gemini-dir Path where Gemini files are stored\n  --include-default-customizations Include default customizations (default true)")
+				return
+			}
+		}
 		runMockACPAgent()
 		return
+	}
+	for _, a := range args {
+		if a == "--help" || a == "-h" {
+			if os.Getenv("VERDOR_MOCK_AGY_NO_ISOLATION") == "1" {
+				fmt.Println("Usage: agy [flags]\n  --input-format Input format")
+				return
+			}
+			fmt.Println("Usage: agy [flags]\n  --disable-slash-commands Disable slash command and skill expansion in print mode")
+			return
+		}
 	}
 
 	// stream-json 模式入口

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,11 +40,13 @@ type ACPLaunchConfig struct {
 	Mode              string             // 握手成功后尝试通过 SetSessionMode 应用的初始会话模式
 	Model             string             // 握手成功后尝试通过配置项应用的目标模型 ID
 	Effort              string             // 握手成功后尝试通过配置项应用的推理深度等级
-	AdditionalDirs      []string           // 当代理支持时透传的附加工作区目录列表
-	SandboxAllowedPaths []string           // 外部驱动文件读写沙盒放行路径白名单（含活跃挂载目标与去重 GitCommonDir）
-	SystemPrompt        string             // 当代理支持时按追加模式注入的系统提示词正文
-	ClientName        string             // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
-	ClientVersion     string             // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
+	AdditionalDirs         []string                 // 当代理支持时透传的附加工作区目录列表
+	SandboxAllowedPaths    []string                 // 外部驱动文件读写沙盒放行路径白名单（含活跃挂载目标与去重 GitCommonDir）
+	SystemPrompt           string                   // 当代理支持时按追加模式注入的系统提示词正文
+	MCPBridge              *contracts.MCPBridgeSpec // 可选：会话作用域 verdor-mcp-bridge 聚合网关连接规格
+	SupportsSkillIsolation bool                     // 驱动经探针确认是否支持屏蔽外部自带全局 Skill
+	ClientName             string                   // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
+	ClientVersion          string                   // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
 }
 
 // OpenACPSession 在 [supervisor.ProcessSupervisor] 隔离下启动指定 ACP stdio 代理进程，
@@ -210,7 +213,11 @@ func OpenACPSession(
 
 	canResume := initResp.AgentCapabilities.LoadSession || initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 	sess.caps = defaultACPCapabilities(canResume)
+	sess.caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
+	sess.caps.SupportsMcpOverride = true
 	sess.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
+
+	mcpServers := buildACPMcpServers(cfg.MCPBridge, initResp.AgentCapabilities.McpCapabilities)
 
 	var addDirs []string
 	if len(cfg.AdditionalDirs) > 0 && initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {
@@ -241,7 +248,7 @@ func OpenACPSession(
 			resResp, resErr := conn.ResumeSession(ctx, acp.ResumeSessionRequest{
 				SessionId:             acp.SessionId(extID),
 				Cwd:                   effectiveCWD,
-				McpServers:            []acp.McpServer{},
+				McpServers:            mcpServers,
 				AdditionalDirectories: addDirs,
 				SystemPrompt:          sysPrompt,
 			})
@@ -254,7 +261,7 @@ func OpenACPSession(
 			loadResp, loadErr := conn.LoadSession(ctx, acp.LoadSessionRequest{
 				SessionId:             acp.SessionId(extID),
 				Cwd:                   effectiveCWD,
-				McpServers:            []acp.McpServer{},
+				McpServers:            mcpServers,
 				AdditionalDirectories: addDirs,
 				SystemPrompt:          sysPrompt,
 			})
@@ -269,7 +276,7 @@ func OpenACPSession(
 	if !resumed {
 		newResp, newErr := conn.NewSession(ctx, acp.NewSessionRequest{
 			Cwd:                   effectiveCWD,
-			McpServers:            []acp.McpServer{},
+			McpServers:            mcpServers,
 			AdditionalDirectories: addDirs,
 			SystemPrompt:          sysPrompt,
 		})
@@ -362,4 +369,104 @@ func findConfigOptionID(
 		}
 	}
 	return ""
+}
+
+// buildACPMcpServers 根据会话网关规格与代理在 initialize 阶段声明的 MCP 传输能力构造唯一 `verdor-core` 连接。
+//
+// 传输优先级：
+//  1. 若代理声明支持 `http` 且网关已提供本地 Loopback EndpointURL，优先使用 Streamable HTTP + Bearer Token；
+//  2. 否则优雅回退至 `stdio` shim（`verdor mcp-bridge --session <id>`），仅经环境变量注入端点与 Token，
+//     严禁将 Token 拼接至命令行参数中。
+func buildACPMcpServers(spec *contracts.MCPBridgeSpec, caps acp.McpCapabilities) []acp.McpServer {
+	if spec == nil {
+		return []acp.McpServer{}
+	}
+	serverName := strings.TrimSpace(spec.ServerName)
+	if serverName == "" {
+		serverName = contracts.DefaultMCPBridgeServerName
+	}
+
+	endpoint := strings.TrimSpace(spec.EndpointURL)
+	token := strings.TrimSpace(spec.Token)
+	if caps.Http && endpoint != "" {
+		headers := make([]acp.HttpHeader, 0, 1)
+		if token != "" {
+			headers = append(headers, acp.HttpHeader{
+				Name:  "Authorization",
+				Value: "Bearer " + token,
+			})
+		}
+		return []acp.McpServer{
+			{
+				Http: &acp.McpServerHttpInline{
+					Type:    "http",
+					Name:    serverName,
+					Url:     endpoint,
+					Headers: headers,
+				},
+			},
+		}
+	}
+
+	shimCmd := strings.TrimSpace(spec.ShimCommand)
+	if shimCmd == "" {
+		return []acp.McpServer{}
+	}
+
+	args := make([]string, 0, len(spec.ShimArgs)+3)
+	if len(spec.ShimArgs) > 0 {
+		for _, a := range spec.ShimArgs {
+			// 兜底防线：严禁将明文 Token 拼入命令行参数（防止 ps 泄露）。
+			if token != "" && strings.Contains(a, token) {
+				continue
+			}
+			args = append(args, a)
+		}
+	} else {
+		args = append(args, "mcp-bridge")
+		if sid := strings.TrimSpace(spec.SessionID); sid != "" {
+			args = append(args, "--session", sid)
+		}
+	}
+
+	envMap := make(map[string]string, len(spec.ShimEnv)+3)
+	for k, v := range spec.ShimEnv {
+		if strings.TrimSpace(k) != "" {
+			envMap[k] = v
+		}
+	}
+	if endpoint != "" {
+		envMap[contracts.EnvMCPBridgeEndpoint] = endpoint
+	}
+	if token != "" {
+		envMap[contracts.EnvMCPBridgeToken] = token
+	}
+	if sid := strings.TrimSpace(spec.SessionID); sid != "" {
+		envMap[contracts.EnvMCPBridgeSessionID] = sid
+	}
+
+	keys := make([]string, 0, len(envMap))
+	for k := range envMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	envVars := make([]acp.EnvVariable, 0, len(keys))
+	for _, k := range keys {
+		envVars = append(envVars, acp.EnvVariable{
+			Name:  k,
+			Value: envMap[k],
+		})
+	}
+
+	return []acp.McpServer{
+		{
+			Stdio: &acp.McpServerStdio{
+				Name:    serverName,
+				Command: shimCmd,
+				Args:    args,
+				Env:     envVars,
+			},
+		},
+	}
 }

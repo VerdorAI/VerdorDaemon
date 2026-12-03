@@ -1,0 +1,657 @@
+package external
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+)
+
+// ==============================
+// 导出外部 Harness 隔离构造器与探测结果
+// ==============================
+
+// AntigravityIsolationProbe 记录对 `agy` CLI 能力标志探测的结果。
+type AntigravityIsolationProbe struct {
+	SupportsACPSkillIsolation          bool  // `agy acp --help` 同时支持 --include-default-customizations 与 --gemini-dir
+	SupportsStreamDisableSlashCommands bool  // `agy --help` 支持 --disable-slash-commands
+	SupportsStreamGeminiDir            bool  // `agy --help` 支持 --gemini-dir
+	Probed                             bool  // 标识本次探测是否成功执行过帮助输出检查
+	Err                                error // 探测执行失败时的诊断错误（非 nil 时降级为不支持）
+}
+
+// AntigravityProfileOptions 控制 [IsolationProfileBuilder.BuildAntigravityProfile] 的构建行为。
+type AntigravityProfileOptions struct {
+	IsolationMode string                    // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
+	Protocol      string                    // 目标协议（"acp" 或 "stream-json"）
+	Probe         AntigravityIsolationProbe // 已探测的 CLI 标志支持情况
+	RequireAuth   bool                      // 当为 true 且未在宿主 ~/.gemini 发现白名单认证条目时返回清晰引导错误
+}
+
+// AntigravityIsolationProfile 描述一次 Antigravity 会话启动应采用的隔离目录与附加 CLI 参数。
+type AntigravityIsolationProfile struct {
+	Mode                   string   // 归一化后的生效隔离模式
+	ProfileDir             string   // `verdor_managed` 模式下构造的 agy-clean 目录路径（passthrough 时为空）
+	ExtraACPArgs           []string // 需追加到 `agy acp` 的隔离参数（如 --include-default-customizations=false --gemini-dir <dir>）
+	ExtraStreamArgs        []string // 需追加到 `agy` stream-json 的隔离参数（如 --disable-slash-commands）
+	LinkedAuthEntries      []string // 成功软链至 agy-clean 的相对认证白名单条目列表
+	HasAuth                bool     // 是否在宿主 ~/.gemini 发现并链接了至少一项合法认证条目
+	AuthDiagnostic         string   // 认证缺失时的可读诊断提示
+	SupportsSkillIsolation bool     // 结合探针结果后本次配置是否具备完整 Skill 隔离能力
+}
+
+// IsolationProfileBuilder 负责为外部 Harness（如 Antigravity `agy`）在宿主机状态目录下构造
+// 「仅软链合法登录认证、彻底屏蔽宿主全局 Skill/MCP」的隔离配置目录。
+//
+// 构造器允许显式注入 homeDir 与 stateDir，便于在隔离 `$HOME` 测试中零污染验证；
+// 所有清理操作严格使用单层 `os.Lstat` + `os.Remove`，绝不修改或删除用户原 `~/.gemini/` 中的任何文件。
+type IsolationProfileBuilder struct {
+	homeDir  string // 宿主机用户主目录绝对路径（为空时回退至 os.UserHomeDir）
+	stateDir string // 守护进程宿主机状态目录（通常为 ~/.verdor/daemon/hosts/<hosthash>/state）
+}
+
+// NewIsolationProfileBuilder 创建外部 Harness 隔离目录构造器。
+// 当 homeDir 为空时回退至当前进程的用户主目录；当 stateDir 为空时回退至 `<homeDir>/.verdor/daemon/state`。
+func NewIsolationProfileBuilder(homeDir, stateDir string) *IsolationProfileBuilder {
+	resolvedHome := strings.TrimSpace(homeDir)
+	if resolvedHome == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			resolvedHome = h
+		}
+	}
+	resolvedState := strings.TrimSpace(stateDir)
+	if resolvedState == "" && resolvedHome != "" {
+		resolvedState = filepath.Join(resolvedHome, ".verdor", "daemon", "state")
+	}
+	return &IsolationProfileBuilder{
+		homeDir:  resolvedHome,
+		stateDir: resolvedState,
+	}
+}
+
+// NewIsolationProfileBuilderFromConfig 基于 [contracts.ConfigManager] 的路径布局构造隔离目录构建器。
+// 优先采用 `~/.verdor/daemon/hosts/<hosthash>/state`；缺失 `StateDir` 时回退至 `<DaemonDir>/state`。
+func NewIsolationProfileBuilderFromConfig(cfgMgr contracts.ConfigManager) *IsolationProfileBuilder {
+	var homeDir, stateDir string
+	if cfgMgr != nil {
+		paths := cfgMgr.Paths()
+		homeDir = strings.TrimSpace(paths.HomeDir)
+		stateDir = strings.TrimSpace(paths.StateDir)
+		if stateDir == "" && strings.TrimSpace(paths.DaemonDir) != "" {
+			stateDir = filepath.Join(strings.TrimSpace(paths.DaemonDir), "state")
+		}
+	}
+	return NewIsolationProfileBuilder(homeDir, stateDir)
+}
+
+// HomeDir 返回构造器解析后的宿主机用户主目录路径。
+func (b *IsolationProfileBuilder) HomeDir() string {
+	return b.homeDir
+}
+
+// StateDir 返回构造器解析后的宿主机状态目录路径。
+func (b *IsolationProfileBuilder) StateDir() string {
+	return b.stateDir
+}
+
+// AntigravityProfileDir 返回 Antigravity 隔离配置目录 `<stateDir>/harness-profiles/agy-clean` 的路径。
+func (b *IsolationProfileBuilder) AntigravityProfileDir() string {
+	if strings.TrimSpace(b.stateDir) == "" {
+		return ""
+	}
+	return filepath.Join(b.stateDir, "harness-profiles", "agy-clean")
+}
+
+// ProbeAntigravity 探测指定 `agy` 可执行文件对隔离 CLI 参数的真实支持情况并缓存结果。
+// 若执行 `--help` 失败或未发现所需标志，诚实返回 `SupportsACPSkillIsolation: false` 并记录告警日志，绝不伪造能力。
+func (b *IsolationProfileBuilder) ProbeAntigravity(ctx context.Context, binPath string) AntigravityIsolationProbe {
+	return ProbeAntigravityIsolation(ctx, binPath)
+}
+
+// BuildAntigravityProfile 按隔离模式构造 Antigravity（`agy`）的隔离目录与启动参数。
+//
+//   - `passthrough` 模式：不创建或修改任何隔离目录，不附加隔离 CLI 参数，完全透传宿主原有配置。
+//   - `verdor_managed` 模式（默认）：在 `<stateDir>/harness-profiles/agy-clean` 下建立干净的空 `config/` 目录，
+//     绝不软链宿主 `~/.gemini/config/` 与 `~/.gemini/antigravity-cli/mcp/`，仅选择性软链白名单认证与运行时条目。
+func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfileOptions) (*AntigravityIsolationProfile, error) {
+	mode := contracts.NormalizeHarnessIsolationMode(opts.IsolationMode)
+	protocol := strings.ToLower(strings.TrimSpace(opts.Protocol))
+	if protocol == "" {
+		protocol = antigravityProtocolACP
+	}
+
+	result := &AntigravityIsolationProfile{
+		Mode: mode,
+	}
+	if protocol == antigravityProtocolStreamJSON {
+		result.SupportsSkillIsolation = opts.Probe.SupportsStreamDisableSlashCommands && opts.Probe.SupportsStreamGeminiDir
+	} else {
+		result.SupportsSkillIsolation = opts.Probe.SupportsACPSkillIsolation
+	}
+
+	if mode == contracts.HarnessIsolationModePassthrough {
+		return result, nil
+	}
+
+	profileDir := b.AntigravityProfileDir()
+	if profileDir == "" {
+		return nil, fmt.Errorf("%w: unable to resolve state directory for agy-clean isolation profile", contracts.ErrPreconditionFailed)
+	}
+	result.ProfileDir = profileDir
+
+	// 按规范化 profileDir 串行化共享隔离目录构建，防止并发会话同时清理与重建软链触发 EEXIST。
+	profileMu := lockAntigravityProfileDir(profileDir)
+	profileMu.Lock()
+	defer profileMu.Unlock()
+
+	// 确保隔离根目录、干净的空 config/ 目录以及承载选择性软链的子目录均为真实目录。
+	if err := ensureRealDir(profileDir); err != nil {
+		return nil, fmt.Errorf("create agy isolation profile dir %q: %w", profileDir, err)
+	}
+	cleanConfigDir := filepath.Join(profileDir, "config")
+	if err := ensureCleanEmptyDir(profileDir, cleanConfigDir); err != nil {
+		return nil, fmt.Errorf("prepare clean config dir %q: %w", cleanConfigDir, err)
+	}
+
+	cliDir := filepath.Join(profileDir, "antigravity-cli")
+	if err := ensureRealDir(cliDir); err != nil {
+		return nil, fmt.Errorf("prepare agy antigravity-cli dir %q: %w", cliDir, err)
+	}
+	// 严禁将宿主 antigravity-cli/mcp/ 映射进隔离环境；历史残留的软链、普通文件或子目录均在隔离目录内安全清除（绝不追随软链）。
+	if err := removeSubtreeInsideProfileNoFollow(profileDir, filepath.Join(cliDir, "mcp")); err != nil {
+		return nil, fmt.Errorf("remove disallowed mcp entry: %w", err)
+	}
+
+	agDir := filepath.Join(profileDir, "antigravity")
+	if err := ensureRealDir(agDir); err != nil {
+		return nil, fmt.Errorf("prepare agy antigravity dir %q: %w", agDir, err)
+	}
+
+	// 单层清理残留的坏软链或非白名单软链，绝不触碰或删除任何源目标文件。
+	if err := pruneStaleSymlinksInDir(profileDir, agyTopLevelWhitelistSet); err != nil {
+		return nil, fmt.Errorf("prune stale top-level symlinks in %q: %w", profileDir, err)
+	}
+	if err := pruneStaleSymlinksInDir(cliDir, agyCLIWhitelistSet); err != nil {
+		return nil, fmt.Errorf("prune stale antigravity-cli symlinks in %q: %w", cliDir, err)
+	}
+	if err := pruneStaleSymlinksInDir(agDir, agyStateWhitelistSet); err != nil {
+		return nil, fmt.Errorf("prune stale antigravity symlinks in %q: %w", agDir, err)
+	}
+
+	hostGeminiDir := ""
+	if strings.TrimSpace(b.homeDir) != "" {
+		hostGeminiDir = filepath.Join(b.homeDir, ".gemini")
+	}
+
+	linked, hasAuth, err := syncAntigravityAuthSymlinks(hostGeminiDir, profileDir)
+	if err != nil {
+		return nil, err
+	}
+	result.LinkedAuthEntries = linked
+	result.HasAuth = hasAuth
+
+	if !hasAuth {
+		diag := fmt.Sprintf("Antigravity 尚未登录（未在 %s 检测到认证凭据），请先运行 `agy --login` 完成授权，或在设置中切换为 passthrough 模式", hostGeminiDir)
+		result.AuthDiagnostic = diag
+		if opts.RequireAuth {
+			return nil, fmt.Errorf("%w: antigravity auth required: %s", contracts.ErrPreconditionFailed, diag)
+		}
+		slog.Warn("antigravity isolation profile has no linked host auth credentials",
+			"host_gemini_dir", hostGeminiDir,
+			"profile_dir", profileDir,
+		)
+	}
+
+	if protocol == antigravityProtocolStreamJSON {
+		if opts.Probe.SupportsStreamDisableSlashCommands {
+			result.ExtraStreamArgs = append(result.ExtraStreamArgs, "--disable-slash-commands")
+		}
+		if opts.Probe.SupportsStreamGeminiDir {
+			result.ExtraStreamArgs = append(result.ExtraStreamArgs, "--gemini-dir", profileDir)
+		}
+	} else {
+		if opts.Probe.SupportsACPSkillIsolation {
+			result.ExtraACPArgs = append(result.ExtraACPArgs,
+				"--include-default-customizations=false",
+				"--gemini-dir", profileDir,
+			)
+		}
+	}
+
+	return result, nil
+}
+
+// ProbeAntigravityIsolation 运行 `agy acp --help`（与 `agy --help`）探测 Antigravity 隔离参数支持情况，
+// 并按二进制路径与文件修改元信息在进程内缓存结果，避免每次会话重复拉起子进程。
+func ProbeAntigravityIsolation(ctx context.Context, binPath string) AntigravityIsolationProbe {
+	trimmed := strings.TrimSpace(binPath)
+	if trimmed == "" {
+		return AntigravityIsolationProbe{
+			Err: fmt.Errorf("empty agy binary path"),
+		}
+	}
+	cacheKey := antigravityProbeCacheKey(trimmed)
+	agyProbeCacheMu.RLock()
+	if cached, ok := agyProbeCache[cacheKey]; ok {
+		agyProbeCacheMu.RUnlock()
+		return cached
+	}
+	agyProbeCacheMu.RUnlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var res AntigravityIsolationProbe
+	acpOut, acpErr := runHelpProbe(ctx, trimmed, "acp", "--help")
+	if acpErr != nil {
+		res.Err = acpErr
+		slog.Warn("antigravity acp --help probe failed; degrading SupportsSkillIsolation to false",
+			"binary", trimmed,
+			"error", acpErr,
+		)
+	} else {
+		res.Probed = true
+		hasIncludeFlag := strings.Contains(acpOut, "--include-default-customizations")
+		hasGeminiDirFlag := strings.Contains(acpOut, "--gemini-dir")
+		res.SupportsACPSkillIsolation = hasIncludeFlag && hasGeminiDirFlag
+		if !res.SupportsACPSkillIsolation {
+			slog.Warn("antigravity acp --help does not advertise full isolation flags; degrading SupportsSkillIsolation to false",
+				"binary", trimmed,
+				"has_include_default_customizations", hasIncludeFlag,
+				"has_gemini_dir", hasGeminiDirFlag,
+			)
+		}
+	}
+
+	topOut, topErr := runHelpProbe(ctx, trimmed, "--help")
+	if topErr == nil {
+		res.Probed = true
+		res.SupportsStreamDisableSlashCommands = strings.Contains(topOut, "--disable-slash-commands")
+		res.SupportsStreamGeminiDir = strings.Contains(topOut, "--gemini-dir")
+	} else if res.Err == nil {
+		res.Err = topErr
+	}
+
+	// 仅缓存探测完全成功（Err == nil）的结果，避免瞬时失败被永久锁定在进程缓存中。
+	if res.Err == nil {
+		agyProbeCacheMu.Lock()
+		agyProbeCache[cacheKey] = res
+		agyProbeCacheMu.Unlock()
+	}
+	return res
+}
+
+// ==============================
+// 私有白名单定义、探测缓存与安全单层软链辅助
+// ==============================
+
+const defaultIsolationProbeTimeout = 3 * time.Second
+
+// 依据本机 `agy` 实机探针锁定的严格认证凭据白名单条目；
+// 明确排除宿主 `~/.gemini/config/`（含 skills、mcp_config.json、plugins、hooks.json、AGENTS.md）、
+// `~/.gemini/antigravity-cli/mcp/` 以及可写宿主配置/运行项 `settings.json`、`bin/`、`builtin/`。
+var (
+	agyTopLevelAuthEntries = []string{
+		"oauth_creds.json",
+		"google_accounts.json",
+		"auth.json",
+		"users",
+	}
+	agyCLIAuthAndRuntimeEntries = []string{
+		"installation_id", // 仅作非认证设备元数据，不计入 hasAuth
+		"jetski_state.pbtxt",
+	}
+	agyStateEntries = []string{
+		"antigravity_state.pbtxt",
+	}
+
+	// 认定“存在登录认证态”的严格认证凭据条目集合（严禁把 installation_id 误当已登录）。
+	agyAuthIndicatorEntries = map[string]struct{}{
+		"oauth_creds.json":                    {},
+		"google_accounts.json":                {},
+		"auth.json":                           {},
+		"users":                               {},
+		"antigravity-cli/jetski_state.pbtxt":  {},
+		"antigravity/antigravity_state.pbtxt": {},
+	}
+
+	agyTopLevelWhitelistSet = toStringSet(agyTopLevelAuthEntries)
+	agyCLIWhitelistSet      = toStringSet(agyCLIAuthAndRuntimeEntries)
+	agyStateWhitelistSet    = toStringSet(agyStateEntries)
+
+	agyProbeCacheMu   sync.RWMutex
+	agyProbeCache     = make(map[string]AntigravityIsolationProbe)
+	agyProfileLocksMu sync.Mutex
+	agyProfileLocks   = make(map[string]*sync.Mutex)
+)
+
+func lockAntigravityProfileDir(profileDir string) *sync.Mutex {
+	key := filepath.Clean(profileDir)
+	agyProfileLocksMu.Lock()
+	defer agyProfileLocksMu.Unlock()
+	mu, ok := agyProfileLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		agyProfileLocks[key] = mu
+	}
+	return mu
+}
+
+func toStringSet(items []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		set[item] = struct{}{}
+	}
+	return set
+}
+
+func antigravityProbeCacheKey(binPath string) string {
+	st, err := os.Stat(binPath)
+	if err != nil {
+		return binPath
+	}
+	return fmt.Sprintf("%s|%d|%d", binPath, st.Size(), st.ModTime().UnixNano())
+}
+
+func runHelpProbe(ctx context.Context, binPath string, args ...string) (string, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, defaultIsolationProbeTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(probeCtx, binPath, args...)
+	out, err := cmd.CombinedOutput()
+	text := string(out)
+	if err != nil && strings.TrimSpace(text) == "" {
+		return "", err
+	}
+	if err != nil && !strings.Contains(text, "Usage:") && !strings.Contains(text, "--") {
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(text))
+	}
+	return text, nil
+}
+
+func ensureRealDir(dir string) error {
+	if st, err := os.Lstat(dir); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			// 安全单层摘除误指向外部目录的符号链接，绝不删除目标目录。
+			if rmErr := os.Remove(dir); rmErr != nil {
+				return rmErr
+			}
+		} else if !st.IsDir() {
+			return fmt.Errorf("%q exists and is not a directory", dir)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.MkdirAll(dir, 0o700)
+}
+
+func ensureCleanEmptyDir(profileDir, dir string) error {
+	if err := ensureRealDir(dir); err != nil {
+		return err
+	}
+	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, dir); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		p := filepath.Join(dir, entry.Name())
+		if rmErr := removeSubtreeInsideProfileNoFollow(profileDir, p); rmErr != nil {
+			return rmErr
+		}
+	}
+	return nil
+}
+
+// verifyPathInsideProfileNoSymlinkParents 校验 target 严格位于 profileDir 子树内，
+// 且从 profileDir 到 target 的所有已存在中间父路径均不是符号链接。
+func verifyPathInsideProfileNoSymlinkParents(profileDir, target string) error {
+	cleanProfile := filepath.Clean(profileDir)
+	cleanTarget := filepath.Clean(target)
+	rel, err := filepath.Rel(cleanProfile, cleanTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("%w: path %q is outside isolation profile dir %q", contracts.ErrPreconditionFailed, cleanTarget, cleanProfile)
+	}
+	if st, err := os.Lstat(cleanProfile); err != nil {
+		return err
+	} else if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return fmt.Errorf("%w: isolation profile dir %q is not a real directory", contracts.ErrPreconditionFailed, cleanProfile)
+	}
+
+	parts := strings.Split(rel, string(filepath.Separator))
+	cur := cleanProfile
+	for i := 0; i < len(parts)-1; i++ {
+		cur = filepath.Join(cur, parts[i])
+		st, lerr := os.Lstat(cur)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				return nil
+			}
+			return lerr
+		}
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			return fmt.Errorf("%w: parent path %q inside isolation profile is a symlink or non-directory", contracts.ErrPreconditionFailed, cur)
+		}
+	}
+	return nil
+}
+
+// removeSubtreeInsideProfileNoFollow 安全移除位于 profileDir 内的残留软链、普通文件或真实子目录，
+// 逐层 os.Lstat 校验，遇到符号链接一律仅执行单层 os.Remove，绝不追随软链删除外部宿主文件。
+func removeSubtreeInsideProfileNoFollow(profileDir, target string) error {
+	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, target); err != nil {
+		return err
+	}
+	return removeEntryNoFollow(filepath.Clean(target))
+}
+
+func removeEntryNoFollow(target string) error {
+	st, err := os.Lstat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		if rmErr := os.Remove(target); rmErr != nil && !os.IsNotExist(rmErr) {
+			return rmErr
+		}
+		return nil
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		if rmErr := removeEntryNoFollow(filepath.Join(target, entry.Name())); rmErr != nil {
+			return rmErr
+		}
+	}
+	if rmErr := os.Remove(target); rmErr != nil && !os.IsNotExist(rmErr) {
+		return rmErr
+	}
+	return nil
+}
+
+func removeSymlinkIfPresent(path string) error {
+	st, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return os.Remove(path)
+	}
+	return nil
+}
+
+// pruneStaleSymlinksInDir 严格按单层 os.Lstat 检查目录中的符号链接：
+// 移除不在白名单中或目标已失效的悬空符号链接，绝不删除普通文件或目标源文件。
+func pruneStaleSymlinksInDir(dir string, whitelist map[string]struct{}) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		p := filepath.Join(dir, name)
+		st, lerr := os.Lstat(p)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				continue
+			}
+			return lerr
+		}
+		if st.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		if _, allowed := whitelist[name]; !allowed {
+			if rmErr := os.Remove(p); rmErr != nil {
+				return rmErr
+			}
+			continue
+		}
+		if _, statErr := os.Stat(p); os.IsNotExist(statErr) {
+			if rmErr := os.Remove(p); rmErr != nil {
+				return rmErr
+			}
+		}
+	}
+	return nil
+}
+
+func syncAntigravityAuthSymlinks(hostGeminiDir, profileDir string) (linked []string, hasAuth bool, err error) {
+	if strings.TrimSpace(hostGeminiDir) == "" {
+		return nil, false, nil
+	}
+	if st, statErr := os.Stat(hostGeminiDir); statErr != nil || !st.IsDir() {
+		// 宿主 ~/.gemini 不存在时同步清理隔离目录中的旧白名单软链。
+		_ = removeWhitelistedSymlinks(profileDir, "", agyTopLevelAuthEntries)
+		_ = removeWhitelistedSymlinks(profileDir, "antigravity-cli", agyCLIAuthAndRuntimeEntries)
+		_ = removeWhitelistedSymlinks(profileDir, "antigravity", agyStateEntries)
+		return nil, false, nil
+	}
+
+	syncGroup := func(subDir string, names []string) error {
+		for _, name := range names {
+			rel := name
+			if subDir != "" {
+				rel = filepath.ToSlash(filepath.Join(subDir, name))
+			}
+			src := filepath.Join(hostGeminiDir, subDir, name)
+			dst := filepath.Join(profileDir, subDir, name)
+			if _, serr := os.Lstat(src); serr != nil {
+				if os.IsNotExist(serr) {
+					if rmErr := removeSymlinkIfPresent(dst); rmErr != nil {
+						return rmErr
+					}
+					continue
+				}
+				return serr
+			}
+			if linkErr := ensureSingleLayerSymlink(src, dst); linkErr != nil {
+				return linkErr
+			}
+			linked = append(linked, rel)
+			if _, isAuth := agyAuthIndicatorEntries[rel]; isAuth {
+				hasAuth = true
+			}
+		}
+		return nil
+	}
+
+	if err := syncGroup("", agyTopLevelAuthEntries); err != nil {
+		return nil, false, err
+	}
+	if err := syncGroup("antigravity-cli", agyCLIAuthAndRuntimeEntries); err != nil {
+		return nil, false, err
+	}
+	if err := syncGroup("antigravity", agyStateEntries); err != nil {
+		return nil, false, err
+	}
+	return linked, hasAuth, nil
+}
+
+func removeWhitelistedSymlinks(profileDir, subDir string, names []string) error {
+	for _, name := range names {
+		dst := filepath.Join(profileDir, subDir, name)
+		if err := removeSymlinkIfPresent(dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureSingleLayerSymlink(src, dst string) error {
+	if st, err := os.Lstat(dst); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			if existing, rerr := os.Readlink(dst); rerr == nil && existing == src {
+				return nil
+			}
+			if rmErr := os.Remove(dst); rmErr != nil {
+				return rmErr
+			}
+		} else {
+			// 目标已被普通文件/目录占据时不暴力删除，避免误伤人工放入的文件。
+			return fmt.Errorf("isolation profile path %q already exists and is not a symlink", dst)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.Symlink(src, dst)
+}
+
+func resolveIsolationMode(optMode string, cfg *contracts.HarnessConfigEntry) string {
+	if strings.TrimSpace(optMode) != "" {
+		return contracts.NormalizeHarnessIsolationMode(optMode)
+	}
+	if cfg != nil && strings.TrimSpace(cfg.IsolationMode) != "" {
+		return contracts.NormalizeHarnessIsolationMode(cfg.IsolationMode)
+	}
+	return contracts.HarnessIsolationModeVerdorManaged
+}
+
+func shouldRequireAntigravityAuth(binPath string, cfg *contracts.HarnessConfigEntry, opts map[string]string) bool {
+	if raw := firstNonEmpty(optionValue(opts, "require_auth"), configOption(cfg, "require_auth")); raw != "" {
+		return isTruthyOption(raw)
+	}
+	if isTruthyOption(firstNonEmpty(optionValue(opts, "skip_auth_check"), configOption(cfg, "skip_auth_check"))) {
+		return false
+	}
+	return isLikelyRealAgyBinary(binPath)
+}
+
+func isLikelyRealAgyBinary(binPath string) bool {
+	cleaned := filepath.Clean(strings.TrimSpace(binPath))
+	if cleaned == "" {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(cleaned))
+	if base != "agy" && base != "agy.exe" {
+		return false
+	}
+	tmpDir := filepath.Clean(os.TempDir())
+	if tmpDir != "" && (strings.HasPrefix(cleaned, tmpDir+string(filepath.Separator)) || strings.Contains(cleaned, string(filepath.Separator)+"T"+string(filepath.Separator))) {
+		return false
+	}
+	return true
+}

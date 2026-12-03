@@ -414,5 +414,6 @@ func harnessEntryToProto(kind corev1.HarnessKind, entry contracts.HarnessConfigE
 		DefaultPermissionMode: entry.DefaultPermissionMode,
 		InjectVerdorApi:       entry.InjectVerdorAPI,
 		Options:               opts,
+		IsolationMode:         contracts.HarnessIsolationModeToProto(entry.IsolationMode),
 	}
 }

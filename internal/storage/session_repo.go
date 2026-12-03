@@ -299,6 +299,8 @@ type capabilitiesJSON struct {
 	SupportsSessionResume   bool `json:"supports_session_resume"`   // 支持按外部会话 ID 恢复续接
 	SupportsStreaming       bool `json:"supports_streaming"`        // 支持增量流式输出
 	SupportsToolApproval    bool `json:"supports_tool_approval"`    // 支持人工介入工具调用审批
+	SupportsSkillIsolation  bool `json:"supports_skill_isolation"`  // 支持隔离外部引擎自带全局 Skill
+	SupportsMcpOverride     bool `json:"supports_mcp_override"`     // 支持通过 ACP McpServers 接管 MCP
 }
 
 func querySessionRow(ctx context.Context, q queryRower, sessionID string) (*contracts.SessionRecord, error) {
@@ -371,6 +373,8 @@ func marshalCapabilities(caps *corev1.HarnessCapabilities) (string, error) {
 		SupportsSessionResume:   caps.GetSupportsSessionResume(),
 		SupportsStreaming:       caps.GetSupportsStreaming(),
 		SupportsToolApproval:    caps.GetSupportsToolApproval(),
+		SupportsSkillIsolation:  caps.GetSupportsSkillIsolation(),
+		SupportsMcpOverride:     caps.GetSupportsMcpOverride(),
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal harness capabilities: %w", err)
@@ -396,5 +400,7 @@ func unmarshalCapabilities(raw string) (*corev1.HarnessCapabilities, error) {
 		SupportsSessionResume:   c.SupportsSessionResume,
 		SupportsStreaming:       c.SupportsStreaming,
 		SupportsToolApproval:    c.SupportsToolApproval,
+		SupportsSkillIsolation:  c.SupportsSkillIsolation,
+		SupportsMcpOverride:     c.SupportsMcpOverride,
 	}, nil
 }

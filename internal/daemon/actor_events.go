@@ -307,6 +307,45 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 	return nil
 }
 
+func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolvedReq) error {
+	nowMs := time.Now().UnixMilli()
+	toolCallID := ""
+	turnID := a.session.ActiveTurnID
+	if req.rec != nil {
+		toolCallID = req.rec.ToolCallID
+		if req.rec.TurnID != "" {
+			turnID = req.rec.TurnID
+		}
+	}
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          turnID,
+		Event: &corev1.SessionServerFrame_ApprovalResolved{
+			ApprovalResolved: &corev1.ApprovalResolvedEvent{
+				ApprovalId:         req.approvalID,
+				ToolCallId:         toolCallID,
+				Decision:           req.decision.Kind,
+				UpdatedInputJson:   req.decision.UpdatedInputJSON,
+				Reason:             req.decision.Reason,
+				ResolvedByClientId: req.clientID,
+			},
+		},
+	}
+	if _, err := a.persistAndFanout(req.ctx, "approval_resolved", frame, nil, nil); err != nil {
+		return err
+	}
+	if a.noticeBus != nil {
+		a.noticeBus.PublishApprovalResolved(&corev1.ApprovalResolvedNotice{
+			SessionId:          a.sessionID,
+			ApprovalId:         req.approvalID,
+			Decision:           req.decision.Kind,
+			ResolvedByClientId: req.clientID,
+		})
+	}
+	return nil
+}
+
 func storedEventToFrame(ev *contracts.StoredEvent) *corev1.SessionServerFrame {
 	if ev == nil {
 		return nil

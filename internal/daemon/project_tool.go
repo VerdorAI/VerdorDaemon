@@ -188,8 +188,14 @@ func (p *DaemonCorePool) ExecuteProjectMountTool(
 		return res.Output, nil
 	case <-ctx.Done():
 		p.mountApprovalsMu.Lock()
-		delete(p.mountApprovals, rec.ApprovalID)
+		_, existed := p.mountApprovals[rec.ApprovalID]
+		if existed {
+			delete(p.mountApprovals, rec.ApprovalID)
+		}
 		p.mountApprovalsMu.Unlock()
+		if existed {
+			p.abortPendingExternalApproval(sessionID, rec.ApprovalID, "request_project_mount canceled")
+		}
 		return "", mapDomainError(ctx.Err())
 	}
 }
@@ -228,9 +234,13 @@ type pendingProjectMountApproval struct {
 func (p *DaemonCorePool) resolveSessionProjectContext(ctx context.Context, sessionID string) (string, *SessionActor, error) {
 	p.mu.RLock()
 	actor := p.actors[sessionID]
+	opening, isOpening := p.openingSessions[sessionID]
 	p.mu.RUnlock()
 	if actor != nil {
 		return actor.ProjectID(), actor, nil
+	}
+	if isOpening {
+		return opening.projectID, nil, nil
 	}
 	if p.store == nil {
 		return "", nil, status.Errorf(codes.NotFound, "session %q not found", sessionID)

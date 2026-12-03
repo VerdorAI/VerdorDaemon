@@ -235,13 +235,19 @@ func (s *ConfigServer) UpdateHarnessConfig(ctx context.Context, req *corev1.Upda
 	if s.config == nil {
 		return nil, status.Error(codes.Unimplemented, "config manager unavailable")
 	}
-	entry, err := s.config.UpdateHarnessConfig(ctx, req.GetKind(), contracts.HarnessConfigPatch{
+	patch := contracts.HarnessConfigPatch{
 		Enabled:               req.Enabled,
 		BinaryPath:            req.BinaryPath,
 		DefaultPermissionMode: req.DefaultPermissionMode,
 		InjectVerdorAPI:       req.InjectVerdorApi,
 		Options:               req.GetOptions(),
-	})
+	}
+	if req.IsolationMode != nil {
+		if mode, ok := contracts.HarnessIsolationModeFromProto(*req.IsolationMode); ok {
+			patch.IsolationMode = &mode
+		}
+	}
+	entry, err := s.config.UpdateHarnessConfig(ctx, req.GetKind(), patch)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
@@ -253,6 +259,7 @@ func (s *ConfigServer) UpdateHarnessConfig(ctx context.Context, req *corev1.Upda
 			DefaultPermissionMode: entry.DefaultPermissionMode,
 			InjectVerdorApi:       entry.InjectVerdorAPI,
 			Options:               entry.Options,
+			IsolationMode:         contracts.HarnessIsolationModeToProto(entry.IsolationMode),
 		},
 	}, nil
 }

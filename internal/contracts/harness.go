@@ -38,6 +38,8 @@ type OpenSessionOptions struct {
 	HarnessOptions         map[string]string   // 来自配置与请求合并后的引擎特定扩展选项
 	PluginTools            []PluginToolSpec    // 当前工作区下对 AI 暴露的已授权插件工具清单
 	PluginRuntime          PluginToolRuntime   // 用于执行插件工具回调的运行时接口（未启用或无插件时可为 nil）
+	IsolationMode          string              // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
+	MCPBridge              *MCPBridgeSpec      // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
 }
 
 // TurnInput 表示向 [HarnessSession] 提交的单轮用户输入。

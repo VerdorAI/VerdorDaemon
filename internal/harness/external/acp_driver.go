@@ -121,6 +121,7 @@ func (d *ACPDriver) Open(
 		AdditionalDirs:      addDirs,
 		SandboxAllowedPaths: opts.SandboxAllowedPaths,
 		SystemPrompt:        composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
+		MCPBridge:           opts.MCPBridge,
 	}
 	return OpenACPSession(ctx, launchCfg, deps)
 }
@@ -141,6 +142,8 @@ func defaultACPCapabilities(supportsResume bool) *corev1.HarnessCapabilities {
 		SupportsSessionResume:   supportsResume,
 		SupportsStreaming:       true,
 		SupportsToolApproval:    true,
+		SupportsSkillIsolation:  false,
+		SupportsMcpOverride:     true,
 	}
 }
 

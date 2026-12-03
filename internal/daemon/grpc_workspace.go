@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -11,16 +13,32 @@ import (
 
 // WorkspaceServer 将 [contracts.WorkspaceManager] 与 [DaemonCorePool] 适配为 [corev1.WorkspaceServiceServer]。
 //
-// 当底层 workspace 未注入时，除 ListCommands 外的方法均返回 [codes.Unimplemented]。
+// 当底层 workspace 未注入时，除 ListCommands / 动态 Skill 方法外均返回 [codes.Unimplemented]。
 type WorkspaceServer struct {
 	corev1.UnimplementedWorkspaceServiceServer
 	workspace contracts.WorkspaceManager // 工作区文件检索、Git 与 Worktree 管理器
-	pool      *DaemonCorePool            // 核心会话运行时池（用于按会话查询可用斜杠命令）
+	pool      *DaemonCorePool            // 核心会话运行时池（用于按会话查询斜杠命令、技能与热投射）
+	skills    contracts.SkillRegistry    // 可选显式注入的动态 Skill 注册表；为空时优先复用 pool.SkillRegistry()
 }
 
 // NewWorkspaceServer 构造基于 ws 与 pool 的 [WorkspaceServer] 实例。
 func NewWorkspaceServer(ws contracts.WorkspaceManager, pool *DaemonCorePool) *WorkspaceServer {
 	return &WorkspaceServer{workspace: ws, pool: pool}
+}
+
+// SetSkillRegistry 显式挂载或替换用于 ListSkills / UpdateSessionSkills 的 [contracts.SkillRegistry]。
+func (s *WorkspaceServer) SetSkillRegistry(reg contracts.SkillRegistry) {
+	s.skills = reg
+}
+
+func (s *WorkspaceServer) resolveSkillRegistry() contracts.SkillRegistry {
+	if s.skills != nil {
+		return s.skills
+	}
+	if s.pool != nil {
+		return s.pool.SkillRegistry()
+	}
+	return nil
 }
 
 // CompleteMention 在工作区范围内补全 @mention 候选路径列表。
@@ -82,16 +100,81 @@ func (s *WorkspaceServer) RemoveWorktree(ctx context.Context, req *corev1.Remove
 	return &corev1.RemoveWorktreeResponse{Removed: true}, nil
 }
 
-// ListSkills 扫描并返回指定工作区下可用的技能定义列表。
+// ListSkills 按会话视角（session_id）、虚拟项目视角（project_id）或旧版工作区路径扫描并返回可用技能列表。
 func (s *WorkspaceServer) ListSkills(ctx context.Context, req *corev1.ListSkillsRequest) (*corev1.ListSkillsResponse, error) {
+	var workspaceRoot, sessionID, projectID string
+	if req != nil {
+		workspaceRoot = strings.TrimSpace(req.GetWorkspaceRoot())
+		sessionID = strings.TrimSpace(req.GetSessionId())
+		projectID = strings.TrimSpace(req.GetProjectId())
+	}
+
+	if reg := s.resolveSkillRegistry(); reg != nil {
+		if sessionID != "" {
+			if s.pool != nil {
+				resolvedProj, resolvedWS, _, err := s.pool.ResolveSessionSkillContext(ctx, sessionID)
+				if err != nil {
+					return nil, err
+				}
+				if projectID != "" && projectID != resolvedProj {
+					return nil, status.Errorf(codes.InvalidArgument, "project_id %q does not match session %q", projectID, sessionID)
+				}
+				if workspaceRoot != "" && !sameWorkspacePath(workspaceRoot, resolvedWS) {
+					return nil, status.Errorf(codes.InvalidArgument, "workspace_root %q does not match session %q", workspaceRoot, sessionID)
+				}
+				projectID = resolvedProj
+				workspaceRoot = resolvedWS
+			}
+			records, err := reg.ResolveSessionSkills(ctx, sessionID, projectID, workspaceRoot)
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			return &corev1.ListSkillsResponse{Skills: skillRecordsToProto(records)}, nil
+		}
+
+		records, err := reg.Discover(ctx, workspaceRoot, projectID)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &corev1.ListSkillsResponse{Skills: skillRecordsToProto(records)}, nil
+	}
+
 	if s.workspace == nil {
 		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
 	}
-	skills, err := s.workspace.ListSkills(ctx, req.GetWorkspaceRoot())
+	skills, err := s.workspace.ListSkills(ctx, workspaceRoot)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
 	return &corev1.ListSkillsResponse{Skills: skills}, nil
+}
+
+// UpdateSessionSkills 更新指定会话的动态技能启用/禁用名单，同步刷新通道 A 软链投射并返回最新生效快照。
+func (s *WorkspaceServer) UpdateSessionSkills(ctx context.Context, req *corev1.UpdateSessionSkillsRequest) (*corev1.UpdateSessionSkillsResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	if s.pool != nil {
+		return s.pool.UpdateSessionSkills(ctx, req)
+	}
+	reg := s.resolveSkillRegistry()
+	if reg == nil {
+		return nil, status.Error(codes.Unimplemented, "skill registry unavailable")
+	}
+	active, err := reg.UpdateSessionSkills(
+		ctx,
+		strings.TrimSpace(req.GetSessionId()),
+		"",
+		"",
+		req.GetEnabledSkillNames(),
+		req.GetDisabledSkillNames(),
+	)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.UpdateSessionSkillsResponse{
+		ActiveSkills: skillRecordsToProto(active),
+	}, nil
 }
 
 // GetFileDiff 读取指定文件的统一差异与统计信息。
@@ -178,4 +261,20 @@ func (s *WorkspaceServer) ListCommands(ctx context.Context, req *corev1.ListComm
 		return nil, err
 	}
 	return &corev1.ListCommandsResponse{Commands: cmds}, nil
+}
+
+func sameWorkspacePath(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return a == b
+	}
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if ca == cb {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(ca)
+	rb, errB := filepath.EvalSymlinks(cb)
+	return errA == nil && errB == nil && filepath.Clean(ra) == filepath.Clean(rb)
 }

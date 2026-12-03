@@ -112,7 +112,10 @@ func (m *Manager) UpdateHarnessConfig(_ context.Context, kind corev1.HarnessKind
 		cfg.Harnesses = make(map[string]contracts.HarnessConfigEntry)
 	}
 
-	entry := cfg.Harnesses[key]
+	entry, existed := cfg.Harnesses[key]
+	if !existed && patch.Enabled == nil {
+		entry.Enabled = true
+	}
 	if patch.Enabled != nil {
 		entry.Enabled = *patch.Enabled
 	}
@@ -124,6 +127,9 @@ func (m *Manager) UpdateHarnessConfig(_ context.Context, kind corev1.HarnessKind
 	}
 	if patch.InjectVerdorAPI != nil {
 		entry.InjectVerdorAPI = *patch.InjectVerdorAPI
+	}
+	if patch.IsolationMode != nil {
+		entry.IsolationMode = contracts.NormalizeHarnessIsolationMode(*patch.IsolationMode)
 	}
 	if patch.Options != nil {
 		copied := make(map[string]string, len(patch.Options))

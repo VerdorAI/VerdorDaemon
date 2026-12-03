@@ -27,6 +27,7 @@ type mockACPAgent struct {
 	mode          string            // 最近通过 SetSessionMode 设置的模式
 	configValues  map[string]string // 通过 SetSessionConfigOption 设置的配置项快照
 	lastSessionID string            // 最近分配或恢复的外部会话 ID
+	mcpServers    []acp.McpServer   // 最近一次 NewSession/LoadSession/ResumeSession 收到的 McpServers
 }
 
 var _ acp.Agent = (*mockACPAgent)(nil)
@@ -42,6 +43,7 @@ func runMockACPAgent() {
 }
 
 func (a *mockACPAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
+	httpMCP := os.Getenv("VERDOR_MOCK_ACP_MCP_HTTP") == "1"
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo: &acp.Implementation{
@@ -50,6 +52,9 @@ func (a *mockACPAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (a
 		},
 		AgentCapabilities: acp.AgentCapabilities{
 			LoadSession: true,
+			McpCapabilities: acp.McpCapabilities{
+				Http: httpMCP,
+			},
 			SessionCapabilities: acp.SessionCapabilities{
 				Resume:                &acp.SessionResumeCapabilities{},
 				Close:                 &acp.SessionCloseCapabilities{},
@@ -68,10 +73,11 @@ func (a *mockACPAgent) Logout(_ context.Context, _ acp.LogoutRequest) (acp.Logou
 	return acp.LogoutResponse{}, nil
 }
 
-func (a *mockACPAgent) NewSession(_ context.Context, _ acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+func (a *mockACPAgent) NewSession(_ context.Context, req acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	id := acp.SessionId("mock-acp-sess-1")
 	a.mu.Lock()
 	a.lastSessionID = string(id)
+	a.mcpServers = append([]acp.McpServer(nil), req.McpServers...)
 	a.mu.Unlock()
 	return acp.NewSessionResponse{
 		SessionId: id,
@@ -81,6 +87,7 @@ func (a *mockACPAgent) NewSession(_ context.Context, _ acp.NewSessionRequest) (a
 func (a *mockACPAgent) LoadSession(_ context.Context, req acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
 	a.mu.Lock()
 	a.lastSessionID = string(req.SessionId)
+	a.mcpServers = append([]acp.McpServer(nil), req.McpServers...)
 	a.mu.Unlock()
 	return acp.LoadSessionResponse{}, nil
 }
@@ -88,6 +95,7 @@ func (a *mockACPAgent) LoadSession(_ context.Context, req acp.LoadSessionRequest
 func (a *mockACPAgent) ResumeSession(_ context.Context, req acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	a.mu.Lock()
 	a.lastSessionID = string(req.SessionId)
+	a.mcpServers = append([]acp.McpServer(nil), req.McpServers...)
 	a.mu.Unlock()
 	return acp.ResumeSessionResponse{}, nil
 }
@@ -298,6 +306,17 @@ func (a *mockACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
 			SessionId: req.SessionId,
 			Update:    acp.UpdateAgentMessageText(string(rawArgs)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+
+	case promptText == "echo_mcp_servers":
+		a.mu.Lock()
+		srvs := append([]acp.McpServer(nil), a.mcpServers...)
+		a.mu.Unlock()
+		rawSrvs, _ := json.Marshal(srvs)
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText(string(rawSrvs)),
 		})
 		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 	}

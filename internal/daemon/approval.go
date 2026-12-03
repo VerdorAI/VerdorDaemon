@@ -78,7 +78,26 @@ func (b *ApprovalBroker) Resolve(
 	nowMs := time.Now().UnixMilli()
 
 	if b.store != nil {
-		rec, alreadyResolved, err := b.store.ResolveApproval(ctx, approvalID, decision, clientID, nowMs)
+		type sessionScopedApprovalStore interface {
+			ResolveApprovalForSession(
+				ctx context.Context,
+				sessionID string,
+				approvalID string,
+				decision contracts.ApprovalDecision,
+				resolvedByClientID string,
+				resolvedUnixMs int64,
+			) (*contracts.ApprovalRecord, bool, error)
+		}
+		var (
+			rec             *contracts.ApprovalRecord
+			alreadyResolved bool
+			err             error
+		)
+		if scoped, ok := b.store.(sessionScopedApprovalStore); ok && sessionID != "" {
+			rec, alreadyResolved, err = scoped.ResolveApprovalForSession(ctx, sessionID, approvalID, decision, clientID, nowMs)
+		} else {
+			rec, alreadyResolved, err = b.store.ResolveApproval(ctx, approvalID, decision, clientID, nowMs)
+		}
 		if err != nil {
 			return nil, false, err
 		}

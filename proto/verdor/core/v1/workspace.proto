@@ -12,6 +12,7 @@ service WorkspaceService {
   rpc CreateWorktree(CreateWorktreeRequest) returns (CreateWorktreeResponse);
   rpc RemoveWorktree(RemoveWorktreeRequest) returns (RemoveWorktreeResponse);
   rpc ListSkills(ListSkillsRequest) returns (ListSkillsResponse);
+  rpc UpdateSessionSkills(UpdateSessionSkillsRequest) returns (UpdateSessionSkillsResponse);
   rpc ListCommands(ListCommandsRequest) returns (ListCommandsResponse);
   rpc GetFileDiff(GetFileDiffRequest) returns (GetFileDiffResponse);
   rpc StageWorkspaceFiles(StageWorkspaceFilesRequest) returns (StageWorkspaceFilesResponse);
@@ -103,14 +104,28 @@ message SkillInfo {
   string description = 2;
   string scope = 3;
   string path = 4;
+  bool enabled = 5;
+  bool has_references = 6;
 }
 
 message ListSkillsRequest {
   string workspace_root = 1;
+  string session_id = 2;
+  string project_id = 3;
 }
 
 message ListSkillsResponse {
   repeated SkillInfo skills = 1;
+}
+
+message UpdateSessionSkillsRequest {
+  string session_id = 1;
+  repeated string enabled_skill_names = 2;
+  repeated string disabled_skill_names = 3;
+}
+
+message UpdateSessionSkillsResponse {
+  repeated SkillInfo active_skills = 1;
 }
 
 message SlashCommandInfo {

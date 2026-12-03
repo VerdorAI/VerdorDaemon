@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
@@ -14,6 +16,42 @@ import (
 // ==============================
 // 导出 AI 工具注册与运行时执行入口
 // ==============================
+
+// PluginSkillDir 描述单个已启用插件暴露的只读 `skills/` 目录路径。
+type PluginSkillDir struct {
+	PluginID  string // 插件唯一标识
+	SkillsDir string // 插件根目录下存在的 `skills/` 绝对路径
+}
+
+// ListEnabledSkillDirs 列举全部全局可信且启用的插件中真实存在的 `skills/` 只读目录，供四级 Skill 注册表消费。
+func (b *Broker) ListEnabledSkillDirs(ctx context.Context) []PluginSkillDir {
+	pluginsEnabled, all := b.discover(ctx, "")
+	if !pluginsEnabled {
+		return nil
+	}
+	var out []PluginSkillDir
+	for _, dp := range all {
+		if dp == nil || dp.manifest == nil || dp.dir == "" || dp.loadErr != "" {
+			continue
+		}
+		if !dp.trust.Trusted || !dp.trust.Enabled {
+			continue
+		}
+		if tripped, _ := b.grpcSup.IsTripped(dp.workspaceRoot, dp.manifest.ID); tripped {
+			continue
+		}
+		skillsDir := filepath.Join(dp.dir, "skills")
+		info, err := os.Stat(skillsDir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		out = append(out, PluginSkillDir{
+			PluginID:  dp.manifest.ID,
+			SkillsDir: skillsDir,
+		})
+	}
+	return out
+}
 
 // ListAITools 实现 [contracts.PluginToolRuntime]，列举指定工作区下全部可信、启用且声明
 // `ai.tools@v1` 的插件工具定义（限定名格式为 `plugin__<id>__<tool>`）。

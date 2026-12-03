@@ -315,6 +315,11 @@ func (h *ConfigServiceHandler) UpdateHarnessConfig(ctx context.Context, req *cor
 		InjectVerdorAPI:       req.InjectVerdorApi,
 		Options:               req.GetOptions(),
 	}
+	if req.IsolationMode != nil {
+		if mode, ok := contracts.HarnessIsolationModeFromProto(*req.IsolationMode); ok {
+			patch.IsolationMode = &mode
+		}
+	}
 	updated, err := h.manager.UpdateHarnessConfig(ctx, req.GetKind(), patch)
 	if err != nil {
 		return nil, mapConfigError(err)

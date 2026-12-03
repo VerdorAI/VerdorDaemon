@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -156,6 +157,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	}
 
 	harnessPrompt := cmd.GetPrompt()
+	var preambles []string
 	if topoUpdates := a.drainTopologyUpdates(); len(topoUpdates) > 0 {
 		var b strings.Builder
 		b.WriteString("[Project Topology Update]\n")
@@ -164,9 +166,14 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			b.WriteString(upd)
 			b.WriteByte('\n')
 		}
-		b.WriteByte('\n')
-		b.WriteString(harnessPrompt)
-		harnessPrompt = b.String()
+		preambles = append(preambles, strings.TrimSpace(b.String()))
+	}
+	skillNotice, commitSkills := a.prepareTurnSkillPreamble(ctx)
+	if skillNotice != "" {
+		preambles = append(preambles, skillNotice)
+	}
+	if len(preambles) > 0 {
+		harnessPrompt = strings.Join(preambles, "\n\n") + "\n\n" + harnessPrompt
 	}
 
 	mentions := append([]string(nil), cmd.GetMentions()...)
@@ -195,6 +202,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			TimestampUnixMs: time.Now().UnixMilli(),
 		})
 		return nil, mapDomainError(err)
+	}
+	if commitSkills != nil {
+		commitSkills()
 	}
 	if handle.ExternalSessionID != "" {
 		a.session.ExternalSessionID = handle.ExternalSessionID
@@ -469,4 +479,140 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		Message:            "approval resolved",
 		ResolvedByClientId: client.ID,
 	}, nil
+}
+
+// ==============================
+// 私有通道 B Turn 增量 Skill 索引构造
+// ==============================
+
+// prepareTurnSkillPreamble 在发送 Turn 给底层 Harness 前构造极简 Skill 增量索引（Progressive Disclosure），
+// 并返回仅在 StartTurn 成功后才提交差集基线的 commit 回调，避免启动失败丢失通知。
+func (a *SessionActor) prepareTurnSkillPreamble(ctx context.Context) (string, func()) {
+	if a.skills == nil {
+		return "", nil
+	}
+	type deltaPeeker interface {
+		PeekSessionDelta(ctx context.Context, sessionID string) (*contracts.SessionSkillDelta, error)
+	}
+	if peeker, ok := a.skills.(deltaPeeker); ok {
+		delta, err := peeker.PeekSessionDelta(ctx, a.sessionID)
+		if err == nil && delta.HasChanges() {
+			return formatSkillDeltaPreamble(delta), func() {
+				_, _ = a.skills.ConsumeSessionDelta(ctx, a.sessionID)
+				a.initialSkillsInjected = true
+			}
+		}
+	} else {
+		delta, err := a.skills.ConsumeSessionDelta(ctx, a.sessionID)
+		if err == nil && delta.HasChanges() {
+			a.initialSkillsInjected = true
+			return formatSkillDeltaPreamble(delta), nil
+		}
+	}
+	if !a.initialSkillsInjected {
+		if a.session.ProjectID == "" {
+			records, rerr := a.skills.ResolveSessionSkills(ctx, a.sessionID, "", a.session.WorkspaceRoot)
+			if rerr == nil {
+				var enabled []contracts.SkillRecord
+				for _, r := range records {
+					if r.Enabled {
+						enabled = append(enabled, r)
+					}
+				}
+				if len(enabled) > 0 {
+					return formatInitialSkillsPreamble(enabled), func() {
+						a.initialSkillsInjected = true
+					}
+				}
+			}
+		}
+		return "", func() {
+			a.initialSkillsInjected = true
+		}
+	}
+	return "", nil
+}
+
+func formatSkillDeltaPreamble(delta *contracts.SessionSkillDelta) string {
+	if !delta.HasChanges() {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("[Verdor Skills Updated]\n")
+	shown := 0
+	overflow := false
+	for _, s := range delta.Added {
+		if shown >= contracts.MaxSkillDeltaEntries {
+			overflow = true
+			break
+		}
+		b.WriteString("+ ")
+		b.WriteString(strings.TrimSpace(s.Name))
+		if desc := singleLineSummary(s.Description); desc != "" {
+			b.WriteString(" — ")
+			b.WriteString(desc)
+		}
+		b.WriteByte('\n')
+		shown++
+	}
+	for _, name := range delta.Removed {
+		if shown >= contracts.MaxSkillDeltaEntries {
+			overflow = true
+			break
+		}
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			continue
+		}
+		b.WriteString("- ")
+		b.WriteString(trimmed)
+		b.WriteString(" (disabled)\n")
+		shown++
+	}
+	if overflow {
+		total := delta.TotalEnabled
+		if total <= 0 {
+			total = len(delta.Added)
+		}
+		b.WriteString(fmt.Sprintf("... (total %d enabled skills; call verdor_list_skills() to browse all)\n", total))
+	}
+	b.WriteString("Call verdor_read_skill(name) when needed.")
+	return strings.TrimSpace(b.String())
+}
+
+func formatInitialSkillsPreamble(enabled []contracts.SkillRecord) string {
+	if len(enabled) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("[Verdor Skills Available]\n")
+	limit := len(enabled)
+	if limit > contracts.MaxSkillDeltaEntries {
+		limit = contracts.MaxSkillDeltaEntries
+	}
+	for i := 0; i < limit; i++ {
+		s := enabled[i]
+		b.WriteString("- ")
+		b.WriteString(strings.TrimSpace(s.Name))
+		if desc := singleLineSummary(s.Description); desc != "" {
+			b.WriteString(" — ")
+			b.WriteString(desc)
+		}
+		b.WriteByte('\n')
+	}
+	if len(enabled) > contracts.MaxSkillDeltaEntries {
+		b.WriteString(fmt.Sprintf("... (total %d enabled skills; call verdor_list_skills() to browse all)\n", len(enabled)))
+	}
+	b.WriteString("Call verdor_read_skill(name) when needed.")
+	return strings.TrimSpace(b.String())
+}
+
+func singleLineSummary(s string) string {
+	cleaned := strings.Join(strings.Fields(s), " ")
+	const maxDescRunes = 160
+	runes := []rune(cleaned)
+	if len(runes) > maxDescRunes {
+		return string(runes[:maxDescRunes-3]) + "..."
+	}
+	return cleaned
 }

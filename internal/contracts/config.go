@@ -2,9 +2,56 @@ package contracts
 
 import (
 	"context"
+	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
+
+// ==============================
+// 外部执行引擎隔离模式常量与归一化助手
+// ==============================
+
+// 外部执行引擎隔离模式取值常量，对应 settings.json 中的 harnesses.<kind>.isolation_mode。
+const (
+	// HarnessIsolationModeVerdorManaged 默认托管模式：屏蔽外部引擎自带全局 Skill/MCP，统一由 Verdor 托管接管（保留合法登录认证）。
+	HarnessIsolationModeVerdorManaged = "verdor_managed"
+	// HarnessIsolationModePassthrough 透传兼容模式：保留外部引擎宿主机原有的全局 Skill 与 MCP 配置。
+	HarnessIsolationModePassthrough = "passthrough"
+)
+
+// NormalizeHarnessIsolationMode 将执行引擎隔离模式配置值归一化为标准常量。
+// 空字符串或未识别的值均回退为默认的 [HarnessIsolationModeVerdorManaged]。
+func NormalizeHarnessIsolationMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case HarnessIsolationModePassthrough:
+		return HarnessIsolationModePassthrough
+	default:
+		return HarnessIsolationModeVerdorManaged
+	}
+}
+
+// HarnessIsolationModeToProto 将内部隔离模式字符串映射为线协议 [corev1.HarnessIsolationMode] 枚举。
+func HarnessIsolationModeToProto(mode string) corev1.HarnessIsolationMode {
+	switch NormalizeHarnessIsolationMode(mode) {
+	case HarnessIsolationModePassthrough:
+		return corev1.HarnessIsolationMode_HARNESS_ISOLATION_MODE_PASSTHROUGH
+	default:
+		return corev1.HarnessIsolationMode_HARNESS_ISOLATION_MODE_VERDOR_MANAGED
+	}
+}
+
+// HarnessIsolationModeFromProto 将线协议 [corev1.HarnessIsolationMode] 枚举映射为内部隔离模式字符串。
+// 当传入 UNSPECIFIED 或未定义枚举值时返回空字符串与 false。
+func HarnessIsolationModeFromProto(mode corev1.HarnessIsolationMode) (string, bool) {
+	switch mode {
+	case corev1.HarnessIsolationMode_HARNESS_ISOLATION_MODE_VERDOR_MANAGED:
+		return HarnessIsolationModeVerdorManaged, true
+	case corev1.HarnessIsolationMode_HARNESS_ISOLATION_MODE_PASSTHROUGH:
+		return HarnessIsolationModePassthrough, true
+	default:
+		return "", false
+	}
+}
 
 // SettingsConfig 映射 ~/.verdor/daemon/settings.json 的全局配置结构（严格使用 snake_case 键名且不含明文密钥）。
 type SettingsConfig struct {
@@ -39,6 +86,7 @@ type HarnessConfigEntry struct {
 	DefaultPermissionMode string            `json:"default_permission_mode,omitempty"` // 该引擎的默认权限审批模式
 	InjectVerdorAPI       bool              `json:"inject_verdor_api,omitempty"`       // 是否向引擎注入 Verdor 托管模型与 API 配置
 	Options               map[string]string `json:"options,omitempty"`                 // 透传给具体执行引擎驱动的扩展键值对选项
+	IsolationMode         string            `json:"isolation_mode,omitempty"`          // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
 }
 
 // McpServerConfig 描述全局配置中声明的一个外部 MCP 服务器连接条目。
@@ -136,6 +184,7 @@ type HarnessConfigPatch struct {
 	DefaultPermissionMode *string           // 非 nil 时更新默认权限模式
 	InjectVerdorAPI       *bool             // 非 nil 时更新是否注入 Verdor API 配置
 	Options               map[string]string // 非 nil 时整体替换该引擎的扩展选项映射
+	IsolationMode         *string           // 非 nil 时更新外部引擎隔离模式
 }
 
 // ConfigManager 管理 ~/.verdor/daemon/ 下的本地配置目录、宿主机身份、TLS 证书与全局指令解析。
