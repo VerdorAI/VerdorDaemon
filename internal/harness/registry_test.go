@@ -12,10 +12,14 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/harness"
 )
 
+// ==============================
+// 测试桩配置管理器与假驱动实现
+// ==============================
+
 type stubConfigManager struct {
 	contracts.ConfigManager
-	mu       sync.RWMutex
-	settings *contracts.SettingsConfig
+	mu       sync.RWMutex              // 保护动态更新的 settings 快照
+	settings *contracts.SettingsConfig // 测试注入的当前配置对象
 }
 
 func (m *stubConfigManager) Settings(_ context.Context) (*contracts.SettingsConfig, error) {
@@ -41,16 +45,16 @@ func (m *stubConfigManager) setSettings(s *contracts.SettingsConfig) {
 }
 
 type fakeDriver struct {
-	kind       corev1.HarnessKind
-	probeCalls atomic.Int32
-	openCalls  atomic.Int32
+	kind       corev1.HarnessKind // 声明的假引擎类型
+	probeCalls atomic.Int32       // 统计 Probe 调用次数，验证缓存命中语义
+	openCalls  atomic.Int32       // 统计 Open 调用次数，验证无静默降级
 
-	mu          sync.Mutex
-	available   bool
-	version     string
-	reason      string
-	caps        *corev1.HarnessCapabilities
-	lastOpenCfg *contracts.HarnessConfigEntry
+	mu          sync.Mutex                    // 保护测试运行中可变的探测结果字段
+	available   bool                          // 模拟返回的可用性标志
+	version     string                        // 模拟返回的版本字符串
+	reason      string                        // 模拟返回的不可用原因
+	caps        *corev1.HarnessCapabilities   // 模拟声明的能力位图
+	lastOpenCfg *contracts.HarnessConfigEntry // 记录最近一次传入 Open 的配置副本
 }
 
 func (d *fakeDriver) Kind() corev1.HarnessKind { return d.kind }
@@ -79,14 +83,14 @@ func (d *fakeDriver) Open(_ context.Context, _ contracts.OpenSessionOptions, cfg
 }
 
 type fakeSession struct {
-	kind   corev1.HarnessKind
-	caps   *corev1.HarnessCapabilities
-	events chan contracts.CanonicalEvent
+	kind   corev1.HarnessKind            // 所属假引擎类型
+	caps   *corev1.HarnessCapabilities   // 能力位图快照
+	events chan contracts.CanonicalEvent // 只读事件输出通道
 }
 
-func (s *fakeSession) Kind() corev1.HarnessKind               { return s.kind }
+func (s *fakeSession) Kind() corev1.HarnessKind                  { return s.kind }
 func (s *fakeSession) Capabilities() *corev1.HarnessCapabilities { return s.caps }
-func (s *fakeSession) ExternalSessionID() string              { return "fake-ext-1" }
+func (s *fakeSession) ExternalSessionID() string                 { return "fake-ext-1" }
 func (s *fakeSession) StartTurn(_ context.Context, in contracts.TurnInput) (contracts.TurnHandle, error) {
 	return contracts.TurnHandle{TurnID: in.TurnID, ExternalSessionID: "fake-ext-1"}, nil
 }
@@ -100,6 +104,10 @@ func (s *fakeSession) ResolveApproval(_ context.Context, _ string, _ contracts.A
 }
 func (s *fakeSession) Events() <-chan contracts.CanonicalEvent { return s.events }
 func (s *fakeSession) Close(_ context.Context) error           { return nil }
+
+// ==============================
+// 注册表探测缓存与无静默降级测试用例
+// ==============================
 
 func TestRegistryListHarnessesAndForceProbe(t *testing.T) {
 	cfgMgr := &stubConfigManager{
@@ -142,7 +150,7 @@ func TestRegistryListHarnessesAndForceProbe(t *testing.T) {
 	reg := harness.NewRegistry(harness.DriverDeps{Config: cfgMgr}, agyDrv, acpDrv)
 	ctx := context.Background()
 
-	// First call probes both drivers.
+	// 首次调用分别探测两个驱动。
 	list, err := reg.ListHarnesses(ctx, false)
 	if err != nil {
 		t.Fatalf("ListHarnesses failed: %v", err)
@@ -150,7 +158,7 @@ func TestRegistryListHarnessesAndForceProbe(t *testing.T) {
 	if len(list) != 2 {
 		t.Fatalf("expected 2 harnesses, got %d", len(list))
 	}
-	// Ordered deterministically by HarnessKind ascending (ACP=2, ANTIGRAVITY=3).
+	// 按 HarnessKind 枚举数值升序排列（ACP=2、ANTIGRAVITY=3）。
 	if list[0].Kind != corev1.HarnessKind_HARNESS_KIND_ACP || list[1].Kind != corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY {
 		t.Fatalf("unexpected ordering: %v, %v", list[0].Kind, list[1].Kind)
 	}
@@ -164,7 +172,7 @@ func TestRegistryListHarnessesAndForceProbe(t *testing.T) {
 		t.Fatalf("expected 1 probe call each, got acp=%d agy=%d", acpDrv.probeCalls.Load(), agyDrv.probeCalls.Load())
 	}
 
-	// Second call with forceProbe=false hits cache.
+	// forceProbe=false 的第二次调用命中内部缓存。
 	if _, err := reg.ListHarnesses(ctx, false); err != nil {
 		t.Fatalf("cached ListHarnesses failed: %v", err)
 	}
@@ -172,7 +180,7 @@ func TestRegistryListHarnessesAndForceProbe(t *testing.T) {
 		t.Fatalf("expected cached probe results, got acp=%d agy=%d", acpDrv.probeCalls.Load(), agyDrv.probeCalls.Load())
 	}
 
-	// Mutating returned HarnessInfo must not corrupt cache.
+	// 修改调用方拿到的切片副本不得污染内部缓存。
 	list[0].Version = "mutated"
 	listAgain, err := reg.ListHarnesses(ctx, false)
 	if err != nil {
@@ -182,7 +190,7 @@ func TestRegistryListHarnessesAndForceProbe(t *testing.T) {
 		t.Fatalf("cache was mutated by caller: got %q", listAgain[0].Version)
 	}
 
-	// forceProbe=true refreshes both drivers.
+	// forceProbe=true 强制刷新两个驱动的探测结果。
 	acpDrv.mu.Lock()
 	acpDrv.version = "2.0.0"
 	acpDrv.mu.Unlock()
@@ -224,7 +232,7 @@ func TestRegistryRejectsMissingUnavailableOrDisabledWithoutSilentFallback(t *tes
 	}
 	disabledACP := &fakeDriver{
 		kind:      corev1.HarnessKind_HARNESS_KIND_ACP,
-		available: true, // Even if driver claims available, registry must enforce settings.Enabled=false.
+		available: true, // 即使驱动声明可用，注册表也必须强制执行 settings.Enabled=false。
 		version:   "1.0.0",
 	}
 	missingAgy := &fakeDriver{
@@ -236,21 +244,21 @@ func TestRegistryRejectsMissingUnavailableOrDisabledWithoutSilentFallback(t *tes
 	reg := harness.NewRegistry(harness.DriverDeps{Config: cfgMgr}, availablePi, disabledACP, missingAgy)
 	ctx := context.Background()
 
-	// 1. Unregistered harness (Bamboo) must fail with ErrPreconditionFailed; must not fall back to Pi.
+	// 1. 未注册引擎（Bamboo）必须返回 ErrPreconditionFailed，不得静默回退至 Pi。
 	if _, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
 		HarnessKind: corev1.HarnessKind_HARNESS_KIND_BAMBOO,
 	}); !errors.Is(err, contracts.ErrPreconditionFailed) {
 		t.Fatalf("expected ErrPreconditionFailed for unregistered harness, got %v", err)
 	}
 
-	// 2. Unspecified harness must fail with ErrPreconditionFailed.
+	// 2. 未指定引擎类型必须返回 ErrPreconditionFailed。
 	if _, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
 		HarnessKind: corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED,
 	}); !errors.Is(err, contracts.ErrPreconditionFailed) {
 		t.Fatalf("expected ErrPreconditionFailed for unspecified harness, got %v", err)
 	}
 
-	// 3. Disabled harness (ACP) must report Available=false and fail OpenSession.
+	// 3. 已禁用引擎（ACP）必须上报 Available=false 且 OpenSession 失败。
 	infos, err := reg.ListHarnesses(ctx, true)
 	if err != nil {
 		t.Fatalf("ListHarnesses failed: %v", err)
@@ -274,19 +282,19 @@ func TestRegistryRejectsMissingUnavailableOrDisabledWithoutSilentFallback(t *tes
 		t.Fatalf("expected ErrPreconditionFailed for disabled ACP, got %v", err)
 	}
 
-	// 4. Unavailable harness (Antigravity) must fail with ErrPreconditionFailed.
+	// 4. 不可用引擎（Antigravity）必须返回 ErrPreconditionFailed。
 	if _, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
 		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
 	}); !errors.Is(err, contracts.ErrPreconditionFailed) {
 		t.Fatalf("expected ErrPreconditionFailed for unavailable Antigravity, got %v", err)
 	}
 
-	// Confirm the available Pi driver was NEVER silently invoked as a fallback.
+	// 确认可用的 Pi 驱动从未被静默降级调用。
 	if availablePi.openCalls.Load() != 0 {
 		t.Fatalf("silent fallback occurred: Pi driver openCalls=%d", availablePi.openCalls.Load())
 	}
 
-	// 5. Explicit request for available Pi succeeds.
+	// 5. 显式请求可用的 Pi 成功打开会话。
 	sess, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
 		HarnessKind: corev1.HarnessKind_HARNESS_KIND_PI,
 	})
@@ -300,7 +308,7 @@ func TestRegistryRejectsMissingUnavailableOrDisabledWithoutSilentFallback(t *tes
 		t.Fatalf("expected 1 open call on Pi, got %d", availablePi.openCalls.Load())
 	}
 
-	// 6. Updating settings dynamically invalidates cache on next ListHarnesses(ctx, false).
+	// 6. 动态更新配置应在下一次非强制 ListHarnesses(ctx, false) 时自动使旧缓存失效。
 	cfgMgr.setSettings(&contracts.SettingsConfig{
 		Harnesses: map[string]contracts.HarnessConfigEntry{
 			"acp":         {Enabled: true},

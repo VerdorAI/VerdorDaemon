@@ -14,26 +14,23 @@ import (
 	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 )
 
-// Compile-time check that Registry implements contracts.HarnessProvider.
-var _ contracts.HarnessProvider = (*Registry)(nil)
+// ==============================
+// 导出注册表、构造器与调度方法
+// ==============================
 
-type cachedProbe struct {
-	configFingerprint string
-	info              *corev1.HarnessInfo
-}
-
-// Registry manages registered Harness drivers, caches probe results, merges
-// daemon settings.json harness configuration, and opens concrete HarnessSession
-// instances without ever silently falling back to a different HarnessKind.
+// Registry 管理已注册的 Harness [Driver] 适配器，结合配置指纹缓存探测结果，
+// 合并守护进程 `settings.json` 中的引擎配置，并严格按指定引擎类型打开 [contracts.HarnessSession]。
 type Registry struct {
-	deps DriverDeps
+	deps DriverDeps // 构造时冻结并传递给各驱动的共享运行期依赖
 
-	mu         sync.RWMutex
-	drivers    map[corev1.HarnessKind]Driver
-	probeCache map[corev1.HarnessKind]cachedProbe
+	mu         sync.RWMutex                       // 保护 drivers 与 probeCache 的读写锁
+	drivers    map[corev1.HarnessKind]Driver      // 按引擎类型索引的已注册驱动表
+	probeCache map[corev1.HarnessKind]cachedProbe // 按引擎类型缓存的最新探测快照与配置指纹
 }
 
-// NewRegistry constructs a Registry with shared DriverDeps and optional initial drivers.
+// NewRegistry 使用共享的 [DriverDeps] 与可选初始驱动列表创建 [Registry] 实例。
+// 初始列表中的 nil 驱动或未指定类型（HARNESS_KIND_UNSPECIFIED）驱动会被安全忽略；
+// 若传入重复的引擎类型，后者会覆盖前者并刷新对应缓存槽位。
 func NewRegistry(deps DriverDeps, drivers ...Driver) *Registry {
 	r := &Registry{
 		deps:       deps,
@@ -46,8 +43,9 @@ func NewRegistry(deps DriverDeps, drivers ...Driver) *Registry {
 	return r
 }
 
-// Register adds or replaces a harness driver by its HarnessKind and invalidates
-// any cached probe entry for that kind.
+// Register 注册或替换与 `d.Kind()` 对应的执行引擎驱动，并立即清除该类型的探测缓存。
+// 当 d 为 nil 或 `d.Kind()` 为 HARNESS_KIND_UNSPECIFIED 时，本方法直接返回不产生副作用。
+// 本方法可与 [Registry.ListHarnesses] 及 [Registry.OpenSession] 并发调用。
 func (r *Registry) Register(d Driver) {
 	if d == nil {
 		return
@@ -62,9 +60,10 @@ func (r *Registry) Register(d Driver) {
 	r.mu.Unlock()
 }
 
-// ListHarnesses probes all registered drivers (using cached probe results unless
-// forceProbe is true or the harness's settings.json configuration changed) and
-// returns deterministic HarnessInfo entries ordered by HarnessKind.
+// ListHarnesses 并发探测所有已注册驱动，并返回按 [corev1.HarnessKind] 数值升序排列的确定性信息列表。
+// 当 `forceProbe` 为 false 时，若关联的 `settings.json` 引擎配置指纹未变化则直接返回深拷贝缓存；
+// 当 `forceProbe` 为 true 或配置发生变更时，忽略缓存重新调用各驱动的 [Driver.Probe]。
+// 若 ctx 已取消或加载全局配置失败，立即返回对应错误。
 func (r *Registry) ListHarnesses(ctx context.Context, forceProbe bool) ([]*corev1.HarnessInfo, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -102,10 +101,10 @@ func (r *Registry) ListHarnesses(ctx context.Context, forceProbe bool) ([]*corev
 	return results, nil
 }
 
-// OpenSession opens a HarnessSession for the exact opts.HarnessKind requested.
-// If the harness is unregistered, disabled, or unavailable, OpenSession returns
-// an error wrapping contracts.ErrPreconditionFailed and NEVER silently downgrades
-// or switches to another harness.
+// OpenSession 严格按照 `opts.HarnessKind` 精确打开对应的 [contracts.HarnessSession]。
+// 若请求类型未指定、驱动未注册、在 `settings.json` 中被显式禁用或探测后仍不可用，
+// 将直接返回包裹 [contracts.ErrPreconditionFailed] 的错误，绝不静默降级或切换至其他可用引擎。
+// 若探测缓存显示不可用，会在报错前强制重探一次，以确保新安装的工具可立即被发现。
 func (r *Registry) OpenSession(ctx context.Context, opts contracts.OpenSessionOptions) (contracts.HarnessSession, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -130,9 +129,8 @@ func (r *Registry) OpenSession(ctx context.Context, opts contracts.OpenSessionOp
 		return nil, fmt.Errorf("%w: harness %s is disabled in daemon settings", contracts.ErrPreconditionFailed, harnessDisplayKey(opts.HarnessKind))
 	}
 
-	// Probe before opening to reject missing binaries / unready harnesses cleanly
-	// without silent fallback. If a cached result says unavailable, force a fresh
-	// probe so a newly installed binary is picked up immediately.
+	// 开启前先执行可用性探测，以清晰拒绝缺失二进制或未就绪的引擎而避免静默降级；
+	// 若缓存结论为不可用，强制执行一次实时重探以立即感知新安装的可执行文件。
 	info := r.probeDriver(ctx, drv, cfgEntry, false)
 	if info == nil || !info.Available {
 		info = r.probeDriver(ctx, drv, cfgEntry, true)
@@ -150,6 +148,43 @@ func (r *Registry) OpenSession(ctx context.Context, opts contracts.OpenSessionOp
 		return nil, fmt.Errorf("open harness %s: %w", harnessDisplayKey(opts.HarnessKind), err)
 	}
 	return sess, nil
+}
+
+// ==============================
+// 导出引擎键名映射工具
+// ==============================
+
+// HarnessKindKey 返回 `kind` 在 `settings.json` 的 `harnesses` 映射中使用的规范 `snake_case` 键名。
+// 对于未指定或未知的枚举值，返回空字符串与 false。
+func HarnessKindKey(kind corev1.HarnessKind) (string, bool) {
+	switch kind {
+	case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
+		return "bamboo", true
+	case corev1.HarnessKind_HARNESS_KIND_ACP:
+		return "acp", true
+	case corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY:
+		return "antigravity", true
+	case corev1.HarnessKind_HARNESS_KIND_PI:
+		return "pi", true
+	case corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE:
+		return "claude_code", true
+	case corev1.HarnessKind_HARNESS_KIND_CODEX:
+		return "codex", true
+	default:
+		return "", false
+	}
+}
+
+// ==============================
+// 私有契约断言、探测缓存与深拷贝辅助
+// ==============================
+
+// 编译期确认 Registry 完整实现 contracts.HarnessProvider 接口。
+var _ contracts.HarnessProvider = (*Registry)(nil)
+
+type cachedProbe struct {
+	configFingerprint string              // 生成该缓存结果时对应的配置条目指纹
+	info              *corev1.HarnessInfo // 已归一化的探测快照深拷贝
 }
 
 func (r *Registry) probeDriver(ctx context.Context, drv Driver, cfgEntry *contracts.HarnessConfigEntry, forceProbe bool) *corev1.HarnessInfo {
@@ -185,8 +220,7 @@ func (r *Registry) probeDriver(ctx context.Context, drv Driver, cfgEntry *contra
 		info.Capabilities = &corev1.HarnessCapabilities{}
 	}
 
-	// Enforce explicit config disablement at the registry level so no driver can
-	// accidentally report available when disabled in settings.json.
+	// 在注册表层强制执行显式配置禁用策略，防止单个驱动在 settings.json 禁用时误报可用。
 	if cfgEntry != nil && !cfgEntry.Enabled {
 		info.Available = false
 		if strings.TrimSpace(info.UnavailableReason) == "" {
@@ -219,26 +253,6 @@ func (r *Registry) loadHarnessConfigs(ctx context.Context) (map[string]contracts
 		return nil, nil
 	}
 	return settings.Harnesses, nil
-}
-
-// HarnessKindKey returns the canonical snake_case key used in settings.json for kind.
-func HarnessKindKey(kind corev1.HarnessKind) (string, bool) {
-	switch kind {
-	case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
-		return "bamboo", true
-	case corev1.HarnessKind_HARNESS_KIND_ACP:
-		return "acp", true
-	case corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY:
-		return "antigravity", true
-	case corev1.HarnessKind_HARNESS_KIND_PI:
-		return "pi", true
-	case corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE:
-		return "claude_code", true
-	case corev1.HarnessKind_HARNESS_KIND_CODEX:
-		return "codex", true
-	default:
-		return "", false
-	}
 }
 
 func harnessDisplayKey(kind corev1.HarnessKind) string {

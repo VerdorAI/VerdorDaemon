@@ -1,0 +1,389 @@
+package external
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+
+	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+)
+
+// ==============================
+// 私有 Antigravity stream-json 会话状态机
+// ==============================
+
+var _ contracts.HarnessSession = (*antigravityStreamSession)(nil)
+
+type antigravityStreamSession struct {
+	workspaceRoot     string                      // 会话工作区根目录绝对路径
+	effectiveCWD      string                      // 子进程运行目录绝对路径
+	externalSessionID string                      // 外部对话 ID（由启动参数或协议帧更新）
+	caps              *corev1.HarnessCapabilities // stream-json 模式能力位图
+
+	proc      *supervisor.ManagedProcess // 受管 `agy` 子进程组句柄
+	stdinW    *os.File                   // 写入 NDJSON 请求的标准输入管道
+	stdoutR   *os.File                   // 读取 NDJSON 响应与事件的标准输出管道
+	stderrBuf *tailBuffer                // 采集 stderr 诊断日志的有界尾部缓冲区
+
+	events chan contracts.CanonicalEvent // 规范化事件输出通道
+
+	mu         sync.Mutex       // 保护 activeTurn、externalSessionID 与关闭状态标记
+	stdinMu    sync.Mutex       // 串行化写入 stdinW 的互斥锁
+	activeTurn *activeTurnState // 当前活跃交互回合；空闲时为 nil
+	closing    bool             // 标记会话正在执行 Close
+	closed     bool             // 标记会话已停止并关闭事件发送
+	exited     bool             // 标记底层子进程已结束运行
+	exitErr    error            // 子进程 Wait 返回的退出状态错误
+
+	closedCh     chan struct{} // Close 启动时广播关闭的通知通道
+	eventsClosed chan struct{} // events 通道关闭后解除阻塞发送的信号通道
+	readDone     chan struct{} // readLoop 完全排干标准输出后关闭的通道
+	watchDone    chan struct{} // watchProcess 收敛并关闭事件流后的完成通道
+	closeOnce    sync.Once     // 确保 Close 仅执行一次
+}
+
+func (s *antigravityStreamSession) Kind() corev1.HarnessKind {
+	return corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY
+}
+
+func (s *antigravityStreamSession) Capabilities() *corev1.HarnessCapabilities {
+	if s.caps == nil {
+		return &corev1.HarnessCapabilities{}
+	}
+	return proto.Clone(s.caps).(*corev1.HarnessCapabilities)
+}
+
+func (s *antigravityStreamSession) ExternalSessionID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.externalSessionID
+}
+
+// PGID 返回隔离的操作系统进程组 ID，供测试与诊断检查。
+func (s *antigravityStreamSession) PGID() int {
+	if s.proc == nil {
+		return 0
+	}
+	return s.proc.Record.PGID
+}
+
+func (s *antigravityStreamSession) Events() <-chan contracts.CanonicalEvent {
+	return s.events
+}
+
+func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return contracts.TurnHandle{}, ctx.Err()
+	}
+
+	turnID := strings.TrimSpace(input.TurnID)
+	if turnID == "" {
+		turnID = "turn_" + uuid.NewString()
+	}
+
+	s.mu.Lock()
+	if s.closing || s.closed || s.exited {
+		s.mu.Unlock()
+		return contracts.TurnHandle{}, fmt.Errorf("%w: antigravity stream-json session is closed", contracts.ErrPreconditionFailed)
+	}
+	if s.activeTurn != nil {
+		s.mu.Unlock()
+		return contracts.TurnHandle{}, fmt.Errorf("%w: turn %s is already active", contracts.ErrPreconditionFailed, s.activeTurn.id)
+	}
+	extID := s.externalSessionID
+	turn := &activeTurnState{
+		id:       turnID,
+		cancel:   func() {},
+		cancelCh: make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+	s.activeTurn = turn
+	s.mu.Unlock()
+
+	promptText := input.Prompt
+	if len(input.Mentions) > 0 {
+		promptText = promptText + "\n\nReferenced files:\n" + strings.Join(input.Mentions, "\n")
+	}
+
+	payload := map[string]any{
+		"type": "user",
+		"message": map[string]any{
+			"role": "user",
+			"content": []map[string]any{
+				{
+					"type": "text",
+					"text": promptText,
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		s.clearTurn(turn)
+		return contracts.TurnHandle{}, fmt.Errorf("marshal stream-json user turn: %w", err)
+	}
+	raw = append(raw, '\n')
+
+	s.stdinMu.Lock()
+	_, writeErr := s.stdinW.Write(raw)
+	s.stdinMu.Unlock()
+	if writeErr != nil {
+		s.clearTurn(turn)
+		return contracts.TurnHandle{}, fmt.Errorf("write stream-json user turn: %w", writeErr)
+	}
+
+	return contracts.TurnHandle{
+		TurnID:            turnID,
+		ExternalSessionID: extID,
+	}, nil
+}
+
+func (s *antigravityStreamSession) clearTurn(turn *activeTurnState) {
+	if turn == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.activeTurn == turn {
+		s.activeTurn = nil
+	}
+	s.mu.Unlock()
+	select {
+	case <-turn.done:
+	default:
+		close(turn.done)
+	}
+}
+
+func (s *antigravityStreamSession) Steer(_ context.Context, _ string) error {
+	return contracts.ErrUnsupported
+}
+
+func (s *antigravityStreamSession) FollowUp(_ context.Context, _ string) error {
+	return contracts.ErrUnsupported
+}
+
+func (s *antigravityStreamSession) ResolveApproval(_ context.Context, _ string, _ contracts.ApprovalDecision) error {
+	return contracts.ErrUnsupported
+}
+
+func (s *antigravityStreamSession) Interrupt(_ context.Context, turnID string, _ string) error {
+	s.mu.Lock()
+	turn := s.activeTurn
+	if turn == nil || (turnID != "" && turn.id != turnID) {
+		s.mu.Unlock()
+		return nil
+	}
+	if !turn.interrupted {
+		turn.interrupted = true
+		close(turn.cancelCh)
+	}
+	pgid := 0
+	if s.proc != nil {
+		pgid = s.proc.Record.PGID
+	}
+	s.mu.Unlock()
+
+	// 同时下发结构化控制帧（若对端支持）并向隔离进程组发送 SIGINT。
+	ctrl := []byte(`{"type":"control_request","subtype":"interrupt"}` + "\n")
+	s.stdinMu.Lock()
+	_, _ = s.stdinW.Write(ctrl)
+	s.stdinMu.Unlock()
+
+	if pgid > 0 {
+		_ = syscall.Kill(-pgid, syscall.SIGINT)
+	}
+
+	go func() {
+		timer := time.NewTimer(defaultStreamJSONInterruptLag)
+		defer timer.Stop()
+		select {
+		case <-turn.done:
+		case <-s.closedCh:
+		case <-timer.C:
+			s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_ABORTED, "", nil)
+			if s.proc != nil {
+				_ = s.proc.Kill()
+			}
+		}
+	}()
+
+	return nil
+}
+
+func (s *antigravityStreamSession) Close(ctx context.Context) error {
+	var closeErr error
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closing = true
+		if s.activeTurn != nil && !s.activeTurn.interrupted {
+			s.activeTurn.interrupted = true
+			close(s.activeTurn.cancelCh)
+		}
+		s.mu.Unlock()
+
+		close(s.closedCh)
+
+		if s.stdinW != nil {
+			_ = s.stdinW.Close()
+		}
+		if s.proc != nil {
+			if err := s.proc.Kill(); err != nil {
+				closeErr = err
+			}
+		}
+		if s.stdoutR != nil {
+			_ = s.stdoutR.Close()
+		}
+
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		select {
+		case <-s.watchDone:
+		case <-ctx.Done():
+			if closeErr == nil {
+				closeErr = ctx.Err()
+			}
+		case <-time.After(5 * time.Second):
+		}
+	})
+	return closeErr
+}
+
+func (s *antigravityStreamSession) readLoop() {
+	defer close(s.readDone)
+
+	reader := bufio.NewReaderSize(s.stdoutR, defaultStreamJSONReaderBuf)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 {
+				s.handleNDJSONLine(trimmed)
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
+				s.mu.Lock()
+				closing := s.closing
+				s.mu.Unlock()
+				if !closing {
+					s.emit(contracts.CanonicalEvent{
+						Kind:            contracts.CanonicalEventSystemNotice,
+						NoticeLevel:     "error",
+						NoticeCode:      "stream_json_read_error",
+						NoticeMessage:   fmt.Sprintf("stream-json read error: %v", err),
+						TimestampUnixMs: time.Now().UnixMilli(),
+					})
+				}
+			}
+			return
+		}
+	}
+}
+
+func (s *antigravityStreamSession) watchProcess() {
+	defer close(s.watchDone)
+
+	var waitErr error
+	if s.proc != nil {
+		waitErr = s.proc.Wait()
+	}
+
+	// 确保标准输出阅读协程完全排空缓冲区中的 NDJSON 帧后再对退出进行终态结算。
+	<-s.readDone
+
+	s.mu.Lock()
+	s.exited = true
+	s.exitErr = waitErr
+	closing := s.closing
+	turn := s.activeTurn
+	s.mu.Unlock()
+
+	if !closing && turn != nil {
+		if turn.interrupted {
+			s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_ABORTED, "", nil)
+		} else {
+			tail := strings.TrimSpace(s.stderrBuf.String())
+			msg := "antigravity stream-json process exited unexpectedly"
+			if waitErr != nil {
+				msg = fmt.Sprintf("antigravity stream-json exited with error: %v", waitErr)
+			}
+			if tail != "" {
+				msg = fmt.Sprintf("%s; stderr: %s", msg, tail)
+			}
+			s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_FAILED, msg, nil)
+		}
+	}
+
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	close(s.eventsClosed)
+	close(s.events)
+}
+
+func (s *antigravityStreamSession) settleTurn(turn *activeTurnState, status corev1.TurnStatus, errMsg string, usage *contracts.UsageTotals) {
+	if turn == nil {
+		return
+	}
+	turn.settledOnce.Do(func() {
+		s.emit(contracts.CanonicalEvent{
+			Kind:              contracts.CanonicalEventTurnSettled,
+			TurnID:            turn.id,
+			TurnStatus:        status,
+			ErrorMessage:      errMsg,
+			Usage:             usage,
+			ExternalSessionID: s.ExternalSessionID(),
+			TimestampUnixMs:   time.Now().UnixMilli(),
+		})
+		s.clearTurn(turn)
+	})
+}
+
+func (s *antigravityStreamSession) emit(ev contracts.CanonicalEvent) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if ev.TurnID == "" && s.activeTurn != nil {
+		ev.TurnID = s.activeTurn.id
+	}
+	if ev.ExternalSessionID == "" {
+		ev.ExternalSessionID = s.externalSessionID
+	}
+	if ev.TimestampUnixMs == 0 {
+		ev.TimestampUnixMs = time.Now().UnixMilli()
+	}
+	s.mu.Unlock()
+
+	select {
+	case s.events <- ev:
+	case <-s.eventsClosed:
+	}
+}
+
+func (s *antigravityStreamSession) updateExternalSessionID(id string) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return
+	}
+	s.mu.Lock()
+	s.externalSessionID = trimmed
+	s.mu.Unlock()
+}

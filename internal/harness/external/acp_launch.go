@@ -1,0 +1,357 @@
+package external
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/harness"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+)
+
+// ==============================
+// 导出 ACP 会话启动配置与公共连接工厂
+// ==============================
+
+// ACPLaunchConfig 描述拉起并初始化 ACP stdio 子进程所需的全量参数。
+// 该结构对包内外暴露以便同包适配器（如 [AntigravityDriver]）复用完整的 ACP 生命周期、
+// 权限仲裁桥接与工作区路径沙箱能力。
+type ACPLaunchConfig struct {
+	Kind              corev1.HarnessKind // 目标执行引擎类型枚举；未指定时默认回退为 HARNESS_KIND_ACP
+	Command           string             // 可执行程序路径或名称，必填
+	Args              []string           // 传递给子进程的命令行参数列表
+	Env               []string           // 子进程完整环境变量切片；为 nil 时继承当前进程环境
+	SessionID         string             // 守护进程受管会话 ID，用于进程监管作用域追踪
+	WorkspaceRoot     string             // 工作区根目录，用作文件读写沙箱逃逸检查锚点
+	EffectiveCWD      string             // 子进程实际工作目录；为空时回退自 WorkspaceRoot 或当前工作目录
+	ExternalSessionID string             // 可选外部历史会话 ID；非空且代理支持时优先尝试恢复或加载
+	Label             string             // 写入进程监管记录的可读标签；为空时默认 `"acp"`
+	Protocol          string             // 协议标识元数据，当前约定为 `"acp"`
+	Mode              string             // 握手成功后尝试通过 SetSessionMode 应用的初始会话模式
+	Model             string             // 握手成功后尝试通过配置项应用的目标模型 ID
+	Effort            string             // 握手成功后尝试通过配置项应用的推理深度等级
+	AdditionalDirs    []string           // 当代理支持时透传的附加工作区目录列表
+	SystemPrompt      string             // 当代理支持时按追加模式注入的系统提示词正文
+	ClientName        string             // ACP initialize 请求声明的客户端名称；为空时默认 `"zephyr-daemon"`
+	ClientVersion     string             // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
+}
+
+// OpenACPSession 在 [supervisor.ProcessSupervisor] 隔离下启动指定 ACP stdio 代理进程，
+// 完成协议能力协商、会话恢复或新建及初始选项配置，并返回就绪的 [contracts.HarnessSession]。
+// 若启动参数 `cfg.Command` 为空，返回包裹 [contracts.ErrPreconditionFailed] 的错误；
+// 若握手失败会自动终止并清理子进程，同时将子进程 `stderr` 尾部内容附加到返回错误中。
+func OpenACPSession(
+	ctx context.Context,
+	cfg ACPLaunchConfig,
+	deps harness.DriverDeps,
+) (contracts.HarnessSession, error) {
+	if strings.TrimSpace(cfg.Command) == "" {
+		return nil, fmt.Errorf("%w: ACP command is required", contracts.ErrPreconditionFailed)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	workspaceRoot := strings.TrimSpace(cfg.WorkspaceRoot)
+	effectiveCWD := strings.TrimSpace(cfg.EffectiveCWD)
+	if effectiveCWD == "" {
+		effectiveCWD = workspaceRoot
+	}
+	if workspaceRoot == "" {
+		workspaceRoot = effectiveCWD
+	}
+	if workspaceRoot == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("resolve working directory: %w", err)
+		}
+		workspaceRoot = wd
+		effectiveCWD = wd
+	}
+	var err error
+	if workspaceRoot, err = filepath.Abs(workspaceRoot); err != nil {
+		return nil, fmt.Errorf("resolve absolute workspace root: %w", err)
+	}
+	if effectiveCWD, err = filepath.Abs(effectiveCWD); err != nil {
+		return nil, fmt.Errorf("resolve absolute cwd: %w", err)
+	}
+
+	sup := deps.Supervisor
+	if sup == nil {
+		sup, err = supervisor.NewProcessSupervisor("", "ephemeral")
+		if err != nil {
+			return nil, fmt.Errorf("create fallback process supervisor: %w", err)
+		}
+	}
+
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("create stdin pipe: %w", err)
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		return nil, fmt.Errorf("create stdout pipe: %w", err)
+	}
+
+	stderrBuf := newTailBuffer(defaultStderrTailBytes)
+	label := cfg.Label
+	if label == "" {
+		label = "acp"
+	}
+
+	// 使用 context.Background() 启动子进程，避免短超时的 OpenSession RPC 上下文提前终止长生命周期会话；
+	// 后续资源释放统一由 Close() 与 ProcessSupervisor 接管。
+	mp, err := sup.StartCommand(context.Background(), supervisor.ProcessSpec{
+		Name:      cfg.Command,
+		Args:      cfg.Args,
+		Dir:       effectiveCWD,
+		Env:       cfg.Env,
+		Stdin:     stdinR,
+		Stdout:    stdoutW,
+		Stderr:    stderrBuf,
+		Scope:     "harness",
+		SessionID: cfg.SessionID,
+		Label:     label,
+	})
+	// 子进程拉起后立即关闭父进程持有的子进程端点句柄，确保通道 EOF 可正确传播。
+	_ = stdinR.Close()
+	_ = stdoutW.Close()
+	if err != nil {
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		return nil, fmt.Errorf("start ACP process %q: %w", cfg.Command, err)
+	}
+
+	kind := cfg.Kind
+	if kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		kind = corev1.HarnessKind_HARNESS_KIND_ACP
+	}
+
+	sess := &acpSession{
+		kind:             kind,
+		workspaceRoot:    workspaceRoot,
+		effectiveCWD:     effectiveCWD,
+		caps:             defaultACPCapabilities(false),
+		proc:             mp,
+		stdinW:           stdinW,
+		stdoutR:          stdoutR,
+		stderrBuf:        stderrBuf,
+		events:           make(chan contracts.CanonicalEvent, defaultEventBufSize),
+		toolCalls:        make(map[string]*trackedToolCall),
+		pendingApprovals: make(map[string]*pendingApproval),
+		closedCh:         make(chan struct{}),
+		eventsClosed:     make(chan struct{}),
+		procWaitDone:     make(chan struct{}),
+		watchDone:        make(chan struct{}),
+	}
+
+	clientHandler := &acpClientHandler{sess: sess}
+	conn := acp.NewClientSideConnection(clientHandler, stdinW, stdoutR)
+	conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sess.conn = conn
+
+	// 立即启动进程退出守望协程，确保握手阶段的早期崩溃可被准确观测和清理。
+	go sess.watchProcess()
+
+	cleanupOnErr := func(cause error) (contracts.HarnessSession, error) {
+		_ = sess.Close(context.Background())
+		tail := strings.TrimSpace(stderrBuf.String())
+		if tail != "" {
+			return nil, fmt.Errorf("%w (stderr: %s)", cause, tail)
+		}
+		return nil, cause
+	}
+
+	clientName := cfg.ClientName
+	if clientName == "" {
+		clientName = "zephyr-daemon"
+	}
+	clientVersion := cfg.ClientVersion
+	if clientVersion == "" {
+		clientVersion = "0.1.0"
+	}
+
+	initResp, err := conn.Initialize(ctx, acp.InitializeRequest{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		ClientCapabilities: acp.ClientCapabilities{
+			Fs: acp.FileSystemCapabilities{
+				ReadTextFile:  true,
+				WriteTextFile: true,
+			},
+			Terminal: false,
+		},
+		ClientInfo: &acp.Implementation{
+			Name:    clientName,
+			Version: clientVersion,
+		},
+	})
+	if err != nil {
+		return cleanupOnErr(fmt.Errorf("acp initialize failed: %w", err))
+	}
+
+	canResume := initResp.AgentCapabilities.LoadSession || initResp.AgentCapabilities.SessionCapabilities.Resume != nil
+	sess.caps = defaultACPCapabilities(canResume)
+	sess.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
+
+	var addDirs []string
+	if len(cfg.AdditionalDirs) > 0 && initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {
+		for _, dir := range cfg.AdditionalDirs {
+			if abs, absErr := filepath.Abs(dir); absErr == nil {
+				addDirs = append(addDirs, abs)
+			}
+		}
+	}
+
+	var sysPrompt *acp.SystemPrompt
+	if strings.TrimSpace(cfg.SystemPrompt) != "" && initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil {
+		sysPrompt = &acp.SystemPrompt{
+			Mode:    acp.SystemPromptModeAppend,
+			Content: []acp.ContentBlock{acp.TextBlock(cfg.SystemPrompt)},
+		}
+	}
+
+	var (
+		acpSessID     acp.SessionId
+		configOptions []acp.SessionConfigOption
+	)
+
+	resumed := false
+	if extID := strings.TrimSpace(cfg.ExternalSessionID); extID != "" {
+		switch {
+		case initResp.AgentCapabilities.SessionCapabilities.Resume != nil:
+			resResp, resErr := conn.ResumeSession(ctx, acp.ResumeSessionRequest{
+				SessionId:             acp.SessionId(extID),
+				Cwd:                   effectiveCWD,
+				McpServers:            []acp.McpServer{},
+				AdditionalDirectories: addDirs,
+				SystemPrompt:          sysPrompt,
+			})
+			if resErr == nil {
+				acpSessID = acp.SessionId(extID)
+				configOptions = resResp.ConfigOptions
+				resumed = true
+			}
+		case initResp.AgentCapabilities.LoadSession:
+			loadResp, loadErr := conn.LoadSession(ctx, acp.LoadSessionRequest{
+				SessionId:             acp.SessionId(extID),
+				Cwd:                   effectiveCWD,
+				McpServers:            []acp.McpServer{},
+				AdditionalDirectories: addDirs,
+				SystemPrompt:          sysPrompt,
+			})
+			if loadErr == nil {
+				acpSessID = acp.SessionId(extID)
+				configOptions = loadResp.ConfigOptions
+				resumed = true
+			}
+		}
+	}
+
+	if !resumed {
+		newResp, newErr := conn.NewSession(ctx, acp.NewSessionRequest{
+			Cwd:                   effectiveCWD,
+			McpServers:            []acp.McpServer{},
+			AdditionalDirectories: addDirs,
+			SystemPrompt:          sysPrompt,
+		})
+		if newErr != nil {
+			return cleanupOnErr(fmt.Errorf("acp session/new failed: %w", newErr))
+		}
+		acpSessID = newResp.SessionId
+		configOptions = newResp.ConfigOptions
+	}
+
+	sess.mu.Lock()
+	sess.externalSessionID = string(acpSessID)
+	sess.mu.Unlock()
+
+	// 尽力通过 ACP RPC 应用可选的初始 mode/model/effort 参数（并非所有 ACP 代理都实现了这些选择器）。
+	sess.applyInitialSessionOptions(ctx, acpSessID, cfg, configOptions)
+
+	return sess, nil
+}
+
+// ==============================
+// 私有初始选项下发辅助
+// ==============================
+
+func (s *acpSession) applyInitialSessionOptions(
+	ctx context.Context,
+	sessionID acp.SessionId,
+	cfg ACPLaunchConfig,
+	configOptions []acp.SessionConfigOption,
+) {
+	if mode := strings.TrimSpace(cfg.Mode); mode != "" {
+		if _, err := s.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{
+			SessionId: sessionID,
+			ModeId:    acp.SessionModeId(mode),
+		}); err != nil {
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventSystemNotice,
+				NoticeLevel:     "warn",
+				NoticeCode:      "acp_set_mode_skipped",
+				NoticeMessage:   fmt.Sprintf("ACP agent did not apply mode %q: %v", mode, err),
+				TimestampUnixMs: time.Now().UnixMilli(),
+			})
+		}
+	}
+
+	if model := strings.TrimSpace(cfg.Model); model != "" {
+		configID := findConfigOptionID(configOptions, "model", acp.SessionConfigOptionCategoryModel)
+		if configID != "" {
+			_, _ = s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+				ValueId: &acp.SetSessionConfigOptionValueId{
+					SessionId: sessionID,
+					ConfigId:  configID,
+					Value:     acp.SessionConfigValueId(model),
+				},
+			})
+		}
+	}
+
+	if effort := strings.TrimSpace(cfg.Effort); effort != "" {
+		configID := findConfigOptionID(configOptions, "effort", acp.SessionConfigOptionCategoryThoughtLevel)
+		if configID == "" {
+			configID = findConfigOptionID(configOptions, "reasoning_effort", "")
+		}
+		if configID != "" {
+			_, _ = s.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+				ValueId: &acp.SetSessionConfigOptionValueId{
+					SessionId: sessionID,
+					ConfigId:  configID,
+					Value:     acp.SessionConfigValueId(effort),
+				},
+			})
+		}
+	}
+}
+
+func findConfigOptionID(
+	options []acp.SessionConfigOption,
+	targetID string,
+	targetCategory acp.SessionConfigOptionCategory,
+) acp.SessionConfigId {
+	for _, opt := range options {
+		if opt.Select == nil {
+			continue
+		}
+		if strings.EqualFold(string(opt.Select.Id), targetID) {
+			return opt.Select.Id
+		}
+		if targetCategory != "" && opt.Select.Category != nil && *opt.Select.Category == targetCategory {
+			return opt.Select.Id
+		}
+	}
+	return ""
+}

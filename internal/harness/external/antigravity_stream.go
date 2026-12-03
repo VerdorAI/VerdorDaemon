@@ -1,0 +1,365 @@
+package external
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"time"
+
+	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+)
+
+// ==============================
+// 私有 stream-json 协议结构与帧解析
+// ==============================
+
+type streamJSONEnvelope struct {
+	Type           string          `json:"type"`                      // NDJSON 顶层帧类型（如 system、stream_event、result）
+	Subtype        string          `json:"subtype,omitempty"`         // 子类型标记（如 init、success、interrupted）
+	Status         string          `json:"status,omitempty"`          // 回合或事件结果状态字段
+	SessionID      string          `json:"session_id,omitempty"`      // 代理上报的会话 ID
+	ConversationID string          `json:"conversation_id,omitempty"` // Antigravity 对话 ID（可作外部会话 ID）
+	Text           string          `json:"text,omitempty"`            // 顶层直接携带的文本内容
+	Delta          json.RawMessage `json:"delta,omitempty"`           // 增量负载 JSON（文本字符串或结构体）
+	Content        json.RawMessage `json:"content,omitempty"`         // 工具输出或消息内容原始 JSON
+	Event          json.RawMessage `json:"event,omitempty"`           // 嵌套的流式事件原始 JSON
+	Message        json.RawMessage `json:"message,omitempty"`         // 完整助手消息负载 JSON
+	ToolCallID     string          `json:"tool_call_id,omitempty"`    // 工具调用唯一 ID（snake_case 字段）
+	ToolUseID      string          `json:"tool_use_id,omitempty"`     // Claude 风格工具调用 ID 兼容字段
+	ID             string          `json:"id,omitempty"`              // 通用回退标识符
+	ToolName       string          `json:"tool_name,omitempty"`       // 工具名称（tool_name 字段）
+	Name           string          `json:"name,omitempty"`            // 工具名称备用字段（name 字段）
+	Input          json.RawMessage `json:"input,omitempty"`           // 工具输入参数 JSON
+	Output         json.RawMessage `json:"output,omitempty"`          // 工具输出负载 JSON
+	Result         string          `json:"result,omitempty"`          // 结果文本或错误详情
+	Error          string          `json:"error,omitempty"`           // 顶层错误描述消息
+	IsError        bool            `json:"is_error,omitempty"`        // 标识工具或回合是否执行出错
+	Usage          *streamUsage    `json:"usage,omitempty"`           // 令牌用量统计结构
+	CostUSD        float64         `json:"cost_usd,omitempty"`        // 费用开销（美元，cost_usd 键）
+	TotalCostUSD   float64         `json:"total_cost_usd,omitempty"`  // 总费用开销（美元，total_cost_usd 键）
+}
+
+type streamUsage struct {
+	InputTokens              uint64  `json:"input_tokens,omitempty"`                // 输入 Token 数量
+	OutputTokens             uint64  `json:"output_tokens,omitempty"`               // 输出 Token 数量
+	CacheReadInputTokens     uint64  `json:"cache_read_input_tokens,omitempty"`     // 缓存命中读取 Token（兼容 Anthropic 命名）
+	CacheReadTokens          uint64  `json:"cache_read_tokens,omitempty"`           // 缓存命中读取 Token（简写命名）
+	CacheCreationInputTokens uint64  `json:"cache_creation_input_tokens,omitempty"` // 缓存创建写入 Token（兼容 Anthropic 命名）
+	CacheWriteTokens         uint64  `json:"cache_write_tokens,omitempty"`          // 缓存创建写入 Token（简写命名）
+	CostUSD                  float64 `json:"cost_usd,omitempty"`                    // 费用开销（美元）
+}
+
+func buildAgyStreamJSONArgs(opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry) []string {
+	// 实测 `agy` 表明单独传递 `-p` 会吞掉下一个参数作为提示词；
+	// 必须使用 `-p=` 配合 `--input-format stream-json --output-format stream-json` 开启 NDJSON 多轮模式。
+	args := []string{
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"-p=",
+	}
+
+	if mode := mapAgyMode(firstNonEmpty(optionValue(opts.HarnessOptions, "mode"), configOption(cfg, "mode"), configPermissionMode(cfg))); mode != "" {
+		args = append(args, "--mode", mode)
+	}
+	if model := firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model")); model != "" {
+		args = append(args, "--model", model)
+	}
+	if effort := firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")); effort != "" {
+		args = append(args, "--effort", effort)
+	}
+	if isTruthyOption(firstNonEmpty(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox"))) {
+		args = append(args, "--sandbox")
+	}
+	if agent := firstNonEmpty(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent")); agent != "" {
+		args = append(args, "--agent", agent)
+	}
+	addDirs := parseListOption(firstNonEmpty(
+		optionValue(opts.HarnessOptions, "add_dir"),
+		optionValue(opts.HarnessOptions, "add_dirs"),
+		configOption(cfg, "add_dir"),
+		configOption(cfg, "add_dirs"),
+	))
+	for _, dir := range addDirs {
+		args = append(args, "--add-dir", dir)
+	}
+	if extID := strings.TrimSpace(opts.ExternalSessionID); extID != "" {
+		args = append(args, "--conversation", extID)
+	}
+	if shouldSkipPermissions(cfg, opts.HarnessOptions) {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	if logFile := firstNonEmpty(optionValue(opts.HarnessOptions, "log_file"), configOption(cfg, "log_file")); logFile != "" {
+		args = append(args, "--log-file", logFile)
+	}
+	if extra := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "extra_args"), configOption(cfg, "extra_args"))); len(extra) > 0 {
+		args = append(args, extra...)
+	}
+	return args
+}
+
+func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
+	var env streamJSONEnvelope
+	if err := json.Unmarshal(line, &env); err != nil {
+		return
+	}
+
+	if id := firstNonEmpty(env.SessionID, env.ConversationID); id != "" {
+		s.updateExternalSessionID(id)
+	}
+	nowMs := time.Now().UnixMilli()
+
+	switch strings.ToLower(strings.TrimSpace(env.Type)) {
+	case "system", "init":
+		msg := firstNonEmpty(env.Subtype, env.Text, "session initialized")
+		s.emit(contracts.CanonicalEvent{
+			Kind:              contracts.CanonicalEventSystemNotice,
+			NoticeLevel:       "info",
+			NoticeCode:        "stream_json_init",
+			NoticeMessage:     msg,
+			ExternalSessionID: s.ExternalSessionID(),
+			TimestampUnixMs:   nowMs,
+		})
+
+	case "stream_event":
+		s.handleStreamEventPayload(env.Event, nowMs)
+
+	case "content_block_delta":
+		s.handleDeltaPayload(env.Delta, nowMs)
+
+	case "text", "text_delta":
+		text := firstNonEmpty(env.Text, extractStringFromRaw(env.Delta))
+		if text != "" {
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventTextDelta,
+				TextDelta:       text,
+				TimestampUnixMs: nowMs,
+			})
+		}
+
+	case "thinking", "thinking_delta":
+		thinking := firstNonEmpty(env.Text, extractStringFromRaw(env.Delta))
+		if thinking != "" {
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventThinkingDelta,
+				ThinkingDelta:   thinking,
+				TimestampUnixMs: nowMs,
+			})
+		}
+
+	case "assistant", "message":
+		s.handleAssistantMessage(env, nowMs)
+
+	case "tool_use", "tool_call":
+		s.emit(contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventToolCallStarted,
+			ToolCallID:      firstNonEmpty(env.ToolCallID, env.ToolUseID, env.ID),
+			ToolName:        firstNonEmpty(env.ToolName, env.Name),
+			InputJSON:       rawJSONToString(env.Input),
+			TimestampUnixMs: nowMs,
+		})
+
+	case "tool_result":
+		output := firstNonEmpty(extractStringFromRaw(env.Output), extractStringFromRaw(env.Content), env.Result)
+		s.emit(contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventToolCallCompleted,
+			ToolCallID:      firstNonEmpty(env.ToolCallID, env.ToolUseID, env.ID),
+			ToolName:        firstNonEmpty(env.ToolName, env.Name),
+			Output:          output,
+			IsError:         env.IsError,
+			TimestampUnixMs: nowMs,
+		})
+
+	case "result":
+		var usage *contracts.UsageTotals
+		if env.Usage != nil || env.CostUSD > 0 || env.TotalCostUSD > 0 {
+			usage = streamUsageToTotals(env.Usage, env.CostUSD, env.TotalCostUSD)
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventUsageUpdated,
+				Usage:           usage,
+				TimestampUnixMs: nowMs,
+			})
+		}
+
+		s.mu.Lock()
+		turn := s.activeTurn
+		interrupted := turn != nil && turn.interrupted
+		s.mu.Unlock()
+
+		status := corev1.TurnStatus_TURN_STATUS_COMPLETED
+		errMsg := ""
+		sub := strings.ToLower(firstNonEmpty(env.Subtype, env.Status))
+		switch {
+		case interrupted || sub == "interrupted" || sub == "aborted" || sub == "cancelled" || sub == "canceled":
+			status = corev1.TurnStatus_TURN_STATUS_ABORTED
+		case env.IsError || sub == "error" || sub == "failed":
+			status = corev1.TurnStatus_TURN_STATUS_FAILED
+			errMsg = firstNonEmpty(env.Error, env.Result, "stream-json turn failed")
+		}
+		if turn != nil {
+			s.settleTurn(turn, status, errMsg, usage)
+		}
+
+	case "error":
+		errMsg := firstNonEmpty(env.Error, env.Text, "stream-json error")
+		s.mu.Lock()
+		turn := s.activeTurn
+		s.mu.Unlock()
+		if turn != nil {
+			s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_FAILED, errMsg, nil)
+		} else {
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventSystemNotice,
+				NoticeLevel:     "error",
+				NoticeCode:      "stream_json_error",
+				NoticeMessage:   errMsg,
+				TimestampUnixMs: nowMs,
+			})
+		}
+	}
+}
+
+func (s *antigravityStreamSession) handleStreamEventPayload(raw json.RawMessage, nowMs int64) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	var inner struct {
+		Type  string          `json:"type"`
+		Delta json.RawMessage `json:"delta,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &inner); err != nil {
+		return
+	}
+	if inner.Type == "content_block_delta" {
+		s.handleDeltaPayload(inner.Delta, nowMs)
+	}
+}
+
+func (s *antigravityStreamSession) handleDeltaPayload(raw json.RawMessage, nowMs int64) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	var d struct {
+		Type     string `json:"type"`
+		Text     string `json:"text,omitempty"`
+		Thinking string `json:"thinking,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return
+	}
+	switch d.Type {
+	case "text_delta":
+		if d.Text != "" {
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventTextDelta,
+				TextDelta:       d.Text,
+				TimestampUnixMs: nowMs,
+			})
+		}
+	case "thinking_delta":
+		if d.Thinking != "" {
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventThinkingDelta,
+				ThinkingDelta:   d.Thinking,
+				TimestampUnixMs: nowMs,
+			})
+		}
+	}
+}
+
+func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope, nowMs int64) {
+	if env.Text != "" {
+		s.emit(contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventTextDelta,
+			TextDelta:       env.Text,
+			TimestampUnixMs: nowMs,
+		})
+	}
+	if len(bytes.TrimSpace(env.Message)) == 0 {
+		return
+	}
+	var msg struct {
+		Content []struct {
+			Type     string          `json:"type"`
+			Text     string          `json:"text,omitempty"`
+			Thinking string          `json:"thinking,omitempty"`
+			ID       string          `json:"id,omitempty"`
+			Name     string          `json:"name,omitempty"`
+			Input    json.RawMessage `json:"input,omitempty"`
+		} `json:"content"`
+		Usage *streamUsage `json:"usage,omitempty"`
+	}
+	if err := json.Unmarshal(env.Message, &msg); err != nil {
+		return
+	}
+	for _, blk := range msg.Content {
+		switch blk.Type {
+		case "text":
+			if blk.Text != "" {
+				s.emit(contracts.CanonicalEvent{
+					Kind:            contracts.CanonicalEventTextDelta,
+					TextDelta:       blk.Text,
+					TimestampUnixMs: nowMs,
+				})
+			}
+		case "thinking":
+			if blk.Thinking != "" {
+				s.emit(contracts.CanonicalEvent{
+					Kind:            contracts.CanonicalEventThinkingDelta,
+					ThinkingDelta:   blk.Thinking,
+					TimestampUnixMs: nowMs,
+				})
+			}
+		case "tool_use":
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventToolCallStarted,
+				ToolCallID:      blk.ID,
+				ToolName:        blk.Name,
+				InputJSON:       rawJSONToString(blk.Input),
+				TimestampUnixMs: nowMs,
+			})
+		}
+	}
+	if msg.Usage != nil {
+		s.emit(contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventUsageUpdated,
+			Usage:           streamUsageToTotals(msg.Usage, 0, 0),
+			TimestampUnixMs: nowMs,
+		})
+	}
+}
+
+func streamUsageToTotals(u *streamUsage, costUSD, totalCostUSD float64) *contracts.UsageTotals {
+	totals := &contracts.UsageTotals{}
+	if u != nil {
+		totals.InputTokens = u.InputTokens
+		totals.OutputTokens = u.OutputTokens
+		totals.CacheReadTokens = u.CacheReadTokens
+		if totals.CacheReadTokens == 0 {
+			totals.CacheReadTokens = u.CacheReadInputTokens
+		}
+		totals.CacheWriteTokens = u.CacheWriteTokens
+		if totals.CacheWriteTokens == 0 {
+			totals.CacheWriteTokens = u.CacheCreationInputTokens
+		}
+		totals.CostUSD = u.CostUSD
+	}
+	if totalCostUSD > 0 {
+		totals.CostUSD = totalCostUSD
+	} else if costUSD > 0 {
+		totals.CostUSD = costUSD
+	}
+	return totals
+}
+
+func extractStringFromRaw(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err == nil {
+		return s
+	}
+	return string(trimmed)
+}
