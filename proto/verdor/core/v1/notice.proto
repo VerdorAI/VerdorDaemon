@@ -31,6 +31,7 @@ message NoticeFrame {
     PluginUiEffectNotice plugin_ui_effect = 17;
     PluginViewPatchedNotice plugin_view_patched = 18;
     WorkspaceFsChangedNotice workspace_fs_changed = 19;
+    ProjectTopologyChangedNotice project_topology_changed = 20;
   }
 }
 
@@ -110,4 +111,14 @@ message WorkspaceFsChangedNotice {
   string workspace_root = 1;
   repeated string changed_dirs = 2;
   bool git_changed = 3;
+}
+
+message ProjectTopologyChangedNotice {
+  string project_id = 1;
+  string action = 2; // "attach" | "detach" | "switch_worktree" | "missing" | "deleted"
+  string mount_id = 3;
+  string mount_alias = 4;
+  string active_target_path = 5;
+  string active_worktree_branch = 6;
+  string layout_mode = 7;
 }

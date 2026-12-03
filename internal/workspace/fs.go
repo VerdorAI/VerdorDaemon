@@ -30,11 +30,7 @@ import (
 // ListDirectory 返回相对目录的单层条目，按目录优先与名称排序，最多返回 2,000 条。
 // 空 relativeDir 表示工作区根。includeIgnored 控制是否保留带忽略标记的条目。
 func (m *Manager) ListDirectory(ctx context.Context, workspaceRoot, relativeDir string, includeIgnored bool) (*corev1.ListDirectoryResponse, error) {
-	dir, err := workspacePath(relativeDir, true)
-	if err != nil {
-		return nil, err
-	}
-	root, err := m.openWorkspace(ctx, workspaceRoot)
+	root, dir, mountPrefix, err := m.openWorkspaceForRelative(ctx, workspaceRoot, relativeDir, true)
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +86,12 @@ func (m *Manager) ListDirectory(ctx context.Context, workspaceRoot, relativeDir 
 			break
 		}
 
+		entryPath := rel
+		if mountPrefix != "" {
+			entryPath = path.Join(mountPrefix, rel)
+		}
 		resp.Entries = append(resp.Entries, &corev1.DirectoryEntry{
-			Name: entry.Name(), Path: rel, IsDir: info.IsDir(),
+			Name: entry.Name(), Path: entryPath, IsDir: info.IsDir(),
 			SizeBytes: uint64(info.Size()), ModTimeUnixMs: info.ModTime().UnixMilli(),
 			IsIgnored: ignored, GitStatus: gitStatuses[rel],
 		})
@@ -103,11 +103,7 @@ func (m *Manager) ListDirectory(ctx context.Context, workspaceRoot, relativeDir 
 // 每页最多 256 KiB；启用 allowBinaryImage 时可返回不超过 2 MiB 的完整白名单位图。
 // 其余二进制文件仅返回元数据。文本页尾停在完整 UTF-8 字符处。
 func (m *Manager) ReadWorkspaceFile(ctx context.Context, workspaceRoot, relativePath string, offsetBytes, maxBytes uint32, allowBinaryImage bool) (*corev1.ReadWorkspaceFileResponse, error) {
-	rel, err := workspacePath(relativePath, false)
-	if err != nil {
-		return nil, err
-	}
-	root, err := m.openWorkspace(ctx, workspaceRoot)
+	root, rel, _, err := m.openWorkspaceForRelative(ctx, workspaceRoot, relativePath, false)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +204,61 @@ func (m *Manager) openWorkspace(ctx context.Context, workspaceRoot string) (*os.
 	}
 	handle, err := os.OpenRoot(root)
 	return handle, workspacePathError(err)
+}
+
+// openWorkspaceForRelative 解析虚拟投影路径并针对目标真实挂载根独立开启 os.OpenRoot，
+// 返回真实根句柄、规范化后的仓内相对路径与可选的挂载别名前缀。
+func (m *Manager) openWorkspaceForRelative(
+	ctx context.Context,
+	workspaceRoot string,
+	relativePath string,
+	allowRoot bool,
+) (*os.Root, string, string, error) {
+	realRoot, rel, mountPrefix, err := m.resolveAuthorizedTarget(ctx, workspaceRoot, relativePath, allowRoot)
+	if err != nil {
+		return nil, "", "", err
+	}
+	handle, err := os.OpenRoot(realRoot)
+	if err != nil {
+		return nil, "", "", workspacePathError(err)
+	}
+	return handle, rel, mountPrefix, nil
+}
+
+// openWorkspaceForRelativeList 支持一次操作多个相对路径（如 Stage/Discard/Watch）：
+// 若 workspaceRoot 指向虚拟投影父目录，则校验所有相对路径同属单一已授权活跃挂载并剥离别名前缀，
+// 再对目标真实根独立开启 os.OpenRoot。
+func (m *Manager) openWorkspaceForRelativeList(
+	ctx context.Context,
+	workspaceRoot string,
+	relPaths []string,
+	allowRoot bool,
+) (*os.Root, []string, error) {
+	if len(relPaths) == 0 {
+		root, err := m.openWorkspace(ctx, workspaceRoot)
+		return root, nil, err
+	}
+	var (
+		sharedRealRoot string
+		adjusted       = make([]string, 0, len(relPaths))
+	)
+	for _, p := range relPaths {
+		realRoot, rel, _, err := m.resolveAuthorizedTarget(ctx, workspaceRoot, p, allowRoot)
+		if err != nil {
+			return nil, nil, err
+		}
+		if sharedRealRoot == "" {
+			sharedRealRoot = realRoot
+		} else if sharedRealRoot != realRoot {
+			return nil, nil, fmt.Errorf("%w: paths span multiple mounted repositories", contracts.ErrInvalidArgument)
+		}
+		adjusted = append(adjusted, rel)
+	}
+	handle, err := os.OpenRoot(sharedRealRoot)
+	if err != nil {
+		return nil, nil, workspacePathError(err)
+	}
+	return handle, adjusted, nil
 }
 
 // os.Root 的边界错误没有导出的哨兵，保留原错误并统一映射为权限拒绝。

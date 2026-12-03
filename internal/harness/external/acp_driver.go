@@ -99,22 +99,28 @@ func (d *ACPDriver) Open(
 	args := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "args"), configOption(cfg, "args")))
 	env := buildProcessEnv(cfg, opts.HarnessOptions)
 
+	addDirs := mergeAllowedDirs(
+		parseListOption(firstNonEmpty(optionValue(opts.HarnessOptions, "add_dir"), optionValue(opts.HarnessOptions, "add_dirs"), configOption(cfg, "add_dir"), configOption(cfg, "add_dirs"))),
+		opts.SandboxAllowedPaths,
+	)
+
 	launchCfg := ACPLaunchConfig{
-		Kind:              corev1.HarnessKind_HARNESS_KIND_ACP,
-		Command:           binPath,
-		Args:              args,
-		Env:               env,
-		SessionID:         opts.SessionID,
-		WorkspaceRoot:     opts.WorkspaceRoot,
-		EffectiveCWD:      opts.EffectiveCWD,
-		ExternalSessionID: opts.ExternalSessionID,
-		Label:             "acp",
-		Protocol:          "acp",
-		Mode:              firstNonEmpty(optionValue(opts.HarnessOptions, "mode"), configPermissionMode(cfg)),
-		Model:             firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
-		Effort:            firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")),
-		AdditionalDirs:    parseListOption(firstNonEmpty(optionValue(opts.HarnessOptions, "add_dir"), optionValue(opts.HarnessOptions, "add_dirs"), configOption(cfg, "add_dir"), configOption(cfg, "add_dirs"))),
-		SystemPrompt:      opts.Instruction.Content,
+		Kind:                corev1.HarnessKind_HARNESS_KIND_ACP,
+		Command:             binPath,
+		Args:                args,
+		Env:                 env,
+		SessionID:           opts.SessionID,
+		WorkspaceRoot:       opts.WorkspaceRoot,
+		EffectiveCWD:        opts.EffectiveCWD,
+		ExternalSessionID:   opts.ExternalSessionID,
+		Label:               "acp",
+		Protocol:            "acp",
+		Mode:                firstNonEmpty(optionValue(opts.HarnessOptions, "mode"), configPermissionMode(cfg)),
+		Model:               firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
+		Effort:              firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")),
+		AdditionalDirs:      addDirs,
+		SandboxAllowedPaths: opts.SandboxAllowedPaths,
+		SystemPrompt:        composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
 	}
 	return OpenACPSession(ctx, launchCfg, deps)
 }

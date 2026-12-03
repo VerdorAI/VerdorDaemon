@@ -188,9 +188,10 @@ func (d *PiDriver) Open(
 		pendingApprovals:  make(map[string]piPendingApproval),
 		toolStartTimes:    make(map[string]time.Time),
 		toolPartialOutput: make(map[string]string),
-		externalSessionID: opts.ExternalSessionID,
-		modelProvider:     opts.ModelProvider,
-		modelID:           opts.ModelID,
+		externalSessionID:      opts.ExternalSessionID,
+		modelProvider:          opts.ModelProvider,
+		modelID:                opts.ModelID,
+		registeredReposSummary: strings.TrimSpace(opts.RegisteredReposSummary),
 	}
 
 	sess.startBackgroundLoops(mp)
@@ -378,6 +379,12 @@ func buildPiEnv(daemonDir string, opts contracts.OpenSessionOptions, cfg *contra
 			return nil, fmt.Errorf("create isolated agent dir %q: %w", agentDir, err)
 		}
 		env = setPiEnvVar(env, "PI_CODING_AGENT_DIR", agentDir)
+	}
+	if projectID := strings.TrimSpace(opts.ProjectID); projectID != "" {
+		env = setPiEnvVar(env, "VERDOR_PROJECT_ID", projectID)
+	}
+	if allowed := mergeAllowedDirs(opts.SandboxAllowedPaths); len(allowed) > 0 {
+		env = setPiEnvVar(env, "VERDOR_SANDBOX_ALLOWED_PATHS", strings.Join(allowed, string(os.PathListSeparator)))
 	}
 	return env, nil
 }

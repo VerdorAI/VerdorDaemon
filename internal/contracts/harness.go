@@ -24,17 +24,20 @@ const (
 
 // OpenSessionOptions 在打开具体执行引擎会话时传递会话作用域参数与插件工具依赖。
 type OpenSessionOptions struct {
-	SessionID         string              // 守护进程内部受管会话 ID
-	WorkspaceRoot     string              // 规范化后的工作区根目录绝对路径
-	EffectiveCWD      string              // 执行引擎工作目录绝对路径（通常为工作树或工作区根）
-	HarnessKind       corev1.HarnessKind  // 请求开启的目标执行引擎类型
-	ExternalSessionID string              // 可选的外部引擎历史会话 ID，用于会话恢复续接
-	ModelProvider     string              // 会话指定的模型提供商 ID
-	ModelID           string              // 会话指定的模型 ID
-	Instruction       InstructionSnapshot // 会话冻结的全局指令快照
-	HarnessOptions    map[string]string   // 来自配置与请求合并后的引擎特定扩展选项
-	PluginTools       []PluginToolSpec    // 当前工作区下对 AI 暴露的已授权插件工具清单
-	PluginRuntime     PluginToolRuntime   // 用于执行插件工具回调的运行时接口（未启用或无插件时可为 nil）
+	SessionID              string              // 守护进程内部受管会话 ID
+	ProjectID              string              // 关联的虚拟项目 ID（存量单仓会话为空）
+	WorkspaceRoot          string              // 规范化后的工作区根目录绝对路径
+	EffectiveCWD           string              // 执行引擎工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
+	HarnessKind            corev1.HarnessKind  // 请求开启的目标执行引擎类型
+	ExternalSessionID      string              // 可选的外部引擎历史会话 ID，用于会话恢复续接
+	ModelProvider          string              // 会话指定的模型提供商 ID
+	ModelID                string              // 会话指定的模型 ID
+	Instruction            InstructionSnapshot // 会话冻结的全局指令快照
+	RegisteredReposSummary string              // 注入会话系统提示词的轻量已登记项目库摘要（不含未挂载仓文件内容）
+	SandboxAllowedPaths    []string            // 外部驱动与 OS 沙盒放行的路径白名单（含活跃挂载目标路径与去重 GitCommonDir）
+	HarnessOptions         map[string]string   // 来自配置与请求合并后的引擎特定扩展选项
+	PluginTools            []PluginToolSpec    // 当前工作区下对 AI 暴露的已授权插件工具清单
+	PluginRuntime          PluginToolRuntime   // 用于执行插件工具回调的运行时接口（未启用或无插件时可为 nil）
 }
 
 // TurnInput 表示向 [HarnessSession] 提交的单轮用户输入。

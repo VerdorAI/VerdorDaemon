@@ -27,6 +27,7 @@ type Paths struct {
 	DirectKeyFile     string // 直连 TLS 自签名私钥文件路径，通常为 ~/.verdor/daemon/hosts/<hosthash>/direct-key.pem
 	PluginsDir        string // Verdor 用户级插件发现目录，通常为 ~/.verdor/daemon/plugins
 	PluginDataDir     string // Verdor 插件隔离数据目录，通常为 ~/.verdor/daemon/plugin-data
+	ProjectsDir       string // 虚拟项目软链投影根目录，通常为 ~/.verdor/daemon/p
 	HostHash          string // 机器标识 SHA-256 摘要的 16 字符小写十六进制前缀
 }
 

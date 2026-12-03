@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -32,12 +33,34 @@ func WithDaemonDir(dir string) Option {
 	}
 }
 
+// WithProjectManager 注入虚拟项目管理器，用于将位于投影目录 p/<hash>/ 内的路径解析至已授权活跃挂载的真实物理根。
+func WithProjectManager(pm contracts.ProjectManager) Option {
+	return func(m *Manager) {
+		m.projects = pm
+	}
+}
+
 // Manager 实现 [contracts.WorkspaceManager] 契约，负责路径边界校验、
 // @mention 路径补全、Git 与 Worktree 管理、文件读取、目录监听及 SKILL.md 技能扫描。
 type Manager struct {
-	watches   watchState // 活跃目录监听与通知发布状态
-	gitWrites sync.Mutex // 串行执行 Git 写操作及其状态读取
-	daemonDir string     // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
+	watches   watchState               // 活跃目录监听与通知发布状态
+	gitWrites sync.Mutex               // 串行执行 Git 写操作及其状态读取
+	daemonDir string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
+	pmMu      sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
+	projects  contracts.ProjectManager // 可选虚拟项目管理器（用于独立真根 os.OpenRoot 鉴权）
+}
+
+// SetProjectManager 在运行时动态挂载或替换虚拟项目管理器。
+func (m *Manager) SetProjectManager(pm contracts.ProjectManager) {
+	m.pmMu.Lock()
+	m.projects = pm
+	m.pmMu.Unlock()
+}
+
+func (m *Manager) projectManager() contracts.ProjectManager {
+	m.pmMu.RLock()
+	defer m.pmMu.RUnlock()
+	return m.projects
 }
 
 // NewManager 创建一个工作区 [Manager] 实例。
@@ -60,9 +83,43 @@ func NewManager(opts ...Option) *Manager {
 
 // ValidateRoot 验证 workspaceRoot 是否为已存在的绝对目录，并返回经符号链接解析后的规范化路径。
 //
+// 若配置了 [contracts.ProjectManager] 且 workspaceRoot 位于虚拟项目投影目录（p/<hash>/）下，
+// 将先经由 ResolveAuthorizedMountPath 校验活跃挂载并映射至目标真实根，严禁对外层投影父目录直接放行。
 // 当路径为空或非绝对路径时返回 [contracts.ErrInvalidArgument]；当目标不存在时返回
 // [contracts.ErrNotFound]；当目标存在但不是目录时返回 [contracts.ErrInvalidArgument]。
-func (m *Manager) ValidateRoot(_ context.Context, workspaceRoot string) (string, error) {
+func (m *Manager) ValidateRoot(ctx context.Context, workspaceRoot string) (string, error) {
+	realRoot, rel, _, err := m.resolveAuthorizedTarget(ctx, workspaceRoot, "", true)
+	if err != nil {
+		return "", err
+	}
+	if rel == "." || rel == "" {
+		return realRoot, nil
+	}
+	// 当虚拟路径携带仓内子路径时，经 Go 1.25 os.OpenRoot 校验子目录严格位于已授权真根内，阻断仓内软链逃逸。
+	rootFS, err := os.OpenRoot(realRoot)
+	if err != nil {
+		return "", workspacePathError(err)
+	}
+	defer rootFS.Close()
+	info, err := rootFS.Stat(rel)
+	if err != nil {
+		return "", workspacePathError(err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%w: workspace_root %q is not a directory", contracts.ErrInvalidArgument, workspaceRoot)
+	}
+	subPath := filepath.Join(realRoot, filepath.FromSlash(rel))
+	resolvedSub, err := m.validatePhysicalRoot(subPath)
+	if err != nil {
+		return "", err
+	}
+	if !isPathWithinBase(resolvedSub, realRoot) {
+		return "", fmt.Errorf("%w: workspace_root %q escapes authorized mount root", os.ErrPermission, workspaceRoot)
+	}
+	return resolvedSub, nil
+}
+
+func (m *Manager) validatePhysicalRoot(workspaceRoot string) (string, error) {
 	trimmed := strings.TrimSpace(workspaceRoot)
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: workspace_root is required", contracts.ErrInvalidArgument)
@@ -92,6 +149,170 @@ func (m *Manager) ValidateRoot(_ context.Context, workspaceRoot string) (string,
 		return "", fmt.Errorf("%w: workspace_root %q is not a directory", contracts.ErrInvalidArgument, resolved)
 	}
 	return resolved, nil
+}
+
+// resolveAuthorizedTarget 在启用虚拟项目管理器时校验投影目录路径，并将请求映射至已授权活跃挂载的真实根与仓内相对路径。
+// 对任何越权、跨仓或未授权投影父目录访问直接返回错误，绝不对外层 p/<hash>/ 盲目开 os.OpenRoot。
+func (m *Manager) resolveAuthorizedTarget(
+	ctx context.Context,
+	workspaceRoot string,
+	relativePath string,
+	allowRoot bool,
+) (realRoot, resolvedRel, mountPrefix string, err error) {
+	if ctx != nil {
+		if err = ctx.Err(); err != nil {
+			return "", "", "", err
+		}
+	}
+	rel, err := workspacePath(relativePath, allowRoot)
+	if err != nil {
+		return "", "", "", err
+	}
+	trimmedWS := strings.TrimSpace(workspaceRoot)
+	if trimmedWS == "" {
+		return "", "", "", fmt.Errorf("%w: workspace_root is required", contracts.ErrInvalidArgument)
+	}
+	if !filepath.IsAbs(trimmedWS) {
+		return "", "", "", fmt.Errorf("%w: workspace_root %q must be an absolute path", contracts.ErrInvalidArgument, trimmedWS)
+	}
+	// 严禁在 workspaceRoot 中混入 `..` 段以企图从虚拟挂载目录逃逸至父投影目录或宿主机其他位置。
+	if hasParentTraversal(trimmedWS) {
+		return "", "", "", fmt.Errorf("%w: workspace_root %q contains parent directory traversal", os.ErrPermission, trimmedWS)
+	}
+
+	pm := m.projectManager()
+	cleanedWS := filepath.Clean(trimmedWS)
+	isProjPath := m.isProjectionDirPath(cleanedWS)
+	if pm != nil && isProjPath {
+		if rel != "." {
+			combined := filepath.Join(cleanedWS, filepath.FromSlash(rel))
+			_, mount, mountRel, perr := pm.ResolveAuthorizedMountPath(ctx, combined)
+			if perr == nil && mount != nil {
+				targetRoot, verr := m.validateActiveMountRoot(mount)
+				if verr != nil {
+					return "", "", "", verr
+				}
+				normRel, rerr := normalizeMountRelPath(mountRel, allowRoot)
+				if rerr != nil {
+					return "", "", "", rerr
+				}
+				prefix := ""
+				if mount.MountAlias != "" && (rel == mount.MountAlias || strings.HasPrefix(rel, mount.MountAlias+"/")) {
+					if _, wsMount, _, wsErr := pm.ResolveAuthorizedMountPath(ctx, cleanedWS); wsErr != nil || wsMount == nil {
+						prefix = mount.MountAlias
+					}
+				}
+				return targetRoot, normRel, prefix, nil
+			}
+			if perr != nil && !errors.Is(perr, contracts.ErrNotFound) {
+				return "", "", "", perr
+			}
+		}
+
+		_, mount, mountRel, perr := pm.ResolveAuthorizedMountPath(ctx, cleanedWS)
+		if perr == nil && mount != nil {
+			targetRoot, verr := m.validateActiveMountRoot(mount)
+			if verr != nil {
+				return "", "", "", verr
+			}
+			baseRel := strings.Trim(filepath.ToSlash(strings.TrimSpace(mountRel)), "/")
+			joined := rel
+			if baseRel != "" && baseRel != "." {
+				if rel == "." {
+					joined = baseRel
+				} else {
+					joined = path.Join(baseRel, rel)
+				}
+			}
+			normRel, rerr := workspacePath(joined, allowRoot)
+			if rerr != nil {
+				return "", "", "", rerr
+			}
+			return targetRoot, normRel, "", nil
+		}
+		if perr != nil && !errors.Is(perr, contracts.ErrNotFound) {
+			return "", "", "", perr
+		}
+
+		return "", "", "", fmt.Errorf("%w: virtual project path %q requires an authorized active mount", os.ErrPermission, cleanedWS)
+	}
+
+	resolved, err := m.validatePhysicalRoot(trimmedWS)
+	if err != nil {
+		return "", "", "", err
+	}
+	return resolved, rel, "", nil
+}
+
+func (m *Manager) validateActiveMountRoot(mount *contracts.ProjectMountRecord) (string, error) {
+	if mount == nil {
+		return "", fmt.Errorf("%w: authorized mount is missing", os.ErrPermission)
+	}
+	if mount.Status != "" && mount.Status != contracts.MountStatusActive {
+		return "", fmt.Errorf("%w: project mount %q is %s", contracts.ErrPreconditionFailed, mount.MountAlias, mount.Status)
+	}
+	if strings.TrimSpace(mount.ActiveTargetPath) == "" {
+		return "", fmt.Errorf("%w: project mount %q has empty active_target_path", contracts.ErrPreconditionFailed, mount.MountAlias)
+	}
+	return m.validatePhysicalRoot(mount.ActiveTargetPath)
+}
+
+func normalizeMountRelPath(mountRel string, allowRoot bool) (string, error) {
+	trimmed := strings.Trim(filepath.ToSlash(strings.TrimSpace(mountRel)), "/")
+	if trimmed == "" || trimmed == "." {
+		if allowRoot {
+			return ".", nil
+		}
+		return "", fmt.Errorf("%w: path points to mount root instead of a file", contracts.ErrInvalidArgument)
+	}
+	return workspacePath(trimmed, allowRoot)
+}
+
+func hasParentTraversal(rawPath string) bool {
+	normalized := strings.ReplaceAll(rawPath, "\\", "/")
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) isProjectionDirPath(cleanedPath string) bool {
+	if cleanedPath == "" {
+		return false
+	}
+	if m.daemonDir != "" {
+		projBase := filepath.Clean(filepath.Join(m.daemonDir, "p"))
+		if isPathWithinBase(cleanedPath, projBase) {
+			return true
+		}
+		if resolvedBase, err := filepath.EvalSymlinks(projBase); err == nil {
+			if isPathWithinBase(cleanedPath, resolvedBase) {
+				return true
+			}
+			// 仅对父目录求 EvalSymlinks，避免追随叶子挂载软链（如 p/<hash>/repo-a -> realRepo）而误判逃出投影根。
+			if resolvedParent, perr := filepath.EvalSymlinks(filepath.Dir(cleanedPath)); perr == nil {
+				if isPathWithinBase(resolvedParent, resolvedBase) {
+					return true
+				}
+			}
+			if resolvedCand, cerr := filepath.EvalSymlinks(cleanedPath); cerr == nil {
+				if isPathWithinBase(resolvedCand, resolvedBase) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isPathWithinBase(candidate, base string) bool {
+	rel, err := filepath.Rel(base, candidate)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }
 
 // CompleteMention 在深度与条目数限制内遍历工作区可见文件，返回按匹配度排序的 @mention 候选路径。

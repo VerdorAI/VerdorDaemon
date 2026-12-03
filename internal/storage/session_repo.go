@@ -18,12 +18,12 @@ import (
 // ==============================
 
 // CreateSession 持久化一条新建会话记录。
-// rec 必须非 nil 且包含非空的 SessionID 与 WorkspaceRoot，否则返回 [contracts.ErrInvalidArgument]；
+// rec 必须非 nil 且包含非空的 SessionID，同时 WorkspaceRoot 与 ProjectID 至少其一非空，否则返回 [contracts.ErrInvalidArgument]；
 // 若 EffectiveCWD 为空则默认回填 WorkspaceRoot，零值 CreatedUnixMs/UpdatedUnixMs 自动补填当前毫秒时间戳；
 // 主键冲突时返回包装了 [contracts.ErrAlreadyExists] 的错误。
 func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionRecord) error {
-	if rec == nil || strings.TrimSpace(rec.SessionID) == "" || strings.TrimSpace(rec.WorkspaceRoot) == "" {
-		return fmt.Errorf("%w: session_id and workspace_root are required", contracts.ErrInvalidArgument)
+	if rec == nil || strings.TrimSpace(rec.SessionID) == "" || (strings.TrimSpace(rec.WorkspaceRoot) == "" && strings.TrimSpace(rec.ProjectID) == "") {
+		return fmt.Errorf("%w: session_id and workspace_root or project_id are required", contracts.ErrInvalidArgument)
 	}
 
 	s.writeMu.Lock()
@@ -50,14 +50,14 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO sessions (
-	session_id, title, workspace_root, effective_cwd, worktree_path, worktree_branch,
+	session_id, project_id, title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, harness_capabilities_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_cost_usd,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		rec.SessionID, rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.SessionID, strings.TrimSpace(rec.ProjectID), rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
 		int32(rec.HarnessKind), capsJSON, rec.ExternalSessionID,
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
 		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount),
@@ -157,6 +157,7 @@ func (s *SQLiteStore) UpdateSessionMeta(ctx context.Context, rec *contracts.Sess
 
 	res, err := s.sqlDB.ExecContext(ctx, `
 UPDATE sessions SET
+	project_id = CASE WHEN ? != '' THEN ? ELSE project_id END,
 	title = ?,
 	effective_cwd = ?,
 	worktree_path = ?,
@@ -175,6 +176,8 @@ UPDATE sessions SET
 	usage_cost_usd = ?,
 	updated_unix_ms = ?
 WHERE session_id = ?`,
+		strings.TrimSpace(rec.ProjectID),
+		strings.TrimSpace(rec.ProjectID),
 		rec.Title,
 		rec.EffectiveCWD,
 		rec.WorktreePath,
@@ -207,6 +210,49 @@ WHERE session_id = ?`,
 	return nil
 }
 
+// ListSessionsByProject 按 updated_unix_ms 降序、created_unix_ms 降序分页列举绑定指定虚拟项目的受管会话。
+// 当 projectID 为空时返回 [contracts.ErrInvalidArgument]。
+func (s *SQLiteStore) ListSessionsByProject(ctx context.Context, projectID string, limit, offset uint32) ([]*contracts.SessionRecord, uint32, error) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return nil, 0, fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
+	}
+
+	var total int64
+	if err := s.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE project_id = ?`, pid).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count sessions by project: %w", err)
+	}
+
+	listSQL := selectSessionColumns + ` FROM sessions WHERE project_id = ? ORDER BY updated_unix_ms DESC, created_unix_ms DESC`
+	queryArgs := []any{pid}
+	if limit > 0 {
+		listSQL += ` LIMIT ? OFFSET ?`
+		queryArgs = append(queryArgs, limit, offset)
+	} else if offset > 0 {
+		listSQL += ` LIMIT -1 OFFSET ?`
+		queryArgs = append(queryArgs, offset)
+	}
+
+	rows, err := s.sqlDB.QueryContext(ctx, listSQL, queryArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list sessions by project: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.SessionRecord
+	for rows.Next() {
+		rec, scanErr := scanSessionRecord(rows)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate sessions by project: %w", err)
+	}
+	return out, uint32(total), nil
+}
+
 // DeleteSession 删除指定会话，并借助 SQLite 外键级联清理关联的消息、事件与审批记录。
 // 当 sessionID 为空时返回 [contracts.ErrInvalidArgument]，目标不存在时返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error {
@@ -236,7 +282,7 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error
 // ==============================
 
 const selectSessionColumns = `SELECT
-	session_id, title, workspace_root, effective_cwd, worktree_path, worktree_branch,
+	session_id, project_id, title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, harness_capabilities_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
@@ -283,7 +329,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		usageCacheWrite int64
 	)
 	err := s.Scan(
-		&rec.SessionID, &rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
+		&rec.SessionID, &rec.ProjectID, &rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
 		&harnessKind, &capsJSON, &rec.ExternalSessionID,
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
 		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount,

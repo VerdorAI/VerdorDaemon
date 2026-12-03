@@ -122,6 +122,74 @@ CREATE INDEX IF NOT EXISTS idx_plugin_grants_plugin
 	ON plugin_grants(plugin_id, updated_unix_ms DESC);
 `,
 	},
+	{
+		version: 3,
+		name:    "virtual_project_workspaces",
+		sql: `
+CREATE TABLE IF NOT EXISTS registered_repos (
+	repo_id             TEXT PRIMARY KEY,
+	display_name        TEXT NOT NULL,
+	origin_root_path    TEXT NOT NULL,
+	normalized_path_key TEXT NOT NULL UNIQUE,
+	description         TEXT NOT NULL DEFAULT '',
+	tags_json           TEXT NOT NULL DEFAULT '[]',
+	created_unix_ms     INTEGER NOT NULL,
+	updated_unix_ms     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+	project_id       TEXT PRIMARY KEY,
+	project_hash     TEXT NOT NULL UNIQUE,
+	display_name     TEXT NOT NULL DEFAULT '',
+	layout_mode      TEXT NOT NULL DEFAULT 'empty',
+	projection_dir   TEXT NOT NULL,
+	created_unix_ms  INTEGER NOT NULL,
+	updated_unix_ms  INTEGER NOT NULL,
+	archived_unix_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS project_mounts (
+	mount_id               TEXT PRIMARY KEY,
+	project_id             TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+	repo_id                TEXT NOT NULL DEFAULT '',
+	mount_alias            TEXT NOT NULL,
+	origin_root_path       TEXT NOT NULL,
+	active_target_path     TEXT NOT NULL,
+	active_worktree_branch TEXT NOT NULL DEFAULT '',
+	git_common_dir         TEXT NOT NULL DEFAULT '',
+	is_worktree            INTEGER NOT NULL DEFAULT 0,
+	sort_order             INTEGER NOT NULL DEFAULT 0,
+	status                 TEXT NOT NULL DEFAULT 'active',
+	attached_unix_ms       INTEGER NOT NULL,
+	detached_unix_ms       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_project_mounts_active_alias
+	ON project_mounts(project_id, mount_alias) WHERE status != 'detached';
+
+CREATE INDEX IF NOT EXISTS idx_project_mounts_repo
+	ON project_mounts(repo_id) WHERE repo_id != '';
+
+CREATE TABLE IF NOT EXISTS project_mount_revisions (
+	revision_id            TEXT PRIMARY KEY,
+	project_id             TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+	mount_id               TEXT NOT NULL REFERENCES project_mounts(mount_id) ON DELETE CASCADE,
+	mount_alias            TEXT NOT NULL,
+	target_path            TEXT NOT NULL,
+	worktree_branch        TEXT NOT NULL DEFAULT '',
+	action                 TEXT NOT NULL,
+	effective_from_unix_ms INTEGER NOT NULL,
+	effective_to_unix_ms   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_mount_revisions_lookup
+	ON project_mount_revisions(project_id, mount_alias, effective_from_unix_ms DESC);
+
+ALTER TABLE sessions ADD COLUMN project_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_sessions_project_updated
+	ON sessions(project_id, updated_unix_ms DESC);
+`,
+	},
 }
 
 // ==============================

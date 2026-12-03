@@ -60,13 +60,17 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		_, _ = a.persistAndFanout(ctx, "thinking_delta", frame, nil, nil)
 
 	case contracts.CanonicalEventToolCallStarted:
+		inputJSON := ev.InputJSON
+		if a.projects != nil && a.session.ProjectID != "" {
+			inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
+		}
 		a.acc.flushProse()
 		a.acc.blocks = append(a.acc.blocks, &corev1.ContentBlock{
 			Block: &corev1.ContentBlock_ToolUse{
 				ToolUse: &corev1.ToolUseContentBlock{
 					ToolCallId: ev.ToolCallID,
 					ToolName:   ev.ToolName,
-					InputJson:  ev.InputJSON,
+					InputJson:  inputJSON,
 				},
 			},
 		})
@@ -78,13 +82,17 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				ToolCallStarted: &corev1.ToolCallStartedEvent{
 					ToolCallId: ev.ToolCallID,
 					ToolName:   ev.ToolName,
-					InputJson:  ev.InputJSON,
+					InputJson:  inputJSON,
 				},
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
 
 	case contracts.CanonicalEventToolCallDelta:
+		outputDelta := ev.OutputDelta
+		if a.projects != nil && a.session.ProjectID != "" {
+			outputDelta = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), outputDelta, nowMs)
+		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
@@ -93,7 +101,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				ToolCallDelta: &corev1.ToolCallDeltaEvent{
 					ToolCallId:  ev.ToolCallID,
 					ToolName:    ev.ToolName,
-					OutputDelta: ev.OutputDelta,
+					OutputDelta: outputDelta,
 					IsStderr:    ev.IsStderr,
 				},
 			},
@@ -101,13 +109,17 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		_, _ = a.persistAndFanout(ctx, "tool_call_delta", frame, nil, nil)
 
 	case contracts.CanonicalEventToolCallCompleted:
+		output := ev.Output
+		if a.projects != nil && a.session.ProjectID != "" {
+			output = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), output, nowMs)
+		}
 		a.acc.flushProse()
 		a.acc.blocks = append(a.acc.blocks, &corev1.ContentBlock{
 			Block: &corev1.ContentBlock_ToolResult{
 				ToolResult: &corev1.ToolResultContentBlock{
 					ToolCallId: ev.ToolCallID,
 					ToolName:   ev.ToolName,
-					Output:     ev.Output,
+					Output:     output,
 					IsError:    ev.IsError,
 				},
 			},
@@ -120,7 +132,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				ToolCallCompleted: &corev1.ToolCallCompletedEvent{
 					ToolCallId: ev.ToolCallID,
 					ToolName:   ev.ToolName,
-					Output:     ev.Output,
+					Output:     output,
 					IsError:    ev.IsError,
 					DurationMs: ev.DurationMs,
 				},
@@ -133,41 +145,25 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		if approvalID == "" {
 			approvalID = "apr_" + uuid.NewString()
 		}
+		inputJSON := ev.InputJSON
+		reason := ev.ApprovalReason
+		if a.projects != nil && a.session.ProjectID != "" {
+			inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
+			reason = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), reason, nowMs)
+		}
 		rec := &contracts.ApprovalRecord{
 			ApprovalID:      approvalID,
 			SessionID:       a.sessionID,
 			TurnID:          turnID,
 			ToolCallID:      ev.ToolCallID,
 			ToolName:        ev.ToolName,
-			InputJSON:       ev.InputJSON,
-			Reason:          ev.ApprovalReason,
+			InputJSON:       inputJSON,
+			Reason:          reason,
 			SupportsRewrite: ev.SupportsRewrite,
 			Status:          "pending",
 			CreatedUnixMs:   nowMs,
 		}
-		if a.approvals != nil {
-			_ = a.approvals.Register(ctx, rec)
-		}
-		frame := &corev1.SessionServerFrame{
-			SessionId:       a.sessionID,
-			TimestampUnixMs: nowMs,
-			TurnId:          turnID,
-			Event: &corev1.SessionServerFrame_ApprovalRequested{
-				ApprovalRequested: &corev1.ApprovalRequestedEvent{
-					Approval: rec.ToPendingProto(),
-				},
-			},
-		}
-		_, _ = a.persistAndFanout(ctx, "approval_requested", frame, nil, nil)
-		if a.noticeBus != nil {
-			a.noticeBus.PublishApprovalPending(&corev1.ApprovalPendingNotice{
-				SessionId:  a.sessionID,
-				ApprovalId: approvalID,
-				ToolCallId: ev.ToolCallID,
-				ToolName:   ev.ToolName,
-				Summary:    ev.ApprovalReason,
-			})
-		}
+		_ = a.handleExternalApproval(ctx, rec)
 
 	case contracts.CanonicalEventUsageUpdated:
 		var turnUsage contracts.UsageTotals
@@ -237,6 +233,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		seq, _ := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
 		a.session.ActiveTurnID = ""
+		a.setActiveTurnID("")
 		a.session.TurnStatus = finalStatus
 		a.session.UpdatedUnixMs = nowMs
 
@@ -265,6 +262,49 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		_, _ = a.persistAndFanout(ctx, "system_notice", frame, nil, nil)
 	}
+}
+
+func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contracts.ApprovalRecord) error {
+	if rec == nil {
+		return nil
+	}
+	if rec.SessionID == "" {
+		rec.SessionID = a.sessionID
+	}
+	if rec.TurnID == "" {
+		rec.TurnID = a.session.ActiveTurnID
+	}
+	if rec.CreatedUnixMs == 0 {
+		rec.CreatedUnixMs = time.Now().UnixMilli()
+	}
+	if a.approvals != nil {
+		if err := a.approvals.Register(ctx, rec); err != nil {
+			return err
+		}
+	}
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: rec.CreatedUnixMs,
+		TurnId:          rec.TurnID,
+		Event: &corev1.SessionServerFrame_ApprovalRequested{
+			ApprovalRequested: &corev1.ApprovalRequestedEvent{
+				Approval: rec.ToPendingProto(),
+			},
+		},
+	}
+	if _, err := a.persistAndFanout(ctx, "approval_requested", frame, nil, nil); err != nil {
+		return err
+	}
+	if a.noticeBus != nil {
+		a.noticeBus.PublishApprovalPending(&corev1.ApprovalPendingNotice{
+			SessionId:  a.sessionID,
+			ApprovalId: rec.ApprovalID,
+			ToolCallId: rec.ToolCallID,
+			ToolName:   rec.ToolName,
+			Summary:    rec.Reason,
+		})
+	}
+	return nil
 }
 
 func storedEventToFrame(ev *contracts.StoredEvent) *corev1.SessionServerFrame {

@@ -38,9 +38,10 @@ type ACPLaunchConfig struct {
 	Protocol          string             // 协议标识元数据，当前约定为 `"acp"`
 	Mode              string             // 握手成功后尝试通过 SetSessionMode 应用的初始会话模式
 	Model             string             // 握手成功后尝试通过配置项应用的目标模型 ID
-	Effort            string             // 握手成功后尝试通过配置项应用的推理深度等级
-	AdditionalDirs    []string           // 当代理支持时透传的附加工作区目录列表
-	SystemPrompt      string             // 当代理支持时按追加模式注入的系统提示词正文
+	Effort              string             // 握手成功后尝试通过配置项应用的推理深度等级
+	AdditionalDirs      []string           // 当代理支持时透传的附加工作区目录列表
+	SandboxAllowedPaths []string           // 外部驱动文件读写沙盒放行路径白名单（含活跃挂载目标与去重 GitCommonDir）
+	SystemPrompt        string             // 当代理支持时按追加模式注入的系统提示词正文
 	ClientName        string             // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
 	ClientVersion     string             // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
 }
@@ -138,10 +139,17 @@ func OpenACPSession(
 		kind = corev1.HarnessKind_HARNESS_KIND_ACP
 	}
 
+	allowedPaths := mergeAllowedDirs(
+		[]string{effectiveCWD, workspaceRoot},
+		cfg.AdditionalDirs,
+		cfg.SandboxAllowedPaths,
+	)
+
 	sess := &acpSession{
 		kind:             kind,
 		workspaceRoot:    workspaceRoot,
 		effectiveCWD:     effectiveCWD,
+		allowedPaths:     allowedPaths,
 		caps:             defaultACPCapabilities(false),
 		proc:             mp,
 		stdinW:           stdinW,

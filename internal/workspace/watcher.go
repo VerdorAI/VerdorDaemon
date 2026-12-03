@@ -31,13 +31,13 @@ func (m *Manager) SetNoticePublisher(fn func(*corev1.WorkspaceFsChangedNotice)) 
 // WatchWorkspaceDirs 替换工作区的活跃目录集合。空列表表示停止普通目录监听，
 // 空路径或 "." 表示工作区根。单个工作区最多监听 256 个目录，包含启用时的 .git。
 func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, relativeDirs []string, includeGitDir bool) (*corev1.WatchWorkspaceDirsResponse, error) {
-	root, err := m.openWorkspace(ctx, workspaceRoot)
+	root, adjustedDirs, err := m.openWorkspaceForRelativeList(ctx, workspaceRoot, relativeDirs, true)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
 
-	paths, truncated, err := watchPaths(root, relativeDirs, includeGitDir)
+	paths, truncated, err := watchPaths(root, adjustedDirs, includeGitDir)
 	if err != nil {
 		return nil, err
 	}

@@ -89,6 +89,7 @@ func EnsureLayout(paths contracts.Paths) error {
 		paths.HostDir,
 		paths.StateDir,
 		paths.LogsDir,
+		paths.ProjectsDir,
 	}
 	for _, dir := range dirs {
 		if err := ensurePrivateDir(dir); err != nil {
@@ -327,6 +328,7 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 		DirectKeyFile:     filepath.Join(hostDir, "direct-key.pem"),
 		PluginsDir:        filepath.Join(daemonDir, "plugins"),
 		PluginDataDir:     filepath.Join(daemonDir, "plugin-data"),
+		ProjectsDir:       filepath.Join(daemonDir, "p"),
 		HostHash:          hostHash,
 	}
 

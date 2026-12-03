@@ -148,12 +148,15 @@ func openAntigravityACP(
 	if agent := firstNonEmpty(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent")); agent != "" {
 		args = append(args, "--agent", agent)
 	}
-	addDirs := parseListOption(firstNonEmpty(
-		optionValue(opts.HarnessOptions, "add_dir"),
-		optionValue(opts.HarnessOptions, "add_dirs"),
-		configOption(cfg, "add_dir"),
-		configOption(cfg, "add_dirs"),
-	))
+	addDirs := mergeAllowedDirs(
+		parseListOption(firstNonEmpty(
+			optionValue(opts.HarnessOptions, "add_dir"),
+			optionValue(opts.HarnessOptions, "add_dirs"),
+			configOption(cfg, "add_dir"),
+			configOption(cfg, "add_dirs"),
+		)),
+		opts.SandboxAllowedPaths,
+	)
 	for _, dir := range addDirs {
 		args = append(args, "--add-dir", dir)
 	}
@@ -172,21 +175,22 @@ func openAntigravityACP(
 	effort := firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
 
 	launchCfg := ACPLaunchConfig{
-		Kind:              corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
-		Command:           binPath,
-		Args:              args,
-		Env:               buildProcessEnv(cfg, opts.HarnessOptions),
-		SessionID:         opts.SessionID,
-		WorkspaceRoot:     opts.WorkspaceRoot,
-		EffectiveCWD:      opts.EffectiveCWD,
-		ExternalSessionID: opts.ExternalSessionID,
-		Label:             "antigravity-acp",
-		Protocol:          antigravityProtocolACP,
-		Mode:              mode,
-		Model:             model,
-		Effort:            effort,
-		AdditionalDirs:    addDirs,
-		SystemPrompt:      opts.Instruction.Content,
+		Kind:                corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		Command:             binPath,
+		Args:                args,
+		Env:                 buildProcessEnv(cfg, opts.HarnessOptions),
+		SessionID:           opts.SessionID,
+		WorkspaceRoot:       opts.WorkspaceRoot,
+		EffectiveCWD:        opts.EffectiveCWD,
+		ExternalSessionID:   opts.ExternalSessionID,
+		Label:               "antigravity-acp",
+		Protocol:            antigravityProtocolACP,
+		Mode:                mode,
+		Model:               model,
+		Effort:              effort,
+		AdditionalDirs:      addDirs,
+		SandboxAllowedPaths: opts.SandboxAllowedPaths,
+		SystemPrompt:        composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
 	}
 	return OpenACPSession(ctx, launchCfg, deps)
 }
@@ -269,10 +273,11 @@ func openAntigravityStreamJSON(
 	}
 
 	sess := &antigravityStreamSession{
-		workspaceRoot:     workspaceRoot,
-		effectiveCWD:      effectiveCWD,
-		externalSessionID: strings.TrimSpace(opts.ExternalSessionID),
-		caps:              antigravityCapabilities(antigravityProtocolStreamJSON),
+		workspaceRoot:          workspaceRoot,
+		effectiveCWD:           effectiveCWD,
+		externalSessionID:      strings.TrimSpace(opts.ExternalSessionID),
+		registeredReposSummary: strings.TrimSpace(opts.RegisteredReposSummary),
+		caps:                   antigravityCapabilities(antigravityProtocolStreamJSON),
 		proc:              mp,
 		stdinW:            stdinW,
 		stdoutR:           stdoutR,

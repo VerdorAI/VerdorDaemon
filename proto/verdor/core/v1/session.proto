@@ -3,6 +3,7 @@ syntax = "proto3";
 package verdor.core.v1;
 
 import "verdor/core/v1/common.proto";
+import "verdor/core/v1/project.proto";
 
 option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
 
@@ -98,6 +99,9 @@ message SessionSummary {
   string model_provider = 16;
   string model_id = 17;
   uint32 undo_count = 18;
+  string project_id = 19;
+  string project_hash = 20;
+  repeated ProjectMount mounted_repos = 21;
 }
 
 message CreateSessionRequest {
@@ -109,6 +113,8 @@ message CreateSessionRequest {
   string model_provider = 6;
   string model_id = 7;
   map<string, string> harness_options = 8;
+  string project_id = 9;
+  repeated string repo_ids = 10;
 }
 
 message CreateSessionResponse {
@@ -119,6 +125,7 @@ message ListSessionsRequest {
   string workspace_root = 1;
   uint32 limit = 2;
   uint32 offset = 3;
+  string project_id = 4;
 }
 
 message ListSessionsResponse {

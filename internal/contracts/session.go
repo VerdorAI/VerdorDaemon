@@ -29,6 +29,7 @@ func (u UsageTotals) ToProto() *corev1.UsageMetrics {
 // SessionRecord 表示持久化存储在 SQLite 中的受管会话元数据行。
 type SessionRecord struct {
 	SessionID           string                      // 会话全局唯一标识符
+	ProjectID           string                      // 关联的虚拟项目 ID（存量单仓会话为空字符串）
 	Title               string                      // 会话展示标题
 	WorkspaceRoot       string                      // 规范化后的工作区根目录绝对路径
 	EffectiveCWD        string                      // 实际执行命令时的工作目录（可为工作树目录）
@@ -74,6 +75,7 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		ModelProvider:       r.ModelProvider,
 		ModelId:             r.ModelID,
 		UndoCount:           r.UndoCount,
+		ProjectId:           r.ProjectID,
 	}
 }
 
@@ -187,6 +189,8 @@ type SessionSnapshotData struct {
 
 // Store 是 VerdorDaemon 的单拥有者 SQLite 持久化契约，保证每会话事件的严格单调序号与原子事务语义。
 type Store interface {
+	ProjectStore
+
 	// CreateSession 插入一条新的会话记录；若会话 ID 已存在则返回 [ErrAlreadyExists]。
 	CreateSession(ctx context.Context, rec *SessionRecord) error
 

@@ -271,12 +271,19 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 // GetFileDiff 返回单个工作区文件的统一补丁与完整行数统计。contextLines 为零时使用
 // 3 行上下文，maxBytes 为零时使用 512 KiB，超过上限的补丁只截断返回正文。
 func (m *Manager) GetFileDiff(ctx context.Context, workspaceRoot, relativePath string, staged bool, contextLines, maxBytes uint32) (*corev1.GetFileDiffResponse, error) {
-	root, _, err := m.openGitWorkspace(ctx, workspaceRoot)
+	root, resolvedRel, _, err := m.openWorkspaceForRelative(ctx, workspaceRoot, relativePath, false)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	paths, err := validateGitFiles(root, []string{relativePath})
+	ok, _ := isGitRepo(ctx, root.Name())
+	if !ok || ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, workspaceRoot)
+	}
+	paths, err := validateGitFiles(root, []string{resolvedRel})
 	if err != nil {
 		return nil, err
 	}
@@ -331,12 +338,18 @@ func (m *Manager) GetFileDiff(ctx context.Context, workspaceRoot, relativePath s
 func (m *Manager) StageWorkspaceFiles(ctx context.Context, workspaceRoot string, paths []string, unstage bool) (*corev1.GetGitStatusResponse, error) {
 	m.gitWrites.Lock()
 	defer m.gitWrites.Unlock()
-	root, _, err := m.openGitWorkspace(ctx, workspaceRoot)
+	root, adjustedPaths, err := m.openWorkspaceForRelativeList(ctx, workspaceRoot, paths, false)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	files, err := validateGitFiles(root, paths)
+	if ok, _ := isGitRepo(ctx, root.Name()); !ok || ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, workspaceRoot)
+	}
+	files, err := validateGitFiles(root, adjustedPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -371,12 +384,18 @@ func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot strin
 	}
 	m.gitWrites.Lock()
 	defer m.gitWrites.Unlock()
-	root, _, err := m.openGitWorkspace(ctx, workspaceRoot)
+	root, adjustedPaths, err := m.openWorkspaceForRelativeList(ctx, workspaceRoot, paths, false)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	files, err := validateGitFiles(root, paths)
+	if ok, _ := isGitRepo(ctx, root.Name()); !ok || ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, workspaceRoot)
+	}
+	files, err := validateGitFiles(root, adjustedPaths)
 	if err != nil {
 		return nil, err
 	}

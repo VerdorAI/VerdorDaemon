@@ -1,0 +1,383 @@
+package contracts
+
+import (
+	"context"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+)
+
+// ==============================
+// 虚拟项目域常量与枚举取值
+// ==============================
+
+// 虚拟项目布局模式与挂载状态常量，对应 SQLite 与 Protobuf 字符串取值约束。
+const (
+	ProjectLayoutEmpty  = "empty"  // 0 挂载纯对话虚拟项目
+	ProjectLayoutSingle = "single" // 单仓库挂载虚拟项目
+	ProjectLayoutMulti  = "multi"  // 多仓库联合挂载虚拟项目
+
+	MountStatusActive   = "active"   // 挂载软链/Junction 正常就绪
+	MountStatusMissing  = "missing"  // 原始物理目录缺失（悬空告警）
+	MountStatusDetached = "detached" // 已从虚拟项目卸载（仅保留历史审计）
+
+	MountRevisionActionAttach         = "attach"          // 挂载仓库
+	MountRevisionActionSwitchWorktree = "switch_worktree" // 原子热切 Worktree 或回切主仓
+	MountRevisionActionDetach         = "detach"          // 卸载挂载
+
+	MaxMountAliasRunes = 32 // 投影子目录挂载别名最大字符数
+	ProjectHashLength  = 16 // 虚拟项目短哈希长度（对应 p/<hash>/）
+)
+
+// ==============================
+// 领域持久化记录与视图结构体
+// ==============================
+
+// RegisteredRepoRecord 表示用户通过「设置 → 项目库」显式登记的受管本地目录白名单条目。
+type RegisteredRepoRecord struct {
+	RepoID            string   // 项目库唯一 ID
+	DisplayName       string   // 面向界面的展示名称
+	OriginRootPath    string   // 原始物理目录绝对路径（保留大小写用于展示）
+	NormalizedPathKey string   // 跨平台规范化比对键（EvalSymlinks + 斜杠/大小写归一化）
+	Description       string   // 仓库用途简述（供 AI 感知可用项目库）
+	Tags              []string // 语义标签列表（SQLite 以 tags_json 存储）
+	CreatedUnixMs     int64    // 登记创建 Unix 毫秒时间戳
+	UpdatedUnixMs     int64    // 最近更新 Unix 毫秒时间戳
+}
+
+// ToProto 将 RegisteredRepoRecord 转换为线协议结构 *corev1.RegisteredRepo。
+func (r *RegisteredRepoRecord) ToProto() *corev1.RegisteredRepo {
+	if r == nil {
+		return nil
+	}
+	return &corev1.RegisteredRepo{
+		RepoId:         r.RepoID,
+		DisplayName:    r.DisplayName,
+		OriginRootPath: r.OriginRootPath,
+		Description:    r.Description,
+		Tags:           append([]string(nil), r.Tags...),
+		CreatedUnixMs:  r.CreatedUnixMs,
+		UpdatedUnixMs:  r.UpdatedUnixMs,
+	}
+}
+
+// ProjectRecord 表示单个虚拟项目空间（对应 ~/.verdor/daemon/p/<project_hash>/）。
+type ProjectRecord struct {
+	ProjectID      string // 虚拟项目唯一 ID
+	ProjectHash    string // 16 位稳定十六进制短哈希（对应 p/<hash>/ 目录名）
+	DisplayName    string // 虚拟项目显示名称
+	LayoutMode     string // 布局模式："empty" | "single" | "multi"
+	ProjectionDir  string // 投影父实目录绝对路径（~/.verdor/daemon/p/<hash>）
+	CreatedUnixMs  int64  // 创建 Unix 毫秒时间戳
+	UpdatedUnixMs  int64  // 最近变更 Unix 毫秒时间戳
+	ArchivedUnixMs int64  // 归档 Unix 毫秒时间戳（未归档为 0）
+}
+
+// ToSummary 将 ProjectRecord 与其关联的活跃/悬空挂载切片投影为 *corev1.ProjectSummary。
+func (p *ProjectRecord) ToSummary(mounts []*ProjectMountRecord) *corev1.ProjectSummary {
+	if p == nil {
+		return nil
+	}
+	protoMounts := make([]*corev1.ProjectMount, 0, len(mounts))
+	for _, m := range mounts {
+		if m != nil && m.Status != MountStatusDetached {
+			protoMounts = append(protoMounts, m.ToProto())
+		}
+	}
+	return &corev1.ProjectSummary{
+		ProjectId:     p.ProjectID,
+		ProjectHash:   p.ProjectHash,
+		DisplayName:   p.DisplayName,
+		LayoutMode:    p.LayoutMode,
+		ProjectionDir: p.ProjectionDir,
+		Mounts:        protoMounts,
+		CreatedUnixMs: p.CreatedUnixMs,
+		UpdatedUnixMs: p.UpdatedUnixMs,
+	}
+}
+
+// ProjectMountRecord 表示虚拟项目内单个子软链/Junction 挂载记录。
+type ProjectMountRecord struct {
+	MountID              string // 挂载条目唯一 ID
+	ProjectID            string // 所属虚拟项目 ID
+	RepoID               string // 来源项目库 ID（可为空以兼容旧单仓自动包装；不建强外键）
+	MountAlias           string // 投影目录内子软链/Junction 名称（<= 32 字符）
+	OriginRootPath       string // 原始物理目录绝对路径
+	ActiveTargetPath     string // 当前实际指向路径（主仓或活跃 Worktree）
+	ActiveWorktreeBranch string // 当前活跃 Worktree 分支名（主仓未切换时可为空）
+	GitCommonDir         string // 共享 .git 目录绝对路径（供 OS 沙盒授权）
+	IsWorktree           bool   // 当前指向是否为独立 Worktree（对应 SQLite INTEGER 0/1）
+	SortOrder            int32  // 挂载排序权重
+	Status               string // 挂载健康状态："active" | "missing" | "detached"
+	AttachedUnixMs       int64  // 首次挂载 Unix 毫秒时间戳
+	DetachedUnixMs       int64  // 卸载 Unix 毫秒时间戳（活跃态为 0）
+}
+
+// ToProto 将 ProjectMountRecord 转换为线协议结构 *corev1.ProjectMount。
+func (m *ProjectMountRecord) ToProto() *corev1.ProjectMount {
+	if m == nil {
+		return nil
+	}
+	return &corev1.ProjectMount{
+		MountId:              m.MountID,
+		RepoId:               m.RepoID,
+		MountAlias:           m.MountAlias,
+		OriginRootPath:       m.OriginRootPath,
+		ActiveTargetPath:     m.ActiveTargetPath,
+		ActiveWorktreeBranch: m.ActiveWorktreeBranch,
+		Status:               m.Status,
+		IsWorktree:           m.IsWorktree,
+		SortOrder:            m.SortOrder,
+	}
+}
+
+// ProjectMountRevisionRecord 表示不可变的挂载拓扑与目标路径历史时间窗记录，用于历史消息回放精确还原物理路径。
+type ProjectMountRevisionRecord struct {
+	RevisionID          string // 历史版本记录唯一 ID
+	ProjectID           string // 所属虚拟项目 ID
+	MountID             string // 所属挂载 ID
+	MountAlias          string // 该时间窗内使用的挂载别名
+	TargetPath          string // 该时间窗内实际指向的物理路径
+	WorktreeBranch      string // 该时间窗内的 Worktree 分支名
+	Action              string // 变更动作："attach" | "switch_worktree" | "detach"
+	EffectiveFromUnixMs int64  // 生效起始 Unix 毫秒时间戳（含）
+	EffectiveToUnixMs   int64  // 生效结束 Unix 毫秒时间戳（0 表示当前仍生效）
+}
+
+// ProjectDetails 聚合虚拟项目元数据与其当前挂载记录（保留 GitCommonDir 等内部沙盒字段）。
+type ProjectDetails struct {
+	Project *ProjectRecord        // 虚拟项目主记录
+	Mounts  []*ProjectMountRecord // 挂载记录列表
+}
+
+// ToProto 将 ProjectDetails 转换为 *corev1.ProjectSummary。
+func (d *ProjectDetails) ToProto() *corev1.ProjectSummary {
+	if d == nil || d.Project == nil {
+		return nil
+	}
+	return d.Project.ToSummary(d.Mounts)
+}
+
+// PathTranslationResult 表示单条路径在虚拟投影空间与真实物理路径之间的转义结果。
+type PathTranslationResult struct {
+	InputPath      string // 原始输入路径
+	TranslatedPath string // 转义后的目标路径（未命中时保留 InputPath）
+	MountID        string // 命中的挂载 ID
+	MountAlias     string // 命中的挂载别名
+	Matched        bool   // 是否成功命中合法挂载或历史时间窗
+}
+
+// ToProto 将 PathTranslationResult 转换为 *corev1.TranslatedPathEntry。
+func (r PathTranslationResult) ToProto() *corev1.TranslatedPathEntry {
+	return &corev1.TranslatedPathEntry{
+		InputPath:      r.InputPath,
+		TranslatedPath: r.TranslatedPath,
+		MountId:        r.MountID,
+		MountAlias:     r.MountAlias,
+		Matched:        r.Matched,
+	}
+}
+
+// ProjectHealthIssue 描述巡检发现的悬空挂载或失效目标路径异常项。
+type ProjectHealthIssue struct {
+	ProjectID  string // 所属虚拟项目 ID
+	MountID    string // 异常挂载 ID
+	MountAlias string // 挂载别名
+	RepoID     string // 来源项目库 ID
+	TargetPath string // 失效的目标物理路径
+	Status     string // 巡检后状态（通常为 "missing"）
+	Reason     string // 人类可读失败原因（如 ENOENT）
+}
+
+// ==============================
+// 项目管理输入参数与写锁回调契约
+// ==============================
+
+// RegisterRepoInput 封装向项目库登记合法本地仓库的请求参数。
+type RegisterRepoInput struct {
+	OriginRootPath string   // 本地物理目录绝对路径
+	DisplayName    string   // 可选显示名称（为空默认取路径末段目录名）
+	Description    string   // 可选仓库简述
+	Tags           []string // 可选标签列表
+}
+
+// UpdateRegisteredRepoInput 封装更新已登记项目库条目的局部补丁参数。
+type UpdateRegisteredRepoInput struct {
+	RepoID         string   // 目标项目库 ID
+	DisplayName    string   // 非空时更新显示名称
+	OriginRootPath string   // 非空时重定位物理路径并刷新规范化比对键
+	Description    string   // 更新后的描述文本
+	Tags           []string // 更新后的标签列表（需配合 UpdateTags 使用）
+	UpdateTags     bool     // 为 true 时以 Tags 覆盖现有标签（允许清空）
+}
+
+// AttachProjectMountInput 封装向既有虚拟项目动态挂载项目库仓库的请求参数。
+type AttachProjectMountInput struct {
+	ProjectID      string // 目标虚拟项目 ID
+	RepoID         string // 来源项目库 ID（必命中 registered_repos）
+	MountAlias     string // 可选挂载别名（<= 32 字符，为空时自动生成并消重）
+	WorktreePath   string // 可选直接挂载的 Git Worktree 路径
+	WorktreeBranch string // 可选 Worktree 分支名
+}
+
+// SwitchMountWorktreeInput 封装对已挂载仓库执行原子 Worktree 热切换的请求参数。
+type SwitchMountWorktreeInput struct {
+	ProjectID          string // 目标虚拟项目 ID
+	MountID            string // 目标挂载 ID
+	TargetWorktreePath string // 切往已有 Worktree 的路径
+	CreateBranch       string // 非空时基于 BaseRef 新建 Worktree 后立即原子切换
+	BaseRef            string // 创建新 Worktree 时的基线引用
+	ResetToOrigin      bool   // 为 true 时回切至主仓 OriginRootPath
+	Force              bool   // 为 true 时覆盖活跃 Turn 写锁检查
+}
+
+// ActiveWriteChecker 用于在执行热切 Worktree 或卸载挂载前查询指定虚拟项目/挂载是否正处于活跃 Turn 写入中。
+// 返回 active=true 时，ProjectManager 在未设置 force=true 时必须返回 [ErrPreconditionFailed]。
+type ActiveWriteChecker func(ctx context.Context, projectID, mountID string) (active bool, activeTurnID string, err error)
+
+// ==============================
+// 存储层与核心项目管理器冻结接口
+// ==============================
+
+// ProjectStore 定义虚拟项目空间相关的 SQLite 单写者持久化契约（由 [SQLiteStore] 实现并组合至 [Store]）。
+type ProjectStore interface {
+	// CreateRegisteredRepo 插入一条项目库登记记录；若主键或 normalized_path_key 冲突则返回 [ErrAlreadyExists]。
+	CreateRegisteredRepo(ctx context.Context, rec *RegisteredRepoRecord) error
+
+	// GetRegisteredRepo 按 repoID 检索项目库条目；不存在时返回 [ErrNotFound]。
+	GetRegisteredRepo(ctx context.Context, repoID string) (*RegisteredRepoRecord, error)
+
+	// GetRegisteredRepoByNormalizedKey 按规范化路径键检索项目库条目；不存在时返回 [ErrNotFound]。
+	GetRegisteredRepoByNormalizedKey(ctx context.Context, normalizedKey string) (*RegisteredRepoRecord, error)
+
+	// ListRegisteredRepos 按关键字（匹配 display_name/origin_root_path/description）过滤并列举全部已登记项目库。
+	ListRegisteredRepos(ctx context.Context, query string) ([]*RegisteredRepoRecord, error)
+
+	// UpdateRegisteredRepo 更新已有项目库记录；目标不存在时返回 [ErrNotFound]，路径键冲突时返回 [ErrAlreadyExists]。
+	UpdateRegisteredRepo(ctx context.Context, rec *RegisteredRepoRecord) error
+
+	// DeleteRegisteredRepo 从 registered_repos 移除指定项目库条目（不影响既有 project_mounts 历史）；不存在时返回 [ErrNotFound]。
+	DeleteRegisteredRepo(ctx context.Context, repoID string) error
+
+	// CreateProject 插入一条虚拟项目记录；主键或 project_hash 冲突时返回 [ErrAlreadyExists]。
+	CreateProject(ctx context.Context, rec *ProjectRecord) error
+
+	// GetProject 按 projectID 查询虚拟项目记录；不存在时返回 [ErrNotFound]。
+	GetProject(ctx context.Context, projectID string) (*ProjectRecord, error)
+
+	// GetProjectByHash 按 16 位 projectHash 查询虚拟项目记录；不存在时返回 [ErrNotFound]。
+	GetProjectByHash(ctx context.Context, projectHash string) (*ProjectRecord, error)
+
+	// ListProjects 按 updated_unix_ms 倒序分页列举虚拟项目及总行数。
+	ListProjects(ctx context.Context, includeArchived bool, limit, offset uint32) ([]*ProjectRecord, uint32, error)
+
+	// UpdateProject 更新虚拟项目名称、布局模式、归档时间戳等可变字段；目标不存在时返回 [ErrNotFound]。
+	UpdateProject(ctx context.Context, rec *ProjectRecord) error
+
+	// DeleteProject 删除指定虚拟项目并依托外键级联清理其挂载与修订历史；目标不存在时返回 [ErrNotFound]。
+	DeleteProject(ctx context.Context, projectID string) error
+
+	// CreateProjectMount 在单事务内插入挂载记录并写入初始 attach 历史时间窗记录；别名冲突时返回 [ErrAlreadyExists]。
+	CreateProjectMount(ctx context.Context, rec *ProjectMountRecord, rev *ProjectMountRevisionRecord) error
+
+	// GetProjectMount 按 mountID 查询单条挂载记录；不存在时返回 [ErrNotFound]。
+	GetProjectMount(ctx context.Context, mountID string) (*ProjectMountRecord, error)
+
+	// ListProjectMounts 按 sort_order 升序返回指定虚拟项目的挂载列表；includeDetached 为 false 时过滤已卸载项。
+	ListProjectMounts(ctx context.Context, projectID string, includeDetached bool) ([]*ProjectMountRecord, error)
+
+	// ListActiveProjectMounts 返回全部非 detached 状态的挂载记录（用于启动健康巡检）。
+	ListActiveProjectMounts(ctx context.Context) ([]*ProjectMountRecord, error)
+
+	// UpdateProjectMountTarget 在单事务内更新挂载的目标路径、Worktree 分支与状态，并关闭旧修订窗口写入新修订记录。
+	UpdateProjectMountTarget(
+		ctx context.Context,
+		mountID string,
+		activeTargetPath string,
+		activeWorktreeBranch string,
+		gitCommonDir string,
+		isWorktree bool,
+		status string,
+		updatedUnixMs int64,
+		closePrevRevisionUnixMs int64,
+		nextRev *ProjectMountRevisionRecord,
+	) error
+
+	// UpdateProjectMountStatus 更新指定挂载的健康状态（如 "active" 与 "missing" 互转）。
+	UpdateProjectMountStatus(ctx context.Context, mountID, status string) error
+
+	// DetachProjectMount 在单事务内将挂载标记为 detached，关闭当前开放修订时间窗并写入 detach 审计记录。
+	DetachProjectMount(ctx context.Context, mountID string, detachedUnixMs int64, detachRev *ProjectMountRevisionRecord) error
+
+	// ListProjectMountRevisions 按 effective_from_unix_ms 倒序列举虚拟项目的全部挂载历史时间窗。
+	ListProjectMountRevisions(ctx context.Context, projectID string) ([]*ProjectMountRevisionRecord, error)
+
+	// FindProjectMountRevisionAt 按 projectID、mountAlias 与消息时间戳查询当时生效的历史时间窗记录；未命中返回 [ErrNotFound]。
+	FindProjectMountRevisionAt(ctx context.Context, projectID, mountAlias string, atUnixMs int64) (*ProjectMountRevisionRecord, error)
+
+	// ListSessionsByProject 按 updated_unix_ms 倒序分页列举绑定指定 projectID 的受管会话及总行数。
+	ListSessionsByProject(ctx context.Context, projectID string, limit, offset uint32) ([]*SessionRecord, uint32, error)
+}
+
+// ProjectManager 冻结虚拟项目空间（p/<hash>/）、项目库白名单与双向 PathTranslator 的核心业务契约。
+//
+// Wave 1A（internal/project）负责实现本接口；Wave 1B（internal/{daemon,workspace,harness,app}）
+// 仅依赖本接口完成 gRPC 暴露、会话创建、AI 审批挂载、os.OpenRoot 真根解析与沙盒授权。
+type ProjectManager interface {
+	// RegisterRepo 校验并登记本地项目目录至 registered_repos 白名单（强拦 ~/.verdor/ 与自包含环路）。
+	RegisterRepo(ctx context.Context, req RegisterRepoInput) (*RegisteredRepoRecord, error)
+
+	// ListRegisteredRepos 按可选关键字过滤列举已登记项目库条目。
+	ListRegisteredRepos(ctx context.Context, query string) ([]*RegisteredRepoRecord, error)
+
+	// UpdateRegisteredRepo 更新项目库元信息或重定位物理目录路径。
+	UpdateRegisteredRepo(ctx context.Context, req UpdateRegisteredRepoInput) (*RegisteredRepoRecord, error)
+
+	// UnregisterRepo 从项目库移除登记条目（不破坏既有虚拟项目与历史路径回放）。
+	UnregisterRepo(ctx context.Context, repoID string) (bool, error)
+
+	// CreateProject 创建虚拟项目及 p/<hash>/ 实目录（initialRepoIDs 为空时创建 0 挂载空沙盒）。
+	CreateProject(ctx context.Context, displayName string, initialRepoIDs []string) (*ProjectDetails, error)
+
+	// ListProjects 分页列举虚拟项目及其挂载摘要。
+	ListProjects(ctx context.Context, includeArchived bool, limit, offset uint32) ([]*ProjectDetails, uint32, error)
+
+	// GetProject 查询指定虚拟项目的完整元数据与挂载列表。
+	GetProject(ctx context.Context, projectID string) (*ProjectDetails, error)
+
+	// DeleteProject 归档或删除虚拟项目（仅安全单层摘除投影子软链/Junction 与投影目录，严禁追随删除用户原仓）。
+	DeleteProject(ctx context.Context, projectID string, archiveOnly bool) (bool, error)
+
+	// AttachProjectMount 校验 repoID 命中项目库后，原子创建子软链/NTFS Junction 并落盘挂载修订历史。
+	AttachProjectMount(ctx context.Context, req AttachProjectMountInput) (*ProjectDetails, *ProjectMountRecord, error)
+
+	// DetachProjectMount 校验活跃写锁后，安全单层摘除子软链/Junction 并标记挂载为 detached。
+	DetachProjectMount(ctx context.Context, projectID, mountID string, force bool) (*ProjectDetails, error)
+
+	// SwitchMountWorktree 校验活跃写锁后，原子热切挂载指向的 Worktree（或回切主仓 origin_root_path）。
+	SwitchMountWorktree(ctx context.Context, req SwitchMountWorktreeInput) (*ProjectDetails, *ProjectMountRecord, error)
+
+	// TranslateProjectPaths 批量执行虚拟投影路径与真实物理路径之间的双向转义（支持历史时间窗 atUnixMs）。
+	TranslateProjectPaths(ctx context.Context, projectID string, direction corev1.PathTranslateDirection, paths []string, atUnixMs int64) ([]PathTranslationResult, error)
+
+	// TranslateVirtualToReal 将单条虚拟投影路径（或投影相对路径）按当前挂载或 atUnixMs 历史窗口还原为原始物理路径。
+	TranslateVirtualToReal(ctx context.Context, projectID, inputPath string, atUnixMs int64) (PathTranslationResult, error)
+
+	// TranslateRealToVirtual 将单条真实物理路径转义为当前虚拟项目内的 <mount_alias>/<rel> 路径。
+	TranslateRealToVirtual(ctx context.Context, projectID, inputPath string) (PathTranslationResult, error)
+
+	// ResolveAuthorizedMountPath 校验并解析位于投影根目录内的路径，返回所属 projectID、合法活跃挂载及仓内相对路径，
+	// 供 WorkspaceService 对 active_target_path 独立开启 Go 1.25 os.OpenRoot 并拦截跨仓或 ../ 逃逸。
+	ResolveAuthorizedMountPath(ctx context.Context, virtualOrProjPath string) (projectID string, mount *ProjectMountRecord, relPath string, err error)
+
+	// EnsureLegacyWorkspaceProject 为旧客户端仅传 workspace_root 创建会话时关联或自动包装单挂载虚拟项目。
+	EnsureLegacyWorkspaceProject(ctx context.Context, workspaceRoot, worktreePath, worktreeBranch string) (*ProjectDetails, error)
+
+	// BuildRegisteredReposSummary 构建注入会话 System Prompt 的轻量已登记项目库摘要（不含未挂载仓文件内容）。
+	BuildRegisteredReposSummary(ctx context.Context) (string, error)
+
+	// CheckMountsHealth 巡检指定项目（为空时巡检全量非 detached 挂载）的目标物理目录可达性并更新 status。
+	CheckMountsHealth(ctx context.Context, projectID string) ([]ProjectHealthIssue, error)
+
+	// SetActiveWriteChecker 注入来自 DaemonCorePool 的活跃 Turn 写锁检查回调，防止热切或卸载导致单轮写入撕裂。
+	SetActiveWriteChecker(checker ActiveWriteChecker)
+}

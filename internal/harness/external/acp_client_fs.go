@@ -108,7 +108,7 @@ func (h *acpClientHandler) RequestPermission(ctx context.Context, req acp.Reques
 }
 
 func (h *acpClientHandler) ReadTextFile(_ context.Context, req acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	resolved, err := validateWorkspacePath(h.sess.workspaceRoot, req.Path)
+	resolved, err := validateAllowedWorkspacePath(h.sess.effectiveCWD, h.sess.sandboxAllowedRoots(), req.Path)
 	if err != nil {
 		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
 	}
@@ -138,7 +138,7 @@ func (h *acpClientHandler) ReadTextFile(_ context.Context, req acp.ReadTextFileR
 }
 
 func (h *acpClientHandler) WriteTextFile(_ context.Context, req acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	resolved, err := validateWorkspacePath(h.sess.workspaceRoot, req.Path)
+	resolved, err := validateAllowedWorkspacePath(h.sess.effectiveCWD, h.sess.sandboxAllowedRoots(), req.Path)
 	if err != nil {
 		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
 	}
@@ -181,28 +181,60 @@ func (h *acpClientHandler) CompleteElicitation(_ context.Context, _ acp.Complete
 	return nil
 }
 
+// UpdateSandboxAllowedPaths 原子替换运行中 ACP 会话的文件读写沙盒放行路径集合，
+// 用于在虚拟项目动态增删挂载或热切 Worktree 后立即同步权限（卸载立撤、新挂立通）。
+func (s *acpSession) UpdateSandboxAllowedPaths(paths []string) {
+	merged := mergeAllowedDirs(append([]string{s.effectiveCWD}, paths...))
+	s.mu.Lock()
+	s.allowedPaths = merged
+	s.mu.Unlock()
+}
+
+func (s *acpSession) sandboxAllowedRoots() []string {
+	s.mu.Lock()
+	paths := append([]string(nil), s.allowedPaths...)
+	s.mu.Unlock()
+	if len(paths) > 0 {
+		return paths
+	}
+	return mergeAllowedDirs([]string{s.effectiveCWD, s.workspaceRoot})
+}
+
 // validateWorkspacePath 确保 targetPath 在解析符号链接（包含尚未创建的叶节点与中间目录）后严格处于 workspaceRoot 内，
 // 用于阻断任何路径穿越、工作区外绝对路径访问与符号链接逃逸攻击。
 func validateWorkspacePath(workspaceRoot, targetPath string) (string, error) {
 	if strings.TrimSpace(workspaceRoot) == "" {
 		return "", errors.New("workspace root is empty")
 	}
+	return validateAllowedWorkspacePath(workspaceRoot, []string{workspaceRoot}, targetPath)
+}
+
+// validateAllowedWorkspacePath 基于 baseDir 解析相对路径并解析符号链接，校验最终真实路径严格落在
+// allowedRoots（含投影根目录、活跃挂载 ActiveTargetPath 与共享 GitCommonDir）至少一个合法根之内。
+func validateAllowedWorkspacePath(baseDir string, allowedRoots []string, targetPath string) (string, error) {
 	if strings.TrimSpace(targetPath) == "" {
 		return "", errors.New("path is empty")
 	}
-
-	rootAbs, err := filepath.Abs(workspaceRoot)
-	if err != nil {
-		return "", fmt.Errorf("resolve workspace root: %w", err)
+	if len(allowedRoots) == 0 {
+		return "", errors.New("workspace root is empty")
 	}
-	rootReal, err := evalSymlinksAllowMissing(rootAbs)
+
+	resolvedBase := strings.TrimSpace(baseDir)
+	if resolvedBase == "" {
+		resolvedBase = allowedRoots[0]
+	}
+	baseAbs, err := filepath.Abs(resolvedBase)
 	if err != nil {
-		return "", fmt.Errorf("evaluate workspace root symlinks: %w", err)
+		return "", fmt.Errorf("resolve base directory: %w", err)
+	}
+	baseReal, err := evalSymlinksAllowMissing(baseAbs)
+	if err != nil {
+		return "", fmt.Errorf("evaluate base directory symlinks: %w", err)
 	}
 
 	candidate := targetPath
 	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(rootReal, candidate)
+		candidate = filepath.Join(baseReal, candidate)
 	}
 	candidate = filepath.Clean(candidate)
 
@@ -211,14 +243,28 @@ func validateWorkspacePath(workspaceRoot, targetPath string) (string, error) {
 		return "", fmt.Errorf("evaluate target path symlinks: %w", err)
 	}
 
-	rel, err := filepath.Rel(rootReal, resolved)
-	if err != nil {
-		return "", fmt.Errorf("compute relative workspace path: %w", err)
+	for _, allowed := range allowedRoots {
+		trimmed := strings.TrimSpace(allowed)
+		if trimmed == "" {
+			continue
+		}
+		rootAbs, absErr := filepath.Abs(trimmed)
+		if absErr != nil {
+			continue
+		}
+		rootReal, evalErr := evalSymlinksAllowMissing(rootAbs)
+		if evalErr != nil {
+			continue
+		}
+		rel, relErr := filepath.Rel(rootReal, resolved)
+		if relErr != nil {
+			continue
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return resolved, nil
+		}
 	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("path %q escapes workspace root %q", targetPath, workspaceRoot)
-	}
-	return resolved, nil
+	return "", fmt.Errorf("path %q escapes allowed workspace roots", targetPath)
 }
 
 // evalSymlinksAllowMissing 对 p 最深的现存前缀目录解析真实符号链接路径，

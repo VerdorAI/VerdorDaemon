@@ -1,0 +1,968 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+)
+
+// ==============================
+// 导出项目库（registered_repos）仓储方法
+// ==============================
+
+// CreateRegisteredRepo 在单写者互斥保护下插入一条受管项目库登记记录。
+// rec 为 nil 或 RepoID / DisplayName / OriginRootPath / NormalizedPathKey 任一为空时返回 [contracts.ErrInvalidArgument]；
+// 主键或 normalized_path_key 冲突时返回 [contracts.ErrAlreadyExists]。
+func (s *SQLiteStore) CreateRegisteredRepo(ctx context.Context, rec *contracts.RegisteredRepoRecord) error {
+	if rec == nil ||
+		strings.TrimSpace(rec.RepoID) == "" ||
+		strings.TrimSpace(rec.DisplayName) == "" ||
+		strings.TrimSpace(rec.OriginRootPath) == "" ||
+		strings.TrimSpace(rec.NormalizedPathKey) == "" {
+		return fmt.Errorf("%w: repo_id, display_name, origin_root_path and normalized_path_key are required", contracts.ErrInvalidArgument)
+	}
+
+	tagsJSON, err := marshalStringSlice(rec.Tags)
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UnixMilli()
+	created := rec.CreatedUnixMs
+	if created <= 0 {
+		created = now
+	}
+	updated := rec.UpdatedUnixMs
+	if updated <= 0 {
+		updated = created
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err = s.sqlDB.ExecContext(ctx, `
+INSERT INTO registered_repos (
+	repo_id, display_name, origin_root_path, normalized_path_key,
+	description, tags_json, created_unix_ms, updated_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		strings.TrimSpace(rec.RepoID),
+		strings.TrimSpace(rec.DisplayName),
+		rec.OriginRootPath,
+		rec.NormalizedPathKey,
+		rec.Description,
+		tagsJSON,
+		created,
+		updated,
+	)
+	if err != nil {
+		if isUniqueConstraintError(err) {
+			return fmt.Errorf("%w: registered repo %q (%s) already exists", contracts.ErrAlreadyExists, rec.RepoID, rec.NormalizedPathKey)
+		}
+		return fmt.Errorf("insert registered_repo %q: %w", rec.RepoID, err)
+	}
+	return nil
+}
+
+// GetRegisteredRepo 按 repoID 查询单条已登记项目库记录；不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) GetRegisteredRepo(ctx context.Context, repoID string) (*contracts.RegisteredRepoRecord, error) {
+	if strings.TrimSpace(repoID) == "" {
+		return nil, fmt.Errorf("%w: repo_id is required", contracts.ErrInvalidArgument)
+	}
+	row := s.sqlDB.QueryRowContext(ctx, selectRegisteredRepoColumns+` FROM registered_repos WHERE repo_id = ?`, strings.TrimSpace(repoID))
+	rec, err := scanRegisteredRepoRecord(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: registered repo %q", contracts.ErrNotFound, repoID)
+		}
+		return nil, fmt.Errorf("get registered_repo %q: %w", repoID, err)
+	}
+	return rec, nil
+}
+
+// GetRegisteredRepoByNormalizedKey 按跨平台规范化比对键查询已登记项目库；不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) GetRegisteredRepoByNormalizedKey(ctx context.Context, normalizedKey string) (*contracts.RegisteredRepoRecord, error) {
+	if strings.TrimSpace(normalizedKey) == "" {
+		return nil, fmt.Errorf("%w: normalized_path_key is required", contracts.ErrInvalidArgument)
+	}
+	row := s.sqlDB.QueryRowContext(ctx, selectRegisteredRepoColumns+` FROM registered_repos WHERE normalized_path_key = ?`, normalizedKey)
+	rec, err := scanRegisteredRepoRecord(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: registered repo key %q", contracts.ErrNotFound, normalizedKey)
+		}
+		return nil, fmt.Errorf("get registered_repo by key %q: %w", normalizedKey, err)
+	}
+	return rec, nil
+}
+
+// ListRegisteredRepos 按更新时间倒序、名称升序列举项目库条目；query 非空时按名称、路径、描述与标签做不区分大小写子串过滤。
+func (s *SQLiteStore) ListRegisteredRepos(ctx context.Context, query string) ([]*contracts.RegisteredRepoRecord, error) {
+	q := strings.TrimSpace(query)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if q == "" {
+		rows, err = s.sqlDB.QueryContext(ctx, selectRegisteredRepoColumns+` FROM registered_repos ORDER BY updated_unix_ms DESC, display_name ASC`)
+	} else {
+		pattern := "%" + strings.ToLower(q) + "%"
+		rows, err = s.sqlDB.QueryContext(ctx, selectRegisteredRepoColumns+`
+FROM registered_repos
+WHERE LOWER(display_name) LIKE ?
+   OR LOWER(origin_root_path) LIKE ?
+   OR LOWER(description) LIKE ?
+   OR LOWER(tags_json) LIKE ?
+ORDER BY updated_unix_ms DESC, display_name ASC`,
+			pattern, pattern, pattern, pattern,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list registered_repos: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.RegisteredRepoRecord
+	for rows.Next() {
+		rec, scanErr := scanRegisteredRepoRecord(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate registered_repos: %w", err)
+	}
+	return out, nil
+}
+
+// UpdateRegisteredRepo 更新已有项目库记录的名称、物理路径、规范键、描述或标签列表。
+func (s *SQLiteStore) UpdateRegisteredRepo(ctx context.Context, rec *contracts.RegisteredRepoRecord) error {
+	if rec == nil || strings.TrimSpace(rec.RepoID) == "" ||
+		strings.TrimSpace(rec.DisplayName) == "" ||
+		strings.TrimSpace(rec.OriginRootPath) == "" ||
+		strings.TrimSpace(rec.NormalizedPathKey) == "" {
+		return fmt.Errorf("%w: repo_id, display_name, origin_root_path and normalized_path_key are required", contracts.ErrInvalidArgument)
+	}
+
+	tagsJSON, err := marshalStringSlice(rec.Tags)
+	if err != nil {
+		return err
+	}
+	updated := rec.UpdatedUnixMs
+	if updated <= 0 {
+		updated = time.Now().UnixMilli()
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.sqlDB.ExecContext(ctx, `
+UPDATE registered_repos SET
+	display_name = ?,
+	origin_root_path = ?,
+	normalized_path_key = ?,
+	description = ?,
+	tags_json = ?,
+	updated_unix_ms = ?
+WHERE repo_id = ?`,
+		strings.TrimSpace(rec.DisplayName),
+		rec.OriginRootPath,
+		rec.NormalizedPathKey,
+		rec.Description,
+		tagsJSON,
+		updated,
+		strings.TrimSpace(rec.RepoID),
+	)
+	if err != nil {
+		if isUniqueConstraintError(err) {
+			return fmt.Errorf("%w: normalized_path_key %q already registered", contracts.ErrAlreadyExists, rec.NormalizedPathKey)
+		}
+		return fmt.Errorf("update registered_repo %q: %w", rec.RepoID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: registered repo %q", contracts.ErrNotFound, rec.RepoID)
+	}
+	return nil
+}
+
+// DeleteRegisteredRepo 从项目库移除指定记录；不级联修改历史 project_mounts，保障历史路径回放完整。
+func (s *SQLiteStore) DeleteRegisteredRepo(ctx context.Context, repoID string) error {
+	if strings.TrimSpace(repoID) == "" {
+		return fmt.Errorf("%w: repo_id is required", contracts.ErrInvalidArgument)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.sqlDB.ExecContext(ctx, `DELETE FROM registered_repos WHERE repo_id = ?`, strings.TrimSpace(repoID))
+	if err != nil {
+		return fmt.Errorf("delete registered_repo %q: %w", repoID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: registered repo %q", contracts.ErrNotFound, repoID)
+	}
+	return nil
+}
+
+// ==============================
+// 导出虚拟项目（projects）仓储方法
+// ==============================
+
+// CreateProject 插入一条新的虚拟项目记录；主键或 project_hash 冲突时返回 [contracts.ErrAlreadyExists]。
+func (s *SQLiteStore) CreateProject(ctx context.Context, rec *contracts.ProjectRecord) error {
+	if rec == nil ||
+		strings.TrimSpace(rec.ProjectID) == "" ||
+		strings.TrimSpace(rec.ProjectHash) == "" ||
+		strings.TrimSpace(rec.ProjectionDir) == "" {
+		return fmt.Errorf("%w: project_id, project_hash and projection_dir are required", contracts.ErrInvalidArgument)
+	}
+
+	layoutMode := strings.TrimSpace(rec.LayoutMode)
+	if layoutMode == "" {
+		layoutMode = contracts.ProjectLayoutEmpty
+	}
+	now := time.Now().UnixMilli()
+	created := rec.CreatedUnixMs
+	if created <= 0 {
+		created = now
+	}
+	updated := rec.UpdatedUnixMs
+	if updated <= 0 {
+		updated = created
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.sqlDB.ExecContext(ctx, `
+INSERT INTO projects (
+	project_id, project_hash, display_name, layout_mode, projection_dir,
+	created_unix_ms, updated_unix_ms, archived_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		strings.TrimSpace(rec.ProjectID),
+		strings.TrimSpace(rec.ProjectHash),
+		rec.DisplayName,
+		layoutMode,
+		rec.ProjectionDir,
+		created,
+		updated,
+		rec.ArchivedUnixMs,
+	)
+	if err != nil {
+		if isUniqueConstraintError(err) {
+			return fmt.Errorf("%w: project %q (hash %q) already exists", contracts.ErrAlreadyExists, rec.ProjectID, rec.ProjectHash)
+		}
+		return fmt.Errorf("insert project %q: %w", rec.ProjectID, err)
+	}
+	return nil
+}
+
+// GetProject 按 projectID 查询单条虚拟项目记录；不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) GetProject(ctx context.Context, projectID string) (*contracts.ProjectRecord, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return nil, fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
+	}
+	row := s.sqlDB.QueryRowContext(ctx, selectProjectColumns+` FROM projects WHERE project_id = ?`, strings.TrimSpace(projectID))
+	rec, err := scanProjectRecord(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: project %q", contracts.ErrNotFound, projectID)
+		}
+		return nil, fmt.Errorf("get project %q: %w", projectID, err)
+	}
+	return rec, nil
+}
+
+// GetProjectByHash 按 16 位 projectHash 查询单条虚拟项目记录；不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) GetProjectByHash(ctx context.Context, projectHash string) (*contracts.ProjectRecord, error) {
+	if strings.TrimSpace(projectHash) == "" {
+		return nil, fmt.Errorf("%w: project_hash is required", contracts.ErrInvalidArgument)
+	}
+	row := s.sqlDB.QueryRowContext(ctx, selectProjectColumns+` FROM projects WHERE project_hash = ?`, strings.TrimSpace(projectHash))
+	rec, err := scanProjectRecord(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: project hash %q", contracts.ErrNotFound, projectHash)
+		}
+		return nil, fmt.Errorf("get project by hash %q: %w", projectHash, err)
+	}
+	return rec, nil
+}
+
+// ListProjects 按 updated_unix_ms 倒序、created_unix_ms 倒序分页列举虚拟项目列表并返回匹配总行数。
+func (s *SQLiteStore) ListProjects(ctx context.Context, includeArchived bool, limit, offset uint32) ([]*contracts.ProjectRecord, uint32, error) {
+	where := ""
+	if !includeArchived {
+		where = ` WHERE archived_unix_ms = 0`
+	}
+
+	var total int64
+	if err := s.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects`+where).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count projects: %w", err)
+	}
+
+	listSQL := selectProjectColumns + ` FROM projects` + where + ` ORDER BY updated_unix_ms DESC, created_unix_ms DESC`
+	var args []any
+	if limit > 0 {
+		listSQL += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	} else if offset > 0 {
+		listSQL += ` LIMIT -1 OFFSET ?`
+		args = append(args, offset)
+	}
+
+	rows, err := s.sqlDB.QueryContext(ctx, listSQL, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list projects: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.ProjectRecord
+	for rows.Next() {
+		rec, scanErr := scanProjectRecord(rows)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate projects: %w", err)
+	}
+	return out, uint32(total), nil
+}
+
+// UpdateProject 更新虚拟项目名称、布局模式、归档时间戳与更新时间；目标不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) UpdateProject(ctx context.Context, rec *contracts.ProjectRecord) error {
+	if rec == nil || strings.TrimSpace(rec.ProjectID) == "" {
+		return fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
+	}
+	updated := rec.UpdatedUnixMs
+	if updated <= 0 {
+		updated = time.Now().UnixMilli()
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.sqlDB.ExecContext(ctx, `
+UPDATE projects SET
+	display_name = ?,
+	layout_mode = ?,
+	updated_unix_ms = ?,
+	archived_unix_ms = ?
+WHERE project_id = ?`,
+		rec.DisplayName,
+		rec.LayoutMode,
+		updated,
+		rec.ArchivedUnixMs,
+		strings.TrimSpace(rec.ProjectID),
+	)
+	if err != nil {
+		return fmt.Errorf("update project %q: %w", rec.ProjectID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: project %q", contracts.ErrNotFound, rec.ProjectID)
+	}
+	return nil
+}
+
+// DeleteProject 删除虚拟项目记录，并通过外键级联清理关联的 project_mounts 与 project_mount_revisions。
+func (s *SQLiteStore) DeleteProject(ctx context.Context, projectID string) error {
+	if strings.TrimSpace(projectID) == "" {
+		return fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.sqlDB.ExecContext(ctx, `DELETE FROM projects WHERE project_id = ?`, strings.TrimSpace(projectID))
+	if err != nil {
+		return fmt.Errorf("delete project %q: %w", projectID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: project %q", contracts.ErrNotFound, projectID)
+	}
+	return nil
+}
+
+// ==============================
+// 导出挂载与修订历史（project_mounts / project_mount_revisions）仓储方法
+// ==============================
+
+// CreateProjectMount 在单写者事务内插入一条挂载记录及初始 attach 历史时间窗记录。
+// 当同项目内存在活跃的相同 mount_alias 时返回 [contracts.ErrAlreadyExists]。
+func (s *SQLiteStore) CreateProjectMount(ctx context.Context, rec *contracts.ProjectMountRecord, rev *contracts.ProjectMountRevisionRecord) error {
+	if rec == nil ||
+		strings.TrimSpace(rec.MountID) == "" ||
+		strings.TrimSpace(rec.ProjectID) == "" ||
+		strings.TrimSpace(rec.MountAlias) == "" ||
+		strings.TrimSpace(rec.OriginRootPath) == "" ||
+		strings.TrimSpace(rec.ActiveTargetPath) == "" {
+		return fmt.Errorf("%w: mount_id, project_id, mount_alias, origin_root_path and active_target_path are required", contracts.ErrInvalidArgument)
+	}
+
+	status := strings.TrimSpace(rec.Status)
+	if status == "" {
+		status = contracts.MountStatusActive
+	}
+	attached := rec.AttachedUnixMs
+	if attached <= 0 {
+		attached = time.Now().UnixMilli()
+	}
+	isWorktreeInt := boolToInt(rec.IsWorktree)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin create project_mount tx: %w", err)
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO project_mounts (
+	mount_id, project_id, repo_id, mount_alias, origin_root_path, active_target_path,
+	active_worktree_branch, git_common_dir, is_worktree, sort_order, status,
+	attached_unix_ms, detached_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		strings.TrimSpace(rec.MountID),
+		strings.TrimSpace(rec.ProjectID),
+		strings.TrimSpace(rec.RepoID),
+		strings.TrimSpace(rec.MountAlias),
+		rec.OriginRootPath,
+		rec.ActiveTargetPath,
+		rec.ActiveWorktreeBranch,
+		rec.GitCommonDir,
+		isWorktreeInt,
+		rec.SortOrder,
+		status,
+		attached,
+		rec.DetachedUnixMs,
+	)
+	if err != nil {
+		if isUniqueConstraintError(err) {
+			return fmt.Errorf("%w: mount %q (alias %q) conflicts", contracts.ErrAlreadyExists, rec.MountID, rec.MountAlias)
+		}
+		return fmt.Errorf("insert project_mount %q: %w", rec.MountID, err)
+	}
+
+	if rev != nil {
+		if err := insertMountRevisionTx(ctx, tx, rev, attached); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit create project_mount tx: %w", err)
+	}
+	tx = nil
+	return nil
+}
+
+// GetProjectMount 按 mountID 查询单条挂载记录；不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) GetProjectMount(ctx context.Context, mountID string) (*contracts.ProjectMountRecord, error) {
+	if strings.TrimSpace(mountID) == "" {
+		return nil, fmt.Errorf("%w: mount_id is required", contracts.ErrInvalidArgument)
+	}
+	row := s.sqlDB.QueryRowContext(ctx, selectProjectMountColumns+` FROM project_mounts WHERE mount_id = ?`, strings.TrimSpace(mountID))
+	rec, err := scanProjectMountRecord(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: project mount %q", contracts.ErrNotFound, mountID)
+		}
+		return nil, fmt.Errorf("get project_mount %q: %w", mountID, err)
+	}
+	return rec, nil
+}
+
+// ListProjectMounts 按 sort_order 升序、attached_unix_ms 升序返回指定虚拟项目的挂载记录。
+func (s *SQLiteStore) ListProjectMounts(ctx context.Context, projectID string, includeDetached bool) ([]*contracts.ProjectMountRecord, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return nil, fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
+	}
+	query := selectProjectMountColumns + ` FROM project_mounts WHERE project_id = ?`
+	if !includeDetached {
+		query += ` AND status != 'detached'`
+	}
+	query += ` ORDER BY sort_order ASC, attached_unix_ms ASC`
+
+	rows, err := s.sqlDB.QueryContext(ctx, query, strings.TrimSpace(projectID))
+	if err != nil {
+		return nil, fmt.Errorf("list project_mounts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.ProjectMountRecord
+	for rows.Next() {
+		rec, scanErr := scanProjectMountRecord(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate project_mounts: %w", err)
+	}
+	return out, nil
+}
+
+// ListActiveProjectMounts 返回全库所有非 detached 状态的挂载记录，供启动或后台健康巡检使用。
+func (s *SQLiteStore) ListActiveProjectMounts(ctx context.Context) ([]*contracts.ProjectMountRecord, error) {
+	rows, err := s.sqlDB.QueryContext(ctx, selectProjectMountColumns+` FROM project_mounts WHERE status != 'detached' ORDER BY project_id ASC, sort_order ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("list active project_mounts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.ProjectMountRecord
+	for rows.Next() {
+		rec, scanErr := scanProjectMountRecord(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active project_mounts: %w", err)
+	}
+	return out, nil
+}
+
+// UpdateProjectMountTarget 在单写者事务内更新挂载的活跃物理路径、Worktree 分支与状态，
+// 同时关闭该挂载当前开放的历史时间窗（effective_to_unix_ms = 0）并写入新的切换修订记录。
+func (s *SQLiteStore) UpdateProjectMountTarget(
+	ctx context.Context,
+	mountID string,
+	activeTargetPath string,
+	activeWorktreeBranch string,
+	gitCommonDir string,
+	isWorktree bool,
+	status string,
+	updatedUnixMs int64,
+	closePrevRevisionUnixMs int64,
+	nextRev *contracts.ProjectMountRevisionRecord,
+) error {
+	if strings.TrimSpace(mountID) == "" || strings.TrimSpace(activeTargetPath) == "" {
+		return fmt.Errorf("%w: mount_id and active_target_path are required", contracts.ErrInvalidArgument)
+	}
+	if status == "" {
+		status = contracts.MountStatusActive
+	}
+	ts := updatedUnixMs
+	if ts <= 0 {
+		ts = time.Now().UnixMilli()
+	}
+	closeAt := closePrevRevisionUnixMs
+	if closeAt <= 0 {
+		closeAt = ts
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin update project_mount target tx: %w", err)
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	res, err := tx.ExecContext(ctx, `
+UPDATE project_mounts SET
+	active_target_path = ?,
+	active_worktree_branch = ?,
+	git_common_dir = ?,
+	is_worktree = ?,
+	status = ?
+WHERE mount_id = ?`,
+		activeTargetPath,
+		activeWorktreeBranch,
+		gitCommonDir,
+		boolToInt(isWorktree),
+		status,
+		strings.TrimSpace(mountID),
+	)
+	if err != nil {
+		return fmt.Errorf("update project_mount target %q: %w", mountID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: project mount %q", contracts.ErrNotFound, mountID)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+UPDATE project_mount_revisions SET effective_to_unix_ms = ?
+WHERE mount_id = ? AND effective_to_unix_ms = 0`,
+		closeAt, strings.TrimSpace(mountID),
+	); err != nil {
+		return fmt.Errorf("close previous mount revisions for %q: %w", mountID, err)
+	}
+
+	if nextRev != nil {
+		if err := insertMountRevisionTx(ctx, tx, nextRev, closeAt); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit update project_mount target tx: %w", err)
+	}
+	tx = nil
+	return nil
+}
+
+// UpdateProjectMountStatus 更新指定挂载的健康状态字段（如 active / missing）。
+func (s *SQLiteStore) UpdateProjectMountStatus(ctx context.Context, mountID, status string) error {
+	if strings.TrimSpace(mountID) == "" || strings.TrimSpace(status) == "" {
+		return fmt.Errorf("%w: mount_id and status are required", contracts.ErrInvalidArgument)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.sqlDB.ExecContext(ctx, `UPDATE project_mounts SET status = ? WHERE mount_id = ?`, strings.TrimSpace(status), strings.TrimSpace(mountID))
+	if err != nil {
+		return fmt.Errorf("update project_mount status %q: %w", mountID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: project mount %q", contracts.ErrNotFound, mountID)
+	}
+	return nil
+}
+
+// DetachProjectMount 在单写者事务内将挂载标记为 detached、记录卸载时间、关闭开放时间窗并追加 detach 审计记录。
+func (s *SQLiteStore) DetachProjectMount(ctx context.Context, mountID string, detachedUnixMs int64, detachRev *contracts.ProjectMountRevisionRecord) error {
+	if strings.TrimSpace(mountID) == "" {
+		return fmt.Errorf("%w: mount_id is required", contracts.ErrInvalidArgument)
+	}
+	ts := detachedUnixMs
+	if ts <= 0 {
+		ts = time.Now().UnixMilli()
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin detach project_mount tx: %w", err)
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	res, err := tx.ExecContext(ctx, `
+UPDATE project_mounts SET
+	status = 'detached',
+	detached_unix_ms = ?
+WHERE mount_id = ? AND status != 'detached'`,
+		ts, strings.TrimSpace(mountID),
+	)
+	if err != nil {
+		return fmt.Errorf("detach project_mount %q: %w", mountID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: active project mount %q", contracts.ErrNotFound, mountID)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+UPDATE project_mount_revisions SET effective_to_unix_ms = ?
+WHERE mount_id = ? AND effective_to_unix_ms = 0`,
+		ts, strings.TrimSpace(mountID),
+	); err != nil {
+		return fmt.Errorf("close mount revisions on detach %q: %w", mountID, err)
+	}
+
+	if detachRev != nil {
+		if detachRev.EffectiveToUnixMs == 0 {
+			detachRev.EffectiveToUnixMs = ts
+		}
+		if err := insertMountRevisionTx(ctx, tx, detachRev, ts); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit detach project_mount tx: %w", err)
+	}
+	tx = nil
+	return nil
+}
+
+// ListProjectMountRevisions 按 effective_from_unix_ms 倒序返回指定虚拟项目的全部历史挂载修订时间窗。
+func (s *SQLiteStore) ListProjectMountRevisions(ctx context.Context, projectID string) ([]*contracts.ProjectMountRevisionRecord, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return nil, fmt.Errorf("%w: project_id is required", contracts.ErrInvalidArgument)
+	}
+	rows, err := s.sqlDB.QueryContext(ctx, selectMountRevisionColumns+`
+FROM project_mount_revisions
+WHERE project_id = ?
+ORDER BY effective_from_unix_ms DESC, rowid DESC`,
+		strings.TrimSpace(projectID),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list project_mount_revisions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.ProjectMountRevisionRecord
+	for rows.Next() {
+		rec, scanErr := scanMountRevisionRecord(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate project_mount_revisions: %w", err)
+	}
+	return out, nil
+}
+
+// FindProjectMountRevisionAt 查询指定时间点 atUnixMs 在虚拟项目内生效的某 mount_alias 挂载历史窗口。
+// 当 atUnixMs <= 0 时取该别名的最新非 detach 修订；未命中时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) FindProjectMountRevisionAt(ctx context.Context, projectID, mountAlias string, atUnixMs int64) (*contracts.ProjectMountRevisionRecord, error) {
+	if strings.TrimSpace(projectID) == "" || strings.TrimSpace(mountAlias) == "" {
+		return nil, fmt.Errorf("%w: project_id and mount_alias are required", contracts.ErrInvalidArgument)
+	}
+
+	var row *sql.Row
+	if atUnixMs <= 0 {
+		row = s.sqlDB.QueryRowContext(ctx, selectMountRevisionColumns+`
+FROM project_mount_revisions
+WHERE project_id = ? AND mount_alias = ? AND action != 'detach'
+ORDER BY effective_from_unix_ms DESC, rowid DESC
+LIMIT 1`,
+			strings.TrimSpace(projectID), strings.TrimSpace(mountAlias),
+		)
+	} else {
+		row = s.sqlDB.QueryRowContext(ctx, selectMountRevisionColumns+`
+FROM project_mount_revisions
+WHERE project_id = ?
+  AND mount_alias = ?
+  AND action != 'detach'
+  AND effective_from_unix_ms <= ?
+  AND (effective_to_unix_ms = 0 OR effective_to_unix_ms > ?)
+ORDER BY effective_from_unix_ms DESC, rowid DESC
+LIMIT 1`,
+			strings.TrimSpace(projectID), strings.TrimSpace(mountAlias), atUnixMs, atUnixMs,
+		)
+	}
+
+	rec, err := scanMountRevisionRecord(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: mount revision for %s/%s at %d", contracts.ErrNotFound, projectID, mountAlias, atUnixMs)
+		}
+		return nil, fmt.Errorf("find project_mount_revision: %w", err)
+	}
+	return rec, nil
+}
+
+// ==============================
+// 私有列常量、行扫描与事务辅助函数
+// ==============================
+
+const selectRegisteredRepoColumns = `SELECT
+	repo_id, display_name, origin_root_path, normalized_path_key,
+	description, tags_json, created_unix_ms, updated_unix_ms`
+
+const selectProjectColumns = `SELECT
+	project_id, project_hash, display_name, layout_mode, projection_dir,
+	created_unix_ms, updated_unix_ms, archived_unix_ms`
+
+const selectProjectMountColumns = `SELECT
+	mount_id, project_id, repo_id, mount_alias, origin_root_path, active_target_path,
+	active_worktree_branch, git_common_dir, is_worktree, sort_order, status,
+	attached_unix_ms, detached_unix_ms`
+
+const selectMountRevisionColumns = `SELECT
+	revision_id, project_id, mount_id, mount_alias, target_path,
+	worktree_branch, action, effective_from_unix_ms, effective_to_unix_ms`
+
+func scanRegisteredRepoRecord(s rowScanner) (*contracts.RegisteredRepoRecord, error) {
+	var (
+		rec      contracts.RegisteredRepoRecord
+		tagsJSON string
+	)
+	if err := s.Scan(
+		&rec.RepoID,
+		&rec.DisplayName,
+		&rec.OriginRootPath,
+		&rec.NormalizedPathKey,
+		&rec.Description,
+		&tagsJSON,
+		&rec.CreatedUnixMs,
+		&rec.UpdatedUnixMs,
+	); err != nil {
+		return nil, err
+	}
+	if trimmed := strings.TrimSpace(tagsJSON); trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal([]byte(trimmed), &rec.Tags); err != nil {
+			return nil, fmt.Errorf("unmarshal tags_json: %w", err)
+		}
+	}
+	return &rec, nil
+}
+
+func scanProjectRecord(s rowScanner) (*contracts.ProjectRecord, error) {
+	var rec contracts.ProjectRecord
+	if err := s.Scan(
+		&rec.ProjectID,
+		&rec.ProjectHash,
+		&rec.DisplayName,
+		&rec.LayoutMode,
+		&rec.ProjectionDir,
+		&rec.CreatedUnixMs,
+		&rec.UpdatedUnixMs,
+		&rec.ArchivedUnixMs,
+	); err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func scanProjectMountRecord(s rowScanner) (*contracts.ProjectMountRecord, error) {
+	var (
+		rec        contracts.ProjectMountRecord
+		isWorktree int
+	)
+	if err := s.Scan(
+		&rec.MountID,
+		&rec.ProjectID,
+		&rec.RepoID,
+		&rec.MountAlias,
+		&rec.OriginRootPath,
+		&rec.ActiveTargetPath,
+		&rec.ActiveWorktreeBranch,
+		&rec.GitCommonDir,
+		&isWorktree,
+		&rec.SortOrder,
+		&rec.Status,
+		&rec.AttachedUnixMs,
+		&rec.DetachedUnixMs,
+	); err != nil {
+		return nil, err
+	}
+	rec.IsWorktree = isWorktree != 0
+	return &rec, nil
+}
+
+func scanMountRevisionRecord(s rowScanner) (*contracts.ProjectMountRevisionRecord, error) {
+	var rec contracts.ProjectMountRevisionRecord
+	if err := s.Scan(
+		&rec.RevisionID,
+		&rec.ProjectID,
+		&rec.MountID,
+		&rec.MountAlias,
+		&rec.TargetPath,
+		&rec.WorktreeBranch,
+		&rec.Action,
+		&rec.EffectiveFromUnixMs,
+		&rec.EffectiveToUnixMs,
+	); err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func insertMountRevisionTx(ctx context.Context, tx *sql.Tx, rev *contracts.ProjectMountRevisionRecord, defaultTs int64) error {
+	if rev == nil {
+		return nil
+	}
+	if strings.TrimSpace(rev.RevisionID) == "" ||
+		strings.TrimSpace(rev.ProjectID) == "" ||
+		strings.TrimSpace(rev.MountID) == "" ||
+		strings.TrimSpace(rev.MountAlias) == "" ||
+		strings.TrimSpace(rev.TargetPath) == "" ||
+		strings.TrimSpace(rev.Action) == "" {
+		return fmt.Errorf("%w: revision_id, project_id, mount_id, mount_alias, target_path and action are required", contracts.ErrInvalidArgument)
+	}
+	from := rev.EffectiveFromUnixMs
+	if from <= 0 {
+		from = defaultTs
+	}
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO project_mount_revisions (
+	revision_id, project_id, mount_id, mount_alias, target_path,
+	worktree_branch, action, effective_from_unix_ms, effective_to_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		strings.TrimSpace(rev.RevisionID),
+		strings.TrimSpace(rev.ProjectID),
+		strings.TrimSpace(rev.MountID),
+		strings.TrimSpace(rev.MountAlias),
+		rev.TargetPath,
+		rev.WorktreeBranch,
+		strings.TrimSpace(rev.Action),
+		from,
+		rev.EffectiveToUnixMs,
+	)
+	if err != nil {
+		if isUniqueConstraintError(err) {
+			return fmt.Errorf("%w: project mount revision %q already exists", contracts.ErrAlreadyExists, rev.RevisionID)
+		}
+		return fmt.Errorf("insert project_mount_revision %q: %w", rev.RevisionID, err)
+	}
+	return nil
+}
+
+func marshalStringSlice(items []string) (string, error) {
+	if len(items) == 0 {
+		return "[]", nil
+	}
+	raw, err := json.Marshal(items)
+	if err != nil {
+		return "", fmt.Errorf("marshal string slice: %w", err)
+	}
+	return string(raw), nil
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}

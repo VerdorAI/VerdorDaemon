@@ -36,7 +36,8 @@ type pendingApproval struct {
 type acpSession struct {
 	kind              corev1.HarnessKind          // 所属执行引擎类型（ACP 或复用的 Antigravity）
 	workspaceRoot     string                      // 规范化后的工作区沙箱根目录绝对路径
-	effectiveCWD      string                      // 子进程运行目录绝对路径
+	effectiveCWD      string                      // 子进程运行目录绝对路径（虚拟项目下固定为 p/<hash>/）
+	allowedPaths      []string                    // 文件读写沙盒放行根路径集合（含 effectiveCWD、活跃挂载目标与 GitCommonDir）
 	externalSessionID string                      // 代理侧返回的会话 ID（受 mu 保护）
 	caps              *corev1.HarnessCapabilities // 协议握手后确认的能力位图
 	supportsClose     bool                        // 代理是否在能力协商中声明支持 session/close

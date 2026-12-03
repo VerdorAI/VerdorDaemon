@@ -192,6 +192,46 @@ func isTruthyOption(v string) bool {
 	}
 }
 
+// composeEffectiveSystemPrompt 将轻量已登记项目库摘要温和拼入既有系统提示词末尾，
+// 绝不覆盖原始全局指令或仓库 AGENTS.md。
+func composeEffectiveSystemPrompt(basePrompt, registeredReposSummary string) string {
+	base := strings.TrimSpace(basePrompt)
+	summary := strings.TrimSpace(registeredReposSummary)
+	switch {
+	case base == "":
+		return summary
+	case summary == "":
+		return base
+	default:
+		return base + "\n\n" + summary
+	}
+}
+
+// mergeAllowedDirs 合并外部配置附加目录与虚拟项目沙盒放行路径（含活跃挂载目标与 GitCommonDir），
+// 规范化绝对路径并按首次出现顺序去重。
+func mergeAllowedDirs(groups ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, list := range groups {
+		for _, raw := range list {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
+			}
+			cleaned := filepath.Clean(trimmed)
+			if abs, err := filepath.Abs(cleaned); err == nil {
+				cleaned = abs
+			}
+			if _, exists := seen[cleaned]; exists {
+				continue
+			}
+			seen[cleaned] = struct{}{}
+			out = append(out, cleaned)
+		}
+	}
+	return out
+}
+
 // ==============================
 // 私有通用回合状态与有界尾部缓冲
 // ==============================

@@ -14,11 +14,22 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// PoolOption 用于配置 [DaemonCorePool] 的可选运行时能力。
+type PoolOption func(*DaemonCorePool)
+
+// WithProjectManager 注入虚拟项目管理器并自动向其注册活跃 Turn 写锁检查回调。
+func WithProjectManager(pm contracts.ProjectManager) PoolOption {
+	return func(p *DaemonCorePool) {
+		p.projects = pm
+	}
+}
+
 // CorePoolConfig 定义构造 [DaemonCorePool] 所需的全部子系统依赖与运行参数。
 type CorePoolConfig struct {
 	Store             contracts.Store               // 持久化存储接口；为 nil 时仅保留内存态会话且禁用快照与重启恢复
 	Config            contracts.ConfigManager       // 配置管理器，用于读取默认模型与全局指令快照
 	Workspace         contracts.WorkspaceManager    // 工作区管理器，用于校验根目录与管理 Git Worktree
+	Projects          contracts.ProjectManager      // 虚拟项目与项目库管理器；为 nil 时保持存量单仓会话行为
 	Harnesses         contracts.HarnessProvider     // Harness 执行引擎提供者，用于打开或恢复会话执行驱动
 	Plugins           contracts.PluginToolRuntime   // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
 	Background        *background.BackgroundManager // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
@@ -37,6 +48,7 @@ type DaemonCorePool struct {
 	store             contracts.Store               // SQLite 持久化存储契约
 	config            contracts.ConfigManager       // 全局配置管理器
 	workspace         contracts.WorkspaceManager    // 工作区与 Git Worktree 管理器
+	projects          contracts.ProjectManager      // 虚拟项目与项目库管理器（受 mu 保护）
 	harnesses         contracts.HarnessProvider     // Harness 执行引擎提供者
 	plugins           contracts.PluginToolRuntime   // 插件 AI 工具发现与执行运行时（受 mu 保护）
 	background        *background.BackgroundManager // 后台 PTY 进程管理器
@@ -46,24 +58,28 @@ type DaemonCorePool struct {
 	heartbeatInterval time.Duration                 // 订阅流保活心跳周期
 	subscriberBufSize int                           // 会话订阅者有界通道大小
 
-	mu     sync.RWMutex             // 保护 actors 注册表、plugins 与 closed 状态
-	actors map[string]*SessionActor // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
-	closed bool                     // 标记池是否已进入关闭状态
+	mu               sync.RWMutex                            // 保护 actors 注册表、plugins、projects 与 closed 状态
+	actors           map[string]*SessionActor                // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
+	closed           bool                                    // 标记池是否已进入关闭状态
+	mountApprovalsMu sync.Mutex                              // 保护内置 request_project_mount 待审批调用表
+	mountApprovals   map[string]*pendingProjectMountApproval // 按 approvalID 索引的待裁决挂载工具调用
 }
 
-// NewDaemonCorePool 根据 cfg 创建并初始化一个 [DaemonCorePool] 实例。
+// NewDaemonCorePool 根据 cfg 与可选的 [PoolOption] 创建并初始化一个 [DaemonCorePool] 实例。
 //
 // 若 cfg.NoticeBus 为 nil，将自动按 cfg.DaemonEpoch 与 cfg.HeartbeatInterval 创建新的 [NoticeBus]；
-// 同时内部自动初始化共享的 [ApprovalBroker]。
-func NewDaemonCorePool(cfg CorePoolConfig) *DaemonCorePool {
+// 同时内部自动初始化共享的 [ApprovalBroker]。若通过配置或 [WithProjectManager] 注入了
+// [contracts.ProjectManager]，会自动注册活跃 Turn 写锁检查回调 [DaemonCorePool.HasActiveWriteOnProject]。
+func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	noticeBus := cfg.NoticeBus
 	if noticeBus == nil {
 		noticeBus = NewNoticeBus(cfg.DaemonEpoch, cfg.HeartbeatInterval)
 	}
-	return &DaemonCorePool{
+	pool := &DaemonCorePool{
 		store:             cfg.Store,
 		config:            cfg.Config,
 		workspace:         cfg.Workspace,
+		projects:          cfg.Projects,
 		harnesses:         cfg.Harnesses,
 		plugins:           cfg.Plugins,
 		background:        cfg.Background,
@@ -73,7 +89,17 @@ func NewDaemonCorePool(cfg CorePoolConfig) *DaemonCorePool {
 		heartbeatInterval: cfg.HeartbeatInterval,
 		subscriberBufSize: cfg.SubscriberBufSize,
 		actors:            make(map[string]*SessionActor),
+		mountApprovals:    make(map[string]*pendingProjectMountApproval),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(pool)
+		}
+	}
+	if pool.projects != nil {
+		pool.projects.SetActiveWriteChecker(pool.HasActiveWriteOnProject)
+	}
+	return pool
 }
 
 // NoticeBus 返回当前池关联的全局 [NoticeBus] 实例。
@@ -91,6 +117,93 @@ func (p *DaemonCorePool) SetPluginRuntime(rt contracts.PluginToolRuntime) {
 	p.mu.Lock()
 	p.plugins = rt
 	p.mu.Unlock()
+}
+
+// SetProjectManager 动态挂载或替换虚拟项目管理器，并自动向其注册活跃写锁检查回调。
+func (p *DaemonCorePool) SetProjectManager(pm contracts.ProjectManager) {
+	p.mu.Lock()
+	p.projects = pm
+	p.mu.Unlock()
+	if pm != nil {
+		pm.SetActiveWriteChecker(p.HasActiveWriteOnProject)
+	}
+}
+
+// HasActiveWriteOnProject 检查绑定到指定 projectID 的任一活跃 [SessionActor] 是否存在进行中的 Turn。
+// 该方法供 [contracts.ProjectManager] 在热切 Worktree 或摘除挂载前执行写冲突保护。
+func (p *DaemonCorePool) HasActiveWriteOnProject(_ context.Context, projectID, _ string) (bool, string, error) {
+	if projectID == "" {
+		return false, "", nil
+	}
+	p.mu.RLock()
+	actors := make([]*SessionActor, 0, len(p.actors))
+	for _, a := range p.actors {
+		if a != nil && a.ProjectID() == projectID {
+			actors = append(actors, a)
+		}
+	}
+	p.mu.RUnlock()
+
+	for _, a := range actors {
+		if turnID := a.ActiveTurnID(); turnID != "" {
+			return true, turnID, nil
+		}
+	}
+	return false, "", nil
+}
+
+// hasOtherActiveWriteOnProject 检查绑定到 projectID、且除 excludeSessionID 之外的其他会话是否存在进行中的 Turn。
+func (p *DaemonCorePool) hasOtherActiveWriteOnProject(projectID, excludeSessionID string) (bool, string) {
+	if projectID == "" {
+		return false, ""
+	}
+	p.mu.RLock()
+	actors := make([]*SessionActor, 0, len(p.actors))
+	for sid, a := range p.actors {
+		if a != nil && sid != excludeSessionID && a.ProjectID() == projectID {
+			actors = append(actors, a)
+		}
+	}
+	p.mu.RUnlock()
+
+	for _, a := range actors {
+		if turnID := a.ActiveTurnID(); turnID != "" {
+			return true, turnID
+		}
+	}
+	return false, ""
+}
+
+// NotifyProjectTopologyChanged 向绑定该 projectID 的所有活跃 [SessionActor] 排队下一次 Turn 的
+// `[Project Topology Update]` 声明，并刷新会话缓存与持久化工作区元数据。
+func (p *DaemonCorePool) NotifyProjectTopologyChanged(projectID, summary string) {
+	if projectID == "" {
+		return
+	}
+	pm := p.projectManager()
+	var latest *contracts.ProjectDetails
+	if pm != nil {
+		if details, err := pm.GetProject(context.Background(), projectID); err == nil {
+			latest = details
+		}
+	}
+
+	p.mu.RLock()
+	actors := make([]*SessionActor, 0, len(p.actors))
+	for _, a := range p.actors {
+		if a != nil && a.ProjectID() == projectID {
+			actors = append(actors, a)
+		}
+	}
+	p.mu.RUnlock()
+
+	for _, a := range actors {
+		a.QueueTopologyUpdate(summary, latest)
+	}
+
+	if latest != nil && p.store != nil {
+		p.refreshStoredSessionsForProject(context.Background(), projectID, latest)
+	}
 }
 
 // SendPluginSessionPrompt 代表已授权插件向指定会话投递一条提示词回合或 UI 引用提示。
@@ -148,6 +261,8 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 	p.actors = make(map[string]*SessionActor)
 	p.mu.Unlock()
 
+	p.cancelAllPendingMountApprovals()
+
 	var errs []error
 	for _, a := range actors {
 		if err := a.Close(ctx); err != nil {
@@ -175,6 +290,46 @@ func (p *DaemonCorePool) pluginRuntime() contracts.PluginToolRuntime {
 	return p.plugins
 }
 
+func (p *DaemonCorePool) projectManager() contracts.ProjectManager {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.projects
+}
+
+func (p *DaemonCorePool) refreshStoredSessionsForProject(ctx context.Context, projectID string, latest *contracts.ProjectDetails) {
+	if p.store == nil || latest == nil || latest.Project == nil {
+		return
+	}
+	recs, _, err := p.store.ListSessionsByProject(ctx, projectID, 0, 0)
+	if err != nil {
+		return
+	}
+	primary := primaryActiveMount(latest.Mounts)
+	newWSRoot := ""
+	newWTPath := ""
+	newWTBranch := ""
+	if primary != nil {
+		newWSRoot = primary.OriginRootPath
+		if primary.IsWorktree {
+			newWTPath = primary.ActiveTargetPath
+			newWTBranch = primary.ActiveWorktreeBranch
+		}
+	}
+	for _, rec := range recs {
+		if rec == nil {
+			continue
+		}
+		if rec.WorkspaceRoot == newWSRoot && rec.WorktreePath == newWTPath && rec.WorktreeBranch == newWTBranch {
+			continue
+		}
+		rec.WorkspaceRoot = newWSRoot
+		rec.WorktreePath = newWTPath
+		rec.WorktreeBranch = newWTBranch
+		rec.UpdatedUnixMs = currentUnixMs()
+		_ = p.store.UpdateSessionMeta(ctx, rec)
+	}
+}
+
 func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string) (*SessionActor, error) {
 	p.mu.RLock()
 	if p.closed {
@@ -195,24 +350,43 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 		return nil, mapDomainError(err)
 	}
 
+	pm := p.projectManager()
+	var (
+		projDetails   *contracts.ProjectDetails
+		reposSummary  string
+		sandboxPaths  []string
+		projectionDir string
+	)
+	if pm != nil {
+		if rec.ProjectID != "" {
+			if details, derr := pm.GetProject(ctx, rec.ProjectID); derr == nil && details != nil {
+				projDetails = details
+				if details.Project != nil {
+					projectionDir = details.Project.ProjectionDir
+				}
+				sandboxPaths = collectSandboxAllowedPaths(details)
+			}
+		}
+		reposSummary, _ = pm.BuildRegisteredReposSummary(ctx)
+	}
+
 	var hSess contracts.HarnessSession
 	if p.harnesses != nil {
-		var pluginTools []contracts.PluginToolSpec
-		pluginRT := p.pluginRuntime()
-		if pluginRT != nil {
-			pluginTools, _ = pluginRT.ListAITools(ctx, rec.WorkspaceRoot)
-		}
+		pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm)
 		hSess, err = p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
-			SessionID:         rec.SessionID,
-			WorkspaceRoot:     rec.WorkspaceRoot,
-			EffectiveCWD:      rec.EffectiveCWD,
-			HarnessKind:       rec.HarnessKind,
-			ExternalSessionID: rec.ExternalSessionID,
-			ModelProvider:     rec.ModelProvider,
-			ModelID:           rec.ModelID,
-			Instruction:       rec.Instruction,
-			PluginTools:       pluginTools,
-			PluginRuntime:     pluginRT,
+			SessionID:              rec.SessionID,
+			ProjectID:              rec.ProjectID,
+			WorkspaceRoot:          rec.WorkspaceRoot,
+			EffectiveCWD:           rec.EffectiveCWD,
+			HarnessKind:            rec.HarnessKind,
+			ExternalSessionID:      rec.ExternalSessionID,
+			ModelProvider:          rec.ModelProvider,
+			ModelID:                rec.ModelID,
+			Instruction:            rec.Instruction,
+			RegisteredReposSummary: reposSummary,
+			SandboxAllowedPaths:    sandboxPaths,
+			PluginTools:            pluginTools,
+			PluginRuntime:          pluginRT,
 		})
 		if err != nil {
 			return nil, mapDomainError(err)
@@ -238,15 +412,21 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 		return existing, nil
 	}
 
+	if projectionDir == "" && projDetails != nil && projDetails.Project != nil {
+		projectionDir = projDetails.Project.ProjectionDir
+	}
 	actor := NewSessionActor(SessionActorConfig{
-		Session:           rec,
-		Harness:           hSess,
-		Store:             p.store,
-		Approvals:         p.approvals,
-		NoticeBus:         p.noticeBus,
-		DaemonEpoch:       p.daemonEpoch,
-		HeartbeatInterval: p.heartbeatInterval,
-		SubscriberBufSize: p.subscriberBufSize,
+		Session:                rec,
+		Harness:                hSess,
+		Store:                  p.store,
+		Approvals:              p.approvals,
+		NoticeBus:              p.noticeBus,
+		Projects:               pm,
+		ProjectionDir:          projectionDir,
+		OnResolveMountApproval: p.resolveProjectMountApproval,
+		DaemonEpoch:            p.daemonEpoch,
+		HeartbeatInterval:      p.heartbeatInterval,
+		SubscriberBufSize:      p.subscriberBufSize,
 	})
 	p.actors[sessionID] = actor
 	p.mu.Unlock()

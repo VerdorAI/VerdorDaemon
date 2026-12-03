@@ -124,6 +124,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	frame.Seq = seq
 	a.session.LatestSeq = seq
 	a.session.ActiveTurnID = turnID
+	a.setActiveTurnID(turnID)
 	a.session.TurnStatus = corev1.TurnStatus_TURN_STATUS_RUNNING
 	a.session.UpdatedUnixMs = nowMs
 	a.acc.reset(turnID)
@@ -154,10 +155,33 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		modelID = a.session.ModelID
 	}
 
+	harnessPrompt := cmd.GetPrompt()
+	if topoUpdates := a.drainTopologyUpdates(); len(topoUpdates) > 0 {
+		var b strings.Builder
+		b.WriteString("[Project Topology Update]\n")
+		for _, upd := range topoUpdates {
+			b.WriteString("- ")
+			b.WriteString(upd)
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+		b.WriteString(harnessPrompt)
+		harnessPrompt = b.String()
+	}
+
+	mentions := append([]string(nil), cmd.GetMentions()...)
+	if a.projects != nil && a.session.ProjectID != "" && len(mentions) > 0 {
+		for i, m := range mentions {
+			if tr, trErr := a.projects.TranslateRealToVirtual(ctx, a.session.ProjectID, m); trErr == nil && tr.Matched && tr.TranslatedPath != "" {
+				mentions[i] = tr.TranslatedPath
+			}
+		}
+	}
+
 	handle, err := a.harness.StartTurn(ctx, contracts.TurnInput{
 		TurnID:        turnID,
-		Prompt:        cmd.GetPrompt(),
-		Mentions:      cmd.GetMentions(),
+		Prompt:        harnessPrompt,
+		Mentions:      mentions,
 		ModelProvider: modelProvider,
 		ModelID:       modelID,
 	})
@@ -312,6 +336,7 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	}
 
 	a.session.ActiveTurnID = ""
+	a.setActiveTurnID("")
 	a.session.TurnStatus = abortedStatus
 	if a.harness != nil {
 		if err := a.harness.Interrupt(ctx, turnID, reason); err != nil {
@@ -416,7 +441,16 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		})
 	}
 
-	if a.harness != nil {
+	handledByBuiltin := false
+	if a.onResolveMountApproval != nil {
+		var builtinErr error
+		handledByBuiltin, builtinErr = a.onResolveMountApproval(ctx, cmd.GetApprovalId(), decision)
+		if builtinErr != nil {
+			return nil, mapDomainError(builtinErr)
+		}
+	}
+
+	if !handledByBuiltin && a.harness != nil {
 		if err := a.harness.ResolveApproval(ctx, cmd.GetApprovalId(), decision); err != nil {
 			return nil, mapDomainError(err)
 		}

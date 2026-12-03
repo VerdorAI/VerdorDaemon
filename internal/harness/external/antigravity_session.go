@@ -29,10 +29,12 @@ import (
 var _ contracts.HarnessSession = (*antigravityStreamSession)(nil)
 
 type antigravityStreamSession struct {
-	workspaceRoot     string                      // 会话工作区根目录绝对路径
-	effectiveCWD      string                      // 子进程运行目录绝对路径
-	externalSessionID string                      // 外部对话 ID（由启动参数或协议帧更新）
-	caps              *corev1.HarnessCapabilities // stream-json 模式能力位图
+	workspaceRoot          string                      // 会话工作区根目录绝对路径
+	effectiveCWD           string                      // 子进程运行目录绝对路径
+	externalSessionID      string                      // 外部对话 ID（由启动参数或协议帧更新）
+	registeredReposSummary string                      // 温和注入首轮上下文的轻量项目库摘要
+	summaryInjected        bool                        // 标记项目库摘要是否已随首轮提示注入
+	caps                   *corev1.HarnessCapabilities // stream-json 模式能力位图
 
 	proc      *supervisor.ManagedProcess // 受管 `agy` 子进程组句柄
 	stdinW    *os.File                   // 写入 NDJSON 请求的标准输入管道
@@ -111,10 +113,18 @@ func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contract
 		cancelCh: make(chan struct{}),
 		done:     make(chan struct{}),
 	}
+	var reposSummary string
+	if s.registeredReposSummary != "" && !s.summaryInjected {
+		reposSummary = s.registeredReposSummary
+		s.summaryInjected = true
+	}
 	s.activeTurn = turn
 	s.mu.Unlock()
 
 	promptText := input.Prompt
+	if reposSummary != "" {
+		promptText = reposSummary + "\n\n" + promptText
+	}
 	if len(input.Mentions) > 0 {
 		promptText = promptText + "\n\nReferenced files:\n" + strings.Join(input.Mentions, "\n")
 	}

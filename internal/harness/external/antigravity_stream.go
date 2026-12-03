@@ -74,12 +74,15 @@ func buildAgyStreamJSONArgs(opts contracts.OpenSessionOptions, cfg *contracts.Ha
 	if agent := firstNonEmpty(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent")); agent != "" {
 		args = append(args, "--agent", agent)
 	}
-	addDirs := parseListOption(firstNonEmpty(
-		optionValue(opts.HarnessOptions, "add_dir"),
-		optionValue(opts.HarnessOptions, "add_dirs"),
-		configOption(cfg, "add_dir"),
-		configOption(cfg, "add_dirs"),
-	))
+	addDirs := mergeAllowedDirs(
+		parseListOption(firstNonEmpty(
+			optionValue(opts.HarnessOptions, "add_dir"),
+			optionValue(opts.HarnessOptions, "add_dirs"),
+			configOption(cfg, "add_dir"),
+			configOption(cfg, "add_dirs"),
+		)),
+		opts.SandboxAllowedPaths,
+	)
 	for _, dir := range addDirs {
 		args = append(args, "--add-dir", dir)
 	}

@@ -102,6 +102,8 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_PluginViewPatched{PluginViewPatched: p}
 	case *corev1.WorkspaceFsChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_WorkspaceFsChanged{WorkspaceFsChanged: p}
+	case *corev1.ProjectTopologyChangedNotice:
+		frame.Payload = &corev1.NoticeFrame_ProjectTopologyChanged{ProjectTopologyChanged: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:
@@ -201,6 +203,24 @@ func (b *NoticeBus) PublishWorkspaceFsChanged(n *corev1.WorkspaceFsChangedNotice
 	if b != nil && n != nil {
 		b.Publish(n)
 	}
+}
+
+// PublishProjectTopologyChanged 广播虚拟项目挂载拓扑、Worktree 热切或项目删除通知；b 为 nil 时忽略。
+func (b *NoticeBus) PublishProjectTopologyChanged(
+	projectID, action, mountID, mountAlias, activeTargetPath, activeWorktreeBranch, layoutMode string,
+) {
+	if b == nil {
+		return
+	}
+	b.Publish(&corev1.ProjectTopologyChangedNotice{
+		ProjectId:            projectID,
+		Action:               action,
+		MountId:              mountID,
+		MountAlias:           mountAlias,
+		ActiveTargetPath:     activeTargetPath,
+		ActiveWorktreeBranch: activeWorktreeBranch,
+		LayoutMode:           layoutMode,
+	})
 }
 
 // WatchNotices 实现 [corev1.NoticeServiceServer] 流式订阅接口，以单写者循环推送心跳、重放历史与实时通知。

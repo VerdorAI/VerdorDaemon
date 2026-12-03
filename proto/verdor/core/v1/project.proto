@@ -1,0 +1,199 @@
+syntax = "proto3";
+
+package verdor.core.v1;
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
+
+// ProjectService 管理用户授权的项目库（registered_repos）、虚拟项目投影（p/<hash>/）及动态软链挂载。
+service ProjectService {
+  // 设置 → 项目库（唯一授权源）
+  rpc RegisterRepo(RegisterRepoRequest) returns (RegisterRepoResponse);
+  rpc ListRegisteredRepos(ListRegisteredReposRequest) returns (ListRegisteredReposResponse);
+  rpc UpdateRegisteredRepo(UpdateRegisteredRepoRequest) returns (UpdateRegisteredRepoResponse);
+  rpc UnregisterRepo(UnregisterRepoRequest) returns (UnregisterRepoResponse);
+
+  // 虚拟项目与动态软链/Junction 投影
+  rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse);
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
+  rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
+  rpc DeleteProject(DeleteProjectRequest) returns (DeleteProjectResponse);
+
+  // 动态挂载、热切 Worktree 与双向路径转义
+  rpc AttachProjectMount(AttachProjectMountRequest) returns (AttachProjectMountResponse);
+  rpc DetachProjectMount(DetachProjectMountRequest) returns (DetachProjectMountResponse);
+  rpc SwitchMountWorktree(SwitchMountWorktreeRequest) returns (SwitchMountWorktreeResponse);
+  rpc TranslateProjectPaths(TranslateProjectPathsRequest) returns (TranslateProjectPathsResponse);
+}
+
+message RegisteredRepo {
+  string repo_id = 1;
+  string display_name = 2;
+  string origin_root_path = 3;
+  string description = 4;
+  repeated string tags = 5;
+  int64 created_unix_ms = 6;
+  int64 updated_unix_ms = 7;
+}
+
+message ProjectMount {
+  string mount_id = 1;
+  string repo_id = 2;
+  string mount_alias = 3;
+  string origin_root_path = 4;
+  string active_target_path = 5;
+  string active_worktree_branch = 6;
+  string status = 7; // "active" | "missing" | "detached"
+  bool is_worktree = 8;
+  int32 sort_order = 9;
+}
+
+message ProjectSummary {
+  string project_id = 1;
+  string project_hash = 2;
+  string display_name = 3;
+  string layout_mode = 4;    // "empty" | "single" | "multi"
+  string projection_dir = 5; // ~/.verdor/daemon/p/<project_hash>
+  repeated ProjectMount mounts = 6;
+  int64 created_unix_ms = 7;
+  int64 updated_unix_ms = 8;
+}
+
+message RegisterRepoRequest {
+  string origin_root_path = 1;
+  string display_name = 2; // 为空默认取路径末段目录名
+  string description = 3;
+  repeated string tags = 4;
+}
+
+message RegisterRepoResponse {
+  RegisteredRepo repo = 1;
+}
+
+message ListRegisteredReposRequest {
+  string query = 1;
+}
+
+message ListRegisteredReposResponse {
+  repeated RegisteredRepo repos = 1;
+}
+
+message UpdateRegisteredRepoRequest {
+  string repo_id = 1;
+  string display_name = 2;
+  string origin_root_path = 3; // 支持目录迁移后重定位路径
+  string description = 4;
+  repeated string tags = 5;
+  bool update_tags = 6; // 区分未传与清空 tags
+}
+
+message UpdateRegisteredRepoResponse {
+  RegisteredRepo repo = 1;
+}
+
+message UnregisterRepoRequest {
+  string repo_id = 1;
+}
+
+message UnregisterRepoResponse {
+  bool removed = 1;
+}
+
+message CreateProjectRequest {
+  string display_name = 1;
+  repeated string initial_repo_ids = 2; // 可空（0 挂载直聊）
+}
+
+message CreateProjectResponse {
+  ProjectSummary project = 1;
+}
+
+message ListProjectsRequest {
+  bool include_archived = 1;
+  uint32 limit = 2;
+  uint32 offset = 3;
+}
+
+message ListProjectsResponse {
+  repeated ProjectSummary projects = 1;
+  uint32 total = 2;
+}
+
+message GetProjectRequest {
+  string project_id = 1;
+}
+
+message GetProjectResponse {
+  ProjectSummary project = 1;
+}
+
+message DeleteProjectRequest {
+  string project_id = 1;
+  bool archive_only = 2;
+}
+
+message DeleteProjectResponse {
+  bool deleted = 1;
+}
+
+message AttachProjectMountRequest {
+  string project_id = 1;
+  string repo_id = 2;          // 必命中 registered_repos
+  string mount_alias = 3;      // 可选，默认从 display_name 规范化生成并自动消重（<= 32 字符）
+  string worktree_path = 4;    // 可选，直接挂载指定 Worktree
+  string worktree_branch = 5;
+}
+
+message AttachProjectMountResponse {
+  ProjectSummary project = 1;
+  ProjectMount mount = 2;
+}
+
+message DetachProjectMountRequest {
+  string project_id = 1;
+  string mount_id = 2;
+  bool force = 3; // 覆盖活跃 Turn 写锁检查
+}
+
+message DetachProjectMountResponse {
+  ProjectSummary project = 1;
+}
+
+message SwitchMountWorktreeRequest {
+  string project_id = 1;
+  string mount_id = 2;
+  string target_worktree_path = 3; // 为空且 reset_to_origin=true 时回切主仓 origin_root_path
+  string create_branch = 4;        // 可选：先创建新 Worktree 再原子切换
+  string base_ref = 5;
+  bool reset_to_origin = 6;
+  bool force = 7;                  // 覆盖活跃 Turn 写锁检查
+}
+
+message SwitchMountWorktreeResponse {
+  ProjectSummary project = 1;
+  ProjectMount mount = 2;
+}
+
+enum PathTranslateDirection {
+  PATH_TRANSLATE_DIRECTION_UNSPECIFIED = 0;
+  PATH_TRANSLATE_DIRECTION_VIRTUAL_TO_REAL = 1;
+  PATH_TRANSLATE_DIRECTION_REAL_TO_VIRTUAL = 2;
+}
+
+message TranslateProjectPathsRequest {
+  string project_id = 1;
+  PathTranslateDirection direction = 2;
+  repeated string paths = 3;
+  int64 at_unix_ms = 4; // 0 表示按当前挂载；>0 按 project_mount_revisions 历史时间窗还原
+}
+
+message TranslatedPathEntry {
+  string input_path = 1;
+  string translated_path = 2;
+  string mount_id = 3;
+  string mount_alias = 4;
+  bool matched = 5;
+}
+
+message TranslateProjectPathsResponse {
+  repeated TranslatedPathEntry entries = 1;
+}

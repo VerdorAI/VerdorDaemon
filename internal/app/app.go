@@ -15,6 +15,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
+	"github.com/VerdorAI/VerdorDaemon/internal/project"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
@@ -31,6 +32,7 @@ type RuntimeDeps struct {
 	Config        contracts.ConfigManager       // 必填，管理本地路径、主机身份、配置与 TLS 证书
 	Store         contracts.Store               // 可选（但持久化会话依赖），SQLite 单写入队列存储实例
 	Workspace     contracts.WorkspaceManager    // 可选，工作区校验、Git 与技能管理实例
+	Projects      contracts.ProjectManager      // 可选，虚拟项目空间与项目库白名单管理器；为 nil 且 Store 非空时自动构造
 	Harnesses     contracts.HarnessProvider     // 可选，多 Harness 探测与会话开启提供者
 	Supervisor    *supervisor.ProcessSupervisor // 可选，未注入时由 Runtime 按模式自行创建
 	Background    *background.BackgroundManager // 可选，未注入时由 Runtime 结合 NoticeBus 创建
@@ -49,6 +51,7 @@ type RuntimeDeps struct {
 	WorkspaceServer corev1.WorkspaceServiceServer // 可选 WorkspaceService 实现覆盖；为 nil 时使用默认适配器
 	ConfigServer    corev1.ConfigServiceServer    // 可选 ConfigService 实现覆盖；为 nil 时使用默认适配器
 	PluginServer    corev1.PluginServiceServer    // 可选 PluginService 实现覆盖；为 nil 时自动装配 Broker 与预览服务
+	ProjectServer   corev1.ProjectServiceServer   // 可选 ProjectService 实现覆盖；为 nil 时使用默认适配器
 }
 
 // Runtime 基于 `bamboo-base/application/v2` 编排 VerdorDaemon 的完整运行态生命周期。
@@ -63,6 +66,7 @@ type Runtime struct {
 	supervisor   *supervisor.ProcessSupervisor // 进程组隔离与回收监管器
 	background   *background.BackgroundManager // 后台进程与终端任务管理器
 	noticeBus    *daemon.NoticeBus             // 全局系统通知事件总线
+	projects     contracts.ProjectManager      // 虚拟项目空间与项目库白名单管理器
 	corePool     *daemon.DaemonCorePool        // 多会话 Actor 池核心调度器
 	pluginBroker *plugin.Broker                // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
 
@@ -134,6 +138,11 @@ func (r *Runtime) DirectAddr() string {
 // CorePool 返回初始化完成后的会话核心调度池 [daemon.DaemonCorePool]；在 [Runtime.Run] 初始化前可能为 nil。
 func (r *Runtime) CorePool() *daemon.DaemonCorePool {
 	return r.corePool
+}
+
+// Projects 返回初始化完成后的虚拟项目空间管理器 [contracts.ProjectManager]；在 [Runtime.Run] 初始化前或未配置 Store 时可能为 nil。
+func (r *Runtime) Projects() contracts.ProjectManager {
+	return r.projects
 }
 
 // Background 返回初始化完成后的后台任务管理器 [background.BackgroundManager]；在 [Runtime.Run] 初始化前可能为 nil。
@@ -261,6 +270,36 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	r.background = bg
 
+	projectMgr := r.deps.Projects
+	if projectMgr == nil && r.deps.Store != nil {
+		projectMgr = project.NewManager(r.deps.Store, paths, r.deps.Workspace)
+	}
+	r.projects = projectMgr
+	if projectMgr != nil {
+		if ws, ok := r.deps.Workspace.(interface {
+			SetProjectManager(contracts.ProjectManager)
+		}); ok {
+			ws.SetProjectManager(projectMgr)
+		}
+		if issues, checkErr := projectMgr.CheckMountsHealth(ctx, ""); checkErr == nil {
+			for _, issue := range issues {
+				r.noticeBus.PublishProjectTopologyChanged(
+					issue.ProjectID,
+					contracts.MountStatusMissing,
+					issue.MountID,
+					issue.MountAlias,
+					issue.TargetPath,
+					"",
+					"",
+				)
+			}
+		}
+	}
+
+	var poolOpts []daemon.PoolOption
+	if projectMgr != nil {
+		poolOpts = append(poolOpts, daemon.WithProjectManager(projectMgr))
+	}
 	r.corePool = daemon.NewDaemonCorePool(daemon.CorePoolConfig{
 		Store:             r.deps.Store,
 		Config:            r.deps.Config,
@@ -271,7 +310,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		DaemonEpoch:       r.daemonEpoch,
 		HeartbeatInterval: r.deps.HeartbeatInterval,
 		SubscriberBufSize: r.deps.SubscriberBufSize,
-	})
+	}, poolOpts...)
 
 	wsServer := r.deps.WorkspaceServer
 	if wsServer == nil {
@@ -280,6 +319,10 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	cfgServer := r.deps.ConfigServer
 	if cfgServer == nil {
 		cfgServer = daemon.NewConfigServer(r.deps.Config, r.deps.Store)
+	}
+	projServer := r.deps.ProjectServer
+	if projServer == nil {
+		projServer = daemon.NewProjectServer(projectMgr, r.noticeBus, r.corePool)
 	}
 	pluginServer := r.deps.PluginServer
 	if pluginServer == nil {
@@ -313,6 +356,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		Workspace:  wsServer,
 		Config:     cfgServer,
 		Plugin:     pluginServer,
+		Project:    projServer,
 	}
 
 	// 3. 装配 bamboo-base/application/v2 生命周期插件图。

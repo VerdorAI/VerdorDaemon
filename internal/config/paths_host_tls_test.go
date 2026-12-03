@@ -36,8 +36,12 @@ func TestResolvePathsAndEnsureLayout(t *testing.T) {
 		t.Fatalf("expected per-host isolation under shared HOME")
 	}
 
+	if pA.ProjectsDir != filepath.Join(pA.DaemonDir, "p") {
+		t.Fatalf("ProjectsDir = %q, want %q", pA.ProjectsDir, filepath.Join(pA.DaemonDir, "p"))
+	}
+
 	// 验证受管私有目录权限均为 0700。
-	for _, dir := range []string{pA.RootDir, pA.DaemonDir, pA.HostDir, pA.StateDir, pA.LogsDir} {
+	for _, dir := range []string{pA.RootDir, pA.DaemonDir, pA.HostDir, pA.StateDir, pA.LogsDir, pA.ProjectsDir} {
 		info, err := os.Stat(dir)
 		if err != nil {
 			t.Fatalf("expected dir %s to exist: %v", dir, err)

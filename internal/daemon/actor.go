@@ -15,14 +15,17 @@ import (
 
 // SessionActorConfig 定义构造单个 [SessionActor] 所需的会话状态、执行驱动与运行参数。
 type SessionActorConfig struct {
-	Session           *contracts.SessionRecord // 会话初始元数据快照（构造时会拷贝一份由 Actor 独占维护）
-	Harness           contracts.HarnessSession // 关联的 Harness 执行会话；允许为 nil（此时 Turn/Steer/FollowUp 返回前置条件失败）
-	Store             contracts.Store          // SQLite 持久化接口；为 nil 时仅更新内存状态与环形缓冲
-	Approvals         *ApprovalBroker          // 跨端审批仲裁器；为 nil 时 ResolveApproval 返回前置条件失败
-	NoticeBus         *NoticeBus               // 全局通知总线；为 nil 时跳过全局会话及审批通知广播
-	DaemonEpoch       string                   // 当前守护进程启动纪元标识
-	HeartbeatInterval time.Duration            // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
-	SubscriberBufSize int                      // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
+	Session                *contracts.SessionRecord                                                                // 会话初始元数据快照（构造时会拷贝一份由 Actor 独占维护）
+	Harness                contracts.HarnessSession                                                                // 关联的 Harness 执行会话；允许为 nil（此时 Turn/Steer/FollowUp 返回前置条件失败）
+	Store                  contracts.Store                                                                         // SQLite 持久化接口；为 nil 时仅更新内存状态与环形缓冲
+	Approvals              *ApprovalBroker                                                                         // 跨端审批仲裁器；为 nil 时 ResolveApproval 返回前置条件失败
+	NoticeBus              *NoticeBus                                                                              // 全局通知总线；为 nil 时跳过全局会话及审批通知广播
+	Projects               contracts.ProjectManager                                                                // 可选虚拟项目管理器，用于实时事件路径还原与拓扑同步
+	ProjectionDir          string                                                                                  // 虚拟项目投影根目录绝对路径（为空时默认取 Session.EffectiveCWD）
+	OnResolveMountApproval func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error) // 处理内置 request_project_mount 审批裁决的回调
+	DaemonEpoch            string                                                                                  // 当前守护进程启动纪元标识
+	HeartbeatInterval      time.Duration                                                                           // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
+	SubscriberBufSize      int                                                                                     // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
 }
 
 // SessionActor 为单个会话维护单线程 Actor 模型，串行化所有客户端指令、
@@ -36,10 +39,12 @@ type SessionActor struct {
 	heartbeatInterval time.Duration // 订阅流心跳周期
 	subscriberBufSize int           // 单订阅者缓冲队列容量
 
-	store     contracts.Store          // SQLite 持久化契约
-	approvals *ApprovalBroker          // 工具审批仲裁器
-	noticeBus *NoticeBus               // 全局通知总线
-	harness   contracts.HarnessSession // 底层执行引擎会话驱动
+	store                  contracts.Store                                                                         // SQLite 持久化契约
+	approvals              *ApprovalBroker                                                                         // 工具审批仲裁器
+	noticeBus              *NoticeBus                                                                              // 全局通知总线
+	projects               contracts.ProjectManager                                                                // 虚拟项目管理器
+	onResolveMountApproval func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error) // 内置挂载审批裁决回调
+	harness                contracts.HarnessSession                                                                // 底层执行引擎会话驱动
 
 	session contracts.SessionRecord       // 当前会话元数据与累计使用量状态（仅由 Actor 主循环 goroutine 独占读写）
 	idemp   *idempotencyTable             // 最近客户端指令的幂等确认表（仅由 Actor 主循环读写）
@@ -47,15 +52,28 @@ type SessionActor struct {
 	subs    map[uint64]*sessionSubscriber // 当前活跃的流订阅者集合（仅由 Actor 主循环读写）
 	acc     turnAccumulator               // 当前回合流式内容块归并器（仅由 Actor 主循环读写）
 
+	metaMu             sync.RWMutex // 轻量保护跨协程只读/排队状态（projectID、projectionDir、activeTurnID、pendingTopoUpdates）
+	projectID          string       // 关联虚拟项目 ID 镜像
+	projectionDir      string       // 虚拟项目投影目录镜像
+	activeTurnIDMirror string       // 当前活跃回合 ID 镜像（供 HasActiveWriteOnProject 无阻塞查询）
+	pendingTopoUpdates []string     // 待在下一次 SubmitTurn 发送前注入给 Harness 的拓扑变更声明队列
+
 	nextSubID atomic.Uint64 // 递增生成订阅者标识的原子计数器
 
 	cmdCh         chan commandEnvelope          // 客户端控制指令串行邮箱
+	extApprovalCh chan externalApprovalRequest  // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
 	attachCh      chan attachRequest            // 订阅附着请求通道
 	detachCh      chan detachRequest            // 订阅注销通知通道
 	harnessEvents chan contracts.CanonicalEvent // 桥接自 Harness 的规范事件通道
 	stopCh        chan struct{}                 // 触发 Actor 主循环退出的停止信号
 	doneCh        chan struct{}                 // Actor 主循环彻底退出后的完成信号
 	stopOnce      sync.Once                     // 保证 stopCh 仅关闭一次
+}
+
+type externalApprovalRequest struct {
+	ctx    context.Context
+	rec    *contracts.ApprovalRecord
+	respCh chan error
 }
 
 // NewSessionActor 根据 cfg 创建并立即启动专属于单个会话的 [SessionActor] 事件循环协程。
@@ -78,26 +96,36 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 	if rec.HarnessCapabilities == nil && cfg.Harness != nil {
 		rec.HarnessCapabilities = cfg.Harness.Capabilities()
 	}
+	projDir := cfg.ProjectionDir
+	if projDir == "" && rec.ProjectID != "" {
+		projDir = rec.EffectiveCWD
+	}
 
 	actor := &SessionActor{
-		sessionID:         rec.SessionID,
-		daemonEpoch:       cfg.DaemonEpoch,
-		heartbeatInterval: hb,
-		subscriberBufSize: subBuf,
-		store:             cfg.Store,
-		approvals:         cfg.Approvals,
-		noticeBus:         cfg.NoticeBus,
-		harness:           cfg.Harness,
-		session:           rec,
-		idemp:             newIdempotencyTable(IdempotencyTableCapacity),
-		ring:              newFrameRing(FrameRingCapacity),
-		subs:              make(map[uint64]*sessionSubscriber),
-		cmdCh:             make(chan commandEnvelope, 64),
-		attachCh:          make(chan attachRequest, 32),
-		detachCh:          make(chan detachRequest, 32),
-		harnessEvents:     make(chan contracts.CanonicalEvent, 256),
-		stopCh:            make(chan struct{}),
-		doneCh:            make(chan struct{}),
+		sessionID:              rec.SessionID,
+		daemonEpoch:            cfg.DaemonEpoch,
+		heartbeatInterval:      hb,
+		subscriberBufSize:      subBuf,
+		store:                  cfg.Store,
+		approvals:              cfg.Approvals,
+		noticeBus:              cfg.NoticeBus,
+		projects:               cfg.Projects,
+		onResolveMountApproval: cfg.OnResolveMountApproval,
+		harness:                cfg.Harness,
+		session:                rec,
+		projectID:              rec.ProjectID,
+		projectionDir:          projDir,
+		activeTurnIDMirror:     rec.ActiveTurnID,
+		idemp:                  newIdempotencyTable(IdempotencyTableCapacity),
+		ring:                   newFrameRing(FrameRingCapacity),
+		subs:                   make(map[uint64]*sessionSubscriber),
+		cmdCh:                  make(chan commandEnvelope, 64),
+		extApprovalCh:          make(chan externalApprovalRequest, 32),
+		attachCh:               make(chan attachRequest, 32),
+		detachCh:               make(chan detachRequest, 32),
+		harnessEvents:          make(chan contracts.CanonicalEvent, 256),
+		stopCh:                 make(chan struct{}),
+		doneCh:                 make(chan struct{}),
 	}
 
 	if cfg.Harness != nil && cfg.Harness.Events() != nil {
@@ -153,9 +181,95 @@ func (a *SessionActor) SendCommand(ctx context.Context, req *corev1.SendSessionC
 	}
 }
 
+// ProjectID 返回当前会话绑定的虚拟项目 ID（存量单仓会话为空字符串）。
+func (a *SessionActor) ProjectID() string {
+	a.metaMu.RLock()
+	defer a.metaMu.RUnlock()
+	return a.projectID
+}
+
+// ActiveTurnID 返回当前正在执行的回合 ID（空闲时为空字符串），供写锁检查无阻塞读取。
+func (a *SessionActor) ActiveTurnID() string {
+	a.metaMu.RLock()
+	defer a.metaMu.RUnlock()
+	return a.activeTurnIDMirror
+}
+
+// QueueTopologyUpdate 向当前活跃会话排队一条轻量拓扑变更声明，供下一次 SubmitTurn 自动前置注入给底层 Harness，
+// 同时刷新缓存的投影目录路径。
+func (a *SessionActor) QueueTopologyUpdate(summary string, latest *contracts.ProjectDetails) {
+	a.metaMu.Lock()
+	if summary != "" {
+		a.pendingTopoUpdates = append(a.pendingTopoUpdates, summary)
+	}
+	if latest != nil && latest.Project != nil && latest.Project.ProjectionDir != "" {
+		a.projectionDir = latest.Project.ProjectionDir
+	}
+	a.metaMu.Unlock()
+
+	// 同步刷新运行中外部 Harness（如 ACP）的文件读写沙盒放行路径集合，确保卸载立即撤销权限、新挂载立即可读。
+	if latest != nil {
+		if updater, ok := a.harness.(interface{ UpdateSandboxAllowedPaths([]string) }); ok {
+			updater.UpdateSandboxAllowedPaths(collectSandboxAllowedPaths(latest))
+		}
+	}
+}
+
+// RegisterExternalApproval 通过 Actor 串行循环登记内置受控工具（如 request_project_mount）的待审批记录，
+// 持久化并扇出 ApprovalRequestedEvent 帧，并向全局 NoticeBus 广播 ApprovalPendingNotice。
+func (a *SessionActor) RegisterExternalApproval(ctx context.Context, rec *contracts.ApprovalRecord) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	respCh := make(chan error, 1)
+	req := externalApprovalRequest{
+		ctx:    ctx,
+		rec:    rec,
+		respCh: respCh,
+	}
+	select {
+	case a.extApprovalCh <- req:
+	case <-a.doneCh:
+		return status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return mapDomainError(ctx.Err())
+	}
+	select {
+	case err := <-respCh:
+		return err
+	case <-a.doneCh:
+		return status.Error(codes.Unavailable, "session actor closed")
+	case <-ctx.Done():
+		return mapDomainError(ctx.Err())
+	}
+}
+
 // ==============================
 // 私有 Actor 主循环与扇出持久化
 // ==============================
+
+func (a *SessionActor) setActiveTurnID(turnID string) {
+	a.metaMu.Lock()
+	a.activeTurnIDMirror = turnID
+	a.metaMu.Unlock()
+}
+
+func (a *SessionActor) currentProjectionDir() string {
+	a.metaMu.RLock()
+	defer a.metaMu.RUnlock()
+	return a.projectionDir
+}
+
+func (a *SessionActor) drainTopologyUpdates() []string {
+	a.metaMu.Lock()
+	defer a.metaMu.Unlock()
+	if len(a.pendingTopoUpdates) == 0 {
+		return nil
+	}
+	out := a.pendingTopoUpdates
+	a.pendingTopoUpdates = nil
+	return out
+}
 
 func (a *SessionActor) pumpHarnessEvents(src <-chan contracts.CanonicalEvent) {
 	for {
@@ -185,6 +299,8 @@ func (a *SessionActor) loop() {
 		case env := <-a.cmdCh:
 			resp, err := a.handleCommand(env.ctx, env.req, env.client)
 			env.respCh <- commandResult{resp: resp, err: err}
+		case req := <-a.extApprovalCh:
+			req.respCh <- a.handleExternalApproval(req.ctx, req.rec)
 		case ev := <-a.harnessEvents:
 			a.handleHarnessEvent(ev)
 		case req := <-a.attachCh:

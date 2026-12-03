@@ -55,11 +55,13 @@ type piSession struct {
 	cmdSeq      atomic.Uint64                 // 递增生成 RPC 请求关联 ID 的原子计数器
 	pendingCmds map[string]chan piRPCResponse // 等待响应的在途 RPC 命令路由表
 
-	stateMu           sync.Mutex                   // 保护会话运行态、用量累计、审批表与定时器的互斥锁
-	externalSessionID string                       // Pi 返回的外部会话 ID 或会话文件路径
-	modelProvider     string                       // 当前激活的模型提供商 ID
-	modelID           string                       // 当前激活的模型 ID
-	activeTurnID      string                       // 当前运行中回合 ID；空闲时为空
+	stateMu                sync.Mutex                   // 保护会话运行态、用量累计、审批表与定时器的互斥锁
+	externalSessionID      string                       // Pi 返回的外部会话 ID 或会话文件路径
+	modelProvider          string                       // 当前激活的模型提供商 ID
+	modelID                string                       // 当前激活的模型 ID
+	registeredReposSummary string                       // 温和注入首轮提示的轻量项目库摘要
+	summaryInjected        bool                         // 标记项目库摘要是否已随首轮提示注入
+	activeTurnID           string                       // 当前运行中回合 ID；空闲时为空
 	turnSettled       bool                         // 标识当前回合是否已向事件流发送过终态结算
 	abortRequested    bool                         // 标识当前回合曾显式触发过中断请求
 	sawAborted        bool                         // 标识事件流中是否收到过中止信号
@@ -153,11 +155,19 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 	s.sawAborted = false
 	s.lastError = ""
 	s.pendingMsgUsage = nil
+	var reposSummary string
+	if s.registeredReposSummary != "" && !s.summaryInjected {
+		reposSummary = s.registeredReposSummary
+		s.summaryInjected = true
+	}
 	s.turnUsage = contracts.UsageTotals{}
 	s.hasTurnUsage = false
 	s.stateMu.Unlock()
 
 	msg := formatPiTurnMessage(input)
+	if reposSummary != "" {
+		msg = reposSummary + "\n\n" + msg
+	}
 	resp, err := s.sendCommand(ctx, piRPCRequest{
 		Type:    "prompt",
 		Message: msg,

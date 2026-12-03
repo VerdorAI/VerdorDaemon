@@ -13,11 +13,15 @@ import (
 
 // memStore 为内部单测提供基于互斥锁的内存态 [contracts.Store] 替身，模拟原子序列号与审批仲裁。
 type memStore struct {
-	mu        sync.Mutex
-	sessions  map[string]*contracts.SessionRecord
-	events    map[string][]*contracts.StoredEvent
-	messages  map[string][]*contracts.StoredMessage
-	approvals map[string]*contracts.ApprovalRecord
+	mu             sync.Mutex
+	sessions       map[string]*contracts.SessionRecord
+	events         map[string][]*contracts.StoredEvent
+	messages       map[string][]*contracts.StoredMessage
+	approvals      map[string]*contracts.ApprovalRecord
+	repos          map[string]*contracts.RegisteredRepoRecord
+	projects       map[string]*contracts.ProjectRecord
+	mounts         map[string]*contracts.ProjectMountRecord
+	mountRevisions []*contracts.ProjectMountRevisionRecord
 }
 
 func newMemStore() *memStore {
@@ -26,6 +30,9 @@ func newMemStore() *memStore {
 		events:    make(map[string][]*contracts.StoredEvent),
 		messages:  make(map[string][]*contracts.StoredMessage),
 		approvals: make(map[string]*contracts.ApprovalRecord),
+		repos:     make(map[string]*contracts.RegisteredRepoRecord),
+		projects:  make(map[string]*contracts.ProjectRecord),
+		mounts:    make(map[string]*contracts.ProjectMountRecord),
 	}
 }
 
@@ -252,6 +259,320 @@ func (s *memStore) ListPluginGrants(_ context.Context, _ string) ([]*contracts.P
 	return nil, nil
 }
 func (s *memStore) DeletePluginGrant(_ context.Context, _, _ string) error { return nil }
+
+func (s *memStore) CreateRegisteredRepo(_ context.Context, rec *contracts.RegisteredRepoRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *rec
+	s.repos[rec.RepoID] = &cp
+	return nil
+}
+
+func (s *memStore) GetRegisteredRepo(_ context.Context, repoID string) (*contracts.RegisteredRepoRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.repos[repoID]
+	if !ok {
+		return nil, contracts.ErrNotFound
+	}
+	cp := *rec
+	return &cp, nil
+}
+
+func (s *memStore) GetRegisteredRepoByNormalizedKey(_ context.Context, normalizedKey string) (*contracts.RegisteredRepoRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range s.repos {
+		if rec.NormalizedPathKey == normalizedKey {
+			cp := *rec
+			return &cp, nil
+		}
+	}
+	return nil, contracts.ErrNotFound
+}
+
+func (s *memStore) ListRegisteredRepos(_ context.Context, _ string) ([]*contracts.RegisteredRepoRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*contracts.RegisteredRepoRecord, 0, len(s.repos))
+	for _, rec := range s.repos {
+		cp := *rec
+		out = append(out, &cp)
+	}
+	return out, nil
+}
+
+func (s *memStore) UpdateRegisteredRepo(_ context.Context, rec *contracts.RegisteredRepoRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.repos[rec.RepoID]; !ok {
+		return contracts.ErrNotFound
+	}
+	cp := *rec
+	s.repos[rec.RepoID] = &cp
+	return nil
+}
+
+func (s *memStore) DeleteRegisteredRepo(_ context.Context, repoID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.repos[repoID]; !ok {
+		return contracts.ErrNotFound
+	}
+	delete(s.repos, repoID)
+	return nil
+}
+
+func (s *memStore) CreateProject(_ context.Context, rec *contracts.ProjectRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *rec
+	s.projects[rec.ProjectID] = &cp
+	return nil
+}
+
+func (s *memStore) GetProject(_ context.Context, projectID string) (*contracts.ProjectRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.projects[projectID]
+	if !ok {
+		return nil, contracts.ErrNotFound
+	}
+	cp := *rec
+	return &cp, nil
+}
+
+func (s *memStore) GetProjectByHash(_ context.Context, projectHash string) (*contracts.ProjectRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range s.projects {
+		if rec.ProjectHash == projectHash {
+			cp := *rec
+			return &cp, nil
+		}
+	}
+	return nil, contracts.ErrNotFound
+}
+
+func (s *memStore) ListProjects(_ context.Context, includeArchived bool, limit, offset uint32) ([]*contracts.ProjectRecord, uint32, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var list []*contracts.ProjectRecord
+	for _, rec := range s.projects {
+		if !includeArchived && rec.ArchivedUnixMs != 0 {
+			continue
+		}
+		cp := *rec
+		list = append(list, &cp)
+	}
+	total := uint32(len(list))
+	if offset >= total {
+		return nil, total, nil
+	}
+	end := total
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	return list[offset:end], total, nil
+}
+
+func (s *memStore) UpdateProject(_ context.Context, rec *contracts.ProjectRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.projects[rec.ProjectID]; !ok {
+		return contracts.ErrNotFound
+	}
+	cp := *rec
+	s.projects[rec.ProjectID] = &cp
+	return nil
+}
+
+func (s *memStore) DeleteProject(_ context.Context, projectID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.projects[projectID]; !ok {
+		return contracts.ErrNotFound
+	}
+	delete(s.projects, projectID)
+	for id, m := range s.mounts {
+		if m.ProjectID == projectID {
+			delete(s.mounts, id)
+		}
+	}
+	return nil
+}
+
+func (s *memStore) CreateProjectMount(_ context.Context, rec *contracts.ProjectMountRecord, rev *contracts.ProjectMountRevisionRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *rec
+	s.mounts[rec.MountID] = &cp
+	if rev != nil {
+		rcp := *rev
+		s.mountRevisions = append(s.mountRevisions, &rcp)
+	}
+	return nil
+}
+
+func (s *memStore) GetProjectMount(_ context.Context, mountID string) (*contracts.ProjectMountRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.mounts[mountID]
+	if !ok {
+		return nil, contracts.ErrNotFound
+	}
+	cp := *rec
+	return &cp, nil
+}
+
+func (s *memStore) ListProjectMounts(_ context.Context, projectID string, includeDetached bool) ([]*contracts.ProjectMountRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*contracts.ProjectMountRecord
+	for _, m := range s.mounts {
+		if m.ProjectID != projectID {
+			continue
+		}
+		if !includeDetached && m.Status == contracts.MountStatusDetached {
+			continue
+		}
+		cp := *m
+		out = append(out, &cp)
+	}
+	return out, nil
+}
+
+func (s *memStore) ListActiveProjectMounts(_ context.Context) ([]*contracts.ProjectMountRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*contracts.ProjectMountRecord
+	for _, m := range s.mounts {
+		if m.Status == contracts.MountStatusDetached {
+			continue
+		}
+		cp := *m
+		out = append(out, &cp)
+	}
+	return out, nil
+}
+
+func (s *memStore) UpdateProjectMountTarget(
+	_ context.Context,
+	mountID string,
+	activeTargetPath string,
+	activeWorktreeBranch string,
+	gitCommonDir string,
+	isWorktree bool,
+	status string,
+	_ int64,
+	closePrevRevisionUnixMs int64,
+	nextRev *contracts.ProjectMountRevisionRecord,
+) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.mounts[mountID]
+	if !ok {
+		return contracts.ErrNotFound
+	}
+	m.ActiveTargetPath = activeTargetPath
+	m.ActiveWorktreeBranch = activeWorktreeBranch
+	m.GitCommonDir = gitCommonDir
+	m.IsWorktree = isWorktree
+	m.Status = status
+	for _, rev := range s.mountRevisions {
+		if rev.MountID == mountID && rev.EffectiveToUnixMs == 0 {
+			rev.EffectiveToUnixMs = closePrevRevisionUnixMs
+		}
+	}
+	if nextRev != nil {
+		rcp := *nextRev
+		s.mountRevisions = append(s.mountRevisions, &rcp)
+	}
+	return nil
+}
+
+func (s *memStore) UpdateProjectMountStatus(_ context.Context, mountID, status string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.mounts[mountID]
+	if !ok {
+		return contracts.ErrNotFound
+	}
+	m.Status = status
+	return nil
+}
+
+func (s *memStore) DetachProjectMount(_ context.Context, mountID string, detachedUnixMs int64, detachRev *contracts.ProjectMountRevisionRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.mounts[mountID]
+	if !ok || m.Status == contracts.MountStatusDetached {
+		return contracts.ErrNotFound
+	}
+	m.Status = contracts.MountStatusDetached
+	m.DetachedUnixMs = detachedUnixMs
+	for _, rev := range s.mountRevisions {
+		if rev.MountID == mountID && rev.EffectiveToUnixMs == 0 {
+			rev.EffectiveToUnixMs = detachedUnixMs
+		}
+	}
+	if detachRev != nil {
+		rcp := *detachRev
+		s.mountRevisions = append(s.mountRevisions, &rcp)
+	}
+	return nil
+}
+
+func (s *memStore) ListProjectMountRevisions(_ context.Context, projectID string) ([]*contracts.ProjectMountRevisionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*contracts.ProjectMountRevisionRecord
+	for _, rev := range s.mountRevisions {
+		if rev.ProjectID == projectID {
+			cp := *rev
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (s *memStore) FindProjectMountRevisionAt(_ context.Context, projectID, mountAlias string, atUnixMs int64) (*contracts.ProjectMountRevisionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.mountRevisions) - 1; i >= 0; i-- {
+		rev := s.mountRevisions[i]
+		if rev.ProjectID != projectID || rev.MountAlias != mountAlias || rev.Action == contracts.MountRevisionActionDetach {
+			continue
+		}
+		if atUnixMs <= 0 || (rev.EffectiveFromUnixMs <= atUnixMs && (rev.EffectiveToUnixMs == 0 || rev.EffectiveToUnixMs > atUnixMs)) {
+			cp := *rev
+			return &cp, nil
+		}
+	}
+	return nil, contracts.ErrNotFound
+}
+
+func (s *memStore) ListSessionsByProject(_ context.Context, projectID string, limit, offset uint32) ([]*contracts.SessionRecord, uint32, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var list []*contracts.SessionRecord
+	for _, r := range s.sessions {
+		if r.ProjectID != projectID {
+			continue
+		}
+		cp := *r
+		list = append(list, &cp)
+	}
+	total := uint32(len(list))
+	if offset >= total {
+		return nil, total, nil
+	}
+	end := total
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	return list[offset:end], total, nil
+}
 
 func (s *memStore) IntegrityCheck(_ context.Context) error { return nil }
 func (s *memStore) Close() error                           { return nil }
