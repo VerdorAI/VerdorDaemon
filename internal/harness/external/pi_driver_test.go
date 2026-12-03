@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 func TestPiDriverKindAndCapabilities(t *testing.T) {
@@ -36,7 +36,7 @@ func TestPiMockLaunchArgsNoAtFileAndDefaultEnv(t *testing.T) {
 	wrapper := writePiMockWrapper(t, "basic", traceFile)
 
 	// 预设哨兵环境变量，验证默认模式保留宿主机继承的 PI_CODING_AGENT_DIR。
-	const sentinelAgentDir = "/tmp/zephyr-test-inherited-pi-agent-dir"
+	const sentinelAgentDir = "/tmp/verdor-test-inherited-pi-agent-dir"
 	t.Setenv("PI_CODING_AGENT_DIR", sentinelAgentDir)
 
 	drv := NewPiDriver()
@@ -160,7 +160,7 @@ func TestPiMockEnvIsolation(t *testing.T) {
 		}
 	})
 
-	t.Run("InjectZephyrAPI forces isolation", func(t *testing.T) {
+	t.Run("InjectVerdorAPI forces isolation", func(t *testing.T) {
 		deps, daemonDir := newPiTestDeps(t)
 		traceFile := filepath.Join(t.TempDir(), "trace.json")
 		wrapper := writePiMockWrapper(t, "basic", traceFile)
@@ -176,7 +176,7 @@ func TestPiMockEnvIsolation(t *testing.T) {
 			&contracts.HarnessConfigEntry{
 				Enabled:         true,
 				BinaryPath:      wrapper,
-				InjectZephyrAPI: true,
+				InjectVerdorAPI: true,
 			},
 			deps,
 		)
@@ -188,7 +188,7 @@ func TestPiMockEnvIsolation(t *testing.T) {
 		wantDir := filepath.Join(daemonDir, "harnesses", "pi", "agent")
 		trace := readPiTrace(t, traceFile)
 		if trace.PiCodingAgentDir != wantDir {
-			t.Fatalf("expected PI_CODING_AGENT_DIR=%q when InjectZephyrAPI=true, got %q", wantDir, trace.PiCodingAgentDir)
+			t.Fatalf("expected PI_CODING_AGENT_DIR=%q when InjectVerdorAPI=true, got %q", wantDir, trace.PiCodingAgentDir)
 		}
 	})
 }

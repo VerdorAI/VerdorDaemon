@@ -58,7 +58,7 @@
 // 写入 PTY 输入（WritePtyInput）、抢占视口所有权（ClaimViewport）、调整窗口尺寸（ResizePty）与终止任务（KillTask）。
 // 为防止多个附着客户端并发调整尺寸导致终端闪烁抖动，本包采用显式视口所有权仲裁：
 //
-//   - CreateUserTerminal 会将请求上下文中的 x-zephyr-client-id 设为初始视口所有者；
+//   - CreateUserTerminal 会将请求上下文中的 x-verdor-client-id 设为初始视口所有者；
 //   - 若任务尚未存在视口所有者，首个携带非空客户端 ID 的 ResizePty 请求自动认领所有权；
 //   - 非当前所有者发起 ResizePty 时返回 Ok=false 及当前所有者提示，不修改底层 PTY 尺寸；
 //   - 客户端可通过 ClaimViewport 显式抢占所有权，并在携带大于 0 的行列数时同步调整 PTY 尺寸。

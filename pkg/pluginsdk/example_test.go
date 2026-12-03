@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	pluginv1 "github.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/pkg/pluginsdk"
+	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
 // ==============================

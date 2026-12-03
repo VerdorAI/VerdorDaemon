@@ -144,7 +144,7 @@ func (a *mockACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 		})
 		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
 			SessionId: req.SessionId,
-			Update:    acp.UpdateAgentMessageText("zephyr"),
+			Update:    acp.UpdateAgentMessageText("verdor"),
 		})
 		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
 			SessionId: req.SessionId,

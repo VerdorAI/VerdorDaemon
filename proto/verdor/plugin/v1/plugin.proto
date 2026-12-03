@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package verdor.plugin.v1;
 
-option go_package = "github.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1;pluginv1";
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1;pluginv1";
 
 // VerdorPluginService is implemented by external plugins (go-grpc-plugins subprocesses
 // and wazero linear-memory protobuf bridges) and called by VerdorDaemon.

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	pluginv1 "github.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
@@ -20,7 +20,7 @@ type McpToolInvoker interface {
 	InvokeMcpTool(ctx context.Context, server contracts.McpServerConfig, toolName, inputJSON string) (string, error)
 }
 
-// McpAdapter 将 `manifest.runtime.kind == "mcp"` 的插件映射至 `~/.zephyr/daemon/settings.json`
+// McpAdapter 将 `manifest.runtime.kind == "mcp"` 的插件映射至 `~/.verdor/daemon/settings.json`
 // （`mcp_servers` 字段）中声明的受管 MCP 服务器。
 type McpAdapter struct {
 	cfg     contracts.ConfigManager // 用于读取全局 MCP 服务器列表的配置管理器

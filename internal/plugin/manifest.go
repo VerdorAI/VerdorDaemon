@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/pkg/pluginsdk"
+	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
 // ==============================

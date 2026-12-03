@@ -9,9 +9,9 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/harness"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 )
 
 // ==============================
@@ -20,7 +20,7 @@ import (
 
 // EnvACPCommand 指定当 `settings.json` 未显式配置 `harnesses.acp.binary_path` 或
 // `harnesses.acp.options.command` 时用于定位通用 ACP 代理可执行文件的回退环境变量名。
-const EnvACPCommand = "ZEPHYR_ACP_COMMAND"
+const EnvACPCommand = "VERDOR_ACP_COMMAND"
 
 // ACPDriver 面向任意兼容 ACP v2 协议的代理程序实现 [harness.Driver] 接口，
 // 通过 `github.com/coder/acp-go-sdk` 基于 stdio JSON-RPC 2.0 管理会话通信。

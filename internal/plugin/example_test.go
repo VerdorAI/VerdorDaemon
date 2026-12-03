@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/plugin"
-	"github.com/zephyr-agentic/ZephyrDaemon/pkg/pluginsdk"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
+	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
 func ExampleValidateManifest() {

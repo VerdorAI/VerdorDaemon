@@ -5,7 +5,7 @@ import (
 	"context"
 	"testing"
 
-	pluginv1 "github.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1"
+	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 )
 
 // ==============================

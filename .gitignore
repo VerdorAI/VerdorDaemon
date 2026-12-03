@@ -1,6 +1,6 @@
 # Binaries & build outputs
 /bin/
-/zephyr
+/verdor
 *.exe
 *.test
 *.out

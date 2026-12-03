@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ApprovalBroker 协调跨客户端的 HITL（Human-in-the-Loop）工具审批仲裁。

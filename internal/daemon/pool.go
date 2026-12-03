@@ -6,10 +6,10 @@ import (
 	"sync"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/background"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/google/uuid"
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/background"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -28,7 +28,7 @@ type CorePoolConfig struct {
 	SubscriberBufSize int                           // 会话订阅者有界发送队列容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
 }
 
-// DaemonCorePool 是 ZephyrDaemon 多会话运行时的核心总控池。
+// DaemonCorePool 是 VerdorDaemon 多会话运行时的核心总控池。
 //
 // 它统一管理活跃的 [SessionActor] 注册表、[ApprovalBroker]、[background.BackgroundManager]
 // 与 [NoticeBus]，并实现会话的创建、查询、快照读取、懒加载恢复、级联删除与全局关闭。

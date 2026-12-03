@@ -3,7 +3,7 @@ package contracts
 import (
 	"context"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
 // UsageTotals 表示会话累计消耗的 Token 数量与美元费用统计。
@@ -185,7 +185,7 @@ type SessionSnapshotData struct {
 	RecentEvents     []*StoredEvent    // 按序号升序排列的最近事件窗口切片
 }
 
-// Store 是 ZephyrDaemon 的单拥有者 SQLite 持久化契约，保证每会话事件的严格单调序号与原子事务语义。
+// Store 是 VerdorDaemon 的单拥有者 SQLite 持久化契约，保证每会话事件的严格单调序号与原子事务语义。
 type Store interface {
 	// CreateSession 插入一条新的会话记录；若会话 ID 已存在则返回 [ErrAlreadyExists]。
 	CreateSession(ctx context.Context, rec *SessionRecord) error

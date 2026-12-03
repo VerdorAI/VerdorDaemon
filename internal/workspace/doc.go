@@ -1,4 +1,4 @@
-// Package workspace 实现 ZephyrDaemon 的工作区边界校验、@mention 文件补全、
+// Package workspace 实现 VerdorDaemon 的工作区边界校验、@mention 文件补全、
 // Git 状态与隔离 Worktree 生命周期管理、SKILL.md 技能发现以及 WorkspaceService gRPC 适配器。
 //
 // 本包向下依赖本地文件系统与系统 git 可执行文件，向上实现 [contracts.WorkspaceManager] 契约，
@@ -53,15 +53,15 @@
 //   - [Manager.IsDirty] 与 [Manager.ListWorktrees]：要求目录处于 Git 工作树内，
 //     否则返回 [contracts.ErrPreconditionFailed]；
 //   - [Manager.CreateWorktree]：拒绝空分支名、包含 `..` 或以 `-` 开头的分支名；
-//     未指定 targetPath 时默认创建于主仓库父目录下的 `.zephyr-worktrees/<repo>-<branch>`，
+//     未指定 targetPath 时默认创建于主仓库父目录下的 `.verdor-worktrees/<repo>-<branch>`，
 //     若目标为非空目录或已存在非目录文件则返回 [contracts.ErrAlreadyExists]；
 //   - [Manager.RemoveWorktree]：禁止移除主 Worktree（返回 [contracts.ErrPreconditionFailed]）；
 //     当 force 为 false 且目标 Worktree 存在未提交或未追踪改动时，返回 [contracts.ErrDirtyWorktree]。
 //
 // # 技能发现与斜杠命令过滤
 //
-// [Manager.ListSkills] 依次扫描用户级（`<daemonDir>/skills/`，默认 `~/.zephyr/daemon/skills/`）
-// 与项目级（`<workspace>/.zephyr/skills/`）目录中深度不超过 3 层的 SKILL.md 文件，
+// [Manager.ListSkills] 依次扫描用户级（`<daemonDir>/skills/`，默认 `~/.verdor/daemon/skills/`）
+// 与项目级（`<workspace>/.verdor/skills/`）目录中深度不超过 3 层的 SKILL.md 文件，
 // 解析 YAML Frontmatter 中的 name 与 description 字段，并将项目级技能排在用户级之前。
 //
 // [WorkspaceServiceHandler.ListCommands] 在请求携带非空 session_id 且注入了

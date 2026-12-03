@@ -10,8 +10,8 @@
 //   - [Service]：统一链接预览编排入口（由 [NewService] 与 [ServiceOption] 构造），
 //     在 [Service.PreviewLink] 中严格按以下优先级顺序解析目标 URL：
 //     1. 已注册的 [PluginLinkCardResolver]（单次调用强制 3 秒超时上限）；
-//     2. [BuiltinProvider]（内置高价值实体：`verdor://session|artifact`、
-//     `zephyr://session|artifact` 与 GitHub PR/Issue 页面）；
+//     2. [BuiltinProvider]（内置高价值实体：`verdor://session|artifact`
+//     与 GitHub PR/Issue 页面）；
 //     3. [WebPreviewService]（公开网页 OpenGraph / Twitter Card 抓取与图片代理）。
 //   - [BuiltinProvider]：由 [NewBuiltinProvider] 构造，支持注入可选的 [BuiltinEnricher]
 //     为 GitHub PR/Issue 拉取实时网页标题与摘要，并在超时（2 秒）或离线时优雅降级为结构化卡片。

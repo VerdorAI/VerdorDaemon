@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 func TestSQLiteStoreConcurrentResolveApprovalFirstDecisionWins(t *testing.T) {

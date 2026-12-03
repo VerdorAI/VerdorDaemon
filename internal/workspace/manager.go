@@ -11,8 +11,8 @@ import (
 	"sort"
 	"strings"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 var _ contracts.WorkspaceManager = (*Manager)(nil)
@@ -24,7 +24,7 @@ var _ contracts.WorkspaceManager = (*Manager)(nil)
 // Option 用于配置工作区 [Manager] 的构造行为。
 type Option func(*Manager)
 
-// WithDaemonDir 覆盖用于发现用户级技能的默认目录（默认使用 ~/.zephyr/daemon）。
+// WithDaemonDir 覆盖用于发现用户级技能的默认目录（默认使用 ~/.verdor/daemon）。
 func WithDaemonDir(dir string) Option {
 	return func(m *Manager) {
 		m.daemonDir = strings.TrimSpace(dir)
@@ -34,12 +34,12 @@ func WithDaemonDir(dir string) Option {
 // Manager 实现 [contracts.WorkspaceManager] 契约，负责路径边界校验、
 // @mention 路径补全、Git 与 Worktree 管理及 SKILL.md 技能扫描。
 type Manager struct {
-	daemonDir string // 用户级技能扫描根路径（为空时默认回退至 ~/.zephyr/daemon）
+	daemonDir string // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
 }
 
 // NewManager 创建一个工作区 [Manager] 实例。
 //
-// 未通过 [WithDaemonDir] 显式指定目录时，默认解析当前用户主目录下的 ~/.zephyr/daemon。
+// 未通过 [WithDaemonDir] 显式指定目录时，默认解析当前用户主目录下的 ~/.verdor/daemon。
 func NewManager(opts ...Option) *Manager {
 	m := &Manager{}
 	for _, opt := range opts {
@@ -49,7 +49,7 @@ func NewManager(opts ...Option) *Manager {
 	}
 	if m.daemonDir == "" {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			m.daemonDir = filepath.Join(home, ".zephyr", "daemon")
+			m.daemonDir = filepath.Join(home, ".verdor", "daemon")
 		}
 	}
 	return m
@@ -183,7 +183,7 @@ func (m *Manager) CompleteMention(ctx context.Context, workspaceRoot, query stri
 	return candidates, nil
 }
 
-// ListSkills 扫描用户级（~/.zephyr/daemon/skills/）与项目级（<workspace>/.zephyr/skills/）
+// ListSkills 扫描用户级（~/.verdor/daemon/skills/）与项目级（<workspace>/.verdor/skills/）
 // 目录中的 SKILL.md 定义，按项目级优先于用户级、再按名称与路径升序返回列表。
 //
 // 当 workspaceRoot 为空或仅空白时仅扫描用户级技能目录；若提供了非空路径则会先调用
@@ -205,7 +205,7 @@ func (m *Manager) ListSkills(ctx context.Context, workspaceRoot string) ([]*core
 		if err != nil {
 			return nil, err
 		}
-		projectSkillsDir := filepath.Join(root, ".zephyr", "skills")
+		projectSkillsDir := filepath.Join(root, ".verdor", "skills")
 		projectSkills, err := scanSkillsDir(ctx, projectSkillsDir, "project")
 		if err != nil {
 			return nil, err

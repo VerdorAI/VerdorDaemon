@@ -3,7 +3,7 @@ package contracts
 import (
 	"context"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
 // WorkspaceManager 负责工作区边界校验、@mention 路径补全、Git 状态检查、worktree 管理与技能列表发现。

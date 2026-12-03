@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/google/uuid"
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -56,7 +56,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		}
 		branch := req.GetWorktreeBranch()
 		if branch == "" {
-			branch = "zephyr/" + uuid.NewString()[:8]
+			branch = "verdor/" + uuid.NewString()[:8]
 		}
 		wtInfo, err := p.workspace.CreateWorktree(ctx, wsRoot, branch, "", "")
 		if err != nil {

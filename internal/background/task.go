@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/charmbracelet/x/xpty"
 	"github.com/google/uuid"
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
 )
 
 // ==============================
@@ -21,7 +21,7 @@ import (
 
 type backgroundSubscriber struct {
 	id       uint64                             // 订阅者唯一递增标识
-	clientID string                             // 来源客户端标识（x-zephyr-client-id）
+	clientID string                             // 来源客户端标识（x-verdor-client-id）
 	ch       chan *corev1.BackgroundServerFrame // 面向单个 WatchBackground 写协程的有界帧队列
 	closed   atomic.Bool                        // 标记订阅者是否已注销退出，避免继续投递帧
 }

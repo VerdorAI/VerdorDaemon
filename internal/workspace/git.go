@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
@@ -98,7 +98,7 @@ func (m *Manager) ListWorktrees(ctx context.Context, workspaceRoot string) ([]*c
 // CreateWorktree 为指定分支创建隔离的 Git worktree；若本地分支尚不存在，则基于 baseRef（为空时默认 HEAD）创建新分支。
 //
 // branch 不能为空且禁止包含 `..` 或以 `-` 开头，否则返回 [contracts.ErrInvalidArgument]。
-// 当 targetPath 为空时默认生成至主仓库父目录下的 `.zephyr-worktrees/<repo>-<sanitized>`；
+// 当 targetPath 为空时默认生成至主仓库父目录下的 `.verdor-worktrees/<repo>-<sanitized>`；
 // 若目标路径已存在非目录文件或非空目录，返回 [contracts.ErrAlreadyExists]。
 func (m *Manager) CreateWorktree(ctx context.Context, workspaceRoot, branch, baseRef, targetPath string) (*corev1.WorktreeInfo, error) {
 	root, err := m.ValidateRoot(ctx, workspaceRoot)
@@ -122,7 +122,7 @@ func (m *Manager) CreateWorktree(ctx context.Context, workspaceRoot, branch, bas
 	if dest == "" {
 		repoName := filepath.Base(topLevel)
 		sanitized := sanitizeBranchForPath(branch)
-		dest = filepath.Join(filepath.Dir(topLevel), ".zephyr-worktrees", fmt.Sprintf("%s-%s", repoName, sanitized))
+		dest = filepath.Join(filepath.Dir(topLevel), ".verdor-worktrees", fmt.Sprintf("%s-%s", repoName, sanitized))
 	} else if !filepath.IsAbs(dest) {
 		dest = filepath.Join(topLevel, dest)
 	}

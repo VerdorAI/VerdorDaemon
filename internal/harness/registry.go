@@ -10,8 +10,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
@@ -308,7 +308,7 @@ func fingerprintHarnessConfig(entry *contracts.HarnessConfigEntry) string {
 	}
 	b, err := json.Marshal(entry)
 	if err != nil {
-		return fmt.Sprintf("%v|%s|%s|%v", entry.Enabled, entry.BinaryPath, entry.DefaultPermissionMode, entry.InjectZephyrAPI)
+		return fmt.Sprintf("%v|%s|%s|%v", entry.Enabled, entry.BinaryPath, entry.DefaultPermissionMode, entry.InjectVerdorAPI)
 	}
 	return string(b)
 }

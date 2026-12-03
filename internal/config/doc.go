@@ -1,4 +1,4 @@
-// Package config 管理 ~/.zephyr/daemon/ 与宿主机隔离目录的本地布局、宿主机实例锁、
+// Package config 管理 ~/.verdor/daemon/ 与宿主机隔离目录的本地布局、宿主机实例锁、
 // 静态身份、端点发布、直连自签名 TLS 证书、严格 snake_case 配置文件、全局指令解析，
 // 以及对外提供 ConfigService gRPC 服务处理器。
 //
@@ -49,7 +49,7 @@
 // 必须为当前用户所有、非符号链接的常规文件且无组/其他用户权限位（0600）。
 // 发现权限过宽或符号链接逃逸时返回 [contracts.ErrConfigInvalid]，绝不自动篡改既有权限位掩盖风险。
 //
-// [NewManager] 与 [EnsureLayout] 刻意不会自动创建 AGENTS.md 或 ~/.zephyr/desktop/ 目录。
+// [NewManager] 与 [EnsureLayout] 刻意不会自动创建 AGENTS.md 或 ~/.verdor/desktop/ 目录。
 // [ValidateSocketPath] 要求 Unix 域套接字路径为绝对路径，且路径本身及其接管临时路径
 // （<socket>.tmp.<pid>）严格小于 [MaxSocketPathBytes]（100 UTF-8 字节），超出时直接返回
 // [contracts.ErrSocketPathTooLong]，绝不静默改写或回退至 /tmp。
@@ -67,7 +67,7 @@
 // 严格展开 "${ENV_VAR}"（环境变量未设置或为空时返回 [contracts.ErrConfigInvalid]），
 // 并拒绝已过期的 OAuth 访问令牌（返回 [contracts.ErrPreconditionFailed]）。
 //
-// [ResolveGlobalInstruction] 按 ~/.zephyr/daemon/AGENTS.md → ~/.claude/CLAUDE.md →
+// [ResolveGlobalInstruction] 按 ~/.verdor/daemon/AGENTS.md → ~/.claude/CLAUDE.md →
 // ~/.agents/AGENTS.md 优先级解析全局指令。仅当 Lstat 确认候选文件不存在（ENOENT）时回退，
 // 存在空文件或纯空白文件即视为显式空指令并终止回退；悬空/环状符号链接、目录、不可读文件，
 // 或非 UTF-8 内容均立即返回 [contracts.ErrInstructionLoad]，且错误消息绝不泄漏文件内容。
@@ -75,7 +75,7 @@
 // # 并发、跨进程锁与脱敏约束
 //
 // [Manager] 在读写与修改配置文件、生成身份和直连证书时，先获取进程内互斥锁 configMu，
-// 再对 ~/.zephyr/daemon/.config.lock 加阻塞式排他 flock(2)，实现同进程多 goroutine 与跨进程并发安全；
+// 再对 ~/.verdor/daemon/.config.lock 加阻塞式排他 flock(2)，实现同进程多 goroutine 与跨进程并发安全；
 // 落盘均通过 [WriteFileAtomically] 经同目录临时文件、fsync 与原子 rename 完成。
 //
 // [HostLock] 在 daemon/hosts/<hosthash>/daemon.lock 上使用非阻塞排他锁（LOCK_EX|LOCK_NB）

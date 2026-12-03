@@ -1,6 +1,6 @@
-// Package daemon 实现 ZephyrDaemon 的核心多会话运行时宿主。
+// Package daemon 实现 VerdorDaemon 的核心多会话运行时宿主。
 //
-// 本包位于 internal/app 装配层之下，向上为 internal/transport 提供全部 zephyr.core.v1 gRPC 服务端点实现，
+// 本包位于 internal/app 装配层之下，向上为 internal/transport 提供全部 verdor.core.v1 gRPC 服务端点实现，
 // 向下依赖 [contracts.Store]、[contracts.ConfigManager]、[contracts.WorkspaceManager]、
 // [contracts.HarnessProvider]、[contracts.PluginToolRuntime] 以及 [background.BackgroundManager] 完成会话状态机、
 // 审批仲裁、全局通知推送与工作区/插件能力适配。

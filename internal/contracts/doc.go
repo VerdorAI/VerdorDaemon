@@ -1,4 +1,4 @@
-// Package contracts 定义 ZephyrDaemon 各内部子系统共享的领域模型、哨兵错误、协议常量与跨模块接口契约。
+// Package contracts 定义 VerdorDaemon 各内部子系统共享的领域模型、哨兵错误、协议常量与跨模块接口契约。
 //
 // 本包属于纯契约层，位于所有内部实现包（storage、config、workspace、daemon、
 // transport、plugin 与 harness）之下，不依赖任何具体运行时或持久化实现。
@@ -25,8 +25,8 @@
 // 上层模块通过组合本包的数据模型和接口完成状态转换与持久化，例如构造并投影会话与审批记录：
 //
 //	snap := contracts.InstructionSnapshot{
-//		Source:   corev1.InstructionSource_INSTRUCTION_SOURCE_ZEPHYR,
-//		Path:     "/home/user/.zephyr/daemon/AGENTS.md",
+//		Source:   corev1.InstructionSource_INSTRUCTION_SOURCE_VERDOR,
+//		Path:     "/home/user/.verdor/daemon/AGENTS.md",
 //		Content:  "Keep APIs minimal.",
 //		SHA256:   "abc123",
 //		ByteSize: 18,

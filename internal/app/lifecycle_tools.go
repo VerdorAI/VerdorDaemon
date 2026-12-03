@@ -7,11 +7,11 @@ import (
 	"os"
 	"time"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/apperr"
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/ctxkey"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/transport"
 )
 
 // ==============================
@@ -20,8 +20,8 @@ import (
 
 // bamboo-base 运行时内部工具插件注册键。
 const (
-	pluginKeyRuntimeCore       ctxkey.Key = "zephyr_runtime_core"       // 核心会话池、插件与进程监管生命周期工具键
-	pluginKeyEndpointPublisher ctxkey.Key = "zephyr_endpoint_publisher" // 监听器就绪后负责发布与按代际清理端点的工具键
+	pluginKeyRuntimeCore       ctxkey.Key = "verdor_runtime_core"       // 核心会话池、插件与进程监管生命周期工具键
+	pluginKeyEndpointPublisher ctxkey.Key = "verdor_endpoint_publisher" // 监听器就绪后负责发布与按代际清理端点的工具键
 )
 
 func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, settings *contracts.SettingsConfig, endpointPath string) (*application.App, error) {
@@ -37,7 +37,7 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 
 	if err := baseApp.RegisterTool(application.PluginInfo{
 		Key:  pluginKeyRuntimeCore,
-		Name: "ZephyrRuntimeCore",
+		Name: "VerdorRuntimeCore",
 	}, func() application.Plugin {
 		return &runtimeCoreTool{rt: r}
 	}); err != nil {
@@ -92,7 +92,7 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 
 	if err := baseApp.RegisterTool(application.PluginInfo{
 		Key:      pluginKeyEndpointPublisher,
-		Name:     "ZephyrEndpointPublisher",
+		Name:     "VerdorEndpointPublisher",
 		Requires: publisherRequires,
 	}, func() application.Plugin {
 		return &endpointPublisherTool{

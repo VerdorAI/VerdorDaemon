@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 func TestResolvePathsAndEnsureLayout(t *testing.T) {
@@ -47,7 +47,7 @@ func TestResolvePathsAndEnsureLayout(t *testing.T) {
 		}
 	}
 
-	// 严禁自动创建 AGENTS.md 或 ~/.zephyr/desktop/。
+	// 严禁自动创建 AGENTS.md 或 ~/.verdor/desktop/。
 	if _, err := os.Lstat(pA.AgentsFile); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("AGENTS.md must not be auto-created, got err=%v", err)
 	}
@@ -123,7 +123,7 @@ func TestHostLockMutualExclusion(t *testing.T) {
 }
 
 func TestIdentityPersistenceAndDirectTLS(t *testing.T) {
-	mgr := newTestManager(t, WithExtraTLSSANs("100.64.0.10", "zephyr.internal"))
+	mgr := newTestManager(t, WithExtraTLSSANs("100.64.0.10", "verdor.internal"))
 	ctx := context.Background()
 
 	id1, err := mgr.Identity(ctx)
@@ -164,7 +164,7 @@ func TestIdentityPersistenceAndDirectTLS(t *testing.T) {
 		if d == "localhost" {
 			hasLocalhost = true
 		}
-		if d == "zephyr.internal" {
+		if d == "verdor.internal" {
 			hasExtraDNS = true
 		}
 	}

@@ -24,10 +24,10 @@ import (
 	"testing"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/background"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/background"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -62,7 +62,7 @@ func newStubConfigManager(t *testing.T, baseDir string) *stubConfigManager {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "zephyr-app-test"},
+		Subject:      pkix.Name{CommonName: "verdor-app-test"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(24 * time.Hour),
 		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
@@ -377,10 +377,10 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 	}
 
 	outBuf.Reset()
-	if err := RunCLI(context.Background(), []string{"once", "ping-zephyr"}, factory); err != nil {
-		t.Fatalf("zephyr once: %v", err)
+	if err := RunCLI(context.Background(), []string{"once", "ping-verdor"}, factory); err != nil {
+		t.Fatalf("verdor once: %v", err)
 	}
-	if !strings.Contains(outBuf.String(), "echo: ping-zephyr") {
-		t.Fatalf("expected once output to contain 'echo: ping-zephyr', got %q", outBuf.String())
+	if !strings.Contains(outBuf.String(), "echo: ping-verdor") {
+		t.Fatalf("expected once output to contain 'echo: ping-verdor', got %q", outBuf.String())
 	}
 }

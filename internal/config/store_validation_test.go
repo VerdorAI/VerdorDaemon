@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 func TestGlobalInstructionPrecedenceAndErrors(t *testing.T) {
@@ -37,24 +37,24 @@ func TestGlobalInstructionPrecedenceAndErrors(t *testing.T) {
 		t.Fatalf("expected NONE, got %+v", snap)
 	}
 
-	// 2. 同时存在时严格遵循 Zephyr -> Claude -> Agents 优先级。
+	// 2. 同时存在时严格遵循 Verdor -> Claude -> Agents 优先级。
 	_ = os.WriteFile(agentsPath, []byte("from-agents"), 0o600)
 	_ = os.WriteFile(claudePath, []byte("from-claude"), 0o600)
-	_ = os.WriteFile(paths.AgentsFile, []byte("from-zephyr"), 0o600)
+	_ = os.WriteFile(paths.AgentsFile, []byte("from-verdor"), 0o600)
 
 	snap, err = mgr.ResolveInstruction(ctx)
-	if err != nil || snap.Source != corev1.InstructionSource_INSTRUCTION_SOURCE_ZEPHYR || snap.Content != "from-zephyr" {
-		t.Fatalf("expected ZEPHYR, got (%+v, %v)", snap, err)
+	if err != nil || snap.Source != corev1.InstructionSource_INSTRUCTION_SOURCE_VERDOR || snap.Content != "from-verdor" {
+		t.Fatalf("expected VERDOR, got (%+v, %v)", snap, err)
 	}
 
 	// 3. 高优先级存在但仅含空白字符时直接生效，不得回退至下一级。
 	_ = os.WriteFile(paths.AgentsFile, []byte("   \n\t "), 0o600)
 	snap, err = mgr.ResolveInstruction(ctx)
-	if err != nil || snap.Source != corev1.InstructionSource_INSTRUCTION_SOURCE_ZEPHYR || snap.Content != "   \n\t " {
-		t.Fatalf("empty/whitespace ZEPHYR must not fall back, got (%+v, %v)", snap, err)
+	if err != nil || snap.Source != corev1.InstructionSource_INSTRUCTION_SOURCE_VERDOR || snap.Content != "   \n\t " {
+		t.Fatalf("empty/whitespace VERDOR must not fall back, got (%+v, %v)", snap, err)
 	}
 
-	// 4. 移除 Zephyr 后回退至 Claude。
+	// 4. 移除 Verdor 后回退至 Claude。
 	_ = os.Remove(paths.AgentsFile)
 	snap, err = mgr.ResolveInstruction(ctx)
 	if err != nil || snap.Source != corev1.InstructionSource_INSTRUCTION_SOURCE_CLAUDE || snap.Content != "from-claude" {
@@ -75,7 +75,7 @@ func TestGlobalInstructionPrecedenceAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap, err = mgr.ResolveInstruction(ctx)
-	if err != nil || snap.Source != corev1.InstructionSource_INSTRUCTION_SOURCE_ZEPHYR || snap.Content != "symlink-content" {
+	if err != nil || snap.Source != corev1.InstructionSource_INSTRUCTION_SOURCE_VERDOR || snap.Content != "symlink-content" {
 		t.Fatalf("valid symlink should succeed, got (%+v, %v)", snap, err)
 	}
 	_ = os.Remove(paths.AgentsFile)
@@ -268,10 +268,10 @@ func TestAuthPartitionedUpdateAndCredentialResolution(t *testing.T) {
 	}
 
 	// 仅更新 beta，relay、direct 与 alpha 必须保持不变。
-	t.Setenv("ZEPHYR_TEST_KEY", "sk-env-expanded-999")
+	t.Setenv("VERDOR_TEST_KEY", "sk-env-expanded-999")
 	if err := mgr.SetProviderAuth(ctx, "beta", contracts.ModelProviderAuthConfig{
 		Type: "api_key",
-		Key:  "${ZEPHYR_TEST_KEY}",
+		Key:  "${VERDOR_TEST_KEY}",
 	}); err != nil {
 		t.Fatalf("SetProviderAuth(beta) failed: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestAuthPartitionedUpdateAndCredentialResolution(t *testing.T) {
 	if _, exists := after.ModelsProvider["alpha"]; exists {
 		t.Fatal("alpha should have been deleted")
 	}
-	if after.ModelsProvider["beta"].Key != "${ZEPHYR_TEST_KEY}" {
+	if after.ModelsProvider["beta"].Key != "${VERDOR_TEST_KEY}" {
 		t.Fatalf("beta raw env placeholder should be preserved on disk, got %+v", after.ModelsProvider["beta"])
 	}
 
@@ -315,7 +315,7 @@ func TestAuthPartitionedUpdateAndCredentialResolution(t *testing.T) {
 	// 引用不存在的环境变量时必须显式报错，不得静默解析为空串。
 	if err := mgr.SetProviderAuth(ctx, "missing_env", contracts.ModelProviderAuthConfig{
 		Type: "api_key",
-		Key:  "${ZEPHYR_DEFINITELY_MISSING_VAR_XYZ}",
+		Key:  "${VERDOR_DEFINITELY_MISSING_VAR_XYZ}",
 	}); err != nil {
 		t.Fatalf("SetProviderAuth(missing_env) failed: %v", err)
 	}

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	bamboosqlite "github.com/bamboo-services/bamboo-base-go/plugins/database/adapter/sqlite/v2"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -31,7 +31,7 @@ type SQLiteStore struct {
 	writeMu sync.Mutex // 串行化全部写入与写事务的互斥锁
 }
 
-// Open 在 dbPath 打开或首次初始化 SQLite 数据库（通常为 ~/.zephyr/daemon/database.sqlite3）。
+// Open 在 dbPath 打开或首次初始化 SQLite 数据库（通常为 ~/.verdor/daemon/database.sqlite3）。
 //
 // 当 dbPath 为空或纯空白时返回 [contracts.ErrInvalidArgument]；支持 ":memory:" 或
 // "file::memory:" 内存模式。对于磁盘文件，Open 会拒绝父目录或数据文件为符号链接，

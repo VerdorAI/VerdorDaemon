@@ -8,16 +8,16 @@ import (
 	"sync"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/background"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
+	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
+	"github.com/VerdorAI/VerdorDaemon/internal/preview"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
 	"github.com/google/uuid"
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/background"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/daemon"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/plugin"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/preview"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/transport"
 )
 
 // ==============================
@@ -50,7 +50,7 @@ type RuntimeDeps struct {
 	PluginServer    corev1.PluginServiceServer    // 可选 PluginService 实现覆盖；为 nil 时自动装配 Broker 与预览服务
 }
 
-// Runtime 基于 `bamboo-base/application/v2` 编排 ZephyrDaemon 的完整运行态生命周期。
+// Runtime 基于 `bamboo-base/application/v2` 编排 VerdorDaemon 的完整运行态生命周期。
 type Runtime struct {
 	deps        RuntimeDeps // 冻结的构造依赖配置
 	daemonEpoch string      // 本次启动周期的唯一代际标识
@@ -161,7 +161,7 @@ func (r *Runtime) Shutdown() error {
 	return nil
 }
 
-// Run 按序执行 ZephyrDaemon 的完整生命周期：获取主机锁（非 Ephemeral 模式）、加载主机身份与配置、
+// Run 按序执行 VerdorDaemon 的完整生命周期：获取主机锁（非 Ephemeral 模式）、加载主机身份与配置、
 // 校验 UDS 路径、构建核心子系统与插件图并阻塞运行直至 ctx 取消、调用 [Runtime.Shutdown] 或收到进程退出信号。
 // 返回前自动释放持有的主机锁并确保清理自身发布的端点文件。
 func (r *Runtime) Run(ctx context.Context) error {

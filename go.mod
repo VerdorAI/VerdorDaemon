@@ -1,4 +1,4 @@
-module github.com/zephyr-agentic/ZephyrDaemon
+module github.com/VerdorAI/VerdorDaemon
 
 go 1.26.0
 

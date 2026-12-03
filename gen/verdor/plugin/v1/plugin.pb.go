@@ -2888,8 +2888,8 @@ const file_verdor_plugin_v1_plugin_proto_rawDesc = "" +
 	"\n" +
 	"GetSetting\x12#.verdor.plugin.v1.GetSettingRequest\x1a$.verdor.plugin.v1.GetSettingResponse\x12]\n" +
 	"\fEmitUiEffect\x12%.verdor.plugin.v1.EmitUiEffectRequest\x1a&.verdor.plugin.v1.EmitUiEffectResponse\x12l\n" +
-	"\x11SendSessionPrompt\x12*.verdor.plugin.v1.SendSessionPromptRequest\x1a+.verdor.plugin.v1.SendSessionPromptResponseB\xcb\x01\n" +
-	"\x14com.verdor.plugin.v1B\vPluginProtoP\x01ZDgithub.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1;pluginv1\xa2\x02\x03VPX\xaa\x02\x10Verdor.Plugin.V1\xca\x02\x10Verdor\\Plugin\\V1\xe2\x02\x1cVerdor\\Plugin\\V1\\GPBMetadata\xea\x02\x12Verdor::Plugin::V1b\x06proto3"
+	"\x11SendSessionPrompt\x12*.verdor.plugin.v1.SendSessionPromptRequest\x1a+.verdor.plugin.v1.SendSessionPromptResponseB\xc5\x01\n" +
+	"\x14com.verdor.plugin.v1B\vPluginProtoP\x01Z>github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1;pluginv1\xa2\x02\x03VPX\xaa\x02\x10Verdor.Plugin.V1\xca\x02\x10Verdor\\Plugin\\V1\xe2\x02\x1cVerdor\\Plugin\\V1\\GPBMetadata\xea\x02\x12Verdor::Plugin::V1b\x06proto3"
 
 var (
 	file_verdor_plugin_v1_plugin_proto_rawDescOnce sync.Once

@@ -1,6 +1,6 @@
-// Package app 负责装配 ZephyrDaemon 的 bamboo-base/application/v2 运行时生命周期、主机文件锁与端点元数据原子发布、`--ephemeral` 边车隔离守护以及四模式单二进制 CLI 分发。
+// Package app 负责装配 VerdorDaemon 的 bamboo-base/application/v2 运行时生命周期、主机文件锁与端点元数据原子发布、`--ephemeral` 边车隔离守护以及四模式单二进制 CLI 分发。
 //
-// 本包处于守护进程编排与命令行入口层，向上承接 `cmd/zephyr` 的命令调度与信号上下文，
+// 本包处于守护进程编排与命令行入口层，向上承接 `cmd/verdor` 的命令调度与信号上下文，
 // 向下协调 `internal/contracts`、`internal/supervisor`、`internal/background`、`internal/daemon`、`internal/plugin` 与 `internal/transport` 等子系统。
 //
 // # 核心类型与职责

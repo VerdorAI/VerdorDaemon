@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

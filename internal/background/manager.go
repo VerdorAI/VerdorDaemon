@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -112,7 +112,7 @@ func NewBackgroundManager(cfg ManagerConfig) *BackgroundManager {
 // CreateUserTerminal 创建一个作用域为 TASK_SCOPE_WORKSPACE 的用户交互式 PTY 终端。
 //
 // 若请求为 nil 返回 [codes.InvalidArgument]；若指定了 workspace_root 且配置了工作区管理器，
-// 将校验并规范化路径。创建者的 x-zephyr-client-id 元数据将作为初始视口所有者记录在任务中。
+// 将校验并规范化路径。创建者的 x-verdor-client-id 元数据将作为初始视口所有者记录在任务中。
 func (m *BackgroundManager) CreateUserTerminal(ctx context.Context, req *corev1.CreateUserTerminalRequest) (*corev1.CreateUserTerminalResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")

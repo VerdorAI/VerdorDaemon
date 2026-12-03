@@ -8,7 +8,7 @@ func newTestManager(t *testing.T, opts ...Option) *Manager {
 	base := []Option{
 		WithHomeDir(home),
 		WithMachineID("test-machine-alpha"),
-		WithHostname("zephyr-test-host"),
+		WithHostname("verdor-test-host"),
 	}
 	base = append(base, opts...)
 	mgr, err := NewManager(base...)

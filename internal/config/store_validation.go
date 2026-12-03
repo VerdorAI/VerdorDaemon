@@ -3,14 +3,14 @@ package config
 import (
 	"fmt"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
 // 私有严格 snake_case 与模型引用校验器
 // ==============================
 
-// forbiddenCamelCaseKeys 列出常见但禁止出现在 Zephyr 配置文件中的 camelCase 键名。
+// forbiddenCamelCaseKeys 列出常见但禁止出现在 Verdor 配置文件中的 camelCase 键名。
 var forbiddenCamelCaseKeys = map[string]struct{}{
 	"baseUrl":                       {},
 	"apiKey":                        {},
@@ -34,8 +34,8 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"mcpServers":                    {},
 	"binaryPath":                    {},
 	"defaultPermissionMode":         {},
-	"injectZephyrApi":               {},
-	"injectZephyrAPI":               {},
+	"injectVerdorApi":               {},
+	"injectVerdorAPI":               {},
 	"modelsProvider":                {},
 	"nodeCredential":                {},
 	"bearerToken":                   {},

@@ -8,10 +8,10 @@ import (
 	"os"
 	"strings"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/background"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/background"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
 // ==============================
@@ -19,7 +19,7 @@ import (
 // ==============================
 
 // DependencyFactory 为 CLI 子命令分发提供配置、存储、工作区、Harness 与标准流依赖注入，
-// 使 `cmd/zephyr` 入口与具体基础设施构造函数解耦并支持测试替身替换。
+// 使 `cmd/verdor` 入口与具体基础设施构造函数解耦并支持测试替身替换。
 type DependencyFactory struct {
 	DaemonVersion string                                                                                                                                    // 对外展示及握手通告的守护进程版本号；为空时回退为 `"0.1.0-dev"`
 	NewConfig     func(homeDir string) (contracts.ConfigManager, error)                                                                                     // 根据覆盖主目录构造配置管理器（daemon / once / ctl 均依赖）
@@ -32,11 +32,11 @@ type DependencyFactory struct {
 	Stdin  io.Reader // 标准输入流；为 nil 时回退为 os.Stdin
 }
 
-// RunCLI 分发 ZephyrDaemon 单二进制的各运行模式与辅助子命令：
-//   - `zephyr daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>]`
-//   - `zephyr once "<prompt>" [--harness <kind>] [--workspace <dir>] [--home <dir>] [--model <provider/id>]`
-//   - `zephyr ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]`
-//   - `zephyr version` 与 `zephyr help`
+// RunCLI 分发 VerdorDaemon 单二进制的各运行模式与辅助子命令：
+//   - `verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>]`
+//   - `verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--home <dir>] [--model <provider/id>]`
+//   - `verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]`
+//   - `verdor version` 与 `verdor help`
 //
 // 当 args 为空或命中 help 标志时输出用法并返回 nil；未知子命令向错误流输出用法并返回错误。
 func RunCLI(ctx context.Context, args []string, factory DependencyFactory) error {
@@ -56,7 +56,7 @@ func RunCLI(ctx context.Context, args []string, factory DependencyFactory) error
 		if ver == "" {
 			ver = "0.1.0-dev"
 		}
-		_, _ = fmt.Fprintf(factory.stdout(), "zephyr %s\n", ver)
+		_, _ = fmt.Fprintf(factory.stdout(), "verdor %s\n", ver)
 		return nil
 	case "help", "--help", "-h":
 		printUsage(factory.stdout())
@@ -93,13 +93,13 @@ func (f *DependencyFactory) stdin() io.Reader {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, `ZephyrDaemon (zephyr) - Autonomous Multi-Harness Agent Daemon
+	_, _ = fmt.Fprintln(w, `VerdorDaemon (verdor) - Autonomous Multi-Harness Agent Daemon
 
 Usage:
-  zephyr daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>]
-  zephyr once "<prompt>" [--harness <kind>] [--workspace <dir>] [--model <provider/id>] [--home <dir>]
-  zephyr ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]
-  zephyr version`)
+  verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>]
+  verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--model <provider/id>] [--home <dir>]
+  verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]
+  verdor version`)
 }
 
 func renderHarnesses(w io.Writer, list []*corev1.HarnessInfo, asJSON bool) error {

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	pluginv1 "github.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1"
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/preview"
-	"github.com/zephyr-agentic/ZephyrDaemon/pkg/pluginsdk"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/preview"
+	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
 func TestGrpcPluginSubprocessHandshakeCallbackAndCircuitBreaker(t *testing.T) {
@@ -31,8 +31,8 @@ import (
 	"encoding/json"
 	"os"
 
-	pluginv1 "github.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/pkg/pluginsdk"
+	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
 type demoImpl struct{}

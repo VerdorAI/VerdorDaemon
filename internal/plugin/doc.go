@@ -1,4 +1,4 @@
-// Package plugin 实现 ZephyrDaemon 的多运行时插件宿主、清单与权限治理、
+// Package plugin 实现 VerdorDaemon 的多运行时插件宿主、清单与权限治理、
 // HostCallbackService 权限代理以及面向 AI 工具、UI 视图和链接卡片的能力调度中心。
 //
 // 本包依据 spec/0005 与 design/0014 统一编排三类插件执行引擎（外部 go-grpc-plugins

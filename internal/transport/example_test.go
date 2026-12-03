@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/transport"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 )
 
 func ExampleValidateUnixSocketPath() {
-	okErr := transport.ValidateUnixSocketPath("/tmp/zephyr-demo.sock")
+	okErr := transport.ValidateUnixSocketPath("/tmp/verdor-demo.sock")
 	emptyErr := transport.ValidateUnixSocketPath("")
 	tooLongErr := transport.ValidateUnixSocketPath("/tmp/" + strings.Repeat("a", 100) + ".sock")
 

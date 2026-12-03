@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"golang.org/x/sys/windows"
 )
 

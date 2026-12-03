@@ -1,4 +1,4 @@
-// Package storage 实现 ZephyrDaemon 的单拥有者 SQLite 持久化层。
+// Package storage 实现 VerdorDaemon 的单拥有者 SQLite 持久化层。
 //
 // 本包基于 bamboo-base SQLite 适配器封装 [contracts.Store] 的完整实现，
 // 为会话元数据、结构化消息、严格定序的事件流、人机协同审批与插件哈希授权，

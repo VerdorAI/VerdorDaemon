@@ -5,11 +5,11 @@ import (
 	"net"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/ctxkey"
 	xGrpc "github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2"
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
 )
@@ -20,11 +20,11 @@ import (
 
 // bamboo-base 应用上下文中预置的传输插件注册键。
 const (
-	PluginKeyUDS       ctxkey.Key = "zephyr_grpc_uds"        // 本地 UDS gRPC 服务端插件键
-	PluginKeyDirectTLS ctxkey.Key = "zephyr_grpc_direct_tls" // 可选 Direct TLS TCP gRPC 服务端插件键
+	PluginKeyUDS       ctxkey.Key = "verdor_grpc_uds"        // 本地 UDS gRPC 服务端插件键
+	PluginKeyDirectTLS ctxkey.Key = "verdor_grpc_direct_tls" // 可选 Direct TLS TCP gRPC 服务端插件键
 )
 
-// Services 汇总待同时注册到本地 UDS 与可选 Direct TLS TCP 监听器上的全套 zephyr.core.v1 gRPC 服务实现。
+// Services 汇总待同时注册到本地 UDS 与可选 Direct TLS TCP 监听器上的全套 verdor.core.v1 gRPC 服务实现。
 type Services struct {
 	Node       corev1.NodeServiceServer       // 节点握手、身份摘要与 Harness 探测服务
 	Notice     corev1.NoticeServiceServer     // 守护进程系统通知订阅流服务
@@ -56,7 +56,7 @@ type DirectTLSPluginConfig struct {
 	OnListen      func(addr net.Addr)                                           // 监听器绑定成功后的可选回调，接收实际 TCP 地址
 }
 
-// RegisterAllServices 将 svcs 中所有非 nil 的 zephyr.core.v1 服务实现绑定到 s。
+// RegisterAllServices 将 svcs 中所有非 nil 的 verdor.core.v1 服务实现绑定到 s。
 func RegisterAllServices(s *grpc.Server, svcs Services) {
 	if svcs.Node != nil {
 		corev1.RegisterNodeServiceServer(s, svcs.Node)
@@ -81,7 +81,7 @@ func RegisterAllServices(s *grpc.Server, svcs Services) {
 	}
 }
 
-// DefaultServerOptions 返回 ZephyrDaemon 的标准 gRPC 服务端选项，
+// DefaultServerOptions 返回 VerdorDaemon 的标准 gRPC 服务端选项，
 // 包含 MinTime 为 10 秒且允许无流保活的 Keepalive 强控策略，以避免跨重连或 NAT/frp 穿透链路时触发 ENHANCE_YOUR_CALM 断连，
 // 并将单条消息收发上限设为 16 MiB。
 func DefaultServerOptions() []grpc.ServerOption {
@@ -95,7 +95,7 @@ func DefaultServerOptions() []grpc.ServerOption {
 	}
 }
 
-// NewUDSPlugin 构建通过本地原子 UDS 提供 zephyr.core.v1 服务的 bamboo-base xGrpc Worker 插件元信息与工厂函数。
+// NewUDSPlugin 构建通过本地原子 UDS 提供 verdor.core.v1 服务的 bamboo-base xGrpc Worker 插件元信息与工厂函数。
 // 未显式提供有效的 cfg.Key 时默认回退为 [PluginKeyUDS]，并自动应用 [DefaultServerOptions] 与关闭反射服务。
 func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() application.RunnablePlugin) {
 	key := cfg.Key
@@ -104,7 +104,7 @@ func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() applicati
 	}
 	opts := []xGrpc.Option{
 		xGrpc.WithKey(key),
-		xGrpc.WithName("ZephyrGRPC_UDS"),
+		xGrpc.WithName("VerdorGRPC_UDS"),
 		xGrpc.WithReflection(false),
 		xGrpc.WithServerOptions(DefaultServerOptions()...),
 		xGrpc.WithListenerFactory(func(_ context.Context) (net.Listener, error) {
@@ -129,7 +129,7 @@ func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() applicati
 	return xGrpc.New(opts...)
 }
 
-// NewDirectTLSPlugin 构建通过强制 TLS 1.3 TCP 提供 zephyr.core.v1 服务的 bamboo-base xGrpc Worker 插件元信息与工厂函数，
+// NewDirectTLSPlugin 构建通过强制 TLS 1.3 TCP 提供 verdor.core.v1 服务的 bamboo-base xGrpc Worker 插件元信息与工厂函数，
 // 并自动挂载 [BearerUnaryInterceptor] 与 [BearerStreamInterceptor] 进行鉴权保护。
 // 未显式提供有效的 cfg.Key 时默认回退为 [PluginKeyDirectTLS]。
 func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func() application.RunnablePlugin) {
@@ -139,7 +139,7 @@ func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func
 	}
 	opts := []xGrpc.Option{
 		xGrpc.WithKey(key),
-		xGrpc.WithName("ZephyrGRPC_DirectTLS"),
+		xGrpc.WithName("VerdorGRPC_DirectTLS"),
 		xGrpc.WithReflection(false),
 		xGrpc.WithServerOptions(DefaultServerOptions()...),
 		xGrpc.WithUnaryInterceptors(BearerUnaryInterceptor(cfg.TokenProvider)),

@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
@@ -179,14 +179,14 @@ func generateDirectTLSBundle(paths contracts.Paths, hostname string, extraSANs [
 
 	cn := strings.TrimSpace(hostname)
 	if cn == "" {
-		cn = "zephyr-daemon"
+		cn = "verdor-daemon"
 	}
 
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
 			CommonName:   cn,
-			Organization: []string{"ZephyrDaemon"},
+			Organization: []string{"VerdorDaemon"},
 		},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(directCertValidity),

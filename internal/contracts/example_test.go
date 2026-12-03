@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 func ExampleSessionRecord_ToSummary() {
@@ -16,8 +16,8 @@ func ExampleSessionRecord_ToSummary() {
 		EffectiveCWD:  "/workspace/demo",
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_BAMBOO,
 		Instruction: contracts.InstructionSnapshot{
-			Source:   corev1.InstructionSource_INSTRUCTION_SOURCE_ZEPHYR,
-			Path:     "/home/user/.zephyr/daemon/AGENTS.md",
+			Source:   corev1.InstructionSource_INSTRUCTION_SOURCE_VERDOR,
+			Path:     "/home/user/.verdor/daemon/AGENTS.md",
 			Content:  "secret-instruction-body",
 			SHA256:   "sha256-demo",
 			ByteSize: 23,

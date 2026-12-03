@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
@@ -70,7 +70,7 @@ func ComputeHostHash(machineID string) (string, string) {
 	return fullHex[:16], fullHex
 }
 
-// ResolvePaths 解析全部 ~/.zephyr/daemon/ 相关绝对路径但不创建任何磁盘目录或文件。
+// ResolvePaths 解析全部 ~/.verdor/daemon/ 相关绝对路径但不创建任何磁盘目录或文件。
 // 若覆盖或探测得到的家目录非绝对路径，则返回 [contracts.ErrInvalidArgument]。
 func ResolvePaths(opts ...Option) (contracts.Paths, error) {
 	cfg := applyOptions(opts)
@@ -78,8 +78,8 @@ func ResolvePaths(opts ...Option) (contracts.Paths, error) {
 	return paths, err
 }
 
-// EnsureLayout 以 0700 权限创建所需的 ~/.zephyr/daemon/ 目录树，并核验既有受管目录的所有权与权限位。
-// 该函数刻意绝不自动创建 AGENTS.md 或 ~/.zephyr/desktop/ 目录。
+// EnsureLayout 以 0700 权限创建所需的 ~/.verdor/daemon/ 目录树，并核验既有受管目录的所有权与权限位。
+// 该函数刻意绝不自动创建 AGENTS.md 或 ~/.verdor/desktop/ 目录。
 func EnsureLayout(paths contracts.Paths) error {
 	hostsDir := filepath.Join(paths.DaemonDir, "hosts")
 	dirs := []string{
@@ -197,7 +197,7 @@ func WriteFileAtomically(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 
-	tmp, err := os.CreateTemp(dir, ".zephyr-tmp-*")
+	tmp, err := os.CreateTemp(dir, ".verdor-tmp-*")
 	if err != nil {
 		return fmt.Errorf("create temp file in %s: %w", dir, err)
 	}
@@ -303,34 +303,31 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 	}
 	hostHash, machineFingerprint := ComputeHostHash(machineID)
 
-	rootDir := filepath.Join(homeDir, ".zephyr")
+	rootDir := filepath.Join(homeDir, ".verdor")
 	daemonDir := filepath.Join(rootDir, "daemon")
 	hostDir := filepath.Join(daemonDir, "hosts", hostHash)
-	verdorDaemonDir := filepath.Join(homeDir, ".verdor", "daemon")
 
 	paths := contracts.Paths{
-		HomeDir:             homeDir,
-		RootDir:             rootDir,
-		DaemonDir:           daemonDir,
-		HostDir:             hostDir,
-		StateDir:            filepath.Join(hostDir, "state"),
-		LogsDir:             filepath.Join(hostDir, "logs"),
-		ModelsFile:          filepath.Join(daemonDir, "models.json"),
-		AuthFile:            filepath.Join(daemonDir, "auth.json"),
-		SettingsFile:        filepath.Join(daemonDir, "settings.json"),
-		DatabaseFile:        filepath.Join(daemonDir, "database.sqlite3"),
-		AgentsFile:          filepath.Join(daemonDir, "AGENTS.md"),
-		DefaultSocketPath:   filepath.Join(daemonDir, fmt.Sprintf("d-%s.sock", hostHash)),
-		IdentityFile:        filepath.Join(hostDir, "identity.json"),
-		LockFile:            filepath.Join(hostDir, "daemon.lock"),
-		EndpointFile:        filepath.Join(hostDir, "endpoint.json"),
-		DirectCertFile:      filepath.Join(hostDir, "direct-cert.pem"),
-		DirectKeyFile:       filepath.Join(hostDir, "direct-key.pem"),
-		PluginsDir:          filepath.Join(daemonDir, "plugins"),
-		PluginDataDir:       filepath.Join(daemonDir, "plugin-data"),
-		VerdorPluginsDir:    filepath.Join(verdorDaemonDir, "plugins"),
-		VerdorPluginDataDir: filepath.Join(verdorDaemonDir, "plugin-data"),
-		HostHash:            hostHash,
+		HomeDir:           homeDir,
+		RootDir:           rootDir,
+		DaemonDir:         daemonDir,
+		HostDir:           hostDir,
+		StateDir:          filepath.Join(hostDir, "state"),
+		LogsDir:           filepath.Join(hostDir, "logs"),
+		ModelsFile:        filepath.Join(daemonDir, "models.json"),
+		AuthFile:          filepath.Join(daemonDir, "auth.json"),
+		SettingsFile:      filepath.Join(daemonDir, "settings.json"),
+		DatabaseFile:      filepath.Join(daemonDir, "database.sqlite3"),
+		AgentsFile:        filepath.Join(daemonDir, "AGENTS.md"),
+		DefaultSocketPath: filepath.Join(daemonDir, fmt.Sprintf("d-%s.sock", hostHash)),
+		IdentityFile:      filepath.Join(hostDir, "identity.json"),
+		LockFile:          filepath.Join(hostDir, "daemon.lock"),
+		EndpointFile:      filepath.Join(hostDir, "endpoint.json"),
+		DirectCertFile:    filepath.Join(hostDir, "direct-cert.pem"),
+		DirectKeyFile:     filepath.Join(hostDir, "direct-key.pem"),
+		PluginsDir:        filepath.Join(daemonDir, "plugins"),
+		PluginDataDir:     filepath.Join(daemonDir, "plugin-data"),
+		HostHash:          hostHash,
 	}
 
 	return paths, hostname, machineFingerprint, nil

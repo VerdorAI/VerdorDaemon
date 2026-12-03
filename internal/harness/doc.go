@@ -1,4 +1,4 @@
-// Package harness 定义 ZephyrDaemon 的多执行引擎驱动抽象接口、共享依赖注入与会话路由注册表。
+// Package harness 定义 VerdorDaemon 的多执行引擎驱动抽象接口、共享依赖注入与会话路由注册表。
 //
 // 本包处于守护进程运行时编排层（`internal/app`、`internal/daemon`）与具体执行引擎适配器（如 `internal/harness/external`）之间，
 // 对上统一实现 [contracts.HarnessProvider] 契约，对下通过 [Driver] 接口纳管各外部或内置执行引擎（包括一期外部驱动 ACP、Antigravity 与 Pi）。

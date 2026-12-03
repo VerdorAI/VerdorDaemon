@@ -9,14 +9,14 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
 // 导出凭据读写与运行时解析方法
 // ==============================
 
-// Auth 读取并校验 ~/.zephyr/daemon/auth.json。
+// Auth 读取并校验 ~/.verdor/daemon/auth.json。
 // 强制检查文件权限（无组/其他访问位）、禁止符号链接并校验 snake_case 键名，
 // 文件尚不存在时返回空分区映射。
 func (m *Manager) Auth(_ context.Context) (*contracts.AuthConfig, error) {

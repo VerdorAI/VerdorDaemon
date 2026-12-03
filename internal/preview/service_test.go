@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
 func TestWebPreviewServiceTemplatesCompressionJunkAndCaching(t *testing.T) {
@@ -214,7 +214,7 @@ func TestWebPreviewConcurrencyLimit(t *testing.T) {
 }
 
 func TestBuiltinProviderAndPluginHook(t *testing.T) {
-	// 1. 离线内置 GitHub PR/Issue 与内部 verdor://、zephyr:// 引用解析。
+	// 1. 离线内置 GitHub PR/Issue 与内部 verdor:// 引用解析。
 	svc := NewService(WithBuiltinWebEnrichment(false))
 
 	prResp, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
@@ -241,8 +241,6 @@ func TestBuiltinProviderAndPluginHook(t *testing.T) {
 	for _, raw := range []string{
 		"verdor://session/sess-0123456789abcdef",
 		"verdor://artifact/art-99",
-		"zephyr://session/s-1",
-		"zephyr://artifact/a-2",
 	} {
 		r, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{Url: raw})
 		if err != nil || !r.GetOk() || r.GetSource() != corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_BUILTIN {

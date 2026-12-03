@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"unicode/utf8"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
@@ -19,7 +19,7 @@ import (
 
 // ResolveGlobalInstruction 严格遵循 design/0002 优先级解析用户级全局指令文件：
 //
-//  1. ~/.zephyr/daemon/AGENTS.md
+//  1. ~/.verdor/daemon/AGENTS.md
 //  2. ~/.claude/CLAUDE.md
 //  3. ~/.agents/AGENTS.md
 //
@@ -31,7 +31,7 @@ import (
 func ResolveGlobalInstruction(paths contracts.Paths) (*contracts.InstructionSnapshot, error) {
 	candidates := []instructionCandidate{
 		{
-			source: corev1.InstructionSource_INSTRUCTION_SOURCE_ZEPHYR,
+			source: corev1.InstructionSource_INSTRUCTION_SOURCE_VERDOR,
 			path:   paths.AgentsFile,
 		},
 		{

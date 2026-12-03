@@ -3,17 +3,17 @@ package contracts
 import (
 	"context"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
-// SettingsConfig 映射 ~/.zephyr/daemon/settings.json 的全局配置结构（严格使用 snake_case 键名且不含明文密钥）。
+// SettingsConfig 映射 ~/.verdor/daemon/settings.json 的全局配置结构（严格使用 snake_case 键名且不含明文密钥）。
 type SettingsConfig struct {
 	DefaultProvider      string                        `json:"default_provider,omitempty"`       // 默认选用的模型提供商 ID
 	DefaultModel         string                        `json:"default_model,omitempty"`          // 默认选用的模型 ID；设置时须同时配置 DefaultProvider
 	DefaultThinkingLevel string                        `json:"default_thinking_level,omitempty"` // 默认思考强度级别名称
 	SocketPath           string                        `json:"socket_path,omitempty"`            // 覆盖默认的 Unix 域套接字绝对路径
 	Direct               *DirectConfig                 `json:"direct,omitempty"`                 // 直连 TLS TCP 监听配置
-	Hub                  *HubConfig                    `json:"hub,omitempty"`                    // 零知识 ZephyrHub 中继连接配置
+	Hub                  *HubConfig                    `json:"hub,omitempty"`                    // 零知识 VerdorHub 中继连接配置
 	Harnesses            map[string]HarnessConfigEntry `json:"harnesses,omitempty"`              // 按 snake_case 引擎键名索引的各执行引擎配置
 	McpServers           []McpServerConfig             `json:"mcp_servers,omitempty"`            // 守护进程托管的 MCP 服务器配置列表
 	Plugins              *PluginsConfig                `json:"plugins,omitempty"`                // 插件子系统功能开关与单插件禁用配置
@@ -26,9 +26,9 @@ type DirectConfig struct {
 	CredentialRef string `json:"credential_ref,omitempty"` // 可选凭据引用标识（非明文令牌）
 }
 
-// HubConfig 配置可选的零知识 ZephyrHub 中继服务端接入参数。
+// HubConfig 配置可选的零知识 VerdorHub 中继服务端接入参数。
 type HubConfig struct {
-	Endpoint      string `json:"endpoint,omitempty"`       // ZephyrHub 中继服务端地址
+	Endpoint      string `json:"endpoint,omitempty"`       // VerdorHub 中继服务端地址
 	CredentialRef string `json:"credential_ref,omitempty"` // 可选节点凭据引用标识（非明文凭据）
 }
 
@@ -37,7 +37,7 @@ type HarnessConfigEntry struct {
 	Enabled               bool              `json:"enabled"`                           // 标识该执行引擎是否允许调度使用
 	BinaryPath            string            `json:"binary_path,omitempty"`             // 可选的外部驱动二进制绝对路径覆盖项
 	DefaultPermissionMode string            `json:"default_permission_mode,omitempty"` // 该引擎的默认权限审批模式
-	InjectZephyrAPI       bool              `json:"inject_zephyr_api,omitempty"`       // 是否向引擎注入 Zephyr 托管模型与 API 配置
+	InjectVerdorAPI       bool              `json:"inject_verdor_api,omitempty"`       // 是否向引擎注入 Verdor 托管模型与 API 配置
 	Options               map[string]string `json:"options,omitempty"`                 // 透传给具体执行引擎驱动的扩展键值对选项
 }
 
@@ -52,7 +52,7 @@ type McpServerConfig struct {
 	Enabled   bool              `json:"enabled"`           // 标识该 MCP 服务器是否处于启用状态
 }
 
-// ModelsConfig 映射 ~/.zephyr/daemon/models.json 的模型提供商目录配置（采用 snake_case 键名）。
+// ModelsConfig 映射 ~/.verdor/daemon/models.json 的模型提供商目录配置（采用 snake_case 键名）。
 type ModelsConfig struct {
 	Providers map[string]ModelProviderConfig `json:"providers"` // 按 provider_id 索引的模型提供商配置映射
 }
@@ -91,14 +91,14 @@ type ModelCostEntry struct {
 	CacheWrite float64 `json:"cache_write"` // 缓存写入 Token 每百万美元单价
 }
 
-// AuthConfig 映射 ~/.zephyr/daemon/auth.json 的按域分区凭据配置。
+// AuthConfig 映射 ~/.verdor/daemon/auth.json 的按域分区凭据配置。
 type AuthConfig struct {
-	Relay          *RelayAuthConfig                   `json:"relay,omitempty"`           // ZephyrHub 中继节点凭据分区
+	Relay          *RelayAuthConfig                   `json:"relay,omitempty"`           // VerdorHub 中继节点凭据分区
 	Direct         *DirectAuthConfig                  `json:"direct,omitempty"`          // 直连 TLS TCP 访问令牌分区
 	ModelsProvider map[string]ModelProviderAuthConfig `json:"models_provider,omitempty"` // 按 provider_id 分区存储的模型认证凭据
 }
 
-// RelayAuthConfig 存储用于连接 ZephyrHub 中继的节点凭据。
+// RelayAuthConfig 存储用于连接 VerdorHub 中继的节点凭据。
 type RelayAuthConfig struct {
 	NodeCredential string `json:"node_credential,omitempty"` // 节点认证凭据正文或环境变量表达式
 }
@@ -125,7 +125,7 @@ type SettingsPatch struct {
 	DefaultThinkingLevel *string // 非 nil 时更新默认思考级别
 	DirectListenAddr     *string // 非 nil 时更新直连监听地址
 	DirectEnabled        *bool   // 非 nil 时更新直连开关状态
-	HubEndpoint          *string // 非 nil 时更新 ZephyrHub 中继端点
+	HubEndpoint          *string // 非 nil 时更新 VerdorHub 中继端点
 	SocketPath           *string // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
 }
 
@@ -134,11 +134,11 @@ type HarnessConfigPatch struct {
 	Enabled               *bool             // 非 nil 时更新引擎启用状态
 	BinaryPath            *string           // 非 nil 时更新驱动二进制路径
 	DefaultPermissionMode *string           // 非 nil 时更新默认权限模式
-	InjectZephyrAPI       *bool             // 非 nil 时更新是否注入 Zephyr API 配置
+	InjectVerdorAPI       *bool             // 非 nil 时更新是否注入 Verdor API 配置
 	Options               map[string]string // 非 nil 时整体替换该引擎的扩展选项映射
 }
 
-// ConfigManager 管理 ~/.zephyr/daemon/ 下的本地配置目录、宿主机身份、TLS 证书与全局指令解析。
+// ConfigManager 管理 ~/.verdor/daemon/ 下的本地配置目录、宿主机身份、TLS 证书与全局指令解析。
 type ConfigManager interface {
 	// Paths 返回初始化时解析并冻结的宿主机与配置文件路径布局。
 	Paths() Paths
@@ -146,13 +146,13 @@ type ConfigManager interface {
 	// Identity 加载或原子生成宿主机静态 X25519 身份文件（identity.json）。
 	Identity(ctx context.Context) (*HostIdentity, error)
 
-	// Settings 读取并校验 ~/.zephyr/daemon/settings.json（不存在时返回零值配置）。
+	// Settings 读取并校验 ~/.verdor/daemon/settings.json（不存在时返回零值配置）。
 	Settings(ctx context.Context) (*SettingsConfig, error)
 
-	// Models 读取并校验 ~/.zephyr/daemon/models.json，并保留提供商未知扩展字段至 Extra。
+	// Models 读取并校验 ~/.verdor/daemon/models.json，并保留提供商未知扩展字段至 Extra。
 	Models(ctx context.Context) (*ModelsConfig, error)
 
-	// Auth 读取并校验 ~/.zephyr/daemon/auth.json，强制校验 0600 权限与 snake_case 键名。
+	// Auth 读取并校验 ~/.verdor/daemon/auth.json，强制校验 0600 权限与 snake_case 键名。
 	Auth(ctx context.Context) (*AuthConfig, error)
 
 	// ResolveModelAuth 按 auth.json 优先于 models.json 的规则解析 providerID 的运行时可用凭据。
@@ -161,7 +161,7 @@ type ConfigManager interface {
 	// DirectTLSConfig 加载或生成有效期内（P-256、TLS 1.3）的自签名直连 TLS 服务端配置束。
 	DirectTLSConfig(ctx context.Context) (*DirectTLSBundle, error)
 
-	// ResolveInstruction 按 Zephyr -> Claude -> Agents 优先级解析用户级全局指令快照。
+	// ResolveInstruction 按 Verdor -> Claude -> Agents 优先级解析用户级全局指令快照。
 	ResolveInstruction(ctx context.Context) (*InstructionSnapshot, error)
 
 	// ConfigSummary 构建严格脱敏后的全局配置摘要，绝不携带明文密钥或指令正文。

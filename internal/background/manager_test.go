@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -115,7 +115,7 @@ func TestUserInteractivePtyEchoAndViewportArbitration(t *testing.T) {
 	_, err = mgr.ControlBackground(ctxA, &corev1.ControlBackgroundRequest{
 		TaskId: taskID,
 		Action: &corev1.ControlBackgroundRequest_WritePtyInput{
-			WritePtyInput: &corev1.WritePtyInputAction{Data: []byte("echo hello_zephyr\n")},
+			WritePtyInput: &corev1.WritePtyInputAction{Data: []byte("echo hello_verdor\n")},
 		},
 	})
 	if err != nil {
@@ -131,7 +131,7 @@ func TestUserInteractivePtyEchoAndViewportArbitration(t *testing.T) {
 		case f := <-stream.ch:
 			if out := f.GetPtyOutput(); out != nil {
 				collected.Write(out.GetData())
-				if strings.Contains(collected.String(), "hello_zephyr") {
+				if strings.Contains(collected.String(), "hello_verdor") {
 					gotEcho = true
 				}
 			}

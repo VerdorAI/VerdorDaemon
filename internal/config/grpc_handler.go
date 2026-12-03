@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -23,7 +23,7 @@ import (
 // 测试函数应探测 provider 与可选 modelID 在使用 auth 凭据时的可达性，并返回人类可读的探测结果消息。
 type ProviderConnectionTester func(ctx context.Context, provider contracts.ModelProviderConfig, auth *contracts.ModelProviderAuthConfig, modelID string) (string, error)
 
-// ConfigServiceHandler 实现 zephyr.core.v1.ConfigServiceServer gRPC 服务端接口，
+// ConfigServiceHandler 实现 verdor.core.v1.ConfigServiceServer gRPC 服务端接口，
 // 将配置查询、局部修改、凭据写入、连通性探测与诊断映射到底层 [contracts.ConfigManager]。
 type ConfigServiceHandler struct {
 	corev1.UnimplementedConfigServiceServer // 嵌入 gRPC 未实现桩以保持向前协议兼容
@@ -312,7 +312,7 @@ func (h *ConfigServiceHandler) UpdateHarnessConfig(ctx context.Context, req *cor
 		Enabled:               req.Enabled,
 		BinaryPath:            req.BinaryPath,
 		DefaultPermissionMode: req.DefaultPermissionMode,
-		InjectZephyrAPI:       req.InjectZephyrApi,
+		InjectVerdorAPI:       req.InjectVerdorApi,
 		Options:               req.GetOptions(),
 	}
 	updated, err := h.manager.UpdateHarnessConfig(ctx, req.GetKind(), patch)

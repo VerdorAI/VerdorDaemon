@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
 // ==============================
 // 子进程测试桩入口与通用测试夹具
 // ==============================
 
-const helperEnvMode = "ZEPHYR_TEST_HARNESS_HELPER_MODE" // 指定子进程模拟运行的协议模式（acp 或 agy）
+const helperEnvMode = "VERDOR_TEST_HARNESS_HELPER_MODE" // 指定子进程模拟运行的协议模式（acp 或 agy）
 
 // TestHelperProcess 在受控测试子进程中运行真实 ACP v2 代理（基于 acp-go-sdk）
 // 或模拟支持 `--version`、`acp --stdio` 与 `stream-json` 的 Antigravity (`agy`) CLI。

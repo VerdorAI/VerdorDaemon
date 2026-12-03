@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
 // ==============================
@@ -147,7 +147,7 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 		}
 	}
 
-	// 2. 内置高价值实体提供方（GitHub PR/Issue 与内部 verdor://、zephyr:// 引用）。
+	// 2. 内置高价值实体提供方（GitHub PR/Issue 与内部 verdor:// 引用）。
 	if s.builtin != nil {
 		if builtinResp, matched := s.builtin.Resolve(ctx, rawURL); matched {
 			SanitizeResponse(builtinResp)

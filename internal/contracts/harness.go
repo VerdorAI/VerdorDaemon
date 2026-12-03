@@ -3,7 +3,7 @@ package contracts
 import (
 	"context"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
 // CanonicalEventKind 枚举所有 [HarnessSession] 驱动统一发出的规范化流式事件类型。

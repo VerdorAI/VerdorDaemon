@@ -1,11 +1,11 @@
-// Package transport 实现 ZephyrDaemon 的多监听器 gRPC 传输层，涵盖原子 Unix Domain Socket 接管、强制 TLS 1.3 直连 TCP、常量时间 Bearer 令牌鉴权以及基于 bamboo-base/plugins/grpc/v2 的工作插件装配。
+// Package transport 实现 VerdorDaemon 的多监听器 gRPC 传输层，涵盖原子 Unix Domain Socket 接管、强制 TLS 1.3 直连 TCP、常量时间 Bearer 令牌鉴权以及基于 bamboo-base/plugins/grpc/v2 的工作插件装配。
 //
-// 本包处于进程通信接入边界，负责将 `zephyr.core.v1` 服务集合同时暴露给本机 Unix Domain Socket（UDS）与可选的远端 Direct TLS TCP 端点，
+// 本包处于进程通信接入边界，负责将 `verdor.core.v1` 服务集合同时暴露给本机 Unix Domain Socket（UDS）与可选的远端 Direct TLS TCP 端点，
 // 在保持两类入口注册服务一致性的同时，为不同信任边界施加对应的传输安全与接管保护。
 //
 // # 核心类型与装配入口
 //
-//   - [Services] 与 [RegisterAllServices]：汇总并绑定全套 `zephyr.core.v1` gRPC 服务实现，供本地与直连监听器复用同一份服务视图。
+//   - [Services] 与 [RegisterAllServices]：汇总并绑定全套 `verdor.core.v1` gRPC 服务实现，供本地与直连监听器复用同一份服务视图。
 //   - [DefaultServerOptions]：提供标准化的 gRPC 服务端选项（含 10 秒保活最小间隔及 `PermitWithoutStream` 与 16 MiB 收发消息上限），防止跨重连与 NAT/frp 链路被误断。
 //   - [NewUDSPlugin] 与 [UDSPluginConfig]：构造绑定在 [AtomicUnixListener] 上的 `bamboo-base` `xGrpc` 工作插件（默认键 [PluginKeyUDS]）。
 //   - [NewDirectTLSPlugin] 与 [DirectTLSPluginConfig]：构造绑定在强制 TLS 1.3 TCP 监听器上的 `xGrpc` 工作插件（默认键 [PluginKeyDirectTLS]），自动挂载 [BearerUnaryInterceptor] 与 [BearerStreamInterceptor]。

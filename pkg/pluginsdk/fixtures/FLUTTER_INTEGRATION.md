@@ -1,6 +1,6 @@
 # VerdorMobile（Flutter 三端）插件接入契约指引
 
-> 适用端面：iOS / Android / HarmonyOS NEXT · 契约来源：`zephyr.core.v1.PluginService` & `NoticeService`
+> 适用端面：iOS / Android / HarmonyOS NEXT · 契约来源：`verdor.core.v1.PluginService` & `NoticeService`
 
 ## 核心约束（承接 `spec/0005`）
 
@@ -19,7 +19,7 @@
 ## 生成 Dart gRPC Stub 与 Golden 验证
 
 ```bash
-./flutter_codegen.sh /path/to/VerdorMobile/lib/gen/zephyr/core/v1
+./flutter_codegen.sh /path/to/VerdorMobile/lib/gen/verdor/core/v1
 ```
 
 在 Flutter 单元测试中加载 [`sdui_golden_view.json`](./sdui_golden_view.json)、[`sdui_golden_patches.json`](./sdui_golden_patches.json) 与 [`link_card_golden.json`](./link_card_golden.json)，验证安全白名单表达式求值（零 `eval`）、`ViewPatch` 合并与 `LinkCard` 模板渲染与 Desktop / RustTUI 完全一致。

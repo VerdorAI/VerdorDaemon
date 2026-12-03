@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/harness"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
 // ==============================
@@ -53,7 +53,7 @@ func writePiMockWrapper(t *testing.T, scenario string, traceFile string) string 
 	}
 	dir := t.TempDir()
 	wrapperPath := filepath.Join(dir, "mock-pi")
-	script := fmt.Sprintf("#!/bin/sh\nexport ZEPHYR_PI_HELPER_MODE=%q\nexport ZEPHYR_PI_HELPER_TRACE=%q\nexec %q -test.run=^TestPiHelperProcess$ -- \"$@\"\n",
+	script := fmt.Sprintf("#!/bin/sh\nexport VERDOR_PI_HELPER_MODE=%q\nexport VERDOR_PI_HELPER_TRACE=%q\nexec %q -test.run=^TestPiHelperProcess$ -- \"$@\"\n",
 		scenario, traceFile, os.Args[0])
 	if err := os.WriteFile(wrapperPath, []byte(script), 0o700); err != nil {
 		t.Fatalf("write mock pi wrapper: %v", err)

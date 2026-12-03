@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/background"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/google/uuid"
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/background"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -112,7 +112,7 @@ func runOnceCmd(ctx context.Context, args []string, factory DependencyFactory) e
 	}
 	prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if prompt == "" {
-		return errors.New("usage: zephyr once \"<prompt>\" [--harness <kind>] [--workspace <dir>]")
+		return errors.New("usage: verdor once \"<prompt>\" [--harness <kind>] [--workspace <dir>]")
 	}
 
 	if factory.NewConfig == nil || factory.NewHarnesses == nil {
@@ -236,7 +236,7 @@ func runOnceCmd(ctx context.Context, args []string, factory DependencyFactory) e
 
 func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) error {
 	if len(args) == 0 {
-		return errors.New("usage: zephyr ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]")
+		return errors.New("usage: verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("ctl "+sub, flag.ContinueOnError)
@@ -296,7 +296,7 @@ func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) er
 		defer cancel()
 		hs, err := corev1.NewNodeServiceClient(conn).Handshake(callCtx, &corev1.HandshakeRequest{
 			ClientKind:      "cli",
-			ClientId:        "zephyr-ctl",
+			ClientId:        "verdor-ctl",
 			ProtocolVersion: contracts.ProtocolVersion,
 		})
 		if err != nil {

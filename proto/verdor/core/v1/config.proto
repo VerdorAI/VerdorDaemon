@@ -1,0 +1,208 @@
+syntax = "proto3";
+
+package verdor.core.v1;
+
+import "verdor/core/v1/common.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
+
+// ConfigService manages non-secret settings, model catalog, redacted auth status, MCP and diagnostics.
+service ConfigService {
+  rpc GetConfigSummary(GetConfigSummaryRequest) returns (GetConfigSummaryResponse);
+  rpc UpdateSettings(UpdateSettingsRequest) returns (UpdateSettingsResponse);
+  rpc UpsertModelProvider(UpsertModelProviderRequest) returns (UpsertModelProviderResponse);
+  rpc SetProviderAuth(SetProviderAuthRequest) returns (SetProviderAuthResponse);
+  rpc DeleteProviderAuth(DeleteProviderAuthRequest) returns (DeleteProviderAuthResponse);
+  rpc TestProviderConnection(TestProviderConnectionRequest) returns (TestProviderConnectionResponse);
+  rpc ListMcpServers(ListMcpServersRequest) returns (ListMcpServersResponse);
+  rpc UpdateHarnessConfig(UpdateHarnessConfigRequest) returns (UpdateHarnessConfigResponse);
+  rpc GetIdentity(GetIdentityRequest) returns (GetIdentityResponse);
+  rpc GetDiagnostics(GetDiagnosticsRequest) returns (GetDiagnosticsResponse);
+}
+
+message ModelCostConfig {
+  double input = 1;
+  double output = 2;
+  double cache_read = 3;
+  double cache_write = 4;
+}
+
+message ModelDefinition {
+  string id = 1;
+  string name = 2;
+  bool reasoning = 3;
+  repeated string input = 4;
+  uint64 context_window = 5;
+  uint64 max_tokens = 6;
+  ModelCostConfig cost = 7;
+  string api = 8;
+  string base_url = 9;
+}
+
+// ModelProviderSummary never exposes plaintext secrets or tokens.
+message ModelProviderSummary {
+  string provider_id = 1;
+  string base_url = 2;
+  string api = 3;
+  bool auth_configured = 4;
+  string auth_type = 5;
+  int64 auth_expires_unix_ms = 6;
+  repeated ModelDefinition models = 7;
+}
+
+message HarnessConfigSummary {
+  HarnessKind kind = 1;
+  bool enabled = 2;
+  string binary_path = 3;
+  string default_permission_mode = 4;
+  bool inject_verdor_api = 5;
+  map<string, string> options = 6;
+}
+
+message GetConfigSummaryRequest {}
+
+// GetConfigSummaryResponse strictly redacts all credentials and secrets.
+message GetConfigSummaryResponse {
+  string default_provider = 1;
+  string default_model = 2;
+  string default_thinking_level = 3;
+  string direct_listen_addr = 4;
+  bool direct_enabled = 5;
+  string direct_cert_sha256 = 6;
+  bool direct_auth_configured = 7;
+  string hub_endpoint = 8;
+  bool hub_auth_configured = 9;
+  string socket_path = 10;
+  repeated ModelProviderSummary providers = 11;
+  repeated HarnessConfigSummary harnesses = 12;
+  InstructionSnapshotMeta global_instruction = 13;
+}
+
+message UpdateSettingsRequest {
+  optional string default_provider = 1;
+  optional string default_model = 2;
+  optional string default_thinking_level = 3;
+  optional string direct_listen_addr = 4;
+  optional bool direct_enabled = 5;
+  optional string hub_endpoint = 6;
+  optional string socket_path = 7;
+}
+
+message UpdateSettingsResponse {
+  GetConfigSummaryResponse summary = 1;
+}
+
+message UpsertModelProviderRequest {
+  string provider_id = 1;
+  string base_url = 2;
+  string api = 3;
+  map<string, string> headers = 4;
+  repeated ModelDefinition models = 5;
+}
+
+message UpsertModelProviderResponse {
+  ModelProviderSummary provider = 1;
+}
+
+message ApiKeyAuthInput {
+  string api_key = 1;
+}
+
+message OAuthAuthInput {
+  string access_token = 1;
+  string refresh_token = 2;
+  int64 expires_unix_ms = 3;
+  map<string, string> extra = 4;
+}
+
+message SetProviderAuthRequest {
+  string provider_id = 1;
+  oneof auth {
+    ApiKeyAuthInput api_key = 10;
+    OAuthAuthInput oauth = 11;
+  }
+}
+
+message SetProviderAuthResponse {
+  string provider_id = 1;
+  bool auth_configured = 2;
+  string auth_type = 3;
+  int64 auth_expires_unix_ms = 4;
+}
+
+message DeleteProviderAuthRequest {
+  string provider_id = 1;
+}
+
+message DeleteProviderAuthResponse {
+  bool deleted = 1;
+}
+
+message TestProviderConnectionRequest {
+  string provider_id = 1;
+  string model_id = 2;
+}
+
+message TestProviderConnectionResponse {
+  bool ok = 1;
+  int64 latency_ms = 2;
+  string message = 3;
+}
+
+message McpServerSummary {
+  string name = 1;
+  string transport = 2;
+  string target = 3;
+  bool connected = 4;
+  uint32 tool_count = 5;
+  string last_error = 6;
+}
+
+message ListMcpServersRequest {}
+
+message ListMcpServersResponse {
+  repeated McpServerSummary servers = 1;
+}
+
+message UpdateHarnessConfigRequest {
+  HarnessKind kind = 1;
+  optional bool enabled = 2;
+  optional string binary_path = 3;
+  optional string default_permission_mode = 4;
+  optional bool inject_verdor_api = 5;
+  map<string, string> options = 6;
+}
+
+message UpdateHarnessConfigResponse {
+  HarnessConfigSummary harness = 1;
+}
+
+message GetIdentityRequest {}
+
+message GetIdentityResponse {
+  string daemon_id = 1;
+  string host_hash = 2;
+  string hostname = 3;
+  string static_public_key_hex = 4;
+  string static_public_key_fingerprint = 5;
+  string direct_cert_sha256 = 6;
+}
+
+message DiagnosticCheck {
+  string name = 1;
+  string status = 2;
+  string message = 3;
+}
+
+message GetDiagnosticsRequest {}
+
+message GetDiagnosticsResponse {
+  string daemon_dir = 1;
+  string socket_path = 2;
+  string database_path = 3;
+  bool database_ok = 4;
+  InstructionSource instruction_source = 5;
+  string instruction_path = 6;
+  string instruction_error = 7;
+  repeated DiagnosticCheck checks = 8;
+}

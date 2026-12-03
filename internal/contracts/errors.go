@@ -20,9 +20,9 @@ var (
 // 标准 gRPC 入站元数据键名，遵循设计规范中的客户端鉴权与身份透传约定。
 const (
 	MetadataAuthorization = "authorization"        // 携带直连 Bearer 令牌的授权头键名。
-	MetadataClientKind    = "x-zephyr-client-kind" // 标识调用方客户端类型的元数据键名（如 cli 或 desktop）。
-	MetadataClientID      = "x-zephyr-client-id"   // 标识调用方客户端实例的唯一元数据键名。
+	MetadataClientKind    = "x-verdor-client-kind" // 标识调用方客户端类型的元数据键名（如 cli 或 desktop）。
+	MetadataClientID      = "x-verdor-client-id"   // 标识调用方客户端实例的唯一元数据键名。
 )
 
-// ProtocolVersion 是当前 zephyr.core.v1 线协议的受支持版本号。
+// ProtocolVersion 是当前 verdor.core.v1 线协议的受支持版本号。
 const ProtocolVersion uint32 = 1

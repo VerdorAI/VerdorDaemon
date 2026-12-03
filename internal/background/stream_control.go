@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/charmbracelet/x/xpty"
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -168,7 +168,7 @@ func (m *BackgroundManager) WatchBackground(req *corev1.WatchBackgroundRequest, 
 //
 // 视口尺寸仲裁遵循以下规则：
 //
-//   - ClaimViewport：要求请求上下文包含非空 x-zephyr-client-id，将其设为新视口所有者，
+//   - ClaimViewport：要求请求上下文包含非空 x-verdor-client-id，将其设为新视口所有者，
 //     若同时提供正值行列数且任务处于运行态则同步调整 PTY 尺寸。
 //   - ResizePty：仅允许当前视口所有者（或在尚未存在所有者时自动认领的客户端）调整尺寸；
 //     非所有者调用时返回 Ok=false 且不修改终端尺寸。
@@ -205,7 +205,7 @@ func (m *BackgroundManager) ControlBackground(ctx context.Context, req *corev1.C
 
 	case *corev1.ControlBackgroundRequest_ClaimViewport:
 		if clientID == "" {
-			return nil, status.Error(codes.InvalidArgument, "x-zephyr-client-id metadata is required to claim viewport")
+			return nil, status.Error(codes.InvalidArgument, "x-verdor-client-id metadata is required to claim viewport")
 		}
 		cols := act.ClaimViewport.GetCols()
 		rows := act.ClaimViewport.GetRows()

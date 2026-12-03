@@ -1,4 +1,4 @@
-// Package external 实现 ZephyrDaemon 对接外部 CLI 与 Agent 运行时的标准 [harness.Driver] 适配器集合。
+// Package external 实现 VerdorDaemon 对接外部 CLI 与 Agent 运行时的标准 [harness.Driver] 适配器集合。
 //
 // 本包位于外部执行引擎适配层，向下封装异构子进程的命令行装配、标准流协议编解码、权限仲裁与资源回收，
 // 向上统一实现 [harness.Driver] 与 [contracts.HarnessSession] 契约，由宿主入口注册至 [harness.Registry]。
@@ -16,7 +16,7 @@
 //     通过无大小上限的 `bufio.Reader.ReadBytes('\n')` 防止长输出帧被截断；
 //   - [PiDriver]（[NewPiDriver]）：Pi 编码代理适配器（`pi --mode rpc`），通过双向 JSONL RPC 控制会话回合，
 //     支持 `steer`、`follow_up`、`abort` 与基于 `extension_ui_request` 的交互式审批；
-//     强制使用隔离的 `--session-dir`，并支持通过 `isolate_agent_dir` 或 `InjectZephyrAPI` 隔离 `PI_CODING_AGENT_DIR`。
+//     强制使用隔离的 `--session-dir`，并支持通过 `isolate_agent_dir` 或 `InjectVerdorAPI` 隔离 `PI_CODING_AGENT_DIR`。
 //
 // # 典型用法
 //

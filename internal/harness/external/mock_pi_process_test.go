@@ -25,11 +25,11 @@ type piMockTraceRecord struct {
 
 // TestPiHelperProcess 在子进程中充当真实的 Pi JSONL RPC 协议服务端以支撑端到端测试。
 func TestPiHelperProcess(t *testing.T) {
-	mode := os.Getenv("ZEPHYR_PI_HELPER_MODE")
+	mode := os.Getenv("VERDOR_PI_HELPER_MODE")
 	if mode == "" {
 		return
 	}
-	tracePath := os.Getenv("ZEPHYR_PI_HELPER_TRACE")
+	tracePath := os.Getenv("VERDOR_PI_HELPER_TRACE")
 
 	// 提取 `--` 之后传递的真实 CLI 参数。
 	var cliArgs []string

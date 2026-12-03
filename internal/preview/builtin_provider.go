@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
 // ==============================
@@ -19,8 +19,8 @@ import (
 // 当外部抓取成功且返回有效卡片时返回 (card, true)；否则调用方回退保留内置结构化卡片。
 type BuiltinEnricher func(ctx context.Context, canonicalURL string) (*corev1.LinkCard, bool)
 
-// BuiltinProvider 无需第三方插件即可将高价值内置实体（GitHub PR/Issue、内部 verdor:// 与
-// zephyr:// 会话/产物引用）解析为结构化 [corev1.LinkCard]。
+// BuiltinProvider 无需第三方插件即可将高价值内置实体（GitHub PR/Issue 与内部 verdor://
+// 会话/产物引用）解析为结构化 [corev1.LinkCard]。
 type BuiltinProvider struct {
 	enrich BuiltinEnricher // 可选的网页元数据补充回调（受 2 秒超时保护）
 }
@@ -32,8 +32,8 @@ func NewBuiltinProvider(enrich BuiltinEnricher) *BuiltinProvider {
 
 // Resolve 尝试使用内置实体规则匹配并解析 rawURL；第二个返回值指示 rawURL 是否命中内置模式。
 //
-// 当前支持的模式包括：`verdor://session/<id>`、`verdor://artifact/<id>`、`zephyr://session/<id>`、
-// `zephyr://artifact/<id>` 以及标准端口上的 `github.com/<owner>/<repo>/pull|issues/<num>`。
+// 当前支持的模式包括：`verdor://session/<id>`、`verdor://artifact/<id>`
+// 以及标准端口上的 `github.com/<owner>/<repo>/pull|issues/<num>`。
 func (p *BuiltinProvider) Resolve(ctx context.Context, rawURL string) (*corev1.PreviewLinkResponse, bool) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" || len(rawURL) > MaxPreviewURLLength {
@@ -47,7 +47,7 @@ func (p *BuiltinProvider) Resolve(ctx context.Context, rawURL string) (*corev1.P
 
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
-	case "verdor", "zephyr":
+	case "verdor":
 		return p.resolveInternalRef(u, rawURL)
 	case "http", "https":
 		return p.resolveGitHubRef(ctx, u)

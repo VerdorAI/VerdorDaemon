@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 func initTempGitRepo(t *testing.T) string {
@@ -23,10 +23,10 @@ func initTempGitRepo(t *testing.T) string {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
 		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Zephyr Test",
-			"GIT_AUTHOR_EMAIL=test@zephyr.local",
-			"GIT_COMMITTER_NAME=Zephyr Test",
-			"GIT_COMMITTER_EMAIL=test@zephyr.local",
+			"GIT_AUTHOR_NAME=Verdor Test",
+			"GIT_AUTHOR_EMAIL=test@verdor.local",
+			"GIT_COMMITTER_NAME=Verdor Test",
+			"GIT_COMMITTER_EMAIL=test@verdor.local",
 		)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
@@ -196,7 +196,7 @@ func TestListSkillsAndWorkspaceGRPCHandler(t *testing.T) {
 
 	// 创建用户级与项目级 SKILL.md 文件。
 	userSkill := filepath.Join(daemonDir, "skills", "code-review", "SKILL.md")
-	projSkill := filepath.Join(repo, ".zephyr", "skills", "deploy-check", "SKILL.md")
+	projSkill := filepath.Join(repo, ".verdor", "skills", "deploy-check", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(userSkill), 0o700); err != nil {
 		t.Fatal(err)
 	}

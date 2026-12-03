@@ -11,15 +11,15 @@ import (
 	"syscall"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
 // 导出配置管理器、构造函数与汇总诊断方法
 // ==============================
 
-// Manager 管理 ~/.zephyr/daemon/ 下的本地配置文件、宿主机身份、直连 TLS 证书与全局指令解析，
+// Manager 管理 ~/.verdor/daemon/ 下的本地配置文件、宿主机身份、直连 TLS 证书与全局指令解析，
 // 实现 [contracts.ConfigManager] 契约并通过进程内互斥锁与跨进程 flock 保障并发读写安全。
 type Manager struct {
 	paths              contracts.Paths  // 构造时解析并冻结的全局与宿主机路径布局
@@ -31,8 +31,8 @@ type Manager struct {
 	configMu sync.Mutex // 进程内互斥锁，与跨进程 .config.lock flock 配合串行化配置访问
 }
 
-// NewManager 解析配置目录布局，按 0700 权限初始化 ~/.zephyr/daemon/ 与宿主机目录
-// （刻意不创建 AGENTS.md 或 ~/.zephyr/desktop/），并返回就绪的 [Manager] 实例。
+// NewManager 解析配置目录布局，按 0700 权限初始化 ~/.verdor/daemon/ 与宿主机目录
+// （刻意不创建 AGENTS.md 或 ~/.verdor/desktop/），并返回就绪的 [Manager] 实例。
 func NewManager(opts ...Option) (*Manager, error) {
 	cfg := applyOptions(opts)
 	paths, hostname, fp, err := resolvePathsWithMeta(cfg)
@@ -412,7 +412,7 @@ func harnessEntryToProto(kind corev1.HarnessKind, entry contracts.HarnessConfigE
 		Enabled:               entry.Enabled,
 		BinaryPath:            entry.BinaryPath,
 		DefaultPermissionMode: entry.DefaultPermissionMode,
-		InjectZephyrApi:       entry.InjectZephyrAPI,
+		InjectVerdorApi:       entry.InjectVerdorAPI,
 		Options:               opts,
 	}
 }

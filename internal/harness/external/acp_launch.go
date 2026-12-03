@@ -12,10 +12,10 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/harness"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
 // ==============================
@@ -41,7 +41,7 @@ type ACPLaunchConfig struct {
 	Effort            string             // 握手成功后尝试通过配置项应用的推理深度等级
 	AdditionalDirs    []string           // 当代理支持时透传的附加工作区目录列表
 	SystemPrompt      string             // 当代理支持时按追加模式注入的系统提示词正文
-	ClientName        string             // ACP initialize 请求声明的客户端名称；为空时默认 `"zephyr-daemon"`
+	ClientName        string             // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
 	ClientVersion     string             // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
 }
 
@@ -175,7 +175,7 @@ func OpenACPSession(
 
 	clientName := cfg.ClientName
 	if clientName == "" {
-		clientName = "zephyr-daemon"
+		clientName = "verdor-daemon"
 	}
 	clientVersion := cfg.ClientVersion
 	if clientVersion == "" {

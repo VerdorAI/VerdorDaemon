@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/config"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 func ExampleManager() {
-	home, err := os.MkdirTemp("", "zephyr-config-example-*")
+	home, err := os.MkdirTemp("", "verdor-config-example-*")
 	if err != nil {
 		fmt.Println("mkdir temp failed:", err)
 		return

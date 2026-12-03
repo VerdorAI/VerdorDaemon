@@ -3,33 +3,31 @@ package contracts
 import (
 	"crypto/tls"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
-// Paths 描述按用户家目录与宿主机哈希解析完成的 ~/.zephyr/daemon/ 绝对路径布局。
+// Paths 描述按用户家目录与宿主机哈希解析完成的 ~/.verdor/daemon/ 绝对路径布局。
 type Paths struct {
-	HomeDir             string // 解析并规范化后的用户家目录绝对路径
-	RootDir             string // Zephyr 根配置目录，通常为 ~/.zephyr
-	DaemonDir           string // 守护进程配置根目录，通常为 ~/.zephyr/daemon
-	HostDir             string // 当前宿主机隔离目录，通常为 ~/.zephyr/daemon/hosts/<hosthash>
-	StateDir            string // 宿主机运行状态目录，通常为 ~/.zephyr/daemon/hosts/<hosthash>/state
-	LogsDir             string // 宿主机日志目录，通常为 ~/.zephyr/daemon/hosts/<hosthash>/logs
-	ModelsFile          string // 模型目录配置文件路径，通常为 ~/.zephyr/daemon/models.json
-	AuthFile            string // 分区凭据文件绝对路径，通常为 ~/.zephyr/daemon/auth.json
-	SettingsFile        string // 全局设置文件绝对路径，通常为 ~/.zephyr/daemon/settings.json
-	DatabaseFile        string // SQLite 持久化数据库文件路径，通常为 ~/.zephyr/daemon/database.sqlite3
-	AgentsFile          string // Zephyr 优先全局指令文件路径，通常为 ~/.zephyr/daemon/AGENTS.md
-	DefaultSocketPath   string // 默认 Unix 域套接字路径，通常为 ~/.zephyr/daemon/d-<hosthash>.sock
-	IdentityFile        string // 宿主机静态身份文件绝对路径，通常为 ~/.zephyr/daemon/hosts/<hosthash>/identity.json
-	LockFile            string // 宿主机单实例互斥锁文件路径，通常为 ~/.zephyr/daemon/hosts/<hosthash>/daemon.lock
-	EndpointFile        string // 守护进程活跃端点发布文件路径，通常为 ~/.zephyr/daemon/hosts/<hosthash>/endpoint.json
-	DirectCertFile      string // 直连 TLS 自签名公钥证书路径，通常为 ~/.zephyr/daemon/hosts/<hosthash>/direct-cert.pem
-	DirectKeyFile       string // 直连 TLS 自签名私钥文件路径，通常为 ~/.zephyr/daemon/hosts/<hosthash>/direct-key.pem
-	PluginsDir          string // Zephyr 用户级插件发现目录，通常为 ~/.zephyr/daemon/plugins
-	PluginDataDir       string // Zephyr 插件隔离数据目录，通常为 ~/.zephyr/daemon/plugin-data
-	VerdorPluginsDir    string // Verdor 体系共享用户级插件发现目录，通常为 ~/.verdor/daemon/plugins
-	VerdorPluginDataDir string // Verdor 体系共享插件隔离数据目录，通常为 ~/.verdor/daemon/plugin-data
-	HostHash            string // 机器标识 SHA-256 摘要的 16 字符小写十六进制前缀
+	HomeDir           string // 解析并规范化后的用户家目录绝对路径
+	RootDir           string // Verdor 根配置目录，通常为 ~/.verdor
+	DaemonDir         string // 守护进程配置根目录，通常为 ~/.verdor/daemon
+	HostDir           string // 当前宿主机隔离目录，通常为 ~/.verdor/daemon/hosts/<hosthash>
+	StateDir          string // 宿主机运行状态目录，通常为 ~/.verdor/daemon/hosts/<hosthash>/state
+	LogsDir           string // 宿主机日志目录，通常为 ~/.verdor/daemon/hosts/<hosthash>/logs
+	ModelsFile        string // 模型目录配置文件路径，通常为 ~/.verdor/daemon/models.json
+	AuthFile          string // 分区凭据文件绝对路径，通常为 ~/.verdor/daemon/auth.json
+	SettingsFile      string // 全局设置文件绝对路径，通常为 ~/.verdor/daemon/settings.json
+	DatabaseFile      string // SQLite 持久化数据库文件路径，通常为 ~/.verdor/daemon/database.sqlite3
+	AgentsFile        string // Verdor 优先全局指令文件路径，通常为 ~/.verdor/daemon/AGENTS.md
+	DefaultSocketPath string // 默认 Unix 域套接字路径，通常为 ~/.verdor/daemon/d-<hosthash>.sock
+	IdentityFile      string // 宿主机静态身份文件绝对路径，通常为 ~/.verdor/daemon/hosts/<hosthash>/identity.json
+	LockFile          string // 宿主机单实例互斥锁文件路径，通常为 ~/.verdor/daemon/hosts/<hosthash>/daemon.lock
+	EndpointFile      string // 守护进程活跃端点发布文件路径，通常为 ~/.verdor/daemon/hosts/<hosthash>/endpoint.json
+	DirectCertFile    string // 直连 TLS 自签名公钥证书路径，通常为 ~/.verdor/daemon/hosts/<hosthash>/direct-cert.pem
+	DirectKeyFile     string // 直连 TLS 自签名私钥文件路径，通常为 ~/.verdor/daemon/hosts/<hosthash>/direct-key.pem
+	PluginsDir        string // Verdor 用户级插件发现目录，通常为 ~/.verdor/daemon/plugins
+	PluginDataDir     string // Verdor 插件隔离数据目录，通常为 ~/.verdor/daemon/plugin-data
+	HostHash          string // 机器标识 SHA-256 摘要的 16 字符小写十六进制前缀
 }
 
 // HostIdentity 记录并持久化在 daemon/hosts/<hosthash>/identity.json 中的宿主机静态身份与 X25519 密钥对。
@@ -58,7 +56,7 @@ type EndpointRecord struct {
 
 // InstructionSnapshot 保存按固定优先级解析得到的用户级全局指令文件快照。
 type InstructionSnapshot struct {
-	Source   corev1.InstructionSource `json:"source"`            // 命中的指令来源枚举（如 ZEPHYR、CLAUDE、AGENTS 或 NONE）
+	Source   corev1.InstructionSource `json:"source"`            // 命中的指令来源枚举（如 VERDOR、CLAUDE、AGENTS 或 NONE）
 	Path     string                   `json:"path"`              // 命中指令文件的绝对路径；未命中时为空
 	Content  string                   `json:"content,omitempty"` // 指令文件 UTF-8 原文内容；脱敏摘要场景下不对外输出
 	SHA256   string                   `json:"sha256"`            // 指令内容的 SHA-256 小写十六进制摘要

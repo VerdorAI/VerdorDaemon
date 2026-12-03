@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/harness"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
 // ==============================
@@ -324,9 +324,9 @@ func resolvePiDaemonDir(cfgMgr contracts.ConfigManager) string {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".zephyr", "daemon")
+		return filepath.Join(home, ".verdor", "daemon")
 	}
-	return filepath.Join(os.TempDir(), "zephyr-daemon")
+	return filepath.Join(os.TempDir(), "verdor-daemon")
 }
 
 func resolvePiSessionDir(daemonDir string, cfg *contracts.HarnessConfigEntry, opts contracts.OpenSessionOptions) string {
@@ -371,7 +371,7 @@ func buildPiArgs(sessionDir string, opts contracts.OpenSessionOptions, cfg *cont
 
 func buildPiEnv(daemonDir string, opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry) ([]string, error) {
 	env := os.Environ()
-	isolate := piOptionBool("isolate_agent_dir", opts, cfg) || (cfg != nil && cfg.InjectZephyrAPI)
+	isolate := piOptionBool("isolate_agent_dir", opts, cfg) || (cfg != nil && cfg.InjectVerdorAPI)
 	if isolate {
 		agentDir := filepath.Join(daemonDir, "harnesses", "pi", "agent")
 		if err := os.MkdirAll(agentDir, 0o700); err != nil {

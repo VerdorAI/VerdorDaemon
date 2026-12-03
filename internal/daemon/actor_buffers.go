@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/google/uuid"
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 )
 
 // 会话 Actor 的命令幂等窗口、内存帧环形缓冲、订阅通道容量及心跳间隔常量。

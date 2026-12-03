@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -16,8 +16,8 @@ import (
 
 // ClientIdentity 保存从 gRPC 入站请求元数据中解析出的调用方客户端身份信息。
 type ClientIdentity struct {
-	Kind string // 客户端类型标识（对应 x-zephyr-client-kind 请求头）
-	ID   string // 客户端实例唯一标识（对应 x-zephyr-client-id 请求头）
+	Kind string // 客户端类型标识（对应 x-verdor-client-kind 请求头）
+	ID   string // 客户端实例唯一标识（对应 x-verdor-client-id 请求头）
 }
 
 // ExtractClientIdentity 从入站上下文 ctx 的 gRPC 元数据中提取客户端类型与客户端 ID。

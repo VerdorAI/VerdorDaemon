@@ -9,15 +9,15 @@ import (
 	"path/filepath"
 	"strings"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
 // 导出设置与执行引擎配置读写方法
 // ==============================
 
-// Settings 读取并校验 ~/.zephyr/daemon/settings.json；文件不存在时返回空结构体。
+// Settings 读取并校验 ~/.verdor/daemon/settings.json；文件不存在时返回空结构体。
 // 若文件为符号链接、存在 camelCase 键名或配置结构违反约束，则返回 [contracts.ErrConfigInvalid]。
 func (m *Manager) Settings(_ context.Context) (*contracts.SettingsConfig, error) {
 	unlock, err := m.lockConfig()
@@ -122,8 +122,8 @@ func (m *Manager) UpdateHarnessConfig(_ context.Context, kind corev1.HarnessKind
 	if patch.DefaultPermissionMode != nil {
 		entry.DefaultPermissionMode = strings.TrimSpace(*patch.DefaultPermissionMode)
 	}
-	if patch.InjectZephyrAPI != nil {
-		entry.InjectZephyrAPI = *patch.InjectZephyrAPI
+	if patch.InjectVerdorAPI != nil {
+		entry.InjectVerdorAPI = *patch.InjectVerdorAPI
 	}
 	if patch.Options != nil {
 		copied := make(map[string]string, len(patch.Options))

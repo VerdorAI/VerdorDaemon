@@ -8,14 +8,14 @@ import (
 	"os"
 	"strings"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
 // 导出模型目录配置读写方法
 // ==============================
 
-// Models 读取并校验 ~/.zephyr/daemon/models.json；文件不存在时返回空映射容器。
+// Models 读取并校验 ~/.verdor/daemon/models.json；文件不存在时返回空映射容器。
 // 解析过程会严格拒绝受控区域内的 camelCase 键名，同时将各提供商未知字段保留至
 // [contracts.ModelProviderConfig.Extra] 以便无损往返写回。
 func (m *Manager) Models(_ context.Context) (*contracts.ModelsConfig, error) {

@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/google/uuid"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
 )
 
 // ==============================

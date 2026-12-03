@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/harness"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/harness/external"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/external"
 )
 
 func TestACPSessionFullLifecycleAllowAndDeny(t *testing.T) {
@@ -92,7 +92,7 @@ func TestACPSessionFullLifecycleAllowAndDeny(t *testing.T) {
 			gotToolStarted = true
 		}
 	}
-	if gotThinking.String() != "analyzing request" || gotText.String() != "hello zephyr" || !gotToolStarted {
+	if gotThinking.String() != "analyzing request" || gotText.String() != "hello verdor" || !gotToolStarted {
 		t.Fatalf("missing streamed events: thinking=%q text=%q toolStarted=%v", gotThinking.String(), gotText.String(), gotToolStarted)
 	}
 

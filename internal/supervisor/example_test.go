@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os/exec"
 
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
 func ExampleNewProcessSupervisor() {
@@ -19,7 +19,7 @@ func ExampleNewProcessSupervisor() {
 }
 
 func ExampleConfigureCommand() {
-	cmd := exec.Command("echo", "zephyr")
+	cmd := exec.Command("echo", "verdor")
 	supervisor.ConfigureCommand(cmd, false)
 	fmt.Println("configured:", cmd.SysProcAttr != nil)
 	// Output:

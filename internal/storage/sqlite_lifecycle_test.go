@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/internal/contracts"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
@@ -49,8 +49,8 @@ func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 		},
 		ExternalSessionID: "ext-1",
 		Instruction: contracts.InstructionSnapshot{
-			Source:   corev1.InstructionSource_INSTRUCTION_SOURCE_ZEPHYR,
-			Path:     "/home/u/.zephyr/daemon/AGENTS.md",
+			Source:   corev1.InstructionSource_INSTRUCTION_SOURCE_VERDOR,
+			Path:     "/home/u/.verdor/daemon/AGENTS.md",
 			Content:  "Always write clean Go code.",
 			SHA256:   "deadbeef",
 			ByteSize: 27,
@@ -174,7 +174,7 @@ func TestSQLiteStoreLifecycleWALAndRestartRecovery(t *testing.T) {
 	if snap.LatestSeq != 2 || snap.Session.TurnStatus != corev1.TurnStatus_TURN_STATUS_COMPLETED {
 		t.Fatalf("unexpected restored session state: seq=%d status=%v", snap.LatestSeq, snap.Session.TurnStatus)
 	}
-	if snap.Session.Instruction.Content != "Always write clean Go code." || snap.Session.Instruction.Source != corev1.InstructionSource_INSTRUCTION_SOURCE_ZEPHYR {
+	if snap.Session.Instruction.Content != "Always write clean Go code." || snap.Session.Instruction.Source != corev1.InstructionSource_INSTRUCTION_SOURCE_VERDOR {
 		t.Fatalf("instruction snapshot not restored: %+v", snap.Session.Instruction)
 	}
 	if snap.Session.Usage.InputTokens != 1000 || snap.Session.Usage.OutputTokens != 250 || snap.Session.UndoCount != 2 {

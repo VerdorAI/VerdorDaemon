@@ -4,13 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
-	pluginv1 "github.com/zephyr-agentic/ZephyrDaemon/gen/verdor/plugin/v1"
-	corev1 "github.com/zephyr-agentic/ZephyrDaemon/gen/zephyr/core/v1"
-	"github.com/zephyr-agentic/ZephyrDaemon/pkg/pluginsdk"
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -50,25 +49,16 @@ func (b *Broker) resolveGlobalDirs() []string {
 	if b.cfg.ConfigManager == nil {
 		return nil
 	}
-	p := b.cfg.ConfigManager.Paths()
-	var dirs []string
-	for _, candidate := range []string{p.VerdorPluginsDir, p.PluginsDir} {
-		if strings.TrimSpace(candidate) != "" && !slices.Contains(dirs, candidate) {
-			dirs = append(dirs, candidate)
-		}
+	if dir := strings.TrimSpace(b.cfg.ConfigManager.Paths().PluginsDir); dir != "" {
+		return []string{dir}
 	}
-	return dirs
+	return nil
 }
 
 func (b *Broker) resolveDataDir(pluginID string) string {
 	base := strings.TrimSpace(b.cfg.PluginDataDir)
 	if base == "" && b.cfg.ConfigManager != nil {
-		p := b.cfg.ConfigManager.Paths()
-		if p.VerdorPluginDataDir != "" {
-			base = p.VerdorPluginDataDir
-		} else {
-			base = p.PluginDataDir
-		}
+		base = strings.TrimSpace(b.cfg.ConfigManager.Paths().PluginDataDir)
 	}
 	if base == "" {
 		base = filepath.Join(os.TempDir(), "verdor-plugin-data")
@@ -103,7 +93,7 @@ func (b *Broker) discover(ctx context.Context, workspaceRoot string) (bool, []*d
 	}
 	b.mu.RUnlock()
 
-	// 2. 全局插件目录（~/.verdor/daemon/plugins/ 与 ~/.zephyr/daemon/plugins/）。
+	// 2. 全局插件目录（~/.verdor/daemon/plugins/）。
 	for _, globalDir := range b.resolveGlobalDirs() {
 		entries, err := os.ReadDir(globalDir)
 		if err != nil {
