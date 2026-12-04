@@ -27,7 +27,8 @@ import (
 //   - `request_project_mount` 直接复用既有 [DaemonCorePool.ExecuteProjectMountTool] 审批闭环；
 //   - 声明 `RequiresApproval == true` 的插件工具统一经 [ApprovalBroker] 挂起人工审批后再执行。
 type DaemonMCPToolAdapter struct {
-	pool *DaemonCorePool
+	pool     *DaemonCorePool
+	tagTools contracts.MCPToolRouter // 可选内建会话标签工具路由器（由装配层注入，跨层零反向依赖）
 }
 
 var _ contracts.MCPToolProvider = (*DaemonMCPToolAdapter)(nil)
@@ -37,6 +38,15 @@ var _ contracts.MCPToolRouter = (*DaemonMCPToolAdapter)(nil)
 // NewDaemonMCPToolAdapter 创建绑定 pool 的 [DaemonMCPToolAdapter] 实例。
 func NewDaemonMCPToolAdapter(pool *DaemonCorePool) *DaemonMCPToolAdapter {
 	return &DaemonMCPToolAdapter{pool: pool}
+}
+
+// SetTagToolRouter 绑定内建会话标签工具路由器（如 `mcpbridge.TagToolProvider`），
+// 使仅接入 [DaemonMCPToolAdapter] 的调用方亦可发现与执行 `verdor_manage_session_tags`。
+func (a *DaemonMCPToolAdapter) SetTagToolRouter(router contracts.MCPToolRouter) {
+	if a == nil {
+		return
+	}
+	a.tagTools = router
 }
 
 // ListTools 列举指定已鉴权 sessionID 可见的内置挂载工具与已授权插件 AI 工具。
@@ -78,6 +88,12 @@ func (a *DaemonMCPToolAdapter) ListTools(ctx context.Context, sessionID string) 
 	// 暴露单层 SubSession 编排工具定义，由 MCPBridge.SetToolFilter(pool.MCPToolFilter()) 按会话深度裁剪，
 	// 同时在 CallTool 入口执行服务端二次深度校验（双重防线）。
 	defs = append(defs, BuiltinSubSessionMCPToolDefs()...)
+
+	if a.tagTools != nil {
+		if tagDefs, tagErr := a.tagTools.ListTools(ctx, sessionID); tagErr == nil && len(tagDefs) > 0 {
+			defs = append(defs, tagDefs...)
+		}
+	}
 
 	if pluginRT := a.pool.pluginRuntime(); pluginRT != nil {
 		pluginTools, listErr := pluginRT.ListAITools(ctx, workspaceRoot)
@@ -172,6 +188,10 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}
 		return contracts.MCPToolCallResult{Content: out}, nil
+	case "verdor_manage_session_tags":
+		if a.tagTools != nil {
+			return a.tagTools.CallTool(ctx, req)
+		}
 	}
 
 	if strings.HasPrefix(toolName, "plugin__") {

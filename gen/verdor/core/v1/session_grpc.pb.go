@@ -19,13 +19,17 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	SessionService_CreateSession_FullMethodName       = "/verdor.core.v1.SessionService/CreateSession"
-	SessionService_CreateSessionStream_FullMethodName = "/verdor.core.v1.SessionService/CreateSessionStream"
-	SessionService_ListSessions_FullMethodName        = "/verdor.core.v1.SessionService/ListSessions"
-	SessionService_GetSessionSnapshot_FullMethodName  = "/verdor.core.v1.SessionService/GetSessionSnapshot"
-	SessionService_DeleteSession_FullMethodName       = "/verdor.core.v1.SessionService/DeleteSession"
-	SessionService_WatchSession_FullMethodName        = "/verdor.core.v1.SessionService/WatchSession"
-	SessionService_SendSessionCommand_FullMethodName  = "/verdor.core.v1.SessionService/SendSessionCommand"
+	SessionService_CreateSession_FullMethodName         = "/verdor.core.v1.SessionService/CreateSession"
+	SessionService_CreateSessionStream_FullMethodName   = "/verdor.core.v1.SessionService/CreateSessionStream"
+	SessionService_ListSessions_FullMethodName          = "/verdor.core.v1.SessionService/ListSessions"
+	SessionService_GetSessionSnapshot_FullMethodName    = "/verdor.core.v1.SessionService/GetSessionSnapshot"
+	SessionService_DeleteSession_FullMethodName         = "/verdor.core.v1.SessionService/DeleteSession"
+	SessionService_WatchSession_FullMethodName          = "/verdor.core.v1.SessionService/WatchSession"
+	SessionService_SendSessionCommand_FullMethodName    = "/verdor.core.v1.SessionService/SendSessionCommand"
+	SessionService_UpdateSessionMetadata_FullMethodName = "/verdor.core.v1.SessionService/UpdateSessionMetadata"
+	SessionService_ListTagDefinitions_FullMethodName    = "/verdor.core.v1.SessionService/ListTagDefinitions"
+	SessionService_UpsertTagDefinition_FullMethodName   = "/verdor.core.v1.SessionService/UpsertTagDefinition"
+	SessionService_DeleteTagDefinition_FullMethodName   = "/verdor.core.v1.SessionService/DeleteTagDefinition"
 )
 
 // SessionServiceClient is the client API for SessionService service.
@@ -46,6 +50,10 @@ type SessionServiceClient interface {
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchSession(ctx context.Context, in *WatchSessionRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SessionServerFrame], error)
 	SendSessionCommand(ctx context.Context, in *SendSessionCommandRequest, opts ...grpc.CallOption) (*SendSessionCommandResponse, error)
+	UpdateSessionMetadata(ctx context.Context, in *UpdateSessionMetadataRequest, opts ...grpc.CallOption) (*UpdateSessionMetadataResponse, error)
+	ListTagDefinitions(ctx context.Context, in *ListTagDefinitionsRequest, opts ...grpc.CallOption) (*ListTagDefinitionsResponse, error)
+	UpsertTagDefinition(ctx context.Context, in *UpsertTagDefinitionRequest, opts ...grpc.CallOption) (*UpsertTagDefinitionResponse, error)
+	DeleteTagDefinition(ctx context.Context, in *DeleteTagDefinitionRequest, opts ...grpc.CallOption) (*DeleteTagDefinitionResponse, error)
 }
 
 type sessionServiceClient struct {
@@ -144,6 +152,46 @@ func (c *sessionServiceClient) SendSessionCommand(ctx context.Context, in *SendS
 	return out, nil
 }
 
+func (c *sessionServiceClient) UpdateSessionMetadata(ctx context.Context, in *UpdateSessionMetadataRequest, opts ...grpc.CallOption) (*UpdateSessionMetadataResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateSessionMetadataResponse)
+	err := c.cc.Invoke(ctx, SessionService_UpdateSessionMetadata_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) ListTagDefinitions(ctx context.Context, in *ListTagDefinitionsRequest, opts ...grpc.CallOption) (*ListTagDefinitionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListTagDefinitionsResponse)
+	err := c.cc.Invoke(ctx, SessionService_ListTagDefinitions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) UpsertTagDefinition(ctx context.Context, in *UpsertTagDefinitionRequest, opts ...grpc.CallOption) (*UpsertTagDefinitionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpsertTagDefinitionResponse)
+	err := c.cc.Invoke(ctx, SessionService_UpsertTagDefinition_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) DeleteTagDefinition(ctx context.Context, in *DeleteTagDefinitionRequest, opts ...grpc.CallOption) (*DeleteTagDefinitionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteTagDefinitionResponse)
+	err := c.cc.Invoke(ctx, SessionService_DeleteTagDefinition_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SessionServiceServer is the server API for SessionService service.
 // All implementations must embed UnimplementedSessionServiceServer
 // for forward compatibility.
@@ -162,6 +210,10 @@ type SessionServiceServer interface {
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchSession(*WatchSessionRequest, grpc.ServerStreamingServer[SessionServerFrame]) error
 	SendSessionCommand(context.Context, *SendSessionCommandRequest) (*SendSessionCommandResponse, error)
+	UpdateSessionMetadata(context.Context, *UpdateSessionMetadataRequest) (*UpdateSessionMetadataResponse, error)
+	ListTagDefinitions(context.Context, *ListTagDefinitionsRequest) (*ListTagDefinitionsResponse, error)
+	UpsertTagDefinition(context.Context, *UpsertTagDefinitionRequest) (*UpsertTagDefinitionResponse, error)
+	DeleteTagDefinition(context.Context, *DeleteTagDefinitionRequest) (*DeleteTagDefinitionResponse, error)
 	mustEmbedUnimplementedSessionServiceServer()
 }
 
@@ -192,6 +244,18 @@ func (UnimplementedSessionServiceServer) WatchSession(*WatchSessionRequest, grpc
 }
 func (UnimplementedSessionServiceServer) SendSessionCommand(context.Context, *SendSessionCommandRequest) (*SendSessionCommandResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SendSessionCommand not implemented")
+}
+func (UnimplementedSessionServiceServer) UpdateSessionMetadata(context.Context, *UpdateSessionMetadataRequest) (*UpdateSessionMetadataResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateSessionMetadata not implemented")
+}
+func (UnimplementedSessionServiceServer) ListTagDefinitions(context.Context, *ListTagDefinitionsRequest) (*ListTagDefinitionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListTagDefinitions not implemented")
+}
+func (UnimplementedSessionServiceServer) UpsertTagDefinition(context.Context, *UpsertTagDefinitionRequest) (*UpsertTagDefinitionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpsertTagDefinition not implemented")
+}
+func (UnimplementedSessionServiceServer) DeleteTagDefinition(context.Context, *DeleteTagDefinitionRequest) (*DeleteTagDefinitionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteTagDefinition not implemented")
 }
 func (UnimplementedSessionServiceServer) mustEmbedUnimplementedSessionServiceServer() {}
 func (UnimplementedSessionServiceServer) testEmbeddedByValue()                        {}
@@ -326,6 +390,78 @@ func _SessionService_SendSessionCommand_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SessionService_UpdateSessionMetadata_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateSessionMetadataRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).UpdateSessionMetadata(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_UpdateSessionMetadata_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).UpdateSessionMetadata(ctx, req.(*UpdateSessionMetadataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_ListTagDefinitions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListTagDefinitionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).ListTagDefinitions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_ListTagDefinitions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).ListTagDefinitions(ctx, req.(*ListTagDefinitionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_UpsertTagDefinition_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpsertTagDefinitionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).UpsertTagDefinition(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_UpsertTagDefinition_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).UpsertTagDefinition(ctx, req.(*UpsertTagDefinitionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_DeleteTagDefinition_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteTagDefinitionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).DeleteTagDefinition(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_DeleteTagDefinition_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).DeleteTagDefinition(ctx, req.(*DeleteTagDefinitionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SessionService_ServiceDesc is the grpc.ServiceDesc for SessionService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -352,6 +488,22 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SendSessionCommand",
 			Handler:    _SessionService_SendSessionCommand_Handler,
+		},
+		{
+			MethodName: "UpdateSessionMetadata",
+			Handler:    _SessionService_UpdateSessionMetadata_Handler,
+		},
+		{
+			MethodName: "ListTagDefinitions",
+			Handler:    _SessionService_ListTagDefinitions_Handler,
+		},
+		{
+			MethodName: "UpsertTagDefinition",
+			Handler:    _SessionService_UpsertTagDefinition_Handler,
+		},
+		{
+			MethodName: "DeleteTagDefinition",
+			Handler:    _SessionService_DeleteTagDefinition_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

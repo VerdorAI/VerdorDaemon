@@ -67,10 +67,14 @@ type SessionRecord struct {
 	LatestSeq           uint64                      // 当前会话已持久化的最新事件序号（从 1 单调递增）
 	ActiveTurnID        string                      // 正在执行的回合 ID（空闲时为空）
 	TurnStatus          corev1.TurnStatus           // 当前回合状态枚举
-	UndoCount           uint32                      // 可回退检查点次数
-	Usage               UsageTotals                 // 会话累计 Token 与费用消耗
-	CreatedUnixMs       int64                       // 会话创建时的 Unix 毫秒时间戳
-	UpdatedUnixMs       int64                       // 会话最近变更时的 Unix 毫秒时间戳
+	UndoCount                uint32                      // 可回退检查点次数
+	Usage                    UsageTotals                 // 会话累计 Token 与费用消耗
+	Tags                     []*corev1.SessionTagBinding // 当前会话绑定的语义标签列表（含来源元数据）
+	LastReadSeq              uint64                      // 持久化已读事件位点
+	PendingContextDeltaCount uint32                      // 待随下一轮发言注入的未消费上下文变更数
+	Pinned                   bool                        // 是否置顶显示
+	CreatedUnixMs            int64                       // 会话创建时的 Unix 毫秒时间戳
+	UpdatedUnixMs            int64                       // 会话最近变更时的 Unix 毫秒时间戳
 }
 
 // ToSummary 将 SessionRecord 投影为线协议摘要 *corev1.SessionSummary。
@@ -80,30 +84,34 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		return nil
 	}
 	return &corev1.SessionSummary{
-		SessionId:           r.SessionID,
-		Title:               r.Title,
-		WorkspaceRoot:       r.WorkspaceRoot,
-		EffectiveCwd:        r.EffectiveCWD,
-		WorktreePath:        r.WorktreePath,
-		WorktreeBranch:      r.WorktreeBranch,
-		HarnessKind:         r.HarnessKind,
-		HarnessCapabilities: r.HarnessCapabilities,
-		ExternalSessionId:   r.ExternalSessionID,
-		InstructionMeta:     r.Instruction.Meta(),
-		LatestSeq:           r.LatestSeq,
-		ActiveTurnId:        r.ActiveTurnID,
-		TurnStatus:          r.TurnStatus,
-		CreatedUnixMs:       r.CreatedUnixMs,
-		UpdatedUnixMs:       r.UpdatedUnixMs,
-		ModelProvider:       r.ModelProvider,
-		ModelId:             r.ModelID,
-		UndoCount:           r.UndoCount,
-		ProjectId:           r.ProjectID,
-		ParentSessionId:     r.ParentSessionID,
-		SubsessionDepth:     r.SubSessionDepth,
-		SubsessionState:     r.SubSessionState,
-		SpawnPurpose:        r.SpawnPurpose,
-		ConfigOptions:       CloneSessionConfigOptions(r.ConfigOptions),
+		SessionId:                r.SessionID,
+		Title:                    r.Title,
+		WorkspaceRoot:            r.WorkspaceRoot,
+		EffectiveCwd:             r.EffectiveCWD,
+		WorktreePath:             r.WorktreePath,
+		WorktreeBranch:           r.WorktreeBranch,
+		HarnessKind:              r.HarnessKind,
+		HarnessCapabilities:      r.HarnessCapabilities,
+		ExternalSessionId:        r.ExternalSessionID,
+		InstructionMeta:          r.Instruction.Meta(),
+		LatestSeq:                r.LatestSeq,
+		ActiveTurnId:             r.ActiveTurnID,
+		TurnStatus:               r.TurnStatus,
+		CreatedUnixMs:            r.CreatedUnixMs,
+		UpdatedUnixMs:            r.UpdatedUnixMs,
+		ModelProvider:            r.ModelProvider,
+		ModelId:                  r.ModelID,
+		UndoCount:                r.UndoCount,
+		ProjectId:                r.ProjectID,
+		ParentSessionId:          r.ParentSessionID,
+		SubsessionDepth:          r.SubSessionDepth,
+		SubsessionState:          r.SubSessionState,
+		SpawnPurpose:             r.SpawnPurpose,
+		ConfigOptions:            CloneSessionConfigOptions(r.ConfigOptions),
+		Tags:                     CloneSessionTagBindings(r.Tags),
+		LastReadSeq:              r.LastReadSeq,
+		PendingContextDeltaCount: r.PendingContextDeltaCount,
+		Pinned:                   r.Pinned,
 	}
 }
 
@@ -236,6 +244,7 @@ type SessionSnapshotData struct {
 // Store 是 VerdorDaemon 的单拥有者 SQLite 持久化契约，保证每会话事件的严格单调序号与原子事务语义。
 type Store interface {
 	ProjectStore
+	TagAndContextDeltaStore
 
 	// CreateSession 插入一条新的会话记录；若会话 ID 已存在则返回 [ErrAlreadyExists]。
 	CreateSession(ctx context.Context, rec *SessionRecord) error

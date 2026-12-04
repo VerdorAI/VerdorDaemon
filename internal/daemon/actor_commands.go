@@ -68,6 +68,20 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	turnID := "turn_" + uuid.NewString()
 	msgID := "msg_" + uuid.NewString()
 
+	// 查询待随本轮用户发言注入的未消费上下文变更（仅拼接到用户消息前，严禁修改 System Prompt 以保护 Prompt Cache）。
+	var (
+		hasPendingContextDeltas bool
+		effectiveUserPrompt     = cmd.GetPrompt()
+	)
+	if a.store != nil {
+		if deltas, derr := a.store.ListPendingContextDeltas(ctx, a.sessionID); derr == nil && len(deltas) > 0 {
+			if prefix := FormatContextDeltaPrefix(deltas); prefix != "" {
+				hasPendingContextDeltas = true
+				effectiveUserPrompt = prefix + "\n\n" + cmd.GetPrompt()
+			}
+		}
+	}
+
 	frame := &corev1.SessionServerFrame{
 		SessionId:       a.sessionID,
 		TimestampUnixMs: nowMs,
@@ -77,7 +91,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 				MessageId:   msgID,
 				ClientCmdId: cmdID,
 				ClientId:    client.ID,
-				Prompt:      cmd.GetPrompt(),
+				Prompt:      effectiveUserPrompt,
 				Mentions:    cmd.GetMentions(),
 			},
 		},
@@ -91,7 +105,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		Blocks: []*corev1.ContentBlock{
 			{
 				Block: &corev1.ContentBlock_Text{
-					Text: &corev1.TextContentBlock{Text: cmd.GetPrompt()},
+					Text: &corev1.TextContentBlock{Text: effectiveUserPrompt},
 				},
 			},
 		},
@@ -168,7 +182,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		modelID = a.session.ModelID
 	}
 
-	harnessPrompt := cmd.GetPrompt()
+	harnessPrompt := effectiveUserPrompt
 	var preambles []string
 	if topoUpdates := a.drainTopologyUpdates(); len(topoUpdates) > 0 {
 		var b strings.Builder
@@ -205,7 +219,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		ModelID:       modelID,
 	})
 	if err != nil {
-		// 立即记录失败结算帧，防止前端持续停留在 RUNNING 状态。
+		// 立即记录失败结算帧，防止前端持续停留在 RUNNING 状态；不消费待注入上下文变更，留待重试继续携带。
 		a.handleHarnessEvent(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventTurnSettled,
 			TurnID:          turnID,
@@ -214,6 +228,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			TimestampUnixMs: time.Now().UnixMilli(),
 		})
 		return nil, mapDomainError(err)
+	}
+	if hasPendingContextDeltas && a.store != nil {
+		_ = a.store.ConsumeContextDeltas(ctx, a.sessionID, turnID)
 	}
 	if commitSkills != nil {
 		commitSkills()

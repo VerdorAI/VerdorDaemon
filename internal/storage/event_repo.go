@@ -169,6 +169,9 @@ func (s *SQLiteStore) GetSnapshotData(ctx context.Context, sessionID string, rec
 	if err != nil {
 		return nil, err
 	}
+	if err := hydrateSessionsExtras(ctx, tx, []*contracts.SessionRecord{session}); err != nil {
+		return nil, err
+	}
 
 	// 按序号升序加载完整结构化消息列表。
 	msgRows, err := tx.QueryContext(ctx, `

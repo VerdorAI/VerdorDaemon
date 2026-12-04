@@ -52,6 +52,11 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 		return err
 	}
 
+	pinnedInt := 0
+	if rec.Pinned {
+		pinnedInt = 1
+	}
+
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO sessions (
 	session_id, project_id, parent_session_id, subsession_depth, subsession_state, spawn_purpose,
@@ -60,14 +65,16 @@ INSERT INTO sessions (
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
+	last_read_seq, pinned,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
 		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
 		int32(rec.HarnessKind), capsJSON, configOptsJSON, rec.ExternalSessionID,
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
 		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount),
 		int64(rec.Usage.InputTokens), int64(rec.Usage.OutputTokens), int64(rec.Usage.CacheReadTokens), int64(rec.Usage.CacheWriteTokens), int64(rec.Usage.ThoughtTokens), rec.Usage.CostUSD,
+		int64(rec.LastReadSeq), pinnedInt,
 		created, updated,
 	)
 	if err != nil {
@@ -79,13 +86,20 @@ INSERT INTO sessions (
 	return nil
 }
 
-// GetSession 按 sessionID 查询单条会话记录。
+// GetSession 按 sessionID 查询单条会话记录（含标签绑定与未消费上下文变更计数）。
 // 当 sessionID 为空时返回 [contracts.ErrInvalidArgument]，记录不存在时返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) GetSession(ctx context.Context, sessionID string) (*contracts.SessionRecord, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
-	return querySessionRow(ctx, s.sqlDB, sessionID)
+	rec, err := querySessionRow(ctx, s.sqlDB, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := hydrateSessionsExtras(ctx, s.sqlDB, []*contracts.SessionRecord{rec}); err != nil {
+		return nil, err
+	}
+	return rec, nil
 }
 
 // ListSessions 按 updated_unix_ms 降序、created_unix_ms 降序分页列举顶层受管会话。
@@ -160,7 +174,94 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("iterate sessions: %w", err)
 	}
+	if err := hydrateSessionsExtras(ctx, s.sqlDB, out); err != nil {
+		return nil, 0, err
+	}
 	return out, uint32(total), nil
+}
+
+// UpdateSessionBasicMetadata 按局部补丁更新会话的 title、pinned、last_read_seq 或项目绑定字段；
+// 会话 ID 为空返回 [contracts.ErrInvalidArgument]，目标不存在返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) UpdateSessionBasicMetadata(ctx context.Context, sessionID string, upd contracts.SessionBasicMetadataUpdate) error {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+
+	var (
+		sets            []string
+		args            []any
+		contentModified bool
+	)
+	if upd.Title != nil {
+		sets = append(sets, `title = ?`)
+		args = append(args, strings.TrimSpace(*upd.Title))
+		contentModified = true
+	}
+	if upd.Pinned != nil {
+		pinnedInt := 0
+		if *upd.Pinned {
+			pinnedInt = 1
+		}
+		sets = append(sets, `pinned = ?`)
+		args = append(args, pinnedInt)
+	}
+	if upd.LastReadSeq != nil {
+		sets = append(sets, `last_read_seq = ?`)
+		args = append(args, int64(*upd.LastReadSeq))
+	}
+	if upd.ProjectID != nil {
+		sets = append(sets, `project_id = ?`)
+		args = append(args, strings.TrimSpace(*upd.ProjectID))
+		contentModified = true
+	}
+	if upd.WorkspaceRoot != nil {
+		sets = append(sets, `workspace_root = ?`)
+		args = append(args, strings.TrimSpace(*upd.WorkspaceRoot))
+		contentModified = true
+	}
+	if upd.EffectiveCWD != nil {
+		sets = append(sets, `effective_cwd = ?`)
+		args = append(args, strings.TrimSpace(*upd.EffectiveCWD))
+		contentModified = true
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if len(sets) == 0 {
+		var exists int
+		if err := s.sqlDB.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE session_id = ?`, sid).Scan(&exists); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: session %q", contracts.ErrNotFound, sid)
+			}
+			return fmt.Errorf("check session %q: %w", sid, err)
+		}
+		return nil
+	}
+
+	updated := upd.UpdatedUnixMs
+	if updated == 0 && contentModified {
+		updated = time.Now().UnixMilli()
+	}
+	if updated > 0 {
+		sets = append(sets, `updated_unix_ms = ?`)
+		args = append(args, updated)
+	}
+	args = append(args, sid)
+
+	res, err := s.sqlDB.ExecContext(ctx, `UPDATE sessions SET `+strings.Join(sets, ", ")+` WHERE session_id = ?`, args...)
+	if err != nil {
+		return fmt.Errorf("update session basic metadata %q: %w", sid, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: session %q", contracts.ErrNotFound, sid)
+	}
+	return nil
 }
 
 // UpdateSessionMeta 更新既有会话的可变元数据字段。
@@ -308,6 +409,9 @@ func (s *SQLiteStore) ListChildSessions(ctx context.Context, parentSessionID str
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate child sessions: %w", err)
 	}
+	if err := hydrateSessionsExtras(ctx, s.sqlDB, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -372,6 +476,9 @@ func (s *SQLiteStore) ListSessionsByProject(ctx context.Context, projectID strin
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("iterate sessions by project: %w", err)
 	}
+	if err := hydrateSessionsExtras(ctx, s.sqlDB, out); err != nil {
+		return nil, 0, err
+	}
 	return out, uint32(total), nil
 }
 
@@ -410,6 +517,7 @@ const selectSessionColumns = `SELECT
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
+	last_read_seq, pinned,
 	created_unix_ms, updated_unix_ms`
 
 // capabilitiesJSON 定义持久化在 sessions.harness_capabilities_json 列中的扁平 JSON 架构。
@@ -455,6 +563,8 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		usageCacheRead  int64
 		usageCacheWrite int64
 		usageThought    int64
+		lastReadSeq     int64
+		pinnedInt       int64
 	)
 	err := s.Scan(
 		&rec.SessionID, &rec.ProjectID, &rec.ParentSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
@@ -463,6 +573,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
 		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount,
 		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &usageThought, &rec.Usage.CostUSD,
+		&lastReadSeq, &pinnedInt,
 		&rec.CreatedUnixMs, &rec.UpdatedUnixMs,
 	)
 	if err != nil {
@@ -480,6 +591,10 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	rec.Usage.CacheReadTokens = uint64(usageCacheRead)
 	rec.Usage.CacheWriteTokens = uint64(usageCacheWrite)
 	rec.Usage.ThoughtTokens = uint64(usageThought)
+	if lastReadSeq > 0 {
+		rec.LastReadSeq = uint64(lastReadSeq)
+	}
+	rec.Pinned = pinnedInt != 0
 
 	caps, err := unmarshalCapabilities(capsJSON)
 	if err != nil {

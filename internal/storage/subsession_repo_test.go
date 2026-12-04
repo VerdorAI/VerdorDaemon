@@ -335,8 +335,12 @@ INSERT INTO sessions (
 	if err := store.sqlDB.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
 		t.Fatalf("query schema version: %v", err)
 	}
-	if version != 5 {
-		t.Fatalf("schema version = %d, want 5", version)
+	if version < 5 {
+		t.Fatalf("schema version = %d, want >= 5", version)
+	}
+	var hasV5 int
+	if err := store.sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 5`).Scan(&hasV5); err != nil || hasV5 != 1 {
+		t.Fatalf("expected migration v5 to be recorded, count=%d err=%v", hasV5, err)
 	}
 
 	gotSess, err := store.GetSession(ctx, "v4-sess-1")

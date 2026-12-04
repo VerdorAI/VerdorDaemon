@@ -22,6 +22,10 @@ service SessionService {
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc WatchSession(WatchSessionRequest) returns (stream SessionServerFrame);
   rpc SendSessionCommand(SendSessionCommandRequest) returns (SendSessionCommandResponse);
+  rpc UpdateSessionMetadata(UpdateSessionMetadataRequest) returns (UpdateSessionMetadataResponse);
+  rpc ListTagDefinitions(ListTagDefinitionsRequest) returns (ListTagDefinitionsResponse);
+  rpc UpsertTagDefinition(UpsertTagDefinitionRequest) returns (UpsertTagDefinitionResponse);
+  rpc DeleteTagDefinition(DeleteTagDefinitionRequest) returns (DeleteTagDefinitionResponse);
 }
 
 enum MessageRole {
@@ -115,6 +119,10 @@ message SessionSummary {
   string subsession_state = 24;
   string spawn_purpose = 25;
   repeated SessionConfigOption config_options = 26;
+  repeated SessionTagBinding tags = 27;
+  uint64 last_read_seq = 28;
+  uint32 pending_context_delta_count = 29;
+  bool pinned = 30;
 }
 
 message CreateSessionRequest {
@@ -429,3 +437,67 @@ message SendSessionCommandResponse {
   string message = 4;
   string resolved_by_client_id = 5;
 }
+
+enum TagOrigin {
+  TAG_ORIGIN_UNSPECIFIED = 0;
+  TAG_ORIGIN_USER = 1;
+  TAG_ORIGIN_AI = 2;
+}
+
+message SessionTagDefinition {
+  string tag_id = 1;
+  string name = 2;
+  string icon = 3;
+  string color_token = 4;
+  int64 created_unix_ms = 5;
+  int64 updated_unix_ms = 6;
+}
+
+message SessionTagBinding {
+  string tag_id = 1;
+  string name = 2;
+  string icon = 3;
+  string color_token = 4;
+  TagOrigin origin = 5;
+  string tagged_by_model = 6;
+  string reason = 7;
+  int64 created_unix_ms = 8;
+}
+
+message UpdateSessionMetadataRequest {
+  string session_id = 1;
+  optional string title = 2;
+  bool update_mounted_repos = 3;
+  repeated string repo_ids = 4;
+  bool update_tags = 5;
+  repeated string tag_ids = 6;
+  optional bool pinned = 7;
+  optional uint64 last_read_seq = 8;
+}
+
+message UpdateSessionMetadataResponse {
+  SessionSummary session = 1;
+}
+
+message ListTagDefinitionsRequest {}
+
+message ListTagDefinitionsResponse {
+  repeated SessionTagDefinition tags = 1;
+}
+
+message UpsertTagDefinitionRequest {
+  string tag_id = 1;
+  string name = 2;
+  string icon = 3;
+  string color_token = 4;
+}
+
+message UpsertTagDefinitionResponse {
+  SessionTagDefinition tag = 1;
+}
+
+message DeleteTagDefinitionRequest {
+  string tag_id = 1;
+}
+
+message DeleteTagDefinitionResponse {}

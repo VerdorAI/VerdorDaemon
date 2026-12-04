@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -13,9 +14,10 @@ import (
 
 // migration 描述一条按递增版本号顺序执行的不可变 SQLite Schema 迁移脚本。
 type migration struct {
-	version int    // 严格单调递增的 Schema 版本号
-	name    string // 迁移步骤的可读标识名称，记录于 schema_migrations 表
-	sql     string // 在单个事务内执行的 DDL 语句集
+	version int                                         // 严格单调递增的 Schema 版本号
+	name    string                                      // 迁移步骤的可读标识名称，记录于 schema_migrations 表
+	sql     string                                      // 在单个事务内执行的 DDL 语句集
+	apply   func(ctx context.Context, tx *sql.Tx) error // 可选的程序化幂等迁移钩子（如按 PRAGMA table_info 补列）
 }
 
 // schemaMigrations 保存全部按版本号顺序注册的持久化表结构迁移脚本。
@@ -216,11 +218,101 @@ ALTER TABLE sessions ADD COLUMN usage_thought_tokens INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN config_options_json  TEXT NOT NULL DEFAULT '[]';
 `,
 	},
+	{
+		version: 6,
+		name:    "session_tags_and_context_deltas",
+		sql: `
+CREATE TABLE IF NOT EXISTS session_tag_definitions (
+	tag_id          TEXT PRIMARY KEY,
+	name            TEXT NOT NULL,
+	name_norm       TEXT NOT NULL UNIQUE,
+	icon            TEXT NOT NULL DEFAULT 'tag',
+	color_token     TEXT NOT NULL DEFAULT 'neutral',
+	created_unix_ms INTEGER NOT NULL,
+	updated_unix_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_tag_bindings (
+	session_id      TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	tag_id          TEXT NOT NULL REFERENCES session_tag_definitions(tag_id) ON DELETE CASCADE,
+	origin          TEXT NOT NULL CHECK (origin IN ('user', 'ai')),
+	tagged_by_model TEXT NOT NULL DEFAULT '',
+	reason          TEXT NOT NULL DEFAULT '',
+	created_unix_ms INTEGER NOT NULL,
+	PRIMARY KEY (session_id, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_tag_bindings_session
+	ON session_tag_bindings(session_id, created_unix_ms);
+
+CREATE TABLE IF NOT EXISTS session_context_deltas (
+	delta_id         TEXT PRIMARY KEY,
+	session_id       TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	category         TEXT NOT NULL CHECK (category IN ('tag', 'project', 'file', 'skill')),
+	op               TEXT NOT NULL CHECK (op IN ('add', 'remove')),
+	target_key       TEXT NOT NULL,
+	display_label    TEXT NOT NULL,
+	created_unix_ms  INTEGER NOT NULL,
+	consumed_turn_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
+	ON session_context_deltas(session_id, created_unix_ms)
+	WHERE consumed_turn_id IS NULL;
+`,
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			if err := ensureTableColumn(ctx, tx, "sessions", "last_read_seq", `ALTER TABLE sessions ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "sessions", "pinned", `ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================
 // 内部迁移执行器
 // ==============================
+
+// ensureTableColumn 校验指定表是否已存在目标列，仅在缺失时执行 alterSQL 以保证迁移幂等。
+func ensureTableColumn(ctx context.Context, tx *sql.Tx, table, column, alterSQL string) error {
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s);`, table))
+	if err != nil {
+		return fmt.Errorf("inspect table_info(%s): %w", table, err)
+	}
+	found := false
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan table_info(%s): %w", table, scanErr)
+		}
+		if strings.EqualFold(strings.TrimSpace(name), column) {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate table_info(%s): %w", table, err)
+	}
+	_ = rows.Close()
+	if found {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, alterSQL); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
+	}
+	return nil
+}
 
 // runMigrations 校验数据库当前 Schema 版本并按序在事务中应用尚未执行的迁移。
 // 若现有数据库版本高于本二进制支持的最大版本，则直接返回错误而拒绝降级运行。
@@ -257,9 +349,17 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		if err != nil {
 			return fmt.Errorf("begin migration %d (%s): %w", m.version, m.name, err)
 		}
-		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("apply migration %d (%s): %w", m.version, m.name, err)
+		if strings.TrimSpace(m.sql) != "" {
+			if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("apply migration %d (%s): %w", m.version, m.name, err)
+			}
+		}
+		if m.apply != nil {
+			if err := m.apply(ctx, tx); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("apply migration hook %d (%s): %w", m.version, m.name, err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO schema_migrations(version, name, applied_unix_ms) VALUES (?, ?, ?)`,

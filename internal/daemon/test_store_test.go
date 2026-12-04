@@ -4,10 +4,15 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"sort"
+	"strings"
 	"sync"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -22,17 +27,23 @@ type memStore struct {
 	projects       map[string]*contracts.ProjectRecord
 	mounts         map[string]*contracts.ProjectMountRecord
 	mountRevisions []*contracts.ProjectMountRevisionRecord
+	tagDefs        map[string]*contracts.TagDefinitionRecord
+	tagBindings    map[string][]*contracts.SessionTagBindingRecord
+	contextDeltas  map[string][]*contracts.ContextDeltaRecord
 }
 
 func newMemStore() *memStore {
 	return &memStore{
-		sessions:  make(map[string]*contracts.SessionRecord),
-		events:    make(map[string][]*contracts.StoredEvent),
-		messages:  make(map[string][]*contracts.StoredMessage),
-		approvals: make(map[string]*contracts.ApprovalRecord),
-		repos:     make(map[string]*contracts.RegisteredRepoRecord),
-		projects:  make(map[string]*contracts.ProjectRecord),
-		mounts:    make(map[string]*contracts.ProjectMountRecord),
+		sessions:      make(map[string]*contracts.SessionRecord),
+		events:        make(map[string][]*contracts.StoredEvent),
+		messages:      make(map[string][]*contracts.StoredMessage),
+		approvals:     make(map[string]*contracts.ApprovalRecord),
+		repos:         make(map[string]*contracts.RegisteredRepoRecord),
+		projects:      make(map[string]*contracts.ProjectRecord),
+		mounts:        make(map[string]*contracts.ProjectMountRecord),
+		tagDefs:       make(map[string]*contracts.TagDefinitionRecord),
+		tagBindings:   make(map[string][]*contracts.SessionTagBindingRecord),
+		contextDeltas: make(map[string][]*contracts.ContextDeltaRecord),
 	}
 }
 
@@ -51,8 +62,7 @@ func (s *memStore) GetSession(_ context.Context, sessionID string) (*contracts.S
 	if !ok {
 		return nil, contracts.ErrNotFound
 	}
-	cp := *rec
-	return &cp, nil
+	return s.hydrateSessionLocked(rec), nil
 }
 
 func (s *memStore) ListSessions(ctx context.Context, wsRoot string, limit, offset uint32) ([]*contracts.SessionRecord, uint32, error) {
@@ -83,8 +93,7 @@ func (s *memStore) ListSessionsFiltered(_ context.Context, filter contracts.List
 				continue
 			}
 		}
-		cp := *r
-		list = append(list, &cp)
+		list = append(list, s.hydrateSessionLocked(r))
 	}
 	total := uint32(len(list))
 	if filter.Offset >= total {
@@ -250,7 +259,6 @@ func (s *memStore) GetSnapshotData(_ context.Context, sessionID string, recentEv
 	if !ok {
 		return nil, contracts.ErrNotFound
 	}
-	cp := *rec
 	evs := s.events[sessionID]
 	if recentEventLimit > 0 && uint32(len(evs)) > recentEventLimit {
 		evs = evs[len(evs)-int(recentEventLimit):]
@@ -263,7 +271,7 @@ func (s *memStore) GetSnapshotData(_ context.Context, sessionID string, recentEv
 		}
 	}
 	return &contracts.SessionSnapshotData{
-		Session:          &cp,
+		Session:          s.hydrateSessionLocked(rec),
 		LatestSeq:        rec.LatestSeq,
 		Messages:         append([]*contracts.StoredMessage(nil), s.messages[sessionID]...),
 		PendingApprovals: pending,
@@ -647,8 +655,7 @@ func (s *memStore) ListSessionsByProject(_ context.Context, projectID string, li
 		if r.ProjectID != projectID {
 			continue
 		}
-		cp := *r
-		list = append(list, &cp)
+		list = append(list, s.hydrateSessionLocked(r))
 	}
 	total := uint32(len(list))
 	if offset >= total {
@@ -663,3 +670,392 @@ func (s *memStore) ListSessionsByProject(_ context.Context, projectID string, li
 
 func (s *memStore) IntegrityCheck(_ context.Context) error { return nil }
 func (s *memStore) Close() error                           { return nil }
+
+func (s *memStore) hydrateSessionLocked(rec *contracts.SessionRecord) *contracts.SessionRecord {
+	cp := *rec
+	var tags []*corev1.SessionTagBinding
+	for _, b := range s.tagBindings[rec.SessionID] {
+		if def, ok := s.tagDefs[b.TagID]; ok {
+			bcp := *b
+			bcp.Name = def.Name
+			bcp.Icon = def.Icon
+			bcp.ColorToken = def.ColorToken
+			tags = append(tags, bcp.ToProto())
+		}
+	}
+	cp.Tags = tags
+	var pending uint32
+	for _, d := range s.contextDeltas[rec.SessionID] {
+		if d.ConsumedTurnID == "" {
+			pending++
+		}
+	}
+	cp.PendingContextDeltaCount = pending
+	return &cp
+}
+
+func (s *memStore) UpdateSessionBasicMetadata(_ context.Context, sessionID string, upd contracts.SessionBasicMetadataUpdate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok {
+		return contracts.ErrNotFound
+	}
+	if upd.Title != nil {
+		rec.Title = strings.TrimSpace(*upd.Title)
+	}
+	if upd.Pinned != nil {
+		rec.Pinned = *upd.Pinned
+	}
+	if upd.LastReadSeq != nil {
+		rec.LastReadSeq = *upd.LastReadSeq
+	}
+	if upd.ProjectID != nil {
+		rec.ProjectID = strings.TrimSpace(*upd.ProjectID)
+	}
+	if upd.WorkspaceRoot != nil {
+		rec.WorkspaceRoot = strings.TrimSpace(*upd.WorkspaceRoot)
+	}
+	if upd.EffectiveCWD != nil {
+		rec.EffectiveCWD = strings.TrimSpace(*upd.EffectiveCWD)
+	}
+	if upd.UpdatedUnixMs > 0 {
+		rec.UpdatedUnixMs = upd.UpdatedUnixMs
+	}
+	return nil
+}
+
+func (s *memStore) ListTagDefinitions(_ context.Context) ([]*contracts.TagDefinitionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*contracts.TagDefinitionRecord, 0, len(s.tagDefs))
+	for _, d := range s.tagDefs {
+		cp := *d
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedUnixMs != out[j].CreatedUnixMs {
+			return out[i].CreatedUnixMs < out[j].CreatedUnixMs
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+func (s *memStore) GetTagDefinition(_ context.Context, tagID string) (*contracts.TagDefinitionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.tagDefs[strings.TrimSpace(tagID)]
+	if !ok {
+		return nil, contracts.ErrNotFound
+	}
+	cp := *d
+	return &cp, nil
+}
+
+func (s *memStore) GetTagDefinitionByName(_ context.Context, name string) (*contracts.TagDefinitionRecord, error) {
+	_, norm, err := contracts.NormalizeTagName(name)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.tagDefs {
+		if d.NameNorm == norm {
+			cp := *d
+			return &cp, nil
+		}
+	}
+	return nil, contracts.ErrNotFound
+}
+
+func (s *memStore) UpsertTagDefinition(_ context.Context, rec *contracts.TagDefinitionRecord) (*contracts.TagDefinitionRecord, error) {
+	if rec == nil {
+		return nil, contracts.ErrInvalidArgument
+	}
+	display, norm, err := contracts.NormalizeTagName(rec.Name)
+	if err != nil {
+		return nil, err
+	}
+	icon := contracts.NormalizeTagIcon(rec.Icon)
+	color := contracts.NormalizeTagColorToken(rec.ColorToken)
+	now := time.Now().UnixMilli()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tid := strings.TrimSpace(rec.TagID)
+	for _, existing := range s.tagDefs {
+		if existing.NameNorm == norm && existing.TagID != tid {
+			return nil, fmt.Errorf("%w: tag %q already exists", contracts.ErrAlreadyExists, display)
+		}
+	}
+	if tid == "" {
+		tid = "tag_" + uuid.NewString()
+		saved := &contracts.TagDefinitionRecord{
+			TagID:         tid,
+			Name:          display,
+			NameNorm:      norm,
+			Icon:          icon,
+			ColorToken:    color,
+			CreatedUnixMs: now,
+			UpdatedUnixMs: now,
+		}
+		s.tagDefs[tid] = saved
+		cp := *saved
+		return &cp, nil
+	}
+	existing, ok := s.tagDefs[tid]
+	if !ok {
+		return nil, contracts.ErrNotFound
+	}
+	existing.Name = display
+	existing.NameNorm = norm
+	existing.Icon = icon
+	existing.ColorToken = color
+	existing.UpdatedUnixMs = now
+	cp := *existing
+	return &cp, nil
+}
+
+func (s *memStore) DeleteTagDefinition(_ context.Context, tagID string) error {
+	tid := strings.TrimSpace(tagID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.tagDefs[tid]; !ok {
+		return contracts.ErrNotFound
+	}
+	delete(s.tagDefs, tid)
+	for sid, list := range s.tagBindings {
+		var kept []*contracts.SessionTagBindingRecord
+		for _, b := range list {
+			if b.TagID != tid {
+				kept = append(kept, b)
+			}
+		}
+		s.tagBindings[sid] = kept
+	}
+	return nil
+}
+
+func (s *memStore) GetSessionTags(_ context.Context, sessionID string) ([]*contracts.SessionTagBindingRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessionTagsLocked(sessionID), nil
+}
+
+func (s *memStore) sessionTagsLocked(sessionID string) []*contracts.SessionTagBindingRecord {
+	var out []*contracts.SessionTagBindingRecord
+	for _, b := range s.tagBindings[sessionID] {
+		def, ok := s.tagDefs[b.TagID]
+		if !ok {
+			continue
+		}
+		cp := *b
+		cp.Name = def.Name
+		cp.Icon = def.Icon
+		cp.ColorToken = def.ColorToken
+		out = append(out, &cp)
+	}
+	return out
+}
+
+func (s *memStore) ReplaceUserSessionTags(_ context.Context, sessionID string, tagIDs []string) (added, removed, current []*contracts.SessionTagBindingRecord, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sessionID]; !ok {
+		return nil, nil, nil, contracts.ErrNotFound
+	}
+	seen := make(map[string]struct{}, len(tagIDs))
+	var unique []string
+	for _, raw := range tagIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, dup := seen[tid]; dup {
+			continue
+		}
+		seen[tid] = struct{}{}
+		unique = append(unique, tid)
+	}
+	if len(unique) > contracts.MaxSessionTags {
+		return nil, nil, nil, contracts.ErrInvalidArgument
+	}
+	for _, tid := range unique {
+		if _, ok := s.tagDefs[tid]; !ok {
+			return nil, nil, nil, contracts.ErrNotFound
+		}
+	}
+
+	existing := s.sessionTagsLocked(sessionID)
+	existingByID := make(map[string]*contracts.SessionTagBindingRecord, len(existing))
+	var next []*contracts.SessionTagBindingRecord
+	for _, b := range existing {
+		existingByID[b.TagID] = b
+		if _, keep := seen[b.TagID]; keep {
+			cp := *b
+			next = append(next, &cp)
+		} else {
+			removed = append(removed, b)
+		}
+	}
+	now := time.Now().UnixMilli()
+	for i, tid := range unique {
+		if _, exists := existingByID[tid]; exists {
+			continue
+		}
+		def := s.tagDefs[tid]
+		rec := &contracts.SessionTagBindingRecord{
+			SessionID:     sessionID,
+			TagID:         tid,
+			Name:          def.Name,
+			Icon:          def.Icon,
+			ColorToken:    def.ColorToken,
+			Origin:        contracts.TagOriginUser,
+			CreatedUnixMs: now + int64(i),
+		}
+		next = append(next, rec)
+		cp := *rec
+		added = append(added, &cp)
+	}
+	s.tagBindings[sessionID] = next
+	return added, removed, s.sessionTagsLocked(sessionID), nil
+}
+
+func (s *memStore) AddSessionTags(_ context.Context, sessionID string, bindings []*contracts.SessionTagBindingRecord) ([]*contracts.SessionTagBindingRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sessionID]; !ok {
+		return nil, contracts.ErrNotFound
+	}
+	existing := s.tagBindings[sessionID]
+	existingSet := make(map[string]struct{}, len(existing))
+	for _, b := range existing {
+		existingSet[b.TagID] = struct{}{}
+	}
+	var toAdd []*contracts.SessionTagBindingRecord
+	for _, b := range bindings {
+		if b == nil || strings.TrimSpace(b.TagID) == "" {
+			continue
+		}
+		if _, ok := s.tagDefs[b.TagID]; !ok {
+			return nil, contracts.ErrNotFound
+		}
+		if _, exists := existingSet[b.TagID]; exists {
+			continue
+		}
+		existingSet[b.TagID] = struct{}{}
+		cp := *b
+		cp.SessionID = sessionID
+		cp.Origin = contracts.NormalizeTagOrigin(b.Origin)
+		if cp.CreatedUnixMs == 0 {
+			cp.CreatedUnixMs = time.Now().UnixMilli()
+		}
+		toAdd = append(toAdd, &cp)
+	}
+	if len(existing)+len(toAdd) > contracts.MaxSessionTags {
+		return nil, contracts.ErrInvalidArgument
+	}
+	s.tagBindings[sessionID] = append(existing, toAdd...)
+	return s.sessionTagsLocked(sessionID), nil
+}
+
+func (s *memStore) RemoveSessionTags(_ context.Context, sessionID string, tagIDs []string) ([]*contracts.SessionTagBindingRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sessionID]; !ok {
+		return nil, contracts.ErrNotFound
+	}
+	drop := make(map[string]struct{}, len(tagIDs))
+	for _, id := range tagIDs {
+		drop[strings.TrimSpace(id)] = struct{}{}
+	}
+	var kept []*contracts.SessionTagBindingRecord
+	for _, b := range s.tagBindings[sessionID] {
+		if _, rm := drop[b.TagID]; !rm {
+			kept = append(kept, b)
+		}
+	}
+	s.tagBindings[sessionID] = kept
+	return s.sessionTagsLocked(sessionID), nil
+}
+
+func (s *memStore) RecordContextDelta(_ context.Context, rec *contracts.ContextDeltaRecord) error {
+	if rec == nil || strings.TrimSpace(rec.SessionID) == "" || strings.TrimSpace(rec.TargetKey) == "" {
+		return contracts.ErrInvalidArgument
+	}
+	cat, err := contracts.ValidateContextDeltaCategory(rec.Category)
+	if err != nil {
+		return err
+	}
+	op, err := contracts.ValidateContextDeltaOp(rec.Op)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[rec.SessionID]; !ok {
+		return contracts.ErrNotFound
+	}
+	list := s.contextDeltas[rec.SessionID]
+	for i, existing := range list {
+		if existing.ConsumedTurnID != "" || existing.Category != cat || existing.TargetKey != rec.TargetKey {
+			continue
+		}
+		if existing.Op != op {
+			s.contextDeltas[rec.SessionID] = append(list[:i], list[i+1:]...)
+			return nil
+		}
+		existing.DisplayLabel = rec.DisplayLabel
+		return nil
+	}
+	cp := *rec
+	if cp.DeltaID == "" {
+		cp.DeltaID = "cd_" + uuid.NewString()
+	}
+	cp.Category = cat
+	cp.Op = op
+	if cp.CreatedUnixMs == 0 {
+		cp.CreatedUnixMs = time.Now().UnixMilli()
+	}
+	cp.ConsumedTurnID = ""
+	s.contextDeltas[rec.SessionID] = append(list, &cp)
+	return nil
+}
+
+func (s *memStore) ListPendingContextDeltas(_ context.Context, sessionID string) ([]*contracts.ContextDeltaRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*contracts.ContextDeltaRecord
+	for _, d := range s.contextDeltas[sessionID] {
+		if d.ConsumedTurnID == "" {
+			cp := *d
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (s *memStore) ConsumeContextDeltas(_ context.Context, sessionID, turnID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.contextDeltas[sessionID] {
+		if d.ConsumedTurnID == "" {
+			d.ConsumedTurnID = turnID
+		}
+	}
+	return nil
+}
+
+func (s *memStore) CountPendingContextDeltas(_ context.Context, sessionID string) (uint32, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var count uint32
+	for _, d := range s.contextDeltas[sessionID] {
+		if d.ConsumedTurnID == "" {
+			count++
+		}
+	}
+	return count, nil
+}

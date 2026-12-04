@@ -137,6 +137,23 @@ func (r *Router) UnregisterProvider(name string) {
 	}
 }
 
+// RegisterTagTools 在路由器中注册 `verdor-core` 内建会话标签工具提供者（`verdor_manage_session_tags`）。
+func (r *Router) RegisterTagTools(
+	store contracts.Store,
+	modelResolver SessionTagModelResolver,
+	onChanged SessionTagsChangedHook,
+) error {
+	prov, err := NewTagToolProvider(store, modelResolver, onChanged)
+	if err != nil {
+		return err
+	}
+	return r.RegisterProvider(ToolProviderEntry{
+		Name:     "tags",
+		Provider: prov,
+		Executor: prov,
+	})
+}
+
 // ListTools 汇总所有静态工具与动态提供者暴露的工具，按优先级防碰撞去重并按名称排序返回。
 func (r *Router) ListTools(ctx context.Context, sessionID string) ([]contracts.MCPToolDefinition, error) {
 	if err := ctx.Err(); err != nil {

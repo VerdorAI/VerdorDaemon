@@ -585,6 +585,36 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		}
 	}
 
+	if r.deps.Store != nil {
+		tagProv, err := mcpbridge.NewTagToolProvider(
+			r.deps.Store,
+			func(c context.Context, sessionID string) (string, error) {
+				if r.corePool == nil {
+					return "", nil
+				}
+				return r.corePool.ResolveSessionTagMeta(c, sessionID)
+			},
+			func(c context.Context, sessionID string) {
+				if r.corePool != nil {
+					r.corePool.NotifySessionTagsChanged(c, sessionID)
+				}
+			},
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
+			Name:     "tags",
+			Provider: tagProv,
+			Executor: tagProv,
+		}); err != nil {
+			return nil, nil, err
+		}
+		if r.mcpToolAdapter != nil {
+			r.mcpToolAdapter.SetTagToolRouter(tagProv)
+		}
+	}
+
 	if r.mcpToolAdapter != nil {
 		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
 			Name:     "daemon",

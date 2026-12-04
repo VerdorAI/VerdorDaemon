@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -399,6 +400,45 @@ func (a *SessionActor) SetProjectBinding(projectID, projectionDir string) {
 		a.projectionDir = projectionDir
 	}
 	a.metaMu.Unlock()
+}
+
+// UpdateTitleMirror 刷新活跃 Actor 缓存的会话标题镜像。
+func (a *SessionActor) UpdateTitleMirror(title string) {
+	a.metaMu.Lock()
+	a.titleMirror = title
+	a.metaMu.Unlock()
+}
+
+// SyncProjectState 同步更新活跃 Actor 关联的虚拟项目、工作区镜像及外部 Harness 沙盒白名单路径，
+// 不向 pendingTopoUpdates 追加重复英文拓扑声明（上下文变更已统一通过 session_context_deltas 注入）。
+func (a *SessionActor) SyncProjectState(projectID string, latest *contracts.ProjectDetails) {
+	a.metaMu.Lock()
+	a.projectID = strings.TrimSpace(projectID)
+	if latest != nil {
+		if latest.Project != nil {
+			a.projectionDir = latest.Project.ProjectionDir
+		}
+		if primary := primaryActiveMount(latest.Mounts); primary != nil {
+			a.workspaceRoot = primary.OriginRootPath
+		} else {
+			a.workspaceRoot = ""
+		}
+	} else if a.projectID == "" {
+		a.projectionDir = ""
+		a.workspaceRoot = ""
+	}
+	h := a.harness
+	a.metaMu.Unlock()
+
+	if h != nil {
+		if updater, ok := h.(interface{ UpdateSandboxAllowedPaths([]string) }); ok {
+			if latest != nil {
+				updater.UpdateSandboxAllowedPaths(collectSandboxAllowedPaths(latest))
+			} else {
+				updater.UpdateSandboxAllowedPaths(nil)
+			}
+		}
+	}
 }
 
 // DeliverSystemNotice 向会话流投递一条轻量 SystemNoticeEvent（如子会话完成摘要），绝不中断当前运行中 Turn。

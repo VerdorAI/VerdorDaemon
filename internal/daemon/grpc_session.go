@@ -77,3 +77,35 @@ func (s *SessionServer) SendSessionCommand(ctx context.Context, req *corev1.Send
 	}
 	return s.pool.SendSessionCommand(ctx, req)
 }
+
+// UpdateSessionMetadata 更新会话标题、置顶状态、已读位点、多选关联项目或标签绑定，委托给 [DaemonCorePool.UpdateSessionMetadata]。
+func (s *SessionServer) UpdateSessionMetadata(ctx context.Context, req *corev1.UpdateSessionMetadataRequest) (*corev1.UpdateSessionMetadataResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.UpdateSessionMetadata(ctx, req)
+}
+
+// ListTagDefinitions 列举全局可复用的会话标签定义，委托给 [DaemonCorePool.ListTagDefinitions]。
+func (s *SessionServer) ListTagDefinitions(ctx context.Context, req *corev1.ListTagDefinitionsRequest) (*corev1.ListTagDefinitionsResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.ListTagDefinitions(ctx, req)
+}
+
+// UpsertTagDefinition 创建或编辑全局会话标签定义，委托给 [DaemonCorePool.UpsertTagDefinition]。
+func (s *SessionServer) UpsertTagDefinition(ctx context.Context, req *corev1.UpsertTagDefinitionRequest) (*corev1.UpsertTagDefinitionResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.UpsertTagDefinition(ctx, req)
+}
+
+// DeleteTagDefinition 删除全局会话标签定义并级联清理绑定，委托给 [DaemonCorePool.DeleteTagDefinition]。
+func (s *SessionServer) DeleteTagDefinition(ctx context.Context, req *corev1.DeleteTagDefinitionRequest) (*corev1.DeleteTagDefinitionResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.DeleteTagDefinition(ctx, req)
+}
