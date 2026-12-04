@@ -9,6 +9,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -306,6 +307,8 @@ func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1
 		rtKind = corev1.PluginRuntimeKind_PLUGIN_RUNTIME_KIND_WASM
 	case "mcp":
 		rtKind = corev1.PluginRuntimeKind_PLUGIN_RUNTIME_KIND_MCP
+	case "assets":
+		rtKind = corev1.PluginRuntimeKind_PLUGIN_RUNTIME_KIND_ASSETS
 	}
 
 	info := &corev1.PluginInfo{
@@ -325,6 +328,12 @@ func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1
 		AbilitiesUses:      append([]string(nil), m.Abilities.Uses...),
 		Permissions:        append([]string(nil), m.Permissions...),
 		GrantedPermissions: append([]string(nil), dp.trust.GrantedPermissions...),
+		IconAssetPath:      m.Icon,
+	}
+	if dp.dir != "" && dp.source != "builtin" {
+		if origin, oErr := importer.LoadImportOrigin(dp.dir); oErr == nil && origin != nil {
+			info.Origin = origin.ToProtoOrigin()
+		}
 	}
 
 	if m.RightSide != nil && m.HasProvidedAbility(pluginsdk.AbilityUIRightSide) {

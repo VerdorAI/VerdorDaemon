@@ -87,6 +87,13 @@ func NewStdioMCPClient(ctx context.Context, cfg contracts.McpServerConfig) (Exte
 	// 注意：子进程生命周期归属池化客户端而非单次调用 ctx，因此不传 exec.CommandContext，
 	// 统一由 Close(ctx) 优雅停止并回收，避免首轮请求取消误杀共享常驻进程。
 	cmd := exec.Command(command, cfg.Args...)
+	if cwd := strings.TrimSpace(cfg.Cwd); cwd != "" {
+		st, statErr := os.Stat(cwd)
+		if statErr != nil || !st.IsDir() {
+			return nil, fmt.Errorf("%w: stdio mcp server %q invalid cwd %q", contracts.ErrInvalidArgument, cfg.Name, cwd)
+		}
+		cmd.Dir = cwd
+	}
 	if len(cfg.Env) > 0 {
 		env := append([]string(nil), os.Environ()...)
 		for k, v := range cfg.Env {
@@ -340,6 +347,7 @@ func (c *stdioMCPClient) failAllPending(err error) {
 
 type httpMCPClient struct {
 	endpoint   string
+	headers    map[string]string
 	httpClient *http.Client
 	nextID     atomic.Int64
 
@@ -354,10 +362,32 @@ func NewHTTPMCPClient(ctx context.Context, cfg contracts.McpServerConfig) (Exter
 		return nil, fmt.Errorf("%w: http mcp server %q requires non-empty url", contracts.ErrInvalidArgument, cfg.Name)
 	}
 
+	timeout := 30 * time.Second
+	if cfg.ToolTimeoutSec > 0 {
+		timeout = time.Duration(cfg.ToolTimeoutSec) * time.Second
+	}
+	var customHeaders map[string]string
+	if len(cfg.Headers) > 0 {
+		customHeaders = make(map[string]string, len(cfg.Headers))
+		for k, v := range cfg.Headers {
+			key := strings.TrimSpace(k)
+			val := strings.TrimSpace(v)
+			if key == "" || val == "" {
+				continue
+			}
+			lower := strings.ToLower(key)
+			if lower == "host" || lower == "content-length" || lower == "connection" || lower == "transfer-encoding" {
+				continue
+			}
+			customHeaders[key] = val
+		}
+	}
+
 	c := &httpMCPClient{
 		endpoint: endpoint,
+		headers:  customHeaders,
 		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout: timeout,
 		},
 	}
 
@@ -418,6 +448,9 @@ func (c *httpMCPClient) call(ctx context.Context, method string, params any) (js
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
+	}
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")

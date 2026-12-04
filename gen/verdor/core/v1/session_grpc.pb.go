@@ -23,6 +23,7 @@ const (
 	SessionService_CreateSessionStream_FullMethodName   = "/verdor.core.v1.SessionService/CreateSessionStream"
 	SessionService_ListSessions_FullMethodName          = "/verdor.core.v1.SessionService/ListSessions"
 	SessionService_GetSessionSnapshot_FullMethodName    = "/verdor.core.v1.SessionService/GetSessionSnapshot"
+	SessionService_ListSessionMessages_FullMethodName   = "/verdor.core.v1.SessionService/ListSessionMessages"
 	SessionService_DeleteSession_FullMethodName         = "/verdor.core.v1.SessionService/DeleteSession"
 	SessionService_WatchSession_FullMethodName          = "/verdor.core.v1.SessionService/WatchSession"
 	SessionService_SendSessionCommand_FullMethodName    = "/verdor.core.v1.SessionService/SendSessionCommand"
@@ -46,6 +47,7 @@ type SessionServiceClient interface {
 	CreateSessionStream(ctx context.Context, in *CreateSessionRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[CreateSessionStreamFrame], error)
 	ListSessions(ctx context.Context, in *ListSessionsRequest, opts ...grpc.CallOption) (*ListSessionsResponse, error)
 	GetSessionSnapshot(ctx context.Context, in *GetSessionSnapshotRequest, opts ...grpc.CallOption) (*GetSessionSnapshotResponse, error)
+	ListSessionMessages(ctx context.Context, in *ListSessionMessagesRequest, opts ...grpc.CallOption) (*ListSessionMessagesResponse, error)
 	DeleteSession(ctx context.Context, in *DeleteSessionRequest, opts ...grpc.CallOption) (*DeleteSessionResponse, error)
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchSession(ctx context.Context, in *WatchSessionRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SessionServerFrame], error)
@@ -107,6 +109,16 @@ func (c *sessionServiceClient) GetSessionSnapshot(ctx context.Context, in *GetSe
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSessionSnapshotResponse)
 	err := c.cc.Invoke(ctx, SessionService_GetSessionSnapshot_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) ListSessionMessages(ctx context.Context, in *ListSessionMessagesRequest, opts ...grpc.CallOption) (*ListSessionMessagesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListSessionMessagesResponse)
+	err := c.cc.Invoke(ctx, SessionService_ListSessionMessages_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -206,6 +218,7 @@ type SessionServiceServer interface {
 	CreateSessionStream(*CreateSessionRequest, grpc.ServerStreamingServer[CreateSessionStreamFrame]) error
 	ListSessions(context.Context, *ListSessionsRequest) (*ListSessionsResponse, error)
 	GetSessionSnapshot(context.Context, *GetSessionSnapshotRequest) (*GetSessionSnapshotResponse, error)
+	ListSessionMessages(context.Context, *ListSessionMessagesRequest) (*ListSessionMessagesResponse, error)
 	DeleteSession(context.Context, *DeleteSessionRequest) (*DeleteSessionResponse, error)
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchSession(*WatchSessionRequest, grpc.ServerStreamingServer[SessionServerFrame]) error
@@ -235,6 +248,9 @@ func (UnimplementedSessionServiceServer) ListSessions(context.Context, *ListSess
 }
 func (UnimplementedSessionServiceServer) GetSessionSnapshot(context.Context, *GetSessionSnapshotRequest) (*GetSessionSnapshotResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetSessionSnapshot not implemented")
+}
+func (UnimplementedSessionServiceServer) ListSessionMessages(context.Context, *ListSessionMessagesRequest) (*ListSessionMessagesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListSessionMessages not implemented")
 }
 func (UnimplementedSessionServiceServer) DeleteSession(context.Context, *DeleteSessionRequest) (*DeleteSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteSession not implemented")
@@ -339,6 +355,24 @@ func _SessionService_GetSessionSnapshot_Handler(srv interface{}, ctx context.Con
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(SessionServiceServer).GetSessionSnapshot(ctx, req.(*GetSessionSnapshotRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_ListSessionMessages_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSessionMessagesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).ListSessionMessages(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_ListSessionMessages_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).ListSessionMessages(ctx, req.(*ListSessionMessagesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -480,6 +514,10 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSessionSnapshot",
 			Handler:    _SessionService_GetSessionSnapshot_Handler,
+		},
+		{
+			MethodName: "ListSessionMessages",
+			Handler:    _SessionService_ListSessionMessages_Handler,
 		},
 		{
 			MethodName: "DeleteSession",

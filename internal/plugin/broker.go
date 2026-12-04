@@ -36,10 +36,13 @@ type BrokerConfig struct {
 	GlobalPluginDirs []string                // 覆盖默认的全局插件扫描目录列表（主要用于测试）
 	PluginDataDir    string                  // 覆盖插件隔离数据根目录（默认取 paths 配置或系统临时目录）
 	SocketDir        string                  // 本地 UDS 套接字目录（默认回退至 StateDir 或系统临时目录）
+	HomeDir          string                  // 宿主机用户主目录（用于扫描 ~/.claude 与 ~/.codex 外部缓存）
+	StagingDir       string                  // 外部插件拉取暂存目录（默认取 StateDir/plugin-import-staging）
 	HostVersion      string                  // 握手时通告给外部插件的宿主版本标识
 	McpInvoker       McpToolInvoker          // 可选的外部 MCP JSON-RPC 工具调用器
 	GrpcConfig       GrpcSupervisorConfig    // 外部 gRPC 插件子进程监督器配置覆盖项
 	CallbackOptions  []HostCallbackOption    // 透传至 HostCallbackHub 的定制选项列表
+	OnPluginsChanged func()                  // 可选回调：插件安装、更新、卸载或信任变更后刷新宿主 Skill/MCP 缓存
 }
 
 // Broker 是 VerdorDaemon 的中央插件注册表、信任守卫与多运行时能力调度器，

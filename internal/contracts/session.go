@@ -236,9 +236,18 @@ type CommitTurnParams struct {
 type SessionSnapshotData struct {
 	Session          *SessionRecord    // 会话元数据主体
 	LatestSeq        uint64            // 读取时刻的会话最新事件序号
-	Messages         []*StoredMessage  // 按序号升序排列的会话结构化消息列表
+	Messages         []*StoredMessage  // 按序号升序排列的近期会话结构化消息窗口
 	PendingApprovals []*ApprovalRecord // 仍处于 pending 状态的待裁决审批列表
 	RecentEvents     []*StoredEvent    // 按序号升序排列的最近事件窗口切片
+	HasMoreMessages  bool              // 是否存在比当前快照窗口更早的持久化历史消息
+	OldestMessageSeq uint64            // 当前窗口最早一条消息的事件序号（用于游标向前分页）
+}
+
+// SessionMessagesPage 表示按游标向前分页加载的历史结构化消息切片。
+type SessionMessagesPage struct {
+	Messages  []*StoredMessage // 按序号升序排列的本页结构化消息列表
+	HasMore   bool             // 是否仍存在更早的消息记录
+	OldestSeq uint64           // 本页最早一条消息的事件序号（下一页传入 before_seq）
 }
 
 // Store 是 VerdorDaemon 的单拥有者 SQLite 持久化契约，保证每会话事件的严格单调序号与原子事务语义。
@@ -283,8 +292,14 @@ type Store interface {
 	// ListEventsAfter 按 seq 升序返回 sessionID 在 afterSeq 之后的持久化事件；limit 大于 0 时限制最大返回条数。
 	ListEventsAfter(ctx context.Context, sessionID string, afterSeq uint64, limit int) ([]*StoredEvent, error)
 
-	// GetSnapshotData 在单次只读事务内读取包含会话元数据、历史消息、待审批项与最近事件的一致快照。
+	// GetSnapshotData 在单次只读事务内读取包含会话元数据、近期消息窗口、待审批项与最近事件的一致快照。
 	GetSnapshotData(ctx context.Context, sessionID string, recentEventLimit uint32) (*SessionSnapshotData, error)
+
+	// GetSnapshotDataWindow 在单次只读事务内按显式消息窗口上限与近期事件上限读取一致快照。
+	GetSnapshotDataWindow(ctx context.Context, sessionID string, recentMessageLimit, recentEventLimit uint32) (*SessionSnapshotData, error)
+
+	// ListSessionMessages 按游标向前分页读取指定会话的历史消息（beforeSeq 为 0 时从最新开始，>0 时返回 seq < beforeSeq 的记录）。
+	ListSessionMessages(ctx context.Context, sessionID string, beforeSeq uint64, limit uint32) (*SessionMessagesPage, error)
 
 	// RecordApproval 插入一条新的待处理 HITL 工具审批记录；主键冲突时返回 [ErrAlreadyExists]。
 	RecordApproval(ctx context.Context, rec *ApprovalRecord) error

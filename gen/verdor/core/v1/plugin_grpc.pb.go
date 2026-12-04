@@ -19,14 +19,19 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	PluginService_PreviewLink_FullMethodName           = "/verdor.core.v1.PluginService/PreviewLink"
-	PluginService_ListPlugins_FullMethodName           = "/verdor.core.v1.PluginService/ListPlugins"
-	PluginService_SetPluginTrust_FullMethodName        = "/verdor.core.v1.PluginService/SetPluginTrust"
-	PluginService_ReadPluginAsset_FullMethodName       = "/verdor.core.v1.PluginService/ReadPluginAsset"
-	PluginService_GetPluginView_FullMethodName         = "/verdor.core.v1.PluginService/GetPluginView"
-	PluginService_InvokePluginAction_FullMethodName    = "/verdor.core.v1.PluginService/InvokePluginAction"
-	PluginService_RenderPluginTui_FullMethodName       = "/verdor.core.v1.PluginService/RenderPluginTui"
-	PluginService_ListPluginBoardStatus_FullMethodName = "/verdor.core.v1.PluginService/ListPluginBoardStatus"
+	PluginService_PreviewLink_FullMethodName              = "/verdor.core.v1.PluginService/PreviewLink"
+	PluginService_ListPlugins_FullMethodName              = "/verdor.core.v1.PluginService/ListPlugins"
+	PluginService_SetPluginTrust_FullMethodName           = "/verdor.core.v1.PluginService/SetPluginTrust"
+	PluginService_ReadPluginAsset_FullMethodName          = "/verdor.core.v1.PluginService/ReadPluginAsset"
+	PluginService_GetPluginView_FullMethodName            = "/verdor.core.v1.PluginService/GetPluginView"
+	PluginService_InvokePluginAction_FullMethodName       = "/verdor.core.v1.PluginService/InvokePluginAction"
+	PluginService_RenderPluginTui_FullMethodName          = "/verdor.core.v1.PluginService/RenderPluginTui"
+	PluginService_ListPluginBoardStatus_FullMethodName    = "/verdor.core.v1.PluginService/ListPluginBoardStatus"
+	PluginService_ScanLocalExternalPlugins_FullMethodName = "/verdor.core.v1.PluginService/ScanLocalExternalPlugins"
+	PluginService_InspectExternalPlugin_FullMethodName    = "/verdor.core.v1.PluginService/InspectExternalPlugin"
+	PluginService_InstallExternalPlugin_FullMethodName    = "/verdor.core.v1.PluginService/InstallExternalPlugin"
+	PluginService_UpdateImportedPlugin_FullMethodName     = "/verdor.core.v1.PluginService/UpdateImportedPlugin"
+	PluginService_UninstallPlugin_FullMethodName          = "/verdor.core.v1.PluginService/UninstallPlugin"
 )
 
 // PluginServiceClient is the client API for PluginService service.
@@ -60,6 +65,19 @@ type PluginServiceClient interface {
 	// ListPluginBoardStatus aggregates compact semantic status rows from enabled
 	// plugins providing board.status@v1.
 	ListPluginBoardStatus(ctx context.Context, in *ListPluginBoardStatusRequest, opts ...grpc.CallOption) (*ListPluginBoardStatusResponse, error)
+	// ScanLocalExternalPlugins inspects local Claude Code and Codex plugin caches
+	// without modifying disk or enabling any external plugins.
+	ScanLocalExternalPlugins(ctx context.Context, in *ScanLocalExternalPluginsRequest, opts ...grpc.CallOption) (*ScanLocalExternalPluginsResponse, error)
+	// InspectExternalPlugin probes a local path, Git repository, marketplace URL,
+	// or local cache selector and builds a compatibility and permission preview.
+	InspectExternalPlugin(ctx context.Context, in *InspectExternalPluginRequest, opts ...grpc.CallOption) (*InspectExternalPluginResponse, error)
+	// InstallExternalPlugin converts and atomically installs an external Claude/Codex
+	// plugin into ~/.verdor/daemon/plugins/<plugin-id>/ with optional secret isolation.
+	InstallExternalPlugin(ctx context.Context, in *InstallExternalPluginRequest, opts ...grpc.CallOption) (*InstallExternalPluginResponse, error)
+	// UpdateImportedPlugin checks or applies updates from the recorded import origin.
+	UpdateImportedPlugin(ctx context.Context, in *UpdateImportedPluginRequest, opts ...grpc.CallOption) (*UpdateImportedPluginResponse, error)
+	// UninstallPlugin stops and removes an installed global plugin directory and grant.
+	UninstallPlugin(ctx context.Context, in *UninstallPluginRequest, opts ...grpc.CallOption) (*UninstallPluginResponse, error)
 }
 
 type pluginServiceClient struct {
@@ -150,6 +168,56 @@ func (c *pluginServiceClient) ListPluginBoardStatus(ctx context.Context, in *Lis
 	return out, nil
 }
 
+func (c *pluginServiceClient) ScanLocalExternalPlugins(ctx context.Context, in *ScanLocalExternalPluginsRequest, opts ...grpc.CallOption) (*ScanLocalExternalPluginsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ScanLocalExternalPluginsResponse)
+	err := c.cc.Invoke(ctx, PluginService_ScanLocalExternalPlugins_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) InspectExternalPlugin(ctx context.Context, in *InspectExternalPluginRequest, opts ...grpc.CallOption) (*InspectExternalPluginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InspectExternalPluginResponse)
+	err := c.cc.Invoke(ctx, PluginService_InspectExternalPlugin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) InstallExternalPlugin(ctx context.Context, in *InstallExternalPluginRequest, opts ...grpc.CallOption) (*InstallExternalPluginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InstallExternalPluginResponse)
+	err := c.cc.Invoke(ctx, PluginService_InstallExternalPlugin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) UpdateImportedPlugin(ctx context.Context, in *UpdateImportedPluginRequest, opts ...grpc.CallOption) (*UpdateImportedPluginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateImportedPluginResponse)
+	err := c.cc.Invoke(ctx, PluginService_UpdateImportedPlugin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) UninstallPlugin(ctx context.Context, in *UninstallPluginRequest, opts ...grpc.CallOption) (*UninstallPluginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UninstallPluginResponse)
+	err := c.cc.Invoke(ctx, PluginService_UninstallPlugin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PluginServiceServer is the server API for PluginService service.
 // All implementations must embed UnimplementedPluginServiceServer
 // for forward compatibility.
@@ -181,6 +249,19 @@ type PluginServiceServer interface {
 	// ListPluginBoardStatus aggregates compact semantic status rows from enabled
 	// plugins providing board.status@v1.
 	ListPluginBoardStatus(context.Context, *ListPluginBoardStatusRequest) (*ListPluginBoardStatusResponse, error)
+	// ScanLocalExternalPlugins inspects local Claude Code and Codex plugin caches
+	// without modifying disk or enabling any external plugins.
+	ScanLocalExternalPlugins(context.Context, *ScanLocalExternalPluginsRequest) (*ScanLocalExternalPluginsResponse, error)
+	// InspectExternalPlugin probes a local path, Git repository, marketplace URL,
+	// or local cache selector and builds a compatibility and permission preview.
+	InspectExternalPlugin(context.Context, *InspectExternalPluginRequest) (*InspectExternalPluginResponse, error)
+	// InstallExternalPlugin converts and atomically installs an external Claude/Codex
+	// plugin into ~/.verdor/daemon/plugins/<plugin-id>/ with optional secret isolation.
+	InstallExternalPlugin(context.Context, *InstallExternalPluginRequest) (*InstallExternalPluginResponse, error)
+	// UpdateImportedPlugin checks or applies updates from the recorded import origin.
+	UpdateImportedPlugin(context.Context, *UpdateImportedPluginRequest) (*UpdateImportedPluginResponse, error)
+	// UninstallPlugin stops and removes an installed global plugin directory and grant.
+	UninstallPlugin(context.Context, *UninstallPluginRequest) (*UninstallPluginResponse, error)
 	mustEmbedUnimplementedPluginServiceServer()
 }
 
@@ -214,6 +295,21 @@ func (UnimplementedPluginServiceServer) RenderPluginTui(context.Context, *Render
 }
 func (UnimplementedPluginServiceServer) ListPluginBoardStatus(context.Context, *ListPluginBoardStatusRequest) (*ListPluginBoardStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListPluginBoardStatus not implemented")
+}
+func (UnimplementedPluginServiceServer) ScanLocalExternalPlugins(context.Context, *ScanLocalExternalPluginsRequest) (*ScanLocalExternalPluginsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ScanLocalExternalPlugins not implemented")
+}
+func (UnimplementedPluginServiceServer) InspectExternalPlugin(context.Context, *InspectExternalPluginRequest) (*InspectExternalPluginResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InspectExternalPlugin not implemented")
+}
+func (UnimplementedPluginServiceServer) InstallExternalPlugin(context.Context, *InstallExternalPluginRequest) (*InstallExternalPluginResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InstallExternalPlugin not implemented")
+}
+func (UnimplementedPluginServiceServer) UpdateImportedPlugin(context.Context, *UpdateImportedPluginRequest) (*UpdateImportedPluginResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateImportedPlugin not implemented")
+}
+func (UnimplementedPluginServiceServer) UninstallPlugin(context.Context, *UninstallPluginRequest) (*UninstallPluginResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UninstallPlugin not implemented")
 }
 func (UnimplementedPluginServiceServer) mustEmbedUnimplementedPluginServiceServer() {}
 func (UnimplementedPluginServiceServer) testEmbeddedByValue()                       {}
@@ -380,6 +476,96 @@ func _PluginService_ListPluginBoardStatus_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PluginService_ScanLocalExternalPlugins_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ScanLocalExternalPluginsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).ScanLocalExternalPlugins(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_ScanLocalExternalPlugins_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).ScanLocalExternalPlugins(ctx, req.(*ScanLocalExternalPluginsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_InspectExternalPlugin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InspectExternalPluginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).InspectExternalPlugin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_InspectExternalPlugin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).InspectExternalPlugin(ctx, req.(*InspectExternalPluginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_InstallExternalPlugin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InstallExternalPluginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).InstallExternalPlugin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_InstallExternalPlugin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).InstallExternalPlugin(ctx, req.(*InstallExternalPluginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_UpdateImportedPlugin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateImportedPluginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).UpdateImportedPlugin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_UpdateImportedPlugin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).UpdateImportedPlugin(ctx, req.(*UpdateImportedPluginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_UninstallPlugin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UninstallPluginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).UninstallPlugin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_UninstallPlugin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).UninstallPlugin(ctx, req.(*UninstallPluginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PluginService_ServiceDesc is the grpc.ServiceDesc for PluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -418,6 +604,26 @@ var PluginService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListPluginBoardStatus",
 			Handler:    _PluginService_ListPluginBoardStatus_Handler,
+		},
+		{
+			MethodName: "ScanLocalExternalPlugins",
+			Handler:    _PluginService_ScanLocalExternalPlugins_Handler,
+		},
+		{
+			MethodName: "InspectExternalPlugin",
+			Handler:    _PluginService_InspectExternalPlugin_Handler,
+		},
+		{
+			MethodName: "InstallExternalPlugin",
+			Handler:    _PluginService_InstallExternalPlugin_Handler,
+		},
+		{
+			MethodName: "UpdateImportedPlugin",
+			Handler:    _PluginService_UpdateImportedPlugin_Handler,
+		},
+		{
+			MethodName: "UninstallPlugin",
+			Handler:    _PluginService_UninstallPlugin_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -652,7 +652,7 @@ func (p *DaemonCorePool) ListSessions(ctx context.Context, req *corev1.ListSessi
 	}, nil
 }
 
-// GetSessionSnapshot 从持久化存储读取一致的会话元数据、最新序列号、历史消息、待审批记录与近期有序事件帧，
+// GetSessionSnapshot 从持久化存储读取一致的会话元数据、最新序列号、近期历史消息窗口、待审批记录与近期有序事件帧，
 // 并在绑定虚拟项目时自动将虚拟投影路径按消息时间戳还原为原始物理路径。
 //
 // 当请求或 session_id 为空时返回 [codes.InvalidArgument]；store 为 nil 时返回 [codes.FailedPrecondition]；
@@ -664,7 +664,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	if p.store == nil {
 		return nil, status.Error(codes.FailedPrecondition, "store unavailable")
 	}
-	snap, err := p.store.GetSnapshotData(ctx, req.GetSessionId(), req.GetRecentEventLimit())
+	snap, err := p.store.GetSnapshotDataWindow(ctx, req.GetSessionId(), req.GetRecentMessageLimit(), req.GetRecentEventLimit())
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
@@ -673,28 +673,9 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	}
 
 	pm := p.projectManager()
-	var projDetails *contracts.ProjectDetails
-	projectionDir := ""
-	if pm != nil && snap.Session.ProjectID != "" {
-		if d, derr := pm.GetProject(ctx, snap.Session.ProjectID); derr == nil && d != nil {
-			projDetails = d
-			if d.Project != nil {
-				projectionDir = d.Project.ProjectionDir
-			}
-		}
-	}
-	if projectionDir == "" && snap.Session.ProjectID != "" {
-		projectionDir = snap.Session.EffectiveCWD
-	}
+	projDetails, projectionDir := p.resolveSessionProjectionContext(ctx, pm, snap.Session)
 
-	msgs := make([]*corev1.StoredMessage, 0, len(snap.Messages))
-	for _, m := range snap.Messages {
-		pmMsg := m.ToProto()
-		if pm != nil && snap.Session.ProjectID != "" {
-			pmMsg = translateStoredMessageForClient(ctx, pm, snap.Session.ProjectID, projectionDir, pmMsg)
-		}
-		msgs = append(msgs, pmMsg)
-	}
+	msgs := translateStoredMessagesForClient(ctx, pm, snap.Session.ProjectID, projectionDir, snap.Messages)
 	approvals := make([]*corev1.PendingApproval, 0, len(snap.PendingApprovals))
 	seenApprovalIDs := make(map[string]struct{}, len(snap.PendingApprovals))
 	for _, a := range snap.PendingApprovals {
@@ -730,7 +711,85 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		Messages:         msgs,
 		PendingApprovals: approvals,
 		RecentEvents:     recent,
+		HasMoreMessages:  snap.HasMoreMessages,
+		OldestMessageSeq: snap.OldestMessageSeq,
 	}, nil
+}
+
+// ListSessionMessages 按游标向前分页拉取指定会话更早期的结构化消息切片，供客户端懒加载历史记录。
+//
+// 当请求或 session_id 为空时返回 [codes.InvalidArgument]；store 为 nil 时返回 [codes.FailedPrecondition]；
+// 会话不存在时返回 [codes.NotFound]。
+func (p *DaemonCorePool) ListSessionMessages(ctx context.Context, req *corev1.ListSessionMessagesRequest) (*corev1.ListSessionMessagesResponse, error) {
+	if req == nil || req.GetSessionId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	if p.store == nil {
+		return nil, status.Error(codes.FailedPrecondition, "store unavailable")
+	}
+	sess, err := p.store.GetSession(ctx, req.GetSessionId())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	page, err := p.store.ListSessionMessages(ctx, req.GetSessionId(), req.GetBeforeSeq(), req.GetLimit())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if page == nil {
+		return &corev1.ListSessionMessagesResponse{}, nil
+	}
+
+	pm := p.projectManager()
+	_, projectionDir := p.resolveSessionProjectionContext(ctx, pm, sess)
+	msgs := translateStoredMessagesForClient(ctx, pm, sess.ProjectID, projectionDir, page.Messages)
+
+	return &corev1.ListSessionMessagesResponse{
+		Messages:  msgs,
+		HasMore:   page.HasMore,
+		OldestSeq: page.OldestSeq,
+	}, nil
+}
+
+func (p *DaemonCorePool) resolveSessionProjectionContext(
+	ctx context.Context,
+	pm contracts.ProjectManager,
+	sess *contracts.SessionRecord,
+) (*contracts.ProjectDetails, string) {
+	if sess == nil {
+		return nil, ""
+	}
+	var projDetails *contracts.ProjectDetails
+	projectionDir := ""
+	if pm != nil && sess.ProjectID != "" {
+		if d, derr := pm.GetProject(ctx, sess.ProjectID); derr == nil && d != nil {
+			projDetails = d
+			if d.Project != nil {
+				projectionDir = d.Project.ProjectionDir
+			}
+		}
+	}
+	if projectionDir == "" && sess.ProjectID != "" {
+		projectionDir = sess.EffectiveCWD
+	}
+	return projDetails, projectionDir
+}
+
+func translateStoredMessagesForClient(
+	ctx context.Context,
+	pm contracts.ProjectManager,
+	projectID string,
+	projectionDir string,
+	raw []*contracts.StoredMessage,
+) []*corev1.StoredMessage {
+	msgs := make([]*corev1.StoredMessage, 0, len(raw))
+	for _, m := range raw {
+		pmMsg := m.ToProto()
+		if pm != nil && projectID != "" {
+			pmMsg = translateStoredMessageForClient(ctx, pm, projectID, projectionDir, pmMsg)
+		}
+		msgs = append(msgs, pmMsg)
+	}
+	return msgs
 }
 
 // DeleteSession 执行完整的会话删除与级联清理流程：

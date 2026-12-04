@@ -38,6 +38,24 @@ service PluginService {
   // ListPluginBoardStatus aggregates compact semantic status rows from enabled
   // plugins providing board.status@v1.
   rpc ListPluginBoardStatus(ListPluginBoardStatusRequest) returns (ListPluginBoardStatusResponse);
+
+  // ScanLocalExternalPlugins inspects local Claude Code and Codex plugin caches
+  // without modifying disk or enabling any external plugins.
+  rpc ScanLocalExternalPlugins(ScanLocalExternalPluginsRequest) returns (ScanLocalExternalPluginsResponse);
+
+  // InspectExternalPlugin probes a local path, Git repository, marketplace URL,
+  // or local cache selector and builds a compatibility and permission preview.
+  rpc InspectExternalPlugin(InspectExternalPluginRequest) returns (InspectExternalPluginResponse);
+
+  // InstallExternalPlugin converts and atomically installs an external Claude/Codex
+  // plugin into ~/.verdor/daemon/plugins/<plugin-id>/ with optional secret isolation.
+  rpc InstallExternalPlugin(InstallExternalPluginRequest) returns (InstallExternalPluginResponse);
+
+  // UpdateImportedPlugin checks or applies updates from the recorded import origin.
+  rpc UpdateImportedPlugin(UpdateImportedPluginRequest) returns (UpdateImportedPluginResponse);
+
+  // UninstallPlugin stops and removes an installed global plugin directory and grant.
+  rpc UninstallPlugin(UninstallPluginRequest) returns (UninstallPluginResponse);
 }
 
 message PreviewLinkRequest {
@@ -139,6 +157,7 @@ enum PluginRuntimeKind {
   PLUGIN_RUNTIME_KIND_GRPC = 1;
   PLUGIN_RUNTIME_KIND_WASM = 2;
   PLUGIN_RUNTIME_KIND_MCP = 3;
+  PLUGIN_RUNTIME_KIND_ASSETS = 4;
 }
 
 enum PluginSourceKind {
@@ -204,6 +223,8 @@ message PluginInfo {
   PluginRightSideInfo right_side = 17;
   repeated PluginToolInfo tools = 18;
   repeated PluginLinkRuleInfo links = 19;
+  string icon_asset_path = 20;
+  ImportedPluginOrigin origin = 21;
 }
 
 message ListPluginsRequest {
@@ -380,4 +401,162 @@ message ListPluginBoardStatusRequest {
 
 message ListPluginBoardStatusResponse {
   repeated PluginBoardStatusItem items = 1;
+}
+
+// -----------------------------------------------------------------------------
+// External Plugin Discovery, Compatibility Preview & Installation
+// -----------------------------------------------------------------------------
+
+enum ExternalPluginEcosystem {
+  EXTERNAL_PLUGIN_ECOSYSTEM_UNSPECIFIED = 0;
+  EXTERNAL_PLUGIN_ECOSYSTEM_CLAUDE_CODE = 1;
+  EXTERNAL_PLUGIN_ECOSYSTEM_CODEX = 2;
+  EXTERNAL_PLUGIN_ECOSYSTEM_MANIFESTLESS = 3;
+}
+
+enum ExternalPluginSourceKind {
+  EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED = 0;
+  EXTERNAL_PLUGIN_SOURCE_KIND_LOCAL_PATH = 1;
+  EXTERNAL_PLUGIN_SOURCE_KIND_GIT_REPO = 2;
+  EXTERNAL_PLUGIN_SOURCE_KIND_MARKETPLACE_URL = 3;
+  EXTERNAL_PLUGIN_SOURCE_KIND_CLAUDE_CACHE = 4;
+  EXTERNAL_PLUGIN_SOURCE_KIND_CODEX_CACHE = 5;
+}
+
+enum ImportCompatibilityStatus {
+  IMPORT_COMPATIBILITY_STATUS_UNSPECIFIED = 0;
+  IMPORT_COMPATIBILITY_STATUS_SUPPORTED = 1;
+  IMPORT_COMPATIBILITY_STATUS_DEGRADED = 2;
+  IMPORT_COMPATIBILITY_STATUS_PRESERVED = 3;
+  IMPORT_COMPATIBILITY_STATUS_SKIPPED = 4;
+}
+
+message ImportedPluginOrigin {
+  ExternalPluginEcosystem ecosystem = 1;
+  ExternalPluginSourceKind source_kind = 2;
+  string external_key = 3;
+  string marketplace_name = 4;
+  string source_location = 5;
+  string installed_version = 6;
+  string source_revision = 7;
+  int64 imported_unix_ms = 8;
+}
+
+message ImportCompatibilityItem {
+  string asset_kind = 1;
+  string name = 2;
+  string target = 3;
+  ImportCompatibilityStatus status = 4;
+  string note = 5;
+}
+
+message ImportEnvRequirement {
+  string name = 1;
+  bool required = 2;
+  string default_value = 3;
+  bool is_set = 4;
+  repeated string referenced_by = 5;
+}
+
+message ExternalMcpServerPreview {
+  string id = 1;
+  string name = 2;
+  string transport = 3;
+  string command = 4;
+  repeated string args = 5;
+  string url = 6;
+  bool has_stdio_command = 7;
+}
+
+message ExternalPluginCandidate {
+  ExternalPluginEcosystem ecosystem = 1;
+  ExternalPluginSourceKind source_kind = 2;
+  string external_key = 3;
+  string name = 4;
+  string display_name = 5;
+  string version = 6;
+  string description = 7;
+  string marketplace_name = 8;
+  string source_location = 9;
+  string source_revision = 10;
+  bool enabled_in_origin = 11;
+  string installed_plugin_id = 12;
+  string install_status = 13;
+}
+
+message ExternalPluginInspection {
+  ExternalPluginEcosystem ecosystem = 1;
+  ExternalPluginSourceKind source_kind = 2;
+  string suggested_plugin_id = 3;
+  string display_name = 4;
+  string version = 5;
+  string description = 6;
+  string external_key = 7;
+  string marketplace_name = 8;
+  string source_location = 9;
+  string source_revision = 10;
+  repeated ImportCompatibilityItem compatibility = 11;
+  repeated ImportEnvRequirement env_requirements = 12;
+  repeated ExternalMcpServerPreview mcp_servers = 13;
+  bool requires_execution_approval = 14;
+  string approval_summary = 15;
+  repeated ExternalPluginCandidate marketplace_entries = 16;
+}
+
+message ScanLocalExternalPluginsRequest {
+  bool include_disabled = 1;
+}
+
+message ScanLocalExternalPluginsResponse {
+  repeated ExternalPluginCandidate candidates = 1;
+  repeated string warnings = 2;
+}
+
+message InspectExternalPluginRequest {
+  ExternalPluginSourceKind source_kind = 1;
+  string location = 2;
+  string plugin_selector = 3;
+}
+
+message InspectExternalPluginResponse {
+  ExternalPluginInspection inspection = 1;
+}
+
+message InstallExternalPluginRequest {
+  ExternalPluginSourceKind source_kind = 1;
+  string location = 2;
+  string plugin_selector = 3;
+  string plugin_id = 4;
+  map<string, string> env_values = 5;
+  bool approve_execution = 6;
+  bool overwrite_existing = 7;
+}
+
+message InstallExternalPluginResponse {
+  PluginInfo plugin = 1;
+  ExternalPluginInspection inspection = 2;
+}
+
+message UpdateImportedPluginRequest {
+  string plugin_id = 1;
+  bool check_only = 2;
+  bool approve_execution = 3;
+  map<string, string> env_values = 4;
+}
+
+message UpdateImportedPluginResponse {
+  bool update_available = 1;
+  bool updated = 2;
+  PluginInfo plugin = 3;
+  ExternalPluginInspection inspection = 4;
+}
+
+message UninstallPluginRequest {
+  string plugin_id = 1;
+  bool purge_data = 2;
+}
+
+message UninstallPluginResponse {
+  bool removed = 1;
+  string plugin_id = 2;
 }

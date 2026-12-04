@@ -17,6 +17,7 @@ service SessionService {
   rpc CreateSessionStream(CreateSessionRequest) returns (stream CreateSessionStreamFrame);
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
   rpc GetSessionSnapshot(GetSessionSnapshotRequest) returns (GetSessionSnapshotResponse);
+  rpc ListSessionMessages(ListSessionMessagesRequest) returns (ListSessionMessagesResponse);
   rpc DeleteSession(DeleteSessionRequest) returns (DeleteSessionResponse);
 
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
@@ -198,6 +199,7 @@ message ListSessionsResponse {
 message GetSessionSnapshotRequest {
   string session_id = 1;
   uint32 recent_event_limit = 2;
+  uint32 recent_message_limit = 3;
 }
 
 message GetSessionSnapshotResponse {
@@ -206,6 +208,20 @@ message GetSessionSnapshotResponse {
   repeated StoredMessage messages = 3;
   repeated PendingApproval pending_approvals = 4;
   repeated SessionServerFrame recent_events = 5;
+  bool has_more_messages = 6;
+  uint64 oldest_message_seq = 7;
+}
+
+message ListSessionMessagesRequest {
+  string session_id = 1;
+  uint64 before_seq = 2;
+  uint32 limit = 3;
+}
+
+message ListSessionMessagesResponse {
+  repeated StoredMessage messages = 1;
+  bool has_more = 2;
+  uint64 oldest_seq = 3;
 }
 
 message DeleteSessionRequest {

@@ -199,6 +199,7 @@ const (
 	PluginRuntimeKind_PLUGIN_RUNTIME_KIND_GRPC        PluginRuntimeKind = 1
 	PluginRuntimeKind_PLUGIN_RUNTIME_KIND_WASM        PluginRuntimeKind = 2
 	PluginRuntimeKind_PLUGIN_RUNTIME_KIND_MCP         PluginRuntimeKind = 3
+	PluginRuntimeKind_PLUGIN_RUNTIME_KIND_ASSETS      PluginRuntimeKind = 4
 )
 
 // Enum value maps for PluginRuntimeKind.
@@ -208,12 +209,14 @@ var (
 		1: "PLUGIN_RUNTIME_KIND_GRPC",
 		2: "PLUGIN_RUNTIME_KIND_WASM",
 		3: "PLUGIN_RUNTIME_KIND_MCP",
+		4: "PLUGIN_RUNTIME_KIND_ASSETS",
 	}
 	PluginRuntimeKind_value = map[string]int32{
 		"PLUGIN_RUNTIME_KIND_UNSPECIFIED": 0,
 		"PLUGIN_RUNTIME_KIND_GRPC":        1,
 		"PLUGIN_RUNTIME_KIND_WASM":        2,
 		"PLUGIN_RUNTIME_KIND_MCP":         3,
+		"PLUGIN_RUNTIME_KIND_ASSETS":      4,
 	}
 )
 
@@ -352,6 +355,171 @@ func (x PluginLifecycleState) Number() protoreflect.EnumNumber {
 // Deprecated: Use PluginLifecycleState.Descriptor instead.
 func (PluginLifecycleState) EnumDescriptor() ([]byte, []int) {
 	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{5}
+}
+
+type ExternalPluginEcosystem int32
+
+const (
+	ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_UNSPECIFIED  ExternalPluginEcosystem = 0
+	ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_CLAUDE_CODE  ExternalPluginEcosystem = 1
+	ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_CODEX        ExternalPluginEcosystem = 2
+	ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_MANIFESTLESS ExternalPluginEcosystem = 3
+)
+
+// Enum value maps for ExternalPluginEcosystem.
+var (
+	ExternalPluginEcosystem_name = map[int32]string{
+		0: "EXTERNAL_PLUGIN_ECOSYSTEM_UNSPECIFIED",
+		1: "EXTERNAL_PLUGIN_ECOSYSTEM_CLAUDE_CODE",
+		2: "EXTERNAL_PLUGIN_ECOSYSTEM_CODEX",
+		3: "EXTERNAL_PLUGIN_ECOSYSTEM_MANIFESTLESS",
+	}
+	ExternalPluginEcosystem_value = map[string]int32{
+		"EXTERNAL_PLUGIN_ECOSYSTEM_UNSPECIFIED":  0,
+		"EXTERNAL_PLUGIN_ECOSYSTEM_CLAUDE_CODE":  1,
+		"EXTERNAL_PLUGIN_ECOSYSTEM_CODEX":        2,
+		"EXTERNAL_PLUGIN_ECOSYSTEM_MANIFESTLESS": 3,
+	}
+)
+
+func (x ExternalPluginEcosystem) Enum() *ExternalPluginEcosystem {
+	p := new(ExternalPluginEcosystem)
+	*p = x
+	return p
+}
+
+func (x ExternalPluginEcosystem) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ExternalPluginEcosystem) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_plugin_proto_enumTypes[6].Descriptor()
+}
+
+func (ExternalPluginEcosystem) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_plugin_proto_enumTypes[6]
+}
+
+func (x ExternalPluginEcosystem) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ExternalPluginEcosystem.Descriptor instead.
+func (ExternalPluginEcosystem) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{6}
+}
+
+type ExternalPluginSourceKind int32
+
+const (
+	ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED     ExternalPluginSourceKind = 0
+	ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_LOCAL_PATH      ExternalPluginSourceKind = 1
+	ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_GIT_REPO        ExternalPluginSourceKind = 2
+	ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_MARKETPLACE_URL ExternalPluginSourceKind = 3
+	ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_CLAUDE_CACHE    ExternalPluginSourceKind = 4
+	ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_CODEX_CACHE     ExternalPluginSourceKind = 5
+)
+
+// Enum value maps for ExternalPluginSourceKind.
+var (
+	ExternalPluginSourceKind_name = map[int32]string{
+		0: "EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED",
+		1: "EXTERNAL_PLUGIN_SOURCE_KIND_LOCAL_PATH",
+		2: "EXTERNAL_PLUGIN_SOURCE_KIND_GIT_REPO",
+		3: "EXTERNAL_PLUGIN_SOURCE_KIND_MARKETPLACE_URL",
+		4: "EXTERNAL_PLUGIN_SOURCE_KIND_CLAUDE_CACHE",
+		5: "EXTERNAL_PLUGIN_SOURCE_KIND_CODEX_CACHE",
+	}
+	ExternalPluginSourceKind_value = map[string]int32{
+		"EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED":     0,
+		"EXTERNAL_PLUGIN_SOURCE_KIND_LOCAL_PATH":      1,
+		"EXTERNAL_PLUGIN_SOURCE_KIND_GIT_REPO":        2,
+		"EXTERNAL_PLUGIN_SOURCE_KIND_MARKETPLACE_URL": 3,
+		"EXTERNAL_PLUGIN_SOURCE_KIND_CLAUDE_CACHE":    4,
+		"EXTERNAL_PLUGIN_SOURCE_KIND_CODEX_CACHE":     5,
+	}
+)
+
+func (x ExternalPluginSourceKind) Enum() *ExternalPluginSourceKind {
+	p := new(ExternalPluginSourceKind)
+	*p = x
+	return p
+}
+
+func (x ExternalPluginSourceKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ExternalPluginSourceKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_plugin_proto_enumTypes[7].Descriptor()
+}
+
+func (ExternalPluginSourceKind) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_plugin_proto_enumTypes[7]
+}
+
+func (x ExternalPluginSourceKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ExternalPluginSourceKind.Descriptor instead.
+func (ExternalPluginSourceKind) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{7}
+}
+
+type ImportCompatibilityStatus int32
+
+const (
+	ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_UNSPECIFIED ImportCompatibilityStatus = 0
+	ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SUPPORTED   ImportCompatibilityStatus = 1
+	ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_DEGRADED    ImportCompatibilityStatus = 2
+	ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED   ImportCompatibilityStatus = 3
+	ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SKIPPED     ImportCompatibilityStatus = 4
+)
+
+// Enum value maps for ImportCompatibilityStatus.
+var (
+	ImportCompatibilityStatus_name = map[int32]string{
+		0: "IMPORT_COMPATIBILITY_STATUS_UNSPECIFIED",
+		1: "IMPORT_COMPATIBILITY_STATUS_SUPPORTED",
+		2: "IMPORT_COMPATIBILITY_STATUS_DEGRADED",
+		3: "IMPORT_COMPATIBILITY_STATUS_PRESERVED",
+		4: "IMPORT_COMPATIBILITY_STATUS_SKIPPED",
+	}
+	ImportCompatibilityStatus_value = map[string]int32{
+		"IMPORT_COMPATIBILITY_STATUS_UNSPECIFIED": 0,
+		"IMPORT_COMPATIBILITY_STATUS_SUPPORTED":   1,
+		"IMPORT_COMPATIBILITY_STATUS_DEGRADED":    2,
+		"IMPORT_COMPATIBILITY_STATUS_PRESERVED":   3,
+		"IMPORT_COMPATIBILITY_STATUS_SKIPPED":     4,
+	}
+)
+
+func (x ImportCompatibilityStatus) Enum() *ImportCompatibilityStatus {
+	p := new(ImportCompatibilityStatus)
+	*p = x
+	return p
+}
+
+func (x ImportCompatibilityStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ImportCompatibilityStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_plugin_proto_enumTypes[8].Descriptor()
+}
+
+func (ImportCompatibilityStatus) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_plugin_proto_enumTypes[8]
+}
+
+func (x ImportCompatibilityStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ImportCompatibilityStatus.Descriptor instead.
+func (ImportCompatibilityStatus) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{8}
 }
 
 type PreviewLinkRequest struct {
@@ -1235,6 +1403,8 @@ type PluginInfo struct {
 	RightSide          *PluginRightSideInfo   `protobuf:"bytes,17,opt,name=right_side,json=rightSide,proto3" json:"right_side,omitempty"`
 	Tools              []*PluginToolInfo      `protobuf:"bytes,18,rep,name=tools,proto3" json:"tools,omitempty"`
 	Links              []*PluginLinkRuleInfo  `protobuf:"bytes,19,rep,name=links,proto3" json:"links,omitempty"`
+	IconAssetPath      string                 `protobuf:"bytes,20,opt,name=icon_asset_path,json=iconAssetPath,proto3" json:"icon_asset_path,omitempty"`
+	Origin             *ImportedPluginOrigin  `protobuf:"bytes,21,opt,name=origin,proto3" json:"origin,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1398,6 +1568,20 @@ func (x *PluginInfo) GetTools() []*PluginToolInfo {
 func (x *PluginInfo) GetLinks() []*PluginLinkRuleInfo {
 	if x != nil {
 		return x.Links
+	}
+	return nil
+}
+
+func (x *PluginInfo) GetIconAssetPath() string {
+	if x != nil {
+		return x.IconAssetPath
+	}
+	return ""
+}
+
+func (x *PluginInfo) GetOrigin() *ImportedPluginOrigin {
+	if x != nil {
+		return x.Origin
 	}
 	return nil
 }
@@ -2910,6 +3094,1238 @@ func (x *ListPluginBoardStatusResponse) GetItems() []*PluginBoardStatusItem {
 	return nil
 }
 
+type ImportedPluginOrigin struct {
+	state            protoimpl.MessageState   `protogen:"open.v1"`
+	Ecosystem        ExternalPluginEcosystem  `protobuf:"varint,1,opt,name=ecosystem,proto3,enum=verdor.core.v1.ExternalPluginEcosystem" json:"ecosystem,omitempty"`
+	SourceKind       ExternalPluginSourceKind `protobuf:"varint,2,opt,name=source_kind,json=sourceKind,proto3,enum=verdor.core.v1.ExternalPluginSourceKind" json:"source_kind,omitempty"`
+	ExternalKey      string                   `protobuf:"bytes,3,opt,name=external_key,json=externalKey,proto3" json:"external_key,omitempty"`
+	MarketplaceName  string                   `protobuf:"bytes,4,opt,name=marketplace_name,json=marketplaceName,proto3" json:"marketplace_name,omitempty"`
+	SourceLocation   string                   `protobuf:"bytes,5,opt,name=source_location,json=sourceLocation,proto3" json:"source_location,omitempty"`
+	InstalledVersion string                   `protobuf:"bytes,6,opt,name=installed_version,json=installedVersion,proto3" json:"installed_version,omitempty"`
+	SourceRevision   string                   `protobuf:"bytes,7,opt,name=source_revision,json=sourceRevision,proto3" json:"source_revision,omitempty"`
+	ImportedUnixMs   int64                    `protobuf:"varint,8,opt,name=imported_unix_ms,json=importedUnixMs,proto3" json:"imported_unix_ms,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ImportedPluginOrigin) Reset() {
+	*x = ImportedPluginOrigin{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImportedPluginOrigin) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImportedPluginOrigin) ProtoMessage() {}
+
+func (x *ImportedPluginOrigin) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImportedPluginOrigin.ProtoReflect.Descriptor instead.
+func (*ImportedPluginOrigin) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *ImportedPluginOrigin) GetEcosystem() ExternalPluginEcosystem {
+	if x != nil {
+		return x.Ecosystem
+	}
+	return ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_UNSPECIFIED
+}
+
+func (x *ImportedPluginOrigin) GetSourceKind() ExternalPluginSourceKind {
+	if x != nil {
+		return x.SourceKind
+	}
+	return ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED
+}
+
+func (x *ImportedPluginOrigin) GetExternalKey() string {
+	if x != nil {
+		return x.ExternalKey
+	}
+	return ""
+}
+
+func (x *ImportedPluginOrigin) GetMarketplaceName() string {
+	if x != nil {
+		return x.MarketplaceName
+	}
+	return ""
+}
+
+func (x *ImportedPluginOrigin) GetSourceLocation() string {
+	if x != nil {
+		return x.SourceLocation
+	}
+	return ""
+}
+
+func (x *ImportedPluginOrigin) GetInstalledVersion() string {
+	if x != nil {
+		return x.InstalledVersion
+	}
+	return ""
+}
+
+func (x *ImportedPluginOrigin) GetSourceRevision() string {
+	if x != nil {
+		return x.SourceRevision
+	}
+	return ""
+}
+
+func (x *ImportedPluginOrigin) GetImportedUnixMs() int64 {
+	if x != nil {
+		return x.ImportedUnixMs
+	}
+	return 0
+}
+
+type ImportCompatibilityItem struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	AssetKind     string                    `protobuf:"bytes,1,opt,name=asset_kind,json=assetKind,proto3" json:"asset_kind,omitempty"`
+	Name          string                    `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Target        string                    `protobuf:"bytes,3,opt,name=target,proto3" json:"target,omitempty"`
+	Status        ImportCompatibilityStatus `protobuf:"varint,4,opt,name=status,proto3,enum=verdor.core.v1.ImportCompatibilityStatus" json:"status,omitempty"`
+	Note          string                    `protobuf:"bytes,5,opt,name=note,proto3" json:"note,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ImportCompatibilityItem) Reset() {
+	*x = ImportCompatibilityItem{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImportCompatibilityItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImportCompatibilityItem) ProtoMessage() {}
+
+func (x *ImportCompatibilityItem) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImportCompatibilityItem.ProtoReflect.Descriptor instead.
+func (*ImportCompatibilityItem) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *ImportCompatibilityItem) GetAssetKind() string {
+	if x != nil {
+		return x.AssetKind
+	}
+	return ""
+}
+
+func (x *ImportCompatibilityItem) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ImportCompatibilityItem) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
+}
+
+func (x *ImportCompatibilityItem) GetStatus() ImportCompatibilityStatus {
+	if x != nil {
+		return x.Status
+	}
+	return ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_UNSPECIFIED
+}
+
+func (x *ImportCompatibilityItem) GetNote() string {
+	if x != nil {
+		return x.Note
+	}
+	return ""
+}
+
+type ImportEnvRequirement struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Required      bool                   `protobuf:"varint,2,opt,name=required,proto3" json:"required,omitempty"`
+	DefaultValue  string                 `protobuf:"bytes,3,opt,name=default_value,json=defaultValue,proto3" json:"default_value,omitempty"`
+	IsSet         bool                   `protobuf:"varint,4,opt,name=is_set,json=isSet,proto3" json:"is_set,omitempty"`
+	ReferencedBy  []string               `protobuf:"bytes,5,rep,name=referenced_by,json=referencedBy,proto3" json:"referenced_by,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ImportEnvRequirement) Reset() {
+	*x = ImportEnvRequirement{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImportEnvRequirement) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImportEnvRequirement) ProtoMessage() {}
+
+func (x *ImportEnvRequirement) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImportEnvRequirement.ProtoReflect.Descriptor instead.
+func (*ImportEnvRequirement) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *ImportEnvRequirement) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ImportEnvRequirement) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
+func (x *ImportEnvRequirement) GetDefaultValue() string {
+	if x != nil {
+		return x.DefaultValue
+	}
+	return ""
+}
+
+func (x *ImportEnvRequirement) GetIsSet() bool {
+	if x != nil {
+		return x.IsSet
+	}
+	return false
+}
+
+func (x *ImportEnvRequirement) GetReferencedBy() []string {
+	if x != nil {
+		return x.ReferencedBy
+	}
+	return nil
+}
+
+type ExternalMcpServerPreview struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name            string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Transport       string                 `protobuf:"bytes,3,opt,name=transport,proto3" json:"transport,omitempty"`
+	Command         string                 `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
+	Args            []string               `protobuf:"bytes,5,rep,name=args,proto3" json:"args,omitempty"`
+	Url             string                 `protobuf:"bytes,6,opt,name=url,proto3" json:"url,omitempty"`
+	HasStdioCommand bool                   `protobuf:"varint,7,opt,name=has_stdio_command,json=hasStdioCommand,proto3" json:"has_stdio_command,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ExternalMcpServerPreview) Reset() {
+	*x = ExternalMcpServerPreview{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExternalMcpServerPreview) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExternalMcpServerPreview) ProtoMessage() {}
+
+func (x *ExternalMcpServerPreview) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExternalMcpServerPreview.ProtoReflect.Descriptor instead.
+func (*ExternalMcpServerPreview) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *ExternalMcpServerPreview) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ExternalMcpServerPreview) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ExternalMcpServerPreview) GetTransport() string {
+	if x != nil {
+		return x.Transport
+	}
+	return ""
+}
+
+func (x *ExternalMcpServerPreview) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *ExternalMcpServerPreview) GetArgs() []string {
+	if x != nil {
+		return x.Args
+	}
+	return nil
+}
+
+func (x *ExternalMcpServerPreview) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *ExternalMcpServerPreview) GetHasStdioCommand() bool {
+	if x != nil {
+		return x.HasStdioCommand
+	}
+	return false
+}
+
+type ExternalPluginCandidate struct {
+	state             protoimpl.MessageState   `protogen:"open.v1"`
+	Ecosystem         ExternalPluginEcosystem  `protobuf:"varint,1,opt,name=ecosystem,proto3,enum=verdor.core.v1.ExternalPluginEcosystem" json:"ecosystem,omitempty"`
+	SourceKind        ExternalPluginSourceKind `protobuf:"varint,2,opt,name=source_kind,json=sourceKind,proto3,enum=verdor.core.v1.ExternalPluginSourceKind" json:"source_kind,omitempty"`
+	ExternalKey       string                   `protobuf:"bytes,3,opt,name=external_key,json=externalKey,proto3" json:"external_key,omitempty"`
+	Name              string                   `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
+	DisplayName       string                   `protobuf:"bytes,5,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	Version           string                   `protobuf:"bytes,6,opt,name=version,proto3" json:"version,omitempty"`
+	Description       string                   `protobuf:"bytes,7,opt,name=description,proto3" json:"description,omitempty"`
+	MarketplaceName   string                   `protobuf:"bytes,8,opt,name=marketplace_name,json=marketplaceName,proto3" json:"marketplace_name,omitempty"`
+	SourceLocation    string                   `protobuf:"bytes,9,opt,name=source_location,json=sourceLocation,proto3" json:"source_location,omitempty"`
+	SourceRevision    string                   `protobuf:"bytes,10,opt,name=source_revision,json=sourceRevision,proto3" json:"source_revision,omitempty"`
+	EnabledInOrigin   bool                     `protobuf:"varint,11,opt,name=enabled_in_origin,json=enabledInOrigin,proto3" json:"enabled_in_origin,omitempty"`
+	InstalledPluginId string                   `protobuf:"bytes,12,opt,name=installed_plugin_id,json=installedPluginId,proto3" json:"installed_plugin_id,omitempty"`
+	InstallStatus     string                   `protobuf:"bytes,13,opt,name=install_status,json=installStatus,proto3" json:"install_status,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *ExternalPluginCandidate) Reset() {
+	*x = ExternalPluginCandidate{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExternalPluginCandidate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExternalPluginCandidate) ProtoMessage() {}
+
+func (x *ExternalPluginCandidate) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExternalPluginCandidate.ProtoReflect.Descriptor instead.
+func (*ExternalPluginCandidate) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *ExternalPluginCandidate) GetEcosystem() ExternalPluginEcosystem {
+	if x != nil {
+		return x.Ecosystem
+	}
+	return ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_UNSPECIFIED
+}
+
+func (x *ExternalPluginCandidate) GetSourceKind() ExternalPluginSourceKind {
+	if x != nil {
+		return x.SourceKind
+	}
+	return ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED
+}
+
+func (x *ExternalPluginCandidate) GetExternalKey() string {
+	if x != nil {
+		return x.ExternalKey
+	}
+	return ""
+}
+
+func (x *ExternalPluginCandidate) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ExternalPluginCandidate) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *ExternalPluginCandidate) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *ExternalPluginCandidate) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *ExternalPluginCandidate) GetMarketplaceName() string {
+	if x != nil {
+		return x.MarketplaceName
+	}
+	return ""
+}
+
+func (x *ExternalPluginCandidate) GetSourceLocation() string {
+	if x != nil {
+		return x.SourceLocation
+	}
+	return ""
+}
+
+func (x *ExternalPluginCandidate) GetSourceRevision() string {
+	if x != nil {
+		return x.SourceRevision
+	}
+	return ""
+}
+
+func (x *ExternalPluginCandidate) GetEnabledInOrigin() bool {
+	if x != nil {
+		return x.EnabledInOrigin
+	}
+	return false
+}
+
+func (x *ExternalPluginCandidate) GetInstalledPluginId() string {
+	if x != nil {
+		return x.InstalledPluginId
+	}
+	return ""
+}
+
+func (x *ExternalPluginCandidate) GetInstallStatus() string {
+	if x != nil {
+		return x.InstallStatus
+	}
+	return ""
+}
+
+type ExternalPluginInspection struct {
+	state                     protoimpl.MessageState      `protogen:"open.v1"`
+	Ecosystem                 ExternalPluginEcosystem     `protobuf:"varint,1,opt,name=ecosystem,proto3,enum=verdor.core.v1.ExternalPluginEcosystem" json:"ecosystem,omitempty"`
+	SourceKind                ExternalPluginSourceKind    `protobuf:"varint,2,opt,name=source_kind,json=sourceKind,proto3,enum=verdor.core.v1.ExternalPluginSourceKind" json:"source_kind,omitempty"`
+	SuggestedPluginId         string                      `protobuf:"bytes,3,opt,name=suggested_plugin_id,json=suggestedPluginId,proto3" json:"suggested_plugin_id,omitempty"`
+	DisplayName               string                      `protobuf:"bytes,4,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	Version                   string                      `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
+	Description               string                      `protobuf:"bytes,6,opt,name=description,proto3" json:"description,omitempty"`
+	ExternalKey               string                      `protobuf:"bytes,7,opt,name=external_key,json=externalKey,proto3" json:"external_key,omitempty"`
+	MarketplaceName           string                      `protobuf:"bytes,8,opt,name=marketplace_name,json=marketplaceName,proto3" json:"marketplace_name,omitempty"`
+	SourceLocation            string                      `protobuf:"bytes,9,opt,name=source_location,json=sourceLocation,proto3" json:"source_location,omitempty"`
+	SourceRevision            string                      `protobuf:"bytes,10,opt,name=source_revision,json=sourceRevision,proto3" json:"source_revision,omitempty"`
+	Compatibility             []*ImportCompatibilityItem  `protobuf:"bytes,11,rep,name=compatibility,proto3" json:"compatibility,omitempty"`
+	EnvRequirements           []*ImportEnvRequirement     `protobuf:"bytes,12,rep,name=env_requirements,json=envRequirements,proto3" json:"env_requirements,omitempty"`
+	McpServers                []*ExternalMcpServerPreview `protobuf:"bytes,13,rep,name=mcp_servers,json=mcpServers,proto3" json:"mcp_servers,omitempty"`
+	RequiresExecutionApproval bool                        `protobuf:"varint,14,opt,name=requires_execution_approval,json=requiresExecutionApproval,proto3" json:"requires_execution_approval,omitempty"`
+	ApprovalSummary           string                      `protobuf:"bytes,15,opt,name=approval_summary,json=approvalSummary,proto3" json:"approval_summary,omitempty"`
+	MarketplaceEntries        []*ExternalPluginCandidate  `protobuf:"bytes,16,rep,name=marketplace_entries,json=marketplaceEntries,proto3" json:"marketplace_entries,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *ExternalPluginInspection) Reset() {
+	*x = ExternalPluginInspection{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExternalPluginInspection) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExternalPluginInspection) ProtoMessage() {}
+
+func (x *ExternalPluginInspection) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExternalPluginInspection.ProtoReflect.Descriptor instead.
+func (*ExternalPluginInspection) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *ExternalPluginInspection) GetEcosystem() ExternalPluginEcosystem {
+	if x != nil {
+		return x.Ecosystem
+	}
+	return ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_UNSPECIFIED
+}
+
+func (x *ExternalPluginInspection) GetSourceKind() ExternalPluginSourceKind {
+	if x != nil {
+		return x.SourceKind
+	}
+	return ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED
+}
+
+func (x *ExternalPluginInspection) GetSuggestedPluginId() string {
+	if x != nil {
+		return x.SuggestedPluginId
+	}
+	return ""
+}
+
+func (x *ExternalPluginInspection) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *ExternalPluginInspection) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *ExternalPluginInspection) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *ExternalPluginInspection) GetExternalKey() string {
+	if x != nil {
+		return x.ExternalKey
+	}
+	return ""
+}
+
+func (x *ExternalPluginInspection) GetMarketplaceName() string {
+	if x != nil {
+		return x.MarketplaceName
+	}
+	return ""
+}
+
+func (x *ExternalPluginInspection) GetSourceLocation() string {
+	if x != nil {
+		return x.SourceLocation
+	}
+	return ""
+}
+
+func (x *ExternalPluginInspection) GetSourceRevision() string {
+	if x != nil {
+		return x.SourceRevision
+	}
+	return ""
+}
+
+func (x *ExternalPluginInspection) GetCompatibility() []*ImportCompatibilityItem {
+	if x != nil {
+		return x.Compatibility
+	}
+	return nil
+}
+
+func (x *ExternalPluginInspection) GetEnvRequirements() []*ImportEnvRequirement {
+	if x != nil {
+		return x.EnvRequirements
+	}
+	return nil
+}
+
+func (x *ExternalPluginInspection) GetMcpServers() []*ExternalMcpServerPreview {
+	if x != nil {
+		return x.McpServers
+	}
+	return nil
+}
+
+func (x *ExternalPluginInspection) GetRequiresExecutionApproval() bool {
+	if x != nil {
+		return x.RequiresExecutionApproval
+	}
+	return false
+}
+
+func (x *ExternalPluginInspection) GetApprovalSummary() string {
+	if x != nil {
+		return x.ApprovalSummary
+	}
+	return ""
+}
+
+func (x *ExternalPluginInspection) GetMarketplaceEntries() []*ExternalPluginCandidate {
+	if x != nil {
+		return x.MarketplaceEntries
+	}
+	return nil
+}
+
+type ScanLocalExternalPluginsRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	IncludeDisabled bool                   `protobuf:"varint,1,opt,name=include_disabled,json=includeDisabled,proto3" json:"include_disabled,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ScanLocalExternalPluginsRequest) Reset() {
+	*x = ScanLocalExternalPluginsRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ScanLocalExternalPluginsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ScanLocalExternalPluginsRequest) ProtoMessage() {}
+
+func (x *ScanLocalExternalPluginsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ScanLocalExternalPluginsRequest.ProtoReflect.Descriptor instead.
+func (*ScanLocalExternalPluginsRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *ScanLocalExternalPluginsRequest) GetIncludeDisabled() bool {
+	if x != nil {
+		return x.IncludeDisabled
+	}
+	return false
+}
+
+type ScanLocalExternalPluginsResponse struct {
+	state         protoimpl.MessageState     `protogen:"open.v1"`
+	Candidates    []*ExternalPluginCandidate `protobuf:"bytes,1,rep,name=candidates,proto3" json:"candidates,omitempty"`
+	Warnings      []string                   `protobuf:"bytes,2,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ScanLocalExternalPluginsResponse) Reset() {
+	*x = ScanLocalExternalPluginsResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ScanLocalExternalPluginsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ScanLocalExternalPluginsResponse) ProtoMessage() {}
+
+func (x *ScanLocalExternalPluginsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ScanLocalExternalPluginsResponse.ProtoReflect.Descriptor instead.
+func (*ScanLocalExternalPluginsResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *ScanLocalExternalPluginsResponse) GetCandidates() []*ExternalPluginCandidate {
+	if x != nil {
+		return x.Candidates
+	}
+	return nil
+}
+
+func (x *ScanLocalExternalPluginsResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
+}
+
+type InspectExternalPluginRequest struct {
+	state          protoimpl.MessageState   `protogen:"open.v1"`
+	SourceKind     ExternalPluginSourceKind `protobuf:"varint,1,opt,name=source_kind,json=sourceKind,proto3,enum=verdor.core.v1.ExternalPluginSourceKind" json:"source_kind,omitempty"`
+	Location       string                   `protobuf:"bytes,2,opt,name=location,proto3" json:"location,omitempty"`
+	PluginSelector string                   `protobuf:"bytes,3,opt,name=plugin_selector,json=pluginSelector,proto3" json:"plugin_selector,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *InspectExternalPluginRequest) Reset() {
+	*x = InspectExternalPluginRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InspectExternalPluginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InspectExternalPluginRequest) ProtoMessage() {}
+
+func (x *InspectExternalPluginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InspectExternalPluginRequest.ProtoReflect.Descriptor instead.
+func (*InspectExternalPluginRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *InspectExternalPluginRequest) GetSourceKind() ExternalPluginSourceKind {
+	if x != nil {
+		return x.SourceKind
+	}
+	return ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED
+}
+
+func (x *InspectExternalPluginRequest) GetLocation() string {
+	if x != nil {
+		return x.Location
+	}
+	return ""
+}
+
+func (x *InspectExternalPluginRequest) GetPluginSelector() string {
+	if x != nil {
+		return x.PluginSelector
+	}
+	return ""
+}
+
+type InspectExternalPluginResponse struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	Inspection    *ExternalPluginInspection `protobuf:"bytes,1,opt,name=inspection,proto3" json:"inspection,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InspectExternalPluginResponse) Reset() {
+	*x = InspectExternalPluginResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InspectExternalPluginResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InspectExternalPluginResponse) ProtoMessage() {}
+
+func (x *InspectExternalPluginResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InspectExternalPluginResponse.ProtoReflect.Descriptor instead.
+func (*InspectExternalPluginResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *InspectExternalPluginResponse) GetInspection() *ExternalPluginInspection {
+	if x != nil {
+		return x.Inspection
+	}
+	return nil
+}
+
+type InstallExternalPluginRequest struct {
+	state             protoimpl.MessageState   `protogen:"open.v1"`
+	SourceKind        ExternalPluginSourceKind `protobuf:"varint,1,opt,name=source_kind,json=sourceKind,proto3,enum=verdor.core.v1.ExternalPluginSourceKind" json:"source_kind,omitempty"`
+	Location          string                   `protobuf:"bytes,2,opt,name=location,proto3" json:"location,omitempty"`
+	PluginSelector    string                   `protobuf:"bytes,3,opt,name=plugin_selector,json=pluginSelector,proto3" json:"plugin_selector,omitempty"`
+	PluginId          string                   `protobuf:"bytes,4,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	EnvValues         map[string]string        `protobuf:"bytes,5,rep,name=env_values,json=envValues,proto3" json:"env_values,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ApproveExecution  bool                     `protobuf:"varint,6,opt,name=approve_execution,json=approveExecution,proto3" json:"approve_execution,omitempty"`
+	OverwriteExisting bool                     `protobuf:"varint,7,opt,name=overwrite_existing,json=overwriteExisting,proto3" json:"overwrite_existing,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *InstallExternalPluginRequest) Reset() {
+	*x = InstallExternalPluginRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InstallExternalPluginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InstallExternalPluginRequest) ProtoMessage() {}
+
+func (x *InstallExternalPluginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InstallExternalPluginRequest.ProtoReflect.Descriptor instead.
+func (*InstallExternalPluginRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *InstallExternalPluginRequest) GetSourceKind() ExternalPluginSourceKind {
+	if x != nil {
+		return x.SourceKind
+	}
+	return ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED
+}
+
+func (x *InstallExternalPluginRequest) GetLocation() string {
+	if x != nil {
+		return x.Location
+	}
+	return ""
+}
+
+func (x *InstallExternalPluginRequest) GetPluginSelector() string {
+	if x != nil {
+		return x.PluginSelector
+	}
+	return ""
+}
+
+func (x *InstallExternalPluginRequest) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
+func (x *InstallExternalPluginRequest) GetEnvValues() map[string]string {
+	if x != nil {
+		return x.EnvValues
+	}
+	return nil
+}
+
+func (x *InstallExternalPluginRequest) GetApproveExecution() bool {
+	if x != nil {
+		return x.ApproveExecution
+	}
+	return false
+}
+
+func (x *InstallExternalPluginRequest) GetOverwriteExisting() bool {
+	if x != nil {
+		return x.OverwriteExisting
+	}
+	return false
+}
+
+type InstallExternalPluginResponse struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	Plugin        *PluginInfo               `protobuf:"bytes,1,opt,name=plugin,proto3" json:"plugin,omitempty"`
+	Inspection    *ExternalPluginInspection `protobuf:"bytes,2,opt,name=inspection,proto3" json:"inspection,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InstallExternalPluginResponse) Reset() {
+	*x = InstallExternalPluginResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InstallExternalPluginResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InstallExternalPluginResponse) ProtoMessage() {}
+
+func (x *InstallExternalPluginResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InstallExternalPluginResponse.ProtoReflect.Descriptor instead.
+func (*InstallExternalPluginResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *InstallExternalPluginResponse) GetPlugin() *PluginInfo {
+	if x != nil {
+		return x.Plugin
+	}
+	return nil
+}
+
+func (x *InstallExternalPluginResponse) GetInspection() *ExternalPluginInspection {
+	if x != nil {
+		return x.Inspection
+	}
+	return nil
+}
+
+type UpdateImportedPluginRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	PluginId         string                 `protobuf:"bytes,1,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	CheckOnly        bool                   `protobuf:"varint,2,opt,name=check_only,json=checkOnly,proto3" json:"check_only,omitempty"`
+	ApproveExecution bool                   `protobuf:"varint,3,opt,name=approve_execution,json=approveExecution,proto3" json:"approve_execution,omitempty"`
+	EnvValues        map[string]string      `protobuf:"bytes,4,rep,name=env_values,json=envValues,proto3" json:"env_values,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *UpdateImportedPluginRequest) Reset() {
+	*x = UpdateImportedPluginRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateImportedPluginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateImportedPluginRequest) ProtoMessage() {}
+
+func (x *UpdateImportedPluginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateImportedPluginRequest.ProtoReflect.Descriptor instead.
+func (*UpdateImportedPluginRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *UpdateImportedPluginRequest) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
+func (x *UpdateImportedPluginRequest) GetCheckOnly() bool {
+	if x != nil {
+		return x.CheckOnly
+	}
+	return false
+}
+
+func (x *UpdateImportedPluginRequest) GetApproveExecution() bool {
+	if x != nil {
+		return x.ApproveExecution
+	}
+	return false
+}
+
+func (x *UpdateImportedPluginRequest) GetEnvValues() map[string]string {
+	if x != nil {
+		return x.EnvValues
+	}
+	return nil
+}
+
+type UpdateImportedPluginResponse struct {
+	state           protoimpl.MessageState    `protogen:"open.v1"`
+	UpdateAvailable bool                      `protobuf:"varint,1,opt,name=update_available,json=updateAvailable,proto3" json:"update_available,omitempty"`
+	Updated         bool                      `protobuf:"varint,2,opt,name=updated,proto3" json:"updated,omitempty"`
+	Plugin          *PluginInfo               `protobuf:"bytes,3,opt,name=plugin,proto3" json:"plugin,omitempty"`
+	Inspection      *ExternalPluginInspection `protobuf:"bytes,4,opt,name=inspection,proto3" json:"inspection,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *UpdateImportedPluginResponse) Reset() {
+	*x = UpdateImportedPluginResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateImportedPluginResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateImportedPluginResponse) ProtoMessage() {}
+
+func (x *UpdateImportedPluginResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateImportedPluginResponse.ProtoReflect.Descriptor instead.
+func (*UpdateImportedPluginResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *UpdateImportedPluginResponse) GetUpdateAvailable() bool {
+	if x != nil {
+		return x.UpdateAvailable
+	}
+	return false
+}
+
+func (x *UpdateImportedPluginResponse) GetUpdated() bool {
+	if x != nil {
+		return x.Updated
+	}
+	return false
+}
+
+func (x *UpdateImportedPluginResponse) GetPlugin() *PluginInfo {
+	if x != nil {
+		return x.Plugin
+	}
+	return nil
+}
+
+func (x *UpdateImportedPluginResponse) GetInspection() *ExternalPluginInspection {
+	if x != nil {
+		return x.Inspection
+	}
+	return nil
+}
+
+type UninstallPluginRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PluginId      string                 `protobuf:"bytes,1,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	PurgeData     bool                   `protobuf:"varint,2,opt,name=purge_data,json=purgeData,proto3" json:"purge_data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UninstallPluginRequest) Reset() {
+	*x = UninstallPluginRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UninstallPluginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UninstallPluginRequest) ProtoMessage() {}
+
+func (x *UninstallPluginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UninstallPluginRequest.ProtoReflect.Descriptor instead.
+func (*UninstallPluginRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *UninstallPluginRequest) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
+func (x *UninstallPluginRequest) GetPurgeData() bool {
+	if x != nil {
+		return x.PurgeData
+	}
+	return false
+}
+
+type UninstallPluginResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Removed       bool                   `protobuf:"varint,1,opt,name=removed,proto3" json:"removed,omitempty"`
+	PluginId      string                 `protobuf:"bytes,2,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UninstallPluginResponse) Reset() {
+	*x = UninstallPluginResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UninstallPluginResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UninstallPluginResponse) ProtoMessage() {}
+
+func (x *UninstallPluginResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UninstallPluginResponse.ProtoReflect.Descriptor instead.
+func (*UninstallPluginResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *UninstallPluginResponse) GetRemoved() bool {
+	if x != nil {
+		return x.Removed
+	}
+	return false
+}
+
+func (x *UninstallPluginResponse) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
 var File_verdor_core_v1_plugin_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_plugin_proto_rawDesc = "" +
@@ -2991,7 +4407,7 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x12PluginLinkRuleInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
 	"\bpatterns\x18\x02 \x03(\tR\bpatterns\x12\x12\n" +
-	"\x04icon\x18\x03 \x01(\tR\x04icon\"\xc0\x06\n" +
+	"\x04icon\x18\x03 \x01(\tR\x04icon\"\xa6\a\n" +
 	"\n" +
 	"PluginInfo\x12\x1b\n" +
 	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12!\n" +
@@ -3015,7 +4431,9 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\n" +
 	"right_side\x18\x11 \x01(\v2#.verdor.core.v1.PluginRightSideInfoR\trightSide\x124\n" +
 	"\x05tools\x18\x12 \x03(\v2\x1e.verdor.core.v1.PluginToolInfoR\x05tools\x128\n" +
-	"\x05links\x18\x13 \x03(\v2\".verdor.core.v1.PluginLinkRuleInfoR\x05links\"f\n" +
+	"\x05links\x18\x13 \x03(\v2\".verdor.core.v1.PluginLinkRuleInfoR\x05links\x12&\n" +
+	"\x0ficon_asset_path\x18\x14 \x01(\tR\riconAssetPath\x12<\n" +
+	"\x06origin\x18\x15 \x01(\v2$.verdor.core.v1.ImportedPluginOriginR\x06origin\"f\n" +
 	"\x12ListPluginsRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12)\n" +
 	"\x10include_disabled\x18\x02 \x01(\bR\x0fincludeDisabled\"t\n" +
@@ -3153,7 +4571,132 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x1cListPluginBoardStatusRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\"\\\n" +
 	"\x1dListPluginBoardStatusResponse\x12;\n" +
-	"\x05items\x18\x01 \x03(\v2%.verdor.core.v1.PluginBoardStatusItemR\x05items*\x99\x01\n" +
+	"\x05items\x18\x01 \x03(\v2%.verdor.core.v1.PluginBoardStatusItemR\x05items\"\x9f\x03\n" +
+	"\x14ImportedPluginOrigin\x12E\n" +
+	"\tecosystem\x18\x01 \x01(\x0e2'.verdor.core.v1.ExternalPluginEcosystemR\tecosystem\x12I\n" +
+	"\vsource_kind\x18\x02 \x01(\x0e2(.verdor.core.v1.ExternalPluginSourceKindR\n" +
+	"sourceKind\x12!\n" +
+	"\fexternal_key\x18\x03 \x01(\tR\vexternalKey\x12)\n" +
+	"\x10marketplace_name\x18\x04 \x01(\tR\x0fmarketplaceName\x12'\n" +
+	"\x0fsource_location\x18\x05 \x01(\tR\x0esourceLocation\x12+\n" +
+	"\x11installed_version\x18\x06 \x01(\tR\x10installedVersion\x12'\n" +
+	"\x0fsource_revision\x18\a \x01(\tR\x0esourceRevision\x12(\n" +
+	"\x10imported_unix_ms\x18\b \x01(\x03R\x0eimportedUnixMs\"\xbb\x01\n" +
+	"\x17ImportCompatibilityItem\x12\x1d\n" +
+	"\n" +
+	"asset_kind\x18\x01 \x01(\tR\tassetKind\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x16\n" +
+	"\x06target\x18\x03 \x01(\tR\x06target\x12A\n" +
+	"\x06status\x18\x04 \x01(\x0e2).verdor.core.v1.ImportCompatibilityStatusR\x06status\x12\x12\n" +
+	"\x04note\x18\x05 \x01(\tR\x04note\"\xa7\x01\n" +
+	"\x14ImportEnvRequirement\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
+	"\brequired\x18\x02 \x01(\bR\brequired\x12#\n" +
+	"\rdefault_value\x18\x03 \x01(\tR\fdefaultValue\x12\x15\n" +
+	"\x06is_set\x18\x04 \x01(\bR\x05isSet\x12#\n" +
+	"\rreferenced_by\x18\x05 \x03(\tR\freferencedBy\"\xc8\x01\n" +
+	"\x18ExternalMcpServerPreview\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1c\n" +
+	"\ttransport\x18\x03 \x01(\tR\ttransport\x12\x18\n" +
+	"\acommand\x18\x04 \x01(\tR\acommand\x12\x12\n" +
+	"\x04args\x18\x05 \x03(\tR\x04args\x12\x10\n" +
+	"\x03url\x18\x06 \x01(\tR\x03url\x12*\n" +
+	"\x11has_stdio_command\x18\a \x01(\bR\x0fhasStdioCommand\"\xc1\x04\n" +
+	"\x17ExternalPluginCandidate\x12E\n" +
+	"\tecosystem\x18\x01 \x01(\x0e2'.verdor.core.v1.ExternalPluginEcosystemR\tecosystem\x12I\n" +
+	"\vsource_kind\x18\x02 \x01(\x0e2(.verdor.core.v1.ExternalPluginSourceKindR\n" +
+	"sourceKind\x12!\n" +
+	"\fexternal_key\x18\x03 \x01(\tR\vexternalKey\x12\x12\n" +
+	"\x04name\x18\x04 \x01(\tR\x04name\x12!\n" +
+	"\fdisplay_name\x18\x05 \x01(\tR\vdisplayName\x12\x18\n" +
+	"\aversion\x18\x06 \x01(\tR\aversion\x12 \n" +
+	"\vdescription\x18\a \x01(\tR\vdescription\x12)\n" +
+	"\x10marketplace_name\x18\b \x01(\tR\x0fmarketplaceName\x12'\n" +
+	"\x0fsource_location\x18\t \x01(\tR\x0esourceLocation\x12'\n" +
+	"\x0fsource_revision\x18\n" +
+	" \x01(\tR\x0esourceRevision\x12*\n" +
+	"\x11enabled_in_origin\x18\v \x01(\bR\x0fenabledInOrigin\x12.\n" +
+	"\x13installed_plugin_id\x18\f \x01(\tR\x11installedPluginId\x12%\n" +
+	"\x0einstall_status\x18\r \x01(\tR\rinstallStatus\"\x8b\a\n" +
+	"\x18ExternalPluginInspection\x12E\n" +
+	"\tecosystem\x18\x01 \x01(\x0e2'.verdor.core.v1.ExternalPluginEcosystemR\tecosystem\x12I\n" +
+	"\vsource_kind\x18\x02 \x01(\x0e2(.verdor.core.v1.ExternalPluginSourceKindR\n" +
+	"sourceKind\x12.\n" +
+	"\x13suggested_plugin_id\x18\x03 \x01(\tR\x11suggestedPluginId\x12!\n" +
+	"\fdisplay_name\x18\x04 \x01(\tR\vdisplayName\x12\x18\n" +
+	"\aversion\x18\x05 \x01(\tR\aversion\x12 \n" +
+	"\vdescription\x18\x06 \x01(\tR\vdescription\x12!\n" +
+	"\fexternal_key\x18\a \x01(\tR\vexternalKey\x12)\n" +
+	"\x10marketplace_name\x18\b \x01(\tR\x0fmarketplaceName\x12'\n" +
+	"\x0fsource_location\x18\t \x01(\tR\x0esourceLocation\x12'\n" +
+	"\x0fsource_revision\x18\n" +
+	" \x01(\tR\x0esourceRevision\x12M\n" +
+	"\rcompatibility\x18\v \x03(\v2'.verdor.core.v1.ImportCompatibilityItemR\rcompatibility\x12O\n" +
+	"\x10env_requirements\x18\f \x03(\v2$.verdor.core.v1.ImportEnvRequirementR\x0fenvRequirements\x12I\n" +
+	"\vmcp_servers\x18\r \x03(\v2(.verdor.core.v1.ExternalMcpServerPreviewR\n" +
+	"mcpServers\x12>\n" +
+	"\x1brequires_execution_approval\x18\x0e \x01(\bR\x19requiresExecutionApproval\x12)\n" +
+	"\x10approval_summary\x18\x0f \x01(\tR\x0fapprovalSummary\x12X\n" +
+	"\x13marketplace_entries\x18\x10 \x03(\v2'.verdor.core.v1.ExternalPluginCandidateR\x12marketplaceEntries\"L\n" +
+	"\x1fScanLocalExternalPluginsRequest\x12)\n" +
+	"\x10include_disabled\x18\x01 \x01(\bR\x0fincludeDisabled\"\x87\x01\n" +
+	" ScanLocalExternalPluginsResponse\x12G\n" +
+	"\n" +
+	"candidates\x18\x01 \x03(\v2'.verdor.core.v1.ExternalPluginCandidateR\n" +
+	"candidates\x12\x1a\n" +
+	"\bwarnings\x18\x02 \x03(\tR\bwarnings\"\xae\x01\n" +
+	"\x1cInspectExternalPluginRequest\x12I\n" +
+	"\vsource_kind\x18\x01 \x01(\x0e2(.verdor.core.v1.ExternalPluginSourceKindR\n" +
+	"sourceKind\x12\x1a\n" +
+	"\blocation\x18\x02 \x01(\tR\blocation\x12'\n" +
+	"\x0fplugin_selector\x18\x03 \x01(\tR\x0epluginSelector\"i\n" +
+	"\x1dInspectExternalPluginResponse\x12H\n" +
+	"\n" +
+	"inspection\x18\x01 \x01(\v2(.verdor.core.v1.ExternalPluginInspectionR\n" +
+	"inspection\"\xc1\x03\n" +
+	"\x1cInstallExternalPluginRequest\x12I\n" +
+	"\vsource_kind\x18\x01 \x01(\x0e2(.verdor.core.v1.ExternalPluginSourceKindR\n" +
+	"sourceKind\x12\x1a\n" +
+	"\blocation\x18\x02 \x01(\tR\blocation\x12'\n" +
+	"\x0fplugin_selector\x18\x03 \x01(\tR\x0epluginSelector\x12\x1b\n" +
+	"\tplugin_id\x18\x04 \x01(\tR\bpluginId\x12Z\n" +
+	"\n" +
+	"env_values\x18\x05 \x03(\v2;.verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntryR\tenvValues\x12+\n" +
+	"\x11approve_execution\x18\x06 \x01(\bR\x10approveExecution\x12-\n" +
+	"\x12overwrite_existing\x18\a \x01(\bR\x11overwriteExisting\x1a<\n" +
+	"\x0eEnvValuesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9d\x01\n" +
+	"\x1dInstallExternalPluginResponse\x122\n" +
+	"\x06plugin\x18\x01 \x01(\v2\x1a.verdor.core.v1.PluginInfoR\x06plugin\x12H\n" +
+	"\n" +
+	"inspection\x18\x02 \x01(\v2(.verdor.core.v1.ExternalPluginInspectionR\n" +
+	"inspection\"\x9f\x02\n" +
+	"\x1bUpdateImportedPluginRequest\x12\x1b\n" +
+	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12\x1d\n" +
+	"\n" +
+	"check_only\x18\x02 \x01(\bR\tcheckOnly\x12+\n" +
+	"\x11approve_execution\x18\x03 \x01(\bR\x10approveExecution\x12Y\n" +
+	"\n" +
+	"env_values\x18\x04 \x03(\v2:.verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntryR\tenvValues\x1a<\n" +
+	"\x0eEnvValuesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe1\x01\n" +
+	"\x1cUpdateImportedPluginResponse\x12)\n" +
+	"\x10update_available\x18\x01 \x01(\bR\x0fupdateAvailable\x12\x18\n" +
+	"\aupdated\x18\x02 \x01(\bR\aupdated\x122\n" +
+	"\x06plugin\x18\x03 \x01(\v2\x1a.verdor.core.v1.PluginInfoR\x06plugin\x12H\n" +
+	"\n" +
+	"inspection\x18\x04 \x01(\v2(.verdor.core.v1.ExternalPluginInspectionR\n" +
+	"inspection\"T\n" +
+	"\x16UninstallPluginRequest\x12\x1b\n" +
+	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12\x1d\n" +
+	"\n" +
+	"purge_data\x18\x02 \x01(\bR\tpurgeData\"P\n" +
+	"\x17UninstallPluginResponse\x12\x18\n" +
+	"\aremoved\x18\x01 \x01(\bR\aremoved\x12\x1b\n" +
+	"\tplugin_id\x18\x02 \x01(\tR\bpluginId*\x99\x01\n" +
 	"\x11PreviewLinkSource\x12#\n" +
 	"\x1fPREVIEW_LINK_SOURCE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aPREVIEW_LINK_SOURCE_PLUGIN\x10\x01\x12\x1f\n" +
@@ -3173,12 +4716,13 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x16LINK_CARD_TONE_PRIMARY\x10\x02\x12\x18\n" +
 	"\x14LINK_CARD_TONE_MUTED\x10\x03\x12\x1e\n" +
 	"\x1aLINK_CARD_TONE_DESTRUCTIVE\x10\x04\x12\x18\n" +
-	"\x14LINK_CARD_TONE_AMBER\x10\x05*\x91\x01\n" +
+	"\x14LINK_CARD_TONE_AMBER\x10\x05*\xb1\x01\n" +
 	"\x11PluginRuntimeKind\x12#\n" +
 	"\x1fPLUGIN_RUNTIME_KIND_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18PLUGIN_RUNTIME_KIND_GRPC\x10\x01\x12\x1c\n" +
 	"\x18PLUGIN_RUNTIME_KIND_WASM\x10\x02\x12\x1b\n" +
-	"\x17PLUGIN_RUNTIME_KIND_MCP\x10\x03*\x97\x01\n" +
+	"\x17PLUGIN_RUNTIME_KIND_MCP\x10\x03\x12\x1e\n" +
+	"\x1aPLUGIN_RUNTIME_KIND_ASSETS\x10\x04*\x97\x01\n" +
 	"\x10PluginSourceKind\x12\"\n" +
 	"\x1ePLUGIN_SOURCE_KIND_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19PLUGIN_SOURCE_KIND_GLOBAL\x10\x01\x12 \n" +
@@ -3190,7 +4734,26 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x1ePLUGIN_LIFECYCLE_STATE_STOPPED\x10\x02\x12$\n" +
 	" PLUGIN_LIFECYCLE_STATE_UNTRUSTED\x10\x03\x12#\n" +
 	"\x1fPLUGIN_LIFECYCLE_STATE_DISABLED\x10\x04\x12 \n" +
-	"\x1cPLUGIN_LIFECYCLE_STATE_ERROR\x10\x052\xa9\x06\n" +
+	"\x1cPLUGIN_LIFECYCLE_STATE_ERROR\x10\x05*\xc0\x01\n" +
+	"\x17ExternalPluginEcosystem\x12)\n" +
+	"%EXTERNAL_PLUGIN_ECOSYSTEM_UNSPECIFIED\x10\x00\x12)\n" +
+	"%EXTERNAL_PLUGIN_ECOSYSTEM_CLAUDE_CODE\x10\x01\x12#\n" +
+	"\x1fEXTERNAL_PLUGIN_ECOSYSTEM_CODEX\x10\x02\x12*\n" +
+	"&EXTERNAL_PLUGIN_ECOSYSTEM_MANIFESTLESS\x10\x03*\xa9\x02\n" +
+	"\x18ExternalPluginSourceKind\x12+\n" +
+	"'EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED\x10\x00\x12*\n" +
+	"&EXTERNAL_PLUGIN_SOURCE_KIND_LOCAL_PATH\x10\x01\x12(\n" +
+	"$EXTERNAL_PLUGIN_SOURCE_KIND_GIT_REPO\x10\x02\x12/\n" +
+	"+EXTERNAL_PLUGIN_SOURCE_KIND_MARKETPLACE_URL\x10\x03\x12,\n" +
+	"(EXTERNAL_PLUGIN_SOURCE_KIND_CLAUDE_CACHE\x10\x04\x12+\n" +
+	"'EXTERNAL_PLUGIN_SOURCE_KIND_CODEX_CACHE\x10\x05*\xf1\x01\n" +
+	"\x19ImportCompatibilityStatus\x12+\n" +
+	"'IMPORT_COMPATIBILITY_STATUS_UNSPECIFIED\x10\x00\x12)\n" +
+	"%IMPORT_COMPATIBILITY_STATUS_SUPPORTED\x10\x01\x12(\n" +
+	"$IMPORT_COMPATIBILITY_STATUS_DEGRADED\x10\x02\x12)\n" +
+	"%IMPORT_COMPATIBILITY_STATUS_PRESERVED\x10\x03\x12'\n" +
+	"#IMPORT_COMPATIBILITY_STATUS_SKIPPED\x10\x042\xeb\n" +
+	"\n" +
 	"\rPluginService\x12V\n" +
 	"\vPreviewLink\x12\".verdor.core.v1.PreviewLinkRequest\x1a#.verdor.core.v1.PreviewLinkResponse\x12V\n" +
 	"\vListPlugins\x12\".verdor.core.v1.ListPluginsRequest\x1a#.verdor.core.v1.ListPluginsResponse\x12_\n" +
@@ -3199,7 +4762,12 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\rGetPluginView\x12$.verdor.core.v1.GetPluginViewRequest\x1a%.verdor.core.v1.GetPluginViewResponse\x12k\n" +
 	"\x12InvokePluginAction\x12).verdor.core.v1.InvokePluginActionRequest\x1a*.verdor.core.v1.InvokePluginActionResponse\x12b\n" +
 	"\x0fRenderPluginTui\x12&.verdor.core.v1.RenderPluginTuiRequest\x1a'.verdor.core.v1.RenderPluginTuiResponse\x12t\n" +
-	"\x15ListPluginBoardStatus\x12,.verdor.core.v1.ListPluginBoardStatusRequest\x1a-.verdor.core.v1.ListPluginBoardStatusResponseB\xb7\x01\n" +
+	"\x15ListPluginBoardStatus\x12,.verdor.core.v1.ListPluginBoardStatusRequest\x1a-.verdor.core.v1.ListPluginBoardStatusResponse\x12}\n" +
+	"\x18ScanLocalExternalPlugins\x12/.verdor.core.v1.ScanLocalExternalPluginsRequest\x1a0.verdor.core.v1.ScanLocalExternalPluginsResponse\x12t\n" +
+	"\x15InspectExternalPlugin\x12,.verdor.core.v1.InspectExternalPluginRequest\x1a-.verdor.core.v1.InspectExternalPluginResponse\x12t\n" +
+	"\x15InstallExternalPlugin\x12,.verdor.core.v1.InstallExternalPluginRequest\x1a-.verdor.core.v1.InstallExternalPluginResponse\x12q\n" +
+	"\x14UpdateImportedPlugin\x12+.verdor.core.v1.UpdateImportedPluginRequest\x1a,.verdor.core.v1.UpdateImportedPluginResponse\x12b\n" +
+	"\x0fUninstallPlugin\x12&.verdor.core.v1.UninstallPluginRequest\x1a'.verdor.core.v1.UninstallPluginResponseB\xb7\x01\n" +
 	"\x12com.verdor.core.v1B\vPluginProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -3214,96 +4782,149 @@ func file_verdor_core_v1_plugin_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_plugin_proto_rawDescData
 }
 
-var file_verdor_core_v1_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_verdor_core_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
+var file_verdor_core_v1_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_verdor_core_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
 var file_verdor_core_v1_plugin_proto_goTypes = []any{
-	(PreviewLinkSource)(0),                // 0: verdor.core.v1.PreviewLinkSource
-	(LinkCardTemplate)(0),                 // 1: verdor.core.v1.LinkCardTemplate
-	(LinkCardTone)(0),                     // 2: verdor.core.v1.LinkCardTone
-	(PluginRuntimeKind)(0),                // 3: verdor.core.v1.PluginRuntimeKind
-	(PluginSourceKind)(0),                 // 4: verdor.core.v1.PluginSourceKind
-	(PluginLifecycleState)(0),             // 5: verdor.core.v1.PluginLifecycleState
-	(*PreviewLinkRequest)(nil),            // 6: verdor.core.v1.PreviewLinkRequest
-	(*LinkCardBadge)(nil),                 // 7: verdor.core.v1.LinkCardBadge
-	(*LinkCardField)(nil),                 // 8: verdor.core.v1.LinkCardField
-	(*LinkCardAuthor)(nil),                // 9: verdor.core.v1.LinkCardAuthor
-	(*LinkCardDiffStats)(nil),             // 10: verdor.core.v1.LinkCardDiffStats
-	(*LinkCardCanvasSlot)(nil),            // 11: verdor.core.v1.LinkCardCanvasSlot
-	(*LinkCard)(nil),                      // 12: verdor.core.v1.LinkCard
-	(*PreviewLinkResponse)(nil),           // 13: verdor.core.v1.PreviewLinkResponse
-	(*PluginRightSideInfo)(nil),           // 14: verdor.core.v1.PluginRightSideInfo
-	(*PluginToolInfo)(nil),                // 15: verdor.core.v1.PluginToolInfo
-	(*PluginLinkRuleInfo)(nil),            // 16: verdor.core.v1.PluginLinkRuleInfo
-	(*PluginInfo)(nil),                    // 17: verdor.core.v1.PluginInfo
-	(*ListPluginsRequest)(nil),            // 18: verdor.core.v1.ListPluginsRequest
-	(*ListPluginsResponse)(nil),           // 19: verdor.core.v1.ListPluginsResponse
-	(*SetPluginTrustRequest)(nil),         // 20: verdor.core.v1.SetPluginTrustRequest
-	(*SetPluginTrustResponse)(nil),        // 21: verdor.core.v1.SetPluginTrustResponse
-	(*ReadPluginAssetRequest)(nil),        // 22: verdor.core.v1.ReadPluginAssetRequest
-	(*ReadPluginAssetResponse)(nil),       // 23: verdor.core.v1.ReadPluginAssetResponse
-	(*PluginViewNode)(nil),                // 24: verdor.core.v1.PluginViewNode
-	(*PluginViewDocument)(nil),            // 25: verdor.core.v1.PluginViewDocument
-	(*PluginViewPatch)(nil),               // 26: verdor.core.v1.PluginViewPatch
-	(*GetPluginViewRequest)(nil),          // 27: verdor.core.v1.GetPluginViewRequest
-	(*GetPluginViewResponse)(nil),         // 28: verdor.core.v1.GetPluginViewResponse
-	(*InvokePluginActionRequest)(nil),     // 29: verdor.core.v1.InvokePluginActionRequest
-	(*InvokePluginActionResponse)(nil),    // 30: verdor.core.v1.InvokePluginActionResponse
-	(*RenderPluginTuiRequest)(nil),        // 31: verdor.core.v1.RenderPluginTuiRequest
-	(*PluginTuiDirtyRow)(nil),             // 32: verdor.core.v1.PluginTuiDirtyRow
-	(*RenderPluginTuiResponse)(nil),       // 33: verdor.core.v1.RenderPluginTuiResponse
-	(*PluginBoardStatusItem)(nil),         // 34: verdor.core.v1.PluginBoardStatusItem
-	(*ListPluginBoardStatusRequest)(nil),  // 35: verdor.core.v1.ListPluginBoardStatusRequest
-	(*ListPluginBoardStatusResponse)(nil), // 36: verdor.core.v1.ListPluginBoardStatusResponse
+	(PreviewLinkSource)(0),                   // 0: verdor.core.v1.PreviewLinkSource
+	(LinkCardTemplate)(0),                    // 1: verdor.core.v1.LinkCardTemplate
+	(LinkCardTone)(0),                        // 2: verdor.core.v1.LinkCardTone
+	(PluginRuntimeKind)(0),                   // 3: verdor.core.v1.PluginRuntimeKind
+	(PluginSourceKind)(0),                    // 4: verdor.core.v1.PluginSourceKind
+	(PluginLifecycleState)(0),                // 5: verdor.core.v1.PluginLifecycleState
+	(ExternalPluginEcosystem)(0),             // 6: verdor.core.v1.ExternalPluginEcosystem
+	(ExternalPluginSourceKind)(0),            // 7: verdor.core.v1.ExternalPluginSourceKind
+	(ImportCompatibilityStatus)(0),           // 8: verdor.core.v1.ImportCompatibilityStatus
+	(*PreviewLinkRequest)(nil),               // 9: verdor.core.v1.PreviewLinkRequest
+	(*LinkCardBadge)(nil),                    // 10: verdor.core.v1.LinkCardBadge
+	(*LinkCardField)(nil),                    // 11: verdor.core.v1.LinkCardField
+	(*LinkCardAuthor)(nil),                   // 12: verdor.core.v1.LinkCardAuthor
+	(*LinkCardDiffStats)(nil),                // 13: verdor.core.v1.LinkCardDiffStats
+	(*LinkCardCanvasSlot)(nil),               // 14: verdor.core.v1.LinkCardCanvasSlot
+	(*LinkCard)(nil),                         // 15: verdor.core.v1.LinkCard
+	(*PreviewLinkResponse)(nil),              // 16: verdor.core.v1.PreviewLinkResponse
+	(*PluginRightSideInfo)(nil),              // 17: verdor.core.v1.PluginRightSideInfo
+	(*PluginToolInfo)(nil),                   // 18: verdor.core.v1.PluginToolInfo
+	(*PluginLinkRuleInfo)(nil),               // 19: verdor.core.v1.PluginLinkRuleInfo
+	(*PluginInfo)(nil),                       // 20: verdor.core.v1.PluginInfo
+	(*ListPluginsRequest)(nil),               // 21: verdor.core.v1.ListPluginsRequest
+	(*ListPluginsResponse)(nil),              // 22: verdor.core.v1.ListPluginsResponse
+	(*SetPluginTrustRequest)(nil),            // 23: verdor.core.v1.SetPluginTrustRequest
+	(*SetPluginTrustResponse)(nil),           // 24: verdor.core.v1.SetPluginTrustResponse
+	(*ReadPluginAssetRequest)(nil),           // 25: verdor.core.v1.ReadPluginAssetRequest
+	(*ReadPluginAssetResponse)(nil),          // 26: verdor.core.v1.ReadPluginAssetResponse
+	(*PluginViewNode)(nil),                   // 27: verdor.core.v1.PluginViewNode
+	(*PluginViewDocument)(nil),               // 28: verdor.core.v1.PluginViewDocument
+	(*PluginViewPatch)(nil),                  // 29: verdor.core.v1.PluginViewPatch
+	(*GetPluginViewRequest)(nil),             // 30: verdor.core.v1.GetPluginViewRequest
+	(*GetPluginViewResponse)(nil),            // 31: verdor.core.v1.GetPluginViewResponse
+	(*InvokePluginActionRequest)(nil),        // 32: verdor.core.v1.InvokePluginActionRequest
+	(*InvokePluginActionResponse)(nil),       // 33: verdor.core.v1.InvokePluginActionResponse
+	(*RenderPluginTuiRequest)(nil),           // 34: verdor.core.v1.RenderPluginTuiRequest
+	(*PluginTuiDirtyRow)(nil),                // 35: verdor.core.v1.PluginTuiDirtyRow
+	(*RenderPluginTuiResponse)(nil),          // 36: verdor.core.v1.RenderPluginTuiResponse
+	(*PluginBoardStatusItem)(nil),            // 37: verdor.core.v1.PluginBoardStatusItem
+	(*ListPluginBoardStatusRequest)(nil),     // 38: verdor.core.v1.ListPluginBoardStatusRequest
+	(*ListPluginBoardStatusResponse)(nil),    // 39: verdor.core.v1.ListPluginBoardStatusResponse
+	(*ImportedPluginOrigin)(nil),             // 40: verdor.core.v1.ImportedPluginOrigin
+	(*ImportCompatibilityItem)(nil),          // 41: verdor.core.v1.ImportCompatibilityItem
+	(*ImportEnvRequirement)(nil),             // 42: verdor.core.v1.ImportEnvRequirement
+	(*ExternalMcpServerPreview)(nil),         // 43: verdor.core.v1.ExternalMcpServerPreview
+	(*ExternalPluginCandidate)(nil),          // 44: verdor.core.v1.ExternalPluginCandidate
+	(*ExternalPluginInspection)(nil),         // 45: verdor.core.v1.ExternalPluginInspection
+	(*ScanLocalExternalPluginsRequest)(nil),  // 46: verdor.core.v1.ScanLocalExternalPluginsRequest
+	(*ScanLocalExternalPluginsResponse)(nil), // 47: verdor.core.v1.ScanLocalExternalPluginsResponse
+	(*InspectExternalPluginRequest)(nil),     // 48: verdor.core.v1.InspectExternalPluginRequest
+	(*InspectExternalPluginResponse)(nil),    // 49: verdor.core.v1.InspectExternalPluginResponse
+	(*InstallExternalPluginRequest)(nil),     // 50: verdor.core.v1.InstallExternalPluginRequest
+	(*InstallExternalPluginResponse)(nil),    // 51: verdor.core.v1.InstallExternalPluginResponse
+	(*UpdateImportedPluginRequest)(nil),      // 52: verdor.core.v1.UpdateImportedPluginRequest
+	(*UpdateImportedPluginResponse)(nil),     // 53: verdor.core.v1.UpdateImportedPluginResponse
+	(*UninstallPluginRequest)(nil),           // 54: verdor.core.v1.UninstallPluginRequest
+	(*UninstallPluginResponse)(nil),          // 55: verdor.core.v1.UninstallPluginResponse
+	nil,                                      // 56: verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
+	nil,                                      // 57: verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
 }
 var file_verdor_core_v1_plugin_proto_depIdxs = []int32{
 	2,  // 0: verdor.core.v1.LinkCardBadge.tone:type_name -> verdor.core.v1.LinkCardTone
 	1,  // 1: verdor.core.v1.LinkCard.template:type_name -> verdor.core.v1.LinkCardTemplate
-	7,  // 2: verdor.core.v1.LinkCard.badges:type_name -> verdor.core.v1.LinkCardBadge
-	8,  // 3: verdor.core.v1.LinkCard.fields:type_name -> verdor.core.v1.LinkCardField
-	9,  // 4: verdor.core.v1.LinkCard.author:type_name -> verdor.core.v1.LinkCardAuthor
-	10, // 5: verdor.core.v1.LinkCard.diff_stats:type_name -> verdor.core.v1.LinkCardDiffStats
-	11, // 6: verdor.core.v1.LinkCard.canvas_slot:type_name -> verdor.core.v1.LinkCardCanvasSlot
+	10, // 2: verdor.core.v1.LinkCard.badges:type_name -> verdor.core.v1.LinkCardBadge
+	11, // 3: verdor.core.v1.LinkCard.fields:type_name -> verdor.core.v1.LinkCardField
+	12, // 4: verdor.core.v1.LinkCard.author:type_name -> verdor.core.v1.LinkCardAuthor
+	13, // 5: verdor.core.v1.LinkCard.diff_stats:type_name -> verdor.core.v1.LinkCardDiffStats
+	14, // 6: verdor.core.v1.LinkCard.canvas_slot:type_name -> verdor.core.v1.LinkCardCanvasSlot
 	0,  // 7: verdor.core.v1.PreviewLinkResponse.source:type_name -> verdor.core.v1.PreviewLinkSource
-	12, // 8: verdor.core.v1.PreviewLinkResponse.card:type_name -> verdor.core.v1.LinkCard
+	15, // 8: verdor.core.v1.PreviewLinkResponse.card:type_name -> verdor.core.v1.LinkCard
 	4,  // 9: verdor.core.v1.PluginInfo.source:type_name -> verdor.core.v1.PluginSourceKind
 	3,  // 10: verdor.core.v1.PluginInfo.runtime_kind:type_name -> verdor.core.v1.PluginRuntimeKind
 	5,  // 11: verdor.core.v1.PluginInfo.state:type_name -> verdor.core.v1.PluginLifecycleState
-	14, // 12: verdor.core.v1.PluginInfo.right_side:type_name -> verdor.core.v1.PluginRightSideInfo
-	15, // 13: verdor.core.v1.PluginInfo.tools:type_name -> verdor.core.v1.PluginToolInfo
-	16, // 14: verdor.core.v1.PluginInfo.links:type_name -> verdor.core.v1.PluginLinkRuleInfo
-	17, // 15: verdor.core.v1.ListPluginsResponse.plugins:type_name -> verdor.core.v1.PluginInfo
-	17, // 16: verdor.core.v1.SetPluginTrustResponse.plugin:type_name -> verdor.core.v1.PluginInfo
-	24, // 17: verdor.core.v1.PluginViewNode.children:type_name -> verdor.core.v1.PluginViewNode
-	24, // 18: verdor.core.v1.PluginViewDocument.root:type_name -> verdor.core.v1.PluginViewNode
-	24, // 19: verdor.core.v1.PluginViewDocument.footer_actions:type_name -> verdor.core.v1.PluginViewNode
-	24, // 20: verdor.core.v1.PluginViewPatch.replacement_node:type_name -> verdor.core.v1.PluginViewNode
-	25, // 21: verdor.core.v1.GetPluginViewResponse.document:type_name -> verdor.core.v1.PluginViewDocument
-	26, // 22: verdor.core.v1.GetPluginViewResponse.patches:type_name -> verdor.core.v1.PluginViewPatch
-	26, // 23: verdor.core.v1.InvokePluginActionResponse.patches:type_name -> verdor.core.v1.PluginViewPatch
-	25, // 24: verdor.core.v1.InvokePluginActionResponse.updated_document:type_name -> verdor.core.v1.PluginViewDocument
-	32, // 25: verdor.core.v1.RenderPluginTuiResponse.dirty_rows:type_name -> verdor.core.v1.PluginTuiDirtyRow
-	34, // 26: verdor.core.v1.ListPluginBoardStatusResponse.items:type_name -> verdor.core.v1.PluginBoardStatusItem
-	6,  // 27: verdor.core.v1.PluginService.PreviewLink:input_type -> verdor.core.v1.PreviewLinkRequest
-	18, // 28: verdor.core.v1.PluginService.ListPlugins:input_type -> verdor.core.v1.ListPluginsRequest
-	20, // 29: verdor.core.v1.PluginService.SetPluginTrust:input_type -> verdor.core.v1.SetPluginTrustRequest
-	22, // 30: verdor.core.v1.PluginService.ReadPluginAsset:input_type -> verdor.core.v1.ReadPluginAssetRequest
-	27, // 31: verdor.core.v1.PluginService.GetPluginView:input_type -> verdor.core.v1.GetPluginViewRequest
-	29, // 32: verdor.core.v1.PluginService.InvokePluginAction:input_type -> verdor.core.v1.InvokePluginActionRequest
-	31, // 33: verdor.core.v1.PluginService.RenderPluginTui:input_type -> verdor.core.v1.RenderPluginTuiRequest
-	35, // 34: verdor.core.v1.PluginService.ListPluginBoardStatus:input_type -> verdor.core.v1.ListPluginBoardStatusRequest
-	13, // 35: verdor.core.v1.PluginService.PreviewLink:output_type -> verdor.core.v1.PreviewLinkResponse
-	19, // 36: verdor.core.v1.PluginService.ListPlugins:output_type -> verdor.core.v1.ListPluginsResponse
-	21, // 37: verdor.core.v1.PluginService.SetPluginTrust:output_type -> verdor.core.v1.SetPluginTrustResponse
-	23, // 38: verdor.core.v1.PluginService.ReadPluginAsset:output_type -> verdor.core.v1.ReadPluginAssetResponse
-	28, // 39: verdor.core.v1.PluginService.GetPluginView:output_type -> verdor.core.v1.GetPluginViewResponse
-	30, // 40: verdor.core.v1.PluginService.InvokePluginAction:output_type -> verdor.core.v1.InvokePluginActionResponse
-	33, // 41: verdor.core.v1.PluginService.RenderPluginTui:output_type -> verdor.core.v1.RenderPluginTuiResponse
-	36, // 42: verdor.core.v1.PluginService.ListPluginBoardStatus:output_type -> verdor.core.v1.ListPluginBoardStatusResponse
-	35, // [35:43] is the sub-list for method output_type
-	27, // [27:35] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	17, // 12: verdor.core.v1.PluginInfo.right_side:type_name -> verdor.core.v1.PluginRightSideInfo
+	18, // 13: verdor.core.v1.PluginInfo.tools:type_name -> verdor.core.v1.PluginToolInfo
+	19, // 14: verdor.core.v1.PluginInfo.links:type_name -> verdor.core.v1.PluginLinkRuleInfo
+	40, // 15: verdor.core.v1.PluginInfo.origin:type_name -> verdor.core.v1.ImportedPluginOrigin
+	20, // 16: verdor.core.v1.ListPluginsResponse.plugins:type_name -> verdor.core.v1.PluginInfo
+	20, // 17: verdor.core.v1.SetPluginTrustResponse.plugin:type_name -> verdor.core.v1.PluginInfo
+	27, // 18: verdor.core.v1.PluginViewNode.children:type_name -> verdor.core.v1.PluginViewNode
+	27, // 19: verdor.core.v1.PluginViewDocument.root:type_name -> verdor.core.v1.PluginViewNode
+	27, // 20: verdor.core.v1.PluginViewDocument.footer_actions:type_name -> verdor.core.v1.PluginViewNode
+	27, // 21: verdor.core.v1.PluginViewPatch.replacement_node:type_name -> verdor.core.v1.PluginViewNode
+	28, // 22: verdor.core.v1.GetPluginViewResponse.document:type_name -> verdor.core.v1.PluginViewDocument
+	29, // 23: verdor.core.v1.GetPluginViewResponse.patches:type_name -> verdor.core.v1.PluginViewPatch
+	29, // 24: verdor.core.v1.InvokePluginActionResponse.patches:type_name -> verdor.core.v1.PluginViewPatch
+	28, // 25: verdor.core.v1.InvokePluginActionResponse.updated_document:type_name -> verdor.core.v1.PluginViewDocument
+	35, // 26: verdor.core.v1.RenderPluginTuiResponse.dirty_rows:type_name -> verdor.core.v1.PluginTuiDirtyRow
+	37, // 27: verdor.core.v1.ListPluginBoardStatusResponse.items:type_name -> verdor.core.v1.PluginBoardStatusItem
+	6,  // 28: verdor.core.v1.ImportedPluginOrigin.ecosystem:type_name -> verdor.core.v1.ExternalPluginEcosystem
+	7,  // 29: verdor.core.v1.ImportedPluginOrigin.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
+	8,  // 30: verdor.core.v1.ImportCompatibilityItem.status:type_name -> verdor.core.v1.ImportCompatibilityStatus
+	6,  // 31: verdor.core.v1.ExternalPluginCandidate.ecosystem:type_name -> verdor.core.v1.ExternalPluginEcosystem
+	7,  // 32: verdor.core.v1.ExternalPluginCandidate.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
+	6,  // 33: verdor.core.v1.ExternalPluginInspection.ecosystem:type_name -> verdor.core.v1.ExternalPluginEcosystem
+	7,  // 34: verdor.core.v1.ExternalPluginInspection.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
+	41, // 35: verdor.core.v1.ExternalPluginInspection.compatibility:type_name -> verdor.core.v1.ImportCompatibilityItem
+	42, // 36: verdor.core.v1.ExternalPluginInspection.env_requirements:type_name -> verdor.core.v1.ImportEnvRequirement
+	43, // 37: verdor.core.v1.ExternalPluginInspection.mcp_servers:type_name -> verdor.core.v1.ExternalMcpServerPreview
+	44, // 38: verdor.core.v1.ExternalPluginInspection.marketplace_entries:type_name -> verdor.core.v1.ExternalPluginCandidate
+	44, // 39: verdor.core.v1.ScanLocalExternalPluginsResponse.candidates:type_name -> verdor.core.v1.ExternalPluginCandidate
+	7,  // 40: verdor.core.v1.InspectExternalPluginRequest.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
+	45, // 41: verdor.core.v1.InspectExternalPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
+	7,  // 42: verdor.core.v1.InstallExternalPluginRequest.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
+	56, // 43: verdor.core.v1.InstallExternalPluginRequest.env_values:type_name -> verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
+	20, // 44: verdor.core.v1.InstallExternalPluginResponse.plugin:type_name -> verdor.core.v1.PluginInfo
+	45, // 45: verdor.core.v1.InstallExternalPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
+	57, // 46: verdor.core.v1.UpdateImportedPluginRequest.env_values:type_name -> verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
+	20, // 47: verdor.core.v1.UpdateImportedPluginResponse.plugin:type_name -> verdor.core.v1.PluginInfo
+	45, // 48: verdor.core.v1.UpdateImportedPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
+	9,  // 49: verdor.core.v1.PluginService.PreviewLink:input_type -> verdor.core.v1.PreviewLinkRequest
+	21, // 50: verdor.core.v1.PluginService.ListPlugins:input_type -> verdor.core.v1.ListPluginsRequest
+	23, // 51: verdor.core.v1.PluginService.SetPluginTrust:input_type -> verdor.core.v1.SetPluginTrustRequest
+	25, // 52: verdor.core.v1.PluginService.ReadPluginAsset:input_type -> verdor.core.v1.ReadPluginAssetRequest
+	30, // 53: verdor.core.v1.PluginService.GetPluginView:input_type -> verdor.core.v1.GetPluginViewRequest
+	32, // 54: verdor.core.v1.PluginService.InvokePluginAction:input_type -> verdor.core.v1.InvokePluginActionRequest
+	34, // 55: verdor.core.v1.PluginService.RenderPluginTui:input_type -> verdor.core.v1.RenderPluginTuiRequest
+	38, // 56: verdor.core.v1.PluginService.ListPluginBoardStatus:input_type -> verdor.core.v1.ListPluginBoardStatusRequest
+	46, // 57: verdor.core.v1.PluginService.ScanLocalExternalPlugins:input_type -> verdor.core.v1.ScanLocalExternalPluginsRequest
+	48, // 58: verdor.core.v1.PluginService.InspectExternalPlugin:input_type -> verdor.core.v1.InspectExternalPluginRequest
+	50, // 59: verdor.core.v1.PluginService.InstallExternalPlugin:input_type -> verdor.core.v1.InstallExternalPluginRequest
+	52, // 60: verdor.core.v1.PluginService.UpdateImportedPlugin:input_type -> verdor.core.v1.UpdateImportedPluginRequest
+	54, // 61: verdor.core.v1.PluginService.UninstallPlugin:input_type -> verdor.core.v1.UninstallPluginRequest
+	16, // 62: verdor.core.v1.PluginService.PreviewLink:output_type -> verdor.core.v1.PreviewLinkResponse
+	22, // 63: verdor.core.v1.PluginService.ListPlugins:output_type -> verdor.core.v1.ListPluginsResponse
+	24, // 64: verdor.core.v1.PluginService.SetPluginTrust:output_type -> verdor.core.v1.SetPluginTrustResponse
+	26, // 65: verdor.core.v1.PluginService.ReadPluginAsset:output_type -> verdor.core.v1.ReadPluginAssetResponse
+	31, // 66: verdor.core.v1.PluginService.GetPluginView:output_type -> verdor.core.v1.GetPluginViewResponse
+	33, // 67: verdor.core.v1.PluginService.InvokePluginAction:output_type -> verdor.core.v1.InvokePluginActionResponse
+	36, // 68: verdor.core.v1.PluginService.RenderPluginTui:output_type -> verdor.core.v1.RenderPluginTuiResponse
+	39, // 69: verdor.core.v1.PluginService.ListPluginBoardStatus:output_type -> verdor.core.v1.ListPluginBoardStatusResponse
+	47, // 70: verdor.core.v1.PluginService.ScanLocalExternalPlugins:output_type -> verdor.core.v1.ScanLocalExternalPluginsResponse
+	49, // 71: verdor.core.v1.PluginService.InspectExternalPlugin:output_type -> verdor.core.v1.InspectExternalPluginResponse
+	51, // 72: verdor.core.v1.PluginService.InstallExternalPlugin:output_type -> verdor.core.v1.InstallExternalPluginResponse
+	53, // 73: verdor.core.v1.PluginService.UpdateImportedPlugin:output_type -> verdor.core.v1.UpdateImportedPluginResponse
+	55, // 74: verdor.core.v1.PluginService.UninstallPlugin:output_type -> verdor.core.v1.UninstallPluginResponse
+	62, // [62:75] is the sub-list for method output_type
+	49, // [49:62] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_plugin_proto_init() }
@@ -3317,8 +4938,8 @@ func file_verdor_core_v1_plugin_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_plugin_proto_rawDesc), len(file_verdor_core_v1_plugin_proto_rawDesc)),
-			NumEnums:      6,
-			NumMessages:   31,
+			NumEnums:      9,
+			NumMessages:   49,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

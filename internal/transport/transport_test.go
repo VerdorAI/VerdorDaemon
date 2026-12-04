@@ -301,3 +301,103 @@ func TestDualListenerUDSAndDirectTLSTCPBearerAuth(t *testing.T) {
 		t.Fatalf("unexpected DirectTLS Handshake: %+v", hsTLS)
 	}
 }
+
+type largeSnapshotSessionServer struct {
+	corev1.UnimplementedSessionServiceServer
+	payload string
+}
+
+func (s *largeSnapshotSessionServer) GetSessionSnapshot(_ context.Context, req *corev1.GetSessionSnapshotRequest) (*corev1.GetSessionSnapshotResponse, error) {
+	return &corev1.GetSessionSnapshotResponse{
+		Session: &corev1.SessionSummary{
+			SessionId: req.GetSessionId(),
+		},
+		Messages: []*corev1.StoredMessage{
+			{
+				MessageId: "msg-large-1",
+				SessionId: req.GetSessionId(),
+				Role:      corev1.MessageRole_MESSAGE_ROLE_ASSISTANT,
+				Blocks: []*corev1.ContentBlock{
+					{
+						Block: &corev1.ContentBlock_Text{
+							Text: &corev1.TextContentBlock{Text: s.payload},
+						},
+					},
+				},
+			},
+		},
+	}, nil
+}
+
+func TestDefaultServerOptionsSupports64MiBMessages(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("/tmp", "z64m-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
+	sockPath := filepath.Join(tmpDir, "large.sock")
+
+	const testPayloadBytes = 20 * 1024 * 1024 // 超过旧 16 MiB 上限但低于新 64 MiB 上限
+	largePayload := strings.Repeat("x", testPayloadBytes)
+	readyCh := make(chan struct{})
+
+	app := application.New(
+		application.WithGraceTimeout(2*time.Second),
+		application.WithShutdownTimeout(5*time.Second),
+	)
+	udsInfo, udsFactory := NewUDSPlugin(UDSPluginConfig{
+		SocketPath:       sockPath,
+		UnlinkOwnOnClose: true,
+		Services: Services{
+			Session: &largeSnapshotSessionServer{payload: largePayload},
+		},
+	})
+	if err := app.RegisterWorker(udsInfo, udsFactory); err != nil {
+		t.Fatalf("RegisterWorker UDS: %v", err)
+	}
+	if err := app.RegisterTool(application.PluginInfo{
+		Key:      ctxkey.Key("test_ready_64m"),
+		Name:     "TestReady64M",
+		Requires: []ctxkey.Key{PluginKeyUDS},
+	}, func() application.Plugin {
+		return &readySignalTool{readyCh: readyCh}
+	}); err != nil {
+		t.Fatalf("RegisterTool ready: %v", err)
+	}
+
+	runDone := make(chan *apperr.Error, 1)
+	go func() {
+		runDone <- app.Run()
+	}()
+
+	select {
+	case <-readyCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for UDS app ready")
+	}
+	defer func() {
+		_ = app.Shutdown()
+		<-runDone
+	}()
+
+	conn, err := grpc.NewClient(
+		"unix://"+sockPath,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64*1024*1024)),
+	)
+	if err != nil {
+		t.Fatalf("dial UDS: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	snap, err := corev1.NewSessionServiceClient(conn).GetSessionSnapshot(
+		context.Background(),
+		&corev1.GetSessionSnapshotRequest{SessionId: "sess-large-1"},
+	)
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot 20 MiB failed: %v", err)
+	}
+	if got := len(snap.GetMessages()[0].GetBlocks()[0].GetText().GetText()); got != testPayloadBytes {
+		t.Fatalf("unexpected payload length: got=%d want=%d", got, testPayloadBytes)
+	}
+}

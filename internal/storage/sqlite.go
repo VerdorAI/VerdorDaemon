@@ -150,9 +150,12 @@ var _ contracts.Store = (*SQLiteStore)(nil)
 
 // 存储内部默认窗口与安全权限常量。
 const (
-	defaultRecentEventLimit = 200   // GetSnapshotData 未显式指定事件上限时的默认返回条数。
-	dbFilePerm              = 0o600 // 数据库主文件及伴生文件的私有访问权限。
-	dbDirPerm               = 0o700 // 数据库父目录的私有访问权限。
+	defaultRecentEventLimit            = 200             // GetSnapshotData 未显式指定事件上限时的默认返回条数。
+	defaultRecentMessageLimit          = 20              // GetSnapshotDataWindow / ListSessionMessages 未指定消息上限时的默认窗口条数。
+	maxSessionMessagePageLimit         = 200             // 单页消息查询硬上限，防止异常大分页参数耗尽内存。
+	defaultSnapshotMessageSoftMaxBytes = 2 * 1024 * 1024 // 单次快照/分页历史消息的软字节预算（2 MiB）。
+	dbFilePerm                         = 0o600           // 数据库主文件及伴生文件的私有访问权限。
+	dbDirPerm                          = 0o700           // 数据库父目录的私有访问权限。
 )
 
 // queryRower 抽象 *sql.DB 与 *sql.Tx 共有的查询能力，便于内部读取助手复用。

@@ -88,7 +88,7 @@ func RegisterAllServices(s *grpc.Server, svcs Services) {
 
 // DefaultServerOptions 返回 VerdorDaemon 的标准 gRPC 服务端选项，
 // 包含 MinTime 为 10 秒且允许无流保活的 Keepalive 强控策略，以避免跨重连或 NAT/frp 穿透链路时触发 ENHANCE_YOUR_CALM 断连，
-// 并将单条消息收发上限设为 16 MiB。
+// 并将单条消息收发上限设为 64 MiB，避免长会话快照或重工具输出在传输边界触发 RESOURCE_EXHAUSTED。
 func DefaultServerOptions() []grpc.ServerOption {
 	return []grpc.ServerOption{
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
@@ -181,8 +181,8 @@ func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func
 // 私有默认参数
 // ==============================
 
-// gRPC 默认单消息字节上限。
+// gRPC 默认单消息字节上限（64 MiB）。
 const (
-	defaultMaxRecvMsgBytes = 16 * 1024 * 1024 // 默认最大接收消息体积（16 MiB）
-	defaultMaxSendMsgBytes = 16 * 1024 * 1024 // 默认最大发送消息体积（16 MiB）
+	defaultMaxRecvMsgBytes = 64 * 1024 * 1024 // 默认最大接收消息体积（64 MiB）
+	defaultMaxSendMsgBytes = 64 * 1024 * 1024 // 默认最大发送消息体积（64 MiB）
 )

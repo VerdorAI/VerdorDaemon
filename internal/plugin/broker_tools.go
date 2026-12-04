@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
@@ -23,7 +24,7 @@ type PluginSkillDir struct {
 	SkillsDir string // 插件根目录下存在的 `skills/` 绝对路径
 }
 
-// ListEnabledSkillDirs 列举全部全局可信且启用的插件中真实存在的 `skills/` 只读目录，供四级 Skill 注册表消费。
+// ListEnabledSkillDirs 列举全部全局可信且启用的插件中真实存在的 Skill 只读目录（支持 `skillDirs` 多路径），供四级 Skill 注册表消费。
 func (b *Broker) ListEnabledSkillDirs(ctx context.Context) []PluginSkillDir {
 	pluginsEnabled, all := b.discover(ctx, "")
 	if !pluginsEnabled {
@@ -40,17 +41,109 @@ func (b *Broker) ListEnabledSkillDirs(ctx context.Context) []PluginSkillDir {
 		if tripped, _ := b.grpcSup.IsTripped(dp.workspaceRoot, dp.manifest.ID); tripped {
 			continue
 		}
-		skillsDir := filepath.Join(dp.dir, "skills")
-		info, err := os.Stat(skillsDir)
-		if err != nil || !info.IsDir() {
-			continue
+		for _, relDir := range dp.manifest.EffectiveSkillDirs() {
+			skillsDir, err := ResolveEntrypointPath(dp.dir, relDir)
+			if err != nil {
+				continue
+			}
+			info, statErr := os.Stat(skillsDir)
+			if statErr != nil || !info.IsDir() {
+				continue
+			}
+			out = append(out, PluginSkillDir{
+				PluginID:  dp.manifest.ID,
+				SkillsDir: skillsDir,
+			})
 		}
-		out = append(out, PluginSkillDir{
-			PluginID:  dp.manifest.ID,
-			SkillsDir: skillsDir,
-		})
 	}
 	return out
+}
+
+// ListEnabledMcpServers 返回所有全局可信且启用的插件内联声明的 `mcpServers`，
+// 并从各插件隔离的 `secrets.json` 解析 `${SECRET:KEY}` 占位符后转换为 [contracts.McpServerConfig]。
+func (b *Broker) ListEnabledMcpServers(ctx context.Context) []contracts.McpServerConfig {
+	pluginsEnabled, all := b.discover(ctx, "")
+	if !pluginsEnabled {
+		return nil
+	}
+	var out []contracts.McpServerConfig
+	for _, dp := range all {
+		if dp == nil || dp.manifest == nil || dp.loadErr != "" || len(dp.manifest.McpServers) == 0 {
+			continue
+		}
+		if !dp.trust.Trusted || !dp.trust.Enabled {
+			continue
+		}
+		if tripped, _ := b.grpcSup.IsTripped(dp.workspaceRoot, dp.manifest.ID); tripped {
+			continue
+		}
+		secrets, _ := LoadPluginSecrets(dp.dataDir)
+		for _, srv := range dp.manifest.McpServers {
+			cfg, ok := buildPluginMcpServerConfig(dp, srv, secrets)
+			if !ok {
+				continue
+			}
+			out = append(out, cfg)
+		}
+	}
+	return out
+}
+
+func buildPluginMcpServerConfig(dp *discoveredPlugin, srv PluginMcpServerConfig, secrets map[string]string) (contracts.McpServerConfig, bool) {
+	id := strings.TrimSpace(srv.ID)
+	if id == "" || strings.Contains(id, "__") {
+		return contracts.McpServerConfig{}, false
+	}
+	missingAny := false
+	resolve := func(raw string) string {
+		val, missing := ResolveSecretPlaceholders(raw, secrets)
+		if len(missing) > 0 {
+			missingAny = true
+		}
+		return val
+	}
+
+	cfg := contracts.McpServerConfig{
+		Name:              id,
+		Transport:         strings.ToLower(strings.TrimSpace(srv.Transport)),
+		Command:           resolve(srv.Command),
+		URL:               resolve(srv.URL),
+		StartupTimeoutSec: srv.StartupTimeoutSec,
+		ToolTimeoutSec:    srv.ToolTimeoutSec,
+		Enabled:           true,
+	}
+	if cwd := strings.TrimSpace(srv.Cwd); cwd != "" {
+		if filepath.IsAbs(cwd) {
+			cfg.Cwd = cwd
+		} else if resolvedCwd, err := ResolveEntrypointPath(dp.dir, cwd); err == nil {
+			cfg.Cwd = resolvedCwd
+		}
+	}
+	for _, a := range srv.Args {
+		cfg.Args = append(cfg.Args, resolve(a))
+	}
+	if len(srv.Headers) > 0 {
+		cfg.Headers = make(map[string]string, len(srv.Headers))
+		for k, v := range srv.Headers {
+			cfg.Headers[k] = resolve(v)
+		}
+	}
+	if len(srv.Env) > 0 {
+		cfg.Env = make(map[string]string, len(srv.Env))
+		for k, v := range srv.Env {
+			cfg.Env[k] = resolve(v)
+		}
+	}
+	if len(srv.ToolApprovalOverrides) > 0 {
+		cfg.ToolApprovalOverrides = make(map[string]string, len(srv.ToolApprovalOverrides))
+		for k, v := range srv.ToolApprovalOverrides {
+			cfg.ToolApprovalOverrides[k] = v
+		}
+	}
+	if missingAny {
+		cfg.Enabled = false
+	}
+	return cfg, true
 }
 
 // ListAITools 实现 [contracts.PluginToolRuntime]，列举指定工作区下全部可信、启用且声明

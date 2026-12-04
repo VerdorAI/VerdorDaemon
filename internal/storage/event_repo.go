@@ -149,12 +149,18 @@ FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC`
 	return out, nil
 }
 
-// GetSnapshotData 在单次只读事务内读取包含会话元数据、全量有序结构化消息、
+// GetSnapshotData 在单次只读事务内读取包含会话元数据、近期消息窗口、
 // 处于 pending 状态的审批列表与最近有序事件窗口的一致状态快照。
 //
 // 当 recentEventLimit 为 0 时默认选取最近 200 条事件（结果按 seq 升序返回）；
+// 消息默认返回最近 20 条（受 2 MiB 软预算约束且至少保留最新一条）；
 // sessionID 为空返回 [contracts.ErrInvalidArgument]，会话不存在返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) GetSnapshotData(ctx context.Context, sessionID string, recentEventLimit uint32) (*contracts.SessionSnapshotData, error) {
+	return s.GetSnapshotDataWindow(ctx, sessionID, 0, recentEventLimit)
+}
+
+// GetSnapshotDataWindow 在单次只读事务内按消息条数上限与近期事件上限读取一致状态快照。
+func (s *SQLiteStore) GetSnapshotDataWindow(ctx context.Context, sessionID string, recentMessageLimit, recentEventLimit uint32) (*contracts.SessionSnapshotData, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
@@ -173,27 +179,18 @@ func (s *SQLiteStore) GetSnapshotData(ctx context.Context, sessionID string, rec
 		return nil, err
 	}
 
-	// 按序号升序加载完整结构化消息列表。
-	msgRows, err := tx.QueryContext(ctx, `
-SELECT message_id, session_id, turn_id, role, blocks_proto, seq, created_unix_ms
-FROM messages WHERE session_id = ? ORDER BY seq ASC, created_unix_ms ASC`, sessionID)
+	// 仅加载最近一窗历史消息（默认 20 条且受 2 MiB 软字节预算约束），避免长会话全量拉取击穿传输与前端渲染。
+	messages, hasMoreMessages, oldestMsgSeq, err := queryRecentMessagesWindow(
+		ctx,
+		tx,
+		sessionID,
+		0,
+		recentMessageLimit,
+		defaultSnapshotMessageSoftMaxBytes,
+	)
 	if err != nil {
-		return nil, fmt.Errorf("query snapshot messages: %w", err)
-	}
-	var messages []*contracts.StoredMessage
-	for msgRows.Next() {
-		m, err := scanStoredMessage(msgRows)
-		if err != nil {
-			_ = msgRows.Close()
-			return nil, err
-		}
-		messages = append(messages, m)
-	}
-	if err := msgRows.Err(); err != nil {
-		_ = msgRows.Close()
 		return nil, err
 	}
-	_ = msgRows.Close()
 
 	// 加载仍在等待裁决的审批记录。
 	approvals, err := queryPendingApprovals(ctx, tx, sessionID)
@@ -230,13 +227,178 @@ FROM (
 	}
 	_ = evRows.Close()
 
+	// 若会话正处于运行中且存在活跃轮次，确保该轮次自首条事件起的全部事件均纳入 recentEvents，
+	// 防止长循环回合的流式增量超过 recentEventLimit 时截断早期工具调用记录。
+	if session.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING && session.ActiveTurnID != "" {
+		var activeTurnMinSeq sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `
+SELECT MIN(seq) FROM events WHERE session_id = ? AND turn_id = ?`,
+			sessionID, session.ActiveTurnID,
+		).Scan(&activeTurnMinSeq); err != nil {
+			return nil, fmt.Errorf("query active turn min seq: %w", err)
+		}
+		if activeTurnMinSeq.Valid {
+			hasPrefixGap := len(recentEvents) == 0 || recentEvents[0].Seq > uint64(activeTurnMinSeq.Int64)
+			if hasPrefixGap {
+				prefixQuery := `
+SELECT session_id, seq, turn_id, event_type, timestamp_unix_ms, frame_proto
+FROM events
+WHERE session_id = ? AND seq >= ?`
+				args := []any{sessionID, activeTurnMinSeq.Int64}
+				if len(recentEvents) > 0 {
+					prefixQuery += ` AND seq < ?`
+					args = append(args, int64(recentEvents[0].Seq))
+				}
+				prefixQuery += ` ORDER BY seq ASC LIMIT 5000`
+				prefixRows, err := tx.QueryContext(ctx, prefixQuery, args...)
+				if err != nil {
+					return nil, fmt.Errorf("query active turn prefix events: %w", err)
+				}
+				var prefixEvents []*contracts.StoredEvent
+				for prefixRows.Next() {
+					ev, err := scanStoredEvent(prefixRows)
+					if err != nil {
+						_ = prefixRows.Close()
+						return nil, err
+					}
+					prefixEvents = append(prefixEvents, ev)
+				}
+				if err := prefixRows.Err(); err != nil {
+					_ = prefixRows.Close()
+					return nil, err
+				}
+				_ = prefixRows.Close()
+				if len(prefixEvents) > 0 {
+					recentEvents = append(prefixEvents, recentEvents...)
+				}
+			}
+		}
+	}
+
 	return &contracts.SessionSnapshotData{
 		Session:          session,
 		LatestSeq:        session.LatestSeq,
 		Messages:         messages,
 		PendingApprovals: approvals,
 		RecentEvents:     recentEvents,
+		HasMoreMessages:  hasMoreMessages,
+		OldestMessageSeq: oldestMsgSeq,
 	}, nil
+}
+
+// ListSessionMessages 在只读事务内按游标向前分页读取指定会话的历史结构化消息。
+//
+// 当 beforeSeq 为 0 时从最新一条消息起倒序取一页；当 beforeSeq > 0 时仅返回 seq < beforeSeq 的记录，
+// 返回切片始终按 seq 升序排列，并同时受条数上限与 2 MiB 软字节预算控制（至少返回 1 条以防翻页卡死）。
+func (s *SQLiteStore) ListSessionMessages(ctx context.Context, sessionID string, beforeSeq uint64, limit uint32) (*contracts.SessionMessagesPage, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+
+	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin list session messages tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := querySessionRow(ctx, tx, sessionID); err != nil {
+		return nil, err
+	}
+
+	messages, hasMore, oldestSeq, err := queryRecentMessagesWindow(
+		ctx,
+		tx,
+		sessionID,
+		beforeSeq,
+		limit,
+		defaultSnapshotMessageSoftMaxBytes,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &contracts.SessionMessagesPage{
+		Messages:  messages,
+		HasMore:   hasMore,
+		OldestSeq: oldestSeq,
+	}, nil
+}
+
+func queryRecentMessagesWindow(
+	ctx context.Context,
+	q queryRower,
+	sessionID string,
+	beforeSeq uint64,
+	limit uint32,
+	softMaxBytes int,
+) ([]*contracts.StoredMessage, bool, uint64, error) {
+	effectiveLimit := int(limit)
+	if effectiveLimit <= 0 {
+		effectiveLimit = defaultRecentMessageLimit
+	}
+	if effectiveLimit > maxSessionMessagePageLimit {
+		effectiveLimit = maxSessionMessagePageLimit
+	}
+
+	query := `
+SELECT message_id, session_id, turn_id, role, blocks_proto, seq, created_unix_ms
+FROM messages WHERE session_id = ?`
+	args := []any{sessionID}
+	if beforeSeq > 0 {
+		query += ` AND seq < ?`
+		args = append(args, int64(beforeSeq))
+	}
+	query += ` ORDER BY seq DESC, created_unix_ms DESC LIMIT ?`
+	args = append(args, effectiveLimit+1)
+
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, 0, fmt.Errorf("query session messages window: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var collected []*contracts.StoredMessage
+	totalBytes := 0
+	hasMore := false
+
+	for rows.Next() {
+		m, rawBytes, err := scanStoredMessageWithSize(rows)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		if len(collected) >= effectiveLimit {
+			hasMore = true
+			break
+		}
+		// 始终保留至少最新 1 条消息（若第 2 条恰好是同轮用户提示词且 <= 128 KiB 也一并保留），
+		// 防止单条超大工具输出阻断游标分页，同时避免首屏把最新轮用户提问与助手回复拆半。
+		if softMaxBytes > 0 && len(collected) > 0 && totalBytes+rawBytes > softMaxBytes {
+			sameTurnSmallUserPrompt := len(collected) == 1 &&
+				collected[0].TurnID != "" &&
+				collected[0].TurnID == m.TurnID &&
+				m.Role == corev1.MessageRole_MESSAGE_ROLE_USER &&
+				rawBytes <= 128*1024
+			if !sameTurnSmallUserPrompt {
+				hasMore = true
+				break
+			}
+		}
+		collected = append(collected, m)
+		totalBytes += rawBytes
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, 0, err
+	}
+
+	// 反转为按 seq 升序返回。
+	for i, j := 0, len(collected)-1; i < j; i, j = i+1, j-1 {
+		collected[i], collected[j] = collected[j], collected[i]
+	}
+
+	var oldestSeq uint64
+	if len(collected) > 0 {
+		oldestSeq = collected[0].Seq
+	}
+	return collected, hasMore, oldestSeq, nil
 }
 
 // ==============================
@@ -398,7 +560,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 	return nextSeq, nil
 }
 
-func scanStoredMessage(s rowScanner) (*contracts.StoredMessage, error) {
+func scanStoredMessageWithSize(s rowScanner) (*contracts.StoredMessage, int, error) {
 	var (
 		msg         contracts.StoredMessage
 		role        int32
@@ -406,7 +568,7 @@ func scanStoredMessage(s rowScanner) (*contracts.StoredMessage, error) {
 		seq         int64
 	)
 	if err := s.Scan(&msg.MessageID, &msg.SessionID, &msg.TurnID, &role, &blocksProto, &seq, &msg.CreatedUnixMs); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	msg.Role = corev1.MessageRole(role)
 	msg.Seq = uint64(seq)
@@ -414,11 +576,11 @@ func scanStoredMessage(s rowScanner) (*contracts.StoredMessage, error) {
 	if len(blocksProto) > 0 {
 		var pbMsg corev1.StoredMessage
 		if err := proto.Unmarshal(blocksProto, &pbMsg); err != nil {
-			return nil, fmt.Errorf("unmarshal message %q blocks_proto: %w", msg.MessageID, err)
+			return nil, 0, fmt.Errorf("unmarshal message %q blocks_proto: %w", msg.MessageID, err)
 		}
 		msg.Blocks = pbMsg.GetBlocks()
 	}
-	return &msg, nil
+	return &msg, len(blocksProto), nil
 }
 
 func scanStoredEvent(s rowScanner) (*contracts.StoredEvent, error) {

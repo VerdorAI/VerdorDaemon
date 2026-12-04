@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -469,7 +471,23 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			Notices:       r.noticeBus,
 			PromptSink:    r.corePool,
 			SocketDir:     paths.StateDir,
+			HomeDir:       paths.HomeDir,
+			StagingDir:    filepath.Join(paths.StateDir, "plugin-import-staging"),
 			HostVersion:   r.deps.DaemonVersion,
+			OnPluginsChanged: func() {
+				r.mu.RLock()
+				skillsReg := r.skills
+				extPool := r.externalMCPPool
+				r.mu.RUnlock()
+				if skillsReg != nil {
+					skillsReg.InvalidateProject("")
+				}
+				if extPool != nil {
+					if cfgs, cErr := r.aggregateExternalMCPConfigs(context.Background()); cErr == nil {
+						_ = extPool.RefreshConfigs(context.Background(), cfgs)
+					}
+				}
+			},
 		})
 		r.mu.Lock()
 		r.pluginBroker = broker
@@ -633,10 +651,7 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 	})
 	extPool := mcpbridge.NewExternalMCPPool(mcpbridge.ExternalPoolOptions{
 		ConfigProvider: func(c context.Context) ([]contracts.McpServerConfig, error) {
-			if r.deps.Config == nil {
-				return nil, nil
-			}
-			return r.deps.Config.ListMcpServers(c)
+			return r.aggregateExternalMCPConfigs(c)
 		},
 		// 遵守 ExternalPoolOptions 约定：仅使用池级 ApprovalHook 拦截 CallTool，不设 RequiresApproval=true 以避免与 Router 二次审批重复触发。
 		ApprovalHook: approvalHook,
@@ -669,6 +684,43 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		return nil, nil, err
 	}
 	return srv, extPool, nil
+}
+
+func (r *Runtime) aggregateExternalMCPConfigs(ctx context.Context) ([]contracts.McpServerConfig, error) {
+	var merged []contracts.McpServerConfig
+	seen := make(map[string]struct{})
+	if r.deps.Config != nil {
+		base, err := r.deps.Config.ListMcpServers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, srv := range base {
+			name := strings.TrimSpace(srv.Name)
+			if name == "" {
+				continue
+			}
+			seen[name] = struct{}{}
+			merged = append(merged, srv)
+		}
+	}
+
+	r.mu.RLock()
+	broker := r.pluginBroker
+	r.mu.RUnlock()
+	if broker != nil {
+		for _, srv := range broker.ListEnabledMcpServers(ctx) {
+			name := strings.TrimSpace(srv.Name)
+			if name == "" {
+				continue
+			}
+			if _, exists := seen[name]; exists {
+				continue
+			}
+			seen[name] = struct{}{}
+			merged = append(merged, srv)
+		}
+	}
+	return merged, nil
 }
 
 func (r *Runtime) watchEphemeralParent() {

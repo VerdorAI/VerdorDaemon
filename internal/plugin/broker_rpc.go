@@ -123,6 +123,7 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 			ManifestHash:  info.GetManifestHash(),
 		})
 	}
+	b.notifyPluginsChanged()
 	return &corev1.SetPluginTrustResponse{Plugin: info}, nil
 }
 

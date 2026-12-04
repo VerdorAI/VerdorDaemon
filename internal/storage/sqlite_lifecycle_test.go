@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -300,5 +301,193 @@ func TestSQLiteStorePluginGrantsRoundTrip(t *testing.T) {
 	}
 	if _, err := store.GetPluginGrant(ctx, "/tmp/ws-plugin", "repo-helper"); err != contracts.ErrNotFound {
 		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}
+
+func TestGetSnapshotDataPreservesFullActiveTurnWhenRecentLimitExceeded(t *testing.T) {
+	store, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open(:memory:) failed: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	now := time.Now().UnixMilli()
+	if err := store.CreateSession(ctx, &contracts.SessionRecord{
+		SessionID:     "sess-loop",
+		Title:         "Long Loop Session",
+		WorkspaceRoot: "/tmp/ws-loop",
+		EffectiveCWD:  "/tmp/ws-loop",
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		CreatedUnixMs: now,
+		UpdatedUnixMs: now,
+	}); err != nil {
+		t.Fatalf("CreateSession failed: %v", err)
+	}
+
+	userMsg := &contracts.StoredMessage{
+		MessageID:     "msg-loop-u1",
+		TurnID:        "turn-loop",
+		Role:          corev1.MessageRole_MESSAGE_ROLE_USER,
+		Blocks:        []*corev1.ContentBlock{{Block: &corev1.ContentBlock_Text{Text: &corev1.TextContentBlock{Text: "Run long loop"}}}},
+		CreatedUnixMs: now + 1,
+	}
+	if _, err := store.CommitTurnTx(ctx, contracts.CommitTurnParams{
+		SessionID:       "sess-loop",
+		TurnID:          "turn-loop",
+		ClientCmdID:     "cmd-loop",
+		ClientID:        "cli-loop",
+		Message:         userMsg,
+		TimestampUnixMs: now + 1,
+	}); err != nil {
+		t.Fatalf("CommitTurnTx failed: %v", err)
+	}
+
+	// 追加早期工具调用 + 10 条流式 delta，然后用小于总数的 recentEventLimit=4 取快照，
+	// 验证活跃轮次早期工具调用事件仍被完整保留，不被尾部 LIMIT 截断（BUG 0011）。
+	toolEv := &contracts.StoredEvent{
+		TurnID:          "turn-loop",
+		EventType:       "tool_call_started",
+		TimestampUnixMs: now + 2,
+		Frame: &corev1.SessionServerFrame{
+			SessionId: "sess-loop",
+			TurnId:    "turn-loop",
+			Event: &corev1.SessionServerFrame_ToolCallStarted{
+				ToolCallStarted: &corev1.ToolCallStartedEvent{
+					ToolCallId: "tc-early",
+					ToolName:   "read_file",
+					InputJson:  `{"path":"README.md"}`,
+				},
+			},
+		},
+	}
+	if _, err := store.AppendEventTx(ctx, "sess-loop", toolEv, nil, nil); err != nil {
+		t.Fatalf("AppendEventTx toolEv failed: %v", err)
+	}
+
+	for i := 0; i < 8; i++ {
+		deltaEv := &contracts.StoredEvent{
+			TurnID:          "turn-loop",
+			EventType:       "text_delta",
+			TimestampUnixMs: now + 3 + int64(i),
+			Frame: &corev1.SessionServerFrame{
+				SessionId: "sess-loop",
+				TurnId:    "turn-loop",
+				Event: &corev1.SessionServerFrame_TextDelta{
+					TextDelta: &corev1.TextDeltaEvent{ItemId: "a1", Delta: "chunk"},
+				},
+			},
+		}
+		if _, err := store.AppendEventTx(ctx, "sess-loop", deltaEv, nil, nil); err != nil {
+			t.Fatalf("AppendEventTx delta %d failed: %v", i, err)
+		}
+	}
+
+	snap, err := store.GetSnapshotData(ctx, "sess-loop", 4)
+	if err != nil {
+		t.Fatalf("GetSnapshotData failed: %v", err)
+	}
+	if len(snap.RecentEvents) < 9 {
+		t.Fatalf("expected active turn prefix events preserved beyond limit=4, got %d", len(snap.RecentEvents))
+	}
+	foundEarlyTool := false
+	for _, ev := range snap.RecentEvents {
+		if ev.EventType == "tool_call_started" && ev.Frame.GetToolCallStarted().GetToolCallId() == "tc-early" {
+			foundEarlyTool = true
+			break
+		}
+	}
+	if !foundEarlyTool {
+		t.Fatalf("expected tc-early tool_call_started to be preserved in RecentEvents")
+	}
+}
+
+func TestSnapshotWindowAndListSessionMessagesCursorPagination(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openTestStore(t)
+	now := time.Now().UnixMilli()
+
+	if err := store.CreateSession(ctx, &contracts.SessionRecord{
+		SessionID:     "sess-paged",
+		Title:         "Paged History",
+		WorkspaceRoot: "/tmp/ws-paged",
+		EffectiveCWD:  "/tmp/ws-paged",
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_PI,
+		TurnStatus:    corev1.TurnStatus_TURN_STATUS_COMPLETED,
+		CreatedUnixMs: now,
+		UpdatedUnixMs: now,
+	}); err != nil {
+		t.Fatalf("CreateSession failed: %v", err)
+	}
+
+	// 写入 5 条历史消息，使总体积超过 2 MiB 软预算，验证快照只取近期窗口、其余通过游标分页懒加载。
+	largeChunkA := strings.Repeat("A", 1300*1024) // ~1.3 MiB
+	largeChunkB := strings.Repeat("B", 1300*1024) // ~1.3 MiB
+	fixtures := []struct {
+		id     string
+		turnID string
+		role   corev1.MessageRole
+		text   string
+	}{
+		{"m1", "t1", corev1.MessageRole_MESSAGE_ROLE_USER, "turn1 user"},
+		{"m2", "t1", corev1.MessageRole_MESSAGE_ROLE_ASSISTANT, largeChunkA},
+		{"m3", "t2", corev1.MessageRole_MESSAGE_ROLE_USER, "turn2 user"},
+		{"m4", "t2", corev1.MessageRole_MESSAGE_ROLE_ASSISTANT, largeChunkB},
+		{"m5", "t3", corev1.MessageRole_MESSAGE_ROLE_USER, "turn3 user"},
+	}
+
+	for i, fx := range fixtures {
+		msg := &contracts.StoredMessage{
+			MessageID:     fx.id,
+			SessionID:     "sess-paged",
+			TurnID:        fx.turnID,
+			Role:          fx.role,
+			CreatedUnixMs: now + int64(i+1),
+			Blocks: []*corev1.ContentBlock{
+				{Block: &corev1.ContentBlock_Text{Text: &corev1.TextContentBlock{Text: fx.text}}},
+			},
+		}
+		if _, err := store.AppendEventTx(ctx, "sess-paged", nil, msg, nil); err != nil {
+			t.Fatalf("AppendEventTx %s failed: %v", fx.id, err)
+		}
+	}
+
+	// 1. 首屏快照受 2 MiB 软预算约束，只取到 m5、m4、m3（不把 1.3 MiB 的 m2 也塞入首屏）。
+	snap, err := store.GetSnapshotDataWindow(ctx, "sess-paged", 0, 10)
+	if err != nil {
+		t.Fatalf("GetSnapshotDataWindow failed: %v", err)
+	}
+	if !snap.HasMoreMessages {
+		t.Fatal("expected HasMoreMessages=true for >2 MiB session history")
+	}
+	if len(snap.Messages) != 3 {
+		t.Fatalf("expected recent 3 messages [m3 m4 m5], got %d", len(snap.Messages))
+	}
+	if snap.Messages[0].MessageID != "m3" || snap.Messages[2].MessageID != "m5" {
+		t.Fatalf("unexpected snapshot window order: %s..%s", snap.Messages[0].MessageID, snap.Messages[2].MessageID)
+	}
+	if snap.OldestMessageSeq != snap.Messages[0].Seq {
+		t.Fatalf("expected OldestMessageSeq=%d, got %d", snap.Messages[0].Seq, snap.OldestMessageSeq)
+	}
+
+	// 2. 使用 OldestMessageSeq 游标向前分页，应拿到剩余更早消息 [m1 m2] 且 HasMore=false。
+	page, err := store.ListSessionMessages(ctx, "sess-paged", snap.OldestMessageSeq, 20)
+	if err != nil {
+		t.Fatalf("ListSessionMessages failed: %v", err)
+	}
+	if page.HasMore {
+		t.Fatalf("expected HasMore=false on final older page")
+	}
+	if len(page.Messages) != 2 || page.Messages[0].MessageID != "m1" || page.Messages[1].MessageID != "m2" {
+		t.Fatalf("unexpected older page messages: %+v", page.Messages)
+	}
+
+	// 3. 若显式指定条数 limit=1，应逐条游标倒序翻页且不丢失任何记录。
+	page1, err := store.ListSessionMessages(ctx, "sess-paged", 0, 1)
+	if err != nil {
+		t.Fatalf("ListSessionMessages limit=1 failed: %v", err)
+	}
+	if !page1.HasMore || len(page1.Messages) != 1 || page1.Messages[0].MessageID != "m5" {
+		t.Fatalf("unexpected page1: %+v", page1)
 	}
 }

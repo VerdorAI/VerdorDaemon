@@ -89,15 +89,20 @@ type HarnessConfigEntry struct {
 	IsolationMode         string            `json:"isolation_mode,omitempty"`          // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
 }
 
-// McpServerConfig 描述全局配置中声明的一个外部 MCP 服务器连接条目。
+// McpServerConfig 描述全局配置或已信任插件中声明的一个外部 MCP 服务器连接条目。
 type McpServerConfig struct {
-	Name      string            `json:"name"`              // MCP 服务器在配置中的逻辑名称
-	Transport string            `json:"transport"`         // 传输方式，支持 "stdio"、"sse" 或 "http"
-	Command   string            `json:"command,omitempty"` // stdio 传输模式下启动的可执行命令
-	Args      []string          `json:"args,omitempty"`    // stdio 传输模式下的命令行参数列表
-	URL       string            `json:"url,omitempty"`     // sse 或 http 传输模式下的远端服务 URL
-	Env       map[string]string `json:"env,omitempty"`     // 启动 MCP 进程时注入的环境变量键值对
-	Enabled   bool              `json:"enabled"`           // 标识该 MCP 服务器是否处于启用状态
+	Name                  string            `json:"name"`                              // MCP 服务器在配置中的逻辑名称
+	Transport             string            `json:"transport"`                         // 传输方式，支持 "stdio"、"sse" 或 "http"
+	Command               string            `json:"command,omitempty"`                 // stdio 传输模式下启动的可执行命令
+	Args                  []string          `json:"args,omitempty"`                    // stdio 传输模式下的命令行参数列表
+	Cwd                   string            `json:"cwd,omitempty"`                     // stdio 传输模式下子进程的工作目录（为空时继承 Daemon）
+	URL                   string            `json:"url,omitempty"`                     // sse 或 http 传输模式下的远端服务 URL
+	Headers               map[string]string `json:"headers,omitempty"`                 // http/sse 传输模式下附加的自定义请求头
+	Env                   map[string]string `json:"env,omitempty"`                     // 启动 MCP 进程时注入的环境变量键值对
+	StartupTimeoutSec     int               `json:"startup_timeout_sec,omitempty"`     // 可选：服务器初始化握手超时时间（秒）
+	ToolTimeoutSec        int               `json:"tool_timeout_sec,omitempty"`        // 可选：单次工具调用超时时间（秒）
+	ToolApprovalOverrides map[string]string `json:"tool_approval_overrides,omitempty"` // 可选：按工具名称覆盖审批策略（"prompt" / "approve"）
+	Enabled               bool              `json:"enabled"`                           // 标识该 MCP 服务器是否处于启用状态
 }
 
 // ModelsConfig 映射 ~/.verdor/daemon/models.json 的模型提供商目录配置（采用 snake_case 键名）。

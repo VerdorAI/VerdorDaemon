@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"os"
@@ -382,5 +383,65 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 	}
 	if !strings.Contains(outBuf.String(), "echo: ping-verdor") {
 		t.Fatalf("expected once output to contain 'echo: ping-verdor', got %q", outBuf.String())
+	}
+}
+
+func TestSetupDaemonFileLoggerSecurityAndRotation(t *testing.T) {
+	logsDir := t.TempDir()
+	var stderr bytes.Buffer
+
+	// 1. 初次创建 daemon.log 应落盘且权限为 0600。
+	cleanup := setupDaemonFileLogger(logsDir, &stderr)
+	if cleanup == nil {
+		t.Fatal("expected non-nil cleanup function from setupDaemonFileLogger")
+	}
+	slog.Info("hello-daemon-log")
+	cleanup()
+
+	logPath := filepath.Join(logsDir, "daemon.log")
+	info, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("stat daemon.log: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected daemon.log permission 0600, got %o", perm)
+	}
+	content, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read daemon.log: %v", err)
+	}
+	if !strings.Contains(string(content), "hello-daemon-log") || !strings.Contains(stderr.String(), "hello-daemon-log") {
+		t.Fatalf("expected log message in both file and stderr: file=%q stderr=%q", string(content), stderr.String())
+	}
+
+	// 2. 超过 daemonLogMaxBytes 时应先轮转为 daemon.log.1。
+	if err := os.WriteFile(logPath, bytes.Repeat([]byte("a"), int(daemonLogMaxBytes)+16), 0o600); err != nil {
+		t.Fatalf("seed oversized daemon.log: %v", err)
+	}
+	cleanup2 := setupDaemonFileLogger(logsDir, nil)
+	if cleanup2 == nil {
+		t.Fatal("expected cleanup2 after rotation")
+	}
+	slog.Info("after-rotation")
+	cleanup2()
+
+	if _, err := os.Stat(filepath.Join(logsDir, "daemon.log.1")); err != nil {
+		t.Fatalf("expected rotated daemon.log.1: %v", err)
+	}
+
+	// 3. 若 daemon.log 为符号链接必须拒绝写入。
+	_ = os.Remove(logPath)
+	symTarget := filepath.Join(logsDir, "outside.txt")
+	_ = os.WriteFile(symTarget, []byte("keep"), 0o600)
+	if err := os.Symlink(symTarget, logPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if cleanupSym := setupDaemonFileLogger(logsDir, nil); cleanupSym != nil {
+		cleanupSym()
+		t.Fatal("expected nil cleanup when daemon.log is a symlink")
+	}
+	afterSym, _ := os.ReadFile(symTarget)
+	if string(afterSym) != "keep" {
+		t.Fatalf("symlink target was modified: %q", string(afterSym))
 	}
 }

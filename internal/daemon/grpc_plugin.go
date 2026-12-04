@@ -25,6 +25,16 @@ type PluginRuntimeServer interface {
 	RenderPluginTui(ctx context.Context, req *corev1.RenderPluginTuiRequest) (*corev1.RenderPluginTuiResponse, error)
 	// ListPluginBoardStatus 返回面向状态面板展示的插件摘要指标。
 	ListPluginBoardStatus(ctx context.Context, req *corev1.ListPluginBoardStatusRequest) (*corev1.ListPluginBoardStatusResponse, error)
+	// ScanLocalExternalPlugins 只读扫描本机 Claude Code 与 Codex 插件缓存。
+	ScanLocalExternalPlugins(ctx context.Context, req *corev1.ScanLocalExternalPluginsRequest) (*corev1.ScanLocalExternalPluginsResponse, error)
+	// InspectExternalPlugin 探测外部插件/市场并构建兼容性与权限预览报告。
+	InspectExternalPlugin(ctx context.Context, req *corev1.InspectExternalPluginRequest) (*corev1.InspectExternalPluginResponse, error)
+	// InstallExternalPlugin 转换并原子安装外部插件至全局插件目录。
+	InstallExternalPlugin(ctx context.Context, req *corev1.InstallExternalPluginRequest) (*corev1.InstallExternalPluginResponse, error)
+	// UpdateImportedPlugin 检查或执行已导入外部插件的版本更新。
+	UpdateImportedPlugin(ctx context.Context, req *corev1.UpdateImportedPluginRequest) (*corev1.UpdateImportedPluginResponse, error)
+	// UninstallPlugin 停止并移除已安装的全局插件。
+	UninstallPlugin(ctx context.Context, req *corev1.UninstallPluginRequest) (*corev1.UninstallPluginResponse, error)
 }
 
 // PluginServer 将 [preview.Service] 与 [PluginRuntimeServer] 适配为 [corev1.PluginServiceServer]。
@@ -110,4 +120,44 @@ func (s *PluginServer) ListPluginBoardStatus(ctx context.Context, req *corev1.Li
 		return &corev1.ListPluginBoardStatusResponse{}, nil
 	}
 	return s.runtime.ListPluginBoardStatus(ctx, req)
+}
+
+// ScanLocalExternalPlugins 只读扫描本机 Claude Code 与 Codex 插件缓存。
+func (s *PluginServer) ScanLocalExternalPlugins(ctx context.Context, req *corev1.ScanLocalExternalPluginsRequest) (*corev1.ScanLocalExternalPluginsResponse, error) {
+	if s.runtime == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin runtime unavailable")
+	}
+	return s.runtime.ScanLocalExternalPlugins(ctx, req)
+}
+
+// InspectExternalPlugin 探测外部插件或市场目录并返回兼容预审报告。
+func (s *PluginServer) InspectExternalPlugin(ctx context.Context, req *corev1.InspectExternalPluginRequest) (*corev1.InspectExternalPluginResponse, error) {
+	if s.runtime == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin runtime unavailable")
+	}
+	return s.runtime.InspectExternalPlugin(ctx, req)
+}
+
+// InstallExternalPlugin 转换并原子安装外部插件至守护进程全局插件目录。
+func (s *PluginServer) InstallExternalPlugin(ctx context.Context, req *corev1.InstallExternalPluginRequest) (*corev1.InstallExternalPluginResponse, error) {
+	if s.runtime == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin runtime unavailable")
+	}
+	return s.runtime.InstallExternalPlugin(ctx, req)
+}
+
+// UpdateImportedPlugin 检查或执行已导入外部插件的版本更新。
+func (s *PluginServer) UpdateImportedPlugin(ctx context.Context, req *corev1.UpdateImportedPluginRequest) (*corev1.UpdateImportedPluginResponse, error) {
+	if s.runtime == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin runtime unavailable")
+	}
+	return s.runtime.UpdateImportedPlugin(ctx, req)
+}
+
+// UninstallPlugin 停止并删除全局插件目录。
+func (s *PluginServer) UninstallPlugin(ctx context.Context, req *corev1.UninstallPluginRequest) (*corev1.UninstallPluginResponse, error) {
+	if s.runtime == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin runtime unavailable")
+	}
+	return s.runtime.UninstallPlugin(ctx, req)
 }

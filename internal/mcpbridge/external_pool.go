@@ -321,7 +321,11 @@ func (p *ExternalMCPPool) ResolveTool(ctx context.Context, _ string, fullName st
 }
 
 func (p *ExternalMCPPool) listServerToolsWithTimeout(ctx context.Context, cfg contracts.McpServerConfig) ([]contracts.MCPToolDefinition, error) {
-	srvCtx, cancel := context.WithTimeout(ctx, p.listTimeout)
+	timeout := p.listTimeout
+	if cfg.StartupTimeoutSec > 0 && time.Duration(cfg.StartupTimeoutSec)*time.Second > timeout {
+		timeout = time.Duration(cfg.StartupTimeoutSec) * time.Second
+	}
+	srvCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	client, release, err := p.acquireClient(srvCtx, cfg)
@@ -348,11 +352,12 @@ func (p *ExternalMCPPool) listServerToolsWithTimeout(ctx context.Context, cfg co
 		if schemaJSON == "" {
 			schemaJSON = defaultEmptyObjectSchema
 		}
+		reqApproval := resolveToolRequiresApproval(p.requiresApproval, cfg, schema.Name)
 		defs = append(defs, contracts.MCPToolDefinition{
 			Name:             fullName,
 			Description:      schema.Description,
 			InputSchemaJSON:  schemaJSON,
-			RequiresApproval: p.requiresApproval,
+			RequiresApproval: reqApproval,
 			Source:           "external_mcp",
 		})
 	}
@@ -390,7 +395,7 @@ func (p *ExternalMCPPool) CallTool(ctx context.Context, req contracts.MCPToolCal
 	if hook != nil {
 		def := contracts.MCPToolDefinition{
 			Name:             req.ToolName,
-			RequiresApproval: true,
+			RequiresApproval: resolveToolRequiresApproval(true, cfg, toolName),
 			Source:           "external_mcp",
 		}
 		allowed, reason, hookErr := hook(ctx, req, def)
@@ -409,11 +414,18 @@ func (p *ExternalMCPPool) CallTool(ctx context.Context, req contracts.MCPToolCal
 		}
 	}
 
-	client, release, err := p.acquireClient(ctx, cfg)
+	callCtx := ctx
+	var callCancel context.CancelFunc
+	if cfg.ToolTimeoutSec > 0 {
+		callCtx, callCancel = context.WithTimeout(ctx, time.Duration(cfg.ToolTimeoutSec)*time.Second)
+		defer callCancel()
+	}
+
+	client, release, err := p.acquireClient(callCtx, cfg)
 	if err != nil {
 		return contracts.MCPToolCallResult{}, fmt.Errorf("connect external mcp server %q: %w", serverID, err)
 	}
-	res, callErr := client.CallTool(ctx, toolName, req.ArgumentsJSON)
+	res, callErr := client.CallTool(callCtx, toolName, req.ArgumentsJSON)
 	release()
 	if callErr != nil && ctx.Err() == nil && isTerminalExternalClientError(callErr) {
 		p.evictIfSame(serverID, client)
@@ -578,10 +590,31 @@ func closeExternalClients(ctx context.Context, clients []ExternalMCPClient) erro
 	return errors.Join(errs...)
 }
 
+func resolveToolRequiresApproval(defaultVal bool, cfg contracts.McpServerConfig, toolName string) bool {
+	if len(cfg.ToolApprovalOverrides) == 0 {
+		return defaultVal
+	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.ToolApprovalOverrides[toolName]))
+	switch mode {
+	case "prompt":
+		return true
+	case "approve":
+		return false
+	default:
+		return defaultVal
+	}
+}
+
 func cloneMcpServerConfig(cfg contracts.McpServerConfig) contracts.McpServerConfig {
 	cloned := cfg
 	if len(cfg.Args) > 0 {
 		cloned.Args = append([]string(nil), cfg.Args...)
+	}
+	if len(cfg.Headers) > 0 {
+		cloned.Headers = make(map[string]string, len(cfg.Headers))
+		for k, v := range cfg.Headers {
+			cloned.Headers[k] = v
+		}
 	}
 	if len(cfg.Env) > 0 {
 		cloned.Env = make(map[string]string, len(cfg.Env))
@@ -589,26 +622,42 @@ func cloneMcpServerConfig(cfg contracts.McpServerConfig) contracts.McpServerConf
 			cloned.Env[k] = v
 		}
 	}
+	if len(cfg.ToolApprovalOverrides) > 0 {
+		cloned.ToolApprovalOverrides = make(map[string]string, len(cfg.ToolApprovalOverrides))
+		for k, v := range cfg.ToolApprovalOverrides {
+			cloned.ToolApprovalOverrides[k] = v
+		}
+	}
 	return cloned
 }
 
 func configFingerprint(cfg contracts.McpServerConfig) string {
 	raw, _ := json.Marshal(struct {
-		Name      string            `json:"name"`
-		Transport string            `json:"transport"`
-		Command   string            `json:"command"`
-		Args      []string          `json:"args"`
-		URL       string            `json:"url"`
-		Env       map[string]string `json:"env"`
-		Enabled   bool              `json:"enabled"`
+		Name                  string            `json:"name"`
+		Transport             string            `json:"transport"`
+		Command               string            `json:"command"`
+		Args                  []string          `json:"args"`
+		Cwd                   string            `json:"cwd"`
+		URL                   string            `json:"url"`
+		Headers               map[string]string `json:"headers"`
+		Env                   map[string]string `json:"env"`
+		StartupTimeoutSec     int               `json:"startup_timeout_sec"`
+		ToolTimeoutSec        int               `json:"tool_timeout_sec"`
+		ToolApprovalOverrides map[string]string `json:"tool_approval_overrides"`
+		Enabled               bool              `json:"enabled"`
 	}{
-		Name:      cfg.Name,
-		Transport: strings.ToLower(strings.TrimSpace(cfg.Transport)),
-		Command:   cfg.Command,
-		Args:      cfg.Args,
-		URL:       cfg.URL,
-		Env:       cfg.Env,
-		Enabled:   cfg.Enabled,
+		Name:                  cfg.Name,
+		Transport:             strings.ToLower(strings.TrimSpace(cfg.Transport)),
+		Command:               cfg.Command,
+		Args:                  cfg.Args,
+		Cwd:                   cfg.Cwd,
+		URL:                   cfg.URL,
+		Headers:               cfg.Headers,
+		Env:                   cfg.Env,
+		StartupTimeoutSec:     cfg.StartupTimeoutSec,
+		ToolTimeoutSec:        cfg.ToolTimeoutSec,
+		ToolApprovalOverrides: cfg.ToolApprovalOverrides,
+		Enabled:               cfg.Enabled,
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])

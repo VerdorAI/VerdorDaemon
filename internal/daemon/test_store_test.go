@@ -252,13 +252,18 @@ func (s *memStore) ListEventsAfter(_ context.Context, sessionID string, afterSeq
 	return out, nil
 }
 
-func (s *memStore) GetSnapshotData(_ context.Context, sessionID string, recentEventLimit uint32) (*contracts.SessionSnapshotData, error) {
+func (s *memStore) GetSnapshotData(ctx context.Context, sessionID string, recentEventLimit uint32) (*contracts.SessionSnapshotData, error) {
+	return s.GetSnapshotDataWindow(ctx, sessionID, 0, recentEventLimit)
+}
+
+func (s *memStore) GetSnapshotDataWindow(_ context.Context, sessionID string, recentMessageLimit, recentEventLimit uint32) (*contracts.SessionSnapshotData, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.sessions[sessionID]
 	if !ok {
 		return nil, contracts.ErrNotFound
 	}
+	msgs, hasMore, oldestSeq := sliceMemMessagesWindow(s.messages[sessionID], 0, recentMessageLimit)
 	evs := s.events[sessionID]
 	if recentEventLimit > 0 && uint32(len(evs)) > recentEventLimit {
 		evs = evs[len(evs)-int(recentEventLimit):]
@@ -273,10 +278,49 @@ func (s *memStore) GetSnapshotData(_ context.Context, sessionID string, recentEv
 	return &contracts.SessionSnapshotData{
 		Session:          s.hydrateSessionLocked(rec),
 		LatestSeq:        rec.LatestSeq,
-		Messages:         append([]*contracts.StoredMessage(nil), s.messages[sessionID]...),
+		Messages:         msgs,
 		PendingApprovals: pending,
 		RecentEvents:     append([]*contracts.StoredEvent(nil), evs...),
+		HasMoreMessages:  hasMore,
+		OldestMessageSeq: oldestSeq,
 	}, nil
+}
+
+func (s *memStore) ListSessionMessages(_ context.Context, sessionID string, beforeSeq uint64, limit uint32) (*contracts.SessionMessagesPage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sessionID]; !ok {
+		return nil, contracts.ErrNotFound
+	}
+	msgs, hasMore, oldestSeq := sliceMemMessagesWindow(s.messages[sessionID], beforeSeq, limit)
+	return &contracts.SessionMessagesPage{
+		Messages:  msgs,
+		HasMore:   hasMore,
+		OldestSeq: oldestSeq,
+	}, nil
+}
+
+func sliceMemMessagesWindow(all []*contracts.StoredMessage, beforeSeq uint64, limit uint32) ([]*contracts.StoredMessage, bool, uint64) {
+	effectiveLimit := int(limit)
+	if effectiveLimit <= 0 {
+		effectiveLimit = 20
+	}
+	var filtered []*contracts.StoredMessage
+	for _, m := range all {
+		if beforeSeq == 0 || m.Seq < beforeSeq {
+			filtered = append(filtered, m)
+		}
+	}
+	hasMore := false
+	if len(filtered) > effectiveLimit {
+		hasMore = true
+		filtered = filtered[len(filtered)-effectiveLimit:]
+	}
+	var oldestSeq uint64
+	if len(filtered) > 0 {
+		oldestSeq = filtered[0].Seq
+	}
+	return append([]*contracts.StoredMessage(nil), filtered...), hasMore, oldestSeq
 }
 
 func (s *memStore) RecordApproval(_ context.Context, rec *contracts.ApprovalRecord) error {

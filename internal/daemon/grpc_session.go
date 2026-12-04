@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"google.golang.org/grpc/codes"
@@ -51,7 +52,32 @@ func (s *SessionServer) GetSessionSnapshot(ctx context.Context, req *corev1.GetS
 	if s.pool == nil {
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
 	}
-	return s.pool.GetSessionSnapshot(ctx, req)
+	resp, err := s.pool.GetSessionSnapshot(ctx, req)
+	if err != nil && status.Code(err) != codes.Canceled {
+		slog.Warn("GetSessionSnapshot failed",
+			"session_id", req.GetSessionId(),
+			"code", status.Code(err).String(),
+			"error", err,
+		)
+	}
+	return resp, err
+}
+
+// ListSessionMessages 按游标向前分页拉取更早期历史消息，委托给 [DaemonCorePool.ListSessionMessages]。
+func (s *SessionServer) ListSessionMessages(ctx context.Context, req *corev1.ListSessionMessagesRequest) (*corev1.ListSessionMessagesResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	resp, err := s.pool.ListSessionMessages(ctx, req)
+	if err != nil && status.Code(err) != codes.Canceled {
+		slog.Warn("ListSessionMessages failed",
+			"session_id", req.GetSessionId(),
+			"before_seq", req.GetBeforeSeq(),
+			"code", status.Code(err).String(),
+			"error", err,
+		)
+	}
+	return resp, err
 }
 
 // DeleteSession 销毁会话并清理关联资源，委托给 [DaemonCorePool.DeleteSession]。
@@ -67,7 +93,16 @@ func (s *SessionServer) WatchSession(req *corev1.WatchSessionRequest, stream cor
 	if s.pool == nil {
 		return status.Error(codes.Unavailable, "daemon core pool unavailable")
 	}
-	return s.pool.WatchSession(req, stream)
+	err := s.pool.WatchSession(req, stream)
+	if err != nil && status.Code(err) != codes.Canceled {
+		slog.Warn("WatchSession stream ended with error",
+			"session_id", req.GetSessionId(),
+			"after_seq", req.GetAfterSeq(),
+			"code", status.Code(err).String(),
+			"error", err,
+		)
+	}
+	return err
 }
 
 // SendSessionCommand 向目标会话投递幂等控制指令，委托给 [DaemonCorePool.SendSessionCommand]。

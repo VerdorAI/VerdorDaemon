@@ -86,6 +86,19 @@ func (g *GrantManager) Upsert(ctx context.Context, rec *contracts.PluginGrantRec
 	return nil
 }
 
+// Delete 移除指定作用域与 pluginID 的插件授权记录。
+func (g *GrantManager) Delete(ctx context.Context, workspaceRoot, pluginID string) error {
+	ws := strings.TrimSpace(workspaceRoot)
+	id := strings.TrimSpace(pluginID)
+	if g.store != nil {
+		return g.store.DeletePluginGrant(ctx, ws, id)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.mem, grantKey(ws, id))
+	return nil
+}
+
 // Evaluate 依据 spec/0005 的 Default-Deny 与哈希锁定规则判定插件的信任、启用及权限状态：
 //
 //   - 内置插件（"builtin"）：除非在 settings.json 中被禁用或显式撤销信任，否则默认信任并启用；

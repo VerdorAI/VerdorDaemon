@@ -10,8 +10,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -48,6 +50,14 @@ func runDaemonCmd(ctx context.Context, args []string, factory DependencyFactory)
 	if err != nil {
 		return err
 	}
+	if cleanupLogger := setupDaemonFileLogger(cfgMgr.Paths().LogsDir, factory.stderr()); cleanupLogger != nil {
+		defer cleanupLogger()
+	}
+	slog.Info("starting verdor daemon",
+		"ephemeral", *ephemeral,
+		"socket", *socketPath,
+		"logs_dir", cfgMgr.Paths().LogsDir,
+	)
 	var store contracts.Store
 	if factory.OpenStore != nil {
 		store, err = factory.OpenStore(cfgMgr.Paths())
@@ -103,7 +113,50 @@ func runDaemonCmd(ctx context.Context, args []string, factory DependencyFactory)
 	if err != nil {
 		return err
 	}
-	return rt.Run(ctx)
+	if runErr := rt.Run(ctx); runErr != nil {
+		slog.Error("daemon runtime exited with error", "error", runErr)
+		return runErr
+	}
+	return nil
+}
+
+const daemonLogMaxBytes int64 = 5 * 1024 * 1024
+
+// setupDaemonFileLogger 将守护进程结构化日志同时输出到 stderr 与宿主机 LogsDir 下的 daemon.log（0600 权限并拒绝符号链接）。
+func setupDaemonFileLogger(logsDir string, stderrW io.Writer) func() {
+	trimmed := strings.TrimSpace(logsDir)
+	if trimmed == "" {
+		return nil
+	}
+	if err := os.MkdirAll(trimmed, 0o700); err != nil {
+		return nil
+	}
+	logPath := filepath.Join(trimmed, "daemon.log")
+	if info, err := os.Lstat(logPath); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if info.Size() >= daemonLogMaxBytes {
+			backupPath := filepath.Join(trimmed, "daemon.log.1")
+			if bInfo, bErr := os.Lstat(backupPath); bErr != nil || bInfo.Mode()&os.ModeSymlink == 0 {
+				_ = os.Rename(logPath, backupPath)
+			}
+		}
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil
+	}
+	var out io.Writer = f
+	if stderrW != nil {
+		out = io.MultiWriter(stderrW, f)
+	}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	return func() {
+		slog.SetDefault(prev)
+		_ = f.Close()
+	}
 }
 
 func runOnceCmd(ctx context.Context, args []string, factory DependencyFactory) error {

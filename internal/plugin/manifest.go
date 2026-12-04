@@ -64,24 +64,43 @@ var HostSupportedAbilities = []string{
 // 导出清单结构与能力配置类型
 // ==============================
 
-// Manifest 描述插件根目录 manifest.json 的静态声明结构（对应 design/0014 §Data & Interfaces）。
+// Manifest 描述插件根目录 manifest.json 的静态声明结构（对应 design/0014 与 design/0028）。
 type Manifest struct {
-	SchemaVersion int              `json:"schemaVersion"`         // 清单格式版本号（当前仅支持 1）
-	ID            string           `json:"id"`                    // 全局唯一插件标识符（需匹配 ^[a-z][a-z0-9-]{1,47}$）
-	DisplayName   string           `json:"displayName"`           // 展示给用户的插件名称（空时自动回退为 ID）
-	Version       string           `json:"version"`               // 插件语义化版本号（空时默认 "0.1.0"）
-	Description   string           `json:"description,omitempty"` // 插件功能简介
-	Runtime       RuntimeConfig    `json:"runtime"`               // 运行时启动与通信模式配置
-	Abilities     AbilitiesConfig  `json:"abilities"`             // 声明提供与使用的开放能力列表
-	Permissions   []string         `json:"permissions,omitempty"` // 申请的细粒度宿主权限列表（如 network:host、secret:key）
-	Links         []LinkRuleConfig `json:"links,omitempty"`       // 声明用于 link.card@v1 匹配的 URL 规则列表
-	RightSide     *RightSideConfig `json:"rightSide,omitempty"`   // 可选的右侧栏页签与视图宿主配置
-	Tools         []ToolConfig     `json:"tools,omitempty"`       // 声明暴露给模型调用的静态 AI 工具描述列表
+	SchemaVersion int                     `json:"schemaVersion"`         // 清单格式版本号（当前仅支持 1）
+	ID            string                  `json:"id"`                    // 全局唯一插件标识符（需匹配 ^[a-z][a-z0-9-]{1,47}$）
+	DisplayName   string                  `json:"displayName"`           // 展示给用户的插件名称（空时自动回退为 ID）
+	Version       string                  `json:"version"`               // 插件语义化版本号（空时默认 "0.1.0"）
+	Description   string                  `json:"description,omitempty"` // 插件功能简介
+	Icon          string                  `json:"icon,omitempty"`        // 可选：相对插件根目录的图标资源路径（如 assets/logo.png）
+	Runtime       RuntimeConfig           `json:"runtime"`               // 运行时启动与通信模式配置
+	SkillDirs     []string                `json:"skillDirs,omitempty"`   // 可选：相对插件根目录的只读 Skill 扫描路径列表（空时默认 ["skills"]）
+	McpServers    []PluginMcpServerConfig `json:"mcpServers,omitempty"`  // 可选：随本插件启停的受管 MCP 服务器列表
+	Abilities     AbilitiesConfig         `json:"abilities"`             // 声明提供与使用的开放能力列表
+	Permissions   []string                `json:"permissions,omitempty"` // 申请的细粒度宿主权限列表（如 network:host、secret:key）
+	Links         []LinkRuleConfig        `json:"links,omitempty"`       // 声明用于 link.card@v1 匹配的 URL 规则列表
+	RightSide     *RightSideConfig        `json:"rightSide,omitempty"`   // 可选的右侧栏页签与视图宿主配置
+	Tools         []ToolConfig            `json:"tools,omitempty"`       // 声明暴露给模型调用的静态 AI 工具描述列表
+}
+
+// PluginMcpServerConfig 描述随插件绑定并交由宿主 ExternalMCPPool 托管的外部 MCP 服务器条目。
+type PluginMcpServerConfig struct {
+	ID                    string            `json:"id"`                              // 唯一逻辑标识符（禁止包含 "__"）
+	Name                  string            `json:"name"`                            // 外部包内原始服务器名称（展示用）
+	Transport             string            `json:"transport"`                       // 传输类型："stdio"、"http" 或 "sse"
+	Command               string            `json:"command,omitempty"`               // stdio 启动命令
+	Args                  []string          `json:"args,omitempty"`                  // stdio 参数列表
+	Cwd                   string            `json:"cwd,omitempty"`                   // stdio 工作目录（相对插件根目录或绝对实体目录）
+	URL                   string            `json:"url,omitempty"`                   // http / sse 服务地址
+	Headers               map[string]string `json:"headers,omitempty"`               // http / sse 自定义请求头（敏感值用 ${SECRET:KEY} 占位）
+	Env                   map[string]string `json:"env,omitempty"`                   // stdio 环境变量（敏感值用 ${SECRET:KEY} 占位）
+	StartupTimeoutSec     int               `json:"startupTimeoutSec,omitempty"`     // 初始化握手超时（秒）
+	ToolTimeoutSec        int               `json:"toolTimeoutSec,omitempty"`        // 单次工具调用超时（秒）
+	ToolApprovalOverrides map[string]string `json:"toolApprovalOverrides,omitempty"` // 按工具名覆写审批策略（"prompt" / "approve"）
 }
 
 // RuntimeConfig 声明 VerdorDaemon 如何拉起或绑定插件后端运行时。
 type RuntimeConfig struct {
-	Kind            string `json:"kind"`                      // 运行时类型：须为 "grpc"、"wasm" 或 "mcp"
+	Kind            string `json:"kind"`                      // 运行时类型：须为 "grpc"、"wasm"、"mcp" 或 "assets"
 	Entrypoint      string `json:"entrypoint,omitempty"`      // grpc 或 wasm 模式下的安全相对入口路径
 	McpServer       string `json:"mcpServer,omitempty"`       // mcp 模式下引用的 settings.json MCP 服务器名称
 	KeepAlive       bool   `json:"keepAlive,omitempty"`       // 为 true 时豁免 gRPC 监督器的空闲超时回收
@@ -178,6 +197,30 @@ func (m *Manifest) EffectiveSheetConfig() (enabled bool, policy string, ratio fl
 	return true, policy, ClampSheetWidthRatio(m.RightSide.Sheet.DefaultWidthRatio)
 }
 
+// EffectiveSkillDirs 返回规范化且去重后的插件 Skill 相对扫描目录列表；未声明时默认返回 `["skills"]`。
+func (m *Manifest) EffectiveSkillDirs() []string {
+	if m == nil || len(m.SkillDirs) == 0 {
+		return []string{"skills"}
+	}
+	seen := make(map[string]struct{}, len(m.SkillDirs))
+	out := make([]string, 0, len(m.SkillDirs))
+	for _, raw := range m.SkillDirs {
+		cleaned := filepath.ToSlash(filepath.Clean(strings.TrimSpace(raw)))
+		if cleaned == "" || cleaned == "." || filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") {
+			continue
+		}
+		if _, exists := seen[cleaned]; exists {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		out = append(out, cleaned)
+	}
+	if len(out) == 0 {
+		return []string{"skills"}
+	}
+	return out
+}
+
 // HasProvidedAbility 检查 ability 是否在 manifest.abilities.provides 中声明。
 func (m *Manifest) HasProvidedAbility(ability string) bool {
 	return m != nil && slices.Contains(m.Abilities.Provides, ability)
@@ -258,8 +301,49 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 		if strings.TrimSpace(m.Runtime.McpServer) == "" {
 			return errors.New("runtime.mcpServer is required for runtime.kind=\"mcp\"")
 		}
+	case "assets":
+		// 纯静态 Skill / 提示词资产包（可选附带内联 mcpServers），无需 entrypoint 或 settings.json 单一绑定。
 	default:
-		return fmt.Errorf("unsupported runtime.kind %q (expected grpc, wasm, or mcp)", m.Runtime.Kind)
+		return fmt.Errorf("unsupported runtime.kind %q (expected grpc, wasm, mcp, or assets)", m.Runtime.Kind)
+	}
+
+	if icon := strings.TrimSpace(m.Icon); icon != "" {
+		if filepath.IsAbs(icon) || strings.Contains(filepath.ToSlash(icon), "..") {
+			return fmt.Errorf("icon %q must be a safe relative path", m.Icon)
+		}
+	}
+	for _, sd := range m.SkillDirs {
+		trimmed := strings.TrimSpace(sd)
+		if trimmed == "" || filepath.IsAbs(trimmed) || strings.Contains(filepath.ToSlash(trimmed), "..") {
+			return fmt.Errorf("skillDirs entry %q must be a safe relative path", sd)
+		}
+	}
+	seenMcpIDs := make(map[string]struct{}, len(m.McpServers))
+	for _, srv := range m.McpServers {
+		id := strings.TrimSpace(srv.ID)
+		if !toolNameRegex.MatchString(id) || strings.Contains(id, "__") {
+			return fmt.Errorf("invalid plugin mcpServer id %q (must match tool identifier without '__')", srv.ID)
+		}
+		if _, dup := seenMcpIDs[id]; dup {
+			return fmt.Errorf("duplicate plugin mcpServer id %q", id)
+		}
+		seenMcpIDs[id] = struct{}{}
+		transport := strings.ToLower(strings.TrimSpace(srv.Transport))
+		switch transport {
+		case "stdio":
+			if strings.TrimSpace(srv.Command) == "" {
+				return fmt.Errorf("mcpServer %q with transport=stdio requires command", id)
+			}
+			if cwd := strings.TrimSpace(srv.Cwd); cwd != "" && !filepath.IsAbs(cwd) && strings.Contains(filepath.ToSlash(cwd), "..") {
+				return fmt.Errorf("mcpServer %q cwd %q must not escape plugin directory", id, srv.Cwd)
+			}
+		case "http", "sse":
+			if strings.TrimSpace(srv.URL) == "" {
+				return fmt.Errorf("mcpServer %q with transport=%s requires url", id, transport)
+			}
+		default:
+			return fmt.Errorf("mcpServer %q has unsupported transport %q", id, srv.Transport)
+		}
 	}
 
 	if m.Runtime.MinHostProtocol > pluginsdk.ProtocolVersion {
