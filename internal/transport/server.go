@@ -22,6 +22,7 @@ import (
 const (
 	PluginKeyUDS       ctxkey.Key = "verdor_grpc_uds"        // 本地 UDS gRPC 服务端插件键
 	PluginKeyDirectTLS ctxkey.Key = "verdor_grpc_direct_tls" // 可选 Direct TLS TCP gRPC 服务端插件键
+	PluginKeyHubRelay  ctxkey.Key = "verdor_grpc_hub_relay"  // 可选 VerdorHub 零知识中继 gRPC 服务端插件键
 )
 
 // Services 汇总待同时注册到本地 UDS 与可选 Direct TLS TCP 监听器上的全套 verdor.core.v1 gRPC 服务实现。

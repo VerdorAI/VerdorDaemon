@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,6 +19,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -235,8 +237,111 @@ func runOnceCmd(ctx context.Context, args []string, factory DependencyFactory) e
 }
 
 // ==============================
-// ctl 子命令与控制面分发
+// identity 与 ctl 子命令控制面分发
 // ==============================
+
+func runIdentityCmd(ctx context.Context, args []string, factory DependencyFactory) error {
+	fs := flag.NewFlagSet("identity", flag.ContinueOnError)
+	fs.SetOutput(factory.stderr())
+	homeDir := fs.String("home", "", "override home directory")
+	socketOverride := fs.String("socket", "", "override unix socket path")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	if factory.NewConfig == nil {
+		return errors.New("cli: NewConfig factory is required")
+	}
+	cfgMgr, err := factory.NewConfig(*homeDir)
+	if err != nil {
+		return err
+	}
+	sock := *socketOverride
+	if sock == "" {
+		if ep, epErr := ReadEndpoint(cfgMgr.Paths().EndpointFile); epErr == nil && ep != nil && ep.Address != "" {
+			sock = ep.Address
+		}
+	}
+	return outputIdentity(ctx, cfgMgr, sock, *asJSON, factory.stdout())
+}
+
+// outputIdentity 渲染宿主机非敏感身份摘要（含完整公钥 hex 与 8 位短指纹 XXXX-XXXX），严禁输出任何私钥字段。
+func outputIdentity(ctx context.Context, cfgMgr contracts.ConfigManager, sock string, asJSON bool, out io.Writer) error {
+	var (
+		daemonID string
+		hostHash string
+		hostname string
+		pubHex   string
+		fullFP   string
+		certSHA  string
+		loaded   bool
+	)
+
+	if sock != "" {
+		if conn, err := grpc.NewClient(
+			"unix://"+sock,
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		); err == nil {
+			callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			resp, rpcErr := corev1.NewConfigServiceClient(conn).GetIdentity(callCtx, &corev1.GetIdentityRequest{})
+			cancel()
+			_ = conn.Close()
+			if rpcErr == nil && resp != nil {
+				daemonID = resp.GetDaemonId()
+				hostHash = resp.GetHostHash()
+				hostname = resp.GetHostname()
+				pubHex = resp.GetStaticPublicKeyHex()
+				fullFP = resp.GetStaticPublicKeyFingerprint()
+				certSHA = resp.GetDirectCertSha256()
+				loaded = true
+			}
+		}
+	}
+
+	if !loaded {
+		ident, err := cfgMgr.Identity(ctx)
+		if err != nil {
+			return err
+		}
+		daemonID = ident.DaemonID
+		hostHash = ident.HostHash
+		hostname = ident.Hostname
+		pubHex = ident.StaticPublicKeyHex
+		fullFP = ident.StaticPublicKeyFingerprint
+		if b, tlsErr := cfgMgr.DirectTLSConfig(ctx); tlsErr == nil && b != nil {
+			certSHA = b.CertSHA256
+		}
+	}
+
+	shortFP := formatIdentityShortFingerprint(pubHex, fullFP)
+	if asJSON {
+		return writeJSON(out, map[string]any{
+			"daemon_id":                     daemonID,
+			"host_hash":                     hostHash,
+			"hostname":                      hostname,
+			"static_public_key_hex":         pubHex,
+			"pubkey_short_fingerprint":      shortFP,
+			"static_public_key_fingerprint": fullFP,
+			"direct_cert_sha256":            certSHA,
+		})
+	}
+	_, _ = fmt.Fprintf(out, "daemon_id: %s\nhost_hash: %s\nhostname: %s\nstatic_public_key_hex: %s\npubkey_short_fingerprint: %s\nstatic_pubkey_fingerprint: %s\ndirect_cert_sha256: %s\n",
+		daemonID, hostHash, hostname, pubHex, shortFP, fullFP, certSHA)
+	return nil
+}
+
+func formatIdentityShortFingerprint(pubHex, fullFP string) string {
+	if raw, err := hex.DecodeString(strings.TrimSpace(pubHex)); err == nil && len(raw) > 0 {
+		return transport.FormatShortPubKeyFingerprint(raw)
+	}
+	trimmedFP := strings.TrimSpace(fullFP)
+	if len(trimmedFP) >= 8 {
+		upper := strings.ToUpper(trimmedFP[:8])
+		return upper[:4] + "-" + upper[4:8]
+	}
+	return ""
+}
 
 func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) error {
 	if len(args) == 0 {
@@ -348,43 +453,7 @@ func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) er
 
 	case "identity":
 		sock, _ := resolveSocket()
-		if sock != "" {
-			if conn, err := dial(sock); err == nil {
-				callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-				resp, rpcErr := corev1.NewConfigServiceClient(conn).GetIdentity(callCtx, &corev1.GetIdentityRequest{})
-				cancel()
-				_ = conn.Close()
-				if rpcErr == nil {
-					if *asJSON {
-						return writeJSON(out, resp)
-					}
-					_, _ = fmt.Fprintf(out, "daemon_id: %s\nhost_hash: %s\nhostname: %s\nstatic_pubkey_fingerprint: %s\ndirect_cert_sha256: %s\n",
-						resp.GetDaemonId(), resp.GetHostHash(), resp.GetHostname(), resp.GetStaticPublicKeyFingerprint(), resp.GetDirectCertSha256())
-					return nil
-				}
-			}
-		}
-		ident, err := cfgMgr.Identity(ctx)
-		if err != nil {
-			return err
-		}
-		certSHA := ""
-		if b, tlsErr := cfgMgr.DirectTLSConfig(ctx); tlsErr == nil && b != nil {
-			certSHA = b.CertSHA256
-		}
-		if *asJSON {
-			return writeJSON(out, map[string]any{
-				"daemon_id":                     ident.DaemonID,
-				"host_hash":                     ident.HostHash,
-				"hostname":                      ident.Hostname,
-				"static_public_key_hex":         ident.StaticPublicKeyHex,
-				"static_public_key_fingerprint": ident.StaticPublicKeyFingerprint,
-				"direct_cert_sha256":            certSHA,
-			})
-		}
-		_, _ = fmt.Fprintf(out, "daemon_id: %s\nhost_hash: %s\nhostname: %s\nstatic_pubkey_fingerprint: %s\ndirect_cert_sha256: %s\n",
-			ident.DaemonID, ident.HostHash, ident.Hostname, ident.StaticPublicKeyFingerprint, certSHA)
-		return nil
+		return outputIdentity(ctx, cfgMgr, sock, *asJSON, out)
 
 	case "harnesses":
 		sock, _ := resolveSocket()

@@ -1,0 +1,935 @@
+package transport
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/bamboo-services/bamboo-base-go/application/v2"
+	"github.com/bamboo-services/bamboo-base-go/foundation/v2/apperr"
+	"github.com/bamboo-services/bamboo-base-go/foundation/v2/ctxkey"
+	xGrpc "github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2"
+	"github.com/coder/websocket"
+	"google.golang.org/grpc"
+)
+
+// ==============================
+// 导出常量、状态枚举与配置结构
+// ==============================
+
+// 冻结的 VerdorHub 控制面与数据面路径、帧类型及吊销原因常量。
+const (
+	// HubDaemonControlWSPath 锁定 Daemon 外拨常驻控制连接的固定路径。
+	HubDaemonControlWSPath = "/bridge/v1/relay/daemon/control"
+	// HubDaemonDataWSPath 锁定 Daemon 反向拨入数据盲转发通道的默认路径。
+	HubDaemonDataWSPath = "/bridge/v1/relay/daemon/data"
+
+	hubFrameRegisterControl = "register_control"
+	hubFrameRegisterAck     = "register_ack"
+	hubFrameConnectRequest  = "connect_request"
+	hubFramePing            = "ping"
+	hubFramePong            = "pong"
+	hubFrameRevokeNotice    = "revoke_notice"
+
+	hubRevokeReasonTokenRevoked           = "token_revoked"
+	hubRevokeReasonNodeRemoved            = "node_removed"
+	hubRevokeReasonReplacedByNewConn      = "replaced_by_new_connection"
+	hubMaxControlFrameBytes         int64 = 64 * 1024
+)
+
+// HubConnectorState 描述 [HubConnector] 控制连接器的当前运行状态。
+type HubConnectorState string
+
+// [HubConnector] 状态枚举常量。
+const (
+	HubStateDisconnected HubConnectorState = "disconnected" // 尚未连接或处于重连退避等待中
+	HubStateConnecting   HubConnectorState = "connecting"   // 正在外拨控制 WebSocket 并完成注册握手
+	HubStateConnected    HubConnectorState = "connected"    // 已收到 register_ack，控制通道在线活跃
+	HubStateRevoked      HubConnectorState = "revoked"      // 因 401/403 或 token_revoked/node_removed 永久止连
+	HubStateStopped      HubConnectorState = "stopped"      // 已主动停机关闭
+)
+
+// IdentityProvider 动态提供宿主机持久化静态身份与 X25519 密钥对。
+type IdentityProvider func(ctx context.Context) (*contracts.HostIdentity, error)
+
+// HubConnectorConfig 描述构造 [HubConnector] 所需的端点、身份、凭据、虚拟监听器与超时参数。
+type HubConnectorConfig struct {
+	Endpoint         string                                          // VerdorHub 服务基础地址（http(s):// 或 ws(s)://）
+	IdentityProvider IdentityProvider                                // 必填，读取宿主机 daemon_id、hostname 与 X25519 密钥对
+	TokenProvider    TokenProvider                                   // 必填，读取 auth.Relay.NodeCredential（支持原样、env:VAR 与 ${VAR}）
+	Listener         *HubVirtualListener                             // 必填，接收解密后 yamux 逻辑流的虚拟监听器
+	HTTPClient       *http.Client                                    // 可选自定义 HTTP 客户端
+	Logger           *slog.Logger                                    // 可选结构化日志器；为空时回落至 slog.Default()
+	DialTimeout      time.Duration                                   // 可选控制/数据 WS 拨号超时（默认 10s）
+	HandshakeTimeout time.Duration                                   // 可选 Noise NK 握手超时（默认 15s）
+	InitialBackoff   time.Duration                                   // 可选初始指数退避时长（默认 1s）
+	MaxBackoff       time.Duration                                   // 可选最大指数退避时长（默认 30s）
+	OnStateChange    func(state HubConnectorState, reason string)    // 可选状态变更观测回调
+}
+
+// HubRelayPluginConfig 描述将 VerdorHub 零知识中继接入装配为 bamboo-base xGrpc Worker 插件的配置。
+type HubRelayPluginConfig struct {
+	Key              ctxkey.Key                                   // 可选自定义插件键；无效时默认使用 [PluginKeyHubRelay]
+	Endpoint         string                                       // VerdorHub 服务基础地址
+	IdentityProvider IdentityProvider                             // 读取宿主机静态身份回调
+	TokenProvider    TokenProvider                                // 读取 Relay 节点凭据回调
+	Services         Services                                     // 暴露给中继客户端的全套 verdor.core.v1 服务实现
+	Requires         []ctxkey.Key                                 // 前置依赖插件键列表
+	HTTPClient       *http.Client                                 // 可选自定义 HTTP 客户端
+	Logger           *slog.Logger                                 // 可选结构化日志器
+	DialTimeout      time.Duration                                // 可选拨号超时
+	HandshakeTimeout time.Duration                                // 可选 Noise 握手超时
+	InitialBackoff   time.Duration                                // 可选初始重连退避时长
+	MaxBackoff       time.Duration                                // 可选最大重连退避时长
+	OnStateChange    func(state HubConnectorState, reason string) // 可选状态变更观测回调
+}
+
+// ==============================
+// 导出 URL 派生、凭据解析与插件构造器
+// ==============================
+
+// DeriveHubWSBaseURL 将 VerdorHub 端点地址规范化为无尾部斜杠的 WebSocket 基础地址：
+// `https://` 转换为 `wss://`，`http://` 转换为 `ws://`，已为 `ws://` 或 `wss://` 时原样保留。
+func DeriveHubWSBaseURL(endpoint string) (string, error) {
+	raw := strings.TrimSpace(endpoint)
+	if raw == "" {
+		return "", fmt.Errorf("%w: hub endpoint is empty", contracts.ErrConfigInvalid)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: parse hub endpoint %q: %v", contracts.ErrConfigInvalid, raw, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		u.Scheme = "wss"
+	case "http":
+		u.Scheme = "ws"
+	case "wss", "ws":
+		u.Scheme = strings.ToLower(u.Scheme)
+	default:
+		return "", fmt.Errorf("%w: unsupported hub endpoint scheme %q", contracts.ErrConfigInvalid, u.Scheme)
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return "", fmt.Errorf("%w: hub endpoint host is empty", contracts.ErrConfigInvalid)
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// ResolveRelayCredential 解析 `auth.Relay.NodeCredential` 中的节点凭据：
+//   - 支持 `env:VAR_NAME` 前缀按环境变量读取；
+//   - 支持 `${VAR_NAME}` 占位符展开（与 `internal/config` 凭据语法一致）；
+//   - 其余非空字符串按原样去空白返回，严禁 `!command` 命令执行语法。
+func ResolveRelayCredential(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: relay node credential is empty", contracts.ErrConfigInvalid)
+	}
+	if strings.HasPrefix(trimmed, "!") {
+		return "", fmt.Errorf("%w: shell command credentials (!command) are forbidden", contracts.ErrConfigInvalid)
+	}
+	if strings.HasPrefix(trimmed, "env:") {
+		envName := strings.TrimSpace(strings.TrimPrefix(trimmed, "env:"))
+		if envName == "" {
+			return "", fmt.Errorf("%w: empty env: variable name in relay credential", contracts.ErrConfigInvalid)
+		}
+		val, ok := os.LookupEnv(envName)
+		val = strings.TrimSpace(val)
+		if !ok || val == "" {
+			return "", fmt.Errorf("%w: relay credential env %q is not set or empty", contracts.ErrConfigInvalid, envName)
+		}
+		if strings.HasPrefix(val, "!") {
+			return "", fmt.Errorf("%w: resolved relay credential must not start with !command", contracts.ErrConfigInvalid)
+		}
+		return val, nil
+	}
+
+	var resolveErr error
+	expanded := relayEnvVarRegex.ReplaceAllStringFunc(trimmed, func(match string) string {
+		if resolveErr != nil {
+			return match
+		}
+		sub := relayEnvVarRegex.FindStringSubmatch(match)
+		if len(sub) != 2 {
+			return match
+		}
+		envName := sub[1]
+		val, ok := os.LookupEnv(envName)
+		if !ok || strings.TrimSpace(val) == "" {
+			resolveErr = fmt.Errorf("%w: referenced environment variable %q is not set or empty", contracts.ErrConfigInvalid, envName)
+			return match
+		}
+		return val
+	})
+	if resolveErr != nil {
+		return "", resolveErr
+	}
+	expanded = strings.TrimSpace(expanded)
+	if expanded == "" {
+		return "", fmt.Errorf("%w: resolved relay credential is empty", contracts.ErrConfigInvalid)
+	}
+	if strings.HasPrefix(expanded, "!") {
+		return "", fmt.Errorf("%w: resolved relay credential must not start with !command", contracts.ErrConfigInvalid)
+	}
+	return expanded, nil
+}
+
+// HubConnector 维护 Daemon 到 VerdorHub 的常驻控制 WebSocket 连接、指数退避重连与反向数据隧道调度。
+//
+// 所有网络拨号与重连均在后台协程中异步执行，绝不阻塞调用方或影响本机 UDS 服务可用性；
+// 遇到 HTTP 401/403 或 `revoke_notice(token_revoked|node_removed)` 时永久止连并切断既有隧道，
+// 遇到 `replaced_by_new_connection` 或网络中断时按 `1s → 2s → 4s → ... → 30s` 指数退避重试。
+type HubConnector struct {
+	wsBaseURL        string
+	controlURL       string
+	identityProvider IdentityProvider
+	tokenProvider    TokenProvider
+	listener         *HubVirtualListener
+	httpClient       *http.Client
+	logger           *slog.Logger
+	dialTimeout      time.Duration
+	handshakeTimeout time.Duration
+	initialBackoff   time.Duration
+	maxBackoff       time.Duration
+	onStateChange    func(state HubConnectorState, reason string)
+
+	stateMu sync.RWMutex
+	state   HubConnectorState
+
+	runMu       sync.Mutex
+	started     bool
+	ctrlStopped bool
+	stopped     bool
+	ctrlCtx     context.Context
+	ctrlCancel  context.CancelFunc
+	dataCtx     context.Context
+	dataCancel  context.CancelFunc
+	activeCtrl  *websocket.Conn
+	ctrlWG      sync.WaitGroup
+	dataWG      sync.WaitGroup
+}
+
+// NewHubConnector 校验参数并构造一个尚未开始网络拨号的 [HubConnector] 实例。
+func NewHubConnector(cfg HubConnectorConfig) (*HubConnector, error) {
+	wsBase, err := DeriveHubWSBaseURL(cfg.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.IdentityProvider == nil {
+		return nil, fmt.Errorf("%w: IdentityProvider is required", contracts.ErrInvalidArgument)
+	}
+	if cfg.TokenProvider == nil {
+		return nil, fmt.Errorf("%w: TokenProvider is required", contracts.ErrInvalidArgument)
+	}
+	if cfg.Listener == nil {
+		return nil, fmt.Errorf("%w: HubVirtualListener is required", contracts.ErrInvalidArgument)
+	}
+
+	dialTimeout := cfg.DialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = defaultHubDialTimeout
+	}
+	handshakeTimeout := cfg.HandshakeTimeout
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = defaultHubHandshakeTimeout
+	}
+	initialBackoff := cfg.InitialBackoff
+	if initialBackoff <= 0 {
+		initialBackoff = defaultHubInitialBackoff
+	}
+	maxBackoff := cfg.MaxBackoff
+	if maxBackoff <= 0 {
+		maxBackoff = defaultHubMaxBackoff
+	}
+	if maxBackoff < initialBackoff {
+		maxBackoff = initialBackoff
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	return &HubConnector{
+		wsBaseURL:        wsBase,
+		controlURL:       wsBase + HubDaemonControlWSPath,
+		identityProvider: cfg.IdentityProvider,
+		tokenProvider:    cfg.TokenProvider,
+		listener:         cfg.Listener,
+		httpClient:       cfg.HTTPClient,
+		logger:           logger,
+		dialTimeout:      dialTimeout,
+		handshakeTimeout: handshakeTimeout,
+		initialBackoff:   initialBackoff,
+		maxBackoff:       maxBackoff,
+		onStateChange:    cfg.OnStateChange,
+		state:            HubStateDisconnected,
+	}, nil
+}
+
+// Start 在独立后台协程中启动控制通道外拨与指数退避循环，调用立即返回且零阻塞。
+// 重复调用具备幂等性。
+func (c *HubConnector) Start(parentCtx context.Context) error {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+
+	c.runMu.Lock()
+	if c.stopped {
+		c.runMu.Unlock()
+		return errors.New("transport: hub connector already stopped")
+	}
+	if c.started {
+		c.runMu.Unlock()
+		return nil
+	}
+	c.started = true
+	c.ctrlCtx, c.ctrlCancel = context.WithCancel(parentCtx)
+	c.dataCtx, c.dataCancel = context.WithCancel(parentCtx)
+	c.ctrlWG.Add(1)
+	c.runMu.Unlock()
+
+	go func() {
+		defer c.ctrlWG.Done()
+		c.controlLoop()
+	}()
+	return nil
+}
+
+// State 返回连接器当前的最新运行状态（并发安全）。
+func (c *HubConnector) State() HubConnectorState {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.state
+}
+
+// StopControl 停止控制通道连接与后台退避重连循环，使节点不再接纳新的 `connect_request`，
+// 但不主动关闭 [HubVirtualListener]，供优雅停机或排空阶段先行收口控制面。
+func (c *HubConnector) StopControl() {
+	c.runMu.Lock()
+	if c.ctrlStopped {
+		c.runMu.Unlock()
+		return
+	}
+	c.ctrlStopped = true
+	cancel := c.ctrlCancel
+	ws := c.activeCtrl
+	c.runMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if ws != nil {
+		_ = ws.Close(websocket.StatusGoingAway, "daemon shutting down")
+		_ = ws.CloseNow()
+	}
+}
+
+// Stop 彻底停止控制循环、中止全部在途数据拨号/握手与既有加密隧道，
+// 并在 ctx 预算内等待全部后台协程退出。重复调用具备幂等性。
+func (c *HubConnector) Stop(ctx context.Context) error {
+	c.StopControl()
+
+	c.runMu.Lock()
+	c.stopped = true
+	dataCancel := c.dataCancel
+	c.runMu.Unlock()
+
+	if dataCancel != nil {
+		dataCancel()
+	}
+	c.listener.CloseActiveSessions()
+	c.setState(HubStateStopped, "stopped")
+
+	done := make(chan struct{})
+	go func() {
+		c.ctrlWG.Wait()
+		c.dataWG.Wait()
+		close(done)
+	}()
+
+	if ctx == nil {
+		<-done
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// NewHubRelayPlugin 构建基于 [HubVirtualListener] 与 [HubConnector] 的 bamboo-base Worker 插件元信息与工厂函数，
+// 复用 `xGrpc.New(...)` + [RegisterAllServices] + [DefaultServerOptions] 暴露全套 `verdor.core.v1` 服务。
+//
+// 该插件在 [Start] 阶段绝不执行同步外拨，保障 Hub 不可达或凭证吊销时本机 UDS 与所有本地功能 100% 自治可用。
+func NewHubRelayPlugin(cfg HubRelayPluginConfig) (application.PluginInfo, func() application.RunnablePlugin) {
+	key := cfg.Key
+	if !key.IsValid() {
+		key = PluginKeyHubRelay
+	}
+
+	info := application.PluginInfo{
+		Key:      key,
+		Name:     "VerdorGRPC_HubRelay",
+		Mode:     application.ModeWorker,
+		Requires: append([]ctxkey.Key(nil), cfg.Requires...),
+	}
+
+	cfgSnapshot := cfg
+	cfgSnapshot.Key = key
+	cfgSnapshot.Requires = append([]ctxkey.Key(nil), cfg.Requires...)
+
+	factory := func() application.RunnablePlugin {
+		return &hubRelayPlugin{
+			cfg: cfgSnapshot,
+		}
+	}
+	return info, factory
+}
+
+// ==============================
+// 私有控制循环、数据隧道调度与插件包装器
+// ==============================
+
+const (
+	defaultHubDialTimeout      = 10 * time.Second // 默认 WebSocket 拨号超时
+	defaultHubHandshakeTimeout = 15 * time.Second // 默认 Noise NK 握手超时
+	defaultHubControlWriteWait = 10 * time.Second // 默认控制帧写超时
+	defaultHubInitialBackoff   = 1 * time.Second  // 默认重连初始退避时长
+	defaultHubMaxBackoff       = 30 * time.Second // 默认重连最大退避时长
+)
+
+var relayEnvVarRegex = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+type hubControlEnvelope struct {
+	Type string `json:"type"`
+}
+
+type hubRegisterControlFrame struct {
+	Type               string `json:"type"`
+	DaemonID           string `json:"daemon_id"`
+	Hostname           string `json:"hostname"`
+	OSArch             string `json:"os_arch"`
+	DaemonStaticPubKey string `json:"daemon_static_pubkey"`
+}
+
+type hubRegisterAckFrame struct {
+	Type                 string `json:"type"`
+	ConnGen              uint64 `json:"conn_gen"`
+	HeartbeatIntervalSec int64  `json:"heartbeat_interval_sec"`
+}
+
+type hubConnectRequestFrame struct {
+	Type            string `json:"type"`
+	SessionID       string `json:"session_id"`
+	DaemonTicket    string `json:"daemon_ticket"`
+	RelayWSPath     string `json:"relay_ws_path"`
+	ExpiresAtUnixMs int64  `json:"expires_at_unix_ms"`
+}
+
+type hubPingFrame struct {
+	Type string `json:"type"`
+	TsMs int64  `json:"ts_ms"`
+}
+
+type hubPongFrame struct {
+	Type string `json:"type"`
+	TsMs int64  `json:"ts_ms"`
+}
+
+type hubRevokeNoticeFrame struct {
+	Type   string `json:"type"`
+	Reason string `json:"reason"`
+}
+
+type controlRunOutcome struct {
+	permanentStop bool   // 标识是否因 401/403 或 token_revoked/node_removed 需要永久止连
+	registered    bool   // 标识本轮连接是否已成功收到 register_ack
+	reason        string // 结束原因摘要
+}
+
+func (c *HubConnector) setState(state HubConnectorState, reason string) {
+	c.stateMu.Lock()
+	prev := c.state
+	c.state = state
+	c.stateMu.Unlock()
+
+	if prev != state && c.onStateChange != nil {
+		c.onStateChange(state, reason)
+	}
+}
+
+func (c *HubConnector) controlLoop() {
+	backoff := c.initialBackoff
+	wasReplaced := false
+
+	for {
+		if c.ctrlCtx.Err() != nil {
+			return
+		}
+
+		outcome := c.runSingleControlSession()
+		if c.ctrlCtx.Err() != nil {
+			return
+		}
+		if outcome.permanentStop {
+			c.runMu.Lock()
+			if c.dataCancel != nil {
+				c.dataCancel()
+			}
+			c.runMu.Unlock()
+			c.listener.CloseActiveSessions()
+			c.setState(HubStateRevoked, outcome.reason)
+			c.logger.Warn("hub relay permanently stopped reconnecting",
+				"reason", outcome.reason, "control_url", c.controlURL)
+			return
+		}
+
+		if outcome.reason == hubRevokeReasonReplacedByNewConn {
+			if !wasReplaced {
+				backoff = c.initialBackoff
+				wasReplaced = true
+			}
+		} else {
+			wasReplaced = false
+			if outcome.registered {
+				backoff = c.initialBackoff
+			}
+		}
+		c.setState(HubStateDisconnected, outcome.reason)
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-c.ctrlCtx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		backoff *= 2
+		if backoff > c.maxBackoff {
+			backoff = c.maxBackoff
+		}
+	}
+}
+
+func (c *HubConnector) runSingleControlSession() controlRunOutcome {
+	c.setState(HubStateConnecting, "dialing")
+
+	ident, err := c.identityProvider(c.ctrlCtx)
+	if err != nil || ident == nil {
+		return controlRunOutcome{reason: fmt.Sprintf("load identity failed: %v", err)}
+	}
+	privKey, pubKey, err := decodeHostStaticKeypair(ident)
+	if err != nil {
+		return controlRunOutcome{reason: fmt.Sprintf("decode static keypair failed: %v", err)}
+	}
+
+	rawCred, err := c.tokenProvider(c.ctrlCtx)
+	if err != nil {
+		return controlRunOutcome{reason: fmt.Sprintf("load relay credential failed: %v", err)}
+	}
+	token, err := ResolveRelayCredential(rawCred)
+	if err != nil {
+		return controlRunOutcome{reason: fmt.Sprintf("resolve relay credential failed: %v", err)}
+	}
+
+	dialCtx, dialCancel := context.WithTimeout(c.ctrlCtx, c.dialTimeout)
+	wsConn, resp, dialErr := websocket.Dial(dialCtx, c.controlURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Authorization": []string{"Bearer " + token},
+		},
+		HTTPClient: c.httpClient,
+	})
+	dialCancel()
+	if dialErr != nil {
+		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			return controlRunOutcome{
+				permanentStop: true,
+				reason:        fmt.Sprintf("http_%d", resp.StatusCode),
+			}
+		}
+		return controlRunOutcome{reason: fmt.Sprintf("control dial failed: %v", dialErr)}
+	}
+
+	c.setActiveControl(wsConn)
+	defer func() {
+		c.clearActiveControl(wsConn)
+		_ = wsConn.CloseNow()
+	}()
+
+	wsConn.SetReadLimit(hubMaxControlFrameBytes)
+
+	var writeMu sync.Mutex
+	writeJSON := func(frame any) error {
+		payload, mErr := json.Marshal(frame)
+		if mErr != nil {
+			return mErr
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		wCtx, wCancel := context.WithTimeout(c.ctrlCtx, defaultHubControlWriteWait)
+		defer wCancel()
+		return wsConn.Write(wCtx, websocket.MessageText, payload)
+	}
+
+	hostname := strings.TrimSpace(ident.Hostname)
+	if hostname == "" {
+		hostname, _ = os.Hostname()
+	}
+	regFrame := hubRegisterControlFrame{
+		Type:               hubFrameRegisterControl,
+		DaemonID:           ident.DaemonID,
+		Hostname:           hostname,
+		OSArch:             runtime.GOOS + "/" + runtime.GOARCH,
+		DaemonStaticPubKey: base64.StdEncoding.EncodeToString(pubKey),
+	}
+	if err := writeJSON(regFrame); err != nil {
+		return controlRunOutcome{reason: fmt.Sprintf("write register_control failed: %v", err)}
+	}
+
+	registered := false
+	// 首包等待 register_ack 阶段同样施加有限超时，防止半开连接或静默反代导致控制循环永久挂死。
+	readTimeout := c.handshakeTimeout
+	if readTimeout <= 0 {
+		readTimeout = defaultHubHandshakeTimeout
+	}
+
+	for {
+		var (
+			rCtx    = c.ctrlCtx
+			rCancel context.CancelFunc
+		)
+		if readTimeout > 0 {
+			rCtx, rCancel = context.WithTimeout(c.ctrlCtx, readTimeout)
+		}
+		typ, raw, readErr := wsConn.Read(rCtx)
+		if rCancel != nil {
+			rCancel()
+		}
+		if readErr != nil {
+			return controlRunOutcome{
+				registered: registered,
+				reason:     fmt.Sprintf("control read closed: %v", readErr),
+			}
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+
+		var env hubControlEnvelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			continue
+		}
+
+		switch strings.TrimSpace(env.Type) {
+		case hubFrameRegisterAck:
+			var ack hubRegisterAckFrame
+			if json.Unmarshal(raw, &ack) == nil {
+				registered = true
+				rt := 60 * time.Second
+				if ack.HeartbeatIntervalSec > 0 {
+					if candidate := time.Duration(ack.HeartbeatIntervalSec) * 3 * time.Second; candidate > rt {
+						rt = candidate
+					}
+				}
+				readTimeout = rt
+				c.setState(HubStateConnected, fmt.Sprintf("conn_gen=%d", ack.ConnGen))
+			}
+
+		case hubFramePing:
+			var ping hubPingFrame
+			_ = json.Unmarshal(raw, &ping)
+			ts := ping.TsMs
+			if ts == 0 {
+				ts = time.Now().UTC().UnixMilli()
+			}
+			if err := writeJSON(hubPongFrame{
+				Type: hubFramePong,
+				TsMs: ts,
+			}); err != nil {
+				return controlRunOutcome{
+					registered: registered,
+					reason:     fmt.Sprintf("write pong failed: %v", err),
+				}
+			}
+
+		case hubFrameConnectRequest:
+			var req hubConnectRequestFrame
+			if json.Unmarshal(raw, &req) != nil || strings.TrimSpace(req.DaemonTicket) == "" {
+				continue
+			}
+			c.spawnDataTunnel(req, privKey, pubKey)
+
+		case hubFrameRevokeNotice:
+			var notice hubRevokeNoticeFrame
+			_ = json.Unmarshal(raw, &notice)
+			reason := strings.TrimSpace(notice.Reason)
+			switch reason {
+			case hubRevokeReasonTokenRevoked, hubRevokeReasonNodeRemoved:
+				return controlRunOutcome{
+					permanentStop: true,
+					registered:    registered,
+					reason:        reason,
+				}
+			case hubRevokeReasonReplacedByNewConn:
+				return controlRunOutcome{
+					permanentStop: false,
+					registered:    false, // 被替换后从初始退避开始重试，避免与另一连接热循环碰撞
+					reason:        reason,
+				}
+			default:
+				return controlRunOutcome{
+					permanentStop: false,
+					registered:    registered,
+					reason:        "revoke_notice:" + reason,
+				}
+			}
+		}
+	}
+}
+
+func (c *HubConnector) spawnDataTunnel(req hubConnectRequestFrame, privKey, pubKey []byte) {
+	c.runMu.Lock()
+	if c.stopped || c.dataCtx == nil || c.dataCtx.Err() != nil {
+		c.runMu.Unlock()
+		return
+	}
+	c.dataWG.Add(1)
+	dataCtx := c.dataCtx
+	c.runMu.Unlock()
+
+	privCopy := append([]byte(nil), privKey...)
+	pubCopy := append([]byte(nil), pubKey...)
+
+	go func() {
+		defer c.dataWG.Done()
+		c.serveDataTunnel(dataCtx, req, privCopy, pubCopy)
+	}()
+}
+
+func (c *HubConnector) serveDataTunnel(ctx context.Context, req hubConnectRequestFrame, privKey, pubKey []byte) {
+	dataURL := c.buildDataURL(req.RelayWSPath, req.DaemonTicket)
+
+	dialCtx, dialCancel := context.WithTimeout(ctx, c.dialTimeout)
+	wsConn, _, err := websocket.Dial(dialCtx, dataURL, &websocket.DialOptions{
+		HTTPClient: c.httpClient,
+	})
+	dialCancel()
+	if err != nil {
+		// 剥离 *url.Error 中包含 ?ticket=... 的完整 URL，严禁将一次性票据明文写入日志。
+		safeErr := err
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Err != nil {
+			safeErr = urlErr.Err
+		}
+		c.logger.Debug("hub relay data dial failed",
+			"session_id", req.SessionID, "error", safeErr)
+		return
+	}
+
+	hsCtx, hsCancel := context.WithTimeout(ctx, c.handshakeTimeout)
+	noiseConn, err := HandshakeNoiseNKResponder(hsCtx, wsConn, privKey, pubKey)
+	hsCancel()
+	if err != nil {
+		_ = wsConn.CloseNow()
+		c.logger.Debug("hub relay noise nk handshake failed",
+			"session_id", req.SessionID, "error", err)
+		return
+	}
+
+	_ = c.listener.ServeEncryptedConn(ctx, noiseConn)
+}
+
+func (c *HubConnector) buildDataURL(relayWSPath, daemonTicket string) string {
+	path := strings.TrimSpace(relayWSPath)
+	if path == "" {
+		path = HubDaemonDataWSPath
+	} else if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return c.wsBaseURL + path + sep + "ticket=" + url.QueryEscape(strings.TrimSpace(daemonTicket))
+}
+
+func (c *HubConnector) setActiveControl(ws *websocket.Conn) {
+	c.runMu.Lock()
+	c.activeCtrl = ws
+	c.runMu.Unlock()
+}
+
+func (c *HubConnector) clearActiveControl(ws *websocket.Conn) {
+	c.runMu.Lock()
+	if c.activeCtrl == ws {
+		c.activeCtrl = nil
+	}
+	c.runMu.Unlock()
+}
+
+func decodeHostStaticKeypair(ident *contracts.HostIdentity) ([]byte, []byte, error) {
+	if ident == nil {
+		return nil, nil, fmt.Errorf("%w: host identity is nil", contracts.ErrConfigInvalid)
+	}
+	if strings.TrimSpace(ident.DaemonID) == "" {
+		return nil, nil, fmt.Errorf("%w: host identity daemon_id is empty", contracts.ErrConfigInvalid)
+	}
+	privBytes, err := hex.DecodeString(strings.TrimSpace(ident.StaticPrivateKeyHex))
+	if err != nil || len(privBytes) != NoiseStaticKeyLen {
+		return nil, nil, fmt.Errorf("%w: invalid static_private_key_hex length", contracts.ErrConfigInvalid)
+	}
+	pubBytes, err := hex.DecodeString(strings.TrimSpace(ident.StaticPublicKeyHex))
+	if err != nil || len(pubBytes) != NoiseStaticKeyLen {
+		return nil, nil, fmt.Errorf("%w: invalid static_public_key_hex length", contracts.ErrConfigInvalid)
+	}
+	return privBytes, pubBytes, nil
+}
+
+// hubRelayPlugin 将 [HubVirtualListener]、[HubConnector] 与 bamboo-base `xGrpc` 插件组合为单一 Worker 插件。
+type hubRelayPlugin struct {
+	cfg       HubRelayPluginConfig
+	mu        sync.Mutex
+	listener  *HubVirtualListener
+	connector *HubConnector
+	innerGRPC application.RunnablePlugin
+}
+
+var (
+	_ application.RunnablePlugin = (*hubRelayPlugin)(nil)
+	_ application.Quiescer       = (*hubRelayPlugin)(nil)
+)
+
+func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
+	ln := NewHubVirtualListener()
+
+	opts := []xGrpc.Option{
+		xGrpc.WithKey(p.cfg.Key),
+		xGrpc.WithName("VerdorGRPC_HubRelay"),
+		xGrpc.WithReflection(false),
+		xGrpc.WithServerOptions(DefaultServerOptions()...),
+		xGrpc.WithListenerFactory(func(_ context.Context) (net.Listener, error) {
+			return ln, nil
+		}),
+		xGrpc.WithService(func(_ context.Context, s *grpc.Server) {
+			RegisterAllServices(s, p.cfg.Services)
+		}),
+	}
+	if len(p.cfg.Requires) > 0 {
+		opts = append(opts, xGrpc.WithRequires(p.cfg.Requires...))
+	}
+
+	_, grpcFactory := xGrpc.New(opts...)
+	inner := grpcFactory()
+	if err := inner.Start(ctx); err != nil {
+		_ = ln.Close()
+		return err
+	}
+
+	logger := p.cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	// 严守本地自治红线：即便 Hub 端点配置有误或远端不可达，也绝不阻断 Start 或影响本机 UDS 启动。
+	var conn *HubConnector
+	if c, cErr := NewHubConnector(HubConnectorConfig{
+		Endpoint:         p.cfg.Endpoint,
+		IdentityProvider: p.cfg.IdentityProvider,
+		TokenProvider:    p.cfg.TokenProvider,
+		Listener:         ln,
+		HTTPClient:       p.cfg.HTTPClient,
+		Logger:           logger,
+		DialTimeout:      p.cfg.DialTimeout,
+		HandshakeTimeout: p.cfg.HandshakeTimeout,
+		InitialBackoff:   p.cfg.InitialBackoff,
+		MaxBackoff:       p.cfg.MaxBackoff,
+		OnStateChange:    p.cfg.OnStateChange,
+	}); cErr != nil {
+		logger.Warn("hub relay connector disabled due to invalid configuration", "error", cErr)
+	} else {
+		// 传入独立后台上下文而非启动期带超时的 startCtx，生命周期由 Stop 显式回收。
+		_ = c.Start(context.Background())
+		conn = c
+	}
+
+	p.mu.Lock()
+	p.listener = ln
+	p.connector = conn
+	p.innerGRPC = inner
+	p.mu.Unlock()
+
+	return nil
+}
+
+func (p *hubRelayPlugin) Run(lifetimeCtx context.Context) *apperr.Error {
+	p.mu.Lock()
+	inner := p.innerGRPC
+	p.mu.Unlock()
+	if inner == nil {
+		return nil
+	}
+	return inner.Run(lifetimeCtx)
+}
+
+func (p *hubRelayPlugin) Quiesce(ctx context.Context) *apperr.Error {
+	p.mu.Lock()
+	conn := p.connector
+	inner := p.innerGRPC
+	p.mu.Unlock()
+
+	if conn != nil {
+		conn.StopControl()
+	}
+	if q, ok := inner.(application.Quiescer); ok {
+		return q.Quiesce(ctx)
+	}
+	return nil
+}
+
+func (p *hubRelayPlugin) Stop(ctx context.Context) *apperr.Error {
+	p.mu.Lock()
+	conn := p.connector
+	inner := p.innerGRPC
+	ln := p.listener
+	p.mu.Unlock()
+
+	// 1. 先收口控制面连接，阻止继续接受新的 connect_request。
+	if conn != nil {
+		conn.StopControl()
+	}
+
+	// 2. 先触发 gRPC GracefulStop/Stop（内部会关闭 HubVirtualListener 并使 Run 干净返回 nil）。
+	var grpcErr *apperr.Error
+	if inner != nil {
+		grpcErr = inner.Stop(ctx)
+	} else if ln != nil {
+		_ = ln.Close()
+	}
+
+	// 3. 彻底取消在途数据拨号/握手并等待 HubConnector 全部后台协程退出。
+	if conn != nil {
+		_ = conn.Stop(ctx)
+	}
+	if ln != nil {
+		_ = ln.Close()
+	}
+	return grpcErr
+}

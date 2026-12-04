@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -24,7 +25,7 @@ const (
 	pluginKeyEndpointPublisher ctxkey.Key = "verdor_endpoint_publisher" // 监听器就绪后负责发布与按代际清理端点的工具键
 )
 
-func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, settings *contracts.SettingsConfig, endpointPath string) (*application.App, error) {
+func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, settings *contracts.SettingsConfig, authCfg *contracts.AuthConfig, endpointPath string) (*application.App, error) {
 	baseApp := application.New(
 		application.WithStartTimeout(15*time.Second),
 		application.WithGraceTimeout(5*time.Second),
@@ -88,6 +89,35 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 			return nil, err
 		}
 		publisherRequires = append(publisherRequires, transport.PluginKeyDirectTLS)
+	}
+
+	// VerdorHub 零知识中继接入：仅在非 --ephemeral 且已配置端点与节点凭据时启用；
+	// 严禁加入 publisherRequires，确保 Hub 不可达时绝不阻塞本机 endpoint.json 发布与 Ready()。
+	if !r.deps.Ephemeral &&
+		settings != nil && settings.Hub != nil && strings.TrimSpace(settings.Hub.Endpoint) != "" &&
+		authCfg != nil && authCfg.Relay != nil && strings.TrimSpace(authCfg.Relay.NodeCredential) != "" {
+		hubInfo, hubFactory := transport.NewHubRelayPlugin(transport.HubRelayPluginConfig{
+			Key:      transport.PluginKeyHubRelay,
+			Endpoint: strings.TrimSpace(settings.Hub.Endpoint),
+			IdentityProvider: func(c context.Context) (*contracts.HostIdentity, error) {
+				return r.deps.Config.Identity(c)
+			},
+			TokenProvider: func(c context.Context) (string, error) {
+				ac, acErr := r.deps.Config.Auth(c)
+				if acErr != nil {
+					return "", acErr
+				}
+				if ac == nil || ac.Relay == nil {
+					return "", nil
+				}
+				return ac.Relay.NodeCredential, nil
+			},
+			Services: svcs,
+			Requires: []ctxkey.Key{pluginKeyRuntimeCore},
+		})
+		if err := baseApp.RegisterWorker(hubInfo, hubFactory); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := baseApp.RegisterTool(application.PluginInfo{

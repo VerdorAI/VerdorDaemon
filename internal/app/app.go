@@ -281,6 +281,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("app: load settings: %w", err)
 	}
+	authCfg, _ := r.deps.Config.Auth(ctx)
 
 	// 解析并严格校验目标 UDS 套接字路径字节上限。
 	sockPath := r.deps.SocketPath
@@ -521,7 +522,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 
 	// 3. 装配 bamboo-base/application/v2 生命周期插件图。
-	baseApp, err := r.assembleBaseApp(svcs, sockPath, settings, paths.EndpointFile)
+	baseApp, err := r.assembleBaseApp(svcs, sockPath, settings, authCfg, paths.EndpointFile)
 	if err != nil {
 		return err
 	}

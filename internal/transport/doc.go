@@ -9,6 +9,7 @@
 //   - [DefaultServerOptions]：提供标准化的 gRPC 服务端选项（含 10 秒保活最小间隔及 `PermitWithoutStream` 与 16 MiB 收发消息上限），防止跨重连与 NAT/frp 链路被误断。
 //   - [NewUDSPlugin] 与 [UDSPluginConfig]：构造绑定在 [AtomicUnixListener] 上的 `bamboo-base` `xGrpc` 工作插件（默认键 [PluginKeyUDS]）。
 //   - [NewDirectTLSPlugin] 与 [DirectTLSPluginConfig]：构造绑定在强制 TLS 1.3 TCP 监听器上的 `xGrpc` 工作插件（默认键 [PluginKeyDirectTLS]），自动挂载 [BearerUnaryInterceptor] 与 [BearerStreamInterceptor]。
+//   - [NewHubRelayPlugin]、[HubConnector]、[HubVirtualListener] 与 [NoiseNKResponderConn]：实现可选的 VerdorHub 零知识中继接入（Noise_NK_25519_ChaChaPoly_SHA256 握手 + `yamux.Server` 虚拟监听器），默认键 [PluginKeyHubRelay]，后台异步拨号绝不阻断本机 UDS 启动。
 //
 // # 典型用法
 //

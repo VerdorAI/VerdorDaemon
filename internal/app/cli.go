@@ -35,6 +35,7 @@ type DependencyFactory struct {
 // RunCLI 分发 VerdorDaemon 单二进制的各运行模式与辅助子命令：
 //   - `verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>]`
 //   - `verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--home <dir>] [--model <provider/id>]`
+//   - `verdor identity [--home <dir>] [--socket <path>] [--json]`
 //   - `verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]`
 //   - `verdor mcp-bridge [--session <id>]`
 //   - `verdor version` 与 `verdor help`
@@ -50,6 +51,8 @@ func RunCLI(ctx context.Context, args []string, factory DependencyFactory) error
 		return runDaemonCmd(ctx, args[1:], factory)
 	case "once":
 		return runOnceCmd(ctx, args[1:], factory)
+	case "identity":
+		return runIdentityCmd(ctx, args[1:], factory)
 	case "ctl":
 		return runCtlCmd(ctx, args[1:], factory)
 	case "mcp-bridge":
@@ -101,6 +104,7 @@ func printUsage(w io.Writer) {
 Usage:
   verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>]
   verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--model <provider/id>] [--home <dir>]
+  verdor identity [--home <dir>] [--socket <path>] [--json]
   verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]
   verdor mcp-bridge [--session <id>]
   verdor version`)
