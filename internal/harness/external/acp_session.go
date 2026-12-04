@@ -142,6 +142,35 @@ func (s *acpSession) setConfigOptions(raw []acp.SessionConfigOption) []*corev1.S
 	return cloned
 }
 
+// applyCurrentModeUpdate 在收到 ACP CurrentModeUpdate 推送时静默同步本地模式快照与 configOptions，
+// 不向外发射裸英文 system_notice 日志，仅当权限配置项当前值实质变更时返回更新后的配置列表。
+func (s *acpSession) applyCurrentModeUpdate(rawModeID string) ([]*corev1.SessionConfigOption, bool) {
+	trimmed := strings.TrimSpace(rawModeID)
+	if trimmed == "" {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.currentMode = trimmed
+	if s.autoApprovePermissions {
+		return nil, false
+	}
+	changed := false
+	for _, opt := range s.configOptions {
+		if opt == nil || !contracts.IsPermissionModeOption(opt, opt.GetId()) {
+			continue
+		}
+		if opt.GetCurrentValue() != trimmed && (len(opt.GetChoices()) == 0 || hasConfigChoiceValue(opt.GetChoices(), trimmed)) {
+			opt.CurrentValue = trimmed
+			changed = true
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	return contracts.CloneSessionConfigOptions(s.configOptions), true
+}
+
 func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string, boolVal, isBool bool) ([]*corev1.SessionConfigOption, error) {
 	trimmedID := strings.TrimSpace(optionID)
 	if trimmedID == "" {

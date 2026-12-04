@@ -330,6 +330,16 @@ func TestSessionActorYOLOModeSwitchWhenIdleDoesNotSendResumePrompt(t *testing.T)
 	}
 	sessionID := createResp.GetSession().GetSessionId()
 
+	watchCtx, watchCancel := context.WithCancel(ctx)
+	defer watchCancel()
+	st := newFakeSessionStream(watchCtx, false)
+	go func() { _ = pool.WatchSession(&corev1.WatchSessionRequest{SessionId: sessionID}, st) }()
+	select {
+	case <-st.recvCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting WatchAttached")
+	}
+
 	_, err = pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
 		SessionId:   sessionID,
 		ClientCmdId: "cmd-idle-yolo",
@@ -342,6 +352,44 @@ func TestSessionActorYOLOModeSwitchWhenIdleDoesNotSendResumePrompt(t *testing.T)
 	})
 	if err != nil {
 		t.Fatalf("SetConfigOption(yolo) idle: %v", err)
+	}
+
+	// 验证空闲切换仅发射 1 条 config_options_updated，且绝不发射 permission_mode_switched 等 system_notice。
+	var cfgCount int
+	drainDeadline := time.After(150 * time.Millisecond)
+drainLoop:
+	for {
+		select {
+		case frame := <-st.recvCh:
+			if frame == nil {
+				break drainLoop
+			}
+			if frame.GetSystemNotice() != nil {
+				t.Fatalf("expected NO system_notice when switching permission mode while idle, got %+v", frame.GetSystemNotice())
+			}
+			if frame.GetConfigOptionsUpdated() != nil {
+				cfgCount++
+			}
+		case <-drainDeadline:
+			break drainLoop
+		}
+	}
+	if cfgCount != 1 {
+		t.Fatalf("expected exactly 1 config_options_updated frame on idle mode switch, got %d", cfgCount)
+	}
+
+	// 额外验证重复相同配置更新推送会被 SessionActor 去重拦截。
+	mu.Lock()
+	activeSess := sessions[1]
+	mu.Unlock()
+	activeSess.events <- contracts.CanonicalEvent{
+		Kind:          contracts.CanonicalEventConfigOptionsUpdated,
+		ConfigOptions: activeSess.ConfigOptions(),
+	}
+	select {
+	case dupFrame := <-st.recvCh:
+		t.Fatalf("expected duplicate ConfigOptionsUpdated to be suppressed, got %+v", dupFrame)
+	case <-time.After(100 * time.Millisecond):
 	}
 
 	mu.Lock()

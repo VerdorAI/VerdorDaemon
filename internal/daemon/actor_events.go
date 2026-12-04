@@ -277,14 +277,12 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			})
 		}
 
-		// 若原轮次在工具完成后直接自然结束，则在空闲态完成目标权限重启，无需再发送续跑消息。
+		// 若原轮次在工具完成后直接自然结束，则在空闲态完成目标权限重启，无需再发送续跑消息或落盘聊天提示。
 		if a.pendingModeSwitch != nil {
 			pending := a.pendingModeSwitch
 			a.pendingModeSwitch = nil
-			if err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
+			if _, err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
 				a.emitModeSwitchNotice(ctx, "error", "permission_mode_switch_failed", fmt.Sprintf("切换权限模式重启会话失败：%v", err))
-			} else {
-				a.emitModeSwitchNotice(ctx, "info", "permission_mode_switched", modeSwitchedNoticeText(pending.isYOLO))
 			}
 		}
 
@@ -320,27 +318,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		_, _ = a.persistAndFanout(ctx, "system_notice", frame, nil, nil)
 
 	case contracts.CanonicalEventConfigOptionsUpdated:
-		cloned := contracts.CloneSessionConfigOptions(ev.ConfigOptions)
-		a.session.ConfigOptions = cloned
-		statusUpd := &contracts.SessionStatusUpdate{
-			ConfigOptions: &cloned,
-			UpdatedUnixMs: nowMs,
-		}
-		if modelID := extractModelIDFromConfigOptions(cloned); modelID != "" {
-			a.session.ModelID = modelID
-			statusUpd.ModelID = &modelID
-		}
-		frame := &corev1.SessionServerFrame{
-			SessionId:       a.sessionID,
-			TimestampUnixMs: nowMs,
-			TurnId:          turnID,
-			Event: &corev1.SessionServerFrame_ConfigOptionsUpdated{
-				ConfigOptionsUpdated: &corev1.ConfigOptionsUpdatedEvent{
-					ConfigOptions: contracts.CloneSessionConfigOptions(cloned),
-				},
-			},
-		}
-		_, _ = a.persistAndFanout(ctx, "config_options_updated", frame, nil, statusUpd)
+		_, _, _ = a.persistConfigOptionsIfChanged(ctx, turnID, ev.ConfigOptions, "")
 	}
 }
 

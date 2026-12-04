@@ -171,13 +171,13 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		})
 
 	case u.CurrentModeUpdate != nil:
-		h.sess.emit(contracts.CanonicalEvent{
-			Kind:            contracts.CanonicalEventSystemNotice,
-			NoticeLevel:     "info",
-			NoticeCode:      "mode_changed",
-			NoticeMessage:   fmt.Sprintf("mode switched to %s", u.CurrentModeUpdate.CurrentModeId),
-			TimestampUnixMs: nowMs,
-		})
+		if opts, changed := h.sess.applyCurrentModeUpdate(string(u.CurrentModeUpdate.CurrentModeId)); changed {
+			h.sess.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventConfigOptionsUpdated,
+				ConfigOptions:   opts,
+				TimestampUnixMs: nowMs,
+			})
+		}
 
 	case u.ConfigOptionUpdate != nil:
 		opts := h.sess.setConfigOptions(u.ConfigOptionUpdate.ConfigOptions)

@@ -679,29 +679,7 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 		return nil, mapDomainError(err)
 	}
 
-	nowMs := time.Now().UnixMilli()
-	cloned := contracts.CloneSessionConfigOptions(updated)
-	a.session.ConfigOptions = cloned
-	statusUpd := &contracts.SessionStatusUpdate{
-		ConfigOptions: &cloned,
-		UpdatedUnixMs: nowMs,
-	}
-	if modelID := extractModelIDFromConfigOptions(cloned); modelID != "" {
-		a.session.ModelID = modelID
-		statusUpd.ModelID = &modelID
-	}
-
-	frame := &corev1.SessionServerFrame{
-		SessionId:       a.sessionID,
-		TimestampUnixMs: nowMs,
-		TurnId:          a.session.ActiveTurnID,
-		Event: &corev1.SessionServerFrame_ConfigOptionsUpdated{
-			ConfigOptionsUpdated: &corev1.ConfigOptionsUpdatedEvent{
-				ConfigOptions: contracts.CloneSessionConfigOptions(cloned),
-			},
-		},
-	}
-	seq, err := a.persistAndFanout(ctx, "config_options_updated", frame, nil, statusUpd)
+	seq, _, err := a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, updated, "")
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
@@ -717,6 +695,62 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 		TurnId:  a.session.ActiveTurnID,
 		Message: "config option updated",
 	}, nil
+}
+
+func configOptionsEqual(a, b []*corev1.SessionConfigOption) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !proto.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// persistConfigOptionsIfChanged 仅在配置项快照实质变化时才持久化并广播 config_options_updated，
+// 防止主动命令返回与 Harness 异步 ConfigOptionUpdate 推送或原地重启连续产出重复帧。
+func (a *SessionActor) persistConfigOptionsIfChanged(
+	ctx context.Context,
+	turnID string,
+	next []*corev1.SessionConfigOption,
+	extSessionID string,
+) (uint64, bool, error) {
+	cloned := contracts.CloneSessionConfigOptions(next)
+	if configOptionsEqual(a.session.ConfigOptions, cloned) {
+		return a.session.LatestSeq, false, nil
+	}
+	nowMs := time.Now().UnixMilli()
+	a.session.ConfigOptions = cloned
+	statusUpd := &contracts.SessionStatusUpdate{
+		ConfigOptions: &cloned,
+		UpdatedUnixMs: nowMs,
+	}
+	if strings.TrimSpace(extSessionID) != "" {
+		extID := strings.TrimSpace(extSessionID)
+		statusUpd.ExternalSessionID = &extID
+	}
+	if modelID := extractModelIDFromConfigOptions(cloned); modelID != "" {
+		a.session.ModelID = modelID
+		statusUpd.ModelID = &modelID
+	}
+
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          turnID,
+		Event: &corev1.SessionServerFrame_ConfigOptionsUpdated{
+			ConfigOptionsUpdated: &corev1.ConfigOptionsUpdatedEvent{
+				ConfigOptions: contracts.CloneSessionConfigOptions(cloned),
+			},
+		},
+	}
+	seq, err := a.persistAndFanout(ctx, "config_options_updated", frame, nil, statusUpd)
+	if err != nil {
+		return 0, false, err
+	}
+	return seq, true, nil
 }
 
 func extractModelIDFromConfigOptions(opts []*corev1.SessionConfigOption) string {

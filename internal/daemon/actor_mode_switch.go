@@ -45,29 +45,6 @@ func (a *SessionActor) handlePermissionModeSwitch(
 	}
 
 	isYOLO := contracts.IsYOLOPermissionMode(targetValue)
-	updatedOpts := contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, targetValue)
-	nowMs := time.Now().UnixMilli()
-	a.session.ConfigOptions = updatedOpts
-	statusUpd := &contracts.SessionStatusUpdate{
-		ConfigOptions: &updatedOpts,
-		UpdatedUnixMs: nowMs,
-	}
-
-	frame := &corev1.SessionServerFrame{
-		SessionId:       a.sessionID,
-		TimestampUnixMs: nowMs,
-		TurnId:          a.session.ActiveTurnID,
-		Event: &corev1.SessionServerFrame_ConfigOptionsUpdated{
-			ConfigOptionsUpdated: &corev1.ConfigOptionsUpdatedEvent{
-				ConfigOptions: contracts.CloneSessionConfigOptions(updatedOpts),
-			},
-		},
-	}
-	seq, err := a.persistAndFanout(ctx, "config_options_updated", frame, nil, statusUpd)
-	if err != nil {
-		return nil, mapDomainError(err)
-	}
-
 	pending := &pendingPermissionModeSwitch{
 		optionID:          optionID,
 		targetValue:       targetValue,
@@ -76,12 +53,12 @@ func (a *SessionActor) handlePermissionModeSwitch(
 		needsContinueTurn: a.session.ActiveTurnID != "",
 	}
 
-	// 场景 A：会话当前空闲，立刻原地重启底层 Harness 使目标权限生效，无需续发用户消息。
+	// 场景 A：会话当前空闲，立刻原地重启底层 Harness 使目标权限生效，仅发射一次 config_options_updated，不落盘 system_notice。
 	if a.session.ActiveTurnID == "" {
-		if err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
+		seq, err := a.reopenHarnessInPlace(ctx, pending.targetValue)
+		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		a.emitModeSwitchNotice(ctx, "info", "permission_mode_switched", modeSwitchedNoticeText(isYOLO))
 		ackMsg := "permission mode switched"
 		a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: "", message: ackMsg})
 		return &corev1.SendSessionCommandResponse{
@@ -90,6 +67,12 @@ func (a *SessionActor) handlePermissionModeSwitch(
 			TurnId:  "",
 			Message: ackMsg,
 		}, nil
+	}
+
+	updatedOpts := contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, targetValue)
+	seq, _, err := a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, updatedOpts, "")
+	if err != nil {
+		return nil, mapDomainError(err)
 	}
 
 	// 场景 B：当前轮次正在运行。若切入 YOLO 且存在等待确认的外部 Harness 审批，
@@ -217,7 +200,7 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 		cancel()
 	}
 
-	if err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
+	if _, err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
 		a.emitModeSwitchNotice(ctx, "error", "permission_mode_switch_failed", fmt.Sprintf("切换权限模式重启会话失败：%v", err))
 		return err
 	}
@@ -243,9 +226,9 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 
 // reopenHarnessInPlace 在保持顶层 SessionID、ExternalSessionID、订阅流与 seq 递增不变的前提下，
 // 关闭旧底层 HarnessSession 并按目标权限参数创建并挂载新的 HarnessSession。
-func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode string) error {
+func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode string) (uint64, error) {
 	if a.onReopenHarness == nil {
-		return fmt.Errorf("%w: harness reopen callback is not configured", contracts.ErrUnsupported)
+		return 0, fmt.Errorf("%w: harness reopen callback is not configured", contracts.ErrUnsupported)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -266,7 +249,7 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 	newHarness, err := a.onReopenHarness(ctx, recSnapshot, contracts.HarnessOptionsForPermissionMode(targetMode))
 	if err != nil {
 		a.setHarness(nil)
-		return err
+		return 0, err
 	}
 
 	a.setHarness(newHarness)
@@ -287,32 +270,16 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 	if len(mergedOpts) == 0 {
 		mergedOpts = contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, targetMode)
 	}
-	nowMs := time.Now().UnixMilli()
-	a.session.ConfigOptions = mergedOpts
-	extID := a.session.ExternalSessionID
-	statusUpd := &contracts.SessionStatusUpdate{
-		ConfigOptions: &mergedOpts,
-		UpdatedUnixMs: nowMs,
+
+	seq, _, err := a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, mergedOpts, a.session.ExternalSessionID)
+	if err != nil {
+		return 0, err
 	}
-	if extID != "" {
-		statusUpd.ExternalSessionID = &extID
-	}
-	frame := &corev1.SessionServerFrame{
-		SessionId:       a.sessionID,
-		TimestampUnixMs: nowMs,
-		TurnId:          a.session.ActiveTurnID,
-		Event: &corev1.SessionServerFrame_ConfigOptionsUpdated{
-			ConfigOptionsUpdated: &corev1.ConfigOptionsUpdatedEvent{
-				ConfigOptions: contracts.CloneSessionConfigOptions(mergedOpts),
-			},
-		},
-	}
-	_, _ = a.persistAndFanout(ctx, "config_options_updated", frame, nil, statusUpd)
 
 	if newHarness.Events() != nil {
 		go a.pumpHarnessEvents(a.harnessGen, newHarness.Events())
 	}
-	return nil
+	return seq, nil
 }
 
 func (a *SessionActor) emitModeSwitchNotice(ctx context.Context, level, code, message string) {
@@ -330,13 +297,6 @@ func (a *SessionActor) emitModeSwitchNotice(ctx context.Context, level, code, me
 		},
 	}
 	_, _ = a.persistAndFanout(ctx, "system_notice", frame, nil, nil)
-}
-
-func modeSwitchedNoticeText(isYOLO bool) string {
-	if isYOLO {
-		return "已切换为全自动模式，后续常规工具调用将自动放行"
-	}
-	return "已切换会话权限模式"
 }
 
 func modePendingNoticeText(isYOLO bool) string {
