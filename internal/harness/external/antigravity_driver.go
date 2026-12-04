@@ -186,7 +186,8 @@ func openAntigravityACP(
 	for _, dir := range addDirs {
 		args = append(args, "--add-dir", dir)
 	}
-	if shouldSkipPermissions(cfg, opts.HarnessOptions) {
+	skipPermissions := shouldSkipPermissions(cfg, opts.HarnessOptions)
+	if skipPermissions {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	if logFile := firstNonEmpty(optionValue(opts.HarnessOptions, "log_file"), configOption(cfg, "log_file")); logFile != "" {
@@ -196,7 +197,13 @@ func openAntigravityACP(
 		args = append(args, extra...)
 	}
 
-	mode := mapAgyMode(firstNonEmpty(optionValue(opts.HarnessOptions, "mode"), configOption(cfg, "mode"), configPermissionMode(cfg)))
+	rawMode := firstNonEmpty(
+		optionValue(opts.HarnessOptions, "mode"),
+		optionValue(opts.HarnessOptions, "permission_mode"),
+		configOption(cfg, "mode"),
+		configPermissionMode(cfg),
+	)
+	mode := mapAgyMode(rawMode)
 	model := firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
 	effort := firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
 
@@ -219,6 +226,8 @@ func openAntigravityACP(
 		SystemPrompt:           composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
 		MCPBridge:              opts.MCPBridge,
 		SupportsSkillIsolation: isoProfile.SupportsSkillIsolation,
+		AutoApprovePermissions: skipPermissions,
+		RestartOnModeSwitch:    true,
 	}
 	return OpenACPSession(ctx, launchCfg, deps)
 }
@@ -431,29 +440,37 @@ func probeAgyVersion(ctx context.Context, binPath string) (string, error) {
 }
 
 func mapAgyMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "", "default", "bypass", "dangerously-skip-permissions":
+	trimmed := strings.ToLower(strings.TrimSpace(mode))
+	if trimmed == "" || trimmed == "default" || contracts.IsYOLOPermissionMode(trimmed) {
 		return ""
+	}
+	switch trimmed {
 	case "accept-edits", "accept_edits", "auto", "plan":
 		if strings.EqualFold(mode, "accept_edits") {
 			return "accept-edits"
 		}
-		return strings.ToLower(strings.TrimSpace(mode))
+		return trimmed
 	default:
 		return strings.TrimSpace(mode)
 	}
 }
 
 func shouldSkipPermissions(cfg *contracts.HarnessConfigEntry, opts map[string]string) bool {
-	if isTruthyOption(firstNonEmpty(
+	if raw := firstNonEmpty(
 		optionValue(opts, "dangerously_skip_permissions"),
 		configOption(cfg, "dangerously_skip_permissions"),
-	)) {
-		return true
+	); raw != "" {
+		if isTruthyOption(raw) {
+			return true
+		}
+		if strings.EqualFold(strings.TrimSpace(raw), "false") || strings.TrimSpace(raw) == "0" {
+			return false
+		}
 	}
-	permMode := strings.ToLower(firstNonEmpty(
+	permMode := firstNonEmpty(
+		optionValue(opts, "mode"),
 		optionValue(opts, "permission_mode"),
 		configPermissionMode(cfg),
-	))
-	return permMode == "bypass" || permMode == "dangerously-skip-permissions"
+	)
+	return contracts.IsYOLOPermissionMode(permMode)
 }

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -131,6 +132,8 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.session.TurnStatus = corev1.TurnStatus_TURN_STATUS_RUNNING
 	a.session.UpdatedUnixMs = nowMs
 	a.acc.reset(turnID)
+	a.activeToolCalls = make(map[string]struct{})
+	a.harnessApprovalIDs = make(map[string]struct{})
 
 	a.recordAndFanout(frame)
 	a.idemp.Put(cmdID, cmdAckRecord{
@@ -591,6 +594,7 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 	}
 
 	if !handledByBuiltin {
+		delete(a.harnessApprovalIDs, cmd.GetApprovalId())
 		if targetSessionID != a.sessionID {
 			if a.onResolveChildHarnessApproval != nil {
 				if err := a.onResolveChildHarnessApproval(ctx, targetSessionID, cmd.GetApprovalId(), decision); err != nil {
@@ -633,13 +637,28 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 	if a.harness == nil {
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
+	var matchedOpt *corev1.SessionConfigOption
+	for _, opt := range a.session.ConfigOptions {
+		if opt != nil && opt.GetId() == strings.TrimSpace(cmd.GetOptionId()) {
+			matchedOpt = opt
+			break
+		}
+	}
+	isModeOpt := !cmd.GetIsBool() && contracts.IsPermissionModeOption(matchedOpt, cmd.GetOptionId())
+
 	cfgSess, ok := a.harness.(contracts.ConfigOptionsSession)
 	if !ok {
+		if isModeOpt && a.onReopenHarness != nil {
+			return a.handlePermissionModeSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue())
+		}
 		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support runtime config options", a.session.HarnessKind.String())
 	}
 
 	updated, err := cfgSess.SetConfigOption(ctx, cmd.GetOptionId(), cmd.GetValue(), cmd.GetBoolValue(), cmd.GetIsBool())
 	if err != nil {
+		if errors.Is(err, contracts.ErrModeSwitchRequiresRestart) && isModeOpt && a.onReopenHarness != nil {
+			return a.handlePermissionModeSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue())
+		}
 		return nil, mapDomainError(err)
 	}
 

@@ -84,6 +84,9 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		})
 
 		if tc.Status == acp.ToolCallStatusCompleted || tc.Status == acp.ToolCallStatusFailed {
+			h.sess.mu.Lock()
+			delete(h.sess.toolCalls, tcID)
+			h.sess.mu.Unlock()
 			out := extractToolCallOutput(tc.Content, tc.RawOutput)
 			h.sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventToolCallCompleted,

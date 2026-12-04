@@ -75,7 +75,7 @@ func (m *Manager) IsDirty(ctx context.Context, dir string) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, resolved)
 	}
-	stdout, stderr, err := runGit(ctx, resolved, "status", "--porcelain=v1")
+	stdout, stderr, err := runGit(ctx, resolved, "--no-optional-locks", "status", "--porcelain=v1")
 	if err != nil {
 		return false, fmt.Errorf("git status failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
@@ -95,7 +95,7 @@ func (m *Manager) ListWorktrees(ctx context.Context, workspaceRoot string) ([]*c
 		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, root)
 	}
 
-	stdout, stderr, err := runGit(ctx, root, "worktree", "list", "--porcelain")
+	stdout, stderr, err := runGit(ctx, root, "--no-optional-locks", "worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, fmt.Errorf("git worktree list failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}

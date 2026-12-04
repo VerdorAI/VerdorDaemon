@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -61,6 +62,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		_, _ = a.persistAndFanout(ctx, "thinking_delta", frame, nil, nil)
 
 	case contracts.CanonicalEventToolCallStarted:
+		if ev.ToolCallID != "" {
+			a.activeToolCalls[ev.ToolCallID] = struct{}{}
+		}
 		inputJSON := ev.InputJSON
 		if a.projects != nil && a.session.ProjectID != "" {
 			inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
@@ -140,12 +144,34 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "tool_call_completed", frame, nil, nil)
+		if ev.ToolCallID != "" {
+			delete(a.activeToolCalls, ev.ToolCallID)
+		}
+		// 黄金安全边界：当所有在途工具调用落盘完成后、准备发起下一次模型请求前，
+		// 立即掐断当前旧会话并以同一 Session 重启至目标权限模式后自动续跑。
+		if a.pendingModeSwitch != nil && len(a.activeToolCalls) == 0 {
+			_ = a.executeMidTurnModeCutover(ctx)
+		}
 
 	case contracts.CanonicalEventApprovalRequested:
 		approvalID := ev.ApprovalID
 		if approvalID == "" {
 			approvalID = "apr_" + uuid.NewString()
 		}
+		if a.pendingModeSwitch != nil && a.pendingModeSwitch.isYOLO {
+			if len(a.activeToolCalls) == 0 {
+				_ = a.executeMidTurnModeCutover(ctx)
+				return
+			}
+			if a.harness != nil {
+				_ = a.harness.ResolveApproval(ctx, approvalID, contracts.ApprovalDecision{
+					Kind:   corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS,
+					Reason: "auto-approved while cutting over to full-auto permission mode",
+				})
+				return
+			}
+		}
+		a.harnessApprovalIDs[approvalID] = struct{}{}
 		inputJSON := ev.InputJSON
 		reason := ev.ApprovalReason
 		if a.projects != nil && a.session.ProjectID != "" {
@@ -238,6 +264,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.setActiveTurnID("")
 		a.session.TurnStatus = finalStatus
 		a.session.UpdatedUnixMs = nowMs
+		a.activeToolCalls = make(map[string]struct{})
+		a.harnessApprovalIDs = make(map[string]struct{})
 
 		if a.noticeBus != nil {
 			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
@@ -247,6 +275,17 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				TurnStatus: finalStatus,
 				LatestSeq:  seq,
 			})
+		}
+
+		// 若原轮次在工具完成后直接自然结束，则在空闲态完成目标权限重启，无需再发送续跑消息。
+		if a.pendingModeSwitch != nil {
+			pending := a.pendingModeSwitch
+			a.pendingModeSwitch = nil
+			if err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
+				a.emitModeSwitchNotice(ctx, "error", "permission_mode_switch_failed", fmt.Sprintf("切换权限模式重启会话失败：%v", err))
+			} else {
+				a.emitModeSwitchNotice(ctx, "info", "permission_mode_switched", modeSwitchedNoticeText(pending.isYOLO))
+			}
 		}
 
 		if a.parentSessionID != "" {

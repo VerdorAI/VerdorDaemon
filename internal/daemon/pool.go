@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -647,6 +648,7 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 		}
 
 		pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm, rec.SubSessionDepth)
+		savedMode := contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions)
 		hSess, err = p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
 			SessionID:              rec.SessionID,
 			ProjectID:              rec.ProjectID,
@@ -657,6 +659,7 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 			ModelProvider:          rec.ModelProvider,
 			ModelID:                rec.ModelID,
 			Instruction:            rec.Instruction,
+			HarnessOptions:         contracts.HarnessOptionsForPermissionMode(savedMode),
 			RegisteredReposSummary: reposSummary,
 			SandboxAllowedPaths:    sandboxPaths,
 			PluginTools:            pluginTools,
@@ -673,7 +676,11 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 		}
 		if cfgSess, ok := hSess.(contracts.ConfigOptionsSession); ok {
 			if liveOpts := cfgSess.ConfigOptions(); len(liveOpts) > 0 {
-				rec.ConfigOptions = liveOpts
+				if savedMode != "" {
+					rec.ConfigOptions = contracts.EnsureYOLOPermissionModeOption(liveOpts, savedMode)
+				} else {
+					rec.ConfigOptions = liveOpts
+				}
 				if p.store != nil {
 					_ = p.store.UpdateSessionMeta(ctx, rec)
 				}
@@ -720,6 +727,7 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 		OnSubSessionApprovalRequested: p.pushLiveFrameToParent,
 		OnSubSessionApprovalResolved:  p.pushLiveFrameToParent,
 		OnInterruptCleanupApprovals:   p.cancelSessionMemoryApprovalWaiters,
+		OnReopenHarness:               p.reopenSessionHarness,
 		DaemonEpoch:                   p.daemonEpoch,
 		HeartbeatInterval:             p.heartbeatInterval,
 		SubscriberBufSize:             p.subscriberBufSize,
@@ -727,6 +735,77 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 	p.actors[sessionID] = actor
 	p.mu.Unlock()
 	return actor, nil
+}
+
+// reopenSessionHarness 在不更换顶层 SessionID 与 ExternalSessionID 的前提下，
+// 按新的权限/配置选项重建该会话的底层 HarnessSession（绝不在持锁状态下调用 OpenSession）。
+func (p *DaemonCorePool) reopenSessionHarness(
+	ctx context.Context,
+	rec contracts.SessionRecord,
+	extraHarnessOpts map[string]string,
+) (contracts.HarnessSession, error) {
+	if p.harnesses == nil {
+		return nil, fmt.Errorf("%w: harness manager is not configured", contracts.ErrPreconditionFailed)
+	}
+	pm := p.projectManager()
+	var (
+		reposSummary  string
+		sandboxPaths  []string
+		projectionDir string
+	)
+	if pm != nil {
+		if rec.ProjectID != "" {
+			if details, derr := pm.GetProject(ctx, rec.ProjectID); derr == nil && details != nil {
+				if details.Project != nil {
+					projectionDir = details.Project.ProjectionDir
+				}
+				sandboxPaths = collectSandboxAllowedPaths(details)
+			}
+		}
+		reposSummary, _ = pm.BuildRegisteredReposSummary(ctx)
+	}
+
+	p.prepareSessionSkills(ctx, rec.SessionID, rec.ProjectID, rec.WorkspaceRoot, projectionDir)
+	isolationMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind)
+	mcpSpec, err := p.issueMCPBridgeForSession(rec.SessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	mergedOpts := contracts.HarnessOptionsForPermissionMode(
+		contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions),
+	)
+	if mergedOpts == nil && len(extraHarnessOpts) > 0 {
+		mergedOpts = make(map[string]string, len(extraHarnessOpts))
+	}
+	for k, v := range extraHarnessOpts {
+		mergedOpts[k] = v
+	}
+
+	pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm, rec.SubSessionDepth)
+	hSess, err := p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
+		SessionID:              rec.SessionID,
+		ProjectID:              rec.ProjectID,
+		WorkspaceRoot:          rec.WorkspaceRoot,
+		EffectiveCWD:           rec.EffectiveCWD,
+		HarnessKind:            rec.HarnessKind,
+		ExternalSessionID:      rec.ExternalSessionID,
+		ModelProvider:          rec.ModelProvider,
+		ModelID:                rec.ModelID,
+		Instruction:            rec.Instruction,
+		HarnessOptions:         mergedOpts,
+		RegisteredReposSummary: reposSummary,
+		SandboxAllowedPaths:    sandboxPaths,
+		PluginTools:            pluginTools,
+		PluginRuntime:          pluginRT,
+		IsolationMode:          isolationMode,
+		MCPBridge:              mcpSpec,
+	})
+	if err != nil {
+		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)
+		return nil, err
+	}
+	return hSess, nil
 }
 
 func (p *DaemonCorePool) revokeMCPBridgeTokenIfMatch(sessionID string, spec *contracts.MCPBridgeSpec) {

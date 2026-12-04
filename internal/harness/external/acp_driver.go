@@ -104,24 +104,36 @@ func (d *ACPDriver) Open(
 		opts.SandboxAllowedPaths,
 	)
 
+	rawMode := firstNonEmpty(
+		optionValue(opts.HarnessOptions, "mode"),
+		optionValue(opts.HarnessOptions, "permission_mode"),
+		configPermissionMode(cfg),
+	)
+	autoApprove := isTruthyOption(firstNonEmpty(
+		optionValue(opts.HarnessOptions, "dangerously_skip_permissions"),
+		configOption(cfg, "dangerously_skip_permissions"),
+	)) || contracts.IsYOLOPermissionMode(rawMode)
+
 	launchCfg := ACPLaunchConfig{
-		Kind:                corev1.HarnessKind_HARNESS_KIND_ACP,
-		Command:             binPath,
-		Args:                args,
-		Env:                 env,
-		SessionID:           opts.SessionID,
-		WorkspaceRoot:       opts.WorkspaceRoot,
-		EffectiveCWD:        opts.EffectiveCWD,
-		ExternalSessionID:   opts.ExternalSessionID,
-		Label:               "acp",
-		Protocol:            "acp",
-		Mode:                firstNonEmpty(optionValue(opts.HarnessOptions, "mode"), configPermissionMode(cfg)),
-		Model:               firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
-		Effort:              firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")),
-		AdditionalDirs:      addDirs,
-		SandboxAllowedPaths: opts.SandboxAllowedPaths,
-		SystemPrompt:        composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
-		MCPBridge:           opts.MCPBridge,
+		Kind:                   corev1.HarnessKind_HARNESS_KIND_ACP,
+		Command:                binPath,
+		Args:                   args,
+		Env:                    env,
+		SessionID:              opts.SessionID,
+		WorkspaceRoot:          opts.WorkspaceRoot,
+		EffectiveCWD:           opts.EffectiveCWD,
+		ExternalSessionID:      opts.ExternalSessionID,
+		Label:                  "acp",
+		Protocol:               "acp",
+		Mode:                   rawMode,
+		Model:                  firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
+		Effort:                 firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")),
+		AdditionalDirs:         addDirs,
+		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
+		SystemPrompt:           composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
+		MCPBridge:              opts.MCPBridge,
+		AutoApprovePermissions: autoApprove,
+		RestartOnModeSwitch:    true,
 	}
 	return OpenACPSession(ctx, launchCfg, deps)
 }

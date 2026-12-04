@@ -145,9 +145,11 @@ func (w *rootedKqueue) open(dir, name string, directory bool) (*os.File, error) 
 	}
 
 	id := uint64(file.Fd())
+	// 不订阅 NOTE_ATTRIB：在 macOS APFS 上，即便只读执行 `git --no-optional-locks status`
+	// 仍会稳定触发 `.git/index` 的 NOTE_ATTRIB（0x8），导致只读状态查询与前端刷新形成自激死循环。
 	event := unix.Kevent_t{
 		Ident: id, Filter: unix.EVFILT_VNODE, Flags: unix.EV_ADD | unix.EV_CLEAR,
-		Fflags: unix.NOTE_WRITE | unix.NOTE_ATTRIB | unix.NOTE_DELETE | unix.NOTE_RENAME | unix.NOTE_REVOKE,
+		Fflags: unix.NOTE_WRITE | unix.NOTE_DELETE | unix.NOTE_RENAME | unix.NOTE_REVOKE,
 	}
 	if _, err := unix.Kevent(w.queue, []unix.Kevent_t{event}, nil, nil); err != nil {
 		file.Close()

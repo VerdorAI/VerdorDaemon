@@ -29,6 +29,15 @@ func (s *SessionServer) CreateSession(ctx context.Context, req *corev1.CreateSes
 	return s.pool.CreateSession(ctx, req)
 }
 
+// CreateSessionStream 以服务端流式响应逐步推送会话初始化各阶段状态，完成后下发就绪摘要或授权引导事件，
+// 委托给 [DaemonCorePool.CreateSessionStream]。
+func (s *SessionServer) CreateSessionStream(req *corev1.CreateSessionRequest, stream corev1.SessionService_CreateSessionStreamServer) error {
+	if s.pool == nil {
+		return status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.CreateSessionStream(req, stream)
+}
+
 // ListSessions 分页列举已持久化会话，委托给 [DaemonCorePool.ListSessions]。
 func (s *SessionServer) ListSessions(ctx context.Context, req *corev1.ListSessionsRequest) (*corev1.ListSessionsResponse, error) {
 	if s.pool == nil {

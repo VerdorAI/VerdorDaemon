@@ -31,6 +31,7 @@ type SessionActorConfig struct {
 	OnSubSessionApprovalRequested func(parentSessionID string, frame *corev1.SessionServerFrame)                                                              // 子会话产生新审批时向直属父会话活流实时推送帧的回调
 	OnSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)                                                              // 子会话审批结束时向直属父会话活流实时推送消卡帧的回调
 	OnInterruptCleanupApprovals   func(sessionID, reason string)                                                                                              // 会话中止时唤醒并清理池级内存工具审批等待器的回调
+	OnReopenHarness               func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, error)     // 在不更换顶层 SessionID 的前提下重建底层 HarnessSession（用于 YOLO/权限模式安全边界重启）
 	DaemonEpoch                   string                                                                                                                      // 当前守护进程启动纪元标识
 	HeartbeatInterval             time.Duration                                                                                                               // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
 	SubscriberBufSize             int                                                                                                                         // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
@@ -62,10 +63,15 @@ type SessionActor struct {
 	onSubSessionApprovalRequested func(parentSessionID string, frame *corev1.SessionServerFrame)
 	onSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)
 	onInterruptCleanupApprovals   func(sessionID, reason string)
-	harness                       contracts.HarnessSession                                                                                           // 底层执行引擎会话驱动
+	onReopenHarness               func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, error)
+	harness                       contracts.HarnessSession                                                                                           // 底层执行引擎会话驱动（由主循环写入，经 metaMu 同步供 Close 读取）
 
 	session               contracts.SessionRecord       // 当前会话元数据与累计使用量状态（仅由 Actor 主循环 goroutine 独占读写）
 	initialSkillsInjected bool                          // 标记无虚拟项目会话是否已完成首轮 Skill 索引提示（仅由 Actor 主循环读写）
+	harnessGen            uint64                        // 底层 HarnessSession 代次号，用于隔离热重启时旧连接吐出的残留事件
+	activeToolCalls       map[string]struct{}           // 当前轮次在途执行中的工具调用 ID 集合（用于权限切模式安全边界判定）
+	harnessApprovalIDs    map[string]struct{}           // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
+	pendingModeSwitch     *pendingPermissionModeSwitch  // 待在工具完成安全边界触发的权限模式重启续跑任务
 	idemp                 *idempotencyTable             // 最近客户端指令的幂等确认表（仅由 Actor 主循环读写）
 	ring                  *frameRing                    // 近期有序输出帧环形缓存（仅由 Actor 主循环读写）
 	subs                  map[uint64]*sessionSubscriber // 当前活跃的流订阅者集合（仅由 Actor 主循环读写）
@@ -90,10 +96,15 @@ type SessionActor struct {
 	liveFrameCh           chan *corev1.SessionServerFrame   // 实时镜像帧直推通道（用于父会话活流接收直属子审批事件，不修改父 LatestSeq）
 	attachCh              chan attachRequest                // 订阅附着请求通道
 	detachCh              chan detachRequest                // 订阅注销通知通道
-	harnessEvents         chan contracts.CanonicalEvent     // 桥接自 Harness 的规范事件通道
+	harnessEvents         chan harnessEventEnvelope         // 桥接自 Harness 的带代次规范事件通道
 	stopCh                chan struct{}                     // 触发 Actor 主循环退出的停止信号
 	doneCh                chan struct{}                     // Actor 主循环彻底退出后的完成信号
 	stopOnce              sync.Once                         // 保证 stopCh 仅关闭一次
+}
+
+type harnessEventEnvelope struct {
+	gen uint64
+	ev  contracts.CanonicalEvent
 }
 
 type subSessionStateSyncReq struct {
@@ -171,8 +182,11 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onSubSessionApprovalRequested: cfg.OnSubSessionApprovalRequested,
 		onSubSessionApprovalResolved:  cfg.OnSubSessionApprovalResolved,
 		onInterruptCleanupApprovals:   cfg.OnInterruptCleanupApprovals,
+		onReopenHarness:               cfg.OnReopenHarness,
 		harness:                       cfg.Harness,
 		session:                       rec,
+		activeToolCalls:               make(map[string]struct{}),
+		harnessApprovalIDs:            make(map[string]struct{}),
 		projectID:                     rec.ProjectID,
 		workspaceRoot:                 rec.WorkspaceRoot,
 		projectionDir:                 projDir,
@@ -190,16 +204,29 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		liveFrameCh:                   make(chan *corev1.SessionServerFrame, 64),
 		attachCh:                      make(chan attachRequest, 32),
 		detachCh:                      make(chan detachRequest, 32),
-		harnessEvents:                 make(chan contracts.CanonicalEvent, 256),
+		harnessEvents:                 make(chan harnessEventEnvelope, 256),
 		stopCh:                        make(chan struct{}),
 		doneCh:                        make(chan struct{}),
 	}
 
 	if cfg.Harness != nil && cfg.Harness.Events() != nil {
-		go actor.pumpHarnessEvents(cfg.Harness.Events())
+		go actor.pumpHarnessEvents(actor.harnessGen, cfg.Harness.Events())
 	}
 	go actor.loop()
 	return actor
+}
+
+func (a *SessionActor) setHarness(h contracts.HarnessSession) {
+	a.metaMu.Lock()
+	a.harness = h
+	a.metaMu.Unlock()
+}
+
+func (a *SessionActor) currentHarness() contracts.HarnessSession {
+	a.metaMu.RLock()
+	h := a.harness
+	a.metaMu.RUnlock()
+	return h
 }
 
 // Close 幂等地停止 Actor 主循环、释放所有活跃 WatchSession 订阅流，并关闭底层 HarnessSession。
@@ -213,8 +240,8 @@ func (a *SessionActor) Close(ctx context.Context) error {
 	case <-a.doneCh:
 	case <-ctx.Done():
 	}
-	if a.harness != nil {
-		return a.harness.Close(ctx)
+	if h := a.currentHarness(); h != nil {
+		return h.Close(ctx)
 	}
 	return nil
 }
@@ -544,7 +571,7 @@ func (a *SessionActor) drainTopologyUpdates() []string {
 	return out
 }
 
-func (a *SessionActor) pumpHarnessEvents(src <-chan contracts.CanonicalEvent) {
+func (a *SessionActor) pumpHarnessEvents(gen uint64, src <-chan contracts.CanonicalEvent) {
 	for {
 		select {
 		case <-a.stopCh:
@@ -554,7 +581,7 @@ func (a *SessionActor) pumpHarnessEvents(src <-chan contracts.CanonicalEvent) {
 				return
 			}
 			select {
-			case a.harnessEvents <- ev:
+			case a.harnessEvents <- harnessEventEnvelope{gen: gen, ev: ev}:
 			case <-a.stopCh:
 				return
 			}
@@ -587,8 +614,10 @@ func (a *SessionActor) loop() {
 			}
 		case frame := <-a.liveFrameCh:
 			a.fanoutLiveFrame(frame)
-		case ev := <-a.harnessEvents:
-			a.handleHarnessEvent(ev)
+		case env := <-a.harnessEvents:
+			if env.gen == a.harnessGen {
+				a.handleHarnessEvent(env.ev)
+			}
 		case req := <-a.attachCh:
 			req.respCh <- a.handleAttach(req)
 		case d := <-a.detachCh:

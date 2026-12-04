@@ -61,6 +61,13 @@ func (h *acpClientHandler) RequestPermission(ctx context.Context, req acp.Reques
 			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
 		}, nil
 	}
+	autoApprove := h.sess.autoApprovePermissions
+	if autoApprove {
+		h.sess.mu.Unlock()
+		return acp.RequestPermissionResponse{
+			Outcome: mapApprovalDecisionToACP(corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS, req.Options),
+		}, nil
+	}
 	h.sess.pendingApprovals[approvalID] = pending
 	h.sess.mu.Unlock()
 

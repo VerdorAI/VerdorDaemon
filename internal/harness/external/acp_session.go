@@ -42,8 +42,10 @@ type acpSession struct {
 	effectiveCWD      string                      // 子进程运行目录绝对路径（虚拟项目下固定为 p/<hash>/）
 	allowedPaths      []string                    // 文件读写沙盒放行根路径集合（含 effectiveCWD、活跃挂载目标与 GitCommonDir）
 	externalSessionID string                      // 代理侧返回的会话 ID（受 mu 保护）
-	caps              *corev1.HarnessCapabilities // 协议握手后确认的能力位图
-	supportsClose     bool                        // 代理是否在能力协商中声明支持 session/close
+	caps                   *corev1.HarnessCapabilities // 协议握手后确认的能力位图
+	supportsClose          bool                        // 代理是否在能力协商中声明支持 session/close
+	autoApprovePermissions bool                        // 启动时是否开启 YOLO 全自动免审批模式
+	restartOnModeSwitch    bool                        // 切入/切出 YOLO 或不可热切权限模式时是否要求通过安全边界重启同会话生效
 
 	proc      *supervisor.ManagedProcess // 受监管的子进程组句柄
 	stdinW    *os.File                   // 写入子进程标准输入的管道文件句柄
@@ -56,6 +58,8 @@ type acpSession struct {
 	mu               sync.Mutex                    // 保护活跃回合、工具追踪、审批表、配置项快照与关闭状态标记
 	activeTurn       *activeTurnState              // 当前正在执行的活跃回合状态；空闲时为 nil
 	configOptions    []*corev1.SessionConfigOption // 会话握手及运行中最新水合的动态配置项列表
+	availableModes   []acp.SessionMode             // 握手阶段 ACP 返回的可用模式集合
+	currentMode      string                        // 当前 ACP 会话模式标识
 	toolCalls        map[string]*trackedToolCall   // 按工具调用 ID 追踪中的工具元数据
 	pendingApprovals map[string]*pendingApproval // 等待用户裁决的阻塞权限请求映射表
 	closing          bool                        // 标记 Close 已被调用并进入收尾阶段
@@ -97,9 +101,40 @@ func (s *acpSession) ConfigOptions() []*corev1.SessionConfigOption {
 	return contracts.CloneSessionConfigOptions(s.configOptions)
 }
 
+func (s *acpSession) hasAvailableMode(mode string) bool {
+	trimmed := strings.TrimSpace(mode)
+	if trimmed == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.availableModes {
+		if strings.EqualFold(string(m.Id), trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *acpSession) setConfigOptions(raw []acp.SessionConfigOption) []*corev1.SessionConfigOption {
 	converted := acpConfigOptionsToProto(raw)
 	s.mu.Lock()
+	// 仅在代理原样提供了 mode 配置项时补充 YOLO 候选值（不改变 configOptions 长度）；
+	// 或在代理未提供 mode 配置项但处于 YOLO 启动态时保留当前权限状态。
+	hasModeOpt := false
+	for _, opt := range converted {
+		if opt != nil && contracts.IsPermissionModeOption(opt, opt.GetId()) {
+			hasModeOpt = true
+			break
+		}
+	}
+	if hasModeOpt {
+		preferred := ""
+		if s.autoApprovePermissions {
+			preferred = contracts.DefaultYOLOModeValue
+		}
+		converted = contracts.EnsureYOLOPermissionModeOption(converted, preferred)
+	}
 	s.configOptions = converted
 	cloned := contracts.CloneSessionConfigOptions(s.configOptions)
 	s.mu.Unlock()
@@ -128,6 +163,24 @@ func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string
 			break
 		}
 	}
+
+	isModeOpt := contracts.IsPermissionModeOption(matched, trimmedID)
+	if isModeOpt && !isBool {
+		trimmedVal := strings.TrimSpace(value)
+		if trimmedVal == "" {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("%w: config option value is required for %q", contracts.ErrInvalidArgument, trimmedID)
+		}
+		targetYOLO := contracts.IsYOLOPermissionMode(trimmedVal)
+		currentlyYOLO := s.autoApprovePermissions
+		// 切入或切出 YOLO，或者代理未原生声明该权限项/选项时，交由 SessionActor 走安全边界重启同会话生效。
+		if (s.restartOnModeSwitch && (targetYOLO || currentlyYOLO)) || matched == nil ||
+			(len(matched.GetChoices()) > 0 && !hasConfigChoiceValue(matched.GetChoices(), trimmedVal)) {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("%w: mode %q requires session restart", contracts.ErrModeSwitchRequiresRestart, trimmedVal)
+		}
+	}
+
 	if len(s.configOptions) > 0 && matched == nil {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("%w: config option %q not found in session", contracts.ErrNotFound, trimmedID)
@@ -177,6 +230,9 @@ func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string
 
 	resp, err := s.conn.SetSessionConfigOption(ctx, req)
 	if err != nil {
+		if isModeOpt {
+			return nil, fmt.Errorf("%w: acp session/set_config_option(%s): %v", contracts.ErrModeSwitchRequiresRestart, trimmedID, err)
+		}
 		return nil, fmt.Errorf("acp session/set_config_option(%s): %w", trimmedID, err)
 	}
 

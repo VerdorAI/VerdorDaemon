@@ -19,12 +19,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	SessionService_CreateSession_FullMethodName      = "/verdor.core.v1.SessionService/CreateSession"
-	SessionService_ListSessions_FullMethodName       = "/verdor.core.v1.SessionService/ListSessions"
-	SessionService_GetSessionSnapshot_FullMethodName = "/verdor.core.v1.SessionService/GetSessionSnapshot"
-	SessionService_DeleteSession_FullMethodName      = "/verdor.core.v1.SessionService/DeleteSession"
-	SessionService_WatchSession_FullMethodName       = "/verdor.core.v1.SessionService/WatchSession"
-	SessionService_SendSessionCommand_FullMethodName = "/verdor.core.v1.SessionService/SendSessionCommand"
+	SessionService_CreateSession_FullMethodName       = "/verdor.core.v1.SessionService/CreateSession"
+	SessionService_CreateSessionStream_FullMethodName = "/verdor.core.v1.SessionService/CreateSessionStream"
+	SessionService_ListSessions_FullMethodName        = "/verdor.core.v1.SessionService/ListSessions"
+	SessionService_GetSessionSnapshot_FullMethodName  = "/verdor.core.v1.SessionService/GetSessionSnapshot"
+	SessionService_DeleteSession_FullMethodName       = "/verdor.core.v1.SessionService/DeleteSession"
+	SessionService_WatchSession_FullMethodName        = "/verdor.core.v1.SessionService/WatchSession"
+	SessionService_SendSessionCommand_FullMethodName  = "/verdor.core.v1.SessionService/SendSessionCommand"
 )
 
 // SessionServiceClient is the client API for SessionService service.
@@ -33,7 +34,12 @@ const (
 //
 // SessionService manages session lifecycle, snapshot hydration, event streaming and commands.
 type SessionServiceClient interface {
+	// buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
 	CreateSession(ctx context.Context, in *CreateSessionRequest, opts ...grpc.CallOption) (*CreateSessionResponse, error)
+	// buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+	CreateSessionStream(ctx context.Context, in *CreateSessionRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[CreateSessionStreamFrame], error)
 	ListSessions(ctx context.Context, in *ListSessionsRequest, opts ...grpc.CallOption) (*ListSessionsResponse, error)
 	GetSessionSnapshot(ctx context.Context, in *GetSessionSnapshotRequest, opts ...grpc.CallOption) (*GetSessionSnapshotResponse, error)
 	DeleteSession(ctx context.Context, in *DeleteSessionRequest, opts ...grpc.CallOption) (*DeleteSessionResponse, error)
@@ -59,6 +65,25 @@ func (c *sessionServiceClient) CreateSession(ctx context.Context, in *CreateSess
 	}
 	return out, nil
 }
+
+func (c *sessionServiceClient) CreateSessionStream(ctx context.Context, in *CreateSessionRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[CreateSessionStreamFrame], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &SessionService_ServiceDesc.Streams[0], SessionService_CreateSessionStream_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[CreateSessionRequest, CreateSessionStreamFrame]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type SessionService_CreateSessionStreamClient = grpc.ServerStreamingClient[CreateSessionStreamFrame]
 
 func (c *sessionServiceClient) ListSessions(ctx context.Context, in *ListSessionsRequest, opts ...grpc.CallOption) (*ListSessionsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -92,7 +117,7 @@ func (c *sessionServiceClient) DeleteSession(ctx context.Context, in *DeleteSess
 
 func (c *sessionServiceClient) WatchSession(ctx context.Context, in *WatchSessionRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SessionServerFrame], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &SessionService_ServiceDesc.Streams[0], SessionService_WatchSession_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &SessionService_ServiceDesc.Streams[1], SessionService_WatchSession_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +150,12 @@ func (c *sessionServiceClient) SendSessionCommand(ctx context.Context, in *SendS
 //
 // SessionService manages session lifecycle, snapshot hydration, event streaming and commands.
 type SessionServiceServer interface {
+	// buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
 	CreateSession(context.Context, *CreateSessionRequest) (*CreateSessionResponse, error)
+	// buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+	// buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+	CreateSessionStream(*CreateSessionRequest, grpc.ServerStreamingServer[CreateSessionStreamFrame]) error
 	ListSessions(context.Context, *ListSessionsRequest) (*ListSessionsResponse, error)
 	GetSessionSnapshot(context.Context, *GetSessionSnapshotRequest) (*GetSessionSnapshotResponse, error)
 	DeleteSession(context.Context, *DeleteSessionRequest) (*DeleteSessionResponse, error)
@@ -144,6 +174,9 @@ type UnimplementedSessionServiceServer struct{}
 
 func (UnimplementedSessionServiceServer) CreateSession(context.Context, *CreateSessionRequest) (*CreateSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateSession not implemented")
+}
+func (UnimplementedSessionServiceServer) CreateSessionStream(*CreateSessionRequest, grpc.ServerStreamingServer[CreateSessionStreamFrame]) error {
+	return status.Error(codes.Unimplemented, "method CreateSessionStream not implemented")
 }
 func (UnimplementedSessionServiceServer) ListSessions(context.Context, *ListSessionsRequest) (*ListSessionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListSessions not implemented")
@@ -198,6 +231,17 @@ func _SessionService_CreateSession_Handler(srv interface{}, ctx context.Context,
 	}
 	return interceptor(ctx, in, info, handler)
 }
+
+func _SessionService_CreateSessionStream_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(CreateSessionRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(SessionServiceServer).CreateSessionStream(m, &grpc.GenericServerStream[CreateSessionRequest, CreateSessionStreamFrame]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type SessionService_CreateSessionStreamServer = grpc.ServerStreamingServer[CreateSessionStreamFrame]
 
 func _SessionService_ListSessions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListSessionsRequest)
@@ -311,6 +355,11 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		},
 	},
 	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "CreateSessionStream",
+			Handler:       _SessionService_CreateSessionStream_Handler,
+			ServerStreams: true,
+		},
 		{
 			StreamName:    "WatchSession",
 			Handler:       _SessionService_WatchSession_Handler,

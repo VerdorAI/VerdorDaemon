@@ -13,8 +13,9 @@ var (
 	ErrAlreadyResolved    = errors.New("approval already resolved")                    // 工具审批请求已被其他客户端率先裁决。
 	ErrConfigInvalid      = errors.New("configuration is invalid")                     // 配置文件结构、键名风格、权限或安全策略不合法。
 	ErrInstructionLoad    = errors.New("failed to load global instruction")            // 加载全局指令文件失败（含符号链接失效或非 UTF-8 内容）。
-	ErrSocketPathTooLong  = errors.New("unix socket path exceeds platform byte limit") // Unix 域套接字路径或其临时接管路径超出平台字节上限。
-	ErrDaemonLocked       = errors.New("another daemon instance holds the host lock")  // 另一个守护进程实例当前持有宿主机互斥锁。
+	ErrSocketPathTooLong         = errors.New("unix socket path exceeds platform byte limit") // Unix 域套接字路径或其临时接管路径超出平台字节上限。
+	ErrDaemonLocked              = errors.New("another daemon instance holds the host lock")  // 另一个守护进程实例当前持有宿主机互斥锁。
+	ErrModeSwitchRequiresRestart = errors.New("permission mode switch requires harness restart") // 底层执行引擎不支持对话途中热切该权限模式，需经安全边界重启同会话生效。
 )
 
 // 标准 gRPC 入站元数据键名，遵循设计规范中的客户端鉴权与身份透传约定。

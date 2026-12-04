@@ -123,6 +123,48 @@ func TestWatchWorkspaceDirsLimitAndClose(t *testing.T) {
 	}
 }
 
+func TestWatchWorkspaceDirsIgnoresReadOnlyGitStatus(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager()
+	t.Cleanup(func() { _ = m.Close() })
+
+	root := initTempGitRepo(t)
+	notices := make(chan *corev1.WorkspaceFsChangedNotice, 16)
+	m.SetNoticePublisher(func(notice *corev1.WorkspaceFsChangedNotice) { notices <- notice })
+	if _, err := m.WatchWorkspaceDirs(ctx, root, []string{"."}, true); err != nil {
+		t.Fatalf("watch setup: %v", err)
+	}
+
+	// 反复执行只读 Git 状态、目录列举与 Worktree 查询，不得触发任何文件系统变更通知。
+	for range 3 {
+		if _, err := m.GitStatus(ctx, root); err != nil {
+			t.Fatalf("GitStatus: %v", err)
+		}
+		if _, err := m.ListDirectory(ctx, root, "", true); err != nil {
+			t.Fatalf("ListDirectory: %v", err)
+		}
+		if _, err := m.IsDirty(ctx, root); err != nil {
+			t.Fatalf("IsDirty: %v", err)
+		}
+		if _, err := m.ListWorktrees(ctx, root); err != nil {
+			t.Fatalf("ListWorktrees: %v", err)
+		}
+	}
+
+	select {
+	case notice := <-notices:
+		t.Fatalf("read-only git/list queries unexpectedly triggered workspace notice: %v", notice)
+	case <-time.After(400 * time.Millisecond):
+	}
+
+	// 真实写入文件后仍应正常推送通知。
+	writeFixture(t, root, "real-change.txt", []byte("modified"))
+	notice := nextWorkspaceNotice(t, notices)
+	if !slices.Equal(notice.GetChangedDirs(), []string{"."}) {
+		t.Fatalf("expected root dir notice after real write, got: %v", notice)
+	}
+}
+
 func nextWorkspaceNotice(t *testing.T, notices <-chan *corev1.WorkspaceFsChangedNotice) *corev1.WorkspaceFsChangedNotice {
 	t.Helper()
 	select {

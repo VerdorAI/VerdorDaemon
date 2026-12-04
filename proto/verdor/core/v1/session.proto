@@ -9,7 +9,12 @@ option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1"
 
 // SessionService manages session lifecycle, snapshot hydration, event streaming and commands.
 service SessionService {
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
   rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc CreateSessionStream(CreateSessionRequest) returns (stream CreateSessionStreamFrame);
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
   rpc GetSessionSnapshot(GetSessionSnapshotRequest) returns (GetSessionSnapshotResponse);
   rpc DeleteSession(DeleteSessionRequest) returns (DeleteSessionResponse);
@@ -129,6 +134,43 @@ message CreateSessionRequest {
 
 message CreateSessionResponse {
   SessionSummary session = 1;
+}
+
+enum BootstrapStepStatus {
+  BOOTSTRAP_STEP_STATUS_UNSPECIFIED = 0;
+  BOOTSTRAP_STEP_STATUS_RUNNING = 1;
+  BOOTSTRAP_STEP_STATUS_COMPLETED = 2;
+  BOOTSTRAP_STEP_STATUS_SKIPPED = 3;
+  BOOTSTRAP_STEP_STATUS_FAILED = 4;
+}
+
+message BootstrapStepEvent {
+  string phase = 1;
+  BootstrapStepStatus status = 2;
+  string target = 3;
+  string detail = 4;
+  uint64 duration_ms = 5;
+  string error_message = 6;
+}
+
+message BootstrapAuthRequiredEvent {
+  string provider_id = 1;
+  string provider_name = 2;
+  string reason = 3;
+  string auth_url = 4;
+  string failed_phase = 5;
+}
+
+message BootstrapReadyEvent {
+  SessionSummary session = 1;
+}
+
+message CreateSessionStreamFrame {
+  oneof event {
+    BootstrapStepEvent step = 10;
+    BootstrapAuthRequiredEvent auth_required = 11;
+    BootstrapReadyEvent ready = 12;
+  }
 }
 
 message ListSessionsRequest {

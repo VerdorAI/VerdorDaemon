@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -29,8 +30,141 @@ import (
 // 当 req 为 nil 时返回 [codes.InvalidArgument]；当请求自动创建 Worktree 而工作区管理器未配置时返回
 // [codes.FailedPrecondition]；若池已关闭则返回 [codes.Unavailable] 并回滚关闭新建的 Actor。
 func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSessionRequest) (*corev1.CreateSessionResponse, error) {
+	summary, err := p.createSessionWithObserver(ctx, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &corev1.CreateSessionResponse{Session: summary}, nil
+}
+
+// CreateSessionStream 与 [DaemonCorePool.CreateSession] 共用同一套建会核心管线，
+// 并在各真实执行阶段即时向流推送 [corev1.BootstrapStepEvent]；遇外部引擎鉴权失败时清理未落库资源、
+// 下发 [corev1.BootstrapAuthRequiredEvent] 并正常结束流；成功后下发 `ready` 阶段及 [corev1.BootstrapReadyEvent]。
+func (p *DaemonCorePool) CreateSessionStream(req *corev1.CreateSessionRequest, stream corev1.SessionService_CreateSessionStreamServer) error {
+	if stream == nil {
+		return status.Error(codes.InvalidArgument, "stream is required")
+	}
+	obs := newStreamBootstrapObserver(stream)
+	if _, err := p.createSessionWithObserver(stream.Context(), req, obs); err != nil {
+		return err
+	}
+	return obs.sendErr()
+}
+
+type createSessionObserver interface {
+	onStep(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64)
+	onAuthRequired(ev *corev1.BootstrapAuthRequiredEvent)
+	onReady(summary *corev1.SessionSummary)
+	sendErr() error
+}
+
+type streamBootstrapObserver struct {
+	mu     sync.Mutex
+	stream corev1.SessionService_CreateSessionStreamServer
+	err    error
+}
+
+func newStreamBootstrapObserver(stream corev1.SessionService_CreateSessionStreamServer) *streamBootstrapObserver {
+	return &streamBootstrapObserver{stream: stream}
+}
+
+func (o *streamBootstrapObserver) send(frame *corev1.CreateSessionStreamFrame) {
+	if o == nil || o.stream == nil || frame == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.err != nil {
+		return
+	}
+	if ctxErr := o.stream.Context().Err(); ctxErr != nil {
+		o.err = mapDomainError(ctxErr)
+		return
+	}
+	if err := o.stream.Send(frame); err != nil {
+		o.err = err
+	}
+}
+
+func (o *streamBootstrapObserver) onStep(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64) {
+	o.send(&corev1.CreateSessionStreamFrame{
+		Event: &corev1.CreateSessionStreamFrame_Step{
+			Step: &corev1.BootstrapStepEvent{
+				Phase:        phase,
+				Status:       stepStatus,
+				Target:       target,
+				Detail:       detail,
+				DurationMs:   durationMs,
+				ErrorMessage: errMsg,
+			},
+		},
+	})
+}
+
+func (o *streamBootstrapObserver) onAuthRequired(ev *corev1.BootstrapAuthRequiredEvent) {
+	if ev == nil {
+		return
+	}
+	o.send(&corev1.CreateSessionStreamFrame{
+		Event: &corev1.CreateSessionStreamFrame_AuthRequired{
+			AuthRequired: ev,
+		},
+	})
+}
+
+func (o *streamBootstrapObserver) onReady(summary *corev1.SessionSummary) {
+	o.send(&corev1.CreateSessionStreamFrame{
+		Event: &corev1.CreateSessionStreamFrame_Ready{
+			Ready: &corev1.BootstrapReadyEvent{
+				Session: summary,
+			},
+		},
+	})
+}
+
+func (o *streamBootstrapObserver) sendErr() error {
+	if o == nil {
+		return nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.err
+}
+
+type resolvedWorkspaceContext struct {
+	projectID     string
+	projectionDir string
+	projDetails   *contracts.ProjectDetails
+	ownedProjID   string // 本次新建的临时项目或子会话项目 ID，失败/取消时须回滚清理
+	wsRoot        string
+	effectiveCWD   string
+	wtPath         string
+	wtBranch       string
+	reposSummary   string
+	sandboxPaths   []string
+}
+
+func (p *DaemonCorePool) createSessionWithObserver(
+	ctx context.Context,
+	req *corev1.CreateSessionRequest,
+	observer createSessionObserver,
+) (*corev1.SessionSummary, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, mapDomainError(ctxErr)
+	}
+
+	bootstrapStart := time.Now()
+	emitStep := func(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64) {
+		if observer == nil {
+			return
+		}
+		observer.onStep(phase, stepStatus, target, detail, errMsg, durationMs)
 	}
 
 	harnessKind := req.GetHarnessKind()
@@ -45,7 +179,6 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		parentRec        *contracts.SessionRecord
 		subDepth         uint32
 		subState         string
-		ownedSubProjID   string
 		releaseChildSlot func()
 	)
 	if parentID != "" {
@@ -78,120 +211,33 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 	}
 
 	pm := p.projectManager()
-	var (
-		projectID     string
-		projectionDir string
-		projDetails   *contracts.ProjectDetails
-		wsRoot        string
-		effectiveCWD  string
-		wtPath        string
-		wtBranch      string
-		reposSummary  string
-		sandboxPaths  []string
-	)
-
-	if pm != nil {
-		reqProjectID := strings.TrimSpace(req.GetProjectId())
-		reqRepoIDs := dedupeNonEmptyStrings(req.GetRepoIds())
-		reqWSRoot := strings.TrimSpace(req.GetWorkspaceRoot())
-
-		if parentID != "" {
-			// 子会话必须拥有独立虚拟项目空间 p/<sub_hash>/，仅允许空（0 挂载沙盒）或指定 repo_ids，
-			// 严禁混传不支持的 project_id 或 workspace_root。
-			if reqProjectID != "" || reqWSRoot != "" {
-				return nil, status.Error(codes.InvalidArgument, "subsession CreateSession does not accept project_id or workspace_root; pass repo_ids or leave empty for a 0-mount isolated project")
-			}
-			details, err := p.createSubSessionProject(ctx, pm, parentRec, sessionID, strings.TrimSpace(req.GetTitle()), reqRepoIDs)
-			if err != nil {
-				return nil, err
-			}
-			projDetails = details
-			if projDetails != nil && projDetails.Project != nil {
-				ownedSubProjID = projDetails.Project.ProjectID
-			}
-		} else {
-			switch {
-			case reqProjectID != "":
-				details, err := pm.GetProject(ctx, reqProjectID)
-				if err != nil {
-					return nil, mapDomainError(err)
-				}
-				projDetails = details
-
-			case len(reqRepoIDs) > 0 || (reqWSRoot == "" && reqProjectID == ""):
-				// 三者全空时创建 0 挂载空沙盒（layout_mode = 'empty'），绝不退回 os.Getwd()。
-				details, err := pm.CreateProject(ctx, strings.TrimSpace(req.GetTitle()), append([]string(nil), reqRepoIDs...))
-				if err != nil {
-					return nil, mapDomainError(err)
-				}
-				projDetails = details
-
-			default:
-				// 旧客户端仅传 workspace_root：先按原规则校验根与 Worktree，再兼容包装为单挂载虚拟项目。
-				resolvedRoot, err := p.resolveLegacyWorkspaceRoot(ctx, reqWSRoot)
-				if err != nil {
-					return nil, err
-				}
-				wtPath, wtBranch, _, err = p.resolveLegacyWorktree(ctx, resolvedRoot, req)
-				if err != nil {
-					return nil, err
-				}
-				details, err := pm.EnsureLegacyWorkspaceProject(ctx, resolvedRoot, wtPath, wtBranch)
-				if err != nil {
-					return nil, mapDomainError(err)
-				}
-				projDetails = details
-			}
-		}
-
-		if projDetails == nil || projDetails.Project == nil {
-			return nil, status.Error(codes.Internal, "project manager returned nil project details")
-		}
-		projectID = projDetails.Project.ProjectID
-		projectionDir = projDetails.Project.ProjectionDir
-		effectiveCWD = projectionDir
-		if primary := primaryActiveMount(projDetails.Mounts); primary != nil {
-			wsRoot = primary.OriginRootPath
-			// 子会话继承父挂载的 Worktree 时绝不将借用的父 Worktree 写入子会话专属的 WorktreePath，
-			// 仅当为子会话独占创建 verdor/sub-* 隔离树时才登记归属，防止删子会话误删父物理目录。
-			if parentID == "" && wtPath == "" && primary.IsWorktree {
-				wtPath = primary.ActiveTargetPath
-				wtBranch = primary.ActiveWorktreeBranch
-			}
-		} else {
-			wsRoot = ""
-		}
-		sandboxPaths = collectSandboxAllowedPaths(projDetails)
-		reposSummary, _ = pm.BuildRegisteredReposSummary(ctx)
-	} else {
-		// 老单测或未启用 ProjectManager 场景：严格保持原单仓逻辑 100% 兼容。
-		rawWS := req.GetWorkspaceRoot()
-		if rawWS == "" && parentRec != nil && parentRec.WorkspaceRoot != "" {
-			rawWS = parentRec.WorkspaceRoot
-		}
-		if rawWS == "" {
-			rawWS, _ = os.Getwd()
-		}
-		resolvedRoot, err := p.resolveLegacyWorkspaceRoot(ctx, rawWS)
-		if err != nil {
-			return nil, err
-		}
-		wsRoot = resolvedRoot
-		effectiveCWD = wsRoot
-		var wtCWD string
-		wtPath, wtBranch, wtCWD, err = p.resolveLegacyWorktree(ctx, wsRoot, req)
-		if err != nil {
-			return nil, err
-		}
-		if wtCWD != "" {
-			effectiveCWD = wtCWD
+	if pm != nil && parentID != "" {
+		// 子会话必须拥有独立虚拟项目空间 p/<sub_hash>/，仅允许空（0 挂载沙盒）或指定 repo_ids，
+		// 严禁混传不支持的 project_id 或 workspace_root。
+		if strings.TrimSpace(req.GetProjectId()) != "" || strings.TrimSpace(req.GetWorkspaceRoot()) != "" {
+			return nil, status.Error(codes.InvalidArgument, "subsession CreateSession does not accept project_id or workspace_root; pass repo_ids or leave empty for a 0-mount isolated project")
 		}
 	}
 
+	wsCtx, err := p.resolveSessionProjectAndWorktree(ctx, pm, req, parentID, parentRec, sessionID, emitStep)
+	if err != nil {
+		return nil, err
+	}
+
+	newCleanupCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	}
 	cleanupOwnedSubProj := func() {
-		if ownedSubProjID != "" && pm != nil {
-			_, _ = pm.DeleteProject(context.Background(), ownedSubProjID, false)
+		if wsCtx.ownedProjID != "" && pm != nil {
+			cCtx, cancel := newCleanupCtx()
+			defer cancel()
+			_, _ = pm.DeleteProject(cCtx, wsCtx.ownedProjID, false)
 		}
+	}
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		cleanupOwnedSubProj()
+		return nil, mapDomainError(ctxErr)
 	}
 
 	var instruction contracts.InstructionSnapshot
@@ -226,10 +272,10 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		switch {
 		case spawnPurpose != "":
 			title = singleLineSummary(spawnPurpose)
-		case projDetails != nil && projDetails.Project != nil && strings.TrimSpace(projDetails.Project.DisplayName) != "":
-			title = strings.TrimSpace(projDetails.Project.DisplayName)
-		case wsRoot != "":
-			title = filepath.Base(wsRoot)
+		case wsCtx.projDetails != nil && wsCtx.projDetails.Project != nil && strings.TrimSpace(wsCtx.projDetails.Project.DisplayName) != "":
+			title = strings.TrimSpace(wsCtx.projDetails.Project.DisplayName)
+		case wsCtx.wsRoot != "":
+			title = filepath.Base(wsCtx.wsRoot)
 		case pm != nil:
 			if parentID != "" {
 				title = "SubSession"
@@ -237,7 +283,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 				title = "New Chat"
 			}
 		default:
-			title = filepath.Base(effectiveCWD)
+			title = filepath.Base(wsCtx.effectiveCWD)
 		}
 	}
 
@@ -247,9 +293,9 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		p.openingSessions = make(map[string]openingSessionContext)
 	}
 	p.openingSessions[sessionID] = openingSessionContext{
-		projectID:       projectID,
-		workspaceRoot:   wsRoot,
-		projectionDir:   projectionDir,
+		projectID:       wsCtx.projectID,
+		workspaceRoot:   wsCtx.wsRoot,
+		projectionDir:   wsCtx.projectionDir,
 		parentSessionID: parentID,
 		subSessionDepth: subDepth,
 	}
@@ -260,36 +306,76 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		p.mu.Unlock()
 	}()
 
-	p.prepareSessionSkills(ctx, sessionID, projectID, wsRoot, projectionDir)
+	var mcpSpec *contracts.MCPBridgeSpec
+	if p.SkillRegistry() != nil || p.MCPBridge() != nil {
+		skillStart := time.Now()
+		emitStep("skill_mcp_prepare", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, "", "", "", 0)
+		skillCount, _ := p.prepareSessionSkillsWithCount(ctx, sessionID, wsCtx.projectID, wsCtx.wsRoot, wsCtx.projectionDir)
+
+		var bridgeErr error
+		mcpSpec, bridgeErr = p.issueMCPBridgeForSession(sessionID)
+		if bridgeErr != nil {
+			cCtx, cancel := newCleanupCtx()
+			p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
+			cancel()
+			cleanupOwnedSubProj()
+			emitStep(
+				"skill_mcp_prepare",
+				corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED,
+				"",
+				"",
+				sanitizeBootstrapText(bridgeErr.Error(), sensitiveBootstrapPaths(wsCtx.projectionDir, wsCtx.wsRoot)...),
+				uint64(time.Since(skillStart).Milliseconds()),
+			)
+			return nil, mapDomainError(bridgeErr)
+		}
+		emitStep(
+			"skill_mcp_prepare",
+			corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED,
+			formatSkillMCPTarget(skillCount, mcpSpec != nil),
+			"",
+			"",
+			uint64(time.Since(skillStart).Milliseconds()),
+		)
+	}
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		cCtx, cancel := newCleanupCtx()
+		p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
+		cancel()
+		cleanupOwnedSubProj()
+		return nil, mapDomainError(ctxErr)
+	}
 
 	var hSess contracts.HarnessSession
 	var caps *corev1.HarnessCapabilities
 	var configOpts []*corev1.SessionConfigOption
 	var extSessionID string
-	var mcpSpec *contracts.MCPBridgeSpec
 	if p.harnesses != nil {
+		providerID := harnessProviderID(harnessKind, modelProvider)
+		providerName := harnessProviderDisplayName(harnessKind, req.GetHarnessOptions(), modelProvider)
 		isolationMode := p.resolveHarnessIsolationMode(ctx, harnessKind)
-		var bridgeErr error
-		mcpSpec, bridgeErr = p.issueMCPBridgeForSession(sessionID)
-		if bridgeErr != nil {
-			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
-			cleanupOwnedSubProj()
-			return nil, mapDomainError(bridgeErr)
+		pluginTools, pluginRT := p.composeSessionTools(ctx, wsCtx.wsRoot, pm, subDepth)
+
+		isExternal := harnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO
+		launchStart := time.Now()
+		if isExternal {
+			emitStep("harness_launch", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, providerName, "", "", 0)
+		} else {
+			emitStep("acp_handshake", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, providerName, "", "", 0)
 		}
 
-		pluginTools, pluginRT := p.composeSessionTools(ctx, wsRoot, pm, subDepth)
-		var err error
 		hSess, err = p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
 			SessionID:              sessionID,
-			ProjectID:              projectID,
-			WorkspaceRoot:          wsRoot,
-			EffectiveCWD:           effectiveCWD,
+			ProjectID:              wsCtx.projectID,
+			WorkspaceRoot:          wsCtx.wsRoot,
+			EffectiveCWD:           wsCtx.effectiveCWD,
 			HarnessKind:            harnessKind,
 			ModelProvider:          modelProvider,
 			ModelID:                modelID,
 			Instruction:            instruction,
-			RegisteredReposSummary: reposSummary,
-			SandboxAllowedPaths:    sandboxPaths,
+			RegisteredReposSummary: wsCtx.reposSummary,
+			SandboxAllowedPaths:    wsCtx.sandboxPaths,
 			HarnessOptions:         req.GetHarnessOptions(),
 			PluginTools:            pluginTools,
 			PluginRuntime:          pluginRT,
@@ -297,40 +383,111 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 			MCPBridge:              mcpSpec,
 		})
 		if err != nil {
-			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
+			cCtx, cancel := newCleanupCtx()
+			p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
+			cancel()
 			cleanupOwnedSubProj()
+
+			elapsed := uint64(time.Since(launchStart).Milliseconds())
+			if observer != nil {
+				sensitive := sensitiveBootstrapPaths(wsCtx.projectionDir, wsCtx.wsRoot)
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					failedPhase := "acp_handshake"
+					if isExternal {
+						failedPhase = "harness_launch"
+					}
+					emitStep(failedPhase, corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, providerName, "", sanitizeBootstrapText(ctxErr.Error(), sensitive...), elapsed)
+					return nil, mapDomainError(ctxErr)
+				}
+				if isBootstrapAuthRequiredError(err) {
+					if isExternal {
+						emitStep("harness_launch", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, providerName, "", "", elapsed)
+						emitStep("acp_handshake", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, providerName, "", "", 0)
+					}
+					reason := sanitizeBootstrapAuthReason(err.Error(), sensitive...)
+					authURL := extractHTTPSURL(err.Error())
+					emitStep("acp_handshake", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, providerName, "", reason, 0)
+					observer.onAuthRequired(&corev1.BootstrapAuthRequiredEvent{
+						ProviderId:   providerID,
+						ProviderName: providerName,
+						Reason:       reason,
+						AuthUrl:      authURL,
+						FailedPhase:  "acp_handshake",
+					})
+					return nil, nil
+				}
+				failedPhase := "acp_handshake"
+				if isExternal {
+					failedPhase = "harness_launch"
+				}
+				emitStep(failedPhase, corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, providerName, "", sanitizeBootstrapText(err.Error(), sensitive...), elapsed)
+			}
 			return nil, mapDomainError(err)
 		}
+
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			cCtx, cancel := newCleanupCtx()
+			if hSess != nil {
+				_ = hSess.Close(cCtx)
+			}
+			p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
+			cancel()
+			cleanupOwnedSubProj()
+			return nil, mapDomainError(ctxErr)
+		}
+
 		caps = hSess.Capabilities()
 		extSessionID = hSess.ExternalSessionID()
 		if cfgSess, ok := hSess.(contracts.ConfigOptionsSession); ok {
 			configOpts = cfgSess.ConfigOptions()
 		}
-	} else {
-		// 即使未挂载真实 Harness（如单测场景），若已配置 MCPBridge 也照常签发会话令牌。
-		var bridgeErr error
-		mcpSpec, bridgeErr = p.issueMCPBridgeForSession(sessionID)
-		if bridgeErr != nil {
-			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
-			cleanupOwnedSubProj()
-			return nil, mapDomainError(bridgeErr)
+
+		elapsed := uint64(time.Since(launchStart).Milliseconds())
+		detail := formatHandshakeDetail(configOpts)
+		if isExternal {
+			emitStep("harness_launch", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, providerName, "", "", elapsed)
+			hsStart := time.Now()
+			emitStep("acp_handshake", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, providerName, "", "", 0)
+			emitStep("acp_handshake", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, providerName, detail, "", uint64(time.Since(hsStart).Milliseconds()))
+		} else {
+			emitStep("acp_handshake", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, providerName, detail, "", elapsed)
 		}
-		_ = mcpSpec
+	}
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		cCtx, cancel := newCleanupCtx()
+		if hSess != nil {
+			_ = hSess.Close(cCtx)
+		}
+		p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
+		cancel()
+		cleanupOwnedSubProj()
+		return nil, mapDomainError(ctxErr)
+	}
+	if observer != nil && observer.sendErr() != nil {
+		cCtx, cancel := newCleanupCtx()
+		if hSess != nil {
+			_ = hSess.Close(cCtx)
+		}
+		p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
+		cancel()
+		cleanupOwnedSubProj()
+		return nil, observer.sendErr()
 	}
 
 	nowMs := currentUnixMs()
 	rec := &contracts.SessionRecord{
 		SessionID:           sessionID,
-		ProjectID:           projectID,
+		ProjectID:           wsCtx.projectID,
 		ParentSessionID:     parentID,
 		SubSessionDepth:     subDepth,
 		SubSessionState:     subState,
 		SpawnPurpose:        spawnPurpose,
 		Title:               title,
-		WorkspaceRoot:       wsRoot,
-		EffectiveCWD:        effectiveCWD,
-		WorktreePath:        wtPath,
-		WorktreeBranch:      wtBranch,
+		WorkspaceRoot:       wsCtx.wsRoot,
+		EffectiveCWD:        wsCtx.effectiveCWD,
+		WorktreePath:        wsCtx.wtPath,
+		WorktreeBranch:      wsCtx.wtBranch,
 		HarnessKind:         harnessKind,
 		HarnessCapabilities: caps,
 		ConfigOptions:       configOpts,
@@ -345,11 +502,14 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 
 	if p.store != nil {
 		if err := p.store.CreateSession(ctx, rec); err != nil {
+			cCtx, cancel := newCleanupCtx()
 			if hSess != nil {
-				_ = hSess.Close(ctx)
+				_ = hSess.Close(cCtx)
 			}
-			p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
+			p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
+			cancel()
 			cleanupOwnedSubProj()
+			emitStep("ready", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), wsCtx.projectionDir, wsCtx.wsRoot), uint64(time.Since(bootstrapStart).Milliseconds()))
 			return nil, mapDomainError(err)
 		}
 	}
@@ -362,7 +522,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		NoticeBus:                     p.noticeBus,
 		Projects:                      pm,
 		Skills:                        p.SkillRegistry(),
-		ProjectionDir:                 projectionDir,
+		ProjectionDir:                 wsCtx.projectionDir,
 		OnResolveMountApproval:        p.resolveExternalToolApproval,
 		OnResolveChildApproval:        p.notifyChildApprovalResolved,
 		OnResolveChildHarnessApproval: p.resolveChildHarnessApproval,
@@ -371,6 +531,7 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		OnSubSessionApprovalRequested: p.pushLiveFrameToParent,
 		OnSubSessionApprovalResolved:  p.pushLiveFrameToParent,
 		OnInterruptCleanupApprovals:   p.cancelSessionMemoryApprovalWaiters,
+		OnReopenHarness:               p.reopenSessionHarness,
 		DaemonEpoch:                   p.daemonEpoch,
 		HeartbeatInterval:             p.heartbeatInterval,
 		SubscriberBufSize:             p.subscriberBufSize,
@@ -379,13 +540,37 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		_ = actor.Close(ctx)
-		p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
+		cCtx, cancel := newCleanupCtx()
+		_ = actor.Close(cCtx)
+		if p.store != nil {
+			_ = p.store.DeleteSession(cCtx, sessionID)
+		}
+		p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
+		cancel()
 		cleanupOwnedSubProj()
+		emitStep("ready", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", "daemon shutting down", uint64(time.Since(bootstrapStart).Milliseconds()))
 		return nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
 	p.actors[sessionID] = actor
 	p.mu.Unlock()
+
+	summary := p.buildSessionSummary(ctx, rec, wsCtx.projDetails)
+	if observer != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			p.rollbackPersistedSession(sessionID, actor, wsCtx.projectID, wsCtx.projectionDir, newCleanupCtx, cleanupOwnedSubProj)
+			return nil, mapDomainError(ctxErr)
+		}
+		emitStep("ready", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, "", "", "", uint64(time.Since(bootstrapStart).Milliseconds()))
+		observer.onReady(summary)
+		if sendErr := observer.sendErr(); sendErr != nil {
+			p.rollbackPersistedSession(sessionID, actor, wsCtx.projectID, wsCtx.projectionDir, newCleanupCtx, cleanupOwnedSubProj)
+			return nil, sendErr
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			p.rollbackPersistedSession(sessionID, actor, wsCtx.projectID, wsCtx.projectionDir, newCleanupCtx, cleanupOwnedSubProj)
+			return nil, mapDomainError(ctxErr)
+		}
+	}
 
 	if p.noticeBus != nil {
 		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
@@ -406,7 +591,33 @@ func (p *DaemonCorePool) CreateSession(ctx context.Context, req *corev1.CreateSe
 		}
 	}
 
-	return &corev1.CreateSessionResponse{Session: p.buildSessionSummary(ctx, rec, projDetails)}, nil
+	return summary, nil
+}
+
+func (p *DaemonCorePool) rollbackPersistedSession(
+	sessionID string,
+	actor *SessionActor,
+	projectID string,
+	projectionDir string,
+	newCleanupCtx func() (context.Context, context.CancelFunc),
+	cleanupOwnedProj func(),
+) {
+	p.mu.Lock()
+	if cur, ok := p.actors[sessionID]; ok && cur == actor {
+		delete(p.actors, sessionID)
+	}
+	p.mu.Unlock()
+
+	cCtx, cancel := newCleanupCtx()
+	if actor != nil {
+		_ = actor.Close(cCtx)
+	}
+	if p.store != nil {
+		_ = p.store.DeleteSession(cCtx, sessionID)
+	}
+	p.cleanupSessionRuntime(cCtx, sessionID, projectID, projectionDir)
+	cancel()
+	cleanupOwnedProj()
 }
 
 // ListSessions 从持久化存储分页列举已保存会话；支持按 workspace_root / project_id / parent_session_id 过滤，
@@ -891,15 +1102,434 @@ func (p *DaemonCorePool) UpdateSessionSkills(ctx context.Context, req *corev1.Up
 // 私有会话创建、隔离、网关与摘要富化辅助
 // ==============================
 
+type bootstrapStepEmitter func(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64)
+
+func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
+	ctx context.Context,
+	pm contracts.ProjectManager,
+	req *corev1.CreateSessionRequest,
+	parentID string,
+	parentRec *contracts.SessionRecord,
+	sessionID string,
+	emitStep bootstrapStepEmitter,
+) (resolvedWorkspaceContext, error) {
+	var out resolvedWorkspaceContext
+	projStart := time.Now()
+	emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, "", "", "", 0)
+
+	if pm != nil {
+		reqProjectID := strings.TrimSpace(req.GetProjectId())
+		reqRepoIDs := dedupeNonEmptyStrings(req.GetRepoIds())
+		reqWSRoot := strings.TrimSpace(req.GetWorkspaceRoot())
+		worktreeStepEmitted := false
+
+		if parentID != "" {
+			details, err := p.createSubSessionProject(ctx, pm, parentRec, sessionID, strings.TrimSpace(req.GetTitle()), reqRepoIDs)
+			if err != nil {
+				emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error()), uint64(time.Since(projStart).Milliseconds()))
+				return out, err
+			}
+			out.projDetails = details
+			if details != nil && details.Project != nil {
+				out.ownedProjID = details.Project.ProjectID
+			}
+			projTarget := formatProjectProjectionTarget(ctx, pm, out.projDetails, "")
+			emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, projTarget, "", "", uint64(time.Since(projStart).Milliseconds()))
+		} else {
+			switch {
+			case reqProjectID != "":
+				details, err := pm.GetProject(ctx, reqProjectID)
+				if err != nil {
+					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error()), uint64(time.Since(projStart).Milliseconds()))
+					return out, mapDomainError(err)
+				}
+				out.projDetails = details
+				projTarget := formatProjectProjectionTarget(ctx, pm, out.projDetails, "")
+				emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, projTarget, "", "", uint64(time.Since(projStart).Milliseconds()))
+
+			case len(reqRepoIDs) > 0 || (reqWSRoot == "" && reqProjectID == ""):
+				// 三者全空时创建 0 挂载空沙盒（layout_mode = 'empty'），绝不退回 os.Getwd()。
+				details, err := pm.CreateProject(ctx, strings.TrimSpace(req.GetTitle()), append([]string(nil), reqRepoIDs...))
+				if err != nil {
+					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error()), uint64(time.Since(projStart).Milliseconds()))
+					return out, mapDomainError(err)
+				}
+				out.projDetails = details
+				if details != nil && details.Project != nil {
+					out.ownedProjID = details.Project.ProjectID
+				}
+				projTarget := formatProjectProjectionTarget(ctx, pm, out.projDetails, "")
+				emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, projTarget, "", "", uint64(time.Since(projStart).Milliseconds()))
+
+			default:
+				// 旧客户端仅传 workspace_root：先按原规则校验根与 Worktree，再兼容包装为单挂载虚拟项目。
+				resolvedRoot, err := p.resolveLegacyWorkspaceRoot(ctx, reqWSRoot)
+				if err != nil {
+					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), reqWSRoot), uint64(time.Since(projStart).Milliseconds()))
+					return out, err
+				}
+				if p.shouldResolveLegacyWorktree(req) {
+					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, sanitizeBaseNameTarget(resolvedRoot), "", "", uint64(time.Since(projStart).Milliseconds()))
+					wtStart := time.Now()
+					reqBranchTarget := sanitizeBootstrapText(req.GetWorktreeBranch())
+					emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, reqBranchTarget, "", "", 0)
+					wtPath, wtBranch, _, wtErr := p.resolveLegacyWorktree(ctx, resolvedRoot, req)
+					if wtErr != nil {
+						emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, reqBranchTarget, "", sanitizeBootstrapText(wtErr.Error(), resolvedRoot), uint64(time.Since(wtStart).Milliseconds()))
+						return out, wtErr
+					}
+					out.wtPath = wtPath
+					out.wtBranch = wtBranch
+					wtTarget := sanitizeWorktreeTarget(wtBranch, wtPath)
+					emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, wtTarget, "", "", uint64(time.Since(wtStart).Milliseconds()))
+					worktreeStepEmitted = true
+
+					details, projErr := pm.EnsureLegacyWorkspaceProject(ctx, resolvedRoot, wtPath, wtBranch)
+					if projErr != nil {
+						return out, mapDomainError(projErr)
+					}
+					out.projDetails = details
+				} else {
+					details, projErr := pm.EnsureLegacyWorkspaceProject(ctx, resolvedRoot, "", "")
+					if projErr != nil {
+						emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, sanitizeBaseNameTarget(resolvedRoot), "", sanitizeBootstrapText(projErr.Error(), resolvedRoot), uint64(time.Since(projStart).Milliseconds()))
+						return out, mapDomainError(projErr)
+					}
+					out.projDetails = details
+					projTarget := formatProjectProjectionTarget(ctx, pm, out.projDetails, resolvedRoot)
+					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, projTarget, "", "", uint64(time.Since(projStart).Milliseconds()))
+				}
+			}
+		}
+
+		if out.projDetails == nil || out.projDetails.Project == nil {
+			return out, status.Error(codes.Internal, "project manager returned nil project details")
+		}
+		out.projectID = out.projDetails.Project.ProjectID
+		out.projectionDir = out.projDetails.Project.ProjectionDir
+		out.effectiveCWD = out.projectionDir
+		if primary := primaryActiveMount(out.projDetails.Mounts); primary != nil {
+			out.wsRoot = primary.OriginRootPath
+			// 子会话继承父挂载的 Worktree 时绝不将借用的父 Worktree 写入子会话专属的 WorktreePath，
+			// 仅当为子会话独占创建 verdor/sub-* 隔离树时才登记归属，防止删子会话误删父物理目录。
+			if parentID == "" && out.wtPath == "" && primary.IsWorktree {
+				out.wtPath = primary.ActiveTargetPath
+				out.wtBranch = primary.ActiveWorktreeBranch
+			}
+		}
+		if !worktreeStepEmitted && out.wtBranch != "" {
+			emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, sanitizeWorktreeTarget(out.wtBranch, out.wtPath), "", "", 0)
+		}
+		out.sandboxPaths = collectSandboxAllowedPaths(out.projDetails)
+		out.reposSummary, _ = pm.BuildRegisteredReposSummary(ctx)
+		return out, nil
+	}
+
+	// 老单测或未启用 ProjectManager 场景：严格保持原单仓逻辑 100% 兼容。
+	rawWS := req.GetWorkspaceRoot()
+	if rawWS == "" && parentRec != nil && parentRec.WorkspaceRoot != "" {
+		rawWS = parentRec.WorkspaceRoot
+	}
+	if rawWS == "" {
+		rawWS, _ = os.Getwd()
+	}
+	resolvedRoot, err := p.resolveLegacyWorkspaceRoot(ctx, rawWS)
+	if err != nil {
+		emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), rawWS), uint64(time.Since(projStart).Milliseconds()))
+		return out, err
+	}
+	out.wsRoot = resolvedRoot
+	out.effectiveCWD = resolvedRoot
+	emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, sanitizeBaseNameTarget(resolvedRoot), "", "", uint64(time.Since(projStart).Milliseconds()))
+
+	if p.shouldResolveLegacyWorktree(req) {
+		wtStart := time.Now()
+		reqBranchTarget := sanitizeBootstrapText(req.GetWorktreeBranch())
+		emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, reqBranchTarget, "", "", 0)
+		wtPath, wtBranch, wtCWD, wtErr := p.resolveLegacyWorktree(ctx, out.wsRoot, req)
+		if wtErr != nil {
+			emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, reqBranchTarget, "", sanitizeBootstrapText(wtErr.Error(), out.wsRoot), uint64(time.Since(wtStart).Milliseconds()))
+			return out, wtErr
+		}
+		out.wtPath = wtPath
+		out.wtBranch = wtBranch
+		if wtCWD != "" {
+			out.effectiveCWD = wtCWD
+		}
+		if out.wtBranch != "" || out.wtPath != "" {
+			emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, sanitizeWorktreeTarget(out.wtBranch, out.wtPath), "", "", uint64(time.Since(wtStart).Milliseconds()))
+		}
+	}
+	return out, nil
+}
+
+func (p *DaemonCorePool) shouldResolveLegacyWorktree(req *corev1.CreateSessionRequest) bool {
+	if req == nil {
+		return false
+	}
+	switch req.GetWorktreeMode() {
+	case corev1.WorktreeMode_WORKTREE_MODE_AUTO:
+		return true
+	case corev1.WorktreeMode_WORKTREE_MODE_EXISTING:
+		return strings.TrimSpace(req.GetWorktreeBranch()) != "" && p.workspace != nil
+	default:
+		return false
+	}
+}
+
+var (
+	reBootstrapProjectionHash = regexp.MustCompile(`p/[0-9a-fA-F]{6,}(?:/[^\s"'` + "`" + `)\]]*)?`)
+	reBootstrapVerdorHome     = regexp.MustCompile(`(?:~|(?:/Users|/home)/[^\s/"'` + "`" + `]+|[A-Za-z]:\\Users\\[^\s\\"'` + "`" + `]+)?[/\\]\.verdor(?:[/\\][^\s"'` + "`" + `)\]]*)*`)
+	reBootstrapHTTPSURL       = regexp.MustCompile(`https://[^\s"'<>)\]]+`)
+	reBootstrapAuthCode       = regexp.MustCompile(`(?i)\bauth_required\b[:\s]*`)
+	reBootstrapCliPathHint    = regexp.MustCompile(`（[^）]*(?:/tmp/|/\.gemini|/\.claude|/\.codex)[^）]*）`)
+	reBootstrapCliCmdHint     = regexp.MustCompile(`(?:请先)?(?:运行|执行)\s*` + "`[^`]+`" + `\s*(?:完成授权)?[，,]?\s*(?:或在设置中切换为\s*passthrough\s*模式)?`)
+	reBootstrapHarnessPrefix  = regexp.MustCompile(`(?i)^open harness [^:]+:\s*(?:precondition failed:\s*)?(?:[a-z0-9_-]+\s+auth required:\s*)?`)
+)
+
+func formatProjectProjectionTarget(ctx context.Context, pm contracts.ProjectManager, details *contracts.ProjectDetails, fallbackRoot string) string {
+	if details == nil {
+		return sanitizeBaseNameTarget(fallbackRoot)
+	}
+	var repoDisplayByID map[string]string
+	if pm != nil && len(details.Mounts) > 0 {
+		if repos, err := pm.ListRegisteredRepos(ctx, ""); err == nil {
+			repoDisplayByID = make(map[string]string, len(repos))
+			for _, r := range repos {
+				if r != nil && r.RepoID != "" && strings.TrimSpace(r.DisplayName) != "" {
+					repoDisplayByID[r.RepoID] = strings.TrimSpace(r.DisplayName)
+				}
+			}
+		}
+	}
+	var names []string
+	seen := make(map[string]struct{})
+	for _, m := range details.Mounts {
+		if m == nil || m.Status == contracts.MountStatusDetached {
+			continue
+		}
+		name := ""
+		if m.RepoID != "" {
+			name = repoDisplayByID[m.RepoID]
+		}
+		if name == "" {
+			name = strings.TrimSpace(m.MountAlias)
+		}
+		if name == "" && m.OriginRootPath != "" {
+			name = sanitizeBaseNameTarget(m.OriginRootPath)
+		}
+		name = sanitizeBootstrapText(name)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	if len(names) > 0 {
+		return strings.Join(names, ", ")
+	}
+	if details.Project != nil {
+		dn := sanitizeBootstrapText(details.Project.DisplayName, details.Project.ProjectionDir, details.Project.ProjectHash)
+		if dn != "" && dn != details.Project.ProjectHash {
+			return dn
+		}
+	}
+	return sanitizeBaseNameTarget(fallbackRoot)
+}
+
+func sanitizeBaseNameTarget(rootPath string) string {
+	trimmed := strings.TrimSpace(rootPath)
+	if trimmed == "" {
+		return ""
+	}
+	base := filepath.Base(trimmed)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return sanitizeBootstrapText(base, trimmed)
+}
+
+func sanitizeWorktreeTarget(branch, wtPath string) string {
+	if b := sanitizeBootstrapText(branch); b != "" {
+		return b
+	}
+	return sanitizeBaseNameTarget(wtPath)
+}
+
+func sensitiveBootstrapPaths(projectionDir, wsRoot string) []string {
+	var paths []string
+	for _, p := range []string{projectionDir, wsRoot} {
+		trimmed := strings.TrimSpace(p)
+		if trimmed != "" && trimmed != "." && trimmed != string(filepath.Separator) {
+			paths = append(paths, trimmed)
+		}
+	}
+	if pd := strings.TrimSpace(projectionDir); pd != "" {
+		parent := filepath.Dir(pd)
+		if parent != "" && parent != "." && parent != string(filepath.Separator) {
+			paths = append(paths, parent)
+		}
+	}
+	return paths
+}
+
+func sanitizeBootstrapText(raw string, sensitivePaths ...string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, sp := range sensitivePaths {
+		sp = strings.TrimSpace(sp)
+		if sp != "" {
+			s = strings.ReplaceAll(s, sp, "")
+		}
+	}
+	s = reBootstrapVerdorHome.ReplaceAllString(s, "")
+	s = reBootstrapProjectionHash.ReplaceAllString(s, "")
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.TrimSpace(s)
+}
+
+func formatSkillMCPTarget(skillCount int, hasMCP bool) string {
+	switch {
+	case skillCount > 0 && hasMCP:
+		return fmt.Sprintf("%d 项技能 · MCP", skillCount)
+	case skillCount > 0:
+		return fmt.Sprintf("%d 项技能", skillCount)
+	case hasMCP:
+		return "MCP"
+	default:
+		return ""
+	}
+}
+
+func formatHandshakeDetail(configOpts []*corev1.SessionConfigOption) string {
+	if len(configOpts) > 0 {
+		return "已同步运行选项"
+	}
+	return ""
+}
+
+func harnessProviderID(kind corev1.HarnessKind, modelProvider string) string {
+	if key := harnessKindSettingsKey(kind); key != "" {
+		return key
+	}
+	return strings.TrimSpace(modelProvider)
+}
+
+func harnessProviderDisplayName(kind corev1.HarnessKind, harnessOpts map[string]string, modelProvider string) string {
+	switch kind {
+	case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
+		return "Bamboo"
+	case corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY:
+		return "Antigravity"
+	case corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE:
+		return "Claude Code"
+	case corev1.HarnessKind_HARNESS_KIND_CODEX:
+		return "Codex"
+	case corev1.HarnessKind_HARNESS_KIND_PI:
+		return "Pi"
+	case corev1.HarnessKind_HARNESS_KIND_ACP:
+		for _, candidate := range []string{harnessOpts["provider"], harnessOpts["agent"], modelProvider} {
+			if strings.Contains(strings.ToLower(candidate), "gemini") {
+				return "Gemini CLI"
+			}
+		}
+		return "ACP"
+	default:
+		if mp := strings.TrimSpace(modelProvider); mp != "" {
+			return mp
+		}
+		return "Agent"
+	}
+}
+
+func isBootstrapAuthRequiredError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if status.Code(err) == codes.Unauthenticated {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"auth_required",
+		"auth required",
+		"unauthenticated",
+		"unauthorized",
+		"登录过期",
+		"尚未登录",
+		"需授权",
+		"未授权",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractHTTPSURL(raw string) string {
+	m := reBootstrapHTTPSURL.FindString(raw)
+	return strings.TrimRight(m, `.,;:'")]}`)
+}
+
+func sanitizeBootstrapAuthReason(raw string, sensitivePaths ...string) string {
+	s := sanitizeBootstrapText(raw, sensitivePaths...)
+	s = reBootstrapHarnessPrefix.ReplaceAllString(s, "")
+	s = reBootstrapAuthCode.ReplaceAllString(s, "")
+	s = reBootstrapCliPathHint.ReplaceAllString(s, "")
+	s = reBootstrapCliCmdHint.ReplaceAllString(s, "")
+	for _, prefix := range []string{
+		"rpc error: code = Unauthenticated desc = ",
+		"precondition failed: ",
+	} {
+		if idx := strings.Index(strings.ToLower(s), strings.ToLower(prefix)); idx >= 0 {
+			s = strings.TrimSpace(s[:idx] + " " + s[idx+len(prefix):])
+		}
+	}
+	s = strings.TrimSpace(strings.Trim(s, ":：，,。 "))
+	if s == "" {
+		return "当前智能体登录状态已过期，请完成授权后继续"
+	}
+	return s
+}
+
 func (p *DaemonCorePool) prepareSessionSkills(ctx context.Context, sessionID, projectID, workspaceRoot, projectionDir string) {
+	_, _ = p.prepareSessionSkillsWithCount(ctx, sessionID, projectID, workspaceRoot, projectionDir)
+}
+
+func (p *DaemonCorePool) prepareSessionSkillsWithCount(ctx context.Context, sessionID, projectID, workspaceRoot, projectionDir string) (int, bool) {
 	reg := p.SkillRegistry()
 	if reg == nil {
-		return
+		return 0, false
 	}
-	_, _ = reg.ResolveSessionSkills(ctx, sessionID, projectID, workspaceRoot)
+	countEnabled := func(records []contracts.SkillRecord) int {
+		n := 0
+		for _, s := range records {
+			if s.Enabled {
+				n++
+			}
+		}
+		return n
+	}
+	resolved, err := reg.ResolveSessionSkills(ctx, sessionID, projectID, workspaceRoot)
+	skillCount := 0
+	if err == nil {
+		skillCount = countEnabled(resolved)
+	}
 	if projectID != "" && projectionDir != "" {
-		_, _ = reg.ProjectSessionSkills(ctx, sessionID, projectID, projectionDir)
+		projected, projErr := reg.ProjectSessionSkills(ctx, sessionID, projectID, projectionDir)
+		if projErr == nil {
+			if n := countEnabled(projected); n > 0 {
+				skillCount = n
+			}
+		}
 	}
+	return skillCount, true
 }
 
 func (p *DaemonCorePool) cleanupSessionRuntime(ctx context.Context, sessionID, projectID, projectionDir string) {

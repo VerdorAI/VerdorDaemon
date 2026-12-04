@@ -218,6 +218,10 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 			if !ok {
 				return
 			}
+			// 过滤纯属性/权限事件（Chmod），避免只读工具（如 git status）触发的元信息通知引发前端重刷回路。
+			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
+				continue
+			}
 			s.mu.Lock()
 			changed, git := collectWatchEvent(current.dirs, event.Name, dirs)
 			s.mu.Unlock()

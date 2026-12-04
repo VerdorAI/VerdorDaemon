@@ -1,0 +1,358 @@
+package daemon
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+)
+
+type fakeModeSwitchSession struct {
+	mu              sync.Mutex
+	kind            corev1.HarnessKind
+	extSessionID    string
+	events          chan contracts.CanonicalEvent
+	opts            []*corev1.SessionConfigOption
+	startedTurns    []contracts.TurnInput
+	interrupted     []string
+	closed          bool
+	emitFailOnClose bool
+}
+
+func newFakeModeSwitchSession(extID string, mode string, emitFailOnClose bool) *fakeModeSwitchSession {
+	return &fakeModeSwitchSession{
+		kind:            corev1.HarnessKind_HARNESS_KIND_ACP,
+		extSessionID:    extID,
+		events:          make(chan contracts.CanonicalEvent, 32),
+		emitFailOnClose: emitFailOnClose,
+		opts: []*corev1.SessionConfigOption{
+			{
+				Id:           "mode",
+				Name:         "权限模式",
+				Category:     "mode",
+				Kind:         "select",
+				CurrentValue: mode,
+				Choices: []*corev1.SessionConfigChoice{
+					{Value: "default", Label: "默认"},
+					{Value: "yolo", Label: "全自动 (YOLO)"},
+				},
+			},
+		},
+	}
+}
+
+func (f *fakeModeSwitchSession) Kind() corev1.HarnessKind { return f.kind }
+func (f *fakeModeSwitchSession) Capabilities() *corev1.HarnessCapabilities {
+	return &corev1.HarnessCapabilities{SupportsStreaming: true, SupportsSessionResume: true, SupportsToolApproval: true}
+}
+func (f *fakeModeSwitchSession) ExternalSessionID() string               { return f.extSessionID }
+func (f *fakeModeSwitchSession) Events() <-chan contracts.CanonicalEvent { return f.events }
+func (f *fakeModeSwitchSession) ConfigOptions() []*corev1.SessionConfigOption {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return contracts.CloneSessionConfigOptions(f.opts)
+}
+func (f *fakeModeSwitchSession) SetConfigOption(_ context.Context, optionID, _ string, _ bool, isBool bool) ([]*corev1.SessionConfigOption, error) {
+	if !isBool && contracts.IsPermissionModeOption(nil, optionID) {
+		return nil, contracts.ErrModeSwitchRequiresRestart
+	}
+	return f.ConfigOptions(), nil
+}
+func (f *fakeModeSwitchSession) StartTurn(_ context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
+	f.mu.Lock()
+	f.startedTurns = append(f.startedTurns, input)
+	f.mu.Unlock()
+	return contracts.TurnHandle{TurnID: input.TurnID, ExternalSessionID: f.extSessionID}, nil
+}
+func (f *fakeModeSwitchSession) Steer(_ context.Context, _ string) error {
+	return contracts.ErrUnsupported
+}
+func (f *fakeModeSwitchSession) FollowUp(_ context.Context, _ string) error {
+	return contracts.ErrUnsupported
+}
+func (f *fakeModeSwitchSession) Interrupt(_ context.Context, turnID, _ string) error {
+	f.mu.Lock()
+	f.interrupted = append(f.interrupted, turnID)
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeModeSwitchSession) ResolveApproval(_ context.Context, _ string, _ contracts.ApprovalDecision) error {
+	return nil
+}
+func (f *fakeModeSwitchSession) Close(_ context.Context) error {
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return nil
+	}
+	f.closed = true
+	shouldEmitFail := f.emitFailOnClose
+	f.mu.Unlock()
+	if shouldEmitFail {
+		// 模拟旧进程关闭时异步抛出残留 FAILED 事件，应被 harnessGen 彻底隔离而不暴露给客户端。
+		select {
+		case f.events <- contracts.CanonicalEvent{
+			Kind:         contracts.CanonicalEventTurnSettled,
+			TurnStatus:   corev1.TurnStatus_TURN_STATUS_FAILED,
+			ErrorMessage: "stale old session closed",
+		}:
+		default:
+		}
+	}
+	close(f.events)
+	return nil
+}
+
+func TestSessionActorYOLOModeSwitchAtToolBoundaryAndResume(t *testing.T) {
+	store := newMemStore()
+	var (
+		mu         sync.Mutex
+		openedOpts []contracts.OpenSessionOptions
+		sessions   []*fakeModeSwitchSession
+	)
+	provider := &mockConfigHarnessProvider{
+		factory: func(opts contracts.OpenSessionOptions) contracts.HarnessSession {
+			mu.Lock()
+			defer mu.Unlock()
+			openedOpts = append(openedOpts, opts)
+			extID := opts.ExternalSessionID
+			if extID == "" {
+				extID = "acp-ext-session-001"
+			}
+			mode := "default"
+			if opts.HarnessOptions != nil && opts.HarnessOptions["mode"] != "" {
+				mode = opts.HarnessOptions["mode"]
+			}
+			sess := newFakeModeSwitchSession(extID, mode, len(sessions) == 0)
+			sessions = append(sessions, sess)
+			return sess
+		},
+	}
+
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:             store,
+		Harnesses:         provider,
+		DaemonEpoch:       "epoch-yolo-1",
+		HeartbeatInterval: 30 * time.Second,
+	})
+	t.Cleanup(func() { _ = pool.Close(context.Background()) })
+
+	ctx, cancel := context.WithCancel(withClient(context.Background(), "desktop", "desk-1"))
+	defer cancel()
+
+	createResp, err := pool.CreateSession(ctx, &corev1.CreateSessionRequest{
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+		Title:         "YOLO Mid-Turn Cutover Test",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessionID := createResp.GetSession().GetSessionId()
+
+	st := newFakeSessionStream(ctx, false)
+	go func() { _ = pool.WatchSession(&corev1.WatchSessionRequest{SessionId: sessionID}, st) }()
+
+	// 消费 WatchAttached 初始帧。
+	select {
+	case <-st.recvCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting WatchAttached")
+	}
+
+	// 1. 发起 Turn 1，并模拟工具调用正在执行中。
+	_, err = pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   sessionID,
+		ClientCmdId: "cmd-turn-1",
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "请依次修改 A 和 B 两个文件"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SubmitTurn: %v", err)
+	}
+
+	mu.Lock()
+	firstSess := sessions[0]
+	mu.Unlock()
+
+	firstSess.events <- contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventToolCallStarted,
+		ToolCallID: "tc-edit-a",
+		ToolName:   "edit_file",
+		InputJSON:  `{"path":"a.go"}`,
+	}
+
+	var lastSeq uint64
+	waitForFrame := func(match func(*corev1.SessionServerFrame) bool, desc string) *corev1.SessionServerFrame {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case frame := <-st.recvCh:
+				if frame == nil {
+					t.Fatalf("stream closed while waiting for %s", desc)
+				}
+				if frame.GetSeq() > 0 {
+					if frame.GetSeq() <= lastSeq {
+						t.Fatalf("non-monotonic seq: got %d after %d", frame.GetSeq(), lastSeq)
+					}
+					lastSeq = frame.GetSeq()
+				}
+				if ts := frame.GetTurnSettled(); ts != nil && ts.GetStatus() == corev1.TurnStatus_TURN_STATUS_FAILED {
+					t.Fatalf("unexpected FAILED turn_settled during mode switch: %+v", ts)
+				}
+				if match(frame) {
+					return frame
+				}
+			case <-deadline:
+				t.Fatalf("timeout waiting for %s", desc)
+			}
+		}
+	}
+
+	waitForFrame(func(f *corev1.SessionServerFrame) bool {
+		return f.GetToolCallStarted() != nil && f.GetToolCallStarted().GetToolCallId() == "tc-edit-a"
+	}, "tool_call_started")
+
+	// 2. 工具执行途中，用户切换为 YOLO 模式：必须挂起等待工具完成，绝不立即掐断！
+	_, err = pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   sessionID,
+		ClientCmdId: "cmd-switch-yolo",
+		Command: &corev1.SendSessionCommandRequest_SetConfigOption{
+			SetConfigOption: &corev1.SetSessionConfigOptionCommand{
+				OptionId: "mode",
+				Value:    "yolo",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SetConfigOption(yolo): %v", err)
+	}
+
+	waitForFrame(func(f *corev1.SessionServerFrame) bool {
+		return f.GetSystemNotice() != nil && f.GetSystemNotice().GetCode() == "permission_mode_pending"
+	}, "permission_mode_pending notice")
+
+	mu.Lock()
+	openedBeforeComplete := len(sessions)
+	mu.Unlock()
+	if openedBeforeComplete != 1 {
+		t.Fatalf("expected harness NOT to restart while tool call is still in-flight, got %d sessions", openedBeforeComplete)
+	}
+
+	// 3. 工具调用完成落盘 -> 触发黄金安全边界：前半轮正常 COMPLETED -> 同 ExternalSessionID 重启成 YOLO -> 自动发送续跑指令！
+	firstSess.events <- contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventToolCallCompleted,
+		ToolCallID: "tc-edit-a",
+		ToolName:   "edit_file",
+		Output:     "ok",
+	}
+
+	resumeTurnFrame := waitForFrame(func(f *corev1.SessionServerFrame) bool {
+		utc := f.GetUserTurnCommitted()
+		return utc != nil && utc.GetPrompt() == contracts.DefaultModeSwitchResumePrompt
+	}, "auto continuation user_turn_committed")
+
+	if resumeTurnFrame.GetSessionId() != sessionID {
+		t.Fatalf("expected same top-level sessionID %q, got %q", sessionID, resumeTurnFrame.GetSessionId())
+	}
+
+	mu.Lock()
+	if len(sessions) != 2 {
+		mu.Unlock()
+		t.Fatalf("expected exactly 2 harness sessions after cutover, got %d", len(sessions))
+	}
+	secondOpen := openedOpts[1]
+	secondSess := sessions[1]
+	mu.Unlock()
+
+	if secondOpen.ExternalSessionID != "acp-ext-session-001" {
+		t.Fatalf("expected reopened harness to reuse ExternalSessionID %q, got %q", "acp-ext-session-001", secondOpen.ExternalSessionID)
+	}
+	if secondOpen.HarnessOptions["mode"] != "yolo" || secondOpen.HarnessOptions["dangerously_skip_permissions"] != "true" {
+		t.Fatalf("expected reopened harness options to enable yolo, got %+v", secondOpen.HarnessOptions)
+	}
+
+	secondSess.mu.Lock()
+	if len(secondSess.startedTurns) != 1 || secondSess.startedTurns[0].Prompt != contracts.DefaultModeSwitchResumePrompt {
+		secondSess.mu.Unlock()
+		t.Fatalf("expected reopened harness to receive continuation prompt, got %+v", secondSess.startedTurns)
+	}
+	secondSess.mu.Unlock()
+}
+
+func TestSessionActorYOLOModeSwitchWhenIdleDoesNotSendResumePrompt(t *testing.T) {
+	store := newMemStore()
+	var (
+		mu         sync.Mutex
+		openedOpts []contracts.OpenSessionOptions
+		sessions   []*fakeModeSwitchSession
+	)
+	provider := &mockConfigHarnessProvider{
+		factory: func(opts contracts.OpenSessionOptions) contracts.HarnessSession {
+			mu.Lock()
+			defer mu.Unlock()
+			openedOpts = append(openedOpts, opts)
+			extID := opts.ExternalSessionID
+			if extID == "" {
+				extID = "acp-ext-session-001"
+			}
+			mode := "default"
+			if opts.HarnessOptions != nil && opts.HarnessOptions["mode"] != "" {
+				mode = opts.HarnessOptions["mode"]
+			}
+			sess := newFakeModeSwitchSession(extID, mode, false)
+			sessions = append(sessions, sess)
+			return sess
+		},
+	}
+
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:             store,
+		Harnesses:         provider,
+		DaemonEpoch:       "epoch-yolo-2",
+		HeartbeatInterval: 30 * time.Second,
+	})
+	t.Cleanup(func() { _ = pool.Close(context.Background()) })
+
+	ctx := withClient(context.Background(), "desktop", "desk-1")
+	createResp, err := pool.CreateSession(ctx, &corev1.CreateSessionRequest{
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+		Title:         "YOLO Idle Switch Test",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessionID := createResp.GetSession().GetSessionId()
+
+	_, err = pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   sessionID,
+		ClientCmdId: "cmd-idle-yolo",
+		Command: &corev1.SendSessionCommandRequest_SetConfigOption{
+			SetConfigOption: &corev1.SetSessionConfigOptionCommand{
+				OptionId: "mode",
+				Value:    "yolo",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SetConfigOption(yolo) idle: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sessions) != 2 {
+		t.Fatalf("expected immediate harness restart when idle, got %d sessions", len(sessions))
+	}
+	if openedOpts[1].ExternalSessionID != "acp-ext-session-001" {
+		t.Fatalf("expected reused ExternalSessionID, got %q", openedOpts[1].ExternalSessionID)
+	}
+	if len(sessions[1].startedTurns) != 0 {
+		t.Fatalf("expected no continuation prompt when switching while idle, got %+v", sessions[1].startedTurns)
+	}
+}

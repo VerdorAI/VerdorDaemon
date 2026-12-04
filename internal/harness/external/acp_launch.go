@@ -45,6 +45,8 @@ type ACPLaunchConfig struct {
 	SystemPrompt           string                   // 当代理支持时按追加模式注入的系统提示词正文
 	MCPBridge              *contracts.MCPBridgeSpec // 可选：会话作用域 verdor-mcp-bridge 聚合网关连接规格
 	SupportsSkillIsolation bool                     // 驱动经探针确认是否支持屏蔽外部自带全局 Skill
+	AutoApprovePermissions bool                     // 是否以 YOLO 全自动免审批策略启动（命中 ACP RequestPermission 时即时自动放行）
+	RestartOnModeSwitch    bool                     // 切入/切出 YOLO 或受限权限模式时是否要求通过安全边界重启同会话生效
 	ClientName             string                   // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
 	ClientVersion          string                   // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
 }
@@ -149,22 +151,24 @@ func OpenACPSession(
 	)
 
 	sess := &acpSession{
-		kind:             kind,
-		workspaceRoot:    workspaceRoot,
-		effectiveCWD:     effectiveCWD,
-		allowedPaths:     allowedPaths,
-		caps:             defaultACPCapabilities(false),
-		proc:             mp,
-		stdinW:           stdinW,
-		stdoutR:          stdoutR,
-		stderrBuf:        stderrBuf,
-		events:           make(chan contracts.CanonicalEvent, defaultEventBufSize),
-		toolCalls:        make(map[string]*trackedToolCall),
-		pendingApprovals: make(map[string]*pendingApproval),
-		closedCh:         make(chan struct{}),
-		eventsClosed:     make(chan struct{}),
-		procWaitDone:     make(chan struct{}),
-		watchDone:        make(chan struct{}),
+		kind:                   kind,
+		workspaceRoot:          workspaceRoot,
+		effectiveCWD:           effectiveCWD,
+		allowedPaths:           allowedPaths,
+		caps:                   defaultACPCapabilities(false),
+		autoApprovePermissions: cfg.AutoApprovePermissions,
+		restartOnModeSwitch:    cfg.RestartOnModeSwitch,
+		proc:                   mp,
+		stdinW:                 stdinW,
+		stdoutR:                stdoutR,
+		stderrBuf:              stderrBuf,
+		events:                 make(chan contracts.CanonicalEvent, defaultEventBufSize),
+		toolCalls:              make(map[string]*trackedToolCall),
+		pendingApprovals:       make(map[string]*pendingApproval),
+		closedCh:               make(chan struct{}),
+		eventsClosed:           make(chan struct{}),
+		procWaitDone:           make(chan struct{}),
+		watchDone:              make(chan struct{}),
 	}
 
 	clientHandler := &acpClientHandler{sess: sess}
@@ -244,6 +248,7 @@ func OpenACPSession(
 	var (
 		acpSessID     acp.SessionId
 		configOptions []acp.SessionConfigOption
+		modeState     *acp.SessionModeState
 	)
 
 	resumed := false
@@ -260,6 +265,7 @@ func OpenACPSession(
 			if resErr == nil {
 				acpSessID = acp.SessionId(extID)
 				configOptions = resResp.ConfigOptions
+				modeState = resResp.Modes
 				resumed = true
 			}
 		case initResp.AgentCapabilities.LoadSession:
@@ -273,6 +279,7 @@ func OpenACPSession(
 			if loadErr == nil {
 				acpSessID = acp.SessionId(extID)
 				configOptions = loadResp.ConfigOptions
+				modeState = loadResp.Modes
 				resumed = true
 			}
 		}
@@ -290,10 +297,15 @@ func OpenACPSession(
 		}
 		acpSessID = newResp.SessionId
 		configOptions = newResp.ConfigOptions
+		modeState = newResp.Modes
 	}
 
 	sess.mu.Lock()
 	sess.externalSessionID = string(acpSessID)
+	if modeState != nil {
+		sess.availableModes = append([]acp.SessionMode(nil), modeState.AvailableModes...)
+		sess.currentMode = string(modeState.CurrentModeId)
+	}
 	sess.mu.Unlock()
 	sess.setConfigOptions(configOptions)
 
@@ -314,17 +326,21 @@ func (s *acpSession) applyInitialSessionOptions(
 	configOptions []acp.SessionConfigOption,
 ) {
 	if mode := strings.TrimSpace(cfg.Mode); mode != "" {
-		if _, err := s.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{
-			SessionId: sessionID,
-			ModeId:    acp.SessionModeId(mode),
-		}); err != nil {
-			s.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventSystemNotice,
-				NoticeLevel:     "warn",
-				NoticeCode:      "acp_set_mode_skipped",
-				NoticeMessage:   fmt.Sprintf("ACP agent did not apply mode %q: %v", mode, err),
-				TimestampUnixMs: time.Now().UnixMilli(),
-			})
+		// 若以 YOLO 启动且代理未显式声明该模式 ID，跳过无意义的 SetSessionMode，避免伪告警；
+		// 此时由启动参数（如 --dangerously-skip-permissions）与客户端 AutoApprovePermissions 共同生效。
+		if !cfg.AutoApprovePermissions || !contracts.IsYOLOPermissionMode(mode) || s.hasAvailableMode(mode) {
+			if _, err := s.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{
+				SessionId: sessionID,
+				ModeId:    acp.SessionModeId(mode),
+			}); err != nil {
+				s.emit(contracts.CanonicalEvent{
+					Kind:            contracts.CanonicalEventSystemNotice,
+					NoticeLevel:     "warn",
+					NoticeCode:      "acp_set_mode_skipped",
+					NoticeMessage:   fmt.Sprintf("ACP agent did not apply mode %q: %v", mode, err),
+					TimestampUnixMs: time.Now().UnixMilli(),
+				})
+			}
 		}
 	}
 
