@@ -8,6 +8,7 @@
 
 - 禁止手改 `gen/` 生成代码（改 `proto/` 后生成并同步给 CLI/Desktop）；`internal/contracts` 保持纯契约，`pkg/pluginsdk` 禁止引入 `internal/*`。
 - 私有目录 `0700`、敏感文件 `0600`、拒绝符号链接；UDS 路径须 `< 100` UTF-8 字节；注意 `go.mod` 含本地 `../../bamboo-service/bamboo-base` 的 `replace`。
+- 依赖库治理硬门禁：须遵守 `../VerdorDocument/engineering/spec/0009-stack-dependency-governance-and-oss-reuse.md` 与 `../VerdorDocument/engineering/spec/0010-stack-daemon-library-registry.md`（优先复用标准库与已登记开源库、严禁擅自 `go get`/改 `go.mod` 引入未评审依赖、坚守纯 Go 零 CGO 基线）。
 - 常用校验：`go test ./...`、`go vet ./...`、`go build ./cmd/verdor`。
 
 ## 按需阅读
