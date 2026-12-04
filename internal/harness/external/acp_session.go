@@ -55,8 +55,9 @@ type acpSession struct {
 
 	events chan contracts.CanonicalEvent // 向上层输出规范化事件的通道
 
-	mu               sync.Mutex                    // 保护活跃回合、工具追踪、审批表、配置项快照与关闭状态标记
-	activeTurn       *activeTurnState              // 当前正在执行的活跃回合状态；空闲时为 nil
+	mu                  sync.Mutex                    // 保护活跃回合、工具追踪、审批表、配置项快照、待注入系统提示与关闭状态标记
+	activeTurn          *activeTurnState              // 当前正在执行的活跃回合状态；空闲时为 nil
+	pendingSystemPrompt string                        // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
 	configOptions    []*corev1.SessionConfigOption // 会话握手及运行中最新水合的动态配置项列表
 	availableModes   []acp.SessionMode             // 握手阶段 ACP 返回的可用模式集合
 	currentMode      string                        // 当前 ACP 会话模式标识
@@ -297,9 +298,15 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 		done:     make(chan struct{}),
 	}
 	s.activeTurn = turn
+	fallbackSysPrompt := s.pendingSystemPrompt
+	s.pendingSystemPrompt = ""
 	s.mu.Unlock()
 
 	blocks := buildACPPromptBlocks(input)
+	if fallbackSysPrompt != "" {
+		preamble := acp.TextBlock("<system_instructions>\n" + fallbackSysPrompt + "\n</system_instructions>")
+		blocks = append([]acp.ContentBlock{preamble}, blocks...)
+	}
 
 	go s.runTurn(turnCtx, turn, acp.SessionId(extID), blocks)
 

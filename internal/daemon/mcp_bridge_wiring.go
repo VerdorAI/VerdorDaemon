@@ -56,14 +56,24 @@ func (a *DaemonMCPToolAdapter) ListTools(ctx context.Context, sessionID string) 
 
 	var defs []contracts.MCPToolDefinition
 	if a.pool.projectManager() != nil && projectID != "" {
+		listReposSpec := BuiltinListRegisteredReposToolSpec()
 		mountSpec := BuiltinProjectMountToolSpec()
-		defs = append(defs, contracts.MCPToolDefinition{
-			Name:             ToolNameRequestProjectMount,
-			Description:      mountSpec.Description,
-			InputSchemaJSON:  mountSpec.InputSchemaJSON,
-			RequiresApproval: true,
-			Source:           "builtin",
-		})
+		defs = append(defs,
+			contracts.MCPToolDefinition{
+				Name:             ToolNameListRegisteredRepos,
+				Description:      listReposSpec.Description,
+				InputSchemaJSON:  listReposSpec.InputSchemaJSON,
+				RequiresApproval: false,
+				Source:           "builtin",
+			},
+			contracts.MCPToolDefinition{
+				Name:             ToolNameRequestProjectMount,
+				Description:      mountSpec.Description,
+				InputSchemaJSON:  mountSpec.InputSchemaJSON,
+				RequiresApproval: true,
+				Source:           "builtin",
+			},
+		)
 	}
 	// 暴露单层 SubSession 编排工具定义，由 MCPBridge.SetToolFilter(pool.MCPToolFilter()) 按会话深度裁剪，
 	// 同时在 CallTool 入口执行服务端二次深度校验（双重防线）。
@@ -107,6 +117,18 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 	toolName := strings.TrimSpace(req.ToolName)
 	if toolName == "" {
 		return contracts.MCPToolCallResult{IsError: true, Content: "tool_name is required"}, fmt.Errorf("%w: tool_name is required", contracts.ErrInvalidArgument)
+	}
+
+	if toolName == ToolNameListRegisteredRepos {
+		out, err := a.pool.ExecuteListRegisteredReposTool(ctx, sessionID, req.ArgumentsJSON)
+		if err != nil {
+			msg := out
+			if strings.TrimSpace(msg) == "" {
+				msg = err.Error()
+			}
+			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
+		}
+		return contracts.MCPToolCallResult{Content: out}, nil
 	}
 
 	if toolName == ToolNameRequestProjectMount {

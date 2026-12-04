@@ -238,10 +238,17 @@ func OpenACPSession(
 	}
 
 	var sysPrompt *acp.SystemPrompt
-	if strings.TrimSpace(cfg.SystemPrompt) != "" && initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil {
-		sysPrompt = &acp.SystemPrompt{
-			Mode:    acp.SystemPromptModeAppend,
-			Content: []acp.ContentBlock{acp.TextBlock(cfg.SystemPrompt)},
+	trimmedSysPrompt := strings.TrimSpace(cfg.SystemPrompt)
+	if trimmedSysPrompt != "" {
+		if initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil {
+			sysPrompt = &acp.SystemPrompt{
+				Mode:    acp.SystemPromptModeAppend,
+				Content: []acp.ContentBlock{acp.TextBlock(trimmedSysPrompt)},
+			}
+		} else {
+			// 当底层 ACP 代理未声明 SessionCapabilities.SystemPrompt 能力时，
+			// 留存至首轮 StartTurn 以系统指令前导块兜底注入，避免项目库摘要与工作区指令静默丢失。
+			sess.pendingSystemPrompt = trimmedSysPrompt
 		}
 	}
 

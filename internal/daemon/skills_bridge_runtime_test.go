@@ -463,8 +463,60 @@ func TestPoolSessionSkillsMCPBridgeLifecycleAndDeltaInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("adapter.ListTools: %v", err)
 	}
-	if len(tools) != 7 {
-		t.Fatalf("expected 7 tools (request_project_mount + 4 subsession tools + 2 plugin tools), got %+v", tools)
+	if len(tools) != 8 {
+		t.Fatalf("expected 8 tools (verdor_list_registered_repos + request_project_mount + 4 subsession tools + 2 plugin tools), got %+v", tools)
+	}
+
+	// 0) 只读发现工具 verdor_list_registered_repos 实时返回项目库元数据且绝不泄露物理路径。
+	listReposRes, err := adapter.CallTool(ctx, contracts.MCPToolCallRequest{
+		SessionID:     sessB,
+		ToolName:      ToolNameListRegisteredRepos,
+		ArgumentsJSON: `{}`,
+	})
+	if err != nil || listReposRes.IsError {
+		t.Fatalf("verdor_list_registered_repos failed: res=%+v err=%v", listReposRes, err)
+	}
+	if !strings.Contains(listReposRes.Content, regB.RepoID) || !strings.Contains(listReposRes.Content, "Repo B") {
+		t.Fatalf("expected registered repo metadata in output, got: %s", listReposRes.Content)
+	}
+	if strings.Contains(listReposRes.Content, repoB) || strings.Contains(listReposRes.Content, "origin_root_path") {
+		t.Fatalf("verdor_list_registered_repos leaked physical path: %s", listReposRes.Content)
+	}
+
+	// 0.1) 未命中的 repo_id 必须被拒绝且提示调用 verdor_list_registered_repos。
+	if _, missErr := adapter.CallTool(ctx, contracts.MCPToolCallRequest{
+		SessionID:     sessB,
+		ToolName:      ToolNameRequestProjectMount,
+		ArgumentsJSON: `{"action":"attach","repo_id":"nonexistent-repo","reason":"test missing"}`,
+	}); missErr == nil || !strings.Contains(missErr.Error(), "is not in registered_repos") || !strings.Contains(missErr.Error(), ToolNameListRegisteredRepos) {
+		t.Fatalf("expected PermissionDenied with discovery hint, got: %v", missErr)
+	}
+
+	// 0.2) 会话运行中途新登记重名仓库：verdor_list_registered_repos 实时可见，但重名 display_name 传给 request_project_mount 必须拒绝并给出候选 ID。
+	dupDir1 := t.TempDir()
+	dupDir2 := t.TempDir()
+	dup1, err := pool.projectManager().RegisterRepo(ctx, contracts.RegisterRepoInput{OriginRootPath: dupDir1, DisplayName: "DupSDK"})
+	if err != nil {
+		t.Fatalf("RegisterRepo(dup1): %v", err)
+	}
+	dup2, err := pool.projectManager().RegisterRepo(ctx, contracts.RegisterRepoInput{OriginRootPath: dupDir2, DisplayName: "DupSDK"})
+	if err != nil {
+		t.Fatalf("RegisterRepo(dup2): %v", err)
+	}
+	filteredRes, err := adapter.CallTool(ctx, contracts.MCPToolCallRequest{
+		SessionID:     sessB,
+		ToolName:      ToolNameListRegisteredRepos,
+		ArgumentsJSON: `{"query":"DupSDK"}`,
+	})
+	if err != nil || filteredRes.IsError || !strings.Contains(filteredRes.Content, dup1.RepoID) || !strings.Contains(filteredRes.Content, dup2.RepoID) {
+		t.Fatalf("expected live query of newly registered repos, got res=%+v err=%v", filteredRes, err)
+	}
+	if _, ambigErr := adapter.CallTool(ctx, contracts.MCPToolCallRequest{
+		SessionID:     sessB,
+		ToolName:      ToolNameRequestProjectMount,
+		ArgumentsJSON: `{"action":"attach","repo_id":"DupSDK","reason":"ambiguous display_name"}`,
+	}); ambigErr == nil || !strings.Contains(ambigErr.Error(), dup1.RepoID) || !strings.Contains(ambigErr.Error(), dup2.RepoID) {
+		t.Fatalf("expected ambiguous display_name rejection listing candidate repo_ids, got: %v", ambigErr)
 	}
 
 	// 1) 免审批插件工具直通执行。
@@ -477,14 +529,14 @@ func TestPoolSessionSkillsMCPBridgeLifecycleAndDeltaInjection(t *testing.T) {
 		t.Fatalf("unexpected plugin ping call result: res=%+v err=%v", pingRes, err)
 	}
 
-	// 2) request_project_mount 经 Adapter 触发 PendingApproval，批准后真实挂载 repoB！
+	// 2) request_project_mount 经 Adapter 支持以唯一 display_name 自动消歧为合法 repo_id，并触发 PendingApproval，批准后真实挂载 repoB！
 	mountErrCh := make(chan error, 1)
 	mountResCh := make(chan contracts.MCPToolCallResult, 1)
 	go func() {
 		res, callErr := adapter.CallTool(ctx, contracts.MCPToolCallRequest{
 			SessionID:     sessB,
 			ToolName:      ToolNameRequestProjectMount,
-			ArgumentsJSON: fmt.Sprintf(`{"action":"attach","repo_id":%q,"reason":"need repo B"}`, regB.RepoID),
+			ArgumentsJSON: `{"action":"attach","repo_id":"Repo B","reason":"need repo B"}`,
 		})
 		mountResCh <- res
 		mountErrCh <- callErr

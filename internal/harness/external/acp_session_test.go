@@ -172,3 +172,56 @@ func TestACPSessionNonZeroExitCapturesStderr(t *testing.T) {
 		t.Fatalf("expected stderr tail in ErrorMessage, got %q", settled.ErrorMessage)
 	}
 }
+
+func TestACPSessionSystemPromptFallbackFirstTurnOnly(t *testing.T) {
+	t.Setenv("VERDOR_MOCK_ACP_NO_SYSTEM_PROMPT", "1")
+	mockBin := createMockWrapperScript(t, "acp")
+	ws := t.TempDir()
+	sup := newTestSupervisor(t)
+
+	sess, err := external.OpenACPSession(context.Background(), external.ACPLaunchConfig{
+		Kind:          corev1.HarnessKind_HARNESS_KIND_ACP,
+		Command:       mockBin,
+		SessionID:     "sess-sysprompt-fallback",
+		WorkspaceRoot: ws,
+		EffectiveCWD:  ws,
+		SystemPrompt:  "Registered Project Library:\n- repo_id: repo-uuid-1 | display_name: base-core-sdk",
+	}, harness.DriverDeps{Supervisor: sup})
+	if err != nil {
+		t.Fatalf("OpenACPSession failed: %v", err)
+	}
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	// 首轮：代理未声明 SessionCapabilities.SystemPrompt，应自动在首个用户回合前导注入系统指令。
+	if _, err := sess.StartTurn(context.Background(), contracts.TurnInput{
+		TurnID: "turn-1",
+		Prompt: "please mount base-core-sdk",
+	}); err != nil {
+		t.Fatalf("StartTurn(1) failed: %v", err)
+	}
+	firstDelta, _ := waitForEvent(t, sess.Events(), 5*time.Second, func(ev contracts.CanonicalEvent) bool {
+		return ev.Kind == contracts.CanonicalEventTextDelta
+	})
+	if !strings.Contains(firstDelta.TextDelta, "<system_instructions>") ||
+		!strings.Contains(firstDelta.TextDelta, "repo-uuid-1") ||
+		!strings.Contains(firstDelta.TextDelta, "please mount base-core-sdk") {
+		t.Fatalf("expected fallback system prompt injected in first turn, got %q", firstDelta.TextDelta)
+	}
+	waitForEvent(t, sess.Events(), 5*time.Second, func(ev contracts.CanonicalEvent) bool {
+		return ev.Kind == contracts.CanonicalEventTurnSettled
+	})
+
+	// 次轮：兜底系统指令已被消费，不再重复注入。
+	if _, err := sess.StartTurn(context.Background(), contracts.TurnInput{
+		TurnID: "turn-2",
+		Prompt: "second message",
+	}); err != nil {
+		t.Fatalf("StartTurn(2) failed: %v", err)
+	}
+	secondDelta, _ := waitForEvent(t, sess.Events(), 5*time.Second, func(ev contracts.CanonicalEvent) bool {
+		return ev.Kind == contracts.CanonicalEventTextDelta
+	})
+	if strings.Contains(secondDelta.TextDelta, "<system_instructions>") || secondDelta.TextDelta != "echo:second message" {
+		t.Fatalf("expected no duplicate system prompt in second turn, got %q", secondDelta.TextDelta)
+	}
+}

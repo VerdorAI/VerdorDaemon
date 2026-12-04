@@ -49,19 +49,14 @@ func (m *Manager) ListDirectory(ctx context.Context, workspaceRoot, relativeDir 
 		return nil, err
 	}
 	gitStatuses := directoryGitStatuses(status.GetChanges())
-	sort.Slice(entries, func(i, j int) bool {
-		first, second := entries[i], entries[j]
-		if first.IsDir() != second.IsDir() {
-			return first.IsDir()
-		}
-		firstName, secondName := strings.ToLower(first.Name()), strings.ToLower(second.Name())
-		if firstName == secondName {
-			return first.Name() < second.Name()
-		}
-		return firstName < secondName
-	})
 
-	resp := &corev1.ListDirectoryResponse{}
+	type resolvedEntry struct {
+		name  string
+		rel   string
+		info  fs.FileInfo
+		isDir bool
+	}
+	resolved := make([]resolvedEntry, 0, len(entries))
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -70,10 +65,6 @@ func (m *Manager) ListDirectory(ctx context.Context, workspaceRoot, relativeDir 
 			continue
 		}
 		rel := path.Join(dir, entry.Name())
-		ignored := isIgnoredWorkspacePath(matcher, rel, entry.IsDir())
-		if ignored && !includeIgnored {
-			continue
-		}
 		info, err := root.Lstat(rel)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -81,19 +72,56 @@ func (m *Manager) ListDirectory(ctx context.Context, workspaceRoot, relativeDir 
 		if err != nil {
 			return nil, workspacePathError(err)
 		}
+		isDir := info.IsDir()
+		// 若条目为相对符号链接且目标经 os.Root 沙盒校验仍落在当前授权根内的目录，则按目录返回以支持文件树展开。
+		// 若符号链接悬空或指向工作区外（os.Root 返回越界错误），不中断目录列举，维持 isDir=false 并在读取时由沙盒拦截。
+		if !isDir && info.Mode()&os.ModeSymlink != 0 {
+			if targetInfo, statErr := root.Stat(rel); statErr == nil && targetInfo.IsDir() {
+				isDir = true
+			}
+		}
+		resolved = append(resolved, resolvedEntry{
+			name:  entry.Name(),
+			rel:   rel,
+			info:  info,
+			isDir: isDir,
+		})
+	}
+
+	sort.Slice(resolved, func(i, j int) bool {
+		first, second := resolved[i], resolved[j]
+		if first.isDir != second.isDir {
+			return first.isDir
+		}
+		firstName, secondName := strings.ToLower(first.name), strings.ToLower(second.name)
+		if firstName == secondName {
+			return first.name < second.name
+		}
+		return firstName < secondName
+	})
+
+	resp := &corev1.ListDirectoryResponse{}
+	for _, item := range resolved {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ignored := isIgnoredWorkspacePath(matcher, item.rel, item.isDir)
+		if ignored && !includeIgnored {
+			continue
+		}
 		if len(resp.Entries) == maxDirectoryEntries {
 			resp.Truncated = true
 			break
 		}
 
-		entryPath := rel
+		entryPath := item.rel
 		if mountPrefix != "" {
-			entryPath = path.Join(mountPrefix, rel)
+			entryPath = path.Join(mountPrefix, item.rel)
 		}
 		resp.Entries = append(resp.Entries, &corev1.DirectoryEntry{
-			Name: entry.Name(), Path: entryPath, IsDir: info.IsDir(),
-			SizeBytes: uint64(info.Size()), ModTimeUnixMs: info.ModTime().UnixMilli(),
-			IsIgnored: ignored, GitStatus: gitStatuses[rel],
+			Name: item.name, Path: entryPath, IsDir: item.isDir,
+			SizeBytes: uint64(item.info.Size()), ModTimeUnixMs: item.info.ModTime().UnixMilli(),
+			IsIgnored: ignored, GitStatus: gitStatuses[item.rel],
 		})
 	}
 	return resp, nil
@@ -187,11 +215,35 @@ func workspacePath(rel string, allowRoot bool) (string, error) {
 	if allowRoot && (rel == "" || rel == ".") {
 		return ".", nil
 	}
-	if rel == "" || rel == "." || !fs.ValidPath(rel) || !filepath.IsLocal(rel) ||
-		strings.ContainsAny(rel, "\\\x00") {
+	if rel == "" || strings.ContainsAny(rel, "\\\x00") || strings.HasPrefix(rel, "/") {
 		return "", fmt.Errorf("%w: invalid workspace-relative path %q", contracts.ErrInvalidArgument, rel)
 	}
-	return rel, nil
+	// 纯词法归一化仓内相对路径（支持 "./a/b"、"a/sub/../b"），但只要向上越出工作区根即立刻拒绝。
+	var stack []string
+	for _, seg := range strings.Split(rel, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(stack) == 0 {
+				return "", fmt.Errorf("%w: invalid workspace-relative path %q", contracts.ErrInvalidArgument, rel)
+			}
+			stack = stack[:len(stack)-1]
+		default:
+			stack = append(stack, seg)
+		}
+	}
+	if len(stack) == 0 {
+		if allowRoot {
+			return ".", nil
+		}
+		return "", fmt.Errorf("%w: invalid workspace-relative path %q", contracts.ErrInvalidArgument, rel)
+	}
+	cleaned := strings.Join(stack, "/")
+	if !fs.ValidPath(cleaned) || !filepath.IsLocal(cleaned) {
+		return "", fmt.Errorf("%w: invalid workspace-relative path %q", contracts.ErrInvalidArgument, rel)
+	}
+	return cleaned, nil
 }
 
 func (m *Manager) openWorkspace(ctx context.Context, workspaceRoot string) (*os.Root, error) {

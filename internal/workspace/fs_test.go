@@ -47,6 +47,36 @@ func TestWorkspaceFilesystemBoundary(t *testing.T) {
 	if err != nil || resp.GetTextContent() != "工作区正文" {
 		t.Fatalf("in-root link: %v, %v", resp, err)
 	}
+	// 验证仓内相对路径归一化（./ 与不越界的 ../）正常放行，但越界 ../ 与绝对路径严格拒绝。
+	relResp, err := m.ReadWorkspaceFile(ctx, root, "./inside/sub/../note.txt", 0, 0, false)
+	if err != nil || relResp.GetTextContent() != "工作区正文" {
+		t.Fatalf("normalized in-root relative path: %v, %v", relResp, err)
+	}
+	if _, err := m.ReadWorkspaceFile(ctx, root, "inside/../../private.txt", 0, 0, false); !errors.Is(err, contracts.ErrInvalidArgument) {
+		t.Fatalf("escaping nested relative path should fail with ErrInvalidArgument, got: %v", err)
+	}
+	if _, err := m.ReadWorkspaceFile(ctx, root, "/Users/xiaolfeng/project-worktree", 0, 0, false); !errors.Is(err, contracts.ErrInvalidArgument) {
+		t.Fatalf("absolute path should fail with ErrInvalidArgument, got: %v", err)
+	}
+	// 验证 ListDirectory 对仓内目录相对软链返回 IsDir=true，对逃逸出根的外部目录软链保持 IsDir=false 且不中断列举。
+	rootList, err := m.ListDirectory(ctx, root, "", true)
+	if err != nil {
+		t.Fatalf("ListDirectory root: %v", err)
+	}
+	entryByName := make(map[string]bool)
+	for _, entry := range rootList.GetEntries() {
+		entryByName[entry.GetName()] = entry.GetIsDir()
+	}
+	if !entryByName["local-link"] {
+		t.Fatalf("expected in-root directory symlink local-link to have IsDir=true, got %+v", entryByName)
+	}
+	if entryByName["outside"] {
+		t.Fatalf("expected escaping directory symlink outside to have IsDir=false, got %+v", entryByName)
+	}
+	linkDirList, err := m.ListDirectory(ctx, root, "local-link", true)
+	if err != nil || len(linkDirList.GetEntries()) != 1 || linkDirList.GetEntries()[0].GetPath() != "local-link/note.txt" {
+		t.Fatalf("ListDirectory(local-link) unexpected: %+v, %v", linkDirList, err)
+	}
 	if _, err := m.ReadWorkspaceFile(ctx, root, "inside", 1, 16, false); !errors.Is(err, contracts.ErrInvalidArgument) {
 		t.Fatalf("reading a directory: %v", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,6 +23,16 @@ import (
 // ToolNameRequestProjectMount 是面向 AI 暴露的内置受控项目挂载工具名称。
 // 该工具强制要求经由 [ApprovalBroker] 进行人工审批，绝不允许静默自动放行。
 const ToolNameRequestProjectMount = "request_project_mount"
+
+// ToolNameListRegisteredRepos 是面向 AI 暴露的只读项目库发现工具名称。
+// 仅返回已登记仓库的轻量元数据（repo_id、display_name、description、tags 及当前项目挂载标记），
+// 严禁泄露宿主机物理路径或任何未挂载仓库文件内容。
+const ToolNameListRegisteredRepos = "verdor_list_registered_repos"
+
+// ListRegisteredReposToolRequest 描述 AI 调用 verdor_list_registered_repos 时的可选过滤入参。
+type ListRegisteredReposToolRequest struct {
+	Query string `json:"query,omitempty"` // 可选关键字过滤（按名称、描述或标签筛选）
+}
 
 // ProjectMountToolRequest 描述 AI 调用 request_project_mount 时提交的结构化 JSON 入参。
 type ProjectMountToolRequest struct {
@@ -55,10 +66,117 @@ func BuiltinProjectMountToolSpec() contracts.PluginToolSpec {
 		PluginID:         "verdor_builtin",
 		ToolName:         ToolNameRequestProjectMount,
 		QualifiedName:    ToolNameRequestProjectMount,
-		Description:      "Request user approval to attach a registered repository, detach an existing mount, or switch a mounted repository's Git worktree for the current virtual project.",
+		Description:      "Request user approval to attach a registered repository, detach an existing mount, or switch a mounted repository's Git worktree for the current virtual project. Call verdor_list_registered_repos first to discover valid repo_id values.",
 		RequiresApproval: true,
 		InputSchemaJSON:  requestProjectMountSchemaJSON,
 	}
+}
+
+// BuiltinListRegisteredReposToolSpec 返回只读项目库发现工具 verdor_list_registered_repos 的工具定义（只读元数据，无需审批）。
+func BuiltinListRegisteredReposToolSpec() contracts.PluginToolSpec {
+	return contracts.PluginToolSpec{
+		PluginID:         "verdor_builtin",
+		ToolName:         ToolNameListRegisteredRepos,
+		QualifiedName:    ToolNameListRegisteredRepos,
+		Description:      "List registered repositories in the Verdor project library (metadata only: repo_id, display_name, description, tags, and whether mounted in the current virtual project). Use the returned repo_id when calling request_project_mount.",
+		RequiresApproval: false,
+		InputSchemaJSON:  listRegisteredReposSchemaJSON,
+	}
+}
+
+// ExecuteListRegisteredReposTool 实时读取已登记项目库轻量元数据并序列化为 JSON，供 AI 发现合法 repo_id。
+//
+// 安全边界：
+//   - 仅返回 repo_id、display_name、description、tags 及当前项目是否已挂载的布尔状态；
+//   - 绝不返回宿主机物理路径（origin_root_path / active_target_path）或任何未挂载仓库文件内容。
+func (p *DaemonCorePool) ExecuteListRegisteredReposTool(
+	ctx context.Context,
+	sessionID string,
+	inputJSON string,
+) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pm := p.projectManager()
+	if pm == nil {
+		return "", status.Error(codes.Unimplemented, "project service unavailable")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", status.Error(codes.InvalidArgument, "session_id is required")
+	}
+
+	var req ListRegisteredReposToolRequest
+	if trimmed := strings.TrimSpace(inputJSON); trimmed != "" && trimmed != "{}" {
+		if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
+			return "", status.Errorf(codes.InvalidArgument, "invalid %s JSON: %v", ToolNameListRegisteredRepos, err)
+		}
+	}
+
+	mountedByRepoID := make(map[string]string)
+	if sessionRec, _, err := p.resolveSessionMountContext(ctx, sessionID); err == nil && sessionRec != nil && sessionRec.ProjectID != "" {
+		if proj, pErr := pm.GetProject(ctx, sessionRec.ProjectID); pErr == nil && proj != nil {
+			for _, m := range proj.Mounts {
+				if m != nil && m.Status != contracts.MountStatusDetached && m.RepoID != "" {
+					mountedByRepoID[m.RepoID] = m.MountAlias
+				}
+			}
+		}
+	}
+
+	repos, err := pm.ListRegisteredRepos(ctx, strings.TrimSpace(req.Query))
+	if err != nil {
+		return "", mapDomainError(err)
+	}
+	sorted := make([]*contracts.RegisteredRepoRecord, 0, len(repos))
+	for _, r := range repos {
+		if r != nil {
+			sorted = append(sorted, r)
+		}
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].DisplayName != sorted[j].DisplayName {
+			return sorted[i].DisplayName < sorted[j].DisplayName
+		}
+		return sorted[i].RepoID < sorted[j].RepoID
+	})
+
+	type repoMetaItem struct {
+		RepoID      string   `json:"repo_id"`
+		DisplayName string   `json:"display_name"`
+		Description string   `json:"description,omitempty"`
+		Tags        []string `json:"tags,omitempty"`
+		Mounted     bool     `json:"mounted"`
+		MountAlias  string   `json:"mount_alias,omitempty"`
+	}
+	items := make([]repoMetaItem, 0, len(sorted))
+	for _, r := range sorted {
+		alias, mounted := mountedByRepoID[r.RepoID]
+		item := repoMetaItem{
+			RepoID:      r.RepoID,
+			DisplayName: r.DisplayName,
+			Description: strings.TrimSpace(r.Description),
+			Mounted:     mounted,
+			MountAlias:  alias,
+		}
+		if len(r.Tags) > 0 {
+			item.Tags = append([]string(nil), r.Tags...)
+		}
+		items = append(items, item)
+	}
+
+	payload := struct {
+		Repos []repoMetaItem `json:"repos"`
+		Total int            `json:"total"`
+	}{
+		Repos: items,
+		Total: len(items),
+	}
+	outBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", status.Errorf(codes.Internal, "marshal registered repos response: %v", err)
+	}
+	return string(outBytes), nil
 }
 
 // SubmitProjectMountApproval 校验 AI 发起的 request_project_mount 入参并生成一条 PendingApproval，
@@ -685,12 +803,20 @@ func (p *DaemonCorePool) executeSubSessionAutoAllowMount(
 // 私有审批裁决闭环与工具运行时包装
 // ==============================
 
+const listRegisteredReposSchemaJSON = `{
+  "type": "object",
+  "properties": {
+    "query": { "type": "string", "description": "Optional keyword to filter registered repositories by display_name, description, or tags." }
+  },
+  "additionalProperties": false
+}`
+
 const requestProjectMountSchemaJSON = `{
   "type": "object",
   "required": ["action", "reason"],
   "properties": {
     "action": { "type": "string", "enum": ["attach", "detach", "switch_worktree"] },
-    "repo_id": { "type": "string", "description": "Registered repository ID from the project library (required for attach)." },
+    "repo_id": { "type": "string", "description": "Registered repository ID from the project library (required for attach; call verdor_list_registered_repos to discover available IDs)." },
     "mount_id": { "type": "string", "description": "Target mount ID in the current virtual project (required for detach/switch_worktree)." },
     "mount_alias": { "type": "string", "description": "Optional mount alias (<= 32 chars)." },
     "target_worktree_path": { "type": "string", "description": "Existing Git worktree path for switch_worktree." },
@@ -797,22 +923,58 @@ func validateProjectMountToolInput(
 	switch req.Action {
 	case contracts.MountRevisionActionAttach:
 		if req.RepoID == "" {
-			return req, nil, nil, status.Errorf(codes.PermissionDenied, "%v: repo_id is required and must exist in registered_repos", os.ErrPermission)
+			return req, nil, nil, status.Errorf(codes.PermissionDenied, "%v: repo_id is required and must exist in registered_repos; call %s to discover available repo_id values", os.ErrPermission, ToolNameListRegisteredRepos)
 		}
 		repos, err := pm.ListRegisteredRepos(ctx, "")
 		if err != nil {
 			return req, nil, nil, mapDomainError(err)
 		}
+		if len(repos) == 0 {
+			return req, nil, nil, status.Errorf(codes.PermissionDenied, "%v: repo_id %q is not in registered_repos (project library is currently empty; ask the user to register a repository first)", os.ErrPermission, req.RepoID)
+		}
 		var matched *contracts.RegisteredRepoRecord
+		var nameMatches []*contracts.RegisteredRepoRecord
 		for _, r := range repos {
-			if r != nil && r.RepoID == req.RepoID {
+			if r == nil {
+				continue
+			}
+			if r.RepoID == req.RepoID {
 				cp := *r
 				matched = &cp
 				break
 			}
+			if strings.EqualFold(strings.TrimSpace(r.DisplayName), req.RepoID) {
+				cp := *r
+				nameMatches = append(nameMatches, &cp)
+			}
+		}
+		if matched == nil && len(nameMatches) == 1 {
+			// 仅当展示名在已登记项目库中严格唯一命中时消歧映射为规范 repo_id，仍严格遵守白名单与人工审批门禁。
+			matched = nameMatches[0]
+			req.RepoID = matched.RepoID
+		} else if matched == nil && len(nameMatches) > 1 {
+			ids := make([]string, 0, len(nameMatches))
+			for _, m := range nameMatches {
+				ids = append(ids, m.RepoID)
+			}
+			sort.Strings(ids)
+			return req, nil, nil, status.Errorf(
+				codes.PermissionDenied,
+				"%v: repo_id %q is not in registered_repos and matches multiple repositories by display_name (%s); call %s and specify an exact repo_id",
+				os.ErrPermission,
+				req.RepoID,
+				strings.Join(ids, ", "),
+				ToolNameListRegisteredRepos,
+			)
 		}
 		if matched == nil {
-			return req, nil, nil, status.Errorf(codes.PermissionDenied, "%v: repo_id %q is not in registered_repos", os.ErrPermission, req.RepoID)
+			return req, nil, nil, status.Errorf(
+				codes.PermissionDenied,
+				"%v: repo_id %q is not in registered_repos; call %s to list available registered repositories",
+				os.ErrPermission,
+				req.RepoID,
+				ToolNameListRegisteredRepos,
+			)
 		}
 		return req, matched, nil, nil
 
@@ -1318,7 +1480,7 @@ func (p *DaemonCorePool) composeSessionTools(
 		tools, _ = pluginRT.ListAITools(ctx, workspaceRoot)
 	}
 	if pm != nil {
-		tools = append(tools, BuiltinProjectMountToolSpec())
+		tools = append(tools, BuiltinListRegisteredReposToolSpec(), BuiltinProjectMountToolSpec())
 	}
 	// 仅向 depth == 0 顶层会话注入 SubSession 编排工具；子会话不暴露 spawn_subsession 等编排工具。
 	if subSessionDepth == 0 {
@@ -1352,7 +1514,7 @@ func (r *projectAwareToolRuntime) ListAITools(ctx context.Context, workspaceRoot
 		}
 	}
 	if r.hasProjectMgr {
-		tools = append(tools, BuiltinProjectMountToolSpec())
+		tools = append(tools, BuiltinListRegisteredReposToolSpec(), BuiltinProjectMountToolSpec())
 	}
 	if r.subSessionDepth == 0 {
 		tools = append(tools, BuiltinSubSessionToolSpecs()...)
@@ -1362,6 +1524,8 @@ func (r *projectAwareToolRuntime) ListAITools(ctx context.Context, workspaceRoot
 
 func (r *projectAwareToolRuntime) ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qualifiedName, inputJSON string) (string, error) {
 	switch qualifiedName {
+	case ToolNameListRegisteredRepos:
+		return r.pool.ExecuteListRegisteredReposTool(ctx, sessionID, inputJSON)
 	case ToolNameRequestProjectMount:
 		return r.pool.ExecuteProjectMountTool(ctx, sessionID, "", inputJSON)
 	case ToolNameSpawnSubSession:

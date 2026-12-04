@@ -44,6 +44,10 @@ func runMockACPAgent() {
 
 func (a *mockACPAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
 	httpMCP := os.Getenv("VERDOR_MOCK_ACP_MCP_HTTP") == "1"
+	var sysPromptCap *acp.SessionSystemPromptCapabilities
+	if os.Getenv("VERDOR_MOCK_ACP_NO_SYSTEM_PROMPT") != "1" {
+		sysPromptCap = &acp.SessionSystemPromptCapabilities{}
+	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo: &acp.Implementation{
@@ -59,7 +63,7 @@ func (a *mockACPAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (a
 				Resume:                &acp.SessionResumeCapabilities{},
 				Close:                 &acp.SessionCloseCapabilities{},
 				AdditionalDirectories: &acp.SessionAdditionalDirectoriesCapabilities{},
-				SystemPrompt:          &acp.SessionSystemPromptCapabilities{},
+				SystemPrompt:          sysPromptCap,
 			},
 		},
 	}, nil
