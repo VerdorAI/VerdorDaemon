@@ -70,15 +70,33 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
 		}
 		a.acc.flushProse()
-		a.acc.blocks = append(a.acc.blocks, &corev1.ContentBlock{
-			Block: &corev1.ContentBlock_ToolUse{
-				ToolUse: &corev1.ToolUseContentBlock{
-					ToolCallId: ev.ToolCallID,
-					ToolName:   ev.ToolName,
-					InputJson:  inputJSON,
+		updatedExistingToolUse := false
+		if ev.ToolCallID != "" {
+			for i := len(a.acc.blocks) - 1; i >= 0; i-- {
+				tu := a.acc.blocks[i].GetToolUse()
+				if tu != nil && tu.ToolCallId == ev.ToolCallID {
+					if ev.ToolName != "" {
+						tu.ToolName = ev.ToolName
+					}
+					if trimmed := strings.TrimSpace(inputJSON); trimmed != "" && trimmed != "{}" {
+						tu.InputJson = inputJSON
+					}
+					updatedExistingToolUse = true
+					break
+				}
+			}
+		}
+		if !updatedExistingToolUse {
+			a.acc.blocks = append(a.acc.blocks, &corev1.ContentBlock{
+				Block: &corev1.ContentBlock_ToolUse{
+					ToolUse: &corev1.ToolUseContentBlock{
+						ToolCallId: ev.ToolCallID,
+						ToolName:   ev.ToolName,
+						InputJson:  inputJSON,
+					},
 				},
-			},
-		})
+			})
+		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
@@ -193,15 +211,26 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		_ = a.handleExternalApproval(ctx, rec)
 
 	case contracts.CanonicalEventUsageUpdated:
-		var turnUsage contracts.UsageTotals
+		var (
+			turnUsageProto *corev1.UsageMetrics
+			usageDelta     *contracts.UsageTotals
+		)
 		if ev.Usage != nil {
-			turnUsage = *ev.Usage
+			turnUsage := *ev.Usage
 			a.session.Usage.InputTokens += turnUsage.InputTokens
 			a.session.Usage.OutputTokens += turnUsage.OutputTokens
 			a.session.Usage.CacheReadTokens += turnUsage.CacheReadTokens
 			a.session.Usage.CacheWriteTokens += turnUsage.CacheWriteTokens
 			a.session.Usage.ThoughtTokens += turnUsage.ThoughtTokens
 			a.session.Usage.CostUSD += turnUsage.CostUSD
+			a.turnUsageEmitted = true
+			turnUsageProto = turnUsage.ToProto()
+			usageDelta = ev.Usage
+		}
+		var ctxWinProto *corev1.ContextWindowMetrics
+		if ev.ContextWindow != nil {
+			a.lastContextWindow = ev.ContextWindow.Clone()
+			ctxWinProto = a.lastContextWindow.ToProto()
 		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -209,13 +238,14 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			TurnId:          turnID,
 			Event: &corev1.SessionServerFrame_UsageUpdated{
 				UsageUpdated: &corev1.UsageUpdatedEvent{
-					TurnUsage:    turnUsage.ToProto(),
-					SessionTotal: a.session.Usage.ToProto(),
+					TurnUsage:     turnUsageProto,
+					SessionTotal:  a.session.Usage.ToProto(),
+					ContextWindow: ctxWinProto,
 				},
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "usage_updated", frame, nil, &contracts.SessionStatusUpdate{
-			UsageDelta:    ev.Usage,
+			UsageDelta:    usageDelta,
 			UpdatedUnixMs: nowMs,
 		})
 
@@ -224,9 +254,29 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		if finalStatus == corev1.TurnStatus_TURN_STATUS_UNSPECIFIED {
 			finalStatus = corev1.TurnStatus_TURN_STATUS_COMPLETED
 		}
-		var turnUsageProto *corev1.UsageMetrics
+		var (
+			turnUsageProto *corev1.UsageMetrics
+			settledDelta   *contracts.UsageTotals
+		)
 		if ev.Usage != nil {
 			turnUsageProto = ev.Usage.ToProto()
+			// 仅当本轮尚未通过 UsageUpdated 记账时才在结算帧累加，彻底消除数据库二次累加。
+			if !a.turnUsageEmitted {
+				a.session.Usage.InputTokens += ev.Usage.InputTokens
+				a.session.Usage.OutputTokens += ev.Usage.OutputTokens
+				a.session.Usage.CacheReadTokens += ev.Usage.CacheReadTokens
+				a.session.Usage.CacheWriteTokens += ev.Usage.CacheWriteTokens
+				a.session.Usage.ThoughtTokens += ev.Usage.ThoughtTokens
+				a.session.Usage.CostUSD += ev.Usage.CostUSD
+				settledDelta = ev.Usage
+			}
+		}
+		if ev.ContextWindow != nil {
+			a.lastContextWindow = ev.ContextWindow.Clone()
+		}
+		var ctxWinProto *corev1.ContextWindowMetrics
+		if a.lastContextWindow != nil {
+			ctxWinProto = a.lastContextWindow.ToProto()
 		}
 		if ev.UndoCount > 0 {
 			a.session.UndoCount = ev.UndoCount
@@ -237,7 +287,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			ActiveTurnID:  &emptyTurn,
 			TurnStatus:    &finalStatus,
 			UndoCount:     &undoCount,
-			UsageDelta:    ev.Usage,
+			UsageDelta:    settledDelta,
 			UpdatedUnixMs: nowMs,
 		}
 		if a.session.ExternalSessionID != "" {
@@ -252,10 +302,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			TurnId:          turnID,
 			Event: &corev1.SessionServerFrame_TurnSettled{
 				TurnSettled: &corev1.TurnSettledEvent{
-					Status:       finalStatus,
-					ErrorMessage: ev.ErrorMessage,
-					TurnUsage:    turnUsageProto,
-					UndoCount:    a.session.UndoCount,
+					Status:        finalStatus,
+					ErrorMessage:  ev.ErrorMessage,
+					TurnUsage:     turnUsageProto,
+					UndoCount:     a.session.UndoCount,
+					ContextWindow: ctxWinProto,
 				},
 			},
 		}
@@ -264,6 +315,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.setActiveTurnID("")
 		a.session.TurnStatus = finalStatus
 		a.session.UpdatedUnixMs = nowMs
+		a.turnUsageEmitted = false
 		a.activeToolCalls = make(map[string]struct{})
 		a.harnessApprovalIDs = make(map[string]struct{})
 

@@ -22,7 +22,10 @@ import (
 // 私有 Pi 会话状态结构与控制方法
 // ==============================
 
-var _ contracts.HarnessSession = (*piSession)(nil)
+var (
+	_ contracts.HarnessSession     = (*piSession)(nil)
+	_ contracts.CompactableSession = (*piSession)(nil)
+)
 
 type piPendingApproval struct {
 	ID      string   // 交互 UI 请求原始 ID，响应时原样回填
@@ -108,8 +111,8 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if strings.TrimSpace(input.Prompt) == "" {
-		return contracts.TurnHandle{}, fmt.Errorf("%w: prompt is required", contracts.ErrInvalidArgument)
+	if strings.TrimSpace(input.Prompt) == "" && len(input.Attachments) == 0 {
+		return contracts.TurnHandle{}, fmt.Errorf("%w: prompt or attachments is required", contracts.ErrInvalidArgument)
 	}
 	if s.isDone() {
 		return contracts.TurnHandle{}, errors.New("pi session is closed")
@@ -168,9 +171,11 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 	if reposSummary != "" {
 		msg = reposSummary + "\n\n" + msg
 	}
+	images := extractPiTurnImages(input)
 	resp, err := s.sendCommand(ctx, piRPCRequest{
 		Type:    "prompt",
 		Message: msg,
+		Images:  images,
 	})
 	if err != nil {
 		return contracts.TurnHandle{}, fmt.Errorf("pi prompt: %w", err)
@@ -264,6 +269,28 @@ func (s *piSession) Interrupt(ctx context.Context, _ string, _ string) error {
 		return fmt.Errorf("pi abort rejected: %s", resp.Error)
 	}
 	return nil
+}
+
+// Compact 调用 Pi 原生 `compact` RPC 指令压缩当前上下文窗口，并返回压缩校准后的水位快照。
+func (s *piSession) Compact(ctx context.Context, instructions string) (*contracts.ContextWindowSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	resp, err := s.sendCommand(ctx, piRPCRequest{
+		Type:               "compact",
+		CustomInstructions: strings.TrimSpace(instructions),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pi compact: %w", err)
+	}
+	if !resp.Success {
+		return nil, fmt.Errorf("pi compact rejected: %s", resp.Error)
+	}
+	afterTokens := extractPiCompactionAfterTokens(resp.Data)
+	return &contracts.ContextWindowSnapshot{
+		UsedTokens: afterTokens,
+		Compacted:  true,
+	}, nil
 }
 
 func (s *piSession) ResolveApproval(_ context.Context, approvalID string, decision contracts.ApprovalDecision) error {

@@ -18,6 +18,10 @@ service ConfigService {
   rpc UpdateHarnessConfig(UpdateHarnessConfigRequest) returns (UpdateHarnessConfigResponse);
   rpc GetIdentity(GetIdentityRequest) returns (GetIdentityResponse);
   rpc GetDiagnostics(GetDiagnosticsRequest) returns (GetDiagnosticsResponse);
+  rpc ResolveModelMetadata(ResolveModelMetadataRequest) returns (ResolveModelMetadataResponse);
+  rpc DeleteModelProvider(DeleteModelProviderRequest) returns (DeleteModelProviderResponse);
+  rpc FetchProviderModels(FetchProviderModelsRequest) returns (FetchProviderModelsResponse);
+  rpc ListProviderPresets(ListProviderPresetsRequest) returns (ListProviderPresetsResponse);
 }
 
 message ModelCostConfig {
@@ -37,6 +41,39 @@ message ModelDefinition {
   ModelCostConfig cost = 7;
   string api = 8;
   string base_url = 9;
+  repeated string output = 10;
+  bool attachment = 11;
+  bool tool_call = 12;
+  bool structured_output = 13;
+  repeated string reasoning_efforts = 14;
+  uint64 input_limit = 15;
+  string status = 16;
+  string canonical_id = 17;
+}
+
+message ModelMetadataQuery {
+  string provider_id = 1;
+  string model_id = 2;
+}
+
+message ResolvedModelMetadata {
+  string query_provider_id = 1;
+  string query_model_id = 2;
+  bool matched = 3;
+  string matched_provider = 4;
+  ModelDefinition model = 5;
+}
+
+message ResolveModelMetadataRequest {
+  repeated ModelMetadataQuery queries = 1;
+  bool refresh_catalog = 2;
+}
+
+message ResolveModelMetadataResponse {
+  repeated ResolvedModelMetadata results = 1;
+  int64 catalog_updated_unix_ms = 2;
+  uint32 catalog_model_count = 3;
+  string catalog_source = 4;
 }
 
 // ModelProviderSummary never exposes plaintext secrets or tokens.
@@ -48,6 +85,20 @@ message ModelProviderSummary {
   string auth_type = 5;
   int64 auth_expires_unix_ms = 6;
   repeated ModelDefinition models = 7;
+  string display_name = 8;
+  string preset_id = 9;
+  bool auth_optional = 10;
+  string auth_hint = 11;
+  repeated string custom_header_keys = 12;
+}
+
+// BambooCapabilitiesConfig controls platform built-in high-level AI capabilities powered by Bamboo.
+message BambooCapabilitiesConfig {
+  bool enabled = 1;
+  string provider_id = 2;
+  string model_id = 3;
+  string thinking_level = 4;
+  map<string, bool> features = 5;
 }
 
 message HarnessConfigSummary {
@@ -77,6 +128,7 @@ message GetConfigSummaryResponse {
   repeated ModelProviderSummary providers = 11;
   repeated HarnessConfigSummary harnesses = 12;
   InstructionSnapshotMeta global_instruction = 13;
+  BambooCapabilitiesConfig bamboo_capabilities = 14;
 }
 
 message UpdateSettingsRequest {
@@ -87,6 +139,7 @@ message UpdateSettingsRequest {
   optional bool direct_enabled = 5;
   optional string hub_endpoint = 6;
   optional string socket_path = 7;
+  BambooCapabilitiesConfig bamboo_capabilities = 8;
 }
 
 message UpdateSettingsResponse {
@@ -99,6 +152,9 @@ message UpsertModelProviderRequest {
   string api = 3;
   map<string, string> headers = 4;
   repeated ModelDefinition models = 5;
+  string display_name = 6;
+  string preset_id = 7;
+  bool auth_optional = 8;
 }
 
 message UpsertModelProviderResponse {
@@ -129,6 +185,7 @@ message SetProviderAuthResponse {
   bool auth_configured = 2;
   string auth_type = 3;
   int64 auth_expires_unix_ms = 4;
+  string auth_hint = 5;
 }
 
 message DeleteProviderAuthRequest {
@@ -139,15 +196,65 @@ message DeleteProviderAuthResponse {
   bool deleted = 1;
 }
 
+message DeleteModelProviderRequest {
+  string provider_id = 1;
+  bool delete_auth = 2;
+}
+
+message DeleteModelProviderResponse {
+  bool deleted = 1;
+  bool auth_deleted = 2;
+  bool cleared_default_chat_model = 3;
+  bool cleared_capability_model = 4;
+}
+
 message TestProviderConnectionRequest {
   string provider_id = 1;
   string model_id = 2;
+  string base_url = 3;
+  string api = 4;
+  map<string, string> headers = 5;
+  string ephemeral_api_key = 6;
+  bool auth_optional = 7;
 }
 
 message TestProviderConnectionResponse {
   bool ok = 1;
   int64 latency_ms = 2;
   string message = 3;
+}
+
+message FetchProviderModelsRequest {
+  string provider_id = 1;
+  string base_url = 2;
+  string api = 3;
+  map<string, string> headers = 4;
+  string ephemeral_api_key = 5;
+  bool auth_optional = 6;
+}
+
+message FetchProviderModelsResponse {
+  bool ok = 1;
+  bool supports_model_listing = 2;
+  string message = 3;
+  repeated ModelDefinition models = 4;
+}
+
+message ProviderPreset {
+  string preset_id = 1;
+  string display_name = 2;
+  string default_api = 3;
+  repeated string supported_apis = 4;
+  string default_base_url = 5;
+  string suggested_env_var = 6;
+  bool auth_optional = 7;
+  bool supports_model_listing = 8;
+}
+
+message ListProviderPresetsRequest {}
+
+message ListProviderPresetsResponse {
+  repeated ProviderPreset presets = 1;
 }
 
 message McpServerSummary {

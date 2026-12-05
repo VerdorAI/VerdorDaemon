@@ -33,6 +33,7 @@ type SessionActorConfig struct {
 	OnSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)                                                              // 子会话审批结束时向直属父会话活流实时推送消卡帧的回调
 	OnInterruptCleanupApprovals   func(sessionID, reason string)                                                                                              // 会话中止时唤醒并清理池级内存工具审批等待器的回调
 	OnReopenHarness               func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, error)     // 在不更换顶层 SessionID 的前提下重建底层 HarnessSession（用于 YOLO/权限模式安全边界重启）
+	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)                                                                           // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
 	DaemonEpoch                   string                                                                                                                      // 当前守护进程启动纪元标识
 	HeartbeatInterval             time.Duration                                                                                                               // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
 	SubscriberBufSize             int                                                                                                                         // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
@@ -65,11 +66,15 @@ type SessionActor struct {
 	onSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)
 	onInterruptCleanupApprovals   func(sessionID, reason string)
 	onReopenHarness               func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, error)
+	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)
+	firstUserPromptFired          bool // 标记当前 Actor 是否已触发首轮用户消息回调（仅由 Actor 主循环独占读写）
 	harness                       contracts.HarnessSession                                                                                           // 底层执行引擎会话驱动（由主循环写入，经 metaMu 同步供 Close 读取）
 
-	session               contracts.SessionRecord       // 当前会话元数据与累计使用量状态（仅由 Actor 主循环 goroutine 独占读写）
-	initialSkillsInjected bool                          // 标记无虚拟项目会话是否已完成首轮 Skill 索引提示（仅由 Actor 主循环读写）
-	harnessGen            uint64                        // 底层 HarnessSession 代次号，用于隔离热重启时旧连接吐出的残留事件
+	session               contracts.SessionRecord          // 当前会话元数据与累计使用量状态（仅由 Actor 主循环 goroutine 独占读写）
+	initialSkillsInjected bool                             // 标记无虚拟项目会话是否已完成首轮 Skill 索引提示（仅由 Actor 主循环读写）
+	turnUsageEmitted      bool                             // 标记当前活跃回合是否已通过 UsageUpdated 完成计费增量记账，防止 TurnSettled 二次累加
+	lastContextWindow     *contracts.ContextWindowSnapshot // 当前会话最新校准的真实上下文窗口占用快照（与累计计费解耦）
+	harnessGen            uint64                           // 底层 HarnessSession 代次号，用于隔离热重启时旧连接吐出的残留事件
 	activeToolCalls       map[string]struct{}           // 当前轮次在途执行中的工具调用 ID 集合（用于权限切模式安全边界判定）
 	harnessApprovalIDs    map[string]struct{}           // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
 	pendingModeSwitch     *pendingPermissionModeSwitch  // 待在工具完成安全边界触发的权限模式重启续跑任务
@@ -184,6 +189,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onSubSessionApprovalResolved:  cfg.OnSubSessionApprovalResolved,
 		onInterruptCleanupApprovals:   cfg.OnInterruptCleanupApprovals,
 		onReopenHarness:               cfg.OnReopenHarness,
+		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
 		harness:                       cfg.Harness,
 		session:                       rec,
 		activeToolCalls:               make(map[string]struct{}),

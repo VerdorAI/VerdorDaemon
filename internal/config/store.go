@@ -323,6 +323,22 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		resp.GlobalInstruction = snap.Meta()
 	}
 
+	if settingsCfg.BambooCapabilities != nil {
+		bc := &corev1.BambooCapabilitiesConfig{
+			Enabled:       settingsCfg.BambooCapabilities.Enabled,
+			ProviderId:    settingsCfg.BambooCapabilities.ProviderID,
+			ModelId:       settingsCfg.BambooCapabilities.ModelID,
+			ThinkingLevel: settingsCfg.BambooCapabilities.ThinkingLevel,
+		}
+		if len(settingsCfg.BambooCapabilities.Features) > 0 {
+			bc.Features = make(map[string]bool, len(settingsCfg.BambooCapabilities.Features))
+			for k, v := range settingsCfg.BambooCapabilities.Features {
+				bc.Features[k] = v
+			}
+		}
+		resp.BambooCapabilities = bc
+	}
+
 	return resp, nil
 }
 
@@ -357,10 +373,22 @@ func (m *Manager) lockConfig() (func(), error) {
 
 func buildProviderSummary(providerID string, prov contracts.ModelProviderConfig, authCfg *contracts.AuthConfig) *corev1.ModelProviderSummary {
 	summary := &corev1.ModelProviderSummary{
-		ProviderId: providerID,
-		BaseUrl:    prov.BaseURL,
-		Api:        prov.API,
-		Models:     make([]*corev1.ModelDefinition, 0, len(prov.Models)),
+		ProviderId:   providerID,
+		DisplayName:  prov.DisplayName,
+		PresetId:     prov.PresetID,
+		AuthOptional: prov.AuthOptional,
+		BaseUrl:      prov.BaseURL,
+		Api:          prov.API,
+		Models:       make([]*corev1.ModelDefinition, 0, len(prov.Models)),
+	}
+
+	if len(prov.Headers) > 0 {
+		keys := make([]string, 0, len(prov.Headers))
+		for k := range prov.Headers {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		summary.CustomHeaderKeys = keys
 	}
 
 	if authCfg != nil {
@@ -368,11 +396,13 @@ func buildProviderSummary(providerID string, prov contracts.ModelProviderConfig,
 			summary.AuthConfigured = true
 			summary.AuthType = rec.Type
 			summary.AuthExpiresUnixMs = rec.Expires
+			summary.AuthHint = FormatAuthHint(rec)
 		}
 	}
 	if !summary.AuthConfigured && strings.TrimSpace(prov.APIKey) != "" {
 		summary.AuthConfigured = true
 		summary.AuthType = "api_key"
+		summary.AuthHint = FormatAPIKeyHint(prov.APIKey)
 	}
 
 	for _, mdl := range prov.Models {

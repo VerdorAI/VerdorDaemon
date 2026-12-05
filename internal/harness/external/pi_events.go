@@ -97,6 +97,24 @@ func (s *piSession) handleStdoutLine(raw []byte) {
 				NoticeCode:    "pi_compaction_failed",
 				NoticeMessage: env.ErrorMessage,
 			})
+		} else {
+			afterTokens := extractPiCompactionAfterTokens(env.Result)
+			cw := &contracts.ContextWindowSnapshot{
+				UsedTokens: afterTokens,
+				Compacted:  true,
+			}
+			s.emit(contracts.CanonicalEvent{
+				Kind:          contracts.CanonicalEventUsageUpdated,
+				TurnID:        s.currentTurnID(),
+				ContextWindow: cw,
+			})
+			s.emit(contracts.CanonicalEvent{
+				Kind:          contracts.CanonicalEventSystemNotice,
+				TurnID:        s.currentTurnID(),
+				NoticeLevel:   "info",
+				NoticeCode:    "pi_compaction_end",
+				NoticeMessage: "上下文压缩已完成",
+			})
 		}
 	case "auto_retry_start":
 		s.emit(contracts.CanonicalEvent{
@@ -290,9 +308,10 @@ func (s *piSession) handleMessageEnd(env piEventEnvelope) {
 
 	if finalUsage != nil {
 		s.emit(contracts.CanonicalEvent{
-			Kind:   contracts.CanonicalEventUsageUpdated,
-			TurnID: turnID,
-			Usage:  finalUsage,
+			Kind:          contracts.CanonicalEventUsageUpdated,
+			TurnID:        turnID,
+			Usage:         finalUsage,
+			ContextWindow: contracts.SingleStepContextWindow(*finalUsage),
 		})
 	}
 }
@@ -314,9 +333,36 @@ func (s *piSession) flushPendingMessageUsage() {
 
 	if pending != nil {
 		s.emit(contracts.CanonicalEvent{
-			Kind:   contracts.CanonicalEventUsageUpdated,
-			TurnID: turnID,
-			Usage:  pending,
+			Kind:          contracts.CanonicalEventUsageUpdated,
+			TurnID:        turnID,
+			Usage:         pending,
+			ContextWindow: contracts.SingleStepContextWindow(*pending),
 		})
 	}
+}
+
+func extractPiCompactionAfterTokens(raw json.RawMessage) uint64 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return 0
+	}
+	var payload struct {
+		TokensAfter          uint64 `json:"tokensAfter"`
+		PostCompactionTokens uint64 `json:"postCompactionTokens"`
+		ContextTokens        uint64 `json:"contextTokens"`
+		Tokens               uint64 `json:"tokens"`
+	}
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return 0
+	}
+	if payload.TokensAfter > 0 {
+		return payload.TokensAfter
+	}
+	if payload.PostCompactionTokens > 0 {
+		return payload.PostCompactionTokens
+	}
+	if payload.ContextTokens > 0 {
+		return payload.ContextTokens
+	}
+	return payload.Tokens
 }

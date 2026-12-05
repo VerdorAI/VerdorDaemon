@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -24,13 +23,15 @@ import (
 type ProviderConnectionTester func(ctx context.Context, provider contracts.ModelProviderConfig, auth *contracts.ModelProviderAuthConfig, modelID string) (string, error)
 
 // ConfigServiceHandler 实现 verdor.core.v1.ConfigServiceServer gRPC 服务端接口，
-// 将配置查询、局部修改、凭据写入、连通性探测与诊断映射到底层 [contracts.ConfigManager]。
+// 将配置查询、局部修改、凭据写入、模型列表拉取、连通性探测与诊断映射到底层 [contracts.ConfigManager]。
 type ConfigServiceHandler struct {
 	corev1.UnimplementedConfigServiceServer // 嵌入 gRPC 未实现桩以保持向前协议兼容
 
-	manager contracts.ConfigManager  // 负责配置读写、锁定与诊断的底层管理器
-	store   contracts.Store          // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
-	tester  ProviderConnectionTester // 模型提供商连通性探测回调，默认使用 HTTP GET 探测
+	manager         contracts.ConfigManager  // 负责配置读写、锁定与诊断的底层管理器
+	store           contracts.Store          // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
+	tester          ProviderConnectionTester // 模型提供商连通性探测回调，默认走协议感知真实鉴权探测
+	modelCatalog    *modelcatalog.Catalog    // 可选 models.dev 模型元信息目录缓存
+	onConfigMutated func()                   // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
 }
 
 // NewConfigServiceHandler 创建由 manager 与可选 store 驱动的 [ConfigServiceHandler] 实例。
@@ -40,6 +41,25 @@ func NewConfigServiceHandler(manager contracts.ConfigManager, store contracts.St
 		store:   store,
 		tester:  defaultProviderConnectionTester,
 	}
+}
+
+// WithModelCatalog 挂载远端模型元信息目录缓存实例并返回自身以支持链式调用。
+func (h *ConfigServiceHandler) WithModelCatalog(cat *modelcatalog.Catalog) *ConfigServiceHandler {
+	h.modelCatalog = cat
+	return h
+}
+
+// SetModelCatalog 挂载远端模型元信息目录缓存实例（兼容 app.go 的接口注入约定）。
+func (h *ConfigServiceHandler) SetModelCatalog(cat *modelcatalog.Catalog) {
+	if h != nil {
+		h.modelCatalog = cat
+	}
+}
+
+// WithOnConfigMutated 注册在任意模型、凭据或引擎设置写操作完成后的异步无锁回调钩子。
+func (h *ConfigServiceHandler) WithOnConfigMutated(fn func()) *ConfigServiceHandler {
+	h.onConfigMutated = fn
+	return h
 }
 
 // WithConnectionTester 替换 [ConfigServiceHandler.TestProviderConnection] 所使用的连通性探测函数；
@@ -59,6 +79,10 @@ func (h *ConfigServiceHandler) GetConfigSummary(ctx context.Context, _ *corev1.G
 	summary, err := h.manager.ConfigSummary(ctx)
 	if err != nil {
 		return nil, mapConfigError(err)
+	}
+	if h.modelCatalog != nil {
+		h.modelCatalog.EnsureFreshAsync(ctx)
+		h.modelCatalog.EnrichConfigSummary(summary)
 	}
 	return summary, nil
 }
@@ -81,12 +105,35 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		HubEndpoint:          req.HubEndpoint,
 		SocketPath:           req.SocketPath,
 	}
+	if req.GetBambooCapabilities() != nil {
+		bcReq := req.GetBambooCapabilities()
+		bc := &contracts.BambooCapabilitiesConfig{
+			Enabled:       bcReq.GetEnabled(),
+			ProviderID:    strings.TrimSpace(bcReq.GetProviderId()),
+			ModelID:       strings.TrimSpace(bcReq.GetModelId()),
+			ThinkingLevel: strings.TrimSpace(bcReq.GetThinkingLevel()),
+		}
+		if len(bcReq.GetFeatures()) > 0 {
+			bc.Features = make(map[string]bool, len(bcReq.GetFeatures()))
+			for k, v := range bcReq.GetFeatures() {
+				bc.Features[k] = v
+			}
+		}
+		patch.BambooCapabilities = bc
+	}
+
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
 		return nil, mapConfigError(err)
 	}
+	h.notifyConfigMutated()
+
 	summary, err := h.manager.ConfigSummary(ctx)
 	if err != nil {
 		return nil, mapConfigError(err)
+	}
+	if h.modelCatalog != nil {
+		h.modelCatalog.EnsureFreshAsync(ctx)
+		h.modelCatalog.EnrichConfigSummary(summary)
 	}
 	return &corev1.UpdateSettingsResponse{Summary: summary}, nil
 }
@@ -102,8 +149,11 @@ func (h *ConfigServiceHandler) UpsertModelProvider(ctx context.Context, req *cor
 
 	providerID := strings.TrimSpace(req.GetProviderId())
 	cfg := contracts.ModelProviderConfig{
-		BaseURL: strings.TrimSpace(req.GetBaseUrl()),
-		API:     strings.TrimSpace(req.GetApi()),
+		DisplayName:  strings.TrimSpace(req.GetDisplayName()),
+		PresetID:     strings.TrimSpace(req.GetPresetId()),
+		AuthOptional: req.GetAuthOptional(),
+		BaseURL:      strings.TrimSpace(req.GetBaseUrl()),
+		API:          NormalizeProviderAPI(req.GetApi()),
 	}
 	if len(req.GetHeaders()) > 0 {
 		cfg.Headers = make(map[string]string, len(req.GetHeaders()))
@@ -137,12 +187,41 @@ func (h *ConfigServiceHandler) UpsertModelProvider(ctx context.Context, req *cor
 	if err != nil {
 		return nil, mapConfigError(err)
 	}
+	h.notifyConfigMutated()
+
 	authCfg, err := h.manager.Auth(ctx)
 	if err != nil {
 		return nil, mapConfigError(err)
 	}
-	return &corev1.UpsertModelProviderResponse{
-		Provider: buildProviderSummary(providerID, *updated, authCfg),
+	summary := buildProviderSummary(providerID, *updated, authCfg)
+	if h.modelCatalog != nil {
+		h.modelCatalog.EnsureFreshAsync(ctx)
+		h.modelCatalog.EnrichConfigSummary(&corev1.GetConfigSummaryResponse{
+			Providers: []*corev1.ModelProviderSummary{summary},
+		})
+	}
+	return &corev1.UpsertModelProviderResponse{Provider: summary}, nil
+}
+
+// DeleteModelProvider 删除指定模型提供商，按需清理对应认证记录，并清空命中该提供商的悬空默认指针。
+func (h *ConfigServiceHandler) DeleteModelProvider(ctx context.Context, req *corev1.DeleteModelProviderRequest) (*corev1.DeleteModelProviderResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetProviderId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
+	}
+
+	res, err := h.manager.DeleteModelProvider(ctx, req.GetProviderId(), req.GetDeleteAuth())
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	h.notifyConfigMutated()
+	return &corev1.DeleteModelProviderResponse{
+		Deleted:                 res.Deleted,
+		AuthDeleted:             res.AuthDeleted,
+		ClearedDefaultChatModel: res.ClearedDefaultChatModel,
+		ClearedCapabilityModel:  res.ClearedCapabilityModel,
 	}, nil
 }
 
@@ -191,11 +270,13 @@ func (h *ConfigServiceHandler) SetProviderAuth(ctx context.Context, req *corev1.
 	if err := h.manager.SetProviderAuth(ctx, providerID, authRec); err != nil {
 		return nil, mapConfigError(err)
 	}
+	h.notifyConfigMutated()
 	return &corev1.SetProviderAuthResponse{
 		ProviderId:        providerID,
 		AuthConfigured:    true,
 		AuthType:          authRec.Type,
 		AuthExpiresUnixMs: authRec.Expires,
+		AuthHint:          FormatAuthHint(authRec),
 	}, nil
 }
 
@@ -211,48 +292,38 @@ func (h *ConfigServiceHandler) DeleteProviderAuth(ctx context.Context, req *core
 	if err != nil {
 		return nil, mapConfigError(err)
 	}
+	h.notifyConfigMutated()
 	return &corev1.DeleteProviderAuthResponse{Deleted: deleted}, nil
 }
 
-// TestProviderConnection 校验目标提供商及可选模型存在性与凭据可用性，并执行连通性探测。
-// 凭据解析失败或连接探测失败时以 Ok=false 的正常响应体返回提示信息与耗时，而非直接失败 RPC。
+// TestProviderConnection 校验目标提供商或草稿配置的连通性与凭据可用性。
+// 支持已保存服务商（传 provider_id）与保存前草稿试测（传 base_url / api / ephemeral_api_key），
+// 临时密钥仅在本次内存请求中使用，绝不落盘、绝不记录日志。
 func (h *ConfigServiceHandler) TestProviderConnection(ctx context.Context, req *corev1.TestProviderConnectionRequest) (*corev1.TestProviderConnectionResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
 	}
-	if req == nil || strings.TrimSpace(req.GetProviderId()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is nil")
 	}
 
-	providerID := strings.TrimSpace(req.GetProviderId())
-	modelsCfg, err := h.manager.Models(ctx)
-	if err != nil {
-		return nil, mapConfigError(err)
-	}
-	prov, ok := modelsCfg.Providers[providerID]
-	if !ok {
-		return nil, status.Errorf(codes.NotFound, "provider %q not configured", providerID)
-	}
-
-	modelID := strings.TrimSpace(req.GetModelId())
-	if modelID != "" {
-		found := false
-		for _, mdl := range prov.Models {
-			if mdl.ID == modelID {
-				found = true
-				break
-			}
+	prov, authRec, modelID, resolveErr := h.resolveProviderTargetForProbe(
+		ctx,
+		req.GetProviderId(),
+		req.GetModelId(),
+		req.GetBaseUrl(),
+		req.GetApi(),
+		req.GetHeaders(),
+		req.GetEphemeralApiKey(),
+		req.GetAuthOptional(),
+	)
+	if resolveErr != nil {
+		if _, isStatus := status.FromError(resolveErr); isStatus {
+			return nil, resolveErr
 		}
-		if !found {
-			return nil, status.Errorf(codes.NotFound, "model %q not found under provider %q", modelID, providerID)
-		}
-	}
-
-	authRec, authErr := h.manager.ResolveModelAuth(ctx, providerID)
-	if authErr != nil {
 		return &corev1.TestProviderConnectionResponse{
 			Ok:      false,
-			Message: "credentials unavailable: " + redactError(authErr),
+			Message: "credentials unavailable: " + redactError(resolveErr, extractSecretToken(authRec)),
 		}, nil
 	}
 
@@ -263,13 +334,67 @@ func (h *ConfigServiceHandler) TestProviderConnection(ctx context.Context, req *
 		return &corev1.TestProviderConnectionResponse{
 			Ok:        false,
 			LatencyMs: latency,
-			Message:   redactError(testErr),
+			Message:   redactError(testErr, extractSecretToken(authRec)),
 		}, nil
 	}
 	return &corev1.TestProviderConnectionResponse{
 		Ok:        true,
 		LatencyMs: latency,
 		Message:   msg,
+	}, nil
+}
+
+// FetchProviderModels 按协议方言向上游端点拉取可用模型列表，并结合本地 models.dev 缓存补全模型元信息。
+// 支持已保存服务商与保存前草稿试拉取（ephemeral_api_key 绝不落盘）。
+func (h *ConfigServiceHandler) FetchProviderModels(ctx context.Context, req *corev1.FetchProviderModelsRequest) (*corev1.FetchProviderModelsResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is nil")
+	}
+
+	prov, authRec, _, resolveErr := h.resolveProviderTargetForProbe(
+		ctx,
+		req.GetProviderId(),
+		"",
+		req.GetBaseUrl(),
+		req.GetApi(),
+		req.GetHeaders(),
+		req.GetEphemeralApiKey(),
+		req.GetAuthOptional(),
+	)
+	if resolveErr != nil {
+		if _, isStatus := status.FromError(resolveErr); isStatus {
+			return nil, resolveErr
+		}
+		return &corev1.FetchProviderModelsResponse{
+			Ok:                   false,
+			SupportsModelListing: true,
+			Message:              "credentials unavailable: " + redactError(resolveErr, extractSecretToken(authRec)),
+		}, nil
+	}
+
+	res, err := FetchProviderModelsFromUpstream(ctx, req.GetProviderId(), prov, authRec, h.modelCatalog)
+	if err != nil {
+		return &corev1.FetchProviderModelsResponse{
+			Ok:                   false,
+			SupportsModelListing: true,
+			Message:              redactError(err, extractSecretToken(authRec)),
+		}, nil
+	}
+	return &corev1.FetchProviderModelsResponse{
+		Ok:                   res.OK,
+		SupportsModelListing: res.SupportsModelListing,
+		Message:              res.Message,
+		Models:               res.Models,
+	}, nil
+}
+
+// ListProviderPresets 返回守护进程权威维护的预置模型服务商模板清单。
+func (h *ConfigServiceHandler) ListProviderPresets(_ context.Context, _ *corev1.ListProviderPresetsRequest) (*corev1.ListProviderPresetsResponse, error) {
+	return &corev1.ListProviderPresetsResponse{
+		Presets: DefaultProviderPresets(),
 	}, nil
 }
 
@@ -294,6 +419,7 @@ func (h *ConfigServiceHandler) ListMcpServers(ctx context.Context, _ *corev1.Lis
 			Name:      s.Name,
 			Transport: s.Transport,
 			Target:    target,
+			Connected: s.Enabled,
 		})
 	}
 	return resp, nil
@@ -324,6 +450,7 @@ func (h *ConfigServiceHandler) UpdateHarnessConfig(ctx context.Context, req *cor
 	if err != nil {
 		return nil, mapConfigError(err)
 	}
+	h.notifyConfigMutated()
 	return &corev1.UpdateHarnessConfigResponse{
 		Harness: harnessEntryToProto(req.GetKind(), *updated),
 	}, nil
@@ -339,6 +466,11 @@ func (h *ConfigServiceHandler) GetIdentity(ctx context.Context, _ *corev1.GetIde
 		return nil, mapConfigError(err)
 	}
 	certFP, _ := ReadDirectCertSHA256(h.manager.Paths())
+	if certFP == "" {
+		if tlsBundle, tlsErr := h.manager.DirectTLSConfig(ctx); tlsErr == nil && tlsBundle != nil {
+			certFP = tlsBundle.CertSHA256
+		}
+	}
 	return &corev1.GetIdentityResponse{
 		DaemonId:                   id.DaemonID,
 		HostHash:                   id.HostHash,
@@ -361,55 +493,145 @@ func (h *ConfigServiceHandler) GetDiagnostics(ctx context.Context, _ *corev1.Get
 	return diag, nil
 }
 
+// ResolveModelMetadata 结合本地 models.json 与远端目录缓存批量解析模型元信息。
+func (h *ConfigServiceHandler) ResolveModelMetadata(ctx context.Context, req *corev1.ResolveModelMetadataRequest) (*corev1.ResolveModelMetadataResponse, error) {
+	var modelsCfg *contracts.ModelsConfig
+	if h.manager != nil {
+		if cfg, err := h.manager.Models(ctx); err == nil {
+			modelsCfg = cfg
+		}
+	}
+	if h.modelCatalog != nil {
+		if req != nil && req.GetRefreshCatalog() {
+			_ = h.modelCatalog.Refresh(ctx)
+		} else {
+			h.modelCatalog.EnsureFreshAsync(ctx)
+		}
+	}
+	var queries []*corev1.ModelMetadataQuery
+	if req != nil {
+		queries = req.GetQueries()
+	}
+	return modelcatalog.ResolveQueries(modelsCfg, h.modelCatalog, queries), nil
+}
+
 // ==============================
-// 私有接口断言、默认探测与 gRPC 错误映射
+// 私有接口断言、草稿目标解析、脱敏与 gRPC 错误映射
 // ==============================
 
 var _ corev1.ConfigServiceServer = (*ConfigServiceHandler)(nil)
 
-func defaultProviderConnectionTester(ctx context.Context, prov contracts.ModelProviderConfig, auth *contracts.ModelProviderAuthConfig, _ string) (string, error) {
-	rawURL := strings.TrimSpace(prov.BaseURL)
-	if rawURL == "" {
-		return "", fmt.Errorf("provider base_url is not configured")
+func (h *ConfigServiceHandler) notifyConfigMutated() {
+	if h != nil && h.onConfigMutated != nil {
+		h.onConfigMutated()
 	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", fmt.Errorf("invalid provider base_url")
+}
+
+func (h *ConfigServiceHandler) resolveProviderTargetForProbe(
+	ctx context.Context,
+	rawProviderID string,
+	rawModelID string,
+	rawBaseURL string,
+	rawAPI string,
+	reqHeaders map[string]string,
+	ephemeralAPIKey string,
+	authOptional bool,
+) (contracts.ModelProviderConfig, *contracts.ModelProviderAuthConfig, string, error) {
+	providerID := strings.TrimSpace(rawProviderID)
+	modelID := strings.TrimSpace(rawModelID)
+	hasDraftOverride := strings.TrimSpace(rawBaseURL) != "" ||
+		strings.TrimSpace(rawAPI) != "" ||
+		strings.TrimSpace(ephemeralAPIKey) != "" ||
+		len(reqHeaders) > 0 ||
+		authOptional
+
+	if providerID == "" && !hasDraftOverride {
+		return contracts.ModelProviderConfig{}, nil, "", status.Error(codes.InvalidArgument, "provider_id or draft base_url/api is required")
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", err
-	}
-	if auth != nil {
-		if auth.Type == "api_key" && auth.Key != "" {
-			req.Header.Set("Authorization", "Bearer "+auth.Key)
-		} else if auth.Type == "oauth" && auth.Access != "" {
-			req.Header.Set("Authorization", "Bearer "+auth.Access)
+	var prov contracts.ModelProviderConfig
+	loadedSaved := false
+	if providerID != "" {
+		modelsCfg, err := h.manager.Models(ctx)
+		if err != nil {
+			return contracts.ModelProviderConfig{}, nil, "", mapConfigError(err)
+		}
+		if saved, ok := modelsCfg.Providers[providerID]; ok {
+			prov = saved
+			loadedSaved = true
+		} else if !hasDraftOverride {
+			return contracts.ModelProviderConfig{}, nil, "", status.Errorf(codes.NotFound, "provider %q not configured", providerID)
 		}
 	}
 
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("endpoint unreachable: %v", err)
+	if loadedSaved && modelID != "" && !hasDraftOverride {
+		found := false
+		for _, mdl := range prov.Models {
+			if mdl.ID == modelID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return contracts.ModelProviderConfig{}, nil, "", status.Errorf(codes.NotFound, "model %q not found under provider %q", modelID, providerID)
+		}
 	}
-	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return "", fmt.Errorf("authentication rejected (HTTP %d)", resp.StatusCode)
+	if strings.TrimSpace(rawBaseURL) != "" {
+		prov.BaseURL = strings.TrimSpace(rawBaseURL)
 	}
-	return fmt.Sprintf("reachable (HTTP %d)", resp.StatusCode), nil
+	if strings.TrimSpace(rawAPI) != "" {
+		prov.API = NormalizeProviderAPI(rawAPI)
+	} else {
+		prov.API = NormalizeProviderAPI(prov.API)
+	}
+	if authOptional {
+		prov.AuthOptional = true
+	}
+	if len(reqHeaders) > 0 {
+		merged := make(map[string]string, len(prov.Headers)+len(reqHeaders))
+		for k, v := range prov.Headers {
+			merged[k] = v
+		}
+		for k, v := range reqHeaders {
+			merged[k] = v
+		}
+		prov.Headers = merged
+	}
+
+	if strings.TrimSpace(ephemeralAPIKey) != "" {
+		resolvedKey, err := resolveCredentialValue(ephemeralAPIKey)
+		if err != nil {
+			return prov, nil, modelID, fmt.Errorf("%w: %v", contracts.ErrConfigInvalid, err)
+		}
+		return prov, &contracts.ModelProviderAuthConfig{
+			Type: "api_key",
+			Key:  resolvedKey,
+		}, modelID, nil
+	}
+
+	if providerID != "" {
+		authRec, authErr := h.manager.ResolveModelAuth(ctx, providerID)
+		if authErr == nil {
+			return prov, authRec, modelID, nil
+		}
+		if prov.AuthOptional {
+			return prov, nil, modelID, nil
+		}
+		return prov, nil, modelID, authErr
+	}
+
+	if prov.AuthOptional {
+		return prov, nil, modelID, nil
+	}
+	return prov, nil, modelID, fmt.Errorf("%w: missing api key for draft provider", contracts.ErrPreconditionFailed)
 }
 
-func redactError(err error) string {
+func redactError(err error, secret string) string {
 	if err == nil {
 		return ""
 	}
-	return err.Error()
+	return sanitizeSecretString(err.Error(), secret)
 }
 
 func mapConfigError(err error) error {
@@ -426,7 +648,8 @@ func mapConfigError(err error) error {
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, contracts.ErrPreconditionFailed),
 		errors.Is(err, contracts.ErrInstructionLoad),
-		errors.Is(err, contracts.ErrDaemonLocked):
+		errors.Is(err, contracts.ErrDaemonLocked),
+		errors.Is(err, contracts.ErrCapabilityDisabled):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, contracts.ErrUnsupported):
 		return status.Error(codes.Unimplemented, err.Error())

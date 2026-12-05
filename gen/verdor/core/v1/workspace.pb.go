@@ -194,13 +194,21 @@ func (x *CompleteMentionResponse) GetCandidates() []*MentionCandidate {
 }
 
 type GitFileChange struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	Staged        bool                   `protobuf:"varint,3,opt,name=staged,proto3" json:"staged,omitempty"`
-	OldPath       string                 `protobuf:"bytes,4,opt,name=old_path,json=oldPath,proto3" json:"old_path,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Path            string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Status          string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	Staged          bool                   `protobuf:"varint,3,opt,name=staged,proto3" json:"staged,omitempty"`
+	OldPath         string                 `protobuf:"bytes,4,opt,name=old_path,json=oldPath,proto3" json:"old_path,omitempty"`
+	Additions       uint32                 `protobuf:"varint,5,opt,name=additions,proto3" json:"additions,omitempty"`
+	Deletions       uint32                 `protobuf:"varint,6,opt,name=deletions,proto3" json:"deletions,omitempty"`
+	HasStats        bool                   `protobuf:"varint,7,opt,name=has_stats,json=hasStats,proto3" json:"has_stats,omitempty"`
+	IsBinary        bool                   `protobuf:"varint,8,opt,name=is_binary,json=isBinary,proto3" json:"is_binary,omitempty"`
+	StagedAdditions uint32                 `protobuf:"varint,9,opt,name=staged_additions,json=stagedAdditions,proto3" json:"staged_additions,omitempty"`
+	StagedDeletions uint32                 `protobuf:"varint,10,opt,name=staged_deletions,json=stagedDeletions,proto3" json:"staged_deletions,omitempty"`
+	HasStagedStats  bool                   `protobuf:"varint,11,opt,name=has_staged_stats,json=hasStagedStats,proto3" json:"has_staged_stats,omitempty"`
+	StagedIsBinary  bool                   `protobuf:"varint,12,opt,name=staged_is_binary,json=stagedIsBinary,proto3" json:"staged_is_binary,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *GitFileChange) Reset() {
@@ -259,6 +267,62 @@ func (x *GitFileChange) GetOldPath() string {
 		return x.OldPath
 	}
 	return ""
+}
+
+func (x *GitFileChange) GetAdditions() uint32 {
+	if x != nil {
+		return x.Additions
+	}
+	return 0
+}
+
+func (x *GitFileChange) GetDeletions() uint32 {
+	if x != nil {
+		return x.Deletions
+	}
+	return 0
+}
+
+func (x *GitFileChange) GetHasStats() bool {
+	if x != nil {
+		return x.HasStats
+	}
+	return false
+}
+
+func (x *GitFileChange) GetIsBinary() bool {
+	if x != nil {
+		return x.IsBinary
+	}
+	return false
+}
+
+func (x *GitFileChange) GetStagedAdditions() uint32 {
+	if x != nil {
+		return x.StagedAdditions
+	}
+	return 0
+}
+
+func (x *GitFileChange) GetStagedDeletions() uint32 {
+	if x != nil {
+		return x.StagedDeletions
+	}
+	return 0
+}
+
+func (x *GitFileChange) GetHasStagedStats() bool {
+	if x != nil {
+		return x.HasStagedStats
+	}
+	return false
+}
+
+func (x *GitFileChange) GetStagedIsBinary() bool {
+	if x != nil {
+		return x.StagedIsBinary
+	}
+	return false
 }
 
 type GetGitStatusRequest struct {
@@ -2223,12 +2287,21 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\x17CompleteMentionResponse\x12@\n" +
 	"\n" +
 	"candidates\x18\x01 \x03(\v2 .verdor.core.v1.MentionCandidateR\n" +
-	"candidates\"n\n" +
+	"candidates\"\x8e\x03\n" +
 	"\rGitFileChange\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x16\n" +
 	"\x06staged\x18\x03 \x01(\bR\x06staged\x12\x19\n" +
-	"\bold_path\x18\x04 \x01(\tR\aoldPath\"<\n" +
+	"\bold_path\x18\x04 \x01(\tR\aoldPath\x12\x1c\n" +
+	"\tadditions\x18\x05 \x01(\rR\tadditions\x12\x1c\n" +
+	"\tdeletions\x18\x06 \x01(\rR\tdeletions\x12\x1b\n" +
+	"\thas_stats\x18\a \x01(\bR\bhasStats\x12\x1b\n" +
+	"\tis_binary\x18\b \x01(\bR\bisBinary\x12)\n" +
+	"\x10staged_additions\x18\t \x01(\rR\x0fstagedAdditions\x12)\n" +
+	"\x10staged_deletions\x18\n" +
+	" \x01(\rR\x0fstagedDeletions\x12(\n" +
+	"\x10has_staged_stats\x18\v \x01(\bR\x0ehasStagedStats\x12(\n" +
+	"\x10staged_is_binary\x18\f \x01(\bR\x0estagedIsBinary\"<\n" +
 	"\x13GetGitStatusRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\"\xec\x01\n" +
 	"\x14GetGitStatusResponse\x12\x1e\n" +

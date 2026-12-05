@@ -186,6 +186,50 @@ func TestWorkspaceGitPathBoundary(t *testing.T) {
 	}
 }
 
+func TestGitStatusPopulatesNumstatAndUntrackedCounts(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager()
+	root := initTempGitRepo(t)
+
+	// 1. 构造同时存在已暂存与未暂存改动的 MM 文件
+	writeFixture(t, root, "README.md", []byte("# Staged Line\n"))
+	if _, err := m.StageWorkspaceFiles(ctx, root, []string{"README.md"}, false); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, root, "README.md", []byte("# Staged Line\nworking 1\nworking 2\n"))
+	// 2. 构造未跟踪新增文本文件与二进制文件
+	writeFixture(t, root, "added_notes.txt", []byte("line1\nline2\nline3"))
+	writeFixture(t, root, "blob.bin", []byte{0x00, 0x01, 0x02, 0x03})
+
+	status, err := m.GitStatus(ctx, root)
+	if err != nil {
+		t.Fatalf("GitStatus failed: %v", err)
+	}
+
+	byPath := make(map[string]int)
+	for i, c := range status.GetChanges() {
+		byPath[c.GetPath()] = i
+	}
+
+	readme := status.GetChanges()[byPath["README.md"]]
+	if !readme.GetHasStagedStats() || readme.GetStagedAdditions() != 1 || readme.GetStagedDeletions() != 1 {
+		t.Fatalf("unexpected staged stats for README.md: %+v", readme)
+	}
+	if !readme.GetHasStats() || readme.GetAdditions() != 2 || readme.GetDeletions() != 0 {
+		t.Fatalf("unexpected unstaged stats for README.md: %+v", readme)
+	}
+
+	added := status.GetChanges()[byPath["added_notes.txt"]]
+	if !added.GetHasStats() || added.GetAdditions() != 3 || added.GetDeletions() != 0 || added.GetIsBinary() {
+		t.Fatalf("unexpected untracked text stats: %+v", added)
+	}
+
+	bin := status.GetChanges()[byPath["blob.bin"]]
+	if !bin.GetHasStats() || !bin.GetIsBinary() {
+		t.Fatalf("unexpected untracked binary stats: %+v", bin)
+	}
+}
+
 func testGit(t *testing.T, root, input string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", root}, args...)...)

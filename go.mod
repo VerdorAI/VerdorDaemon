@@ -3,10 +3,12 @@ module github.com/VerdorAI/VerdorDaemon
 go 1.26.0
 
 require (
+	github.com/bamboo-services/bamboo-agent v0.0.2
 	github.com/bamboo-services/bamboo-base-go/application/v2 v2.0.0
 	github.com/bamboo-services/bamboo-base-go/foundation/v2 v2.0.0
 	github.com/bamboo-services/bamboo-base-go/plugins/database/adapter/sqlite/v2 v2.0.0
 	github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2 v2.0.0
+	github.com/bamboo-services/bamboo-messages v0.8.10
 	github.com/bluekeyes/go-gitdiff v0.9.0
 	github.com/charmbracelet/x/xpty v0.1.4
 	github.com/coder/acp-go-sdk v0.20.0
@@ -25,6 +27,8 @@ require (
 )
 
 require (
+	github.com/bamboo-services/bamboo-base-go/common v1.0.0-202607011542 // indirect
+	github.com/bamboo-services/bamboo-base-go/defined v1.0.0-202607011542 // indirect
 	github.com/bamboo-services/bamboo-base-go/plugins/database/v2 v2.0.0 // indirect
 	github.com/charmbracelet/x/conpty v0.2.0 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
@@ -33,8 +37,9 @@ require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
+	github.com/kr/text v0.2.0 // indirect
 	github.com/libtnb/sqlite v1.2.0 // indirect
-	github.com/mattn/go-isatty v0.0.20 // indirect
+	github.com/mattn/go-isatty v0.0.22 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	golang.org/x/crypto v0.59.0 // indirect

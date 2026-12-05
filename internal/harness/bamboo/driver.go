@@ -1,0 +1,379 @@
+package bamboo
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
+)
+
+// ==============================
+// 导出 BambooDriver 构造器与驱动契约实现
+// ==============================
+
+// Driver 实现 [harness.Driver] 与 [harness.WarmupDriver]，管理幽篁内生 Bamboo 智能体会话。
+type Driver struct {
+	cfgMgr        contracts.ConfigManager  // 可选配置管理器，供 Probe 实时检查已就绪服务商与凭据
+	clientBuilder platformai.ClientBuilder // 模型客户端工厂，默认使用 platformai.BuildBambooClient
+}
+
+// NewDriver 创建由 cfgMgr 驱动的内置 [Driver] 实例。
+func NewDriver(cfgMgr contracts.ConfigManager) *Driver {
+	return &Driver{
+		cfgMgr:        cfgMgr,
+		clientBuilder: platformai.BuildBambooClient,
+	}
+}
+
+// WithClientBuilder 替换底层模型客户端工厂（用于离线确定性单元测试）。
+func (d *Driver) WithClientBuilder(fn platformai.ClientBuilder) *Driver {
+	if fn != nil {
+		d.clientBuilder = fn
+	}
+	return d
+}
+
+// Kind 返回 [corev1.HarnessKind_HARNESS_KIND_BAMBOO]。
+func (d *Driver) Kind() corev1.HarnessKind {
+	return corev1.HarnessKind_HARNESS_KIND_BAMBOO
+}
+
+// Probe 实时检查宿主机是否已配置至少一个可用模型服务商（存在模型且已配置有效凭据或为免鉴权本地端点）。
+func (d *Driver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
+	info := &corev1.HarnessInfo{
+		Kind:         corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		Id:           "bamboo",
+		DisplayName:  "Bamboo",
+		Version:      "builtin",
+		Protocol:     "native",
+		Capabilities: bambooCapabilities(),
+	}
+
+	if cfg != nil && !cfg.Enabled {
+		info.Available = false
+		info.UnavailableReason = "已在设置中关闭 Bamboo 对话智能体"
+		return info
+	}
+
+	if d.cfgMgr == nil {
+		info.Available = false
+		info.UnavailableReason = "配置管理器尚未就绪"
+		return info
+	}
+
+	readyProviders, err := collectReadyProviders(ctx, d.cfgMgr)
+	if err != nil {
+		info.Available = false
+		info.UnavailableReason = fmt.Sprintf("读取模型配置失败: %v", err)
+		return info
+	}
+	if len(readyProviders) == 0 {
+		info.Available = false
+		info.UnavailableReason = "尚未配置可用的模型服务商与密钥，请先在「设置 → 智能体与模型」中添加"
+		return info
+	}
+
+	info.Available = true
+	return info
+}
+
+// Warmup 零子进程开销地从当前脱敏配置摘要构建 Bamboo 的实时动态配置项（模型、思考深度与执行权限模式）。
+func (d *Driver) Warmup(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	_ map[string]string,
+	deps harness.DriverDeps,
+) (*contracts.WarmupResult, error) {
+	if cfg != nil && !cfg.Enabled {
+		return &contracts.WarmupResult{
+			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+			Ready:        false,
+			ErrorMessage: "已在设置中关闭 Bamboo 对话智能体",
+		}, nil
+	}
+
+	mgr := d.resolveConfigManager(deps)
+	if mgr == nil {
+		return &contracts.WarmupResult{
+			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+			Ready:        false,
+			ErrorMessage: "配置管理器尚未就绪",
+		}, nil
+	}
+
+	summary, err := mgr.ConfigSummary(ctx)
+	if err != nil {
+		return &contracts.WarmupResult{
+			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+			Ready:        false,
+			ErrorMessage: err.Error(),
+		}, nil
+	}
+
+	opts := buildConfigOptionsFromSummary(summary, "", "", "", defaultPermissionMode(cfg))
+	if len(opts) == 0 {
+		return &contracts.WarmupResult{
+			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+			Ready:        false,
+			AuthRequired: true,
+			ErrorMessage: "尚未配置可用的模型服务商与密钥，请先在设置中配置",
+		}, nil
+	}
+
+	return &contracts.WarmupResult{
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		Ready:         true,
+		ConfigOptions: opts,
+	}, nil
+}
+
+// Open 创建绑定到指定会话作用域的 [BambooSession] 实例。
+func (d *Driver) Open(
+	ctx context.Context,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+) (contracts.HarnessSession, error) {
+	mgr := d.resolveConfigManager(deps)
+	if mgr == nil {
+		return nil, fmt.Errorf("%w: config manager is required for bamboo harness", contracts.ErrPreconditionFailed)
+	}
+
+	// 验证目标或默认模型配置至少存在一个可执行服务商。
+	target, err := platformai.ResolveModelTarget(ctx, mgr, opts.ModelProvider, opts.ModelID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", contracts.ErrPreconditionFailed, err)
+	}
+
+	thinkingLevel := "medium"
+	if settingsCfg, sErr := mgr.Settings(ctx); sErr == nil && settingsCfg != nil {
+		if tl := normalizeThoughtLevel(settingsCfg.DefaultThinkingLevel); tl != "" {
+			thinkingLevel = tl
+		}
+	}
+	if rawOpt := strings.TrimSpace(opts.HarnessOptions["thought_level"]); rawOpt != "" {
+		if tl := normalizeThoughtLevel(rawOpt); tl != "" {
+			thinkingLevel = tl
+		}
+	}
+
+	permMode := defaultPermissionMode(cfg)
+	if rawMode := strings.TrimSpace(opts.HarnessOptions["permission_mode"]); rawMode != "" {
+		permMode = normalizePermMode(rawMode)
+	}
+
+	sess := newBambooSession(
+		mgr,
+		d.clientBuilder,
+		opts,
+		target.ProviderID,
+		target.ModelID,
+		thinkingLevel,
+		permMode,
+	)
+	return sess, nil
+}
+
+// ==============================
+// 私有能力位图、就绪探测与动态配置项构建辅助
+// ==============================
+
+var (
+	_ harness.Driver       = (*Driver)(nil)
+	_ harness.WarmupDriver = (*Driver)(nil)
+)
+
+func (d *Driver) resolveConfigManager(deps harness.DriverDeps) contracts.ConfigManager {
+	if deps.Config != nil {
+		return deps.Config
+	}
+	return d.cfgMgr
+}
+
+func bambooCapabilities() *corev1.HarnessCapabilities {
+	return &corev1.HarnessCapabilities{
+		SupportsSteer:           true,
+		SupportsFollowUp:        true,
+		SupportsApprovalRewrite: false,
+		SupportsCheckpointUndo:  false,
+		UsesCoreModelCatalog:    true,
+		SupportsSessionResume:   true,
+		SupportsStreaming:       true,
+		SupportsToolApproval:    true,
+		SupportsSkillIsolation:  true,
+		SupportsMcpOverride:     true,
+	}
+}
+
+func collectReadyProviders(ctx context.Context, mgr contracts.ConfigManager) ([]*corev1.ModelProviderSummary, error) {
+	summary, err := mgr.ConfigSummary(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if summary == nil {
+		return nil, nil
+	}
+	ready := make([]*corev1.ModelProviderSummary, 0, len(summary.GetProviders()))
+	for _, p := range summary.GetProviders() {
+		if p == nil || len(p.GetModels()) == 0 {
+			continue
+		}
+		if !p.GetAuthConfigured() && !p.GetAuthOptional() {
+			continue
+		}
+		ready = append(ready, p)
+	}
+	return ready, nil
+}
+
+func buildConfigOptionsFromSummary(
+	summary *corev1.GetConfigSummaryResponse,
+	selectedProvider string,
+	selectedModel string,
+	selectedThought string,
+	selectedPermMode string,
+) []*corev1.SessionConfigOption {
+	if summary == nil {
+		return nil
+	}
+
+	modelChoices := make([]*corev1.SessionConfigChoice, 0)
+	for _, prov := range summary.GetProviders() {
+		if prov == nil || len(prov.GetModels()) == 0 {
+			continue
+		}
+		if !prov.GetAuthConfigured() && !prov.GetAuthOptional() {
+			continue
+		}
+		groupName := strings.TrimSpace(prov.GetDisplayName())
+		if groupName == "" {
+			groupName = prov.GetProviderId()
+		}
+		for _, mdl := range prov.GetModels() {
+			if mdl == nil || strings.TrimSpace(mdl.GetId()) == "" {
+				continue
+			}
+			label := strings.TrimSpace(mdl.GetName())
+			if label == "" {
+				label = mdl.GetId()
+			}
+			modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
+				Value:       prov.GetProviderId() + "::" + mdl.GetId(),
+				Label:       label,
+				Description: groupName,
+				Group:       groupName,
+			})
+		}
+	}
+	if len(modelChoices) == 0 {
+		return nil
+	}
+
+	curModelVal := ""
+	if strings.TrimSpace(selectedProvider) != "" && strings.TrimSpace(selectedModel) != "" {
+		curModelVal = strings.TrimSpace(selectedProvider) + "::" + strings.TrimSpace(selectedModel)
+	} else if strings.TrimSpace(summary.GetDefaultProvider()) != "" && strings.TrimSpace(summary.GetDefaultModel()) != "" {
+		curModelVal = strings.TrimSpace(summary.GetDefaultProvider()) + "::" + strings.TrimSpace(summary.GetDefaultModel())
+	}
+	if !hasChoiceValue(modelChoices, curModelVal) {
+		curModelVal = modelChoices[0].Value
+	}
+
+	thoughtVal := normalizeThoughtLevel(selectedThought)
+	if thoughtVal == "" {
+		thoughtVal = normalizeThoughtLevel(summary.GetDefaultThinkingLevel())
+	}
+	if thoughtVal == "" {
+		thoughtVal = "medium"
+	}
+
+	permVal := normalizePermMode(selectedPermMode)
+
+	return []*corev1.SessionConfigOption{
+		{
+			Id:           "model",
+			Name:         "主模型",
+			Category:     "model",
+			Kind:         "select",
+			CurrentValue: curModelVal,
+			Choices:      modelChoices,
+		},
+		{
+			Id:           "thought_level",
+			Name:         "思考深度",
+			Category:     "thought_level",
+			Kind:         "select",
+			CurrentValue: thoughtVal,
+			Choices: []*corev1.SessionConfigChoice{
+				{Value: "off", Label: "关"},
+				{Value: "low", Label: "轻"},
+				{Value: "medium", Label: "均衡"},
+				{Value: "high", Label: "深度"},
+			},
+		},
+		{
+			Id:           "mode",
+			Name:         "执行权限模式",
+			Category:     "mode",
+			Kind:         "select",
+			CurrentValue: permVal,
+			Choices: []*corev1.SessionConfigChoice{
+				{Value: "ask", Label: "仅询问"},
+				{Value: "plan", Label: "仅规划"},
+				{Value: "accept-edits", Label: "接受编辑"},
+				{Value: "yolo", Label: "全自动执行"},
+			},
+		},
+	}
+}
+
+func hasChoiceValue(choices []*corev1.SessionConfigChoice, val string) bool {
+	if val == "" {
+		return false
+	}
+	for _, opt := range choices {
+		if opt.Value == val {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeThoughtLevel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "off", "none":
+		return "off"
+	case "low":
+		return "low"
+	case "medium", "auto":
+		return "medium"
+	case "high":
+		return "high"
+	default:
+		return ""
+	}
+}
+
+func defaultPermissionMode(cfg *contracts.HarnessConfigEntry) string {
+	if cfg != nil && strings.TrimSpace(cfg.DefaultPermissionMode) != "" {
+		return normalizePermMode(cfg.DefaultPermissionMode)
+	}
+	return "accept-edits"
+}
+
+func normalizePermMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ask", "default":
+		return "ask"
+	case "plan":
+		return "plan"
+	case "yolo", "bypass", "bypass_permissions", "dangerously-skip-permissions":
+		return "yolo"
+	default:
+		return "accept-edits"
+	}
+}

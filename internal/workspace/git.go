@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -31,7 +33,12 @@ func (m *Manager) GitStatus(ctx context.Context, workspaceRoot string) (*corev1.
 	if err != nil {
 		return nil, err
 	}
+	return m.gitCache.getStatus(ctx, root, m.isRootWatched(root), func(callCtx context.Context) (*corev1.GetGitStatusResponse, error) {
+		return m.computeGitStatus(callCtx, root)
+	})
+}
 
+func (m *Manager) computeGitStatus(ctx context.Context, root string) (*corev1.GetGitStatusResponse, error) {
 	ok, topLevel := isGitRepo(ctx, root)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -48,16 +55,20 @@ func (m *Manager) GitStatus(ctx context.Context, workspaceRoot string) (*corev1.
 	}
 
 	resp := parseGitStatusPorcelainV2(stdout)
+	relPrefix := ""
 	if prefix, err := filepath.Rel(topLevel, root); err == nil && prefix != "." {
-		prefix = filepath.ToSlash(prefix) + "/"
+		relPrefix = filepath.ToSlash(prefix) + "/"
 		for _, change := range resp.Changes {
-			change.Path = strings.TrimPrefix(change.Path, prefix)
-			if strings.HasPrefix(change.OldPath, prefix) {
-				change.OldPath = strings.TrimPrefix(change.OldPath, prefix)
+			change.Path = strings.TrimPrefix(change.Path, relPrefix)
+			if strings.HasPrefix(change.OldPath, relPrefix) {
+				change.OldPath = strings.TrimPrefix(change.OldPath, relPrefix)
 			} else {
 				change.OldPath = ""
 			}
 		}
+	}
+	if len(resp.Changes) > 0 {
+		m.populateGitChangeStats(ctx, root, relPrefix, resp.Changes)
 	}
 	resp.IsGitRepo = true
 	return resp, nil
@@ -90,6 +101,12 @@ func (m *Manager) ListWorktrees(ctx context.Context, workspaceRoot string) ([]*c
 	if err != nil {
 		return nil, err
 	}
+	return m.gitCache.getWorktrees(ctx, root, m.isRootWatched(root), func(callCtx context.Context) ([]*corev1.WorktreeInfo, error) {
+		return m.computeListWorktrees(callCtx, root)
+	})
+}
+
+func (m *Manager) computeListWorktrees(ctx context.Context, root string) ([]*corev1.WorktreeInfo, error) {
 	ok, _ := isGitRepo(ctx, root)
 	if !ok {
 		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, root)
@@ -105,11 +122,46 @@ func (m *Manager) ListWorktrees(ctx context.Context, workspaceRoot string) ([]*c
 		if resolved, rerr := filepath.EvalSymlinks(wt.Path); rerr == nil {
 			wt.Path = resolved
 		}
-		if dirty, derr := m.IsDirty(ctx, wt.Path); derr == nil {
-			wt.Dirty = dirty
+	}
+
+	// 有界并发检查各 worktree 脏状态并设置单次超时保护，避免多 worktree 场景下串行阻塞。
+	if len(wts) > 0 {
+		sem := make(chan struct{}, gitWorktreeDirtyConcurrency)
+		var wg sync.WaitGroup
+		for _, wt := range wts {
+			if wt == nil || strings.TrimSpace(wt.Path) == "" {
+				continue
+			}
+			wg.Add(1)
+			go func(target *corev1.WorktreeInfo) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				defer func() { <-sem }()
+
+				wtCtx, cancel := context.WithTimeout(ctx, gitWorktreeDirtyTimeout)
+				defer cancel()
+				if dirty, derr := isWorktreeDirtyFast(wtCtx, target.Path); derr == nil {
+					target.Dirty = dirty
+				}
+			}(wt)
 		}
+		wg.Wait()
 	}
 	return wts, nil
+}
+
+// isWorktreeDirtyFast 直接对已由 `git worktree list` 返回的目录执行单次只读 status 检查，
+// 跳过多余的 ValidateRoot 与 rev-parse 子进程开销。
+func isWorktreeDirtyFast(ctx context.Context, dir string) (bool, error) {
+	stdout, stderr, err := runGit(ctx, dir, "--no-optional-locks", "status", "--porcelain=v1")
+	if err != nil {
+		return false, fmt.Errorf("git status failed: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	return strings.TrimSpace(stdout) != "", nil
 }
 
 // CreateWorktree 为指定分支创建隔离的 Git worktree；若本地分支尚不存在，则基于 baseRef（为空时默认 HEAD）创建新分支。
@@ -180,7 +232,9 @@ func (m *Manager) CreateWorktree(ctx context.Context, workspaceRoot, branch, bas
 		resolvedDest = r
 	}
 
-	// 回查权威 worktree 列表以补齐提交与属性信息。
+	// 失效相关缓存并回查权威 worktree 列表以补齐提交与属性信息。
+	m.gitCache.invalidate(root)
+	m.gitCache.invalidate(topLevel)
 	wts, err := m.ListWorktrees(ctx, topLevel)
 	if err == nil {
 		for _, wt := range wts {
@@ -265,6 +319,9 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 	if _, stderr, err := runGit(ctx, topLevel, args...); err != nil {
 		return fmt.Errorf("git worktree remove failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
+	m.gitCache.invalidate(root)
+	m.gitCache.invalidate(topLevel)
+	m.gitCache.invalidate(wtPath)
 	return nil
 }
 
@@ -276,11 +333,13 @@ func (m *Manager) GetFileDiff(ctx context.Context, workspaceRoot, relativePath s
 		return nil, err
 	}
 	defer root.Close()
-	ok, _ := isGitRepo(ctx, root.Name())
-	if !ok || ctx.Err() != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	// 优先复用带单飞合并与缓存的 GitStatus，直接完成 Git 仓判定与变更元信息查询，
+	// 避免每次 GetFileDiff 额外 fork 一次 `git rev-parse` 子进程。
+	status, err := m.GitStatus(ctx, root.Name())
+	if err != nil {
+		return nil, err
+	}
+	if !status.GetIsGitRepo() {
 		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, workspaceRoot)
 	}
 	paths, err := validateGitFiles(root, []string{resolvedRel})
@@ -290,11 +349,6 @@ func (m *Manager) GetFileDiff(ctx context.Context, workspaceRoot, relativePath s
 	rel := paths[0]
 	if contextLines == 0 {
 		contextLines = 3
-	}
-
-	status, err := m.GitStatus(ctx, root.Name())
-	if err != nil {
-		return nil, err
 	}
 	var change *corev1.GitFileChange
 	for _, candidate := range status.GetChanges() {
@@ -373,6 +427,7 @@ func (m *Manager) StageWorkspaceFiles(ctx context.Context, workspaceRoot string,
 	if err := runGitWrite(ctx, root.Name(), args, files); err != nil {
 		return nil, err
 	}
+	m.gitCache.invalidate(root.Name())
 	return m.GitStatus(ctx, root.Name())
 }
 
@@ -454,6 +509,7 @@ func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot strin
 			return nil, workspacePathError(err)
 		}
 	}
+	m.gitCache.invalidate(root.Name())
 	return m.GitStatus(ctx, root.Name())
 }
 
@@ -487,6 +543,7 @@ func (m *Manager) CommitWorkspaceChanges(ctx context.Context, workspaceRoot, mes
 	if err := runGitWrite(ctx, root.Name(), args, nil); err != nil {
 		return "", nil, err
 	}
+	m.gitCache.invalidate(root.Name())
 	status, err := m.GitStatus(ctx, root.Name())
 	if err != nil {
 		return "", nil, err
@@ -513,15 +570,18 @@ func runGit(ctx context.Context, dir string, args ...string) (string, string, er
 }
 
 func isGitRepo(ctx context.Context, dir string) (bool, string) {
-	out, _, err := runGit(ctx, dir, "rev-parse", "--is-inside-work-tree")
-	if err != nil || strings.TrimSpace(out) != "true" {
+	out, _, err := runGit(ctx, dir, "--no-optional-locks", "rev-parse", "--is-inside-work-tree", "--show-toplevel")
+	if err != nil {
 		return false, ""
 	}
-	topOut, _, topErr := runGit(ctx, dir, "rev-parse", "--show-toplevel")
-	if topErr != nil {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "true" {
+		return false, ""
+	}
+	if len(lines) < 2 || strings.TrimSpace(lines[1]) == "" {
 		return true, dir
 	}
-	top := strings.TrimSpace(topOut)
+	top := strings.TrimSpace(lines[1])
 	if resolved, rerr := filepath.EvalSymlinks(top); rerr == nil {
 		top = resolved
 	}
@@ -795,4 +855,188 @@ func parsedFileDiff(patch string, maxBytes uint32) (*corev1.GetFileDiffResponse,
 	}
 	resp.UnifiedDiff = patch
 	return resp, nil
+}
+
+type gitNumstatEntry struct {
+	additions uint32
+	deletions uint32
+	isBinary  bool
+}
+
+const maxUntrackedStatBytes = 512 * 1024
+
+// populateGitChangeStats 一次性并发计算全部变更文件的增删行数统计（numstat），
+// 与重型单文件补丁读取（GetFileDiff）解耦，使列表秒显 +N/-M 而正文保持按需懒加载。
+func (m *Manager) populateGitChangeStats(ctx context.Context, root, relPrefix string, changes []*corev1.GitFileChange) {
+	var needUnstaged, needStaged, needUntracked bool
+	for _, change := range changes {
+		if change.Status == "??" {
+			needUntracked = true
+			continue
+		}
+		if len(change.Status) == 2 {
+			if change.Status[0] != '.' {
+				needStaged = true
+			}
+			if change.Status[1] != '.' {
+				needUnstaged = true
+			}
+		} else if change.Staged {
+			needStaged = true
+		} else {
+			needUnstaged = true
+		}
+	}
+
+	var (
+		wg            sync.WaitGroup
+		unstagedStats map[string]gitNumstatEntry
+		stagedStats   map[string]gitNumstatEntry
+	)
+	if needUnstaged {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if out, _, err := runGit(ctx, root, "--no-optional-locks", "diff", "--numstat", "-z", "--", "."); err == nil {
+				unstagedStats = parseGitNumstatZ(out, relPrefix)
+			}
+		}()
+	}
+	if needStaged {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if out, _, err := runGit(ctx, root, "--no-optional-locks", "diff", "--cached", "--numstat", "-z", "--", "."); err == nil {
+				stagedStats = parseGitNumstatZ(out, relPrefix)
+			}
+		}()
+	}
+
+	var fsRoot *os.Root
+	if needUntracked {
+		if opened, err := os.OpenRoot(root); err == nil {
+			fsRoot = opened
+			defer fsRoot.Close()
+		}
+	}
+
+	wg.Wait()
+
+	for _, change := range changes {
+		if change.Status == "??" {
+			if fsRoot == nil {
+				continue
+			}
+			if entry, ok := countUntrackedFileStat(fsRoot, change.Path); ok {
+				change.Additions = entry.additions
+				change.Deletions = 0
+				change.IsBinary = entry.isBinary
+				change.HasStats = true
+			}
+			continue
+		}
+
+		if st, ok := stagedStats[change.Path]; ok {
+			change.StagedAdditions = st.additions
+			change.StagedDeletions = st.deletions
+			change.StagedIsBinary = st.isBinary
+			change.HasStagedStats = true
+		}
+		if un, ok := unstagedStats[change.Path]; ok {
+			change.Additions = un.additions
+			change.Deletions = un.deletions
+			change.IsBinary = un.isBinary
+			change.HasStats = true
+		} else if change.HasStagedStats {
+			// 单侧仅暂存修改时镜像写入主统计字段，方便直接消费单侧字段的调用方。
+			change.Additions = change.StagedAdditions
+			change.Deletions = change.StagedDeletions
+			change.IsBinary = change.StagedIsBinary
+			change.HasStats = true
+		}
+	}
+}
+
+// parseGitNumstatZ 解析 `git diff --numstat -z` 输出（含普通路径、二进制 `-\t-` 与重命名三段记录）。
+func parseGitNumstatZ(output, relPrefix string) map[string]gitNumstatEntry {
+	stats := make(map[string]gitNumstatEntry)
+	records := strings.Split(output, "\x00")
+	for i := 0; i < len(records); i++ {
+		rec := records[i]
+		if rec == "" {
+			continue
+		}
+		parts := strings.SplitN(rec, "\t", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		filePath := parts[2]
+		if filePath == "" {
+			// -z 模式下重命名记录格式为: "<add>\t<del>\t\0<old_path>\0<new_path>\0"
+			if i+2 >= len(records) {
+				break
+			}
+			filePath = records[i+2]
+			i += 2
+		}
+		if relPrefix != "" {
+			filePath = strings.TrimPrefix(filePath, relPrefix)
+		}
+		if filePath == "" {
+			continue
+		}
+		if parts[0] == "-" || parts[1] == "-" {
+			stats[filePath] = gitNumstatEntry{isBinary: true}
+			continue
+		}
+		add, errA := strconv.ParseUint(parts[0], 10, 32)
+		del, errD := strconv.ParseUint(parts[1], 10, 32)
+		if errA != nil || errD != nil {
+			continue
+		}
+		stats[filePath] = gitNumstatEntry{
+			additions: uint32(add),
+			deletions: uint32(del),
+		}
+	}
+	return stats
+}
+
+// countUntrackedFileStat 经由 os.Root 安全统计未跟踪普通文件的行数与二进制判定（零子进程 fork）。
+func countUntrackedFileStat(root *os.Root, relPath string) (gitNumstatEntry, bool) {
+	if relPath == "" || strings.HasPrefix(relPath, "/") || strings.Contains(relPath, "..") {
+		return gitNumstatEntry{}, false
+	}
+	info, err := root.Lstat(relPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return gitNumstatEntry{}, false
+	}
+	if info.Size() == 0 {
+		return gitNumstatEntry{additions: 0}, true
+	}
+	if info.Size() > maxUntrackedStatBytes {
+		return gitNumstatEntry{}, false
+	}
+	f, err := root.Open(relPath)
+	if err != nil {
+		return gitNumstatEntry{}, false
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxUntrackedStatBytes+1))
+	if err != nil {
+		return gitNumstatEntry{}, false
+	}
+	probeLen := len(data)
+	if probeLen > 8192 {
+		probeLen = 8192
+	}
+	if bytes.IndexByte(data[:probeLen], 0) >= 0 {
+		return gitNumstatEntry{isBinary: true}, true
+	}
+	lines := uint32(bytes.Count(data, []byte{'\n'}))
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		lines++
+	}
+	return gitNumstatEntry{additions: lines}, true
 }

@@ -13,9 +13,12 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
 	"github.com/VerdorAI/VerdorDaemon/internal/mcpbridge"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
 	"github.com/VerdorAI/VerdorDaemon/internal/project"
@@ -95,10 +98,12 @@ type RuntimeDeps struct {
 	ParentWatchReader     io.Reader // 在 Ephemeral 模式下覆盖 os.Stdin 作为父进程存活管道读取端
 	DisableParentPIDWatch bool      // 是否在 Ephemeral 模式下禁用父进程 PID 变化轮询（多用于测试）
 
-	WorkspaceServer corev1.WorkspaceServiceServer // 可选 WorkspaceService 实现覆盖；为 nil 时使用默认适配器
-	ConfigServer    corev1.ConfigServiceServer    // 可选 ConfigService 实现覆盖；为 nil 时使用默认适配器
-	PluginServer    corev1.PluginServiceServer    // 可选 PluginService 实现覆盖；为 nil 时自动装配 Broker 与预览服务
-	ProjectServer   corev1.ProjectServiceServer   // 可选 ProjectService 实现覆盖；为 nil 时使用默认适配器
+	WorkspaceServer          corev1.WorkspaceServiceServer // 可选 WorkspaceService 实现覆盖；为 nil 时使用默认适配器
+	ConfigServer             corev1.ConfigServiceServer    // 可选 ConfigService 实现覆盖；为 nil 时使用默认适配器
+	PluginServer             corev1.PluginServiceServer    // 可选 PluginService 实现覆盖；为 nil 时自动装配 Broker 与预览服务
+	ProjectServer            corev1.ProjectServiceServer   // 可选 ProjectService 实现覆盖；为 nil 时使用默认适配器
+	ModelCatalog             *modelcatalog.Catalog         // 可选全局模型元数据目录（用于自动补全上下文窗与能力标签）
+	DisableModelCatalogFetch bool                          // 为 true 时禁用 models.dev 后台拉取（适用于单测隔离环境）
 }
 
 // Runtime 基于 `bamboo-base/application/v2` 编排 VerdorDaemon 的完整运行态生命周期。
@@ -438,6 +443,8 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if r.deps.ShimBinaryPath != "" {
 		poolOpts = append(poolOpts, daemon.WithShimBinaryPath(r.deps.ShimBinaryPath))
 	}
+	platformRunner := platformai.NewRunner(r.deps.Config)
+	poolOpts = append(poolOpts, daemon.WithTitleSuggester(platformRunner))
 	r.corePool = daemon.NewDaemonCorePool(daemon.CorePoolConfig{
 		Store:             r.deps.Store,
 		Config:            r.deps.Config,
@@ -455,9 +462,29 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if wsServer == nil {
 		wsServer = daemon.NewWorkspaceServer(r.deps.Workspace, r.corePool)
 	}
+	modelCatalog := r.deps.ModelCatalog
+	if modelCatalog == nil {
+		modelCatalog = modelcatalog.New(modelcatalog.Options{
+			StateDir:         paths.StateDir,
+			DisableAutoFetch: r.deps.DisableModelCatalogFetch,
+		})
+		defer modelCatalog.Close()
+	}
+	if !r.deps.DisableModelCatalogFetch {
+		modelCatalog.EnsureFreshAsync(ctx)
+	}
 	cfgServer := r.deps.ConfigServer
 	if cfgServer == nil {
-		cfgServer = daemon.NewConfigServer(r.deps.Config, r.deps.Store)
+		handler := config.NewConfigServiceHandler(r.deps.Config, r.deps.Store)
+		if invalidator, ok := r.deps.Harnesses.(interface{ InvalidateKind(corev1.HarnessKind) }); ok {
+			handler.WithOnConfigMutated(func() {
+				invalidator.InvalidateKind(corev1.HarnessKind_HARNESS_KIND_BAMBOO)
+			})
+		}
+		cfgServer = handler
+	}
+	if setter, ok := cfgServer.(interface{ SetModelCatalog(*modelcatalog.Catalog) }); ok {
+		setter.SetModelCatalog(modelCatalog)
 	}
 	projServer := r.deps.ProjectServer
 	if projServer == nil {

@@ -115,6 +115,27 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 	switch strings.ToLower(strings.TrimSpace(env.Type)) {
 	case "system", "init":
 		msg := firstNonEmpty(env.Subtype, env.Text, "session initialized")
+		lowerSub := strings.ToLower(strings.TrimSpace(env.Subtype))
+		if strings.Contains(lowerSub, "compact") {
+			cw := &contracts.ContextWindowSnapshot{
+				UsedTokens: 0,
+				Compacted:  true,
+			}
+			s.mu.Lock()
+			if s.lastContextWindow != nil {
+				cw.MaxTokens = s.lastContextWindow.MaxTokens
+			}
+			s.lastContextWindow = cw.Clone()
+			if s.activeTurn != nil {
+				s.activeTurn.sawContextWindowUpdate = true
+			}
+			s.mu.Unlock()
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventUsageUpdated,
+				ContextWindow:   cw,
+				TimestampUnixMs: nowMs,
+			})
+		}
 		s.emit(contracts.CanonicalEvent{
 			Kind:              contracts.CanonicalEventSystemNotice,
 			NoticeLevel:       "info",
@@ -174,20 +195,33 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		})
 
 	case "result":
-		var usage *contracts.UsageTotals
-		if env.Usage != nil || env.CostUSD > 0 || env.TotalCostUSD > 0 {
-			usage = streamUsageToTotals(env.Usage, env.CostUSD, env.TotalCostUSD)
-			s.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventUsageUpdated,
-				Usage:           usage,
-				TimestampUnixMs: nowMs,
-			})
-		}
-
 		s.mu.Lock()
 		turn := s.activeTurn
 		interrupted := turn != nil && turn.interrupted
+		emittedStep := turn != nil && turn.turnEmittedStepUsage
+		lastCW := s.lastContextWindow.Clone()
 		s.mu.Unlock()
+
+		var usage *contracts.UsageTotals
+		if env.Usage != nil || env.CostUSD > 0 || env.TotalCostUSD > 0 {
+			usage = streamUsageToTotals(env.Usage, env.CostUSD, env.TotalCostUSD)
+			if !emittedStep {
+				// 本轮未曾按单步 assistant 消息上报过用量：使用 result.usage 记账并仅在无历史压缩重置时推导上下文水位。
+				cw := lastCW
+				if cw == nil && env.Usage != nil {
+					cw = contracts.SingleStepContextWindow(*usage)
+					s.mu.Lock()
+					s.lastContextWindow = cw.Clone()
+					s.mu.Unlock()
+				}
+				s.emit(contracts.CanonicalEvent{
+					Kind:            contracts.CanonicalEventUsageUpdated,
+					Usage:           usage,
+					ContextWindow:   cw,
+					TimestampUnixMs: nowMs,
+				})
+			}
+		}
 
 		status := corev1.TurnStatus_TURN_STATUS_COMPLETED
 		errMsg := ""
@@ -324,9 +358,22 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 		}
 	}
 	if msg.Usage != nil {
+		stepTotals := streamUsageToTotals(msg.Usage, 0, 0)
+		cw := contracts.SingleStepContextWindow(*stepTotals)
+		s.mu.Lock()
+		if s.lastContextWindow != nil && s.lastContextWindow.MaxTokens > 0 {
+			cw.MaxTokens = s.lastContextWindow.MaxTokens
+		}
+		s.lastContextWindow = cw.Clone()
+		if s.activeTurn != nil {
+			s.activeTurn.turnEmittedStepUsage = true
+			s.activeTurn.sawContextWindowUpdate = true
+		}
+		s.mu.Unlock()
 		s.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventUsageUpdated,
-			Usage:           streamUsageToTotals(msg.Usage, 0, 0),
+			Usage:           stepTotals,
+			ContextWindow:   cw,
 			TimestampUnixMs: nowMs,
 		})
 	}

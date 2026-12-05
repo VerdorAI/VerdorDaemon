@@ -363,3 +363,129 @@ func TestSessionActorSetConfigOptionAndThoughtTokens(t *testing.T) {
 		t.Fatalf("expected persisted ConfigOptions in GetSessionSnapshot, got %+v", snap.GetSession().GetConfigOptions())
 	}
 }
+
+func TestSessionActor_ContextWindowDecoupledAndNoDoubleUsageCount(t *testing.T) {
+	store := newMemStore()
+	var sess *mockHarnessSession
+	provider := &mockConfigHarnessProvider{
+		factory: func(opts contracts.OpenSessionOptions) contracts.HarnessSession {
+			sess = newMockHarnessSession(opts.HarnessKind, &corev1.HarnessCapabilities{SupportsStreaming: true})
+			return sess
+		},
+	}
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:             store,
+		Harnesses:         provider,
+		DaemonEpoch:       "epoch-ctx",
+		HeartbeatInterval: 30 * time.Second,
+	})
+	defer func() { _ = pool.Close(context.Background()) }()
+
+	createResp, err := pool.CreateSession(context.Background(), &corev1.CreateSessionRequest{
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+		Title:         "ctx-window-test",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sid := createResp.GetSession().GetSessionId()
+
+	ctx, cancel := context.WithCancel(withClient(context.Background(), "desktop", "desk-ctx"))
+	defer cancel()
+	st := newFakeSessionStream(ctx, false)
+	go func() {
+		_ = pool.WatchSession(&corev1.WatchSessionRequest{SessionId: sid}, st)
+	}()
+	// 消费 WatchAttached
+	select {
+	case <-st.recvCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting WatchAttached")
+	}
+
+	// 1. 纯上下文窗口水位更新（如 ACP UsageUpdate / Compact 后复位）：绝不污染累计用量。
+	sess.events <- contracts.CanonicalEvent{
+		Kind:   contracts.CanonicalEventUsageUpdated,
+		TurnID: "turn-c1",
+		ContextWindow: &contracts.ContextWindowSnapshot{
+			UsedTokens: 120_000,
+			MaxTokens:  1_048_576,
+		},
+	}
+	select {
+	case f := <-st.recvCh:
+		u := f.GetUsageUpdated()
+		if u == nil || u.GetContextWindow().GetUsedTokens() != 120_000 || u.GetContextWindow().GetMaxTokens() != 1_048_576 {
+			t.Fatalf("expected context_window 120k/1M, got %+v", f)
+		}
+		if u.GetSessionTotal().GetInputTokens() != 0 {
+			t.Fatalf("context window update must not pollute cumulative session_total, got %+v", u.GetSessionTotal())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting context_window frame")
+	}
+
+	// 2. 自动 Compact 发生后水位回落：必须携带 compacted=true 且累计用量仍不受污染。
+	sess.events <- contracts.CanonicalEvent{
+		Kind:   contracts.CanonicalEventUsageUpdated,
+		TurnID: "turn-c1",
+		ContextWindow: &contracts.ContextWindowSnapshot{
+			UsedTokens: 32_000,
+			MaxTokens:  1_048_576,
+			Compacted:  true,
+		},
+	}
+	select {
+	case f := <-st.recvCh:
+		u := f.GetUsageUpdated()
+		if u == nil || !u.GetContextWindow().GetCompacted() || u.GetContextWindow().GetUsedTokens() != 32_000 {
+			t.Fatalf("expected compacted context_window=32000, got %+v", f)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting compacted context_window frame")
+	}
+
+	// 3. 轮末同时发 UsageUpdated + TurnSettled（含同一 Usage）：数据库累计用量只记一次，绝不二次累加。
+	turnUsage := &contracts.UsageTotals{
+		InputTokens:     5000,
+		OutputTokens:    1200,
+		CacheReadTokens: 80_000,
+		ThoughtTokens:   600,
+		CostUSD:         0.15,
+	}
+	sess.events <- contracts.CanonicalEvent{
+		Kind:          contracts.CanonicalEventUsageUpdated,
+		TurnID:        "turn-c1",
+		Usage:         turnUsage,
+		ContextWindow: &contracts.ContextWindowSnapshot{UsedTokens: 38_000, MaxTokens: 1_048_576},
+	}
+	select {
+	case <-st.recvCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting billing usage frame")
+	}
+
+	sess.events <- contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventTurnSettled,
+		TurnID:     "turn-c1",
+		TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED,
+		Usage:      turnUsage,
+	}
+	select {
+	case f := <-st.recvCh:
+		if f.GetTurnSettled().GetContextWindow().GetUsedTokens() != 38_000 {
+			t.Fatalf("expected TurnSettled to preserve context_window=38000, got %+v", f.GetTurnSettled())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting turn_settled frame")
+	}
+
+	rec, err := store.GetSession(context.Background(), sid)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if rec.Usage.InputTokens != 5000 || rec.Usage.CacheReadTokens != 80_000 {
+		t.Fatalf("expected single-counted usage in store (5000/80000), got %+v", rec.Usage)
+	}
+}

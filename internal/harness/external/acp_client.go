@@ -2,6 +2,7 @@ package external
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
@@ -68,10 +70,15 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		if toolName == "" {
 			toolName = string(tc.Kind)
 		}
+		inputJSON := buildACPToolInputJSON(tc.RawInput, tc.Locations)
 		h.sess.mu.Lock()
 		h.sess.toolCalls[tcID] = &trackedToolCall{
 			Name:      toolName,
+			InputJSON: inputJSON,
 			StartedAt: time.Now(),
+		}
+		if h.sess.activeTurn != nil {
+			h.sess.activeTurn.toolCallCount++
 		}
 		h.sess.mu.Unlock()
 
@@ -79,7 +86,7 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 			Kind:            contracts.CanonicalEventToolCallStarted,
 			ToolCallID:      tcID,
 			ToolName:        toolName,
-			InputJSON:       rawJSONToString(tc.RawInput),
+			InputJSON:       inputJSON,
 			TimestampUnixMs: nowMs,
 		})
 
@@ -101,13 +108,17 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 	case u.ToolCallUpdate != nil:
 		upd := u.ToolCallUpdate
 		tcID := string(upd.ToolCallId)
+		rawIn, hasRawIn := upd.RawInput.Value()
+		locs, hasLocs := upd.Locations.Value()
 
 		h.sess.mu.Lock()
 		tracked := h.sess.toolCalls[tcID]
 		toolName := ""
+		prevInput := ""
 		var startedAt time.Time
 		if tracked != nil {
 			toolName = tracked.Name
+			prevInput = tracked.InputJSON
 			startedAt = tracked.StartedAt
 		}
 		if n, ok := upd.Name.Value(); ok && strings.TrimSpace(n) != "" {
@@ -115,14 +126,46 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		} else if t, ok := upd.Title.Value(); ok && toolName == "" && strings.TrimSpace(t) != "" {
 			toolName = strings.TrimSpace(t)
 		}
+		enrichedInput := ""
+		if hasRawIn || hasLocs {
+			baseRaw := rawIn
+			if !hasRawIn || !hasMeaningfulJSONPayload(baseRaw) {
+				if prevInput != "" {
+					baseRaw = json.RawMessage(prevInput)
+				}
+			}
+			candidate := buildACPToolInputJSON(baseRaw, locs)
+			if candidate != "" && candidate != "{}" && candidate != prevInput {
+				enrichedInput = candidate
+			}
+		}
 		if tracked == nil {
-			tracked = &trackedToolCall{Name: toolName, StartedAt: time.Now()}
+			tracked = &trackedToolCall{
+				Name:      toolName,
+				InputJSON: firstNonEmpty(enrichedInput, prevInput),
+				StartedAt: time.Now(),
+			}
 			h.sess.toolCalls[tcID] = tracked
 			startedAt = tracked.StartedAt
-		} else if toolName != "" {
-			tracked.Name = toolName
+		} else {
+			if toolName != "" {
+				tracked.Name = toolName
+			}
+			if enrichedInput != "" {
+				tracked.InputJSON = enrichedInput
+			}
 		}
 		h.sess.mu.Unlock()
+
+		if enrichedInput != "" {
+			h.sess.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventToolCallStarted,
+				ToolCallID:      tcID,
+				ToolName:        toolName,
+				InputJSON:       enrichedInput,
+				TimestampUnixMs: nowMs,
+			})
+		}
 
 		content, _ := upd.Content.Value()
 		rawOut, _ := upd.RawOutput.Value()
@@ -188,16 +231,32 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		})
 
 	case u.UsageUpdate != nil:
-		totals := &contracts.UsageTotals{}
+		// ACP UsageUpdate 上报的是当前实时上下文窗口占用（Used / Size），严格与会话累计计费解耦，
+		// 绝不映射到 InputTokens 参与累加，避免污染全会话统计并能在 Compact 后立刻回落水位。
+		cw := &contracts.ContextWindowSnapshot{}
 		if u.UsageUpdate.Used > 0 {
-			totals.InputTokens = uint64(u.UsageUpdate.Used)
+			cw.UsedTokens = uint64(u.UsageUpdate.Used)
 		}
-		if u.UsageUpdate.Cost != nil {
-			totals.CostUSD = u.UsageUpdate.Cost.Amount
+		if u.UsageUpdate.Size > 0 {
+			cw.MaxTokens = uint64(u.UsageUpdate.Size)
 		}
+		h.sess.mu.Lock()
+		prevCW := h.sess.lastContextWindow
+		if prevCW != nil && prevCW.UsedTokens > 0 && cw.UsedTokens < prevCW.UsedTokens {
+			cw.Compacted = true
+		}
+		if cw.MaxTokens == 0 && prevCW != nil {
+			cw.MaxTokens = prevCW.MaxTokens
+		}
+		h.sess.lastContextWindow = cw.Clone()
+		if h.sess.activeTurn != nil {
+			h.sess.activeTurn.sawContextWindowUpdate = true
+		}
+		h.sess.mu.Unlock()
+
 		h.sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventUsageUpdated,
-			Usage:           totals,
+			ContextWindow:   cw,
 			TimestampUnixMs: nowMs,
 		})
 
@@ -205,6 +264,37 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		msg := u.Notice.Title
 		if u.Notice.Description != nil && strings.TrimSpace(*u.Notice.Description) != "" {
 			msg = msg + ": " + strings.TrimSpace(*u.Notice.Description)
+		}
+		lowerMsg := strings.ToLower(msg)
+		if strings.Contains(lowerMsg, "compact") &&
+			!strings.Contains(lowerMsg, "fail") &&
+			!strings.Contains(lowerMsg, "error") &&
+			(strings.Contains(lowerMsg, "complet") ||
+				strings.Contains(lowerMsg, "done") ||
+				strings.Contains(lowerMsg, "finish") ||
+				strings.Contains(lowerMsg, "compacted") ||
+				strings.Contains(msg, "已压缩") ||
+				strings.Contains(msg, "压缩完成")) {
+			h.sess.mu.Lock()
+			var maxTokens uint64
+			if h.sess.lastContextWindow != nil {
+				maxTokens = h.sess.lastContextWindow.MaxTokens
+			}
+			cw := &contracts.ContextWindowSnapshot{
+				UsedTokens: 0,
+				MaxTokens:  maxTokens,
+				Compacted:  true,
+			}
+			h.sess.lastContextWindow = cw.Clone()
+			if h.sess.activeTurn != nil {
+				h.sess.activeTurn.sawContextWindowUpdate = true
+			}
+			h.sess.mu.Unlock()
+			h.sess.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventUsageUpdated,
+				ContextWindow:   cw,
+				TimestampUnixMs: nowMs,
+			})
 		}
 		h.sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventSystemNotice,
@@ -219,8 +309,14 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 }
 
 func buildACPPromptBlocks(input contracts.TurnInput) []acp.ContentBlock {
-	blocks := make([]acp.ContentBlock, 0, 1+len(input.Mentions))
-	blocks = append(blocks, acp.TextBlock(input.Prompt))
+	blocks := make([]acp.ContentBlock, 0, 1+len(input.Mentions)+len(input.Attachments))
+	promptText := input.Prompt
+	if strings.TrimSpace(promptText) == "" && len(input.Attachments) > 0 {
+		promptText = "请结合附带的图片或文件协助处理。"
+	}
+	if promptText != "" || (len(input.Mentions) == 0 && len(input.Attachments) == 0) {
+		blocks = append(blocks, acp.TextBlock(promptText))
+	}
 	for _, m := range input.Mentions {
 		trimmed := strings.TrimSpace(m)
 		if trimmed == "" {
@@ -231,6 +327,40 @@ func buildACPPromptBlocks(input contracts.TurnInput) []acp.ContentBlock {
 			uri = "file://" + trimmed
 		}
 		blocks = append(blocks, acp.ResourceLinkBlock(filepath.Base(trimmed), uri))
+	}
+	for _, att := range input.Attachments {
+		switch att.Kind {
+		case corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE:
+			if len(att.Data) > 0 {
+				mime := strings.TrimSpace(att.MimeType)
+				if mime == "" {
+					mime = "image/png"
+				}
+				blocks = append(blocks, acp.ImageBlock(base64.StdEncoding.EncodeToString(att.Data), mime))
+			} else if trimmed := strings.TrimSpace(att.LocalPath); trimmed != "" {
+				uri := trimmed
+				if !strings.Contains(uri, "://") {
+					uri = "file://" + trimmed
+				}
+				name := strings.TrimSpace(att.Name)
+				if name == "" {
+					name = filepath.Base(trimmed)
+				}
+				blocks = append(blocks, acp.ResourceLinkBlock(name, uri))
+			}
+		default:
+			if trimmed := strings.TrimSpace(att.LocalPath); trimmed != "" {
+				uri := trimmed
+				if !strings.Contains(uri, "://") {
+					uri = "file://" + trimmed
+				}
+				name := strings.TrimSpace(att.Name)
+				if name == "" {
+					name = filepath.Base(trimmed)
+				}
+				blocks = append(blocks, acp.ResourceLinkBlock(name, uri))
+			}
+		}
 	}
 	return blocks
 }
@@ -266,6 +396,74 @@ func extractToolCallOutput(content []acp.ToolCallContent, rawOutput json.RawMess
 		return strings.Join(parts, "\n")
 	}
 	return rawJSONToString(rawOutput)
+}
+
+func hasMeaningfulJSONPayload(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null" && trimmed != "{}"
+}
+
+func firstNonEmptyACPLocation(locs []acp.ToolCallLocation) (string, *int64) {
+	for _, loc := range locs {
+		if p := strings.TrimSpace(loc.Path); p != "" {
+			return p, loc.Line
+		}
+	}
+	return "", nil
+}
+
+func hasPathFieldInJSONMap(m map[string]any) bool {
+	for k, v := range m {
+		s, ok := v.(string)
+		if !ok || strings.TrimSpace(s) == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "path", "file_path", "filepath", "target_file", "targetfile",
+			"absolute_path", "absolutepath", "target_path", "targetpath",
+			"file", "filename", "uri":
+			return true
+		}
+	}
+	return false
+}
+
+// buildACPToolInputJSON 将 ACP 工具调用的 RawInput 与 Locations 合并为规范化输入 JSON，
+// 确保仅通过 Locations 上报文件路径的 ACP 代理在时间线中同样能可靠展示文件路径。
+func buildACPToolInputJSON(raw json.RawMessage, locs []acp.ToolCallLocation) string {
+	rawStr := rawJSONToString(raw)
+	locPath, locLine := firstNonEmptyACPLocation(locs)
+	if locPath == "" {
+		return rawStr
+	}
+	if rawStr == "" || strings.TrimSpace(rawStr) == "{}" {
+		payload := map[string]any{"path": locPath}
+		if locLine != nil && *locLine > 0 {
+			payload["line"] = *locLine
+		}
+		if encoded, err := json.Marshal(payload); err == nil {
+			return string(encoded)
+		}
+		return rawStr
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(rawStr), &obj); err != nil || obj == nil {
+		return rawStr
+	}
+	if hasPathFieldInJSONMap(obj) {
+		return rawStr
+	}
+	obj["path"] = locPath
+	if locLine != nil && *locLine > 0 {
+		if _, exists := obj["line"]; !exists {
+			obj["line"] = *locLine
+		}
+	}
+	if encoded, err := json.Marshal(obj); err == nil {
+		return string(encoded)
+	}
+	return rawStr
 }
 
 func acpUsageToTotals(u *acp.Usage) *contracts.UsageTotals {

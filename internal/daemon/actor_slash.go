@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -87,6 +88,61 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, _ C
 		)
 	case "/clear":
 		output = "conversation view cleared"
+	case "/compact":
+		instructions := strings.TrimSpace(strings.Join(cmd.GetArgs(), " "))
+		if instructions == "" {
+			raw := strings.TrimSpace(cmd.GetRawInput())
+			if strings.HasPrefix(strings.ToLower(raw), "/compact") {
+				instructions = strings.TrimSpace(raw[len("/compact"):])
+			}
+		}
+		if compactable, ok := a.harness.(contracts.CompactableSession); ok {
+			cw, err := compactable.Compact(ctx, instructions)
+			if err != nil {
+				isErr = true
+				output = fmt.Sprintf("上下文压缩失败：%v", err)
+			} else {
+				if cw == nil {
+					cw = &contracts.ContextWindowSnapshot{Compacted: true}
+				} else {
+					cw = cw.Clone()
+					cw.Compacted = true
+				}
+				if cw.MaxTokens == 0 && a.lastContextWindow != nil {
+					cw.MaxTokens = a.lastContextWindow.MaxTokens
+				}
+				a.lastContextWindow = cw
+				nowMs := time.Now().UnixMilli()
+				usageFrame := &corev1.SessionServerFrame{
+					SessionId:       a.sessionID,
+					TimestampUnixMs: nowMs,
+					TurnId:          a.session.ActiveTurnID,
+					Event: &corev1.SessionServerFrame_UsageUpdated{
+						UsageUpdated: &corev1.UsageUpdatedEvent{
+							SessionTotal:  a.session.Usage.ToProto(),
+							ContextWindow: cw.ToProto(),
+						},
+					},
+				}
+				_, _ = a.persistAndFanout(ctx, "usage_updated", usageFrame, nil, nil)
+				output = "已完成上下文压缩并校准当前上下文窗口占用。"
+			}
+		} else if a.harness != nil && a.session.ActiveTurnID == "" {
+			prompt := "/compact"
+			if instructions != "" {
+				prompt = "/compact " + instructions
+			}
+			// 对于不提供独立 compact RPC 的外部代理（如 ACP / Antigravity），将 /compact 转为标准回合交由引擎执行。
+			return a.handleSubmitTurn(ctx, cmdID, ClientIdentity{}, &corev1.SubmitTurnCommand{
+				Prompt: prompt,
+			})
+		} else if a.session.ActiveTurnID != "" {
+			isErr = true
+			output = "当前轮次正在运行，请等待结束后再执行 /compact。"
+		} else {
+			isErr = true
+			output = fmt.Sprintf("harness %s does not support /compact", a.session.HarnessKind.String())
+		}
 	default:
 		isErr = true
 		output = fmt.Sprintf("unknown slash command: %s", name)

@@ -138,6 +138,44 @@ func (m *Manager) DeleteProviderAuth(_ context.Context, providerID string) (bool
 	return true, nil
 }
 
+// FormatAuthHint 为给定凭据记录生成严格脱敏的界面识别提示位（绝不泄露完整明文）。
+func FormatAuthHint(rec contracts.ModelProviderAuthConfig) string {
+	switch rec.Type {
+	case "api_key":
+		return FormatAPIKeyHint(rec.Key)
+	case "oauth":
+		if strings.TrimSpace(rec.Access) == "" {
+			return ""
+		}
+		return "OAuth"
+	default:
+		return ""
+	}
+}
+
+var pureEnvVarExprRegex = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$`)
+
+// FormatAPIKeyHint 按 design/0030 掩码规则生成 API 密钥脱敏提示：
+//   - 纯 `${ENV_VAR}` 占位符原样返回，便于用户识别引用的环境变量名；
+//   - 长度 >= 12 的密钥保留前 3 字符与末 4 字符，中间以固定 4 枚掩码点 `••••` 遮蔽；
+//   - 长度 < 12 的短密钥统一返回 `••••`，避免泄露前缀或尾号。
+func FormatAPIKeyHint(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if pureEnvVarExprRegex.MatchString(trimmed) {
+		return trimmed
+	}
+	runes := []rune(trimmed)
+	if len(runes) < 12 {
+		return "••••"
+	}
+	prefix := string(runes[:3])
+	suffix := string(runes[len(runes)-4:])
+	return prefix + "••••" + suffix
+}
+
 // ==============================
 // 私有凭据文件读写、校验与环境变量展开
 // ==============================

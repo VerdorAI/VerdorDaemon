@@ -44,6 +44,57 @@ func (u UsageTotals) ToProto() *corev1.UsageMetrics {
 	}
 }
 
+// ContextWindowSnapshot 表示当前单步真实生效的上下文窗口占用水位（严格与会话累计计费解耦）。
+type ContextWindowSnapshot struct {
+	UsedTokens       uint64 `json:"used_tokens"`                 // 当前生效上下文窗口已用 Token 数
+	MaxTokens        uint64 `json:"max_tokens,omitempty"`        // 引擎实时上报的上下文上限（0 表示未上报）
+	InputTokens      uint64 `json:"input_tokens,omitempty"`      // 最近单步未命中缓存输入 Token
+	OutputTokens     uint64 `json:"output_tokens,omitempty"`     // 最近单步输出 Token
+	ThoughtTokens    uint64 `json:"thought_tokens,omitempty"`    // 最近单步推理思考 Token
+	CacheReadTokens  uint64 `json:"cache_read_tokens,omitempty"` // 最近单步缓存命中读取 Token
+	CacheWriteTokens uint64 `json:"cache_write_tokens,omitempty"` // 最近单步缓存写入 Token
+	Compacted        bool   `json:"compacted,omitempty"`         // 是否为自动或手动 Compact 后的重置校准快照
+}
+
+// ToProto 将 ContextWindowSnapshot 转换为 Protobuf 线协议结构 *corev1.ContextWindowMetrics。
+func (c *ContextWindowSnapshot) ToProto() *corev1.ContextWindowMetrics {
+	if c == nil {
+		return nil
+	}
+	return &corev1.ContextWindowMetrics{
+		UsedTokens:       c.UsedTokens,
+		MaxTokens:        c.MaxTokens,
+		InputTokens:      c.InputTokens,
+		OutputTokens:     c.OutputTokens,
+		ThoughtTokens:    c.ThoughtTokens,
+		CacheReadTokens:  c.CacheReadTokens,
+		CacheWriteTokens: c.CacheWriteTokens,
+		Compacted:        c.Compacted,
+	}
+}
+
+// Clone 返回 ContextWindowSnapshot 的值拷贝指针；接收器为 nil 时返回 nil。
+func (c *ContextWindowSnapshot) Clone() *ContextWindowSnapshot {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	return &cp
+}
+
+// SingleStepContextWindow 从单步 LLM 请求的用量构造当前生效的上下文窗口快照。
+func SingleStepContextWindow(u UsageTotals) *ContextWindowSnapshot {
+	used := u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheWriteTokens
+	return &ContextWindowSnapshot{
+		UsedTokens:       used,
+		InputTokens:      u.InputTokens,
+		OutputTokens:     u.OutputTokens,
+		ThoughtTokens:    u.ThoughtTokens,
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+	}
+}
+
 // SessionRecord 表示持久化存储在 SQLite 中的受管会话元数据行。
 type SessionRecord struct {
 	SessionID           string                      // 会话全局唯一标识符

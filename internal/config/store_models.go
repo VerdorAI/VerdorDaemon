@@ -76,11 +76,82 @@ func (m *Manager) UpsertModelProvider(_ context.Context, providerID string, cfg 
 	return &out, nil
 }
 
+// DeleteModelProvider 在单次配置锁保护下删除 models.json 中的指定提供商，
+// 按需一并移除 auth.json 中对应凭据，并自动清空 settings.json 中命中该提供商的悬空默认模型指针。
+func (m *Manager) DeleteModelProvider(_ context.Context, providerID string, deleteAuth bool) (*contracts.DeleteModelProviderResult, error) {
+	providerID = strings.TrimSpace(providerID)
+	if providerID == "" {
+		return nil, fmt.Errorf("%w: provider_id is required", contracts.ErrInvalidArgument)
+	}
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	res := &contracts.DeleteModelProviderResult{}
+
+	modelsCfg, rawModelsTop, err := m.readModelsUnlocked()
+	if err != nil {
+		return nil, err
+	}
+	if _, exists := modelsCfg.Providers[providerID]; exists {
+		delete(modelsCfg.Providers, providerID)
+		if err := m.writeModelsUnlocked(modelsCfg, rawModelsTop); err != nil {
+			return nil, err
+		}
+		res.Deleted = true
+	}
+
+	if deleteAuth {
+		authCfg, rawAuthTop, err := m.readAuthUnlocked()
+		if err != nil {
+			return nil, err
+		}
+		if _, exists := authCfg.ModelsProvider[providerID]; exists {
+			delete(authCfg.ModelsProvider, providerID)
+			if err := m.writeAuthUnlocked(authCfg, rawAuthTop); err != nil {
+				return nil, err
+			}
+			res.AuthDeleted = true
+		}
+	}
+
+	settingsCfg, err := m.readSettingsUnlocked()
+	if err != nil {
+		return nil, err
+	}
+	settingsChanged := false
+	if strings.TrimSpace(settingsCfg.DefaultProvider) == providerID {
+		settingsCfg.DefaultProvider = ""
+		settingsCfg.DefaultModel = ""
+		res.ClearedDefaultChatModel = true
+		settingsChanged = true
+	}
+	if settingsCfg.BambooCapabilities != nil && strings.TrimSpace(settingsCfg.BambooCapabilities.ProviderID) == providerID {
+		settingsCfg.BambooCapabilities.ProviderID = ""
+		settingsCfg.BambooCapabilities.ModelID = ""
+		res.ClearedCapabilityModel = true
+		settingsChanged = true
+	}
+	if settingsChanged {
+		if err := m.writeSettingsUnlocked(settingsCfg); err != nil {
+			return nil, err
+		}
+	}
+
+	return res, nil
+}
+
 // ==============================
 // 私有模型文件读写、Extra 保留与结构校验
 // ==============================
 
 var knownProviderKeys = map[string]struct{}{
+	"display_name":    {},
+	"preset_id":       {},
+	"auth_optional":   {},
 	"base_url":        {},
 	"api":             {},
 	"api_key":         {},

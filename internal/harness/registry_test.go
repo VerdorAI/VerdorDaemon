@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -327,5 +328,114 @@ func TestRegistryRejectsMissingUnavailableOrDisabledWithoutSilentFallback(t *tes
 		if info.Kind == corev1.HarnessKind_HARNESS_KIND_PI && info.Available {
 			t.Fatalf("expected Pi to become unavailable after disabling in settings, got %+v", info)
 		}
+	}
+}
+
+type fakeWarmupDriver struct {
+	*fakeDriver
+	warmupCalls atomic.Int32
+	warmupDelay time.Duration
+	warmupFn    func(ctx context.Context) (*contracts.WarmupResult, error)
+}
+
+func (d *fakeWarmupDriver) Warmup(ctx context.Context, _ *contracts.HarnessConfigEntry, _ map[string]string, _ harness.DriverDeps) (*contracts.WarmupResult, error) {
+	d.warmupCalls.Add(1)
+	if d.warmupDelay > 0 {
+		select {
+		case <-time.After(d.warmupDelay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if d.warmupFn != nil {
+		return d.warmupFn(ctx)
+	}
+	return &contracts.WarmupResult{
+		HarnessKind: d.kind,
+		Ready:       true,
+		ConfigOptions: []*corev1.SessionConfigOption{
+			{
+				Id:           "model",
+				Category:     "model",
+				Kind:         "select",
+				CurrentValue: "gemini-4-hydrogen",
+				Choices: []*corev1.SessionConfigChoice{
+					{Value: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen"},
+				},
+			},
+			{
+				Id:           "thought_level",
+				Category:     "thought_level",
+				Kind:         "select",
+				CurrentValue: "high",
+				Choices: []*corev1.SessionConfigChoice{
+					{Value: "low", Label: "Low"},
+					{Value: "high", Label: "High"},
+				},
+			},
+		},
+	}, nil
+}
+
+func TestRegistryWarmupHarnessSingleflightAndCache(t *testing.T) {
+	cfgMgr := &stubConfigManager{
+		settings: &contracts.SettingsConfig{
+			Harnesses: map[string]contracts.HarnessConfigEntry{
+				"antigravity": {Enabled: true},
+			},
+		},
+	}
+	drv := &fakeWarmupDriver{
+		fakeDriver: &fakeDriver{
+			kind:      corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			available: true,
+			version:   "1.5.21",
+		},
+		warmupDelay: 40 * time.Millisecond,
+	}
+	reg := harness.NewRegistry(harness.DriverDeps{Config: cfgMgr}, drv)
+
+	// 1. 并发 4 次预热应合并为单飞 1 次探测。
+	const callers = 4
+	results := make([]*contracts.WarmupResult, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = reg.WarmupHarness(context.Background(), corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, nil, false)
+		}(i)
+	}
+	wg.Wait()
+
+	for i := 0; i < callers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("caller %d error: %v", i, errs[i])
+		}
+		if results[i] == nil || !results[i].Ready || len(results[i].ConfigOptions) != 2 {
+			t.Fatalf("caller %d unexpected result: %+v", i, results[i])
+		}
+	}
+	if drv.warmupCalls.Load() != 1 {
+		t.Fatalf("expected 1 singleflight warmup call, got %d", drv.warmupCalls.Load())
+	}
+
+	// 2. 紧接着再次非强制调用应直接命中缓存（FromCache=true）。
+	cached, err := reg.WarmupHarness(context.Background(), corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, nil, false)
+	if err != nil || !cached.FromCache || len(cached.ConfigOptions) != 2 {
+		t.Fatalf("expected cached warmup result, got res=%+v err=%v", cached, err)
+	}
+	if drv.warmupCalls.Load() != 1 {
+		t.Fatalf("expected cache hit without new warmup call, got %d", drv.warmupCalls.Load())
+	}
+
+	// 3. forceRefresh=true 触发重新探测。
+	refreshed, err := reg.WarmupHarness(context.Background(), corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, nil, true)
+	if err != nil || refreshed.FromCache {
+		t.Fatalf("expected fresh warmup result, got res=%+v err=%v", refreshed, err)
+	}
+	if drv.warmupCalls.Load() != 2 {
+		t.Fatalf("expected 2 warmup calls after forceRefresh, got %d", drv.warmupCalls.Load())
 	}
 }

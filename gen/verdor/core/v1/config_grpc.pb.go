@@ -29,6 +29,10 @@ const (
 	ConfigService_UpdateHarnessConfig_FullMethodName    = "/verdor.core.v1.ConfigService/UpdateHarnessConfig"
 	ConfigService_GetIdentity_FullMethodName            = "/verdor.core.v1.ConfigService/GetIdentity"
 	ConfigService_GetDiagnostics_FullMethodName         = "/verdor.core.v1.ConfigService/GetDiagnostics"
+	ConfigService_ResolveModelMetadata_FullMethodName   = "/verdor.core.v1.ConfigService/ResolveModelMetadata"
+	ConfigService_DeleteModelProvider_FullMethodName    = "/verdor.core.v1.ConfigService/DeleteModelProvider"
+	ConfigService_FetchProviderModels_FullMethodName    = "/verdor.core.v1.ConfigService/FetchProviderModels"
+	ConfigService_ListProviderPresets_FullMethodName    = "/verdor.core.v1.ConfigService/ListProviderPresets"
 )
 
 // ConfigServiceClient is the client API for ConfigService service.
@@ -47,6 +51,10 @@ type ConfigServiceClient interface {
 	UpdateHarnessConfig(ctx context.Context, in *UpdateHarnessConfigRequest, opts ...grpc.CallOption) (*UpdateHarnessConfigResponse, error)
 	GetIdentity(ctx context.Context, in *GetIdentityRequest, opts ...grpc.CallOption) (*GetIdentityResponse, error)
 	GetDiagnostics(ctx context.Context, in *GetDiagnosticsRequest, opts ...grpc.CallOption) (*GetDiagnosticsResponse, error)
+	ResolveModelMetadata(ctx context.Context, in *ResolveModelMetadataRequest, opts ...grpc.CallOption) (*ResolveModelMetadataResponse, error)
+	DeleteModelProvider(ctx context.Context, in *DeleteModelProviderRequest, opts ...grpc.CallOption) (*DeleteModelProviderResponse, error)
+	FetchProviderModels(ctx context.Context, in *FetchProviderModelsRequest, opts ...grpc.CallOption) (*FetchProviderModelsResponse, error)
+	ListProviderPresets(ctx context.Context, in *ListProviderPresetsRequest, opts ...grpc.CallOption) (*ListProviderPresetsResponse, error)
 }
 
 type configServiceClient struct {
@@ -157,6 +165,46 @@ func (c *configServiceClient) GetDiagnostics(ctx context.Context, in *GetDiagnos
 	return out, nil
 }
 
+func (c *configServiceClient) ResolveModelMetadata(ctx context.Context, in *ResolveModelMetadataRequest, opts ...grpc.CallOption) (*ResolveModelMetadataResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveModelMetadataResponse)
+	err := c.cc.Invoke(ctx, ConfigService_ResolveModelMetadata_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) DeleteModelProvider(ctx context.Context, in *DeleteModelProviderRequest, opts ...grpc.CallOption) (*DeleteModelProviderResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteModelProviderResponse)
+	err := c.cc.Invoke(ctx, ConfigService_DeleteModelProvider_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) FetchProviderModels(ctx context.Context, in *FetchProviderModelsRequest, opts ...grpc.CallOption) (*FetchProviderModelsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FetchProviderModelsResponse)
+	err := c.cc.Invoke(ctx, ConfigService_FetchProviderModels_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) ListProviderPresets(ctx context.Context, in *ListProviderPresetsRequest, opts ...grpc.CallOption) (*ListProviderPresetsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListProviderPresetsResponse)
+	err := c.cc.Invoke(ctx, ConfigService_ListProviderPresets_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ConfigServiceServer is the server API for ConfigService service.
 // All implementations must embed UnimplementedConfigServiceServer
 // for forward compatibility.
@@ -173,6 +221,10 @@ type ConfigServiceServer interface {
 	UpdateHarnessConfig(context.Context, *UpdateHarnessConfigRequest) (*UpdateHarnessConfigResponse, error)
 	GetIdentity(context.Context, *GetIdentityRequest) (*GetIdentityResponse, error)
 	GetDiagnostics(context.Context, *GetDiagnosticsRequest) (*GetDiagnosticsResponse, error)
+	ResolveModelMetadata(context.Context, *ResolveModelMetadataRequest) (*ResolveModelMetadataResponse, error)
+	DeleteModelProvider(context.Context, *DeleteModelProviderRequest) (*DeleteModelProviderResponse, error)
+	FetchProviderModels(context.Context, *FetchProviderModelsRequest) (*FetchProviderModelsResponse, error)
+	ListProviderPresets(context.Context, *ListProviderPresetsRequest) (*ListProviderPresetsResponse, error)
 	mustEmbedUnimplementedConfigServiceServer()
 }
 
@@ -212,6 +264,18 @@ func (UnimplementedConfigServiceServer) GetIdentity(context.Context, *GetIdentit
 }
 func (UnimplementedConfigServiceServer) GetDiagnostics(context.Context, *GetDiagnosticsRequest) (*GetDiagnosticsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetDiagnostics not implemented")
+}
+func (UnimplementedConfigServiceServer) ResolveModelMetadata(context.Context, *ResolveModelMetadataRequest) (*ResolveModelMetadataResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveModelMetadata not implemented")
+}
+func (UnimplementedConfigServiceServer) DeleteModelProvider(context.Context, *DeleteModelProviderRequest) (*DeleteModelProviderResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteModelProvider not implemented")
+}
+func (UnimplementedConfigServiceServer) FetchProviderModels(context.Context, *FetchProviderModelsRequest) (*FetchProviderModelsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method FetchProviderModels not implemented")
+}
+func (UnimplementedConfigServiceServer) ListProviderPresets(context.Context, *ListProviderPresetsRequest) (*ListProviderPresetsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListProviderPresets not implemented")
 }
 func (UnimplementedConfigServiceServer) mustEmbedUnimplementedConfigServiceServer() {}
 func (UnimplementedConfigServiceServer) testEmbeddedByValue()                       {}
@@ -414,6 +478,78 @@ func _ConfigService_GetDiagnostics_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ConfigService_ResolveModelMetadata_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveModelMetadataRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).ResolveModelMetadata(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_ResolveModelMetadata_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).ResolveModelMetadata(ctx, req.(*ResolveModelMetadataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_DeleteModelProvider_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteModelProviderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).DeleteModelProvider(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_DeleteModelProvider_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).DeleteModelProvider(ctx, req.(*DeleteModelProviderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_FetchProviderModels_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FetchProviderModelsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).FetchProviderModels(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_FetchProviderModels_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).FetchProviderModels(ctx, req.(*FetchProviderModelsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_ListProviderPresets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListProviderPresetsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).ListProviderPresets(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_ListProviderPresets_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).ListProviderPresets(ctx, req.(*ListProviderPresetsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ConfigService_ServiceDesc is the grpc.ServiceDesc for ConfigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -460,6 +596,22 @@ var ConfigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetDiagnostics",
 			Handler:    _ConfigService_GetDiagnostics_Handler,
+		},
+		{
+			MethodName: "ResolveModelMetadata",
+			Handler:    _ConfigService_ResolveModelMetadata_Handler,
+		},
+		{
+			MethodName: "DeleteModelProvider",
+			Handler:    _ConfigService_DeleteModelProvider_Handler,
+		},
+		{
+			MethodName: "FetchProviderModels",
+			Handler:    _ConfigService_FetchProviderModels_Handler,
+		},
+		{
+			MethodName: "ListProviderPresets",
+			Handler:    _ConfigService_ListProviderPresets_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

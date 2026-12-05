@@ -32,3 +32,9 @@ type Driver interface {
 	// 传入的 cfg 为注册表深拷贝副本（可能为 nil）；返回后的会话资源生命周期由调用方通过 Close 负责收敛。
 	Open(ctx context.Context, opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry, deps DriverDeps) (contracts.HarnessSession, error)
 }
+
+// WarmupDriver 为支持建会前无副作用探测模型列表、Effort（思考深度）与运行模式选项的 [Driver] 提供可选扩展接口。
+type WarmupDriver interface {
+	// Warmup 在隔离临时目录内轻量探测该引擎的实时动态配置项，随后立即回收所有临时子进程与磁盘残留。
+	Warmup(ctx context.Context, cfg *contracts.HarnessConfigEntry, opts map[string]string, deps DriverDeps) (*contracts.WarmupResult, error)
+}

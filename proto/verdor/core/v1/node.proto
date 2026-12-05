@@ -10,6 +10,7 @@ option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1"
 service NodeService {
   rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
   rpc ListHarnesses(ListHarnessesRequest) returns (ListHarnessesResponse);
+  rpc WarmupHarness(WarmupHarnessRequest) returns (WarmupHarnessResponse);
 }
 
 message HandshakeRequest {
@@ -35,4 +36,19 @@ message ListHarnessesRequest {
 
 message ListHarnessesResponse {
   repeated HarnessInfo harnesses = 1;
+}
+
+message WarmupHarnessRequest {
+  HarnessKind harness_kind = 1;
+  bool force_refresh = 2;
+  map<string, string> harness_options = 3;
+}
+
+message WarmupHarnessResponse {
+  HarnessKind harness_kind = 1;
+  bool ready = 2;
+  bool auth_required = 3;
+  string error_message = 4;
+  repeated SessionConfigOption config_options = 5;
+  bool from_cache = 6;
 }

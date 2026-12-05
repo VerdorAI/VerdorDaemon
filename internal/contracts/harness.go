@@ -44,13 +44,24 @@ type OpenSessionOptions struct {
 	MCPBridge              *MCPBridgeSpec      // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
 }
 
+// TurnAttachment 表示随单轮用户输入附带的外部多模态图片、本地文件路径链接或受限暂存文件。
+type TurnAttachment struct {
+	Name      string                 // 原始文件名（如 screenshot.png、archive.zip）
+	MimeType  string                 // MIME 类型（如 image/png、application/zip）
+	Kind      corev1.AttachmentKind  // 载体分流类型（图片 / 本地文件链接 / 受限内联文件）
+	Data      []byte                 // 内联二进制载荷（仅 IMAGE 或受限 INLINE_FILE 使用，FILE_LINK 恒为空）
+	LocalPath string                 // 本机绝对路径或服务端受控暂存路径
+	SizeBytes uint64                 // 原始文件体积（字节）
+}
+
 // TurnInput 表示向 [HarnessSession] 提交的单轮用户输入。
 type TurnInput struct {
-	TurnID        string   // 守护进程分配的当前回合 ID
-	Prompt        string   // 用户输入文本提示词
-	Mentions      []string // 解析并随回合附带的工作区文件引用路径列表
-	ModelProvider string   // 可选的本回合临时覆盖模型提供商 ID
-	ModelID       string   // 可选的本回合临时覆盖模型 ID
+	TurnID        string           // 守护进程分配的当前回合 ID
+	Prompt        string           // 用户输入文本提示词
+	Mentions      []string         // 解析并随回合附带的工作区文件引用路径列表
+	Attachments   []TurnAttachment // 随回合附带的多模态图片与外部文件链接列表
+	ModelProvider string           // 可选的本回合临时覆盖模型提供商 ID
+	ModelID       string           // 可选的本回合临时覆盖模型 ID
 }
 
 // TurnHandle 标识在 [HarnessSession] 内成功受理并启动的一个执行回合。
@@ -84,9 +95,10 @@ type CanonicalEvent struct {
 	DurationMs        int64              // 工具调用执行耗时（毫秒）
 	ApprovalID        string             // 触发审批时的审批记录 ID
 	ApprovalReason    string             // 触发人工审批的原因说明
-	SupportsRewrite   bool               // 标识审批裁决是否支持改写工具参数
-	Usage             *UsageTotals       // 本次增量上报的 Token 与费用统计
-	TurnStatus        corev1.TurnStatus  // 回合结算后的最终状态
+	SupportsRewrite   bool                   // 标识审批裁决是否支持改写工具参数
+	Usage             *UsageTotals           // 本次增量上报的计费 Token 与费用统计（仅用于累计记账，非上下文水位）
+	ContextWindow     *ContextWindowSnapshot // 当前单步或压缩校准后的真实上下文窗口占用快照（与累计用量解耦）
+	TurnStatus        corev1.TurnStatus      // 回合结算后的最终状态
 	ErrorMessage      string             // 回合失败或系统异常时的错误消息
 	UndoCount         uint32             // 当前可回退检查点数量
 	NoticeLevel       string             // 系统通知等级（如 info、warn、error）
@@ -147,6 +159,28 @@ type ConfigOptionsSession interface {
 
 	// SetConfigOption 请求底层执行引擎热切换指定配置项，并返回更新后的全量配置项列表。
 	SetConfigOption(ctx context.Context, optionID, value string, boolVal, isBool bool) ([]*corev1.SessionConfigOption, error)
+}
+
+// CompactableSession 为支持原生上下文压缩指令（如 Pi RPC `compact`）的 [HarnessSession] 提供可选扩展接口。
+type CompactableSession interface {
+	// Compact 触发底层执行引擎压缩当前上下文窗口，并返回压缩校准后的最新上下文窗口快照。
+	Compact(ctx context.Context, instructions string) (*ContextWindowSnapshot, error)
+}
+
+// WarmupResult 表示建会前对指定执行引擎执行无副作用预热探测后取得的就绪状态与动态配置选项快照。
+type WarmupResult struct {
+	HarnessKind   corev1.HarnessKind            // 目标执行引擎类型
+	Ready         bool                          // 是否已就绪且完成探测
+	AuthRequired  bool                          // 是否因未登录或缺少凭据需要用户先完成授权
+	ErrorMessage  string                        // 探测失败或需授权时的可读诊断原因
+	ConfigOptions []*corev1.SessionConfigOption // 引擎实时返回的可用模型、思考深度与运行模式配置项
+	FromCache     bool                          // 标记本次结果是否命中守护进程短期探测缓存
+}
+
+// HarnessWarmupProvider 为支持建会前无副作用预热探测模型与 Effort 选项的 [HarnessProvider] 提供可选扩展接口。
+type HarnessWarmupProvider interface {
+	// WarmupHarness 对指定引擎触发并发单飞、无副作用的预热探测并返回最新动态配置项。
+	WarmupHarness(ctx context.Context, kind corev1.HarnessKind, opts map[string]string, forceRefresh bool) (*WarmupResult, error)
 }
 
 // CloneSessionConfigOptions 返回配置项切片及其元素的深拷贝，避免跨协程共享可变 Protobuf 指针。

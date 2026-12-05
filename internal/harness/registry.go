@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -23,9 +24,11 @@ import (
 type Registry struct {
 	deps DriverDeps // 构造时冻结并传递给各驱动的共享运行期依赖
 
-	mu         sync.RWMutex                       // 保护 drivers 与 probeCache 的读写锁
-	drivers    map[corev1.HarnessKind]Driver      // 按引擎类型索引的已注册驱动表
-	probeCache map[corev1.HarnessKind]cachedProbe // 按引擎类型缓存的最新探测快照与配置指纹
+	mu             sync.RWMutex                       // 保护 drivers、probeCache、warmupCache 与 warmupInFlight 的读写锁
+	drivers        map[corev1.HarnessKind]Driver      // 按引擎类型索引的已注册驱动表
+	probeCache     map[corev1.HarnessKind]cachedProbe // 按引擎类型缓存的最新探测快照与配置指纹
+	warmupCache    map[string]cachedWarmup            // 按引擎与配置指纹索引的短期预热配置项缓存
+	warmupInFlight map[string]*warmupCall             // 正在进行中的预热探测单飞合并表
 }
 
 // NewRegistry 使用共享的 [DriverDeps] 与可选初始驱动列表创建 [Registry] 实例。
@@ -33,9 +36,11 @@ type Registry struct {
 // 若传入重复的引擎类型，后者会覆盖前者并刷新对应缓存槽位。
 func NewRegistry(deps DriverDeps, drivers ...Driver) *Registry {
 	r := &Registry{
-		deps:       deps,
-		drivers:    make(map[corev1.HarnessKind]Driver, len(drivers)),
-		probeCache: make(map[corev1.HarnessKind]cachedProbe, len(drivers)),
+		deps:           deps,
+		drivers:        make(map[corev1.HarnessKind]Driver, len(drivers)),
+		probeCache:     make(map[corev1.HarnessKind]cachedProbe, len(drivers)),
+		warmupCache:    make(map[string]cachedWarmup),
+		warmupInFlight: make(map[string]*warmupCall),
 	}
 	for _, d := range drivers {
 		r.Register(d)
@@ -43,9 +48,9 @@ func NewRegistry(deps DriverDeps, drivers ...Driver) *Registry {
 	return r
 }
 
-// Register 注册或替换与 `d.Kind()` 对应的执行引擎驱动，并立即清除该类型的探测缓存。
+// Register 注册或替换与 `d.Kind()` 对应的执行引擎驱动，并立即清除该类型的探测缓存与预热缓存。
 // 当 d 为 nil 或 `d.Kind()` 为 HARNESS_KIND_UNSPECIFIED 时，本方法直接返回不产生副作用。
-// 本方法可与 [Registry.ListHarnesses] 及 [Registry.OpenSession] 并发调用。
+// 本方法可与 [Registry.ListHarnesses]、[Registry.WarmupHarness] 及 [Registry.OpenSession] 并发调用。
 func (r *Registry) Register(d Driver) {
 	if d == nil {
 		return
@@ -57,6 +62,29 @@ func (r *Registry) Register(d Driver) {
 	r.mu.Lock()
 	r.drivers[kind] = d
 	delete(r.probeCache, kind)
+	kindPrefix := fmt.Sprintf("%d|", int32(kind))
+	for k := range r.warmupCache {
+		if strings.HasPrefix(k, kindPrefix) {
+			delete(r.warmupCache, k)
+		}
+	}
+	r.mu.Unlock()
+}
+
+// InvalidateKind 主动清除指定执行引擎类型的探测缓存与预热缓存，
+// 供配置或模型凭据变更后立即刷新 Bamboo 等内生引擎的可用性快照，无需重启守护进程。
+func (r *Registry) InvalidateKind(kind corev1.HarnessKind) {
+	if r == nil || kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		return
+	}
+	r.mu.Lock()
+	delete(r.probeCache, kind)
+	kindPrefix := fmt.Sprintf("%d|", int32(kind))
+	for k := range r.warmupCache {
+		if strings.HasPrefix(k, kindPrefix) {
+			delete(r.warmupCache, k)
+		}
+	}
 	r.mu.Unlock()
 }
 
@@ -179,12 +207,196 @@ func HarnessKindKey(kind corev1.HarnessKind) (string, bool) {
 // 私有契约断言、探测缓存与深拷贝辅助
 // ==============================
 
-// 编译期确认 Registry 完整实现 contracts.HarnessProvider 接口。
-var _ contracts.HarnessProvider = (*Registry)(nil)
+// 编译期确认 Registry 完整实现 contracts.HarnessProvider 与 contracts.HarnessWarmupProvider 接口。
+var (
+	_ contracts.HarnessProvider       = (*Registry)(nil)
+	_ contracts.HarnessWarmupProvider = (*Registry)(nil)
+)
+
+const defaultWarmupCacheTTL = 5 * time.Minute
 
 type cachedProbe struct {
 	configFingerprint string              // 生成该缓存结果时对应的配置条目指纹
 	info              *corev1.HarnessInfo // 已归一化的探测快照深拷贝
+}
+
+type cachedWarmup struct {
+	result    *contracts.WarmupResult // 深拷贝预热结果
+	expiresAt time.Time               // 缓存过期时间
+}
+
+type warmupCall struct {
+	done   chan struct{}
+	result *contracts.WarmupResult
+	err    error
+}
+
+// WarmupHarness 对指定引擎触发并发单飞、无副作用的建会前预热探测，获取实时模型列表、Effort 与模式配置项。
+//
+// 当 forceRefresh 为 false 且相同引擎与配置指纹存在未过期的成功缓存时直接返回深拷贝；
+// 多个并发请求命中同一键时会合并为单次底层探测，避免重复拉起子进程。
+func (r *Registry) WarmupHarness(
+	ctx context.Context,
+	kind corev1.HarnessKind,
+	opts map[string]string,
+	forceRefresh bool,
+) (*contracts.WarmupResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		return nil, fmt.Errorf("%w: harness kind must be specified", contracts.ErrInvalidArgument)
+	}
+
+	r.mu.RLock()
+	drv, ok := r.drivers[kind]
+	r.mu.RUnlock()
+	if !ok || drv == nil {
+		return &contracts.WarmupResult{
+			HarnessKind:  kind,
+			Ready:        false,
+			ErrorMessage: fmt.Sprintf("harness %s is not registered", harnessDisplayKey(kind)),
+		}, nil
+	}
+
+	settingsMap, err := r.loadHarnessConfigs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cfgEntry := lookupHarnessConfig(settingsMap, kind)
+	if cfgEntry != nil && !cfgEntry.Enabled {
+		return &contracts.WarmupResult{
+			HarnessKind:  kind,
+			Ready:        false,
+			ErrorMessage: fmt.Sprintf("harness %s is disabled in daemon settings", harnessDisplayKey(kind)),
+		}, nil
+	}
+
+	info := r.probeDriver(ctx, drv, cfgEntry, false)
+	if info == nil || !info.Available {
+		info = r.probeDriver(ctx, drv, cfgEntry, true)
+	}
+	if info == nil || !info.Available {
+		reason := "harness binary or runtime is unavailable"
+		if info != nil && strings.TrimSpace(info.UnavailableReason) != "" {
+			reason = strings.TrimSpace(info.UnavailableReason)
+		}
+		return &contracts.WarmupResult{
+			HarnessKind:  kind,
+			Ready:        false,
+			ErrorMessage: reason,
+		}, nil
+	}
+
+	warmupDrv, supportsWarmup := drv.(WarmupDriver)
+	if !supportsWarmup {
+		return &contracts.WarmupResult{
+			HarnessKind: kind,
+			Ready:       true,
+		}, nil
+	}
+
+	cacheKey := buildWarmupCacheKey(kind, cfgEntry, opts)
+	now := time.Now()
+
+	r.mu.Lock()
+	if !forceRefresh {
+		if cached, exists := r.warmupCache[cacheKey]; exists && cached.result != nil && now.Before(cached.expiresAt) {
+			cp := cloneWarmupResult(cached.result)
+			cp.FromCache = true
+			r.mu.Unlock()
+			return cp, nil
+		}
+	}
+	if inflight, exists := r.warmupInFlight[cacheKey]; exists {
+		r.mu.Unlock()
+		select {
+		case <-inflight.done:
+			if inflight.err != nil {
+				return nil, inflight.err
+			}
+			cp := cloneWarmupResult(inflight.result)
+			cp.FromCache = true
+			return cp, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	call := &warmupCall{done: make(chan struct{})}
+	r.warmupInFlight[cacheKey] = call
+	r.mu.Unlock()
+
+	var clonedOpts map[string]string
+	if len(opts) > 0 {
+		clonedOpts = make(map[string]string, len(opts))
+		for k, v := range opts {
+			clonedOpts[k] = v
+		}
+	}
+
+	// 使用独立背景超时执行底层单飞预热，避免首个调用方提前取消导致所有并发合并调用方一并失败。
+	runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	go func() {
+		defer cancel()
+		res, runErr := warmupDrv.Warmup(runCtx, cloneHarnessConfig(cfgEntry), clonedOpts, r.deps)
+		if runErr == nil && res == nil {
+			res = &contracts.WarmupResult{
+				HarnessKind: kind,
+				Ready:       true,
+			}
+		}
+		if res != nil && res.HarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+			res.HarnessKind = kind
+		}
+
+		r.mu.Lock()
+		call.result = cloneWarmupResult(res)
+		call.err = runErr
+		delete(r.warmupInFlight, cacheKey)
+		if runErr == nil && res != nil && res.Ready && !res.AuthRequired && len(res.ConfigOptions) > 0 {
+			r.warmupCache[cacheKey] = cachedWarmup{
+				result:    cloneWarmupResult(res),
+				expiresAt: time.Now().Add(defaultWarmupCacheTTL),
+			}
+		}
+		close(call.done)
+		r.mu.Unlock()
+	}()
+
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return nil, call.err
+		}
+		return cloneWarmupResult(call.result), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func buildWarmupCacheKey(kind corev1.HarnessKind, cfg *contracts.HarnessConfigEntry, opts map[string]string) string {
+	optsJSON := ""
+	if len(opts) > 0 {
+		if b, err := json.Marshal(opts); err == nil {
+			optsJSON = string(b)
+		}
+	}
+	return fmt.Sprintf("%d|%s|%s", int32(kind), fingerprintHarnessConfig(cfg), optsJSON)
+}
+
+func cloneWarmupResult(res *contracts.WarmupResult) *contracts.WarmupResult {
+	if res == nil {
+		return nil
+	}
+	return &contracts.WarmupResult{
+		HarnessKind:   res.HarnessKind,
+		Ready:         res.Ready,
+		AuthRequired:  res.AuthRequired,
+		ErrorMessage:  res.ErrorMessage,
+		ConfigOptions: contracts.CloneSessionConfigOptions(res.ConfigOptions),
+		FromCache:     res.FromCache,
+	}
 }
 
 func (r *Registry) probeDriver(ctx context.Context, drv Driver, cfgEntry *contracts.HarnessConfigEntry, forceProbe bool) *corev1.HarnessInfo {

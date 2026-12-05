@@ -80,6 +80,24 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		}
 		cfg.Hub.Endpoint = strings.TrimSpace(*patch.HubEndpoint)
 	}
+	if patch.BambooCapabilities != nil {
+		bc := &contracts.BambooCapabilitiesConfig{
+			Enabled:       patch.BambooCapabilities.Enabled,
+			ProviderID:    strings.TrimSpace(patch.BambooCapabilities.ProviderID),
+			ModelID:       strings.TrimSpace(patch.BambooCapabilities.ModelID),
+			ThinkingLevel: strings.TrimSpace(patch.BambooCapabilities.ThinkingLevel),
+		}
+		if len(patch.BambooCapabilities.Features) > 0 {
+			bc.Features = make(map[string]bool, len(patch.BambooCapabilities.Features))
+			for k, v := range patch.BambooCapabilities.Features {
+				trimmedKey := strings.TrimSpace(k)
+				if trimmedKey != "" {
+					bc.Features[trimmedKey] = v
+				}
+			}
+		}
+		cfg.BambooCapabilities = bc
+	}
 
 	if err := validateSettingsStruct(cfg); err != nil {
 		return nil, err
@@ -254,6 +272,9 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 	}
 	if cfg.DefaultModel != "" && cfg.DefaultProvider == "" {
 		return fmt.Errorf("%w: default_model requires default_provider", contracts.ErrConfigInvalid)
+	}
+	if cfg.BambooCapabilities != nil && cfg.BambooCapabilities.ModelID != "" && cfg.BambooCapabilities.ProviderID == "" {
+		return fmt.Errorf("%w: bamboo_capabilities.model_id requires bamboo_capabilities.provider_id", contracts.ErrConfigInvalid)
 	}
 	if strings.TrimSpace(cfg.SocketPath) != "" {
 		if err := ValidateSocketPath(cfg.SocketPath); err != nil {

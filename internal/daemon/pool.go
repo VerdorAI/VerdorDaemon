@@ -55,6 +55,18 @@ func WithScopeArbiter(arbiter contracts.ScopeArbiter) PoolOption {
 	}
 }
 
+// SessionTitleSuggester 为平台内置高阶自动标题能力定义最小解耦接口（由 internal/platformai 实现）。
+type SessionTitleSuggester interface {
+	SuggestSessionTitle(ctx context.Context, firstUserPrompt string) (string, error)
+}
+
+// WithTitleSuggester 注入平台内置会话标题生成服务（未启用时自动静默跳过）。
+func WithTitleSuggester(suggester SessionTitleSuggester) PoolOption {
+	return func(p *DaemonCorePool) {
+		p.titleSuggester = suggester
+	}
+}
+
 // WithMaxSubSessionsPerParent 覆盖单个顶层父会话允许并发活跃（running/waiting_approval）的子会话数量上限。
 // 传入小于等于 0 的值时保持默认值 [contracts.DefaultMaxSubSessionsPerParent]。
 func WithMaxSubSessionsPerParent(n int) PoolOption {
@@ -105,6 +117,7 @@ type DaemonCorePool struct {
 	background              *background.BackgroundManager // 后台 PTY 进程管理器
 	noticeBus               *NoticeBus                    // 守护进程全局通知总线
 	approvals               *ApprovalBroker               // 跨端工具审批 First-Decision-Wins 仲裁器
+	titleSuggester          SessionTitleSuggester         // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
 	daemonEpoch             string                        // 当前守护进程启动纪元标识
 	heartbeatInterval       time.Duration                 // 订阅流保活心跳周期
 	subscriberBufSize       int                           // 会话订阅者有界通道大小
@@ -821,4 +834,52 @@ func (p *DaemonCorePool) revokeMCPBridgeTokenIfMatch(sessionID string, spec *con
 		return
 	}
 	b.RevokeSession(sessionID)
+}
+
+// scheduleAutoSessionTitle 在平台内置高阶能力 auto_title 开启时，异步为仍保持默认占位标题的会话生成简洁标题。
+// 任何关闭、未配置或推理失败均静默降级，绝不阻塞主对话流程，也绝不覆盖用户手动修改后的标题。
+func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, firstPrompt string) {
+	if p == nil || p.titleSuggester == nil {
+		return
+	}
+	trimmedTitle := strings.TrimSpace(currentTitle)
+	if trimmedTitle != "" && trimmedTitle != "New Chat" && trimmedTitle != "新对话" {
+		return
+	}
+	prompt := strings.TrimSpace(firstPrompt)
+	if prompt == "" {
+		return
+	}
+
+	suggester := p.titleSuggester
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+
+		suggested, err := suggester.SuggestSessionTitle(ctx, prompt)
+		if err != nil || strings.TrimSpace(suggested) == "" {
+			return
+		}
+
+		// 再次校验池未关闭且会话仍处于默认占位标题，避免覆盖用户期间手动重命名。
+		p.mu.RLock()
+		if p.closed {
+			p.mu.RUnlock()
+			return
+		}
+		actor := p.actors[sessionID]
+		p.mu.RUnlock()
+		if actor != nil {
+			latest := strings.TrimSpace(actor.Title())
+			if latest != "" && latest != "New Chat" && latest != "新对话" {
+				return
+			}
+		}
+
+		titleVal := strings.TrimSpace(suggested)
+		_, _ = p.UpdateSessionMetadata(ctx, &corev1.UpdateSessionMetadataRequest{
+			SessionId: sessionID,
+			Title:     &titleVal,
+		})
+	}()
 }

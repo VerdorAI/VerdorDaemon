@@ -12,6 +12,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/bamboo"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/external"
 	"github.com/VerdorAI/VerdorDaemon/internal/storage"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
@@ -57,13 +58,14 @@ func main() {
 	}
 }
 
-// defaultHarnessProvider 装配首期外部 Harness 驱动集合（ACP、Antigravity 与 Pi）。
+// defaultHarnessProvider 装配内生 Bamboo 驱动与外部 Harness 驱动集合（ACP、Antigravity 与 Pi）。
 func defaultHarnessProvider(cfg contracts.ConfigManager, sup *supervisor.ProcessSupervisor, _ *background.BackgroundManager) (contracts.HarnessProvider, error) {
 	return harness.NewRegistry(
 		harness.DriverDeps{
 			Config:     cfg,
 			Supervisor: sup,
 		},
+		bamboo.NewDriver(cfg),
 		external.NewACPDriver(),
 		external.NewAntigravityDriver(),
 		external.NewPiDriver(),

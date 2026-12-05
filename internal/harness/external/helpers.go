@@ -237,12 +237,15 @@ func mergeAllowedDirs(groups ...[]string) []string {
 // ==============================
 
 type activeTurnState struct {
-	id          string             // 当前活跃回合 ID
-	cancel      context.CancelFunc // 取消当前回合 RPC 上下文的回调函数
-	cancelCh    chan struct{}      // 向等待审批协程广播回合已取消的关闭通道
-	interrupted bool               // 标记该回合是否已收到中断或关闭取消请求
-	settledOnce sync.Once          // 保证单个回合仅发出一份终态结算事件
-	done        chan struct{}      // 回合异步执行协程完成清理后关闭的信号通道
+	id                     string             // 当前活跃回合 ID
+	cancel                 context.CancelFunc // 取消当前回合 RPC 上下文的回调函数
+	cancelCh               chan struct{}      // 向等待审批协程广播回合已取消的关闭通道
+	interrupted            bool               // 标记该回合是否已收到中断或关闭取消请求
+	sawContextWindowUpdate bool               // 标记本回合是否已收到引擎实时上下文水位更新（如 ACP UsageUpdate）
+	turnEmittedStepUsage   bool               // 标记本回合是否已逐单步上报过用量与上下文水位，防止轮末 result 重复累加或覆盖
+	toolCallCount          int                // 本回合经历的工具调用次数，用于识别多步循环累计用量
+	settledOnce            sync.Once          // 保证单个回合仅发出一份终态结算事件
+	done                   chan struct{}      // 回合异步执行协程完成清理后关闭的信号通道
 }
 
 // tailBuffer 是线程安全的有界尾部缓冲区，仅保留最近写入的 maxBytes 字节，

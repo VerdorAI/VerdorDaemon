@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,10 +44,11 @@ type antigravityStreamSession struct {
 
 	events chan contracts.CanonicalEvent // 规范化事件输出通道
 
-	mu         sync.Mutex       // 保护 activeTurn、externalSessionID 与关闭状态标记
-	stdinMu    sync.Mutex       // 串行化写入 stdinW 的互斥锁
-	activeTurn *activeTurnState // 当前活跃交互回合；空闲时为 nil
-	closing    bool             // 标记会话正在执行 Close
+	mu                sync.Mutex                       // 保护 activeTurn、externalSessionID、上下文水位与关闭状态标记
+	stdinMu           sync.Mutex                       // 串行化写入 stdinW 的互斥锁
+	activeTurn        *activeTurnState                 // 当前活跃交互回合；空闲时为 nil
+	lastContextWindow *contracts.ContextWindowSnapshot // 最近单步真实上下文窗口占用快照
+	closing           bool                             // 标记会话正在执行 Close
 	closed     bool             // 标记会话已停止并关闭事件发送
 	exited     bool             // 标记底层子进程已结束运行
 	exitErr    error            // 子进程 Wait 返回的退出状态错误
@@ -122,23 +124,53 @@ func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contract
 	s.mu.Unlock()
 
 	promptText := input.Prompt
+	if strings.TrimSpace(promptText) == "" && len(input.Attachments) > 0 {
+		promptText = "请结合附带的图片或文件协助处理。"
+	}
 	if reposSummary != "" {
 		promptText = reposSummary + "\n\n" + promptText
 	}
 	if len(input.Mentions) > 0 {
 		promptText = promptText + "\n\nReferenced files:\n" + strings.Join(input.Mentions, "\n")
 	}
+	var attachedPaths []string
+	for _, att := range input.Attachments {
+		if att.Kind != corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE && strings.TrimSpace(att.LocalPath) != "" {
+			attachedPaths = append(attachedPaths, strings.TrimSpace(att.LocalPath))
+		}
+	}
+	if len(attachedPaths) > 0 {
+		promptText = promptText + "\n\nAttached files:\n" + strings.Join(attachedPaths, "\n")
+	}
+
+	contentBlocks := []map[string]any{
+		{
+			"type": "text",
+			"text": promptText,
+		},
+	}
+	for _, att := range input.Attachments {
+		if att.Kind == corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE && len(att.Data) > 0 {
+			mime := strings.TrimSpace(att.MimeType)
+			if mime == "" {
+				mime = "image/png"
+			}
+			contentBlocks = append(contentBlocks, map[string]any{
+				"type": "image",
+				"source": map[string]any{
+					"type":       "base64",
+					"media_type": mime,
+					"data":       base64.StdEncoding.EncodeToString(att.Data),
+				},
+			})
+		}
+	}
 
 	payload := map[string]any{
 		"type": "user",
 		"message": map[string]any{
-			"role": "user",
-			"content": []map[string]any{
-				{
-					"type": "text",
-					"text": promptText,
-				},
-			},
+			"role":    "user",
+			"content": contentBlocks,
 		},
 	}
 	raw, err := json.Marshal(payload)
@@ -351,6 +383,9 @@ func (s *antigravityStreamSession) settleTurn(turn *activeTurnState, status core
 	if turn == nil {
 		return
 	}
+	s.mu.Lock()
+	ctxWin := s.lastContextWindow.Clone()
+	s.mu.Unlock()
 	turn.settledOnce.Do(func() {
 		s.emit(contracts.CanonicalEvent{
 			Kind:              contracts.CanonicalEventTurnSettled,
@@ -358,6 +393,7 @@ func (s *antigravityStreamSession) settleTurn(turn *activeTurnState, status core
 			TurnStatus:        status,
 			ErrorMessage:      errMsg,
 			Usage:             usage,
+			ContextWindow:     ctxWin,
 			ExternalSessionID: s.ExternalSessionID(),
 			TimestampUnixMs:   time.Now().UnixMilli(),
 		})

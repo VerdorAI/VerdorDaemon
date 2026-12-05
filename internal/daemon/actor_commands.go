@@ -57,11 +57,22 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 }
 
 func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.SubmitTurnCommand) (*corev1.SendSessionCommandResponse, error) {
-	if cmd == nil || strings.TrimSpace(cmd.GetPrompt()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "prompt is required")
+	if cmd == nil || (strings.TrimSpace(cmd.GetPrompt()) == "" && len(cmd.GetAttachments()) == 0) {
+		return nil, status.Error(codes.InvalidArgument, "prompt or attachments is required")
 	}
 	if a.harness == nil {
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
+	}
+
+	turnAttachments, storedAttachmentBlocks, attErr := prepareTurnAttachments(
+		ctx,
+		a.sessionID,
+		a.session.ProjectID,
+		a.projects,
+		cmd.GetAttachments(),
+	)
+	if attErr != nil {
+		return nil, attErr
 	}
 
 	nowMs := time.Now().UnixMilli()
@@ -77,7 +88,11 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		if deltas, derr := a.store.ListPendingContextDeltas(ctx, a.sessionID); derr == nil && len(deltas) > 0 {
 			if prefix := FormatContextDeltaPrefix(deltas); prefix != "" {
 				hasPendingContextDeltas = true
-				effectiveUserPrompt = prefix + "\n\n" + cmd.GetPrompt()
+				if strings.TrimSpace(effectiveUserPrompt) != "" {
+					effectiveUserPrompt = prefix + "\n\n" + effectiveUserPrompt
+				} else {
+					effectiveUserPrompt = prefix
+				}
 			}
 		}
 	}
@@ -93,22 +108,33 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 				ClientId:    client.ID,
 				Prompt:      effectiveUserPrompt,
 				Mentions:    cmd.GetMentions(),
+				Attachments: storedAttachmentBlocks,
 			},
 		},
 	}
 
-	userMsg := &contracts.StoredMessage{
-		MessageID: msgID,
-		SessionID: a.sessionID,
-		TurnID:    turnID,
-		Role:      corev1.MessageRole_MESSAGE_ROLE_USER,
-		Blocks: []*corev1.ContentBlock{
-			{
-				Block: &corev1.ContentBlock_Text{
-					Text: &corev1.TextContentBlock{Text: effectiveUserPrompt},
-				},
+	userBlocks := make([]*corev1.ContentBlock, 0, 1+len(storedAttachmentBlocks))
+	if effectiveUserPrompt != "" || len(storedAttachmentBlocks) == 0 {
+		userBlocks = append(userBlocks, &corev1.ContentBlock{
+			Block: &corev1.ContentBlock_Text{
+				Text: &corev1.TextContentBlock{Text: effectiveUserPrompt},
 			},
-		},
+		})
+	}
+	for _, attBlock := range storedAttachmentBlocks {
+		userBlocks = append(userBlocks, &corev1.ContentBlock{
+			Block: &corev1.ContentBlock_Attachment{
+				Attachment: attBlock,
+			},
+		})
+	}
+
+	userMsg := &contracts.StoredMessage{
+		MessageID:     msgID,
+		SessionID:     a.sessionID,
+		TurnID:        turnID,
+		Role:          corev1.MessageRole_MESSAGE_ROLE_USER,
+		Blocks:        userBlocks,
 		CreatedUnixMs: nowMs,
 	}
 
@@ -146,6 +172,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.session.TurnStatus = corev1.TurnStatus_TURN_STATUS_RUNNING
 	a.session.UpdatedUnixMs = nowMs
 	a.acc.reset(turnID)
+	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})
 	a.harnessApprovalIDs = make(map[string]struct{})
 
@@ -164,6 +191,12 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			TurnStatus: a.session.TurnStatus,
 			LatestSeq:  seq,
 		})
+	}
+	if !a.firstUserPromptFired && a.parentSessionID == "" && strings.TrimSpace(cmd.GetPrompt()) != "" {
+		a.firstUserPromptFired = true
+		if a.onFirstUserPrompt != nil {
+			a.onFirstUserPrompt(a.sessionID, a.session.Title, strings.TrimSpace(cmd.GetPrompt()))
+		}
 	}
 	if a.parentSessionID != "" && a.SubSessionState() != contracts.SubSessionStateRunning {
 		a.session.SubSessionState = contracts.SubSessionStateRunning
@@ -215,6 +248,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		TurnID:        turnID,
 		Prompt:        harnessPrompt,
 		Mentions:      mentions,
+		Attachments:   turnAttachments,
 		ModelProvider: modelProvider,
 		ModelID:       modelID,
 	})

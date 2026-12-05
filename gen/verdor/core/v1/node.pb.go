@@ -269,6 +269,150 @@ func (x *ListHarnessesResponse) GetHarnesses() []*HarnessInfo {
 	return nil
 }
 
+type WarmupHarnessRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	HarnessKind    HarnessKind            `protobuf:"varint,1,opt,name=harness_kind,json=harnessKind,proto3,enum=verdor.core.v1.HarnessKind" json:"harness_kind,omitempty"`
+	ForceRefresh   bool                   `protobuf:"varint,2,opt,name=force_refresh,json=forceRefresh,proto3" json:"force_refresh,omitempty"`
+	HarnessOptions map[string]string      `protobuf:"bytes,3,rep,name=harness_options,json=harnessOptions,proto3" json:"harness_options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *WarmupHarnessRequest) Reset() {
+	*x = WarmupHarnessRequest{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WarmupHarnessRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WarmupHarnessRequest) ProtoMessage() {}
+
+func (x *WarmupHarnessRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WarmupHarnessRequest.ProtoReflect.Descriptor instead.
+func (*WarmupHarnessRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *WarmupHarnessRequest) GetHarnessKind() HarnessKind {
+	if x != nil {
+		return x.HarnessKind
+	}
+	return HarnessKind_HARNESS_KIND_UNSPECIFIED
+}
+
+func (x *WarmupHarnessRequest) GetForceRefresh() bool {
+	if x != nil {
+		return x.ForceRefresh
+	}
+	return false
+}
+
+func (x *WarmupHarnessRequest) GetHarnessOptions() map[string]string {
+	if x != nil {
+		return x.HarnessOptions
+	}
+	return nil
+}
+
+type WarmupHarnessResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	HarnessKind   HarnessKind            `protobuf:"varint,1,opt,name=harness_kind,json=harnessKind,proto3,enum=verdor.core.v1.HarnessKind" json:"harness_kind,omitempty"`
+	Ready         bool                   `protobuf:"varint,2,opt,name=ready,proto3" json:"ready,omitempty"`
+	AuthRequired  bool                   `protobuf:"varint,3,opt,name=auth_required,json=authRequired,proto3" json:"auth_required,omitempty"`
+	ErrorMessage  string                 `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	ConfigOptions []*SessionConfigOption `protobuf:"bytes,5,rep,name=config_options,json=configOptions,proto3" json:"config_options,omitempty"`
+	FromCache     bool                   `protobuf:"varint,6,opt,name=from_cache,json=fromCache,proto3" json:"from_cache,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WarmupHarnessResponse) Reset() {
+	*x = WarmupHarnessResponse{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WarmupHarnessResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WarmupHarnessResponse) ProtoMessage() {}
+
+func (x *WarmupHarnessResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WarmupHarnessResponse.ProtoReflect.Descriptor instead.
+func (*WarmupHarnessResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *WarmupHarnessResponse) GetHarnessKind() HarnessKind {
+	if x != nil {
+		return x.HarnessKind
+	}
+	return HarnessKind_HARNESS_KIND_UNSPECIFIED
+}
+
+func (x *WarmupHarnessResponse) GetReady() bool {
+	if x != nil {
+		return x.Ready
+	}
+	return false
+}
+
+func (x *WarmupHarnessResponse) GetAuthRequired() bool {
+	if x != nil {
+		return x.AuthRequired
+	}
+	return false
+}
+
+func (x *WarmupHarnessResponse) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *WarmupHarnessResponse) GetConfigOptions() []*SessionConfigOption {
+	if x != nil {
+		return x.ConfigOptions
+	}
+	return nil
+}
+
+func (x *WarmupHarnessResponse) GetFromCache() bool {
+	if x != nil {
+		return x.FromCache
+	}
+	return false
+}
+
 var File_verdor_core_v1_node_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_node_proto_rawDesc = "" +
@@ -292,10 +436,26 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\vforce_probe\x18\x01 \x01(\bR\n" +
 	"forceProbe\"R\n" +
 	"\x15ListHarnessesResponse\x129\n" +
-	"\tharnesses\x18\x01 \x03(\v2\x1b.verdor.core.v1.HarnessInfoR\tharnesses2\xbd\x01\n" +
+	"\tharnesses\x18\x01 \x03(\v2\x1b.verdor.core.v1.HarnessInfoR\tharnesses\"\xa1\x02\n" +
+	"\x14WarmupHarnessRequest\x12>\n" +
+	"\fharness_kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\vharnessKind\x12#\n" +
+	"\rforce_refresh\x18\x02 \x01(\bR\fforceRefresh\x12a\n" +
+	"\x0fharness_options\x18\x03 \x03(\v28.verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntryR\x0eharnessOptions\x1aA\n" +
+	"\x13HarnessOptionsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa2\x02\n" +
+	"\x15WarmupHarnessResponse\x12>\n" +
+	"\fharness_kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\vharnessKind\x12\x14\n" +
+	"\x05ready\x18\x02 \x01(\bR\x05ready\x12#\n" +
+	"\rauth_required\x18\x03 \x01(\bR\fauthRequired\x12#\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12J\n" +
+	"\x0econfig_options\x18\x05 \x03(\v2#.verdor.core.v1.SessionConfigOptionR\rconfigOptions\x12\x1d\n" +
+	"\n" +
+	"from_cache\x18\x06 \x01(\bR\tfromCache2\x9b\x02\n" +
 	"\vNodeService\x12P\n" +
 	"\tHandshake\x12 .verdor.core.v1.HandshakeRequest\x1a!.verdor.core.v1.HandshakeResponse\x12\\\n" +
-	"\rListHarnesses\x12$.verdor.core.v1.ListHarnessesRequest\x1a%.verdor.core.v1.ListHarnessesResponseB\xb5\x01\n" +
+	"\rListHarnesses\x12$.verdor.core.v1.ListHarnessesRequest\x1a%.verdor.core.v1.ListHarnessesResponse\x12\\\n" +
+	"\rWarmupHarness\x12$.verdor.core.v1.WarmupHarnessRequest\x1a%.verdor.core.v1.WarmupHarnessResponseB\xb5\x01\n" +
 	"\x12com.verdor.core.v1B\tNodeProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -310,25 +470,36 @@ func file_verdor_core_v1_node_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_node_proto_rawDescData
 }
 
-var file_verdor_core_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_verdor_core_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_verdor_core_v1_node_proto_goTypes = []any{
 	(*HandshakeRequest)(nil),      // 0: verdor.core.v1.HandshakeRequest
 	(*HandshakeResponse)(nil),     // 1: verdor.core.v1.HandshakeResponse
 	(*ListHarnessesRequest)(nil),  // 2: verdor.core.v1.ListHarnessesRequest
 	(*ListHarnessesResponse)(nil), // 3: verdor.core.v1.ListHarnessesResponse
-	(*HarnessInfo)(nil),           // 4: verdor.core.v1.HarnessInfo
+	(*WarmupHarnessRequest)(nil),  // 4: verdor.core.v1.WarmupHarnessRequest
+	(*WarmupHarnessResponse)(nil), // 5: verdor.core.v1.WarmupHarnessResponse
+	nil,                           // 6: verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
+	(*HarnessInfo)(nil),           // 7: verdor.core.v1.HarnessInfo
+	(HarnessKind)(0),              // 8: verdor.core.v1.HarnessKind
+	(*SessionConfigOption)(nil),   // 9: verdor.core.v1.SessionConfigOption
 }
 var file_verdor_core_v1_node_proto_depIdxs = []int32{
-	4, // 0: verdor.core.v1.ListHarnessesResponse.harnesses:type_name -> verdor.core.v1.HarnessInfo
-	0, // 1: verdor.core.v1.NodeService.Handshake:input_type -> verdor.core.v1.HandshakeRequest
-	2, // 2: verdor.core.v1.NodeService.ListHarnesses:input_type -> verdor.core.v1.ListHarnessesRequest
-	1, // 3: verdor.core.v1.NodeService.Handshake:output_type -> verdor.core.v1.HandshakeResponse
-	3, // 4: verdor.core.v1.NodeService.ListHarnesses:output_type -> verdor.core.v1.ListHarnessesResponse
-	3, // [3:5] is the sub-list for method output_type
-	1, // [1:3] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	7, // 0: verdor.core.v1.ListHarnessesResponse.harnesses:type_name -> verdor.core.v1.HarnessInfo
+	8, // 1: verdor.core.v1.WarmupHarnessRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	6, // 2: verdor.core.v1.WarmupHarnessRequest.harness_options:type_name -> verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
+	8, // 3: verdor.core.v1.WarmupHarnessResponse.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	9, // 4: verdor.core.v1.WarmupHarnessResponse.config_options:type_name -> verdor.core.v1.SessionConfigOption
+	0, // 5: verdor.core.v1.NodeService.Handshake:input_type -> verdor.core.v1.HandshakeRequest
+	2, // 6: verdor.core.v1.NodeService.ListHarnesses:input_type -> verdor.core.v1.ListHarnessesRequest
+	4, // 7: verdor.core.v1.NodeService.WarmupHarness:input_type -> verdor.core.v1.WarmupHarnessRequest
+	1, // 8: verdor.core.v1.NodeService.Handshake:output_type -> verdor.core.v1.HandshakeResponse
+	3, // 9: verdor.core.v1.NodeService.ListHarnesses:output_type -> verdor.core.v1.ListHarnessesResponse
+	5, // 10: verdor.core.v1.NodeService.WarmupHarness:output_type -> verdor.core.v1.WarmupHarnessResponse
+	8, // [8:11] is the sub-list for method output_type
+	5, // [5:8] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_node_proto_init() }
@@ -343,7 +514,7 @@ func file_verdor_core_v1_node_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_node_proto_rawDesc), len(file_verdor_core_v1_node_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

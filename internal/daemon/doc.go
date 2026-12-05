@@ -15,8 +15,8 @@
 //     依托存储层原子条件更新实现严格 First-Decision-Wins 裁决，并在断线重连时恢复未决审批列表。
 //   - [NoticeBus]：守护进程级轻量事件通知总线（由 [NewNoticeBus] 构造），
 //     向全局观察流广播会话变更、审批状态、后台任务与插件事件。
-//   - gRPC 服务适配器：[SessionServer]、[NodeServer]、[NoticeServer]、[WorkspaceServer]、
-//     [ConfigServer] 与 [PluginServer]，负责请求参数校验、领域错误码映射以及向核心运行时组件委托调用。
+//   - gRPC 服务适配器：[SessionServer]、[NodeServer]、[NoticeServer]、[WorkspaceServer]
+//     与 [PluginServer]（`ConfigService` 统一收口于 `internal/config` 的 `ConfigServiceHandler`），负责请求参数校验、领域错误码映射以及向核心运行时组件委托调用。
 //
 // # 典型用法
 //

@@ -64,6 +64,24 @@ type SettingsConfig struct {
 	Harnesses            map[string]HarnessConfigEntry `json:"harnesses,omitempty"`              // 按 snake_case 引擎键名索引的各执行引擎配置
 	McpServers           []McpServerConfig             `json:"mcp_servers,omitempty"`            // 守护进程托管的 MCP 服务器配置列表
 	Plugins              *PluginsConfig                `json:"plugins,omitempty"`                // 插件子系统功能开关与单插件禁用配置
+	BambooCapabilities   *BambooCapabilitiesConfig     `json:"bamboo_capabilities,omitempty"`    // 平台内置高阶能力（Bamboo）总开关、轻量默认模型与子能力配置
+}
+
+// BambooCapabilitiesConfig 定义平台内置高阶能力（自动标题、打标、摘要等）的启停开关与模型路由配置。
+type BambooCapabilitiesConfig struct {
+	Enabled       bool            `json:"enabled"`                  // 平台内置高阶能力总开关
+	ProviderID    string          `json:"provider_id,omitempty"`    // 高阶能力默认模型提供商 ID（为空时回退至默认对话模型）
+	ModelID       string          `json:"model_id,omitempty"`       // 高阶能力默认轻量模型 ID；设置时须同时配置 ProviderID
+	ThinkingLevel string          `json:"thinking_level,omitempty"` // 可选默认思考强度（高阶轻任务通常为 "off" 或 "low"）
+	Features      map[string]bool `json:"features,omitempty"`       // 按子能力键名索引的细粒度开关（如 auto_title、auto_tag）
+}
+
+// DeleteModelProviderResult 描述删除模型提供商及其关联认证与默认引用清理的结果。
+type DeleteModelProviderResult struct {
+	Deleted                 bool // 目标提供商是否存在并从 models.json 删除
+	AuthDeleted             bool // 对应 auth.json models_provider 凭据是否被一并移除
+	ClearedDefaultChatModel bool // 是否自动清空了命中该提供商的 default_provider/default_model
+	ClearedCapabilityModel  bool // 是否自动清空了命中该提供商的 bamboo_capabilities 模型指针
 }
 
 // DirectConfig 配置可选的直连 TLS TCP 监听参数（用于 Tailscale 或 frp 等直连访问）。
@@ -112,6 +130,9 @@ type ModelsConfig struct {
 
 // ModelProviderConfig 定义单个模型提供商及其下属模型列表，并保留未知扩展字段以支持无损往返写回。
 type ModelProviderConfig struct {
+	DisplayName    string                    `json:"display_name,omitempty"`    // 面向界面展示的友好名称（缺省回退 provider_id）
+	PresetID       string                    `json:"preset_id,omitempty"`       // 创建时选用的预置模板标识（如 openai、anthropic、ollama）
+	AuthOptional   bool                      `json:"auth_optional,omitempty"`   // 标记本地免鉴权端点（如 Ollama），无凭据亦可视为就绪
 	BaseURL        string                    `json:"base_url,omitempty"`        // 提供商 API 基础请求地址
 	API            string                    `json:"api,omitempty"`             // 协议方言标识（如 openai-completions 或 anthropic-messages）
 	APIKey         string                    `json:"api_key,omitempty"`         // 提供商级别内联或环境变量引用格式的回退密钥
@@ -178,8 +199,9 @@ type SettingsPatch struct {
 	DefaultThinkingLevel *string // 非 nil 时更新默认思考级别
 	DirectListenAddr     *string // 非 nil 时更新直连监听地址
 	DirectEnabled        *bool   // 非 nil 时更新直连开关状态
-	HubEndpoint          *string // 非 nil 时更新 VerdorHub 中继端点
-	SocketPath           *string // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
+	HubEndpoint          *string                   // 非 nil 时更新 VerdorHub 中继端点
+	SocketPath           *string                   // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
+	BambooCapabilities   *BambooCapabilitiesConfig // 非 nil 时整体更新平台内置高阶能力配置块
 }
 
 // HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。
@@ -226,6 +248,9 @@ type ConfigManager interface {
 
 	// UpsertModelProvider 新增或更新 models.json 中的指定提供商配置，并保留其余提供商与 Extra 字段。
 	UpsertModelProvider(ctx context.Context, providerID string, cfg ModelProviderConfig) (*ModelProviderConfig, error)
+
+	// DeleteModelProvider 删除 models.json 中的指定提供商，按需移除对应 auth.json 凭据并自动清空悬空默认引用。
+	DeleteModelProvider(ctx context.Context, providerID string, deleteAuth bool) (*DeleteModelProviderResult, error)
 
 	// SetProviderAuth 仅写入或更新 auth.json 中 models_provider 分区下的指定提供商凭据。
 	SetProviderAuth(ctx context.Context, providerID string, auth ModelProviderAuthConfig) error

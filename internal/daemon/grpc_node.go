@@ -117,3 +117,41 @@ func (s *NodeServer) ListHarnesses(ctx context.Context, req *corev1.ListHarnesse
 	}
 	return &corev1.ListHarnessesResponse{Harnesses: list}, nil
 }
+
+// WarmupHarness 触发建会前无副作用的引擎预热探测，返回实时可用模型列表、思考深度与运行模式配置项。
+func (s *NodeServer) WarmupHarness(ctx context.Context, req *corev1.WarmupHarnessRequest) (*corev1.WarmupHarnessResponse, error) {
+	if req == nil || req.GetHarnessKind() == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		return nil, status.Error(codes.InvalidArgument, "harness_kind is required")
+	}
+	if s.harnesses == nil {
+		return &corev1.WarmupHarnessResponse{
+			HarnessKind: req.GetHarnessKind(),
+			Ready:       false,
+		}, nil
+	}
+	warmupProvider, ok := s.harnesses.(contracts.HarnessWarmupProvider)
+	if !ok {
+		return &corev1.WarmupHarnessResponse{
+			HarnessKind: req.GetHarnessKind(),
+			Ready:       true,
+		}, nil
+	}
+	res, err := warmupProvider.WarmupHarness(ctx, req.GetHarnessKind(), req.GetHarnessOptions(), req.GetForceRefresh())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if res == nil {
+		return &corev1.WarmupHarnessResponse{
+			HarnessKind: req.GetHarnessKind(),
+			Ready:       true,
+		}, nil
+	}
+	return &corev1.WarmupHarnessResponse{
+		HarnessKind:   res.HarnessKind,
+		Ready:         res.Ready,
+		AuthRequired:  res.AuthRequired,
+		ErrorMessage:  res.ErrorMessage,
+		ConfigOptions: contracts.CloneSessionConfigOptions(res.ConfigOptions),
+		FromCache:     res.FromCache,
+	}, nil
+}

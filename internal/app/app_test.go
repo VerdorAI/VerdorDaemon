@@ -136,6 +136,9 @@ func (c *stubConfigManager) UpdateSettings(_ context.Context, _ contracts.Settin
 func (c *stubConfigManager) UpsertModelProvider(_ context.Context, _ string, cfg contracts.ModelProviderConfig) (*contracts.ModelProviderConfig, error) {
 	return &cfg, nil
 }
+func (c *stubConfigManager) DeleteModelProvider(_ context.Context, _ string, _ bool) (*contracts.DeleteModelProviderResult, error) {
+	return &contracts.DeleteModelProviderResult{}, nil
+}
 func (c *stubConfigManager) SetProviderAuth(_ context.Context, _ string, _ contracts.ModelProviderAuthConfig) error {
 	return nil
 }

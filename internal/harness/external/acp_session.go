@@ -28,6 +28,7 @@ var (
 
 type trackedToolCall struct {
 	Name      string    // 工具显示名或内部工具标识
+	InputJSON string    // 已上报的工具入参 JSON（含由 Locations 补齐的路径信息）
 	StartedAt time.Time // 工具调用开始时间，用于补齐完成耗时
 }
 
@@ -55,9 +56,10 @@ type acpSession struct {
 
 	events chan contracts.CanonicalEvent // 向上层输出规范化事件的通道
 
-	mu                  sync.Mutex                    // 保护活跃回合、工具追踪、审批表、配置项快照、待注入系统提示与关闭状态标记
-	activeTurn          *activeTurnState              // 当前正在执行的活跃回合状态；空闲时为 nil
-	pendingSystemPrompt string                        // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
+	mu                  sync.Mutex                       // 保护活跃回合、工具追踪、审批表、配置项快照、上下文水位、待注入系统提示与关闭状态标记
+	activeTurn          *activeTurnState                 // 当前正在执行的活跃回合状态；空闲时为 nil
+	lastContextWindow   *contracts.ContextWindowSnapshot // 最近一次由代理上报的真实上下文窗口占用快照
+	pendingSystemPrompt string                           // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
 	configOptions    []*corev1.SessionConfigOption // 会话握手及运行中最新水合的动态配置项列表
 	availableModes   []acp.SessionMode             // 握手阶段 ACP 返回的可用模式集合
 	currentMode      string                        // 当前 ACP 会话模式标识
@@ -366,15 +368,70 @@ func (s *acpSession) runTurn(
 		Prompt:    blocks,
 	})
 
-	var usage *contracts.UsageTotals
+	var (
+		usage  *contracts.UsageTotals
+		ctxWin *contracts.ContextWindowSnapshot
+	)
+	s.mu.Lock()
+	sawRealtimeCW := turn.sawContextWindowUpdate
+	toolSteps := turn.toolCallCount
+	lastCW := s.lastContextWindow.Clone()
+	s.mu.Unlock()
+
 	if resp.Usage != nil {
 		usage = acpUsageToTotals(resp.Usage)
+		if sawRealtimeCW && lastCW != nil {
+			// 本轮已收到 ACP 实时 UsageUpdate：严格以实时上下文水位为准，绝不用整轮多步累计的 resp.Usage 覆盖。
+			ctxWin = lastCW.Clone()
+			if usage.ThoughtTokens > 0 {
+				ctxWin.ThoughtTokens = usage.ThoughtTokens
+			}
+		} else if toolSteps == 0 {
+			// 单步无工具循环：resp.Usage 即单步真实上下文占用。
+			ctxWin = contracts.SingleStepContextWindow(*usage)
+			if lastCW != nil && lastCW.MaxTokens > 0 {
+				ctxWin.MaxTokens = lastCW.MaxTokens
+			}
+		} else {
+			// 多步工具循环且代理未推送 UsageUpdate：resp.Usage 为多步累计（cacheRead 每步重复相加），
+			// 按步数保守估算最近单步上下文水位，避免突破物理窗口上限。
+			steps := uint64(toolSteps + 1)
+			estCacheRead := usage.CacheReadTokens / steps
+			estInput := usage.InputTokens / steps
+			estOutput := usage.OutputTokens / steps
+			estCacheWrite := usage.CacheWriteTokens / steps
+			estUsed := estInput + estOutput + estCacheRead + estCacheWrite
+			var maxTokens uint64
+			if lastCW != nil && lastCW.MaxTokens > 0 {
+				maxTokens = lastCW.MaxTokens
+				if estUsed > maxTokens {
+					estUsed = maxTokens
+				}
+			}
+			ctxWin = &contracts.ContextWindowSnapshot{
+				UsedTokens:       estUsed,
+				MaxTokens:        maxTokens,
+				InputTokens:      estInput,
+				OutputTokens:     estOutput,
+				ThoughtTokens:    usage.ThoughtTokens,
+				CacheReadTokens:  estCacheRead,
+				CacheWriteTokens: estCacheWrite,
+			}
+		}
+		if ctxWin != nil {
+			s.mu.Lock()
+			s.lastContextWindow = ctxWin.Clone()
+			s.mu.Unlock()
+		}
 		s.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventUsageUpdated,
 			TurnID:          turn.id,
 			Usage:           usage,
+			ContextWindow:   ctxWin,
 			TimestampUnixMs: time.Now().UnixMilli(),
 		})
+	} else if lastCW != nil {
+		ctxWin = lastCW
 	}
 
 	s.mu.Lock()
@@ -420,10 +477,10 @@ func (s *acpSession) runTurn(
 		status = corev1.TurnStatus_TURN_STATUS_ABORTED
 	}
 
-	s.settleTurn(turn, status, errMsg, usage)
+	s.settleTurn(turn, status, errMsg, usage, ctxWin)
 }
 
-func (s *acpSession) settleTurn(turn *activeTurnState, status corev1.TurnStatus, errMsg string, usage *contracts.UsageTotals) {
+func (s *acpSession) settleTurn(turn *activeTurnState, status corev1.TurnStatus, errMsg string, usage *contracts.UsageTotals, ctxWin *contracts.ContextWindowSnapshot) {
 	if turn == nil {
 		return
 	}
@@ -434,6 +491,7 @@ func (s *acpSession) settleTurn(turn *activeTurnState, status corev1.TurnStatus,
 			TurnStatus:        status,
 			ErrorMessage:      errMsg,
 			Usage:             usage,
+			ContextWindow:     ctxWin,
 			ExternalSessionID: s.ExternalSessionID(),
 			TimestampUnixMs:   time.Now().UnixMilli(),
 		})
@@ -592,9 +650,9 @@ func (s *acpSession) watchProcess() {
 
 		if turn != nil {
 			if turn.interrupted {
-				s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_ABORTED, "", nil)
+				s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_ABORTED, "", nil, nil)
 			} else {
-				s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_FAILED, exitDesc, nil)
+				s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_FAILED, exitDesc, nil, nil)
 			}
 		} else if waitErr != nil {
 			s.emit(contracts.CanonicalEvent{

@@ -44,6 +44,7 @@ func WithProjectManager(pm contracts.ProjectManager) Option {
 // @mention 路径补全、Git 与 Worktree 管理、文件读取、目录监听及 SKILL.md 技能扫描。
 type Manager struct {
 	watches   watchState               // 活跃目录监听与通知发布状态
+	gitCache  gitCache                 // Git 状态与 Worktree 单飞合并及后台异步预热缓存
 	gitWrites sync.Mutex               // 串行执行 Git 写操作及其状态读取
 	daemonDir string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
 	pmMu      sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
@@ -77,6 +78,11 @@ func NewManager(opts ...Option) *Manager {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			m.daemonDir = filepath.Join(home, ".verdor", "daemon")
 		}
+	}
+	m.watches.onGitChanged = func(root string) {
+		m.gitCache.triggerWarmAsync(root, func(ctx context.Context) (*corev1.GetGitStatusResponse, error) {
+			return m.computeGitStatus(ctx, root)
+		})
 	}
 	return m
 }

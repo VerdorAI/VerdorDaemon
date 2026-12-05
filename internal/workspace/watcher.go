@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +32,8 @@ func (m *Manager) SetNoticePublisher(fn func(*corev1.WorkspaceFsChangedNotice)) 
 
 // WatchWorkspaceDirs 替换工作区的活跃目录集合。空列表表示停止普通目录监听，
 // 空路径或 "." 表示工作区根。单个工作区最多监听 256 个目录，包含启用时的 .git。
+// 若工作区属于 Git Worktree（.git 为指向外部 gitdir 的普通文件）或包含 .git/refs/heads，
+// 启用 includeGitDir 时会自动附加对应的 Git 元数据目录监听。
 func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, relativeDirs []string, includeGitDir bool) (*corev1.WatchWorkspaceDirsResponse, error) {
 	root, adjustedDirs, err := m.openWorkspaceForRelativeList(ctx, workspaceRoot, relativeDirs, true)
 	if err != nil {
@@ -37,35 +41,52 @@ func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, 
 	}
 	defer root.Close()
 
-	paths, truncated, err := watchPaths(root, adjustedDirs, includeGitDir)
+	paths, hasGitMeta, truncated, err := watchPaths(root, adjustedDirs, includeGitDir)
 	if err != nil {
 		return nil, err
 	}
+	var metaSpecs []gitMetaWatchSpec
+	if includeGitDir && hasGitMeta {
+		metaSpecs = resolveGitMetaWatchSpecs(root)
+	}
+
 	state := &m.watches
 	state.mu.Lock()
-	defer state.mu.Unlock()
 	if state.closed {
+		state.mu.Unlock()
 		return nil, fmt.Errorf("%w: workspace watcher closed", contracts.ErrPreconditionFailed)
 	}
 	if err := ctx.Err(); err != nil {
+		state.mu.Unlock()
 		return nil, err
 	}
 	current := state.roots[root.Name()]
-	if len(paths) == 0 {
+	if len(paths) == 0 && len(metaSpecs) == 0 {
+		var oldMeta []*gitMetaWatcher
+		var closeErr error
 		if current != nil {
 			delete(state.roots, root.Name())
-			if err := current.watcher.Close(); err != nil {
-				return nil, err
-			}
+			oldMeta = current.metaWatchers
+			current.metaWatchers = nil
+			closeErr = current.watcher.Close()
+		}
+		state.mu.Unlock()
+		closeErr = errors.Join(closeErr, closeGitMetaWatchers(oldMeta))
+		if closeErr != nil {
+			return nil, closeErr
 		}
 		return &corev1.WatchWorkspaceDirsResponse{WorkspaceRoot: root.Name()}, nil
 	}
 	if current == nil {
 		watcher, err := newDirectoryWatcher(root)
 		if err != nil {
+			state.mu.Unlock()
 			return nil, err
 		}
-		current = &workspaceWatch{watcher: watcher}
+		current = &workspaceWatch{
+			watcher:    watcher,
+			metaEvents: make(chan struct{}, 1),
+		}
 		if state.roots == nil {
 			state.roots = make(map[string]*workspaceWatch)
 		}
@@ -74,26 +95,66 @@ func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, 
 	}
 	if err := updateWatchPaths(root, current, paths); err != nil {
 		delete(state.roots, root.Name())
-		return nil, errors.Join(err, current.watcher.Close())
+		oldMeta := current.metaWatchers
+		current.metaWatchers = nil
+		state.mu.Unlock()
+		return nil, errors.Join(err, current.watcher.Close(), closeGitMetaWatchers(oldMeta))
+	}
+
+	var oldMeta []*gitMetaWatcher
+	if !equalGitMetaSpecs(current.metaSpecs, metaSpecs) {
+		newMeta := startGitMetaWatchers(metaSpecs, current.metaEvents)
+		oldMeta = current.metaWatchers
+		current.metaWatchers = newMeta
+		current.metaSpecs = metaSpecs
 	}
 	current.dirs = paths
-	return &corev1.WatchWorkspaceDirsResponse{WatchedCount: uint32(len(paths)), Truncated: truncated, WorkspaceRoot: root.Name()}, nil
+	current.watchGit = includeGitDir && (paths[".git"] || len(current.metaWatchers) > 0)
+	state.mu.Unlock()
+
+	_ = closeGitMetaWatchers(oldMeta)
+	return &corev1.WatchWorkspaceDirsResponse{
+		WatchedCount:  uint32(len(paths)),
+		Truncated:     truncated,
+		WorkspaceRoot: root.Name(),
+	}, nil
 }
 
-// Close 停止全部目录监听并等待通知协程退出。可并发调用，且关闭后不能重新注册监听。
+// Close 停止全部目录监听、后台 Git 预热与通知协程并等待退出。可并发调用，且关闭后不能重新注册监听。
 func (m *Manager) Close() error {
 	state := &m.watches
 	state.closeOnce.Do(func() {
 		state.mu.Lock()
 		state.closed = true
+		var allMeta []*gitMetaWatcher
 		for _, current := range state.roots {
 			state.closeErr = errors.Join(state.closeErr, current.watcher.Close())
+			allMeta = append(allMeta, current.metaWatchers...)
+			current.metaWatchers = nil
 		}
 		state.roots = nil
 		state.mu.Unlock()
+
+		state.closeErr = errors.Join(state.closeErr, closeGitMetaWatchers(allMeta))
 		state.workers.Wait()
+		m.gitCache.close()
 	})
 	return state.closeErr
+}
+
+// isRootWatched 判断规范化工作区根路径是否已注册含 Git 监听的活跃 watcher。
+func (m *Manager) isRootWatched(root string) bool {
+	if root == "" {
+		return false
+	}
+	state := &m.watches
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.closed {
+		return false
+	}
+	current := state.roots[root]
+	return current != nil && current.watchGit
 }
 
 // ==============================
@@ -101,24 +162,30 @@ func (m *Manager) Close() error {
 // ==============================
 
 const (
-	maxWatchedDirs = 256
-	watchDebounce  = 150 * time.Millisecond
+	maxWatchedDirs    = 256
+	watchDebounce     = 150 * time.Millisecond
+	maxGitPointerSize = 4096
 )
 
 // watchState 的 mu 保护注册表、回调与各工作区的 dirs。关闭后不再增加 workers。
 type watchState struct {
-	mu        sync.Mutex
-	roots     map[string]*workspaceWatch
-	publish   func(*corev1.WorkspaceFsChangedNotice)
-	workers   sync.WaitGroup
-	closed    bool
-	closeOnce sync.Once
-	closeErr  error
+	mu           sync.Mutex
+	roots        map[string]*workspaceWatch
+	publish      func(*corev1.WorkspaceFsChangedNotice)
+	onGitChanged func(root string)
+	workers      sync.WaitGroup
+	closed       bool
+	closeOnce    sync.Once
+	closeErr     error
 }
 
 type workspaceWatch struct {
-	watcher directoryWatcher
-	dirs    map[string]bool // 值为 true 时将该目录作为 Git 元数据目录处理
+	watcher      directoryWatcher
+	dirs         map[string]bool // 值为 true 时将该目录作为 Git 元数据目录处理
+	watchGit     bool            // 标识是否处于 Git 仓库且已启用 Git 变更监听
+	metaEvents   chan struct{}   // 附加 Git 元数据监听器（Worktree gitdir / refs/heads）的信号通道
+	metaSpecs    []gitMetaWatchSpec
+	metaWatchers []*gitMetaWatcher
 }
 
 // directoryWatcher 使用工作区相对路径注册监听和传递事件。
@@ -131,22 +198,40 @@ type directoryWatcher interface {
 	Errors() <-chan error
 }
 
-func watchPaths(root *os.Root, relativeDirs []string, includeGitDir bool) (map[string]bool, bool, error) {
+type gitMetaWatchSpec struct {
+	dir           string // 真实物理目录绝对路径
+	filterRootKey bool   // true 表示仅对 HEAD/index/MERGE_HEAD/ORIG_HEAD/packed-refs 生效；false 表示目录内任意写入生效（如 refs/heads）
+}
+
+type gitMetaWatcher struct {
+	root    *os.Root
+	watcher directoryWatcher
+	done    chan struct{}
+}
+
+func watchPaths(root *os.Root, relativeDirs []string, includeGitDir bool) (map[string]bool, bool, bool, error) {
 	dirs := make(map[string]bool)
+	hasGitMeta := false
 	if includeGitDir {
 		info, err := root.Lstat(".git")
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, false, workspacePathError(err)
+			return nil, false, false, workspacePathError(err)
 		}
-		if err == nil && info.IsDir() {
-			dirs[".git"] = true
+		if err == nil {
+			if info.IsDir() {
+				dirs[".git"] = true
+				hasGitMeta = true
+			} else if info.Mode().IsRegular() {
+				// Git Worktree 的 .git 是普通文本文件（gitdir: ...），由独立 gitMetaWatcher 承接监听。
+				hasGitMeta = true
+			}
 		}
 	}
 	truncated := false
 	for _, input := range relativeDirs {
 		rel, err := workspacePath(input, true)
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		if _, exists := dirs[rel]; exists {
 			continue
@@ -156,11 +241,203 @@ func watchPaths(root *os.Root, relativeDirs []string, includeGitDir bool) (map[s
 			continue
 		}
 		if err := validateWatchDirectory(root, rel); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		dirs[rel] = false
 	}
-	return dirs, truncated, nil
+	return dirs, hasGitMeta, truncated, nil
+}
+
+// resolveGitMetaWatchSpecs 解析普通仓库的 .git/refs/heads 或 Git Worktree 的外部 gitdir 与 commondir/refs/heads。
+func resolveGitMetaWatchSpecs(root *os.Root) []gitMetaWatchSpec {
+	info, err := root.Lstat(".git")
+	if err != nil {
+		return nil
+	}
+	var specs []gitMetaWatchSpec
+	seen := make(map[string]struct{})
+	addDir := func(dir string, filterRootKey bool) {
+		cleaned := filepath.Clean(dir)
+		if cleaned == "" {
+			return
+		}
+		if _, dup := seen[cleaned]; dup {
+			return
+		}
+		st, serr := os.Lstat(cleaned)
+		if serr != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+			return
+		}
+		seen[cleaned] = struct{}{}
+		specs = append(specs, gitMetaWatchSpec{dir: cleaned, filterRootKey: filterRootKey})
+	}
+
+	if info.IsDir() {
+		// 普通仓库的主 watcher 已监听 .git 根目录；此处补齐 refs/heads 以捕获分支提交与切换。
+		addDir(filepath.Join(root.Name(), ".git", "refs", "heads"), false)
+		return specs
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	gitDir := readGitPointerDir(root, ".git", root.Name())
+	if gitDir == "" {
+		return nil
+	}
+	addDir(gitDir, true)
+	addDir(filepath.Join(gitDir, "refs", "heads"), false)
+
+	// Git Worktree 通过 <gitdir>/commondir 指向主仓库共享 .git 目录，其 refs/heads 承接分支更新。
+	if commonRaw, cerr := readBoundedFile(filepath.Join(gitDir, "commondir"), maxGitPointerSize); cerr == nil {
+		commonLine := strings.TrimSpace(commonRaw)
+		if commonLine != "" {
+			commonDir := commonLine
+			if !filepath.IsAbs(commonDir) {
+				commonDir = filepath.Join(gitDir, commonDir)
+			}
+			commonDir = filepath.Clean(commonDir)
+			addDir(filepath.Join(commonDir, "refs", "heads"), false)
+			// 打包分支引用（packed-refs）位于 commondir 根下，一并纳入受过滤监听。
+			addDir(commonDir, true)
+		}
+	}
+	return specs
+}
+
+func readGitPointerDir(root *os.Root, rel string, baseDir string) string {
+	file, err := root.Open(rel)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxGitPointerSize))
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+	if !strings.HasPrefix(line, "gitdir:") {
+		return ""
+	}
+	target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+	if target == "" {
+		return ""
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(baseDir, target)
+	}
+	cleaned := filepath.Clean(target)
+	if resolved, rerr := filepath.EvalSymlinks(cleaned); rerr == nil {
+		cleaned = resolved
+	}
+	return cleaned
+}
+
+func readBoundedFile(filePath string, limit int64) (string, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func equalGitMetaSpecs(a, b []gitMetaWatchSpec) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func startGitMetaWatchers(specs []gitMetaWatchSpec, notify chan<- struct{}) []*gitMetaWatcher {
+	if len(specs) == 0 {
+		return nil
+	}
+	watchers := make([]*gitMetaWatcher, 0, len(specs))
+	for _, spec := range specs {
+		metaRoot, err := os.OpenRoot(spec.dir)
+		if err != nil {
+			continue
+		}
+		dw, err := newDirectoryWatcher(metaRoot)
+		if err != nil {
+			_ = metaRoot.Close()
+			continue
+		}
+		if err := dw.Add("."); err != nil {
+			_ = dw.Close()
+			_ = metaRoot.Close()
+			continue
+		}
+		mw := &gitMetaWatcher{
+			root:    metaRoot,
+			watcher: dw,
+			done:    make(chan struct{}),
+		}
+		filterRoot := spec.filterRootKey
+		go func() {
+			defer close(mw.done)
+			for {
+				select {
+				case event, ok := <-dw.Events():
+					if !ok {
+						return
+					}
+					if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
+						continue
+					}
+					if filterRoot && !isRelevantGitMetaFile(event.Name) {
+						continue
+					}
+					select {
+					case notify <- struct{}{}:
+					default:
+					}
+				case _, ok := <-dw.Errors():
+					if !ok {
+						return
+					}
+				}
+			}
+		}()
+		watchers = append(watchers, mw)
+	}
+	return watchers
+}
+
+func closeGitMetaWatchers(watchers []*gitMetaWatcher) error {
+	var closeErr error
+	for _, mw := range watchers {
+		if mw == nil {
+			continue
+		}
+		closeErr = errors.Join(closeErr, mw.watcher.Close())
+		<-mw.done
+		closeErr = errors.Join(closeErr, mw.root.Close())
+	}
+	return closeErr
+}
+
+func isRelevantGitMetaFile(rel string) bool {
+	cleaned := path.Clean(rel)
+	if cleaned == "." {
+		return true
+	}
+	switch path.Base(cleaned) {
+	case "index", "HEAD", "MERGE_HEAD", "ORIG_HEAD", "packed-refs":
+		return true
+	default:
+		return false
+	}
 }
 
 // validateWatchDirectory 逐级通过 os.Root 校验目录，拒绝符号链接。
@@ -223,10 +500,18 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 				continue
 			}
 			s.mu.Lock()
-			changed, git := collectWatchEvent(current.dirs, event.Name, dirs)
+			changed, git := collectWatchEvent(current.dirs, current.watchGit, event.Name, dirs)
 			s.mu.Unlock()
 			if changed || git {
 				gitChanged = gitChanged || git
+				timer.Reset(watchDebounce)
+			}
+		case <-current.metaEvents:
+			s.mu.Lock()
+			watchGit := current.watchGit
+			s.mu.Unlock()
+			if watchGit {
+				gitChanged = true
 				timer.Reset(watchDebounce)
 			}
 		case err, ok := <-current.watcher.Errors():
@@ -235,6 +520,9 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 			}
 			if errors.Is(err, fsnotify.ErrEventOverflow) {
 				s.mu.Lock()
+				if current.watchGit {
+					gitChanged = true
+				}
 				for rel, isGit := range current.dirs {
 					if isGit {
 						gitChanged = true
@@ -253,7 +541,7 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 	}
 }
 
-func collectWatchEvent(watched map[string]bool, rel string, dirs map[string]struct{}) (changed, git bool) {
+func collectWatchEvent(watched map[string]bool, watchGit bool, rel string, dirs map[string]struct{}) (changed, git bool) {
 	parent := path.Dir(rel)
 	if watched[".git"] {
 		if rel == ".git" {
@@ -261,7 +549,7 @@ func collectWatchEvent(watched map[string]bool, rel string, dirs map[string]stru
 		}
 		if parent == ".git" {
 			switch path.Base(rel) {
-			case "index", "HEAD", "MERGE_HEAD", "ORIG_HEAD":
+			case "index", "HEAD", "MERGE_HEAD", "ORIG_HEAD", "packed-refs":
 				git = true
 			}
 		}
@@ -274,13 +562,18 @@ func collectWatchEvent(watched map[string]bool, rel string, dirs map[string]stru
 		dirs[rel] = struct{}{}
 		changed = true
 	}
+	// 当工作区开启了 Git 监听且受监控的非 .git 目录发生真实文件变更时，同步标记 Git 状态已变化。
+	if changed && watchGit {
+		git = true
+	}
 	return changed, git
 }
 
 func (s *watchState) publishChanges(root string, current *workspaceWatch, dirs map[string]struct{}, gitChanged bool) {
 	s.mu.Lock()
 	publish := s.publish
-	if s.roots[root] != current || publish == nil {
+	onGitChanged := s.onGitChanged
+	if s.roots[root] != current {
 		s.mu.Unlock()
 		return
 	}
@@ -290,10 +583,14 @@ func (s *watchState) publishChanges(root string, current *workspaceWatch, dirs m
 			changed = append(changed, rel)
 		}
 	}
-	gitChanged = gitChanged && current.dirs[".git"]
+	gitChanged = gitChanged && current.watchGit
 	s.mu.Unlock()
 
-	if len(changed) > 0 || gitChanged {
+	// 先在后台异步触发 Git 状态预热（非阻塞），使客户端随后读取时可直接命中单飞或新鲜快照。
+	if gitChanged && onGitChanged != nil {
+		onGitChanged(root)
+	}
+	if publish != nil && (len(changed) > 0 || gitChanged) {
 		sort.Strings(changed)
 		publish(&corev1.WorkspaceFsChangedNotice{WorkspaceRoot: root, ChangedDirs: changed, GitChanged: gitChanged})
 	}

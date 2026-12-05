@@ -59,12 +59,39 @@ message ToolResultContentBlock {
   bool is_error = 4;
 }
 
+enum AttachmentKind {
+  ATTACHMENT_KIND_UNSPECIFIED = 0;
+  ATTACHMENT_KIND_IMAGE = 1;
+  ATTACHMENT_KIND_FILE_LINK = 2;
+  ATTACHMENT_KIND_INLINE_FILE = 3;
+}
+
+message TurnAttachment {
+  string name = 1;
+  string mime_type = 2;
+  AttachmentKind kind = 3;
+  bytes data = 4;
+  string local_path = 5;
+  uint64 size_bytes = 6;
+  bytes thumbnail_data = 7;
+}
+
+message AttachmentContentBlock {
+  string name = 1;
+  string mime_type = 2;
+  AttachmentKind kind = 3;
+  string local_path = 4;
+  uint64 size_bytes = 5;
+  bytes thumbnail_data = 6;
+}
+
 message ContentBlock {
   oneof block {
     TextContentBlock text = 10;
     ThinkingContentBlock thinking = 11;
     ToolUseContentBlock tool_use = 12;
     ToolResultContentBlock tool_result = 13;
+    AttachmentContentBlock attachment = 14;
   }
 }
 
@@ -299,6 +326,7 @@ message UserTurnCommittedEvent {
   string client_id = 3;
   string prompt = 4;
   repeated string mentions = 5;
+  repeated AttachmentContentBlock attachments = 6;
 }
 
 message SteerCommittedEvent {
@@ -363,9 +391,21 @@ message ApprovalResolvedEvent {
   string resolved_by_client_id = 6;
 }
 
+message ContextWindowMetrics {
+  uint64 used_tokens = 1;
+  uint64 max_tokens = 2;
+  uint64 input_tokens = 3;
+  uint64 output_tokens = 4;
+  uint64 thought_tokens = 5;
+  uint64 cache_read_tokens = 6;
+  uint64 cache_write_tokens = 7;
+  bool compacted = 8;
+}
+
 message UsageUpdatedEvent {
   UsageMetrics turn_usage = 1;
   UsageMetrics session_total = 2;
+  ContextWindowMetrics context_window = 3;
 }
 
 message TurnSettledEvent {
@@ -373,6 +413,7 @@ message TurnSettledEvent {
   string error_message = 2;
   UsageMetrics turn_usage = 3;
   uint32 undo_count = 4;
+  ContextWindowMetrics context_window = 5;
 }
 
 message SlashCommandOutputEvent {
@@ -411,6 +452,7 @@ message SubmitTurnCommand {
   repeated string mentions = 2;
   string model_provider = 3;
   string model_id = 4;
+  repeated TurnAttachment attachments = 5;
 }
 
 message SteerCommand {

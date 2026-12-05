@@ -12,12 +12,20 @@ import (
 // 私有 Pi RPC 请求、响应与事件信封结构
 // ==============================
 
+type piRPCImage struct {
+	Type     string `json:"type"`               // 固定为 "image"
+	Data     string `json:"data"`               // base64 编码图像字节
+	MimeType string `json:"mimeType,omitempty"` // 图像 MIME 类型（如 image/png）
+}
+
 type piRPCRequest struct {
-	ID       string `json:"id,omitempty"`       // 客户端生成的命令关联 ID
-	Type     string `json:"type"`               // RPC 命令类型（如 get_state、prompt、steer、follow_up、abort、set_model）
-	Message  string `json:"message,omitempty"`  // prompt、steer 或 follow_up 的消息文本
-	Provider string `json:"provider,omitempty"` // set_model 目标模型提供商 ID
-	ModelID  string `json:"modelId,omitempty"`  // set_model 目标模型 ID
+	ID                 string       `json:"id,omitempty"`                 // 客户端生成的命令关联 ID
+	Type               string       `json:"type"`                         // RPC 命令类型（如 get_state、get_available_models、compact、prompt、steer、follow_up、abort、set_model）
+	Message            string       `json:"message,omitempty"`            // prompt、steer 或 follow_up 的消息文本
+	Images             []piRPCImage `json:"images,omitempty"`             // 随 prompt 附带的多模态图像列表
+	Provider           string       `json:"provider,omitempty"`           // set_model 目标模型提供商 ID
+	ModelID            string       `json:"modelId,omitempty"`            // set_model 目标模型 ID
+	CustomInstructions string       `json:"customInstructions,omitempty"` // compact 压缩附加指令
 }
 
 type piRPCResponse struct {

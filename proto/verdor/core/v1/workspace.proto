@@ -45,6 +45,14 @@ message GitFileChange {
   string status = 2;
   bool staged = 3;
   string old_path = 4;
+  uint32 additions = 5;
+  uint32 deletions = 6;
+  bool has_stats = 7;
+  bool is_binary = 8;
+  uint32 staged_additions = 9;
+  uint32 staged_deletions = 10;
+  bool has_staged_stats = 11;
+  bool staged_is_binary = 12;
 }
 
 message GetGitStatusRequest {

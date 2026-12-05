@@ -3,6 +3,7 @@ package external
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -436,18 +437,62 @@ func formatPiTurnMessage(input contracts.TurnInput) string {
 			mentions = append(mentions, trimmed)
 		}
 	}
-	if len(mentions) == 0 {
-		return input.Prompt
+	var attachedFiles []string
+	for _, att := range input.Attachments {
+		if att.Kind == corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE {
+			continue
+		}
+		if p := strings.TrimSpace(att.LocalPath); p != "" {
+			attachedFiles = append(attachedFiles, p)
+		}
+	}
+
+	prompt := input.Prompt
+	if strings.TrimSpace(prompt) == "" && len(input.Attachments) > 0 {
+		prompt = "请结合附带的图片或文件协助处理。"
+	}
+	if len(mentions) == 0 && len(attachedFiles) == 0 {
+		return prompt
 	}
 
 	var b strings.Builder
-	b.WriteString("Referenced files:\n")
-	for _, m := range mentions {
-		b.WriteString("- ")
-		b.WriteString(m)
+	if len(mentions) > 0 {
+		b.WriteString("Referenced files:\n")
+		for _, m := range mentions {
+			b.WriteString("- ")
+			b.WriteString(m)
+			b.WriteByte('\n')
+		}
 		b.WriteByte('\n')
 	}
-	b.WriteByte('\n')
-	b.WriteString(input.Prompt)
+	if len(attachedFiles) > 0 {
+		b.WriteString("Attached files:\n")
+		for _, p := range attachedFiles {
+			b.WriteString("- ")
+			b.WriteString(p)
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString(prompt)
 	return b.String()
+}
+
+func extractPiTurnImages(input contracts.TurnInput) []piRPCImage {
+	var images []piRPCImage
+	for _, att := range input.Attachments {
+		if att.Kind != corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE || len(att.Data) == 0 {
+			continue
+		}
+		mime := strings.TrimSpace(att.MimeType)
+		if mime == "" {
+			mime = "image/png"
+		}
+		images = append(images, piRPCImage{
+			Type:     "image",
+			Data:     base64.StdEncoding.EncodeToString(att.Data),
+			MimeType: mime,
+		})
+	}
+	return images
 }

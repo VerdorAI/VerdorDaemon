@@ -532,6 +532,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnSubSessionApprovalResolved:  p.pushLiveFrameToParent,
 		OnInterruptCleanupApprovals:   p.cancelSessionMemoryApprovalWaiters,
 		OnReopenHarness:               p.reopenSessionHarness,
+		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		DaemonEpoch:                   p.daemonEpoch,
 		HeartbeatInterval:             p.heartbeatInterval,
 		SubscriberBufSize:             p.subscriberBufSize,
