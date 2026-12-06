@@ -393,6 +393,41 @@ func ensureRealDir(dir string) error {
 	return os.MkdirAll(dir, 0o700)
 }
 
+func ensureRealDirUnderRoot(rootDir, dir string) error {
+	cleanRoot := filepath.Clean(strings.TrimSpace(rootDir))
+	cleanDir := filepath.Clean(strings.TrimSpace(dir))
+	if cleanRoot != "" && cleanDir != "" && cleanDir != cleanRoot {
+		if rel, err := filepath.Rel(cleanRoot, cleanDir); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			cur := cleanRoot
+			if st, lerr := os.Lstat(cur); lerr == nil && st.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("root directory %q must not be a symlink", cur)
+			}
+			for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+				if seg == "" || seg == "." {
+					continue
+				}
+				cur = filepath.Join(cur, seg)
+				if st, lerr := os.Lstat(cur); lerr == nil {
+					if st.Mode()&os.ModeSymlink != 0 {
+						if cur == cleanDir {
+							if rmErr := os.Remove(cur); rmErr != nil {
+								return rmErr
+							}
+						} else {
+							return fmt.Errorf("ancestor directory %q must not be a symlink", cur)
+						}
+					} else if !st.IsDir() {
+						return fmt.Errorf("%q exists and is not a directory", cur)
+					}
+				} else if !os.IsNotExist(lerr) {
+					return lerr
+				}
+			}
+		}
+	}
+	return ensureRealDir(dir)
+}
+
 func ensureCleanEmptyDir(profileDir, dir string) error {
 	if err := ensureRealDir(dir); err != nil {
 		return err

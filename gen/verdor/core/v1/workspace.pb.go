@@ -1148,6 +1148,7 @@ type SlashCommandInfo struct {
 	Usage             string                 `protobuf:"bytes,3,opt,name=usage,proto3" json:"usage,omitempty"`
 	Available         bool                   `protobuf:"varint,4,opt,name=available,proto3" json:"available,omitempty"`
 	UnavailableReason string                 `protobuf:"bytes,5,opt,name=unavailable_reason,json=unavailableReason,proto3" json:"unavailable_reason,omitempty"`
+	Source            string                 `protobuf:"bytes,6,opt,name=source,proto3" json:"source,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1213,6 +1214,13 @@ func (x *SlashCommandInfo) GetAvailable() bool {
 func (x *SlashCommandInfo) GetUnavailableReason() string {
 	if x != nil {
 		return x.UnavailableReason
+	}
+	return ""
+}
+
+func (x *SlashCommandInfo) GetSource() string {
+	if x != nil {
+		return x.Source
 	}
 	return ""
 }
@@ -2360,13 +2368,14 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\x13enabled_skill_names\x18\x02 \x03(\tR\x11enabledSkillNames\x120\n" +
 	"\x14disabled_skill_names\x18\x03 \x03(\tR\x12disabledSkillNames\"]\n" +
 	"\x1bUpdateSessionSkillsResponse\x12>\n" +
-	"\ractive_skills\x18\x01 \x03(\v2\x19.verdor.core.v1.SkillInfoR\factiveSkills\"\xab\x01\n" +
+	"\ractive_skills\x18\x01 \x03(\v2\x19.verdor.core.v1.SkillInfoR\factiveSkills\"\xc3\x01\n" +
 	"\x10SlashCommandInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12\x14\n" +
 	"\x05usage\x18\x03 \x01(\tR\x05usage\x12\x1c\n" +
 	"\tavailable\x18\x04 \x01(\bR\tavailable\x12-\n" +
-	"\x12unavailable_reason\x18\x05 \x01(\tR\x11unavailableReason\"4\n" +
+	"\x12unavailable_reason\x18\x05 \x01(\tR\x11unavailableReason\x12\x16\n" +
+	"\x06source\x18\x06 \x01(\tR\x06source\"4\n" +
 	"\x13ListCommandsRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\"T\n" +

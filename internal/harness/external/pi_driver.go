@@ -37,7 +37,7 @@ func (d *PiDriver) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_PI
 }
 
-// Probe 定位 Pi 可执行文件并通过 `pi --version` 解析其真实版本号。
+// Probe 定位 Pi 可执行文件，执行版本号与隔离参数支持度探测。
 // 当 `pi` 二进制缺失或版本探测失败时诚实上报不可用状态及原因，绝不静默降级至其他引擎。
 func (d *PiDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
 	info := &corev1.HarnessInfo{
@@ -63,30 +63,40 @@ func (d *PiDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry)
 	defer cancel()
 
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(probeCtx, binaryPath, "--version")
+	cmd := exec.CommandContext(probeCtx, binaryPath, "--no-extensions", "--offline", "--version")
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		reason := fmt.Sprintf("pi --version failed: %v", err)
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			reason = fmt.Sprintf("%s (%s)", reason, firstLine(msg))
+		stdout.Reset()
+		stderr.Reset()
+		fallbackCmd := exec.CommandContext(probeCtx, binaryPath, "--version")
+		fallbackCmd.Stdout = &stdout
+		fallbackCmd.Stderr = &stderr
+		if fbErr := fallbackCmd.Run(); fbErr != nil {
+			reason := fmt.Sprintf("pi --version failed: %v", fbErr)
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				reason = fmt.Sprintf("%s (%s)", reason, firstLine(msg))
+			}
+			info.Available = false
+			info.UnavailableReason = reason
+			return info
 		}
-		info.Available = false
-		info.UnavailableReason = reason
-		return info
 	}
 
 	ver := parsePiVersionOutput(stdout.String())
 	if ver == "" {
 		ver = parsePiVersionOutput(stderr.String())
 	}
+	isoProbe := ProbePiIsolation(probeCtx, binaryPath)
+	info.Capabilities = piCapabilitiesForProbe(isoProbe)
 	info.Available = true
 	info.Version = ver
 	return info
 }
 
 // Open 在 [supervisor.ProcessSupervisor] 隔离下启动 `pi --mode rpc --session-dir <isolated>` 子进程，
-// 启动后台流读写与退出监听协程，并通过只读 `get_state` 握手确认 RPC 通道畅通后返回可用的 [contracts.HarnessSession]。
+// 按 `verdor_managed` / `passthrough` 策略构建安全配置目录与内嵌 `verdor_bridge.mjs` 扩展，
+// 完成 `get_state`、桥接握手与运行时模型/思考档位水合后返回可用的 [contracts.HarnessSession]。
 func (d *PiDriver) Open(
 	ctx context.Context,
 	opts contracts.OpenSessionOptions,
@@ -116,9 +126,75 @@ func (d *PiDriver) Open(
 		return nil, fmt.Errorf("pi open: create isolated session dir %q: %w", sessionDir, err)
 	}
 
-	args := buildPiArgs(sessionDir, opts, cfg)
-	env, err := buildPiEnv(daemonDir, opts, cfg)
+	initCtx := ctx
+	if _, hasDeadline := initCtx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		initCtx, cancel = context.WithTimeout(initCtx, piInitStateTimeout)
+		defer cancel()
+	}
+
+	isoProbe := ProbePiIsolation(initCtx, binaryPath)
+	isoBuilder := NewIsolationProfileBuilderFromConfig(deps.Config)
+	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
+
+	var (
+		bridgePath      string
+		bridgeAttempted bool
+		bridgeInitWarn  string
+	)
+	if isoProbe.SupportsExtensionFlag &&
+		!piOptionBool("disable_bridge", opts, cfg) &&
+		!piOptionBool("disable_bridge_extension", opts, cfg) {
+		stateDir := daemonDir
+		if isoBuilder != nil && strings.TrimSpace(isoBuilder.StateDir()) != "" {
+			stateDir = isoBuilder.StateDir()
+		}
+		extracted, bErr := EnsurePiBridgeExtension(stateDir)
+		if bErr != nil {
+			bridgeInitWarn = fmt.Sprintf("Verdor Pi 桥接扩展准备失败，已降级为只读/基础审批模式：%v", bErr)
+		} else if extracted != "" {
+			bridgePath = extracted
+			bridgeAttempted = true
+		}
+	}
+
+	var isoProfile *PiIsolationProfile
+	hasFallbackMCP := false
+	if isoBuilder != nil && isoMode == contracts.HarnessIsolationModeVerdorManaged {
+		useFallbackMCP := !bridgeAttempted && opts.MCPBridge != nil && strings.TrimSpace(opts.MCPBridge.EndpointURL) != ""
+		hasFallbackMCP = useFallbackMCP
+		isoProfile, err = isoBuilder.BuildPiProfile(PiProfileOptions{
+			IsolationMode:      isoMode,
+			Probe:              isoProbe,
+			RequireAuth:        shouldRequirePiAuth(binaryPath, cfg, opts.HarnessOptions),
+			AllowExtensionsRaw: piOptionString("allow_extensions", opts, cfg),
+			MCPBridge:          opts.MCPBridge,
+			UseFallbackMCPFile: useFallbackMCP,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("pi open: isolation profile: %w", err)
+		}
+	}
+
+	permMode := resolvePiInitialPermissionMode(opts, cfg, bridgeAttempted)
+	thinkingLevel := resolvePiInitialThinking(opts, cfg)
+	targetProvider, targetModelID := splitPiCompositeModel(opts.ModelProvider, opts.ModelID)
+
+	var appendSystemPromptFile string
+	effectiveSystemPrompt := composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary)
+	if effectiveSystemPrompt != "" && isoProbe.SupportsAppendSystemPrompt {
+		tmpFile, tErr := writePiAppendSystemPromptTempFile(effectiveSystemPrompt)
+		if tErr == nil {
+			appendSystemPromptFile = tmpFile
+		}
+	}
+
+	args := buildPiArgs(sessionDir, effectiveCWD, opts, cfg, isoProfile, isoProbe, bridgePath, permMode, appendSystemPromptFile)
+	env, err := buildPiEnv(daemonDir, opts, cfg, isoProfile, permMode, bridgeAttempted)
 	if err != nil {
+		if appendSystemPromptFile != "" {
+			_ = os.Remove(appendSystemPromptFile)
+		}
 		return nil, fmt.Errorf("pi open: prepare env: %w", err)
 	}
 
@@ -126,18 +202,27 @@ func (d *PiDriver) Open(
 	if sup == nil {
 		sup, err = supervisor.NewProcessSupervisor("", "pi-fallback")
 		if err != nil {
+			if appendSystemPromptFile != "" {
+				_ = os.Remove(appendSystemPromptFile)
+			}
 			return nil, fmt.Errorf("pi open: init fallback supervisor: %w", err)
 		}
 	}
 
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
+		if appendSystemPromptFile != "" {
+			_ = os.Remove(appendSystemPromptFile)
+		}
 		return nil, fmt.Errorf("pi open: create stdin pipe: %w", err)
 	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdinR.Close()
 		_ = stdinW.Close()
+		if appendSystemPromptFile != "" {
+			_ = os.Remove(appendSystemPromptFile)
+		}
 		return nil, fmt.Errorf("pi open: create stdout pipe: %w", err)
 	}
 	stderrR, stderrW, err := os.Pipe()
@@ -146,6 +231,9 @@ func (d *PiDriver) Open(
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
+		if appendSystemPromptFile != "" {
+			_ = os.Remove(appendSystemPromptFile)
+		}
 		return nil, fmt.Errorf("pi open: create stderr pipe: %w", err)
 	}
 
@@ -170,40 +258,54 @@ func (d *PiDriver) Open(
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
 		_ = stderrR.Close()
+		if appendSystemPromptFile != "" {
+			_ = os.Remove(appendSystemPromptFile)
+		}
 		return nil, fmt.Errorf("pi open: start process: %w", err)
 	}
 
+	supportsSkillIso := isoProfile != nil && isoProfile.SupportsSkillIsolation
+	if isoMode == contracts.HarnessIsolationModePassthrough {
+		supportsSkillIso = false
+	}
+
 	sess := &piSession{
-		supervisor:        sup,
-		proc:              mp,
-		pgid:              mp.Record.PGID,
-		stdin:             stdinW,
-		stdout:            stdoutR,
-		stderr:            stderrR,
-		stderrTail:        newPiTailBuffer(piStderrTailCap),
-		events:            make(chan contracts.CanonicalEvent, piEventChannelBufSize),
-		stopEmitCh:        make(chan struct{}),
-		cmdWaitDone:       make(chan struct{}),
-		doneCh:            make(chan struct{}),
-		pendingCmds:       make(map[string]chan piRPCResponse),
-		pendingApprovals:  make(map[string]piPendingApproval),
-		toolStartTimes:    make(map[string]time.Time),
-		toolPartialOutput: make(map[string]string),
+		supervisor:             sup,
+		proc:                   mp,
+		pgid:                   mp.Record.PGID,
+		stdin:                  stdinW,
+		stdout:                 stdoutR,
+		stderr:                 stderrR,
+		stderrTail:             newPiTailBuffer(piStderrTailCap),
+		events:                 make(chan contracts.CanonicalEvent, piEventChannelBufSize),
+		stopEmitCh:             make(chan struct{}),
+		cmdWaitDone:            make(chan struct{}),
+		doneCh:                 make(chan struct{}),
+		pendingCmds:            make(map[string]chan piRPCResponse),
+		pendingApprovals:       make(map[string]piPendingApproval),
+		toolStartTimes:         make(map[string]time.Time),
+		toolPartialOutput:      make(map[string]string),
+		streamTextByIdx:        make(map[int]string),
+		streamThinkingByIdx:    make(map[int]string),
+		preparedToolCalls:      make(map[string]bool),
+		bridgeReadyCh:          make(chan struct{}),
 		externalSessionID:      opts.ExternalSessionID,
-		modelProvider:          opts.ModelProvider,
-		modelID:                opts.ModelID,
-		registeredReposSummary: strings.TrimSpace(opts.RegisteredReposSummary),
+		modelProvider:          targetProvider,
+		modelID:                targetModelID,
+		thinkingLevel:          thinkingLevel,
+		permissionMode:         permMode,
+		bridgeAttempted:        bridgeAttempted,
+		isoMode:                isoMode,
+		supportsSkillIsolation: supportsSkillIso,
+		hasFallbackMCP:         hasFallbackMCP,
+		registeredReposSummary: effectiveSystemPrompt,
+		systemPromptInjected:   appendSystemPromptFile != "",
+		appendSystemPromptFile: appendSystemPromptFile,
 	}
 
 	sess.startBackgroundLoops(mp)
 
 	// 通过只读 get_state 探查初始状态以捕获外部会话 ID，同时验证 RPC 循环响应正常且不污染用户会话目录。
-	initCtx := ctx
-	if _, hasDeadline := initCtx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		initCtx, cancel = context.WithTimeout(initCtx, piInitStateTimeout)
-		defer cancel()
-	}
 	if resp, err := sess.sendCommand(initCtx, piRPCRequest{Type: "get_state"}); err != nil {
 		_ = sess.Close(context.Background())
 		tail := strings.TrimSpace(sess.stderrTail.String())
@@ -213,6 +315,49 @@ func (d *PiDriver) Open(
 		return nil, fmt.Errorf("pi open: initial get_state failed: %w", err)
 	} else if resp.Success {
 		sess.applyStateResponse(resp.Data)
+	}
+
+	if bridgeAttempted {
+		bridgeTimer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-sess.bridgeReadyCh:
+		case <-bridgeTimer.C:
+		case <-initCtx.Done():
+		}
+		bridgeTimer.Stop()
+	}
+
+	sess.hydrateRuntimeState(initCtx)
+
+	if bridgeInitWarn != "" {
+		sess.emit(contracts.CanonicalEvent{
+			Kind:          contracts.CanonicalEventSystemNotice,
+			NoticeLevel:   "warning",
+			NoticeCode:    "pi_bridge_fallback",
+			NoticeMessage: bridgeInitWarn,
+		})
+	} else if bridgeAttempted && !sess.isBridgeReady() {
+		sess.stateMu.Lock()
+		bErrMsg := sess.bridgeError
+		sess.stateMu.Unlock()
+		if bErrMsg != "" {
+			sess.emit(contracts.CanonicalEvent{
+				Kind:          contracts.CanonicalEventSystemNotice,
+				NoticeLevel:   "warning",
+				NoticeCode:    "pi_bridge_fallback",
+				NoticeMessage: "Verdor Pi 桥接扩展未就绪（已降级为基础审批模式）：" + bErrMsg,
+			})
+		}
+	}
+	if isoProfile != nil {
+		for _, w := range isoProfile.Warnings {
+			sess.emit(contracts.CanonicalEvent{
+				Kind:          contracts.CanonicalEventSystemNotice,
+				NoticeLevel:   "warning",
+				NoticeCode:    "pi_isolation_warning",
+				NoticeMessage: w,
+			})
+		}
 	}
 
 	return sess, nil
@@ -236,17 +381,29 @@ const (
 var _ harness.Driver = (*PiDriver)(nil)
 
 func piCapabilities() *corev1.HarnessCapabilities {
+	return piCapabilitiesForRuntime(true, true, true)
+}
+
+func piCapabilitiesForProbe(probe PiIsolationProbe) *corev1.HarnessCapabilities {
+	supportsSkillIso := probe.SupportsNoExtensions && probe.SupportsSkillFlags && (probe.SupportsAgentDir || probe.Probed)
+	return piCapabilitiesForRuntime(supportsSkillIso, probe.SupportsExtensionFlag, probe.SupportsExtensionFlag)
+}
+
+func piCapabilitiesForRuntime(supportsSkillIsolation, supportsMCPOverride, supportsApprovalRewrite bool) *corev1.HarnessCapabilities {
 	return &corev1.HarnessCapabilities{
-		SupportsSteer:           true,
-		SupportsFollowUp:        true,
-		SupportsApprovalRewrite: false,
-		SupportsCheckpointUndo:  false,
-		UsesCoreModelCatalog:    false,
-		SupportsSessionResume:   true,
-		SupportsStreaming:       true,
-		SupportsToolApproval:    true,
-		SupportsSkillIsolation:  false,
-		SupportsMcpOverride:     false,
+		SupportsSteer:               true,
+		SupportsFollowUp:            true,
+		SupportsApprovalRewrite:     supportsApprovalRewrite,
+		SupportsCheckpointUndo:      false,
+		UsesCoreModelCatalog:        false,
+		SupportsSessionResume:       true,
+		SupportsStreaming:           true,
+		SupportsToolApproval:        true,
+		SupportsSkillIsolation:      supportsSkillIsolation,
+		SupportsMcpOverride:         supportsMCPOverride,
+		SupportsSessionFork:         true,
+		SupportsQueueControl:        true,
+		SupportsStructuredUiPrompt:  true,
 	}
 }
 
@@ -345,7 +502,17 @@ func resolvePiSessionDir(daemonDir string, cfg *contracts.HarnessConfigEntry, op
 	return filepath.Join(daemonDir, "harnesses", "pi", "sessions")
 }
 
-func buildPiArgs(sessionDir string, opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry) []string {
+func buildPiArgs(
+	sessionDir string,
+	effectiveCWD string,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	isoProfile *PiIsolationProfile,
+	isoProbe PiIsolationProbe,
+	bridgePath string,
+	permMode string,
+	appendSystemPromptFile string,
+) []string {
 	// 在 `pi --mode rpc` 下严禁向 CLI 传递任何 `@file` 形式参数。
 	args := []string{"--mode", "rpc", "--session-dir", sessionDir}
 
@@ -353,8 +520,7 @@ func buildPiArgs(sessionDir string, opts contracts.OpenSessionOptions, cfg *cont
 		args = append(args, "--session", extID)
 	}
 
-	modelID := strings.TrimSpace(opts.ModelID)
-	provider := strings.TrimSpace(opts.ModelProvider)
+	provider, modelID := splitPiCompositeModel(opts.ModelProvider, opts.ModelID)
 	if modelID != "" {
 		if provider != "" {
 			args = append(args, "--provider", provider, "--model", modelID)
@@ -363,20 +529,48 @@ func buildPiArgs(sessionDir string, opts contracts.OpenSessionOptions, cfg *cont
 		}
 	}
 
-	if piOptionBool("no_extensions", opts, cfg) {
+	if isoProfile != nil && len(isoProfile.ExtraArgs) > 0 {
+		args = append(args, isoProfile.ExtraArgs...)
+	} else if piOptionBool("no_extensions", opts, cfg) && (isoProbe.SupportsNoExtensions || !isoProbe.Probed) {
 		args = append(args, "--no-extensions")
 	}
-	if thinking := piOptionString("thinking", opts, cfg); thinking != "" && !strings.HasPrefix(thinking, "@") {
+
+	if bridgePath != "" && isoProbe.SupportsExtensionFlag {
+		args = append(args, "-e", bridgePath)
+	} else if permMode == "plan" && isoProbe.SupportsToolsFlag {
+		args = append(args, "--tools", "read,grep,find,ls")
+	}
+
+	if isoProfile != nil && isoProfile.SupportsSkillIsolation && isoProbe.SupportsSkillFlags {
+		skillsDir := filepath.Join(effectiveCWD, ".agents", "skills")
+		if st, err := os.Stat(skillsDir); err == nil && st.IsDir() {
+			args = append(args, "--skill", skillsDir)
+		}
+	}
+
+	if appendSystemPromptFile != "" && isoProbe.SupportsAppendSystemPrompt {
+		args = append(args, "--append-system-prompt", appendSystemPromptFile)
+	}
+
+	if thinking := resolvePiInitialThinking(opts, cfg); thinking != "" && !strings.HasPrefix(thinking, "@") {
 		args = append(args, "--thinking", thinking)
 	}
 
 	return args
 }
 
-func buildPiEnv(daemonDir string, opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry) ([]string, error) {
+func buildPiEnv(
+	daemonDir string,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	isoProfile *PiIsolationProfile,
+	permMode string,
+	bridgeAttempted bool,
+) ([]string, error) {
 	env := os.Environ()
-	isolate := piOptionBool("isolate_agent_dir", opts, cfg) || (cfg != nil && cfg.InjectVerdorAPI)
-	if isolate {
+	if isoProfile != nil && isoProfile.Mode == contracts.HarnessIsolationModeVerdorManaged && isoProfile.ProfileDir != "" {
+		env = setPiEnvVar(env, "PI_CODING_AGENT_DIR", isoProfile.ProfileDir)
+	} else if resolveIsolationMode(opts.IsolationMode, cfg) != contracts.HarnessIsolationModePassthrough && piOptionBool("isolate_agent_dir", opts, cfg) {
 		agentDir := filepath.Join(daemonDir, "harnesses", "pi", "agent")
 		if err := os.MkdirAll(agentDir, 0o700); err != nil {
 			return nil, fmt.Errorf("create isolated agent dir %q: %w", agentDir, err)
@@ -389,7 +583,85 @@ func buildPiEnv(daemonDir string, opts contracts.OpenSessionOptions, cfg *contra
 	if allowed := mergeAllowedDirs(opts.SandboxAllowedPaths); len(allowed) > 0 {
 		env = setPiEnvVar(env, "VERDOR_SANDBOX_ALLOWED_PATHS", strings.Join(allowed, string(os.PathListSeparator)))
 	}
+	if opts.MCPBridge != nil && strings.TrimSpace(opts.MCPBridge.EndpointURL) != "" {
+		env = setPiEnvVar(env, contracts.EnvMCPBridgeEndpoint, strings.TrimSpace(opts.MCPBridge.EndpointURL))
+		env = setPiEnvVar(env, contracts.EnvMCPBridgeToken, opts.MCPBridge.Token)
+		if sid := strings.TrimSpace(opts.MCPBridge.SessionID); sid != "" {
+			env = setPiEnvVar(env, contracts.EnvMCPBridgeSessionID, sid)
+		}
+		serverName := strings.TrimSpace(opts.MCPBridge.ServerName)
+		if serverName == "" {
+			serverName = contracts.DefaultMCPBridgeServerName
+		}
+		env = setPiEnvVar(env, "VERDOR_PI_MCP_SERVER_NAME", serverName)
+	}
+	if bridgeAttempted {
+		env = setPiEnvVar(env, "VERDOR_PI_PERMISSION_MODE", permMode)
+	}
 	return env, nil
+}
+
+func resolvePiInitialPermissionMode(opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry, bridgeAttempted bool) string {
+	candidates := []string{
+		piOptionString("mode", opts, cfg),
+		piOptionString("permission_mode", opts, cfg),
+		piOptionString("approval_policy", opts, cfg),
+	}
+	if piOptionBool("dangerously_skip_permissions", opts, cfg) {
+		candidates = append(candidates, "yolo")
+	}
+	if cfg != nil && strings.TrimSpace(cfg.DefaultPermissionMode) != "" {
+		candidates = append(candidates, cfg.DefaultPermissionMode)
+	}
+	mode := ""
+	for _, raw := range candidates {
+		if norm := normalizePiPermissionMode(raw); norm != "" {
+			mode = norm
+			break
+		}
+	}
+	if mode == "" {
+		mode = "default"
+	}
+	if !bridgeAttempted && mode != "plan" {
+		mode = "yolo"
+	}
+	return mode
+}
+
+func resolvePiInitialThinking(opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry) string {
+	for _, key := range []string{"effort", "thought_level", "thinking"} {
+		if raw := piOptionString(key, opts, cfg); raw != "" {
+			if norm := normalizePiThinkingLevel(raw); norm != "" {
+				return norm
+			}
+			return raw
+		}
+	}
+	return ""
+}
+
+func writePiAppendSystemPromptTempFile(summary string) (string, error) {
+	f, err := os.CreateTemp("", "verdor-pi-sysprompt-*.txt")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if _, err := f.WriteString(summary); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
 }
 
 func piOptionString(key string, opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry) string {

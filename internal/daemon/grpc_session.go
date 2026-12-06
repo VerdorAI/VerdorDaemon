@@ -144,3 +144,19 @@ func (s *SessionServer) DeleteTagDefinition(ctx context.Context, req *corev1.Del
 	}
 	return s.pool.DeleteTagDefinition(ctx, req)
 }
+
+// ListSessionForkPoints 查询指定会话当前可分叉的历史用户消息锚点列表，委托给 [DaemonCorePool.ListSessionForkPoints]。
+func (s *SessionServer) ListSessionForkPoints(ctx context.Context, req *corev1.ListSessionForkPointsRequest) (*corev1.ListSessionForkPointsResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.ListSessionForkPoints(ctx, req)
+}
+
+// ForkSession 从指定历史锚点（为空时克隆分支末梢）创建顶层平行分叉会话，委托给 [DaemonCorePool.ForkSession]。
+func (s *SessionServer) ForkSession(ctx context.Context, req *corev1.ForkSessionRequest) (*corev1.ForkSessionResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.ForkSession(ctx, req)
+}

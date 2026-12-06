@@ -684,8 +684,11 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 			p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)
 			return nil, mapDomainError(err)
 		}
-		if rec.HarnessCapabilities == nil {
-			rec.HarnessCapabilities = hSess.Capabilities()
+		if caps := hSess.Capabilities(); caps != nil {
+			rec.HarnessCapabilities = caps
+			if p.store != nil {
+				_ = p.store.UpdateSessionMeta(ctx, rec)
+			}
 		}
 		if cfgSess, ok := hSess.(contracts.ConfigOptionsSession); ok {
 			if liveOpts := cfgSess.ConfigOptions(); len(liveOpts) > 0 {

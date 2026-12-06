@@ -515,19 +515,22 @@ func (InstructionSource) EnumDescriptor() ([]byte, []int) {
 
 // HarnessCapabilities declares honest runtime capabilities of a harness.
 type HarnessCapabilities struct {
-	state                   protoimpl.MessageState `protogen:"open.v1"`
-	SupportsSteer           bool                   `protobuf:"varint,1,opt,name=supports_steer,json=supportsSteer,proto3" json:"supports_steer,omitempty"`
-	SupportsFollowUp        bool                   `protobuf:"varint,2,opt,name=supports_follow_up,json=supportsFollowUp,proto3" json:"supports_follow_up,omitempty"`
-	SupportsApprovalRewrite bool                   `protobuf:"varint,3,opt,name=supports_approval_rewrite,json=supportsApprovalRewrite,proto3" json:"supports_approval_rewrite,omitempty"`
-	SupportsCheckpointUndo  bool                   `protobuf:"varint,4,opt,name=supports_checkpoint_undo,json=supportsCheckpointUndo,proto3" json:"supports_checkpoint_undo,omitempty"`
-	UsesCoreModelCatalog    bool                   `protobuf:"varint,5,opt,name=uses_core_model_catalog,json=usesCoreModelCatalog,proto3" json:"uses_core_model_catalog,omitempty"`
-	SupportsSessionResume   bool                   `protobuf:"varint,6,opt,name=supports_session_resume,json=supportsSessionResume,proto3" json:"supports_session_resume,omitempty"`
-	SupportsStreaming       bool                   `protobuf:"varint,7,opt,name=supports_streaming,json=supportsStreaming,proto3" json:"supports_streaming,omitempty"`
-	SupportsToolApproval    bool                   `protobuf:"varint,8,opt,name=supports_tool_approval,json=supportsToolApproval,proto3" json:"supports_tool_approval,omitempty"`
-	SupportsSkillIsolation  bool                   `protobuf:"varint,9,opt,name=supports_skill_isolation,json=supportsSkillIsolation,proto3" json:"supports_skill_isolation,omitempty"`
-	SupportsMcpOverride     bool                   `protobuf:"varint,10,opt,name=supports_mcp_override,json=supportsMcpOverride,proto3" json:"supports_mcp_override,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"open.v1"`
+	SupportsSteer              bool                   `protobuf:"varint,1,opt,name=supports_steer,json=supportsSteer,proto3" json:"supports_steer,omitempty"`
+	SupportsFollowUp           bool                   `protobuf:"varint,2,opt,name=supports_follow_up,json=supportsFollowUp,proto3" json:"supports_follow_up,omitempty"`
+	SupportsApprovalRewrite    bool                   `protobuf:"varint,3,opt,name=supports_approval_rewrite,json=supportsApprovalRewrite,proto3" json:"supports_approval_rewrite,omitempty"`
+	SupportsCheckpointUndo     bool                   `protobuf:"varint,4,opt,name=supports_checkpoint_undo,json=supportsCheckpointUndo,proto3" json:"supports_checkpoint_undo,omitempty"`
+	UsesCoreModelCatalog       bool                   `protobuf:"varint,5,opt,name=uses_core_model_catalog,json=usesCoreModelCatalog,proto3" json:"uses_core_model_catalog,omitempty"`
+	SupportsSessionResume      bool                   `protobuf:"varint,6,opt,name=supports_session_resume,json=supportsSessionResume,proto3" json:"supports_session_resume,omitempty"`
+	SupportsStreaming          bool                   `protobuf:"varint,7,opt,name=supports_streaming,json=supportsStreaming,proto3" json:"supports_streaming,omitempty"`
+	SupportsToolApproval       bool                   `protobuf:"varint,8,opt,name=supports_tool_approval,json=supportsToolApproval,proto3" json:"supports_tool_approval,omitempty"`
+	SupportsSkillIsolation     bool                   `protobuf:"varint,9,opt,name=supports_skill_isolation,json=supportsSkillIsolation,proto3" json:"supports_skill_isolation,omitempty"`
+	SupportsMcpOverride        bool                   `protobuf:"varint,10,opt,name=supports_mcp_override,json=supportsMcpOverride,proto3" json:"supports_mcp_override,omitempty"`
+	SupportsSessionFork        bool                   `protobuf:"varint,11,opt,name=supports_session_fork,json=supportsSessionFork,proto3" json:"supports_session_fork,omitempty"`
+	SupportsQueueControl       bool                   `protobuf:"varint,12,opt,name=supports_queue_control,json=supportsQueueControl,proto3" json:"supports_queue_control,omitempty"`
+	SupportsStructuredUiPrompt bool                   `protobuf:"varint,13,opt,name=supports_structured_ui_prompt,json=supportsStructuredUiPrompt,proto3" json:"supports_structured_ui_prompt,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *HarnessCapabilities) Reset() {
@@ -626,6 +629,27 @@ func (x *HarnessCapabilities) GetSupportsSkillIsolation() bool {
 func (x *HarnessCapabilities) GetSupportsMcpOverride() bool {
 	if x != nil {
 		return x.SupportsMcpOverride
+	}
+	return false
+}
+
+func (x *HarnessCapabilities) GetSupportsSessionFork() bool {
+	if x != nil {
+		return x.SupportsSessionFork
+	}
+	return false
+}
+
+func (x *HarnessCapabilities) GetSupportsQueueControl() bool {
+	if x != nil {
+		return x.SupportsQueueControl
+	}
+	return false
+}
+
+func (x *HarnessCapabilities) GetSupportsStructuredUiPrompt() bool {
+	if x != nil {
+		return x.SupportsStructuredUiPrompt
 	}
 	return false
 }
@@ -1059,7 +1083,7 @@ var File_verdor_core_v1_common_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\n" +
-	"\x1bverdor/core/v1/common.proto\x12\x0everdor.core.v1\"\xa2\x04\n" +
+	"\x1bverdor/core/v1/common.proto\x12\x0everdor.core.v1\"\xcf\x05\n" +
 	"\x13HarnessCapabilities\x12%\n" +
 	"\x0esupports_steer\x18\x01 \x01(\bR\rsupportsSteer\x12,\n" +
 	"\x12supports_follow_up\x18\x02 \x01(\bR\x10supportsFollowUp\x12:\n" +
@@ -1071,7 +1095,10 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\x16supports_tool_approval\x18\b \x01(\bR\x14supportsToolApproval\x128\n" +
 	"\x18supports_skill_isolation\x18\t \x01(\bR\x16supportsSkillIsolation\x122\n" +
 	"\x15supports_mcp_override\x18\n" +
-	" \x01(\bR\x13supportsMcpOverride\"\xbd\x02\n" +
+	" \x01(\bR\x13supportsMcpOverride\x122\n" +
+	"\x15supports_session_fork\x18\v \x01(\bR\x13supportsSessionFork\x124\n" +
+	"\x16supports_queue_control\x18\f \x01(\bR\x14supportsQueueControl\x12A\n" +
+	"\x1dsupports_structured_ui_prompt\x18\r \x01(\bR\x1asupportsStructuredUiPrompt\"\xbd\x02\n" +
 	"\vHarnessInfo\x12/\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12!\n" +

@@ -100,11 +100,20 @@ func (s *piSession) handleToolExecutionEnd(env piEventEnvelope) {
 func (s *piSession) handleExtensionUIRequest(env piEventEnvelope) {
 	method := strings.TrimSpace(env.Method)
 	switch method {
+	case "setStatus":
+		s.handleBridgeStatusUpdate(env.StatusKey, env.StatusText)
+
 	case "confirm", "select", "input", "editor":
 		reqID := strings.TrimSpace(env.ID)
 		if reqID == "" {
 			return
 		}
+		if method == "input" && strings.HasPrefix(env.Title, piBridgeApprovalPrefix) {
+			if s.handleBridgeApprovalRequest(reqID, env) {
+				return
+			}
+		}
+
 		msgText := extractPiStringJSON(env.Message)
 		inputPayload := map[string]any{
 			"method": method,
@@ -140,23 +149,30 @@ func (s *piSession) handleExtensionUIRequest(env piEventEnvelope) {
 
 		s.stateMu.Lock()
 		s.pendingApprovals[reqID] = piPendingApproval{
-			ID:      reqID,
-			Method:  method,
-			Options: append([]string(nil), env.Options...),
-			Prefill: env.Prefill,
+			ID:               reqID,
+			Method:           method,
+			InteractionKind:  method,
+			Options:          append([]string(nil), env.Options...),
+			Placeholder:      env.Placeholder,
+			Prefill:          env.Prefill,
+			IsBridgeApproval: false,
 		}
 		turnID := s.activeTurnID
 		s.stateMu.Unlock()
 
 		s.emit(contracts.CanonicalEvent{
-			Kind:            contracts.CanonicalEventApprovalRequested,
-			TurnID:          turnID,
-			ApprovalID:      reqID,
-			ToolCallID:      reqID,
-			ToolName:        "pi_extension_ui:" + method,
-			InputJSON:       string(rawInput),
-			ApprovalReason:  reason,
-			SupportsRewrite: false,
+			Kind:                   contracts.CanonicalEventApprovalRequested,
+			TurnID:                 turnID,
+			ApprovalID:             reqID,
+			ToolCallID:             reqID,
+			ToolName:               "pi_extension_ui:" + method,
+			InputJSON:              string(rawInput),
+			ApprovalReason:         reason,
+			SupportsRewrite:        false,
+			InteractionKind:        method,
+			InteractionOptions:     append([]string(nil), env.Options...),
+			InteractionPlaceholder: env.Placeholder,
+			InteractionPrefill:     env.Prefill,
 		})
 
 	case "notify":
@@ -173,8 +189,109 @@ func (s *piSession) handleExtensionUIRequest(env piEventEnvelope) {
 		})
 
 	default:
-		// 即发即弃的 TUI widget/status/title 请求与未知的非交互扩展 UI 方法会被安全忽略，以免无头 RPC 会话阻塞。
+		// 即发即弃的 TUI widget/title 请求与未知的非交互扩展 UI 方法会被安全忽略，以免无头 RPC 会话阻塞。
 	}
+}
+
+func (s *piSession) handleBridgeStatusUpdate(statusKey, statusText string) {
+	switch strings.TrimSpace(statusKey) {
+	case "verdor-bridge-ready":
+		var payload piBridgeReadyPayload
+		if err := json.Unmarshal([]byte(statusText), &payload); err != nil {
+			return
+		}
+		s.stateMu.Lock()
+		s.bridgeReady = true
+		s.bridgeMCPRegistered = payload.MCPRegistered
+		s.bridgeHasSetActiveTools = payload.HasSetActiveTools
+		if m := normalizePiPermissionMode(payload.Mode); m != "" {
+			s.permissionMode = m
+		}
+		opts := contracts.CloneSessionConfigOptions(s.buildConfigOptionsLocked())
+		turnID := s.activeTurnID
+		s.stateMu.Unlock()
+		s.signalBridgeReady()
+		s.emit(contracts.CanonicalEvent{
+			Kind:          contracts.CanonicalEventConfigOptionsUpdated,
+			TurnID:        turnID,
+			ConfigOptions: opts,
+		})
+
+	case "verdor-bridge-state":
+		var payload piBridgeStatePayload
+		if err := json.Unmarshal([]byte(statusText), &payload); err != nil {
+			return
+		}
+		nextMode := normalizePiPermissionMode(payload.Mode)
+		if nextMode == "" {
+			return
+		}
+		var opts []*corev1.SessionConfigOption
+		var turnID string
+		changed := false
+		s.stateMu.Lock()
+		if s.permissionMode != nextMode {
+			s.permissionMode = nextMode
+			opts = contracts.CloneSessionConfigOptions(s.buildConfigOptionsLocked())
+			turnID = s.activeTurnID
+			changed = true
+		}
+		s.stateMu.Unlock()
+		if changed {
+			s.emit(contracts.CanonicalEvent{
+				Kind:          contracts.CanonicalEventConfigOptionsUpdated,
+				TurnID:        turnID,
+				ConfigOptions: opts,
+			})
+		}
+	}
+}
+
+func (s *piSession) handleBridgeApprovalRequest(reqID string, env piEventEnvelope) bool {
+	rawPayload := strings.TrimSpace(strings.TrimPrefix(env.Title, piBridgeApprovalPrefix))
+	var payload piBridgeApprovalPayload
+	if err := json.Unmarshal([]byte(rawPayload), &payload); err != nil {
+		return false
+	}
+
+	inputJSON := "{}"
+	if trimmed := bytes.TrimSpace(payload.Input); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		inputJSON = string(trimmed)
+	}
+	toolCallID := strings.TrimSpace(payload.ToolCallID)
+	if toolCallID == "" {
+		toolCallID = reqID
+	}
+	toolName := strings.TrimSpace(payload.ToolName)
+	if toolName == "" {
+		toolName = "pi_bridge_tool"
+	}
+
+	s.stateMu.Lock()
+	s.pendingApprovals[reqID] = piPendingApproval{
+		ID:               reqID,
+		Method:           "input",
+		InteractionKind:  "approval",
+		Placeholder:      env.Placeholder,
+		Prefill:          env.Prefill,
+		IsBridgeApproval: true,
+		SupportsRewrite:  payload.SupportsRewrite,
+	}
+	turnID := s.activeTurnID
+	s.stateMu.Unlock()
+
+	s.emit(contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventApprovalRequested,
+		TurnID:          turnID,
+		ApprovalID:      reqID,
+		ToolCallID:      toolCallID,
+		ToolName:        toolName,
+		InputJSON:       inputJSON,
+		ApprovalReason:  strings.TrimSpace(payload.Reason),
+		SupportsRewrite: payload.SupportsRewrite,
+		InteractionKind: "approval",
+	})
+	return true
 }
 
 func (s *piSession) handleAgentEnd(env piEventEnvelope) {
@@ -256,6 +373,9 @@ func (s *piSession) settleTurn(turnID string, status corev1.TurnStatus, errMsg s
 		u := s.turnUsage
 		usageCopy = &u
 	}
+	s.turnUsage = contracts.UsageTotals{}
+	s.hasTurnUsage = false
+	s.resetTurnStreamStateLocked()
 	s.stateMu.Unlock()
 
 	s.emit(contracts.CanonicalEvent{

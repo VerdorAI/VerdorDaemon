@@ -22,33 +22,58 @@ func TestPiDriverKindAndCapabilities(t *testing.T) {
 	caps := piCapabilities()
 	if !caps.GetSupportsSteer() || !caps.GetSupportsFollowUp() ||
 		!caps.GetSupportsSessionResume() || !caps.GetSupportsStreaming() ||
-		!caps.GetSupportsToolApproval() {
-		t.Fatalf("expected steer/follow_up/resume/streaming/tool_approval=true, got %+v", caps)
+		!caps.GetSupportsToolApproval() || !caps.GetSupportsApprovalRewrite() ||
+		!caps.GetSupportsSkillIsolation() || !caps.GetSupportsMcpOverride() ||
+		!caps.GetSupportsSessionFork() || !caps.GetSupportsQueueControl() ||
+		!caps.GetSupportsStructuredUiPrompt() {
+		t.Fatalf("expected Pi capabilities to report full wave1B support, got %+v", caps)
 	}
-	if caps.GetSupportsApprovalRewrite() || caps.GetSupportsCheckpointUndo() || caps.GetUsesCoreModelCatalog() {
-		t.Fatalf("expected rewrite/undo/core_model_catalog=false, got %+v", caps)
+	if caps.GetSupportsCheckpointUndo() || caps.GetUsesCoreModelCatalog() {
+		t.Fatalf("expected undo/core_model_catalog=false, got %+v", caps)
+	}
+
+	// 验证当底层 CLI 探针不支持扩展与隔离参数时，Probe 结果与运行时能力诚实降级。
+	degraded := piCapabilitiesForProbe(PiIsolationProbe{Probed: true})
+	if degraded.GetSupportsApprovalRewrite() || degraded.GetSupportsMcpOverride() || degraded.GetSupportsSkillIsolation() {
+		t.Fatalf("expected unsupported isolation probe to disable rewrite/mcp/skill isolation, got %+v", degraded)
 	}
 }
 
 func TestPiMockLaunchArgsNoAtFileAndDefaultEnv(t *testing.T) {
 	deps, daemonDir := newPiTestDeps(t)
+	stateDir := deps.Config.Paths().StateDir
 	traceFile := filepath.Join(t.TempDir(), "trace.json")
 	wrapper := writePiMockWrapper(t, "basic", traceFile)
 
-	// 预设哨兵环境变量，验证默认模式保留宿主机继承的 PI_CODING_AGENT_DIR。
+	// 预设哨兵环境变量，验证默认 verdor_managed 模式强制隔离 PI_CODING_AGENT_DIR 到 pi-clean。
 	const sentinelAgentDir = "/tmp/verdor-test-inherited-pi-agent-dir"
 	t.Setenv("PI_CODING_AGENT_DIR", sentinelAgentDir)
+
+	effCWD := t.TempDir()
+	skillDir := filepath.Join(effCWD, ".agents", "skills", "demo")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("mkdir skill dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Demo"), 0o644); err != nil {
+		t.Fatalf("write SKILL.md: %v", err)
+	}
 
 	drv := NewPiDriver()
 	sess, err := drv.Open(
 		context.Background(),
 		contracts.OpenSessionOptions{
-			SessionID:         "sess-args-1",
-			WorkspaceRoot:     t.TempDir(),
-			EffectiveCWD:      t.TempDir(),
-			ExternalSessionID: "resume-id-42",
-			ModelProvider:     "openai",
-			ModelID:           "gpt-4.1",
+			SessionID:              "sess-args-1",
+			WorkspaceRoot:          t.TempDir(),
+			EffectiveCWD:           effCWD,
+			ExternalSessionID:      "resume-id-42",
+			ModelProvider:          "openai",
+			ModelID:                "gpt-4.1",
+			RegisteredReposSummary: "Registered repos summary",
+			MCPBridge: &contracts.MCPBridgeSpec{
+				EndpointURL: "http://127.0.0.1:43210/mcp",
+				Token:       "tok-secret-123",
+				SessionID:   "sess-args-1",
+			},
 		},
 		&contracts.HarnessConfigEntry{
 			Enabled:    true,
@@ -65,7 +90,7 @@ func TestPiMockLaunchArgsNoAtFileAndDefaultEnv(t *testing.T) {
 		t.Fatalf("expected external session id from get_state, got %q", sess.ExternalSessionID())
 	}
 
-	// 提交含 Mentions 的回合，确认文件引用随 stdin JSON 提示词下发，绝不作为 CLI @file 参数传递。
+	// 验证首轮提示在已通过 --append-system-prompt 注入后不再向用户首句重复拼接仓库摘要。
 	handle, err := sess.StartTurn(context.Background(), contracts.TurnInput{
 		TurnID:   "turn-mentions-1",
 		Prompt:   "Inspect these files",
@@ -84,6 +109,7 @@ func TestPiMockLaunchArgsNoAtFileAndDefaultEnv(t *testing.T) {
 
 	trace := readPiTrace(t, traceFile)
 	expectedSessionDir := filepath.Join(daemonDir, "harnesses", "pi", "sessions")
+	expectedPiCleanDir := filepath.Join(stateDir, "harness-profiles", "pi-clean")
 	argsJoined := strings.Join(trace.Args, " ")
 
 	if !strings.Contains(argsJoined, "--mode rpc") {
@@ -98,50 +124,69 @@ func TestPiMockLaunchArgsNoAtFileAndDefaultEnv(t *testing.T) {
 	if !strings.Contains(argsJoined, "--provider openai --model gpt-4.1") {
 		t.Fatalf("expected --provider/--model in args, got %v", trace.Args)
 	}
+	if !strings.Contains(argsJoined, "--agent-dir "+expectedPiCleanDir) {
+		t.Fatalf("expected --agent-dir %q in args, got %v", expectedPiCleanDir, trace.Args)
+	}
+	if !strings.Contains(argsJoined, "--no-extensions") || !strings.Contains(argsJoined, "--no-skills") {
+		t.Fatalf("expected --no-extensions and --no-skills in verdor_managed args, got %v", trace.Args)
+	}
+	if !strings.Contains(argsJoined, "--skill "+filepath.Join(effCWD, ".agents", "skills")) {
+		t.Fatalf("expected --skill pointing to project .agents/skills, got %v", trace.Args)
+	}
+	if !strings.Contains(argsJoined, "--append-system-prompt ") {
+		t.Fatalf("expected --append-system-prompt in args, got %v", trace.Args)
+	}
+	if !strings.Contains(argsJoined, "verdor-bridge-") {
+		t.Fatalf("expected -e <verdor-bridge-*.mjs> in args, got %v", trace.Args)
+	}
 	for _, a := range trace.Args {
 		if strings.HasPrefix(a, "@") {
 			t.Fatalf("forbidden CLI @file arg found: %q in %v", a, trace.Args)
 		}
 	}
-	if trace.PiCodingAgentDir != sentinelAgentDir {
-		t.Fatalf("default mode must not override PI_CODING_AGENT_DIR: want %q, got %q", sentinelAgentDir, trace.PiCodingAgentDir)
+	if trace.PiCodingAgentDir != expectedPiCleanDir {
+		t.Fatalf("verdor_managed must isolate PI_CODING_AGENT_DIR=%q, got %q", expectedPiCleanDir, trace.PiCodingAgentDir)
+	}
+	if trace.MCPEndpoint != "http://127.0.0.1:43210/mcp" || trace.MCPToken != "tok-secret-123" {
+		t.Fatalf("expected MCP bridge env vars injected, got endpoint=%q token=%q", trace.MCPEndpoint, trace.MCPToken)
 	}
 
-	// 验证标准输入 JSON prompt 负载中已正确内联 Mentions 文件列表。
+	// 验证标准输入 JSON prompt 负载中已正确内联 Mentions 文件列表且未重复拼接 ReposSummary。
 	foundPromptWithMentions := false
 	for _, raw := range trace.ReceivedCommands {
 		var cmd map[string]any
 		_ = json.Unmarshal(raw, &cmd)
 		if cmd["type"] == "prompt" {
 			msg, _ := cmd["message"].(string)
-			if strings.Contains(msg, "README.md") && strings.Contains(msg, "internal/harness/external/pi.go") && strings.Contains(msg, "Inspect these files") {
+			if strings.Contains(msg, "README.md") && strings.Contains(msg, "Inspect these files") && !strings.Contains(msg, "Registered repos summary") {
 				foundPromptWithMentions = true
 			}
 		}
 	}
 	if !foundPromptWithMentions {
-		t.Fatalf("expected mentions embedded in stdin prompt JSON, got commands: %s", trace.ReceivedCommands)
+		t.Fatalf("expected mentions embedded without duplicated repos summary in stdin prompt JSON, got commands: %s", trace.ReceivedCommands)
 	}
 }
 
 func TestPiMockEnvIsolation(t *testing.T) {
-	t.Run("isolate_agent_dir option", func(t *testing.T) {
-		deps, daemonDir := newPiTestDeps(t)
+	t.Run("passthrough preserves host env and skips pi-clean while keeping bridge", func(t *testing.T) {
+		deps, _ := newPiTestDeps(t)
 		traceFile := filepath.Join(t.TempDir(), "trace.json")
 		wrapper := writePiMockWrapper(t, "basic", traceFile)
-		t.Setenv("PI_CODING_AGENT_DIR", "/tmp/should-be-overridden")
+		const hostDir = "/tmp/verdor-host-pi-dir"
+		t.Setenv("PI_CODING_AGENT_DIR", hostDir)
 
 		drv := NewPiDriver()
 		sess, err := drv.Open(
 			context.Background(),
 			contracts.OpenSessionOptions{
-				SessionID:     "sess-iso-1",
+				SessionID:     "sess-iso-passthrough",
 				WorkspaceRoot: t.TempDir(),
+				IsolationMode: contracts.HarnessIsolationModePassthrough,
 			},
 			&contracts.HarnessConfigEntry{
 				Enabled:    true,
 				BinaryPath: wrapper,
-				Options:    map[string]string{"isolate_agent_dir": "true"},
 			},
 			deps,
 		)
@@ -150,33 +195,40 @@ func TestPiMockEnvIsolation(t *testing.T) {
 		}
 		defer func() { _ = sess.Close(context.Background()) }()
 
-		wantDir := filepath.Join(daemonDir, "harnesses", "pi", "agent")
 		trace := readPiTrace(t, traceFile)
-		if trace.PiCodingAgentDir != wantDir {
-			t.Fatalf("expected PI_CODING_AGENT_DIR=%q, got %q", wantDir, trace.PiCodingAgentDir)
+		if trace.PiCodingAgentDir != hostDir {
+			t.Fatalf("passthrough must preserve PI_CODING_AGENT_DIR=%q, got %q", hostDir, trace.PiCodingAgentDir)
 		}
-		if st, err := os.Stat(wantDir); err != nil || !st.IsDir() {
-			t.Fatalf("expected isolated agent dir %q to exist: err=%v", wantDir, err)
+		argsJoined := strings.Join(trace.Args, " ")
+		if strings.Contains(argsJoined, "--no-extensions") || strings.Contains(argsJoined, "--agent-dir") {
+			t.Fatalf("passthrough must not force --no-extensions/--agent-dir, got %v", trace.Args)
+		}
+		if !strings.Contains(argsJoined, "verdor-bridge-") {
+			t.Fatalf("passthrough must still inject verdor-bridge-*.mjs, got %v", trace.Args)
 		}
 	})
 
-	t.Run("InjectVerdorAPI forces isolation", func(t *testing.T) {
-		deps, daemonDir := newPiTestDeps(t)
+	t.Run("fallback mcp.json written without plaintext token when bridge flag unavailable", func(t *testing.T) {
+		deps, _ := newPiTestDeps(t)
 		traceFile := filepath.Join(t.TempDir(), "trace.json")
 		wrapper := writePiMockWrapper(t, "basic", traceFile)
-		t.Setenv("PI_CODING_AGENT_DIR", "/tmp/should-be-overridden")
+		t.Setenv("VERDOR_PI_MOCK_NO_ISOLATION", "1")
 
 		drv := NewPiDriver()
 		sess, err := drv.Open(
 			context.Background(),
 			contracts.OpenSessionOptions{
-				SessionID:     "sess-iso-2",
+				SessionID:     "sess-fallback-mcp",
 				WorkspaceRoot: t.TempDir(),
+				MCPBridge: &contracts.MCPBridgeSpec{
+					EndpointURL: "http://127.0.0.1:45555/mcp",
+					Token:       "super-secret-do-not-write",
+					SessionID:   "sess-fallback-mcp",
+				},
 			},
 			&contracts.HarnessConfigEntry{
-				Enabled:         true,
-				BinaryPath:      wrapper,
-				InjectVerdorAPI: true,
+				Enabled:    true,
+				BinaryPath: wrapper,
 			},
 			deps,
 		)
@@ -185,10 +237,20 @@ func TestPiMockEnvIsolation(t *testing.T) {
 		}
 		defer func() { _ = sess.Close(context.Background()) }()
 
-		wantDir := filepath.Join(daemonDir, "harnesses", "pi", "agent")
-		trace := readPiTrace(t, traceFile)
-		if trace.PiCodingAgentDir != wantDir {
-			t.Fatalf("expected PI_CODING_AGENT_DIR=%q when InjectVerdorAPI=true, got %q", wantDir, trace.PiCodingAgentDir)
+		mcpPath := filepath.Join(deps.Config.Paths().StateDir, "harness-profiles", "pi-clean", "mcp.json")
+		raw, err := os.ReadFile(mcpPath)
+		if err != nil {
+			t.Fatalf("expected fallback mcp.json at %q: %v", mcpPath, err)
+		}
+		text := string(raw)
+		if strings.Contains(text, "super-secret-do-not-write") {
+			t.Fatalf("mcp.json must NEVER persist plaintext token: %s", text)
+		}
+		if !strings.Contains(text, "${"+contracts.EnvMCPBridgeToken+"}") {
+			t.Fatalf("expected %s placeholder in mcp.json: %s", contracts.EnvMCPBridgeToken, text)
+		}
+		if sess.Capabilities().GetSupportsApprovalRewrite() {
+			t.Fatalf("expected fallback session without bridge to report SupportsApprovalRewrite=false")
 		}
 	})
 }

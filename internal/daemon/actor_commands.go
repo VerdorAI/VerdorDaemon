@@ -33,6 +33,8 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 			TurnId:             prev.turnID,
 			Message:            prev.message,
 			ResolvedByClientId: prev.resolvedByClientID,
+			ClearedSteering:    append([]string(nil), prev.clearedSteering...),
+			ClearedFollowUp:    append([]string(nil), prev.clearedFollowUp...),
 		}, nil
 	}
 
@@ -43,6 +45,8 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 		return a.handleSteer(ctx, cmdID, client, cmd.Steer)
 	case *corev1.SendSessionCommandRequest_FollowUp:
 		return a.handleFollowUp(ctx, cmdID, client, cmd.FollowUp)
+	case *corev1.SendSessionCommandRequest_ClearQueue:
+		return a.handleClearQueue(ctx, cmdID, cmd.ClearQueue)
 	case *corev1.SendSessionCommandRequest_Interrupt:
 		return a.handleInterrupt(ctx, cmdID, client, cmd.Interrupt)
 	case *corev1.SendSessionCommandRequest_ResolveApproval:
@@ -206,14 +210,14 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		}
 	}
 
-	modelProvider := cmd.GetModelProvider()
+	modelProvider, modelID := normalizeSessionModelPair(a.session.HarnessKind, cmd.GetModelProvider(), cmd.GetModelId())
 	if modelProvider == "" {
 		modelProvider = a.session.ModelProvider
 	}
-	modelID := cmd.GetModelId()
 	if modelID == "" {
 		modelID = a.session.ModelID
 	}
+	modelProvider, modelID = normalizeSessionModelPair(a.session.HarnessKind, modelProvider, modelID)
 
 	harnessPrompt := effectiveUserPrompt
 	var preambles []string
@@ -446,6 +450,57 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	}, nil
 }
 
+func (a *SessionActor) handleClearQueue(ctx context.Context, cmdID string, cmd *corev1.ClearQueueCommand) (*corev1.SendSessionCommandResponse, error) {
+	if cmd == nil {
+		return nil, status.Error(codes.InvalidArgument, "clear_queue is required")
+	}
+	if a.harness == nil {
+		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
+	}
+	qc, ok := a.harness.(contracts.QueueControlSession)
+	if !ok || qc == nil {
+		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support queue control", a.session.HarnessKind.String())
+	}
+
+	clearedSteer, clearedFollow, err := qc.ClearQueue(ctx)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	nowMs := time.Now().UnixMilli()
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          a.session.ActiveTurnID,
+		Event: &corev1.SessionServerFrame_QueueUpdated{
+			QueueUpdated: &corev1.QueueUpdatedEvent{
+				Steering: nil,
+				FollowUp: nil,
+			},
+		},
+	}
+	seq, err := a.persistAndFanout(ctx, "queue_updated", frame, nil, nil)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	a.idemp.Put(cmdID, cmdAckRecord{
+		seq:             seq,
+		turnID:          a.session.ActiveTurnID,
+		message:         "queue cleared",
+		clearedSteering: append([]string(nil), clearedSteer...),
+		clearedFollowUp: append([]string(nil), clearedFollow...),
+	})
+	return &corev1.SendSessionCommandResponse{
+		Status:          corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:             seq,
+		TurnId:          a.session.ActiveTurnID,
+		Message:         "queue cleared",
+		ClearedSteering: clearedSteer,
+		ClearedFollowUp: clearedFollow,
+	}, nil
+}
+
 func (a *SessionActor) cancelPendingApprovalsInLoop(ctx context.Context, reason string) {
 	if a.approvals == nil {
 		return
@@ -535,6 +590,11 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 	if cmd.GetUpdatedInputJson() != "" && !a.capabilities().GetSupportsApprovalRewrite() {
 		return nil, status.Error(codes.Unimplemented, "harness does not support approval input rewrite")
 	}
+	if updated := strings.TrimSpace(cmd.GetUpdatedInputJson()); updated != "" {
+		if err := contracts.ValidateJSONObject(updated); err != nil {
+			return nil, mapDomainError(err)
+		}
+	}
 	if a.approvals == nil {
 		return nil, status.Error(codes.FailedPrecondition, "approval broker unavailable")
 	}
@@ -543,6 +603,7 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		Kind:             cmd.GetDecision(),
 		UpdatedInputJSON: cmd.GetUpdatedInputJson(),
 		Reason:           cmd.GetReason(),
+		SelectedValue:    cmd.GetSelectedValue(),
 	}
 	resolvedRec, alreadyResolved, err := a.approvals.Resolve(ctx, a.sessionID, cmd.GetApprovalId(), decision, client.ID)
 	if err != nil {
@@ -765,9 +826,17 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 		extID := strings.TrimSpace(extSessionID)
 		statusUpd.ExternalSessionID = &extID
 	}
-	if modelID := extractModelIDFromConfigOptions(cloned); modelID != "" {
-		a.session.ModelID = modelID
-		statusUpd.ModelID = &modelID
+	if modelVal := extractModelIDFromConfigOptions(cloned); modelVal != "" {
+		if p, m, ok := strings.Cut(modelVal, "/"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+			provider, modelID := normalizeSessionModelPair(a.session.HarnessKind, p, m)
+			a.session.ModelProvider = provider
+			a.session.ModelID = modelID
+			statusUpd.ModelProvider = &provider
+			statusUpd.ModelID = &modelID
+		} else {
+			a.session.ModelID = modelVal
+			statusUpd.ModelID = &modelVal
+		}
 	}
 
 	frame := &corev1.SessionServerFrame{

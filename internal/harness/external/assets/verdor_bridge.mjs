@@ -1,0 +1,282 @@
+// Verdor内置Pi桥接扩展（零外部依赖纯标准ESM，经go:embed随单二进制分发）。
+// 通过环境变量接收受管会话配置（绝不通过CLI参数传递敏感凭据），负责：
+// 1. 向Pi内置MCP客户端注册verdor-core聚合网关；
+// 2. 在tool_call生命周期执行plan/default/accept-edits/yolo四档权限门控与入参原地改写；
+// 3. 提供/verdor-set-mode内部扩展指令实现零重启权限热切换；
+// 4. 在session_start向VerdorDaemon发射verdor-bridge-ready确定性握手信号。
+
+const APPROVAL_PREFIX = "__VERDOR_APPROVAL_V1__:";
+const VALID_MODES = new Set(["plan", "default", "accept-edits", "yolo"]);
+const READ_ONLY_BUILTIN_TOOLS = new Set([
+  "read",
+  "grep",
+  "find",
+  "ls",
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+]);
+const READ_ONLY_VERDOR_MCP_TOOLS = new Set([
+  "verdor_list_skills",
+  "verdor_read_skill",
+  "verdor_list_registered_repos",
+  "list_subsessions",
+]);
+const FILE_EDIT_TOOLS = new Set(["edit", "write"]);
+
+function normalizeMode(raw) {
+  const v = String(raw || "").trim().toLowerCase();
+  if (!v) return "";
+  if (v === "bypass" || v === "bypasspermissions" || v === "dangerously-skip-permissions" || v === "full") {
+    return "yolo";
+  }
+  if (v === "accept_edits" || v === "acceptedits") {
+    return "accept-edits";
+  }
+  return VALID_MODES.has(v) ? v : "";
+}
+
+function getEnv(name) {
+  try {
+    return typeof process !== "undefined" && process.env ? String(process.env[name] || "") : "";
+  } catch {
+    return "";
+  }
+}
+
+export default function verdorBridge(pi) {
+  let currentMode =
+    normalizeMode(getEnv("VERDOR_PI_PERMISSION_MODE") || getEnv("VERDOR_PERMISSION_MODE")) ||
+    "default";
+  const sessionAllowRules = new Set();
+  let savedBeforePlanTools = null;
+
+  // 1. 动态注册verdor-core MCP服务器（若宿主安装了替代内置MCP的扩展则容错降级而不中断会话）。
+  const endpoint = (
+    getEnv("VERDOR_MCP_ENDPOINT") || getEnv("VERDOR_MCP_BRIDGE_ENDPOINT")
+  ).trim();
+  const token = (
+    getEnv("VERDOR_MCP_TOKEN") || getEnv("VERDOR_MCP_BRIDGE_TOKEN")
+  ).trim();
+  const serverName = (
+    getEnv("VERDOR_PI_MCP_SERVER_NAME") ||
+    getEnv("VERDOR_MCP_BRIDGE_SERVER_NAME") ||
+    getEnv("VERDOR_MCP_SERVER_NAME") ||
+    "verdor-core"
+  ).trim() || "verdor-core";
+  let mcpRegistered = false;
+
+  if (endpoint && typeof pi.registerMcpServer === "function") {
+    try {
+      pi.registerMcpServer(serverName, {
+        url: endpoint,
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        exposure: "direct",
+        description: "Verdor managed workspace skills, plugin tools, tags, and sub-session orchestration",
+      });
+      mcpRegistered = true;
+    } catch {
+      mcpRegistered = false;
+    }
+  }
+
+  function isReadOnlyTool(toolName) {
+    const name = String(toolName || "").trim();
+    if (!name) return false;
+    if (READ_ONLY_BUILTIN_TOOLS.has(name)) {
+      return true;
+    }
+    if (name.startsWith("mcp__")) {
+      for (const suffix of READ_ONLY_VERDOR_MCP_TOOLS) {
+        if (name.endsWith("__" + suffix)) {
+          return true;
+        }
+      }
+    }
+    if (typeof pi.getAllTools === "function") {
+      try {
+        const allTools = pi.getAllTools();
+        if (Array.isArray(allTools)) {
+          const matched = allTools.find((t) => t && t.name === name);
+          if (matched && matched.annotations && matched.annotations.readOnlyHint === true) {
+            return true;
+          }
+        }
+      } catch {
+        // 忽略只读注解探测异常，回落保守权限判定
+      }
+    }
+    return false;
+  }
+
+  function applyModeTools() {
+    if (typeof pi.getActiveTools !== "function" || typeof pi.setActiveTools !== "function") {
+      return undefined;
+    }
+    try {
+      const current = pi.getActiveTools();
+      const activeList = Array.isArray(current) ? current : [];
+      if (currentMode === "plan") {
+        if (savedBeforePlanTools === null) {
+          savedBeforePlanTools = [...activeList];
+        }
+        const readOnly = activeList.filter((name) => isReadOnlyTool(name));
+        pi.setActiveTools(readOnly);
+        return readOnly.length;
+      }
+      if (savedBeforePlanTools !== null) {
+        const restored = Array.from(new Set([...savedBeforePlanTools, ...activeList]));
+        savedBeforePlanTools = null;
+        pi.setActiveTools(restored);
+        return restored.length;
+      }
+      return activeList.length;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function emitBridgeState(ctx, activeToolCount) {
+    if (!ctx || !ctx.ui || typeof ctx.ui.setStatus !== "function") {
+      return;
+    }
+    ctx.ui.setStatus(
+      "verdor-bridge-state",
+      JSON.stringify({
+        mode: currentMode,
+        ...(typeof activeToolCount === "number" ? { activeToolCount } : {}),
+      }),
+    );
+  }
+
+  // 2. 会话启动就绪握手。
+  pi.on("session_start", async (_event, ctx) => {
+    if (currentMode === "plan") {
+      applyModeTools();
+    }
+    if (ctx && ctx.ui && typeof ctx.ui.setStatus === "function") {
+      ctx.ui.setStatus(
+        "verdor-bridge-ready",
+        JSON.stringify({
+          protocolVersion: 1,
+          mcpRegistered,
+          hasToolCallHook: true,
+          hasSetActiveTools: typeof pi.setActiveTools === "function",
+          mode: currentMode,
+        }),
+      );
+    }
+  });
+
+  // 3. 注册内部零重启权限模式切换指令。
+  pi.registerCommand("verdor-set-mode", {
+    description: "[internal] switch Verdor permission mode",
+    handler: async (args, ctx) => {
+      const nextMode = normalizeMode(args);
+      if (!nextMode) {
+        ctx?.ui?.notify?.(`无效的权限模式: ${String(args || "").trim()}`, "warning");
+        return;
+      }
+      currentMode = nextMode;
+      const activeToolCount = applyModeTools();
+      emitBridgeState(ctx, activeToolCount);
+    },
+  });
+
+  // 4. tool_call 权限门控、跨端人工审批与参数原地改写。
+  pi.on("tool_call", async (event, ctx) => {
+    const toolName = String(event?.toolName || "").trim();
+    if (isReadOnlyTool(toolName)) {
+      return;
+    }
+
+    if (currentMode === "plan") {
+      return {
+        block: true,
+        reason: "当前处于只读计划模式（plan），禁止修改文件或执行命令",
+      };
+    }
+
+    if (currentMode === "yolo") {
+      return;
+    }
+    if (currentMode === "accept-edits" && FILE_EDIT_TOOLS.has(toolName)) {
+      return;
+    }
+    if (sessionAllowRules.has(toolName)) {
+      return;
+    }
+
+    if (!ctx || !ctx.hasUI || !ctx.ui || typeof ctx.ui.input !== "function") {
+      return {
+        block: true,
+        reason: "当前无可用交互审批通道，已拒绝执行该工具",
+      };
+    }
+
+    const requestPayload = {
+      toolCallId: String(event?.toolCallId || ""),
+      toolName,
+      input: event?.input ?? {},
+      reason: `请求执行工具 ${toolName}`,
+      supportsRewrite: true,
+    };
+
+    const rawReply = await ctx.ui.input(
+      APPROVAL_PREFIX + JSON.stringify(requestPayload),
+      "decision_json",
+    );
+
+    if (typeof rawReply !== "string" || rawReply.trim() === "") {
+      return {
+        block: true,
+        reason: "用户取消或超时未批准工具调用",
+      };
+    }
+
+    let receipt;
+    try {
+      receipt = JSON.parse(rawReply);
+    } catch {
+      return {
+        block: true,
+        reason: "审批回执格式无效，已阻断工具调用",
+      };
+    }
+
+    const decision = String(receipt?.decision || "").trim().toLowerCase();
+    if (decision === "deny" || !decision) {
+      return {
+        block: true,
+        reason: String(receipt?.reason || "").trim() || "用户拒绝了本次工具调用",
+      };
+    }
+    if (decision !== "allow" && decision !== "allow_always") {
+      return {
+        block: true,
+        reason: "未识别的审批裁决动作，已阻断工具调用",
+      };
+    }
+
+    if (decision === "allow_always" && toolName) {
+      sessionAllowRules.add(toolName);
+    }
+
+    if (
+      receipt?.updatedInput &&
+      typeof receipt.updatedInput === "object" &&
+      !Array.isArray(receipt.updatedInput)
+    ) {
+      if (event.input && typeof event.input === "object" && !Array.isArray(event.input)) {
+        for (const key of Object.keys(event.input)) {
+          delete event.input[key];
+        }
+        Object.assign(event.input, receipt.updatedInput);
+      } else {
+        event.input = { ...receipt.updatedInput };
+      }
+    }
+
+    return;
+  });
+}

@@ -27,6 +27,8 @@ service SessionService {
   rpc ListTagDefinitions(ListTagDefinitionsRequest) returns (ListTagDefinitionsResponse);
   rpc UpsertTagDefinition(UpsertTagDefinitionRequest) returns (UpsertTagDefinitionResponse);
   rpc DeleteTagDefinition(DeleteTagDefinitionRequest) returns (DeleteTagDefinitionResponse);
+  rpc ListSessionForkPoints(ListSessionForkPointsRequest) returns (ListSessionForkPointsResponse);
+  rpc ForkSession(ForkSessionRequest) returns (ForkSessionResponse);
 }
 
 enum MessageRole {
@@ -118,6 +120,10 @@ message PendingApproval {
   string origin_session_id = 10;
   repeated string sync_project_ids = 11;
   bool expands_parent_scope = 12;
+  string interaction_kind = 13;
+  repeated string options = 14;
+  string placeholder = 15;
+  string prefill = 16;
 }
 
 message SessionSummary {
@@ -151,6 +157,7 @@ message SessionSummary {
   uint64 last_read_seq = 28;
   uint32 pending_context_delta_count = 29;
   bool pinned = 30;
+  string forked_from_session_id = 31;
 }
 
 message CreateSessionRequest {
@@ -293,6 +300,7 @@ message SessionServerFrame {
     SlashCommandOutputEvent slash_command_output = 26;
     SystemNoticeEvent system_notice = 27;
     ConfigOptionsUpdatedEvent config_options_updated = 28;
+    QueueUpdatedEvent queue_updated = 29;
   }
 }
 
@@ -433,6 +441,11 @@ message ConfigOptionsUpdatedEvent {
   repeated SessionConfigOption config_options = 1;
 }
 
+message QueueUpdatedEvent {
+  repeated string steering = 1;
+  repeated string follow_up = 2;
+}
+
 message SendSessionCommandRequest {
   string session_id = 1;
   string client_cmd_id = 2;
@@ -444,6 +457,7 @@ message SendSessionCommandRequest {
     ResolveApprovalCommand resolve_approval = 14;
     SlashCommand slash_command = 15;
     SetSessionConfigOptionCommand set_config_option = 16;
+    ClearQueueCommand clear_queue = 17;
   }
 }
 
@@ -473,7 +487,10 @@ message ResolveApprovalCommand {
   ApprovalDecisionKind decision = 2;
   string updated_input_json = 3;
   string reason = 4;
+  string selected_value = 5;
 }
+
+message ClearQueueCommand {}
 
 message SlashCommand {
   string name = 1;
@@ -494,6 +511,8 @@ message SendSessionCommandResponse {
   string turn_id = 3;
   string message = 4;
   string resolved_by_client_id = 5;
+  repeated string cleared_steering = 6;
+  repeated string cleared_follow_up = 7;
 }
 
 enum TagOrigin {
@@ -559,3 +578,31 @@ message DeleteTagDefinitionRequest {
 }
 
 message DeleteTagDefinitionResponse {}
+
+message SessionForkPoint {
+  string entry_id = 1;
+  string parent_id = 2;
+  string text = 3;
+  int64 timestamp_unix_ms = 4;
+  bool is_active_leaf = 5;
+}
+
+message ListSessionForkPointsRequest {
+  string session_id = 1;
+}
+
+message ListSessionForkPointsResponse {
+  repeated SessionForkPoint points = 1;
+  string active_leaf_id = 2;
+}
+
+message ForkSessionRequest {
+  string session_id = 1;
+  string entry_id = 2;
+  string title = 3;
+}
+
+message ForkSessionResponse {
+  SessionSummary session = 1;
+  string forked_prompt_text = 2;
+}

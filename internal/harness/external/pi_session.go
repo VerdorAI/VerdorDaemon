@@ -28,10 +28,14 @@ var (
 )
 
 type piPendingApproval struct {
-	ID      string   // 交互 UI 请求原始 ID，响应时原样回填
-	Method  string   // 交互方法类型（confirm、select、input、editor）
-	Options []string // select 对话框提供的候选项列表
-	Prefill string   // input/editor 对话框预设文本
+	ID               string   // 交互 UI 请求原始 ID，响应时原样回填
+	Method           string   // 交互方法类型（confirm、select、input、editor 或桥接审批 input）
+	InteractionKind  string   // 结构化交互语义类型（approval、confirm、select、input、editor）
+	Options          []string // select 对话框提供的候选项列表
+	Placeholder      string   // input/editor 对话框占位提示文本
+	Prefill          string   // input/editor 对话框预设文本
+	IsBridgeApproval bool     // 是否为 verdor_bridge 发起的工具拦截审批请求（需回写 JSON 回执）
+	SupportsRewrite  bool     // 该审批请求是否允许通过 UpdatedInputJSON 原地改写工具参数
 }
 
 type piSession struct {
@@ -58,25 +62,53 @@ type piSession struct {
 	cmdSeq      atomic.Uint64                 // 递增生成 RPC 请求关联 ID 的原子计数器
 	pendingCmds map[string]chan piRPCResponse // 等待响应的在途 RPC 命令路由表
 
-	stateMu                sync.Mutex                   // 保护会话运行态、用量累计、审批表与定时器的互斥锁
-	externalSessionID      string                       // Pi 返回的外部会话 ID 或会话文件路径
-	modelProvider          string                       // 当前激活的模型提供商 ID
-	modelID                string                       // 当前激活的模型 ID
-	registeredReposSummary string                       // 温和注入首轮提示的轻量项目库摘要
-	summaryInjected        bool                         // 标记项目库摘要是否已随首轮提示注入
-	activeTurnID           string                       // 当前运行中回合 ID；空闲时为空
-	turnSettled       bool                         // 标识当前回合是否已向事件流发送过终态结算
-	abortRequested    bool                         // 标识当前回合曾显式触发过中断请求
-	sawAborted        bool                         // 标识事件流中是否收到过中止信号
-	lastError         string                       // 记录当前回合收集到的最近错误消息
-	closing           bool                         // 标识会话是否处于主动 Close 收尾流程
-	pendingMsgUsage   *contracts.UsageTotals       // 暂存尚未由 message_end/turn_end 确认的消息增量用量
-	turnUsage         contracts.UsageTotals        // 当前回合累计的 Token 与费用汇总
-	hasTurnUsage      bool                         // 标识 turnUsage 是否记录过有效用量数据
-	agentEndTimer     *time.Timer                  // 兼容旧版 Pi 缺少 agent_settled 时的兜底结算定时器
-	pendingApprovals  map[string]piPendingApproval // 等待调用方 ResolveApproval 的交互 UI 请求表
-	toolStartTimes    map[string]time.Time         // 记录各工具调用启动时间以补齐执行耗时
-	toolPartialOutput map[string]string            // 追踪无 delta 仅推全量局部输出的工具上次前缀
+	stateMu                 sync.Mutex                   // 保护会话运行态、用量累计、审批表与定时器的互斥锁
+	externalSessionID       string                       // Pi 返回的外部会话 ID 或会话文件路径
+	sessionFile             string                       // Pi 外部会话持久化 JSONL 文件路径
+	modelProvider           string                       // 当前激活的模型提供商 ID
+	modelID                 string                       // 当前激活的模型 ID
+	contextWindowMax        uint64                       // 当前模型上下文窗口上限（Tokens）
+	thinkingLevel           string                       // 当前激活思考深度（off..max）
+	availableThinkingLevels []string                     // 当前模型真实支持的思考深度档位列表
+	availableModels         []piModelEntry               // 当前会话可用模型目录快照
+	steeringMode            string                       // 当前引导排队策略（one-at-a-time / all）
+	followUpMode            string                       // 当前追问排队策略（one-at-a-time / all）
+	autoCompactionEnabled   bool                         // 是否开启自动上下文压缩
+	permissionMode          string                       // 当前有效权限模式（plan / default / accept-edits / yolo）
+	bridgeAttempted         bool                         // 是否尝试注入 verdor_bridge 扩展
+	bridgeReady             bool                         // verdor_bridge 扩展是否已回传就绪状态
+	bridgeMCPRegistered     bool                         // verdor_bridge 是否成功注册 Verdor MCP Server
+	bridgeHasSetActiveTools bool                         // verdor_bridge 是否支持运行中切换活跃工具集
+	bridgeError             string                       // 桥接扩展启动期报告的错误摘要
+	bridgeReadyOnce         sync.Once                    // 确保 bridgeReadyCh 仅关闭一次
+	bridgeReadyCh           chan struct{}                // 等待 verdor-bridge-ready 握手的通知通道
+	isoMode                 string                       // 会话生效的隔离模式（verdor_managed / passthrough）
+	supportsSkillIsolation  bool                         // 本次会话是否启用了项目/托管 Skill 隔离
+	hasFallbackMCP          bool                         // 是否生成了降级态 mcp.json 配置
+	registeredReposSummary  string                       // 温和注入首轮提示的轻量项目库摘要
+	summaryInjected         bool                         // 标记项目库摘要是否已随首轮提示注入
+	systemPromptInjected    bool                         // 是否已在进程启动期通过 --append-system-prompt 注入上下文
+	appendSystemPromptFile  string                       // 启动期创建的临时系统提示文件（Close 时清理）
+	activeTurnID            string                       // 当前运行中回合 ID；空闲时为空
+	turnSettled             bool                         // 标识当前回合是否已向事件流发送过终态结算
+	forkInspecting          bool                         // 标识正在执行内部 Fork 分叉检查（暂缓覆写源会话 externalID/sessionFile）
+	abortRequested          bool                         // 标识当前回合曾显式触发过中断请求
+	sawAborted              bool                         // 标识事件流中是否收到过中止信号
+	lastError               string                       // 记录当前回合收集到的最近错误消息
+	closing                 bool                         // 标识会话是否处于主动 Close 收尾流程
+	pendingMsgUsage         *contracts.UsageTotals       // 暂存尚未由 message_end/turn_end 确认的消息增量用量
+	turnUsage               contracts.UsageTotals        // 当前回合累计的 Token 与费用汇总
+	hasTurnUsage            bool                         // 标识 turnUsage 是否记录过有效用量数据
+	agentEndTimer           *time.Timer                  // 兼容旧版 Pi 缺少 agent_settled 时的兜底结算定时器
+	pendingApprovals        map[string]piPendingApproval // 等待调用方 ResolveApproval 的交互 UI 请求表
+	toolStartTimes          map[string]time.Time         // 记录各工具调用启动时间以补齐执行耗时
+	toolPartialOutput       map[string]string            // 追踪无 delta 仅推全量局部输出的工具上次前缀
+	streamTextByIdx         map[int]string               // 追踪缺失/补偿文本块的累计前缀（防重叠重复发射）
+	streamThinkingByIdx     map[int]string               // 追踪思考块的累计前缀
+	preparedToolCalls       map[string]bool              // 记录已在 toolcall_start 阶段预发工具事件的 callID
+	queuedSteering          []string                     // 最近一次 queue_update 返回的待投递 steer 列表
+	queuedFollowUp          []string                     // 最近一次 queue_update 返回的待投递 followUp 列表
+	cachedCommands          []*corev1.SlashCommandInfo   // 最近一次 get_commands 拉取并过滤后的命令缓存
 
 	exitMu      sync.Mutex    // 保护 exitErr 写入与读取的互斥锁
 	exitErr     error         // mp.Wait() 返回的子进程退出状态错误
@@ -94,7 +126,10 @@ func (s *piSession) Kind() corev1.HarnessKind {
 }
 
 func (s *piSession) Capabilities() *corev1.HarnessCapabilities {
-	return piCapabilities()
+	s.stateMu.Lock()
+	caps := piCapabilitiesForRuntime(s.supportsSkillIsolation, s.bridgeMCPRegistered || s.hasFallbackMCP, s.bridgeReady)
+	s.stateMu.Unlock()
+	return caps
 }
 
 func (s *piSession) ExternalSessionID() string {
@@ -124,16 +159,17 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 	}
 
 	// 仅当请求显式指定且与会话当前模型不同步时才下发 set_model 指令。
+	targetProvider, targetModelID := s.resolveTargetModel(input.ModelProvider, input.ModelID)
 	s.stateMu.Lock()
-	needModelSwitch := input.ModelProvider != "" && input.ModelID != "" &&
-		(input.ModelProvider != s.modelProvider || input.ModelID != s.modelID)
+	needModelSwitch := targetProvider != "" && targetModelID != "" &&
+		(!strings.EqualFold(targetProvider, s.modelProvider) || !strings.EqualFold(targetModelID, s.modelID))
 	s.stateMu.Unlock()
 
 	if needModelSwitch {
 		resp, err := s.sendCommand(ctx, piRPCRequest{
 			Type:     "set_model",
-			Provider: input.ModelProvider,
-			ModelID:  input.ModelID,
+			Provider: targetProvider,
+			ModelID:  targetModelID,
 		})
 		if err != nil {
 			return contracts.TurnHandle{}, fmt.Errorf("pi set_model: %w", err)
@@ -141,10 +177,7 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 		if !resp.Success {
 			return contracts.TurnHandle{}, fmt.Errorf("pi set_model rejected: %s", resp.Error)
 		}
-		s.stateMu.Lock()
-		s.modelProvider = input.ModelProvider
-		s.modelID = input.ModelID
-		s.stateMu.Unlock()
+		s.applySelectedModelResponse(resp.Data, targetProvider, targetModelID)
 	}
 
 	s.stateMu.Lock()
@@ -159,12 +192,13 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 	s.lastError = ""
 	s.pendingMsgUsage = nil
 	var reposSummary string
-	if s.registeredReposSummary != "" && !s.summaryInjected {
+	if s.registeredReposSummary != "" && !s.summaryInjected && !s.systemPromptInjected {
 		reposSummary = s.registeredReposSummary
 		s.summaryInjected = true
 	}
 	s.turnUsage = contracts.UsageTotals{}
 	s.hasTurnUsage = false
+	s.resetTurnStreamStateLocked()
 	s.stateMu.Unlock()
 
 	msg := formatPiTurnMessage(input)
@@ -178,6 +212,12 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 		Images:  images,
 	})
 	if err != nil {
+		s.stateMu.Lock()
+		if s.activeTurnID == turnID {
+			s.turnSettled = true
+			s.activeTurnID = ""
+		}
+		s.stateMu.Unlock()
 		return contracts.TurnHandle{}, fmt.Errorf("pi prompt: %w", err)
 	}
 	if !resp.Success {
@@ -287,8 +327,10 @@ func (s *piSession) Compact(ctx context.Context, instructions string) (*contract
 		return nil, fmt.Errorf("pi compact rejected: %s", resp.Error)
 	}
 	afterTokens := extractPiCompactionAfterTokens(resp.Data)
+	maxTokens := s.currentContextWindowMax()
 	return &contracts.ContextWindowSnapshot{
 		UsedTokens: afterTokens,
+		MaxTokens:  maxTokens,
 		Compacted:  true,
 	}, nil
 }
@@ -297,12 +339,26 @@ func (s *piSession) ResolveApproval(_ context.Context, approvalID string, decisi
 	if strings.TrimSpace(approvalID) == "" {
 		return fmt.Errorf("%w: approval_id is required", contracts.ErrInvalidArgument)
 	}
-	if decision.UpdatedInputJSON != "" {
-		return fmt.Errorf("%w: pi does not support approval input rewrite", contracts.ErrUnsupported)
-	}
 
 	s.stateMu.Lock()
 	pending, ok := s.pendingApprovals[approvalID]
+	s.stateMu.Unlock()
+	if !ok {
+		return fmt.Errorf("%w: unknown pi approval %q", contracts.ErrNotFound, approvalID)
+	}
+
+	updatedRaw := strings.TrimSpace(decision.UpdatedInputJSON)
+	if updatedRaw != "" {
+		if !pending.IsBridgeApproval || !pending.SupportsRewrite {
+			return fmt.Errorf("%w: pi does not support approval input rewrite for %s prompt", contracts.ErrUnsupported, pending.Method)
+		}
+		if err := contracts.ValidateJSONObject(updatedRaw); err != nil {
+			return err
+		}
+	}
+
+	s.stateMu.Lock()
+	pending, ok = s.pendingApprovals[approvalID]
 	if ok {
 		delete(s.pendingApprovals, approvalID)
 	}
@@ -311,38 +367,68 @@ func (s *piSession) ResolveApproval(_ context.Context, approvalID string, decisi
 		return fmt.Errorf("%w: unknown pi approval %q", contracts.ErrNotFound, approvalID)
 	}
 
-	allow := decision.Kind == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW ||
-		decision.Kind == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS
+	allowAlways := decision.Kind == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS
+	allow := allowAlways || decision.Kind == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW
 
 	reply := piExtensionUIResponse{
 		Type: "extension_ui_response",
 		ID:   pending.ID,
 	}
 
-	switch pending.Method {
-	case "confirm":
-		reply.Confirmed = &allow
-	case "select":
-		if allow {
-			reply.Value = pickPiAllowOption(pending.Options)
-		} else {
-			reply.Cancelled = true
+	if pending.IsBridgeApproval {
+		receipt := piBridgeApprovalReceipt{
+			Decision: "deny",
+			Reason:   strings.TrimSpace(decision.Reason),
 		}
-	case "input", "editor":
-		if allow {
-			val := strings.TrimSpace(decision.Reason)
-			if val == "" {
-				val = pending.Prefill
-			}
-			reply.Value = val
-		} else {
-			reply.Cancelled = true
+		if allowAlways {
+			receipt.Decision = "allow_always"
+		} else if allow {
+			receipt.Decision = "allow"
 		}
-	default:
-		if allow {
+		if allow && updatedRaw != "" {
+			receipt.UpdatedInput = json.RawMessage(updatedRaw)
+		}
+		encoded, err := json.Marshal(receipt)
+		if err != nil {
+			return fmt.Errorf("marshal pi bridge approval receipt: %w", err)
+		}
+		reply.Value = string(encoded)
+	} else {
+		switch pending.Method {
+		case "confirm":
 			reply.Confirmed = &allow
-		} else {
-			reply.Cancelled = true
+		case "select":
+			if allow {
+				val := strings.TrimSpace(decision.SelectedValue)
+				if val == "" {
+					val = strings.TrimSpace(decision.Reason)
+				}
+				if val == "" {
+					val = pickPiAllowOption(pending.Options)
+				}
+				reply.Value = val
+			} else {
+				reply.Cancelled = true
+			}
+		case "input", "editor":
+			if allow {
+				val := strings.TrimSpace(decision.SelectedValue)
+				if val == "" {
+					val = strings.TrimSpace(decision.Reason)
+				}
+				if val == "" {
+					val = pending.Prefill
+				}
+				reply.Value = val
+			} else {
+				reply.Cancelled = true
+			}
+		default:
+			if allow {
+				reply.Confirmed = &allow
+			} else {
+				reply.Cancelled = true
+			}
 		}
 	}
 
@@ -375,14 +461,18 @@ func (s *piSession) Close(ctx context.Context) error {
 	}
 
 	var closeErr error
+	var promptFile string
 	s.closeOnce.Do(func() {
 		s.stateMu.Lock()
 		s.closing = true
+		promptFile = s.appendSystemPromptFile
+		s.appendSystemPromptFile = ""
 		if s.agentEndTimer != nil {
 			s.agentEndTimer.Stop()
 			s.agentEndTimer = nil
 		}
 		s.stateMu.Unlock()
+		s.signalBridgeReady()
 
 		// 关闭 stdin 触发 Pi 的有序关机逻辑。
 		s.writeMu.Lock()
@@ -428,6 +518,9 @@ func (s *piSession) Close(ctx context.Context) error {
 		}
 	})
 
+	if promptFile != "" {
+		_ = os.Remove(promptFile)
+	}
 	return closeErr
 }
 
@@ -438,4 +531,30 @@ func (s *piSession) isDone() bool {
 	default:
 		return false
 	}
+}
+
+func (s *piSession) isBridgeReady() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.bridgeReady
+}
+
+func (s *piSession) currentContextWindowMax() uint64 {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.contextWindowMax
+}
+
+func (s *piSession) signalBridgeReady() {
+	s.bridgeReadyOnce.Do(func() {
+		if s.bridgeReadyCh != nil {
+			close(s.bridgeReadyCh)
+		}
+	})
+}
+
+func (s *piSession) resetTurnStreamStateLocked() {
+	clear(s.streamTextByIdx)
+	clear(s.streamThinkingByIdx)
+	clear(s.preparedToolCalls)
 }

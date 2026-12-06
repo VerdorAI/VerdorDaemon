@@ -336,7 +336,7 @@ func (r *Registry) WarmupHarness(
 	}
 
 	// 使用独立背景超时执行底层单飞预热，避免首个调用方提前取消导致所有并发合并调用方一并失败。
-	runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	go func() {
 		defer cancel()
 		res, runErr := warmupDrv.Warmup(runCtx, cloneHarnessConfig(cfgEntry), clonedOpts, r.deps)

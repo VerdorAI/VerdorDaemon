@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,6 +83,17 @@ func (b *ApprovalBroker) Resolve(
 ) (*contracts.ApprovalRecord, bool, error) {
 	if approvalID == "" {
 		return nil, false, fmt.Errorf("%w: approval_id is required", contracts.ErrInvalidArgument)
+	}
+	if updated := strings.TrimSpace(decision.UpdatedInputJSON); updated != "" {
+		if err := contracts.ValidateJSONObject(updated); err != nil {
+			return nil, false, err
+		}
+		b.mu.RLock()
+		memRec, ok := b.pending[approvalID]
+		b.mu.RUnlock()
+		if ok && !memRec.SupportsRewrite {
+			return nil, false, fmt.Errorf("%w: approval %q does not support input rewrite", contracts.ErrUnsupported, approvalID)
+		}
 	}
 	nowMs := time.Now().UnixMilli()
 

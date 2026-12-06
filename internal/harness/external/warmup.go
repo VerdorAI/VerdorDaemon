@@ -2,7 +2,6 @@ package external
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -54,15 +53,15 @@ func (d *ACPDriver) Warmup(
 	return warmupViaConfigOptionsOpen(ctx, corev1.HarnessKind_HARNESS_KIND_ACP, d, cfg, opts, deps)
 }
 
-// Warmup 在隔离临时会话目录内轻量启动 `pi --mode rpc`，通过只读 `get_state` 与可选 `get_available_models`
-// 提取可用模型列表与思考深度选项，完成后立即销毁临时目录与子进程组，不留磁盘残留。
+// Warmup 在隔离临时会话目录内轻量启动 `pi --mode rpc`，直接复用建会期水合得到的全部动态配置项
+// （模型目录、真实 7 档思考深度、权限模式、队列策略与自动压缩开关），完成后立即销毁临时目录与子进程组。
 func (d *PiDriver) Warmup(
 	ctx context.Context,
 	cfg *contracts.HarnessConfigEntry,
 	opts map[string]string,
 	deps harness.DriverDeps,
 ) (*contracts.WarmupResult, error) {
-	warmupCtx, cancel := withWarmupDeadline(ctx)
+	warmupCtx, cancel := withPiWarmupDeadline(ctx, cfg, opts)
 	defer cancel()
 
 	tmpDir, err := os.MkdirTemp("", "verdor-warmup-pi-*")
@@ -80,6 +79,7 @@ func (d *PiDriver) Warmup(
 		EffectiveCWD:   tmpDir,
 		HarnessKind:    corev1.HarnessKind_HARNESS_KIND_PI,
 		HarnessOptions: mergedOpts,
+		IsolationMode:  opts["isolation_mode"],
 	}, cfg, deps)
 	if err != nil {
 		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_PI, err), nil
@@ -90,20 +90,38 @@ func (d *PiDriver) Warmup(
 		_ = sess.Close(closeCtx)
 	}()
 
-	piSess, ok := sess.(*piSession)
-	if !ok {
-		return &contracts.WarmupResult{
-			HarnessKind: corev1.HarnessKind_HARNESS_KIND_PI,
-			Ready:       true,
-		}, nil
+	var configOpts []*corev1.SessionConfigOption
+	if cfgSess, ok := sess.(contracts.ConfigOptionsSession); ok {
+		configOpts = cfgSess.ConfigOptions()
 	}
-
-	configOpts := collectPiWarmupConfigOptions(warmupCtx, piSess)
 	return &contracts.WarmupResult{
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_PI,
 		Ready:         true,
 		ConfigOptions: configOpts,
 	}, nil
+}
+
+func withPiWarmupDeadline(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	isoMode := resolveIsolationMode(opts["isolation_mode"], cfg)
+	allowExt := strings.TrimSpace(opts["allow_extensions"])
+	if allowExt == "" && cfg != nil && cfg.Options != nil {
+		allowExt = strings.TrimSpace(cfg.Options["allow_extensions"])
+	}
+	timeout := 10 * time.Second
+	if isoMode == contracts.HarnessIsolationModePassthrough || allowExt != "" {
+		timeout = 25 * time.Second
+	}
+	return context.WithTimeout(ctx, timeout)
 }
 
 // ==============================
@@ -193,180 +211,4 @@ func cloneStringMap(m map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
-}
-
-func collectPiWarmupConfigOptions(ctx context.Context, sess *piSession) []*corev1.SessionConfigOption {
-	var (
-		currentProvider string
-		currentModelID  string
-		thinkingLevel   string
-		thinkingLevels  []string
-		choices         []*corev1.SessionConfigChoice
-	)
-
-	if stateResp, err := sess.sendCommand(ctx, piRPCRequest{Type: "get_state"}); err == nil && stateResp.Success && len(stateResp.Data) > 0 {
-		var st struct {
-			Model *struct {
-				Provider string `json:"provider"`
-				ID       string `json:"id"`
-				Name     string `json:"name"`
-			} `json:"model"`
-			ThinkingLevel  string   `json:"thinkingLevel"`
-			ThinkingLevels []string `json:"thinkingLevels"`
-		}
-		if json.Unmarshal(stateResp.Data, &st) == nil {
-			if st.Model != nil {
-				currentProvider = strings.TrimSpace(st.Model.Provider)
-				currentModelID = strings.TrimSpace(st.Model.ID)
-			}
-			thinkingLevel = strings.TrimSpace(st.ThinkingLevel)
-			thinkingLevels = st.ThinkingLevels
-		}
-	}
-
-	if modelsResp, err := sess.sendCommand(ctx, piRPCRequest{Type: "get_available_models"}); err == nil && modelsResp.Success && len(modelsResp.Data) > 0 {
-		choices = parsePiAvailableModelChoices(modelsResp.Data)
-	}
-
-	currentValue := formatPiCompositeModel(currentProvider, currentModelID)
-	if currentValue != "" {
-		found := false
-		for _, c := range choices {
-			if c.GetValue() == currentValue || c.GetValue() == currentModelID {
-				found = true
-				currentValue = c.GetValue()
-				break
-			}
-		}
-		if !found {
-			label := currentModelID
-			if label == "" {
-				label = currentValue
-			}
-			choices = append([]*corev1.SessionConfigChoice{{
-				Value: currentValue,
-				Label: label,
-				Group: currentProvider,
-			}}, choices...)
-		}
-	}
-
-	var out []*corev1.SessionConfigOption
-	if len(choices) > 0 {
-		if currentValue == "" {
-			currentValue = choices[0].GetValue()
-		}
-		out = append(out, &corev1.SessionConfigOption{
-			Id:           "model",
-			Name:         "模型",
-			Category:     "model",
-			Kind:         "select",
-			CurrentValue: currentValue,
-			Choices:      choices,
-		})
-	}
-
-	if thinkingLevel != "" || len(thinkingLevels) > 0 {
-		if len(thinkingLevels) == 0 {
-			thinkingLevels = []string{"off", "minimal", "low", "medium", "high"}
-		}
-		effortChoices := make([]*corev1.SessionConfigChoice, 0, len(thinkingLevels))
-		seen := make(map[string]struct{}, len(thinkingLevels))
-		for _, lvl := range thinkingLevels {
-			trimmed := strings.TrimSpace(lvl)
-			if trimmed == "" {
-				continue
-			}
-			if _, ok := seen[trimmed]; ok {
-				continue
-			}
-			seen[trimmed] = struct{}{}
-			effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
-				Value: trimmed,
-				Label: strings.ToUpper(trimmed[:1]) + trimmed[1:],
-			})
-		}
-		if thinkingLevel != "" {
-			if _, ok := seen[thinkingLevel]; !ok {
-				effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
-					Value: thinkingLevel,
-					Label: strings.ToUpper(thinkingLevel[:1]) + thinkingLevel[1:],
-				})
-			}
-		}
-		if len(effortChoices) > 0 {
-			if thinkingLevel == "" {
-				thinkingLevel = effortChoices[0].GetValue()
-			}
-			out = append(out, &corev1.SessionConfigOption{
-				Id:           "thought_level",
-				Name:         "思考深度",
-				Category:     "thought_level",
-				Kind:         "select",
-				CurrentValue: thinkingLevel,
-				Choices:      effortChoices,
-			})
-		}
-	}
-
-	return out
-}
-
-func parsePiAvailableModelChoices(raw json.RawMessage) []*corev1.SessionConfigChoice {
-	type piModelEntry struct {
-		Provider string `json:"provider"`
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-	}
-	var entries []piModelEntry
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		var wrapper struct {
-			Models          []piModelEntry `json:"models"`
-			AvailableModels []piModelEntry `json:"availableModels"`
-		}
-		if err2 := json.Unmarshal(raw, &wrapper); err2 == nil {
-			if len(wrapper.Models) > 0 {
-				entries = wrapper.Models
-			} else {
-				entries = wrapper.AvailableModels
-			}
-		}
-	}
-	if len(entries) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(entries))
-	choices := make([]*corev1.SessionConfigChoice, 0, len(entries))
-	for _, entry := range entries {
-		val := formatPiCompositeModel(entry.Provider, entry.ID)
-		if val == "" {
-			continue
-		}
-		if _, ok := seen[val]; ok {
-			continue
-		}
-		seen[val] = struct{}{}
-		label := strings.TrimSpace(entry.Name)
-		if label == "" {
-			label = strings.TrimSpace(entry.ID)
-		}
-		choices = append(choices, &corev1.SessionConfigChoice{
-			Value: val,
-			Label: label,
-			Group: strings.TrimSpace(entry.Provider),
-		})
-	}
-	return choices
-}
-
-func formatPiCompositeModel(provider, modelID string) string {
-	p := strings.TrimSpace(provider)
-	m := strings.TrimSpace(modelID)
-	if m == "" {
-		return ""
-	}
-	if p != "" && !strings.Contains(m, "/") {
-		return p + "/" + m
-	}
-	return m
 }

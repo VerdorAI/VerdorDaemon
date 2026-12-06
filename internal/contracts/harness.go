@@ -2,6 +2,9 @@ package contracts
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"google.golang.org/protobuf/proto"
@@ -22,6 +25,7 @@ const (
 	CanonicalEventTurnSettled          CanonicalEventKind = "turn_settled"           // 当前回合结束结算（成功、中断或失败）事件。
 	CanonicalEventSystemNotice         CanonicalEventKind = "system_notice"          // 来自执行引擎的系统级提示或警告通知事件。
 	CanonicalEventConfigOptionsUpdated CanonicalEventKind = "config_options_updated" // 会话动态配置项列表（如 model、thought_level、mode）更新事件。
+	CanonicalEventQueueUpdated         CanonicalEventKind = "queue_updated"          // 会话待发送队列（steer / follow_up）变更同步事件。
 )
 
 // OpenSessionOptions 在打开具体执行引擎会话时传递会话作用域参数与插件工具依赖。
@@ -75,6 +79,7 @@ type ApprovalDecision struct {
 	Kind             corev1.ApprovalDecisionKind // 裁决动作枚举（允许、拒绝等）
 	UpdatedInputJSON string                      // 允许且支持改写参数时替换的新工具输入 JSON
 	Reason           string                      // 用户附带的裁决说明或拒绝原因
+	SelectedValue    string                      // 非二元交互提示（select/input/editor）选中项或提交文本
 }
 
 // CanonicalEvent 是所有 [HarnessSession] 驱动发出的统一规范事件载荷，
@@ -93,10 +98,16 @@ type CanonicalEvent struct {
 	IsStderr          bool               // 标识当前工具流式增量是否来自标准错误输出
 	IsError           bool               // 标识工具调用是否以失败告终
 	DurationMs        int64              // 工具调用执行耗时（毫秒）
-	ApprovalID        string             // 触发审批时的审批记录 ID
-	ApprovalReason    string             // 触发人工审批的原因说明
-	SupportsRewrite   bool                   // 标识审批裁决是否支持改写工具参数
-	Usage             *UsageTotals           // 本次增量上报的计费 Token 与费用统计（仅用于累计记账，非上下文水位）
+	ApprovalID             string                        // 触发审批时的审批记录 ID
+	ApprovalReason         string                        // 触发人工审批的原因说明
+	SupportsRewrite        bool                          // 标识审批裁决是否支持改写工具参数
+	InteractionKind        string                        // 非二元交互形态（""/"approval" | "confirm" | "select" | "input" | "editor"）
+	InteractionOptions     []string                      // select 交互提示提供的候选项列表
+	InteractionPlaceholder string                        // input/editor 交互提示的占位文本
+	InteractionPrefill     string                        // input/editor 交互提示的预填文本
+	QueuedSteering         []string                      // 引擎当前挂起的引导消息队列（用于 queue_updated）
+	QueuedFollowUp         []string                      // 引擎当前挂起的追问消息队列（用于 queue_updated）
+	Usage                  *UsageTotals                  // 本次增量上报的计费 Token 与费用统计（仅用于累计记账，非上下文水位）
 	ContextWindow     *ContextWindowSnapshot // 当前单步或压缩校准后的真实上下文窗口占用快照（与累计用量解耦）
 	TurnStatus        corev1.TurnStatus      // 回合结算后的最终状态
 	ErrorMessage      string             // 回合失败或系统异常时的错误消息
@@ -167,6 +178,39 @@ type CompactableSession interface {
 	Compact(ctx context.Context, instructions string) (*ContextWindowSnapshot, error)
 }
 
+// SlashCommandsSession 为支持动态发现并执行引擎自有斜杠命令（如 Pi RPC `get_commands`）的 [HarnessSession] 提供可选扩展接口。
+type SlashCommandsSession interface {
+	// ListSlashCommands 查询当前引擎会话额外提供的斜杠命令与 Skill 快捷指令清单。
+	ListSlashCommands(ctx context.Context) ([]*corev1.SlashCommandInfo, error)
+
+	// ExecuteSlashCommand 将非 Verdor 内置斜杠命令透传至底层执行引擎处理；
+	// 当命令被引擎同步消费并产生直接输出时 handled 为 true；若已启动或排队新回合则 handled 为 false。
+	ExecuteSlashCommand(ctx context.Context, rawInput string) (handled bool, output string, err error)
+}
+
+// QueueControlSession 为支持运行中待发队列清空与文本回填（如 Pi RPC `clear_queue`）的 [HarnessSession] 提供可选扩展接口。
+type QueueControlSession interface {
+	// ClearQueue 清空底层引擎中等待发送的 steering 与 follow-up 消息队列，并返回被清空的原始文本。
+	ClearQueue(ctx context.Context) (steering []string, followUp []string, err error)
+}
+
+// ForkSessionResult 封装底层执行引擎完成会话分叉后的关联外部会话 ID、提示词预填文本与历史消息快照。
+type ForkSessionResult struct {
+	NewExternalSessionID string           // 分叉生成的新外部会话标识或会话文件路径
+	ForkedPrompt         string           // 被分叉节点对应的原用户输入文本，供前端预填编辑
+	CopiedMessages       []*StoredMessage // 分叉节点之前的会话历史消息切片，用于导入新建的顶层会话
+}
+
+// ForkableSession 为支持从历史消息节点原生分叉新会话（如 Pi RPC `get_fork_messages` / `fork` / `clone`）的
+// [HarnessSession] 提供可选扩展接口。
+type ForkableSession interface {
+	// ListForkPoints 列举当前会话历史中可作为分叉起点的用户消息锚点。
+	ListForkPoints(ctx context.Context) ([]*corev1.SessionForkPoint, error)
+
+	// ForkSession 基于指定 entryID 创建原生分支会话；当 entryID 为空时克隆当前分支末梢。
+	ForkSession(ctx context.Context, entryID string) (*ForkSessionResult, error)
+}
+
 // WarmupResult 表示建会前对指定执行引擎执行无副作用预热探测后取得的就绪状态与动态配置选项快照。
 type WarmupResult struct {
 	HarnessKind   corev1.HarnessKind            // 目标执行引擎类型
@@ -196,4 +240,21 @@ func CloneSessionConfigOptions(opts []*corev1.SessionConfigOption) []*corev1.Ses
 		out = append(out, proto.Clone(opt).(*corev1.SessionConfigOption))
 	}
 	return out
+}
+
+// ValidateJSONObject 校验 raw 必须可解析为非空且非 null 的 JSON 对象（`{...}`），
+// 用于审批参数改写与结构化配置输入的边界校验。
+func ValidateJSONObject(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' {
+		return fmt.Errorf("%w: value must be a JSON object", ErrInvalidArgument)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return fmt.Errorf("%w: invalid JSON object: %v", ErrInvalidArgument, err)
+	}
+	if obj == nil {
+		return fmt.Errorf("%w: value must be a non-null JSON object", ErrInvalidArgument)
+	}
+	return nil
 }

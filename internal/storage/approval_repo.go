@@ -49,17 +49,23 @@ func (s *SQLiteStore) RecordApproval(ctx context.Context, rec *contracts.Approva
 	if err != nil {
 		return err
 	}
+	interactionOptsJSON, err := marshalSyncTargets(rec.InteractionOptions)
+	if err != nil {
+		return fmt.Errorf("marshal interaction options: %w", err)
+	}
 
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO approvals (
 	approval_id, session_id, origin_session_id, scope_sync_targets_json, expands_parent_scope,
 	turn_id, tool_call_id, tool_name, input_json, reason,
-	supports_rewrite, status, decision, updated_input_json, decision_reason,
+	supports_rewrite, interaction_kind, interaction_options_json, interaction_placeholder, interaction_prefill,
+	status, decision, updated_input_json, decision_reason,
 	resolved_by_client_id, created_unix_ms, resolved_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ApprovalID, rec.SessionID, strings.TrimSpace(rec.OriginSessionID), syncTargetsJSON, expandsParentScope,
 		rec.TurnID, rec.ToolCallID, rec.ToolName, rec.InputJSON, rec.Reason,
-		supportsRewrite, status, int32(rec.Decision), rec.UpdatedInputJSON, rec.DecisionReason,
+		supportsRewrite, strings.TrimSpace(rec.InteractionKind), interactionOptsJSON, rec.InteractionPlaceholder, rec.InteractionPrefill,
+		status, int32(rec.Decision), rec.UpdatedInputJSON, rec.DecisionReason,
 		rec.ResolvedByClientID, created, rec.ResolvedUnixMs,
 	)
 	if err != nil {
@@ -254,7 +260,8 @@ func (s *SQLiteStore) ListPendingApprovals(ctx context.Context, sessionID string
 const selectApprovalColumns = `SELECT
 	approval_id, session_id, origin_session_id, scope_sync_targets_json, expands_parent_scope,
 	turn_id, tool_call_id, tool_name, input_json, reason,
-	supports_rewrite, status, decision, updated_input_json, decision_reason,
+	supports_rewrite, interaction_kind, interaction_options_json, interaction_placeholder, interaction_prefill,
+	status, decision, updated_input_json, decision_reason,
 	resolved_by_client_id, created_unix_ms, resolved_unix_ms`
 
 func queryApprovalRow(ctx context.Context, q queryRower, approvalID string) (*contracts.ApprovalRecord, error) {
@@ -322,16 +329,18 @@ func queryPendingApprovals(ctx context.Context, q queryRower, sessionID string) 
 
 func scanApprovalRecord(s rowScanner) (*contracts.ApprovalRecord, error) {
 	var (
-		rec                contracts.ApprovalRecord
-		syncTargetsJSON    string
-		expandsParentScope int
-		supportsRewrite    int
-		decision           int32
+		rec                    contracts.ApprovalRecord
+		syncTargetsJSON        string
+		interactionOptionsJSON string
+		expandsParentScope     int
+		supportsRewrite        int
+		decision               int32
 	)
 	if err := s.Scan(
 		&rec.ApprovalID, &rec.SessionID, &rec.OriginSessionID, &syncTargetsJSON, &expandsParentScope,
 		&rec.TurnID, &rec.ToolCallID, &rec.ToolName, &rec.InputJSON, &rec.Reason,
-		&supportsRewrite, &rec.Status, &decision, &rec.UpdatedInputJSON, &rec.DecisionReason,
+		&supportsRewrite, &rec.InteractionKind, &interactionOptionsJSON, &rec.InteractionPlaceholder, &rec.InteractionPrefill,
+		&rec.Status, &decision, &rec.UpdatedInputJSON, &rec.DecisionReason,
 		&rec.ResolvedByClientID, &rec.CreatedUnixMs, &rec.ResolvedUnixMs,
 	); err != nil {
 		return nil, err
@@ -344,6 +353,11 @@ func scanApprovalRecord(s rowScanner) (*contracts.ApprovalRecord, error) {
 		return nil, err
 	}
 	rec.SyncProjectIDs = targets
+	interactionOpts, err := unmarshalSyncTargets(interactionOptionsJSON)
+	if err != nil {
+		return nil, fmt.Errorf("unmarshal interaction options: %w", err)
+	}
+	rec.InteractionOptions = interactionOpts
 	return &rec, nil
 }
 

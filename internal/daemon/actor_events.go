@@ -197,16 +197,20 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			reason = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), reason, nowMs)
 		}
 		rec := &contracts.ApprovalRecord{
-			ApprovalID:      approvalID,
-			SessionID:       a.sessionID,
-			TurnID:          turnID,
-			ToolCallID:      ev.ToolCallID,
-			ToolName:        ev.ToolName,
-			InputJSON:       inputJSON,
-			Reason:          reason,
-			SupportsRewrite: ev.SupportsRewrite,
-			Status:          "pending",
-			CreatedUnixMs:   nowMs,
+			ApprovalID:             approvalID,
+			SessionID:              a.sessionID,
+			TurnID:                 turnID,
+			ToolCallID:             ev.ToolCallID,
+			ToolName:               ev.ToolName,
+			InputJSON:              inputJSON,
+			Reason:                 reason,
+			SupportsRewrite:        ev.SupportsRewrite,
+			InteractionKind:        ev.InteractionKind,
+			InteractionOptions:     append([]string(nil), ev.InteractionOptions...),
+			InteractionPlaceholder: ev.InteractionPlaceholder,
+			InteractionPrefill:     ev.InteractionPrefill,
+			Status:                 "pending",
+			CreatedUnixMs:          nowMs,
 		}
 		_ = a.handleExternalApproval(ctx, rec)
 
@@ -371,6 +375,20 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 
 	case contracts.CanonicalEventConfigOptionsUpdated:
 		_, _, _ = a.persistConfigOptionsIfChanged(ctx, turnID, ev.ConfigOptions, "")
+
+	case contracts.CanonicalEventQueueUpdated:
+		frame := &corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			TimestampUnixMs: nowMs,
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_QueueUpdated{
+				QueueUpdated: &corev1.QueueUpdatedEvent{
+					Steering: append([]string(nil), ev.QueuedSteering...),
+					FollowUp: append([]string(nil), ev.QueuedFollowUp...),
+				},
+			},
+		}
+		_, _ = a.persistAndFanout(ctx, "queue_updated", frame, nil, nil)
 	}
 }
 

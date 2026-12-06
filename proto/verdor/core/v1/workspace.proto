@@ -142,6 +142,7 @@ message SlashCommandInfo {
   string usage = 3;
   bool available = 4;
   string unavailable_reason = 5;
+  string source = 6;
 }
 
 message ListCommandsRequest {

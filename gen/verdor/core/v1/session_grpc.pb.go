@@ -31,6 +31,8 @@ const (
 	SessionService_ListTagDefinitions_FullMethodName    = "/verdor.core.v1.SessionService/ListTagDefinitions"
 	SessionService_UpsertTagDefinition_FullMethodName   = "/verdor.core.v1.SessionService/UpsertTagDefinition"
 	SessionService_DeleteTagDefinition_FullMethodName   = "/verdor.core.v1.SessionService/DeleteTagDefinition"
+	SessionService_ListSessionForkPoints_FullMethodName = "/verdor.core.v1.SessionService/ListSessionForkPoints"
+	SessionService_ForkSession_FullMethodName           = "/verdor.core.v1.SessionService/ForkSession"
 )
 
 // SessionServiceClient is the client API for SessionService service.
@@ -56,6 +58,8 @@ type SessionServiceClient interface {
 	ListTagDefinitions(ctx context.Context, in *ListTagDefinitionsRequest, opts ...grpc.CallOption) (*ListTagDefinitionsResponse, error)
 	UpsertTagDefinition(ctx context.Context, in *UpsertTagDefinitionRequest, opts ...grpc.CallOption) (*UpsertTagDefinitionResponse, error)
 	DeleteTagDefinition(ctx context.Context, in *DeleteTagDefinitionRequest, opts ...grpc.CallOption) (*DeleteTagDefinitionResponse, error)
+	ListSessionForkPoints(ctx context.Context, in *ListSessionForkPointsRequest, opts ...grpc.CallOption) (*ListSessionForkPointsResponse, error)
+	ForkSession(ctx context.Context, in *ForkSessionRequest, opts ...grpc.CallOption) (*ForkSessionResponse, error)
 }
 
 type sessionServiceClient struct {
@@ -204,6 +208,26 @@ func (c *sessionServiceClient) DeleteTagDefinition(ctx context.Context, in *Dele
 	return out, nil
 }
 
+func (c *sessionServiceClient) ListSessionForkPoints(ctx context.Context, in *ListSessionForkPointsRequest, opts ...grpc.CallOption) (*ListSessionForkPointsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListSessionForkPointsResponse)
+	err := c.cc.Invoke(ctx, SessionService_ListSessionForkPoints_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) ForkSession(ctx context.Context, in *ForkSessionRequest, opts ...grpc.CallOption) (*ForkSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ForkSessionResponse)
+	err := c.cc.Invoke(ctx, SessionService_ForkSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SessionServiceServer is the server API for SessionService service.
 // All implementations must embed UnimplementedSessionServiceServer
 // for forward compatibility.
@@ -227,6 +251,8 @@ type SessionServiceServer interface {
 	ListTagDefinitions(context.Context, *ListTagDefinitionsRequest) (*ListTagDefinitionsResponse, error)
 	UpsertTagDefinition(context.Context, *UpsertTagDefinitionRequest) (*UpsertTagDefinitionResponse, error)
 	DeleteTagDefinition(context.Context, *DeleteTagDefinitionRequest) (*DeleteTagDefinitionResponse, error)
+	ListSessionForkPoints(context.Context, *ListSessionForkPointsRequest) (*ListSessionForkPointsResponse, error)
+	ForkSession(context.Context, *ForkSessionRequest) (*ForkSessionResponse, error)
 	mustEmbedUnimplementedSessionServiceServer()
 }
 
@@ -272,6 +298,12 @@ func (UnimplementedSessionServiceServer) UpsertTagDefinition(context.Context, *U
 }
 func (UnimplementedSessionServiceServer) DeleteTagDefinition(context.Context, *DeleteTagDefinitionRequest) (*DeleteTagDefinitionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteTagDefinition not implemented")
+}
+func (UnimplementedSessionServiceServer) ListSessionForkPoints(context.Context, *ListSessionForkPointsRequest) (*ListSessionForkPointsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListSessionForkPoints not implemented")
+}
+func (UnimplementedSessionServiceServer) ForkSession(context.Context, *ForkSessionRequest) (*ForkSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ForkSession not implemented")
 }
 func (UnimplementedSessionServiceServer) mustEmbedUnimplementedSessionServiceServer() {}
 func (UnimplementedSessionServiceServer) testEmbeddedByValue()                        {}
@@ -496,6 +528,42 @@ func _SessionService_DeleteTagDefinition_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SessionService_ListSessionForkPoints_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSessionForkPointsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).ListSessionForkPoints(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_ListSessionForkPoints_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).ListSessionForkPoints(ctx, req.(*ListSessionForkPointsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_ForkSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ForkSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).ForkSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_ForkSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).ForkSession(ctx, req.(*ForkSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SessionService_ServiceDesc is the grpc.ServiceDesc for SessionService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -542,6 +610,14 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteTagDefinition",
 			Handler:    _SessionService_DeleteTagDefinition_Handler,
+		},
+		{
+			MethodName: "ListSessionForkPoints",
+			Handler:    _SessionService_ListSessionForkPoints_Handler,
+		},
+		{
+			MethodName: "ForkSession",
+			Handler:    _SessionService_ForkSession_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

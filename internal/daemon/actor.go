@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,6 +103,7 @@ type SessionActor struct {
 	liveFrameCh           chan *corev1.SessionServerFrame   // 实时镜像帧直推通道（用于父会话活流接收直属子审批事件，不修改父 LatestSeq）
 	attachCh              chan attachRequest                // 订阅附着请求通道
 	detachCh              chan detachRequest                // 订阅注销通知通道
+	forkCh                chan forkSessionRequest           // 串行执行原生会话分叉检查与切换的通道
 	harnessEvents         chan harnessEventEnvelope         // 桥接自 Harness 的带代次规范事件通道
 	stopCh                chan struct{}                     // 触发 Actor 主循环退出的停止信号
 	doneCh                chan struct{}                     // Actor 主循环彻底退出后的完成信号
@@ -131,6 +133,17 @@ type externalApprovalRequest struct {
 	ctx    context.Context
 	rec    *contracts.ApprovalRecord
 	respCh chan error
+}
+
+type forkSessionResult struct {
+	res *contracts.ForkSessionResult
+	err error
+}
+
+type forkSessionRequest struct {
+	ctx     context.Context
+	entryID string
+	respCh  chan forkSessionResult
 }
 
 type externalApprovalResolvedReq struct {
@@ -211,6 +224,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		liveFrameCh:                   make(chan *corev1.SessionServerFrame, 64),
 		attachCh:                      make(chan attachRequest, 32),
 		detachCh:                      make(chan detachRequest, 32),
+		forkCh:                        make(chan forkSessionRequest, 4),
 		harnessEvents:                 make(chan harnessEventEnvelope, 256),
 		stopCh:                        make(chan struct{}),
 		doneCh:                        make(chan struct{}),
@@ -234,6 +248,77 @@ func (a *SessionActor) currentHarness() contracts.HarnessSession {
 	h := a.harness
 	a.metaMu.RUnlock()
 	return h
+}
+
+// ListHarnessSlashCommands 查询活跃执行引擎额外注册的动态斜杠命令列表；引擎不支持或失败时安全返回空切片。
+func (a *SessionActor) ListHarnessSlashCommands(ctx context.Context) []*corev1.SlashCommandInfo {
+	h := a.currentHarness()
+	slashSess, ok := h.(contracts.SlashCommandsSession)
+	if !ok || slashSess == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmds, err := slashSess.ListSlashCommands(qCtx)
+	if err != nil {
+		return nil
+	}
+	return cmds
+}
+
+// ListForkPoints 查询当前会话在底层执行引擎中可分叉的历史消息锚点列表。
+func (a *SessionActor) ListForkPoints(ctx context.Context) ([]*corev1.SessionForkPoint, error) {
+	h := a.currentHarness()
+	forkable, ok := h.(contracts.ForkableSession)
+	if !ok || forkable == nil {
+		return nil, fmt.Errorf("%w: active harness does not support session fork", contracts.ErrUnsupported)
+	}
+	return forkable.ListForkPoints(ctx)
+}
+
+// ForkSession 通过 Actor 主循环串行在指定历史锚点（为空时克隆当前分支末梢）派生原生分支，确保分叉期不会与活回合或会话开关并发交错。
+func (a *SessionActor) ForkSession(ctx context.Context, entryID string) (*contracts.ForkSessionResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if a.ActiveTurnID() != "" {
+		return nil, fmt.Errorf("%w: cannot fork session while a turn is running", contracts.ErrPreconditionFailed)
+	}
+	req := forkSessionRequest{
+		ctx:     ctx,
+		entryID: entryID,
+		respCh:  make(chan forkSessionResult, 1),
+	}
+	select {
+	case a.forkCh <- req:
+	case <-a.doneCh:
+		return nil, fmt.Errorf("%w: session actor closed", contracts.ErrPreconditionFailed)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case out := <-req.respCh:
+		return out.res, out.err
+	case <-a.doneCh:
+		return nil, fmt.Errorf("%w: session actor closed", contracts.ErrPreconditionFailed)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (a *SessionActor) handleForkSession(ctx context.Context, entryID string) (*contracts.ForkSessionResult, error) {
+	if a.session.ActiveTurnID != "" {
+		return nil, fmt.Errorf("%w: cannot fork session while a turn is running", contracts.ErrPreconditionFailed)
+	}
+	h := a.currentHarness()
+	forkable, ok := h.(contracts.ForkableSession)
+	if !ok || forkable == nil {
+		return nil, fmt.Errorf("%w: active harness does not support session fork", contracts.ErrUnsupported)
+	}
+	return forkable.ForkSession(ctx, entryID)
 }
 
 // Close 幂等地停止 Actor 主循环、释放所有活跃 WatchSession 订阅流，并关闭底层 HarnessSession。
@@ -479,10 +564,11 @@ func (a *SessionActor) DeliverSystemNotice(ctx context.Context, level, code, mes
 
 // ResolveHarnessApproval 将审批裁决直接下发给当前会话底层 Harness（用于父会话代裁决子会话 Harness 审批）。
 func (a *SessionActor) ResolveHarnessApproval(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) error {
-	if a.harness == nil {
+	h := a.currentHarness()
+	if h == nil {
 		return nil
 	}
-	return a.harness.ResolveApproval(ctx, approvalID, decision)
+	return h.ResolveApproval(ctx, approvalID, decision)
 }
 
 // QueueTopologyUpdate 向当前活跃会话排队一条轻量拓扑变更声明，供下一次 SubmitTurn 自动前置注入给底层 Harness，
@@ -506,7 +592,7 @@ func (a *SessionActor) QueueTopologyUpdate(summary string, latest *contracts.Pro
 
 	// 同步刷新运行中外部 Harness（如 ACP）的文件读写沙盒放行路径集合，确保卸载立即撤销权限、新挂载立即可读。
 	if latest != nil {
-		if updater, ok := a.harness.(interface{ UpdateSandboxAllowedPaths([]string) }); ok {
+		if updater, ok := a.currentHarness().(interface{ UpdateSandboxAllowedPaths([]string) }); ok {
 			updater.UpdateSandboxAllowedPaths(collectSandboxAllowedPaths(latest))
 		}
 	}
@@ -668,6 +754,9 @@ func (a *SessionActor) loop() {
 			req.respCh <- a.handleAttach(req)
 		case d := <-a.detachCh:
 			delete(a.subs, d.subID)
+		case req := <-a.forkCh:
+			res, err := a.handleForkSession(req.ctx, req.entryID)
+			req.respCh <- forkSessionResult{res: res, err: err}
 		}
 	}
 }

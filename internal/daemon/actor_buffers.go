@@ -25,10 +25,12 @@ const (
 // ==============================
 
 type cmdAckRecord struct {
-	seq                uint64 // 该命令初次执行分配到的单调序列号
-	turnID             string // 该命令关联的回合 ID
-	message            string // 确认响应中的描述信息
-	resolvedByClientID string // 审批裁决类命令记录的胜出客户端标识
+	seq                uint64   // 该命令初次执行分配到的单调序列号
+	turnID             string   // 该命令关联的回合 ID
+	message            string   // 确认响应中的描述信息
+	resolvedByClientID string   // 审批裁决类命令记录的胜出客户端标识
+	clearedSteering    []string // ClearQueue 清除并返还的引导队列原文
+	clearedFollowUp    []string // ClearQueue 清除并返还的追问队列原文
 }
 
 // idempotencyTable 是定长 FIFO 淘汰的幂等命令确认缓存表，保留最近 N 个 client_cmd_id 映射。

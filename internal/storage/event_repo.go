@@ -541,6 +541,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			setClauses = append(setClauses, "config_options_json = ?")
 			args = append(args, configOptsJSON)
 		}
+		if statusUpdate.ModelProvider != nil {
+			setClauses = append(setClauses, "model_provider = ?")
+			args = append(args, *statusUpdate.ModelProvider)
+		}
 		if statusUpdate.ModelID != nil {
 			setClauses = append(setClauses, "model_id = ?")
 			args = append(args, *statusUpdate.ModelID)

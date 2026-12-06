@@ -254,9 +254,8 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		instruction.Source = corev1.InstructionSource_INSTRUCTION_SOURCE_NONE
 	}
 
-	modelProvider := req.GetModelProvider()
-	modelID := req.GetModelId()
-	if (modelProvider == "" || modelID == "") && p.config != nil {
+	modelProvider, modelID := normalizeSessionModelPair(harnessKind, req.GetModelProvider(), req.GetModelId())
+	if harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO && (modelProvider == "" || modelID == "") && p.config != nil {
 		if settings, err := p.config.Settings(ctx); err == nil && settings != nil {
 			if modelProvider == "" {
 				modelProvider = settings.DefaultProvider
@@ -265,6 +264,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 				modelID = settings.DefaultModel
 			}
 		}
+		modelProvider, modelID = normalizeSessionModelPair(harnessKind, modelProvider, modelID)
 	}
 
 	title := strings.TrimSpace(req.GetTitle())
@@ -440,6 +440,14 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		extSessionID = hSess.ExternalSessionID()
 		if cfgSess, ok := hSess.(contracts.ConfigOptionsSession); ok {
 			configOpts = cfgSess.ConfigOptions()
+		}
+		if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
+			if modelVal := extractModelIDFromConfigOptions(configOpts); modelVal != "" {
+				if cfgProvider, cfgModelID := normalizeSessionModelPair(harnessKind, "", modelVal); cfgProvider != "" && cfgModelID != "" {
+					modelProvider = cfgProvider
+					modelID = cfgModelID
+				}
+			}
 		}
 
 		elapsed := uint64(time.Since(launchStart).Milliseconds())
@@ -1031,7 +1039,7 @@ func (p *DaemonCorePool) SendSessionCommand(ctx context.Context, req *corev1.Sen
 	return actor.SendCommand(ctx, req, ExtractClientIdentity(ctx))
 }
 
-// ListCommandsForSession 返回按目标会话 [corev1.HarnessCapabilities] 过滤后的内置斜杠命令列表。
+// ListCommandsForSession 返回按目标会话 [corev1.HarnessCapabilities] 与活跃执行引擎动态指令合并后的斜杠命令列表。
 //
 // 当 sessionID 为空时，按默认开启检查点撤销能力返回全量内置命令说明；
 // 会话不存在时返回 [codes.NotFound]。
@@ -1039,20 +1047,202 @@ func (p *DaemonCorePool) ListCommandsForSession(ctx context.Context, sessionID s
 	if sessionID == "" {
 		return ListSlashCommandsForCapabilities(&corev1.HarnessCapabilities{SupportsCheckpointUndo: true}), nil
 	}
-	if p.store != nil {
+
+	var caps *corev1.HarnessCapabilities
+	p.mu.RLock()
+	actor := p.actors[sessionID]
+	p.mu.RUnlock()
+	if actor != nil {
+		caps = actor.capabilities()
+	} else if p.store != nil {
 		rec, err := p.store.GetSession(ctx, sessionID)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return ListSlashCommandsForCapabilities(rec.HarnessCapabilities), nil
-	}
-	p.mu.RLock()
-	actor := p.actors[sessionID]
-	p.mu.RUnlock()
-	if actor == nil {
+		caps = rec.HarnessCapabilities
+	} else {
 		return nil, status.Errorf(codes.NotFound, "session %q not found", sessionID)
 	}
-	return ListSlashCommandsForCapabilities(actor.capabilities()), nil
+
+	builtIns := ListSlashCommandsForCapabilities(caps)
+	merged := make([]*corev1.SlashCommandInfo, 0, len(builtIns)+16)
+	seen := make(map[string]struct{}, len(builtIns)+16)
+	appendCmd := func(c *corev1.SlashCommandInfo) {
+		if c == nil {
+			return
+		}
+		key := strings.ToLower(strings.TrimSpace(c.GetName()))
+		if key == "" {
+			return
+		}
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, &corev1.SlashCommandInfo{
+			Name:              c.GetName(),
+			Description:       c.GetDescription(),
+			Usage:             c.GetUsage(),
+			Available:         c.GetAvailable(),
+			UnavailableReason: c.GetUnavailableReason(),
+			Source:            c.GetSource(),
+		})
+	}
+
+	for _, c := range builtIns {
+		appendCmd(c)
+	}
+	appendCmd(&corev1.SlashCommandInfo{
+		Name:        "/compact",
+		Description: "Compress context window to free capacity",
+		Usage:       "/compact [instructions]",
+		Available:   true,
+		Source:      "verdor",
+	})
+	if actor != nil {
+		for _, c := range actor.ListHarnessSlashCommands(ctx) {
+			appendCmd(c)
+		}
+	}
+	return merged, nil
+}
+
+// ListSessionForkPoints 查询指定会话当前在底层执行引擎中可分叉的历史消息锚点列表。
+func (p *DaemonCorePool) ListSessionForkPoints(ctx context.Context, req *corev1.ListSessionForkPointsRequest) (*corev1.ListSessionForkPointsResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	actor, err := p.getOrRestoreActor(ctx, strings.TrimSpace(req.GetSessionId()))
+	if err != nil {
+		return nil, err
+	}
+	points, err := actor.ListForkPoints(ctx)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.ListSessionForkPointsResponse{Points: points}, nil
+}
+
+// ForkSession 从指定历史消息锚点（为空时克隆当前分支末梢）创建平行顶层分叉会话，
+// 复制源会话上下文元数据、分支消息与语义标签，并保持源会话活跃状态不受影响。
+func (p *DaemonCorePool) ForkSession(ctx context.Context, req *corev1.ForkSessionRequest) (*corev1.ForkSessionResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	if p.store == nil {
+		return nil, status.Error(codes.FailedPrecondition, "session store unavailable for fork")
+	}
+	sourceID := strings.TrimSpace(req.GetSessionId())
+	sourceRec, err := p.store.GetSession(ctx, sourceID)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	actor, err := p.getOrRestoreActor(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	if actor.ActiveTurnID() != "" {
+		return nil, status.Error(codes.FailedPrecondition, "cannot fork session while a turn is running")
+	}
+
+	forkRes, err := actor.ForkSession(ctx, req.GetEntryId())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	title := strings.TrimSpace(req.GetTitle())
+	if title == "" {
+		baseTitle := strings.TrimSpace(sourceRec.Title)
+		if baseTitle == "" {
+			title = "分叉对话"
+		} else {
+			title = baseTitle + " (分叉)"
+		}
+	}
+
+	newSessionID := "sess_" + uuid.NewString()
+	nowMs := currentUnixMs()
+	newRec := &contracts.SessionRecord{
+		SessionID:           newSessionID,
+		ProjectID:           sourceRec.ProjectID,
+		ParentSessionID:     "",
+		ForkedFromSessionID: sourceID,
+		SubSessionDepth:     0,
+		Title:               title,
+		WorkspaceRoot:       sourceRec.WorkspaceRoot,
+		EffectiveCWD:        sourceRec.EffectiveCWD,
+		WorktreePath:        sourceRec.WorktreePath,
+		WorktreeBranch:      sourceRec.WorktreeBranch,
+		HarnessKind:         sourceRec.HarnessKind,
+		HarnessCapabilities: sourceRec.HarnessCapabilities,
+		ConfigOptions:       contracts.CloneSessionConfigOptions(sourceRec.ConfigOptions),
+		ExternalSessionID:   forkRes.NewExternalSessionID,
+		Instruction:         sourceRec.Instruction,
+		ModelProvider:       sourceRec.ModelProvider,
+		ModelID:             sourceRec.ModelID,
+		TurnStatus:          corev1.TurnStatus_TURN_STATUS_UNSPECIFIED,
+		CreatedUnixMs:       nowMs,
+		UpdatedUnixMs:       nowMs,
+	}
+
+	if err := p.store.CreateSession(ctx, newRec); err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	if len(sourceRec.Tags) > 0 {
+		tagIDs := make([]string, 0, len(sourceRec.Tags))
+		for _, tb := range sourceRec.Tags {
+			if tb != nil && strings.TrimSpace(tb.GetTagId()) != "" {
+				tagIDs = append(tagIDs, tb.GetTagId())
+			}
+		}
+		if len(tagIDs) > 0 {
+			if _, _, _, tErr := p.store.ReplaceUserSessionTags(ctx, newSessionID, tagIDs); tErr == nil {
+				if refreshed, gErr := p.store.GetSession(ctx, newSessionID); gErr == nil && refreshed != nil {
+					newRec.Tags = contracts.CloneSessionTagBindings(refreshed.Tags)
+				}
+			}
+		}
+	}
+
+	var latestSeq uint64
+	for _, msg := range forkRes.CopiedMessages {
+		if msg == nil {
+			continue
+		}
+		cp := *msg
+		cp.MessageID = "msg_" + uuid.NewString()
+		cp.SessionID = newSessionID
+		if cp.CreatedUnixMs == 0 {
+			cp.CreatedUnixMs = nowMs
+		}
+		if seq, aErr := p.store.AppendEventTx(ctx, newSessionID, nil, &cp, nil); aErr == nil {
+			latestSeq = seq
+		}
+	}
+	if latestSeq > 0 {
+		newRec.LatestSeq = latestSeq
+		newRec.LastReadSeq = latestSeq
+		_ = p.store.UpdateSessionBasicMetadata(ctx, newSessionID, contracts.SessionBasicMetadataUpdate{
+			LastReadSeq: &latestSeq,
+		})
+	}
+
+	summary := p.buildSessionSummary(ctx, newRec, nil)
+	if p.noticeBus != nil {
+		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+			SessionId:  newSessionID,
+			Action:     "created",
+			Title:      title,
+			TurnStatus: newRec.TurnStatus,
+			LatestSeq:  newRec.LatestSeq,
+		})
+	}
+	return &corev1.ForkSessionResponse{
+		Session:          summary,
+		ForkedPromptText: forkRes.ForkedPrompt,
+	}, nil
 }
 
 // ResolveSessionSkillContext 根据 sessionID 解析该会话关联的虚拟项目 ID、工作区根目录与投影目录路径。
@@ -2283,4 +2473,41 @@ func (p *DaemonCorePool) cancelAllSessionPendingApprovals(ctx context.Context, s
 		}
 	}
 	p.approvals.ClearSession(sessionID)
+}
+
+// ==============================
+// 私有模型标识归一化辅助
+// ==============================
+
+// normalizeSessionModelPair 剥离模型 ID 中的重复 provider/ 前缀；
+// 针对 Pi 运行时，当 provider 为空且模型 ID 呈 provider/modelId 复合形态时同步拆出供应方。
+func normalizeSessionModelPair(harnessKind corev1.HarnessKind, modelProvider, modelID string) (string, string) {
+	p := strings.TrimSpace(modelProvider)
+	m := strings.TrimSpace(modelID)
+	if m == "" {
+		return p, ""
+	}
+	if p == "" && harnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
+		if left, right, ok := strings.Cut(m, "/"); ok {
+			l := strings.TrimSpace(left)
+			r := strings.TrimSpace(right)
+			if l != "" && r != "" {
+				p = l
+				m = r
+			}
+		}
+	}
+	for p != "" {
+		left, right, ok := strings.Cut(m, "/")
+		if !ok {
+			break
+		}
+		l := strings.TrimSpace(left)
+		r := strings.TrimSpace(right)
+		if !strings.EqualFold(l, p) || r == "" {
+			break
+		}
+		m = r
+	}
+	return p, m
 }

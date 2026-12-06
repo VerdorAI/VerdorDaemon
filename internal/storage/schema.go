@@ -270,6 +270,28 @@ CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
 			return nil
 		},
 	},
+	{
+		version: 7,
+		name:    "pi_fork_and_structured_approvals",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			if err := ensureTableColumn(ctx, tx, "sessions", "forked_from_session_id", `ALTER TABLE sessions ADD COLUMN forked_from_session_id TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "approvals", "interaction_kind", `ALTER TABLE approvals ADD COLUMN interaction_kind TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "approvals", "interaction_options_json", `ALTER TABLE approvals ADD COLUMN interaction_options_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "approvals", "interaction_placeholder", `ALTER TABLE approvals ADD COLUMN interaction_placeholder TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "approvals", "interaction_prefill", `ALTER TABLE approvals ADD COLUMN interaction_prefill TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================

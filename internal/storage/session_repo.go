@@ -59,7 +59,7 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO sessions (
-	session_id, project_id, parent_session_id, subsession_depth, subsession_state, spawn_purpose,
+	session_id, project_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, harness_capabilities_json, config_options_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
@@ -67,8 +67,8 @@ INSERT INTO sessions (
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
 	last_read_seq, pinned,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), strings.TrimSpace(rec.ForkedFromSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
 		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
 		int32(rec.HarnessKind), capsJSON, configOptsJSON, rec.ExternalSessionID,
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
@@ -511,7 +511,7 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error
 // ==============================
 
 const selectSessionColumns = `SELECT
-	session_id, project_id, parent_session_id, subsession_depth, subsession_state, spawn_purpose,
+	session_id, project_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, harness_capabilities_json, config_options_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
@@ -522,16 +522,19 @@ const selectSessionColumns = `SELECT
 
 // capabilitiesJSON 定义持久化在 sessions.harness_capabilities_json 列中的扁平 JSON 架构。
 type capabilitiesJSON struct {
-	SupportsSteer           bool `json:"supports_steer"`            // 支持运行中引导指令
-	SupportsFollowUp        bool `json:"supports_follow_up"`        // 支持回合追问排队
-	SupportsApprovalRewrite bool `json:"supports_approval_rewrite"` // 支持审批时改写工具输入参数
-	SupportsCheckpointUndo  bool `json:"supports_checkpoint_undo"`  // 支持检查点回退撤销
-	UsesCoreModelCatalog    bool `json:"uses_core_model_catalog"`   // 使用核心模型目录配置
-	SupportsSessionResume   bool `json:"supports_session_resume"`   // 支持按外部会话 ID 恢复续接
-	SupportsStreaming       bool `json:"supports_streaming"`        // 支持增量流式输出
-	SupportsToolApproval    bool `json:"supports_tool_approval"`    // 支持人工介入工具调用审批
-	SupportsSkillIsolation  bool `json:"supports_skill_isolation"`  // 支持隔离外部引擎自带全局 Skill
-	SupportsMcpOverride     bool `json:"supports_mcp_override"`     // 支持通过 ACP McpServers 接管 MCP
+	SupportsSteer              bool `json:"supports_steer"`                // 支持运行中引导指令
+	SupportsFollowUp           bool `json:"supports_follow_up"`            // 支持回合追问排队
+	SupportsApprovalRewrite    bool `json:"supports_approval_rewrite"`     // 支持审批时改写工具输入参数
+	SupportsCheckpointUndo     bool `json:"supports_checkpoint_undo"`      // 支持检查点回退撤销
+	UsesCoreModelCatalog       bool `json:"uses_core_model_catalog"`       // 使用核心模型目录配置
+	SupportsSessionResume      bool `json:"supports_session_resume"`       // 支持按外部会话 ID 恢复续接
+	SupportsStreaming          bool `json:"supports_streaming"`            // 支持增量流式输出
+	SupportsToolApproval       bool `json:"supports_tool_approval"`        // 支持人工介入工具调用审批
+	SupportsSkillIsolation     bool `json:"supports_skill_isolation"`      // 支持隔离外部引擎自带全局 Skill
+	SupportsMcpOverride        bool `json:"supports_mcp_override"`         // 支持通过 ACP McpServers 接管 MCP
+	SupportsSessionFork        bool `json:"supports_session_fork"`         // 支持从历史消息节点分叉新会话
+	SupportsQueueControl       bool `json:"supports_queue_control"`        // 支持运行时待发队列清空与同步
+	SupportsStructuredUIPrompt bool `json:"supports_structured_ui_prompt"` // 支持非二元结构化交互提示
 }
 
 func querySessionRow(ctx context.Context, q queryRower, sessionID string) (*contracts.SessionRecord, error) {
@@ -567,7 +570,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		pinnedInt       int64
 	)
 	err := s.Scan(
-		&rec.SessionID, &rec.ProjectID, &rec.ParentSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
+		&rec.SessionID, &rec.ProjectID, &rec.ParentSessionID, &rec.ForkedFromSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
 		&rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
 		&harnessKind, &capsJSON, &configOptsJSON, &rec.ExternalSessionID,
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
@@ -615,16 +618,19 @@ func marshalCapabilities(caps *corev1.HarnessCapabilities) (string, error) {
 		return "{}", nil
 	}
 	raw, err := json.Marshal(capabilitiesJSON{
-		SupportsSteer:           caps.GetSupportsSteer(),
-		SupportsFollowUp:        caps.GetSupportsFollowUp(),
-		SupportsApprovalRewrite: caps.GetSupportsApprovalRewrite(),
-		SupportsCheckpointUndo:  caps.GetSupportsCheckpointUndo(),
-		UsesCoreModelCatalog:    caps.GetUsesCoreModelCatalog(),
-		SupportsSessionResume:   caps.GetSupportsSessionResume(),
-		SupportsStreaming:       caps.GetSupportsStreaming(),
-		SupportsToolApproval:    caps.GetSupportsToolApproval(),
-		SupportsSkillIsolation:  caps.GetSupportsSkillIsolation(),
-		SupportsMcpOverride:     caps.GetSupportsMcpOverride(),
+		SupportsSteer:              caps.GetSupportsSteer(),
+		SupportsFollowUp:           caps.GetSupportsFollowUp(),
+		SupportsApprovalRewrite:    caps.GetSupportsApprovalRewrite(),
+		SupportsCheckpointUndo:     caps.GetSupportsCheckpointUndo(),
+		UsesCoreModelCatalog:       caps.GetUsesCoreModelCatalog(),
+		SupportsSessionResume:      caps.GetSupportsSessionResume(),
+		SupportsStreaming:          caps.GetSupportsStreaming(),
+		SupportsToolApproval:       caps.GetSupportsToolApproval(),
+		SupportsSkillIsolation:     caps.GetSupportsSkillIsolation(),
+		SupportsMcpOverride:        caps.GetSupportsMcpOverride(),
+		SupportsSessionFork:        caps.GetSupportsSessionFork(),
+		SupportsQueueControl:       caps.GetSupportsQueueControl(),
+		SupportsStructuredUIPrompt: caps.GetSupportsStructuredUiPrompt(),
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal harness capabilities: %w", err)
@@ -642,16 +648,19 @@ func unmarshalCapabilities(raw string) (*corev1.HarnessCapabilities, error) {
 		return nil, fmt.Errorf("unmarshal harness capabilities: %w", err)
 	}
 	return &corev1.HarnessCapabilities{
-		SupportsSteer:           c.SupportsSteer,
-		SupportsFollowUp:        c.SupportsFollowUp,
-		SupportsApprovalRewrite: c.SupportsApprovalRewrite,
-		SupportsCheckpointUndo:  c.SupportsCheckpointUndo,
-		UsesCoreModelCatalog:    c.UsesCoreModelCatalog,
-		SupportsSessionResume:   c.SupportsSessionResume,
-		SupportsStreaming:       c.SupportsStreaming,
-		SupportsToolApproval:    c.SupportsToolApproval,
-		SupportsSkillIsolation:  c.SupportsSkillIsolation,
-		SupportsMcpOverride:     c.SupportsMcpOverride,
+		SupportsSteer:              c.SupportsSteer,
+		SupportsFollowUp:           c.SupportsFollowUp,
+		SupportsApprovalRewrite:    c.SupportsApprovalRewrite,
+		SupportsCheckpointUndo:     c.SupportsCheckpointUndo,
+		UsesCoreModelCatalog:       c.UsesCoreModelCatalog,
+		SupportsSessionResume:      c.SupportsSessionResume,
+		SupportsStreaming:          c.SupportsStreaming,
+		SupportsToolApproval:       c.SupportsToolApproval,
+		SupportsSkillIsolation:     c.SupportsSkillIsolation,
+		SupportsMcpOverride:        c.SupportsMcpOverride,
+		SupportsSessionFork:        c.SupportsSessionFork,
+		SupportsQueueControl:       c.SupportsQueueControl,
+		SupportsStructuredUiPrompt: c.SupportsStructuredUIPrompt,
 	}, nil
 }
 

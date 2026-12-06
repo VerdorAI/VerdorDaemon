@@ -20,11 +20,17 @@ type piRPCImage struct {
 
 type piRPCRequest struct {
 	ID                 string       `json:"id,omitempty"`                 // 客户端生成的命令关联 ID
-	Type               string       `json:"type"`                         // RPC 命令类型（如 get_state、get_available_models、compact、prompt、steer、follow_up、abort、set_model）
+	Type               string       `json:"type"`                         // RPC 命令类型（如 get_state、get_available_models、compact、prompt、steer、follow_up、abort、set_model 等）
 	Message            string       `json:"message,omitempty"`            // prompt、steer 或 follow_up 的消息文本
 	Images             []piRPCImage `json:"images,omitempty"`             // 随 prompt 附带的多模态图像列表
 	Provider           string       `json:"provider,omitempty"`           // set_model 目标模型提供商 ID
 	ModelID            string       `json:"modelId,omitempty"`            // set_model 目标模型 ID
+	Level              string       `json:"level,omitempty"`              // set_thinking_level 目标思考深度
+	Mode               string       `json:"mode,omitempty"`               // set_steering_mode / set_follow_up_mode 目标队列投递策略
+	Enabled            *bool        `json:"enabled,omitempty"`            // set_auto_compaction 启用开关
+	EntryID            string       `json:"entryId,omitempty"`            // fork 目标历史条目 ID
+	SessionPath        string       `json:"sessionPath,omitempty"`        // switch_session 目标会话文件路径
+	StreamingBehavior  string       `json:"streamingBehavior,omitempty"`  // prompt 在运行中提交时的排队行为（steer / followUp）
 	CustomInstructions string       `json:"customInstructions,omitempty"` // compact 压缩附加指令
 }
 
@@ -40,7 +46,7 @@ type piRPCResponse struct {
 type piExtensionUIResponse struct {
 	Type      string `json:"type"`                // 固定为 "extension_ui_response"
 	ID        string `json:"id"`                  // 对应的 extension_ui_request 请求 ID
-	Value     string `json:"value,omitempty"`     // select、input 或 editor 对话框选中或输入的值
+	Value     string `json:"value,omitempty"`     // select、input、editor 或桥接审批回执 JSON 值
 	Confirmed *bool  `json:"confirmed,omitempty"` // confirm 确认对话框的用户授权结果
 	Cancelled bool   `json:"cancelled,omitempty"` // 用户取消或拒绝交互对话框时为 true
 }
@@ -105,11 +111,11 @@ func (u *piUsage) toContracts() contracts.UsageTotals {
 }
 
 type piAssistantMessageEvent struct {
-	Type         string          `json:"type"`         // 助手流式子事件类型（text_delta、thinking_delta、error 等）
+	Type         string          `json:"type"`         // 助手流式子事件类型（text_delta、thinking_delta、toolcall_start、text_end、thinking_end、error 等）
 	ContentIndex int             `json:"contentIndex"` // 当前内容块索引，用于构造确定性 ItemID
 	Delta        string          `json:"delta"`        // 增量片段内容
 	Content      string          `json:"content"`      // 完整内容字段
-	ID           string          `json:"id"`           // 关联条目 ID
+	ID           string          `json:"id"`           // 关联条目或 toolcall_start 标识
 	ToolName     string          `json:"toolName"`     // 相关工具名称
 	Reason       string          `json:"reason"`       // 终止或出错原因标识（如 aborted）
 	Error        json.RawMessage `json:"error"`        // 错误详情字符串或 JSON 对象
@@ -140,25 +146,157 @@ type piEventEnvelope struct {
 	Delta                 string                   `json:"delta,omitempty"`                 // 工具或 bash 增量输出文本
 	IsError               bool                     `json:"isError,omitempty"`               // 标识工具执行结果是否为错误
 	DurationMs            int64                    `json:"durationMs,omitempty"`            // 工具执行耗时（毫秒）
-	Aborted               bool                     `json:"aborted,omitempty"`               // 标识 agent_settled 是否由中止引发
+	Aborted               bool                     `json:"aborted,omitempty"`               // 标识 agent_settled 或 compaction_end 是否由中止引发
 	WillRetry             bool                     `json:"willRetry,omitempty"`             // 标识 agent_end 后是否会进入自动重试
-	Method                string                   `json:"method,omitempty"`                // extension_ui_request 的交互方法（如 confirm、select、notify）
-	Title                 string                   `json:"title,omitempty"`                 // 交互对话框标题
+	Method                string                   `json:"method,omitempty"`                // extension_ui_request 的交互方法（如 confirm、select、notify、setStatus）
+	Title                 string                   `json:"title,omitempty"`                 // 交互对话框标题（或 __VERDOR_APPROVAL_V1__: 审批编码载荷）
 	Options               []string                 `json:"options,omitempty"`               // select 交互对话选项列表
 	Placeholder           string                   `json:"placeholder,omitempty"`           // input/editor 对话框占位提示文本
 	Prefill               string                   `json:"prefill,omitempty"`               // input/editor 对话框默认预填文本
 	Timeout               int64                    `json:"timeout,omitempty"`               // 交互对话框超时时间
 	NotifyType            string                   `json:"notifyType,omitempty"`            // notify 通知严重程度级别
+	StatusKey             string                   `json:"statusKey,omitempty"`             // setStatus 键名（含 verdor-bridge-ready / verdor-bridge-state）
+	StatusText            string                   `json:"statusText,omitempty"`            // setStatus 状态文本载荷
 	ExtensionPath         string                   `json:"extensionPath,omitempty"`         // 触发错误的扩展文件路径
 	Event                 string                   `json:"event,omitempty"`                 // 触发扩展错误的事件钩子名称
 	FinalError            string                   `json:"finalError,omitempty"`            // auto_retry_end 失败后的终态错误描述
 	ErrorMessage          string                   `json:"errorMessage,omitempty"`          // compaction_end 或重试过程的错误信息
 	Reason                string                   `json:"reason,omitempty"`                // compaction_start 触发原因
+	Level                 string                   `json:"level,omitempty"`                 // thinking_level_changed 新思考深度
+	Steering              []string                 `json:"steering,omitempty"`              // queue_update 当前挂起引导队列
+	FollowUp              []string                 `json:"followUp,omitempty"`              // queue_update 当前挂起追问队列
+	Name                  string                   `json:"name,omitempty"`                  // session_info_changed 新会话名称
+	Attempt               int                      `json:"attempt,omitempty"`               // 重试次数
+	MaxAttempts           int                      `json:"maxAttempts,omitempty"`           // 最大重试次数
+	DelayMs               int64                    `json:"delayMs,omitempty"`               // 重试等待毫秒数
+	Source                string                   `json:"source,omitempty"`                // summarization_retry 来源类型
+}
+
+type piModelEntry struct {
+	Provider      string `json:"provider"`      // 模型提供商 ID
+	ID            string `json:"id"`            // 模型 ID
+	Name          string `json:"name"`          // 展示名称
+	Reasoning     bool   `json:"reasoning"`     // 是否支持思考链
+	ContextWindow uint64 `json:"contextWindow"` // 上下文窗口上限
+	MaxTokens     uint64 `json:"maxTokens"`     // 单轮最大输出 Token
+}
+
+type piStateResponseData struct {
+	SessionID             string        `json:"sessionId"`             // 外部会话 ID
+	SessionFile           string        `json:"sessionFile"`           // 外部会话 JSONL 文件路径
+	SessionName           string        `json:"sessionName"`           // 可选会话展示标题
+	Model                 *piModelEntry `json:"model"`                 // 当前激活模型定义
+	ThinkingLevel         string        `json:"thinkingLevel"`         // 当前思考深度
+	SteeringMode          string        `json:"steeringMode"`          // 当前 steering 队列模式（one-at-a-time / all）
+	FollowUpMode          string        `json:"followUpMode"`          // 当前 followUp 队列模式（one-at-a-time / all）
+	AutoCompactionEnabled *bool         `json:"autoCompactionEnabled"` // 是否启用自动上下文压缩
+}
+
+type piSessionStatsData struct {
+	ContextUsage *struct {
+		Tokens        *uint64  `json:"tokens"`
+		ContextWindow uint64   `json:"contextWindow"`
+		Percent       *float64 `json:"percent"`
+	} `json:"contextUsage"`
+}
+
+type piCommandEntry struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Source      string `json:"source"`
+}
+
+type piForkMessageEntry struct {
+	EntryID string `json:"entryId"`
+	Text    string `json:"text"`
+}
+
+type piTreeEntry struct {
+	ID        string `json:"id"`
+	ParentID  string `json:"parentId"`
+	Timestamp string `json:"timestamp"`
+	Type      string `json:"type"`
+}
+
+type piTreeNode struct {
+	Entry    piTreeEntry  `json:"entry"`
+	Children []piTreeNode `json:"children"`
+}
+
+const piBridgeApprovalPrefix = "__VERDOR_APPROVAL_V1__:"
+
+type piBridgeReadyPayload struct {
+	ProtocolVersion   int    `json:"protocolVersion"`
+	MCPRegistered     bool   `json:"mcpRegistered"`
+	HasToolCallHook   bool   `json:"hasToolCallHook"`
+	HasSetActiveTools bool   `json:"hasSetActiveTools"`
+	Mode              string `json:"mode"`
+}
+
+type piBridgeStatePayload struct {
+	Mode            string `json:"mode"`
+	ActiveToolCount int    `json:"activeToolCount"`
+}
+
+type piBridgeApprovalPayload struct {
+	ToolCallID      string          `json:"toolCallId"`
+	ToolName        string          `json:"toolName"`
+	Input           json.RawMessage `json:"input"`
+	Reason          string          `json:"reason"`
+	SupportsRewrite bool            `json:"supportsRewrite"`
+}
+
+type piBridgeApprovalReceipt struct {
+	Decision     string          `json:"decision"`
+	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
+	Reason       string          `json:"reason,omitempty"`
 }
 
 // ==============================
-// 私有 JSON 载荷提取与规范化转换
+// 私有 JSON 载荷与模型格式转换辅助
 // ==============================
+
+func splitPiCompositeModel(provider, modelID string) (string, string) {
+	p := strings.TrimSpace(provider)
+	m := strings.TrimSpace(modelID)
+	if m == "" {
+		return p, ""
+	}
+	if p == "" {
+		if left, right, ok := strings.Cut(m, "/"); ok {
+			l := strings.TrimSpace(left)
+			r := strings.TrimSpace(right)
+			if l != "" && r != "" {
+				p = l
+				m = r
+			}
+		}
+	}
+	for p != "" {
+		left, right, ok := strings.Cut(m, "/")
+		if !ok {
+			break
+		}
+		l := strings.TrimSpace(left)
+		r := strings.TrimSpace(right)
+		if !strings.EqualFold(l, p) || r == "" {
+			break
+		}
+		m = r
+	}
+	return p, m
+}
+
+func formatPiCompositeModel(provider, modelID string) string {
+	p, m := splitPiCompositeModel(provider, modelID)
+	if m == "" {
+		return ""
+	}
+	if p != "" {
+		return p + "/" + m
+	}
+	return m
+}
 
 func extractPiStringJSON(raw json.RawMessage) string {
 	trimmed := bytes.TrimSpace(raw)

@@ -100,6 +100,7 @@ type SessionRecord struct {
 	SessionID           string                      // 会话全局唯一标识符
 	ProjectID           string                      // 关联的虚拟项目 ID（存量单仓会话为空字符串）
 	ParentSessionID     string                      // 发起派生的顶层父会话 ID（顶层会话为空字符串）
+	ForkedFromSessionID string                      // 原生分叉来源的源会话 ID（非分叉会话为空字符串）
 	SubSessionDepth     uint32                      // 会话派生深度（0=顶层会话，1=SubSession）
 	SubSessionState     string                      // 子会话运行态（顶层为空，子会话取 SubSessionState* 常量）
 	SpawnPurpose        string                      // 父会话派发该子会话时声明的任务目的摘要
@@ -155,6 +156,7 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		UndoCount:                r.UndoCount,
 		ProjectId:                r.ProjectID,
 		ParentSessionId:          r.ParentSessionID,
+		ForkedFromSessionId:      r.ForkedFromSessionID,
 		SubsessionDepth:          r.SubSessionDepth,
 		SubsessionState:          r.SubSessionState,
 		SpawnPurpose:             r.SpawnPurpose,
@@ -216,9 +218,13 @@ type ApprovalRecord struct {
 	ToolCallID         string                      // 对应的工具调用 ID
 	ToolName           string                      // 待审批的工具名称
 	InputJSON          string                      // 原始工具调用参数 JSON 字符串
-	Reason             string                      // 触发审批的原因描述
-	SupportsRewrite    bool                        // 标识该工具审批是否支持在批准时改写输入参数
-	Status             string                      // 审批生命周期状态，取值为 "pending" 或 "resolved"
+	Reason                 string                      // 触发审批的原因描述
+	SupportsRewrite        bool                        // 标识该工具审批是否支持在批准时改写输入参数
+	InteractionKind        string                      // 非二元交互形态（""/"approval" | "confirm" | "select" | "input" | "editor"）
+	InteractionOptions     []string                    // select 单选列表提供给用户的候选项列表
+	InteractionPlaceholder string                      // input/editor 单行或多行输入的占位提示文本
+	InteractionPrefill     string                      // input/editor 默认预填文本
+	Status                 string                      // 审批生命周期状态，取值为 "pending" 或 "resolved"
 	Decision           corev1.ApprovalDecisionKind // 裁决结果枚举（允许、拒绝等）
 	UpdatedInputJSON   string                      // 批准且改写后生效的新工具参数 JSON
 	DecisionReason     string                      // 审批人填写的裁决备注原因
@@ -246,6 +252,10 @@ func (a *ApprovalRecord) ToPendingProto() *corev1.PendingApproval {
 		OriginSessionId:    a.OriginSessionID,
 		SyncProjectIds:     append([]string(nil), a.SyncProjectIDs...),
 		ExpandsParentScope: a.ExpandsParentScope,
+		InteractionKind:    a.InteractionKind,
+		Options:            append([]string(nil), a.InteractionOptions...),
+		Placeholder:        a.InteractionPlaceholder,
+		Prefill:            a.InteractionPrefill,
 	}
 }
 
@@ -268,6 +278,7 @@ type SessionStatusUpdate struct {
 	UndoCount         *uint32                        // 非 nil 时覆写可撤销检查点计数
 	UsageDelta        *UsageTotals                   // 非 nil 时按字段增量累加至会话累计用量
 	ConfigOptions     *[]*corev1.SessionConfigOption // 非 nil 时覆写会话动态配置项快照
+	ModelProvider     *string                        // 非 nil 时同步覆写会话当前模型供应方 ID
 	ModelID           *string                        // 非 nil 时同步覆写会话当前模型 ID
 	UpdatedUnixMs     int64                          // 可选更新时间（为 0 时使用当前时间）
 }
