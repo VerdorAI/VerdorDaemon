@@ -40,8 +40,8 @@ const (
 	maxArchiveBytes = 256 * 1024 * 1024
 )
 
-// DefaultEd25519PublicKeyBase64 为幽篁 2026 发行离线验签公钥占位常量（可经外部注入覆盖）。
-const DefaultEd25519PublicKeyBase64 = ""
+// DefaultEd25519PublicKeyBase64 为幽篁 2026 发行离线验签公钥默认值（支持构建期 `-ldflags -X` 注入）。
+var DefaultEd25519PublicKeyBase64 = "kgKB2NJ0Ue+V+4LeuSY1qygPvE0Us91iQGr3jLF8KUI="
 
 // SourceEntry 描述单个按优先级排序的可调度下载源。
 type SourceEntry struct {

@@ -23,7 +23,7 @@ import (
 // 私有版本常量、入口函数与驱动装配
 // ==============================
 
-const daemonVersion = "0.1.0-phase1" // 首期二进制发布版本号
+var daemonVersion = "0.1.0-phase1" // 首期二进制发布版本号（支持构建期 -ldflags -X 注入）
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

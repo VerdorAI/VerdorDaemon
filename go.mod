@@ -4,10 +4,10 @@ go 1.26.0
 
 require (
 	github.com/bamboo-services/bamboo-agent v0.0.2
-	github.com/bamboo-services/bamboo-base-go/application/v2 v2.0.0
-	github.com/bamboo-services/bamboo-base-go/foundation/v2 v2.0.0
-	github.com/bamboo-services/bamboo-base-go/plugins/database/adapter/sqlite/v2 v2.0.0
-	github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2 v2.0.0
+	github.com/bamboo-services/bamboo-base-go/application/v2 v2.0.0-rc.2
+	github.com/bamboo-services/bamboo-base-go/foundation/v2 v2.0.0-rc.2
+	github.com/bamboo-services/bamboo-base-go/plugins/database/adapter/sqlite/v2 v2.0.0-rc.2
+	github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2 v2.0.0-rc.2
 	github.com/bamboo-services/bamboo-messages v0.8.10
 	github.com/bluekeyes/go-gitdiff v0.9.0
 	github.com/charmbracelet/x/xpty v0.1.4
@@ -29,7 +29,7 @@ require (
 require (
 	github.com/bamboo-services/bamboo-base-go/common v1.0.0-202607011542 // indirect
 	github.com/bamboo-services/bamboo-base-go/defined v1.0.0-202607011542 // indirect
-	github.com/bamboo-services/bamboo-base-go/plugins/database/v2 v2.0.0 // indirect
+	github.com/bamboo-services/bamboo-base-go/plugins/database/v2 v2.0.0-rc.2 // indirect
 	github.com/charmbracelet/x/conpty v0.2.0 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
@@ -51,12 +51,3 @@ require (
 	modernc.org/sqlite v1.53.0 // indirect
 )
 
-replace (
-	github.com/bamboo-services/bamboo-base-go/application/v2 => ../../bamboo-service/bamboo-base/application
-	github.com/bamboo-services/bamboo-base-go/foundation/v2 => ../../bamboo-service/bamboo-base/foundation
-	github.com/bamboo-services/bamboo-base-go/plugins/async/v2 => ../../bamboo-service/bamboo-base/plugins/async
-	github.com/bamboo-services/bamboo-base-go/plugins/cache/v2 => ../../bamboo-service/bamboo-base/plugins/cache
-	github.com/bamboo-services/bamboo-base-go/plugins/database/adapter/sqlite/v2 => ../../bamboo-service/bamboo-base/plugins/database/adapter/sqlite
-	github.com/bamboo-services/bamboo-base-go/plugins/database/v2 => ../../bamboo-service/bamboo-base/plugins/database
-	github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2 => ../../bamboo-service/bamboo-base/plugins/grpc
-)

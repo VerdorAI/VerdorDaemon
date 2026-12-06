@@ -1,0 +1,213 @@
+name: "VerdorDaemon Release"
+
+on:
+  push:
+    tags:
+      - "daemon-v[0-9]*.[0-9]*.[0-9]*"
+      - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "SemVer version without leading v (e.g. 0.2.0)"
+        required: true
+        type: string
+      target_repo:
+        description: "Target GitHub release repository"
+        required: false
+        default: "VerdorAI/Verdor"
+        type: string
+      target_tag:
+        description: "Target release tag in target_repo (e.g. v0.2.0 or daemon-v0.2.0)"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Mark GitHub release as prerelease"
+        required: false
+        default: false
+        type: boolean
+      keep_draft:
+        description: "Keep release in draft state for orchestrator publishing"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-verdor-daemon-${{ github.ref_name }}-${{ inputs.target_tag }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-metadata:
+    runs-on: self-hosted
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      target_repo: ${{ steps.meta.outputs.target_repo }}
+      target_tag: ${{ steps.meta.outputs.target_tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      keep_draft: ${{ steps.meta.outputs.keep_draft }}
+    steps:
+      - name: Resolve release coordinates
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_VER="${{ inputs.version }}"
+            VER="${RAW_VER#v}"
+            REPO="${{ inputs.target_repo }}"
+            TAG="${{ inputs.target_tag }}"
+            if [ -z "$TAG" ]; then
+              TAG="daemon-v${VER}"
+            fi
+            PRE="${{ inputs.prerelease }}"
+            DRAFT="${{ inputs.keep_draft }}"
+          else
+            TAG="${{ github.ref_name }}"
+            REPO="VerdorAI/Verdor"
+            VER="${TAG#daemon-v}"
+            VER="${VER#v}"
+            PRE="false"
+            case "$VER" in *-*) PRE="true" ;; esac
+            DRAFT="false"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "target_repo=$REPO" >> "$GITHUB_OUTPUT"
+          echo "target_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+          echo "keep_draft=$DRAFT" >> "$GITHUB_OUTPUT"
+
+  ensure-release:
+    needs: resolve-metadata
+    runs-on: self-hosted
+    steps:
+      - name: Ensure draft release exists in target repository
+        env:
+          GH_TOKEN: ${{ secrets.VERDOR_RELEASE_REPO_TOKEN }}
+        run: |
+          REPO="${{ needs.resolve-metadata.outputs.target_repo }}"
+          TAG="${{ needs.resolve-metadata.outputs.target_tag }}"
+          PRE_FLAG=""
+          if [ "${{ needs.resolve-metadata.outputs.prerelease }}" = "true" ]; then
+            PRE_FLAG="--prerelease"
+          fi
+          if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$REPO" --draft $PRE_FLAG --title "Verdor ${TAG}" --notes "Automated release assets for ${TAG}."
+          fi
+
+  build-matrix:
+    needs: [resolve-metadata, ensure-release]
+    runs-on: self-hosted
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
+    steps:
+      - name: Checkout VerdorDaemon
+        uses: actions/checkout@v4
+
+      - name: Ensure no local replace remains in go.mod
+        run: |
+          if grep -qE '=>[[:space:]]+\.\./\.\./bamboo-service' go.mod; then
+            echo "::error::Remove local replace in go.mod before building release binaries."
+            exit 1
+          fi
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Build & Package VerdorDaemon (${{ matrix.goos }}/${{ matrix.goarch }})
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          VER: ${{ needs.resolve-metadata.outputs.version }}
+          PUBKEY: ${{ secrets.VERDOR_RELEASE_ED25519_PUBKEY_B64 }}
+        run: |
+          set -euo pipefail
+          rm -rf dist-release stage
+          mkdir -p dist-release stage
+          BIN="verdor"
+          if [ "$GOOS" = "windows" ]; then
+            BIN="verdor.exe"
+          fi
+          LDFLAGS="-s -w -X main.daemonVersion=${VER}"
+          if [ -n "$PUBKEY" ]; then
+            LDFLAGS="${LDFLAGS} -X github.com/VerdorAI/VerdorDaemon/internal/updater.DefaultEd25519PublicKeyBase64=${PUBKEY}"
+          fi
+          go build -trimpath -ldflags "$LDFLAGS" -o "stage/${BIN}" ./cmd/verdor
+
+          BASE="verdor-daemon-${VER}-${GOOS}-${GOARCH}"
+          if [ "$GOOS" = "windows" ]; then
+            ARCHIVE="${BASE}.zip"
+            if command -v zip >/dev/null 2>&1; then
+              (cd stage && zip -q "../dist-release/${ARCHIVE}" "${BIN}")
+            else
+              python3 -c "import zipfile; z = zipfile.ZipFile('dist-release/${ARCHIVE}', 'w', zipfile.ZIP_DEFLATED); z.write('stage/${BIN}', '${BIN}'); z.close()"
+            fi
+          else
+            ARCHIVE="${BASE}.tar.gz"
+            tar -C stage -czf "dist-release/${ARCHIVE}" "${BIN}"
+          fi
+
+          sha256sum "dist-release/${ARCHIVE}" | awk '{print $1 "  " "'"${ARCHIVE}"'"}' > "dist-release/${ARCHIVE}.sha256"
+
+      - name: Sign release archive with Ed25519
+        if: secrets.VERDOR_RELEASE_ED25519_PRIVATE_KEY != ''
+        env:
+          PRIV_KEY: ${{ secrets.VERDOR_RELEASE_ED25519_PRIVATE_KEY }}
+        run: |
+          node - <<'JS'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const privKey = crypto.createPrivateKey(process.env.PRIV_KEY);
+          for (const f of fs.readdirSync('dist-release')) {
+            if (!f.endsWith('.tar.gz') && !f.endsWith('.zip')) continue;
+            const payload = fs.readFileSync(path.join('dist-release', f));
+            const sig = crypto.sign(null, payload, privKey).toString('base64');
+            fs.writeFileSync(path.join('dist-release', `${f}.sig`), sig + '\n');
+          }
+          JS
+
+      - name: Upload artifact bundle for consolidation
+        uses: actions/upload-artifact@v4
+        with:
+          name: daemon-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist-release/*
+
+  publish-assets:
+    needs: [resolve-metadata, build-matrix]
+    runs-on: self-hosted
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: collected
+          merge-multiple: true
+
+      - name: Generate daemon-checksums.txt and upload to release
+        env:
+          GH_TOKEN: ${{ secrets.VERDOR_RELEASE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd collected
+          cat *.sha256 | sort -k2 > daemon-checksums.txt
+          REPO="${{ needs.resolve-metadata.outputs.target_repo }}"
+          TAG="${{ needs.resolve-metadata.outputs.target_tag }}"
+          gh release upload "$TAG" * --repo "$REPO" --clobber
+          if [ "${{ needs.resolve-metadata.outputs.keep_draft }}" != "true" ]; then
+            gh release edit "$TAG" --repo "$REPO" --draft=false
+          fi
