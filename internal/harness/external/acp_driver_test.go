@@ -247,3 +247,62 @@ func TestACPSessionConfigOptionsHydrationAndHotSwitch(t *testing.T) {
 		t.Fatalf("expected live ConfigOptions updated to medium, got %+v", live[1])
 	}
 }
+
+func TestACPSessionRealtimeUsageUpdatePreservesBreakdown(t *testing.T) {
+	mockBin := createMockWrapperScript(t, "acp")
+	ws := t.TempDir()
+	sup := newTestSupervisor(t)
+	drv := external.NewACPDriver()
+	cfg := &contracts.HarnessConfigEntry{Enabled: true, BinaryPath: mockBin}
+
+	sess, err := drv.Open(context.Background(), contracts.OpenSessionOptions{
+		SessionID:     "sess-acp-usage-breakdown",
+		WorkspaceRoot: ws,
+		EffectiveCWD:  ws,
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+	}, cfg, harness.DriverDeps{Supervisor: sup})
+	if err != nil {
+		t.Fatalf("ACP Open failed: %v", err)
+	}
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	// 1. 单步无工具调用 + 实时 UsageUpdate：保留实时 UsedTokens/MaxTokens，同时完整填充输入/输出/思考/缓存命中明细。
+	if _, err := sess.StartTurn(context.Background(), contracts.TurnInput{
+		TurnID: "turn-single",
+		Prompt: "realtime_usage_single",
+	}); err != nil {
+		t.Fatalf("StartTurn(single) failed: %v", err)
+	}
+	settledSingle, _ := waitForEvent(t, sess.Events(), 5*time.Second, func(ev contracts.CanonicalEvent) bool {
+		return ev.Kind == contracts.CanonicalEventTurnSettled && ev.TurnID == "turn-single"
+	})
+	cwSingle := settledSingle.ContextWindow
+	if cwSingle == nil || cwSingle.UsedTokens != 277_698 || cwSingle.MaxTokens != 1_048_576 {
+		t.Fatalf("expected realtime used/max preserved, got %+v", cwSingle)
+	}
+	if cwSingle.InputTokens != 25_000 || cwSingle.OutputTokens != 4_200 || cwSingle.ThoughtTokens != 12_300 || cwSingle.CacheReadTokens != 248_498 {
+		t.Fatalf("expected full single-step breakdown, got %+v", cwSingle)
+	}
+
+	// 2. 多步工具循环 + 实时 UsageUpdate：保留实时 UsedTokens/MaxTokens，同时按水位等比缩放累计分项，避免输入/输出/缓存命中归零或虚高超窗。
+	if _, err := sess.StartTurn(context.Background(), contracts.TurnInput{
+		TurnID: "turn-multi",
+		Prompt: "realtime_usage_multistep",
+	}); err != nil {
+		t.Fatalf("StartTurn(multi) failed: %v", err)
+	}
+	settledMulti, _ := waitForEvent(t, sess.Events(), 5*time.Second, func(ev contracts.CanonicalEvent) bool {
+		return ev.Kind == contracts.CanonicalEventTurnSettled && ev.TurnID == "turn-multi"
+	})
+	cwMulti := settledMulti.ContextWindow
+	if cwMulti == nil || cwMulti.UsedTokens != 277_698 || cwMulti.MaxTokens != 1_048_576 {
+		t.Fatalf("expected realtime used/max preserved in multi-step, got %+v", cwMulti)
+	}
+	if cwMulti.InputTokens == 0 || cwMulti.OutputTokens == 0 || cwMulti.CacheReadTokens == 0 || cwMulti.ThoughtTokens != 42_281 {
+		t.Fatalf("expected non-zero scaled breakdown with thought tokens, got %+v", cwMulti)
+	}
+	scaledSum := cwMulti.InputTokens + cwMulti.OutputTokens + cwMulti.CacheReadTokens + cwMulti.CacheWriteTokens
+	if scaledSum < 277_690 || scaledSum > 277_705 {
+		t.Fatalf("expected scaled breakdown sum ~277698, got %d (%+v)", scaledSum, cwMulti)
+	}
+}

@@ -413,6 +413,69 @@ func (a *mockACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 			},
 		})
 		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+
+	case promptText == "realtime_usage_single":
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update: acp.SessionUpdate{
+				UsageUpdate: &acp.SessionUsageUpdate{
+					SessionUpdate: "usage_update",
+					Used:          277_698,
+					Size:          1_048_576,
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText("single step done"),
+		})
+		return acp.PromptResponse{
+			StopReason: acp.StopReasonEndTurn,
+			Usage: &acp.Usage{
+				InputTokens:      25_000,
+				OutputTokens:     4_200,
+				CachedReadTokens: acp.Ptr(int64(248_498)),
+				ThoughtTokens:    acp.Ptr(int64(12_300)),
+				TotalTokens:      277_698,
+			},
+		}, nil
+
+	case promptText == "realtime_usage_multistep":
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.StartReadToolCall("tc-usage-1", "read", "main.go"),
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update: acp.UpdateToolCall(
+				"tc-usage-1",
+				acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+			),
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update: acp.SessionUpdate{
+				UsageUpdate: &acp.SessionUsageUpdate{
+					SessionUpdate: "usage_update",
+					Used:          277_698,
+					Size:          1_048_576,
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText("multi step done"),
+		})
+		return acp.PromptResponse{
+			StopReason: acp.StopReasonEndTurn,
+			Usage: &acp.Usage{
+				InputTokens:      50_000,
+				OutputTokens:     10_000,
+				CachedReadTokens: acp.Ptr(int64(2_000_000)),
+				ThoughtTokens:    acp.Ptr(int64(42_281)),
+				TotalTokens:      2_060_000,
+			},
+		}, nil
 	}
 
 	_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{

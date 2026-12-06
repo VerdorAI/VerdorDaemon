@@ -57,6 +57,8 @@ func RunCLI(ctx context.Context, args []string, factory DependencyFactory) error
 		return runCtlCmd(ctx, args[1:], factory)
 	case "mcp-bridge":
 		return runMCPBridgeCmd(ctx, args[1:], factory)
+	case "update":
+		return runUpdateCmd(ctx, args[1:], factory)
 	case "version", "--version", "-v":
 		ver := factory.DaemonVersion
 		if ver == "" {
@@ -107,6 +109,7 @@ Usage:
   verdor identity [--home <dir>] [--socket <path>] [--json]
   verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]
   verdor mcp-bridge [--session <id>]
+  verdor update [--check] [--channel stable|beta|nightly] [--base-url <url>] [--json]
   verdor version`)
 }
 

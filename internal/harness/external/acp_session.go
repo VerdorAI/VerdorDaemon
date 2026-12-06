@@ -3,6 +3,7 @@ package external
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -380,44 +381,7 @@ func (s *acpSession) runTurn(
 
 	if resp.Usage != nil {
 		usage = acpUsageToTotals(resp.Usage)
-		if sawRealtimeCW && lastCW != nil {
-			// 本轮已收到 ACP 实时 UsageUpdate：严格以实时上下文水位为准，绝不用整轮多步累计的 resp.Usage 覆盖。
-			ctxWin = lastCW.Clone()
-			if usage.ThoughtTokens > 0 {
-				ctxWin.ThoughtTokens = usage.ThoughtTokens
-			}
-		} else if toolSteps == 0 {
-			// 单步无工具循环：resp.Usage 即单步真实上下文占用。
-			ctxWin = contracts.SingleStepContextWindow(*usage)
-			if lastCW != nil && lastCW.MaxTokens > 0 {
-				ctxWin.MaxTokens = lastCW.MaxTokens
-			}
-		} else {
-			// 多步工具循环且代理未推送 UsageUpdate：resp.Usage 为多步累计（cacheRead 每步重复相加），
-			// 按步数保守估算最近单步上下文水位，避免突破物理窗口上限。
-			steps := uint64(toolSteps + 1)
-			estCacheRead := usage.CacheReadTokens / steps
-			estInput := usage.InputTokens / steps
-			estOutput := usage.OutputTokens / steps
-			estCacheWrite := usage.CacheWriteTokens / steps
-			estUsed := estInput + estOutput + estCacheRead + estCacheWrite
-			var maxTokens uint64
-			if lastCW != nil && lastCW.MaxTokens > 0 {
-				maxTokens = lastCW.MaxTokens
-				if estUsed > maxTokens {
-					estUsed = maxTokens
-				}
-			}
-			ctxWin = &contracts.ContextWindowSnapshot{
-				UsedTokens:       estUsed,
-				MaxTokens:        maxTokens,
-				InputTokens:      estInput,
-				OutputTokens:     estOutput,
-				ThoughtTokens:    usage.ThoughtTokens,
-				CacheReadTokens:  estCacheRead,
-				CacheWriteTokens: estCacheWrite,
-			}
-		}
+		ctxWin = deriveACPContextWindow(usage, lastCW, sawRealtimeCW, toolSteps)
 		if ctxWin != nil {
 			s.mu.Lock()
 			s.lastContextWindow = ctxWin.Clone()
@@ -725,4 +689,86 @@ func (s *acpSession) currentTurnCancelCh() <-chan struct{} {
 		return s.activeTurn.cancelCh
 	}
 	return nil
+}
+
+// deriveACPContextWindow 结合实时 UsageUpdate 水位与轮末 resp.Usage 构造单步上下文窗口快照。
+// 当本轮已收到实时 UsageUpdate 时，保留其权威 UsedTokens/MaxTokens，同时补齐输入/输出/思考/缓存命中四维明细；
+// 若多步工具调用导致 resp.Usage 累计值高于实时水位，则按实时水位等比缩放分项以消除重复计数。
+func deriveACPContextWindow(
+	usage *contracts.UsageTotals,
+	lastCW *contracts.ContextWindowSnapshot,
+	sawRealtimeCW bool,
+	toolSteps int,
+) *contracts.ContextWindowSnapshot {
+	if usage == nil {
+		return lastCW.Clone()
+	}
+	if sawRealtimeCW && lastCW != nil {
+		ctxWin := lastCW.Clone()
+		if usage.ThoughtTokens > 0 {
+			ctxWin.ThoughtTokens = usage.ThoughtTokens
+		}
+		rawSum := usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+		if rawSum > 0 {
+			switch {
+			case toolSteps == 0 || (ctxWin.UsedTokens > 0 && rawSum <= ctxWin.UsedTokens):
+				ctxWin.InputTokens = usage.InputTokens
+				ctxWin.OutputTokens = usage.OutputTokens
+				ctxWin.CacheReadTokens = usage.CacheReadTokens
+				ctxWin.CacheWriteTokens = usage.CacheWriteTokens
+				if toolSteps == 0 && ctxWin.UsedTokens == 0 && !ctxWin.Compacted {
+					ctxWin.UsedTokens = clampContextTokens(rawSum, ctxWin.MaxTokens)
+				}
+			case ctxWin.UsedTokens > 0 && rawSum > ctxWin.UsedTokens:
+				scale := float64(ctxWin.UsedTokens) / float64(rawSum)
+				ctxWin.InputTokens = uint64(math.Round(float64(usage.InputTokens) * scale))
+				ctxWin.OutputTokens = uint64(math.Round(float64(usage.OutputTokens) * scale))
+				ctxWin.CacheReadTokens = uint64(math.Round(float64(usage.CacheReadTokens) * scale))
+				ctxWin.CacheWriteTokens = uint64(math.Round(float64(usage.CacheWriteTokens) * scale))
+			case !ctxWin.Compacted:
+				steps := uint64(toolSteps + 1)
+				ctxWin.InputTokens = usage.InputTokens / steps
+				ctxWin.OutputTokens = usage.OutputTokens / steps
+				ctxWin.CacheReadTokens = usage.CacheReadTokens / steps
+				ctxWin.CacheWriteTokens = usage.CacheWriteTokens / steps
+				estUsed := ctxWin.InputTokens + ctxWin.OutputTokens + ctxWin.CacheReadTokens + ctxWin.CacheWriteTokens
+				ctxWin.UsedTokens = clampContextTokens(estUsed, ctxWin.MaxTokens)
+			}
+		}
+		return ctxWin
+	}
+	if toolSteps == 0 {
+		ctxWin := contracts.SingleStepContextWindow(*usage)
+		if lastCW != nil && lastCW.MaxTokens > 0 {
+			ctxWin.MaxTokens = lastCW.MaxTokens
+		}
+		return ctxWin
+	}
+	steps := uint64(toolSteps + 1)
+	estCacheRead := usage.CacheReadTokens / steps
+	estInput := usage.InputTokens / steps
+	estOutput := usage.OutputTokens / steps
+	estCacheWrite := usage.CacheWriteTokens / steps
+	estUsed := estInput + estOutput + estCacheRead + estCacheWrite
+	var maxTokens uint64
+	if lastCW != nil && lastCW.MaxTokens > 0 {
+		maxTokens = lastCW.MaxTokens
+		estUsed = clampContextTokens(estUsed, maxTokens)
+	}
+	return &contracts.ContextWindowSnapshot{
+		UsedTokens:       estUsed,
+		MaxTokens:        maxTokens,
+		InputTokens:      estInput,
+		OutputTokens:     estOutput,
+		ThoughtTokens:    usage.ThoughtTokens,
+		CacheReadTokens:  estCacheRead,
+		CacheWriteTokens: estCacheWrite,
+	}
+}
+
+func clampContextTokens(used, maxTokens uint64) uint64 {
+	if maxTokens > 0 && used > maxTokens {
+		return maxTokens
+	}
+	return used
 }

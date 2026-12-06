@@ -255,9 +255,12 @@ func (w *rootedKqueue) changedPaths(event unix.Kevent_t) []string {
 	if entry.name != "" {
 		name := path.Join(entry.dir, entry.name)
 		if removed {
-			dir := w.dirs[entry.dir]
-			w.release(dir.children[entry.name])
-			delete(dir.children, entry.name)
+			if dir := w.dirs[entry.dir]; dir != nil {
+				if child := dir.children[entry.name]; child != nil {
+					w.release(child)
+					delete(dir.children, entry.name)
+				}
+			}
 			changed, err := w.refresh(entry.dir)
 			w.reportError(err)
 			return append(changed, name)

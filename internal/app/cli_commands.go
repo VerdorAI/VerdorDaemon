@@ -22,6 +22,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
+	"github.com/VerdorAI/VerdorDaemon/internal/updater"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -841,4 +842,77 @@ func writeSingleLineJSON(w io.Writer, raw []byte) error {
 	single = append(single, '\n')
 	_, wErr := w.Write(single)
 	return wErr
+}
+
+func runUpdateCmd(ctx context.Context, args []string, factory DependencyFactory) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	fs.SetOutput(factory.stderr())
+	checkOnly := fs.Bool("check", false, "only check for updates without replacing binary")
+	verifyFile := fs.String("verify-only", "", "verify SHA-256 and optional Ed25519 signature of a local file")
+	expectedSHA := fs.String("sha256", "", "expected 64-hex SHA-256 digest for --verify-only")
+	sigB64 := fs.String("sig", "", "base64 Ed25519 signature for --verify-only")
+	pubKeyB64 := fs.String("pubkey", "", "base64 Ed25519 public key (defaults to VERDOR_UPDATE_PUBKEY or built-in key)")
+	channel := fs.String("channel", "stable", "release channel (stable|beta|nightly)")
+	baseURL := fs.String("base-url", "", "override VerdorIndex update origin")
+	asJSON := fs.Bool("json", false, "render output as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(*verifyFile) != "" {
+		pubKey, err := updater.ResolvePublicKey(*pubKeyB64)
+		if err != nil {
+			return err
+		}
+		if err := updater.VerifyFileIntegrity(*verifyFile, *expectedSHA, *sigB64, pubKey); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(factory.stdout(), map[string]any{
+				"verified":         true,
+				"verified_ed25519": len(pubKey) > 0,
+				"file":             *verifyFile,
+			})
+		}
+		_, _ = fmt.Fprintf(factory.stdout(), "SHA-256 verified: %s\n", *verifyFile)
+		return nil
+	}
+
+	opts := updater.Options{
+		BaseURL:         *baseURL,
+		Channel:         *channel,
+		CurrentVersion:  factory.DaemonVersion,
+		CoreProtocol:    1,
+		PublicKeyBase64: *pubKeyB64,
+	}
+
+	if *checkOnly {
+		checked, err := updater.CheckUpdate(ctx, opts)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(factory.stdout(), checked)
+		}
+		if !checked.HasUpdate {
+			_, _ = fmt.Fprintf(factory.stdout(), "verdor is up to date (%s)\n", checked.LatestVersion)
+			return nil
+		}
+		_, _ = fmt.Fprintf(factory.stdout(), "update available: %s (mandatory=%v)\n", checked.LatestVersion, checked.Mandatory)
+		return nil
+	}
+
+	outcome, err := updater.SelfUpdate(ctx, opts)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(factory.stdout(), outcome)
+	}
+	if !outcome.Updated {
+		_, _ = fmt.Fprintf(factory.stdout(), "verdor is already on latest version (%s)\n", outcome.Checked.LatestVersion)
+		return nil
+	}
+	_, _ = fmt.Fprintf(factory.stdout(), "updated verdor to %s from %s\n", outcome.Checked.LatestVersion, outcome.SelectedSource)
+	return nil
 }
