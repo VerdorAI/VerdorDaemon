@@ -20,6 +20,7 @@ service WorkspaceService {
   rpc CommitWorkspaceChanges(CommitWorkspaceChangesRequest) returns (CommitWorkspaceChangesResponse);
   rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);
   rpc ReadWorkspaceFile(ReadWorkspaceFileRequest) returns (ReadWorkspaceFileResponse);
+  rpc ReadExternalFile(ReadExternalFileRequest) returns (ReadExternalFileResponse);
   rpc WatchWorkspaceDirs(WatchWorkspaceDirsRequest) returns (WatchWorkspaceDirsResponse);
 }
 
@@ -245,6 +246,24 @@ message ReadWorkspaceFileResponse {
   string detected_mime = 5;
   uint64 total_bytes = 6;
   string sha256 = 7;
+}
+
+message ReadExternalFileRequest {
+  string path = 1;
+  uint32 offset_bytes = 2;
+  uint32 max_bytes = 3;
+  bool allow_binary_image = 4;
+}
+
+message ReadExternalFileResponse {
+  string text_content = 1;
+  bytes binary_data = 2;
+  bool truncated = 3;
+  bool is_binary = 4;
+  string detected_mime = 5;
+  uint64 total_bytes = 6;
+  string sha256 = 7;
+  string resolved_path = 8;
 }
 
 message WatchWorkspaceDirsRequest {

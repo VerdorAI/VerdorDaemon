@@ -12,7 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestWorkspaceFilesystemBoundary(t *testing.T) {
@@ -211,5 +214,81 @@ func writeFixture(t *testing.T, root, rel string, contents []byte) {
 	}
 	if err := os.WriteFile(name, contents, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReadExternalFileAndHandler(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager()
+	handler := NewWorkspaceServiceHandler(m, nil)
+
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	extDir := t.TempDir()
+	writeFixture(t, fakeHome, "notes/guide.md", []byte("# 外部文档\n正文内容"))
+	writeFixture(t, extDir, "image.png", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))
+	writeFixture(t, extDir, "icon.svg", []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"))
+	if err := os.Symlink(filepath.Join(fakeHome, "notes", "guide.md"), filepath.Join(extDir, "link-guide.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 支持 ~/ 家目录展开与 ResolvedPath 返回真实规范路径
+	tildeResp, err := m.ReadExternalFile(ctx, "~/notes/guide.md", 0, 0, false)
+	if err != nil {
+		t.Fatalf("ReadExternalFile tilde failed: %v", err)
+	}
+	wantReal, err := filepath.EvalSymlinks(filepath.Join(fakeHome, "notes", "guide.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tildeResp.GetTextContent() != "# 外部文档\n正文内容" || tildeResp.GetResolvedPath() != filepath.ToSlash(wantReal) {
+		t.Fatalf("unexpected tilde response: content=%q resolved=%q want=%q",
+			tildeResp.GetTextContent(), tildeResp.GetResolvedPath(), filepath.ToSlash(wantReal))
+	}
+
+	// 2. 支持外部软链跟随并归一化 ResolvedPath，支持分段读取
+	linkResp, err := m.ReadExternalFile(ctx, filepath.Join(extDir, "link-guide.md"), 0, 6, false)
+	if err != nil || !linkResp.GetTruncated() || linkResp.GetResolvedPath() != filepath.ToSlash(wantReal) {
+		t.Fatalf("symlink external read failed: %+v, err=%v", linkResp, err)
+	}
+	nextResp, err := m.ReadExternalFile(ctx, linkResp.GetResolvedPath(), uint32(len(linkResp.GetTextContent())), 64, false)
+	if err != nil || nextResp.GetTruncated() || linkResp.GetTextContent()+nextResp.GetTextContent() != "# 外部文档\n正文内容" {
+		t.Fatalf("external pagination failed: first=%q next=%q err=%v",
+			linkResp.GetTextContent(), nextResp.GetTextContent(), err)
+	}
+
+	// 3. 支持安全位图与 SVG
+	imgResp, err := m.ReadExternalFile(ctx, filepath.Join(extDir, "image.png"), 0, 0, true)
+	if err != nil || !imgResp.GetIsBinary() || imgResp.GetDetectedMime() != "image/png" || len(imgResp.GetBinaryData()) == 0 {
+		t.Fatalf("external png failed: %+v, err=%v", imgResp, err)
+	}
+	svgResp, err := m.ReadExternalFile(ctx, filepath.Join(extDir, "icon.svg"), 0, 0, true)
+	if err != nil || svgResp.GetIsBinary() || svgResp.GetDetectedMime() != "image/svg+xml" {
+		t.Fatalf("external svg failed: %+v, err=%v", svgResp, err)
+	}
+	hugePng := append([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, bytes.Repeat([]byte{0x00}, maxImageBytes)...)
+	writeFixture(t, extDir, "huge.png", hugePng)
+	hugeResp, err := m.ReadExternalFile(ctx, filepath.Join(extDir, "huge.png"), 0, 0, true)
+	if err != nil || !hugeResp.GetTruncated() || len(hugeResp.GetBinaryData()) != 0 {
+		t.Fatalf("oversized external png should omit binary payload: %+v, err=%v", hugeResp, err)
+	}
+
+	// 4. 非法路径/目录/非目录父段/不存在文件错误码与 gRPC Handler 映射
+	for _, bad := range []struct {
+		path string
+		code codes.Code
+	}{
+		{"", codes.InvalidArgument},
+		{"relative/file.txt", codes.InvalidArgument},
+		{"~someone/file.txt", codes.InvalidArgument},
+		{extDir, codes.InvalidArgument},
+		{filepath.Join(fakeHome, "notes", "guide.md", "sub"), codes.InvalidArgument},
+		{filepath.Join(extDir, "missing.txt"), codes.NotFound},
+	} {
+		_, gErr := handler.ReadExternalFile(ctx, &corev1.ReadExternalFileRequest{Path: bad.path})
+		if status.Code(gErr) != bad.code {
+			t.Fatalf("handler.ReadExternalFile(%q): got code %v (%v), want %v", bad.path, status.Code(gErr), gErr, bad.code)
+		}
 	}
 }

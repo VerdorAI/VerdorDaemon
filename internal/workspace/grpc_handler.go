@@ -335,6 +335,15 @@ func (h *WorkspaceServiceHandler) ReadWorkspaceFile(ctx context.Context, req *co
 	return result, mapWorkspaceError(err)
 }
 
+// ReadExternalFile 读取工作区之外常规外部文件的受控只读预览及元数据。
+func (h *WorkspaceServiceHandler) ReadExternalFile(ctx context.Context, req *corev1.ReadExternalFileRequest) (*corev1.ReadExternalFileResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	result, err := h.manager.ReadExternalFile(ctx, req.GetPath(), req.GetOffsetBytes(), req.GetMaxBytes(), req.GetAllowBinaryImage())
+	return result, mapWorkspaceError(err)
+}
+
 // WatchWorkspaceDirs 更新工作区的活跃目录监听集合。
 func (h *WorkspaceServiceHandler) WatchWorkspaceDirs(ctx context.Context, req *corev1.WatchWorkspaceDirsRequest) (*corev1.WatchWorkspaceDirsResponse, error) {
 	if h.manager == nil {

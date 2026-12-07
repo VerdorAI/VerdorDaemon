@@ -142,6 +142,50 @@ func (m *Manager) ReadWorkspaceFile(ctx context.Context, workspaceRoot, relative
 	}
 	defer file.Close()
 
+	return readRegularFilePreview(ctx, file, rel, offsetBytes, maxBytes, allowBinaryImage)
+}
+
+// ReadExternalFile 读取选中工作区之外外部常规文件的受控只读预览与元数据。
+// 支持宿主机绝对路径与 ~/ 家目录展开，严格校验目标为常规文件（拒绝目录、设备与 FIFO 等），
+// 并沿用与 ReadWorkspaceFile 一致的 256 KiB UTF-8 安全分页与 2 MiB 白名单位图上限。
+func (m *Manager) ReadExternalFile(ctx context.Context, targetPath string, offsetBytes, maxBytes uint32, allowBinaryImage bool) (*corev1.ReadExternalFileResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	resolved, err := resolveExternalRegularFilePath(targetPath)
+	if err != nil {
+		return nil, err
+	}
+
+	parentRoot, err := os.OpenRoot(filepath.Dir(resolved))
+	if err != nil {
+		return nil, workspacePathError(err)
+	}
+	defer parentRoot.Close()
+
+	file, err := openRegularWorkspaceFile(parentRoot, filepath.Base(resolved))
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	preview, err := readRegularFilePreview(ctx, file, filepath.Base(resolved), offsetBytes, maxBytes, allowBinaryImage)
+	if err != nil {
+		return nil, err
+	}
+	return &corev1.ReadExternalFileResponse{
+		TextContent:  preview.TextContent,
+		BinaryData:   preview.BinaryData,
+		Truncated:    preview.Truncated,
+		IsBinary:     preview.IsBinary,
+		DetectedMime: preview.DetectedMime,
+		TotalBytes:   preview.TotalBytes,
+		Sha256:       preview.Sha256,
+		ResolvedPath: filepath.ToSlash(resolved),
+	}, nil
+}
+
+func readRegularFilePreview(ctx context.Context, file *os.File, fileName string, offsetBytes, maxBytes uint32, allowBinaryImage bool) (*corev1.ReadWorkspaceFileResponse, error) {
 	var probe [512]byte
 	probeSize, err := file.ReadAt(probe[:], 0)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -150,7 +194,7 @@ func (m *Manager) ReadWorkspaceFile(ctx context.Context, workspaceRoot, relative
 	prefix := probe[:probeSize]
 	mime := http.DetectContentType(prefix)
 	isImage := safeBitmapMIME(mime)
-	isSVG := strings.EqualFold(path.Ext(rel), ".svg") &&
+	isSVG := strings.EqualFold(path.Ext(fileName), ".svg") &&
 		(strings.HasPrefix(mime, "text/") || mime == "application/octet-stream")
 
 	hash, total, validText, err := inspectWorkspaceFile(ctx, file, !isImage && (isSVG || strings.HasPrefix(mime, "text/")))
@@ -198,6 +242,43 @@ func (m *Manager) ReadWorkspaceFile(ctx context.Context, workspaceRoot, relative
 	}
 	resp.TextContent = string(page[:size])
 	return resp, nil
+}
+
+func resolveExternalRegularFilePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("%w: external file path is required", contracts.ErrInvalidArgument)
+	}
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, "~\\") {
+		homeDir, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(homeDir) == "" {
+			return "", fmt.Errorf("%w: resolve user home directory: %v", contracts.ErrInvalidArgument, err)
+		}
+		if trimmed == "~" {
+			trimmed = homeDir
+		} else {
+			trimmed = filepath.Join(homeDir, filepath.FromSlash(trimmed[2:]))
+		}
+	} else if strings.HasPrefix(trimmed, "~") {
+		return "", fmt.Errorf("%w: unsupported tilde syntax in path %q", contracts.ErrInvalidArgument, raw)
+	}
+
+	cleaned := filepath.Clean(trimmed)
+	if !filepath.IsAbs(cleaned) {
+		return "", fmt.Errorf("%w: external file path %q must be absolute", contracts.ErrInvalidArgument, raw)
+	}
+	resolved, err := filepath.EvalSymlinks(cleaned)
+	if err != nil {
+		return "", workspacePathError(err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", workspacePathError(err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %q is not a regular file", contracts.ErrInvalidArgument, resolved)
+	}
+	return resolved, nil
 }
 
 // ==============================
@@ -320,6 +401,8 @@ func workspacePathError(err error) error {
 		return nil
 	case errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("%w: %w", contracts.ErrNotFound, err)
+	case errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
+		return fmt.Errorf("%w: %w", contracts.ErrInvalidArgument, err)
 	case strings.Contains(err.Error(), "path escapes from parent"):
 		return fmt.Errorf("%w: %w", os.ErrPermission, err)
 	default:

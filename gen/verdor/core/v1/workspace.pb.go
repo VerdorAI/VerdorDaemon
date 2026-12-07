@@ -2157,6 +2157,174 @@ func (x *ReadWorkspaceFileResponse) GetSha256() string {
 	return ""
 }
 
+type ReadExternalFileRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Path             string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	OffsetBytes      uint32                 `protobuf:"varint,2,opt,name=offset_bytes,json=offsetBytes,proto3" json:"offset_bytes,omitempty"`
+	MaxBytes         uint32                 `protobuf:"varint,3,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
+	AllowBinaryImage bool                   `protobuf:"varint,4,opt,name=allow_binary_image,json=allowBinaryImage,proto3" json:"allow_binary_image,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ReadExternalFileRequest) Reset() {
+	*x = ReadExternalFileRequest{}
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadExternalFileRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadExternalFileRequest) ProtoMessage() {}
+
+func (x *ReadExternalFileRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadExternalFileRequest.ProtoReflect.Descriptor instead.
+func (*ReadExternalFileRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *ReadExternalFileRequest) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *ReadExternalFileRequest) GetOffsetBytes() uint32 {
+	if x != nil {
+		return x.OffsetBytes
+	}
+	return 0
+}
+
+func (x *ReadExternalFileRequest) GetMaxBytes() uint32 {
+	if x != nil {
+		return x.MaxBytes
+	}
+	return 0
+}
+
+func (x *ReadExternalFileRequest) GetAllowBinaryImage() bool {
+	if x != nil {
+		return x.AllowBinaryImage
+	}
+	return false
+}
+
+type ReadExternalFileResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TextContent   string                 `protobuf:"bytes,1,opt,name=text_content,json=textContent,proto3" json:"text_content,omitempty"`
+	BinaryData    []byte                 `protobuf:"bytes,2,opt,name=binary_data,json=binaryData,proto3" json:"binary_data,omitempty"`
+	Truncated     bool                   `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	IsBinary      bool                   `protobuf:"varint,4,opt,name=is_binary,json=isBinary,proto3" json:"is_binary,omitempty"`
+	DetectedMime  string                 `protobuf:"bytes,5,opt,name=detected_mime,json=detectedMime,proto3" json:"detected_mime,omitempty"`
+	TotalBytes    uint64                 `protobuf:"varint,6,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
+	Sha256        string                 `protobuf:"bytes,7,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	ResolvedPath  string                 `protobuf:"bytes,8,opt,name=resolved_path,json=resolvedPath,proto3" json:"resolved_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadExternalFileResponse) Reset() {
+	*x = ReadExternalFileResponse{}
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadExternalFileResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadExternalFileResponse) ProtoMessage() {}
+
+func (x *ReadExternalFileResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadExternalFileResponse.ProtoReflect.Descriptor instead.
+func (*ReadExternalFileResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *ReadExternalFileResponse) GetTextContent() string {
+	if x != nil {
+		return x.TextContent
+	}
+	return ""
+}
+
+func (x *ReadExternalFileResponse) GetBinaryData() []byte {
+	if x != nil {
+		return x.BinaryData
+	}
+	return nil
+}
+
+func (x *ReadExternalFileResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+func (x *ReadExternalFileResponse) GetIsBinary() bool {
+	if x != nil {
+		return x.IsBinary
+	}
+	return false
+}
+
+func (x *ReadExternalFileResponse) GetDetectedMime() string {
+	if x != nil {
+		return x.DetectedMime
+	}
+	return ""
+}
+
+func (x *ReadExternalFileResponse) GetTotalBytes() uint64 {
+	if x != nil {
+		return x.TotalBytes
+	}
+	return 0
+}
+
+func (x *ReadExternalFileResponse) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *ReadExternalFileResponse) GetResolvedPath() string {
+	if x != nil {
+		return x.ResolvedPath
+	}
+	return ""
+}
+
 type WatchWorkspaceDirsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceRoot string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
@@ -2168,7 +2336,7 @@ type WatchWorkspaceDirsRequest struct {
 
 func (x *WatchWorkspaceDirsRequest) Reset() {
 	*x = WatchWorkspaceDirsRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2180,7 +2348,7 @@ func (x *WatchWorkspaceDirsRequest) String() string {
 func (*WatchWorkspaceDirsRequest) ProtoMessage() {}
 
 func (x *WatchWorkspaceDirsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2193,7 +2361,7 @@ func (x *WatchWorkspaceDirsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchWorkspaceDirsRequest.ProtoReflect.Descriptor instead.
 func (*WatchWorkspaceDirsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{34}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *WatchWorkspaceDirsRequest) GetWorkspaceRoot() string {
@@ -2229,7 +2397,7 @@ type WatchWorkspaceDirsResponse struct {
 
 func (x *WatchWorkspaceDirsResponse) Reset() {
 	*x = WatchWorkspaceDirsResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2241,7 +2409,7 @@ func (x *WatchWorkspaceDirsResponse) String() string {
 func (*WatchWorkspaceDirsResponse) ProtoMessage() {}
 
 func (x *WatchWorkspaceDirsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2254,7 +2422,7 @@ func (x *WatchWorkspaceDirsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchWorkspaceDirsResponse.ProtoReflect.Descriptor instead.
 func (*WatchWorkspaceDirsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{35}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *WatchWorkspaceDirsResponse) GetWatchedCount() uint32 {
@@ -2447,7 +2615,23 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\rdetected_mime\x18\x05 \x01(\tR\fdetectedMime\x12\x1f\n" +
 	"\vtotal_bytes\x18\x06 \x01(\x04R\n" +
 	"totalBytes\x12\x16\n" +
-	"\x06sha256\x18\a \x01(\tR\x06sha256\"\x8f\x01\n" +
+	"\x06sha256\x18\a \x01(\tR\x06sha256\"\x9b\x01\n" +
+	"\x17ReadExternalFileRequest\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12!\n" +
+	"\foffset_bytes\x18\x02 \x01(\rR\voffsetBytes\x12\x1b\n" +
+	"\tmax_bytes\x18\x03 \x01(\rR\bmaxBytes\x12,\n" +
+	"\x12allow_binary_image\x18\x04 \x01(\bR\x10allowBinaryImage\"\x9c\x02\n" +
+	"\x18ReadExternalFileResponse\x12!\n" +
+	"\ftext_content\x18\x01 \x01(\tR\vtextContent\x12\x1f\n" +
+	"\vbinary_data\x18\x02 \x01(\fR\n" +
+	"binaryData\x12\x1c\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\x12\x1b\n" +
+	"\tis_binary\x18\x04 \x01(\bR\bisBinary\x12#\n" +
+	"\rdetected_mime\x18\x05 \x01(\tR\fdetectedMime\x12\x1f\n" +
+	"\vtotal_bytes\x18\x06 \x01(\x04R\n" +
+	"totalBytes\x12\x16\n" +
+	"\x06sha256\x18\a \x01(\tR\x06sha256\x12#\n" +
+	"\rresolved_path\x18\b \x01(\tR\fresolvedPath\"\x8f\x01\n" +
 	"\x19WatchWorkspaceDirsRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12#\n" +
 	"\rrelative_dirs\x18\x02 \x03(\tR\frelativeDirs\x12&\n" +
@@ -2455,7 +2639,7 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\x1aWatchWorkspaceDirsResponse\x12#\n" +
 	"\rwatched_count\x18\x01 \x01(\rR\fwatchedCount\x12\x1c\n" +
 	"\ttruncated\x18\x02 \x01(\bR\ttruncated\x12%\n" +
-	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot2\xfd\v\n" +
+	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot2\xe4\f\n" +
 	"\x10WorkspaceService\x12b\n" +
 	"\x0fCompleteMention\x12&.verdor.core.v1.CompleteMentionRequest\x1a'.verdor.core.v1.CompleteMentionResponse\x12Y\n" +
 	"\fGetGitStatus\x12#.verdor.core.v1.GetGitStatusRequest\x1a$.verdor.core.v1.GetGitStatusResponse\x12\\\n" +
@@ -2471,7 +2655,8 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\x15DiscardWorkspaceFiles\x12,.verdor.core.v1.DiscardWorkspaceFilesRequest\x1a-.verdor.core.v1.DiscardWorkspaceFilesResponse\x12w\n" +
 	"\x16CommitWorkspaceChanges\x12-.verdor.core.v1.CommitWorkspaceChangesRequest\x1a..verdor.core.v1.CommitWorkspaceChangesResponse\x12\\\n" +
 	"\rListDirectory\x12$.verdor.core.v1.ListDirectoryRequest\x1a%.verdor.core.v1.ListDirectoryResponse\x12h\n" +
-	"\x11ReadWorkspaceFile\x12(.verdor.core.v1.ReadWorkspaceFileRequest\x1a).verdor.core.v1.ReadWorkspaceFileResponse\x12k\n" +
+	"\x11ReadWorkspaceFile\x12(.verdor.core.v1.ReadWorkspaceFileRequest\x1a).verdor.core.v1.ReadWorkspaceFileResponse\x12e\n" +
+	"\x10ReadExternalFile\x12'.verdor.core.v1.ReadExternalFileRequest\x1a(.verdor.core.v1.ReadExternalFileResponse\x12k\n" +
 	"\x12WatchWorkspaceDirs\x12).verdor.core.v1.WatchWorkspaceDirsRequest\x1a*.verdor.core.v1.WatchWorkspaceDirsResponseB\xba\x01\n" +
 	"\x12com.verdor.core.v1B\x0eWorkspaceProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
@@ -2487,7 +2672,7 @@ func file_verdor_core_v1_workspace_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_workspace_proto_rawDescData
 }
 
-var file_verdor_core_v1_workspace_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
+var file_verdor_core_v1_workspace_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
 var file_verdor_core_v1_workspace_proto_goTypes = []any{
 	(*MentionCandidate)(nil),               // 0: verdor.core.v1.MentionCandidate
 	(*CompleteMentionRequest)(nil),         // 1: verdor.core.v1.CompleteMentionRequest
@@ -2523,8 +2708,10 @@ var file_verdor_core_v1_workspace_proto_goTypes = []any{
 	(*ListDirectoryResponse)(nil),          // 31: verdor.core.v1.ListDirectoryResponse
 	(*ReadWorkspaceFileRequest)(nil),       // 32: verdor.core.v1.ReadWorkspaceFileRequest
 	(*ReadWorkspaceFileResponse)(nil),      // 33: verdor.core.v1.ReadWorkspaceFileResponse
-	(*WatchWorkspaceDirsRequest)(nil),      // 34: verdor.core.v1.WatchWorkspaceDirsRequest
-	(*WatchWorkspaceDirsResponse)(nil),     // 35: verdor.core.v1.WatchWorkspaceDirsResponse
+	(*ReadExternalFileRequest)(nil),        // 34: verdor.core.v1.ReadExternalFileRequest
+	(*ReadExternalFileResponse)(nil),       // 35: verdor.core.v1.ReadExternalFileResponse
+	(*WatchWorkspaceDirsRequest)(nil),      // 36: verdor.core.v1.WatchWorkspaceDirsRequest
+	(*WatchWorkspaceDirsResponse)(nil),     // 37: verdor.core.v1.WatchWorkspaceDirsResponse
 }
 var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	0,  // 0: verdor.core.v1.CompleteMentionResponse.candidates:type_name -> verdor.core.v1.MentionCandidate
@@ -2552,24 +2739,26 @@ var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	27, // 22: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:input_type -> verdor.core.v1.CommitWorkspaceChangesRequest
 	30, // 23: verdor.core.v1.WorkspaceService.ListDirectory:input_type -> verdor.core.v1.ListDirectoryRequest
 	32, // 24: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:input_type -> verdor.core.v1.ReadWorkspaceFileRequest
-	34, // 25: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:input_type -> verdor.core.v1.WatchWorkspaceDirsRequest
-	2,  // 26: verdor.core.v1.WorkspaceService.CompleteMention:output_type -> verdor.core.v1.CompleteMentionResponse
-	5,  // 27: verdor.core.v1.WorkspaceService.GetGitStatus:output_type -> verdor.core.v1.GetGitStatusResponse
-	8,  // 28: verdor.core.v1.WorkspaceService.ListWorktrees:output_type -> verdor.core.v1.ListWorktreesResponse
-	10, // 29: verdor.core.v1.WorkspaceService.CreateWorktree:output_type -> verdor.core.v1.CreateWorktreeResponse
-	12, // 30: verdor.core.v1.WorkspaceService.RemoveWorktree:output_type -> verdor.core.v1.RemoveWorktreeResponse
-	15, // 31: verdor.core.v1.WorkspaceService.ListSkills:output_type -> verdor.core.v1.ListSkillsResponse
-	17, // 32: verdor.core.v1.WorkspaceService.UpdateSessionSkills:output_type -> verdor.core.v1.UpdateSessionSkillsResponse
-	20, // 33: verdor.core.v1.WorkspaceService.ListCommands:output_type -> verdor.core.v1.ListCommandsResponse
-	22, // 34: verdor.core.v1.WorkspaceService.GetFileDiff:output_type -> verdor.core.v1.GetFileDiffResponse
-	24, // 35: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:output_type -> verdor.core.v1.StageWorkspaceFilesResponse
-	26, // 36: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:output_type -> verdor.core.v1.DiscardWorkspaceFilesResponse
-	28, // 37: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:output_type -> verdor.core.v1.CommitWorkspaceChangesResponse
-	31, // 38: verdor.core.v1.WorkspaceService.ListDirectory:output_type -> verdor.core.v1.ListDirectoryResponse
-	33, // 39: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:output_type -> verdor.core.v1.ReadWorkspaceFileResponse
-	35, // 40: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:output_type -> verdor.core.v1.WatchWorkspaceDirsResponse
-	26, // [26:41] is the sub-list for method output_type
-	11, // [11:26] is the sub-list for method input_type
+	34, // 25: verdor.core.v1.WorkspaceService.ReadExternalFile:input_type -> verdor.core.v1.ReadExternalFileRequest
+	36, // 26: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:input_type -> verdor.core.v1.WatchWorkspaceDirsRequest
+	2,  // 27: verdor.core.v1.WorkspaceService.CompleteMention:output_type -> verdor.core.v1.CompleteMentionResponse
+	5,  // 28: verdor.core.v1.WorkspaceService.GetGitStatus:output_type -> verdor.core.v1.GetGitStatusResponse
+	8,  // 29: verdor.core.v1.WorkspaceService.ListWorktrees:output_type -> verdor.core.v1.ListWorktreesResponse
+	10, // 30: verdor.core.v1.WorkspaceService.CreateWorktree:output_type -> verdor.core.v1.CreateWorktreeResponse
+	12, // 31: verdor.core.v1.WorkspaceService.RemoveWorktree:output_type -> verdor.core.v1.RemoveWorktreeResponse
+	15, // 32: verdor.core.v1.WorkspaceService.ListSkills:output_type -> verdor.core.v1.ListSkillsResponse
+	17, // 33: verdor.core.v1.WorkspaceService.UpdateSessionSkills:output_type -> verdor.core.v1.UpdateSessionSkillsResponse
+	20, // 34: verdor.core.v1.WorkspaceService.ListCommands:output_type -> verdor.core.v1.ListCommandsResponse
+	22, // 35: verdor.core.v1.WorkspaceService.GetFileDiff:output_type -> verdor.core.v1.GetFileDiffResponse
+	24, // 36: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:output_type -> verdor.core.v1.StageWorkspaceFilesResponse
+	26, // 37: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:output_type -> verdor.core.v1.DiscardWorkspaceFilesResponse
+	28, // 38: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:output_type -> verdor.core.v1.CommitWorkspaceChangesResponse
+	31, // 39: verdor.core.v1.WorkspaceService.ListDirectory:output_type -> verdor.core.v1.ListDirectoryResponse
+	33, // 40: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:output_type -> verdor.core.v1.ReadWorkspaceFileResponse
+	35, // 41: verdor.core.v1.WorkspaceService.ReadExternalFile:output_type -> verdor.core.v1.ReadExternalFileResponse
+	37, // 42: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:output_type -> verdor.core.v1.WatchWorkspaceDirsResponse
+	27, // [27:43] is the sub-list for method output_type
+	11, // [11:27] is the sub-list for method input_type
 	11, // [11:11] is the sub-list for extension type_name
 	11, // [11:11] is the sub-list for extension extendee
 	0,  // [0:11] is the sub-list for field type_name
@@ -2586,7 +2775,7 @@ func file_verdor_core_v1_workspace_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_workspace_proto_rawDesc), len(file_verdor_core_v1_workspace_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   36,
+			NumMessages:   38,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
