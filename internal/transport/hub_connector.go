@@ -93,9 +93,10 @@ type HubRelayPluginConfig struct {
 	Logger           *slog.Logger                                 // 可选结构化日志器
 	DialTimeout      time.Duration                                // 可选拨号超时
 	HandshakeTimeout time.Duration                                // 可选 Noise 握手超时
-	InitialBackoff   time.Duration                                // 可选初始重连退避时长
-	MaxBackoff       time.Duration                                // 可选最大重连退避时长
-	OnStateChange    func(state HubConnectorState, reason string) // 可选状态变更观测回调
+	InitialBackoff      time.Duration                                // 可选初始重连退避时长
+	MaxBackoff          time.Duration                                // 可选最大重连退避时长
+	DisableHTTP1Connect bool                                         // 可选回滚开关：为 true 时禁用 HTTP/1.1 Connect JSON Bridge，仅保留 HTTP/2 gRPC 分流
+	OnStateChange       func(state HubConnectorState, reason string) // 可选状态变更观测回调
 }
 
 // ==============================
@@ -408,11 +409,12 @@ func NewHubRelayPlugin(cfg HubRelayPluginConfig) (application.PluginInfo, func()
 // ==============================
 
 const (
-	defaultHubDialTimeout      = 10 * time.Second // 默认 WebSocket 拨号超时
-	defaultHubHandshakeTimeout = 15 * time.Second // 默认 Noise NK 握手超时
-	defaultHubControlWriteWait = 10 * time.Second // 默认控制帧写超时
-	defaultHubInitialBackoff   = 1 * time.Second  // 默认重连初始退避时长
-	defaultHubMaxBackoff       = 30 * time.Second // 默认重连最大退避时长
+	defaultHubDialTimeout           = 10 * time.Second // 默认 WebSocket 拨号超时
+	defaultHubHandshakeTimeout      = 15 * time.Second // 默认 Noise NK 握手超时
+	defaultHubControlWriteWait      = 10 * time.Second // 默认控制帧写超时
+	defaultHubInitialBackoff        = 1 * time.Second  // 默认重连初始退避时长
+	defaultHubMaxBackoff            = 30 * time.Second // 默认重连最大退避时长
+	defaultHubHTTPReadHeaderTimeout = 10 * time.Second // 默认 HTTP/1.1 Connect 请求头读超时
 )
 
 var relayEnvVarRegex = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -803,13 +805,16 @@ func decodeHostStaticKeypair(ident *contracts.HostIdentity) ([]byte, []byte, err
 	return privBytes, pubBytes, nil
 }
 
-// hubRelayPlugin 将 [HubVirtualListener]、[HubConnector] 与 bamboo-base `xGrpc` 插件组合为单一 Worker 插件。
+// hubRelayPlugin 将 [HubVirtualListener]、[HubConnector]、[ConnectHTTP1Handler] 与 bamboo-base `xGrpc` 插件组合为单一 Worker 插件。
 type hubRelayPlugin struct {
-	cfg       HubRelayPluginConfig
-	mu        sync.Mutex
-	listener  *HubVirtualListener
-	connector *HubConnector
-	innerGRPC application.RunnablePlugin
+	cfg           HubRelayPluginConfig
+	mu            sync.Mutex
+	listener      *HubVirtualListener
+	connector     *HubConnector
+	innerGRPC     application.RunnablePlugin
+	httpSrv       *http.Server
+	httpCtxCancel context.CancelFunc
+	httpDone      chan struct{}
 }
 
 var (
@@ -818,7 +823,9 @@ var (
 )
 
 func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
-	ln := NewHubVirtualListener()
+	ln := NewHubVirtualListenerWithOptions(HubVirtualListenerOptions{
+		DisableHTTP1: p.cfg.DisableHTTP1Connect,
+	})
 
 	opts := []xGrpc.Option{
 		xGrpc.WithKey(p.cfg.Key),
@@ -848,6 +855,36 @@ func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 		logger = slog.Default()
 	}
 
+	// 启动伴随的 HTTP/1.1 Connect JSON 服务，与既有 HTTP/2 gRPC 共享同一份 Services 实例。
+	var (
+		httpSrv       *http.Server
+		httpCtxCancel context.CancelFunc
+		httpDone      chan struct{}
+	)
+	if !p.cfg.DisableHTTP1Connect {
+		var httpCtx context.Context
+		httpCtx, httpCtxCancel = context.WithCancel(context.Background())
+		httpSrv = &http.Server{
+			Handler: NewConnectHTTP1HandlerWithOptions(p.cfg.Services, ConnectHTTP1Options{
+				Logger: logger,
+			}),
+			ReadHeaderTimeout: defaultHubHTTPReadHeaderTimeout,
+			BaseContext: func(net.Listener) context.Context {
+				return httpCtx
+			},
+		}
+		httpDone = make(chan struct{})
+		httpLn := ln.HTTP1Listener()
+		go func() {
+			defer close(httpDone)
+			if serveErr := httpSrv.Serve(httpLn); serveErr != nil &&
+				!errors.Is(serveErr, http.ErrServerClosed) &&
+				!errors.Is(serveErr, net.ErrClosed) {
+				logger.Warn("hub relay http1 connect server stopped with error", "error", serveErr)
+			}
+		}()
+	}
+
 	// 严守本地自治红线：即便 Hub 端点配置有误或远端不可达，也绝不阻断 Start 或影响本机 UDS 启动。
 	var conn *HubConnector
 	if c, cErr := NewHubConnector(HubConnectorConfig{
@@ -874,6 +911,9 @@ func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 	p.listener = ln
 	p.connector = conn
 	p.innerGRPC = inner
+	p.httpSrv = httpSrv
+	p.httpCtxCancel = httpCtxCancel
+	p.httpDone = httpDone
 	p.mu.Unlock()
 
 	return nil
@@ -909,6 +949,9 @@ func (p *hubRelayPlugin) Stop(ctx context.Context) *apperr.Error {
 	conn := p.connector
 	inner := p.innerGRPC
 	ln := p.listener
+	httpSrv := p.httpSrv
+	httpCancel := p.httpCtxCancel
+	httpDone := p.httpDone
 	p.mu.Unlock()
 
 	// 1. 先收口控制面连接，阻止继续接受新的 connect_request。
@@ -916,7 +959,28 @@ func (p *hubRelayPlugin) Stop(ctx context.Context) *apperr.Error {
 		conn.StopControl()
 	}
 
-	// 2. 先触发 gRPC GracefulStop/Stop（内部会关闭 HubVirtualListener 并使 Run 干净返回 nil）。
+	// 2. 取消在途 HTTP/1.1 长流并优雅关闭 Connect HTTP/1.1 服务端，等待协程干净退出。
+	if httpCancel != nil {
+		httpCancel()
+	}
+	if httpSrv != nil {
+		shutdownCtx := ctx
+		var fallbackCancel context.CancelFunc
+		if shutdownCtx == nil {
+			shutdownCtx, fallbackCancel = context.WithTimeout(context.Background(), 2*time.Second)
+		}
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			_ = httpSrv.Close()
+		}
+		if fallbackCancel != nil {
+			fallbackCancel()
+		}
+		if httpDone != nil {
+			<-httpDone
+		}
+	}
+
+	// 3. 触发 gRPC GracefulStop/Stop（内部会关闭 HubVirtualListener 并使 Run 干净返回 nil）。
 	var grpcErr *apperr.Error
 	if inner != nil {
 		grpcErr = inner.Stop(ctx)
@@ -924,7 +988,7 @@ func (p *hubRelayPlugin) Stop(ctx context.Context) *apperr.Error {
 		_ = ln.Close()
 	}
 
-	// 3. 彻底取消在途数据拨号/握手并等待 HubConnector 全部后台协程退出。
+	// 4. 彻底取消在途数据拨号/握手并等待 HubConnector 全部后台协程退出。
 	if conn != nil {
 		_ = conn.Stop(ctx)
 	}

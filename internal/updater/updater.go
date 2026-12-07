@@ -1,9 +1,6 @@
 package updater
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -37,7 +34,7 @@ const (
 	// DefaultDownloadHeaderTimeout 限制单一下载源响应头等待时间，超时即切换下一候选源。
 	DefaultDownloadHeaderTimeout = 8 * time.Second
 
-	maxArchiveBytes = 256 * 1024 * 1024
+	maxBinaryBytes = 256 * 1024 * 1024
 )
 
 // DefaultEd25519PublicKeyBase64 为幽篁 2026 发行离线验签公钥默认值（支持构建期 `-ldflags -X` 注入）。
@@ -51,12 +48,13 @@ type SourceEntry struct {
 	URL      string `json:"url"`
 }
 
-// AssetInfo 描述 `/update/api/v1/check` 返回的目标平台安装包元信息与校验摘要。
+// AssetInfo 描述 `/update/api/v1/check` 返回的目标平台原生裸二进制元信息与校验摘要。
 type AssetInfo struct {
 	Filename     string        `json:"filename"`
 	OS           string        `json:"os"`
 	Arch         string        `json:"arch"`
 	Kind         string        `json:"kind"`
+	Format       string        `json:"format,omitempty"`
 	URL          string        `json:"url"`
 	Sources      []SourceEntry `json:"sources"`
 	Size         int64         `json:"size"`
@@ -192,13 +190,23 @@ func DownloadWithFallback(
 		client = &http.Client{
 			Transport: tr,
 			Timeout:   5 * time.Minute,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 6 {
-					return errors.New("updater: too many download redirects")
-				}
-				return validateDownloadURL(req.URL.String())
-			},
 		}
+	}
+
+	// 无论调用方是否注入自定义 HTTPClient，统一强制每跳重定向白名单与防 SSRF 降级校验。
+	baseCheckRedirect := client.CheckRedirect
+	safeClient := *client
+	safeClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 5 {
+			return errors.New("updater: too many download redirects")
+		}
+		if err := validateDownloadRedirectTarget(via, req.URL.String()); err != nil {
+			return err
+		}
+		if baseCheckRedirect != nil {
+			return baseCheckRedirect(req, via)
+		}
+		return nil
 	}
 
 	var errs []string
@@ -207,7 +215,7 @@ func DownloadWithFallback(
 			errs = append(errs, fmt.Sprintf("%s: %v", src.Kind, err))
 			continue
 		}
-		if err := downloadSingleSource(ctx, client, src.URL, dstPath); err != nil {
+		if err := downloadSingleSource(ctx, &safeClient, src.URL, dstPath); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", src.Kind, err))
 			continue
 		}
@@ -276,20 +284,7 @@ func VerifyFileIntegrity(
 	return nil
 }
 
-// ExtractBinary 从 `.tar.gz` / `.zip` 发行归档中安全提取目标二进制至 `extractDir`，防御目录穿越。
-func ExtractBinary(archivePath string, targetName string, extractDir string) (string, error) {
-	lower := strings.ToLower(archivePath)
-	switch {
-	case strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz"):
-		return extractFromTarGz(archivePath, targetName, extractDir)
-	case strings.HasSuffix(lower, ".zip"):
-		return extractFromZip(archivePath, targetName, extractDir)
-	default:
-		return "", fmt.Errorf("updater: unsupported archive format %q", filepath.Base(archivePath))
-	}
-}
-
-// AtomicReplaceBinary 在同分区使用临时文件安全原子替换运行期二进制（Windows 先移走旧 `.exe` 为 `.old`）。
+// AtomicReplaceBinary 在同分区使用临时文件安全原子替换运行期二进制（Unix 赋 `0755`，Windows 先移走旧 `.exe` 为 `.old`）。
 func AtomicReplaceBinary(newBinaryPath string, targetBinaryPath string) error {
 	targetAbs, err := filepath.Abs(targetBinaryPath)
 	if err != nil {
@@ -299,7 +294,7 @@ func AtomicReplaceBinary(newBinaryPath string, targetBinaryPath string) error {
 
 	src, err := os.Open(newBinaryPath)
 	if err != nil {
-		return fmt.Errorf("updater: open extracted binary: %w", err)
+		return fmt.Errorf("updater: open downloaded binary: %w", err)
 	}
 	defer func() { _ = src.Close() }()
 
@@ -351,7 +346,7 @@ func AtomicReplaceBinary(newBinaryPath string, targetBinaryPath string) error {
 	return nil
 }
 
-// SelfUpdate 执行端到端自更新流水线：检查版本 -> 多源下载 -> 完整性验签 -> 解压 -> 原子替换。
+// SelfUpdate 执行端到端自更新流水线：检查版本 -> 多源下载原生裸二进制 -> 完整性验签 -> 原子替换。
 func SelfUpdate(ctx context.Context, opts Options) (SelfUpdateOutcome, error) {
 	checked, err := CheckUpdate(ctx, opts)
 	if err != nil {
@@ -359,6 +354,10 @@ func SelfUpdate(ctx context.Context, opts Options) (SelfUpdateOutcome, error) {
 	}
 	if !checked.HasUpdate || checked.Asset == nil {
 		return SelfUpdateOutcome{Checked: checked, Updated: false}, nil
+	}
+
+	if err := validateRawBinaryAsset(checked.Asset, runtime.GOOS, runtime.GOARCH); err != nil {
+		return SelfUpdateOutcome{}, err
 	}
 
 	sources := checked.Asset.Sources
@@ -372,12 +371,9 @@ func SelfUpdate(ctx context.Context, opts Options) (SelfUpdateOutcome, error) {
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	safeArchiveBase := filepath.Base(strings.TrimSpace(checked.Asset.Filename))
-	if safeArchiveBase == "" || safeArchiveBase == "." || safeArchiveBase == ".." {
-		return SelfUpdateOutcome{}, errors.New("updater: invalid asset filename")
-	}
-	archivePath := filepath.Join(tmpDir, safeArchiveBase)
-	usedURL, err := DownloadWithFallback(ctx, sources, archivePath, opts.HTTPClient)
+	safeBinaryBase := strings.TrimSpace(checked.Asset.Filename)
+	downloadedPath := filepath.Join(tmpDir, safeBinaryBase)
+	usedURL, err := DownloadWithFallback(ctx, sources, downloadedPath, opts.HTTPClient)
 	if err != nil {
 		return SelfUpdateOutcome{}, err
 	}
@@ -386,16 +382,7 @@ func SelfUpdate(ctx context.Context, opts Options) (SelfUpdateOutcome, error) {
 	if err != nil {
 		return SelfUpdateOutcome{}, err
 	}
-	if err := VerifyFileIntegrity(archivePath, checked.Asset.SHA256, checked.Asset.Signature, pubKey); err != nil {
-		return SelfUpdateOutcome{}, err
-	}
-
-	binName := "verdor"
-	if runtime.GOOS == "windows" {
-		binName = "verdor.exe"
-	}
-	extractedPath, err := ExtractBinary(archivePath, binName, tmpDir)
-	if err != nil {
+	if err := VerifyFileIntegrity(downloadedPath, checked.Asset.SHA256, checked.Asset.Signature, pubKey); err != nil {
 		return SelfUpdateOutcome{}, err
 	}
 
@@ -407,7 +394,7 @@ func SelfUpdate(ctx context.Context, opts Options) (SelfUpdateOutcome, error) {
 		}
 	}
 
-	if err := AtomicReplaceBinary(extractedPath, targetBinary); err != nil {
+	if err := AtomicReplaceBinary(downloadedPath, targetBinary); err != nil {
 		return SelfUpdateOutcome{}, err
 	}
 
@@ -420,8 +407,30 @@ func SelfUpdate(ctx context.Context, opts Options) (SelfUpdateOutcome, error) {
 	}, nil
 }
 
+// ResolvePublicKey 解析 Base64 编码的 Ed25519 公钥（优先级：显式参数 -> `VERDOR_UPDATE_PUBKEY` -> 内置常量）。
+func ResolvePublicKey(rawB64 string) (ed25519.PublicKey, error) {
+	trimmed := strings.TrimSpace(rawB64)
+	if trimmed == "" {
+		trimmed = strings.TrimSpace(os.Getenv("VERDOR_UPDATE_PUBKEY"))
+	}
+	if trimmed == "" {
+		trimmed = DefaultEd25519PublicKeyBase64
+	}
+	if trimmed == "" {
+		return nil, nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("updater: decode ed25519 public key: %w", err)
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("updater: invalid ed25519 public key length %d", len(raw))
+	}
+	return ed25519.PublicKey(raw), nil
+}
+
 // ==============================
-// 私有 URL 校验、网络流与归档解包辅助
+// 私有 URL 校验与网络下载辅助
 // ==============================
 
 func resolveUpdateOrigin(explicit string) string {
@@ -434,58 +443,236 @@ func resolveUpdateOrigin(explicit string) string {
 	return DefaultUpdateOrigin
 }
 
-func validateOriginURL(raw string) error {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return err
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if host == "" {
-		return errors.New("updater: missing origin host")
-	}
-	if isLoopbackHost(host) {
-		if parsed.Scheme == "https" || parsed.Scheme == "http" {
-			return nil
+var forbiddenAssetSuffixes = []string{
+	".tar.gz",
+	".tgz",
+	".zip",
+	".sha256",
+	".sig",
+	".tar.xz",
+	".tar.bz2",
+	".tar",
+	".gz",
+	".xz",
+	".bz2",
+	".7z",
+	".dmg",
+	".pkg",
+	".msi",
+	".deb",
+	".rpm",
+}
+
+func hasForbiddenAssetSuffix(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, suffix := range forbiddenAssetSuffixes {
+		if strings.HasSuffix(lower, suffix) {
+			return true
 		}
-		return fmt.Errorf("updater: disallowed scheme %q", parsed.Scheme)
 	}
-	if parsed.Scheme != "https" {
-		return fmt.Errorf("updater: disallowed non-https origin %q", parsed.Scheme)
+	return false
+}
+
+func validateRawBinaryAsset(asset *AssetInfo, targetOS, targetArch string) error {
+	if asset == nil {
+		return errors.New("updater: missing asset metadata")
+	}
+	if format := strings.TrimSpace(asset.Format); format != "" && !strings.EqualFold(format, "raw") {
+		return fmt.Errorf("updater: unsupported non-raw asset format %q", format)
+	}
+	if assetOS := strings.TrimSpace(asset.OS); assetOS != "" && !strings.EqualFold(assetOS, targetOS) {
+		return fmt.Errorf("updater: asset os %q does not match current platform %q", assetOS, targetOS)
+	}
+	if assetArch := strings.TrimSpace(asset.Arch); assetArch != "" && !strings.EqualFold(assetArch, targetArch) {
+		return fmt.Errorf("updater: asset arch %q does not match current platform %q", assetArch, targetArch)
+	}
+	return validateRawBinaryFilename(asset.Filename, targetOS, targetArch)
+}
+
+func validateRawBinaryFilename(rawName, targetOS, targetArch string) error {
+	name := strings.TrimSpace(rawName)
+	if name == "" || name == "." || name == ".." {
+		return errors.New("updater: invalid asset filename")
+	}
+	if strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") || filepath.Base(name) != name {
+		return fmt.Errorf("updater: disallowed path characters in asset filename %q", name)
+	}
+	for _, r := range name {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-') {
+			return fmt.Errorf("updater: disallowed character in asset filename %q", name)
+		}
+	}
+	if hasForbiddenAssetSuffix(name) {
+		return fmt.Errorf("updater: refusing archive or metadata asset %q as raw binary", name)
+	}
+	const prefix = "verdor-daemon-"
+	if !strings.HasPrefix(name, prefix) {
+		return fmt.Errorf("updater: asset filename %q must start with %q", name, prefix)
+	}
+	lower := strings.ToLower(name)
+	if targetOS == "windows" {
+		if !strings.HasSuffix(lower, ".exe") {
+			return fmt.Errorf("updater: windows asset filename %q must end with .exe", name)
+		}
+	} else {
+		if strings.HasSuffix(lower, ".exe") {
+			return fmt.Errorf("updater: unix asset filename %q must not end with .exe", name)
+		}
+	}
+	expectedSuffix := "-" + targetOS + "-" + targetArch
+	if targetOS == "windows" {
+		expectedSuffix += ".exe"
+	}
+	if !strings.HasSuffix(name, expectedSuffix) || len(name) <= len(prefix)+len(expectedSuffix) {
+		return fmt.Errorf("updater: asset filename %q does not match platform pattern verdor-daemon-<version>%s", name, expectedSuffix)
 	}
 	return nil
 }
 
-func validateDownloadURL(raw string) error {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
+func extractRawURLPath(raw string) string {
+	afterScheme := raw
+	if idx := strings.Index(raw, "://"); idx >= 0 {
+		afterScheme = raw[idx+3:]
+	}
+	if q := strings.IndexAny(afterScheme, "?#"); q >= 0 {
+		afterScheme = afterScheme[:q]
+	}
+	slash := strings.IndexByte(afterScheme, '/')
+	if slash < 0 {
+		return ""
+	}
+	return afterScheme[slash:]
+}
+
+func validateSafeURLPath(rawURL string, parsed *url.URL) error {
+	rawPath := extractRawURLPath(rawURL)
+	for _, candidate := range []string{rawPath, parsed.RawPath, parsed.Path} {
+		lower := strings.ToLower(candidate)
+		if strings.Contains(lower, `\`) ||
+			strings.Contains(lower, "%5c") ||
+			strings.Contains(lower, "%2e") ||
+			strings.Contains(lower, "%2f") ||
+			strings.Contains(lower, "%00") ||
+			strings.ContainsRune(candidate, '\x00') {
+			return errors.New("updater: disallowed ambiguous path encoding or separator")
+		}
+	}
+	for _, seg := range strings.Split(parsed.Path, "/") {
+		if seg == "." || seg == ".." {
+			return errors.New("updater: disallowed path traversal segment")
+		}
+	}
+	for _, seg := range strings.Split(rawPath, "/") {
+		if seg == "." || seg == ".." {
+			return errors.New("updater: disallowed path traversal segment")
+		}
+	}
+	return nil
+}
+
+func validateCommonURLAuthority(raw string) (*url.URL, string, bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\t ") {
+		return nil, "", false, errors.New("updater: invalid empty or whitespace url")
+	}
+	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return err
+		return nil, "", false, err
+	}
+	if parsed.User != nil {
+		return nil, "", false, errors.New("updater: disallowed userinfo in url")
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if host == "" {
-		return errors.New("updater: missing download host")
+		return nil, "", false, errors.New("updater: missing url host")
 	}
-	if isLoopbackHost(host) {
-		if parsed.Scheme == "https" || parsed.Scheme == "http" {
-			return nil
+	if err := validateSafeURLPath(trimmed, parsed); err != nil {
+		return nil, "", false, err
+	}
+	loopback := isLoopbackHost(host)
+	if loopback {
+		if parsed.Scheme != "https" && parsed.Scheme != "http" {
+			return nil, "", false, fmt.Errorf("updater: disallowed scheme %q", parsed.Scheme)
 		}
-		return fmt.Errorf("disallowed download scheme %q", parsed.Scheme)
+		return parsed, host, true, nil
 	}
 	if parsed.Scheme != "https" {
-		return fmt.Errorf("disallowed download scheme %q", parsed.Scheme)
+		return nil, "", false, fmt.Errorf("updater: disallowed non-https scheme %q", parsed.Scheme)
+	}
+	if port := parsed.Port(); port != "" && port != "443" {
+		return nil, "", false, fmt.Errorf("updater: disallowed non-standard port %q", port)
+	}
+	return parsed, host, false, nil
+}
+
+func validateOriginURL(raw string) error {
+	_, _, _, err := validateCommonURLAuthority(raw)
+	return err
+}
+
+func validateDownloadURL(raw string) error {
+	parsed, host, loopback, err := validateCommonURLAuthority(raw)
+	if err != nil {
+		return err
+	}
+	if loopback {
+		return nil
 	}
 	if host == "github.com" {
-		if strings.HasPrefix(parsed.Path, "/VerdorAI/Verdor/") {
-			return nil
+		if !strings.HasPrefix(parsed.Path, "/") {
+			return errors.New("disallowed github repository path")
 		}
-		return errors.New("disallowed github repository path")
+		segs := strings.Split(strings.TrimPrefix(parsed.Path, "/"), "/")
+		if len(segs) != 6 {
+			return errors.New("disallowed github release path structure")
+		}
+		for _, seg := range segs {
+			if seg == "" || seg == "." || seg == ".." {
+				return errors.New("disallowed github release path segment")
+			}
+		}
+		if segs[0] != "VerdorAI" || segs[1] != "VerdorDaemon" || segs[2] != "releases" || segs[3] != "download" {
+			return errors.New("disallowed github repository path")
+		}
+		if hasForbiddenAssetSuffix(segs[5]) {
+			return fmt.Errorf("disallowed archive or metadata download asset %q", segs[5])
+		}
+		return nil
 	}
 	if host == "objects.githubusercontent.com" ||
 		host == "release-assets.githubusercontent.com" ||
-		host == "verdor.dev" ||
-		strings.HasSuffix(host, ".verdor.dev") {
+		isAllowedVerdorHost(host) {
 		return nil
 	}
 	return fmt.Errorf("disallowed download host %q", host)
+}
+
+func validateDownloadRedirectTarget(via []*http.Request, targetRaw string) error {
+	if err := validateDownloadURL(targetRaw); err != nil {
+		return err
+	}
+	if len(via) > 0 && via[0] != nil && via[0].URL != nil {
+		initialLoopback := isLoopbackHost(strings.ToLower(via[0].URL.Hostname()))
+		targetParsed, err := url.Parse(strings.TrimSpace(targetRaw))
+		if err != nil {
+			return err
+		}
+		if !initialLoopback && isLoopbackHost(strings.ToLower(targetParsed.Hostname())) {
+			return errors.New("updater: disallowed redirect from remote host to loopback")
+		}
+	}
+	return nil
+}
+
+func isAllowedVerdorHost(host string) bool {
+	if host == "verdor.dev" {
+		return true
+	}
+	if !strings.HasSuffix(host, ".verdor.dev") {
+		return false
+	}
+	prefix := strings.TrimSuffix(host, ".verdor.dev")
+	return prefix != "" && !strings.HasPrefix(prefix, ".") && !strings.HasSuffix(prefix, ".") && !strings.Contains(prefix, "..")
 }
 
 func isLoopbackHost(host string) bool {
@@ -515,121 +702,12 @@ func downloadSingleSource(ctx context.Context, client *http.Client, rawURL strin
 	}
 	defer func() { _ = out.Close() }()
 
-	n, err := io.Copy(out, io.LimitReader(resp.Body, maxArchiveBytes+1))
+	n, err := io.Copy(out, io.LimitReader(resp.Body, maxBinaryBytes+1))
 	if err != nil {
 		return err
 	}
-	if n > maxArchiveBytes {
-		return errors.New("archive exceeds safety size budget")
+	if n > maxBinaryBytes {
+		return errors.New("binary exceeds safety size budget")
 	}
 	return nil
-}
-
-// ResolvePublicKey 解析 Base64 编码的 Ed25519 公钥（优先级：显式参数 -> `VERDOR_UPDATE_PUBKEY` -> 内置常量）。
-func ResolvePublicKey(rawB64 string) (ed25519.PublicKey, error) {
-	trimmed := strings.TrimSpace(rawB64)
-	if trimmed == "" {
-		trimmed = strings.TrimSpace(os.Getenv("VERDOR_UPDATE_PUBKEY"))
-	}
-	if trimmed == "" {
-		trimmed = DefaultEd25519PublicKeyBase64
-	}
-	if trimmed == "" {
-		return nil, nil
-	}
-	raw, err := base64.StdEncoding.DecodeString(trimmed)
-	if err != nil {
-		return nil, fmt.Errorf("updater: decode ed25519 public key: %w", err)
-	}
-	if len(raw) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("updater: invalid ed25519 public key length %d", len(raw))
-	}
-	return ed25519.PublicKey(raw), nil
-}
-
-func isSafeArchiveBinaryMatch(entryName string, targetName string) bool {
-	cleaned := filepath.Clean(entryName)
-	if filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") || strings.Contains(cleaned, ".."+string(filepath.Separator)) {
-		return false
-	}
-	return filepath.Base(cleaned) == targetName
-}
-
-func extractFromTarGz(archivePath string, targetName string, extractDir string) (string, error) {
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return "", fmt.Errorf("updater: open gzip stream: %w", err)
-	}
-	defer func() { _ = gz.Close() }()
-
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return "", fmt.Errorf("updater: read tar header: %w", err)
-		}
-		if hdr.Typeflag != tar.TypeReg || !isSafeArchiveBinaryMatch(hdr.Name, targetName) {
-			continue
-		}
-		outPath := filepath.Join(extractDir, targetName)
-		out, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-		if err != nil {
-			return "", err
-		}
-		_, copyErr := io.Copy(out, io.LimitReader(tr, maxArchiveBytes))
-		closeErr := out.Close()
-		if copyErr != nil {
-			return "", copyErr
-		}
-		if closeErr != nil {
-			return "", closeErr
-		}
-		return outPath, nil
-	}
-	return "", fmt.Errorf("updater: binary %q not found in tar.gz archive", targetName)
-}
-
-func extractFromZip(archivePath string, targetName string, extractDir string) (string, error) {
-	zr, err := zip.OpenReader(archivePath)
-	if err != nil {
-		return "", fmt.Errorf("updater: open zip archive: %w", err)
-	}
-	defer func() { _ = zr.Close() }()
-
-	for _, entry := range zr.File {
-		mode := entry.Mode()
-		if entry.FileInfo().IsDir() || !mode.IsRegular() || !isSafeArchiveBinaryMatch(entry.Name, targetName) {
-			continue
-		}
-		rc, err := entry.Open()
-		if err != nil {
-			return "", err
-		}
-		outPath := filepath.Join(extractDir, targetName)
-		out, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-		if err != nil {
-			_ = rc.Close()
-			return "", err
-		}
-		_, copyErr := io.Copy(out, io.LimitReader(rc, maxArchiveBytes))
-		closeOutErr := out.Close()
-		_ = rc.Close()
-		if copyErr != nil {
-			return "", copyErr
-		}
-		if closeOutErr != nil {
-			return "", closeOutErr
-		}
-		return outPath, nil
-	}
-	return "", fmt.Errorf("updater: binary %q not found in zip archive", targetName)
 }

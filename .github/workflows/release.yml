@@ -3,37 +3,20 @@ name: "VerdorDaemon Release"
 on:
   push:
     tags:
-      - "daemon-v[0-9]*.[0-9]*.[0-9]*"
       - "v[0-9]*.[0-9]*.[0-9]*"
+      - "daemon-v[0-9]*.[0-9]*.[0-9]*"
   workflow_dispatch:
     inputs:
       version:
         description: "SemVer version without leading v (e.g. 0.2.0)"
         required: true
         type: string
-      target_repo:
-        description: "Target GitHub release repository"
-        required: false
-        default: "VerdorAI/Verdor"
-        type: string
-      target_tag:
-        description: "Target release tag in target_repo (e.g. v0.2.0 or daemon-v0.2.0)"
-        required: false
-        default: ""
-        type: string
-      prerelease:
-        description: "Mark GitHub release as prerelease"
-        required: false
-        default: false
-        type: boolean
-      keep_draft:
-        description: "Keep release in draft state for orchestrator publishing"
-        required: false
-        default: false
-        type: boolean
+
+permissions:
+  contents: write
 
 concurrency:
-  group: release-verdor-daemon-${{ github.ref_name }}-${{ inputs.target_tag }}
+  group: release-verdor-daemon-${{ github.ref_name }}-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
@@ -41,59 +24,44 @@ jobs:
     runs-on: self-hosted
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      target_repo: ${{ steps.meta.outputs.target_repo }}
-      target_tag: ${{ steps.meta.outputs.target_tag }}
-      prerelease: ${{ steps.meta.outputs.prerelease }}
-      keep_draft: ${{ steps.meta.outputs.keep_draft }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - name: Resolve release coordinates
+      - name: Resolve release metadata
         id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW_VER="${{ inputs.version }}"
-            VER="${RAW_VER#v}"
-            REPO="${{ inputs.target_repo }}"
-            TAG="${{ inputs.target_tag }}"
-            if [ -z "$TAG" ]; then
-              TAG="daemon-v${VER}"
+          set -euo pipefail
+          validate_safe_ref() {
+            local label="$1"
+            local val="$2"
+            if [[ -z "$val" ]] || [[ "$val" == *$'\n'* ]] || [[ "$val" == *$'\r'* ]] || [[ ! "$val" =~ ^[0-9A-Za-z._/-]+$ ]]; then
+              echo "::error::Invalid ${label}: must be a single line matching ^[0-9A-Za-z._/-]+$" >&2
+              exit 1
             fi
-            PRE="${{ inputs.prerelease }}"
-            DRAFT="${{ inputs.keep_draft }}"
+          }
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            validate_safe_ref "inputs.version" "${INPUT_VERSION}"
+            RAW_VER="${INPUT_VERSION}"
+            VER="${RAW_VER#daemon-v}"
+            VER="${VER#v}"
+            TAG="v${VER}"
           else
-            TAG="${{ github.ref_name }}"
-            REPO="VerdorAI/Verdor"
+            validate_safe_ref "github.ref_name" "${REF_NAME}"
+            TAG="${REF_NAME}"
             VER="${TAG#daemon-v}"
             VER="${VER#v}"
-            PRE="false"
-            case "$VER" in *-*) PRE="true" ;; esac
-            DRAFT="false"
           fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "target_repo=$REPO" >> "$GITHUB_OUTPUT"
-          echo "target_tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
-          echo "keep_draft=$DRAFT" >> "$GITHUB_OUTPUT"
-
-  ensure-release:
-    needs: resolve-metadata
-    runs-on: self-hosted
-    steps:
-      - name: Ensure draft release exists in target repository
-        env:
-          GH_TOKEN: ${{ secrets.VERDOR_RELEASE_REPO_TOKEN }}
-        run: |
-          REPO="${{ needs.resolve-metadata.outputs.target_repo }}"
-          TAG="${{ needs.resolve-metadata.outputs.target_tag }}"
-          PRE_FLAG=""
-          if [ "${{ needs.resolve-metadata.outputs.prerelease }}" = "true" ]; then
-            PRE_FLAG="--prerelease"
-          fi
-          if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-            gh release create "$TAG" -R "$REPO" --draft $PRE_FLAG --title "Verdor ${TAG}" --notes "Automated release assets for ${TAG}."
-          fi
+          validate_safe_ref "resolved version" "${VER}"
+          validate_safe_ref "resolved tag" "${TAG}"
+          printf 'version=%s\n' "${VER}" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\n' "${TAG}" >> "$GITHUB_OUTPUT"
 
   build-matrix:
-    needs: [resolve-metadata, ensure-release]
+    needs: [resolve-metadata]
     runs-on: self-hosted
     strategy:
       fail-fast: false
@@ -117,7 +85,7 @@ jobs:
 
       - name: Ensure no local replace remains in go.mod
         run: |
-          if grep -qE '=>[[:space:]]+\.\./\.\./bamboo-service' go.mod; then
+          if grep -qE '=>[[:space:]]+(\.\.?/|/)' go.mod; then
             echo "::error::Remove local replace in go.mod before building release binaries."
             exit 1
           fi
@@ -146,7 +114,8 @@ jobs:
             echo "GOROOT=/usr/local/go" >> "$GITHUB_ENV"
           fi
 
-      - name: Build & Package VerdorDaemon (${{ matrix.goos }}/${{ matrix.goarch }})
+      - name: Build VerdorDaemon raw binary (${{ matrix.goos }}/${{ matrix.goarch }})
+        shell: bash
         env:
           CGO_ENABLED: "0"
           GOOS: ${{ matrix.goos }}
@@ -155,51 +124,62 @@ jobs:
           PUBKEY: ${{ secrets.VERDOR_RELEASE_ED25519_PUBKEY_B64 }}
         run: |
           set -euo pipefail
-          rm -rf dist-release stage
-          mkdir -p dist-release stage
-          BIN="verdor"
-          if [ "$GOOS" = "windows" ]; then
-            BIN="verdor.exe"
+          if [[ -z "${VER}" ]] || [[ "${VER}" == *$'\n'* ]] || [[ "${VER}" == *$'\r'* ]] || [[ ! "${VER}" =~ ^[0-9A-Za-z._/-]+$ ]]; then
+            echo "::error::Invalid VER output: must be a single line matching ^[0-9A-Za-z._/-]+$" >&2
+            exit 1
           fi
+          rm -rf dist-release
+          mkdir -p dist-release
+
+          ASSET="verdor-daemon-${VER}-${GOOS}-${GOARCH}"
+          if [ "${GOOS}" = "windows" ]; then
+            ASSET="${ASSET}.exe"
+          fi
+
           LDFLAGS="-s -w -X main.daemonVersion=${VER}"
-          if [ -n "$PUBKEY" ]; then
+          if [ -n "${PUBKEY}" ]; then
             LDFLAGS="${LDFLAGS} -X github.com/VerdorAI/VerdorDaemon/internal/updater.DefaultEd25519PublicKeyBase64=${PUBKEY}"
           fi
-          go build -trimpath -ldflags "$LDFLAGS" -o "stage/${BIN}" ./cmd/verdor
+          go build -trimpath -ldflags "${LDFLAGS}" -o "dist-release/${ASSET}" ./cmd/verdor
 
-          BASE="verdor-daemon-${VER}-${GOOS}-${GOARCH}"
-          if [ "$GOOS" = "windows" ]; then
-            ARCHIVE="${BASE}.zip"
-            if command -v zip >/dev/null 2>&1; then
-              (cd stage && zip -q "../dist-release/${ARCHIVE}" "${BIN}")
-            else
-              python3 -c "import zipfile; z = zipfile.ZipFile('dist-release/${ARCHIVE}', 'w', zipfile.ZIP_DEFLATED); z.write('stage/${BIN}', '${BIN}'); z.close()"
-            fi
-          else
-            ARCHIVE="${BASE}.tar.gz"
-            tar -C stage -czf "dist-release/${ARCHIVE}" "${BIN}"
+          if [ "${GOOS}" != "windows" ]; then
+            chmod 0755 "dist-release/${ASSET}"
           fi
 
-          sha256sum "dist-release/${ARCHIVE}" | awk '{print $1 "  " "'"${ARCHIVE}"'"}' > "dist-release/${ARCHIVE}.sha256"
+          sha256sum "dist-release/${ASSET}" | awk -v asset="${ASSET}" '{print $1 "  " asset}' > "dist-release/${ASSET}.sha256"
 
-      - name: Sign release archive with Ed25519
+      - name: Sign release binary with Ed25519
+        shell: bash
         env:
           PRIV_KEY: ${{ secrets.VERDOR_RELEASE_ED25519_PRIVATE_KEY }}
         run: |
+          set -euo pipefail
+          if [ -z "${PRIV_KEY}" ]; then
+            echo "::error::VERDOR_RELEASE_ED25519_PRIVATE_KEY is empty; refusing to publish unsigned release binaries." >&2
+            exit 1
+          fi
           node - <<'JS'
           const crypto = require('node:crypto');
           const fs = require('node:fs');
           const path = require('node:path');
           if (!process.env.PRIV_KEY || !process.env.PRIV_KEY.trim()) {
-            console.log('Skipping Ed25519 signing: VERDOR_RELEASE_ED25519_PRIVATE_KEY is empty.');
-            process.exit(0);
+            console.error('::error::VERDOR_RELEASE_ED25519_PRIVATE_KEY is empty; refusing to publish unsigned release binaries.');
+            process.exit(1);
           }
           const privKey = crypto.createPrivateKey(process.env.PRIV_KEY);
+          let signedCount = 0;
           for (const f of fs.readdirSync('dist-release')) {
-            if (!f.endsWith('.tar.gz') && !f.endsWith('.zip')) continue;
-            const payload = fs.readFileSync(path.join('dist-release', f));
+            if (f.endsWith('.sha256') || f.endsWith('.sig')) continue;
+            const fullPath = path.join('dist-release', f);
+            if (!fs.statSync(fullPath).isFile()) continue;
+            const payload = fs.readFileSync(fullPath);
             const sig = crypto.sign(null, payload, privKey).toString('base64');
             fs.writeFileSync(path.join('dist-release', `${f}.sig`), sig + '\n');
+            signedCount += 1;
+          }
+          if (signedCount === 0) {
+            console.error('::error::No release binary found in dist-release/ for Ed25519 signing.');
+            process.exit(1);
           }
           JS
 
@@ -209,26 +189,72 @@ jobs:
           name: daemon-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist-release/*
 
-  publish-assets:
+  publish:
     needs: [resolve-metadata, build-matrix]
     runs-on: self-hosted
     steps:
-      - name: Download all platform archives
+      - name: Checkout full history for Kataribe
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Download all platform binaries
         uses: actions/download-artifact@v4
         with:
           path: collected
           merge-multiple: true
 
-      - name: Generate daemon-checksums.txt and upload to release
-        env:
-          GH_TOKEN: ${{ secrets.VERDOR_RELEASE_REPO_TOKEN }}
+      - name: Generate checksums.txt and verify signed artifacts
+        shell: bash
         run: |
           set -euo pipefail
           cd collected
-          cat *.sha256 | sort -k2 > daemon-checksums.txt
-          REPO="${{ needs.resolve-metadata.outputs.target_repo }}"
-          TAG="${{ needs.resolve-metadata.outputs.target_tag }}"
-          gh release upload "$TAG" * --repo "$REPO" --clobber
-          if [ "${{ needs.resolve-metadata.outputs.keep_draft }}" != "true" ]; then
-            gh release edit "$TAG" --repo "$REPO" --draft=false
+          shopt -s nullglob
+          sha_files=( *.sha256 )
+          if [ "${#sha_files[@]}" -eq 0 ]; then
+            echo "::error::No .sha256 files found in collected/." >&2
+            exit 1
           fi
+          cat "${sha_files[@]}" | sort -k2 > checksums.txt
+          if [ ! -s checksums.txt ]; then
+            echo "::error::Generated checksums.txt is empty." >&2
+            exit 1
+          fi
+          bin_count=0
+          for f in *; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.sha256|*.sig|checksums.txt)
+                continue
+                ;;
+            esac
+            bin_count=$((bin_count + 1))
+            if [ ! -s "${f}.sha256" ]; then
+              echo "::error::Missing or empty SHA-256 digest for ${f}: ${f}.sha256" >&2
+              exit 1
+            fi
+            if [ ! -s "${f}.sig" ]; then
+              echo "::error::Missing or empty Ed25519 signature for ${f}: ${f}.sig" >&2
+              exit 1
+            fi
+          done
+          if [ "${bin_count}" -eq 0 ]; then
+            echo "::error::No native release binaries found in collected/." >&2
+            exit 1
+          fi
+          echo "Verified ${bin_count} release binaries with .sha256, .sig, and checksums.txt."
+
+      - name: Publish Release with Kataribe
+        uses: bamboo-services/kataribe-action@v0.1.0-rc.1
+        with:
+          llm_api_key: ${{ secrets.BAMBOO_LLM_API_KEY }}
+          llm_base_url: ${{ vars.BAMBOO_LLM_BASE_URL }}
+          llm_model: ${{ vars.BAMBOO_LLM_MODEL }}
+          target_mode: release
+          language: zh-CN
+          tag_name: ${{ needs.resolve-metadata.outputs.tag }}
+          prerelease: auto
+          draft: 'false'
+          files: collected/*
+          github_token: ${{ secrets.GITHUB_TOKEN }}
