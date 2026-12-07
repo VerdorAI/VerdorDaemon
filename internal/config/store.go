@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -359,13 +358,13 @@ func (m *Manager) lockConfig() (func(), error) {
 		m.configMu.Unlock()
 		return nil, fmt.Errorf("open config lock %s: %w", lockPath, err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockFileExclusive(f, lockPath); err != nil {
 		_ = f.Close()
 		m.configMu.Unlock()
-		return nil, fmt.Errorf("acquire config flock %s: %w", lockPath, err)
+		return nil, err
 	}
 	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = unlockFile(f)
 		_ = f.Close()
 		m.configMu.Unlock()
 	}, nil

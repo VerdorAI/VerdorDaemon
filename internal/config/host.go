@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -61,12 +60,9 @@ func (l *HostLock) TryLock() error {
 	if err != nil {
 		return fmt.Errorf("open host lock %s: %w", l.path, err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := tryFlockExclusive(f, l.path); err != nil {
 		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return fmt.Errorf("%w: %s", contracts.ErrDaemonLocked, l.path)
-		}
-		return fmt.Errorf("flock %s: %w", l.path, err)
+		return err
 	}
 
 	// 持锁后尽力写入当前 PID 便于本地排障，忽略写入失败以保证锁本身可用。
@@ -91,7 +87,7 @@ func (l *HostLock) Unlock() error {
 	f := l.file
 	l.file = nil
 
-	unlockErr := syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	unlockErr := unlockFile(f)
 	closeErr := f.Close()
 	if unlockErr != nil {
 		return unlockErr

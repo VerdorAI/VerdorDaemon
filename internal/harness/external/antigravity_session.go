@@ -12,7 +12,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -245,9 +244,7 @@ func (s *antigravityStreamSession) Interrupt(_ context.Context, turnID string, _
 	_, _ = s.stdinW.Write(ctrl)
 	s.stdinMu.Unlock()
 
-	if pgid > 0 {
-		_ = syscall.Kill(-pgid, syscall.SIGINT)
-	}
+	interruptProcessGroup(pgid)
 
 	go func() {
 		timer := time.NewTimer(defaultStreamJSONInterruptLag)

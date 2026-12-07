@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -393,22 +392,6 @@ func validatePrivateDirInfo(dir string, info os.FileInfo) error {
 	if info.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("%w: directory %s has overly permissive mode %04o (must not allow group/other access)",
 			contracts.ErrConfigInvalid, dir, info.Mode().Perm())
-	}
-	return nil
-}
-
-func checkOwnership(path string, info os.FileInfo) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil
-	}
-	euid := os.Geteuid()
-	if euid != 0 && int(st.Uid) != euid {
-		return fmt.Errorf("%w: path %s is owned by uid %d, expected current euid %d",
-			contracts.ErrConfigInvalid, path, st.Uid, euid)
 	}
 	return nil
 }
