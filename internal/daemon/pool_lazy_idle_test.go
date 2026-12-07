@@ -889,6 +889,16 @@ func TestPoolLRUProcessSoftLimitAndColdActorEviction(t *testing.T) {
 		t.Fatalf("expected newer actors a2 and a3 to remain live (a2=%v a3=%v)", a2.HasLiveHarness(), a3.HasLiveHarness())
 	}
 
+	// 等待后台休眠收尾收敛后再触发冷 Actor 卸载（避免并发收尾屏障故意暂缓淘汰导致低速 CI 抖动）。
+	if hDone := a1.currentHibernateDone(); hDone != nil {
+		select {
+		case <-hDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for a1 background hibernate completion")
+		}
+	}
+	a1.lastActivityUnixMs.Store(time.Now().Add(-5 * time.Minute).UnixMilli())
+
 	// 冷 Actor 卸载：a1 已休眠、无订阅者且空闲超过 idle_actor_ttl，reapIdleOnce 应将其从 p.actors 卸载。
 	pool.reapIdleOnce(ctx)
 	pool.mu.RLock()
