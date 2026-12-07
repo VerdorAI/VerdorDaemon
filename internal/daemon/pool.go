@@ -95,6 +95,7 @@ type CorePoolConfig struct {
 	DaemonEpoch             string                        // 当前守护进程启动纪元标识
 	HeartbeatInterval       time.Duration                 // 会话流与通知流心跳间隔；小于等于 0 时采用各组件默认值
 	SubscriberBufSize       int                           // 会话订阅者有界发送队列容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
+	ReapInterval            time.Duration                 // 后台闲置休眠与冷 Actor 巡检周期；小于等于 0 时采用默认 30s
 }
 
 // DaemonCorePool 是 VerdorDaemon 多会话运行时的核心总控池。
@@ -121,11 +122,18 @@ type DaemonCorePool struct {
 	daemonEpoch             string                        // 当前守护进程启动纪元标识
 	heartbeatInterval       time.Duration                 // 订阅流保活心跳周期
 	subscriberBufSize       int                           // 会话订阅者有界通道大小
+	reapInterval            time.Duration                 // 后台闲置巡检周期
+	reapCtx                 context.Context               // 池级闲置巡检可取消上下文（Close 时立即取消防止挂死）
+	reapCancel              context.CancelFunc            // 触发 reapCtx 取消的函数
+	reapStopCh              chan struct{}                 // 通知后台闲置巡检协程退出的信号通道
+	reapDoneCh              chan struct{}                 // 后台闲置巡检协程退出完成通道
 
-	mu                    sync.RWMutex                             // 保护 actors、openingSessions、restoring、plugins、projects、scopeArbiter、skills、mcpBridge 与 closed 状态
+	mu                    sync.RWMutex                             // 保护 actors、openingSessions、restoring、sessionLaunchOpts、hibernatingDone、plugins、projects、scopeArbiter、skills、mcpBridge 与 closed 状态
 	actors                map[string]*SessionActor                 // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
 	openingSessions       map[string]openingSessionContext         // 建会握手期只读上下文表（供 ACP session/new 回调查询）
 	restoring             map[string]*restoreActorCall             // 按 sessionID 单飞协调历史会话恢复，避免并发重复签发/吊销 Token
+	sessionLaunchOpts     map[string]map[string]string             // 按 sessionID 保留建会期会话级启动隔离选项（如 force_dedicated_process/sandbox/agent/env）
+	hibernatingDone       map[string]chan struct{}                 // 跨 Actor 代次保留的后台休眠收尾完成屏障表
 	closed                bool                                     // 标记池是否已进入关闭状态
 	mountApprovalsMu      sync.Mutex                               // 保护内置 request_project_mount 待审批调用表
 	mountApprovals        map[string]*pendingProjectMountApproval  // 按 approvalID 索引的待裁决挂载工具调用
@@ -176,6 +184,7 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if maxSubSessions <= 0 {
 		maxSubSessions = contracts.DefaultMaxSubSessionsPerParent
 	}
+	reapCtx, reapCancel := context.WithCancel(context.Background())
 	pool := &DaemonCorePool{
 		store:                   cfg.Store,
 		config:                  cfg.Config,
@@ -194,9 +203,16 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		daemonEpoch:             cfg.DaemonEpoch,
 		heartbeatInterval:       cfg.HeartbeatInterval,
 		subscriberBufSize:       cfg.SubscriberBufSize,
+		reapInterval:            cfg.ReapInterval,
+		reapCtx:                 reapCtx,
+		reapCancel:              reapCancel,
+		reapStopCh:              make(chan struct{}),
+		reapDoneCh:              make(chan struct{}),
 		actors:                  make(map[string]*SessionActor),
 		openingSessions:         make(map[string]openingSessionContext),
 		restoring:               make(map[string]*restoreActorCall),
+		sessionLaunchOpts:       make(map[string]map[string]string),
+		hibernatingDone:         make(map[string]chan struct{}),
 		mountApprovals:          make(map[string]*pendingProjectMountApproval),
 		spawnApprovals:          make(map[string]*pendingSpawnSubSessionApproval),
 		pluginApprovals:         make(map[string]*pendingPluginToolApproval),
@@ -217,6 +233,7 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if pool.projects != nil {
 		pool.projects.SetActiveWriteChecker(pool.HasActiveWriteOnProject)
 	}
+	go pool.reapIdleLoop()
 	return pool
 }
 
@@ -451,7 +468,7 @@ func (p *DaemonCorePool) SendPluginSessionPrompt(
 	return resp.GetTurnId(), nil
 }
 
-// Close 幂等地优雅关闭所有活跃的 [SessionActor]、终止受管后台 PTY 任务并关闭 [NoticeBus]。
+// Close 幂等地优雅关闭后台闲置巡检、所有活跃的 [SessionActor]、共享外部连接池、受管后台 PTY 任务并关闭 [NoticeBus]。
 func (p *DaemonCorePool) Close(ctx context.Context) error {
 	p.mu.Lock()
 	if p.closed {
@@ -464,7 +481,20 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 		actors = append(actors, a)
 	}
 	p.actors = make(map[string]*SessionActor)
+	reapCancel := p.reapCancel
+	reapStop := p.reapStopCh
+	reapDone := p.reapDoneCh
 	p.mu.Unlock()
+
+	if reapCancel != nil {
+		reapCancel()
+	}
+	if reapStop != nil {
+		close(reapStop)
+		if reapDone != nil {
+			<-reapDone
+		}
+	}
 
 	p.cancelAllPendingMountApprovals()
 	p.cancelAllPendingSpawnApprovals()
@@ -492,6 +522,11 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 				}
 			}
 			_ = skills.CleanupSessionSkills(ctx, a.sessionID, projDir)
+		}
+	}
+	if ctrl, ok := p.harnesses.(contracts.HarnessPoolController); ok && ctrl != nil {
+		if err := ctrl.Close(ctx); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	if p.background != nil {
@@ -565,7 +600,45 @@ func (p *DaemonCorePool) refreshStoredSessionsForProject(ctx context.Context, pr
 	}
 }
 
+type restoreMode uint8
+
+const (
+	// restoreDormant 仅从持久化存储恢复轻量休眠态 SessionActor（harness == nil），不启动外部子进程、不签发 MCP Token。
+	restoreDormant restoreMode = iota
+	// restoreWithWake 恢复 SessionActor 后立即触发单飞按需唤醒 EnsureHarness。
+	restoreWithWake
+)
+
 func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string) (*SessionActor, error) {
+	return p.getOrRestoreActorWithMode(ctx, sessionID, restoreWithWake)
+}
+
+func (p *DaemonCorePool) getOrRestoreActorWithMode(ctx context.Context, sessionID string, mode restoreMode) (*SessionActor, error) {
+	for {
+		actor, err := p.getOrRestoreDormantActor(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if mode == restoreDormant {
+			return actor, nil
+		}
+		if err := actor.EnsureHarness(ctx); err != nil {
+			if errors.Is(err, errActorEvicting) {
+				if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
+					return nil, waitErr
+				}
+				continue
+			}
+			return nil, err
+		}
+		return actor, nil
+	}
+}
+
+func (p *DaemonCorePool) getOrRestoreDormantActor(ctx context.Context, sessionID string) (*SessionActor, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for {
 		p.mu.RLock()
 		if p.closed {
@@ -609,7 +682,7 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 		p.restoring[sessionID] = call
 		p.mu.Unlock()
 
-		actor, err := p.restoreActorSingleflight(ctx, sessionID)
+		actor, err := p.restoreDormantActorSingleflight(ctx, sessionID)
 
 		p.mu.Lock()
 		delete(p.restoring, sessionID)
@@ -621,7 +694,10 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 	}
 }
 
-func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID string) (*SessionActor, error) {
+// restoreDormantActorSingleflight 仅从持久化存储构造轻量休眠态 SessionActor（Harness == nil），
+// 严禁拉起外部引擎子进程、投射 Skill 或签发 verdor-mcp-bridge Token；
+// 若数据库异常残留非空 ActiveTurnID（上次 Daemon 非正常退出），则先安全校准为 FAILED 后再进入休眠态。
+func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, sessionID string) (*SessionActor, error) {
 	if p.store == nil {
 		return nil, status.Errorf(codes.NotFound, "session %q not found", sessionID)
 	}
@@ -630,105 +706,77 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 		return nil, mapDomainError(err)
 	}
 
-	pm := p.projectManager()
-	var (
-		projDetails   *contracts.ProjectDetails
-		reposSummary  string
-		sandboxPaths  []string
-		projectionDir string
-	)
-	if pm != nil {
-		if rec.ProjectID != "" {
-			if details, derr := pm.GetProject(ctx, rec.ProjectID); derr == nil && details != nil {
-				projDetails = details
-				if details.Project != nil {
-					projectionDir = details.Project.ProjectionDir
-				}
-				sandboxPaths = collectSandboxAllowedPaths(details)
-			}
+	// 若上次 Daemon 强杀遗留了非空 ActiveTurnID，在进入休眠态前先将库内与内存状态安全收敛为 FAILED。
+	if strings.TrimSpace(rec.ActiveTurnID) != "" {
+		nowMs := currentUnixMs()
+		interruptedTurnID := rec.ActiveTurnID
+		emptyTurn := ""
+		failedStatus := corev1.TurnStatus_TURN_STATUS_FAILED
+		frame := &corev1.SessionServerFrame{
+			SessionId:       rec.SessionID,
+			TimestampUnixMs: nowMs,
+			TurnId:          interruptedTurnID,
+			Event: &corev1.SessionServerFrame_TurnSettled{
+				TurnSettled: &corev1.TurnSettledEvent{
+					Status:       failedStatus,
+					ErrorMessage: "daemon_restarted_interrupted",
+					UndoCount:    rec.UndoCount,
+				},
+			},
 		}
-		reposSummary, _ = pm.BuildRegisteredReposSummary(ctx)
+		statusUpd := &contracts.SessionStatusUpdate{
+			ActiveTurnID:  &emptyTurn,
+			TurnStatus:    &failedStatus,
+			UpdatedUnixMs: nowMs,
+		}
+		seq, appErr := p.store.AppendEventTx(ctx, rec.SessionID, &contracts.StoredEvent{
+			SessionID:       rec.SessionID,
+			TurnID:          interruptedTurnID,
+			EventType:       "turn_settled",
+			TimestampUnixMs: nowMs,
+			Frame:           frame,
+		}, nil, statusUpd)
+		if appErr != nil {
+			return nil, mapDomainError(appErr)
+		}
+		if seq > 0 {
+			rec.LatestSeq = seq
+		}
+		rec.ActiveTurnID = ""
+		rec.TurnStatus = failedStatus
+		rec.UpdatedUnixMs = nowMs
 	}
 
-	var hSess contracts.HarnessSession
-	var mcpSpec *contracts.MCPBridgeSpec
-	if p.harnesses != nil {
-		p.prepareSessionSkills(ctx, rec.SessionID, rec.ProjectID, rec.WorkspaceRoot, projectionDir)
-		isolationMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind)
-		mcpSpec, err = p.issueMCPBridgeForSession(rec.SessionID)
-		if err != nil {
-			return nil, mapDomainError(err)
+	pm := p.projectManager()
+	projectionDir := ""
+	if pm != nil && rec.ProjectID != "" {
+		if details, derr := pm.GetProject(ctx, rec.ProjectID); derr == nil && details != nil && details.Project != nil {
+			projectionDir = details.Project.ProjectionDir
 		}
-
-		pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm, rec.SubSessionDepth)
-		savedMode := contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions)
-		hSess, err = p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
-			SessionID:              rec.SessionID,
-			ProjectID:              rec.ProjectID,
-			WorkspaceRoot:          rec.WorkspaceRoot,
-			EffectiveCWD:           rec.EffectiveCWD,
-			HarnessKind:            rec.HarnessKind,
-			ExternalSessionID:      rec.ExternalSessionID,
-			ModelProvider:          rec.ModelProvider,
-			ModelID:                rec.ModelID,
-			Instruction:            rec.Instruction,
-			HarnessOptions:         contracts.HarnessOptionsForPermissionMode(savedMode),
-			RegisteredReposSummary: reposSummary,
-			SandboxAllowedPaths:    sandboxPaths,
-			PluginTools:            pluginTools,
-			PluginRuntime:          pluginRT,
-			IsolationMode:          isolationMode,
-			MCPBridge:              mcpSpec,
-		})
-		if err != nil {
-			p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)
-			return nil, mapDomainError(err)
-		}
-		if caps := hSess.Capabilities(); caps != nil {
-			rec.HarnessCapabilities = caps
-			if p.store != nil {
-				_ = p.store.UpdateSessionMeta(ctx, rec)
-			}
-		}
-		if cfgSess, ok := hSess.(contracts.ConfigOptionsSession); ok {
-			if liveOpts := cfgSess.ConfigOptions(); len(liveOpts) > 0 {
-				if savedMode != "" {
-					rec.ConfigOptions = contracts.EnsureYOLOPermissionModeOption(liveOpts, savedMode)
-				} else {
-					rec.ConfigOptions = liveOpts
-				}
-				if p.store != nil {
-					_ = p.store.UpdateSessionMeta(ctx, rec)
-				}
-			}
-		}
+	}
+	if projectionDir == "" && rec.ProjectID != "" {
+		projectionDir = rec.EffectiveCWD
 	}
 
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		if hSess != nil {
-			_ = hSess.Close(ctx)
-		}
-		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)
 		return nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
 	if existing, ok := p.actors[sessionID]; ok {
 		p.mu.Unlock()
-		if hSess != nil {
-			_ = hSess.Close(ctx)
-		}
-		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)
 		return existing, nil
 	}
 
-	if projectionDir == "" && projDetails != nil && projDetails.Project != nil {
-		projectionDir = projDetails.Project.ProjectionDir
+	var ensureFn func(context.Context, contracts.SessionRecord) (contracts.HarnessSession, string, error)
+	if p.harnesses != nil {
+		ensureFn = p.ensureSessionHarness
 	}
+
 	// 注意：此处已持有 p.mu.Lock()，直接读取 p.skills 绝不重入 p.SkillRegistry()（避免自身死锁）。
 	actor := NewSessionActor(SessionActorConfig{
 		Session:                       rec,
-		Harness:                       hSess,
+		Harness:                       nil,
 		Store:                         p.store,
 		Approvals:                     p.approvals,
 		NoticeBus:                     p.noticeBus,
@@ -743,7 +791,12 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 		OnSubSessionApprovalRequested: p.pushLiveFrameToParent,
 		OnSubSessionApprovalResolved:  p.pushLiveFrameToParent,
 		OnInterruptCleanupApprovals:   p.cancelSessionMemoryApprovalWaiters,
+		OnEnsureHarness:               ensureFn,
 		OnReopenHarness:               p.reopenSessionHarness,
+		OnHibernateCleanup:            p.revokeMCPBridgeTokenStringIfMatch,
+		OnHibernateBarrier:            p.registerSessionHibernateBarrier,
+		OnWaitHibernateDone:           p.waitSessionHibernateDone,
+		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		DaemonEpoch:                   p.daemonEpoch,
 		HeartbeatInterval:             p.heartbeatInterval,
 		SubscriberBufSize:             p.subscriberBufSize,
@@ -753,16 +806,115 @@ func (p *DaemonCorePool) restoreActorSingleflight(ctx context.Context, sessionID
 	return actor, nil
 }
 
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (p *DaemonCorePool) saveSessionLaunchOpts(sessionID string, opts map[string]string) {
+	if strings.TrimSpace(sessionID) == "" || len(opts) == 0 {
+		return
+	}
+	cloned := cloneStringMap(opts)
+	p.mu.Lock()
+	if p.sessionLaunchOpts == nil {
+		p.sessionLaunchOpts = make(map[string]map[string]string)
+	}
+	p.sessionLaunchOpts[sessionID] = cloned
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) loadSessionLaunchOpts(sessionID string) map[string]string {
+	p.mu.RLock()
+	opts := cloneStringMap(p.sessionLaunchOpts[sessionID])
+	p.mu.RUnlock()
+	return opts
+}
+
+func (p *DaemonCorePool) registerSessionHibernateBarrier(sessionID string, done chan struct{}) func() {
+	if strings.TrimSpace(sessionID) == "" || done == nil {
+		return nil
+	}
+	p.mu.Lock()
+	if p.hibernatingDone == nil {
+		p.hibernatingDone = make(map[string]chan struct{})
+	}
+	p.hibernatingDone[sessionID] = done
+	p.mu.Unlock()
+	return func() {
+		p.mu.Lock()
+		if p.hibernatingDone[sessionID] == done {
+			delete(p.hibernatingDone, sessionID)
+		}
+		p.mu.Unlock()
+	}
+}
+
+func (p *DaemonCorePool) waitSessionHibernateDone(ctx context.Context, sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		p.mu.RLock()
+		ch := p.hibernatingDone[sessionID]
+		p.mu.RUnlock()
+		if ch == nil {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// ensureSessionHarness 为休眠态 SessionActor 按需懒唤醒底层 HarnessSession（在 Actor 主循环外执行），
+// 复用统一 Skill 投射、一次性 MCP Token 签发、软上限 LRU 降载与建会握手上下文登记管线。
+func (p *DaemonCorePool) ensureSessionHarness(
+	ctx context.Context,
+	rec contracts.SessionRecord,
+) (contracts.HarnessSession, string, error) {
+	return p.reopenSessionHarnessWithLRU(ctx, rec, nil, true)
+}
+
 // reopenSessionHarness 在不更换顶层 SessionID 与 ExternalSessionID 的前提下，
-// 按新的权限/配置选项重建该会话的底层 HarnessSession（绝不在持锁状态下调用 OpenSession）。
+// 供 Actor 主循环原地 1:1 替换底层 HarnessSession（如权限模式或挂载边界重建）；
+// 原地替换不净增外部进程且运行于主循环内，跳过跨 Actor 同步 LRU 避免双 Actor 邮箱环等死锁。
 func (p *DaemonCorePool) reopenSessionHarness(
 	ctx context.Context,
 	rec contracts.SessionRecord,
 	extraHarnessOpts map[string]string,
-) (contracts.HarnessSession, error) {
+) (contracts.HarnessSession, string, error) {
+	return p.reopenSessionHarnessWithLRU(ctx, rec, extraHarnessOpts, false)
+}
+
+func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
+	ctx context.Context,
+	rec contracts.SessionRecord,
+	extraHarnessOpts map[string]string,
+	enforceLRU bool,
+) (contracts.HarnessSession, string, error) {
 	if p.harnesses == nil {
-		return nil, fmt.Errorf("%w: harness manager is not configured", contracts.ErrPreconditionFailed)
+		return nil, "", fmt.Errorf("%w: harness manager is not configured", contracts.ErrPreconditionFailed)
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if enforceLRU {
+		p.enforceMaxLiveProcessesForNewOpen(ctx, rec.HarnessKind, rec.SessionID)
+	}
+
 	pm := p.projectManager()
 	var (
 		reposSummary  string
@@ -780,22 +932,63 @@ func (p *DaemonCorePool) reopenSessionHarness(
 		}
 		reposSummary, _ = pm.BuildRegisteredReposSummary(ctx)
 	}
+	if projectionDir == "" && rec.ProjectID != "" {
+		projectionDir = rec.EffectiveCWD
+	}
+
+	// 唤醒/重建握手期登记只读上下文，确保对端在 session/new 或 session/load 回调 mcpbridge 时上下文立即可见（incidents/0006）。
+	registeredOpening := false
+	p.mu.Lock()
+	if p.openingSessions == nil {
+		p.openingSessions = make(map[string]openingSessionContext)
+	}
+	if _, exists := p.openingSessions[rec.SessionID]; !exists {
+		p.openingSessions[rec.SessionID] = openingSessionContext{
+			projectID:       rec.ProjectID,
+			workspaceRoot:   rec.WorkspaceRoot,
+			projectionDir:   projectionDir,
+			parentSessionID: rec.ParentSessionID,
+			subSessionDepth: rec.SubSessionDepth,
+		}
+		registeredOpening = true
+	}
+	p.mu.Unlock()
+	if registeredOpening {
+		defer func() {
+			p.mu.Lock()
+			delete(p.openingSessions, rec.SessionID)
+			p.mu.Unlock()
+		}()
+	}
 
 	p.prepareSessionSkills(ctx, rec.SessionID, rec.ProjectID, rec.WorkspaceRoot, projectionDir)
 	isolationMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind)
 	mcpSpec, err := p.issueMCPBridgeForSession(rec.SessionID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
-	mergedOpts := contracts.HarnessOptionsForPermissionMode(
+	// 先还原建会期保留的会话级隔离/启动选项（如 force_dedicated_process、sandbox、agent、env 覆盖），
+	// 再叠加最新 ConfigOptions 权限模式与本次重建显式覆盖参数，保证休眠后隔离边界不漂移。
+	mergedOpts := p.loadSessionLaunchOpts(rec.SessionID)
+	modeOpts := contracts.HarnessOptionsForPermissionMode(
 		contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions),
 	)
-	if mergedOpts == nil && len(extraHarnessOpts) > 0 {
-		mergedOpts = make(map[string]string, len(extraHarnessOpts))
+	if len(modeOpts) > 0 {
+		if mergedOpts == nil {
+			mergedOpts = make(map[string]string, len(modeOpts))
+		}
+		for k, v := range modeOpts {
+			mergedOpts[k] = v
+		}
 	}
-	for k, v := range extraHarnessOpts {
-		mergedOpts[k] = v
+	if len(extraHarnessOpts) > 0 {
+		if mergedOpts == nil {
+			mergedOpts = make(map[string]string, len(extraHarnessOpts))
+		}
+		for k, v := range extraHarnessOpts {
+			mergedOpts[k] = v
+		}
 	}
 
 	pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm, rec.SubSessionDepth)
@@ -819,24 +1012,44 @@ func (p *DaemonCorePool) reopenSessionHarness(
 	})
 	if err != nil {
 		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)
-		return nil, err
+		return nil, "", err
 	}
-	return hSess, nil
+	mcpToken := ""
+	if mcpSpec != nil {
+		mcpToken = mcpSpec.Token
+	}
+	return hSess, mcpToken, nil
 }
 
 func (p *DaemonCorePool) revokeMCPBridgeTokenIfMatch(sessionID string, spec *contracts.MCPBridgeSpec) {
 	if spec == nil {
 		return
 	}
+	p.revokeMCPBridgeTokenStringIfMatch(sessionID, spec.Token)
+}
+
+// revokeMCPBridgeTokenStringIfMatch 仅按精确令牌比对吊销指定会话的 MCP Token，
+// 绝不无条件调用 RevokeSession 误杀并发刚唤醒的新令牌。
+func (p *DaemonCorePool) revokeMCPBridgeTokenStringIfMatch(sessionID, token string) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(token) == "" {
+		return
+	}
 	b := p.MCPBridge()
 	if b == nil {
 		return
 	}
-	if matcher, ok := b.(interface{ RevokeSessionIfMatch(sessionID, token string) bool }); ok && spec.Token != "" {
-		matcher.RevokeSessionIfMatch(sessionID, spec.Token)
+	if matcher, ok := b.(interface{ RevokeSessionIfMatch(sessionID, token string) bool }); ok {
+		matcher.RevokeSessionIfMatch(sessionID, token)
 		return
 	}
-	b.RevokeSession(sessionID)
+	// 兜底：若测试替身未实现 RevokeSessionIfMatch，仅当会话无活句柄、不在唤醒且无握手期登记时才吊销以防误杀并发新令牌。
+	p.mu.RLock()
+	actor := p.actors[sessionID]
+	_, opening := p.openingSessions[sessionID]
+	p.mu.RUnlock()
+	if !opening && (actor == nil || (!actor.HasLiveHarness() && !actor.waking.Load())) {
+		b.RevokeSession(sessionID)
+	}
 }
 
 // scheduleAutoSessionTitle 在平台内置高阶能力 auto_title 开启时，异步为仍保持默认占位标题的会话生成简洁标题。

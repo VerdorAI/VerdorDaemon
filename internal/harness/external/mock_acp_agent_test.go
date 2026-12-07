@@ -1,17 +1,20 @@
 package external_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 )
@@ -20,14 +23,23 @@ import (
 // 基于 acp-go-sdk 的真实模拟 ACP 代理
 // ==============================
 
+type mockACPSessionState struct {
+	cwd            string
+	mcpServers     []acp.McpServer
+	additionalDirs []string
+	closed         bool
+}
+
 type mockACPAgent struct {
 	conn *acp.AgentSideConnection // 面向客户端的 ACP 协议连接
 
-	mu            sync.Mutex        // 保护会话测试记录字段的互斥锁
-	mode          string            // 最近通过 SetSessionMode 设置的模式
-	configValues  map[string]string // 通过 SetSessionConfigOption 设置的配置项快照
-	lastSessionID string            // 最近分配或恢复的外部会话 ID
-	mcpServers    []acp.McpServer   // 最近一次 NewSession/LoadSession/ResumeSession 收到的 McpServers
+	mu            sync.Mutex                             // 保护会话测试记录字段的互斥锁
+	mode          string                                 // 最近通过 SetSessionMode 设置的模式
+	configValues  map[string]string                      // 通过 SetSessionConfigOption 设置的配置项快照
+	lastSessionID string                                 // 最近分配或恢复的外部会话 ID
+	mcpServers    []acp.McpServer                        // 最近一次 NewSession/LoadSession/ResumeSession 收到的 McpServers
+	sessionSeq    int                                    // 多会话序号，确保同进程多 NewSession 返回唯一 SessionId
+	sessions      map[acp.SessionId]*mockACPSessionState // 按 SessionId 隔离保存会话状态
 }
 
 var _ acp.Agent = (*mockACPAgent)(nil)
@@ -35,6 +47,7 @@ var _ acp.Agent = (*mockACPAgent)(nil)
 func runMockACPAgent() {
 	agent := &mockACPAgent{
 		configValues: make(map[string]string),
+		sessions:     make(map[acp.SessionId]*mockACPSessionState),
 	}
 	conn := acp.NewAgentSideConnection(agent, os.Stdout, os.Stdin)
 	conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -141,11 +154,60 @@ func (a *mockACPAgent) buildConfigOptions() []acp.SessionConfigOption {
 	}
 }
 
-func (a *mockACPAgent) NewSession(_ context.Context, req acp.NewSessionRequest) (acp.NewSessionResponse, error) {
-	id := acp.SessionId("mock-acp-sess-1")
+func (a *mockACPAgent) maybeCallbackHTTPMCP(ctx context.Context, servers []acp.McpServer) error {
+	if os.Getenv("VERDOR_MOCK_ACP_REJECT_HTTP_MCP") == "1" {
+		for _, srv := range servers {
+			if srv.Http != nil {
+				return errors.New("http mcp transport unsupported by mock agent")
+			}
+		}
+	}
+	if os.Getenv("VERDOR_MOCK_ACP_IMPLICIT_HTTP_CALLBACK") != "1" {
+		return nil
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	for _, srv := range servers {
+		if srv.Http == nil || strings.TrimSpace(srv.Http.Url) == "" {
+			continue
+		}
+		payload := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.Http.Url, bytes.NewReader(payload))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		for _, h := range srv.Http.Headers {
+			if strings.TrimSpace(h.Name) != "" {
+				req.Header.Set(h.Name, h.Value)
+			}
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("http mcp initialize status %d", resp.StatusCode)
+		}
+	}
+	return nil
+}
+
+func (a *mockACPAgent) NewSession(ctx context.Context, req acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	if err := a.maybeCallbackHTTPMCP(ctx, req.McpServers); err != nil {
+		return acp.NewSessionResponse{}, err
+	}
 	a.mu.Lock()
+	a.sessionSeq++
+	id := acp.SessionId(fmt.Sprintf("mock-acp-sess-%d", a.sessionSeq))
 	a.lastSessionID = string(id)
 	a.mcpServers = append([]acp.McpServer(nil), req.McpServers...)
+	a.sessions[id] = &mockACPSessionState{
+		cwd:            req.Cwd,
+		mcpServers:     append([]acp.McpServer(nil), req.McpServers...),
+		additionalDirs: append([]string(nil), req.AdditionalDirectories...),
+	}
 	a.mu.Unlock()
 	return acp.NewSessionResponse{
 		SessionId:     id,
@@ -153,23 +215,44 @@ func (a *mockACPAgent) NewSession(_ context.Context, req acp.NewSessionRequest) 
 	}, nil
 }
 
-func (a *mockACPAgent) LoadSession(_ context.Context, req acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+func (a *mockACPAgent) LoadSession(ctx context.Context, req acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+	if err := a.maybeCallbackHTTPMCP(ctx, req.McpServers); err != nil {
+		return acp.LoadSessionResponse{}, err
+	}
 	a.mu.Lock()
 	a.lastSessionID = string(req.SessionId)
 	a.mcpServers = append([]acp.McpServer(nil), req.McpServers...)
+	a.sessions[req.SessionId] = &mockACPSessionState{
+		cwd:            req.Cwd,
+		mcpServers:     append([]acp.McpServer(nil), req.McpServers...),
+		additionalDirs: append([]string(nil), req.AdditionalDirectories...),
+	}
 	a.mu.Unlock()
 	return acp.LoadSessionResponse{}, nil
 }
 
-func (a *mockACPAgent) ResumeSession(_ context.Context, req acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+func (a *mockACPAgent) ResumeSession(ctx context.Context, req acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+	if err := a.maybeCallbackHTTPMCP(ctx, req.McpServers); err != nil {
+		return acp.ResumeSessionResponse{}, err
+	}
 	a.mu.Lock()
 	a.lastSessionID = string(req.SessionId)
 	a.mcpServers = append([]acp.McpServer(nil), req.McpServers...)
+	a.sessions[req.SessionId] = &mockACPSessionState{
+		cwd:            req.Cwd,
+		mcpServers:     append([]acp.McpServer(nil), req.McpServers...),
+		additionalDirs: append([]string(nil), req.AdditionalDirectories...),
+	}
 	a.mu.Unlock()
 	return acp.ResumeSessionResponse{}, nil
 }
 
-func (a *mockACPAgent) CloseSession(_ context.Context, _ acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+func (a *mockACPAgent) CloseSession(_ context.Context, req acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+	a.mu.Lock()
+	if st, ok := a.sessions[req.SessionId]; ok {
+		st.closed = true
+	}
+	a.mu.Unlock()
 	return acp.CloseSessionResponse{}, nil
 }
 
@@ -391,11 +474,105 @@ func (a *mockACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 	case promptText == "echo_mcp_servers":
 		a.mu.Lock()
 		srvs := append([]acp.McpServer(nil), a.mcpServers...)
+		if st, ok := a.sessions[req.SessionId]; ok {
+			srvs = append([]acp.McpServer(nil), st.mcpServers...)
+		}
 		a.mu.Unlock()
 		rawSrvs, _ := json.Marshal(srvs)
 		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
 			SessionId: req.SessionId,
 			Update:    acp.UpdateAgentMessageText(string(rawSrvs)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+
+	case promptText == "echo_pid":
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText(fmt.Sprintf("PID=%d|SID=%s", os.Getpid(), req.SessionId)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+
+	case promptText == "echo_add_dirs":
+		a.mu.Lock()
+		var dirs []string
+		if st, ok := a.sessions[req.SessionId]; ok {
+			dirs = append([]string(nil), st.additionalDirs...)
+		}
+		a.mu.Unlock()
+		rawDirs, _ := json.Marshal(dirs)
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText(string(rawDirs)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+
+	case strings.HasPrefix(promptText, "read_file:"):
+		target := strings.TrimPrefix(promptText, "read_file:")
+		readResp, err := a.conn.ReadTextFile(ctx, acp.ReadTextFileRequest{
+			SessionId: req.SessionId,
+			Path:      target,
+		})
+		if err != nil {
+			_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: req.SessionId,
+				Update:    acp.UpdateAgentMessageText("DENIED:" + err.Error()),
+			})
+		} else {
+			_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: req.SessionId,
+				Update:    acp.UpdateAgentMessageText("READ:" + readResp.Content),
+			})
+		}
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+
+	case strings.HasPrefix(promptText, "write_file:"):
+		payload := strings.TrimPrefix(promptText, "write_file:")
+		target, content, _ := strings.Cut(payload, "|")
+		_, err := a.conn.WriteTextFile(ctx, acp.WriteTextFileRequest{
+			SessionId: req.SessionId,
+			Path:      target,
+			Content:   content,
+		})
+		if err != nil {
+			_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: req.SessionId,
+				Update:    acp.UpdateAgentMessageText("DENIED:" + err.Error()),
+			})
+		} else {
+			_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: req.SessionId,
+				Update:    acp.UpdateAgentMessageText("WRITTEN"),
+			})
+		}
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+
+	case strings.HasPrefix(promptText, "approval_probe:"):
+		tag := strings.TrimPrefix(promptText, "approval_probe:")
+		permResp, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+			SessionId: req.SessionId,
+			ToolCall: acp.ToolCallUpdate{
+				ToolCallId: acp.ToolCallId("tc-" + tag),
+				Title:      acp.PatchSet("probe " + tag),
+			},
+			Options: []acp.PermissionOption{
+				{OptionId: "opt_allow_once", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
+				{OptionId: "opt_reject_once", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
+			},
+		})
+		if err != nil {
+			return acp.PromptResponse{}, err
+		}
+		verdict := "CANCELLED"
+		if permResp.Outcome.Selected != nil {
+			if permResp.Outcome.Selected.OptionId == "opt_allow_once" {
+				verdict = "APPROVED:" + tag
+			} else {
+				verdict = "REJECTED:" + tag
+			}
+		}
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: req.SessionId,
+			Update:    acp.UpdateAgentMessageText(verdict),
 		})
 		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 

@@ -2,7 +2,9 @@ package contracts
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
@@ -65,6 +67,144 @@ type SettingsConfig struct {
 	McpServers           []McpServerConfig             `json:"mcp_servers,omitempty"`            // 守护进程托管的 MCP 服务器配置列表
 	Plugins              *PluginsConfig                `json:"plugins,omitempty"`                // 插件子系统功能开关与单插件禁用配置
 	BambooCapabilities   *BambooCapabilitiesConfig     `json:"bamboo_capabilities,omitempty"`    // 平台内置高阶能力（Bamboo）总开关、轻量默认模型与子能力配置
+	HarnessPool          *HarnessPoolConfig            `json:"harness_pool,omitempty"`           // 外部执行引擎懒唤醒、闲置休眠与 ACP 按桶连接池调度参数
+}
+
+// ==============================
+// 外部执行引擎懒唤醒、闲置休眠与 ACP 连接池配置
+// ==============================
+
+// 外部执行引擎懒唤醒、闲置休眠与 ACP 按桶连接池的默认调度常量与校验边界。
+const (
+	DefaultLazyWakeupOnWatch        = true        // 默认开启：仅查看历史会话时不提前拉起外部子进程
+	DefaultIdleHarnessTTLSeconds    = 600         // 默认 10 分钟无活跃操作后休眠底层外部 Harness 句柄
+	DefaultIdleActorTTLSeconds      = 1800        // 默认 30 分钟无订阅者且已休眠后卸载冷 SessionActor
+	DefaultIdleBucketTTLSeconds     = 300         // 默认 5 分钟空置后回收共享 ACP 桶子进程
+	DefaultMaxLiveHarnessProcesses  = 8           // 默认触发安全 LRU 闲置淘汰的外部 OS 进程软上限
+	DefaultACPMultiplexingEnabled   = true        // 默认允许通过安全与能力门禁的 ACP 引擎按隔离指纹桶复用进程
+	DefaultMaxSessionsPerACPProcess = 8           // 默认单个共享 ACP 进程最多并发挂载的逻辑会话数
+	MaxHarnessPoolTTLSeconds        = 7 * 86400   // 允许配置的最大 TTL 上限（7 天），防止错配溢出
+	MaxHarnessPoolLiveProcesses     = 256         // 允许配置的最大外部进程软上限
+	MaxHarnessPoolSessionsPerProc   = 64          // 允许配置的单共享 ACP 进程最大并发逻辑会话数
+)
+
+// HarnessPoolConfig 控制 VerdorDaemon 外部执行引擎的懒唤醒、闲置休眠与 ACP 连接复用上限。
+//
+// 所有 nil 指针字段在归一化时自动填充安全默认值；TTL 与进程上限字段传入 0 或 -1 表示显式禁用对应自动回收策略。
+type HarnessPoolConfig struct {
+	LazyWakeupOnWatch        *bool `json:"lazy_wakeup_on_watch,omitempty"`         // 默认 true：仅通过 WatchSession 查看历史时不提前拉起外部子进程
+	IdleHarnessTTLSeconds    *int  `json:"idle_harness_ttl_seconds,omitempty"`     // 默认 600 (10m)；0 或 -1 表示禁用闲置休眠
+	IdleActorTTLSeconds      *int  `json:"idle_actor_ttl_seconds,omitempty"`       // 默认 1800 (30m)；0 或 -1 表示不自动卸载冷 Actor
+	IdleBucketTTLSeconds     *int  `json:"idle_bucket_ttl_seconds,omitempty"`      // 默认 300 (5m)；0 或 -1 表示不按空置时长自动淘汰共享 ACP 空桶
+	MaxLiveHarnessProcesses  *int  `json:"max_live_harness_processes,omitempty"`   // 默认 8；触发安全 LRU 闲置淘汰的外部进程软上限（0 或 -1 表示不限制）
+	ACPMultiplexingEnabled   *bool `json:"acp_multiplexing_enabled,omitempty"`     // 默认 true：允许符合安全与能力门禁的 ACP 引擎按桶复用进程
+	MaxSessionsPerACPProcess *int  `json:"max_sessions_per_acp_process,omitempty"` // 默认 8：单个共享 ACP 进程最多并发挂载的活跃逻辑会话数
+}
+
+// ResolvedHarnessPoolConfig 保存已完成默认值填充与边界归一化的 [HarnessPoolConfig] 运行期只读快照。
+// 各 TTL 为 0 表示禁用对应定时回收，MaxLiveHarnessProcesses 为 0 表示禁用进程软上限 LRU 淘汰。
+type ResolvedHarnessPoolConfig struct {
+	LazyWakeupOnWatch        bool          // 查看历史会话时是否保持休眠态不拉起外部进程
+	IdleHarnessTTL           time.Duration // 活跃句柄闲置休眠阈值；<=0 表示禁用
+	IdleActorTTL             time.Duration // 无订阅者冷 Actor 卸载阈值；<=0 表示禁用
+	IdleBucketTTL            time.Duration // 共享 ACP 空桶进程保活阈值；<=0 表示禁用
+	MaxLiveHarnessProcesses  int           // 外部 OS 进程软上限；<=0 表示不限制
+	ACPMultiplexingEnabled   bool          // 是否允许合格 ACP 引擎按桶连接复用
+	MaxSessionsPerACPProcess int           // 单个共享 ACP 进程允许并发挂载的最大逻辑会话数（恒 >= 1）
+}
+
+// ValidateHarnessPoolConfig 校验可选的 [HarnessPoolConfig] 字段取值范围，
+// 允许 TTL 与进程软上限使用 0 或 -1 显式关闭，但拒绝小于 -1 或超过合理上限的错配值。
+func ValidateHarnessPoolConfig(cfg *HarnessPoolConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	checkOptionalDisableInt := func(name string, ptr *int, maxVal int) error {
+		if ptr == nil {
+			return nil
+		}
+		if *ptr < -1 {
+			return fmt.Errorf("%w: harness_pool.%s must be >= -1 (0 or -1 disables), got %d", ErrConfigInvalid, name, *ptr)
+		}
+		if *ptr > maxVal {
+			return fmt.Errorf("%w: harness_pool.%s exceeds maximum %d, got %d", ErrConfigInvalid, name, maxVal, *ptr)
+		}
+		return nil
+	}
+	if err := checkOptionalDisableInt("idle_harness_ttl_seconds", cfg.IdleHarnessTTLSeconds, MaxHarnessPoolTTLSeconds); err != nil {
+		return err
+	}
+	if err := checkOptionalDisableInt("idle_actor_ttl_seconds", cfg.IdleActorTTLSeconds, MaxHarnessPoolTTLSeconds); err != nil {
+		return err
+	}
+	if err := checkOptionalDisableInt("idle_bucket_ttl_seconds", cfg.IdleBucketTTLSeconds, MaxHarnessPoolTTLSeconds); err != nil {
+		return err
+	}
+	if err := checkOptionalDisableInt("max_live_harness_processes", cfg.MaxLiveHarnessProcesses, MaxHarnessPoolLiveProcesses); err != nil {
+		return err
+	}
+	if cfg.MaxSessionsPerACPProcess != nil {
+		v := *cfg.MaxSessionsPerACPProcess
+		if v < 1 || v > MaxHarnessPoolSessionsPerProc {
+			return fmt.Errorf("%w: harness_pool.max_sessions_per_acp_process must be between 1 and %d, got %d", ErrConfigInvalid, MaxHarnessPoolSessionsPerProc, v)
+		}
+	}
+	return nil
+}
+
+// ResolveHarnessPoolConfig 将可选的 [HarnessPoolConfig] 归一化为带安全默认值的 [ResolvedHarnessPoolConfig]。
+// 当 cfg 为 nil 时返回全量开箱即用默认策略；对非 nil 字段中 <=0 的 TTL 与进程软上限按 0（关闭）处理。
+func ResolveHarnessPoolConfig(cfg *HarnessPoolConfig) ResolvedHarnessPoolConfig {
+	res := ResolvedHarnessPoolConfig{
+		LazyWakeupOnWatch:        DefaultLazyWakeupOnWatch,
+		IdleHarnessTTL:           time.Duration(DefaultIdleHarnessTTLSeconds) * time.Second,
+		IdleActorTTL:             time.Duration(DefaultIdleActorTTLSeconds) * time.Second,
+		IdleBucketTTL:            time.Duration(DefaultIdleBucketTTLSeconds) * time.Second,
+		MaxLiveHarnessProcesses:  DefaultMaxLiveHarnessProcesses,
+		ACPMultiplexingEnabled:   DefaultACPMultiplexingEnabled,
+		MaxSessionsPerACPProcess: DefaultMaxSessionsPerACPProcess,
+	}
+	if cfg == nil {
+		return res
+	}
+	if cfg.LazyWakeupOnWatch != nil {
+		res.LazyWakeupOnWatch = *cfg.LazyWakeupOnWatch
+	}
+	if cfg.IdleHarnessTTLSeconds != nil {
+		if *cfg.IdleHarnessTTLSeconds <= 0 {
+			res.IdleHarnessTTL = 0
+		} else {
+			res.IdleHarnessTTL = time.Duration(*cfg.IdleHarnessTTLSeconds) * time.Second
+		}
+	}
+	if cfg.IdleActorTTLSeconds != nil {
+		if *cfg.IdleActorTTLSeconds <= 0 {
+			res.IdleActorTTL = 0
+		} else {
+			res.IdleActorTTL = time.Duration(*cfg.IdleActorTTLSeconds) * time.Second
+		}
+	}
+	if cfg.IdleBucketTTLSeconds != nil {
+		if *cfg.IdleBucketTTLSeconds <= 0 {
+			res.IdleBucketTTL = 0
+		} else {
+			res.IdleBucketTTL = time.Duration(*cfg.IdleBucketTTLSeconds) * time.Second
+		}
+	}
+	if cfg.MaxLiveHarnessProcesses != nil {
+		if *cfg.MaxLiveHarnessProcesses <= 0 {
+			res.MaxLiveHarnessProcesses = 0
+		} else {
+			res.MaxLiveHarnessProcesses = *cfg.MaxLiveHarnessProcesses
+		}
+	}
+	if cfg.ACPMultiplexingEnabled != nil {
+		res.ACPMultiplexingEnabled = *cfg.ACPMultiplexingEnabled
+	}
+	if cfg.MaxSessionsPerACPProcess != nil && *cfg.MaxSessionsPerACPProcess > 0 {
+		res.MaxSessionsPerACPProcess = *cfg.MaxSessionsPerACPProcess
+	}
+	return res
 }
 
 // BambooCapabilitiesConfig 定义平台内置高阶能力（自动标题、打标、摘要等）的启停开关与模型路由配置。

@@ -1,0 +1,897 @@
+package external
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+)
+
+// ==============================
+// 私有契约断言与多路复用连接错误定义
+// ==============================
+
+var (
+	_ acp.Client = (*acpMuxClientHandler)(nil)
+
+	errACPMuxConnClosed      = errors.New("ACP mux connection is closed")
+	errACPDuplicateSessionID = errors.New("ACP agent returned duplicate session ID on multiplexed connection")
+	errACPMuxNotPoolable     = errors.New("ACP agent does not satisfy multiplexing pool eligibility gate")
+)
+
+// ==============================
+// 私有共享多路复用连接与路由处理器
+// ==============================
+
+// acpMuxConnection 表示共享连接池中单个受 [supervisor.ProcessSupervisor] 监管的 ACP 子进程及其双向传输连接。
+//
+// 锁序约束（严禁违背）：
+//   - acpMuxPool.mu → acpMuxConnection.mu → acpSession.mu；
+//   - 持有 mu 期间严禁启动子进程、发起任何 ACP RPC 或回调 pool 方法。
+type acpMuxConnection struct {
+	key                    ACPBucketKey               // 所属隔离指纹桶键
+	bucketHash             string                     // 隔离指纹桶稳定摘要，供会话 PoolMetadata 上报
+	proc                   *supervisor.ManagedProcess // 受监管的子进程组句柄
+	stdinW                 *os.File                   // 写入子进程标准输入的管道句柄
+	stdoutR                *os.File                   // 读取子进程标准输出的管道句柄
+	stderrBuf              *tailBuffer                // 子进程标准错误输出尾部诊断缓冲
+	conn                   *acp.ClientSideConnection  // 共享 stdio ACP 双向客户端连接
+	initResp               acp.InitializeResponse     // Initialize 握手返回的代理能力快照
+	supportsClose          bool                       // 代理是否声明支持 session/close
+	supportsAdditionalDirs bool                       // 代理是否声明支持会话级 AdditionalDirectories
+	supportsResume         bool                       // 代理是否声明支持 session/resume
+	supportsLoad           bool                       // 代理是否声明支持 session/load
+
+	mu                sync.RWMutex                    // 保护下方连接级状态、路由表、首探单飞与槽位计数
+	httpMCPVerified   bool                            // 标记本连接是否已通过显式声明或实测回连确认支持 HTTP MCP
+	probeInFlight     chan struct{}                   // 非空时表示已有单飞协程正在锁外执行首次 HTTP MCP 回连探针
+	sessions          map[acp.SessionId]*acpSession   // 按对端 SessionId 索引的活跃逻辑会话路由表
+	closingSessionIDs map[acp.SessionId]chan struct{} // 正在执行 session/close 的外部会话屏障表，防止同 ID 并发 resume/load 冲突
+	reservedSlots     int                             // 已预占但尚未完成建会挂载（或正在 close/warmup）的槽位计数
+	emptySince        time.Time                       // sessions 与 reservedSlots 均归零时的空置起始时刻
+	draining          bool                            // 标记连接已失效退场，停止接纳新会话，待存量会话结束后回收
+	closing           bool                            // 标记连接已进入停机流程（由 Close 或 EvictIdle 原子认领）
+	exited            bool                            // 标记底层子进程已退出
+	exitErr           error                           // 底层子进程 Wait 返回的退出错误
+	closed            bool                            // 标记 watchProcess 已完成全部收尾收敛
+
+	procWaitDone     chan struct{}           // 底层 proc.Wait() 完成且状态写回后关闭
+	watchDone        chan struct{}           // watchProcess 完全收敛退出后关闭
+	closeOnce        sync.Once               // 确保 Close 幂等执行一次
+	onProcessExit    func(*acpMuxConnection) // 进程退出后立即从池摘除本连接的回调（锁外调用）
+	onDrainedEmpty   func(*acpMuxConnection) // draining 连接最后一个槽位释放后异步触发回收的回调（锁外调用）
+	onCloseUncertain func(*acpMuxConnection) // 逻辑会话 session/close RPC 超时或失败后将连接退出复用的回调（锁外调用）
+}
+
+// acpMuxClientHandler 为共享 [acpMuxConnection] 实现 [acp.Client] 接口，
+// 依据 ACP 回调参数中的 SessionId 将事件、权限审批与文件沙箱精确隔离路由到目标逻辑 [*acpSession]。
+type acpMuxClientHandler struct {
+	conn *acpMuxConnection
+}
+
+func (h *acpMuxClientHandler) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
+	if strings.TrimSpace(string(params.SessionId)) == "" {
+		return nil
+	}
+	sess := h.conn.lookupSession(params.SessionId)
+	if sess == nil {
+		return nil
+	}
+	return handleACPSessionUpdate(sess, params)
+}
+
+func (h *acpMuxClientHandler) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	if strings.TrimSpace(string(req.SessionId)) == "" {
+		return acp.RequestPermissionResponse{
+			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
+		}, nil
+	}
+	sess := h.conn.lookupSession(req.SessionId)
+	if sess == nil {
+		return acp.RequestPermissionResponse{
+			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
+		}, nil
+	}
+	return handleACPRequestPermission(ctx, sess, req)
+}
+
+func (h *acpMuxClientHandler) ReadTextFile(_ context.Context, req acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
+	if strings.TrimSpace(string(req.SessionId)) == "" {
+		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "missing ACP sessionId"})
+	}
+	sess := h.conn.lookupSession(req.SessionId)
+	if sess == nil {
+		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown ACP sessionId %q", req.SessionId)})
+	}
+	return handleACPReadTextFile(sess, req)
+}
+
+func (h *acpMuxClientHandler) WriteTextFile(_ context.Context, req acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
+	if strings.TrimSpace(string(req.SessionId)) == "" {
+		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "missing ACP sessionId"})
+	}
+	sess := h.conn.lookupSession(req.SessionId)
+	if sess == nil {
+		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown ACP sessionId %q", req.SessionId)})
+	}
+	return handleACPWriteTextFile(sess, req)
+}
+
+func (h *acpMuxClientHandler) CreateTerminal(_ context.Context, _ acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
+	return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
+}
+
+func (h *acpMuxClientHandler) KillTerminal(_ context.Context, _ acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
+	return acp.KillTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalKill)
+}
+
+func (h *acpMuxClientHandler) ReleaseTerminal(_ context.Context, _ acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
+	return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalRelease)
+}
+
+func (h *acpMuxClientHandler) TerminalOutput(_ context.Context, _ acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
+	return acp.TerminalOutputResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalOutput)
+}
+
+func (h *acpMuxClientHandler) WaitForTerminalExit(_ context.Context, _ acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
+	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
+}
+
+func (h *acpMuxClientHandler) CreateElicitation(_ context.Context, _ acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
+}
+
+func (h *acpMuxClientHandler) CompleteElicitation(_ context.Context, _ acp.CompleteElicitationNotification) error {
+	return nil
+}
+
+// ==============================
+// 私有连接构造、槽位管理与会话生命周期方法
+// ==============================
+
+func newACPMuxConnection(
+	ctx context.Context,
+	key ACPBucketKey,
+	bucketHash string,
+	cfg ACPLaunchConfig,
+	deps harness.DriverDeps,
+	onExit func(*acpMuxConnection),
+	onDrainedEmpty func(*acpMuxConnection),
+	onCloseUncertain func(*acpMuxConnection),
+) (*acpMuxConnection, error) {
+	if strings.TrimSpace(cfg.Command) == "" {
+		return nil, fmt.Errorf("%w: ACP command is required", contracts.ErrPreconditionFailed)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	sup, err := resolveACPSupervisor(deps)
+	if err != nil {
+		return nil, err
+	}
+
+	// 共享父进程的工作目录使用持久存在的系统临时目录，既避免绑定单会话或 Warmup 临时目录被删，
+	// 又杜绝意外继承某个代码仓库根目录下的 AGENTS.md 导致跨会话指令泄漏；各会话真实目录均通过 ACP RPC Cwd 字段下发。
+	procDir := strings.TrimSpace(os.TempDir())
+	if procDir == "" {
+		if wd, wdErr := os.Getwd(); wdErr == nil {
+			procDir = wd
+		}
+	}
+	if procDir != "" {
+		if abs, absErr := filepath.Abs(procDir); absErr == nil {
+			procDir = abs
+		}
+	}
+
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("create stdin pipe: %w", err)
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		return nil, fmt.Errorf("create stdout pipe: %w", err)
+	}
+
+	stderrBuf := newTailBuffer(defaultStderrTailBytes)
+	label := cfg.Label
+	if label == "" {
+		label = "acp"
+	}
+
+	// 共享进程归属 Scope="harness_pool" 且不绑定单个 SessionID，避免任意单会话清理或 KillBySession 误杀同桶共享父进程。
+	mp, err := sup.StartCommand(context.Background(), supervisor.ProcessSpec{
+		Name:      cfg.Command,
+		Args:      cfg.Args,
+		Dir:       procDir,
+		Env:       cfg.Env,
+		Stdin:     stdinR,
+		Stdout:    stdoutW,
+		Stderr:    stderrBuf,
+		Scope:     "harness_pool",
+		SessionID: "",
+		Label:     label + "-pool",
+	})
+	_ = stdinR.Close()
+	_ = stdoutW.Close()
+	if err != nil {
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		return nil, fmt.Errorf("start pooled ACP process %q: %w", cfg.Command, err)
+	}
+
+	mc := &acpMuxConnection{
+		key:               key,
+		bucketHash:        bucketHash,
+		proc:              mp,
+		stdinW:            stdinW,
+		stdoutR:           stdoutR,
+		stderrBuf:         stderrBuf,
+		sessions:          make(map[acp.SessionId]*acpSession),
+		closingSessionIDs: make(map[acp.SessionId]chan struct{}),
+		emptySince:        time.Now(),
+		procWaitDone:     make(chan struct{}),
+		watchDone:        make(chan struct{}),
+		onProcessExit:    onExit,
+		onDrainedEmpty:   onDrainedEmpty,
+		onCloseUncertain: onCloseUncertain,
+	}
+
+	handler := &acpMuxClientHandler{conn: mc}
+	conn := acp.NewClientSideConnection(handler, stdinW, stdoutR)
+	conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	mc.conn = conn
+
+	go mc.watchProcess()
+
+	initResp, err := initACPConnection(ctx, conn, cfg)
+	if err != nil {
+		_ = mc.Close(context.Background())
+		tail := strings.TrimSpace(stderrBuf.String())
+		if tail != "" {
+			return nil, fmt.Errorf("acp initialize failed: %w (stderr: %s)", err, tail)
+		}
+		return nil, fmt.Errorf("acp initialize failed: %w", err)
+	}
+
+	mc.initResp = initResp
+	mc.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
+	mc.supportsAdditionalDirs = initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil
+	mc.supportsResume = initResp.AgentCapabilities.SessionCapabilities.Resume != nil
+	mc.supportsLoad = initResp.AgentCapabilities.LoadSession
+	mc.mu.Lock()
+	mc.httpMCPVerified = initResp.AgentCapabilities.McpCapabilities.Http
+	mc.mu.Unlock()
+
+	return mc, nil
+}
+
+func (c *acpMuxConnection) meetsLifecycleGate() bool {
+	return c.supportsClose && (c.supportsLoad || c.supportsResume)
+}
+
+func (c *acpMuxConnection) isHTTPMCPVerified() bool {
+	c.mu.RLock()
+	v := c.httpMCPVerified
+	c.mu.RUnlock()
+	return v
+}
+
+func (c *acpMuxConnection) setHTTPMCPVerified(v bool) {
+	c.mu.Lock()
+	c.httpMCPVerified = v
+	c.mu.Unlock()
+}
+
+// acquireHTTPProbeLeadership 以单飞通道协调未验证热槽的首次 HTTP MCP 回连探针，
+// 绝不在持锁状态下执行慢速 RPC，使并发等待方在 ctx 取消或连接关闭时可立即退场并归还槽位。
+func (c *acpMuxConnection) acquireHTTPProbeLeadership(ctx context.Context) (isLeader bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		c.mu.Lock()
+		if c.exited || c.closed || c.closing {
+			c.mu.Unlock()
+			return false, errACPMuxConnClosed
+		}
+		if c.httpMCPVerified {
+			c.mu.Unlock()
+			return false, nil
+		}
+		if c.probeInFlight == nil {
+			c.probeInFlight = make(chan struct{})
+			c.mu.Unlock()
+			return true, nil
+		}
+		waitCh := c.probeInFlight
+		c.mu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-c.procWaitDone:
+			return false, errACPMuxConnClosed
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+}
+
+func (c *acpMuxConnection) finishHTTPProbeLeadership() {
+	c.mu.Lock()
+	ch := c.probeInFlight
+	c.probeInFlight = nil
+	c.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func (c *acpMuxConnection) isDead() bool {
+	c.mu.RLock()
+	dead := c.exited || c.closed || c.closing
+	c.mu.RUnlock()
+	return dead
+}
+
+func (c *acpMuxConnection) isLive() bool {
+	c.mu.RLock()
+	live := !c.exited && !c.closed
+	c.mu.RUnlock()
+	return live
+}
+
+func (c *acpMuxConnection) lookupSession(sid acp.SessionId) *acpSession {
+	c.mu.RLock()
+	sess := c.sessions[sid]
+	c.mu.RUnlock()
+	return sess
+}
+
+func (c *acpMuxConnection) tryReserveSlot(maxSessions int) bool {
+	if maxSessions <= 0 {
+		maxSessions = contracts.DefaultMaxSessionsPerACPProcess
+	}
+	c.mu.Lock()
+	if c.draining || c.closing || c.exited || c.closed {
+		c.mu.Unlock()
+		return false
+	}
+	if len(c.sessions)+c.reservedSlots >= maxSessions {
+		c.mu.Unlock()
+		return false
+	}
+	c.reservedSlots++
+	c.emptySince = time.Time{}
+	c.mu.Unlock()
+	return true
+}
+
+func (c *acpMuxConnection) activeLoad() int {
+	c.mu.RLock()
+	load := len(c.sessions) + c.reservedSlots
+	c.mu.RUnlock()
+	return load
+}
+
+func (c *acpMuxConnection) releaseReservedSlot() {
+	c.mu.Lock()
+	if c.reservedSlots > 0 {
+		c.reservedSlots--
+	}
+	shouldReap := false
+	if len(c.sessions) == 0 && c.reservedSlots == 0 && !c.exited && !c.closed {
+		c.emptySince = time.Now()
+		shouldReap = c.draining && !c.closing && c.onDrainedEmpty != nil
+	}
+	c.mu.Unlock()
+
+	if shouldReap {
+		go c.onDrainedEmpty(c)
+	}
+}
+
+func (c *acpMuxConnection) markDraining() (alreadyEmpty bool) {
+	c.mu.Lock()
+	c.draining = true
+	if len(c.sessions) == 0 && c.reservedSlots == 0 && !c.exited && !c.closed && !c.closing {
+		if c.emptySince.IsZero() {
+			c.emptySince = time.Now()
+		}
+		alreadyEmpty = true
+	}
+	c.mu.Unlock()
+	return alreadyEmpty
+}
+
+func (c *acpMuxConnection) idleSnapshot() (idleEmpty bool, emptySince time.Time, draining bool) {
+	c.mu.RLock()
+	idleEmpty = len(c.sessions) == 0 && c.reservedSlots == 0 && !c.exited && !c.closed && !c.closing
+	emptySince = c.emptySince
+	draining = c.draining
+	c.mu.RUnlock()
+	return idleEmpty, emptySince, draining
+}
+
+func (c *acpMuxConnection) tryClaimForEviction() bool {
+	c.mu.Lock()
+	if len(c.sessions) == 0 && c.reservedSlots == 0 && !c.exited && !c.closed && !c.closing {
+		c.closing = true
+		c.draining = true
+		c.mu.Unlock()
+		return true
+	}
+	c.mu.Unlock()
+	return false
+}
+
+func (c *acpMuxConnection) waitSessionClosing(ctx context.Context, sid acp.SessionId) error {
+	if sid == "" {
+		return nil
+	}
+	for {
+		c.mu.RLock()
+		ch := c.closingSessionIDs[sid]
+		dead := c.exited || c.closed
+		c.mu.RUnlock()
+		if ch == nil || dead {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-c.procWaitDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (c *acpMuxConnection) closeLogicalSession(sid acp.SessionId, sess *acpSession, supportsClose bool) {
+	var doneCh chan struct{}
+	needRPC := false
+	shouldReap := false
+
+	c.mu.Lock()
+	if sid != "" && c.sessions[sid] == sess {
+		delete(c.sessions, sid)
+	}
+	if !c.exited && !c.closed && supportsClose && sid != "" && c.conn != nil {
+		doneCh = make(chan struct{})
+		c.closingSessionIDs[sid] = doneCh
+		c.reservedSlots++
+		c.emptySince = time.Time{}
+		needRPC = true
+	} else if len(c.sessions) == 0 && c.reservedSlots == 0 && !c.exited && !c.closed {
+		c.emptySince = time.Now()
+		shouldReap = c.draining && !c.closing && c.onDrainedEmpty != nil
+	}
+	c.mu.Unlock()
+
+	if needRPC {
+		rpcCtx, cancel := context.WithTimeout(context.Background(), defaultACPCloseRPCWait)
+		_, closeErr := c.conn.CloseSession(rpcCtx, acp.CloseSessionRequest{
+			SessionId: sid,
+		})
+		cancel()
+
+		closeUncertain := false
+		c.mu.Lock()
+		if closeErr != nil && !c.exited && !c.closed {
+			// 远端关闭结果不确定（超时或报错）：在撤销 ID 屏障前先把本连接退出复用，杜绝同 ID 再次落到本连接冲突。
+			c.draining = true
+			closeUncertain = true
+		}
+		if c.closingSessionIDs[sid] == doneCh {
+			delete(c.closingSessionIDs, sid)
+		}
+		if c.reservedSlots > 0 {
+			c.reservedSlots--
+		}
+		if len(c.sessions) == 0 && c.reservedSlots == 0 && !c.exited && !c.closed {
+			c.emptySince = time.Now()
+			shouldReap = c.draining && !c.closing && c.onDrainedEmpty != nil
+		}
+		c.mu.Unlock()
+		close(doneCh)
+
+		if closeUncertain && c.onCloseUncertain != nil {
+			c.onCloseUncertain(c)
+		}
+	}
+
+	if shouldReap {
+		go c.onDrainedEmpty(c)
+	}
+}
+
+// openSession 在已预占 1 个槽位的共享连接上建立或恢复逻辑 [*acpSession]。
+// 本方法接管调用方预占的槽位：成功时将槽位原子转为 sessions 路由项，任意失败路径均负责释放槽位。
+func (c *acpMuxConnection) openSession(
+	ctx context.Context,
+	cfg ACPLaunchConfig,
+	forceHTTPMCP bool,
+) (*acpSession, error) {
+	slotTransferred := false
+	var preRegistered acp.SessionId
+	var sess *acpSession
+	defer func() {
+		if !slotTransferred {
+			if preRegistered != "" && sess != nil {
+				c.mu.Lock()
+				if c.sessions[preRegistered] == sess {
+					delete(c.sessions, preRegistered)
+				}
+				c.mu.Unlock()
+			}
+			c.releaseReservedSlot()
+		}
+	}()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c.isDead() {
+		return nil, errACPMuxConnClosed
+	}
+
+	workspaceRoot, effectiveCWD, err := normalizeACPWorkspacePaths(cfg.WorkspaceRoot, cfg.EffectiveCWD)
+	if err != nil {
+		return nil, err
+	}
+
+	kind := cfg.Kind
+	if kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		kind = corev1.HarnessKind_HARNESS_KIND_ACP
+	}
+
+	allowedPaths := buildACPAllowedPaths(
+		cfg.ProjectID,
+		workspaceRoot,
+		effectiveCWD,
+		cfg.AdditionalDirs,
+		cfg.SandboxAllowedPaths,
+	)
+
+	canResume := c.supportsLoad || c.supportsResume
+	caps := defaultACPCapabilities(canResume)
+	caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
+	caps.SupportsMcpOverride = true
+
+	// 共享连接池绝不注入 stdio MCP shim（forbidStdio = true），杜绝关闭会话后遗留子进程。
+	mcpServers := buildACPMcpServersWithMode(cfg.MCPBridge, c.initResp.AgentCapabilities.McpCapabilities, forceHTTPMCP, true)
+	addDirs := prepareACPAdditionalDirs(cfg.AdditionalDirs, c.supportsAdditionalDirs)
+	initialAddDirsFP := ""
+	if c.supportsAdditionalDirs {
+		initialAddDirsFP = fingerprintNormalizedDirs(addDirs)
+	}
+	sysPrompt, fallbackSysPrompt := prepareACPSystemPrompt(cfg.SystemPrompt, c.initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil)
+
+	sess = &acpSession{
+		kind:                   kind,
+		projectID:              strings.TrimSpace(cfg.ProjectID),
+		workspaceRoot:          workspaceRoot,
+		effectiveCWD:           effectiveCWD,
+		staticAddDirs:          mergeAllowedDirs(cfg.StaticAdditionalDirs),
+		allowedPaths:           allowedPaths,
+		caps:                   caps,
+		supportsClose:          c.supportsClose,
+		supportsAdditionalDirs: c.supportsAdditionalDirs,
+		initialAddDirsFP:       initialAddDirsFP,
+		autoApprovePermissions: cfg.AutoApprovePermissions,
+		restartOnModeSwitch:    cfg.RestartOnModeSwitch,
+		pooled:                 true,
+		sharedConn:             c,
+		bucketKey:              c.bucketHash,
+		proc:                   c.proc,
+		stderrBuf:              c.stderrBuf,
+		conn:                   c.conn,
+		events:                 make(chan contracts.CanonicalEvent, defaultEventBufSize),
+		pendingSystemPrompt:    fallbackSysPrompt,
+		toolCalls:              make(map[string]*trackedToolCall),
+		pendingApprovals:       make(map[string]*pendingApproval),
+		closedCh:               make(chan struct{}),
+		eventsClosed:           make(chan struct{}),
+		procWaitDone:           c.procWaitDone,
+	}
+
+	var (
+		acpSessID     acp.SessionId
+		configOptions []acp.SessionConfigOption
+		modeState     *acp.SessionModeState
+		resumed       bool
+	)
+
+	// 若带有历史 ExternalSessionID，须在同一连接锁内核验关闭屏障与占用唯一性后再发恢复 RPC，
+	// 严禁在目标 ID 已被同连接另一会话占用时仍向对端发送 resume/load 干扰原会话。
+	if extID := strings.TrimSpace(cfg.ExternalSessionID); extID != "" {
+		targetID := acp.SessionId(extID)
+		for {
+			if waitErr := c.waitSessionClosing(ctx, targetID); waitErr != nil {
+				return nil, waitErr
+			}
+			c.mu.Lock()
+			if c.exited || c.closed {
+				c.mu.Unlock()
+				return nil, errACPMuxConnClosed
+			}
+			if c.closingSessionIDs[targetID] != nil {
+				c.mu.Unlock()
+				continue
+			}
+			if c.sessions[targetID] != nil {
+				c.mu.Unlock()
+				return nil, fmt.Errorf("%w: %q", errACPDuplicateSessionID, targetID)
+			}
+			c.sessions[targetID] = sess
+			preRegistered = targetID
+			c.mu.Unlock()
+			break
+		}
+
+		switch {
+		case c.supportsResume:
+			resResp, resErr := c.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
+				SessionId:             targetID,
+				Cwd:                   effectiveCWD,
+				McpServers:            mcpServers,
+				AdditionalDirectories: addDirs,
+				SystemPrompt:          sysPrompt,
+			})
+			if resErr == nil {
+				acpSessID = targetID
+				configOptions = resResp.ConfigOptions
+				modeState = resResp.Modes
+				resumed = true
+			}
+		case c.supportsLoad:
+			loadResp, loadErr := c.conn.LoadSession(ctx, acp.LoadSessionRequest{
+				SessionId:             targetID,
+				Cwd:                   effectiveCWD,
+				McpServers:            mcpServers,
+				AdditionalDirectories: addDirs,
+				SystemPrompt:          sysPrompt,
+			})
+			if loadErr == nil {
+				acpSessID = targetID
+				configOptions = loadResp.ConfigOptions
+				modeState = loadResp.Modes
+				resumed = true
+			}
+		}
+
+		if !resumed && preRegistered != "" {
+			c.mu.Lock()
+			if c.sessions[preRegistered] == sess {
+				delete(c.sessions, preRegistered)
+			}
+			c.mu.Unlock()
+			preRegistered = ""
+		}
+		if !resumed && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+
+	if !resumed {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		newResp, newErr := c.conn.NewSession(ctx, acp.NewSessionRequest{
+			Cwd:                   effectiveCWD,
+			McpServers:            mcpServers,
+			AdditionalDirectories: addDirs,
+			SystemPrompt:          sysPrompt,
+		})
+		if newErr != nil {
+			tail := strings.TrimSpace(c.stderrBuf.String())
+			if tail != "" {
+				return nil, fmt.Errorf("acp session/new failed: %w (stderr: %s)", newErr, tail)
+			}
+			return nil, fmt.Errorf("acp session/new failed: %w", newErr)
+		}
+		acpSessID = newResp.SessionId
+		configOptions = newResp.ConfigOptions
+		modeState = newResp.Modes
+	}
+
+	sess.mu.Lock()
+	sess.externalSessionID = string(acpSessID)
+	if modeState != nil {
+		sess.availableModes = append([]acp.SessionMode(nil), modeState.AvailableModes...)
+		sess.currentMode = string(modeState.CurrentModeId)
+	}
+	sess.mu.Unlock()
+	sess.setConfigOptions(configOptions)
+
+	// 原子校验连接存活与 SessionId 唯一性，并将预占槽位转为路由表正式条目。
+	c.mu.Lock()
+	if c.exited || c.closed {
+		if preRegistered != "" && c.sessions[preRegistered] == sess {
+			delete(c.sessions, preRegistered)
+		}
+		c.mu.Unlock()
+		return nil, errACPMuxConnClosed
+	}
+	if existing, exists := c.sessions[acpSessID]; exists && existing != sess {
+		if preRegistered != "" && c.sessions[preRegistered] == sess {
+			delete(c.sessions, preRegistered)
+		}
+		c.mu.Unlock()
+		return nil, fmt.Errorf("%w: %q", errACPDuplicateSessionID, acpSessID)
+	}
+	c.sessions[acpSessID] = sess
+	if c.reservedSlots > 0 {
+		c.reservedSlots--
+	}
+	c.emptySince = time.Time{}
+	slotTransferred = true
+	c.mu.Unlock()
+
+	// 路由挂载完成后再下发初始 mode/model/effort，确保对端推送的 ConfigOptionUpdate 准确落入本会话。
+	sess.applyInitialSessionOptions(ctx, acpSessID, cfg, configOptions)
+
+	return sess, nil
+}
+
+// warmupSessionConfigOptions 在已预占 1 个槽位的共享连接上向临时空目录发起一次轻量 session/new + session/close，
+// 提取实时动态配置项并立即释放槽位（零新开进程、零路由污染）。
+func (c *acpMuxConnection) warmupSessionConfigOptions(
+	ctx context.Context,
+	tmpDir string,
+	autoApprove bool,
+) ([]*corev1.SessionConfigOption, error) {
+	defer c.releaseReservedSlot()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c.isDead() {
+		return nil, errACPMuxConnClosed
+	}
+
+	absDir, err := filepath.Abs(tmpDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve warmup temp dir: %w", err)
+	}
+
+	newResp, err := c.conn.NewSession(ctx, acp.NewSessionRequest{
+		Cwd:        absDir,
+		McpServers: []acp.McpServer{},
+	})
+	if err != nil {
+		tail := strings.TrimSpace(c.stderrBuf.String())
+		if tail != "" {
+			return nil, fmt.Errorf("acp warmup session/new failed: %w (stderr: %s)", err, tail)
+		}
+		return nil, fmt.Errorf("acp warmup session/new failed: %w", err)
+	}
+
+	opts := convertACPConfigOptions(newResp.ConfigOptions, autoApprove)
+
+	if c.supportsClose && newResp.SessionId != "" && !c.isDead() {
+		doneCh := make(chan struct{})
+		c.mu.Lock()
+		c.closingSessionIDs[newResp.SessionId] = doneCh
+		c.mu.Unlock()
+
+		closeCtx, cancel := context.WithTimeout(context.Background(), defaultACPCloseRPCWait)
+		_, _ = c.conn.CloseSession(closeCtx, acp.CloseSessionRequest{
+			SessionId: newResp.SessionId,
+		})
+		cancel()
+
+		c.mu.Lock()
+		if c.closingSessionIDs[newResp.SessionId] == doneCh {
+			delete(c.closingSessionIDs, newResp.SessionId)
+		}
+		c.mu.Unlock()
+		close(doneCh)
+	}
+
+	return opts, nil
+}
+
+func (c *acpMuxConnection) Close(ctx context.Context) error {
+	var closeErr error
+	c.closeOnce.Do(func() {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+
+		c.mu.Lock()
+		c.closing = true
+		c.draining = true
+		c.mu.Unlock()
+
+		if c.stdinW != nil {
+			_ = c.stdinW.Close()
+		}
+		if c.proc != nil {
+			if err := c.proc.Kill(); err != nil {
+				closeErr = err
+			}
+		}
+		if c.stdoutR != nil {
+			_ = c.stdoutR.Close()
+		}
+
+		select {
+		case <-c.watchDone:
+		case <-ctx.Done():
+			if closeErr == nil {
+				closeErr = ctx.Err()
+			}
+		case <-time.After(5 * time.Second):
+		}
+	})
+	return closeErr
+}
+
+func (c *acpMuxConnection) watchProcess() {
+	defer close(c.watchDone)
+
+	var waitErr error
+	if c.proc != nil {
+		waitErr = c.proc.Wait()
+	}
+
+	// 进程退出后立即回调池摘除本故障连接（不持 c.mu，严守锁序），杜绝后续新建会话命中僵尸连接。
+	if c.onProcessExit != nil {
+		c.onProcessExit(c)
+	}
+
+	c.mu.Lock()
+	c.exited = true
+	c.exitErr = waitErr
+	parentClosing := c.closing
+	activeSessions := make([]*acpSession, 0, len(c.sessions))
+	for _, sess := range c.sessions {
+		if sess != nil {
+			activeSessions = append(activeSessions, sess)
+		}
+	}
+	c.sessions = make(map[acp.SessionId]*acpSession)
+	c.mu.Unlock()
+
+	// 先将退出错误同步写入各逻辑会话，再广播 procWaitDone，保证唤醒的 runTurn 读取到完整退出上下文。
+	for _, sess := range activeSessions {
+		sess.markParentExited(waitErr)
+	}
+	close(c.procWaitDone)
+
+	stderrTail := ""
+	if c.stderrBuf != nil {
+		stderrTail = strings.TrimSpace(c.stderrBuf.String())
+	}
+
+	var wg sync.WaitGroup
+	for _, sess := range activeSessions {
+		wg.Add(1)
+		go func(s *acpSession) {
+			defer wg.Done()
+			s.handleSharedProcessExit(waitErr, stderrTail, parentClosing)
+		}(sess)
+	}
+	wg.Wait()
+
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+}

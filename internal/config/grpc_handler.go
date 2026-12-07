@@ -30,8 +30,9 @@ type ConfigServiceHandler struct {
 	manager         contracts.ConfigManager  // 负责配置读写、锁定与诊断的底层管理器
 	store           contracts.Store          // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
 	tester          ProviderConnectionTester // 模型提供商连通性探测回调，默认走协议感知真实鉴权探测
-	modelCatalog    *modelcatalog.Catalog    // 可选 models.dev 模型元信息目录缓存
-	onConfigMutated func()                   // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
+	modelCatalog           *modelcatalog.Catalog        // 可选 models.dev 模型元信息目录缓存
+	onConfigMutated        func()                       // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
+	onHarnessConfigMutated func(corev1.HarnessKind)     // 可选引擎配置写后钩子（精准通知 Registry 失效指定引擎缓存与旧连接桶）
 }
 
 // NewConfigServiceHandler 创建由 manager 与可选 store 驱动的 [ConfigServiceHandler] 实例。
@@ -59,6 +60,13 @@ func (h *ConfigServiceHandler) SetModelCatalog(cat *modelcatalog.Catalog) {
 // WithOnConfigMutated 注册在任意模型、凭据或引擎设置写操作完成后的异步无锁回调钩子。
 func (h *ConfigServiceHandler) WithOnConfigMutated(fn func()) *ConfigServiceHandler {
 	h.onConfigMutated = fn
+	return h
+}
+
+// WithOnHarnessConfigMutated 注册在指定执行引擎配置写操作完成后的回调钩子，
+// 用于在切换隔离模式、二进制路径或引擎选项后立即触发对应引擎探测缓存与共享连接池旧桶失效。
+func (h *ConfigServiceHandler) WithOnHarnessConfigMutated(fn func(corev1.HarnessKind)) *ConfigServiceHandler {
+	h.onHarnessConfigMutated = fn
 	return h
 }
 
@@ -451,6 +459,7 @@ func (h *ConfigServiceHandler) UpdateHarnessConfig(ctx context.Context, req *cor
 		return nil, mapConfigError(err)
 	}
 	h.notifyConfigMutated()
+	h.notifyHarnessConfigMutated(req.GetKind())
 	return &corev1.UpdateHarnessConfigResponse{
 		Harness: harnessEntryToProto(req.GetKind(), *updated),
 	}, nil
@@ -524,6 +533,12 @@ var _ corev1.ConfigServiceServer = (*ConfigServiceHandler)(nil)
 func (h *ConfigServiceHandler) notifyConfigMutated() {
 	if h != nil && h.onConfigMutated != nil {
 		h.onConfigMutated()
+	}
+}
+
+func (h *ConfigServiceHandler) notifyHarnessConfigMutated(kind corev1.HarnessKind) {
+	if h != nil && h.onHarnessConfigMutated != nil && kind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		h.onHarnessConfigMutated(kind)
 	}
 }
 

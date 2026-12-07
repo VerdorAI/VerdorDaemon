@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 
@@ -23,12 +25,38 @@ import (
 const EnvACPCommand = "VERDOR_ACP_COMMAND"
 
 // ACPDriver 面向任意兼容 ACP v2 协议的代理程序实现 [harness.Driver] 接口，
-// 通过 `github.com/coder/acp-go-sdk` 基于 stdio JSON-RPC 2.0 管理会话通信。
-type ACPDriver struct{}
+// 通过 `github.com/coder/acp-go-sdk` 基于 stdio JSON-RPC 2.0 管理会话通信，
+// 并持有实例私有的按隔离指纹桶复用的 ACP 共享连接池。
+type ACPDriver struct {
+	poolOnce sync.Once   // 懒初始化实例级连接池，确保并发测试零串扰
+	pool     *acpMuxPool // 实例级按隔离指纹桶复用的 ACP 多路复用连接池
+}
 
 // NewACPDriver 创建通用 ACP 执行引擎驱动实例。
 func NewACPDriver() *ACPDriver {
 	return &ACPDriver{}
+}
+
+// InvalidatePool 标记当前驱动连接池中全部存量连接为 draining，停止接纳新会话并回收当下已空置的连接，
+// 不强杀正在运行的活跃逻辑会话。
+func (d *ACPDriver) InvalidatePool() {
+	d.muxPool().InvalidateAll()
+}
+
+// ClosePool 优雅关闭当前驱动连接池中的全部连接并终止受管外部子进程。
+func (d *ACPDriver) ClosePool(ctx context.Context) error {
+	return d.muxPool().Close(ctx)
+}
+
+// LivePooledProcessCount 返回当前驱动共享连接池中存活的外部 OS 进程总数。
+func (d *ACPDriver) LivePooledProcessCount() int {
+	return d.muxPool().LiveProcessCount()
+}
+
+// EvictIdlePooledProcesses 按空置超时与可选强制配额回收当前驱动共享连接池中的空桶进程，
+// 返回本次实际终止回收的外部进程数量。
+func (d *ACPDriver) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Duration, forceCount int) int {
+	return d.muxPool().EvictIdle(ctx, idleTTL, forceCount)
 }
 
 // Kind 返回 [corev1.HarnessKind_HARNESS_KIND_ACP]。
@@ -74,7 +102,7 @@ func (d *ACPDriver) Probe(_ context.Context, cfg *contracts.HarnessConfigEntry) 
 	return info
 }
 
-// Open 在 [supervisor.ProcessSupervisor] 隔离控制下启动配置好的 ACP 代理子进程，
+// Open 在 [supervisor.ProcessSupervisor] 隔离控制下启动或按桶复用配置好的 ACP 代理子进程，
 // 并完成协议 `initialize` 与 `session/resume` / `session/load` / `session/new` 握手。
 // 若配置禁用或命令无法解析，直接返回包裹 [contracts.ErrPreconditionFailed] 的错误。
 func (d *ACPDriver) Open(
@@ -83,6 +111,45 @@ func (d *ACPDriver) Open(
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (contracts.HarnessSession, error) {
+	plan, err := prepareACPLaunchPlan(ctx, opts, cfg, deps)
+	if err != nil {
+		return nil, err
+	}
+	if plan.forceDedicated {
+		return OpenACPSession(ctx, plan.dedicatedCfg, deps)
+	}
+	return d.muxPool().AcquireSession(ctx, plan.acquireReq)
+}
+
+// ==============================
+// 私有契约断言、能力声明与启动计划构造
+// ==============================
+
+var (
+	_ harness.Driver                  = (*ACPDriver)(nil)
+	_ harness.PoolInvalidatableDriver = (*ACPDriver)(nil)
+	_ harness.PoolStatsDriver         = (*ACPDriver)(nil)
+)
+
+type acpDriverLaunchPlan struct {
+	forceDedicated bool
+	dedicatedCfg   ACPLaunchConfig
+	acquireReq     acpPoolAcquireRequest
+}
+
+func (d *ACPDriver) muxPool() *acpMuxPool {
+	d.poolOnce.Do(func() {
+		d.pool = newACPMuxPool()
+	})
+	return d.pool
+}
+
+func prepareACPLaunchPlan(
+	ctx context.Context,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+) (*acpDriverLaunchPlan, error) {
 	if cfg != nil && !cfg.Enabled {
 		return nil, fmt.Errorf("%w: acp harness is disabled in settings", contracts.ErrPreconditionFailed)
 	}
@@ -98,9 +165,11 @@ func (d *ACPDriver) Open(
 
 	args := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "args"), configOption(cfg, "args")))
 	env := buildProcessEnv(cfg, opts.HarnessOptions)
+	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
 
+	explicitAddDirs := parseListOption(firstNonEmpty(optionValue(opts.HarnessOptions, "add_dir"), optionValue(opts.HarnessOptions, "add_dirs"), configOption(cfg, "add_dir"), configOption(cfg, "add_dirs")))
 	addDirs := mergeAllowedDirs(
-		parseListOption(firstNonEmpty(optionValue(opts.HarnessOptions, "add_dir"), optionValue(opts.HarnessOptions, "add_dirs"), configOption(cfg, "add_dir"), configOption(cfg, "add_dirs"))),
+		explicitAddDirs,
 		opts.SandboxAllowedPaths,
 	)
 
@@ -113,13 +182,21 @@ func (d *ACPDriver) Open(
 		optionValue(opts.HarnessOptions, "dangerously_skip_permissions"),
 		configOption(cfg, "dangerously_skip_permissions"),
 	)) || contracts.IsYOLOPermissionMode(rawMode)
+	sandbox := isTruthyOption(firstNonEmpty(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox")))
+	agent := firstNonEmpty(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
 
-	launchCfg := ACPLaunchConfig{
+	poolCfg := resolveHarnessPoolConfig(ctx, deps)
+	forceDedicated := !poolCfg.ACPMultiplexingEnabled ||
+		hasProcessPerSessionFlag(args, cfg, opts.HarnessOptions) ||
+		hasCLIAddDirFlag(args)
+
+	baseCfg := ACPLaunchConfig{
 		Kind:                   corev1.HarnessKind_HARNESS_KIND_ACP,
 		Command:                binPath,
 		Args:                   args,
 		Env:                    env,
 		SessionID:              opts.SessionID,
+		ProjectID:              opts.ProjectID,
 		WorkspaceRoot:          opts.WorkspaceRoot,
 		EffectiveCWD:           opts.EffectiveCWD,
 		ExternalSessionID:      opts.ExternalSessionID,
@@ -128,6 +205,7 @@ func (d *ACPDriver) Open(
 		Mode:                   rawMode,
 		Model:                  firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
 		Effort:                 firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")),
+		StaticAdditionalDirs:   explicitAddDirs,
 		AdditionalDirs:         addDirs,
 		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
 		SystemPrompt:           composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
@@ -135,14 +213,34 @@ func (d *ACPDriver) Open(
 		AutoApprovePermissions: autoApprove,
 		RestartOnModeSwitch:    true,
 	}
-	return OpenACPSession(ctx, launchCfg, deps)
+
+	pooledCfg := baseCfg
+	pooledCfg.Args = stripSessionSpecificArgs(args)
+
+	key := buildACPBucketKey(acpBucketKeyInput{
+		Kind:          corev1.HarnessKind_HARNESS_KIND_ACP,
+		BinaryPath:    binPath,
+		IsolationMode: isoMode,
+		ProfileDir:    "",
+		AutoApprove:   autoApprove,
+		Sandbox:       sandbox,
+		Agent:         agent,
+		Args:          pooledCfg.Args,
+		Env:           env,
+	})
+
+	return &acpDriverLaunchPlan{
+		forceDedicated: forceDedicated,
+		dedicatedCfg:   baseCfg,
+		acquireReq: acpPoolAcquireRequest{
+			Key:                   key,
+			LaunchCfg:             pooledCfg,
+			DedicatedLaunchCfg:    baseCfg,
+			MaxSessionsPerProcess: poolCfg.MaxSessionsPerACPProcess,
+			Deps:                  deps,
+		},
+	}, nil
 }
-
-// ==============================
-// 私有契约断言、能力声明与命令解析
-// ==============================
-
-var _ harness.Driver = (*ACPDriver)(nil)
 
 func defaultACPCapabilities(supportsResume bool) *corev1.HarnessCapabilities {
 	return &corev1.HarnessCapabilities{

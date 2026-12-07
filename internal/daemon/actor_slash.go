@@ -141,11 +141,16 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 		} else if a.session.ActiveTurnID != "" {
 			isErr = true
 			output = "当前轮次正在运行，请等待结束后再执行 /compact。"
+		} else if a.harness == nil && a.onEnsureHarness != nil {
+			return nil, errHarnessDormant
 		} else {
 			isErr = true
 			output = fmt.Sprintf("harness %s does not support /compact", a.session.HarnessKind.String())
 		}
 	default:
+		if a.harness == nil && a.onEnsureHarness != nil {
+			return nil, errHarnessDormant
+		}
 		if slashSess, ok := a.harness.(contracts.SlashCommandsSession); ok && slashSess != nil {
 			rawInput := strings.TrimSpace(cmd.GetRawInput())
 			if rawInput == "" {

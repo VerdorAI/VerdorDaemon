@@ -260,6 +260,7 @@ func TestIsolationProfileBuilderPassthroughAndMissingAuth(t *testing.T) {
 func TestAntigravityDriverProbeHonestCapabilitiesAndPassthroughArgs(t *testing.T) {
 	mockAgy := createMockWrapperScript(t, "agy")
 	drv := external.NewAntigravityDriver()
+	t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
 	cfg := &contracts.HarnessConfigEntry{
 		Enabled:    true,
 		BinaryPath: mockAgy,
@@ -330,6 +331,7 @@ func TestACPLaunchMCPInjectionHTTPAndStdioFallback(t *testing.T) {
 	ws := t.TempDir()
 	sup := newTestSupervisor(t)
 	drv := external.NewACPDriver()
+	t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
 
 	bridgeSpec := &contracts.MCPBridgeSpec{
 		EndpointURL: "http://127.0.0.1:43210/mcp",

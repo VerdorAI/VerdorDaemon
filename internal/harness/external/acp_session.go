@@ -23,8 +23,10 @@ import (
 // ==============================
 
 var (
-	_ contracts.HarnessSession       = (*acpSession)(nil)
-	_ contracts.ConfigOptionsSession = (*acpSession)(nil)
+	_ contracts.HarnessSession           = (*acpSession)(nil)
+	_ contracts.ConfigOptionsSession     = (*acpSession)(nil)
+	_ contracts.WorkspaceSyncableSession = (*acpSession)(nil)
+	_ contracts.PoolMetadataSession      = (*acpSession)(nil)
 )
 
 type trackedToolCall struct {
@@ -39,43 +41,54 @@ type pendingApproval struct {
 }
 
 type acpSession struct {
-	kind              corev1.HarnessKind          // 所属执行引擎类型（ACP 或复用的 Antigravity）
-	workspaceRoot     string                      // 规范化后的工作区沙箱根目录绝对路径
-	effectiveCWD      string                      // 子进程运行目录绝对路径（虚拟项目下固定为 p/<hash>/）
-	allowedPaths      []string                    // 文件读写沙盒放行根路径集合（含 effectiveCWD、活跃挂载目标与 GitCommonDir）
-	externalSessionID string                      // 代理侧返回的会话 ID（受 mu 保护）
+	kind                   corev1.HarnessKind          // 所属执行引擎类型（ACP 或复用的 Antigravity）
+	projectID              string                      // 所属虚拟项目 ID；非空时沙盒白名单严格以投影与挂载为准，绝不自动放行 workspaceRoot
+	workspaceRoot          string                      // 规范化后的工作区沙箱根目录绝对路径
+	effectiveCWD           string                      // 会话工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
+	staticAddDirs          []string                    // 建会期通过配置或选项显式声明的静态附加目录列表
+	allowedPaths           []string                    // 文件读写沙盒放行根路径集合（含 effectiveCWD、活跃挂载目标与 GitCommonDir）
+	externalSessionID      string                      // 代理侧返回的会话 ID（受 mu 保护）
 	caps                   *corev1.HarnessCapabilities // 协议握手后确认的能力位图
 	supportsClose          bool                        // 代理是否在能力协商中声明支持 session/close
+	supportsAdditionalDirs bool                        // 代理是否在能力协商中声明支持会话级 AdditionalDirectories
+	initialAddDirsFP       string                      // 建会期下发的附加目录规范指纹，用于动态挂载重连判定
 	autoApprovePermissions bool                        // 启动时是否开启 YOLO 全自动免审批模式
 	restartOnModeSwitch    bool                        // 切入/切出 YOLO 或不可热切权限模式时是否要求通过安全边界重启同会话生效
 
-	proc      *supervisor.ManagedProcess // 受监管的子进程组句柄
-	stdinW    *os.File                   // 写入子进程标准输入的管道文件句柄
-	stdoutR   *os.File                   // 读取子进程标准输出的管道文件句柄
-	stderrBuf *tailBuffer                // 采集子进程标准错误输出的尾部环形缓冲
-	conn      *acp.ClientSideConnection  // 基于 stdio 的 ACP 客户端双向连接
+	pooled     bool              // 是否挂载于共享 acpMuxConnection 进程池
+	sharedConn *acpMuxConnection // 共享池模式下的底层多路复用连接；1:1 独占模式为 nil
+	bucketKey  string            // 共享池模式下所属隔离指纹桶摘要；1:1 独占模式为空
+
+	proc      *supervisor.ManagedProcess // 受监管的子进程组句柄（共享模式下引用 sharedConn.proc）
+	stdinW    *os.File                   // 写入子进程标准输入的管道文件句柄（仅 1:1 独占模式直接关闭）
+	stdoutR   *os.File                   // 读取子进程标准输出的管道文件句柄（仅 1:1 独占模式直接关闭）
+	stderrBuf *tailBuffer                // 采集子进程标准错误输出的尾部环形缓冲（共享模式下引用 sharedConn.stderrBuf）
+	conn      *acp.ClientSideConnection  // 基于 stdio 的 ACP 客户端双向连接（共享模式下引用 sharedConn.conn）
 
 	events chan contracts.CanonicalEvent // 向上层输出规范化事件的通道
+	emitMu sync.RWMutex                  // 协调 emit 发送与 events 通道关闭，杜绝并发关闭导致的 send on closed channel
 
 	mu                  sync.Mutex                       // 保护活跃回合、工具追踪、审批表、配置项快照、上下文水位、待注入系统提示与关闭状态标记
 	activeTurn          *activeTurnState                 // 当前正在执行的活跃回合状态；空闲时为 nil
 	lastContextWindow   *contracts.ContextWindowSnapshot // 最近一次由代理上报的真实上下文窗口占用快照
 	pendingSystemPrompt string                           // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
-	configOptions    []*corev1.SessionConfigOption // 会话握手及运行中最新水合的动态配置项列表
-	availableModes   []acp.SessionMode             // 握手阶段 ACP 返回的可用模式集合
-	currentMode      string                        // 当前 ACP 会话模式标识
-	toolCalls        map[string]*trackedToolCall   // 按工具调用 ID 追踪中的工具元数据
-	pendingApprovals map[string]*pendingApproval // 等待用户裁决的阻塞权限请求映射表
-	closing          bool                        // 标记 Close 已被调用并进入收尾阶段
-	closed           bool                        // 标记会话已完全关闭且不再接受发送事件
-	exitErr          error                       // 子进程 Wait 返回的退出错误
-	exited           bool                        // 标记子进程已退出
+	configOptions       []*corev1.SessionConfigOption    // 会话握手及运行中最新水合的动态配置项列表
+	availableModes      []acp.SessionMode                // 握手阶段 ACP 返回的可用模式集合
+	currentMode         string                           // 当前 ACP 会话模式标识
+	toolCalls           map[string]*trackedToolCall      // 按工具调用 ID 追踪中的工具元数据
+	pendingApprovals    map[string]*pendingApproval      // 等待用户裁决的阻塞权限请求映射表
+	closing             bool                             // 标记 Close 已被调用并进入收尾阶段
+	closed              bool                             // 标记会话已完全关闭且不再接受发送事件
+	exitErr             error                            // 子进程 Wait 返回的退出错误
+	exited              bool                             // 标记子进程已退出
 
-	closedCh     chan struct{} // Close 启动时立即关闭的全局停机广播通道
-	eventsClosed chan struct{} // events 通道关闭后同步解除阻塞发送的信号通道
-	procWaitDone chan struct{} // 进程退出且 proc.Wait() 完成后关闭的通道
-	watchDone    chan struct{} // watchProcess 协程完全退出后关闭的通道
+	closedCh     chan struct{} // Close 或父进程退出时立即关闭的停机广播通道
+	eventsClosed chan struct{} // events 通道关闭前先关闭的解除阻塞信号通道
+	procWaitDone chan struct{} // 进程退出且 proc.Wait() 完成后关闭的通道（共享模式下引用 sharedConn.procWaitDone）
+	watchDone    chan struct{} // 1:1 独占模式 watchProcess 协程完全退出后关闭的通道
 	closeOnce    sync.Once     // 确保 Close 幂等执行一次的同步原语
+	closedChOnce sync.Once     // 确保 closedCh 仅关闭一次的同步原语
+	eventsOnce   sync.Once     // 确保 eventsClosed 与 events 仅关闭一次的同步原语
 }
 
 // ==============================
@@ -105,6 +118,21 @@ func (s *acpSession) ConfigOptions() []*corev1.SessionConfigOption {
 	return contracts.CloneSessionConfigOptions(s.configOptions)
 }
 
+// PoolMetadata 返回当前 ACP 会话的共享连接池归属与底层唯一外部进程元数据，
+// 供上层调度器精确统计存活外部进程数并执行安全 LRU 降载。
+func (s *acpSession) PoolMetadata() contracts.HarnessPoolMetadata {
+	procKey := ""
+	if s.proc != nil && s.proc.Record.PID > 0 {
+		procKey = fmt.Sprintf("pid:%d", s.proc.Record.PID)
+	}
+	return contracts.HarnessPoolMetadata{
+		Pooled:       s.pooled,
+		BucketKey:    s.bucketKey,
+		ProcessKey:   procKey,
+		ExternalProc: true,
+	}
+}
+
 func (s *acpSession) hasAvailableMode(mode string) bool {
 	trimmed := strings.TrimSpace(mode)
 	if trimmed == "" {
@@ -121,24 +149,8 @@ func (s *acpSession) hasAvailableMode(mode string) bool {
 }
 
 func (s *acpSession) setConfigOptions(raw []acp.SessionConfigOption) []*corev1.SessionConfigOption {
-	converted := acpConfigOptionsToProto(raw)
 	s.mu.Lock()
-	// 仅在代理原样提供了 mode 配置项时补充 YOLO 候选值（不改变 configOptions 长度）；
-	// 或在代理未提供 mode 配置项但处于 YOLO 启动态时保留当前权限状态。
-	hasModeOpt := false
-	for _, opt := range converted {
-		if opt != nil && contracts.IsPermissionModeOption(opt, opt.GetId()) {
-			hasModeOpt = true
-			break
-		}
-	}
-	if hasModeOpt {
-		preferred := ""
-		if s.autoApprovePermissions {
-			preferred = contracts.DefaultYOLOModeValue
-		}
-		converted = contracts.EnsureYOLOPermissionModeOption(converted, preferred)
-	}
+	converted := convertACPConfigOptions(raw, s.autoApprovePermissions)
 	s.configOptions = converted
 	cloned := contracts.CloneSessionConfigOptions(s.configOptions)
 	s.mu.Unlock()
@@ -181,6 +193,10 @@ func (s *acpSession) SetConfigOption(ctx context.Context, optionID, value string
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	if s.sharedConn != nil && s.sharedConn.isDead() {
+		return nil, fmt.Errorf("%w: ACP session is closed", contracts.ErrPreconditionFailed)
 	}
 
 	s.mu.Lock()
@@ -312,6 +328,10 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 		turnID = "turn_" + uuid.NewString()
 	}
 
+	if s.sharedConn != nil && s.sharedConn.isDead() {
+		return contracts.TurnHandle{}, fmt.Errorf("%w: ACP session is closed", contracts.ErrPreconditionFailed)
+	}
+
 	s.mu.Lock()
 	if s.closing || s.closed || s.exited {
 		s.mu.Unlock()
@@ -414,13 +434,15 @@ func (s *acpSession) runTurn(
 		} else {
 			status = corev1.TurnStatus_TURN_STATUS_FAILED
 			// 若对端断开连接，短暂等待 mp.Wait() 完成，确保 exec.Cmd 将子进程 stderr 完全刷入 stderrBuf 并记录退出错误。
-			select {
-			case <-s.conn.Done():
+			if s.conn != nil && s.procWaitDone != nil {
 				select {
-				case <-s.procWaitDone:
-				case <-time.After(500 * time.Millisecond):
+				case <-s.conn.Done():
+					select {
+					case <-s.procWaitDone:
+					case <-time.After(500 * time.Millisecond):
+					}
+				default:
 				}
-			default:
 			}
 			s.mu.Lock()
 			exited = s.exited
@@ -431,8 +453,12 @@ func (s *acpSession) runTurn(
 			if exitErr != nil {
 				errMsg = fmt.Sprintf("%s (exit: %v)", errMsg, exitErr)
 			}
-			if tail := strings.TrimSpace(s.stderrBuf.String()); tail != "" {
-				errMsg = fmt.Sprintf("%s; stderr: %s", errMsg, tail)
+			if s.stderrBuf != nil {
+				if tail := strings.TrimSpace(s.stderrBuf.String()); tail != "" {
+					errMsg = fmt.Sprintf("%s; stderr: %s", errMsg, tail)
+				} else if exited && exitErr == nil {
+					errMsg = fmt.Sprintf("%s (process exited)", errMsg)
+				}
 			} else if exited && exitErr == nil {
 				errMsg = fmt.Sprintf("%s (process exited)", errMsg)
 			}
@@ -533,6 +559,10 @@ func (s *acpSession) ResolveApproval(_ context.Context, approvalID string, decis
 func (s *acpSession) Close(ctx context.Context) error {
 	var closeErr error
 	s.closeOnce.Do(func() {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+
 		s.mu.Lock()
 		s.closing = true
 		extID := s.externalSessionID
@@ -543,10 +573,34 @@ func (s *acpSession) Close(ctx context.Context) error {
 		}
 		s.mu.Unlock()
 
-		close(s.closedCh)
+		s.signalClosed()
 		s.cancelAllPendingApprovals()
 
-		// 若代理声明支持 session/close，关闭前尽力发送一次短超时优雅关闭通知。
+		if s.pooled {
+			// 共享连接池模式：仅取消在途回合、发 session/close 并摘除路由，绝不杀死共享父进程。
+			if turn != nil {
+				if extID != "" && s.conn != nil {
+					cancelCtx, cancel := context.WithTimeout(context.Background(), defaultACPCloseRPCWait)
+					_ = s.conn.Cancel(cancelCtx, acp.CancelNotification{
+						SessionId: acp.SessionId(extID),
+					})
+					cancel()
+				}
+				turn.cancel()
+				select {
+				case <-turn.done:
+				case <-ctx.Done():
+				case <-time.After(1 * time.Second):
+				}
+			}
+			if s.sharedConn != nil {
+				s.sharedConn.closeLogicalSession(acp.SessionId(extID), s, s.supportsClose)
+			}
+			s.closeEvents()
+			return
+		}
+
+		// 1:1 独占模式：若代理声明支持 session/close，关闭前尽力发送一次短超时优雅关闭通知，随后终止整棵进程树。
 		if s.supportsClose && extID != "" && s.conn != nil {
 			rpcCtx, cancel := context.WithTimeout(context.Background(), defaultACPCloseRPCWait)
 			_, _ = s.conn.CloseSession(rpcCtx, acp.CloseSessionRequest{
@@ -569,19 +623,77 @@ func (s *acpSession) Close(ctx context.Context) error {
 			_ = s.stdoutR.Close()
 		}
 
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		select {
-		case <-s.watchDone:
-		case <-ctx.Done():
-			if closeErr == nil {
-				closeErr = ctx.Err()
+		if s.watchDone != nil {
+			select {
+			case <-s.watchDone:
+			case <-ctx.Done():
+				if closeErr == nil {
+					closeErr = ctx.Err()
+				}
+			case <-time.After(5 * time.Second):
 			}
-		case <-time.After(5 * time.Second):
+		} else {
+			s.closeEvents()
 		}
 	})
 	return closeErr
+}
+
+// markParentExited 在共享进程退出且 procWaitDone 尚未广播前同步记录退出状态，
+// 保证并发执行中的 runTurn 在唤醒时读取到一致的 exited 与 exitErr。
+func (s *acpSession) markParentExited(waitErr error) {
+	s.mu.Lock()
+	s.exited = true
+	s.exitErr = waitErr
+	s.mu.Unlock()
+}
+
+// handleSharedProcessExit 在共享 acpMuxConnection 底层进程意外退出或关闭时收敛单个逻辑会话：
+// 运行中回合结算为 FAILED/ABORTED，空闲池化会话发出 CanonicalEventSessionDetached 而不刷错误通知。
+func (s *acpSession) handleSharedProcessExit(waitErr error, stderrTail string, parentClosing bool) {
+	s.mu.Lock()
+	s.exited = true
+	s.exitErr = waitErr
+	sessClosing := s.closing
+	turn := s.activeTurn
+	turnInterrupted := turn != nil && turn.interrupted
+	s.mu.Unlock()
+
+	s.signalClosed()
+	s.cancelAllPendingApprovals()
+
+	if !sessClosing && !parentClosing {
+		if turn != nil {
+			if turnInterrupted {
+				s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_ABORTED, "", nil, nil)
+			} else {
+				exitDesc := "process exited unexpectedly"
+				if waitErr != nil {
+					exitDesc = fmt.Sprintf("process exited with error: %v", waitErr)
+				}
+				if stderrTail != "" {
+					exitDesc = fmt.Sprintf("%s; stderr: %s", exitDesc, stderrTail)
+				}
+				s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_FAILED, exitDesc, nil, nil)
+			}
+		} else {
+			// 共享池中的空闲会话平稳降级回休眠态，绝不向对话流发送错误 SystemNotice。
+			s.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventSessionDetached,
+				TimestampUnixMs: time.Now().UnixMilli(),
+			})
+		}
+	}
+
+	if turn != nil {
+		turn.cancel()
+		select {
+		case <-turn.done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+
+	s.closeEvents()
 }
 
 func (s *acpSession) watchProcess() {
@@ -597,13 +709,18 @@ func (s *acpSession) watchProcess() {
 	s.exitErr = waitErr
 	closing := s.closing
 	turn := s.activeTurn
+	turnInterrupted := turn != nil && turn.interrupted
 	s.mu.Unlock()
 	close(s.procWaitDone)
 
+	s.signalClosed()
 	s.cancelAllPendingApprovals()
 
 	if !closing {
-		tail := strings.TrimSpace(s.stderrBuf.String())
+		tail := ""
+		if s.stderrBuf != nil {
+			tail = strings.TrimSpace(s.stderrBuf.String())
+		}
 		exitDesc := "process exited unexpectedly"
 		if waitErr != nil {
 			exitDesc = fmt.Sprintf("process exited with error: %v", waitErr)
@@ -613,7 +730,7 @@ func (s *acpSession) watchProcess() {
 		}
 
 		if turn != nil {
-			if turn.interrupted {
+			if turnInterrupted {
 				s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_ABORTED, "", nil, nil)
 			} else {
 				s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_FAILED, exitDesc, nil, nil)
@@ -637,11 +754,32 @@ func (s *acpSession) watchProcess() {
 		}
 	}
 
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-	close(s.eventsClosed)
-	close(s.events)
+	s.closeEvents()
+}
+
+func (s *acpSession) signalClosed() {
+	s.closedChOnce.Do(func() {
+		if s.closedCh != nil {
+			close(s.closedCh)
+		}
+	})
+}
+
+func (s *acpSession) closeEvents() {
+	s.eventsOnce.Do(func() {
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+
+		if s.eventsClosed != nil {
+			close(s.eventsClosed)
+		}
+		s.emitMu.Lock()
+		if s.events != nil {
+			close(s.events)
+		}
+		s.emitMu.Unlock()
+	})
 }
 
 func (s *acpSession) cancelAllPendingApprovals() {
@@ -676,6 +814,18 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 	}
 	s.mu.Unlock()
 
+	s.emitMu.RLock()
+	defer s.emitMu.RUnlock()
+	if s.eventsClosed != nil {
+		select {
+		case <-s.eventsClosed:
+			return
+		default:
+		}
+	}
+	if s.events == nil {
+		return
+	}
 	select {
 	case s.events <- ev:
 	case <-s.eventsClosed:

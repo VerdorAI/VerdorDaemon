@@ -480,6 +480,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			handler.WithOnConfigMutated(func() {
 				invalidator.InvalidateKind(corev1.HarnessKind_HARNESS_KIND_BAMBOO)
 			})
+			handler.WithOnHarnessConfigMutated(func(kind corev1.HarnessKind) {
+				invalidator.InvalidateKind(kind)
+			})
 		}
 		cfgServer = handler
 	}

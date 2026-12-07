@@ -1,0 +1,1406 @@
+package external
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+)
+
+// ==============================
+// 导出隔离指纹桶键定义
+// ==============================
+
+// ACPBucketKey 精确刻画一个可共享 ACP 子进程的引擎类型、可执行文件版本、隔离域、权限边界与运行环境指纹。
+// 仅当全部进程级不可热变属性完全一致时，多个逻辑会话才允许复用同一底层共享进程。
+type ACPBucketKey struct {
+	HarnessKind           corev1.HarnessKind // 目标执行引擎类型枚举
+	BinaryPath            string             // 规范化后的绝对可执行文件路径
+	BinaryModTimeUnixNano int64              // 可执行文件修改时间戳（纳秒），防版本升级错配
+	BinarySize            int64              // 可执行文件字节大小，防版本升级错配
+	IsolationMode         string             // 归一化隔离模式（"verdor_managed" 或 "passthrough"）
+	ProfileDir            string             // 隔离配置目录路径（如 agy-clean；passthrough 为空）
+	AutoApprove           bool               // 是否启用 YOLO 全自动免审批（--dangerously-skip-permissions）
+	Sandbox               bool               // 是否启用进程级 --sandbox 开关
+	Agent                 string             // 自定义 --agent 入口名称
+	ArgsFingerprint       string             // 剔除 --add-dir/-add-dir 与 --log-file 及其值后的规范启动参数签名
+	EnvHash               string             // 排序后的进程环境变量 SHA-256 十六进制摘要
+}
+
+// Hash 返回当前 [ACPBucketKey] 的确定性 SHA-256 十六进制摘要，用于日志诊断与会话池元数据标识。
+func (k ACPBucketKey) Hash() string {
+	h := sha256.New()
+	writeField := func(v string) {
+		_, _ = h.Write([]byte(v))
+		_, _ = h.Write([]byte{0})
+	}
+	writeField(fmt.Sprintf("%d", int32(k.HarnessKind)))
+	writeField(k.BinaryPath)
+	writeField(fmt.Sprintf("%d", k.BinaryModTimeUnixNano))
+	writeField(fmt.Sprintf("%d", k.BinarySize))
+	writeField(k.IsolationMode)
+	writeField(k.ProfileDir)
+	writeField(fmt.Sprintf("%t", k.AutoApprove))
+	writeField(fmt.Sprintf("%t", k.Sandbox))
+	writeField(k.Agent)
+	writeField(k.ArgsFingerprint)
+	writeField(k.EnvHash)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ==============================
+// 私有连接池结构、探针常量与门禁辅助
+// ==============================
+
+const (
+	defaultHTTPMCPProbePollInterval = 10 * time.Millisecond  // 通用 HTTP MCP 实测回连探针轮询间隔
+	defaultHTTPMCPProbeWaitTimeout  = 350 * time.Millisecond // 通用 HTTP MCP 实测回连探针最大短等时长
+	defaultDrainedConnCloseTimeout  = 3 * time.Second        // 已排空 draining 连接异步收尾关闭超时
+)
+
+type binaryProbeKey struct {
+	path    string
+	modTime int64
+	size    int64
+}
+
+func (k ACPBucketKey) binaryProbeKey() binaryProbeKey {
+	return binaryProbeKey{
+		path:    k.BinaryPath,
+		modTime: k.BinaryModTimeUnixNano,
+		size:    k.BinarySize,
+	}
+}
+
+type acpBucketKeyInput struct {
+	Kind          corev1.HarnessKind
+	BinaryPath    string
+	IsolationMode string
+	ProfileDir    string
+	AutoApprove   bool
+	Sandbox       bool
+	Agent         string
+	Args          []string
+	Env           []string
+}
+
+func buildACPBucketKey(in acpBucketKeyInput) ACPBucketKey {
+	absBin, modTime, size := resolveBinaryFingerprint(in.BinaryPath)
+	profileDir := strings.TrimSpace(in.ProfileDir)
+	if profileDir != "" {
+		if abs, err := filepath.Abs(profileDir); err == nil {
+			profileDir = abs
+		} else {
+			profileDir = filepath.Clean(profileDir)
+		}
+	}
+	return ACPBucketKey{
+		HarnessKind:           in.Kind,
+		BinaryPath:            absBin,
+		BinaryModTimeUnixNano: modTime,
+		BinarySize:            size,
+		IsolationMode:         strings.TrimSpace(in.IsolationMode),
+		ProfileDir:            profileDir,
+		AutoApprove:           in.AutoApprove,
+		Sandbox:               in.Sandbox,
+		Agent:                 strings.TrimSpace(in.Agent),
+		ArgsFingerprint:       fingerprintACPArgs(in.Args),
+		EnvHash:               hashProcessEnv(in.Env),
+	}
+}
+
+func resolveBinaryFingerprint(binPath string) (absPath string, modTime int64, size int64) {
+	trimmed := strings.TrimSpace(binPath)
+	if trimmed == "" {
+		return "", 0, 0
+	}
+	resolved := trimmed
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		resolved = abs
+	}
+	if realPath, err := filepath.EvalSymlinks(resolved); err == nil && realPath != "" {
+		resolved = realPath
+	}
+	if st, err := os.Stat(resolved); err == nil {
+		modTime = st.ModTime().UnixNano()
+		size = st.Size()
+	}
+	return filepath.Clean(resolved), modTime, size
+}
+
+// stripSessionSpecificArgs 剔除进程参数中与单会话绑定的 --add-dir / -add-dir 与 --log-file / -log-file（及其参数值）。
+func stripSessionSpecificArgs(args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--add-dir" || arg == "-add-dir" || arg == "--log-file" || arg == "-log-file" {
+			if i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "--add-dir=") ||
+			strings.HasPrefix(arg, "-add-dir=") ||
+			strings.HasPrefix(arg, "--log-file=") ||
+			strings.HasPrefix(arg, "-log-file=") {
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+func fingerprintACPArgs(args []string) string {
+	cleaned := stripSessionSpecificArgs(args)
+	if len(cleaned) == 0 {
+		return "[]"
+	}
+	encoded, err := json.Marshal(cleaned)
+	if err != nil {
+		return strings.Join(cleaned, "\x00")
+	}
+	return string(encoded)
+}
+
+func hashProcessEnv(env []string) string {
+	effective := env
+	if len(effective) == 0 {
+		effective = os.Environ()
+	}
+	sorted := make([]string, len(effective))
+	copy(sorted, effective)
+	sort.Strings(sorted)
+	h := sha256.New()
+	for _, entry := range sorted {
+		_, _ = h.Write([]byte(entry))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func hasCLIAddDirFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--add-dir" || arg == "-add-dir" ||
+			strings.HasPrefix(arg, "--add-dir=") || strings.HasPrefix(arg, "-add-dir=") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasProcessPerSessionFlag(args []string, cfg *contracts.HarnessConfigEntry, opts map[string]string) bool {
+	for _, arg := range args {
+		trimmed := strings.TrimSpace(arg)
+		if trimmed == "--process-per-session" || trimmed == "-process-per-session" {
+			return true
+		}
+		if val, ok := strings.CutPrefix(trimmed, "--process-per-session="); ok && isTruthyOption(val) {
+			return true
+		}
+		if val, ok := strings.CutPrefix(trimmed, "-process-per-session="); ok && isTruthyOption(val) {
+			return true
+		}
+	}
+	if isTruthyOption(firstNonEmpty(
+		optionValue(opts, "process_per_session"),
+		configOption(cfg, "process_per_session"),
+	)) {
+		return true
+	}
+	if isTruthyOption(firstNonEmpty(
+		optionValue(opts, "force_dedicated_process"),
+		configOption(cfg, "force_dedicated_process"),
+	)) {
+		return true
+	}
+	return false
+}
+
+func resolveHarnessPoolConfig(ctx context.Context, deps harness.DriverDeps) contracts.ResolvedHarnessPoolConfig {
+	if deps.Config == nil {
+		return contracts.ResolveHarnessPoolConfig(nil)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	settings, err := deps.Config.Settings(ctx)
+	if err != nil || settings == nil {
+		return contracts.ResolveHarnessPoolConfig(nil)
+	}
+	return contracts.ResolveHarnessPoolConfig(settings.HarnessPool)
+}
+
+func waitForHTTPMCPTokenSeen(ctx context.Context, spec *contracts.MCPBridgeSpec, abortCh <-chan struct{}) (bool, error) {
+	if spec == nil {
+		return false, nil
+	}
+	if spec.HasSeenToken() {
+		return true, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ticker := time.NewTicker(defaultHTTPMCPProbePollInterval)
+	defer ticker.Stop()
+	timer := time.NewTimer(defaultHTTPMCPProbeWaitTimeout)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			if spec.HasSeenToken() {
+				return true, nil
+			}
+		case <-timer.C:
+			return spec.HasSeenToken(), nil
+		case <-abortCh:
+			return spec.HasSeenToken(), nil
+		case <-ctx.Done():
+			if spec.HasSeenToken() {
+				return true, nil
+			}
+			return false, ctx.Err()
+		}
+	}
+}
+
+// ==============================
+// 私有按隔离指纹桶 ACP 连接池实现
+// ==============================
+
+type acpPoolAcquireRequest struct {
+	Key                   ACPBucketKey       // 隔离指纹桶键
+	LaunchCfg             ACPLaunchConfig    // 共享池候选启动配置（严禁含进程级 --add-dir）
+	DedicatedLaunchCfg    ACPLaunchConfig    // 回退至 1:1 独占进程时使用的启动配置（可按需保留 --add-dir）
+	MaxSessionsPerProcess int                // 单个共享进程最大逻辑会话并发上限
+	Deps                  harness.DriverDeps // 共享运行期基础设施依赖
+}
+
+type bucketLaunchCall struct {
+	done        chan struct{}
+	err         error
+	invalidated bool
+}
+
+type acpMuxBucket struct {
+	conns     []*acpMuxConnection
+	launching *bucketLaunchCall
+}
+
+// acpMuxPool 管理驱动实例私有的按 [ACPBucketKey] 分桶的 ACP 共享连接集合，
+// 执行四项入池门禁、通用 HTTP MCP 实测回连探针缓存与空置连接回收。
+type acpMuxPool struct {
+	mu                sync.RWMutex
+	closed            bool
+	poolCtx           context.Context
+	poolCancel        context.CancelFunc
+	inflightWG        sync.WaitGroup
+	buckets           map[ACPBucketKey]*acpMuxBucket
+	drainingConns     map[*acpMuxConnection]struct{}
+	httpMCPProbeCache map[binaryProbeKey]bool
+}
+
+func newACPMuxPool() *acpMuxPool {
+	poolCtx, poolCancel := context.WithCancel(context.Background())
+	return &acpMuxPool{
+		poolCtx:           poolCtx,
+		poolCancel:        poolCancel,
+		buckets:           make(map[ACPBucketKey]*acpMuxBucket),
+		drainingConns:     make(map[*acpMuxConnection]struct{}),
+		httpMCPProbeCache: make(map[binaryProbeKey]bool),
+	}
+}
+
+func (p *acpMuxPool) enterInflight(ctx context.Context) (launchCtx context.Context, cleanup func(), ok bool) {
+	p.mu.RLock()
+	if p.closed {
+		p.mu.RUnlock()
+		return nil, nil, false
+	}
+	p.inflightWG.Add(1)
+	poolCtx := p.poolCtx
+	p.mu.RUnlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	derived, cancel := context.WithCancel(ctx)
+	stopAfter := context.AfterFunc(poolCtx, cancel)
+	return derived, func() {
+		stopAfter()
+		cancel()
+		p.inflightWG.Done()
+	}, true
+}
+
+func (p *acpMuxPool) openDedicated(ctx context.Context, req acpPoolAcquireRequest) (contracts.HarnessSession, error) {
+	launchCtx, cleanup, ok := p.enterInflight(ctx)
+	if !ok {
+		return nil, fmt.Errorf("%w: ACP mux pool is closed", contracts.ErrPreconditionFailed)
+	}
+	defer cleanup()
+	return OpenACPSession(launchCtx, req.DedicatedLaunchCfg, req.Deps)
+}
+
+// isHTTPMCPIncompatibilityError 判定首次探针中的建会错误是否可归因于对端拒绝 HTTP MCP 配置，
+// 避免因当前会话 CWD 无效、权限错误或进程异常退出污染整个二进制的 HTTP MCP 阴性缓存。
+func isHTTPMCPIncompatibilityError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, errACPMuxConnClosed) || errors.Is(err, errACPDuplicateSessionID) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, nonMCP := range []string{
+		"no such file or directory",
+		"not a directory",
+		"permission denied",
+		"resolve absolute",
+		"escapes allowed",
+		"cwd",
+		"working directory",
+		"broken pipe",
+		"eof",
+	} {
+		if strings.Contains(msg, nonMCP) {
+			return false
+		}
+	}
+	for _, mcpHint := range []string{
+		"mcp",
+		"http",
+		"transport",
+		"unsupported",
+		"invalid params",
+	} {
+		if strings.Contains(msg, mcpHint) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *acpMuxPool) lookupHTTPMCPProbe(key binaryProbeKey) (supported bool, known bool) {
+	p.mu.RLock()
+	supported, known = p.httpMCPProbeCache[key]
+	p.mu.RUnlock()
+	return supported, known
+}
+
+func (p *acpMuxPool) setHTTPMCPProbe(key binaryProbeKey, supported bool) {
+	p.mu.Lock()
+	p.httpMCPProbeCache[key] = supported
+	p.mu.Unlock()
+}
+
+func (p *acpMuxPool) isClosed() bool {
+	p.mu.RLock()
+	closed := p.closed
+	p.mu.RUnlock()
+	return closed
+}
+
+// AcquireSession 尝试按 req.Key 从共享连接池获取或拉起满足全部入池门禁的逻辑会话；
+// 任一能力或 HTTP MCP 门禁不满足时无缝回退至 1:1 独占 [OpenACPSession]，绝不放行 stdio MCP 进入复用池。
+func (p *acpMuxPool) AcquireSession(ctx context.Context, req acpPoolAcquireRequest) (contracts.HarnessSession, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if p.isClosed() {
+		return nil, fmt.Errorf("%w: ACP mux pool is closed", contracts.ErrPreconditionFailed)
+	}
+
+	maxSessions := req.MaxSessionsPerProcess
+	if maxSessions <= 0 {
+		maxSessions = contracts.DefaultMaxSessionsPerACPProcess
+	}
+
+	spec := req.LaunchCfg.MCPBridge
+	hasBridge := spec != nil && strings.TrimSpace(spec.EndpointURL) != ""
+	requiresStdioOnly := spec != nil && strings.TrimSpace(spec.EndpointURL) == "" && strings.TrimSpace(spec.ShimCommand) != ""
+	if requiresStdioOnly {
+		return p.openDedicated(ctx, req)
+	}
+
+	probeKey := req.Key.binaryProbeKey()
+
+	for attempt := 0; attempt < 4; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if p.isClosed() {
+			return nil, fmt.Errorf("%w: ACP mux pool is closed", contracts.ErrPreconditionFailed)
+		}
+
+		// 若本二进制已命中阴性 HTTP MCP 缓存，直接走 1:1 独占进程 + stdio shim，避免无谓拉起池进程。
+		if supported, known := p.lookupHTTPMCPProbe(probeKey); known && !supported {
+			return p.openDedicated(ctx, req)
+		}
+
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, fmt.Errorf("%w: ACP mux pool is closed", contracts.ErrPreconditionFailed)
+		}
+		bucket := p.buckets[req.Key]
+		if bucket == nil {
+			bucket = &acpMuxBucket{}
+			p.buckets[req.Key] = bucket
+		}
+
+		// 1. 优先复用同桶内负载最低且仍有空余槽位的健康活连接；
+		// 无 MCPBridge 的普通建会仅允许复用已验证支持 HTTP MCP 的连接，绝不消费未验证热槽。
+		requireVerified := !hasBridge
+		if conn := reserveLowestLoadConnLocked(bucket, maxSessions, requireVerified); conn != nil {
+			p.mu.Unlock()
+			sess, retry, fallback, err := p.openOnExistingConn(ctx, conn, req, hasBridge, probeKey)
+			if err != nil {
+				return nil, err
+			}
+			if fallback {
+				return p.openDedicated(ctx, req)
+			}
+			if retry {
+				continue
+			}
+			return sess, nil
+		}
+
+		// 若无 MCPBridge 且桶内已存在未验证热槽（已确认代理未显式声明 Http 能力且尚无阳性缓存），直接回退独占避免浪费二次握手。
+		if !hasBridge && bucketHasUnverifiedConnLocked(bucket) {
+			if supported, known := p.httpMCPProbeCache[probeKey]; !known || !supported {
+				p.mu.Unlock()
+				return p.openDedicated(ctx, req)
+			}
+		}
+
+		// 2. 若同桶已有其他协程正在拉起新连接，释放池锁等待单飞收敛后再重新占位。
+		if bucket.launching != nil {
+			launch := bucket.launching
+			p.mu.Unlock()
+			select {
+			case <-launch.done:
+				if launch.err != nil {
+					if errors.Is(launch.err, errACPMuxNotPoolable) {
+						return p.openDedicated(ctx, req)
+					}
+					if !errors.Is(launch.err, context.Canceled) && !errors.Is(launch.err, context.DeadlineExceeded) {
+						return nil, launch.err
+					}
+				}
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		// 3. 成为同桶单飞拉起者（锁外启动进程与握手）。
+		launch := &bucketLaunchCall{done: make(chan struct{})}
+		bucket.launching = launch
+		p.mu.Unlock()
+
+		sess, fallback, err := p.launchBucketConnAndOpen(ctx, bucket, launch, req, maxSessions, hasBridge, probeKey)
+		if err != nil {
+			return nil, err
+		}
+		if fallback {
+			return p.openDedicated(ctx, req)
+		}
+		return sess, nil
+	}
+
+	return p.openDedicated(ctx, req)
+}
+
+func (p *acpMuxPool) openOnExistingConn(
+	ctx context.Context,
+	conn *acpMuxConnection,
+	req acpPoolAcquireRequest,
+	hasBridge bool,
+	probeKey binaryProbeKey,
+) (sess contracts.HarnessSession, retry bool, fallback bool, err error) {
+	if !hasBridge {
+		if !conn.isHTTPMCPVerified() {
+			conn.releaseReservedSlot()
+			return nil, false, true, nil
+		}
+		opened, openErr := conn.openSession(ctx, req.LaunchCfg, false)
+		if openErr != nil {
+			if errors.Is(openErr, errACPMuxConnClosed) {
+				p.removeConnection(conn)
+				return nil, true, false, nil
+			}
+			if errors.Is(openErr, errACPDuplicateSessionID) {
+				return nil, false, true, nil
+			}
+			return nil, false, false, openErr
+		}
+		return opened, false, false, nil
+	}
+
+	if conn.isHTTPMCPVerified() {
+		opened, openErr := conn.openSession(ctx, req.LaunchCfg, true)
+		if openErr != nil {
+			if errors.Is(openErr, errACPMuxConnClosed) {
+				p.removeConnection(conn)
+				return nil, true, false, nil
+			}
+			if errors.Is(openErr, errACPDuplicateSessionID) {
+				return nil, false, true, nil
+			}
+			return nil, false, false, openErr
+		}
+		return opened, false, false, nil
+	}
+
+	// 该活连接由 Warmup 留存（尚未完成 HTTP MCP 实测校验），以无阻塞取消感知单飞协调首探。
+	spec := req.LaunchCfg.MCPBridge
+	isLeader, leadErr := conn.acquireHTTPProbeLeadership(ctx)
+	if leadErr != nil {
+		conn.releaseReservedSlot()
+		if errors.Is(leadErr, errACPMuxConnClosed) {
+			p.removeConnection(conn)
+			return nil, true, false, nil
+		}
+		return nil, false, false, leadErr
+	}
+
+	if !isLeader {
+		if conn.isHTTPMCPVerified() {
+			opened, openErr := conn.openSession(ctx, req.LaunchCfg, true)
+			if openErr != nil {
+				if errors.Is(openErr, errACPMuxConnClosed) {
+					p.removeConnection(conn)
+					return nil, true, false, nil
+				}
+				if errors.Is(openErr, errACPDuplicateSessionID) {
+					return nil, false, true, nil
+				}
+				return nil, false, false, openErr
+			}
+			return opened, false, false, nil
+		}
+		conn.releaseReservedSlot()
+		if supported, known := p.lookupHTTPMCPProbe(probeKey); known && !supported {
+			return nil, false, true, nil
+		}
+		return nil, true, false, nil
+	}
+	defer conn.finishHTTPProbeLeadership()
+
+	if conn.isHTTPMCPVerified() {
+		opened, openErr := conn.openSession(ctx, req.LaunchCfg, true)
+		if openErr != nil {
+			if errors.Is(openErr, errACPMuxConnClosed) {
+				p.removeConnection(conn)
+				return nil, true, false, nil
+			}
+			if errors.Is(openErr, errACPDuplicateSessionID) {
+				return nil, false, true, nil
+			}
+			return nil, false, false, openErr
+		}
+		return opened, false, false, nil
+	}
+
+	if supported, known := p.lookupHTTPMCPProbe(probeKey); known {
+		if supported {
+			conn.setHTTPMCPVerified(true)
+			opened, openErr := conn.openSession(ctx, req.LaunchCfg, true)
+			if openErr != nil {
+				if errors.Is(openErr, errACPMuxConnClosed) {
+					p.removeConnection(conn)
+					return nil, true, false, nil
+				}
+				if errors.Is(openErr, errACPDuplicateSessionID) {
+					return nil, false, true, nil
+				}
+				return nil, false, false, openErr
+			}
+			return opened, false, false, nil
+		}
+		conn.releaseReservedSlot()
+		p.evictFailedProbeConn(conn)
+		return nil, false, true, nil
+	}
+
+	if spec == nil || spec.ObserveTokenSeen == nil {
+		conn.releaseReservedSlot()
+		return nil, false, true, nil
+	}
+
+	opened, openErr := conn.openSession(ctx, req.LaunchCfg, true)
+	if openErr != nil {
+		if ctx.Err() != nil {
+			return nil, false, false, ctx.Err()
+		}
+		if errors.Is(openErr, errACPMuxConnClosed) {
+			p.removeConnection(conn)
+			return nil, true, false, nil
+		}
+		if errors.Is(openErr, errACPDuplicateSessionID) {
+			return nil, false, true, nil
+		}
+		if isHTTPMCPIncompatibilityError(openErr) {
+			p.setHTTPMCPProbe(probeKey, false)
+			p.evictFailedProbeConn(conn)
+			return nil, false, true, nil
+		}
+		return nil, false, false, openErr
+	}
+
+	seen, waitErr := waitForHTTPMCPTokenSeen(ctx, spec, conn.procWaitDone)
+	if seen {
+		p.setHTTPMCPProbe(probeKey, true)
+		conn.setHTTPMCPVerified(true)
+		return opened, false, false, nil
+	}
+	if waitErr != nil {
+		_ = opened.Close(context.Background())
+		return nil, false, false, waitErr
+	}
+
+	p.setHTTPMCPProbe(probeKey, false)
+	_ = opened.Close(context.Background())
+	p.evictFailedProbeConn(conn)
+	return nil, false, true, nil
+}
+
+func (p *acpMuxPool) launchBucketConnAndOpen(
+	ctx context.Context,
+	bucket *acpMuxBucket,
+	launch *bucketLaunchCall,
+	req acpPoolAcquireRequest,
+	maxSessions int,
+	hasBridge bool,
+	probeKey binaryProbeKey,
+) (sess contracts.HarnessSession, fallback bool, err error) {
+	launchFinished := false
+	finishLaunch := func(publishConn *acpMuxConnection, launchErr error) (poolClosed bool) {
+		if launchFinished {
+			return p.isClosed()
+		}
+		launchFinished = true
+		p.mu.Lock()
+		launch.err = launchErr
+		poolClosed = p.closed
+		if publishConn != nil && !poolClosed {
+			if launch.invalidated {
+				publishConn.markDraining()
+				p.drainingConns[publishConn] = struct{}{}
+			} else {
+				target := p.buckets[req.Key]
+				if target == nil {
+					target = &acpMuxBucket{}
+					p.buckets[req.Key] = target
+				}
+				target.conns = append(target.conns, publishConn)
+			}
+		}
+		if current := p.buckets[req.Key]; current == bucket && current.launching == launch {
+			current.launching = nil
+		}
+		close(launch.done)
+		p.mu.Unlock()
+		return poolClosed
+	}
+	defer func() {
+		if !launchFinished {
+			finishLaunch(nil, errACPMuxConnClosed)
+		}
+	}()
+
+	launchCtx, releaseInflight, ok := p.enterInflight(ctx)
+	if !ok {
+		closedErr := fmt.Errorf("%w: ACP mux pool is closed", contracts.ErrPreconditionFailed)
+		finishLaunch(nil, closedErr)
+		return nil, false, closedErr
+	}
+	defer releaseInflight()
+
+	conn, initErr := newACPMuxConnection(
+		launchCtx,
+		req.Key,
+		req.Key.Hash(),
+		req.LaunchCfg,
+		req.Deps,
+		p.removeConnection,
+		p.reapDrainedConn,
+		p.markConnDraining,
+	)
+	if initErr != nil {
+		finishLaunch(nil, initErr)
+		return nil, false, initErr
+	}
+
+	// 门禁 2（生命周期闭环）：必须同时支持 session/close 与 session/load 或 session/resume。
+	if !conn.meetsLifecycleGate() {
+		finishLaunch(nil, errACPMuxNotPoolable)
+		_ = conn.Close(context.Background())
+		return nil, true, nil
+	}
+
+	// 门禁 3（面向全体 ACP 引擎的通用 HTTP MCP 实测回连门禁，未实证拒入复用池，禁 stdio 进复用池）。
+	if !hasBridge {
+		explicitHTTP := conn.initResp.AgentCapabilities.McpCapabilities.Http
+		cachedSupported, cachedKnown := p.lookupHTTPMCPProbe(probeKey)
+		if !explicitHTTP && !(cachedKnown && cachedSupported) {
+			finishLaunch(nil, errACPMuxNotPoolable)
+			_ = conn.Close(context.Background())
+			return nil, true, nil
+		}
+		conn.setHTTPMCPVerified(true)
+		if !conn.tryReserveSlot(maxSessions) {
+			finishLaunch(nil, errACPMuxConnClosed)
+			_ = conn.Close(context.Background())
+			return nil, false, errACPMuxConnClosed
+		}
+		if poolClosed := finishLaunch(conn, nil); poolClosed {
+			conn.releaseReservedSlot()
+			_ = conn.Close(context.Background())
+			return nil, false, fmt.Errorf("%w: ACP mux pool is closed", contracts.ErrPreconditionFailed)
+		}
+		opened, openErr := conn.openSession(launchCtx, req.LaunchCfg, false)
+		if openErr != nil {
+			if errors.Is(openErr, errACPDuplicateSessionID) {
+				return nil, true, nil
+			}
+			return nil, false, openErr
+		}
+		return opened, false, nil
+	}
+
+	explicitHTTP := conn.initResp.AgentCapabilities.McpCapabilities.Http
+	cachedSupported, cachedKnown := p.lookupHTTPMCPProbe(probeKey)
+
+	if explicitHTTP || (cachedKnown && cachedSupported) {
+		conn.setHTTPMCPVerified(true)
+		if !conn.tryReserveSlot(maxSessions) {
+			finishLaunch(nil, errACPMuxConnClosed)
+			_ = conn.Close(context.Background())
+			return nil, false, errACPMuxConnClosed
+		}
+		if poolClosed := finishLaunch(conn, nil); poolClosed {
+			conn.releaseReservedSlot()
+			_ = conn.Close(context.Background())
+			return nil, false, fmt.Errorf("%w: ACP mux pool is closed", contracts.ErrPreconditionFailed)
+		}
+		opened, openErr := conn.openSession(launchCtx, req.LaunchCfg, true)
+		if openErr != nil {
+			if errors.Is(openErr, errACPDuplicateSessionID) {
+				return nil, true, nil
+			}
+			return nil, false, openErr
+		}
+		return opened, false, nil
+	}
+
+	if cachedKnown && !cachedSupported {
+		finishLaunch(nil, errACPMuxNotPoolable)
+		_ = conn.Close(context.Background())
+		return nil, true, nil
+	}
+
+	spec := req.LaunchCfg.MCPBridge
+	if spec == nil || spec.ObserveTokenSeen == nil {
+		finishLaunch(nil, errACPMuxNotPoolable)
+		_ = conn.Close(context.Background())
+		return nil, true, nil
+	}
+
+	// 尚无缓存且未显式声明 Http 能力：在对外公开入桶前，使用当前洁净连接做一次受控 HTTP MCP 实测回连探针。
+	if !conn.tryReserveSlot(maxSessions) {
+		finishLaunch(nil, errACPMuxConnClosed)
+		_ = conn.Close(context.Background())
+		return nil, false, errACPMuxConnClosed
+	}
+	opened, openErr := conn.openSession(launchCtx, req.LaunchCfg, true)
+	if openErr != nil {
+		if launchCtx.Err() != nil {
+			finishLaunch(nil, launchCtx.Err())
+			_ = conn.Close(context.Background())
+			return nil, false, launchCtx.Err()
+		}
+		if isHTTPMCPIncompatibilityError(openErr) {
+			p.setHTTPMCPProbe(probeKey, false)
+			finishLaunch(nil, errACPMuxNotPoolable)
+			_ = conn.Close(context.Background())
+			return nil, true, nil
+		}
+		finishLaunch(nil, openErr)
+		_ = conn.Close(context.Background())
+		return nil, false, openErr
+	}
+
+	seen, waitErr := waitForHTTPMCPTokenSeen(launchCtx, spec, conn.procWaitDone)
+	if seen {
+		p.setHTTPMCPProbe(probeKey, true)
+		conn.setHTTPMCPVerified(true)
+		if poolClosed := finishLaunch(conn, nil); poolClosed {
+			_ = opened.Close(context.Background())
+			_ = conn.Close(context.Background())
+			return nil, false, fmt.Errorf("%w: ACP mux pool is closed", contracts.ErrPreconditionFailed)
+		}
+		return opened, false, nil
+	}
+	if waitErr != nil {
+		_ = opened.Close(context.Background())
+		finishLaunch(nil, waitErr)
+		_ = conn.Close(context.Background())
+		return nil, false, waitErr
+	}
+
+	// 未观测到 HTTP MCP 回连：写入阴性缓存、清理探测会话与进程，无缝回退 1:1 stdio 独占模式。
+	p.setHTTPMCPProbe(probeKey, false)
+	_ = opened.Close(context.Background())
+	finishLaunch(nil, errACPMuxNotPoolable)
+	_ = conn.Close(context.Background())
+	return nil, true, nil
+}
+
+// WarmupViaPool 优先借用同桶健康活连接向临时空目录执行一次轻量 session/new + session/close 取回实时 ConfigOptions；
+// 若同桶尚无活连接且满足入池门禁，拉起洁净连接后留存为桶内热槽，加速后续首次真实建会。
+func (p *acpMuxPool) WarmupViaPool(
+	ctx context.Context,
+	req acpPoolAcquireRequest,
+	tmpDir string,
+) (opts []*corev1.SessionConfigOption, fallback bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+
+	maxSessions := req.MaxSessionsPerProcess
+	if maxSessions <= 0 {
+		maxSessions = contracts.DefaultMaxSessionsPerACPProcess
+	}
+
+	probeKey := req.Key.binaryProbeKey()
+	if supported, known := p.lookupHTTPMCPProbe(probeKey); known && !supported {
+		return nil, true, nil
+	}
+
+	for attempt := 0; attempt < 3; attempt++ {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, true, nil
+		}
+		bucket := p.buckets[req.Key]
+		if bucket == nil {
+			bucket = &acpMuxBucket{}
+			p.buckets[req.Key] = bucket
+		}
+
+		// 1. 若同桶已有健康活连接（含未验证热槽），直接借道 ~5ms 探测（零新进程）。
+		if conn := reserveLowestLoadConnLocked(bucket, maxSessions, false); conn != nil {
+			p.mu.Unlock()
+			cfgOpts, wErr := conn.warmupSessionConfigOptions(ctx, tmpDir, req.LaunchCfg.AutoApprovePermissions)
+			if wErr != nil {
+				if errors.Is(wErr, errACPMuxConnClosed) {
+					p.removeConnection(conn)
+					continue
+				}
+				return nil, false, wErr
+			}
+			return cfgOpts, false, nil
+		}
+
+		// 2. 等待同桶并发单飞拉起完成。
+		if bucket.launching != nil {
+			launch := bucket.launching
+			p.mu.Unlock()
+			select {
+			case <-launch.done:
+				if launch.err != nil {
+					if errors.Is(launch.err, errACPMuxNotPoolable) {
+						return nil, true, nil
+					}
+					if !errors.Is(launch.err, context.Canceled) && !errors.Is(launch.err, context.DeadlineExceeded) {
+						return nil, false, launch.err
+					}
+				}
+				continue
+			case <-ctx.Done():
+				return nil, false, ctx.Err()
+			}
+		}
+
+		// 3. 拉起新热槽连接并留存桶内。
+		launch := &bucketLaunchCall{done: make(chan struct{})}
+		bucket.launching = launch
+		p.mu.Unlock()
+
+		launchFinished := false
+		finishWarmLaunch := func(publishConn *acpMuxConnection, launchErr error) bool {
+			if launchFinished {
+				return p.isClosed()
+			}
+			launchFinished = true
+			p.mu.Lock()
+			launch.err = launchErr
+			poolClosed := p.closed
+			if publishConn != nil && !poolClosed {
+				if launch.invalidated {
+					publishConn.markDraining()
+					p.drainingConns[publishConn] = struct{}{}
+				} else {
+					target := p.buckets[req.Key]
+					if target == nil {
+						target = &acpMuxBucket{}
+						p.buckets[req.Key] = target
+					}
+					target.conns = append(target.conns, publishConn)
+				}
+			}
+			if current := p.buckets[req.Key]; current == bucket && current.launching == launch {
+				current.launching = nil
+			}
+			close(launch.done)
+			p.mu.Unlock()
+			return poolClosed
+		}
+
+		launchCtx, releaseInflight, ok := p.enterInflight(ctx)
+		if !ok {
+			finishWarmLaunch(nil, errACPMuxConnClosed)
+			return nil, true, nil
+		}
+
+		conn, initErr := newACPMuxConnection(
+			launchCtx,
+			req.Key,
+			req.Key.Hash(),
+			req.LaunchCfg,
+			req.Deps,
+			p.removeConnection,
+			p.reapDrainedConn,
+			p.markConnDraining,
+		)
+		if initErr != nil {
+			releaseInflight()
+			finishWarmLaunch(nil, initErr)
+			return nil, false, initErr
+		}
+
+		if !conn.meetsLifecycleGate() {
+			finishWarmLaunch(nil, errACPMuxNotPoolable)
+			// 虽不可入池，仍可直接用当前已完成握手的热连接完成本次 Warmup 再销毁，省去二次冷启动。
+			var cfgOpts []*corev1.SessionConfigOption
+			var wErr error
+			if conn.tryReserveSlot(1) {
+				cfgOpts, wErr = conn.warmupSessionConfigOptions(launchCtx, tmpDir, req.LaunchCfg.AutoApprovePermissions)
+			}
+			_ = conn.Close(context.Background())
+			releaseInflight()
+			if wErr != nil {
+				return nil, false, wErr
+			}
+			return cfgOpts, false, nil
+		}
+
+		if supported, known := p.lookupHTTPMCPProbe(probeKey); known && supported {
+			conn.setHTTPMCPVerified(true)
+		}
+
+		if !conn.tryReserveSlot(maxSessions) {
+			finishWarmLaunch(nil, errACPMuxConnClosed)
+			_ = conn.Close(context.Background())
+			releaseInflight()
+			return nil, false, errACPMuxConnClosed
+		}
+		if poolClosed := finishWarmLaunch(conn, nil); poolClosed {
+			conn.releaseReservedSlot()
+			_ = conn.Close(context.Background())
+			releaseInflight()
+			return nil, true, nil
+		}
+
+		cfgOpts, wErr := conn.warmupSessionConfigOptions(launchCtx, tmpDir, req.LaunchCfg.AutoApprovePermissions)
+		releaseInflight()
+		if wErr != nil {
+			return nil, false, wErr
+		}
+		return cfgOpts, false, nil
+	}
+
+	return nil, true, nil
+}
+
+// LiveProcessCount 返回当前共享连接池（含活跃桶与 draining 连接）中存活的外部 OS 进程总数。
+func (p *acpMuxPool) LiveProcessCount() int {
+	p.mu.RLock()
+	seen := make(map[*acpMuxConnection]struct{})
+	for _, bucket := range p.buckets {
+		for _, conn := range bucket.conns {
+			if conn != nil && conn.isLive() {
+				seen[conn] = struct{}{}
+			}
+		}
+	}
+	for conn := range p.drainingConns {
+		if conn != nil && conn.isLive() {
+			seen[conn] = struct{}{}
+		}
+	}
+	p.mu.RUnlock()
+	return len(seen)
+}
+
+// EvictIdle 回收所有空置超过 idleTTL 的共享连接（含所有已空置的 draining 旧桶连接）；
+// 当 forceCount > 0 时，按 draining 优先、最久空置优先额外回收至多 forceCount 个已无活跃逻辑会话的空桶连接。
+// 严禁回收存在活跃逻辑会话或预占槽位的连接。
+func (p *acpMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, forceCount int) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if idleTTL <= 0 && forceCount <= 0 {
+		return 0
+	}
+
+	type idleCandidate struct {
+		conn       *acpMuxConnection
+		emptySince time.Time
+		draining   bool
+	}
+
+	now := time.Now()
+	var (
+		ttlTargets []*acpMuxConnection
+		remaining  []idleCandidate
+		claimed    []*acpMuxConnection
+	)
+
+	p.mu.Lock()
+	for conn := range p.drainingConns {
+		if conn == nil {
+			delete(p.drainingConns, conn)
+			continue
+		}
+		idleEmpty, emptySince, _ := conn.idleSnapshot()
+		if !idleEmpty {
+			continue
+		}
+		if idleTTL > 0 {
+			ttlTargets = append(ttlTargets, conn)
+		} else {
+			remaining = append(remaining, idleCandidate{conn: conn, emptySince: emptySince, draining: true})
+		}
+	}
+
+	for _, bucket := range p.buckets {
+		for _, conn := range bucket.conns {
+			if conn == nil {
+				continue
+			}
+			idleEmpty, emptySince, draining := conn.idleSnapshot()
+			if !idleEmpty {
+				continue
+			}
+			if idleTTL > 0 && (draining || (!emptySince.IsZero() && now.Sub(emptySince) >= idleTTL)) {
+				ttlTargets = append(ttlTargets, conn)
+			} else {
+				remaining = append(remaining, idleCandidate{conn: conn, emptySince: emptySince, draining: draining})
+			}
+		}
+	}
+
+	for _, conn := range ttlTargets {
+		if conn.tryClaimForEviction() {
+			p.detachConnLocked(conn)
+			claimed = append(claimed, conn)
+		}
+	}
+
+	if forceCount > 0 && len(remaining) > 0 {
+		sort.Slice(remaining, func(i, j int) bool {
+			if remaining[i].draining != remaining[j].draining {
+				return remaining[i].draining
+			}
+			return remaining[i].emptySince.Before(remaining[j].emptySince)
+		})
+		forced := 0
+		for _, cand := range remaining {
+			if forced >= forceCount {
+				break
+			}
+			if cand.conn.tryClaimForEviction() {
+				p.detachConnLocked(cand.conn)
+				claimed = append(claimed, cand.conn)
+				forced++
+			}
+		}
+	}
+	p.mu.Unlock()
+
+	if len(claimed) == 0 {
+		return 0
+	}
+
+	var wg sync.WaitGroup
+	for _, conn := range claimed {
+		wg.Add(1)
+		go func(c *acpMuxConnection) {
+			defer wg.Done()
+			_ = c.Close(ctx)
+		}(conn)
+	}
+	wg.Wait()
+	return len(claimed)
+}
+
+// InvalidateAll 将当前池内所有连接标记为 draining 以停止接纳新会话，同时立即回收当下已空置的连接；
+// 正在承载活跃会话的连接不会被暴力终止，将在其最后一条逻辑会话关闭后自动收尾。
+func (p *acpMuxPool) InvalidateAll() {
+	var immediateClose []*acpMuxConnection
+
+	p.mu.Lock()
+	for key, bucket := range p.buckets {
+		if bucket.launching != nil {
+			bucket.launching.invalidated = true
+		}
+		for _, conn := range bucket.conns {
+			if conn == nil {
+				continue
+			}
+			conn.markDraining()
+			p.drainingConns[conn] = struct{}{}
+		}
+		bucket.conns = nil
+		if bucket.launching == nil {
+			delete(p.buckets, key)
+		}
+	}
+	for conn := range p.drainingConns {
+		if conn == nil {
+			delete(p.drainingConns, conn)
+			continue
+		}
+		if conn.tryClaimForEviction() {
+			delete(p.drainingConns, conn)
+			immediateClose = append(immediateClose, conn)
+		}
+	}
+	p.mu.Unlock()
+
+	if len(immediateClose) == 0 {
+		return
+	}
+
+	closeCtx, cancel := context.WithTimeout(context.Background(), defaultDrainedConnCloseTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, conn := range immediateClose {
+		wg.Add(1)
+		go func(c *acpMuxConnection) {
+			defer wg.Done()
+			_ = c.Close(closeCtx)
+		}(conn)
+	}
+	wg.Wait()
+}
+
+// Close 优雅关闭共享连接池中全部连接并取消等待所有在途子进程握手收尾，防止停机或测试结束后遗留后台进程。
+func (p *acpMuxPool) Close(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var allConns []*acpMuxConnection
+	seen := make(map[*acpMuxConnection]struct{})
+
+	p.mu.Lock()
+	p.closed = true
+	poolCancel := p.poolCancel
+	for _, bucket := range p.buckets {
+		if bucket.launching != nil {
+			bucket.launching.invalidated = true
+		}
+		for _, conn := range bucket.conns {
+			if conn != nil {
+				if _, ok := seen[conn]; !ok {
+					seen[conn] = struct{}{}
+					allConns = append(allConns, conn)
+				}
+			}
+		}
+	}
+	for conn := range p.drainingConns {
+		if conn != nil {
+			if _, ok := seen[conn]; !ok {
+				seen[conn] = struct{}{}
+				allConns = append(allConns, conn)
+			}
+		}
+	}
+	p.buckets = make(map[ACPBucketKey]*acpMuxBucket)
+	p.drainingConns = make(map[*acpMuxConnection]struct{})
+	p.mu.Unlock()
+
+	if poolCancel != nil {
+		poolCancel()
+	}
+
+	errs := make([]error, len(allConns))
+	var wg sync.WaitGroup
+	for i, conn := range allConns {
+		wg.Add(1)
+		go func(idx int, c *acpMuxConnection) {
+			defer wg.Done()
+			errs[idx] = c.Close(ctx)
+		}(i, conn)
+	}
+	wg.Wait()
+
+	inflightDone := make(chan struct{})
+	go func() {
+		p.inflightWG.Wait()
+		close(inflightDone)
+	}()
+	select {
+	case <-inflightDone:
+	case <-ctx.Done():
+		errs = append(errs, ctx.Err())
+	}
+
+	return errors.Join(errs...)
+}
+
+func (p *acpMuxPool) removeConnection(conn *acpMuxConnection) {
+	if conn == nil {
+		return
+	}
+	p.mu.Lock()
+	p.detachConnLocked(conn)
+	p.mu.Unlock()
+}
+
+func (p *acpMuxPool) markConnDraining(conn *acpMuxConnection) {
+	p.evictFailedProbeConn(conn)
+}
+
+func (p *acpMuxPool) evictFailedProbeConn(conn *acpMuxConnection) {
+	if conn == nil {
+		return
+	}
+	shouldClose := false
+	p.mu.Lock()
+	conn.markDraining()
+	p.detachConnLocked(conn)
+	if conn.tryClaimForEviction() {
+		shouldClose = true
+	} else {
+		p.drainingConns[conn] = struct{}{}
+	}
+	p.mu.Unlock()
+
+	if shouldClose {
+		closeCtx, cancel := context.WithTimeout(context.Background(), defaultDrainedConnCloseTimeout)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+	}
+}
+
+func (p *acpMuxPool) reapDrainedConn(conn *acpMuxConnection) {
+	if conn == nil {
+		return
+	}
+	shouldClose := false
+	p.mu.Lock()
+	if _, tracked := p.drainingConns[conn]; tracked {
+		if conn.tryClaimForEviction() {
+			delete(p.drainingConns, conn)
+			shouldClose = true
+		}
+	}
+	p.mu.Unlock()
+
+	if shouldClose {
+		closeCtx, cancel := context.WithTimeout(context.Background(), defaultDrainedConnCloseTimeout)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+	}
+}
+
+func (p *acpMuxPool) detachConnLocked(conn *acpMuxConnection) {
+	delete(p.drainingConns, conn)
+	bucket := p.buckets[conn.key]
+	if bucket == nil {
+		return
+	}
+	for i, c := range bucket.conns {
+		if c == conn {
+			bucket.conns = append(bucket.conns[:i], bucket.conns[i+1:]...)
+			break
+		}
+	}
+	if len(bucket.conns) == 0 && bucket.launching == nil {
+		delete(p.buckets, conn.key)
+	}
+}
+
+func bucketHasUnverifiedConnLocked(bucket *acpMuxBucket) bool {
+	if bucket == nil {
+		return false
+	}
+	for _, conn := range bucket.conns {
+		if conn != nil && conn.isLive() && !conn.isHTTPMCPVerified() {
+			return true
+		}
+	}
+	return false
+}
+
+func reserveLowestLoadConnLocked(bucket *acpMuxBucket, maxSessions int, requireVerified bool) *acpMuxConnection {
+	if bucket == nil || len(bucket.conns) == 0 {
+		return nil
+	}
+	// 先按当前活跃负载升序尝试预占，避免热点集中于单条连接。
+	type ranked struct {
+		conn *acpMuxConnection
+		load int
+	}
+	cands := make([]ranked, 0, len(bucket.conns))
+	for _, conn := range bucket.conns {
+		if conn == nil {
+			continue
+		}
+		if requireVerified && !conn.isHTTPMCPVerified() {
+			continue
+		}
+		cands = append(cands, ranked{conn: conn, load: conn.activeLoad()})
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].load < cands[j].load })
+	for _, cand := range cands {
+		if cand.conn.tryReserveSlot(maxSessions) {
+			return cand.conn
+		}
+	}
+	return nil
+}

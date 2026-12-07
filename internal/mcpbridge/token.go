@@ -23,6 +23,7 @@ type tokenRecord struct {
 	sessionID    string
 	token        string
 	issuedUnixMs int64
+	seen         bool // 标记该令牌是否已通过 Bearer 鉴权并完成至少一次 HTTP JSON-RPC 握手/调用
 }
 
 // tokenStore 维护 sessionID <-> 高熵一次性 Bearer Token 的并发安全双向内存映射。
@@ -140,4 +141,41 @@ func (s *tokenStore) authenticate(token string) (string, bool) {
 		return "", false
 	}
 	return rec.sessionID, true
+}
+
+// markSeen 在确认 token 对应有效会话令牌且完成合法 HTTP JSON-RPC 处理后记录回连状态。
+// 若该令牌已并发吊销或被新令牌覆写，则静默忽略，绝不产生残留条目。
+func (s *tokenStore) markSeen(token string) {
+	if token == "" {
+		return
+	}
+	hash := sha256.Sum256([]byte(token))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, exists := s.byHash[hash]
+	if !exists || subtle.ConstantTimeCompare([]byte(rec.token), []byte(token)) != 1 {
+		return
+	}
+	if !rec.seen {
+		rec.seen = true
+		s.byHash[hash] = rec
+	}
+}
+
+// hasSeen 线程安全地查询指定 token 当前是否存活且已被观测到合法 HTTP JSON-RPC 回连。
+func (s *tokenStore) hasSeen(token string) bool {
+	if token == "" {
+		return false
+	}
+	hash := sha256.Sum256([]byte(token))
+
+	s.mu.RLock()
+	rec, exists := s.byHash[hash]
+	s.mu.RUnlock()
+	if !exists || subtle.ConstantTimeCompare([]byte(rec.token), []byte(token)) != 1 {
+		return false
+	}
+	return rec.seen
 }

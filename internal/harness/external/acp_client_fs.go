@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -21,6 +22,15 @@ import (
 // ==============================
 
 func (h *acpClientHandler) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	return handleACPRequestPermission(ctx, h.sess, req)
+}
+
+func handleACPRequestPermission(ctx context.Context, sess *acpSession, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	if sess == nil {
+		return acp.RequestPermissionResponse{
+			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
+		}, nil
+	}
 	approvalID := "apr_" + uuid.NewString()
 	pending := &pendingApproval{
 		ch:       make(chan contracts.ApprovalDecision, 1),
@@ -35,11 +45,11 @@ func (h *acpClientHandler) RequestPermission(ctx context.Context, req acp.Reques
 		toolName = strings.TrimSpace(t)
 	}
 	if toolName == "" {
-		h.sess.mu.Lock()
-		if tracked := h.sess.toolCalls[tcID]; tracked != nil {
+		sess.mu.Lock()
+		if tracked := sess.toolCalls[tcID]; tracked != nil {
 			toolName = tracked.Name
 		}
-		h.sess.mu.Unlock()
+		sess.mu.Unlock()
 	}
 	if toolName == "" {
 		toolName = "acp_tool"
@@ -54,30 +64,30 @@ func (h *acpClientHandler) RequestPermission(ctx context.Context, req acp.Reques
 		reason = fmt.Sprintf("ACP agent requests permission for %s", toolName)
 	}
 
-	h.sess.mu.Lock()
-	if h.sess.closing || h.sess.closed {
-		h.sess.mu.Unlock()
+	sess.mu.Lock()
+	if sess.closing || sess.closed {
+		sess.mu.Unlock()
 		return acp.RequestPermissionResponse{
 			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
 		}, nil
 	}
-	autoApprove := h.sess.autoApprovePermissions
+	autoApprove := sess.autoApprovePermissions
 	if autoApprove {
-		h.sess.mu.Unlock()
+		sess.mu.Unlock()
 		return acp.RequestPermissionResponse{
 			Outcome: mapApprovalDecisionToACP(corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS, req.Options),
 		}, nil
 	}
-	h.sess.pendingApprovals[approvalID] = pending
-	h.sess.mu.Unlock()
+	sess.pendingApprovals[approvalID] = pending
+	sess.mu.Unlock()
 
 	defer func() {
-		h.sess.mu.Lock()
-		delete(h.sess.pendingApprovals, approvalID)
-		h.sess.mu.Unlock()
+		sess.mu.Lock()
+		delete(sess.pendingApprovals, approvalID)
+		sess.mu.Unlock()
 	}()
 
-	h.sess.emit(contracts.CanonicalEvent{
+	sess.emit(contracts.CanonicalEvent{
 		Kind:            contracts.CanonicalEventApprovalRequested,
 		ApprovalID:      approvalID,
 		ToolCallID:      tcID,
@@ -88,7 +98,7 @@ func (h *acpClientHandler) RequestPermission(ctx context.Context, req acp.Reques
 		TimestampUnixMs: time.Now().UnixMilli(),
 	})
 
-	turnCancelCh := h.sess.currentTurnCancelCh()
+	turnCancelCh := sess.currentTurnCancelCh()
 
 	select {
 	case dec := <-pending.ch:
@@ -103,7 +113,7 @@ func (h *acpClientHandler) RequestPermission(ctx context.Context, req acp.Reques
 		return acp.RequestPermissionResponse{
 			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
 		}, nil
-	case <-h.sess.closedCh:
+	case <-sess.closedCh:
 		return acp.RequestPermissionResponse{
 			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
 		}, nil
@@ -115,11 +125,27 @@ func (h *acpClientHandler) RequestPermission(ctx context.Context, req acp.Reques
 }
 
 func (h *acpClientHandler) ReadTextFile(_ context.Context, req acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	resolved, err := validateAllowedWorkspacePath(h.sess.effectiveCWD, h.sess.sandboxAllowedRoots(), req.Path)
+	return handleACPReadTextFile(h.sess, req)
+}
+
+func handleACPReadTextFile(sess *acpSession, req acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
+	if sess == nil {
+		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "ACP session not found"})
+	}
+	matchedRoot, relPath, _, err := resolveAllowedWorkspaceRoot(sess.effectiveCWD, sess.sandboxAllowedRoots(), req.Path)
 	if err != nil {
 		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
 	}
-	data, err := os.ReadFile(resolved)
+	if relPath == "" || relPath == "." {
+		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "cannot read directory root as text file"})
+	}
+	root, err := os.OpenRoot(matchedRoot)
+	if err != nil {
+		return acp.ReadTextFileResponse{}, err
+	}
+	defer func() { _ = root.Close() }()
+
+	data, err := root.ReadFile(relPath)
 	if err != nil {
 		return acp.ReadTextFileResponse{}, err
 	}
@@ -145,16 +171,35 @@ func (h *acpClientHandler) ReadTextFile(_ context.Context, req acp.ReadTextFileR
 }
 
 func (h *acpClientHandler) WriteTextFile(_ context.Context, req acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	resolved, err := validateAllowedWorkspacePath(h.sess.effectiveCWD, h.sess.sandboxAllowedRoots(), req.Path)
+	return handleACPWriteTextFile(h.sess, req)
+}
+
+func handleACPWriteTextFile(sess *acpSession, req acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
+	if sess == nil {
+		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "ACP session not found"})
+	}
+	matchedRoot, relPath, _, err := resolveAllowedWorkspaceRoot(sess.effectiveCWD, sess.sandboxAllowedRoots(), req.Path)
 	if err != nil {
 		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
 	}
-	if dir := filepath.Dir(resolved); dir != "" {
-		if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+	if relPath == "" || relPath == "." {
+		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "cannot write directly to workspace root directory"})
+	}
+	root, err := os.OpenRoot(matchedRoot)
+	if err != nil {
+		return acp.WriteTextFileResponse{}, err
+	}
+	defer func() { _ = root.Close() }()
+
+	if dir := filepath.Dir(relPath); dir != "" && dir != "." {
+		if mkErr := root.MkdirAll(dir, 0o755); mkErr != nil {
 			return acp.WriteTextFileResponse{}, mkErr
 		}
 	}
-	if err := os.WriteFile(resolved, []byte(req.Content), 0o644); err != nil {
+	if info, lstatErr := root.Lstat(relPath); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("refusing to write through symlink %q", req.Path)})
+	}
+	if err := root.WriteFile(relPath, []byte(req.Content), 0o644); err != nil {
 		return acp.WriteTextFileResponse{}, err
 	}
 	return acp.WriteTextFileResponse{}, nil
@@ -188,13 +233,51 @@ func (h *acpClientHandler) CompleteElicitation(_ context.Context, _ acp.Complete
 	return nil
 }
 
+// buildACPAllowedPaths 构造会话初始文件沙盒白名单：
+// 虚拟项目模式下（projectID 非空或显式提供 SandboxAllowedPaths）严格仅纳入 effectiveCWD、显式附加目录与权威挂载集合，
+// 绝不将主挂载 OriginRootPath（workspaceRoot）泄漏进仅授权给 Worktree 的白名单；单仓无虚拟项目模式才兼容纳入 workspaceRoot。
+func buildACPAllowedPaths(projectID, workspaceRoot, effectiveCWD string, addDirs, sandboxAllowedPaths []string) []string {
+	if strings.TrimSpace(projectID) != "" || len(sandboxAllowedPaths) > 0 {
+		return mergeAllowedDirs(
+			[]string{effectiveCWD},
+			addDirs,
+			sandboxAllowedPaths,
+		)
+	}
+	return mergeAllowedDirs(
+		[]string{effectiveCWD, workspaceRoot},
+		addDirs,
+	)
+}
+
 // UpdateSandboxAllowedPaths 原子替换运行中 ACP 会话的文件读写沙盒放行路径集合，
-// 用于在虚拟项目动态增删挂载或热切 Worktree 后立即同步权限（卸载立撤、新挂立通）。
+// 用于在虚拟项目动态增删挂载或热切 Worktree 后立即同步权限（卸载立撤、新挂立通），并保留显式静态附加目录。
 func (s *acpSession) UpdateSandboxAllowedPaths(paths []string) {
-	merged := mergeAllowedDirs(append([]string{s.effectiveCWD}, paths...))
+	merged := mergeAllowedDirs([]string{s.effectiveCWD}, s.staticAddDirs, paths)
 	s.mu.Lock()
 	s.allowedPaths = merged
 	s.mu.Unlock()
+}
+
+// NeedsWorkspaceReopen 报告最新放行路径集合 paths（叠加建会期显式静态附加目录）相对建会期传入的附加目录集合是否发生实质变更。
+// 仅对挂载于共享连接池且对端声明支持会话级 AdditionalDirectories 的会话返回变更判定；
+// 1:1 独占会话或不支持附加目录能力的代理恒返回 false。
+func (s *acpSession) NeedsWorkspaceReopen(paths []string) bool {
+	if !s.pooled || !s.supportsAdditionalDirs {
+		return false
+	}
+	effectiveDirs := mergeAllowedDirs(s.staticAddDirs, paths)
+	return fingerprintNormalizedDirs(effectiveDirs) != s.initialAddDirsFP
+}
+
+// fingerprintNormalizedDirs 将目录列表规范化为去重绝对路径并按字典序排序后生成稳定指纹。
+func fingerprintNormalizedDirs(dirs []string) string {
+	norm := mergeAllowedDirs(dirs)
+	if len(norm) == 0 {
+		return ""
+	}
+	sort.Strings(norm)
+	return strings.Join(norm, "\x00")
 }
 
 func (s *acpSession) sandboxAllowedRoots() []string {
@@ -204,7 +287,10 @@ func (s *acpSession) sandboxAllowedRoots() []string {
 	if len(paths) > 0 {
 		return paths
 	}
-	return mergeAllowedDirs([]string{s.effectiveCWD, s.workspaceRoot})
+	if s.projectID != "" {
+		return mergeAllowedDirs([]string{s.effectiveCWD}, s.staticAddDirs)
+	}
+	return mergeAllowedDirs([]string{s.effectiveCWD, s.workspaceRoot}, s.staticAddDirs)
 }
 
 // validateWorkspacePath 确保 targetPath 在解析符号链接（包含尚未创建的叶节点与中间目录）后严格处于 workspaceRoot 内，
@@ -219,11 +305,18 @@ func validateWorkspacePath(workspaceRoot, targetPath string) (string, error) {
 // validateAllowedWorkspacePath 基于 baseDir 解析相对路径并解析符号链接，校验最终真实路径严格落在
 // allowedRoots（含投影根目录、活跃挂载 ActiveTargetPath 与共享 GitCommonDir）至少一个合法根之内。
 func validateAllowedWorkspacePath(baseDir string, allowedRoots []string, targetPath string) (string, error) {
+	_, _, resolved, err := resolveAllowedWorkspaceRoot(baseDir, allowedRoots, targetPath)
+	return resolved, err
+}
+
+// resolveAllowedWorkspaceRoot 在校验 targetPath 未越界且不含悬空符号链接的前提下，
+// 返回最精确命中的授权根真实路径、相对该根的安全子路径（供 [os.OpenRoot] 执行根内无 TOCTOU 读写）及规范绝对路径。
+func resolveAllowedWorkspaceRoot(baseDir string, allowedRoots []string, targetPath string) (matchedRoot, relPath, resolvedPath string, err error) {
 	if strings.TrimSpace(targetPath) == "" {
-		return "", errors.New("path is empty")
+		return "", "", "", errors.New("path is empty")
 	}
 	if len(allowedRoots) == 0 {
-		return "", errors.New("workspace root is empty")
+		return "", "", "", errors.New("workspace root is empty")
 	}
 
 	resolvedBase := strings.TrimSpace(baseDir)
@@ -232,11 +325,11 @@ func validateAllowedWorkspacePath(baseDir string, allowedRoots []string, targetP
 	}
 	baseAbs, err := filepath.Abs(resolvedBase)
 	if err != nil {
-		return "", fmt.Errorf("resolve base directory: %w", err)
+		return "", "", "", fmt.Errorf("resolve base directory: %w", err)
 	}
 	baseReal, err := evalSymlinksAllowMissing(baseAbs)
 	if err != nil {
-		return "", fmt.Errorf("evaluate base directory symlinks: %w", err)
+		return "", "", "", fmt.Errorf("evaluate base directory symlinks: %w", err)
 	}
 
 	candidate := targetPath
@@ -247,9 +340,11 @@ func validateAllowedWorkspacePath(baseDir string, allowedRoots []string, targetP
 
 	resolved, err := evalSymlinksAllowMissing(candidate)
 	if err != nil {
-		return "", fmt.Errorf("evaluate target path symlinks: %w", err)
+		return "", "", "", fmt.Errorf("evaluate target path symlinks: %w", err)
 	}
 
+	bestRoot := ""
+	bestRel := ""
 	for _, allowed := range allowedRoots {
 		trimmed := strings.TrimSpace(allowed)
 		if trimmed == "" {
@@ -268,14 +363,20 @@ func validateAllowedWorkspacePath(baseDir string, allowedRoots []string, targetP
 			continue
 		}
 		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-			return resolved, nil
+			if bestRoot == "" || len(rootReal) > len(bestRoot) {
+				bestRoot = rootReal
+				bestRel = rel
+			}
 		}
 	}
-	return "", fmt.Errorf("path %q escapes allowed workspace roots", targetPath)
+	if bestRoot != "" {
+		return bestRoot, bestRel, resolved, nil
+	}
+	return "", "", "", fmt.Errorf("path %q escapes allowed workspace roots", targetPath)
 }
 
 // evalSymlinksAllowMissing 对 p 最深的现存前缀目录解析真实符号链接路径，
-// 再重新拼接尚未落盘的尾部子路径段。
+// 再重新拼接尚未落盘的尾部子路径段；若任意路径分量本身为悬空符号链接则立即拒绝，防止写操作跟随悬空链接越界创建文件。
 func evalSymlinksAllowMissing(p string) (string, error) {
 	cleaned := filepath.Clean(p)
 	var suffix []string
@@ -290,6 +391,10 @@ func evalSymlinksAllowMissing(p string) (string, error) {
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", err
+		}
+		// 严格区分“缺失叶节点”与“悬空符号链接”：EvalSymlinks 对悬空链接同样返回 ENOENT，须经 Lstat 拦截。
+		if info, lstatErr := os.Lstat(cur); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("dangling symlink %q is not allowed", cur)
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {

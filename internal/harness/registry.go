@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -49,6 +50,7 @@ func NewRegistry(deps DriverDeps, drivers ...Driver) *Registry {
 }
 
 // Register 注册或替换与 `d.Kind()` 对应的执行引擎驱动，并立即清除该类型的探测缓存与预热缓存。
+// 若替换了既有驱动且旧驱动实现了 [PoolInvalidatableDriver]，会在解锁后联动使其旧连接池失效。
 // 当 d 为 nil 或 `d.Kind()` 为 HARNESS_KIND_UNSPECIFIED 时，本方法直接返回不产生副作用。
 // 本方法可与 [Registry.ListHarnesses]、[Registry.WarmupHarness] 及 [Registry.OpenSession] 并发调用。
 func (r *Registry) Register(d Driver) {
@@ -60,6 +62,7 @@ func (r *Registry) Register(d Driver) {
 		return
 	}
 	r.mu.Lock()
+	prev := r.drivers[kind]
 	r.drivers[kind] = d
 	delete(r.probeCache, kind)
 	kindPrefix := fmt.Sprintf("%d|", int32(kind))
@@ -69,15 +72,23 @@ func (r *Registry) Register(d Driver) {
 		}
 	}
 	r.mu.Unlock()
+
+	if prev != nil && prev != d {
+		if inv, ok := prev.(PoolInvalidatableDriver); ok {
+			inv.InvalidatePool()
+		}
+	}
 }
 
 // InvalidateKind 主动清除指定执行引擎类型的探测缓存与预热缓存，
-// 供配置或模型凭据变更后立即刷新 Bamboo 等内生引擎的可用性快照，无需重启守护进程。
+// 若对应驱动实现了 [PoolInvalidatableDriver]，同步触发旧连接池失效（标记 draining，不强杀活跃会话），
+// 供配置、隔离模式或模型凭据变更后即时生效而无需重启守护进程。
 func (r *Registry) InvalidateKind(kind corev1.HarnessKind) {
 	if r == nil || kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 		return
 	}
 	r.mu.Lock()
+	drv := r.drivers[kind]
 	delete(r.probeCache, kind)
 	kindPrefix := fmt.Sprintf("%d|", int32(kind))
 	for k := range r.warmupCache {
@@ -86,6 +97,81 @@ func (r *Registry) InvalidateKind(kind corev1.HarnessKind) {
 		}
 	}
 	r.mu.Unlock()
+
+	if inv, ok := drv.(PoolInvalidatableDriver); ok {
+		inv.InvalidatePool()
+	}
+}
+
+// LivePooledProcessCount 汇总所有已注册且实现 [PoolStatsDriver] 的驱动当前存活的共享池外部 OS 进程总数。
+func (r *Registry) LivePooledProcessCount() int {
+	if r == nil {
+		return 0
+	}
+	drivers := r.snapshotDriversSorted()
+	total := 0
+	for _, drv := range drivers {
+		if statsDrv, ok := drv.(PoolStatsDriver); ok {
+			total += statsDrv.LivePooledProcessCount()
+		}
+	}
+	return total
+}
+
+// EvictIdlePooledProcesses 跨所有已注册驱动回收空置超过 idleTTL 的共享池外部进程；
+// 当 forceCount > 0 时，先完成全量超时回收，再按确定性顺序额外强制回收至多 forceCount 个已无活跃逻辑会话的空桶进程。
+// 返回本次实际终止回收的外部进程总数。
+func (r *Registry) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Duration, forceCount int) int {
+	if r == nil {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	drivers := r.snapshotDriversSorted()
+	totalEvicted := 0
+	if idleTTL > 0 {
+		for _, drv := range drivers {
+			if statsDrv, ok := drv.(PoolStatsDriver); ok {
+				totalEvicted += statsDrv.EvictIdlePooledProcesses(ctx, idleTTL, 0)
+			}
+		}
+	}
+	remainingForce := forceCount
+	if remainingForce > 0 {
+		for _, drv := range drivers {
+			if remainingForce <= 0 {
+				break
+			}
+			if statsDrv, ok := drv.(PoolStatsDriver); ok {
+				evicted := statsDrv.EvictIdlePooledProcesses(ctx, 0, remainingForce)
+				totalEvicted += evicted
+				remainingForce -= evicted
+			}
+		}
+	}
+	return totalEvicted
+}
+
+// Close 优雅关闭所有已注册驱动内部维护的共享连接池并终止其受管外部子进程。
+// 本方法支持安全重复调用，用于守护进程优雅停机或测试清理阶段杜绝子进程残留。
+func (r *Registry) Close(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	drivers := r.snapshotDriversSorted()
+	var errs []error
+	for _, drv := range drivers {
+		if inv, ok := drv.(PoolInvalidatableDriver); ok {
+			if err := inv.ClosePool(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ListHarnesses 并发探测所有已注册驱动，并返回按 [corev1.HarnessKind] 数值升序排列的确定性信息列表。
@@ -207,11 +293,29 @@ func HarnessKindKey(kind corev1.HarnessKind) (string, bool) {
 // 私有契约断言、探测缓存与深拷贝辅助
 // ==============================
 
-// 编译期确认 Registry 完整实现 contracts.HarnessProvider 与 contracts.HarnessWarmupProvider 接口。
+// 编译期确认 Registry 完整实现 contracts.HarnessProvider、contracts.HarnessWarmupProvider 与 contracts.HarnessPoolController 接口。
 var (
 	_ contracts.HarnessProvider       = (*Registry)(nil)
 	_ contracts.HarnessWarmupProvider = (*Registry)(nil)
+	_ contracts.HarnessPoolController = (*Registry)(nil)
 )
+
+func (r *Registry) snapshotDriversSorted() []Driver {
+	r.mu.RLock()
+	kinds := make([]corev1.HarnessKind, 0, len(r.drivers))
+	for k := range r.drivers {
+		kinds = append(kinds, k)
+	}
+	sort.Slice(kinds, func(i, j int) bool { return kinds[i] < kinds[j] })
+	drivers := make([]Driver, 0, len(kinds))
+	for _, k := range kinds {
+		if drv := r.drivers[k]; drv != nil {
+			drivers = append(drivers, drv)
+		}
+	}
+	r.mu.RUnlock()
+	return drivers
+}
 
 const defaultWarmupCacheTTL = 5 * time.Minute
 

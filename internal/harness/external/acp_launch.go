@@ -27,19 +27,21 @@ import (
 // 该结构对包内外暴露以便同包适配器（如 [AntigravityDriver]）复用完整的 ACP 生命周期、
 // 权限仲裁桥接与工作区路径沙箱能力。
 type ACPLaunchConfig struct {
-	Kind              corev1.HarnessKind // 目标执行引擎类型枚举；未指定时默认回退为 HARNESS_KIND_ACP
-	Command           string             // 可执行程序路径或名称，必填
-	Args              []string           // 传递给子进程的命令行参数列表
-	Env               []string           // 子进程完整环境变量切片；为 nil 时继承当前进程环境
-	SessionID         string             // 守护进程受管会话 ID，用于进程监管作用域追踪
-	WorkspaceRoot     string             // 工作区根目录，用作文件读写沙箱逃逸检查锚点
-	EffectiveCWD      string             // 子进程实际工作目录；为空时回退自 WorkspaceRoot 或当前工作目录
-	ExternalSessionID string             // 可选外部历史会话 ID；非空且代理支持时优先尝试恢复或加载
-	Label             string             // 写入进程监管记录的可读标签；为空时默认 `"acp"`
-	Protocol          string             // 协议标识元数据，当前约定为 `"acp"`
-	Mode              string             // 握手成功后尝试通过 SetSessionMode 应用的初始会话模式
-	Model             string             // 握手成功后尝试通过配置项应用的目标模型 ID
-	Effort              string             // 握手成功后尝试通过配置项应用的推理深度等级
+	Kind                   corev1.HarnessKind       // 目标执行引擎类型枚举；未指定时默认回退为 HARNESS_KIND_ACP
+	Command                string                   // 可执行程序路径或名称，必填
+	Args                   []string                 // 传递给子进程的命令行参数列表
+	Env                    []string                 // 子进程完整环境变量切片；为 nil 时继承当前进程环境
+	SessionID              string                   // 守护进程受管会话 ID，用于进程监管作用域追踪
+	ProjectID              string                   // 关联虚拟项目 ID；非空时严格按投影与权威挂载集合构造沙盒白名单
+	WorkspaceRoot          string                   // 工作区根目录，单仓模式下用作文件读写沙箱逃逸检查锚点
+	EffectiveCWD           string                   // 子进程实际工作目录；为空时回退自 WorkspaceRoot 或当前工作目录
+	ExternalSessionID      string                   // 可选外部历史会话 ID；非空且代理支持时优先尝试恢复或加载
+	Label                  string                   // 写入进程监管记录的可读标签；为空时默认 `"acp"`
+	Protocol               string                   // 协议标识元数据，当前约定为 `"acp"`
+	Mode                   string                   // 握手成功后尝试通过 SetSessionMode 应用的初始会话模式
+	Model                  string                   // 握手成功后尝试通过配置项应用的目标模型 ID
+	Effort                 string                   // 握手成功后尝试通过配置项应用的推理深度等级
+	StaticAdditionalDirs   []string                 // 通过驱动配置或选项显式声明的静态附加目录（独立于动态项目挂载）
 	AdditionalDirs         []string                 // 当代理支持时透传的附加工作区目录列表
 	SandboxAllowedPaths    []string                 // 外部驱动文件读写沙盒放行路径白名单（含活跃挂载目标与去重 GitCommonDir）
 	SystemPrompt           string                   // 当代理支持时按追加模式注入的系统提示词正文
@@ -67,36 +69,14 @@ func OpenACPSession(
 		ctx = context.Background()
 	}
 
-	workspaceRoot := strings.TrimSpace(cfg.WorkspaceRoot)
-	effectiveCWD := strings.TrimSpace(cfg.EffectiveCWD)
-	if effectiveCWD == "" {
-		effectiveCWD = workspaceRoot
-	}
-	if workspaceRoot == "" {
-		workspaceRoot = effectiveCWD
-	}
-	if workspaceRoot == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return nil, fmt.Errorf("resolve working directory: %w", err)
-		}
-		workspaceRoot = wd
-		effectiveCWD = wd
-	}
-	var err error
-	if workspaceRoot, err = filepath.Abs(workspaceRoot); err != nil {
-		return nil, fmt.Errorf("resolve absolute workspace root: %w", err)
-	}
-	if effectiveCWD, err = filepath.Abs(effectiveCWD); err != nil {
-		return nil, fmt.Errorf("resolve absolute cwd: %w", err)
+	workspaceRoot, effectiveCWD, err := normalizeACPWorkspacePaths(cfg.WorkspaceRoot, cfg.EffectiveCWD)
+	if err != nil {
+		return nil, err
 	}
 
-	sup := deps.Supervisor
-	if sup == nil {
-		sup, err = supervisor.NewProcessSupervisor("", "ephemeral")
-		if err != nil {
-			return nil, fmt.Errorf("create fallback process supervisor: %w", err)
-		}
+	sup, err := resolveACPSupervisor(deps)
+	if err != nil {
+		return nil, err
 	}
 
 	stdinR, stdinW, err := os.Pipe()
@@ -144,16 +124,20 @@ func OpenACPSession(
 		kind = corev1.HarnessKind_HARNESS_KIND_ACP
 	}
 
-	allowedPaths := mergeAllowedDirs(
-		[]string{effectiveCWD, workspaceRoot},
+	allowedPaths := buildACPAllowedPaths(
+		cfg.ProjectID,
+		workspaceRoot,
+		effectiveCWD,
 		cfg.AdditionalDirs,
 		cfg.SandboxAllowedPaths,
 	)
 
 	sess := &acpSession{
 		kind:                   kind,
+		projectID:              strings.TrimSpace(cfg.ProjectID),
 		workspaceRoot:          workspaceRoot,
 		effectiveCWD:           effectiveCWD,
+		staticAddDirs:          mergeAllowedDirs(cfg.StaticAdditionalDirs),
 		allowedPaths:           allowedPaths,
 		caps:                   defaultACPCapabilities(false),
 		autoApprovePermissions: cfg.AutoApprovePermissions,
@@ -188,34 +172,7 @@ func OpenACPSession(
 		return nil, cause
 	}
 
-	clientName := cfg.ClientName
-	if clientName == "" {
-		clientName = "verdor-daemon"
-	}
-	clientVersion := cfg.ClientVersion
-	if clientVersion == "" {
-		clientVersion = "0.1.0"
-	}
-
-	initResp, err := conn.Initialize(ctx, acp.InitializeRequest{
-		ProtocolVersion: acp.ProtocolVersionNumber,
-		ClientCapabilities: acp.ClientCapabilities{
-			Fs: acp.FileSystemCapabilities{
-				ReadTextFile:  true,
-				WriteTextFile: true,
-			},
-			Session: &acp.ClientSessionCapabilities{
-				ConfigOptions: &acp.SessionConfigOptionsCapabilities{
-					Boolean: &acp.BooleanConfigOptionCapabilities{},
-				},
-			},
-			Terminal: false,
-		},
-		ClientInfo: &acp.Implementation{
-			Name:    clientName,
-			Version: clientVersion,
-		},
-	})
+	initResp, err := initACPConnection(ctx, conn, cfg)
 	if err != nil {
 		return cleanupOnErr(fmt.Errorf("acp initialize failed: %w", err))
 	}
@@ -225,32 +182,16 @@ func OpenACPSession(
 	sess.caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
 	sess.caps.SupportsMcpOverride = true
 	sess.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
+	sess.supportsAdditionalDirs = initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil
 
 	mcpServers := buildACPMcpServers(cfg.MCPBridge, initResp.AgentCapabilities.McpCapabilities)
-
-	var addDirs []string
-	if len(cfg.AdditionalDirs) > 0 && initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {
-		for _, dir := range cfg.AdditionalDirs {
-			if abs, absErr := filepath.Abs(dir); absErr == nil {
-				addDirs = append(addDirs, abs)
-			}
-		}
+	addDirs := prepareACPAdditionalDirs(cfg.AdditionalDirs, sess.supportsAdditionalDirs)
+	if sess.supportsAdditionalDirs {
+		sess.initialAddDirsFP = fingerprintNormalizedDirs(addDirs)
 	}
 
-	var sysPrompt *acp.SystemPrompt
-	trimmedSysPrompt := strings.TrimSpace(cfg.SystemPrompt)
-	if trimmedSysPrompt != "" {
-		if initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil {
-			sysPrompt = &acp.SystemPrompt{
-				Mode:    acp.SystemPromptModeAppend,
-				Content: []acp.ContentBlock{acp.TextBlock(trimmedSysPrompt)},
-			}
-		} else {
-			// 当底层 ACP 代理未声明 SessionCapabilities.SystemPrompt 能力时，
-			// 留存至首轮 StartTurn 以系统指令前导块兜底注入，避免项目库摘要与工作区指令静默丢失。
-			sess.pendingSystemPrompt = trimmedSysPrompt
-		}
-	}
+	sysPrompt, fallbackSysPrompt := prepareACPSystemPrompt(cfg.SystemPrompt, initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil)
+	sess.pendingSystemPrompt = fallbackSysPrompt
 
 	var (
 		acpSessID     acp.SessionId
@@ -293,6 +234,9 @@ func OpenACPSession(
 	}
 
 	if !resumed {
+		if ctx.Err() != nil {
+			return cleanupOnErr(ctx.Err())
+		}
 		newResp, newErr := conn.NewSession(ctx, acp.NewSessionRequest{
 			Cwd:                   effectiveCWD,
 			McpServers:            mcpServers,
@@ -323,8 +267,120 @@ func OpenACPSession(
 }
 
 // ==============================
-// 私有初始选项下发与配置项转换辅助
+// 私有握手辅助、初始选项下发与配置项转换
 // ==============================
+
+func normalizeACPWorkspacePaths(rawWorkspaceRoot, rawEffectiveCWD string) (string, string, error) {
+	workspaceRoot := strings.TrimSpace(rawWorkspaceRoot)
+	effectiveCWD := strings.TrimSpace(rawEffectiveCWD)
+	if effectiveCWD == "" {
+		effectiveCWD = workspaceRoot
+	}
+	if workspaceRoot == "" {
+		workspaceRoot = effectiveCWD
+	}
+	if workspaceRoot == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", "", fmt.Errorf("resolve working directory: %w", err)
+		}
+		workspaceRoot = wd
+		effectiveCWD = wd
+	}
+	var err error
+	if workspaceRoot, err = filepath.Abs(workspaceRoot); err != nil {
+		return "", "", fmt.Errorf("resolve absolute workspace root: %w", err)
+	}
+	if effectiveCWD, err = filepath.Abs(effectiveCWD); err != nil {
+		return "", "", fmt.Errorf("resolve absolute cwd: %w", err)
+	}
+	return workspaceRoot, effectiveCWD, nil
+}
+
+func resolveACPSupervisor(deps harness.DriverDeps) (*supervisor.ProcessSupervisor, error) {
+	if deps.Supervisor != nil {
+		return deps.Supervisor, nil
+	}
+	sup, err := supervisor.NewProcessSupervisor("", "ephemeral")
+	if err != nil {
+		return nil, fmt.Errorf("create fallback process supervisor: %w", err)
+	}
+	return sup, nil
+}
+
+func initACPConnection(ctx context.Context, conn *acp.ClientSideConnection, cfg ACPLaunchConfig) (acp.InitializeResponse, error) {
+	clientName := cfg.ClientName
+	if clientName == "" {
+		clientName = "verdor-daemon"
+	}
+	clientVersion := cfg.ClientVersion
+	if clientVersion == "" {
+		clientVersion = "0.1.0"
+	}
+	return conn.Initialize(ctx, acp.InitializeRequest{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		ClientCapabilities: acp.ClientCapabilities{
+			Fs: acp.FileSystemCapabilities{
+				ReadTextFile:  true,
+				WriteTextFile: true,
+			},
+			Session: &acp.ClientSessionCapabilities{
+				ConfigOptions: &acp.SessionConfigOptionsCapabilities{
+					Boolean: &acp.BooleanConfigOptionCapabilities{},
+				},
+			},
+			Terminal: false,
+		},
+		ClientInfo: &acp.Implementation{
+			Name:    clientName,
+			Version: clientVersion,
+		},
+	})
+}
+
+func prepareACPAdditionalDirs(rawDirs []string, supported bool) []string {
+	if !supported || len(rawDirs) == 0 {
+		return nil
+	}
+	return mergeAllowedDirs(rawDirs)
+}
+
+func prepareACPSystemPrompt(rawPrompt string, supported bool) (*acp.SystemPrompt, string) {
+	trimmed := strings.TrimSpace(rawPrompt)
+	if trimmed == "" {
+		return nil, ""
+	}
+	if supported {
+		return &acp.SystemPrompt{
+			Mode:    acp.SystemPromptModeAppend,
+			Content: []acp.ContentBlock{acp.TextBlock(trimmed)},
+		}, ""
+	}
+	// 当底层 ACP 代理未声明 SessionCapabilities.SystemPrompt 能力时，
+	// 留存至首轮 StartTurn 以系统指令前导块兜底注入，避免项目库摘要与工作区指令静默丢失。
+	return nil, trimmed
+}
+
+func convertACPConfigOptions(raw []acp.SessionConfigOption, autoApprovePermissions bool) []*corev1.SessionConfigOption {
+	converted := acpConfigOptionsToProto(raw)
+	// 仅在代理原样提供了 mode 配置项时补充 YOLO 候选值（不改变 configOptions 长度）；
+	// 或在代理未提供 mode 配置项但处于 YOLO 启动态时保留当前权限状态。
+	hasModeOpt := false
+	for _, opt := range converted {
+		if opt != nil && contracts.IsPermissionModeOption(opt, opt.GetId()) {
+			hasModeOpt = true
+			break
+		}
+	}
+	if hasModeOpt {
+		preferred := ""
+		if autoApprovePermissions {
+			preferred = contracts.DefaultYOLOModeValue
+		}
+		converted = contracts.EnsureYOLOPermissionModeOption(converted, preferred)
+	}
+	return converted
+}
 
 func (s *acpSession) applyInitialSessionOptions(
 	ctx context.Context,
@@ -591,6 +647,13 @@ func hasConfigChoiceValue(choices []*corev1.SessionConfigChoice, value string) b
 //  2. 否则优雅回退至 `stdio` shim（`verdor mcp-bridge --session <id>`），仅经环境变量注入端点与 Token，
 //     严禁将 Token 拼接至命令行参数中。
 func buildACPMcpServers(spec *contracts.MCPBridgeSpec, caps acp.McpCapabilities) []acp.McpServer {
+	return buildACPMcpServersWithMode(spec, caps, false, false)
+}
+
+// buildACPMcpServersWithMode 允许共享连接池按门禁策略强制使用 HTTP MCP 并禁止 stdio shim 泄漏入复用池。
+// 当 forceHTTP 为 true 时，即便 caps.Http 为 false 也优先构造 Streamable HTTP 网关定义；
+// 当 forbidStdio 为 true 时，绝不构造会造成进程泄漏的 stdio shim 条目。
+func buildACPMcpServersWithMode(spec *contracts.MCPBridgeSpec, caps acp.McpCapabilities, forceHTTP bool, forbidStdio bool) []acp.McpServer {
 	if spec == nil {
 		return []acp.McpServer{}
 	}
@@ -601,7 +664,7 @@ func buildACPMcpServers(spec *contracts.MCPBridgeSpec, caps acp.McpCapabilities)
 
 	endpoint := strings.TrimSpace(spec.EndpointURL)
 	token := strings.TrimSpace(spec.Token)
-	if caps.Http && endpoint != "" {
+	if (caps.Http || forceHTTP) && endpoint != "" {
 		headers := make([]acp.HttpHeader, 0, 1)
 		if token != "" {
 			headers = append(headers, acp.HttpHeader{
@@ -619,6 +682,9 @@ func buildACPMcpServers(spec *contracts.MCPBridgeSpec, caps acp.McpCapabilities)
 				},
 			},
 		}
+	}
+	if forbidStdio {
+		return []acp.McpServer{}
 	}
 
 	shimCmd := strings.TrimSpace(spec.ShimCommand)

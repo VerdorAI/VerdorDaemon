@@ -193,6 +193,11 @@ func (t *runtimeCoreTool) Stop(ctx context.Context) *apperr.Error {
 			errs = append(errs, err)
 		}
 	}
+	if ctrl, ok := t.rt.deps.Harnesses.(contracts.HarnessPoolController); ok && ctrl != nil {
+		if err := ctrl.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if t.rt.mcpBridge != nil {
 		if err := t.rt.mcpBridge.Close(ctx); err != nil {
 			errs = append(errs, err)

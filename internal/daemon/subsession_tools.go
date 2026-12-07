@@ -360,7 +360,7 @@ func (p *DaemonCorePool) ExecuteMessageSubSessionTool(
 		return "", err
 	}
 
-	actor, err := p.getOrRestoreActor(ctx, childRec.SessionID)
+	actor, err := p.getOrRestoreActorWithMode(ctx, childRec.SessionID, restoreDormant)
 	if err != nil {
 		return "", err
 	}

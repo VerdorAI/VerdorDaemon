@@ -352,6 +352,8 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	var configOpts []*corev1.SessionConfigOption
 	var extSessionID string
 	if p.harnesses != nil {
+		p.enforceMaxLiveProcessesForNewOpen(ctx, harnessKind, sessionID)
+
 		providerID := harnessProviderID(harnessKind, modelProvider)
 		providerName := harnessProviderDisplayName(harnessKind, req.GetHarnessOptions(), modelProvider)
 		isolationMode := p.resolveHarnessIsolationMode(ctx, harnessKind)
@@ -522,6 +524,14 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		}
 	}
 
+	initialMCPToken := ""
+	if mcpSpec != nil {
+		initialMCPToken = mcpSpec.Token
+	}
+	var ensureFn func(context.Context, contracts.SessionRecord) (contracts.HarnessSession, string, error)
+	if p.harnesses != nil {
+		ensureFn = p.ensureSessionHarness
+	}
 	actor := NewSessionActor(SessionActorConfig{
 		Session:                       rec,
 		Harness:                       hSess,
@@ -539,7 +549,12 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnSubSessionApprovalRequested: p.pushLiveFrameToParent,
 		OnSubSessionApprovalResolved:  p.pushLiveFrameToParent,
 		OnInterruptCleanupApprovals:   p.cancelSessionMemoryApprovalWaiters,
+		OnEnsureHarness:               ensureFn,
 		OnReopenHarness:               p.reopenSessionHarness,
+		OnHibernateCleanup:            p.revokeMCPBridgeTokenStringIfMatch,
+		OnHibernateBarrier:            p.registerSessionHibernateBarrier,
+		OnWaitHibernateDone:           p.waitSessionHibernateDone,
+		InitialMCPToken:               initialMCPToken,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		DaemonEpoch:                   p.daemonEpoch,
 		HeartbeatInterval:             p.heartbeatInterval,
@@ -561,6 +576,12 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		return nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
 	p.actors[sessionID] = actor
+	if len(req.GetHarnessOptions()) > 0 {
+		if p.sessionLaunchOpts == nil {
+			p.sessionLaunchOpts = make(map[string]map[string]string)
+		}
+		p.sessionLaunchOpts[sessionID] = cloneStringMap(req.GetHarnessOptions())
+	}
 	p.mu.Unlock()
 
 	summary := p.buildSessionSummary(ctx, rec, wsCtx.projDetails)
@@ -934,6 +955,8 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 	p.mu.Lock()
 	actor := p.actors[sessionID]
 	delete(p.actors, sessionID)
+	delete(p.sessionLaunchOpts, sessionID)
+	delete(p.hibernatingDone, sessionID)
 	p.mu.Unlock()
 
 	var projectID, projectionDir, parentID, title string
@@ -1016,27 +1039,71 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 }
 
 // WatchSession 附着到活跃的或按需懒加载恢复的 [SessionActor] 上订阅会话实时事件流。
+// 默认开启懒唤醒（lazy_wakeup_on_watch = true）时，仅恢复轻量休眠态 Actor 回放历史与快照元数据，绝不拉起外部子进程。
 func (p *DaemonCorePool) WatchSession(req *corev1.WatchSessionRequest, stream corev1.SessionService_WatchSessionServer) error {
 	if req == nil || req.GetSessionId() == "" {
 		return status.Error(codes.InvalidArgument, "session_id is required")
 	}
-	actor, err := p.getOrRestoreActor(stream.Context(), req.GetSessionId())
-	if err != nil {
+	mode := restoreDormant
+	if !p.resolvedHarnessPoolConfig(stream.Context()).LazyWakeupOnWatch {
+		mode = restoreWithWake
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		actor, err := p.getOrRestoreActorWithMode(stream.Context(), req.GetSessionId(), mode)
+		if err != nil {
+			return err
+		}
+		err = actor.WatchSession(req.GetAfterSeq(), stream)
+		if errors.Is(err, errActorEvicting) {
+			if waitErr := actor.waitEvictRemoved(stream.Context()); waitErr != nil {
+				return waitErr
+			}
+			continue
+		}
 		return err
 	}
-	return actor.WatchSession(req.GetAfterSeq(), stream)
+	return status.Error(codes.Unavailable, "session actor busy evicting; please retry")
 }
 
 // SendSessionCommand 提取调用方身份并将控制指令路由到目标会话 [SessionActor] 的串行邮箱。
+// 仅对依赖底层执行引擎的业务指令（SubmitTurn、SetConfigOption、非内置 SlashCommand 等）在入邮箱前执行主循环外单飞唤醒，
+// Interrupt、ResolveApproval 与 Verdor 内置命令在休眠态下免唤醒直接处理。
 func (p *DaemonCorePool) SendSessionCommand(ctx context.Context, req *corev1.SendSessionCommandRequest) (*corev1.SendSessionCommandResponse, error) {
 	if req == nil || req.GetSessionId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
-	actor, err := p.getOrRestoreActor(ctx, req.GetSessionId())
-	if err != nil {
-		return nil, err
+	needsWake := commandRequiresHarnessWakeup(req)
+	client := ExtractClientIdentity(ctx)
+
+	for attempt := 0; attempt < 5; attempt++ {
+		actor, err := p.getOrRestoreActorWithMode(ctx, req.GetSessionId(), restoreDormant)
+		if err != nil {
+			return nil, err
+		}
+		if needsWake {
+			if err := actor.EnsureHarness(ctx); err != nil {
+				if errors.Is(err, errActorEvicting) {
+					if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
+						return nil, waitErr
+					}
+					continue
+				}
+				return nil, err
+			}
+		}
+		resp, err := actor.SendCommand(ctx, req, client)
+		if errors.Is(err, errActorEvicting) {
+			if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
+		if needsWake && errors.Is(err, errHarnessDormant) {
+			continue
+		}
+		return resp, err
 	}
-	return actor.SendCommand(ctx, req, ExtractClientIdentity(ctx))
+	return nil, status.Error(codes.Unavailable, "session actor busy; please retry")
 }
 
 // ListCommandsForSession 返回按目标会话 [corev1.HarnessCapabilities] 与活跃执行引擎动态指令合并后的斜杠命令列表。
@@ -1112,15 +1179,28 @@ func (p *DaemonCorePool) ListSessionForkPoints(ctx context.Context, req *corev1.
 	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
-	actor, err := p.getOrRestoreActor(ctx, strings.TrimSpace(req.GetSessionId()))
-	if err != nil {
-		return nil, err
+	sessionID := strings.TrimSpace(req.GetSessionId())
+	for attempt := 0; attempt < 5; attempt++ {
+		actor, err := p.getOrRestoreActorWithMode(ctx, sessionID, restoreWithWake)
+		if err != nil {
+			return nil, err
+		}
+		points, err := actor.ListForkPoints(ctx)
+		if errors.Is(err, errActorEvicting) {
+			if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
+		if errors.Is(err, errHarnessDormant) {
+			continue
+		}
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &corev1.ListSessionForkPointsResponse{Points: points}, nil
 	}
-	points, err := actor.ListForkPoints(ctx)
-	if err != nil {
-		return nil, mapDomainError(err)
-	}
-	return &corev1.ListSessionForkPointsResponse{Points: points}, nil
+	return nil, status.Error(codes.Unavailable, "session actor busy; please retry")
 }
 
 // ForkSession 从指定历史消息锚点（为空时克隆当前分支末梢）创建平行顶层分叉会话，
@@ -1138,15 +1218,27 @@ func (p *DaemonCorePool) ForkSession(ctx context.Context, req *corev1.ForkSessio
 		return nil, mapDomainError(err)
 	}
 
-	actor, err := p.getOrRestoreActor(ctx, sourceID)
-	if err != nil {
-		return nil, err
+	var forkRes *contracts.ForkSessionResult
+	for attempt := 0; attempt < 5; attempt++ {
+		actor, rErr := p.getOrRestoreActorWithMode(ctx, sourceID, restoreWithWake)
+		if rErr != nil {
+			return nil, rErr
+		}
+		if actor.ActiveTurnID() != "" {
+			return nil, status.Error(codes.FailedPrecondition, "cannot fork session while a turn is running")
+		}
+		forkRes, err = actor.ForkSession(ctx, req.GetEntryId())
+		if errors.Is(err, errActorEvicting) {
+			if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
+		if errors.Is(err, errHarnessDormant) {
+			continue
+		}
+		break
 	}
-	if actor.ActiveTurnID() != "" {
-		return nil, status.Error(codes.FailedPrecondition, "cannot fork session while a turn is running")
-	}
-
-	forkRes, err := actor.ForkSession(ctx, req.GetEntryId())
 	if err != nil {
 		return nil, mapDomainError(err)
 	}

@@ -32,9 +32,14 @@ type SessionActorConfig struct {
 	OnListPendingApprovals        func(ctx context.Context, sessionID string) []*corev1.PendingApproval                                                       // 聚合查询待审批列表回调（父会话握手自动包含直属子审批）
 	OnSubSessionApprovalRequested func(parentSessionID string, frame *corev1.SessionServerFrame)                                                              // 子会话产生新审批时向直属父会话活流实时推送帧的回调
 	OnSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)                                                              // 子会话审批结束时向直属父会话活流实时推送消卡帧的回调
-	OnInterruptCleanupApprovals   func(sessionID, reason string)                                                                                              // 会话中止时唤醒并清理池级内存工具审批等待器的回调
-	OnReopenHarness               func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, error)     // 在不更换顶层 SessionID 的前提下重建底层 HarnessSession（用于 YOLO/权限模式安全边界重启）
-	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)                                                                           // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
+	OnInterruptCleanupApprovals   func(sessionID, reason string)                                                                                                      // 会话中止时唤醒并清理池级内存工具审批等待器的回调
+	OnEnsureHarness               func(ctx context.Context, rec contracts.SessionRecord) (contracts.HarnessSession, string, error)                                    // 按需懒唤醒底层 HarnessSession 并返回当次签发的 MCP Token
+	OnReopenHarness               func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, string, error)     // 在不更换顶层 SessionID 的前提下重建底层 HarnessSession（用于 YOLO/权限模式或挂载变更安全边界重启），同时返回新 MCP Token
+	OnHibernateCleanup            func(sessionID, oldMCPToken string)                                                                                                 // 休眠或脱离收尾时按精确令牌吊销旧 MCP Token 的回调（绝不无条件吊销会话全部令牌）
+	OnHibernateBarrier            func(sessionID string, done chan struct{}) (release func())                                                                         // 可选：在池级跨 Actor 代次登记后台休眠收尾屏障的回调
+	OnWaitHibernateDone           func(ctx context.Context, sessionID string) error                                                                                   // 可选：新唤醒等待池级遗留休眠收尾屏障收敛的回调
+	InitialMCPToken               string                                                                                                                              // 随初始 Harness 签发的一次性 MCP Bridge Token（供首次休眠精确吊销）
+	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)                                                                                   // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
 	DaemonEpoch                   string                                                                                                                      // 当前守护进程启动纪元标识
 	HeartbeatInterval             time.Duration                                                                                                               // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
 	SubscriberBufSize             int                                                                                                                         // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
@@ -66,53 +71,80 @@ type SessionActor struct {
 	onSubSessionApprovalRequested func(parentSessionID string, frame *corev1.SessionServerFrame)
 	onSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)
 	onInterruptCleanupApprovals   func(sessionID, reason string)
-	onReopenHarness               func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, error)
+	onEnsureHarness               func(ctx context.Context, rec contracts.SessionRecord) (contracts.HarnessSession, string, error)
+	onReopenHarness               func(ctx context.Context, rec contracts.SessionRecord, harnessOpts map[string]string) (contracts.HarnessSession, string, error)
+	onHibernateCleanup            func(sessionID, oldMCPToken string)
+	onHibernateBarrier            func(sessionID string, done chan struct{}) (release func())
+	onWaitHibernateDone           func(ctx context.Context, sessionID string) error
 	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)
 	firstUserPromptFired          bool // 标记当前 Actor 是否已触发首轮用户消息回调（仅由 Actor 主循环独占读写）
-	harness                       contracts.HarnessSession                                                                                           // 底层执行引擎会话驱动（由主循环写入，经 metaMu 同步供 Close 读取）
+	harness                       contracts.HarnessSession                                                                                           // 底层执行引擎会话驱动（由主循环写入，经 metaMu 同步供跨协程安全读取）
+	activeMCPToken                string                                                                                                             // 当前活跃底层 Harness 对应的当次 MCP Token（仅由 Actor 主循环独占读写）
 
 	session               contracts.SessionRecord          // 当前会话元数据与累计使用量状态（仅由 Actor 主循环 goroutine 独占读写）
 	initialSkillsInjected bool                             // 标记无虚拟项目会话是否已完成首轮 Skill 索引提示（仅由 Actor 主循环读写）
 	turnUsageEmitted      bool                             // 标记当前活跃回合是否已通过 UsageUpdated 完成计费增量记账，防止 TurnSettled 二次累加
 	lastContextWindow     *contracts.ContextWindowSnapshot // 当前会话最新校准的真实上下文窗口占用快照（与累计计费解耦）
-	harnessGen            uint64                           // 底层 HarnessSession 代次号，用于隔离热重启时旧连接吐出的残留事件
-	activeToolCalls       map[string]struct{}           // 当前轮次在途执行中的工具调用 ID 集合（用于权限切模式安全边界判定）
-	harnessApprovalIDs    map[string]struct{}           // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
-	pendingModeSwitch     *pendingPermissionModeSwitch  // 待在工具完成安全边界触发的权限模式重启续跑任务
-	idemp                 *idempotencyTable             // 最近客户端指令的幂等确认表（仅由 Actor 主循环读写）
-	ring                  *frameRing                    // 近期有序输出帧环形缓存（仅由 Actor 主循环读写）
-	subs                  map[uint64]*sessionSubscriber // 当前活跃的流订阅者集合（仅由 Actor 主循环读写）
-	acc                   turnAccumulator               // 当前回合流式内容块归并器（仅由 Actor 主循环读写）
+	harnessGen            uint64                           // 底层 HarnessSession 代次号，用于隔离热重启/休眠时旧连接吐出的残留事件
+	activeToolCalls       map[string]struct{}              // 当前轮次在途执行中的工具调用 ID 集合（用于权限切模式/挂载重建安全边界判定）
+	harnessApprovalIDs    map[string]struct{}              // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
+	pendingModeSwitch     *pendingPermissionModeSwitch     // 待在工具完成安全边界触发的权限模式重启续跑任务
+	pendingWorkspaceSync  *pendingWorkspaceSyncTask        // 待在工具完成安全边界触发的共享 ACP 挂载目录重建续跑任务
+	evicting              bool                             // 标记冷 Actor 已获准淘汰，拒绝新附着/指令并引导池级透明重建
+	idemp                 *idempotencyTable                // 最近客户端指令的幂等确认表（仅由 Actor 主循环读写）
+	ring                  *frameRing                       // 近期有序输出帧环形缓存（仅由 Actor 主循环读写）
+	subs                  map[uint64]*sessionSubscriber    // 当前活跃的流订阅者集合（仅由 Actor 主循环读写）
+	acc                   turnAccumulator                  // 当前回合流式内容块归并器（仅由 Actor 主循环读写）
 
-	metaMu             sync.RWMutex // 轻量保护跨协程只读/排队状态（projectID、workspaceRoot、projectionDir、activeTurnID、subSessionState、titleMirror、pendingTopoUpdates）
-	projectID          string       // 关联虚拟项目 ID 镜像
-	workspaceRoot      string       // 会话主工作区根目录镜像
-	projectionDir      string       // 虚拟项目投影目录镜像
-	activeTurnIDMirror string       // 当前活跃回合 ID 镜像（供 HasActiveWriteOnProject 无阻塞查询）
-	subSessionState    string       // 子会话运行态镜像
-	titleMirror        string       // 会话标题镜像
-	pendingTopoUpdates []string     // 待在下一次 SubmitTurn 发送前注入给 Harness 的拓扑变更声明队列
+	metaMu             sync.RWMutex                // 轻量保护跨协程只读/排队状态（projectID、workspaceRoot、projectionDir、topoEpoch、activeTurnID、subSessionState、titleMirror、capsMirror、lastHibernateDone、evictDone、latestSandboxPaths、pendingTopoUpdates）
+	projectID          string                      // 关联虚拟项目 ID 镜像
+	workspaceRoot      string                      // 会话主工作区根目录镜像
+	projectionDir      string                      // 虚拟项目投影目录镜像
+	projectStateDirty  bool                        // 标记 SyncProjectState/QueueTopologyUpdate 已更新项目绑定（含解绑清空）
+	topoEpoch          uint64                      // 单调递增的挂载/项目拓扑快照代次，供懒唤醒挂入句柄前校验撤权竞态
+	activeTurnIDMirror string                      // 当前活跃回合 ID 镜像（供 HasActiveWriteOnProject 无阻塞查询）
+	subSessionState    string                      // 子会话运行态镜像
+	titleMirror        string                      // 会话标题镜像
+	capsMirror         *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
+	lastHibernateDone  chan struct{}               // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
+	evictDone          chan struct{}               // 冷淘汰从池映射表摘除完毕后关闭的完成信号通道
+	evictDoneOnce      sync.Once                   // 确保 evictDone 仅关闭一次
+	latestSandboxPaths []string                    // 最近一次同步的沙盒/挂载放行路径快照（供挂载重建判重与唤醒收紧）
+	pendingTopoUpdates []string                    // 待在下一次 SubmitTurn 发送前注入给 Harness 的拓扑变更声明队列
+
+	wakeMu             sync.Mutex       // 保护主循环外 EnsureHarness 单飞状态
+	wakeCall           *wakeHarnessCall // 当前正在进行中的单飞唤醒调用；空闲时为 nil
+	waking             atomic.Bool      // 标识当前是否正在进行主循环外懒唤醒（防止并发休眠误拦截）
+	evictingFlag       atomic.Bool      // 跨协程可读的冷淘汰原子标记（配合 evictDone 消除淘汰退场窗口）
+	lastActivityUnixMs atomic.Int64     // 最近一次有效用户指令或引擎事件的 Unix 毫秒时间戳
+	subscriberCount    atomic.Int32     // 当前活跃 WatchSession 订阅者数量原子近似值
 
 	nextSubID atomic.Uint64 // 递增生成订阅者标识的原子计数器
 
-	cmdCh                 chan commandEnvelope              // 客户端控制指令串行邮箱
-	extApprovalCh         chan externalApprovalRequest      // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
-	extApprovalResolvedCh chan externalApprovalResolvedReq  // 外部工具审批断线取消后向 Actor 写回结束帧的通道
-	sysNoticeCh           chan systemNoticeReq              // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
-	subStateCh            chan subSessionStateSyncReq       // 串行同步更新子会话私有状态与镜像的通道
-	liveFrameCh           chan *corev1.SessionServerFrame   // 实时镜像帧直推通道（用于父会话活流接收直属子审批事件，不修改父 LatestSeq）
-	attachCh              chan attachRequest                // 订阅附着请求通道
-	detachCh              chan detachRequest                // 订阅注销通知通道
-	forkCh                chan forkSessionRequest           // 串行执行原生会话分叉检查与切换的通道
-	harnessEvents         chan harnessEventEnvelope         // 桥接自 Harness 的带代次规范事件通道
-	stopCh                chan struct{}                     // 触发 Actor 主循环退出的停止信号
-	doneCh                chan struct{}                     // Actor 主循环彻底退出后的完成信号
-	stopOnce              sync.Once                         // 保证 stopCh 仅关闭一次
+	cmdCh                 chan commandEnvelope             // 客户端控制指令串行邮箱
+	extApprovalCh         chan externalApprovalRequest     // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
+	extApprovalResolvedCh chan externalApprovalResolvedReq // 外部工具审批断线取消后向 Actor 写回结束帧的通道
+	sysNoticeCh           chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
+	subStateCh            chan subSessionStateSyncReq      // 串行同步更新子会话私有状态与镜像的通道
+	liveFrameCh           chan *corev1.SessionServerFrame  // 实时镜像帧直推通道（用于父会话活流接收直属子审批事件，不修改父 LatestSeq）
+	attachCh              chan attachRequest               // 订阅附着请求通道
+	detachCh              chan detachRequest               // 订阅注销通知通道
+	forkCh                chan forkSessionRequest          // 串行执行原生会话分叉检查与切换的通道
+	attachHarnessCh       chan attachHarnessReq            // 懒唤醒完成后在主循环内原子挂载 HarnessSession 的通道
+	hibernateCh           chan hibernateReq                // 闲置巡检与 LRU 淘汰请求在主循环内检验安全不变式并休眠的通道
+	evictActorCh          chan evictActorReq               // 冷 Actor 卸载请求在主循环内原子置位 evicting 的通道
+	sessionSnapshotCh     chan sessionSnapshotReq          // 供 EnsureHarness 无竞态拷贝最新 SessionRecord 快照的通道
+	workspaceSyncCh       chan struct{}                    // 动态挂载目录变更触发共享池会话安全边界重建的合并信号通道
+	harnessEvents         chan harnessEventEnvelope        // 桥接自 Harness 的带代次有序规范事件与 EOF 通道
+	stopCh                chan struct{}                    // 触发 Actor 主循环退出的停止信号
+	doneCh                chan struct{}                    // Actor 主循环彻底退出后的完成信号
+	stopOnce              sync.Once                        // 保证 stopCh 仅关闭一次
 }
 
 type harnessEventEnvelope struct {
-	gen uint64
-	ev  contracts.CanonicalEvent
+	gen    uint64
+	ev     contracts.CanonicalEvent
+	closed bool
 }
 
 type subSessionStateSyncReq struct {
@@ -201,9 +233,14 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onSubSessionApprovalRequested: cfg.OnSubSessionApprovalRequested,
 		onSubSessionApprovalResolved:  cfg.OnSubSessionApprovalResolved,
 		onInterruptCleanupApprovals:   cfg.OnInterruptCleanupApprovals,
+		onEnsureHarness:               cfg.OnEnsureHarness,
 		onReopenHarness:               cfg.OnReopenHarness,
+		onHibernateCleanup:            cfg.OnHibernateCleanup,
+		onHibernateBarrier:            cfg.OnHibernateBarrier,
+		onWaitHibernateDone:           cfg.OnWaitHibernateDone,
 		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
 		harness:                       cfg.Harness,
+		activeMCPToken:                cfg.InitialMCPToken,
 		session:                       rec,
 		activeToolCalls:               make(map[string]struct{}),
 		harnessApprovalIDs:            make(map[string]struct{}),
@@ -213,6 +250,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		activeTurnIDMirror:            rec.ActiveTurnID,
 		subSessionState:               rec.SubSessionState,
 		titleMirror:                   rec.Title,
+		capsMirror:                    rec.HarnessCapabilities,
 		idemp:                         newIdempotencyTable(IdempotencyTableCapacity),
 		ring:                          newFrameRing(FrameRingCapacity),
 		subs:                          make(map[uint64]*sessionSubscriber),
@@ -225,10 +263,16 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		attachCh:                      make(chan attachRequest, 32),
 		detachCh:                      make(chan detachRequest, 32),
 		forkCh:                        make(chan forkSessionRequest, 4),
+		attachHarnessCh:               make(chan attachHarnessReq, 4),
+		hibernateCh:                   make(chan hibernateReq, 4),
+		evictActorCh:                  make(chan evictActorReq, 2),
+		sessionSnapshotCh:             make(chan sessionSnapshotReq, 8),
+		workspaceSyncCh:               make(chan struct{}, 1),
 		harnessEvents:                 make(chan harnessEventEnvelope, 256),
 		stopCh:                        make(chan struct{}),
 		doneCh:                        make(chan struct{}),
 	}
+	actor.lastActivityUnixMs.Store(time.Now().UnixMilli())
 
 	if cfg.Harness != nil && cfg.Harness.Events() != nil {
 		go actor.pumpHarnessEvents(actor.harnessGen, cfg.Harness.Events())
@@ -295,6 +339,9 @@ func (a *SessionActor) ForkSession(ctx context.Context, entryID string) (*contra
 	select {
 	case a.forkCh <- req:
 	case <-a.doneCh:
+		if a.isEvicting() {
+			return nil, errActorEvicting
+		}
 		return nil, fmt.Errorf("%w: session actor closed", contracts.ErrPreconditionFailed)
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -303,6 +350,9 @@ func (a *SessionActor) ForkSession(ctx context.Context, entryID string) (*contra
 	case out := <-req.respCh:
 		return out.res, out.err
 	case <-a.doneCh:
+		if a.isEvicting() {
+			return nil, errActorEvicting
+		}
 		return nil, fmt.Errorf("%w: session actor closed", contracts.ErrPreconditionFailed)
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -310,14 +360,24 @@ func (a *SessionActor) ForkSession(ctx context.Context, entryID string) (*contra
 }
 
 func (a *SessionActor) handleForkSession(ctx context.Context, entryID string) (*contracts.ForkSessionResult, error) {
+	if a.evicting {
+		return nil, errActorEvicting
+	}
 	if a.session.ActiveTurnID != "" {
 		return nil, fmt.Errorf("%w: cannot fork session while a turn is running", contracts.ErrPreconditionFailed)
 	}
 	h := a.currentHarness()
+	if h == nil {
+		if a.onEnsureHarness != nil {
+			return nil, errHarnessDormant
+		}
+		return nil, fmt.Errorf("%w: active harness does not support session fork", contracts.ErrUnsupported)
+	}
 	forkable, ok := h.(contracts.ForkableSession)
 	if !ok || forkable == nil {
 		return nil, fmt.Errorf("%w: active harness does not support session fork", contracts.ErrUnsupported)
 	}
+	a.touchActivity()
 	return forkable.ForkSession(ctx, entryID)
 }
 
@@ -352,6 +412,9 @@ func (a *SessionActor) SendCommand(ctx context.Context, req *corev1.SendSessionC
 	select {
 	case a.cmdCh <- env:
 	case <-a.doneCh:
+		if a.isEvicting() {
+			return nil, errActorEvicting
+		}
 		return nil, status.Error(codes.Unavailable, "session actor closed")
 	case <-ctx.Done():
 		return nil, mapDomainError(ctx.Err())
@@ -361,6 +424,9 @@ func (a *SessionActor) SendCommand(ctx context.Context, req *corev1.SendSessionC
 	case res := <-respCh:
 		return res.resp, res.err
 	case <-a.doneCh:
+		if a.isEvicting() {
+			return nil, errActorEvicting
+		}
 		return nil, status.Error(codes.Unavailable, "session actor closed")
 	case <-ctx.Done():
 		return nil, mapDomainError(ctx.Err())
@@ -502,9 +568,17 @@ func (a *SessionActor) UpdateTitleMirror(title string) {
 
 // SyncProjectState 同步更新活跃 Actor 关联的虚拟项目、工作区镜像及外部 Harness 沙盒白名单路径，
 // 不向 pendingTopoUpdates 追加重复英文拓扑声明（上下文变更已统一通过 session_context_deltas 注入）。
+// 当底层运行于共享池 ACP 且活跃挂载目录（AdditionalDirectories）发生实质变更时，异步触发安全边界无感重建。
 func (a *SessionActor) SyncProjectState(projectID string, latest *contracts.ProjectDetails) {
+	var paths []string
+	if latest != nil {
+		paths = collectSandboxAllowedPaths(latest)
+	}
+
 	a.metaMu.Lock()
 	a.projectID = strings.TrimSpace(projectID)
+	a.projectStateDirty = true
+	a.topoEpoch++
 	if latest != nil {
 		if latest.Project != nil {
 			a.projectionDir = latest.Project.ProjectionDir
@@ -518,16 +592,16 @@ func (a *SessionActor) SyncProjectState(projectID string, latest *contracts.Proj
 		a.projectionDir = ""
 		a.workspaceRoot = ""
 	}
+	a.latestSandboxPaths = append([]string(nil), paths...)
 	h := a.harness
 	a.metaMu.Unlock()
 
 	if h != nil {
 		if updater, ok := h.(interface{ UpdateSandboxAllowedPaths([]string) }); ok {
-			if latest != nil {
-				updater.UpdateSandboxAllowedPaths(collectSandboxAllowedPaths(latest))
-			} else {
-				updater.UpdateSandboxAllowedPaths(nil)
-			}
+			updater.UpdateSandboxAllowedPaths(paths)
+		}
+		if syncable, ok := h.(contracts.WorkspaceSyncableSession); ok && syncable.NeedsWorkspaceReopen(paths) {
+			a.notifyWorkspaceSyncNeeded()
 		}
 	}
 }
@@ -572,28 +646,40 @@ func (a *SessionActor) ResolveHarnessApproval(ctx context.Context, approvalID st
 }
 
 // QueueTopologyUpdate 向当前活跃会话排队一条轻量拓扑变更声明，供下一次 SubmitTurn 自动前置注入给底层 Harness，
-// 同时刷新缓存的投影目录路径。
+// 同时刷新缓存的投影目录路径与活 Harness 沙盒白名单；对共享池 ACP 会话若挂载集发生实质变化则预约安全边界重建。
 func (a *SessionActor) QueueTopologyUpdate(summary string, latest *contracts.ProjectDetails) {
+	var paths []string
+	if latest != nil {
+		paths = collectSandboxAllowedPaths(latest)
+	}
+
 	a.metaMu.Lock()
 	if summary != "" {
 		a.pendingTopoUpdates = append(a.pendingTopoUpdates, summary)
 	}
-	if latest != nil && latest.Project != nil && latest.Project.ProjectionDir != "" {
-		a.projectionDir = latest.Project.ProjectionDir
-	}
 	if latest != nil {
+		a.projectStateDirty = true
+		a.topoEpoch++
+		if latest.Project != nil && latest.Project.ProjectionDir != "" {
+			a.projectionDir = latest.Project.ProjectionDir
+		}
 		if primary := primaryActiveMount(latest.Mounts); primary != nil {
 			a.workspaceRoot = primary.OriginRootPath
 		} else {
 			a.workspaceRoot = ""
 		}
+		a.latestSandboxPaths = append([]string(nil), paths...)
 	}
+	h := a.harness
 	a.metaMu.Unlock()
 
 	// 同步刷新运行中外部 Harness（如 ACP）的文件读写沙盒放行路径集合，确保卸载立即撤销权限、新挂载立即可读。
-	if latest != nil {
-		if updater, ok := a.currentHarness().(interface{ UpdateSandboxAllowedPaths([]string) }); ok {
-			updater.UpdateSandboxAllowedPaths(collectSandboxAllowedPaths(latest))
+	if latest != nil && h != nil {
+		if updater, ok := h.(interface{ UpdateSandboxAllowedPaths([]string) }); ok {
+			updater.UpdateSandboxAllowedPaths(paths)
+		}
+		if syncable, ok := h.(contracts.WorkspaceSyncableSession); ok && syncable.NeedsWorkspaceReopen(paths) {
+			a.notifyWorkspaceSyncNeeded()
 		}
 	}
 }
@@ -710,6 +796,11 @@ func (a *SessionActor) pumpHarnessEvents(gen uint64, src <-chan contracts.Canoni
 			return
 		case ev, ok := <-src:
 			if !ok {
+				// 将 EOF 与普通规范事件投入同一有序通道，严格保证前序 TurnSettled 事件结算完成后再处理流关闭卸载。
+				select {
+				case a.harnessEvents <- harnessEventEnvelope{gen: gen, closed: true}:
+				case <-a.stopCh:
+				}
 				return
 			}
 			select {
@@ -748,12 +839,27 @@ func (a *SessionActor) loop() {
 			a.fanoutLiveFrame(frame)
 		case env := <-a.harnessEvents:
 			if env.gen == a.harnessGen {
-				a.handleHarnessEvent(env.ev)
+				if env.closed {
+					a.handleHarnessStreamClosed(env.gen)
+				} else {
+					a.handleHarnessEvent(env.ev)
+				}
 			}
+		case req := <-a.attachHarnessCh:
+			a.handleAttachHarness(req)
+		case req := <-a.hibernateCh:
+			req.respCh <- a.handleHibernateIfIdle(req)
+		case req := <-a.evictActorCh:
+			req.respCh <- a.handleTryMarkEvicting(req)
+		case req := <-a.sessionSnapshotCh:
+			a.handleSessionSnapshot(req)
+		case <-a.workspaceSyncCh:
+			a.handleWorkspaceSyncSignal()
 		case req := <-a.attachCh:
 			req.respCh <- a.handleAttach(req)
 		case d := <-a.detachCh:
 			delete(a.subs, d.subID)
+			a.subscriberCount.Store(int32(len(a.subs)))
 		case req := <-a.forkCh:
 			res, err := a.handleForkSession(req.ctx, req.entryID)
 			req.respCh <- forkSessionResult{res: res, err: err}
@@ -783,14 +889,20 @@ func (a *SessionActor) fanoutLiveFrame(frame *corev1.SessionServerFrame) {
 			delete(a.subs, id)
 		}
 	}
+	a.subscriberCount.Store(int32(len(a.subs)))
 }
 
 func (a *SessionActor) capabilities() *corev1.HarnessCapabilities {
-	if a.harness != nil && a.harness.Capabilities() != nil {
-		return a.harness.Capabilities()
+	if h := a.currentHarness(); h != nil {
+		if caps := h.Capabilities(); caps != nil {
+			return caps
+		}
 	}
-	if a.session.HarnessCapabilities != nil {
-		return a.session.HarnessCapabilities
+	a.metaMu.RLock()
+	caps := a.capsMirror
+	a.metaMu.RUnlock()
+	if caps != nil {
+		return caps
 	}
 	return &corev1.HarnessCapabilities{}
 }
@@ -853,6 +965,7 @@ func (a *SessionActor) recordAndFanout(frame *corev1.SessionServerFrame) {
 			delete(a.subs, id)
 		}
 	}
+	a.subscriberCount.Store(int32(len(a.subs)))
 }
 
 func currentUnixMs() int64 {

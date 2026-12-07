@@ -22,6 +22,9 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 	select {
 	case a.attachCh <- attachRequest{ctx: ctx, afterSeq: afterSeq, client: client, respCh: respCh}:
 	case <-a.doneCh:
+		if a.isEvicting() {
+			return errActorEvicting
+		}
 		return status.Error(codes.Unavailable, "session actor closed")
 	case <-ctx.Done():
 		return ctx.Err()
@@ -31,6 +34,9 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 	select {
 	case res = <-respCh:
 	case <-a.doneCh:
+		if a.isEvicting() {
+			return errActorEvicting
+		}
 		return status.Error(codes.Unavailable, "session actor closed")
 	case <-ctx.Done():
 		return ctx.Err()
@@ -156,6 +162,9 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 // ==============================
 
 func (a *SessionActor) handleAttach(req attachRequest) attachResult {
+	if a.evicting {
+		return attachResult{err: errActorEvicting}
+	}
 	var pending []*corev1.PendingApproval
 	if a.onListPendingApprovals != nil {
 		pending = a.onListPendingApprovals(req.ctx, a.sessionID)
@@ -241,6 +250,7 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 	}
 	if gap == nil {
 		a.subs[sub.id] = sub
+		a.subscriberCount.Store(int32(len(a.subs)))
 	}
 
 	attached := &corev1.WatchAttachedEvent{

@@ -24,13 +24,31 @@ const (
 
 // MCPBridgeSpec 描述注入到单个外部 Harness 会话的 `verdor-mcp-bridge` 连接规格与 shim 启动参数。
 type MCPBridgeSpec struct {
-	EndpointURL string            // 仅绑定 127.0.0.1 的网关 Streamable HTTP/SSE 端点 URL
-	Token       string            // 绑定至 SessionID 的高熵一次性 Bearer Token（会话关闭即吊销）
-	SessionID   string            // 网关侧签发并不可伪造绑定的受管会话 ID
-	ServerName  string            // 注入 ACP McpServers 时使用的逻辑名称（默认 "verdor-core"）
-	ShimCommand string            // 兼容旧版仅支持 stdio MCP 客户端的 shim 可执行文件路径
-	ShimArgs    []string          // 启动 stdio shim 的参数切片（严禁包含明文 Token）
-	ShimEnv     map[string]string // 启动 stdio shim 时注入的环境变量（含端点与 Token）
+	EndpointURL      string            // 仅绑定 127.0.0.1 的网关 Streamable HTTP/SSE 端点 URL
+	Token            string            // 绑定至 SessionID 的高熵一次性 Bearer Token（会话关闭即吊销）
+	SessionID        string            // 网关侧签发并不可伪造绑定的受管会话 ID
+	ServerName       string            // 注入 ACP McpServers 时使用的逻辑名称（默认 "verdor-core"）
+	ShimCommand      string            // 兼容旧版仅支持 stdio MCP 客户端的 shim 可执行文件路径
+	ShimArgs         []string          // 启动 stdio shim 的参数切片（严禁包含明文 Token）
+	ShimEnv          map[string]string // 启动 stdio shim 时注入的环境变量（含端点与 Token）
+	ObserveTokenSeen func(token string) bool `json:"-"` // 可选只读回连观测回调：判断网关是否已观测到该 Token 的合法 HTTP JSON-RPC 握手
+}
+
+// HasSeenToken 查询关联的 `verdor-mcp-bridge` 网关是否已观测到当前规格 Token 的合法 HTTP JSON-RPC 回连。
+// 当 spec 为 nil、Token 为空或未注入观测回调时安全返回 false。
+func (s *MCPBridgeSpec) HasSeenToken() bool {
+	if s == nil || s.Token == "" || s.ObserveTokenSeen == nil {
+		return false
+	}
+	return s.ObserveTokenSeen(s.Token)
+}
+
+// MCPBridgeTokenObserver 为 [MCPBridge] 提供可选的 HTTP 握手回连只读观测扩展接口，
+// 供通用 ACP 连接池门禁核验对端是否真实通过 Streamable HTTP 接入 `verdor-mcp-bridge` 网关。
+type MCPBridgeTokenObserver interface {
+	// HasSeenToken 返回指定 token 是否已通过 Bearer 鉴权并成功完成至少一次 HTTP JSON-RPC 请求（initialize/tools/list/tools/call）。
+	// 令牌被吊销、覆盖或尚未回连时返回 false。
+	HasSeenToken(token string) bool
 }
 
 // SessionMCPToken 记录由网关签发的会话级一次性高熵令牌及其关联会话标识。

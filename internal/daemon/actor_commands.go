@@ -20,9 +20,13 @@ import (
 // ==============================
 
 func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessionCommandRequest, client ClientIdentity) (*corev1.SendSessionCommandResponse, error) {
+	if a.evicting {
+		return nil, errActorEvicting
+	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
+	a.touchActivity()
 	cmdID := req.GetClientCmdId()
 
 	// 1. 幂等校验（检查最近 1024 条 client_cmd_id 环形表）。
@@ -65,6 +69,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		return nil, status.Error(codes.InvalidArgument, "prompt or attachments is required")
 	}
 	if a.harness == nil {
+		if a.onEnsureHarness != nil {
+			return nil, errHarnessDormant
+		}
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 
@@ -293,6 +300,9 @@ func (a *SessionActor) handleSteer(ctx context.Context, cmdID string, client Cli
 		return nil, status.Error(codes.InvalidArgument, "steer text is required")
 	}
 	if a.harness == nil {
+		if a.onEnsureHarness != nil {
+			return nil, errHarnessDormant
+		}
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 
@@ -339,6 +349,9 @@ func (a *SessionActor) handleFollowUp(ctx context.Context, cmdID string, client 
 		return nil, status.Error(codes.InvalidArgument, "follow_up text is required")
 	}
 	if a.harness == nil {
+		if a.onEnsureHarness != nil {
+			return nil, errHarnessDormant
+		}
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 
@@ -455,6 +468,9 @@ func (a *SessionActor) handleClearQueue(ctx context.Context, cmdID string, cmd *
 		return nil, status.Error(codes.InvalidArgument, "clear_queue is required")
 	}
 	if a.harness == nil {
+		if a.onEnsureHarness != nil {
+			return nil, errHarnessDormant
+		}
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 	qc, ok := a.harness.(contracts.QueueControlSession)
@@ -747,6 +763,9 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 		return nil, status.Error(codes.InvalidArgument, "option_id is required")
 	}
 	if a.harness == nil {
+		if a.onEnsureHarness != nil {
+			return nil, errHarnessDormant
+		}
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 	var matchedOpt *corev1.SessionConfigOption

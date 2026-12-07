@@ -18,6 +18,7 @@ func TestACPSessionFullLifecycleAllowAndDeny(t *testing.T) {
 	ws := t.TempDir()
 	sup := newTestSupervisor(t)
 	drv := external.NewACPDriver()
+	t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
 
 	cfg := &contracts.HarnessConfigEntry{
 		Enabled:    true,
@@ -153,6 +154,10 @@ func TestACPSessionFullLifecycleAllowAndDeny(t *testing.T) {
 	if err := sess.Close(context.Background()); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
+	// 符合入池门禁的 ACP 会话在 Close 时仅逻辑关闭会话并保留共享父进程热槽，调用 ClosePool 后应彻底回收进程组。
+	if err := drv.ClosePool(context.Background()); err != nil {
+		t.Fatalf("ClosePool failed: %v", err)
+	}
 	assertProcessGroupGone(t, pgid)
 }
 
@@ -161,6 +166,7 @@ func TestACPSessionConfigOptionsHydrationAndHotSwitch(t *testing.T) {
 	ws := t.TempDir()
 	sup := newTestSupervisor(t)
 	drv := external.NewACPDriver()
+	t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
 
 	cfg := &contracts.HarnessConfigEntry{
 		Enabled:    true,
@@ -253,6 +259,7 @@ func TestACPSessionRealtimeUsageUpdatePreservesBreakdown(t *testing.T) {
 	ws := t.TempDir()
 	sup := newTestSupervisor(t)
 	drv := external.NewACPDriver()
+	t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
 	cfg := &contracts.HarnessConfigEntry{Enabled: true, BinaryPath: mockBin}
 
 	sess, err := drv.Open(context.Background(), contracts.OpenSessionOptions{

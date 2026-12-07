@@ -234,27 +234,43 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 		ctx = context.Background()
 	}
 
-	// 递增代次号以隔离旧连接关闭阶段可能发出的残留退出事件。
+	// 递增代次号以隔离旧连接关闭阶段可能发出的残留退出事件；同时合并消费待执行的挂载重建任务。
+	a.pendingWorkspaceSync = nil
 	a.harnessGen++
 
 	oldHarness := a.harness
+	oldToken := a.activeMCPToken
+	a.setHarness(nil)
+	a.activeMCPToken = ""
 	if oldHarness != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = oldHarness.Close(closeCtx)
 		cancel()
 	}
+	if a.onHibernateCleanup != nil && oldToken != "" {
+		a.onHibernateCleanup(a.sessionID, oldToken)
+	}
 
 	recSnapshot := a.session
+	_, dirty := a.overlayAuthoritativeProjectState(&recSnapshot)
 	recSnapshot.ConfigOptions = contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, targetMode)
-	newHarness, err := a.onReopenHarness(ctx, recSnapshot, contracts.HarnessOptionsForPermissionMode(targetMode))
+	newHarness, newToken, err := a.onReopenHarness(ctx, recSnapshot, contracts.HarnessOptionsForPermissionMode(targetMode))
 	if err != nil {
 		a.setHarness(nil)
 		return 0, err
 	}
 
 	a.setHarness(newHarness)
+	a.activeMCPToken = newToken
+	a.touchActivity()
+	if dirty {
+		a.session.ProjectID = recSnapshot.ProjectID
+		a.session.WorkspaceRoot = recSnapshot.WorkspaceRoot
+		a.session.EffectiveCWD = recSnapshot.EffectiveCWD
+	}
 	if caps := newHarness.Capabilities(); caps != nil {
 		a.session.HarnessCapabilities = caps
+		a.updateCapsMirror(caps)
 	}
 	if extID := strings.TrimSpace(newHarness.ExternalSessionID()); extID != "" {
 		a.session.ExternalSessionID = extID

@@ -17,6 +17,12 @@ import (
 // ==============================
 
 func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
+	if ev.Kind == contracts.CanonicalEventSessionDetached {
+		a.handleSessionDetached()
+		return
+	}
+	a.touchActivity()
+
 	ctx := context.Background()
 	nowMs := ev.TimestampUnixMs
 	if nowMs == 0 {
@@ -166,9 +172,13 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			delete(a.activeToolCalls, ev.ToolCallID)
 		}
 		// 黄金安全边界：当所有在途工具调用落盘完成后、准备发起下一次模型请求前，
-		// 立即掐断当前旧会话并以同一 Session 重启至目标权限模式后自动续跑。
-		if a.pendingModeSwitch != nil && len(a.activeToolCalls) == 0 {
-			_ = a.executeMidTurnModeCutover(ctx)
+		// 优先执行权限模式切桶重启（天然携带最新挂载目录）；否则若有待同步的虚拟项目挂载变更，执行同桶无感重连并续跑。
+		if len(a.activeToolCalls) == 0 {
+			if a.pendingModeSwitch != nil {
+				_ = a.executeMidTurnModeCutover(ctx)
+			} else if a.pendingWorkspaceSync != nil {
+				_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
+			}
 		}
 
 	case contracts.CanonicalEventApprovalRequested:
@@ -333,13 +343,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			})
 		}
 
-		// 若原轮次在工具完成后直接自然结束，则在空闲态完成目标权限重启，无需再发送续跑消息或落盘聊天提示。
+		// 若原轮次在工具完成后直接自然结束，则在空闲态完成目标权限重启或挂载目录重建，无需再发送续跑消息或落盘聊天提示。
 		if a.pendingModeSwitch != nil {
 			pending := a.pendingModeSwitch
 			a.pendingModeSwitch = nil
+			a.pendingWorkspaceSync = nil
 			if _, err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
 				a.emitModeSwitchNotice(ctx, "error", "permission_mode_switch_failed", fmt.Sprintf("切换权限模式重启会话失败：%v", err))
 			}
+		} else if a.pendingWorkspaceSync != nil {
+			_ = a.reopenHarnessForWorkspaceSync(ctx)
 		}
 
 		if a.parentSessionID != "" {

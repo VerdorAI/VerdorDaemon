@@ -21,13 +21,20 @@ import (
 
 var _ acp.Client = (*acpClientHandler)(nil)
 
-// acpClientHandler 为 acpSession 实现 acp.Client 回调接口，
-// 将代理推送的流式消息、工具更新、权限请求与文件操作映射为规范化事件并强制执行工作区隔离。
+// acpClientHandler 为 1:1 独占 acpSession 实现 acp.Client 回调接口，
+// 将代理推送的流式消息、工具更新、权限请求与文件操作委派至共享会话处理函数并强制执行工作区隔离。
 type acpClientHandler struct {
 	sess *acpSession // 关联的父 ACP 会话实例
 }
 
 func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
+	return handleACPSessionUpdate(h.sess, params)
+}
+
+func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) error {
+	if sess == nil {
+		return nil
+	}
 	u := params.Update
 	nowMs := time.Now().UnixMilli()
 
@@ -38,7 +45,7 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 			if u.AgentMessageChunk.MessageId != nil {
 				itemID = string(*u.AgentMessageChunk.MessageId)
 			}
-			h.sess.emit(contracts.CanonicalEvent{
+			sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventTextDelta,
 				ItemID:          itemID,
 				TextDelta:       text,
@@ -52,7 +59,7 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 			if u.AgentThoughtChunk.MessageId != nil {
 				itemID = string(*u.AgentThoughtChunk.MessageId)
 			}
-			h.sess.emit(contracts.CanonicalEvent{
+			sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventThinkingDelta,
 				ItemID:          itemID,
 				ThinkingDelta:   text,
@@ -71,18 +78,18 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 			toolName = string(tc.Kind)
 		}
 		inputJSON := buildACPToolInputJSON(tc.RawInput, tc.Locations)
-		h.sess.mu.Lock()
-		h.sess.toolCalls[tcID] = &trackedToolCall{
+		sess.mu.Lock()
+		sess.toolCalls[tcID] = &trackedToolCall{
 			Name:      toolName,
 			InputJSON: inputJSON,
 			StartedAt: time.Now(),
 		}
-		if h.sess.activeTurn != nil {
-			h.sess.activeTurn.toolCallCount++
+		if sess.activeTurn != nil {
+			sess.activeTurn.toolCallCount++
 		}
-		h.sess.mu.Unlock()
+		sess.mu.Unlock()
 
-		h.sess.emit(contracts.CanonicalEvent{
+		sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventToolCallStarted,
 			ToolCallID:      tcID,
 			ToolName:        toolName,
@@ -91,11 +98,11 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		})
 
 		if tc.Status == acp.ToolCallStatusCompleted || tc.Status == acp.ToolCallStatusFailed {
-			h.sess.mu.Lock()
-			delete(h.sess.toolCalls, tcID)
-			h.sess.mu.Unlock()
+			sess.mu.Lock()
+			delete(sess.toolCalls, tcID)
+			sess.mu.Unlock()
 			out := extractToolCallOutput(tc.Content, tc.RawOutput)
-			h.sess.emit(contracts.CanonicalEvent{
+			sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventToolCallCompleted,
 				ToolCallID:      tcID,
 				ToolName:        toolName,
@@ -111,8 +118,8 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		rawIn, hasRawIn := upd.RawInput.Value()
 		locs, hasLocs := upd.Locations.Value()
 
-		h.sess.mu.Lock()
-		tracked := h.sess.toolCalls[tcID]
+		sess.mu.Lock()
+		tracked := sess.toolCalls[tcID]
 		toolName := ""
 		prevInput := ""
 		var startedAt time.Time
@@ -145,7 +152,7 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 				InputJSON: firstNonEmpty(enrichedInput, prevInput),
 				StartedAt: time.Now(),
 			}
-			h.sess.toolCalls[tcID] = tracked
+			sess.toolCalls[tcID] = tracked
 			startedAt = tracked.StartedAt
 		} else {
 			if toolName != "" {
@@ -155,10 +162,10 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 				tracked.InputJSON = enrichedInput
 			}
 		}
-		h.sess.mu.Unlock()
+		sess.mu.Unlock()
 
 		if enrichedInput != "" {
-			h.sess.emit(contracts.CanonicalEvent{
+			sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventToolCallStarted,
 				ToolCallID:      tcID,
 				ToolName:        toolName,
@@ -177,11 +184,11 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 			if !startedAt.IsZero() {
 				durMs = time.Since(startedAt).Milliseconds()
 			}
-			h.sess.mu.Lock()
-			delete(h.sess.toolCalls, tcID)
-			h.sess.mu.Unlock()
+			sess.mu.Lock()
+			delete(sess.toolCalls, tcID)
+			sess.mu.Unlock()
 
-			h.sess.emit(contracts.CanonicalEvent{
+			sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventToolCallCompleted,
 				ToolCallID:      tcID,
 				ToolName:        toolName,
@@ -191,7 +198,7 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 				TimestampUnixMs: nowMs,
 			})
 		} else if outText != "" {
-			h.sess.emit(contracts.CanonicalEvent{
+			sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventToolCallDelta,
 				ToolCallID:      tcID,
 				ToolName:        toolName,
@@ -205,7 +212,7 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		for _, entry := range u.Plan.Entries {
 			lines = append(lines, fmt.Sprintf("[%s] %s", entry.Status, entry.Content))
 		}
-		h.sess.emit(contracts.CanonicalEvent{
+		sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventSystemNotice,
 			NoticeLevel:     "info",
 			NoticeCode:      "plan_update",
@@ -214,8 +221,8 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		})
 
 	case u.CurrentModeUpdate != nil:
-		if opts, changed := h.sess.applyCurrentModeUpdate(string(u.CurrentModeUpdate.CurrentModeId)); changed {
-			h.sess.emit(contracts.CanonicalEvent{
+		if opts, changed := sess.applyCurrentModeUpdate(string(u.CurrentModeUpdate.CurrentModeId)); changed {
+			sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventConfigOptionsUpdated,
 				ConfigOptions:   opts,
 				TimestampUnixMs: nowMs,
@@ -223,8 +230,8 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		}
 
 	case u.ConfigOptionUpdate != nil:
-		opts := h.sess.setConfigOptions(u.ConfigOptionUpdate.ConfigOptions)
-		h.sess.emit(contracts.CanonicalEvent{
+		opts := sess.setConfigOptions(u.ConfigOptionUpdate.ConfigOptions)
+		sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventConfigOptionsUpdated,
 			ConfigOptions:   opts,
 			TimestampUnixMs: nowMs,
@@ -240,21 +247,21 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 		if u.UsageUpdate.Size > 0 {
 			cw.MaxTokens = uint64(u.UsageUpdate.Size)
 		}
-		h.sess.mu.Lock()
-		prevCW := h.sess.lastContextWindow
+		sess.mu.Lock()
+		prevCW := sess.lastContextWindow
 		if prevCW != nil && prevCW.UsedTokens > 0 && cw.UsedTokens < prevCW.UsedTokens {
 			cw.Compacted = true
 		}
 		if cw.MaxTokens == 0 && prevCW != nil {
 			cw.MaxTokens = prevCW.MaxTokens
 		}
-		h.sess.lastContextWindow = cw.Clone()
-		if h.sess.activeTurn != nil {
-			h.sess.activeTurn.sawContextWindowUpdate = true
+		sess.lastContextWindow = cw.Clone()
+		if sess.activeTurn != nil {
+			sess.activeTurn.sawContextWindowUpdate = true
 		}
-		h.sess.mu.Unlock()
+		sess.mu.Unlock()
 
-		h.sess.emit(contracts.CanonicalEvent{
+		sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventUsageUpdated,
 			ContextWindow:   cw,
 			TimestampUnixMs: nowMs,
@@ -275,28 +282,28 @@ func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNo
 				strings.Contains(lowerMsg, "compacted") ||
 				strings.Contains(msg, "已压缩") ||
 				strings.Contains(msg, "压缩完成")) {
-			h.sess.mu.Lock()
+			sess.mu.Lock()
 			var maxTokens uint64
-			if h.sess.lastContextWindow != nil {
-				maxTokens = h.sess.lastContextWindow.MaxTokens
+			if sess.lastContextWindow != nil {
+				maxTokens = sess.lastContextWindow.MaxTokens
 			}
 			cw := &contracts.ContextWindowSnapshot{
 				UsedTokens: 0,
 				MaxTokens:  maxTokens,
 				Compacted:  true,
 			}
-			h.sess.lastContextWindow = cw.Clone()
-			if h.sess.activeTurn != nil {
-				h.sess.activeTurn.sawContextWindowUpdate = true
+			sess.lastContextWindow = cw.Clone()
+			if sess.activeTurn != nil {
+				sess.activeTurn.sawContextWindowUpdate = true
 			}
-			h.sess.mu.Unlock()
-			h.sess.emit(contracts.CanonicalEvent{
+			sess.mu.Unlock()
+			sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventUsageUpdated,
 				ContextWindow:   cw,
 				TimestampUnixMs: nowMs,
 			})
 		}
-		h.sess.emit(contracts.CanonicalEvent{
+		sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventSystemNotice,
 			NoticeLevel:     string(u.Notice.Severity),
 			NoticeCode:      "agent_notice",

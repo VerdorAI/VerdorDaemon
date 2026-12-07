@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -37,4 +38,27 @@ type Driver interface {
 type WarmupDriver interface {
 	// Warmup 在隔离临时目录内轻量探测该引擎的实时动态配置项，随后立即回收所有临时子进程与磁盘残留。
 	Warmup(ctx context.Context, cfg *contracts.HarnessConfigEntry, opts map[string]string, deps DriverDeps) (*contracts.WarmupResult, error)
+}
+
+// PoolInvalidatableDriver 为内部维护共享连接池（如 ACP 按桶复用池）的 [Driver]
+// 提供可选的池失效与停机优雅清理扩展接口，供 [Registry.InvalidateKind] 与 [Registry.Close] 联动调度。
+type PoolInvalidatableDriver interface {
+	// InvalidatePool 将当前连接池内所有存量连接标记为 draining，停止向旧桶接纳新会话并回收当下已空置的连接，
+	// 绝不强杀正在运行中的活跃逻辑会话。
+	InvalidatePool()
+
+	// ClosePool 优雅关闭连接池内的全部连接并终止受管外部子进程。
+	ClosePool(ctx context.Context) error
+}
+
+// PoolStatsDriver 为内部维护共享连接池的 [Driver] 提供存活进程统计与空置回收扩展接口，
+// 供 [Registry] 聚合实现 [contracts.HarnessPoolController]。
+type PoolStatsDriver interface {
+	// LivePooledProcessCount 返回当前驱动共享连接池中存活的外部 OS 进程总数。
+	LivePooledProcessCount() int
+
+	// EvictIdlePooledProcesses 回收所有空置超过 idleTTL 的共享池进程；
+	// 当 forceCount > 0 时按最久空置优先额外回收至多 forceCount 个已无活跃逻辑会话的空桶进程，
+	// 返回本次实际终止回收的外部进程数量。
+	EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Duration, forceCount int) int
 }

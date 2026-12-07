@@ -223,6 +223,12 @@ func ParseHarnessKind(key string) (corev1.HarnessKind, bool) {
 	}
 }
 
+// ResolveHarnessPoolConfig 将可选的 [contracts.HarnessPoolConfig] 归一化为带默认阈值的只读运行配置。
+// 当旧版 settings.json 缺失 harness_pool 字段（cfg 为 nil）时，全部字段按安全默认值生效。
+func ResolveHarnessPoolConfig(cfg *contracts.HarnessPoolConfig) contracts.ResolvedHarnessPoolConfig {
+	return contracts.ResolveHarnessPoolConfig(cfg)
+}
+
 // ==============================
 // 私有设置文件读写与结构校验助手
 // ==============================
@@ -280,6 +286,9 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 		if err := ValidateSocketPath(cfg.SocketPath); err != nil {
 			return err
 		}
+	}
+	if err := contracts.ValidateHarnessPoolConfig(cfg.HarnessPool); err != nil {
+		return err
 	}
 	return nil
 }

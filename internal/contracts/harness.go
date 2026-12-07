@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"google.golang.org/protobuf/proto"
@@ -26,6 +27,7 @@ const (
 	CanonicalEventSystemNotice         CanonicalEventKind = "system_notice"          // 来自执行引擎的系统级提示或警告通知事件。
 	CanonicalEventConfigOptionsUpdated CanonicalEventKind = "config_options_updated" // 会话动态配置项列表（如 model、thought_level、mode）更新事件。
 	CanonicalEventQueueUpdated         CanonicalEventKind = "queue_updated"          // 会话待发送队列（steer / follow_up）变更同步事件。
+	CanonicalEventSessionDetached      CanonicalEventKind = "session_detached"       // 内部生命周期事件：底层共享连接或空闲会话已脱离，通知上层安全降级回休眠态（绝不落盘或推给客户端）。
 )
 
 // OpenSessionOptions 在打开具体执行引擎会话时传递会话作用域参数与插件工具依赖。
@@ -225,6 +227,47 @@ type WarmupResult struct {
 type HarnessWarmupProvider interface {
 	// WarmupHarness 对指定引擎触发并发单飞、无副作用的预热探测并返回最新动态配置项。
 	WarmupHarness(ctx context.Context, kind corev1.HarnessKind, opts map[string]string, forceRefresh bool) (*WarmupResult, error)
+}
+
+// WorkspaceSyncableSession 为需要在虚拟项目挂载目录（AdditionalDirectories）发生实质变化时
+// 于安全边界重建逻辑会话以刷新引擎侧目录视野的 [HarnessSession]（如共享池 ACP 会话）提供可选扩展接口。
+type WorkspaceSyncableSession interface {
+	// UpdateSandboxAllowedPaths 线程安全地即时热刷新客户端文件读写沙箱放行路径白名单。
+	UpdateSandboxAllowedPaths(paths []string)
+
+	// NeedsWorkspaceReopen 报告最新放行路径集合 paths 相对本会话建会时传入的附加目录集合
+	// 是否发生实质变化，从而需要在安全边界执行无感重连以同步对端引擎视野。
+	NeedsWorkspaceReopen(paths []string) bool
+}
+
+// HarnessPoolMetadata 描述活跃 [HarnessSession] 在底层进程池中的驻留与共享归属元数据，
+// 供上层调度器准确统计唯一外部 OS 进程数并执行安全 LRU 降载。
+type HarnessPoolMetadata struct {
+	Pooled       bool   // 是否挂载于共享 ACP 连接池（为 true 时 Close 仅逻辑关闭会话，不直接终止共享父进程）
+	BucketKey    string // 所属隔离指纹桶标识；非池化会话为空
+	ProcessKey   string // 底层唯一外部 OS 进程标识（如 "pid:12345"）；纯进程内内生引擎为空
+	ExternalProc bool   // 是否占用独立外部 OS 子进程（如 Bamboo 为 false，外部 CLI/ACP 为 true）
+}
+
+// PoolMetadataSession 为暴露底层进程池驻留元数据的 [HarnessSession] 提供可选扩展接口。
+type PoolMetadataSession interface {
+	// PoolMetadata 返回当前会话的共享连接池与底层进程归属快照。
+	PoolMetadata() HarnessPoolMetadata
+}
+
+// HarnessPoolController 为内部维护共享连接池（如 ACP 按桶复用池）的 [HarnessProvider]
+// 提供可选的存活进程统计、空桶回收与优雅停机清理接口。
+type HarnessPoolController interface {
+	// LivePooledProcessCount 返回当前共享连接池中存活的外部 OS 进程总数。
+	LivePooledProcessCount() int
+
+	// EvictIdlePooledProcesses 回收所有空置超过 idleTTL 的共享池进程；
+	// 当 forceCount > 0 时，按最久空置优先额外回收至多 forceCount 个已无活跃逻辑会话的空桶进程。
+	// 返回本次实际终止回收的外部进程数量。
+	EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Duration, forceCount int) int
+
+	// Close 优雅关闭共享连接池中全部连接并终止受管子进程。
+	Close(ctx context.Context) error
 }
 
 // CloneSessionConfigOptions 返回配置项切片及其元素的深拷贝，避免跨协程共享可变 Protobuf 指针。

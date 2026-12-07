@@ -16,7 +16,10 @@ import (
 )
 
 // 编译期接口一致性断言。
-var _ contracts.MCPBridge = (*Server)(nil)
+var (
+	_ contracts.MCPBridge              = (*Server)(nil)
+	_ contracts.MCPBridgeTokenObserver = (*Server)(nil)
+)
 
 // ==============================
 // 网关配置选项与协议常量
@@ -121,13 +124,14 @@ func (s *Server) IssueSession(sessionID string) (contracts.MCPBridgeSpec, error)
 	}
 
 	return contracts.MCPBridgeSpec{
-		EndpointURL: endpoint,
-		Token:       issued.Token,
-		SessionID:   issued.SessionID,
-		ServerName:  s.serverName,
-		ShimCommand: s.shimCommand,
-		ShimArgs:    []string{"mcp-bridge", "--session", issued.SessionID},
-		ShimEnv:     shimEnv,
+		EndpointURL:      endpoint,
+		Token:            issued.Token,
+		SessionID:        issued.SessionID,
+		ServerName:       s.serverName,
+		ShimCommand:      s.shimCommand,
+		ShimArgs:         []string{"mcp-bridge", "--session", issued.SessionID},
+		ShimEnv:          shimEnv,
+		ObserveTokenSeen: s.HasSeenToken,
 	}, nil
 }
 
@@ -139,6 +143,12 @@ func (s *Server) RevokeSession(sessionID string) {
 // RevokeSessionIfMatch 仅当 sessionID 当前生效令牌与 token 匹配时执行吊销。
 func (s *Server) RevokeSessionIfMatch(sessionID, token string) bool {
 	return s.tokens.revokeIfMatch(sessionID, token)
+}
+
+// HasSeenToken 返回指定 token 是否已通过 Bearer 鉴权并成功处理过至少一次 HTTP POST JSON-RPC
+// 握手或调用（initialize / tools/list / tools/call）。令牌吊销或未回连时返回 false。
+func (s *Server) HasSeenToken(token string) bool {
+	return s.tokens.hasSeen(token)
 }
 
 // Authenticate 校验 Bearer Token 有效性，成功时返回唯一绑定的真实 sessionID 与 true。
@@ -277,7 +287,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodPost:
-		s.handleJSONRPCPost(w, r, sessionID)
+		s.handleJSONRPCPost(w, r, sessionID, token)
 	default:
 		w.Header().Set("Allow", "GET, POST, DELETE")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -318,7 +328,7 @@ func (s *Server) handleSSEStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleJSONRPCPost(w http.ResponseWriter, r *http.Request, sessionID string) {
+func (s *Server) handleJSONRPCPost(w http.ResponseWriter, r *http.Request, sessionID, token string) {
 	limited := io.LimitReader(r.Body, maxRPCRequestBytes+1)
 	rawBody, err := io.ReadAll(limited)
 	if err != nil {
@@ -361,7 +371,7 @@ func (s *Server) handleJSONRPCPost(w http.ResponseWriter, r *http.Request, sessi
 
 	switch req.Method {
 	case "initialize":
-		s.handleInitialize(w, req)
+		s.handleInitialize(w, req, token)
 	case "ping":
 		writeJSONRPC(w, http.StatusOK, jsonRPCResponse{
 			JSONRPC: "2.0",
@@ -369,9 +379,9 @@ func (s *Server) handleJSONRPCPost(w http.ResponseWriter, r *http.Request, sessi
 			Result:  map[string]any{},
 		})
 	case "tools/list":
-		s.handleToolsList(w, r.Context(), req, sessionID)
+		s.handleToolsList(w, r.Context(), req, sessionID, token)
 	case "tools/call":
-		s.handleToolsCall(w, r.Context(), req, sessionID)
+		s.handleToolsCall(w, r.Context(), req, sessionID, token)
 	default:
 		writeJSONRPC(w, http.StatusOK, jsonRPCResponse{
 			JSONRPC: "2.0",
@@ -381,12 +391,19 @@ func (s *Server) handleJSONRPCPost(w http.ResponseWriter, r *http.Request, sessi
 	}
 }
 
-func (s *Server) handleInitialize(w http.ResponseWriter, req jsonRPCRequest) {
+func (s *Server) handleInitialize(w http.ResponseWriter, req jsonRPCRequest, token string) {
 	var params struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
-	if len(req.Params) > 0 {
-		_ = json.Unmarshal(req.Params, &params)
+	if trimmed := strings.TrimSpace(string(req.Params)); trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			writeJSONRPC(w, http.StatusOK, jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &jsonRPCError{Code: rpcErrInvalidParams, Message: "invalid initialize params"},
+			})
+			return
+		}
 	}
 
 	protocolVersion := defaultProtocolVersion
@@ -394,6 +411,8 @@ func (s *Server) handleInitialize(w http.ResponseWriter, req jsonRPCRequest) {
 	case "2024-11-05", "2025-03-26", "2025-06-18":
 		protocolVersion = strings.TrimSpace(params.ProtocolVersion)
 	}
+
+	s.tokens.markSeen(token)
 
 	result := map[string]any{
 		"protocolVersion": protocolVersion,
@@ -420,7 +439,7 @@ type mcpToolWireItem struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-func (s *Server) handleToolsList(w http.ResponseWriter, ctx context.Context, req jsonRPCRequest, sessionID string) {
+func (s *Server) handleToolsList(w http.ResponseWriter, ctx context.Context, req jsonRPCRequest, sessionID, token string) {
 	tools, err := s.filteredToolsForSession(ctx, sessionID)
 	if err != nil {
 		writeJSONRPC(w, http.StatusOK, jsonRPCResponse{
@@ -430,6 +449,8 @@ func (s *Server) handleToolsList(w http.ResponseWriter, ctx context.Context, req
 		})
 		return
 	}
+
+	s.tokens.markSeen(token)
 
 	wire := make([]mcpToolWireItem, 0, len(tools))
 	for _, t := range tools {
@@ -453,7 +474,7 @@ func (s *Server) handleToolsList(w http.ResponseWriter, ctx context.Context, req
 	})
 }
 
-func (s *Server) handleToolsCall(w http.ResponseWriter, ctx context.Context, req jsonRPCRequest, sessionID string) {
+func (s *Server) handleToolsCall(w http.ResponseWriter, ctx context.Context, req jsonRPCRequest, sessionID, token string) {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments,omitempty"`
@@ -495,6 +516,8 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, ctx context.Context, req
 		})
 		return
 	}
+
+	s.tokens.markSeen(token)
 
 	argsJSON := "{}"
 	if trimmed := strings.TrimSpace(string(params.Arguments)); trimmed != "" && trimmed != "null" {

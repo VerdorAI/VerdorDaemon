@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -30,11 +31,36 @@ import (
 // `agy --input-format stream-json --output-format stream-json -p=`，转发 `--mode`、`--model`、
 // `--effort`、`--sandbox`、`--agent`、`--add-dir` 与 `--conversation <external_session_id>`，
 // 并使用无 64 KiB 截断限制的 `bufio.Reader.ReadBytes('\n')` 持续读取 NDJSON 事件流。
-type AntigravityDriver struct{}
+type AntigravityDriver struct {
+	poolOnce sync.Once   // 懒初始化实例级连接池，确保并发测试零串扰
+	pool     *acpMuxPool // 实例级按隔离指纹桶复用的 Antigravity ACP 共享连接池
+}
 
 // NewAntigravityDriver 创建 Antigravity（`agy`）执行引擎驱动实例。
 func NewAntigravityDriver() *AntigravityDriver {
 	return &AntigravityDriver{}
+}
+
+// InvalidatePool 标记当前驱动连接池内所有存量连接为 draining，停止接纳新会话并回收当下已空置的连接，
+// 不强杀正在运行中的活跃逻辑会话。
+func (d *AntigravityDriver) InvalidatePool() {
+	d.muxPool().InvalidateAll()
+}
+
+// ClosePool 优雅关闭当前驱动连接池中的全部连接并终止受管外部子进程。
+func (d *AntigravityDriver) ClosePool(ctx context.Context) error {
+	return d.muxPool().Close(ctx)
+}
+
+// LivePooledProcessCount 返回当前驱动共享连接池中存活的外部 OS 进程总数。
+func (d *AntigravityDriver) LivePooledProcessCount() int {
+	return d.muxPool().LiveProcessCount()
+}
+
+// EvictIdlePooledProcesses 按空置超时与可选强制配额回收当前驱动共享连接池中的空桶进程，
+// 返回本次实际终止回收的外部进程数量。
+func (d *AntigravityDriver) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Duration, forceCount int) int {
+	return d.muxPool().EvictIdle(ctx, idleTTL, forceCount)
 }
 
 // Kind 返回 [corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY]。
@@ -122,7 +148,7 @@ func (d *AntigravityDriver) Open(
 		return openAntigravityStreamJSON(ctx, binPath, opts, cfg, deps)
 	}
 
-	return openAntigravityACP(ctx, binPath, opts, cfg, deps)
+	return d.openAntigravityACP(ctx, binPath, opts, cfg, deps)
 }
 
 // ==============================
@@ -137,15 +163,43 @@ const (
 	defaultStreamJSONInterruptLag = 2 * time.Second // stream-json 发送中断信号后强制中止会话的宽限时长
 )
 
-var _ harness.Driver = (*AntigravityDriver)(nil)
+var (
+	_ harness.Driver                  = (*AntigravityDriver)(nil)
+	_ harness.PoolInvalidatableDriver = (*AntigravityDriver)(nil)
+	_ harness.PoolStatsDriver         = (*AntigravityDriver)(nil)
+)
 
-func openAntigravityACP(
+func (d *AntigravityDriver) muxPool() *acpMuxPool {
+	d.poolOnce.Do(func() {
+		d.pool = newACPMuxPool()
+	})
+	return d.pool
+}
+
+func (d *AntigravityDriver) openAntigravityACP(
 	ctx context.Context,
 	binPath string,
 	opts contracts.OpenSessionOptions,
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (contracts.HarnessSession, error) {
+	plan, err := prepareAntigravityACPLaunchPlan(ctx, binPath, opts, cfg, deps)
+	if err != nil {
+		return nil, err
+	}
+	if plan.forceDedicated {
+		return OpenACPSession(ctx, plan.dedicatedCfg, deps)
+	}
+	return d.muxPool().AcquireSession(ctx, plan.acquireReq)
+}
+
+func prepareAntigravityACPLaunchPlan(
+	ctx context.Context,
+	binPath string,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+) (*acpDriverLaunchPlan, error) {
 	isoProbe := ProbeAntigravityIsolation(ctx, binPath)
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
 	isoBuilder := NewIsolationProfileBuilderFromConfig(deps.Config)
@@ -160,42 +214,61 @@ func openAntigravityACP(
 	}
 
 	// 仅传递经 `agy acp --help` 验证支持的标志：
-	// --stdio、--include-default-customizations=false、--gemini-dir、--sandbox、--agent、--add-dir（可重复）、
+	// --stdio、--include-default-customizations=false、--gemini-dir、--sandbox、--agent、--add-dir（仅 1:1 独占模式）、
 	// --dangerously-skip-permissions、--log-file。
-	// --mode、--model 与 --effort 不是 `agy acp` 的 CLI 标志，需写入 ACPLaunchConfig 交由 OpenACPSession 经 RPC 下发。
-	args := []string{"acp", "--stdio"}
+	// --mode、--model 与 --effort 不是 `agy acp` 的 CLI 标志，需写入 ACPLaunchConfig 经 RPC 下发。
+	baseArgs := []string{"acp", "--stdio"}
 	if len(isoProfile.ExtraACPArgs) > 0 {
-		args = append(args, isoProfile.ExtraACPArgs...)
+		baseArgs = append(baseArgs, isoProfile.ExtraACPArgs...)
 	}
 
-	if isTruthyOption(firstNonEmpty(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox"))) {
-		args = append(args, "--sandbox")
+	sandbox := isTruthyOption(firstNonEmpty(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox")))
+	if sandbox {
+		baseArgs = append(baseArgs, "--sandbox")
 	}
-	if agent := firstNonEmpty(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent")); agent != "" {
-		args = append(args, "--agent", agent)
-	}
-	addDirs := mergeAllowedDirs(
-		parseListOption(firstNonEmpty(
-			optionValue(opts.HarnessOptions, "add_dir"),
-			optionValue(opts.HarnessOptions, "add_dirs"),
-			configOption(cfg, "add_dir"),
-			configOption(cfg, "add_dirs"),
-		)),
-		opts.SandboxAllowedPaths,
-	)
-	for _, dir := range addDirs {
-		args = append(args, "--add-dir", dir)
+	agent := firstNonEmpty(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
+	if agent != "" {
+		baseArgs = append(baseArgs, "--agent", agent)
 	}
 	skipPermissions := shouldSkipPermissions(cfg, opts.HarnessOptions)
 	if skipPermissions {
-		args = append(args, "--dangerously-skip-permissions")
+		baseArgs = append(baseArgs, "--dangerously-skip-permissions")
 	}
-	if logFile := firstNonEmpty(optionValue(opts.HarnessOptions, "log_file"), configOption(cfg, "log_file")); logFile != "" {
-		args = append(args, "--log-file", logFile)
+
+	explicitAddDirs := parseListOption(firstNonEmpty(
+		optionValue(opts.HarnessOptions, "add_dir"),
+		optionValue(opts.HarnessOptions, "add_dirs"),
+		configOption(cfg, "add_dir"),
+		configOption(cfg, "add_dirs"),
+	))
+	addDirs := mergeAllowedDirs(explicitAddDirs, opts.SandboxAllowedPaths)
+
+	logFile := firstNonEmpty(optionValue(opts.HarnessOptions, "log_file"), configOption(cfg, "log_file"))
+	extraArgs := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "extra_args"), configOption(cfg, "extra_args")))
+
+	// 共享池候选参数严禁携带进程级 --add-dir（防止跨会话 OS 层目录穿透），仅通过会话级 AdditionalDirectories 下发。
+	pooledArgs := append([]string(nil), baseArgs...)
+	if cleanedExtra := stripSessionSpecificArgs(extraArgs); len(cleanedExtra) > 0 {
+		pooledArgs = append(pooledArgs, cleanedExtra...)
 	}
-	if extra := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "extra_args"), configOption(cfg, "extra_args"))); len(extra) > 0 {
-		args = append(args, extra...)
+
+	// 1:1 独占模式或门禁回退时保留原生进程级 --add-dir、--log-file 与原始 extraArgs。
+	dedicatedArgs := append([]string(nil), baseArgs...)
+	for _, dir := range addDirs {
+		dedicatedArgs = append(dedicatedArgs, "--add-dir", dir)
 	}
+	if logFile != "" {
+		dedicatedArgs = append(dedicatedArgs, "--log-file", logFile)
+	}
+	if len(extraArgs) > 0 {
+		dedicatedArgs = append(dedicatedArgs, extraArgs...)
+	}
+
+	poolCfg := resolveHarnessPoolConfig(ctx, deps)
+	forceDedicated := !poolCfg.ACPMultiplexingEnabled ||
+		hasProcessPerSessionFlag(extraArgs, cfg, opts.HarnessOptions) ||
+		len(explicitAddDirs) > 0 ||
+		hasCLIAddDirFlag(extraArgs)
 
 	rawMode := firstNonEmpty(
 		optionValue(opts.HarnessOptions, "mode"),
@@ -206,13 +279,14 @@ func openAntigravityACP(
 	mode := mapAgyMode(rawMode)
 	model := firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
 	effort := firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
+	env := buildProcessEnv(cfg, opts.HarnessOptions)
 
-	launchCfg := ACPLaunchConfig{
+	baseLaunchCfg := ACPLaunchConfig{
 		Kind:                   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
 		Command:                binPath,
-		Args:                   args,
-		Env:                    buildProcessEnv(cfg, opts.HarnessOptions),
+		Env:                    env,
 		SessionID:              opts.SessionID,
+		ProjectID:              opts.ProjectID,
 		WorkspaceRoot:          opts.WorkspaceRoot,
 		EffectiveCWD:           opts.EffectiveCWD,
 		ExternalSessionID:      opts.ExternalSessionID,
@@ -221,6 +295,7 @@ func openAntigravityACP(
 		Mode:                   mode,
 		Model:                  model,
 		Effort:                 effort,
+		StaticAdditionalDirs:   explicitAddDirs,
 		AdditionalDirs:         addDirs,
 		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
 		SystemPrompt:           composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
@@ -229,7 +304,36 @@ func openAntigravityACP(
 		AutoApprovePermissions: skipPermissions,
 		RestartOnModeSwitch:    true,
 	}
-	return OpenACPSession(ctx, launchCfg, deps)
+
+	pooledCfg := baseLaunchCfg
+	pooledCfg.Args = pooledArgs
+
+	dedicatedCfg := baseLaunchCfg
+	dedicatedCfg.Args = dedicatedArgs
+
+	key := buildACPBucketKey(acpBucketKeyInput{
+		Kind:          corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		BinaryPath:    binPath,
+		IsolationMode: isoProfile.Mode,
+		ProfileDir:    isoProfile.ProfileDir,
+		AutoApprove:   skipPermissions,
+		Sandbox:       sandbox,
+		Agent:         agent,
+		Args:          pooledArgs,
+		Env:           env,
+	})
+
+	return &acpDriverLaunchPlan{
+		forceDedicated: forceDedicated,
+		dedicatedCfg:   dedicatedCfg,
+		acquireReq: acpPoolAcquireRequest{
+			Key:                   key,
+			LaunchCfg:             pooledCfg,
+			DedicatedLaunchCfg:    dedicatedCfg,
+			MaxSessionsPerProcess: poolCfg.MaxSessionsPerACPProcess,
+			Deps:                  deps,
+		},
+	}, nil
 }
 
 func openAntigravityStreamJSON(
