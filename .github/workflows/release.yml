@@ -8,12 +8,22 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "SemVer version without leading v (e.g. 0.2.0)"
+        description: "SemVer version without leading v (e.g. 0.3.0)"
         required: true
         type: string
+      push_docker:
+        description: "Build & push multi-arch container image to GHCR and Docker Hub"
+        required: false
+        default: true
+        type: boolean
+      update_latest:
+        description: "Update :latest tag for stable releases"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-verdor-daemon-${{ github.ref_name }}-${{ inputs.version }}
@@ -22,9 +32,13 @@ concurrency:
 jobs:
   resolve-metadata:
     runs-on: self-hosted
+    permissions: {}
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      update_latest: ${{ steps.meta.outputs.update_latest }}
+      push_docker: ${{ steps.meta.outputs.push_docker }}
     steps:
       - name: Resolve release metadata
         id: meta
@@ -32,6 +46,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_PUSH_DOCKER: ${{ github.event.inputs.push_docker }}
+          INPUT_UPDATE_LATEST: ${{ github.event.inputs.update_latest }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -57,12 +73,39 @@ jobs:
           fi
           validate_safe_ref "resolved version" "${VER}"
           validate_safe_ref "resolved tag" "${TAG}"
+
+          IS_PRERELEASE="false"
+          if [[ "${VER}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            PUSH_DOCKER="${INPUT_PUSH_DOCKER:-true}"
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              UPDATE_LATEST="false"
+            else
+              UPDATE_LATEST="${INPUT_UPDATE_LATEST:-true}"
+            fi
+          else
+            PUSH_DOCKER="true"
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              UPDATE_LATEST="false"
+            else
+              UPDATE_LATEST="true"
+            fi
+          fi
+
           printf 'version=%s\n' "${VER}" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "${TAG}" >> "$GITHUB_OUTPUT"
+          printf 'is_prerelease=%s\n' "${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          printf 'update_latest=%s\n' "${UPDATE_LATEST}" >> "$GITHUB_OUTPUT"
+          printf 'push_docker=%s\n' "${PUSH_DOCKER}" >> "$GITHUB_OUTPUT"
 
   build-matrix:
     needs: [resolve-metadata]
     runs-on: self-hosted
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -192,6 +235,8 @@ jobs:
   publish:
     needs: [resolve-metadata, build-matrix]
     runs-on: self-hosted
+    permissions:
+      contents: write
     steps:
       - name: Checkout full history for Kataribe
         uses: actions/checkout@v4
@@ -258,3 +303,235 @@ jobs:
           draft: 'false'
           files: collected/*
           github_token: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-docker:
+    needs: [resolve-metadata, build-matrix]
+    if: needs.resolve-metadata.outputs.push_docker == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout VerdorDaemon
+        uses: actions/checkout@v4
+
+      - name: Ensure no local replace remains in go.mod
+        shell: bash
+        run: |
+          if grep -qE '=>[[:space:]]+(\.\.?/|/)' go.mod; then
+            echo "::error::Remove local replace in go.mod before building Docker images." >&2
+            exit 1
+          fi
+
+      - name: Detect target container registries
+        id: detect
+        shell: bash
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DH_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          DH_IMAGE: ${{ vars.DOCKERHUB_IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          DH_USER="$(printf '%s' "${DH_USER}" | tr -d '\r\n' | xargs || true)"
+          DH_TOKEN="$(printf '%s' "${DH_TOKEN}" | tr -d '\r\n' || true)"
+          DH_NAMESPACE="$(printf '%s' "${DH_NAMESPACE}" | tr -d '\r\n' | xargs || true)"
+          DH_IMAGE="$(printf '%s' "${DH_IMAGE}" | tr -d '\r\n' | xargs || true)"
+          if [ -z "${DH_IMAGE}" ]; then
+            DH_IMAGE="verdor-daemon"
+          fi
+
+          if { [ -n "${DH_USER}" ] && [ -z "${DH_TOKEN}" ]; } || { [ -z "${DH_USER}" ] && [ -n "${DH_TOKEN}" ]; }; then
+            echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN must both be set or both empty." >&2
+            exit 1
+          fi
+
+          DH_ENABLED="false"
+          DH_REPO=""
+          if [ -n "${DH_USER}" ] && [ -n "${DH_TOKEN}" ]; then
+            NS="${DH_NAMESPACE:-${DH_USER}}"
+            if [[ ! "${NS}" =~ ^[a-z0-9]+$ ]]; then
+              echo "::error::Docker Hub namespace '${NS}' must match ^[a-z0-9]+$ (lowercase letters and digits only)." >&2
+              exit 1
+            fi
+            if [[ ! "${DH_IMAGE}" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+              echo "::error::Invalid DOCKERHUB_IMAGE_NAME '${DH_IMAGE}'." >&2
+              exit 1
+            fi
+            DH_ENABLED="true"
+            DH_REPO="${NS}/${DH_IMAGE}"
+          else
+            echo "::warning::DOCKERHUB_USERNAME / DOCKERHUB_TOKEN are not configured; pushing to GHCR only." >&2
+            {
+              echo "### Docker Hub 未推送提醒"
+              echo "- 未配置 \`DOCKERHUB_USERNAME\` / \`DOCKERHUB_TOKEN\`，本次仅推送至 \`ghcr.io/verdorai/verdor-daemon\`。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          printf 'dockerhub_enabled=%s\n' "${DH_ENABLED}" >> "$GITHUB_OUTPUT"
+          printf 'dockerhub_repo=%s\n' "${DH_REPO}" >> "$GITHUB_OUTPUT"
+          {
+            echo "images<<__VERDOR_IMAGES__"
+            echo "ghcr.io/verdorai/verdor-daemon"
+            if [ "${DH_ENABLED}" = "true" ]; then
+              echo "docker.io/${DH_REPO}"
+            fi
+            echo "__VERDOR_IMAGES__"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.detect.outputs.dockerhub_enabled == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Local linux/amd64 smoke build before push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: verdor-daemon:release-smoke
+          cache-from: type=gha,scope=verdor-daemon-docker
+          build-args: |
+            VERSION=${{ needs.resolve-metadata.outputs.version }}
+            PUBKEY=${{ secrets.VERDOR_RELEASE_ED25519_PUBKEY_B64 }}
+
+      - name: Run hardened container smoke test
+        shell: bash
+        env:
+          VER: ${{ needs.resolve-metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+          UID_OUT="$(docker run --rm --entrypoint id verdor-daemon:release-smoke -u)"
+          if [ "${UID_OUT}" != "10001" ]; then
+            echo "::error::Expected UID 10001, got ${UID_OUT}" >&2
+            exit 1
+          fi
+          VER_OUT="$(docker run --rm verdor-daemon:release-smoke version)"
+          if ! echo "${VER_OUT}" | grep -qF "${VER}"; then
+            echo "::error::Version output '${VER_OUT}' missing '${VER}'" >&2
+            exit 1
+          fi
+          docker run --rm --entrypoint git verdor-daemon:release-smoke --version
+          docker run --rm --entrypoint ps verdor-daemon:release-smoke -p 1 -o lstart= >/dev/null
+
+          VOL_NAME="verdor-daemon-rel-smoke-${GITHUB_RUN_ID}"
+          CID=""
+          cleanup() {
+            if [ -n "${CID}" ]; then
+              docker rm -f "${CID}" >/dev/null 2>&1 || true
+            fi
+            docker volume rm -f "${VOL_NAME}" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker volume create "${VOL_NAME}" >/dev/null
+          CID="$(docker run -d \
+            --hostname verdor-daemon \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            -v "${VOL_NAME}:/home/verdor/.verdor" \
+            verdor-daemon:release-smoke daemon --foreground)"
+
+          for _ in $(seq 1 20); do
+            STATUS_JSON="$(docker exec "${CID}" verdor ctl status --json 2>/dev/null || true)"
+            if echo "${STATUS_JSON}" | grep -qE '"running":[[:space:]]*true'; then
+              echo "Release smoke test passed for VerdorDaemon ${VER}: ${STATUS_JSON}"
+              docker exec "${CID}" verdor identity --json | grep -q '"daemon_id"'
+              exit 0
+            fi
+            sleep 0.5
+          done
+          docker logs "${CID}" >&2 || true
+          echo "::error::VerdorDaemon release smoke ctl status check failed" >&2
+          exit 1
+
+      - name: Generate Docker metadata (tags and OCI labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.detect.outputs.images }}
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}},value=v${{ needs.resolve-metadata.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ needs.resolve-metadata.outputs.version }},enable=${{ needs.resolve-metadata.outputs.is_prerelease != 'true' }}
+            type=raw,value=latest,enable=${{ needs.resolve-metadata.outputs.is_prerelease != 'true' && needs.resolve-metadata.outputs.update_latest == 'true' }}
+          labels: |
+            org.opencontainers.image.title=VerdorDaemon
+            org.opencontainers.image.description=Autonomous multi-harness agent daemon for Verdor (幽篁)
+            org.opencontainers.image.url=https://verdor.dev
+            org.opencontainers.image.source=https://github.com/VerdorAI/VerdorDaemon
+            org.opencontainers.image.documentation=https://github.com/VerdorAI/VerdorDaemon#readme
+            org.opencontainers.image.vendor=VerdorAI
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ needs.resolve-metadata.outputs.version }}
+
+      - name: Build and push multi-arch images (GHCR & Docker Hub)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=verdor-daemon-docker
+          cache-to: type=gha,scope=verdor-daemon-docker,mode=max
+          provenance: mode=min
+          sbom: true
+          build-args: |
+            VERSION=${{ needs.resolve-metadata.outputs.version }}
+            PUBKEY=${{ secrets.VERDOR_RELEASE_ED25519_PUBKEY_B64 }}
+
+      - name: Inspect published image manifests
+        shell: bash
+        env:
+          VER: ${{ needs.resolve-metadata.outputs.version }}
+          DH_ENABLED: ${{ steps.detect.outputs.dockerhub_enabled }}
+          DH_REPO: ${{ steps.detect.outputs.dockerhub_repo }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### VerdorDaemon 多架构镜像发布摘要 (\`${VER}\`)"
+            echo ""
+            echo "**GHCR**: \`ghcr.io/verdorai/verdor-daemon:${VER}\`"
+            echo '```text'
+            docker buildx imagetools inspect "ghcr.io/verdorai/verdor-daemon:${VER}"
+            echo '```'
+            if [ "${DH_ENABLED}" = "true" ]; then
+              echo ""
+              echo "**Docker Hub**: \`docker.io/${DH_REPO}:${VER}\`"
+              echo '```text'
+              docker buildx imagetools inspect "docker.io/${DH_REPO}:${VER}"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sync Docker Hub repository description
+        if: steps.detect.outputs.dockerhub_enabled == 'true' && needs.resolve-metadata.outputs.is_prerelease != 'true'
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ steps.detect.outputs.dockerhub_repo }}
+          short-description: Autonomous multi-harness agent daemon for Verdor (幽篁)
+          readme-filepath: ./deploy/dockerhub-README.md

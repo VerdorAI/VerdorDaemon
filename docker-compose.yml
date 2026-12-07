@@ -1,0 +1,49 @@
+# VerdorDaemon 容器化部署编排文件（默认拉取官方多架构镜像）
+#
+# 1. 快速启动（推荐使用 Docker Named Volume，自动继承 10001:10001 与 0700 权限）：
+#      docker compose up -d
+#
+# 2. 查看节点身份与 8 位短指纹（XXXX-XXXX）：
+#      docker exec verdor-daemon verdor identity
+#
+# 3. 推荐连入方式：
+#    - Hub Relay 出站穿透（零端口暴露）：在持久化卷 ~/.verdor/daemon/settings.json 与 auth.json
+#      配置 hub.endpoint 与 vhub_ 令牌后重启即可由 VerdorHub 远控接入；
+#    - Direct TLS TCP 模式：在 settings.json 开启 direct.enabled=true 后按需取消下方 ports 注释；
+#    - 同机 UDS 模式：将宿主机私有目录（须 0700 且 UID 10001）挂载至 /home/verdor/.verdor。
+#
+# 4. 切换 Docker Hub 源或本地源码构建：
+#      VERDOR_DAEMON_IMAGE=docker.io/<namespace>/verdor-daemon:latest docker compose up -d
+#      docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+
+services:
+  verdor-daemon:
+    image: ${VERDOR_DAEMON_IMAGE:-ghcr.io/verdorai/verdor-daemon:latest}
+    container_name: verdor-daemon
+    # 重要：Alpine 容器无 /etc/machine-id，Daemon 会回退读取 hostname 计算 hostHash；
+    # 固定 hostname 可确保重建容器后 identity.json 与 hosts/<hosthash>/ 路径稳定不变。
+    hostname: ${VERDOR_DAEMON_HOSTNAME:-verdor-daemon}
+    restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # 若需启用 Direct TLS TCP 直连，请按需映射并放通实际监听端口：
+    # ports:
+    #   - "${VERDOR_DAEMON_DIRECT_BIND:-127.0.0.1:9443}:9443"
+    environment:
+      HOME: /home/verdor
+      SHELL: /bin/sh
+    volumes:
+      - verdor_daemon_home:/home/verdor/.verdor
+      - ${VERDOR_WORKSPACE_DIR:-./workspace}:/workspace
+    healthcheck:
+      test: ["CMD-SHELL", "verdor ctl status --json | grep -q '\"running\":[[:space:]]*true'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  verdor_daemon_home:

@@ -1,0 +1,12 @@
+# 本地源码构建覆盖文件：
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+
+services:
+  verdor-daemon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${VERDOR_DAEMON_VERSION:-0.3.0-dev}
+        PUBKEY: ${VERDOR_RELEASE_ED25519_PUBKEY_B64:-}
+    image: ${VERDOR_DAEMON_IMAGE:-verdor-daemon:local}
