@@ -49,6 +49,10 @@ jobs:
       - name: Vet, pure-Go build, and test
         env:
           CGO_ENABLED: "0"
+          GIT_AUTHOR_NAME: "Verdor CI"
+          GIT_AUTHOR_EMAIL: "ci@verdor.dev"
+          GIT_COMMITTER_NAME: "Verdor CI"
+          GIT_COMMITTER_EMAIL: "ci@verdor.dev"
         run: |
           go vet ./...
           go doc ./internal/updater
