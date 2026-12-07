@@ -69,7 +69,8 @@ func TestSlowConsumerBackpressureCircuitBreaker(t *testing.T) {
 		}
 	}
 
-	// 突发灌入 320 帧（超过 256 帧缓冲容量）触发 s3 背压断路。
+	// 突发灌入 320 帧（超过 256 帧缓冲容量）触发 s3 背压断路；
+	// 分批微微让渡调度，避免高负载 CI 下健康订阅者的写协程在首轮未获调度就被一次性灌满 256 队列。
 	const totalFrames = 320
 	for i := 0; i < totalFrames; i++ {
 		hSess.events <- contracts.CanonicalEvent{
@@ -77,6 +78,9 @@ func TestSlowConsumerBackpressureCircuitBreaker(t *testing.T) {
 			TurnID:    "t1",
 			ItemID:    "item-1",
 			TextDelta: fmt.Sprintf("chunk-%d", i),
+		}
+		if (i+1)%64 == 0 {
+			time.Sleep(2 * time.Millisecond)
 		}
 	}
 

@@ -247,6 +247,7 @@ jobs:
       - name: Download all platform binaries
         uses: actions/download-artifact@v4
         with:
+          pattern: daemon-*
           path: collected
           merge-multiple: true
 
