@@ -125,6 +125,7 @@ type Runtime struct {
 	mcpToolAdapter  *daemon.DaemonMCPToolAdapter // 面向 MCPBridge 暴露 request_project_mount 与插件工具的适配器
 	corePool        *daemon.DaemonCorePool       // 多会话 Actor 池核心调度器
 	pluginBroker    *plugin.Broker               // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
+	hubCtrl         *hubRelayController          // 可热重载的 VerdorHub 中继插件生命周期控制器
 
 	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
 	directAddr string        // Direct TLS TCP 成功监听后的实际地址
@@ -473,9 +474,13 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if !r.deps.DisableModelCatalogFetch {
 		modelCatalog.EnsureFreshAsync(ctx)
 	}
+	if r.hubCtrl == nil {
+		r.hubCtrl = newHubRelayController(r.deps.Config, r.deps.Ephemeral)
+	}
 	cfgServer := r.deps.ConfigServer
 	if cfgServer == nil {
-		handler := config.NewConfigServiceHandler(r.deps.Config, r.deps.Store)
+		handler := config.NewConfigServiceHandler(r.deps.Config, r.deps.Store).
+			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral)
 		if invalidator, ok := r.deps.Harnesses.(interface{ InvalidateKind(corev1.HarnessKind) }); ok {
 			handler.WithOnConfigMutated(func() {
 				invalidator.InvalidateKind(corev1.HarnessKind_HARNESS_KIND_BAMBOO)
@@ -568,6 +573,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		Plugin:     pluginServer,
 		Project:    projServer,
 	}
+	r.hubCtrl.SetServices(svcs)
 
 	// 3. 装配 bamboo-base/application/v2 生命周期插件图。
 	baseApp, err := r.assembleBaseApp(svcs, sockPath, settings, authCfg, paths.EndpointFile)

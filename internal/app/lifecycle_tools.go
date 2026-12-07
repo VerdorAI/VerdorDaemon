@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -91,31 +90,16 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 		publisherRequires = append(publisherRequires, transport.PluginKeyDirectTLS)
 	}
 
-	// VerdorHub 零知识中继接入：仅在非 --ephemeral 且已配置端点与节点凭据时启用；
-	// 严禁加入 publisherRequires，确保 Hub 不可达时绝不阻塞本机 endpoint.json 发布与 Ready()。
-	if !r.deps.Ephemeral &&
-		settings != nil && settings.Hub != nil && strings.TrimSpace(settings.Hub.Endpoint) != "" &&
-		authCfg != nil && authCfg.Relay != nil && strings.TrimSpace(authCfg.Relay.NodeCredential) != "" {
-		hubInfo, hubFactory := transport.NewHubRelayPlugin(transport.HubRelayPluginConfig{
-			Key:      transport.PluginKeyHubRelay,
-			Endpoint: strings.TrimSpace(settings.Hub.Endpoint),
-			IdentityProvider: func(c context.Context) (*contracts.HostIdentity, error) {
-				return r.deps.Config.Identity(c)
-			},
-			TokenProvider: func(c context.Context) (string, error) {
-				ac, acErr := r.deps.Config.Auth(c)
-				if acErr != nil {
-					return "", acErr
-				}
-				if ac == nil || ac.Relay == nil {
-					return "", nil
-				}
-				return ac.Relay.NodeCredential, nil
-			},
-			Services: svcs,
+	// VerdorHub 零知识中继接入：仅在非 --ephemeral 模式下挂接可热重载控制器；
+	// 严禁加入 publisherRequires，确保 Hub 不可达或未配置时绝不阻塞本机 endpoint.json 发布与 Ready()。
+	if !r.deps.Ephemeral && r.hubCtrl != nil {
+		if err := baseApp.RegisterTool(application.PluginInfo{
+			Key:      pluginKeyHubRelayCtrl,
+			Name:     "VerdorHubRelayController",
 			Requires: []ctxkey.Key{pluginKeyRuntimeCore},
-		})
-		if err := baseApp.RegisterWorker(hubInfo, hubFactory); err != nil {
+		}, func() application.Plugin {
+			return &hubRelayLifecycleTool{ctrl: r.hubCtrl}
+		}); err != nil {
 			return nil, err
 		}
 	}

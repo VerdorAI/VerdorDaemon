@@ -22,6 +22,8 @@ service ConfigService {
   rpc DeleteModelProvider(DeleteModelProviderRequest) returns (DeleteModelProviderResponse);
   rpc FetchProviderModels(FetchProviderModelsRequest) returns (FetchProviderModelsResponse);
   rpc ListProviderPresets(ListProviderPresetsRequest) returns (ListProviderPresetsResponse);
+  rpc SetHubRelayConfig(SetHubRelayConfigRequest) returns (SetHubRelayConfigResponse);
+  rpc GetHubRelayStatus(GetHubRelayStatusRequest) returns (GetHubRelayStatusResponse);
 }
 
 message ModelCostConfig {
@@ -314,4 +316,24 @@ message GetDiagnosticsResponse {
   string instruction_path = 6;
   string instruction_error = 7;
   repeated DiagnosticCheck checks = 8;
+}
+
+message SetHubRelayConfigRequest {
+  string hub_endpoint = 1;
+  string relay_token = 2;
+  bool clear = 3;
+}
+
+message SetHubRelayConfigResponse {
+  GetHubRelayStatusResponse status = 1;
+}
+
+message GetHubRelayStatusRequest {}
+
+message GetHubRelayStatusResponse {
+  bool configured = 1;
+  string hub_endpoint = 2;
+  string state = 3;
+  string last_reason = 4;
+  string token_prefix = 5;
 }

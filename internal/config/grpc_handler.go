@@ -22,17 +22,34 @@ import (
 // 测试函数应探测 provider 与可选 modelID 在使用 auth 凭据时的可达性，并返回人类可读的探测结果消息。
 type ProviderConnectionTester func(ctx context.Context, provider contracts.ModelProviderConfig, auth *contracts.ModelProviderAuthConfig, modelID string) (string, error)
 
+// HubRelayRuntimeHook 定义配置层与运行时热重载 VerdorHub 连接器的桥接契约。
+type HubRelayRuntimeHook interface {
+	// ReloadHubRelay 在 settings.json / auth.json 变更后动态启停或重连 HubConnector。
+	ReloadHubRelay(ctx context.Context) error
+	// HubRelayState 返回当前运行时 HubConnector 的活跃连接状态与最近原因描述。
+	HubRelayState() (state, lastReason string)
+}
+
 // ConfigServiceHandler 实现 verdor.core.v1.ConfigServiceServer gRPC 服务端接口，
 // 将配置查询、局部修改、凭据写入、模型列表拉取、连通性探测与诊断映射到底层 [contracts.ConfigManager]。
 type ConfigServiceHandler struct {
 	corev1.UnimplementedConfigServiceServer // 嵌入 gRPC 未实现桩以保持向前协议兼容
 
-	manager         contracts.ConfigManager  // 负责配置读写、锁定与诊断的底层管理器
-	store           contracts.Store          // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
-	tester          ProviderConnectionTester // 模型提供商连通性探测回调，默认走协议感知真实鉴权探测
-	modelCatalog           *modelcatalog.Catalog        // 可选 models.dev 模型元信息目录缓存
-	onConfigMutated        func()                       // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
-	onHarnessConfigMutated func(corev1.HarnessKind)     // 可选引擎配置写后钩子（精准通知 Registry 失效指定引擎缓存与旧连接桶）
+	manager                contracts.ConfigManager    // 负责配置读写、锁定与诊断的底层管理器
+	store                  contracts.Store            // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
+	tester                 ProviderConnectionTester   // 模型提供商连通性探测回调，默认走协议感知真实鉴权探测
+	modelCatalog           *modelcatalog.Catalog      // 可选 models.dev 模型元信息目录缓存
+	ephemeral              bool                       // 是否运行在 --ephemeral 临时边车模式（禁止绑定持久化中继）
+	hubHook                HubRelayRuntimeHook        // 可选运行时 HubConnector 热重载与状态查询桥接
+	onConfigMutated        func()                     // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
+	onHarnessConfigMutated func(corev1.HarnessKind)   // 可选引擎配置写后钩子（精准通知 Registry 失效指定引擎缓存与旧连接桶）
+}
+
+// WithHubRelayHook 挂载运行时 VerdorHub 连接器热重载与状态查询接口。
+func (h *ConfigServiceHandler) WithHubRelayHook(hook HubRelayRuntimeHook, ephemeral bool) *ConfigServiceHandler {
+	h.hubHook = hook
+	h.ephemeral = ephemeral
+	return h
 }
 
 // NewConfigServiceHandler 创建由 manager 与可选 store 驱动的 [ConfigServiceHandler] 实例。
@@ -671,4 +688,86 @@ func mapConfigError(err error) error {
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
+}
+
+// SetHubRelayConfig 写入或清空 VerdorHub 中继端点与长期 vhub_ 节点凭据，并即时热启/重载/停止 HubConnector。
+func (h *ConfigServiceHandler) SetHubRelayConfig(ctx context.Context, req *corev1.SetHubRelayConfigRequest) (*corev1.SetHubRelayConfigResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is nil")
+	}
+	if h.ephemeral {
+		return nil, status.Error(codes.FailedPrecondition, "ephemeral daemon cannot bind persistent VerdorHub relay")
+	}
+	configurator, ok := h.manager.(contracts.HubRelayConfigurator)
+	if !ok || configurator == nil {
+		return nil, status.Error(codes.Unimplemented, "hub relay configurator not supported")
+	}
+
+	if err := configurator.ConfigureHubRelay(ctx, req.GetHubEndpoint(), req.GetRelayToken(), req.GetClear()); err != nil {
+		return nil, mapConfigError(err)
+	}
+	h.notifyConfigMutated()
+
+	if h.hubHook != nil {
+		if err := h.hubHook.ReloadHubRelay(ctx); err != nil {
+			return nil, status.Errorf(codes.Internal, "reload hub relay: %v", err)
+		}
+	}
+
+	st, err := h.GetHubRelayStatus(ctx, &corev1.GetHubRelayStatusRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return &corev1.SetHubRelayConfigResponse{Status: st}, nil
+}
+
+// GetHubRelayStatus 返回当前守护进程的 VerdorHub 接入摘要与脱敏凭据前缀（绝不泄露完整密钥）。
+func (h *ConfigServiceHandler) GetHubRelayStatus(ctx context.Context, _ *corev1.GetHubRelayStatusRequest) (*corev1.GetHubRelayStatusResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	settingsCfg, err := h.manager.Settings(ctx)
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	authCfg, err := h.manager.Auth(ctx)
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+
+	var endpoint string
+	if settingsCfg != nil && settingsCfg.Hub != nil {
+		endpoint = strings.TrimSpace(settingsCfg.Hub.Endpoint)
+	}
+	var tokenPrefix string
+	var hasCred bool
+	if authCfg != nil && authCfg.Relay != nil && strings.TrimSpace(authCfg.Relay.NodeCredential) != "" {
+		hasCred = true
+		tokenPrefix = FormatRelayTokenPrefix(authCfg.Relay.NodeCredential)
+	}
+	configured := endpoint != "" && hasCred
+
+	state := "stopped"
+	var lastReason string
+	if h.ephemeral {
+		lastReason = "ephemeral_mode"
+	} else if h.hubHook != nil {
+		state, lastReason = h.hubHook.HubRelayState()
+		if state == "" {
+			state = "stopped"
+		}
+	} else if configured {
+		state = "disconnected"
+	}
+
+	return &corev1.GetHubRelayStatusResponse{
+		Configured:  configured,
+		HubEndpoint: endpoint,
+		State:       state,
+		LastReason:  lastReason,
+		TokenPrefix: tokenPrefix,
+	}, nil
 }

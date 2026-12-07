@@ -407,3 +407,9 @@ type ConfigManager interface {
 	// Diagnostics 执行配置、套接字长度预算、模型引用、指令与数据库完整性诊断（零密钥泄漏）。
 	Diagnostics(ctx context.Context, store Store) (*corev1.GetDiagnosticsResponse, error)
 }
+
+// HubRelayConfigurator 是可选的 VerdorHub 中继配置与凭据持久化扩展接口（供 ConfigServiceHandler 按需写入 settings.json 与 auth.json）。
+type HubRelayConfigurator interface {
+	// ConfigureHubRelay 原子更新 settings.json（hub.endpoint）与 auth.json（relay.node_credential）；clear=true 时清空两者。
+	ConfigureHubRelay(ctx context.Context, hubEndpoint, relayToken string, clear bool) error
+}

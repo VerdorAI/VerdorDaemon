@@ -33,6 +33,8 @@ const (
 	ConfigService_DeleteModelProvider_FullMethodName    = "/verdor.core.v1.ConfigService/DeleteModelProvider"
 	ConfigService_FetchProviderModels_FullMethodName    = "/verdor.core.v1.ConfigService/FetchProviderModels"
 	ConfigService_ListProviderPresets_FullMethodName    = "/verdor.core.v1.ConfigService/ListProviderPresets"
+	ConfigService_SetHubRelayConfig_FullMethodName      = "/verdor.core.v1.ConfigService/SetHubRelayConfig"
+	ConfigService_GetHubRelayStatus_FullMethodName      = "/verdor.core.v1.ConfigService/GetHubRelayStatus"
 )
 
 // ConfigServiceClient is the client API for ConfigService service.
@@ -55,6 +57,8 @@ type ConfigServiceClient interface {
 	DeleteModelProvider(ctx context.Context, in *DeleteModelProviderRequest, opts ...grpc.CallOption) (*DeleteModelProviderResponse, error)
 	FetchProviderModels(ctx context.Context, in *FetchProviderModelsRequest, opts ...grpc.CallOption) (*FetchProviderModelsResponse, error)
 	ListProviderPresets(ctx context.Context, in *ListProviderPresetsRequest, opts ...grpc.CallOption) (*ListProviderPresetsResponse, error)
+	SetHubRelayConfig(ctx context.Context, in *SetHubRelayConfigRequest, opts ...grpc.CallOption) (*SetHubRelayConfigResponse, error)
+	GetHubRelayStatus(ctx context.Context, in *GetHubRelayStatusRequest, opts ...grpc.CallOption) (*GetHubRelayStatusResponse, error)
 }
 
 type configServiceClient struct {
@@ -205,6 +209,26 @@ func (c *configServiceClient) ListProviderPresets(ctx context.Context, in *ListP
 	return out, nil
 }
 
+func (c *configServiceClient) SetHubRelayConfig(ctx context.Context, in *SetHubRelayConfigRequest, opts ...grpc.CallOption) (*SetHubRelayConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetHubRelayConfigResponse)
+	err := c.cc.Invoke(ctx, ConfigService_SetHubRelayConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) GetHubRelayStatus(ctx context.Context, in *GetHubRelayStatusRequest, opts ...grpc.CallOption) (*GetHubRelayStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetHubRelayStatusResponse)
+	err := c.cc.Invoke(ctx, ConfigService_GetHubRelayStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ConfigServiceServer is the server API for ConfigService service.
 // All implementations must embed UnimplementedConfigServiceServer
 // for forward compatibility.
@@ -225,6 +249,8 @@ type ConfigServiceServer interface {
 	DeleteModelProvider(context.Context, *DeleteModelProviderRequest) (*DeleteModelProviderResponse, error)
 	FetchProviderModels(context.Context, *FetchProviderModelsRequest) (*FetchProviderModelsResponse, error)
 	ListProviderPresets(context.Context, *ListProviderPresetsRequest) (*ListProviderPresetsResponse, error)
+	SetHubRelayConfig(context.Context, *SetHubRelayConfigRequest) (*SetHubRelayConfigResponse, error)
+	GetHubRelayStatus(context.Context, *GetHubRelayStatusRequest) (*GetHubRelayStatusResponse, error)
 	mustEmbedUnimplementedConfigServiceServer()
 }
 
@@ -276,6 +302,12 @@ func (UnimplementedConfigServiceServer) FetchProviderModels(context.Context, *Fe
 }
 func (UnimplementedConfigServiceServer) ListProviderPresets(context.Context, *ListProviderPresetsRequest) (*ListProviderPresetsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListProviderPresets not implemented")
+}
+func (UnimplementedConfigServiceServer) SetHubRelayConfig(context.Context, *SetHubRelayConfigRequest) (*SetHubRelayConfigResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetHubRelayConfig not implemented")
+}
+func (UnimplementedConfigServiceServer) GetHubRelayStatus(context.Context, *GetHubRelayStatusRequest) (*GetHubRelayStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetHubRelayStatus not implemented")
 }
 func (UnimplementedConfigServiceServer) mustEmbedUnimplementedConfigServiceServer() {}
 func (UnimplementedConfigServiceServer) testEmbeddedByValue()                       {}
@@ -550,6 +582,42 @@ func _ConfigService_ListProviderPresets_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ConfigService_SetHubRelayConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetHubRelayConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).SetHubRelayConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_SetHubRelayConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).SetHubRelayConfig(ctx, req.(*SetHubRelayConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_GetHubRelayStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetHubRelayStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).GetHubRelayStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_GetHubRelayStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).GetHubRelayStatus(ctx, req.(*GetHubRelayStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ConfigService_ServiceDesc is the grpc.ServiceDesc for ConfigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -612,6 +680,14 @@ var ConfigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListProviderPresets",
 			Handler:    _ConfigService_ListProviderPresets_Handler,
+		},
+		{
+			MethodName: "SetHubRelayConfig",
+			Handler:    _ConfigService_SetHubRelayConfig_Handler,
+		},
+		{
+			MethodName: "GetHubRelayStatus",
+			Handler:    _ConfigService_GetHubRelayStatus_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
