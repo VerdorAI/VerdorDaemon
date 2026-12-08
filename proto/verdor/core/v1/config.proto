@@ -318,10 +318,19 @@ message GetDiagnosticsResponse {
   repeated DiagnosticCheck checks = 8;
 }
 
+message HubRelayEndpointStatus {
+  string hub_endpoint = 1;
+  bool configured = 2;
+  string state = 3;
+  string last_reason = 4;
+  string token_prefix = 5;
+}
+
 message SetHubRelayConfigRequest {
   string hub_endpoint = 1;
   string relay_token = 2;
   bool clear = 3;
+  string replace_hub_endpoint = 4;
 }
 
 message SetHubRelayConfigResponse {
@@ -336,4 +345,5 @@ message GetHubRelayStatusResponse {
   string state = 3;
   string last_reason = 4;
   string token_prefix = 5;
+  repeated HubRelayEndpointStatus hubs = 6;
 }

@@ -340,3 +340,70 @@ func TestAuthPartitionedUpdateAndCredentialResolution(t *testing.T) {
 		t.Fatalf("expected ErrPreconditionFailed for unconfigured provider, got %v", err)
 	}
 }
+
+func TestMultiHubValidationRules(t *testing.T) {
+	t.Parallel()
+
+	mgr := newTestManager(t)
+	paths := mgr.Paths()
+	ctx := context.Background()
+
+	// 1. settings.json: hubs 数组元素包含 camelCase 键必须被拒绝。
+	badSettings := `{
+  "hubs": [
+    {"endpoint": "https://hub-a.example.com", "credentialRef": "bad"}
+  ]
+}`
+	if err := os.WriteFile(paths.SettingsFile, []byte(badSettings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Settings(ctx); !errors.Is(err, contracts.ErrConfigInvalid) {
+		t.Fatalf("expected ErrConfigInvalid for camelCase inside hubs[], got %v", err)
+	}
+
+	// 合法 snake_case hubs 数组应正常读取。
+	goodSettings := `{
+  "hubs": [
+    {"endpoint": "https://hub-a.example.com"},
+    {"endpoint": "https://hub-b.example.com", "credential_ref": "ref-b"}
+  ]
+}`
+	if err := os.WriteFile(paths.SettingsFile, []byte(goodSettings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sCfg, err := mgr.Settings(ctx)
+	if err != nil || len(sCfg.Hubs) != 2 {
+		t.Fatalf("expected valid hubs[] in settings.json, got cfg=%+v err=%v", sCfg, err)
+	}
+
+	// 2. auth.json: relay.nodes 下的混合大小写 URL 键名不得被误判为 camelCase。
+	goodAuth := `{
+  "relay": {
+    "node_credential": "vhub_primary_secret_1234",
+    "nodes": {
+      "https://MyCamelHost.Example.com:8443": "vhub_camel_host_token_5678",
+      "https://hubB.example.com": "vhub_b_token_9012"
+    }
+  }
+}`
+	if err := os.WriteFile(paths.AuthFile, []byte(goodAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aCfg, err := mgr.Auth(ctx)
+	if err != nil || aCfg.Relay == nil || len(aCfg.Relay.Nodes) != 2 {
+		t.Fatalf("expected relay.nodes with URL keys to pass validation, got cfg=%+v err=%v", aCfg, err)
+	}
+
+	// 3. auth.json: relay 顶层 camelCase 键（如 nodeCredential 或 relayNodes）仍必须被拒绝。
+	for _, badAuth := range []string{
+		`{"relay": {"nodeCredential": "vhub_bad"}}`,
+		`{"relay": {"relayNodes": {"https://hub.example.com": "vhub_bad"}}}`,
+	} {
+		if err := os.WriteFile(paths.AuthFile, []byte(badAuth), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.Auth(ctx); !errors.Is(err, contracts.ErrConfigInvalid) {
+			t.Fatalf("expected ErrConfigInvalid for %s, got %v", badAuth, err)
+		}
+	}
+}

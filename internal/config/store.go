@@ -282,11 +282,27 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		resp.DirectAuthConfigured = true
 	}
 
-	if settingsCfg.Hub != nil {
-		resp.HubEndpoint = settingsCfg.Hub.Endpoint
+	relays := ResolveConfiguredHubRelays(settingsCfg, authCfg)
+	if len(relays) > 0 {
+		resp.HubEndpoint = relays[0].Endpoint
+		for _, r := range relays {
+			if r.Configured {
+				resp.HubAuthConfigured = true
+				break
+			}
+		}
 	}
-	if authCfg.Relay != nil && strings.TrimSpace(authCfg.Relay.NodeCredential) != "" {
-		resp.HubAuthConfigured = true
+	if !resp.HubAuthConfigured && authCfg != nil && authCfg.Relay != nil {
+		if strings.TrimSpace(authCfg.Relay.NodeCredential) != "" {
+			resp.HubAuthConfigured = true
+		} else {
+			for _, v := range authCfg.Relay.Nodes {
+				if strings.TrimSpace(v) != "" {
+					resp.HubAuthConfigured = true
+					break
+				}
+			}
+		}
 	}
 
 	// 按提供商 ID 排序生成脱敏后的提供商摘要列表。

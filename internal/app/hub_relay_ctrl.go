@@ -2,10 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
@@ -15,30 +19,41 @@ import (
 
 const pluginKeyHubRelayCtrl ctxkey.Key = "verdor_hub_relay_controller"
 
+var _ config.HubRelayMultiRuntimeHook = (*hubRelayController)(nil)
+
 type activeHubRelayInstance struct {
 	plugin    application.RunnablePlugin
 	runCancel context.CancelFunc
 	runDone   chan struct{}
 }
 
-// hubRelayController 管理 VerdorDaemon 运行期间动态启停与热重载的 HubRelayPlugin 生命周期。
+type managedHubRelay struct {
+	endpoint   string
+	credHash   string
+	gen        uint64
+	instance   *activeHubRelayInstance
+	state      string
+	lastReason string
+}
+
+// hubRelayController 管理 VerdorDaemon 运行期间多 VerdorHub 连接器的增量热重载与生命周期。
 type hubRelayController struct {
 	cfgMgr    contracts.ConfigManager
 	ephemeral bool
 
-	mu         sync.Mutex
-	svcsReady  bool
-	svcs       transport.Services
-	active     *activeHubRelayInstance
-	state      string
-	lastReason string
+	reloadMu  sync.Mutex
+	mu        sync.Mutex
+	svcsReady bool
+	svcs      transport.Services
+	instances map[string]*managedHubRelay
+	nextGen   uint64
 }
 
 func newHubRelayController(cfgMgr contracts.ConfigManager, ephemeral bool) *hubRelayController {
 	return &hubRelayController{
 		cfgMgr:    cfgMgr,
 		ephemeral: ephemeral,
-		state:     string(transport.HubStateStopped),
+		instances: make(map[string]*managedHubRelay),
 	}
 }
 
@@ -49,11 +64,14 @@ func (c *hubRelayController) SetServices(svcs transport.Services) {
 	c.mu.Unlock()
 }
 
-// ReloadHubRelay 按最新磁盘配置停止旧连接并按需启动新的 VerdorHub 中继连接器。
+// ReloadHubRelay 按最新磁盘配置执行无抖动增量 Diff：保留凭据未变且活跃的既有连接，停掉已移除或被吊销连接并拉起新增/更新的 Hub。
 func (c *hubRelayController) ReloadHubRelay(ctx context.Context) error {
 	if c == nil || c.ephemeral || c.cfgMgr == nil {
 		return nil
 	}
+
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
 
 	settings, sErr := c.cfgMgr.Settings(ctx)
 	if sErr != nil {
@@ -64,91 +82,187 @@ func (c *hubRelayController) ReloadHubRelay(ctx context.Context) error {
 		return aErr
 	}
 
-	var endpoint, cred string
-	if settings != nil && settings.Hub != nil {
-		endpoint = strings.TrimSpace(settings.Hub.Endpoint)
+	type desiredTarget struct {
+		endpoint string
+		credHash string
 	}
-	if authCfg != nil && authCfg.Relay != nil {
-		cred = strings.TrimSpace(authCfg.Relay.NodeCredential)
+
+	resolved := config.ResolveConfiguredHubRelays(settings, authCfg)
+	desiredList := make([]desiredTarget, 0, len(resolved))
+	desiredMap := make(map[string]desiredTarget, len(resolved))
+	for _, r := range resolved {
+		cred := strings.TrimSpace(r.Credential)
+		if r.Endpoint == "" || cred == "" {
+			continue
+		}
+		dt := desiredTarget{
+			endpoint: r.Endpoint,
+			credHash: hashHubCredential(cred),
+		}
+		desiredList = append(desiredList, dt)
+		desiredMap[r.Endpoint] = dt
 	}
 
 	c.mu.Lock()
-	prev := c.active
-	c.active = nil
-	svcs := c.svcs
 	ready := c.svcsReady
-	c.mu.Unlock()
-
-	if prev != nil {
-		_ = stopActiveHubRelayInstance(prev)
+	svcs := c.svcs
+	if !ready {
+		desiredList = nil
+		desiredMap = nil
 	}
 
-	if !ready || endpoint == "" || cred == "" {
-		c.setState(string(transport.HubStateStopped), "")
+	var toStop []*activeHubRelayInstance
+	for ep, managed := range c.instances {
+		dt, want := desiredMap[ep]
+		needsStop := !want ||
+			managed.credHash != dt.credHash ||
+			managed.instance == nil ||
+			managed.state == string(transport.HubStateRevoked) ||
+			managed.state == string(transport.HubStateStopped)
+		if needsStop {
+			if managed.instance != nil {
+				toStop = append(toStop, managed.instance)
+			}
+			delete(c.instances, ep)
+		}
+	}
+	c.mu.Unlock()
+
+	// 在无锁状态下停掉被移除或需要重建的旧实例，避免触发 OnStateChange 时死锁。
+	for _, inst := range toStop {
+		_ = stopActiveHubRelayInstance(inst)
+	}
+
+	if !ready || len(desiredList) == 0 {
 		return nil
 	}
 
-	c.setState(string(transport.HubStateConnecting), "configured")
-	_, factory := transport.NewHubRelayPlugin(transport.HubRelayPluginConfig{
-		Key:      transport.PluginKeyHubRelay,
-		Endpoint: endpoint,
-		IdentityProvider: func(cctx context.Context) (*contracts.HostIdentity, error) {
-			return c.cfgMgr.Identity(cctx)
-		},
-		TokenProvider: func(cctx context.Context) (string, error) {
-			ac, err := c.cfgMgr.Auth(cctx)
-			if err != nil {
-				return "", err
-			}
-			if ac == nil || ac.Relay == nil {
+	for _, target := range desiredList {
+		c.mu.Lock()
+		if _, exists := c.instances[target.endpoint]; exists {
+			c.mu.Unlock()
+			continue
+		}
+		c.nextGen++
+		myGen := c.nextGen
+		managed := &managedHubRelay{
+			endpoint:   target.endpoint,
+			credHash:   target.credHash,
+			gen:        myGen,
+			state:      string(transport.HubStateConnecting),
+			lastReason: "configured",
+		}
+		c.instances[target.endpoint] = managed
+		c.mu.Unlock()
+
+		targetEndpoint := target.endpoint
+		_, factory := transport.NewHubRelayPlugin(transport.HubRelayPluginConfig{
+			Key:      hubRelayPluginKey(targetEndpoint),
+			Endpoint: targetEndpoint,
+			IdentityProvider: func(cctx context.Context) (*contracts.HostIdentity, error) {
+				return c.cfgMgr.Identity(cctx)
+			},
+			TokenProvider: func(cctx context.Context) (string, error) {
+				sCfg, err := c.cfgMgr.Settings(cctx)
+				if err != nil {
+					return "", err
+				}
+				ac, err := c.cfgMgr.Auth(cctx)
+				if err != nil {
+					return "", err
+				}
+				for _, r := range config.ResolveConfiguredHubRelays(sCfg, ac) {
+					if r.Endpoint == targetEndpoint {
+						return r.Credential, nil
+					}
+				}
+				if ac != nil && ac.Relay != nil {
+					if v, ok := ac.Relay.Nodes[targetEndpoint]; ok && strings.TrimSpace(v) != "" {
+						return strings.TrimSpace(v), nil
+					}
+				}
 				return "", nil
+			},
+			Services: svcs,
+			OnStateChange: func(st transport.HubConnectorState, reason string) {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				cur := c.instances[targetEndpoint]
+				if cur == nil || cur.gen != myGen {
+					return
+				}
+				cur.state = string(st)
+				cur.lastReason = reason
+			},
+		})
+
+		nextPlugin := factory()
+		if startErr := nextPlugin.Start(context.Background()); startErr != nil {
+			// 严守本地自治与多 Hub 隔离红线：单个 Hub 启动失败只标记该节点为 disconnected，绝不影响其余 Hub 或本机 UDS。
+			c.mu.Lock()
+			if cur := c.instances[targetEndpoint]; cur != nil && cur.gen == myGen {
+				cur.state = string(transport.HubStateDisconnected)
+				cur.lastReason = startErr.Error()
 			}
-			return ac.Relay.NodeCredential, nil
-		},
-		Services: svcs,
-		OnStateChange: func(st transport.HubConnectorState, reason string) {
-			c.setState(string(st), reason)
-		},
-	})
+			c.mu.Unlock()
+			continue
+		}
 
-	nextPlugin := factory()
-	if startErr := nextPlugin.Start(context.Background()); startErr != nil {
-		c.setState(string(transport.HubStateDisconnected), startErr.Error())
-		return nil
+		runCtx, runCancel := context.WithCancel(context.Background())
+		runDone := make(chan struct{})
+		go func() {
+			defer close(runDone)
+			_ = nextPlugin.Run(runCtx)
+		}()
+
+		c.mu.Lock()
+		if cur := c.instances[targetEndpoint]; cur != nil && cur.gen == myGen {
+			cur.instance = &activeHubRelayInstance{
+				plugin:    nextPlugin,
+				runCancel: runCancel,
+				runDone:   runDone,
+			}
+		} else {
+			c.mu.Unlock()
+			_ = stopActiveHubRelayInstance(&activeHubRelayInstance{
+				plugin:    nextPlugin,
+				runCancel: runCancel,
+				runDone:   runDone,
+			})
+			continue
+		}
+		c.mu.Unlock()
 	}
 
-	runCtx, runCancel := context.WithCancel(context.Background())
-	runDone := make(chan struct{})
-	go func() {
-		defer close(runDone)
-		_ = nextPlugin.Run(runCtx)
-	}()
-
-	c.mu.Lock()
-	c.active = &activeHubRelayInstance{
-		plugin:    nextPlugin,
-		runCancel: runCancel,
-		runDone:   runDone,
-	}
-	c.mu.Unlock()
 	return nil
 }
 
-// Stop 在守护进程关停时优雅释放当前活跃的 HubRelayPlugin。
+// Stop 在守护进程关停时优雅释放全部活跃的 HubRelayPlugin 实例。
 func (c *hubRelayController) Stop(_ context.Context) *apperr.Error {
 	if c == nil {
 		return nil
 	}
+
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
+
 	c.mu.Lock()
-	prev := c.active
-	c.active = nil
+	toStop := make([]*activeHubRelayInstance, 0, len(c.instances))
+	for _, m := range c.instances {
+		if m != nil && m.instance != nil {
+			toStop = append(toStop, m.instance)
+		}
+	}
+	c.instances = make(map[string]*managedHubRelay)
 	c.mu.Unlock()
 
-	c.setState(string(transport.HubStateStopped), "")
-	if prev != nil {
-		return stopActiveHubRelayInstance(prev)
+	var firstErr *apperr.Error
+	for _, inst := range toStop {
+		if err := stopActiveHubRelayInstance(inst); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return nil
+	return firstErr
 }
 
 func stopActiveHubRelayInstance(inst *activeHubRelayInstance) *apperr.Error {
@@ -167,21 +281,92 @@ func stopActiveHubRelayInstance(inst *activeHubRelayInstance) *apperr.Error {
 	return stopErr
 }
 
-// HubRelayState 返回当前线程安全观测到的中继连接状态与原因。
+// HubRelayStates 返回按规范化 hub_endpoint 索引的各中继连接器实时状态快照。
+func (c *hubRelayController) HubRelayStates() map[string]config.HubRelayRuntimeState {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.instances) == 0 {
+		return nil
+	}
+	out := make(map[string]config.HubRelayRuntimeState, len(c.instances))
+	for ep, m := range c.instances {
+		if m == nil {
+			continue
+		}
+		out[ep] = config.HubRelayRuntimeState{
+			State:      m.state,
+			LastReason: m.lastReason,
+		}
+	}
+	return out
+}
+
+// HubRelayState 返回聚合后的代表中继连接状态与最近原因（优先顺序 connected > connecting > disconnected > revoked > stopped）。
 func (c *hubRelayController) HubRelayState() (string, string) {
 	if c == nil {
 		return string(transport.HubStateStopped), ""
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.state, c.lastReason
+	if len(c.instances) == 0 {
+		return string(transport.HubStateStopped), ""
+	}
+	endpoints := make([]string, 0, len(c.instances))
+	for ep := range c.instances {
+		endpoints = append(endpoints, ep)
+	}
+	sort.Strings(endpoints)
+
+	var best *managedHubRelay
+	bestPri := -1
+	for _, ep := range endpoints {
+		m := c.instances[ep]
+		if m == nil {
+			continue
+		}
+		pri := hubCtrlStatePriority(m.state)
+		if pri > bestPri {
+			best = m
+			bestPri = pri
+		}
+	}
+	if best == nil {
+		return string(transport.HubStateStopped), ""
+	}
+	if best.state == "" {
+		return string(transport.HubStateStopped), best.lastReason
+	}
+	return best.state, best.lastReason
 }
 
-func (c *hubRelayController) setState(state, reason string) {
-	c.mu.Lock()
-	c.state = state
-	c.lastReason = reason
-	c.mu.Unlock()
+func hubCtrlStatePriority(state string) int {
+	switch state {
+	case string(transport.HubStateConnected):
+		return 5
+	case string(transport.HubStateConnecting):
+		return 4
+	case string(transport.HubStateDisconnected):
+		return 3
+	case string(transport.HubStateRevoked):
+		return 2
+	case string(transport.HubStateStopped):
+		return 1
+	default:
+		return 0
+	}
+}
+
+func hashHubCredential(cred string) string {
+	sum := sha256.Sum256([]byte(cred))
+	return hex.EncodeToString(sum[:])
+}
+
+func hubRelayPluginKey(endpoint string) ctxkey.Key {
+	sum := sha256.Sum256([]byte(endpoint))
+	return ctxkey.Key("verdor_grpc_hub_relay:" + hex.EncodeToString(sum[:8]))
 }
 
 type hubRelayLifecycleTool struct {

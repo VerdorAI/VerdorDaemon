@@ -62,7 +62,8 @@ type SettingsConfig struct {
 	DefaultThinkingLevel string                        `json:"default_thinking_level,omitempty"` // 默认思考强度级别名称
 	SocketPath           string                        `json:"socket_path,omitempty"`            // 覆盖默认的 Unix 域套接字绝对路径
 	Direct               *DirectConfig                 `json:"direct,omitempty"`                 // 直连 TLS TCP 监听配置
-	Hub                  *HubConfig                    `json:"hub,omitempty"`                    // 零知识 VerdorHub 中继连接配置
+	Hub                  *HubConfig                    `json:"hub,omitempty"`                    // 零知识 VerdorHub 中继连接配置（向后兼容首节点镜像）
+	Hubs                 []HubConfig                   `json:"hubs,omitempty"`                   // 多 VerdorHub 并行接入端点列表（按配置序排列）
 	Harnesses            map[string]HarnessConfigEntry `json:"harnesses,omitempty"`              // 按 snake_case 引擎键名索引的各执行引擎配置
 	McpServers           []McpServerConfig             `json:"mcp_servers,omitempty"`            // 守护进程托管的 MCP 服务器配置列表
 	Plugins              *PluginsConfig                `json:"plugins,omitempty"`                // 插件子系统功能开关与单插件禁用配置
@@ -314,7 +315,8 @@ type AuthConfig struct {
 
 // RelayAuthConfig 存储用于连接 VerdorHub 中继的节点凭据。
 type RelayAuthConfig struct {
-	NodeCredential string `json:"node_credential,omitempty"` // 节点认证凭据正文或环境变量表达式
+	NodeCredential string            `json:"node_credential,omitempty"` // 节点认证凭据正文或环境变量表达式（向后兼容首节点镜像）
+	Nodes          map[string]string `json:"nodes,omitempty"`           // 按规范化 hub_endpoint 索引的长期 vhub_ 节点凭据映射
 }
 
 // DirectAuthConfig 存储直连 TLS TCP 监听器校验客户端使用的 Bearer 令牌。
@@ -408,8 +410,18 @@ type ConfigManager interface {
 	Diagnostics(ctx context.Context, store Store) (*corev1.GetDiagnosticsResponse, error)
 }
 
+// HubRelayConfigMutation 描述对 VerdorHub 多中继配置的原子增改/替换/移除请求。
+type HubRelayConfigMutation struct {
+	HubEndpoint        string // 目标 VerdorHub 端点 URL（clear=true 且为空时清空全部）
+	RelayToken         string // 长期 vhub_ 节点凭据正文或环境变量表达式
+	Clear              bool   // 是否执行清空操作（按 HubEndpoint 单点解绑或全量清空）
+	ReplaceHubEndpoint string // 可选被原子替换的旧 VerdorHub 端点 URL
+}
+
 // HubRelayConfigurator 是可选的 VerdorHub 中继配置与凭据持久化扩展接口（供 ConfigServiceHandler 按需写入 settings.json 与 auth.json）。
 type HubRelayConfigurator interface {
 	// ConfigureHubRelay 原子更新 settings.json（hub.endpoint）与 auth.json（relay.node_credential）；clear=true 时清空两者。
 	ConfigureHubRelay(ctx context.Context, hubEndpoint, relayToken string, clear bool) error
+	// ConfigureHubRelayMutation 原子执行对 VerdorHub 多中继配置的增改、跨端点替换或单点/全量清空。
+	ConfigureHubRelayMutation(ctx context.Context, mut HubRelayConfigMutation) error
 }

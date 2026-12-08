@@ -30,6 +30,19 @@ type HubRelayRuntimeHook interface {
 	HubRelayState() (state, lastReason string)
 }
 
+// HubRelayRuntimeState 描述单个 VerdorHub 连接器的运行时连接状态与最近原因摘要。
+type HubRelayRuntimeState struct {
+	State      string // 运行时连接状态（connecting/connected/disconnected/revoked/stopped）
+	LastReason string // 最近一次状态变更或断开原因
+}
+
+// HubRelayMultiRuntimeHook 是支持返回多 VerdorHub 运行时状态明细的可选扩展接口。
+type HubRelayMultiRuntimeHook interface {
+	HubRelayRuntimeHook
+	// HubRelayStates 返回按规范化 hub_endpoint 索引的各连接器运行状态快照。
+	HubRelayStates() map[string]HubRelayRuntimeState
+}
+
 // ConfigServiceHandler 实现 verdor.core.v1.ConfigServiceServer gRPC 服务端接口，
 // 将配置查询、局部修改、凭据写入、模型列表拉取、连通性探测与诊断映射到底层 [contracts.ConfigManager]。
 type ConfigServiceHandler struct {
@@ -690,7 +703,7 @@ func mapConfigError(err error) error {
 	}
 }
 
-// SetHubRelayConfig 写入或清空 VerdorHub 中继端点与长期 vhub_ 节点凭据，并即时热启/重载/停止 HubConnector。
+// SetHubRelayConfig 写入、替换或清空 VerdorHub 中继端点与长期 vhub_ 节点凭据，并即时热启/重载/停止对应 HubConnector。
 func (h *ConfigServiceHandler) SetHubRelayConfig(ctx context.Context, req *corev1.SetHubRelayConfigRequest) (*corev1.SetHubRelayConfigResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -706,7 +719,13 @@ func (h *ConfigServiceHandler) SetHubRelayConfig(ctx context.Context, req *corev
 		return nil, status.Error(codes.Unimplemented, "hub relay configurator not supported")
 	}
 
-	if err := configurator.ConfigureHubRelay(ctx, req.GetHubEndpoint(), req.GetRelayToken(), req.GetClear()); err != nil {
+	mut := contracts.HubRelayConfigMutation{
+		HubEndpoint:        req.GetHubEndpoint(),
+		RelayToken:         req.GetRelayToken(),
+		Clear:              req.GetClear(),
+		ReplaceHubEndpoint: req.GetReplaceHubEndpoint(),
+	}
+	if err := configurator.ConfigureHubRelayMutation(ctx, mut); err != nil {
 		return nil, mapConfigError(err)
 	}
 	h.notifyConfigMutated()
@@ -724,7 +743,7 @@ func (h *ConfigServiceHandler) SetHubRelayConfig(ctx context.Context, req *corev
 	return &corev1.SetHubRelayConfigResponse{Status: st}, nil
 }
 
-// GetHubRelayStatus 返回当前守护进程的 VerdorHub 接入摘要与脱敏凭据前缀（绝不泄露完整密钥）。
+// GetHubRelayStatus 返回当前守护进程的 VerdorHub 接入摘要、多 Hub 运行明细与脱敏凭据前缀（绝不泄露完整密钥）。
 func (h *ConfigServiceHandler) GetHubRelayStatus(ctx context.Context, _ *corev1.GetHubRelayStatusRequest) (*corev1.GetHubRelayStatusResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -738,36 +757,113 @@ func (h *ConfigServiceHandler) GetHubRelayStatus(ctx context.Context, _ *corev1.
 		return nil, mapConfigError(err)
 	}
 
-	var endpoint string
-	if settingsCfg != nil && settingsCfg.Hub != nil {
-		endpoint = strings.TrimSpace(settingsCfg.Hub.Endpoint)
-	}
-	var tokenPrefix string
-	var hasCred bool
-	if authCfg != nil && authCfg.Relay != nil && strings.TrimSpace(authCfg.Relay.NodeCredential) != "" {
-		hasCred = true
-		tokenPrefix = FormatRelayTokenPrefix(authCfg.Relay.NodeCredential)
-	}
-	configured := endpoint != "" && hasCred
-
-	state := "stopped"
-	var lastReason string
-	if h.ephemeral {
-		lastReason = "ephemeral_mode"
-	} else if h.hubHook != nil {
-		state, lastReason = h.hubHook.HubRelayState()
-		if state == "" {
-			state = "stopped"
+	relays := ResolveConfiguredHubRelays(settingsCfg, authCfg)
+	if len(relays) == 0 {
+		lastReason := ""
+		if h.ephemeral {
+			lastReason = "ephemeral_mode"
 		}
-	} else if configured {
-		state = "disconnected"
+		return &corev1.GetHubRelayStatusResponse{
+			Configured: false,
+			State:      "stopped",
+			LastReason: lastReason,
+		}, nil
 	}
 
+	var (
+		multiStates    map[string]HubRelayRuntimeState
+		hasMultiStates bool
+		legacyState    string
+		legacyReason   string
+	)
+	if !h.ephemeral && h.hubHook != nil {
+		if multiHook, ok := h.hubHook.(HubRelayMultiRuntimeHook); ok {
+			multiStates = multiHook.HubRelayStates()
+			hasMultiStates = true
+		} else {
+			legacyState, legacyReason = h.hubHook.HubRelayState()
+		}
+	}
+
+	hubStatuses := make([]*corev1.HubRelayEndpointStatus, 0, len(relays))
+	anyConfigured := false
+	for _, r := range relays {
+		if r.Configured {
+			anyConfigured = true
+		}
+		var st, reason string
+		switch {
+		case h.ephemeral:
+			st = "stopped"
+			reason = "ephemeral_mode"
+		case hasMultiStates:
+			if rs, ok := multiStates[r.Endpoint]; ok {
+				st = rs.State
+				reason = rs.LastReason
+			} else if r.Configured {
+				st = "disconnected"
+			} else {
+				st = "stopped"
+			}
+		case h.hubHook != nil:
+			st = legacyState
+			reason = legacyReason
+		case r.Configured:
+			st = "disconnected"
+		default:
+			st = "stopped"
+		}
+		if st == "" {
+			st = "stopped"
+		}
+		hubStatuses = append(hubStatuses, &corev1.HubRelayEndpointStatus{
+			HubEndpoint: r.Endpoint,
+			Configured:  r.Configured,
+			State:       st,
+			LastReason:  reason,
+			TokenPrefix: r.TokenPrefix,
+		})
+	}
+
+	rep := selectRepresentativeHubStatus(hubStatuses)
 	return &corev1.GetHubRelayStatusResponse{
-		Configured:  configured,
-		HubEndpoint: endpoint,
-		State:       state,
-		LastReason:  lastReason,
-		TokenPrefix: tokenPrefix,
+		Configured:  anyConfigured,
+		HubEndpoint: rep.GetHubEndpoint(),
+		State:       rep.GetState(),
+		LastReason:  rep.GetLastReason(),
+		TokenPrefix: rep.GetTokenPrefix(),
+		Hubs:        hubStatuses,
 	}, nil
+}
+
+func selectRepresentativeHubStatus(hubs []*corev1.HubRelayEndpointStatus) *corev1.HubRelayEndpointStatus {
+	if len(hubs) == 0 {
+		return nil
+	}
+	best := hubs[0]
+	bestPri := hubRelayStatePriority(best.GetState())
+	for _, cur := range hubs[1:] {
+		if pri := hubRelayStatePriority(cur.GetState()); pri > bestPri {
+			best = cur
+			bestPri = pri
+		}
+	}
+	return best
+}
+
+func hubRelayStatePriority(state string) int {
+	switch state {
+	case "connected":
+		return 5
+	case "connecting":
+		return 4
+	case "disconnected":
+		return 3
+	case "revoked":
+		return 2
+	case "stopped":
+		return 1
+	default:
+		return 0
+	}
 }

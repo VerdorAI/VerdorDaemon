@@ -86,6 +86,16 @@ func validateSettingsRawJSON(raw map[string]any) error {
 					return err
 				}
 			}
+		case "hubs":
+			if arr, ok := v.([]any); ok {
+				for idx, elem := range arr {
+					if obj, ok := elem.(map[string]any); ok {
+						if err := validateNoForbiddenCamelCase(obj, fmt.Sprintf("hubs[%d]", idx), nil); err != nil {
+							return err
+						}
+					}
+				}
+			}
 		case "harnesses":
 			if hmap, ok := v.(map[string]any); ok {
 				for hname, hval := range hmap {
@@ -177,7 +187,14 @@ func validateAuthRawJSON(raw map[string]any) error {
 			return fmt.Errorf("%w: auth.json key %q must be snake_case", contracts.ErrConfigInvalid, k)
 		}
 		switch k {
-		case "relay", "direct":
+		case "relay":
+			if obj, ok := v.(map[string]any); ok {
+				// 跳过 relay.nodes 子树中以 URL 为键的映射项，同时继续严格校验 relay 顶层键名。
+				if err := validateNoForbiddenCamelCase(obj, k, map[string]bool{"nodes": true}); err != nil {
+					return err
+				}
+			}
+		case "direct":
 			if obj, ok := v.(map[string]any); ok {
 				if err := validateNoForbiddenCamelCase(obj, k, nil); err != nil {
 					return err
