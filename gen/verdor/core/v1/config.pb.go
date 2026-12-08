@@ -864,6 +864,8 @@ type GetConfigSummaryResponse struct {
 	Harnesses            []*HarnessConfigSummary   `protobuf:"bytes,12,rep,name=harnesses,proto3" json:"harnesses,omitempty"`
 	GlobalInstruction    *InstructionSnapshotMeta  `protobuf:"bytes,13,opt,name=global_instruction,json=globalInstruction,proto3" json:"global_instruction,omitempty"`
 	BambooCapabilities   *BambooCapabilitiesConfig `protobuf:"bytes,14,opt,name=bamboo_capabilities,json=bambooCapabilities,proto3" json:"bamboo_capabilities,omitempty"`
+	UpdateChannel        string                    `protobuf:"bytes,15,opt,name=update_channel,json=updateChannel,proto3" json:"update_channel,omitempty"`
+	AllowRemoteUpdate    bool                      `protobuf:"varint,16,opt,name=allow_remote_update,json=allowRemoteUpdate,proto3" json:"allow_remote_update,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -996,6 +998,20 @@ func (x *GetConfigSummaryResponse) GetBambooCapabilities() *BambooCapabilitiesCo
 	return nil
 }
 
+func (x *GetConfigSummaryResponse) GetUpdateChannel() string {
+	if x != nil {
+		return x.UpdateChannel
+	}
+	return ""
+}
+
+func (x *GetConfigSummaryResponse) GetAllowRemoteUpdate() bool {
+	if x != nil {
+		return x.AllowRemoteUpdate
+	}
+	return false
+}
+
 type UpdateSettingsRequest struct {
 	state                protoimpl.MessageState    `protogen:"open.v1"`
 	DefaultProvider      *string                   `protobuf:"bytes,1,opt,name=default_provider,json=defaultProvider,proto3,oneof" json:"default_provider,omitempty"`
@@ -1006,6 +1022,7 @@ type UpdateSettingsRequest struct {
 	HubEndpoint          *string                   `protobuf:"bytes,6,opt,name=hub_endpoint,json=hubEndpoint,proto3,oneof" json:"hub_endpoint,omitempty"`
 	SocketPath           *string                   `protobuf:"bytes,7,opt,name=socket_path,json=socketPath,proto3,oneof" json:"socket_path,omitempty"`
 	BambooCapabilities   *BambooCapabilitiesConfig `protobuf:"bytes,8,opt,name=bamboo_capabilities,json=bambooCapabilities,proto3" json:"bamboo_capabilities,omitempty"`
+	UpdateChannel        *string                   `protobuf:"bytes,9,opt,name=update_channel,json=updateChannel,proto3,oneof" json:"update_channel,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -1094,6 +1111,13 @@ func (x *UpdateSettingsRequest) GetBambooCapabilities() *BambooCapabilitiesConfi
 		return x.BambooCapabilities
 	}
 	return nil
+}
+
+func (x *UpdateSettingsRequest) GetUpdateChannel() string {
+	if x != nil && x.UpdateChannel != nil {
+		return *x.UpdateChannel
+	}
+	return ""
 }
 
 type UpdateSettingsResponse struct {
@@ -3268,7 +3292,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\fOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x19\n" +
-	"\x17GetConfigSummaryRequest\"\x88\x06\n" +
+	"\x17GetConfigSummaryRequest\"\xdf\x06\n" +
 	"\x18GetConfigSummaryResponse\x12)\n" +
 	"\x10default_provider\x18\x01 \x01(\tR\x0fdefaultProvider\x12#\n" +
 	"\rdefault_model\x18\x02 \x01(\tR\fdefaultModel\x124\n" +
@@ -3285,7 +3309,9 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\tproviders\x18\v \x03(\v2$.verdor.core.v1.ModelProviderSummaryR\tproviders\x12B\n" +
 	"\tharnesses\x18\f \x03(\v2$.verdor.core.v1.HarnessConfigSummaryR\tharnesses\x12V\n" +
 	"\x12global_instruction\x18\r \x01(\v2'.verdor.core.v1.InstructionSnapshotMetaR\x11globalInstruction\x12Y\n" +
-	"\x13bamboo_capabilities\x18\x0e \x01(\v2(.verdor.core.v1.BambooCapabilitiesConfigR\x12bambooCapabilities\"\xc1\x04\n" +
+	"\x13bamboo_capabilities\x18\x0e \x01(\v2(.verdor.core.v1.BambooCapabilitiesConfigR\x12bambooCapabilities\x12%\n" +
+	"\x0eupdate_channel\x18\x0f \x01(\tR\rupdateChannel\x12.\n" +
+	"\x13allow_remote_update\x18\x10 \x01(\bR\x11allowRemoteUpdate\"\x80\x05\n" +
 	"\x15UpdateSettingsRequest\x12.\n" +
 	"\x10default_provider\x18\x01 \x01(\tH\x00R\x0fdefaultProvider\x88\x01\x01\x12(\n" +
 	"\rdefault_model\x18\x02 \x01(\tH\x01R\fdefaultModel\x88\x01\x01\x129\n" +
@@ -3295,14 +3321,16 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\fhub_endpoint\x18\x06 \x01(\tH\x05R\vhubEndpoint\x88\x01\x01\x12$\n" +
 	"\vsocket_path\x18\a \x01(\tH\x06R\n" +
 	"socketPath\x88\x01\x01\x12Y\n" +
-	"\x13bamboo_capabilities\x18\b \x01(\v2(.verdor.core.v1.BambooCapabilitiesConfigR\x12bambooCapabilitiesB\x13\n" +
+	"\x13bamboo_capabilities\x18\b \x01(\v2(.verdor.core.v1.BambooCapabilitiesConfigR\x12bambooCapabilities\x12*\n" +
+	"\x0eupdate_channel\x18\t \x01(\tH\aR\rupdateChannel\x88\x01\x01B\x13\n" +
 	"\x11_default_providerB\x10\n" +
 	"\x0e_default_modelB\x19\n" +
 	"\x17_default_thinking_levelB\x15\n" +
 	"\x13_direct_listen_addrB\x11\n" +
 	"\x0f_direct_enabledB\x0f\n" +
 	"\r_hub_endpointB\x0e\n" +
-	"\f_socket_path\"\\\n" +
+	"\f_socket_pathB\x11\n" +
+	"\x0f_update_channel\"\\\n" +
 	"\x16UpdateSettingsResponse\x12B\n" +
 	"\asummary\x18\x01 \x01(\v2(.verdor.core.v1.GetConfigSummaryResponseR\asummary\"\x97\x03\n" +
 	"\x1aUpsertModelProviderRequest\x12\x1f\n" +

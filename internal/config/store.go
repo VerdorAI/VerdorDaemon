@@ -264,11 +264,14 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		socketPath = filepath.Clean(settingsCfg.SocketPath)
 	}
 
+	updateChannel, allowRemoteUpdate := contracts.ResolveUpdateConfig(settingsCfg.Update)
 	resp := &corev1.GetConfigSummaryResponse{
 		DefaultProvider:      settingsCfg.DefaultProvider,
 		DefaultModel:         settingsCfg.DefaultModel,
 		DefaultThinkingLevel: settingsCfg.DefaultThinkingLevel,
 		SocketPath:           socketPath,
+		UpdateChannel:        updateChannel,
+		AllowRemoteUpdate:    allowRemoteUpdate,
 	}
 
 	if settingsCfg.Direct != nil {

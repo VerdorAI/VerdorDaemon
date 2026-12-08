@@ -9,11 +9,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -148,19 +151,35 @@ func TestSelfUpdateFallbackVerifyAndAtomicReplace(t *testing.T) {
 }
 
 func TestValidateDownloadURLAllowlist(t *testing.T) {
-	allowed := []string{
+	allowedRemote := []string{
 		"https://github.com/VerdorAI/VerdorDaemon/releases/download/v0.2.0/verdor-daemon-0.2.0-linux-amd64",
 		"https://objects.githubusercontent.com/github-production-release-asset/12345?rscd=attachment%2Fbin",
 		"https://release-assets.githubusercontent.com/github-production-release-asset/12345",
 		"https://verdor.dev/update/api/v1/dl/daemon",
 		"https://dl.verdor.dev/daemon/verdor-daemon-0.2.0-linux-amd64",
 		"https://dl.verdor.dev:443/daemon/verdor-daemon-0.2.0-linux-amd64",
+	}
+	for _, raw := range allowedRemote {
+		if err := validateDownloadURL(raw, false); err != nil {
+			t.Errorf("expected allowed remote url %q (allowLoopback=false), got error: %v", raw, err)
+		}
+		if err := validateDownloadURL(raw, true); err != nil {
+			t.Errorf("expected allowed remote url %q (allowLoopback=true), got error: %v", raw, err)
+		}
+	}
+
+	loopbackURLs := []string{
 		"http://127.0.0.1:8787/verdor-daemon-0.2.0-linux-amd64",
 		"http://localhost:8787/verdor-daemon-0.2.0-linux-amd64",
+		"http://[::1]:8787/verdor-daemon-0.2.0-linux-amd64",
+		"https://127.0.0.1:8787/verdor-daemon-0.2.0-linux-amd64",
 	}
-	for _, raw := range allowed {
-		if err := validateDownloadURL(raw); err != nil {
-			t.Errorf("expected allowed url %q, got error: %v", raw, err)
+	for _, raw := range loopbackURLs {
+		if err := validateDownloadURL(raw, false); err == nil {
+			t.Errorf("expected loopback url %q rejected in production mode (allowLoopback=false), got nil", raw)
+		}
+		if err := validateDownloadURL(raw, true); err != nil {
+			t.Errorf("expected loopback url %q allowed for loopback origin (allowLoopback=true), got %v", raw, err)
 		}
 	}
 
@@ -200,8 +219,11 @@ func TestValidateDownloadURLAllowlist(t *testing.T) {
 		"https://.verdor.dev/daemon/verdor-daemon-0.2.0-linux-amd64",
 	}
 	for _, raw := range rejected {
-		if err := validateDownloadURL(raw); err == nil {
-			t.Errorf("expected rejected url %q, got nil error", raw)
+		if err := validateDownloadURL(raw, false); err == nil {
+			t.Errorf("expected rejected url %q (allowLoopback=false), got nil error", raw)
+		}
+		if err := validateDownloadURL(raw, true); err == nil {
+			t.Errorf("expected rejected url %q (allowLoopback=true), got nil error", raw)
 		}
 	}
 }
@@ -267,11 +289,11 @@ func TestDownloadWithFallbackBlocksDisallowedRedirectAndArchiveSelfUpdate(t *tes
 	defer redirectSrv.Close()
 
 	dst := filepath.Join(t.TempDir(), "verdor-daemon")
-	_, err := DownloadWithFallback(context.Background(), []SourceEntry{
+	_, err := DownloadWithFallbackForOrigin(context.Background(), redirectSrv.URL, []SourceEntry{
 		{Kind: "primary", Priority: 1, URL: redirectSrv.URL + "/start"},
 	}, dst, redirectSrv.Client())
-	if err == nil {
-		t.Fatal("expected redirect to disallowed host to fail")
+	if err == nil || !strings.Contains(err.Error(), "disallowed download host") {
+		t.Fatalf("expected redirect to disallowed host to fail with allowlist error, got %v", err)
 	}
 
 	// 2. 验证 SelfUpdate 在下载前即拒绝归档文件名，原目标二进制不被改动。
@@ -306,5 +328,98 @@ func TestDownloadWithFallbackBlocksDisallowedRedirectAndArchiveSelfUpdate(t *tes
 	got, err := os.ReadFile(targetBin)
 	if err != nil || string(got) != "untouched-binary" {
 		t.Fatalf("target binary must remain untouched, got %q err=%v", got, err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestPublicOriginRejectsLoopbackInitialDownloadURL(t *testing.T) {
+	var loopbackHits atomic.Int32
+	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		loopbackHits.Add(1)
+		_, _ = w.Write([]byte("should-never-be-fetched"))
+	}))
+	defer localSrv.Close()
+
+	assetFilename := "verdor-daemon-0.9.9-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		assetFilename += ".exe"
+	}
+
+	// 1. 公网 baseURL（https://verdor.dev）下，清单返回指向本地 loopback HTTP 的初始下载地址必须被直接拒绝，绝不发起本地请求。
+	checkBody, err := json.Marshal(CheckResponse{
+		App:           "daemon",
+		Channel:       "stable",
+		HasUpdate:     true,
+		LatestVersion: "0.9.9",
+		Asset: &AssetInfo{
+			Filename: assetFilename,
+			OS:       runtime.GOOS,
+			Arch:     runtime.GOARCH,
+			Format:   "raw",
+			URL:      localSrv.URL + "/" + assetFilename,
+			Sources: []SourceEntry{
+				{Kind: "primary", Priority: 1, URL: localSrv.URL + "/" + assetFilename},
+			},
+			SHA256:    strings.Repeat("a", 64),
+			Signature: "AAAA",
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal check response: %v", err)
+	}
+
+	mockClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Hostname() == "verdor.dev" && req.URL.Path == "/update/api/v1/check" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader(checkBody)),
+					Request:    req,
+				}, nil
+			}
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}
+
+	targetBin := filepath.Join(t.TempDir(), "verdor")
+	if err := os.WriteFile(targetBin, []byte("untouched-prod-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = SelfUpdate(context.Background(), Options{
+		BaseURL:      DefaultUpdateOrigin,
+		TargetBinary: targetBin,
+		HTTPClient:   mockClient,
+	})
+	if err == nil || !strings.Contains(err.Error(), "disallowed loopback download host") {
+		t.Fatalf("expected SelfUpdate with public origin to reject loopback initial download URL, got %v", err)
+	}
+	if loopbackHits.Load() != 0 {
+		t.Fatalf("expected 0 requests to loopback server, got %d", loopbackHits.Load())
+	}
+
+	// 2. 直接调用 DownloadWithFallbackForOrigin 传入公网 baseURL 时，同样强制拒绝 loopback 与非 HTTPS。
+	dst := filepath.Join(t.TempDir(), assetFilename)
+	_, err = DownloadWithFallbackForOrigin(
+		context.Background(),
+		DefaultUpdateOrigin,
+		[]SourceEntry{
+			{Kind: "loopback", Priority: 1, URL: localSrv.URL + "/" + assetFilename},
+			{Kind: "plain_http", Priority: 2, URL: "http://dl.verdor.dev/daemon/" + assetFilename},
+		},
+		dst,
+		localSrv.Client(),
+	)
+	if err == nil || !strings.Contains(err.Error(), "disallowed loopback download host") || !strings.Contains(err.Error(), "disallowed non-https scheme") {
+		t.Fatalf("expected both loopback and non-https sources rejected, got %v", err)
+	}
+	if loopbackHits.Load() != 0 {
+		t.Fatalf("expected 0 requests to loopback server, got %d", loopbackHits.Load())
 	}
 }

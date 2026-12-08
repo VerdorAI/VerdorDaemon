@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -92,8 +93,14 @@ type RuntimeDeps struct {
 	HeartbeatInterval time.Duration // 通知总线与后台任务心跳间隔；零值采用下游默认值
 	SubscriberBufSize int           // 会话事件订阅缓冲容量；零值采用下游默认值
 
-	Ephemeral  bool   // 启用 Electron 临时边车隔离模式：跳过锁与端点发布、禁用 Direct TLS 并监听父进程退出
-	SocketPath string // 监听的 UDS 绝对路径；在 Ephemeral 模式下必填，否则按配置与默认路径回退
+	Ephemeral       bool          // 启用 Electron 临时边车隔离模式：跳过锁与端点发布、禁用 Direct TLS 并监听父进程退出
+	SocketPath      string        // 监听的 UDS 绝对路径；在 Ephemeral 模式下必填，否则按配置与默认路径回退
+	HomeDir         string        // 可选记录 CLI 传入的 --home 覆盖目录，供锁接力重启透传给新版进程
+	WaitLockTimeout time.Duration // 常驻模式等待旧进程释放主机锁的窗口时长（对应 --wait-lock-ms，默认 0，上限 60s）
+
+	InstallProbe    func() daemon.InstallInfo       // 可选覆盖宿主安装形态与可更新性探测器（默认使用 ProbeInstallInfo）
+	UpdateOps       daemon.DaemonUpdateOps          // 可选覆盖服务端构造期自更新运行选项（用于隔离测试）
+	RestartOverride func(ctx context.Context) error // 可选覆盖 UpdateDaemon 重启回调（用于隔离测试）
 
 	ParentWatchReader     io.Reader // 在 Ephemeral 模式下覆盖 os.Stdin 作为父进程存活管道读取端
 	DisableParentPIDWatch bool      // 是否在 Ephemeral 模式下禁用父进程 PID 变化轮询（多用于测试）
@@ -256,9 +263,12 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 
 	// 1. 主机排他锁获取与节点身份加载；--ephemeral 模式严格跳过 daemon.lock 与 endpoint.json。
 	if !r.deps.Ephemeral {
-		lock, err := AcquireHostLock(paths.LockFile)
+		lock, err := AcquireHostLockWithWait(ctx, paths.LockFile, r.deps.WaitLockTimeout)
 		if err != nil {
 			return err
+		}
+		if runtime.GOOS == "windows" {
+			CleanupStaleOldBinaries("")
 		}
 		r.mu.Lock()
 		r.hostLock = lock
@@ -557,13 +567,19 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 
 	svcs := transport.Services{
 		Node: daemon.NewNodeServer(daemon.NodeServerConfig{
-			Config:        r.deps.Config,
-			Harnesses:     r.deps.Harnesses,
-			DaemonID:      r.daemonID,
-			DaemonEpoch:   r.daemonEpoch,
-			Hostname:      r.hostname,
-			DaemonVersion: r.deps.DaemonVersion,
-			Ephemeral:     r.deps.Ephemeral,
+			Config:             r.deps.Config,
+			Harnesses:          r.deps.Harnesses,
+			NoticeBus:          r.noticeBus,
+			DaemonID:           r.daemonID,
+			DaemonEpoch:        r.daemonEpoch,
+			Hostname:           r.hostname,
+			DaemonVersion:      r.deps.DaemonVersion,
+			Ephemeral:          r.deps.Ephemeral,
+			InstallProbe:       r.probeInstallInfo,
+			ActiveTurnCounter:  r.corePool.ActiveTurnCount,
+			RunningTaskCounter: r.background.RunningTaskCount,
+			RestartFunc:        r.restartSelf,
+			UpdateOps:          r.deps.UpdateOps,
 		}),
 		Notice:     daemon.NewNoticeServer(r.noticeBus),
 		Session:    daemon.NewSessionServer(r.corePool),
@@ -609,6 +625,20 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 // ==============================
 // 私有默认 MCP Bridge 装配与临时边车父进程守卫
 // ==============================
+
+func (r *Runtime) probeInstallInfo() daemon.InstallInfo {
+	if r.deps.InstallProbe != nil {
+		return r.deps.InstallProbe()
+	}
+	homeDir := r.deps.HomeDir
+	if homeDir == "" && r.deps.Config != nil {
+		homeDir = r.deps.Config.Paths().HomeDir
+	}
+	return ProbeInstallInfo(InstallProbeOptions{
+		Ephemeral: r.deps.Ephemeral,
+		HomeDir:   homeDir,
+	})
+}
 
 func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.ExternalMCPPool, error) {
 	router := mcpbridge.NewRouter()

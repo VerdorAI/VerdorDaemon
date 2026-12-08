@@ -21,6 +21,131 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type DaemonInstallKind int32
+
+const (
+	DaemonInstallKind_DAEMON_INSTALL_KIND_UNSPECIFIED     DaemonInstallKind = 0
+	DaemonInstallKind_DAEMON_INSTALL_KIND_STANDALONE      DaemonInstallKind = 1
+	DaemonInstallKind_DAEMON_INSTALL_KIND_MANAGED_LOCAL   DaemonInstallKind = 2
+	DaemonInstallKind_DAEMON_INSTALL_KIND_SYSTEM_SERVICE  DaemonInstallKind = 3
+	DaemonInstallKind_DAEMON_INSTALL_KIND_CONTAINER       DaemonInstallKind = 4
+	DaemonInstallKind_DAEMON_INSTALL_KIND_PACKAGE_MANAGED DaemonInstallKind = 5
+)
+
+// Enum value maps for DaemonInstallKind.
+var (
+	DaemonInstallKind_name = map[int32]string{
+		0: "DAEMON_INSTALL_KIND_UNSPECIFIED",
+		1: "DAEMON_INSTALL_KIND_STANDALONE",
+		2: "DAEMON_INSTALL_KIND_MANAGED_LOCAL",
+		3: "DAEMON_INSTALL_KIND_SYSTEM_SERVICE",
+		4: "DAEMON_INSTALL_KIND_CONTAINER",
+		5: "DAEMON_INSTALL_KIND_PACKAGE_MANAGED",
+	}
+	DaemonInstallKind_value = map[string]int32{
+		"DAEMON_INSTALL_KIND_UNSPECIFIED":     0,
+		"DAEMON_INSTALL_KIND_STANDALONE":      1,
+		"DAEMON_INSTALL_KIND_MANAGED_LOCAL":   2,
+		"DAEMON_INSTALL_KIND_SYSTEM_SERVICE":  3,
+		"DAEMON_INSTALL_KIND_CONTAINER":       4,
+		"DAEMON_INSTALL_KIND_PACKAGE_MANAGED": 5,
+	}
+)
+
+func (x DaemonInstallKind) Enum() *DaemonInstallKind {
+	p := new(DaemonInstallKind)
+	*p = x
+	return p
+}
+
+func (x DaemonInstallKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DaemonInstallKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_node_proto_enumTypes[0].Descriptor()
+}
+
+func (DaemonInstallKind) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_node_proto_enumTypes[0]
+}
+
+func (x DaemonInstallKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DaemonInstallKind.Descriptor instead.
+func (DaemonInstallKind) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{0}
+}
+
+type DaemonUpdateStage int32
+
+const (
+	DaemonUpdateStage_DAEMON_UPDATE_STAGE_UNSPECIFIED  DaemonUpdateStage = 0
+	DaemonUpdateStage_DAEMON_UPDATE_STAGE_CHECKING     DaemonUpdateStage = 1
+	DaemonUpdateStage_DAEMON_UPDATE_STAGE_DOWNLOADING  DaemonUpdateStage = 2
+	DaemonUpdateStage_DAEMON_UPDATE_STAGE_VERIFYING    DaemonUpdateStage = 3
+	DaemonUpdateStage_DAEMON_UPDATE_STAGE_STAGING      DaemonUpdateStage = 4
+	DaemonUpdateStage_DAEMON_UPDATE_STAGE_BLOCKED_BUSY DaemonUpdateStage = 5
+	DaemonUpdateStage_DAEMON_UPDATE_STAGE_RESTARTING   DaemonUpdateStage = 6
+	DaemonUpdateStage_DAEMON_UPDATE_STAGE_UP_TO_DATE   DaemonUpdateStage = 7
+	DaemonUpdateStage_DAEMON_UPDATE_STAGE_FAILED       DaemonUpdateStage = 8
+)
+
+// Enum value maps for DaemonUpdateStage.
+var (
+	DaemonUpdateStage_name = map[int32]string{
+		0: "DAEMON_UPDATE_STAGE_UNSPECIFIED",
+		1: "DAEMON_UPDATE_STAGE_CHECKING",
+		2: "DAEMON_UPDATE_STAGE_DOWNLOADING",
+		3: "DAEMON_UPDATE_STAGE_VERIFYING",
+		4: "DAEMON_UPDATE_STAGE_STAGING",
+		5: "DAEMON_UPDATE_STAGE_BLOCKED_BUSY",
+		6: "DAEMON_UPDATE_STAGE_RESTARTING",
+		7: "DAEMON_UPDATE_STAGE_UP_TO_DATE",
+		8: "DAEMON_UPDATE_STAGE_FAILED",
+	}
+	DaemonUpdateStage_value = map[string]int32{
+		"DAEMON_UPDATE_STAGE_UNSPECIFIED":  0,
+		"DAEMON_UPDATE_STAGE_CHECKING":     1,
+		"DAEMON_UPDATE_STAGE_DOWNLOADING":  2,
+		"DAEMON_UPDATE_STAGE_VERIFYING":    3,
+		"DAEMON_UPDATE_STAGE_STAGING":      4,
+		"DAEMON_UPDATE_STAGE_BLOCKED_BUSY": 5,
+		"DAEMON_UPDATE_STAGE_RESTARTING":   6,
+		"DAEMON_UPDATE_STAGE_UP_TO_DATE":   7,
+		"DAEMON_UPDATE_STAGE_FAILED":       8,
+	}
+)
+
+func (x DaemonUpdateStage) Enum() *DaemonUpdateStage {
+	p := new(DaemonUpdateStage)
+	*p = x
+	return p
+}
+
+func (x DaemonUpdateStage) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DaemonUpdateStage) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_node_proto_enumTypes[1].Descriptor()
+}
+
+func (DaemonUpdateStage) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_node_proto_enumTypes[1]
+}
+
+func (x DaemonUpdateStage) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DaemonUpdateStage.Descriptor instead.
+func (DaemonUpdateStage) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{1}
+}
+
 type HandshakeRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	ClientKind      string                 `protobuf:"bytes,1,opt,name=client_kind,json=clientKind,proto3" json:"client_kind,omitempty"`
@@ -90,16 +215,25 @@ func (x *HandshakeRequest) GetProtocolVersion() uint32 {
 }
 
 type HandshakeResponse struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	ProtocolVersion uint32                 `protobuf:"varint,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
-	DaemonId        string                 `protobuf:"bytes,2,opt,name=daemon_id,json=daemonId,proto3" json:"daemon_id,omitempty"`
-	DaemonEpoch     string                 `protobuf:"bytes,3,opt,name=daemon_epoch,json=daemonEpoch,proto3" json:"daemon_epoch,omitempty"`
-	Hostname        string                 `protobuf:"bytes,4,opt,name=hostname,proto3" json:"hostname,omitempty"`
-	Capabilities    []string               `protobuf:"bytes,5,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
-	Ephemeral       bool                   `protobuf:"varint,6,opt,name=ephemeral,proto3" json:"ephemeral,omitempty"`
-	DaemonVersion   string                 `protobuf:"bytes,7,opt,name=daemon_version,json=daemonVersion,proto3" json:"daemon_version,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	ProtocolVersion     uint32                 `protobuf:"varint,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	DaemonId            string                 `protobuf:"bytes,2,opt,name=daemon_id,json=daemonId,proto3" json:"daemon_id,omitempty"`
+	DaemonEpoch         string                 `protobuf:"bytes,3,opt,name=daemon_epoch,json=daemonEpoch,proto3" json:"daemon_epoch,omitempty"`
+	Hostname            string                 `protobuf:"bytes,4,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	Capabilities        []string               `protobuf:"bytes,5,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	Ephemeral           bool                   `protobuf:"varint,6,opt,name=ephemeral,proto3" json:"ephemeral,omitempty"`
+	DaemonVersion       string                 `protobuf:"bytes,7,opt,name=daemon_version,json=daemonVersion,proto3" json:"daemon_version,omitempty"`
+	DaemonOs            string                 `protobuf:"bytes,8,opt,name=daemon_os,json=daemonOs,proto3" json:"daemon_os,omitempty"`
+	DaemonArch          string                 `protobuf:"bytes,9,opt,name=daemon_arch,json=daemonArch,proto3" json:"daemon_arch,omitempty"`
+	ReleaseChannel      string                 `protobuf:"bytes,10,opt,name=release_channel,json=releaseChannel,proto3" json:"release_channel,omitempty"`
+	InstallKind         DaemonInstallKind      `protobuf:"varint,11,opt,name=install_kind,json=installKind,proto3,enum=verdor.core.v1.DaemonInstallKind" json:"install_kind,omitempty"`
+	Updatable           bool                   `protobuf:"varint,12,opt,name=updatable,proto3" json:"updatable,omitempty"`
+	UpdateBlockedReason string                 `protobuf:"bytes,13,opt,name=update_blocked_reason,json=updateBlockedReason,proto3" json:"update_blocked_reason,omitempty"`
+	RemoteUpdateAllowed bool                   `protobuf:"varint,14,opt,name=remote_update_allowed,json=remoteUpdateAllowed,proto3" json:"remote_update_allowed,omitempty"`
+	ActiveTurnCount     uint32                 `protobuf:"varint,15,opt,name=active_turn_count,json=activeTurnCount,proto3" json:"active_turn_count,omitempty"`
+	RunningTaskCount    uint32                 `protobuf:"varint,16,opt,name=running_task_count,json=runningTaskCount,proto3" json:"running_task_count,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *HandshakeResponse) Reset() {
@@ -179,6 +313,69 @@ func (x *HandshakeResponse) GetDaemonVersion() string {
 		return x.DaemonVersion
 	}
 	return ""
+}
+
+func (x *HandshakeResponse) GetDaemonOs() string {
+	if x != nil {
+		return x.DaemonOs
+	}
+	return ""
+}
+
+func (x *HandshakeResponse) GetDaemonArch() string {
+	if x != nil {
+		return x.DaemonArch
+	}
+	return ""
+}
+
+func (x *HandshakeResponse) GetReleaseChannel() string {
+	if x != nil {
+		return x.ReleaseChannel
+	}
+	return ""
+}
+
+func (x *HandshakeResponse) GetInstallKind() DaemonInstallKind {
+	if x != nil {
+		return x.InstallKind
+	}
+	return DaemonInstallKind_DAEMON_INSTALL_KIND_UNSPECIFIED
+}
+
+func (x *HandshakeResponse) GetUpdatable() bool {
+	if x != nil {
+		return x.Updatable
+	}
+	return false
+}
+
+func (x *HandshakeResponse) GetUpdateBlockedReason() string {
+	if x != nil {
+		return x.UpdateBlockedReason
+	}
+	return ""
+}
+
+func (x *HandshakeResponse) GetRemoteUpdateAllowed() bool {
+	if x != nil {
+		return x.RemoteUpdateAllowed
+	}
+	return false
+}
+
+func (x *HandshakeResponse) GetActiveTurnCount() uint32 {
+	if x != nil {
+		return x.ActiveTurnCount
+	}
+	return 0
+}
+
+func (x *HandshakeResponse) GetRunningTaskCount() uint32 {
+	if x != nil {
+		return x.RunningTaskCount
+	}
+	return 0
 }
 
 type ListHarnessesRequest struct {
@@ -413,6 +610,398 @@ func (x *WarmupHarnessResponse) GetFromCache() bool {
 	return false
 }
 
+type CheckDaemonUpdateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Channel       string                 `protobuf:"bytes,1,opt,name=channel,proto3" json:"channel,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckDaemonUpdateRequest) Reset() {
+	*x = CheckDaemonUpdateRequest{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckDaemonUpdateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckDaemonUpdateRequest) ProtoMessage() {}
+
+func (x *CheckDaemonUpdateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckDaemonUpdateRequest.ProtoReflect.Descriptor instead.
+func (*CheckDaemonUpdateRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *CheckDaemonUpdateRequest) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+type CheckDaemonUpdateResponse struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	CurrentVersion      string                 `protobuf:"bytes,1,opt,name=current_version,json=currentVersion,proto3" json:"current_version,omitempty"`
+	LatestVersion       string                 `protobuf:"bytes,2,opt,name=latest_version,json=latestVersion,proto3" json:"latest_version,omitempty"`
+	HasUpdate           bool                   `protobuf:"varint,3,opt,name=has_update,json=hasUpdate,proto3" json:"has_update,omitempty"`
+	Mandatory           bool                   `protobuf:"varint,4,opt,name=mandatory,proto3" json:"mandatory,omitempty"`
+	UpdateUrgency       string                 `protobuf:"bytes,5,opt,name=update_urgency,json=updateUrgency,proto3" json:"update_urgency,omitempty"`
+	ReleaseNotes        string                 `protobuf:"bytes,6,opt,name=release_notes,json=releaseNotes,proto3" json:"release_notes,omitempty"`
+	HtmlUrl             string                 `protobuf:"bytes,7,opt,name=html_url,json=htmlUrl,proto3" json:"html_url,omitempty"`
+	PublishedAt         string                 `protobuf:"bytes,8,opt,name=published_at,json=publishedAt,proto3" json:"published_at,omitempty"`
+	DaemonOs            string                 `protobuf:"bytes,9,opt,name=daemon_os,json=daemonOs,proto3" json:"daemon_os,omitempty"`
+	DaemonArch          string                 `protobuf:"bytes,10,opt,name=daemon_arch,json=daemonArch,proto3" json:"daemon_arch,omitempty"`
+	Channel             string                 `protobuf:"bytes,11,opt,name=channel,proto3" json:"channel,omitempty"`
+	InstallKind         DaemonInstallKind      `protobuf:"varint,12,opt,name=install_kind,json=installKind,proto3,enum=verdor.core.v1.DaemonInstallKind" json:"install_kind,omitempty"`
+	Updatable           bool                   `protobuf:"varint,13,opt,name=updatable,proto3" json:"updatable,omitempty"`
+	UpdateBlockedReason string                 `protobuf:"bytes,14,opt,name=update_blocked_reason,json=updateBlockedReason,proto3" json:"update_blocked_reason,omitempty"`
+	RemoteUpdateAllowed bool                   `protobuf:"varint,15,opt,name=remote_update_allowed,json=remoteUpdateAllowed,proto3" json:"remote_update_allowed,omitempty"`
+	ActiveTurnCount     uint32                 `protobuf:"varint,16,opt,name=active_turn_count,json=activeTurnCount,proto3" json:"active_turn_count,omitempty"`
+	RunningTaskCount    uint32                 `protobuf:"varint,17,opt,name=running_task_count,json=runningTaskCount,proto3" json:"running_task_count,omitempty"`
+	MinCoreProtocol     uint32                 `protobuf:"varint,18,opt,name=min_core_protocol,json=minCoreProtocol,proto3" json:"min_core_protocol,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *CheckDaemonUpdateResponse) Reset() {
+	*x = CheckDaemonUpdateResponse{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckDaemonUpdateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckDaemonUpdateResponse) ProtoMessage() {}
+
+func (x *CheckDaemonUpdateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckDaemonUpdateResponse.ProtoReflect.Descriptor instead.
+func (*CheckDaemonUpdateResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *CheckDaemonUpdateResponse) GetCurrentVersion() string {
+	if x != nil {
+		return x.CurrentVersion
+	}
+	return ""
+}
+
+func (x *CheckDaemonUpdateResponse) GetLatestVersion() string {
+	if x != nil {
+		return x.LatestVersion
+	}
+	return ""
+}
+
+func (x *CheckDaemonUpdateResponse) GetHasUpdate() bool {
+	if x != nil {
+		return x.HasUpdate
+	}
+	return false
+}
+
+func (x *CheckDaemonUpdateResponse) GetMandatory() bool {
+	if x != nil {
+		return x.Mandatory
+	}
+	return false
+}
+
+func (x *CheckDaemonUpdateResponse) GetUpdateUrgency() string {
+	if x != nil {
+		return x.UpdateUrgency
+	}
+	return ""
+}
+
+func (x *CheckDaemonUpdateResponse) GetReleaseNotes() string {
+	if x != nil {
+		return x.ReleaseNotes
+	}
+	return ""
+}
+
+func (x *CheckDaemonUpdateResponse) GetHtmlUrl() string {
+	if x != nil {
+		return x.HtmlUrl
+	}
+	return ""
+}
+
+func (x *CheckDaemonUpdateResponse) GetPublishedAt() string {
+	if x != nil {
+		return x.PublishedAt
+	}
+	return ""
+}
+
+func (x *CheckDaemonUpdateResponse) GetDaemonOs() string {
+	if x != nil {
+		return x.DaemonOs
+	}
+	return ""
+}
+
+func (x *CheckDaemonUpdateResponse) GetDaemonArch() string {
+	if x != nil {
+		return x.DaemonArch
+	}
+	return ""
+}
+
+func (x *CheckDaemonUpdateResponse) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *CheckDaemonUpdateResponse) GetInstallKind() DaemonInstallKind {
+	if x != nil {
+		return x.InstallKind
+	}
+	return DaemonInstallKind_DAEMON_INSTALL_KIND_UNSPECIFIED
+}
+
+func (x *CheckDaemonUpdateResponse) GetUpdatable() bool {
+	if x != nil {
+		return x.Updatable
+	}
+	return false
+}
+
+func (x *CheckDaemonUpdateResponse) GetUpdateBlockedReason() string {
+	if x != nil {
+		return x.UpdateBlockedReason
+	}
+	return ""
+}
+
+func (x *CheckDaemonUpdateResponse) GetRemoteUpdateAllowed() bool {
+	if x != nil {
+		return x.RemoteUpdateAllowed
+	}
+	return false
+}
+
+func (x *CheckDaemonUpdateResponse) GetActiveTurnCount() uint32 {
+	if x != nil {
+		return x.ActiveTurnCount
+	}
+	return 0
+}
+
+func (x *CheckDaemonUpdateResponse) GetRunningTaskCount() uint32 {
+	if x != nil {
+		return x.RunningTaskCount
+	}
+	return 0
+}
+
+func (x *CheckDaemonUpdateResponse) GetMinCoreProtocol() uint32 {
+	if x != nil {
+		return x.MinCoreProtocol
+	}
+	return 0
+}
+
+type UpdateDaemonRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Channel       string                 `protobuf:"bytes,1,opt,name=channel,proto3" json:"channel,omitempty"`
+	ForceWhenBusy bool                   `protobuf:"varint,2,opt,name=force_when_busy,json=forceWhenBusy,proto3" json:"force_when_busy,omitempty"`
+	Restart       bool                   `protobuf:"varint,3,opt,name=restart,proto3" json:"restart,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateDaemonRequest) Reset() {
+	*x = UpdateDaemonRequest{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateDaemonRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateDaemonRequest) ProtoMessage() {}
+
+func (x *UpdateDaemonRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateDaemonRequest.ProtoReflect.Descriptor instead.
+func (*UpdateDaemonRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *UpdateDaemonRequest) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *UpdateDaemonRequest) GetForceWhenBusy() bool {
+	if x != nil {
+		return x.ForceWhenBusy
+	}
+	return false
+}
+
+func (x *UpdateDaemonRequest) GetRestart() bool {
+	if x != nil {
+		return x.Restart
+	}
+	return false
+}
+
+type UpdateDaemonResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Stage            DaemonUpdateStage      `protobuf:"varint,1,opt,name=stage,proto3,enum=verdor.core.v1.DaemonUpdateStage" json:"stage,omitempty"`
+	ProgressPercent  uint32                 `protobuf:"varint,2,opt,name=progress_percent,json=progressPercent,proto3" json:"progress_percent,omitempty"`
+	CurrentVersion   string                 `protobuf:"bytes,3,opt,name=current_version,json=currentVersion,proto3" json:"current_version,omitempty"`
+	TargetVersion    string                 `protobuf:"bytes,4,opt,name=target_version,json=targetVersion,proto3" json:"target_version,omitempty"`
+	Message          string                 `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	ActiveTurnCount  uint32                 `protobuf:"varint,6,opt,name=active_turn_count,json=activeTurnCount,proto3" json:"active_turn_count,omitempty"`
+	RunningTaskCount uint32                 `protobuf:"varint,7,opt,name=running_task_count,json=runningTaskCount,proto3" json:"running_task_count,omitempty"`
+	RestartScheduled bool                   `protobuf:"varint,8,opt,name=restart_scheduled,json=restartScheduled,proto3" json:"restart_scheduled,omitempty"`
+	ErrorCode        string                 `protobuf:"bytes,9,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *UpdateDaemonResponse) Reset() {
+	*x = UpdateDaemonResponse{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateDaemonResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateDaemonResponse) ProtoMessage() {}
+
+func (x *UpdateDaemonResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateDaemonResponse.ProtoReflect.Descriptor instead.
+func (*UpdateDaemonResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *UpdateDaemonResponse) GetStage() DaemonUpdateStage {
+	if x != nil {
+		return x.Stage
+	}
+	return DaemonUpdateStage_DAEMON_UPDATE_STAGE_UNSPECIFIED
+}
+
+func (x *UpdateDaemonResponse) GetProgressPercent() uint32 {
+	if x != nil {
+		return x.ProgressPercent
+	}
+	return 0
+}
+
+func (x *UpdateDaemonResponse) GetCurrentVersion() string {
+	if x != nil {
+		return x.CurrentVersion
+	}
+	return ""
+}
+
+func (x *UpdateDaemonResponse) GetTargetVersion() string {
+	if x != nil {
+		return x.TargetVersion
+	}
+	return ""
+}
+
+func (x *UpdateDaemonResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *UpdateDaemonResponse) GetActiveTurnCount() uint32 {
+	if x != nil {
+		return x.ActiveTurnCount
+	}
+	return 0
+}
+
+func (x *UpdateDaemonResponse) GetRunningTaskCount() uint32 {
+	if x != nil {
+		return x.RunningTaskCount
+	}
+	return 0
+}
+
+func (x *UpdateDaemonResponse) GetRestartScheduled() bool {
+	if x != nil {
+		return x.RestartScheduled
+	}
+	return false
+}
+
+func (x *UpdateDaemonResponse) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
 var File_verdor_core_v1_node_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_node_proto_rawDesc = "" +
@@ -423,7 +1012,7 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"clientKind\x12\x1b\n" +
 	"\tclient_id\x18\x02 \x01(\tR\bclientId\x12%\n" +
 	"\x0eclient_version\x18\x03 \x01(\tR\rclientVersion\x12)\n" +
-	"\x10protocol_version\x18\x04 \x01(\rR\x0fprotocolVersion\"\x83\x02\n" +
+	"\x10protocol_version\x18\x04 \x01(\rR\x0fprotocolVersion\"\x90\x05\n" +
 	"\x11HandshakeResponse\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12\x1b\n" +
 	"\tdaemon_id\x18\x02 \x01(\tR\bdaemonId\x12!\n" +
@@ -431,7 +1020,18 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\bhostname\x18\x04 \x01(\tR\bhostname\x12\"\n" +
 	"\fcapabilities\x18\x05 \x03(\tR\fcapabilities\x12\x1c\n" +
 	"\tephemeral\x18\x06 \x01(\bR\tephemeral\x12%\n" +
-	"\x0edaemon_version\x18\a \x01(\tR\rdaemonVersion\"7\n" +
+	"\x0edaemon_version\x18\a \x01(\tR\rdaemonVersion\x12\x1b\n" +
+	"\tdaemon_os\x18\b \x01(\tR\bdaemonOs\x12\x1f\n" +
+	"\vdaemon_arch\x18\t \x01(\tR\n" +
+	"daemonArch\x12'\n" +
+	"\x0frelease_channel\x18\n" +
+	" \x01(\tR\x0ereleaseChannel\x12D\n" +
+	"\finstall_kind\x18\v \x01(\x0e2!.verdor.core.v1.DaemonInstallKindR\vinstallKind\x12\x1c\n" +
+	"\tupdatable\x18\f \x01(\bR\tupdatable\x122\n" +
+	"\x15update_blocked_reason\x18\r \x01(\tR\x13updateBlockedReason\x122\n" +
+	"\x15remote_update_allowed\x18\x0e \x01(\bR\x13remoteUpdateAllowed\x12*\n" +
+	"\x11active_turn_count\x18\x0f \x01(\rR\x0factiveTurnCount\x12,\n" +
+	"\x12running_task_count\x18\x10 \x01(\rR\x10runningTaskCount\"7\n" +
 	"\x14ListHarnessesRequest\x12\x1f\n" +
 	"\vforce_probe\x18\x01 \x01(\bR\n" +
 	"forceProbe\"R\n" +
@@ -451,11 +1051,69 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12J\n" +
 	"\x0econfig_options\x18\x05 \x03(\v2#.verdor.core.v1.SessionConfigOptionR\rconfigOptions\x12\x1d\n" +
 	"\n" +
-	"from_cache\x18\x06 \x01(\bR\tfromCache2\x9b\x02\n" +
+	"from_cache\x18\x06 \x01(\bR\tfromCache\"4\n" +
+	"\x18CheckDaemonUpdateRequest\x12\x18\n" +
+	"\achannel\x18\x01 \x01(\tR\achannel\"\xdc\x05\n" +
+	"\x19CheckDaemonUpdateResponse\x12'\n" +
+	"\x0fcurrent_version\x18\x01 \x01(\tR\x0ecurrentVersion\x12%\n" +
+	"\x0elatest_version\x18\x02 \x01(\tR\rlatestVersion\x12\x1d\n" +
+	"\n" +
+	"has_update\x18\x03 \x01(\bR\thasUpdate\x12\x1c\n" +
+	"\tmandatory\x18\x04 \x01(\bR\tmandatory\x12%\n" +
+	"\x0eupdate_urgency\x18\x05 \x01(\tR\rupdateUrgency\x12#\n" +
+	"\rrelease_notes\x18\x06 \x01(\tR\freleaseNotes\x12\x19\n" +
+	"\bhtml_url\x18\a \x01(\tR\ahtmlUrl\x12!\n" +
+	"\fpublished_at\x18\b \x01(\tR\vpublishedAt\x12\x1b\n" +
+	"\tdaemon_os\x18\t \x01(\tR\bdaemonOs\x12\x1f\n" +
+	"\vdaemon_arch\x18\n" +
+	" \x01(\tR\n" +
+	"daemonArch\x12\x18\n" +
+	"\achannel\x18\v \x01(\tR\achannel\x12D\n" +
+	"\finstall_kind\x18\f \x01(\x0e2!.verdor.core.v1.DaemonInstallKindR\vinstallKind\x12\x1c\n" +
+	"\tupdatable\x18\r \x01(\bR\tupdatable\x122\n" +
+	"\x15update_blocked_reason\x18\x0e \x01(\tR\x13updateBlockedReason\x122\n" +
+	"\x15remote_update_allowed\x18\x0f \x01(\bR\x13remoteUpdateAllowed\x12*\n" +
+	"\x11active_turn_count\x18\x10 \x01(\rR\x0factiveTurnCount\x12,\n" +
+	"\x12running_task_count\x18\x11 \x01(\rR\x10runningTaskCount\x12*\n" +
+	"\x11min_core_protocol\x18\x12 \x01(\rR\x0fminCoreProtocol\"q\n" +
+	"\x13UpdateDaemonRequest\x12\x18\n" +
+	"\achannel\x18\x01 \x01(\tR\achannel\x12&\n" +
+	"\x0fforce_when_busy\x18\x02 \x01(\bR\rforceWhenBusy\x12\x18\n" +
+	"\arestart\x18\x03 \x01(\bR\arestart\"\x8a\x03\n" +
+	"\x14UpdateDaemonResponse\x127\n" +
+	"\x05stage\x18\x01 \x01(\x0e2!.verdor.core.v1.DaemonUpdateStageR\x05stage\x12)\n" +
+	"\x10progress_percent\x18\x02 \x01(\rR\x0fprogressPercent\x12'\n" +
+	"\x0fcurrent_version\x18\x03 \x01(\tR\x0ecurrentVersion\x12%\n" +
+	"\x0etarget_version\x18\x04 \x01(\tR\rtargetVersion\x12\x18\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\x12*\n" +
+	"\x11active_turn_count\x18\x06 \x01(\rR\x0factiveTurnCount\x12,\n" +
+	"\x12running_task_count\x18\a \x01(\rR\x10runningTaskCount\x12+\n" +
+	"\x11restart_scheduled\x18\b \x01(\bR\x10restartScheduled\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\t \x01(\tR\terrorCode*\xf7\x01\n" +
+	"\x11DaemonInstallKind\x12#\n" +
+	"\x1fDAEMON_INSTALL_KIND_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eDAEMON_INSTALL_KIND_STANDALONE\x10\x01\x12%\n" +
+	"!DAEMON_INSTALL_KIND_MANAGED_LOCAL\x10\x02\x12&\n" +
+	"\"DAEMON_INSTALL_KIND_SYSTEM_SERVICE\x10\x03\x12!\n" +
+	"\x1dDAEMON_INSTALL_KIND_CONTAINER\x10\x04\x12'\n" +
+	"#DAEMON_INSTALL_KIND_PACKAGE_MANAGED\x10\x05*\xd1\x02\n" +
+	"\x11DaemonUpdateStage\x12#\n" +
+	"\x1fDAEMON_UPDATE_STAGE_UNSPECIFIED\x10\x00\x12 \n" +
+	"\x1cDAEMON_UPDATE_STAGE_CHECKING\x10\x01\x12#\n" +
+	"\x1fDAEMON_UPDATE_STAGE_DOWNLOADING\x10\x02\x12!\n" +
+	"\x1dDAEMON_UPDATE_STAGE_VERIFYING\x10\x03\x12\x1f\n" +
+	"\x1bDAEMON_UPDATE_STAGE_STAGING\x10\x04\x12$\n" +
+	" DAEMON_UPDATE_STAGE_BLOCKED_BUSY\x10\x05\x12\"\n" +
+	"\x1eDAEMON_UPDATE_STAGE_RESTARTING\x10\x06\x12\"\n" +
+	"\x1eDAEMON_UPDATE_STAGE_UP_TO_DATE\x10\a\x12\x1e\n" +
+	"\x1aDAEMON_UPDATE_STAGE_FAILED\x10\b2\xe2\x03\n" +
 	"\vNodeService\x12P\n" +
 	"\tHandshake\x12 .verdor.core.v1.HandshakeRequest\x1a!.verdor.core.v1.HandshakeResponse\x12\\\n" +
 	"\rListHarnesses\x12$.verdor.core.v1.ListHarnessesRequest\x1a%.verdor.core.v1.ListHarnessesResponse\x12\\\n" +
-	"\rWarmupHarness\x12$.verdor.core.v1.WarmupHarnessRequest\x1a%.verdor.core.v1.WarmupHarnessResponseB\xb5\x01\n" +
+	"\rWarmupHarness\x12$.verdor.core.v1.WarmupHarnessRequest\x1a%.verdor.core.v1.WarmupHarnessResponse\x12h\n" +
+	"\x11CheckDaemonUpdate\x12(.verdor.core.v1.CheckDaemonUpdateRequest\x1a).verdor.core.v1.CheckDaemonUpdateResponse\x12[\n" +
+	"\fUpdateDaemon\x12#.verdor.core.v1.UpdateDaemonRequest\x1a$.verdor.core.v1.UpdateDaemonResponse0\x01B\xb5\x01\n" +
 	"\x12com.verdor.core.v1B\tNodeProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -470,36 +1128,50 @@ func file_verdor_core_v1_node_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_node_proto_rawDescData
 }
 
-var file_verdor_core_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_verdor_core_v1_node_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_verdor_core_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_verdor_core_v1_node_proto_goTypes = []any{
-	(*HandshakeRequest)(nil),      // 0: verdor.core.v1.HandshakeRequest
-	(*HandshakeResponse)(nil),     // 1: verdor.core.v1.HandshakeResponse
-	(*ListHarnessesRequest)(nil),  // 2: verdor.core.v1.ListHarnessesRequest
-	(*ListHarnessesResponse)(nil), // 3: verdor.core.v1.ListHarnessesResponse
-	(*WarmupHarnessRequest)(nil),  // 4: verdor.core.v1.WarmupHarnessRequest
-	(*WarmupHarnessResponse)(nil), // 5: verdor.core.v1.WarmupHarnessResponse
-	nil,                           // 6: verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
-	(*HarnessInfo)(nil),           // 7: verdor.core.v1.HarnessInfo
-	(HarnessKind)(0),              // 8: verdor.core.v1.HarnessKind
-	(*SessionConfigOption)(nil),   // 9: verdor.core.v1.SessionConfigOption
+	(DaemonInstallKind)(0),            // 0: verdor.core.v1.DaemonInstallKind
+	(DaemonUpdateStage)(0),            // 1: verdor.core.v1.DaemonUpdateStage
+	(*HandshakeRequest)(nil),          // 2: verdor.core.v1.HandshakeRequest
+	(*HandshakeResponse)(nil),         // 3: verdor.core.v1.HandshakeResponse
+	(*ListHarnessesRequest)(nil),      // 4: verdor.core.v1.ListHarnessesRequest
+	(*ListHarnessesResponse)(nil),     // 5: verdor.core.v1.ListHarnessesResponse
+	(*WarmupHarnessRequest)(nil),      // 6: verdor.core.v1.WarmupHarnessRequest
+	(*WarmupHarnessResponse)(nil),     // 7: verdor.core.v1.WarmupHarnessResponse
+	(*CheckDaemonUpdateRequest)(nil),  // 8: verdor.core.v1.CheckDaemonUpdateRequest
+	(*CheckDaemonUpdateResponse)(nil), // 9: verdor.core.v1.CheckDaemonUpdateResponse
+	(*UpdateDaemonRequest)(nil),       // 10: verdor.core.v1.UpdateDaemonRequest
+	(*UpdateDaemonResponse)(nil),      // 11: verdor.core.v1.UpdateDaemonResponse
+	nil,                               // 12: verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
+	(*HarnessInfo)(nil),               // 13: verdor.core.v1.HarnessInfo
+	(HarnessKind)(0),                  // 14: verdor.core.v1.HarnessKind
+	(*SessionConfigOption)(nil),       // 15: verdor.core.v1.SessionConfigOption
 }
 var file_verdor_core_v1_node_proto_depIdxs = []int32{
-	7, // 0: verdor.core.v1.ListHarnessesResponse.harnesses:type_name -> verdor.core.v1.HarnessInfo
-	8, // 1: verdor.core.v1.WarmupHarnessRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	6, // 2: verdor.core.v1.WarmupHarnessRequest.harness_options:type_name -> verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
-	8, // 3: verdor.core.v1.WarmupHarnessResponse.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	9, // 4: verdor.core.v1.WarmupHarnessResponse.config_options:type_name -> verdor.core.v1.SessionConfigOption
-	0, // 5: verdor.core.v1.NodeService.Handshake:input_type -> verdor.core.v1.HandshakeRequest
-	2, // 6: verdor.core.v1.NodeService.ListHarnesses:input_type -> verdor.core.v1.ListHarnessesRequest
-	4, // 7: verdor.core.v1.NodeService.WarmupHarness:input_type -> verdor.core.v1.WarmupHarnessRequest
-	1, // 8: verdor.core.v1.NodeService.Handshake:output_type -> verdor.core.v1.HandshakeResponse
-	3, // 9: verdor.core.v1.NodeService.ListHarnesses:output_type -> verdor.core.v1.ListHarnessesResponse
-	5, // 10: verdor.core.v1.NodeService.WarmupHarness:output_type -> verdor.core.v1.WarmupHarnessResponse
-	8, // [8:11] is the sub-list for method output_type
-	5, // [5:8] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	0,  // 0: verdor.core.v1.HandshakeResponse.install_kind:type_name -> verdor.core.v1.DaemonInstallKind
+	13, // 1: verdor.core.v1.ListHarnessesResponse.harnesses:type_name -> verdor.core.v1.HarnessInfo
+	14, // 2: verdor.core.v1.WarmupHarnessRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	12, // 3: verdor.core.v1.WarmupHarnessRequest.harness_options:type_name -> verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
+	14, // 4: verdor.core.v1.WarmupHarnessResponse.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	15, // 5: verdor.core.v1.WarmupHarnessResponse.config_options:type_name -> verdor.core.v1.SessionConfigOption
+	0,  // 6: verdor.core.v1.CheckDaemonUpdateResponse.install_kind:type_name -> verdor.core.v1.DaemonInstallKind
+	1,  // 7: verdor.core.v1.UpdateDaemonResponse.stage:type_name -> verdor.core.v1.DaemonUpdateStage
+	2,  // 8: verdor.core.v1.NodeService.Handshake:input_type -> verdor.core.v1.HandshakeRequest
+	4,  // 9: verdor.core.v1.NodeService.ListHarnesses:input_type -> verdor.core.v1.ListHarnessesRequest
+	6,  // 10: verdor.core.v1.NodeService.WarmupHarness:input_type -> verdor.core.v1.WarmupHarnessRequest
+	8,  // 11: verdor.core.v1.NodeService.CheckDaemonUpdate:input_type -> verdor.core.v1.CheckDaemonUpdateRequest
+	10, // 12: verdor.core.v1.NodeService.UpdateDaemon:input_type -> verdor.core.v1.UpdateDaemonRequest
+	3,  // 13: verdor.core.v1.NodeService.Handshake:output_type -> verdor.core.v1.HandshakeResponse
+	5,  // 14: verdor.core.v1.NodeService.ListHarnesses:output_type -> verdor.core.v1.ListHarnessesResponse
+	7,  // 15: verdor.core.v1.NodeService.WarmupHarness:output_type -> verdor.core.v1.WarmupHarnessResponse
+	9,  // 16: verdor.core.v1.NodeService.CheckDaemonUpdate:output_type -> verdor.core.v1.CheckDaemonUpdateResponse
+	11, // 17: verdor.core.v1.NodeService.UpdateDaemon:output_type -> verdor.core.v1.UpdateDaemonResponse
+	13, // [13:18] is the sub-list for method output_type
+	8,  // [8:13] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_node_proto_init() }
@@ -513,13 +1185,14 @@ func file_verdor_core_v1_node_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_node_proto_rawDesc), len(file_verdor_core_v1_node_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   7,
+			NumEnums:      2,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_verdor_core_v1_node_proto_goTypes,
 		DependencyIndexes: file_verdor_core_v1_node_proto_depIdxs,
+		EnumInfos:         file_verdor_core_v1_node_proto_enumTypes,
 		MessageInfos:      file_verdor_core_v1_node_proto_msgTypes,
 	}.Build()
 	File_verdor_core_v1_node_proto = out.File

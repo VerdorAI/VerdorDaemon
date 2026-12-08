@@ -3,6 +3,7 @@ syntax = "proto3";
 package verdor.core.v1;
 
 import "verdor/core/v1/common.proto";
+import "verdor/core/v1/node.proto";
 import "verdor/core/v1/plugin.proto";
 
 option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
@@ -33,6 +34,7 @@ message NoticeFrame {
     WorkspaceFsChangedNotice workspace_fs_changed = 19;
     ProjectTopologyChangedNotice project_topology_changed = 20;
     SubSessionChangedNotice sub_session_changed = 21;
+    DaemonUpdateNotice daemon_update = 22;
   }
 }
 
@@ -133,4 +135,12 @@ message SubSessionChangedNotice {
   string action = 3;           // "spawned" | "state_changed" | "scope_expanded" | "cancelled" | "deleted"
   string subsession_state = 4; // "running" | "waiting_approval" | "completed" | "failed" | "cancelled"
   string title = 5;
+}
+
+message DaemonUpdateNotice {
+  string daemon_epoch = 1;
+  DaemonUpdateStage stage = 2;
+  string target_version = 3;
+  string triggered_by_client_id = 4;
+  string message = 5;
 }

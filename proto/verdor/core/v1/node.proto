@@ -11,6 +11,29 @@ service NodeService {
   rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
   rpc ListHarnesses(ListHarnessesRequest) returns (ListHarnessesResponse);
   rpc WarmupHarness(WarmupHarnessRequest) returns (WarmupHarnessResponse);
+  rpc CheckDaemonUpdate(CheckDaemonUpdateRequest) returns (CheckDaemonUpdateResponse);
+  rpc UpdateDaemon(UpdateDaemonRequest) returns (stream UpdateDaemonResponse);
+}
+
+enum DaemonInstallKind {
+  DAEMON_INSTALL_KIND_UNSPECIFIED = 0;
+  DAEMON_INSTALL_KIND_STANDALONE = 1;
+  DAEMON_INSTALL_KIND_MANAGED_LOCAL = 2;
+  DAEMON_INSTALL_KIND_SYSTEM_SERVICE = 3;
+  DAEMON_INSTALL_KIND_CONTAINER = 4;
+  DAEMON_INSTALL_KIND_PACKAGE_MANAGED = 5;
+}
+
+enum DaemonUpdateStage {
+  DAEMON_UPDATE_STAGE_UNSPECIFIED = 0;
+  DAEMON_UPDATE_STAGE_CHECKING = 1;
+  DAEMON_UPDATE_STAGE_DOWNLOADING = 2;
+  DAEMON_UPDATE_STAGE_VERIFYING = 3;
+  DAEMON_UPDATE_STAGE_STAGING = 4;
+  DAEMON_UPDATE_STAGE_BLOCKED_BUSY = 5;
+  DAEMON_UPDATE_STAGE_RESTARTING = 6;
+  DAEMON_UPDATE_STAGE_UP_TO_DATE = 7;
+  DAEMON_UPDATE_STAGE_FAILED = 8;
 }
 
 message HandshakeRequest {
@@ -28,6 +51,15 @@ message HandshakeResponse {
   repeated string capabilities = 5;
   bool ephemeral = 6;
   string daemon_version = 7;
+  string daemon_os = 8;
+  string daemon_arch = 9;
+  string release_channel = 10;
+  DaemonInstallKind install_kind = 11;
+  bool updatable = 12;
+  string update_blocked_reason = 13;
+  bool remote_update_allowed = 14;
+  uint32 active_turn_count = 15;
+  uint32 running_task_count = 16;
 }
 
 message ListHarnessesRequest {
@@ -51,4 +83,47 @@ message WarmupHarnessResponse {
   string error_message = 4;
   repeated SessionConfigOption config_options = 5;
   bool from_cache = 6;
+}
+
+message CheckDaemonUpdateRequest {
+  string channel = 1;
+}
+
+message CheckDaemonUpdateResponse {
+  string current_version = 1;
+  string latest_version = 2;
+  bool has_update = 3;
+  bool mandatory = 4;
+  string update_urgency = 5;
+  string release_notes = 6;
+  string html_url = 7;
+  string published_at = 8;
+  string daemon_os = 9;
+  string daemon_arch = 10;
+  string channel = 11;
+  DaemonInstallKind install_kind = 12;
+  bool updatable = 13;
+  string update_blocked_reason = 14;
+  bool remote_update_allowed = 15;
+  uint32 active_turn_count = 16;
+  uint32 running_task_count = 17;
+  uint32 min_core_protocol = 18;
+}
+
+message UpdateDaemonRequest {
+  string channel = 1;
+  bool force_when_busy = 2;
+  bool restart = 3;
+}
+
+message UpdateDaemonResponse {
+  DaemonUpdateStage stage = 1;
+  uint32 progress_percent = 2;
+  string current_version = 3;
+  string target_version = 4;
+  string message = 5;
+  uint32 active_turn_count = 6;
+  uint32 running_task_count = 7;
+  bool restart_scheduled = 8;
+  string error_code = 9;
 }

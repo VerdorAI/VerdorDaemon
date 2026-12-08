@@ -338,6 +338,29 @@ func (p *DaemonCorePool) resolveShimBinaryPath() string {
 
 // HasActiveWriteOnProject 检查绑定到指定 projectID 的任一活跃 [SessionActor] 是否存在进行中的 Turn。
 // 该方法供 [contracts.ProjectManager] 在热切 Worktree 或摘除挂载前执行写冲突保护。
+// ActiveTurnCount 返回当前正在执行中的 AI 对话回合总数（并发安全的轻量只读统计）。
+func (p *DaemonCorePool) ActiveTurnCount() uint32 {
+	if p == nil {
+		return 0
+	}
+	p.mu.RLock()
+	actors := make([]*SessionActor, 0, len(p.actors))
+	for _, a := range p.actors {
+		if a != nil {
+			actors = append(actors, a)
+		}
+	}
+	p.mu.RUnlock()
+
+	var count uint32
+	for _, a := range actors {
+		if a.ActiveTurnID() != "" {
+			count++
+		}
+	}
+	return count
+}
+
 func (p *DaemonCorePool) HasActiveWriteOnProject(_ context.Context, projectID, _ string) (bool, string, error) {
 	if projectID == "" {
 		return false, "", nil

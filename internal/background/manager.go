@@ -260,6 +260,32 @@ func (m *BackgroundManager) ListBackgroundTasks(_ context.Context, req *corev1.L
 	return &corev1.ListBackgroundTasksResponse{Tasks: list}, nil
 }
 
+// RunningTaskCount 返回当前处于运行态（TASK_STATUS_RUNNING）的后台 PTY 任务总数（并发安全的轻量只读统计）。
+func (m *BackgroundManager) RunningTaskCount() uint32 {
+	if m == nil {
+		return 0
+	}
+	m.mu.RLock()
+	tasks := make([]*managedTask, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		if t != nil {
+			tasks = append(tasks, t)
+		}
+	}
+	m.mu.RUnlock()
+
+	var count uint32
+	for _, t := range tasks {
+		t.mu.RLock()
+		running := t.status == corev1.TaskStatus_TASK_STATUS_RUNNING
+		t.mu.RUnlock()
+		if running {
+			count++
+		}
+	}
+	return count
+}
+
 // KillBySession 级联终止归属于 sessionID 的所有 TASK_SCOPE_SESSION 后台任务。
 //
 // 返回成功发出终止信号的任务数量与汇总错误；TASK_SCOPE_WORKSPACE 作用域的用户交互终端不会受此操作影响。

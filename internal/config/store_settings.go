@@ -98,6 +98,16 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		}
 		cfg.BambooCapabilities = bc
 	}
+	if patch.UpdateChannel != nil {
+		ch, chErr := contracts.NormalizeUpdateChannel(*patch.UpdateChannel)
+		if chErr != nil {
+			return nil, chErr
+		}
+		if cfg.Update == nil {
+			cfg.Update = &contracts.DaemonUpdateConfig{}
+		}
+		cfg.Update.Channel = ch
+	}
 
 	if err := validateSettingsStruct(cfg); err != nil {
 		return nil, err
@@ -260,6 +270,11 @@ func (m *Manager) readSettingsUnlocked() (*contracts.SettingsConfig, error) {
 	if err := validateSettingsStruct(&cfg); err != nil {
 		return nil, err
 	}
+	if cfg.Update != nil && strings.TrimSpace(cfg.Update.Channel) != "" {
+		if ch, chErr := contracts.NormalizeUpdateChannel(cfg.Update.Channel); chErr == nil {
+			cfg.Update.Channel = ch
+		}
+	}
 	return &cfg, nil
 }
 
@@ -288,6 +303,9 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 		}
 	}
 	if err := contracts.ValidateHarnessPoolConfig(cfg.HarnessPool); err != nil {
+		return err
+	}
+	if err := contracts.ValidateDaemonUpdateConfig(cfg.Update); err != nil {
 		return err
 	}
 	return nil

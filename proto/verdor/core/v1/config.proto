@@ -131,6 +131,8 @@ message GetConfigSummaryResponse {
   repeated HarnessConfigSummary harnesses = 12;
   InstructionSnapshotMeta global_instruction = 13;
   BambooCapabilitiesConfig bamboo_capabilities = 14;
+  string update_channel = 15;
+  bool allow_remote_update = 16;
 }
 
 message UpdateSettingsRequest {
@@ -142,6 +144,7 @@ message UpdateSettingsRequest {
   optional string hub_endpoint = 6;
   optional string socket_path = 7;
   BambooCapabilitiesConfig bamboo_capabilities = 8;
+  optional string update_channel = 9;
 }
 
 message UpdateSettingsResponse {

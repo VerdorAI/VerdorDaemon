@@ -1,15 +1,93 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
+
+const (
+	// MaxWaitLockTimeout 限制 --wait-lock-ms 允许等待主机排他锁交接的最长窗口（60 秒）。
+	MaxWaitLockTimeout    = 60 * time.Second
+	lockRetryPollInterval = 50 * time.Millisecond
+)
+
+// AcquireHostLockWithWait 在 lockPath 上获取主机排他锁；遇 [contracts.ErrDaemonLocked] 且 wait > 0 时，
+// 在窗口期内每 50ms 重试直至接力成功、窗口超时或 ctx 取消（wait 超过 [MaxWaitLockTimeout] 自动钳制）。
+func AcquireHostLockWithWait(ctx context.Context, lockPath string, wait time.Duration) (*HostLock, error) {
+	lock, err := AcquireHostLock(lockPath)
+	if err == nil || !errors.Is(err, contracts.ErrDaemonLocked) || wait <= 0 {
+		return lock, err
+	}
+	if wait > MaxWaitLockTimeout {
+		wait = MaxWaitLockTimeout
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	deadline := time.Now().Add(wait)
+	ticker := time.NewTicker(lockRetryPollInterval)
+	defer ticker.Stop()
+
+	lastErr := err
+	for {
+		if time.Now().After(deadline) {
+			return nil, lastErr
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+			lock, err = AcquireHostLock(lockPath)
+			if err == nil {
+				return lock, nil
+			}
+			if !errors.Is(err, contracts.ErrDaemonLocked) {
+				return nil, err
+			}
+			lastErr = err
+		}
+	}
+}
+
+// CleanupStaleOldBinaries 仅在 Windows 平台清理当前可执行文件精确对应的热替换遗留文件（`<exePath>.old`）。
+// 仅删除普通文件（通过 os.Lstat 拒绝符号链接与目录），绝不扫描同目录其他 `.old` 文件，且忽略错误不阻塞启动。
+func CleanupStaleOldBinaries(exePath string) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	cleanupExactOldBinary(exePath)
+}
+
+// cleanupExactOldBinary 执行精确 `<exePath>.old` 常规文件清理，独立抽取以便跨平台单元测试覆盖。
+func cleanupExactOldBinary(exePath string) {
+	target := strings.TrimSpace(exePath)
+	if target == "" {
+		var err error
+		target, err = os.Executable()
+		if err != nil || target == "" {
+			return
+		}
+	}
+	if resolved, err := filepath.EvalSymlinks(target); err == nil && resolved != "" {
+		target = resolved
+	}
+	oldPath := target + ".old"
+	info, err := os.Lstat(oldPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	_ = os.Remove(oldPath)
+}
 
 // ==============================
 // 导出端点元数据原子读写与清理

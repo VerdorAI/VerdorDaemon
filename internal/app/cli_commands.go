@@ -39,10 +39,19 @@ func runDaemonCmd(ctx context.Context, args []string, factory DependencyFactory)
 	ephemeral := fs.Bool("ephemeral", false, "run isolated ephemeral sidecar without daemon.lock or endpoint.json")
 	socketPath := fs.String("socket", "", "unix domain socket path (required for --ephemeral)")
 	homeDir := fs.String("home", "", "override home directory")
+	waitLockMs := fs.Int("wait-lock-ms", 0, "milliseconds to wait for host lock handoff during restart (max 60000)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	_ = *foreground
+
+	clampedWaitMs := *waitLockMs
+	if clampedWaitMs < 0 {
+		clampedWaitMs = 0
+	}
+	if clampedWaitMs > int(MaxWaitLockTimeout/time.Millisecond) {
+		clampedWaitMs = int(MaxWaitLockTimeout / time.Millisecond)
+	}
 
 	if factory.NewConfig == nil {
 		return errors.New("cli: NewConfig factory is required")
@@ -109,6 +118,8 @@ func runDaemonCmd(ctx context.Context, args []string, factory DependencyFactory)
 		DaemonVersion:     factory.DaemonVersion,
 		Ephemeral:         *ephemeral,
 		SocketPath:        *socketPath,
+		HomeDir:           *homeDir,
+		WaitLockTimeout:   time.Duration(clampedWaitMs) * time.Millisecond,
 		ParentWatchReader: factory.stdin(),
 	})
 	if err != nil {
@@ -399,13 +410,14 @@ func formatIdentityShortFingerprint(pubHex, fullFP string) string {
 
 func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) error {
 	if len(args) == 0 {
-		return errors.New("usage: verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]")
+		return errors.New("usage: verdor ctl <status|stop|restart|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--force] [--json]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("ctl "+sub, flag.ContinueOnError)
 	fs.SetOutput(factory.stderr())
 	homeDir := fs.String("home", "", "override home directory")
 	socketOverride := fs.String("socket", "", "override unix socket path")
+	force := fs.Bool("force", false, "force restart even when active turns or background tasks are running")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
@@ -505,6 +517,18 @@ func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) er
 		_, _ = fmt.Fprintf(out, "sent shutdown signal to daemon pid %d (epoch %s)\n", ep.PID, ep.DaemonEpoch)
 		return nil
 
+	case "restart":
+		res, err := restartRunningDaemon(ctx, cfgMgr, *homeDir, *socketOverride, *force)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out, res)
+		}
+		_, _ = fmt.Fprintf(out, "restarted daemon: pid %d -> %d, epoch %s -> %s (version %s)\n",
+			res.PreviousPID, res.NewPID, res.PreviousEpoch, res.NewEpoch, res.NewVersion)
+		return nil
+
 	case "identity":
 		sock, _ := resolveSocket()
 		return outputIdentity(ctx, cfgMgr, sock, *asJSON, out)
@@ -562,7 +586,7 @@ func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) er
 		return renderDiagnostics(out, diag, *asJSON)
 
 	default:
-		return fmt.Errorf("unknown ctl command %q (expected status|stop|doctor|harnesses|identity)", sub)
+		return fmt.Errorf("unknown ctl command %q (expected status|stop|restart|doctor|harnesses|identity)", sub)
 	}
 }
 
@@ -852,8 +876,12 @@ func runUpdateCmd(ctx context.Context, args []string, factory DependencyFactory)
 	expectedSHA := fs.String("sha256", "", "expected 64-hex SHA-256 digest for --verify-only")
 	sigB64 := fs.String("sig", "", "base64 Ed25519 signature for --verify-only")
 	pubKeyB64 := fs.String("pubkey", "", "base64 Ed25519 public key (defaults to VERDOR_UPDATE_PUBKEY or built-in key)")
-	channel := fs.String("channel", "stable", "release channel (stable|beta|nightly)")
+	channel := fs.String("channel", "", "release channel (stable|beta|nightly; defaults to settings.update.channel or stable)")
 	baseURL := fs.String("base-url", "", "override VerdorIndex update origin")
+	homeDir := fs.String("home", "", "override home directory")
+	socketOverride := fs.String("socket", "", "override unix socket path for daemon restart")
+	restart := fs.Bool("restart", false, "restart running local daemon after replacing binary")
+	force := fs.Bool("force", false, "force restart even when active turns or background tasks are running")
 	asJSON := fs.Bool("json", false, "render output as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -878,11 +906,29 @@ func runUpdateCmd(ctx context.Context, args []string, factory DependencyFactory)
 		return nil
 	}
 
+	var cfgMgr contracts.ConfigManager
+	if factory.NewConfig != nil {
+		if mgr, cfgErr := factory.NewConfig(*homeDir); cfgErr == nil {
+			cfgMgr = mgr
+		}
+	}
+
+	rawChannel := strings.TrimSpace(*channel)
+	if rawChannel == "" && cfgMgr != nil {
+		if settings, sErr := cfgMgr.Settings(ctx); sErr == nil && settings != nil {
+			rawChannel, _ = contracts.ResolveUpdateConfig(settings.Update)
+		}
+	}
+	effectiveChannel, err := contracts.NormalizeUpdateChannel(rawChannel)
+	if err != nil {
+		return err
+	}
+
 	opts := updater.Options{
 		BaseURL:         *baseURL,
-		Channel:         *channel,
+		Channel:         effectiveChannel,
 		CurrentVersion:  factory.DaemonVersion,
-		CoreProtocol:    1,
+		CoreProtocol:    contracts.ProtocolVersion,
 		PublicKeyBase64: *pubKeyB64,
 	}
 
@@ -906,7 +952,41 @@ func runUpdateCmd(ctx context.Context, args []string, factory DependencyFactory)
 	if err != nil {
 		return err
 	}
+
+	var (
+		daemonRunning bool
+		runningPID    int
+		runningVer    string
+		restartRes    *restartDaemonResult
+	)
+	if outcome.Updated && cfgMgr != nil {
+		if hs, ep, _, probeErr := probeRunningDaemon(ctx, cfgMgr.Paths(), *socketOverride); probeErr == nil && hs != nil && !hs.GetEphemeral() {
+			daemonRunning = true
+			runningVer = hs.GetDaemonVersion()
+			if ep != nil {
+				runningPID = ep.PID
+			}
+			if *restart {
+				restartRes, err = restartRunningDaemon(ctx, cfgMgr, *homeDir, *socketOverride, *force)
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
+
 	if *asJSON {
+		if daemonRunning || restartRes != nil {
+			return writeJSON(factory.stdout(), map[string]any{
+				"checked":          outcome.Checked,
+				"updated":          outcome.Updated,
+				"replaced_binary":  outcome.ReplacedBinary,
+				"selected_source":  outcome.SelectedSource,
+				"verified_ed25519": outcome.VerifiedEd25519,
+				"daemon_running":   daemonRunning,
+				"restart":          restartRes,
+			})
+		}
 		return writeJSON(factory.stdout(), outcome)
 	}
 	if !outcome.Updated {
@@ -914,5 +994,12 @@ func runUpdateCmd(ctx context.Context, args []string, factory DependencyFactory)
 		return nil
 	}
 	_, _ = fmt.Fprintf(factory.stdout(), "updated verdor to %s from %s\n", outcome.Checked.LatestVersion, outcome.SelectedSource)
+	if restartRes != nil {
+		_, _ = fmt.Fprintf(factory.stdout(), "restarted daemon: pid %d -> %d, epoch %s -> %s (version %s)\n",
+			restartRes.PreviousPID, restartRes.NewPID, restartRes.PreviousEpoch, restartRes.NewEpoch, restartRes.NewVersion)
+	} else if daemonRunning {
+		_, _ = fmt.Fprintf(factory.stdout(), "note: running daemon (pid=%d, version=%s) is still on the previous version; run 'verdor ctl restart' or pass '--restart' to apply immediately.\n",
+			runningPID, runningVer)
+	}
 	return nil
 }

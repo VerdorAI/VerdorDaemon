@@ -112,6 +112,8 @@ func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() applicati
 		xGrpc.WithName("VerdorGRPC_UDS"),
 		xGrpc.WithReflection(false),
 		xGrpc.WithServerOptions(DefaultServerOptions()...),
+		xGrpc.WithUnaryInterceptors(OriginUnaryInterceptor(OriginLocalUDS)),
+		xGrpc.WithStreamInterceptors(OriginStreamInterceptor(OriginLocalUDS)),
 		xGrpc.WithListenerFactory(func(_ context.Context) (net.Listener, error) {
 			ln, err := ListenAtomicUDS(cfg.SocketPath, UDSListenOptions{
 				UnlinkOwnOnClose: cfg.UnlinkOwnOnClose,
@@ -147,8 +149,14 @@ func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func
 		xGrpc.WithName("VerdorGRPC_DirectTLS"),
 		xGrpc.WithReflection(false),
 		xGrpc.WithServerOptions(DefaultServerOptions()...),
-		xGrpc.WithUnaryInterceptors(BearerUnaryInterceptor(cfg.TokenProvider)),
-		xGrpc.WithStreamInterceptors(BearerStreamInterceptor(cfg.TokenProvider)),
+		xGrpc.WithUnaryInterceptors(
+			OriginUnaryInterceptor(OriginDirectTLS),
+			BearerUnaryInterceptor(cfg.TokenProvider),
+		),
+		xGrpc.WithStreamInterceptors(
+			OriginStreamInterceptor(OriginDirectTLS),
+			BearerStreamInterceptor(cfg.TokenProvider),
+		),
 		xGrpc.WithListenerFactory(func(ctx context.Context) (net.Listener, error) {
 			var bundle *contracts.DirectTLSBundle
 			if cfg.TLSBundle != nil {

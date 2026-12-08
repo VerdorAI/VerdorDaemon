@@ -106,6 +106,8 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_ProjectTopologyChanged{ProjectTopologyChanged: p}
 	case *corev1.SubSessionChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_SubSessionChanged{SubSessionChanged: p}
+	case *corev1.DaemonUpdateNotice:
+		frame.Payload = &corev1.NoticeFrame_DaemonUpdate{DaemonUpdate: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:
@@ -230,6 +232,29 @@ func (b *NoticeBus) PublishSubSessionChanged(n *corev1.SubSessionChangedNotice) 
 	if b != nil && n != nil {
 		b.Publish(n)
 	}
+}
+
+// PublishDaemonUpdate 广播守护进程软件更新阶段进展通知（如 DOWNLOADING / RESTARTING）；b 为 nil 时忽略。
+func (b *NoticeBus) PublishDaemonUpdate(
+	epoch string,
+	stage corev1.DaemonUpdateStage,
+	targetVersion string,
+	triggeredByClientID string,
+	message string,
+) {
+	if b == nil {
+		return
+	}
+	if epoch == "" {
+		epoch = b.daemonEpoch
+	}
+	b.Publish(&corev1.DaemonUpdateNotice{
+		DaemonEpoch:         epoch,
+		Stage:               stage,
+		TargetVersion:       targetVersion,
+		TriggeredByClientId: triggeredByClientID,
+		Message:             message,
+	})
 }
 
 // WatchNotices 实现 [corev1.NoticeServiceServer] 流式订阅接口，以单写者循环推送心跳、重放历史与实时通知。

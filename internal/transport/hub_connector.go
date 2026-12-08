@@ -832,6 +832,8 @@ func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 		xGrpc.WithName("VerdorGRPC_HubRelay"),
 		xGrpc.WithReflection(false),
 		xGrpc.WithServerOptions(DefaultServerOptions()...),
+		xGrpc.WithUnaryInterceptors(OriginUnaryInterceptor(OriginHubRelay)),
+		xGrpc.WithStreamInterceptors(OriginStreamInterceptor(OriginHubRelay)),
 		xGrpc.WithListenerFactory(func(_ context.Context) (net.Listener, error) {
 			return ln, nil
 		}),
@@ -867,10 +869,11 @@ func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 		httpSrv = &http.Server{
 			Handler: NewConnectHTTP1HandlerWithOptions(p.cfg.Services, ConnectHTTP1Options{
 				Logger: logger,
+				Origin: OriginHubRelay,
 			}),
 			ReadHeaderTimeout: defaultHubHTTPReadHeaderTimeout,
 			BaseContext: func(net.Listener) context.Context {
-				return httpCtx
+				return WithRequestOrigin(httpCtx, OriginHubRelay)
 			},
 		}
 		httpDone = make(chan struct{})

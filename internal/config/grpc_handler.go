@@ -160,6 +160,20 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		patch.BambooCapabilities = bc
 	}
 
+	if req.UpdateChannel != nil {
+		if contracts.IsRemoteOrigin(ctx) {
+			currentSettings, sErr := h.manager.Settings(ctx)
+			if sErr != nil {
+				return nil, mapConfigError(sErr)
+			}
+			_, allowRemote := contracts.ResolveUpdateConfig(currentSettings.Update)
+			if !allowRemote {
+				return nil, status.Error(codes.PermissionDenied, "remote update channel modification is disabled by host settings")
+			}
+		}
+		patch.UpdateChannel = req.UpdateChannel
+	}
+
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
 		return nil, mapConfigError(err)
 	}

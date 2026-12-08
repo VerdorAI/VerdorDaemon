@@ -41,6 +41,8 @@ type ConnectHTTP1Options struct {
 	ReadBodyTimeout time.Duration
 	// Logger 为可选结构化日志器；为空时静默不输出额外调试日志。
 	Logger *slog.Logger
+	// Origin 标识通过本桥接处理器进入的传输来源；为空时默认使用 [OriginHubRelay]。
+	Origin RequestOrigin
 }
 
 // ConnectHTTP1Handler 基于 Go 标准库 `net/http` 与 `protojson` 实现零新增第三方依赖的
@@ -59,6 +61,7 @@ type ConnectHTTP1Handler struct {
 	maxRecvMsgBytes int64
 	readBodyTimeout time.Duration
 	logger          *slog.Logger
+	origin          RequestOrigin
 }
 
 var _ http.Handler = (*ConnectHTTP1Handler)(nil)
@@ -79,12 +82,18 @@ func NewConnectHTTP1HandlerWithOptions(svcs Services, opts ConnectHTTP1Options) 
 		readBodyTimeout = defaultConnectReadBodyTimeout
 	}
 
+	origin := opts.Origin
+	if origin == OriginUnknown {
+		origin = OriginHubRelay
+	}
+
 	h := &ConnectHTTP1Handler{
 		unaryRoutes:     make(map[string]connectUnaryRoute),
 		streamRoutes:    make(map[string]connectStreamRoute),
 		maxRecvMsgBytes: maxRecv,
 		readBodyTimeout: readBodyTimeout,
 		logger:          opts.Logger,
+		origin:          origin,
 	}
 
 	if svcs.Node != nil {
@@ -243,7 +252,7 @@ func (h *ConnectHTTP1Handler) serveUnary(w http.ResponseWriter, r *http.Request,
 	}
 	_ = rc.SetReadDeadline(time.Time{})
 
-	ctx := incomingContextFromHTTP(r)
+	ctx := WithRequestOrigin(incomingContextFromHTTP(r), h.origin)
 	dec := func(v any) error {
 		return unmarshalProtoJSON(rawBody, v)
 	}
@@ -322,7 +331,7 @@ func (h *ConnectHTTP1Handler) serveStream(w http.ResponseWriter, r *http.Request
 	}
 	_ = rc.SetReadDeadline(time.Time{})
 
-	ctx := incomingContextFromHTTP(r)
+	ctx := WithRequestOrigin(incomingContextFromHTTP(r), h.origin)
 	stream := &connectServerStream{
 		ctx:        ctx,
 		reqPayload: reqPayload,

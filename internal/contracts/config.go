@@ -69,6 +69,67 @@ type SettingsConfig struct {
 	Plugins              *PluginsConfig                `json:"plugins,omitempty"`                // 插件子系统功能开关与单插件禁用配置
 	BambooCapabilities   *BambooCapabilitiesConfig     `json:"bamboo_capabilities,omitempty"`    // 平台内置高阶能力（Bamboo）总开关、轻量默认模型与子能力配置
 	HarnessPool          *HarnessPoolConfig            `json:"harness_pool,omitempty"`           // 外部执行引擎懒唤醒、闲置休眠与 ACP 按桶连接池调度参数
+	Update               *DaemonUpdateConfig           `json:"update,omitempty"`                 // 守护进程更新追踪频道与远端更新授权开关配置
+}
+
+// ==============================
+// 守护进程更新频道与远端更新权限配置
+// ==============================
+
+// 守护进程更新频道标准常量。
+const (
+	DefaultUpdateChannel = "stable"  // 未显式配置时的默认稳定版更新频道
+	UpdateChannelStable  = "stable"  // 正式稳定版频道
+	UpdateChannelBeta    = "beta"    // 预览版 / RC 频道（入口兼容 preview 与 rc 归一到此值）
+	UpdateChannelNightly = "nightly" // 每夜构建频道
+)
+
+// DaemonUpdateConfig 定义 ~/.verdor/daemon/settings.json 中 update 分区的更新策略配置。
+//
+// AllowRemoteUpdate 显式默认 false，仅能通过宿主机本地编辑 settings.json 启用，
+// 任何远程 RPC 均无法开启该开关。
+type DaemonUpdateConfig struct {
+	Channel           string `json:"channel,omitempty"`             // 更新追踪频道：stable（默认）| beta | nightly
+	AllowRemoteUpdate bool   `json:"allow_remote_update,omitempty"` // 是否允许经远程通道（Direct TLS / Hub Relay）触发 Daemon 更新与频道变更，默认 false
+}
+
+// NormalizeUpdateChannel 将更新频道输入归一化为标准频道名（stable | beta | nightly）。
+//
+// 空字符串归一化为 "stable"；"preview" 与 "rc" 归一为 "beta"；
+// 其余未识别值返回包裹 [ErrConfigInvalid] 的错误。
+func NormalizeUpdateChannel(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", UpdateChannelStable:
+		return UpdateChannelStable, nil
+	case UpdateChannelBeta, "preview", "rc":
+		return UpdateChannelBeta, nil
+	case UpdateChannelNightly:
+		return UpdateChannelNightly, nil
+	default:
+		return "", fmt.Errorf("%w: invalid update channel %q (expected stable|beta|nightly)", ErrConfigInvalid, raw)
+	}
+}
+
+// ValidateDaemonUpdateConfig 校验可选的 [DaemonUpdateConfig] 字段合法性。
+func ValidateDaemonUpdateConfig(cfg *DaemonUpdateConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	_, err := NormalizeUpdateChannel(cfg.Channel)
+	return err
+}
+
+// ResolveUpdateConfig 将可选的 [DaemonUpdateConfig] 归一化为生效频道与远端更新授权布尔值。
+// 当 cfg 为 nil 时返回 ("stable", false)。
+func ResolveUpdateConfig(cfg *DaemonUpdateConfig) (channel string, allowRemote bool) {
+	if cfg == nil {
+		return DefaultUpdateChannel, false
+	}
+	ch, err := NormalizeUpdateChannel(cfg.Channel)
+	if err != nil {
+		ch = DefaultUpdateChannel
+	}
+	return ch, cfg.AllowRemoteUpdate
 }
 
 // ==============================
@@ -344,6 +405,7 @@ type SettingsPatch struct {
 	HubEndpoint          *string                   // 非 nil 时更新 VerdorHub 中继端点
 	SocketPath           *string                   // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
 	BambooCapabilities   *BambooCapabilitiesConfig // 非 nil 时整体更新平台内置高阶能力配置块
+	UpdateChannel        *string                   // 非 nil 时更新更新追踪频道（stable|beta|nightly，兼容 preview/rc 归一为 beta）；不提供 AllowRemoteUpdate 字段以杜绝远程修改
 }
 
 // HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。

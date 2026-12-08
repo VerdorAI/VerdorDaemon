@@ -33,11 +33,12 @@ type DependencyFactory struct {
 }
 
 // RunCLI 分发 VerdorDaemon 单二进制的各运行模式与辅助子命令：
-//   - `verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>]`
+//   - `verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>] [--wait-lock-ms <ms>]`
 //   - `verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--home <dir>] [--model <provider/id>]`
 //   - `verdor identity [--home <dir>] [--socket <path>] [--json]`
-//   - `verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]`
+//   - `verdor ctl <status|stop|restart|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--force] [--json]`
 //   - `verdor mcp-bridge [--session <id>]`
+//   - `verdor update [--check] [--channel stable|beta|nightly] [--restart] [--force] [--base-url <url>] [--json]`
 //   - `verdor version` 与 `verdor help`
 //
 // 当 args 为空或命中 help 标志时输出用法并返回 nil；未知子命令向错误流输出用法并返回错误。
@@ -104,12 +105,12 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, `VerdorDaemon (verdor) - Autonomous Multi-Harness Agent Daemon
 
 Usage:
-  verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>]
+  verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>] [--wait-lock-ms <ms>]
   verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--model <provider/id>] [--home <dir>]
   verdor identity [--home <dir>] [--socket <path>] [--json]
-  verdor ctl <status|stop|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--json]
+  verdor ctl <status|stop|restart|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--force] [--json]
   verdor mcp-bridge [--session <id>]
-  verdor update [--check] [--channel stable|beta|nightly] [--base-url <url>] [--json]
+  verdor update [--check] [--channel stable|beta|nightly] [--restart] [--force] [--base-url <url>] [--json]
   verdor version`)
 }
 

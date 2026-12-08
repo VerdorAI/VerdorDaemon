@@ -19,9 +19,11 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	NodeService_Handshake_FullMethodName     = "/verdor.core.v1.NodeService/Handshake"
-	NodeService_ListHarnesses_FullMethodName = "/verdor.core.v1.NodeService/ListHarnesses"
-	NodeService_WarmupHarness_FullMethodName = "/verdor.core.v1.NodeService/WarmupHarness"
+	NodeService_Handshake_FullMethodName         = "/verdor.core.v1.NodeService/Handshake"
+	NodeService_ListHarnesses_FullMethodName     = "/verdor.core.v1.NodeService/ListHarnesses"
+	NodeService_WarmupHarness_FullMethodName     = "/verdor.core.v1.NodeService/WarmupHarness"
+	NodeService_CheckDaemonUpdate_FullMethodName = "/verdor.core.v1.NodeService/CheckDaemonUpdate"
+	NodeService_UpdateDaemon_FullMethodName      = "/verdor.core.v1.NodeService/UpdateDaemon"
 )
 
 // NodeServiceClient is the client API for NodeService service.
@@ -33,6 +35,8 @@ type NodeServiceClient interface {
 	Handshake(ctx context.Context, in *HandshakeRequest, opts ...grpc.CallOption) (*HandshakeResponse, error)
 	ListHarnesses(ctx context.Context, in *ListHarnessesRequest, opts ...grpc.CallOption) (*ListHarnessesResponse, error)
 	WarmupHarness(ctx context.Context, in *WarmupHarnessRequest, opts ...grpc.CallOption) (*WarmupHarnessResponse, error)
+	CheckDaemonUpdate(ctx context.Context, in *CheckDaemonUpdateRequest, opts ...grpc.CallOption) (*CheckDaemonUpdateResponse, error)
+	UpdateDaemon(ctx context.Context, in *UpdateDaemonRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[UpdateDaemonResponse], error)
 }
 
 type nodeServiceClient struct {
@@ -73,6 +77,35 @@ func (c *nodeServiceClient) WarmupHarness(ctx context.Context, in *WarmupHarness
 	return out, nil
 }
 
+func (c *nodeServiceClient) CheckDaemonUpdate(ctx context.Context, in *CheckDaemonUpdateRequest, opts ...grpc.CallOption) (*CheckDaemonUpdateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CheckDaemonUpdateResponse)
+	err := c.cc.Invoke(ctx, NodeService_CheckDaemonUpdate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *nodeServiceClient) UpdateDaemon(ctx context.Context, in *UpdateDaemonRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[UpdateDaemonResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &NodeService_ServiceDesc.Streams[0], NodeService_UpdateDaemon_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[UpdateDaemonRequest, UpdateDaemonResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type NodeService_UpdateDaemonClient = grpc.ServerStreamingClient[UpdateDaemonResponse]
+
 // NodeServiceServer is the server API for NodeService service.
 // All implementations must embed UnimplementedNodeServiceServer
 // for forward compatibility.
@@ -82,6 +115,8 @@ type NodeServiceServer interface {
 	Handshake(context.Context, *HandshakeRequest) (*HandshakeResponse, error)
 	ListHarnesses(context.Context, *ListHarnessesRequest) (*ListHarnessesResponse, error)
 	WarmupHarness(context.Context, *WarmupHarnessRequest) (*WarmupHarnessResponse, error)
+	CheckDaemonUpdate(context.Context, *CheckDaemonUpdateRequest) (*CheckDaemonUpdateResponse, error)
+	UpdateDaemon(*UpdateDaemonRequest, grpc.ServerStreamingServer[UpdateDaemonResponse]) error
 	mustEmbedUnimplementedNodeServiceServer()
 }
 
@@ -100,6 +135,12 @@ func (UnimplementedNodeServiceServer) ListHarnesses(context.Context, *ListHarnes
 }
 func (UnimplementedNodeServiceServer) WarmupHarness(context.Context, *WarmupHarnessRequest) (*WarmupHarnessResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method WarmupHarness not implemented")
+}
+func (UnimplementedNodeServiceServer) CheckDaemonUpdate(context.Context, *CheckDaemonUpdateRequest) (*CheckDaemonUpdateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CheckDaemonUpdate not implemented")
+}
+func (UnimplementedNodeServiceServer) UpdateDaemon(*UpdateDaemonRequest, grpc.ServerStreamingServer[UpdateDaemonResponse]) error {
+	return status.Error(codes.Unimplemented, "method UpdateDaemon not implemented")
 }
 func (UnimplementedNodeServiceServer) mustEmbedUnimplementedNodeServiceServer() {}
 func (UnimplementedNodeServiceServer) testEmbeddedByValue()                     {}
@@ -176,6 +217,35 @@ func _NodeService_WarmupHarness_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NodeService_CheckDaemonUpdate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CheckDaemonUpdateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).CheckDaemonUpdate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_CheckDaemonUpdate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).CheckDaemonUpdate(ctx, req.(*CheckDaemonUpdateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _NodeService_UpdateDaemon_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(UpdateDaemonRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(NodeServiceServer).UpdateDaemon(m, &grpc.GenericServerStream[UpdateDaemonRequest, UpdateDaemonResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type NodeService_UpdateDaemonServer = grpc.ServerStreamingServer[UpdateDaemonResponse]
+
 // NodeService_ServiceDesc is the grpc.ServiceDesc for NodeService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -195,7 +265,17 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "WarmupHarness",
 			Handler:    _NodeService_WarmupHarness_Handler,
 		},
+		{
+			MethodName: "CheckDaemonUpdate",
+			Handler:    _NodeService_CheckDaemonUpdate_Handler,
+		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "UpdateDaemon",
+			Handler:       _NodeService_UpdateDaemon_Handler,
+			ServerStreams: true,
+		},
+	},
 	Metadata: "verdor/core/v1/node.proto",
 }

@@ -226,6 +226,7 @@ func TestConnectHTTP1HandlerProcedureCoverageAndValidation(t *testing.T) {
 
 	wantStreams := []string{
 		"/verdor.core.v1.BackgroundService/WatchBackground",
+		"/verdor.core.v1.NodeService/UpdateDaemon",
 		"/verdor.core.v1.NoticeService/WatchNotices",
 		"/verdor.core.v1.SessionService/CreateSessionStream",
 		"/verdor.core.v1.SessionService/WatchSession",

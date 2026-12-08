@@ -2,7 +2,12 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"os"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -17,32 +22,69 @@ var DefaultDaemonCapabilities = []string{
 	"approval.v1",
 	"worktree.v1",
 	"multi_harness.v1",
+	"daemon_update.v1",
 }
 
-// NodeServerConfig 定义构造 [NodeServer] 所需的宿主身份与运行时参数。
+// InstallInfo 描述当前 VerdorDaemon 宿主安装形态、路径可写性与外部监督自省结果。
+type InstallInfo struct {
+	InstallKind         corev1.DaemonInstallKind // 宿主安装与托管形态枚举
+	Updatable           bool                     // 当前进程在路径权限与运行模式上是否允许原地自更新
+	UpdateBlockedReason string                   // Updatable 为 false 时的机器可读原因码
+	Supervised          bool                     // 是否由 systemd / launchd / 显式外部监督器托管
+	ExecutablePath      string                   // 经符号链接解析后的真实可执行文件路径
+}
+
+// DaemonUpdateOps 为服务端构造期注入的自更新运行时选项（仅供装配与单元测试覆盖，绝不从任何 RPC 请求读取）。
+type DaemonUpdateOps struct {
+	BaseURL         string        // 可选 VerdorIndex 基地址覆盖（为空时走官方默认或环境变量）
+	PublicKeyBase64 string        // 可选 Ed25519 公钥覆盖（为空时走官方内置公钥或 VERDOR_UPDATE_PUBKEY）
+	HTTPClient      *http.Client  // 可选自定义 HTTP 客户端
+	TargetBinary    string        // 可选目标替换二进制路径覆盖（为空时回落 ExecutablePath / os.Executable）
+	RestartDelay    time.Duration // 广播 RESTARTING 后触发重启回调的延迟（默认 150ms）
+	DaemonOS        string        // 可选 OS 覆盖（为空时取 runtime.GOOS 归一化值）
+	DaemonArch      string        // 可选架构覆盖（为空时取 runtime.GOARCH 归一化值）
+}
+
+// NodeServerConfig 定义构造 [NodeServer] 所需的宿主身份、自省探针、负载统计与安全更新依赖。
 type NodeServerConfig struct {
-	Config        contracts.ConfigManager   // 配置管理器，用于在构造期未提供 DaemonID 或 Hostname 时兜底读取宿主身份
-	Harnesses     contracts.HarnessProvider // Harness 探测与会话工厂接口；为 nil 时 ListHarnesses 返回空列表
-	DaemonID      string                    // 守护进程永久节点标识
-	DaemonEpoch   string                    // 当前守护进程启动纪元标识
-	Hostname      string                    // 宿主机名称；为空时尝试通过 os.Hostname 与配置回退解析
-	DaemonVersion string                    // 守护进程版本号；为空时回退为 "0.1.0-dev"
-	Ephemeral     bool                      // 标识当前是否运行在 Electron 临时边车模式（--ephemeral）
-	Capabilities  []string                  // 自定义能力标识列表；为空时使用 [DefaultDaemonCapabilities] 副本
+	Config             contracts.ConfigManager       // 配置管理器，用于加载宿主身份与 settings.update 配置
+	Harnesses          contracts.HarnessProvider     // Harness 探测与会话工厂接口；为 nil 时 ListHarnesses 返回空列表
+	NoticeBus          *NoticeBus                    // 全局通知总线，用于广播 DaemonUpdateNotice
+	DaemonID           string                        // 守护进程永久节点标识
+	DaemonEpoch        string                        // 当前守护进程启动纪元标识
+	Hostname           string                        // 宿主机名称；为空时尝试通过 os.Hostname 与配置回退解析
+	DaemonVersion      string                        // 守护进程版本号；为空时回退为 "0.1.0-dev"
+	Ephemeral          bool                          // 标识当前是否运行在 Electron 临时边车模式（--ephemeral）
+	Capabilities       []string                      // 自定义能力标识列表；为空时使用 [DefaultDaemonCapabilities] 副本
+	InstallInfo        InstallInfo                   // 可选静态宿主安装态快照（当 InstallProbe 为 nil 时生效）
+	InstallProbe       func() InstallInfo            // 可选动态宿主安装态探测函数
+	ActiveTurnCounter  func() uint32                 // 可选活跃 AI 对话回合数只读统计回调
+	RunningTaskCounter func() uint32                 // 可选运行中后台 PTY 任务数只读统计回调
+	RestartFunc        func(ctx context.Context) error // 可选安全自举重启回调（在 UpdateDaemon 替换完成后异步调用）
+	UpdateOps          DaemonUpdateOps               // 可选服务端构造期自更新运行选项
 }
 
-// NodeServer 实现 [corev1.NodeServiceServer]，对外提供握手信息与可用 Harness 能力探测。
+// NodeServer 实现 [corev1.NodeServiceServer]，对外提供握手自省、Harness 探测及受控生命周期更新服务。
 type NodeServer struct {
 	corev1.UnimplementedNodeServiceServer
 
-	config        contracts.ConfigManager   // 配置管理器（用于兜底加载宿主身份）
-	harnesses     contracts.HarnessProvider // Harness 探测接口
-	daemonID      string                    // 守护进程节点 ID
-	daemonEpoch   string                    // 当前运行纪元标识
-	hostname      string                    // 宿主机名称
-	daemonVersion string                    // 守护进程版本字符串
-	ephemeral     bool                      // 是否为临时边车实例
-	capabilities  []string                  // 对外宣称的能力标识列表
+	config             contracts.ConfigManager
+	harnesses          contracts.HarnessProvider
+	noticeBus          *NoticeBus
+	daemonID           string
+	daemonEpoch        string
+	hostname           string
+	daemonVersion      string
+	ephemeral          bool
+	capabilities       []string
+	installInfo        InstallInfo
+	installProbe       func() InstallInfo
+	activeTurnCounter  func() uint32
+	runningTaskCounter func() uint32
+	restartFunc        func(ctx context.Context) error
+	updateOps          DaemonUpdateOps
+
+	updating atomic.Bool // 进程级更新互斥标志，确保同一时刻最多执行一次 UpdateDaemon
 }
 
 // NewNodeServer 根据 cfg 构造 [NodeServer] 实例。
@@ -52,6 +94,8 @@ func NewNodeServer(cfg NodeServerConfig) *NodeServer {
 	caps := cfg.Capabilities
 	if len(caps) == 0 {
 		caps = append([]string(nil), DefaultDaemonCapabilities...)
+	} else {
+		caps = append([]string(nil), caps...)
 	}
 	hostname := cfg.Hostname
 	if hostname == "" {
@@ -62,18 +106,25 @@ func NewNodeServer(cfg NodeServerConfig) *NodeServer {
 		ver = "0.1.0-dev"
 	}
 	return &NodeServer{
-		config:        cfg.Config,
-		harnesses:     cfg.Harnesses,
-		daemonID:      cfg.DaemonID,
-		daemonEpoch:   cfg.DaemonEpoch,
-		hostname:      hostname,
-		daemonVersion: ver,
-		ephemeral:     cfg.Ephemeral,
-		capabilities:  caps,
+		config:             cfg.Config,
+		harnesses:          cfg.Harnesses,
+		noticeBus:          cfg.NoticeBus,
+		daemonID:           cfg.DaemonID,
+		daemonEpoch:        cfg.DaemonEpoch,
+		hostname:           hostname,
+		daemonVersion:      ver,
+		ephemeral:          cfg.Ephemeral,
+		capabilities:       caps,
+		installInfo:        cfg.InstallInfo,
+		installProbe:       cfg.InstallProbe,
+		activeTurnCounter:  cfg.ActiveTurnCounter,
+		runningTaskCounter: cfg.RunningTaskCounter,
+		restartFunc:        cfg.RestartFunc,
+		updateOps:          cfg.UpdateOps,
 	}
 }
 
-// Handshake 返回协议版本、守护进程节点标识、运行纪元、主机名、能力清单、临时模式标记与版本号。
+// Handshake 返回协议版本、节点标识、运行纪元、能力清单、宿主平台与安装态自省信息及实时活跃负载数。
 //
 // 若构造阶段 DaemonID 或 Hostname 为空且已注入配置管理器，将尝试从配置身份信息补全。
 func (s *NodeServer) Handshake(ctx context.Context, _ *corev1.HandshakeRequest) (*corev1.HandshakeResponse, error) {
@@ -89,14 +140,27 @@ func (s *NodeServer) Handshake(ctx context.Context, _ *corev1.HandshakeRequest) 
 			}
 		}
 	}
+
+	releaseChannel, remoteUpdateAllowed := s.resolveUpdateSettings(ctx)
+	install := s.resolveInstallInfo()
+
 	return &corev1.HandshakeResponse{
-		ProtocolVersion: contracts.ProtocolVersion,
-		DaemonId:        daemonID,
-		DaemonEpoch:     s.daemonEpoch,
-		Hostname:        hostname,
-		Capabilities:    append([]string(nil), s.capabilities...),
-		Ephemeral:       s.ephemeral,
-		DaemonVersion:   s.daemonVersion,
+		ProtocolVersion:     contracts.ProtocolVersion,
+		DaemonId:            daemonID,
+		DaemonEpoch:         s.daemonEpoch,
+		Hostname:            hostname,
+		Capabilities:        append([]string(nil), s.capabilities...),
+		Ephemeral:           s.ephemeral,
+		DaemonVersion:       s.daemonVersion,
+		DaemonOs:            s.daemonOS(),
+		DaemonArch:          s.daemonArch(),
+		ReleaseChannel:      releaseChannel,
+		InstallKind:         install.InstallKind,
+		Updatable:           install.Updatable,
+		UpdateBlockedReason: install.UpdateBlockedReason,
+		RemoteUpdateAllowed: remoteUpdateAllowed,
+		ActiveTurnCount:     s.activeTurnCount(),
+		RunningTaskCount:    s.runningTaskCount(),
 	}, nil
 }
 
@@ -154,4 +218,93 @@ func (s *NodeServer) WarmupHarness(ctx context.Context, req *corev1.WarmupHarnes
 		ConfigOptions: contracts.CloneSessionConfigOptions(res.ConfigOptions),
 		FromCache:     res.FromCache,
 	}, nil
+}
+
+// ==============================
+// 私有宿主平台、自省与负载统计助手
+// ==============================
+
+func (s *NodeServer) daemonOS() string {
+	raw := strings.TrimSpace(s.updateOps.DaemonOS)
+	if raw == "" {
+		raw = runtime.GOOS
+	}
+	return normalizeDaemonOS(raw)
+}
+
+func (s *NodeServer) daemonArch() string {
+	raw := strings.TrimSpace(s.updateOps.DaemonArch)
+	if raw == "" {
+		raw = runtime.GOARCH
+	}
+	return normalizeDaemonArch(raw)
+}
+
+func normalizeDaemonOS(goos string) string {
+	switch strings.ToLower(strings.TrimSpace(goos)) {
+	case "darwin", "macos":
+		return "darwin"
+	case "linux":
+		return "linux"
+	case "windows", "win32":
+		return "windows"
+	default:
+		return strings.ToLower(strings.TrimSpace(goos))
+	}
+}
+
+func normalizeDaemonArch(goarch string) string {
+	switch strings.ToLower(strings.TrimSpace(goarch)) {
+	case "arm64", "aarch64":
+		return "arm64"
+	case "amd64", "x86_64", "x64":
+		return "amd64"
+	default:
+		return strings.ToLower(strings.TrimSpace(goarch))
+	}
+}
+
+func (s *NodeServer) resolveUpdateSettings(ctx context.Context) (channel string, allowRemote bool) {
+	if s.config == nil {
+		return contracts.DefaultUpdateChannel, false
+	}
+	settings, err := s.config.Settings(ctx)
+	if err != nil || settings == nil {
+		return contracts.DefaultUpdateChannel, false
+	}
+	return contracts.ResolveUpdateConfig(settings.Update)
+}
+
+func (s *NodeServer) resolveInstallInfo() InstallInfo {
+	if s.installProbe != nil {
+		return s.installProbe()
+	}
+	if s.installInfo.InstallKind != corev1.DaemonInstallKind_DAEMON_INSTALL_KIND_UNSPECIFIED {
+		return s.installInfo
+	}
+	if s.ephemeral {
+		return InstallInfo{
+			InstallKind:         corev1.DaemonInstallKind_DAEMON_INSTALL_KIND_MANAGED_LOCAL,
+			Updatable:           false,
+			UpdateBlockedReason: "managed_by_desktop_ephemeral",
+		}
+	}
+	return InstallInfo{
+		InstallKind: corev1.DaemonInstallKind_DAEMON_INSTALL_KIND_STANDALONE,
+		Updatable:   true,
+	}
+}
+
+func (s *NodeServer) activeTurnCount() uint32 {
+	if s.activeTurnCounter == nil {
+		return 0
+	}
+	return s.activeTurnCounter()
+}
+
+func (s *NodeServer) runningTaskCount() uint32 {
+	if s.runningTaskCounter == nil {
+		return 0
+	}
+	return s.runningTaskCounter()
 }

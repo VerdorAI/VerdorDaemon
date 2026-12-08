@@ -109,9 +109,12 @@ func CheckUpdate(ctx context.Context, opts Options) (CheckResponse, error) {
 	if err := validateOriginURL(origin); err != nil {
 		return CheckResponse{}, err
 	}
-	channel := strings.TrimSpace(opts.Channel)
-	if channel == "" {
+	channel := strings.ToLower(strings.TrimSpace(opts.Channel))
+	switch channel {
+	case "", "stable":
 		channel = "stable"
+	case "beta", "preview", "rc":
+		channel = "beta"
 	}
 	cur := strings.TrimPrefix(strings.TrimSpace(opts.CurrentVersion), "v")
 	if cur == "" {
@@ -145,13 +148,14 @@ func CheckUpdate(ctx context.Context, opts Options) (CheckResponse, error) {
 
 	client := opts.HTTPClient
 	if client == nil {
+		allowLoopback := isLoopbackOrigin(origin)
 		client = &http.Client{
 			Timeout: DefaultCheckTimeout,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
 					return errors.New("updater: too many check redirects")
 				}
-				return validateOriginURL(req.URL.String())
+				return validateOriginRedirectTarget(req.URL.String(), allowLoopback)
 			},
 		}
 	}
@@ -173,16 +177,67 @@ func CheckUpdate(ctx context.Context, opts Options) (CheckResponse, error) {
 	return parsed, nil
 }
 
+// ProgressFunc 接收下载过程中的字节进度与归一化百分比（0..100）。
+type ProgressFunc func(downloadedBytes, totalBytes int64, percent uint32)
+
+// ValidateRawBinaryAsset 校验更新清单中的原生裸二进制元信息是否匹配目标平台且文件名安全合规。
+func ValidateRawBinaryAsset(asset *AssetInfo, targetOS, targetArch string) error {
+	return validateRawBinaryAsset(asset, targetOS, targetArch)
+}
+
 // DownloadWithFallback 按优先级依次尝试多下载源，单个源首包超时或非 200 时自动回退下一源。
+// 默认按生产安全策略校验下载源（仅当当前生效的更新基地址本身为 loopback 时才放行 loopback 下载源）。
 func DownloadWithFallback(
 	ctx context.Context,
 	sources []SourceEntry,
 	dstPath string,
 	client *http.Client,
 ) (string, error) {
+	return DownloadWithFallbackProgressForOrigin(ctx, "", sources, dstPath, client, 0, nil)
+}
+
+// DownloadWithFallbackForOrigin 按显式更新基地址（baseURL）上下文尝试多下载源。
+// 当 baseURL 为公网 HTTPS 地址（或为空回落至默认官方基地址）时，初始下载 URL 与每一跳重定向均强制拒绝 loopback 与非 HTTPS。
+func DownloadWithFallbackForOrigin(
+	ctx context.Context,
+	baseURL string,
+	sources []SourceEntry,
+	dstPath string,
+	client *http.Client,
+) (string, error) {
+	return DownloadWithFallbackProgressForOrigin(ctx, baseURL, sources, dstPath, client, 0, nil)
+}
+
+// DownloadWithFallbackProgress 按优先级依次尝试多下载源，并在下载期间持续向 onProgress 回报实时进度。
+// 当响应头缺少 Content-Length 时，将回退使用 expectedSize（大于 0 时）估算百分比。
+func DownloadWithFallbackProgress(
+	ctx context.Context,
+	sources []SourceEntry,
+	dstPath string,
+	client *http.Client,
+	expectedSize int64,
+	onProgress ProgressFunc,
+) (string, error) {
+	return DownloadWithFallbackProgressForOrigin(ctx, "", sources, dstPath, client, expectedSize, onProgress)
+}
+
+// DownloadWithFallbackProgressForOrigin 按显式更新基地址（baseURL）上下文尝试多下载源并回报实时进度。
+// 仅当 baseURL 解析后本身属于 loopback 主机时，才允许初始下载源或重定向指向 loopback HTTP；
+// 公网 HTTPS 基地址下，初始 URL 与每一跳重定向严格执行同一白名单并强制拒绝 loopback 与非 HTTPS。
+func DownloadWithFallbackProgressForOrigin(
+	ctx context.Context,
+	baseURL string,
+	sources []SourceEntry,
+	dstPath string,
+	client *http.Client,
+	expectedSize int64,
+	onProgress ProgressFunc,
+) (string, error) {
 	if len(sources) == 0 {
 		return "", errors.New("updater: no download sources provided")
 	}
+
+	allowLoopback := isLoopbackOrigin(resolveUpdateOrigin(baseURL))
 
 	if client == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
@@ -200,7 +255,7 @@ func DownloadWithFallback(
 		if len(via) > 5 {
 			return errors.New("updater: too many download redirects")
 		}
-		if err := validateDownloadRedirectTarget(via, req.URL.String()); err != nil {
+		if err := validateDownloadRedirectTarget(via, req.URL.String(), allowLoopback); err != nil {
 			return err
 		}
 		if baseCheckRedirect != nil {
@@ -211,11 +266,11 @@ func DownloadWithFallback(
 
 	var errs []string
 	for _, src := range sources {
-		if err := validateDownloadURL(src.URL); err != nil {
+		if err := validateDownloadURL(src.URL, allowLoopback); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", src.Kind, err))
 			continue
 		}
-		if err := downloadSingleSource(ctx, &safeClient, src.URL, dstPath); err != nil {
+		if err := downloadSingleSource(ctx, &safeClient, src.URL, dstPath, expectedSize, onProgress); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", src.Kind, err))
 			continue
 		}
@@ -373,7 +428,7 @@ func SelfUpdate(ctx context.Context, opts Options) (SelfUpdateOutcome, error) {
 
 	safeBinaryBase := strings.TrimSpace(checked.Asset.Filename)
 	downloadedPath := filepath.Join(tmpDir, safeBinaryBase)
-	usedURL, err := DownloadWithFallback(ctx, sources, downloadedPath, opts.HTTPClient)
+	usedURL, err := DownloadWithFallbackForOrigin(ctx, opts.BaseURL, sources, downloadedPath, opts.HTTPClient)
 	if err != nil {
 		return SelfUpdateOutcome{}, err
 	}
@@ -610,12 +665,31 @@ func validateOriginURL(raw string) error {
 	return err
 }
 
-func validateDownloadURL(raw string) error {
+func validateOriginRedirectTarget(raw string, allowLoopback bool) error {
+	_, _, loopback, err := validateCommonURLAuthority(raw)
+	if err != nil {
+		return err
+	}
+	if loopback && !allowLoopback {
+		return errors.New("updater: disallowed redirect from remote origin to loopback")
+	}
+	return nil
+}
+
+func isLoopbackOrigin(origin string) bool {
+	_, _, loopback, err := validateCommonURLAuthority(origin)
+	return err == nil && loopback
+}
+
+func validateDownloadURL(raw string, allowLoopback bool) error {
 	parsed, host, loopback, err := validateCommonURLAuthority(raw)
 	if err != nil {
 		return err
 	}
 	if loopback {
+		if !allowLoopback {
+			return fmt.Errorf("updater: disallowed loopback download host %q for non-loopback update origin", host)
+		}
 		return nil
 	}
 	if host == "github.com" {
@@ -647,8 +721,8 @@ func validateDownloadURL(raw string) error {
 	return fmt.Errorf("disallowed download host %q", host)
 }
 
-func validateDownloadRedirectTarget(via []*http.Request, targetRaw string) error {
-	if err := validateDownloadURL(targetRaw); err != nil {
+func validateDownloadRedirectTarget(via []*http.Request, targetRaw string, allowLoopback bool) error {
+	if err := validateDownloadURL(targetRaw, allowLoopback); err != nil {
 		return err
 	}
 	if len(via) > 0 && via[0] != nil && via[0].URL != nil {
@@ -679,7 +753,14 @@ func isLoopbackHost(host string) bool {
 	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
-func downloadSingleSource(ctx context.Context, client *http.Client, rawURL string, dstPath string) error {
+func downloadSingleSource(
+	ctx context.Context,
+	client *http.Client,
+	rawURL string,
+	dstPath string,
+	expectedSize int64,
+	onProgress ProgressFunc,
+) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
@@ -702,12 +783,71 @@ func downloadSingleSource(ctx context.Context, client *http.Client, rawURL strin
 	}
 	defer func() { _ = out.Close() }()
 
-	n, err := io.Copy(out, io.LimitReader(resp.Body, maxBinaryBytes+1))
+	total := resp.ContentLength
+	if total <= 0 && expectedSize > 0 {
+		total = expectedSize
+	}
+
+	var reader io.Reader = io.LimitReader(resp.Body, maxBinaryBytes+1)
+	var pw *progressReader
+	if onProgress != nil {
+		pw = &progressReader{
+			r:          reader,
+			total:      total,
+			onProgress: onProgress,
+		}
+		reader = pw
+	}
+
+	n, err := io.Copy(out, reader)
 	if err != nil {
 		return err
 	}
 	if n > maxBinaryBytes {
 		return errors.New("binary exceeds safety size budget")
 	}
+	if pw != nil {
+		pw.finish(n)
+	}
 	return nil
+}
+
+type progressReader struct {
+	r               io.Reader
+	total           int64
+	downloaded      int64
+	lastPercent     int
+	hasReported     bool
+	onProgress      ProgressFunc
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 {
+		p.downloaded += int64(n)
+		if p.total > 0 {
+			pct := int((p.downloaded * 100) / p.total)
+			if pct > 100 {
+				pct = 100
+			}
+			if !p.hasReported || pct > p.lastPercent {
+				p.hasReported = true
+				p.lastPercent = pct
+				p.onProgress(p.downloaded, p.total, uint32(pct))
+			}
+		}
+	}
+	return n, err
+}
+
+func (p *progressReader) finish(finalBytes int64) {
+	total := p.total
+	if total <= 0 {
+		total = finalBytes
+	}
+	if !p.hasReported || p.lastPercent < 100 {
+		p.hasReported = true
+		p.lastPercent = 100
+		p.onProgress(finalBytes, total, 100)
+	}
 }
