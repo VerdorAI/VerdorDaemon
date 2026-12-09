@@ -292,6 +292,32 @@ CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
 			return nil
 		},
 	},
+	{
+		version: 8,
+		name:    "acp_subagents_and_user_renamed",
+		sql: `
+CREATE INDEX IF NOT EXISTS idx_events_session_type_seq
+	ON events(session_id, event_type, seq);
+`,
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			if err := ensureTableColumn(ctx, tx, "approvals", "subagent_id", `ALTER TABLE approvals ADD COLUMN subagent_id TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "approvals", "subagent_title", `ALTER TABLE approvals ADD COLUMN subagent_title TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "approvals", "elicitation_id", `ALTER TABLE approvals ADD COLUMN elicitation_id TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "approvals", "elicitation_url", `ALTER TABLE approvals ADD COLUMN elicitation_url TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "sessions", "user_renamed", `ALTER TABLE sessions ADD COLUMN user_renamed INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================

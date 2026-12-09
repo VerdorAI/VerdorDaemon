@@ -275,15 +275,48 @@ WHERE session_id = ? AND seq >= ?`
 		}
 	}
 
+	hasActiveTurn := session.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING && session.ActiveTurnID != ""
+	extSubagents, availCmds, err := loadRuntimeSnapshotsTx(ctx, tx, sessionID, hasActiveTurn)
+	if err != nil {
+		return nil, err
+	}
+
 	return &contracts.SessionSnapshotData{
-		Session:          session,
-		LatestSeq:        session.LatestSeq,
-		Messages:         messages,
-		PendingApprovals: approvals,
-		RecentEvents:     recentEvents,
-		HasMoreMessages:  hasMoreMessages,
-		OldestMessageSeq: oldestMsgSeq,
+		Session:           session,
+		LatestSeq:         session.LatestSeq,
+		Messages:          messages,
+		PendingApprovals:  approvals,
+		RecentEvents:      recentEvents,
+		HasMoreMessages:   hasMoreMessages,
+		OldestMessageSeq:  oldestMsgSeq,
+		ExternalSubagents: extSubagents,
+		AvailableCommands: availCmds,
 	}, nil
+}
+
+// LoadSessionRuntimeSnapshots 从指定会话的事件流水中只读水合外部子代理快照与最新可用斜杠命令列表；
+// 当 hasActiveTurn 为 false 时，将残留的 running 或 requires_action 状态自动收敛为 unknown。
+// sessionID 为空时返回 [contracts.ErrInvalidArgument]，会话不存在时返回 [contracts.ErrNotFound]。
+func (s *SQLiteStore) LoadSessionRuntimeSnapshots(ctx context.Context, sessionID string, hasActiveTurn bool) ([]*corev1.ExternalSubagentSnapshot, []*corev1.SlashCommandInfo, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+
+	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin load runtime snapshots tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE session_id = ?`, sessionID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, fmt.Errorf("%w: session %q", contracts.ErrNotFound, sessionID)
+		}
+		return nil, nil, fmt.Errorf("check session %q: %w", sessionID, err)
+	}
+
+	return loadRuntimeSnapshotsTx(ctx, tx, sessionID, hasActiveTurn)
 }
 
 // ListSessionMessages 在只读事务内按游标向前分页读取指定会话的历史结构化消息。
@@ -607,4 +640,88 @@ func scanStoredEvent(s rowScanner) (*contracts.StoredEvent, error) {
 		ev.Frame = frame
 	}
 	return &ev, nil
+}
+
+func loadRuntimeSnapshotsTx(
+	ctx context.Context,
+	q queryRower,
+	sessionID string,
+	hasActiveTurn bool,
+) ([]*corev1.ExternalSubagentSnapshot, []*corev1.SlashCommandInfo, error) {
+	rows, err := q.QueryContext(ctx, `
+SELECT event_type, frame_proto
+FROM events
+WHERE session_id = ? AND event_type IN ('subagent_updated', 'available_commands_updated')
+ORDER BY seq ASC`, sessionID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query session runtime snapshots: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var (
+		subagentOrder []string
+		subagentMap   = make(map[string]*corev1.ExternalSubagentSnapshot)
+		commands      []*corev1.SlashCommandInfo
+	)
+	for rows.Next() {
+		var (
+			evType     string
+			frameProto []byte
+		)
+		if err := rows.Scan(&evType, &frameProto); err != nil {
+			return nil, nil, fmt.Errorf("scan runtime snapshot row: %w", err)
+		}
+		if len(frameProto) == 0 {
+			continue
+		}
+		var frame corev1.SessionServerFrame
+		if err := proto.Unmarshal(frameProto, &frame); err != nil {
+			return nil, nil, fmt.Errorf("unmarshal runtime snapshot event %q: %w", evType, err)
+		}
+		switch evType {
+		case string(contracts.CanonicalEventSubagentUpdated):
+			su := frame.GetSubagentUpdated()
+			if su == nil || su.GetSubagent() == nil {
+				continue
+			}
+			sub := proto.Clone(su.GetSubagent()).(*corev1.ExternalSubagentSnapshot)
+			sid := strings.TrimSpace(sub.GetSubagentId())
+			if sid == "" {
+				continue
+			}
+			if _, exists := subagentMap[sid]; !exists {
+				subagentOrder = append(subagentOrder, sid)
+			}
+			subagentMap[sid] = sub
+		case string(contracts.CanonicalEventAvailableCommandsUpdated):
+			acu := frame.GetAvailableCommandsUpdated()
+			if acu == nil {
+				continue
+			}
+			rawCmds := acu.GetCommands()
+			commands = make([]*corev1.SlashCommandInfo, 0, len(rawCmds))
+			for _, cmd := range rawCmds {
+				if cmd == nil {
+					continue
+				}
+				commands = append(commands, proto.Clone(cmd).(*corev1.SlashCommandInfo))
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("iterate runtime snapshot rows: %w", err)
+	}
+
+	var subagents []*corev1.ExternalSubagentSnapshot
+	if len(subagentOrder) > 0 {
+		subagents = make([]*corev1.ExternalSubagentSnapshot, 0, len(subagentOrder))
+		for _, sid := range subagentOrder {
+			sub := subagentMap[sid]
+			if !hasActiveTurn && (sub.GetState() == "running" || sub.GetState() == "requires_action") {
+				sub.State = "unknown"
+			}
+			subagents = append(subagents, sub)
+		}
+	}
+	return subagents, commands, nil
 }

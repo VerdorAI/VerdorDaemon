@@ -124,6 +124,10 @@ message PendingApproval {
   repeated string options = 14;
   string placeholder = 15;
   string prefill = 16;
+  string subagent_id = 17;
+  string subagent_title = 18;
+  string elicitation_id = 19;
+  string elicitation_url = 20;
 }
 
 message SessionSummary {
@@ -244,6 +248,8 @@ message GetSessionSnapshotResponse {
   repeated SessionServerFrame recent_events = 5;
   bool has_more_messages = 6;
   uint64 oldest_message_seq = 7;
+  repeated ExternalSubagentSnapshot external_subagents = 8;
+  repeated SlashCommandInfo available_commands = 9;
 }
 
 message ListSessionMessagesRequest {
@@ -301,6 +307,10 @@ message SessionServerFrame {
     SystemNoticeEvent system_notice = 27;
     ConfigOptionsUpdatedEvent config_options_updated = 28;
     QueueUpdatedEvent queue_updated = 29;
+    SubagentUpdatedEvent subagent_updated = 30;
+    SubagentMessageEvent subagent_message = 31;
+    CompactionUpdatedEvent compaction_updated = 32;
+    AvailableCommandsUpdatedEvent available_commands_updated = 33;
   }
 }
 
@@ -314,6 +324,8 @@ message WatchAttachedEvent {
   TurnStatus turn_status = 7;
   repeated PendingApproval pending_approvals = 8;
   repeated SessionConfigOption config_options = 9;
+  repeated ExternalSubagentSnapshot external_subagents = 10;
+  repeated SlashCommandInfo available_commands = 11;
 }
 
 message SessionHeartbeatEvent {
@@ -358,17 +370,23 @@ message TurnAbortedEvent {
 message TextDeltaEvent {
   string item_id = 1;
   string delta = 2;
+  string subagent_id = 3;
 }
 
 message ThinkingDeltaEvent {
   string item_id = 1;
   string delta = 2;
+  string subagent_id = 3;
 }
 
 message ToolCallStartedEvent {
   string tool_call_id = 1;
   string tool_name = 2;
   string input_json = 3;
+  string subagent_id = 4;
+  string parent_tool_call_id = 5;
+  string linked_subagent_id = 6;
+  string recognition_tier = 7;
 }
 
 message ToolCallDeltaEvent {
@@ -376,6 +394,7 @@ message ToolCallDeltaEvent {
   string tool_name = 2;
   string output_delta = 3;
   bool is_stderr = 4;
+  string subagent_id = 5;
 }
 
 message ToolCallCompletedEvent {
@@ -384,6 +403,8 @@ message ToolCallCompletedEvent {
   string output = 3;
   bool is_error = 4;
   int64 duration_ms = 5;
+  string subagent_id = 6;
+  string linked_subagent_id = 7;
 }
 
 message ApprovalRequestedEvent {
@@ -446,6 +467,42 @@ message QueueUpdatedEvent {
   repeated string follow_up = 2;
 }
 
+message ExternalSubagentSnapshot {
+  string subagent_id = 1;
+  string parent_subagent_id = 2;
+  string parent_tool_call_id = 3;
+  string recognition_tier = 4;
+  string title = 5;
+  string description = 6;
+  string state = 7;
+  bool can_cancel = 8;
+  string cwd = 9;
+  int64 updated_unix_ms = 10;
+}
+
+message SubagentUpdatedEvent {
+  ExternalSubagentSnapshot subagent = 1;
+}
+
+message SubagentMessageEvent {
+  string message_id = 1;
+  string sender_subagent_id = 2;
+  string recipient_subagent_id = 3;
+  string content = 4;
+  bool is_chunk = 5;
+}
+
+message CompactionUpdatedEvent {
+  string compaction_id = 1;
+  string status = 2;
+  string summary = 3;
+  string error_message = 4;
+}
+
+message AvailableCommandsUpdatedEvent {
+  repeated SlashCommandInfo commands = 1;
+}
+
 message SendSessionCommandRequest {
   string session_id = 1;
   string client_cmd_id = 2;
@@ -458,6 +515,7 @@ message SendSessionCommandRequest {
     SlashCommand slash_command = 15;
     SetSessionConfigOptionCommand set_config_option = 16;
     ClearQueueCommand clear_queue = 17;
+    CancelSubagentCommand cancel_subagent = 18;
   }
 }
 
@@ -491,6 +549,10 @@ message ResolveApprovalCommand {
 }
 
 message ClearQueueCommand {}
+
+message CancelSubagentCommand {
+  string subagent_id = 1;
+}
 
 message SlashCommand {
   string name = 1;

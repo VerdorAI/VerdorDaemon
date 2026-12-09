@@ -304,6 +304,14 @@ func translateSessionFrameForClient(
 			ev.ApprovalRequested.Approval.InputJson = translateJSONVirtualPaths(ctx, pm, projectID, projectionDir, ev.ApprovalRequested.Approval.InputJson, atMs)
 			ev.ApprovalRequested.Approval.Reason = translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, ev.ApprovalRequested.Approval.Reason, atMs)
 		}
+	case *corev1.SessionServerFrame_SubagentUpdated:
+		if ev.SubagentUpdated != nil && ev.SubagentUpdated.Subagent != nil && ev.SubagentUpdated.Subagent.Cwd != "" {
+			if projectionDir != "" && filepath.Clean(ev.SubagentUpdated.Subagent.Cwd) == filepath.Clean(projectionDir) {
+				ev.SubagentUpdated.Subagent.Cwd = ""
+			} else {
+				ev.SubagentUpdated.Subagent.Cwd = translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, ev.SubagentUpdated.Subagent.Cwd, atMs)
+			}
+		}
 	}
 	return cp
 }

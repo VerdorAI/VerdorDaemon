@@ -39,6 +39,8 @@ type SessionActorConfig struct {
 	OnHibernateBarrier            func(sessionID string, done chan struct{}) (release func())                                                                         // 可选：在池级跨 Actor 代次登记后台休眠收尾屏障的回调
 	OnWaitHibernateDone           func(ctx context.Context, sessionID string) error                                                                                   // 可选：新唤醒等待池级遗留休眠收尾屏障收敛的回调
 	InitialMCPToken               string                                                                                                                              // 随初始 Harness 签发的一次性 MCP Bridge Token（供首次休眠精确吊销）
+	InitialExternalSubagents      []*corev1.ExternalSubagentSnapshot                                                                                                  // 休眠/冷启动恢复时从事件表水合的外部子代理快照
+	InitialAvailableCommands      []*corev1.SlashCommandInfo                                                                                                          // 休眠/冷启动恢复时从事件表水合的引擎动态斜杠命令快照
 	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)                                                                                   // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
 	DaemonEpoch                   string                                                                                                                      // 当前守护进程启动纪元标识
 	HeartbeatInterval             time.Duration                                                                                                               // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
@@ -86,8 +88,11 @@ type SessionActor struct {
 	turnUsageEmitted      bool                             // 标记当前活跃回合是否已通过 UsageUpdated 完成计费增量记账，防止 TurnSettled 二次累加
 	lastContextWindow     *contracts.ContextWindowSnapshot // 当前会话最新校准的真实上下文窗口占用快照（与累计计费解耦）
 	harnessGen            uint64                           // 底层 HarnessSession 代次号，用于隔离热重启/休眠时旧连接吐出的残留事件
-	activeToolCalls       map[string]struct{}              // 当前轮次在途执行中的工具调用 ID 集合（用于权限切模式/挂载重建安全边界判定）
-	harnessApprovalIDs    map[string]struct{}              // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
+	activeToolCalls        map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
+	harnessApprovalIDs     map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
+	earlyCanceledApprovals map[string]earlyApprovalCancel              // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
+	externalSubagents      map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
+	cachedCommands        atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
 	pendingModeSwitch     *pendingPermissionModeSwitch     // 待在工具完成安全边界触发的权限模式重启续跑任务
 	pendingWorkspaceSync  *pendingWorkspaceSyncTask        // 待在工具完成安全边界触发的共享 ACP 挂载目录重建续跑任务
 	evicting              bool                             // 标记冷 Actor 已获准淘汰，拒绝新附着/指令并引导池级透明重建
@@ -105,6 +110,7 @@ type SessionActor struct {
 	activeTurnIDMirror string                      // 当前活跃回合 ID 镜像（供 HasActiveWriteOnProject 无阻塞查询）
 	subSessionState    string                      // 子会话运行态镜像
 	titleMirror        string                      // 会话标题镜像
+	userRenamedMirror  bool                        // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
 	capsMirror         *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
 	lastHibernateDone  chan struct{}               // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
 	evictDone          chan struct{}               // 冷淘汰从池映射表摘除完毕后关闭的完成信号通道
@@ -139,6 +145,12 @@ type SessionActor struct {
 	stopCh                chan struct{}                    // 触发 Actor 主循环退出的停止信号
 	doneCh                chan struct{}                    // Actor 主循环彻底退出后的完成信号
 	stopOnce              sync.Once                        // 保证 stopCh 仅关闭一次
+}
+
+type earlyApprovalCancel struct {
+	autoAllowed bool
+	reason      string
+	toolCallID  string
 }
 
 type harnessEventEnvelope struct {
@@ -244,12 +256,15 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		session:                       rec,
 		activeToolCalls:               make(map[string]struct{}),
 		harnessApprovalIDs:            make(map[string]struct{}),
+		earlyCanceledApprovals:        make(map[string]earlyApprovalCancel),
+		externalSubagents:             make(map[string]*corev1.ExternalSubagentSnapshot),
 		projectID:                     rec.ProjectID,
 		workspaceRoot:                 rec.WorkspaceRoot,
 		projectionDir:                 projDir,
 		activeTurnIDMirror:            rec.ActiveTurnID,
 		subSessionState:               rec.SubSessionState,
 		titleMirror:                   rec.Title,
+		userRenamedMirror:             rec.UserRenamed,
 		capsMirror:                    rec.HarnessCapabilities,
 		idemp:                         newIdempotencyTable(IdempotencyTableCapacity),
 		ring:                          newFrameRing(FrameRingCapacity),
@@ -271,6 +286,15 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		harnessEvents:                 make(chan harnessEventEnvelope, 256),
 		stopCh:                        make(chan struct{}),
 		doneCh:                        make(chan struct{}),
+	}
+	for _, snap := range cfg.InitialExternalSubagents {
+		if snap != nil && snap.GetSubagentId() != "" {
+			actor.externalSubagents[snap.GetSubagentId()] = proto.Clone(snap).(*corev1.ExternalSubagentSnapshot)
+		}
+	}
+	if len(cfg.InitialAvailableCommands) > 0 {
+		cloned := cloneSlashCommands(cfg.InitialAvailableCommands)
+		actor.cachedCommands.Store(&cloned)
 	}
 	actor.lastActivityUnixMs.Store(time.Now().UnixMilli())
 
@@ -294,23 +318,37 @@ func (a *SessionActor) currentHarness() contracts.HarnessSession {
 	return h
 }
 
-// ListHarnessSlashCommands 查询活跃执行引擎额外注册的动态斜杠命令列表；引擎不支持或失败时安全返回空切片。
+// ListHarnessSlashCommands 查询活跃执行引擎额外注册的动态斜杠命令列表；
+// 休眠态或活跃引擎暂未返回命令时自动回退至最近一次事件缓存快照，免唤醒即可提供补全菜单。
 func (a *SessionActor) ListHarnessSlashCommands(ctx context.Context) []*corev1.SlashCommandInfo {
 	h := a.currentHarness()
-	slashSess, ok := h.(contracts.SlashCommandsSession)
-	if !ok || slashSess == nil {
+	if slashSess, ok := h.(contracts.SlashCommandsSession); ok && slashSess != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if cmds, err := slashSess.ListSlashCommands(qCtx); err == nil && len(cmds) > 0 {
+			cloned := cloneSlashCommands(cmds)
+			a.cachedCommands.Store(&cloned)
+			return cloneSlashCommands(cmds)
+		}
+	}
+	return a.snapshotAvailableCommands()
+}
+
+// DeleteRemoteSession 在底层连接仍存活且驱动声明支持远端清理时，尽力删除外部引擎持久化会话；
+// 休眠态（harness == nil）直接返回 nil，绝不反向拉起外部子进程。
+func (a *SessionActor) DeleteRemoteSession(ctx context.Context) error {
+	h := a.currentHarness()
+	delSess, ok := h.(contracts.RemoteDeletableSession)
+	if !ok || delSess == nil {
 		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	cmds, err := slashSess.ListSlashCommands(qCtx)
-	if err != nil {
-		return nil
-	}
-	return cmds
+	return delSess.DeleteRemoteSession(ctx)
 }
 
 // ListForkPoints 查询当前会话在底层执行引擎中可分叉的历史消息锚点列表。
@@ -559,11 +597,73 @@ func (a *SessionActor) SetProjectBinding(projectID, projectionDir string) {
 	a.metaMu.Unlock()
 }
 
-// UpdateTitleMirror 刷新活跃 Actor 缓存的会话标题镜像。
+// UpdateTitleMirror 刷新活跃 Actor 缓存的会话标题镜像（不改变用户手工改名标记）。
 func (a *SessionActor) UpdateTitleMirror(title string) {
 	a.metaMu.Lock()
 	a.titleMirror = title
 	a.metaMu.Unlock()
+}
+
+// MarkUserTitleUpdated 刷新活跃 Actor 缓存的会话标题镜像并置位用户手工改名保护标记。
+func (a *SessionActor) MarkUserTitleUpdated(title string) {
+	a.metaMu.Lock()
+	a.titleMirror = title
+	a.userRenamedMirror = true
+	a.metaMu.Unlock()
+}
+
+// IsUserRenamed 返回当前会话是否已被用户手工重命名。
+func (a *SessionActor) IsUserRenamed() bool {
+	a.metaMu.RLock()
+	defer a.metaMu.RUnlock()
+	return a.userRenamedMirror
+}
+
+func cloneSlashCommands(in []*corev1.SlashCommandInfo) []*corev1.SlashCommandInfo {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SlashCommandInfo, 0, len(in))
+	for _, cmd := range in {
+		if cmd == nil {
+			continue
+		}
+		out = append(out, proto.Clone(cmd).(*corev1.SlashCommandInfo))
+	}
+	return out
+}
+
+func (a *SessionActor) snapshotAvailableCommands() []*corev1.SlashCommandInfo {
+	ptr := a.cachedCommands.Load()
+	if ptr == nil || len(*ptr) == 0 {
+		return nil
+	}
+	return cloneSlashCommands(*ptr)
+}
+
+func (a *SessionActor) snapshotExternalSubagents() []*corev1.ExternalSubagentSnapshot {
+	if len(a.externalSubagents) == 0 {
+		return nil
+	}
+	out := make([]*corev1.ExternalSubagentSnapshot, 0, len(a.externalSubagents))
+	for _, snap := range a.externalSubagents {
+		if snap == nil {
+			continue
+		}
+		out = append(out, proto.Clone(snap).(*corev1.ExternalSubagentSnapshot))
+	}
+	// 按更新时间与 subagent_id 稳定排序，确保多端握手结果确定。
+	for i := 1; i < len(out); i++ {
+		cur := out[i]
+		j := i - 1
+		for j >= 0 && (out[j].GetUpdatedUnixMs() > cur.GetUpdatedUnixMs() ||
+			(out[j].GetUpdatedUnixMs() == cur.GetUpdatedUnixMs() && out[j].GetSubagentId() > cur.GetSubagentId())) {
+			out[j+1] = out[j]
+			j--
+		}
+		out[j+1] = cur
+	}
+	return out
 }
 
 // SyncProjectState 同步更新活跃 Actor 关联的虚拟项目、工作区镜像及外部 Harness 沙盒白名单路径，

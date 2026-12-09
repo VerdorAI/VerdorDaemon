@@ -781,6 +781,17 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		projectionDir = rec.EffectiveCWD
 	}
 
+	var (
+		initSubagents []*corev1.ExternalSubagentSnapshot
+		initCommands  []*corev1.SlashCommandInfo
+	)
+	if p.store != nil {
+		if subs, cmds, snapErr := p.store.LoadSessionRuntimeSnapshots(ctx, sessionID, rec.ActiveTurnID != ""); snapErr == nil {
+			initSubagents = subs
+			initCommands = cmds
+		}
+	}
+
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -819,6 +830,8 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnHibernateCleanup:            p.revokeMCPBridgeTokenStringIfMatch,
 		OnHibernateBarrier:            p.registerSessionHibernateBarrier,
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
+		InitialExternalSubagents:      initSubagents,
+		InitialAvailableCommands:      initCommands,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		DaemonEpoch:                   p.daemonEpoch,
 		HeartbeatInterval:             p.heartbeatInterval,
@@ -1116,9 +1129,38 @@ func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, first
 		}
 
 		titleVal := strings.TrimSpace(suggested)
-		_, _ = p.UpdateSessionMetadata(ctx, &corev1.UpdateSessionMetadataRequest{
-			SessionId: sessionID,
-			Title:     &titleVal,
-		})
+		p.applyAutoSessionTitleIfDefault(ctx, sessionID, titleVal)
 	}()
+}
+
+// applyAutoSessionTitleIfDefault 仅在会话未被用户手工重命名且仍为默认占位标题时写入自动标题，
+// 保持 user_renamed = false，不阻断后续来自引擎或用户的合法标题更新。
+func (p *DaemonCorePool) applyAutoSessionTitleIfDefault(ctx context.Context, sessionID, titleVal string) {
+	if p == nil || p.store == nil || titleVal == "" {
+		return
+	}
+	rec, err := p.store.GetSession(ctx, sessionID)
+	if err != nil || rec == nil || rec.UserRenamed || !isDefaultPlaceholderTitle(rec.Title) {
+		return
+	}
+	if err := p.store.UpdateSessionBasicMetadata(ctx, sessionID, contracts.SessionBasicMetadataUpdate{
+		Title: &titleVal,
+	}); err != nil {
+		return
+	}
+	p.mu.RLock()
+	actor := p.actors[sessionID]
+	p.mu.RUnlock()
+	if actor != nil {
+		actor.UpdateTitleMirror(titleVal)
+	}
+	if p.noticeBus != nil {
+		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+			SessionId:  sessionID,
+			Action:     "updated",
+			Title:      titleVal,
+			TurnStatus: rec.TurnStatus,
+			LatestSeq:  rec.LatestSeq,
+		})
+	}
 }

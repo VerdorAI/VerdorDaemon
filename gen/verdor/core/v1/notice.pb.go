@@ -469,6 +469,9 @@ type ApprovalPendingNotice struct {
 	OriginSessionId    string                 `protobuf:"bytes,6,opt,name=origin_session_id,json=originSessionId,proto3" json:"origin_session_id,omitempty"`
 	ParentSessionId    string                 `protobuf:"bytes,7,opt,name=parent_session_id,json=parentSessionId,proto3" json:"parent_session_id,omitempty"`
 	ExpandsParentScope bool                   `protobuf:"varint,8,opt,name=expands_parent_scope,json=expandsParentScope,proto3" json:"expands_parent_scope,omitempty"`
+	SubagentId         string                 `protobuf:"bytes,9,opt,name=subagent_id,json=subagentId,proto3" json:"subagent_id,omitempty"`
+	SubagentTitle      string                 `protobuf:"bytes,10,opt,name=subagent_title,json=subagentTitle,proto3" json:"subagent_title,omitempty"`
+	InteractionKind    string                 `protobuf:"bytes,11,opt,name=interaction_kind,json=interactionKind,proto3" json:"interaction_kind,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -557,6 +560,27 @@ func (x *ApprovalPendingNotice) GetExpandsParentScope() bool {
 		return x.ExpandsParentScope
 	}
 	return false
+}
+
+func (x *ApprovalPendingNotice) GetSubagentId() string {
+	if x != nil {
+		return x.SubagentId
+	}
+	return ""
+}
+
+func (x *ApprovalPendingNotice) GetSubagentTitle() string {
+	if x != nil {
+		return x.SubagentTitle
+	}
+	return ""
+}
+
+func (x *ApprovalPendingNotice) GetInteractionKind() string {
+	if x != nil {
+		return x.InteractionKind
+	}
+	return ""
 }
 
 type ApprovalResolvedNotice struct {
@@ -1386,7 +1410,7 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\vturn_status\x18\x04 \x01(\x0e2\x1a.verdor.core.v1.TurnStatusR\n" +
 	"turnStatus\x12\x1d\n" +
 	"\n" +
-	"latest_seq\x18\x05 \x01(\x04R\tlatestSeq\"\xba\x02\n" +
+	"latest_seq\x18\x05 \x01(\x04R\tlatestSeq\"\xad\x03\n" +
 	"\x15ApprovalPendingNotice\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1f\n" +
@@ -1398,7 +1422,12 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\asummary\x18\x05 \x01(\tR\asummary\x12*\n" +
 	"\x11origin_session_id\x18\x06 \x01(\tR\x0foriginSessionId\x12*\n" +
 	"\x11parent_session_id\x18\a \x01(\tR\x0fparentSessionId\x120\n" +
-	"\x14expands_parent_scope\x18\b \x01(\bR\x12expandsParentScope\"\xcd\x01\n" +
+	"\x14expands_parent_scope\x18\b \x01(\bR\x12expandsParentScope\x12\x1f\n" +
+	"\vsubagent_id\x18\t \x01(\tR\n" +
+	"subagentId\x12%\n" +
+	"\x0esubagent_title\x18\n" +
+	" \x01(\tR\rsubagentTitle\x12)\n" +
+	"\x10interaction_kind\x18\v \x01(\tR\x0finteractionKind\"\xcd\x01\n" +
 	"\x16ApprovalResolvedNotice\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1f\n" +

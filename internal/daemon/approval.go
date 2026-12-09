@@ -91,8 +91,18 @@ func (b *ApprovalBroker) Resolve(
 		b.mu.RLock()
 		memRec, ok := b.pending[approvalID]
 		b.mu.RUnlock()
-		if ok && !memRec.SupportsRewrite {
-			return nil, false, fmt.Errorf("%w: approval %q does not support input rewrite", contracts.ErrUnsupported, approvalID)
+		if ok {
+			if !memRec.SupportsRewrite {
+				return nil, false, fmt.Errorf("%w: approval %q does not support input rewrite", contracts.ErrUnsupported, approvalID)
+			}
+		} else if b.store != nil && sessionID != "" {
+			if pendingList, listErr := b.store.ListPendingApprovals(ctx, sessionID); listErr == nil {
+				for _, storedRec := range pendingList {
+					if storedRec != nil && storedRec.ApprovalID == approvalID && !storedRec.SupportsRewrite {
+						return nil, false, fmt.Errorf("%w: approval %q does not support input rewrite", contracts.ErrUnsupported, approvalID)
+					}
+				}
+			}
 		}
 	}
 	nowMs := time.Now().UnixMilli()

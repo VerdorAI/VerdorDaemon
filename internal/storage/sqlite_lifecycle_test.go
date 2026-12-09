@@ -491,3 +491,174 @@ func TestSnapshotWindowAndListSessionMessagesCursorPagination(t *testing.T) {
 		t.Fatalf("unexpected page1: %+v", page1)
 	}
 }
+
+func TestMigrationV8AndRuntimeSnapshotHydration(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v8-runtime.sqlite3")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	if err := store.IntegrityCheck(ctx); err != nil {
+		t.Fatalf("IntegrityCheck failed: %v", err)
+	}
+
+	now := time.Now().UnixMilli()
+	if err := store.CreateSession(ctx, &contracts.SessionRecord{
+		SessionID:     "sess-v8",
+		Title:         "新对话",
+		WorkspaceRoot: "/tmp/ws-v8",
+		EffectiveCWD:  "/tmp/ws-v8",
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+		TurnStatus:    corev1.TurnStatus_TURN_STATUS_COMPLETED,
+		CreatedUnixMs: now,
+		UpdatedUnixMs: now,
+	}); err != nil {
+		t.Fatalf("CreateSession failed: %v", err)
+	}
+
+	// 验证 user_renamed 持久化与局部更新。
+	renamed := true
+	newTitle := "手工标题"
+	if err := store.UpdateSessionBasicMetadata(ctx, "sess-v8", contracts.SessionBasicMetadataUpdate{
+		Title:       &newTitle,
+		UserRenamed: &renamed,
+	}); err != nil {
+		t.Fatalf("UpdateSessionBasicMetadata failed: %v", err)
+	}
+	gotSess, err := store.GetSession(ctx, "sess-v8")
+	if err != nil {
+		t.Fatalf("GetSession failed: %v", err)
+	}
+	if !gotSess.UserRenamed || gotSess.Title != "手工标题" {
+		t.Fatalf("unexpected UserRenamed/Title: %+v", gotSess)
+	}
+
+	// 验证 approvals 新增 4 列写入、读取及 ToPendingProto 映射。
+	if err := store.RecordApproval(ctx, &contracts.ApprovalRecord{
+		ApprovalID:      "appr-v8-1",
+		SessionID:       "sess-v8",
+		TurnID:          "turn-1",
+		ToolCallID:      "tc-1",
+		ToolName:        "elicitation",
+		InputJSON:       `{"type":"object"}`,
+		Reason:          "请授权",
+		SupportsRewrite: true,
+		InteractionKind: "elicitation_url",
+		SubagentID:      "sub-1",
+		SubagentTitle:   "子代理A",
+		ElicitationID:   "elicit-1",
+		ElicitationURL:  "https://example.com/auth",
+		CreatedUnixMs:   now,
+	}); err != nil {
+		t.Fatalf("RecordApproval failed: %v", err)
+	}
+
+	// 写入子代理更新与斜杠命令更新事件。
+	appendFrame := func(evType string, ev *corev1.SessionServerFrame) {
+		t.Helper()
+		if _, err := store.AppendEventTx(ctx, "sess-v8", &contracts.StoredEvent{
+			SessionID:       "sess-v8",
+			TurnID:          "turn-1",
+			EventType:       evType,
+			TimestampUnixMs: now,
+			Frame:           ev,
+		}, nil, nil); err != nil {
+			t.Fatalf("AppendEventTx(%s) failed: %v", evType, err)
+		}
+	}
+	appendFrame(string(contracts.CanonicalEventSubagentUpdated), &corev1.SessionServerFrame{
+		Event: &corev1.SessionServerFrame_SubagentUpdated{
+			SubagentUpdated: &corev1.SubagentUpdatedEvent{
+				Subagent: &corev1.ExternalSubagentSnapshot{
+					SubagentId:      "sub-run",
+					RecognitionTier: "acp_native",
+					Title:           "运行中子代理",
+					State:           "running",
+					CanCancel:       true,
+				},
+			},
+		},
+	})
+	appendFrame(string(contracts.CanonicalEventSubagentUpdated), &corev1.SessionServerFrame{
+		Event: &corev1.SessionServerFrame_SubagentUpdated{
+			SubagentUpdated: &corev1.SubagentUpdatedEvent{
+				Subagent: &corev1.ExternalSubagentSnapshot{
+					SubagentId:      "sub-idle",
+					RecognitionTier: "acp_native",
+					Title:           "已完成子代理",
+					State:           "idle",
+				},
+			},
+		},
+	})
+	appendFrame(string(contracts.CanonicalEventSubagentUpdated), &corev1.SessionServerFrame{
+		Event: &corev1.SessionServerFrame_SubagentUpdated{
+			SubagentUpdated: &corev1.SubagentUpdatedEvent{
+				Subagent: &corev1.ExternalSubagentSnapshot{
+					SubagentId:      "sub-req",
+					RecognitionTier: "acp_native",
+					Title:           "待审批子代理",
+					State:           "requires_action",
+				},
+			},
+		},
+	})
+	appendFrame(string(contracts.CanonicalEventAvailableCommandsUpdated), &corev1.SessionServerFrame{
+		Event: &corev1.SessionServerFrame_AvailableCommandsUpdated{
+			AvailableCommandsUpdated: &corev1.AvailableCommandsUpdatedEvent{
+				Commands: []*corev1.SlashCommandInfo{
+					{Name: "old", Available: true, Source: "acp_agent"},
+				},
+			},
+		},
+	})
+	appendFrame(string(contracts.CanonicalEventAvailableCommandsUpdated), &corev1.SessionServerFrame{
+		Event: &corev1.SessionServerFrame_AvailableCommandsUpdated{
+			AvailableCommandsUpdated: &corev1.AvailableCommandsUpdatedEvent{
+				Commands: []*corev1.SlashCommandInfo{
+					{Name: "review", Description: "审查变更", Usage: "/review <scope>", Available: true, Source: "acp_agent"},
+				},
+			},
+		},
+	})
+
+	// 无活跃回合时，running / requires_action 应收敛为 unknown，idle 保留不变，commands 取最新一条。
+	snap, err := store.GetSnapshotDataWindow(ctx, "sess-v8", 10, 10)
+	if err != nil {
+		t.Fatalf("GetSnapshotDataWindow failed: %v", err)
+	}
+	if len(snap.PendingApprovals) != 1 {
+		t.Fatalf("expected 1 pending approval, got %d", len(snap.PendingApprovals))
+	}
+	pa := snap.PendingApprovals[0].ToPendingProto()
+	if pa.GetSubagentId() != "sub-1" || pa.GetSubagentTitle() != "子代理A" ||
+		pa.GetElicitationId() != "elicit-1" || pa.GetElicitationUrl() != "https://example.com/auth" {
+		t.Fatalf("unexpected pending approval proto fields: %+v", pa)
+	}
+	if len(snap.ExternalSubagents) != 3 {
+		t.Fatalf("expected 3 external subagents, got %d", len(snap.ExternalSubagents))
+	}
+	if snap.ExternalSubagents[0].GetState() != "unknown" ||
+		snap.ExternalSubagents[1].GetState() != "idle" ||
+		snap.ExternalSubagents[2].GetState() != "unknown" {
+		t.Fatalf("expected stale states converged to unknown on cold snapshot: %+v", snap.ExternalSubagents)
+	}
+	if len(snap.AvailableCommands) != 1 || snap.AvailableCommands[0].GetName() != "review" {
+		t.Fatalf("expected latest available command 'review', got %+v", snap.AvailableCommands)
+	}
+
+	// 有活跃回合时，LoadSessionRuntimeSnapshots 保留 running / requires_action。
+	liveSubs, liveCmds, err := store.LoadSessionRuntimeSnapshots(ctx, "sess-v8", true)
+	if err != nil {
+		t.Fatalf("LoadSessionRuntimeSnapshots failed: %v", err)
+	}
+	if len(liveSubs) != 3 || liveSubs[0].GetState() != "running" || liveSubs[2].GetState() != "requires_action" {
+		t.Fatalf("expected active states preserved when hasActiveTurn=true: %+v", liveSubs)
+	}
+	if len(liveCmds) != 1 || liveCmds[0].GetUsage() != "/review <scope>" {
+		t.Fatalf("unexpected live commands: %+v", liveCmds)
+	}
+}

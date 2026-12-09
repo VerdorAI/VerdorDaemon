@@ -51,15 +51,19 @@ type acpMuxConnection struct {
 	conn                   *acp.ClientSideConnection  // 共享 stdio ACP 双向客户端连接
 	initResp               acp.InitializeResponse     // Initialize 握手返回的代理能力快照
 	supportsClose          bool                       // 代理是否声明支持 session/close
+	supportsDelete         bool                       // 代理是否声明支持 session/delete
+	supportsOptions        bool                       // 代理是否声明支持不稳定接口 session/options 探测默认配置项
 	supportsAdditionalDirs bool                       // 代理是否声明支持会话级 AdditionalDirectories
 	supportsResume         bool                       // 代理是否声明支持 session/resume
 	supportsLoad           bool                       // 代理是否声明支持 session/load
+	enableElicitation      bool                       // 本连接是否启用 ACP Elicitation（默认 false，关闭时拒绝入站征询）
 
 	mu                sync.RWMutex                    // 保护下方连接级状态、路由表、首探单飞与槽位计数
 	httpMCPVerified   bool                            // 标记本连接是否已通过显式声明或实测回连确认支持 HTTP MCP
 	probeInFlight     chan struct{}                   // 非空时表示已有单飞协程正在锁外执行首次 HTTP MCP 回连探针
-	sessions          map[acp.SessionId]*acpSession   // 按对端 SessionId 索引的活跃逻辑会话路由表
-	closingSessionIDs map[acp.SessionId]chan struct{} // 正在执行 session/close 的外部会话屏障表，防止同 ID 并发 resume/load 冲突
+	sessions          map[acp.SessionId]*acpSession        // 按对端 SessionId 索引的活跃逻辑会话路由表
+	childSessions     map[acp.SessionId]*acpSubagentBinding // 按子代理 SessionId 索引的受限外部子会话路由表
+	closingSessionIDs map[acp.SessionId]chan struct{}      // 正在执行 session/close 的外部会话屏障表，防止同 ID 并发 resume/load 冲突
 	reservedSlots     int                             // 已预占但尚未完成建会挂载（或正在 close/warmup）的槽位计数
 	emptySince        time.Time                       // sessions 与 reservedSlots 均归零时的空置起始时刻
 	draining          bool                            // 标记连接已失效退场，停止接纳新会话，待存量会话结束后回收
@@ -86,11 +90,11 @@ func (h *acpMuxClientHandler) SessionUpdate(_ context.Context, params acp.Sessio
 	if strings.TrimSpace(string(params.SessionId)) == "" {
 		return nil
 	}
-	sess := h.conn.lookupSession(params.SessionId)
+	sess, sub := h.conn.lookupRoute(params.SessionId)
 	if sess == nil {
 		return nil
 	}
-	return handleACPSessionUpdate(sess, params)
+	return handleACPSessionUpdate(sess, sub, params)
 }
 
 func (h *acpMuxClientHandler) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
@@ -99,35 +103,35 @@ func (h *acpMuxClientHandler) RequestPermission(ctx context.Context, req acp.Req
 			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
 		}, nil
 	}
-	sess := h.conn.lookupSession(req.SessionId)
+	sess, sub := h.conn.lookupRoute(req.SessionId)
 	if sess == nil {
 		return acp.RequestPermissionResponse{
 			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
 		}, nil
 	}
-	return handleACPRequestPermission(ctx, sess, req)
+	return handleACPRequestPermission(ctx, sess, sub, req)
 }
 
 func (h *acpMuxClientHandler) ReadTextFile(_ context.Context, req acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
 	if strings.TrimSpace(string(req.SessionId)) == "" {
 		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "missing ACP sessionId"})
 	}
-	sess := h.conn.lookupSession(req.SessionId)
+	sess, sub := h.conn.lookupRoute(req.SessionId)
 	if sess == nil {
 		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown ACP sessionId %q", req.SessionId)})
 	}
-	return handleACPReadTextFile(sess, req)
+	return handleACPReadTextFile(sess, sub, req)
 }
 
 func (h *acpMuxClientHandler) WriteTextFile(_ context.Context, req acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
 	if strings.TrimSpace(string(req.SessionId)) == "" {
 		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "missing ACP sessionId"})
 	}
-	sess := h.conn.lookupSession(req.SessionId)
+	sess, sub := h.conn.lookupRoute(req.SessionId)
 	if sess == nil {
 		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown ACP sessionId %q", req.SessionId)})
 	}
-	return handleACPWriteTextFile(sess, req)
+	return handleACPWriteTextFile(sess, sub, req)
 }
 
 func (h *acpMuxClientHandler) CreateTerminal(_ context.Context, _ acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
@@ -150,11 +154,42 @@ func (h *acpMuxClientHandler) WaitForTerminalExit(_ context.Context, _ acp.WaitF
 	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
 }
 
-func (h *acpMuxClientHandler) CreateElicitation(_ context.Context, _ acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
-	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
+func (h *acpMuxClientHandler) CreateElicitation(ctx context.Context, req acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	if !h.conn.enableElicitation {
+		return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
+	}
+	sid, isRequestScope, ok := extractElicitationScope(req)
+	if !ok {
+		return declineElicitationResponse(), nil
+	}
+	var (
+		sess *acpSession
+		sub  *acpSubagentBinding
+	)
+	if isRequestScope {
+		sess = h.conn.lookupSoleSession()
+		if sess == nil {
+			slog.Warn("ACP mux connection declined request-scoped elicitation due to multi-tenant ambiguity")
+			return declineElicitationResponse(), nil
+		}
+	} else {
+		sess, sub = h.conn.lookupRoute(sid)
+		if sess == nil {
+			return declineElicitationResponse(), nil
+		}
+	}
+	return handleACPCreateElicitation(ctx, sess, sub, req)
 }
 
-func (h *acpMuxClientHandler) CompleteElicitation(_ context.Context, _ acp.CompleteElicitationNotification) error {
+func (h *acpMuxClientHandler) CompleteElicitation(_ context.Context, params acp.CompleteElicitationNotification) error {
+	if params.ElicitationId == "" {
+		return nil
+	}
+	for _, sess := range h.conn.snapshotSessions() {
+		if sess.completeElicitation(params.ElicitationId) {
+			break
+		}
+	}
 	return nil
 }
 
@@ -243,14 +278,16 @@ func newACPMuxConnection(
 		stdinW:            stdinW,
 		stdoutR:           stdoutR,
 		stderrBuf:         stderrBuf,
+		enableElicitation: cfg.EnableElicitation,
 		sessions:          make(map[acp.SessionId]*acpSession),
+		childSessions:     make(map[acp.SessionId]*acpSubagentBinding),
 		closingSessionIDs: make(map[acp.SessionId]chan struct{}),
 		emptySince:        time.Now(),
-		procWaitDone:     make(chan struct{}),
-		watchDone:        make(chan struct{}),
-		onProcessExit:    onExit,
-		onDrainedEmpty:   onDrainedEmpty,
-		onCloseUncertain: onCloseUncertain,
+		procWaitDone:      make(chan struct{}),
+		watchDone:         make(chan struct{}),
+		onProcessExit:     onExit,
+		onDrainedEmpty:    onDrainedEmpty,
+		onCloseUncertain:  onCloseUncertain,
 	}
 
 	handler := &acpMuxClientHandler{conn: mc}
@@ -272,6 +309,8 @@ func newACPMuxConnection(
 
 	mc.initResp = initResp
 	mc.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
+	mc.supportsDelete = initResp.AgentCapabilities.SessionCapabilities.Delete != nil
+	mc.supportsOptions = initResp.AgentCapabilities.SessionCapabilities.Options != nil
 	mc.supportsAdditionalDirs = initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil
 	mc.supportsResume = initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 	mc.supportsLoad = initResp.AgentCapabilities.LoadSession
@@ -357,11 +396,86 @@ func (c *acpMuxConnection) isLive() bool {
 	return live
 }
 
-func (c *acpMuxConnection) lookupSession(sid acp.SessionId) *acpSession {
+func (c *acpMuxConnection) lookupRoute(sid acp.SessionId) (*acpSession, *acpSubagentBinding) {
+	if sid == "" {
+		return nil, nil
+	}
 	c.mu.RLock()
-	sess := c.sessions[sid]
+	if sess := c.sessions[sid]; sess != nil {
+		c.mu.RUnlock()
+		return sess, nil
+	}
+	if sub := c.childSessions[sid]; sub != nil && sub.Parent != nil {
+		cp := cloneSubagentBinding(sub)
+		c.mu.RUnlock()
+		return cp.Parent, cp
+	}
 	c.mu.RUnlock()
-	return sess
+	return nil, nil
+}
+
+func (c *acpMuxConnection) registerChildSession(parentExtID, childID acp.SessionId, binding *acpSubagentBinding) {
+	if c == nil || parentExtID == "" || childID == "" || binding == nil || binding.Parent == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.exited || c.closed {
+		return
+	}
+	// 强校验父会话仍存活在共享路由表中，防止父关闭级联清理后被迟到的 subagent_update 重新插回僵尸子路由。
+	if c.sessions[parentExtID] != binding.Parent {
+		return
+	}
+	if c.childSessions == nil {
+		c.childSessions = make(map[acp.SessionId]*acpSubagentBinding)
+	}
+	// 防止重复子 ID 覆盖另一活跃父会话的既有归属。
+	if existing := c.childSessions[childID]; existing != nil && existing.Parent != binding.Parent {
+		slog.Warn("ACP mux rejected duplicate subagent sessionId from different parent",
+			"subagent_id", string(childID),
+			"parent_session_id", string(parentExtID),
+		)
+		return
+	}
+	c.childSessions[childID] = cloneSubagentBinding(binding)
+}
+
+func (c *acpMuxConnection) hasPendingElicitation(id acp.ElicitationId) bool {
+	if c == nil || id == "" {
+		return false
+	}
+	for _, sess := range c.snapshotSessions() {
+		if sess.hasPendingElicitation(id) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *acpMuxConnection) lookupSoleSession() *acpSession {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	// 仅当连接上恰好存在 1 个活跃会话且无正在建会/关闭中的预占槽位时才允许路由 RequestScope 征询。
+	if len(c.sessions) != 1 || c.reservedSlots != 0 {
+		return nil
+	}
+	for _, sess := range c.sessions {
+		return sess
+	}
+	return nil
+}
+
+func (c *acpMuxConnection) snapshotSessions() []*acpSession {
+	c.mu.RLock()
+	out := make([]*acpSession, 0, len(c.sessions))
+	for _, sess := range c.sessions {
+		if sess != nil {
+			out = append(out, sess)
+		}
+	}
+	c.mu.RUnlock()
+	return out
 }
 
 func (c *acpMuxConnection) tryReserveSlot(maxSessions int) bool {
@@ -471,6 +585,12 @@ func (c *acpMuxConnection) closeLogicalSession(sid acp.SessionId, sess *acpSessi
 	c.mu.Lock()
 	if sid != "" && c.sessions[sid] == sess {
 		delete(c.sessions, sid)
+	}
+	// 级联清除该父逻辑会话名下的全部外部子代理路由，杜绝连接池复用期内存泄漏。
+	for childID, binding := range c.childSessions {
+		if binding == nil || binding.Parent == sess {
+			delete(c.childSessions, childID)
+		}
 	}
 	if !c.exited && !c.closed && supportsClose && sid != "" && c.conn != nil {
 		doneCh = make(chan struct{})
@@ -592,7 +712,9 @@ func (c *acpMuxConnection) openSession(
 		allowedPaths:           allowedPaths,
 		caps:                   caps,
 		supportsClose:          c.supportsClose,
+		supportsDelete:         c.supportsDelete,
 		supportsAdditionalDirs: c.supportsAdditionalDirs,
+		enableElicitation:      c.enableElicitation,
 		initialAddDirsFP:       initialAddDirsFP,
 		autoApprovePermissions: cfg.AutoApprovePermissions,
 		restartOnModeSwitch:    cfg.RestartOnModeSwitch,
@@ -750,8 +872,8 @@ func (c *acpMuxConnection) openSession(
 	return sess, nil
 }
 
-// warmupSessionConfigOptions 在已预占 1 个槽位的共享连接上向临时空目录发起一次轻量 session/new + session/close，
-// 提取实时动态配置项并立即释放槽位（零新开进程、零路由污染）。
+// warmupSessionConfigOptions 在已预占 1 个槽位的共享连接上探测实时动态配置项并立即释放槽位（零新开进程、零路由污染）。
+// 当代理声明支持 `session/options` 时优先调用零建会接口 `UnstableSessionOptions`；失败或未声明时降级走 `session/new` + `session/close`。
 func (c *acpMuxConnection) warmupSessionConfigOptions(
 	ctx context.Context,
 	tmpDir string,
@@ -769,6 +891,21 @@ func (c *acpMuxConnection) warmupSessionConfigOptions(
 	absDir, err := filepath.Abs(tmpDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve warmup temp dir: %w", err)
+	}
+
+	if c.supportsOptions && absDir != "" && c.conn != nil {
+		optResp, optErr := c.conn.UnstableSessionOptions(ctx, acp.UnstableSessionOptionsRequest{
+			Cwd: absDir,
+		})
+		if optErr == nil {
+			return convertACPConfigOptions(optResp.ConfigOptions, autoApprove), nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if c.isDead() {
+			return nil, errACPMuxConnClosed
+		}
 	}
 
 	newResp, err := c.conn.NewSession(ctx, acp.NewSessionRequest{
@@ -868,6 +1005,7 @@ func (c *acpMuxConnection) watchProcess() {
 		}
 	}
 	c.sessions = make(map[acp.SessionId]*acpSession)
+	c.childSessions = make(map[acp.SessionId]*acpSubagentBinding)
 	c.mu.Unlock()
 
 	// 先将退出错误同步写入各逻辑会话，再广播 procWaitDone，保证唤醒的 runTurn 读取到完整退出上下文。

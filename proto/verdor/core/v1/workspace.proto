@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package verdor.core.v1;
 
+import "verdor/core/v1/common.proto";
+
 option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
 
 // WorkspaceService provides workspace file completion, direct filesystem/Git access, worktree management, skills and commands.
@@ -135,15 +137,6 @@ message UpdateSessionSkillsRequest {
 
 message UpdateSessionSkillsResponse {
   repeated SkillInfo active_skills = 1;
-}
-
-message SlashCommandInfo {
-  string name = 1;
-  string description = 2;
-  string usage = 3;
-  bool available = 4;
-  string unavailable_reason = 5;
-  string source = 6;
 }
 
 message ListCommandsRequest {

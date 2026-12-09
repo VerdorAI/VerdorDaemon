@@ -556,6 +556,9 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 		optsChanged = changed
 	}
 	if metaDirty && !optsChanged && a.store != nil {
+		// 回写前同步最新标题与 user_renamed 镜像，防止休眠重连将旧 a.session 覆盖掉期间用户手工改名。
+		a.session.Title = a.Title()
+		a.session.UserRenamed = a.IsUserRenamed()
 		a.session.UpdatedUnixMs = currentUnixMs()
 		recCopy := a.session
 		_ = a.store.UpdateSessionMeta(ctx, &recCopy)

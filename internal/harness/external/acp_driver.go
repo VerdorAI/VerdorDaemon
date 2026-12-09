@@ -212,21 +212,23 @@ func prepareACPLaunchPlan(
 		MCPBridge:              opts.MCPBridge,
 		AutoApprovePermissions: autoApprove,
 		RestartOnModeSwitch:    true,
+		EnableElicitation:      poolCfg.EnableACPElicitation,
 	}
 
 	pooledCfg := baseCfg
 	pooledCfg.Args = stripSessionSpecificArgs(args)
 
 	key := buildACPBucketKey(acpBucketKeyInput{
-		Kind:          corev1.HarnessKind_HARNESS_KIND_ACP,
-		BinaryPath:    binPath,
-		IsolationMode: isoMode,
-		ProfileDir:    "",
-		AutoApprove:   autoApprove,
-		Sandbox:       sandbox,
-		Agent:         agent,
-		Args:          pooledCfg.Args,
-		Env:           env,
+		Kind:              corev1.HarnessKind_HARNESS_KIND_ACP,
+		BinaryPath:        binPath,
+		IsolationMode:     isoMode,
+		ProfileDir:        "",
+		AutoApprove:       autoApprove,
+		Sandbox:           sandbox,
+		Agent:             agent,
+		EnableElicitation: poolCfg.EnableACPElicitation,
+		Args:              pooledCfg.Args,
+		Env:               env,
 	})
 
 	return &acpDriverLaunchPlan{

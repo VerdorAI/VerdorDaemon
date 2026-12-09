@@ -303,6 +303,7 @@ func prepareAntigravityACPLaunchPlan(
 		SupportsSkillIsolation: isoProfile.SupportsSkillIsolation,
 		AutoApprovePermissions: skipPermissions,
 		RestartOnModeSwitch:    true,
+		EnableElicitation:      poolCfg.EnableACPElicitation,
 	}
 
 	pooledCfg := baseLaunchCfg
@@ -312,15 +313,16 @@ func prepareAntigravityACPLaunchPlan(
 	dedicatedCfg.Args = dedicatedArgs
 
 	key := buildACPBucketKey(acpBucketKeyInput{
-		Kind:          corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
-		BinaryPath:    binPath,
-		IsolationMode: isoProfile.Mode,
-		ProfileDir:    isoProfile.ProfileDir,
-		AutoApprove:   skipPermissions,
-		Sandbox:       sandbox,
-		Agent:         agent,
-		Args:          pooledArgs,
-		Env:           env,
+		Kind:              corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		BinaryPath:        binPath,
+		IsolationMode:     isoProfile.Mode,
+		ProfileDir:        isoProfile.ProfileDir,
+		AutoApprove:       skipPermissions,
+		Sandbox:           sandbox,
+		Agent:             agent,
+		EnableElicitation: poolCfg.EnableACPElicitation,
+		Args:              pooledArgs,
+		Env:               env,
 	})
 
 	return &acpDriverLaunchPlan{

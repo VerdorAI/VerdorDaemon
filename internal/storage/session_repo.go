@@ -56,6 +56,10 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 	if rec.Pinned {
 		pinnedInt = 1
 	}
+	userRenamedInt := 0
+	if rec.UserRenamed {
+		userRenamedInt = 1
+	}
 
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO sessions (
@@ -65,16 +69,16 @@ INSERT INTO sessions (
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
-	last_read_seq, pinned,
+	last_read_seq, pinned, user_renamed,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), strings.TrimSpace(rec.ForkedFromSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
 		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
 		int32(rec.HarnessKind), capsJSON, configOptsJSON, rec.ExternalSessionID,
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
 		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount),
 		int64(rec.Usage.InputTokens), int64(rec.Usage.OutputTokens), int64(rec.Usage.CacheReadTokens), int64(rec.Usage.CacheWriteTokens), int64(rec.Usage.ThoughtTokens), rec.Usage.CostUSD,
-		int64(rec.LastReadSeq), pinnedInt,
+		int64(rec.LastReadSeq), pinnedInt, userRenamedInt,
 		created, updated,
 	)
 	if err != nil {
@@ -206,6 +210,14 @@ func (s *SQLiteStore) UpdateSessionBasicMetadata(ctx context.Context, sessionID 
 		sets = append(sets, `pinned = ?`)
 		args = append(args, pinnedInt)
 	}
+	if upd.UserRenamed != nil {
+		renamedInt := 0
+		if *upd.UserRenamed {
+			renamedInt = 1
+		}
+		sets = append(sets, `user_renamed = ?`)
+		args = append(args, renamedInt)
+	}
 	if upd.LastReadSeq != nil {
 		sets = append(sets, `last_read_seq = ?`)
 		args = append(args, int64(*upd.LastReadSeq))
@@ -286,12 +298,17 @@ func (s *SQLiteStore) UpdateSessionMeta(ctx context.Context, rec *contracts.Sess
 	if updated == 0 {
 		updated = time.Now().UnixMilli()
 	}
+	userRenamedInt := 0
+	if rec.UserRenamed {
+		userRenamedInt = 1
+	}
 
 	res, err := s.sqlDB.ExecContext(ctx, `
 UPDATE sessions SET
 	project_id = CASE WHEN ? != '' THEN ? ELSE project_id END,
 	subsession_state = CASE WHEN ? != '' THEN ? ELSE subsession_state END,
 	title = ?,
+	user_renamed = ?,
 	effective_cwd = ?,
 	worktree_path = ?,
 	worktree_branch = ?,
@@ -316,6 +333,7 @@ WHERE session_id = ?`,
 		strings.TrimSpace(rec.SubSessionState),
 		strings.TrimSpace(rec.SubSessionState),
 		rec.Title,
+		userRenamedInt,
 		rec.EffectiveCWD,
 		rec.WorktreePath,
 		rec.WorktreeBranch,
@@ -517,7 +535,7 @@ const selectSessionColumns = `SELECT
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
-	last_read_seq, pinned,
+	last_read_seq, pinned, user_renamed,
 	created_unix_ms, updated_unix_ms`
 
 // capabilitiesJSON 定义持久化在 sessions.harness_capabilities_json 列中的扁平 JSON 架构。
@@ -568,6 +586,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		usageThought    int64
 		lastReadSeq     int64
 		pinnedInt       int64
+		userRenamedInt  int64
 	)
 	err := s.Scan(
 		&rec.SessionID, &rec.ProjectID, &rec.ParentSessionID, &rec.ForkedFromSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
@@ -576,7 +595,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
 		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount,
 		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &usageThought, &rec.Usage.CostUSD,
-		&lastReadSeq, &pinnedInt,
+		&lastReadSeq, &pinnedInt, &userRenamedInt,
 		&rec.CreatedUnixMs, &rec.UpdatedUnixMs,
 	)
 	if err != nil {
@@ -598,6 +617,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		rec.LastReadSeq = uint64(lastReadSeq)
 	}
 	rec.Pinned = pinnedInt != 0
+	rec.UserRenamed = userRenamedInt != 0
 
 	caps, err := unmarshalCapabilities(capsJSON)
 	if err != nil {

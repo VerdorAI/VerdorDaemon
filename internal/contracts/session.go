@@ -46,14 +46,14 @@ func (u UsageTotals) ToProto() *corev1.UsageMetrics {
 
 // ContextWindowSnapshot 表示当前单步真实生效的上下文窗口占用水位（严格与会话累计计费解耦）。
 type ContextWindowSnapshot struct {
-	UsedTokens       uint64 `json:"used_tokens"`                 // 当前生效上下文窗口已用 Token 数
-	MaxTokens        uint64 `json:"max_tokens,omitempty"`        // 引擎实时上报的上下文上限（0 表示未上报）
-	InputTokens      uint64 `json:"input_tokens,omitempty"`      // 最近单步未命中缓存输入 Token
-	OutputTokens     uint64 `json:"output_tokens,omitempty"`     // 最近单步输出 Token
-	ThoughtTokens    uint64 `json:"thought_tokens,omitempty"`    // 最近单步推理思考 Token
-	CacheReadTokens  uint64 `json:"cache_read_tokens,omitempty"` // 最近单步缓存命中读取 Token
+	UsedTokens       uint64 `json:"used_tokens"`                  // 当前生效上下文窗口已用 Token 数
+	MaxTokens        uint64 `json:"max_tokens,omitempty"`         // 引擎实时上报的上下文上限（0 表示未上报）
+	InputTokens      uint64 `json:"input_tokens,omitempty"`       // 最近单步未命中缓存输入 Token
+	OutputTokens     uint64 `json:"output_tokens,omitempty"`      // 最近单步输出 Token
+	ThoughtTokens    uint64 `json:"thought_tokens,omitempty"`     // 最近单步推理思考 Token
+	CacheReadTokens  uint64 `json:"cache_read_tokens,omitempty"`  // 最近单步缓存命中读取 Token
 	CacheWriteTokens uint64 `json:"cache_write_tokens,omitempty"` // 最近单步缓存写入 Token
-	Compacted        bool   `json:"compacted,omitempty"`         // 是否为自动或手动 Compact 后的重置校准快照
+	Compacted        bool   `json:"compacted,omitempty"`          // 是否为自动或手动 Compact 后的重置校准快照
 }
 
 // ToProto 将 ContextWindowSnapshot 转换为 Protobuf 线协议结构 *corev1.ContextWindowMetrics。
@@ -97,36 +97,37 @@ func SingleStepContextWindow(u UsageTotals) *ContextWindowSnapshot {
 
 // SessionRecord 表示持久化存储在 SQLite 中的受管会话元数据行。
 type SessionRecord struct {
-	SessionID           string                      // 会话全局唯一标识符
-	ProjectID           string                      // 关联的虚拟项目 ID（存量单仓会话为空字符串）
-	ParentSessionID     string                      // 发起派生的顶层父会话 ID（顶层会话为空字符串）
-	ForkedFromSessionID string                      // 原生分叉来源的源会话 ID（非分叉会话为空字符串）
-	SubSessionDepth     uint32                      // 会话派生深度（0=顶层会话，1=SubSession）
-	SubSessionState     string                      // 子会话运行态（顶层为空，子会话取 SubSessionState* 常量）
-	SpawnPurpose        string                      // 父会话派发该子会话时声明的任务目的摘要
-	Title               string                      // 会话展示标题
-	WorkspaceRoot       string                      // 规范化后的工作区根目录绝对路径
-	EffectiveCWD        string                      // 实际执行命令时的工作目录（可为工作树目录）
-	WorktreePath        string                      // 关联的 Git worktree 路径（未绑定时为空）
-	WorktreeBranch      string                      // 关联的 Git worktree 分支名（未绑定时为空）
-	HarnessKind         corev1.HarnessKind            // 该会话绑定的执行引擎类型
-	HarnessCapabilities *corev1.HarnessCapabilities   // 执行引擎声明的能力集合快照
-	ConfigOptions       []*corev1.SessionConfigOption // 会话运行时动态配置项快照（如 model、thought_level、mode）
-	ExternalSessionID   string                        // 外部执行引擎维护的会话 ID（用于恢复续接）
-	Instruction         InstructionSnapshot         // 创建会话时冻结的全局指令快照
-	ModelProvider       string                      // 会话默认或当前使用的模型提供商 ID
-	ModelID             string                      // 会话默认或当前使用的模型 ID
-	LatestSeq           uint64                      // 当前会话已持久化的最新事件序号（从 1 单调递增）
-	ActiveTurnID        string                      // 正在执行的回合 ID（空闲时为空）
-	TurnStatus          corev1.TurnStatus           // 当前回合状态枚举
-	UndoCount                uint32                      // 可回退检查点次数
-	Usage                    UsageTotals                 // 会话累计 Token 与费用消耗
-	Tags                     []*corev1.SessionTagBinding // 当前会话绑定的语义标签列表（含来源元数据）
-	LastReadSeq              uint64                      // 持久化已读事件位点
-	PendingContextDeltaCount uint32                      // 待随下一轮发言注入的未消费上下文变更数
-	Pinned                   bool                        // 是否置顶显示
-	CreatedUnixMs            int64                       // 会话创建时的 Unix 毫秒时间戳
-	UpdatedUnixMs            int64                       // 会话最近变更时的 Unix 毫秒时间戳
+	SessionID                string                        // 会话全局唯一标识符
+	ProjectID                string                        // 关联的虚拟项目 ID（存量单仓会话为空字符串）
+	ParentSessionID          string                        // 发起派生的顶层父会话 ID（顶层会话为空字符串）
+	ForkedFromSessionID      string                        // 原生分叉来源的源会话 ID（非分叉会话为空字符串）
+	SubSessionDepth          uint32                        // 会话派生深度（0=顶层会话，1=SubSession）
+	SubSessionState          string                        // 子会话运行态（顶层为空，子会话取 SubSessionState* 常量）
+	SpawnPurpose             string                        // 父会话派发该子会话时声明的任务目的摘要
+	Title                    string                        // 会话展示标题
+	WorkspaceRoot            string                        // 规范化后的工作区根目录绝对路径
+	EffectiveCWD             string                        // 实际执行命令时的工作目录（可为工作树目录）
+	WorktreePath             string                        // 关联的 Git worktree 路径（未绑定时为空）
+	WorktreeBranch           string                        // 关联的 Git worktree 分支名（未绑定时为空）
+	HarnessKind              corev1.HarnessKind            // 该会话绑定的执行引擎类型
+	HarnessCapabilities      *corev1.HarnessCapabilities   // 执行引擎声明的能力集合快照
+	ConfigOptions            []*corev1.SessionConfigOption // 会话运行时动态配置项快照（如 model、thought_level、mode）
+	ExternalSessionID        string                        // 外部执行引擎维护的会话 ID（用于恢复续接）
+	Instruction              InstructionSnapshot           // 创建会话时冻结的全局指令快照
+	ModelProvider            string                        // 会话默认或当前使用的模型提供商 ID
+	ModelID                  string                        // 会话默认或当前使用的模型 ID
+	LatestSeq                uint64                        // 当前会话已持久化的最新事件序号（从 1 单调递增）
+	ActiveTurnID             string                        // 正在执行的回合 ID（空闲时为空）
+	TurnStatus               corev1.TurnStatus             // 当前回合状态枚举
+	UndoCount                uint32                        // 可回退检查点次数
+	Usage                    UsageTotals                   // 会话累计 Token 与费用消耗
+	Tags                     []*corev1.SessionTagBinding   // 当前会话绑定的语义标签列表（含来源元数据）
+	LastReadSeq              uint64                        // 持久化已读事件位点
+	PendingContextDeltaCount uint32                        // 待随下一轮发言注入的未消费上下文变更数
+	Pinned                   bool                          // 是否置顶显示
+	UserRenamed              bool                          // 标识用户是否已手工重命名会话标题；为 true 时禁止自动标题与代理建议标题覆写
+	CreatedUnixMs            int64                         // 会话创建时的 Unix 毫秒时间戳
+	UpdatedUnixMs            int64                         // 会话最近变更时的 Unix 毫秒时间戳
 }
 
 // ToSummary 将 SessionRecord 投影为线协议摘要 *corev1.SessionSummary。
@@ -209,28 +210,32 @@ func (m *StoredMessage) ToProto() *corev1.StoredMessage {
 
 // ApprovalRecord 追踪 SQLite 中持久化的一条人机协同（HITL）工具调用审批生命周期记录。
 type ApprovalRecord struct {
-	ApprovalID         string                      // 审批请求全局唯一标识符
-	SessionID          string                      // 所属会话 ID
-	OriginSessionID    string                      // 发起该审批的子会话 ID（顶层自身发起时为空）
-	SyncProjectIDs     []string                    // 越界审批通过后同步开启挂载的虚拟项目 ID 列表
-	ExpandsParentScope bool                        // 标识该审批通过后是否同步扩展父会话挂载范围
-	TurnID             string                      // 发起审批的回合 ID
-	ToolCallID         string                      // 对应的工具调用 ID
-	ToolName           string                      // 待审批的工具名称
-	InputJSON          string                      // 原始工具调用参数 JSON 字符串
+	ApprovalID             string                      // 审批请求全局唯一标识符
+	SessionID              string                      // 所属会话 ID
+	OriginSessionID        string                      // 发起该审批的子会话 ID（顶层自身发起时为空）
+	SyncProjectIDs         []string                    // 越界审批通过后同步开启挂载的虚拟项目 ID 列表
+	ExpandsParentScope     bool                        // 标识该审批通过后是否同步扩展父会话挂载范围
+	TurnID                 string                      // 发起审批的回合 ID
+	ToolCallID             string                      // 对应的工具调用 ID
+	ToolName               string                      // 待审批的工具名称
+	InputJSON              string                      // 原始工具调用参数 JSON 字符串
 	Reason                 string                      // 触发审批的原因描述
 	SupportsRewrite        bool                        // 标识该工具审批是否支持在批准时改写输入参数
 	InteractionKind        string                      // 非二元交互形态（""/"approval" | "confirm" | "select" | "input" | "editor"）
 	InteractionOptions     []string                    // select 单选列表提供给用户的候选项列表
 	InteractionPlaceholder string                      // input/editor 单行或多行输入的占位提示文本
 	InteractionPrefill     string                      // input/editor 默认预填文本
+	SubagentID             string                      // 发起该审批的外部子代理 ID（空表示顶层父会话）
+	SubagentTitle          string                      // 外部子代理展示标题（供审批卡片显式归属）
+	ElicitationID          string                      // ACP Elicitation 征询标识
+	ElicitationURL         string                      // ACP URL Mode Elicitation 外部跳转链接
 	Status                 string                      // 审批生命周期状态，取值为 "pending" 或 "resolved"
-	Decision           corev1.ApprovalDecisionKind // 裁决结果枚举（允许、拒绝等）
-	UpdatedInputJSON   string                      // 批准且改写后生效的新工具参数 JSON
-	DecisionReason     string                      // 审批人填写的裁决备注原因
-	ResolvedByClientID string                      // 率先完成裁决的客户端 ID
-	CreatedUnixMs      int64                       // 审批请求创建时的 Unix 毫秒时间戳
-	ResolvedUnixMs     int64                       // 审批完成裁决时的 Unix 毫秒时间戳（未裁决时为 0）
+	Decision               corev1.ApprovalDecisionKind // 裁决结果枚举（允许、拒绝等）
+	UpdatedInputJSON       string                      // 批准且改写后生效的新工具参数 JSON
+	DecisionReason         string                      // 审批人填写的裁决备注原因
+	ResolvedByClientID     string                      // 率先完成裁决的客户端 ID
+	CreatedUnixMs          int64                       // 审批请求创建时的 Unix 毫秒时间戳
+	ResolvedUnixMs         int64                       // 审批完成裁决时的 Unix 毫秒时间戳（未裁决时为 0）
 }
 
 // ToPendingProto 将 ApprovalRecord 转换为线协议待处理审批结构 *corev1.PendingApproval。
@@ -256,6 +261,10 @@ func (a *ApprovalRecord) ToPendingProto() *corev1.PendingApproval {
 		Options:            append([]string(nil), a.InteractionOptions...),
 		Placeholder:        a.InteractionPlaceholder,
 		Prefill:            a.InteractionPrefill,
+		SubagentId:         a.SubagentID,
+		SubagentTitle:      a.SubagentTitle,
+		ElicitationId:      a.ElicitationID,
+		ElicitationUrl:     a.ElicitationURL,
 	}
 }
 
@@ -296,13 +305,15 @@ type CommitTurnParams struct {
 
 // SessionSnapshotData 聚合在单次只读事务中从持久化存储读取的一致会话状态快照。
 type SessionSnapshotData struct {
-	Session          *SessionRecord    // 会话元数据主体
-	LatestSeq        uint64            // 读取时刻的会话最新事件序号
-	Messages         []*StoredMessage  // 按序号升序排列的近期会话结构化消息窗口
-	PendingApprovals []*ApprovalRecord // 仍处于 pending 状态的待裁决审批列表
-	RecentEvents     []*StoredEvent    // 按序号升序排列的最近事件窗口切片
-	HasMoreMessages  bool              // 是否存在比当前快照窗口更早的持久化历史消息
-	OldestMessageSeq uint64            // 当前窗口最早一条消息的事件序号（用于游标向前分页）
+	Session           *SessionRecord                     // 会话元数据主体
+	LatestSeq         uint64                             // 读取时刻的会话最新事件序号
+	Messages          []*StoredMessage                   // 按序号升序排列的近期会话结构化消息窗口
+	PendingApprovals  []*ApprovalRecord                  // 仍处于 pending 状态的待裁决审批列表
+	RecentEvents      []*StoredEvent                     // 按序号升序排列的最近事件窗口切片
+	HasMoreMessages   bool                               // 是否存在比当前快照窗口更早的持久化历史消息
+	OldestMessageSeq  uint64                             // 当前窗口最早一条消息的事件序号（用于游标向前分页）
+	ExternalSubagents []*corev1.ExternalSubagentSnapshot // 从持久化事件流水水合的外部子代理快照列表
+	AvailableCommands []*corev1.SlashCommandInfo         // 最近一次引擎上报的可用斜杠命令列表
 }
 
 // SessionMessagesPage 表示按游标向前分页加载的历史结构化消息切片。
@@ -359,6 +370,10 @@ type Store interface {
 
 	// GetSnapshotDataWindow 在单次只读事务内按显式消息窗口上限与近期事件上限读取一致快照。
 	GetSnapshotDataWindow(ctx context.Context, sessionID string, recentMessageLimit, recentEventLimit uint32) (*SessionSnapshotData, error)
+
+	// LoadSessionRuntimeSnapshots 从指定会话的事件流水中只读水合外部子代理快照与最新可用斜杠命令列表；
+	// 当 hasActiveTurn 为 false 时，将残留的 running 或 requires_action 状态自动收敛为 unknown。
+	LoadSessionRuntimeSnapshots(ctx context.Context, sessionID string, hasActiveTurn bool) ([]*corev1.ExternalSubagentSnapshot, []*corev1.SlashCommandInfo, error)
 
 	// ListSessionMessages 按游标向前分页读取指定会话的历史消息（beforeSeq 为 0 时从最新开始，>0 时返回 seq < beforeSeq 的记录）。
 	ListSessionMessages(ctx context.Context, sessionID string, beforeSeq uint64, limit uint32) (*SessionMessagesPage, error)

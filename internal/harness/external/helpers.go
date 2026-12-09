@@ -242,6 +242,7 @@ type activeTurnState struct {
 	cancelCh               chan struct{}      // 向等待审批协程广播回合已取消的关闭通道
 	interrupted            bool               // 标记该回合是否已收到中断或关闭取消请求
 	sawContextWindowUpdate bool               // 标记本回合是否已收到引擎实时上下文水位更新（如 ACP UsageUpdate）
+	sawCompactionUpdate    bool               // 标记本回合是否已收到结构化 compaction_update（避免旧 Notice 关键词二次触发）
 	turnEmittedStepUsage   bool               // 标记本回合是否已逐单步上报过用量与上下文水位，防止轮末 result 重复累加或覆盖
 	toolCallCount          int                // 本回合经历的工具调用次数，用于识别多步循环累计用量
 	settledOnce            sync.Once          // 保证单个回合仅发出一份终态结算事件

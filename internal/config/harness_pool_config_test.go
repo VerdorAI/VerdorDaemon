@@ -32,11 +32,12 @@ func TestHarnessPoolConfigDefaultsAndValidation(t *testing.T) {
 		resolved.IdleBucketTTL != 300*time.Second ||
 		resolved.MaxLiveHarnessProcesses != 8 ||
 		!resolved.ACPMultiplexingEnabled ||
-		resolved.MaxSessionsPerACPProcess != 8 {
+		resolved.MaxSessionsPerACPProcess != 8 ||
+		resolved.EnableACPElicitation {
 		t.Fatalf("unexpected default resolved harness pool config: %+v", resolved)
 	}
 
-	// 2. 显式配置 0 / -1 禁用自动回收与软上限，以及布尔关闭开关。
+	// 2. 显式配置 0 / -1 禁用自动回收与软上限，以及布尔关闭/开启开关。
 	rawCustom := `{
   "harness_pool": {
     "lazy_wakeup_on_watch": false,
@@ -45,7 +46,8 @@ func TestHarnessPoolConfigDefaultsAndValidation(t *testing.T) {
     "idle_bucket_ttl_seconds": 120,
     "max_live_harness_processes": 0,
     "acp_multiplexing_enabled": false,
-    "max_sessions_per_acp_process": 4
+    "max_sessions_per_acp_process": 4,
+    "enable_acp_elicitation": true
   }
 }`
 	if err := os.WriteFile(mgr.Paths().SettingsFile, []byte(rawCustom), 0o600); err != nil {
@@ -62,8 +64,24 @@ func TestHarnessPoolConfigDefaultsAndValidation(t *testing.T) {
 		resolved.IdleBucketTTL != 120*time.Second ||
 		resolved.MaxLiveHarnessProcesses != 0 ||
 		resolved.ACPMultiplexingEnabled ||
-		resolved.MaxSessionsPerACPProcess != 4 {
+		resolved.MaxSessionsPerACPProcess != 4 ||
+		!resolved.EnableACPElicitation {
 		t.Fatalf("unexpected custom resolved harness pool config: %+v", resolved)
+	}
+
+	// 显式关闭 enable_acp_elicitation=false 时保持 false。
+	if err := os.WriteFile(mgr.Paths().SettingsFile, []byte(`{"harness_pool":{"enable_acp_elicitation":false}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = mgr.Settings(ctx)
+	if err != nil {
+		t.Fatalf("read explicit false enable_acp_elicitation failed: %v", err)
+	}
+	if settings.HarnessPool == nil || settings.HarnessPool.EnableACPElicitation == nil || *settings.HarnessPool.EnableACPElicitation {
+		t.Fatalf("expected non-nil pointer false for enable_acp_elicitation, got %+v", settings.HarnessPool)
+	}
+	if ResolveHarnessPoolConfig(settings.HarnessPool).EnableACPElicitation {
+		t.Fatal("expected resolved EnableACPElicitation=false")
 	}
 
 	// 3. 拒绝 camelCase 键名与异常负值/超限值。
@@ -78,6 +96,10 @@ func TestHarnessPoolConfigDefaultsAndValidation(t *testing.T) {
 		{
 			name: "camelCase inner key",
 			raw:  `{"harness_pool":{"idleHarnessTtlSeconds":60}}`,
+		},
+		{
+			name: "camelCase enable_acp_elicitation",
+			raw:  `{"harness_pool":{"enableAcpElicitation":true}}`,
 		},
 		{
 			name: "invalid negative ttl below -1",

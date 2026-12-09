@@ -137,11 +137,11 @@ type resolvedWorkspaceContext struct {
 	projDetails   *contracts.ProjectDetails
 	ownedProjID   string // 本次新建的临时项目或子会话项目 ID，失败/取消时须回滚清理
 	wsRoot        string
-	effectiveCWD   string
-	wtPath         string
-	wtBranch       string
-	reposSummary   string
-	sandboxPaths   []string
+	effectiveCWD  string
+	wtPath        string
+	wtBranch      string
+	reposSummary  string
+	sandboxPaths  []string
 }
 
 func (p *DaemonCorePool) createSessionWithObserver(
@@ -736,13 +736,15 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	}
 
 	return &corev1.GetSessionSnapshotResponse{
-		Session:          p.buildSessionSummary(ctx, snap.Session, projDetails),
-		LatestSeq:        snap.LatestSeq,
-		Messages:         msgs,
-		PendingApprovals: approvals,
-		RecentEvents:     recent,
-		HasMoreMessages:  snap.HasMoreMessages,
-		OldestMessageSeq: snap.OldestMessageSeq,
+		Session:           p.buildSessionSummary(ctx, snap.Session, projDetails),
+		LatestSeq:         snap.LatestSeq,
+		Messages:          msgs,
+		PendingApprovals:  approvals,
+		RecentEvents:      recent,
+		HasMoreMessages:   snap.HasMoreMessages,
+		OldestMessageSeq:  snap.OldestMessageSeq,
+		ExternalSubagents: snap.ExternalSubagents,
+		AvailableCommands: snap.AvailableCommands,
 	}, nil
 }
 
@@ -965,6 +967,12 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		projectionDir = actor.currentProjectionDir()
 		parentID = actor.ParentSessionID()
 		title = actor.Title()
+		// 仅当底层连接仍存活时先以 3s 短超时尽力清理上游远端会话，再 Close 释放本地连接；休眠态绝不反向唤醒进程。
+		if actor.HasLiveHarness() {
+			delCtx, delCancel := context.WithTimeout(ctx, 3*time.Second)
+			_ = actor.DeleteRemoteSession(delCtx)
+			delCancel()
+		}
 		_ = actor.Close(ctx)
 	}
 	if rec != nil {
@@ -2234,8 +2242,8 @@ func (p *DaemonCorePool) isWorktreeOwnedOrUsedByParent(ctx context.Context, pare
 }
 
 // canSafelyRemoveSessionWorktree 在物理移除 Worktree 目录前执行双重安全核验：
-//   1. 子会话严禁删除非自身专属 verdor/sub-* 或与父会话/父项目共享的 Worktree；
-//   2. 只要存在任意其他未删除会话或活跃挂载引用同一规范化物理路径，绝不删除物理目录。
+//  1. 子会话严禁删除非自身专属 verdor/sub-* 或与父会话/父项目共享的 Worktree；
+//  2. 只要存在任意其他未删除会话或活跃挂载引用同一规范化物理路径，绝不删除物理目录。
 func (p *DaemonCorePool) canSafelyRemoveSessionWorktree(ctx context.Context, sessionID string, rec *contracts.SessionRecord) bool {
 	if rec == nil || strings.TrimSpace(rec.WorktreePath) == "" {
 		return false

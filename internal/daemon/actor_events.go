@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,6 +16,33 @@ import (
 // ==============================
 // 私有 Harness 事件状态机与帧映射
 // ==============================
+
+func daemonToolCallSlotKey(subagentID, toolCallID string) string {
+	if subagentID == "" {
+		return toolCallID
+	}
+	return subagentID + "\x00" + toolCallID
+}
+
+func clearSubagentToolCallSlots(active map[string]struct{}, subagentID string) bool {
+	if len(active) == 0 || subagentID == "" {
+		return false
+	}
+	prefix := subagentID + "\x00"
+	removed := false
+	for k := range active {
+		if strings.HasPrefix(k, prefix) {
+			delete(active, k)
+			removed = true
+		}
+	}
+	return removed
+}
+
+func isDefaultPlaceholderTitle(title string) bool {
+	trimmed := strings.TrimSpace(title)
+	return trimmed == "" || trimmed == "New Chat" || trimmed == "新对话"
+}
 
 func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	if ev.Kind == contracts.CanonicalEventSessionDetached {
@@ -38,30 +66,36 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 
 	switch ev.Kind {
 	case contracts.CanonicalEventTextDelta:
-		a.acc.text.WriteString(ev.TextDelta)
+		if ev.SubagentID == "" {
+			a.acc.text.WriteString(ev.TextDelta)
+		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
 			TurnId:          turnID,
 			Event: &corev1.SessionServerFrame_TextDelta{
 				TextDelta: &corev1.TextDeltaEvent{
-					ItemId: ev.ItemID,
-					Delta:  ev.TextDelta,
+					ItemId:     ev.ItemID,
+					Delta:      ev.TextDelta,
+					SubagentId: ev.SubagentID,
 				},
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "text_delta", frame, nil, nil)
 
 	case contracts.CanonicalEventThinkingDelta:
-		a.acc.thinking.WriteString(ev.ThinkingDelta)
+		if ev.SubagentID == "" {
+			a.acc.thinking.WriteString(ev.ThinkingDelta)
+		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
 			TurnId:          turnID,
 			Event: &corev1.SessionServerFrame_ThinkingDelta{
 				ThinkingDelta: &corev1.ThinkingDeltaEvent{
-					ItemId: ev.ItemID,
-					Delta:  ev.ThinkingDelta,
+					ItemId:     ev.ItemID,
+					Delta:      ev.ThinkingDelta,
+					SubagentId: ev.SubagentID,
 				},
 			},
 		}
@@ -69,39 +103,41 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 
 	case contracts.CanonicalEventToolCallStarted:
 		if ev.ToolCallID != "" {
-			a.activeToolCalls[ev.ToolCallID] = struct{}{}
+			a.activeToolCalls[daemonToolCallSlotKey(ev.SubagentID, ev.ToolCallID)] = struct{}{}
 		}
 		inputJSON := ev.InputJSON
 		if a.projects != nil && a.session.ProjectID != "" {
 			inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
 		}
-		a.acc.flushProse()
-		updatedExistingToolUse := false
-		if ev.ToolCallID != "" {
-			for i := len(a.acc.blocks) - 1; i >= 0; i-- {
-				tu := a.acc.blocks[i].GetToolUse()
-				if tu != nil && tu.ToolCallId == ev.ToolCallID {
-					if ev.ToolName != "" {
-						tu.ToolName = ev.ToolName
+		if ev.SubagentID == "" {
+			a.acc.flushProse()
+			updatedExistingToolUse := false
+			if ev.ToolCallID != "" {
+				for i := len(a.acc.blocks) - 1; i >= 0; i-- {
+					tu := a.acc.blocks[i].GetToolUse()
+					if tu != nil && tu.ToolCallId == ev.ToolCallID {
+						if ev.ToolName != "" {
+							tu.ToolName = ev.ToolName
+						}
+						if trimmed := strings.TrimSpace(inputJSON); trimmed != "" && trimmed != "{}" {
+							tu.InputJson = inputJSON
+						}
+						updatedExistingToolUse = true
+						break
 					}
-					if trimmed := strings.TrimSpace(inputJSON); trimmed != "" && trimmed != "{}" {
-						tu.InputJson = inputJSON
-					}
-					updatedExistingToolUse = true
-					break
 				}
 			}
-		}
-		if !updatedExistingToolUse {
-			a.acc.blocks = append(a.acc.blocks, &corev1.ContentBlock{
-				Block: &corev1.ContentBlock_ToolUse{
-					ToolUse: &corev1.ToolUseContentBlock{
-						ToolCallId: ev.ToolCallID,
-						ToolName:   ev.ToolName,
-						InputJson:  inputJSON,
+			if !updatedExistingToolUse {
+				a.acc.blocks = append(a.acc.blocks, &corev1.ContentBlock{
+					Block: &corev1.ContentBlock_ToolUse{
+						ToolUse: &corev1.ToolUseContentBlock{
+							ToolCallId: ev.ToolCallID,
+							ToolName:   ev.ToolName,
+							InputJson:  inputJSON,
+						},
 					},
-				},
-			})
+				})
+			}
 		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -109,9 +145,13 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			TurnId:          turnID,
 			Event: &corev1.SessionServerFrame_ToolCallStarted{
 				ToolCallStarted: &corev1.ToolCallStartedEvent{
-					ToolCallId: ev.ToolCallID,
-					ToolName:   ev.ToolName,
-					InputJson:  inputJSON,
+					ToolCallId:       ev.ToolCallID,
+					ToolName:         ev.ToolName,
+					InputJson:        inputJSON,
+					SubagentId:       ev.SubagentID,
+					ParentToolCallId: ev.ParentToolCallID,
+					LinkedSubagentId: ev.LinkedSubagentID,
+					RecognitionTier:  ev.RecognitionTier,
 				},
 			},
 		}
@@ -132,6 +172,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					ToolName:    ev.ToolName,
 					OutputDelta: outputDelta,
 					IsStderr:    ev.IsStderr,
+					SubagentId:  ev.SubagentID,
 				},
 			},
 		}
@@ -142,34 +183,38 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		if a.projects != nil && a.session.ProjectID != "" {
 			output = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), output, nowMs)
 		}
-		a.acc.flushProse()
-		a.acc.blocks = append(a.acc.blocks, &corev1.ContentBlock{
-			Block: &corev1.ContentBlock_ToolResult{
-				ToolResult: &corev1.ToolResultContentBlock{
-					ToolCallId: ev.ToolCallID,
-					ToolName:   ev.ToolName,
-					Output:     output,
-					IsError:    ev.IsError,
+		if ev.SubagentID == "" {
+			a.acc.flushProse()
+			a.acc.blocks = append(a.acc.blocks, &corev1.ContentBlock{
+				Block: &corev1.ContentBlock_ToolResult{
+					ToolResult: &corev1.ToolResultContentBlock{
+						ToolCallId: ev.ToolCallID,
+						ToolName:   ev.ToolName,
+						Output:     output,
+						IsError:    ev.IsError,
+					},
 				},
-			},
-		})
+			})
+		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
 			TurnId:          turnID,
 			Event: &corev1.SessionServerFrame_ToolCallCompleted{
 				ToolCallCompleted: &corev1.ToolCallCompletedEvent{
-					ToolCallId: ev.ToolCallID,
-					ToolName:   ev.ToolName,
-					Output:     output,
-					IsError:    ev.IsError,
-					DurationMs: ev.DurationMs,
+					ToolCallId:       ev.ToolCallID,
+					ToolName:         ev.ToolName,
+					Output:           output,
+					IsError:          ev.IsError,
+					DurationMs:       ev.DurationMs,
+					SubagentId:       ev.SubagentID,
+					LinkedSubagentId: ev.LinkedSubagentID,
 				},
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "tool_call_completed", frame, nil, nil)
 		if ev.ToolCallID != "" {
-			delete(a.activeToolCalls, ev.ToolCallID)
+			delete(a.activeToolCalls, daemonToolCallSlotKey(ev.SubagentID, ev.ToolCallID))
 		}
 		// 黄金安全边界：当所有在途工具调用落盘完成后、准备发起下一次模型请求前，
 		// 优先执行权限模式切桶重启（天然携带最新挂载目录）；否则若有待同步的虚拟项目挂载变更，执行同桶无感重连并续跑。
@@ -219,6 +264,10 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			InteractionOptions:     append([]string(nil), ev.InteractionOptions...),
 			InteractionPlaceholder: ev.InteractionPlaceholder,
 			InteractionPrefill:     ev.InteractionPrefill,
+			SubagentID:             ev.SubagentID,
+			SubagentTitle:          ev.SubagentTitle,
+			ElicitationID:          ev.ElicitationID,
+			ElicitationURL:         ev.ElicitationURL,
 			Status:                 "pending",
 			CreatedUnixMs:          nowMs,
 		}
@@ -332,6 +381,12 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.turnUsageEmitted = false
 		a.activeToolCalls = make(map[string]struct{})
 		a.harnessApprovalIDs = make(map[string]struct{})
+		// 父回合结算后同步收敛内存态孤儿 running/requires_action 子代理为 unknown，与冷 SQLite 水合保持严格一致。
+		for _, snap := range a.externalSubagents {
+			if snap != nil && (snap.State == "running" || snap.State == "requires_action") {
+				snap.State = "unknown"
+			}
+		}
 
 		if a.noticeBus != nil {
 			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
@@ -402,11 +457,240 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		_, _ = a.persistAndFanout(ctx, "queue_updated", frame, nil, nil)
+
+	case contracts.CanonicalEventSubagentUpdated:
+		subID := strings.TrimSpace(ev.SubagentID)
+		if subID == "" {
+			return
+		}
+		subCWD := ev.SubagentCWD
+		if subCWD != "" && a.projects != nil && a.session.ProjectID != "" {
+			projDir := a.currentProjectionDir()
+			if projDir != "" && filepath.Clean(subCWD) == filepath.Clean(projDir) {
+				subCWD = ""
+			} else {
+				subCWD = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, projDir, subCWD, nowMs)
+			}
+		}
+		snap := &corev1.ExternalSubagentSnapshot{
+			SubagentId:       subID,
+			ParentSubagentId: ev.ParentSubagentID,
+			ParentToolCallId: ev.ParentToolCallID,
+			RecognitionTier:  ev.RecognitionTier,
+			Title:            ev.SubagentTitle,
+			Description:      ev.SubagentDescription,
+			State:            ev.SubagentState,
+			CanCancel:        ev.SubagentCanCancel,
+			Cwd:              subCWD,
+			UpdatedUnixMs:    nowMs,
+		}
+		a.externalSubagents[subID] = proto.Clone(snap).(*corev1.ExternalSubagentSnapshot)
+		frame := &corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			TimestampUnixMs: nowMs,
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_SubagentUpdated{
+				SubagentUpdated: &corev1.SubagentUpdatedEvent{
+					Subagent: snap,
+				},
+			},
+		}
+		_, _ = a.persistAndFanout(ctx, "subagent_updated", frame, nil, nil)
+		// 仅当子代理明确进入 idle 终态时清理其残留工具槽位（state == null 或 unknown 不代表工具已停止，严禁提前触发热切）。
+		if ev.SubagentState == "idle" {
+			if clearSubagentToolCallSlots(a.activeToolCalls, subID) && len(a.activeToolCalls) == 0 {
+				if a.pendingModeSwitch != nil {
+					_ = a.executeMidTurnModeCutover(ctx)
+				} else if a.pendingWorkspaceSync != nil {
+					_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
+				}
+			}
+		}
+
+	case contracts.CanonicalEventSubagentMessage:
+		content := ev.TextDelta
+		if content != "" && a.projects != nil && a.session.ProjectID != "" {
+			content = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), content, nowMs)
+		}
+		frame := &corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			TimestampUnixMs: nowMs,
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_SubagentMessage{
+				SubagentMessage: &corev1.SubagentMessageEvent{
+					MessageId:           ev.ItemID,
+					SenderSubagentId:    ev.SenderSubagentID,
+					RecipientSubagentId: ev.RecipientSubagentID,
+					Content:             content,
+					IsChunk:             ev.IsMessageChunk,
+				},
+			},
+		}
+		_, _ = a.persistAndFanout(ctx, "subagent_message", frame, nil, nil)
+
+	case contracts.CanonicalEventCompactionUpdated:
+		summary := ev.CompactionSummary
+		if summary != "" && a.projects != nil && a.session.ProjectID != "" {
+			summary = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), summary, nowMs)
+		}
+		frame := &corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			TimestampUnixMs: nowMs,
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_CompactionUpdated{
+				CompactionUpdated: &corev1.CompactionUpdatedEvent{
+					CompactionId: ev.CompactionID,
+					Status:       ev.CompactionStatus,
+					Summary:      summary,
+					ErrorMessage: ev.ErrorMessage,
+				},
+			},
+		}
+		_, _ = a.persistAndFanout(ctx, "compaction_updated", frame, nil, nil)
+
+	case contracts.CanonicalEventAvailableCommandsUpdated:
+		cloned := cloneSlashCommands(ev.AvailableCommands)
+		a.cachedCommands.Store(&cloned)
+		frame := &corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			TimestampUnixMs: nowMs,
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_AvailableCommandsUpdated{
+				AvailableCommandsUpdated: &corev1.AvailableCommandsUpdatedEvent{
+					Commands: cloneSlashCommands(ev.AvailableCommands),
+				},
+			},
+		}
+		_, _ = a.persistAndFanout(ctx, "available_commands_updated", frame, nil, nil)
+
+	case contracts.CanonicalEventSessionInfoUpdated:
+		newTitle := strings.TrimSpace(ev.SessionTitle)
+		if newTitle == "" || a.IsUserRenamed() || !isDefaultPlaceholderTitle(a.Title()) {
+			return
+		}
+		if a.store != nil {
+			// 二次读库确认未被并发用户手工改名覆盖。
+			if latest, gErr := a.store.GetSession(ctx, a.sessionID); gErr == nil && latest != nil {
+				if latest.UserRenamed || !isDefaultPlaceholderTitle(latest.Title) {
+					a.session.Title = latest.Title
+					a.session.UserRenamed = latest.UserRenamed
+					if latest.UserRenamed {
+						a.MarkUserTitleUpdated(latest.Title)
+					} else {
+						a.UpdateTitleMirror(latest.Title)
+					}
+					return
+				}
+			}
+			if err := a.store.UpdateSessionBasicMetadata(ctx, a.sessionID, contracts.SessionBasicMetadataUpdate{
+				Title: &newTitle,
+			}); err != nil {
+				return
+			}
+		}
+		a.session.Title = newTitle
+		a.UpdateTitleMirror(newTitle)
+		if a.noticeBus != nil {
+			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+				SessionId:  a.sessionID,
+				Action:     "updated",
+				Title:      newTitle,
+				TurnStatus: a.session.TurnStatus,
+				LatestSeq:  a.session.LatestSeq,
+			})
+		}
+
+	case contracts.CanonicalEventApprovalCanceled:
+		approvalID := strings.TrimSpace(ev.ApprovalID)
+		if approvalID == "" {
+			return
+		}
+		delete(a.harnessApprovalIDs, approvalID)
+		decKind := corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_DENY
+		if ev.AutoAllowed {
+			decKind = corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW
+		}
+		reason := strings.TrimSpace(ev.ApprovalReason)
+		if reason == "" {
+			reason = "approval_canceled"
+		}
+		resolvedBy := "acp_agent"
+		toolCallID := ev.ToolCallID
+		if a.approvals != nil {
+			rec, alreadyResolved, err := a.approvals.Resolve(ctx, a.sessionID, approvalID, contracts.ApprovalDecision{
+				Kind:   decKind,
+				Reason: reason,
+			}, resolvedBy)
+			if err != nil {
+				// 取消事件先于 ApprovalRequested 到达：暂存标记供迟到的 ApprovalRequested 直接丢弃，杜绝永久 pending 僵尸卡。
+				if a.earlyCanceledApprovals == nil {
+					a.earlyCanceledApprovals = make(map[string]earlyApprovalCancel)
+				}
+				a.earlyCanceledApprovals[approvalID] = earlyApprovalCancel{
+					autoAllowed: ev.AutoAllowed,
+					reason:      reason,
+					toolCallID:  toolCallID,
+				}
+				return
+			}
+			if alreadyResolved {
+				return
+			}
+			if rec != nil && rec.ToolCallID != "" {
+				toolCallID = rec.ToolCallID
+			}
+		}
+		frame := &corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			TimestampUnixMs: nowMs,
+			TurnId:          turnID,
+			Event: &corev1.SessionServerFrame_ApprovalResolved{
+				ApprovalResolved: &corev1.ApprovalResolvedEvent{
+					ApprovalId:         approvalID,
+					ToolCallId:         toolCallID,
+					Decision:           decKind,
+					Reason:             reason,
+					ResolvedByClientId: resolvedBy,
+				},
+			},
+		}
+		_, _ = a.persistAndFanout(ctx, "approval_resolved", frame, nil, nil)
+		// 若本会话为内置 SubSession，同步向父 Watch 推送消卡镜像帧并恢复子会话状态（incidents/0011）。
+		if a.parentSessionID != "" && a.onSubSessionApprovalResolved != nil {
+			a.onSubSessionApprovalResolved(a.parentSessionID, &corev1.SessionServerFrame{
+				SessionId:       a.parentSessionID,
+				Seq:             0,
+				TimestampUnixMs: nowMs,
+				TurnId:          turnID,
+				Event: &corev1.SessionServerFrame_ApprovalResolved{
+					ApprovalResolved: &corev1.ApprovalResolvedEvent{
+						ApprovalId:         approvalID,
+						ToolCallId:         toolCallID,
+						Decision:           decKind,
+						Reason:             reason,
+						ResolvedByClientId: resolvedBy,
+					},
+				},
+			})
+		}
+		if a.noticeBus != nil {
+			a.noticeBus.PublishApprovalResolved(&corev1.ApprovalResolvedNotice{
+				SessionId:          a.sessionID,
+				ApprovalId:         approvalID,
+				Decision:           decKind,
+				ResolvedByClientId: resolvedBy,
+			})
+		}
 	}
 }
 
 func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contracts.ApprovalRecord) error {
 	if rec == nil {
+		return nil
+	}
+	if _, earlyCanceled := a.earlyCanceledApprovals[rec.ApprovalID]; earlyCanceled {
+		delete(a.earlyCanceledApprovals, rec.ApprovalID)
+		delete(a.harnessApprovalIDs, rec.ApprovalID)
 		return nil
 	}
 	if rec.SessionID == "" {
@@ -476,6 +760,9 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 			OriginSessionId:    originID,
 			ParentSessionId:    a.parentSessionID,
 			ExpandsParentScope: rec.ExpandsParentScope,
+			SubagentId:         rec.SubagentID,
+			SubagentTitle:      rec.SubagentTitle,
+			InteractionKind:    rec.InteractionKind,
 		})
 	}
 	if a.parentSessionID != "" && a.SubSessionState() != contracts.SubSessionStateWaitingApproval {

@@ -263,6 +263,8 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		TurnStatus:          a.session.TurnStatus,
 		PendingApprovals:    pending,
 		ConfigOptions:       contracts.CloneSessionConfigOptions(a.session.ConfigOptions),
+		ExternalSubagents:   a.snapshotExternalSubagents(),
+		AvailableCommands:   a.snapshotAvailableCommands(),
 	}
 	return attachResult{
 		sub:      sub,

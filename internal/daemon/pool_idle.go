@@ -334,7 +334,8 @@ func commandRequiresHarnessWakeup(req *corev1.SendSessionCommandRequest) bool {
 		*corev1.SendSessionCommandRequest_ClearQueue:
 		return true
 	case *corev1.SendSessionCommandRequest_Interrupt,
-		*corev1.SendSessionCommandRequest_ResolveApproval:
+		*corev1.SendSessionCommandRequest_ResolveApproval,
+		*corev1.SendSessionCommandRequest_CancelSubagent:
 		return false
 	case *corev1.SendSessionCommandRequest_SlashCommand:
 		if cmd.SlashCommand == nil {

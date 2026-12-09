@@ -53,6 +53,8 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"thinkingLevel":                 {},
 	"allowRemoteUpdate":             {},
 	"updateChannel":                 {},
+	"enableAcpElicitation":          {},
+	"enableACPElicitation":          {},
 }
 
 func isForbiddenCamelKey(key string) bool {

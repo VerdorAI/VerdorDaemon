@@ -59,6 +59,9 @@ message ApprovalPendingNotice {
   string origin_session_id = 6;
   string parent_session_id = 7;
   bool expands_parent_scope = 8;
+  string subagent_id = 9;
+  string subagent_title = 10;
+  string interaction_kind = 11;
 }
 
 message ApprovalResolvedNotice {

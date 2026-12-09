@@ -27,16 +27,72 @@ type acpClientHandler struct {
 	sess *acpSession // 关联的父 ACP 会话实例
 }
 
-func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
-	return handleACPSessionUpdate(h.sess, params)
+func (h *acpClientHandler) resolveRoute(sid acp.SessionId) (*acpSession, *acpSubagentBinding, bool) {
+	if h == nil || h.sess == nil {
+		return nil, nil, false
+	}
+	if strings.TrimSpace(string(sid)) == "" {
+		return h.sess, nil, true
+	}
+	extID := h.sess.ExternalSessionID()
+	if extID == "" || string(sid) == extID {
+		return h.sess, nil, true
+	}
+	if sub := h.sess.lookupLocalSubagent(sid); sub != nil {
+		return h.sess, sub, true
+	}
+	return nil, nil, false
 }
 
-func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) error {
+func (h *acpClientHandler) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
+	sess, sub, ok := h.resolveRoute(params.SessionId)
+	if !ok {
+		return nil
+	}
+	return handleACPSessionUpdate(sess, sub, params)
+}
+
+func (s *acpSession) ensureMetaSubagentAnnounced(virtualID, parentTCID, title string, nowMs int64) {
+	if virtualID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.nativeSubagentsActive {
+		s.mu.Unlock()
+		return
+	}
+	if s.metaSubagents == nil {
+		s.metaSubagents = make(map[string]struct{})
+	}
+	if _, exists := s.metaSubagents[virtualID]; exists {
+		s.mu.Unlock()
+		return
+	}
+	s.metaSubagents[virtualID] = struct{}{}
+	s.mu.Unlock()
+
+	s.emit(contracts.CanonicalEvent{
+		Kind:              contracts.CanonicalEventSubagentUpdated,
+		SubagentID:        virtualID,
+		ParentToolCallID:  parentTCID,
+		RecognitionTier:   "meta_transcript",
+		SubagentTitle:     title,
+		SubagentState:     "running",
+		SubagentCanCancel: false,
+		TimestampUnixMs:   nowMs,
+	})
+}
+
+func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params acp.SessionNotification) error {
 	if sess == nil {
 		return nil
 	}
 	u := params.Update
 	nowMs := time.Now().UnixMilli()
+	routedSubID := ""
+	if sub != nil {
+		routedSubID = string(sub.ChildSessionID)
+	}
 
 	switch {
 	case u.AgentMessageChunk != nil:
@@ -45,11 +101,36 @@ func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) er
 			if u.AgentMessageChunk.MessageId != nil {
 				itemID = string(*u.AgentMessageChunk.MessageId)
 			}
+			effectiveSubID := routedSubID
+			parentTCID := ""
+			if effectiveSubID == "" {
+				cc := extractClaudeCodeMeta(params.Meta, u.AgentMessageChunk.Meta)
+				if cc.ParentToolUseID != "" {
+					sess.mu.Lock()
+					nativeActive := sess.nativeSubagentsActive
+					mappedL1 := sess.toolCallToL1Child[toolCallSlotKey("", cc.ParentToolUseID)]
+					sess.mu.Unlock()
+					if mappedL1 != "" {
+						effectiveSubID = mappedL1
+						parentTCID = cc.ParentToolUseID
+					} else if nativeActive {
+						// L1 原生子代理已激活且未建立映射时，抑制 L2 parentToolUseId 兼容冗余块，
+						// 既不产生 meta:* 实体，也不污染父消息正文。
+						return nil
+					} else {
+						effectiveSubID = "meta:" + cc.ParentToolUseID
+						parentTCID = cc.ParentToolUseID
+						sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", nowMs)
+					}
+				}
+			}
 			sess.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventTextDelta,
-				ItemID:          itemID,
-				TextDelta:       text,
-				TimestampUnixMs: nowMs,
+				Kind:             contracts.CanonicalEventTextDelta,
+				ItemID:           itemID,
+				TextDelta:        text,
+				SubagentID:       effectiveSubID,
+				ParentToolCallID: parentTCID,
+				TimestampUnixMs:  nowMs,
 			})
 		}
 
@@ -59,11 +140,36 @@ func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) er
 			if u.AgentThoughtChunk.MessageId != nil {
 				itemID = string(*u.AgentThoughtChunk.MessageId)
 			}
+			effectiveSubID := routedSubID
+			parentTCID := ""
+			if effectiveSubID == "" {
+				cc := extractClaudeCodeMeta(params.Meta, u.AgentThoughtChunk.Meta)
+				if cc.ParentToolUseID != "" {
+					sess.mu.Lock()
+					nativeActive := sess.nativeSubagentsActive
+					mappedL1 := sess.toolCallToL1Child[toolCallSlotKey("", cc.ParentToolUseID)]
+					sess.mu.Unlock()
+					if mappedL1 != "" {
+						effectiveSubID = mappedL1
+						parentTCID = cc.ParentToolUseID
+					} else if nativeActive {
+						// L1 原生子代理已激活且未建立映射时，抑制 L2 parentToolUseId 兼容冗余块，
+						// 既不产生 meta:* 实体，也不污染父消息正文。
+						return nil
+					} else {
+						effectiveSubID = "meta:" + cc.ParentToolUseID
+						parentTCID = cc.ParentToolUseID
+						sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", nowMs)
+					}
+				}
+			}
 			sess.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventThinkingDelta,
-				ItemID:          itemID,
-				ThinkingDelta:   text,
-				TimestampUnixMs: nowMs,
+				Kind:             contracts.CanonicalEventThinkingDelta,
+				ItemID:           itemID,
+				ThinkingDelta:    text,
+				SubagentID:       effectiveSubID,
+				ParentToolCallID: parentTCID,
+				TimestampUnixMs:  nowMs,
 			})
 		}
 
@@ -78,38 +184,109 @@ func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) er
 			toolName = string(tc.Kind)
 		}
 		inputJSON := buildACPToolInputJSON(tc.RawInput, tc.Locations)
+		linkedSubID := extractLinkedSubagentID(tc.Content)
+		cc := extractClaudeCodeMeta(params.Meta, tc.Meta)
+
+		effectiveSubID := routedSubID
+		parentTCID := ""
+		recTier := ""
+		isMetaStart := false
+
 		sess.mu.Lock()
-		sess.toolCalls[tcID] = &trackedToolCall{
-			Name:      toolName,
-			InputJSON: inputJSON,
-			StartedAt: time.Now(),
+		nativeActive := sess.nativeSubagentsActive
+		if linkedSubID != "" {
+			if sess.toolCallToL1Child == nil {
+				sess.toolCallToL1Child = make(map[string]string)
+			}
+			sess.toolCallToL1Child[toolCallSlotKey(effectiveSubID, tcID)] = linkedSubID
+			recTier = "acp_native"
+		}
+		if effectiveSubID != "" {
+			recTier = "acp_native"
+		} else if cc.ParentToolUseID != "" {
+			if mapped := sess.toolCallToL1Child[toolCallSlotKey("", cc.ParentToolUseID)]; mapped != "" {
+				effectiveSubID = mapped
+				parentTCID = cc.ParentToolUseID
+				recTier = "acp_native"
+			} else if nativeActive {
+				sess.mu.Unlock()
+				return nil
+			} else {
+				effectiveSubID = "meta:" + cc.ParentToolUseID
+				parentTCID = cc.ParentToolUseID
+				recTier = "meta_transcript"
+			}
+		} else if cc.IsSubagent && linkedSubID == "" && !nativeActive {
+			linkedSubID = "meta:" + tcID
+			recTier = "meta_transcript"
+			isMetaStart = true
+		} else if linkedSubID == "" && isHeuristicSubagentTool(toolName, tc.Title, tc.RawInput) {
+			recTier = "heuristic"
+		}
+
+		slotKey := toolCallSlotKey(effectiveSubID, tcID)
+		sess.toolCalls[slotKey] = &trackedToolCall{
+			Name:             toolName,
+			InputJSON:        inputJSON,
+			StartedAt:        time.Now(),
+			LinkedSubagentID: linkedSubID,
+			IsMetaSubagent:   isMetaStart,
 		}
 		if sess.activeTurn != nil {
 			sess.activeTurn.toolCallCount++
 		}
 		sess.mu.Unlock()
 
+		if parentTCID != "" && strings.HasPrefix(effectiveSubID, "meta:") && recTier == "meta_transcript" {
+			sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", nowMs)
+		}
+		if isMetaStart {
+			sess.ensureMetaSubagentAnnounced(linkedSubID, tcID, tc.Title, nowMs)
+		}
+
 		sess.emit(contracts.CanonicalEvent{
-			Kind:            contracts.CanonicalEventToolCallStarted,
-			ToolCallID:      tcID,
-			ToolName:        toolName,
-			InputJSON:       inputJSON,
-			TimestampUnixMs: nowMs,
+			Kind:             contracts.CanonicalEventToolCallStarted,
+			ToolCallID:       tcID,
+			ToolName:         toolName,
+			InputJSON:        inputJSON,
+			SubagentID:       effectiveSubID,
+			ParentToolCallID: parentTCID,
+			LinkedSubagentID: linkedSubID,
+			RecognitionTier:  recTier,
+			TimestampUnixMs:  nowMs,
 		})
 
 		if tc.Status == acp.ToolCallStatusCompleted || tc.Status == acp.ToolCallStatusFailed {
 			sess.mu.Lock()
-			delete(sess.toolCalls, tcID)
+			delete(sess.toolCalls, slotKey)
 			sess.mu.Unlock()
 			out := extractToolCallOutput(tc.Content, tc.RawOutput)
 			sess.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventToolCallCompleted,
-				ToolCallID:      tcID,
-				ToolName:        toolName,
-				Output:          out,
-				IsError:         tc.Status == acp.ToolCallStatusFailed,
-				TimestampUnixMs: nowMs,
+				Kind:             contracts.CanonicalEventToolCallCompleted,
+				ToolCallID:       tcID,
+				ToolName:         toolName,
+				Output:           out,
+				IsError:          tc.Status == acp.ToolCallStatusFailed,
+				SubagentID:       effectiveSubID,
+				LinkedSubagentID: linkedSubID,
+				TimestampUnixMs:  nowMs,
 			})
+			if isMetaStart && !cc.IsAsync {
+				endState := "idle"
+				if tc.Status == acp.ToolCallStatusFailed {
+					endState = "unknown"
+				}
+				sess.emit(contracts.CanonicalEvent{
+					Kind:              contracts.CanonicalEventSubagentUpdated,
+					SubagentID:        linkedSubID,
+					ParentToolCallID:  tcID,
+					RecognitionTier:   "meta_transcript",
+					SubagentTitle:     tc.Title,
+					SubagentState:     endState,
+					SubagentCanCancel: false,
+					TimestampUnixMs:   nowMs,
+				})
+			}
 		}
 
 	case u.ToolCallUpdate != nil:
@@ -117,21 +294,69 @@ func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) er
 		tcID := string(upd.ToolCallId)
 		rawIn, hasRawIn := upd.RawInput.Value()
 		locs, hasLocs := upd.Locations.Value()
+		content, _ := upd.Content.Value()
+		linkedSubID := extractLinkedSubagentID(content)
+		cc := extractClaudeCodeMetaFromPatch(params.Meta, upd.Meta)
+
+		effectiveSubID := routedSubID
+		parentTCID := ""
+		recTier := ""
 
 		sess.mu.Lock()
-		tracked := sess.toolCalls[tcID]
+		nativeActive := sess.nativeSubagentsActive
+		if linkedSubID != "" {
+			if sess.toolCallToL1Child == nil {
+				sess.toolCallToL1Child = make(map[string]string)
+			}
+			sess.toolCallToL1Child[toolCallSlotKey(effectiveSubID, tcID)] = linkedSubID
+			recTier = "acp_native"
+		}
+		if effectiveSubID != "" {
+			recTier = "acp_native"
+		} else if cc.ParentToolUseID != "" {
+			if mapped := sess.toolCallToL1Child[toolCallSlotKey("", cc.ParentToolUseID)]; mapped != "" {
+				effectiveSubID = mapped
+				parentTCID = cc.ParentToolUseID
+				recTier = "acp_native"
+			} else if nativeActive {
+				sess.mu.Unlock()
+				return nil
+			} else {
+				effectiveSubID = "meta:" + cc.ParentToolUseID
+				parentTCID = cc.ParentToolUseID
+				recTier = "meta_transcript"
+			}
+		}
+
+		slotKey := toolCallSlotKey(effectiveSubID, tcID)
+		tracked := sess.toolCalls[slotKey]
 		toolName := ""
 		prevInput := ""
+		isMetaStart := false
+		var staleMetaIDToClose string
 		var startedAt time.Time
 		if tracked != nil {
 			toolName = tracked.Name
 			prevInput = tracked.InputJSON
 			startedAt = tracked.StartedAt
+			if linkedSubID == "" {
+				linkedSubID = tracked.LinkedSubagentID
+			} else if tracked.IsMetaSubagent && !strings.HasPrefix(linkedSubID, "meta:") {
+				// L2 先到、L1 后到：收口原虚拟 meta:<tcID> 卡，并避免以真实 L1 ID 误发 meta_transcript 终态。
+				staleMetaIDToClose = "meta:" + tcID
+				tracked.IsMetaSubagent = false
+			}
+			isMetaStart = tracked.IsMetaSubagent
 		}
 		if n, ok := upd.Name.Value(); ok && strings.TrimSpace(n) != "" {
 			toolName = strings.TrimSpace(n)
 		} else if t, ok := upd.Title.Value(); ok && toolName == "" && strings.TrimSpace(t) != "" {
 			toolName = strings.TrimSpace(t)
+		}
+		if effectiveSubID == "" && cc.IsSubagent && linkedSubID == "" && !nativeActive {
+			linkedSubID = "meta:" + tcID
+			recTier = "meta_transcript"
+			isMetaStart = true
 		}
 		enrichedInput := ""
 		if hasRawIn || hasLocs {
@@ -148,11 +373,13 @@ func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) er
 		}
 		if tracked == nil {
 			tracked = &trackedToolCall{
-				Name:      toolName,
-				InputJSON: firstNonEmpty(enrichedInput, prevInput),
-				StartedAt: time.Now(),
+				Name:             toolName,
+				InputJSON:        firstNonEmpty(enrichedInput, prevInput),
+				StartedAt:        time.Now(),
+				LinkedSubagentID: linkedSubID,
+				IsMetaSubagent:   isMetaStart,
 			}
-			sess.toolCalls[tcID] = tracked
+			sess.toolCalls[slotKey] = tracked
 			startedAt = tracked.StartedAt
 		} else {
 			if toolName != "" {
@@ -161,20 +388,48 @@ func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) er
 			if enrichedInput != "" {
 				tracked.InputJSON = enrichedInput
 			}
+			if linkedSubID != "" {
+				tracked.LinkedSubagentID = linkedSubID
+			}
+			if isMetaStart {
+				tracked.IsMetaSubagent = true
+			}
 		}
 		sess.mu.Unlock()
 
-		if enrichedInput != "" {
+		if staleMetaIDToClose != "" {
 			sess.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventToolCallStarted,
-				ToolCallID:      tcID,
-				ToolName:        toolName,
-				InputJSON:       enrichedInput,
-				TimestampUnixMs: nowMs,
+				Kind:              contracts.CanonicalEventSubagentUpdated,
+				SubagentID:        staleMetaIDToClose,
+				ParentToolCallID:  tcID,
+				RecognitionTier:   "meta_transcript",
+				SubagentTitle:     toolName,
+				SubagentState:     "idle",
+				SubagentCanCancel: false,
+				TimestampUnixMs:   nowMs,
+			})
+		}
+		if parentTCID != "" && strings.HasPrefix(effectiveSubID, "meta:") && recTier == "meta_transcript" {
+			sess.ensureMetaSubagentAnnounced(effectiveSubID, parentTCID, "", nowMs)
+		}
+		if isMetaStart {
+			sess.ensureMetaSubagentAnnounced(linkedSubID, tcID, toolName, nowMs)
+		}
+
+		if enrichedInput != "" || (linkedSubID != "" && recTier == "acp_native") {
+			sess.emit(contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventToolCallStarted,
+				ToolCallID:       tcID,
+				ToolName:         toolName,
+				InputJSON:        firstNonEmpty(enrichedInput, prevInput),
+				SubagentID:       effectiveSubID,
+				ParentToolCallID: parentTCID,
+				LinkedSubagentID: linkedSubID,
+				RecognitionTier:  recTier,
+				TimestampUnixMs:  nowMs,
 			})
 		}
 
-		content, _ := upd.Content.Value()
 		rawOut, _ := upd.RawOutput.Value()
 		outText := extractToolCallOutput(content, rawOut)
 		status, hasStatus := upd.Status.Value()
@@ -185,24 +440,229 @@ func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) er
 				durMs = time.Since(startedAt).Milliseconds()
 			}
 			sess.mu.Lock()
-			delete(sess.toolCalls, tcID)
+			delete(sess.toolCalls, slotKey)
 			sess.mu.Unlock()
 
 			sess.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventToolCallCompleted,
-				ToolCallID:      tcID,
-				ToolName:        toolName,
-				Output:          outText,
-				IsError:         status == acp.ToolCallStatusFailed,
-				DurationMs:      durMs,
-				TimestampUnixMs: nowMs,
+				Kind:             contracts.CanonicalEventToolCallCompleted,
+				ToolCallID:       tcID,
+				ToolName:         toolName,
+				Output:           outText,
+				IsError:          status == acp.ToolCallStatusFailed,
+				DurationMs:       durMs,
+				SubagentID:       effectiveSubID,
+				LinkedSubagentID: linkedSubID,
+				TimestampUnixMs:  nowMs,
 			})
+			if isMetaStart && !cc.IsAsync && linkedSubID != "" {
+				endState := "idle"
+				if status == acp.ToolCallStatusFailed {
+					endState = "unknown"
+				}
+				sess.emit(contracts.CanonicalEvent{
+					Kind:              contracts.CanonicalEventSubagentUpdated,
+					SubagentID:        linkedSubID,
+					ParentToolCallID:  tcID,
+					RecognitionTier:   "meta_transcript",
+					SubagentTitle:     toolName,
+					SubagentState:     endState,
+					SubagentCanCancel: false,
+					TimestampUnixMs:   nowMs,
+				})
+			}
 		} else if outText != "" {
 			sess.emit(contracts.CanonicalEvent{
 				Kind:            contracts.CanonicalEventToolCallDelta,
 				ToolCallID:      tcID,
 				ToolName:        toolName,
 				OutputDelta:     outText,
+				SubagentID:      effectiveSubID,
+				TimestampUnixMs: nowMs,
+			})
+		}
+
+	case u.SubagentUpdate != nil:
+		binding := sess.registerOrUpdateSubagent(routedSubID, u.SubagentUpdate)
+		if binding != nil {
+			sess.emit(contracts.CanonicalEvent{
+				Kind:                contracts.CanonicalEventSubagentUpdated,
+				SubagentID:          string(binding.ChildSessionID),
+				ParentSubagentID:    binding.ParentSubagentID,
+				RecognitionTier:     "acp_native",
+				SubagentTitle:       binding.Title,
+				SubagentDescription: binding.Description,
+				SubagentState:       binding.State,
+				SubagentIdleReason:  binding.IdleReason,
+				SubagentCanCancel:   binding.CanCancel,
+				SubagentCWD:         binding.CWD,
+				TimestampUnixMs:     nowMs,
+			})
+		}
+
+	case u.SessionMessage != nil:
+		msg := u.SessionMessage
+		extID := sess.ExternalSessionID()
+		sender := ""
+		if sid, ok := msg.SenderSessionId.Value(); ok && string(sid) != "" && string(sid) != extID {
+			sender = string(sid)
+		}
+		recipient := ""
+		if rid, ok := msg.RecipientSessionId.Value(); ok && string(rid) != "" && string(rid) != extID {
+			recipient = string(rid)
+		}
+		var parts []string
+		if blocks, ok := msg.Content.Value(); ok {
+			for _, blk := range blocks {
+				if t := extractACPContentText(blk); t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		sess.emit(contracts.CanonicalEvent{
+			Kind:                contracts.CanonicalEventSubagentMessage,
+			ItemID:              string(msg.MessageId),
+			SenderSubagentID:    sender,
+			RecipientSubagentID: recipient,
+			TextDelta:           strings.Join(parts, "\n"),
+			IsMessageChunk:      false,
+			TimestampUnixMs:     nowMs,
+		})
+
+	case u.SessionMessageChunk != nil:
+		chk := u.SessionMessageChunk
+		if text := extractACPContentText(chk.Content); text != "" {
+			sess.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventSubagentMessage,
+				ItemID:          string(chk.MessageId),
+				TextDelta:       text,
+				IsMessageChunk:  true,
+				TimestampUnixMs: nowMs,
+			})
+		}
+
+	case u.CompactionUpdate != nil:
+		if routedSubID != "" {
+			return nil
+		}
+		cu := u.CompactionUpdate
+		cid := string(cu.CompactionId)
+		statusStr := string(cu.Status)
+		errStr, _ := cu.Error.Value()
+		var summaryParts []string
+		if blocks, ok := cu.Summary.Value(); ok {
+			for _, blk := range blocks {
+				if t := extractACPContentText(blk); t != "" {
+					summaryParts = append(summaryParts, t)
+				}
+			}
+		}
+		summaryText := strings.Join(summaryParts, "\n")
+
+		var compactedCW *contracts.ContextWindowSnapshot
+		sess.mu.Lock()
+		if sess.compactions == nil {
+			sess.compactions = make(map[string]*acpCompactionState)
+		}
+		st := sess.compactions[cid]
+		if st == nil {
+			st = &acpCompactionState{}
+			sess.compactions[cid] = st
+		}
+		st.Status = statusStr
+		if summaryText != "" {
+			st.Summary.Reset()
+			st.Summary.WriteString(summaryText)
+		} else {
+			summaryText = st.Summary.String()
+		}
+		if sess.activeTurn != nil {
+			sess.activeTurn.sawCompactionUpdate = true
+		}
+		if cu.Status == acp.CompactionStatusCompleted {
+			var maxTokens uint64
+			if sess.lastContextWindow != nil {
+				maxTokens = sess.lastContextWindow.MaxTokens
+			}
+			compactedCW = &contracts.ContextWindowSnapshot{
+				UsedTokens: 0,
+				MaxTokens:  maxTokens,
+				Compacted:  true,
+			}
+			sess.lastContextWindow = compactedCW.Clone()
+			if sess.activeTurn != nil {
+				sess.activeTurn.sawContextWindowUpdate = true
+			}
+		}
+		sess.mu.Unlock()
+
+		if compactedCW != nil {
+			sess.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventUsageUpdated,
+				ContextWindow:   compactedCW,
+				TimestampUnixMs: nowMs,
+			})
+		}
+		sess.emit(contracts.CanonicalEvent{
+			Kind:              contracts.CanonicalEventCompactionUpdated,
+			CompactionID:      cid,
+			CompactionStatus:  statusStr,
+			CompactionSummary: summaryText,
+			ErrorMessage:      errStr,
+			TimestampUnixMs:   nowMs,
+		})
+
+	case u.CompactionSummaryChunk != nil:
+		if routedSubID != "" {
+			return nil
+		}
+		cc := u.CompactionSummaryChunk
+		cid := string(cc.CompactionId)
+		if text := extractACPContentText(cc.Content); text != "" {
+			sess.mu.Lock()
+			if sess.compactions == nil {
+				sess.compactions = make(map[string]*acpCompactionState)
+			}
+			st := sess.compactions[cid]
+			if st == nil {
+				st = &acpCompactionState{Status: string(acp.CompactionStatusInProgress)}
+				sess.compactions[cid] = st
+			}
+			st.Summary.WriteString(text)
+			curStatus := st.Status
+			fullSummary := st.Summary.String()
+			sess.mu.Unlock()
+
+			sess.emit(contracts.CanonicalEvent{
+				Kind:              contracts.CanonicalEventCompactionUpdated,
+				CompactionID:      cid,
+				CompactionStatus:  curStatus,
+				CompactionSummary: fullSummary,
+				TimestampUnixMs:   nowMs,
+			})
+		}
+
+	case u.AvailableCommandsUpdate != nil:
+		if routedSubID != "" {
+			return nil
+		}
+		rawCmds := append([]acp.AvailableCommand(nil), u.AvailableCommandsUpdate.AvailableCommands...)
+		sess.mu.Lock()
+		sess.availableCommands = rawCmds
+		sess.mu.Unlock()
+		sess.emit(contracts.CanonicalEvent{
+			Kind:              contracts.CanonicalEventAvailableCommandsUpdated,
+			AvailableCommands: convertACPCommandsToProto(rawCmds),
+			TimestampUnixMs:   nowMs,
+		})
+
+	case u.SessionInfoUpdate != nil:
+		if routedSubID != "" {
+			return nil
+		}
+		if title, ok := u.SessionInfoUpdate.Title.Value(); ok && strings.TrimSpace(title) != "" {
+			sess.emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventSessionInfoUpdated,
+				SessionTitle:    strings.TrimSpace(title),
 				TimestampUnixMs: nowMs,
 			})
 		}
@@ -238,6 +698,9 @@ func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) er
 		})
 
 	case u.UsageUpdate != nil:
+		if routedSubID != "" {
+			return nil
+		}
 		// ACP UsageUpdate 上报的是当前实时上下文窗口占用（Used / Size），严格与会话累计计费解耦，
 		// 绝不映射到 InputTokens 参与累加，避免污染全会话统计并能在 Compact 后立刻回落水位。
 		cw := &contracts.ContextWindowSnapshot{}
@@ -268,6 +731,9 @@ func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) er
 		})
 
 	case u.Notice != nil:
+		if routedSubID != "" {
+			return nil
+		}
 		msg := u.Notice.Title
 		if u.Notice.Description != nil && strings.TrimSpace(*u.Notice.Description) != "" {
 			msg = msg + ": " + strings.TrimSpace(*u.Notice.Description)
@@ -282,26 +748,32 @@ func handleACPSessionUpdate(sess *acpSession, params acp.SessionNotification) er
 				strings.Contains(lowerMsg, "compacted") ||
 				strings.Contains(msg, "已压缩") ||
 				strings.Contains(msg, "压缩完成")) {
+			var cw *contracts.ContextWindowSnapshot
 			sess.mu.Lock()
-			var maxTokens uint64
-			if sess.lastContextWindow != nil {
-				maxTokens = sess.lastContextWindow.MaxTokens
-			}
-			cw := &contracts.ContextWindowSnapshot{
-				UsedTokens: 0,
-				MaxTokens:  maxTokens,
-				Compacted:  true,
-			}
-			sess.lastContextWindow = cw.Clone()
-			if sess.activeTurn != nil {
-				sess.activeTurn.sawContextWindowUpdate = true
+			alreadyStructured := sess.activeTurn != nil && sess.activeTurn.sawCompactionUpdate
+			if !alreadyStructured {
+				var maxTokens uint64
+				if sess.lastContextWindow != nil {
+					maxTokens = sess.lastContextWindow.MaxTokens
+				}
+				cw = &contracts.ContextWindowSnapshot{
+					UsedTokens: 0,
+					MaxTokens:  maxTokens,
+					Compacted:  true,
+				}
+				sess.lastContextWindow = cw.Clone()
+				if sess.activeTurn != nil {
+					sess.activeTurn.sawContextWindowUpdate = true
+				}
 			}
 			sess.mu.Unlock()
-			sess.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventUsageUpdated,
-				ContextWindow:   cw,
-				TimestampUnixMs: nowMs,
-			})
+			if cw != nil {
+				sess.emit(contracts.CanonicalEvent{
+					Kind:            contracts.CanonicalEventUsageUpdated,
+					ContextWindow:   cw,
+					TimestampUnixMs: nowMs,
+				})
+			}
 		}
 		sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventSystemNotice,

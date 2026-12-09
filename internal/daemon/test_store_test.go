@@ -275,15 +275,83 @@ func (s *memStore) GetSnapshotDataWindow(_ context.Context, sessionID string, re
 			pending = append(pending, &acp)
 		}
 	}
+	hasActiveTurn := rec.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING && rec.ActiveTurnID != ""
+	extSubagents, availCmds := s.loadRuntimeSnapshotsLocked(sessionID, hasActiveTurn)
 	return &contracts.SessionSnapshotData{
-		Session:          s.hydrateSessionLocked(rec),
-		LatestSeq:        rec.LatestSeq,
-		Messages:         msgs,
-		PendingApprovals: pending,
-		RecentEvents:     append([]*contracts.StoredEvent(nil), evs...),
-		HasMoreMessages:  hasMore,
-		OldestMessageSeq: oldestSeq,
+		Session:           s.hydrateSessionLocked(rec),
+		LatestSeq:         rec.LatestSeq,
+		Messages:          msgs,
+		PendingApprovals:  pending,
+		RecentEvents:      append([]*contracts.StoredEvent(nil), evs...),
+		HasMoreMessages:   hasMore,
+		OldestMessageSeq:  oldestSeq,
+		ExternalSubagents: extSubagents,
+		AvailableCommands: availCmds,
 	}, nil
+}
+
+func (s *memStore) LoadSessionRuntimeSnapshots(_ context.Context, sessionID string, hasActiveTurn bool) ([]*corev1.ExternalSubagentSnapshot, []*corev1.SlashCommandInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[sessionID]; !ok {
+		return nil, nil, contracts.ErrNotFound
+	}
+	extSubagents, availCmds := s.loadRuntimeSnapshotsLocked(sessionID, hasActiveTurn)
+	return extSubagents, availCmds, nil
+}
+
+func (s *memStore) loadRuntimeSnapshotsLocked(sessionID string, hasActiveTurn bool) ([]*corev1.ExternalSubagentSnapshot, []*corev1.SlashCommandInfo) {
+	var (
+		subagentOrder []string
+		subagentMap   = make(map[string]*corev1.ExternalSubagentSnapshot)
+		commands      []*corev1.SlashCommandInfo
+	)
+	for _, ev := range s.events[sessionID] {
+		if ev == nil || ev.Frame == nil {
+			continue
+		}
+		switch ev.EventType {
+		case string(contracts.CanonicalEventSubagentUpdated):
+			su := ev.Frame.GetSubagentUpdated()
+			if su == nil || su.GetSubagent() == nil {
+				continue
+			}
+			sub := proto.Clone(su.GetSubagent()).(*corev1.ExternalSubagentSnapshot)
+			sid := strings.TrimSpace(sub.GetSubagentId())
+			if sid == "" {
+				continue
+			}
+			if _, exists := subagentMap[sid]; !exists {
+				subagentOrder = append(subagentOrder, sid)
+			}
+			subagentMap[sid] = sub
+		case string(contracts.CanonicalEventAvailableCommandsUpdated):
+			acu := ev.Frame.GetAvailableCommandsUpdated()
+			if acu == nil {
+				continue
+			}
+			rawCmds := acu.GetCommands()
+			commands = make([]*corev1.SlashCommandInfo, 0, len(rawCmds))
+			for _, cmd := range rawCmds {
+				if cmd == nil {
+					continue
+				}
+				commands = append(commands, proto.Clone(cmd).(*corev1.SlashCommandInfo))
+			}
+		}
+	}
+	var subagents []*corev1.ExternalSubagentSnapshot
+	if len(subagentOrder) > 0 {
+		subagents = make([]*corev1.ExternalSubagentSnapshot, 0, len(subagentOrder))
+		for _, sid := range subagentOrder {
+			sub := subagentMap[sid]
+			if !hasActiveTurn && (sub.GetState() == "running" || sub.GetState() == "requires_action") {
+				sub.State = "unknown"
+			}
+			subagents = append(subagents, sub)
+		}
+	}
+	return subagents, commands
 }
 
 func (s *memStore) ListSessionMessages(_ context.Context, sessionID string, beforeSeq uint64, limit uint32) (*contracts.SessionMessagesPage, error) {
@@ -750,6 +818,9 @@ func (s *memStore) UpdateSessionBasicMetadata(_ context.Context, sessionID strin
 	}
 	if upd.Pinned != nil {
 		rec.Pinned = *upd.Pinned
+	}
+	if upd.UserRenamed != nil {
+		rec.UserRenamed = *upd.UserRenamed
 	}
 	if upd.LastReadSeq != nil {
 		rec.LastReadSeq = *upd.LastReadSeq

@@ -59,12 +59,14 @@ INSERT INTO approvals (
 	approval_id, session_id, origin_session_id, scope_sync_targets_json, expands_parent_scope,
 	turn_id, tool_call_id, tool_name, input_json, reason,
 	supports_rewrite, interaction_kind, interaction_options_json, interaction_placeholder, interaction_prefill,
+	subagent_id, subagent_title, elicitation_id, elicitation_url,
 	status, decision, updated_input_json, decision_reason,
 	resolved_by_client_id, created_unix_ms, resolved_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ApprovalID, rec.SessionID, strings.TrimSpace(rec.OriginSessionID), syncTargetsJSON, expandsParentScope,
 		rec.TurnID, rec.ToolCallID, rec.ToolName, rec.InputJSON, rec.Reason,
 		supportsRewrite, strings.TrimSpace(rec.InteractionKind), interactionOptsJSON, rec.InteractionPlaceholder, rec.InteractionPrefill,
+		strings.TrimSpace(rec.SubagentID), rec.SubagentTitle, strings.TrimSpace(rec.ElicitationID), rec.ElicitationURL,
 		status, int32(rec.Decision), rec.UpdatedInputJSON, rec.DecisionReason,
 		rec.ResolvedByClientID, created, rec.ResolvedUnixMs,
 	)
@@ -150,6 +152,21 @@ func (s *SQLiteStore) resolveApprovalTx(
 		return nil, false, fmt.Errorf("begin resolve approval tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if strings.TrimSpace(decision.UpdatedInputJSON) != "" {
+		// 同事务原子校验单条 supports_rewrite（覆盖冷态与父代裁决路径，杜绝跨会话绕过）。
+		var (
+			statusStr       string
+			supportsRewrite int
+		)
+		rowErr := tx.QueryRowContext(ctx,
+			`SELECT status, supports_rewrite FROM approvals WHERE approval_id = ?`,
+			approvalID,
+		).Scan(&statusStr, &supportsRewrite)
+		if rowErr == nil && statusStr == "pending" && supportsRewrite == 0 {
+			return nil, false, fmt.Errorf("%w: approval %q does not support input rewrite", contracts.ErrUnsupported, approvalID)
+		}
+	}
 
 	var res sql.Result
 	switch {
@@ -261,6 +278,7 @@ const selectApprovalColumns = `SELECT
 	approval_id, session_id, origin_session_id, scope_sync_targets_json, expands_parent_scope,
 	turn_id, tool_call_id, tool_name, input_json, reason,
 	supports_rewrite, interaction_kind, interaction_options_json, interaction_placeholder, interaction_prefill,
+	subagent_id, subagent_title, elicitation_id, elicitation_url,
 	status, decision, updated_input_json, decision_reason,
 	resolved_by_client_id, created_unix_ms, resolved_unix_ms`
 
@@ -340,6 +358,7 @@ func scanApprovalRecord(s rowScanner) (*contracts.ApprovalRecord, error) {
 		&rec.ApprovalID, &rec.SessionID, &rec.OriginSessionID, &syncTargetsJSON, &expandsParentScope,
 		&rec.TurnID, &rec.ToolCallID, &rec.ToolName, &rec.InputJSON, &rec.Reason,
 		&supportsRewrite, &rec.InteractionKind, &interactionOptionsJSON, &rec.InteractionPlaceholder, &rec.InteractionPrefill,
+		&rec.SubagentID, &rec.SubagentTitle, &rec.ElicitationID, &rec.ElicitationURL,
 		&rec.Status, &decision, &rec.UpdatedInputJSON, &rec.DecisionReason,
 		&rec.ResolvedByClientID, &rec.CreatedUnixMs, &rec.ResolvedUnixMs,
 	); err != nil {

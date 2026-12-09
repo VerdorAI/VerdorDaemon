@@ -138,16 +138,17 @@ func ResolveUpdateConfig(cfg *DaemonUpdateConfig) (channel string, allowRemote b
 
 // 外部执行引擎懒唤醒、闲置休眠与 ACP 按桶连接池的默认调度常量与校验边界。
 const (
-	DefaultLazyWakeupOnWatch        = true        // 默认开启：仅查看历史会话时不提前拉起外部子进程
-	DefaultIdleHarnessTTLSeconds    = 600         // 默认 10 分钟无活跃操作后休眠底层外部 Harness 句柄
-	DefaultIdleActorTTLSeconds      = 1800        // 默认 30 分钟无订阅者且已休眠后卸载冷 SessionActor
-	DefaultIdleBucketTTLSeconds     = 300         // 默认 5 分钟空置后回收共享 ACP 桶子进程
-	DefaultMaxLiveHarnessProcesses  = 8           // 默认触发安全 LRU 闲置淘汰的外部 OS 进程软上限
-	DefaultACPMultiplexingEnabled   = true        // 默认允许通过安全与能力门禁的 ACP 引擎按隔离指纹桶复用进程
-	DefaultMaxSessionsPerACPProcess = 8           // 默认单个共享 ACP 进程最多并发挂载的逻辑会话数
-	MaxHarnessPoolTTLSeconds        = 7 * 86400   // 允许配置的最大 TTL 上限（7 天），防止错配溢出
-	MaxHarnessPoolLiveProcesses     = 256         // 允许配置的最大外部进程软上限
-	MaxHarnessPoolSessionsPerProc   = 64          // 允许配置的单共享 ACP 进程最大并发逻辑会话数
+	DefaultLazyWakeupOnWatch        = true      // 默认开启：仅查看历史会话时不提前拉起外部子进程
+	DefaultIdleHarnessTTLSeconds    = 600       // 默认 10 分钟无活跃操作后休眠底层外部 Harness 句柄
+	DefaultIdleActorTTLSeconds      = 1800      // 默认 30 分钟无订阅者且已休眠后卸载冷 SessionActor
+	DefaultIdleBucketTTLSeconds     = 300       // 默认 5 分钟空置后回收共享 ACP 桶子进程
+	DefaultMaxLiveHarnessProcesses  = 8         // 默认触发安全 LRU 闲置淘汰的外部 OS 进程软上限
+	DefaultACPMultiplexingEnabled   = true      // 默认允许通过安全与能力门禁的 ACP 引擎按隔离指纹桶复用进程
+	DefaultMaxSessionsPerACPProcess = 8         // 默认单个共享 ACP 进程最多并发挂载的逻辑会话数
+	DefaultEnableACPElicitation     = false     // 默认关闭：在前端表单与 URL 征询卡片就绪前不向 ACP Agent 声明 Elicitation 能力
+	MaxHarnessPoolTTLSeconds        = 7 * 86400 // 允许配置的最大 TTL 上限（7 天），防止错配溢出
+	MaxHarnessPoolLiveProcesses     = 256       // 允许配置的最大外部进程软上限
+	MaxHarnessPoolSessionsPerProc   = 64        // 允许配置的单共享 ACP 进程最大并发逻辑会话数
 )
 
 // HarnessPoolConfig 控制 VerdorDaemon 外部执行引擎的懒唤醒、闲置休眠与 ACP 连接复用上限。
@@ -161,6 +162,7 @@ type HarnessPoolConfig struct {
 	MaxLiveHarnessProcesses  *int  `json:"max_live_harness_processes,omitempty"`   // 默认 8；触发安全 LRU 闲置淘汰的外部进程软上限（0 或 -1 表示不限制）
 	ACPMultiplexingEnabled   *bool `json:"acp_multiplexing_enabled,omitempty"`     // 默认 true：允许符合安全与能力门禁的 ACP 引擎按桶复用进程
 	MaxSessionsPerACPProcess *int  `json:"max_sessions_per_acp_process,omitempty"` // 默认 8：单个共享 ACP 进程最多并发挂载的活跃逻辑会话数
+	EnableACPElicitation     *bool `json:"enable_acp_elicitation,omitempty"`       // 默认 false：是否在 ACP Initialize 握手时声明 Elicitation 结构化征询能力
 }
 
 // ResolvedHarnessPoolConfig 保存已完成默认值填充与边界归一化的 [HarnessPoolConfig] 运行期只读快照。
@@ -173,6 +175,7 @@ type ResolvedHarnessPoolConfig struct {
 	MaxLiveHarnessProcesses  int           // 外部 OS 进程软上限；<=0 表示不限制
 	ACPMultiplexingEnabled   bool          // 是否允许合格 ACP 引擎按桶连接复用
 	MaxSessionsPerACPProcess int           // 单个共享 ACP 进程允许并发挂载的最大逻辑会话数（恒 >= 1）
+	EnableACPElicitation     bool          // 是否在 ACP Initialize 握手时向代理声明 Elicitation 能力（默认 false）
 }
 
 // ValidateHarnessPoolConfig 校验可选的 [HarnessPoolConfig] 字段取值范围，
@@ -225,6 +228,7 @@ func ResolveHarnessPoolConfig(cfg *HarnessPoolConfig) ResolvedHarnessPoolConfig 
 		MaxLiveHarnessProcesses:  DefaultMaxLiveHarnessProcesses,
 		ACPMultiplexingEnabled:   DefaultACPMultiplexingEnabled,
 		MaxSessionsPerACPProcess: DefaultMaxSessionsPerACPProcess,
+		EnableACPElicitation:     DefaultEnableACPElicitation,
 	}
 	if cfg == nil {
 		return res
@@ -265,6 +269,9 @@ func ResolveHarnessPoolConfig(cfg *HarnessPoolConfig) ResolvedHarnessPoolConfig 
 	}
 	if cfg.MaxSessionsPerACPProcess != nil && *cfg.MaxSessionsPerACPProcess > 0 {
 		res.MaxSessionsPerACPProcess = *cfg.MaxSessionsPerACPProcess
+	}
+	if cfg.EnableACPElicitation != nil {
+		res.EnableACPElicitation = *cfg.EnableACPElicitation
 	}
 	return res
 }
@@ -397,11 +404,11 @@ type ModelProviderAuthConfig struct {
 
 // SettingsPatch 对 settings.json 执行选择性局部更新；仅非 nil 字段会被写入覆盖。
 type SettingsPatch struct {
-	DefaultProvider      *string // 非 nil 时更新默认模型提供商 ID
-	DefaultModel         *string // 非 nil 时更新默认模型 ID
-	DefaultThinkingLevel *string // 非 nil 时更新默认思考级别
-	DirectListenAddr     *string // 非 nil 时更新直连监听地址
-	DirectEnabled        *bool   // 非 nil 时更新直连开关状态
+	DefaultProvider      *string                   // 非 nil 时更新默认模型提供商 ID
+	DefaultModel         *string                   // 非 nil 时更新默认模型 ID
+	DefaultThinkingLevel *string                   // 非 nil 时更新默认思考级别
+	DirectListenAddr     *string                   // 非 nil 时更新直连监听地址
+	DirectEnabled        *bool                     // 非 nil 时更新直连开关状态
 	HubEndpoint          *string                   // 非 nil 时更新 VerdorHub 中继端点
 	SocketPath           *string                   // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
 	BambooCapabilities   *BambooCapabilitiesConfig // 非 nil 时整体更新平台内置高阶能力配置块

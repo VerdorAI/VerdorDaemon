@@ -2,6 +2,7 @@ package external
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -49,6 +50,7 @@ type ACPLaunchConfig struct {
 	SupportsSkillIsolation bool                     // 驱动经探针确认是否支持屏蔽外部自带全局 Skill
 	AutoApprovePermissions bool                     // 是否以 YOLO 全自动免审批策略启动（命中 ACP RequestPermission 时即时自动放行）
 	RestartOnModeSwitch    bool                     // 切入/切出 YOLO 或受限权限模式时是否要求通过安全边界重启同会话生效
+	EnableElicitation      bool                     // 是否在 ACP initialize 握手时向代理声明 Elicitation 结构化征询能力（默认 false）
 	ClientName             string                   // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
 	ClientVersion          string                   // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
 }
@@ -182,7 +184,9 @@ func OpenACPSession(
 	sess.caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
 	sess.caps.SupportsMcpOverride = true
 	sess.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
+	sess.supportsDelete = initResp.AgentCapabilities.SessionCapabilities.Delete != nil
 	sess.supportsAdditionalDirs = initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil
+	sess.enableElicitation = cfg.EnableElicitation
 
 	mcpServers := buildACPMcpServers(cfg.MCPBridge, initResp.AgentCapabilities.McpCapabilities)
 	addDirs := prepareACPAdditionalDirs(cfg.AdditionalDirs, sess.supportsAdditionalDirs)
@@ -317,17 +321,31 @@ func initACPConnection(ctx context.Context, conn *acp.ClientSideConnection, cfg 
 	if clientVersion == "" {
 		clientVersion = "0.1.0"
 	}
+	var elicitationCap *acp.ElicitationCapabilities
+	if cfg.EnableElicitation {
+		elicitationCap = &acp.ElicitationCapabilities{
+			Form: &acp.ElicitationFormCapabilities{},
+			Url:  &acp.ElicitationUrlCapabilities{},
+		}
+	}
 	return conn.Initialize(ctx, acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersionNumber,
+		Meta: acp.Meta{
+			"subagent-transcript": json.RawMessage("true"),
+		},
 		ClientCapabilities: acp.ClientCapabilities{
 			Fs: acp.FileSystemCapabilities{
 				ReadTextFile:  true,
 				WriteTextFile: true,
 			},
+			Elicitation: elicitationCap,
+			Subagents:   &acp.SubagentCapabilities{},
 			Session: &acp.ClientSessionCapabilities{
 				ConfigOptions: &acp.SessionConfigOptionsCapabilities{
 					Boolean: &acp.BooleanConfigOptionCapabilities{},
 				},
+				Notices:    &acp.NoticeCapabilities{},
+				Compaction: &acp.CompactionCapabilities{},
 			},
 			Terminal: false,
 		},

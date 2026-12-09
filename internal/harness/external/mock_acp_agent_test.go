@@ -40,14 +40,19 @@ type mockACPAgent struct {
 	mcpServers    []acp.McpServer                        // 最近一次 NewSession/LoadSession/ResumeSession 收到的 McpServers
 	sessionSeq    int                                    // 多会话序号，确保同进程多 NewSession 返回唯一 SessionId
 	sessions      map[acp.SessionId]*mockACPSessionState // 按 SessionId 隔离保存会话状态
+	cancelChs     map[acp.SessionId]chan struct{}        // 记录收到 Cancel 通知的子/父会话信号通道
 }
 
-var _ acp.Agent = (*mockACPAgent)(nil)
+var (
+	_ acp.Agent                       = (*mockACPAgent)(nil)
+	_ acp.AgentUnstableSessionOptions = (*mockACPAgent)(nil)
+)
 
 func runMockACPAgent() {
 	agent := &mockACPAgent{
 		configValues: make(map[string]string),
 		sessions:     make(map[acp.SessionId]*mockACPSessionState),
+		cancelChs:    make(map[acp.SessionId]chan struct{}),
 	}
 	conn := acp.NewAgentSideConnection(agent, os.Stdout, os.Stdin)
 	conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -55,11 +60,50 @@ func runMockACPAgent() {
 	<-conn.Done()
 }
 
-func (a *mockACPAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
+func (a *mockACPAgent) appendTrace(kind, value string) {
+	traceFile := strings.TrimSpace(os.Getenv("VERDOR_MOCK_ACP_TRACE_FILE"))
+	if traceFile == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	f, err := os.OpenFile(traceFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(f, "%s:%s\n", kind, value)
+	_ = f.Close()
+}
+
+func (a *mockACPAgent) cancelSignal(sid acp.SessionId) <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ch := a.cancelChs[sid]
+	if ch == nil {
+		ch = make(chan struct{})
+		a.cancelChs[sid] = ch
+	}
+	return ch
+}
+
+func (a *mockACPAgent) Initialize(_ context.Context, req acp.InitializeRequest) (acp.InitializeResponse, error) {
+	hasElicitation := req.ClientCapabilities.Elicitation != nil
+	hasForm := hasElicitation && req.ClientCapabilities.Elicitation.Form != nil
+	hasURL := hasElicitation && req.ClientCapabilities.Elicitation.Url != nil
+	a.appendTrace("init_elicitation", fmt.Sprintf("cap=%t,form=%t,url=%t", hasElicitation, hasForm, hasURL))
+
 	httpMCP := os.Getenv("VERDOR_MOCK_ACP_MCP_HTTP") == "1"
 	var sysPromptCap *acp.SessionSystemPromptCapabilities
 	if os.Getenv("VERDOR_MOCK_ACP_NO_SYSTEM_PROMPT") != "1" {
 		sysPromptCap = &acp.SessionSystemPromptCapabilities{}
+	}
+	var optionsCap *acp.SessionOptionsCapabilities
+	if os.Getenv("VERDOR_MOCK_ACP_SUPPORT_OPTIONS") == "1" {
+		optionsCap = &acp.SessionOptionsCapabilities{}
+	}
+	var deleteCap *acp.SessionDeleteCapabilities
+	if os.Getenv("VERDOR_MOCK_ACP_SUPPORT_DELETE") == "1" {
+		deleteCap = &acp.SessionDeleteCapabilities{}
 	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
@@ -75,6 +119,8 @@ func (a *mockACPAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (a
 			SessionCapabilities: acp.SessionCapabilities{
 				Resume:                &acp.SessionResumeCapabilities{},
 				Close:                 &acp.SessionCloseCapabilities{},
+				Delete:                deleteCap,
+				Options:               optionsCap,
 				AdditionalDirectories: &acp.SessionAdditionalDirectoriesCapabilities{},
 				SystemPrompt:          sysPromptCap,
 			},
@@ -209,6 +255,7 @@ func (a *mockACPAgent) NewSession(ctx context.Context, req acp.NewSessionRequest
 		additionalDirs: append([]string(nil), req.AdditionalDirectories...),
 	}
 	a.mu.Unlock()
+	a.appendTrace("new_session", string(id))
 	return acp.NewSessionResponse{
 		SessionId:     id,
 		ConfigOptions: a.buildConfigOptions(),
@@ -256,7 +303,15 @@ func (a *mockACPAgent) CloseSession(_ context.Context, req acp.CloseSessionReque
 	return acp.CloseSessionResponse{}, nil
 }
 
-func (a *mockACPAgent) DeleteSession(_ context.Context, _ acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+func (a *mockACPAgent) UnstableSessionOptions(_ context.Context, req acp.UnstableSessionOptionsRequest) (acp.UnstableSessionOptionsResponse, error) {
+	a.appendTrace("options", req.Cwd)
+	return acp.UnstableSessionOptionsResponse{
+		ConfigOptions: a.buildConfigOptions(),
+	}, nil
+}
+
+func (a *mockACPAgent) DeleteSession(_ context.Context, req acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+	a.appendTrace("delete_session", string(req.SessionId))
 	return acp.DeleteSessionResponse{}, nil
 }
 
@@ -264,7 +319,20 @@ func (a *mockACPAgent) ListSessions(_ context.Context, _ acp.ListSessionsRequest
 	return acp.ListSessionsResponse{}, nil
 }
 
-func (a *mockACPAgent) Cancel(_ context.Context, _ acp.CancelNotification) error {
+func (a *mockACPAgent) Cancel(_ context.Context, req acp.CancelNotification) error {
+	a.appendTrace("cancel", string(req.SessionId))
+	a.mu.Lock()
+	ch := a.cancelChs[req.SessionId]
+	if ch == nil {
+		ch = make(chan struct{})
+		a.cancelChs[req.SessionId] = ch
+	}
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
+	a.mu.Unlock()
 	return nil
 }
 
@@ -653,6 +721,11 @@ func (a *mockACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 				TotalTokens:      2_060_000,
 			},
 		}, nil
+
+	default:
+		if resp, handled, err := a.handleExtendedPrompt(ctx, req.SessionId, promptText); handled {
+			return resp, err
+		}
 	}
 
 	_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
@@ -660,4 +733,442 @@ func (a *mockACPAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 		Update:    acp.UpdateAgentMessageText("echo:" + promptText),
 	})
 	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+func (a *mockACPAgent) handleExtendedPrompt(ctx context.Context, sid acp.SessionId, promptText string) (acp.PromptResponse, bool, error) {
+	switch {
+	case promptText == "subagent_l1_lifecycle":
+		subID := acp.SessionId("sub-l1-1")
+		grandID := acp.SessionId("sub-l1-2")
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				SubagentUpdate: &acp.SessionSubagentUpdate{
+					SessionUpdate: "subagent_update",
+					SessionId:     subID,
+					Title:         acp.PatchSet("Explorer"),
+					Description:   acp.PatchSet("Inspect codebase"),
+					State:         acp.PatchSet(acp.StateUpdate{Running: &acp.StateUpdateRunning{State: "running"}}),
+					Capabilities:  acp.PatchSet(acp.SubagentSessionCapabilities{Cancel: &acp.SessionCancelCapabilities{}}),
+				},
+			},
+		})
+		// 嵌套子代理：由 subID 上报 grandID，应归口顶层父会话并记录 ParentSubagentID = subID。
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: subID,
+			Update: acp.SessionUpdate{
+				SubagentUpdate: &acp.SessionSubagentUpdate{
+					SessionUpdate: "subagent_update",
+					SessionId:     grandID,
+					Title:         acp.PatchSet("NestedLeaf"),
+					State:         acp.PatchSet(acp.StateUpdate{Running: &acp.StateUpdateRunning{State: "running"}}),
+				},
+			},
+		})
+		// 父 ToolCall 通过 ToolCallContent.Session 关联 subID。
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.StartToolCall(
+				"tc-parent-spawn",
+				"Delegate Explorer",
+				acp.WithStartContent([]acp.ToolCallContent{
+					{Session: &acp.ToolCallContentSession{SessionId: subID}},
+				}),
+			),
+		})
+		// 跨会话消息与分片。
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				SessionMessage: &acp.SessionUpdateSessionMessage{
+					SessionUpdate:      "session_message",
+					MessageId:          "sm-1",
+					SenderSessionId:    acp.PatchSet(sid),
+					RecipientSessionId: acp.PatchSet(subID),
+					Content:            acp.PatchSet([]acp.ContentBlock{acp.TextBlock("scan files")}),
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				SessionMessageChunk: &acp.SessionUpdateSessionMessageChunk{
+					SessionUpdate: "session_message_chunk",
+					MessageId:     "sm-1",
+					Content:       acp.TextBlock(" now"),
+				},
+			},
+		})
+		// 子代理独立思考、正文、工具与审批。
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: subID,
+			Update:    acp.UpdateAgentThoughtText("child thinking"),
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: subID,
+			Update:    acp.UpdateAgentMessageText("child output"),
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: subID,
+			Update:    acp.StartToolCall("sub-tc-1", "sub_shell"),
+		})
+		cancelCh := a.cancelSignal(subID)
+		permResp, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+			SessionId: subID,
+			ToolCall: acp.ToolCallUpdate{
+				ToolCallId: "sub-tc-1",
+				Title:      acp.PatchSet("child perm"),
+			},
+			Options: []acp.PermissionOption{
+				{OptionId: "opt_allow_once", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
+				{OptionId: "opt_reject_once", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
+			},
+		})
+		if err != nil {
+			return acp.PromptResponse{}, true, err
+		}
+		select {
+		case <-cancelCh:
+		case <-ctx.Done():
+		}
+		outcome := "selected"
+		if permResp.Outcome.Cancelled != nil {
+			outcome = "cancelled"
+		}
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update:    acp.UpdateAgentMessageText("SUBAGENT_PERM:" + outcome),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case strings.HasPrefix(promptText, "subagent_declare_dirs:"):
+		parts := strings.Split(strings.TrimPrefix(promptText, "subagent_declare_dirs:"), "|")
+		subID, cwd, addDir := acp.SessionId(parts[0]), parts[1], parts[2]
+		upd := &acp.SessionSubagentUpdate{
+			SessionUpdate: "subagent_update",
+			SessionId:     subID,
+			State:         acp.PatchSet(acp.StateUpdate{Running: &acp.StateUpdateRunning{State: "running"}}),
+		}
+		if cwd != "" {
+			upd.Cwd = acp.PatchSet(cwd)
+		}
+		if addDir != "" {
+			upd.AdditionalDirectories = acp.PatchSet([]string{addDir})
+		}
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update:    acp.SessionUpdate{SubagentUpdate: upd},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update:    acp.UpdateAgentMessageText("DECLARED:" + string(subID)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case strings.HasPrefix(promptText, "subagent_read:"):
+		subID, target, _ := strings.Cut(strings.TrimPrefix(promptText, "subagent_read:"), "|")
+		readResp, err := a.conn.ReadTextFile(ctx, acp.ReadTextFileRequest{
+			SessionId: acp.SessionId(subID),
+			Path:      target,
+		})
+		if err != nil {
+			_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: sid,
+				Update:    acp.UpdateAgentMessageText("DENIED:" + err.Error()),
+			})
+		} else {
+			_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: sid,
+				Update:    acp.UpdateAgentMessageText("READ:" + readResp.Content),
+			})
+		}
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case promptText == "subagent_l2_meta":
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Meta:      acp.Meta{"claudeCode": json.RawMessage(`{"subagent":true}`)},
+			Update:    acp.StartToolCall("tc-l2-outer", "Agent Outer"),
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+					SessionUpdate: "agent_message_chunk",
+					Meta:          acp.Meta{"claudeCode": json.RawMessage(`{"parentToolUseId":"tc-l2-outer"}`)},
+					Content:       acp.TextBlock("l2 nested text"),
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				ToolCall: &acp.SessionUpdateToolCall{
+					SessionUpdate: "tool_call",
+					ToolCallId:    "tc-l2-child",
+					Title:         "read_file",
+					Status:        acp.ToolCallStatusInProgress,
+					Meta:          acp.Meta{"claudeCode": json.RawMessage(`{"parentToolUseId":"tc-l2-outer"}`)},
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				ToolCallUpdate: &acp.SessionToolCallUpdate{
+					SessionUpdate: "tool_call_update",
+					ToolCallId:    "tc-l2-outer",
+					Meta:          acp.PatchSet(acp.Meta{"claudeCode": json.RawMessage(`{"subagent":true}`)}),
+					Status:        acp.PatchSet(acp.ToolCallStatusCompleted),
+					RawOutput:     acp.PatchSet(json.RawMessage(`"done"`)),
+				},
+			},
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case promptText == "subagent_l1_suppresses_l2":
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				SubagentUpdate: &acp.SessionSubagentUpdate{
+					SessionUpdate: "subagent_update",
+					SessionId:     "sub-l1-real",
+					Title:         acp.PatchSet("Native"),
+					State:         acp.PatchSet(acp.StateUpdate{Running: &acp.StateUpdateRunning{State: "running"}}),
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Meta:      acp.Meta{"claudeCode": json.RawMessage(`{"subagent":true}`)},
+			Update:    acp.StartToolCall("tc-suppressed", "SuppressedMeta"),
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+					SessionUpdate: "agent_message_chunk",
+					Meta:          acp.Meta{"claudeCode": json.RawMessage(`{"parentToolUseId":"tc-suppressed"}`)},
+					Content:       acp.TextBlock("plain text after l1"),
+				},
+			},
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case promptText == "subagent_l3_heuristic":
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update:    acp.StartToolCall("tc-l3-1", "spawn_agent"),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case promptText == "unknown_session_update":
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: "unannounced-ghost-999",
+			Update:    acp.UpdateAgentMessageText("GHOST_LEAK"),
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update:    acp.UpdateAgentMessageText("PARENT_CLEAN"),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case strings.HasPrefix(promptText, "elicitation_url_wait_complete:"):
+		parts := strings.Split(strings.TrimPrefix(promptText, "elicitation_url_wait_complete:"), "|")
+		subID, elID, targetURL := acp.SessionId(parts[0]), acp.ElicitationId(parts[1]), parts[2]
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				SubagentUpdate: &acp.SessionSubagentUpdate{
+					SessionUpdate: "subagent_update",
+					SessionId:     subID,
+					Title:         acp.PatchSet("OAuthSub"),
+					State:         acp.PatchSet(acp.StateUpdate{Running: &acp.StateUpdateRunning{State: "running"}}),
+				},
+			},
+		})
+		resp, err := a.conn.CreateElicitation(ctx, acp.CreateElicitationRequest{
+			Url: &acp.CreateElicitationUrl{
+				Mode:          "url",
+				ElicitationId: elID,
+				Message:       "Complete login",
+				Url:           targetURL,
+				Session:       &acp.ElicitationSessionScope{SessionId: subID},
+			},
+		})
+		if err != nil {
+			return acp.PromptResponse{}, true, err
+		}
+		action := elicitationAction(resp)
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update:    acp.UpdateAgentMessageText("ELICIT_URL:" + action),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case strings.HasPrefix(promptText, "complete_elicitation:"):
+		elID := acp.ElicitationId(strings.TrimPrefix(promptText, "complete_elicitation:"))
+		_ = a.conn.CompleteElicitation(ctx, acp.CompleteElicitationNotification{ElicitationId: elID})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update:    acp.UpdateAgentMessageText("COMPLETED_SENT:" + string(elID)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case promptText == "elicitation_request_scope":
+		reqNum := acp.RequestIdNumber(99)
+		resp, err := a.conn.CreateElicitation(ctx, acp.CreateElicitationRequest{
+			Form: &acp.CreateElicitationForm{
+				Mode:            "form",
+				Message:         "Need global token",
+				RequestedSchema: acp.ElicitationSchema{Type: "object"},
+				Request:         &acp.ElicitationRequestScope{RequestId: acp.RequestId{Number: &reqNum}},
+			},
+		})
+		if err != nil {
+			return acp.PromptResponse{}, true, err
+		}
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update:    acp.UpdateAgentMessageText("REQ_SCOPE:" + elicitationAction(resp)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case strings.HasPrefix(promptText, "elicitation_url_check:"):
+		targetURL := strings.TrimPrefix(promptText, "elicitation_url_check:")
+		resp, err := a.conn.CreateElicitation(ctx, acp.CreateElicitationRequest{
+			Url: &acp.CreateElicitationUrl{
+				Mode:          "url",
+				ElicitationId: "el-check",
+				Message:       "Open URL",
+				Url:           targetURL,
+				Session:       &acp.ElicitationSessionScope{SessionId: sid},
+			},
+		})
+		if err != nil {
+			return acp.PromptResponse{}, true, err
+		}
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update:    acp.UpdateAgentMessageText("URL_CHECK:" + elicitationAction(resp)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case promptText == "elicitation_form":
+		resp, err := a.conn.CreateElicitation(ctx, acp.CreateElicitationRequest{
+			Form: &acp.CreateElicitationForm{
+				Mode:            "form",
+				Message:         "Configure deploy",
+				RequestedSchema: acp.ElicitationSchema{Type: "object"},
+				Session:         &acp.ElicitationSessionScope{SessionId: sid},
+			},
+		})
+		if err != nil {
+			return acp.PromptResponse{}, true, err
+		}
+		raw, _ := json.Marshal(resp)
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update:    acp.UpdateAgentMessageText("FORM_RESULT:" + string(raw)),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case promptText == "baseline_compaction":
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				UsageUpdate: &acp.SessionUsageUpdate{
+					SessionUpdate: "usage_update",
+					Used:          50_000,
+					Size:          100_000,
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				CompactionUpdate: &acp.SessionCompactionUpdate{
+					SessionUpdate: "compaction_update",
+					CompactionId:  "cmp-1",
+					Status:        acp.CompactionStatusInProgress,
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				CompactionSummaryChunk: &acp.SessionUpdateCompactionSummaryChunk{
+					SessionUpdate: "compaction_summary_chunk",
+					CompactionId:  "cmp-1",
+					Content:       acp.TextBlock("part1 "),
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				CompactionSummaryChunk: &acp.SessionUpdateCompactionSummaryChunk{
+					SessionUpdate: "compaction_summary_chunk",
+					CompactionId:  "cmp-1",
+					Content:       acp.TextBlock("part2"),
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				CompactionUpdate: &acp.SessionCompactionUpdate{
+					SessionUpdate: "compaction_update",
+					CompactionId:  "cmp-1",
+					Status:        acp.CompactionStatusCompleted,
+				},
+			},
+		})
+		// 同回合发送旧式关键词 Notice，必须被抑制不再二次触发 UsageUpdated(Compacted:true)。
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				Notice: &acp.SessionUpdateNotice{
+					SessionUpdate: "notice",
+					Severity:      acp.NoticeSeverityInfo,
+					Title:         "Context compacted completed",
+				},
+			},
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case promptText == "baseline_commands":
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{
+					SessionUpdate: "available_commands_update",
+					AvailableCommands: []acp.AvailableCommand{
+						{
+							Name:        "review",
+							Description: "Review code",
+							Input: &acp.AvailableCommandInput{
+								Unstructured: &acp.UnstructuredCommandInput{Hint: "<target>"},
+							},
+						},
+					},
+				},
+			},
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+	}
+	return acp.PromptResponse{}, false, nil
+}
+
+func elicitationAction(resp acp.CreateElicitationResponse) string {
+	switch {
+	case resp.Accept != nil:
+		return resp.Accept.Action
+	case resp.Decline != nil:
+		return resp.Decline.Action
+	case resp.Cancel != nil:
+		return resp.Cancel.Action
+	default:
+		return "unknown"
+	}
 }

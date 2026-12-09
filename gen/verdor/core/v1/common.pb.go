@@ -1079,6 +1079,90 @@ func (x *SessionConfigOption) GetCurrentBool() bool {
 	return false
 }
 
+type SlashCommandInfo struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Name              string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Description       string                 `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
+	Usage             string                 `protobuf:"bytes,3,opt,name=usage,proto3" json:"usage,omitempty"`
+	Available         bool                   `protobuf:"varint,4,opt,name=available,proto3" json:"available,omitempty"`
+	UnavailableReason string                 `protobuf:"bytes,5,opt,name=unavailable_reason,json=unavailableReason,proto3" json:"unavailable_reason,omitempty"`
+	Source            string                 `protobuf:"bytes,6,opt,name=source,proto3" json:"source,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *SlashCommandInfo) Reset() {
+	*x = SlashCommandInfo{}
+	mi := &file_verdor_core_v1_common_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SlashCommandInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SlashCommandInfo) ProtoMessage() {}
+
+func (x *SlashCommandInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_common_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SlashCommandInfo.ProtoReflect.Descriptor instead.
+func (*SlashCommandInfo) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *SlashCommandInfo) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SlashCommandInfo) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *SlashCommandInfo) GetUsage() string {
+	if x != nil {
+		return x.Usage
+	}
+	return ""
+}
+
+func (x *SlashCommandInfo) GetAvailable() bool {
+	if x != nil {
+		return x.Available
+	}
+	return false
+}
+
+func (x *SlashCommandInfo) GetUnavailableReason() string {
+	if x != nil {
+		return x.UnavailableReason
+	}
+	return ""
+}
+
+func (x *SlashCommandInfo) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
 var File_verdor_core_v1_common_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_common_proto_rawDesc = "" +
@@ -1133,7 +1217,14 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\x04kind\x18\x05 \x01(\tR\x04kind\x12#\n" +
 	"\rcurrent_value\x18\x06 \x01(\tR\fcurrentValue\x12=\n" +
 	"\achoices\x18\a \x03(\v2#.verdor.core.v1.SessionConfigChoiceR\achoices\x12!\n" +
-	"\fcurrent_bool\x18\b \x01(\bR\vcurrentBool*\xc3\x01\n" +
+	"\fcurrent_bool\x18\b \x01(\bR\vcurrentBool\"\xc3\x01\n" +
+	"\x10SlashCommandInfo\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
+	"\vdescription\x18\x02 \x01(\tR\vdescription\x12\x14\n" +
+	"\x05usage\x18\x03 \x01(\tR\x05usage\x12\x1c\n" +
+	"\tavailable\x18\x04 \x01(\bR\tavailable\x12-\n" +
+	"\x12unavailable_reason\x18\x05 \x01(\tR\x11unavailableReason\x12\x16\n" +
+	"\x06source\x18\x06 \x01(\tR\x06source*\xc3\x01\n" +
 	"\vHarnessKind\x12\x1c\n" +
 	"\x18HARNESS_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13HARNESS_KIND_BAMBOO\x10\x01\x12\x14\n" +
@@ -1201,7 +1292,7 @@ func file_verdor_core_v1_common_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_verdor_core_v1_common_proto_goTypes = []any{
 	(HarnessKind)(0),                // 0: verdor.core.v1.HarnessKind
 	(HarnessIsolationMode)(0),       // 1: verdor.core.v1.HarnessIsolationMode
@@ -1218,6 +1309,7 @@ var file_verdor_core_v1_common_proto_goTypes = []any{
 	(*UsageMetrics)(nil),            // 12: verdor.core.v1.UsageMetrics
 	(*SessionConfigChoice)(nil),     // 13: verdor.core.v1.SessionConfigChoice
 	(*SessionConfigOption)(nil),     // 14: verdor.core.v1.SessionConfigOption
+	(*SlashCommandInfo)(nil),        // 15: verdor.core.v1.SlashCommandInfo
 }
 var file_verdor_core_v1_common_proto_depIdxs = []int32{
 	0,  // 0: verdor.core.v1.HarnessInfo.kind:type_name -> verdor.core.v1.HarnessKind
@@ -1242,7 +1334,7 @@ func file_verdor_core_v1_common_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_common_proto_rawDesc), len(file_verdor_core_v1_common_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   6,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

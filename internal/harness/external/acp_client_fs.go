@@ -2,8 +2,10 @@ package external
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,22 +24,37 @@ import (
 // ==============================
 
 func (h *acpClientHandler) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	return handleACPRequestPermission(ctx, h.sess, req)
+	sess, sub, ok := h.resolveRoute(req.SessionId)
+	if !ok {
+		return acp.RequestPermissionResponse{
+			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
+		}, nil
+	}
+	return handleACPRequestPermission(ctx, sess, sub, req)
 }
 
-func handleACPRequestPermission(ctx context.Context, sess *acpSession, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+func handleACPRequestPermission(ctx context.Context, sess *acpSession, sub *acpSubagentBinding, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	if sess == nil {
 		return acp.RequestPermissionResponse{
 			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
 		}, nil
 	}
+	subagentID := ""
+	subagentTitle := ""
+	if sub != nil {
+		subagentID = string(sub.ChildSessionID)
+		subagentTitle = sub.Title
+	}
 	approvalID := "apr_" + uuid.NewString()
+	tcID := string(req.ToolCall.ToolCallId)
 	pending := &pendingApproval{
-		ch:       make(chan contracts.ApprovalDecision, 1),
-		cancelCh: make(chan struct{}),
+		approvalID: approvalID,
+		toolCallID: tcID,
+		subagentID: subagentID,
+		ch:         make(chan contracts.ApprovalDecision, 1),
+		cancelCh:   make(chan struct{}),
 	}
 
-	tcID := string(req.ToolCall.ToolCallId)
 	toolName := ""
 	if n, ok := req.ToolCall.Name.Value(); ok && strings.TrimSpace(n) != "" {
 		toolName = strings.TrimSpace(n)
@@ -45,9 +62,14 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, req acp.R
 		toolName = strings.TrimSpace(t)
 	}
 	if toolName == "" {
+		slotKey := toolCallSlotKey(subagentID, tcID)
 		sess.mu.Lock()
-		if tracked := sess.toolCalls[tcID]; tracked != nil {
+		if tracked := sess.toolCalls[slotKey]; tracked != nil {
 			toolName = tracked.Name
+		} else if subagentID == "" {
+			if tracked := sess.toolCalls[tcID]; tracked != nil {
+				toolName = tracked.Name
+			}
 		}
 		sess.mu.Unlock()
 	}
@@ -95,6 +117,8 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, req acp.R
 		InputJSON:       rawJSONToString(rawInput),
 		ApprovalReason:  reason,
 		SupportsRewrite: false,
+		SubagentID:      subagentID,
+		SubagentTitle:   subagentTitle,
 		TimestampUnixMs: time.Now().UnixMilli(),
 	})
 
@@ -125,16 +149,32 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, req acp.R
 }
 
 func (h *acpClientHandler) ReadTextFile(_ context.Context, req acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return handleACPReadTextFile(h.sess, req)
+	sess, sub, ok := h.resolveRoute(req.SessionId)
+	if !ok {
+		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown ACP sessionId %q", req.SessionId)})
+	}
+	return handleACPReadTextFile(sess, sub, req)
 }
 
-func handleACPReadTextFile(sess *acpSession, req acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
+func handleACPReadTextFile(sess *acpSession, sub *acpSubagentBinding, req acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
 	if sess == nil {
 		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "ACP session not found"})
 	}
-	matchedRoot, relPath, _, err := resolveAllowedWorkspaceRoot(sess.effectiveCWD, sess.sandboxAllowedRoots(), req.Path)
+	parentAllowed := sess.sandboxAllowedRoots()
+	baseDir, allowedRoots, sbErr := resolveSubagentSandboxRoots(sess.effectiveCWD, parentAllowed, sub)
+	if sbErr != nil {
+		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": sbErr.Error()})
+	}
+	matchedRoot, relPath, _, err := resolveAllowedWorkspaceRoot(baseDir, allowedRoots, req.Path)
 	if err != nil {
 		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
+	}
+	if sub != nil {
+		// 始终以父会话授权根作为 os.OpenRoot 锚点，阻断子目录被替换导致的双重路径解析逃逸。
+		matchedRoot, relPath, _, err = resolveAllowedWorkspaceRoot(baseDir, parentAllowed, req.Path)
+		if err != nil {
+			return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
+		}
 	}
 	if relPath == "" || relPath == "." {
 		return acp.ReadTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "cannot read directory root as text file"})
@@ -171,16 +211,32 @@ func handleACPReadTextFile(sess *acpSession, req acp.ReadTextFileRequest) (acp.R
 }
 
 func (h *acpClientHandler) WriteTextFile(_ context.Context, req acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return handleACPWriteTextFile(h.sess, req)
+	sess, sub, ok := h.resolveRoute(req.SessionId)
+	if !ok {
+		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown ACP sessionId %q", req.SessionId)})
+	}
+	return handleACPWriteTextFile(sess, sub, req)
 }
 
-func handleACPWriteTextFile(sess *acpSession, req acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
+func handleACPWriteTextFile(sess *acpSession, sub *acpSubagentBinding, req acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
 	if sess == nil {
 		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "ACP session not found"})
 	}
-	matchedRoot, relPath, _, err := resolveAllowedWorkspaceRoot(sess.effectiveCWD, sess.sandboxAllowedRoots(), req.Path)
+	parentAllowed := sess.sandboxAllowedRoots()
+	baseDir, allowedRoots, sbErr := resolveSubagentSandboxRoots(sess.effectiveCWD, parentAllowed, sub)
+	if sbErr != nil {
+		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": sbErr.Error()})
+	}
+	matchedRoot, relPath, _, err := resolveAllowedWorkspaceRoot(baseDir, allowedRoots, req.Path)
 	if err != nil {
 		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
+	}
+	if sub != nil {
+		// 始终以父会话授权根作为 os.OpenRoot 锚点，阻断子目录被替换导致的双重路径解析逃逸。
+		matchedRoot, relPath, _, err = resolveAllowedWorkspaceRoot(baseDir, parentAllowed, req.Path)
+		if err != nil {
+			return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
+		}
 	}
 	if relPath == "" || relPath == "." {
 		return acp.WriteTextFileResponse{}, acp.NewInvalidParams(map[string]any{"error": "cannot write directly to workspace root directory"})
@@ -225,12 +281,229 @@ func (h *acpClientHandler) WaitForTerminalExit(_ context.Context, _ acp.WaitForT
 	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
 }
 
-func (h *acpClientHandler) CreateElicitation(_ context.Context, _ acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
-	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
+func (h *acpClientHandler) CreateElicitation(ctx context.Context, req acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	if h == nil || h.sess == nil || !h.sess.enableElicitation {
+		return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
+	}
+	sid, isRequestScope, ok := extractElicitationScope(req)
+	if !ok {
+		return declineElicitationResponse(), nil
+	}
+	if isRequestScope {
+		if h == nil || h.sess == nil {
+			return declineElicitationResponse(), nil
+		}
+		return handleACPCreateElicitation(ctx, h.sess, nil, req)
+	}
+	sess, sub, routed := h.resolveRoute(sid)
+	if !routed {
+		return declineElicitationResponse(), nil
+	}
+	return handleACPCreateElicitation(ctx, sess, sub, req)
 }
 
-func (h *acpClientHandler) CompleteElicitation(_ context.Context, _ acp.CompleteElicitationNotification) error {
+func (h *acpClientHandler) CompleteElicitation(_ context.Context, params acp.CompleteElicitationNotification) error {
+	if h != nil && h.sess != nil {
+		h.sess.completeElicitation(params.ElicitationId)
+	}
 	return nil
+}
+
+func declineElicitationResponse() acp.CreateElicitationResponse {
+	return acp.CreateElicitationResponse{
+		Decline: &acp.CreateElicitationDecline{Action: "decline"},
+	}
+}
+
+func cancelElicitationResponse() acp.CreateElicitationResponse {
+	return acp.CreateElicitationResponse{
+		Cancel: &acp.CreateElicitationCancel{Action: "cancel"},
+	}
+}
+
+func extractElicitationScope(req acp.CreateElicitationRequest) (sid acp.SessionId, isRequestScope bool, ok bool) {
+	switch {
+	case req.Form != nil:
+		if req.Form.Session != nil {
+			return req.Form.Session.SessionId, false, true
+		}
+		if req.Form.Request != nil {
+			return "", true, true
+		}
+		return "", false, false
+	case req.Url != nil:
+		if req.Url.Session != nil {
+			return req.Url.Session.SessionId, false, true
+		}
+		if req.Url.Request != nil {
+			return "", true, true
+		}
+		return "", false, false
+	default:
+		return "", false, false
+	}
+}
+
+func handleACPCreateElicitation(
+	ctx context.Context,
+	sess *acpSession,
+	sub *acpSubagentBinding,
+	req acp.CreateElicitationRequest,
+) (acp.CreateElicitationResponse, error) {
+	if sess == nil {
+		return declineElicitationResponse(), nil
+	}
+	subagentID := ""
+	subagentTitle := ""
+	if sub != nil {
+		subagentID = string(sub.ChildSessionID)
+		subagentTitle = sub.Title
+	}
+
+	var (
+		interactionKind string
+		toolName        string
+		toolCallID      string
+		inputJSON       string
+		reason          string
+		supportsRewrite bool
+		elicitationID   acp.ElicitationId
+		elicitationURL  string
+	)
+	switch {
+	case req.Form != nil:
+		interactionKind = "elicitation_form"
+		toolName = "acp_elicitation_form"
+		supportsRewrite = true
+		reason = strings.TrimSpace(req.Form.Message)
+		if req.Form.Session != nil && req.Form.Session.ToolCallId != nil {
+			toolCallID = string(*req.Form.Session.ToolCallId)
+		}
+		if rawSchema, err := json.Marshal(req.Form.RequestedSchema); err == nil {
+			inputJSON = string(rawSchema)
+		} else {
+			inputJSON = "{}"
+		}
+	case req.Url != nil:
+		if err := validateElicitationURL(req.Url.Url); err != nil {
+			slog.Warn("ACP elicitation url rejected by scheme policy", "url", req.Url.Url, "error", err)
+			return declineElicitationResponse(), nil
+		}
+		interactionKind = "elicitation_url"
+		toolName = "acp_elicitation_url"
+		supportsRewrite = false
+		reason = strings.TrimSpace(req.Url.Message)
+		elicitationID = req.Url.ElicitationId
+		elicitationURL = strings.TrimSpace(req.Url.Url)
+		if req.Url.Session != nil && req.Url.Session.ToolCallId != nil {
+			toolCallID = string(*req.Url.Session.ToolCallId)
+		}
+	default:
+		return declineElicitationResponse(), nil
+	}
+
+	approvalID := "apr_" + uuid.NewString()
+	pending := &pendingApproval{
+		approvalID:    approvalID,
+		toolCallID:    toolCallID,
+		subagentID:    subagentID,
+		elicitationID: elicitationID,
+		ch:            make(chan contracts.ApprovalDecision, 1),
+		cancelCh:      make(chan struct{}),
+		completeCh:    make(chan struct{}),
+	}
+
+	if elicitationID != "" && sess.sharedConn != nil && sess.sharedConn.hasPendingElicitation(elicitationID) {
+		slog.Warn("ACP mux declined duplicate active elicitationId across sessions", "elicitation_id", string(elicitationID))
+		return declineElicitationResponse(), nil
+	}
+
+	sess.mu.Lock()
+	if sess.closing || sess.closed {
+		sess.mu.Unlock()
+		return cancelElicitationResponse(), nil
+	}
+	if elicitationID != "" {
+		if _, dup := sess.pendingElicitations[elicitationID]; dup {
+			sess.mu.Unlock()
+			slog.Warn("ACP session declined duplicate active elicitationId", "elicitation_id", string(elicitationID))
+			return declineElicitationResponse(), nil
+		}
+		if sess.pendingElicitations == nil {
+			sess.pendingElicitations = make(map[acp.ElicitationId]*pendingApproval)
+		}
+		sess.pendingElicitations[elicitationID] = pending
+	}
+	sess.pendingApprovals[approvalID] = pending
+	sess.mu.Unlock()
+
+	defer func() {
+		sess.mu.Lock()
+		if sess.pendingApprovals[approvalID] == pending {
+			delete(sess.pendingApprovals, approvalID)
+		}
+		if elicitationID != "" && sess.pendingElicitations[elicitationID] == pending {
+			delete(sess.pendingElicitations, elicitationID)
+		}
+		sess.mu.Unlock()
+	}()
+
+	sess.emit(contracts.CanonicalEvent{
+		Kind:               contracts.CanonicalEventApprovalRequested,
+		ApprovalID:         approvalID,
+		ToolCallID:         toolCallID,
+		ToolName:           toolName,
+		InputJSON:          inputJSON,
+		ApprovalReason:     reason,
+		SupportsRewrite:    supportsRewrite,
+		InteractionKind:    interactionKind,
+		InteractionPrefill: elicitationURL,
+		SubagentID:         subagentID,
+		SubagentTitle:      subagentTitle,
+		ElicitationID:      string(elicitationID),
+		ElicitationURL:     elicitationURL,
+		TimestampUnixMs:    time.Now().UnixMilli(),
+	})
+
+	turnCancelCh := sess.currentTurnCancelCh()
+
+	select {
+	case dec := <-pending.ch:
+		switch dec.Kind {
+		case corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW,
+			corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS:
+			if req.Form != nil {
+				content, err := parseElicitationFormContent(dec.UpdatedInputJSON)
+				if err != nil {
+					slog.Warn("ACP elicitation form payload validation failed, declining", "approval_id", approvalID, "error", err)
+					return declineElicitationResponse(), nil
+				}
+				return acp.CreateElicitationResponse{
+					Accept: &acp.CreateElicitationAccept{
+						Action:  "accept",
+						Content: content,
+					},
+				}, nil
+			}
+			return acp.CreateElicitationResponse{
+				Accept: &acp.CreateElicitationAccept{Action: "accept"},
+			}, nil
+		default:
+			return declineElicitationResponse(), nil
+		}
+	case <-pending.completeCh:
+		return acp.CreateElicitationResponse{
+			Accept: &acp.CreateElicitationAccept{Action: "accept"},
+		}, nil
+	case <-pending.cancelCh:
+		return cancelElicitationResponse(), nil
+	case <-turnCancelCh:
+		return cancelElicitationResponse(), nil
+	case <-sess.closedCh:
+		return cancelElicitationResponse(), nil
+	case <-ctx.Done():
+		return cancelElicitationResponse(), nil
+	}
 }
 
 // buildACPAllowedPaths 构造会话初始文件沙盒白名单：

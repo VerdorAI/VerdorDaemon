@@ -136,6 +136,7 @@ type ContextDeltaRecord struct {
 type SessionBasicMetadataUpdate struct {
 	Title         *string // 非 nil 时覆写会话标题
 	Pinned        *bool   // 非 nil 时覆写置顶状态
+	UserRenamed   *bool   // 非 nil 时同步更新用户手工重命名标记
 	LastReadSeq   *uint64 // 非 nil 时覆写已读事件位点
 	ProjectID     *string // 非 nil 时覆写关联虚拟项目 ID（允许置空切回自由对话）
 	WorkspaceRoot *string // 非 nil 时覆写主工作区根目录

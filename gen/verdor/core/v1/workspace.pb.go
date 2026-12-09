@@ -1141,90 +1141,6 @@ func (x *UpdateSessionSkillsResponse) GetActiveSkills() []*SkillInfo {
 	return nil
 }
 
-type SlashCommandInfo struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Name              string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Description       string                 `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
-	Usage             string                 `protobuf:"bytes,3,opt,name=usage,proto3" json:"usage,omitempty"`
-	Available         bool                   `protobuf:"varint,4,opt,name=available,proto3" json:"available,omitempty"`
-	UnavailableReason string                 `protobuf:"bytes,5,opt,name=unavailable_reason,json=unavailableReason,proto3" json:"unavailable_reason,omitempty"`
-	Source            string                 `protobuf:"bytes,6,opt,name=source,proto3" json:"source,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
-}
-
-func (x *SlashCommandInfo) Reset() {
-	*x = SlashCommandInfo{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[18]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SlashCommandInfo) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SlashCommandInfo) ProtoMessage() {}
-
-func (x *SlashCommandInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[18]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SlashCommandInfo.ProtoReflect.Descriptor instead.
-func (*SlashCommandInfo) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{18}
-}
-
-func (x *SlashCommandInfo) GetName() string {
-	if x != nil {
-		return x.Name
-	}
-	return ""
-}
-
-func (x *SlashCommandInfo) GetDescription() string {
-	if x != nil {
-		return x.Description
-	}
-	return ""
-}
-
-func (x *SlashCommandInfo) GetUsage() string {
-	if x != nil {
-		return x.Usage
-	}
-	return ""
-}
-
-func (x *SlashCommandInfo) GetAvailable() bool {
-	if x != nil {
-		return x.Available
-	}
-	return false
-}
-
-func (x *SlashCommandInfo) GetUnavailableReason() string {
-	if x != nil {
-		return x.UnavailableReason
-	}
-	return ""
-}
-
-func (x *SlashCommandInfo) GetSource() string {
-	if x != nil {
-		return x.Source
-	}
-	return ""
-}
-
 type ListCommandsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
@@ -1234,7 +1150,7 @@ type ListCommandsRequest struct {
 
 func (x *ListCommandsRequest) Reset() {
 	*x = ListCommandsRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[19]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1246,7 +1162,7 @@ func (x *ListCommandsRequest) String() string {
 func (*ListCommandsRequest) ProtoMessage() {}
 
 func (x *ListCommandsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[19]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1259,7 +1175,7 @@ func (x *ListCommandsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCommandsRequest.ProtoReflect.Descriptor instead.
 func (*ListCommandsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{19}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ListCommandsRequest) GetSessionId() string {
@@ -1278,7 +1194,7 @@ type ListCommandsResponse struct {
 
 func (x *ListCommandsResponse) Reset() {
 	*x = ListCommandsResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[20]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1290,7 +1206,7 @@ func (x *ListCommandsResponse) String() string {
 func (*ListCommandsResponse) ProtoMessage() {}
 
 func (x *ListCommandsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[20]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1303,7 +1219,7 @@ func (x *ListCommandsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCommandsResponse.ProtoReflect.Descriptor instead.
 func (*ListCommandsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{20}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ListCommandsResponse) GetCommands() []*SlashCommandInfo {
@@ -1326,7 +1242,7 @@ type GetFileDiffRequest struct {
 
 func (x *GetFileDiffRequest) Reset() {
 	*x = GetFileDiffRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[21]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1338,7 +1254,7 @@ func (x *GetFileDiffRequest) String() string {
 func (*GetFileDiffRequest) ProtoMessage() {}
 
 func (x *GetFileDiffRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[21]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1351,7 +1267,7 @@ func (x *GetFileDiffRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFileDiffRequest.ProtoReflect.Descriptor instead.
 func (*GetFileDiffRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{21}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *GetFileDiffRequest) GetWorkspaceRoot() string {
@@ -1403,7 +1319,7 @@ type GetFileDiffResponse struct {
 
 func (x *GetFileDiffResponse) Reset() {
 	*x = GetFileDiffResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[22]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1415,7 +1331,7 @@ func (x *GetFileDiffResponse) String() string {
 func (*GetFileDiffResponse) ProtoMessage() {}
 
 func (x *GetFileDiffResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[22]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1428,7 +1344,7 @@ func (x *GetFileDiffResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFileDiffResponse.ProtoReflect.Descriptor instead.
 func (*GetFileDiffResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{22}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *GetFileDiffResponse) GetUnifiedDiff() string {
@@ -1484,7 +1400,7 @@ type StageWorkspaceFilesRequest struct {
 
 func (x *StageWorkspaceFilesRequest) Reset() {
 	*x = StageWorkspaceFilesRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[23]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1496,7 +1412,7 @@ func (x *StageWorkspaceFilesRequest) String() string {
 func (*StageWorkspaceFilesRequest) ProtoMessage() {}
 
 func (x *StageWorkspaceFilesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[23]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1509,7 +1425,7 @@ func (x *StageWorkspaceFilesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StageWorkspaceFilesRequest.ProtoReflect.Descriptor instead.
 func (*StageWorkspaceFilesRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{23}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *StageWorkspaceFilesRequest) GetWorkspaceRoot() string {
@@ -1542,7 +1458,7 @@ type StageWorkspaceFilesResponse struct {
 
 func (x *StageWorkspaceFilesResponse) Reset() {
 	*x = StageWorkspaceFilesResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[24]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1554,7 +1470,7 @@ func (x *StageWorkspaceFilesResponse) String() string {
 func (*StageWorkspaceFilesResponse) ProtoMessage() {}
 
 func (x *StageWorkspaceFilesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[24]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1567,7 +1483,7 @@ func (x *StageWorkspaceFilesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StageWorkspaceFilesResponse.ProtoReflect.Descriptor instead.
 func (*StageWorkspaceFilesResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{24}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *StageWorkspaceFilesResponse) GetStatus() *GetGitStatusResponse {
@@ -1587,7 +1503,7 @@ type DiscardWorkspaceFilesRequest struct {
 
 func (x *DiscardWorkspaceFilesRequest) Reset() {
 	*x = DiscardWorkspaceFilesRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[25]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1599,7 +1515,7 @@ func (x *DiscardWorkspaceFilesRequest) String() string {
 func (*DiscardWorkspaceFilesRequest) ProtoMessage() {}
 
 func (x *DiscardWorkspaceFilesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[25]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1612,7 +1528,7 @@ func (x *DiscardWorkspaceFilesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiscardWorkspaceFilesRequest.ProtoReflect.Descriptor instead.
 func (*DiscardWorkspaceFilesRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{25}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *DiscardWorkspaceFilesRequest) GetWorkspaceRoot() string {
@@ -1638,7 +1554,7 @@ type DiscardWorkspaceFilesResponse struct {
 
 func (x *DiscardWorkspaceFilesResponse) Reset() {
 	*x = DiscardWorkspaceFilesResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[26]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1650,7 +1566,7 @@ func (x *DiscardWorkspaceFilesResponse) String() string {
 func (*DiscardWorkspaceFilesResponse) ProtoMessage() {}
 
 func (x *DiscardWorkspaceFilesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[26]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1663,7 +1579,7 @@ func (x *DiscardWorkspaceFilesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiscardWorkspaceFilesResponse.ProtoReflect.Descriptor instead.
 func (*DiscardWorkspaceFilesResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{26}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *DiscardWorkspaceFilesResponse) GetStatus() *GetGitStatusResponse {
@@ -1684,7 +1600,7 @@ type CommitWorkspaceChangesRequest struct {
 
 func (x *CommitWorkspaceChangesRequest) Reset() {
 	*x = CommitWorkspaceChangesRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[27]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1696,7 +1612,7 @@ func (x *CommitWorkspaceChangesRequest) String() string {
 func (*CommitWorkspaceChangesRequest) ProtoMessage() {}
 
 func (x *CommitWorkspaceChangesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[27]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1709,7 +1625,7 @@ func (x *CommitWorkspaceChangesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitWorkspaceChangesRequest.ProtoReflect.Descriptor instead.
 func (*CommitWorkspaceChangesRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{27}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *CommitWorkspaceChangesRequest) GetWorkspaceRoot() string {
@@ -1743,7 +1659,7 @@ type CommitWorkspaceChangesResponse struct {
 
 func (x *CommitWorkspaceChangesResponse) Reset() {
 	*x = CommitWorkspaceChangesResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[28]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1755,7 +1671,7 @@ func (x *CommitWorkspaceChangesResponse) String() string {
 func (*CommitWorkspaceChangesResponse) ProtoMessage() {}
 
 func (x *CommitWorkspaceChangesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[28]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1768,7 +1684,7 @@ func (x *CommitWorkspaceChangesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitWorkspaceChangesResponse.ProtoReflect.Descriptor instead.
 func (*CommitWorkspaceChangesResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{28}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *CommitWorkspaceChangesResponse) GetCommitHash() string {
@@ -1800,7 +1716,7 @@ type DirectoryEntry struct {
 
 func (x *DirectoryEntry) Reset() {
 	*x = DirectoryEntry{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[29]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1812,7 +1728,7 @@ func (x *DirectoryEntry) String() string {
 func (*DirectoryEntry) ProtoMessage() {}
 
 func (x *DirectoryEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[29]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1825,7 +1741,7 @@ func (x *DirectoryEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DirectoryEntry.ProtoReflect.Descriptor instead.
 func (*DirectoryEntry) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{29}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *DirectoryEntry) GetName() string {
@@ -1888,7 +1804,7 @@ type ListDirectoryRequest struct {
 
 func (x *ListDirectoryRequest) Reset() {
 	*x = ListDirectoryRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[30]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1900,7 +1816,7 @@ func (x *ListDirectoryRequest) String() string {
 func (*ListDirectoryRequest) ProtoMessage() {}
 
 func (x *ListDirectoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[30]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1913,7 +1829,7 @@ func (x *ListDirectoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDirectoryRequest.ProtoReflect.Descriptor instead.
 func (*ListDirectoryRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{30}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ListDirectoryRequest) GetWorkspaceRoot() string {
@@ -1947,7 +1863,7 @@ type ListDirectoryResponse struct {
 
 func (x *ListDirectoryResponse) Reset() {
 	*x = ListDirectoryResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[31]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1959,7 +1875,7 @@ func (x *ListDirectoryResponse) String() string {
 func (*ListDirectoryResponse) ProtoMessage() {}
 
 func (x *ListDirectoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[31]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1972,7 +1888,7 @@ func (x *ListDirectoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDirectoryResponse.ProtoReflect.Descriptor instead.
 func (*ListDirectoryResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{31}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ListDirectoryResponse) GetEntries() []*DirectoryEntry {
@@ -2002,7 +1918,7 @@ type ReadWorkspaceFileRequest struct {
 
 func (x *ReadWorkspaceFileRequest) Reset() {
 	*x = ReadWorkspaceFileRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[32]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2014,7 +1930,7 @@ func (x *ReadWorkspaceFileRequest) String() string {
 func (*ReadWorkspaceFileRequest) ProtoMessage() {}
 
 func (x *ReadWorkspaceFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[32]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2027,7 +1943,7 @@ func (x *ReadWorkspaceFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadWorkspaceFileRequest.ProtoReflect.Descriptor instead.
 func (*ReadWorkspaceFileRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{32}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ReadWorkspaceFileRequest) GetWorkspaceRoot() string {
@@ -2080,7 +1996,7 @@ type ReadWorkspaceFileResponse struct {
 
 func (x *ReadWorkspaceFileResponse) Reset() {
 	*x = ReadWorkspaceFileResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[33]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2092,7 +2008,7 @@ func (x *ReadWorkspaceFileResponse) String() string {
 func (*ReadWorkspaceFileResponse) ProtoMessage() {}
 
 func (x *ReadWorkspaceFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[33]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2105,7 +2021,7 @@ func (x *ReadWorkspaceFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadWorkspaceFileResponse.ProtoReflect.Descriptor instead.
 func (*ReadWorkspaceFileResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{33}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ReadWorkspaceFileResponse) GetTextContent() string {
@@ -2169,7 +2085,7 @@ type ReadExternalFileRequest struct {
 
 func (x *ReadExternalFileRequest) Reset() {
 	*x = ReadExternalFileRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2181,7 +2097,7 @@ func (x *ReadExternalFileRequest) String() string {
 func (*ReadExternalFileRequest) ProtoMessage() {}
 
 func (x *ReadExternalFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2194,7 +2110,7 @@ func (x *ReadExternalFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadExternalFileRequest.ProtoReflect.Descriptor instead.
 func (*ReadExternalFileRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{34}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ReadExternalFileRequest) GetPath() string {
@@ -2241,7 +2157,7 @@ type ReadExternalFileResponse struct {
 
 func (x *ReadExternalFileResponse) Reset() {
 	*x = ReadExternalFileResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2253,7 +2169,7 @@ func (x *ReadExternalFileResponse) String() string {
 func (*ReadExternalFileResponse) ProtoMessage() {}
 
 func (x *ReadExternalFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2266,7 +2182,7 @@ func (x *ReadExternalFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadExternalFileResponse.ProtoReflect.Descriptor instead.
 func (*ReadExternalFileResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{35}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ReadExternalFileResponse) GetTextContent() string {
@@ -2336,7 +2252,7 @@ type WatchWorkspaceDirsRequest struct {
 
 func (x *WatchWorkspaceDirsRequest) Reset() {
 	*x = WatchWorkspaceDirsRequest{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[36]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2348,7 +2264,7 @@ func (x *WatchWorkspaceDirsRequest) String() string {
 func (*WatchWorkspaceDirsRequest) ProtoMessage() {}
 
 func (x *WatchWorkspaceDirsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[36]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2361,7 +2277,7 @@ func (x *WatchWorkspaceDirsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchWorkspaceDirsRequest.ProtoReflect.Descriptor instead.
 func (*WatchWorkspaceDirsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{36}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *WatchWorkspaceDirsRequest) GetWorkspaceRoot() string {
@@ -2397,7 +2313,7 @@ type WatchWorkspaceDirsResponse struct {
 
 func (x *WatchWorkspaceDirsResponse) Reset() {
 	*x = WatchWorkspaceDirsResponse{}
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[37]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2409,7 +2325,7 @@ func (x *WatchWorkspaceDirsResponse) String() string {
 func (*WatchWorkspaceDirsResponse) ProtoMessage() {}
 
 func (x *WatchWorkspaceDirsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_workspace_proto_msgTypes[37]
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2422,7 +2338,7 @@ func (x *WatchWorkspaceDirsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchWorkspaceDirsResponse.ProtoReflect.Descriptor instead.
 func (*WatchWorkspaceDirsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{37}
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *WatchWorkspaceDirsResponse) GetWatchedCount() uint32 {
@@ -2450,7 +2366,7 @@ var File_verdor_core_v1_workspace_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\n" +
-	"\x1everdor/core/v1/workspace.proto\x12\x0everdor.core.v1\"f\n" +
+	"\x1everdor/core/v1/workspace.proto\x12\x0everdor.core.v1\x1a\x1bverdor/core/v1/common.proto\"f\n" +
 	"\x10MentionCandidate\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x14\n" +
@@ -2536,14 +2452,7 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\x13enabled_skill_names\x18\x02 \x03(\tR\x11enabledSkillNames\x120\n" +
 	"\x14disabled_skill_names\x18\x03 \x03(\tR\x12disabledSkillNames\"]\n" +
 	"\x1bUpdateSessionSkillsResponse\x12>\n" +
-	"\ractive_skills\x18\x01 \x03(\v2\x19.verdor.core.v1.SkillInfoR\factiveSkills\"\xc3\x01\n" +
-	"\x10SlashCommandInfo\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
-	"\vdescription\x18\x02 \x01(\tR\vdescription\x12\x14\n" +
-	"\x05usage\x18\x03 \x01(\tR\x05usage\x12\x1c\n" +
-	"\tavailable\x18\x04 \x01(\bR\tavailable\x12-\n" +
-	"\x12unavailable_reason\x18\x05 \x01(\tR\x11unavailableReason\x12\x16\n" +
-	"\x06source\x18\x06 \x01(\tR\x06source\"4\n" +
+	"\ractive_skills\x18\x01 \x03(\v2\x19.verdor.core.v1.SkillInfoR\factiveSkills\"4\n" +
 	"\x13ListCommandsRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\"T\n" +
@@ -2672,7 +2581,7 @@ func file_verdor_core_v1_workspace_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_workspace_proto_rawDescData
 }
 
-var file_verdor_core_v1_workspace_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
+var file_verdor_core_v1_workspace_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
 var file_verdor_core_v1_workspace_proto_goTypes = []any{
 	(*MentionCandidate)(nil),               // 0: verdor.core.v1.MentionCandidate
 	(*CompleteMentionRequest)(nil),         // 1: verdor.core.v1.CompleteMentionRequest
@@ -2692,26 +2601,26 @@ var file_verdor_core_v1_workspace_proto_goTypes = []any{
 	(*ListSkillsResponse)(nil),             // 15: verdor.core.v1.ListSkillsResponse
 	(*UpdateSessionSkillsRequest)(nil),     // 16: verdor.core.v1.UpdateSessionSkillsRequest
 	(*UpdateSessionSkillsResponse)(nil),    // 17: verdor.core.v1.UpdateSessionSkillsResponse
-	(*SlashCommandInfo)(nil),               // 18: verdor.core.v1.SlashCommandInfo
-	(*ListCommandsRequest)(nil),            // 19: verdor.core.v1.ListCommandsRequest
-	(*ListCommandsResponse)(nil),           // 20: verdor.core.v1.ListCommandsResponse
-	(*GetFileDiffRequest)(nil),             // 21: verdor.core.v1.GetFileDiffRequest
-	(*GetFileDiffResponse)(nil),            // 22: verdor.core.v1.GetFileDiffResponse
-	(*StageWorkspaceFilesRequest)(nil),     // 23: verdor.core.v1.StageWorkspaceFilesRequest
-	(*StageWorkspaceFilesResponse)(nil),    // 24: verdor.core.v1.StageWorkspaceFilesResponse
-	(*DiscardWorkspaceFilesRequest)(nil),   // 25: verdor.core.v1.DiscardWorkspaceFilesRequest
-	(*DiscardWorkspaceFilesResponse)(nil),  // 26: verdor.core.v1.DiscardWorkspaceFilesResponse
-	(*CommitWorkspaceChangesRequest)(nil),  // 27: verdor.core.v1.CommitWorkspaceChangesRequest
-	(*CommitWorkspaceChangesResponse)(nil), // 28: verdor.core.v1.CommitWorkspaceChangesResponse
-	(*DirectoryEntry)(nil),                 // 29: verdor.core.v1.DirectoryEntry
-	(*ListDirectoryRequest)(nil),           // 30: verdor.core.v1.ListDirectoryRequest
-	(*ListDirectoryResponse)(nil),          // 31: verdor.core.v1.ListDirectoryResponse
-	(*ReadWorkspaceFileRequest)(nil),       // 32: verdor.core.v1.ReadWorkspaceFileRequest
-	(*ReadWorkspaceFileResponse)(nil),      // 33: verdor.core.v1.ReadWorkspaceFileResponse
-	(*ReadExternalFileRequest)(nil),        // 34: verdor.core.v1.ReadExternalFileRequest
-	(*ReadExternalFileResponse)(nil),       // 35: verdor.core.v1.ReadExternalFileResponse
-	(*WatchWorkspaceDirsRequest)(nil),      // 36: verdor.core.v1.WatchWorkspaceDirsRequest
-	(*WatchWorkspaceDirsResponse)(nil),     // 37: verdor.core.v1.WatchWorkspaceDirsResponse
+	(*ListCommandsRequest)(nil),            // 18: verdor.core.v1.ListCommandsRequest
+	(*ListCommandsResponse)(nil),           // 19: verdor.core.v1.ListCommandsResponse
+	(*GetFileDiffRequest)(nil),             // 20: verdor.core.v1.GetFileDiffRequest
+	(*GetFileDiffResponse)(nil),            // 21: verdor.core.v1.GetFileDiffResponse
+	(*StageWorkspaceFilesRequest)(nil),     // 22: verdor.core.v1.StageWorkspaceFilesRequest
+	(*StageWorkspaceFilesResponse)(nil),    // 23: verdor.core.v1.StageWorkspaceFilesResponse
+	(*DiscardWorkspaceFilesRequest)(nil),   // 24: verdor.core.v1.DiscardWorkspaceFilesRequest
+	(*DiscardWorkspaceFilesResponse)(nil),  // 25: verdor.core.v1.DiscardWorkspaceFilesResponse
+	(*CommitWorkspaceChangesRequest)(nil),  // 26: verdor.core.v1.CommitWorkspaceChangesRequest
+	(*CommitWorkspaceChangesResponse)(nil), // 27: verdor.core.v1.CommitWorkspaceChangesResponse
+	(*DirectoryEntry)(nil),                 // 28: verdor.core.v1.DirectoryEntry
+	(*ListDirectoryRequest)(nil),           // 29: verdor.core.v1.ListDirectoryRequest
+	(*ListDirectoryResponse)(nil),          // 30: verdor.core.v1.ListDirectoryResponse
+	(*ReadWorkspaceFileRequest)(nil),       // 31: verdor.core.v1.ReadWorkspaceFileRequest
+	(*ReadWorkspaceFileResponse)(nil),      // 32: verdor.core.v1.ReadWorkspaceFileResponse
+	(*ReadExternalFileRequest)(nil),        // 33: verdor.core.v1.ReadExternalFileRequest
+	(*ReadExternalFileResponse)(nil),       // 34: verdor.core.v1.ReadExternalFileResponse
+	(*WatchWorkspaceDirsRequest)(nil),      // 35: verdor.core.v1.WatchWorkspaceDirsRequest
+	(*WatchWorkspaceDirsResponse)(nil),     // 36: verdor.core.v1.WatchWorkspaceDirsResponse
+	(*SlashCommandInfo)(nil),               // 37: verdor.core.v1.SlashCommandInfo
 }
 var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	0,  // 0: verdor.core.v1.CompleteMentionResponse.candidates:type_name -> verdor.core.v1.MentionCandidate
@@ -2720,11 +2629,11 @@ var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	6,  // 3: verdor.core.v1.CreateWorktreeResponse.worktree:type_name -> verdor.core.v1.WorktreeInfo
 	13, // 4: verdor.core.v1.ListSkillsResponse.skills:type_name -> verdor.core.v1.SkillInfo
 	13, // 5: verdor.core.v1.UpdateSessionSkillsResponse.active_skills:type_name -> verdor.core.v1.SkillInfo
-	18, // 6: verdor.core.v1.ListCommandsResponse.commands:type_name -> verdor.core.v1.SlashCommandInfo
+	37, // 6: verdor.core.v1.ListCommandsResponse.commands:type_name -> verdor.core.v1.SlashCommandInfo
 	5,  // 7: verdor.core.v1.StageWorkspaceFilesResponse.status:type_name -> verdor.core.v1.GetGitStatusResponse
 	5,  // 8: verdor.core.v1.DiscardWorkspaceFilesResponse.status:type_name -> verdor.core.v1.GetGitStatusResponse
 	5,  // 9: verdor.core.v1.CommitWorkspaceChangesResponse.status:type_name -> verdor.core.v1.GetGitStatusResponse
-	29, // 10: verdor.core.v1.ListDirectoryResponse.entries:type_name -> verdor.core.v1.DirectoryEntry
+	28, // 10: verdor.core.v1.ListDirectoryResponse.entries:type_name -> verdor.core.v1.DirectoryEntry
 	1,  // 11: verdor.core.v1.WorkspaceService.CompleteMention:input_type -> verdor.core.v1.CompleteMentionRequest
 	4,  // 12: verdor.core.v1.WorkspaceService.GetGitStatus:input_type -> verdor.core.v1.GetGitStatusRequest
 	7,  // 13: verdor.core.v1.WorkspaceService.ListWorktrees:input_type -> verdor.core.v1.ListWorktreesRequest
@@ -2732,15 +2641,15 @@ var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	11, // 15: verdor.core.v1.WorkspaceService.RemoveWorktree:input_type -> verdor.core.v1.RemoveWorktreeRequest
 	14, // 16: verdor.core.v1.WorkspaceService.ListSkills:input_type -> verdor.core.v1.ListSkillsRequest
 	16, // 17: verdor.core.v1.WorkspaceService.UpdateSessionSkills:input_type -> verdor.core.v1.UpdateSessionSkillsRequest
-	19, // 18: verdor.core.v1.WorkspaceService.ListCommands:input_type -> verdor.core.v1.ListCommandsRequest
-	21, // 19: verdor.core.v1.WorkspaceService.GetFileDiff:input_type -> verdor.core.v1.GetFileDiffRequest
-	23, // 20: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:input_type -> verdor.core.v1.StageWorkspaceFilesRequest
-	25, // 21: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:input_type -> verdor.core.v1.DiscardWorkspaceFilesRequest
-	27, // 22: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:input_type -> verdor.core.v1.CommitWorkspaceChangesRequest
-	30, // 23: verdor.core.v1.WorkspaceService.ListDirectory:input_type -> verdor.core.v1.ListDirectoryRequest
-	32, // 24: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:input_type -> verdor.core.v1.ReadWorkspaceFileRequest
-	34, // 25: verdor.core.v1.WorkspaceService.ReadExternalFile:input_type -> verdor.core.v1.ReadExternalFileRequest
-	36, // 26: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:input_type -> verdor.core.v1.WatchWorkspaceDirsRequest
+	18, // 18: verdor.core.v1.WorkspaceService.ListCommands:input_type -> verdor.core.v1.ListCommandsRequest
+	20, // 19: verdor.core.v1.WorkspaceService.GetFileDiff:input_type -> verdor.core.v1.GetFileDiffRequest
+	22, // 20: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:input_type -> verdor.core.v1.StageWorkspaceFilesRequest
+	24, // 21: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:input_type -> verdor.core.v1.DiscardWorkspaceFilesRequest
+	26, // 22: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:input_type -> verdor.core.v1.CommitWorkspaceChangesRequest
+	29, // 23: verdor.core.v1.WorkspaceService.ListDirectory:input_type -> verdor.core.v1.ListDirectoryRequest
+	31, // 24: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:input_type -> verdor.core.v1.ReadWorkspaceFileRequest
+	33, // 25: verdor.core.v1.WorkspaceService.ReadExternalFile:input_type -> verdor.core.v1.ReadExternalFileRequest
+	35, // 26: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:input_type -> verdor.core.v1.WatchWorkspaceDirsRequest
 	2,  // 27: verdor.core.v1.WorkspaceService.CompleteMention:output_type -> verdor.core.v1.CompleteMentionResponse
 	5,  // 28: verdor.core.v1.WorkspaceService.GetGitStatus:output_type -> verdor.core.v1.GetGitStatusResponse
 	8,  // 29: verdor.core.v1.WorkspaceService.ListWorktrees:output_type -> verdor.core.v1.ListWorktreesResponse
@@ -2748,15 +2657,15 @@ var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	12, // 31: verdor.core.v1.WorkspaceService.RemoveWorktree:output_type -> verdor.core.v1.RemoveWorktreeResponse
 	15, // 32: verdor.core.v1.WorkspaceService.ListSkills:output_type -> verdor.core.v1.ListSkillsResponse
 	17, // 33: verdor.core.v1.WorkspaceService.UpdateSessionSkills:output_type -> verdor.core.v1.UpdateSessionSkillsResponse
-	20, // 34: verdor.core.v1.WorkspaceService.ListCommands:output_type -> verdor.core.v1.ListCommandsResponse
-	22, // 35: verdor.core.v1.WorkspaceService.GetFileDiff:output_type -> verdor.core.v1.GetFileDiffResponse
-	24, // 36: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:output_type -> verdor.core.v1.StageWorkspaceFilesResponse
-	26, // 37: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:output_type -> verdor.core.v1.DiscardWorkspaceFilesResponse
-	28, // 38: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:output_type -> verdor.core.v1.CommitWorkspaceChangesResponse
-	31, // 39: verdor.core.v1.WorkspaceService.ListDirectory:output_type -> verdor.core.v1.ListDirectoryResponse
-	33, // 40: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:output_type -> verdor.core.v1.ReadWorkspaceFileResponse
-	35, // 41: verdor.core.v1.WorkspaceService.ReadExternalFile:output_type -> verdor.core.v1.ReadExternalFileResponse
-	37, // 42: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:output_type -> verdor.core.v1.WatchWorkspaceDirsResponse
+	19, // 34: verdor.core.v1.WorkspaceService.ListCommands:output_type -> verdor.core.v1.ListCommandsResponse
+	21, // 35: verdor.core.v1.WorkspaceService.GetFileDiff:output_type -> verdor.core.v1.GetFileDiffResponse
+	23, // 36: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:output_type -> verdor.core.v1.StageWorkspaceFilesResponse
+	25, // 37: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:output_type -> verdor.core.v1.DiscardWorkspaceFilesResponse
+	27, // 38: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:output_type -> verdor.core.v1.CommitWorkspaceChangesResponse
+	30, // 39: verdor.core.v1.WorkspaceService.ListDirectory:output_type -> verdor.core.v1.ListDirectoryResponse
+	32, // 40: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:output_type -> verdor.core.v1.ReadWorkspaceFileResponse
+	34, // 41: verdor.core.v1.WorkspaceService.ReadExternalFile:output_type -> verdor.core.v1.ReadExternalFileResponse
+	36, // 42: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:output_type -> verdor.core.v1.WatchWorkspaceDirsResponse
 	27, // [27:43] is the sub-list for method output_type
 	11, // [11:27] is the sub-list for method input_type
 	11, // [11:11] is the sub-list for extension type_name
@@ -2769,13 +2678,14 @@ func file_verdor_core_v1_workspace_proto_init() {
 	if File_verdor_core_v1_workspace_proto != nil {
 		return
 	}
+	file_verdor_core_v1_common_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_workspace_proto_rawDesc), len(file_verdor_core_v1_workspace_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   38,
+			NumMessages:   37,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

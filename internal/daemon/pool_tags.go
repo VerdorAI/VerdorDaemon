@@ -107,7 +107,9 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 		if trimmedTitle == "" {
 			return nil, status.Error(codes.InvalidArgument, "title cannot be empty")
 		}
+		userRenamed := true
 		basicUpd.Title = &trimmedTitle
+		basicUpd.UserRenamed = &userRenamed
 		effectiveTitle = trimmedTitle
 	}
 	if req.Pinned != nil {
@@ -200,7 +202,7 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 	p.mu.RUnlock()
 	if actor != nil {
 		if basicUpd.Title != nil {
-			actor.UpdateTitleMirror(*basicUpd.Title)
+			actor.MarkUserTitleUpdated(*basicUpd.Title)
 		}
 		if req.GetUpdateMountedRepos() {
 			actor.SyncProjectState(newProjectID, latestProjDetails)

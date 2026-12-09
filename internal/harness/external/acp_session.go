@@ -26,18 +26,52 @@ var (
 	_ contracts.HarnessSession           = (*acpSession)(nil)
 	_ contracts.ConfigOptionsSession     = (*acpSession)(nil)
 	_ contracts.WorkspaceSyncableSession = (*acpSession)(nil)
-	_ contracts.PoolMetadataSession      = (*acpSession)(nil)
+	_ contracts.PoolMetadataSession         = (*acpSession)(nil)
+	_ contracts.RemoteDeletableSession      = (*acpSession)(nil)
+	_ contracts.SlashCommandsSession        = (*acpSession)(nil)
+	_ contracts.SubagentControllableSession = (*acpSession)(nil)
 )
 
 type trackedToolCall struct {
-	Name      string    // 工具显示名或内部工具标识
-	InputJSON string    // 已上报的工具入参 JSON（含由 Locations 补齐的路径信息）
-	StartedAt time.Time // 工具调用开始时间，用于补齐完成耗时
+	Name             string    // 工具显示名或内部工具标识
+	InputJSON        string    // 已上报的工具入参 JSON（含由 Locations 补齐的路径信息）
+	StartedAt        time.Time // 工具调用开始时间，用于补齐完成耗时
+	LinkedSubagentID string    // L1 SessionReference 指向的子代理会话 ID
+	IsMetaSubagent   bool      // 是否为 L2 _meta.claudeCode.subagent 发起的虚拟子代理父工具
 }
 
 type pendingApproval struct {
-	ch       chan contracts.ApprovalDecision // 接收用户审批裁决的带缓冲通道
-	cancelCh chan struct{}                   // 会话关闭或回合中断时解除等待的取消通道
+	approvalID    string                          // 关联的审批记录唯一标识
+	toolCallID    string                          // 关联的工具调用 ID
+	subagentID    string                          // 所属外部子代理 ID（空为顶层父会话）
+	elicitationID acp.ElicitationId               // URL Mode Elicitation 标识（非 Elicitation 为空）
+	ch            chan contracts.ApprovalDecision // 接收用户审批裁决的带缓冲通道
+	cancelCh      chan struct{}                   // 会话关闭、回合中断或子代理取消时解除等待的通道
+	completeCh    chan struct{}                   // 代理通过 elicitation/complete 通知带外完成时解除等待的通道
+	cancelOnce    sync.Once                       // 确保 cancelCh 仅关闭一次
+	completeOnce  sync.Once                       // 确保 completeCh 仅关闭一次
+}
+
+func (p *pendingApproval) signalCancel() {
+	if p == nil {
+		return
+	}
+	p.cancelOnce.Do(func() {
+		if p.cancelCh != nil {
+			close(p.cancelCh)
+		}
+	})
+}
+
+func (p *pendingApproval) signalComplete() {
+	if p == nil {
+		return
+	}
+	p.completeOnce.Do(func() {
+		if p.completeCh != nil {
+			close(p.completeCh)
+		}
+	})
 }
 
 type acpSession struct {
@@ -50,7 +84,9 @@ type acpSession struct {
 	externalSessionID      string                      // 代理侧返回的会话 ID（受 mu 保护）
 	caps                   *corev1.HarnessCapabilities // 协议握手后确认的能力位图
 	supportsClose          bool                        // 代理是否在能力协商中声明支持 session/close
+	supportsDelete         bool                        // 代理是否在能力协商中声明支持 session/delete
 	supportsAdditionalDirs bool                        // 代理是否在能力协商中声明支持会话级 AdditionalDirectories
+	enableElicitation      bool                        // 本会话是否启用 ACP Elicitation 征询能力（默认 false，关闭时拒绝入站征询）
 	initialAddDirsFP       string                      // 建会期下发的附加目录规范指纹，用于动态挂载重连判定
 	autoApprovePermissions bool                        // 启动时是否开启 YOLO 全自动免审批模式
 	restartOnModeSwitch    bool                        // 切入/切出 YOLO 或不可热切权限模式时是否要求通过安全边界重启同会话生效
@@ -75,9 +111,16 @@ type acpSession struct {
 	configOptions       []*corev1.SessionConfigOption    // 会话握手及运行中最新水合的动态配置项列表
 	availableModes      []acp.SessionMode                // 握手阶段 ACP 返回的可用模式集合
 	currentMode         string                           // 当前 ACP 会话模式标识
-	toolCalls           map[string]*trackedToolCall      // 按工具调用 ID 追踪中的工具元数据
-	pendingApprovals    map[string]*pendingApproval      // 等待用户裁决的阻塞权限请求映射表
-	closing             bool                             // 标记 Close 已被调用并进入收尾阶段
+	toolCalls             map[string]*trackedToolCall             // 按复合键（subagentID + "\x00" + toolCallID）追踪中的工具元数据
+	pendingApprovals      map[string]*pendingApproval             // 等待用户裁决的阻塞权限/征询请求映射表
+	pendingElicitations   map[acp.ElicitationId]*pendingApproval  // 按 ElicitationId 索引的挂起 URL Mode 征询表
+	subagents             map[acp.SessionId]*acpSubagentBinding   // 按子会话 ID 索引的已宣告 L1 外部子代理绑定表
+	nativeSubagentsActive bool                                    // 一旦收到真实 L1 subagent_update 即置 true，用于压制同会话 L2 虚拟条目防双卡片
+	toolCallToL1Child     map[string]string                       // 父 toolCallId 到已关联 L1 子会话 ID 的映射表（用于 L1/L2 去重）
+	metaSubagents         map[string]struct{}                     // 已宣告过的 L2 虚拟子代理 ID（"meta:<tcID>"）集合
+	compactions           map[string]*acpCompactionState          // 按 compactionId 追踪中的结构化上下文压缩状态与摘要缓冲
+	availableCommands     []acp.AvailableCommand                  // 代理经 available_commands_update 上报的动态斜杠命令列表
+	closing               bool                                    // 标记 Close 已被调用并进入收尾阶段
 	closed              bool                             // 标记会话已完全关闭且不再接受发送事件
 	exitErr             error                            // 子进程 Wait 返回的退出错误
 	exited              bool                             // 标记子进程已退出
@@ -544,6 +587,9 @@ func (s *acpSession) ResolveApproval(_ context.Context, approvalID string, decis
 	pending, ok := s.pendingApprovals[approvalID]
 	if ok {
 		delete(s.pendingApprovals, approvalID)
+		if pending.elicitationID != "" && s.pendingElicitations[pending.elicitationID] == pending {
+			delete(s.pendingElicitations, pending.elicitationID)
+		}
 	}
 	s.mu.Unlock()
 	if !ok {
@@ -554,6 +600,193 @@ func (s *acpSession) ResolveApproval(_ context.Context, approvalID string, decis
 	default:
 	}
 	return nil
+}
+
+// ListSlashCommands 返回底层 ACP 代理经 available_commands_update 上报的动态斜杠命令快照。
+func (s *acpSession) ListSlashCommands(_ context.Context) ([]*corev1.SlashCommandInfo, error) {
+	s.mu.Lock()
+	cmds := append([]acp.AvailableCommand(nil), s.availableCommands...)
+	s.mu.Unlock()
+	return convertACPCommandsToProto(cmds), nil
+}
+
+// ExecuteSlashCommand 将命中 ACP 代理已公布斜杠命令列表的指令作为标准 Prompt 回合提交，
+// 严格遵循 actor_slash.go 握手契约：空闲时启动新回合并返回 (false, turnID, nil)；活跃回合中返回 ErrPreconditionFailed。
+func (s *acpSession) ExecuteSlashCommand(ctx context.Context, rawInput string) (bool, string, error) {
+	trimmed := strings.TrimSpace(rawInput)
+	if trimmed == "" {
+		return false, "", nil
+	}
+	fields := strings.Fields(trimmed)
+	cmdName := strings.TrimPrefix(strings.ToLower(fields[0]), "/")
+	if cmdName == "" {
+		return false, "", nil
+	}
+
+	s.mu.Lock()
+	matched := false
+	for _, cmd := range s.availableCommands {
+		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(cmd.Name), "/"), cmdName) {
+			matched = true
+			break
+		}
+	}
+	busy := s.activeTurn != nil
+	s.mu.Unlock()
+
+	if !matched {
+		return false, "", fmt.Errorf("%w: unknown slash command /%s", contracts.ErrNotFound, cmdName)
+	}
+	if busy {
+		return false, "", fmt.Errorf("%w: active turn in progress", contracts.ErrPreconditionFailed)
+	}
+	handle, err := s.StartTurn(ctx, contracts.TurnInput{Prompt: trimmed})
+	if err != nil {
+		return false, "", err
+	}
+	return false, handle.TurnID, nil
+}
+
+// CancelSubagent 中止指定受限外部子代理的当前前台工作（不销毁该子代理）；
+// 仅对经 L1 subagent_update 宣告且显式授权 capabilities.cancel 的子代理生效，
+// 同时收敛该子代理名下全部挂起审批防止僵尸审批卡。
+func (s *acpSession) CancelSubagent(ctx context.Context, subagentID string) error {
+	trimmed := strings.TrimSpace(subagentID)
+	if trimmed == "" {
+		return fmt.Errorf("%w: subagent_id is required", contracts.ErrInvalidArgument)
+	}
+	if s.sharedConn != nil && s.sharedConn.isDead() {
+		return fmt.Errorf("%w: ACP session is closed", contracts.ErrPreconditionFailed)
+	}
+	childID := acp.SessionId(trimmed)
+
+	var canceled []*pendingApproval
+	s.mu.Lock()
+	if s.closing || s.closed || s.exited || s.conn == nil {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: ACP session is closed", contracts.ErrPreconditionFailed)
+	}
+	binding, ok := s.subagents[childID]
+	if !ok || binding == nil || !binding.CanCancel {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: subagent %q does not support independent cancellation", contracts.ErrUnsupported, trimmed)
+	}
+	conn := s.conn
+	for id, p := range s.pendingApprovals {
+		if p != nil && p.subagentID == trimmed {
+			canceled = append(canceled, p)
+			delete(s.pendingApprovals, id)
+			if p.elicitationID != "" && s.pendingElicitations[p.elicitationID] == p {
+				delete(s.pendingElicitations, p.elicitationID)
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	nowMs := time.Now().UnixMilli()
+	for _, p := range canceled {
+		p.signalCancel()
+	}
+	if len(canceled) > 0 {
+		// 异步发送审批取消事件，避免在 SessionActor 主事件循环内同步调用 CancelSubagent 时因 events 通道满而产生自阻塞死锁。
+		go func(items []*pendingApproval) {
+			for _, p := range items {
+				if p.approvalID != "" {
+					s.emit(contracts.CanonicalEvent{
+						Kind:            contracts.CanonicalEventApprovalCanceled,
+						ApprovalID:      p.approvalID,
+						ToolCallID:      p.toolCallID,
+						SubagentID:      trimmed,
+						AutoAllowed:     false,
+						ApprovalReason:  "subagent_cancelled",
+						TimestampUnixMs: nowMs,
+					})
+				}
+			}
+		}(canceled)
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return conn.Cancel(ctx, acp.CancelNotification{
+		SessionId: childID,
+	})
+}
+
+func (s *acpSession) lookupLocalSubagent(sid acp.SessionId) *acpSubagentBinding {
+	if s == nil || sid == "" {
+		return nil
+	}
+	s.mu.Lock()
+	b := cloneSubagentBinding(s.subagents[sid])
+	s.mu.Unlock()
+	return b
+}
+
+// registerOrUpdateSubagent 在本地与共享连接池路由表中登记或 Patch 外部子代理绑定，
+// 严格遵循 acpMuxConnection.mu → acpSession.mu 锁序（先释放 s.mu 再更新 sharedConn）。
+func (s *acpSession) registerOrUpdateSubagent(parentSubID string, upd *acp.SessionSubagentUpdate) *acpSubagentBinding {
+	if s == nil || upd == nil || upd.SessionId == "" {
+		return nil
+	}
+	s.mu.Lock()
+	if s.subagents == nil {
+		s.subagents = make(map[acp.SessionId]*acpSubagentBinding)
+	}
+	s.nativeSubagentsActive = true
+	next := applySubagentUpdatePatch(s.subagents[upd.SessionId], s, parentSubID, upd)
+	s.subagents[upd.SessionId] = next
+	snapshot := cloneSubagentBinding(next)
+	shared := s.sharedConn
+	parentExtID := acp.SessionId(s.externalSessionID)
+	s.mu.Unlock()
+
+	if shared != nil {
+		shared.registerChildSession(parentExtID, upd.SessionId, snapshot)
+	}
+	return snapshot
+}
+
+func (s *acpSession) hasPendingElicitation(id acp.ElicitationId) bool {
+	if s == nil || id == "" {
+		return false
+	}
+	s.mu.Lock()
+	_, ok := s.pendingElicitations[id]
+	s.mu.Unlock()
+	return ok
+}
+
+func (s *acpSession) completeElicitation(elicitationID acp.ElicitationId) bool {
+	if s == nil || elicitationID == "" {
+		return false
+	}
+	s.mu.Lock()
+	p, ok := s.pendingElicitations[elicitationID]
+	if ok && p != nil {
+		delete(s.pendingElicitations, elicitationID)
+		if p.approvalID != "" && s.pendingApprovals[p.approvalID] == p {
+			delete(s.pendingApprovals, p.approvalID)
+		}
+	}
+	s.mu.Unlock()
+	if !ok || p == nil {
+		return false
+	}
+	p.signalComplete()
+	if p.approvalID != "" {
+		s.emit(contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventApprovalCanceled,
+			ApprovalID:      p.approvalID,
+			ToolCallID:      p.toolCallID,
+			SubagentID:      p.subagentID,
+			AutoAllowed:     true,
+			ApprovalReason:  "elicitation_completed_by_agent",
+			TimestampUnixMs: time.Now().UnixMilli(),
+		})
+	}
+	return true
 }
 
 func (s *acpSession) Close(ctx context.Context) error {
@@ -637,6 +870,36 @@ func (s *acpSession) Close(ctx context.Context) error {
 		}
 	})
 	return closeErr
+}
+
+// DeleteRemoteSession 在底层连接存活且代理声明支持 `session/delete` 时尽力清理远端持久化会话；
+// 若代理未声明该能力、会话已关闭或尚无远端会话 ID，直接返回 nil。
+func (s *acpSession) DeleteRemoteSession(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.sharedConn != nil && s.sharedConn.isDead() {
+		return nil
+	}
+
+	s.mu.Lock()
+	supportsDelete := s.supportsDelete
+	extID := strings.TrimSpace(s.externalSessionID)
+	conn := s.conn
+	inactive := s.closing || s.closed || s.exited
+	s.mu.Unlock()
+
+	if !supportsDelete || inactive || extID == "" || conn == nil {
+		return nil
+	}
+
+	_, err := conn.DeleteSession(ctx, acp.DeleteSessionRequest{
+		SessionId: acp.SessionId(extID),
+	})
+	return err
 }
 
 // markParentExited 在共享进程退出且 procWaitDone 尚未广播前同步记录退出状态，
@@ -786,14 +1049,11 @@ func (s *acpSession) cancelAllPendingApprovals() {
 	s.mu.Lock()
 	pending := s.pendingApprovals
 	s.pendingApprovals = make(map[string]*pendingApproval)
+	s.pendingElicitations = make(map[acp.ElicitationId]*pendingApproval)
 	s.mu.Unlock()
 
 	for _, p := range pending {
-		select {
-		case <-p.cancelCh:
-		default:
-			close(p.cancelCh)
-		}
+		p.signalCancel()
 	}
 }
 

@@ -35,6 +35,7 @@ type ACPBucketKey struct {
 	AutoApprove           bool               // 是否启用 YOLO 全自动免审批（--dangerously-skip-permissions）
 	Sandbox               bool               // 是否启用进程级 --sandbox 开关
 	Agent                 string             // 自定义 --agent 入口名称
+	EnableElicitation     bool               // 是否在 ACP initialize 握手时声明 Elicitation 能力（默认 false，隔离不同能力桶）
 	ArgsFingerprint       string             // 剔除 --add-dir/-add-dir 与 --log-file 及其值后的规范启动参数签名
 	EnvHash               string             // 排序后的进程环境变量 SHA-256 十六进制摘要
 }
@@ -55,6 +56,7 @@ func (k ACPBucketKey) Hash() string {
 	writeField(fmt.Sprintf("%t", k.AutoApprove))
 	writeField(fmt.Sprintf("%t", k.Sandbox))
 	writeField(k.Agent)
+	writeField(fmt.Sprintf("%t", k.EnableElicitation))
 	writeField(k.ArgsFingerprint)
 	writeField(k.EnvHash)
 	return hex.EncodeToString(h.Sum(nil))
@@ -85,15 +87,16 @@ func (k ACPBucketKey) binaryProbeKey() binaryProbeKey {
 }
 
 type acpBucketKeyInput struct {
-	Kind          corev1.HarnessKind
-	BinaryPath    string
-	IsolationMode string
-	ProfileDir    string
-	AutoApprove   bool
-	Sandbox       bool
-	Agent         string
-	Args          []string
-	Env           []string
+	Kind              corev1.HarnessKind
+	BinaryPath        string
+	IsolationMode     string
+	ProfileDir        string
+	AutoApprove       bool
+	Sandbox           bool
+	Agent             string
+	EnableElicitation bool
+	Args              []string
+	Env               []string
 }
 
 func buildACPBucketKey(in acpBucketKeyInput) ACPBucketKey {
@@ -116,6 +119,7 @@ func buildACPBucketKey(in acpBucketKeyInput) ACPBucketKey {
 		AutoApprove:           in.AutoApprove,
 		Sandbox:               in.Sandbox,
 		Agent:                 strings.TrimSpace(in.Agent),
+		EnableElicitation:     in.EnableElicitation,
 		ArgsFingerprint:       fingerprintACPArgs(in.Args),
 		EnvHash:               hashProcessEnv(in.Env),
 	}

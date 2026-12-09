@@ -16,18 +16,24 @@ type CanonicalEventKind string
 
 // 所有受管执行引擎共同遵循的规范化事件类型词汇表。
 const (
-	CanonicalEventTextDelta         CanonicalEventKind = "text_delta"          // 助手文本增量输出事件。
-	CanonicalEventThinkingDelta     CanonicalEventKind = "thinking_delta"      // 助手思考链增量输出事件。
-	CanonicalEventToolCallStarted   CanonicalEventKind = "tool_call_started"   // 工具调用开始执行事件。
-	CanonicalEventToolCallDelta     CanonicalEventKind = "tool_call_delta"     // 工具调用流式输出增量事件。
-	CanonicalEventToolCallCompleted CanonicalEventKind = "tool_call_completed" // 工具调用执行完成事件。
-	CanonicalEventApprovalRequested CanonicalEventKind = "approval_requested"  // 工具调用请求人工审批事件。
-	CanonicalEventUsageUpdated      CanonicalEventKind = "usage_updated"       // 模型 Token 与费用统计增量更新事件。
-	CanonicalEventTurnSettled          CanonicalEventKind = "turn_settled"           // 当前回合结束结算（成功、中断或失败）事件。
-	CanonicalEventSystemNotice         CanonicalEventKind = "system_notice"          // 来自执行引擎的系统级提示或警告通知事件。
-	CanonicalEventConfigOptionsUpdated CanonicalEventKind = "config_options_updated" // 会话动态配置项列表（如 model、thought_level、mode）更新事件。
-	CanonicalEventQueueUpdated         CanonicalEventKind = "queue_updated"          // 会话待发送队列（steer / follow_up）变更同步事件。
-	CanonicalEventSessionDetached      CanonicalEventKind = "session_detached"       // 内部生命周期事件：底层共享连接或空闲会话已脱离，通知上层安全降级回休眠态（绝不落盘或推给客户端）。
+	CanonicalEventTextDelta                CanonicalEventKind = "text_delta"                 // 助手文本增量输出事件。
+	CanonicalEventThinkingDelta            CanonicalEventKind = "thinking_delta"             // 助手思考链增量输出事件。
+	CanonicalEventToolCallStarted          CanonicalEventKind = "tool_call_started"          // 工具调用开始执行事件。
+	CanonicalEventToolCallDelta            CanonicalEventKind = "tool_call_delta"            // 工具调用流式输出增量事件。
+	CanonicalEventToolCallCompleted        CanonicalEventKind = "tool_call_completed"        // 工具调用执行完成事件。
+	CanonicalEventApprovalRequested        CanonicalEventKind = "approval_requested"         // 工具调用请求人工审批事件。
+	CanonicalEventUsageUpdated             CanonicalEventKind = "usage_updated"              // 模型 Token 与费用统计增量更新事件。
+	CanonicalEventTurnSettled              CanonicalEventKind = "turn_settled"               // 当前回合结束结算（成功、中断或失败）事件。
+	CanonicalEventSystemNotice             CanonicalEventKind = "system_notice"              // 来自执行引擎的系统级提示或警告通知事件。
+	CanonicalEventConfigOptionsUpdated     CanonicalEventKind = "config_options_updated"     // 会话动态配置项列表（如 model、thought_level、mode）更新事件。
+	CanonicalEventQueueUpdated             CanonicalEventKind = "queue_updated"              // 会话待发送队列（steer / follow_up）变更同步事件。
+	CanonicalEventSessionDetached          CanonicalEventKind = "session_detached"           // 内部生命周期事件：底层共享连接或空闲会话已脱离，通知上层安全降级回休眠态（绝不落盘或推给客户端）。
+	CanonicalEventSubagentUpdated          CanonicalEventKind = "subagent_updated"           // 外部子代理宣告、状态/元数据/能力补丁更新事件。
+	CanonicalEventSubagentMessage          CanonicalEventKind = "subagent_message"           // 父子会话之间的跨会话消息或流式分片事件。
+	CanonicalEventCompactionUpdated        CanonicalEventKind = "compaction_updated"         // 结构化上下文压缩状态与摘要更新事件。
+	CanonicalEventAvailableCommandsUpdated CanonicalEventKind = "available_commands_updated" // 引擎动态可用斜杠命令列表更新事件。
+	CanonicalEventSessionInfoUpdated       CanonicalEventKind = "session_info_updated"       // 引擎推送的会话标题等元数据更新事件。
+	CanonicalEventApprovalCanceled         CanonicalEventKind = "approval_canceled"          // 底层代理完成带外征询或取消子代理时触发的审批自动收敛事件。
 )
 
 // OpenSessionOptions 在打开具体执行引擎会话时传递会话作用域参数与插件工具依赖。
@@ -52,12 +58,12 @@ type OpenSessionOptions struct {
 
 // TurnAttachment 表示随单轮用户输入附带的外部多模态图片、本地文件路径链接或受限暂存文件。
 type TurnAttachment struct {
-	Name      string                 // 原始文件名（如 screenshot.png、archive.zip）
-	MimeType  string                 // MIME 类型（如 image/png、application/zip）
-	Kind      corev1.AttachmentKind  // 载体分流类型（图片 / 本地文件链接 / 受限内联文件）
-	Data      []byte                 // 内联二进制载荷（仅 IMAGE 或受限 INLINE_FILE 使用，FILE_LINK 恒为空）
-	LocalPath string                 // 本机绝对路径或服务端受控暂存路径
-	SizeBytes uint64                 // 原始文件体积（字节）
+	Name      string                // 原始文件名（如 screenshot.png、archive.zip）
+	MimeType  string                // MIME 类型（如 image/png、application/zip）
+	Kind      corev1.AttachmentKind // 载体分流类型（图片 / 本地文件链接 / 受限内联文件）
+	Data      []byte                // 内联二进制载荷（仅 IMAGE 或受限 INLINE_FILE 使用，FILE_LINK 恒为空）
+	LocalPath string                // 本机绝对路径或服务端受控暂存路径
+	SizeBytes uint64                // 原始文件体积（字节）
 }
 
 // TurnInput 表示向 [HarnessSession] 提交的单轮用户输入。
@@ -87,19 +93,19 @@ type ApprovalDecision struct {
 // CanonicalEvent 是所有 [HarnessSession] 驱动发出的统一规范事件载荷，
 // 由 SessionActor 负责投影并持久化为 [corev1.SessionServerFrame]。
 type CanonicalEvent struct {
-	Kind              CanonicalEventKind // 规范化事件类型标识
-	TurnID            string             // 关联回合 ID
-	ItemID            string             // 消息或内容块条目 ID
-	TextDelta         string             // 文本增量片段（用于 text_delta）
-	ThinkingDelta     string             // 思考链增量片段（用于 thinking_delta）
-	ToolCallID        string             // 工具调用唯一标识
-	ToolName          string             // 工具名称
-	InputJSON         string             // 工具调用输入参数 JSON
-	OutputDelta       string             // 工具流式输出增量文本
-	Output            string             // 工具执行结束时的完整输出文本
-	IsStderr          bool               // 标识当前工具流式增量是否来自标准错误输出
-	IsError           bool               // 标识工具调用是否以失败告终
-	DurationMs        int64              // 工具调用执行耗时（毫秒）
+	Kind                   CanonicalEventKind            // 规范化事件类型标识
+	TurnID                 string                        // 关联回合 ID
+	ItemID                 string                        // 消息或内容块条目 ID
+	TextDelta              string                        // 文本增量片段（用于 text_delta）
+	ThinkingDelta          string                        // 思考链增量片段（用于 thinking_delta）
+	ToolCallID             string                        // 工具调用唯一标识
+	ToolName               string                        // 工具名称
+	InputJSON              string                        // 工具调用输入参数 JSON
+	OutputDelta            string                        // 工具流式输出增量文本
+	Output                 string                        // 工具执行结束时的完整输出文本
+	IsStderr               bool                          // 标识当前工具流式增量是否来自标准错误输出
+	IsError                bool                          // 标识工具调用是否以失败告终
+	DurationMs             int64                         // 工具调用执行耗时（毫秒）
 	ApprovalID             string                        // 触发审批时的审批记录 ID
 	ApprovalReason         string                        // 触发人工审批的原因说明
 	SupportsRewrite        bool                          // 标识审批裁决是否支持改写工具参数
@@ -110,16 +116,38 @@ type CanonicalEvent struct {
 	QueuedSteering         []string                      // 引擎当前挂起的引导消息队列（用于 queue_updated）
 	QueuedFollowUp         []string                      // 引擎当前挂起的追问消息队列（用于 queue_updated）
 	Usage                  *UsageTotals                  // 本次增量上报的计费 Token 与费用统计（仅用于累计记账，非上下文水位）
-	ContextWindow     *ContextWindowSnapshot // 当前单步或压缩校准后的真实上下文窗口占用快照（与累计用量解耦）
-	TurnStatus        corev1.TurnStatus      // 回合结算后的最终状态
-	ErrorMessage      string             // 回合失败或系统异常时的错误消息
-	UndoCount         uint32             // 当前可回退检查点数量
-	NoticeLevel       string             // 系统通知等级（如 info、warn、error）
-	NoticeCode        string             // 系统通知机器可读代码
-	NoticeMessage     string             // 系统通知面向用户展示的消息内容
-	ExternalSessionID string                        // 外部执行引擎更新或回传的会话 ID
-	ConfigOptions     []*corev1.SessionConfigOption // 更新后的全量动态配置项列表（用于 config_options_updated）
-	TimestampUnixMs   int64                         // 事件产生时的 Unix 毫秒时间戳
+	ContextWindow          *ContextWindowSnapshot        // 当前单步或压缩校准后的真实上下文窗口占用快照（与累计用量解耦）
+	TurnStatus             corev1.TurnStatus             // 回合结算后的最终状态
+	ErrorMessage           string                        // 回合失败或系统异常时的错误消息
+	UndoCount              uint32                        // 当前可回退检查点数量
+	NoticeLevel            string                        // 系统通知等级（如 info、warn、error）
+	NoticeCode             string                        // 系统通知机器可读代码
+	NoticeMessage          string                        // 系统通知面向用户展示的消息内容
+	ExternalSessionID      string                        // 外部执行引擎更新或回传的会话 ID
+	ConfigOptions          []*corev1.SessionConfigOption // 更新后的全量动态配置项列表（用于 config_options_updated）
+	SubagentID             string                        // 非空表示该事件产生于指定外部子代理（L1 childSessionID 或 L2 "meta:<tcID>"），SessionActor 严禁将其混入父正文
+	ParentSubagentID       string                        // 嵌套子代理的直接父子代理 ID（直接归属顶层父会话时为空）
+	ParentToolCallID       string                        // L2 嵌套事件的父 toolCallId，或 L1 工具卡与子代理的关联锚点
+	LinkedSubagentID       string                        // 用于父 ToolCall：该工具卡通过 SessionReference 指向的子代理 ID
+	RecognitionTier        string                        // 识别来源分层："acp_native" | "meta_transcript" | "heuristic"
+	SubagentTitle          string                        // 子代理展示标题
+	SubagentDescription    string                        // 子代理职责描述
+	SubagentState          string                        // 子代理状态："running" | "idle" | "requires_action" | "unknown" | ""
+	SubagentIdleReason     string                        // 子代理进入 idle 状态时的细分结束原因（end_turn / cancelled / error 等）
+	SubagentCanCancel      bool                          // 客户端是否被授权独立取消该子代理
+	SubagentCWD            string                        // 子代理有效工作目录（经父沙箱交集裁剪后）
+	SenderSubagentID       string                        // 跨会话消息发送方标识（"" 表示顶层父会话）
+	RecipientSubagentID    string                        // 跨会话消息接收方标识（"" 表示顶层父会话）
+	IsMessageChunk         bool                          // true 表示按 ItemID 追加分片，false 表示整条消息 upsert
+	CompactionID           string                        // 上下文压缩唯一 ID
+	CompactionStatus       string                        // 上下文压缩状态："in_progress" | "completed" | "failed" | "cancelled"
+	CompactionSummary      string                        // 压缩保留摘要（增量或完整文本）
+	AvailableCommands      []*corev1.SlashCommandInfo    // 更新后的可用斜杠命令列表
+	SessionTitle           string                        // Agent 建议的新会话标题
+	ElicitationID          string                        // ACP Elicitation 关联 ID
+	ElicitationURL         string                        // URL Mode Elicitation 跳转链接
+	AutoAllowed            bool                          // 用于 approval_canceled：true 表示代理侧已完成带外授权（ALLOW），false 表示取消（DENY）
+	TimestampUnixMs        int64                         // 事件产生时的 Unix 毫秒时间戳
 }
 
 // HarnessSession 表示绑定到单个 SessionActor 的活跃执行引擎会话实例。
@@ -268,6 +296,18 @@ type HarnessPoolController interface {
 
 	// Close 优雅关闭共享连接池中全部连接并终止受管子进程。
 	Close(ctx context.Context) error
+}
+
+// SubagentControllableSession 为支持独立取消受限外部子代理的 [HarnessSession] 提供可选扩展接口。
+type SubagentControllableSession interface {
+	// CancelSubagent 请求底层引擎中止指定外部子代理的当前前台工作（不销毁该子代理）。
+	CancelSubagent(ctx context.Context, subagentID string) error
+}
+
+// RemoteDeletableSession 为支持在删除本地会话前尽力清理上游远端持久化会话的 [HarnessSession] 提供可选扩展接口。
+type RemoteDeletableSession interface {
+	// DeleteRemoteSession 在底层连接存活且代理声明支持 session/delete 时尽力删除远端会话，失败由调用方降级忽略。
+	DeleteRemoteSession(ctx context.Context) error
 }
 
 // CloneSessionConfigOptions 返回配置项切片及其元素的深拷贝，避免跨协程共享可变 Protobuf 指针。

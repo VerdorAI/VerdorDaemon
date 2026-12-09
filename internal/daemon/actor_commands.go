@@ -59,9 +59,39 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 		return a.handleSlashCommand(ctx, cmdID, client, cmd.SlashCommand)
 	case *corev1.SendSessionCommandRequest_SetConfigOption:
 		return a.handleSetConfigOption(ctx, cmdID, cmd.SetConfigOption)
+	case *corev1.SendSessionCommandRequest_CancelSubagent:
+		return a.handleCancelSubagent(ctx, cmdID, cmd.CancelSubagent)
 	default:
 		return nil, status.Error(codes.InvalidArgument, "command payload is required")
 	}
+}
+
+func (a *SessionActor) handleCancelSubagent(ctx context.Context, cmdID string, cmd *corev1.CancelSubagentCommand) (*corev1.SendSessionCommandResponse, error) {
+	subID := strings.TrimSpace(cmd.GetSubagentId())
+	if subID == "" {
+		return nil, status.Error(codes.InvalidArgument, "subagent_id is required")
+	}
+	if a.harness == nil {
+		return nil, status.Error(codes.FailedPrecondition, "session harness is not active")
+	}
+	ctrl, ok := a.harness.(contracts.SubagentControllableSession)
+	if !ok || ctrl == nil {
+		return nil, status.Error(codes.Unimplemented, "harness does not support cancelling subagents")
+	}
+	if err := ctrl.CancelSubagent(ctx, subID); err != nil {
+		return nil, mapDomainError(err)
+	}
+	a.idemp.Put(cmdID, cmdAckRecord{
+		seq:     a.session.LatestSeq,
+		turnID:  a.session.ActiveTurnID,
+		message: "subagent cancelled",
+	})
+	return &corev1.SendSessionCommandResponse{
+		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:     a.session.LatestSeq,
+		TurnId:  a.session.ActiveTurnID,
+		Message: "subagent cancelled",
+	}, nil
 }
 
 func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.SubmitTurnCommand) (*corev1.SendSessionCommandResponse, error) {
@@ -428,18 +458,18 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	a.session.ActiveTurnID = ""
 	a.setActiveTurnID("")
 	a.session.TurnStatus = abortedStatus
+	cancelReason := strings.TrimSpace(reason)
+	if cancelReason == "" {
+		cancelReason = "turn interrupted"
+	}
+	// 顶层与子会话中断均统一收敛 SQLite/Broker 中已无人等待的挂起审批与 Elicitation，杜绝僵尸 pending 卡。
+	a.cancelPendingApprovalsInLoop(ctx, cancelReason)
+	if a.onInterruptCleanupApprovals != nil {
+		a.onInterruptCleanupApprovals(a.sessionID, cancelReason)
+	}
 	if a.parentSessionID != "" {
-		cancelReason := strings.TrimSpace(reason)
-		if cancelReason == "" {
-			cancelReason = "subsession interrupted"
-		}
 		a.session.SubSessionState = contracts.SubSessionStateCancelled
 		a.SetSubSessionState(contracts.SubSessionStateCancelled)
-		// 统一终结该子会话在 SQLite/Broker 中的全部挂起审批、同步父子清卡并唤醒内存等待器，防止留下僵尸待审批记录。
-		a.cancelPendingApprovalsInLoop(ctx, cancelReason)
-		if a.onInterruptCleanupApprovals != nil {
-			a.onInterruptCleanupApprovals(a.sessionID, cancelReason)
-		}
 		if a.onSubSessionStateChanged != nil {
 			a.onSubSessionStateChanged(a.sessionID, a.parentSessionID, contracts.SubSessionStateCancelled, a.session.Title, strings.TrimSpace(reason))
 		}
@@ -603,9 +633,7 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 	if cmd.GetDecision() == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_UNSPECIFIED {
 		return nil, status.Error(codes.InvalidArgument, "decision is required")
 	}
-	if cmd.GetUpdatedInputJson() != "" && !a.capabilities().GetSupportsApprovalRewrite() {
-		return nil, status.Error(codes.Unimplemented, "harness does not support approval input rewrite")
-	}
+	// 放行单条支持改写的审批（如 ACP Elicitation Form），由 ApprovalBroker 按单条 ApprovalRecord.SupportsRewrite 精确校验。
 	if updated := strings.TrimSpace(cmd.GetUpdatedInputJson()); updated != "" {
 		if err := contracts.ValidateJSONObject(updated); err != nil {
 			return nil, mapDomainError(err)
