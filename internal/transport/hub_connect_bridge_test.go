@@ -228,6 +228,8 @@ func TestConnectHTTP1HandlerProcedureCoverageAndValidation(t *testing.T) {
 		"/verdor.core.v1.BackgroundService/WatchBackground",
 		"/verdor.core.v1.NodeService/UpdateDaemon",
 		"/verdor.core.v1.NoticeService/WatchNotices",
+		"/verdor.core.v1.PluginService/BrowserWatchTab",
+		"/verdor.core.v1.PluginService/InstallManagedBrowserRuntime",
 		"/verdor.core.v1.SessionService/CreateSessionStream",
 		"/verdor.core.v1.SessionService/WatchSession",
 	}

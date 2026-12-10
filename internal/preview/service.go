@@ -54,11 +54,19 @@ func WithBuiltinWebEnrichment(enabled bool) ServiceOption {
 	}
 }
 
+// WithCookieProvider 为默认构造的 [WebPreviewService] 与 [CardImageProxy] 注入受控内部浏览器 Cookie 提供者。
+func WithCookieProvider(provider InternalCookieProvider) ServiceOption {
+	return func(s *Service) {
+		s.cookieProvider = provider
+	}
+}
+
 // Service 编排插件解析器、内置实体提供方与公开网页 OG 抓取服务，提供统一且安全的链接预览入口。
 type Service struct {
 	pluginResolver      PluginLinkCardResolver // 可选的插件级链接卡片解析钩子
 	builtin             *BuiltinProvider       // 内置实体解析器（GitHub PR/Issue 与内部引用）
 	web                 *WebPreviewService     // 具备 SSRF 防护的网页 OG 抓取服务
+	cookieProvider      InternalCookieProvider // 可选的受控内置浏览器精确域名 Cookie 提供者
 	pluginTimeout       time.Duration          // 插件解析单次调用超时上限（默认 3 秒）
 	enableBuiltinEnrich bool                   // 是否允许内置 GitHub 卡片联网补充标题与摘要
 }
@@ -75,7 +83,11 @@ func NewService(opts ...ServiceOption) *Service {
 		}
 	}
 	if s.web == nil {
-		s.web = NewWebPreviewService()
+		var webOpts []WebPreviewOption
+		if s.cookieProvider != nil {
+			webOpts = append(webOpts, WithInternalCookieProvider(s.cookieProvider))
+		}
+		s.web = NewWebPreviewService(webOpts...)
 	}
 	if s.builtin == nil {
 		var enrich BuiltinEnricher
@@ -181,6 +193,13 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 	resp := s.web.Preview(ctx, rawURL)
 	SanitizeResponse(resp)
 	return resp, nil
+}
+
+// InvalidateAuthCache 立即清除受内部浏览器 Cookie 授权影响的网页与图片缓存条目。
+func (s *Service) InvalidateAuthCache() {
+	if s != nil && s.web != nil {
+		s.web.InvalidateAuthCache()
+	}
 }
 
 // SanitizeResponse 对 [corev1.PreviewLinkResponse] 中的插件 ID、失败原因及嵌套卡片执行安全清洗与截断。

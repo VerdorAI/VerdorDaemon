@@ -811,6 +811,90 @@ func (x *HarnessConfigSummary) GetIsolationMode() HarnessIsolationMode {
 	return HarnessIsolationMode_HARNESS_ISOLATION_MODE_UNSPECIFIED
 }
 
+type BrowserRuntimeSummary struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Available       bool                   `protobuf:"varint,1,opt,name=available,proto3" json:"available,omitempty"`
+	Source          string                 `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	BrowserName     string                 `protobuf:"bytes,3,opt,name=browser_name,json=browserName,proto3" json:"browser_name,omitempty"`
+	ExecutablePath  string                 `protobuf:"bytes,4,opt,name=executable_path,json=executablePath,proto3" json:"executable_path,omitempty"`
+	ManagedRevision string                 `protobuf:"bytes,5,opt,name=managed_revision,json=managedRevision,proto3" json:"managed_revision,omitempty"`
+	ErrorMessage    string                 `protobuf:"bytes,6,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *BrowserRuntimeSummary) Reset() {
+	*x = BrowserRuntimeSummary{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserRuntimeSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserRuntimeSummary) ProtoMessage() {}
+
+func (x *BrowserRuntimeSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserRuntimeSummary.ProtoReflect.Descriptor instead.
+func (*BrowserRuntimeSummary) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *BrowserRuntimeSummary) GetAvailable() bool {
+	if x != nil {
+		return x.Available
+	}
+	return false
+}
+
+func (x *BrowserRuntimeSummary) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *BrowserRuntimeSummary) GetBrowserName() string {
+	if x != nil {
+		return x.BrowserName
+	}
+	return ""
+}
+
+func (x *BrowserRuntimeSummary) GetExecutablePath() string {
+	if x != nil {
+		return x.ExecutablePath
+	}
+	return ""
+}
+
+func (x *BrowserRuntimeSummary) GetManagedRevision() string {
+	if x != nil {
+		return x.ManagedRevision
+	}
+	return ""
+}
+
+func (x *BrowserRuntimeSummary) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
 type GetConfigSummaryRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -819,7 +903,7 @@ type GetConfigSummaryRequest struct {
 
 func (x *GetConfigSummaryRequest) Reset() {
 	*x = GetConfigSummaryRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -831,7 +915,7 @@ func (x *GetConfigSummaryRequest) String() string {
 func (*GetConfigSummaryRequest) ProtoMessage() {}
 
 func (x *GetConfigSummaryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -844,36 +928,40 @@ func (x *GetConfigSummaryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConfigSummaryRequest.ProtoReflect.Descriptor instead.
 func (*GetConfigSummaryRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{9}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{10}
 }
 
 // GetConfigSummaryResponse strictly redacts all credentials and secrets.
 type GetConfigSummaryResponse struct {
-	state                  protoimpl.MessageState    `protogen:"open.v1"`
-	DefaultProvider        string                    `protobuf:"bytes,1,opt,name=default_provider,json=defaultProvider,proto3" json:"default_provider,omitempty"`
-	DefaultModel           string                    `protobuf:"bytes,2,opt,name=default_model,json=defaultModel,proto3" json:"default_model,omitempty"`
-	DefaultThinkingLevel   string                    `protobuf:"bytes,3,opt,name=default_thinking_level,json=defaultThinkingLevel,proto3" json:"default_thinking_level,omitempty"`
-	DirectListenAddr       string                    `protobuf:"bytes,4,opt,name=direct_listen_addr,json=directListenAddr,proto3" json:"direct_listen_addr,omitempty"`
-	DirectEnabled          bool                      `protobuf:"varint,5,opt,name=direct_enabled,json=directEnabled,proto3" json:"direct_enabled,omitempty"`
-	DirectCertSha256       string                    `protobuf:"bytes,6,opt,name=direct_cert_sha256,json=directCertSha256,proto3" json:"direct_cert_sha256,omitempty"`
-	DirectAuthConfigured   bool                      `protobuf:"varint,7,opt,name=direct_auth_configured,json=directAuthConfigured,proto3" json:"direct_auth_configured,omitempty"`
-	HubEndpoint            string                    `protobuf:"bytes,8,opt,name=hub_endpoint,json=hubEndpoint,proto3" json:"hub_endpoint,omitempty"`
-	HubAuthConfigured      bool                      `protobuf:"varint,9,opt,name=hub_auth_configured,json=hubAuthConfigured,proto3" json:"hub_auth_configured,omitempty"`
-	SocketPath             string                    `protobuf:"bytes,10,opt,name=socket_path,json=socketPath,proto3" json:"socket_path,omitempty"`
-	Providers              []*ModelProviderSummary   `protobuf:"bytes,11,rep,name=providers,proto3" json:"providers,omitempty"`
-	Harnesses              []*HarnessConfigSummary   `protobuf:"bytes,12,rep,name=harnesses,proto3" json:"harnesses,omitempty"`
-	GlobalInstruction      *InstructionSnapshotMeta  `protobuf:"bytes,13,opt,name=global_instruction,json=globalInstruction,proto3" json:"global_instruction,omitempty"`
-	BambooCapabilities     *BambooCapabilitiesConfig `protobuf:"bytes,14,opt,name=bamboo_capabilities,json=bambooCapabilities,proto3" json:"bamboo_capabilities,omitempty"`
-	UpdateChannel          string                    `protobuf:"bytes,15,opt,name=update_channel,json=updateChannel,proto3" json:"update_channel,omitempty"`
-	AllowRemoteUpdate      bool                      `protobuf:"varint,16,opt,name=allow_remote_update,json=allowRemoteUpdate,proto3" json:"allow_remote_update,omitempty"`
-	MaxRollbackCheckpoints uint32                    `protobuf:"varint,17,opt,name=max_rollback_checkpoints,json=maxRollbackCheckpoints,proto3" json:"max_rollback_checkpoints,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                       protoimpl.MessageState    `protogen:"open.v1"`
+	DefaultProvider             string                    `protobuf:"bytes,1,opt,name=default_provider,json=defaultProvider,proto3" json:"default_provider,omitempty"`
+	DefaultModel                string                    `protobuf:"bytes,2,opt,name=default_model,json=defaultModel,proto3" json:"default_model,omitempty"`
+	DefaultThinkingLevel        string                    `protobuf:"bytes,3,opt,name=default_thinking_level,json=defaultThinkingLevel,proto3" json:"default_thinking_level,omitempty"`
+	DirectListenAddr            string                    `protobuf:"bytes,4,opt,name=direct_listen_addr,json=directListenAddr,proto3" json:"direct_listen_addr,omitempty"`
+	DirectEnabled               bool                      `protobuf:"varint,5,opt,name=direct_enabled,json=directEnabled,proto3" json:"direct_enabled,omitempty"`
+	DirectCertSha256            string                    `protobuf:"bytes,6,opt,name=direct_cert_sha256,json=directCertSha256,proto3" json:"direct_cert_sha256,omitempty"`
+	DirectAuthConfigured        bool                      `protobuf:"varint,7,opt,name=direct_auth_configured,json=directAuthConfigured,proto3" json:"direct_auth_configured,omitempty"`
+	HubEndpoint                 string                    `protobuf:"bytes,8,opt,name=hub_endpoint,json=hubEndpoint,proto3" json:"hub_endpoint,omitempty"`
+	HubAuthConfigured           bool                      `protobuf:"varint,9,opt,name=hub_auth_configured,json=hubAuthConfigured,proto3" json:"hub_auth_configured,omitempty"`
+	SocketPath                  string                    `protobuf:"bytes,10,opt,name=socket_path,json=socketPath,proto3" json:"socket_path,omitempty"`
+	Providers                   []*ModelProviderSummary   `protobuf:"bytes,11,rep,name=providers,proto3" json:"providers,omitempty"`
+	Harnesses                   []*HarnessConfigSummary   `protobuf:"bytes,12,rep,name=harnesses,proto3" json:"harnesses,omitempty"`
+	GlobalInstruction           *InstructionSnapshotMeta  `protobuf:"bytes,13,opt,name=global_instruction,json=globalInstruction,proto3" json:"global_instruction,omitempty"`
+	BambooCapabilities          *BambooCapabilitiesConfig `protobuf:"bytes,14,opt,name=bamboo_capabilities,json=bambooCapabilities,proto3" json:"bamboo_capabilities,omitempty"`
+	UpdateChannel               string                    `protobuf:"bytes,15,opt,name=update_channel,json=updateChannel,proto3" json:"update_channel,omitempty"`
+	AllowRemoteUpdate           bool                      `protobuf:"varint,16,opt,name=allow_remote_update,json=allowRemoteUpdate,proto3" json:"allow_remote_update,omitempty"`
+	MaxRollbackCheckpoints      uint32                    `protobuf:"varint,17,opt,name=max_rollback_checkpoints,json=maxRollbackCheckpoints,proto3" json:"max_rollback_checkpoints,omitempty"`
+	AllowBrowserInternalCookies bool                      `protobuf:"varint,18,opt,name=allow_browser_internal_cookies,json=allowBrowserInternalCookies,proto3" json:"allow_browser_internal_cookies,omitempty"`
+	BrowserPersistenceMode      string                    `protobuf:"bytes,19,opt,name=browser_persistence_mode,json=browserPersistenceMode,proto3" json:"browser_persistence_mode,omitempty"`
+	BrowserExecutablePath       string                    `protobuf:"bytes,20,opt,name=browser_executable_path,json=browserExecutablePath,proto3" json:"browser_executable_path,omitempty"`
+	BrowserRuntime              *BrowserRuntimeSummary    `protobuf:"bytes,21,opt,name=browser_runtime,json=browserRuntime,proto3" json:"browser_runtime,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *GetConfigSummaryResponse) Reset() {
 	*x = GetConfigSummaryResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -885,7 +973,7 @@ func (x *GetConfigSummaryResponse) String() string {
 func (*GetConfigSummaryResponse) ProtoMessage() {}
 
 func (x *GetConfigSummaryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -898,7 +986,7 @@ func (x *GetConfigSummaryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConfigSummaryResponse.ProtoReflect.Descriptor instead.
 func (*GetConfigSummaryResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{10}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *GetConfigSummaryResponse) GetDefaultProvider() string {
@@ -1020,25 +1108,56 @@ func (x *GetConfigSummaryResponse) GetMaxRollbackCheckpoints() uint32 {
 	return 0
 }
 
+func (x *GetConfigSummaryResponse) GetAllowBrowserInternalCookies() bool {
+	if x != nil {
+		return x.AllowBrowserInternalCookies
+	}
+	return false
+}
+
+func (x *GetConfigSummaryResponse) GetBrowserPersistenceMode() string {
+	if x != nil {
+		return x.BrowserPersistenceMode
+	}
+	return ""
+}
+
+func (x *GetConfigSummaryResponse) GetBrowserExecutablePath() string {
+	if x != nil {
+		return x.BrowserExecutablePath
+	}
+	return ""
+}
+
+func (x *GetConfigSummaryResponse) GetBrowserRuntime() *BrowserRuntimeSummary {
+	if x != nil {
+		return x.BrowserRuntime
+	}
+	return nil
+}
+
 type UpdateSettingsRequest struct {
-	state                  protoimpl.MessageState    `protogen:"open.v1"`
-	DefaultProvider        *string                   `protobuf:"bytes,1,opt,name=default_provider,json=defaultProvider,proto3,oneof" json:"default_provider,omitempty"`
-	DefaultModel           *string                   `protobuf:"bytes,2,opt,name=default_model,json=defaultModel,proto3,oneof" json:"default_model,omitempty"`
-	DefaultThinkingLevel   *string                   `protobuf:"bytes,3,opt,name=default_thinking_level,json=defaultThinkingLevel,proto3,oneof" json:"default_thinking_level,omitempty"`
-	DirectListenAddr       *string                   `protobuf:"bytes,4,opt,name=direct_listen_addr,json=directListenAddr,proto3,oneof" json:"direct_listen_addr,omitempty"`
-	DirectEnabled          *bool                     `protobuf:"varint,5,opt,name=direct_enabled,json=directEnabled,proto3,oneof" json:"direct_enabled,omitempty"`
-	HubEndpoint            *string                   `protobuf:"bytes,6,opt,name=hub_endpoint,json=hubEndpoint,proto3,oneof" json:"hub_endpoint,omitempty"`
-	SocketPath             *string                   `protobuf:"bytes,7,opt,name=socket_path,json=socketPath,proto3,oneof" json:"socket_path,omitempty"`
-	BambooCapabilities     *BambooCapabilitiesConfig `protobuf:"bytes,8,opt,name=bamboo_capabilities,json=bambooCapabilities,proto3" json:"bamboo_capabilities,omitempty"`
-	UpdateChannel          *string                   `protobuf:"bytes,9,opt,name=update_channel,json=updateChannel,proto3,oneof" json:"update_channel,omitempty"`
-	MaxRollbackCheckpoints *uint32                   `protobuf:"varint,10,opt,name=max_rollback_checkpoints,json=maxRollbackCheckpoints,proto3,oneof" json:"max_rollback_checkpoints,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                       protoimpl.MessageState    `protogen:"open.v1"`
+	DefaultProvider             *string                   `protobuf:"bytes,1,opt,name=default_provider,json=defaultProvider,proto3,oneof" json:"default_provider,omitempty"`
+	DefaultModel                *string                   `protobuf:"bytes,2,opt,name=default_model,json=defaultModel,proto3,oneof" json:"default_model,omitempty"`
+	DefaultThinkingLevel        *string                   `protobuf:"bytes,3,opt,name=default_thinking_level,json=defaultThinkingLevel,proto3,oneof" json:"default_thinking_level,omitempty"`
+	DirectListenAddr            *string                   `protobuf:"bytes,4,opt,name=direct_listen_addr,json=directListenAddr,proto3,oneof" json:"direct_listen_addr,omitempty"`
+	DirectEnabled               *bool                     `protobuf:"varint,5,opt,name=direct_enabled,json=directEnabled,proto3,oneof" json:"direct_enabled,omitempty"`
+	HubEndpoint                 *string                   `protobuf:"bytes,6,opt,name=hub_endpoint,json=hubEndpoint,proto3,oneof" json:"hub_endpoint,omitempty"`
+	SocketPath                  *string                   `protobuf:"bytes,7,opt,name=socket_path,json=socketPath,proto3,oneof" json:"socket_path,omitempty"`
+	BambooCapabilities          *BambooCapabilitiesConfig `protobuf:"bytes,8,opt,name=bamboo_capabilities,json=bambooCapabilities,proto3" json:"bamboo_capabilities,omitempty"`
+	UpdateChannel               *string                   `protobuf:"bytes,9,opt,name=update_channel,json=updateChannel,proto3,oneof" json:"update_channel,omitempty"`
+	MaxRollbackCheckpoints      *uint32                   `protobuf:"varint,10,opt,name=max_rollback_checkpoints,json=maxRollbackCheckpoints,proto3,oneof" json:"max_rollback_checkpoints,omitempty"`
+	AllowBrowserInternalCookies *bool                     `protobuf:"varint,11,opt,name=allow_browser_internal_cookies,json=allowBrowserInternalCookies,proto3,oneof" json:"allow_browser_internal_cookies,omitempty"`
+	BrowserExecutablePath       *string                   `protobuf:"bytes,12,opt,name=browser_executable_path,json=browserExecutablePath,proto3,oneof" json:"browser_executable_path,omitempty"`
+	BrowserPersistenceMode      *string                   `protobuf:"bytes,13,opt,name=browser_persistence_mode,json=browserPersistenceMode,proto3,oneof" json:"browser_persistence_mode,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *UpdateSettingsRequest) Reset() {
 	*x = UpdateSettingsRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1050,7 +1169,7 @@ func (x *UpdateSettingsRequest) String() string {
 func (*UpdateSettingsRequest) ProtoMessage() {}
 
 func (x *UpdateSettingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1063,7 +1182,7 @@ func (x *UpdateSettingsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateSettingsRequest.ProtoReflect.Descriptor instead.
 func (*UpdateSettingsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{11}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *UpdateSettingsRequest) GetDefaultProvider() string {
@@ -1136,6 +1255,27 @@ func (x *UpdateSettingsRequest) GetMaxRollbackCheckpoints() uint32 {
 	return 0
 }
 
+func (x *UpdateSettingsRequest) GetAllowBrowserInternalCookies() bool {
+	if x != nil && x.AllowBrowserInternalCookies != nil {
+		return *x.AllowBrowserInternalCookies
+	}
+	return false
+}
+
+func (x *UpdateSettingsRequest) GetBrowserExecutablePath() string {
+	if x != nil && x.BrowserExecutablePath != nil {
+		return *x.BrowserExecutablePath
+	}
+	return ""
+}
+
+func (x *UpdateSettingsRequest) GetBrowserPersistenceMode() string {
+	if x != nil && x.BrowserPersistenceMode != nil {
+		return *x.BrowserPersistenceMode
+	}
+	return ""
+}
+
 type UpdateSettingsResponse struct {
 	state         protoimpl.MessageState    `protogen:"open.v1"`
 	Summary       *GetConfigSummaryResponse `protobuf:"bytes,1,opt,name=summary,proto3" json:"summary,omitempty"`
@@ -1145,7 +1285,7 @@ type UpdateSettingsResponse struct {
 
 func (x *UpdateSettingsResponse) Reset() {
 	*x = UpdateSettingsResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[12]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1157,7 +1297,7 @@ func (x *UpdateSettingsResponse) String() string {
 func (*UpdateSettingsResponse) ProtoMessage() {}
 
 func (x *UpdateSettingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[12]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1170,7 +1310,7 @@ func (x *UpdateSettingsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateSettingsResponse.ProtoReflect.Descriptor instead.
 func (*UpdateSettingsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{12}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *UpdateSettingsResponse) GetSummary() *GetConfigSummaryResponse {
@@ -1196,7 +1336,7 @@ type UpsertModelProviderRequest struct {
 
 func (x *UpsertModelProviderRequest) Reset() {
 	*x = UpsertModelProviderRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1208,7 +1348,7 @@ func (x *UpsertModelProviderRequest) String() string {
 func (*UpsertModelProviderRequest) ProtoMessage() {}
 
 func (x *UpsertModelProviderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1221,7 +1361,7 @@ func (x *UpsertModelProviderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertModelProviderRequest.ProtoReflect.Descriptor instead.
 func (*UpsertModelProviderRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{13}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *UpsertModelProviderRequest) GetProviderId() string {
@@ -1289,7 +1429,7 @@ type UpsertModelProviderResponse struct {
 
 func (x *UpsertModelProviderResponse) Reset() {
 	*x = UpsertModelProviderResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1301,7 +1441,7 @@ func (x *UpsertModelProviderResponse) String() string {
 func (*UpsertModelProviderResponse) ProtoMessage() {}
 
 func (x *UpsertModelProviderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1314,7 +1454,7 @@ func (x *UpsertModelProviderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertModelProviderResponse.ProtoReflect.Descriptor instead.
 func (*UpsertModelProviderResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{14}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *UpsertModelProviderResponse) GetProvider() *ModelProviderSummary {
@@ -1333,7 +1473,7 @@ type ApiKeyAuthInput struct {
 
 func (x *ApiKeyAuthInput) Reset() {
 	*x = ApiKeyAuthInput{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[15]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1345,7 +1485,7 @@ func (x *ApiKeyAuthInput) String() string {
 func (*ApiKeyAuthInput) ProtoMessage() {}
 
 func (x *ApiKeyAuthInput) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[15]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1358,7 +1498,7 @@ func (x *ApiKeyAuthInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApiKeyAuthInput.ProtoReflect.Descriptor instead.
 func (*ApiKeyAuthInput) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{15}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ApiKeyAuthInput) GetApiKey() string {
@@ -1380,7 +1520,7 @@ type OAuthAuthInput struct {
 
 func (x *OAuthAuthInput) Reset() {
 	*x = OAuthAuthInput{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[16]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1392,7 +1532,7 @@ func (x *OAuthAuthInput) String() string {
 func (*OAuthAuthInput) ProtoMessage() {}
 
 func (x *OAuthAuthInput) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[16]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1405,7 +1545,7 @@ func (x *OAuthAuthInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OAuthAuthInput.ProtoReflect.Descriptor instead.
 func (*OAuthAuthInput) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{16}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *OAuthAuthInput) GetAccessToken() string {
@@ -1450,7 +1590,7 @@ type SetProviderAuthRequest struct {
 
 func (x *SetProviderAuthRequest) Reset() {
 	*x = SetProviderAuthRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[17]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1462,7 +1602,7 @@ func (x *SetProviderAuthRequest) String() string {
 func (*SetProviderAuthRequest) ProtoMessage() {}
 
 func (x *SetProviderAuthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[17]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1475,7 +1615,7 @@ func (x *SetProviderAuthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetProviderAuthRequest.ProtoReflect.Descriptor instead.
 func (*SetProviderAuthRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{17}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *SetProviderAuthRequest) GetProviderId() string {
@@ -1539,7 +1679,7 @@ type SetProviderAuthResponse struct {
 
 func (x *SetProviderAuthResponse) Reset() {
 	*x = SetProviderAuthResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[18]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1551,7 +1691,7 @@ func (x *SetProviderAuthResponse) String() string {
 func (*SetProviderAuthResponse) ProtoMessage() {}
 
 func (x *SetProviderAuthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[18]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1564,7 +1704,7 @@ func (x *SetProviderAuthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetProviderAuthResponse.ProtoReflect.Descriptor instead.
 func (*SetProviderAuthResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{18}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *SetProviderAuthResponse) GetProviderId() string {
@@ -1611,7 +1751,7 @@ type DeleteProviderAuthRequest struct {
 
 func (x *DeleteProviderAuthRequest) Reset() {
 	*x = DeleteProviderAuthRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[19]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1623,7 +1763,7 @@ func (x *DeleteProviderAuthRequest) String() string {
 func (*DeleteProviderAuthRequest) ProtoMessage() {}
 
 func (x *DeleteProviderAuthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[19]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1636,7 +1776,7 @@ func (x *DeleteProviderAuthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteProviderAuthRequest.ProtoReflect.Descriptor instead.
 func (*DeleteProviderAuthRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{19}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *DeleteProviderAuthRequest) GetProviderId() string {
@@ -1655,7 +1795,7 @@ type DeleteProviderAuthResponse struct {
 
 func (x *DeleteProviderAuthResponse) Reset() {
 	*x = DeleteProviderAuthResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[20]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1667,7 +1807,7 @@ func (x *DeleteProviderAuthResponse) String() string {
 func (*DeleteProviderAuthResponse) ProtoMessage() {}
 
 func (x *DeleteProviderAuthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[20]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1680,7 +1820,7 @@ func (x *DeleteProviderAuthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteProviderAuthResponse.ProtoReflect.Descriptor instead.
 func (*DeleteProviderAuthResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{20}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *DeleteProviderAuthResponse) GetDeleted() bool {
@@ -1700,7 +1840,7 @@ type DeleteModelProviderRequest struct {
 
 func (x *DeleteModelProviderRequest) Reset() {
 	*x = DeleteModelProviderRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[21]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1712,7 +1852,7 @@ func (x *DeleteModelProviderRequest) String() string {
 func (*DeleteModelProviderRequest) ProtoMessage() {}
 
 func (x *DeleteModelProviderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[21]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1725,7 +1865,7 @@ func (x *DeleteModelProviderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteModelProviderRequest.ProtoReflect.Descriptor instead.
 func (*DeleteModelProviderRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{21}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *DeleteModelProviderRequest) GetProviderId() string {
@@ -1754,7 +1894,7 @@ type DeleteModelProviderResponse struct {
 
 func (x *DeleteModelProviderResponse) Reset() {
 	*x = DeleteModelProviderResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[22]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1766,7 +1906,7 @@ func (x *DeleteModelProviderResponse) String() string {
 func (*DeleteModelProviderResponse) ProtoMessage() {}
 
 func (x *DeleteModelProviderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[22]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1779,7 +1919,7 @@ func (x *DeleteModelProviderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteModelProviderResponse.ProtoReflect.Descriptor instead.
 func (*DeleteModelProviderResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{22}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *DeleteModelProviderResponse) GetDeleted() bool {
@@ -1825,7 +1965,7 @@ type TestProviderConnectionRequest struct {
 
 func (x *TestProviderConnectionRequest) Reset() {
 	*x = TestProviderConnectionRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[23]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1837,7 +1977,7 @@ func (x *TestProviderConnectionRequest) String() string {
 func (*TestProviderConnectionRequest) ProtoMessage() {}
 
 func (x *TestProviderConnectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[23]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1850,7 +1990,7 @@ func (x *TestProviderConnectionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestProviderConnectionRequest.ProtoReflect.Descriptor instead.
 func (*TestProviderConnectionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{23}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *TestProviderConnectionRequest) GetProviderId() string {
@@ -1913,7 +2053,7 @@ type TestProviderConnectionResponse struct {
 
 func (x *TestProviderConnectionResponse) Reset() {
 	*x = TestProviderConnectionResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[24]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1925,7 +2065,7 @@ func (x *TestProviderConnectionResponse) String() string {
 func (*TestProviderConnectionResponse) ProtoMessage() {}
 
 func (x *TestProviderConnectionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[24]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1938,7 +2078,7 @@ func (x *TestProviderConnectionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestProviderConnectionResponse.ProtoReflect.Descriptor instead.
 func (*TestProviderConnectionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{24}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *TestProviderConnectionResponse) GetOk() bool {
@@ -1976,7 +2116,7 @@ type FetchProviderModelsRequest struct {
 
 func (x *FetchProviderModelsRequest) Reset() {
 	*x = FetchProviderModelsRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[25]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1988,7 +2128,7 @@ func (x *FetchProviderModelsRequest) String() string {
 func (*FetchProviderModelsRequest) ProtoMessage() {}
 
 func (x *FetchProviderModelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[25]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2001,7 +2141,7 @@ func (x *FetchProviderModelsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchProviderModelsRequest.ProtoReflect.Descriptor instead.
 func (*FetchProviderModelsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{25}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *FetchProviderModelsRequest) GetProviderId() string {
@@ -2058,7 +2198,7 @@ type FetchProviderModelsResponse struct {
 
 func (x *FetchProviderModelsResponse) Reset() {
 	*x = FetchProviderModelsResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[26]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2070,7 +2210,7 @@ func (x *FetchProviderModelsResponse) String() string {
 func (*FetchProviderModelsResponse) ProtoMessage() {}
 
 func (x *FetchProviderModelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[26]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2083,7 +2223,7 @@ func (x *FetchProviderModelsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchProviderModelsResponse.ProtoReflect.Descriptor instead.
 func (*FetchProviderModelsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{26}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *FetchProviderModelsResponse) GetOk() bool {
@@ -2130,7 +2270,7 @@ type ProviderPreset struct {
 
 func (x *ProviderPreset) Reset() {
 	*x = ProviderPreset{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[27]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2142,7 +2282,7 @@ func (x *ProviderPreset) String() string {
 func (*ProviderPreset) ProtoMessage() {}
 
 func (x *ProviderPreset) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[27]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2155,7 +2295,7 @@ func (x *ProviderPreset) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProviderPreset.ProtoReflect.Descriptor instead.
 func (*ProviderPreset) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{27}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ProviderPreset) GetPresetId() string {
@@ -2222,7 +2362,7 @@ type ListProviderPresetsRequest struct {
 
 func (x *ListProviderPresetsRequest) Reset() {
 	*x = ListProviderPresetsRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[28]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2234,7 +2374,7 @@ func (x *ListProviderPresetsRequest) String() string {
 func (*ListProviderPresetsRequest) ProtoMessage() {}
 
 func (x *ListProviderPresetsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[28]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2247,7 +2387,7 @@ func (x *ListProviderPresetsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListProviderPresetsRequest.ProtoReflect.Descriptor instead.
 func (*ListProviderPresetsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{28}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{29}
 }
 
 type ListProviderPresetsResponse struct {
@@ -2259,7 +2399,7 @@ type ListProviderPresetsResponse struct {
 
 func (x *ListProviderPresetsResponse) Reset() {
 	*x = ListProviderPresetsResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[29]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2271,7 +2411,7 @@ func (x *ListProviderPresetsResponse) String() string {
 func (*ListProviderPresetsResponse) ProtoMessage() {}
 
 func (x *ListProviderPresetsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[29]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2284,7 +2424,7 @@ func (x *ListProviderPresetsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListProviderPresetsResponse.ProtoReflect.Descriptor instead.
 func (*ListProviderPresetsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{29}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ListProviderPresetsResponse) GetPresets() []*ProviderPreset {
@@ -2308,7 +2448,7 @@ type McpServerSummary struct {
 
 func (x *McpServerSummary) Reset() {
 	*x = McpServerSummary{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[30]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2320,7 +2460,7 @@ func (x *McpServerSummary) String() string {
 func (*McpServerSummary) ProtoMessage() {}
 
 func (x *McpServerSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[30]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2333,7 +2473,7 @@ func (x *McpServerSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use McpServerSummary.ProtoReflect.Descriptor instead.
 func (*McpServerSummary) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{30}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *McpServerSummary) GetName() string {
@@ -2386,7 +2526,7 @@ type ListMcpServersRequest struct {
 
 func (x *ListMcpServersRequest) Reset() {
 	*x = ListMcpServersRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[31]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2398,7 +2538,7 @@ func (x *ListMcpServersRequest) String() string {
 func (*ListMcpServersRequest) ProtoMessage() {}
 
 func (x *ListMcpServersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[31]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2411,7 +2551,7 @@ func (x *ListMcpServersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMcpServersRequest.ProtoReflect.Descriptor instead.
 func (*ListMcpServersRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{31}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{32}
 }
 
 type ListMcpServersResponse struct {
@@ -2423,7 +2563,7 @@ type ListMcpServersResponse struct {
 
 func (x *ListMcpServersResponse) Reset() {
 	*x = ListMcpServersResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[32]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2435,7 +2575,7 @@ func (x *ListMcpServersResponse) String() string {
 func (*ListMcpServersResponse) ProtoMessage() {}
 
 func (x *ListMcpServersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[32]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2448,7 +2588,7 @@ func (x *ListMcpServersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMcpServersResponse.ProtoReflect.Descriptor instead.
 func (*ListMcpServersResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{32}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ListMcpServersResponse) GetServers() []*McpServerSummary {
@@ -2473,7 +2613,7 @@ type UpdateHarnessConfigRequest struct {
 
 func (x *UpdateHarnessConfigRequest) Reset() {
 	*x = UpdateHarnessConfigRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[33]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2485,7 +2625,7 @@ func (x *UpdateHarnessConfigRequest) String() string {
 func (*UpdateHarnessConfigRequest) ProtoMessage() {}
 
 func (x *UpdateHarnessConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[33]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2498,7 +2638,7 @@ func (x *UpdateHarnessConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateHarnessConfigRequest.ProtoReflect.Descriptor instead.
 func (*UpdateHarnessConfigRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{33}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *UpdateHarnessConfigRequest) GetKind() HarnessKind {
@@ -2559,7 +2699,7 @@ type UpdateHarnessConfigResponse struct {
 
 func (x *UpdateHarnessConfigResponse) Reset() {
 	*x = UpdateHarnessConfigResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2571,7 +2711,7 @@ func (x *UpdateHarnessConfigResponse) String() string {
 func (*UpdateHarnessConfigResponse) ProtoMessage() {}
 
 func (x *UpdateHarnessConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2584,7 +2724,7 @@ func (x *UpdateHarnessConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateHarnessConfigResponse.ProtoReflect.Descriptor instead.
 func (*UpdateHarnessConfigResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{34}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *UpdateHarnessConfigResponse) GetHarness() *HarnessConfigSummary {
@@ -2602,7 +2742,7 @@ type GetIdentityRequest struct {
 
 func (x *GetIdentityRequest) Reset() {
 	*x = GetIdentityRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2614,7 +2754,7 @@ func (x *GetIdentityRequest) String() string {
 func (*GetIdentityRequest) ProtoMessage() {}
 
 func (x *GetIdentityRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2627,7 +2767,7 @@ func (x *GetIdentityRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetIdentityRequest.ProtoReflect.Descriptor instead.
 func (*GetIdentityRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{35}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{36}
 }
 
 type GetIdentityResponse struct {
@@ -2644,7 +2784,7 @@ type GetIdentityResponse struct {
 
 func (x *GetIdentityResponse) Reset() {
 	*x = GetIdentityResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[36]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2656,7 +2796,7 @@ func (x *GetIdentityResponse) String() string {
 func (*GetIdentityResponse) ProtoMessage() {}
 
 func (x *GetIdentityResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[36]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2669,7 +2809,7 @@ func (x *GetIdentityResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetIdentityResponse.ProtoReflect.Descriptor instead.
 func (*GetIdentityResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{36}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *GetIdentityResponse) GetDaemonId() string {
@@ -2725,7 +2865,7 @@ type DiagnosticCheck struct {
 
 func (x *DiagnosticCheck) Reset() {
 	*x = DiagnosticCheck{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[37]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2737,7 +2877,7 @@ func (x *DiagnosticCheck) String() string {
 func (*DiagnosticCheck) ProtoMessage() {}
 
 func (x *DiagnosticCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[37]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2750,7 +2890,7 @@ func (x *DiagnosticCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiagnosticCheck.ProtoReflect.Descriptor instead.
 func (*DiagnosticCheck) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{37}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *DiagnosticCheck) GetName() string {
@@ -2782,7 +2922,7 @@ type GetDiagnosticsRequest struct {
 
 func (x *GetDiagnosticsRequest) Reset() {
 	*x = GetDiagnosticsRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[38]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2794,7 +2934,7 @@ func (x *GetDiagnosticsRequest) String() string {
 func (*GetDiagnosticsRequest) ProtoMessage() {}
 
 func (x *GetDiagnosticsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[38]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2807,7 +2947,7 @@ func (x *GetDiagnosticsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDiagnosticsRequest.ProtoReflect.Descriptor instead.
 func (*GetDiagnosticsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{38}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{39}
 }
 
 type GetDiagnosticsResponse struct {
@@ -2826,7 +2966,7 @@ type GetDiagnosticsResponse struct {
 
 func (x *GetDiagnosticsResponse) Reset() {
 	*x = GetDiagnosticsResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[39]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2838,7 +2978,7 @@ func (x *GetDiagnosticsResponse) String() string {
 func (*GetDiagnosticsResponse) ProtoMessage() {}
 
 func (x *GetDiagnosticsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[39]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2851,7 +2991,7 @@ func (x *GetDiagnosticsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDiagnosticsResponse.ProtoReflect.Descriptor instead.
 func (*GetDiagnosticsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{39}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *GetDiagnosticsResponse) GetDaemonDir() string {
@@ -2923,7 +3063,7 @@ type HubRelayEndpointStatus struct {
 
 func (x *HubRelayEndpointStatus) Reset() {
 	*x = HubRelayEndpointStatus{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[40]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2935,7 +3075,7 @@ func (x *HubRelayEndpointStatus) String() string {
 func (*HubRelayEndpointStatus) ProtoMessage() {}
 
 func (x *HubRelayEndpointStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[40]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2948,7 +3088,7 @@ func (x *HubRelayEndpointStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HubRelayEndpointStatus.ProtoReflect.Descriptor instead.
 func (*HubRelayEndpointStatus) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{40}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *HubRelayEndpointStatus) GetHubEndpoint() string {
@@ -2998,7 +3138,7 @@ type SetHubRelayConfigRequest struct {
 
 func (x *SetHubRelayConfigRequest) Reset() {
 	*x = SetHubRelayConfigRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[41]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3010,7 +3150,7 @@ func (x *SetHubRelayConfigRequest) String() string {
 func (*SetHubRelayConfigRequest) ProtoMessage() {}
 
 func (x *SetHubRelayConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[41]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3023,7 +3163,7 @@ func (x *SetHubRelayConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetHubRelayConfigRequest.ProtoReflect.Descriptor instead.
 func (*SetHubRelayConfigRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{41}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *SetHubRelayConfigRequest) GetHubEndpoint() string {
@@ -3063,7 +3203,7 @@ type SetHubRelayConfigResponse struct {
 
 func (x *SetHubRelayConfigResponse) Reset() {
 	*x = SetHubRelayConfigResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[42]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3075,7 +3215,7 @@ func (x *SetHubRelayConfigResponse) String() string {
 func (*SetHubRelayConfigResponse) ProtoMessage() {}
 
 func (x *SetHubRelayConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[42]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3088,7 +3228,7 @@ func (x *SetHubRelayConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetHubRelayConfigResponse.ProtoReflect.Descriptor instead.
 func (*SetHubRelayConfigResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{42}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *SetHubRelayConfigResponse) GetStatus() *GetHubRelayStatusResponse {
@@ -3106,7 +3246,7 @@ type GetHubRelayStatusRequest struct {
 
 func (x *GetHubRelayStatusRequest) Reset() {
 	*x = GetHubRelayStatusRequest{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[43]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3118,7 +3258,7 @@ func (x *GetHubRelayStatusRequest) String() string {
 func (*GetHubRelayStatusRequest) ProtoMessage() {}
 
 func (x *GetHubRelayStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[43]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3131,7 +3271,7 @@ func (x *GetHubRelayStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetHubRelayStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetHubRelayStatusRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{43}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{44}
 }
 
 type GetHubRelayStatusResponse struct {
@@ -3148,7 +3288,7 @@ type GetHubRelayStatusResponse struct {
 
 func (x *GetHubRelayStatusResponse) Reset() {
 	*x = GetHubRelayStatusResponse{}
-	mi := &file_verdor_core_v1_config_proto_msgTypes[44]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3160,7 +3300,7 @@ func (x *GetHubRelayStatusResponse) String() string {
 func (*GetHubRelayStatusResponse) ProtoMessage() {}
 
 func (x *GetHubRelayStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_config_proto_msgTypes[44]
+	mi := &file_verdor_core_v1_config_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3173,7 +3313,7 @@ func (x *GetHubRelayStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetHubRelayStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetHubRelayStatusResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{44}
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *GetHubRelayStatusResponse) GetConfigured() bool {
@@ -3307,8 +3447,15 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x0eisolation_mode\x18\a \x01(\x0e2$.verdor.core.v1.HarnessIsolationModeR\risolationMode\x1a:\n" +
 	"\fOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x19\n" +
-	"\x17GetConfigSummaryRequest\"\x99\a\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe9\x01\n" +
+	"\x15BrowserRuntimeSummary\x12\x1c\n" +
+	"\tavailable\x18\x01 \x01(\bR\tavailable\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\x12!\n" +
+	"\fbrowser_name\x18\x03 \x01(\tR\vbrowserName\x12'\n" +
+	"\x0fexecutable_path\x18\x04 \x01(\tR\x0eexecutablePath\x12)\n" +
+	"\x10managed_revision\x18\x05 \x01(\tR\x0fmanagedRevision\x12#\n" +
+	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\"\x19\n" +
+	"\x17GetConfigSummaryRequest\"\xa0\t\n" +
 	"\x18GetConfigSummaryResponse\x12)\n" +
 	"\x10default_provider\x18\x01 \x01(\tR\x0fdefaultProvider\x12#\n" +
 	"\rdefault_model\x18\x02 \x01(\tR\fdefaultModel\x124\n" +
@@ -3328,7 +3475,11 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x13bamboo_capabilities\x18\x0e \x01(\v2(.verdor.core.v1.BambooCapabilitiesConfigR\x12bambooCapabilities\x12%\n" +
 	"\x0eupdate_channel\x18\x0f \x01(\tR\rupdateChannel\x12.\n" +
 	"\x13allow_remote_update\x18\x10 \x01(\bR\x11allowRemoteUpdate\x128\n" +
-	"\x18max_rollback_checkpoints\x18\x11 \x01(\rR\x16maxRollbackCheckpoints\"\xdc\x05\n" +
+	"\x18max_rollback_checkpoints\x18\x11 \x01(\rR\x16maxRollbackCheckpoints\x12C\n" +
+	"\x1eallow_browser_internal_cookies\x18\x12 \x01(\bR\x1ballowBrowserInternalCookies\x128\n" +
+	"\x18browser_persistence_mode\x18\x13 \x01(\tR\x16browserPersistenceMode\x126\n" +
+	"\x17browser_executable_path\x18\x14 \x01(\tR\x15browserExecutablePath\x12N\n" +
+	"\x0fbrowser_runtime\x18\x15 \x01(\v2%.verdor.core.v1.BrowserRuntimeSummaryR\x0ebrowserRuntime\"\xfe\a\n" +
 	"\x15UpdateSettingsRequest\x12.\n" +
 	"\x10default_provider\x18\x01 \x01(\tH\x00R\x0fdefaultProvider\x88\x01\x01\x12(\n" +
 	"\rdefault_model\x18\x02 \x01(\tH\x01R\fdefaultModel\x88\x01\x01\x129\n" +
@@ -3341,7 +3492,11 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x13bamboo_capabilities\x18\b \x01(\v2(.verdor.core.v1.BambooCapabilitiesConfigR\x12bambooCapabilities\x12*\n" +
 	"\x0eupdate_channel\x18\t \x01(\tH\aR\rupdateChannel\x88\x01\x01\x12=\n" +
 	"\x18max_rollback_checkpoints\x18\n" +
-	" \x01(\rH\bR\x16maxRollbackCheckpoints\x88\x01\x01B\x13\n" +
+	" \x01(\rH\bR\x16maxRollbackCheckpoints\x88\x01\x01\x12H\n" +
+	"\x1eallow_browser_internal_cookies\x18\v \x01(\bH\tR\x1ballowBrowserInternalCookies\x88\x01\x01\x12;\n" +
+	"\x17browser_executable_path\x18\f \x01(\tH\n" +
+	"R\x15browserExecutablePath\x88\x01\x01\x12=\n" +
+	"\x18browser_persistence_mode\x18\r \x01(\tH\vR\x16browserPersistenceMode\x88\x01\x01B\x13\n" +
 	"\x11_default_providerB\x10\n" +
 	"\x0e_default_modelB\x19\n" +
 	"\x17_default_thinking_levelB\x15\n" +
@@ -3350,7 +3505,10 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\r_hub_endpointB\x0e\n" +
 	"\f_socket_pathB\x11\n" +
 	"\x0f_update_channelB\x1b\n" +
-	"\x19_max_rollback_checkpoints\"\\\n" +
+	"\x19_max_rollback_checkpointsB!\n" +
+	"\x1f_allow_browser_internal_cookiesB\x1a\n" +
+	"\x18_browser_executable_pathB\x1b\n" +
+	"\x19_browser_persistence_mode\"\\\n" +
 	"\x16UpdateSettingsResponse\x12B\n" +
 	"\asummary\x18\x01 \x01(\v2(.verdor.core.v1.GetConfigSummaryResponseR\asummary\"\x97\x03\n" +
 	"\x1aUpsertModelProviderRequest\x12\x1f\n" +
@@ -3570,7 +3728,7 @@ func file_verdor_core_v1_config_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_config_proto_rawDescData
 }
 
-var file_verdor_core_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
+var file_verdor_core_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 53)
 var file_verdor_core_v1_config_proto_goTypes = []any{
 	(*ModelCostConfig)(nil),                // 0: verdor.core.v1.ModelCostConfig
 	(*ModelDefinition)(nil),                // 1: verdor.core.v1.ModelDefinition
@@ -3581,53 +3739,54 @@ var file_verdor_core_v1_config_proto_goTypes = []any{
 	(*ModelProviderSummary)(nil),           // 6: verdor.core.v1.ModelProviderSummary
 	(*BambooCapabilitiesConfig)(nil),       // 7: verdor.core.v1.BambooCapabilitiesConfig
 	(*HarnessConfigSummary)(nil),           // 8: verdor.core.v1.HarnessConfigSummary
-	(*GetConfigSummaryRequest)(nil),        // 9: verdor.core.v1.GetConfigSummaryRequest
-	(*GetConfigSummaryResponse)(nil),       // 10: verdor.core.v1.GetConfigSummaryResponse
-	(*UpdateSettingsRequest)(nil),          // 11: verdor.core.v1.UpdateSettingsRequest
-	(*UpdateSettingsResponse)(nil),         // 12: verdor.core.v1.UpdateSettingsResponse
-	(*UpsertModelProviderRequest)(nil),     // 13: verdor.core.v1.UpsertModelProviderRequest
-	(*UpsertModelProviderResponse)(nil),    // 14: verdor.core.v1.UpsertModelProviderResponse
-	(*ApiKeyAuthInput)(nil),                // 15: verdor.core.v1.ApiKeyAuthInput
-	(*OAuthAuthInput)(nil),                 // 16: verdor.core.v1.OAuthAuthInput
-	(*SetProviderAuthRequest)(nil),         // 17: verdor.core.v1.SetProviderAuthRequest
-	(*SetProviderAuthResponse)(nil),        // 18: verdor.core.v1.SetProviderAuthResponse
-	(*DeleteProviderAuthRequest)(nil),      // 19: verdor.core.v1.DeleteProviderAuthRequest
-	(*DeleteProviderAuthResponse)(nil),     // 20: verdor.core.v1.DeleteProviderAuthResponse
-	(*DeleteModelProviderRequest)(nil),     // 21: verdor.core.v1.DeleteModelProviderRequest
-	(*DeleteModelProviderResponse)(nil),    // 22: verdor.core.v1.DeleteModelProviderResponse
-	(*TestProviderConnectionRequest)(nil),  // 23: verdor.core.v1.TestProviderConnectionRequest
-	(*TestProviderConnectionResponse)(nil), // 24: verdor.core.v1.TestProviderConnectionResponse
-	(*FetchProviderModelsRequest)(nil),     // 25: verdor.core.v1.FetchProviderModelsRequest
-	(*FetchProviderModelsResponse)(nil),    // 26: verdor.core.v1.FetchProviderModelsResponse
-	(*ProviderPreset)(nil),                 // 27: verdor.core.v1.ProviderPreset
-	(*ListProviderPresetsRequest)(nil),     // 28: verdor.core.v1.ListProviderPresetsRequest
-	(*ListProviderPresetsResponse)(nil),    // 29: verdor.core.v1.ListProviderPresetsResponse
-	(*McpServerSummary)(nil),               // 30: verdor.core.v1.McpServerSummary
-	(*ListMcpServersRequest)(nil),          // 31: verdor.core.v1.ListMcpServersRequest
-	(*ListMcpServersResponse)(nil),         // 32: verdor.core.v1.ListMcpServersResponse
-	(*UpdateHarnessConfigRequest)(nil),     // 33: verdor.core.v1.UpdateHarnessConfigRequest
-	(*UpdateHarnessConfigResponse)(nil),    // 34: verdor.core.v1.UpdateHarnessConfigResponse
-	(*GetIdentityRequest)(nil),             // 35: verdor.core.v1.GetIdentityRequest
-	(*GetIdentityResponse)(nil),            // 36: verdor.core.v1.GetIdentityResponse
-	(*DiagnosticCheck)(nil),                // 37: verdor.core.v1.DiagnosticCheck
-	(*GetDiagnosticsRequest)(nil),          // 38: verdor.core.v1.GetDiagnosticsRequest
-	(*GetDiagnosticsResponse)(nil),         // 39: verdor.core.v1.GetDiagnosticsResponse
-	(*HubRelayEndpointStatus)(nil),         // 40: verdor.core.v1.HubRelayEndpointStatus
-	(*SetHubRelayConfigRequest)(nil),       // 41: verdor.core.v1.SetHubRelayConfigRequest
-	(*SetHubRelayConfigResponse)(nil),      // 42: verdor.core.v1.SetHubRelayConfigResponse
-	(*GetHubRelayStatusRequest)(nil),       // 43: verdor.core.v1.GetHubRelayStatusRequest
-	(*GetHubRelayStatusResponse)(nil),      // 44: verdor.core.v1.GetHubRelayStatusResponse
-	nil,                                    // 45: verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntry
-	nil,                                    // 46: verdor.core.v1.HarnessConfigSummary.OptionsEntry
-	nil,                                    // 47: verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
-	nil,                                    // 48: verdor.core.v1.OAuthAuthInput.ExtraEntry
-	nil,                                    // 49: verdor.core.v1.TestProviderConnectionRequest.HeadersEntry
-	nil,                                    // 50: verdor.core.v1.FetchProviderModelsRequest.HeadersEntry
-	nil,                                    // 51: verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
-	(HarnessKind)(0),                       // 52: verdor.core.v1.HarnessKind
-	(HarnessIsolationMode)(0),              // 53: verdor.core.v1.HarnessIsolationMode
-	(*InstructionSnapshotMeta)(nil),        // 54: verdor.core.v1.InstructionSnapshotMeta
-	(InstructionSource)(0),                 // 55: verdor.core.v1.InstructionSource
+	(*BrowserRuntimeSummary)(nil),          // 9: verdor.core.v1.BrowserRuntimeSummary
+	(*GetConfigSummaryRequest)(nil),        // 10: verdor.core.v1.GetConfigSummaryRequest
+	(*GetConfigSummaryResponse)(nil),       // 11: verdor.core.v1.GetConfigSummaryResponse
+	(*UpdateSettingsRequest)(nil),          // 12: verdor.core.v1.UpdateSettingsRequest
+	(*UpdateSettingsResponse)(nil),         // 13: verdor.core.v1.UpdateSettingsResponse
+	(*UpsertModelProviderRequest)(nil),     // 14: verdor.core.v1.UpsertModelProviderRequest
+	(*UpsertModelProviderResponse)(nil),    // 15: verdor.core.v1.UpsertModelProviderResponse
+	(*ApiKeyAuthInput)(nil),                // 16: verdor.core.v1.ApiKeyAuthInput
+	(*OAuthAuthInput)(nil),                 // 17: verdor.core.v1.OAuthAuthInput
+	(*SetProviderAuthRequest)(nil),         // 18: verdor.core.v1.SetProviderAuthRequest
+	(*SetProviderAuthResponse)(nil),        // 19: verdor.core.v1.SetProviderAuthResponse
+	(*DeleteProviderAuthRequest)(nil),      // 20: verdor.core.v1.DeleteProviderAuthRequest
+	(*DeleteProviderAuthResponse)(nil),     // 21: verdor.core.v1.DeleteProviderAuthResponse
+	(*DeleteModelProviderRequest)(nil),     // 22: verdor.core.v1.DeleteModelProviderRequest
+	(*DeleteModelProviderResponse)(nil),    // 23: verdor.core.v1.DeleteModelProviderResponse
+	(*TestProviderConnectionRequest)(nil),  // 24: verdor.core.v1.TestProviderConnectionRequest
+	(*TestProviderConnectionResponse)(nil), // 25: verdor.core.v1.TestProviderConnectionResponse
+	(*FetchProviderModelsRequest)(nil),     // 26: verdor.core.v1.FetchProviderModelsRequest
+	(*FetchProviderModelsResponse)(nil),    // 27: verdor.core.v1.FetchProviderModelsResponse
+	(*ProviderPreset)(nil),                 // 28: verdor.core.v1.ProviderPreset
+	(*ListProviderPresetsRequest)(nil),     // 29: verdor.core.v1.ListProviderPresetsRequest
+	(*ListProviderPresetsResponse)(nil),    // 30: verdor.core.v1.ListProviderPresetsResponse
+	(*McpServerSummary)(nil),               // 31: verdor.core.v1.McpServerSummary
+	(*ListMcpServersRequest)(nil),          // 32: verdor.core.v1.ListMcpServersRequest
+	(*ListMcpServersResponse)(nil),         // 33: verdor.core.v1.ListMcpServersResponse
+	(*UpdateHarnessConfigRequest)(nil),     // 34: verdor.core.v1.UpdateHarnessConfigRequest
+	(*UpdateHarnessConfigResponse)(nil),    // 35: verdor.core.v1.UpdateHarnessConfigResponse
+	(*GetIdentityRequest)(nil),             // 36: verdor.core.v1.GetIdentityRequest
+	(*GetIdentityResponse)(nil),            // 37: verdor.core.v1.GetIdentityResponse
+	(*DiagnosticCheck)(nil),                // 38: verdor.core.v1.DiagnosticCheck
+	(*GetDiagnosticsRequest)(nil),          // 39: verdor.core.v1.GetDiagnosticsRequest
+	(*GetDiagnosticsResponse)(nil),         // 40: verdor.core.v1.GetDiagnosticsResponse
+	(*HubRelayEndpointStatus)(nil),         // 41: verdor.core.v1.HubRelayEndpointStatus
+	(*SetHubRelayConfigRequest)(nil),       // 42: verdor.core.v1.SetHubRelayConfigRequest
+	(*SetHubRelayConfigResponse)(nil),      // 43: verdor.core.v1.SetHubRelayConfigResponse
+	(*GetHubRelayStatusRequest)(nil),       // 44: verdor.core.v1.GetHubRelayStatusRequest
+	(*GetHubRelayStatusResponse)(nil),      // 45: verdor.core.v1.GetHubRelayStatusResponse
+	nil,                                    // 46: verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntry
+	nil,                                    // 47: verdor.core.v1.HarnessConfigSummary.OptionsEntry
+	nil,                                    // 48: verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
+	nil,                                    // 49: verdor.core.v1.OAuthAuthInput.ExtraEntry
+	nil,                                    // 50: verdor.core.v1.TestProviderConnectionRequest.HeadersEntry
+	nil,                                    // 51: verdor.core.v1.FetchProviderModelsRequest.HeadersEntry
+	nil,                                    // 52: verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
+	(HarnessKind)(0),                       // 53: verdor.core.v1.HarnessKind
+	(HarnessIsolationMode)(0),              // 54: verdor.core.v1.HarnessIsolationMode
+	(*InstructionSnapshotMeta)(nil),        // 55: verdor.core.v1.InstructionSnapshotMeta
+	(InstructionSource)(0),                 // 56: verdor.core.v1.InstructionSource
 }
 var file_verdor_core_v1_config_proto_depIdxs = []int32{
 	0,  // 0: verdor.core.v1.ModelDefinition.cost:type_name -> verdor.core.v1.ModelCostConfig
@@ -3635,72 +3794,73 @@ var file_verdor_core_v1_config_proto_depIdxs = []int32{
 	2,  // 2: verdor.core.v1.ResolveModelMetadataRequest.queries:type_name -> verdor.core.v1.ModelMetadataQuery
 	3,  // 3: verdor.core.v1.ResolveModelMetadataResponse.results:type_name -> verdor.core.v1.ResolvedModelMetadata
 	1,  // 4: verdor.core.v1.ModelProviderSummary.models:type_name -> verdor.core.v1.ModelDefinition
-	45, // 5: verdor.core.v1.BambooCapabilitiesConfig.features:type_name -> verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntry
-	52, // 6: verdor.core.v1.HarnessConfigSummary.kind:type_name -> verdor.core.v1.HarnessKind
-	46, // 7: verdor.core.v1.HarnessConfigSummary.options:type_name -> verdor.core.v1.HarnessConfigSummary.OptionsEntry
-	53, // 8: verdor.core.v1.HarnessConfigSummary.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
+	46, // 5: verdor.core.v1.BambooCapabilitiesConfig.features:type_name -> verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntry
+	53, // 6: verdor.core.v1.HarnessConfigSummary.kind:type_name -> verdor.core.v1.HarnessKind
+	47, // 7: verdor.core.v1.HarnessConfigSummary.options:type_name -> verdor.core.v1.HarnessConfigSummary.OptionsEntry
+	54, // 8: verdor.core.v1.HarnessConfigSummary.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
 	6,  // 9: verdor.core.v1.GetConfigSummaryResponse.providers:type_name -> verdor.core.v1.ModelProviderSummary
 	8,  // 10: verdor.core.v1.GetConfigSummaryResponse.harnesses:type_name -> verdor.core.v1.HarnessConfigSummary
-	54, // 11: verdor.core.v1.GetConfigSummaryResponse.global_instruction:type_name -> verdor.core.v1.InstructionSnapshotMeta
+	55, // 11: verdor.core.v1.GetConfigSummaryResponse.global_instruction:type_name -> verdor.core.v1.InstructionSnapshotMeta
 	7,  // 12: verdor.core.v1.GetConfigSummaryResponse.bamboo_capabilities:type_name -> verdor.core.v1.BambooCapabilitiesConfig
-	7,  // 13: verdor.core.v1.UpdateSettingsRequest.bamboo_capabilities:type_name -> verdor.core.v1.BambooCapabilitiesConfig
-	10, // 14: verdor.core.v1.UpdateSettingsResponse.summary:type_name -> verdor.core.v1.GetConfigSummaryResponse
-	47, // 15: verdor.core.v1.UpsertModelProviderRequest.headers:type_name -> verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
-	1,  // 16: verdor.core.v1.UpsertModelProviderRequest.models:type_name -> verdor.core.v1.ModelDefinition
-	6,  // 17: verdor.core.v1.UpsertModelProviderResponse.provider:type_name -> verdor.core.v1.ModelProviderSummary
-	48, // 18: verdor.core.v1.OAuthAuthInput.extra:type_name -> verdor.core.v1.OAuthAuthInput.ExtraEntry
-	15, // 19: verdor.core.v1.SetProviderAuthRequest.api_key:type_name -> verdor.core.v1.ApiKeyAuthInput
-	16, // 20: verdor.core.v1.SetProviderAuthRequest.oauth:type_name -> verdor.core.v1.OAuthAuthInput
-	49, // 21: verdor.core.v1.TestProviderConnectionRequest.headers:type_name -> verdor.core.v1.TestProviderConnectionRequest.HeadersEntry
-	50, // 22: verdor.core.v1.FetchProviderModelsRequest.headers:type_name -> verdor.core.v1.FetchProviderModelsRequest.HeadersEntry
-	1,  // 23: verdor.core.v1.FetchProviderModelsResponse.models:type_name -> verdor.core.v1.ModelDefinition
-	27, // 24: verdor.core.v1.ListProviderPresetsResponse.presets:type_name -> verdor.core.v1.ProviderPreset
-	30, // 25: verdor.core.v1.ListMcpServersResponse.servers:type_name -> verdor.core.v1.McpServerSummary
-	52, // 26: verdor.core.v1.UpdateHarnessConfigRequest.kind:type_name -> verdor.core.v1.HarnessKind
-	51, // 27: verdor.core.v1.UpdateHarnessConfigRequest.options:type_name -> verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
-	53, // 28: verdor.core.v1.UpdateHarnessConfigRequest.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
-	8,  // 29: verdor.core.v1.UpdateHarnessConfigResponse.harness:type_name -> verdor.core.v1.HarnessConfigSummary
-	55, // 30: verdor.core.v1.GetDiagnosticsResponse.instruction_source:type_name -> verdor.core.v1.InstructionSource
-	37, // 31: verdor.core.v1.GetDiagnosticsResponse.checks:type_name -> verdor.core.v1.DiagnosticCheck
-	44, // 32: verdor.core.v1.SetHubRelayConfigResponse.status:type_name -> verdor.core.v1.GetHubRelayStatusResponse
-	40, // 33: verdor.core.v1.GetHubRelayStatusResponse.hubs:type_name -> verdor.core.v1.HubRelayEndpointStatus
-	9,  // 34: verdor.core.v1.ConfigService.GetConfigSummary:input_type -> verdor.core.v1.GetConfigSummaryRequest
-	11, // 35: verdor.core.v1.ConfigService.UpdateSettings:input_type -> verdor.core.v1.UpdateSettingsRequest
-	13, // 36: verdor.core.v1.ConfigService.UpsertModelProvider:input_type -> verdor.core.v1.UpsertModelProviderRequest
-	17, // 37: verdor.core.v1.ConfigService.SetProviderAuth:input_type -> verdor.core.v1.SetProviderAuthRequest
-	19, // 38: verdor.core.v1.ConfigService.DeleteProviderAuth:input_type -> verdor.core.v1.DeleteProviderAuthRequest
-	23, // 39: verdor.core.v1.ConfigService.TestProviderConnection:input_type -> verdor.core.v1.TestProviderConnectionRequest
-	31, // 40: verdor.core.v1.ConfigService.ListMcpServers:input_type -> verdor.core.v1.ListMcpServersRequest
-	33, // 41: verdor.core.v1.ConfigService.UpdateHarnessConfig:input_type -> verdor.core.v1.UpdateHarnessConfigRequest
-	35, // 42: verdor.core.v1.ConfigService.GetIdentity:input_type -> verdor.core.v1.GetIdentityRequest
-	38, // 43: verdor.core.v1.ConfigService.GetDiagnostics:input_type -> verdor.core.v1.GetDiagnosticsRequest
-	4,  // 44: verdor.core.v1.ConfigService.ResolveModelMetadata:input_type -> verdor.core.v1.ResolveModelMetadataRequest
-	21, // 45: verdor.core.v1.ConfigService.DeleteModelProvider:input_type -> verdor.core.v1.DeleteModelProviderRequest
-	25, // 46: verdor.core.v1.ConfigService.FetchProviderModels:input_type -> verdor.core.v1.FetchProviderModelsRequest
-	28, // 47: verdor.core.v1.ConfigService.ListProviderPresets:input_type -> verdor.core.v1.ListProviderPresetsRequest
-	41, // 48: verdor.core.v1.ConfigService.SetHubRelayConfig:input_type -> verdor.core.v1.SetHubRelayConfigRequest
-	43, // 49: verdor.core.v1.ConfigService.GetHubRelayStatus:input_type -> verdor.core.v1.GetHubRelayStatusRequest
-	10, // 50: verdor.core.v1.ConfigService.GetConfigSummary:output_type -> verdor.core.v1.GetConfigSummaryResponse
-	12, // 51: verdor.core.v1.ConfigService.UpdateSettings:output_type -> verdor.core.v1.UpdateSettingsResponse
-	14, // 52: verdor.core.v1.ConfigService.UpsertModelProvider:output_type -> verdor.core.v1.UpsertModelProviderResponse
-	18, // 53: verdor.core.v1.ConfigService.SetProviderAuth:output_type -> verdor.core.v1.SetProviderAuthResponse
-	20, // 54: verdor.core.v1.ConfigService.DeleteProviderAuth:output_type -> verdor.core.v1.DeleteProviderAuthResponse
-	24, // 55: verdor.core.v1.ConfigService.TestProviderConnection:output_type -> verdor.core.v1.TestProviderConnectionResponse
-	32, // 56: verdor.core.v1.ConfigService.ListMcpServers:output_type -> verdor.core.v1.ListMcpServersResponse
-	34, // 57: verdor.core.v1.ConfigService.UpdateHarnessConfig:output_type -> verdor.core.v1.UpdateHarnessConfigResponse
-	36, // 58: verdor.core.v1.ConfigService.GetIdentity:output_type -> verdor.core.v1.GetIdentityResponse
-	39, // 59: verdor.core.v1.ConfigService.GetDiagnostics:output_type -> verdor.core.v1.GetDiagnosticsResponse
-	5,  // 60: verdor.core.v1.ConfigService.ResolveModelMetadata:output_type -> verdor.core.v1.ResolveModelMetadataResponse
-	22, // 61: verdor.core.v1.ConfigService.DeleteModelProvider:output_type -> verdor.core.v1.DeleteModelProviderResponse
-	26, // 62: verdor.core.v1.ConfigService.FetchProviderModels:output_type -> verdor.core.v1.FetchProviderModelsResponse
-	29, // 63: verdor.core.v1.ConfigService.ListProviderPresets:output_type -> verdor.core.v1.ListProviderPresetsResponse
-	42, // 64: verdor.core.v1.ConfigService.SetHubRelayConfig:output_type -> verdor.core.v1.SetHubRelayConfigResponse
-	44, // 65: verdor.core.v1.ConfigService.GetHubRelayStatus:output_type -> verdor.core.v1.GetHubRelayStatusResponse
-	50, // [50:66] is the sub-list for method output_type
-	34, // [34:50] is the sub-list for method input_type
-	34, // [34:34] is the sub-list for extension type_name
-	34, // [34:34] is the sub-list for extension extendee
-	0,  // [0:34] is the sub-list for field type_name
+	9,  // 13: verdor.core.v1.GetConfigSummaryResponse.browser_runtime:type_name -> verdor.core.v1.BrowserRuntimeSummary
+	7,  // 14: verdor.core.v1.UpdateSettingsRequest.bamboo_capabilities:type_name -> verdor.core.v1.BambooCapabilitiesConfig
+	11, // 15: verdor.core.v1.UpdateSettingsResponse.summary:type_name -> verdor.core.v1.GetConfigSummaryResponse
+	48, // 16: verdor.core.v1.UpsertModelProviderRequest.headers:type_name -> verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
+	1,  // 17: verdor.core.v1.UpsertModelProviderRequest.models:type_name -> verdor.core.v1.ModelDefinition
+	6,  // 18: verdor.core.v1.UpsertModelProviderResponse.provider:type_name -> verdor.core.v1.ModelProviderSummary
+	49, // 19: verdor.core.v1.OAuthAuthInput.extra:type_name -> verdor.core.v1.OAuthAuthInput.ExtraEntry
+	16, // 20: verdor.core.v1.SetProviderAuthRequest.api_key:type_name -> verdor.core.v1.ApiKeyAuthInput
+	17, // 21: verdor.core.v1.SetProviderAuthRequest.oauth:type_name -> verdor.core.v1.OAuthAuthInput
+	50, // 22: verdor.core.v1.TestProviderConnectionRequest.headers:type_name -> verdor.core.v1.TestProviderConnectionRequest.HeadersEntry
+	51, // 23: verdor.core.v1.FetchProviderModelsRequest.headers:type_name -> verdor.core.v1.FetchProviderModelsRequest.HeadersEntry
+	1,  // 24: verdor.core.v1.FetchProviderModelsResponse.models:type_name -> verdor.core.v1.ModelDefinition
+	28, // 25: verdor.core.v1.ListProviderPresetsResponse.presets:type_name -> verdor.core.v1.ProviderPreset
+	31, // 26: verdor.core.v1.ListMcpServersResponse.servers:type_name -> verdor.core.v1.McpServerSummary
+	53, // 27: verdor.core.v1.UpdateHarnessConfigRequest.kind:type_name -> verdor.core.v1.HarnessKind
+	52, // 28: verdor.core.v1.UpdateHarnessConfigRequest.options:type_name -> verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
+	54, // 29: verdor.core.v1.UpdateHarnessConfigRequest.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
+	8,  // 30: verdor.core.v1.UpdateHarnessConfigResponse.harness:type_name -> verdor.core.v1.HarnessConfigSummary
+	56, // 31: verdor.core.v1.GetDiagnosticsResponse.instruction_source:type_name -> verdor.core.v1.InstructionSource
+	38, // 32: verdor.core.v1.GetDiagnosticsResponse.checks:type_name -> verdor.core.v1.DiagnosticCheck
+	45, // 33: verdor.core.v1.SetHubRelayConfigResponse.status:type_name -> verdor.core.v1.GetHubRelayStatusResponse
+	41, // 34: verdor.core.v1.GetHubRelayStatusResponse.hubs:type_name -> verdor.core.v1.HubRelayEndpointStatus
+	10, // 35: verdor.core.v1.ConfigService.GetConfigSummary:input_type -> verdor.core.v1.GetConfigSummaryRequest
+	12, // 36: verdor.core.v1.ConfigService.UpdateSettings:input_type -> verdor.core.v1.UpdateSettingsRequest
+	14, // 37: verdor.core.v1.ConfigService.UpsertModelProvider:input_type -> verdor.core.v1.UpsertModelProviderRequest
+	18, // 38: verdor.core.v1.ConfigService.SetProviderAuth:input_type -> verdor.core.v1.SetProviderAuthRequest
+	20, // 39: verdor.core.v1.ConfigService.DeleteProviderAuth:input_type -> verdor.core.v1.DeleteProviderAuthRequest
+	24, // 40: verdor.core.v1.ConfigService.TestProviderConnection:input_type -> verdor.core.v1.TestProviderConnectionRequest
+	32, // 41: verdor.core.v1.ConfigService.ListMcpServers:input_type -> verdor.core.v1.ListMcpServersRequest
+	34, // 42: verdor.core.v1.ConfigService.UpdateHarnessConfig:input_type -> verdor.core.v1.UpdateHarnessConfigRequest
+	36, // 43: verdor.core.v1.ConfigService.GetIdentity:input_type -> verdor.core.v1.GetIdentityRequest
+	39, // 44: verdor.core.v1.ConfigService.GetDiagnostics:input_type -> verdor.core.v1.GetDiagnosticsRequest
+	4,  // 45: verdor.core.v1.ConfigService.ResolveModelMetadata:input_type -> verdor.core.v1.ResolveModelMetadataRequest
+	22, // 46: verdor.core.v1.ConfigService.DeleteModelProvider:input_type -> verdor.core.v1.DeleteModelProviderRequest
+	26, // 47: verdor.core.v1.ConfigService.FetchProviderModels:input_type -> verdor.core.v1.FetchProviderModelsRequest
+	29, // 48: verdor.core.v1.ConfigService.ListProviderPresets:input_type -> verdor.core.v1.ListProviderPresetsRequest
+	42, // 49: verdor.core.v1.ConfigService.SetHubRelayConfig:input_type -> verdor.core.v1.SetHubRelayConfigRequest
+	44, // 50: verdor.core.v1.ConfigService.GetHubRelayStatus:input_type -> verdor.core.v1.GetHubRelayStatusRequest
+	11, // 51: verdor.core.v1.ConfigService.GetConfigSummary:output_type -> verdor.core.v1.GetConfigSummaryResponse
+	13, // 52: verdor.core.v1.ConfigService.UpdateSettings:output_type -> verdor.core.v1.UpdateSettingsResponse
+	15, // 53: verdor.core.v1.ConfigService.UpsertModelProvider:output_type -> verdor.core.v1.UpsertModelProviderResponse
+	19, // 54: verdor.core.v1.ConfigService.SetProviderAuth:output_type -> verdor.core.v1.SetProviderAuthResponse
+	21, // 55: verdor.core.v1.ConfigService.DeleteProviderAuth:output_type -> verdor.core.v1.DeleteProviderAuthResponse
+	25, // 56: verdor.core.v1.ConfigService.TestProviderConnection:output_type -> verdor.core.v1.TestProviderConnectionResponse
+	33, // 57: verdor.core.v1.ConfigService.ListMcpServers:output_type -> verdor.core.v1.ListMcpServersResponse
+	35, // 58: verdor.core.v1.ConfigService.UpdateHarnessConfig:output_type -> verdor.core.v1.UpdateHarnessConfigResponse
+	37, // 59: verdor.core.v1.ConfigService.GetIdentity:output_type -> verdor.core.v1.GetIdentityResponse
+	40, // 60: verdor.core.v1.ConfigService.GetDiagnostics:output_type -> verdor.core.v1.GetDiagnosticsResponse
+	5,  // 61: verdor.core.v1.ConfigService.ResolveModelMetadata:output_type -> verdor.core.v1.ResolveModelMetadataResponse
+	23, // 62: verdor.core.v1.ConfigService.DeleteModelProvider:output_type -> verdor.core.v1.DeleteModelProviderResponse
+	27, // 63: verdor.core.v1.ConfigService.FetchProviderModels:output_type -> verdor.core.v1.FetchProviderModelsResponse
+	30, // 64: verdor.core.v1.ConfigService.ListProviderPresets:output_type -> verdor.core.v1.ListProviderPresetsResponse
+	43, // 65: verdor.core.v1.ConfigService.SetHubRelayConfig:output_type -> verdor.core.v1.SetHubRelayConfigResponse
+	45, // 66: verdor.core.v1.ConfigService.GetHubRelayStatus:output_type -> verdor.core.v1.GetHubRelayStatusResponse
+	51, // [51:67] is the sub-list for method output_type
+	35, // [35:51] is the sub-list for method input_type
+	35, // [35:35] is the sub-list for extension type_name
+	35, // [35:35] is the sub-list for extension extendee
+	0,  // [0:35] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_config_proto_init() }
@@ -3709,19 +3869,19 @@ func file_verdor_core_v1_config_proto_init() {
 		return
 	}
 	file_verdor_core_v1_common_proto_init()
-	file_verdor_core_v1_config_proto_msgTypes[11].OneofWrappers = []any{}
-	file_verdor_core_v1_config_proto_msgTypes[17].OneofWrappers = []any{
+	file_verdor_core_v1_config_proto_msgTypes[12].OneofWrappers = []any{}
+	file_verdor_core_v1_config_proto_msgTypes[18].OneofWrappers = []any{
 		(*SetProviderAuthRequest_ApiKey)(nil),
 		(*SetProviderAuthRequest_Oauth)(nil),
 	}
-	file_verdor_core_v1_config_proto_msgTypes[33].OneofWrappers = []any{}
+	file_verdor_core_v1_config_proto_msgTypes[34].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_config_proto_rawDesc), len(file_verdor_core_v1_config_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   52,
+			NumMessages:   53,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

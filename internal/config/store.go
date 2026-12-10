@@ -266,14 +266,18 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 
 	updateChannel, allowRemoteUpdate := contracts.ResolveUpdateConfig(settingsCfg.Update)
 	maxRollbackCheckpoints := uint32(contracts.ResolveMaxRollbackCheckpoints(settingsCfg.Rollback, nil))
+	allowBrowserCookies, browserExecPath, browserPersistenceMode := contracts.ResolveBrowserConfig(settingsCfg.Browser)
 	resp := &corev1.GetConfigSummaryResponse{
-		DefaultProvider:        settingsCfg.DefaultProvider,
-		DefaultModel:           settingsCfg.DefaultModel,
-		DefaultThinkingLevel:   settingsCfg.DefaultThinkingLevel,
-		SocketPath:             socketPath,
-		UpdateChannel:          updateChannel,
-		AllowRemoteUpdate:      allowRemoteUpdate,
-		MaxRollbackCheckpoints: maxRollbackCheckpoints,
+		DefaultProvider:             settingsCfg.DefaultProvider,
+		DefaultModel:                settingsCfg.DefaultModel,
+		DefaultThinkingLevel:        settingsCfg.DefaultThinkingLevel,
+		SocketPath:                  socketPath,
+		UpdateChannel:               updateChannel,
+		AllowRemoteUpdate:           allowRemoteUpdate,
+		MaxRollbackCheckpoints:      maxRollbackCheckpoints,
+		AllowBrowserInternalCookies: allowBrowserCookies,
+		BrowserPersistenceMode:      browserPersistenceMode,
+		BrowserExecutablePath:       browserExecPath,
 	}
 
 	if settingsCfg.Direct != nil {

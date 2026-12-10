@@ -4326,6 +4326,1470 @@ func (x *UninstallPluginResponse) GetPluginId() string {
 	return ""
 }
 
+type BrowserConsoleIssueInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Level         string                 `protobuf:"bytes,1,opt,name=level,proto3" json:"level,omitempty"`
+	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	SourceId      string                 `protobuf:"bytes,3,opt,name=source_id,json=sourceId,proto3" json:"source_id,omitempty"`
+	Line          uint32                 `protobuf:"varint,4,opt,name=line,proto3" json:"line,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserConsoleIssueInfo) Reset() {
+	*x = BrowserConsoleIssueInfo{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserConsoleIssueInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserConsoleIssueInfo) ProtoMessage() {}
+
+func (x *BrowserConsoleIssueInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserConsoleIssueInfo.ProtoReflect.Descriptor instead.
+func (*BrowserConsoleIssueInfo) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *BrowserConsoleIssueInfo) GetLevel() string {
+	if x != nil {
+		return x.Level
+	}
+	return ""
+}
+
+func (x *BrowserConsoleIssueInfo) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *BrowserConsoleIssueInfo) GetSourceId() string {
+	if x != nil {
+		return x.SourceId
+	}
+	return ""
+}
+
+func (x *BrowserConsoleIssueInfo) GetLine() uint32 {
+	if x != nil {
+		return x.Line
+	}
+	return 0
+}
+
+type BrowserTabInfo struct {
+	state               protoimpl.MessageState     `protogen:"open.v1"`
+	TabId               string                     `protobuf:"bytes,1,opt,name=tab_id,json=tabId,proto3" json:"tab_id,omitempty"`
+	Url                 string                     `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
+	Title               string                     `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
+	IsLoading           bool                       `protobuf:"varint,4,opt,name=is_loading,json=isLoading,proto3" json:"is_loading,omitempty"`
+	CanGoBack           bool                       `protobuf:"varint,5,opt,name=can_go_back,json=canGoBack,proto3" json:"can_go_back,omitempty"`
+	CanGoForward        bool                       `protobuf:"varint,6,opt,name=can_go_forward,json=canGoForward,proto3" json:"can_go_forward,omitempty"`
+	ViewportPreset      string                     `protobuf:"bytes,7,opt,name=viewport_preset,json=viewportPreset,proto3" json:"viewport_preset,omitempty"`
+	ViewportWidth       uint32                     `protobuf:"varint,8,opt,name=viewport_width,json=viewportWidth,proto3" json:"viewport_width,omitempty"`
+	ViewportHeight      uint32                     `protobuf:"varint,9,opt,name=viewport_height,json=viewportHeight,proto3" json:"viewport_height,omitempty"`
+	LastError           string                     `protobuf:"bytes,10,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	RecentConsoleErrors []*BrowserConsoleIssueInfo `protobuf:"bytes,11,rep,name=recent_console_errors,json=recentConsoleErrors,proto3" json:"recent_console_errors,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *BrowserTabInfo) Reset() {
+	*x = BrowserTabInfo{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserTabInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserTabInfo) ProtoMessage() {}
+
+func (x *BrowserTabInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserTabInfo.ProtoReflect.Descriptor instead.
+func (*BrowserTabInfo) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *BrowserTabInfo) GetTabId() string {
+	if x != nil {
+		return x.TabId
+	}
+	return ""
+}
+
+func (x *BrowserTabInfo) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *BrowserTabInfo) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *BrowserTabInfo) GetIsLoading() bool {
+	if x != nil {
+		return x.IsLoading
+	}
+	return false
+}
+
+func (x *BrowserTabInfo) GetCanGoBack() bool {
+	if x != nil {
+		return x.CanGoBack
+	}
+	return false
+}
+
+func (x *BrowserTabInfo) GetCanGoForward() bool {
+	if x != nil {
+		return x.CanGoForward
+	}
+	return false
+}
+
+func (x *BrowserTabInfo) GetViewportPreset() string {
+	if x != nil {
+		return x.ViewportPreset
+	}
+	return ""
+}
+
+func (x *BrowserTabInfo) GetViewportWidth() uint32 {
+	if x != nil {
+		return x.ViewportWidth
+	}
+	return 0
+}
+
+func (x *BrowserTabInfo) GetViewportHeight() uint32 {
+	if x != nil {
+		return x.ViewportHeight
+	}
+	return 0
+}
+
+func (x *BrowserTabInfo) GetLastError() string {
+	if x != nil {
+		return x.LastError
+	}
+	return ""
+}
+
+func (x *BrowserTabInfo) GetRecentConsoleErrors() []*BrowserConsoleIssueInfo {
+	if x != nil {
+		return x.RecentConsoleErrors
+	}
+	return nil
+}
+
+type BrowserRuntimeInfo struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	Available            bool                   `protobuf:"varint,1,opt,name=available,proto3" json:"available,omitempty"`
+	Source               string                 `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	BrowserName          string                 `protobuf:"bytes,3,opt,name=browser_name,json=browserName,proto3" json:"browser_name,omitempty"`
+	ExecutablePath       string                 `protobuf:"bytes,4,opt,name=executable_path,json=executablePath,proto3" json:"executable_path,omitempty"`
+	ManagedRevision      string                 `protobuf:"bytes,5,opt,name=managed_revision,json=managedRevision,proto3" json:"managed_revision,omitempty"`
+	PersistenceMode      string                 `protobuf:"bytes,6,opt,name=persistence_mode,json=persistenceMode,proto3" json:"persistence_mode,omitempty"`
+	AllowInternalCookies bool                   `protobuf:"varint,7,opt,name=allow_internal_cookies,json=allowInternalCookies,proto3" json:"allow_internal_cookies,omitempty"`
+	ErrorMessage         string                 `protobuf:"bytes,8,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *BrowserRuntimeInfo) Reset() {
+	*x = BrowserRuntimeInfo{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserRuntimeInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserRuntimeInfo) ProtoMessage() {}
+
+func (x *BrowserRuntimeInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserRuntimeInfo.ProtoReflect.Descriptor instead.
+func (*BrowserRuntimeInfo) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *BrowserRuntimeInfo) GetAvailable() bool {
+	if x != nil {
+		return x.Available
+	}
+	return false
+}
+
+func (x *BrowserRuntimeInfo) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *BrowserRuntimeInfo) GetBrowserName() string {
+	if x != nil {
+		return x.BrowserName
+	}
+	return ""
+}
+
+func (x *BrowserRuntimeInfo) GetExecutablePath() string {
+	if x != nil {
+		return x.ExecutablePath
+	}
+	return ""
+}
+
+func (x *BrowserRuntimeInfo) GetManagedRevision() string {
+	if x != nil {
+		return x.ManagedRevision
+	}
+	return ""
+}
+
+func (x *BrowserRuntimeInfo) GetPersistenceMode() string {
+	if x != nil {
+		return x.PersistenceMode
+	}
+	return ""
+}
+
+func (x *BrowserRuntimeInfo) GetAllowInternalCookies() bool {
+	if x != nil {
+		return x.AllowInternalCookies
+	}
+	return false
+}
+
+func (x *BrowserRuntimeInfo) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+type GetBrowserRuntimeStatusRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBrowserRuntimeStatusRequest) Reset() {
+	*x = GetBrowserRuntimeStatusRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBrowserRuntimeStatusRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBrowserRuntimeStatusRequest) ProtoMessage() {}
+
+func (x *GetBrowserRuntimeStatusRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBrowserRuntimeStatusRequest.ProtoReflect.Descriptor instead.
+func (*GetBrowserRuntimeStatusRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{50}
+}
+
+type GetBrowserRuntimeStatusResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Runtime       *BrowserRuntimeInfo    `protobuf:"bytes,1,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBrowserRuntimeStatusResponse) Reset() {
+	*x = GetBrowserRuntimeStatusResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBrowserRuntimeStatusResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBrowserRuntimeStatusResponse) ProtoMessage() {}
+
+func (x *GetBrowserRuntimeStatusResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBrowserRuntimeStatusResponse.ProtoReflect.Descriptor instead.
+func (*GetBrowserRuntimeStatusResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *GetBrowserRuntimeStatusResponse) GetRuntime() *BrowserRuntimeInfo {
+	if x != nil {
+		return x.Runtime
+	}
+	return nil
+}
+
+type InstallManagedBrowserRuntimeRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ForceReinstall bool                   `protobuf:"varint,1,opt,name=force_reinstall,json=forceReinstall,proto3" json:"force_reinstall,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *InstallManagedBrowserRuntimeRequest) Reset() {
+	*x = InstallManagedBrowserRuntimeRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InstallManagedBrowserRuntimeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InstallManagedBrowserRuntimeRequest) ProtoMessage() {}
+
+func (x *InstallManagedBrowserRuntimeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InstallManagedBrowserRuntimeRequest.ProtoReflect.Descriptor instead.
+func (*InstallManagedBrowserRuntimeRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *InstallManagedBrowserRuntimeRequest) GetForceReinstall() bool {
+	if x != nil {
+		return x.ForceReinstall
+	}
+	return false
+}
+
+type InstallManagedBrowserRuntimeResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Stage           string                 `protobuf:"bytes,1,opt,name=stage,proto3" json:"stage,omitempty"`
+	Percent         uint32                 `protobuf:"varint,2,opt,name=percent,proto3" json:"percent,omitempty"`
+	DownloadedBytes uint64                 `protobuf:"varint,3,opt,name=downloaded_bytes,json=downloadedBytes,proto3" json:"downloaded_bytes,omitempty"`
+	TotalBytes      uint64                 `protobuf:"varint,4,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
+	Message         string                 `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	Done            bool                   `protobuf:"varint,6,opt,name=done,proto3" json:"done,omitempty"`
+	Runtime         *BrowserRuntimeInfo    `protobuf:"bytes,7,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *InstallManagedBrowserRuntimeResponse) Reset() {
+	*x = InstallManagedBrowserRuntimeResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InstallManagedBrowserRuntimeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InstallManagedBrowserRuntimeResponse) ProtoMessage() {}
+
+func (x *InstallManagedBrowserRuntimeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InstallManagedBrowserRuntimeResponse.ProtoReflect.Descriptor instead.
+func (*InstallManagedBrowserRuntimeResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *InstallManagedBrowserRuntimeResponse) GetStage() string {
+	if x != nil {
+		return x.Stage
+	}
+	return ""
+}
+
+func (x *InstallManagedBrowserRuntimeResponse) GetPercent() uint32 {
+	if x != nil {
+		return x.Percent
+	}
+	return 0
+}
+
+func (x *InstallManagedBrowserRuntimeResponse) GetDownloadedBytes() uint64 {
+	if x != nil {
+		return x.DownloadedBytes
+	}
+	return 0
+}
+
+func (x *InstallManagedBrowserRuntimeResponse) GetTotalBytes() uint64 {
+	if x != nil {
+		return x.TotalBytes
+	}
+	return 0
+}
+
+func (x *InstallManagedBrowserRuntimeResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *InstallManagedBrowserRuntimeResponse) GetDone() bool {
+	if x != nil {
+		return x.Done
+	}
+	return false
+}
+
+func (x *InstallManagedBrowserRuntimeResponse) GetRuntime() *BrowserRuntimeInfo {
+	if x != nil {
+		return x.Runtime
+	}
+	return nil
+}
+
+type BrowserOpenTabRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TabId          string                 `protobuf:"bytes,1,opt,name=tab_id,json=tabId,proto3" json:"tab_id,omitempty"`
+	Url            string                 `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
+	ViewportWidth  uint32                 `protobuf:"varint,3,opt,name=viewport_width,json=viewportWidth,proto3" json:"viewport_width,omitempty"`
+	ViewportHeight uint32                 `protobuf:"varint,4,opt,name=viewport_height,json=viewportHeight,proto3" json:"viewport_height,omitempty"`
+	ViewportPreset string                 `protobuf:"bytes,5,opt,name=viewport_preset,json=viewportPreset,proto3" json:"viewport_preset,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *BrowserOpenTabRequest) Reset() {
+	*x = BrowserOpenTabRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserOpenTabRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserOpenTabRequest) ProtoMessage() {}
+
+func (x *BrowserOpenTabRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserOpenTabRequest.ProtoReflect.Descriptor instead.
+func (*BrowserOpenTabRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *BrowserOpenTabRequest) GetTabId() string {
+	if x != nil {
+		return x.TabId
+	}
+	return ""
+}
+
+func (x *BrowserOpenTabRequest) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *BrowserOpenTabRequest) GetViewportWidth() uint32 {
+	if x != nil {
+		return x.ViewportWidth
+	}
+	return 0
+}
+
+func (x *BrowserOpenTabRequest) GetViewportHeight() uint32 {
+	if x != nil {
+		return x.ViewportHeight
+	}
+	return 0
+}
+
+func (x *BrowserOpenTabRequest) GetViewportPreset() string {
+	if x != nil {
+		return x.ViewportPreset
+	}
+	return ""
+}
+
+type BrowserOpenTabResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tab           *BrowserTabInfo        `protobuf:"bytes,1,opt,name=tab,proto3" json:"tab,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserOpenTabResponse) Reset() {
+	*x = BrowserOpenTabResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserOpenTabResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserOpenTabResponse) ProtoMessage() {}
+
+func (x *BrowserOpenTabResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserOpenTabResponse.ProtoReflect.Descriptor instead.
+func (*BrowserOpenTabResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *BrowserOpenTabResponse) GetTab() *BrowserTabInfo {
+	if x != nil {
+		return x.Tab
+	}
+	return nil
+}
+
+type BrowserNavigateRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TabId          string                 `protobuf:"bytes,1,opt,name=tab_id,json=tabId,proto3" json:"tab_id,omitempty"`
+	Url            string                 `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
+	ViewportWidth  uint32                 `protobuf:"varint,3,opt,name=viewport_width,json=viewportWidth,proto3" json:"viewport_width,omitempty"`
+	ViewportHeight uint32                 `protobuf:"varint,4,opt,name=viewport_height,json=viewportHeight,proto3" json:"viewport_height,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *BrowserNavigateRequest) Reset() {
+	*x = BrowserNavigateRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserNavigateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserNavigateRequest) ProtoMessage() {}
+
+func (x *BrowserNavigateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserNavigateRequest.ProtoReflect.Descriptor instead.
+func (*BrowserNavigateRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *BrowserNavigateRequest) GetTabId() string {
+	if x != nil {
+		return x.TabId
+	}
+	return ""
+}
+
+func (x *BrowserNavigateRequest) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *BrowserNavigateRequest) GetViewportWidth() uint32 {
+	if x != nil {
+		return x.ViewportWidth
+	}
+	return 0
+}
+
+func (x *BrowserNavigateRequest) GetViewportHeight() uint32 {
+	if x != nil {
+		return x.ViewportHeight
+	}
+	return 0
+}
+
+type BrowserNavigateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tab           *BrowserTabInfo        `protobuf:"bytes,1,opt,name=tab,proto3" json:"tab,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserNavigateResponse) Reset() {
+	*x = BrowserNavigateResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserNavigateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserNavigateResponse) ProtoMessage() {}
+
+func (x *BrowserNavigateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserNavigateResponse.ProtoReflect.Descriptor instead.
+func (*BrowserNavigateResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *BrowserNavigateResponse) GetTab() *BrowserTabInfo {
+	if x != nil {
+		return x.Tab
+	}
+	return nil
+}
+
+type BrowserControlRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TabId          string                 `protobuf:"bytes,1,opt,name=tab_id,json=tabId,proto3" json:"tab_id,omitempty"`
+	Action         string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"`
+	ViewportWidth  uint32                 `protobuf:"varint,3,opt,name=viewport_width,json=viewportWidth,proto3" json:"viewport_width,omitempty"`
+	ViewportHeight uint32                 `protobuf:"varint,4,opt,name=viewport_height,json=viewportHeight,proto3" json:"viewport_height,omitempty"`
+	ViewportPreset string                 `protobuf:"bytes,5,opt,name=viewport_preset,json=viewportPreset,proto3" json:"viewport_preset,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *BrowserControlRequest) Reset() {
+	*x = BrowserControlRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserControlRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserControlRequest) ProtoMessage() {}
+
+func (x *BrowserControlRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserControlRequest.ProtoReflect.Descriptor instead.
+func (*BrowserControlRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *BrowserControlRequest) GetTabId() string {
+	if x != nil {
+		return x.TabId
+	}
+	return ""
+}
+
+func (x *BrowserControlRequest) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *BrowserControlRequest) GetViewportWidth() uint32 {
+	if x != nil {
+		return x.ViewportWidth
+	}
+	return 0
+}
+
+func (x *BrowserControlRequest) GetViewportHeight() uint32 {
+	if x != nil {
+		return x.ViewportHeight
+	}
+	return 0
+}
+
+func (x *BrowserControlRequest) GetViewportPreset() string {
+	if x != nil {
+		return x.ViewportPreset
+	}
+	return ""
+}
+
+type BrowserControlResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	Tab           *BrowserTabInfo        `protobuf:"bytes,2,opt,name=tab,proto3" json:"tab,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserControlResponse) Reset() {
+	*x = BrowserControlResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserControlResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserControlResponse) ProtoMessage() {}
+
+func (x *BrowserControlResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserControlResponse.ProtoReflect.Descriptor instead.
+func (*BrowserControlResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *BrowserControlResponse) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *BrowserControlResponse) GetTab() *BrowserTabInfo {
+	if x != nil {
+		return x.Tab
+	}
+	return nil
+}
+
+type BrowserDispatchInputRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TabId         string                 `protobuf:"bytes,1,opt,name=tab_id,json=tabId,proto3" json:"tab_id,omitempty"`
+	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	X             float64                `protobuf:"fixed64,3,opt,name=x,proto3" json:"x,omitempty"`
+	Y             float64                `protobuf:"fixed64,4,opt,name=y,proto3" json:"y,omitempty"`
+	DeltaX        float64                `protobuf:"fixed64,5,opt,name=delta_x,json=deltaX,proto3" json:"delta_x,omitempty"`
+	DeltaY        float64                `protobuf:"fixed64,6,opt,name=delta_y,json=deltaY,proto3" json:"delta_y,omitempty"`
+	Button        string                 `protobuf:"bytes,7,opt,name=button,proto3" json:"button,omitempty"`
+	ClickCount    uint32                 `protobuf:"varint,8,opt,name=click_count,json=clickCount,proto3" json:"click_count,omitempty"`
+	Key           string                 `protobuf:"bytes,9,opt,name=key,proto3" json:"key,omitempty"`
+	Code          string                 `protobuf:"bytes,10,opt,name=code,proto3" json:"code,omitempty"`
+	Text          string                 `protobuf:"bytes,11,opt,name=text,proto3" json:"text,omitempty"`
+	Modifiers     uint32                 `protobuf:"varint,12,opt,name=modifiers,proto3" json:"modifiers,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserDispatchInputRequest) Reset() {
+	*x = BrowserDispatchInputRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserDispatchInputRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserDispatchInputRequest) ProtoMessage() {}
+
+func (x *BrowserDispatchInputRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserDispatchInputRequest.ProtoReflect.Descriptor instead.
+func (*BrowserDispatchInputRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *BrowserDispatchInputRequest) GetTabId() string {
+	if x != nil {
+		return x.TabId
+	}
+	return ""
+}
+
+func (x *BrowserDispatchInputRequest) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *BrowserDispatchInputRequest) GetX() float64 {
+	if x != nil {
+		return x.X
+	}
+	return 0
+}
+
+func (x *BrowserDispatchInputRequest) GetY() float64 {
+	if x != nil {
+		return x.Y
+	}
+	return 0
+}
+
+func (x *BrowserDispatchInputRequest) GetDeltaX() float64 {
+	if x != nil {
+		return x.DeltaX
+	}
+	return 0
+}
+
+func (x *BrowserDispatchInputRequest) GetDeltaY() float64 {
+	if x != nil {
+		return x.DeltaY
+	}
+	return 0
+}
+
+func (x *BrowserDispatchInputRequest) GetButton() string {
+	if x != nil {
+		return x.Button
+	}
+	return ""
+}
+
+func (x *BrowserDispatchInputRequest) GetClickCount() uint32 {
+	if x != nil {
+		return x.ClickCount
+	}
+	return 0
+}
+
+func (x *BrowserDispatchInputRequest) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *BrowserDispatchInputRequest) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *BrowserDispatchInputRequest) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *BrowserDispatchInputRequest) GetModifiers() uint32 {
+	if x != nil {
+		return x.Modifiers
+	}
+	return 0
+}
+
+type BrowserDispatchInputResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserDispatchInputResponse) Reset() {
+	*x = BrowserDispatchInputResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserDispatchInputResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserDispatchInputResponse) ProtoMessage() {}
+
+func (x *BrowserDispatchInputResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserDispatchInputResponse.ProtoReflect.Descriptor instead.
+func (*BrowserDispatchInputResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *BrowserDispatchInputResponse) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+type BrowserWatchTabRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TabId         string                 `protobuf:"bytes,1,opt,name=tab_id,json=tabId,proto3" json:"tab_id,omitempty"`
+	MaxFps        uint32                 `protobuf:"varint,2,opt,name=max_fps,json=maxFps,proto3" json:"max_fps,omitempty"`
+	Quality       uint32                 `protobuf:"varint,3,opt,name=quality,proto3" json:"quality,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserWatchTabRequest) Reset() {
+	*x = BrowserWatchTabRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserWatchTabRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserWatchTabRequest) ProtoMessage() {}
+
+func (x *BrowserWatchTabRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserWatchTabRequest.ProtoReflect.Descriptor instead.
+func (*BrowserWatchTabRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *BrowserWatchTabRequest) GetTabId() string {
+	if x != nil {
+		return x.TabId
+	}
+	return ""
+}
+
+func (x *BrowserWatchTabRequest) GetMaxFps() uint32 {
+	if x != nil {
+		return x.MaxFps
+	}
+	return 0
+}
+
+func (x *BrowserWatchTabRequest) GetQuality() uint32 {
+	if x != nil {
+		return x.Quality
+	}
+	return 0
+}
+
+type BrowserWatchTabResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Tab             *BrowserTabInfo        `protobuf:"bytes,1,opt,name=tab,proto3" json:"tab,omitempty"`
+	FrameDataUrl    string                 `protobuf:"bytes,2,opt,name=frame_data_url,json=frameDataUrl,proto3" json:"frame_data_url,omitempty"`
+	FrameWidth      uint32                 `protobuf:"varint,3,opt,name=frame_width,json=frameWidth,proto3" json:"frame_width,omitempty"`
+	FrameHeight     uint32                 `protobuf:"varint,4,opt,name=frame_height,json=frameHeight,proto3" json:"frame_height,omitempty"`
+	TimestampUnixMs int64                  `protobuf:"varint,5,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *BrowserWatchTabResponse) Reset() {
+	*x = BrowserWatchTabResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserWatchTabResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserWatchTabResponse) ProtoMessage() {}
+
+func (x *BrowserWatchTabResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserWatchTabResponse.ProtoReflect.Descriptor instead.
+func (*BrowserWatchTabResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *BrowserWatchTabResponse) GetTab() *BrowserTabInfo {
+	if x != nil {
+		return x.Tab
+	}
+	return nil
+}
+
+func (x *BrowserWatchTabResponse) GetFrameDataUrl() string {
+	if x != nil {
+		return x.FrameDataUrl
+	}
+	return ""
+}
+
+func (x *BrowserWatchTabResponse) GetFrameWidth() uint32 {
+	if x != nil {
+		return x.FrameWidth
+	}
+	return 0
+}
+
+func (x *BrowserWatchTabResponse) GetFrameHeight() uint32 {
+	if x != nil {
+		return x.FrameHeight
+	}
+	return 0
+}
+
+func (x *BrowserWatchTabResponse) GetTimestampUnixMs() int64 {
+	if x != nil {
+		return x.TimestampUnixMs
+	}
+	return 0
+}
+
+type BrowserListTabsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserListTabsRequest) Reset() {
+	*x = BrowserListTabsRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserListTabsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserListTabsRequest) ProtoMessage() {}
+
+func (x *BrowserListTabsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserListTabsRequest.ProtoReflect.Descriptor instead.
+func (*BrowserListTabsRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{64}
+}
+
+type BrowserListTabsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tabs          []*BrowserTabInfo      `protobuf:"bytes,1,rep,name=tabs,proto3" json:"tabs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserListTabsResponse) Reset() {
+	*x = BrowserListTabsResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserListTabsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserListTabsResponse) ProtoMessage() {}
+
+func (x *BrowserListTabsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserListTabsResponse.ProtoReflect.Descriptor instead.
+func (*BrowserListTabsResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *BrowserListTabsResponse) GetTabs() []*BrowserTabInfo {
+	if x != nil {
+		return x.Tabs
+	}
+	return nil
+}
+
+type BrowserCookieEntry struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Name              string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Value             string                 `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
+	Domain            string                 `protobuf:"bytes,3,opt,name=domain,proto3" json:"domain,omitempty"`
+	Path              string                 `protobuf:"bytes,4,opt,name=path,proto3" json:"path,omitempty"`
+	Secure            bool                   `protobuf:"varint,5,opt,name=secure,proto3" json:"secure,omitempty"`
+	HttpOnly          bool                   `protobuf:"varint,6,opt,name=http_only,json=httpOnly,proto3" json:"http_only,omitempty"`
+	SameSite          string                 `protobuf:"bytes,7,opt,name=same_site,json=sameSite,proto3" json:"same_site,omitempty"`
+	ExpirationUnixSec float64                `protobuf:"fixed64,8,opt,name=expiration_unix_sec,json=expirationUnixSec,proto3" json:"expiration_unix_sec,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *BrowserCookieEntry) Reset() {
+	*x = BrowserCookieEntry{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserCookieEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserCookieEntry) ProtoMessage() {}
+
+func (x *BrowserCookieEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserCookieEntry.ProtoReflect.Descriptor instead.
+func (*BrowserCookieEntry) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *BrowserCookieEntry) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *BrowserCookieEntry) GetValue() string {
+	if x != nil {
+		return x.Value
+	}
+	return ""
+}
+
+func (x *BrowserCookieEntry) GetDomain() string {
+	if x != nil {
+		return x.Domain
+	}
+	return ""
+}
+
+func (x *BrowserCookieEntry) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *BrowserCookieEntry) GetSecure() bool {
+	if x != nil {
+		return x.Secure
+	}
+	return false
+}
+
+func (x *BrowserCookieEntry) GetHttpOnly() bool {
+	if x != nil {
+		return x.HttpOnly
+	}
+	return false
+}
+
+func (x *BrowserCookieEntry) GetSameSite() string {
+	if x != nil {
+		return x.SameSite
+	}
+	return ""
+}
+
+func (x *BrowserCookieEntry) GetExpirationUnixSec() float64 {
+	if x != nil {
+		return x.ExpirationUnixSec
+	}
+	return 0
+}
+
+type BrowserImportCookiesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Cookies       []*BrowserCookieEntry  `protobuf:"bytes,1,rep,name=cookies,proto3" json:"cookies,omitempty"`
+	Source        string                 `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserImportCookiesRequest) Reset() {
+	*x = BrowserImportCookiesRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserImportCookiesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserImportCookiesRequest) ProtoMessage() {}
+
+func (x *BrowserImportCookiesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserImportCookiesRequest.ProtoReflect.Descriptor instead.
+func (*BrowserImportCookiesRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *BrowserImportCookiesRequest) GetCookies() []*BrowserCookieEntry {
+	if x != nil {
+		return x.Cookies
+	}
+	return nil
+}
+
+func (x *BrowserImportCookiesRequest) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+type BrowserImportCookiesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ImportedCount uint32                 `protobuf:"varint,1,opt,name=imported_count,json=importedCount,proto3" json:"imported_count,omitempty"`
+	SkippedCount  uint32                 `protobuf:"varint,2,opt,name=skipped_count,json=skippedCount,proto3" json:"skipped_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserImportCookiesResponse) Reset() {
+	*x = BrowserImportCookiesResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserImportCookiesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserImportCookiesResponse) ProtoMessage() {}
+
+func (x *BrowserImportCookiesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserImportCookiesResponse.ProtoReflect.Descriptor instead.
+func (*BrowserImportCookiesResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *BrowserImportCookiesResponse) GetImportedCount() uint32 {
+	if x != nil {
+		return x.ImportedCount
+	}
+	return 0
+}
+
+func (x *BrowserImportCookiesResponse) GetSkippedCount() uint32 {
+	if x != nil {
+		return x.SkippedCount
+	}
+	return 0
+}
+
 var File_verdor_core_v1_plugin_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_plugin_proto_rawDesc = "" +
@@ -4696,7 +6160,120 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"purge_data\x18\x02 \x01(\bR\tpurgeData\"P\n" +
 	"\x17UninstallPluginResponse\x12\x18\n" +
 	"\aremoved\x18\x01 \x01(\bR\aremoved\x12\x1b\n" +
-	"\tplugin_id\x18\x02 \x01(\tR\bpluginId*\x99\x01\n" +
+	"\tplugin_id\x18\x02 \x01(\tR\bpluginId\"z\n" +
+	"\x17BrowserConsoleIssueInfo\x12\x14\n" +
+	"\x05level\x18\x01 \x01(\tR\x05level\x12\x18\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1b\n" +
+	"\tsource_id\x18\x03 \x01(\tR\bsourceId\x12\x12\n" +
+	"\x04line\x18\x04 \x01(\rR\x04line\"\xa9\x03\n" +
+	"\x0eBrowserTabInfo\x12\x15\n" +
+	"\x06tab_id\x18\x01 \x01(\tR\x05tabId\x12\x10\n" +
+	"\x03url\x18\x02 \x01(\tR\x03url\x12\x14\n" +
+	"\x05title\x18\x03 \x01(\tR\x05title\x12\x1d\n" +
+	"\n" +
+	"is_loading\x18\x04 \x01(\bR\tisLoading\x12\x1e\n" +
+	"\vcan_go_back\x18\x05 \x01(\bR\tcanGoBack\x12$\n" +
+	"\x0ecan_go_forward\x18\x06 \x01(\bR\fcanGoForward\x12'\n" +
+	"\x0fviewport_preset\x18\a \x01(\tR\x0eviewportPreset\x12%\n" +
+	"\x0eviewport_width\x18\b \x01(\rR\rviewportWidth\x12'\n" +
+	"\x0fviewport_height\x18\t \x01(\rR\x0eviewportHeight\x12\x1d\n" +
+	"\n" +
+	"last_error\x18\n" +
+	" \x01(\tR\tlastError\x12[\n" +
+	"\x15recent_console_errors\x18\v \x03(\v2'.verdor.core.v1.BrowserConsoleIssueInfoR\x13recentConsoleErrors\"\xc7\x02\n" +
+	"\x12BrowserRuntimeInfo\x12\x1c\n" +
+	"\tavailable\x18\x01 \x01(\bR\tavailable\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\x12!\n" +
+	"\fbrowser_name\x18\x03 \x01(\tR\vbrowserName\x12'\n" +
+	"\x0fexecutable_path\x18\x04 \x01(\tR\x0eexecutablePath\x12)\n" +
+	"\x10managed_revision\x18\x05 \x01(\tR\x0fmanagedRevision\x12)\n" +
+	"\x10persistence_mode\x18\x06 \x01(\tR\x0fpersistenceMode\x124\n" +
+	"\x16allow_internal_cookies\x18\a \x01(\bR\x14allowInternalCookies\x12#\n" +
+	"\rerror_message\x18\b \x01(\tR\ferrorMessage\" \n" +
+	"\x1eGetBrowserRuntimeStatusRequest\"_\n" +
+	"\x1fGetBrowserRuntimeStatusResponse\x12<\n" +
+	"\aruntime\x18\x01 \x01(\v2\".verdor.core.v1.BrowserRuntimeInfoR\aruntime\"N\n" +
+	"#InstallManagedBrowserRuntimeRequest\x12'\n" +
+	"\x0fforce_reinstall\x18\x01 \x01(\bR\x0eforceReinstall\"\x8e\x02\n" +
+	"$InstallManagedBrowserRuntimeResponse\x12\x14\n" +
+	"\x05stage\x18\x01 \x01(\tR\x05stage\x12\x18\n" +
+	"\apercent\x18\x02 \x01(\rR\apercent\x12)\n" +
+	"\x10downloaded_bytes\x18\x03 \x01(\x04R\x0fdownloadedBytes\x12\x1f\n" +
+	"\vtotal_bytes\x18\x04 \x01(\x04R\n" +
+	"totalBytes\x12\x18\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\x12\x12\n" +
+	"\x04done\x18\x06 \x01(\bR\x04done\x12<\n" +
+	"\aruntime\x18\a \x01(\v2\".verdor.core.v1.BrowserRuntimeInfoR\aruntime\"\xb9\x01\n" +
+	"\x15BrowserOpenTabRequest\x12\x15\n" +
+	"\x06tab_id\x18\x01 \x01(\tR\x05tabId\x12\x10\n" +
+	"\x03url\x18\x02 \x01(\tR\x03url\x12%\n" +
+	"\x0eviewport_width\x18\x03 \x01(\rR\rviewportWidth\x12'\n" +
+	"\x0fviewport_height\x18\x04 \x01(\rR\x0eviewportHeight\x12'\n" +
+	"\x0fviewport_preset\x18\x05 \x01(\tR\x0eviewportPreset\"J\n" +
+	"\x16BrowserOpenTabResponse\x120\n" +
+	"\x03tab\x18\x01 \x01(\v2\x1e.verdor.core.v1.BrowserTabInfoR\x03tab\"\x91\x01\n" +
+	"\x16BrowserNavigateRequest\x12\x15\n" +
+	"\x06tab_id\x18\x01 \x01(\tR\x05tabId\x12\x10\n" +
+	"\x03url\x18\x02 \x01(\tR\x03url\x12%\n" +
+	"\x0eviewport_width\x18\x03 \x01(\rR\rviewportWidth\x12'\n" +
+	"\x0fviewport_height\x18\x04 \x01(\rR\x0eviewportHeight\"K\n" +
+	"\x17BrowserNavigateResponse\x120\n" +
+	"\x03tab\x18\x01 \x01(\v2\x1e.verdor.core.v1.BrowserTabInfoR\x03tab\"\xbf\x01\n" +
+	"\x15BrowserControlRequest\x12\x15\n" +
+	"\x06tab_id\x18\x01 \x01(\tR\x05tabId\x12\x16\n" +
+	"\x06action\x18\x02 \x01(\tR\x06action\x12%\n" +
+	"\x0eviewport_width\x18\x03 \x01(\rR\rviewportWidth\x12'\n" +
+	"\x0fviewport_height\x18\x04 \x01(\rR\x0eviewportHeight\x12'\n" +
+	"\x0fviewport_preset\x18\x05 \x01(\tR\x0eviewportPreset\"Z\n" +
+	"\x16BrowserControlResponse\x12\x0e\n" +
+	"\x02ok\x18\x01 \x01(\bR\x02ok\x120\n" +
+	"\x03tab\x18\x02 \x01(\v2\x1e.verdor.core.v1.BrowserTabInfoR\x03tab\"\xa7\x02\n" +
+	"\x1bBrowserDispatchInputRequest\x12\x15\n" +
+	"\x06tab_id\x18\x01 \x01(\tR\x05tabId\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\f\n" +
+	"\x01x\x18\x03 \x01(\x01R\x01x\x12\f\n" +
+	"\x01y\x18\x04 \x01(\x01R\x01y\x12\x17\n" +
+	"\adelta_x\x18\x05 \x01(\x01R\x06deltaX\x12\x17\n" +
+	"\adelta_y\x18\x06 \x01(\x01R\x06deltaY\x12\x16\n" +
+	"\x06button\x18\a \x01(\tR\x06button\x12\x1f\n" +
+	"\vclick_count\x18\b \x01(\rR\n" +
+	"clickCount\x12\x10\n" +
+	"\x03key\x18\t \x01(\tR\x03key\x12\x12\n" +
+	"\x04code\x18\n" +
+	" \x01(\tR\x04code\x12\x12\n" +
+	"\x04text\x18\v \x01(\tR\x04text\x12\x1c\n" +
+	"\tmodifiers\x18\f \x01(\rR\tmodifiers\".\n" +
+	"\x1cBrowserDispatchInputResponse\x12\x0e\n" +
+	"\x02ok\x18\x01 \x01(\bR\x02ok\"b\n" +
+	"\x16BrowserWatchTabRequest\x12\x15\n" +
+	"\x06tab_id\x18\x01 \x01(\tR\x05tabId\x12\x17\n" +
+	"\amax_fps\x18\x02 \x01(\rR\x06maxFps\x12\x18\n" +
+	"\aquality\x18\x03 \x01(\rR\aquality\"\xe1\x01\n" +
+	"\x17BrowserWatchTabResponse\x120\n" +
+	"\x03tab\x18\x01 \x01(\v2\x1e.verdor.core.v1.BrowserTabInfoR\x03tab\x12$\n" +
+	"\x0eframe_data_url\x18\x02 \x01(\tR\fframeDataUrl\x12\x1f\n" +
+	"\vframe_width\x18\x03 \x01(\rR\n" +
+	"frameWidth\x12!\n" +
+	"\fframe_height\x18\x04 \x01(\rR\vframeHeight\x12*\n" +
+	"\x11timestamp_unix_ms\x18\x05 \x01(\x03R\x0ftimestampUnixMs\"\x18\n" +
+	"\x16BrowserListTabsRequest\"M\n" +
+	"\x17BrowserListTabsResponse\x122\n" +
+	"\x04tabs\x18\x01 \x03(\v2\x1e.verdor.core.v1.BrowserTabInfoR\x04tabs\"\xec\x01\n" +
+	"\x12BrowserCookieEntry\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\x12\x16\n" +
+	"\x06domain\x18\x03 \x01(\tR\x06domain\x12\x12\n" +
+	"\x04path\x18\x04 \x01(\tR\x04path\x12\x16\n" +
+	"\x06secure\x18\x05 \x01(\bR\x06secure\x12\x1b\n" +
+	"\thttp_only\x18\x06 \x01(\bR\bhttpOnly\x12\x1b\n" +
+	"\tsame_site\x18\a \x01(\tR\bsameSite\x12.\n" +
+	"\x13expiration_unix_sec\x18\b \x01(\x01R\x11expirationUnixSec\"s\n" +
+	"\x1bBrowserImportCookiesRequest\x12<\n" +
+	"\acookies\x18\x01 \x03(\v2\".verdor.core.v1.BrowserCookieEntryR\acookies\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\"j\n" +
+	"\x1cBrowserImportCookiesResponse\x12%\n" +
+	"\x0eimported_count\x18\x01 \x01(\rR\rimportedCount\x12#\n" +
+	"\rskipped_count\x18\x02 \x01(\rR\fskippedCount*\x99\x01\n" +
 	"\x11PreviewLinkSource\x12#\n" +
 	"\x1fPREVIEW_LINK_SOURCE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aPREVIEW_LINK_SOURCE_PLUGIN\x10\x01\x12\x1f\n" +
@@ -4752,8 +6329,7 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"%IMPORT_COMPATIBILITY_STATUS_SUPPORTED\x10\x01\x12(\n" +
 	"$IMPORT_COMPATIBILITY_STATUS_DEGRADED\x10\x02\x12)\n" +
 	"%IMPORT_COMPATIBILITY_STATUS_PRESERVED\x10\x03\x12'\n" +
-	"#IMPORT_COMPATIBILITY_STATUS_SKIPPED\x10\x042\xeb\n" +
-	"\n" +
+	"#IMPORT_COMPATIBILITY_STATUS_SKIPPED\x10\x042\xcb\x12\n" +
 	"\rPluginService\x12V\n" +
 	"\vPreviewLink\x12\".verdor.core.v1.PreviewLinkRequest\x1a#.verdor.core.v1.PreviewLinkResponse\x12V\n" +
 	"\vListPlugins\x12\".verdor.core.v1.ListPluginsRequest\x1a#.verdor.core.v1.ListPluginsResponse\x12_\n" +
@@ -4767,7 +6343,16 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x15InspectExternalPlugin\x12,.verdor.core.v1.InspectExternalPluginRequest\x1a-.verdor.core.v1.InspectExternalPluginResponse\x12t\n" +
 	"\x15InstallExternalPlugin\x12,.verdor.core.v1.InstallExternalPluginRequest\x1a-.verdor.core.v1.InstallExternalPluginResponse\x12q\n" +
 	"\x14UpdateImportedPlugin\x12+.verdor.core.v1.UpdateImportedPluginRequest\x1a,.verdor.core.v1.UpdateImportedPluginResponse\x12b\n" +
-	"\x0fUninstallPlugin\x12&.verdor.core.v1.UninstallPluginRequest\x1a'.verdor.core.v1.UninstallPluginResponseB\xb7\x01\n" +
+	"\x0fUninstallPlugin\x12&.verdor.core.v1.UninstallPluginRequest\x1a'.verdor.core.v1.UninstallPluginResponse\x12z\n" +
+	"\x17GetBrowserRuntimeStatus\x12..verdor.core.v1.GetBrowserRuntimeStatusRequest\x1a/.verdor.core.v1.GetBrowserRuntimeStatusResponse\x12\x8b\x01\n" +
+	"\x1cInstallManagedBrowserRuntime\x123.verdor.core.v1.InstallManagedBrowserRuntimeRequest\x1a4.verdor.core.v1.InstallManagedBrowserRuntimeResponse0\x01\x12_\n" +
+	"\x0eBrowserOpenTab\x12%.verdor.core.v1.BrowserOpenTabRequest\x1a&.verdor.core.v1.BrowserOpenTabResponse\x12b\n" +
+	"\x0fBrowserNavigate\x12&.verdor.core.v1.BrowserNavigateRequest\x1a'.verdor.core.v1.BrowserNavigateResponse\x12_\n" +
+	"\x0eBrowserControl\x12%.verdor.core.v1.BrowserControlRequest\x1a&.verdor.core.v1.BrowserControlResponse\x12q\n" +
+	"\x14BrowserDispatchInput\x12+.verdor.core.v1.BrowserDispatchInputRequest\x1a,.verdor.core.v1.BrowserDispatchInputResponse\x12d\n" +
+	"\x0fBrowserWatchTab\x12&.verdor.core.v1.BrowserWatchTabRequest\x1a'.verdor.core.v1.BrowserWatchTabResponse0\x01\x12b\n" +
+	"\x0fBrowserListTabs\x12&.verdor.core.v1.BrowserListTabsRequest\x1a'.verdor.core.v1.BrowserListTabsResponse\x12q\n" +
+	"\x14BrowserImportCookies\x12+.verdor.core.v1.BrowserImportCookiesRequest\x1a,.verdor.core.v1.BrowserImportCookiesResponseB\xb7\x01\n" +
 	"\x12com.verdor.core.v1B\vPluginProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -4783,66 +6368,88 @@ func file_verdor_core_v1_plugin_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_verdor_core_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
+var file_verdor_core_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 71)
 var file_verdor_core_v1_plugin_proto_goTypes = []any{
-	(PreviewLinkSource)(0),                   // 0: verdor.core.v1.PreviewLinkSource
-	(LinkCardTemplate)(0),                    // 1: verdor.core.v1.LinkCardTemplate
-	(LinkCardTone)(0),                        // 2: verdor.core.v1.LinkCardTone
-	(PluginRuntimeKind)(0),                   // 3: verdor.core.v1.PluginRuntimeKind
-	(PluginSourceKind)(0),                    // 4: verdor.core.v1.PluginSourceKind
-	(PluginLifecycleState)(0),                // 5: verdor.core.v1.PluginLifecycleState
-	(ExternalPluginEcosystem)(0),             // 6: verdor.core.v1.ExternalPluginEcosystem
-	(ExternalPluginSourceKind)(0),            // 7: verdor.core.v1.ExternalPluginSourceKind
-	(ImportCompatibilityStatus)(0),           // 8: verdor.core.v1.ImportCompatibilityStatus
-	(*PreviewLinkRequest)(nil),               // 9: verdor.core.v1.PreviewLinkRequest
-	(*LinkCardBadge)(nil),                    // 10: verdor.core.v1.LinkCardBadge
-	(*LinkCardField)(nil),                    // 11: verdor.core.v1.LinkCardField
-	(*LinkCardAuthor)(nil),                   // 12: verdor.core.v1.LinkCardAuthor
-	(*LinkCardDiffStats)(nil),                // 13: verdor.core.v1.LinkCardDiffStats
-	(*LinkCardCanvasSlot)(nil),               // 14: verdor.core.v1.LinkCardCanvasSlot
-	(*LinkCard)(nil),                         // 15: verdor.core.v1.LinkCard
-	(*PreviewLinkResponse)(nil),              // 16: verdor.core.v1.PreviewLinkResponse
-	(*PluginRightSideInfo)(nil),              // 17: verdor.core.v1.PluginRightSideInfo
-	(*PluginToolInfo)(nil),                   // 18: verdor.core.v1.PluginToolInfo
-	(*PluginLinkRuleInfo)(nil),               // 19: verdor.core.v1.PluginLinkRuleInfo
-	(*PluginInfo)(nil),                       // 20: verdor.core.v1.PluginInfo
-	(*ListPluginsRequest)(nil),               // 21: verdor.core.v1.ListPluginsRequest
-	(*ListPluginsResponse)(nil),              // 22: verdor.core.v1.ListPluginsResponse
-	(*SetPluginTrustRequest)(nil),            // 23: verdor.core.v1.SetPluginTrustRequest
-	(*SetPluginTrustResponse)(nil),           // 24: verdor.core.v1.SetPluginTrustResponse
-	(*ReadPluginAssetRequest)(nil),           // 25: verdor.core.v1.ReadPluginAssetRequest
-	(*ReadPluginAssetResponse)(nil),          // 26: verdor.core.v1.ReadPluginAssetResponse
-	(*PluginViewNode)(nil),                   // 27: verdor.core.v1.PluginViewNode
-	(*PluginViewDocument)(nil),               // 28: verdor.core.v1.PluginViewDocument
-	(*PluginViewPatch)(nil),                  // 29: verdor.core.v1.PluginViewPatch
-	(*GetPluginViewRequest)(nil),             // 30: verdor.core.v1.GetPluginViewRequest
-	(*GetPluginViewResponse)(nil),            // 31: verdor.core.v1.GetPluginViewResponse
-	(*InvokePluginActionRequest)(nil),        // 32: verdor.core.v1.InvokePluginActionRequest
-	(*InvokePluginActionResponse)(nil),       // 33: verdor.core.v1.InvokePluginActionResponse
-	(*RenderPluginTuiRequest)(nil),           // 34: verdor.core.v1.RenderPluginTuiRequest
-	(*PluginTuiDirtyRow)(nil),                // 35: verdor.core.v1.PluginTuiDirtyRow
-	(*RenderPluginTuiResponse)(nil),          // 36: verdor.core.v1.RenderPluginTuiResponse
-	(*PluginBoardStatusItem)(nil),            // 37: verdor.core.v1.PluginBoardStatusItem
-	(*ListPluginBoardStatusRequest)(nil),     // 38: verdor.core.v1.ListPluginBoardStatusRequest
-	(*ListPluginBoardStatusResponse)(nil),    // 39: verdor.core.v1.ListPluginBoardStatusResponse
-	(*ImportedPluginOrigin)(nil),             // 40: verdor.core.v1.ImportedPluginOrigin
-	(*ImportCompatibilityItem)(nil),          // 41: verdor.core.v1.ImportCompatibilityItem
-	(*ImportEnvRequirement)(nil),             // 42: verdor.core.v1.ImportEnvRequirement
-	(*ExternalMcpServerPreview)(nil),         // 43: verdor.core.v1.ExternalMcpServerPreview
-	(*ExternalPluginCandidate)(nil),          // 44: verdor.core.v1.ExternalPluginCandidate
-	(*ExternalPluginInspection)(nil),         // 45: verdor.core.v1.ExternalPluginInspection
-	(*ScanLocalExternalPluginsRequest)(nil),  // 46: verdor.core.v1.ScanLocalExternalPluginsRequest
-	(*ScanLocalExternalPluginsResponse)(nil), // 47: verdor.core.v1.ScanLocalExternalPluginsResponse
-	(*InspectExternalPluginRequest)(nil),     // 48: verdor.core.v1.InspectExternalPluginRequest
-	(*InspectExternalPluginResponse)(nil),    // 49: verdor.core.v1.InspectExternalPluginResponse
-	(*InstallExternalPluginRequest)(nil),     // 50: verdor.core.v1.InstallExternalPluginRequest
-	(*InstallExternalPluginResponse)(nil),    // 51: verdor.core.v1.InstallExternalPluginResponse
-	(*UpdateImportedPluginRequest)(nil),      // 52: verdor.core.v1.UpdateImportedPluginRequest
-	(*UpdateImportedPluginResponse)(nil),     // 53: verdor.core.v1.UpdateImportedPluginResponse
-	(*UninstallPluginRequest)(nil),           // 54: verdor.core.v1.UninstallPluginRequest
-	(*UninstallPluginResponse)(nil),          // 55: verdor.core.v1.UninstallPluginResponse
-	nil,                                      // 56: verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
-	nil,                                      // 57: verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
+	(PreviewLinkSource)(0),                       // 0: verdor.core.v1.PreviewLinkSource
+	(LinkCardTemplate)(0),                        // 1: verdor.core.v1.LinkCardTemplate
+	(LinkCardTone)(0),                            // 2: verdor.core.v1.LinkCardTone
+	(PluginRuntimeKind)(0),                       // 3: verdor.core.v1.PluginRuntimeKind
+	(PluginSourceKind)(0),                        // 4: verdor.core.v1.PluginSourceKind
+	(PluginLifecycleState)(0),                    // 5: verdor.core.v1.PluginLifecycleState
+	(ExternalPluginEcosystem)(0),                 // 6: verdor.core.v1.ExternalPluginEcosystem
+	(ExternalPluginSourceKind)(0),                // 7: verdor.core.v1.ExternalPluginSourceKind
+	(ImportCompatibilityStatus)(0),               // 8: verdor.core.v1.ImportCompatibilityStatus
+	(*PreviewLinkRequest)(nil),                   // 9: verdor.core.v1.PreviewLinkRequest
+	(*LinkCardBadge)(nil),                        // 10: verdor.core.v1.LinkCardBadge
+	(*LinkCardField)(nil),                        // 11: verdor.core.v1.LinkCardField
+	(*LinkCardAuthor)(nil),                       // 12: verdor.core.v1.LinkCardAuthor
+	(*LinkCardDiffStats)(nil),                    // 13: verdor.core.v1.LinkCardDiffStats
+	(*LinkCardCanvasSlot)(nil),                   // 14: verdor.core.v1.LinkCardCanvasSlot
+	(*LinkCard)(nil),                             // 15: verdor.core.v1.LinkCard
+	(*PreviewLinkResponse)(nil),                  // 16: verdor.core.v1.PreviewLinkResponse
+	(*PluginRightSideInfo)(nil),                  // 17: verdor.core.v1.PluginRightSideInfo
+	(*PluginToolInfo)(nil),                       // 18: verdor.core.v1.PluginToolInfo
+	(*PluginLinkRuleInfo)(nil),                   // 19: verdor.core.v1.PluginLinkRuleInfo
+	(*PluginInfo)(nil),                           // 20: verdor.core.v1.PluginInfo
+	(*ListPluginsRequest)(nil),                   // 21: verdor.core.v1.ListPluginsRequest
+	(*ListPluginsResponse)(nil),                  // 22: verdor.core.v1.ListPluginsResponse
+	(*SetPluginTrustRequest)(nil),                // 23: verdor.core.v1.SetPluginTrustRequest
+	(*SetPluginTrustResponse)(nil),               // 24: verdor.core.v1.SetPluginTrustResponse
+	(*ReadPluginAssetRequest)(nil),               // 25: verdor.core.v1.ReadPluginAssetRequest
+	(*ReadPluginAssetResponse)(nil),              // 26: verdor.core.v1.ReadPluginAssetResponse
+	(*PluginViewNode)(nil),                       // 27: verdor.core.v1.PluginViewNode
+	(*PluginViewDocument)(nil),                   // 28: verdor.core.v1.PluginViewDocument
+	(*PluginViewPatch)(nil),                      // 29: verdor.core.v1.PluginViewPatch
+	(*GetPluginViewRequest)(nil),                 // 30: verdor.core.v1.GetPluginViewRequest
+	(*GetPluginViewResponse)(nil),                // 31: verdor.core.v1.GetPluginViewResponse
+	(*InvokePluginActionRequest)(nil),            // 32: verdor.core.v1.InvokePluginActionRequest
+	(*InvokePluginActionResponse)(nil),           // 33: verdor.core.v1.InvokePluginActionResponse
+	(*RenderPluginTuiRequest)(nil),               // 34: verdor.core.v1.RenderPluginTuiRequest
+	(*PluginTuiDirtyRow)(nil),                    // 35: verdor.core.v1.PluginTuiDirtyRow
+	(*RenderPluginTuiResponse)(nil),              // 36: verdor.core.v1.RenderPluginTuiResponse
+	(*PluginBoardStatusItem)(nil),                // 37: verdor.core.v1.PluginBoardStatusItem
+	(*ListPluginBoardStatusRequest)(nil),         // 38: verdor.core.v1.ListPluginBoardStatusRequest
+	(*ListPluginBoardStatusResponse)(nil),        // 39: verdor.core.v1.ListPluginBoardStatusResponse
+	(*ImportedPluginOrigin)(nil),                 // 40: verdor.core.v1.ImportedPluginOrigin
+	(*ImportCompatibilityItem)(nil),              // 41: verdor.core.v1.ImportCompatibilityItem
+	(*ImportEnvRequirement)(nil),                 // 42: verdor.core.v1.ImportEnvRequirement
+	(*ExternalMcpServerPreview)(nil),             // 43: verdor.core.v1.ExternalMcpServerPreview
+	(*ExternalPluginCandidate)(nil),              // 44: verdor.core.v1.ExternalPluginCandidate
+	(*ExternalPluginInspection)(nil),             // 45: verdor.core.v1.ExternalPluginInspection
+	(*ScanLocalExternalPluginsRequest)(nil),      // 46: verdor.core.v1.ScanLocalExternalPluginsRequest
+	(*ScanLocalExternalPluginsResponse)(nil),     // 47: verdor.core.v1.ScanLocalExternalPluginsResponse
+	(*InspectExternalPluginRequest)(nil),         // 48: verdor.core.v1.InspectExternalPluginRequest
+	(*InspectExternalPluginResponse)(nil),        // 49: verdor.core.v1.InspectExternalPluginResponse
+	(*InstallExternalPluginRequest)(nil),         // 50: verdor.core.v1.InstallExternalPluginRequest
+	(*InstallExternalPluginResponse)(nil),        // 51: verdor.core.v1.InstallExternalPluginResponse
+	(*UpdateImportedPluginRequest)(nil),          // 52: verdor.core.v1.UpdateImportedPluginRequest
+	(*UpdateImportedPluginResponse)(nil),         // 53: verdor.core.v1.UpdateImportedPluginResponse
+	(*UninstallPluginRequest)(nil),               // 54: verdor.core.v1.UninstallPluginRequest
+	(*UninstallPluginResponse)(nil),              // 55: verdor.core.v1.UninstallPluginResponse
+	(*BrowserConsoleIssueInfo)(nil),              // 56: verdor.core.v1.BrowserConsoleIssueInfo
+	(*BrowserTabInfo)(nil),                       // 57: verdor.core.v1.BrowserTabInfo
+	(*BrowserRuntimeInfo)(nil),                   // 58: verdor.core.v1.BrowserRuntimeInfo
+	(*GetBrowserRuntimeStatusRequest)(nil),       // 59: verdor.core.v1.GetBrowserRuntimeStatusRequest
+	(*GetBrowserRuntimeStatusResponse)(nil),      // 60: verdor.core.v1.GetBrowserRuntimeStatusResponse
+	(*InstallManagedBrowserRuntimeRequest)(nil),  // 61: verdor.core.v1.InstallManagedBrowserRuntimeRequest
+	(*InstallManagedBrowserRuntimeResponse)(nil), // 62: verdor.core.v1.InstallManagedBrowserRuntimeResponse
+	(*BrowserOpenTabRequest)(nil),                // 63: verdor.core.v1.BrowserOpenTabRequest
+	(*BrowserOpenTabResponse)(nil),               // 64: verdor.core.v1.BrowserOpenTabResponse
+	(*BrowserNavigateRequest)(nil),               // 65: verdor.core.v1.BrowserNavigateRequest
+	(*BrowserNavigateResponse)(nil),              // 66: verdor.core.v1.BrowserNavigateResponse
+	(*BrowserControlRequest)(nil),                // 67: verdor.core.v1.BrowserControlRequest
+	(*BrowserControlResponse)(nil),               // 68: verdor.core.v1.BrowserControlResponse
+	(*BrowserDispatchInputRequest)(nil),          // 69: verdor.core.v1.BrowserDispatchInputRequest
+	(*BrowserDispatchInputResponse)(nil),         // 70: verdor.core.v1.BrowserDispatchInputResponse
+	(*BrowserWatchTabRequest)(nil),               // 71: verdor.core.v1.BrowserWatchTabRequest
+	(*BrowserWatchTabResponse)(nil),              // 72: verdor.core.v1.BrowserWatchTabResponse
+	(*BrowserListTabsRequest)(nil),               // 73: verdor.core.v1.BrowserListTabsRequest
+	(*BrowserListTabsResponse)(nil),              // 74: verdor.core.v1.BrowserListTabsResponse
+	(*BrowserCookieEntry)(nil),                   // 75: verdor.core.v1.BrowserCookieEntry
+	(*BrowserImportCookiesRequest)(nil),          // 76: verdor.core.v1.BrowserImportCookiesRequest
+	(*BrowserImportCookiesResponse)(nil),         // 77: verdor.core.v1.BrowserImportCookiesResponse
+	nil,                                          // 78: verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
+	nil,                                          // 79: verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
 }
 var file_verdor_core_v1_plugin_proto_depIdxs = []int32{
 	2,  // 0: verdor.core.v1.LinkCardBadge.tone:type_name -> verdor.core.v1.LinkCardTone
@@ -4888,43 +6495,70 @@ var file_verdor_core_v1_plugin_proto_depIdxs = []int32{
 	7,  // 40: verdor.core.v1.InspectExternalPluginRequest.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
 	45, // 41: verdor.core.v1.InspectExternalPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
 	7,  // 42: verdor.core.v1.InstallExternalPluginRequest.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
-	56, // 43: verdor.core.v1.InstallExternalPluginRequest.env_values:type_name -> verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
+	78, // 43: verdor.core.v1.InstallExternalPluginRequest.env_values:type_name -> verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
 	20, // 44: verdor.core.v1.InstallExternalPluginResponse.plugin:type_name -> verdor.core.v1.PluginInfo
 	45, // 45: verdor.core.v1.InstallExternalPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
-	57, // 46: verdor.core.v1.UpdateImportedPluginRequest.env_values:type_name -> verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
+	79, // 46: verdor.core.v1.UpdateImportedPluginRequest.env_values:type_name -> verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
 	20, // 47: verdor.core.v1.UpdateImportedPluginResponse.plugin:type_name -> verdor.core.v1.PluginInfo
 	45, // 48: verdor.core.v1.UpdateImportedPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
-	9,  // 49: verdor.core.v1.PluginService.PreviewLink:input_type -> verdor.core.v1.PreviewLinkRequest
-	21, // 50: verdor.core.v1.PluginService.ListPlugins:input_type -> verdor.core.v1.ListPluginsRequest
-	23, // 51: verdor.core.v1.PluginService.SetPluginTrust:input_type -> verdor.core.v1.SetPluginTrustRequest
-	25, // 52: verdor.core.v1.PluginService.ReadPluginAsset:input_type -> verdor.core.v1.ReadPluginAssetRequest
-	30, // 53: verdor.core.v1.PluginService.GetPluginView:input_type -> verdor.core.v1.GetPluginViewRequest
-	32, // 54: verdor.core.v1.PluginService.InvokePluginAction:input_type -> verdor.core.v1.InvokePluginActionRequest
-	34, // 55: verdor.core.v1.PluginService.RenderPluginTui:input_type -> verdor.core.v1.RenderPluginTuiRequest
-	38, // 56: verdor.core.v1.PluginService.ListPluginBoardStatus:input_type -> verdor.core.v1.ListPluginBoardStatusRequest
-	46, // 57: verdor.core.v1.PluginService.ScanLocalExternalPlugins:input_type -> verdor.core.v1.ScanLocalExternalPluginsRequest
-	48, // 58: verdor.core.v1.PluginService.InspectExternalPlugin:input_type -> verdor.core.v1.InspectExternalPluginRequest
-	50, // 59: verdor.core.v1.PluginService.InstallExternalPlugin:input_type -> verdor.core.v1.InstallExternalPluginRequest
-	52, // 60: verdor.core.v1.PluginService.UpdateImportedPlugin:input_type -> verdor.core.v1.UpdateImportedPluginRequest
-	54, // 61: verdor.core.v1.PluginService.UninstallPlugin:input_type -> verdor.core.v1.UninstallPluginRequest
-	16, // 62: verdor.core.v1.PluginService.PreviewLink:output_type -> verdor.core.v1.PreviewLinkResponse
-	22, // 63: verdor.core.v1.PluginService.ListPlugins:output_type -> verdor.core.v1.ListPluginsResponse
-	24, // 64: verdor.core.v1.PluginService.SetPluginTrust:output_type -> verdor.core.v1.SetPluginTrustResponse
-	26, // 65: verdor.core.v1.PluginService.ReadPluginAsset:output_type -> verdor.core.v1.ReadPluginAssetResponse
-	31, // 66: verdor.core.v1.PluginService.GetPluginView:output_type -> verdor.core.v1.GetPluginViewResponse
-	33, // 67: verdor.core.v1.PluginService.InvokePluginAction:output_type -> verdor.core.v1.InvokePluginActionResponse
-	36, // 68: verdor.core.v1.PluginService.RenderPluginTui:output_type -> verdor.core.v1.RenderPluginTuiResponse
-	39, // 69: verdor.core.v1.PluginService.ListPluginBoardStatus:output_type -> verdor.core.v1.ListPluginBoardStatusResponse
-	47, // 70: verdor.core.v1.PluginService.ScanLocalExternalPlugins:output_type -> verdor.core.v1.ScanLocalExternalPluginsResponse
-	49, // 71: verdor.core.v1.PluginService.InspectExternalPlugin:output_type -> verdor.core.v1.InspectExternalPluginResponse
-	51, // 72: verdor.core.v1.PluginService.InstallExternalPlugin:output_type -> verdor.core.v1.InstallExternalPluginResponse
-	53, // 73: verdor.core.v1.PluginService.UpdateImportedPlugin:output_type -> verdor.core.v1.UpdateImportedPluginResponse
-	55, // 74: verdor.core.v1.PluginService.UninstallPlugin:output_type -> verdor.core.v1.UninstallPluginResponse
-	62, // [62:75] is the sub-list for method output_type
-	49, // [49:62] is the sub-list for method input_type
-	49, // [49:49] is the sub-list for extension type_name
-	49, // [49:49] is the sub-list for extension extendee
-	0,  // [0:49] is the sub-list for field type_name
+	56, // 49: verdor.core.v1.BrowserTabInfo.recent_console_errors:type_name -> verdor.core.v1.BrowserConsoleIssueInfo
+	58, // 50: verdor.core.v1.GetBrowserRuntimeStatusResponse.runtime:type_name -> verdor.core.v1.BrowserRuntimeInfo
+	58, // 51: verdor.core.v1.InstallManagedBrowserRuntimeResponse.runtime:type_name -> verdor.core.v1.BrowserRuntimeInfo
+	57, // 52: verdor.core.v1.BrowserOpenTabResponse.tab:type_name -> verdor.core.v1.BrowserTabInfo
+	57, // 53: verdor.core.v1.BrowserNavigateResponse.tab:type_name -> verdor.core.v1.BrowserTabInfo
+	57, // 54: verdor.core.v1.BrowserControlResponse.tab:type_name -> verdor.core.v1.BrowserTabInfo
+	57, // 55: verdor.core.v1.BrowserWatchTabResponse.tab:type_name -> verdor.core.v1.BrowserTabInfo
+	57, // 56: verdor.core.v1.BrowserListTabsResponse.tabs:type_name -> verdor.core.v1.BrowserTabInfo
+	75, // 57: verdor.core.v1.BrowserImportCookiesRequest.cookies:type_name -> verdor.core.v1.BrowserCookieEntry
+	9,  // 58: verdor.core.v1.PluginService.PreviewLink:input_type -> verdor.core.v1.PreviewLinkRequest
+	21, // 59: verdor.core.v1.PluginService.ListPlugins:input_type -> verdor.core.v1.ListPluginsRequest
+	23, // 60: verdor.core.v1.PluginService.SetPluginTrust:input_type -> verdor.core.v1.SetPluginTrustRequest
+	25, // 61: verdor.core.v1.PluginService.ReadPluginAsset:input_type -> verdor.core.v1.ReadPluginAssetRequest
+	30, // 62: verdor.core.v1.PluginService.GetPluginView:input_type -> verdor.core.v1.GetPluginViewRequest
+	32, // 63: verdor.core.v1.PluginService.InvokePluginAction:input_type -> verdor.core.v1.InvokePluginActionRequest
+	34, // 64: verdor.core.v1.PluginService.RenderPluginTui:input_type -> verdor.core.v1.RenderPluginTuiRequest
+	38, // 65: verdor.core.v1.PluginService.ListPluginBoardStatus:input_type -> verdor.core.v1.ListPluginBoardStatusRequest
+	46, // 66: verdor.core.v1.PluginService.ScanLocalExternalPlugins:input_type -> verdor.core.v1.ScanLocalExternalPluginsRequest
+	48, // 67: verdor.core.v1.PluginService.InspectExternalPlugin:input_type -> verdor.core.v1.InspectExternalPluginRequest
+	50, // 68: verdor.core.v1.PluginService.InstallExternalPlugin:input_type -> verdor.core.v1.InstallExternalPluginRequest
+	52, // 69: verdor.core.v1.PluginService.UpdateImportedPlugin:input_type -> verdor.core.v1.UpdateImportedPluginRequest
+	54, // 70: verdor.core.v1.PluginService.UninstallPlugin:input_type -> verdor.core.v1.UninstallPluginRequest
+	59, // 71: verdor.core.v1.PluginService.GetBrowserRuntimeStatus:input_type -> verdor.core.v1.GetBrowserRuntimeStatusRequest
+	61, // 72: verdor.core.v1.PluginService.InstallManagedBrowserRuntime:input_type -> verdor.core.v1.InstallManagedBrowserRuntimeRequest
+	63, // 73: verdor.core.v1.PluginService.BrowserOpenTab:input_type -> verdor.core.v1.BrowserOpenTabRequest
+	65, // 74: verdor.core.v1.PluginService.BrowserNavigate:input_type -> verdor.core.v1.BrowserNavigateRequest
+	67, // 75: verdor.core.v1.PluginService.BrowserControl:input_type -> verdor.core.v1.BrowserControlRequest
+	69, // 76: verdor.core.v1.PluginService.BrowserDispatchInput:input_type -> verdor.core.v1.BrowserDispatchInputRequest
+	71, // 77: verdor.core.v1.PluginService.BrowserWatchTab:input_type -> verdor.core.v1.BrowserWatchTabRequest
+	73, // 78: verdor.core.v1.PluginService.BrowserListTabs:input_type -> verdor.core.v1.BrowserListTabsRequest
+	76, // 79: verdor.core.v1.PluginService.BrowserImportCookies:input_type -> verdor.core.v1.BrowserImportCookiesRequest
+	16, // 80: verdor.core.v1.PluginService.PreviewLink:output_type -> verdor.core.v1.PreviewLinkResponse
+	22, // 81: verdor.core.v1.PluginService.ListPlugins:output_type -> verdor.core.v1.ListPluginsResponse
+	24, // 82: verdor.core.v1.PluginService.SetPluginTrust:output_type -> verdor.core.v1.SetPluginTrustResponse
+	26, // 83: verdor.core.v1.PluginService.ReadPluginAsset:output_type -> verdor.core.v1.ReadPluginAssetResponse
+	31, // 84: verdor.core.v1.PluginService.GetPluginView:output_type -> verdor.core.v1.GetPluginViewResponse
+	33, // 85: verdor.core.v1.PluginService.InvokePluginAction:output_type -> verdor.core.v1.InvokePluginActionResponse
+	36, // 86: verdor.core.v1.PluginService.RenderPluginTui:output_type -> verdor.core.v1.RenderPluginTuiResponse
+	39, // 87: verdor.core.v1.PluginService.ListPluginBoardStatus:output_type -> verdor.core.v1.ListPluginBoardStatusResponse
+	47, // 88: verdor.core.v1.PluginService.ScanLocalExternalPlugins:output_type -> verdor.core.v1.ScanLocalExternalPluginsResponse
+	49, // 89: verdor.core.v1.PluginService.InspectExternalPlugin:output_type -> verdor.core.v1.InspectExternalPluginResponse
+	51, // 90: verdor.core.v1.PluginService.InstallExternalPlugin:output_type -> verdor.core.v1.InstallExternalPluginResponse
+	53, // 91: verdor.core.v1.PluginService.UpdateImportedPlugin:output_type -> verdor.core.v1.UpdateImportedPluginResponse
+	55, // 92: verdor.core.v1.PluginService.UninstallPlugin:output_type -> verdor.core.v1.UninstallPluginResponse
+	60, // 93: verdor.core.v1.PluginService.GetBrowserRuntimeStatus:output_type -> verdor.core.v1.GetBrowserRuntimeStatusResponse
+	62, // 94: verdor.core.v1.PluginService.InstallManagedBrowserRuntime:output_type -> verdor.core.v1.InstallManagedBrowserRuntimeResponse
+	64, // 95: verdor.core.v1.PluginService.BrowserOpenTab:output_type -> verdor.core.v1.BrowserOpenTabResponse
+	66, // 96: verdor.core.v1.PluginService.BrowserNavigate:output_type -> verdor.core.v1.BrowserNavigateResponse
+	68, // 97: verdor.core.v1.PluginService.BrowserControl:output_type -> verdor.core.v1.BrowserControlResponse
+	70, // 98: verdor.core.v1.PluginService.BrowserDispatchInput:output_type -> verdor.core.v1.BrowserDispatchInputResponse
+	72, // 99: verdor.core.v1.PluginService.BrowserWatchTab:output_type -> verdor.core.v1.BrowserWatchTabResponse
+	74, // 100: verdor.core.v1.PluginService.BrowserListTabs:output_type -> verdor.core.v1.BrowserListTabsResponse
+	77, // 101: verdor.core.v1.PluginService.BrowserImportCookies:output_type -> verdor.core.v1.BrowserImportCookiesResponse
+	80, // [80:102] is the sub-list for method output_type
+	58, // [58:80] is the sub-list for method input_type
+	58, // [58:58] is the sub-list for extension type_name
+	58, // [58:58] is the sub-list for extension extendee
+	0,  // [0:58] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_plugin_proto_init() }
@@ -4939,7 +6573,7 @@ func file_verdor_core_v1_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_plugin_proto_rawDesc), len(file_verdor_core_v1_plugin_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   49,
+			NumMessages:   71,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

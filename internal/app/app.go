@@ -14,6 +14,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
+	"github.com/VerdorAI/VerdorDaemon/internal/browser"
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
@@ -134,6 +135,7 @@ type Runtime struct {
 	mcpToolAdapter  *daemon.DaemonMCPToolAdapter // 面向 MCPBridge 暴露 request_project_mount 与插件工具的适配器
 	corePool        *daemon.DaemonCorePool       // 多会话 Actor 池核心调度器
 	pluginBroker    *plugin.Broker               // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
+	browserMgr      *browser.Manager             // Daemon 统一内置浏览器与受控唯一 Cookie 管理器
 	hubCtrl         *hubRelayController          // 可热重载的 VerdorHub 中继插件生命周期控制器
 
 	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
@@ -513,10 +515,19 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if r.hubCtrl == nil {
 		r.hubCtrl = newHubRelayController(r.deps.Config, r.deps.Ephemeral)
 	}
+	browserMgr := browser.NewManager(browser.ManagerOptions{
+		ConfigManager: r.deps.Config,
+	})
+	r.mu.Lock()
+	r.browserMgr = browserMgr
+	r.mu.Unlock()
+	defer func() { _ = browserMgr.Close() }()
+
 	cfgServer := r.deps.ConfigServer
 	if cfgServer == nil {
 		handler := config.NewConfigServiceHandler(r.deps.Config, r.deps.Store).
-			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral)
+			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral).
+			WithBrowserRuntimeHook(browserMgr)
 		if invalidator, ok := r.deps.Harnesses.(interface{ InvalidateKind(corev1.HarnessKind) }); ok {
 			handler.WithOnConfigMutated(func() {
 				invalidator.InvalidateKind(corev1.HarnessKind_HARNESS_KIND_BAMBOO)
@@ -529,6 +540,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	if setter, ok := cfgServer.(interface{ SetModelCatalog(*modelcatalog.Catalog) }); ok {
 		setter.SetModelCatalog(modelCatalog)
+	}
+	if setter, ok := cfgServer.(interface{ SetBrowserRuntimeHook(config.BrowserRuntimeHook) }); ok {
+		setter.SetBrowserRuntimeHook(browserMgr)
 	}
 	projServer := r.deps.ProjectServer
 	if projServer == nil {
@@ -564,8 +578,12 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		r.pluginBroker = broker
 		r.mu.Unlock()
 		r.corePool.SetPluginRuntime(broker)
-		previewSvc := preview.NewService(preview.WithPluginResolver(broker))
-		pluginServer = daemon.NewPluginServerWithRuntime(previewSvc, broker)
+		previewSvc := preview.NewService(
+			preview.WithPluginResolver(broker),
+			preview.WithCookieProvider(browserMgr),
+		)
+		browserMgr.SetOnCookiesMutated(previewSvc.InvalidateAuthCache)
+		pluginServer = daemon.NewPluginServerFull(previewSvc, broker, browserMgr)
 	}
 
 	if r.mcpBridge == nil {

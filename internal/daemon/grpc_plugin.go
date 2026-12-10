@@ -5,9 +5,23 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// UnifiedBrowserServer 抽象 Daemon 统一内置浏览器（verdor-browser）向 [PluginServer] 暴露的 RPC 子集。
+type UnifiedBrowserServer interface {
+	GetBrowserRuntimeStatus(ctx context.Context, req *corev1.GetBrowserRuntimeStatusRequest) (*corev1.GetBrowserRuntimeStatusResponse, error)
+	InstallManagedBrowserRuntime(req *corev1.InstallManagedBrowserRuntimeRequest, stream grpc.ServerStreamingServer[corev1.InstallManagedBrowserRuntimeResponse]) error
+	BrowserOpenTab(ctx context.Context, req *corev1.BrowserOpenTabRequest) (*corev1.BrowserOpenTabResponse, error)
+	BrowserNavigate(ctx context.Context, req *corev1.BrowserNavigateRequest) (*corev1.BrowserNavigateResponse, error)
+	BrowserControl(ctx context.Context, req *corev1.BrowserControlRequest) (*corev1.BrowserControlResponse, error)
+	BrowserDispatchInput(ctx context.Context, req *corev1.BrowserDispatchInputRequest) (*corev1.BrowserDispatchInputResponse, error)
+	BrowserWatchTab(req *corev1.BrowserWatchTabRequest, stream grpc.ServerStreamingServer[corev1.BrowserWatchTabResponse]) error
+	BrowserListTabs(ctx context.Context, req *corev1.BrowserListTabsRequest) (*corev1.BrowserListTabsResponse, error)
+	BrowserImportCookies(ctx context.Context, req *corev1.BrowserImportCookiesRequest) (*corev1.BrowserImportCookiesResponse, error)
+}
 
 // PluginRuntimeServer 抽象插件框架委托给 [PluginServer] 暴露的 gRPC 方法子集。
 type PluginRuntimeServer interface {
@@ -37,11 +51,12 @@ type PluginRuntimeServer interface {
 	UninstallPlugin(ctx context.Context, req *corev1.UninstallPluginRequest) (*corev1.UninstallPluginResponse, error)
 }
 
-// PluginServer 将 [preview.Service] 与 [PluginRuntimeServer] 适配为 [corev1.PluginServiceServer]。
+// PluginServer 将 [preview.Service]、[PluginRuntimeServer] 与 [UnifiedBrowserServer] 适配为 [corev1.PluginServiceServer]。
 type PluginServer struct {
 	corev1.UnimplementedPluginServiceServer
 	handler *preview.GRPCHandler // 链接预览 gRPC 处理器；为 nil 时 PreviewLink 返回 Unavailable
 	runtime PluginRuntimeServer  // 插件框架运行时处理器；为 nil 时插件管理调用降级或返回 Unimplemented
+	browser UnifiedBrowserServer // Daemon 统一内置浏览器处理器；为 nil 时返回 Unimplemented
 }
 
 // NewPluginServer 构造仅包含链接预览能力的 [PluginServer] 实例。
@@ -51,11 +66,16 @@ func NewPluginServer(svc *preview.Service) *PluginServer {
 
 // NewPluginServerWithRuntime 构造同时绑定链接预览服务 svc 与插件运行时 rt 的 [PluginServer] 实例。
 func NewPluginServerWithRuntime(svc *preview.Service, rt PluginRuntimeServer) *PluginServer {
+	return NewPluginServerFull(svc, rt, nil)
+}
+
+// NewPluginServerFull 构造同时绑定链接预览、插件运行时与统一内置浏览器处理器的 [PluginServer] 实例。
+func NewPluginServerFull(svc *preview.Service, rt PluginRuntimeServer, br UnifiedBrowserServer) *PluginServer {
 	var h *preview.GRPCHandler
 	if svc != nil {
 		h = preview.NewGRPCHandler(svc)
 	}
-	return &PluginServer{handler: h, runtime: rt}
+	return &PluginServer{handler: h, runtime: rt, browser: br}
 }
 
 // PreviewLink 解析并返回链接预览卡片；当预览服务未配置时返回 [codes.Unavailable]。
@@ -160,4 +180,76 @@ func (s *PluginServer) UninstallPlugin(ctx context.Context, req *corev1.Uninstal
 		return nil, status.Error(codes.Unimplemented, "plugin runtime unavailable")
 	}
 	return s.runtime.UninstallPlugin(ctx, req)
+}
+
+// GetBrowserRuntimeStatus 返回宿主机四级浏览器内核探测状态。
+func (s *PluginServer) GetBrowserRuntimeStatus(ctx context.Context, req *corev1.GetBrowserRuntimeStatusRequest) (*corev1.GetBrowserRuntimeStatusResponse, error) {
+	if s.browser == nil {
+		return nil, status.Error(codes.Unimplemented, "unified browser runtime unavailable")
+	}
+	return s.browser.GetBrowserRuntimeStatus(ctx, req)
+}
+
+// InstallManagedBrowserRuntime 流式按需下载并校验托管浏览器内核。
+func (s *PluginServer) InstallManagedBrowserRuntime(req *corev1.InstallManagedBrowserRuntimeRequest, stream grpc.ServerStreamingServer[corev1.InstallManagedBrowserRuntimeResponse]) error {
+	if s.browser == nil {
+		return status.Error(codes.Unimplemented, "unified browser runtime unavailable")
+	}
+	return s.browser.InstallManagedBrowserRuntime(req, stream)
+}
+
+// BrowserOpenTab 在统一 Daemon 浏览器中新建或复用标签页。
+func (s *PluginServer) BrowserOpenTab(ctx context.Context, req *corev1.BrowserOpenTabRequest) (*corev1.BrowserOpenTabResponse, error) {
+	if s.browser == nil {
+		return nil, status.Error(codes.Unimplemented, "unified browser runtime unavailable")
+	}
+	return s.browser.BrowserOpenTab(ctx, req)
+}
+
+// BrowserNavigate 将指定统一浏览器标签页导航至目标 HTTP/HTTPS URL。
+func (s *PluginServer) BrowserNavigate(ctx context.Context, req *corev1.BrowserNavigateRequest) (*corev1.BrowserNavigateResponse, error) {
+	if s.browser == nil {
+		return nil, status.Error(codes.Unimplemented, "unified browser runtime unavailable")
+	}
+	return s.browser.BrowserNavigate(ctx, req)
+}
+
+// BrowserControl 执行后退、前进、刷新、视口调整、关闭或清 Cookie 控制动作。
+func (s *PluginServer) BrowserControl(ctx context.Context, req *corev1.BrowserControlRequest) (*corev1.BrowserControlResponse, error) {
+	if s.browser == nil {
+		return nil, status.Error(codes.Unimplemented, "unified browser runtime unavailable")
+	}
+	return s.browser.BrowserControl(ctx, req)
+}
+
+// BrowserDispatchInput 将前端交互输入事件转发至统一浏览器标签页。
+func (s *PluginServer) BrowserDispatchInput(ctx context.Context, req *corev1.BrowserDispatchInputRequest) (*corev1.BrowserDispatchInputResponse, error) {
+	if s.browser == nil {
+		return nil, status.Error(codes.Unimplemented, "unified browser runtime unavailable")
+	}
+	return s.browser.BrowserDispatchInput(ctx, req)
+}
+
+// BrowserWatchTab 持续推送标签页导航状态与实时画面帧。
+func (s *PluginServer) BrowserWatchTab(req *corev1.BrowserWatchTabRequest, stream grpc.ServerStreamingServer[corev1.BrowserWatchTabResponse]) error {
+	if s.browser == nil {
+		return status.Error(codes.Unimplemented, "unified browser runtime unavailable")
+	}
+	return s.browser.BrowserWatchTab(req, stream)
+}
+
+// BrowserListTabs 返回当前打开的全部统一浏览器标签页。
+func (s *PluginServer) BrowserListTabs(ctx context.Context, req *corev1.BrowserListTabsRequest) (*corev1.BrowserListTabsResponse, error) {
+	if s.browser == nil {
+		return nil, status.Error(codes.Unimplemented, "unified browser runtime unavailable")
+	}
+	return s.browser.BrowserListTabs(ctx, req)
+}
+
+// BrowserImportCookies 承接旧版桌面分区 Cookie 的一次性迁移导入。
+func (s *PluginServer) BrowserImportCookies(ctx context.Context, req *corev1.BrowserImportCookiesRequest) (*corev1.BrowserImportCookiesResponse, error) {
+	if s.browser == nil {
+		return nil, status.Error(codes.Unimplemented, "unified browser runtime unavailable")
+	}
+	return s.browser.BrowserImportCookies(ctx, req)
 }

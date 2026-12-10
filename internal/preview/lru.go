@@ -106,6 +106,20 @@ func (c *ttlLRU[K, V]) Clear() {
 	c.order.Init()
 }
 
+// DeleteMatching 删除所有满足 match(key) == true 的缓存条目（用于按前缀清除鉴权桶缓存）。
+func (c *ttlLRU[K, V]) DeleteMatching(match func(K) bool) {
+	if match == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, elem := range c.items {
+		if match(k) {
+			c.removeElementLocked(elem)
+		}
+	}
+}
+
 func (c *ttlLRU[K, V]) removeElementLocked(elem *list.Element) {
 	entry := elem.Value.(*lruEntry[K, V])
 	delete(c.items, entry.key)

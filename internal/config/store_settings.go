@@ -118,6 +118,25 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		}
 		cfg.Rollback.MaxCheckpoints = &v
 	}
+	if patch.AllowBrowserInternalCookies != nil || patch.BrowserExecutablePath != nil || patch.BrowserPersistenceMode != nil {
+		if cfg.Browser == nil {
+			cfg.Browser = &contracts.BrowserConfig{}
+		}
+		if patch.AllowBrowserInternalCookies != nil {
+			v := *patch.AllowBrowserInternalCookies
+			cfg.Browser.AllowInternalCookies = &v
+		}
+		if patch.BrowserExecutablePath != nil {
+			cfg.Browser.ExecutablePath = strings.TrimSpace(*patch.BrowserExecutablePath)
+		}
+		if patch.BrowserPersistenceMode != nil {
+			mode, mErr := contracts.NormalizeBrowserPersistenceMode(*patch.BrowserPersistenceMode)
+			if mErr != nil {
+				return nil, mErr
+			}
+			cfg.Browser.PersistenceMode = mode
+		}
+	}
 
 	if err := validateSettingsStruct(cfg); err != nil {
 		return nil, err
@@ -319,6 +338,9 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 		return err
 	}
 	if err := contracts.ValidateRollbackConfig(cfg.Rollback); err != nil {
+		return err
+	}
+	if err := contracts.ValidateBrowserConfig(cfg.Browser); err != nil {
 		return err
 	}
 	return nil

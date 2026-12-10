@@ -40,6 +40,23 @@ func WithAllowPrivateForTest() WebPreviewOption {
 	}
 }
 
+// InternalCookieProvider 向宿主链接预览服务提供受控的精确域名内部浏览器 Cookie 查询能力。
+// 仅当 settings.browser.allow_internal_cookies 显式开启时才允许返回 Cookie，
+// 且严禁暴露给第三方插件（参见 design/0014 §6 与 design/0015 §5.4）。
+type InternalCookieProvider interface {
+	// AllowInternalCookies 报告当前宿主配置是否显式允许网页预览复用内置浏览器 Cookie。
+	AllowInternalCookies(ctx context.Context) bool
+	// ExactHostCookies 返回与 targetURL 精确主机名匹配且满足 Secure/有效期的内部浏览器 Cookie。
+	ExactHostCookies(ctx context.Context, targetURL *url.URL) ([]*http.Cookie, error)
+}
+
+// WithInternalCookieProvider 为 [WebPreviewService] 注入可选的受控内部浏览器 Cookie 提供者。
+func WithInternalCookieProvider(provider InternalCookieProvider) WebPreviewOption {
+	return func(s *WebPreviewService) {
+		s.cookieProvider = provider
+	}
+}
+
 // WithImageProxy 替换 [WebPreviewService] 使用的 [CardImageProxy] 实例。
 func WithImageProxy(proxy *CardImageProxy) WebPreviewOption {
 	return func(s *WebPreviewService) {
@@ -60,6 +77,7 @@ type WebPreviewService struct {
 	maxConcurrency      int                                          // 允许同时执行的出站抓取最大并发数
 	userAgent           string                                       // 发起网页抓取时携带的 User-Agent 请求头
 	allowPrivateForTest bool                                         // 测试专用私网豁免标志
+	cookieProvider      InternalCookieProvider                       // 可选的受控内置浏览器精确域名 Cookie 提供者
 	resolver            ipResolver                                   // 可选的自定义 DNS 解析钩子
 	dialRaw             dialFunc                                     // 可选的自定义底层拨号钩子
 	nowFn               func() time.Time                             // 可选的时钟注入函数
@@ -94,7 +112,12 @@ func NewWebPreviewService(opts ...WebPreviewOption) *WebPreviewService {
 		if s.nowFn != nil {
 			imgOpts = append(imgOpts, withImageClock(s.nowFn))
 		}
+		if s.cookieProvider != nil {
+			imgOpts = append(imgOpts, WithImageCookieProvider(s.cookieProvider))
+		}
 		s.imageProxy = NewCardImageProxy(imgOpts...)
+	} else if s.cookieProvider != nil {
+		s.imageProxy.SetCookieProvider(s.cookieProvider)
 	}
 
 	if s.client == nil {
@@ -131,7 +154,13 @@ func (s *WebPreviewService) Preview(ctx context.Context, rawURL string) *corev1.
 		}
 	}
 
-	cacheKey := canonicalCacheURL(parsed)
+	useCookies := s.cookieProvider != nil && s.cookieProvider.AllowInternalCookies(ctx)
+	targetURL := canonicalCacheURL(parsed)
+	cacheBucketPrefix := anonCachePrefix
+	if useCookies {
+		cacheBucketPrefix = authCachePrefix
+	}
+	cacheKey := cacheBucketPrefix + targetURL
 	if cached, ok := s.cache.Get(cacheKey); ok {
 		return clonePreviewResponse(cached)
 	}
@@ -152,7 +181,7 @@ func (s *WebPreviewService) Preview(ctx context.Context, rawURL string) *corev1.
 	reqCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	resp := s.fetchAndBuild(reqCtx, cacheKey, parsed)
+	resp := s.fetchAndBuild(reqCtx, targetURL, parsed, useCookies)
 	SanitizeResponse(resp)
 
 	// 若调用方主动取消父 ctx，不将该结果写入负缓存以免污染后续正常请求。
@@ -160,10 +189,29 @@ func (s *WebPreviewService) Preview(ctx context.Context, rawURL string) *corev1.
 		ttl := s.failureTTL
 		if resp.GetOk() {
 			ttl = s.successTTL
+			if useCookies && ttl > defaultAuthWebSuccessTTL {
+				ttl = defaultAuthWebSuccessTTL
+			}
 		}
 		s.cache.Set(cacheKey, clonePreviewResponse(resp), ttl)
 	}
 	return resp
+}
+
+// InvalidateAuthCache 立即清除所有携带内置浏览器 Cookie 抓取的网页与图片缓存，
+// 在用户关闭开关、修改浏览器配置或清空浏览数据时调用以杜绝脏数据残留。
+func (s *WebPreviewService) InvalidateAuthCache() {
+	if s == nil {
+		return
+	}
+	if s.cache != nil {
+		s.cache.DeleteMatching(func(k string) bool {
+			return strings.HasPrefix(k, authCachePrefix)
+		})
+	}
+	if s.imageProxy != nil {
+		s.imageProxy.InvalidateAuthCache()
+	}
 }
 
 // ==============================
@@ -176,9 +224,12 @@ const (
 	maxWebRawBytes          = 262144           // 原始 HTTP 响应体读取上限（256 KiB）
 	maxWebDecompressedBytes = 524288           // 解压后 HTML 字节上限（512 KiB）
 	maxWebRedirects         = 3                // 网页抓取允许跟随的最大重定向跳数
-	defaultWebCacheCap      = 200              // 网页预览 LRU 缓存容量
-	defaultWebSuccessTTL    = 30 * time.Minute // 成功预览结果缓存时间
-	defaultWebFailureTTL    = 5 * time.Minute  // 失败预览结果负缓存时间
+	defaultWebCacheCap       = 200              // 网页预览 LRU 缓存容量
+	defaultWebSuccessTTL     = 30 * time.Minute // 匿名成功预览结果缓存时间
+	defaultAuthWebSuccessTTL = 5 * time.Minute  // 携带内置浏览器 Cookie 的成功预览缓存时间
+	defaultWebFailureTTL     = 5 * time.Minute  // 失败预览结果负缓存时间
+	anonCachePrefix          = "anon:"          // 匿名抓取缓存桶前缀
+	authCachePrefix          = "auth:"          // 携带精确域名 Cookie 抓取缓存桶前缀
 	defaultMaxConcurrency   = 4                // 默认出站并发抓取槽位数
 	minBannerWidth          = 320              // 判定为横幅媒体卡片的最小宽度像素
 	minBannerAspectRatio    = 1.45             // 判定为横幅媒体卡片的最小宽高比
@@ -214,7 +265,7 @@ func withWebTimeout(d time.Duration) WebPreviewOption {
 	}
 }
 
-func (s *WebPreviewService) fetchAndBuild(ctx context.Context, targetURL string, parsed *url.URL) *corev1.PreviewLinkResponse {
+func (s *WebPreviewService) fetchAndBuild(ctx context.Context, targetURL string, parsed *url.URL, useCookies bool) *corev1.PreviewLinkResponse {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return webFailure(fmt.Sprintf("build request failed: %v", err))
@@ -222,6 +273,15 @@ func (s *WebPreviewService) fetchAndBuild(ctx context.Context, targetURL string,
 	req.Header.Set("User-Agent", s.userAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9")
 	req.Header.Set("Accept-Encoding", "gzip, deflate")
+	if useCookies && s.cookieProvider != nil {
+		if cookies, cErr := s.cookieProvider.ExactHostCookies(ctx, parsed); cErr == nil {
+			for _, c := range cookies {
+				if c != nil {
+					req.AddCookie(c)
+				}
+			}
+		}
+	}
 
 	httpResp, err := s.client.Do(req)
 	if err != nil {

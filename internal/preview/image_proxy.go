@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -51,6 +52,13 @@ func WithImageAllowPrivateForTest() ImageProxyOption {
 	}
 }
 
+// WithImageCookieProvider 为 [CardImageProxy] 注入可选的受控精确域名内部浏览器 Cookie 提供者。
+func WithImageCookieProvider(provider InternalCookieProvider) ImageProxyOption {
+	return func(p *CardImageProxy) {
+		p.cookieProvider = provider
+	}
+}
+
 // CardImageProxy 在严格的 SSRF、大小（512 KiB）、二进制魔数与尺寸（4096px）
 // 校验下抓取远端卡片图片，并将合法的 PNG/JPEG/WebP 字节流编码为 base64 data URL。
 type CardImageProxy struct {
@@ -60,6 +68,7 @@ type CardImageProxy struct {
 	cacheTTL            time.Duration                 // 成功图片在 LRU 中的缓存有效期
 	userAgent           string                        // 发起图片请求时附带的 User-Agent 头
 	allowPrivateForTest bool                          // 测试专用私网豁免标志
+	cookieProvider      InternalCookieProvider        // 可选的受控内置浏览器精确域名 Cookie 提供者
 	resolver            ipResolver                    // 可选的自定义 DNS 解析钩子
 	dialRaw             dialFunc                      // 可选的自定义拨号钩子
 	nowFn               func() time.Time              // 可选的时钟注入函数，用于确定性测试过期行为
@@ -100,16 +109,31 @@ func (p *CardImageProxy) Fetch(ctx context.Context, rawURL string) (ProxiedImage
 		return ProxiedImage{}, ErrInvalidHost
 	}
 
-	var cacheKey string
+	var (
+		parsed    *url.URL
+		targetURL string
+		err       error
+	)
 	if !p.allowPrivateForTest {
-		parsed, err := ValidatePreviewableWebURL(rawURL)
+		parsed, err = ValidatePreviewableWebURL(rawURL)
 		if err != nil {
 			return ProxiedImage{}, err
 		}
-		cacheKey = canonicalCacheURL(parsed)
+		targetURL = canonicalCacheURL(parsed)
 	} else {
-		cacheKey = rawURL
+		parsed, err = url.Parse(rawURL)
+		if err != nil {
+			return ProxiedImage{}, err
+		}
+		targetURL = rawURL
 	}
+
+	useCookies := p.cookieProvider != nil && p.cookieProvider.AllowInternalCookies(ctx)
+	cachePrefix := anonCachePrefix
+	if useCookies {
+		cachePrefix = authCachePrefix
+	}
+	cacheKey := cachePrefix + targetURL
 
 	if cached, ok := p.cache.Get(cacheKey); ok {
 		return cached, nil
@@ -118,12 +142,21 @@ func (p *CardImageProxy) Fetch(ctx context.Context, rawURL string) (ProxiedImage
 	reqCtx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cacheKey, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return ProxiedImage{}, err
 	}
 	req.Header.Set("User-Agent", p.userAgent)
 	req.Header.Set("Accept", "image/png,image/jpeg,image/webp")
+	if useCookies && p.cookieProvider != nil && parsed != nil {
+		if cookies, cErr := p.cookieProvider.ExactHostCookies(reqCtx, parsed); cErr == nil {
+			for _, c := range cookies {
+				if c != nil {
+					req.AddCookie(c)
+				}
+			}
+		}
+	}
 
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -166,8 +199,28 @@ func (p *CardImageProxy) Fetch(ctx context.Context, rawURL string) (ProxiedImage
 		Height:   uint32(h),
 		MIMEType: mimeType,
 	}
-	p.cache.Set(cacheKey, img, p.cacheTTL)
+	ttl := p.cacheTTL
+	if useCookies && ttl > defaultAuthWebSuccessTTL {
+		ttl = defaultAuthWebSuccessTTL
+	}
+	p.cache.Set(cacheKey, img, ttl)
 	return img, nil
+}
+
+// SetCookieProvider 在构造后注入受控内部浏览器 Cookie 提供者。
+func (p *CardImageProxy) SetCookieProvider(provider InternalCookieProvider) {
+	if p != nil {
+		p.cookieProvider = provider
+	}
+}
+
+// InvalidateAuthCache 立即清除携带内置浏览器 Cookie 抓取的远程图片缓存条目。
+func (p *CardImageProxy) InvalidateAuthCache() {
+	if p != nil && p.cache != nil {
+		p.cache.DeleteMatching(func(k string) bool {
+			return strings.HasPrefix(k, authCachePrefix)
+		})
+	}
 }
 
 // ==============================
