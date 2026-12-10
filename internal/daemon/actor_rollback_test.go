@@ -694,3 +694,68 @@ func TestDaemonPoolThreeModeWorkspaceRollbackDormantSlashAndDiff(t *testing.T) {
 		t.Fatalf("expected all checkpoint refs pruned on DeleteSession, remaining:\n%s", refsOut)
 	}
 }
+
+// TestRestoreDormantActorWithConfigAndRollbackNoDeadlock 验证同时注入 Config 与 RollbackFactory 时，
+// 懒恢复历史休眠会话绝不因 p.mu.Lock() 重入 resolveMaxRollbackCheckpoints -> p.mu.RLock() 触发自死锁。
+func TestRestoreDormantActorWithConfigAndRollbackNoDeadlock(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "daemon.sqlite3")
+	store, err := storage.Open(dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	ctx := context.Background()
+	wsDir := t.TempDir()
+	nowMs := time.Now().UnixMilli()
+	const sessID = "sess-cold-restore-deadlock-regression"
+	if err := store.CreateSession(ctx, &contracts.SessionRecord{
+		SessionID:     sessID,
+		Title:         "persisted-session",
+		WorkspaceRoot: wsDir,
+		EffectiveCWD:  wsDir,
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		TurnStatus:    corev1.TurnStatus_TURN_STATUS_COMPLETED,
+		CreatedUnixMs: nowMs,
+		UpdatedUnixMs: nowMs,
+	}); err != nil {
+		t.Fatalf("CreateSession in store: %v", err)
+	}
+
+	prov := &mockRollbackProvider{purgeCh: make(chan string, 4)}
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:           store,
+		Config:          &stubSettingsConfig{settings: &contracts.SettingsConfig{}},
+		Harnesses:       prov,
+		RollbackFactory: harness.NewRollbackCoordinatorFactory(),
+		DaemonEpoch:     "cold-restore-epoch",
+	})
+	defer func() { _ = pool.Close(context.Background()) }()
+
+	done := make(chan error, 1)
+	go func() {
+		snap, snapErr := pool.GetSessionSnapshot(ctx, &corev1.GetSessionSnapshotRequest{
+			SessionId: sessID,
+		})
+		if snapErr != nil {
+			done <- fmt.Errorf("GetSessionSnapshot: %w", snapErr)
+			return
+		}
+		if snap.GetSession().GetSessionId() != sessID {
+			done <- fmt.Errorf("snapshot session_id = %q, want %q", snap.GetSession().GetSessionId(), sessID)
+			return
+		}
+		// 紧接着调用依赖 p.mu.RLock() 的 ActiveTurnCount（NodeService.Handshake 路径）确认池锁完全畅通。
+		_ = pool.ActiveTurnCount()
+		done <- nil
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("deadlock detected: restoreDormantActorSingleflight blocked on p.mu while Config and RollbackFactory are both set")
+	}
+}

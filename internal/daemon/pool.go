@@ -842,22 +842,26 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		}
 	}
 
-	p.mu.Lock()
+	p.mu.RLock()
 	if p.closed {
-		p.mu.Unlock()
+		p.mu.RUnlock()
 		return nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
 	if existing, ok := p.actors[sessionID]; ok {
-		p.mu.Unlock()
+		p.mu.RUnlock()
 		return existing, nil
 	}
+	skills := p.skills
+	p.mu.RUnlock()
 
 	var ensureFn func(context.Context, contracts.SessionRecord) (contracts.HarnessSession, string, error)
 	if p.harnesses != nil {
 		ensureFn = p.ensureSessionHarness
 	}
 
-	// 注意：此处已持有 p.mu.Lock()，直接读取 p.skills 绝不重入 p.SkillRegistry()（避免自身死锁）。
+	// 严禁在持有 p.mu.Lock() 期间调用 NewSessionActor：其内部 newActorRollbackCoordinator 会同步触发
+	// OnResolveMaxCheckpoints -> resolveMaxRollbackCheckpoints -> p.mu.RLock()，在 p.config 与
+	// p.rollbackFactory 同时注入时会导致同一协程写锁重入读锁的不可恢复自死锁。
 	actor := NewSessionActor(SessionActorConfig{
 		Session:                       rec,
 		Harness:                       nil,
@@ -865,7 +869,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		Approvals:                     p.approvals,
 		NoticeBus:                     p.noticeBus,
 		Projects:                      pm,
-		Skills:                        p.skills,
+		Skills:                        skills,
 		ProjectionDir:                 projectionDir,
 		OnResolveMountApproval:        p.resolveExternalToolApproval,
 		OnResolveChildApproval:        p.notifyChildApprovalResolved,
@@ -888,11 +892,27 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnResolveMaxCheckpoints: func() int {
 			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.SessionID)
 		},
-		OnPurgeQueued:                 p.notifyPurgeWorker,
-		DaemonEpoch:                   p.daemonEpoch,
-		HeartbeatInterval:             p.heartbeatInterval,
-		SubscriberBufSize:             p.subscriberBufSize,
+		OnPurgeQueued:     p.notifyPurgeWorker,
+		DaemonEpoch:       p.daemonEpoch,
+		HeartbeatInterval: p.heartbeatInterval,
+		SubscriberBufSize: p.subscriberBufSize,
 	})
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = actor.Close(closeCtx)
+		cancel()
+		return nil, status.Error(codes.Unavailable, "daemon shutting down")
+	}
+	if existing, ok := p.actors[sessionID]; ok {
+		p.mu.Unlock()
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = actor.Close(closeCtx)
+		cancel()
+		return existing, nil
+	}
 	p.actors[sessionID] = actor
 	p.mu.Unlock()
 	return actor, nil
