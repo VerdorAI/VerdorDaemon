@@ -197,6 +197,13 @@ func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfil
 	result.LinkedAuthEntries = linked
 	result.HasAuth = hasAuth
 
+	// 在受管隔离根目录写入最小非软链 settings.json，显式关闭外部 CLI 可能自带的后台 Shadow Git 检查点（design/0043），
+	// 避免与宿主统一文件检查点产生双倍磁盘 I/O（绝不触碰宿主 ~/.gemini/settings.json）。
+	managedSettingsPath := filepath.Join(profileDir, "settings.json")
+	if info, lErr := os.Lstat(managedSettingsPath); os.IsNotExist(lErr) || (lErr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular()) {
+		_ = os.WriteFile(managedSettingsPath, []byte("{\"checkpointing\":{\"enabled\":false}}\n"), 0o600)
+	}
+
 	if !hasAuth {
 		diag := fmt.Sprintf("Antigravity 尚未登录（未在 %s 检测到认证凭据），请先运行 `agy --login` 完成授权，或在设置中切换为 passthrough 模式", hostGeminiDir)
 		result.AuthDiagnostic = diag

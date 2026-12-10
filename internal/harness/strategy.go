@@ -133,6 +133,24 @@ func (d *StrategyDriver) Kind() corev1.HarnessKind {
 	return d.kind
 }
 
+// PurgeExternalSession 实现 [contracts.HarnessStoragePurger]，将外部会话销毁请求路由至
+// 当前驱动内部实现清理能力的具体策略适配器执行；若无策略实现则返回 nil 保证幂等。
+func (d *StrategyDriver) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
+	if d == nil {
+		return nil
+	}
+	for _, key := range d.strategyKeys {
+		strat := d.strategies[key]
+		if purger, ok := strat.(contracts.HarnessStoragePurger); ok {
+			if err := purger.PurgeExternalSession(ctx, target); err != nil {
+				return err
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 // StrategyNames 返回当前驱动内部已注册的全部策略名称副本（按字典序升序排列）。
 func (d *StrategyDriver) StrategyNames() []string {
 	if d == nil || len(d.strategyKeys) == 0 {

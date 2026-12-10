@@ -88,8 +88,11 @@ type CorePoolConfig struct {
 	Skills                  contracts.SkillRegistry       // 动态 Skill 注册表；为 nil 时保留旧版静态工作区扫描行为
 	MCPBridge               contracts.MCPBridge           // 会话作用域 verdor-mcp-bridge 聚合网关；为 nil 时跳过网关 Token 签发
 	ShimBinaryPath          string                        // 可选的 `verdor mcp-bridge` shim 二进制路径覆盖；为空时默认取 os.Executable()
-	Harnesses               contracts.HarnessProvider     // Harness 执行引擎提供者，用于打开或恢复会话执行驱动
-	Plugins                 contracts.PluginToolRuntime   // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
+	Harnesses               contracts.HarnessProvider            // Harness 执行引擎提供者，用于打开或恢复会话执行驱动
+	RollbackFactory         contracts.RollbackCoordinatorFactory // 可选回退薄封装协调器工厂（由 internal/app 注入）
+	WorkspaceCheckpointer   contracts.WorkspaceCheckpointer      // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
+	ExternalPurgeWorker     contracts.ExternalPurgeRunner        // 可选后台外部快照发件箱清理器（由 internal/app 注入）
+	Plugins                 contracts.PluginToolRuntime          // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
 	Background              *background.BackgroundManager // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
 	NoticeBus               *NoticeBus                    // 全局通知总线；为 nil 时构造内部默认实例
 	DaemonEpoch             string                        // 当前守护进程启动纪元标识
@@ -117,8 +120,11 @@ type DaemonCorePool struct {
 	plugins                 contracts.PluginToolRuntime   // 插件 AI 工具发现与执行运行时（受 mu 保护）
 	background              *background.BackgroundManager // 后台 PTY 进程管理器
 	noticeBus               *NoticeBus                    // 守护进程全局通知总线
-	approvals               *ApprovalBroker               // 跨端工具审批 First-Decision-Wins 仲裁器
-	titleSuggester          SessionTitleSuggester         // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
+	approvals               *ApprovalBroker                      // 跨端工具审批 First-Decision-Wins 仲裁器
+	rollbackFactory         contracts.RollbackCoordinatorFactory // 跨层注入的回退薄封装协调器工厂
+	workspaceCheckpointer   contracts.WorkspaceCheckpointer      // 跨层注入的宿主工作区文件检查点引擎
+	purgeWorker             contracts.ExternalPurgeRunner        // 后台消费 pending_external_purges 发件箱的无锁外部快照销毁工作器
+	titleSuggester          SessionTitleSuggester                // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
 	daemonEpoch             string                        // 当前守护进程启动纪元标识
 	heartbeatInterval       time.Duration                 // 订阅流保活心跳周期
 	subscriberBufSize       int                           // 会话订阅者有界通道大小
@@ -196,6 +202,9 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		mcpBridge:               cfg.MCPBridge,
 		shimBinaryPath:          strings.TrimSpace(cfg.ShimBinaryPath),
 		harnesses:               cfg.Harnesses,
+		rollbackFactory:         cfg.RollbackFactory,
+		workspaceCheckpointer:   cfg.WorkspaceCheckpointer,
+		purgeWorker:             cfg.ExternalPurgeWorker,
 		plugins:                 cfg.Plugins,
 		background:              cfg.Background,
 		noticeBus:               noticeBus,
@@ -233,8 +242,44 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if pool.projects != nil {
 		pool.projects.SetActiveWriteChecker(pool.HasActiveWriteOnProject)
 	}
+	if pool.purgeWorker != nil {
+		pool.purgeWorker.Start(reapCtx)
+	}
 	go pool.reapIdleLoop()
 	return pool
+}
+
+func (p *DaemonCorePool) notifyPurgeWorker() {
+	if p != nil && p.purgeWorker != nil {
+		p.purgeWorker.Notify()
+	}
+}
+
+func (p *DaemonCorePool) resolveMaxRollbackCheckpoints(kind corev1.HarnessKind, sessionID string) int {
+	if p == nil || p.config == nil {
+		return contracts.DefaultMaxRollbackCheckpoints
+	}
+	settings, err := p.config.Settings(context.Background())
+	if err != nil || settings == nil {
+		return contracts.DefaultMaxRollbackCheckpoints
+	}
+	var mergedOpts map[string]string
+	if key, ok := contracts.HarnessKindSettingsKey(kind); ok && settings.Harnesses != nil {
+		if entry, exists := settings.Harnesses[key]; exists && len(entry.Options) > 0 {
+			mergedOpts = cloneStringMap(entry.Options)
+		}
+	}
+	p.mu.RLock()
+	if sessOpts := p.sessionLaunchOpts[sessionID]; len(sessOpts) > 0 {
+		if mergedOpts == nil {
+			mergedOpts = make(map[string]string, len(sessOpts))
+		}
+		for k, v := range sessOpts {
+			mergedOpts[k] = v
+		}
+	}
+	p.mu.RUnlock()
+	return contracts.ResolveMaxRollbackCheckpoints(settings.Rollback, mergedOpts)
 }
 
 // NoticeBus 返回当前池关联的全局 [NoticeBus] 实例。
@@ -519,6 +564,9 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 		if reapDone != nil {
 			<-reapDone
 		}
+	}
+	if p.purgeWorker != nil {
+		p.purgeWorker.Stop()
 	}
 
 	p.cancelAllPendingMountApprovals()
@@ -835,6 +883,12 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		InitialExternalSubagents:      initSubagents,
 		InitialAvailableCommands:      initCommands,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
+		RollbackFactory:               p.rollbackFactory,
+		WorkspaceCheckpointer:         p.workspaceCheckpointer,
+		OnResolveMaxCheckpoints: func() int {
+			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.SessionID)
+		},
+		OnPurgeQueued:                 p.notifyPurgeWorker,
 		DaemonEpoch:                   p.daemonEpoch,
 		HeartbeatInterval:             p.heartbeatInterval,
 		SubscriberBufSize:             p.subscriberBufSize,

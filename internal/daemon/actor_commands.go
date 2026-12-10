@@ -208,6 +208,8 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 
 	frame.Seq = seq
 	a.session.LatestSeq = seq
+	// 在向底层引擎提交新回合前执行薄封装回退预打点（Turn 1 免备份短路、<= 50 滑动窗口裁剪、覆盖旧 redoStack）。
+	a.prepareRollbackBeforeTurn(ctx, turnID, seq)
 	a.session.ActiveTurnID = turnID
 	a.setActiveTurnID(turnID)
 	a.session.TurnStatus = corev1.TurnStatus_TURN_STATUS_RUNNING

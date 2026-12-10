@@ -120,6 +120,8 @@ type SessionRecord struct {
 	ActiveTurnID             string                        // 正在执行的回合 ID（空闲时为空）
 	TurnStatus               corev1.TurnStatus             // 当前回合状态枚举
 	UndoCount                uint32                        // 可回退检查点次数
+	RedoCount                uint32                        // 当前可重做回退步数（与 RedoStackJSON 同事务原子同步）
+	RedoStackJSON            string                        // 持久化重做栈 JSON（[]RollbackRedoEntry），支持跨重启零损 /redo 及冷态删除零泄漏
 	Usage                    UsageTotals                   // 会话累计 Token 与费用消耗
 	Tags                     []*corev1.SessionTagBinding   // 当前会话绑定的语义标签列表（含来源元数据）
 	LastReadSeq              uint64                        // 持久化已读事件位点
@@ -155,6 +157,7 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		ModelProvider:            r.ModelProvider,
 		ModelId:                  r.ModelID,
 		UndoCount:                r.UndoCount,
+		RedoCount:                r.RedoCount,
 		ProjectId:                r.ProjectID,
 		ParentSessionId:          r.ParentSessionID,
 		ForkedFromSessionId:      r.ForkedFromSessionID,
@@ -285,6 +288,8 @@ type SessionStatusUpdate struct {
 	TurnStatus        *corev1.TurnStatus             // 非 nil 时覆写当前回合状态
 	ExternalSessionID *string                        // 非 nil 时覆写外部执行引擎会话 ID
 	UndoCount         *uint32                        // 非 nil 时覆写可撤销检查点计数
+	RedoCount         *uint32                        // 非 nil 时覆写可重做步数
+	RedoStackJSON     *string                        // 非 nil 时覆写持久化重做栈 JSON
 	UsageDelta        *UsageTotals                   // 非 nil 时按字段增量累加至会话累计用量
 	ConfigOptions     *[]*corev1.SessionConfigOption // 非 nil 时覆写会话动态配置项快照
 	ModelProvider     *string                        // 非 nil 时同步覆写会话当前模型供应方 ID
@@ -327,6 +332,7 @@ type SessionMessagesPage struct {
 type Store interface {
 	ProjectStore
 	TagAndContextDeltaStore
+	RollbackStore
 
 	// CreateSession 插入一条新的会话记录；若会话 ID 已存在则返回 [ErrAlreadyExists]。
 	CreateSession(ctx context.Context, rec *SessionRecord) error

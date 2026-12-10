@@ -374,6 +374,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		seq, _ := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		a.finalizeRollbackAfterTurn(ctx, turnID)
 		a.session.ActiveTurnID = ""
 		a.setActiveTurnID("")
 		a.session.TurnStatus = finalStatus

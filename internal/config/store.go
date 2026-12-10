@@ -265,13 +265,15 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 	}
 
 	updateChannel, allowRemoteUpdate := contracts.ResolveUpdateConfig(settingsCfg.Update)
+	maxRollbackCheckpoints := uint32(contracts.ResolveMaxRollbackCheckpoints(settingsCfg.Rollback, nil))
 	resp := &corev1.GetConfigSummaryResponse{
-		DefaultProvider:      settingsCfg.DefaultProvider,
-		DefaultModel:         settingsCfg.DefaultModel,
-		DefaultThinkingLevel: settingsCfg.DefaultThinkingLevel,
-		SocketPath:           socketPath,
-		UpdateChannel:        updateChannel,
-		AllowRemoteUpdate:    allowRemoteUpdate,
+		DefaultProvider:        settingsCfg.DefaultProvider,
+		DefaultModel:           settingsCfg.DefaultModel,
+		DefaultThinkingLevel:   settingsCfg.DefaultThinkingLevel,
+		SocketPath:             socketPath,
+		UpdateChannel:          updateChannel,
+		AllowRemoteUpdate:      allowRemoteUpdate,
+		MaxRollbackCheckpoints: maxRollbackCheckpoints,
 	}
 
 	if settingsCfg.Direct != nil {

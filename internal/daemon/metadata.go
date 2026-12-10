@@ -60,7 +60,10 @@ func mapDomainError(err error) error {
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, contracts.ErrUnsupported):
 		return status.Error(codes.Unimplemented, err.Error())
-	case errors.Is(err, contracts.ErrPreconditionFailed), errors.Is(err, contracts.ErrDirtyWorktree), errors.Is(err, contracts.ErrInstructionLoad):
+	case errors.Is(err, contracts.ErrPreconditionFailed),
+		errors.Is(err, contracts.ErrDirtyWorktree),
+		errors.Is(err, contracts.ErrWorkspaceExternalDrift),
+		errors.Is(err, contracts.ErrInstructionLoad):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, context.Canceled):
 		return status.Error(codes.Canceled, err.Error())

@@ -37,6 +37,8 @@ message HarnessCapabilities {
   bool supports_session_fork = 11;
   bool supports_queue_control = 12;
   bool supports_structured_ui_prompt = 13;
+  // Field 16 is reserved for zero-loss conversation rollback (design/0040).
+  bool supports_conversation_rollback = 16;
 }
 
 // HarnessInfo describes an available or probed harness driver on this Daemon node.

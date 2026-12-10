@@ -14,8 +14,8 @@ internal/daemon/
 ├── pool.go / pool_sessions.go    # DaemonCorePool：会话注册表、CreateSessionStream、ForkSession 与级联删除
 ├── pool_idle.go                  # 三层闲置治理（热体休眠、ACP 空桶回收、进程软上限 LRU 与冷 Actor 卸载）
 ├── pool_tags.go                  # 会话标签定义/绑定及 UpdateSessionMetadata（触发上下文净变更入队）
-├── actor.go / actor_commands.go / actor_events.go / actor_buffers.go / actor_watch.go / actor_slash.go
-│                                 # SessionActor：单会话单协程循环、1024 幂等环、2048 帧环、慢端断路与斜杠命令
+├── actor.go / actor_commands.go / actor_events.go / actor_buffers.go / actor_watch.go / actor_slash.go / actor_rollback.go
+│                                 # SessionActor：单会话单协程循环、1024 幂等环、2048 帧环、慢端断路、对称 /undo · /redo 斜杠命令与双轨三模原位回退（支持休眠态 FILES_ONLY 零唤醒）
 ├── actor_lifecycle.go            # singleflight 懒唤醒 EnsureHarness、休眠与拓扑变更重建屏障
 ├── actor_mode_switch.go          # 对话途中权限模式（含 YOLO）于安全边界掐断重启与续跑编排
 ├── actor_attachments.go          # 回合多模态附件校验（16 枚 / 单图 10 MiB / 总 20 MiB）、压缩包拦截与暂存

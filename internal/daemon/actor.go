@@ -42,6 +42,10 @@ type SessionActorConfig struct {
 	InitialExternalSubagents      []*corev1.ExternalSubagentSnapshot                                                                                                  // 休眠/冷启动恢复时从事件表水合的外部子代理快照
 	InitialAvailableCommands      []*corev1.SlashCommandInfo                                                                                                          // 休眠/冷启动恢复时从事件表水合的引擎动态斜杠命令快照
 	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)                                                                                   // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
+	RollbackFactory               contracts.RollbackCoordinatorFactory                                                                                                // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
+	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                                                                                                     // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
+	OnResolveMaxCheckpoints       func() int                                                                                                                          // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
+	OnPurgeQueued                 func()                                                                                                                              // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
 	DaemonEpoch                   string                                                                                                                      // 当前守护进程启动纪元标识
 	HeartbeatInterval             time.Duration                                                                                                               // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
 	SubscriberBufSize             int                                                                                                                         // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
@@ -79,6 +83,10 @@ type SessionActor struct {
 	onHibernateBarrier            func(sessionID string, done chan struct{}) (release func())
 	onWaitHibernateDone           func(ctx context.Context, sessionID string) error
 	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)
+	onResolveMaxCheckpoints       func() int
+	onPurgeQueued                 func()
+	workspaceCheckpointer         contracts.WorkspaceCheckpointer
+	rollback                      contracts.SessionRollbackCoordinator
 	firstUserPromptFired          bool // 标记当前 Actor 是否已触发首轮用户消息回调（仅由 Actor 主循环独占读写）
 	harness                       contracts.HarnessSession                                                                                           // 底层执行引擎会话驱动（由主循环写入，经 metaMu 同步供跨协程安全读取）
 	activeMCPToken                string                                                                                                             // 当前活跃底层 Harness 对应的当次 MCP Token（仅由 Actor 主循环独占读写）
@@ -136,6 +144,8 @@ type SessionActor struct {
 	attachCh              chan attachRequest               // 订阅附着请求通道
 	detachCh              chan detachRequest               // 订阅注销通知通道
 	forkCh                chan forkSessionRequest          // 串行执行原生会话分叉检查与切换的通道
+	rollbackCh            chan rollbackSessionRequest      // 串行执行零损原位对话回退的通道
+	redoCh                chan redoSessionRequest          // 串行执行零损原位重做的通道
 	attachHarnessCh       chan attachHarnessReq            // 懒唤醒完成后在主循环内原子挂载 HarnessSession 的通道
 	hibernateCh           chan hibernateReq                // 闲置巡检与 LRU 淘汰请求在主循环内检验安全不变式并休眠的通道
 	evictActorCh          chan evictActorReq               // 冷 Actor 卸载请求在主循环内原子置位 evicting 的通道
@@ -251,6 +261,10 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onHibernateBarrier:            cfg.OnHibernateBarrier,
 		onWaitHibernateDone:           cfg.OnWaitHibernateDone,
 		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
+		onResolveMaxCheckpoints:       cfg.OnResolveMaxCheckpoints,
+		onPurgeQueued:                 cfg.OnPurgeQueued,
+		workspaceCheckpointer:         cfg.WorkspaceCheckpointer,
+		rollback:                      newActorRollbackCoordinator(cfg, rec),
 		harness:                       cfg.Harness,
 		activeMCPToken:                cfg.InitialMCPToken,
 		session:                       rec,
@@ -278,6 +292,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		attachCh:                      make(chan attachRequest, 32),
 		detachCh:                      make(chan detachRequest, 32),
 		forkCh:                        make(chan forkSessionRequest, 4),
+		rollbackCh:                    make(chan rollbackSessionRequest, 4),
+		redoCh:                        make(chan redoSessionRequest, 4),
 		attachHarnessCh:               make(chan attachHarnessReq, 4),
 		hibernateCh:                   make(chan hibernateReq, 4),
 		evictActorCh:                  make(chan evictActorReq, 2),
@@ -297,6 +313,19 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		actor.cachedCommands.Store(&cloned)
 	}
 	actor.lastActivityUnixMs.Store(time.Now().UnixMilli())
+	if actor.rollback != nil {
+		rbCaps := actor.rollback.Capabilities()
+		if actor.capsMirror == nil {
+			actor.capsMirror = &corev1.HarnessCapabilities{}
+		} else {
+			actor.capsMirror = proto.Clone(actor.capsMirror).(*corev1.HarnessCapabilities)
+		}
+		if cfg.Harness != nil {
+			actor.capsMirror.SupportsConversationRollback = rbCaps.SupportsConversation
+		}
+		actor.capsMirror.SupportsCheckpointUndo = rbCaps.SupportsFiles
+		actor.session.HarnessCapabilities = proto.Clone(actor.capsMirror).(*corev1.HarnessCapabilities)
+	}
 
 	if cfg.Harness != nil && cfg.Harness.Events() != nil {
 		go actor.pumpHarnessEvents(actor.harnessGen, cfg.Harness.Events())
@@ -308,7 +337,13 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 func (a *SessionActor) setHarness(h contracts.HarnessSession) {
 	a.metaMu.Lock()
 	a.harness = h
+	if h != nil {
+		if caps := h.Capabilities(); caps != nil {
+			a.capsMirror = proto.Clone(caps).(*corev1.HarnessCapabilities)
+		}
+	}
 	a.metaMu.Unlock()
+	a.syncRollbackCoordinator(h)
 }
 
 func (a *SessionActor) currentHarness() contracts.HarnessSession {
@@ -695,6 +730,7 @@ func (a *SessionActor) SyncProjectState(projectID string, latest *contracts.Proj
 	a.latestSandboxPaths = append([]string(nil), paths...)
 	h := a.harness
 	a.metaMu.Unlock()
+	a.refreshRollbackWorkspaceBinding()
 
 	if h != nil {
 		if updater, ok := h.(interface{ UpdateSandboxAllowedPaths([]string) }); ok {
@@ -772,6 +808,7 @@ func (a *SessionActor) QueueTopologyUpdate(summary string, latest *contracts.Pro
 	}
 	h := a.harness
 	a.metaMu.Unlock()
+	a.refreshRollbackWorkspaceBinding()
 
 	// 同步刷新运行中外部 Harness（如 ACP）的文件读写沙盒放行路径集合，确保卸载立即撤销权限、新挂载立即可读。
 	if latest != nil && h != nil {
@@ -963,6 +1000,12 @@ func (a *SessionActor) loop() {
 		case req := <-a.forkCh:
 			res, err := a.handleForkSession(req.ctx, req.entryID)
 			req.respCh <- forkSessionResult{res: res, err: err}
+		case req := <-a.rollbackCh:
+			resp, err := a.handleRollbackSession(req.ctx, req.req)
+			req.respCh <- rollbackSessionResult{resp: resp, err: err}
+		case req := <-a.redoCh:
+			resp, err := a.handleRedoSession(req.ctx, req.req)
+			req.respCh <- redoSessionResult{resp: resp, err: err}
 		}
 	}
 }
@@ -993,18 +1036,31 @@ func (a *SessionActor) fanoutLiveFrame(frame *corev1.SessionServerFrame) {
 }
 
 func (a *SessionActor) capabilities() *corev1.HarnessCapabilities {
+	var base *corev1.HarnessCapabilities
 	if h := a.currentHarness(); h != nil {
 		if caps := h.Capabilities(); caps != nil {
-			return caps
+			base = proto.Clone(caps).(*corev1.HarnessCapabilities)
 		}
 	}
-	a.metaMu.RLock()
-	caps := a.capsMirror
-	a.metaMu.RUnlock()
-	if caps != nil {
-		return caps
+	if base == nil {
+		a.metaMu.RLock()
+		if a.capsMirror != nil {
+			base = proto.Clone(a.capsMirror).(*corev1.HarnessCapabilities)
+		}
+		a.metaMu.RUnlock()
 	}
-	return &corev1.HarnessCapabilities{}
+	if base == nil {
+		base = &corev1.HarnessCapabilities{}
+	}
+	if a.rollback != nil {
+		a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+		rbCaps := a.rollback.Capabilities()
+		if a.currentHarness() != nil {
+			base.SupportsConversationRollback = rbCaps.SupportsConversation
+		}
+		base.SupportsCheckpointUndo = rbCaps.SupportsFiles
+	}
+	return base
 }
 
 func (a *SessionActor) persistAndFanout(

@@ -374,7 +374,7 @@ func queryRecentMessagesWindow(
 
 	query := `
 SELECT message_id, session_id, turn_id, role, blocks_proto, seq, created_unix_ms
-FROM messages WHERE session_id = ?`
+FROM messages WHERE session_id = ? AND superseded_by_seq = 0`
 	args := []any{sessionID}
 	if beforeSeq > 0 {
 		query += ` AND seq < ?`
@@ -547,6 +547,18 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		if statusUpdate.UndoCount != nil {
 			setClauses = append(setClauses, "undo_count = ?")
 			args = append(args, int64(*statusUpdate.UndoCount))
+		}
+		if statusUpdate.RedoCount != nil {
+			setClauses = append(setClauses, "redo_count = ?")
+			args = append(args, int64(*statusUpdate.RedoCount))
+		}
+		if statusUpdate.RedoStackJSON != nil {
+			redoJSON := strings.TrimSpace(*statusUpdate.RedoStackJSON)
+			if redoJSON == "" {
+				redoJSON = "[]"
+			}
+			setClauses = append(setClauses, "redo_stack_json = ?")
+			args = append(args, redoJSON)
 		}
 		if statusUpdate.UsageDelta != nil {
 			setClauses = append(setClauses,

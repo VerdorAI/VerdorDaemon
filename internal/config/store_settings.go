@@ -108,6 +108,16 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		}
 		cfg.Update.Channel = ch
 	}
+	if patch.MaxRollbackCheckpoints != nil {
+		v := int(*patch.MaxRollbackCheckpoints)
+		if v > contracts.MaxRollbackCheckpointsLimit {
+			return nil, fmt.Errorf("%w: rollback.max_checkpoints must be between 0 and %d (got %d)", contracts.ErrConfigInvalid, contracts.MaxRollbackCheckpointsLimit, v)
+		}
+		if cfg.Rollback == nil {
+			cfg.Rollback = &contracts.RollbackConfig{}
+		}
+		cfg.Rollback.MaxCheckpoints = &v
+	}
 
 	if err := validateSettingsStruct(cfg); err != nil {
 		return nil, err
@@ -306,6 +316,9 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 		return err
 	}
 	if err := contracts.ValidateDaemonUpdateConfig(cfg.Update); err != nil {
+		return err
+	}
+	if err := contracts.ValidateRollbackConfig(cfg.Rollback); err != nil {
 		return err
 	}
 	return nil

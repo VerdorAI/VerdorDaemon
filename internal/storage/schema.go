@@ -318,6 +318,90 @@ CREATE INDEX IF NOT EXISTS idx_events_session_type_seq
 			return nil
 		},
 	},
+	{
+		version: 9,
+		name:    "conversation_rollback_and_external_purges",
+		sql: `
+CREATE TABLE IF NOT EXISTS session_turn_checkpoints (
+	session_id              TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	turn_id                 TEXT NOT NULL,
+	turn_seq                INTEGER NOT NULL,
+	external_entry_id       TEXT NOT NULL DEFAULT '',
+	pre_turn_external_id    TEXT NOT NULL DEFAULT '',
+	pre_turn_external_path  TEXT NOT NULL DEFAULT '',
+	workspace_snapshot_json TEXT NOT NULL DEFAULT '{}',
+	status                  TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'purged')),
+	created_unix_ms         INTEGER NOT NULL,
+	PRIMARY KEY (session_id, turn_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_session_seq
+	ON session_turn_checkpoints(session_id, status, turn_seq ASC);
+
+CREATE TABLE IF NOT EXISTS pending_external_purges (
+	purge_id              TEXT PRIMARY KEY,
+	origin_session_id     TEXT NOT NULL,
+	harness_kind          INTEGER NOT NULL,
+	external_session_id   TEXT NOT NULL DEFAULT '',
+	external_session_path TEXT NOT NULL DEFAULT '',
+	launch_profile_json   TEXT NOT NULL DEFAULT '{}',
+	attempt_count         INTEGER NOT NULL DEFAULT 0,
+	next_retry_unix_ms    INTEGER NOT NULL DEFAULT 0,
+	last_error            TEXT NOT NULL DEFAULT '',
+	created_unix_ms       INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_external_purges_retry
+	ON pending_external_purges(next_retry_unix_ms ASC);
+`,
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			if err := ensureTableColumn(ctx, tx, "sessions", "redo_count", `ALTER TABLE sessions ADD COLUMN redo_count INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "sessions", "redo_stack_json", `ALTER TABLE sessions ADD COLUMN redo_stack_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "messages", "superseded_by_seq", `ALTER TABLE messages ADD COLUMN superseded_by_seq INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_messages_session_active_seq
+	ON messages(session_id, superseded_by_seq, seq ASC);`); err != nil {
+				return fmt.Errorf("create idx_messages_session_active_seq: %w", err)
+			}
+			return nil
+		},
+	},
+	{
+		version: 10,
+		name:    "workspace_checkpoint_context_delta_category",
+		sql: `
+CREATE TABLE IF NOT EXISTS session_context_deltas_v10 (
+	delta_id         TEXT PRIMARY KEY,
+	session_id       TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	category         TEXT NOT NULL CHECK (category IN ('tag', 'project', 'file', 'skill', 'workspace')),
+	op               TEXT NOT NULL CHECK (op IN ('add', 'remove')),
+	target_key       TEXT NOT NULL,
+	display_label    TEXT NOT NULL,
+	created_unix_ms  INTEGER NOT NULL,
+	consumed_turn_id TEXT
+);
+
+INSERT INTO session_context_deltas_v10 (
+	delta_id, session_id, category, op, target_key, display_label, created_unix_ms, consumed_turn_id
+)
+SELECT
+	delta_id, session_id, category, op, target_key, display_label, created_unix_ms, consumed_turn_id
+FROM session_context_deltas;
+
+DROP TABLE session_context_deltas;
+ALTER TABLE session_context_deltas_v10 RENAME TO session_context_deltas;
+
+CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
+	ON session_context_deltas(session_id, created_unix_ms)
+	WHERE consumed_turn_id IS NULL;
+`,
+	},
 }
 
 // ==============================

@@ -61,22 +61,27 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 		userRenamedInt = 1
 	}
 
+	redoStackJSON := strings.TrimSpace(rec.RedoStackJSON)
+	if redoStackJSON == "" {
+		redoStackJSON = "[]"
+	}
+
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO sessions (
 	session_id, project_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, harness_capabilities_json, config_options_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
-	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
+	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count, redo_count, redo_stack_json,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
 	last_read_seq, pinned, user_renamed,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), strings.TrimSpace(rec.ForkedFromSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
 		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
 		int32(rec.HarnessKind), capsJSON, configOptsJSON, rec.ExternalSessionID,
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
-		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount),
+		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount), int64(rec.RedoCount), redoStackJSON,
 		int64(rec.Usage.InputTokens), int64(rec.Usage.OutputTokens), int64(rec.Usage.CacheReadTokens), int64(rec.Usage.CacheWriteTokens), int64(rec.Usage.ThoughtTokens), rec.Usage.CostUSD,
 		int64(rec.LastReadSeq), pinnedInt, userRenamedInt,
 		created, updated,
@@ -533,7 +538,7 @@ const selectSessionColumns = `SELECT
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, harness_capabilities_json, config_options_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
-	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count,
+	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count, redo_count, redo_stack_json,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
 	last_read_seq, pinned, user_renamed,
 	created_unix_ms, updated_unix_ms`
@@ -551,8 +556,9 @@ type capabilitiesJSON struct {
 	SupportsSkillIsolation     bool `json:"supports_skill_isolation"`      // 支持隔离外部引擎自带全局 Skill
 	SupportsMcpOverride        bool `json:"supports_mcp_override"`         // 支持通过 ACP McpServers 接管 MCP
 	SupportsSessionFork        bool `json:"supports_session_fork"`         // 支持从历史消息节点分叉新会话
-	SupportsQueueControl       bool `json:"supports_queue_control"`        // 支持运行时待发队列清空与同步
-	SupportsStructuredUIPrompt bool `json:"supports_structured_ui_prompt"` // 支持非二元结构化交互提示
+	SupportsQueueControl         bool `json:"supports_queue_control"`         // 支持运行时待发队列清空与同步
+	SupportsStructuredUIPrompt   bool `json:"supports_structured_ui_prompt"`  // 支持非二元结构化交互提示
+	SupportsConversationRollback bool `json:"supports_conversation_rollback"` // 支持零上下文丢失原位对话回退（design/0040）
 }
 
 func querySessionRow(ctx context.Context, q queryRower, sessionID string) (*contracts.SessionRecord, error) {
@@ -579,6 +585,8 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		latestSeq       int64
 		turnStatus      int32
 		undoCount       int64
+		redoCount       int64
+		redoStackJSON   string
 		usageIn         int64
 		usageOut        int64
 		usageCacheRead  int64
@@ -593,7 +601,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		&rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
 		&harnessKind, &capsJSON, &configOptsJSON, &rec.ExternalSessionID,
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
-		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount,
+		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount, &redoCount, &redoStackJSON,
 		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &usageThought, &rec.Usage.CostUSD,
 		&lastReadSeq, &pinnedInt, &userRenamedInt,
 		&rec.CreatedUnixMs, &rec.UpdatedUnixMs,
@@ -608,6 +616,10 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	rec.LatestSeq = uint64(latestSeq)
 	rec.TurnStatus = corev1.TurnStatus(turnStatus)
 	rec.UndoCount = uint32(undoCount)
+	if redoCount > 0 {
+		rec.RedoCount = uint32(redoCount)
+	}
+	rec.RedoStackJSON = redoStackJSON
 	rec.Usage.InputTokens = uint64(usageIn)
 	rec.Usage.OutputTokens = uint64(usageOut)
 	rec.Usage.CacheReadTokens = uint64(usageCacheRead)
@@ -649,8 +661,9 @@ func marshalCapabilities(caps *corev1.HarnessCapabilities) (string, error) {
 		SupportsSkillIsolation:     caps.GetSupportsSkillIsolation(),
 		SupportsMcpOverride:        caps.GetSupportsMcpOverride(),
 		SupportsSessionFork:        caps.GetSupportsSessionFork(),
-		SupportsQueueControl:       caps.GetSupportsQueueControl(),
-		SupportsStructuredUIPrompt: caps.GetSupportsStructuredUiPrompt(),
+		SupportsQueueControl:         caps.GetSupportsQueueControl(),
+		SupportsStructuredUIPrompt:   caps.GetSupportsStructuredUiPrompt(),
+		SupportsConversationRollback: caps.GetSupportsConversationRollback(),
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal harness capabilities: %w", err)
@@ -679,8 +692,9 @@ func unmarshalCapabilities(raw string) (*corev1.HarnessCapabilities, error) {
 		SupportsSkillIsolation:     c.SupportsSkillIsolation,
 		SupportsMcpOverride:        c.SupportsMcpOverride,
 		SupportsSessionFork:        c.SupportsSessionFork,
-		SupportsQueueControl:       c.SupportsQueueControl,
-		SupportsStructuredUiPrompt: c.SupportsStructuredUIPrompt,
+		SupportsQueueControl:         c.SupportsQueueControl,
+		SupportsStructuredUiPrompt:   c.SupportsStructuredUIPrompt,
+		SupportsConversationRollback: c.SupportsConversationRollback,
 	}, nil
 }
 

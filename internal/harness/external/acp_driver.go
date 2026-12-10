@@ -129,6 +129,7 @@ var (
 	_ harness.Driver                  = (*ACPDriver)(nil)
 	_ harness.PoolInvalidatableDriver = (*ACPDriver)(nil)
 	_ harness.PoolStatsDriver         = (*ACPDriver)(nil)
+	_ contracts.HarnessStoragePurger  = (*ACPDriver)(nil)
 )
 
 type acpDriverLaunchPlan struct {

@@ -17,6 +17,7 @@ var (
 	ErrDaemonLocked              = errors.New("another daemon instance holds the host lock")  // 另一个守护进程实例当前持有宿主机互斥锁。
 	ErrModeSwitchRequiresRestart = errors.New("permission mode switch requires harness restart") // 底层执行引擎不支持对话途中热切该权限模式，需经安全边界重启同会话生效。
 	ErrCapabilityDisabled        = errors.New("platform built-in AI capability is disabled")     // 平台内置高阶能力未开启、目标子能力关闭或尚无可用模型凭据。
+	ErrWorkspaceExternalDrift    = errors.New("workspace has uncommitted external edits after last turn") // 对话结束后存在外部手动修改的工作区文件，需显式 force 确认后再还原检查点。
 )
 
 // 标准 gRPC 入站元数据键名，遵循设计规范中的客户端鉴权与身份透传约定。

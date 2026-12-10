@@ -255,7 +255,7 @@ func (h *WorkspaceServiceHandler) ListCommands(ctx context.Context, req *corev1.
 	cmds := make([]*corev1.SlashCommandInfo, 0, len(builtinSlashCommands))
 	for _, spec := range builtinSlashCommands {
 		if caps != nil {
-			if spec.requiresCheckpt && !caps.GetSupportsCheckpointUndo() {
+			if spec.requiresCheckpt && !caps.GetSupportsCheckpointUndo() && !caps.GetSupportsConversationRollback() {
 				continue
 			}
 			if spec.requiresCatalog && !caps.GetUsesCoreModelCatalog() {

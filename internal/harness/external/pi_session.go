@@ -82,6 +82,7 @@ type piSession struct {
 	bridgeError             string                       // 桥接扩展启动期报告的错误摘要
 	bridgeReadyOnce         sync.Once                    // 确保 bridgeReadyCh 仅关闭一次
 	bridgeReadyCh           chan struct{}                // 等待 verdor-bridge-ready 握手的通知通道
+	rewindWaiter            chan piBridgeRewindResult    // 等待 /verdor-rewind 扩展回执的单飞通道（受 stateMu 保护）
 	isoMode                 string                       // 会话生效的隔离模式（verdor_managed / passthrough）
 	supportsSkillIsolation  bool                         // 本次会话是否启用了项目/托管 Skill 隔离
 	hasFallbackMCP          bool                         // 是否生成了降级态 mcp.json 配置

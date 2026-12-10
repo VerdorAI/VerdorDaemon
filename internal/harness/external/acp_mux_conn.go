@@ -52,6 +52,7 @@ type acpMuxConnection struct {
 	initResp               acp.InitializeResponse     // Initialize 握手返回的代理能力快照
 	supportsClose          bool                       // 代理是否声明支持 session/close
 	supportsDelete         bool                       // 代理是否声明支持 session/delete
+	supportsFork           bool                       // 代理是否声明支持 session/fork（用于零损预分叉回退）
 	supportsOptions        bool                       // 代理是否声明支持不稳定接口 session/options 探测默认配置项
 	supportsAdditionalDirs bool                       // 代理是否声明支持会话级 AdditionalDirectories
 	supportsResume         bool                       // 代理是否声明支持 session/resume
@@ -310,6 +311,7 @@ func newACPMuxConnection(
 	mc.initResp = initResp
 	mc.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
 	mc.supportsDelete = initResp.AgentCapabilities.SessionCapabilities.Delete != nil
+	mc.supportsFork = initResp.AgentCapabilities.SessionCapabilities.Fork != nil
 	mc.supportsOptions = initResp.AgentCapabilities.SessionCapabilities.Options != nil
 	mc.supportsAdditionalDirs = initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil
 	mc.supportsResume = initResp.AgentCapabilities.SessionCapabilities.Resume != nil
@@ -693,6 +695,7 @@ func (c *acpMuxConnection) openSession(
 	caps := defaultACPCapabilities(canResume)
 	caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
 	caps.SupportsMcpOverride = true
+	caps.SupportsConversationRollback = c.supportsFork && canResume
 
 	// 共享连接池绝不注入 stdio MCP shim（forbidStdio = true），杜绝关闭会话后遗留子进程。
 	mcpServers := buildACPMcpServersWithMode(cfg.MCPBridge, c.initResp.AgentCapabilities.McpCapabilities, forceHTTPMCP, true)
@@ -713,8 +716,15 @@ func (c *acpMuxConnection) openSession(
 		caps:                   caps,
 		supportsClose:          c.supportsClose,
 		supportsDelete:         c.supportsDelete,
+		supportsFork:           c.supportsFork,
+		supportsResume:         c.supportsResume,
+		supportsLoad:           c.supportsLoad,
 		supportsAdditionalDirs: c.supportsAdditionalDirs,
 		enableElicitation:      c.enableElicitation,
+		purgeProfileJSON:       strings.TrimSpace(cfg.PurgeProfileJSON),
+		mcpServers:             mcpServers,
+		addDirs:                addDirs,
+		sysPrompt:              sysPrompt,
 		initialAddDirsFP:       initialAddDirsFP,
 		autoApprovePermissions: cfg.AutoApprovePermissions,
 		restartOnModeSwitch:    cfg.RestartOnModeSwitch,

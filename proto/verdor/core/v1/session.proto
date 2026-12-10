@@ -29,6 +29,10 @@ service SessionService {
   rpc DeleteTagDefinition(DeleteTagDefinitionRequest) returns (DeleteTagDefinitionResponse);
   rpc ListSessionForkPoints(ListSessionForkPointsRequest) returns (ListSessionForkPointsResponse);
   rpc ForkSession(ForkSessionRequest) returns (ForkSessionResponse);
+  rpc RollbackSession(RollbackSessionRequest) returns (RollbackSessionResponse);
+  rpc RedoSession(RedoSessionRequest) returns (RedoSessionResponse);
+  rpc ListTurnCheckpoints(ListTurnCheckpointsRequest) returns (ListTurnCheckpointsResponse);
+  rpc GetTurnCheckpointDiff(GetTurnCheckpointDiffRequest) returns (GetTurnCheckpointDiffResponse);
 }
 
 enum MessageRole {
@@ -162,6 +166,7 @@ message SessionSummary {
   uint32 pending_context_delta_count = 29;
   bool pinned = 30;
   string forked_from_session_id = 31;
+  uint32 redo_count = 32;
 }
 
 message CreateSessionRequest {
@@ -311,6 +316,8 @@ message SessionServerFrame {
     SubagentMessageEvent subagent_message = 31;
     CompactionUpdatedEvent compaction_updated = 32;
     AvailableCommandsUpdatedEvent available_commands_updated = 33;
+    SessionRolledBackEvent session_rolled_back = 34;
+    SessionRedoneEvent session_redone = 35;
   }
 }
 
@@ -667,4 +674,116 @@ message ForkSessionRequest {
 message ForkSessionResponse {
   SessionSummary session = 1;
   string forked_prompt_text = 2;
+}
+
+enum RollbackMode {
+  ROLLBACK_MODE_UNSPECIFIED = 0;
+  ROLLBACK_MODE_CONVERSATION_ONLY = 1;
+  ROLLBACK_MODE_CONVERSATION_AND_FILES = 2;
+  ROLLBACK_MODE_FILES_ONLY = 3;
+}
+
+message RollbackSessionRequest {
+  string session_id = 1;
+  string target_turn_id = 2;
+  uint32 steps = 3;
+  RollbackMode mode = 4;
+  bool force = 5;
+}
+
+message RollbackSessionResponse {
+  SessionSummary session = 1;
+  uint64 seq = 2;
+  uint32 rolled_back_turns = 3;
+  string restored_prompt = 4;
+  repeated string restored_mentions = 5;
+  repeated AttachmentContentBlock restored_attachments = 6;
+  uint32 restored_files_count = 7;
+  repeated string skipped_large_files = 8;
+}
+
+message RedoSessionRequest {
+  string session_id = 1;
+  uint32 steps = 2;
+}
+
+message RedoSessionResponse {
+  SessionSummary session = 1;
+  uint64 seq = 2;
+  uint32 redone_turns = 3;
+  uint32 restored_files_count = 4;
+  RollbackMode redone_mode = 5;
+}
+
+message SessionRolledBackEvent {
+  RollbackMode mode = 1;
+  string target_turn_id = 2;
+  repeated string rolled_back_turn_ids = 3;
+  uint32 undo_count = 4;
+  uint32 redo_count = 5;
+  string restored_prompt = 6;
+  repeated string restored_mentions = 7;
+  repeated AttachmentContentBlock restored_attachments = 8;
+  uint32 restored_files_count = 9;
+  repeated string skipped_large_files = 10;
+}
+
+message SessionRedoneEvent {
+  repeated StoredMessage restored_messages = 1;
+  uint32 undo_count = 2;
+  uint32 redo_count = 3;
+  RollbackMode mode = 4;
+  uint32 restored_files_count = 5;
+}
+
+message CheckpointFileChange {
+  string mount_key = 1;
+  string mount_alias = 2;
+  string path = 3;
+  string old_path = 4;
+  string status = 5;
+  uint32 additions = 6;
+  uint32 deletions = 7;
+  bool is_binary = 8;
+}
+
+message TurnCheckpointSummary {
+  string turn_id = 1;
+  uint64 turn_seq = 2;
+  int64 created_unix_ms = 3;
+  bool can_rollback_conversation = 4;
+  bool can_rollback_files = 5;
+  uint32 cumulative_files_changed = 6;
+  uint32 cumulative_additions = 7;
+  uint32 cumulative_deletions = 8;
+  repeated CheckpointFileChange files = 9;
+  repeated string skipped_large_files = 10;
+}
+
+message ListTurnCheckpointsRequest {
+  string session_id = 1;
+  bool include_file_list = 2;
+}
+
+message ListTurnCheckpointsResponse {
+  repeated TurnCheckpointSummary checkpoints = 1;
+  bool has_external_uncommitted_drift = 2;
+  repeated string external_drift_files = 3;
+}
+
+message GetTurnCheckpointDiffRequest {
+  string session_id = 1;
+  string turn_id = 2;
+  string mount_key = 3;
+  string relative_path = 4;
+  uint32 context_lines = 5;
+  uint32 max_bytes = 6;
+}
+
+message GetTurnCheckpointDiffResponse {
+  string unified_diff = 1;
+  bool truncated = 2;
+  bool is_binary = 3;
+  string old_content = 4;
+  string new_content = 5;
 }

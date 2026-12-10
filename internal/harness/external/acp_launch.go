@@ -51,6 +51,7 @@ type ACPLaunchConfig struct {
 	AutoApprovePermissions bool                     // 是否以 YOLO 全自动免审批策略启动（命中 ACP RequestPermission 时即时自动放行）
 	RestartOnModeSwitch    bool                     // 切入/切出 YOLO 或受限权限模式时是否要求通过安全边界重启同会话生效
 	EnableElicitation      bool                     // 是否在 ACP initialize 握手时向代理声明 Elicitation 结构化征询能力（默认 false）
+	PurgeProfileJSON       string                   // 可选脱敏隔离环境描述 JSON（如 binary_path/gemini_dir），供异步发件箱安全销毁外部快照
 	ClientName             string                   // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
 	ClientVersion          string                   // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
 }
@@ -180,13 +181,19 @@ func OpenACPSession(
 	}
 
 	canResume := initResp.AgentCapabilities.LoadSession || initResp.AgentCapabilities.SessionCapabilities.Resume != nil
+	supportsFork := initResp.AgentCapabilities.SessionCapabilities.Fork != nil
 	sess.caps = defaultACPCapabilities(canResume)
 	sess.caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
 	sess.caps.SupportsMcpOverride = true
+	sess.caps.SupportsConversationRollback = supportsFork && canResume
 	sess.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
 	sess.supportsDelete = initResp.AgentCapabilities.SessionCapabilities.Delete != nil
+	sess.supportsFork = supportsFork
+	sess.supportsResume = initResp.AgentCapabilities.SessionCapabilities.Resume != nil
+	sess.supportsLoad = initResp.AgentCapabilities.LoadSession
 	sess.supportsAdditionalDirs = initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil
 	sess.enableElicitation = cfg.EnableElicitation
+	sess.purgeProfileJSON = strings.TrimSpace(cfg.PurgeProfileJSON)
 
 	mcpServers := buildACPMcpServers(cfg.MCPBridge, initResp.AgentCapabilities.McpCapabilities)
 	addDirs := prepareACPAdditionalDirs(cfg.AdditionalDirs, sess.supportsAdditionalDirs)
@@ -195,6 +202,9 @@ func OpenACPSession(
 	}
 
 	sysPrompt, fallbackSysPrompt := prepareACPSystemPrompt(cfg.SystemPrompt, initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil)
+	sess.mcpServers = mcpServers
+	sess.addDirs = addDirs
+	sess.sysPrompt = sysPrompt
 	sess.pendingSystemPrompt = fallbackSysPrompt
 
 	var (

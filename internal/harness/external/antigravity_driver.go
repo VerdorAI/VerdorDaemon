@@ -167,6 +167,7 @@ var (
 	_ harness.Driver                  = (*AntigravityDriver)(nil)
 	_ harness.PoolInvalidatableDriver = (*AntigravityDriver)(nil)
 	_ harness.PoolStatsDriver         = (*AntigravityDriver)(nil)
+	_ contracts.HarnessStoragePurger  = (*AntigravityDriver)(nil)
 )
 
 func (d *AntigravityDriver) muxPool() *acpMuxPool {
@@ -304,6 +305,7 @@ func prepareAntigravityACPLaunchPlan(
 		AutoApprovePermissions: skipPermissions,
 		RestartOnModeSwitch:    true,
 		EnableElicitation:      poolCfg.EnableACPElicitation,
+		PurgeProfileJSON:       buildAntigravityPurgeProfileJSON(binPath, isoProfile),
 	}
 
 	pooledCfg := baseLaunchCfg
@@ -484,8 +486,9 @@ func antigravityCapabilities(protoName string) *corev1.HarnessCapabilities {
 		SupportsSessionResume:   true,
 		SupportsStreaming:       true,
 		SupportsToolApproval:    true,
-		SupportsSkillIsolation:  false,
-		SupportsMcpOverride:     true,
+		SupportsSkillIsolation:       false,
+		SupportsMcpOverride:          true,
+		SupportsConversationRollback: true,
 	}
 }
 

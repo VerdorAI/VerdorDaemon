@@ -556,6 +556,12 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
 		InitialMCPToken:               initialMCPToken,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
+		RollbackFactory:               p.rollbackFactory,
+		WorkspaceCheckpointer:         p.workspaceCheckpointer,
+		OnResolveMaxCheckpoints: func() int {
+			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.SessionID)
+		},
+		OnPurgeQueued:                 p.notifyPurgeWorker,
 		DaemonEpoch:                   p.daemonEpoch,
 		HeartbeatInterval:             p.heartbeatInterval,
 		SubscriberBufSize:             p.subscriberBufSize,
@@ -962,11 +968,13 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 	p.mu.Unlock()
 
 	var projectID, projectionDir, parentID, title string
+	var activeRollbackStrat contracts.RollbackStrategy
 	if actor != nil {
 		projectID = actor.ProjectID()
 		projectionDir = actor.currentProjectionDir()
 		parentID = actor.ParentSessionID()
 		title = actor.Title()
+		activeRollbackStrat = actor.ActiveRollbackStrategy()
 		// 仅当底层连接仍存活时先以 3s 短超时尽力清理上游远端会话，再 Close 释放本地连接；休眠态绝不反向唤醒进程。
 		if actor.HasLiveHarness() {
 			delCtx, delCancel := context.WithTimeout(ctx, 3*time.Second)
@@ -1012,8 +1020,17 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		worktreeRemoved = true
 	}
 
-	// 4. 删除持久化存储中的会话记录。
+	// 4. 在级联删除会话记录前，连根收集全部未销毁的回退检查点与持久化 redoStack 外部快照并入队发件箱，
+	// 覆盖活跃、休眠与冷态会话，杜绝外部 .db / .jsonl 快照孤儿泄漏（design/0040 & design/0042）。
 	if p.store != nil {
+		if rec != nil && p.rollbackFactory != nil {
+			p.rollbackFactory.PruneWorkspaceCheckpoints(ctx, p.store, rec, p.workspaceCheckpointer)
+			if purges, pErr := p.rollbackFactory.CollectAllPurges(ctx, p.store, rec, activeRollbackStrat); pErr == nil && len(purges) > 0 {
+				if eqErr := p.store.EnqueueExternalPurges(ctx, purges); eqErr == nil {
+					p.notifyPurgeWorker()
+				}
+			}
+		}
 		if err := p.store.DeleteSession(ctx, sessionID); err != nil {
 			return killedTasks, worktreeRemoved, mapDomainError(err)
 		}
@@ -1106,7 +1123,8 @@ func (p *DaemonCorePool) SendSessionCommand(ctx context.Context, req *corev1.Sen
 			}
 			continue
 		}
-		if needsWake && errors.Is(err, errHarnessDormant) {
+		if errors.Is(err, errHarnessDormant) {
+			needsWake = true
 			continue
 		}
 		return resp, err
@@ -1207,6 +1225,119 @@ func (p *DaemonCorePool) ListSessionForkPoints(ctx context.Context, req *corev1.
 			return nil, mapDomainError(err)
 		}
 		return &corev1.ListSessionForkPointsResponse{Points: points}, nil
+	}
+	return nil, status.Error(codes.Unavailable, "session actor busy; please retry")
+}
+
+// RollbackSession 在目标会话上执行双轨三模原位回退（仅对话 / 仅文件 / 对话与文件）。
+// 当模式为 `ROLLBACK_MODE_FILES_ONLY` 时以休眠态（零外部进程唤醒）直通恢复工作区文件；
+// 涉及对话回退时自动按标准单飞懒唤醒路径恢复后再串行执行。
+func (p *DaemonCorePool) RollbackSession(ctx context.Context, req *corev1.RollbackSessionRequest) (*corev1.RollbackSessionResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	sessionID := strings.TrimSpace(req.GetSessionId())
+	restoreMode := restoreWithWake
+	if req.GetMode() == corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY {
+		restoreMode = restoreDormant
+	}
+
+	for attempt := 0; attempt < 5; attempt++ {
+		actor, err := p.getOrRestoreActorWithMode(ctx, sessionID, restoreMode)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := actor.RollbackSession(ctx, req)
+		if errors.Is(err, errActorEvicting) {
+			if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
+		if errors.Is(err, errHarnessDormant) {
+			restoreMode = restoreWithWake
+			continue
+		}
+		return resp, err
+	}
+	return nil, status.Error(codes.Unavailable, "session actor busy; please retry")
+}
+
+// RedoSession 在目标会话上执行对称原位重做，恢复最近一次回退的对话轮次和/或工作区文件。
+// 先以休眠态加载 Actor：若待重做栈帧仅涉及文件还原，则全程零外部子进程唤醒直接完成。
+func (p *DaemonCorePool) RedoSession(ctx context.Context, req *corev1.RedoSessionRequest) (*corev1.RedoSessionResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	sessionID := strings.TrimSpace(req.GetSessionId())
+	restoreMode := restoreDormant
+
+	for attempt := 0; attempt < 5; attempt++ {
+		actor, err := p.getOrRestoreActorWithMode(ctx, sessionID, restoreMode)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := actor.RedoSession(ctx, req)
+		if errors.Is(err, errActorEvicting) {
+			if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
+		if errors.Is(err, errHarnessDormant) {
+			restoreMode = restoreWithWake
+			continue
+		}
+		return resp, err
+	}
+	return nil, status.Error(codes.Unavailable, "session actor busy; please retry")
+}
+
+// ListTurnCheckpoints 查询目标会话当前时间轴的检查点列表与文件变更统计（休眠态零外部进程唤醒）。
+func (p *DaemonCorePool) ListTurnCheckpoints(ctx context.Context, req *corev1.ListTurnCheckpointsRequest) (*corev1.ListTurnCheckpointsResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	sessionID := strings.TrimSpace(req.GetSessionId())
+	for attempt := 0; attempt < 5; attempt++ {
+		actor, err := p.getOrRestoreActorWithMode(ctx, sessionID, restoreDormant)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := actor.ListTurnCheckpoints(ctx, req.GetIncludeFileList())
+		if errors.Is(err, errActorEvicting) {
+			if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
+		return resp, err
+	}
+	return nil, status.Error(codes.Unavailable, "session actor busy; please retry")
+}
+
+// GetTurnCheckpointDiff 查询目标会话指定检查点相对当前实时工作区的 Unified Diff（休眠态零外部进程唤醒）。
+func (p *DaemonCorePool) GetTurnCheckpointDiff(ctx context.Context, req *corev1.GetTurnCheckpointDiffRequest) (*corev1.GetTurnCheckpointDiffResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	if strings.TrimSpace(req.GetTurnId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "turn_id is required")
+	}
+	sessionID := strings.TrimSpace(req.GetSessionId())
+	for attempt := 0; attempt < 5; attempt++ {
+		actor, err := p.getOrRestoreActorWithMode(ctx, sessionID, restoreDormant)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := actor.GetTurnCheckpointDiff(ctx, req)
+		if errors.Is(err, errActorEvicting) {
+			if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
+		return resp, err
 	}
 	return nil, status.Error(codes.Unavailable, "session actor busy; please retry")
 }
@@ -2073,6 +2204,13 @@ func (p *DaemonCorePool) buildSessionSummary(
 		return nil
 	}
 	summary := rec.ToSummary()
+	if p.workspaceCheckpointer != nil {
+		if summary.HarnessCapabilities == nil {
+			summary.HarnessCapabilities = &corev1.HarnessCapabilities{}
+		}
+		maxCP := p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.SessionID)
+		summary.HarnessCapabilities.SupportsCheckpointUndo = maxCP > 0 && p.workspaceCheckpointer.SupportsWorkspace(ctx, buildActorWorkspaceScope(*rec))
+	}
 	if rec.ProjectID == "" {
 		return summary
 	}

@@ -244,6 +244,22 @@ func (s *piSession) handleBridgeStatusUpdate(statusKey, statusText string) {
 				ConfigOptions: opts,
 			})
 		}
+
+	case "verdor-rewind-result":
+		var res piBridgeRewindResult
+		if err := json.Unmarshal([]byte(statusText), &res); err != nil {
+			res = piBridgeRewindResult{OK: false, Error: "invalid rewind status payload"}
+		}
+		s.stateMu.Lock()
+		waiter := s.rewindWaiter
+		s.rewindWaiter = nil
+		s.stateMu.Unlock()
+		if waiter != nil {
+			select {
+			case waiter <- res:
+			default:
+			}
+		}
 	}
 }
 

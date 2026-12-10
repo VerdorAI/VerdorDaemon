@@ -160,3 +160,35 @@ func (s *SessionServer) ForkSession(ctx context.Context, req *corev1.ForkSession
 	}
 	return s.pool.ForkSession(ctx, req)
 }
+
+// RollbackSession 执行零上下文丢失原位对话回退，委托给 [DaemonCorePool.RollbackSession]。
+func (s *SessionServer) RollbackSession(ctx context.Context, req *corev1.RollbackSessionRequest) (*corev1.RollbackSessionResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.RollbackSession(ctx, req)
+}
+
+// RedoSession 恢复最近一次对话回退（原位重做），委托给 [DaemonCorePool.RedoSession]。
+func (s *SessionServer) RedoSession(ctx context.Context, req *corev1.RedoSessionRequest) (*corev1.RedoSessionResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.RedoSession(ctx, req)
+}
+
+// ListTurnCheckpoints 查询目标会话的回合检查点列表、累计变更统计与外部手改漂移，委托给 [DaemonCorePool.ListTurnCheckpoints]。
+func (s *SessionServer) ListTurnCheckpoints(ctx context.Context, req *corev1.ListTurnCheckpointsRequest) (*corev1.ListTurnCheckpointsResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.ListTurnCheckpoints(ctx, req)
+}
+
+// GetTurnCheckpointDiff 查询指定回合检查点相对当前实时工作区的 Unified Diff，委托给 [DaemonCorePool.GetTurnCheckpointDiff]。
+func (s *SessionServer) GetTurnCheckpointDiff(ctx context.Context, req *corev1.GetTurnCheckpointDiffRequest) (*corev1.GetTurnCheckpointDiffResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.GetTurnCheckpointDiff(ctx, req)
+}

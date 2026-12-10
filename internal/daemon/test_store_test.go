@@ -1174,3 +1174,52 @@ func (s *memStore) CountPendingContextDeltas(_ context.Context, sessionID string
 	}
 	return count, nil
 }
+
+func (s *memStore) SaveTurnCheckpoint(_ context.Context, _ contracts.TurnRollbackAnchor) error {
+	return nil
+}
+
+func (s *memStore) ListTurnCheckpoints(_ context.Context, _, _ string) ([]contracts.TurnRollbackAnchor, error) {
+	return nil, nil
+}
+
+func (s *memStore) ListAllActiveMessages(_ context.Context, sessionID string) ([]*contracts.StoredMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	msgs := s.messages[sessionID]
+	out := make([]*contracts.StoredMessage, len(msgs))
+	copy(out, msgs)
+	return out, nil
+}
+
+func (s *memStore) ListSupersededMessages(_ context.Context, _ string, _ uint64) ([]*contracts.StoredMessage, error) {
+	return nil, nil
+}
+
+func (s *memStore) CommitRollbackTx(_ context.Context, _ contracts.CommitRollbackParams) (uint64, error) {
+	return 0, contracts.ErrUnsupported
+}
+
+func (s *memStore) CommitRedoTx(_ context.Context, _ contracts.CommitRedoParams) (uint64, error) {
+	return 0, contracts.ErrUnsupported
+}
+
+func (s *memStore) MarkTurnCheckpointsPurgedTx(_ context.Context, _ string, _ []string, _ bool, _ []contracts.PendingExternalPurge) error {
+	return nil
+}
+
+func (s *memStore) EnqueueExternalPurges(_ context.Context, _ []contracts.PendingExternalPurge) error {
+	return nil
+}
+
+func (s *memStore) ListDueExternalPurges(_ context.Context, _ int64, _ int) ([]contracts.PendingExternalPurge, error) {
+	return nil, nil
+}
+
+func (s *memStore) CompleteExternalPurge(_ context.Context, _ string) error {
+	return nil
+}
+
+func (s *memStore) RescheduleExternalPurge(_ context.Context, _ string, _ int, _ int64, _ string) error {
+	return nil
+}

@@ -54,7 +54,15 @@ var (
 	_ harness.WarmupStrategy          = (*driverStrategyAdapter)(nil)
 	_ harness.PoolInvalidatableDriver = (*driverStrategyAdapter)(nil)
 	_ harness.PoolStatsDriver         = (*driverStrategyAdapter)(nil)
+	_ contracts.HarnessStoragePurger  = (*driverStrategyAdapter)(nil)
 )
+
+func (a *driverStrategyAdapter) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
+	if purger, ok := a.drv.(contracts.HarnessStoragePurger); ok {
+		return purger.PurgeExternalSession(ctx, target)
+	}
+	return nil
+}
 
 func (a *driverStrategyAdapter) Name() string {
 	return a.name

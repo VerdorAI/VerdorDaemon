@@ -380,7 +380,7 @@ func parsePiSlashCommands(raw json.RawMessage) []*corev1.SlashCommandInfo {
 			continue
 		}
 		cleanNoSlash := strings.TrimPrefix(name, "/")
-		if strings.EqualFold(cleanNoSlash, "verdor-set-mode") {
+		if strings.EqualFold(cleanNoSlash, "verdor-set-mode") || strings.EqualFold(cleanNoSlash, "verdor-rewind") {
 			continue
 		}
 		slashName := "/" + cleanNoSlash

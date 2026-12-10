@@ -133,6 +133,7 @@ message GetConfigSummaryResponse {
   BambooCapabilitiesConfig bamboo_capabilities = 14;
   string update_channel = 15;
   bool allow_remote_update = 16;
+  uint32 max_rollback_checkpoints = 17;
 }
 
 message UpdateSettingsRequest {
@@ -145,6 +146,7 @@ message UpdateSettingsRequest {
   optional string socket_path = 7;
   BambooCapabilitiesConfig bamboo_capabilities = 8;
   optional string update_channel = 9;
+  optional uint32 max_rollback_checkpoints = 10;
 }
 
 message UpdateSettingsResponse {

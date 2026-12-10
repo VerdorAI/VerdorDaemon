@@ -58,6 +58,22 @@ func (m *Manager) SetProjectManager(pm contracts.ProjectManager) {
 	m.pmMu.Unlock()
 }
 
+// NotifyExternalGitChange 在宿主侧直接还原工作区文件检查点后即时触发 Git 状态缓存失效与异步预热（design/0043）。
+func (m *Manager) NotifyExternalGitChange(roots ...string) {
+	if m == nil {
+		return
+	}
+	for _, raw := range roots {
+		clean, ok := normalizeRealDirectory(raw)
+		if !ok {
+			continue
+		}
+		m.gitCache.triggerWarmAsync(clean, func(ctx context.Context) (*corev1.GetGitStatusResponse, error) {
+			return m.computeGitStatus(ctx, clean)
+		})
+	}
+}
+
 func (m *Manager) projectManager() contracts.ProjectManager {
 	m.pmMu.RLock()
 	defer m.pmMu.RUnlock()

@@ -153,6 +153,24 @@ func (r *Registry) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Du
 	return totalEvicted
 }
 
+// PurgeExternalSession 实现 [contracts.HarnessStoragePurger]，将外部会话或快照销毁目标路由至对应
+// [corev1.HarnessKind] 的已注册驱动执行；若驱动未实现清理能力则返回 nil 保证发件箱幂等收敛。
+func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
+	if r == nil || target.HarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		return nil
+	}
+	r.mu.RLock()
+	drv := r.drivers[target.HarnessKind]
+	r.mu.RUnlock()
+	if drv == nil {
+		return nil
+	}
+	if purger, ok := drv.(contracts.HarnessStoragePurger); ok {
+		return purger.PurgeExternalSession(ctx, target)
+	}
+	return nil
+}
+
 // Close 优雅关闭所有已注册驱动内部维护的共享连接池并终止其受管外部子进程。
 // 本方法支持安全重复调用，用于守护进程优雅停机或测试清理阶段杜绝子进程残留。
 func (r *Registry) Close(ctx context.Context) error {

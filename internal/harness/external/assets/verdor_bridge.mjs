@@ -183,6 +183,58 @@ export default function verdorBridge(pi) {
     },
   });
 
+  // 3b. 注册内部零损树游标回退/重做指令（对标 design/0040 与 Paseo 实践：navigateTree + appendEntry 锚定）。
+  pi.registerCommand("verdor-rewind", {
+    description: "[internal] lossless conversation tree navigation for Verdor rollback/redo",
+    handler: async (args, ctx) => {
+      const targetId = String(args || "").trim();
+      if (!targetId) {
+        ctx?.ui?.setStatus?.(
+          "verdor-rewind-result",
+          JSON.stringify({ ok: false, error: "missing targetId" }),
+        );
+        return;
+      }
+      if (!ctx || typeof ctx.navigateTree !== "function") {
+        ctx?.ui?.setStatus?.(
+          "verdor-rewind-result",
+          JSON.stringify({ ok: false, targetId, error: "navigateTree unavailable" }),
+        );
+        return;
+      }
+      try {
+        const res = await ctx.navigateTree(targetId, { summarize: false });
+        if (res && res.cancelled) {
+          ctx?.ui?.setStatus?.(
+            "verdor-rewind-result",
+            JSON.stringify({ ok: false, targetId, error: "navigation cancelled" }),
+          );
+          return;
+        }
+        if (typeof pi.appendEntry === "function") {
+          try {
+            pi.appendEntry("verdor_rewind", { targetId, timestamp: Date.now() });
+          } catch {
+            // 忽略锚点写入异常，不影响已完成树切换
+          }
+        }
+        ctx?.ui?.setStatus?.(
+          "verdor-rewind-result",
+          JSON.stringify({ ok: true, targetId }),
+        );
+      } catch (err) {
+        ctx?.ui?.setStatus?.(
+          "verdor-rewind-result",
+          JSON.stringify({
+            ok: false,
+            targetId,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+    },
+  });
+
   // 4. tool_call 权限门控、跨端人工审批与参数原地改写。
   pi.on("tool_call", async (event, ctx) => {
     const toolName = String(event?.toolName || "").trim();

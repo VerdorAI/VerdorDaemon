@@ -3,6 +3,7 @@ package contracts
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,6 +71,61 @@ type SettingsConfig struct {
 	BambooCapabilities   *BambooCapabilitiesConfig     `json:"bamboo_capabilities,omitempty"`    // 平台内置高阶能力（Bamboo）总开关、轻量默认模型与子能力配置
 	HarnessPool          *HarnessPoolConfig            `json:"harness_pool,omitempty"`           // 外部执行引擎懒唤醒、闲置休眠与 ACP 按桶连接池调度参数
 	Update               *DaemonUpdateConfig           `json:"update,omitempty"`                 // 守护进程更新追踪频道与远端更新授权开关配置
+	Rollback             *RollbackConfig               `json:"rollback,omitempty"`               // 单会话零损对话回退检查点保留窗口配置（硬上限 50，见 design/0040）
+}
+
+// ==============================
+// 对话回退快照窗口配置（design/0040）
+// ==============================
+
+// 单会话回退检查点保留上限的默认阈值与不可突破硬上限（参见 design/0040）。
+const (
+	DefaultMaxRollbackCheckpoints = 20 // 默认每会话最多保留 20 轮零损回退节点
+	MaxRollbackCheckpointsLimit   = 50 // 硬上限：任何配置均不允许超过 50 轮，防外部快照磁盘膨胀
+)
+
+// RollbackConfig 定义 ~/.verdor/daemon/settings.json 中 rollback 分区的对话回退配置。
+//
+// MaxCheckpoints 为指针以严格区分"未配置（nil -> 默认 20）"与"显式关闭（0）"，
+// 并防止局部更新其他设置时发生零值覆写（参见 incidents/0008）。
+type RollbackConfig struct {
+	MaxCheckpoints *int `json:"max_checkpoints,omitempty"` // 单会话最多保留的可回退检查点轮数（0=关闭预分叉，1..50=有效上限，nil=默认 20）
+}
+
+// ValidateRollbackConfig 校验可选的 [RollbackConfig] 字段是否在 [0, 50] 合法区间内。
+// 超出区间时返回包装了 [ErrConfigInvalid] 的错误。
+func ValidateRollbackConfig(cfg *RollbackConfig) error {
+	if cfg == nil || cfg.MaxCheckpoints == nil {
+		return nil
+	}
+	v := *cfg.MaxCheckpoints
+	if v < 0 || v > MaxRollbackCheckpointsLimit {
+		return fmt.Errorf("%w: rollback.max_checkpoints must be between 0 and %d (got %d)", ErrConfigInvalid, MaxRollbackCheckpointsLimit, v)
+	}
+	return nil
+}
+
+// ResolveMaxRollbackCheckpoints 解析全局 [RollbackConfig] 与可选引擎级 options["max_rollback_checkpoints"]，
+// 返回严格钳制在 [0, 50] 区间内的生效上限值（缺省返回 [DefaultMaxRollbackCheckpoints]）。
+func ResolveMaxRollbackCheckpoints(global *RollbackConfig, harnessOpts map[string]string) int {
+	resolved := DefaultMaxRollbackCheckpoints
+	if global != nil && global.MaxCheckpoints != nil {
+		resolved = *global.MaxCheckpoints
+	}
+	if len(harnessOpts) > 0 {
+		if raw, ok := harnessOpts["max_rollback_checkpoints"]; ok {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
+				resolved = parsed
+			}
+		}
+	}
+	if resolved < 0 {
+		return 0
+	}
+	if resolved > MaxRollbackCheckpointsLimit {
+		return MaxRollbackCheckpointsLimit
+	}
+	return resolved
 }
 
 // ==============================
@@ -411,8 +467,9 @@ type SettingsPatch struct {
 	DirectEnabled        *bool                     // 非 nil 时更新直连开关状态
 	HubEndpoint          *string                   // 非 nil 时更新 VerdorHub 中继端点
 	SocketPath           *string                   // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
-	BambooCapabilities   *BambooCapabilitiesConfig // 非 nil 时整体更新平台内置高阶能力配置块
-	UpdateChannel        *string                   // 非 nil 时更新更新追踪频道（stable|beta|nightly，兼容 preview/rc 归一为 beta）；不提供 AllowRemoteUpdate 字段以杜绝远程修改
+	BambooCapabilities     *BambooCapabilitiesConfig // 非 nil 时整体更新平台内置高阶能力配置块
+	UpdateChannel          *string                   // 非 nil 时更新更新追踪频道（stable|beta|nightly，兼容 preview/rc 归一为 beta）；不提供 AllowRemoteUpdate 字段以杜绝远程修改
+	MaxRollbackCheckpoints *uint32                   // 非 nil 时更新单会话回退检查点上限（0..50，nil 保持原值防 incidents/0008）
 }
 
 // HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。

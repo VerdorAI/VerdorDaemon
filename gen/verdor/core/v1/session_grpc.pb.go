@@ -33,6 +33,10 @@ const (
 	SessionService_DeleteTagDefinition_FullMethodName   = "/verdor.core.v1.SessionService/DeleteTagDefinition"
 	SessionService_ListSessionForkPoints_FullMethodName = "/verdor.core.v1.SessionService/ListSessionForkPoints"
 	SessionService_ForkSession_FullMethodName           = "/verdor.core.v1.SessionService/ForkSession"
+	SessionService_RollbackSession_FullMethodName       = "/verdor.core.v1.SessionService/RollbackSession"
+	SessionService_RedoSession_FullMethodName           = "/verdor.core.v1.SessionService/RedoSession"
+	SessionService_ListTurnCheckpoints_FullMethodName   = "/verdor.core.v1.SessionService/ListTurnCheckpoints"
+	SessionService_GetTurnCheckpointDiff_FullMethodName = "/verdor.core.v1.SessionService/GetTurnCheckpointDiff"
 )
 
 // SessionServiceClient is the client API for SessionService service.
@@ -60,6 +64,10 @@ type SessionServiceClient interface {
 	DeleteTagDefinition(ctx context.Context, in *DeleteTagDefinitionRequest, opts ...grpc.CallOption) (*DeleteTagDefinitionResponse, error)
 	ListSessionForkPoints(ctx context.Context, in *ListSessionForkPointsRequest, opts ...grpc.CallOption) (*ListSessionForkPointsResponse, error)
 	ForkSession(ctx context.Context, in *ForkSessionRequest, opts ...grpc.CallOption) (*ForkSessionResponse, error)
+	RollbackSession(ctx context.Context, in *RollbackSessionRequest, opts ...grpc.CallOption) (*RollbackSessionResponse, error)
+	RedoSession(ctx context.Context, in *RedoSessionRequest, opts ...grpc.CallOption) (*RedoSessionResponse, error)
+	ListTurnCheckpoints(ctx context.Context, in *ListTurnCheckpointsRequest, opts ...grpc.CallOption) (*ListTurnCheckpointsResponse, error)
+	GetTurnCheckpointDiff(ctx context.Context, in *GetTurnCheckpointDiffRequest, opts ...grpc.CallOption) (*GetTurnCheckpointDiffResponse, error)
 }
 
 type sessionServiceClient struct {
@@ -228,6 +236,46 @@ func (c *sessionServiceClient) ForkSession(ctx context.Context, in *ForkSessionR
 	return out, nil
 }
 
+func (c *sessionServiceClient) RollbackSession(ctx context.Context, in *RollbackSessionRequest, opts ...grpc.CallOption) (*RollbackSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RollbackSessionResponse)
+	err := c.cc.Invoke(ctx, SessionService_RollbackSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) RedoSession(ctx context.Context, in *RedoSessionRequest, opts ...grpc.CallOption) (*RedoSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RedoSessionResponse)
+	err := c.cc.Invoke(ctx, SessionService_RedoSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) ListTurnCheckpoints(ctx context.Context, in *ListTurnCheckpointsRequest, opts ...grpc.CallOption) (*ListTurnCheckpointsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListTurnCheckpointsResponse)
+	err := c.cc.Invoke(ctx, SessionService_ListTurnCheckpoints_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) GetTurnCheckpointDiff(ctx context.Context, in *GetTurnCheckpointDiffRequest, opts ...grpc.CallOption) (*GetTurnCheckpointDiffResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetTurnCheckpointDiffResponse)
+	err := c.cc.Invoke(ctx, SessionService_GetTurnCheckpointDiff_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SessionServiceServer is the server API for SessionService service.
 // All implementations must embed UnimplementedSessionServiceServer
 // for forward compatibility.
@@ -253,6 +301,10 @@ type SessionServiceServer interface {
 	DeleteTagDefinition(context.Context, *DeleteTagDefinitionRequest) (*DeleteTagDefinitionResponse, error)
 	ListSessionForkPoints(context.Context, *ListSessionForkPointsRequest) (*ListSessionForkPointsResponse, error)
 	ForkSession(context.Context, *ForkSessionRequest) (*ForkSessionResponse, error)
+	RollbackSession(context.Context, *RollbackSessionRequest) (*RollbackSessionResponse, error)
+	RedoSession(context.Context, *RedoSessionRequest) (*RedoSessionResponse, error)
+	ListTurnCheckpoints(context.Context, *ListTurnCheckpointsRequest) (*ListTurnCheckpointsResponse, error)
+	GetTurnCheckpointDiff(context.Context, *GetTurnCheckpointDiffRequest) (*GetTurnCheckpointDiffResponse, error)
 	mustEmbedUnimplementedSessionServiceServer()
 }
 
@@ -304,6 +356,18 @@ func (UnimplementedSessionServiceServer) ListSessionForkPoints(context.Context, 
 }
 func (UnimplementedSessionServiceServer) ForkSession(context.Context, *ForkSessionRequest) (*ForkSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ForkSession not implemented")
+}
+func (UnimplementedSessionServiceServer) RollbackSession(context.Context, *RollbackSessionRequest) (*RollbackSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RollbackSession not implemented")
+}
+func (UnimplementedSessionServiceServer) RedoSession(context.Context, *RedoSessionRequest) (*RedoSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RedoSession not implemented")
+}
+func (UnimplementedSessionServiceServer) ListTurnCheckpoints(context.Context, *ListTurnCheckpointsRequest) (*ListTurnCheckpointsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListTurnCheckpoints not implemented")
+}
+func (UnimplementedSessionServiceServer) GetTurnCheckpointDiff(context.Context, *GetTurnCheckpointDiffRequest) (*GetTurnCheckpointDiffResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetTurnCheckpointDiff not implemented")
 }
 func (UnimplementedSessionServiceServer) mustEmbedUnimplementedSessionServiceServer() {}
 func (UnimplementedSessionServiceServer) testEmbeddedByValue()                        {}
@@ -564,6 +628,78 @@ func _SessionService_ForkSession_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SessionService_RollbackSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RollbackSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).RollbackSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_RollbackSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).RollbackSession(ctx, req.(*RollbackSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_RedoSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RedoSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).RedoSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_RedoSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).RedoSession(ctx, req.(*RedoSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_ListTurnCheckpoints_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListTurnCheckpointsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).ListTurnCheckpoints(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_ListTurnCheckpoints_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).ListTurnCheckpoints(ctx, req.(*ListTurnCheckpointsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_GetTurnCheckpointDiff_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetTurnCheckpointDiffRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).GetTurnCheckpointDiff(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_GetTurnCheckpointDiff_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).GetTurnCheckpointDiff(ctx, req.(*GetTurnCheckpointDiffRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SessionService_ServiceDesc is the grpc.ServiceDesc for SessionService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -618,6 +754,22 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ForkSession",
 			Handler:    _SessionService_ForkSession_Handler,
+		},
+		{
+			MethodName: "RollbackSession",
+			Handler:    _SessionService_RollbackSession_Handler,
+		},
+		{
+			MethodName: "RedoSession",
+			Handler:    _SessionService_RedoSession_Handler,
+		},
+		{
+			MethodName: "ListTurnCheckpoints",
+			Handler:    _SessionService_ListTurnCheckpoints_Handler,
+		},
+		{
+			MethodName: "GetTurnCheckpointDiff",
+			Handler:    _SessionService_GetTurnCheckpointDiff_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

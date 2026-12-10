@@ -1,0 +1,440 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// ==============================
+// 导出 SessionActor 双轨三模回退、重做与检查点审阅入口（design/0040 & design/0043）
+// ==============================
+
+type rollbackSessionRequest struct {
+	ctx    context.Context
+	req    *corev1.RollbackSessionRequest
+	respCh chan rollbackSessionResult
+}
+
+type rollbackSessionResult struct {
+	resp *corev1.RollbackSessionResponse
+	err  error
+}
+
+type redoSessionRequest struct {
+	ctx    context.Context
+	req    *corev1.RedoSessionRequest
+	respCh chan redoSessionResult
+}
+
+type redoSessionResult struct {
+	resp *corev1.RedoSessionResponse
+	err  error
+}
+
+// RollbackSession 经由单线程 [SessionActor] 主循环串行执行原位回退（仅对话 / 仅文件 / 对话与文件）。
+// 当请求模式为 `ROLLBACK_MODE_FILES_ONLY` 时，即使底层引擎处于休眠态亦无需唤醒外部子进程。
+func (a *SessionActor) RollbackSession(ctx context.Context, req *corev1.RollbackSessionRequest) (*corev1.RollbackSessionResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	needsHarness := a.rollback == nil || a.rollback.NeedsHarnessForRollback(req.GetMode())
+	for attempt := 0; attempt < 2; attempt++ {
+		if needsHarness && a.currentHarness() == nil && a.onEnsureHarness != nil {
+			if err := a.EnsureHarness(ctx); err != nil {
+				return nil, err
+			}
+		}
+
+		respCh := make(chan rollbackSessionResult, 1)
+		select {
+		case a.rollbackCh <- rollbackSessionRequest{ctx: ctx, req: req, respCh: respCh}:
+		case <-a.doneCh:
+			return nil, status.Error(codes.Unavailable, "session actor closed")
+		case <-ctx.Done():
+			return nil, mapDomainError(ctx.Err())
+		}
+
+		select {
+		case res := <-respCh:
+			if errors.Is(res.err, errHarnessDormant) && a.onEnsureHarness != nil && attempt == 0 {
+				needsHarness = true
+				continue
+			}
+			return res.resp, res.err
+		case <-a.doneCh:
+			return nil, status.Error(codes.Unavailable, "session actor closed")
+		case <-ctx.Done():
+			return nil, mapDomainError(ctx.Err())
+		}
+	}
+	return nil, status.Error(codes.FailedPrecondition, "harness session is dormant")
+}
+
+// RedoSession 经由单线程 [SessionActor] 主循环串行执行对称原位重做（撤销最近回退）。
+// 当待重做的栈顶步骤全部属于 `ROLLBACK_MODE_FILES_ONLY` 时，休眠态会话零子进程唤醒直接完成文件恢复。
+func (a *SessionActor) RedoSession(ctx context.Context, req *corev1.RedoSessionRequest) (*corev1.RedoSessionResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	needsHarness := a.rollback == nil || a.rollback.NeedsHarnessForRedo(ctx, req.GetSteps())
+	for attempt := 0; attempt < 2; attempt++ {
+		if needsHarness && a.currentHarness() == nil && a.onEnsureHarness != nil {
+			if err := a.EnsureHarness(ctx); err != nil {
+				return nil, err
+			}
+		}
+
+		respCh := make(chan redoSessionResult, 1)
+		select {
+		case a.redoCh <- redoSessionRequest{ctx: ctx, req: req, respCh: respCh}:
+		case <-a.doneCh:
+			return nil, status.Error(codes.Unavailable, "session actor closed")
+		case <-ctx.Done():
+			return nil, mapDomainError(ctx.Err())
+		}
+
+		select {
+		case res := <-respCh:
+			if errors.Is(res.err, errHarnessDormant) && a.onEnsureHarness != nil && attempt == 0 {
+				needsHarness = true
+				continue
+			}
+			return res.resp, res.err
+		case <-a.doneCh:
+			return nil, status.Error(codes.Unavailable, "session actor closed")
+		case <-ctx.Done():
+			return nil, mapDomainError(ctx.Err())
+		}
+	}
+	return nil, status.Error(codes.FailedPrecondition, "harness session is dormant")
+}
+
+// ListTurnCheckpoints 查询当前会话活跃时间轴上的检查点列表、累计变更文件统计与外部手改漂移状态（零外部进程唤醒）。
+func (a *SessionActor) ListTurnCheckpoints(ctx context.Context, includeFileList bool) (*corev1.ListTurnCheckpointsResponse, error) {
+	if a == nil || a.rollback == nil {
+		return &corev1.ListTurnCheckpointsResponse{}, nil
+	}
+	if a.evictingFlag.Load() {
+		return nil, errActorEvicting
+	}
+	a.refreshRollbackWorkspaceBinding()
+	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+	resp, err := a.rollback.ListCheckpoints(ctx, includeFileList)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	// 若底层引擎当前处于休眠态，使用持久化的 capsMirror 与已存锚点修正对话可回退标记，避免误报 false。
+	if a.currentHarness() == nil && resp != nil {
+		caps := a.capabilities()
+		if caps.GetSupportsConversationRollback() {
+			requiresPreCapture := a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO &&
+				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_PI
+			var anchorHasConv map[string]bool
+			if requiresPreCapture && a.store != nil {
+				if anchors, aErr := a.store.ListTurnCheckpoints(ctx, a.sessionID, contracts.TurnCheckpointStatusActive); aErr == nil {
+					anchorHasConv = make(map[string]bool, len(anchors))
+					for _, anc := range anchors {
+						if strings.TrimSpace(anc.PreTurnExternalID) != "" || strings.TrimSpace(anc.PreTurnExternalPath) != "" {
+							anchorHasConv[anc.TurnID] = true
+						}
+					}
+				}
+			}
+			for idx, cp := range resp.GetCheckpoints() {
+				if cp == nil || cp.GetCanRollbackConversation() {
+					continue
+				}
+				if !requiresPreCapture || idx == 0 || anchorHasConv[cp.GetTurnId()] {
+					cp.CanRollbackConversation = true
+				}
+			}
+		}
+	}
+	return resp, nil
+}
+
+// GetTurnCheckpointDiff 查询指定回合检查点相对当前实时磁盘工作区的单文件或合并 Unified Diff（零外部进程唤醒）。
+func (a *SessionActor) GetTurnCheckpointDiff(ctx context.Context, req *corev1.GetTurnCheckpointDiffRequest) (*corev1.GetTurnCheckpointDiffResponse, error) {
+	if a == nil || a.rollback == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace checkpoints are not available")
+	}
+	if a.evictingFlag.Load() {
+		return nil, errActorEvicting
+	}
+	a.refreshRollbackWorkspaceBinding()
+	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+	resp, err := a.rollback.GetCheckpointDiff(ctx, req)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return resp, nil
+}
+
+// ActiveRollbackStrategy 返回当前活跃底层 Harness 挂载的回退策略（若休眠或不支持则返回 nil）。
+func (a *SessionActor) ActiveRollbackStrategy() contracts.RollbackStrategy {
+	return extractRollbackStrategy(a.currentHarness())
+}
+
+// ==============================
+// 私有 Actor 主循环回退接线（零 HarnessKind 分支）
+// ==============================
+
+func extractRollbackStrategy(h contracts.HarnessSession) contracts.RollbackStrategy {
+	if h == nil {
+		return nil
+	}
+	if capable, ok := h.(contracts.RollbackCapableSession); ok {
+		return capable.RollbackStrategy()
+	}
+	return nil
+}
+
+func (a *SessionActor) resolveEffectiveMaxCheckpoints() int {
+	if a != nil && a.onResolveMaxCheckpoints != nil {
+		return a.onResolveMaxCheckpoints()
+	}
+	return contracts.DefaultMaxRollbackCheckpoints
+}
+
+func buildActorWorkspaceScope(rec contracts.SessionRecord) contracts.WorkspaceScope {
+	return contracts.WorkspaceScope{
+		SessionID:     rec.SessionID,
+		ProjectID:     strings.TrimSpace(rec.ProjectID),
+		WorkspaceRoot: strings.TrimSpace(rec.WorkspaceRoot),
+		EffectiveCWD:  strings.TrimSpace(rec.EffectiveCWD),
+		IsWorktree:    strings.TrimSpace(rec.WorktreePath) != "",
+	}
+}
+
+func (a *SessionActor) refreshRollbackWorkspaceBinding() {
+	if a == nil || a.rollback == nil {
+		return
+	}
+	a.metaMu.RLock()
+	pid := strings.TrimSpace(a.projectID)
+	wsRoot := strings.TrimSpace(a.workspaceRoot)
+	projDir := strings.TrimSpace(a.projectionDir)
+	a.metaMu.RUnlock()
+
+	effCWD := projDir
+	if effCWD == "" {
+		effCWD = wsRoot
+	}
+	a.rollback.SetWorkspace(contracts.WorkspaceScope{
+		SessionID:     a.sessionID,
+		ProjectID:     pid,
+		WorkspaceRoot: wsRoot,
+		EffectiveCWD:  effCWD,
+		IsWorktree:    strings.TrimSpace(a.session.WorktreePath) != "",
+	}, a.workspaceCheckpointer)
+}
+
+func (a *SessionActor) syncRollbackCoordinator(h contracts.HarnessSession) {
+	if a == nil || a.rollback == nil {
+		return
+	}
+	a.rollback.SetStrategy(extractRollbackStrategy(h))
+	a.refreshRollbackWorkspaceBinding()
+	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+}
+
+func (a *SessionActor) prepareRollbackBeforeTurn(ctx context.Context, turnID string, turnSeq uint64) {
+	if a == nil || a.rollback == nil || a.store == nil {
+		return
+	}
+	a.refreshRollbackWorkspaceBinding()
+	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+
+	turnIndex := 0
+	if activeMsgs, err := a.store.ListAllActiveMessages(ctx, a.sessionID); err == nil {
+		seen := make(map[string]struct{})
+		for _, m := range activeMsgs {
+			if m != nil && strings.TrimSpace(m.TurnID) != "" {
+				seen[m.TurnID] = struct{}{}
+			}
+		}
+		if len(seen) > 0 {
+			turnIndex = len(seen) - 1
+			a.session.UndoCount = uint32(len(seen))
+		}
+	}
+
+	_ = a.rollback.PrepareTurn(ctx, turnIndex, turnID, turnSeq)
+	a.session.RedoCount = 0
+	a.session.RedoStackJSON = "[]"
+}
+
+func (a *SessionActor) finalizeRollbackAfterTurn(ctx context.Context, turnID string) {
+	if a == nil || a.rollback == nil || strings.TrimSpace(turnID) == "" {
+		return
+	}
+	_ = a.rollback.FinalizeTurn(ctx, turnID)
+}
+
+func (a *SessionActor) ensureRollbackPreconditions(ctx context.Context, requireHarness bool) error {
+	if a.evicting {
+		return errActorEvicting
+	}
+	if requireHarness && a.harness == nil {
+		if a.onEnsureHarness != nil {
+			return errHarnessDormant
+		}
+		return status.Error(codes.FailedPrecondition, "harness session is not initialized")
+	}
+	if a.session.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING || strings.TrimSpace(a.session.ActiveTurnID) != "" {
+		return status.Error(codes.FailedPrecondition, "cannot roll back or redo while a turn is running")
+	}
+	if len(a.harnessApprovalIDs) > 0 {
+		return status.Error(codes.FailedPrecondition, "cannot roll back or redo while approvals are pending")
+	}
+	if a.store != nil {
+		if pending, err := a.store.ListPendingApprovals(ctx, a.sessionID); err == nil && len(pending) > 0 {
+			return status.Error(codes.FailedPrecondition, "cannot roll back or redo while approvals are pending")
+		}
+	}
+	return nil
+}
+
+func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.RollbackSessionRequest) (*corev1.RollbackSessionResponse, error) {
+	if a.rollback == nil {
+		return nil, status.Error(codes.Unimplemented, "rollback is not available")
+	}
+	a.refreshRollbackWorkspaceBinding()
+	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+
+	requireHarness := a.rollback.NeedsHarnessForRollback(req.GetMode())
+	if err := a.ensureRollbackPreconditions(ctx, requireHarness); err != nil {
+		return nil, err
+	}
+
+	out, err := a.rollback.Rollback(ctx, req.GetTargetTurnId(), req.GetSteps(), req.GetMode(), req.GetForce())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	a.touchActivity()
+	a.session.LatestSeq = out.EventSeq
+	a.session.UndoCount = out.UndoCount
+	a.session.RedoCount = out.RedoCount
+	if out.UpdatedExternalID != "" {
+		a.session.ExternalSessionID = out.UpdatedExternalID
+	}
+	if out.EventFrame != nil && out.EventFrame.GetTimestampUnixMs() > 0 {
+		a.session.UpdatedUnixMs = out.EventFrame.GetTimestampUnixMs()
+	}
+	if out.Mode != corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY {
+		a.externalSubagents = make(map[string]*corev1.ExternalSubagentSnapshot)
+	}
+
+	if out.EventFrame != nil {
+		a.recordAndFanout(out.EventFrame)
+	}
+	a.publishSessionRollbackNotice("session_rolled_back")
+
+	summary := a.session.ToSummary()
+	summary.HarnessCapabilities = a.capabilities()
+	return &corev1.RollbackSessionResponse{
+		Session:             summary,
+		Seq:                 out.EventSeq,
+		RolledBackTurns:     uint32(len(out.RolledBackTurnIDs)),
+		RestoredPrompt:      out.RestoredPrompt,
+		RestoredMentions:    out.RestoredMentions,
+		RestoredAttachments: out.RestoredAttachments,
+		RestoredFilesCount:  out.RestoredFilesCount,
+		SkippedLargeFiles:   out.SkippedLargeFiles,
+	}, nil
+}
+
+func (a *SessionActor) handleRedoSession(ctx context.Context, req *corev1.RedoSessionRequest) (*corev1.RedoSessionResponse, error) {
+	if a.rollback == nil {
+		return nil, status.Error(codes.Unimplemented, "redo is not available")
+	}
+	a.refreshRollbackWorkspaceBinding()
+	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
+
+	requireHarness := a.rollback.NeedsHarnessForRedo(ctx, req.GetSteps())
+	if err := a.ensureRollbackPreconditions(ctx, requireHarness); err != nil {
+		return nil, err
+	}
+
+	out, err := a.rollback.Redo(ctx, req.GetSteps())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	a.touchActivity()
+	a.session.LatestSeq = out.EventSeq
+	a.session.UndoCount = out.UndoCount
+	a.session.RedoCount = out.RedoCount
+	if out.UpdatedExternalID != "" {
+		a.session.ExternalSessionID = out.UpdatedExternalID
+	}
+	for _, frame := range out.EventFrames {
+		if frame != nil {
+			if frame.GetTimestampUnixMs() > 0 {
+				a.session.UpdatedUnixMs = frame.GetTimestampUnixMs()
+			}
+			a.recordAndFanout(frame)
+		}
+	}
+	a.publishSessionRollbackNotice("session_redone")
+
+	summary := a.session.ToSummary()
+	summary.HarnessCapabilities = a.capabilities()
+	return &corev1.RedoSessionResponse{
+		Session:            summary,
+		Seq:                out.EventSeq,
+		RedoneTurns:        out.RedoneTurns,
+		RestoredFilesCount: out.RestoredFilesCount,
+		RedoneMode:         out.LastMode,
+	}, nil
+}
+
+func (a *SessionActor) publishSessionRollbackNotice(action string) {
+	if a.noticeBus == nil {
+		return
+	}
+	a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+		SessionId:  a.sessionID,
+		Action:     action,
+		Title:      a.session.Title,
+		TurnStatus: a.session.TurnStatus,
+		LatestSeq:  a.session.LatestSeq,
+	})
+}
+
+func newActorRollbackCoordinator(cfg SessionActorConfig, rec contracts.SessionRecord) contracts.SessionRollbackCoordinator {
+	if cfg.RollbackFactory == nil {
+		return nil
+	}
+	maxCP := contracts.DefaultMaxRollbackCheckpoints
+	if cfg.OnResolveMaxCheckpoints != nil {
+		maxCP = cfg.OnResolveMaxCheckpoints()
+	}
+	coord := cfg.RollbackFactory.NewCoordinator(
+		rec.SessionID,
+		rec.HarnessKind,
+		extractRollbackStrategy(cfg.Harness),
+		cfg.Store,
+		maxCP,
+		cfg.OnPurgeQueued,
+	)
+	if coord != nil && cfg.WorkspaceCheckpointer != nil {
+		coord.SetWorkspace(buildActorWorkspaceScope(rec), cfg.WorkspaceCheckpointer)
+	}
+	return coord
+}

@@ -17,10 +17,12 @@ internal/harness/
 ├── normalizer.go                 # OutputNormalizer、StreamUTF8Chunks、无 64 KiB 截断 ReadLineFrames 与 ReadSSEFrames
 ├── input_codec.go                # FormatPromptWithContext：@mention / 文件链接拼装与二进制附件门禁
 ├── strategy.go                   # TransportStrategy / StrategyDriver：单引擎内部多协议路由与全策略池管理
-├── *_test.go                     # 注册表、并发发射器、超长帧/SSE/UTF-8 与多策略路由单元测试
+├── rollback.go / purger.go       # RollbackCoordinator 双轨三模回退协调器（对话策略 + 工作区快照正交编排、<=50 滑动窗口/持久化 redoStack）与 ExternalPurgeWorker 异步发件箱清理
+├── *_test.go                     # 注册表、并发发射器、超长帧/SSE/UTF-8、回退薄封装与多策略路由单元测试
 ├── bamboo/                       # 内生 BambooHarness 驱动（HARNESS_KIND_BAMBOO，直接消费 models/auth/settings）
 │   ├── doc.go / driver.go        # Driver（Probe / 零子进程 Warmup / Open）
 │   ├── session.go                # BambooSession：多轮对话循环、Steer/FollowUp、热切模型与审批挂钩
+│   ├── rollback.go               # Bamboo 原生 MemoryStore 零损回退重建策略
 │   └── tools.go                  # 工作区只读工具与内置 pluginBridgeTool
 └── external/                     # 外部执行引擎适配器、策略桥接、共享复用池与沙盒隔离
     ├── doc.go                    # 外部驱动契约、协议优先级与权限仲裁
@@ -30,12 +32,12 @@ internal/harness/
     │                             # 通用 ACP v2 驱动、stdio 握手、路径沙箱与请求路由
     ├── acp_pool.go / acp_mux_conn.go
     │                             # ACPBucketKey 指纹分桶、多会话共享子进程复用池与空闲/draining 回收
-    ├── acp_subagent.go / acp_subagent_meta.go
-    │                             # ACP SubAgent 三层识别、三态 Patch 与动态交集沙箱
-    ├── antigravity_driver.go / antigravity_session.go / antigravity_stream.go
-    │                             # Antigravity（优先 ACP、兼容 stream-json NDJSON）
-    ├── pi_driver.go / pi_transport.go / pi_protocol.go / pi_events.go / pi_session.go
-    │                             # Pi JSONL RPC 驱动、流解析与会话状态机
+    ├── acp_subagent.go / acp_subagent_meta.go / acp_rollback.go
+    │                             # ACP SubAgent 三层识别、零损预分叉回退与共享连接路由换绑
+    ├── antigravity_driver.go / antigravity_session.go / antigravity_stream.go / antigravity_rollback.go
+    │                             # Antigravity（ACP 预分叉回退 + agy clean 隔离回收；stream-json 诚实 Unsupported）
+    ├── pi_driver.go / pi_transport.go / pi_protocol.go / pi_events.go / pi_session.go / pi_rollback.go
+    │                             # Pi JSONL RPC 驱动、流解析、navigateTree 原位回退与 os.OpenRoot 安全清理
     ├── pi_tools_approval.go / pi_features.go / pi_config_options.go
     │                             # Pi 审批桥接、Slash/队列/Fork 扩展与模型/思考深度动态配置
     ├── pi_bridge_embed.go / assets/verdor_bridge.mjs

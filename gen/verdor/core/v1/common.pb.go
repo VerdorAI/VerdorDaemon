@@ -529,8 +529,10 @@ type HarnessCapabilities struct {
 	SupportsSessionFork        bool                   `protobuf:"varint,11,opt,name=supports_session_fork,json=supportsSessionFork,proto3" json:"supports_session_fork,omitempty"`
 	SupportsQueueControl       bool                   `protobuf:"varint,12,opt,name=supports_queue_control,json=supportsQueueControl,proto3" json:"supports_queue_control,omitempty"`
 	SupportsStructuredUiPrompt bool                   `protobuf:"varint,13,opt,name=supports_structured_ui_prompt,json=supportsStructuredUiPrompt,proto3" json:"supports_structured_ui_prompt,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// Field 16 is reserved for zero-loss conversation rollback (design/0040).
+	SupportsConversationRollback bool `protobuf:"varint,16,opt,name=supports_conversation_rollback,json=supportsConversationRollback,proto3" json:"supports_conversation_rollback,omitempty"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 func (x *HarnessCapabilities) Reset() {
@@ -650,6 +652,13 @@ func (x *HarnessCapabilities) GetSupportsQueueControl() bool {
 func (x *HarnessCapabilities) GetSupportsStructuredUiPrompt() bool {
 	if x != nil {
 		return x.SupportsStructuredUiPrompt
+	}
+	return false
+}
+
+func (x *HarnessCapabilities) GetSupportsConversationRollback() bool {
+	if x != nil {
+		return x.SupportsConversationRollback
 	}
 	return false
 }
@@ -1167,7 +1176,7 @@ var File_verdor_core_v1_common_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\n" +
-	"\x1bverdor/core/v1/common.proto\x12\x0everdor.core.v1\"\xcf\x05\n" +
+	"\x1bverdor/core/v1/common.proto\x12\x0everdor.core.v1\"\x95\x06\n" +
 	"\x13HarnessCapabilities\x12%\n" +
 	"\x0esupports_steer\x18\x01 \x01(\bR\rsupportsSteer\x12,\n" +
 	"\x12supports_follow_up\x18\x02 \x01(\bR\x10supportsFollowUp\x12:\n" +
@@ -1182,7 +1191,8 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	" \x01(\bR\x13supportsMcpOverride\x122\n" +
 	"\x15supports_session_fork\x18\v \x01(\bR\x13supportsSessionFork\x124\n" +
 	"\x16supports_queue_control\x18\f \x01(\bR\x14supportsQueueControl\x12A\n" +
-	"\x1dsupports_structured_ui_prompt\x18\r \x01(\bR\x1asupportsStructuredUiPrompt\"\xbd\x02\n" +
+	"\x1dsupports_structured_ui_prompt\x18\r \x01(\bR\x1asupportsStructuredUiPrompt\x12D\n" +
+	"\x1esupports_conversation_rollback\x18\x10 \x01(\bR\x1csupportsConversationRollback\"\xbd\x02\n" +
 	"\vHarnessInfo\x12/\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12!\n" +

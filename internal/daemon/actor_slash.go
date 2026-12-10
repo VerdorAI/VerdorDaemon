@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,9 +18,9 @@ import (
 // ListSlashCommandsForCapabilities 根据会话声明的 [corev1.HarnessCapabilities] 返回内置斜杠命令清单。
 //
 // /help、/status、/cost 与 /clear 始终可用；/undo 与 /redo
-// 仅在 caps 非 nil 且 SupportsCheckpointUndo 为 true 时标记为可用，否则如实附带不可用原因。
+// 在 caps 声明支持零损对话回退（SupportsConversationRollback）或检查点回退（SupportsCheckpointUndo）时可用。
 func ListSlashCommandsForCapabilities(caps *corev1.HarnessCapabilities) []*corev1.SlashCommandInfo {
-	supportsUndo := caps != nil && caps.GetSupportsCheckpointUndo()
+	supportsUndo := caps != nil && (caps.GetSupportsConversationRollback() || caps.GetSupportsCheckpointUndo())
 	undoReason := ""
 	if !supportsUndo {
 		undoReason = "not supported by active harness"
@@ -29,8 +30,8 @@ func ListSlashCommandsForCapabilities(caps *corev1.HarnessCapabilities) []*corev
 		{Name: "/status", Description: "Show session status", Usage: "/status", Available: true, Source: "verdor"},
 		{Name: "/cost", Description: "Show cumulative token usage and cost", Usage: "/cost", Available: true, Source: "verdor"},
 		{Name: "/clear", Description: "Clear active view", Usage: "/clear", Available: true, Source: "verdor"},
-		{Name: "/undo", Description: "Revert last checkpoint", Usage: "/undo", Available: supportsUndo, UnavailableReason: undoReason, Source: "verdor"},
-		{Name: "/redo", Description: "Reapply reverted checkpoint", Usage: "/redo", Available: supportsUndo, UnavailableReason: undoReason, Source: "verdor"},
+		{Name: "/undo", Description: "Revert recent turn conversation and/or workspace files", Usage: "/undo [steps] [--chat|--files|--all] [--force]", Available: supportsUndo, UnavailableReason: undoReason, Source: "verdor"},
+		{Name: "/redo", Description: "Restore reverted turn conversation and/or workspace files", Usage: "/redo [steps]", Available: supportsUndo, UnavailableReason: undoReason, Source: "verdor"},
 	}
 }
 
@@ -58,11 +59,42 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 	isErr := false
 
 	switch name {
-	case "/undo", "/redo":
-		if !caps.GetSupportsCheckpointUndo() {
+	case "/undo":
+		if !caps.GetSupportsConversationRollback() && !caps.GetSupportsCheckpointUndo() {
 			return nil, status.Errorf(codes.Unimplemented, "harness %s does not support %s", a.session.HarnessKind.String(), name)
 		}
-		output = fmt.Sprintf("command %s acknowledged (undo_count=%d)", name, a.session.UndoCount)
+		steps, mode, force, parseErr := parseSlashUndoInvocation(cmd, caps)
+		if parseErr != nil {
+			return nil, status.Error(codes.InvalidArgument, parseErr.Error())
+		}
+		rbResp, err := a.handleRollbackSession(ctx, &corev1.RollbackSessionRequest{
+			SessionId: a.sessionID,
+			Steps:     steps,
+			Mode:      mode,
+			Force:     force,
+		})
+		if err != nil {
+			if strings.Contains(err.Error(), contracts.ErrWorkspaceExternalDrift.Error()) {
+				isErr = true
+				output = "检测到对话结束后存在外部手动修改的文件；确认还原请执行 /undo --force（当前修改将自动存入重做栈，可通过 /redo 恢复）"
+				break
+			}
+			return nil, err
+		}
+		output = formatSlashUndoOutput(mode, rbResp)
+	case "/redo":
+		if !caps.GetSupportsConversationRollback() && !caps.GetSupportsCheckpointUndo() {
+			return nil, status.Errorf(codes.Unimplemented, "harness %s does not support %s", a.session.HarnessKind.String(), name)
+		}
+		steps := parseSlashRollbackSteps(cmd)
+		redoResp, err := a.handleRedoSession(ctx, &corev1.RedoSessionRequest{
+			SessionId: a.sessionID,
+			Steps:     steps,
+		})
+		if err != nil {
+			return nil, err
+		}
+		output = formatSlashRedoOutput(redoResp)
 	case "/help":
 		var cmds []string
 		for _, info := range ListSlashCommandsForCapabilities(caps) {
@@ -316,4 +348,143 @@ func (a *SessionActor) commitStartedSlashTurn(
 		TurnId:  turnID,
 		Message: "slash command turn started",
 	}, nil
+}
+
+func extractSlashTokens(cmd *corev1.SlashCommand) []string {
+	if cmd == nil {
+		return nil
+	}
+	if len(cmd.GetArgs()) > 0 {
+		out := make([]string, 0, len(cmd.GetArgs()))
+		for _, a := range cmd.GetArgs() {
+			if t := strings.TrimSpace(a); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+	fields := strings.Fields(cmd.GetRawInput())
+	if len(fields) <= 1 {
+		return nil
+	}
+	return fields[1:]
+}
+
+func parseSlashRollbackSteps(cmd *corev1.SlashCommand) uint32 {
+	for _, tok := range extractSlashTokens(cmd) {
+		if strings.HasPrefix(tok, "-") {
+			continue
+		}
+		n, err := strconv.Atoi(tok)
+		if err != nil || n <= 0 {
+			continue
+		}
+		if n > contracts.MaxRollbackCheckpointsLimit {
+			return contracts.MaxRollbackCheckpointsLimit
+		}
+		return uint32(n)
+	}
+	return 1
+}
+
+func parseSlashUndoInvocation(
+	cmd *corev1.SlashCommand,
+	caps *corev1.HarnessCapabilities,
+) (steps uint32, mode corev1.RollbackMode, force bool, err error) {
+	steps = 1
+	tokens := extractSlashTokens(cmd)
+	var explicitMode corev1.RollbackMode
+
+	applyModeName := func(raw string) error {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "chat", "conversation", "conv":
+			explicitMode = corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_ONLY
+		case "files", "file", "code":
+			explicitMode = corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY
+		case "both", "all":
+			explicitMode = corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_AND_FILES
+		default:
+			return fmt.Errorf("未知的 /undo 模式 %q（支持 chat、files 或 both）", raw)
+		}
+		return nil
+	}
+
+	for i := 0; i < len(tokens); i++ {
+		tok := strings.TrimSpace(tokens[i])
+		low := strings.ToLower(tok)
+		switch {
+		case low == "--force" || low == "-f":
+			force = true
+		case low == "--chat" || low == "--conversation":
+			explicitMode = corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_ONLY
+		case low == "--files" || low == "--file":
+			explicitMode = corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY
+		case low == "--all" || low == "--both":
+			explicitMode = corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_AND_FILES
+		case strings.HasPrefix(low, "--mode="):
+			if mErr := applyModeName(tok[len("--mode="):]); mErr != nil {
+				return 0, 0, false, mErr
+			}
+		case low == "--mode" || low == "-m":
+			if i+1 >= len(tokens) {
+				return 0, 0, false, fmt.Errorf("--mode 需要指定参数（chat、files 或 both）")
+			}
+			i++
+			if mErr := applyModeName(tokens[i]); mErr != nil {
+				return 0, 0, false, mErr
+			}
+		default:
+			if n, convErr := strconv.Atoi(tok); convErr == nil && n > 0 {
+				if n > contracts.MaxRollbackCheckpointsLimit {
+					n = contracts.MaxRollbackCheckpointsLimit
+				}
+				steps = uint32(n)
+			}
+		}
+	}
+
+	canConv := caps.GetSupportsConversationRollback()
+	canFiles := caps.GetSupportsCheckpointUndo()
+	if explicitMode != corev1.RollbackMode_ROLLBACK_MODE_UNSPECIFIED {
+		return steps, explicitMode, force, nil
+	}
+	switch {
+	case canConv && canFiles:
+		mode = corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_AND_FILES
+	case canConv:
+		mode = corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_ONLY
+	default:
+		mode = corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY
+	}
+	return steps, mode, force, nil
+}
+
+func formatSlashUndoOutput(mode corev1.RollbackMode, resp *corev1.RollbackSessionResponse) string {
+	redoCnt := uint32(0)
+	if resp.GetSession() != nil {
+		redoCnt = resp.GetSession().GetRedoCount()
+	}
+	switch mode {
+	case corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY:
+		return fmt.Sprintf("已还原 %d 个工作区文件（对话记录已保留 · 可重做 %d 步）", resp.GetRestoredFilesCount(), redoCnt)
+	case corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_AND_FILES:
+		return fmt.Sprintf("已回退 %d 轮对话并还原 %d 个文件（可重做 %d 步）", resp.GetRolledBackTurns(), resp.GetRestoredFilesCount(), redoCnt)
+	default:
+		return fmt.Sprintf("已回退 %d 轮对话（可重做 %d 步）", resp.GetRolledBackTurns(), redoCnt)
+	}
+}
+
+func formatSlashRedoOutput(resp *corev1.RedoSessionResponse) string {
+	redoCnt := uint32(0)
+	if resp.GetSession() != nil {
+		redoCnt = resp.GetSession().GetRedoCount()
+	}
+	switch resp.GetRedoneMode() {
+	case corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY:
+		return fmt.Sprintf("已重做恢复 %d 个工作区文件（剩余可重做 %d 步）", resp.GetRestoredFilesCount(), redoCnt)
+	case corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_AND_FILES:
+		return fmt.Sprintf("已恢复 %d 轮对话与 %d 个文件（剩余可重做 %d 步）", resp.GetRedoneTurns(), resp.GetRestoredFilesCount(), redoCnt)
+	default:
+		return fmt.Sprintf("已恢复 %d 轮对话（剩余可重做 %d 步）", resp.GetRedoneTurns(), redoCnt)
+	}
 }

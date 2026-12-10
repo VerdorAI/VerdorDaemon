@@ -27,10 +27,11 @@ const (
 	DefaultTagIcon       = "tag"     // 默认兜底的 Lucide 图标名
 	DefaultTagColorToken = "neutral" // 默认兜底的纸墨语义色系
 
-	ContextDeltaCategoryProject = "project" // 关联项目挂载变更
-	ContextDeltaCategoryTag     = "tag"     // 会话标签变更
-	ContextDeltaCategoryFile    = "file"    // 常驻附件文件变更
-	ContextDeltaCategorySkill   = "skill"   // 动态技能启停变更
+	ContextDeltaCategoryProject   = "project"   // 关联项目挂载变更
+	ContextDeltaCategoryTag       = "tag"       // 会话标签变更
+	ContextDeltaCategoryFile      = "file"      // 常驻附件文件变更
+	ContextDeltaCategorySkill     = "skill"     // 动态技能启停变更
+	ContextDeltaCategoryWorkspace = "workspace" // 工作区文件检查点仅还原文件或归档迁移变更
 
 	ContextDeltaOpAdd    = "add"    // 新增/关联/启用操作
 	ContextDeltaOpRemove = "remove" // 移除/卸载/停用操作
@@ -280,7 +281,7 @@ func CloneSessionTagBindings(src []*corev1.SessionTagBinding) []*corev1.SessionT
 func ValidateContextDeltaCategory(category string) (string, error) {
 	c := strings.ToLower(strings.TrimSpace(category))
 	switch c {
-	case ContextDeltaCategoryProject, ContextDeltaCategoryTag, ContextDeltaCategoryFile, ContextDeltaCategorySkill:
+	case ContextDeltaCategoryProject, ContextDeltaCategoryTag, ContextDeltaCategoryFile, ContextDeltaCategorySkill, ContextDeltaCategoryWorkspace:
 		return c, nil
 	default:
 		return "", fmt.Errorf("%w: unsupported context delta category %q", ErrInvalidArgument, category)

@@ -17,6 +17,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/mcpbridge"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
@@ -26,6 +27,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/skills"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
+	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
 	"github.com/google/uuid"
 )
@@ -456,16 +458,40 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	platformRunner := platformai.NewRunner(r.deps.Config)
 	poolOpts = append(poolOpts, daemon.WithTitleSuggester(platformRunner))
+	var purgeWorker contracts.ExternalPurgeRunner
+	if r.deps.Store != nil {
+		if purger, ok := r.deps.Harnesses.(contracts.HarnessStoragePurger); ok && purger != nil {
+			purgeWorker = harness.NewExternalPurgeWorker(r.deps.Store, purger)
+		}
+	}
+	var mountsResolver workspace.ProjectMountsResolver
+	if r.deps.Store != nil {
+		mountsResolver = func(c context.Context, projectID string) ([]*contracts.ProjectMountRecord, error) {
+			return r.deps.Store.ListProjectMounts(c, projectID, false)
+		}
+	}
+	wsCheckpointer := workspace.NewCheckpointManager(workspace.CheckpointManagerOptions{
+		DaemonDir:      paths.DaemonDir,
+		MountsResolver: mountsResolver,
+		OnRestored: func(restoredPaths []string) {
+			if notifier, ok := r.deps.Workspace.(interface{ NotifyExternalGitChange(paths ...string) }); ok {
+				notifier.NotifyExternalGitChange(restoredPaths...)
+			}
+		},
+	})
 	r.corePool = daemon.NewDaemonCorePool(daemon.CorePoolConfig{
-		Store:             r.deps.Store,
-		Config:            r.deps.Config,
-		Workspace:         r.deps.Workspace,
-		Harnesses:         r.deps.Harnesses,
-		Background:        bg,
-		NoticeBus:         r.noticeBus,
-		DaemonEpoch:       r.daemonEpoch,
-		HeartbeatInterval: r.deps.HeartbeatInterval,
-		SubscriberBufSize: r.deps.SubscriberBufSize,
+		Store:                 r.deps.Store,
+		Config:                r.deps.Config,
+		Workspace:             r.deps.Workspace,
+		WorkspaceCheckpointer: wsCheckpointer,
+		Harnesses:             r.deps.Harnesses,
+		RollbackFactory:       harness.NewRollbackCoordinatorFactory(),
+		ExternalPurgeWorker:   purgeWorker,
+		Background:            bg,
+		NoticeBus:             r.noticeBus,
+		DaemonEpoch:           r.daemonEpoch,
+		HeartbeatInterval:     r.deps.HeartbeatInterval,
+		SubscriberBufSize:     r.deps.SubscriberBufSize,
 	}, poolOpts...)
 	r.mcpToolAdapter = daemon.NewDaemonMCPToolAdapter(r.corePool)
 

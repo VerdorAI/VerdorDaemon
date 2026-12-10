@@ -173,6 +173,12 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		}
 		patch.UpdateChannel = req.UpdateChannel
 	}
+	if req.MaxRollbackCheckpoints != nil {
+		if *req.MaxRollbackCheckpoints > contracts.MaxRollbackCheckpointsLimit {
+			return nil, status.Errorf(codes.InvalidArgument, "max_rollback_checkpoints must be between 0 and %d", contracts.MaxRollbackCheckpointsLimit)
+		}
+		patch.MaxRollbackCheckpoints = req.MaxRollbackCheckpoints
+	}
 
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
 		return nil, mapConfigError(err)

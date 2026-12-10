@@ -19,6 +19,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -26,7 +27,10 @@ import (
 // 私有 Antigravity stream-json 会话状态机
 // ==============================
 
-var _ contracts.HarnessSession = (*antigravityStreamSession)(nil)
+var (
+	_ contracts.HarnessSession         = (*antigravityStreamSession)(nil)
+	_ contracts.RollbackCapableSession = (*antigravityStreamSession)(nil)
+)
 
 type antigravityStreamSession struct {
 	workspaceRoot          string                      // 会话工作区根目录绝对路径
@@ -61,6 +65,11 @@ type antigravityStreamSession struct {
 
 func (s *antigravityStreamSession) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY
+}
+
+// RollbackStrategy 对无原生回退/分叉能力的 stream-json 协议诚实返回不支持策略。
+func (s *antigravityStreamSession) RollbackStrategy() contracts.RollbackStrategy {
+	return harness.UnsupportedRollbackStrategy{}
 }
 
 func (s *antigravityStreamSession) Capabilities() *corev1.HarnessCapabilities {

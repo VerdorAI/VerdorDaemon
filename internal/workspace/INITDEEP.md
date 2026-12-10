@@ -4,7 +4,7 @@
 
 ## 概述
 
-负责工作区根目录路径校验、`@mention` 文件模糊补全、工作区目录浏览及受控文件/工作区外临时文件只读预览（`ReadWorkspaceFile` / `ReadExternalFile`）、Git 状态查询与 Worktree 生命周期隔离管理、单飞合并与 TTL 缓存的 Git 异步预热（`gitCache`）、基础技能目录扫描、目录变更监听（含 macOS Darwin 别名规范化）以及 `WorkspaceService` gRPC 处理器。
+负责工作区根目录路径校验、`@mention` 文件模糊补全、工作区目录浏览及受控文件/工作区外临时文件只读预览（`ReadWorkspaceFile` / `ReadExternalFile`）、Git 状态查询与 Worktree 生命周期隔离管理、单飞合并与 TTL 缓存的 Git 异步预热（`gitCache`）、宿主统一工作区文件双树检查点引擎（`CheckpointManager`，零暂存区污染快照、外部手改漂移检测、集合差安全还原与 Unified Diff）、基础技能目录扫描、目录变更监听（含 macOS Darwin 别名规范化）以及 `WorkspaceService` gRPC 处理器。
 
 ## 目录结构
 
@@ -15,6 +15,7 @@ internal/workspace/
 ├── fs.go               # CompleteMention、ListDirectory、ReadWorkspaceFile 与 ReadExternalFile
 ├── git.go              # GitStatus / IsDirty / CreateWorktree / RemoveWorktree
 ├── git_cache.go        # gitCache：活跃监听工作区的单飞合并、TTL 快照缓存与变更失效重热
+├── checkpoint.go       # CheckpointManager：三拓扑双树检查点、外部漂移检测、os.OpenRoot 集合差还原与 Unified Diff
 ├── watcher.go          # 目录变更监听调度（watcher_darwin.go / watcher_fsnotify.go）
 ├── grpc_handler.go     # WorkspaceServiceHandler 与按能力过滤 ListCommands / Skill 映射
 └── *_test.go           # 文件系统、外部文件读取、Git 缓存、项目根、技能 RPC 与监听测试
@@ -28,6 +29,7 @@ internal/workspace/
 | 调整 `@mention`、目录列举或文件预览 | `fs.go` | 跳过噪声目录；256 KiB UTF-8 安全分页与 2 MiB 位图上限；`ReadExternalFile` 只读外部常规文件 |
 | 调整 Git Worktree 创建与移除 | `git.go` | 强制 `GIT_TERMINAL_PROMPT=0` 与 `LC_ALL=C` |
 | 调整 Git 状态/Worktree 缓存与重热 | `git_cache.go` | 仅对存在活跃监听的工作区启用短期 TTL（3s/5s），变更即时失效 |
+| 调整工作区文件检查点、集合差还原或 Diff | `checkpoint.go` | 临时 `GIT_INDEX_FILE` 零污染双树冻结、`os.OpenRoot` 安全还原与 `refs/verdor/checkpoints/*` GC |
 | 排查 macOS 路径别名通知不一致 | `watcher_darwin.go` / `watcher.go` | 如 `/tmp` 与 `/private/tmp` 规范路径对齐并触发缓存失效 |
 | 调整工作区 gRPC 接口 | `grpc_handler.go` | 注入 `CapabilitiesResolver` 与 `SessionSkillContextResolver` |
 

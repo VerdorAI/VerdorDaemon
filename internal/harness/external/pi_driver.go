@@ -378,7 +378,10 @@ const (
 	piAgentEndFallbackDelay = 60 * time.Millisecond  // 兼容旧版 Pi 缺少 agent_settled 事件时的兜底结算延迟
 )
 
-var _ harness.Driver = (*PiDriver)(nil)
+var (
+	_ harness.Driver                 = (*PiDriver)(nil)
+	_ contracts.HarnessStoragePurger = (*PiDriver)(nil)
+)
 
 func piCapabilities() *corev1.HarnessCapabilities {
 	return piCapabilitiesForRuntime(true, true, true)
@@ -391,19 +394,20 @@ func piCapabilitiesForProbe(probe PiIsolationProbe) *corev1.HarnessCapabilities 
 
 func piCapabilitiesForRuntime(supportsSkillIsolation, supportsMCPOverride, supportsApprovalRewrite bool) *corev1.HarnessCapabilities {
 	return &corev1.HarnessCapabilities{
-		SupportsSteer:               true,
-		SupportsFollowUp:            true,
-		SupportsApprovalRewrite:     supportsApprovalRewrite,
-		SupportsCheckpointUndo:      false,
-		UsesCoreModelCatalog:        false,
-		SupportsSessionResume:       true,
-		SupportsStreaming:           true,
-		SupportsToolApproval:        true,
-		SupportsSkillIsolation:      supportsSkillIsolation,
-		SupportsMcpOverride:         supportsMCPOverride,
-		SupportsSessionFork:         true,
-		SupportsQueueControl:        true,
-		SupportsStructuredUiPrompt:  true,
+		SupportsSteer:                true,
+		SupportsFollowUp:             true,
+		SupportsApprovalRewrite:      supportsApprovalRewrite,
+		SupportsCheckpointUndo:       false,
+		UsesCoreModelCatalog:         false,
+		SupportsSessionResume:        true,
+		SupportsStreaming:            true,
+		SupportsToolApproval:         true,
+		SupportsSkillIsolation:       supportsSkillIsolation,
+		SupportsMcpOverride:          supportsMCPOverride,
+		SupportsSessionFork:          true,
+		SupportsQueueControl:         true,
+		SupportsStructuredUiPrompt:   true,
+		SupportsConversationRollback: true,
 	}
 }
 

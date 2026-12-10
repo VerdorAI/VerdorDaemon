@@ -85,8 +85,15 @@ type acpSession struct {
 	caps                   *corev1.HarnessCapabilities // 协议握手后确认的能力位图
 	supportsClose          bool                        // 代理是否在能力协商中声明支持 session/close
 	supportsDelete         bool                        // 代理是否在能力协商中声明支持 session/delete
+	supportsFork           bool                        // 代理是否在能力协商中声明支持 session/fork
+	supportsResume         bool                        // 代理是否在能力协商中声明支持 session/resume
+	supportsLoad           bool                        // 代理是否在能力协商中声明支持 session/load
 	supportsAdditionalDirs bool                        // 代理是否在能力协商中声明支持会话级 AdditionalDirectories
 	enableElicitation      bool                        // 本会话是否启用 ACP Elicitation 征询能力（默认 false，关闭时拒绝入站征询）
+	purgeProfileJSON       string                      // 脱敏隔离环境描述 JSON，供外部快照异步销毁发件箱使用
+	mcpServers             []acp.McpServer             // 建会期下发的 MCP Server 列表（回退/重做重绑时原样透传）
+	addDirs                []string                    // 建会期下发的附加目录列表（回退/重做重绑时原样透传）
+	sysPrompt              *acp.SystemPrompt           // 建会期下发的系统提示词配置（回退/重做重绑时原样透传）
 	initialAddDirsFP       string                      // 建会期下发的附加目录规范指纹，用于动态挂载重连判定
 	autoApprovePermissions bool                        // 启动时是否开启 YOLO 全自动免审批模式
 	restartOnModeSwitch    bool                        // 切入/切出 YOLO 或不可热切权限模式时是否要求通过安全边界重启同会话生效
