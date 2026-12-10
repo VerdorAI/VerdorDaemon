@@ -5,10 +5,13 @@ on:
     tags:
       - "v[0-9]*.[0-9]*.[0-9]*"
       - "daemon-v[0-9]*.[0-9]*.[0-9]*"
+  schedule:
+    # 每天北京时间 00:00 (UTC 16:00) 触发夜间构建
+    - cron: "0 16 * * *"
   workflow_dispatch:
     inputs:
       version:
-        description: "SemVer version without leading v (e.g. 0.3.0)"
+        description: "SemVer version without leading v (e.g. 0.3.0, 0.3.1-beta.1, 0.3.1-rc.1, 0.3.1-nightly.1)"
         required: true
         type: string
       push_docker:
@@ -26,20 +29,31 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-verdor-daemon-${{ github.ref_name }}-${{ inputs.version }}
+  group: release-verdor-daemon-${{ github.event_name }}-${{ github.ref_name }}-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
   resolve-metadata:
-    runs-on: self-hosted
-    permissions: {}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      release_channel: ${{ steps.meta.outputs.release_channel }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       update_latest: ${{ steps.meta.outputs.update_latest }}
       push_docker: ${{ steps.meta.outputs.push_docker }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+      is_nightly: ${{ steps.meta.outputs.is_nightly }}
     steps:
+      - name: Checkout tags for nightly version resolution
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
       - name: Resolve release metadata
         id: meta
         shell: bash
@@ -49,61 +63,140 @@ jobs:
           INPUT_PUSH_DOCKER: ${{ github.event.inputs.push_docker }}
           INPUT_UPDATE_LATEST: ${{ github.event.inputs.update_latest }}
           REF_NAME: ${{ github.ref_name }}
+          TAG_PREFIX_REGEX: "^(?:daemon-v|v)"
         run: |
           set -euo pipefail
-          validate_safe_ref() {
-            local label="$1"
-            local val="$2"
-            if [[ -z "$val" ]] || [[ "$val" == *$'\n'* ]] || [[ "$val" == *$'\r'* ]] || [[ ! "$val" =~ ^[0-9A-Za-z._/-]+$ ]]; then
-              echo "::error::Invalid ${label}: must be a single line matching ^[0-9A-Za-z._/-]+$" >&2
-              exit 1
-            fi
-          }
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            validate_safe_ref "inputs.version" "${INPUT_VERSION}"
-            RAW_VER="${INPUT_VERSION}"
-            VER="${RAW_VER#daemon-v}"
-            VER="${VER#v}"
-            TAG="v${VER}"
-          else
-            validate_safe_ref "github.ref_name" "${REF_NAME}"
-            TAG="${REF_NAME}"
-            VER="${TAG#daemon-v}"
-            VER="${VER#v}"
-          fi
-          validate_safe_ref "resolved version" "${VER}"
-          validate_safe_ref "resolved tag" "${TAG}"
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
 
-          IS_PRERELEASE="false"
-          if [[ "${VER}" == *-* ]]; then
-            IS_PRERELEASE="true"
-          fi
+          event_name = os.environ["EVENT_NAME"]
+          ref_name = os.environ.get("REF_NAME", "").strip()
+          input_version = os.environ.get("INPUT_VERSION", "").strip()
+          input_push_docker = os.environ.get("INPUT_PUSH_DOCKER", "").strip() or "true"
+          input_update_latest = os.environ.get("INPUT_UPDATE_LATEST", "").strip() or "true"
+          prefix_re = os.environ["TAG_PREFIX_REGEX"]
+          github_output = os.environ["GITHUB_OUTPUT"]
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
 
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            PUSH_DOCKER="${INPUT_PUSH_DOCKER:-true}"
-            if [ "${IS_PRERELEASE}" = "true" ]; then
-              UPDATE_LATEST="false"
-            else
-              UPDATE_LATEST="${INPUT_UPDATE_LATEST:-true}"
-            fi
-          else
-            PUSH_DOCKER="true"
-            if [ "${IS_PRERELEASE}" = "true" ]; then
-              UPDATE_LATEST="false"
-            else
-              UPDATE_LATEST="true"
-            fi
-          fi
+          ver_re = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(beta|rc|nightly)\.([0-9]+))?$")
+          tag_re = re.compile(prefix_re + r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(beta|rc|nightly)\.([0-9]+))?$")
 
-          printf 'version=%s\n' "${VER}" >> "$GITHUB_OUTPUT"
-          printf 'tag=%s\n' "${TAG}" >> "$GITHUB_OUTPUT"
-          printf 'is_prerelease=%s\n' "${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
-          printf 'update_latest=%s\n' "${UPDATE_LATEST}" >> "$GITHUB_OUTPUT"
-          printf 'push_docker=%s\n' "${PUSH_DOCKER}" >> "$GITHUB_OUTPUT"
+          def write_outputs(data: dict[str, str]) -> None:
+              with open(github_output, "a", encoding="utf-8") as fh:
+                  for k, v in data.items():
+                      if "\n" in v or "\r" in v:
+                          raise ValueError(f"Multiline output for {k}")
+                      fh.write(f"{k}={v}\n")
+
+          if event_name == "schedule":
+              head_tags = subprocess.check_output(
+                  ["git", "tag", "--points-at", "HEAD"], text=True
+              ).splitlines()
+              if any(tag_re.match(t.strip()) for t in head_tags):
+                  if summary_path:
+                      with open(summary_path, "a", encoding="utf-8") as fh:
+                          fh.write("### 夜间构建跳过\n- 当前默认分支 HEAD 已存在发布标签，自上次发布以来无新提交，跳过本次夜间构建。\n")
+                  write_outputs({
+                      "version": "",
+                      "tag": "",
+                      "release_channel": "nightly",
+                      "is_prerelease": "true",
+                      "update_latest": "false",
+                      "push_docker": "false",
+                      "should_release": "false",
+                      "is_nightly": "true",
+                  })
+                  sys.exit(0)
+
+              all_tags = subprocess.check_output(["git", "tag", "-l"], text=True).splitlines()
+              parsed = []
+              for raw in all_tags:
+                  m = tag_re.match(raw.strip())
+                  if not m:
+                      continue
+                  major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                  channel = m.group(4)
+                  num = int(m.group(5)) if m.group(5) is not None else None
+                  parsed.append(((major, minor, patch), channel, num))
+
+              if not parsed:
+                  base = (0, 1, 0)
+              else:
+                  max_triple = max(item[0] for item in parsed)
+                  has_stable = any(item[0] == max_triple and item[1] is None for item in parsed)
+                  base = (max_triple[0], max_triple[1], max_triple[2] + 1) if has_stable else max_triple
+
+              existing_nightlies = [
+                  item[2] for item in parsed
+                  if item[0] == base and item[1] == "nightly" and item[2] is not None
+              ]
+              next_n = (max(existing_nightlies) if existing_nightlies else 0) + 1
+              ver = f"{base[0]}.{base[1]}.{base[2]}-nightly.{next_n}"
+              tag = f"v{ver}"
+              write_outputs({
+                  "version": ver,
+                  "tag": tag,
+                  "release_channel": "nightly",
+                  "is_prerelease": "true",
+                  "update_latest": "false",
+                  "push_docker": "true",
+                  "should_release": "true",
+                  "is_nightly": "true",
+              })
+              sys.exit(0)
+
+          if event_name == "workflow_dispatch":
+              ver = re.sub(prefix_re, "", input_version)
+              tag = f"v{ver}"
+          else:
+              tag = ref_name
+              ver = re.sub(prefix_re, "", tag)
+
+          m = ver_re.match(ver)
+          if not m:
+              print(
+                  f"::error::Invalid version '{ver}'. Allowed formats: X.Y.Z (stable), X.Y.Z-(beta|rc).N (beta preview, pre-release), or X.Y.Z-nightly.N (nightly, pre-release).",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          channel_tag = m.group(4)
+          if channel_tag is None:
+              release_channel = "stable"
+              is_prerelease = "false"
+          elif channel_tag == "nightly":
+              release_channel = "nightly"
+              is_prerelease = "true"
+          else:
+              release_channel = "beta"
+              is_prerelease = "true"
+          is_nightly = "true" if release_channel == "nightly" else "false"
+          if event_name == "workflow_dispatch":
+              push_docker = input_push_docker
+              update_latest = "false" if is_prerelease == "true" else input_update_latest
+          else:
+              push_docker = "true"
+              update_latest = "false" if is_prerelease == "true" else "true"
+
+          write_outputs({
+              "version": ver,
+              "tag": tag,
+              "release_channel": release_channel,
+              "is_prerelease": is_prerelease,
+              "update_latest": update_latest,
+              "push_docker": push_docker,
+              "should_release": "true",
+              "is_nightly": is_nightly,
+          })
+          PY
 
   build-matrix:
     needs: [resolve-metadata]
-    runs-on: self-hosted
+    if: needs.resolve-metadata.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
@@ -137,25 +230,6 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
-
-      - name: Ensure Go PATH and GOROOT
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          if [ -d "${RUNNER_TOOL_CACHE}/go" ]; then
-            TC_GO="$(find "${RUNNER_TOOL_CACHE}/go" -maxdepth 4 -type f -name go -path "*/bin/go" | sort -V | tail -n 1 || true)"
-            if [ -n "$TC_GO" ]; then
-              GO_BIN_DIR="$(dirname "$TC_GO")"
-              GO_ROOT_DIR="$(dirname "$GO_BIN_DIR")"
-              echo "$GO_BIN_DIR" >> "$GITHUB_PATH"
-              echo "GOROOT=$GO_ROOT_DIR" >> "$GITHUB_ENV"
-              exit 0
-            fi
-          fi
-          if [ -x /usr/local/go/bin/go ]; then
-            echo "/usr/local/go/bin" >> "$GITHUB_PATH"
-            echo "GOROOT=/usr/local/go" >> "$GITHUB_ENV"
-          fi
 
       - name: Build VerdorDaemon raw binary (${{ matrix.goos }}/${{ matrix.goarch }})
         shell: bash
@@ -234,7 +308,8 @@ jobs:
 
   publish:
     needs: [resolve-metadata, build-matrix]
-    runs-on: self-hosted
+    if: needs.resolve-metadata.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
@@ -243,6 +318,22 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+
+      - name: Create and push nightly tag if needed
+        if: needs.resolve-metadata.outputs.is_nightly == 'true'
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve-metadata.outputs.tag }}
+          GIT_AUTHOR_NAME: "Verdor Release Bot"
+          GIT_AUTHOR_EMAIL: "release@verdor.dev"
+          GIT_COMMITTER_NAME: "Verdor Release Bot"
+          GIT_COMMITTER_EMAIL: "release@verdor.dev"
+        run: |
+          set -euo pipefail
+          if ! git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+            git tag -a "${TAG}" -m "Nightly build ${TAG}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${TAG}"
+          fi
 
       - name: Download all platform binaries
         uses: actions/download-artifact@v4
@@ -300,14 +391,14 @@ jobs:
           target_mode: release
           language: zh-CN
           tag_name: ${{ needs.resolve-metadata.outputs.tag }}
-          prerelease: auto
+          prerelease: ${{ needs.resolve-metadata.outputs.is_prerelease }}
           draft: 'false'
           files: collected/*
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
   publish-docker:
     needs: [resolve-metadata, build-matrix]
-    if: needs.resolve-metadata.outputs.push_docker == 'true'
+    if: needs.resolve-metadata.outputs.should_release == 'true' && needs.resolve-metadata.outputs.push_docker == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
