@@ -1,89 +1,99 @@
-<!-- init-deep:synced@eeb7f31 -->
+<!-- init-deep:synced@03c201b -->
 
 # VerdorDaemon · 知识索引
 
 ## 概述
 
-幽篁（Verdor，`verdor.dev`）的 Go 1.26 常驻守护进程与单二进制后端核心，基于 `bamboo-base-go` v2 装配运行时，对外通过本机 UDS 与可选 Direct TLS 1.3 提供 `verdor.core.v1` 全量 gRPC 服务，内部编排多会话 Actor、SQLite WAL 持久化、多执行引擎驱动（ACP / Antigravity / Pi）、内嵌聚合 MCP 网关、多运行时插件宿主与虚拟项目投影。
+幽篁（Verdor，`verdor.dev`）的 Go 1.26 纯 Go 零 CGO 常驻守护进程与单二进制后端核心，基于 `bamboo-base-go` v2 装配运行时，对外通过本机 UDS、可选 Direct TLS 1.3 及 `VerdorHub` 零知识 Noise NK/yamux 中继（含 HTTP/1.1 Connect JSON Bridge）提供全套 `verdor.core.v1` 服务；内部编排多会话 Actor 池、SQLite WAL 持久化（Schema v8）、内生 Bamboo 与外部执行引擎（ACP / Antigravity / Pi）、`models.dev` 模型目录与平台 AI 能力、内嵌聚合 MCP 网关、多运行时插件宿主（含外部插件导入）、虚拟项目投影与 Ed25519 验签自更新。
 
 ## 目录结构
 
 ```text
 VerdorDaemon/
-├── go.mod / go.sum                # Go 1.26 模块清单（含本地 ../../bamboo-service/bamboo-base replace）
-├── cmd/verdor/                    # 统一单二进制入口（daemon / --ephemeral / once / ctl / version）
+├── go.mod / go.sum                # Go 1.26 模块清单（纯 Go 零 CGO，bamboo-base-go v2.0.0-rc.2）
+├── Dockerfile / docker-compose*.yml # 多架构 Alpine 生产镜像与容器编排（10001:10001 非特权）
+├── .github/workflows/             # ci.yml 与 release.yml（多平台裸二进制 + Ed25519 签名 + 双仓镜像）
+├── cmd/verdor/                    # 统一单二进制入口与默认 Driver 注册（Bamboo/ACP/Antigravity/Pi）
 ├── proto/                         # Protobuf 唯一契约源（buf.yaml + buf.gen.yaml + core/v1 + plugin/v1）
 ├── gen/                           # buf generate 自动生成产物（.pb.go 与 _grpc.pb.go，勿手改）
 ├── pkg/pluginsdk/                 # 外部 go-grpc-plugins 自包含 SDK 与黄金测试夹具（fixtures/）
 ├── examples/plugins/              # 参考插件示例（demo-grpc-plugin / demo-wasm-plugin）
 └── internal/
-    ├── contracts/                 # 纯领域模型、哨兵错误、协议常量与跨模块接口（零运行时依赖）
-    ├── app/                       # bamboo-base 运行时装配、HostLock、endpoint.json 与 CLI 分发
-    ├── config/                    # ~/.verdor/daemon/ 布局、0700/0600 权限、snake_case 与凭据解析
-    ├── storage/                   # 单拥有者 SQLite WAL 持久化、writeMu 串行写与向前迁移
-    ├── transport/                 # 原子 UDS 接管、强制 TLS 1.3 直连与常量时间 Bearer 鉴权
+    ├── contracts/                 # 纯领域模型、哨兵错误、Origin/权限/标签契约与跨模块接口
+    ├── app/                       # bamboo-base 装配、HostLock、InstallProbe、HubRelay 控制、锁接力重启与 CLI
+    ├── config/                    # ~/.verdor/daemon/ 布局、0700/0600 权限、snake_case、Hub 配置与 ConfigService
+    ├── storage/                   # 单拥有者 SQLite WAL 持久化、writeMu 串行写与向前迁移（v1–v8）
+    ├── transport/                 # 原子 UDS、Direct TLS 1.3、Origin 标记与 Hub Noise NK/yamux/Connect 桥接
     ├── supervisor/                # PGID / Job Object 进程树隔离与跨代际孤儿回收
     ├── background/                # 用户交互 PTY 与会话后台 PTY 管理（2 MiB 环形缓冲 + 视口仲裁）
-    ├── daemon/                    # DaemonCorePool、SessionActor、ApprovalBroker、NoticeBus 与 gRPC 适配
-    ├── harness/                   # 多引擎 Driver / Registry 与 external/（ACP / Antigravity / Pi）
-    ├── mcpbridge/                 # 127.0.0.1:0 内嵌聚合 MCP 网关、防碰撞路由与外部 MCP 复用池
-    ├── plugin/                    # 多运行时插件 Broker（gRPC / wazero WASM / MCP）与哈希锁定授权
+    ├── daemon/                    # DaemonCorePool、SessionActor（懒唤醒/模式热切）、ApprovalBroker 与 gRPC 适配
+    ├── harness/                   # 多引擎 Registry/策略路由、I/O 归一化、bamboo/ 内生驱动与 external/ 外部适配器
+    ├── modelcatalog/              # models.dev 目录拉取（ETag + 24h TTL）、0600 精简缓存与四级模型 ID 匹配
+    ├── platformai/                # 基于 bamboo-messages 的无污染轻量平台 AI 能力（auto_title 等）
+    ├── mcpbridge/                 # 127.0.0.1:0 内嵌聚合 MCP 网关、防碰撞路由、打标工具与外部 MCP 复用池
+    ├── plugin/                    # 多运行时插件宿主（gRPC/WASM/MCP）、secrets.json、哈希授权与 importer/ 导入器
     ├── preview/                   # 四重 SSRF 防护的链接预览、OpenGraph 解析与图片代理
     ├── project/                   # 虚拟项目投影（p/<project_hash>/）、原子挂载与 ScopeArbiter
     ├── skills/                    # 四级 Skill 发现、通道 A 软链/Junction 投射与通道 B 增量索引
-    └── workspace/                 # 工作区验证、@mention 补全、Git Worktree 与目录监听
+    ├── updater/                   # 纯标准库多源下载、SHA-256 + Ed25519 验签与跨平台原子二进制替换
+    └── workspace/                 # 工作区与外部文件只读预览、@mention 补全、Git 缓存/Worktree 与目录监听
 ```
 
 ## 导航指南
 
 | 任务 | 位置 | 说明 |
 | --- | --- | --- |
-| 修改 CLI 运行模式或运行时装配 | `cmd/verdor/` + `internal/app/` | `daemon` / `--ephemeral` / `once` / `ctl` 四模式 |
-| 增改跨模块契约或错误枚举 | `internal/contracts/` | 位于所有实现包之下，避免循环依赖 |
-| 调整配置布局、TLS 或全局指令 | [`internal/config/INITDEEP.md`](./internal/config/INITDEEP.md) | `0700`/`0600`、`snake_case`、`<hosthash>` |
-| 修改持久化表结构或并发写入 | [`internal/storage/INITDEEP.md`](./internal/storage/INITDEEP.md) | 单连接 SQLite + `writeMu` 串行写 |
-| 调整 UDS 接管或 Direct TLS 鉴权 | `internal/transport/` | 100 字节 UDS 路径校验 + TLS 1.3 + Bearer |
+| 修改 CLI 子命令、安装自省或锁接力重启 | `cmd/verdor/` + `internal/app/` | `daemon`/`once`/`identity`/`ctl`/`mcp-bridge`/`update`/`version` |
+| 增改跨模块契约、标签或错误枚举 | `internal/contracts/` | 位于所有实现包之下，避免循环依赖 |
+| 调整配置布局、Hub 配置或 `ConfigService` | [`internal/config/INITDEEP.md`](./internal/config/INITDEEP.md) | `0700`/`0600`、`snake_case`、预置服务商、`<hosthash>` |
+| 修改持久化表结构或并发写入 | [`internal/storage/INITDEEP.md`](./internal/storage/INITDEEP.md) | 单连接 SQLite + `writeMu` 串行写（Schema v8） |
+| 调整 UDS、Direct TLS 或 Hub 中继/桥接 | [`internal/transport/INITDEEP.md`](./internal/transport/INITDEEP.md) | 100 字节 UDS + TLS 1.3 + Noise NK/yamux/Connect HTTP/1.1 |
 | 修改进程组隔离或孤儿回收 | `internal/supervisor/` | Unix `Setsid` / Windows Job Object + 启动时间戳校验 |
 | 调整交互/后台 PTY 或视口抢占 | `internal/background/` | 默认 120×36，1–4 MiB 环形缓冲 |
-| 修改会话 Actor、审批或 gRPC 服务 | [`internal/daemon/INITDEEP.md`](./internal/daemon/INITDEEP.md) | 单协程 `SessionActor`、`ApprovalBroker`、`NoticeBus` |
-| 接入或调试外部执行引擎 | [`internal/harness/INITDEEP.md`](./internal/harness/INITDEEP.md) | ACP / Antigravity / Pi；严格无静默降级 |
-| 调整内嵌 MCP 网关或 Skill 暴露 | `internal/mcpbridge/` + `internal/skills/` | 32 字节会话 Bearer Token + `os.OpenRoot` 读 Skill |
-| 修改插件宿主、WASM 或信任评估 | [`internal/plugin/INITDEEP.md`](./internal/plugin/INITDEEP.md) | `Broker`、`GrantManager`、`HostCallbackHub` |
+| 修改会话 Actor、闲置休眠、更新或 gRPC | [`internal/daemon/INITDEEP.md`](./internal/daemon/INITDEEP.md) | `SessionActor`、三层闲置治理、`ApprovalBroker`、`UpdateDaemon` |
+| 接入或调试内生/外部执行引擎 | [`internal/harness/INITDEEP.md`](./internal/harness/INITDEEP.md) | `bamboo/` + ACP（含复用池/SubAgent）/ Antigravity / Pi |
+| 调整模型元数据目录或平台 AI 轻调用 | `internal/modelcatalog/` + `internal/platformai/` | `models.dev` ETag 缓存与 `ToolChoice="none"` 无污染轻调用 |
+| 调整内嵌 MCP 网关、打标工具或 Skill | `internal/mcpbridge/` + `internal/skills/` | 32 字节会话 Bearer Token、`verdor_manage_session_tags`、`os.OpenRoot` |
+| 修改插件宿主、外部导入或隔离凭据 | [`internal/plugin/INITDEEP.md`](./internal/plugin/INITDEEP.md) | `Broker`、`GrantManager`、`HostCallbackHub`、`importer/`、`secrets.json` |
 | 调整链接卡片与 SSRF 防护 | `internal/preview/` | 插件优先 → 内置实体 → 网页四重 SSRF 抓取 |
 | 修改虚拟项目空间与挂载安全 | [`internal/project/INITDEEP.md`](./internal/project/INITDEEP.md) | 软链 / NTFS Junction 热切与 `ScopeArbiter` |
-| 调整工作区、Git 或目录监听 | [`internal/workspace/INITDEEP.md`](./internal/workspace/INITDEEP.md) | `@mention` 补全、Worktree、Darwin 规范路径 |
+| 修改自更新检查、Ed25519 验签或源回退 | `internal/updater/` | 纯标准库，仅信任官方基址与固化验签公钥 |
+| 调整工作区、Git 缓存或外部文件读取 | [`internal/workspace/INITDEEP.md`](./internal/workspace/INITDEEP.md) | `@mention`、`gitCache`、`ReadExternalFile`、Darwin 规范路径 |
 | 开发外部 gRPC 插件 | `pkg/pluginsdk/` + `examples/plugins/` | 实现 Provider + `pluginsdk.Serve`，独立于内部包 |
-| 变更 gRPC 契约 | `proto/` (`buf.gen.yaml`) | 修改 `.proto` 后重新生成 `gen/` 并同步 CLI/Desktop |
+| 变更 gRPC 契约或容器发版配置 | `proto/` (`buf.gen.yaml`) / `Dockerfile` / `.github/workflows/` | 修改 `.proto` 后重新生成 `gen/` 并同步 CLI/Desktop |
 
 ## 代码地图
 
 | 符号 | 类型 | 位置 | 作用 |
 | --- | --- | --- | --- |
-| `app.RunCLI` / `app.Runtime` | 函数 / 结构体 | `internal/app/` | 单二进制 CLI 分发与 `bamboo-base` 生命周期编排 |
-| `daemon.DaemonCorePool` / `SessionActor` | 结构体 | `internal/daemon/` | 多会话总控池与单会话单协程事件循环 |
+| `app.RunCLI` / `app.Runtime` / `app.ProbeInstallInfo` | 函数 / 结构体 | `internal/app/` | 单二进制 CLI 分发、`bamboo-base` 编排、Hub 热重载与宿主自省 |
+| `daemon.DaemonCorePool` / `SessionActor` | 结构体 | `internal/daemon/` | 多会话总控池、懒唤醒/休眠驱逐与单会话单协程事件循环 |
 | `daemon.ApprovalBroker` / `NoticeBus` | 结构体 | `internal/daemon/` | First-Decision-Wins 审批仲裁与全局通知总线 |
-| `config.Manager` | 结构体 | `internal/config/store.go` | `~/.verdor/daemon/` 配置、模型、凭据与布局管理 |
+| `config.Manager` / `ConfigServiceHandler` | 结构体 | `internal/config/` | `~/.verdor/daemon/` 配置/凭据/Hub 布局管理与 `ConfigService` 端点 |
 | `storage.Open` / `SQLiteStore` | 函数 / 结构体 | `internal/storage/sqlite.go` | 单写者 SQLite WAL 存储与事务提交入口 |
-| `harness.Registry` | 结构体 | `internal/harness/registry.go` | 外部驱动探测缓存与严格按 `HarnessKind` 路由 |
-| `mcpbridge.Server` / `Router` | 结构体 | `internal/mcpbridge/` | `127.0.0.1:0` 聚合 MCP 网关与动态工具路由器 |
-| `plugin.Broker` / `pluginsdk.Serve` | 结构体 / 函数 | `internal/plugin/` / `pkg/pluginsdk/` | 宿主插件多引擎调度与外部 Go 插件统一入口 |
+| `transport.HubConnector` / `HubVirtualListener` / `ConnectHTTP1Handler` | 结构体 | `internal/transport/` | VerdorHub Noise NK/yamux 中继接入与双协议首字节嗅探桥接 |
+| `harness.Registry` / `StrategyDriver` | 结构体 | `internal/harness/` | 驱动探测/预热缓存、多协议策略路由与严格按 `HarnessKind` 打开会话 |
+| `modelcatalog.Catalog` / `platformai.Runner` | 结构体 | `internal/modelcatalog/` / `internal/platformai/` | `models.dev` 元数据本地缓存匹配与平台高阶 AI 轻调用 |
+| `mcpbridge.Server` / `Router` / `TagToolProvider` | 结构体 | `internal/mcpbridge/` | `127.0.0.1:0` 聚合 MCP 网关、动态路由与内建打标工具 |
+| `plugin.Broker` / `pluginsdk.Serve` | 结构体 / 函数 | `internal/plugin/` / `pkg/pluginsdk/` | 多运行时宿主（含 `importer/` 导入）与外部 Go 插件统一入口 |
+| `updater.CheckUpdate` / `SelfUpdate` | 函数 | `internal/updater/updater.go` | 多源回退、SHA-256 + Ed25519 验签与原子二进制替换 |
 
 ## 常用命令
 
 ```bash
 go test ./...                                       # 运行全仓单元测试与集成测试
 go vet ./...                                        # 静态检查
-go build ./cmd/verdor                               # 编译 verdor 单二进制
+CGO_ENABLED=0 go build ./cmd/verdor                 # 编译纯 Go verdor 单二进制
 buf generate proto                                  # 修改 proto/*.proto 后重新生成 gen/（在含 buf 环境执行）
 ```
 
 ## 约定
 
-- **契约与依赖分层**：`internal/contracts` 位于所有内部实现包之下；`pkg/pluginsdk` 只依赖自身类型与 `gen/verdor/plugin/v1`，严禁反向依赖 `internal/*`。
+- **契约与依赖分层**：`internal/contracts` 位于所有内部实现包之下；`pkg/pluginsdk` 只依赖自身类型与 `gen/verdor/plugin/v1`，严禁反向依赖 `internal/*`；保持 `CGO_ENABLED=0` 纯 Go 基线（`go.mod` 直接消费 `bamboo-base-go` v2 远端版本）。
 - **协议单一真源**：`proto/verdor/core/v1/*.proto` 变更后须生成 `gen/`，并同步到 `VerdorCLI` 与 `VerdorDesktop`。
-- **路径与权限红线**：`~/.verdor/daemon/` 私有目录 `0700`、敏感文件 `0600`、拒绝符号链接；UDS 路径及临时接管路径严格 `< 100` UTF-8 字节；本地 `go.mod` 含 `../../bamboo-service/bamboo-base/*` 路径 `replace`。
-- **单二进制与边车隔离**：`--ephemeral` 强制指定 `--socket`，跳过 `daemon.lock` 与 `endpoint.json`、关闭 Direct TLS，并在父进程退出或 stdin EOF 时自动关停。
-- **诚实降级与零猜测**：引擎不可用时不静默切换至其他引擎；`mcpbridge` 仅信任 Token 映射出的 `sessionID`；`preview` 四重 SSRF 防护无豁免。
+- **路径与权限红线**：`~/.verdor/daemon/` 私有目录 `0700`、敏感文件 `0600`、拒绝符号链接；UDS 路径及临时接管路径严格 `< 100` UTF-8 字节。
+- **单二进制与边车隔离**：`--ephemeral` 强制指定 `--socket`，跳过 `daemon.lock`、`endpoint.json` 与持久化 Hub 中继，关闭 Direct TLS，并在父进程退出或 stdin EOF 时自动关停。
+- **诚实降级与零猜测**：引擎不可用时不静默切换至其他引擎；`mcpbridge` 仅信任 Token 映射出的 `sessionID`；`preview` 四重 SSRF 防护无豁免；`UpdateDaemon` 严格校验来源通道与 Ed25519 签名。
 
 ## 反模式
 
@@ -94,16 +104,17 @@ buf generate proto                                  # 修改 proto/*.proto 后�
 
 ## 调试路径
 
-1. **Daemon 启动锁或端点异常** → 检查 `~/.verdor/daemon/hosts/<hosthash>/` 下的 `daemon.lock`、`endpoint.json` 与 `verdor ctl doctor --json`；
-2. **工作区或外部 Harness 调用异常** → 用 `verdor ctl harnesses --json` 验证探测结果，并用 `verdor once "..."` 做纯内存隔离复现；
-3. **测试验证定位** → 按包运行 `go test ./internal/<pkg>/...`，构建验证执行 `go build ./cmd/verdor`。
+1. **Daemon 启动锁、端点或自更新异常** → 检查 `~/.verdor/daemon/hosts/<hosthash>/` 下的 `daemon.lock`、`endpoint.json`、`verdor ctl doctor --json` 与 `verdor identity --json`；
+2. **工作区或执行引擎调用异常** → 用 `verdor ctl harnesses --force --json` 验证探测结果，并用 `verdor once "..."` 做纯内存隔离复现；
+3. **测试验证定位** → 按包运行 `go test ./internal/<pkg>/...`，构建验证执行 `CGO_ENABLED=0 go build ./cmd/verdor`。
 
 ## 引用
 
-- [daemon 知识索引](./internal/daemon/INITDEEP.md) — 多会话池、`SessionActor`、`ApprovalBroker` 与 gRPC 适配
-- [config 知识索引](./internal/config/INITDEEP.md) — 宿主机布局、权限校验、`snake_case` 与全局指令
-- [storage 知识索引](./internal/storage/INITDEEP.md) — 单连接 SQLite WAL、序列号事务与迁移边界
-- [harness 知识索引](./internal/harness/INITDEEP.md) — 多执行引擎注册表与 ACP / Antigravity / Pi 适配器
-- [plugin 知识索引](./internal/plugin/INITDEEP.md) — 多运行时插件宿主、`HostCallbackHub` 与哈希授权
+- [daemon 知识索引](./internal/daemon/INITDEEP.md) — 多会话池、`SessionActor`、闲置休眠、模式切换、`UpdateDaemon` 与 gRPC 适配
+- [config 知识索引](./internal/config/INITDEEP.md) — 宿主机布局、权限校验、`snake_case`、Hub 配置、预置服务商与 `ConfigService`
+- [storage 知识索引](./internal/storage/INITDEEP.md) — 单连接 SQLite WAL、Schema v8、序列号事务与标签/净变更仓储
+- [transport 知识索引](./internal/transport/INITDEEP.md) — UDS 原子接管、TLS 1.3、Origin 标记与 VerdorHub Noise NK/yamux/Connect 桥接
+- [harness 知识索引](./internal/harness/INITDEEP.md) — 驱动注册表、策略路由、I/O 归一化、`bamboo/` 与 ACP/Antigravity/Pi 适配器
+- [plugin 知识索引](./internal/plugin/INITDEEP.md) — 多运行时插件宿主、`HostCallbackHub`、哈希授权、`secrets.json` 与 `importer/` 导入
 - [project 知识索引](./internal/project/INITDEEP.md) — 虚拟项目投影空间、原子挂载与范围仲裁
-- [workspace 知识索引](./internal/workspace/INITDEEP.md) — 工作区边界、`@mention`、Git Worktree 与目录监听
+- [workspace 知识索引](./internal/workspace/INITDEEP.md) — 工作区/外部文件预览、`@mention`、Git 缓存/Worktree 与目录监听

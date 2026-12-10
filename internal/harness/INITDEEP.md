@@ -1,59 +1,83 @@
-<!-- init-deep:synced@eeb7f31 -->
+<!-- init-deep:synced@03c201b -->
 
 # harness · 知识索引
 
 ## 概述
 
-定义多执行引擎驱动抽象接口 `Driver`、共享依赖注入 `DriverDeps` 与线程安全路由注册表 `Registry`，并纳管 `external/` 下的首期外部驱动（ACP、Antigravity 与 Pi）及虚拟项目沙盒隔离逻辑。
+定义多执行引擎驱动抽象接口 `Driver`（含 `WarmupDriver`、`PoolInvalidatableDriver`、`PoolStatsDriver`）、共享依赖注入 `DriverDeps` 与线程安全路由注册表 `Registry`，提供多形态输出归一化与多协议策略路由薄封装原语，并纳管内生 `bamboo/` 引擎与 `external/` 下的外部执行引擎驱动（ACP、Antigravity 与 Pi，含按桶进程复用池、ACP 子代理三态路由、Pi 桥接/隔离与预热）。
 
 ## 目录结构
 
 ```text
 internal/harness/
-├── doc.go                  # 包级契约：动态探测缓存、能力位图、薄封装原语与零静默降级
-├── driver.go               # Driver 接口、DriverDeps 与 HarnessKindKey 映射
-├── registry.go             # Registry：并发探测缓存、OpenSession 路由与禁用强制覆盖
-├── emitter.go              # EventEmitter / ScopedEmitter：双锁无死锁关闭、多作用域文本防重与结算幂等
-├── normalizer.go           # OutputNormalizer、UTF-8 跨块流、无 64 KiB 截断 ReadLineFrames 与 ReadSSEFrames
-├── input_codec.go          # FormatPromptWithContext：@mention / 文件链接拼装与二进制附件门禁
-├── strategy.go             # TransportStrategy 与 StrategyDriver：单引擎内部多协议路由与全策略池广播
-├── *_test.go               # 注册表、并发发射器、超长帧/SSE/UTF-8 与多策略路由单元测试
-└── external/               # 首期外部执行引擎适配器、策略桥接与沙盒隔离
-    ├── doc.go              # 外部驱动契约与环境变量说明
-    ├── strategy_adapters.go # DriverAsStrategy：将既有 Driver 无侵入适配为 TransportStrategy
-    ├── acp_driver.go       # ACP 外部驱动（acp_launch / acp_client / acp_session）
-    ├── antigravity_driver.go # Antigravity 驱动（antigravity_session / antigravity_stream）
-    ├── pi_driver.go        # Pi 驱动（pi_transport / pi_protocol / pi_events / pi_tools_approval）
-    ├── isolation.go        # 工作区 / 虚拟项目沙盒隔离配置
-    └── *_test.go           # Mock CLI/ACP/Pi 与虚拟项目沙盒测试
+├── doc.go                        # 包级契约：动态探测缓存、能力位图、薄封装原语与零静默降级
+├── driver.go                     # Driver、WarmupDriver、PoolInvalidatableDriver、PoolStatsDriver 与 DriverDeps
+├── registry.go                   # Registry：并发探测/预热单飞缓存、InvalidateKind 与严格 OpenSession 路由
+├── emitter.go                    # EventEmitter / ScopedEmitter：三段式无死锁关闭、作用域防重与结算幂等
+├── normalizer.go                 # OutputNormalizer、StreamUTF8Chunks、无 64 KiB 截断 ReadLineFrames 与 ReadSSEFrames
+├── input_codec.go                # FormatPromptWithContext：@mention / 文件链接拼装与二进制附件门禁
+├── strategy.go                   # TransportStrategy / StrategyDriver：单引擎内部多协议路由与全策略池管理
+├── *_test.go                     # 注册表、并发发射器、超长帧/SSE/UTF-8 与多策略路由单元测试
+├── bamboo/                       # 内生 BambooHarness 驱动（HARNESS_KIND_BAMBOO，直接消费 models/auth/settings）
+│   ├── doc.go / driver.go        # Driver（Probe / 零子进程 Warmup / Open）
+│   ├── session.go                # BambooSession：多轮对话循环、Steer/FollowUp、热切模型与审批挂钩
+│   └── tools.go                  # 工作区只读工具与内置 pluginBridgeTool
+└── external/                     # 外部执行引擎适配器、策略桥接、共享复用池与沙盒隔离
+    ├── doc.go                    # 外部驱动契约、协议优先级与权限仲裁
+    ├── strategy_adapters.go      # DriverAsStrategy：将既有 Driver 无侵入适配为 TransportStrategy
+    ├── warmup.go                 # ACPDriver / AntigravityDriver / PiDriver 无副作用建会前 Warmup
+    ├── acp_driver.go / acp_launch.go / acp_client.go / acp_client_fs.go / acp_session.go
+    │                             # 通用 ACP v2 驱动、stdio 握手、路径沙箱与请求路由
+    ├── acp_pool.go / acp_mux_conn.go
+    │                             # ACPBucketKey 指纹分桶、多会话共享子进程复用池与空闲/draining 回收
+    ├── acp_subagent.go / acp_subagent_meta.go
+    │                             # ACP SubAgent 三层识别、三态 Patch 与动态交集沙箱
+    ├── antigravity_driver.go / antigravity_session.go / antigravity_stream.go
+    │                             # Antigravity（优先 ACP、兼容 stream-json NDJSON）
+    ├── pi_driver.go / pi_transport.go / pi_protocol.go / pi_events.go / pi_session.go
+    │                             # Pi JSONL RPC 驱动、流解析与会话状态机
+    ├── pi_tools_approval.go / pi_features.go / pi_config_options.go
+    │                             # Pi 审批桥接、Slash/队列/Fork 扩展与模型/思考深度动态配置
+    ├── pi_bridge_embed.go / assets/verdor_bridge.mjs
+    │                             # 内嵌零依赖 Pi 桥接扩展按内容哈希释放与版本清理
+    ├── isolation.go / isolation_pi.go / signal_unix.go / signal_windows.go / helpers.go
+    │                             # verdor_managed/passthrough 隔离配置、Pi 标志探针与跨平台信号
+    └── *_test.go                 # Mock ACP/Agy/Pi、池化复用、子代理、隔离与真机 E2E 测试
 ```
 
 ## 导航指南
 
 | 任务 | 位置 | 说明 |
 | --- | --- | --- |
-| 注册新引擎或调整 `Registry` 缓存 | `driver.go` / `registry.go` | 配置指纹变更或 `forceProbe=true` 时重探 |
+| 注册新引擎、失效缓存或池化统计 | `driver.go` / `registry.go` | 配置指纹变更或 `InvalidateKind` 时清理探测与预热缓存 |
 | 新增协议策略或 I/O 归一化封装 | `emitter.go` / `normalizer.go` / `input_codec.go` / `strategy.go` | 统一事件发射、无 64 KiB 截断切帧与 `StrategyDriver` 多协议路由 |
+| 修改内生 Bamboo 对话循环或内置工具 | `bamboo/driver.go` / `bamboo/session.go` / `bamboo/tools.go` | 基于 `bamboo-agent` 运行，消费 `models.json`/`auth.json` |
 | 复用既有外部驱动作为策略 | `external/strategy_adapters.go` | `DriverAsStrategy` 原样透传 `HarnessSession` 全部可选能力与连接池 |
-| 修改 ACP 启动与 FS/工具桥接 | `external/acp_*.go` | 关注 `VERDOR_ACP_COMMAND` 回退 |
-| 修改 Antigravity 接入与流解析 | `external/antigravity_*.go` | 规范事件映射为 `contracts.CanonicalEvent` |
-| 修改 Pi 传输、协议与审批适配 | `external/pi_*.go` | 协议编码、事件流与 HITL 审批转换 |
-| 调整外部子进程沙盒隔离 | `external/isolation.go` | 核对虚拟项目只读/挂载路径边界 |
+| 调整 ACP 按桶进程复用池或排空逻辑 | `external/acp_pool.go` / `external/acp_mux_conn.go` | 严格遵守 `acpMuxPool.mu -> acpMuxConnection.mu -> acpSession.mu` 锁序 |
+| 修改 ACP SubAgent 路由或沙箱裁剪 | `external/acp_subagent.go` / `external/acp_subagent_meta.go` | 三态 Patch 语义与动态读取父会话 `sandboxAllowedRoots` 求交集 |
+| 修改 Antigravity 或通用 ACP 启动/FS | `external/acp_*.go` / `external/antigravity_*.go` | 关注 `VERDOR_ACP_COMMAND` 与优先 `acp` 协议 |
+| 修改 Pi 隔离、内嵌桥接或 Fork/队列 | `external/pi_*.go` / `external/isolation_pi.go` | 按内容哈希释放 `verdor-bridge-<sha8>.mjs` 并做 `pi --help` 探针 |
+| 修改各引擎建会前预热行为 | `bamboo/driver.go` / `external/warmup.go` | `WarmupHarness` 优先借用同桶热连接或隔离临时探测 |
 
 ## 约定
 
 - `Registry.OpenSession` 严格按调用方指定的 `HarnessKind` 路由，**绝不静默降级或自动切换**至其他引擎；
 - 当 `settings.json` 将某引擎设为 `Enabled: false` 时，`Registry` 强制覆盖 `Available = false`；
 - `OpenSession` 命中缓存且结果为不可用时，会自动以 `forceProbe = true` 触发一次重探，确保新安装的 CLI 立即生效；
-- 驱动必须如实声明 `HarnessCapabilities`（流式、审批、参数改写、Steer、FollowUp、会话恢复），注册表自动补全非 nil 零值位图。
+- 驱动必须如实声明 `HarnessCapabilities`（流式、审批、参数改写、Steer、FollowUp、会话恢复），注册表自动补全非 nil 零值位图；
+- 共享 ACP 连接池仅允许进程级不可热变属性（`ACPBucketKey`：二进制、mtime/size、`isolation_mode`、`auto_approve`、`sandbox`、`enable_elicitation`、参数与环境指纹）完全一致的逻辑会话复用；
+- 外部子代理严禁缓存静态沙箱根目录，每次 `fs/read_text_file` / `fs/write_text_file` 回调须实时与父会话最新挂载根目录求交集。
 
 ## 反模式
 
 - 在某一驱动不可用时擅自回退到另一个可用引擎（违反无静默降级契约）；
-- 未将外部子进程接入 `supervisor.ProcessSupervisor` 导致会话终止后遗留孤儿进程。
+- 未将外部子进程接入 `supervisor.ProcessSupervisor` 导致会话终止后遗留孤儿进程；
+- 在持有 `acpMuxConnection.mu` 期间启动子进程、发起 ACP RPC 或反向调用 `acpMuxPool` 方法（破坏锁序死锁）；
+- 使用默认 64 KiB `bufio.Scanner` 读取外部 CLI 长 JSON/SSE 帧（须用 `ReadLineFrames` / `ReadSSEFrames`）。
 
 ## 调试路径
 
 1. **引擎探测不到但本地已安装** → 用 `verdor ctl harnesses --force`（或传 `forceProbe=true`）检查 `settings.json` 覆盖路径与 `PATH`；
-2. **Steer / FollowUp 报 `Unimplemented`** → 核查对应外部驱动在 `Probe` / 会话创建时上报的 `HarnessCapabilities`；
-3. **测试验证** → 运行 `go test ./internal/harness/...`。
+2. **ACP 多会话复用异常或旧配置未生效** → 核查 `ACPBucketKey` 字段及 `Registry.InvalidateKind` 是否将旧桶标记 `draining`；
+3. **Steer / FollowUp / Fork 报 `Unimplemented`** → 核查对应驱动在 `Probe` / 会话创建时上报的 `HarnessCapabilities`；
+4. **测试验证** → 运行 `go test ./internal/harness/...`。
