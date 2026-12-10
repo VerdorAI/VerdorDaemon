@@ -19,28 +19,20 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	PluginService_PreviewLink_FullMethodName                  = "/verdor.core.v1.PluginService/PreviewLink"
-	PluginService_ListPlugins_FullMethodName                  = "/verdor.core.v1.PluginService/ListPlugins"
-	PluginService_SetPluginTrust_FullMethodName               = "/verdor.core.v1.PluginService/SetPluginTrust"
-	PluginService_ReadPluginAsset_FullMethodName              = "/verdor.core.v1.PluginService/ReadPluginAsset"
-	PluginService_GetPluginView_FullMethodName                = "/verdor.core.v1.PluginService/GetPluginView"
-	PluginService_InvokePluginAction_FullMethodName           = "/verdor.core.v1.PluginService/InvokePluginAction"
-	PluginService_RenderPluginTui_FullMethodName              = "/verdor.core.v1.PluginService/RenderPluginTui"
-	PluginService_ListPluginBoardStatus_FullMethodName        = "/verdor.core.v1.PluginService/ListPluginBoardStatus"
-	PluginService_ScanLocalExternalPlugins_FullMethodName     = "/verdor.core.v1.PluginService/ScanLocalExternalPlugins"
-	PluginService_InspectExternalPlugin_FullMethodName        = "/verdor.core.v1.PluginService/InspectExternalPlugin"
-	PluginService_InstallExternalPlugin_FullMethodName        = "/verdor.core.v1.PluginService/InstallExternalPlugin"
-	PluginService_UpdateImportedPlugin_FullMethodName         = "/verdor.core.v1.PluginService/UpdateImportedPlugin"
-	PluginService_UninstallPlugin_FullMethodName              = "/verdor.core.v1.PluginService/UninstallPlugin"
-	PluginService_GetBrowserRuntimeStatus_FullMethodName      = "/verdor.core.v1.PluginService/GetBrowserRuntimeStatus"
-	PluginService_InstallManagedBrowserRuntime_FullMethodName = "/verdor.core.v1.PluginService/InstallManagedBrowserRuntime"
-	PluginService_BrowserOpenTab_FullMethodName               = "/verdor.core.v1.PluginService/BrowserOpenTab"
-	PluginService_BrowserNavigate_FullMethodName              = "/verdor.core.v1.PluginService/BrowserNavigate"
-	PluginService_BrowserControl_FullMethodName               = "/verdor.core.v1.PluginService/BrowserControl"
-	PluginService_BrowserDispatchInput_FullMethodName         = "/verdor.core.v1.PluginService/BrowserDispatchInput"
-	PluginService_BrowserWatchTab_FullMethodName              = "/verdor.core.v1.PluginService/BrowserWatchTab"
-	PluginService_BrowserListTabs_FullMethodName              = "/verdor.core.v1.PluginService/BrowserListTabs"
-	PluginService_BrowserImportCookies_FullMethodName         = "/verdor.core.v1.PluginService/BrowserImportCookies"
+	PluginService_PreviewLink_FullMethodName              = "/verdor.core.v1.PluginService/PreviewLink"
+	PluginService_ListPlugins_FullMethodName              = "/verdor.core.v1.PluginService/ListPlugins"
+	PluginService_SetPluginTrust_FullMethodName           = "/verdor.core.v1.PluginService/SetPluginTrust"
+	PluginService_ReadPluginAsset_FullMethodName          = "/verdor.core.v1.PluginService/ReadPluginAsset"
+	PluginService_GetPluginView_FullMethodName            = "/verdor.core.v1.PluginService/GetPluginView"
+	PluginService_InvokePluginAction_FullMethodName       = "/verdor.core.v1.PluginService/InvokePluginAction"
+	PluginService_RenderPluginTui_FullMethodName          = "/verdor.core.v1.PluginService/RenderPluginTui"
+	PluginService_ListPluginBoardStatus_FullMethodName    = "/verdor.core.v1.PluginService/ListPluginBoardStatus"
+	PluginService_ScanLocalExternalPlugins_FullMethodName = "/verdor.core.v1.PluginService/ScanLocalExternalPlugins"
+	PluginService_InspectExternalPlugin_FullMethodName    = "/verdor.core.v1.PluginService/InspectExternalPlugin"
+	PluginService_InstallExternalPlugin_FullMethodName    = "/verdor.core.v1.PluginService/InstallExternalPlugin"
+	PluginService_UpdateImportedPlugin_FullMethodName     = "/verdor.core.v1.PluginService/UpdateImportedPlugin"
+	PluginService_UninstallPlugin_FullMethodName          = "/verdor.core.v1.PluginService/UninstallPlugin"
+	PluginService_BrowserImportCookies_FullMethodName     = "/verdor.core.v1.PluginService/BrowserImportCookies"
 )
 
 // PluginServiceClient is the client API for PluginService service.
@@ -87,23 +79,7 @@ type PluginServiceClient interface {
 	UpdateImportedPlugin(ctx context.Context, in *UpdateImportedPluginRequest, opts ...grpc.CallOption) (*UpdateImportedPluginResponse, error)
 	// UninstallPlugin stops and removes an installed global plugin directory and grant.
 	UninstallPlugin(ctx context.Context, in *UninstallPluginRequest, opts ...grpc.CallOption) (*UninstallPluginResponse, error)
-	// GetBrowserRuntimeStatus probes the host's four-tier unified browser kernel readiness.
-	GetBrowserRuntimeStatus(ctx context.Context, in *GetBrowserRuntimeStatusRequest, opts ...grpc.CallOption) (*GetBrowserRuntimeStatusResponse, error)
-	// InstallManagedBrowserRuntime downloads and verifies the managed headless browser kernel on demand.
-	InstallManagedBrowserRuntime(ctx context.Context, in *InstallManagedBrowserRuntimeRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[InstallManagedBrowserRuntimeResponse], error)
-	// BrowserOpenTab opens or reuses a tab inside the Daemon-hosted unified browser runtime.
-	BrowserOpenTab(ctx context.Context, in *BrowserOpenTabRequest, opts ...grpc.CallOption) (*BrowserOpenTabResponse, error)
-	// BrowserNavigate navigates an existing unified browser tab to an HTTP/HTTPS URL.
-	BrowserNavigate(ctx context.Context, in *BrowserNavigateRequest, opts ...grpc.CallOption) (*BrowserNavigateResponse, error)
-	// BrowserControl runs navigation, viewport, lifecycle, or cookie maintenance actions on the unified browser.
-	BrowserControl(ctx context.Context, in *BrowserControlRequest, opts ...grpc.CallOption) (*BrowserControlResponse, error)
-	// BrowserDispatchInput forwards pointer, wheel, or keyboard input events to a unified browser tab.
-	BrowserDispatchInput(ctx context.Context, in *BrowserDispatchInputRequest, opts ...grpc.CallOption) (*BrowserDispatchInputResponse, error)
-	// BrowserWatchTab streams tab navigation state, console issues, and rendered viewport frames.
-	BrowserWatchTab(ctx context.Context, in *BrowserWatchTabRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BrowserWatchTabResponse], error)
-	// BrowserListTabs returns currently open unified browser tabs on this Daemon.
-	BrowserListTabs(ctx context.Context, in *BrowserListTabsRequest, opts ...grpc.CallOption) (*BrowserListTabsResponse, error)
-	// BrowserImportCookies imports legacy cookies (e.g. from Electron persist:verdor-preview) into the unified Daemon store.
+	// BrowserImportCookies syncs cookies from the desktop built-in browser into the Daemon cookie store.
 	BrowserImportCookies(ctx context.Context, in *BrowserImportCookiesRequest, opts ...grpc.CallOption) (*BrowserImportCookiesResponse, error)
 }
 
@@ -245,104 +221,6 @@ func (c *pluginServiceClient) UninstallPlugin(ctx context.Context, in *Uninstall
 	return out, nil
 }
 
-func (c *pluginServiceClient) GetBrowserRuntimeStatus(ctx context.Context, in *GetBrowserRuntimeStatusRequest, opts ...grpc.CallOption) (*GetBrowserRuntimeStatusResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(GetBrowserRuntimeStatusResponse)
-	err := c.cc.Invoke(ctx, PluginService_GetBrowserRuntimeStatus_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *pluginServiceClient) InstallManagedBrowserRuntime(ctx context.Context, in *InstallManagedBrowserRuntimeRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[InstallManagedBrowserRuntimeResponse], error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &PluginService_ServiceDesc.Streams[0], PluginService_InstallManagedBrowserRuntime_FullMethodName, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	x := &grpc.GenericClientStream[InstallManagedBrowserRuntimeRequest, InstallManagedBrowserRuntimeResponse]{ClientStream: stream}
-	if err := x.ClientStream.SendMsg(in); err != nil {
-		return nil, err
-	}
-	if err := x.ClientStream.CloseSend(); err != nil {
-		return nil, err
-	}
-	return x, nil
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type PluginService_InstallManagedBrowserRuntimeClient = grpc.ServerStreamingClient[InstallManagedBrowserRuntimeResponse]
-
-func (c *pluginServiceClient) BrowserOpenTab(ctx context.Context, in *BrowserOpenTabRequest, opts ...grpc.CallOption) (*BrowserOpenTabResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BrowserOpenTabResponse)
-	err := c.cc.Invoke(ctx, PluginService_BrowserOpenTab_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *pluginServiceClient) BrowserNavigate(ctx context.Context, in *BrowserNavigateRequest, opts ...grpc.CallOption) (*BrowserNavigateResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BrowserNavigateResponse)
-	err := c.cc.Invoke(ctx, PluginService_BrowserNavigate_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *pluginServiceClient) BrowserControl(ctx context.Context, in *BrowserControlRequest, opts ...grpc.CallOption) (*BrowserControlResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BrowserControlResponse)
-	err := c.cc.Invoke(ctx, PluginService_BrowserControl_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *pluginServiceClient) BrowserDispatchInput(ctx context.Context, in *BrowserDispatchInputRequest, opts ...grpc.CallOption) (*BrowserDispatchInputResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BrowserDispatchInputResponse)
-	err := c.cc.Invoke(ctx, PluginService_BrowserDispatchInput_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *pluginServiceClient) BrowserWatchTab(ctx context.Context, in *BrowserWatchTabRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BrowserWatchTabResponse], error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &PluginService_ServiceDesc.Streams[1], PluginService_BrowserWatchTab_FullMethodName, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	x := &grpc.GenericClientStream[BrowserWatchTabRequest, BrowserWatchTabResponse]{ClientStream: stream}
-	if err := x.ClientStream.SendMsg(in); err != nil {
-		return nil, err
-	}
-	if err := x.ClientStream.CloseSend(); err != nil {
-		return nil, err
-	}
-	return x, nil
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type PluginService_BrowserWatchTabClient = grpc.ServerStreamingClient[BrowserWatchTabResponse]
-
-func (c *pluginServiceClient) BrowserListTabs(ctx context.Context, in *BrowserListTabsRequest, opts ...grpc.CallOption) (*BrowserListTabsResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BrowserListTabsResponse)
-	err := c.cc.Invoke(ctx, PluginService_BrowserListTabs_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *pluginServiceClient) BrowserImportCookies(ctx context.Context, in *BrowserImportCookiesRequest, opts ...grpc.CallOption) (*BrowserImportCookiesResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(BrowserImportCookiesResponse)
@@ -397,23 +275,7 @@ type PluginServiceServer interface {
 	UpdateImportedPlugin(context.Context, *UpdateImportedPluginRequest) (*UpdateImportedPluginResponse, error)
 	// UninstallPlugin stops and removes an installed global plugin directory and grant.
 	UninstallPlugin(context.Context, *UninstallPluginRequest) (*UninstallPluginResponse, error)
-	// GetBrowserRuntimeStatus probes the host's four-tier unified browser kernel readiness.
-	GetBrowserRuntimeStatus(context.Context, *GetBrowserRuntimeStatusRequest) (*GetBrowserRuntimeStatusResponse, error)
-	// InstallManagedBrowserRuntime downloads and verifies the managed headless browser kernel on demand.
-	InstallManagedBrowserRuntime(*InstallManagedBrowserRuntimeRequest, grpc.ServerStreamingServer[InstallManagedBrowserRuntimeResponse]) error
-	// BrowserOpenTab opens or reuses a tab inside the Daemon-hosted unified browser runtime.
-	BrowserOpenTab(context.Context, *BrowserOpenTabRequest) (*BrowserOpenTabResponse, error)
-	// BrowserNavigate navigates an existing unified browser tab to an HTTP/HTTPS URL.
-	BrowserNavigate(context.Context, *BrowserNavigateRequest) (*BrowserNavigateResponse, error)
-	// BrowserControl runs navigation, viewport, lifecycle, or cookie maintenance actions on the unified browser.
-	BrowserControl(context.Context, *BrowserControlRequest) (*BrowserControlResponse, error)
-	// BrowserDispatchInput forwards pointer, wheel, or keyboard input events to a unified browser tab.
-	BrowserDispatchInput(context.Context, *BrowserDispatchInputRequest) (*BrowserDispatchInputResponse, error)
-	// BrowserWatchTab streams tab navigation state, console issues, and rendered viewport frames.
-	BrowserWatchTab(*BrowserWatchTabRequest, grpc.ServerStreamingServer[BrowserWatchTabResponse]) error
-	// BrowserListTabs returns currently open unified browser tabs on this Daemon.
-	BrowserListTabs(context.Context, *BrowserListTabsRequest) (*BrowserListTabsResponse, error)
-	// BrowserImportCookies imports legacy cookies (e.g. from Electron persist:verdor-preview) into the unified Daemon store.
+	// BrowserImportCookies syncs cookies from the desktop built-in browser into the Daemon cookie store.
 	BrowserImportCookies(context.Context, *BrowserImportCookiesRequest) (*BrowserImportCookiesResponse, error)
 	mustEmbedUnimplementedPluginServiceServer()
 }
@@ -463,30 +325,6 @@ func (UnimplementedPluginServiceServer) UpdateImportedPlugin(context.Context, *U
 }
 func (UnimplementedPluginServiceServer) UninstallPlugin(context.Context, *UninstallPluginRequest) (*UninstallPluginResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UninstallPlugin not implemented")
-}
-func (UnimplementedPluginServiceServer) GetBrowserRuntimeStatus(context.Context, *GetBrowserRuntimeStatusRequest) (*GetBrowserRuntimeStatusResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetBrowserRuntimeStatus not implemented")
-}
-func (UnimplementedPluginServiceServer) InstallManagedBrowserRuntime(*InstallManagedBrowserRuntimeRequest, grpc.ServerStreamingServer[InstallManagedBrowserRuntimeResponse]) error {
-	return status.Error(codes.Unimplemented, "method InstallManagedBrowserRuntime not implemented")
-}
-func (UnimplementedPluginServiceServer) BrowserOpenTab(context.Context, *BrowserOpenTabRequest) (*BrowserOpenTabResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method BrowserOpenTab not implemented")
-}
-func (UnimplementedPluginServiceServer) BrowserNavigate(context.Context, *BrowserNavigateRequest) (*BrowserNavigateResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method BrowserNavigate not implemented")
-}
-func (UnimplementedPluginServiceServer) BrowserControl(context.Context, *BrowserControlRequest) (*BrowserControlResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method BrowserControl not implemented")
-}
-func (UnimplementedPluginServiceServer) BrowserDispatchInput(context.Context, *BrowserDispatchInputRequest) (*BrowserDispatchInputResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method BrowserDispatchInput not implemented")
-}
-func (UnimplementedPluginServiceServer) BrowserWatchTab(*BrowserWatchTabRequest, grpc.ServerStreamingServer[BrowserWatchTabResponse]) error {
-	return status.Error(codes.Unimplemented, "method BrowserWatchTab not implemented")
-}
-func (UnimplementedPluginServiceServer) BrowserListTabs(context.Context, *BrowserListTabsRequest) (*BrowserListTabsResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method BrowserListTabs not implemented")
 }
 func (UnimplementedPluginServiceServer) BrowserImportCookies(context.Context, *BrowserImportCookiesRequest) (*BrowserImportCookiesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BrowserImportCookies not implemented")
@@ -746,136 +584,6 @@ func _PluginService_UninstallPlugin_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
-func _PluginService_GetBrowserRuntimeStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetBrowserRuntimeStatusRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PluginServiceServer).GetBrowserRuntimeStatus(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PluginService_GetBrowserRuntimeStatus_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PluginServiceServer).GetBrowserRuntimeStatus(ctx, req.(*GetBrowserRuntimeStatusRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _PluginService_InstallManagedBrowserRuntime_Handler(srv interface{}, stream grpc.ServerStream) error {
-	m := new(InstallManagedBrowserRuntimeRequest)
-	if err := stream.RecvMsg(m); err != nil {
-		return err
-	}
-	return srv.(PluginServiceServer).InstallManagedBrowserRuntime(m, &grpc.GenericServerStream[InstallManagedBrowserRuntimeRequest, InstallManagedBrowserRuntimeResponse]{ServerStream: stream})
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type PluginService_InstallManagedBrowserRuntimeServer = grpc.ServerStreamingServer[InstallManagedBrowserRuntimeResponse]
-
-func _PluginService_BrowserOpenTab_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BrowserOpenTabRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PluginServiceServer).BrowserOpenTab(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PluginService_BrowserOpenTab_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PluginServiceServer).BrowserOpenTab(ctx, req.(*BrowserOpenTabRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _PluginService_BrowserNavigate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BrowserNavigateRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PluginServiceServer).BrowserNavigate(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PluginService_BrowserNavigate_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PluginServiceServer).BrowserNavigate(ctx, req.(*BrowserNavigateRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _PluginService_BrowserControl_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BrowserControlRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PluginServiceServer).BrowserControl(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PluginService_BrowserControl_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PluginServiceServer).BrowserControl(ctx, req.(*BrowserControlRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _PluginService_BrowserDispatchInput_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BrowserDispatchInputRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PluginServiceServer).BrowserDispatchInput(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PluginService_BrowserDispatchInput_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PluginServiceServer).BrowserDispatchInput(ctx, req.(*BrowserDispatchInputRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _PluginService_BrowserWatchTab_Handler(srv interface{}, stream grpc.ServerStream) error {
-	m := new(BrowserWatchTabRequest)
-	if err := stream.RecvMsg(m); err != nil {
-		return err
-	}
-	return srv.(PluginServiceServer).BrowserWatchTab(m, &grpc.GenericServerStream[BrowserWatchTabRequest, BrowserWatchTabResponse]{ServerStream: stream})
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type PluginService_BrowserWatchTabServer = grpc.ServerStreamingServer[BrowserWatchTabResponse]
-
-func _PluginService_BrowserListTabs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BrowserListTabsRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PluginServiceServer).BrowserListTabs(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PluginService_BrowserListTabs_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PluginServiceServer).BrowserListTabs(ctx, req.(*BrowserListTabsRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _PluginService_BrowserImportCookies_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BrowserImportCookiesRequest)
 	if err := dec(in); err != nil {
@@ -954,45 +662,10 @@ var PluginService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _PluginService_UninstallPlugin_Handler,
 		},
 		{
-			MethodName: "GetBrowserRuntimeStatus",
-			Handler:    _PluginService_GetBrowserRuntimeStatus_Handler,
-		},
-		{
-			MethodName: "BrowserOpenTab",
-			Handler:    _PluginService_BrowserOpenTab_Handler,
-		},
-		{
-			MethodName: "BrowserNavigate",
-			Handler:    _PluginService_BrowserNavigate_Handler,
-		},
-		{
-			MethodName: "BrowserControl",
-			Handler:    _PluginService_BrowserControl_Handler,
-		},
-		{
-			MethodName: "BrowserDispatchInput",
-			Handler:    _PluginService_BrowserDispatchInput_Handler,
-		},
-		{
-			MethodName: "BrowserListTabs",
-			Handler:    _PluginService_BrowserListTabs_Handler,
-		},
-		{
 			MethodName: "BrowserImportCookies",
 			Handler:    _PluginService_BrowserImportCookies_Handler,
 		},
 	},
-	Streams: []grpc.StreamDesc{
-		{
-			StreamName:    "InstallManagedBrowserRuntime",
-			Handler:       _PluginService_InstallManagedBrowserRuntime_Handler,
-			ServerStreams: true,
-		},
-		{
-			StreamName:    "BrowserWatchTab",
-			Handler:       _PluginService_BrowserWatchTab_Handler,
-			ServerStreams: true,
-		},
-	},
+	Streams:  []grpc.StreamDesc{},
 	Metadata: "verdor/core/v1/plugin.proto",
 }

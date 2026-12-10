@@ -72,76 +72,27 @@ type SettingsConfig struct {
 	HarnessPool          *HarnessPoolConfig            `json:"harness_pool,omitempty"`           // 外部执行引擎懒唤醒、闲置休眠与 ACP 按桶连接池调度参数
 	Update               *DaemonUpdateConfig           `json:"update,omitempty"`                 // 守护进程更新追踪频道与远端更新授权开关配置
 	Rollback             *RollbackConfig               `json:"rollback,omitempty"`               // 单会话零损对话回退检查点保留窗口配置（硬上限 50，见 design/0040）
-	Browser              *BrowserConfig                `json:"browser,omitempty"`                // 统一内置浏览器持久化模式、自定义内核路径与内部 Cookie 复用开关配置（见 design/0014 §6、design/0015）
+	Browser              *BrowserConfig                `json:"browser,omitempty"`                // 内置浏览器共享 Cookie 复用开关配置（见 design/0013、design/0015）
 }
 
 // ==============================
-// 统一内置浏览器与内部 Cookie 复用配置（design/0014 §6 · design/0015）
+// 内置浏览器共享 Cookie 复用配置（design/0013 · design/0015）
 // ==============================
 
-// 统一内置浏览器支持的持久化模式常量。
-const (
-	BrowserPersistenceModeIsolated     = "isolated"      // 推荐默认：独立持久化目录，全端复用且与个人日常浏览器安全隔离
-	BrowserPersistenceModeEphemeral    = "ephemeral"     // 无痕临时目录，会话/守护退出自动清理
-	BrowserPersistenceModeScopedImport = "scoped-import" // 按域授权导入模式
-	BrowserPersistenceModeAttachedHost = "attached-host" // 显式附着用户本机调试端口浏览器实例
-)
-
-// BrowserConfig 定义 ~/.verdor/daemon/settings.json 中 browser 分区的统一浏览器与内部 Cookie 策略。
+// BrowserConfig 定义 ~/.verdor/daemon/settings.json 中 browser 分区的内部 Cookie 共享开关配置。
 //
 // AllowInternalCookies 为指针以严格区分「未配置（nil -> 默认 false）」与显式开关值，
 // 防止局部更新其余设置时发生零值覆写（参见 incidents/0008）。
 type BrowserConfig struct {
-	AllowInternalCookies *bool  `json:"allow_internal_cookies,omitempty"` // 是否允许网页预览按精确域名复用内置浏览器 Cookie（默认 false）
-	ExecutablePath       string `json:"executable_path,omitempty"`        // 可选手动覆盖的 Chromium 系浏览器可执行文件路径（留空表示自动探测）
-	PersistenceMode      string `json:"persistence_mode,omitempty"`       // 持久化档位：isolated（默认）| ephemeral | scoped-import | attached-host
+	AllowInternalCookies *bool `json:"allow_internal_cookies,omitempty"` // 是否允许网页预览按精确域名复用内置浏览器 Cookie（默认 false）
 }
 
-// NormalizeBrowserPersistenceMode 归一化浏览器持久化档位；空串默认回退为 [BrowserPersistenceModeIsolated]。
-func NormalizeBrowserPersistenceMode(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", BrowserPersistenceModeIsolated:
-		return BrowserPersistenceModeIsolated, nil
-	case BrowserPersistenceModeEphemeral:
-		return BrowserPersistenceModeEphemeral, nil
-	case BrowserPersistenceModeScopedImport:
-		return BrowserPersistenceModeScopedImport, nil
-	case BrowserPersistenceModeAttachedHost:
-		return BrowserPersistenceModeAttachedHost, nil
-	default:
-		return "", fmt.Errorf("%w: invalid browser.persistence_mode %q (expected isolated|ephemeral|scoped-import|attached-host)", ErrConfigInvalid, raw)
+// ResolveAllowBrowserInternalCookies 将可选的 [BrowserConfig] 归一化为生效开关值；缺省严格返回 false。
+func ResolveAllowBrowserInternalCookies(cfg *BrowserConfig) bool {
+	if cfg == nil || cfg.AllowInternalCookies == nil {
+		return false
 	}
-}
-
-// ValidateBrowserConfig 校验可选的 [BrowserConfig] 持久化档位与自定义路径是否合法。
-func ValidateBrowserConfig(cfg *BrowserConfig) error {
-	if cfg == nil {
-		return nil
-	}
-	if _, err := NormalizeBrowserPersistenceMode(cfg.PersistenceMode); err != nil {
-		return err
-	}
-	execPath := strings.TrimSpace(cfg.ExecutablePath)
-	if strings.ContainsAny(execPath, "\x00\r\n") {
-		return fmt.Errorf("%w: browser.executable_path contains invalid control characters", ErrConfigInvalid)
-	}
-	return nil
-}
-
-// ResolveBrowserConfig 将可选的 [BrowserConfig] 归一化为生效配置；缺省时 Cookie 复用严格关闭（false）。
-func ResolveBrowserConfig(cfg *BrowserConfig) (allowInternalCookies bool, executablePath string, persistenceMode string) {
-	if cfg == nil {
-		return false, "", BrowserPersistenceModeIsolated
-	}
-	if cfg.AllowInternalCookies != nil {
-		allowInternalCookies = *cfg.AllowInternalCookies
-	}
-	executablePath = strings.TrimSpace(cfg.ExecutablePath)
-	mode, err := NormalizeBrowserPersistenceMode(cfg.PersistenceMode)
-	if err != nil {
-		mode = BrowserPersistenceModeIsolated
-	}
-	return allowInternalCookies, executablePath, mode
+	return *cfg.AllowInternalCookies
 }
 
 // ==============================
@@ -541,8 +492,6 @@ type SettingsPatch struct {
 	UpdateChannel               *string                   // 非 nil 时更新更新追踪频道（stable|beta|nightly，兼容 preview/rc 归一为 beta）；不提供 AllowRemoteUpdate 字段以杜绝远程修改
 	MaxRollbackCheckpoints      *uint32                   // 非 nil 时更新单会话回退检查点上限（0..50，nil 保持原值防 incidents/0008）
 	AllowBrowserInternalCookies *bool                     // 非 nil 时更新网页预览是否允许按精确域名复用内置浏览器 Cookie（默认 false）
-	BrowserExecutablePath       *string                   // 非 nil 时更新手动指定的浏览器内核路径（空串恢复四级自动探测）
-	BrowserPersistenceMode      *string                   // 非 nil 时更新内置浏览器持久化档位（isolated|ephemeral|scoped-import|attached-host）
 }
 
 // HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。

@@ -43,11 +43,9 @@ type HubRelayMultiRuntimeHook interface {
 	HubRelayStates() map[string]HubRelayRuntimeState
 }
 
-// BrowserRuntimeHook 定义配置层与统一内置浏览器运行时之间的状态探测与配置变更通知契约。
-type BrowserRuntimeHook interface {
-	// ProbeRuntimeSummary 返回当前宿主机的四级浏览器内核探测摘要。
-	ProbeRuntimeSummary(ctx context.Context) *corev1.BrowserRuntimeSummary
-	// OnBrowserSettingsChanged 在浏览器 Cookie 授权、内核路径或持久化模式变更后通知下游刷新或失效缓存。
+// BrowserSettingsHook 定义配置层与共享 Cookie Store 之间的开关变更通知契约。
+type BrowserSettingsHook interface {
+	// OnBrowserSettingsChanged 在浏览器 Cookie 共享开关变更后通知下游清理或失效缓存。
 	OnBrowserSettingsChanged(ctx context.Context)
 }
 
@@ -62,7 +60,7 @@ type ConfigServiceHandler struct {
 	modelCatalog           *modelcatalog.Catalog      // 可选 models.dev 模型元信息目录缓存
 	ephemeral              bool                       // 是否运行在 --ephemeral 临时边车模式（禁止绑定持久化中继）
 	hubHook                HubRelayRuntimeHook        // 可选运行时 HubConnector 热重载与状态查询桥接
-	browserHook            BrowserRuntimeHook         // 可选统一浏览器内核探测与配置变更失效回调
+	browserHook            BrowserSettingsHook        // 可选共享 Cookie 开关变更失效回调
 	onConfigMutated        func()                     // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
 	onHarnessConfigMutated func(corev1.HarnessKind)   // 可选引擎配置写后钩子（精准通知 Registry 失效指定引擎缓存与旧连接桶）
 }
@@ -74,14 +72,14 @@ func (h *ConfigServiceHandler) WithHubRelayHook(hook HubRelayRuntimeHook, epheme
 	return h
 }
 
-// WithBrowserRuntimeHook 挂载统一内置浏览器内核探测器与配置变更回调。
-func (h *ConfigServiceHandler) WithBrowserRuntimeHook(hook BrowserRuntimeHook) *ConfigServiceHandler {
+// WithBrowserSettingsHook 挂载浏览器 Cookie 共享开关变更回调。
+func (h *ConfigServiceHandler) WithBrowserSettingsHook(hook BrowserSettingsHook) *ConfigServiceHandler {
 	h.browserHook = hook
 	return h
 }
 
-// SetBrowserRuntimeHook 在装配阶段挂载统一内置浏览器内核探测与回调钩子。
-func (h *ConfigServiceHandler) SetBrowserRuntimeHook(hook BrowserRuntimeHook) {
+// SetBrowserSettingsHook 在装配阶段挂载浏览器 Cookie 共享开关变更回调。
+func (h *ConfigServiceHandler) SetBrowserSettingsHook(hook BrowserSettingsHook) {
 	if h != nil {
 		h.browserHook = hook
 	}
@@ -143,9 +141,6 @@ func (h *ConfigServiceHandler) GetConfigSummary(ctx context.Context, _ *corev1.G
 	if h.modelCatalog != nil {
 		h.modelCatalog.EnsureFreshAsync(ctx)
 		h.modelCatalog.EnrichConfigSummary(summary)
-	}
-	if h.browserHook != nil {
-		summary.BrowserRuntime = h.browserHook.ProbeRuntimeSummary(ctx)
 	}
 	return summary, nil
 }
@@ -209,17 +204,6 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		patch.AllowBrowserInternalCookies = req.AllowBrowserInternalCookies
 		browserMutated = true
 	}
-	if req.BrowserExecutablePath != nil {
-		patch.BrowserExecutablePath = req.BrowserExecutablePath
-		browserMutated = true
-	}
-	if req.BrowserPersistenceMode != nil {
-		if _, mErr := contracts.NormalizeBrowserPersistenceMode(*req.BrowserPersistenceMode); mErr != nil {
-			return nil, mapConfigError(mErr)
-		}
-		patch.BrowserPersistenceMode = req.BrowserPersistenceMode
-		browserMutated = true
-	}
 
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
 		return nil, mapConfigError(err)
@@ -236,9 +220,6 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	if h.modelCatalog != nil {
 		h.modelCatalog.EnsureFreshAsync(ctx)
 		h.modelCatalog.EnrichConfigSummary(summary)
-	}
-	if h.browserHook != nil {
-		summary.BrowserRuntime = h.browserHook.ProbeRuntimeSummary(ctx)
 	}
 	return &corev1.UpdateSettingsResponse{Summary: summary}, nil
 }

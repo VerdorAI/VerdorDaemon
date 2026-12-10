@@ -527,7 +527,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if cfgServer == nil {
 		handler := config.NewConfigServiceHandler(r.deps.Config, r.deps.Store).
 			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral).
-			WithBrowserRuntimeHook(browserMgr)
+			WithBrowserSettingsHook(browserMgr)
 		if invalidator, ok := r.deps.Harnesses.(interface{ InvalidateKind(corev1.HarnessKind) }); ok {
 			handler.WithOnConfigMutated(func() {
 				invalidator.InvalidateKind(corev1.HarnessKind_HARNESS_KIND_BAMBOO)
@@ -541,8 +541,8 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if setter, ok := cfgServer.(interface{ SetModelCatalog(*modelcatalog.Catalog) }); ok {
 		setter.SetModelCatalog(modelCatalog)
 	}
-	if setter, ok := cfgServer.(interface{ SetBrowserRuntimeHook(config.BrowserRuntimeHook) }); ok {
-		setter.SetBrowserRuntimeHook(browserMgr)
+	if setter, ok := cfgServer.(interface{ SetBrowserSettingsHook(config.BrowserSettingsHook) }); ok {
+		setter.SetBrowserSettingsHook(browserMgr)
 	}
 	projServer := r.deps.ProjectServer
 	if projServer == nil {

@@ -26,7 +26,7 @@ VerdorDaemon/
     ├── transport/                 # 原子 UDS、Direct TLS 1.3、Origin 标记与 Hub Noise NK/yamux/Connect 桥接
     ├── supervisor/                # PGID / Job Object 进程树隔离与跨代际孤儿回收
     ├── background/                # 用户交互 PTY 与会话后台 PTY 管理（2 MiB 环形缓冲 + 视口仲裁）
-    ├── browser/                   # 统一内置浏览器运行时（verdor-browser）：四级内核探测、按需托管下载、CDP 与唯一 Cookie Store
+    ├── browser/                   # 受控内置浏览器共享 Cookie Store：按开关持久化同步与精确域名过滤
     ├── daemon/                    # DaemonCorePool、SessionActor（懒唤醒/模式热切）、ApprovalBroker 与 gRPC 适配
     ├── harness/                   # 多引擎 Registry/策略路由、I/O 归一化、bamboo/ 内生驱动与 external/ 外部适配器
     ├── modelcatalog/              # models.dev 目录拉取（ETag + 24h TTL）、0600 精简缓存与四级模型 ID 匹配
@@ -57,7 +57,7 @@ VerdorDaemon/
 | 调整内嵌 MCP 网关、打标工具或 Skill | `internal/mcpbridge/` + `internal/skills/` | 32 字节会话 Bearer Token、`verdor_manage_session_tags`、`os.OpenRoot` |
 | 修改插件宿主、外部导入或隔离凭据 | [`internal/plugin/INITDEEP.md`](./internal/plugin/INITDEEP.md) | `Broker`、`GrantManager`、`HostCallbackHub`、`importer/`、`secrets.json` |
 | 调整链接卡片与 SSRF 防护 | `internal/preview/` | 插件优先 → 内置实体 → 网页四重 SSRF 抓取（支持 opt-in 同域 Cookie 复用与 `anon:`/`auth:` 缓存隔离） |
-| 调整统一内置浏览器与内核探测 | `internal/browser/` | 四级内核探测、按需托管内核下载（SHA-256 + 防 Zip Slip）、纯 Go CDP 与唯一 Cookie Store |
+| 调整受控共享 Cookie 存储 | `internal/browser/` | 仅在 `allow_internal_cookies` 开启时持久化同步桌面浏览器 Cookie 并执行精确域名/路径/`Secure` 过滤 |
 | 修改虚拟项目空间与挂载安全 | [`internal/project/INITDEEP.md`](./internal/project/INITDEEP.md) | 软链 / NTFS Junction 热切与 `ScopeArbiter` |
 | 修改自更新检查、Ed25519 验签或源回退 | `internal/updater/` | 纯标准库，仅信任官方基址与固化验签公钥 |
 | 调整工作区、Git 缓存或外部文件读取 | [`internal/workspace/INITDEEP.md`](./internal/workspace/INITDEEP.md) | `@mention`、`gitCache`、`ReadExternalFile`、Darwin 规范路径 |
