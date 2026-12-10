@@ -1,0 +1,454 @@
+package harness
+
+import (
+	"strings"
+	"sync"
+	"time"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+)
+
+// ==============================
+// 导出常量、事件发射器与作用域视图
+// ==============================
+
+// DefaultEventBufferSize 定义规范化事件流输出通道的默认缓冲容量，
+// 与 SessionActor 单订阅者缓冲队列规模保持一致。
+const DefaultEventBufferSize = 256
+
+// EventEmitter 线程安全地管理单个 [contracts.HarnessSession] 的 [contracts.CanonicalEvent] 输出通道。
+//
+// 发射器内部拆分状态互斥锁与通道发射读写锁，配合关闭广播信号实现三段式无死锁并发关闭；
+// 同时提供公共字段自动补齐、按流作用域隔离的文本防重（兼容外部子代理并行流）及单回合结算幂等守卫。
+type EventEmitter struct {
+	stateMu            sync.Mutex      // 仅保护元数据标量与防重表，持锁期间严禁写通道
+	closed             bool            // 标记发射器是否已进入关闭态
+	turnID             string          // 当前绑定的活跃回合 ID
+	externalSessionID  string          // 当前缓存的外部执行引擎会话 ID
+	settled            bool            // 标记当前回合是否已发射过 turn_settled
+	streamedTextScopes map[string]bool // 按逻辑流作用域键记录本回合是否已发射流式 text_delta
+
+	sendMu   sync.RWMutex                  // 协同保护 ch 的并发写入与最终关闭
+	ch       chan contracts.CanonicalEvent // 对外暴露的规范化事件缓冲通道
+	closedCh chan struct{}                 // 在 Close 时率先关闭以瞬时唤醒阻塞中的发送协程
+}
+
+// NewEventEmitter 创建缓冲容量为 bufSize 的 [EventEmitter] 实例。
+// 当 bufSize 小于或等于 0 时，自动采用 [DefaultEventBufferSize]。
+func NewEventEmitter(bufSize int) *EventEmitter {
+	if bufSize <= 0 {
+		bufSize = DefaultEventBufferSize
+	}
+	return &EventEmitter{
+		streamedTextScopes: make(map[string]bool),
+		ch:                 make(chan contracts.CanonicalEvent, bufSize),
+		closedCh:           make(chan struct{}),
+	}
+}
+
+// Events 返回供 [contracts.HarnessSession.Events] 直接透出的只读规范事件通道。
+// 当接收器为 nil 时返回 nil。
+func (e *EventEmitter) Events() <-chan contracts.CanonicalEvent {
+	if e == nil {
+		return nil
+	}
+	return e.ch
+}
+
+// BeginTurn 绑定新的活跃回合 ID，并重置本回合的流式文本防重表与结算幂等标志。
+func (e *EventEmitter) BeginTurn(turnID string) {
+	if e == nil {
+		return
+	}
+	e.stateMu.Lock()
+	e.turnID = strings.TrimSpace(turnID)
+	e.settled = false
+	clear(e.streamedTextScopes)
+	e.stateMu.Unlock()
+}
+
+// CurrentTurnID 线程安全地读取当前绑定的活跃回合 ID。
+func (e *EventEmitter) CurrentTurnID() string {
+	if e == nil {
+		return ""
+	}
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	return e.turnID
+}
+
+// SetExternalSessionID 线程安全地更新底层引擎分配或恢复的外部会话 ID；空白输入会被忽略。
+func (e *EventEmitter) SetExternalSessionID(id string) {
+	if e == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return
+	}
+	e.stateMu.Lock()
+	e.externalSessionID = trimmed
+	e.stateMu.Unlock()
+}
+
+// ExternalSessionID 线程安全地读取当前缓存的外部会话 ID。
+func (e *EventEmitter) ExternalSessionID() string {
+	if e == nil {
+		return ""
+	}
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	return e.externalSessionID
+}
+
+// Emit 发送任意 [contracts.CanonicalEvent]。
+//
+// 方法仅对零值的 TurnID、ExternalSessionID 与 TimestampUnixMs 自动补齐默认值，
+// 完整保留调用方显式填充的全部扩展字段（如 SubagentID、LinkedSubagentID 等）；
+// 对 [contracts.CanonicalEventTurnSettled] 实施单回合幂等守卫，在 [EventEmitter.Close] 后调用安全无副作用。
+func (e *EventEmitter) Emit(ev contracts.CanonicalEvent) {
+	if e == nil {
+		return
+	}
+	scopeKey := ev.SubagentID
+	e.emitScoped(scopeKey, ev, false)
+}
+
+// EmitText 在主对话流（作用域键为空串）发射非空文本增量，并标记主对话流本回合已产生流式输出。
+func (e *EventEmitter) EmitText(itemID, delta string) {
+	if e == nil || delta == "" {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:      contracts.CanonicalEventTextDelta,
+		ItemID:    itemID,
+		TextDelta: delta,
+	}, false)
+}
+
+// EmitFinalTextIfEmpty 仅当主对话流在本回合尚未发射过任何文本增量时，补发整段完整文本快照。
+// 若 fullText 为空或主对话流此前已通过 [EventEmitter.EmitText] 发射过增量，本方法静默跳过以防重复落盘。
+func (e *EventEmitter) EmitFinalTextIfEmpty(itemID, fullText string) {
+	if e == nil || fullText == "" {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:      contracts.CanonicalEventTextDelta,
+		ItemID:    itemID,
+		TextDelta: fullText,
+	}, true)
+}
+
+// EmitThinking 在主对话流发射非空思考链增量片段。
+func (e *EventEmitter) EmitThinking(itemID, delta string) {
+	if e == nil || delta == "" {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:          contracts.CanonicalEventThinkingDelta,
+		ItemID:        itemID,
+		ThinkingDelta: delta,
+	}, false)
+}
+
+// EmitToolStart 发射工具调用开始事件。
+func (e *EventEmitter) EmitToolStart(toolCallID, toolName, inputJSON string) {
+	if e == nil {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventToolCallStarted,
+		ToolCallID: toolCallID,
+		ToolName:   toolName,
+		InputJSON:  inputJSON,
+	}, false)
+}
+
+// EmitToolDelta 发射工具调用流式输出增量事件；outputDelta 为空时自动忽略。
+func (e *EventEmitter) EmitToolDelta(toolCallID, toolName, outputDelta string, isStderr bool) {
+	if e == nil || outputDelta == "" {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:        contracts.CanonicalEventToolCallDelta,
+		ToolCallID:  toolCallID,
+		ToolName:    toolName,
+		OutputDelta: outputDelta,
+		IsStderr:    isStderr,
+	}, false)
+}
+
+// EmitToolEnd 发射工具调用完成事件。
+func (e *EventEmitter) EmitToolEnd(toolCallID, toolName, output string, isError bool, durationMs int64) {
+	if e == nil {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventToolCallCompleted,
+		ToolCallID: toolCallID,
+		ToolName:   toolName,
+		Output:     output,
+		IsError:    isError,
+		DurationMs: durationMs,
+	}, false)
+}
+
+// EmitNotice 发射执行引擎系统通知事件。
+func (e *EventEmitter) EmitNotice(level, code, message string) {
+	if e == nil {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:          contracts.CanonicalEventSystemNotice,
+		NoticeLevel:   level,
+		NoticeCode:    code,
+		NoticeMessage: message,
+	}, false)
+}
+
+// EmitSettled 以单回合幂等方式发射回合结算事件（同一 [EventEmitter.BeginTurn] 周期内至多成功发射一次）。
+func (e *EventEmitter) EmitSettled(status corev1.TurnStatus, errMsg string) {
+	if e == nil {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:         contracts.CanonicalEventTurnSettled,
+		TurnStatus:   status,
+		ErrorMessage: errMsg,
+	}, false)
+}
+
+// WithScope 返回绑定至指定逻辑流作用域键（scopeKey）的轻量视图 [ScopedEmitter]。
+//
+// 该视图拥有独立于主对话流（""）的流式文本防重槽位，并在每次发射前依次调用可选修饰钩子 decorate，
+// 适用于外部子代理流或其他并发旁路事件源。
+func (e *EventEmitter) WithScope(scopeKey string, decorate ...func(*contracts.CanonicalEvent)) ScopedEmitter {
+	var hooks []func(*contracts.CanonicalEvent)
+	for _, fn := range decorate {
+		if fn != nil {
+			hooks = append(hooks, fn)
+		}
+	}
+	return ScopedEmitter{
+		emitter:  e,
+		scopeKey: scopeKey,
+		decorate: hooks,
+	}
+}
+
+// WithSubagent 返回绑定至指定外部子代理标识的 [ScopedEmitter]，
+// 自动以 subagentID 隔离流式文本防重状态，并在发射事件缺少 SubagentID 时自动注入该标识。
+func (e *EventEmitter) WithSubagent(subagentID string) ScopedEmitter {
+	trimmed := strings.TrimSpace(subagentID)
+	if trimmed == "" {
+		return e.WithScope("")
+	}
+	return e.WithScope(trimmed, func(ev *contracts.CanonicalEvent) {
+		if ev.SubagentID == "" {
+			ev.SubagentID = trimmed
+		}
+	})
+}
+
+// Close 幂等地关闭底层事件通道。
+//
+// 关闭严格按“置状态位 → 关闭 closedCh 唤醒满缓冲阻塞写协程 → 获取 sendMu 写锁排空在途发送 → 关闭 ch”顺序执行，
+// 保证与任意数量的并发 [EventEmitter.Emit] 协同运行绝不发生死锁或向已关闭通道发送的 panic。
+func (e *EventEmitter) Close() {
+	if e == nil {
+		return
+	}
+	e.stateMu.Lock()
+	if e.closed {
+		e.stateMu.Unlock()
+		return
+	}
+	e.closed = true
+	e.stateMu.Unlock()
+
+	close(e.closedCh)
+
+	e.sendMu.Lock()
+	close(e.ch)
+	e.sendMu.Unlock()
+}
+
+// Closed 线程安全地报告当前发射器是否已关闭。
+func (e *EventEmitter) Closed() bool {
+	if e == nil {
+		return true
+	}
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	return e.closed
+}
+
+// ClosedChan 返回在 [EventEmitter.Close] 被调用时即刻关闭的只读信号通道，
+// 供底层读循环或审批等待逻辑在 select 中联动退出。
+func (e *EventEmitter) ClosedChan() <-chan struct{} {
+	if e == nil {
+		return nil
+	}
+	return e.closedCh
+}
+
+// ScopedEmitter 是绑定了特定逻辑流作用域与事件修饰钩子的 [EventEmitter] 轻量值视图。
+type ScopedEmitter struct {
+	emitter  *EventEmitter                    // 底层共享事件发射器
+	scopeKey string                           // 当前作用域专属防重键
+	decorate []func(*contracts.CanonicalEvent) // 发射前按序执行的事件修饰钩子
+}
+
+// Emit 执行作用域修饰钩子后将 ev 委托给底层 [EventEmitter] 发射。
+func (s ScopedEmitter) Emit(ev contracts.CanonicalEvent) {
+	if s.emitter == nil {
+		return
+	}
+	s.applyDecorators(&ev)
+	s.emitter.emitScoped(s.scopeKey, ev, false)
+}
+
+// EmitText 在当前作用域发射非空文本增量，并仅置位当前作用域的流式防重标记。
+func (s ScopedEmitter) EmitText(itemID, delta string) {
+	if s.emitter == nil || delta == "" {
+		return
+	}
+	ev := contracts.CanonicalEvent{
+		Kind:      contracts.CanonicalEventTextDelta,
+		ItemID:    itemID,
+		TextDelta: delta,
+	}
+	s.applyDecorators(&ev)
+	s.emitter.emitScoped(s.scopeKey, ev, false)
+}
+
+// EmitFinalTextIfEmpty 仅当当前作用域在本回合尚未发射过流式文本增量时，补发整段文本快照。
+func (s ScopedEmitter) EmitFinalTextIfEmpty(itemID, fullText string) {
+	if s.emitter == nil || fullText == "" {
+		return
+	}
+	ev := contracts.CanonicalEvent{
+		Kind:      contracts.CanonicalEventTextDelta,
+		ItemID:    itemID,
+		TextDelta: fullText,
+	}
+	s.applyDecorators(&ev)
+	s.emitter.emitScoped(s.scopeKey, ev, true)
+}
+
+// EmitThinking 在当前作用域发射非空思考链增量。
+func (s ScopedEmitter) EmitThinking(itemID, delta string) {
+	if s.emitter == nil || delta == "" {
+		return
+	}
+	ev := contracts.CanonicalEvent{
+		Kind:          contracts.CanonicalEventThinkingDelta,
+		ItemID:        itemID,
+		ThinkingDelta: delta,
+	}
+	s.applyDecorators(&ev)
+	s.emitter.emitScoped(s.scopeKey, ev, false)
+}
+
+// EmitToolStart 在当前作用域发射工具调用开始事件。
+func (s ScopedEmitter) EmitToolStart(toolCallID, toolName, inputJSON string) {
+	if s.emitter == nil {
+		return
+	}
+	ev := contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventToolCallStarted,
+		ToolCallID: toolCallID,
+		ToolName:   toolName,
+		InputJSON:  inputJSON,
+	}
+	s.applyDecorators(&ev)
+	s.emitter.emitScoped(s.scopeKey, ev, false)
+}
+
+// EmitToolDelta 在当前作用域发射非空工具输出增量事件。
+func (s ScopedEmitter) EmitToolDelta(toolCallID, toolName, outputDelta string, isStderr bool) {
+	if s.emitter == nil || outputDelta == "" {
+		return
+	}
+	ev := contracts.CanonicalEvent{
+		Kind:        contracts.CanonicalEventToolCallDelta,
+		ToolCallID:  toolCallID,
+		ToolName:    toolName,
+		OutputDelta: outputDelta,
+		IsStderr:    isStderr,
+	}
+	s.applyDecorators(&ev)
+	s.emitter.emitScoped(s.scopeKey, ev, false)
+}
+
+// EmitToolEnd 在当前作用域发射工具调用完成事件。
+func (s ScopedEmitter) EmitToolEnd(toolCallID, toolName, output string, isError bool, durationMs int64) {
+	if s.emitter == nil {
+		return
+	}
+	ev := contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventToolCallCompleted,
+		ToolCallID: toolCallID,
+		ToolName:   toolName,
+		Output:     output,
+		IsError:    isError,
+		DurationMs: durationMs,
+	}
+	s.applyDecorators(&ev)
+	s.emitter.emitScoped(s.scopeKey, ev, false)
+}
+
+// ==============================
+// 私有状态补齐与无死锁发送实现
+// ==============================
+
+func (s ScopedEmitter) applyDecorators(ev *contracts.CanonicalEvent) {
+	for _, fn := range s.decorate {
+		fn(ev)
+	}
+}
+
+func (e *EventEmitter) emitScoped(scopeKey string, ev contracts.CanonicalEvent, onlyIfNotStreamed bool) {
+	e.stateMu.Lock()
+	if e.closed {
+		e.stateMu.Unlock()
+		return
+	}
+	if ev.Kind == contracts.CanonicalEventTurnSettled {
+		if e.settled {
+			e.stateMu.Unlock()
+			return
+		}
+		e.settled = true
+	}
+	if ev.Kind == contracts.CanonicalEventTextDelta && ev.TextDelta != "" {
+		if onlyIfNotStreamed && e.streamedTextScopes[scopeKey] {
+			e.stateMu.Unlock()
+			return
+		}
+		e.streamedTextScopes[scopeKey] = true
+	}
+	if ev.TurnID == "" {
+		ev.TurnID = e.turnID
+	}
+	if ev.ExternalSessionID == "" {
+		ev.ExternalSessionID = e.externalSessionID
+	}
+	if ev.TimestampUnixMs == 0 {
+		ev.TimestampUnixMs = time.Now().UnixMilli()
+	}
+	e.stateMu.Unlock()
+
+	e.sendMu.RLock()
+	defer e.sendMu.RUnlock()
+	select {
+	case <-e.closedCh:
+		return
+	default:
+	}
+	select {
+	case e.ch <- ev:
+	case <-e.closedCh:
+	}
+}

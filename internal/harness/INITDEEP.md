@@ -10,12 +10,17 @@
 
 ```text
 internal/harness/
-├── doc.go                  # 包级契约：动态探测缓存、能力位图与零静默降级
+├── doc.go                  # 包级契约：动态探测缓存、能力位图、薄封装原语与零静默降级
 ├── driver.go               # Driver 接口、DriverDeps 与 HarnessKindKey 映射
 ├── registry.go             # Registry：并发探测缓存、OpenSession 路由与禁用强制覆盖
-├── registry_test.go        # 注册表探测缓存与路由测试
-└── external/               # 首期外部执行引擎适配器与沙盒隔离
+├── emitter.go              # EventEmitter / ScopedEmitter：双锁无死锁关闭、多作用域文本防重与结算幂等
+├── normalizer.go           # OutputNormalizer、UTF-8 跨块流、无 64 KiB 截断 ReadLineFrames 与 ReadSSEFrames
+├── input_codec.go          # FormatPromptWithContext：@mention / 文件链接拼装与二进制附件门禁
+├── strategy.go             # TransportStrategy 与 StrategyDriver：单引擎内部多协议路由与全策略池广播
+├── *_test.go               # 注册表、并发发射器、超长帧/SSE/UTF-8 与多策略路由单元测试
+└── external/               # 首期外部执行引擎适配器、策略桥接与沙盒隔离
     ├── doc.go              # 外部驱动契约与环境变量说明
+    ├── strategy_adapters.go # DriverAsStrategy：将既有 Driver 无侵入适配为 TransportStrategy
     ├── acp_driver.go       # ACP 外部驱动（acp_launch / acp_client / acp_session）
     ├── antigravity_driver.go # Antigravity 驱动（antigravity_session / antigravity_stream）
     ├── pi_driver.go        # Pi 驱动（pi_transport / pi_protocol / pi_events / pi_tools_approval）
@@ -28,6 +33,8 @@ internal/harness/
 | 任务 | 位置 | 说明 |
 | --- | --- | --- |
 | 注册新引擎或调整 `Registry` 缓存 | `driver.go` / `registry.go` | 配置指纹变更或 `forceProbe=true` 时重探 |
+| 新增协议策略或 I/O 归一化封装 | `emitter.go` / `normalizer.go` / `input_codec.go` / `strategy.go` | 统一事件发射、无 64 KiB 截断切帧与 `StrategyDriver` 多协议路由 |
+| 复用既有外部驱动作为策略 | `external/strategy_adapters.go` | `DriverAsStrategy` 原样透传 `HarnessSession` 全部可选能力与连接池 |
 | 修改 ACP 启动与 FS/工具桥接 | `external/acp_*.go` | 关注 `VERDOR_ACP_COMMAND` 回退 |
 | 修改 Antigravity 接入与流解析 | `external/antigravity_*.go` | 规范事件映射为 `contracts.CanonicalEvent` |
 | 修改 Pi 传输、协议与审批适配 | `external/pi_*.go` | 协议编码、事件流与 HITL 审批转换 |

@@ -109,3 +109,65 @@ func ExampleHarnessKindKey() {
 	// Output:
 	// claude_code true | "" false
 }
+
+func ExampleEventEmitter() {
+	em := harness.NewEventEmitter(8)
+	em.SetExternalSessionID("ext-42")
+	em.BeginTurn("turn-1")
+	em.EmitText("item-1", "hello ")
+	em.EmitFinalTextIfEmpty("item-1", "duplicate-full-text")
+	em.EmitSettled(corev1.TurnStatus_TURN_STATUS_COMPLETED, "")
+	em.EmitSettled(corev1.TurnStatus_TURN_STATUS_COMPLETED, "")
+	em.Close()
+
+	for ev := range em.Events() {
+		fmt.Printf("%s turn=%s ext=%s text=%q status=%s\n", ev.Kind, ev.TurnID, ev.ExternalSessionID, ev.TextDelta, ev.TurnStatus)
+	}
+	// Output:
+	// text_delta turn=turn-1 ext=ext-42 text="hello " status=TURN_STATUS_UNSPECIFIED
+	// turn_settled turn=turn-1 ext=ext-42 text="" status=TURN_STATUS_COMPLETED
+}
+
+type demoStrategy struct {
+	name string
+}
+
+func (s *demoStrategy) Name() string { return s.name }
+
+func (s *demoStrategy) Probe(_ context.Context, _ *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
+	return &corev1.HarnessInfo{
+		Available:    true,
+		Protocol:     s.name,
+		Capabilities: &corev1.HarnessCapabilities{SupportsStreaming: true},
+	}
+}
+
+func (s *demoStrategy) Open(_ context.Context, opts contracts.OpenSessionOptions, _ *contracts.HarnessConfigEntry, _ harness.DriverDeps) (contracts.HarnessSession, error) {
+	return &demoSession{kind: opts.HarnessKind, extID: s.name + "-" + opts.SessionID, events: make(chan contracts.CanonicalEvent)}, nil
+}
+
+func ExampleNewStrategyDriver() {
+	ctx := context.Background()
+	drv := harness.NewStrategyDriver(
+		corev1.HarnessKind_HARNESS_KIND_CODEX,
+		"acp",
+		nil,
+		&demoStrategy{name: "acp"},
+		&demoStrategy{name: "rpc"},
+	)
+
+	reg := harness.NewRegistry(harness.DriverDeps{}, drv)
+	sess, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
+		SessionID:      "s1",
+		HarnessKind:    corev1.HarnessKind_HARNESS_KIND_CODEX,
+		HarnessOptions: map[string]string{"protocol": "rpc"},
+	})
+	if err != nil {
+		return
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	fmt.Println(sess.ExternalSessionID())
+	// Output:
+	// rpc-s1
+}

@@ -8,6 +8,10 @@
 //   - [Driver]：各具体执行引擎适配器必须实现的统一驱动接口，提供引擎类型标识（[Driver.Kind]）、可用性与能力探测（[Driver.Probe]）及会话开启（[Driver.Open]）能力；
 //   - [DriverDeps]：向各驱动注入共享的宿主配置管理器（[DriverDeps.Config]）与受管进程监管器（[DriverDeps.Supervisor]）；
 //   - [Registry]：线程安全的驱动注册表与调度中心，通过 [NewRegistry] 构造，并提供 [Registry.Register]、[Registry.ListHarnesses] 与 [Registry.OpenSession]；
+//   - [EventEmitter] 与 [ScopedEmitter]：线程安全的 [contracts.CanonicalEvent] 统一发射器，提供三段式无死锁并发关闭、按作用域隔离的流式文本防重与单回合结算幂等守卫；
+//   - [OutputNormalizer]、[StreamUTF8Chunks]、[ReadLineFrames] 与 [ReadSSEFrames]：与进程和锁解耦的可插拔多形态输出切帧与归一化原语（突破 64 KiB 截断并附带 [DefaultMaxFrameBytes] 内存护栏）；
+//   - [FormatPromptWithContext]：面向非原生多模态协议的 [contracts.TurnInput] 引用拼装与二进制附件能力门禁；
+//   - [TransportStrategy] 与 [StrategyDriver]：单引擎内部按显式配置或会话选项路由多种协议（如 ACP / RPC / stream-json / SSE）的薄路由驱动，全量透传预热与连接池回收并原样保留底层会话可选扩展接口；
 //   - [HarnessKindKey]：将 [corev1.HarnessKind] 枚举映射为 `settings.json` 中使用的规范 `snake_case` 键名。
 //
 // # 典型用法

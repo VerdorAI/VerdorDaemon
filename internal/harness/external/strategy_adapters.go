@@ -1,0 +1,124 @@
+package external
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+)
+
+// ==============================
+// 导出驱动至策略无侵入桥接适配器
+// ==============================
+
+// DriverAsStrategy 将任意既有 [harness.Driver]（及其可选实现的 [harness.WarmupDriver]、
+// [harness.PoolInvalidatableDriver] 与 [harness.PoolStatsDriver]）无侵入适配为
+// 指定协议标识 protocolName 的 [harness.TransportStrategy]。
+//
+// 当 drv 为 nil 时返回 nil；若 protocolName 为空，则尝试回退至 drv.Kind() 的规范键名。
+// 适配器在 Open 时原样返回底层驱动创建的 [contracts.HarnessSession]，绝不遮蔽其任何可选扩展接口。
+func DriverAsStrategy(protocolName string, drv harness.Driver) harness.TransportStrategy {
+	if drv == nil {
+		return nil
+	}
+	name := strings.ToLower(strings.TrimSpace(protocolName))
+	if name == "" {
+		if key, ok := harness.HarnessKindKey(drv.Kind()); ok {
+			name = key
+		} else {
+			name = strings.ToLower(strings.TrimSpace(drv.Kind().String()))
+		}
+	}
+	return &driverStrategyAdapter{
+		name: name,
+		drv:  drv,
+	}
+}
+
+// ==============================
+// 私有适配器结构与接口透传实现
+// ==============================
+
+type driverStrategyAdapter struct {
+	name string         // 规范化后的协议策略标识
+	drv  harness.Driver // 被桥接的底层执行引擎驱动实例
+}
+
+var (
+	_ harness.TransportStrategy       = (*driverStrategyAdapter)(nil)
+	_ harness.WarmupStrategy          = (*driverStrategyAdapter)(nil)
+	_ harness.PoolInvalidatableDriver = (*driverStrategyAdapter)(nil)
+	_ harness.PoolStatsDriver         = (*driverStrategyAdapter)(nil)
+)
+
+func (a *driverStrategyAdapter) Name() string {
+	return a.name
+}
+
+func (a *driverStrategyAdapter) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
+	raw := a.drv.Probe(ctx, cfg)
+	if raw == nil {
+		return nil
+	}
+	cloned := proto.Clone(raw).(*corev1.HarnessInfo)
+	if a.name != "" {
+		cloned.Protocol = a.name
+	}
+	return cloned
+}
+
+func (a *driverStrategyAdapter) Open(
+	ctx context.Context,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+) (contracts.HarnessSession, error) {
+	return a.drv.Open(ctx, opts, cfg, deps)
+}
+
+func (a *driverStrategyAdapter) Warmup(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+	deps harness.DriverDeps,
+) (*contracts.WarmupResult, error) {
+	if ws, ok := a.drv.(harness.WarmupDriver); ok {
+		return ws.Warmup(ctx, cfg, opts, deps)
+	}
+	return &contracts.WarmupResult{
+		HarnessKind: a.drv.Kind(),
+		Ready:       true,
+	}, nil
+}
+
+func (a *driverStrategyAdapter) InvalidatePool() {
+	if inv, ok := a.drv.(harness.PoolInvalidatableDriver); ok {
+		inv.InvalidatePool()
+	}
+}
+
+func (a *driverStrategyAdapter) ClosePool(ctx context.Context) error {
+	if inv, ok := a.drv.(harness.PoolInvalidatableDriver); ok {
+		return inv.ClosePool(ctx)
+	}
+	return nil
+}
+
+func (a *driverStrategyAdapter) LivePooledProcessCount() int {
+	if stats, ok := a.drv.(harness.PoolStatsDriver); ok {
+		return stats.LivePooledProcessCount()
+	}
+	return 0
+}
+
+func (a *driverStrategyAdapter) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Duration, forceCount int) int {
+	if stats, ok := a.drv.(harness.PoolStatsDriver); ok {
+		return stats.EvictIdlePooledProcesses(ctx, idleTTL, forceCount)
+	}
+	return 0
+}
