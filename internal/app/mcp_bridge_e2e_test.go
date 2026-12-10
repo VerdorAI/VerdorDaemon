@@ -148,7 +148,7 @@ func postMCPJSONRPC(t *testing.T, endpoint, token string, payload any) (int, map
 	return resp.StatusCode, out
 }
 
-// TestPlan0008EndToEndIsolatedHomeSentinelAndMCPBridge 验证 plan/0008 Wave 3 全链路闭环：
+// TestPlan0008EndToEndIsolatedHomeSentinelAndMCPBridge 验证 design/0017 与 incidents/0007 要求的全链路闭环：
 //   - 真实 app.NewRuntime 默认装配（四级 SkillRegistry + Loopback MCPBridge + DaemonMCPToolAdapter）；
 //   - 未授权/错 Token 401 红线与会话删除后 Token 立即失效；
 //   - 通道 A 投影软链 + 零污染原仓 + 通道 B 聊中热插拔（源 Skill 完好）；

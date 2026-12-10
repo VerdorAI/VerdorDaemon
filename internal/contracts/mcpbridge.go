@@ -24,13 +24,13 @@ const (
 
 // MCPBridgeSpec 描述注入到单个外部 Harness 会话的 `verdor-mcp-bridge` 连接规格与 shim 启动参数。
 type MCPBridgeSpec struct {
-	EndpointURL      string            // 仅绑定 127.0.0.1 的网关 Streamable HTTP/SSE 端点 URL
-	Token            string            // 绑定至 SessionID 的高熵一次性 Bearer Token（会话关闭即吊销）
-	SessionID        string            // 网关侧签发并不可伪造绑定的受管会话 ID
-	ServerName       string            // 注入 ACP McpServers 时使用的逻辑名称（默认 "verdor-core"）
-	ShimCommand      string            // 兼容旧版仅支持 stdio MCP 客户端的 shim 可执行文件路径
-	ShimArgs         []string          // 启动 stdio shim 的参数切片（严禁包含明文 Token）
-	ShimEnv          map[string]string // 启动 stdio shim 时注入的环境变量（含端点与 Token）
+	EndpointURL      string                  // 仅绑定 127.0.0.1 的网关 Streamable HTTP/SSE 端点 URL
+	Token            string                  // 绑定至 SessionID 的高熵一次性 Bearer Token（会话关闭即吊销）
+	SessionID        string                  // 网关侧签发并不可伪造绑定的受管会话 ID
+	ServerName       string                  // 注入 ACP McpServers 时使用的逻辑名称（默认 "verdor-core"）
+	ShimCommand      string                  // 兼容旧版仅支持 stdio MCP 客户端的 shim 可执行文件路径
+	ShimArgs         []string                // 启动 stdio shim 的参数切片（严禁包含明文 Token）
+	ShimEnv          map[string]string       // 启动 stdio shim 时注入的环境变量（含端点与 Token）
 	ObserveTokenSeen func(token string) bool `json:"-"` // 可选只读回连观测回调：判断网关是否已观测到该 Token 的合法 HTTP JSON-RPC 握手
 }
 
@@ -81,7 +81,7 @@ type MCPToolCallResult struct {
 	IsError bool   // 工具执行失败或被拒绝时为 true
 }
 
-// MCPToolFilterFunc 为会话级动态工具过滤钩子（预留给 plan/0009 按 SubSession 派生深度裁剪工具清单）。
+// MCPToolFilterFunc 为会话级动态工具过滤钩子（依据 design/0020 按 SubSession 派生深度裁剪工具清单）。
 type MCPToolFilterFunc func(ctx context.Context, sessionID string, tools []MCPToolDefinition) []MCPToolDefinition
 
 // ==============================

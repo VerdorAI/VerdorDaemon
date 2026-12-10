@@ -95,7 +95,7 @@ func initCommittedGitRepo(t *testing.T, dir string) {
 	}
 }
 
-// TestPlan0009EndToEndSubSessionAndScopeDelegation 验证 plan/0009 Phase 3 真实三仓隔离 $HOME 全闭环：
+// TestPlan0009EndToEndSubSessionAndScopeDelegation 验证 design/0020 与 incidents/0009、incidents/0010 要求的真实三仓隔离 $HOME 全闭环：
 //   - 3 个真实 Git 仓（A、B、C），顶层挂载 [A, B]；
 //   - 经 verdor-mcp-bridge 调用 spawn_subsession 派生 0 挂载独立 p/<sub_hash>/ 子会话；
 //   - 校验 ListSessions 默认隐藏子会话、--parent 查询可见；

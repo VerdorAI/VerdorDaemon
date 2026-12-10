@@ -18,7 +18,7 @@ func TestSQLiteMigrationV3ToV4SubSessionLineageUpgrade(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy_v3.sqlite3")
 	ctx := context.Background()
 
-	// 先手动以 v1 + v2 + v3 建库并写入存量会话与待审批，模拟 plan/0007 线上库。
+	// 先手动以 v1 + v2 + v3 建库并写入存量会话与待审批，模拟 design/0016（Schema v3）线上库。
 	adapter := bamboosqlite.New(dbPath)
 	dialector, adpErr := adapter.Open()
 	if adpErr != nil {

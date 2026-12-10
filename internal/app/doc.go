@@ -1,15 +1,18 @@
 // Package app 负责装配 VerdorDaemon 的 bamboo-base/application/v2 运行时生命周期、主机文件锁与端点元数据原子发布、`--ephemeral` 边车隔离守护以及四模式单二进制 CLI 分发。
 //
-// 本包处于守护进程编排与命令行入口层，向上承接 `cmd/verdor` 的命令调度与信号上下文，
-// 向下协调 `internal/contracts`、`internal/supervisor`、`internal/background`、`internal/daemon`、`internal/plugin` 与 `internal/transport` 等子系统。
+// 本包依据 spec/0002、spec/0010、spec/0017、design/0001、design/0002、design/0003、design/0017、design/0028、
+// design/0033 与 design/0036 处于守护进程编排与命令行入口层，向上承接 `cmd/verdor` 的命令调度与信号上下文，
+// 向下协调 `internal/contracts`、`internal/supervisor`、`internal/background`、`internal/daemon`、`internal/plugin`、`internal/mcpbridge`、`internal/skills`、`internal/updater` 与 `internal/transport` 等子系统。
 //
 // # 核心类型与职责
 //
-//   - [RuntimeDeps] 与 [NewRuntime]：注入配置管理器、持久化存储、工作区与 Harness 驱动等契约依赖，构造未产生 I/O 副作用的 [Runtime] 实例。
-//   - [Runtime]：通过 [Runtime.Run] 执行完整的守护进程生命周期（获取主机锁、初始化子系统、启动双协议监听器、发布端点、阻塞至取消或停机），并通过 [Runtime.Shutdown] 与 [Runtime.Ready] 对外同步状态。
-//   - [HostLock] 与 [AcquireHostLock]：按平台提供非阻塞排他主机锁（Unix `flock` / Windows `LockFileEx`），避免同机同配置目录重复启动常驻守护进程。
+//   - [RuntimeDeps] 与 [NewRuntime]：注入配置管理器、持久化存储、工作区与 Harness 驱动等契约依赖，构造未产生 I/O 副作用的 [Runtime] 实例，
+//     并在启动期完成 `ExternalMCPPool`、`SkillRegistry` 与 Loopback MCP 网关的统一接线（含 incidents/0007 审批守卫）。
+//   - [Runtime]：通过 [Runtime.Run] 执行完整的守护进程生命周期（获取主机锁、初始化子系统、启动双协议监听器与多 VerdorHub 增量热重载控制器 `hubRelayController`、发布端点、阻塞至取消或停机），并通过 [Runtime.Shutdown] 与 [Runtime.Ready] 对外同步状态。
+//   - [HostLock] 与 [AcquireHostLock]：按平台提供非阻塞排他主机锁（Unix `flock` / Windows `LockFileEx`），避免同机同配置目录重复启动常驻守护进程，并支持 `--wait-lock-ms` 接力等待窗口。
 //   - [WriteEndpointAtomic]、[ReadEndpoint] 与 [RemoveEndpointIfEpoch]：以 `0600` 权限和临时文件原子重命名方式读写 `endpoint.json`，并在清理时校验 `daemon_epoch`。
-//   - [DependencyFactory] 与 [RunCLI]：解耦构造依赖并分发 `daemon`、`once`、`ctl`、`version` 与 `help` 子命令。
+//   - [ProbeInstallInfo] 与 [InstallProbeOptions]：按 design/0036 确定性探测宿主安装形态与原地自更新可写性，配合接力重启完成闭环升级。
+//   - [DependencyFactory] 与 [RunCLI]：解耦构造依赖并分发 `daemon`、`once`、`identity`、`ctl`、`mcp-bridge`、`update`、`version` 与 `help` 子命令。
 //
 // # 典型用法
 //
@@ -55,9 +58,12 @@
 //
 // [RunCLI] 解析并调度单二进制入口：
 //
-//   - `daemon`：拉起常驻或 `--ephemeral` 守护运行时；
+//   - `daemon`：拉起常驻或 `--ephemeral` 守护运行时，支持 `--wait-lock-ms` 在升级/重启接力窗口等待旧实例释放 `daemon.lock`；
 //   - `once`：无需获取 `daemon.lock` 或监听网络，使用纯内存进程监管器与后台管理器执行单轮对话并流式输出文本增量；
-//   - `ctl`：提供 `status`、`stop`、`identity`、`harnesses` 与 `doctor` 控制面操作，其中 `identity`、`harnesses` 与 `doctor` 优先通过 UDS 调用运行中守护进程的 gRPC 接口，不可达时回退为本地离线读取与诊断；
+//   - `identity`：快速读取当前宿主静态节点身份，运行时可达则优先查询活跃端点；
+//   - `ctl`：提供 `status`、`stop`、`restart`、`identity`、`harnesses` 与 `doctor` 控制面操作，其中 `identity`、`harnesses` 与 `doctor` 优先通过 UDS 调用运行中守护进程的 gRPC 接口，不可达时回退为本地离线读取与诊断，`restart` 以独立会话派生新守护进程并接力等待锁与 UDS 就绪；
+//   - `mcp-bridge`：将仅支持 stdio 的外部 MCP 客户端转发至运行中守护进程的 Loopback HTTP/SSE MCP 网关；
+//   - `update`：执行纯标准库自更新检查与 Ed25519 离线验签原地升级（可选 `--restart` 接力重启）；
 //   - `version` 与 `help`：输出版本信息（默认回退为 `"0.1.0-dev"`）或命令帮助。
 //
 // # 生命周期超时与并发约束

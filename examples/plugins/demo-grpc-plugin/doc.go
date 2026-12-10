@@ -1,7 +1,7 @@
 // Package main 实现 Verdor gRPC 外部参考插件（demo-grpc-plugin）。
 //
-// 本示例仅依赖 [pluginsdk] 与 [pluginv1] 开放契约，不引入 VerdorDaemon
-// 内部实现包，展示如何编写独立运行的多能力外部子进程插件。
+// 本示例依据 spec/0005 与 design/0014 仅依赖 [pluginsdk] 与 [pluginv1] 开放契约，
+// 不引入 VerdorDaemon 内部实现包，展示如何编写独立运行的多能力外部子进程插件。
 // 同目录下的 manifest.json 定义插件元数据与权限声明，ui/index.html
 // 演示桌面端受限 iframe 视图如何响应宿主主题与动效变量注入。
 //

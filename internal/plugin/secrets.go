@@ -25,7 +25,7 @@ type pluginSecretsFile struct {
 
 // SavePluginSecrets 将插件敏感环境变量以 0600 权限原子写入 `<pluginDataDir>/secrets.json`。
 //
-// 严格校验目标目录与文件非符号链接，防止通过软链覆盖宿主敏感文件。
+// 依据 spec/0005 与 design/0028 严格校验目标目录与文件非符号链接，防止通过软链覆盖宿主敏感文件。
 func SavePluginSecrets(pluginDataDir string, values map[string]string) error {
 	dir := strings.TrimSpace(pluginDataDir)
 	if dir == "" {

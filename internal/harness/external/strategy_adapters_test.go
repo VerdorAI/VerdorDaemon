@@ -63,21 +63,23 @@ type stubAdaptedSession struct {
 	extID string
 }
 
-func (s *stubAdaptedSession) Kind() corev1.HarnessKind                      { return s.kind }
-func (s *stubAdaptedSession) Capabilities() *corev1.HarnessCapabilities     { return &corev1.HarnessCapabilities{} }
-func (s *stubAdaptedSession) ExternalSessionID() string                     { return s.extID }
+func (s *stubAdaptedSession) Kind() corev1.HarnessKind { return s.kind }
+func (s *stubAdaptedSession) Capabilities() *corev1.HarnessCapabilities {
+	return &corev1.HarnessCapabilities{}
+}
+func (s *stubAdaptedSession) ExternalSessionID() string { return s.extID }
 func (s *stubAdaptedSession) StartTurn(context.Context, contracts.TurnInput) (contracts.TurnHandle, error) {
 	return contracts.TurnHandle{ExternalSessionID: s.extID}, nil
 }
-func (s *stubAdaptedSession) Steer(context.Context, string) error                       { return contracts.ErrUnsupported }
-func (s *stubAdaptedSession) FollowUp(context.Context, string) error                    { return contracts.ErrUnsupported }
-func (s *stubAdaptedSession) Interrupt(context.Context, string, string) error           { return nil }
+func (s *stubAdaptedSession) Steer(context.Context, string) error             { return contracts.ErrUnsupported }
+func (s *stubAdaptedSession) FollowUp(context.Context, string) error          { return contracts.ErrUnsupported }
+func (s *stubAdaptedSession) Interrupt(context.Context, string, string) error { return nil }
 func (s *stubAdaptedSession) ResolveApproval(context.Context, string, contracts.ApprovalDecision) error {
 	return contracts.ErrUnsupported
 }
-func (s *stubAdaptedSession) Events() <-chan contracts.CanonicalEvent                   { return nil }
-func (s *stubAdaptedSession) Close(context.Context) error                               { return nil }
-func (s *stubAdaptedSession) DeleteRemoteSession(context.Context) error                 { return nil }
+func (s *stubAdaptedSession) Events() <-chan contracts.CanonicalEvent   { return nil }
+func (s *stubAdaptedSession) Close(context.Context) error               { return nil }
+func (s *stubAdaptedSession) DeleteRemoteSession(context.Context) error { return nil }
 
 func TestDriverAsStrategy_DelegatesProbeOpenWarmupAndPool(t *testing.T) {
 	ctx := context.Background()
@@ -104,7 +106,7 @@ func TestDriverAsStrategy_DelegatesProbeOpenWarmupAndPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open via DriverAsStrategy failed: %v", err)
 	}
-	// 验证 plan/0037 新增的可选接口 RemoteDeletableSession 同样 100% 零损耗透传。
+	// 验证 design/0038 新增的可选接口 RemoteDeletableSession 同样 100% 零损耗透传。
 	if _, ok := sess.(contracts.RemoteDeletableSession); !ok {
 		t.Fatal("expected RemoteDeletableSession optional interface preserved through DriverAsStrategy")
 	}

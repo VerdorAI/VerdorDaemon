@@ -128,26 +128,26 @@ type DaemonCorePool struct {
 	reapStopCh              chan struct{}                 // 通知后台闲置巡检协程退出的信号通道
 	reapDoneCh              chan struct{}                 // 后台闲置巡检协程退出完成通道
 
-	mu                    sync.RWMutex                             // 保护 actors、openingSessions、restoring、sessionLaunchOpts、hibernatingDone、plugins、projects、scopeArbiter、skills、mcpBridge 与 closed 状态
-	actors                map[string]*SessionActor                 // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
-	openingSessions       map[string]openingSessionContext         // 建会握手期只读上下文表（供 ACP session/new 回调查询）
-	restoring             map[string]*restoreActorCall             // 按 sessionID 单飞协调历史会话恢复，避免并发重复签发/吊销 Token
-	sessionLaunchOpts     map[string]map[string]string             // 按 sessionID 保留建会期会话级启动隔离选项（如 force_dedicated_process/sandbox/agent/env）
-	hibernatingDone       map[string]chan struct{}                 // 跨 Actor 代次保留的后台休眠收尾完成屏障表
-	closed                bool                                     // 标记池是否已进入关闭状态
-	mountApprovalsMu      sync.Mutex                               // 保护内置 request_project_mount 待审批调用表
-	mountApprovals        map[string]*pendingProjectMountApproval  // 按 approvalID 索引的待裁决挂载工具调用
-	spawnApprovalsMu      sync.Mutex                               // 保护 spawn_subsession 越界挂载待审批调用表
+	mu                    sync.RWMutex                               // 保护 actors、openingSessions、restoring、sessionLaunchOpts、hibernatingDone、plugins、projects、scopeArbiter、skills、mcpBridge 与 closed 状态
+	actors                map[string]*SessionActor                   // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
+	openingSessions       map[string]openingSessionContext           // 建会握手期只读上下文表（供 ACP session/new 回调查询）
+	restoring             map[string]*restoreActorCall               // 按 sessionID 单飞协调历史会话恢复，避免并发重复签发/吊销 Token
+	sessionLaunchOpts     map[string]map[string]string               // 按 sessionID 保留建会期会话级启动隔离选项（如 force_dedicated_process/sandbox/agent/env）
+	hibernatingDone       map[string]chan struct{}                   // 跨 Actor 代次保留的后台休眠收尾完成屏障表
+	closed                bool                                       // 标记池是否已进入关闭状态
+	mountApprovalsMu      sync.Mutex                                 // 保护内置 request_project_mount 待审批调用表
+	mountApprovals        map[string]*pendingProjectMountApproval    // 按 approvalID 索引的待裁决挂载工具调用
+	spawnApprovalsMu      sync.Mutex                                 // 保护 spawn_subsession 越界挂载待审批调用表
 	spawnApprovals        map[string]*pendingSpawnSubSessionApproval // 按 approvalID 索引的待裁决派生子会话越界审批
-	pluginApprovalsMu     sync.Mutex                               // 保护经 MCP Bridge 调用的需审批插件工具等待表
-	pluginApprovals       map[string]*pendingPluginToolApproval    // 按 approvalID 索引的待裁决插件工具调用
-	extMCPApprovalsMu     sync.Mutex                               // 保护经 MCP Bridge 调用的托管外部 MCP 工具审批等待表
-	extMCPApprovals       map[string]*pendingExternalMCPApproval   // 按 approvalID 索引的待裁决外部 MCP 工具调用
-	subSessionSummariesMu sync.RWMutex                             // 保护子会话终态轻量摘要缓存
-	subSessionSummaries   map[string]subSessionOutcomeSummary      // 按 subSessionID 缓存最近完成/失败/取消摘要
-	subQuotaMu            sync.Mutex                               // 保护单父并发子会话名额预留表与父会话删除阻断表
-	reservingChildren     map[string]int                           // 按 parentSessionID 计数正在创建或复活中的子会话预留名额
-	deletingParents       map[string]int                           // 按 parentSessionID 计数正在级联删除中的父会话，阻断并发新派生
+	pluginApprovalsMu     sync.Mutex                                 // 保护经 MCP Bridge 调用的需审批插件工具等待表
+	pluginApprovals       map[string]*pendingPluginToolApproval      // 按 approvalID 索引的待裁决插件工具调用
+	extMCPApprovalsMu     sync.Mutex                                 // 保护经 MCP Bridge 调用的托管外部 MCP 工具审批等待表
+	extMCPApprovals       map[string]*pendingExternalMCPApproval     // 按 approvalID 索引的待裁决外部 MCP 工具调用
+	subSessionSummariesMu sync.RWMutex                               // 保护子会话终态轻量摘要缓存
+	subSessionSummaries   map[string]subSessionOutcomeSummary        // 按 subSessionID 缓存最近完成/失败/取消摘要
+	subQuotaMu            sync.Mutex                                 // 保护单父并发子会话名额预留表与父会话删除阻断表
+	reservingChildren     map[string]int                             // 按 parentSessionID 计数正在创建或复活中的子会话预留名额
+	deletingParents       map[string]int                             // 按 parentSessionID 计数正在级联删除中的父会话，阻断并发新派生
 }
 
 type openingSessionContext struct {
@@ -361,6 +361,8 @@ func (p *DaemonCorePool) ActiveTurnCount() uint32 {
 	return count
 }
 
+// HasActiveWriteOnProject 实现 [contracts.ActiveWriteChecker]，检查绑定到指定虚拟项目
+// projectID 的所有活跃会话中是否存在正在执行的推理或写入回合（用于防回归 incidents/0003 安全卸载判断）。
 func (p *DaemonCorePool) HasActiveWriteOnProject(_ context.Context, projectID, _ string) (bool, string, error) {
 	if projectID == "" {
 		return false, "", nil
@@ -1074,7 +1076,9 @@ func (p *DaemonCorePool) revokeMCPBridgeTokenStringIfMatch(sessionID, token stri
 	if b == nil {
 		return
 	}
-	if matcher, ok := b.(interface{ RevokeSessionIfMatch(sessionID, token string) bool }); ok {
+	if matcher, ok := b.(interface {
+		RevokeSessionIfMatch(sessionID, token string) bool
+	}); ok {
 		matcher.RevokeSessionIfMatch(sessionID, token)
 		return
 	}

@@ -117,7 +117,7 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 	lowerURL := strings.ToLower(rawURL)
 	isHTTPURL := strings.HasPrefix(lowerURL, "http://") || strings.HasPrefix(lowerURL, "https://")
 
-	// 1. 插件解析器优先介入（按 design/0015 与 plan/0005 强制 3 秒超时）。
+	// 1. 插件解析器优先介入（按 design/0015 与 spec/0005 强制 3 秒超时）。
 	// 当公网预览总开关显式关闭时，对 http(s):// 跳过外部插件调用，防止已获网络权限的插件通过宿主回调发起公网 HTTP 请求（B01）。
 	if s.pluginResolver != nil && (allowWebPreview || !isHTTPURL) {
 		pluginCtx, cancel := context.WithTimeout(ctx, s.pluginTimeout)

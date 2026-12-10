@@ -1,8 +1,10 @@
 // Package storage 实现 VerdorDaemon 的单拥有者 SQLite 持久化层。
 //
-// 本包基于 bamboo-base SQLite 适配器封装 [contracts.Store] 的完整实现，
-// 为会话元数据、结构化消息、严格定序的事件流、人机协同审批与插件哈希授权，
-// 提供 WAL 并发读支持、外键级联删除、写事务串行化以及版本化 Schema 迁移。
+// 本包依据 spec/0006、spec/0010、design/0002、design/0014、design/0016、design/0020、design/0027、
+// design/0031 与 design/0038 基于 bamboo-base SQLite 适配器封装 [contracts.Store] 的完整实现，
+// 并遵守 incidents/0006 对单写入连接池与崩溃恢复语义的回归约束，为会话元数据、结构化消息、严格定序的事件流、
+// 人机协同审批、虚拟项目挂载、会话语义标签、上下文净变更与插件哈希授权，
+// 提供 WAL 并发读支持、外键级联删除、写事务串行化以及 Schema v1–v8（共 13 张表）版本化迁移。
 //
 // # 核心类型与入口
 //
@@ -11,15 +13,21 @@
 //
 // [SQLiteStore] 通过以下方法组履行 [contracts.Store] 契约：
 //
-//   - 会话管理：[SQLiteStore.CreateSession]、[SQLiteStore.GetSession]、
-//     [SQLiteStore.ListSessions]、[SQLiteStore.UpdateSessionMeta]、[SQLiteStore.DeleteSession]；
-//   - 回合与事件事务：[SQLiteStore.CommitTurnTx]、[SQLiteStore.AppendEventTx]、
-//     [SQLiteStore.ListEventsAfter]、[SQLiteStore.GetSnapshotData]；
+//   - 会话管理：[SQLiteStore.CreateSession]、[SQLiteStore.GetSession]、[SQLiteStore.ListSessions]、
+//     [SQLiteStore.ListSessionsFiltered]、[SQLiteStore.UpdateSessionMeta]、[SQLiteStore.UpdateSessionBasicMetadata]、
+//     [SQLiteStore.ListChildSessions]、[SQLiteStore.DeleteSession]；
+//   - 回合、事件与游标分页快照：[SQLiteStore.CommitTurnTx]、[SQLiteStore.AppendEventTx]、
+//     [SQLiteStore.ListEventsAfter]、[SQLiteStore.GetSnapshotData]、[SQLiteStore.GetSnapshotDataWindow]、
+//     [SQLiteStore.ListSessionMessages]、[SQLiteStore.LoadSessionRuntimeSnapshots]；
 //   - 审批仲裁：[SQLiteStore.RecordApproval]、[SQLiteStore.ResolveApproval]、
-//     [SQLiteStore.ListPendingApprovals]；
-//   - 插件授权：[SQLiteStore.UpsertPluginGrant]、[SQLiteStore.GetPluginGrant]、
-//     [SQLiteStore.ListPluginGrants]、[SQLiteStore.DeletePluginGrant]；
-//   - 健康检查与生命周期：[SQLiteStore.IntegrityCheck]、[SQLiteStore.Close]。
+//     [SQLiteStore.ResolveApprovalForSessionOrParent]、[SQLiteStore.ListPendingApprovals]；
+//   - 虚拟项目与挂载仓储：[SQLiteStore.CreateRegisteredRepo]、[SQLiteStore.CreateProject]、
+//     [SQLiteStore.CreateProjectMount]、[SQLiteStore.UpdateProjectMountTarget]、[SQLiteStore.DetachProjectMount]、
+//     [SQLiteStore.ListProjectMountRevisions]；
+//   - 标签与上下文净变更仓储：[SQLiteStore.UpsertTagDefinition]、[SQLiteStore.ListTagDefinitions]、
+//     [SQLiteStore.RecordContextDelta]、[SQLiteStore.ListPendingContextDeltas]、[SQLiteStore.ConsumeContextDeltas]；
+//   - 插件授权与健康检查：[SQLiteStore.UpsertPluginGrant]、[SQLiteStore.GetPluginGrant]、
+//     [SQLiteStore.ListPluginGrants]、[SQLiteStore.DeletePluginGrant]、[SQLiteStore.IntegrityCheck]、[SQLiteStore.Close]。
 //
 // # 典型用法
 //

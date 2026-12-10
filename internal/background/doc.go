@@ -1,6 +1,7 @@
 // Package background 托管工作区级用户交互 PTY 与会话级 Agent 后台 PTY 任务。
 //
-// 本包面向内部运行时装配层（如 internal/app）及 gRPC 服务层提供 [corev1.BackgroundServiceServer] 的完整实现，
+// 本包依据 spec/0002、spec/0010、design/0001、design/0003 与 research/0003 面向内部运行时装配层（如 internal/app）
+// 及 gRPC 服务层提供 [corev1.BackgroundServiceServer] 的完整实现，
 // 依托 xpty 抽象伪终端并在底层借助 [supervisor.ProcessSupervisor] 完成进程组（PGID / Job Object）隔离追踪与级联回收。
 //
 // # 核心类型与协作路径

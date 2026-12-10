@@ -1,12 +1,15 @@
 // Package harness 定义 VerdorDaemon 的多执行引擎驱动抽象接口、共享依赖注入与会话路由注册表。
 //
-// 本包处于守护进程运行时编排层（`internal/app`、`internal/daemon`）与具体执行引擎适配器（如 `internal/harness/external`）之间，
-// 对上统一实现 [contracts.HarnessProvider] 契约，对下通过 [Driver] 接口纳管各外部或内置执行引擎（包括一期外部驱动 ACP、Antigravity 与 Pi）。
+// 本包依据 spec/0002、design/0003、design/0032、design/0039 与 research/0012 处于守护进程运行时编排层（`internal/app`、`internal/daemon`）
+// 与具体执行引擎适配器（`internal/harness/bamboo` 与 `internal/harness/external`）之间，
+// 对上统一实现 [contracts.HarnessProvider] 契约，对下通过 [Driver]、[WarmupDriver]、[PoolInvalidatableDriver] 与 [PoolStatsDriver]
+// 接口纳管内生 Bamboo 及外部 ACP、Antigravity 与 Pi 执行引擎。
 //
 // # 核心类型与接口
 //
 //   - [Driver]：各具体执行引擎适配器必须实现的统一驱动接口，提供引擎类型标识（[Driver.Kind]）、可用性与能力探测（[Driver.Probe]）及会话开启（[Driver.Open]）能力；
-//   - [DriverDeps]：向各驱动注入共享的宿主配置管理器（[DriverDeps.Config]）与受管进程监管器（[DriverDeps.Supervisor]）；
+//   - [WarmupDriver] / [PoolInvalidatableDriver] / [PoolStatsDriver]：可选驱动扩展接口，分别支持开局零/低开销配置项预热、按凭据变更清理共享连接池以及暴露多进程复用统计；
+//   - [DriverDeps]：向各驱动注入共享的宿主配置管理器（[DriverDeps.Config]）、受管进程监管器（[DriverDeps.Supervisor]）、项目路径授权接口及外部子进程连接池参数；
 //   - [Registry]：线程安全的驱动注册表与调度中心，通过 [NewRegistry] 构造，并提供 [Registry.Register]、[Registry.ListHarnesses] 与 [Registry.OpenSession]；
 //   - [EventEmitter] 与 [ScopedEmitter]：线程安全的 [contracts.CanonicalEvent] 统一发射器，提供三段式无死锁并发关闭、按作用域隔离的流式文本防重与单回合结算幂等守卫；
 //   - [OutputNormalizer]、[StreamUTF8Chunks]、[ReadLineFrames] 与 [ReadSSEFrames]：与进程和锁解耦的可插拔多形态输出切帧与归一化原语（突破 64 KiB 截断并附带 [DefaultMaxFrameBytes] 内存护栏）；

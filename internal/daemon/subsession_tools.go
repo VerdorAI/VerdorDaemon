@@ -83,7 +83,7 @@ func BuiltinSubSessionMCPToolDefs() []contracts.MCPToolDefinition {
 	return out
 }
 
-// MCPToolFilter 返回面向 `verdor-mcp-bridge` 的会话深度动态工具过滤钩子（复用 plan/0008 SetToolFilter）。
+// MCPToolFilter 返回面向 `verdor-mcp-bridge` 的会话深度动态工具过滤钩子（依据 design/0017 与 design/0020 接入 SetToolFilter 能力）。
 //
 // 规则：
 //   - 顶层会话（subsession_depth == 0 且 parent_session_id == ""）：完整保留全部工具（含 4 个编排工具）；
@@ -852,13 +852,13 @@ func (p *DaemonCorePool) executeSpawnSubSessionWithApproval(
 	}
 
 	displayPayload, _ := json.Marshal(map[string]any{
-		"tool":                 ToolNameSpawnSubSession,
-		"title":                args.Title,
-		"spawn_purpose":        args.SpawnPurpose,
-		"in_scope_repo_ids":    inScopeRepos,
+		"tool":                  ToolNameSpawnSubSession,
+		"title":                 args.Title,
+		"spawn_purpose":         args.SpawnPurpose,
+		"in_scope_repo_ids":     inScopeRepos,
 		"out_of_scope_repo_ids": outOfScopeRepos,
-		"isolated_worktree":    args.IsolatedWorktree,
-		"expands_parent_scope": true,
+		"isolated_worktree":     args.IsolatedWorktree,
+		"expands_parent_scope":  true,
 	})
 	summaryReason := fmt.Sprintf(
 		"Spawn SubSession %q with out-of-scope repos [%s] (approving will sync-attach to both parent and subsession)",

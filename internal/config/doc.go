@@ -2,6 +2,9 @@
 // 静态身份、端点发布、直连自签名 TLS 证书、严格 snake_case 配置文件、全局指令解析，
 // 以及对外提供 ConfigService gRPC 服务处理器。
 //
+// 本包依据 spec/0004、design/0002、design/0030、design/0032、design/0033 与 design/0036 维护宿主机配置唯一真源，
+// 并遵守 incidents/0008（多节点热更新与配置脱敏边界）的安全回归约束。
+//
 // # 核心类型与入口
 //
 // 典型使用入口通过 [NewManager] 创建线程安全且跨进程互斥的 [Manager]（实现 [contracts.ConfigManager] 契约）：
@@ -11,10 +14,13 @@
 //   - 宿主机生命周期组件：[HostLock]（基于 flock 的非阻塞互斥锁）、[LoadOrCreateIdentity]、
 //     [WriteEndpointAtomically]、[ReadEndpoint]、[RemoveEndpointIfOwned]；
 //   - 安全传输与全局指令：[EnsureDirectTLS]、[ReadDirectCertSHA256]、[ResolveGlobalInstruction]；
-//   - 配置读写与模型/凭据管理：[Manager.Settings]、[Manager.UpdateSettings]、[Manager.Models]、
-//     [Manager.UpsertModelProvider]、[Manager.Auth]、[Manager.SetProviderAuth]、
+//   - 多 Hub 中继与运行时钩子：[ResolveConfiguredHubRelays]、[NormalizeHubEndpoint]、[FormatRelayTokenPrefix]、
+//     [HubRelayMultiRuntimeHook]（统一聚合 `settings.hubs` 与 `auth.relay.nodes` 并按配置变更增量热重载）；
+//   - 配置读写与模型/凭据管理：[Manager.Settings]、[Manager.UpdateSettings]（含 `bamboo_capabilities`、
+//     `harness_pool` 与 `update` 频道配置；`allow_remote_update` 显式默认 `false` 且仅允许本地编辑开启）、
+//     [Manager.Models]、[Manager.UpsertModelProvider]、[Manager.Auth]、[Manager.SetProviderAuth]、
 //     [Manager.DeleteProviderAuth]、[Manager.ResolveModelAuth]、[Manager.UpdateHarnessConfig]、
-//     [Manager.ListMcpServers]；
+//     [Manager.ListMcpServers]、[DefaultProviderPresets] 与 [FetchProviderModelsFromUpstream]；
 //   - 脱敏视图与 RPC 处理器：[Manager.ConfigSummary]、[Manager.Diagnostics]、
 //     [NewConfigServiceHandler] 与 [ConfigServiceHandler]。
 //

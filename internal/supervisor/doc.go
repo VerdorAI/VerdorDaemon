@@ -1,6 +1,7 @@
 // Package supervisor 为 VerdorDaemon 提供进程组与会话隔离、受管子进程追踪、先优雅后强杀的进程树回收以及跨代际孤儿进程清理能力。
 //
-// 本包位于宿主进程管理层，供 `internal/app`、`internal/background` 与外部 Harness 驱动等模块复用，
+// 本包依据 spec/0010、spec/0017、design/0003、research/0002 与 research/0003 位于宿主进程管理层，
+// 供 `internal/app`、`internal/background` 与外部 Harness 驱动等模块复用，
 // 用于确保会话退出或守护进程异常重启后不会遗留失控子进程树。
 //
 // # 核心类型与职责

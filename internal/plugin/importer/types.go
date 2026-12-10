@@ -1,5 +1,3 @@
-// Package importer 实现 Codex 与 Claude Code 插件及市场目录的探测、兼容性分析、
-// 安全资产转换与原子落盘安装。
 package importer
 
 import corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -10,13 +8,13 @@ import corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 
 // ImportOriginFile 对应插件根目录下的 `.verdor-import.json`（常规文件，禁软链）。
 type ImportOriginFile struct {
-	SchemaVersion int                   `json:"schema_version"`
-	Ecosystem     string                `json:"ecosystem"`    // "claude_code" | "codex" | "manifestless"
-	ExternalKey   string                `json:"external_key"` // "<name>@<marketplace>" 或 "<name>"
-	Source        ImportOriginSource    `json:"source"`
-	ImportedMs    int64                 `json:"imported_unix_ms"`
-	Compatibility ImportOriginCompat    `json:"compatibility"`
-	Agents        []PreservedAgentMeta  `json:"agents,omitempty"`
+	SchemaVersion int                  `json:"schema_version"`
+	Ecosystem     string               `json:"ecosystem"`    // "claude_code" | "codex" | "manifestless"
+	ExternalKey   string               `json:"external_key"` // "<name>@<marketplace>" 或 "<name>"
+	Source        ImportOriginSource   `json:"source"`
+	ImportedMs    int64                `json:"imported_unix_ms"`
+	Compatibility ImportOriginCompat   `json:"compatibility"`
+	Agents        []PreservedAgentMeta `json:"agents,omitempty"`
 }
 
 // ImportOriginSource 记录外部插件的原始来源位置与版本指纹。

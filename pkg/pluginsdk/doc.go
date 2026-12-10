@@ -1,7 +1,7 @@
 // Package pluginsdk 为 Verdor 外部 gRPC 插件（go-grpc-plugins）提供自包含的 Go 开发工具包。
 //
-// 本包仅依赖自身公开类型与 [pluginv1] Protobuf 契约，不引入 VerdorDaemon
-// 内部实现包。外部插件只需实现所需的能力 Provider 接口并调用 [Serve]，
+// 本包依据 spec/0005 与 design/0014 仅依赖自身公开类型与 [pluginv1] Protobuf 契约，
+// 不引入 VerdorDaemon 内部实现包。外部插件只需实现所需的能力 Provider 接口并调用 [Serve]，
 // 即可自动完成启动校验、本地监听、标准输出握手与双向 gRPC 能力注册。
 //
 // # 核心 Ability 词汇表

@@ -2,7 +2,7 @@
 
 // Package main 实现 Verdor 单文件 WASM 沙箱参考插件（demo-wasm-plugin）。
 //
-// 本插件以标准 Go wasip1/wasm 架构编译为单文件 wasm/plugin.wasm，
+// 本插件依据 spec/0005 与 design/0014 以标准 Go wasip1/wasm 架构编译为单文件 wasm/plugin.wasm，
 // 运行在 VerdorDaemon 宿主内嵌的 wazero 零信任同进程沙箱中：
 // 不走 gRPC 通信，也不具备本地文件系统或任意网络访问权限。
 //

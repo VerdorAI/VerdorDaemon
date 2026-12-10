@@ -1,9 +1,10 @@
 // Package project 实现 VerdorDaemon 的虚拟项目投影空间（~/.verdor/daemon/p/<project_hash>/）、
 // 设置项目库白名单管理（registered_repos）、跨平台原子挂载/热切 Worktree 原语、
-// 双向路径转义（PathTranslator）以及挂载健康巡检。
+// 双向路径转义（TranslateProjectPath / TranslateAbsolutePathToProject）、SubSession 作用域仲裁（[Manager] 实现 [contracts.ScopeArbiter]）以及挂载健康巡检（[Manager.CheckMountsHealth]）。
 //
-// 本包向上实现 [contracts.ProjectManager] 与 [contracts.ScopeArbiter] 契约，向下依赖 [contracts.Store]（SQLite 单写者持久化）
-// 与可选的 [contracts.WorkspaceManager]（用于按需创建 Git Worktree）。
+// 本包依据 spec/0006、design/0016 与 design/0020 向上实现 [contracts.ProjectManager] 与 [contracts.ScopeArbiter] 契约，
+// 向下依赖 [contracts.Store]（SQLite 单写者持久化）与可选的 [contracts.WorkspaceManager]（用于按需创建 Git Worktree），
+// 并严格遵守 incidents/0001、incidents/0002、incidents/0003、incidents/0009 与 incidents/0010 的安全与并发不变量回归约束。
 //
 // # 目录投影布局与核心设计
 //

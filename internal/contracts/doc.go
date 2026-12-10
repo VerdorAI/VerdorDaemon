@@ -1,25 +1,30 @@
 // Package contracts 定义 VerdorDaemon 各内部子系统共享的领域模型、哨兵错误、协议常量与跨模块接口契约。
 //
-// 本包属于纯契约层，位于所有内部实现包（storage、config、workspace、daemon、
+// 本包依据 spec/0002、spec/0004、spec/0005、spec/0006、design/0001、design/0002、design/0003、
+// design/0016、design/0017、design/0020、design/0027、design/0030、design/0031、design/0032、
+// design/0036 与 design/0038 属于纯契约层，位于所有内部实现包（storage、config、workspace、daemon、
 // transport、plugin 与 harness）之下，不依赖任何具体运行时或持久化实现。
 // 各模块通过本包声明的接口与值对象协作，从而避免循环依赖并固定跨边界语义。
 //
 // # 核心类型与接口
 //
-// 本包按领域划分为六组核心契约：
+// 本包按领域划分为七组核心契约：
 //
-//   - 错误与协议标识：[ErrNotFound] 等域哨兵错误、[MetadataAuthorization] 等 gRPC 元数据键，
-//     以及协议版本号 [ProtocolVersion]；
+//   - 错误与协议标识：[ErrNotFound] 等域哨兵错误、[MetadataAuthorization] 等 gRPC 元数据键、
+//     [RequestOrigin] 来源上下文追踪以及协议版本号 [ProtocolVersion]；
 //   - 宿主布局与身份：[Paths]、[HostIdentity]、[EndpointRecord]、[InstructionSnapshot] 与 [DirectTLSBundle]；
 //   - 配置与模型目录：[SettingsConfig]、[ModelsConfig]、[AuthConfig]、[SettingsPatch]、
-//     [HarnessConfigPatch] 与统一管理接口 [ConfigManager]；
-//   - 会话与持久化：[SessionRecord]、[StoredEvent]、[StoredMessage]、[ApprovalRecord]、
-//     [CommitTurnParams]、[SessionSnapshotData] 与单拥有者存储接口 [Store]；
+//     [HarnessConfigPatch]、[BambooCapabilitiesConfig]、[HarnessPoolConfig]、[DaemonUpdateConfig] 与统一管理接口 [ConfigManager]；
+//   - 会话、标签与持久化：[SessionRecord]、[StoredEvent]、[StoredMessage]、[ApprovalRecord]、
+//     [CommitTurnParams]、[SessionSnapshotData]、[SessionMessagesPage]、[TagDefinitionRecord]、
+//     [SessionTagBindingRecord]、[ContextDeltaRecord] 与单拥有者存储接口 [Store]（含 [TagAndContextDeltaStore]）；
+//   - 虚拟项目与作用域仲裁：[RegisteredRepoRecord]、[ProjectRecord]、[ProjectMountRecord]、
+//     [ProjectManager] 与 SubSession 动态域仲裁接口 [ScopeArbiter]；
 //   - 插件、技能与网关：[PluginGrantRecord]、[PluginsConfig]、[PluginToolSpec]、
 //     [PluginToolRuntime]、[WorkspaceManager]、[SkillRecord]、[SkillRegistry]、
 //     [MCPBridgeSpec]、[MCPToolRouter] 与聚合网关接口 [MCPBridge]；
 //   - 执行引擎驱动：[OpenSessionOptions]、[TurnInput]、[TurnHandle]、[ApprovalDecision]、
-//     [CanonicalEvent] 与会话执行接口 [HarnessSession]、[HarnessProvider]。
+//     [CanonicalEvent] 与会话执行接口 [HarnessSession]（含 [RemoteDeletableSession]、[SubagentControllableSession] 等可选能力接口）、[HarnessProvider]。
 //
 // # 典型用法
 //

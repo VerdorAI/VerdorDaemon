@@ -23,15 +23,15 @@ import (
 
 // UpdateDaemon 流式错误码常量，与 proto/verdor/core/v1/node.proto 契约对齐。
 const (
-	UpdateErrRemoteDisabled   = "REMOTE_UPDATE_DISABLED"
-	UpdateErrNotUpdatable     = "NOT_UPDATABLE"
-	UpdateErrBusyActiveTurns  = "BUSY_ACTIVE_TURNS"
-	UpdateErrInProgress       = "UPDATE_IN_PROGRESS"
-	UpdateErrIntegrityFailed  = "INTEGRITY_FAILED"
-	UpdateErrCheckFailed      = "CHECK_FAILED"
-	UpdateErrDownloadFailed   = "DOWNLOAD_FAILED"
-	UpdateErrReplaceFailed    = "REPLACE_FAILED"
-	UpdateErrRestartUnavail   = "RESTART_UNAVAILABLE"
+	UpdateErrRemoteDisabled  = "REMOTE_UPDATE_DISABLED"
+	UpdateErrNotUpdatable    = "NOT_UPDATABLE"
+	UpdateErrBusyActiveTurns = "BUSY_ACTIVE_TURNS"
+	UpdateErrInProgress      = "UPDATE_IN_PROGRESS"
+	UpdateErrIntegrityFailed = "INTEGRITY_FAILED"
+	UpdateErrCheckFailed     = "CHECK_FAILED"
+	UpdateErrDownloadFailed  = "DOWNLOAD_FAILED"
+	UpdateErrReplaceFailed   = "REPLACE_FAILED"
+	UpdateErrRestartUnavail  = "RESTART_UNAVAILABLE"
 )
 
 const defaultUpdateRestartDelay = 150 * time.Millisecond
@@ -91,7 +91,7 @@ func (s *NodeServer) CheckDaemonUpdate(ctx context.Context, req *corev1.CheckDae
 	}, nil
 }
 
-// UpdateDaemon 执行受控、可观测的守护进程原地升级流水线，按阶段流式推送进度并向同节点其他客户端广播通知。
+// UpdateDaemon 执行受控、可观测的守护进程原地升级流水线（design/0036），按阶段流式推送进度并向同节点其他客户端广播通知。
 //
 // 安全守卫顺序：
 //  1. 进程级原子互斥锁（并发调用立即发送 FAILED + UPDATE_IN_PROGRESS）；

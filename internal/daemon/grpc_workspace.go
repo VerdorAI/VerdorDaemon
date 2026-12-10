@@ -11,6 +11,10 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// ==============================
+// 导出 WorkspaceServiceServer gRPC 实现
+// ==============================
+
 // WorkspaceServer 将 [contracts.WorkspaceManager] 与 [DaemonCorePool] 适配为 [corev1.WorkspaceServiceServer]。
 //
 // 当底层 workspace 未注入时，除 ListCommands / 动态 Skill 方法外均返回 [codes.Unimplemented]。
@@ -29,16 +33,6 @@ func NewWorkspaceServer(ws contracts.WorkspaceManager, pool *DaemonCorePool) *Wo
 // SetSkillRegistry 显式挂载或替换用于 ListSkills / UpdateSessionSkills 的 [contracts.SkillRegistry]。
 func (s *WorkspaceServer) SetSkillRegistry(reg contracts.SkillRegistry) {
 	s.skills = reg
-}
-
-func (s *WorkspaceServer) resolveSkillRegistry() contracts.SkillRegistry {
-	if s.skills != nil {
-		return s.skills
-	}
-	if s.pool != nil {
-		return s.pool.SkillRegistry()
-	}
-	return nil
 }
 
 // CompleteMention 在工作区范围内补全 @mention 候选路径列表。
@@ -272,6 +266,20 @@ func (s *WorkspaceServer) ListCommands(ctx context.Context, req *corev1.ListComm
 		return nil, err
 	}
 	return &corev1.ListCommandsResponse{Commands: cmds}, nil
+}
+
+// ==============================
+// 私有技能解析与路径比较辅助
+// ==============================
+
+func (s *WorkspaceServer) resolveSkillRegistry() contracts.SkillRegistry {
+	if s.skills != nil {
+		return s.skills
+	}
+	if s.pool != nil {
+		return s.pool.SkillRegistry()
+	}
+	return nil
 }
 
 func sameWorkspacePath(a, b string) bool {

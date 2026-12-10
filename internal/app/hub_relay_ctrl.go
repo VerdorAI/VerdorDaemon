@@ -17,6 +17,10 @@ import (
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/ctxkey"
 )
 
+// ==============================
+// 内部多 Hub 增量热重载控制器
+// ==============================
+
 const pluginKeyHubRelayCtrl ctxkey.Key = "verdor_hub_relay_controller"
 
 var _ config.HubRelayMultiRuntimeHook = (*hubRelayController)(nil)
@@ -341,6 +345,10 @@ func (c *hubRelayController) HubRelayState() (string, string) {
 	}
 	return best.state, best.lastReason
 }
+
+// ==============================
+// 私有状态优先级、哈希与生命周期适配器
+// ==============================
 
 func hubCtrlStatePriority(state string) int {
 	switch state {

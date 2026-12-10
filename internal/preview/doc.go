@@ -1,8 +1,8 @@
 // Package preview 实现具备四重 SSRF 防护的链接预览解析、HTML 元数据提取、
 // 图片安全代理、内置实体卡片渲染与链接卡片安全清洗服务。
 //
-// 本包向上通过 [GRPCHandler] 向传输层提供 [corev1.PluginServiceServer] 的
-// PreviewLink 端点（亦可由 internal/daemon 组合复用），并允许通过
+// 本包依据 spec/0005、spec/0010、design/0014 与 design/0015 向上通过 [GRPCHandler] 向传输层提供
+// [corev1.PluginServiceServer] 的 PreviewLink 端点（亦可由 internal/daemon 组合复用），并允许通过
 // [PluginLinkCardResolver] 接口在命中声明式规则时优先委托插件运行时解析链接卡片。
 //
 // # 核心组件与解析顺序

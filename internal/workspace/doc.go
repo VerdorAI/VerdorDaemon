@@ -1,14 +1,16 @@
 // Package workspace 实现 VerdorDaemon 的工作区边界校验、@mention 文件补全、
 // Git 状态与隔离 Worktree 生命周期管理、SKILL.md 技能发现以及 WorkspaceService gRPC 适配器。
 //
-// 本包向下依赖本地文件系统与系统 git 可执行文件，向上实现 [contracts.WorkspaceManager] 契约，
-// 并通过 [WorkspaceServiceHandler] 向传输层暴露 [corev1.WorkspaceServiceServer] 端点。
+// 本包依据 spec/0010、design/0003、design/0016 与 design/0017 向下依赖本地文件系统、`fsnotify` 与系统 `git` 可执行文件，
+// 并遵守 incidents/0001 与 incidents/0002 对跨平台路径归一化与软链安全边界的回归约束，
+// 向上实现 [contracts.WorkspaceManager] 契约，并通过 [WorkspaceServiceHandler] 向传输层暴露 [corev1.WorkspaceServiceServer] 端点。
 //
 // # 核心组件与职责分工
 //
 //   - [Manager]：核心工作区管理器（由 [NewManager] 与 [Option] 构造），提供路径规范化验证
-//     [Manager.ValidateRoot]、路径模糊补全 [Manager.CompleteMention]、用户级与项目级技能扫描
-//     [Manager.ListSkills]，以及 Git 仓库检查与 Worktree 增删改查。
+//     [Manager.ValidateRoot]、路径模糊补全 [Manager.CompleteMention]、外部或引用文件安全只读读取
+//     [Manager.ReadExternalFile]、目录变更防抖监听 [Manager.WatchWorkspaceDirs]（在 macOS 上自动规范化 `/tmp` → `/private/tmp` 映射）、
+//     用户级与项目级技能扫描 [Manager.ListSkills]，以及结合 `gitCache`（3s/5s TTL 与 singleflight 单飞防重击）的 Git 仓库检查与 Worktree 增删改查；
 //   - [WorkspaceServiceHandler]：gRPC 服务端点适配器（由 [NewWorkspaceServiceHandler] 构造），
 //     校验入参并将错误统一映射为标准 gRPC 状态码；其中 ListCommands 可借助
 //     [CapabilitiesResolver] 按会话实际能力过滤内置斜杠命令。
