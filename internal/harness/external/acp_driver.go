@@ -176,7 +176,7 @@ func prepareACPLaunchPlan(
 	}
 
 	args := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "args"), configOption(cfg, "args")))
-	env := buildProcessEnv(cfg, opts.HarnessOptions)
+	env := enrichedProcessEnv(buildProcessEnv(cfg, opts.HarnessOptions), filepath.Dir(binPath))
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
 
 	explicitAddDirs := parseListOption(firstNonEmpty(optionValue(opts.HarnessOptions, "add_dir"), optionValue(opts.HarnessOptions, "add_dirs"), configOption(cfg, "add_dir"), configOption(cfg, "add_dirs")))

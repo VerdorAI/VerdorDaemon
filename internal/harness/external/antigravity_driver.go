@@ -761,16 +761,14 @@ func resolveAgyBinary(cfg *contracts.HarnessConfigEntry, opts map[string]string)
 		return resolveExecutable(cfg.BinaryPath)
 	}
 
-	if found, err := exec.LookPath("agy"); err == nil {
-		return found, nil
-	}
+	var extra []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidate := filepath.Join(home, ".local", "bin", "agy")
-		if resolved, resErr := resolveExecutable(candidate); resErr == nil {
-			return resolved, nil
-		}
+		extra = append(extra, filepath.Join(home, ".local", "bin", "agy"))
 	}
-	return "", errors.New("executable \"agy\" not found in PATH or ~/.local/bin/agy")
+	if resolved, err := findCommandWithFallback("agy", extra...); err == nil {
+		return resolved, nil
+	}
+	return "", errors.New("executable \"agy\" not found in PATH or common user bin directories")
 }
 
 func probeAgyVersion(ctx context.Context, binPath string) (string, error) {
@@ -781,6 +779,7 @@ func probeAgyVersion(ctx context.Context, binPath string) (string, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(probeCtx, binPath, "--version")
+	cmd.Env = enrichedProcessEnv(nil, filepath.Dir(binPath))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		trimmed := strings.TrimSpace(string(out))

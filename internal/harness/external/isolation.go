@@ -373,6 +373,7 @@ func runHelpProbe(ctx context.Context, binPath string, args ...string) (string, 
 	defer cancel()
 
 	cmd := exec.CommandContext(probeCtx, binPath, args...)
+	cmd.Env = enrichedProcessEnv(nil, filepath.Dir(binPath))
 	out, err := cmd.CombinedOutput()
 	text := string(out)
 	if err != nil && strings.TrimSpace(text) == "" {

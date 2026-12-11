@@ -723,7 +723,7 @@ func (i *ACPManagedInstaller) installNPMPrefix(
 	if entry.Distribution.NPX == nil || strings.TrimSpace(entry.Distribution.NPX.Package) == "" {
 		return nil, &installCodeError{code: InstallErrUnsupportedOS, msg: fmt.Sprintf("%s has no npm package metadata", profile.DisplayName)}
 	}
-	npmPath, err := exec.LookPath("npm")
+	npmPath, err := findCommandWithFallback("npm")
 	if err != nil {
 		return nil, &installCodeError{
 			code: InstallErrMissingRuntime,
@@ -744,6 +744,7 @@ func (i *ACPManagedInstaller) installNPMPrefix(
 	npmCmd, npmArgs := wrapWindowsCmdIfNeeded(npmPath, []string{"install", "--prefix", stagingDir, "--no-save", "--no-audit", "--no-fund", pkgSpec})
 	cmd := exec.CommandContext(ctx, npmCmd, npmArgs...)
 	cmd.Dir = stagingDir
+	cmd.Env = enrichedProcessEnv(nil, filepath.Dir(npmPath))
 	out, runErr := cmd.CombinedOutput()
 	if runErr != nil {
 		return nil, &installCodeError{
@@ -786,7 +787,7 @@ func (i *ACPManagedInstaller) installUVTool(
 	if entry.Distribution.UVX == nil || strings.TrimSpace(entry.Distribution.UVX.Package) == "" {
 		return nil, &installCodeError{code: InstallErrUnsupportedOS, msg: fmt.Sprintf("%s has no uv package metadata", profile.DisplayName)}
 	}
-	uvPath, err := exec.LookPath("uv")
+	uvPath, err := findCommandWithFallback("uv")
 	if err != nil {
 		return nil, &installCodeError{
 			code: InstallErrMissingRuntime,
@@ -815,7 +816,7 @@ func (i *ACPManagedInstaller) installUVTool(
 
 	cmd := exec.CommandContext(ctx, uvPath, "tool", "install", "--force", pkgSpec)
 	cmd.Dir = stagingDir
-	cmd.Env = append(os.Environ(), "UV_TOOL_DIR="+toolsDir, "UV_TOOL_BIN_DIR="+binDir)
+	cmd.Env = append(enrichedProcessEnv(nil, filepath.Dir(uvPath)), "UV_TOOL_DIR="+toolsDir, "UV_TOOL_BIN_DIR="+binDir)
 	out, runErr := cmd.CombinedOutput()
 	if runErr != nil {
 		return nil, &installCodeError{

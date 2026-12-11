@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -253,4 +254,67 @@ func TestPiMockEnvIsolation(t *testing.T) {
 			t.Fatalf("expected fallback session without bridge to report SupportsApprovalRewrite=false")
 		}
 	})
+}
+
+func TestPiProbeAndResolveUnderStrippedGUIPATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell shebang env PATH test requires Unix")
+	}
+
+	fakeHome := t.TempDir()
+	localBin := filepath.Join(fakeHome, ".local", "bin")
+	npmGlobalBin := filepath.Join(fakeHome, ".npm-global", "bin")
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatalf("mkdir localBin: %v", err)
+	}
+	if err := os.MkdirAll(npmGlobalBin, 0o755); err != nil {
+		t.Fatalf("mkdir npmGlobalBin: %v", err)
+	}
+
+	// 模拟用户通过 Homebrew / npm-global 安装 node，而 GUI 启动的 Daemon 仅有 /usr/bin:/bin 精简 PATH。
+	mockNode := filepath.Join(npmGlobalBin, "node")
+	if err := os.WriteFile(mockNode, []byte("#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--version\" ]; then\n    echo \"1.9.0\"\n    exit 0\n  fi\ndone\necho \"--no-extensions --extension --no-skills --skill --agent-dir --append-system-prompt --offline --tools\"\n"), 0o755); err != nil {
+		t.Fatalf("write mock node: %v", err)
+	}
+
+	// 模拟官方 ~/.local/bin/pi 脚本经由 `#!/usr/bin/env node` 间接触发 node。
+	mockPi := filepath.Join(localBin, "pi")
+	piBody := "#!/usr/bin/env node\nconsole.log(process.argv.includes('--version') ? '1.9.0' : '--no-extensions --extension --no-skills --skill --agent-dir --append-system-prompt --offline --tools');\n"
+	if err := os.WriteFile(mockPi, []byte(piBody), 0o755); err != nil {
+		t.Fatalf("write mock pi: %v", err)
+	}
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("PATH", "/usr/bin:/bin")
+
+	drv := NewPiDriver()
+	info := drv.Probe(context.Background(), nil)
+	if !info.GetAvailable() {
+		t.Fatalf("expected Pi Probe to succeed under stripped GUI PATH, got unavailable reason=%q", info.GetUnavailableReason())
+	}
+	if info.GetVersion() != "1.9.0" {
+		t.Fatalf("expected probed version 1.9.0, got %q", info.GetVersion())
+	}
+	if info.GetResolvedBinary() != mockPi {
+		t.Fatalf("expected resolved binary %q, got %q", mockPi, info.GetResolvedBinary())
+	}
+	if !info.GetCapabilities().GetSupportsSkillIsolation() || !info.GetCapabilities().GetSupportsMcpOverride() {
+		t.Fatalf("expected full probe capabilities under enriched PATH, got %+v", info.GetCapabilities())
+	}
+
+	// 移除 ~/.local/bin/pi，验证 ~/.npm-global/bin/pi 等 commonUserBinDirs 也能被发现。
+	if err := os.Remove(mockPi); err != nil {
+		t.Fatalf("remove mockPi: %v", err)
+	}
+	npmPi := filepath.Join(npmGlobalBin, "pi")
+	if err := os.WriteFile(npmPi, []byte(piBody), 0o755); err != nil {
+		t.Fatalf("write npmPi: %v", err)
+	}
+	resolved, err := resolvePiBinary(nil)
+	if err != nil {
+		t.Fatalf("expected resolvePiBinary to find %q: %v", npmPi, err)
+	}
+	if resolved != npmPi {
+		t.Fatalf("expected resolved binary %q, got %q", npmPi, resolved)
+	}
 }

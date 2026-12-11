@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -80,7 +80,7 @@ func (d *AntigravityDriver) PurgeExternalSession(ctx context.Context, target con
 
 	args := []string{"conversations", "clean", "--yes", extID}
 	cmd := exec.CommandContext(ctx, binPath, args...)
-	env := os.Environ()
+	env := enrichedProcessEnv(nil, filepath.Dir(binPath))
 	if prof.GeminiDir != "" {
 		env = setEnvVar(env, "GEMINI_DIR", prof.GeminiDir)
 	}

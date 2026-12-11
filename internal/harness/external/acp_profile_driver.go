@@ -573,7 +573,7 @@ func (d *ACPProfileDriver) resolveTarget(
 		configOption(cfg, "launch_mode"),
 	)))
 	if launchMode == "npx" && strings.TrimSpace(d.profile.NPXPackage) != "" {
-		npxBin, err := exec.LookPath("npx")
+		npxBin, err := findCommandWithFallback("npx")
 		if err != nil {
 			return resolvedACPLaunchTarget{
 				Err: fmt.Errorf("npx runner not found in PATH (Node.js >= 20 required for %s)", d.profile.DisplayName),
@@ -592,7 +592,7 @@ func (d *ACPProfileDriver) resolveTarget(
 		}
 	}
 	if launchMode == "uvx" && strings.TrimSpace(d.profile.UVXPackage) != "" {
-		uvxBin, err := exec.LookPath("uvx")
+		uvxBin, err := findCommandWithFallback("uvx")
 		if err != nil {
 			return resolvedACPLaunchTarget{
 				Err: fmt.Errorf("uvx runner not found in PATH (uv required for %s)", d.profile.DisplayName),
@@ -637,7 +637,7 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 		return nil, fmt.Errorf("%w: %v", contracts.ErrPreconditionFailed, target.Err)
 	}
 
-	env := mergeProfileEnvSlice(buildProcessEnv(cfg, opts.HarnessOptions), target.ExtraEnv)
+	env := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfg, opts.HarnessOptions), target.ExtraEnv), filepath.Dir(target.BinaryPath))
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
 	explicitAddDirs := parseListOption(firstNonEmpty(
 		optionValue(opts.HarnessOptions, "add_dir"),
@@ -798,34 +798,13 @@ var (
 )
 
 func findSystemCandidateBinary(ctx context.Context, candidates []string, keywords []string) string {
-	extraDirs := commonUserBinDirs()
 	for _, cand := range candidates {
 		name := strings.TrimSpace(cand)
 		if name == "" {
 			continue
 		}
-		var matched string
-		if found, err := exec.LookPath(name); err == nil && found != "" {
-			matched = found
-		} else {
-			for _, dir := range extraDirs {
-				p := filepath.Join(dir, name)
-				if runtime.GOOS == "windows" {
-					for _, ext := range []string{".exe", ".cmd", ".bat", ""} {
-						if resolved, err := resolveExecutable(p + ext); err == nil {
-							matched = resolved
-							break
-						}
-					}
-				} else if resolved, err := resolveExecutable(p); err == nil {
-					matched = resolved
-				}
-				if matched != "" {
-					break
-				}
-			}
-		}
-		if matched == "" {
+		matched, err := findCommandWithFallback(name)
+		if err != nil || matched == "" {
 			continue
 		}
 		if len(keywords) > 0 && !verifyBinaryFingerprint(ctx, matched, keywords) {
@@ -834,31 +813,6 @@ func findSystemCandidateBinary(ctx context.Context, candidates []string, keyword
 		return matched
 	}
 	return ""
-}
-
-func commonUserBinDirs() []string {
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return nil
-	}
-	if runtime.GOOS == "windows" {
-		var dirs []string
-		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
-			dirs = append(dirs, filepath.Join(appData, "npm"))
-		}
-		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
-			dirs = append(dirs, filepath.Join(localApp, "Programs"))
-		}
-		dirs = append(dirs, filepath.Join(home, ".local", "bin"), filepath.Join(home, ".cargo", "bin"))
-		return dirs
-	}
-	return []string{
-		filepath.Join(home, ".local", "bin"),
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-		filepath.Join(home, ".npm-global", "bin"),
-		filepath.Join(home, ".cargo", "bin"),
-	}
 }
 
 func verifyBinaryFingerprint(ctx context.Context, binPath string, keywords []string) bool {
@@ -879,7 +833,9 @@ func verifyBinaryFingerprint(ctx context.Context, binPath string, keywords []str
 	defer cancel()
 
 	cmdPath, args := wrapWindowsCmdIfNeeded(binPath, []string{"--help"})
-	out, _ := exec.CommandContext(probeCtx, cmdPath, args...).CombinedOutput()
+	cmd := exec.CommandContext(probeCtx, cmdPath, args...)
+	cmd.Env = enrichedProcessEnv(nil, filepath.Dir(binPath))
+	out, _ := cmd.CombinedOutput()
 	lower := strings.ToLower(string(out))
 	matched := false
 	for _, kw := range keywords {

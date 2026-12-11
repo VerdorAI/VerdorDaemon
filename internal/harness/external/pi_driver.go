@@ -74,13 +74,16 @@ func (d *PiDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry)
 	defer cancel()
 
 	var stdout, stderr bytes.Buffer
+	probeEnv := enrichedProcessEnv(nil, filepath.Dir(binaryPath))
 	cmd := exec.CommandContext(probeCtx, binaryPath, "--no-extensions", "--offline", "--version")
+	cmd.Env = probeEnv
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		stdout.Reset()
 		stderr.Reset()
 		fallbackCmd := exec.CommandContext(probeCtx, binaryPath, "--version")
+		fallbackCmd.Env = probeEnv
 		fallbackCmd.Stdout = &stdout
 		fallbackCmd.Stderr = &stderr
 		if fbErr := fallbackCmd.Run(); fbErr != nil {
@@ -205,7 +208,7 @@ func (d *PiDriver) Open(
 	}
 
 	args := buildPiArgs(sessionDir, effectiveCWD, opts, cfg, isoProfile, isoProbe, bridgePath, permMode, appendSystemPromptFile)
-	env, err := buildPiEnv(daemonDir, opts, cfg, isoProfile, permMode, bridgeAttempted)
+	env, err := buildPiEnv(daemonDir, binaryPath, opts, cfg, isoProfile, permMode, bridgeAttempted)
 	if err != nil {
 		if appendSystemPromptFile != "" {
 			_ = os.Remove(appendSystemPromptFile)
@@ -430,49 +433,31 @@ func resolvePiBinary(cfg *contracts.HarnessConfigEntry) (string, error) {
 	if cfg != nil && strings.TrimSpace(cfg.BinaryPath) != "" {
 		explicit := strings.TrimSpace(cfg.BinaryPath)
 		if strings.ContainsRune(explicit, os.PathSeparator) || strings.HasPrefix(explicit, ".") {
-			if err := verifyExecutableFile(explicit); err != nil {
+			resolved, err := resolveExecutable(explicit)
+			if err != nil {
 				return "", fmt.Errorf("configured pi binary %q is unavailable: %w", explicit, err)
 			}
-			return explicit, nil
+			return resolved, nil
 		}
-		resolved, err := exec.LookPath(explicit)
+		resolved, err := findCommandWithFallback(explicit)
 		if err != nil {
-			return "", fmt.Errorf("configured pi binary %q not found in PATH: %w", explicit, err)
+			return "", fmt.Errorf("configured pi binary %q not found in PATH or common user bin directories: %w", explicit, err)
 		}
 		return resolved, nil
 	}
 
-	if resolved, err := exec.LookPath("pi"); err == nil {
-		return resolved, nil
-	}
-
+	var extraCandidates []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates := []string{
+		extraCandidates = append(extraCandidates,
 			filepath.Join(home, ".local", "bin", "pi"),
 			filepath.Join(home, ".pi", "agent", "bin", "pi"),
-		}
-		for _, candidate := range candidates {
-			if verifyExecutableFile(candidate) == nil {
-				return candidate, nil
-			}
-		}
+		)
+	}
+	if resolved, err := findCommandWithFallback("pi", extraCandidates...); err == nil {
+		return resolved, nil
 	}
 
-	return "", errors.New("pi binary not found in PATH or ~/.local/bin/pi")
-}
-
-func verifyExecutableFile(path string) error {
-	st, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if st.IsDir() {
-		return errors.New("path is a directory")
-	}
-	if st.Mode()&0o111 == 0 {
-		return errors.New("file is not executable")
-	}
-	return nil
+	return "", errors.New("pi binary not found in PATH or common user bin directories (e.g. ~/.local/bin/pi, /opt/homebrew/bin/pi)")
 }
 
 func parsePiVersionOutput(out string) string {
@@ -580,13 +565,14 @@ func buildPiArgs(
 
 func buildPiEnv(
 	daemonDir string,
+	binaryPath string,
 	opts contracts.OpenSessionOptions,
 	cfg *contracts.HarnessConfigEntry,
 	isoProfile *PiIsolationProfile,
 	permMode string,
 	bridgeAttempted bool,
 ) ([]string, error) {
-	env := os.Environ()
+	env := enrichedProcessEnv(nil, filepath.Dir(binaryPath))
 	if isoProfile != nil && isoProfile.Mode == contracts.HarnessIsolationModeVerdorManaged && isoProfile.ProfileDir != "" {
 		env = setPiEnvVar(env, "PI_CODING_AGENT_DIR", isoProfile.ProfileDir)
 	} else if resolveIsolationMode(opts.IsolationMode, cfg) != contracts.HarnessIsolationModePassthrough && piOptionBool("isolate_agent_dir", opts, cfg) {

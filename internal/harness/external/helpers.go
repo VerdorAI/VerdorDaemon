@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -52,7 +54,7 @@ func resolveExecutable(cmd string) (string, error) {
 		if info.IsDir() {
 			return "", fmt.Errorf("%q is a directory", trimmed)
 		}
-		if info.Mode()&0o111 == 0 {
+		if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
 			return "", fmt.Errorf("%q is not executable", trimmed)
 		}
 		return filepath.Abs(trimmed)
@@ -285,4 +287,186 @@ func (b *tailBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return string(b.buf)
+}
+
+func commonUserBinDirs() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = ""
+	}
+	home = strings.TrimSpace(home)
+	if runtime.GOOS == "windows" {
+		var dirs []string
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			dirs = append(dirs, filepath.Join(appData, "npm"))
+		}
+		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
+			dirs = append(dirs,
+				filepath.Join(localApp, "Programs"),
+				filepath.Join(localApp, "Volta", "bin"),
+			)
+		}
+		if progFiles := strings.TrimSpace(os.Getenv("ProgramFiles")); progFiles != "" {
+			dirs = append(dirs, filepath.Join(progFiles, "nodejs"))
+		}
+		if nvmSymlink := strings.TrimSpace(os.Getenv("NVM_SYMLINK")); nvmSymlink != "" {
+			dirs = append(dirs, nvmSymlink)
+		}
+		if home != "" {
+			dirs = append(dirs,
+				filepath.Join(home, ".local", "bin"),
+				filepath.Join(home, "scoop", "shims"),
+				filepath.Join(home, ".bun", "bin"),
+				filepath.Join(home, ".cargo", "bin"),
+			)
+		}
+		return dirs
+	}
+
+	var dirs []string
+	if home != "" {
+		dirs = append(dirs,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, ".volta", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".local", "share", "mise", "shims"),
+			filepath.Join(home, ".asdf", "shims"),
+			filepath.Join(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
+			filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
+			filepath.Join(home, ".nvm", "current", "bin"),
+		)
+		if nvmBins, globErr := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin")); globErr == nil && len(nvmBins) > 0 {
+			sort.Sort(sort.Reverse(sort.StringSlice(nvmBins)))
+			dirs = append(dirs, nvmBins...)
+		}
+		dirs = append(dirs, filepath.Join(home, ".cargo", "bin"))
+	}
+	dirs = append(dirs,
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/usr/local/bin",
+	)
+	return dirs
+}
+
+func findCommandWithFallback(name string, extraCandidates ...string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", errors.New("empty command name")
+	}
+	if found, err := exec.LookPath(trimmed); err == nil && found != "" {
+		return found, nil
+	}
+	for _, cand := range extraCandidates {
+		if strings.TrimSpace(cand) == "" {
+			continue
+		}
+		if resolved, err := resolveCommandCandidate(cand); err == nil && resolved != "" {
+			return resolved, nil
+		}
+	}
+	for _, dir := range commonUserBinDirs() {
+		if resolved, err := resolveCommandCandidate(filepath.Join(dir, trimmed)); err == nil && resolved != "" {
+			return resolved, nil
+		}
+	}
+	return "", fmt.Errorf("executable %q not found in PATH or common user bin directories", trimmed)
+}
+
+func resolveCommandCandidate(path string) (string, error) {
+	if runtime.GOOS == "windows" {
+		for _, ext := range []string{".exe", ".cmd", ".bat", ""} {
+			if resolved, err := resolveExecutable(path + ext); err == nil {
+				return resolved, nil
+			}
+		}
+		return "", fmt.Errorf("executable %q not found", path)
+	}
+	return resolveExecutable(path)
+}
+
+// enrichedProcessEnv 在保留调用方既有 PATH 前缀优先级的前提下，将额外目录与宿主机常见用户运行时目录
+// （如 Homebrew、~/.local/bin、npm-global、volta、nvm、cargo 等）按需追加至子进程 PATH 尾部，
+// 防止桌面 GUI 进程拉起守护进程时因继承精简 PATH 导致 `#!/usr/bin/env node` 等外部 CLI 探测与启动失败。
+func enrichedProcessEnv(base []string, extraDirs ...string) []string {
+	if len(base) == 0 {
+		base = os.Environ()
+	}
+	out := make([]string, len(base))
+	copy(out, base)
+
+	pathIdx := -1
+	pathKey := "PATH"
+	currentPath := ""
+	for idx, kv := range out {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(k, "PATH") && (runtime.GOOS == "windows" || k == "PATH") {
+			pathIdx = idx
+			pathKey = k
+			currentPath = v
+			break
+		}
+	}
+
+	existing := make(map[string]struct{})
+	var parts []string
+	if currentPath != "" {
+		for _, seg := range filepath.SplitList(currentPath) {
+			trimmed := strings.TrimSpace(seg)
+			if trimmed == "" {
+				continue
+			}
+			key := trimmed
+			if runtime.GOOS == "windows" {
+				key = strings.ToLower(key)
+			}
+			if _, dup := existing[key]; dup {
+				continue
+			}
+			existing[key] = struct{}{}
+			parts = append(parts, trimmed)
+		}
+	}
+
+	appendDirIfValid := func(raw string, requireExists bool) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || trimmed == "." {
+			return
+		}
+		cleaned := filepath.Clean(trimmed)
+		key := cleaned
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if _, dup := existing[key]; dup {
+			return
+		}
+		if requireExists {
+			st, err := os.Stat(cleaned)
+			if err != nil || !st.IsDir() {
+				return
+			}
+		}
+		existing[key] = struct{}{}
+		parts = append(parts, cleaned)
+	}
+
+	for _, dir := range extraDirs {
+		appendDirIfValid(dir, true)
+	}
+	for _, dir := range commonUserBinDirs() {
+		appendDirIfValid(dir, true)
+	}
+
+	mergedPath := strings.Join(parts, string(os.PathListSeparator))
+	if pathIdx >= 0 {
+		out[pathIdx] = pathKey + "=" + mergedPath
+	} else {
+		out = append(out, pathKey+"="+mergedPath)
+	}
+	return out
 }
