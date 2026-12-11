@@ -42,7 +42,8 @@ type OpenSessionOptions struct {
 	ProjectID              string              // 关联的虚拟项目 ID（存量单仓会话为空）
 	WorkspaceRoot          string              // 规范化后的工作区根目录绝对路径
 	EffectiveCWD           string              // 执行引擎工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
-	HarnessKind            corev1.HarnessKind  // 请求开启的目标执行引擎类型
+	HarnessKind            corev1.HarnessKind  // 请求开启的目标执行引擎类型（兼容字段与大类标签）
+	ProviderID             string              // 全局唯一逻辑助手标识（design/0046；非空时优先于 HarnessKind 精确路由）
 	ExternalSessionID      string              // 可选的外部引擎历史会话 ID，用于会话恢复续接
 	ModelProvider          string              // 会话指定的模型提供商 ID
 	ModelID                string              // 会话指定的模型 ID
@@ -244,11 +245,182 @@ type ForkableSession interface {
 // WarmupResult 表示建会前对指定执行引擎执行无副作用预热探测后取得的就绪状态与动态配置选项快照。
 type WarmupResult struct {
 	HarnessKind   corev1.HarnessKind            // 目标执行引擎类型
+	ProviderID    string                        // 目标逻辑助手标识（design/0046）
 	Ready         bool                          // 是否已就绪且完成探测
 	AuthRequired  bool                          // 是否因未登录或缺少凭据需要用户先完成授权
 	ErrorMessage  string                        // 探测失败或需授权时的可读诊断原因
 	ConfigOptions []*corev1.SessionConfigOption // 引擎实时返回的可用模型、思考深度与运行模式配置项
+	AuthMethods   []*corev1.HarnessAuthMethod   // 引擎在 ACP Initialize 握手响应中声明的认证方式列表
 	FromCache     bool                          // 标记本次结果是否命中守护进程短期探测缓存
+}
+
+// AuthMethodSpec 保存内部解包自 ACP InitializeResponse.AuthMethods 的完整认证方式描述（含 terminal 登录附带参数与环境）。
+type AuthMethodSpec struct {
+	ID          string            // ACP 认证方式唯一标识
+	Name        string            // 面向用户的可读名称
+	Description string            // 补充说明
+	Type        string            // "agent"（协议驱动 OAuth）或 "terminal"（受管交互终端）
+	Args        []string          // 仅 terminal 类型：需追加至代理命令行的参数
+	Env         map[string]string // 仅 terminal 类型：需合并至登录终端进程的环境变量
+}
+
+// ToProto 将内部 AuthMethodSpec 脱敏转换为对外线协议 *corev1.HarnessAuthMethod（不暴露终端 env）。
+func (m AuthMethodSpec) ToProto() *corev1.HarnessAuthMethod {
+	return &corev1.HarnessAuthMethod{
+		Id:          m.ID,
+		Name:        m.Name,
+		Description: m.Description,
+		Type:        m.Type,
+	}
+}
+
+// AuthRequiredError 封装外部执行引擎触发认证门禁（如 ACP -32000）时的结构化上下文，可通过 errors.Is 匹配 [ErrAuthRequired]。
+type AuthRequiredError struct {
+	ProviderID   string                      // 触发认证的逻辑助手标识
+	ProviderName string                      // 面向用户的助手名称
+	Reason       string                      // 可读诊断原因
+	AuthURL      string                      // 可选带外授权链接
+	AuthMethods  []*corev1.HarnessAuthMethod // 代理声明的可用认证方式列表
+}
+
+// Error 返回人类可读的认证错误描述。
+func (e *AuthRequiredError) Error() string {
+	if e == nil {
+		return ErrAuthRequired.Error()
+	}
+	if strings.TrimSpace(e.Reason) != "" {
+		return fmt.Sprintf("%s: %s", ErrAuthRequired.Error(), strings.TrimSpace(e.Reason))
+	}
+	return ErrAuthRequired.Error()
+}
+
+// Unwrap 使 errors.Is(err, ErrAuthRequired) 恒为 true。
+func (e *AuthRequiredError) Unwrap() error {
+	return ErrAuthRequired
+}
+
+// AuthPtySpec 描述外部执行引擎执行 ACP terminal 交互认证所需的隔离 PTY 启动参数。
+type AuthPtySpec struct {
+	ProviderID string            // 发起认证的逻辑助手标识
+	Command    string            // 已解析的代理可执行文件路径
+	Args       []string          // 含认证参数的完整命令行参数切片
+	Env        []string          // 完整环境变量切片（为空时继承当前进程环境）
+	Dir        string            // 工作目录（为空时回退至用户主目录）
+	Cols       uint32            // 初始终端列数（0 时采用默认 100）
+	Rows       uint32            // 初始终端行数（0 时采用默认 30）
+}
+
+// AuthPtyExit 描述一次交互认证 PTY 进程终止时的退出状态。
+type AuthPtyExit struct {
+	ExitCode int    // 进程退出码（0 表示认证流程成功退出）
+	Err      error  // 启动或运行期间的系统级错误
+	Tail     string // 末尾输出摘要（供失败诊断）
+}
+
+// AuthTerminalRunner 由 internal/background 实现、经 contracts 反转注入给 internal/harness，
+// 以严守 ARCHITECTURE.md 禁止 harness 直接导入 background 的分层红线。
+type AuthTerminalRunner interface {
+	// StartAuthPty 启动一个不污染工作台右侧常驻终端列表的隔离认证 PTY 任务，
+	// 返回任务 ID 与进程退出通知只读通道（退出后自动关闭）。
+	StartAuthPty(ctx context.Context, spec AuthPtySpec) (taskID string, done <-chan AuthPtyExit, err error)
+}
+
+// HarnessProviderByID 为支持按 provider_id 精确调度与预热的 [HarnessProvider] 提供扩展接口（design/0046）。
+type HarnessProviderByID interface {
+	// ListHarnessesWithOptions 探测已注册执行引擎；excludeUnavailableCatalog 为 true 时过滤未安装项。
+	ListHarnessesWithOptions(ctx context.Context, forceProbe bool, excludeUnavailableCatalog bool) ([]*corev1.HarnessInfo, error)
+
+	// WarmupHarnessByProvider 按 providerID 优先（为空回退 kind）执行无副作用预热探测。
+	WarmupHarnessByProvider(ctx context.Context, providerID string, kind corev1.HarnessKind, opts map[string]string, forceRefresh bool) (*WarmupResult, error)
+
+	// InvalidateProvider 清除指定 providerID 的探测与预热缓存并标记旧复用桶 draining。
+	InvalidateProvider(providerID string)
+}
+
+// HarnessAuthProvider 为支持 ACP 流式认证与登出的驱动注册表/协调器提供扩展接口（design/0046）。
+type HarnessAuthProvider interface {
+	// StartHarnessAuth 以流式回调执行指定 providerID 的 agent OAuth 或 terminal PTY 认证闭环。
+	StartHarnessAuth(ctx context.Context, providerID, methodID string, emit func(*corev1.StartHarnessAuthResponse) error) error
+
+	// LogoutHarness 调用代理标准 logout（若支持）并排空对应连接池。
+	LogoutHarness(ctx context.Context, providerID string) (*corev1.LogoutHarnessResponse, error)
+}
+
+// HarnessInstallerProvider 为支持 Local-First 托管下载器与目录版本检查的协调器提供扩展接口（design/0046）。
+type HarnessInstallerProvider interface {
+	// InstallHarness 按白名单下载/安装或升级指定 providerID 至托管目录并流式推送进度帧。
+	InstallHarness(ctx context.Context, req *corev1.InstallHarnessRequest, emit func(*corev1.InstallHarnessResponse) error) error
+
+	// UninstallHarness 排空并安全卸载指定 providerID 的幽篁托管目录，绝不触碰系统 PATH。
+	UninstallHarness(ctx context.Context, providerID string) (*corev1.UninstallHarnessResponse, error)
+
+	// CheckHarnessCatalogUpdates 刷新或读取官方 Registry 白名单缓存并返回 24 款精选最新版本号。
+	CheckHarnessCatalogUpdates(ctx context.Context, forceRefresh bool) (*corev1.CheckHarnessCatalogUpdatesResponse, error)
+}
+
+// NormalizeProviderID 归一化逻辑助手标识；将历史下划线写法 "claude_code" 统一收口为 "claude-code"。
+func NormalizeProviderID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "claude_code", "claude":
+		return "claude-code"
+	case "agy":
+		return "antigravity"
+	case "github-copilot-cli", "github-copilot":
+		return "copilot"
+	case "grok-build":
+		return "grok"
+	default:
+		return s
+	}
+}
+
+// ProviderIDForHarnessKind 将存量 HarnessKind 枚举映射为默认规范 provider_id（用于旧请求与历史数据兼容）。
+func ProviderIDForHarnessKind(kind corev1.HarnessKind) string {
+	switch kind {
+	case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
+		return "bamboo"
+	case corev1.HarnessKind_HARNESS_KIND_ACP:
+		return "custom:legacy-acp"
+	case corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY:
+		return "antigravity"
+	case corev1.HarnessKind_HARNESS_KIND_PI:
+		return "pi"
+	case corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE:
+		return "claude-code"
+	case corev1.HarnessKind_HARNESS_KIND_CODEX:
+		return "codex"
+	default:
+		return ""
+	}
+}
+
+// HarnessKindForProviderID 将逻辑 provider_id 映射回底层大类 HarnessKind 枚举。
+func HarnessKindForProviderID(providerID string) corev1.HarnessKind {
+	switch NormalizeProviderID(providerID) {
+	case "":
+		return corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED
+	case "bamboo":
+		return corev1.HarnessKind_HARNESS_KIND_BAMBOO
+	case "antigravity":
+		return corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY
+	case "pi":
+		return corev1.HarnessKind_HARNESS_KIND_PI
+	case "claude-code":
+		return corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE
+	case "codex":
+		return corev1.HarnessKind_HARNESS_KIND_CODEX
+	default:
+		return corev1.HarnessKind_HARNESS_KIND_ACP
+	}
+}
+
+// ResolveEffectiveProviderID 优先采用显式 providerID，为空时按兼容表从 kind 推导规范 provider_id。
+func ResolveEffectiveProviderID(providerID string, kind corev1.HarnessKind) string {
+	if norm := NormalizeProviderID(providerID); norm != "" {
+		return norm
+	}
+	return ProviderIDForHarnessKind(kind)
 }
 
 // HarnessWarmupProvider 为支持建会前无副作用预热探测模型与 Effort 选项的 [HarnessProvider] 提供可选扩展接口。
@@ -323,6 +495,37 @@ func CloneSessionConfigOptions(opts []*corev1.SessionConfigOption) []*corev1.Ses
 		out = append(out, proto.Clone(opt).(*corev1.SessionConfigOption))
 	}
 	return out
+}
+
+// IsHostExecutionHarnessOptionKey 判断一个 HarnessOptions 键是否会影响宿主机执行命令、路径、参数、环境变量或目录边界。
+// 当远端通道在宿主机 settings.update.allow_remote_update=false 下传递任意此类键时，服务端必须拒绝以防越权执行。
+func IsHostExecutionHarnessOptionKey(rawKey string) bool {
+	k := strings.ToLower(strings.TrimSpace(rawKey))
+	if k == "" {
+		return false
+	}
+	if strings.HasPrefix(k, "env_") || strings.HasPrefix(k, "env.") {
+		return true
+	}
+	switch k {
+	case "binary_path", "bin_path", "cli_path", "command", "cmd",
+		"args", "extra_args", "env",
+		"launch_mode", "prefer_source", "npx_package", "uvx_package",
+		"add_dir", "add_dirs", "log_file", "protocol":
+		return true
+	default:
+		return false
+	}
+}
+
+// FindDisallowedRemoteHarnessOptionKey 在 opts 中查找首个影响宿主机执行的键名（无则返回空字符串）。
+func FindDisallowedRemoteHarnessOptionKey(opts map[string]string) string {
+	for k := range opts {
+		if IsHostExecutionHarnessOptionKey(k) {
+			return k
+		}
+	}
+	return ""
 }
 
 // ValidateJSONObject 校验 raw 必须可解析为非空且非 null 的 JSON 对象（`{...}`），

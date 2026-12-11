@@ -61,8 +61,10 @@ type ConfigServiceHandler struct {
 	ephemeral              bool                       // 是否运行在 --ephemeral 临时边车模式（禁止绑定持久化中继）
 	hubHook                HubRelayRuntimeHook        // 可选运行时 HubConnector 热重载与状态查询桥接
 	browserHook            BrowserSettingsHook        // 可选共享 Cookie 开关变更失效回调
-	onConfigMutated        func()                     // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
-	onHarnessConfigMutated func(corev1.HarnessKind)   // 可选引擎配置写后钩子（精准通知 Registry 失效指定引擎缓存与旧连接桶）
+	onConfigMutated          func()                                                     // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
+	onHarnessConfigMutated   func(corev1.HarnessKind)                                   // 可选引擎配置写后钩子（兼容按 HarnessKind 通知）
+	onProviderConfigMutated  func(string)                                               // 可选按 provider_id 精准通知 Registry 失效缓存与旧连接桶
+	onCustomACPChanged       func(providerID string, spec *contracts.CustomACPProviderSpec) // 可选自定义 ACP 增删热注册/热卸载回调（spec 为 nil 表示删除）
 }
 
 // WithHubRelayHook 挂载运行时 VerdorHub 连接器热重载与状态查询接口。
@@ -117,6 +119,18 @@ func (h *ConfigServiceHandler) WithOnConfigMutated(fn func()) *ConfigServiceHand
 // 用于在切换隔离模式、二进制路径或引擎选项后立即触发对应引擎探测缓存与共享连接池旧桶失效。
 func (h *ConfigServiceHandler) WithOnHarnessConfigMutated(fn func(corev1.HarnessKind)) *ConfigServiceHandler {
 	h.onHarnessConfigMutated = fn
+	return h
+}
+
+// WithOnProviderConfigMutated 注册按 provider_id 触发的引擎配置写后失效回调钩子。
+func (h *ConfigServiceHandler) WithOnProviderConfigMutated(fn func(string)) *ConfigServiceHandler {
+	h.onProviderConfigMutated = fn
+	return h
+}
+
+// WithOnCustomACPChanged 注册自定义外部 ACP 代理增改或删除后的热注册/热卸载回调钩子。
+func (h *ConfigServiceHandler) WithOnCustomACPChanged(fn func(providerID string, spec *contracts.CustomACPProviderSpec)) *ConfigServiceHandler {
+	h.onCustomACPChanged = fn
 	return h
 }
 
@@ -516,8 +530,19 @@ func (h *ConfigServiceHandler) UpdateHarnessConfig(ctx context.Context, req *cor
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
 	}
-	if req == nil || req.GetKind() == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
-		return nil, status.Error(codes.InvalidArgument, "harness kind is required")
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is nil")
+	}
+	rawProviderID := strings.TrimSpace(req.GetProviderId())
+	if rawProviderID == "" && req.GetKind() == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		return nil, status.Error(codes.InvalidArgument, "provider_id or harness kind is required")
+	}
+
+	// P0 安全守卫：远端通道在 allow_remote_update=false 时严禁篡改宿主机可执行路径或进程启动选项。
+	if req.BinaryPath != nil || contracts.FindDisallowedRemoteHarnessOptionKey(req.GetOptions()) != "" {
+		if err := h.checkRemoteHostMutationAllowed(ctx, "remote harness execution config mutation is disabled by host settings"); err != nil {
+			return nil, err
+		}
 	}
 
 	patch := contracts.HarnessConfigPatch{
@@ -532,15 +557,102 @@ func (h *ConfigServiceHandler) UpdateHarnessConfig(ctx context.Context, req *cor
 			patch.IsolationMode = &mode
 		}
 	}
-	updated, err := h.manager.UpdateHarnessConfig(ctx, req.GetKind(), patch)
+
+	var (
+		resolvedID string
+		updated    *contracts.HarnessConfigEntry
+		err        error
+	)
+	if pm, ok := h.manager.(contracts.ProviderConfigManager); ok {
+		resolvedID, updated, err = pm.UpdateHarnessConfigByProvider(ctx, rawProviderID, req.GetKind(), patch)
+	} else {
+		resolvedID = contracts.ResolveEffectiveProviderID(rawProviderID, req.GetKind())
+		updated, err = h.manager.UpdateHarnessConfig(ctx, req.GetKind(), patch)
+	}
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+
+	effectiveKind := req.GetKind()
+	if effectiveKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		effectiveKind = contracts.HarnessKindForProviderID(resolvedID)
+	}
+	h.notifyConfigMutated()
+	h.notifyHarnessConfigMutated(effectiveKind)
+	h.notifyProviderConfigMutated(resolvedID)
+	return &corev1.UpdateHarnessConfigResponse{
+		Harness: harnessEntryToProto(resolvedID, effectiveKind, *updated),
+	}, nil
+}
+
+// UpsertCustomAcpProvider 新增或增量更新用户自定义的具名外部 ACP 代理声明（远程调用受 allow_remote_update 守卫）。
+func (h *ConfigServiceHandler) UpsertCustomAcpProvider(ctx context.Context, req *corev1.UpsertCustomAcpProviderRequest) (*corev1.UpsertCustomAcpProviderResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is nil")
+	}
+	if err := h.checkRemoteHostMutationAllowed(ctx, "remote custom ACP provider registration is disabled by host settings"); err != nil {
+		return nil, err
+	}
+	pm, ok := h.manager.(contracts.ProviderConfigManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "custom ACP provider management is not supported")
+	}
+	summary, err := pm.UpsertCustomACPProvider(ctx, contracts.CustomACPProviderUpsert{
+		Slug:              req.GetSlug(),
+		DisplayName:       req.GetDisplayName(),
+		Command:           req.GetCommand(),
+		Args:              req.GetArgs(),
+		Env:               req.GetEnv(),
+		UnsetEnvKeys:      req.GetUnsetEnvKeys(),
+		AllowMultiplexing: req.GetAllowMultiplexing(),
+		Enabled:           req.GetEnabled(),
+	})
 	if err != nil {
 		return nil, mapConfigError(err)
 	}
 	h.notifyConfigMutated()
-	h.notifyHarnessConfigMutated(req.GetKind())
-	return &corev1.UpdateHarnessConfigResponse{
-		Harness: harnessEntryToProto(req.GetKind(), *updated),
-	}, nil
+	if h.onCustomACPChanged != nil {
+		if settingsCfg, sErr := h.manager.Settings(ctx); sErr == nil && settingsCfg != nil {
+			if spec, found := settingsCfg.CustomACPProviders[summary.GetSlug()]; found {
+				cp := spec
+				h.onCustomACPChanged(summary.GetProviderId(), &cp)
+			}
+		}
+	}
+	h.notifyProviderConfigMutated(summary.GetProviderId())
+	return &corev1.UpsertCustomAcpProviderResponse{Provider: summary}, nil
+}
+
+// DeleteCustomAcpProvider 移除指定的用户自定义外部 ACP 代理（远程调用受 allow_remote_update 守卫）。
+func (h *ConfigServiceHandler) DeleteCustomAcpProvider(ctx context.Context, req *corev1.DeleteCustomAcpProviderRequest) (*corev1.DeleteCustomAcpProviderResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetProviderId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
+	}
+	if err := h.checkRemoteHostMutationAllowed(ctx, "remote custom ACP provider deletion is disabled by host settings"); err != nil {
+		return nil, err
+	}
+	pm, ok := h.manager.(contracts.ProviderConfigManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "custom ACP provider management is not supported")
+	}
+	deleted, resolvedID, err := pm.DeleteCustomACPProvider(ctx, req.GetProviderId())
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	if deleted {
+		h.notifyConfigMutated()
+		if h.onCustomACPChanged != nil {
+			h.onCustomACPChanged(resolvedID, nil)
+		}
+		h.notifyProviderConfigMutated(resolvedID)
+	}
+	return &corev1.DeleteCustomAcpProviderResponse{Deleted: deleted}, nil
 }
 
 // GetIdentity 返回当前宿主机的持久化守护进程标识、X25519 公钥信息与既有直连 TLS 证书指纹。
@@ -618,6 +730,27 @@ func (h *ConfigServiceHandler) notifyHarnessConfigMutated(kind corev1.HarnessKin
 	if h != nil && h.onHarnessConfigMutated != nil && kind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 		h.onHarnessConfigMutated(kind)
 	}
+}
+
+func (h *ConfigServiceHandler) notifyProviderConfigMutated(providerID string) {
+	if h != nil && h.onProviderConfigMutated != nil && strings.TrimSpace(providerID) != "" {
+		h.onProviderConfigMutated(strings.TrimSpace(providerID))
+	}
+}
+
+func (h *ConfigServiceHandler) checkRemoteHostMutationAllowed(ctx context.Context, msg string) error {
+	if !contracts.IsRemoteOrigin(ctx) {
+		return nil
+	}
+	currentSettings, err := h.manager.Settings(ctx)
+	if err != nil {
+		return mapConfigError(err)
+	}
+	_, allowRemote := contracts.ResolveUpdateConfig(currentSettings.Update)
+	if !allowRemote {
+		return status.Error(codes.PermissionDenied, msg)
+	}
+	return nil
 }
 
 func (h *ConfigServiceHandler) resolveProviderTargetForProbe(

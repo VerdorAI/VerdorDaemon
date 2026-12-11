@@ -147,20 +147,29 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 func parseHarnessKind(raw string) corev1.HarnessKind {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	kind, _ := parseHarnessTarget(raw)
+	return kind
+}
+
+// parseHarnessTarget 将 `--harness` 参数解析为 (HarnessKind, providerID)。
+// 除内置原生引擎外，支持传入任意 24 款精选 ACP provider_id 或 `custom:<slug>`，不再静默回退到 Bamboo。
+func parseHarnessTarget(raw string) (corev1.HarnessKind, string) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	switch trimmed {
 	case "", "bamboo":
-		return corev1.HarnessKind_HARNESS_KIND_BAMBOO
+		return corev1.HarnessKind_HARNESS_KIND_BAMBOO, "bamboo"
 	case "acp":
-		return corev1.HarnessKind_HARNESS_KIND_ACP
+		return corev1.HarnessKind_HARNESS_KIND_ACP, "acp"
 	case "antigravity", "agy":
-		return corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY
+		return corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, "antigravity"
 	case "pi":
-		return corev1.HarnessKind_HARNESS_KIND_PI
+		return corev1.HarnessKind_HARNESS_KIND_PI, "pi"
 	case "claude", "claude_code", "claude-code":
-		return corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE
+		return corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE, "claude-code"
 	case "codex":
-		return corev1.HarnessKind_HARNESS_KIND_CODEX
+		return corev1.HarnessKind_HARNESS_KIND_CODEX, "codex"
 	default:
-		return corev1.HarnessKind_HARNESS_KIND_BAMBOO
+		pid := contracts.NormalizeProviderID(trimmed)
+		return contracts.HarnessKindForProviderID(pid), pid
 	}
 }

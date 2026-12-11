@@ -458,7 +458,7 @@ func (s *SQLiteStore) ListDueExternalPurges(ctx context.Context, nowUnixMs int64
 		limit = 32
 	}
 	rows, err := s.sqlDB.QueryContext(ctx, `
-SELECT purge_id, origin_session_id, harness_kind, external_session_id,
+SELECT purge_id, origin_session_id, harness_kind, provider_id, external_session_id,
        external_session_path, launch_profile_json, attempt_count,
        next_retry_unix_ms, last_error, created_unix_ms
 FROM pending_external_purges
@@ -477,13 +477,14 @@ LIMIT ?`, nowUnixMs, limit)
 			harnessKind int32
 		)
 		if err := rows.Scan(
-			&item.PurgeID, &item.OriginSessionID, &harnessKind,
+			&item.PurgeID, &item.OriginSessionID, &harnessKind, &item.ProviderID,
 			&item.ExternalSessionID, &item.ExternalSessionPath, &item.LaunchProfileJSON,
 			&item.AttemptCount, &item.NextRetryUnixMs, &item.LastError, &item.CreatedUnixMs,
 		); err != nil {
 			return nil, fmt.Errorf("scan external purge: %w", err)
 		}
 		item.HarnessKind = corev1.HarnessKind(harnessKind)
+		item.ProviderID = contracts.ResolveEffectiveProviderID(item.ProviderID, item.HarnessKind)
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -589,13 +590,14 @@ func insertExternalPurgesInTx(ctx context.Context, tx *sql.Tx, purges []contract
 		if created == 0 {
 			created = now
 		}
+		providerID := contracts.ResolveEffectiveProviderID(p.ProviderID, p.HarnessKind)
 		if _, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO pending_external_purges (
-	purge_id, origin_session_id, harness_kind, external_session_id,
+	purge_id, origin_session_id, harness_kind, provider_id, external_session_id,
 	external_session_path, launch_profile_json, attempt_count,
 	next_retry_unix_ms, last_error, created_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.PurgeID, p.OriginSessionID, int32(p.HarnessKind),
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.PurgeID, p.OriginSessionID, int32(p.HarnessKind), providerID,
 			p.ExternalSessionID, p.ExternalSessionPath, profileJSON,
 			p.AttemptCount, p.NextRetryUnixMs, p.LastError, created,
 		); err != nil {

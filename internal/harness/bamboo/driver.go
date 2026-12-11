@@ -42,6 +42,9 @@ func (d *Driver) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_BAMBOO
 }
 
+// ProviderID 返回 Bamboo 的全局唯一逻辑助手标识。
+func (d *Driver) ProviderID() string { return "bamboo" }
+
 // Probe 实时检查宿主机是否已配置至少一个可用模型服务商（存在模型且已配置有效凭据或为免鉴权本地端点）。
 func (d *Driver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
 	info := &corev1.HarnessInfo{
@@ -50,6 +53,11 @@ func (d *Driver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *
 		DisplayName:  "Bamboo",
 		Version:      "builtin",
 		Protocol:     "native",
+		Group:        corev1.HarnessGroup_HARNESS_GROUP_NATIVE,
+		Tier:         corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_FEATURED,
+		IconKey:      "bamboo",
+		InstallState: corev1.HarnessInstallState_HARNESS_INSTALL_STATE_SYSTEM_INSTALLED,
+		InstalledSource: "builtin",
 		Capabilities: bambooCapabilities(),
 	}
 

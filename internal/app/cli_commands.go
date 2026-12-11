@@ -244,12 +244,13 @@ func runOnceCmd(ctx context.Context, args []string, factory DependencyFactory) e
 		modelID = settings.DefaultModel
 	}
 
-	kind := parseHarnessKind(*harnessFlag)
+	kind, providerID := parseHarnessTarget(*harnessFlag)
 	hSess, err := harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
 		SessionID:     "once_" + uuid.NewString(),
 		WorkspaceRoot: wsRoot,
 		EffectiveCWD:  wsRoot,
 		HarnessKind:   kind,
+		ProviderID:    providerID,
 		ModelProvider: modelProvider,
 		ModelID:       modelID,
 		Instruction:   instruction,

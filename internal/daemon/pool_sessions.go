@@ -167,9 +167,36 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		observer.onStep(phase, stepStatus, target, detail, errMsg, durationMs)
 	}
 
+	reqProviderID := contracts.NormalizeProviderID(req.GetProviderId())
 	harnessKind := req.GetHarnessKind()
+	if reqProviderID != "" && harnessKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		expectedKind := contracts.HarnessKindForProviderID(reqProviderID)
+		if expectedKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED && expectedKind != harnessKind {
+			return nil, status.Errorf(codes.InvalidArgument, "provider_id %q conflicts with harness_kind %s", reqProviderID, harnessKind.String())
+		}
+	}
 	if harnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
-		harnessKind = corev1.HarnessKind_HARNESS_KIND_BAMBOO
+		if reqProviderID != "" {
+			harnessKind = contracts.HarnessKindForProviderID(reqProviderID)
+		} else {
+			harnessKind = corev1.HarnessKind_HARNESS_KIND_BAMBOO
+		}
+	}
+	effectiveProviderID := contracts.ResolveEffectiveProviderID(reqProviderID, harnessKind)
+
+	// P0 安全守卫：远端通道在 allow_remote_update=false 时拒绝任何影响宿主机执行命令/路径/环境变量的 harness_options。
+	if contracts.IsRemoteOrigin(ctx) {
+		if badKey := contracts.FindDisallowedRemoteHarnessOptionKey(req.GetHarnessOptions()); badKey != "" {
+			allowRemote := false
+			if p.config != nil {
+				if sCfg, sErr := p.config.Settings(ctx); sErr == nil && sCfg != nil {
+					_, allowRemote = contracts.ResolveUpdateConfig(sCfg.Update)
+				}
+			}
+			if !allowRemote {
+				return nil, status.Errorf(codes.PermissionDenied, "remote override of harness option %q is disabled by host settings (update.allow_remote_update=false)", badKey)
+			}
+		}
 	}
 
 	sessionID := "sess_" + uuid.NewString()
@@ -354,9 +381,12 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	if p.harnesses != nil {
 		p.enforceMaxLiveProcessesForNewOpen(ctx, harnessKind, sessionID)
 
-		providerID := harnessProviderID(harnessKind, modelProvider)
-		providerName := harnessProviderDisplayName(harnessKind, req.GetHarnessOptions(), modelProvider)
-		isolationMode := p.resolveHarnessIsolationMode(ctx, harnessKind)
+		providerID := effectiveProviderID
+		if providerID == "" {
+			providerID = harnessProviderID(harnessKind, modelProvider)
+		}
+		providerName := harnessProviderDisplayName(harnessKind, effectiveProviderID, req.GetHarnessOptions(), modelProvider)
+		isolationMode := p.resolveHarnessIsolationMode(ctx, harnessKind, effectiveProviderID)
 		pluginTools, pluginRT := p.composeSessionTools(ctx, wsCtx.wsRoot, pm, subDepth)
 
 		isExternal := harnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO
@@ -373,6 +403,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			WorkspaceRoot:          wsCtx.wsRoot,
 			EffectiveCWD:           wsCtx.effectiveCWD,
 			HarnessKind:            harnessKind,
+			ProviderID:             effectiveProviderID,
 			ModelProvider:          modelProvider,
 			ModelID:                modelID,
 			Instruction:            instruction,
@@ -408,6 +439,17 @@ func (p *DaemonCorePool) createSessionWithObserver(
 					}
 					reason := sanitizeBootstrapAuthReason(err.Error(), sensitive...)
 					authURL := extractHTTPSURL(err.Error())
+					var authMethods []*corev1.HarnessAuthMethod
+					var authErr *contracts.AuthRequiredError
+					if errors.As(err, &authErr) && authErr != nil {
+						if authErr.ProviderID != "" {
+							providerID = authErr.ProviderID
+						}
+						if authErr.AuthURL != "" && authURL == "" {
+							authURL = authErr.AuthURL
+						}
+						authMethods = append(authMethods, authErr.AuthMethods...)
+					}
 					emitStep("acp_handshake", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, providerName, "", reason, 0)
 					observer.onAuthRequired(&corev1.BootstrapAuthRequiredEvent{
 						ProviderId:   providerID,
@@ -415,6 +457,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 						Reason:       reason,
 						AuthUrl:      authURL,
 						FailedPhase:  "acp_handshake",
+						AuthMethods:  authMethods,
 					})
 					return nil, nil
 				}
@@ -499,6 +542,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		WorktreePath:        wsCtx.wtPath,
 		WorktreeBranch:      wsCtx.wtBranch,
 		HarnessKind:         harnessKind,
+		ProviderID:          effectiveProviderID,
 		HarnessCapabilities: caps,
 		ConfigOptions:       configOpts,
 		ExternalSessionID:   extSessionID,
@@ -559,7 +603,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
 		OnResolveMaxCheckpoints: func() int {
-			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.SessionID)
+			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
 		},
 		OnPurgeQueued:                 p.notifyPurgeWorker,
 		DaemonEpoch:                   p.daemonEpoch,
@@ -1406,6 +1450,7 @@ func (p *DaemonCorePool) ForkSession(ctx context.Context, req *corev1.ForkSessio
 		WorktreePath:        sourceRec.WorktreePath,
 		WorktreeBranch:      sourceRec.WorktreeBranch,
 		HarnessKind:         sourceRec.HarnessKind,
+		ProviderID:          contracts.ResolveEffectiveProviderID(sourceRec.ProviderID, sourceRec.HarnessKind),
 		HarnessCapabilities: sourceRec.HarnessCapabilities,
 		ConfigOptions:       contracts.CloneSessionConfigOptions(sourceRec.ConfigOptions),
 		ExternalSessionID:   forkRes.NewExternalSessionID,
@@ -1901,7 +1946,7 @@ func harnessProviderID(kind corev1.HarnessKind, modelProvider string) string {
 	return strings.TrimSpace(modelProvider)
 }
 
-func harnessProviderDisplayName(kind corev1.HarnessKind, harnessOpts map[string]string, modelProvider string) string {
+func harnessProviderDisplayName(kind corev1.HarnessKind, providerID string, harnessOpts map[string]string, modelProvider string) string {
 	switch kind {
 	case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
 		return "Bamboo"
@@ -1914,6 +1959,9 @@ func harnessProviderDisplayName(kind corev1.HarnessKind, harnessOpts map[string]
 	case corev1.HarnessKind_HARNESS_KIND_PI:
 		return "Pi"
 	case corev1.HarnessKind_HARNESS_KIND_ACP:
+		if pid := contracts.NormalizeProviderID(providerID); pid != "" && pid != "acp" {
+			return pid
+		}
 		for _, candidate := range []string{harnessOpts["provider"], harnessOpts["agent"], modelProvider} {
 			if strings.Contains(strings.ToLower(candidate), "gemini") {
 				return "Gemini CLI"
@@ -1932,6 +1980,13 @@ func isBootstrapAuthRequiredError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, contracts.ErrAuthRequired) {
+		return true
+	}
+	var authErr *contracts.AuthRequiredError
+	if errors.As(err, &authErr) {
+		return true
+	}
 	if status.Code(err) == codes.Unauthenticated {
 		return true
 	}
@@ -1939,6 +1994,8 @@ func isBootstrapAuthRequiredError(err error) bool {
 	for _, needle := range []string{
 		"auth_required",
 		"auth required",
+		"authentication required",
+		"-32000",
 		"unauthenticated",
 		"unauthorized",
 		"登录过期",
@@ -2049,7 +2106,7 @@ func (p *DaemonCorePool) hasOtherActiveSessionOnProject(projectID, excludeSessio
 	return false
 }
 
-func (p *DaemonCorePool) resolveHarnessIsolationMode(ctx context.Context, kind corev1.HarnessKind) string {
+func (p *DaemonCorePool) resolveHarnessIsolationMode(ctx context.Context, kind corev1.HarnessKind, providerID string) string {
 	if p.config == nil {
 		return contracts.HarnessIsolationModeVerdorManaged
 	}
@@ -2057,16 +2114,21 @@ func (p *DaemonCorePool) resolveHarnessIsolationMode(ctx context.Context, kind c
 	if err != nil || settings == nil || len(settings.Harnesses) == 0 {
 		return contracts.HarnessIsolationModeVerdorManaged
 	}
-	key := harnessKindSettingsKey(kind)
-	if key == "" {
-		return contracts.HarnessIsolationModeVerdorManaged
+	candidates := make([]string, 0, 2)
+	if pid := contracts.NormalizeProviderID(providerID); pid != "" {
+		candidates = append(candidates, pid)
 	}
-	if entry, ok := settings.Harnesses[key]; ok {
-		return contracts.NormalizeHarnessIsolationMode(entry.IsolationMode)
+	if key := harnessKindSettingsKey(kind); key != "" {
+		candidates = append(candidates, key)
 	}
-	for k, entry := range settings.Harnesses {
-		if strings.EqualFold(strings.TrimSpace(k), key) {
+	for _, key := range candidates {
+		if entry, ok := settings.Harnesses[key]; ok {
 			return contracts.NormalizeHarnessIsolationMode(entry.IsolationMode)
+		}
+		for k, entry := range settings.Harnesses {
+			if strings.EqualFold(strings.TrimSpace(k), key) {
+				return contracts.NormalizeHarnessIsolationMode(entry.IsolationMode)
+			}
 		}
 	}
 	return contracts.HarnessIsolationModeVerdorManaged
@@ -2208,7 +2270,7 @@ func (p *DaemonCorePool) buildSessionSummary(
 		if summary.HarnessCapabilities == nil {
 			summary.HarnessCapabilities = &corev1.HarnessCapabilities{}
 		}
-		maxCP := p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.SessionID)
+		maxCP := p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
 		summary.HarnessCapabilities.SupportsCheckpointUndo = maxCP > 0 && p.workspaceCheckpointer.SupportsWorkspace(ctx, buildActorWorkspaceScope(*rec))
 	}
 	if rec.ProjectID == "" {

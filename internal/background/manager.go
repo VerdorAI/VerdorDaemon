@@ -62,7 +62,8 @@ type StartSessionPtySpec struct {
 	Kind          string   // 任务类型标签；为空时默认使用 "agent_pty"
 }
 
-// BackgroundManager 实现 [corev1.BackgroundServiceServer]，统一托管工作区级用户交互 PTY 与会话级 Agent 后台 PTY。
+// BackgroundManager 实现 [corev1.BackgroundServiceServer] 与 [contracts.AuthTerminalRunner]，
+// 统一托管工作区级用户交互 PTY、会话级 Agent 后台 PTY 与隔离的外部引擎认证 PTY。
 //
 // 该类型可安全被多个 gRPC 服务协程及会话管理协程并发访问；内部任务表与各任务运行态均由互斥锁保护，
 // 并结合 [supervisor.ProcessSupervisor] 确保进程组级的可靠隔离与清理。
@@ -218,9 +219,100 @@ func (m *BackgroundManager) StartSessionPty(ctx context.Context, spec StartSessi
 	return task.summary(), task.pgid, nil
 }
 
+// StartAuthPty 实现 [contracts.AuthTerminalRunner]，启动一个与工作台右侧用户终端完全隔离的认证 PTY 任务。
+//
+// 该任务使用 kind="harness_auth_pty"，不会出现在 [BackgroundManager.ListBackgroundTasks] 结果中，
+// 也不会计入普通后台运行任务统计；前端与 CLI 仍可通过返回的 taskID 调用 WatchBackground / WriteTaskInput /
+// ResizeTask / ClaimViewport 完成完整终端交互。当 ctx 提前取消时，将自动终止对应认证进程树。
+func (m *BackgroundManager) StartAuthPty(ctx context.Context, spec contracts.AuthPtySpec) (string, <-chan contracts.AuthPtyExit, error) {
+	if m == nil {
+		return "", nil, fmt.Errorf("background: manager is nil")
+	}
+	cmdName := strings.TrimSpace(spec.Command)
+	if cmdName == "" {
+		return "", nil, fmt.Errorf("background: auth pty command is required")
+	}
+	wsRoot := strings.TrimSpace(spec.Dir)
+	if wsRoot == "" {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			wsRoot = home
+		} else {
+			wsRoot, _ = os.Getwd()
+		}
+	}
+	cols := spec.Cols
+	if cols == 0 {
+		cols = 100
+	}
+	rows := spec.Rows
+	if rows == 0 {
+		rows = 30
+	}
+	providerID := strings.TrimSpace(spec.ProviderID)
+	title := "Auth"
+	if providerID != "" {
+		title = "Auth: " + providerID
+	}
+
+	task, err := m.spawnPtyTask(spawnSpec{
+		scope:         corev1.TaskScope_TASK_SCOPE_SESSION,
+		sessionID:     "auth_" + providerID,
+		workspaceRoot: wsRoot,
+		command:       cmdName,
+		args:          append([]string(nil), spec.Args...),
+		env:           append([]string(nil), spec.Env...),
+		cols:          cols,
+		rows:          rows,
+		title:         title,
+		kind:          authPtyTaskKind,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+
+	exitCh := make(chan contracts.AuthPtyExit, 1)
+	go func() {
+		defer close(exitCh)
+		if ctx != nil {
+			select {
+			case <-task.done:
+			case <-ctx.Done():
+				_ = m.killTask(task)
+				<-task.done
+			}
+		} else {
+			<-task.done
+		}
+		task.mu.RLock()
+		code := int(task.exitCode)
+		st := task.status
+		task.mu.RUnlock()
+		var runErr error
+		if ctx != nil && ctx.Err() != nil && st == corev1.TaskStatus_TASK_STATUS_KILLED {
+			runErr = ctx.Err()
+		}
+		tail := ""
+		if task.ring != nil {
+			if raw, _, _ := task.ring.ReadSince(0); len(raw) > 0 {
+				if len(raw) > 1024 {
+					raw = raw[len(raw)-1024:]
+				}
+				tail = strings.TrimSpace(string(raw))
+			}
+		}
+		exitCh <- contracts.AuthPtyExit{
+			ExitCode: code,
+			Err:      runErr,
+			Tail:     tail,
+		}
+	}()
+
+	return task.id, exitCh, nil
+}
+
 // ListBackgroundTasks 按请求中的会话 ID、工作区根目录与作用域条件过滤并返回后台任务摘要列表。
 //
-// 结果按任务创建时间（CreatedUnixMs）升序排列；req 为 nil 时返回所有已知任务。
+// 结果按任务创建时间（CreatedUnixMs）升序排列；req 为 nil 时返回所有已知用户与会话任务（自动过滤隔离认证 PTY）。
 func (m *BackgroundManager) ListBackgroundTasks(_ context.Context, req *corev1.ListBackgroundTasksRequest) (*corev1.ListBackgroundTasksResponse, error) {
 	var sessionFilter, workspaceFilter string
 	var scopeFilter corev1.TaskScope
@@ -240,6 +332,9 @@ func (m *BackgroundManager) ListBackgroundTasks(_ context.Context, req *corev1.L
 	m.mu.RLock()
 	list := make([]*corev1.BackgroundTaskSummary, 0, len(m.tasks))
 	for _, t := range m.tasks {
+		if t.kind == authPtyTaskKind {
+			continue
+		}
 		s := t.summary()
 		if sessionFilter != "" && s.SessionId != sessionFilter {
 			continue
@@ -268,7 +363,7 @@ func (m *BackgroundManager) RunningTaskCount() uint32 {
 	m.mu.RLock()
 	tasks := make([]*managedTask, 0, len(m.tasks))
 	for _, t := range m.tasks {
-		if t != nil {
+		if t != nil && t.kind != authPtyTaskKind {
 			tasks = append(tasks, t)
 		}
 	}
@@ -337,6 +432,10 @@ func (m *BackgroundManager) KillAll() error {
 // 私有辅助方法
 // ==============================
 
+const authPtyTaskKind = "harness_auth_pty"
+
+var _ contracts.AuthTerminalRunner = (*BackgroundManager)(nil)
+
 func (m *BackgroundManager) getTask(taskID string) *managedTask {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -344,7 +443,7 @@ func (m *BackgroundManager) getTask(taskID string) *managedTask {
 }
 
 func (m *BackgroundManager) publishNotice(summary *corev1.BackgroundTaskSummary) {
-	if m.noticePublisher == nil || summary == nil {
+	if m.noticePublisher == nil || summary == nil || summary.Kind == authPtyTaskKind {
 		return
 	}
 	m.noticePublisher.PublishBackgroundTask(&corev1.BackgroundTaskNotice{

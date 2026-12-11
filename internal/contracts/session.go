@@ -110,6 +110,7 @@ type SessionRecord struct {
 	WorktreePath             string                        // 关联的 Git worktree 路径（未绑定时为空）
 	WorktreeBranch           string                        // 关联的 Git worktree 分支名（未绑定时为空）
 	HarnessKind              corev1.HarnessKind            // 该会话绑定的执行引擎类型
+	ProviderID               string                        // 该会话绑定的全局唯一逻辑助手标识（design/0046）
 	HarnessCapabilities      *corev1.HarnessCapabilities   // 执行引擎声明的能力集合快照
 	ConfigOptions            []*corev1.SessionConfigOption // 会话运行时动态配置项快照（如 model、thought_level、mode）
 	ExternalSessionID        string                        // 外部执行引擎维护的会话 ID（用于恢复续接）
@@ -146,6 +147,7 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		WorktreePath:             r.WorktreePath,
 		WorktreeBranch:           r.WorktreeBranch,
 		HarnessKind:              r.HarnessKind,
+		ProviderId:               ResolveEffectiveProviderID(r.ProviderID, r.HarnessKind),
 		HarnessCapabilities:      r.HarnessCapabilities,
 		ExternalSessionId:        r.ExternalSessionID,
 		InstructionMeta:          r.Instruction.Meta(),

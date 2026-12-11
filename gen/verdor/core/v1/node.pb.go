@@ -379,10 +379,11 @@ func (x *HandshakeResponse) GetRunningTaskCount() uint32 {
 }
 
 type ListHarnessesRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ForceProbe    bool                   `protobuf:"varint,1,opt,name=force_probe,json=forceProbe,proto3" json:"force_probe,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	ForceProbe                bool                   `protobuf:"varint,1,opt,name=force_probe,json=forceProbe,proto3" json:"force_probe,omitempty"`
+	ExcludeUnavailableCatalog bool                   `protobuf:"varint,2,opt,name=exclude_unavailable_catalog,json=excludeUnavailableCatalog,proto3" json:"exclude_unavailable_catalog,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *ListHarnessesRequest) Reset() {
@@ -418,6 +419,13 @@ func (*ListHarnessesRequest) Descriptor() ([]byte, []int) {
 func (x *ListHarnessesRequest) GetForceProbe() bool {
 	if x != nil {
 		return x.ForceProbe
+	}
+	return false
+}
+
+func (x *ListHarnessesRequest) GetExcludeUnavailableCatalog() bool {
+	if x != nil {
+		return x.ExcludeUnavailableCatalog
 	}
 	return false
 }
@@ -471,6 +479,7 @@ type WarmupHarnessRequest struct {
 	HarnessKind    HarnessKind            `protobuf:"varint,1,opt,name=harness_kind,json=harnessKind,proto3,enum=verdor.core.v1.HarnessKind" json:"harness_kind,omitempty"`
 	ForceRefresh   bool                   `protobuf:"varint,2,opt,name=force_refresh,json=forceRefresh,proto3" json:"force_refresh,omitempty"`
 	HarnessOptions map[string]string      `protobuf:"bytes,3,rep,name=harness_options,json=harnessOptions,proto3" json:"harness_options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ProviderId     string                 `protobuf:"bytes,4,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -526,6 +535,13 @@ func (x *WarmupHarnessRequest) GetHarnessOptions() map[string]string {
 	return nil
 }
 
+func (x *WarmupHarnessRequest) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
 type WarmupHarnessResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	HarnessKind   HarnessKind            `protobuf:"varint,1,opt,name=harness_kind,json=harnessKind,proto3,enum=verdor.core.v1.HarnessKind" json:"harness_kind,omitempty"`
@@ -534,6 +550,8 @@ type WarmupHarnessResponse struct {
 	ErrorMessage  string                 `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	ConfigOptions []*SessionConfigOption `protobuf:"bytes,5,rep,name=config_options,json=configOptions,proto3" json:"config_options,omitempty"`
 	FromCache     bool                   `protobuf:"varint,6,opt,name=from_cache,json=fromCache,proto3" json:"from_cache,omitempty"`
+	ProviderId    string                 `protobuf:"bytes,7,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	AuthMethods   []*HarnessAuthMethod   `protobuf:"bytes,8,rep,name=auth_methods,json=authMethods,proto3" json:"auth_methods,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -610,6 +628,728 @@ func (x *WarmupHarnessResponse) GetFromCache() bool {
 	return false
 }
 
+func (x *WarmupHarnessResponse) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *WarmupHarnessResponse) GetAuthMethods() []*HarnessAuthMethod {
+	if x != nil {
+		return x.AuthMethods
+	}
+	return nil
+}
+
+type StartHarnessAuthRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	MethodId      string                 `protobuf:"bytes,2,opt,name=method_id,json=methodId,proto3" json:"method_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartHarnessAuthRequest) Reset() {
+	*x = StartHarnessAuthRequest{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartHarnessAuthRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartHarnessAuthRequest) ProtoMessage() {}
+
+func (x *StartHarnessAuthRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartHarnessAuthRequest.ProtoReflect.Descriptor instead.
+func (*StartHarnessAuthRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *StartHarnessAuthRequest) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *StartHarnessAuthRequest) GetMethodId() string {
+	if x != nil {
+		return x.MethodId
+	}
+	return ""
+}
+
+type StartHarnessAuthResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	Stage         HarnessAuthStage       `protobuf:"varint,2,opt,name=stage,proto3,enum=verdor.core.v1.HarnessAuthStage" json:"stage,omitempty"`
+	MethodType    string                 `protobuf:"bytes,3,opt,name=method_type,json=methodType,proto3" json:"method_type,omitempty"`
+	Completed     bool                   `protobuf:"varint,4,opt,name=completed,proto3" json:"completed,omitempty"`
+	AuthUrl       string                 `protobuf:"bytes,5,opt,name=auth_url,json=authUrl,proto3" json:"auth_url,omitempty"`
+	PtyTaskId     string                 `protobuf:"bytes,6,opt,name=pty_task_id,json=ptyTaskId,proto3" json:"pty_task_id,omitempty"`
+	Message       string                 `protobuf:"bytes,7,opt,name=message,proto3" json:"message,omitempty"`
+	ErrorCode     string                 `protobuf:"bytes,8,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartHarnessAuthResponse) Reset() {
+	*x = StartHarnessAuthResponse{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartHarnessAuthResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartHarnessAuthResponse) ProtoMessage() {}
+
+func (x *StartHarnessAuthResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartHarnessAuthResponse.ProtoReflect.Descriptor instead.
+func (*StartHarnessAuthResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *StartHarnessAuthResponse) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *StartHarnessAuthResponse) GetStage() HarnessAuthStage {
+	if x != nil {
+		return x.Stage
+	}
+	return HarnessAuthStage_HARNESS_AUTH_STAGE_UNSPECIFIED
+}
+
+func (x *StartHarnessAuthResponse) GetMethodType() string {
+	if x != nil {
+		return x.MethodType
+	}
+	return ""
+}
+
+func (x *StartHarnessAuthResponse) GetCompleted() bool {
+	if x != nil {
+		return x.Completed
+	}
+	return false
+}
+
+func (x *StartHarnessAuthResponse) GetAuthUrl() string {
+	if x != nil {
+		return x.AuthUrl
+	}
+	return ""
+}
+
+func (x *StartHarnessAuthResponse) GetPtyTaskId() string {
+	if x != nil {
+		return x.PtyTaskId
+	}
+	return ""
+}
+
+func (x *StartHarnessAuthResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *StartHarnessAuthResponse) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+type LogoutHarnessRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LogoutHarnessRequest) Reset() {
+	*x = LogoutHarnessRequest{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LogoutHarnessRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LogoutHarnessRequest) ProtoMessage() {}
+
+func (x *LogoutHarnessRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LogoutHarnessRequest.ProtoReflect.Descriptor instead.
+func (*LogoutHarnessRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *LogoutHarnessRequest) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+type LogoutHarnessResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	LoggedOut     bool                   `protobuf:"varint,2,opt,name=logged_out,json=loggedOut,proto3" json:"logged_out,omitempty"`
+	Message       string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LogoutHarnessResponse) Reset() {
+	*x = LogoutHarnessResponse{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LogoutHarnessResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LogoutHarnessResponse) ProtoMessage() {}
+
+func (x *LogoutHarnessResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LogoutHarnessResponse.ProtoReflect.Descriptor instead.
+func (*LogoutHarnessResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *LogoutHarnessResponse) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *LogoutHarnessResponse) GetLoggedOut() bool {
+	if x != nil {
+		return x.LoggedOut
+	}
+	return false
+}
+
+func (x *LogoutHarnessResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+type InstallHarnessRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId      string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	ForceReinstall  bool                   `protobuf:"varint,2,opt,name=force_reinstall,json=forceReinstall,proto3" json:"force_reinstall,omitempty"`
+	AllowUnverified bool                   `protobuf:"varint,3,opt,name=allow_unverified,json=allowUnverified,proto3" json:"allow_unverified,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *InstallHarnessRequest) Reset() {
+	*x = InstallHarnessRequest{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InstallHarnessRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InstallHarnessRequest) ProtoMessage() {}
+
+func (x *InstallHarnessRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InstallHarnessRequest.ProtoReflect.Descriptor instead.
+func (*InstallHarnessRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *InstallHarnessRequest) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *InstallHarnessRequest) GetForceReinstall() bool {
+	if x != nil {
+		return x.ForceReinstall
+	}
+	return false
+}
+
+func (x *InstallHarnessRequest) GetAllowUnverified() bool {
+	if x != nil {
+		return x.AllowUnverified
+	}
+	return false
+}
+
+type InstallHarnessResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId      string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	Stage           HarnessInstallStage    `protobuf:"varint,2,opt,name=stage,proto3,enum=verdor.core.v1.HarnessInstallStage" json:"stage,omitempty"`
+	ProgressPercent uint32                 `protobuf:"varint,3,opt,name=progress_percent,json=progressPercent,proto3" json:"progress_percent,omitempty"`
+	DownloadedBytes uint64                 `protobuf:"varint,4,opt,name=downloaded_bytes,json=downloadedBytes,proto3" json:"downloaded_bytes,omitempty"`
+	TotalBytes      uint64                 `protobuf:"varint,5,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
+	TargetVersion   string                 `protobuf:"bytes,6,opt,name=target_version,json=targetVersion,proto3" json:"target_version,omitempty"`
+	Message         string                 `protobuf:"bytes,7,opt,name=message,proto3" json:"message,omitempty"`
+	ErrorCode       string                 `protobuf:"bytes,8,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *InstallHarnessResponse) Reset() {
+	*x = InstallHarnessResponse{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InstallHarnessResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InstallHarnessResponse) ProtoMessage() {}
+
+func (x *InstallHarnessResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InstallHarnessResponse.ProtoReflect.Descriptor instead.
+func (*InstallHarnessResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *InstallHarnessResponse) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *InstallHarnessResponse) GetStage() HarnessInstallStage {
+	if x != nil {
+		return x.Stage
+	}
+	return HarnessInstallStage_HARNESS_INSTALL_STAGE_UNSPECIFIED
+}
+
+func (x *InstallHarnessResponse) GetProgressPercent() uint32 {
+	if x != nil {
+		return x.ProgressPercent
+	}
+	return 0
+}
+
+func (x *InstallHarnessResponse) GetDownloadedBytes() uint64 {
+	if x != nil {
+		return x.DownloadedBytes
+	}
+	return 0
+}
+
+func (x *InstallHarnessResponse) GetTotalBytes() uint64 {
+	if x != nil {
+		return x.TotalBytes
+	}
+	return 0
+}
+
+func (x *InstallHarnessResponse) GetTargetVersion() string {
+	if x != nil {
+		return x.TargetVersion
+	}
+	return ""
+}
+
+func (x *InstallHarnessResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *InstallHarnessResponse) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+type UninstallHarnessRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UninstallHarnessRequest) Reset() {
+	*x = UninstallHarnessRequest{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UninstallHarnessRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UninstallHarnessRequest) ProtoMessage() {}
+
+func (x *UninstallHarnessRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UninstallHarnessRequest.ProtoReflect.Descriptor instead.
+func (*UninstallHarnessRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *UninstallHarnessRequest) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+type UninstallHarnessResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId     string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	Uninstalled    bool                   `protobuf:"varint,2,opt,name=uninstalled,proto3" json:"uninstalled,omitempty"`
+	FallbackSource string                 `protobuf:"bytes,3,opt,name=fallback_source,json=fallbackSource,proto3" json:"fallback_source,omitempty"`
+	Message        string                 `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *UninstallHarnessResponse) Reset() {
+	*x = UninstallHarnessResponse{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UninstallHarnessResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UninstallHarnessResponse) ProtoMessage() {}
+
+func (x *UninstallHarnessResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UninstallHarnessResponse.ProtoReflect.Descriptor instead.
+func (*UninstallHarnessResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *UninstallHarnessResponse) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *UninstallHarnessResponse) GetUninstalled() bool {
+	if x != nil {
+		return x.Uninstalled
+	}
+	return false
+}
+
+func (x *UninstallHarnessResponse) GetFallbackSource() string {
+	if x != nil {
+		return x.FallbackSource
+	}
+	return ""
+}
+
+func (x *UninstallHarnessResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+type CheckHarnessCatalogUpdatesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ForceRefresh  bool                   `protobuf:"varint,1,opt,name=force_refresh,json=forceRefresh,proto3" json:"force_refresh,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckHarnessCatalogUpdatesRequest) Reset() {
+	*x = CheckHarnessCatalogUpdatesRequest{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckHarnessCatalogUpdatesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckHarnessCatalogUpdatesRequest) ProtoMessage() {}
+
+func (x *CheckHarnessCatalogUpdatesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckHarnessCatalogUpdatesRequest.ProtoReflect.Descriptor instead.
+func (*CheckHarnessCatalogUpdatesRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *CheckHarnessCatalogUpdatesRequest) GetForceRefresh() bool {
+	if x != nil {
+		return x.ForceRefresh
+	}
+	return false
+}
+
+type HarnessCatalogVersionEntry struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId       string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	RegistryId       string                 `protobuf:"bytes,2,opt,name=registry_id,json=registryId,proto3" json:"registry_id,omitempty"`
+	LatestVersion    string                 `protobuf:"bytes,3,opt,name=latest_version,json=latestVersion,proto3" json:"latest_version,omitempty"`
+	ManagedVersion   string                 `protobuf:"bytes,4,opt,name=managed_version,json=managedVersion,proto3" json:"managed_version,omitempty"`
+	HasUpdate        bool                   `protobuf:"varint,5,opt,name=has_update,json=hasUpdate,proto3" json:"has_update,omitempty"`
+	DistributionKind string                 `protobuf:"bytes,6,opt,name=distribution_kind,json=distributionKind,proto3" json:"distribution_kind,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *HarnessCatalogVersionEntry) Reset() {
+	*x = HarnessCatalogVersionEntry{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HarnessCatalogVersionEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HarnessCatalogVersionEntry) ProtoMessage() {}
+
+func (x *HarnessCatalogVersionEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HarnessCatalogVersionEntry.ProtoReflect.Descriptor instead.
+func (*HarnessCatalogVersionEntry) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *HarnessCatalogVersionEntry) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *HarnessCatalogVersionEntry) GetRegistryId() string {
+	if x != nil {
+		return x.RegistryId
+	}
+	return ""
+}
+
+func (x *HarnessCatalogVersionEntry) GetLatestVersion() string {
+	if x != nil {
+		return x.LatestVersion
+	}
+	return ""
+}
+
+func (x *HarnessCatalogVersionEntry) GetManagedVersion() string {
+	if x != nil {
+		return x.ManagedVersion
+	}
+	return ""
+}
+
+func (x *HarnessCatalogVersionEntry) GetHasUpdate() bool {
+	if x != nil {
+		return x.HasUpdate
+	}
+	return false
+}
+
+func (x *HarnessCatalogVersionEntry) GetDistributionKind() string {
+	if x != nil {
+		return x.DistributionKind
+	}
+	return ""
+}
+
+type CheckHarnessCatalogUpdatesResponse struct {
+	state         protoimpl.MessageState        `protogen:"open.v1"`
+	UpdatedUnixMs int64                         `protobuf:"varint,1,opt,name=updated_unix_ms,json=updatedUnixMs,proto3" json:"updated_unix_ms,omitempty"`
+	Entries       []*HarnessCatalogVersionEntry `protobuf:"bytes,2,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckHarnessCatalogUpdatesResponse) Reset() {
+	*x = CheckHarnessCatalogUpdatesResponse{}
+	mi := &file_verdor_core_v1_node_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckHarnessCatalogUpdatesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckHarnessCatalogUpdatesResponse) ProtoMessage() {}
+
+func (x *CheckHarnessCatalogUpdatesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_node_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckHarnessCatalogUpdatesResponse.ProtoReflect.Descriptor instead.
+func (*CheckHarnessCatalogUpdatesResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *CheckHarnessCatalogUpdatesResponse) GetUpdatedUnixMs() int64 {
+	if x != nil {
+		return x.UpdatedUnixMs
+	}
+	return 0
+}
+
+func (x *CheckHarnessCatalogUpdatesResponse) GetEntries() []*HarnessCatalogVersionEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
 type CheckDaemonUpdateRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Channel       string                 `protobuf:"bytes,1,opt,name=channel,proto3" json:"channel,omitempty"`
@@ -619,7 +1359,7 @@ type CheckDaemonUpdateRequest struct {
 
 func (x *CheckDaemonUpdateRequest) Reset() {
 	*x = CheckDaemonUpdateRequest{}
-	mi := &file_verdor_core_v1_node_proto_msgTypes[6]
+	mi := &file_verdor_core_v1_node_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -631,7 +1371,7 @@ func (x *CheckDaemonUpdateRequest) String() string {
 func (*CheckDaemonUpdateRequest) ProtoMessage() {}
 
 func (x *CheckDaemonUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_node_proto_msgTypes[6]
+	mi := &file_verdor_core_v1_node_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -644,7 +1384,7 @@ func (x *CheckDaemonUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckDaemonUpdateRequest.ProtoReflect.Descriptor instead.
 func (*CheckDaemonUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{6}
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CheckDaemonUpdateRequest) GetChannel() string {
@@ -680,7 +1420,7 @@ type CheckDaemonUpdateResponse struct {
 
 func (x *CheckDaemonUpdateResponse) Reset() {
 	*x = CheckDaemonUpdateResponse{}
-	mi := &file_verdor_core_v1_node_proto_msgTypes[7]
+	mi := &file_verdor_core_v1_node_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -692,7 +1432,7 @@ func (x *CheckDaemonUpdateResponse) String() string {
 func (*CheckDaemonUpdateResponse) ProtoMessage() {}
 
 func (x *CheckDaemonUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_node_proto_msgTypes[7]
+	mi := &file_verdor_core_v1_node_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -705,7 +1445,7 @@ func (x *CheckDaemonUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckDaemonUpdateResponse.ProtoReflect.Descriptor instead.
 func (*CheckDaemonUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{7}
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *CheckDaemonUpdateResponse) GetCurrentVersion() string {
@@ -845,7 +1585,7 @@ type UpdateDaemonRequest struct {
 
 func (x *UpdateDaemonRequest) Reset() {
 	*x = UpdateDaemonRequest{}
-	mi := &file_verdor_core_v1_node_proto_msgTypes[8]
+	mi := &file_verdor_core_v1_node_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -857,7 +1597,7 @@ func (x *UpdateDaemonRequest) String() string {
 func (*UpdateDaemonRequest) ProtoMessage() {}
 
 func (x *UpdateDaemonRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_node_proto_msgTypes[8]
+	mi := &file_verdor_core_v1_node_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -870,7 +1610,7 @@ func (x *UpdateDaemonRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateDaemonRequest.ProtoReflect.Descriptor instead.
 func (*UpdateDaemonRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{8}
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *UpdateDaemonRequest) GetChannel() string {
@@ -911,7 +1651,7 @@ type UpdateDaemonResponse struct {
 
 func (x *UpdateDaemonResponse) Reset() {
 	*x = UpdateDaemonResponse{}
-	mi := &file_verdor_core_v1_node_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_node_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -923,7 +1663,7 @@ func (x *UpdateDaemonResponse) String() string {
 func (*UpdateDaemonResponse) ProtoMessage() {}
 
 func (x *UpdateDaemonResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_node_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_node_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -936,7 +1676,7 @@ func (x *UpdateDaemonResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateDaemonResponse.ProtoReflect.Descriptor instead.
 func (*UpdateDaemonResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{9}
+	return file_verdor_core_v1_node_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *UpdateDaemonResponse) GetStage() DaemonUpdateStage {
@@ -1031,19 +1771,22 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\x15update_blocked_reason\x18\r \x01(\tR\x13updateBlockedReason\x122\n" +
 	"\x15remote_update_allowed\x18\x0e \x01(\bR\x13remoteUpdateAllowed\x12*\n" +
 	"\x11active_turn_count\x18\x0f \x01(\rR\x0factiveTurnCount\x12,\n" +
-	"\x12running_task_count\x18\x10 \x01(\rR\x10runningTaskCount\"7\n" +
+	"\x12running_task_count\x18\x10 \x01(\rR\x10runningTaskCount\"w\n" +
 	"\x14ListHarnessesRequest\x12\x1f\n" +
 	"\vforce_probe\x18\x01 \x01(\bR\n" +
-	"forceProbe\"R\n" +
+	"forceProbe\x12>\n" +
+	"\x1bexclude_unavailable_catalog\x18\x02 \x01(\bR\x19excludeUnavailableCatalog\"R\n" +
 	"\x15ListHarnessesResponse\x129\n" +
-	"\tharnesses\x18\x01 \x03(\v2\x1b.verdor.core.v1.HarnessInfoR\tharnesses\"\xa1\x02\n" +
+	"\tharnesses\x18\x01 \x03(\v2\x1b.verdor.core.v1.HarnessInfoR\tharnesses\"\xc2\x02\n" +
 	"\x14WarmupHarnessRequest\x12>\n" +
 	"\fharness_kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\vharnessKind\x12#\n" +
 	"\rforce_refresh\x18\x02 \x01(\bR\fforceRefresh\x12a\n" +
-	"\x0fharness_options\x18\x03 \x03(\v28.verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntryR\x0eharnessOptions\x1aA\n" +
+	"\x0fharness_options\x18\x03 \x03(\v28.verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntryR\x0eharnessOptions\x12\x1f\n" +
+	"\vprovider_id\x18\x04 \x01(\tR\n" +
+	"providerId\x1aA\n" +
 	"\x13HarnessOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa2\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x89\x03\n" +
 	"\x15WarmupHarnessResponse\x12>\n" +
 	"\fharness_kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\vharnessKind\x12\x14\n" +
 	"\x05ready\x18\x02 \x01(\bR\x05ready\x12#\n" +
@@ -1051,7 +1794,76 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12J\n" +
 	"\x0econfig_options\x18\x05 \x03(\v2#.verdor.core.v1.SessionConfigOptionR\rconfigOptions\x12\x1d\n" +
 	"\n" +
-	"from_cache\x18\x06 \x01(\bR\tfromCache\"4\n" +
+	"from_cache\x18\x06 \x01(\bR\tfromCache\x12\x1f\n" +
+	"\vprovider_id\x18\a \x01(\tR\n" +
+	"providerId\x12D\n" +
+	"\fauth_methods\x18\b \x03(\v2!.verdor.core.v1.HarnessAuthMethodR\vauthMethods\"W\n" +
+	"\x17StartHarnessAuthRequest\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12\x1b\n" +
+	"\tmethod_id\x18\x02 \x01(\tR\bmethodId\"\xa6\x02\n" +
+	"\x18StartHarnessAuthResponse\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x126\n" +
+	"\x05stage\x18\x02 \x01(\x0e2 .verdor.core.v1.HarnessAuthStageR\x05stage\x12\x1f\n" +
+	"\vmethod_type\x18\x03 \x01(\tR\n" +
+	"methodType\x12\x1c\n" +
+	"\tcompleted\x18\x04 \x01(\bR\tcompleted\x12\x19\n" +
+	"\bauth_url\x18\x05 \x01(\tR\aauthUrl\x12\x1e\n" +
+	"\vpty_task_id\x18\x06 \x01(\tR\tptyTaskId\x12\x18\n" +
+	"\amessage\x18\a \x01(\tR\amessage\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\b \x01(\tR\terrorCode\"7\n" +
+	"\x14LogoutHarnessRequest\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\"q\n" +
+	"\x15LogoutHarnessResponse\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12\x1d\n" +
+	"\n" +
+	"logged_out\x18\x02 \x01(\bR\tloggedOut\x12\x18\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\x8c\x01\n" +
+	"\x15InstallHarnessRequest\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12'\n" +
+	"\x0fforce_reinstall\x18\x02 \x01(\bR\x0eforceReinstall\x12)\n" +
+	"\x10allow_unverified\x18\x03 \x01(\bR\x0fallowUnverified\"\xcb\x02\n" +
+	"\x16InstallHarnessResponse\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x129\n" +
+	"\x05stage\x18\x02 \x01(\x0e2#.verdor.core.v1.HarnessInstallStageR\x05stage\x12)\n" +
+	"\x10progress_percent\x18\x03 \x01(\rR\x0fprogressPercent\x12)\n" +
+	"\x10downloaded_bytes\x18\x04 \x01(\x04R\x0fdownloadedBytes\x12\x1f\n" +
+	"\vtotal_bytes\x18\x05 \x01(\x04R\n" +
+	"totalBytes\x12%\n" +
+	"\x0etarget_version\x18\x06 \x01(\tR\rtargetVersion\x12\x18\n" +
+	"\amessage\x18\a \x01(\tR\amessage\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\b \x01(\tR\terrorCode\":\n" +
+	"\x17UninstallHarnessRequest\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\"\xa0\x01\n" +
+	"\x18UninstallHarnessResponse\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12 \n" +
+	"\vuninstalled\x18\x02 \x01(\bR\vuninstalled\x12'\n" +
+	"\x0ffallback_source\x18\x03 \x01(\tR\x0efallbackSource\x12\x18\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\"H\n" +
+	"!CheckHarnessCatalogUpdatesRequest\x12#\n" +
+	"\rforce_refresh\x18\x01 \x01(\bR\fforceRefresh\"\xfa\x01\n" +
+	"\x1aHarnessCatalogVersionEntry\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12\x1f\n" +
+	"\vregistry_id\x18\x02 \x01(\tR\n" +
+	"registryId\x12%\n" +
+	"\x0elatest_version\x18\x03 \x01(\tR\rlatestVersion\x12'\n" +
+	"\x0fmanaged_version\x18\x04 \x01(\tR\x0emanagedVersion\x12\x1d\n" +
+	"\n" +
+	"has_update\x18\x05 \x01(\bR\thasUpdate\x12+\n" +
+	"\x11distribution_kind\x18\x06 \x01(\tR\x10distributionKind\"\x92\x01\n" +
+	"\"CheckHarnessCatalogUpdatesResponse\x12&\n" +
+	"\x0fupdated_unix_ms\x18\x01 \x01(\x03R\rupdatedUnixMs\x12D\n" +
+	"\aentries\x18\x02 \x03(\v2*.verdor.core.v1.HarnessCatalogVersionEntryR\aentries\"4\n" +
 	"\x18CheckDaemonUpdateRequest\x12\x18\n" +
 	"\achannel\x18\x01 \x01(\tR\achannel\"\xdc\x05\n" +
 	"\x19CheckDaemonUpdateResponse\x12'\n" +
@@ -1107,13 +1919,18 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	" DAEMON_UPDATE_STAGE_BLOCKED_BUSY\x10\x05\x12\"\n" +
 	"\x1eDAEMON_UPDATE_STAGE_RESTARTING\x10\x06\x12\"\n" +
 	"\x1eDAEMON_UPDATE_STAGE_UP_TO_DATE\x10\a\x12\x1e\n" +
-	"\x1aDAEMON_UPDATE_STAGE_FAILED\x10\b2\xe2\x03\n" +
+	"\x1aDAEMON_UPDATE_STAGE_FAILED\x10\b2\xf9\a\n" +
 	"\vNodeService\x12P\n" +
 	"\tHandshake\x12 .verdor.core.v1.HandshakeRequest\x1a!.verdor.core.v1.HandshakeResponse\x12\\\n" +
 	"\rListHarnesses\x12$.verdor.core.v1.ListHarnessesRequest\x1a%.verdor.core.v1.ListHarnessesResponse\x12\\\n" +
 	"\rWarmupHarness\x12$.verdor.core.v1.WarmupHarnessRequest\x1a%.verdor.core.v1.WarmupHarnessResponse\x12h\n" +
 	"\x11CheckDaemonUpdate\x12(.verdor.core.v1.CheckDaemonUpdateRequest\x1a).verdor.core.v1.CheckDaemonUpdateResponse\x12[\n" +
-	"\fUpdateDaemon\x12#.verdor.core.v1.UpdateDaemonRequest\x1a$.verdor.core.v1.UpdateDaemonResponse0\x01B\xb5\x01\n" +
+	"\fUpdateDaemon\x12#.verdor.core.v1.UpdateDaemonRequest\x1a$.verdor.core.v1.UpdateDaemonResponse0\x01\x12g\n" +
+	"\x10StartHarnessAuth\x12'.verdor.core.v1.StartHarnessAuthRequest\x1a(.verdor.core.v1.StartHarnessAuthResponse0\x01\x12\\\n" +
+	"\rLogoutHarness\x12$.verdor.core.v1.LogoutHarnessRequest\x1a%.verdor.core.v1.LogoutHarnessResponse\x12a\n" +
+	"\x0eInstallHarness\x12%.verdor.core.v1.InstallHarnessRequest\x1a&.verdor.core.v1.InstallHarnessResponse0\x01\x12e\n" +
+	"\x10UninstallHarness\x12'.verdor.core.v1.UninstallHarnessRequest\x1a(.verdor.core.v1.UninstallHarnessResponse\x12\x83\x01\n" +
+	"\x1aCheckHarnessCatalogUpdates\x121.verdor.core.v1.CheckHarnessCatalogUpdatesRequest\x1a2.verdor.core.v1.CheckHarnessCatalogUpdatesResponseB\xb5\x01\n" +
 	"\x12com.verdor.core.v1B\tNodeProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -1129,49 +1946,77 @@ func file_verdor_core_v1_node_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_node_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_verdor_core_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_verdor_core_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_verdor_core_v1_node_proto_goTypes = []any{
-	(DaemonInstallKind)(0),            // 0: verdor.core.v1.DaemonInstallKind
-	(DaemonUpdateStage)(0),            // 1: verdor.core.v1.DaemonUpdateStage
-	(*HandshakeRequest)(nil),          // 2: verdor.core.v1.HandshakeRequest
-	(*HandshakeResponse)(nil),         // 3: verdor.core.v1.HandshakeResponse
-	(*ListHarnessesRequest)(nil),      // 4: verdor.core.v1.ListHarnessesRequest
-	(*ListHarnessesResponse)(nil),     // 5: verdor.core.v1.ListHarnessesResponse
-	(*WarmupHarnessRequest)(nil),      // 6: verdor.core.v1.WarmupHarnessRequest
-	(*WarmupHarnessResponse)(nil),     // 7: verdor.core.v1.WarmupHarnessResponse
-	(*CheckDaemonUpdateRequest)(nil),  // 8: verdor.core.v1.CheckDaemonUpdateRequest
-	(*CheckDaemonUpdateResponse)(nil), // 9: verdor.core.v1.CheckDaemonUpdateResponse
-	(*UpdateDaemonRequest)(nil),       // 10: verdor.core.v1.UpdateDaemonRequest
-	(*UpdateDaemonResponse)(nil),      // 11: verdor.core.v1.UpdateDaemonResponse
-	nil,                               // 12: verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
-	(*HarnessInfo)(nil),               // 13: verdor.core.v1.HarnessInfo
-	(HarnessKind)(0),                  // 14: verdor.core.v1.HarnessKind
-	(*SessionConfigOption)(nil),       // 15: verdor.core.v1.SessionConfigOption
+	(DaemonInstallKind)(0),                     // 0: verdor.core.v1.DaemonInstallKind
+	(DaemonUpdateStage)(0),                     // 1: verdor.core.v1.DaemonUpdateStage
+	(*HandshakeRequest)(nil),                   // 2: verdor.core.v1.HandshakeRequest
+	(*HandshakeResponse)(nil),                  // 3: verdor.core.v1.HandshakeResponse
+	(*ListHarnessesRequest)(nil),               // 4: verdor.core.v1.ListHarnessesRequest
+	(*ListHarnessesResponse)(nil),              // 5: verdor.core.v1.ListHarnessesResponse
+	(*WarmupHarnessRequest)(nil),               // 6: verdor.core.v1.WarmupHarnessRequest
+	(*WarmupHarnessResponse)(nil),              // 7: verdor.core.v1.WarmupHarnessResponse
+	(*StartHarnessAuthRequest)(nil),            // 8: verdor.core.v1.StartHarnessAuthRequest
+	(*StartHarnessAuthResponse)(nil),           // 9: verdor.core.v1.StartHarnessAuthResponse
+	(*LogoutHarnessRequest)(nil),               // 10: verdor.core.v1.LogoutHarnessRequest
+	(*LogoutHarnessResponse)(nil),              // 11: verdor.core.v1.LogoutHarnessResponse
+	(*InstallHarnessRequest)(nil),              // 12: verdor.core.v1.InstallHarnessRequest
+	(*InstallHarnessResponse)(nil),             // 13: verdor.core.v1.InstallHarnessResponse
+	(*UninstallHarnessRequest)(nil),            // 14: verdor.core.v1.UninstallHarnessRequest
+	(*UninstallHarnessResponse)(nil),           // 15: verdor.core.v1.UninstallHarnessResponse
+	(*CheckHarnessCatalogUpdatesRequest)(nil),  // 16: verdor.core.v1.CheckHarnessCatalogUpdatesRequest
+	(*HarnessCatalogVersionEntry)(nil),         // 17: verdor.core.v1.HarnessCatalogVersionEntry
+	(*CheckHarnessCatalogUpdatesResponse)(nil), // 18: verdor.core.v1.CheckHarnessCatalogUpdatesResponse
+	(*CheckDaemonUpdateRequest)(nil),           // 19: verdor.core.v1.CheckDaemonUpdateRequest
+	(*CheckDaemonUpdateResponse)(nil),          // 20: verdor.core.v1.CheckDaemonUpdateResponse
+	(*UpdateDaemonRequest)(nil),                // 21: verdor.core.v1.UpdateDaemonRequest
+	(*UpdateDaemonResponse)(nil),               // 22: verdor.core.v1.UpdateDaemonResponse
+	nil,                                        // 23: verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
+	(*HarnessInfo)(nil),                        // 24: verdor.core.v1.HarnessInfo
+	(HarnessKind)(0),                           // 25: verdor.core.v1.HarnessKind
+	(*SessionConfigOption)(nil),                // 26: verdor.core.v1.SessionConfigOption
+	(*HarnessAuthMethod)(nil),                  // 27: verdor.core.v1.HarnessAuthMethod
+	(HarnessAuthStage)(0),                      // 28: verdor.core.v1.HarnessAuthStage
+	(HarnessInstallStage)(0),                   // 29: verdor.core.v1.HarnessInstallStage
 }
 var file_verdor_core_v1_node_proto_depIdxs = []int32{
 	0,  // 0: verdor.core.v1.HandshakeResponse.install_kind:type_name -> verdor.core.v1.DaemonInstallKind
-	13, // 1: verdor.core.v1.ListHarnessesResponse.harnesses:type_name -> verdor.core.v1.HarnessInfo
-	14, // 2: verdor.core.v1.WarmupHarnessRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	12, // 3: verdor.core.v1.WarmupHarnessRequest.harness_options:type_name -> verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
-	14, // 4: verdor.core.v1.WarmupHarnessResponse.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	15, // 5: verdor.core.v1.WarmupHarnessResponse.config_options:type_name -> verdor.core.v1.SessionConfigOption
-	0,  // 6: verdor.core.v1.CheckDaemonUpdateResponse.install_kind:type_name -> verdor.core.v1.DaemonInstallKind
-	1,  // 7: verdor.core.v1.UpdateDaemonResponse.stage:type_name -> verdor.core.v1.DaemonUpdateStage
-	2,  // 8: verdor.core.v1.NodeService.Handshake:input_type -> verdor.core.v1.HandshakeRequest
-	4,  // 9: verdor.core.v1.NodeService.ListHarnesses:input_type -> verdor.core.v1.ListHarnessesRequest
-	6,  // 10: verdor.core.v1.NodeService.WarmupHarness:input_type -> verdor.core.v1.WarmupHarnessRequest
-	8,  // 11: verdor.core.v1.NodeService.CheckDaemonUpdate:input_type -> verdor.core.v1.CheckDaemonUpdateRequest
-	10, // 12: verdor.core.v1.NodeService.UpdateDaemon:input_type -> verdor.core.v1.UpdateDaemonRequest
-	3,  // 13: verdor.core.v1.NodeService.Handshake:output_type -> verdor.core.v1.HandshakeResponse
-	5,  // 14: verdor.core.v1.NodeService.ListHarnesses:output_type -> verdor.core.v1.ListHarnessesResponse
-	7,  // 15: verdor.core.v1.NodeService.WarmupHarness:output_type -> verdor.core.v1.WarmupHarnessResponse
-	9,  // 16: verdor.core.v1.NodeService.CheckDaemonUpdate:output_type -> verdor.core.v1.CheckDaemonUpdateResponse
-	11, // 17: verdor.core.v1.NodeService.UpdateDaemon:output_type -> verdor.core.v1.UpdateDaemonResponse
-	13, // [13:18] is the sub-list for method output_type
-	8,  // [8:13] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	24, // 1: verdor.core.v1.ListHarnessesResponse.harnesses:type_name -> verdor.core.v1.HarnessInfo
+	25, // 2: verdor.core.v1.WarmupHarnessRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	23, // 3: verdor.core.v1.WarmupHarnessRequest.harness_options:type_name -> verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntry
+	25, // 4: verdor.core.v1.WarmupHarnessResponse.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	26, // 5: verdor.core.v1.WarmupHarnessResponse.config_options:type_name -> verdor.core.v1.SessionConfigOption
+	27, // 6: verdor.core.v1.WarmupHarnessResponse.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
+	28, // 7: verdor.core.v1.StartHarnessAuthResponse.stage:type_name -> verdor.core.v1.HarnessAuthStage
+	29, // 8: verdor.core.v1.InstallHarnessResponse.stage:type_name -> verdor.core.v1.HarnessInstallStage
+	17, // 9: verdor.core.v1.CheckHarnessCatalogUpdatesResponse.entries:type_name -> verdor.core.v1.HarnessCatalogVersionEntry
+	0,  // 10: verdor.core.v1.CheckDaemonUpdateResponse.install_kind:type_name -> verdor.core.v1.DaemonInstallKind
+	1,  // 11: verdor.core.v1.UpdateDaemonResponse.stage:type_name -> verdor.core.v1.DaemonUpdateStage
+	2,  // 12: verdor.core.v1.NodeService.Handshake:input_type -> verdor.core.v1.HandshakeRequest
+	4,  // 13: verdor.core.v1.NodeService.ListHarnesses:input_type -> verdor.core.v1.ListHarnessesRequest
+	6,  // 14: verdor.core.v1.NodeService.WarmupHarness:input_type -> verdor.core.v1.WarmupHarnessRequest
+	19, // 15: verdor.core.v1.NodeService.CheckDaemonUpdate:input_type -> verdor.core.v1.CheckDaemonUpdateRequest
+	21, // 16: verdor.core.v1.NodeService.UpdateDaemon:input_type -> verdor.core.v1.UpdateDaemonRequest
+	8,  // 17: verdor.core.v1.NodeService.StartHarnessAuth:input_type -> verdor.core.v1.StartHarnessAuthRequest
+	10, // 18: verdor.core.v1.NodeService.LogoutHarness:input_type -> verdor.core.v1.LogoutHarnessRequest
+	12, // 19: verdor.core.v1.NodeService.InstallHarness:input_type -> verdor.core.v1.InstallHarnessRequest
+	14, // 20: verdor.core.v1.NodeService.UninstallHarness:input_type -> verdor.core.v1.UninstallHarnessRequest
+	16, // 21: verdor.core.v1.NodeService.CheckHarnessCatalogUpdates:input_type -> verdor.core.v1.CheckHarnessCatalogUpdatesRequest
+	3,  // 22: verdor.core.v1.NodeService.Handshake:output_type -> verdor.core.v1.HandshakeResponse
+	5,  // 23: verdor.core.v1.NodeService.ListHarnesses:output_type -> verdor.core.v1.ListHarnessesResponse
+	7,  // 24: verdor.core.v1.NodeService.WarmupHarness:output_type -> verdor.core.v1.WarmupHarnessResponse
+	20, // 25: verdor.core.v1.NodeService.CheckDaemonUpdate:output_type -> verdor.core.v1.CheckDaemonUpdateResponse
+	22, // 26: verdor.core.v1.NodeService.UpdateDaemon:output_type -> verdor.core.v1.UpdateDaemonResponse
+	9,  // 27: verdor.core.v1.NodeService.StartHarnessAuth:output_type -> verdor.core.v1.StartHarnessAuthResponse
+	11, // 28: verdor.core.v1.NodeService.LogoutHarness:output_type -> verdor.core.v1.LogoutHarnessResponse
+	13, // 29: verdor.core.v1.NodeService.InstallHarness:output_type -> verdor.core.v1.InstallHarnessResponse
+	15, // 30: verdor.core.v1.NodeService.UninstallHarness:output_type -> verdor.core.v1.UninstallHarnessResponse
+	18, // 31: verdor.core.v1.NodeService.CheckHarnessCatalogUpdates:output_type -> verdor.core.v1.CheckHarnessCatalogUpdatesResponse
+	22, // [22:32] is the sub-list for method output_type
+	12, // [12:22] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_node_proto_init() }
@@ -1186,7 +2031,7 @@ func file_verdor_core_v1_node_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_node_proto_rawDesc), len(file_verdor_core_v1_node_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   11,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

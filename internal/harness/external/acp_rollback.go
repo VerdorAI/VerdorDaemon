@@ -334,6 +334,7 @@ func (a *acpRollbackStrategy) BuildPurgeTargets(anchors []contracts.TurnRollback
 		out = append(out, contracts.HarnessStoragePurgeTarget{
 			OriginSessionID:   anchor.SessionID,
 			HarnessKind:       a.sess.kind,
+			ProviderID:        contracts.ResolveEffectiveProviderID(a.sess.providerID, a.sess.kind),
 			ExternalSessionID: extID,
 			LaunchProfileJSON: a.sess.purgeProfileJSON,
 		})

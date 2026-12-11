@@ -41,6 +41,72 @@ message HarnessCapabilities {
   bool supports_conversation_rollback = 16;
 }
 
+// HarnessGroup categorizes providers for settings and CLI presentation (not used for protocol routing).
+enum HarnessGroup {
+  HARNESS_GROUP_UNSPECIFIED = 0;
+  HARNESS_GROUP_NATIVE = 1;
+  HARNESS_GROUP_INTERNATIONAL = 2;
+  HARNESS_GROUP_DOMESTIC = 3;
+  HARNESS_GROUP_OPEN_SOURCE = 4;
+  HARNESS_GROUP_CUSTOM = 5;
+}
+
+// HarnessCatalogTier separates top-level featured entries from expandable curated entries.
+enum HarnessCatalogTier {
+  HARNESS_CATALOG_TIER_UNSPECIFIED = 0;
+  HARNESS_CATALOG_TIER_FEATURED = 1;
+  HARNESS_CATALOG_TIER_CURATED = 2;
+}
+
+// HarnessInstallState reports how a harness binary or runner was resolved locally.
+enum HarnessInstallState {
+  HARNESS_INSTALL_STATE_UNSPECIFIED = 0;
+  HARNESS_INSTALL_STATE_SYSTEM_INSTALLED = 1;
+  HARNESS_INSTALL_STATE_MANAGED_INSTALLED = 2;
+  HARNESS_INSTALL_STATE_ON_DEMAND_ENABLED = 3;
+  HARNESS_INSTALL_STATE_NOT_INSTALLED = 4;
+  HARNESS_INSTALL_STATE_DISABLED = 5;
+}
+
+// HarnessAuthState reports the observed authentication status of an external harness.
+enum HarnessAuthState {
+  HARNESS_AUTH_STATE_UNSPECIFIED = 0;
+  HARNESS_AUTH_STATE_UNKNOWN = 1;
+  HARNESS_AUTH_STATE_AUTHENTICATED = 2;
+  HARNESS_AUTH_STATE_REQUIRED = 3;
+}
+
+// HarnessAuthStage represents progress stages during streaming external harness authentication.
+enum HarnessAuthStage {
+  HARNESS_AUTH_STAGE_UNSPECIFIED = 0;
+  HARNESS_AUTH_STAGE_STARTING = 1;
+  HARNESS_AUTH_STAGE_URL_REQUIRED = 2;
+  HARNESS_AUTH_STAGE_TERMINAL_REQUIRED = 3;
+  HARNESS_AUTH_STAGE_VERIFYING = 4;
+  HARNESS_AUTH_STAGE_COMPLETED = 5;
+  HARNESS_AUTH_STAGE_FAILED = 6;
+}
+
+// HarnessInstallStage represents progress stages during streaming managed harness installation.
+enum HarnessInstallStage {
+  HARNESS_INSTALL_STAGE_UNSPECIFIED = 0;
+  HARNESS_INSTALL_STAGE_RESOLVING = 1;
+  HARNESS_INSTALL_STAGE_DOWNLOADING = 2;
+  HARNESS_INSTALL_STAGE_VERIFYING = 3;
+  HARNESS_INSTALL_STAGE_EXTRACTING = 4;
+  HARNESS_INSTALL_STAGE_INSTALLING_PACKAGES = 5;
+  HARNESS_INSTALL_STAGE_READY = 6;
+  HARNESS_INSTALL_STAGE_FAILED = 7;
+}
+
+// HarnessAuthMethod describes an advertised ACP authentication method.
+message HarnessAuthMethod {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string type = 4;
+}
+
 // HarnessInfo describes an available or probed harness driver on this Daemon node.
 message HarnessInfo {
   HarnessKind kind = 1;
@@ -51,6 +117,24 @@ message HarnessInfo {
   string unavailable_reason = 6;
   HarnessCapabilities capabilities = 7;
   string protocol = 8;
+  HarnessGroup group = 9;
+  HarnessCatalogTier tier = 10;
+  string icon_key = 11;
+  HarnessInstallState install_state = 12;
+  HarnessAuthState auth_state = 13;
+  repeated HarnessAuthMethod auth_methods = 14;
+  bool supports_logout = 15;
+  bool is_custom = 16;
+  string install_hint = 17;
+  string homepage_url = 18;
+  bool supports_on_demand_launch = 19;
+  string on_demand_runner = 20;
+  string resolved_binary = 21;
+  string installed_source = 22;
+  bool supports_managed_install = 23;
+  string managed_version = 24;
+  string latest_registry_version = 25;
+  bool has_system_binary = 26;
 }
 
 // WorktreeMode specifies Git worktree isolation strategy for a session.

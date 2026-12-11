@@ -24,6 +24,8 @@ service ConfigService {
   rpc ListProviderPresets(ListProviderPresetsRequest) returns (ListProviderPresetsResponse);
   rpc SetHubRelayConfig(SetHubRelayConfigRequest) returns (SetHubRelayConfigResponse);
   rpc GetHubRelayStatus(GetHubRelayStatusRequest) returns (GetHubRelayStatusResponse);
+  rpc UpsertCustomAcpProvider(UpsertCustomAcpProviderRequest) returns (UpsertCustomAcpProviderResponse);
+  rpc DeleteCustomAcpProvider(DeleteCustomAcpProviderRequest) returns (DeleteCustomAcpProviderResponse);
 }
 
 message ModelCostConfig {
@@ -111,6 +113,19 @@ message HarnessConfigSummary {
   bool inject_verdor_api = 5;
   map<string, string> options = 6;
   HarnessIsolationMode isolation_mode = 7;
+  string provider_id = 8;
+}
+
+// CustomAcpProviderSummary exposes non-secret metadata for a user-configured custom ACP provider.
+message CustomAcpProviderSummary {
+  string provider_id = 1;
+  string slug = 2;
+  string display_name = 3;
+  string command = 4;
+  repeated string args = 5;
+  repeated string env_keys = 6;
+  bool allow_multiplexing = 7;
+  bool enabled = 8;
 }
 
 message GetConfigSummaryRequest {}
@@ -135,6 +150,7 @@ message GetConfigSummaryResponse {
   bool allow_remote_update = 16;
   uint32 max_rollback_checkpoints = 17;
   bool allow_browser_internal_cookies = 18;
+  repeated CustomAcpProviderSummary custom_acp_providers = 19;
 }
 
 message UpdateSettingsRequest {
@@ -289,10 +305,34 @@ message UpdateHarnessConfigRequest {
   optional bool inject_verdor_api = 5;
   map<string, string> options = 6;
   optional HarnessIsolationMode isolation_mode = 7;
+  string provider_id = 8;
 }
 
 message UpdateHarnessConfigResponse {
   HarnessConfigSummary harness = 1;
+}
+
+message UpsertCustomAcpProviderRequest {
+  string slug = 1;
+  string display_name = 2;
+  string command = 3;
+  repeated string args = 4;
+  map<string, string> env = 5;
+  repeated string unset_env_keys = 6;
+  bool allow_multiplexing = 7;
+  bool enabled = 8;
+}
+
+message UpsertCustomAcpProviderResponse {
+  CustomAcpProviderSummary provider = 1;
+}
+
+message DeleteCustomAcpProviderRequest {
+  string provider_id = 1;
+}
+
+message DeleteCustomAcpProviderResponse {
+  bool deleted = 1;
 }
 
 message GetIdentityRequest {}

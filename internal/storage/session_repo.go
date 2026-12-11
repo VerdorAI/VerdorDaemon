@@ -66,20 +66,21 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 		redoStackJSON = "[]"
 	}
 
+	providerID := contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO sessions (
 	session_id, project_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
-	harness_kind, harness_capabilities_json, config_options_json, external_session_id,
+	harness_kind, provider_id, harness_capabilities_json, config_options_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count, redo_count, redo_stack_json,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
 	last_read_seq, pinned, user_renamed,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), strings.TrimSpace(rec.ForkedFromSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
 		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
-		int32(rec.HarnessKind), capsJSON, configOptsJSON, rec.ExternalSessionID,
+		int32(rec.HarnessKind), providerID, capsJSON, configOptsJSON, rec.ExternalSessionID,
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
 		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount), int64(rec.RedoCount), redoStackJSON,
 		int64(rec.Usage.InputTokens), int64(rec.Usage.OutputTokens), int64(rec.Usage.CacheReadTokens), int64(rec.Usage.CacheWriteTokens), int64(rec.Usage.ThoughtTokens), rec.Usage.CostUSD,
@@ -536,7 +537,7 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error
 const selectSessionColumns = `SELECT
 	session_id, project_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
-	harness_kind, harness_capabilities_json, config_options_json, external_session_id,
+	harness_kind, provider_id, harness_capabilities_json, config_options_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count, redo_count, redo_stack_json,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
@@ -599,7 +600,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	err := s.Scan(
 		&rec.SessionID, &rec.ProjectID, &rec.ParentSessionID, &rec.ForkedFromSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
 		&rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
-		&harnessKind, &capsJSON, &configOptsJSON, &rec.ExternalSessionID,
+		&harnessKind, &rec.ProviderID, &capsJSON, &configOptsJSON, &rec.ExternalSessionID,
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
 		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount, &redoCount, &redoStackJSON,
 		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &usageThought, &rec.Usage.CostUSD,
@@ -611,6 +612,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	}
 	rec.SubSessionDepth = uint32(subDepth)
 	rec.HarnessKind = corev1.HarnessKind(harnessKind)
+	rec.ProviderID = contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
 	rec.Instruction.Source = corev1.InstructionSource(instSource)
 	rec.Instruction.ByteSize = uint64(instByteSize)
 	rec.LatestSeq = uint64(latestSeq)

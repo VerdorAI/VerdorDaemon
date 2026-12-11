@@ -18,6 +18,7 @@ import (
 type antigravityPurgeProfile struct {
 	BinaryPath string `json:"binary_path,omitempty"`
 	GeminiDir  string `json:"gemini_dir,omitempty"`
+	Managed    bool   `json:"managed,omitempty"`
 }
 
 func buildAntigravityPurgeProfileJSON(binPath string, isoProfile *AntigravityIsolationProfile) string {
@@ -61,6 +62,10 @@ func (d *AntigravityDriver) PurgeExternalSession(ctx context.Context, target con
 	var prof antigravityPurgeProfile
 	if trimmed := strings.TrimSpace(target.LaunchProfileJSON); trimmed != "" && trimmed != "{}" {
 		_ = json.Unmarshal([]byte(trimmed), &prof)
+	}
+	// 托管版官方 antigravity-acp 服务器不具备 `agy conversations clean` 子命令，走池级 ACP session/delete。
+	if prof.Managed {
+		return purgeACPSessionFromPool(ctx, d.pool, extID)
 	}
 
 	binPath := strings.TrimSpace(prof.BinaryPath)

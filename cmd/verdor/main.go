@@ -58,16 +58,35 @@ func main() {
 	}
 }
 
-// defaultHarnessProvider 装配内生 Bamboo 驱动与外部 Harness 驱动集合（ACP、Antigravity 与 Pi）。
-func defaultHarnessProvider(cfg contracts.ConfigManager, sup *supervisor.ProcessSupervisor, _ *background.BackgroundManager) (contracts.HarnessProvider, error) {
-	return harness.NewRegistry(
+// defaultHarnessProvider 装配内生 Bamboo 驱动、原生专用外部驱动（Antigravity、Pi）
+// 以及 24 款精选原生 ACP Provider（含用户自定义 custom:<slug> 驱动），并预挂认证与托管安装协调器。
+// Claude Code 与 Codex 严禁进入统一 ACP 池。
+func defaultHarnessProvider(cfg contracts.ConfigManager, sup *supervisor.ProcessSupervisor, bg *background.BackgroundManager) (contracts.HarnessProvider, error) {
+	daemonDir := ""
+	if cfg != nil {
+		daemonDir = cfg.Paths().DaemonDir
+	}
+	reg := harness.NewRegistry(
 		harness.DriverDeps{
-			Config:     cfg,
-			Supervisor: sup,
+			Config:       cfg,
+			Supervisor:   sup,
+			AuthTerminal: bg,
 		},
 		bamboo.NewDriver(cfg),
-		external.NewACPDriver(),
-		external.NewAntigravityDriver(),
+		external.NewAntigravityDriverWithDir(daemonDir),
 		external.NewPiDriver(),
-	), nil
+	)
+	external.RegisterCuratedACPDrivers(reg, cfg)
+	reg.SetAuthProvider(external.NewACPAuthCoordinator(external.ACPAuthCoordinatorOptions{
+		Registry:     reg,
+		Config:       cfg,
+		Supervisor:   sup,
+		AuthTerminal: bg,
+	}))
+	reg.SetInstallerProvider(external.NewACPManagedInstaller(external.ACPManagedInstallerOptions{
+		Registry:  reg,
+		Config:    cfg,
+		DaemonDir: daemonDir,
+	}))
+	return reg, nil
 }

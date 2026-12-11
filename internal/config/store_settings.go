@@ -7,11 +7,55 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
+
+var (
+	providerIDKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9:_-]{0,63}$`)
+	customACPSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+)
+
+// ValidateProviderIDKey 校验 settings.json harnesses 映射中的 provider_id 键名是否合法。
+func ValidateProviderIDKey(raw string) error {
+	key := strings.TrimSpace(raw)
+	if !providerIDKeyPattern.MatchString(key) {
+		return fmt.Errorf("%w: invalid provider_id %q (expected lowercase ^[a-z0-9][a-z0-9:_-]{0,63}$)", contracts.ErrInvalidArgument, raw)
+	}
+	return nil
+}
+
+// ValidateCustomACPSlug 校验用户自定义外部 ACP 代理的小写短标识 slug 是否合法。
+func ValidateCustomACPSlug(raw string) error {
+	slug := strings.TrimSpace(raw)
+	if !customACPSlugPattern.MatchString(slug) {
+		return fmt.Errorf("%w: invalid custom ACP slug %q (expected lowercase ^[a-z0-9][a-z0-9_-]{0,47}$)", contracts.ErrInvalidArgument, raw)
+	}
+	return nil
+}
+
+// CustomACPSpecToSummary 将 settings.json 中持久化的自定义 ACP 代理规格转换为脱敏后的线协议摘要（严禁回传 env 明文值）。
+func CustomACPSpecToSummary(slug string, spec contracts.CustomACPProviderSpec) *corev1.CustomAcpProviderSummary {
+	envKeys := make([]string, 0, len(spec.Env))
+	for k := range spec.Env {
+		envKeys = append(envKeys, k)
+	}
+	sort.Strings(envKeys)
+	return &corev1.CustomAcpProviderSummary{
+		ProviderId:        "custom:" + slug,
+		Slug:              slug,
+		DisplayName:       spec.DisplayName,
+		Command:           spec.Command,
+		Args:              append([]string(nil), spec.Args...),
+		EnvKeys:           envKeys,
+		AllowMultiplexing: spec.AllowMultiplexing,
+		Enabled:           spec.Enabled,
+	}
+}
 
 // ==============================
 // 导出设置与执行引擎配置读写方法
@@ -137,27 +181,44 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 
 // UpdateHarnessConfig 更新 settings.json 中指定执行引擎 kind 的配置条目并原子写回。
 // 当 kind 未受支持时返回 [contracts.ErrInvalidArgument]；patch.Options 非 nil 时会深拷贝替换原有映射。
-func (m *Manager) UpdateHarnessConfig(_ context.Context, kind corev1.HarnessKind, patch contracts.HarnessConfigPatch) (*contracts.HarnessConfigEntry, error) {
-	key, ok := HarnessKindKey(kind)
-	if !ok {
-		return nil, fmt.Errorf("%w: unsupported harness kind %v", contracts.ErrInvalidArgument, kind)
+// UpdateHarnessConfig 按执行引擎类型局部更新 settings.json 中 harnesses.<kind> 配置并原子写回。
+func (m *Manager) UpdateHarnessConfig(ctx context.Context, kind corev1.HarnessKind, patch contracts.HarnessConfigPatch) (*contracts.HarnessConfigEntry, error) {
+	_, entry, err := m.UpdateHarnessConfigByProvider(ctx, "", kind, patch)
+	return entry, err
+}
+
+// UpdateHarnessConfigByProvider 按 provider_id 优先（为空回退 kind）局部更新 settings.json 中 harnesses 条目，
+// 自动归一化历史 "claude_code" 键为 "claude-code"，并在首次创建条目且未显式传 Enabled 时默认继承 Enabled=true（incidents/0008）。
+func (m *Manager) UpdateHarnessConfigByProvider(_ context.Context, providerID string, kind corev1.HarnessKind, patch contracts.HarnessConfigPatch) (string, *contracts.HarnessConfigEntry, error) {
+	resolvedID := contracts.ResolveEffectiveProviderID(providerID, kind)
+	if resolvedID == "" {
+		return "", nil, fmt.Errorf("%w: unsupported harness provider %q / kind %v", contracts.ErrInvalidArgument, providerID, kind)
+	}
+	if err := ValidateProviderIDKey(resolvedID); err != nil {
+		return "", nil, err
 	}
 
 	unlock, err := m.lockConfig()
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	defer unlock()
 
 	cfg, err := m.readSettingsUnlocked()
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if cfg.Harnesses == nil {
 		cfg.Harnesses = make(map[string]contracts.HarnessConfigEntry)
 	}
 
-	entry, existed := cfg.Harnesses[key]
+	entry, existed := cfg.Harnesses[resolvedID]
+	if !existed && resolvedID == "claude-code" {
+		if legacy, ok := cfg.Harnesses["claude_code"]; ok {
+			entry = legacy
+			existed = true
+		}
+	}
 	if !existed && patch.Enabled == nil {
 		entry.Enabled = true
 	}
@@ -184,11 +245,125 @@ func (m *Manager) UpdateHarnessConfig(_ context.Context, kind corev1.HarnessKind
 		entry.Options = copied
 	}
 
-	cfg.Harnesses[key] = entry
+	cfg.Harnesses[resolvedID] = entry
+	if resolvedID == "claude-code" {
+		delete(cfg.Harnesses, "claude_code")
+	}
+	if err := m.writeSettingsUnlocked(cfg); err != nil {
+		return "", nil, err
+	}
+	return resolvedID, &entry, nil
+}
+
+// UpsertCustomACPProvider 新增或增量更新 settings.json 中的 custom_acp_providers.<slug> 规格并返回脱敏摘要。
+func (m *Manager) UpsertCustomACPProvider(_ context.Context, req contracts.CustomACPProviderUpsert) (*corev1.CustomAcpProviderSummary, error) {
+	slug := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Slug), "custom:")))
+	if err := ValidateCustomACPSlug(slug); err != nil {
+		return nil, err
+	}
+	cmd := strings.TrimSpace(req.Command)
+	if cmd == "" {
+		return nil, fmt.Errorf("%w: custom ACP command is required", contracts.ErrInvalidArgument)
+	}
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" {
+		displayName = slug
+	}
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	cfg, err := m.readSettingsUnlocked()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.CustomACPProviders == nil {
+		cfg.CustomACPProviders = make(map[string]contracts.CustomACPProviderSpec)
+	}
+	if cfg.Harnesses == nil {
+		cfg.Harnesses = make(map[string]contracts.HarnessConfigEntry)
+	}
+
+	existing := cfg.CustomACPProviders[slug]
+	mergedEnv := make(map[string]string, len(existing.Env)+len(req.Env))
+	for k, v := range existing.Env {
+		mergedEnv[k] = v
+	}
+	for _, k := range req.UnsetEnvKeys {
+		delete(mergedEnv, strings.TrimSpace(k))
+	}
+	for k, v := range req.Env {
+		trimmedKey := strings.TrimSpace(k)
+		if trimmedKey == "" {
+			continue
+		}
+		mergedEnv[trimmedKey] = v
+	}
+	if len(mergedEnv) == 0 {
+		mergedEnv = nil
+	}
+
+	args := make([]string, 0, len(req.Args))
+	for _, a := range req.Args {
+		if t := strings.TrimSpace(a); t != "" {
+			args = append(args, t)
+		}
+	}
+
+	spec := contracts.CustomACPProviderSpec{
+		DisplayName:       displayName,
+		Command:           cmd,
+		Args:              args,
+		Env:               mergedEnv,
+		AllowMultiplexing: req.AllowMultiplexing,
+		Enabled:           req.Enabled,
+	}
+	cfg.CustomACPProviders[slug] = spec
+
+	providerID := "custom:" + slug
+	hEntry := cfg.Harnesses[providerID]
+	hEntry.Enabled = req.Enabled
+	cfg.Harnesses[providerID] = hEntry
+
 	if err := m.writeSettingsUnlocked(cfg); err != nil {
 		return nil, err
 	}
-	return &entry, nil
+	return CustomACPSpecToSummary(slug, spec), nil
+}
+
+// DeleteCustomACPProvider 移除 settings.json 中指定的自定义 ACP 代理声明及关联 harnesses 条目。
+func (m *Manager) DeleteCustomACPProvider(_ context.Context, rawProviderID string) (bool, string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(rawProviderID))
+	slug := strings.TrimPrefix(trimmed, "custom:")
+	if err := ValidateCustomACPSlug(slug); err != nil {
+		return false, "", err
+	}
+	providerID := "custom:" + slug
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return false, "", err
+	}
+	defer unlock()
+
+	cfg, err := m.readSettingsUnlocked()
+	if err != nil {
+		return false, "", err
+	}
+	_, exists := cfg.CustomACPProviders[slug]
+	_, hExists := cfg.Harnesses[providerID]
+	if !exists && !hExists {
+		return false, providerID, nil
+	}
+	delete(cfg.CustomACPProviders, slug)
+	delete(cfg.Harnesses, providerID)
+	if err := m.writeSettingsUnlocked(cfg); err != nil {
+		return false, "", err
+	}
+	return true, providerID, nil
 }
 
 // ListMcpServers 读取 settings.json 并返回已配置的全部 MCP 服务器条目切片副本。
@@ -241,7 +416,7 @@ func ParseHarnessKind(key string) (corev1.HarnessKind, bool) {
 		return corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, true
 	case "pi":
 		return corev1.HarnessKind_HARNESS_KIND_PI, true
-	case "claude_code":
+	case "claude_code", "claude-code":
 		return corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE, true
 	case "codex":
 		return corev1.HarnessKind_HARNESS_KIND_CODEX, true
@@ -290,6 +465,13 @@ func (m *Manager) readSettingsUnlocked() (*contracts.SettingsConfig, error) {
 	if cfg.Update != nil && strings.TrimSpace(cfg.Update.Channel) != "" {
 		if ch, chErr := contracts.NormalizeUpdateChannel(cfg.Update.Channel); chErr == nil {
 			cfg.Update.Channel = ch
+		}
+	}
+	if len(cfg.Harnesses) > 0 {
+		if legacy, ok := cfg.Harnesses["claude_code"]; ok {
+			if _, exists := cfg.Harnesses["claude-code"]; !exists {
+				cfg.Harnesses["claude-code"] = legacy
+			}
 		}
 	}
 	return &cfg, nil

@@ -258,6 +258,7 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		LatestSeq:           latestSeq,
 		ReplayFromSeq:       replayFrom,
 		HarnessKind:         a.session.HarnessKind,
+		ProviderId:          contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind),
 		HarnessCapabilities: a.capabilities(),
 		ActiveTurnId:        a.session.ActiveTurnID,
 		TurnStatus:          a.session.TurnStatus,

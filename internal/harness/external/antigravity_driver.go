@@ -32,13 +32,29 @@ import (
 // `--effort`、`--sandbox`、`--agent`、`--add-dir` 与 `--conversation <external_session_id>`，
 // 并使用无 64 KiB 截断限制的 `bufio.Reader.ReadBytes('\n')` 持续读取 NDJSON 事件流。
 type AntigravityDriver struct {
-	poolOnce sync.Once   // 懒初始化实例级连接池，确保并发测试零串扰
-	pool     *acpMuxPool // 实例级按隔离指纹桶复用的 Antigravity ACP 共享连接池
+	daemonDir string      // 可选守护进程根目录，用于读取托管清单 ~/.verdor/daemon/acp-agents/antigravity/manifest.json
+	poolOnce  sync.Once   // 懒初始化实例级连接池，确保并发测试零串扰
+	pool      *acpMuxPool // 实例级按隔离指纹桶复用的 Antigravity ACP 共享连接池
 }
 
 // NewAntigravityDriver 创建 Antigravity（`agy`）执行引擎驱动实例。
 func NewAntigravityDriver() *AntigravityDriver {
 	return &AntigravityDriver{}
+}
+
+// NewAntigravityDriverWithDir 创建绑定守护进程根目录（支持托管 agy_acp_server 双轨回退）的 Antigravity 驱动实例。
+func NewAntigravityDriverWithDir(daemonDir string) *AntigravityDriver {
+	return &AntigravityDriver{daemonDir: strings.TrimSpace(daemonDir)}
+}
+
+// ProviderID 返回 Antigravity 的全局唯一逻辑助手标识。
+func (d *AntigravityDriver) ProviderID() string {
+	return "antigravity"
+}
+
+// CatalogOrder 返回 Antigravity 在国际一线精选组中的排列顺位。
+func (d *AntigravityDriver) CatalogOrder() int {
+	return 10
 }
 
 // InvalidatePool 标记当前驱动连接池内所有存量连接为 draining，停止接纳新会话并回收当下已空置的连接，
@@ -77,34 +93,59 @@ func (d *AntigravityDriver) Probe(ctx context.Context, cfg *contracts.HarnessCon
 	}
 
 	info := &corev1.HarnessInfo{
-		Kind:         corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
-		Id:           "antigravity",
-		DisplayName:  "Antigravity (agy)",
-		Protocol:     protoName,
-		Capabilities: antigravityCapabilities(protoName),
+		Kind:                   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		Id:                     "antigravity",
+		DisplayName:            "Google Antigravity",
+		Protocol:               protoName,
+		Group:                  corev1.HarnessGroup_HARNESS_GROUP_INTERNATIONAL,
+		Tier:                   corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_FEATURED,
+		IconKey:                "antigravity",
+		InstallState:           corev1.HarnessInstallState_HARNESS_INSTALL_STATE_NOT_INSTALLED,
+		SupportsManagedInstall: true,
+		HomepageUrl:            "https://antigravity.google/docs/ide/extensions",
+		InstallHint:            "参见 https://antigravity.google/docs/ide/extensions 安装 agy CLI",
+		Capabilities:           antigravityCapabilities(protoName),
+	}
+	if d.daemonDir != "" {
+		info.LatestRegistryVersion = readCachedRegistryVersion(d.daemonDir, "antigravity-acp")
 	}
 
 	if cfg != nil && !cfg.Enabled {
 		info.Available = false
+		info.InstallState = corev1.HarnessInstallState_HARNESS_INSTALL_STATE_DISABLED
 		info.UnavailableReason = "disabled in daemon settings"
 		return info
 	}
 
-	binPath, err := resolveAgyBinary(cfg, nil)
-	if err != nil {
+	resolved := resolveAntigravityLaunchTarget(cfg, nil, d.daemonDir, protoName)
+	info.HasSystemBinary = resolved.hasSystemBinary
+	info.ManagedVersion = resolved.managedVersion
+	if resolved.err != nil {
 		info.Available = false
-		info.UnavailableReason = fmt.Sprintf("antigravity CLI (agy) not found: %v", err)
+		info.UnavailableReason = fmt.Sprintf("antigravity CLI (agy) not found: %v", resolved.err)
 		return info
 	}
 
-	version, err := probeAgyVersion(ctx, binPath)
-	if err != nil {
-		info.Available = false
-		info.UnavailableReason = fmt.Sprintf("failed to probe %s --version: %v", binPath, err)
+	if resolved.source == "managed" && resolved.managedManifest != nil {
+		info.Available = true
+		info.Version = resolved.managedManifest.Version
+		info.InstallState = corev1.HarnessInstallState_HARNESS_INSTALL_STATE_MANAGED_INSTALLED
+		info.InstalledSource = "managed"
+		info.ResolvedBinary = resolved.managedManifest.EntryCmd
+		info.Capabilities.SupportsSkillIsolation = false
+		info.Capabilities.SupportsMcpOverride = true
 		return info
 	}
 
-	isoProbe := ProbeAntigravityIsolation(ctx, binPath)
+	sysBin := resolved.binaryPath
+	version, err := probeAgyVersion(ctx, sysBin)
+	if err != nil {
+		info.Available = false
+		info.UnavailableReason = fmt.Sprintf("failed to probe %s --version: %v", sysBin, err)
+		return info
+	}
+
+	isoProbe := ProbeAntigravityIsolation(ctx, sysBin)
 	if protoName == antigravityProtocolStreamJSON {
 		info.Capabilities.SupportsSkillIsolation = isoProbe.SupportsStreamDisableSlashCommands && isoProbe.SupportsStreamGeminiDir
 		info.Capabilities.SupportsMcpOverride = false
@@ -115,6 +156,9 @@ func (d *AntigravityDriver) Probe(ctx context.Context, cfg *contracts.HarnessCon
 
 	info.Available = true
 	info.Version = version
+	info.InstallState = corev1.HarnessInstallState_HARNESS_INSTALL_STATE_SYSTEM_INSTALLED
+	info.InstalledSource = resolved.source
+	info.ResolvedBinary = sysBin
 	return info
 }
 
@@ -139,16 +183,113 @@ func (d *AntigravityDriver) Open(
 			contracts.ErrInvalidArgument, protoName, antigravityProtocolACP, antigravityProtocolStreamJSON)
 	}
 
-	binPath, err := resolveAgyBinary(cfg, opts.HarnessOptions)
-	if err != nil {
-		return nil, fmt.Errorf("%w: antigravity CLI (agy) not found: %v", contracts.ErrPreconditionFailed, err)
+	daemonDir := d.daemonDir
+	if daemonDir == "" && deps.Config != nil {
+		daemonDir = strings.TrimSpace(deps.Config.Paths().DaemonDir)
+	}
+	resolved := resolveAntigravityLaunchTarget(cfg, opts.HarnessOptions, daemonDir, protoName)
+	if resolved.err != nil {
+		return nil, fmt.Errorf("%w: antigravity CLI (agy) not found: %v", contracts.ErrPreconditionFailed, resolved.err)
+	}
+	if resolved.source == "managed" && resolved.managedManifest != nil {
+		return d.openManagedAntigravityACP(ctx, resolved.managedManifest, opts, cfg, deps)
 	}
 
 	if protoName == antigravityProtocolStreamJSON {
-		return openAntigravityStreamJSON(ctx, binPath, opts, cfg, deps)
+		return openAntigravityStreamJSON(ctx, resolved.binaryPath, opts, cfg, deps)
 	}
 
-	return d.openAntigravityACP(ctx, binPath, opts, cfg, deps)
+	return d.openAntigravityACP(ctx, resolved.binaryPath, opts, cfg, deps)
+}
+
+type antigravityLaunchTarget struct {
+	source          string // "override" | "system" | "managed" | ""
+	binaryPath      string
+	managedManifest *ManagedAgentManifest
+	hasSystemBinary bool
+	managedVersion  string
+	err             error
+}
+
+// resolveAntigravityLaunchTarget 为 Probe / Open / Warmup / Auth 四条路径提供唯一权威的入口解析器（P1-6）：
+// 显式 binary_path 覆盖最高优先，绝不被 prefer_source=managed 覆盖；随后在 system 与 managed（仅 ACP）间按偏好择优。
+func resolveAntigravityLaunchTarget(
+	cfg *contracts.HarnessConfigEntry,
+	harnessOpts map[string]string,
+	daemonDir string,
+	protoName string,
+) antigravityLaunchTarget {
+	managedManifest, managedErr := ReadManagedAgentManifest(daemonDir, "antigravity")
+	hasManaged := managedErr == nil && managedManifest != nil && strings.TrimSpace(managedManifest.EntryCmd) != ""
+	if hasManaged {
+		if _, statErr := os.Stat(managedManifest.EntryCmd); statErr != nil {
+			hasManaged = false
+			managedManifest = nil
+		}
+	}
+	managedVer := ""
+	if hasManaged {
+		managedVer = managedManifest.Version
+	}
+
+	// 1. 显式 binary_path 覆盖最高优先，绝不被 prefer_source 抢占。
+	if explicit := strings.TrimSpace(firstNonEmpty(optionValue(harnessOpts, "binary_path"), configBinaryPath(cfg))); explicit != "" {
+		binPath, err := resolveAgyBinary(cfg, harnessOpts)
+		if err != nil {
+			return antigravityLaunchTarget{
+				managedVersion: managedVer,
+				err:            err,
+			}
+		}
+		return antigravityLaunchTarget{
+			source:          "override",
+			binaryPath:      binPath,
+			hasSystemBinary: true,
+			managedVersion:  managedVer,
+		}
+	}
+
+	sysBin, sysErr := resolveAgyBinary(nil, nil)
+	hasSys := sysErr == nil && strings.TrimSpace(sysBin) != ""
+	preferManaged := strings.EqualFold(strings.TrimSpace(firstNonEmpty(
+		optionValue(harnessOpts, "prefer_source"),
+		configOption(cfg, "prefer_source"),
+	)), "managed")
+
+	if preferManaged && hasManaged && protoName == antigravityProtocolACP {
+		return antigravityLaunchTarget{
+			source:          "managed",
+			binaryPath:      managedManifest.EntryCmd,
+			managedManifest: managedManifest,
+			hasSystemBinary: hasSys,
+			managedVersion:  managedVer,
+		}
+	}
+	if hasSys {
+		return antigravityLaunchTarget{
+			source:          "system",
+			binaryPath:      sysBin,
+			hasSystemBinary: true,
+			managedVersion:  managedVer,
+		}
+	}
+	if hasManaged && protoName == antigravityProtocolACP {
+		return antigravityLaunchTarget{
+			source:          "managed",
+			binaryPath:      managedManifest.EntryCmd,
+			managedManifest: managedManifest,
+			hasSystemBinary: false,
+			managedVersion:  managedVer,
+		}
+	}
+	if sysErr == nil {
+		sysErr = fmt.Errorf("agy binary not found")
+	}
+	return antigravityLaunchTarget{
+		hasSystemBinary: false,
+		managedVersion:  managedVer,
+		err:             sysErr,
+	}
 }
 
 // ==============================
@@ -192,6 +333,98 @@ func (d *AntigravityDriver) openAntigravityACP(
 		return OpenACPSession(ctx, plan.dedicatedCfg, deps)
 	}
 	return d.muxPool().AcquireSession(ctx, plan.acquireReq)
+}
+
+func (d *AntigravityDriver) openManagedAntigravityACP(
+	ctx context.Context,
+	manifest *ManagedAgentManifest,
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+) (contracts.HarnessSession, error) {
+	if manifest == nil || strings.TrimSpace(manifest.EntryCmd) == "" {
+		return nil, fmt.Errorf("%w: managed antigravity manifest missing entry_cmd", contracts.ErrPreconditionFailed)
+	}
+	// 托管版官方 antigravity-acp 二进制为独立 ACP 服务器（如 agy_acp_server.par/.exe），
+	// 直接启动即可，不附加 `agy acp --stdio`，也不使用 `agy clean` 清理路径。
+	args := append([]string(nil), manifest.Args...)
+	extraArgs := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "extra_args"), configOption(cfg, "extra_args")))
+	if len(extraArgs) > 0 {
+		args = append(args, extraArgs...)
+	}
+	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(manifest.EntryCmd, args)
+	env := buildProcessEnv(cfg, opts.HarnessOptions)
+	poolCfg := resolveHarnessPoolConfig(ctx, deps)
+	skipPermissions := shouldSkipPermissions(cfg, opts.HarnessOptions)
+	rawMode := firstNonEmpty(
+		optionValue(opts.HarnessOptions, "mode"),
+		optionValue(opts.HarnessOptions, "permission_mode"),
+		configOption(cfg, "mode"),
+		configPermissionMode(cfg),
+	)
+	mode := mapAgyMode(rawMode)
+	model := firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
+	effort := firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
+	explicitAddDirs := parseListOption(firstNonEmpty(
+		optionValue(opts.HarnessOptions, "add_dir"),
+		optionValue(opts.HarnessOptions, "add_dirs"),
+		configOption(cfg, "add_dir"),
+		configOption(cfg, "add_dirs"),
+	))
+	addDirs := mergeAllowedDirs(explicitAddDirs, opts.SandboxAllowedPaths)
+
+	launchCfg := ACPLaunchConfig{
+		Kind:                   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		ProviderID:             "antigravity",
+		Command:                cmdPath,
+		Args:                   wrappedArgs,
+		Env:                    env,
+		SessionID:              opts.SessionID,
+		ProjectID:              opts.ProjectID,
+		WorkspaceRoot:          opts.WorkspaceRoot,
+		EffectiveCWD:           opts.EffectiveCWD,
+		ExternalSessionID:      opts.ExternalSessionID,
+		Label:                  "antigravity-managed-acp",
+		Protocol:               antigravityProtocolACP,
+		Mode:                   mode,
+		Model:                  model,
+		Effort:                 effort,
+		StaticAdditionalDirs:   explicitAddDirs,
+		AdditionalDirs:         addDirs,
+		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
+		SystemPrompt:           composeEffectiveSystemPrompt(opts.Instruction.Content, opts.RegisteredReposSummary),
+		MCPBridge:              opts.MCPBridge,
+		SupportsSkillIsolation: false,
+		AutoApprovePermissions: skipPermissions,
+		RestartOnModeSwitch:    false,
+		EnableElicitation:      poolCfg.EnableACPElicitation,
+		PurgeProfileJSON:       `{"managed":true}`,
+	}
+
+	forceDedicated := !poolCfg.ACPMultiplexingEnabled ||
+		hasProcessPerSessionFlag(extraArgs, cfg, opts.HarnessOptions) ||
+		len(explicitAddDirs) > 0
+	if forceDedicated {
+		return OpenACPSession(ctx, launchCfg, deps)
+	}
+
+	key := buildACPBucketKey(acpBucketKeyInput{
+		Kind:              corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		ProviderID:        "antigravity",
+		BinaryPath:        cmdPath,
+		IsolationMode:     "managed",
+		AutoApprove:       skipPermissions,
+		EnableElicitation: poolCfg.EnableACPElicitation,
+		Args:              wrappedArgs,
+		Env:               env,
+	})
+	return d.muxPool().AcquireSession(ctx, acpPoolAcquireRequest{
+		Key:                   key,
+		LaunchCfg:             launchCfg,
+		DedicatedLaunchCfg:    launchCfg,
+		MaxSessionsPerProcess: poolCfg.MaxSessionsPerACPProcess,
+		Deps:                  deps,
+	})
 }
 
 func prepareAntigravityACPLaunchPlan(
@@ -284,6 +517,7 @@ func prepareAntigravityACPLaunchPlan(
 
 	baseLaunchCfg := ACPLaunchConfig{
 		Kind:                   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		ProviderID:             "antigravity",
 		Command:                binPath,
 		Env:                    env,
 		SessionID:              opts.SessionID,
@@ -316,6 +550,7 @@ func prepareAntigravityACPLaunchPlan(
 
 	key := buildACPBucketKey(acpBucketKeyInput{
 		Kind:              corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		ProviderID:        "antigravity",
 		BinaryPath:        binPath,
 		IsolationMode:     isoProfile.Mode,
 		ProfileDir:        isoProfile.ProfileDir,

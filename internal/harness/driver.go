@@ -15,8 +15,22 @@ import (
 
 // DriverDeps 向所有执行引擎驱动注入共享的宿主机运行时基础设施。
 type DriverDeps struct {
-	Config     contracts.ConfigManager       // 全局配置管理器；为 nil 时驱动与注册表按默认空配置处理
-	Supervisor *supervisor.ProcessSupervisor // 受管子进程监管器，负责进程组隔离与清理；为 nil 时由具体外部驱动按需回退至纯内存监管器
+	Config       contracts.ConfigManager       // 全局配置管理器；为 nil 时驱动与注册表按默认空配置处理
+	Supervisor   *supervisor.ProcessSupervisor // 受管子进程监管器，负责进程组隔离与清理；为 nil 时由具体外部驱动按需回退至纯内存监管器
+	AuthTerminal contracts.AuthTerminalRunner  // 可选交互认证终端运行器（由 internal/background 实现、经 contracts 反转注入）
+}
+
+// ProviderIDDriver 为具备独立逻辑助手标识（design/0046）的 [Driver] 提供可选扩展接口。
+// 未实现该接口的存量驱动或测试替身将由 [Registry] 自动按 [contracts.ProviderIDForHarnessKind] 映射默认标识。
+type ProviderIDDriver interface {
+	// ProviderID 返回全局唯一的规范逻辑助手标识（如 "gemini"、"kimi-code"、"antigravity"、"custom:my-agent"）。
+	ProviderID() string
+}
+
+// CatalogOrderDriver 为精选目录驱动提供可选稳定展示顺位，供 [Registry.ListHarnesses] 确定性排序。
+type CatalogOrderDriver interface {
+	// CatalogOrder 返回该驱动在同分组/同层级内的确定性顺位（越小越靠前）。
+	CatalogOrder() int
 }
 
 // Driver 是具体执行引擎适配器（如 ACP、Antigravity、Pi）必须实现的统一契约，

@@ -76,6 +76,7 @@ func (p *pendingApproval) signalComplete() {
 
 type acpSession struct {
 	kind                   corev1.HarnessKind          // 所属执行引擎类型（ACP 或复用的 Antigravity）
+	providerID             string                      // 逻辑助手唯一标识（design/0046）
 	projectID              string                      // 所属虚拟项目 ID；非空时沙盒白名单严格以投影与挂载为准，绝不自动放行 workspaceRoot
 	workspaceRoot          string                      // 规范化后的工作区沙箱根目录绝对路径
 	effectiveCWD           string                      // 会话工作目录绝对路径（虚拟项目下固定为 p/<hash>/）

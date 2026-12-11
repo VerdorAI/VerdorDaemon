@@ -324,21 +324,43 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		resp.Providers = append(resp.Providers, buildProviderSummary(pid, prov, authCfg))
 	}
 
-	// 按枚举数值顺序生成引擎配置摘要列表。
-	harnessKinds := make([]corev1.HarnessKind, 0, len(settingsCfg.Harnesses))
-	harnessByKind := make(map[corev1.HarnessKind]contracts.HarnessConfigEntry, len(settingsCfg.Harnesses))
+	// 按 provider_id 归一化并确定性排序生成全部引擎配置摘要列表（不丢弃新增 ACP provider_id）。
+	normalizedHarnesses := make(map[string]contracts.HarnessConfigEntry, len(settingsCfg.Harnesses))
 	for rawName, entry := range settingsCfg.Harnesses {
-		kind, ok := ParseHarnessKind(rawName)
-		if !ok {
+		pid := contracts.NormalizeProviderID(rawName)
+		if pid == "" {
 			continue
 		}
-		harnessKinds = append(harnessKinds, kind)
-		harnessByKind[kind] = entry
+		// 若同时存在旧 "claude_code" 与规范 "claude-code"，以规范键优先。
+		if rawName == "claude_code" {
+			if _, exists := normalizedHarnesses["claude-code"]; exists {
+				continue
+			}
+		}
+		normalizedHarnesses[pid] = entry
 	}
-	sort.Slice(harnessKinds, func(i, j int) bool { return harnessKinds[i] < harnessKinds[j] })
-	for _, k := range harnessKinds {
-		entry := harnessByKind[k]
-		resp.Harnesses = append(resp.Harnesses, harnessEntryToProto(k, entry))
+	harnessIDs := make([]string, 0, len(normalizedHarnesses))
+	for pid := range normalizedHarnesses {
+		harnessIDs = append(harnessIDs, pid)
+	}
+	sort.Strings(harnessIDs)
+	for _, pid := range harnessIDs {
+		entry := normalizedHarnesses[pid]
+		kind := contracts.HarnessKindForProviderID(pid)
+		resp.Harnesses = append(resp.Harnesses, harnessEntryToProto(pid, kind, entry))
+	}
+
+	// 按 slug 排序输出严格脱敏后的自定义外部 ACP 代理摘要（仅返回 env_keys）。
+	if len(settingsCfg.CustomACPProviders) > 0 {
+		slugs := make([]string, 0, len(settingsCfg.CustomACPProviders))
+		for slug := range settingsCfg.CustomACPProviders {
+			slugs = append(slugs, slug)
+		}
+		sort.Strings(slugs)
+		resp.CustomAcpProviders = make([]*corev1.CustomAcpProviderSummary, 0, len(slugs))
+		for _, slug := range slugs {
+			resp.CustomAcpProviders = append(resp.CustomAcpProviders, CustomACPSpecToSummary(slug, settingsCfg.CustomACPProviders[slug]))
+		}
 	}
 
 	if snap, snapErr := ResolveGlobalInstruction(m.paths); snapErr == nil && snap != nil {
@@ -451,7 +473,7 @@ func buildProviderSummary(providerID string, prov contracts.ModelProviderConfig,
 	return summary
 }
 
-func harnessEntryToProto(kind corev1.HarnessKind, entry contracts.HarnessConfigEntry) *corev1.HarnessConfigSummary {
+func harnessEntryToProto(providerID string, kind corev1.HarnessKind, entry contracts.HarnessConfigEntry) *corev1.HarnessConfigSummary {
 	var opts map[string]string
 	if len(entry.Options) > 0 {
 		opts = make(map[string]string, len(entry.Options))
@@ -459,8 +481,12 @@ func harnessEntryToProto(kind corev1.HarnessKind, entry contracts.HarnessConfigE
 			opts[k] = v
 		}
 	}
+	if strings.TrimSpace(providerID) == "" {
+		providerID = contracts.ProviderIDForHarnessKind(kind)
+	}
 	return &corev1.HarnessConfigSummary{
 		Kind:                  kind,
+		ProviderId:            providerID,
 		Enabled:               entry.Enabled,
 		BinaryPath:            entry.BinaryPath,
 		DefaultPermissionMode: entry.DefaultPermissionMode,

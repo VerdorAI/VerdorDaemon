@@ -23,10 +23,11 @@ import (
 // 导出隔离指纹桶键定义
 // ==============================
 
-// ACPBucketKey 精确刻画一个可共享 ACP 子进程的引擎类型、可执行文件版本、隔离域、权限边界与运行环境指纹。
+// ACPBucketKey 精确刻画一个可共享 ACP 子进程的逻辑助手标识、可执行文件版本、隔离域、权限边界与运行环境指纹。
 // 仅当全部进程级不可热变属性完全一致时，多个逻辑会话才允许复用同一底层共享进程。
 type ACPBucketKey struct {
 	HarnessKind           corev1.HarnessKind // 目标执行引擎类型枚举
+	ProviderID            string             // 逻辑助手唯一标识（防止不同 ACP 代理共用 node/npx 时跨桶串连）
 	BinaryPath            string             // 规范化后的绝对可执行文件路径
 	BinaryModTimeUnixNano int64              // 可执行文件修改时间戳（纳秒），防版本升级错配
 	BinarySize            int64              // 可执行文件字节大小，防版本升级错配
@@ -48,6 +49,7 @@ func (k ACPBucketKey) Hash() string {
 		_, _ = h.Write([]byte{0})
 	}
 	writeField(fmt.Sprintf("%d", int32(k.HarnessKind)))
+	writeField(k.ProviderID)
 	writeField(k.BinaryPath)
 	writeField(fmt.Sprintf("%d", k.BinaryModTimeUnixNano))
 	writeField(fmt.Sprintf("%d", k.BinarySize))
@@ -88,6 +90,7 @@ func (k ACPBucketKey) binaryProbeKey() binaryProbeKey {
 
 type acpBucketKeyInput struct {
 	Kind              corev1.HarnessKind
+	ProviderID        string
 	BinaryPath        string
 	IsolationMode     string
 	ProfileDir        string
@@ -111,6 +114,7 @@ func buildACPBucketKey(in acpBucketKeyInput) ACPBucketKey {
 	}
 	return ACPBucketKey{
 		HarnessKind:           in.Kind,
+		ProviderID:            contracts.ResolveEffectiveProviderID(in.ProviderID, in.Kind),
 		BinaryPath:            absBin,
 		BinaryModTimeUnixNano: modTime,
 		BinarySize:            size,

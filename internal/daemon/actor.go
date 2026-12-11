@@ -59,6 +59,7 @@ type SessionActorConfig struct {
 type SessionActor struct {
 	sessionID         string        // 所托管会话唯一标识
 	parentSessionID   string        // 发起派生的顶层父会话 ID（不可变，顶层会话为空）
+	providerID        string        // 绑定的规范逻辑助手 ID（不可变，供池级无锁读取）
 	subSessionDepth   uint32        // 会话派生深度（不可变，0=顶层，1=SubSession）
 	daemonEpoch       string        // 守护进程启动纪元标识
 	heartbeatInterval time.Duration // 订阅流心跳周期
@@ -238,6 +239,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 	actor := &SessionActor{
 		sessionID:                     rec.SessionID,
 		parentSessionID:               rec.ParentSessionID,
+		providerID:                    contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind),
 		subSessionDepth:               rec.SubSessionDepth,
 		daemonEpoch:                   cfg.DaemonEpoch,
 		heartbeatInterval:             hb,
@@ -530,6 +532,11 @@ func (a *SessionActor) ActiveTurnID() string {
 // ParentSessionID 返回发起派生的顶层父会话 ID（顶层会话返回空字符串）。
 func (a *SessionActor) ParentSessionID() string {
 	return a.parentSessionID
+}
+
+// ProviderID 返回当前会话绑定的规范逻辑助手 ID（无锁只读）。
+func (a *SessionActor) ProviderID() string {
+	return a.providerID
 }
 
 // SubSessionDepth 返回当前会话的派生深度（0=顶层会话，1=SubSession）。

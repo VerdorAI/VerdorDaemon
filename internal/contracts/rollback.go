@@ -102,6 +102,7 @@ type RollbackCapableSession interface {
 type HarnessStoragePurgeTarget struct {
 	OriginSessionID     string             // 关联的 Verdor 受管会话 ID
 	HarnessKind         corev1.HarnessKind // 目标外部执行引擎类型
+	ProviderID          string             // 目标外部执行引擎逻辑标识（design/0046）
 	ExternalSessionID   string             // 外部引擎会话 ID（如 ACP / Antigravity sessionId）
 	ExternalSessionPath string             // 外部文件副本规范路径（如 Pi 无扩展兜底分叉生成的 .jsonl 路径）
 	LaunchProfileJSON   string             // 脱敏隔离环境描述（隔离模式、二进制路径、会话隔离目录等）
@@ -118,6 +119,7 @@ type HarnessStoragePurger interface {
 type PendingExternalPurge struct {
 	PurgeID             string             // 全局唯一销毁任务 ID
 	OriginSessionID     string             // 原始受管会话 ID
+	ProviderID          string             // 目标外部执行引擎逻辑标识（design/0046）
 	HarnessKind         corev1.HarnessKind // 目标外部引擎类型
 	ExternalSessionID   string             // 待销毁外部会话 ID
 	ExternalSessionPath string             // 待销毁外部文件路径

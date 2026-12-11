@@ -118,6 +118,19 @@ func validateSettingsRawJSON(raw map[string]any) error {
 					}
 				}
 			}
+		case "custom_acp_providers":
+			if cmap, ok := v.(map[string]any); ok {
+				for slug, cval := range cmap {
+					if err := ValidateCustomACPSlug(slug); err != nil {
+						return fmt.Errorf("%w: settings.json custom_acp_providers key %q: %v", contracts.ErrConfigInvalid, slug, err)
+					}
+					if cobj, ok := cval.(map[string]any); ok {
+						if err := validateNoForbiddenCamelCase(cobj, "custom_acp_providers."+slug, map[string]bool{"env": true}); err != nil {
+							return err
+						}
+					}
+				}
+			}
 		case "mcp_servers":
 			if arr, ok := v.([]any); ok {
 				for idx, elem := range arr {

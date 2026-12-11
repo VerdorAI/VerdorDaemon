@@ -1101,8 +1101,8 @@ func CollectAllRollbackPurges(
 		targets = strategy.BuildPurgeTargets(anchors)
 	}
 	if len(targets) == 0 {
-		// 冷态无活跃 Strategy 实例时，仍按锚点原始标识构造通用脱敏销毁目标交由驱动级 Purger 处理。
-		targets = defaultPurgeTargetsFromAnchors(rec.SessionID, rec.HarnessKind, anchors)
+		// 冷态无活跃 Strategy 实例时，仍按锚点原始标识与会话真实 provider_id 构造脱敏销毁目标交由驱动级 Purger 处理。
+		targets = defaultPurgeTargetsFromAnchors(rec.SessionID, rec.HarnessKind, rec.ProviderID, anchors)
 	}
 	return buildPendingPurges(rec.SessionID, rec.HarnessKind, targets, time.Now().UnixMilli()), nil
 }
@@ -1158,7 +1158,7 @@ func (c *RollbackCoordinator) discardPendingRedoBranch(
 	now := time.Now().UnixMilli()
 	targets := strat.BuildPurgeTargets(anchors)
 	if len(targets) == 0 && len(anchors) > 0 {
-		targets = defaultPurgeTargetsFromAnchors(c.sessionID, c.harnessKind, anchors)
+		targets = defaultPurgeTargetsFromAnchors(c.sessionID, c.harnessKind, rec.ProviderID, anchors)
 	}
 	purges := buildPendingPurges(c.sessionID, c.harnessKind, targets, now)
 
@@ -1209,7 +1209,11 @@ func (c *RollbackCoordinator) trimSlidingWindow(
 	now := time.Now().UnixMilli()
 	targets := strat.BuildPurgeTargets(evict)
 	if len(targets) == 0 {
-		targets = defaultPurgeTargetsFromAnchors(c.sessionID, c.harnessKind, evict)
+		pid := ""
+		if rec, rErr := c.store.GetSession(ctx, c.sessionID); rErr == nil && rec != nil {
+			pid = rec.ProviderID
+		}
+		targets = defaultPurgeTargetsFromAnchors(c.sessionID, c.harnessKind, pid, evict)
 	}
 	purges := buildPendingPurges(c.sessionID, c.harnessKind, targets, now)
 	if err := c.store.MarkTurnCheckpointsPurgedTx(ctx, c.sessionID, turnIDs, false, purges); err != nil {
@@ -1428,8 +1432,9 @@ func encodeRedoStack(stack []contracts.RollbackRedoEntry) string {
 	return string(raw)
 }
 
-func defaultPurgeTargetsFromAnchors(sessionID string, kind corev1.HarnessKind, anchors []contracts.TurnRollbackAnchor) []contracts.HarnessStoragePurgeTarget {
+func defaultPurgeTargetsFromAnchors(sessionID string, kind corev1.HarnessKind, providerID string, anchors []contracts.TurnRollbackAnchor) []contracts.HarnessStoragePurgeTarget {
 	out := make([]contracts.HarnessStoragePurgeTarget, 0, len(anchors))
+	resolvedPID := contracts.ResolveEffectiveProviderID(providerID, kind)
 	for _, a := range anchors {
 		extID := strings.TrimSpace(a.PreTurnExternalID)
 		extPath := strings.TrimSpace(a.PreTurnExternalPath)
@@ -1439,6 +1444,7 @@ func defaultPurgeTargetsFromAnchors(sessionID string, kind corev1.HarnessKind, a
 		out = append(out, contracts.HarnessStoragePurgeTarget{
 			OriginSessionID:     sessionID,
 			HarnessKind:         kind,
+			ProviderID:          resolvedPID,
 			ExternalSessionID:   extID,
 			ExternalSessionPath: extPath,
 		})
@@ -1463,7 +1469,7 @@ func buildPendingPurges(
 		if extID == "" && extPath == "" {
 			continue
 		}
-		dedupKey := fmt.Sprintf("%d|%s|%s", int32(t.HarnessKind), extID, extPath)
+		dedupKey := fmt.Sprintf("%d|%s|%s|%s", int32(t.HarnessKind), strings.TrimSpace(t.ProviderID), extID, extPath)
 		if _, dup := seen[dedupKey]; dup {
 			continue
 		}
@@ -1477,10 +1483,12 @@ func buildPendingPurges(
 		if targetKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 			targetKind = kind
 		}
+		targetProviderID := contracts.ResolveEffectiveProviderID(t.ProviderID, targetKind)
 		out = append(out, contracts.PendingExternalPurge{
 			PurgeID:             "purge_" + uuid.NewString(),
 			OriginSessionID:     origin,
 			HarnessKind:         targetKind,
+			ProviderID:          targetProviderID,
 			ExternalSessionID:   extID,
 			ExternalSessionPath: extPath,
 			LaunchProfileJSON:   t.LaunchProfileJSON,

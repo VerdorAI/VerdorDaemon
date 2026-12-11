@@ -51,9 +51,13 @@ func (d *AntigravityDriver) Warmup(
 	warmupCtx, cancel := withWarmupDeadline(ctx)
 	defer cancel()
 
-	binPath, err := resolveAgyBinary(cfg, opts)
-	if err != nil {
-		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, fmt.Errorf("%w: antigravity CLI (agy) not found: %v", contracts.ErrPreconditionFailed, err)), nil
+	daemonDir := d.daemonDir
+	if daemonDir == "" && deps.Config != nil {
+		daemonDir = strings.TrimSpace(deps.Config.Paths().DaemonDir)
+	}
+	resolved := resolveAntigravityLaunchTarget(cfg, opts, daemonDir, protoName)
+	if resolved.err != nil {
+		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, fmt.Errorf("%w: antigravity CLI (agy) not found: %v", contracts.ErrPreconditionFailed, resolved.err)), nil
 	}
 
 	tmpDir, err := os.MkdirTemp("", "verdor-warmup-antigravity-*")
@@ -62,16 +66,35 @@ func (d *AntigravityDriver) Warmup(
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
+	if resolved.source == "managed" && resolved.managedManifest != nil {
+		m := resolved.managedManifest
+		cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(m.EntryCmd, m.Args)
+		launchCfg := ACPLaunchConfig{
+			Kind:          corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			ProviderID:    "antigravity",
+			Command:       cmdPath,
+			Args:          wrappedArgs,
+			Env:           mergeProfileEnvSlice(buildProcessEnv(cfg, opts), m.Env),
+			SessionID:     "warmup-antigravity",
+			WorkspaceRoot: tmpDir,
+			EffectiveCWD:  tmpDir,
+			Label:         "antigravity-managed-warmup",
+			Protocol:      antigravityProtocolACP,
+		}
+		return warmupACPLaunchConfigWithAuth(warmupCtx, launchCfg, deps, nil)
+	}
+
 	openOpts := contracts.OpenSessionOptions{
 		SessionID:      "warmup-antigravity",
 		WorkspaceRoot:  tmpDir,
 		EffectiveCWD:   tmpDir,
 		HarnessKind:    corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		ProviderID:     "antigravity",
 		HarnessOptions: cloneStringMap(opts),
 		IsolationMode:  opts["isolation_mode"],
 	}
 
-	plan, err := prepareAntigravityACPLaunchPlan(warmupCtx, binPath, openOpts, cfg, deps)
+	plan, err := prepareAntigravityACPLaunchPlan(warmupCtx, resolved.binaryPath, openOpts, cfg, deps)
 	if err != nil {
 		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, err), nil
 	}

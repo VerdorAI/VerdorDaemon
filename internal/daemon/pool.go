@@ -255,7 +255,7 @@ func (p *DaemonCorePool) notifyPurgeWorker() {
 	}
 }
 
-func (p *DaemonCorePool) resolveMaxRollbackCheckpoints(kind corev1.HarnessKind, sessionID string) int {
+func (p *DaemonCorePool) resolveMaxRollbackCheckpoints(kind corev1.HarnessKind, providerID, sessionID string) int {
 	if p == nil || p.config == nil {
 		return contracts.DefaultMaxRollbackCheckpoints
 	}
@@ -264,8 +264,19 @@ func (p *DaemonCorePool) resolveMaxRollbackCheckpoints(kind corev1.HarnessKind, 
 		return contracts.DefaultMaxRollbackCheckpoints
 	}
 	var mergedOpts map[string]string
-	if key, ok := contracts.HarnessKindSettingsKey(kind); ok && settings.Harnesses != nil {
-		if entry, exists := settings.Harnesses[key]; exists && len(entry.Options) > 0 {
+	if settings.Harnesses != nil {
+		var entry contracts.HarnessConfigEntry
+		var exists bool
+		normPID := contracts.NormalizeProviderID(providerID)
+		if normPID != "" {
+			entry, exists = settings.Harnesses[normPID]
+		}
+		if !exists {
+			if key, ok := contracts.HarnessKindSettingsKey(kind); ok {
+				entry, exists = settings.Harnesses[key]
+			}
+		}
+		if exists && len(entry.Options) > 0 {
 			mergedOpts = cloneStringMap(entry.Options)
 		}
 	}
@@ -404,6 +415,33 @@ func (p *DaemonCorePool) ActiveTurnCount() uint32 {
 		}
 	}
 	return count
+}
+
+// HasActiveTurnForProvider 检查指定 providerID 的活跃会话中是否存在正在执行的回合，
+// 供托管卸载守卫按目标助手精确判断（避免 Bamboo 或其他助手的回合误拦闲置助手卸载）。
+func (p *DaemonCorePool) HasActiveTurnForProvider(providerID string) bool {
+	if p == nil {
+		return false
+	}
+	target := contracts.NormalizeProviderID(providerID)
+	if target == "" {
+		return p.ActiveTurnCount() > 0
+	}
+	p.mu.RLock()
+	actors := make([]*SessionActor, 0, len(p.actors))
+	for _, a := range p.actors {
+		if a != nil {
+			actors = append(actors, a)
+		}
+	}
+	p.mu.RUnlock()
+
+	for _, a := range actors {
+		if a.ActiveTurnID() != "" && contracts.NormalizeProviderID(a.ProviderID()) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // HasActiveWriteOnProject 实现 [contracts.ActiveWriteChecker]，检查绑定到指定虚拟项目
@@ -890,7 +928,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
 		OnResolveMaxCheckpoints: func() int {
-			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.SessionID)
+			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
 		},
 		OnPurgeQueued:     p.notifyPurgeWorker,
 		DaemonEpoch:       p.daemonEpoch,
@@ -1074,7 +1112,8 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 	}
 
 	p.prepareSessionSkills(ctx, rec.SessionID, rec.ProjectID, rec.WorkspaceRoot, projectionDir)
-	isolationMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind)
+	effectiveProviderID := contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
+	isolationMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind, effectiveProviderID)
 	mcpSpec, err := p.issueMCPBridgeForSession(rec.SessionID)
 	if err != nil {
 		return nil, "", err
@@ -1110,6 +1149,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		WorkspaceRoot:          rec.WorkspaceRoot,
 		EffectiveCWD:           rec.EffectiveCWD,
 		HarnessKind:            rec.HarnessKind,
+		ProviderID:             effectiveProviderID,
 		ExternalSessionID:      rec.ExternalSessionID,
 		ModelProvider:          rec.ModelProvider,
 		ModelID:                rec.ModelID,

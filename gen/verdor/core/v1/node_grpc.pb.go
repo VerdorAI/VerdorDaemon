@@ -19,11 +19,16 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	NodeService_Handshake_FullMethodName         = "/verdor.core.v1.NodeService/Handshake"
-	NodeService_ListHarnesses_FullMethodName     = "/verdor.core.v1.NodeService/ListHarnesses"
-	NodeService_WarmupHarness_FullMethodName     = "/verdor.core.v1.NodeService/WarmupHarness"
-	NodeService_CheckDaemonUpdate_FullMethodName = "/verdor.core.v1.NodeService/CheckDaemonUpdate"
-	NodeService_UpdateDaemon_FullMethodName      = "/verdor.core.v1.NodeService/UpdateDaemon"
+	NodeService_Handshake_FullMethodName                  = "/verdor.core.v1.NodeService/Handshake"
+	NodeService_ListHarnesses_FullMethodName              = "/verdor.core.v1.NodeService/ListHarnesses"
+	NodeService_WarmupHarness_FullMethodName              = "/verdor.core.v1.NodeService/WarmupHarness"
+	NodeService_CheckDaemonUpdate_FullMethodName          = "/verdor.core.v1.NodeService/CheckDaemonUpdate"
+	NodeService_UpdateDaemon_FullMethodName               = "/verdor.core.v1.NodeService/UpdateDaemon"
+	NodeService_StartHarnessAuth_FullMethodName           = "/verdor.core.v1.NodeService/StartHarnessAuth"
+	NodeService_LogoutHarness_FullMethodName              = "/verdor.core.v1.NodeService/LogoutHarness"
+	NodeService_InstallHarness_FullMethodName             = "/verdor.core.v1.NodeService/InstallHarness"
+	NodeService_UninstallHarness_FullMethodName           = "/verdor.core.v1.NodeService/UninstallHarness"
+	NodeService_CheckHarnessCatalogUpdates_FullMethodName = "/verdor.core.v1.NodeService/CheckHarnessCatalogUpdates"
 )
 
 // NodeServiceClient is the client API for NodeService service.
@@ -37,6 +42,11 @@ type NodeServiceClient interface {
 	WarmupHarness(ctx context.Context, in *WarmupHarnessRequest, opts ...grpc.CallOption) (*WarmupHarnessResponse, error)
 	CheckDaemonUpdate(ctx context.Context, in *CheckDaemonUpdateRequest, opts ...grpc.CallOption) (*CheckDaemonUpdateResponse, error)
 	UpdateDaemon(ctx context.Context, in *UpdateDaemonRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[UpdateDaemonResponse], error)
+	StartHarnessAuth(ctx context.Context, in *StartHarnessAuthRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StartHarnessAuthResponse], error)
+	LogoutHarness(ctx context.Context, in *LogoutHarnessRequest, opts ...grpc.CallOption) (*LogoutHarnessResponse, error)
+	InstallHarness(ctx context.Context, in *InstallHarnessRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[InstallHarnessResponse], error)
+	UninstallHarness(ctx context.Context, in *UninstallHarnessRequest, opts ...grpc.CallOption) (*UninstallHarnessResponse, error)
+	CheckHarnessCatalogUpdates(ctx context.Context, in *CheckHarnessCatalogUpdatesRequest, opts ...grpc.CallOption) (*CheckHarnessCatalogUpdatesResponse, error)
 }
 
 type nodeServiceClient struct {
@@ -106,6 +116,74 @@ func (c *nodeServiceClient) UpdateDaemon(ctx context.Context, in *UpdateDaemonRe
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type NodeService_UpdateDaemonClient = grpc.ServerStreamingClient[UpdateDaemonResponse]
 
+func (c *nodeServiceClient) StartHarnessAuth(ctx context.Context, in *StartHarnessAuthRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StartHarnessAuthResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &NodeService_ServiceDesc.Streams[1], NodeService_StartHarnessAuth_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[StartHarnessAuthRequest, StartHarnessAuthResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type NodeService_StartHarnessAuthClient = grpc.ServerStreamingClient[StartHarnessAuthResponse]
+
+func (c *nodeServiceClient) LogoutHarness(ctx context.Context, in *LogoutHarnessRequest, opts ...grpc.CallOption) (*LogoutHarnessResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LogoutHarnessResponse)
+	err := c.cc.Invoke(ctx, NodeService_LogoutHarness_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *nodeServiceClient) InstallHarness(ctx context.Context, in *InstallHarnessRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[InstallHarnessResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &NodeService_ServiceDesc.Streams[2], NodeService_InstallHarness_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[InstallHarnessRequest, InstallHarnessResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type NodeService_InstallHarnessClient = grpc.ServerStreamingClient[InstallHarnessResponse]
+
+func (c *nodeServiceClient) UninstallHarness(ctx context.Context, in *UninstallHarnessRequest, opts ...grpc.CallOption) (*UninstallHarnessResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UninstallHarnessResponse)
+	err := c.cc.Invoke(ctx, NodeService_UninstallHarness_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *nodeServiceClient) CheckHarnessCatalogUpdates(ctx context.Context, in *CheckHarnessCatalogUpdatesRequest, opts ...grpc.CallOption) (*CheckHarnessCatalogUpdatesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CheckHarnessCatalogUpdatesResponse)
+	err := c.cc.Invoke(ctx, NodeService_CheckHarnessCatalogUpdates_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NodeServiceServer is the server API for NodeService service.
 // All implementations must embed UnimplementedNodeServiceServer
 // for forward compatibility.
@@ -117,6 +195,11 @@ type NodeServiceServer interface {
 	WarmupHarness(context.Context, *WarmupHarnessRequest) (*WarmupHarnessResponse, error)
 	CheckDaemonUpdate(context.Context, *CheckDaemonUpdateRequest) (*CheckDaemonUpdateResponse, error)
 	UpdateDaemon(*UpdateDaemonRequest, grpc.ServerStreamingServer[UpdateDaemonResponse]) error
+	StartHarnessAuth(*StartHarnessAuthRequest, grpc.ServerStreamingServer[StartHarnessAuthResponse]) error
+	LogoutHarness(context.Context, *LogoutHarnessRequest) (*LogoutHarnessResponse, error)
+	InstallHarness(*InstallHarnessRequest, grpc.ServerStreamingServer[InstallHarnessResponse]) error
+	UninstallHarness(context.Context, *UninstallHarnessRequest) (*UninstallHarnessResponse, error)
+	CheckHarnessCatalogUpdates(context.Context, *CheckHarnessCatalogUpdatesRequest) (*CheckHarnessCatalogUpdatesResponse, error)
 	mustEmbedUnimplementedNodeServiceServer()
 }
 
@@ -141,6 +224,21 @@ func (UnimplementedNodeServiceServer) CheckDaemonUpdate(context.Context, *CheckD
 }
 func (UnimplementedNodeServiceServer) UpdateDaemon(*UpdateDaemonRequest, grpc.ServerStreamingServer[UpdateDaemonResponse]) error {
 	return status.Error(codes.Unimplemented, "method UpdateDaemon not implemented")
+}
+func (UnimplementedNodeServiceServer) StartHarnessAuth(*StartHarnessAuthRequest, grpc.ServerStreamingServer[StartHarnessAuthResponse]) error {
+	return status.Error(codes.Unimplemented, "method StartHarnessAuth not implemented")
+}
+func (UnimplementedNodeServiceServer) LogoutHarness(context.Context, *LogoutHarnessRequest) (*LogoutHarnessResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method LogoutHarness not implemented")
+}
+func (UnimplementedNodeServiceServer) InstallHarness(*InstallHarnessRequest, grpc.ServerStreamingServer[InstallHarnessResponse]) error {
+	return status.Error(codes.Unimplemented, "method InstallHarness not implemented")
+}
+func (UnimplementedNodeServiceServer) UninstallHarness(context.Context, *UninstallHarnessRequest) (*UninstallHarnessResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UninstallHarness not implemented")
+}
+func (UnimplementedNodeServiceServer) CheckHarnessCatalogUpdates(context.Context, *CheckHarnessCatalogUpdatesRequest) (*CheckHarnessCatalogUpdatesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CheckHarnessCatalogUpdates not implemented")
 }
 func (UnimplementedNodeServiceServer) mustEmbedUnimplementedNodeServiceServer() {}
 func (UnimplementedNodeServiceServer) testEmbeddedByValue()                     {}
@@ -246,6 +344,82 @@ func _NodeService_UpdateDaemon_Handler(srv interface{}, stream grpc.ServerStream
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type NodeService_UpdateDaemonServer = grpc.ServerStreamingServer[UpdateDaemonResponse]
 
+func _NodeService_StartHarnessAuth_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(StartHarnessAuthRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(NodeServiceServer).StartHarnessAuth(m, &grpc.GenericServerStream[StartHarnessAuthRequest, StartHarnessAuthResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type NodeService_StartHarnessAuthServer = grpc.ServerStreamingServer[StartHarnessAuthResponse]
+
+func _NodeService_LogoutHarness_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LogoutHarnessRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).LogoutHarness(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_LogoutHarness_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).LogoutHarness(ctx, req.(*LogoutHarnessRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _NodeService_InstallHarness_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(InstallHarnessRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(NodeServiceServer).InstallHarness(m, &grpc.GenericServerStream[InstallHarnessRequest, InstallHarnessResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type NodeService_InstallHarnessServer = grpc.ServerStreamingServer[InstallHarnessResponse]
+
+func _NodeService_UninstallHarness_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UninstallHarnessRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).UninstallHarness(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_UninstallHarness_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).UninstallHarness(ctx, req.(*UninstallHarnessRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _NodeService_CheckHarnessCatalogUpdates_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CheckHarnessCatalogUpdatesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServiceServer).CheckHarnessCatalogUpdates(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeService_CheckHarnessCatalogUpdates_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServiceServer).CheckHarnessCatalogUpdates(ctx, req.(*CheckHarnessCatalogUpdatesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NodeService_ServiceDesc is the grpc.ServiceDesc for NodeService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -269,11 +443,33 @@ var NodeService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "CheckDaemonUpdate",
 			Handler:    _NodeService_CheckDaemonUpdate_Handler,
 		},
+		{
+			MethodName: "LogoutHarness",
+			Handler:    _NodeService_LogoutHarness_Handler,
+		},
+		{
+			MethodName: "UninstallHarness",
+			Handler:    _NodeService_UninstallHarness_Handler,
+		},
+		{
+			MethodName: "CheckHarnessCatalogUpdates",
+			Handler:    _NodeService_CheckHarnessCatalogUpdates_Handler,
+		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "UpdateDaemon",
 			Handler:       _NodeService_UpdateDaemon_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "StartHarnessAuth",
+			Handler:       _NodeService_StartHarnessAuth_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "InstallHarness",
+			Handler:       _NodeService_InstallHarness_Handler,
 			ServerStreams: true,
 		},
 	},

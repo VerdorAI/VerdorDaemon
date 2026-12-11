@@ -65,7 +65,8 @@ type SettingsConfig struct {
 	Direct               *DirectConfig                 `json:"direct,omitempty"`                 // 直连 TLS TCP 监听配置
 	Hub                  *HubConfig                    `json:"hub,omitempty"`                    // 零知识 VerdorHub 中继连接配置（向后兼容首节点镜像）
 	Hubs                 []HubConfig                   `json:"hubs,omitempty"`                   // 多 VerdorHub 并行接入端点列表（按配置序排列）
-	Harnesses            map[string]HarnessConfigEntry `json:"harnesses,omitempty"`              // 按 snake_case 引擎键名索引的各执行引擎配置
+	Harnesses            map[string]HarnessConfigEntry    `json:"harnesses,omitempty"`            // 按 provider_id（兼容旧 snake_case 键名）索引的各执行引擎配置
+	CustomACPProviders   map[string]CustomACPProviderSpec `json:"custom_acp_providers,omitempty"` // 用户自定义的具名外部 ACP 代理声明（键为小写 slug，生成 custom:<slug>）
 	McpServers           []McpServerConfig             `json:"mcp_servers,omitempty"`            // 守护进程托管的 MCP 服务器配置列表
 	Plugins              *PluginsConfig                `json:"plugins,omitempty"`                // 插件子系统功能开关与单插件禁用配置
 	BambooCapabilities   *BambooCapabilitiesConfig     `json:"bamboo_capabilities,omitempty"`    // 平台内置高阶能力（Bamboo）总开关、轻量默认模型与子能力配置
@@ -391,6 +392,40 @@ type HarnessConfigEntry struct {
 	InjectVerdorAPI       bool              `json:"inject_verdor_api,omitempty"`       // 是否向引擎注入 Verdor 托管模型与 API 配置
 	Options               map[string]string `json:"options,omitempty"`                 // 透传给具体执行引擎驱动的扩展键值对选项
 	IsolationMode         string            `json:"isolation_mode,omitempty"`          // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
+}
+
+// CustomACPProviderSpec 描述 settings.json 中 custom_acp_providers.<slug> 声明的用户自定义具名外部 ACP 代理。
+type CustomACPProviderSpec struct {
+	DisplayName       string            `json:"display_name"`                 // 面向界面的友好展示名
+	Command           string            `json:"command"`                      // 启动外部 ACP 代理的可执行程序路径或命令名
+	Args              []string          `json:"args,omitempty"`               // 启动参数列表
+	Env               map[string]string `json:"env,omitempty"`                // 注入子进程的环境变量键值对（严禁经 RPC 回传明文值）
+	AllowMultiplexing bool              `json:"allow_multiplexing,omitempty"` // 是否允许符合能力门禁时加入按桶进程复用池
+	Enabled           bool              `json:"enabled"`                      // 是否启用该自定义外部代理
+}
+
+// CustomACPProviderUpsert 描述对单个用户自定义 ACP 代理的增量增改请求（未传入的既有 env 键保持原值）。
+type CustomACPProviderUpsert struct {
+	Slug              string            // 小写短标识（^[a-z0-9][a-z0-9_-]{0,47}$）
+	DisplayName       string            // 展示名
+	Command           string            // 可执行命令
+	Args              []string          // 参数切片
+	Env               map[string]string // 新增或覆写的环境变量键值
+	UnsetEnvKeys      []string          // 显式移除的环境变量键名
+	AllowMultiplexing bool              // 是否允许按桶复用
+	Enabled           bool              // 是否启用
+}
+
+// ProviderConfigManager 是可选扩展接口，供支持按任意 provider_id 更新引擎配置与管理自定义 ACP 代理的 ConfigManager 实现（design/0046）。
+type ProviderConfigManager interface {
+	// UpdateHarnessConfigByProvider 按 provider_id 优先（为空回退 kind）更新 settings.json 中 harnesses 条目。
+	UpdateHarnessConfigByProvider(ctx context.Context, providerID string, kind corev1.HarnessKind, patch HarnessConfigPatch) (resolvedProviderID string, entry *HarnessConfigEntry, err error)
+
+	// UpsertCustomACPProvider 新增或增量更新 settings.json 中的 custom_acp_providers.<slug> 并返回脱敏摘要。
+	UpsertCustomACPProvider(ctx context.Context, req CustomACPProviderUpsert) (*corev1.CustomAcpProviderSummary, error)
+
+	// DeleteCustomACPProvider 移除 settings.json 中指定 custom:<slug> 自定义代理（及对应 harnesses 条目）。
+	DeleteCustomACPProvider(ctx context.Context, providerID string) (deleted bool, resolvedProviderID string, err error)
 }
 
 // McpServerConfig 描述全局配置或已信任插件中声明的一个外部 MCP 服务器连接条目。

@@ -167,6 +167,7 @@ message SessionSummary {
   bool pinned = 30;
   string forked_from_session_id = 31;
   uint32 redo_count = 32;
+  string provider_id = 36;
 }
 
 message CreateSessionRequest {
@@ -182,6 +183,7 @@ message CreateSessionRequest {
   repeated string repo_ids = 10;
   string parent_session_id = 11;
   string spawn_purpose = 12;
+  string provider_id = 16;
 }
 
 message CreateSessionResponse {
@@ -211,6 +213,7 @@ message BootstrapAuthRequiredEvent {
   string reason = 3;
   string auth_url = 4;
   string failed_phase = 5;
+  repeated HarnessAuthMethod auth_methods = 6;
 }
 
 message BootstrapReadyEvent {
@@ -333,6 +336,7 @@ message WatchAttachedEvent {
   repeated SessionConfigOption config_options = 9;
   repeated ExternalSubagentSnapshot external_subagents = 10;
   repeated SlashCommandInfo available_commands = 11;
+  string provider_id = 13;
 }
 
 message SessionHeartbeatEvent {

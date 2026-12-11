@@ -708,6 +708,7 @@ func (c *acpMuxConnection) openSession(
 
 	sess = &acpSession{
 		kind:                   kind,
+		providerID:             contracts.ResolveEffectiveProviderID(cfg.ProviderID, kind),
 		projectID:              strings.TrimSpace(cfg.ProjectID),
 		workspaceRoot:          workspaceRoot,
 		effectiveCWD:           effectiveCWD,
@@ -832,6 +833,9 @@ func (c *acpMuxConnection) openSession(
 			SystemPrompt:          sysPrompt,
 		})
 		if newErr != nil {
+			if isACPAuthRequiredError(newErr) {
+				return nil, buildACPAuthRequiredError(cfg.ProviderID, cfg.Label, newErr, c.initResp.AuthMethods)
+			}
 			tail := strings.TrimSpace(c.stderrBuf.String())
 			if tail != "" {
 				return nil, fmt.Errorf("acp session/new failed: %w (stderr: %s)", newErr, tail)

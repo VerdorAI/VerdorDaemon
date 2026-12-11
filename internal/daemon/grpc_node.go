@@ -172,10 +172,22 @@ func (s *NodeServer) ListHarnesses(ctx context.Context, req *corev1.ListHarnesse
 		return &corev1.ListHarnessesResponse{}, nil
 	}
 	forceProbe := false
+	excludeUnavailable := false
 	if req != nil {
 		forceProbe = req.GetForceProbe()
+		excludeUnavailable = req.GetExcludeUnavailableCatalog()
 	}
-	list, err := s.harnesses.ListHarnesses(ctx, forceProbe)
+	var (
+		list []*corev1.HarnessInfo
+		err  error
+	)
+	if optProv, ok := s.harnesses.(interface {
+		ListHarnessesWithOptions(ctx context.Context, forceProbe, excludeUnavailableCatalog bool) ([]*corev1.HarnessInfo, error)
+	}); ok {
+		list, err = optProv.ListHarnessesWithOptions(ctx, forceProbe, excludeUnavailable)
+	} else {
+		list, err = s.harnesses.ListHarnesses(ctx, forceProbe)
+	}
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "list harnesses: %v", err)
 	}
@@ -184,39 +196,78 @@ func (s *NodeServer) ListHarnesses(ctx context.Context, req *corev1.ListHarnesse
 
 // WarmupHarness 触发建会前无副作用的引擎预热探测，返回实时可用模型列表、思考深度与运行模式配置项。
 func (s *NodeServer) WarmupHarness(ctx context.Context, req *corev1.WarmupHarnessRequest) (*corev1.WarmupHarnessResponse, error) {
-	if req == nil || req.GetHarnessKind() == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
-		return nil, status.Error(codes.InvalidArgument, "harness_kind is required")
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
+	reqKind := req.GetHarnessKind()
+	reqProviderID := contracts.NormalizeProviderID(req.GetProviderId())
+	if reqProviderID == "" && reqKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		return nil, status.Error(codes.InvalidArgument, "harness_kind or provider_id is required")
+	}
+	if reqProviderID != "" && reqKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		expectedKind := contracts.HarnessKindForProviderID(reqProviderID)
+		if expectedKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED && expectedKind != reqKind {
+			return nil, status.Errorf(codes.InvalidArgument, "provider_id %q conflicts with harness_kind %s", reqProviderID, reqKind.String())
+		}
+	}
+	if contracts.IsRemoteOrigin(ctx) {
+		if badKey := contracts.FindDisallowedRemoteHarnessOptionKey(req.GetHarnessOptions()); badKey != "" {
+			_, allowRemote := s.resolveUpdateSettings(ctx)
+			if !allowRemote {
+				return nil, status.Errorf(codes.PermissionDenied, "remote override of harness option %q is disabled by host settings (update.allow_remote_update=false)", badKey)
+			}
+		}
+	}
+	if reqKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED && reqProviderID != "" {
+		reqKind = contracts.HarnessKindForProviderID(reqProviderID)
+	}
+	effectiveProviderID := contracts.ResolveEffectiveProviderID(reqProviderID, reqKind)
+
 	if s.harnesses == nil {
 		return &corev1.WarmupHarnessResponse{
-			HarnessKind: req.GetHarnessKind(),
+			HarnessKind: reqKind,
+			ProviderId:  effectiveProviderID,
 			Ready:       false,
 		}, nil
 	}
-	warmupProvider, ok := s.harnesses.(contracts.HarnessWarmupProvider)
-	if !ok {
+	var (
+		res *contracts.WarmupResult
+		err error
+	)
+	if byID, ok := s.harnesses.(contracts.HarnessProviderByID); ok && effectiveProviderID != "" {
+		res, err = byID.WarmupHarnessByProvider(ctx, effectiveProviderID, reqKind, req.GetHarnessOptions(), req.GetForceRefresh())
+	} else if warmupProvider, ok := s.harnesses.(contracts.HarnessWarmupProvider); ok {
+		res, err = warmupProvider.WarmupHarness(ctx, reqKind, req.GetHarnessOptions(), req.GetForceRefresh())
+	} else {
 		return &corev1.WarmupHarnessResponse{
-			HarnessKind: req.GetHarnessKind(),
+			HarnessKind: reqKind,
+			ProviderId:  effectiveProviderID,
 			Ready:       true,
 		}, nil
 	}
-	res, err := warmupProvider.WarmupHarness(ctx, req.GetHarnessKind(), req.GetHarnessOptions(), req.GetForceRefresh())
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
 	if res == nil {
 		return &corev1.WarmupHarnessResponse{
-			HarnessKind: req.GetHarnessKind(),
+			HarnessKind: reqKind,
+			ProviderId:  effectiveProviderID,
 			Ready:       true,
 		}, nil
 	}
+	respProviderID := contracts.NormalizeProviderID(res.ProviderID)
+	if respProviderID == "" {
+		respProviderID = effectiveProviderID
+	}
 	return &corev1.WarmupHarnessResponse{
 		HarnessKind:   res.HarnessKind,
+		ProviderId:    respProviderID,
 		Ready:         res.Ready,
 		AuthRequired:  res.AuthRequired,
 		ErrorMessage:  res.ErrorMessage,
 		ConfigOptions: contracts.CloneSessionConfigOptions(res.ConfigOptions),
 		FromCache:     res.FromCache,
+		AuthMethods:   res.AuthMethods,
 	}, nil
 }
 

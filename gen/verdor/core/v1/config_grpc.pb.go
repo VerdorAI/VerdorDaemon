@@ -19,22 +19,24 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ConfigService_GetConfigSummary_FullMethodName       = "/verdor.core.v1.ConfigService/GetConfigSummary"
-	ConfigService_UpdateSettings_FullMethodName         = "/verdor.core.v1.ConfigService/UpdateSettings"
-	ConfigService_UpsertModelProvider_FullMethodName    = "/verdor.core.v1.ConfigService/UpsertModelProvider"
-	ConfigService_SetProviderAuth_FullMethodName        = "/verdor.core.v1.ConfigService/SetProviderAuth"
-	ConfigService_DeleteProviderAuth_FullMethodName     = "/verdor.core.v1.ConfigService/DeleteProviderAuth"
-	ConfigService_TestProviderConnection_FullMethodName = "/verdor.core.v1.ConfigService/TestProviderConnection"
-	ConfigService_ListMcpServers_FullMethodName         = "/verdor.core.v1.ConfigService/ListMcpServers"
-	ConfigService_UpdateHarnessConfig_FullMethodName    = "/verdor.core.v1.ConfigService/UpdateHarnessConfig"
-	ConfigService_GetIdentity_FullMethodName            = "/verdor.core.v1.ConfigService/GetIdentity"
-	ConfigService_GetDiagnostics_FullMethodName         = "/verdor.core.v1.ConfigService/GetDiagnostics"
-	ConfigService_ResolveModelMetadata_FullMethodName   = "/verdor.core.v1.ConfigService/ResolveModelMetadata"
-	ConfigService_DeleteModelProvider_FullMethodName    = "/verdor.core.v1.ConfigService/DeleteModelProvider"
-	ConfigService_FetchProviderModels_FullMethodName    = "/verdor.core.v1.ConfigService/FetchProviderModels"
-	ConfigService_ListProviderPresets_FullMethodName    = "/verdor.core.v1.ConfigService/ListProviderPresets"
-	ConfigService_SetHubRelayConfig_FullMethodName      = "/verdor.core.v1.ConfigService/SetHubRelayConfig"
-	ConfigService_GetHubRelayStatus_FullMethodName      = "/verdor.core.v1.ConfigService/GetHubRelayStatus"
+	ConfigService_GetConfigSummary_FullMethodName        = "/verdor.core.v1.ConfigService/GetConfigSummary"
+	ConfigService_UpdateSettings_FullMethodName          = "/verdor.core.v1.ConfigService/UpdateSettings"
+	ConfigService_UpsertModelProvider_FullMethodName     = "/verdor.core.v1.ConfigService/UpsertModelProvider"
+	ConfigService_SetProviderAuth_FullMethodName         = "/verdor.core.v1.ConfigService/SetProviderAuth"
+	ConfigService_DeleteProviderAuth_FullMethodName      = "/verdor.core.v1.ConfigService/DeleteProviderAuth"
+	ConfigService_TestProviderConnection_FullMethodName  = "/verdor.core.v1.ConfigService/TestProviderConnection"
+	ConfigService_ListMcpServers_FullMethodName          = "/verdor.core.v1.ConfigService/ListMcpServers"
+	ConfigService_UpdateHarnessConfig_FullMethodName     = "/verdor.core.v1.ConfigService/UpdateHarnessConfig"
+	ConfigService_GetIdentity_FullMethodName             = "/verdor.core.v1.ConfigService/GetIdentity"
+	ConfigService_GetDiagnostics_FullMethodName          = "/verdor.core.v1.ConfigService/GetDiagnostics"
+	ConfigService_ResolveModelMetadata_FullMethodName    = "/verdor.core.v1.ConfigService/ResolveModelMetadata"
+	ConfigService_DeleteModelProvider_FullMethodName     = "/verdor.core.v1.ConfigService/DeleteModelProvider"
+	ConfigService_FetchProviderModels_FullMethodName     = "/verdor.core.v1.ConfigService/FetchProviderModels"
+	ConfigService_ListProviderPresets_FullMethodName     = "/verdor.core.v1.ConfigService/ListProviderPresets"
+	ConfigService_SetHubRelayConfig_FullMethodName       = "/verdor.core.v1.ConfigService/SetHubRelayConfig"
+	ConfigService_GetHubRelayStatus_FullMethodName       = "/verdor.core.v1.ConfigService/GetHubRelayStatus"
+	ConfigService_UpsertCustomAcpProvider_FullMethodName = "/verdor.core.v1.ConfigService/UpsertCustomAcpProvider"
+	ConfigService_DeleteCustomAcpProvider_FullMethodName = "/verdor.core.v1.ConfigService/DeleteCustomAcpProvider"
 )
 
 // ConfigServiceClient is the client API for ConfigService service.
@@ -59,6 +61,8 @@ type ConfigServiceClient interface {
 	ListProviderPresets(ctx context.Context, in *ListProviderPresetsRequest, opts ...grpc.CallOption) (*ListProviderPresetsResponse, error)
 	SetHubRelayConfig(ctx context.Context, in *SetHubRelayConfigRequest, opts ...grpc.CallOption) (*SetHubRelayConfigResponse, error)
 	GetHubRelayStatus(ctx context.Context, in *GetHubRelayStatusRequest, opts ...grpc.CallOption) (*GetHubRelayStatusResponse, error)
+	UpsertCustomAcpProvider(ctx context.Context, in *UpsertCustomAcpProviderRequest, opts ...grpc.CallOption) (*UpsertCustomAcpProviderResponse, error)
+	DeleteCustomAcpProvider(ctx context.Context, in *DeleteCustomAcpProviderRequest, opts ...grpc.CallOption) (*DeleteCustomAcpProviderResponse, error)
 }
 
 type configServiceClient struct {
@@ -229,6 +233,26 @@ func (c *configServiceClient) GetHubRelayStatus(ctx context.Context, in *GetHubR
 	return out, nil
 }
 
+func (c *configServiceClient) UpsertCustomAcpProvider(ctx context.Context, in *UpsertCustomAcpProviderRequest, opts ...grpc.CallOption) (*UpsertCustomAcpProviderResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpsertCustomAcpProviderResponse)
+	err := c.cc.Invoke(ctx, ConfigService_UpsertCustomAcpProvider_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) DeleteCustomAcpProvider(ctx context.Context, in *DeleteCustomAcpProviderRequest, opts ...grpc.CallOption) (*DeleteCustomAcpProviderResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteCustomAcpProviderResponse)
+	err := c.cc.Invoke(ctx, ConfigService_DeleteCustomAcpProvider_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ConfigServiceServer is the server API for ConfigService service.
 // All implementations must embed UnimplementedConfigServiceServer
 // for forward compatibility.
@@ -251,6 +275,8 @@ type ConfigServiceServer interface {
 	ListProviderPresets(context.Context, *ListProviderPresetsRequest) (*ListProviderPresetsResponse, error)
 	SetHubRelayConfig(context.Context, *SetHubRelayConfigRequest) (*SetHubRelayConfigResponse, error)
 	GetHubRelayStatus(context.Context, *GetHubRelayStatusRequest) (*GetHubRelayStatusResponse, error)
+	UpsertCustomAcpProvider(context.Context, *UpsertCustomAcpProviderRequest) (*UpsertCustomAcpProviderResponse, error)
+	DeleteCustomAcpProvider(context.Context, *DeleteCustomAcpProviderRequest) (*DeleteCustomAcpProviderResponse, error)
 	mustEmbedUnimplementedConfigServiceServer()
 }
 
@@ -308,6 +334,12 @@ func (UnimplementedConfigServiceServer) SetHubRelayConfig(context.Context, *SetH
 }
 func (UnimplementedConfigServiceServer) GetHubRelayStatus(context.Context, *GetHubRelayStatusRequest) (*GetHubRelayStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetHubRelayStatus not implemented")
+}
+func (UnimplementedConfigServiceServer) UpsertCustomAcpProvider(context.Context, *UpsertCustomAcpProviderRequest) (*UpsertCustomAcpProviderResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpsertCustomAcpProvider not implemented")
+}
+func (UnimplementedConfigServiceServer) DeleteCustomAcpProvider(context.Context, *DeleteCustomAcpProviderRequest) (*DeleteCustomAcpProviderResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteCustomAcpProvider not implemented")
 }
 func (UnimplementedConfigServiceServer) mustEmbedUnimplementedConfigServiceServer() {}
 func (UnimplementedConfigServiceServer) testEmbeddedByValue()                       {}
@@ -618,6 +650,42 @@ func _ConfigService_GetHubRelayStatus_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ConfigService_UpsertCustomAcpProvider_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpsertCustomAcpProviderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).UpsertCustomAcpProvider(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_UpsertCustomAcpProvider_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).UpsertCustomAcpProvider(ctx, req.(*UpsertCustomAcpProviderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_DeleteCustomAcpProvider_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteCustomAcpProviderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).DeleteCustomAcpProvider(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_DeleteCustomAcpProvider_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).DeleteCustomAcpProvider(ctx, req.(*DeleteCustomAcpProviderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ConfigService_ServiceDesc is the grpc.ServiceDesc for ConfigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -688,6 +756,14 @@ var ConfigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetHubRelayStatus",
 			Handler:    _ConfigService_GetHubRelayStatus_Handler,
+		},
+		{
+			MethodName: "UpsertCustomAcpProvider",
+			Handler:    _ConfigService_UpsertCustomAcpProvider_Handler,
+		},
+		{
+			MethodName: "DeleteCustomAcpProvider",
+			Handler:    _ConfigService_DeleteCustomAcpProvider_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

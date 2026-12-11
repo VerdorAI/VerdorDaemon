@@ -97,8 +97,8 @@ func ExampleNewRegistry() {
 	})
 	fmt.Printf("opened=%s rejected=%v\n", sess.ExternalSessionID(), errors.Is(missingErr, contracts.ErrPreconditionFailed))
 	// Output:
-	// acp available=false reason=binary not installed
 	// pi available=true reason=
+	// acp available=false reason=binary not installed
 	// opened=demo-s1 rejected=true
 }
 

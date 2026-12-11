@@ -164,6 +164,7 @@ func (w *ExternalPurgeWorker) DrainOnce(ctx context.Context) int {
 		target := contracts.HarnessStoragePurgeTarget{
 			OriginSessionID:     item.OriginSessionID,
 			HarnessKind:         item.HarnessKind,
+			ProviderID:          item.ProviderID,
 			ExternalSessionID:   item.ExternalSessionID,
 			ExternalSessionPath: item.ExternalSessionPath,
 			LaunchProfileJSON:   item.LaunchProfileJSON,

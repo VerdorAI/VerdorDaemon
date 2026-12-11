@@ -19,6 +19,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/external"
 	"github.com/VerdorAI/VerdorDaemon/internal/mcpbridge"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
@@ -496,6 +497,23 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		SubscriberBufSize:     r.deps.SubscriberBufSize,
 	}, poolOpts...)
 	r.mcpToolAdapter = daemon.NewDaemonMCPToolAdapter(r.corePool)
+	if reg, ok := r.deps.Harnesses.(*harness.Registry); ok && reg != nil {
+		reg.SetAuthTerminalRunner(bg)
+		reg.SetAuthProvider(external.NewACPAuthCoordinator(external.ACPAuthCoordinatorOptions{
+			Registry:     reg,
+			Config:       r.deps.Config,
+			Supervisor:   r.supervisor,
+			AuthTerminal: bg,
+		}))
+		reg.SetInstallerProvider(external.NewACPManagedInstaller(external.ACPManagedInstallerOptions{
+			Registry:  reg,
+			Config:    r.deps.Config,
+			DaemonDir: paths.DaemonDir,
+			HasActiveTurnForProvider: func(providerID string) bool {
+				return r.corePool != nil && r.corePool.HasActiveTurnForProvider(providerID)
+			},
+		}))
+	}
 
 	wsServer := r.deps.WorkspaceServer
 	if wsServer == nil {
@@ -534,6 +552,26 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			})
 			handler.WithOnHarnessConfigMutated(func(kind corev1.HarnessKind) {
 				invalidator.InvalidateKind(kind)
+			})
+		}
+		if byProvider, ok := r.deps.Harnesses.(interface{ InvalidateProvider(string) }); ok {
+			handler.WithOnProviderConfigMutated(func(providerID string) {
+				byProvider.InvalidateProvider(providerID)
+			})
+		}
+		if reg, ok := r.deps.Harnesses.(*harness.Registry); ok {
+			handler.WithOnCustomACPChanged(func(providerID string, spec *contracts.CustomACPProviderSpec) {
+				pid := contracts.NormalizeProviderID(providerID)
+				if pid == "" {
+					return
+				}
+				if spec == nil {
+					reg.Unregister(pid)
+					return
+				}
+				slug := strings.TrimPrefix(pid, "custom:")
+				reg.Register(external.NewCustomACPProfileDriver(slug, *spec, paths.DaemonDir))
+				reg.InvalidateProvider(pid)
 			})
 		}
 		cfgServer = handler

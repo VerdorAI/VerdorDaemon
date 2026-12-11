@@ -37,6 +37,11 @@ func (d *PiDriver) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_PI
 }
 
+// ProviderID 返回 Pi 的全局唯一逻辑助手标识。
+func (d *PiDriver) ProviderID() string {
+	return "pi"
+}
+
 // Probe 定位 Pi 可执行文件，执行版本号与隔离参数支持度探测。
 // 当 `pi` 二进制缺失或版本探测失败时诚实上报不可用状态及原因，绝不静默降级至其他引擎。
 func (d *PiDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
@@ -45,6 +50,12 @@ func (d *PiDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry)
 		Id:           "pi",
 		DisplayName:  "Pi Coding Agent",
 		Protocol:     piProtocolName,
+		Group:        corev1.HarnessGroup_HARNESS_GROUP_NATIVE,
+		Tier:         corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_FEATURED,
+		IconKey:      "pi",
+		InstallState: corev1.HarnessInstallState_HARNESS_INSTALL_STATE_NOT_INSTALLED,
+		HomepageUrl:  "https://github.com/badlogic/pi-mono",
+		InstallHint:  "npm install -g @mariozechner/pi-coding-agent",
 		Capabilities: piCapabilities(),
 	}
 
@@ -91,6 +102,10 @@ func (d *PiDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry)
 	info.Capabilities = piCapabilitiesForProbe(isoProbe)
 	info.Available = true
 	info.Version = ver
+	info.InstallState = corev1.HarnessInstallState_HARNESS_INSTALL_STATE_SYSTEM_INSTALLED
+	info.InstalledSource = "system"
+	info.ResolvedBinary = binaryPath
+	info.HasSystemBinary = true
 	return info
 }
 

@@ -29,6 +29,7 @@ import (
 // 权限仲裁桥接与工作区路径沙箱能力。
 type ACPLaunchConfig struct {
 	Kind                   corev1.HarnessKind       // 目标执行引擎类型枚举；未指定时默认回退为 HARNESS_KIND_ACP
+	ProviderID             string                   // 逻辑助手唯一标识（design/0046）
 	Command                string                   // 可执行程序路径或名称，必填
 	Args                   []string                 // 传递给子进程的命令行参数列表
 	Env                    []string                 // 子进程完整环境变量切片；为 nil 时继承当前进程环境
@@ -137,6 +138,7 @@ func OpenACPSession(
 
 	sess := &acpSession{
 		kind:                   kind,
+		providerID:             contracts.ResolveEffectiveProviderID(cfg.ProviderID, kind),
 		projectID:              strings.TrimSpace(cfg.ProjectID),
 		workspaceRoot:          workspaceRoot,
 		effectiveCWD:           effectiveCWD,
@@ -258,6 +260,9 @@ func OpenACPSession(
 			SystemPrompt:          sysPrompt,
 		})
 		if newErr != nil {
+			if isACPAuthRequiredError(newErr) {
+				return cleanupOnErr(buildACPAuthRequiredError(cfg.ProviderID, cfg.Label, newErr, initResp.AuthMethods))
+			}
 			return cleanupOnErr(fmt.Errorf("acp session/new failed: %w", newErr))
 		}
 		acpSessID = newResp.SessionId
@@ -344,6 +349,9 @@ func initACPConnection(ctx context.Context, conn *acp.ClientSideConnection, cfg 
 			"subagent-transcript": json.RawMessage("true"),
 		},
 		ClientCapabilities: acp.ClientCapabilities{
+			Auth: acp.AuthCapabilities{
+				Terminal: true,
+			},
 			Fs: acp.FileSystemCapabilities{
 				ReadTextFile:  true,
 				WriteTextFile: true,

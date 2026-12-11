@@ -20,26 +20,28 @@ import (
 // 导出注册表、构造器与调度方法
 // ==============================
 
-// Registry 管理已注册的 Harness [Driver] 适配器，结合配置指纹缓存探测结果，
-// 合并守护进程 `settings.json` 中的引擎配置，并严格按指定引擎类型打开 [contracts.HarnessSession]。
+const maxConcurrentProbeWorkers = 6 // 强制探测时的有界并发上限，防止 25+ 外部子进程并发风暴
+
+// Registry 管理已注册的 Harness [Driver] 适配器，以全局唯一 `provider_id` 为主键（兼容存量 HarnessKind 路由），
+// 结合配置指纹缓存探测结果，合并守护进程 `settings.json` 中的引擎配置，并严格按目标引擎打开 [contracts.HarnessSession]。
 type Registry struct {
 	deps DriverDeps // 构造时冻结并传递给各驱动的共享运行期依赖
 
-	mu             sync.RWMutex                       // 保护 drivers、probeCache、warmupCache 与 warmupInFlight 的读写锁
-	drivers        map[corev1.HarnessKind]Driver      // 按引擎类型索引的已注册驱动表
-	probeCache     map[corev1.HarnessKind]cachedProbe // 按引擎类型缓存的最新探测快照与配置指纹
-	warmupCache    map[string]cachedWarmup            // 按引擎与配置指纹索引的短期预热配置项缓存
-	warmupInFlight map[string]*warmupCall             // 正在进行中的预热探测单飞合并表
+	mu             sync.RWMutex               // 保护 drivers、probeCache、warmupCache、warmupInFlight、authProvider 与 installer
+	drivers        map[string]Driver          // 按规范 provider_id 索引的已注册驱动表
+	probeCache     map[string]cachedProbe     // 按 provider_id 缓存的最新探测快照与配置指纹
+	warmupCache    map[string]cachedWarmup    // 按 provider_id 与配置指纹索引的短期预热配置项缓存
+	warmupInFlight map[string]*warmupCall     // 正在进行中的预热探测单飞合并表
+	authProvider   contracts.HarnessAuthProvider      // 可选：ACP 流式认证与登出协调器
+	installer      contracts.HarnessInstallerProvider // 可选：Local-First 托管下载与隔离安装协调器
 }
 
 // NewRegistry 使用共享的 [DriverDeps] 与可选初始驱动列表创建 [Registry] 实例。
-// 初始列表中的 nil 驱动或未指定类型（HARNESS_KIND_UNSPECIFIED）驱动会被安全忽略；
-// 若传入重复的引擎类型，后者会覆盖前者并刷新对应缓存槽位。
 func NewRegistry(deps DriverDeps, drivers ...Driver) *Registry {
 	r := &Registry{
 		deps:           deps,
-		drivers:        make(map[corev1.HarnessKind]Driver, len(drivers)),
-		probeCache:     make(map[corev1.HarnessKind]cachedProbe, len(drivers)),
+		drivers:        make(map[string]Driver, len(drivers)),
+		probeCache:     make(map[string]cachedProbe, len(drivers)),
 		warmupCache:    make(map[string]cachedWarmup),
 		warmupInFlight: make(map[string]*warmupCall),
 	}
@@ -49,28 +51,76 @@ func NewRegistry(deps DriverDeps, drivers ...Driver) *Registry {
 	return r
 }
 
-// Register 注册或替换与 `d.Kind()` 对应的执行引擎驱动，并立即清除该类型的探测缓存与预热缓存。
-// 若替换了既有驱动且旧驱动实现了 [PoolInvalidatableDriver]，会在解锁后联动使其旧连接池失效。
-// 当 d 为 nil 或 `d.Kind()` 为 HARNESS_KIND_UNSPECIFIED 时，本方法直接返回不产生副作用。
-// 本方法可与 [Registry.ListHarnesses]、[Registry.WarmupHarness] 及 [Registry.OpenSession] 并发调用。
-func (r *Registry) Register(d Driver) {
-	if d == nil {
-		return
+// Deps 返回注册表当前持有的共享依赖快照（供装配与认证/安装协调器读取）。
+func (r *Registry) Deps() DriverDeps {
+	if r == nil {
+		return DriverDeps{}
 	}
-	kind := d.Kind()
-	if kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+	r.mu.RLock()
+	deps := r.deps
+	r.mu.RUnlock()
+	return deps
+}
+
+// SetAuthTerminalRunner 在装配阶段注入 [contracts.AuthTerminalRunner]（严守 ARCHITECTURE.md 依赖方向）。
+func (r *Registry) SetAuthTerminalRunner(runner contracts.AuthTerminalRunner) {
+	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	prev := r.drivers[kind]
-	r.drivers[kind] = d
-	delete(r.probeCache, kind)
-	kindPrefix := fmt.Sprintf("%d|", int32(kind))
-	for k := range r.warmupCache {
-		if strings.HasPrefix(k, kindPrefix) {
-			delete(r.warmupCache, k)
-		}
+	r.deps.AuthTerminal = runner
+	r.mu.Unlock()
+}
+
+// SetAuthProvider 挂载 ACP 流式认证与登出协调器。
+func (r *Registry) SetAuthProvider(p contracts.HarnessAuthProvider) {
+	if r == nil {
+		return
 	}
+	r.mu.Lock()
+	r.authProvider = p
+	r.mu.Unlock()
+}
+
+// SetInstallerProvider 挂载 Local-First 托管下载与隔离安装协调器。
+func (r *Registry) SetInstallerProvider(p contracts.HarnessInstallerProvider) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.installer = p
+	r.mu.Unlock()
+}
+
+// DriverByProviderID 按规范 provider_id 查找已注册驱动。
+func (r *Registry) DriverByProviderID(providerID string) (Driver, bool) {
+	if r == nil {
+		return nil, false
+	}
+	pid := contracts.NormalizeProviderID(providerID)
+	if pid == "" {
+		return nil, false
+	}
+	r.mu.RLock()
+	drv, ok := r.drivers[pid]
+	r.mu.RUnlock()
+	return drv, ok
+}
+
+// Register 注册或替换与驱动 provider_id 对应的执行引擎驱动，并立即清除该标识的探测与预热缓存。
+func (r *Registry) Register(d Driver) {
+	if r == nil || d == nil {
+		return
+	}
+	pid := resolveDriverProviderID(d)
+	if pid == "" {
+		return
+	}
+	r.mu.Lock()
+	prev := r.drivers[pid]
+	r.drivers[pid] = d
+	delete(r.probeCache, pid)
+	r.clearWarmupCacheLocked(pid)
 	r.mu.Unlock()
 
 	if prev != nil && prev != d {
@@ -80,26 +130,70 @@ func (r *Registry) Register(d Driver) {
 	}
 }
 
-// InvalidateKind 主动清除指定执行引擎类型的探测缓存与预热缓存，
-// 若对应驱动实现了 [PoolInvalidatableDriver]，同步触发旧连接池失效（标记 draining，不强杀活跃会话），
-// 供配置、隔离模式或模型凭据变更后即时生效而无需重启守护进程。
+// Unregister 移除指定 provider_id 对应的驱动（供删除自定义外部 ACP 代理时热卸载），
+// 清除缓存并触发旧连接池 draining（绝不强杀正在运行的活跃会话）。
+func (r *Registry) Unregister(providerID string) {
+	if r == nil {
+		return
+	}
+	pid := contracts.NormalizeProviderID(providerID)
+	if pid == "" {
+		return
+	}
+	r.mu.Lock()
+	prev := r.drivers[pid]
+	delete(r.drivers, pid)
+	delete(r.probeCache, pid)
+	r.clearWarmupCacheLocked(pid)
+	r.mu.Unlock()
+
+	if prev != nil {
+		if inv, ok := prev.(PoolInvalidatableDriver); ok {
+			inv.InvalidatePool()
+		}
+	}
+}
+
+// InvalidateProvider 清除指定 provider_id 的探测与预热缓存，并标记其旧连接池为 draining。
+func (r *Registry) InvalidateProvider(providerID string) {
+	if r == nil {
+		return
+	}
+	pid := contracts.NormalizeProviderID(providerID)
+	if pid == "" {
+		return
+	}
+	r.mu.Lock()
+	drv := r.drivers[pid]
+	delete(r.probeCache, pid)
+	r.clearWarmupCacheLocked(pid)
+	r.mu.Unlock()
+
+	if inv, ok := drv.(PoolInvalidatableDriver); ok {
+		inv.InvalidatePool()
+	}
+}
+
+// InvalidateKind 兼容旧调用方：失效所有归属指定 HarnessKind 枚举的驱动缓存与旧连接桶。
 func (r *Registry) InvalidateKind(kind corev1.HarnessKind) {
 	if r == nil || kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 		return
 	}
 	r.mu.Lock()
-	drv := r.drivers[kind]
-	delete(r.probeCache, kind)
-	kindPrefix := fmt.Sprintf("%d|", int32(kind))
-	for k := range r.warmupCache {
-		if strings.HasPrefix(k, kindPrefix) {
-			delete(r.warmupCache, k)
+	var matched []Driver
+	for pid, drv := range r.drivers {
+		if drv != nil && drv.Kind() == kind {
+			delete(r.probeCache, pid)
+			r.clearWarmupCacheLocked(pid)
+			matched = append(matched, drv)
 		}
 	}
 	r.mu.Unlock()
 
-	if inv, ok := drv.(PoolInvalidatableDriver); ok {
-		inv.InvalidatePool()
+	for _, drv := range matched {
+		if inv, ok := drv.(PoolInvalidatableDriver); ok {
+			inv.InvalidatePool()
+		}
 	}
 }
 
@@ -118,9 +212,7 @@ func (r *Registry) LivePooledProcessCount() int {
 	return total
 }
 
-// EvictIdlePooledProcesses 跨所有已注册驱动回收空置超过 idleTTL 的共享池外部进程；
-// 当 forceCount > 0 时，先完成全量超时回收，再按确定性顺序额外强制回收至多 forceCount 个已无活跃逻辑会话的空桶进程。
-// 返回本次实际终止回收的外部进程总数。
+// EvictIdlePooledProcesses 跨所有已注册驱动回收空置超过 idleTTL 的共享池外部进程。
 func (r *Registry) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Duration, forceCount int) int {
 	if r == nil {
 		return 0
@@ -153,14 +245,26 @@ func (r *Registry) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Du
 	return totalEvicted
 }
 
-// PurgeExternalSession 实现 [contracts.HarnessStoragePurger]，将外部会话或快照销毁目标路由至对应
-// [corev1.HarnessKind] 的已注册驱动执行；若驱动未实现清理能力则返回 nil 保证发件箱幂等收敛。
+// PurgeExternalSession 实现 [contracts.HarnessStoragePurger]，优先按 target.ProviderID（为空回退 HarnessKind）
+// 将外部会话或快照销毁目标路由至对应驱动执行。
 func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
-	if r == nil || target.HarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+	if r == nil {
 		return nil
 	}
+	pid := contracts.ResolveEffectiveProviderID(target.ProviderID, target.HarnessKind)
+	var drv Driver
 	r.mu.RLock()
-	drv := r.drivers[target.HarnessKind]
+	if pid != "" {
+		drv = r.drivers[pid]
+	}
+	if drv == nil && target.HarnessKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		for _, cand := range r.drivers {
+			if cand != nil && cand.Kind() == target.HarnessKind {
+				drv = cand
+				break
+			}
+		}
+	}
 	r.mu.RUnlock()
 	if drv == nil {
 		return nil
@@ -172,7 +276,6 @@ func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.Ha
 }
 
 // Close 优雅关闭所有已注册驱动内部维护的共享连接池并终止其受管外部子进程。
-// 本方法支持安全重复调用，用于守护进程优雅停机或测试清理阶段杜绝子进程残留。
 func (r *Registry) Close(ctx context.Context) error {
 	if r == nil {
 		return nil
@@ -192,11 +295,13 @@ func (r *Registry) Close(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// ListHarnesses 并发探测所有已注册驱动，并返回按 [corev1.HarnessKind] 数值升序排列的确定性信息列表。
-// 当 `forceProbe` 为 false 时，若关联的 `settings.json` 引擎配置指纹未变化则直接返回深拷贝缓存；
-// 当 `forceProbe` 为 true 或配置发生变更时，忽略缓存重新调用各驱动的 [Driver.Probe]。
-// 若 ctx 已取消或加载全局配置失败，立即返回对应错误。
+// ListHarnesses 并发探测所有已注册驱动，返回包含精选目录全部条目的确定性排序列表。
 func (r *Registry) ListHarnesses(ctx context.Context, forceProbe bool) ([]*corev1.HarnessInfo, error) {
+	return r.ListHarnessesWithOptions(ctx, forceProbe, false)
+}
+
+// ListHarnessesWithOptions 以有界并发（上限 6）探测已注册驱动，并按 excludeUnavailableCatalog 决定是否过滤未安装目录项。
+func (r *Registry) ListHarnessesWithOptions(ctx context.Context, forceProbe bool, excludeUnavailableCatalog bool) ([]*corev1.HarnessInfo, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -206,88 +311,164 @@ func (r *Registry) ListHarnesses(ctx context.Context, forceProbe bool) ([]*corev
 		return nil, err
 	}
 
-	r.mu.RLock()
-	kinds := make([]corev1.HarnessKind, 0, len(r.drivers))
-	drivers := make([]Driver, 0, len(r.drivers))
-	for k := range r.drivers {
-		kinds = append(kinds, k)
-	}
-	sort.Slice(kinds, func(i, j int) bool { return kinds[i] < kinds[j] })
-	for _, k := range kinds {
-		drivers = append(drivers, r.drivers[k])
-	}
-	r.mu.RUnlock()
+	drivers := r.snapshotDriversSorted()
+	rawResults := make([]*corev1.HarnessInfo, len(drivers))
 
-	results := make([]*corev1.HarnessInfo, len(drivers))
+	sem := make(chan struct{}, maxConcurrentProbeWorkers)
 	var wg sync.WaitGroup
 	for i, d := range drivers {
 		wg.Add(1)
 		go func(idx int, drv Driver) {
 			defer wg.Done()
-			cfgEntry := lookupHarnessConfig(settingsMap, drv.Kind())
-			results[idx] = r.probeDriver(ctx, drv, cfgEntry, forceProbe)
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			pid := resolveDriverProviderID(drv)
+			cfgEntry := lookupHarnessConfigByProvider(settingsMap, pid, drv.Kind())
+			rawResults[idx] = r.probeDriver(ctx, drv, pid, cfgEntry, forceProbe)
 		}(i, d)
 	}
 	wg.Wait()
 
-	return results, nil
+	out := make([]*corev1.HarnessInfo, 0, len(rawResults))
+	for _, info := range rawResults {
+		if info == nil {
+			continue
+		}
+		if excludeUnavailableCatalog && !info.Available && info.AuthState != corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED {
+			continue
+		}
+		out = append(out, info)
+	}
+	sortHarnessInfoList(out, drivers)
+	return out, nil
 }
 
-// OpenSession 严格按照 `opts.HarnessKind` 精确打开对应的 [contracts.HarnessSession]。
-// 若请求类型未指定、驱动未注册、在 `settings.json` 中被显式禁用或探测后仍不可用，
-// 将直接返回包裹 [contracts.ErrPreconditionFailed] 的错误，绝不静默降级或切换至其他可用引擎。
-// 若探测缓存显示不可用，会在报错前强制重探一次，以确保新安装的工具可立即被发现。
+// OpenSession 严格按照 opts.ProviderID（为空回退 opts.HarnessKind）精确打开对应 [contracts.HarnessSession]，绝不静默降级。
 func (r *Registry) OpenSession(ctx context.Context, opts contracts.OpenSessionOptions) (contracts.HarnessSession, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	pid := contracts.ResolveEffectiveProviderID(opts.ProviderID, opts.HarnessKind)
+	if pid == "" {
+		return nil, fmt.Errorf("%w: provider_id or harness kind must be specified", contracts.ErrPreconditionFailed)
+	}
+	opts.ProviderID = pid
 	if opts.HarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
-		return nil, fmt.Errorf("%w: harness kind must be specified", contracts.ErrPreconditionFailed)
+		opts.HarnessKind = contracts.HarnessKindForProviderID(pid)
 	}
 
-	r.mu.RLock()
-	drv, ok := r.drivers[opts.HarnessKind]
-	r.mu.RUnlock()
+	drv, ok := r.resolveDriver(pid, opts.HarnessKind)
 	if !ok || drv == nil {
-		return nil, fmt.Errorf("%w: harness %s is not registered", contracts.ErrPreconditionFailed, harnessDisplayKey(opts.HarnessKind))
+		return nil, fmt.Errorf("%w: harness %s is not registered", contracts.ErrPreconditionFailed, pid)
 	}
+	actualPID := resolveDriverProviderID(drv)
+	opts.ProviderID = actualPID
+	opts.HarnessKind = drv.Kind()
 
 	settingsMap, err := r.loadHarnessConfigs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cfgEntry := lookupHarnessConfig(settingsMap, opts.HarnessKind)
+	cfgEntry := lookupHarnessConfigByProvider(settingsMap, actualPID, drv.Kind())
 	if cfgEntry != nil && !cfgEntry.Enabled {
-		return nil, fmt.Errorf("%w: harness %s is disabled in daemon settings", contracts.ErrPreconditionFailed, harnessDisplayKey(opts.HarnessKind))
+		return nil, fmt.Errorf("%w: harness %s is disabled in daemon settings", contracts.ErrPreconditionFailed, actualPID)
 	}
 
-	// 开启前先执行可用性探测，以清晰拒绝缺失二进制或未就绪的引擎而避免静默降级；
-	// 若缓存结论为不可用，强制执行一次实时重探以立即感知新安装的可执行文件。
-	info := r.probeDriver(ctx, drv, cfgEntry, false)
+	info := r.probeDriver(ctx, drv, actualPID, cfgEntry, false)
 	if info == nil || !info.Available {
-		info = r.probeDriver(ctx, drv, cfgEntry, true)
+		info = r.probeDriver(ctx, drv, actualPID, cfgEntry, true)
 	}
 	if info == nil || !info.Available {
 		reason := "driver reported unavailable"
 		if info != nil && strings.TrimSpace(info.UnavailableReason) != "" {
 			reason = strings.TrimSpace(info.UnavailableReason)
 		}
-		return nil, fmt.Errorf("%w: harness %s is unavailable: %s", contracts.ErrPreconditionFailed, harnessDisplayKey(opts.HarnessKind), reason)
+		return nil, fmt.Errorf("%w: harness %s is unavailable: %s", contracts.ErrPreconditionFailed, actualPID, reason)
 	}
 
-	sess, err := drv.Open(ctx, opts, cloneHarnessConfig(cfgEntry), r.deps)
+	sess, err := drv.Open(ctx, opts, cloneHarnessConfig(cfgEntry), r.Deps())
 	if err != nil {
-		return nil, fmt.Errorf("open harness %s: %w", harnessDisplayKey(opts.HarnessKind), err)
+		return nil, fmt.Errorf("open harness %s: %w", actualPID, err)
 	}
 	return sess, nil
+}
+
+// StartHarnessAuth 委托已挂载的流式认证协调器执行指定 provider_id 的 ACP 认证流程。
+func (r *Registry) StartHarnessAuth(ctx context.Context, providerID, methodID string, emit func(*corev1.StartHarnessAuthResponse) error) error {
+	if r == nil {
+		return contracts.ErrUnsupported
+	}
+	r.mu.RLock()
+	ap := r.authProvider
+	r.mu.RUnlock()
+	if ap == nil {
+		return fmt.Errorf("%w: harness auth coordinator is not configured", contracts.ErrUnsupported)
+	}
+	return ap.StartHarnessAuth(ctx, providerID, methodID, emit)
+}
+
+// LogoutHarness 委托已挂载的认证协调器执行标准 logout 并排空该 provider_id 连接池。
+func (r *Registry) LogoutHarness(ctx context.Context, providerID string) (*corev1.LogoutHarnessResponse, error) {
+	if r == nil {
+		return nil, contracts.ErrUnsupported
+	}
+	r.mu.RLock()
+	ap := r.authProvider
+	r.mu.RUnlock()
+	if ap == nil {
+		return nil, fmt.Errorf("%w: harness auth coordinator is not configured", contracts.ErrUnsupported)
+	}
+	return ap.LogoutHarness(ctx, providerID)
+}
+
+// InstallHarness 委托已挂载的托管安装器流式下载并隔离安装指定 provider_id。
+func (r *Registry) InstallHarness(ctx context.Context, req *corev1.InstallHarnessRequest, emit func(*corev1.InstallHarnessResponse) error) error {
+	if r == nil {
+		return contracts.ErrUnsupported
+	}
+	r.mu.RLock()
+	inst := r.installer
+	r.mu.RUnlock()
+	if inst == nil {
+		return fmt.Errorf("%w: harness managed installer is not configured", contracts.ErrUnsupported)
+	}
+	return inst.InstallHarness(ctx, req, emit)
+}
+
+// UninstallHarness 委托已挂载的托管安装器安全卸载指定 provider_id 的受管副本。
+func (r *Registry) UninstallHarness(ctx context.Context, providerID string) (*corev1.UninstallHarnessResponse, error) {
+	if r == nil {
+		return nil, contracts.ErrUnsupported
+	}
+	r.mu.RLock()
+	inst := r.installer
+	r.mu.RUnlock()
+	if inst == nil {
+		return nil, fmt.Errorf("%w: harness managed installer is not configured", contracts.ErrUnsupported)
+	}
+	return inst.UninstallHarness(ctx, providerID)
+}
+
+// CheckHarnessCatalogUpdates 委托已挂载的托管安装器刷新/查询 24 款精选最新版本号。
+func (r *Registry) CheckHarnessCatalogUpdates(ctx context.Context, forceRefresh bool) (*corev1.CheckHarnessCatalogUpdatesResponse, error) {
+	if r == nil {
+		return nil, contracts.ErrUnsupported
+	}
+	r.mu.RLock()
+	inst := r.installer
+	r.mu.RUnlock()
+	if inst == nil {
+		return nil, fmt.Errorf("%w: harness managed installer is not configured", contracts.ErrUnsupported)
+	}
+	return inst.CheckHarnessCatalogUpdates(ctx, forceRefresh)
 }
 
 // ==============================
 // 导出引擎键名映射工具
 // ==============================
 
-// HarnessKindKey 返回 `kind` 在 `settings.json` 的 `harnesses` 映射中使用的规范 `snake_case` 键名。
-// 对于未指定或未知的枚举值，返回空字符串与 false。
+// HarnessKindKey 返回 `kind` 在 `settings.json` 中使用的规范键名（保留以向后兼容既有调用方）。
 func HarnessKindKey(kind corev1.HarnessKind) (string, bool) {
 	switch kind {
 	case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
@@ -307,32 +488,161 @@ func HarnessKindKey(kind corev1.HarnessKind) (string, bool) {
 	}
 }
 
+func harnessDisplayKey(kind corev1.HarnessKind) string {
+	if key, ok := HarnessKindKey(kind); ok {
+		return key
+	}
+	return strings.ToLower(strings.TrimPrefix(kind.String(), "HARNESS_KIND_"))
+}
+
 // ==============================
-// 私有契约断言、探测缓存与深拷贝辅助
+// 私有契约断言、预热、探测缓存与深拷贝辅助
 // ==============================
 
-// 编译期确认 Registry 完整实现 contracts.HarnessProvider、contracts.HarnessWarmupProvider 与 contracts.HarnessPoolController 接口。
 var (
-	_ contracts.HarnessProvider       = (*Registry)(nil)
-	_ contracts.HarnessWarmupProvider = (*Registry)(nil)
-	_ contracts.HarnessPoolController = (*Registry)(nil)
+	_ contracts.HarnessProvider          = (*Registry)(nil)
+	_ contracts.HarnessProviderByID      = (*Registry)(nil)
+	_ contracts.HarnessWarmupProvider    = (*Registry)(nil)
+	_ contracts.HarnessPoolController    = (*Registry)(nil)
+	_ contracts.HarnessAuthProvider      = (*Registry)(nil)
+	_ contracts.HarnessInstallerProvider = (*Registry)(nil)
 )
+
+func resolveDriverProviderID(d Driver) string {
+	if d == nil {
+		return ""
+	}
+	if pidDrv, ok := d.(ProviderIDDriver); ok {
+		if pid := contracts.NormalizeProviderID(pidDrv.ProviderID()); pid != "" {
+			return pid
+		}
+	}
+	if d.Kind() == corev1.HarnessKind_HARNESS_KIND_ACP {
+		return "acp"
+	}
+	return contracts.ProviderIDForHarnessKind(d.Kind())
+}
+
+func (r *Registry) resolveDriver(providerID string, kind corev1.HarnessKind) (Driver, bool) {
+	pid := contracts.NormalizeProviderID(providerID)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if pid != "" {
+		if drv, ok := r.drivers[pid]; ok && drv != nil {
+			return drv, true
+		}
+		// 仅兼容历史裸 "acp" / "custom:legacy-acp" 双向映射；
+		// 其余显式具名 provider_id 未注册时严禁静默回退到其他驱动（P1-9）。
+		if pid == "custom:legacy-acp" {
+			if drv, ok := r.drivers["acp"]; ok && drv != nil {
+				return drv, true
+			}
+		}
+		return nil, false
+	}
+	if kind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+		if fallbackPID := contracts.ProviderIDForHarnessKind(kind); fallbackPID != "" {
+			if drv, ok := r.drivers[fallbackPID]; ok && drv != nil {
+				return drv, true
+			}
+		}
+		if kind == corev1.HarnessKind_HARNESS_KIND_ACP {
+			if drv, ok := r.drivers["acp"]; ok && drv != nil {
+				return drv, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (r *Registry) clearWarmupCacheLocked(pid string) {
+	prefix := pid + "|"
+	for k := range r.warmupCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.warmupCache, k)
+		}
+	}
+}
 
 func (r *Registry) snapshotDriversSorted() []Driver {
 	r.mu.RLock()
-	kinds := make([]corev1.HarnessKind, 0, len(r.drivers))
-	for k := range r.drivers {
-		kinds = append(kinds, k)
+	pids := make([]string, 0, len(r.drivers))
+	for pid := range r.drivers {
+		pids = append(pids, pid)
 	}
-	sort.Slice(kinds, func(i, j int) bool { return kinds[i] < kinds[j] })
-	drivers := make([]Driver, 0, len(kinds))
-	for _, k := range kinds {
-		if drv := r.drivers[k]; drv != nil {
+	sort.Strings(pids)
+	drivers := make([]Driver, 0, len(pids))
+	for _, pid := range pids {
+		if drv := r.drivers[pid]; drv != nil {
 			drivers = append(drivers, drv)
 		}
 	}
 	r.mu.RUnlock()
 	return drivers
+}
+
+func sortHarnessInfoList(list []*corev1.HarnessInfo, drivers []Driver) {
+	orderMap := make(map[string]int, len(drivers))
+	for _, drv := range drivers {
+		pid := resolveDriverProviderID(drv)
+		if ord, ok := drv.(CatalogOrderDriver); ok {
+			orderMap[pid] = ord.CatalogOrder()
+		}
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		ga, gb := groupSortRank(a.GetGroup(), a.GetKind()), groupSortRank(b.GetGroup(), b.GetKind())
+		if ga != gb {
+			return ga < gb
+		}
+		ta, tb := tierSortRank(a.GetTier()), tierSortRank(b.GetTier())
+		if ta != tb {
+			return ta < tb
+		}
+		oa, hasA := orderMap[a.GetId()]
+		ob, hasB := orderMap[b.GetId()]
+		if hasA && hasB && oa != ob {
+			return oa < ob
+		}
+		if a.GetKind() != b.GetKind() {
+			return a.GetKind() < b.GetKind()
+		}
+		return a.GetId() < b.GetId()
+	})
+}
+
+func groupSortRank(g corev1.HarnessGroup, kind corev1.HarnessKind) int {
+	switch g {
+	case corev1.HarnessGroup_HARNESS_GROUP_NATIVE:
+		return 1
+	case corev1.HarnessGroup_HARNESS_GROUP_INTERNATIONAL:
+		return 2
+	case corev1.HarnessGroup_HARNESS_GROUP_DOMESTIC:
+		return 3
+	case corev1.HarnessGroup_HARNESS_GROUP_OPEN_SOURCE:
+		return 4
+	case corev1.HarnessGroup_HARNESS_GROUP_CUSTOM:
+		return 5
+	default:
+		if kind == corev1.HarnessKind_HARNESS_KIND_BAMBOO ||
+			kind == corev1.HarnessKind_HARNESS_KIND_PI ||
+			kind == corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE ||
+			kind == corev1.HarnessKind_HARNESS_KIND_CODEX {
+			return 1
+		}
+		return 6
+	}
+}
+
+func tierSortRank(t corev1.HarnessCatalogTier) int {
+	switch t {
+	case corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_FEATURED:
+		return 1
+	case corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_CURATED:
+		return 2
+	default:
+		return 3
+	}
 }
 
 const defaultWarmupCacheTTL = 5 * time.Minute
@@ -353,12 +663,20 @@ type warmupCall struct {
 	err    error
 }
 
-// WarmupHarness 对指定引擎触发并发单飞、无副作用的建会前预热探测，获取实时模型列表、Effort 与模式配置项。
-//
-// 当 forceRefresh 为 false 且相同引擎与配置指纹存在未过期的成功缓存时直接返回深拷贝；
-// 多个并发请求命中同一键时会合并为单次底层探测，避免重复拉起子进程。
+// WarmupHarness 兼容既有 HarnessWarmupProvider 接口，委托至 [Registry.WarmupHarnessByProvider]。
 func (r *Registry) WarmupHarness(
 	ctx context.Context,
+	kind corev1.HarnessKind,
+	opts map[string]string,
+	forceRefresh bool,
+) (*contracts.WarmupResult, error) {
+	return r.WarmupHarnessByProvider(ctx, "", kind, opts, forceRefresh)
+}
+
+// WarmupHarnessByProvider 按 provider_id 优先（为空回退 kind）触发并发单飞、无副作用建会前预热探测。
+func (r *Registry) WarmupHarnessByProvider(
+	ctx context.Context,
+	providerID string,
 	kind corev1.HarnessKind,
 	opts map[string]string,
 	forceRefresh bool,
@@ -366,37 +684,43 @@ func (r *Registry) WarmupHarness(
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	pid := contracts.ResolveEffectiveProviderID(providerID, kind)
+	if pid == "" {
+		return nil, fmt.Errorf("%w: provider_id or harness kind must be specified", contracts.ErrInvalidArgument)
+	}
 	if kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
-		return nil, fmt.Errorf("%w: harness kind must be specified", contracts.ErrInvalidArgument)
+		kind = contracts.HarnessKindForProviderID(pid)
 	}
 
-	r.mu.RLock()
-	drv, ok := r.drivers[kind]
-	r.mu.RUnlock()
+	drv, ok := r.resolveDriver(pid, kind)
 	if !ok || drv == nil {
 		return &contracts.WarmupResult{
 			HarnessKind:  kind,
+			ProviderID:   pid,
 			Ready:        false,
-			ErrorMessage: fmt.Sprintf("harness %s is not registered", harnessDisplayKey(kind)),
+			ErrorMessage: fmt.Sprintf("harness %s is not registered", pid),
 		}, nil
 	}
+	actualPID := resolveDriverProviderID(drv)
+	actualKind := drv.Kind()
 
 	settingsMap, err := r.loadHarnessConfigs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cfgEntry := lookupHarnessConfig(settingsMap, kind)
+	cfgEntry := lookupHarnessConfigByProvider(settingsMap, actualPID, actualKind)
 	if cfgEntry != nil && !cfgEntry.Enabled {
 		return &contracts.WarmupResult{
-			HarnessKind:  kind,
+			HarnessKind:  actualKind,
+			ProviderID:   actualPID,
 			Ready:        false,
-			ErrorMessage: fmt.Sprintf("harness %s is disabled in daemon settings", harnessDisplayKey(kind)),
+			ErrorMessage: fmt.Sprintf("harness %s is disabled in daemon settings", actualPID),
 		}, nil
 	}
 
-	info := r.probeDriver(ctx, drv, cfgEntry, false)
+	info := r.probeDriver(ctx, drv, actualPID, cfgEntry, false)
 	if info == nil || !info.Available {
-		info = r.probeDriver(ctx, drv, cfgEntry, true)
+		info = r.probeDriver(ctx, drv, actualPID, cfgEntry, true)
 	}
 	if info == nil || !info.Available {
 		reason := "harness binary or runtime is unavailable"
@@ -404,7 +728,8 @@ func (r *Registry) WarmupHarness(
 			reason = strings.TrimSpace(info.UnavailableReason)
 		}
 		return &contracts.WarmupResult{
-			HarnessKind:  kind,
+			HarnessKind:  actualKind,
+			ProviderID:   actualPID,
 			Ready:        false,
 			ErrorMessage: reason,
 		}, nil
@@ -413,12 +738,13 @@ func (r *Registry) WarmupHarness(
 	warmupDrv, supportsWarmup := drv.(WarmupDriver)
 	if !supportsWarmup {
 		return &contracts.WarmupResult{
-			HarnessKind: kind,
+			HarnessKind: actualKind,
+			ProviderID:  actualPID,
 			Ready:       true,
 		}, nil
 	}
 
-	cacheKey := buildWarmupCacheKey(kind, cfgEntry, opts)
+	cacheKey := buildWarmupCacheKey(actualPID, cfgEntry, opts)
 	now := time.Now()
 
 	r.mu.Lock()
@@ -457,19 +783,24 @@ func (r *Registry) WarmupHarness(
 		}
 	}
 
-	// 使用独立背景超时执行底层单飞预热，避免首个调用方提前取消导致所有并发合并调用方一并失败。
 	runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	go func() {
 		defer cancel()
-		res, runErr := warmupDrv.Warmup(runCtx, cloneHarnessConfig(cfgEntry), clonedOpts, r.deps)
+		res, runErr := warmupDrv.Warmup(runCtx, cloneHarnessConfig(cfgEntry), clonedOpts, r.Deps())
 		if runErr == nil && res == nil {
 			res = &contracts.WarmupResult{
-				HarnessKind: kind,
+				HarnessKind: actualKind,
+				ProviderID:  actualPID,
 				Ready:       true,
 			}
 		}
-		if res != nil && res.HarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
-			res.HarnessKind = kind
+		if res != nil {
+			if res.HarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+				res.HarnessKind = actualKind
+			}
+			if strings.TrimSpace(res.ProviderID) == "" {
+				res.ProviderID = actualPID
+			}
 		}
 
 		r.mu.Lock()
@@ -497,37 +828,48 @@ func (r *Registry) WarmupHarness(
 	}
 }
 
-func buildWarmupCacheKey(kind corev1.HarnessKind, cfg *contracts.HarnessConfigEntry, opts map[string]string) string {
+func buildWarmupCacheKey(providerID string, cfg *contracts.HarnessConfigEntry, opts map[string]string) string {
 	optsJSON := ""
 	if len(opts) > 0 {
 		if b, err := json.Marshal(opts); err == nil {
 			optsJSON = string(b)
 		}
 	}
-	return fmt.Sprintf("%d|%s|%s", int32(kind), fingerprintHarnessConfig(cfg), optsJSON)
+	return fmt.Sprintf("%s|%s|%s", providerID, fingerprintHarnessConfig(cfg), optsJSON)
 }
 
 func cloneWarmupResult(res *contracts.WarmupResult) *contracts.WarmupResult {
 	if res == nil {
 		return nil
 	}
+	var methods []*corev1.HarnessAuthMethod
+	if len(res.AuthMethods) > 0 {
+		methods = make([]*corev1.HarnessAuthMethod, 0, len(res.AuthMethods))
+		for _, m := range res.AuthMethods {
+			if m != nil {
+				methods = append(methods, proto.Clone(m).(*corev1.HarnessAuthMethod))
+			}
+		}
+	}
 	return &contracts.WarmupResult{
 		HarnessKind:   res.HarnessKind,
+		ProviderID:    res.ProviderID,
 		Ready:         res.Ready,
 		AuthRequired:  res.AuthRequired,
 		ErrorMessage:  res.ErrorMessage,
 		ConfigOptions: contracts.CloneSessionConfigOptions(res.ConfigOptions),
+		AuthMethods:   methods,
 		FromCache:     res.FromCache,
 	}
 }
 
-func (r *Registry) probeDriver(ctx context.Context, drv Driver, cfgEntry *contracts.HarnessConfigEntry, forceProbe bool) *corev1.HarnessInfo {
+func (r *Registry) probeDriver(ctx context.Context, drv Driver, pid string, cfgEntry *contracts.HarnessConfigEntry, forceProbe bool) *corev1.HarnessInfo {
 	kind := drv.Kind()
 	fp := fingerprintHarnessConfig(cfgEntry)
 
 	if !forceProbe {
 		r.mu.RLock()
-		cached, ok := r.probeCache[kind]
+		cached, ok := r.probeCache[pid]
 		r.mu.RUnlock()
 		if ok && cached.configFingerprint == fp && cached.info != nil {
 			return cloneHarnessInfo(cached.info)
@@ -538,8 +880,8 @@ func (r *Registry) probeDriver(ctx context.Context, drv Driver, cfgEntry *contra
 	if info == nil {
 		info = &corev1.HarnessInfo{
 			Kind:              kind,
-			Id:                harnessDisplayKey(kind),
-			DisplayName:       harnessDisplayKey(kind),
+			Id:                pid,
+			DisplayName:       pid,
 			Available:         false,
 			UnavailableReason: "driver returned empty probe result",
 		}
@@ -548,15 +890,16 @@ func (r *Registry) probeDriver(ctx context.Context, drv Driver, cfgEntry *contra
 		info.Kind = kind
 	}
 	if info.Id == "" {
-		info.Id = harnessDisplayKey(kind)
+		info.Id = pid
 	}
 	if info.Capabilities == nil {
 		info.Capabilities = &corev1.HarnessCapabilities{}
 	}
 
-	// 在注册表层强制执行显式配置禁用策略，防止单个驱动在 settings.json 禁用时误报可用。
+	// 在注册表层强制执行显式配置禁用策略。
 	if cfgEntry != nil && !cfgEntry.Enabled {
 		info.Available = false
+		info.InstallState = corev1.HarnessInstallState_HARNESS_INSTALL_STATE_DISABLED
 		if strings.TrimSpace(info.UnavailableReason) == "" {
 			info.UnavailableReason = "disabled in daemon settings"
 		}
@@ -566,7 +909,7 @@ func (r *Registry) probeDriver(ctx context.Context, drv Driver, cfgEntry *contra
 	}
 
 	r.mu.Lock()
-	r.probeCache[kind] = cachedProbe{
+	r.probeCache[pid] = cachedProbe{
 		configFingerprint: fp,
 		info:              cloneHarnessInfo(info),
 	}
@@ -576,10 +919,11 @@ func (r *Registry) probeDriver(ctx context.Context, drv Driver, cfgEntry *contra
 }
 
 func (r *Registry) loadHarnessConfigs(ctx context.Context) (map[string]contracts.HarnessConfigEntry, error) {
-	if r.deps.Config == nil {
+	deps := r.Deps()
+	if deps.Config == nil {
 		return nil, nil
 	}
-	settings, err := r.deps.Config.Settings(ctx)
+	settings, err := deps.Config.Settings(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("harness registry: load settings: %w", err)
 	}
@@ -589,27 +933,37 @@ func (r *Registry) loadHarnessConfigs(ctx context.Context) (map[string]contracts
 	return settings.Harnesses, nil
 }
 
-func harnessDisplayKey(kind corev1.HarnessKind) string {
-	if key, ok := HarnessKindKey(kind); ok {
-		return key
-	}
-	return kind.String()
-}
-
-func lookupHarnessConfig(m map[string]contracts.HarnessConfigEntry, kind corev1.HarnessKind) *contracts.HarnessConfigEntry {
+func lookupHarnessConfigByProvider(m map[string]contracts.HarnessConfigEntry, providerID string, kind corev1.HarnessKind) *contracts.HarnessConfigEntry {
 	if len(m) == 0 {
 		return nil
 	}
-	key, ok := HarnessKindKey(kind)
-	if !ok {
-		return nil
-	}
-	if entry, exists := m[key]; exists {
-		return cloneHarnessConfig(&entry)
-	}
-	for rawKey, entry := range m {
-		if strings.EqualFold(strings.TrimSpace(rawKey), key) {
+	pid := contracts.NormalizeProviderID(providerID)
+	if pid != "" {
+		if entry, exists := m[pid]; exists {
 			return cloneHarnessConfig(&entry)
+		}
+		if pid == "claude-code" {
+			if entry, exists := m["claude_code"]; exists {
+				return cloneHarnessConfig(&entry)
+			}
+		}
+		if pid == "custom:legacy-acp" {
+			if entry, exists := m["acp"]; exists {
+				return cloneHarnessConfig(&entry)
+			}
+		}
+		for rawKey, entry := range m {
+			if contracts.NormalizeProviderID(rawKey) == pid {
+				return cloneHarnessConfig(&entry)
+			}
+		}
+	}
+	// 仅对非精选通用 ACP 的原生枚举大类回退枚举键查找。
+	if kind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED && kind != corev1.HarnessKind_HARNESS_KIND_ACP {
+		if key, ok := HarnessKindKey(kind); ok {
+			if entry, exists := m[key]; exists {
+				return cloneHarnessConfig(&entry)
+			}
 		}
 	}
 	return nil

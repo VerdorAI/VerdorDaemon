@@ -402,6 +402,39 @@ CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
 	WHERE consumed_turn_id IS NULL;
 `,
 	},
+	{
+		version: 12,
+		name:    "provider_id_routing_and_purge_lineage",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			if err := ensureTableColumn(ctx, tx, "sessions", "provider_id",
+				`ALTER TABLE sessions ADD COLUMN provider_id TEXT NOT NULL DEFAULT '';`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "pending_external_purges", "provider_id",
+				`ALTER TABLE pending_external_purges ADD COLUMN provider_id TEXT NOT NULL DEFAULT '';`); err != nil {
+				return err
+			}
+			backfillCase := `CASE harness_kind
+				WHEN 1 THEN 'bamboo'
+				WHEN 2 THEN 'custom:legacy-acp'
+				WHEN 3 THEN 'antigravity'
+				WHEN 4 THEN 'pi'
+				WHEN 5 THEN 'claude-code'
+				WHEN 6 THEN 'codex'
+				ELSE ''
+			END`
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET provider_id = `+backfillCase+` WHERE provider_id = '';`); err != nil {
+				return fmt.Errorf("backfill sessions.provider_id: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE pending_external_purges SET provider_id = `+backfillCase+` WHERE provider_id = '';`); err != nil {
+				return fmt.Errorf("backfill pending_external_purges.provider_id: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_sessions_provider_id ON sessions(provider_id);`); err != nil {
+				return fmt.Errorf("create idx_sessions_provider_id: %w", err)
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================
@@ -458,10 +491,28 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		return fmt.Errorf("create schema_migrations table: %w", err)
 	}
 
-	var currentVersion int
-	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&currentVersion); err != nil {
-		return fmt.Errorf("query schema version: %w", err)
+	applied := make(map[int]bool)
+	maxApplied := 0
+	rows, err := db.QueryContext(ctx, `SELECT version FROM schema_migrations`)
+	if err != nil {
+		return fmt.Errorf("query applied schema migrations: %w", err)
 	}
+	for rows.Next() {
+		var ver int
+		if scanErr := rows.Scan(&ver); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan schema migration version: %w", scanErr)
+		}
+		applied[ver] = true
+		if ver > maxApplied {
+			maxApplied = ver
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate schema migrations: %w", err)
+	}
+	_ = rows.Close()
 
 	latestKnown := 0
 	for _, m := range schemaMigrations {
@@ -469,12 +520,12 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			latestKnown = m.version
 		}
 	}
-	if currentVersion > latestKnown {
-		return fmt.Errorf("database schema version %d is newer than supported version %d", currentVersion, latestKnown)
+	if maxApplied > latestKnown {
+		return fmt.Errorf("database schema version %d is newer than supported version %d", maxApplied, latestKnown)
 	}
 
 	for _, m := range schemaMigrations {
-		if m.version <= currentVersion {
+		if applied[m.version] {
 			continue
 		}
 		tx, err := db.BeginTx(ctx, nil)

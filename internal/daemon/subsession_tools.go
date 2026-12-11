@@ -119,6 +119,7 @@ type spawnSubSessionToolArgs struct {
 	RepoIDs          []string `json:"repo_ids,omitempty"`
 	IsolatedWorktree bool     `json:"isolated_worktree,omitempty"`
 	HarnessKind      string   `json:"harness_kind,omitempty"`
+	ProviderID       string   `json:"provider_id,omitempty"`
 	ModelProvider    string   `json:"model_provider,omitempty"`
 	ModelID          string   `json:"model_id,omitempty"`
 	SpawnPurpose     string   `json:"spawn_purpose,omitempty"`
@@ -685,7 +686,8 @@ const spawnSubSessionSchemaJSON = `{
     "prompt": { "type": "string", "description": "Initial task prompt to execute in the SubSession." },
     "repo_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional registered repo IDs to mount (empty means 0-mount sandbox)." },
     "isolated_worktree": { "type": "boolean", "description": "When true, creates an isolated verdor/sub-<id> Git worktree for each mounted repo." },
-    "harness_kind": { "type": "string", "description": "Optional harness kind override (bamboo, acp, antigravity, pi, claude_code, codex)." },
+    "harness_kind": { "type": "string", "description": "Optional harness kind or curated provider_id override (e.g. bamboo, antigravity, pi, claude-code, codex, gemini, cursor, opencode)." },
+    "provider_id": { "type": "string", "description": "Optional explicit provider_id override (e.g. gemini, cursor, opencode, custom:<slug>). Inherits parent provider_id when omitted." },
     "model_provider": { "type": "string", "description": "Optional model provider override." },
     "model_id": { "type": "string", "description": "Optional model ID override." },
     "spawn_purpose": { "type": "string", "description": "Optional concise purpose summary shown in UI." }
@@ -783,10 +785,7 @@ func (p *DaemonCorePool) finalizeSpawnSubSession(
 	inScopeRepos []string,
 	branchHints map[string]string,
 ) (string, error) {
-	harnessKind := parseHarnessKindString(args.HarnessKind)
-	if harnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
-		harnessKind = parentRec.HarnessKind
-	}
+	harnessKind, childProviderID := resolveSubSessionHarnessTarget(args.HarnessKind, args.ProviderID, parentRec)
 	modelProvider := strings.TrimSpace(args.ModelProvider)
 	if modelProvider == "" {
 		modelProvider = parentRec.ModelProvider
@@ -799,6 +798,7 @@ func (p *DaemonCorePool) finalizeSpawnSubSession(
 	createResp, err := p.CreateSession(ctx, &corev1.CreateSessionRequest{
 		Title:           args.Title,
 		HarnessKind:     harnessKind,
+		ProviderId:      childProviderID,
 		ModelProvider:   modelProvider,
 		ModelId:         modelID,
 		RepoIds:         inScopeRepos,
@@ -1001,10 +1001,7 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApproval(
 		return true, err
 	}
 
-	harnessKind := parseHarnessKindString(pending.args.HarnessKind)
-	if harnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
-		harnessKind = parentRec.HarnessKind
-	}
+	harnessKind, childProviderID := resolveSubSessionHarnessTarget(pending.args.HarnessKind, pending.args.ProviderID, parentRec)
 	modelProvider := strings.TrimSpace(pending.args.ModelProvider)
 	if modelProvider == "" {
 		modelProvider = parentRec.ModelProvider
@@ -1018,6 +1015,7 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApproval(
 	createResp, err := p.CreateSession(ctx, &corev1.CreateSessionRequest{
 		Title:           pending.args.Title,
 		HarnessKind:     harnessKind,
+		ProviderId:      childProviderID,
 		ModelProvider:   modelProvider,
 		ModelId:         modelID,
 		RepoIds:         pending.inScopeRepos,
@@ -1999,6 +1997,30 @@ func resolveSubWorktreeBranch(subSessionID, hint string) string {
 		return strings.TrimSpace(hint)
 	}
 	return "verdor/sub-" + shortSessionSuffix(subSessionID)
+}
+
+func resolveSubSessionHarnessTarget(rawKind, rawProviderID string, parentRec *contracts.SessionRecord) (corev1.HarnessKind, string) {
+	if pid := contracts.NormalizeProviderID(rawProviderID); pid != "" {
+		kind := parseHarnessKindString(rawKind)
+		if kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+			kind = contracts.HarnessKindForProviderID(pid)
+		}
+		return kind, pid
+	}
+	trimmedKind := strings.TrimSpace(rawKind)
+	if trimmedKind != "" {
+		kind := parseHarnessKindString(trimmedKind)
+		if kind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+			return kind, contracts.ResolveEffectiveProviderID("", kind)
+		}
+		// 支持在 harness_kind 参数中直接传入 24 款精选或 custom:<slug> provider_id。
+		pid := contracts.NormalizeProviderID(trimmedKind)
+		return contracts.HarnessKindForProviderID(pid), pid
+	}
+	if parentRec != nil {
+		return parentRec.HarnessKind, contracts.ResolveEffectiveProviderID(parentRec.ProviderID, parentRec.HarnessKind)
+	}
+	return corev1.HarnessKind_HARNESS_KIND_BAMBOO, "bamboo"
 }
 
 func parseHarnessKindString(raw string) corev1.HarnessKind {

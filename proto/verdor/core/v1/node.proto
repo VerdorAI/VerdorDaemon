@@ -13,6 +13,11 @@ service NodeService {
   rpc WarmupHarness(WarmupHarnessRequest) returns (WarmupHarnessResponse);
   rpc CheckDaemonUpdate(CheckDaemonUpdateRequest) returns (CheckDaemonUpdateResponse);
   rpc UpdateDaemon(UpdateDaemonRequest) returns (stream UpdateDaemonResponse);
+  rpc StartHarnessAuth(StartHarnessAuthRequest) returns (stream StartHarnessAuthResponse);
+  rpc LogoutHarness(LogoutHarnessRequest) returns (LogoutHarnessResponse);
+  rpc InstallHarness(InstallHarnessRequest) returns (stream InstallHarnessResponse);
+  rpc UninstallHarness(UninstallHarnessRequest) returns (UninstallHarnessResponse);
+  rpc CheckHarnessCatalogUpdates(CheckHarnessCatalogUpdatesRequest) returns (CheckHarnessCatalogUpdatesResponse);
 }
 
 enum DaemonInstallKind {
@@ -64,6 +69,7 @@ message HandshakeResponse {
 
 message ListHarnessesRequest {
   bool force_probe = 1;
+  bool exclude_unavailable_catalog = 2;
 }
 
 message ListHarnessesResponse {
@@ -74,6 +80,7 @@ message WarmupHarnessRequest {
   HarnessKind harness_kind = 1;
   bool force_refresh = 2;
   map<string, string> harness_options = 3;
+  string provider_id = 4;
 }
 
 message WarmupHarnessResponse {
@@ -83,6 +90,80 @@ message WarmupHarnessResponse {
   string error_message = 4;
   repeated SessionConfigOption config_options = 5;
   bool from_cache = 6;
+  string provider_id = 7;
+  repeated HarnessAuthMethod auth_methods = 8;
+}
+
+message StartHarnessAuthRequest {
+  string provider_id = 1;
+  string method_id = 2;
+}
+
+message StartHarnessAuthResponse {
+  string provider_id = 1;
+  HarnessAuthStage stage = 2;
+  string method_type = 3;
+  bool completed = 4;
+  string auth_url = 5;
+  string pty_task_id = 6;
+  string message = 7;
+  string error_code = 8;
+}
+
+message LogoutHarnessRequest {
+  string provider_id = 1;
+}
+
+message LogoutHarnessResponse {
+  string provider_id = 1;
+  bool logged_out = 2;
+  string message = 3;
+}
+
+message InstallHarnessRequest {
+  string provider_id = 1;
+  bool force_reinstall = 2;
+  bool allow_unverified = 3;
+}
+
+message InstallHarnessResponse {
+  string provider_id = 1;
+  HarnessInstallStage stage = 2;
+  uint32 progress_percent = 3;
+  uint64 downloaded_bytes = 4;
+  uint64 total_bytes = 5;
+  string target_version = 6;
+  string message = 7;
+  string error_code = 8;
+}
+
+message UninstallHarnessRequest {
+  string provider_id = 1;
+}
+
+message UninstallHarnessResponse {
+  string provider_id = 1;
+  bool uninstalled = 2;
+  string fallback_source = 3;
+  string message = 4;
+}
+
+message CheckHarnessCatalogUpdatesRequest {
+  bool force_refresh = 1;
+}
+
+message HarnessCatalogVersionEntry {
+  string provider_id = 1;
+  string registry_id = 2;
+  string latest_version = 3;
+  string managed_version = 4;
+  bool has_update = 5;
+  string distribution_kind = 6;
+}
+
+message CheckHarnessCatalogUpdatesResponse {
+  int64 updated_unix_ms = 1;
+  repeated HarnessCatalogVersionEntry entries = 2;
 }
 
 message CheckDaemonUpdateRequest {
