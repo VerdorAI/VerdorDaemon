@@ -778,13 +778,11 @@ func (p *DaemonCorePool) requireOwnedSubSession(ctx context.Context, parentSessi
 	return childRec, nil
 }
 
-func (p *DaemonCorePool) finalizeSpawnSubSession(
-	ctx context.Context,
+func (p *DaemonCorePool) buildSubSessionCreateRequest(
 	parentRec *contracts.SessionRecord,
 	args spawnSubSessionToolArgs,
-	inScopeRepos []string,
-	branchHints map[string]string,
-) (string, error) {
+	repoIDs []string,
+) *corev1.CreateSessionRequest {
 	harnessKind, childProviderID := resolveSubSessionHarnessTarget(args.HarnessKind, args.ProviderID, parentRec)
 	modelProvider := strings.TrimSpace(args.ModelProvider)
 	if modelProvider == "" {
@@ -794,17 +792,33 @@ func (p *DaemonCorePool) finalizeSpawnSubSession(
 	if modelID == "" {
 		modelID = parentRec.ModelID
 	}
-
-	createResp, err := p.CreateSession(ctx, &corev1.CreateSessionRequest{
+	inheritedMode := resolveInheritedSubSessionPermissionMode(
+		parentRec,
+		p.loadSessionLaunchOpts(parentRec.SessionID),
+		harnessKind,
+		childProviderID,
+	)
+	return &corev1.CreateSessionRequest{
 		Title:           args.Title,
 		HarnessKind:     harnessKind,
 		ProviderId:      childProviderID,
 		ModelProvider:   modelProvider,
 		ModelId:         modelID,
-		RepoIds:         inScopeRepos,
+		RepoIds:         repoIDs,
 		ParentSessionId: parentRec.SessionID,
 		SpawnPurpose:    args.SpawnPurpose,
-	})
+		HarnessOptions:  contracts.HarnessOptionsForPermissionMode(inheritedMode),
+	}
+}
+
+func (p *DaemonCorePool) finalizeSpawnSubSession(
+	ctx context.Context,
+	parentRec *contracts.SessionRecord,
+	args spawnSubSessionToolArgs,
+	inScopeRepos []string,
+	branchHints map[string]string,
+) (string, error) {
+	createResp, err := p.CreateSession(ctx, p.buildSubSessionCreateRequest(parentRec, args, inScopeRepos))
 	if err != nil {
 		return "", err
 	}
@@ -1001,27 +1015,8 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApproval(
 		return true, err
 	}
 
-	harnessKind, childProviderID := resolveSubSessionHarnessTarget(pending.args.HarnessKind, pending.args.ProviderID, parentRec)
-	modelProvider := strings.TrimSpace(pending.args.ModelProvider)
-	if modelProvider == "" {
-		modelProvider = parentRec.ModelProvider
-	}
-	modelID := strings.TrimSpace(pending.args.ModelID)
-	if modelID == "" {
-		modelID = parentRec.ModelID
-	}
-
 	// 先创建仅含父范围内挂载（或 0 挂载）的子会话，拿到独立 subProjectID，再逐项执行原子「先父后子」扩权。
-	createResp, err := p.CreateSession(ctx, &corev1.CreateSessionRequest{
-		Title:           pending.args.Title,
-		HarnessKind:     harnessKind,
-		ProviderId:      childProviderID,
-		ModelProvider:   modelProvider,
-		ModelId:         modelID,
-		RepoIds:         pending.inScopeRepos,
-		ParentSessionId: parentRec.SessionID,
-		SpawnPurpose:    pending.args.SpawnPurpose,
-	})
+	createResp, err := p.CreateSession(ctx, p.buildSubSessionCreateRequest(parentRec, pending.args, pending.inScopeRepos))
 	if err != nil {
 		pending.resultCh <- spawnSubSessionApprovalResult{err: err}
 		return true, err
@@ -1680,6 +1675,10 @@ func (p *DaemonCorePool) getSessionRecord(ctx context.Context, sessionID string)
 	opening, isOpening := p.openingSessions[sessionID]
 	p.mu.RUnlock()
 	if actor != nil {
+		if snap, sErr := actor.snapshotSessionRecord(ctx); sErr == nil && snap.rec.SessionID != "" {
+			rec := snap.rec
+			return &rec, nil
+		}
 		return &contracts.SessionRecord{
 			SessionID:       sessionID,
 			ProjectID:       actor.ProjectID(),

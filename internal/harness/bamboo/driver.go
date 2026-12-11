@@ -174,11 +174,7 @@ func (d *Driver) Open(
 	}
 
 	permMode := defaultPermissionMode(cfg)
-	rawMode := strings.TrimSpace(opts.HarnessOptions["permission_mode"])
-	if rawMode == "" {
-		rawMode = strings.TrimSpace(opts.HarnessOptions["mode"])
-	}
-	if rawMode != "" {
+	if rawMode, ok := contracts.ExtractPermissionModeFromHarnessOptions(opts.HarnessOptions); ok {
 		permMode = normalizePermMode(rawMode)
 	}
 
@@ -383,13 +379,14 @@ func defaultPermissionMode(cfg *contracts.HarnessConfigEntry) string {
 }
 
 func normalizePermMode(raw string) string {
+	if contracts.IsYOLOPermissionMode(raw) {
+		return "yolo"
+	}
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "ask", "default":
 		return "ask"
 	case "plan":
 		return "plan"
-	case "yolo", "bypass", "bypass_permissions", "dangerously-skip-permissions":
-		return "yolo"
 	default:
 		return "accept-edits"
 	}

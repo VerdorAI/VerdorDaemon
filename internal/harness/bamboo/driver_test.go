@@ -320,6 +320,51 @@ func TestBambooDriver_WarmupAndSessionReflectNewlyAddedModelsAndHotSwitch(t *tes
 	}
 }
 
+func TestBambooDriver_OpenRecognizesYOLOOptionAliases(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManager(t)
+	if err := mgr.SetProviderAuth(ctx, "openai", contracts.ModelProviderAuthConfig{
+		Type: "api_key",
+		Key:  "sk-test-bamboo-12345678",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.UpsertModelProvider(ctx, "openai", contracts.ModelProviderConfig{
+		DisplayName: "OpenAI",
+		BaseURL:     "https://api.openai.com/v1",
+		API:         config.APIOpenAICompletions,
+		Models: []contracts.ModelEntryConfig{
+			{ID: "gpt-4.1", Name: "GPT-4.1", ContextWindow: 128000, MaxTokens: 16384},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	drv := NewDriver(mgr)
+	for _, opts := range []map[string]string{
+		{"dangerously_skip_permissions": "true"},
+		{"mode": "bypassPermissions"},
+		{"permission_mode": "dangerously-skip-permissions"},
+	} {
+		sess, err := drv.Open(ctx, contracts.OpenSessionOptions{
+			SessionID:      "sess-bamboo-yolo",
+			HarnessKind:    corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+			ModelProvider:  "openai",
+			ModelID:        "gpt-4.1",
+			HarnessOptions: opts,
+		}, nil, harness.DriverDeps{Config: mgr})
+		if err != nil {
+			t.Fatalf("Open(%+v) failed: %v", opts, err)
+		}
+		cfgOpts := sess.(contracts.ConfigOptionsSession).ConfigOptions()
+		if got := findCurrentOptionValue(cfgOpts, "mode"); got != "yolo" {
+			_ = sess.Close(ctx)
+			t.Fatalf("Open(%+v): expected mode=yolo in ConfigOptions, got %q", opts, got)
+		}
+		_ = sess.Close(ctx)
+	}
+}
+
 func countModelChoices(opts []*corev1.SessionConfigOption) int {
 	for _, opt := range opts {
 		if opt != nil && (opt.GetCategory() == "model" || opt.GetId() == "model") {

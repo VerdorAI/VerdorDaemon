@@ -312,7 +312,8 @@ func (d *ClaudeCodeDriver) Open(
 	}
 
 	initialModel := firstNonEmpty(opts.ModelID, optionValue(opts.HarnessOptions, "model"), configOption(cfg, "model"))
-	initialMode := firstNonEmpty(optionValue(opts.HarnessOptions, "mode"), configPermissionMode(cfg), "default")
+	explicitMode, _ := contracts.ExtractPermissionModeFromHarnessOptions(opts.HarnessOptions)
+	initialMode := firstNonEmpty(explicitMode, configPermissionMode(cfg), "default")
 	initialThought := firstNonEmpty(optionValue(opts.HarnessOptions, "thought_level"), configOption(cfg, "thought_level"), "medium")
 
 	sup := deps.Supervisor

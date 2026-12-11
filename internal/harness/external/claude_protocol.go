@@ -299,6 +299,9 @@ func inferImageMimeType(paths ...string) string {
 }
 
 func mapVerdorModeToClaude(raw string) string {
+	if contracts.IsYOLOPermissionMode(raw) {
+		return "bypassPermissions"
+	}
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "default", "ask", "manual":
 		return "default"
@@ -308,8 +311,6 @@ func mapVerdorModeToClaude(raw string) string {
 		return "plan"
 	case "dont-ask", "dontask":
 		return "dontAsk"
-	case "yolo", "bypass", "bypass-permissions", "bypasspermissions":
-		return "bypassPermissions"
 	case "auto":
 		return "auto"
 	default:

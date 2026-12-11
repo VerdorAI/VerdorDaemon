@@ -585,17 +585,18 @@ func formatPiThinkingLevelLabel(level string) string {
 
 func normalizePiPermissionMode(raw string) string {
 	v := strings.ToLower(strings.TrimSpace(raw))
+	if contracts.IsYOLOPermissionMode(v) {
+		return "yolo"
+	}
 	switch v {
 	case "":
 		return ""
 	case "plan":
 		return "plan"
-	case "default":
+	case "default", "ask":
 		return "default"
 	case "accept-edits", "accept_edits", "acceptedits":
 		return "accept-edits"
-	case "yolo", "bypass", "bypasspermissions", "dangerously-skip-permissions", "dangerously_skip_permissions", "full":
-		return "yolo"
 	default:
 		return ""
 	}

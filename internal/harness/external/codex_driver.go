@@ -358,7 +358,8 @@ func (d *CodexDriver) Open(
 		parseListOption(configOption(cfg, "add_dir")),
 		parseListOption(optionValue(opts.HarnessOptions, "add_dir")),
 	)
-	initialMode := firstNonEmpty(optionValue(opts.HarnessOptions, "mode"), configPermissionMode(cfg), "default")
+	explicitMode, _ := contracts.ExtractPermissionModeFromHarnessOptions(opts.HarnessOptions)
+	initialMode := firstNonEmpty(explicitMode, configPermissionMode(cfg), "default")
 	verdorMode, approvalPolicy, sandboxMode, _ := mapVerdorModeToCodex(initialMode, writableRoots)
 
 	args := buildCodexAppServerArgs(isoProfile, cfg, opts.HarnessOptions)

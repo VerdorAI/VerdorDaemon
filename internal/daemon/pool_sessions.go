@@ -238,6 +238,14 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		subState = contracts.SubSessionStateRunning
 	}
 
+	effectiveHarnessOpts, resolvedPermMode := p.resolveSessionHarnessPermissionOptions(
+		parentID,
+		parentRec,
+		harnessKind,
+		effectiveProviderID,
+		req.GetHarnessOptions(),
+	)
+
 	pm := p.projectManager()
 	if pm != nil && parentID != "" {
 		// 子会话必须拥有独立虚拟项目空间 p/<sub_hash>/，仅允许空（0 挂载沙盒）或指定 repo_ids，
@@ -386,7 +394,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		if providerID == "" {
 			providerID = harnessProviderID(harnessKind, modelProvider)
 		}
-		providerName := harnessProviderDisplayName(harnessKind, effectiveProviderID, req.GetHarnessOptions(), modelProvider)
+		providerName := harnessProviderDisplayName(harnessKind, effectiveProviderID, effectiveHarnessOpts, modelProvider)
 		isolationMode := p.resolveHarnessIsolationMode(ctx, harnessKind, effectiveProviderID)
 		pluginTools, pluginRT := p.composeSessionTools(ctx, wsCtx.wsRoot, pm, subDepth)
 
@@ -410,7 +418,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			Instruction:            instruction,
 			RegisteredReposSummary: wsCtx.reposSummary,
 			SandboxAllowedPaths:    wsCtx.sandboxPaths,
-			HarnessOptions:         req.GetHarnessOptions(),
+			HarnessOptions:         effectiveHarnessOpts,
 			PluginTools:            pluginTools,
 			PluginRuntime:          pluginRT,
 			IsolationMode:          isolationMode,
@@ -535,6 +543,10 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		return nil, observer.sendErr()
 	}
 
+	if resolvedPermMode != "" {
+		configOpts = contracts.EnsureYOLOPermissionModeOption(configOpts, resolvedPermMode)
+	}
+
 	nowMs := currentUnixMs()
 	rec := &contracts.SessionRecord{
 		SessionID:           sessionID,
@@ -633,11 +645,11 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		return nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
 	p.actors[sessionID] = actor
-	if len(req.GetHarnessOptions()) > 0 {
+	if len(effectiveHarnessOpts) > 0 {
 		if p.sessionLaunchOpts == nil {
 			p.sessionLaunchOpts = make(map[string]map[string]string)
 		}
-		p.sessionLaunchOpts[sessionID] = cloneStringMap(req.GetHarnessOptions())
+		p.sessionLaunchOpts[sessionID] = cloneStringMap(effectiveHarnessOpts)
 	}
 	p.mu.Unlock()
 
@@ -2998,4 +3010,70 @@ func normalizeSessionModelPair(harnessKind corev1.HarnessKind, modelProvider, mo
 		m = r
 	}
 	return p, m
+}
+
+func (p *DaemonCorePool) resolveSessionHarnessPermissionOptions(
+	parentID string,
+	parentRec *contracts.SessionRecord,
+	childKind corev1.HarnessKind,
+	childProviderID string,
+	reqOpts map[string]string,
+) (map[string]string, string) {
+	effectiveOpts := cloneStringMap(reqOpts)
+	if explicitMode, hasExplicit := contracts.ExtractPermissionModeFromHarnessOptions(reqOpts); hasExplicit {
+		return effectiveOpts, explicitMode
+	}
+	if parentRec == nil {
+		return effectiveOpts, ""
+	}
+	inheritedMode := resolveInheritedSubSessionPermissionMode(
+		parentRec,
+		p.loadSessionLaunchOpts(parentID),
+		childKind,
+		childProviderID,
+	)
+	if inheritedMode == "" {
+		return effectiveOpts, ""
+	}
+	modeOpts := contracts.HarnessOptionsForPermissionMode(inheritedMode)
+	if len(modeOpts) > 0 {
+		if effectiveOpts == nil {
+			effectiveOpts = make(map[string]string, len(modeOpts))
+		}
+		for k, v := range modeOpts {
+			effectiveOpts[k] = v
+		}
+	}
+	return effectiveOpts, inheritedMode
+}
+
+func resolveInheritedSubSessionPermissionMode(
+	parentRec *contracts.SessionRecord,
+	parentLaunchOpts map[string]string,
+	childKind corev1.HarnessKind,
+	childProviderID string,
+) string {
+	if parentRec == nil {
+		return ""
+	}
+	parentMode := strings.TrimSpace(contracts.ExtractPermissionModeFromConfigOptions(parentRec.ConfigOptions))
+	if parentMode == "" {
+		parentMode, _ = contracts.ExtractPermissionModeFromHarnessOptions(parentLaunchOpts)
+		parentMode = strings.TrimSpace(parentMode)
+	}
+	if parentMode == "" {
+		return ""
+	}
+	// 父会话处于 YOLO 模式时，无论同引擎还是跨 Provider 异构派生均统一继承标准 "yolo"，
+	// 确保各驱动与原生 SubAgent 都能正确启用全自动免审批策略。
+	if contracts.IsYOLOPermissionMode(parentMode) {
+		return contracts.DefaultYOLOModeValue
+	}
+	// 非 YOLO 模式仅在同 HarnessKind + ProviderID 时继承，避免不同引擎的权限方言互相错配。
+	parentProviderID := contracts.ResolveEffectiveProviderID(parentRec.ProviderID, parentRec.HarnessKind)
+	effectiveChildProviderID := contracts.ResolveEffectiveProviderID(childProviderID, childKind)
+	if childKind == parentRec.HarnessKind && strings.EqualFold(effectiveChildProviderID, parentProviderID) {
+		return parentMode
+	}
+	return ""
 }
