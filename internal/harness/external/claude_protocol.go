@@ -1,0 +1,616 @@
+package external
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+)
+
+// ==============================
+// 私有 Claude stream-json 双向 NDJSON 协议帧定义（design/0048 & research/0032）
+// ==============================
+
+// claudeOutboundUserFrame 封装通过 stdin 发送给 `claude -p --input-format stream-json` 的单轮用户消息帧。
+type claudeOutboundUserFrame struct {
+	Type    string                   `json:"type"` // 固定为 "user"
+	Message claudeOutboundUserObject `json:"message"`
+}
+
+type claudeOutboundUserObject struct {
+	Role    string `json:"role"` // 固定为 "user"
+	Content []any  `json:"content"`
+}
+
+type claudeTextContentBlock struct {
+	Type string `json:"type"` // "text"
+	Text string `json:"text"`
+}
+
+type claudeImageContentBlock struct {
+	Type   string                 `json:"type"` // "image"
+	Source claudeImageSourceBlock `json:"source"`
+}
+
+type claudeImageSourceBlock struct {
+	Type      string `json:"type"`       // "base64"
+	MediaType string `json:"media_type"` // 如 "image/png"
+	Data      string `json:"data"`
+}
+
+// claudeOutboundControlRequest 封装宿主主动发往子进程的控制请求（如 initialize、set_model、interrupt）。
+type claudeOutboundControlRequest struct {
+	Type      string `json:"type"` // 固定为 "control_request"
+	RequestID string `json:"request_id"`
+	Request   any    `json:"request"`
+}
+
+// claudeOutboundControlResponse 封装宿主回应子进程反向控制请求（如 can_use_tool、hook_callback）的控制响应。
+type claudeOutboundControlResponse struct {
+	Type     string                         `json:"type"` // 固定为 "control_response"
+	Response claudeOutboundControlRespInner `json:"response"`
+}
+
+type claudeOutboundControlRespInner struct {
+	Subtype   string `json:"subtype"` // "success" 或 "error"
+	RequestID string `json:"request_id"`
+	Response  any    `json:"response,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// claudeInboundFrame 表示 `claude --output-format stream-json` 输出的单行 NDJSON 帧信封。
+type claudeInboundFrame struct {
+	Type            string                     `json:"type"`
+	Subtype         string                     `json:"subtype,omitempty"`
+	SessionID       string                     `json:"session_id,omitempty"`
+	UUID            string                     `json:"uuid,omitempty"`
+	ParentToolUseID string                     `json:"parent_tool_use_id,omitempty"`
+	IsReplay        bool                       `json:"isReplay,omitempty"`
+	Model           string                     `json:"model,omitempty"`
+	PermissionMode  string                     `json:"permissionMode,omitempty"`
+	Event           *claudeStreamEventPayload  `json:"event,omitempty"`
+	Message         *claudeMessagePayload      `json:"message,omitempty"`
+	CompactMetadata *claudeCompactMetadata     `json:"compact_metadata,omitempty"`
+	Usage           *claudeUsagePayload        `json:"usage,omitempty"`
+	TotalCostUSD    float64                    `json:"total_cost_usd,omitempty"`
+	ModelUsage      map[string]claudeModelUse  `json:"modelUsage,omitempty"`
+	IsError         bool                       `json:"is_error,omitempty"`
+	Result          string                     `json:"result,omitempty"`
+	Errors          []string                   `json:"errors,omitempty"`
+	RequestID       string                     `json:"request_id,omitempty"`
+	Request         *claudeControlReqPayload   `json:"request,omitempty"`
+	Response        *claudeControlRespEnvelope `json:"response,omitempty"`
+}
+
+type claudeCompactMetadata struct {
+	Trigger   string `json:"trigger,omitempty"`
+	PreTokens uint64 `json:"pre_tokens,omitempty"`
+}
+
+type claudeStreamEventPayload struct {
+	Type         string                   `json:"type"`
+	Index        int                      `json:"index,omitempty"`
+	ContentBlock *claudeStreamContentInfo `json:"content_block,omitempty"`
+	Delta        *claudeStreamDeltaInfo   `json:"delta,omitempty"`
+}
+
+type claudeStreamContentInfo struct {
+	Type     string `json:"type"`
+	ID       string `json:"id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
+}
+
+type claudeStreamDeltaInfo struct {
+	Type        string `json:"type"`
+	Text        string `json:"text,omitempty"`
+	Thinking    string `json:"thinking,omitempty"`
+	PartialJSON string `json:"partial_json,omitempty"`
+}
+
+type claudeMessagePayload struct {
+	ID      string               `json:"id,omitempty"`
+	Role    string               `json:"role,omitempty"`
+	Model   string               `json:"model,omitempty"`
+	Content []claudeContentBlock `json:"content,omitempty"`
+	Usage   *claudeUsagePayload  `json:"usage,omitempty"`
+}
+
+type claudeContentBlock struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Input     json.RawMessage `json:"input,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	Thinking  string          `json:"thinking,omitempty"`
+	ToolUseID string          `json:"tool_use_id,omitempty"`
+	Content   json.RawMessage `json:"content,omitempty"`
+	IsError   bool            `json:"is_error,omitempty"`
+}
+
+type claudeUsagePayload struct {
+	InputTokens              uint64 `json:"input_tokens"`
+	OutputTokens             uint64 `json:"output_tokens"`
+	CacheReadInputTokens     uint64 `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens uint64 `json:"cache_creation_input_tokens"`
+}
+
+type claudeModelUse struct {
+	InputTokens              uint64  `json:"inputTokens"`
+	OutputTokens             uint64  `json:"outputTokens"`
+	CacheReadInputTokens     uint64  `json:"cacheReadInputTokens"`
+	CacheCreationInputTokens uint64  `json:"cacheCreationInputTokens"`
+	ContextWindow            uint64  `json:"contextWindow"`
+	MaxOutputTokens          uint64  `json:"maxOutputTokens"`
+	CostUSD                  float64 `json:"costUSD"`
+}
+
+type claudeControlReqPayload struct {
+	Subtype               string            `json:"subtype"`
+	ToolName              string            `json:"tool_name,omitempty"`
+	Input                 json.RawMessage   `json:"input,omitempty"`
+	ToolUseID             string            `json:"tool_use_id,omitempty"`
+	DecisionReason        string            `json:"decision_reason,omitempty"`
+	BlockedPath           string            `json:"blocked_path,omitempty"`
+	PermissionSuggestions []json.RawMessage `json:"permission_suggestions,omitempty"`
+	CallbackID            string            `json:"callback_id,omitempty"`
+}
+
+type claudeControlRespEnvelope struct {
+	Subtype   string          `json:"subtype"`
+	RequestID string          `json:"request_id"`
+	Response  json.RawMessage `json:"response,omitempty"`
+	Error     string          `json:"error,omitempty"`
+}
+
+// claudeInitializeResult 对应 `control_request{subtype:"initialize"}` 返回的实时能力与模型目录快照（research/0032）。
+type claudeInitializeResult struct {
+	Models                []claudeModelCatalogEntry   `json:"models"`
+	Commands              []claudeSlashCommandEntry   `json:"commands"`
+	Agents                []claudeAgentEntry          `json:"agents"`
+	Account               *claudeAccountInfo          `json:"account"`
+	ClaudeCodeVersion     string                      `json:"claude_code_version"`
+	CurrentPermissionMode string                      `json:"current_permission_mode"`
+	OutputStyle           string                      `json:"output_style"`
+	AvailableOutputStyles []string                    `json:"available_output_styles"`
+	FastModeState         string                    `json:"fast_mode_state"`
+	Capabilities          json.RawMessage           `json:"capabilities"`
+}
+
+type claudeModelCatalogEntry struct {
+	Value                    string   `json:"value"`
+	ResolvedModel            string   `json:"resolvedModel"`
+	DisplayName              string   `json:"displayName"`
+	Description              string   `json:"description"`
+	SupportsEffort           bool     `json:"supportsEffort"`
+	SupportedEffortLevels    []string `json:"supportedEffortLevels"`
+	SupportsAdaptiveThinking bool     `json:"supportsAdaptiveThinking"`
+	SupportsFastMode         bool     `json:"supportsFastMode"`
+	SupportsAutoMode         bool     `json:"supportsAutoMode"`
+}
+
+type claudeSlashCommandEntry struct {
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	ArgumentHint string `json:"argumentHint"`
+	Builtin      bool   `json:"builtin"`
+}
+
+type claudeAgentEntry struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+type claudeAccountInfo struct {
+	TokenSource string `json:"tokenSource"`
+	APIProvider string `json:"apiProvider"`
+	Email       string `json:"email"`
+}
+
+// ==============================
+// 私有输入编码、模式映射与磁盘定位辅助
+// ==============================
+
+// encodeClaudeUserFrame 将 [contracts.TurnInput] 编码为 Claude stream-json 用户消息帧。
+// Mentions 与非图片附件通过 [harness.FormatPromptWithContext] 拼入文本块；图片附件直编为 Anthropic base64 内容块。
+func encodeClaudeUserFrame(input contracts.TurnInput) (*claudeOutboundUserFrame, error) {
+	textOnlyInput := contracts.TurnInput{
+		TurnID:   input.TurnID,
+		Prompt:   input.Prompt,
+		Mentions: input.Mentions,
+	}
+	var imageBlocks []any
+	for _, att := range input.Attachments {
+		if att.Kind == corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE {
+			dataBytes := att.Data
+			if len(dataBytes) == 0 && strings.TrimSpace(att.LocalPath) != "" {
+				readBytes, err := os.ReadFile(strings.TrimSpace(att.LocalPath))
+				if err != nil {
+					return nil, fmt.Errorf("read image attachment %q: %w", att.LocalPath, err)
+				}
+				dataBytes = readBytes
+			}
+			if len(dataBytes) == 0 {
+				return nil, fmt.Errorf("%w: image attachment %q has empty data", contracts.ErrInvalidArgument, att.Name)
+			}
+			mimeType := strings.TrimSpace(att.MimeType)
+			if mimeType == "" {
+				mimeType = inferImageMimeType(att.LocalPath, att.Name)
+			}
+			imageBlocks = append(imageBlocks, claudeImageContentBlock{
+				Type: "image",
+				Source: claudeImageSourceBlock{
+					Type:      "base64",
+					MediaType: mimeType,
+					Data:      base64.StdEncoding.EncodeToString(dataBytes),
+				},
+			})
+			continue
+		}
+		textOnlyInput.Attachments = append(textOnlyInput.Attachments, att)
+	}
+
+	promptText, err := harness.FormatPromptWithContext(textOnlyInput, harness.PromptFormatOptions{
+		AllowBinaryAttachmentPathFallback: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	blocks := make([]any, 0, 1+len(imageBlocks))
+	if strings.TrimSpace(promptText) != "" || len(imageBlocks) == 0 {
+		blocks = append(blocks, claudeTextContentBlock{
+			Type: "text",
+			Text: promptText,
+		})
+	}
+	blocks = append(blocks, imageBlocks...)
+
+	return &claudeOutboundUserFrame{
+		Type: "user",
+		Message: claudeOutboundUserObject{
+			Role:    "user",
+			Content: blocks,
+		},
+	}, nil
+}
+
+func inferImageMimeType(paths ...string) string {
+	for _, p := range paths {
+		switch strings.ToLower(filepath.Ext(strings.TrimSpace(p))) {
+		case ".jpg", ".jpeg":
+			return "image/jpeg"
+		case ".webp":
+			return "image/webp"
+		case ".gif":
+			return "image/gif"
+		case ".png":
+			return "image/png"
+		}
+	}
+	return "image/png"
+}
+
+func mapVerdorModeToClaude(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "default", "ask", "manual":
+		return "default"
+	case "accept-edits", "acceptedits", "auto-edit", "autoedits":
+		return "acceptEdits"
+	case "plan", "read-only", "readonly":
+		return "plan"
+	case "dont-ask", "dontask":
+		return "dontAsk"
+	case "yolo", "bypass", "bypass-permissions", "bypasspermissions":
+		return "bypassPermissions"
+	case "auto":
+		return "auto"
+	default:
+		return ""
+	}
+}
+
+func mapClaudeModeToVerdor(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "acceptEdits":
+		return "accept-edits"
+	case "plan":
+		return "plan"
+	case "dontAsk":
+		return "dont-ask"
+	case "bypassPermissions":
+		return "yolo"
+	case "auto":
+		return "accept-edits"
+	default:
+		return "default"
+	}
+}
+
+func mapThoughtLevelToClaudeBudget(raw string) (level string, tokens int, ok bool) {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	switch norm {
+	case "off", "none":
+		return "off", 0, true
+	case "minimal":
+		return "minimal", 2000, true
+	case "low":
+		return "low", 4000, true
+	case "medium", "standard", "balanced":
+		return "medium", 8000, true
+	case "high", "deep":
+		return "high", 16000, true
+	case "xhigh", "extra_high", "extra-high", "maximum":
+		return "xhigh", 32000, true
+	case "max", "ultra":
+		return "max", 64000, true
+	default:
+		return "", 0, false
+	}
+}
+
+func buildClaudeConfigOptions(
+	initRes *claudeInitializeResult,
+	currentModel string,
+	currentThought string,
+	currentMode string,
+) []*corev1.SessionConfigOption {
+	var opts []*corev1.SessionConfigOption
+
+	var modelChoices []*corev1.SessionConfigChoice
+	var activeModelEntry *claudeModelCatalogEntry
+	if initRes != nil {
+		for idx := range initRes.Models {
+			m := &initRes.Models[idx]
+			val := strings.TrimSpace(m.Value)
+			if val == "" {
+				continue
+			}
+			label := strings.TrimSpace(m.DisplayName)
+			if label == "" {
+				label = val
+			}
+			var efforts []string
+			for _, ef := range m.SupportedEffortLevels {
+				if t := strings.TrimSpace(ef); t != "" {
+					efforts = append(efforts, t)
+				}
+			}
+			modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
+				Value:       val,
+				Label:       label,
+				Description: strings.TrimSpace(m.Description),
+			})
+			if activeModelEntry == nil && currentModel != "" &&
+				(strings.EqualFold(val, currentModel) || strings.EqualFold(m.ResolvedModel, currentModel)) {
+				activeModelEntry = m
+			}
+		}
+		if activeModelEntry == nil && len(initRes.Models) > 0 {
+			activeModelEntry = &initRes.Models[0]
+		}
+	}
+	if currentModel == "" && activeModelEntry != nil {
+		currentModel = strings.TrimSpace(activeModelEntry.Value)
+	}
+	if len(modelChoices) > 0 || currentModel != "" {
+		opts = append(opts, &corev1.SessionConfigOption{
+			Id:           "model",
+			Name:         "模型",
+			Category:     "model",
+			Kind:         "select",
+			CurrentValue: currentModel,
+			Choices:      modelChoices,
+		})
+	}
+
+	// 思考深度档位：优先消费当前模型上报的 supportedEffortLevels，缺省提供标准四档。
+	effortLevels := []string{"off", "low", "medium", "high", "max"}
+	if activeModelEntry != nil && len(activeModelEntry.SupportedEffortLevels) > 0 {
+		effortLevels = append([]string{"off"}, activeModelEntry.SupportedEffortLevels...)
+	}
+	effortChoices := make([]*corev1.SessionConfigChoice, 0, len(effortLevels))
+	seenEff := make(map[string]struct{}, len(effortLevels))
+	for _, lv := range effortLevels {
+		norm := strings.ToLower(strings.TrimSpace(lv))
+		if norm == "" {
+			continue
+		}
+		if _, dup := seenEff[norm]; dup {
+			continue
+		}
+		seenEff[norm] = struct{}{}
+		effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
+			Value: norm,
+			Label: claudeEffortDisplayLabel(norm),
+		})
+	}
+	if currentThought == "" {
+		currentThought = "medium"
+	}
+	opts = append(opts, &corev1.SessionConfigOption{
+		Id:           "thought_level",
+		Name:         "思考深度",
+		Category:     "thought_level",
+		Kind:         "select",
+		CurrentValue: currentThought,
+		Choices:      effortChoices,
+	})
+
+	modeVal := mapClaudeModeToVerdor(mapVerdorModeToClaude(currentMode))
+	if currentMode == "" && initRes != nil && strings.TrimSpace(initRes.CurrentPermissionMode) != "" {
+		modeVal = mapClaudeModeToVerdor(initRes.CurrentPermissionMode)
+	}
+	opts = append(opts, &corev1.SessionConfigOption{
+		Id:           "mode",
+		Name:         "权限模式",
+		Category:     "mode",
+		Kind:         "select",
+		CurrentValue: modeVal,
+		Choices: []*corev1.SessionConfigChoice{
+			{Value: "default", Label: "默认询问", Description: "危险操作与写变更需人工确认"},
+			{Value: "accept-edits", Label: "自动放行编辑", Description: "自动允许文件编辑，命令仍需确认"},
+			{Value: "plan", Label: "只读规划", Description: "仅分析与规划，禁止写入或命令执行"},
+			{Value: "dont-ask", Label: "静默拒绝未授权", Description: "未预授权操作自动拒绝，不弹窗阻塞"},
+			{Value: "yolo", Label: "完全自动放行", Description: "跳过全部工具权限审批确认"},
+		},
+	})
+
+	return opts
+}
+
+func claudeEffortDisplayLabel(level string) string {
+	switch level {
+	case "off":
+		return "关闭"
+	case "minimal":
+		return "极简"
+	case "low":
+		return "低"
+	case "medium":
+		return "中"
+	case "high":
+		return "高"
+	case "xhigh":
+		return "极高"
+	case "max":
+		return "最大"
+	default:
+		return level
+	}
+}
+
+func buildClaudeSlashCommands(initRes *claudeInitializeResult) []*corev1.SlashCommandInfo {
+	if initRes == nil || len(initRes.Commands) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SlashCommandInfo, 0, len(initRes.Commands))
+	for _, cmd := range initRes.Commands {
+		name := strings.TrimPrefix(strings.TrimSpace(cmd.Name), "/")
+		if name == "" {
+			continue
+		}
+		out = append(out, &corev1.SlashCommandInfo{
+			Name:        name,
+			Description: strings.TrimSpace(cmd.Description),
+			Usage:       strings.TrimSpace(cmd.ArgumentHint),
+			Available:   true,
+			Source:      "claude-code",
+		})
+	}
+	return out
+}
+
+// escapeClaudeProjectDirName 按 Claude Code 官方规则将工作区路径转为项目目录名：
+// 所有非 `[A-Za-z0-9]` 字符统一替换为 `-`（design/0048 §二.5）。
+func escapeClaudeProjectDirName(cwd string) string {
+	cleaned := strings.TrimSpace(cwd)
+	if cleaned == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for i := 0; i < len(cleaned); i++ {
+		ch := cleaned[i]
+		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+		if isAlphaNum {
+			b.WriteByte(ch)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+// claudeProjectCandidateDirs 枚举 `<homeDir>/.claude/projects/<escaped-cwd>` 候选目录，
+// 同时覆盖原始路径与 `filepath.EvalSymlinks` 真实路径以兼容 macOS `/var` -> `/private/var`（design/0048 §二.5）。
+func claudeProjectCandidateDirs(homeDir string, cwds ...string) []string {
+	trimmedHome := strings.TrimSpace(homeDir)
+	if trimmedHome == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			trimmedHome = h
+		}
+	}
+	if trimmedHome == "" {
+		return nil
+	}
+	projectsRoot := filepath.Join(trimmedHome, ".claude", "projects")
+	seen := make(map[string]struct{})
+	var dirs []string
+	addCWD := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		cleaned := filepath.Clean(trimmed)
+		if abs, err := filepath.Abs(cleaned); err == nil {
+			cleaned = abs
+		}
+		for _, candPath := range []string{cleaned} {
+			escaped := escapeClaudeProjectDirName(candPath)
+			if escaped == "" {
+				continue
+			}
+			dir := filepath.Join(projectsRoot, escaped)
+			if _, dup := seen[dir]; !dup {
+				seen[dir] = struct{}{}
+				dirs = append(dirs, dir)
+			}
+		}
+		if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" && resolved != cleaned {
+			escaped := escapeClaudeProjectDirName(filepath.Clean(resolved))
+			if escaped != "" {
+				dir := filepath.Join(projectsRoot, escaped)
+				if _, dup := seen[dir]; !dup {
+					seen[dir] = struct{}{}
+					dirs = append(dirs, dir)
+				}
+			}
+		}
+	}
+	for _, c := range cwds {
+		addCWD(c)
+	}
+	return dirs
+}
+
+func validateSafeClaudeSessionID(extSessionID string) (string, error) {
+	trimmed := strings.TrimSpace(extSessionID)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: empty claude external session id", contracts.ErrInvalidArgument)
+	}
+	if strings.ContainsAny(trimmed, `/\`) || strings.Contains(trimmed, "..") || trimmed == "." {
+		return "", fmt.Errorf("%w: unsafe claude external session id %q", contracts.ErrInvalidArgument, extSessionID)
+	}
+	return trimmed, nil
+}
+
+// resolveClaudeSessionJSONLPath 安全定位 Claude 本地持久化会话 JSONL 文件，
+// 逐层使用 `os.Lstat` 验证父目录与目标文件均非符号链接（incidents/0007）。
+func resolveClaudeSessionJSONLPath(homeDir, extSessionID string, cwds ...string) (string, error) {
+	safeID, err := validateSafeClaudeSessionID(extSessionID)
+	if err != nil {
+		return "", err
+	}
+	targetName := safeID + ".jsonl"
+	for _, dir := range claudeProjectCandidateDirs(homeDir, cwds...) {
+		dirInfo, dErr := os.Lstat(dir)
+		if dErr != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		cand := filepath.Join(dir, targetName)
+		fInfo, fErr := os.Lstat(cand)
+		if fErr != nil || fInfo.Mode()&os.ModeSymlink != 0 || !fInfo.Mode().IsRegular() {
+			continue
+		}
+		return cand, nil
+	}
+	return "", os.ErrNotExist
+}

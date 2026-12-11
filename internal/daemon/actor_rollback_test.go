@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -757,5 +758,117 @@ func TestRestoreDormantActorWithConfigAndRollbackNoDeadlock(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("deadlock detected: restoreDormantActorSingleflight blocked on p.mu while Config and RollbackFactory are both set")
+	}
+}
+
+func TestDormantClaudeAndCodexCheckpointsAndDeleteMainlinePurge(t *testing.T) {
+	tmpRoot := t.TempDir()
+	store, err := storage.Open(filepath.Join(tmpRoot, "daemon.sqlite3"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	ctx := context.Background()
+	nowMs := time.Now().UnixMilli()
+	wsDir := filepath.Join(tmpRoot, "ws")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+
+	for _, tc := range []struct {
+		sessID     string
+		kind       corev1.HarnessKind
+		providerID string
+		extID      string
+	}{
+		{sessID: "dormant-claude", kind: corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE, providerID: "claude-code", extID: "claude-ext-1"},
+		{sessID: "dormant-codex", kind: corev1.HarnessKind_HARNESS_KIND_CODEX, providerID: "codex", extID: "codex-thr-1"},
+	} {
+		if err := store.CreateSession(ctx, &contracts.SessionRecord{
+			SessionID:         tc.sessID,
+			Title:             tc.sessID,
+			WorkspaceRoot:     wsDir,
+			EffectiveCWD:      wsDir,
+			HarnessKind:       tc.kind,
+			ProviderID:        tc.providerID,
+			ExternalSessionID: tc.extID,
+			HarnessCapabilities: &corev1.HarnessCapabilities{
+				SupportsConversationRollback: true,
+			},
+			TurnStatus:    corev1.TurnStatus_TURN_STATUS_COMPLETED,
+			CreatedUnixMs: nowMs,
+			UpdatedUnixMs: nowMs,
+		}); err != nil {
+			t.Fatalf("CreateSession %s: %v", tc.sessID, err)
+		}
+		for i, tid := range []string{"turn-1", "turn-2"} {
+			if _, err := store.CommitTurnTx(ctx, contracts.CommitTurnParams{
+				SessionID:       tc.sessID,
+				TurnID:          tid,
+				TimestampUnixMs: nowMs + int64(i),
+				Message: &contracts.StoredMessage{
+					MessageID: fmt.Sprintf("msg-%s-%s", tc.sessID, tid),
+					SessionID: tc.sessID,
+					TurnID:    tid,
+					Role:      corev1.MessageRole_MESSAGE_ROLE_USER,
+					Blocks: []*corev1.ContentBlock{
+						{Block: &corev1.ContentBlock_Text{Text: &corev1.TextContentBlock{Text: "msg " + tid}}},
+					},
+					CreatedUnixMs: nowMs + int64(i),
+				},
+			}); err != nil {
+				t.Fatalf("CommitTurnTx %s/%s: %v", tc.sessID, tid, err)
+			}
+		}
+	}
+
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:           store,
+		Config:          &stubSettingsConfig{settings: &contracts.SettingsConfig{}},
+		Harnesses:       &mockRollbackProvider{purgeCh: make(chan string, 4)},
+		RollbackFactory: harness.NewRollbackCoordinatorFactory(),
+		DaemonEpoch:     "dormant-claude-codex-epoch",
+	})
+	defer func() { _ = pool.Close(context.Background()) }()
+
+	for _, sessID := range []string{"dormant-claude", "dormant-codex"} {
+		cpResp, err := pool.ListTurnCheckpoints(ctx, &corev1.ListTurnCheckpointsRequest{SessionId: sessID})
+		if err != nil {
+			t.Fatalf("ListTurnCheckpoints(%s): %v", sessID, err)
+		}
+		if len(cpResp.GetCheckpoints()) != 2 {
+			t.Fatalf("%s checkpoints len = %d, want 2", sessID, len(cpResp.GetCheckpoints()))
+		}
+		for _, cp := range cpResp.GetCheckpoints() {
+			if !cp.GetCanRollbackConversation() {
+				t.Fatalf("%s turn %s expected CanRollbackConversation=true in dormant state", sessID, cp.GetTurnId())
+			}
+		}
+		if _, err := pool.DeleteSession(ctx, &corev1.DeleteSessionRequest{SessionId: sessID}); err != nil {
+			t.Fatalf("DeleteSession(%s): %v", sessID, err)
+		}
+	}
+
+	pending, err := store.ListDueExternalPurges(ctx, nowMs+10_000, 10)
+	if err != nil {
+		t.Fatalf("ListDueExternalPurges: %v", err)
+	}
+	foundByExt := make(map[string]contracts.PendingExternalPurge, len(pending))
+	for _, p := range pending {
+		foundByExt[p.ExternalSessionID] = p
+	}
+	for _, extID := range []string{"claude-ext-1", "codex-thr-1"} {
+		item, ok := foundByExt[extID]
+		if !ok {
+			t.Fatalf("expected dormant DeleteSession to enqueue mainline purge for %q, got %+v", extID, pending)
+		}
+		var prof map[string]string
+		if err := json.Unmarshal([]byte(item.LaunchProfileJSON), &prof); err != nil {
+			t.Fatalf("unmarshal LaunchProfileJSON for %q: %v", extID, err)
+		}
+		if prof["effective_cwd"] != wsDir || prof["workspace_root"] != wsDir || prof["isolation_mode"] == "" {
+			t.Fatalf("unexpected LaunchProfileJSON for %q: %+v", extID, prof)
+		}
 	}
 }

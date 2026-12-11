@@ -1092,6 +1092,25 @@ func CollectAllRollbackPurges(
 		}
 	}
 
+	// 休眠态或重启冷态（strategy == nil）删会话时，补充采集主线 ExternalSessionID 待清理任务，
+	// 防止外部本地会话文件或线程残留（design/0042）。
+	mainExtID := strings.TrimSpace(rec.ExternalSessionID)
+	if strategy == nil && rec.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO && mainExtID != "" {
+		hasMain := false
+		for _, anc := range anchors {
+			if strings.TrimSpace(anc.PreTurnExternalID) == mainExtID {
+				hasMain = true
+				break
+			}
+		}
+		if !hasMain {
+			anchors = append(anchors, contracts.TurnRollbackAnchor{
+				SessionID:         rec.SessionID,
+				PreTurnExternalID: mainExtID,
+			})
+		}
+	}
+
 	if len(anchors) == 0 {
 		return nil, nil
 	}
@@ -1103,6 +1122,13 @@ func CollectAllRollbackPurges(
 	if len(targets) == 0 {
 		// 冷态无活跃 Strategy 实例时，仍按锚点原始标识与会话真实 provider_id 构造脱敏销毁目标交由驱动级 Purger 处理。
 		targets = defaultPurgeTargetsFromAnchors(rec.SessionID, rec.HarnessKind, rec.ProviderID, anchors)
+	}
+	if fallbackProf := buildSessionRecordPurgeProfileJSON(rec); fallbackProf != "" {
+		for i := range targets {
+			if strings.TrimSpace(targets[i].LaunchProfileJSON) == "" {
+				targets[i].LaunchProfileJSON = fallbackProf
+			}
+		}
 	}
 	return buildPendingPurges(rec.SessionID, rec.HarnessKind, targets, time.Now().UnixMilli()), nil
 }
@@ -1428,6 +1454,29 @@ func encodeRedoStack(stack []contracts.RollbackRedoEntry) string {
 	raw, err := json.Marshal(stack)
 	if err != nil {
 		return "[]"
+	}
+	return string(raw)
+}
+
+type sessionRecordPurgeProfile struct {
+	EffectiveCWD  string `json:"effective_cwd,omitempty"`
+	WorkspaceRoot string `json:"workspace_root,omitempty"`
+}
+
+func buildSessionRecordPurgeProfileJSON(rec *contracts.SessionRecord) string {
+	if rec == nil {
+		return ""
+	}
+	prof := sessionRecordPurgeProfile{
+		EffectiveCWD:  strings.TrimSpace(rec.EffectiveCWD),
+		WorkspaceRoot: strings.TrimSpace(rec.WorkspaceRoot),
+	}
+	if prof.EffectiveCWD == "" && prof.WorkspaceRoot == "" {
+		return ""
+	}
+	raw, err := json.Marshal(prof)
+	if err != nil {
+		return ""
 	}
 	return string(raw)
 }

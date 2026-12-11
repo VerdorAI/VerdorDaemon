@@ -260,3 +260,49 @@ func TestStrategyDriver_RoutingNoSilentFallbackPoolBroadcastAndOptionalInterface
 			acpStrat.closedCount, rpcStrat.closedCount, reg.LivePooledProcessCount())
 	}
 }
+
+type metadataStrategy struct {
+	fakeTransportStrategy
+	providerID string
+	order      int
+	meta       harness.CatalogMetadata
+}
+
+func (m *metadataStrategy) ProviderID() string { return m.providerID }
+func (m *metadataStrategy) CatalogOrder() int  { return m.order }
+func (m *metadataStrategy) CatalogMetadata() harness.CatalogMetadata {
+	return m.meta
+}
+
+func TestStrategyDriver_DelegatesMetadataAndNeverLeaksSnakeCaseClaudeID(t *testing.T) {
+	strat := &metadataStrategy{
+		fakeTransportStrategy: fakeTransportStrategy{name: "stream-json", available: true},
+		providerID:            "claude-code",
+		order:                 20,
+		meta: harness.CatalogMetadata{
+			DisplayName: "Claude Code",
+			Group:       corev1.HarnessGroup_HARNESS_GROUP_NATIVE,
+			Tier:        corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_FEATURED,
+			IconKey:     "claude-code",
+		},
+	}
+	drv := harness.NewStrategyDriver(corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE, "stream-json", nil, strat)
+	if drv.ProviderID() != "claude-code" || drv.CatalogOrder() != 20 {
+		t.Fatalf("unexpected delegated id=%q order=%d", drv.ProviderID(), drv.CatalogOrder())
+	}
+
+	disabled := drv.Probe(context.Background(), &contracts.HarnessConfigEntry{Enabled: false})
+	if disabled.GetId() != "claude-code" || disabled.GetDisplayName() != "Claude Code" ||
+		disabled.GetGroup() != corev1.HarnessGroup_HARNESS_GROUP_NATIVE ||
+		disabled.GetTier() != corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_FEATURED {
+		t.Fatalf("disabled StrategyDriver leaked or dropped metadata: %+v", disabled)
+	}
+
+	unknown := drv.Probe(context.Background(), &contracts.HarnessConfigEntry{
+		Enabled: true,
+		Options: map[string]string{"protocol": "nonexistent"},
+	})
+	if unknown.GetId() != "claude-code" || unknown.GetDisplayName() != "Claude Code" {
+		t.Fatalf("unknown strategy branch leaked or dropped metadata: %+v", unknown)
+	}
+}

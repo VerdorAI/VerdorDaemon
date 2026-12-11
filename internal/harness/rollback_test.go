@@ -2,6 +2,7 @@ package harness_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -392,5 +393,42 @@ func TestRollbackCoordinatorDualTrackThreeModesAndCompensation(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(repoDir, "app.go")); string(got) != "package app\n// external editor tweak\n" {
 		t.Fatalf("expected external editor tweak recovered via Redo, got %q", string(got))
+	}
+}
+
+func TestCollectAllRollbackPurges_DormantMainlineIncludesLaunchProfile(t *testing.T) {
+	tmpRoot := t.TempDir()
+	store, err := storage.Open(filepath.Join(tmpRoot, "daemon.sqlite3"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	ctx := context.Background()
+	rec := &contracts.SessionRecord{
+		SessionID:         "sess-dormant-claude",
+		WorkspaceRoot:     "/ws/root",
+		EffectiveCWD:      "/ws/effective",
+		HarnessKind:       corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+		ProviderID:        "claude-code",
+		ExternalSessionID: "claude-main-uuid-1",
+	}
+	if err := store.CreateSession(ctx, rec); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	purges, err := harness.CollectAllRollbackPurges(ctx, store, rec, nil)
+	if err != nil {
+		t.Fatalf("CollectAllRollbackPurges: %v", err)
+	}
+	if len(purges) != 1 || purges[0].ExternalSessionID != "claude-main-uuid-1" || purges[0].ProviderID != "claude-code" {
+		t.Fatalf("unexpected dormant mainline purges: %+v", purges)
+	}
+	var prof map[string]string
+	if err := json.Unmarshal([]byte(purges[0].LaunchProfileJSON), &prof); err != nil {
+		t.Fatalf("decode LaunchProfileJSON: %v", err)
+	}
+	if prof["effective_cwd"] != "/ws/effective" || prof["workspace_root"] != "/ws/root" {
+		t.Fatalf("unexpected LaunchProfileJSON fields: %+v", prof)
 	}
 }

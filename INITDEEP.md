@@ -4,7 +4,7 @@
 
 ## 概述
 
-幽篁（Verdor，`verdor.dev`）的 Go 1.26 纯 Go 零 CGO 常驻守护进程与单二进制后端核心，基于 `bamboo-base-go` v2 装配运行时，对外通过本机 UDS、可选 Direct TLS 1.3 及 `VerdorHub` 零知识 Noise NK/yamux 中继（含 HTTP/1.1 Connect JSON Bridge）提供全套 `verdor.core.v1` 服务；内部编排多会话 Actor 池、SQLite WAL 持久化（Schema v8）、内生 Bamboo 与外部执行引擎（ACP / Antigravity / Pi）、`models.dev` 模型目录与平台 AI 能力、内嵌聚合 MCP 网关、多运行时插件宿主（含外部插件导入）、虚拟项目投影与 Ed25519 验签自更新。
+幽篁（Verdor，`verdor.dev`）的 Go 1.26 纯 Go 零 CGO 常驻守护进程与单二进制后端核心，基于 `bamboo-base-go` v2 装配运行时，对外通过本机 UDS、可选 Direct TLS 1.3 及 `VerdorHub` 零知识 Noise NK/yamux 中继（含 HTTP/1.1 Connect JSON Bridge）提供全套 `verdor.core.v1` 服务；内部编排多会话 Actor 池、SQLite WAL 持久化（Schema v8）、内生 Bamboo 与外部执行引擎（ACP / Antigravity / Pi / Claude Code / Codex）、`models.dev` 模型目录与平台 AI 能力、内嵌聚合 MCP 网关、多运行时插件宿主（含外部插件导入）、虚拟项目投影与 Ed25519 验签自更新。
 
 ## 目录结构
 
@@ -13,7 +13,7 @@ VerdorDaemon/
 ├── go.mod / go.sum                # Go 1.26 模块清单（纯 Go 零 CGO，bamboo-base-go v2.0.0-rc.2）
 ├── Dockerfile / docker-compose*.yml # 多架构 Alpine 生产镜像与容器编排（10001:10001 非特权）
 ├── .github/workflows/             # ci.yml 与 release.yml（多平台裸二进制 + Ed25519 签名 + 双仓镜像）
-├── cmd/verdor/                    # 统一单二进制入口与默认 Driver 注册（Bamboo/ACP/Antigravity/Pi）
+├── cmd/verdor/                    # 统一单二进制入口（委托 app.NewDefaultHarnessProvider 注册 Bamboo/Antigravity/Pi/Claude Code/Codex/ACP）
 ├── proto/                         # Protobuf 唯一契约源（buf.yaml + buf.gen.yaml + core/v1 + plugin/v1）
 ├── gen/                           # buf generate 自动生成产物（.pb.go 与 _grpc.pb.go，勿手改）
 ├── pkg/pluginsdk/                 # 外部 go-grpc-plugins 自包含 SDK 与黄金测试夹具（fixtures/）
@@ -52,7 +52,7 @@ VerdorDaemon/
 | 修改进程组隔离或孤儿回收 | `internal/supervisor/` | Unix `Setsid` / Windows Job Object + 启动时间戳校验 |
 | 调整交互/后台 PTY 或视口抢占 | `internal/background/` | 默认 120×36，1–4 MiB 环形缓冲 |
 | 修改会话 Actor、闲置休眠、更新或 gRPC | [`internal/daemon/INITDEEP.md`](./internal/daemon/INITDEEP.md) | `SessionActor`、三层闲置治理、`ApprovalBroker`、`UpdateDaemon` |
-| 接入或调试内生/外部执行引擎 | [`internal/harness/INITDEEP.md`](./internal/harness/INITDEEP.md) | `bamboo/` + ACP（含复用池/SubAgent）/ Antigravity / Pi |
+| 接入或调试内生/外部执行引擎 | [`internal/harness/INITDEEP.md`](./internal/harness/INITDEEP.md) | `bamboo/` + ACP（含复用池/SubAgent）/ Antigravity / Pi / Claude Code / Codex |
 | 调整模型元数据目录或平台 AI 轻调用 | `internal/modelcatalog/` + `internal/platformai/` | `models.dev` ETag 缓存与 `ToolChoice="none"` 无污染轻调用 |
 | 调整内嵌 MCP 网关、打标工具或 Skill | `internal/mcpbridge/` + `internal/skills/` | 32 字节会话 Bearer Token、`verdor_manage_session_tags`、`os.OpenRoot` |
 | 修改插件宿主、外部导入或隔离凭据 | [`internal/plugin/INITDEEP.md`](./internal/plugin/INITDEEP.md) | `Broker`、`GrantManager`、`HostCallbackHub`、`importer/`、`secrets.json` |
@@ -116,7 +116,7 @@ buf generate proto                                  # 修改 proto/*.proto 后�
 - [config 知识索引](./internal/config/INITDEEP.md) — 宿主机布局、权限校验、`snake_case`、Hub 配置、预置服务商与 `ConfigService`
 - [storage 知识索引](./internal/storage/INITDEEP.md) — 单连接 SQLite WAL、Schema v8、序列号事务与标签/净变更仓储
 - [transport 知识索引](./internal/transport/INITDEEP.md) — UDS 原子接管、TLS 1.3、Origin 标记与 VerdorHub Noise NK/yamux/Connect 桥接
-- [harness 知识索引](./internal/harness/INITDEEP.md) — 驱动注册表、策略路由、I/O 归一化、`bamboo/` 与 ACP/Antigravity/Pi 适配器
+- [harness 知识索引](./internal/harness/INITDEEP.md) — 驱动注册表、策略路由、I/O 归一化、`bamboo/` 与 ACP/Antigravity/Pi/Claude Code/Codex 适配器
 - [plugin 知识索引](./internal/plugin/INITDEEP.md) — 多运行时插件宿主、`HostCallbackHub`、哈希授权、`secrets.json` 与 `importer/` 导入
 - [project 知识索引](./internal/project/INITDEEP.md) — 虚拟项目投影空间、原子挂载与范围仲裁
 - [workspace 知识索引](./internal/workspace/INITDEEP.md) — 工作区/外部文件预览、`@mention`、Git 缓存/Worktree 与目录监听

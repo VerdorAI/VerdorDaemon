@@ -19,6 +19,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/bamboo"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/external"
 	"github.com/VerdorAI/VerdorDaemon/internal/mcpbridge"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
@@ -876,6 +877,55 @@ func (r *Runtime) aggregateExternalMCPConfigs(ctx context.Context) ([]contracts.
 		}
 	}
 	return merged, nil
+}
+
+// NewDefaultHarnessProvider 装配 VerdorDaemon 标准执行引擎注册表：
+// 包含内生 Bamboo、原生外部专有驱动（Antigravity、Pi、Claude Code `stream-json`、Codex `app-server`）
+// 以及 24 款精选原生态 ACP 驱动（Claude Code 与 Codex 严禁进入统一 ACP 池，遵循 design/0046、design/0048 与 design/0049）。
+func NewDefaultHarnessProvider(
+	cfg contracts.ConfigManager,
+	sup *supervisor.ProcessSupervisor,
+	bg *background.BackgroundManager,
+) (contracts.HarnessProvider, error) {
+	daemonDir := ""
+	if cfg != nil {
+		daemonDir = cfg.Paths().DaemonDir
+	}
+	reg := harness.NewRegistry(
+		harness.DriverDeps{
+			Config:       cfg,
+			Supervisor:   sup,
+			AuthTerminal: bg,
+		},
+		bamboo.NewDriver(cfg),
+		external.NewAntigravityDriverWithDir(daemonDir),
+		external.NewPiDriver(),
+		harness.NewStrategyDriver(
+			corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+			"stream-json",
+			nil,
+			external.NewClaudeCodeDriver(),
+		),
+		harness.NewStrategyDriver(
+			corev1.HarnessKind_HARNESS_KIND_CODEX,
+			"app-server",
+			nil,
+			external.NewCodexDriver(),
+		),
+	)
+	external.RegisterCuratedACPDrivers(reg, cfg)
+	reg.SetAuthProvider(external.NewACPAuthCoordinator(external.ACPAuthCoordinatorOptions{
+		Registry:     reg,
+		Config:       cfg,
+		Supervisor:   sup,
+		AuthTerminal: bg,
+	}))
+	reg.SetInstallerProvider(external.NewACPManagedInstaller(external.ACPManagedInstallerOptions{
+		Registry:  reg,
+		Config:    cfg,
+		DaemonDir: daemonDir,
+	}))
+	return reg, nil
 }
 
 func (r *Runtime) watchEphemeralParent() {

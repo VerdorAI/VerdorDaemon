@@ -1,13 +1,13 @@
 // Package external 实现 VerdorDaemon 对接外部 CLI 与 Agent 运行时的标准 [harness.Driver] 适配器集合。
 //
-// 本包依据 design/0003、design/0017、design/0031、design/0032、design/0038、design/0039 与
-// research/0012、research/0013、research/0020、research/0023、research/0025、research/0026 位于外部执行引擎适配层，
+// 本包依据 design/0003、design/0017、design/0031、design/0032、design/0038、design/0039、design/0048、design/0049 与
+// research/0012、research/0013、research/0020、research/0023、research/0025、research/0026、research/0032 位于外部执行引擎适配层，
 // 向下封装异构子进程的命令行装配、多会话连接复用池、子代理绑定与标准流协议编解码，
 // 向上统一实现 [harness.Driver]、[harness.WarmupDriver] 与 [contracts.HarnessSession]（含多项可选能力接口），由宿主入口注册至 [harness.Registry]。
 //
-// # 三大外部适配器与协议优先级
+// # 五大外部适配器与协议优先级
 //
-// 本包提供三款遵循「协议优先（Protocol-First）」原则的外部适配器，分别通过独立构造器创建：
+// 本包提供五款遵循「协议优先（Protocol-First）」原则的外部适配器，分别通过独立构造器创建：
 //
 //   - [ACPDriver]（[NewACPDriver]）：通用 ACP v2 适配器，通过 stdio JSON-RPC 2.0 驱动任意兼容 ACP 的代理；
 //     支持通过 `settings.json` 的 `binary_path`、`options.command`、会话选项或环境变量 [EnvACPCommand] 指定命令，
@@ -22,7 +22,16 @@
 //     支持内嵌扩展 `verdor-bridge.mjs` 注入以激活参数级工具审批改写（`SupportsApprovalRewrite = true`）、
 //     技能隔离（`SupportsSkillIsolation`）与 MCP 覆盖（`SupportsMcpOverride`），未挂载桥接扩展时自动诚实降级为 `false`；
 //     支持 `steer`、`follow_up`、`abort`、[contracts.ConfigOptionsSession]、[contracts.ForkableSession]、
-//     [contracts.CompactableSession]、[contracts.SlashCommandsSession]，并强制使用隔离的 `--session-dir` 与可选隔离 `PI_CODING_AGENT_DIR`。
+//     [contracts.CompactableSession]、[contracts.SlashCommandsSession]，并强制使用隔离的 `--session-dir` 与可选隔离 `PI_CODING_AGENT_DIR`；
+//   - [ClaudeCodeDriver]（[NewClaudeCodeDriver]）：Anthropic Claude Code 原生双向 `stream-json` RPC 适配器
+//     （`claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`），
+//     支持实时双向 `control_request`/`control_response`（含 `AskUserQuestion`、文件与 Bash 审批及权限规则）、
+//     动态切换模型/思考深度/权限模式、[contracts.SlashCommandsSession]、[contracts.ForkableSession]（非破坏性 `.jsonl` 复制分叉与倒带回退），
+//     以及按 CLI `--help` 探针构造的 `verdor_managed` 隔离环境（`--setting-sources local`、`--strict-mcp-config` 与 `--disable-slash-commands`）；
+//   - [CodexDriver]（[NewCodexDriver]）：OpenAI Codex 原生 JSON-RPC 2.0 `app-server --listen stdio://` 适配器，
+//     依托按工作区指纹/隔离域/审批边界分桶的共享长连接池（`codexMuxPool`）复用常驻进程、支持开局 Warmup、
+//     动态配置（`model` / `reasoning_effort` / `approval_policy`）、`turn/steer` 实时插话、[contracts.CompactableSession]、
+//     `thread/rollback` 原位无损回退（与回退重放恢复），并基于 `--sandbox` 与 `CODEX_HOME` 构造零宿主污染隔离档案。
 //
 // # 典型用法
 //

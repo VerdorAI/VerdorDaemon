@@ -1,0 +1,1333 @@
+package external
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+)
+
+// ==============================
+// 私有 Claude Code 会话与双向控制流多路复用实现
+// ==============================
+
+var (
+	_ contracts.HarnessSession         = (*claudeSession)(nil)
+	_ contracts.ConfigOptionsSession   = (*claudeSession)(nil)
+	_ contracts.SlashCommandsSession   = (*claudeSession)(nil)
+	_ contracts.ForkableSession        = (*claudeSession)(nil)
+	_ contracts.RollbackCapableSession = (*claudeSession)(nil)
+	_ contracts.PoolMetadataSession    = (*claudeSession)(nil)
+)
+
+type claudePendingApproval struct {
+	ApprovalID   string
+	ControlReqID string
+	ToolCallID   string
+	ToolName     string
+	RawInputJSON string
+	Suggestions  []json.RawMessage
+	TurnCancelCh chan struct{}
+}
+
+type claudeSession struct {
+	supervisor *supervisor.ProcessSupervisor
+	launchCfg  claudeLaunchConfig
+	emitter    *harness.EventEmitter
+
+	writeMu sync.Mutex
+
+	ctrlMu          sync.Mutex
+	ctrlSeq         atomic.Uint64
+	pendingControls map[string]chan claudeControlRespEnvelope
+
+	stateMu           sync.Mutex
+	proc              *supervisor.ManagedProcess
+	stdin             *os.File
+	stdout            *os.File
+	stderr            *os.File
+	stderrTail        *tailBuffer
+	appendPromptFile  string
+	closing           bool
+	closed            bool
+	externalSessionID string
+	currentModel      string
+	currentThought    string
+	currentMode       string
+	initResult        *claudeInitializeResult
+	configOptions     []*corev1.SessionConfigOption
+	slashCommands     []*corev1.SlashCommandInfo
+	activeTurnID      string
+	turnCancelCh      chan struct{}
+	turnDoneCh        chan struct{}
+	interruptedTurn   bool
+	lastUserUUID      string
+	lastAssistantUUID string
+	turnUserUUID      string
+	toolNames         map[string]string
+	toolStartTimes    map[string]time.Time
+	pendingApprovals  map[string]claudePendingApproval
+	redoStack         []contracts.RollbackRedoToken
+	procDoneCh        chan struct{}
+
+	rollbackStrat *claudeRollbackStrategy
+	closeOnce     sync.Once
+}
+
+func newClaudeSession(sup *supervisor.ProcessSupervisor, cfg claudeLaunchConfig) *claudeSession {
+	s := &claudeSession{
+		supervisor:        sup,
+		launchCfg:         cfg,
+		emitter:           harness.NewEventEmitter(defaultEventBufSize),
+		pendingControls:   make(map[string]chan claudeControlRespEnvelope),
+		externalSessionID: strings.TrimSpace(cfg.ExternalSessionID),
+		currentModel:      strings.TrimSpace(cfg.InitialModel),
+		currentThought:    strings.TrimSpace(cfg.InitialThought),
+		currentMode:       mapClaudeModeToVerdor(mapVerdorModeToClaude(cfg.InitialMode)),
+		toolNames:         make(map[string]string),
+		toolStartTimes:    make(map[string]time.Time),
+		pendingApprovals:  make(map[string]claudePendingApproval),
+	}
+	if s.externalSessionID != "" {
+		s.emitter.SetExternalSessionID(s.externalSessionID)
+	}
+	s.rollbackStrat = &claudeRollbackStrategy{sess: s}
+	return s
+}
+
+func (s *claudeSession) Kind() corev1.HarnessKind {
+	return corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE
+}
+
+func (s *claudeSession) Capabilities() *corev1.HarnessCapabilities {
+	skillIso := s.launchCfg.IsoProfile != nil && s.launchCfg.IsoProfile.SupportsSkillIsolation
+	mcpOv := s.launchCfg.IsoProfile != nil && s.launchCfg.IsoProfile.SupportsMCPOverride
+	return claudeCapabilities(skillIso, mcpOv)
+}
+
+func (s *claudeSession) ExternalSessionID() string {
+	return s.emitter.ExternalSessionID()
+}
+
+func (s *claudeSession) Events() <-chan contracts.CanonicalEvent {
+	return s.emitter.Events()
+}
+
+func (s *claudeSession) RollbackStrategy() contracts.RollbackStrategy {
+	return s.rollbackStrat
+}
+
+func (s *claudeSession) PoolMetadata() contracts.HarnessPoolMetadata {
+	s.stateMu.Lock()
+	proc := s.proc
+	s.stateMu.Unlock()
+	pid := 0
+	key := ""
+	if proc != nil {
+		pid = proc.Record.PID
+		if pid > 0 {
+			key = fmt.Sprintf("pid:%d", pid)
+		}
+	}
+	return contracts.HarnessPoolMetadata{
+		Pooled:       false,
+		ProcessKey:   key,
+		ExternalProc: true,
+		OSPID:        pid,
+	}
+}
+
+func (s *claudeSession) ConfigOptions() []*corev1.SessionConfigOption {
+	s.stateMu.Lock()
+	opts := contracts.CloneSessionConfigOptions(s.configOptions)
+	s.stateMu.Unlock()
+	return opts
+}
+
+func (s *claudeSession) SetConfigOption(
+	ctx context.Context,
+	optionID string,
+	value string,
+	_ bool,
+	_ bool,
+) ([]*corev1.SessionConfigOption, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.isClosed() {
+		return nil, fmt.Errorf("%w: claude session is closed", contracts.ErrPreconditionFailed)
+	}
+
+	optID := strings.ToLower(strings.TrimSpace(optionID))
+	val := strings.TrimSpace(value)
+
+	switch optID {
+	case "model":
+		if val == "" {
+			return nil, fmt.Errorf("%w: model value is required", contracts.ErrInvalidArgument)
+		}
+		if _, err := s.sendControlRequest(ctx, map[string]any{
+			"subtype": "set_model",
+			"model":   val,
+		}); err != nil {
+			return nil, fmt.Errorf("claude set_model: %w", err)
+		}
+		s.stateMu.Lock()
+		s.currentModel = val
+		s.configOptions = buildClaudeConfigOptions(s.initResult, s.currentModel, s.currentThought, s.currentMode)
+		out := contracts.CloneSessionConfigOptions(s.configOptions)
+		s.stateMu.Unlock()
+		return out, nil
+
+	case "mode", "permission_mode", "permission-mode":
+		mapped := mapVerdorModeToClaude(val)
+		if mapped == "" {
+			return nil, fmt.Errorf("%w: invalid claude permission mode %q", contracts.ErrInvalidArgument, value)
+		}
+		if _, err := s.sendControlRequest(ctx, map[string]any{
+			"subtype": "set_permission_mode",
+			"mode":    mapped,
+		}); err != nil {
+			return nil, fmt.Errorf("claude set_permission_mode: %w", err)
+		}
+		verdorMode := mapClaudeModeToVerdor(mapped)
+		s.stateMu.Lock()
+		s.currentMode = verdorMode
+		s.configOptions = buildClaudeConfigOptions(s.initResult, s.currentModel, s.currentThought, s.currentMode)
+		out := contracts.CloneSessionConfigOptions(s.configOptions)
+		s.stateMu.Unlock()
+		return out, nil
+
+	case "thought_level", "effort", "thinking", "reasoning_effort":
+		level, tokens, ok := mapThoughtLevelToClaudeBudget(val)
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid thought_level %q", contracts.ErrInvalidArgument, value)
+		}
+		// 依据 research/0032 实测结果：Claude Code 控制信道支持 set_max_thinking_tokens（set_effort 不支持）。
+		if _, err := s.sendControlRequest(ctx, map[string]any{
+			"subtype":             "set_max_thinking_tokens",
+			"max_thinking_tokens": tokens,
+		}); err != nil {
+			return nil, fmt.Errorf("claude set_max_thinking_tokens: %w", err)
+		}
+		s.stateMu.Lock()
+		s.currentThought = level
+		s.configOptions = buildClaudeConfigOptions(s.initResult, s.currentModel, s.currentThought, s.currentMode)
+		out := contracts.CloneSessionConfigOptions(s.configOptions)
+		s.stateMu.Unlock()
+		return out, nil
+
+	default:
+		return nil, fmt.Errorf("%w: unsupported config option %q", contracts.ErrInvalidArgument, optionID)
+	}
+}
+
+func (s *claudeSession) ListSlashCommands(_ context.Context) ([]*corev1.SlashCommandInfo, error) {
+	s.stateMu.Lock()
+	cmds := make([]*corev1.SlashCommandInfo, 0, len(s.slashCommands))
+	for _, c := range s.slashCommands {
+		if c != nil {
+			cmds = append(cmds, &corev1.SlashCommandInfo{
+				Name:              c.Name,
+				Description:       c.Description,
+				Usage:             c.Usage,
+				Available:         c.Available,
+				UnavailableReason: c.UnavailableReason,
+				Source:            c.Source,
+			})
+		}
+	}
+	s.stateMu.Unlock()
+	return cmds, nil
+}
+
+func (s *claudeSession) ExecuteSlashCommand(ctx context.Context, rawInput string) (bool, string, error) {
+	trimmed := strings.TrimSpace(rawInput)
+	if trimmed == "" {
+		return false, "", fmt.Errorf("%w: empty slash command", contracts.ErrInvalidArgument)
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		trimmed = "/" + trimmed
+	}
+	if _, err := s.StartTurn(ctx, contracts.TurnInput{Prompt: trimmed}); err != nil {
+		return false, "", err
+	}
+	return false, "", nil
+}
+
+func (s *claudeSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(input.Prompt) == "" && len(input.Attachments) == 0 && len(input.Mentions) == 0 {
+		return contracts.TurnHandle{}, fmt.Errorf("%w: prompt or attachments is required", contracts.ErrInvalidArgument)
+	}
+	if s.isClosed() {
+		return contracts.TurnHandle{}, fmt.Errorf("%w: claude session is closed", contracts.ErrPreconditionFailed)
+	}
+
+	if m := strings.TrimSpace(input.ModelID); m != "" {
+		s.stateMu.Lock()
+		changed := !strings.EqualFold(m, s.currentModel)
+		s.stateMu.Unlock()
+		if changed {
+			if _, err := s.SetConfigOption(ctx, "model", m, false, false); err != nil {
+				return contracts.TurnHandle{}, err
+			}
+		}
+	}
+
+	turnID := strings.TrimSpace(input.TurnID)
+	if turnID == "" {
+		turnID = "turn_" + uuid.NewString()
+	}
+
+	userFrame, err := encodeClaudeUserFrame(input)
+	if err != nil {
+		return contracts.TurnHandle{}, err
+	}
+
+	s.stateMu.Lock()
+	if s.activeTurnID != "" {
+		s.stateMu.Unlock()
+		return contracts.TurnHandle{}, fmt.Errorf("%w: another turn is already active", contracts.ErrPreconditionFailed)
+	}
+	s.activeTurnID = turnID
+	s.turnCancelCh = make(chan struct{})
+	s.turnDoneCh = make(chan struct{})
+	s.interruptedTurn = false
+	s.turnUserUUID = ""
+	clear(s.toolNames)
+	clear(s.toolStartTimes)
+	s.stateMu.Unlock()
+
+	s.emitter.BeginTurn(turnID)
+
+	if err := s.writeFrame(userFrame); err != nil {
+		s.finishActiveTurn(turnID)
+		s.emitter.EmitSettled(corev1.TurnStatus_TURN_STATUS_FAILED, err.Error())
+		return contracts.TurnHandle{}, fmt.Errorf("claude start turn: %w", err)
+	}
+
+	return contracts.TurnHandle{
+		TurnID:            turnID,
+		ExternalSessionID: s.ExternalSessionID(),
+	}, nil
+}
+
+func (s *claudeSession) Steer(_ context.Context, _ string) error {
+	return fmt.Errorf("%w: claude stream-json does not support mid-turn steer", contracts.ErrUnsupported)
+}
+
+func (s *claudeSession) FollowUp(_ context.Context, _ string) error {
+	return fmt.Errorf("%w: claude stream-json does not support native follow-up queue", contracts.ErrUnsupported)
+}
+
+func (s *claudeSession) Interrupt(ctx context.Context, _ string, _ string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.stateMu.Lock()
+	activeTurn := s.activeTurnID
+	doneCh := s.turnDoneCh
+	cancelCh := s.turnCancelCh
+	if activeTurn != "" {
+		s.interruptedTurn = true
+	}
+	s.stateMu.Unlock()
+
+	if activeTurn == "" {
+		return nil
+	}
+	if cancelCh != nil {
+		select {
+		case <-cancelCh:
+		default:
+			close(cancelCh)
+		}
+	}
+
+	ctrlCtx, cancelCtrl := context.WithTimeout(ctx, 2*time.Second)
+	_, _ = s.sendControlRequest(ctrlCtx, map[string]any{"subtype": "interrupt"})
+	cancelCtrl()
+
+	waitTimer := time.NewTimer(claudeInterruptWaitTimeout)
+	defer waitTimer.Stop()
+	if doneCh != nil {
+		select {
+		case <-doneCh:
+			return nil
+		case <-waitTimer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	// 宽限超时后安全终止子进程组并结算为 INTERRUPTED（design/0048 §二.5）。
+	s.stateMu.Lock()
+	proc := s.proc
+	s.stateMu.Unlock()
+	if proc != nil {
+		_ = proc.Kill()
+	}
+	s.finishActiveTurn(activeTurn)
+	s.emitter.EmitSettled(corev1.TurnStatus_TURN_STATUS_ABORTED, "interrupted by user")
+	return nil
+}
+
+func (s *claudeSession) ResolveApproval(_ context.Context, approvalID string, decision contracts.ApprovalDecision) error {
+	trimmedID := strings.TrimSpace(approvalID)
+	s.stateMu.Lock()
+	pending, exists := s.pendingApprovals[trimmedID]
+	if exists {
+		delete(s.pendingApprovals, trimmedID)
+	}
+	s.stateMu.Unlock()
+	if !exists {
+		return fmt.Errorf("%w: claude approval %q not found", contracts.ErrNotFound, approvalID)
+	}
+
+	var respBody map[string]any
+	switch decision.Kind {
+	case corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW,
+		corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS:
+		updatedInput, err := parseClaudeApprovalInputObject(decision.UpdatedInputJSON, pending.RawInputJSON)
+		if err != nil {
+			return err
+		}
+		respBody = map[string]any{
+			"behavior":     "allow",
+			"updatedInput": updatedInput,
+		}
+		if decision.Kind == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS && len(pending.Suggestions) > 0 {
+			respBody["updatedPermissions"] = pending.Suggestions
+		}
+	default:
+		reason := strings.TrimSpace(decision.Reason)
+		if reason == "" {
+			reason = "Denied by user"
+		}
+		respBody = map[string]any{
+			"behavior": "deny",
+			"message":  reason,
+		}
+	}
+
+	return s.writeFrame(claudeOutboundControlResponse{
+		Type: "control_response",
+		Response: claudeOutboundControlRespInner{
+			Subtype:   "success",
+			RequestID: pending.ControlReqID,
+			Response:  respBody,
+		},
+	})
+}
+
+func (s *claudeSession) Close(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.closeOnce.Do(func() {
+		s.stateMu.Lock()
+		s.closing = true
+		s.closed = true
+		cancelCh := s.turnCancelCh
+		s.stateMu.Unlock()
+
+		if cancelCh != nil {
+			select {
+			case <-cancelCh:
+			default:
+				close(cancelCh)
+			}
+		}
+
+		s.stopCurrentProcess(ctx)
+
+		s.stateMu.Lock()
+		promptFile := s.appendPromptFile
+		s.appendPromptFile = ""
+		s.stateMu.Unlock()
+		if promptFile != "" {
+			_ = os.Remove(promptFile)
+		}
+		s.emitter.Close()
+	})
+	return nil
+}
+
+// ==============================
+// 私有进程启停、控制多路复用与事件归一化循环
+// ==============================
+
+func (s *claudeSession) isClosed() bool {
+	s.stateMu.Lock()
+	closed := s.closed
+	s.stateMu.Unlock()
+	return closed
+}
+
+func (s *claudeSession) startAndInitialize(ctx context.Context, skipInitialThought bool) error {
+	if err := s.spawnProcess(); err != nil {
+		return err
+	}
+
+	initRespRaw, err := s.sendControlRequest(ctx, map[string]any{"subtype": "initialize"})
+	if err != nil {
+		return fmt.Errorf("claude open initialize: %w", err)
+	}
+	var initRes claudeInitializeResult
+	if len(initRespRaw) > 0 {
+		if uErr := json.Unmarshal(initRespRaw, &initRes); uErr != nil {
+			return fmt.Errorf("decode claude initialize response: %w", uErr)
+		}
+	}
+
+	if !hasClaudeInitAuth(&initRes, s.launchCfg.IsoProfile, s.launchCfg.Cfg, s.launchCfg.Opts) {
+		return &contracts.AuthRequiredError{
+			ProviderID:   "claude-code",
+			ProviderName: "Claude Code",
+			Reason:       claudeAuthRequiredHint(),
+		}
+	}
+
+	s.stateMu.Lock()
+	s.initResult = &initRes
+	if s.currentModel == "" && len(initRes.Models) > 0 {
+		s.currentModel = strings.TrimSpace(initRes.Models[0].Value)
+	}
+	if s.currentMode == "" && strings.TrimSpace(initRes.CurrentPermissionMode) != "" {
+		s.currentMode = mapClaudeModeToVerdor(initRes.CurrentPermissionMode)
+	}
+	s.configOptions = buildClaudeConfigOptions(&initRes, s.currentModel, s.currentThought, s.currentMode)
+	s.slashCommands = buildClaudeSlashCommands(&initRes)
+	s.stateMu.Unlock()
+
+	if !skipInitialThought {
+		if level, tokens, ok := mapThoughtLevelToClaudeBudget(s.currentThought); ok && s.currentThought != "" && s.currentThought != "medium" {
+			if _, tErr := s.sendControlRequest(ctx, map[string]any{
+				"subtype":             "set_max_thinking_tokens",
+				"max_thinking_tokens": tokens,
+			}); tErr == nil {
+				s.stateMu.Lock()
+				s.currentThought = level
+				s.configOptions = buildClaudeConfigOptions(&initRes, s.currentModel, s.currentThought, s.currentMode)
+				s.stateMu.Unlock()
+			}
+		}
+	}
+	return nil
+}
+
+func (s *claudeSession) spawnProcess() error {
+	args := buildClaudeStreamArgs(s.launchCfg)
+
+	var promptFile string
+	if sp := strings.TrimSpace(s.launchCfg.AppendSystemPrompt); sp != "" {
+		useFile := len(sp) > 4096 || (runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(s.launchCfg.BinaryPath), ".cmd"))
+		if useFile && (s.launchCfg.IsoProbe.SupportsAppendSystemPromptFil || !s.launchCfg.IsoProbe.Probed) {
+			f, fErr := os.CreateTemp("", "verdor-claude-sysprompt-*.txt")
+			if fErr == nil {
+				_ = f.Chmod(0o600)
+				if _, wErr := f.WriteString(sp); wErr == nil {
+					_ = f.Close()
+					promptFile = f.Name()
+					args = append(args, "--append-system-prompt-file", promptFile)
+				} else {
+					_ = f.Close()
+					_ = os.Remove(f.Name())
+				}
+			}
+		} else if s.launchCfg.IsoProbe.SupportsAppendSystemPrompt || !s.launchCfg.IsoProbe.Probed {
+			args = append(args, "--append-system-prompt", sp)
+		}
+	}
+
+	env := buildClaudeProcessEnv(s.launchCfg.BinaryPath, s.launchCfg.Cfg, s.launchCfg.Opts, s.launchCfg.MCPBridge)
+
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		if promptFile != "" {
+			_ = os.Remove(promptFile)
+		}
+		return fmt.Errorf("claude spawn create stdin pipe: %w", err)
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		if promptFile != "" {
+			_ = os.Remove(promptFile)
+		}
+		return fmt.Errorf("claude spawn create stdout pipe: %w", err)
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		if promptFile != "" {
+			_ = os.Remove(promptFile)
+		}
+		return fmt.Errorf("claude spawn create stderr pipe: %w", err)
+	}
+
+	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(s.launchCfg.BinaryPath, args)
+	mp, err := s.supervisor.StartCommand(nil, supervisor.ProcessSpec{
+		Name:      cmdPath,
+		Args:      wrappedArgs,
+		Dir:       s.launchCfg.EffectiveCWD,
+		Env:       env,
+		Stdin:     stdinR,
+		Stdout:    stdoutW,
+		Stderr:    stderrW,
+		Scope:     "harness",
+		SessionID: s.launchCfg.SessionID,
+		Label:     "claude-stream-json",
+		WithTTY:   false,
+	})
+	_ = stdinR.Close()
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
+	if err != nil {
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stderrR.Close()
+		if promptFile != "" {
+			_ = os.Remove(promptFile)
+		}
+		return fmt.Errorf("claude spawn start process: %w", err)
+	}
+
+	tail := newTailBuffer(defaultStderrTailBytes)
+	procDone := make(chan struct{})
+
+	s.stateMu.Lock()
+	oldPromptFile := s.appendPromptFile
+	s.proc = mp
+	s.stdin = stdinW
+	s.stdout = stdoutR
+	s.stderr = stderrR
+	s.stderrTail = tail
+	s.appendPromptFile = promptFile
+	s.procDoneCh = procDone
+	s.stateMu.Unlock()
+	if oldPromptFile != "" {
+		_ = os.Remove(oldPromptFile)
+	}
+
+	go s.runProcessLoops(mp, stdoutR, stderrR, tail, procDone)
+	return nil
+}
+
+func (s *claudeSession) runProcessLoops(
+	mp *supervisor.ManagedProcess,
+	stdoutR *os.File,
+	stderrR *os.File,
+	tail *tailBuffer,
+	procDone chan struct{},
+) {
+	defer close(procDone)
+
+	var ioWG sync.WaitGroup
+	ioWG.Add(2)
+
+	go func() {
+		defer ioWG.Done()
+		buf := make([]byte, 4096)
+		for {
+			n, err := stderrR.Read(buf)
+			if n > 0 {
+				_, _ = tail.Write(buf[:n])
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	var readErr error
+	go func() {
+		defer ioWG.Done()
+		readErr = harness.ReadLineFrames(
+			context.Background(),
+			stdoutR,
+			harness.DefaultMaxFrameBytes,
+			s.emitter,
+			harness.JSONLineNormalizerFunc(func(line []byte, _ *harness.EventEmitter) error {
+				s.handleInboundLine(line)
+				return nil
+			}),
+		)
+	}()
+
+	waitErr := mp.Wait()
+	ioWG.Wait()
+
+	s.wakeAllControlWaitersOnExit(waitErr, readErr, tail.String())
+
+	s.stateMu.Lock()
+	activeTurn := s.activeTurnID
+	closing := s.closing
+	interrupted := s.interruptedTurn
+	restarting := s.proc != mp
+	if !restarting {
+		s.activeTurnID = ""
+		if s.turnDoneCh != nil {
+			select {
+			case <-s.turnDoneCh:
+			default:
+				close(s.turnDoneCh)
+			}
+		}
+	}
+	s.stateMu.Unlock()
+
+	if !restarting && !closing && activeTurn != "" {
+		if interrupted {
+			s.emitter.EmitSettled(corev1.TurnStatus_TURN_STATUS_ABORTED, "interrupted")
+		} else {
+			errMsg := buildClaudeUnexpectedExitMessage(waitErr, readErr, tail.String())
+			s.emitter.EmitSettled(corev1.TurnStatus_TURN_STATUS_FAILED, errMsg)
+		}
+	}
+}
+
+func (s *claudeSession) stopCurrentProcess(ctx context.Context) {
+	s.stateMu.Lock()
+	proc := s.proc
+	stdin := s.stdin
+	stdout := s.stdout
+	stderr := s.stderr
+	procDone := s.procDoneCh
+	s.stdin = nil
+	s.stdout = nil
+	s.stderr = nil
+	s.stateMu.Unlock()
+
+	if stdin != nil {
+		s.writeMu.Lock()
+		_ = stdin.Close()
+		s.writeMu.Unlock()
+	}
+
+	if procDone != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, claudeGracefulCloseTimeout)
+		select {
+		case <-procDone:
+			cancel()
+		case <-waitCtx.Done():
+			cancel()
+			if proc != nil {
+				_ = proc.Kill()
+			}
+			if stdout != nil {
+				_ = stdout.Close()
+			}
+			if stderr != nil {
+				_ = stderr.Close()
+			}
+			<-procDone
+		}
+	}
+	if stdout != nil {
+		_ = stdout.Close()
+	}
+	if stderr != nil {
+		_ = stderr.Close()
+	}
+}
+
+func (s *claudeSession) restartWithExternalSession(ctx context.Context, extSessionID string, resumeExisting bool) error {
+	if s.isClosed() {
+		return fmt.Errorf("%w: claude session is closed", contracts.ErrPreconditionFailed)
+	}
+	s.stopCurrentProcess(ctx)
+
+	s.stateMu.Lock()
+	s.launchCfg.ExternalSessionID = strings.TrimSpace(extSessionID)
+	s.launchCfg.ResumeExisting = resumeExisting
+	s.launchCfg.InitialModel = s.currentModel
+	s.launchCfg.InitialMode = s.currentMode
+	s.launchCfg.InitialThought = s.currentThought
+	s.externalSessionID = strings.TrimSpace(extSessionID)
+	s.stateMu.Unlock()
+
+	if extSessionID != "" {
+		s.emitter.SetExternalSessionID(extSessionID)
+	}
+	return s.startAndInitialize(ctx, false)
+}
+
+func (s *claudeSession) writeFrame(payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.stateMu.Lock()
+	stdin := s.stdin
+	s.stateMu.Unlock()
+	if stdin == nil {
+		return errors.New("claude stdin is closed")
+	}
+	_, err = stdin.Write(raw)
+	return err
+}
+
+func (s *claudeSession) sendControlRequest(ctx context.Context, request any) (json.RawMessage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqID := fmt.Sprintf("req-%d", s.ctrlSeq.Add(1))
+	ch := make(chan claudeControlRespEnvelope, 1)
+
+	s.ctrlMu.Lock()
+	s.pendingControls[reqID] = ch
+	s.ctrlMu.Unlock()
+
+	defer func() {
+		s.ctrlMu.Lock()
+		delete(s.pendingControls, reqID)
+		s.ctrlMu.Unlock()
+	}()
+
+	err := s.writeFrame(claudeOutboundControlRequest{
+		Type:      "control_request",
+		RequestID: reqID,
+		Request:   request,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	select {
+	case resp, ok := <-ch:
+		if !ok {
+			return nil, errors.New("claude control channel closed")
+		}
+		if resp.Subtype != "success" {
+			msg := strings.TrimSpace(resp.Error)
+			if msg == "" {
+				msg = "claude control_request failed"
+			}
+			return nil, errors.New(msg)
+		}
+		return resp.Response, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *claudeSession) wakeAllControlWaitersOnExit(waitErr, readErr error, stderrTail string) {
+	errMsg := buildClaudeUnexpectedExitMessage(waitErr, readErr, stderrTail)
+	s.ctrlMu.Lock()
+	for id, ch := range s.pendingControls {
+		select {
+		case ch <- claudeControlRespEnvelope{
+			Subtype:   "error",
+			RequestID: id,
+			Error:     errMsg,
+		}:
+		default:
+		}
+		delete(s.pendingControls, id)
+	}
+	s.ctrlMu.Unlock()
+}
+
+func (s *claudeSession) handleInboundLine(line []byte) {
+	var frame claudeInboundFrame
+	if err := json.Unmarshal(line, &frame); err != nil {
+		return
+	}
+
+	switch frame.Type {
+	case "control_response":
+		if frame.Response != nil {
+			s.ctrlMu.Lock()
+			ch := s.pendingControls[frame.Response.RequestID]
+			s.ctrlMu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- *frame.Response:
+				default:
+				}
+			}
+		}
+
+	case "control_request":
+		s.handleControlRequest(frame)
+
+	case "system":
+		s.handleSystemFrame(frame)
+
+	case "stream_event":
+		s.handleStreamEventFrame(frame)
+
+	case "assistant":
+		s.handleAssistantFrame(frame)
+
+	case "user":
+		s.handleUserFrame(frame)
+
+	case "result":
+		s.handleResultFrame(frame)
+	}
+}
+
+func (s *claudeSession) handleSystemFrame(frame claudeInboundFrame) {
+	if sid := strings.TrimSpace(frame.SessionID); sid != "" {
+		s.stateMu.Lock()
+		s.externalSessionID = sid
+		s.stateMu.Unlock()
+		s.emitter.SetExternalSessionID(sid)
+	}
+	if frame.Subtype == "compact_boundary" {
+		s.emitter.Emit(contracts.CanonicalEvent{
+			Kind:             contracts.CanonicalEventCompactionUpdated,
+			CompactionID:     strings.TrimSpace(frame.UUID),
+			CompactionStatus: "completed",
+			ContextWindow: &contracts.ContextWindowSnapshot{
+				Compacted: true,
+			},
+		})
+	}
+}
+
+func (s *claudeSession) handleStreamEventFrame(frame claudeInboundFrame) {
+	if frame.Event == nil || frame.Event.Delta == nil {
+		return
+	}
+	parentTU := strings.TrimSpace(frame.ParentToolUseID)
+	emit := s.scopedEmitterForParentTool(parentTU)
+
+	switch frame.Event.Delta.Type {
+	case "text_delta":
+		emit.EmitText("", frame.Event.Delta.Text)
+	case "thinking_delta":
+		emit.EmitThinking("", frame.Event.Delta.Thinking)
+	}
+}
+
+func (s *claudeSession) handleAssistantFrame(frame claudeInboundFrame) {
+	parentTU := strings.TrimSpace(frame.ParentToolUseID)
+	if parentTU == "" && strings.TrimSpace(frame.UUID) != "" {
+		s.stateMu.Lock()
+		s.lastAssistantUUID = strings.TrimSpace(frame.UUID)
+		s.stateMu.Unlock()
+	}
+	if frame.Message == nil {
+		return
+	}
+	emit := s.scopedEmitterForParentTool(parentTU)
+	msgID := strings.TrimSpace(frame.Message.ID)
+	for _, block := range frame.Message.Content {
+		switch block.Type {
+		case "text":
+			emit.EmitFinalTextIfEmpty(msgID, block.Text)
+		case "tool_use":
+			inJSON := rawJSONToString(block.Input)
+			if inJSON == "" {
+				inJSON = "{}"
+			}
+			s.stateMu.Lock()
+			s.toolNames[block.ID] = block.Name
+			s.toolStartTimes[block.ID] = time.Now()
+			s.stateMu.Unlock()
+			emit.EmitToolStart(block.ID, block.Name, inJSON)
+
+			if parentTU == "" && isClaudeSubagentSpawnerTool(block.Name) {
+				subID := "claude-task:" + block.ID
+				s.emitter.Emit(contracts.CanonicalEvent{
+					Kind:             contracts.CanonicalEventSubagentUpdated,
+					SubagentID:       subID,
+					ParentToolCallID: block.ID,
+					RecognitionTier:  "meta_transcript",
+					SubagentTitle:    extractClaudeSubagentTitle(block.Input, block.Name),
+					SubagentState:    "running",
+				})
+			}
+		}
+	}
+}
+
+func (s *claudeSession) handleUserFrame(frame claudeInboundFrame) {
+	parentTU := strings.TrimSpace(frame.ParentToolUseID)
+	if parentTU == "" && strings.TrimSpace(frame.UUID) != "" {
+		s.stateMu.Lock()
+		if s.turnUserUUID == "" {
+			s.turnUserUUID = strings.TrimSpace(frame.UUID)
+		}
+		s.lastUserUUID = strings.TrimSpace(frame.UUID)
+		s.stateMu.Unlock()
+	}
+	if frame.Message == nil {
+		return
+	}
+	emit := s.scopedEmitterForParentTool(parentTU)
+	for _, block := range frame.Message.Content {
+		if block.Type != "tool_result" {
+			continue
+		}
+		s.stateMu.Lock()
+		toolName := s.toolNames[block.ToolUseID]
+		startedAt := s.toolStartTimes[block.ToolUseID]
+		delete(s.toolNames, block.ToolUseID)
+		delete(s.toolStartTimes, block.ToolUseID)
+		s.stateMu.Unlock()
+
+		var durMs int64
+		if !startedAt.IsZero() {
+			durMs = time.Since(startedAt).Milliseconds()
+		}
+		outStr := extractClaudeToolResultText(block.Content)
+		emit.EmitToolEnd(block.ToolUseID, toolName, outStr, block.IsError, durMs)
+
+		if parentTU == "" && isClaudeSubagentSpawnerTool(toolName) {
+			idleReason := "end_turn"
+			if block.IsError {
+				idleReason = "error"
+			}
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:               contracts.CanonicalEventSubagentUpdated,
+				SubagentID:         "claude-task:" + block.ToolUseID,
+				ParentToolCallID:   block.ToolUseID,
+				RecognitionTier:    "meta_transcript",
+				SubagentState:      "idle",
+				SubagentIdleReason: idleReason,
+			})
+		}
+	}
+}
+
+func (s *claudeSession) handleResultFrame(frame claudeInboundFrame) {
+	if sid := strings.TrimSpace(frame.SessionID); sid != "" {
+		s.stateMu.Lock()
+		s.externalSessionID = sid
+		s.stateMu.Unlock()
+		s.emitter.SetExternalSessionID(sid)
+	}
+
+	var usageTotals *contracts.UsageTotals
+	var cwSnap *contracts.ContextWindowSnapshot
+	if frame.Usage != nil || frame.TotalCostUSD > 0 {
+		u := contracts.UsageTotals{
+			CostUSD: frame.TotalCostUSD,
+		}
+		if frame.Usage != nil {
+			u.InputTokens = frame.Usage.InputTokens
+			u.OutputTokens = frame.Usage.OutputTokens
+			u.CacheReadTokens = frame.Usage.CacheReadInputTokens
+			u.CacheWriteTokens = frame.Usage.CacheCreationInputTokens
+		}
+		usageTotals = &u
+		cwSnap = contracts.SingleStepContextWindow(u)
+	}
+	if len(frame.ModelUsage) > 0 {
+		var maxWindow uint64
+		for _, mu := range frame.ModelUsage {
+			if mu.ContextWindow > maxWindow {
+				maxWindow = mu.ContextWindow
+			}
+		}
+		if maxWindow > 0 {
+			if cwSnap == nil {
+				cwSnap = &contracts.ContextWindowSnapshot{}
+			}
+			cwSnap.MaxTokens = maxWindow
+		}
+	}
+	if usageTotals != nil || cwSnap != nil {
+		s.emitter.Emit(contracts.CanonicalEvent{
+			Kind:          contracts.CanonicalEventUsageUpdated,
+			Usage:         usageTotals,
+			ContextWindow: cwSnap,
+		})
+	}
+
+	s.stateMu.Lock()
+	activeTurn := s.activeTurnID
+	interrupted := s.interruptedTurn
+	s.stateMu.Unlock()
+
+	s.finishActiveTurn(activeTurn)
+
+	status := corev1.TurnStatus_TURN_STATUS_COMPLETED
+	errMsg := ""
+	if interrupted || frame.Subtype == "interrupted" {
+		status = corev1.TurnStatus_TURN_STATUS_ABORTED
+	} else if frame.IsError || frame.Subtype == "error_during_execution" || frame.Subtype == "error_max_turns" {
+		status = corev1.TurnStatus_TURN_STATUS_FAILED
+		if len(frame.Errors) > 0 {
+			errMsg = strings.Join(frame.Errors, "; ")
+		} else {
+			errMsg = strings.TrimSpace(frame.Result)
+		}
+		if errMsg == "" {
+			errMsg = "claude execution failed"
+		}
+	}
+	s.emitter.EmitSettled(status, errMsg)
+}
+
+func (s *claudeSession) handleControlRequest(frame claudeInboundFrame) {
+	if frame.Request == nil {
+		return
+	}
+	switch frame.Request.Subtype {
+	case "can_use_tool":
+		rawInput := rawJSONToString(frame.Request.Input)
+		if rawInput == "" {
+			rawInput = "{}"
+		}
+		approvalID := "appr_" + uuid.NewString()
+
+		s.stateMu.Lock()
+		turnCancel := s.turnCancelCh
+		s.pendingApprovals[approvalID] = claudePendingApproval{
+			ApprovalID:   approvalID,
+			ControlReqID: frame.RequestID,
+			ToolCallID:   frame.Request.ToolUseID,
+			ToolName:     frame.Request.ToolName,
+			RawInputJSON: rawInput,
+			Suggestions:  frame.Request.PermissionSuggestions,
+			TurnCancelCh: turnCancel,
+		}
+		s.stateMu.Unlock()
+
+		ev := contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventApprovalRequested,
+			ApprovalID:      approvalID,
+			ToolCallID:      frame.Request.ToolUseID,
+			ToolName:        frame.Request.ToolName,
+			InputJSON:       rawInput,
+			ApprovalReason:  strings.TrimSpace(frame.Request.DecisionReason),
+			SupportsRewrite: true,
+		}
+		if isClaudeAskUserQuestionTool(frame.Request.ToolName) {
+			kind, options := extractClaudeAskQuestionMeta(frame.Request.Input)
+			ev.InteractionKind = kind
+			ev.InteractionOptions = options
+		}
+		s.emitter.Emit(ev)
+
+	case "hook_callback":
+		// 未注册宿主 Hook 时安全放行空响应，避免阻塞子进程控制流（design/0048 §二.4.3）。
+		_ = s.writeFrame(claudeOutboundControlResponse{
+			Type: "control_response",
+			Response: claudeOutboundControlRespInner{
+				Subtype:   "success",
+				RequestID: frame.RequestID,
+				Response:  map[string]any{},
+			},
+		})
+	}
+}
+
+func (s *claudeSession) scopedEmitterForParentTool(parentToolUseID string) harness.ScopedEmitter {
+	if parentToolUseID == "" {
+		return s.emitter.WithScope("")
+	}
+	subID := "claude-task:" + parentToolUseID
+	return s.emitter.WithScope(subID, func(ev *contracts.CanonicalEvent) {
+		ev.SubagentID = subID
+		ev.ParentToolCallID = parentToolUseID
+		ev.RecognitionTier = "meta_transcript"
+	})
+}
+
+func (s *claudeSession) finishActiveTurn(turnID string) {
+	s.stateMu.Lock()
+	if s.activeTurnID == turnID || turnID == "" {
+		s.activeTurnID = ""
+		if s.turnDoneCh != nil {
+			select {
+			case <-s.turnDoneCh:
+			default:
+				close(s.turnDoneCh)
+			}
+		}
+	}
+	s.stateMu.Unlock()
+}
+
+func parseClaudeApprovalInputObject(updatedRaw, origRaw string) (map[string]any, error) {
+	candidate := strings.TrimSpace(updatedRaw)
+	if candidate != "" {
+		if err := contracts.ValidateJSONObject(candidate); err != nil {
+			return nil, err
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(candidate), &obj); err != nil || obj == nil {
+			return nil, fmt.Errorf("%w: updatedInput must be a JSON object", contracts.ErrInvalidArgument)
+		}
+		return obj, nil
+	}
+	if orig := strings.TrimSpace(origRaw); orig != "" {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(orig), &obj); err == nil && obj != nil {
+			return obj, nil
+		}
+	}
+	return map[string]any{}, nil
+}
+
+func isClaudeAskUserQuestionTool(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return lower == "askuserquestion" || lower == "ask_user_question" || lower == "ask_question" || strings.Contains(lower, "askuserquestion")
+}
+
+func extractClaudeAskQuestionMeta(raw json.RawMessage) (kind string, options []string) {
+	var parsed struct {
+		Questions []struct {
+			Options []json.RawMessage `json:"options"`
+		} `json:"questions"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil || len(parsed.Questions) == 0 {
+		return "input", nil
+	}
+	for _, opt := range parsed.Questions[0].Options {
+		var s string
+		if json.Unmarshal(opt, &s) == nil && strings.TrimSpace(s) != "" {
+			options = append(options, strings.TrimSpace(s))
+			continue
+		}
+		var obj struct {
+			Label string `json:"label"`
+		}
+		if json.Unmarshal(opt, &obj) == nil && strings.TrimSpace(obj.Label) != "" {
+			options = append(options, strings.TrimSpace(obj.Label))
+		}
+	}
+	if len(options) > 0 {
+		return "select", options
+	}
+	return "input", nil
+}
+
+func isClaudeSubagentSpawnerTool(name string) bool {
+	switch strings.TrimSpace(name) {
+	case "Task", "Agent":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractClaudeSubagentTitle(raw json.RawMessage, fallback string) string {
+	var obj struct {
+		Description string `json:"description"`
+		Subagent    string `json:"subagent_type"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		if t := strings.TrimSpace(obj.Description); t != "" {
+			return t
+		}
+		if t := strings.TrimSpace(obj.Subagent); t != "" {
+			return t
+		}
+	}
+	return fallback
+}
+
+func extractClaudeToolResultText(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return str
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) == nil && len(blocks) > 0 {
+		parts := make([]string, 0, len(blocks))
+		for _, b := range blocks {
+			if strings.TrimSpace(b.Text) != "" {
+				parts = append(parts, b.Text)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
+		}
+	}
+	return trimmed
+}
+
+func buildClaudeUnexpectedExitMessage(waitErr, readErr error, stderrTail string) string {
+	parts := make([]string, 0, 3)
+	if waitErr != nil {
+		parts = append(parts, waitErr.Error())
+	} else if readErr != nil && !errors.Is(readErr, io.EOF) {
+		parts = append(parts, readErr.Error())
+	} else {
+		parts = append(parts, "claude process exited before emitting result")
+	}
+	if tail := strings.TrimSpace(stderrTail); tail != "" {
+		parts = append(parts, "stderr: "+tail)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func buildClaudePurgeLaunchProfileJSON(cfg claudeLaunchConfig) string {
+	prof := struct {
+		EffectiveCWD  string `json:"effective_cwd,omitempty"`
+		WorkspaceRoot string `json:"workspace_root,omitempty"`
+		HomeDir       string `json:"home_dir,omitempty"`
+		IsolationMode string `json:"isolation_mode,omitempty"`
+	}{
+		EffectiveCWD:  strings.TrimSpace(cfg.EffectiveCWD),
+		WorkspaceRoot: strings.TrimSpace(cfg.WorkspaceRoot),
+		HomeDir:       strings.TrimSpace(cfg.HomeDir),
+		IsolationMode: strings.TrimSpace(cfg.IsoMode),
+	}
+	raw, err := json.Marshal(prof)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
+}
+
+func extractClaudeSessionEntryMetadata(line []byte) (uuidVal, role, text string, isUser bool) {
+	var rec struct {
+		Type    string `json:"type"`
+		UUID    string `json:"uuid"`
+		Message struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &rec) != nil {
+		return "", "", "", false
+	}
+	uuidVal = strings.TrimSpace(rec.UUID)
+	role = strings.TrimSpace(rec.Message.Role)
+	if role == "" {
+		role = strings.TrimSpace(rec.Type)
+	}
+	isUser = strings.EqualFold(role, "user") || strings.EqualFold(rec.Type, "user")
+	text = extractClaudeToolResultText(rec.Message.Content)
+	return uuidVal, role, text, isUser
+}

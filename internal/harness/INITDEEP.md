@@ -4,7 +4,7 @@
 
 ## 概述
 
-定义多执行引擎驱动抽象接口 `Driver`（含 `WarmupDriver`、`PoolInvalidatableDriver`、`PoolStatsDriver`）、共享依赖注入 `DriverDeps` 与线程安全路由注册表 `Registry`，提供多形态输出归一化与多协议策略路由薄封装原语，并纳管内生 `bamboo/` 引擎与 `external/` 下的外部执行引擎驱动（ACP、Antigravity 与 Pi，含按桶进程复用池、ACP 子代理三态路由、Pi 桥接/隔离与预热）。
+定义多执行引擎驱动抽象接口 `Driver`（含 `WarmupDriver`、`PoolInvalidatableDriver`、`PoolStatsDriver`）、共享依赖注入 `DriverDeps` 与线程安全路由注册表 `Registry`，提供多形态输出归一化与多协议策略路由薄封装原语，并纳管内生 `bamboo/` 引擎与 `external/` 下的外部执行引擎驱动（ACP、Antigravity、Pi、Claude Code 与 Codex，含按桶进程复用池、ACP 子代理三态路由、各引擎隔离/回退/分叉与预热）。
 
 ## 目录结构
 
@@ -42,9 +42,13 @@ internal/harness/
     │                             # Pi 审批桥接、Slash/队列/Fork 扩展与模型/思考深度动态配置
     ├── pi_bridge_embed.go / assets/verdor_bridge.mjs
     │                             # 内嵌零依赖 Pi 桥接扩展按内容哈希释放与版本清理
-    ├── isolation.go / isolation_pi.go / signal_unix.go / signal_windows.go / helpers.go
-    │                             # verdor_managed/passthrough 隔离配置、Pi 标志探针与跨平台信号
-    └── *_test.go                 # Mock ACP/Agy/Pi、池化复用、子代理、隔离与真机 E2E 测试
+    ├── claude_driver.go / claude_protocol.go / claude_session.go / claude_rollback.go
+    │                             # Claude Code 双向 stream-json RPC 驱动、控制审批与 .jsonl 非破坏分叉/倒带
+    ├── codex_driver.go / codex_protocol.go / codex_pool.go / codex_session.go / codex_rollback.go
+    │                             # OpenAI Codex app-server JSON-RPC 2.0 驱动、codexMuxPool 按桶复用与 thread/rollback
+    ├── isolation.go / isolation_pi.go / isolation_claude.go / isolation_codex.go / signal_*.go / helpers.go
+    │                             # verdor_managed/passthrough 隔离配置、Pi/Claude/Codex 标志探针与跨平台信号
+    └── *_test.go                 # Mock ACP/Agy/Pi/Claude/Codex、池化复用、子代理、隔离与真机 E2E 测试
 ```
 
 ## 导航指南
@@ -59,7 +63,9 @@ internal/harness/
 | 修改 ACP SubAgent 路由或沙箱裁剪 | `external/acp_subagent.go` / `external/acp_subagent_meta.go` | 三态 Patch 语义与动态读取父会话 `sandboxAllowedRoots` 求交集 |
 | 修改 Antigravity 或通用 ACP 启动/FS | `external/acp_*.go` / `external/antigravity_*.go` | 关注 `VERDOR_ACP_COMMAND` 与优先 `acp` 协议 |
 | 修改 Pi 隔离、内嵌桥接或 Fork/队列 | `external/pi_*.go` / `external/isolation_pi.go` | 按内容哈希释放 `verdor-bridge-<sha8>.mjs` 并做 `pi --help` 探针 |
-| 修改各引擎建会前预热行为 | `bamboo/driver.go` / `external/warmup.go` | `WarmupHarness` 优先借用同桶热连接或隔离临时探测 |
+| 修改 Claude Code `stream-json`、控制面或分叉 | `external/claude_*.go` / `external/isolation_claude.go` | 按 `claude --help` 探针构建隔离与 `.jsonl` 安全路径/分叉 |
+| 修改 Codex `app-server` 复用池、Steer 或回退 | `external/codex_*.go` / `external/isolation_codex.go` | 按桶复用 `codexMuxPool`、v2 schema 映射与 `thread/rollback` |
+| 修改各引擎建会前预热行为 | `bamboo/driver.go` / `external/warmup.go` / `external/claude_driver.go` / `external/codex_driver.go` | `WarmupHarness` 优先借用同桶热连接或隔离临时探测 |
 
 ## 约定
 

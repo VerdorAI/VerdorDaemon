@@ -10,7 +10,7 @@
 //   - 配置管理器：由 [config.NewManager] 加载 `~/.verdor/daemon/` 布局（传入 `--home` 时覆盖用户主目录）；
 //   - 持久化存储：由 [storage.Open] 打开 `database.sqlite3` 单写入队列 SQLite 数据库；
 //   - 工作区管理器：由 [workspace.NewManager] 提供边界校验、Git 状态、Worktree 与技能发现；
-//   - Harness 注册表：通过 [harness.NewRegistry] 装配内生 [bamboo.NewDriver] 与外部驱动 [external.NewACPDriver]、[external.NewAntigravityDriver]、[external.NewPiDriver]。
+//   - Harness 注册表：通过 [harness.NewRegistry] 装配内生 [bamboo.NewDriver] 与外部驱动 [external.NewACPDriver]、[external.NewAntigravityDriver]、[external.NewPiDriver]、[external.NewClaudeCodeDriver] 与 [external.NewCodexDriver]（由 [app.NewDefaultHarnessProvider] 统一构建）。
 //
 // # 子命令与运行模式
 //

@@ -1,0 +1,978 @@
+package external
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+)
+
+// ==============================
+// 导出 Codex 按桶复用连接池与隔离桶键（design/0049 & design/0032）
+// ==============================
+
+// CodexBucketKey 精确刻画可复用同一 `codex app-server --stdio` 进程的不可热变运行边界。
+// 当会话启用 `MCPBridge` 时强制将 `MCPBridgeTokenHash` 纳入分桶键，
+// 保证不同会话各自独立的 `VERDOR_MCP_TOKEN` 环境变量绝不串号、亦不互相触发 401（design/0049 §二.1）。
+type CodexBucketKey struct {
+	BinaryPath            string
+	BinaryModTimeUnixNano int64
+	BinarySize            int64
+	IsolationMode         string
+	CodexHomeDir          string
+	MCPBridgeTokenHash    string
+	MCPBridgeEndpointHash string
+	MCPBridgeServerName   string
+	SandboxMode           string
+	ArgsFingerprint       string
+	EnvHash               string
+}
+
+// Hash 返回当前 [CodexBucketKey] 的确定性 SHA-256 十六进制摘要。
+func (k CodexBucketKey) Hash() string {
+	h := sha256.New()
+	writeField := func(v string) {
+		_, _ = h.Write([]byte(v))
+		_, _ = h.Write([]byte{0})
+	}
+	writeField(k.BinaryPath)
+	writeField(fmt.Sprintf("%d", k.BinaryModTimeUnixNano))
+	writeField(fmt.Sprintf("%d", k.BinarySize))
+	writeField(k.IsolationMode)
+	writeField(k.CodexHomeDir)
+	writeField(k.MCPBridgeTokenHash)
+	writeField(k.MCPBridgeEndpointHash)
+	writeField(k.MCPBridgeServerName)
+	writeField(k.SandboxMode)
+	writeField(k.ArgsFingerprint)
+	writeField(k.EnvHash)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func buildCodexBucketKey(
+	binaryPath string,
+	isoMode string,
+	codexHome string,
+	mcpSpec *contracts.MCPBridgeSpec,
+	sandboxMode string,
+	args []string,
+	env []string,
+) CodexBucketKey {
+	absBin, modTime, size := resolveBinaryFingerprint(binaryPath)
+	var tokHash, epHash, srvName string
+	if mcpSpec != nil {
+		if tok := strings.TrimSpace(mcpSpec.Token); tok != "" {
+			sum := sha256.Sum256([]byte(tok))
+			tokHash = hex.EncodeToString(sum[:])
+		}
+		if ep := strings.TrimSpace(mcpSpec.EndpointURL); ep != "" {
+			sum := sha256.Sum256([]byte(ep))
+			epHash = hex.EncodeToString(sum[:])
+		}
+		srvName = strings.TrimSpace(mcpSpec.ServerName)
+		if srvName == "" {
+			srvName = contracts.DefaultMCPBridgeServerName
+		}
+	}
+	absHome := strings.TrimSpace(codexHome)
+	if absHome != "" {
+		if a, err := filepath.Abs(absHome); err == nil {
+			absHome = a
+		} else {
+			absHome = filepath.Clean(absHome)
+		}
+	}
+	return CodexBucketKey{
+		BinaryPath:            absBin,
+		BinaryModTimeUnixNano: modTime,
+		BinarySize:            size,
+		IsolationMode:         strings.TrimSpace(isoMode),
+		CodexHomeDir:          absHome,
+		MCPBridgeTokenHash:    tokHash,
+		MCPBridgeEndpointHash: epHash,
+		MCPBridgeServerName:   srvName,
+		SandboxMode:           strings.TrimSpace(sandboxMode),
+		ArgsFingerprint:       fingerprintACPArgs(args),
+		EnvHash:               hashProcessEnv(env),
+	}
+}
+
+// ==============================
+// 私有 codexMuxPool 与多路复用连接实现
+// ==============================
+
+type codexLaunchSpec struct {
+	BinaryPath string
+	WorkDir    string
+	Args       []string
+	Env        []string
+	SessionID  string
+	BucketKey  CodexBucketKey
+	Supervisor *supervisor.ProcessSupervisor
+}
+
+type codexMuxPool struct {
+	mu       sync.Mutex
+	closed   bool
+	buckets  map[string]*codexMuxConn
+	draining map[*codexMuxConn]struct{}
+	inflight map[string]*codexInflightDial
+}
+
+type codexInflightDial struct {
+	done chan struct{}
+	conn *codexMuxConn
+	err  error
+}
+
+func newCodexMuxPool() *codexMuxPool {
+	return &codexMuxPool{
+		buckets:  make(map[string]*codexMuxConn),
+		draining: make(map[*codexMuxConn]struct{}),
+		inflight: make(map[string]*codexInflightDial),
+	}
+}
+
+// acquireConn 按桶键获取或无锁创建并完成 `initialize` 握手的 [codexMuxConn]。
+// 严守 incidents/0006 与 incidents/0012：绝不在持有 p.mu 期间启动子进程或执行阻塞握手 I/O。
+func (p *codexMuxPool) acquireConn(ctx context.Context, spec codexLaunchSpec) (*codexMuxConn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	bHash := spec.BucketKey.Hash()
+
+	for {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, fmt.Errorf("%w: codex connection pool is closed", contracts.ErrPreconditionFailed)
+		}
+		existing := p.buckets[bHash]
+		if existing != nil && existing.isHealthyForAttach() {
+			p.mu.Unlock()
+			return existing, nil
+		}
+		if existing != nil {
+			delete(p.buckets, bHash)
+			p.draining[existing] = struct{}{}
+			go p.retireDrainedConn(existing)
+		}
+		if wait, ok := p.inflight[bHash]; ok {
+			p.mu.Unlock()
+			select {
+			case <-wait.done:
+				if wait.err != nil {
+					return nil, wait.err
+				}
+				if wait.conn != nil && wait.conn.isHealthyForAttach() {
+					return wait.conn, nil
+				}
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		dial := &codexInflightDial{done: make(chan struct{})}
+		p.inflight[bHash] = dial
+		p.mu.Unlock()
+
+		conn, err := startAndInitializeCodexMuxConn(ctx, spec, bHash, func(dead *codexMuxConn) {
+			p.evictBrokenConn(bHash, dead)
+		})
+
+		p.mu.Lock()
+		delete(p.inflight, bHash)
+		if err == nil && !p.closed {
+			p.buckets[bHash] = conn
+		} else if err == nil && p.closed {
+			p.draining[conn] = struct{}{}
+			go p.retireDrainedConn(conn)
+			err = fmt.Errorf("%w: codex connection pool closed during dial", contracts.ErrPreconditionFailed)
+			conn = nil
+		}
+		dial.conn = conn
+		dial.err = err
+		close(dial.done)
+		p.mu.Unlock()
+
+		return conn, err
+	}
+}
+
+func (p *codexMuxPool) anyLiveConn() *codexMuxConn {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.buckets {
+		if c != nil && c.isHealthyForAttach() {
+			return c
+		}
+	}
+	return nil
+}
+
+func (p *codexMuxPool) evictBrokenConn(bHash string, dead *codexMuxConn) {
+	if dead == nil {
+		return
+	}
+	p.mu.Lock()
+	if cur := p.buckets[bHash]; cur == dead {
+		delete(p.buckets, bHash)
+	}
+	delete(p.draining, dead)
+	p.mu.Unlock()
+}
+
+func (p *codexMuxPool) retireDrainedConn(c *codexMuxConn) {
+	if c == nil {
+		return
+	}
+	if c.activeThreadCount() == 0 {
+		_ = c.close(context.Background())
+		p.mu.Lock()
+		delete(p.draining, c)
+		p.mu.Unlock()
+	}
+}
+
+func (p *codexMuxPool) InvalidateAll() {
+	p.mu.Lock()
+	var toClose []*codexMuxConn
+	for hash, c := range p.buckets {
+		delete(p.buckets, hash)
+		if c != nil {
+			c.markDraining()
+			if c.activeThreadCount() == 0 {
+				toClose = append(toClose, c)
+			} else {
+				p.draining[c] = struct{}{}
+			}
+		}
+	}
+	p.mu.Unlock()
+
+	for _, c := range toClose {
+		_ = c.close(context.Background())
+	}
+}
+
+func (p *codexMuxPool) LiveProcessCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	seen := make(map[*codexMuxConn]struct{})
+	count := 0
+	for _, c := range p.buckets {
+		if c != nil && !c.isClosed() {
+			seen[c] = struct{}{}
+			count++
+		}
+	}
+	for c := range p.draining {
+		if c != nil && !c.isClosed() {
+			if _, dup := seen[c]; !dup {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func (p *codexMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, forceCount int) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now()
+	p.mu.Lock()
+	type cand struct {
+		hash     string
+		conn     *codexMuxConn
+		lastUsed time.Time
+		draining bool
+	}
+	var toEvict []*codexMuxConn
+	var idleCands []cand
+	for hash, c := range p.buckets {
+		if c == nil || c.isClosed() {
+			delete(p.buckets, hash)
+			continue
+		}
+		if c.activeThreadCount() > 0 {
+			continue
+		}
+		lu := c.lastActivity()
+		if idleTTL > 0 && now.Sub(lu) >= idleTTL {
+			delete(p.buckets, hash)
+			toEvict = append(toEvict, c)
+		} else {
+			idleCands = append(idleCands, cand{hash: hash, conn: c, lastUsed: lu})
+		}
+	}
+	for c := range p.draining {
+		if c == nil || c.isClosed() {
+			delete(p.draining, c)
+			continue
+		}
+		if c.activeThreadCount() == 0 {
+			delete(p.draining, c)
+			toEvict = append(toEvict, c)
+		}
+	}
+	if forceCount > 0 && len(idleCands) > 0 {
+		// 按最久未活跃顺序淘汰多余空桶进程。
+		for i := 0; i < len(idleCands); i++ {
+			for j := i + 1; j < len(idleCands); j++ {
+				if idleCands[j].lastUsed.Before(idleCands[i].lastUsed) {
+					idleCands[i], idleCands[j] = idleCands[j], idleCands[i]
+				}
+			}
+		}
+		for i := 0; i < len(idleCands) && i < forceCount; i++ {
+			delete(p.buckets, idleCands[i].hash)
+			toEvict = append(toEvict, idleCands[i].conn)
+		}
+	}
+	p.mu.Unlock()
+
+	for _, c := range toEvict {
+		_ = c.close(ctx)
+	}
+	return len(toEvict)
+}
+
+func (p *codexMuxPool) InspectAndReclaimFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
+	p.mu.Lock()
+	var snap []struct {
+		hash string
+		conn *codexMuxConn
+		inDr bool
+	}
+	for h, c := range p.buckets {
+		snap = append(snap, struct {
+			hash string
+			conn *codexMuxConn
+			inDr bool
+		}{hash: h, conn: c})
+	}
+	for c := range p.draining {
+		snap = append(snap, struct {
+			hash string
+			conn *codexMuxConn
+			inDr bool
+		}{conn: c, inDr: true})
+	}
+	p.mu.Unlock()
+
+	var out []contracts.PooledProcessFDStatus
+	for _, item := range snap {
+		if item.conn == nil || item.conn.isClosed() {
+			continue
+		}
+		pid := item.conn.pid()
+		if pid <= 0 {
+			continue
+		}
+		fdCount, ok := supervisor.ProcessOpenFDCount(pid)
+		if !ok || (softMaxFDs > 0 && fdCount < softMaxFDs) {
+			continue
+		}
+		item.conn.markDraining()
+		evicted := false
+		if item.conn.activeThreadCount() == 0 {
+			_ = item.conn.close(ctx)
+			evicted = true
+		}
+		p.mu.Lock()
+		if !item.inDr && item.hash != "" {
+			if cur := p.buckets[item.hash]; cur == item.conn {
+				delete(p.buckets, item.hash)
+			}
+			if !evicted {
+				p.draining[item.conn] = struct{}{}
+			}
+		} else if item.inDr && evicted {
+			delete(p.draining, item.conn)
+		}
+		p.mu.Unlock()
+
+		out = append(out, contracts.PooledProcessFDStatus{
+			ProcessKey: fmt.Sprintf("pid:%d", pid),
+			PID:        pid,
+			FDCount:    fdCount,
+			Drained:    true,
+			Evicted:    evicted,
+		})
+	}
+	return out
+}
+
+func (p *codexMuxPool) ForceCloseProcess(ctx context.Context, processKey string) bool {
+	trimmed := strings.TrimSpace(processKey)
+	if trimmed == "" {
+		return false
+	}
+	p.mu.Lock()
+	var target *codexMuxConn
+	for h, c := range p.buckets {
+		if c != nil && fmt.Sprintf("pid:%d", c.pid()) == trimmed {
+			delete(p.buckets, h)
+			target = c
+			break
+		}
+	}
+	if target == nil {
+		for c := range p.draining {
+			if c != nil && fmt.Sprintf("pid:%d", c.pid()) == trimmed {
+				delete(p.draining, c)
+				target = c
+				break
+			}
+		}
+	}
+	p.mu.Unlock()
+
+	if target == nil {
+		return false
+	}
+	_ = target.close(ctx)
+	return true
+}
+
+func (p *codexMuxPool) Close(ctx context.Context) error {
+	p.mu.Lock()
+	p.closed = true
+	var all []*codexMuxConn
+	for h, c := range p.buckets {
+		delete(p.buckets, h)
+		if c != nil {
+			all = append(all, c)
+		}
+	}
+	for c := range p.draining {
+		delete(p.draining, c)
+		if c != nil {
+			all = append(all, c)
+		}
+	}
+	p.mu.Unlock()
+
+	var errs []error
+	for _, c := range all {
+		if err := c.close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+type codexMuxConn struct {
+	bucketHash string
+	pool       *codexMuxPool
+	sup        *supervisor.ProcessSupervisor
+	mp         *supervisor.ManagedProcess
+	stdin      *os.File
+	stdout     *os.File
+	stderr     *os.File
+	stderrTail *tailBuffer
+	onExit     func(*codexMuxConn)
+
+	writeMu sync.Mutex
+
+	rpcMu      sync.Mutex
+	rpcSeq     atomic.Int64
+	pendingRPC map[int64]chan codexRPCMessage
+
+	mu           sync.RWMutex
+	draining     bool
+	closed       bool
+	lastActiveAt time.Time
+	threads      map[string]*codexSession
+	cachedModels []codexModelItem
+
+	procDone  chan struct{}
+	closeOnce sync.Once
+}
+
+func startAndInitializeCodexMuxConn(
+	ctx context.Context,
+	spec codexLaunchSpec,
+	bucketHash string,
+	onExit func(*codexMuxConn),
+) (*codexMuxConn, error) {
+	sup := spec.Supervisor
+	if sup == nil {
+		var err error
+		sup, err = supervisor.NewProcessSupervisor("", "codex-pool-fallback")
+		if err != nil {
+			return nil, fmt.Errorf("codex pool init fallback supervisor: %w", err)
+		}
+	}
+
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("codex create stdin pipe: %w", err)
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		return nil, fmt.Errorf("codex create stdout pipe: %w", err)
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		return nil, fmt.Errorf("codex create stderr pipe: %w", err)
+	}
+
+	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(spec.BinaryPath, spec.Args)
+	mp, err := sup.StartCommand(nil, supervisor.ProcessSpec{
+		Name:      cmdPath,
+		Args:      wrappedArgs,
+		Dir:       spec.WorkDir,
+		Env:       spec.Env,
+		Stdin:     stdinR,
+		Stdout:    stdoutW,
+		Stderr:    stderrW,
+		Scope:     "harness",
+		SessionID: spec.SessionID,
+		Label:     "codex-app-server",
+		WithTTY:   false,
+	})
+	_ = stdinR.Close()
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
+	if err != nil {
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stderrR.Close()
+		return nil, fmt.Errorf("codex start app-server: %w", err)
+	}
+
+	conn := &codexMuxConn{
+		bucketHash:   bucketHash,
+		sup:          sup,
+		mp:           mp,
+		stdin:        stdinW,
+		stdout:       stdoutR,
+		stderr:       stderrR,
+		stderrTail:   newTailBuffer(defaultStderrTailBytes),
+		onExit:       onExit,
+		pendingRPC:   make(map[int64]chan codexRPCMessage),
+		lastActiveAt: time.Now(),
+		threads:      make(map[string]*codexSession),
+		procDone:     make(chan struct{}),
+	}
+
+	go conn.runIOLoops()
+
+	initParams := codexInitializeParams{
+		ClientInfo: codexClientInfo{
+			Name:    "verdor-daemon",
+			Version: "0.1.0",
+		},
+		Capabilities: &codexInitCapabilities{ExperimentalAPI: true},
+	}
+	if _, err := conn.call(ctx, "initialize", initParams); err != nil {
+		_ = conn.close(context.Background())
+		tail := strings.TrimSpace(conn.stderrTail.String())
+		if tail != "" {
+			return nil, fmt.Errorf("codex initialize failed: %w (stderr: %s)", err, tail)
+		}
+		return nil, fmt.Errorf("codex initialize failed: %w", err)
+	}
+	if err := conn.notify("initialized", nil); err != nil {
+		_ = conn.close(context.Background())
+		return nil, fmt.Errorf("codex initialized notification failed: %w", err)
+	}
+	return conn, nil
+}
+
+func (c *codexMuxConn) pid() int {
+	if c == nil || c.mp == nil {
+		return 0
+	}
+	return c.mp.Record.PID
+}
+
+func (c *codexMuxConn) isClosed() bool {
+	c.mu.RLock()
+	closed := c.closed
+	c.mu.RUnlock()
+	return closed
+}
+
+func (c *codexMuxConn) isHealthyForAttach() bool {
+	c.mu.RLock()
+	ok := !c.closed && !c.draining
+	c.mu.RUnlock()
+	return ok
+}
+
+func (c *codexMuxConn) markDraining() {
+	c.mu.Lock()
+	c.draining = true
+	c.mu.Unlock()
+}
+
+func (c *codexMuxConn) activeThreadCount() int {
+	c.mu.RLock()
+	n := len(c.threads)
+	c.mu.RUnlock()
+	return n
+}
+
+func (c *codexMuxConn) lastActivity() time.Time {
+	c.mu.RLock()
+	t := c.lastActiveAt
+	c.mu.RUnlock()
+	return t
+}
+
+func (c *codexMuxConn) touchActivity() {
+	c.mu.Lock()
+	c.lastActiveAt = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *codexMuxConn) attachThread(threadID string, sess *codexSession) {
+	if strings.TrimSpace(threadID) == "" || sess == nil {
+		return
+	}
+	c.mu.Lock()
+	c.threads[threadID] = sess
+	c.lastActiveAt = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *codexMuxConn) detachThread(threadID string, sess *codexSession) {
+	if strings.TrimSpace(threadID) == "" {
+		return
+	}
+	c.mu.Lock()
+	if cur, ok := c.threads[threadID]; ok && (sess == nil || cur == sess) {
+		delete(c.threads, threadID)
+	}
+	c.lastActiveAt = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *codexMuxConn) listModelsCached(ctx context.Context) ([]codexModelItem, error) {
+	c.mu.RLock()
+	if len(c.cachedModels) > 0 {
+		out := append([]codexModelItem(nil), c.cachedModels...)
+		c.mu.RUnlock()
+		return out, nil
+	}
+	c.mu.RUnlock()
+
+	raw, err := c.call(ctx, "model/list", codexModelListParams{IncludeHidden: false})
+	if err != nil {
+		return nil, err
+	}
+	var resp codexModelListResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.cachedModels = append([]codexModelItem(nil), resp.Data...)
+	c.mu.Unlock()
+	return resp.Data, nil
+}
+
+func (c *codexMuxConn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c.isClosed() {
+		return nil, errors.New("codex mux connection is closed")
+	}
+
+	reqID := c.rpcSeq.Add(1)
+	idBytes, _ := json.Marshal(reqID)
+	var paramsRaw json.RawMessage
+	if params != nil {
+		b, err := json.Marshal(params)
+		if err != nil {
+			return nil, err
+		}
+		paramsRaw = b
+	}
+
+	ch := make(chan codexRPCMessage, 1)
+	c.rpcMu.Lock()
+	c.pendingRPC[reqID] = ch
+	c.rpcMu.Unlock()
+
+	defer func() {
+		c.rpcMu.Lock()
+		delete(c.pendingRPC, reqID)
+		c.rpcMu.Unlock()
+	}()
+
+	if err := c.writeJSON(codexRPCMessage{
+		ID:     idBytes,
+		Method: method,
+		Params: paramsRaw,
+	}); err != nil {
+		return nil, err
+	}
+
+	select {
+	case resp, ok := <-ch:
+		if !ok {
+			return nil, errors.New("codex rpc connection closed")
+		}
+		if resp.Error != nil {
+			return nil, fmt.Errorf("codex rpc %s error (%d): %s", method, resp.Error.Code, resp.Error.Message)
+		}
+		c.touchActivity()
+		return resp.Result, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *codexMuxConn) notify(method string, params any) error {
+	var paramsRaw json.RawMessage
+	if params != nil {
+		b, err := json.Marshal(params)
+		if err != nil {
+			return err
+		}
+		paramsRaw = b
+	}
+	return c.writeJSON(codexRPCMessage{
+		Method: method,
+		Params: paramsRaw,
+	})
+}
+
+func (c *codexMuxConn) sendServerResponse(rawID json.RawMessage, result any, rpcErr *codexRPCError) error {
+	var resRaw json.RawMessage
+	if result != nil {
+		b, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		resRaw = b
+	}
+	return c.writeJSON(codexRPCMessage{
+		ID:     rawID,
+		Result: resRaw,
+		Error:  rpcErr,
+	})
+}
+
+func (c *codexMuxConn) writeJSON(msg codexRPCMessage) error {
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.isClosed() || c.stdin == nil {
+		return errors.New("codex stdin is closed")
+	}
+	_, err = c.stdin.Write(raw)
+	return err
+}
+
+func (c *codexMuxConn) runIOLoops() {
+	defer close(c.procDone)
+
+	var ioWG sync.WaitGroup
+	ioWG.Add(2)
+
+	go func() {
+		defer ioWG.Done()
+		buf := make([]byte, 4096)
+		for {
+			n, err := c.stderr.Read(buf)
+			if n > 0 {
+				_, _ = c.stderrTail.Write(buf[:n])
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	var readErr error
+	go func() {
+		defer ioWG.Done()
+		readErr = harness.ReadLineFrames(
+			context.Background(),
+			c.stdout,
+			harness.DefaultMaxFrameBytes,
+			nil,
+			harness.JSONLineNormalizerFunc(func(line []byte, _ *harness.EventEmitter) error {
+				c.dispatchInboundFrame(line)
+				return nil
+			}),
+		)
+	}()
+
+	waitErr := c.mp.Wait()
+	ioWG.Wait()
+
+	c.mu.Lock()
+	wasClosed := c.closed
+	c.closed = true
+	attached := make([]*codexSession, 0, len(c.threads))
+	for tid, sess := range c.threads {
+		if sess != nil {
+			attached = append(attached, sess)
+		}
+		delete(c.threads, tid)
+	}
+	c.mu.Unlock()
+
+	errMsg := buildCodexUnexpectedExitMessage(waitErr, readErr, c.stderrTail.String())
+	c.rpcMu.Lock()
+	for id, ch := range c.pendingRPC {
+		select {
+		case ch <- codexRPCMessage{Error: &codexRPCError{Code: -32000, Message: errMsg}}:
+		default:
+		}
+		delete(c.pendingRPC, id)
+	}
+	c.rpcMu.Unlock()
+
+	if c.onExit != nil {
+		c.onExit(c)
+	}
+
+	if !wasClosed {
+		for _, sess := range attached {
+			sess.handleMuxConnBroken(errMsg)
+		}
+	}
+}
+
+func (c *codexMuxConn) dispatchInboundFrame(line []byte) {
+	var msg codexRPCMessage
+	if err := json.Unmarshal(line, &msg); err != nil {
+		return
+	}
+	c.touchActivity()
+
+	// 1. 带有 id 且无 method：ClientRequest 响应。
+	if len(msg.ID) > 0 && msg.Method == "" {
+		var numericID int64
+		if json.Unmarshal(msg.ID, &numericID) == nil {
+			c.rpcMu.Lock()
+			ch := c.pendingRPC[numericID]
+			c.rpcMu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- msg:
+				default:
+				}
+			}
+		}
+		return
+	}
+
+	// 提取 threadId 进行线程级路由。
+	var threadIDHolder struct {
+		ThreadID string `json:"threadId"`
+		Thread   *struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	if len(msg.Params) > 0 {
+		_ = json.Unmarshal(msg.Params, &threadIDHolder)
+	}
+	tid := strings.TrimSpace(threadIDHolder.ThreadID)
+	if tid == "" && threadIDHolder.Thread != nil {
+		tid = strings.TrimSpace(threadIDHolder.Thread.ID)
+	}
+
+	c.mu.RLock()
+	sess := c.threads[tid]
+	c.mu.RUnlock()
+
+	// 2. 带有 id 且带 method：服务端反向 ServerRequest（审批 / 问答 / 权限请求）。
+	if len(msg.ID) > 0 && msg.Method != "" {
+		if sess != nil {
+			sess.handleServerRequest(msg.ID, msg.Method, msg.Params)
+		} else {
+			_ = c.sendServerResponse(msg.ID, nil, &codexRPCError{
+				Code:    -32601,
+				Message: "no active session attached for thread " + tid,
+			})
+		}
+		return
+	}
+
+	// 3. ServerNotification：投递给所属 threadId 会话。
+	if msg.Method != "" && sess != nil {
+		sess.handleServerNotification(msg.Method, msg.Params)
+	}
+}
+
+func (c *codexMuxConn) close(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		c.closed = true
+		c.mu.Unlock()
+
+		c.writeMu.Lock()
+		if c.stdin != nil {
+			_ = c.stdin.Close()
+		}
+		c.writeMu.Unlock()
+
+		waitCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		select {
+		case <-c.procDone:
+			cancel()
+		case <-waitCtx.Done():
+			cancel()
+			if c.mp != nil {
+				_ = c.mp.Kill()
+			}
+			_ = c.stdout.Close()
+			_ = c.stderr.Close()
+			<-c.procDone
+		}
+		_ = c.stdout.Close()
+		_ = c.stderr.Close()
+	})
+	return nil
+}
+
+func buildCodexUnexpectedExitMessage(waitErr, readErr error, stderrTail string) string {
+	parts := make([]string, 0, 3)
+	if waitErr != nil {
+		parts = append(parts, waitErr.Error())
+	} else if readErr != nil && !errors.Is(readErr, io.EOF) {
+		parts = append(parts, readErr.Error())
+	} else {
+		parts = append(parts, "codex app-server exited unexpectedly")
+	}
+	if tail := strings.TrimSpace(stderrTail); tail != "" {
+		parts = append(parts, "stderr: "+tail)
+	}
+	return strings.Join(parts, "; ")
+}

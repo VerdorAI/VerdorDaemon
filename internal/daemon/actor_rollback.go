@@ -142,7 +142,9 @@ func (a *SessionActor) ListTurnCheckpoints(ctx context.Context, includeFileList 
 		caps := a.capabilities()
 		if caps.GetSupportsConversationRollback() {
 			requiresPreCapture := a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO &&
-				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_PI
+				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_PI &&
+				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE &&
+				a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_CODEX
 			var anchorHasConv map[string]bool
 			if requiresPreCapture && a.store != nil {
 				if anchors, aErr := a.store.ListTurnCheckpoints(ctx, a.sessionID, contracts.TurnCheckpointStatusActive); aErr == nil {

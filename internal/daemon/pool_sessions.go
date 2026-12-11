@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -486,14 +487,18 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		if cfgSess, ok := hSess.(contracts.ConfigOptionsSession); ok {
 			configOpts = cfgSess.ConfigOptions()
 		}
-		if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI || harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
-			if modelVal := extractModelIDFromConfigOptions(configOpts); modelVal != "" {
-				if cfgProvider, cfgModelID := normalizeSessionModelPair(harnessKind, "", modelVal); cfgProvider != "" && cfgModelID != "" {
-					if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI || modelProvider == "" || modelID == "" {
-						modelProvider = cfgProvider
-						modelID = cfgModelID
-					}
+		if modelVal := extractModelIDFromConfigOptions(configOpts); modelVal != "" {
+			cfgProvider, cfgModelID := normalizeSessionModelPair(harnessKind, modelProvider, modelVal)
+			if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
+				if cfgProvider != "" && cfgModelID != "" {
+					modelProvider = cfgProvider
+					modelID = cfgModelID
 				}
+			} else if modelID == "" && cfgModelID != "" {
+				if modelProvider == "" && cfgProvider != "" {
+					modelProvider = cfgProvider
+				}
+				modelID = cfgModelID
 			}
 		}
 
@@ -1020,17 +1025,23 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 
 	var projectID, projectionDir, parentID, title string
 	var activeRollbackStrat contracts.RollbackStrategy
+	var liveHarness, liveRemoteDeleted bool
 	if actor != nil {
 		projectID = actor.ProjectID()
 		projectionDir = actor.currentProjectionDir()
 		parentID = actor.ParentSessionID()
 		title = actor.Title()
 		activeRollbackStrat = actor.ActiveRollbackStrategy()
-		// 仅当底层连接仍存活时先以 3s 短超时尽力清理上游远端会话，再 Close 释放本地连接；休眠态绝不反向唤醒进程。
-		if actor.HasLiveHarness() {
-			delCtx, delCancel := context.WithTimeout(ctx, 3*time.Second)
-			_ = actor.DeleteRemoteSession(delCtx)
-			delCancel()
+		liveHarness = actor.HasLiveHarness()
+		// 仅当底层连接仍存活且支持远端删除时先以 3s 短超时尽力清理上游远端会话，再 Close 释放本地连接；休眠态绝不反向唤醒进程。
+		if liveHarness {
+			if delSess, ok := actor.currentHarness().(contracts.RemoteDeletableSession); ok && delSess != nil {
+				delCtx, delCancel := context.WithTimeout(ctx, 3*time.Second)
+				if delErr := actor.DeleteRemoteSession(delCtx); delErr == nil {
+					liveRemoteDeleted = true
+				}
+				delCancel()
+			}
 		}
 		_ = actor.Close(ctx)
 	}
@@ -1071,14 +1082,18 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		worktreeRemoved = true
 	}
 
-	// 4. 在级联删除会话记录前，连根收集全部未销毁的回退检查点与持久化 redoStack 外部快照并入队发件箱，
-	// 覆盖活跃、休眠与冷态会话，杜绝外部 .db / .jsonl 快照孤儿泄漏（design/0040 & design/0042）。
+	// 4. 在级联删除会话记录前，连根收集全部未销毁的回退检查点、持久化 redoStack 外部快照，
+	// 以及休眠/冷态或未完成远端清理的主线 ExternalSessionID 并入队发件箱，杜绝孤儿泄漏（design/0040 & design/0042）。
 	if p.store != nil {
 		if rec != nil && p.rollbackFactory != nil {
 			p.rollbackFactory.PruneWorkspaceCheckpoints(ctx, p.store, rec, p.workspaceCheckpointer)
-			if purges, pErr := p.rollbackFactory.CollectAllPurges(ctx, p.store, rec, activeRollbackStrat); pErr == nil && len(purges) > 0 {
-				if eqErr := p.store.EnqueueExternalPurges(ctx, purges); eqErr == nil {
-					p.notifyPurgeWorker()
+			if purges, pErr := p.rollbackFactory.CollectAllPurges(ctx, p.store, rec, activeRollbackStrat); pErr == nil {
+				isoMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind, rec.ProviderID)
+				purges = ensureAndEnrichMainlinePurges(purges, rec, isoMode, !liveHarness || !liveRemoteDeleted)
+				if len(purges) > 0 {
+					if eqErr := p.store.EnqueueExternalPurges(ctx, purges); eqErr == nil {
+						p.notifyPurgeWorker()
+					}
 				}
 			}
 		}
@@ -1947,10 +1962,82 @@ func formatHandshakeDetail(configOpts []*corev1.SessionConfigOption) string {
 }
 
 func harnessProviderID(kind corev1.HarnessKind, modelProvider string) string {
-	if key := harnessKindSettingsKey(kind); key != "" {
-		return key
+	if pid := contracts.ResolveEffectiveProviderID("", kind); pid != "" {
+		return pid
 	}
 	return strings.TrimSpace(modelProvider)
+}
+
+func ensureAndEnrichMainlinePurges(
+	purges []contracts.PendingExternalPurge,
+	rec *contracts.SessionRecord,
+	isolationMode string,
+	includeMainline bool,
+) []contracts.PendingExternalPurge {
+	if rec == nil {
+		return purges
+	}
+	mainExtID := strings.TrimSpace(rec.ExternalSessionID)
+	if includeMainline && rec.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO && mainExtID != "" {
+		hasMain := false
+		for _, item := range purges {
+			if strings.TrimSpace(item.ExternalSessionID) == mainExtID {
+				hasMain = true
+				break
+			}
+		}
+		if !hasMain {
+			nowMs := currentUnixMs()
+			purges = append(purges, contracts.PendingExternalPurge{
+				PurgeID:           "purge_" + uuid.NewString(),
+				OriginSessionID:   rec.SessionID,
+				HarnessKind:       rec.HarnessKind,
+				ProviderID:        contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind),
+				ExternalSessionID: mainExtID,
+				NextRetryUnixMs:   nowMs,
+				CreatedUnixMs:     nowMs,
+			})
+		}
+	}
+	for i := range purges {
+		purges[i].LaunchProfileJSON = mergeSanitizedLaunchProfileJSON(
+			purges[i].LaunchProfileJSON,
+			rec.EffectiveCWD,
+			rec.WorkspaceRoot,
+			isolationMode,
+		)
+	}
+	return purges
+}
+
+func mergeSanitizedLaunchProfileJSON(existingJSON, effectiveCWD, workspaceRoot, isolationMode string) string {
+	profileMap := make(map[string]any)
+	if trimmed := strings.TrimSpace(existingJSON); trimmed != "" && trimmed != "{}" {
+		_ = json.Unmarshal([]byte(trimmed), &profileMap)
+	}
+	if cwd := strings.TrimSpace(effectiveCWD); cwd != "" {
+		if _, exists := profileMap["effective_cwd"]; !exists {
+			profileMap["effective_cwd"] = cwd
+		}
+	}
+	if root := strings.TrimSpace(workspaceRoot); root != "" {
+		if _, exists := profileMap["workspace_root"]; !exists {
+			profileMap["workspace_root"] = root
+		}
+	}
+	if mode := strings.TrimSpace(isolationMode); mode != "" {
+		if _, exists := profileMap["isolation_mode"]; !exists {
+			profileMap["isolation_mode"] = mode
+		}
+	}
+	if len(profileMap) == 0 {
+		return existingJSON
+	}
+	raw, err := json.Marshal(profileMap)
+	if err != nil {
+		return existingJSON
+	}
+	return string(raw)
 }
 
 func harnessProviderDisplayName(kind corev1.HarnessKind, providerID string, harnessOpts map[string]string, modelProvider string) string {

@@ -52,11 +52,39 @@ type driverStrategyAdapter struct {
 var (
 	_ harness.TransportStrategy       = (*driverStrategyAdapter)(nil)
 	_ harness.WarmupStrategy          = (*driverStrategyAdapter)(nil)
+	_ harness.ProviderIDDriver        = (*driverStrategyAdapter)(nil)
+	_ harness.CatalogMetadataStrategy = (*driverStrategyAdapter)(nil)
 	_ harness.PoolInvalidatableDriver = (*driverStrategyAdapter)(nil)
 	_ harness.PoolStatsDriver         = (*driverStrategyAdapter)(nil)
 	_ harness.PoolHealthDriver        = (*driverStrategyAdapter)(nil)
 	_ contracts.HarnessStoragePurger  = (*driverStrategyAdapter)(nil)
 )
+
+// ProviderID 透传底层驱动的逻辑助手标识（若底层实现 [harness.ProviderIDDriver]）。
+func (a *driverStrategyAdapter) ProviderID() string {
+	if pidDrv, ok := a.drv.(harness.ProviderIDDriver); ok {
+		if pid := contracts.NormalizeProviderID(pidDrv.ProviderID()); pid != "" {
+			return pid
+		}
+	}
+	return contracts.ProviderIDForHarnessKind(a.drv.Kind())
+}
+
+// CatalogOrder 透传底层驱动的目录顺位（若底层实现 [harness.CatalogOrderDriver]）。
+func (a *driverStrategyAdapter) CatalogOrder() int {
+	if ord, ok := a.drv.(harness.CatalogOrderDriver); ok {
+		return ord.CatalogOrder()
+	}
+	return 1000 + int(a.drv.Kind())*10
+}
+
+// CatalogMetadata 透传底层驱动声明的目录展示元信息（若底层实现 [harness.CatalogMetadataStrategy]）。
+func (a *driverStrategyAdapter) CatalogMetadata() harness.CatalogMetadata {
+	if metaDrv, ok := a.drv.(harness.CatalogMetadataStrategy); ok {
+		return metaDrv.CatalogMetadata()
+	}
+	return harness.CatalogMetadata{}
+}
 
 func (a *driverStrategyAdapter) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
 	if purger, ok := a.drv.(contracts.HarnessStoragePurger); ok {

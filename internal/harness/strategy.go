@@ -20,7 +20,8 @@ import (
 // （如 "acp"、"rpc"、"stream-json"、"http-sse" 或 "plain-text"）。
 //
 // 实现方只需聚焦单一协议的探测与会话建连逻辑，并可按需同时实现 [WarmupStrategy]、
-// [PoolInvalidatableDriver] 与 [PoolStatsDriver]，由 [StrategyDriver] 统一向 [Registry] 透传。
+// [PoolInvalidatableDriver]、[PoolStatsDriver]、[ProviderIDDriver]、[CatalogOrderDriver] 与
+// [CatalogMetadataStrategy]，由 [StrategyDriver] 统一向 [Registry] 透传。
 type TransportStrategy interface {
 	// Name 返回当前策略的规范小写标识（如 "acp"、"rpc"），用于配置路由与 HarnessInfo.Protocol 上报。
 	Name() string
@@ -30,6 +31,23 @@ type TransportStrategy interface {
 
 	// Open 按当前策略启动或复用底层运行时并返回可用的 [contracts.HarnessSession]。
 	Open(ctx context.Context, opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry, deps DriverDeps) (contracts.HarnessSession, error)
+}
+
+// CatalogMetadata 描述执行引擎策略在精选目录中的展示元信息，
+// 供 [StrategyDriver.Probe] 在配置禁用或未知策略降级分支补齐前端目录卡片所需字段。
+type CatalogMetadata struct {
+	DisplayName string                    // 面向用户的可读展示名称（如 "Claude Code"、"Codex"）
+	Group       corev1.HarnessGroup       // 目录分组（原生 / 国际 / 国内 / 开源 / 自定义）
+	Tier        corev1.HarnessCatalogTier // 目录推荐层级（featured / curated）
+	IconKey     string                    // 图标资源键名（如 "claude-code"、"codex"）
+	InstallHint string                    // 未安装时的官方安装引导命令
+	HomepageURL string                    // 引擎官方主页或文档地址
+}
+
+// CatalogMetadataStrategy 为策略提供可选的目录展示元信息声明接口。
+type CatalogMetadataStrategy interface {
+	// CatalogMetadata 返回该策略所属执行引擎的稳定目录展示元数据。
+	CatalogMetadata() CatalogMetadata
 }
 
 // WarmupStrategy 为支持建会前无副作用探测动态配置项的 [TransportStrategy] 提供可选扩展接口。
@@ -133,6 +151,48 @@ func (d *StrategyDriver) Kind() corev1.HarnessKind {
 	return d.kind
 }
 
+// ProviderID 实现 [ProviderIDDriver]，优先委派默认或已注册的 [ProviderIDDriver] 子策略，
+// 未实现时回退至 [contracts.ProviderIDForHarnessKind](d.kind)，确保对外绝不泄漏 "claude_code" 等内部键名。
+func (d *StrategyDriver) ProviderID() string {
+	if d == nil {
+		return ""
+	}
+	if defStrat := d.strategies[d.defaultStrategy]; defStrat != nil {
+		if pidDrv, ok := defStrat.(ProviderIDDriver); ok {
+			if pid := contracts.NormalizeProviderID(pidDrv.ProviderID()); pid != "" {
+				return pid
+			}
+		}
+	}
+	for _, key := range d.strategyKeys {
+		if pidDrv, ok := d.strategies[key].(ProviderIDDriver); ok {
+			if pid := contracts.NormalizeProviderID(pidDrv.ProviderID()); pid != "" {
+				return pid
+			}
+		}
+	}
+	return contracts.ProviderIDForHarnessKind(d.kind)
+}
+
+// CatalogOrder 实现 [CatalogOrderDriver]，优先委派默认或已注册的 [CatalogOrderDriver] 子策略；
+// 若无子策略声明顺位，则返回基于引擎枚举的确定性低优先级顺位以免抢占显式置顶目录项。
+func (d *StrategyDriver) CatalogOrder() int {
+	if d == nil {
+		return 0
+	}
+	if defStrat := d.strategies[d.defaultStrategy]; defStrat != nil {
+		if ord, ok := defStrat.(CatalogOrderDriver); ok {
+			return ord.CatalogOrder()
+		}
+	}
+	for _, key := range d.strategyKeys {
+		if ord, ok := d.strategies[key].(CatalogOrderDriver); ok {
+			return ord.CatalogOrder()
+		}
+	}
+	return 1000 + int(d.kind)*10
+}
+
 // PurgeExternalSession 实现 [contracts.HarnessStoragePurger]，将外部会话销毁请求路由至
 // 当前驱动内部实现清理能力的具体策略适配器执行；若无策略实现则返回 nil 保证幂等。
 func (d *StrategyDriver) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
@@ -160,44 +220,47 @@ func (d *StrategyDriver) StrategyNames() []string {
 }
 
 // Probe 按全局配置 cfg 选出当前生效策略并委派探测，诚实上报协议名、可用性与真实能力位图。
-// 当配置的策略名未注册或驱动在配置中显式禁用时，直接返回 `Available = false` 及明确诊断原因。
+// 当配置的策略名未注册或驱动在配置中显式禁用时，直接返回 `Available = false` 及明确诊断原因，
+// 并保持规范 `Id`（由 [ProviderIDDriver] / [contracts.ProviderIDForHarnessKind] 解析）与目录元数据完整。
 func (d *StrategyDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
 	if d == nil {
 		return nil
 	}
-	displayKey := harnessDisplayKey(d.kind)
+	canonicalID := d.canonicalID()
 	selectedKey := d.selectKey(nil, cfg)
 	strat, ok := d.strategies[selectedKey]
 	if !ok {
-		return &corev1.HarnessInfo{
+		info := &corev1.HarnessInfo{
 			Kind:              d.kind,
-			Id:                displayKey,
-			DisplayName:       displayKey,
+			Id:                canonicalID,
 			Protocol:          selectedKey,
 			Available:         false,
 			UnavailableReason: d.unknownStrategyReason(selectedKey),
 			Capabilities:      &corev1.HarnessCapabilities{},
 		}
+		d.applyCatalogMetadata(info, d.strategies[d.defaultStrategy], canonicalID)
+		return info
 	}
 
 	if cfg != nil && !cfg.Enabled {
-		return &corev1.HarnessInfo{
+		info := &corev1.HarnessInfo{
 			Kind:              d.kind,
-			Id:                displayKey,
-			DisplayName:       displayKey,
+			Id:                canonicalID,
 			Protocol:          normalizeStrategyName(strat.Name()),
 			Available:         false,
+			InstallState:      corev1.HarnessInstallState_HARNESS_INSTALL_STATE_DISABLED,
 			UnavailableReason: "disabled in daemon settings",
 			Capabilities:      &corev1.HarnessCapabilities{},
 		}
+		d.applyCatalogMetadata(info, strat, canonicalID)
+		return info
 	}
 
 	info := cloneHarnessInfo(strat.Probe(ctx, cfg))
 	if info == nil {
 		info = &corev1.HarnessInfo{
 			Kind:              d.kind,
-			Id:                displayKey,
-			DisplayName:       displayKey,
+			Id:                canonicalID,
 			Available:         false,
 			UnavailableReason: fmt.Sprintf("strategy %q returned empty probe result", selectedKey),
 			Capabilities:      &corev1.HarnessCapabilities{},
@@ -206,8 +269,8 @@ func (d *StrategyDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfig
 	if info.Kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 		info.Kind = d.kind
 	}
-	if info.Id == "" {
-		info.Id = displayKey
+	if strings.TrimSpace(info.Id) == "" {
+		info.Id = canonicalID
 	}
 	if strings.TrimSpace(info.Protocol) == "" {
 		info.Protocol = normalizeStrategyName(strat.Name())
@@ -215,6 +278,7 @@ func (d *StrategyDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfig
 	if info.Capabilities == nil {
 		info.Capabilities = &corev1.HarnessCapabilities{}
 	}
+	d.applyCatalogMetadata(info, strat, canonicalID)
 	return info
 }
 
@@ -236,7 +300,7 @@ func (d *StrategyDriver) Open(
 		return nil, fmt.Errorf("%w: strategy driver is nil", contracts.ErrPreconditionFailed)
 	}
 	if cfg != nil && !cfg.Enabled {
-		return nil, fmt.Errorf("%w: harness %s is disabled in daemon settings", contracts.ErrPreconditionFailed, harnessDisplayKey(d.kind))
+		return nil, fmt.Errorf("%w: harness %s is disabled in daemon settings", contracts.ErrPreconditionFailed, d.canonicalID())
 	}
 
 	activeKey := d.selectKey(opts.HarnessOptions, cfg)
@@ -283,8 +347,9 @@ func (d *StrategyDriver) Warmup(
 	if cfg != nil && !cfg.Enabled {
 		return &contracts.WarmupResult{
 			HarnessKind:  d.kind,
+			ProviderID:   d.canonicalID(),
 			Ready:        false,
-			ErrorMessage: fmt.Sprintf("harness %s is disabled in daemon settings", harnessDisplayKey(d.kind)),
+			ErrorMessage: fmt.Sprintf("harness %s is disabled in daemon settings", d.canonicalID()),
 		}, nil
 	}
 
@@ -416,16 +481,132 @@ func (d *StrategyDriver) EvictIdlePooledProcesses(ctx context.Context, idleTTL t
 	return totalEvicted
 }
 
+// InspectAndReclaimPooledFDs 跨内部实现了 [PoolHealthDriver] 的池化子策略巡检外部进程 FD 水位。
+func (d *StrategyDriver) InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
+	if d == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var out []contracts.PooledProcessFDStatus
+	for _, key := range d.strategyKeys {
+		if health, ok := d.strategies[key].(PoolHealthDriver); ok {
+			out = append(out, health.InspectAndReclaimPooledFDs(ctx, softMaxFDs)...)
+		}
+	}
+	return out
+}
+
+// ForceClosePooledProcess 跨内部实现了 [PoolHealthDriver] 的池化子策略强制终止失控进程。
+func (d *StrategyDriver) ForceClosePooledProcess(ctx context.Context, processKey string) bool {
+	if d == nil || strings.TrimSpace(processKey) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, key := range d.strategyKeys {
+		if health, ok := d.strategies[key].(PoolHealthDriver); ok {
+			if health.ForceClosePooledProcess(ctx, processKey) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ==============================
 // 私有接口断言与策略名归一化辅助
 // ==============================
 
 var (
 	_ Driver                  = (*StrategyDriver)(nil)
+	_ ProviderIDDriver        = (*StrategyDriver)(nil)
+	_ CatalogOrderDriver      = (*StrategyDriver)(nil)
 	_ WarmupDriver            = (*StrategyDriver)(nil)
 	_ PoolInvalidatableDriver = (*StrategyDriver)(nil)
 	_ PoolStatsDriver         = (*StrategyDriver)(nil)
+	_ PoolHealthDriver        = (*StrategyDriver)(nil)
 )
+
+func (d *StrategyDriver) canonicalID() string {
+	if pid := d.ProviderID(); pid != "" {
+		return pid
+	}
+	return harnessDisplayKey(d.kind)
+}
+
+func (d *StrategyDriver) applyCatalogMetadata(info *corev1.HarnessInfo, strat TransportStrategy, canonicalID string) {
+	if info == nil {
+		return
+	}
+	var meta CatalogMetadata
+	if strat != nil {
+		if metaStrat, ok := strat.(CatalogMetadataStrategy); ok {
+			meta = metaStrat.CatalogMetadata()
+		}
+	}
+	if meta.DisplayName == "" {
+		switch d.kind {
+		case corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE:
+			meta.DisplayName = "Claude Code"
+		case corev1.HarnessKind_HARNESS_KIND_CODEX:
+			meta.DisplayName = "Codex"
+		case corev1.HarnessKind_HARNESS_KIND_PI:
+			meta.DisplayName = "Pi Coding Agent"
+		case corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY:
+			meta.DisplayName = "Antigravity"
+		case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
+			meta.DisplayName = "Bamboo"
+		}
+	}
+	if meta.Group == corev1.HarnessGroup_HARNESS_GROUP_UNSPECIFIED {
+		switch d.kind {
+		case corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+			corev1.HarnessKind_HARNESS_KIND_PI,
+			corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+			corev1.HarnessKind_HARNESS_KIND_CODEX:
+			meta.Group = corev1.HarnessGroup_HARNESS_GROUP_NATIVE
+		}
+	}
+	if meta.Tier == corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_UNSPECIFIED {
+		switch d.kind {
+		case corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+			corev1.HarnessKind_HARNESS_KIND_PI,
+			corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+			corev1.HarnessKind_HARNESS_KIND_CODEX,
+			corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY:
+			meta.Tier = corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_FEATURED
+		}
+	}
+	if meta.IconKey == "" {
+		meta.IconKey = canonicalID
+	}
+
+	if strings.TrimSpace(info.DisplayName) == "" {
+		if meta.DisplayName != "" {
+			info.DisplayName = meta.DisplayName
+		} else {
+			info.DisplayName = canonicalID
+		}
+	}
+	if info.Group == corev1.HarnessGroup_HARNESS_GROUP_UNSPECIFIED && meta.Group != corev1.HarnessGroup_HARNESS_GROUP_UNSPECIFIED {
+		info.Group = meta.Group
+	}
+	if info.Tier == corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_UNSPECIFIED && meta.Tier != corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_UNSPECIFIED {
+		info.Tier = meta.Tier
+	}
+	if strings.TrimSpace(info.IconKey) == "" && strings.TrimSpace(meta.IconKey) != "" {
+		info.IconKey = strings.TrimSpace(meta.IconKey)
+	}
+	if strings.TrimSpace(info.InstallHint) == "" && strings.TrimSpace(meta.InstallHint) != "" {
+		info.InstallHint = strings.TrimSpace(meta.InstallHint)
+	}
+	if strings.TrimSpace(info.HomepageUrl) == "" && strings.TrimSpace(meta.HomepageURL) != "" {
+		info.HomepageUrl = strings.TrimSpace(meta.HomepageURL)
+	}
+}
 
 func (d *StrategyDriver) selectKey(opts map[string]string, cfg *contracts.HarnessConfigEntry) string {
 	sel := d.selector
@@ -436,13 +617,14 @@ func (d *StrategyDriver) selectKey(opts map[string]string, cfg *contracts.Harnes
 }
 
 func (d *StrategyDriver) unknownStrategyReason(selectedKey string) string {
+	id := d.canonicalID()
 	if len(d.strategyKeys) == 0 {
-		return fmt.Sprintf("no transport strategies registered for harness %s", harnessDisplayKey(d.kind))
+		return fmt.Sprintf("no transport strategies registered for harness %s", id)
 	}
 	if selectedKey == "" {
-		return fmt.Sprintf("no protocol strategy selected for harness %s (supported: %s)", harnessDisplayKey(d.kind), strings.Join(d.strategyKeys, ", "))
+		return fmt.Sprintf("no protocol strategy selected for harness %s (supported: %s)", id, strings.Join(d.strategyKeys, ", "))
 	}
-	return fmt.Sprintf("unsupported protocol strategy %q for harness %s (supported: %s)", selectedKey, harnessDisplayKey(d.kind), strings.Join(d.strategyKeys, ", "))
+	return fmt.Sprintf("unsupported protocol strategy %q for harness %s (supported: %s)", selectedKey, id, strings.Join(d.strategyKeys, ", "))
 }
 
 func normalizeStrategyName(raw string) string {

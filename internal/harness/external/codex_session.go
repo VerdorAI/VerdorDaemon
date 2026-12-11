@@ -1,0 +1,990 @@
+package external
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+)
+
+// ==============================
+// 私有 Codex app-server 会话控制与事件归一化（design/0049）
+// ==============================
+
+var (
+	_ contracts.HarnessSession           = (*codexSession)(nil)
+	_ contracts.ConfigOptionsSession     = (*codexSession)(nil)
+	_ contracts.CompactableSession       = (*codexSession)(nil)
+	_ contracts.ForkableSession          = (*codexSession)(nil)
+	_ contracts.RollbackCapableSession   = (*codexSession)(nil)
+	_ contracts.RemoteDeletableSession   = (*codexSession)(nil)
+	_ contracts.WorkspaceSyncableSession = (*codexSession)(nil)
+	_ contracts.PoolMetadataSession      = (*codexSession)(nil)
+)
+
+type codexSessionConfig struct {
+	SessionID       string
+	EffectiveCWD    string
+	DevInstructions string
+	WritableRoots   []string
+	Conn            *codexMuxConn
+	BucketHash      string
+	ThreadID        string
+	Models          []codexModelItem
+	CurrentModel    string
+	CurrentEffort   string
+	CurrentMode     string
+	SkillIsolation  bool
+	MCPOverride     bool
+}
+
+type codexPendingServerReq struct {
+	ApprovalID  string
+	RPCID       json.RawMessage
+	Method      string
+	Permissions json.RawMessage
+	Questions   []codexUserInputQuestion
+}
+
+type codexSession struct {
+	sessionID       string
+	effectiveCWD    string
+	devInstructions string
+	conn            *codexMuxConn
+	bucketHash      string
+	skillIsolation  bool
+	mcpOverride     bool
+	emitter         *harness.EventEmitter
+
+	stateMu             sync.Mutex
+	closed              bool
+	threadID            string
+	models              []codexModelItem
+	currentModel        string
+	currentEffort       string
+	currentMode         string
+	writableRoots       []string
+	configOptions       []*corev1.SessionConfigOption
+	activeTurnID        string
+	serverTurnID        string
+	lastCompletedTurnID string
+	lastTotalUsage      codexTokenBreakdown
+	hasLastTotalUsage   bool
+	toolNames           map[string]string
+	toolStartTimes      map[string]time.Time
+	pendingApprovals    map[string]codexPendingServerReq
+	compactWaitCh       chan struct{}
+
+	rollbackStrat *codexRollbackStrategy
+	closeOnce     sync.Once
+}
+
+func newCodexSession(cfg codexSessionConfig) *codexSession {
+	s := &codexSession{
+		sessionID:        cfg.SessionID,
+		effectiveCWD:     cfg.EffectiveCWD,
+		devInstructions:  cfg.DevInstructions,
+		conn:             cfg.Conn,
+		bucketHash:       cfg.BucketHash,
+		skillIsolation:   cfg.SkillIsolation,
+		mcpOverride:      cfg.MCPOverride,
+		emitter:          harness.NewEventEmitter(defaultEventBufSize),
+		threadID:         strings.TrimSpace(cfg.ThreadID),
+		models:           append([]codexModelItem(nil), cfg.Models...),
+		currentModel:     strings.TrimSpace(cfg.CurrentModel),
+		currentEffort:    strings.TrimSpace(cfg.CurrentEffort),
+		currentMode:      strings.TrimSpace(cfg.CurrentMode),
+		writableRoots:    append([]string(nil), cfg.WritableRoots...),
+		toolNames:        make(map[string]string),
+		toolStartTimes:   make(map[string]time.Time),
+		pendingApprovals: make(map[string]codexPendingServerReq),
+	}
+	s.configOptions = buildCodexConfigOptions(s.models, s.currentModel, s.currentEffort, s.currentMode)
+	s.emitter.SetExternalSessionID(s.threadID)
+	s.rollbackStrat = &codexRollbackStrategy{sess: s}
+	return s
+}
+
+func (s *codexSession) Kind() corev1.HarnessKind {
+	return corev1.HarnessKind_HARNESS_KIND_CODEX
+}
+
+func (s *codexSession) Capabilities() *corev1.HarnessCapabilities {
+	return codexCapabilities(s.skillIsolation, s.mcpOverride)
+}
+
+func (s *codexSession) ExternalSessionID() string {
+	return s.emitter.ExternalSessionID()
+}
+
+func (s *codexSession) Events() <-chan contracts.CanonicalEvent {
+	return s.emitter.Events()
+}
+
+func (s *codexSession) RollbackStrategy() contracts.RollbackStrategy {
+	return s.rollbackStrat
+}
+
+func (s *codexSession) PoolMetadata() contracts.HarnessPoolMetadata {
+	pid := s.conn.pid()
+	key := ""
+	if pid > 0 {
+		key = fmt.Sprintf("pid:%d", pid)
+	}
+	return contracts.HarnessPoolMetadata{
+		Pooled:       true,
+		BucketKey:    s.bucketHash,
+		ProcessKey:   key,
+		ExternalProc: true,
+		OSPID:        pid,
+	}
+}
+
+func (s *codexSession) UpdateSandboxAllowedPaths(paths []string) {
+	updated := mergeAllowedDirs([]string{s.effectiveCWD}, paths)
+	s.stateMu.Lock()
+	s.writableRoots = updated
+	s.stateMu.Unlock()
+}
+
+func (s *codexSession) NeedsWorkspaceReopen(_ []string) bool {
+	// Codex 通过每轮 turn/start 的 sandboxPolicy.writableRoots 动态刷新目录视野，无需重启池进程。
+	return false
+}
+
+func (s *codexSession) DeleteRemoteSession(ctx context.Context) error {
+	tid := strings.TrimSpace(s.ExternalSessionID())
+	if tid == "" || s.conn == nil || s.conn.isClosed() {
+		return nil
+	}
+	_, err := s.conn.call(ctx, "thread/delete", codexThreadIDParams{ThreadID: tid})
+	if err != nil && isCodexThreadNotFoundError(err) {
+		return nil
+	}
+	return err
+}
+
+func (s *codexSession) ConfigOptions() []*corev1.SessionConfigOption {
+	s.stateMu.Lock()
+	out := contracts.CloneSessionConfigOptions(s.configOptions)
+	s.stateMu.Unlock()
+	return out
+}
+
+func (s *codexSession) SetConfigOption(
+	_ context.Context,
+	optionID string,
+	value string,
+	_ bool,
+	_ bool,
+) ([]*corev1.SessionConfigOption, error) {
+	if s.isClosed() {
+		return nil, fmt.Errorf("%w: codex session is closed", contracts.ErrPreconditionFailed)
+	}
+	optID := strings.ToLower(strings.TrimSpace(optionID))
+	val := strings.TrimSpace(value)
+
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+
+	switch optID {
+	case "model":
+		if val == "" {
+			return nil, fmt.Errorf("%w: model value is required", contracts.ErrInvalidArgument)
+		}
+		s.currentModel = val
+		// 切换模型后，若当前思考档位不在新模型支持清单中则对齐到默认档位。
+		for idx := range s.models {
+			if strings.EqualFold(s.models[idx].Model, val) || strings.EqualFold(s.models[idx].ID, val) {
+				if len(s.models[idx].SupportedReasoningEffort) > 0 {
+					matched := false
+					for _, ef := range s.models[idx].SupportedReasoningEffort {
+						if strings.EqualFold(ef.ReasoningEffort, s.currentEffort) {
+							matched = true
+							break
+						}
+					}
+					if !matched && s.models[idx].DefaultReasoningEffort != "" {
+						s.currentEffort = s.models[idx].DefaultReasoningEffort
+					}
+				}
+				break
+			}
+		}
+	case "thought_level", "effort", "thinking", "reasoning_effort":
+		norm := normalizeCodexThoughtLevel(val)
+		if norm == "" {
+			return nil, fmt.Errorf("%w: invalid codex thought_level %q", contracts.ErrInvalidArgument, value)
+		}
+		s.currentEffort = norm
+	case "mode", "permission_mode", "permission-mode":
+		if !isValidCodexMode(val) {
+			return nil, fmt.Errorf("%w: invalid codex permission mode %q", contracts.ErrInvalidArgument, value)
+		}
+		normMode, _, _, _ := mapVerdorModeToCodex(val, s.writableRoots)
+		s.currentMode = normMode
+	default:
+		return nil, fmt.Errorf("%w: unsupported config option %q", contracts.ErrInvalidArgument, optionID)
+	}
+
+	s.configOptions = buildCodexConfigOptions(s.models, s.currentModel, s.currentEffort, s.currentMode)
+	return contracts.CloneSessionConfigOptions(s.configOptions), nil
+}
+
+func (s *codexSession) Compact(ctx context.Context, _ string) (*contracts.ContextWindowSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.isClosed() || s.conn == nil || s.conn.isClosed() {
+		return nil, fmt.Errorf("%w: codex session is closed", contracts.ErrPreconditionFailed)
+	}
+	tid := strings.TrimSpace(s.ExternalSessionID())
+
+	waitCh := make(chan struct{})
+	s.stateMu.Lock()
+	s.compactWaitCh = waitCh
+	s.stateMu.Unlock()
+	defer func() {
+		s.stateMu.Lock()
+		if s.compactWaitCh == waitCh {
+			s.compactWaitCh = nil
+		}
+		s.stateMu.Unlock()
+	}()
+
+	if _, err := s.conn.call(ctx, "thread/compact/start", codexThreadIDParams{ThreadID: tid}); err != nil {
+		return nil, fmt.Errorf("codex thread/compact/start: %w", err)
+	}
+
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-waitCh:
+	case <-timer.C:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return &contracts.ContextWindowSnapshot{Compacted: true}, nil
+}
+
+func (s *codexSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(input.Prompt) == "" && len(input.Attachments) == 0 && len(input.Mentions) == 0 {
+		return contracts.TurnHandle{}, fmt.Errorf("%w: prompt or attachments is required", contracts.ErrInvalidArgument)
+	}
+	if s.isClosed() || s.conn == nil || s.conn.isClosed() {
+		return contracts.TurnHandle{}, fmt.Errorf("%w: codex session is closed", contracts.ErrPreconditionFailed)
+	}
+
+	encodedInputs, err := encodeCodexTurnInputs(input)
+	if err != nil {
+		return contracts.TurnHandle{}, err
+	}
+
+	turnID := strings.TrimSpace(input.TurnID)
+	if turnID == "" {
+		turnID = "turn_" + uuid.NewString()
+	}
+
+	s.stateMu.Lock()
+	if s.activeTurnID != "" {
+		s.stateMu.Unlock()
+		return contracts.TurnHandle{}, fmt.Errorf("%w: another turn is already active", contracts.ErrPreconditionFailed)
+	}
+	threadID := s.threadID
+	model := s.currentModel
+	if strings.TrimSpace(input.ModelID) != "" {
+		model = strings.TrimSpace(input.ModelID)
+	}
+	effort := s.currentEffort
+	roots := append([]string(nil), s.writableRoots...)
+	_, approvalPolicy, _, sandboxPolicy := mapVerdorModeToCodex(s.currentMode, roots)
+	s.activeTurnID = turnID
+	s.serverTurnID = ""
+	clear(s.toolNames)
+	clear(s.toolStartTimes)
+	s.stateMu.Unlock()
+
+	s.emitter.BeginTurn(turnID)
+
+	rawResp, err := s.conn.call(ctx, "turn/start", codexTurnStartParams{
+		ThreadID:       threadID,
+		Input:          encodedInputs,
+		Model:          model,
+		Effort:         effort,
+		CWD:            s.effectiveCWD,
+		ApprovalPolicy: approvalPolicy,
+		SandboxPolicy:  sandboxPolicy,
+	})
+	if err != nil {
+		s.stateMu.Lock()
+		if s.activeTurnID == turnID {
+			s.activeTurnID = ""
+			s.serverTurnID = ""
+		}
+		s.stateMu.Unlock()
+		s.emitter.EmitSettled(corev1.TurnStatus_TURN_STATUS_FAILED, err.Error())
+		return contracts.TurnHandle{}, fmt.Errorf("codex turn/start: %w", err)
+	}
+
+	var startResp codexTurnStartResponse
+	if len(rawResp) > 0 && json.Unmarshal(rawResp, &startResp) == nil {
+		if srvTurn := strings.TrimSpace(startResp.Turn.ID); srvTurn != "" {
+			s.stateMu.Lock()
+			if s.activeTurnID == turnID {
+				s.serverTurnID = srvTurn
+			}
+			s.stateMu.Unlock()
+		}
+	}
+
+	return contracts.TurnHandle{
+		TurnID:            turnID,
+		ExternalSessionID: threadID,
+	}, nil
+}
+
+func (s *codexSession) Steer(ctx context.Context, text string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return fmt.Errorf("%w: steer text is required", contracts.ErrInvalidArgument)
+	}
+	if s.isClosed() || s.conn == nil || s.conn.isClosed() {
+		return fmt.Errorf("%w: codex session is closed", contracts.ErrPreconditionFailed)
+	}
+
+	s.stateMu.Lock()
+	tid := s.threadID
+	expectedTurn := strings.TrimSpace(s.serverTurnID)
+	if expectedTurn == "" {
+		expectedTurn = strings.TrimSpace(s.activeTurnID)
+	}
+	s.stateMu.Unlock()
+
+	if expectedTurn == "" {
+		return fmt.Errorf("%w: no active codex turn to steer", contracts.ErrPreconditionFailed)
+	}
+
+	_, err := s.conn.call(ctx, "turn/steer", codexTurnSteerParams{
+		ThreadID:       tid,
+		ExpectedTurnID: expectedTurn,
+		Input: []any{
+			map[string]any{"type": "text", "text": trimmed},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("codex turn/steer: %w", err)
+	}
+	return nil
+}
+
+func (s *codexSession) FollowUp(_ context.Context, _ string) error {
+	return fmt.Errorf("%w: codex app-server does not expose native follow-up queue", contracts.ErrUnsupported)
+}
+
+func (s *codexSession) Interrupt(ctx context.Context, _ string, _ string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.isClosed() || s.conn == nil || s.conn.isClosed() {
+		return nil
+	}
+	s.stateMu.Lock()
+	tid := s.threadID
+	srvTurn := strings.TrimSpace(s.serverTurnID)
+	if srvTurn == "" {
+		srvTurn = strings.TrimSpace(s.activeTurnID)
+	}
+	s.stateMu.Unlock()
+	if srvTurn == "" {
+		return nil
+	}
+	_, err := s.conn.call(ctx, "turn/interrupt", codexTurnInterruptParams{
+		ThreadID: tid,
+		TurnID:   srvTurn,
+	})
+	return err
+}
+
+func (s *codexSession) ResolveApproval(_ context.Context, approvalID string, decision contracts.ApprovalDecision) error {
+	trimmedID := strings.TrimSpace(approvalID)
+	s.stateMu.Lock()
+	pending, exists := s.pendingApprovals[trimmedID]
+	if exists {
+		delete(s.pendingApprovals, trimmedID)
+	}
+	s.stateMu.Unlock()
+	if !exists {
+		return fmt.Errorf("%w: codex approval %q not found", contracts.ErrNotFound, approvalID)
+	}
+	if s.conn == nil || s.conn.isClosed() {
+		return fmt.Errorf("%w: codex connection is closed", contracts.ErrPreconditionFailed)
+	}
+
+	allow := decision.Kind == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW ||
+		decision.Kind == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS
+	forSession := decision.Kind == corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS
+
+	switch pending.Method {
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		decStr := "decline"
+		if allow {
+			if forSession {
+				decStr = "acceptForSession"
+			} else {
+				decStr = "accept"
+			}
+		}
+		return s.conn.sendServerResponse(pending.RPCID, map[string]any{"decision": decStr}, nil)
+
+	case "item/permissions/requestApproval":
+		// 严格遵守 v2/PermissionsRequestApprovalResponse.json：permissions 字段必传（拒绝时传 {}）。
+		if !allow {
+			return s.conn.sendServerResponse(pending.RPCID, codexPermissionsApprovalResp{
+				Permissions: json.RawMessage(`{}`),
+			}, nil)
+		}
+		perms := pending.Permissions
+		if len(perms) == 0 {
+			perms = json.RawMessage(`{}`)
+		}
+		scope := "turn"
+		if forSession {
+			scope = "session"
+		}
+		return s.conn.sendServerResponse(pending.RPCID, codexPermissionsApprovalResp{
+			Permissions: perms,
+			Scope:       scope,
+		}, nil)
+
+	case "item/tool/requestUserInput":
+		answers := buildCodexUserInputAnswers(pending.Questions, decision)
+		return s.conn.sendServerResponse(pending.RPCID, codexRequestUserInputResp{Answers: answers}, nil)
+
+	default:
+		return fmt.Errorf("%w: unsupported codex approval method %q", contracts.ErrUnsupported, pending.Method)
+	}
+}
+
+func (s *codexSession) Close(_ context.Context) error {
+	s.closeOnce.Do(func() {
+		s.stateMu.Lock()
+		s.closed = true
+		tid := s.threadID
+		s.stateMu.Unlock()
+
+		if s.conn != nil && tid != "" {
+			s.conn.detachThread(tid, s)
+		}
+		s.emitter.Close()
+	})
+	return nil
+}
+
+// ==============================
+// 私有通知分发、ServerRequest 审批与状态辅助
+// ==============================
+
+func (s *codexSession) isClosed() bool {
+	s.stateMu.Lock()
+	c := s.closed
+	s.stateMu.Unlock()
+	return c
+}
+
+func (s *codexSession) rebindThreadID(newThreadID string) {
+	trimmed := strings.TrimSpace(newThreadID)
+	if trimmed == "" {
+		return
+	}
+	s.stateMu.Lock()
+	oldID := s.threadID
+	s.threadID = trimmed
+	s.stateMu.Unlock()
+
+	if s.conn != nil {
+		if oldID != "" && oldID != trimmed {
+			s.conn.detachThread(oldID, s)
+		}
+		s.conn.attachThread(trimmed, s)
+	}
+	s.emitter.SetExternalSessionID(trimmed)
+}
+
+func (s *codexSession) handleMuxConnBroken(errMsg string) {
+	s.stateMu.Lock()
+	activeTurn := s.activeTurnID
+	s.activeTurnID = ""
+	s.serverTurnID = ""
+	closed := s.closed
+	s.stateMu.Unlock()
+
+	if closed {
+		return
+	}
+	if activeTurn != "" {
+		s.emitter.EmitSettled(corev1.TurnStatus_TURN_STATUS_FAILED, errMsg)
+		return
+	}
+	s.emitter.Emit(contracts.CanonicalEvent{
+		Kind:         contracts.CanonicalEventSessionDetached,
+		ErrorMessage: errMsg,
+	})
+}
+
+func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string, rawParams json.RawMessage) {
+	approvalID := "appr_" + uuid.NewString()
+	reqRecord := codexPendingServerReq{
+		ApprovalID: approvalID,
+		RPCID:      rawID,
+		Method:     method,
+	}
+
+	var ev contracts.CanonicalEvent
+	switch method {
+	case "item/commandExecution/requestApproval":
+		var p codexCommandApprovalParams
+		_ = json.Unmarshal(rawParams, &p)
+		inBytes, _ := json.Marshal(map[string]any{
+			"command": p.Command,
+			"cwd":     p.CWD,
+		})
+		ev = contracts.CanonicalEvent{
+			Kind:           contracts.CanonicalEventApprovalRequested,
+			ApprovalID:     approvalID,
+			ToolCallID:     p.ItemID,
+			ToolName:       "bash",
+			InputJSON:      string(inBytes),
+			ApprovalReason: strings.TrimSpace(p.Reason),
+		}
+
+	case "item/fileChange/requestApproval":
+		var p codexFileChangeApprovalParams
+		_ = json.Unmarshal(rawParams, &p)
+		inBytes, _ := json.Marshal(map[string]any{
+			"grantRoot": p.GrantRoot,
+		})
+		ev = contracts.CanonicalEvent{
+			Kind:           contracts.CanonicalEventApprovalRequested,
+			ApprovalID:     approvalID,
+			ToolCallID:     p.ItemID,
+			ToolName:       "file_change",
+			InputJSON:      string(inBytes),
+			ApprovalReason: strings.TrimSpace(p.Reason),
+		}
+
+	case "item/permissions/requestApproval":
+		var p codexPermissionsApprovalParams
+		_ = json.Unmarshal(rawParams, &p)
+		reqRecord.Permissions = p.Permissions
+		inBytes, _ := json.Marshal(map[string]any{
+			"permissions": p.Permissions,
+		})
+		ev = contracts.CanonicalEvent{
+			Kind:           contracts.CanonicalEventApprovalRequested,
+			ApprovalID:     approvalID,
+			ToolCallID:     p.ItemID,
+			ToolName:       "permissions",
+			InputJSON:      string(inBytes),
+			ApprovalReason: strings.TrimSpace(p.Reason),
+		}
+
+	case "item/tool/requestUserInput":
+		var p codexRequestUserInputParams
+		_ = json.Unmarshal(rawParams, &p)
+		reqRecord.Questions = p.Questions
+		// 统一复用 AskUserQuestion 工具名与结构化载荷，使 VerdorDesktop AskUserQuestionCard 直接渲染。
+		inBytes, _ := json.Marshal(map[string]any{
+			"questions": p.Questions,
+		})
+		kind := "input"
+		var opts []string
+		if len(p.Questions) > 0 && len(p.Questions[0].Options) > 0 {
+			kind = "select"
+			for _, o := range p.Questions[0].Options {
+				if strings.TrimSpace(o.Label) != "" {
+					opts = append(opts, strings.TrimSpace(o.Label))
+				}
+			}
+		}
+		ev = contracts.CanonicalEvent{
+			Kind:               contracts.CanonicalEventApprovalRequested,
+			ApprovalID:         approvalID,
+			ToolCallID:         p.ItemID,
+			ToolName:           "AskUserQuestion",
+			InputJSON:          string(inBytes),
+			SupportsRewrite:    true,
+			InteractionKind:    kind,
+			InteractionOptions: opts,
+		}
+
+	default:
+		_ = s.conn.sendServerResponse(rawID, nil, &codexRPCError{
+			Code:    -32601,
+			Message: "unsupported codex server request method: " + method,
+		})
+		return
+	}
+
+	s.stateMu.Lock()
+	s.pendingApprovals[approvalID] = reqRecord
+	s.stateMu.Unlock()
+
+	s.emitter.Emit(ev)
+}
+
+func (s *codexSession) handleServerNotification(method string, rawParams json.RawMessage) {
+	switch method {
+	case "turn/started":
+		var p codexTurnNotification
+		if json.Unmarshal(rawParams, &p) == nil && strings.TrimSpace(p.Turn.ID) != "" {
+			s.stateMu.Lock()
+			if s.serverTurnID == "" {
+				s.serverTurnID = strings.TrimSpace(p.Turn.ID)
+			}
+			s.stateMu.Unlock()
+		}
+
+	case "item/agentMessage/delta":
+		var p codexDeltaNotification
+		if json.Unmarshal(rawParams, &p) == nil {
+			s.emitter.EmitText(p.ItemID, p.Delta)
+		}
+
+	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+		var p codexDeltaNotification
+		if json.Unmarshal(rawParams, &p) == nil {
+			s.emitter.EmitThinking(p.ItemID, p.Delta)
+		}
+
+	case "item/commandExecution/outputDelta":
+		var p codexDeltaNotification
+		if json.Unmarshal(rawParams, &p) == nil {
+			s.stateMu.Lock()
+			toolName := s.toolNames[p.ItemID]
+			s.stateMu.Unlock()
+			if toolName == "" {
+				toolName = "bash"
+			}
+			s.emitter.EmitToolDelta(p.ItemID, toolName, p.Delta, false)
+		}
+
+	case "item/started":
+		var p codexItemNotification
+		if json.Unmarshal(rawParams, &p) == nil {
+			s.handleItemStarted(p.Item)
+		}
+
+	case "item/completed":
+		var p codexItemNotification
+		if json.Unmarshal(rawParams, &p) == nil {
+			s.handleItemCompleted(p.Item)
+		}
+
+	case "thread/tokenUsage/updated":
+		var p codexThreadTokenUsageNotif
+		if json.Unmarshal(rawParams, &p) == nil {
+			s.handleTokenUsageUpdated(p)
+		}
+
+	case "thread/compacted":
+		s.stateMu.Lock()
+		ch := s.compactWaitCh
+		s.compactWaitCh = nil
+		s.stateMu.Unlock()
+		if ch != nil {
+			close(ch)
+		}
+
+	case "turn/completed":
+		var p codexTurnNotification
+		if json.Unmarshal(rawParams, &p) == nil {
+			s.handleTurnCompleted(p)
+		}
+	}
+}
+
+func (s *codexSession) handleItemStarted(item codexItemEntry) {
+	switch item.Type {
+	case "commandExecution":
+		inBytes, _ := json.Marshal(map[string]any{"command": item.Command, "cwd": item.CWD})
+		s.recordToolStart(item.ID, "bash", string(inBytes))
+	case "fileChange":
+		inBytes, _ := json.Marshal(map[string]any{"changes": item.Changes})
+		s.recordToolStart(item.ID, "file_change", string(inBytes))
+	case "mcpToolCall":
+		toolName := item.Tool
+		if strings.TrimSpace(item.Server) != "" {
+			toolName = item.Server + "/" + item.Tool
+		}
+		inJSON := rawJSONToString(item.Arguments)
+		if inJSON == "" {
+			inJSON = "{}"
+		}
+		s.recordToolStart(item.ID, toolName, inJSON)
+	case "dynamicToolCall":
+		inJSON := rawJSONToString(item.Arguments)
+		if inJSON == "" {
+			inJSON = "{}"
+		}
+		s.recordToolStart(item.ID, item.Tool, inJSON)
+	case "webSearch":
+		inBytes, _ := json.Marshal(map[string]any{"query": item.Query})
+		s.recordToolStart(item.ID, "web_search", string(inBytes))
+	case "collabAgentToolCall":
+		subID := "codex-collab:" + item.ID
+		if len(item.ReceiverThreads) > 0 && strings.TrimSpace(item.ReceiverThreads[0]) != "" {
+			subID = "codex-thread:" + strings.TrimSpace(item.ReceiverThreads[0])
+		}
+		s.emitter.Emit(contracts.CanonicalEvent{
+			Kind:             contracts.CanonicalEventSubagentUpdated,
+			SubagentID:       subID,
+			ParentToolCallID: item.ID,
+			RecognitionTier:  "acp_native",
+			SubagentTitle:    firstNonEmpty(item.Tool, "Codex Subagent"),
+			SubagentState:    "running",
+		})
+	case "subAgentActivity":
+		subID := "codex-thread:" + firstNonEmpty(item.AgentThreadID, item.ID)
+		s.emitter.Emit(contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventSubagentUpdated,
+			SubagentID:      subID,
+			RecognitionTier: "acp_native",
+			SubagentTitle:   firstNonEmpty(item.AgentPath, item.Kind, "Subagent"),
+			SubagentState:   "running",
+		})
+	case "contextCompaction":
+		s.emitter.Emit(contracts.CanonicalEvent{
+			Kind:             contracts.CanonicalEventCompactionUpdated,
+			CompactionID:     item.ID,
+			CompactionStatus: "in_progress",
+		})
+	}
+}
+
+func (s *codexSession) handleItemCompleted(item codexItemEntry) {
+	switch item.Type {
+	case "agentMessage":
+		if strings.TrimSpace(item.Text) != "" {
+			s.emitter.EmitFinalTextIfEmpty(item.ID, item.Text)
+		}
+	case "commandExecution":
+		isErr := item.Status == "failed" || (item.ExitCode != nil && *item.ExitCode != 0)
+		s.recordToolEnd(item.ID, "bash", item.AggregatedOut, isErr, item.DurationMs)
+	case "fileChange":
+		isErr := item.Status == "failed" || item.Status == "declined"
+		outBytes, _ := json.Marshal(item.Changes)
+		s.recordToolEnd(item.ID, "file_change", string(outBytes), isErr, nil)
+	case "mcpToolCall":
+		toolName := item.Tool
+		if strings.TrimSpace(item.Server) != "" {
+			toolName = item.Server + "/" + item.Tool
+		}
+		isErr := item.Status == "failed" || len(item.Error) > 0
+		outStr := rawJSONToString(item.Result)
+		if isErr && len(item.Error) > 0 {
+			outStr = rawJSONToString(item.Error)
+		}
+		s.recordToolEnd(item.ID, toolName, outStr, isErr, item.DurationMs)
+	case "dynamicToolCall":
+		isErr := item.Status == "failed" || (item.Success != nil && !*item.Success)
+		s.recordToolEnd(item.ID, item.Tool, rawJSONToString(item.ContentItems), isErr, item.DurationMs)
+	case "webSearch":
+		s.recordToolEnd(item.ID, "web_search", item.Query, false, nil)
+	case "collabAgentToolCall":
+		subID := "codex-collab:" + item.ID
+		if len(item.ReceiverThreads) > 0 && strings.TrimSpace(item.ReceiverThreads[0]) != "" {
+			subID = "codex-thread:" + strings.TrimSpace(item.ReceiverThreads[0])
+		}
+		s.emitter.Emit(contracts.CanonicalEvent{
+			Kind:               contracts.CanonicalEventSubagentUpdated,
+			SubagentID:         subID,
+			ParentToolCallID:   item.ID,
+			RecognitionTier:    "acp_native",
+			SubagentState:      "idle",
+			SubagentIdleReason: firstNonEmpty(item.Status, "completed"),
+		})
+	case "contextCompaction":
+		s.emitter.Emit(contracts.CanonicalEvent{
+			Kind:             contracts.CanonicalEventCompactionUpdated,
+			CompactionID:     item.ID,
+			CompactionStatus: "completed",
+			ContextWindow: &contracts.ContextWindowSnapshot{
+				Compacted: true,
+			},
+		})
+	}
+}
+
+func (s *codexSession) recordToolStart(id, name, inputJSON string) {
+	s.stateMu.Lock()
+	s.toolNames[id] = name
+	s.toolStartTimes[id] = time.Now()
+	s.stateMu.Unlock()
+	s.emitter.EmitToolStart(id, name, inputJSON)
+}
+
+func (s *codexSession) recordToolEnd(id, fallbackName, output string, isErr bool, durPtr *int64) {
+	s.stateMu.Lock()
+	name := s.toolNames[id]
+	startedAt := s.toolStartTimes[id]
+	delete(s.toolNames, id)
+	delete(s.toolStartTimes, id)
+	s.stateMu.Unlock()
+	if name == "" {
+		name = fallbackName
+	}
+	var durMs int64
+	if durPtr != nil && *durPtr > 0 {
+		durMs = *durPtr
+	} else if !startedAt.IsZero() {
+		durMs = time.Since(startedAt).Milliseconds()
+	}
+	s.emitter.EmitToolEnd(id, name, output, isErr, durMs)
+}
+
+func (s *codexSession) handleTokenUsageUpdated(p codexThreadTokenUsageNotif) {
+	last := p.TokenUsage.Last
+	total := p.TokenUsage.Total
+
+	s.stateMu.Lock()
+	var delta contracts.UsageTotals
+	if !s.hasLastTotalUsage {
+		delta = breakdownToUsageTotals(total)
+	} else {
+		delta = diffBreakdownToUsageTotals(total, s.lastTotalUsage)
+	}
+	s.lastTotalUsage = total
+	s.hasLastTotalUsage = true
+	s.stateMu.Unlock()
+
+	cw := &contracts.ContextWindowSnapshot{
+		UsedTokens:       last.InputTokens + last.OutputTokens + last.CachedInputTokens + last.CacheWriteInputTokens,
+		InputTokens:      last.InputTokens,
+		OutputTokens:     last.OutputTokens,
+		ThoughtTokens:    last.ReasoningOutputTokens,
+		CacheReadTokens:  last.CachedInputTokens,
+		CacheWriteTokens: last.CacheWriteInputTokens,
+	}
+	if cw.UsedTokens == 0 && last.TotalTokens > 0 {
+		cw.UsedTokens = last.TotalTokens
+	}
+	if p.TokenUsage.ModelContextWindow != nil {
+		cw.MaxTokens = *p.TokenUsage.ModelContextWindow
+	}
+
+	s.emitter.Emit(contracts.CanonicalEvent{
+		Kind:          contracts.CanonicalEventUsageUpdated,
+		Usage:         &delta,
+		ContextWindow: cw,
+	})
+}
+
+func (s *codexSession) handleTurnCompleted(p codexTurnNotification) {
+	turnID := strings.TrimSpace(p.Turn.ID)
+	s.stateMu.Lock()
+	s.activeTurnID = ""
+	s.serverTurnID = ""
+	if turnID != "" && p.Turn.Status != "failed" {
+		s.lastCompletedTurnID = turnID
+	}
+	s.stateMu.Unlock()
+
+	status := corev1.TurnStatus_TURN_STATUS_COMPLETED
+	errMsg := ""
+	switch strings.ToLower(strings.TrimSpace(p.Turn.Status)) {
+	case "interrupted":
+		status = corev1.TurnStatus_TURN_STATUS_ABORTED
+	case "failed":
+		status = corev1.TurnStatus_TURN_STATUS_FAILED
+		if p.Turn.Error != nil {
+			errMsg = firstNonEmpty(p.Turn.Error.Message, p.Turn.Error.AdditionalDetails)
+		}
+		if errMsg == "" {
+			errMsg = "codex turn failed"
+		}
+	}
+	s.emitter.EmitSettled(status, errMsg)
+}
+
+func breakdownToUsageTotals(b codexTokenBreakdown) contracts.UsageTotals {
+	return contracts.UsageTotals{
+		InputTokens:      b.InputTokens,
+		OutputTokens:     b.OutputTokens,
+		CacheReadTokens:  b.CachedInputTokens,
+		CacheWriteTokens: b.CacheWriteInputTokens,
+		ThoughtTokens:    b.ReasoningOutputTokens,
+	}
+}
+
+func diffBreakdownToUsageTotals(cur, prev codexTokenBreakdown) contracts.UsageTotals {
+	sub := func(a, b uint64) uint64 {
+		if a > b {
+			return a - b
+		}
+		return 0
+	}
+	return contracts.UsageTotals{
+		InputTokens:      sub(cur.InputTokens, prev.InputTokens),
+		OutputTokens:     sub(cur.OutputTokens, prev.OutputTokens),
+		CacheReadTokens:  sub(cur.CachedInputTokens, prev.CachedInputTokens),
+		CacheWriteTokens: sub(cur.CacheWriteInputTokens, prev.CacheWriteInputTokens),
+		ThoughtTokens:    sub(cur.ReasoningOutputTokens, prev.ReasoningOutputTokens),
+	}
+}
+
+func buildCodexUserInputAnswers(questions []codexUserInputQuestion, decision contracts.ApprovalDecision) map[string]codexUserInputAnswer {
+	out := make(map[string]codexUserInputAnswer, len(questions))
+	var parsedAnswers map[string]string
+	if trimmed := strings.TrimSpace(decision.UpdatedInputJSON); trimmed != "" {
+		var payload struct {
+			Answers map[string]any `json:"answers"`
+		}
+		if json.Unmarshal([]byte(trimmed), &payload) == nil && len(payload.Answers) > 0 {
+			parsedAnswers = make(map[string]string, len(payload.Answers))
+			for k, v := range payload.Answers {
+				switch val := v.(type) {
+				case string:
+					parsedAnswers[k] = val
+				case []any:
+					parts := make([]string, 0, len(val))
+					for _, elem := range val {
+						if s, ok := elem.(string); ok && strings.TrimSpace(s) != "" {
+							parts = append(parts, strings.TrimSpace(s))
+						}
+					}
+					parsedAnswers[k] = strings.Join(parts, ", ")
+				}
+			}
+		}
+	}
+
+	for _, q := range questions {
+		var ansList []string
+		if parsedAnswers != nil {
+			if rawAns, ok := parsedAnswers[q.ID]; ok && strings.TrimSpace(rawAns) != "" {
+				ansList = []string{strings.TrimSpace(rawAns)}
+			} else if rawAns, ok := parsedAnswers[q.Question]; ok && strings.TrimSpace(rawAns) != "" {
+				ansList = []string{strings.TrimSpace(rawAns)}
+			}
+		}
+		if len(ansList) == 0 && strings.TrimSpace(decision.SelectedValue) != "" {
+			ansList = []string{strings.TrimSpace(decision.SelectedValue)}
+		}
+		out[q.ID] = codexUserInputAnswer{Answers: ansList}
+	}
+	return out
+}
