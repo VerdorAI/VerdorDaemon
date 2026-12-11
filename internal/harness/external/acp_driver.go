@@ -59,6 +59,16 @@ func (d *ACPDriver) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.D
 	return d.muxPool().EvictIdle(ctx, idleTTL, forceCount)
 }
 
+// InspectAndReclaimPooledFDs 巡检当前驱动共享连接池的打开文件描述符水位并标记超标连接退场。
+func (d *ACPDriver) InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
+	return d.muxPool().InspectAndReclaimPooledFDs(ctx, softMaxFDs)
+}
+
+// ForceClosePooledProcess 强制关闭指定 processKey 对应的失控共享池子进程。
+func (d *ACPDriver) ForceClosePooledProcess(ctx context.Context, processKey string) bool {
+	return d.muxPool().ForceClosePooledProcess(ctx, processKey)
+}
+
 // Kind 返回 [corev1.HarnessKind_HARNESS_KIND_ACP]。
 func (d *ACPDriver) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_ACP
@@ -129,6 +139,7 @@ var (
 	_ harness.Driver                  = (*ACPDriver)(nil)
 	_ harness.PoolInvalidatableDriver = (*ACPDriver)(nil)
 	_ harness.PoolStatsDriver         = (*ACPDriver)(nil)
+	_ harness.PoolHealthDriver        = (*ACPDriver)(nil)
 	_ contracts.HarnessStoragePurger  = (*ACPDriver)(nil)
 )
 

@@ -14,6 +14,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
 // ==============================
@@ -243,6 +244,56 @@ func (r *Registry) EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Du
 		}
 	}
 	return totalEvicted
+}
+
+var _ contracts.HarnessPoolHealthGovernor = (*Registry)(nil)
+
+// InspectAndReclaimPooledFDs 巡检所有实现 [PoolHealthDriver] 的外部共享进程文件描述符水位，
+// 触发超标连接退场与空置进程即时回收，并汇总仍存活的高水位进程快照。
+func (r *Registry) InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
+	if r == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	drivers := r.snapshotDriversSorted()
+	var out []contracts.PooledProcessFDStatus
+	for _, drv := range drivers {
+		if healthDrv, ok := drv.(PoolHealthDriver); ok {
+			out = append(out, healthDrv.InspectAndReclaimPooledFDs(ctx, softMaxFDs)...)
+		}
+	}
+	return out
+}
+
+// ForceClosePooledProcess 跨已注册驱动按 processKey 定位并强制关闭失控的共享池子进程。
+func (r *Registry) ForceClosePooledProcess(ctx context.Context, processKey string) bool {
+	if r == nil || strings.TrimSpace(processKey) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	drivers := r.snapshotDriversSorted()
+	for _, drv := range drivers {
+		if healthDrv, ok := drv.(PoolHealthDriver); ok {
+			if healthDrv.ForceClosePooledProcess(ctx, processKey) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// InspectProcessFDCount 返回指定外部子进程 PID 当前实际持有的打开文件描述符数量。
+func (r *Registry) InspectProcessFDCount(pid int) (int, bool) {
+	return supervisor.ProcessOpenFDCount(pid)
+}
+
+// ProcessOpenFileSoftLimit 返回当前宿主进程生效的 RLIMIT_NOFILE 软上限。
+func (r *Registry) ProcessOpenFileSoftLimit() (uint64, bool) {
+	return supervisor.ProcessOpenFileSoftLimit()
 }
 
 // PurgeExternalSession 实现 [contracts.HarnessStoragePurger]，优先按 target.ProviderID（为空回退 HarnessKind）

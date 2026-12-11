@@ -873,3 +873,149 @@ func TestACPMuxPoolAuditRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestACPMuxPoolFDHealthReclaimAndForceClose(t *testing.T) {
+	ctx := context.Background()
+	mockBin := createMockWrapperScript(t, "acp")
+	sup := newTestSupervisor(t)
+	drv := external.NewACPDriver()
+	t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
+
+	ws := t.TempDir()
+	cfg := &contracts.HarnessConfigEntry{
+		Enabled:    true,
+		BinaryPath: mockBin,
+		Options: map[string]string{
+			"env.VERDOR_MOCK_ACP_MCP_HTTP": "1",
+		},
+	}
+	deps := harness.DriverDeps{Supervisor: sup}
+
+	openPooled := func(id string) contracts.HarnessSession {
+		sess, err := drv.Open(ctx, contracts.OpenSessionOptions{
+			SessionID:     id,
+			ProjectID:     "proj-fd-reclaim",
+			WorkspaceRoot: ws,
+			EffectiveCWD:  ws,
+			HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+		}, cfg, deps)
+		if err != nil {
+			t.Fatalf("Open(%s): %v", id, err)
+		}
+		return sess
+	}
+
+	s1 := openPooled("sess-fd-1")
+	m1 := s1.(contracts.PoolMetadataSession).PoolMetadata()
+	if !m1.Pooled || m1.OSPID <= 0 || m1.ProcessKey == "" {
+		t.Fatalf("expected pooled session with valid OSPID/ProcessKey, got %+v", m1)
+	}
+
+	// 触发极低软 FD 水位（1）：s1 仍活跃时应标为 Drained 但不可 Evicted，且后续新开同桶会话切到新进程。
+	statuses := drv.InspectAndReclaimPooledFDs(ctx, 1)
+	if len(statuses) != 1 || statuses[0].ProcessKey != m1.ProcessKey || !statuses[0].Drained || statuses[0].Evicted || statuses[0].FDCount <= 0 {
+		t.Fatalf("expected drained non-evicted status for %s, got %+v", m1.ProcessKey, statuses)
+	}
+
+	s2 := openPooled("sess-fd-2")
+	defer func() { _ = s2.Close(context.Background()) }()
+	m2 := s2.(contracts.PoolMetadataSession).PoolMetadata()
+	if m2.ProcessKey == m1.ProcessKey {
+		t.Fatalf("expected new session to spin up fresh process instead of drained %s", m1.ProcessKey)
+	}
+
+	// 关闭 s1 后，draining 进程应立即被接管收尾并最终从 LivePooledProcessCount 中清除。
+	if err := s1.Close(ctx); err != nil {
+		t.Fatalf("Close(s1): %v", err)
+	}
+	statuses = drv.InspectAndReclaimPooledFDs(ctx, 1)
+	for _, st := range statuses {
+		if st.ProcessKey == m1.ProcessKey && !st.Evicted {
+			t.Fatalf("expected emptied drained %s to be evicted/closing, got %+v", m1.ProcessKey, st)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && drv.LivePooledProcessCount() != 1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if cnt := drv.LivePooledProcessCount(); cnt != 1 {
+		t.Fatalf("expected LivePooledProcessCount=1 after closing drained s1, got %d", cnt)
+	}
+
+	// 强制熔断关闭 s2 所在共享进程后，LivePooledProcessCount 应降为 0。
+	if !drv.ForceClosePooledProcess(ctx, m2.ProcessKey) {
+		t.Fatalf("expected ForceClosePooledProcess(%s) to return true", m2.ProcessKey)
+	}
+	if cnt := drv.LivePooledProcessCount(); cnt != 0 {
+		t.Fatalf("expected LivePooledProcessCount=0 after force close, got %d", cnt)
+	}
+}
+
+func TestAntigravityPoolIsolatesCrossProjectAndSharesSameProject(t *testing.T) {
+	ctx := context.Background()
+	mockBin := createMockWrapperScript(t, "acp")
+	sup := newTestSupervisor(t)
+	drv := external.NewAntigravityDriverWithDir(t.TempDir())
+	t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
+
+	wsA := t.TempDir()
+	wsB := t.TempDir()
+	cfg := &contracts.HarnessConfigEntry{
+		Enabled:    true,
+		BinaryPath: mockBin,
+		Options: map[string]string{
+			"env.VERDOR_MOCK_ACP_MCP_HTTP": "1",
+		},
+	}
+	deps := harness.DriverDeps{Supervisor: sup}
+
+	openAgy := func(id, projectID, ws string) contracts.HarnessSession {
+		sess, err := drv.Open(ctx, contracts.OpenSessionOptions{
+			SessionID:     id,
+			ProjectID:     projectID,
+			WorkspaceRoot: ws,
+			EffectiveCWD:  ws,
+			HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			ProviderID:    "antigravity",
+		}, cfg, deps)
+		if err != nil {
+			t.Fatalf("Open(%s): %v", id, err)
+		}
+		return sess
+	}
+
+	// 同项目下的主会话与子会话共享同一底层 agy 进程。
+	s1 := openAgy("agy-p1-main", "proj-alpha", wsA)
+	defer func() { _ = s1.Close(context.Background()) }()
+	s2 := openAgy("agy-p1-sub", "proj-alpha", wsA)
+	defer func() { _ = s2.Close(context.Background()) }()
+
+	m1 := s1.(contracts.PoolMetadataSession).PoolMetadata()
+	m2 := s2.(contracts.PoolMetadataSession).PoolMetadata()
+	if !m1.Pooled || !m2.Pooled || m1.ProcessKey == "" || m1.ProcessKey != m2.ProcessKey {
+		t.Fatalf("expected same-project sessions to share pooled agy process, got m1=%+v m2=%+v", m1, m2)
+	}
+	if cnt := drv.LivePooledProcessCount(); cnt != 1 {
+		t.Fatalf("expected 1 live pooled agy process for proj-alpha, got %d", cnt)
+	}
+
+	// 跨项目会话必须物理隔离到独立 agy 进程，避免全局 Active Workspaces 跨项目串扰。
+	s3 := openAgy("agy-p2-main", "proj-beta", wsB)
+	defer func() { _ = s3.Close(context.Background()) }()
+	m3 := s3.(contracts.PoolMetadataSession).PoolMetadata()
+	if !m3.Pooled || m3.ProcessKey == "" || m3.ProcessKey == m1.ProcessKey {
+		t.Fatalf("expected cross-project session to use isolated agy process, got m1=%+v m3=%+v", m1, m3)
+	}
+	if cnt := drv.LivePooledProcessCount(); cnt != 2 {
+		t.Fatalf("expected 2 live pooled agy processes across 2 projects, got %d", cnt)
+	}
+
+	// Antigravity Warmup 应走短生命周期 1:1 探测并立即回收，不留下孤儿热桶。
+	wRes, err := drv.Warmup(ctx, cfg, nil, deps)
+	if err != nil || wRes == nil || !wRes.Ready {
+		t.Fatalf("expected Antigravity Warmup Ready, got (%+v, %v)", wRes, err)
+	}
+	if cnt := drv.LivePooledProcessCount(); cnt != 2 {
+		t.Fatalf("expected Antigravity Warmup to leave no orphan pooled bucket (want 2, got %d)", cnt)
+	}
+}

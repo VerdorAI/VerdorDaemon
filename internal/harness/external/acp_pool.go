@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -37,6 +38,7 @@ type ACPBucketKey struct {
 	Sandbox               bool               // 是否启用进程级 --sandbox 开关
 	Agent                 string             // 自定义 --agent 入口名称
 	EnableElicitation     bool               // 是否在 ACP initialize 握手时声明 Elicitation 能力（默认 false，隔离不同能力桶）
+	WorkspaceScope        string             // 可选的项目/工作区隔离域（如 Antigravity 按 project:<id> 或 ws:<abs_path> 分桶，防全局 Active Workspaces 跨项目串扰）
 	ArgsFingerprint       string             // 剔除 --add-dir/-add-dir 与 --log-file 及其值后的规范启动参数签名
 	EnvHash               string             // 排序后的进程环境变量 SHA-256 十六进制摘要
 }
@@ -59,6 +61,7 @@ func (k ACPBucketKey) Hash() string {
 	writeField(fmt.Sprintf("%t", k.Sandbox))
 	writeField(k.Agent)
 	writeField(fmt.Sprintf("%t", k.EnableElicitation))
+	writeField(k.WorkspaceScope)
 	writeField(k.ArgsFingerprint)
 	writeField(k.EnvHash)
 	return hex.EncodeToString(h.Sum(nil))
@@ -69,9 +72,12 @@ func (k ACPBucketKey) Hash() string {
 // ==============================
 
 const (
-	defaultHTTPMCPProbePollInterval = 10 * time.Millisecond  // 通用 HTTP MCP 实测回连探针轮询间隔
-	defaultHTTPMCPProbeWaitTimeout  = 350 * time.Millisecond // 通用 HTTP MCP 实测回连探针最大短等时长
-	defaultDrainedConnCloseTimeout  = 3 * time.Second        // 已排空 draining 连接异步收尾关闭超时
+	defaultHTTPMCPProbePollInterval     = 10 * time.Millisecond  // 通用 HTTP MCP 实测回连探针轮询间隔
+	defaultHTTPMCPProbeWaitTimeout      = 350 * time.Millisecond // 通用 HTTP MCP 实测回连探针最大短等时长
+	defaultDrainedConnCloseTimeout      = 3 * time.Second        // 已排空 draining 连接异步收尾关闭超时
+	defaultACPPoolMaxCumulativeSessions = 24                     // 单共享连接累计创建/预热会话上限，触及后平稳轮转防外部进程慢泄漏
+	defaultACPPoolMaxConnAge            = 30 * time.Minute       // 单共享连接接纳新会话的最大生命周期，超期后滚动切至新进程
+	defaultACPPoolSoftMaxFDs            = 2048                   // 单共享连接软 FD 水位，触及后标记退场并阻止新会话继续合乘
 )
 
 type binaryProbeKey struct {
@@ -98,8 +104,33 @@ type acpBucketKeyInput struct {
 	Sandbox           bool
 	Agent             string
 	EnableElicitation bool
+	WorkspaceScope    string
 	Args              []string
 	Env               []string
+}
+
+// resolveWorkspaceBucketScope 为存在进程级全局 Workspace 状态的 ACP 代理（如 agy acp）生成稳定的项目/工作区隔离桶标识：
+//   - 虚拟项目会话统一按 "project:<ProjectID>" 归桶，同项目下的主会话与所有 SubSession 共享同一进程；
+//   - 非项目单仓会话按规范化绝对路径 "ws:<WorkspaceRoot>"（缺失时回退 EffectiveCWD）归桶，跨项目彻底物理隔离。
+func resolveWorkspaceBucketScope(projectID, workspaceRoot, effectiveCWD string) string {
+	if pid := strings.TrimSpace(projectID); pid != "" {
+		return "project:" + pid
+	}
+	dir := strings.TrimSpace(workspaceRoot)
+	if dir == "" {
+		dir = strings.TrimSpace(effectiveCWD)
+	}
+	if dir == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(dir)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
+		cleaned = filepath.Clean(resolved)
+	}
+	return "ws:" + cleaned
 }
 
 func buildACPBucketKey(in acpBucketKeyInput) ACPBucketKey {
@@ -124,6 +155,7 @@ func buildACPBucketKey(in acpBucketKeyInput) ACPBucketKey {
 		Sandbox:               in.Sandbox,
 		Agent:                 strings.TrimSpace(in.Agent),
 		EnableElicitation:     in.EnableElicitation,
+		WorkspaceScope:        strings.TrimSpace(in.WorkspaceScope),
 		ArgsFingerprint:       fingerprintACPArgs(in.Args),
 		EnvHash:               hashProcessEnv(in.Env),
 	}
@@ -313,24 +345,30 @@ type acpMuxBucket struct {
 // acpMuxPool 管理驱动实例私有的按 [ACPBucketKey] 分桶的 ACP 共享连接集合，
 // 执行四项入池门禁、通用 HTTP MCP 实测回连探针缓存与空置连接回收。
 type acpMuxPool struct {
-	mu                sync.RWMutex
-	closed            bool
-	poolCtx           context.Context
-	poolCancel        context.CancelFunc
-	inflightWG        sync.WaitGroup
-	buckets           map[ACPBucketKey]*acpMuxBucket
-	drainingConns     map[*acpMuxConnection]struct{}
-	httpMCPProbeCache map[binaryProbeKey]bool
+	mu                    sync.RWMutex
+	closed                bool
+	poolCtx               context.Context
+	poolCancel            context.CancelFunc
+	inflightWG            sync.WaitGroup
+	buckets               map[ACPBucketKey]*acpMuxBucket
+	drainingConns         map[*acpMuxConnection]struct{}
+	httpMCPProbeCache     map[binaryProbeKey]bool
+	maxCumulativeSessions int
+	maxConnAge            time.Duration
+	softMaxFDs            int
 }
 
 func newACPMuxPool() *acpMuxPool {
 	poolCtx, poolCancel := context.WithCancel(context.Background())
 	return &acpMuxPool{
-		poolCtx:           poolCtx,
-		poolCancel:        poolCancel,
-		buckets:           make(map[ACPBucketKey]*acpMuxBucket),
-		drainingConns:     make(map[*acpMuxConnection]struct{}),
-		httpMCPProbeCache: make(map[binaryProbeKey]bool),
+		poolCtx:               poolCtx,
+		poolCancel:            poolCancel,
+		buckets:               make(map[ACPBucketKey]*acpMuxBucket),
+		drainingConns:         make(map[*acpMuxConnection]struct{}),
+		httpMCPProbeCache:     make(map[binaryProbeKey]bool),
+		maxCumulativeSessions: defaultACPPoolMaxCumulativeSessions,
+		maxConnAge:            defaultACPPoolMaxConnAge,
+		softMaxFDs:            defaultACPPoolSoftMaxFDs,
 	}
 }
 
@@ -479,8 +517,10 @@ func (p *acpMuxPool) AcquireSession(ctx context.Context, req acpPoolAcquireReque
 		// 1. 优先复用同桶内负载最低且仍有空余槽位的健康活连接；
 		// 无 MCPBridge 的普通建会仅允许复用已验证支持 HTTP MCP 的连接，绝不消费未验证热槽。
 		requireVerified := !hasBridge
-		if conn := reserveLowestLoadConnLocked(bucket, maxSessions, requireVerified); conn != nil {
+		conn, retired := p.reserveLowestLoadConnLocked(bucket, maxSessions, requireVerified)
+		if conn != nil {
 			p.mu.Unlock()
+			closeRetiredConnsAsync(retired)
 			sess, retry, fallback, err := p.openOnExistingConn(ctx, conn, req, hasBridge, probeKey)
 			if err != nil {
 				return nil, err
@@ -492,6 +532,11 @@ func (p *acpMuxPool) AcquireSession(ctx context.Context, req acpPoolAcquireReque
 				continue
 			}
 			return sess, nil
+		}
+		if len(retired) > 0 {
+			p.mu.Unlock()
+			closeRetiredConnsAsync(retired)
+			continue
 		}
 
 		// 若无 MCPBridge 且桶内已存在未验证热槽（已确认代理未显式声明 Http 能力且尚无阳性缓存），直接回退独占避免浪费二次握手。
@@ -547,6 +592,11 @@ func (p *acpMuxPool) openOnExistingConn(
 	hasBridge bool,
 	probeKey binaryProbeKey,
 ) (sess contracts.HarnessSession, retry bool, fallback bool, err error) {
+	if p.exceededSoftFDLimit(conn) {
+		conn.releaseReservedSlot()
+		p.evictFailedProbeConn(conn)
+		return nil, true, false, nil
+	}
 	if !hasBridge {
 		if !conn.isHTTPMCPVerified() {
 			conn.releaseReservedSlot()
@@ -927,8 +977,15 @@ func (p *acpMuxPool) WarmupViaPool(
 		}
 
 		// 1. 若同桶已有健康活连接（含未验证热槽），直接借道 ~5ms 探测（零新进程）。
-		if conn := reserveLowestLoadConnLocked(bucket, maxSessions, false); conn != nil {
+		conn, retired := p.reserveLowestLoadConnLocked(bucket, maxSessions, false)
+		if conn != nil {
 			p.mu.Unlock()
+			closeRetiredConnsAsync(retired)
+			if p.exceededSoftFDLimit(conn) {
+				conn.releaseReservedSlot()
+				p.evictFailedProbeConn(conn)
+				continue
+			}
 			cfgOpts, wErr := conn.warmupSessionConfigOptions(ctx, tmpDir, req.LaunchCfg.AutoApprovePermissions)
 			if wErr != nil {
 				if errors.Is(wErr, errACPMuxConnClosed) {
@@ -938,6 +995,11 @@ func (p *acpMuxPool) WarmupViaPool(
 				return nil, false, wErr
 			}
 			return cfgOpts, false, nil
+		}
+		if len(retired) > 0 {
+			p.mu.Unlock()
+			closeRetiredConnsAsync(retired)
+			continue
 		}
 
 		// 2. 等待同桶并发单飞拉起完成。
@@ -1385,11 +1447,247 @@ func bucketHasUnverifiedConnLocked(bucket *acpMuxBucket) bool {
 	return false
 }
 
-func reserveLowestLoadConnLocked(bucket *acpMuxBucket, maxSessions int, requireVerified bool) *acpMuxConnection {
-	if bucket == nil || len(bucket.conns) == 0 {
+func (p *acpMuxPool) effectiveSoftMaxFDs() int {
+	p.mu.RLock()
+	v := p.softMaxFDs
+	p.mu.RUnlock()
+	if v <= 0 {
+		return defaultACPPoolSoftMaxFDs
+	}
+	return v
+}
+
+func (p *acpMuxPool) exceededSoftFDLimit(conn *acpMuxConnection) bool {
+	if p == nil || conn == nil {
+		return false
+	}
+	softMax := p.effectiveSoftMaxFDs()
+	if softMax <= 0 {
+		return false
+	}
+	fdCount, ok := conn.openFDCount()
+	if !ok || fdCount < softMax {
+		return false
+	}
+	slog.Warn("ACP pooled process exceeded soft FD threshold; rotating connection",
+		"pid", conn.processPID(),
+		"fd_count", fdCount,
+		"soft_max_fds", softMax,
+	)
+	return true
+}
+
+// InspectAndReclaimPooledFDs 巡检共享池内全部存活外部子进程的打开文件描述符数量与轮转预算，
+// 将达到或超过 softMaxFDs 的连接标记为 draining（同时回收当下已空置的连接），返回受影响进程状态快照。
+func (p *acpMuxPool) InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
+	if p == nil {
 		return nil
 	}
-	// 先按当前活跃负载升序尝试预占，避免热点集中于单条连接。
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if softMaxFDs <= 0 {
+		softMaxFDs = p.effectiveSoftMaxFDs()
+	}
+
+	p.mu.RLock()
+	if p.closed {
+		p.mu.RUnlock()
+		return nil
+	}
+	maxSess := p.maxCumulativeSessions
+	maxAge := p.maxConnAge
+	seen := make(map[*acpMuxConnection]struct{})
+	conns := make([]*acpMuxConnection, 0, len(p.buckets)+len(p.drainingConns))
+	for _, bucket := range p.buckets {
+		for _, conn := range bucket.conns {
+			if conn != nil && conn.isLive() {
+				if _, ok := seen[conn]; !ok {
+					seen[conn] = struct{}{}
+					conns = append(conns, conn)
+				}
+			}
+		}
+	}
+	for conn := range p.drainingConns {
+		if conn != nil && conn.isLive() {
+			if _, ok := seen[conn]; !ok {
+				seen[conn] = struct{}{}
+				conns = append(conns, conn)
+			}
+		}
+	}
+	p.mu.RUnlock()
+
+	type flagged struct {
+		conn    *acpMuxConnection
+		pid     int
+		procKey string
+		fdCount int
+		overFD  bool
+	}
+	var toFlag []flagged
+	for _, conn := range conns {
+		fdCount, ok := conn.openFDCount()
+		overFD := ok && softMaxFDs > 0 && fdCount >= softMaxFDs
+		overBudget := conn.exceededRotationBudget(maxSess, maxAge)
+		if !overFD && !overBudget {
+			continue
+		}
+		toFlag = append(toFlag, flagged{
+			conn:    conn,
+			pid:     conn.processPID(),
+			procKey: conn.processKey(),
+			fdCount: fdCount,
+			overFD:  overFD,
+		})
+	}
+	if len(toFlag) == 0 {
+		return nil
+	}
+
+	var (
+		toClose []*acpMuxConnection
+		results = make([]contracts.PooledProcessFDStatus, 0, len(toFlag))
+	)
+	p.mu.Lock()
+	for _, item := range toFlag {
+		item.conn.markDraining()
+		p.detachConnLocked(item.conn)
+		evicted := false
+		if item.conn.tryClaimForEviction() {
+			toClose = append(toClose, item.conn)
+			evicted = true
+		} else if item.conn.isClosingOrClosed() {
+			// 已由 onDrainedEmpty 等并行路径接管收尾关闭，视作已在回收中，不再挂回 drainingConns。
+			delete(p.drainingConns, item.conn)
+			evicted = true
+		} else {
+			p.drainingConns[item.conn] = struct{}{}
+		}
+		if item.overFD {
+			results = append(results, contracts.PooledProcessFDStatus{
+				ProcessKey: item.procKey,
+				PID:        item.pid,
+				FDCount:    item.fdCount,
+				Drained:    true,
+				Evicted:    evicted,
+			})
+		}
+	}
+	p.mu.Unlock()
+
+	if len(toClose) > 0 {
+		var wg sync.WaitGroup
+		for _, conn := range toClose {
+			wg.Add(1)
+			go func(c *acpMuxConnection) {
+				defer wg.Done()
+				_ = c.Close(ctx)
+			}(conn)
+		}
+		wg.Wait()
+	}
+	return results
+}
+
+// ForceClosePooledProcess 定位并强制关闭指定 processKey 对应的共享池子进程。
+func (p *acpMuxPool) ForceClosePooledProcess(ctx context.Context, processKey string) bool {
+	if p == nil || strings.TrimSpace(processKey) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var target *acpMuxConnection
+	p.mu.Lock()
+	for _, bucket := range p.buckets {
+		for _, conn := range bucket.conns {
+			if conn != nil && conn.processKey() == processKey {
+				target = conn
+				break
+			}
+		}
+		if target != nil {
+			break
+		}
+	}
+	if target == nil {
+		for conn := range p.drainingConns {
+			if conn != nil && conn.processKey() == processKey {
+				target = conn
+				break
+			}
+		}
+	}
+	if target != nil {
+		target.markDraining()
+		p.detachConnLocked(target)
+	}
+	p.mu.Unlock()
+
+	if target == nil {
+		return false
+	}
+	_ = target.Close(ctx)
+	return true
+}
+
+func closeRetiredConnsAsync(conns []*acpMuxConnection) {
+	if len(conns) == 0 {
+		return
+	}
+	go func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), defaultDrainedConnCloseTimeout)
+		defer cancel()
+		var wg sync.WaitGroup
+		for _, conn := range conns {
+			if conn == nil {
+				continue
+			}
+			wg.Add(1)
+			go func(c *acpMuxConnection) {
+				defer wg.Done()
+				_ = c.Close(closeCtx)
+			}(conn)
+		}
+		wg.Wait()
+	}()
+}
+
+func (p *acpMuxPool) reserveLowestLoadConnLocked(
+	bucket *acpMuxBucket,
+	maxSessions int,
+	requireVerified bool,
+) (*acpMuxConnection, []*acpMuxConnection) {
+	if bucket == nil || len(bucket.conns) == 0 {
+		return nil, nil
+	}
+	// 先按累计会话数与寿命轮转预算淘汰应退场连接，防止外部进程无限累加泄露句柄。
+	var retired []*acpMuxConnection
+	kept := make([]*acpMuxConnection, 0, len(bucket.conns))
+	for _, conn := range bucket.conns {
+		if conn == nil {
+			continue
+		}
+		if conn.exceededRotationBudget(p.maxCumulativeSessions, p.maxConnAge) {
+			conn.markDraining()
+			if conn.tryClaimForEviction() {
+				delete(p.drainingConns, conn)
+				retired = append(retired, conn)
+			} else {
+				p.drainingConns[conn] = struct{}{}
+			}
+			continue
+		}
+		kept = append(kept, conn)
+	}
+	bucket.conns = kept
+	if len(bucket.conns) == 0 {
+		return nil, retired
+	}
+
+	// 再按当前活跃负载升序尝试预占，避免热点集中于单条连接。
 	type ranked struct {
 		conn *acpMuxConnection
 		load int
@@ -1407,8 +1705,8 @@ func reserveLowestLoadConnLocked(bucket *acpMuxBucket, maxSessions int, requireV
 	sort.Slice(cands, func(i, j int) bool { return cands[i].load < cands[j].load })
 	for _, cand := range cands {
 		if cand.conn.tryReserveSlot(maxSessions) {
-			return cand.conn
+			return cand.conn, retired
 		}
 	}
-	return nil
+	return nil, retired
 }

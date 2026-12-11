@@ -539,7 +539,7 @@ func (s *acpSession) NeedsWorkspaceReopen(paths []string) bool {
 	if !s.pooled || !s.supportsAdditionalDirs {
 		return false
 	}
-	effectiveDirs := mergeAllowedDirs(s.staticAddDirs, paths)
+	effectiveDirs := prepareACPAdditionalDirs(mergeAllowedDirs(s.staticAddDirs, paths), true)
 	return fingerprintNormalizedDirs(effectiveDirs) != s.initialAddDirsFP
 }
 

@@ -173,14 +173,17 @@ func (s *acpSession) ConfigOptions() []*corev1.SessionConfigOption {
 // 供上层调度器精确统计存活外部进程数并执行安全 LRU 降载。
 func (s *acpSession) PoolMetadata() contracts.HarnessPoolMetadata {
 	procKey := ""
+	pid := 0
 	if s.proc != nil && s.proc.Record.PID > 0 {
-		procKey = fmt.Sprintf("pid:%d", s.proc.Record.PID)
+		pid = s.proc.Record.PID
+		procKey = fmt.Sprintf("pid:%d", pid)
 	}
 	return contracts.HarnessPoolMetadata{
 		Pooled:       s.pooled,
 		BucketKey:    s.bucketKey,
 		ProcessKey:   procKey,
 		ExternalProc: true,
+		OSPID:        pid,
 	}
 }
 

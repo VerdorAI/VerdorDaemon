@@ -79,6 +79,17 @@ func (d *AntigravityDriver) EvictIdlePooledProcesses(ctx context.Context, idleTT
 	return d.muxPool().EvictIdle(ctx, idleTTL, forceCount)
 }
 
+// InspectAndReclaimPooledFDs 巡检当前驱动共享连接池中各存活 `agy` 子进程的文件描述符水位，
+// 触发超标进程退场并即时回收空置进程。
+func (d *AntigravityDriver) InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
+	return d.muxPool().InspectAndReclaimPooledFDs(ctx, softMaxFDs)
+}
+
+// ForceClosePooledProcess 强制关闭指定 processKey 对应的失控 Antigravity 共享池进程。
+func (d *AntigravityDriver) ForceClosePooledProcess(ctx context.Context, processKey string) bool {
+	return d.muxPool().ForceClosePooledProcess(ctx, processKey)
+}
+
 // Kind 返回 [corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY]。
 func (d *AntigravityDriver) Kind() corev1.HarnessKind {
 	return corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY
@@ -308,6 +319,7 @@ var (
 	_ harness.Driver                  = (*AntigravityDriver)(nil)
 	_ harness.PoolInvalidatableDriver = (*AntigravityDriver)(nil)
 	_ harness.PoolStatsDriver         = (*AntigravityDriver)(nil)
+	_ harness.PoolHealthDriver        = (*AntigravityDriver)(nil)
 	_ contracts.HarnessStoragePurger  = (*AntigravityDriver)(nil)
 )
 
@@ -415,6 +427,7 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 		IsolationMode:     "managed",
 		AutoApprove:       skipPermissions,
 		EnableElicitation: poolCfg.EnableACPElicitation,
+		WorkspaceScope:    resolveWorkspaceBucketScope(opts.ProjectID, opts.WorkspaceRoot, opts.EffectiveCWD),
 		Args:              wrappedArgs,
 		Env:               env,
 	})
@@ -558,6 +571,7 @@ func prepareAntigravityACPLaunchPlan(
 		Sandbox:           sandbox,
 		Agent:             agent,
 		EnableElicitation: poolCfg.EnableACPElicitation,
+		WorkspaceScope:    resolveWorkspaceBucketScope(opts.ProjectID, opts.WorkspaceRoot, opts.EffectiveCWD),
 		Args:              pooledArgs,
 		Env:               env,
 	})

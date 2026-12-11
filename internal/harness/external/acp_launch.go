@@ -378,7 +378,52 @@ func prepareACPAdditionalDirs(rawDirs []string, supported bool) []string {
 	if !supported || len(rawDirs) == 0 {
 		return nil
 	}
-	return mergeAllowedDirs(rawDirs)
+	merged := mergeAllowedDirs(rawDirs)
+	if len(merged) == 0 {
+		return nil
+	}
+
+	// 防御性剔除系统级 $TMPDIR 根目录（避免下游代理将其作为 Active Workspace 递归监控耗尽 FD）。
+	tmpDirs := make(map[string]struct{}, 2)
+	if rawTmp := strings.TrimSpace(os.TempDir()); rawTmp != "" {
+		cleanTmp := filepath.Clean(rawTmp)
+		if abs, err := filepath.Abs(cleanTmp); err == nil {
+			cleanTmp = abs
+		}
+		tmpDirs[cleanTmp] = struct{}{}
+		if resolved, err := filepath.EvalSymlinks(cleanTmp); err == nil && resolved != "" {
+			tmpDirs[filepath.Clean(resolved)] = struct{}{}
+		}
+	}
+
+	dirSet := make(map[string]struct{}, len(merged))
+	for _, d := range merged {
+		dirSet[d] = struct{}{}
+	}
+
+	out := make([]string, 0, len(merged))
+	for _, d := range merged {
+		if _, isSysTmp := tmpDirs[d]; isSysTmp {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(d); err == nil && resolved != "" {
+			if _, isSysTmp := tmpDirs[filepath.Clean(resolved)]; isSysTmp {
+				continue
+			}
+		}
+		// 若 `<repo>/.git` 对应的父仓库根目录已在 AdditionalDirectories 中，则无需把 `.git` 单独暴露为独立工作区；
+		// 仅保留独立 worktree 场景下位于挂载目录之外的外部 GitCommonDir。
+		if filepath.Base(d) == ".git" {
+			if _, parentPresent := dirSet[filepath.Dir(d)]; parentPresent {
+				continue
+			}
+		}
+		out = append(out, d)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func prepareACPSystemPrompt(rawPrompt string, supported bool) (*acp.SystemPrompt, string) {

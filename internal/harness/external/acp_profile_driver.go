@@ -211,6 +211,16 @@ func (d *ACPProfileDriver) EvictIdlePooledProcesses(ctx context.Context, idleTTL
 	return d.muxPool().EvictIdle(ctx, idleTTL, forceCount)
 }
 
+// InspectAndReclaimPooledFDs 巡检当前驱动共享连接池的打开文件描述符水位并标记超标连接退场。
+func (d *ACPProfileDriver) InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
+	return d.muxPool().InspectAndReclaimPooledFDs(ctx, softMaxFDs)
+}
+
+// ForceClosePooledProcess 强制关闭指定 processKey 对应的失控共享池子进程。
+func (d *ACPProfileDriver) ForceClosePooledProcess(ctx context.Context, processKey string) bool {
+	return d.muxPool().ForceClosePooledProcess(ctx, processKey)
+}
+
 // RecordObservedAuthState 供认证协调器或握手过程回写最新观测到的认证态与方法清单。
 func (d *ACPProfileDriver) RecordObservedAuthState(state corev1.HarnessAuthState, methods []contracts.AuthMethodSpec, canLogout bool) {
 	if d == nil {

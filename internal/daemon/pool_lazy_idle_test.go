@@ -1378,3 +1378,276 @@ func TestAuditRegressionsWakeTopoStaleOptionsEOFAndNonResumable(t *testing.T) {
 		}
 	})
 }
+
+type fdGovernedTestProvider struct {
+	*lazyTestHarnessProvider
+	mu            sync.Mutex
+	pooledStatus  map[string]contracts.PooledProcessFDStatus
+	pidFDs        map[int]int
+	softLimit     uint64
+	forceClosed   map[string]int
+	onForceClose  func(processKey string)
+	inspectCalled atomic.Int32
+}
+
+func (f *fdGovernedTestProvider) InspectAndReclaimPooledFDs(_ context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
+	f.inspectCalled.Add(1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]contracts.PooledProcessFDStatus, 0, len(f.pooledStatus))
+	for k, st := range f.pooledStatus {
+		if softMaxFDs > 0 && st.FDCount >= softMaxFDs {
+			st.Drained = true
+			if st.Evicted {
+				delete(f.pooledStatus, k)
+			} else {
+				f.pooledStatus[k] = st
+			}
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+func (f *fdGovernedTestProvider) ForceClosePooledProcess(_ context.Context, processKey string) bool {
+	f.mu.Lock()
+	f.forceClosed[processKey]++
+	delete(f.pooledStatus, processKey)
+	cb := f.onForceClose
+	f.mu.Unlock()
+	if cb != nil {
+		cb(processKey)
+	}
+	return true
+}
+
+func (f *fdGovernedTestProvider) InspectProcessFDCount(pid int) (int, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.pidFDs[pid]
+	return v, ok
+}
+
+func (f *fdGovernedTestProvider) ProcessOpenFileSoftLimit() (uint64, bool) {
+	return f.softLimit, f.softLimit > 0
+}
+
+func TestPoolFDWatchdogSoftHighAndEmergencyRecycle(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore()
+	wsDir := t.TempDir()
+
+	zero := 0
+	cfgMgr := &staticSettingsConfig{
+		settings: &contracts.SettingsConfig{
+			HarnessPool: &contracts.HarnessPoolConfig{
+				// 禁用 TTL 回收，单独验证 FD 看门狗的三级水位行为。
+				IdleHarnessTTLSeconds:   &zero,
+				IdleBucketTTLSeconds:    &zero,
+				IdleActorTTLSeconds:     &zero,
+				MaxLiveHarnessProcesses: &zero,
+			},
+		},
+	}
+
+	turnHold := make(chan struct{})
+	defer close(turnHold)
+
+	var mu sync.Mutex
+	sessions := make(map[string]*lazyTestHarnessSession)
+	baseProv := &lazyTestHarnessProvider{}
+	govProv := &fdGovernedTestProvider{
+		lazyTestHarnessProvider: baseProv,
+		pooledStatus:            make(map[string]contracts.PooledProcessFDStatus),
+		pidFDs:                  make(map[int]int),
+		softLimit:               92160,
+		forceClosed:             make(map[string]int),
+	}
+	baseProv.onOpen = func(_ context.Context, opts contracts.OpenSessionOptions) (contracts.HarnessSession, error) {
+		pooled := opts.HarnessOptions["pooled"] == "true"
+		s := newLazyTestHarnessSession(opts.HarnessKind, "ext-"+opts.SessionID, nil, pooled)
+		stopCh := make(chan struct{})
+		turnDone := make(chan struct{})
+		isBusy := opts.HarnessOptions["busy"] == "true"
+		if !isBusy {
+			close(turnDone)
+		}
+		var stopOnce sync.Once
+		stopAndWaitTurn := func() {
+			stopOnce.Do(func() { close(stopCh) })
+			<-turnDone
+		}
+		if pooled {
+			procKey := opts.HarnessOptions["proc_key"]
+			s.meta.ProcessKey = procKey
+			s.meta.OSPID = 8001
+			if isBusy {
+				s.meta.OSPID = 8002
+			}
+			s.onClose = func() {
+				stopAndWaitTurn()
+				govProv.mu.Lock()
+				if st, ok := govProv.pooledStatus[procKey]; ok {
+					st.Evicted = true
+					govProv.pooledStatus[procKey] = st
+				}
+				govProv.mu.Unlock()
+			}
+		} else {
+			pid := 9001
+			if isBusy {
+				pid = 9002
+			}
+			s.meta.OSPID = pid
+			s.meta.ProcessKey = ""
+			s.onClose = stopAndWaitTurn
+		}
+		if isBusy {
+			s.onStartTurn = func(tctx context.Context, in contracts.TurnInput, emit func(contracts.CanonicalEvent)) {
+				defer close(turnDone)
+				select {
+				case <-turnHold:
+				case <-stopCh:
+				case <-tctx.Done():
+				}
+				emit(contracts.CanonicalEvent{
+					Kind:         contracts.CanonicalEventTurnSettled,
+					TurnID:       in.TurnID,
+					TurnStatus:   corev1.TurnStatus_TURN_STATUS_FAILED,
+					ErrorMessage: "recycled",
+				})
+			}
+		}
+		mu.Lock()
+		sessions[opts.SessionID] = s
+		mu.Unlock()
+		return s, nil
+	}
+	govProv.onForceClose = func(processKey string) {
+		mu.Lock()
+		var targets []*lazyTestHarnessSession
+		for _, s := range sessions {
+			if s.meta.Pooled && s.meta.ProcessKey == processKey {
+				targets = append(targets, s)
+			}
+		}
+		mu.Unlock()
+		for _, s := range targets {
+			_ = s.Close(context.Background())
+		}
+	}
+
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:        store,
+		Config:       cfgMgr,
+		Harnesses:    govProv,
+		ReapInterval: time.Hour,
+	})
+	pool.fdSoftMaxOverride = 100
+	pool.fdHighMaxOverride = 200
+	pool.fdEmergencyMaxOverride = 500
+	defer func() { _ = pool.Close(ctx) }()
+
+	createSess := func(opts map[string]string) (string, *SessionActor) {
+		resp, err := pool.CreateSession(ctx, &corev1.CreateSessionRequest{
+			WorkspaceRoot:  wsDir,
+			HarnessKind:    corev1.HarnessKind_HARNESS_KIND_ACP,
+			HarnessOptions: opts,
+		})
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		sid := resp.GetSession().GetSessionId()
+		actor, _ := pool.getOrRestoreActorWithMode(ctx, sid, restoreDormant)
+		return sid, actor
+	}
+
+	// 1. 高水位场景：空闲可恢复的共享与独占会话应温和休眠，且不触发强杀。
+	_, idlePooledActor := createSess(map[string]string{"pooled": "true", "proc_key": "pid:8001"})
+	_, idleDedActor := createSess(map[string]string{"pooled": "false"})
+	govProv.mu.Lock()
+	govProv.pooledStatus["pid:8001"] = contracts.PooledProcessFDStatus{ProcessKey: "pid:8001", PID: 8001, FDCount: 250}
+	govProv.pidFDs[9001] = 260
+	govProv.mu.Unlock()
+
+	// 2. 紧急熔断场景：忙碌中且 FD 超 500 的共享与独占进程，应投递用户提示后强关。
+	busyPooledSID, busyPooledActor := createSess(map[string]string{"pooled": "true", "proc_key": "pid:8002", "busy": "true"})
+	busyDedSID, busyDedActor := createSess(map[string]string{"pooled": "false", "busy": "true"})
+	govProv.mu.Lock()
+	govProv.pooledStatus["pid:8002"] = contracts.PooledProcessFDStatus{ProcessKey: "pid:8002", PID: 8002, FDCount: 600}
+	govProv.pidFDs[9002] = 650
+	govProv.mu.Unlock()
+
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+	pooledWatcher := newFakeWatchServer(watchCtx)
+	dedWatcher := newFakeWatchServer(watchCtx)
+	go func() {
+		_ = pool.WatchSession(&corev1.WatchSessionRequest{SessionId: busyPooledSID}, pooledWatcher)
+	}()
+	go func() {
+		_ = pool.WatchSession(&corev1.WatchSessionRequest{SessionId: busyDedSID}, dedWatcher)
+	}()
+
+	for _, sid := range []string{busyPooledSID, busyDedSID} {
+		if _, err := pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+			SessionId:   sid,
+			ClientCmdId: "turn-" + sid,
+			Command:     &corev1.SendSessionCommandRequest_SubmitTurn{SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "hold"}},
+		}); err != nil {
+			t.Fatalf("SubmitTurn(%s): %v", sid, err)
+		}
+	}
+
+	pool.reapIdleOnce(ctx)
+
+	// 验证高水位空闲会话已温和休眠，且未触发 pid:8001 强制关闭。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && (idlePooledActor.HasLiveHarness() || idleDedActor.HasLiveHarness() || busyPooledActor.HasLiveHarness() || busyDedActor.HasLiveHarness()) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if idlePooledActor.HasLiveHarness() || idleDedActor.HasLiveHarness() {
+		t.Fatal("expected high-watermark idle sessions to be hibernated")
+	}
+	govProv.mu.Lock()
+	fc8001 := govProv.forceClosed["pid:8001"]
+	fc8002 := govProv.forceClosed["pid:8002"]
+	_, remain8001 := govProv.pooledStatus["pid:8001"]
+	govProv.mu.Unlock()
+	if fc8001 != 0 || remain8001 {
+		t.Fatalf("expected pid:8001 reclaimed gracefully without force-close (fc=%d remain=%v)", fc8001, remain8001)
+	}
+	if fc8002 != 1 {
+		t.Fatalf("expected emergency pooled process pid:8002 force-closed once, got %d", fc8002)
+	}
+
+	mu.Lock()
+	dedCloseCnt := sessions[busyDedSID].closeCount.Load()
+	mu.Unlock()
+	if dedCloseCnt == 0 {
+		t.Fatal("expected emergency dedicated process PID=9002 to be force-closed")
+	}
+	if busyPooledActor.HasLiveHarness() || busyDedActor.HasLiveHarness() {
+		t.Fatal("expected emergency recycled harnesses to be detached from actors")
+	}
+
+	assertNotice := func(name string, ch <-chan *corev1.SessionServerFrame) {
+		t.Helper()
+		timeout := time.After(2 * time.Second)
+		for {
+			select {
+			case frame := <-ch:
+				if sn := frame.GetSystemNotice(); sn != nil && sn.GetCode() == "harness_resource_recycled" {
+					if sn.GetMessage() != harnessResourceRecycledNotice {
+						t.Fatalf("%s unexpected notice text: %q", name, sn.GetMessage())
+					}
+					return
+				}
+			case <-timeout:
+				t.Fatalf("%s timed out waiting for harness_resource_recycled SystemNotice", name)
+			}
+		}
+	}
+	assertNotice("busyPooledWatcher", pooledWatcher.frames)
+	assertNotice("busyDedWatcher", dedWatcher.frames)
+}

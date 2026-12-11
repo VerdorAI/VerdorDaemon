@@ -20,16 +20,19 @@ import (
 
 // fsnotify 的 kqueue 后端会按宿主路径重新枚举并打开子项。这里直接注册
 // os.Root 打开的文件描述符，使目录刷新和子文件监听均保留工作区边界。
+const maxRootedKqueueFiles = 4096
+
 type rootedKqueue struct {
-	root   *os.Root
-	queue  int
-	mu     sync.Mutex
-	dirs   map[string]*kqueueDirectory
-	files  map[uint64]kqueueEntry
-	events chan fsnotify.Event
-	errs   chan error
-	stop   chan struct{}
-	done   chan struct{}
+	root     *os.Root
+	queue    int
+	mu       sync.Mutex
+	dirs     map[string]*kqueueDirectory
+	files    map[uint64]kqueueEntry
+	maxFiles int
+	events   chan fsnotify.Event
+	errs     chan error
+	stop     chan struct{}
+	done     chan struct{}
 }
 
 type kqueueDirectory struct {
@@ -53,9 +56,15 @@ func newDirectoryWatcher(root *os.Root) (directoryWatcher, error) {
 	}
 	unix.CloseOnExec(queue)
 	w := &rootedKqueue{
-		root: handle, queue: queue, dirs: make(map[string]*kqueueDirectory),
-		files: make(map[uint64]kqueueEntry), events: make(chan fsnotify.Event),
-		errs: make(chan error, 1), stop: make(chan struct{}), done: make(chan struct{}),
+		root:     handle,
+		queue:    queue,
+		dirs:     make(map[string]*kqueueDirectory),
+		files:    make(map[uint64]kqueueEntry),
+		maxFiles: maxRootedKqueueFiles,
+		events:   make(chan fsnotify.Event),
+		errs:     make(chan error, 1),
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
 	}
 	wake := unix.Kevent_t{Ident: 1, Filter: unix.EVFILT_USER, Flags: unix.EV_ADD | unix.EV_CLEAR}
 	if _, err := unix.Kevent(queue, []unix.Kevent_t{wake}, nil, nil); err != nil {
@@ -193,6 +202,9 @@ func (w *rootedKqueue) refresh(dir string) ([]string, error) {
 		name := entry.Name()
 		present[name] = true
 		if current.children[name] != nil {
+			continue
+		}
+		if w.maxFiles > 0 && len(w.files) >= w.maxFiles {
 			continue
 		}
 		file, err := w.open(dir, name, false)

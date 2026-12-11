@@ -54,6 +54,7 @@ var (
 	_ harness.WarmupStrategy          = (*driverStrategyAdapter)(nil)
 	_ harness.PoolInvalidatableDriver = (*driverStrategyAdapter)(nil)
 	_ harness.PoolStatsDriver         = (*driverStrategyAdapter)(nil)
+	_ harness.PoolHealthDriver        = (*driverStrategyAdapter)(nil)
 	_ contracts.HarnessStoragePurger  = (*driverStrategyAdapter)(nil)
 )
 
@@ -129,4 +130,18 @@ func (a *driverStrategyAdapter) EvictIdlePooledProcesses(ctx context.Context, id
 		return stats.EvictIdlePooledProcesses(ctx, idleTTL, forceCount)
 	}
 	return 0
+}
+
+func (a *driverStrategyAdapter) InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus {
+	if health, ok := a.drv.(harness.PoolHealthDriver); ok {
+		return health.InspectAndReclaimPooledFDs(ctx, softMaxFDs)
+	}
+	return nil
+}
+
+func (a *driverStrategyAdapter) ForceClosePooledProcess(ctx context.Context, processKey string) bool {
+	if health, ok := a.drv.(harness.PoolHealthDriver); ok {
+		return health.ForceClosePooledProcess(ctx, processKey)
+	}
+	return false
 }

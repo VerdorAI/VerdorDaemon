@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -14,7 +15,13 @@ import (
 // 私有闲置巡检、外部进程软上限 LRU 与冷 Actor 回收
 // ==============================
 
-const defaultIdleReapInterval = 30 * time.Second
+const (
+	defaultIdleReapInterval            = 30 * time.Second
+	defaultHarnessFDSoftWatermark      = 2048
+	defaultHarnessFDHighWatermark      = 4096
+	defaultHarnessFDEmergencyWatermark = 24576
+	harnessResourceRecycledNotice      = "运行环境资源占用过高，已自动重置，发送消息即可继续当前对话。"
+)
 
 // resolvedHarnessPoolConfig 从全局配置加载并归一化当前生效的调度阈值；配置缺失或读取失败时返回开箱即用安全默认值。
 func (p *DaemonCorePool) resolvedHarnessPoolConfig(ctx context.Context) contracts.ResolvedHarnessPoolConfig {
@@ -98,6 +105,11 @@ func (p *DaemonCorePool) reapIdleOnce(ctx context.Context) {
 	// 3. 外部 OS 进程软上限安全 LRU 降载。
 	if cfg.MaxLiveHarnessProcesses > 0 && ctx.Err() == nil {
 		p.enforceMaxLiveProcesses(ctx, cfg.MaxLiveHarnessProcesses, 0, "")
+	}
+
+	// 3.5 外部子进程文件句柄三级看门狗（软摘除 / 高水位闲置休眠 / 紧急防爆熔断）。
+	if ctx.Err() == nil {
+		p.governExternalProcessFDs(ctx, actors)
 	}
 
 	// 4. 冷 Actor 卸载：先在 Actor 主循环内原子置位 evicting，再从池中移除、通知淘汰完成信号并关闭。
@@ -206,6 +218,200 @@ func (p *DaemonCorePool) enforceMaxLiveProcesses(ctx context.Context, limit int,
 			}
 			evicted := pooledCtrl.EvictIdlePooledProcesses(ctx, 0, need)
 			need -= evicted
+		}
+	}
+}
+
+func (p *DaemonCorePool) resolvedHarnessFDWatermarks(gov contracts.HarnessPoolHealthGovernor) (softMax, highMax, emergencyMax int) {
+	softMax = p.fdSoftMaxOverride
+	if softMax <= 0 {
+		softMax = defaultHarnessFDSoftWatermark
+	}
+	highMax = p.fdHighMaxOverride
+	if highMax <= 0 {
+		highMax = defaultHarnessFDHighWatermark
+	}
+	emergencyMax = p.fdEmergencyMaxOverride
+	if emergencyMax <= 0 {
+		emergencyMax = defaultHarnessFDEmergencyWatermark
+	}
+	if softLimit, ok := gov.ProcessOpenFileSoftLimit(); ok && softLimit > 0 {
+		capLimit := int(softLimit * 3 / 4)
+		if capLimit > 0 && capLimit < emergencyMax {
+			emergencyMax = capLimit
+		}
+	}
+	if highMax >= emergencyMax {
+		highMax = max(emergencyMax*2/3, 2)
+	}
+	if softMax >= highMax {
+		softMax = max(highMax/2, 1)
+	}
+	return softMax, highMax, emergencyMax
+}
+
+// governExternalProcessFDs 按三级水位巡检外部 Harness 子进程句柄占用，避免触发系统 maxfilesperproc。
+//  1. 软水位：摘除并关闭空闲超标共享进程；
+//  2. 高水位：温和休眠该进程上所有可恢复空闲会话并回收空桶；
+//  3. 紧急水位：投递用户友好提示后强制关闭失控外部进程。
+func (p *DaemonCorePool) governExternalProcessFDs(ctx context.Context, actors []*SessionActor) {
+	if p == nil || p.harnesses == nil || ctx.Err() != nil {
+		return
+	}
+	gov, ok := p.harnesses.(contracts.HarnessPoolHealthGovernor)
+	if !ok || gov == nil {
+		return
+	}
+
+	softMax, highMax, emergencyMax := p.resolvedHarnessFDWatermarks(gov)
+
+	// 1. 软水位：标记共享池进程为 draining，并直接关闭已空置的超标进程。
+	pooledStatuses := gov.InspectAndReclaimPooledFDs(ctx, softMax)
+
+	// 2. 高水位：按进程尝试休眠可恢复的空闲会话（绝不强杀正在运行的活跃回合）。
+	highPooled := make(map[string]contracts.PooledProcessFDStatus)
+	for _, st := range pooledStatuses {
+		if !st.Evicted && st.FDCount >= highMax && strings.TrimSpace(st.ProcessKey) != "" {
+			highPooled[strings.TrimSpace(st.ProcessKey)] = st
+		}
+	}
+
+	hibernatedAny := false
+	var hibernateDones []<-chan struct{}
+	for _, a := range actors {
+		if ctx.Err() != nil {
+			return
+		}
+		if a == nil {
+			continue
+		}
+		h := a.currentHarness()
+		if h == nil || !isAutoHibernatableHarness(h) {
+			continue
+		}
+		meta, hasMeta := harnessPoolMeta(h)
+		if !hasMeta {
+			continue
+		}
+		if meta.Pooled {
+			key := strings.TrimSpace(meta.ProcessKey)
+			st, hit := highPooled[key]
+			if !hit {
+				continue
+			}
+			slog.Warn("pooled external harness FD usage exceeded high watermark; hibernating idle session",
+				"session_id", a.sessionID,
+				"process_key", key,
+				"pid", st.PID,
+				"open_fds", st.FDCount,
+				"high_watermark", highMax,
+			)
+			if a.HibernateIfIdle(ctx, 0, true) {
+				hibernatedAny = true
+				if done := a.currentHibernateDone(); done != nil {
+					hibernateDones = append(hibernateDones, done)
+				}
+			}
+			continue
+		}
+
+		if meta.OSPID <= 0 {
+			continue
+		}
+		if fdCount, ok := gov.InspectProcessFDCount(meta.OSPID); ok && fdCount >= highMax {
+			slog.Warn("dedicated external harness FD usage exceeded high watermark; hibernating idle session",
+				"session_id", a.sessionID,
+				"pid", meta.OSPID,
+				"open_fds", fdCount,
+				"high_watermark", highMax,
+			)
+			if a.HibernateIfIdle(ctx, 0, true) {
+				hibernatedAny = true
+				if done := a.currentHibernateDone(); done != nil {
+					hibernateDones = append(hibernateDones, done)
+				}
+			}
+		}
+	}
+
+	if len(hibernateDones) > 0 {
+		timer := time.NewTimer(600 * time.Millisecond)
+		for _, done := range hibernateDones {
+			select {
+			case <-done:
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			}
+		}
+		timer.Stop()
+	}
+
+	if ctx.Err() != nil {
+		return
+	}
+
+	// 若高水位休眠腾空了共享进程，立即复用软水位巡检将其安全收尾。
+	if hibernatedAny {
+		pooledStatuses = gov.InspectAndReclaimPooledFDs(ctx, softMax)
+	}
+
+	// 3. 紧急水位：休眠后仍逼近系统上限时，发送轻量用户提示并强制重置失控外部进程。
+	for _, st := range pooledStatuses {
+		if ctx.Err() != nil {
+			return
+		}
+		key := strings.TrimSpace(st.ProcessKey)
+		if st.Evicted || key == "" || st.FDCount < emergencyMax {
+			continue
+		}
+		for _, a := range actors {
+			if a == nil {
+				continue
+			}
+			h := a.currentHarness()
+			if h == nil || !isExternalProcessHarness(h) {
+				continue
+			}
+			meta, hasMeta := harnessPoolMeta(h)
+			if hasMeta && meta.Pooled && strings.TrimSpace(meta.ProcessKey) == key {
+				_ = a.DeliverSystemNotice(ctx, "warning", "harness_resource_recycled", harnessResourceRecycledNotice)
+			}
+		}
+		slog.Warn("pooled external harness FD usage reached emergency watermark; force-closing process",
+			"process_key", key,
+			"pid", st.PID,
+			"open_fds", st.FDCount,
+			"emergency_watermark", emergencyMax,
+		)
+		_ = gov.ForceClosePooledProcess(ctx, key)
+	}
+
+	for _, a := range actors {
+		if ctx.Err() != nil {
+			return
+		}
+		if a == nil {
+			continue
+		}
+		h := a.currentHarness()
+		if h == nil || !isExternalProcessHarness(h) {
+			continue
+		}
+		meta, hasMeta := harnessPoolMeta(h)
+		if !hasMeta || meta.Pooled || meta.OSPID <= 0 {
+			continue
+		}
+		if fdCount, ok := gov.InspectProcessFDCount(meta.OSPID); ok && fdCount >= emergencyMax {
+			_ = a.DeliverSystemNotice(ctx, "warning", "harness_resource_recycled", harnessResourceRecycledNotice)
+			slog.Warn("dedicated external harness FD usage reached emergency watermark; force-closing process",
+				"session_id", a.sessionID,
+				"pid", meta.OSPID,
+				"open_fds", fdCount,
+				"emergency_watermark", emergencyMax,
+			)
+			_ = h.Close(ctx)
 		}
 	}
 }

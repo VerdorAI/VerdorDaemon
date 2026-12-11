@@ -76,3 +76,13 @@ type PoolStatsDriver interface {
 	// 返回本次实际终止回收的外部进程数量。
 	EvictIdlePooledProcesses(ctx context.Context, idleTTL time.Duration, forceCount int) int
 }
+
+// PoolHealthDriver 为内部维护共享连接池的 [Driver] 提供按文件描述符水位排空与紧急强杀扩展接口，
+// 供 [Registry] 聚合实现 [contracts.HarnessPoolHealthGovernor]。
+type PoolHealthDriver interface {
+	// InspectAndReclaimPooledFDs 巡检共享池外部进程 FD 水位，标记超标连接为 draining 并回收空置连接。
+	InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs int) []contracts.PooledProcessFDStatus
+
+	// ForceClosePooledProcess 强制关闭指定 processKey 对应的失控共享池子进程。
+	ForceClosePooledProcess(ctx context.Context, processKey string) bool
+}

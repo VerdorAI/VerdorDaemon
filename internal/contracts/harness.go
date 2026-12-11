@@ -447,12 +447,41 @@ type HarnessPoolMetadata struct {
 	BucketKey    string // 所属隔离指纹桶标识；非池化会话为空
 	ProcessKey   string // 底层唯一外部 OS 进程标识（如 "pid:12345"）；纯进程内内生引擎为空
 	ExternalProc bool   // 是否占用独立外部 OS 子进程（如 Bamboo 为 false，外部 CLI/ACP 为 true）
+	OSPID        int    // 底层外部子进程操作系统 PID（纯进程内引擎或未知时为 0）
 }
 
 // PoolMetadataSession 为暴露底层进程池驻留元数据的 [HarnessSession] 提供可选扩展接口。
 type PoolMetadataSession interface {
 	// PoolMetadata 返回当前会话的共享连接池与底层进程归属快照。
 	PoolMetadata() HarnessPoolMetadata
+}
+
+// PooledProcessFDStatus 描述单个存活共享外部进程在文件描述符水位巡检后的实时状态快照。
+type PooledProcessFDStatus struct {
+	ProcessKey string // 底层唯一外部 OS 进程标识（如 "pid:12345"）
+	PID        int    // 操作系统进程 PID
+	FDCount    int    // 巡检时观测到的当前打开文件描述符数量
+	Drained    bool   // 是否因达到或超过软水位被标记为 draining（停止接纳新会话）
+	Evicted    bool   // 是否因已空置且处于 draining 而在本次巡检中被即时关闭回收
+}
+
+// HarnessPoolHealthGovernor 为支持按文件描述符（FD）水位主动标记过载共享连接退场、
+// 回收空置超标连接及紧急熔断失控外部子进程的 [HarnessProvider] 提供可选扩展接口。
+type HarnessPoolHealthGovernor interface {
+	// InspectAndReclaimPooledFDs 巡检所有共享池外部进程的打开文件描述符水位：
+	// 当 FD 数量 >= softMaxFDs（且 softMaxFDs > 0）时标记连接为 draining 并即时回收已空置连接，
+	// 返回所有触及软水位的进程状态快照。
+	InspectAndReclaimPooledFDs(ctx context.Context, softMaxFDs int) []PooledProcessFDStatus
+
+	// ForceClosePooledProcess 强制关闭指定 processKey（如 "pid:12345"）对应的失控共享池子进程，
+	// 仅应在优雅休眠排空失败且进程 FD 数已触及紧急熔断阈值时调用。
+	ForceClosePooledProcess(ctx context.Context, processKey string) bool
+
+	// InspectProcessFDCount 查询指定外部子进程 PID 当前持有的打开文件描述符数量。
+	InspectProcessFDCount(pid int) (int, bool)
+
+	// ProcessOpenFileSoftLimit 返回当前宿主进程生效的 RLIMIT_NOFILE 软上限。
+	ProcessOpenFileSoftLimit() (uint64, bool)
 }
 
 // HarnessPoolController 为内部维护共享连接池（如 ACP 按桶复用池）的 [HarnessProvider]

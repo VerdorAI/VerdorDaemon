@@ -44,6 +44,8 @@ var (
 type acpMuxConnection struct {
 	key                    ACPBucketKey               // 所属隔离指纹桶键
 	bucketHash             string                     // 隔离指纹桶稳定摘要，供会话 PoolMetadata 上报
+	poolWorkDir            string                     // 共享池进程专属洁净空临时工作目录（停机或退出后清理）
+	createdAt              time.Time                  // 底层外部进程拉起时刻，用于跨代老化轮转判定
 	proc                   *supervisor.ManagedProcess // 受监管的子进程组句柄
 	stdinW                 *os.File                   // 写入子进程标准输入的管道句柄
 	stdoutR                *os.File                   // 读取子进程标准输出的管道句柄
@@ -62,6 +64,7 @@ type acpMuxConnection struct {
 	mu                sync.RWMutex                    // 保护下方连接级状态、路由表、首探单飞与槽位计数
 	httpMCPVerified   bool                            // 标记本连接是否已通过显式声明或实测回连确认支持 HTTP MCP
 	probeInFlight     chan struct{}                   // 非空时表示已有单飞协程正在锁外执行首次 HTTP MCP 回连探针
+	openedSessions    int                             // 累计在本连接上发起的新建/恢复/预热会话次数（含 Warmup）
 	sessions          map[acp.SessionId]*acpSession        // 按对端 SessionId 索引的活跃逻辑会话路由表
 	childSessions     map[acp.SessionId]*acpSubagentBinding // 按子代理 SessionId 索引的受限外部子会话路由表
 	closingSessionIDs map[acp.SessionId]chan struct{}      // 正在执行 session/close 的外部会话屏障表，防止同 ID 并发 resume/load 冲突
@@ -220,28 +223,36 @@ func newACPMuxConnection(
 		return nil, err
 	}
 
-	// 共享父进程的工作目录使用持久存在的系统临时目录，既避免绑定单会话或 Warmup 临时目录被删，
-	// 又杜绝意外继承某个代码仓库根目录下的 AGENTS.md 导致跨会话指令泄漏；各会话真实目录均通过 ACP RPC Cwd 字段下发。
-	procDir := strings.TrimSpace(os.TempDir())
-	if procDir == "" {
-		if wd, wdErr := os.Getwd(); wdErr == nil {
-			procDir = wd
+	// 为共享父进程创建独立洁净的空临时工作目录，既避免绑定单会话或 Warmup 临时目录被删，
+	// 又严禁把包含大量历史临时条目的系统 os.TempDir() 根目录暴露给子进程或意外继承仓库 AGENTS.md；
+	// 各会话真实目录均通过 ACP RPC Cwd 字段下发。
+	poolWorkDir, mkErr := os.MkdirTemp("", "verdor-acp-pool-*")
+	procDir := strings.TrimSpace(poolWorkDir)
+	if mkErr != nil || procDir == "" {
+		if mkErr == nil {
+			mkErr = fmt.Errorf("empty isolated pool workdir")
 		}
+		return nil, fmt.Errorf("create isolated acp pool workdir: %w", mkErr)
 	}
-	if procDir != "" {
-		if abs, absErr := filepath.Abs(procDir); absErr == nil {
-			procDir = abs
+	if abs, absErr := filepath.Abs(procDir); absErr == nil {
+		procDir = abs
+	}
+	cleanupWorkDir := func() {
+		if poolWorkDir != "" {
+			_ = os.RemoveAll(poolWorkDir)
 		}
 	}
 
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
+		cleanupWorkDir()
 		return nil, fmt.Errorf("create stdin pipe: %w", err)
 	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdinR.Close()
 		_ = stdinW.Close()
+		cleanupWorkDir()
 		return nil, fmt.Errorf("create stdout pipe: %w", err)
 	}
 
@@ -269,12 +280,15 @@ func newACPMuxConnection(
 	if err != nil {
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
+		cleanupWorkDir()
 		return nil, fmt.Errorf("start pooled ACP process %q: %w", cfg.Command, err)
 	}
 
 	mc := &acpMuxConnection{
 		key:               key,
 		bucketHash:        bucketHash,
+		poolWorkDir:       poolWorkDir,
+		createdAt:         time.Now(),
 		proc:              mp,
 		stdinW:            stdinW,
 		stdoutR:           stdoutR,
@@ -396,6 +410,47 @@ func (c *acpMuxConnection) isLive() bool {
 	live := !c.exited && !c.closed
 	c.mu.RUnlock()
 	return live
+}
+
+func (c *acpMuxConnection) isClosingOrClosed() bool {
+	c.mu.RLock()
+	closing := c.closing || c.exited || c.closed
+	c.mu.RUnlock()
+	return closing
+}
+
+func (c *acpMuxConnection) processPID() int {
+	if c == nil || c.proc == nil {
+		return 0
+	}
+	return c.proc.Record.PID
+}
+
+func (c *acpMuxConnection) processKey() string {
+	pid := c.processPID()
+	if pid <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("pid:%d", pid)
+}
+
+func (c *acpMuxConnection) openFDCount() (int, bool) {
+	return supervisor.ProcessOpenFDCount(c.processPID())
+}
+
+func (c *acpMuxConnection) exceededRotationBudget(maxCumulativeSessions int, maxAge time.Duration) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.draining || c.closing || c.exited || c.closed {
+		return true
+	}
+	if maxCumulativeSessions > 0 && c.openedSessions >= maxCumulativeSessions {
+		return true
+	}
+	if maxAge > 0 && c.openedSessions > 0 && !c.createdAt.IsZero() && time.Since(c.createdAt) >= maxAge {
+		return true
+	}
+	return false
 }
 
 func (c *acpMuxConnection) lookupRoute(sid acp.SessionId) (*acpSession, *acpSubagentBinding) {
@@ -673,6 +728,10 @@ func (c *acpMuxConnection) openSession(
 		return nil, errACPMuxConnClosed
 	}
 
+	c.mu.Lock()
+	c.openedSessions++
+	c.mu.Unlock()
+
 	workspaceRoot, effectiveCWD, err := normalizeACPWorkspacePaths(cfg.WorkspaceRoot, cfg.EffectiveCWD)
 	if err != nil {
 		return nil, err
@@ -902,6 +961,10 @@ func (c *acpMuxConnection) warmupSessionConfigOptions(
 		return nil, errACPMuxConnClosed
 	}
 
+	c.mu.Lock()
+	c.openedSessions++
+	c.mu.Unlock()
+
 	absDir, err := filepath.Abs(tmpDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve warmup temp dir: %w", err)
@@ -991,6 +1054,9 @@ func (c *acpMuxConnection) Close(ctx context.Context) error {
 			}
 		case <-time.After(5 * time.Second):
 		}
+		if c.poolWorkDir != "" {
+			_ = os.RemoveAll(c.poolWorkDir)
+		}
 	})
 	return closeErr
 }
@@ -1001,6 +1067,9 @@ func (c *acpMuxConnection) watchProcess() {
 	var waitErr error
 	if c.proc != nil {
 		waitErr = c.proc.Wait()
+	}
+	if c.poolWorkDir != "" {
+		_ = os.RemoveAll(c.poolWorkDir)
 	}
 
 	// 进程退出后立即回调池摘除本故障连接（不持 c.mu，严守锁序），杜绝后续新建会话命中僵尸连接。

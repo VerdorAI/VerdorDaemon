@@ -133,6 +133,9 @@ type DaemonCorePool struct {
 	reapCancel              context.CancelFunc            // 触发 reapCtx 取消的函数
 	reapStopCh              chan struct{}                 // 通知后台闲置巡检协程退出的信号通道
 	reapDoneCh              chan struct{}                 // 后台闲置巡检协程退出完成通道
+	fdSoftMaxOverride       int                           // 测试专用：覆盖外部进程软限制 FD 阈值（0 用默认值）
+	fdHighMaxOverride       int                           // 测试专用：覆盖外部进程高水位 FD 阈值（0 用默认值）
+	fdEmergencyMaxOverride  int                           // 测试专用：覆盖外部进程紧急熔断 FD 阈值（0 用默认值）
 
 	mu                    sync.RWMutex                               // 保护 actors、openingSessions、restoring、sessionLaunchOpts、hibernatingDone、plugins、projects、scopeArbiter、skills、mcpBridge 与 closed 状态
 	actors                map[string]*SessionActor                   // 当前已激活的会话 Actor 映射表（以 sessionID 为键）

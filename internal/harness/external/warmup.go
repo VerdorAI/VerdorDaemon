@@ -98,6 +98,9 @@ func (d *AntigravityDriver) Warmup(
 	if err != nil {
 		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, err), nil
 	}
+	// Antigravity 按项目/工作区隔离池化桶；Warmup 使用的一次性临时目录探完即删，
+	// 强制走短生命周期 1:1 探测并在返回前立即回收子进程，避免留下不可复用的孤儿热桶或污染真实项目工作区。
+	plan.forceDedicated = true
 	return warmupACPWithPool(warmupCtx, corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, d.muxPool(), plan, tmpDir, deps)
 }
 
