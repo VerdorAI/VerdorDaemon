@@ -169,6 +169,12 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 
 	providerID := strings.TrimSpace(input.ModelProvider)
 	modelID := strings.TrimSpace(input.ModelID)
+	if providerID == "" && modelID != "" {
+		if left, right, ok := strings.Cut(modelID, "::"); ok && strings.TrimSpace(left) != "" && strings.TrimSpace(right) != "" {
+			providerID = strings.TrimSpace(left)
+			modelID = strings.TrimSpace(right)
+		}
+	}
 	if providerID == "" {
 		providerID = s.providerID
 	}

@@ -253,6 +253,14 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		a.subscriberCount.Store(int32(len(a.subs)))
 	}
 
+	if a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+		if cfgSess, ok := a.harness.(contracts.ConfigOptionsSession); ok && cfgSess != nil {
+			if fresh := cfgSess.ConfigOptions(); len(fresh) > 0 {
+				a.session.ConfigOptions = contracts.CloneSessionConfigOptions(fresh)
+			}
+		}
+	}
+
 	attached := &corev1.WatchAttachedEvent{
 		DaemonEpoch:         a.daemonEpoch,
 		LatestSeq:           latestSeq,

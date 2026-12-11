@@ -3,6 +3,7 @@ package platformai
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
@@ -112,6 +113,13 @@ func ResolveModelTarget(ctx context.Context, cfgMgr contracts.ConfigManager, pro
 
 	pid := strings.TrimSpace(providerID)
 	mid := strings.TrimSpace(modelID)
+	if pid == "" && mid != "" {
+		if left, right, ok := strings.Cut(mid, "::"); ok && strings.TrimSpace(left) != "" && strings.TrimSpace(right) != "" {
+			pid = strings.TrimSpace(left)
+			mid = strings.TrimSpace(right)
+		}
+	}
+	explicitProvider := pid != ""
 
 	if pid == "" || mid == "" {
 		settingsCfg, sErr := cfgMgr.Settings(ctx)
@@ -119,15 +127,20 @@ func ResolveModelTarget(ctx context.Context, cfgMgr contracts.ConfigManager, pro
 			if pid == "" {
 				pid = strings.TrimSpace(settingsCfg.DefaultProvider)
 			}
-			if mid == "" && pid == strings.TrimSpace(settingsCfg.DefaultProvider) {
+			if mid == "" && pid != "" && pid == strings.TrimSpace(settingsCfg.DefaultProvider) {
 				mid = strings.TrimSpace(settingsCfg.DefaultModel)
 			}
 		}
 	}
 
-	// 若未指定提供商，则自动选择第一个具备模型与可用凭据（或免鉴权）的服务商。
-	if pid == "" {
-		for candidateID, candidateProv := range modelsCfg.Providers {
+	resolveFirstReady := func() (*ResolvedModelTarget, error) {
+		providerIDs := make([]string, 0, len(modelsCfg.Providers))
+		for candidateID := range modelsCfg.Providers {
+			providerIDs = append(providerIDs, candidateID)
+		}
+		sort.Strings(providerIDs)
+		for _, candidateID := range providerIDs {
+			candidateProv := modelsCfg.Providers[candidateID]
 			if len(candidateProv.Models) == 0 {
 				continue
 			}
@@ -147,14 +160,25 @@ func ResolveModelTarget(ctx context.Context, cfgMgr contracts.ConfigManager, pro
 		return nil, fmt.Errorf("%w: no ready model provider with valid credentials", contracts.ErrPreconditionFailed)
 	}
 
+	// 若未指定提供商，则按确定性字典序自动选择第一个具备模型与可用凭据（或免鉴权）的服务商。
+	if pid == "" {
+		return resolveFirstReady()
+	}
+
 	prov, ok := modelsCfg.Providers[pid]
 	if !ok {
+		if !explicitProvider {
+			return resolveFirstReady()
+		}
 		return nil, fmt.Errorf("%w: provider %q not configured", contracts.ErrPreconditionFailed, pid)
 	}
 
 	var matchedModel *contracts.ModelEntryConfig
 	if mid == "" {
 		if len(prov.Models) == 0 {
+			if !explicitProvider {
+				return resolveFirstReady()
+			}
 			return nil, fmt.Errorf("%w: provider %q has no configured models", contracts.ErrPreconditionFailed, pid)
 		}
 		m := prov.Models[0]
@@ -172,6 +196,9 @@ func ResolveModelTarget(ctx context.Context, cfgMgr contracts.ConfigManager, pro
 
 	authRec, authErr := cfgMgr.ResolveModelAuth(ctx, pid)
 	if authErr != nil && !prov.AuthOptional {
+		if !explicitProvider {
+			return resolveFirstReady()
+		}
 		return nil, authErr
 	}
 

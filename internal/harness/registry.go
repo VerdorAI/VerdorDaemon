@@ -795,11 +795,12 @@ func (r *Registry) WarmupHarnessByProvider(
 		}, nil
 	}
 
+	isDynamicCoreCatalog := actualKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO
 	cacheKey := buildWarmupCacheKey(actualPID, cfgEntry, opts)
 	now := time.Now()
 
 	r.mu.Lock()
-	if !forceRefresh {
+	if !forceRefresh && !isDynamicCoreCatalog {
 		if cached, exists := r.warmupCache[cacheKey]; exists && cached.result != nil && now.Before(cached.expiresAt) {
 			cp := cloneWarmupResult(cached.result)
 			cp.FromCache = true
@@ -858,7 +859,7 @@ func (r *Registry) WarmupHarnessByProvider(
 		call.result = cloneWarmupResult(res)
 		call.err = runErr
 		delete(r.warmupInFlight, cacheKey)
-		if runErr == nil && res != nil && res.Ready && !res.AuthRequired && len(res.ConfigOptions) > 0 {
+		if !isDynamicCoreCatalog && runErr == nil && res != nil && res.Ready && !res.AuthRequired && len(res.ConfigOptions) > 0 {
 			r.warmupCache[cacheKey] = cachedWarmup{
 				result:    cloneWarmupResult(res),
 				expiresAt: time.Now().Add(defaultWarmupCacheTTL),
@@ -918,7 +919,7 @@ func (r *Registry) probeDriver(ctx context.Context, drv Driver, pid string, cfgE
 	kind := drv.Kind()
 	fp := fingerprintHarnessConfig(cfgEntry)
 
-	if !forceProbe {
+	if !forceProbe && kind != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
 		r.mu.RLock()
 		cached, ok := r.probeCache[pid]
 		r.mu.RUnlock()

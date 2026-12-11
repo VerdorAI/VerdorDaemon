@@ -216,6 +216,9 @@ func (s *memStore) AppendEventTx(_ context.Context, sessionID string, event *con
 		if upd.ConfigOptions != nil {
 			rec.ConfigOptions = contracts.CloneSessionConfigOptions(*upd.ConfigOptions)
 		}
+		if upd.ModelProvider != nil {
+			rec.ModelProvider = *upd.ModelProvider
+		}
 		if upd.ModelID != nil {
 			rec.ModelID = *upd.ModelID
 		}

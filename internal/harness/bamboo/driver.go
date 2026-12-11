@@ -163,14 +163,22 @@ func (d *Driver) Open(
 			thinkingLevel = tl
 		}
 	}
-	if rawOpt := strings.TrimSpace(opts.HarnessOptions["thought_level"]); rawOpt != "" {
-		if tl := normalizeThoughtLevel(rawOpt); tl != "" {
+	rawThought := strings.TrimSpace(opts.HarnessOptions["thought_level"])
+	if rawThought == "" {
+		rawThought = strings.TrimSpace(opts.HarnessOptions["effort"])
+	}
+	if rawThought != "" {
+		if tl := normalizeThoughtLevel(rawThought); tl != "" {
 			thinkingLevel = tl
 		}
 	}
 
 	permMode := defaultPermissionMode(cfg)
-	if rawMode := strings.TrimSpace(opts.HarnessOptions["permission_mode"]); rawMode != "" {
+	rawMode := strings.TrimSpace(opts.HarnessOptions["permission_mode"])
+	if rawMode == "" {
+		rawMode = strings.TrimSpace(opts.HarnessOptions["mode"])
+	}
+	if rawMode != "" {
 		permMode = normalizePermMode(rawMode)
 	}
 

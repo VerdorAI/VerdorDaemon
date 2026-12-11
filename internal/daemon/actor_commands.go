@@ -788,6 +788,53 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 	}, nil
 }
 
+// RefreshConfigOptions 触发活跃会话从底层 [contracts.ConfigOptionsSession] 重新读取动态配置项，
+// 若模型清单或配置项发生实质变化则持久化并向所有活跃订阅者广播 `config_options_updated`。
+func (a *SessionActor) RefreshConfigOptions(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	respCh := make(chan error, 1)
+	req := refreshConfigOptionsReq{
+		ctx:    ctx,
+		respCh: respCh,
+	}
+	select {
+	case a.refreshConfigCh <- req:
+	case <-a.doneCh:
+		return nil
+	case <-ctx.Done():
+		return mapDomainError(ctx.Err())
+	}
+	select {
+	case err := <-respCh:
+		return err
+	case <-a.doneCh:
+		return nil
+	case <-ctx.Done():
+		return mapDomainError(ctx.Err())
+	}
+}
+
+func (a *SessionActor) handleRefreshConfigOptions(ctx context.Context) error {
+	if a.evicting {
+		return nil
+	}
+	cfgSess, ok := a.harness.(contracts.ConfigOptionsSession)
+	if !ok || cfgSess == nil {
+		return nil
+	}
+	fresh := cfgSess.ConfigOptions()
+	if len(fresh) == 0 {
+		return nil
+	}
+	_, _, err := a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, fresh, "")
+	if err != nil {
+		return mapDomainError(err)
+	}
+	return nil
+}
+
 func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, cmd *corev1.SetSessionConfigOptionCommand) (*corev1.SendSessionCommandResponse, error) {
 	if cmd == nil || strings.TrimSpace(cmd.GetOptionId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "option_id is required")
@@ -876,7 +923,13 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 		statusUpd.ExternalSessionID = &extID
 	}
 	if modelVal := extractModelIDFromConfigOptions(cloned); modelVal != "" {
-		if p, m, ok := strings.Cut(modelVal, "/"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+		if p, m, ok := strings.Cut(modelVal, "::"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+			provider, modelID := normalizeSessionModelPair(a.session.HarnessKind, p, m)
+			a.session.ModelProvider = provider
+			a.session.ModelID = modelID
+			statusUpd.ModelProvider = &provider
+			statusUpd.ModelID = &modelID
+		} else if p, m, ok := strings.Cut(modelVal, "/"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
 			provider, modelID := normalizeSessionModelPair(a.session.HarnessKind, p, m)
 			a.session.ModelProvider = provider
 			a.session.ModelID = modelID

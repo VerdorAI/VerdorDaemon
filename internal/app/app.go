@@ -549,9 +549,16 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		if invalidator, ok := r.deps.Harnesses.(interface{ InvalidateKind(corev1.HarnessKind) }); ok {
 			handler.WithOnConfigMutated(func() {
 				invalidator.InvalidateKind(corev1.HarnessKind_HARNESS_KIND_BAMBOO)
+				if r.corePool != nil {
+					r.corePool.RefreshBambooSessionsConfigOptions(context.Background())
+				}
 			})
 			handler.WithOnHarnessConfigMutated(func(kind corev1.HarnessKind) {
 				invalidator.InvalidateKind(kind)
+			})
+		} else if r.corePool != nil {
+			handler.WithOnConfigMutated(func() {
+				r.corePool.RefreshBambooSessionsConfigOptions(context.Background())
 			})
 		}
 		if byProvider, ok := r.deps.Harnesses.(interface{ InvalidateProvider(string) }); ok {

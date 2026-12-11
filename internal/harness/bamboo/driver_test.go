@@ -158,3 +158,182 @@ func TestBambooDriver_ProbeWarmupAndStreamTurn(t *testing.T) {
 		t.Fatalf("unexpected thinking delta stream: %q", gotThinking.String())
 	}
 }
+
+func TestBambooDriver_WarmupAndSessionReflectNewlyAddedModelsAndHotSwitch(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManager(t)
+	drv := NewDriver(mgr)
+
+	var seenTargets []platformai.ResolvedModelTarget
+	drv.WithClientBuilder(func(target platformai.ResolvedModelTarget) (bamboo.BambooClient, error) {
+		seenTargets = append(seenTargets, target)
+		return &stubStreamClient{
+			events: []bamboo.StreamEvent{
+				{Type: bamboo.EventContentBlockDelta, Delta: &bamboo.StreamDelta{Type: bamboo.DeltaTextDelta, Text: "ok"}},
+				{Type: bamboo.EventMessageStop},
+			},
+		}, nil
+	})
+
+	reg := harness.NewRegistry(harness.DriverDeps{Config: mgr}, drv)
+
+	// 1. 仅配置可用服务商但未设置任何全局默认模型，WarmupHarness 应立即返回全部可选模型。
+	if err := mgr.SetProviderAuth(ctx, "openai", contracts.ModelProviderAuthConfig{
+		Type: "api_key",
+		Key:  "sk-openai-test-key-1234",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.UpsertModelProvider(ctx, "openai", contracts.ModelProviderConfig{
+		DisplayName: "OpenAI",
+		BaseURL:     "https://api.openai.com/v1",
+		API:         config.APIOpenAICompletions,
+		Models: []contracts.ModelEntryConfig{
+			{ID: "gpt-4.1", Name: "GPT-4.1"},
+			{ID: "gpt-4.1-mini", Name: "GPT-4.1 Mini"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	firstWarmup, err := reg.WarmupHarness(ctx, corev1.HarnessKind_HARNESS_KIND_BAMBOO, nil, false)
+	if err != nil || firstWarmup == nil || !firstWarmup.Ready {
+		t.Fatalf("expected initial bamboo warmup ready, got (%+v, %v)", firstWarmup, err)
+	}
+	if got := countModelChoices(firstWarmup.ConfigOptions); got != 2 {
+		t.Fatalf("expected 2 initial model choices, got %d", got)
+	}
+
+	// 2. 新增第二个带密钥服务商与第三个本机免鉴权服务商（无需手动 Invalidate 或 forceRefresh），
+	//    WarmupHarness 必须立刻返回最新全量 4 个模型，绝不返回旧缓存。
+	if err := mgr.SetProviderAuth(ctx, "anthropic", contracts.ModelProviderAuthConfig{
+		Type: "api_key",
+		Key:  "sk-ant-test-key-5678",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.UpsertModelProvider(ctx, "anthropic", contracts.ModelProviderConfig{
+		DisplayName: "Anthropic",
+		BaseURL:     "https://api.anthropic.com",
+		API:         config.APIAnthropicMessages,
+		Models: []contracts.ModelEntryConfig{
+			{ID: "claude-opus-4-1", Name: "Claude Opus 4.1"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.UpsertModelProvider(ctx, "ollama", contracts.ModelProviderConfig{
+		DisplayName:  "Ollama",
+		BaseURL:      "http://127.0.0.1:11434/v1",
+		API:          config.APIOpenAICompletions,
+		AuthOptional: true,
+		Models: []contracts.ModelEntryConfig{
+			{ID: "qwen2.5-coder:32b", Name: "Qwen 2.5 Coder 32B"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	secondWarmup, err := reg.WarmupHarness(ctx, corev1.HarnessKind_HARNESS_KIND_BAMBOO, nil, false)
+	if err != nil || secondWarmup == nil || !secondWarmup.Ready {
+		t.Fatalf("expected updated bamboo warmup ready, got (%+v, %v)", secondWarmup, err)
+	}
+	if got := countModelChoices(secondWarmup.ConfigOptions); got != 4 {
+		t.Fatalf("expected 4 model choices immediately after adding providers, got %d", got)
+	}
+
+	// 3. 设置全局默认模型为 openai/gpt-4.1，但建会显式选型 anthropic/claude-opus-4-1 + effort/mode，
+	//    校验建会与首轮严格使用选定模型而不被全局默认覆盖。
+	defProv, defModel := "openai", "gpt-4.1"
+	if _, err := mgr.UpdateSettings(ctx, contracts.SettingsPatch{
+		DefaultProvider: &defProv,
+		DefaultModel:    &defModel,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sess, err := reg.OpenSession(ctx, contracts.OpenSessionOptions{
+		SessionID:     "sess_bamboo_select",
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		ModelProvider: "anthropic",
+		ModelID:       "claude-opus-4-1",
+		HarnessOptions: map[string]string{
+			"effort": "high",
+			"mode":   "yolo",
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession failed: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	cfgSess := sess.(contracts.ConfigOptionsSession)
+	opts := cfgSess.ConfigOptions()
+	if got := findCurrentOptionValue(opts, "model"); got != "anthropic::claude-opus-4-1" {
+		t.Fatalf("expected initial model option anthropic::claude-opus-4-1, got %q", got)
+	}
+	if got := findCurrentOptionValue(opts, "thought_level"); got != "high" {
+		t.Fatalf("expected initial thought_level high from effort option, got %q", got)
+	}
+	if got := findCurrentOptionValue(opts, "mode"); got != "yolo" {
+		t.Fatalf("expected initial mode yolo, got %q", got)
+	}
+
+	// 4. 首轮推理应使用 anthropic/claude-opus-4-1，热切至免鉴权 ollama::qwen2.5-coder:32b 后下一轮应使用新模型。
+	runTurnAndWait := func(turnID string) {
+		t.Helper()
+		if _, err := sess.StartTurn(ctx, contracts.TurnInput{TurnID: turnID, Prompt: "hi"}); err != nil {
+			t.Fatalf("StartTurn(%s) failed: %v", turnID, err)
+		}
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case ev := <-sess.Events():
+				if ev.Kind == contracts.CanonicalEventTurnSettled {
+					if ev.TurnStatus != corev1.TurnStatus_TURN_STATUS_COMPLETED {
+						t.Fatalf("turn %s failed: %+v", turnID, ev)
+					}
+					return
+				}
+			case <-timeout:
+				t.Fatalf("timed out waiting for %s", turnID)
+			}
+		}
+	}
+
+	runTurnAndWait("turn_1")
+	if len(seenTargets) != 1 || seenTargets[0].ProviderID != "anthropic" || seenTargets[0].ModelID != "claude-opus-4-1" {
+		t.Fatalf("expected first turn to use anthropic/claude-opus-4-1, got %+v", seenTargets)
+	}
+
+	updatedOpts, err := cfgSess.SetConfigOption(ctx, "model", "ollama::qwen2.5-coder:32b", false, false)
+	if err != nil {
+		t.Fatalf("SetConfigOption hot switch failed: %v", err)
+	}
+	if got := findCurrentOptionValue(updatedOpts, "model"); got != "ollama::qwen2.5-coder:32b" {
+		t.Fatalf("expected model switched to ollama::qwen2.5-coder:32b, got %q", got)
+	}
+
+	runTurnAndWait("turn_2")
+	if len(seenTargets) != 2 || seenTargets[1].ProviderID != "ollama" || seenTargets[1].ModelID != "qwen2.5-coder:32b" {
+		t.Fatalf("expected second turn to use ollama/qwen2.5-coder:32b, got %+v", seenTargets)
+	}
+}
+
+func countModelChoices(opts []*corev1.SessionConfigOption) int {
+	for _, opt := range opts {
+		if opt != nil && (opt.GetCategory() == "model" || opt.GetId() == "model") {
+			return len(opt.GetChoices())
+		}
+	}
+	return 0
+}
+
+func findCurrentOptionValue(opts []*corev1.SessionConfigOption, id string) string {
+	for _, opt := range opts {
+		if opt != nil && opt.GetId() == id {
+			return opt.GetCurrentValue()
+		}
+	}
+	return ""
+}

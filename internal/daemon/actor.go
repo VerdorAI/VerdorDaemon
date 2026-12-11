@@ -151,6 +151,7 @@ type SessionActor struct {
 	hibernateCh           chan hibernateReq                // 闲置巡检与 LRU 淘汰请求在主循环内检验安全不变式并休眠的通道
 	evictActorCh          chan evictActorReq               // 冷 Actor 卸载请求在主循环内原子置位 evicting 的通道
 	sessionSnapshotCh     chan sessionSnapshotReq          // 供 EnsureHarness 无竞态拷贝最新 SessionRecord 快照的通道
+	refreshConfigCh       chan refreshConfigOptionsReq     // 配置变更后串行刷新底层动态配置项并广播的通道
 	workspaceSyncCh       chan struct{}                    // 动态挂载目录变更触发共享池会话安全边界重建的合并信号通道
 	harnessEvents         chan harnessEventEnvelope        // 桥接自 Harness 的带代次有序规范事件与 EOF 通道
 	stopCh                chan struct{}                    // 触发 Actor 主循环退出的停止信号
@@ -199,6 +200,11 @@ type forkSessionRequest struct {
 	ctx     context.Context
 	entryID string
 	respCh  chan forkSessionResult
+}
+
+type refreshConfigOptionsReq struct {
+	ctx    context.Context
+	respCh chan error
 }
 
 type externalApprovalResolvedReq struct {
@@ -300,6 +306,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		hibernateCh:                   make(chan hibernateReq, 4),
 		evictActorCh:                  make(chan evictActorReq, 2),
 		sessionSnapshotCh:             make(chan sessionSnapshotReq, 8),
+		refreshConfigCh:               make(chan refreshConfigOptionsReq, 8),
 		workspaceSyncCh:               make(chan struct{}, 1),
 		harnessEvents:                 make(chan harnessEventEnvelope, 256),
 		stopCh:                        make(chan struct{}),
@@ -997,6 +1004,8 @@ func (a *SessionActor) loop() {
 			req.respCh <- a.handleTryMarkEvicting(req)
 		case req := <-a.sessionSnapshotCh:
 			a.handleSessionSnapshot(req)
+		case req := <-a.refreshConfigCh:
+			req.respCh <- a.handleRefreshConfigOptions(req.ctx)
 		case <-a.workspaceSyncCh:
 			a.handleWorkspaceSyncSignal()
 		case req := <-a.attachCh:

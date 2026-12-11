@@ -285,10 +285,10 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	if harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO && (modelProvider == "" || modelID == "") && p.config != nil {
 		if settings, err := p.config.Settings(ctx); err == nil && settings != nil {
 			if modelProvider == "" {
-				modelProvider = settings.DefaultProvider
+				modelProvider = strings.TrimSpace(settings.DefaultProvider)
 			}
-			if modelID == "" {
-				modelID = settings.DefaultModel
+			if modelID == "" && modelProvider != "" && modelProvider == strings.TrimSpace(settings.DefaultProvider) {
+				modelID = strings.TrimSpace(settings.DefaultModel)
 			}
 		}
 		modelProvider, modelID = normalizeSessionModelPair(harnessKind, modelProvider, modelID)
@@ -486,11 +486,13 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		if cfgSess, ok := hSess.(contracts.ConfigOptionsSession); ok {
 			configOpts = cfgSess.ConfigOptions()
 		}
-		if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
+		if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI || harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
 			if modelVal := extractModelIDFromConfigOptions(configOpts); modelVal != "" {
 				if cfgProvider, cfgModelID := normalizeSessionModelPair(harnessKind, "", modelVal); cfgProvider != "" && cfgModelID != "" {
-					modelProvider = cfgProvider
-					modelID = cfgModelID
+					if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI || modelProvider == "" || modelID == "" {
+						modelProvider = cfgProvider
+						modelID = cfgModelID
+					}
 				}
 			}
 		}
@@ -785,8 +787,13 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		}
 	}
 
+	sessionSummary := p.buildSessionSummary(ctx, snap.Session, projDetails)
+	if snap.Session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+		p.refreshBambooSummaryConfigOptions(ctx, snap.Session, sessionSummary)
+	}
+
 	return &corev1.GetSessionSnapshotResponse{
-		Session:           p.buildSessionSummary(ctx, snap.Session, projDetails),
+		Session:           sessionSummary,
 		LatestSeq:         snap.LatestSeq,
 		Messages:          msgs,
 		PendingApprovals:  approvals,
@@ -2779,13 +2786,107 @@ func (p *DaemonCorePool) cancelAllSessionPendingApprovals(ctx context.Context, s
 // 私有模型标识归一化辅助
 // ==============================
 
+// RefreshBambooSessionsConfigOptions 在模型服务商、凭据或默认设置变更后，
+// 刷新所有活跃 Bamboo 会话的动态配置项并向订阅流推送最新模型目录。
+func (p *DaemonCorePool) RefreshBambooSessionsConfigOptions(ctx context.Context) {
+	if p == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	p.mu.RLock()
+	targets := make([]*SessionActor, 0, len(p.actors))
+	for _, actor := range p.actors {
+		if actor != nil && actor.ProviderID() == "bamboo" {
+			targets = append(targets, actor)
+		}
+	}
+	p.mu.RUnlock()
+
+	for _, actor := range targets {
+		_ = actor.RefreshConfigOptions(ctx)
+	}
+}
+
+func (p *DaemonCorePool) refreshBambooSummaryConfigOptions(
+	ctx context.Context,
+	rec *contracts.SessionRecord,
+	summary *corev1.SessionSummary,
+) {
+	if p == nil || rec == nil || summary == nil {
+		return
+	}
+	p.mu.RLock()
+	actor := p.actors[rec.SessionID]
+	p.mu.RUnlock()
+	if actor != nil {
+		if h := actor.currentHarness(); h != nil {
+			if cfgSess, ok := h.(contracts.ConfigOptionsSession); ok && cfgSess != nil {
+				if fresh := cfgSess.ConfigOptions(); len(fresh) > 0 {
+					summary.ConfigOptions = contracts.CloneSessionConfigOptions(fresh)
+					return
+				}
+			}
+		}
+	}
+	warmup, ok := p.harnesses.(contracts.HarnessWarmupProvider)
+	if !ok || warmup == nil {
+		return
+	}
+	res, err := warmup.WarmupHarness(ctx, corev1.HarnessKind_HARNESS_KIND_BAMBOO, nil, true)
+	if err != nil || res == nil || len(res.ConfigOptions) == 0 {
+		return
+	}
+	fresh := contracts.CloneSessionConfigOptions(res.ConfigOptions)
+	prevByID := make(map[string]*corev1.SessionConfigOption, len(rec.ConfigOptions))
+	for _, opt := range rec.ConfigOptions {
+		if opt != nil && opt.GetId() != "" {
+			prevByID[opt.GetId()] = opt
+		}
+	}
+	boundModelVal := ""
+	if strings.TrimSpace(rec.ModelProvider) != "" && strings.TrimSpace(rec.ModelID) != "" {
+		boundModelVal = strings.TrimSpace(rec.ModelProvider) + "::" + strings.TrimSpace(rec.ModelID)
+	}
+	for _, opt := range fresh {
+		if opt == nil {
+			continue
+		}
+		if strings.EqualFold(opt.GetCategory(), "model") || strings.EqualFold(opt.GetId(), "model") {
+			if boundModelVal != "" {
+				opt.CurrentValue = boundModelVal
+			}
+			continue
+		}
+		if prev, exists := prevByID[opt.GetId()]; exists && prev != nil {
+			if opt.GetKind() == "boolean" {
+				opt.CurrentBool = prev.GetCurrentBool()
+			} else if strings.TrimSpace(prev.GetCurrentValue()) != "" {
+				opt.CurrentValue = prev.GetCurrentValue()
+			}
+		}
+	}
+	summary.ConfigOptions = fresh
+}
+
 // normalizeSessionModelPair 剥离模型 ID 中的重复 provider/ 前缀；
-// 针对 Pi 运行时，当 provider 为空且模型 ID 呈 provider/modelId 复合形态时同步拆出供应方。
+// 针对 Bamboo 支持 provider::modelId 复合值拆解，针对 Pi 支持 provider/modelId 拆解。
 func normalizeSessionModelPair(harnessKind corev1.HarnessKind, modelProvider, modelID string) (string, string) {
 	p := strings.TrimSpace(modelProvider)
 	m := strings.TrimSpace(modelID)
 	if m == "" {
 		return p, ""
+	}
+	if p == "" {
+		if left, right, ok := strings.Cut(m, "::"); ok {
+			l := strings.TrimSpace(left)
+			r := strings.TrimSpace(right)
+			if l != "" && r != "" {
+				p = l
+				m = r
+			}
+		}
 	}
 	if p == "" && harnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
 		if left, right, ok := strings.Cut(m, "/"); ok {
