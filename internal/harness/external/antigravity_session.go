@@ -51,6 +51,7 @@ type antigravityStreamSession struct {
 	stdinMu           sync.Mutex                       // 串行化写入 stdinW 的互斥锁
 	activeTurn        *activeTurnState                 // 当前活跃交互回合；空闲时为 nil
 	lastContextWindow *contracts.ContextWindowSnapshot // 最近单步真实上下文窗口占用快照
+	metaSubagents     map[string]struct{}              // 已宣告过的 stream-json L2 虚拟子代理 ID（"meta:<parentToolUseId>"）集合
 	closing           bool                             // 标记会话正在执行 Close
 	closed     bool             // 标记会话已停止并关闭事件发送
 	exited     bool             // 标记底层子进程已结束运行

@@ -25,9 +25,10 @@ type streamJSONEnvelope struct {
 	Content        json.RawMessage `json:"content,omitempty"`         // 工具输出或消息内容原始 JSON
 	Event          json.RawMessage `json:"event,omitempty"`           // 嵌套的流式事件原始 JSON
 	Message        json.RawMessage `json:"message,omitempty"`         // 完整助手消息负载 JSON
-	ToolCallID     string          `json:"tool_call_id,omitempty"`    // 工具调用唯一 ID（snake_case 字段）
-	ToolUseID      string          `json:"tool_use_id,omitempty"`     // Claude 风格工具调用 ID 兼容字段
-	ID             string          `json:"id,omitempty"`              // 通用回退标识符
+	ToolCallID      string          `json:"tool_call_id,omitempty"`      // 工具调用唯一 ID（snake_case 字段）
+	ToolUseID       string          `json:"tool_use_id,omitempty"`       // Claude 风格工具调用 ID 兼容字段
+	ParentToolUseID string          `json:"parent_tool_use_id,omitempty"` // 嵌套子代理事件关联的父级工具调用 ID
+	ID              string          `json:"id,omitempty"`                // 通用回退标识符
 	ToolName       string          `json:"tool_name,omitempty"`       // 工具名称（tool_name 字段）
 	Name           string          `json:"name,omitempty"`            // 工具名称备用字段（name 字段）
 	Input          json.RawMessage `json:"input,omitempty"`           // 工具输入参数 JSON
@@ -111,6 +112,12 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		s.updateExternalSessionID(id)
 	}
 	nowMs := time.Now().UnixMilli()
+	parentTCID := strings.TrimSpace(env.ParentToolUseID)
+	subID := ""
+	if parentTCID != "" {
+		subID = "meta:" + parentTCID
+		s.ensureMetaSubagentAnnounced(subID, parentTCID, nowMs)
+	}
 
 	switch strings.ToLower(strings.TrimSpace(env.Type)) {
 	case "system", "init":
@@ -146,18 +153,20 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		})
 
 	case "stream_event":
-		s.handleStreamEventPayload(env.Event, nowMs)
+		s.handleStreamEventPayload(env.Event, subID, parentTCID, nowMs)
 
 	case "content_block_delta":
-		s.handleDeltaPayload(env.Delta, nowMs)
+		s.handleDeltaPayload(env.Delta, subID, parentTCID, nowMs)
 
 	case "text", "text_delta":
 		text := firstNonEmpty(env.Text, extractStringFromRaw(env.Delta))
 		if text != "" {
 			s.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventTextDelta,
-				TextDelta:       text,
-				TimestampUnixMs: nowMs,
+				Kind:             contracts.CanonicalEventTextDelta,
+				TextDelta:        text,
+				SubagentID:       subID,
+				ParentToolCallID: parentTCID,
+				TimestampUnixMs:  nowMs,
 			})
 		}
 
@@ -165,22 +174,34 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		thinking := firstNonEmpty(env.Text, extractStringFromRaw(env.Delta))
 		if thinking != "" {
 			s.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventThinkingDelta,
-				ThinkingDelta:   thinking,
-				TimestampUnixMs: nowMs,
+				Kind:             contracts.CanonicalEventThinkingDelta,
+				ThinkingDelta:    thinking,
+				SubagentID:       subID,
+				ParentToolCallID: parentTCID,
+				TimestampUnixMs:  nowMs,
 			})
 		}
 
 	case "assistant", "message":
-		s.handleAssistantMessage(env, nowMs)
+		s.handleAssistantMessage(env, subID, parentTCID, nowMs)
 
 	case "tool_use", "tool_call":
+		toolName := firstNonEmpty(env.ToolName, env.Name)
+		recTier := ""
+		if subID != "" {
+			recTier = "meta_transcript"
+		} else if isHeuristicSubagentTool(toolName, "", env.Input) {
+			recTier = "heuristic"
+		}
 		s.emit(contracts.CanonicalEvent{
-			Kind:            contracts.CanonicalEventToolCallStarted,
-			ToolCallID:      firstNonEmpty(env.ToolCallID, env.ToolUseID, env.ID),
-			ToolName:        firstNonEmpty(env.ToolName, env.Name),
-			InputJSON:       rawJSONToString(env.Input),
-			TimestampUnixMs: nowMs,
+			Kind:             contracts.CanonicalEventToolCallStarted,
+			ToolCallID:       firstNonEmpty(env.ToolCallID, env.ToolUseID, env.ID),
+			ToolName:         toolName,
+			InputJSON:        rawJSONToString(env.Input),
+			SubagentID:       subID,
+			ParentToolCallID: parentTCID,
+			RecognitionTier:  recTier,
+			TimestampUnixMs:  nowMs,
 		})
 
 	case "tool_result":
@@ -191,6 +212,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 			ToolName:        firstNonEmpty(env.ToolName, env.Name),
 			Output:          output,
 			IsError:         env.IsError,
+			SubagentID:      subID,
 			TimestampUnixMs: nowMs,
 		})
 
@@ -256,7 +278,33 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 	}
 }
 
-func (s *antigravityStreamSession) handleStreamEventPayload(raw json.RawMessage, nowMs int64) {
+func (s *antigravityStreamSession) ensureMetaSubagentAnnounced(virtualID, parentTCID string, nowMs int64) {
+	if virtualID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.metaSubagents == nil {
+		s.metaSubagents = make(map[string]struct{})
+	}
+	if _, exists := s.metaSubagents[virtualID]; exists {
+		s.mu.Unlock()
+		return
+	}
+	s.metaSubagents[virtualID] = struct{}{}
+	s.mu.Unlock()
+
+	s.emit(contracts.CanonicalEvent{
+		Kind:              contracts.CanonicalEventSubagentUpdated,
+		SubagentID:        virtualID,
+		ParentToolCallID:  parentTCID,
+		RecognitionTier:   "meta_transcript",
+		SubagentState:     "running",
+		SubagentCanCancel: false,
+		TimestampUnixMs:   nowMs,
+	})
+}
+
+func (s *antigravityStreamSession) handleStreamEventPayload(raw json.RawMessage, subID, parentTCID string, nowMs int64) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return
 	}
@@ -268,11 +316,11 @@ func (s *antigravityStreamSession) handleStreamEventPayload(raw json.RawMessage,
 		return
 	}
 	if inner.Type == "content_block_delta" {
-		s.handleDeltaPayload(inner.Delta, nowMs)
+		s.handleDeltaPayload(inner.Delta, subID, parentTCID, nowMs)
 	}
 }
 
-func (s *antigravityStreamSession) handleDeltaPayload(raw json.RawMessage, nowMs int64) {
+func (s *antigravityStreamSession) handleDeltaPayload(raw json.RawMessage, subID, parentTCID string, nowMs int64) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return
 	}
@@ -288,28 +336,34 @@ func (s *antigravityStreamSession) handleDeltaPayload(raw json.RawMessage, nowMs
 	case "text_delta":
 		if d.Text != "" {
 			s.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventTextDelta,
-				TextDelta:       d.Text,
-				TimestampUnixMs: nowMs,
+				Kind:             contracts.CanonicalEventTextDelta,
+				TextDelta:        d.Text,
+				SubagentID:       subID,
+				ParentToolCallID: parentTCID,
+				TimestampUnixMs:  nowMs,
 			})
 		}
 	case "thinking_delta":
 		if d.Thinking != "" {
 			s.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventThinkingDelta,
-				ThinkingDelta:   d.Thinking,
-				TimestampUnixMs: nowMs,
+				Kind:             contracts.CanonicalEventThinkingDelta,
+				ThinkingDelta:    d.Thinking,
+				SubagentID:       subID,
+				ParentToolCallID: parentTCID,
+				TimestampUnixMs:  nowMs,
 			})
 		}
 	}
 }
 
-func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope, nowMs int64) {
+func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope, subID, parentTCID string, nowMs int64) {
 	if env.Text != "" {
 		s.emit(contracts.CanonicalEvent{
-			Kind:            contracts.CanonicalEventTextDelta,
-			TextDelta:       env.Text,
-			TimestampUnixMs: nowMs,
+			Kind:             contracts.CanonicalEventTextDelta,
+			TextDelta:        env.Text,
+			SubagentID:       subID,
+			ParentToolCallID: parentTCID,
+			TimestampUnixMs:  nowMs,
 		})
 	}
 	if len(bytes.TrimSpace(env.Message)) == 0 {
@@ -334,26 +388,39 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 		case "text":
 			if blk.Text != "" {
 				s.emit(contracts.CanonicalEvent{
-					Kind:            contracts.CanonicalEventTextDelta,
-					TextDelta:       blk.Text,
-					TimestampUnixMs: nowMs,
+					Kind:             contracts.CanonicalEventTextDelta,
+					TextDelta:        blk.Text,
+					SubagentID:       subID,
+					ParentToolCallID: parentTCID,
+					TimestampUnixMs:  nowMs,
 				})
 			}
 		case "thinking":
 			if blk.Thinking != "" {
 				s.emit(contracts.CanonicalEvent{
-					Kind:            contracts.CanonicalEventThinkingDelta,
-					ThinkingDelta:   blk.Thinking,
-					TimestampUnixMs: nowMs,
+					Kind:             contracts.CanonicalEventThinkingDelta,
+					ThinkingDelta:    blk.Thinking,
+					SubagentID:       subID,
+					ParentToolCallID: parentTCID,
+					TimestampUnixMs:  nowMs,
 				})
 			}
 		case "tool_use":
+			recTier := ""
+			if subID != "" {
+				recTier = "meta_transcript"
+			} else if isHeuristicSubagentTool(blk.Name, "", blk.Input) {
+				recTier = "heuristic"
+			}
 			s.emit(contracts.CanonicalEvent{
-				Kind:            contracts.CanonicalEventToolCallStarted,
-				ToolCallID:      blk.ID,
-				ToolName:        blk.Name,
-				InputJSON:       rawJSONToString(blk.Input),
-				TimestampUnixMs: nowMs,
+				Kind:             contracts.CanonicalEventToolCallStarted,
+				ToolCallID:       blk.ID,
+				ToolName:         blk.Name,
+				InputJSON:        rawJSONToString(blk.Input),
+				SubagentID:       subID,
+				ParentToolCallID: parentTCID,
+				RecognitionTier:  recTier,
+				TimestampUnixMs:  nowMs,
 			})
 		}
 	}

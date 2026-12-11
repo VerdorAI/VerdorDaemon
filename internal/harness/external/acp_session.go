@@ -35,10 +35,22 @@ var (
 type trackedToolCall struct {
 	Name             string    // 工具显示名或内部工具标识
 	InputJSON        string    // 已上报的工具入参 JSON（含由 Locations 补齐的路径信息）
+	LastOutput       string    // 最近一次上报的工具输出文本，用于累计型 ToolCallUpdate 计算增量
 	StartedAt        time.Time // 工具调用开始时间，用于补齐完成耗时
 	LinkedSubagentID string    // L1 SessionReference 指向的子代理会话 ID
 	IsMetaSubagent   bool      // 是否为 L2 _meta.claudeCode.subagent 发起的虚拟子代理父工具
 }
+
+type subagentMessageRoute struct {
+	SenderSubagentID    string // 跨会话消息发送方子代理 ID（空表示顶层父会话）
+	RecipientSubagentID string // 跨会话消息接收方子代理 ID（空表示顶层父会话）
+}
+
+const (
+	maxEarlySubagentSessions       = 32  // 单会话最多暂存未宣告子代理会话数，防止恶意或僵尸 ID 泄漏内存
+	maxEarlyUpdatesPerSubagent     = 256 // 单未宣告子代理最多前置缓冲的事件数
+	maxTrackedSubagentMessageRoute = 256 // 跨会话消息路由缓存上限
+)
 
 type pendingApproval struct {
 	approvalID    string                          // 关联的审批记录唯一标识
@@ -123,6 +135,9 @@ type acpSession struct {
 	pendingApprovals      map[string]*pendingApproval             // 等待用户裁决的阻塞权限/征询请求映射表
 	pendingElicitations   map[acp.ElicitationId]*pendingApproval  // 按 ElicitationId 索引的挂起 URL Mode 征询表
 	subagents             map[acp.SessionId]*acpSubagentBinding   // 按子会话 ID 索引的已宣告 L1 外部子代理绑定表
+	earlySubagentUpdates  map[acp.SessionId][]acp.SessionNotification // 1:1 模式下早于 subagent_update/SessionReference 到达的子会话事件前置缓冲
+	earlySubagentOrder    []acp.SessionId                         // 前置缓冲子会话插入顺序，用于超限 FIFO 淘汰
+	subagentMessageRoutes map[string]subagentMessageRoute         // 跨会话消息 messageId -> (sender, recipient) 路由表，供 SessionMessageChunk 补齐归属
 	nativeSubagentsActive bool                                    // 一旦收到真实 L1 subagent_update 即置 true，用于压制同会话 L2 虚拟条目防双卡片
 	toolCallToL1Child     map[string]string                       // 父 toolCallId 到已关联 L1 子会话 ID 的映射表（用于 L1/L2 去重）
 	metaSubagents         map[string]struct{}                     // 已宣告过的 L2 虚拟子代理 ID（"meta:<tcID>"）集合
@@ -735,11 +750,163 @@ func (s *acpSession) lookupLocalSubagent(sid acp.SessionId) *acpSubagentBinding 
 	return b
 }
 
-// registerOrUpdateSubagent 在本地与共享连接池路由表中登记或 Patch 外部子代理绑定，
-// 严格遵循 acpMuxConnection.mu → acpSession.mu 锁序（先释放 s.mu 再更新 sharedConn）。
-func (s *acpSession) registerOrUpdateSubagent(parentSubID string, upd *acp.SessionSubagentUpdate) *acpSubagentBinding {
-	if s == nil || upd == nil || upd.SessionId == "" {
+// lookupSubagentOrBufferEarlyUpdate 在 1:1 独占模式下原子查找子代理路由；
+// 若目标子会话尚未宣告，在同一互斥锁内暂存进有界前置缓冲，杜绝 TOCTOU 丢帧，且绝不污染父正文。
+func (s *acpSession) lookupSubagentOrBufferEarlyUpdate(params acp.SessionNotification) *acpSubagentBinding {
+	if s == nil || strings.TrimSpace(string(params.SessionId)) == "" {
 		return nil
+	}
+	sid := params.SessionId
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing := s.subagents[sid]; existing != nil {
+		return cloneSubagentBinding(existing)
+	}
+	if s.closing || s.closed {
+		return nil
+	}
+	if s.earlySubagentUpdates == nil {
+		s.earlySubagentUpdates = make(map[acp.SessionId][]acp.SessionNotification)
+	}
+	if _, exists := s.earlySubagentUpdates[sid]; !exists {
+		if len(s.earlySubagentOrder) >= maxEarlySubagentSessions {
+			evict := s.earlySubagentOrder[0]
+			s.earlySubagentOrder = s.earlySubagentOrder[1:]
+			delete(s.earlySubagentUpdates, evict)
+		}
+		s.earlySubagentOrder = append(s.earlySubagentOrder, sid)
+	}
+	buf := s.earlySubagentUpdates[sid]
+	if len(buf) < maxEarlyUpdatesPerSubagent {
+		s.earlySubagentUpdates[sid] = append(buf, params)
+	}
+	return nil
+}
+
+func (s *acpSession) takeLocalEarlySubagentUpdatesLocked(sid acp.SessionId) []acp.SessionNotification {
+	if len(s.earlySubagentUpdates) == 0 {
+		return nil
+	}
+	queued := s.earlySubagentUpdates[sid]
+	if len(queued) == 0 {
+		return nil
+	}
+	delete(s.earlySubagentUpdates, sid)
+	for i, id := range s.earlySubagentOrder {
+		if id == sid {
+			s.earlySubagentOrder = append(s.earlySubagentOrder[:i], s.earlySubagentOrder[i+1:]...)
+			break
+		}
+	}
+	return queued
+}
+
+// recordSubagentMessageRoute 记录 SessionMessage 的发送/接收方子代理标识，供后续 SessionMessageChunk 补齐归属。
+func (s *acpSession) recordSubagentMessageRoute(messageID, sender, recipient string) {
+	msgID := strings.TrimSpace(messageID)
+	if s == nil || msgID == "" || (sender == "" && recipient == "") {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.subagentMessageRoutes == nil {
+		s.subagentMessageRoutes = make(map[string]subagentMessageRoute)
+	}
+	if len(s.subagentMessageRoutes) >= maxTrackedSubagentMessageRoute {
+		clear(s.subagentMessageRoutes)
+	}
+	s.subagentMessageRoutes[msgID] = subagentMessageRoute{
+		SenderSubagentID:    sender,
+		RecipientSubagentID: recipient,
+	}
+}
+
+func (s *acpSession) lookupSubagentMessageRoute(messageID string) (subagentMessageRoute, bool) {
+	msgID := strings.TrimSpace(messageID)
+	if s == nil || msgID == "" {
+		return subagentMessageRoute{}, false
+	}
+	s.mu.Lock()
+	r, ok := s.subagentMessageRoutes[msgID]
+	s.mu.Unlock()
+	return r, ok
+}
+
+// ensureLinkedSubagentRegistered 当父工具调用携带 L1 SessionReference（linkedSubID）时，
+// 立刻预注册或补齐该子代理的 ParentToolCallID 并取出全部前置缓冲帧，防止 subagent_update 晚到导致丢帧。
+func (s *acpSession) ensureLinkedSubagentRegistered(
+	parentSubID string,
+	childID acp.SessionId,
+	parentTCID string,
+	title string,
+) (snapshot *acpSubagentBinding, shouldAnnounce bool, earlyUpdates []acp.SessionNotification) {
+	if s == nil || strings.TrimSpace(string(childID)) == "" {
+		return nil, false, nil
+	}
+	cleanTitle := strings.TrimSpace(title)
+	s.mu.Lock()
+	if s.subagents == nil {
+		s.subagents = make(map[acp.SessionId]*acpSubagentBinding)
+	}
+	s.nativeSubagentsActive = true
+	existing := s.subagents[childID]
+	if existing == nil {
+		next := &acpSubagentBinding{
+			ChildSessionID:   childID,
+			Parent:           s,
+			ParentSubagentID: parentSubID,
+			ParentToolCallID: parentTCID,
+			Title:            cleanTitle,
+			State:            "running",
+			UpdatedAt:        time.Now(),
+		}
+		s.subagents[childID] = next
+		snapshot = cloneSubagentBinding(next)
+		shouldAnnounce = true
+	} else {
+		updated := cloneSubagentBinding(existing)
+		changed := false
+		if parentTCID != "" && updated.ParentToolCallID == "" {
+			updated.ParentToolCallID = parentTCID
+			changed = true
+		}
+		if cleanTitle != "" && updated.Title == "" {
+			updated.Title = cleanTitle
+			changed = true
+		}
+		if parentSubID != "" && updated.ParentSubagentID == "" {
+			updated.ParentSubagentID = parentSubID
+			changed = true
+		}
+		if changed {
+			updated.UpdatedAt = time.Now()
+			s.subagents[childID] = updated
+			shouldAnnounce = true
+		}
+		snapshot = cloneSubagentBinding(updated)
+	}
+	localEarly := s.takeLocalEarlySubagentUpdatesLocked(childID)
+	shared := s.sharedConn
+	parentExtID := acp.SessionId(s.externalSessionID)
+	s.mu.Unlock()
+
+	var muxEarly []acp.SessionNotification
+	if shared != nil {
+		muxEarly = shared.registerChildSession(parentExtID, childID, snapshot)
+	}
+	if len(localEarly) > 0 || len(muxEarly) > 0 {
+		earlyUpdates = make([]acp.SessionNotification, 0, len(localEarly)+len(muxEarly))
+		earlyUpdates = append(earlyUpdates, localEarly...)
+		earlyUpdates = append(earlyUpdates, muxEarly...)
+	}
+	return snapshot, shouldAnnounce, earlyUpdates
+}
+
+// registerOrUpdateSubagent 在本地与共享连接池路由表中登记或 Patch 外部子代理绑定，
+// 同时原子取出该子代理在宣告前缓存的全部前置事件帧，严格遵循 acpMuxConnection.mu → acpSession.mu 锁序。
+func (s *acpSession) registerOrUpdateSubagent(parentSubID string, upd *acp.SessionSubagentUpdate) (*acpSubagentBinding, []acp.SessionNotification) {
+	if s == nil || upd == nil || upd.SessionId == "" {
+		return nil, nil
 	}
 	s.mu.Lock()
 	if s.subagents == nil {
@@ -749,14 +916,22 @@ func (s *acpSession) registerOrUpdateSubagent(parentSubID string, upd *acp.Sessi
 	next := applySubagentUpdatePatch(s.subagents[upd.SessionId], s, parentSubID, upd)
 	s.subagents[upd.SessionId] = next
 	snapshot := cloneSubagentBinding(next)
+	localEarly := s.takeLocalEarlySubagentUpdatesLocked(upd.SessionId)
 	shared := s.sharedConn
 	parentExtID := acp.SessionId(s.externalSessionID)
 	s.mu.Unlock()
 
+	var muxEarly []acp.SessionNotification
 	if shared != nil {
-		shared.registerChildSession(parentExtID, upd.SessionId, snapshot)
+		muxEarly = shared.registerChildSession(parentExtID, upd.SessionId, snapshot)
 	}
-	return snapshot
+	var earlyUpdates []acp.SessionNotification
+	if len(localEarly) > 0 || len(muxEarly) > 0 {
+		earlyUpdates = make([]acp.SessionNotification, 0, len(localEarly)+len(muxEarly))
+		earlyUpdates = append(earlyUpdates, localEarly...)
+		earlyUpdates = append(earlyUpdates, muxEarly...)
+	}
+	return snapshot, earlyUpdates
 }
 
 func (s *acpSession) hasPendingElicitation(id acp.ElicitationId) bool {
@@ -809,6 +984,9 @@ func (s *acpSession) Close(ctx context.Context) error {
 
 		s.mu.Lock()
 		s.closing = true
+		s.earlySubagentUpdates = nil
+		s.earlySubagentOrder = nil
+		s.subagentMessageRoutes = nil
 		extID := s.externalSessionID
 		turn := s.activeTurn
 		if turn != nil && !turn.interrupted {

@@ -27,12 +27,17 @@ func (s *piSession) handleToolExecutionStart(env piEventEnvelope) {
 	turnID := s.activeTurnID
 	s.stateMu.Unlock()
 
+	recTier := ""
+	if isHeuristicSubagentTool(env.ToolName, "", env.Args) {
+		recTier = "heuristic"
+	}
 	s.emit(contracts.CanonicalEvent{
-		Kind:       contracts.CanonicalEventToolCallStarted,
-		TurnID:     turnID,
-		ToolCallID: env.ToolCallID,
-		ToolName:   env.ToolName,
-		InputJSON:  inputJSON,
+		Kind:            contracts.CanonicalEventToolCallStarted,
+		TurnID:          turnID,
+		ToolCallID:      env.ToolCallID,
+		ToolName:        env.ToolName,
+		InputJSON:       inputJSON,
+		RecognitionTier: recTier,
 	})
 }
 

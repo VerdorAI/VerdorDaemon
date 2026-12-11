@@ -281,6 +281,22 @@ WHERE session_id = ? AND seq >= ?`
 		return nil, err
 	}
 
+	// 补齐落出 recentEvents 窗口之外的历史 SubAgent 时间线事件（思考/文本/工具/消息/父链接），
+	// 并对连续流式增量做保序归并，避免切出切回或刷新后子代理只剩一条初始委派 Prompt。
+	if len(recentEvents) == 0 || recentEvents[0].Seq > 1 {
+		var beforeSeq uint64
+		if len(recentEvents) > 0 {
+			beforeSeq = recentEvents[0].Seq
+		}
+		histSubEvents, histErr := loadHistoricalSubagentEventsTx(ctx, tx, sessionID, beforeSeq)
+		if histErr != nil {
+			return nil, histErr
+		}
+		if len(histSubEvents) > 0 {
+			recentEvents = append(histSubEvents, recentEvents...)
+		}
+	}
+
 	return &contracts.SessionSnapshotData{
 		Session:           session,
 		LatestSeq:         session.LatestSeq,
@@ -654,6 +670,256 @@ func scanStoredEvent(s rowScanner) (*contracts.StoredEvent, error) {
 	return &ev, nil
 }
 
+const (
+	maxHistoricalSubagentScanRows = 10000 // 单次快照最多回溯扫描的事件行数
+	maxHistoricalSubagentFrames   = 600   // 归并后最多随快照返回的历史 SubAgent 时间线帧数
+)
+
+// mergeExternalSubagentSnapshotPreserveFields 在保留既有非空元信息的前提下合并新到达的子代理快照，
+// 防止后续仅更新 state 的补丁抹空早先建立的 ParentToolCallId、Title 或 Description。
+func mergeExternalSubagentSnapshotPreserveFields(
+	prev *corev1.ExternalSubagentSnapshot,
+	incoming *corev1.ExternalSubagentSnapshot,
+) *corev1.ExternalSubagentSnapshot {
+	next := proto.Clone(incoming).(*corev1.ExternalSubagentSnapshot)
+	if prev == nil {
+		return next
+	}
+	if next.ParentSubagentId == "" {
+		next.ParentSubagentId = prev.ParentSubagentId
+	}
+	if next.ParentToolCallId == "" {
+		next.ParentToolCallId = prev.ParentToolCallId
+	}
+	if next.RecognitionTier == "" {
+		next.RecognitionTier = prev.RecognitionTier
+	}
+	if next.Title == "" {
+		next.Title = prev.Title
+	}
+	if next.Description == "" {
+		next.Description = prev.Description
+	}
+	if next.Cwd == "" {
+		next.Cwd = prev.Cwd
+	}
+	return next
+}
+
+// loadHistoricalSubagentEventsTx 回溯读取 seq < beforeSeq（beforeSeq == 0 表示不设上界）期间的
+// 外部子代理时间线帧与父级 LinkedSubagentId 工具关联帧，并对连续流式增量做保序归并。
+func loadHistoricalSubagentEventsTx(
+	ctx context.Context,
+	q queryRower,
+	sessionID string,
+	beforeSeq uint64,
+) ([]*contracts.StoredEvent, error) {
+	query := `
+SELECT session_id, seq, turn_id, event_type, timestamp_unix_ms, frame_proto
+FROM events
+WHERE session_id = ?
+  AND event_type IN (
+    'subagent_updated',
+    'subagent_message',
+    'text_delta',
+    'thinking_delta',
+    'tool_call_started',
+    'tool_call_delta',
+    'tool_call_completed'
+  )`
+	args := []any{sessionID}
+	if beforeSeq > 0 {
+		query += ` AND seq < ?`
+		args = append(args, int64(beforeSeq))
+	}
+	query += ` ORDER BY seq DESC LIMIT ?`
+	args = append(args, maxHistoricalSubagentScanRows)
+
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query historical subagent events: %w", err)
+	}
+	var raw []*contracts.StoredEvent
+	for rows.Next() {
+		ev, err := scanStoredEvent(rows)
+		if err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		raw = append(raw, ev)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	// 倒序扫描后反转为严格 seq ASC。
+	for i, j := 0, len(raw)-1; i < j; i, j = i+1, j-1 {
+		raw[i], raw[j] = raw[j], raw[i]
+	}
+
+	type streamSlot struct {
+		eventType string
+		itemID    string
+		turnID    string
+		ev        *contracts.StoredEvent
+	}
+	var (
+		out            []*contracts.StoredEvent
+		lastStream     = make(map[string]*streamSlot)
+		toolDeltaSlots = make(map[string]*contracts.StoredEvent)
+		msgSlots       = make(map[string]*contracts.StoredEvent)
+	)
+
+	cloneEventWithFrame := func(src *contracts.StoredEvent) *contracts.StoredEvent {
+		cp := *src
+		cp.PayloadBytes = nil
+		if src.Frame != nil {
+			cp.Frame = proto.Clone(src.Frame).(*corev1.SessionServerFrame)
+		}
+		return &cp
+	}
+
+	for _, ev := range raw {
+		if ev == nil || ev.Frame == nil {
+			continue
+		}
+		switch ev.EventType {
+		case string(contracts.CanonicalEventSubagentUpdated):
+			if su := ev.Frame.GetSubagentUpdated(); su != nil && su.GetSubagent() != nil {
+				out = append(out, cloneEventWithFrame(ev))
+			}
+
+		case string(contracts.CanonicalEventSubagentMessage):
+			sm := ev.Frame.GetSubagentMessage()
+			if sm == nil {
+				continue
+			}
+			msgID := strings.TrimSpace(sm.GetMessageId())
+			if sm.GetIsChunk() && msgID != "" {
+				if prev := msgSlots[msgID]; prev != nil && prev.Frame != nil {
+					if prevSM := prev.Frame.GetSubagentMessage(); prevSM != nil {
+						prevSM.Content += sm.GetContent()
+						if prevSM.SenderSubagentId == "" {
+							prevSM.SenderSubagentId = sm.GetSenderSubagentId()
+						}
+						if prevSM.RecipientSubagentId == "" {
+							prevSM.RecipientSubagentId = sm.GetRecipientSubagentId()
+						}
+						continue
+					}
+				}
+			}
+			cloned := cloneEventWithFrame(ev)
+			out = append(out, cloned)
+			if msgID != "" {
+				msgSlots[msgID] = cloned
+			}
+
+		case string(contracts.CanonicalEventTextDelta):
+			td := ev.Frame.GetTextDelta()
+			if td == nil || strings.TrimSpace(td.GetSubagentId()) == "" {
+				continue
+			}
+			sid := strings.TrimSpace(td.GetSubagentId())
+			if slot := lastStream[sid]; slot != nil &&
+				slot.eventType == ev.EventType &&
+				slot.itemID == td.GetItemId() &&
+				slot.turnID == ev.TurnID {
+				slot.ev.Frame.GetTextDelta().Delta += td.GetDelta()
+				continue
+			}
+			cloned := cloneEventWithFrame(ev)
+			out = append(out, cloned)
+			lastStream[sid] = &streamSlot{
+				eventType: ev.EventType,
+				itemID:    td.GetItemId(),
+				turnID:    ev.TurnID,
+				ev:        cloned,
+			}
+
+		case string(contracts.CanonicalEventThinkingDelta):
+			th := ev.Frame.GetThinkingDelta()
+			if th == nil || strings.TrimSpace(th.GetSubagentId()) == "" {
+				continue
+			}
+			sid := strings.TrimSpace(th.GetSubagentId())
+			if slot := lastStream[sid]; slot != nil &&
+				slot.eventType == ev.EventType &&
+				slot.itemID == th.GetItemId() &&
+				slot.turnID == ev.TurnID {
+				slot.ev.Frame.GetThinkingDelta().Delta += th.GetDelta()
+				continue
+			}
+			cloned := cloneEventWithFrame(ev)
+			out = append(out, cloned)
+			lastStream[sid] = &streamSlot{
+				eventType: ev.EventType,
+				itemID:    th.GetItemId(),
+				turnID:    ev.TurnID,
+				ev:        cloned,
+			}
+
+		case string(contracts.CanonicalEventToolCallStarted):
+			tc := ev.Frame.GetToolCallStarted()
+			if tc == nil {
+				continue
+			}
+			sid := strings.TrimSpace(tc.GetSubagentId())
+			linked := strings.TrimSpace(tc.GetLinkedSubagentId())
+			if sid == "" && linked == "" {
+				continue
+			}
+			if sid != "" {
+				delete(lastStream, sid)
+			}
+			out = append(out, cloneEventWithFrame(ev))
+
+		case string(contracts.CanonicalEventToolCallDelta):
+			td := ev.Frame.GetToolCallDelta()
+			if td == nil || strings.TrimSpace(td.GetSubagentId()) == "" {
+				continue
+			}
+			sid := strings.TrimSpace(td.GetSubagentId())
+			key := sid + "\x00" + td.GetToolCallId()
+			if prev := toolDeltaSlots[key]; prev != nil && prev.Frame != nil {
+				if prevTD := prev.Frame.GetToolCallDelta(); prevTD != nil {
+					prevTD.OutputDelta += td.GetOutputDelta()
+					continue
+				}
+			}
+			cloned := cloneEventWithFrame(ev)
+			out = append(out, cloned)
+			toolDeltaSlots[key] = cloned
+
+		case string(contracts.CanonicalEventToolCallCompleted):
+			tc := ev.Frame.GetToolCallCompleted()
+			if tc == nil {
+				continue
+			}
+			sid := strings.TrimSpace(tc.GetSubagentId())
+			linked := strings.TrimSpace(tc.GetLinkedSubagentId())
+			if sid == "" && linked == "" {
+				continue
+			}
+			if sid != "" {
+				delete(lastStream, sid)
+				delete(toolDeltaSlots, sid+"\x00"+tc.GetToolCallId())
+			}
+			out = append(out, cloneEventWithFrame(ev))
+		}
+	}
+
+	if len(out) > maxHistoricalSubagentFrames {
+		out = out[len(out)-maxHistoricalSubagentFrames:]
+	}
+	return out, nil
+}
+
 func loadRuntimeSnapshotsTx(
 	ctx context.Context,
 	q queryRower,
@@ -704,7 +970,7 @@ ORDER BY seq ASC`, sessionID)
 			if _, exists := subagentMap[sid]; !exists {
 				subagentOrder = append(subagentOrder, sid)
 			}
-			subagentMap[sid] = sub
+			subagentMap[sid] = mergeExternalSubagentSnapshotPreserveFields(subagentMap[sid], sub)
 		case string(contracts.CanonicalEventAvailableCommandsUpdated):
 			acu := frame.GetAvailableCommandsUpdated()
 			if acu == nil {

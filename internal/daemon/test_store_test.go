@@ -268,9 +268,46 @@ func (s *memStore) GetSnapshotDataWindow(_ context.Context, sessionID string, re
 	}
 	msgs, hasMore, oldestSeq := sliceMemMessagesWindow(s.messages[sessionID], 0, recentMessageLimit)
 	evs := s.events[sessionID]
+	var cutoffSeq uint64
 	if recentEventLimit > 0 && uint32(len(evs)) > recentEventLimit {
 		evs = evs[len(evs)-int(recentEventLimit):]
+		if len(evs) > 0 {
+			cutoffSeq = evs[0].Seq
+		}
 	}
+	var mergedRecent []*contracts.StoredEvent
+	if cutoffSeq > 1 {
+		for _, ev := range s.events[sessionID] {
+			if ev == nil || ev.Seq >= cutoffSeq || ev.Frame == nil {
+				continue
+			}
+			switch ev.EventType {
+			case string(contracts.CanonicalEventSubagentUpdated), string(contracts.CanonicalEventSubagentMessage):
+				mergedRecent = append(mergedRecent, ev)
+			case string(contracts.CanonicalEventTextDelta):
+				if td := ev.Frame.GetTextDelta(); td != nil && td.GetSubagentId() != "" {
+					mergedRecent = append(mergedRecent, ev)
+				}
+			case string(contracts.CanonicalEventThinkingDelta):
+				if th := ev.Frame.GetThinkingDelta(); th != nil && th.GetSubagentId() != "" {
+					mergedRecent = append(mergedRecent, ev)
+				}
+			case string(contracts.CanonicalEventToolCallStarted):
+				if tc := ev.Frame.GetToolCallStarted(); tc != nil && (tc.GetSubagentId() != "" || tc.GetLinkedSubagentId() != "") {
+					mergedRecent = append(mergedRecent, ev)
+				}
+			case string(contracts.CanonicalEventToolCallDelta):
+				if td := ev.Frame.GetToolCallDelta(); td != nil && td.GetSubagentId() != "" {
+					mergedRecent = append(mergedRecent, ev)
+				}
+			case string(contracts.CanonicalEventToolCallCompleted):
+				if tc := ev.Frame.GetToolCallCompleted(); tc != nil && (tc.GetSubagentId() != "" || tc.GetLinkedSubagentId() != "") {
+					mergedRecent = append(mergedRecent, ev)
+				}
+			}
+		}
+	}
+	mergedRecent = append(mergedRecent, evs...)
 	var pending []*contracts.ApprovalRecord
 	for _, a := range s.approvals {
 		if a.SessionID == sessionID && a.Status == "pending" {
@@ -285,7 +322,7 @@ func (s *memStore) GetSnapshotDataWindow(_ context.Context, sessionID string, re
 		LatestSeq:         rec.LatestSeq,
 		Messages:          msgs,
 		PendingApprovals:  pending,
-		RecentEvents:      append([]*contracts.StoredEvent(nil), evs...),
+		RecentEvents:      mergedRecent,
 		HasMoreMessages:   hasMore,
 		OldestMessageSeq:  oldestSeq,
 		ExternalSubagents: extSubagents,
@@ -323,6 +360,26 @@ func (s *memStore) loadRuntimeSnapshotsLocked(sessionID string, hasActiveTurn bo
 			sid := strings.TrimSpace(sub.GetSubagentId())
 			if sid == "" {
 				continue
+			}
+			if prev := subagentMap[sid]; prev != nil {
+				if sub.ParentSubagentId == "" {
+					sub.ParentSubagentId = prev.ParentSubagentId
+				}
+				if sub.ParentToolCallId == "" {
+					sub.ParentToolCallId = prev.ParentToolCallId
+				}
+				if sub.RecognitionTier == "" {
+					sub.RecognitionTier = prev.RecognitionTier
+				}
+				if sub.Title == "" {
+					sub.Title = prev.Title
+				}
+				if sub.Description == "" {
+					sub.Description = prev.Description
+				}
+				if sub.Cwd == "" {
+					sub.Cwd = prev.Cwd
+				}
 			}
 			if _, exists := subagentMap[sid]; !exists {
 				subagentOrder = append(subagentOrder, sid)

@@ -138,6 +138,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					},
 				})
 			}
+			if ev.LinkedSubagentID != "" && ev.ToolCallID != "" {
+				if existingSub := a.externalSubagents[ev.LinkedSubagentID]; existingSub != nil && existingSub.ParentToolCallId == "" {
+					existingSub.ParentToolCallId = ev.ToolCallID
+				}
+			}
 		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -473,6 +478,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				subCWD = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, projDir, subCWD, nowMs)
 			}
 		}
+		prevSnap := a.externalSubagents[subID]
 		snap := &corev1.ExternalSubagentSnapshot{
 			SubagentId:       subID,
 			ParentSubagentId: ev.ParentSubagentID,
@@ -484,6 +490,26 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			CanCancel:        ev.SubagentCanCancel,
 			Cwd:              subCWD,
 			UpdatedUnixMs:    nowMs,
+		}
+		if prevSnap != nil {
+			if snap.ParentSubagentId == "" {
+				snap.ParentSubagentId = prevSnap.ParentSubagentId
+			}
+			if snap.ParentToolCallId == "" {
+				snap.ParentToolCallId = prevSnap.ParentToolCallId
+			}
+			if snap.RecognitionTier == "" {
+				snap.RecognitionTier = prevSnap.RecognitionTier
+			}
+			if snap.Title == "" {
+				snap.Title = prevSnap.Title
+			}
+			if snap.Description == "" {
+				snap.Description = prevSnap.Description
+			}
+			if snap.Cwd == "" {
+				snap.Cwd = prevSnap.Cwd
+			}
 		}
 		a.externalSubagents[subID] = proto.Clone(snap).(*corev1.ExternalSubagentSnapshot)
 		frame := &corev1.SessionServerFrame{

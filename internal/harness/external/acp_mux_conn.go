@@ -64,10 +64,12 @@ type acpMuxConnection struct {
 	mu                sync.RWMutex                    // 保护下方连接级状态、路由表、首探单飞与槽位计数
 	httpMCPVerified   bool                            // 标记本连接是否已通过显式声明或实测回连确认支持 HTTP MCP
 	probeInFlight     chan struct{}                   // 非空时表示已有单飞协程正在锁外执行首次 HTTP MCP 回连探针
-	openedSessions    int                             // 累计在本连接上发起的新建/恢复/预热会话次数（含 Warmup）
-	sessions          map[acp.SessionId]*acpSession        // 按对端 SessionId 索引的活跃逻辑会话路由表
-	childSessions     map[acp.SessionId]*acpSubagentBinding // 按子代理 SessionId 索引的受限外部子会话路由表
-	closingSessionIDs map[acp.SessionId]chan struct{}      // 正在执行 session/close 的外部会话屏障表，防止同 ID 并发 resume/load 冲突
+	openedSessions    int                                        // 累计在本连接上发起的新建/恢复/预热会话次数（含 Warmup）
+	sessions          map[acp.SessionId]*acpSession              // 按对端 SessionId 索引的活跃逻辑会话路由表
+	childSessions     map[acp.SessionId]*acpSubagentBinding      // 按子代理 SessionId 索引的受限外部子会话路由表
+	earlyChildUpdates map[acp.SessionId][]acp.SessionNotification // 先于 subagent_update/SessionReference 到达的子代理前置事件缓冲
+	earlyChildOrder   []acp.SessionId                            // 前置事件缓冲的子会话插入顺序，用于超限 FIFO 淘汰
+	closingSessionIDs map[acp.SessionId]chan struct{}            // 正在执行 session/close 的外部会话屏障表，防止同 ID 并发 resume/load 冲突
 	reservedSlots     int                             // 已预占但尚未完成建会挂载（或正在 close/warmup）的槽位计数
 	emptySince        time.Time                       // sessions 与 reservedSlots 均归零时的空置起始时刻
 	draining          bool                            // 标记连接已失效退场，停止接纳新会话，待存量会话结束后回收
@@ -94,7 +96,7 @@ func (h *acpMuxClientHandler) SessionUpdate(_ context.Context, params acp.Sessio
 	if strings.TrimSpace(string(params.SessionId)) == "" {
 		return nil
 	}
-	sess, sub := h.conn.lookupRoute(params.SessionId)
+	sess, sub := h.conn.lookupRouteOrBufferEarlyUpdate(params)
 	if sess == nil {
 		return nil
 	}
@@ -471,18 +473,60 @@ func (c *acpMuxConnection) lookupRoute(sid acp.SessionId) (*acpSession, *acpSuba
 	return nil, nil
 }
 
-func (c *acpMuxConnection) registerChildSession(parentExtID, childID acp.SessionId, binding *acpSubagentBinding) {
+const maxMuxEarlyChildSessions = 64
+
+// lookupRouteOrBufferEarlyUpdate 在单锁原子窗口内查找路由；若目标子会话尚未注册，
+// 立刻写入有界前置缓冲，彻底消除“lookup miss → 并发注册 → buffer 丢失”的 TOCTOU 竞态。
+func (c *acpMuxConnection) lookupRouteOrBufferEarlyUpdate(params acp.SessionNotification) (*acpSession, *acpSubagentBinding) {
+	sid := params.SessionId
+	if c == nil || strings.TrimSpace(string(sid)) == "" {
+		return nil, nil
+	}
+	if sess, sub := c.lookupRoute(sid); sess != nil {
+		return sess, sub
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sess := c.sessions[sid]; sess != nil {
+		return sess, nil
+	}
+	if sub := c.childSessions[sid]; sub != nil && sub.Parent != nil {
+		cp := cloneSubagentBinding(sub)
+		return cp.Parent, cp
+	}
+	if c.exited || c.closed || c.closing {
+		return nil, nil
+	}
+	if c.earlyChildUpdates == nil {
+		c.earlyChildUpdates = make(map[acp.SessionId][]acp.SessionNotification)
+	}
+	if _, exists := c.earlyChildUpdates[sid]; !exists {
+		if len(c.earlyChildOrder) >= maxMuxEarlyChildSessions {
+			evict := c.earlyChildOrder[0]
+			c.earlyChildOrder = c.earlyChildOrder[1:]
+			delete(c.earlyChildUpdates, evict)
+		}
+		c.earlyChildOrder = append(c.earlyChildOrder, sid)
+	}
+	buf := c.earlyChildUpdates[sid]
+	if len(buf) < maxEarlyUpdatesPerSubagent {
+		c.earlyChildUpdates[sid] = append(buf, params)
+	}
+	return nil, nil
+}
+
+func (c *acpMuxConnection) registerChildSession(parentExtID, childID acp.SessionId, binding *acpSubagentBinding) []acp.SessionNotification {
 	if c == nil || parentExtID == "" || childID == "" || binding == nil || binding.Parent == nil {
-		return
+		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.exited || c.closed {
-		return
+		return nil
 	}
 	// 强校验父会话仍存活在共享路由表中，防止父关闭级联清理后被迟到的 subagent_update 重新插回僵尸子路由。
 	if c.sessions[parentExtID] != binding.Parent {
-		return
+		return nil
 	}
 	if c.childSessions == nil {
 		c.childSessions = make(map[acp.SessionId]*acpSubagentBinding)
@@ -493,9 +537,24 @@ func (c *acpMuxConnection) registerChildSession(parentExtID, childID acp.Session
 			"subagent_id", string(childID),
 			"parent_session_id", string(parentExtID),
 		)
-		return
+		return nil
 	}
 	c.childSessions[childID] = cloneSubagentBinding(binding)
+
+	var early []acp.SessionNotification
+	if len(c.earlyChildUpdates) > 0 {
+		if queued := c.earlyChildUpdates[childID]; len(queued) > 0 {
+			early = queued
+			delete(c.earlyChildUpdates, childID)
+			for i, id := range c.earlyChildOrder {
+				if id == childID {
+					c.earlyChildOrder = append(c.earlyChildOrder[:i], c.earlyChildOrder[i+1:]...)
+					break
+				}
+			}
+		}
+	}
+	return early
 }
 
 func (c *acpMuxConnection) hasPendingElicitation(id acp.ElicitationId) bool {
@@ -1089,6 +1148,8 @@ func (c *acpMuxConnection) watchProcess() {
 	}
 	c.sessions = make(map[acp.SessionId]*acpSession)
 	c.childSessions = make(map[acp.SessionId]*acpSubagentBinding)
+	c.earlyChildUpdates = nil
+	c.earlyChildOrder = nil
 	c.mu.Unlock()
 
 	// 先将退出错误同步写入各逻辑会话，再广播 procWaitDone，保证唤醒的 runTurn 读取到完整退出上下文。

@@ -973,6 +973,121 @@ func (a *mockACPAgent) handleExtendedPrompt(ctx context.Context, sid acp.Session
 		})
 		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
 
+	case promptText == "subagent_early_updates_before_announce":
+		earlyChild := acp.SessionId("sub-early-1")
+		// 先发送子代理思考、工具调用与文本增量（此时 subagent_update 尚未到达）
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: earlyChild,
+			Update:    acp.UpdateAgentThoughtText("early thinking"),
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: earlyChild,
+			Update:    acp.StartToolCall("early-tc-1", "read_file"),
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: earlyChild,
+			Update: acp.SessionUpdate{
+				ToolCallUpdate: &acp.SessionToolCallUpdate{
+					SessionUpdate: "tool_call_update",
+					ToolCallId:    "early-tc-1",
+					Status:        acp.PatchSet(acp.ToolCallStatusCompleted),
+					RawOutput:     acp.PatchSet(json.RawMessage(`"file ok"`)),
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: earlyChild,
+			Update:    acp.UpdateAgentMessageText("early text"),
+		})
+		// 随后再发送 subagent_update 正式宣告该子代理
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				SubagentUpdate: &acp.SessionSubagentUpdate{
+					SessionUpdate: "subagent_update",
+					SessionId:     earlyChild,
+					Title:         acp.PatchSet("EarlyWorker"),
+					State:         acp.PatchSet(acp.StateUpdate{Running: &acp.StateUpdateRunning{State: "running"}}),
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: earlyChild,
+			Update:    acp.UpdateAgentMessageText(" and late text"),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
+	case promptText == "subagent_meta_then_late_l1_link":
+		// 先激活 nativeSubagentsActive
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				SubagentUpdate: &acp.SessionSubagentUpdate{
+					SessionUpdate: "subagent_update",
+					SessionId:     "sub-other-1",
+					Title:         acp.PatchSet("Other"),
+					State:         acp.PatchSet(acp.StateUpdate{Running: &acp.StateUpdateRunning{State: "running"}}),
+				},
+			},
+		})
+		// 发起父工具 tc-race-1（此时尚无 SessionReference）
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Meta:      acp.Meta{"claudeCode": json.RawMessage(`{"subagent":true}`)},
+			Update:    acp.StartToolCall("tc-race-1", "Agent"),
+		})
+		// 子代理的思考/工具/文本带着 parentToolUseId 先到达（映射未就绪）
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				AgentThoughtChunk: &acp.SessionUpdateAgentThoughtChunk{
+					SessionUpdate: "agent_thought_chunk",
+					Meta:          acp.Meta{"claudeCode": json.RawMessage(`{"parentToolUseId":"tc-race-1"}`)},
+					Content:       acp.TextBlock("race thought"),
+				},
+			},
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Meta:      acp.Meta{"claudeCode": json.RawMessage(`{"parentToolUseId":"tc-race-1"}`)},
+			Update:    acp.StartToolCall("tc-race-inner", "grep"),
+		})
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+					SessionUpdate: "agent_message_chunk",
+					Meta:          acp.Meta{"claudeCode": json.RawMessage(`{"parentToolUseId":"tc-race-1"}`)},
+					Content:       acp.TextBlock("race text before link"),
+				},
+			},
+		})
+		// 随后 ToolCallUpdate 携带 SessionReference 建立真实 L1 关联
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				ToolCallUpdate: &acp.SessionToolCallUpdate{
+					SessionUpdate: "tool_call_update",
+					ToolCallId:    "tc-race-1",
+					Content: acp.PatchSet([]acp.ToolCallContent{
+						{Session: &acp.ToolCallContentSession{Type: "session", SessionId: "sub-race-l1"}},
+					}),
+				},
+			},
+		})
+		// 建立映射后的后续事件自动归入 sub-race-l1
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+					SessionUpdate: "agent_message_chunk",
+					Meta:          acp.Meta{"claudeCode": json.RawMessage(`{"parentToolUseId":"tc-race-1"}`)},
+					Content:       acp.TextBlock("race text after link"),
+				},
+			},
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil
+
 	case strings.HasPrefix(promptText, "elicitation_url_wait_complete:"):
 		parts := strings.Split(strings.TrimPrefix(promptText, "elicitation_url_wait_complete:"), "|")
 		subID, elID, targetURL := acp.SessionId(parts[0]), acp.ElicitationId(parts[1]), parts[2]

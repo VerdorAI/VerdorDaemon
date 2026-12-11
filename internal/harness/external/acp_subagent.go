@@ -29,6 +29,7 @@ type acpSubagentBinding struct {
 	ChildSessionID   acp.SessionId // 子代理在所有 ACP 报文中的不透明会话 ID
 	Parent           *acpSession   // 最终归属的顶层父 ACP 会话实例
 	ParentSubagentID string        // 多级嵌套子代理时的直接父子代理 ID；由顶层父会话直接派生时为空
+	ParentToolCallID string        // 顶层或上级会话中通过 SessionReference 关联该子代理的工具调用 ID
 	Title            string        // 父会话视角赋予子代理的展示标题
 	Description      string        // 子代理职责或当前任务说明
 	State            string        // 归一化前台状态（"running" | "idle" | "requires_action" | "unknown" | "" | "_*"）

@@ -353,11 +353,27 @@ func TestACP_SubagentL2MetaCompatAndL1SuppressionDedup(t *testing.T) {
 		t.Fatalf("Open(L1 suppress) failed: %v", err)
 	}
 	defer func() { _ = sSup.Close(ctx) }()
-	_, supEvents := runSubagentTurnText(t, sSup, "turn-sup", "subagent_l1_suppresses_l2")
+	supParentOut, supEvents := runSubagentTurnText(t, sSup, "turn-sup", "subagent_l1_suppresses_l2")
+	if supParentOut != "" {
+		t.Fatalf("L1 active session must not leak parentToolUseId text into parent output, got %q", supParentOut)
+	}
+	sawFallbackMetaText := false
 	for _, ev := range supEvents {
-		if strings.HasPrefix(ev.SubagentID, "meta:") || strings.HasPrefix(ev.LinkedSubagentID, "meta:") {
-			t.Fatalf("L1 active session must suppress meta:* subagent entries, got %+v", ev)
+		if ev.Kind == contracts.CanonicalEventSubagentUpdated && strings.HasPrefix(ev.SubagentID, "meta:") {
+			t.Fatalf("L1 active session must suppress meta:* SubagentUpdated cards, got %+v", ev)
 		}
+		if strings.HasPrefix(ev.LinkedSubagentID, "meta:") {
+			t.Fatalf("L1 active session must suppress meta:* LinkedSubagentID, got %+v", ev)
+		}
+		if ev.Kind == contracts.CanonicalEventTextDelta &&
+			ev.SubagentID == "meta:tc-suppressed" &&
+			ev.ParentToolCallID == "tc-suppressed" &&
+			ev.TextDelta == "plain text after l1" {
+			sawFallbackMetaText = true
+		}
+	}
+	if !sawFallbackMetaText {
+		t.Fatalf("L1 active session must not silently drop unmapped parentToolUseId text; expected meta:tc-suppressed fallback, events=%+v", supEvents)
 	}
 
 	ws3 := t.TempDir()
@@ -371,5 +387,219 @@ func TestACP_SubagentL2MetaCompatAndL1SuppressionDedup(t *testing.T) {
 	defer func() { _ = sDed.Close(ctx) }()
 	if out, unkEvents := runSubagentTurnText(t, sDed, "turn-unk", "unknown_session_update"); out != "PARENT_CLEAN" {
 		t.Fatalf("expected only PARENT_CLEAN without ghost leak, got %q (events=%+v)", out, unkEvents)
+	}
+}
+
+// 4. BUG 0040 回归：子代理流式事件先于 subagent_update 到达时必须前置缓冲并保序回放（1:1 与共享连接池双模式）。
+func TestACP_SubagentEarlyUpdatesBufferedBeforeAnnounce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		dedicated bool
+	}{
+		{name: "pooled", dedicated: false},
+		{name: "dedicated_1_to_1", dedicated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			mockBin := newSubagentMockWrapper(t)
+			ws := t.TempDir()
+			drv := NewACPDriver()
+			t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
+
+			multiplex := !tc.dedicated
+			sess, err := drv.Open(ctx, contracts.OpenSessionOptions{
+				SessionID: "sess-early-" + tc.name, WorkspaceRoot: ws, EffectiveCWD: ws, HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP,
+			}, &contracts.HarnessConfigEntry{
+				Enabled: true, BinaryPath: mockBin,
+				Options: map[string]string{"env.VERDOR_MOCK_ACP_MCP_HTTP": "1"},
+			}, harness.DriverDeps{
+				Supervisor: newSubagentTestSupervisor(t),
+				Config:     &subagentPoolConfigMgr{pool: &contracts.HarnessPoolConfig{ACPMultiplexingEnabled: &multiplex}},
+			})
+			if err != nil {
+				t.Fatalf("Open failed: %v", err)
+			}
+			defer func() { _ = sess.Close(ctx) }()
+
+			parentOut, events := runSubagentTurnText(t, sess, "turn-early", "subagent_early_updates_before_announce")
+			if parentOut != "" {
+				t.Fatalf("early subagent updates must not leak into parent text, got %q", parentOut)
+			}
+
+			var sawAnnounce, sawThought, sawToolStart, sawToolDone bool
+			var childText strings.Builder
+			for _, ev := range events {
+				switch ev.Kind {
+				case contracts.CanonicalEventSubagentUpdated:
+					if ev.SubagentID == "sub-early-1" && ev.SubagentTitle == "EarlyWorker" {
+						sawAnnounce = true
+					}
+				case contracts.CanonicalEventThinkingDelta:
+					if ev.SubagentID == "sub-early-1" && ev.ThinkingDelta == "early thinking" {
+						sawThought = true
+					}
+				case contracts.CanonicalEventToolCallStarted:
+					if ev.SubagentID == "sub-early-1" && ev.ToolCallID == "early-tc-1" {
+						sawToolStart = true
+					}
+				case contracts.CanonicalEventToolCallCompleted:
+					if ev.SubagentID == "sub-early-1" && ev.ToolCallID == "early-tc-1" {
+						sawToolDone = true
+					}
+				case contracts.CanonicalEventTextDelta:
+					if ev.SubagentID == "sub-early-1" {
+						childText.WriteString(ev.TextDelta)
+					}
+				}
+			}
+			if !sawAnnounce || !sawThought || !sawToolStart || !sawToolDone || childText.String() != "early text and late text" {
+				t.Fatalf("early buffered replay mismatch: announce=%v thought=%v toolStart=%v toolDone=%v text=%q",
+					sawAnnounce, sawThought, sawToolStart, sawToolDone, childText.String())
+			}
+		})
+	}
+}
+
+// 5. BUG 0040 回归：nativeSubagentsActive 状态下 _meta.parentToolUseId 未映射时不丢帧，后续 SessionReference 建立关联后自动切换至 L1 ID。
+func TestACP_SubagentMetaFallbackAndLateSessionReferenceLink(t *testing.T) {
+	ctx := context.Background()
+	mockBin := newSubagentMockWrapper(t)
+	ws := t.TempDir()
+	drv := NewACPDriver()
+	t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
+
+	sess, err := drv.Open(ctx, contracts.OpenSessionOptions{
+		SessionID: "sess-meta-late-link", WorkspaceRoot: ws, EffectiveCWD: ws, HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP,
+	}, &contracts.HarnessConfigEntry{
+		Enabled: true, BinaryPath: mockBin,
+	}, harness.DriverDeps{Supervisor: newSubagentTestSupervisor(t)})
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	parentOut, events := runSubagentTurnText(t, sess, "turn-race", "subagent_meta_then_late_l1_link")
+	if parentOut != "" {
+		t.Fatalf("subagent text must not leak into parent text, got %q", parentOut)
+	}
+
+	var sawThought, sawInnerTool, sawBeforeText, sawL1AnnounceWithParentTC, sawAfterText bool
+	for _, ev := range events {
+		switch ev.Kind {
+		case contracts.CanonicalEventThinkingDelta:
+			if ev.SubagentID == "meta:tc-race-1" && ev.ParentToolCallID == "tc-race-1" && ev.ThinkingDelta == "race thought" {
+				sawThought = true
+			}
+		case contracts.CanonicalEventToolCallStarted:
+			if ev.SubagentID == "meta:tc-race-1" && ev.ParentToolCallID == "tc-race-1" && ev.ToolCallID == "tc-race-inner" {
+				sawInnerTool = true
+			}
+		case contracts.CanonicalEventSubagentUpdated:
+			if ev.SubagentID == "sub-race-l1" && ev.ParentToolCallID == "tc-race-1" {
+				sawL1AnnounceWithParentTC = true
+			}
+		case contracts.CanonicalEventTextDelta:
+			if ev.SubagentID == "meta:tc-race-1" && ev.TextDelta == "race text before link" {
+				sawBeforeText = true
+			}
+			if ev.SubagentID == "sub-race-l1" && ev.TextDelta == "race text after link" {
+				sawAfterText = true
+			}
+		}
+	}
+	if !sawThought || !sawInnerTool || !sawBeforeText || !sawL1AnnounceWithParentTC || !sawAfterText {
+		t.Fatalf("late SessionReference link assertions failed: thought=%v innerTool=%v before=%v announce=%v after=%v",
+			sawThought, sawInnerTool, sawBeforeText, sawL1AnnounceWithParentTC, sawAfterText)
+	}
+}
+
+// 6. BUG 0040 回归：SessionMessageChunk 继承先前 SessionMessage 的发送/接收方子代理路由。
+func TestACP_SessionMessageChunkPreservesSubagentRoute(t *testing.T) {
+	ctx := context.Background()
+	mockBin := newSubagentMockWrapper(t)
+	ws := t.TempDir()
+	drv := NewACPDriver()
+	t.Cleanup(func() { _ = drv.ClosePool(context.Background()) })
+
+	sess, err := drv.Open(ctx, contracts.OpenSessionOptions{
+		SessionID: "sess-msg-chunk-route", WorkspaceRoot: ws, EffectiveCWD: ws, HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP,
+	}, &contracts.HarnessConfigEntry{
+		Enabled: true, BinaryPath: mockBin,
+	}, harness.DriverDeps{Supervisor: newSubagentTestSupervisor(t)})
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if _, err := sess.StartTurn(ctx, contracts.TurnInput{TurnID: "turn-msg-chunk", Prompt: "subagent_l1_lifecycle"}); err != nil {
+		t.Fatalf("StartTurn failed: %v", err)
+	}
+	_, preEvents := waitCanonicalEvent(t, sess.Events(), 5*time.Second, func(ev contracts.CanonicalEvent) bool {
+		return ev.Kind == contracts.CanonicalEventApprovalRequested && ev.SubagentID == "sub-l1-1"
+	})
+	_ = sess.(contracts.SubagentControllableSession).CancelSubagent(ctx, "sub-l1-1")
+	_, _ = waitCanonicalEvent(t, sess.Events(), 5*time.Second, func(ev contracts.CanonicalEvent) bool {
+		return ev.Kind == contracts.CanonicalEventTurnSettled
+	})
+
+	foundRoutedChunk := false
+	for _, ev := range preEvents {
+		if ev.Kind == contracts.CanonicalEventSubagentMessage && ev.IsMessageChunk && ev.ItemID == "sm-1" {
+			if ev.RecipientSubagentID == "sub-l1-1" && ev.TextDelta == " now" {
+				foundRoutedChunk = true
+			}
+		}
+	}
+	if !foundRoutedChunk {
+		t.Fatalf("expected SessionMessageChunk sm-1 to inherit RecipientSubagentID=sub-l1-1, events=%+v", preEvents)
+	}
+}
+
+// 7. BUG 0040 回归：Antigravity stream-json 透传 parent_tool_use_id 至 meta:* 子代理并标注启发式委派层级。
+func TestAntigravityStream_ParentToolUseIDSubagentRouting(t *testing.T) {
+	s := &antigravityStreamSession{
+		events:       make(chan contracts.CanonicalEvent, 16),
+		closedCh:     make(chan struct{}),
+		eventsClosed: make(chan struct{}),
+	}
+
+	s.handleNDJSONLine([]byte(`{"type":"tool_use","tool_call_id":"tc-spawn-1","tool_name":"invoke_subagent","input":{"prompt":"scan"}}`))
+	s.handleNDJSONLine([]byte(`{"type":"thinking_delta","parent_tool_use_id":"tc-spawn-1","text":"inner thought"}`))
+	s.handleNDJSONLine([]byte(`{"type":"tool_use","parent_tool_use_id":"tc-spawn-1","tool_call_id":"inner-tc-1","tool_name":"read_file","input":{"path":"a.go"}}`))
+	s.handleNDJSONLine([]byte(`{"type":"text_delta","parent_tool_use_id":"tc-spawn-1","text":"inner progress"}`))
+
+	close(s.events)
+	var got []contracts.CanonicalEvent
+	for ev := range s.events {
+		got = append(got, ev)
+	}
+
+	var sawParentHeuristic, sawMetaAnnounce, sawThought, sawInnerTool, sawText bool
+	for _, ev := range got {
+		switch ev.Kind {
+		case contracts.CanonicalEventToolCallStarted:
+			if ev.ToolCallID == "tc-spawn-1" && ev.SubagentID == "" && ev.RecognitionTier == "heuristic" {
+				sawParentHeuristic = true
+			}
+			if ev.ToolCallID == "inner-tc-1" && ev.SubagentID == "meta:tc-spawn-1" && ev.ParentToolCallID == "tc-spawn-1" {
+				sawInnerTool = true
+			}
+		case contracts.CanonicalEventSubagentUpdated:
+			if ev.SubagentID == "meta:tc-spawn-1" && ev.ParentToolCallID == "tc-spawn-1" && ev.RecognitionTier == "meta_transcript" {
+				sawMetaAnnounce = true
+			}
+		case contracts.CanonicalEventThinkingDelta:
+			if ev.SubagentID == "meta:tc-spawn-1" && ev.ThinkingDelta == "inner thought" {
+				sawThought = true
+			}
+		case contracts.CanonicalEventTextDelta:
+			if ev.SubagentID == "meta:tc-spawn-1" && ev.TextDelta == "inner progress" {
+				sawText = true
+			}
+		}
+	}
+	if !sawParentHeuristic || !sawMetaAnnounce || !sawThought || !sawInnerTool || !sawText {
+		t.Fatalf("antigravity stream subagent routing mismatch: parent=%v announce=%v thought=%v innerTool=%v text=%v events=%+v",
+			sawParentHeuristic, sawMetaAnnounce, sawThought, sawInnerTool, sawText, got)
 	}
 }
