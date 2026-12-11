@@ -306,23 +306,6 @@ func stageSessionAttachment(sessionID, name string, data []byte) (string, error)
 	return target, nil
 }
 
-func ensurePrivateDirNoSymlink(dir string) error {
-	info, err := os.Lstat(dir)
-	if err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refuse symlink attachment dir %q", dir)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("attachment dir %q is not a directory", dir)
-		}
-		return os.Chmod(dir, 0o700)
-	}
-	if !os.IsNotExist(err) {
-		return err
-	}
-	return os.MkdirAll(dir, 0o700)
-}
-
 func sanitizePathSegment(raw string) string {
 	var b strings.Builder
 	for _, r := range raw {

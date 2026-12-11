@@ -179,12 +179,12 @@ func prepareDatabaseFile(dbPath string) error {
 			if mkErr := os.MkdirAll(dir, dbDirPerm); mkErr != nil {
 				return fmt.Errorf("create database parent dir %s: %w", dir, mkErr)
 			}
-			_ = os.Chmod(dir, dbDirPerm)
+			hardenDatabaseDir(dir)
 		} else {
 			return fmt.Errorf("stat database parent dir %s: %w", dir, err)
 		}
 	} else {
-		if info.Mode()&os.ModeSymlink != 0 {
+		if isSymlinkOrReparsePoint(dir, info) {
 			return fmt.Errorf("%w: database parent dir %s must not be a symlink", contracts.ErrConfigInvalid, dir)
 		}
 		if !info.IsDir() {
@@ -201,12 +201,15 @@ func prepareDatabaseFile(dbPath string) error {
 				return fmt.Errorf("create database file %s: %w", dbPath, cErr)
 			}
 			_ = f.Close()
+			if createdInfo, stErr := os.Lstat(dbPath); stErr == nil {
+				hardenDatabaseFile(dbPath, createdInfo)
+			}
 			return nil
 		}
 		return fmt.Errorf("stat database file %s: %w", dbPath, err)
 	}
 
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isSymlinkOrReparsePoint(dbPath, info) {
 		return fmt.Errorf("%w: database file %s must not be a symlink", contracts.ErrConfigInvalid, dbPath)
 	}
 	if info.IsDir() {
@@ -217,10 +220,8 @@ func prepareDatabaseFile(dbPath string) error {
 
 func protectCompanionFiles(dbPath string) {
 	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-		if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
-			if info.Mode().Perm()&0o077 != 0 {
-				_ = os.Chmod(p, dbFilePerm)
-			}
+		if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() && !isSymlinkOrReparsePoint(p, info) {
+			hardenDatabaseFile(p, info)
 		}
 	}
 }
