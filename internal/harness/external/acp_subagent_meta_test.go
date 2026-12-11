@@ -97,6 +97,10 @@ func TestIsHeuristicSubagentTool(t *testing.T) {
 		want     bool
 	}{
 		{name: "spawn_agent exact", toolName: "spawn_agent", want: true},
+		{name: "invoke_subagent exact", toolName: "invoke_subagent", want: true},
+		{name: "invoke_subagent namespaced", toolName: "default_api:invoke_subagent", want: true},
+		{name: "mcp spawn_subsession", toolName: "mcp__verdor__spawn_subsession", want: true},
+		{name: "collaboration dot spawn_agent", toolName: "collaboration.spawn_agent", want: true},
 		{name: "codebase_investigator upper", toolName: "CODEBASE_INVESTIGATOR", want: true},
 		{name: "task exact", toolName: "Task", want: true},
 		{name: "title first word spawn_agent", title: "spawn_agent: analyze repo", want: true},

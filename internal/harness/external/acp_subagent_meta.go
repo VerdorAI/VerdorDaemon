@@ -107,21 +107,44 @@ func extractLinkedSubagentID(content []acp.ToolCallContent) string {
 }
 
 // isHeuristicSubagentTool 依据已知委派工具名称与入参特征执行 L3 启发式识别。
-// 仅在工具名（大小写不敏感匹配 name 或 title 首词）为 `spawn_agent`、`codebase_investigator`、`task`，
-// 或为 `agent`/`task` 且 rawInput JSON 对象包含 `subagent_type` 或 `prompt` 字段时返回 true。
+// 支持直接工具名与带命名空间前缀形式（如 `default_api:invoke_subagent`、`collaboration.spawn_agent`、`mcp__verdor__spawn_subsession`），
+// 命中 `invoke_subagent`、`spawn_agent`、`spawn_subsession`、`create_subsession`、`create_sub_session`、
+// `codebase_investigator`、`subagent`、`sub_agent`、`task`，或 `agent` 且 rawInput 包含有效委派参数时返回 true。
 func isHeuristicSubagentTool(name, title string, rawInput json.RawMessage) bool {
-	if matchesHeuristicSubagentCandidate(strings.ToLower(strings.TrimSpace(name)), rawInput) {
+	if matchesHeuristicSubagentCandidate(normalizeHeuristicToolName(name), rawInput) {
 		return true
 	}
 	if firstWord := extractTitleFirstWord(title); firstWord != "" {
-		return matchesHeuristicSubagentCandidate(firstWord, rawInput)
+		return matchesHeuristicSubagentCandidate(normalizeHeuristicToolName(firstWord), rawInput)
 	}
 	return false
 }
 
+func normalizeHeuristicToolName(raw string) string {
+	candidate := strings.ToLower(strings.TrimSpace(raw))
+	if candidate == "" {
+		return ""
+	}
+	if idx := strings.LastIndex(candidate, "__"); idx >= 0 && idx+2 < len(candidate) {
+		candidate = candidate[idx+2:]
+	}
+	if idx := strings.LastIndexAny(candidate, ".:/"); idx >= 0 && idx+1 < len(candidate) {
+		candidate = candidate[idx+1:]
+	}
+	return strings.TrimSpace(candidate)
+}
+
 func matchesHeuristicSubagentCandidate(candidate string, rawInput json.RawMessage) bool {
 	switch candidate {
-	case "spawn_agent", "codebase_investigator", "task":
+	case "invoke_subagent",
+		"spawn_agent",
+		"spawn_subsession",
+		"create_subsession",
+		"create_sub_session",
+		"codebase_investigator",
+		"subagent",
+		"sub_agent",
+		"task":
 		return true
 	case "agent":
 		return hasHeuristicSubagentInputField(rawInput)
@@ -148,7 +171,7 @@ func hasHeuristicSubagentInputField(rawInput json.RawMessage) bool {
 	if err := json.Unmarshal(trimmed, &obj); err != nil || len(obj) == 0 {
 		return false
 	}
-	for _, key := range []string{"subagent_type", "prompt"} {
+	for _, key := range []string{"subagent_type", "prompt", "Prompt", "Role", "role", "TypeName", "type_name"} {
 		val, ok := obj[key]
 		if !ok {
 			continue
