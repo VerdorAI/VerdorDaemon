@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -40,15 +41,22 @@ func TestResolvePathsAndEnsureLayout(t *testing.T) {
 		t.Fatalf("ProjectsDir = %q, want %q", pA.ProjectsDir, filepath.Join(pA.DaemonDir, "p"))
 	}
 
-	// 验证受管私有目录权限均为 0700。
+	// 验证受管私有目录权限均为 0700（Windows 由 NTFS DACL 保护，Go Mode().Perm() 恒为 0777）。
 	for _, dir := range []string{pA.RootDir, pA.DaemonDir, pA.HostDir, pA.StateDir, pA.LogsDir, pA.ProjectsDir} {
 		info, err := os.Stat(dir)
 		if err != nil {
 			t.Fatalf("expected dir %s to exist: %v", dir, err)
 		}
-		if got := info.Mode().Perm(); got != 0o700 {
-			t.Fatalf("dir %s perm = %04o, want 0700", dir, got)
+		if runtime.GOOS != "windows" {
+			if got := info.Mode().Perm(); got != 0o700 {
+				t.Fatalf("dir %s perm = %04o, want 0700", dir, got)
+			}
 		}
+	}
+
+	// 验证二次调用 EnsureLayout（目录已存在，尤其模拟 Windows 下 ~/.verdor 已由 Desktop 创建）绝不误报失败。
+	if err := EnsureLayout(pA); err != nil {
+		t.Fatalf("second EnsureLayout failed on existing dirs: %v", err)
 	}
 
 	// 严禁自动创建 AGENTS.md 或 ~/.verdor/desktop/。
@@ -59,31 +67,42 @@ func TestResolvePathsAndEnsureLayout(t *testing.T) {
 		t.Fatalf("desktop/ dir must not be auto-created, got err=%v", err)
 	}
 
-	// 权限过宽（0644）的敏感文件必须报错拒绝，且不得篡改原有权限位。
-	if err := os.WriteFile(pA.AuthFile, []byte(`{"direct":{"bearer_token":"tok"}}`), 0o644); err != nil {
-		t.Fatalf("write auth.json: %v", err)
-	}
-	if _, err := mgrA.Auth(context.Background()); !errors.Is(err, contracts.ErrConfigInvalid) {
-		t.Fatalf("expected ErrConfigInvalid for 0644 auth.json, got %v", err)
-	}
-	info, _ := os.Lstat(pA.AuthFile)
-	if info.Mode().Perm() != 0o644 {
-		t.Fatalf("expected auth.json mode untouched (0644), got %04o", info.Mode().Perm())
-	}
+	if runtime.GOOS != "windows" {
+		// 权限过宽（0644）的敏感文件必须报错拒绝，且不得篡改原有权限位。
+		if err := os.WriteFile(pA.AuthFile, []byte(`{"direct":{"bearer_token":"tok"}}`), 0o644); err != nil {
+			t.Fatalf("write auth.json: %v", err)
+		}
+		if _, err := mgrA.Auth(context.Background()); !errors.Is(err, contracts.ErrConfigInvalid) {
+			t.Fatalf("expected ErrConfigInvalid for 0644 auth.json, got %v", err)
+		}
+		info, _ := os.Lstat(pA.AuthFile)
+		if info.Mode().Perm() != 0o644 {
+			t.Fatalf("expected auth.json mode untouched (0644), got %04o", info.Mode().Perm())
+		}
 
-	// 必须拒绝 auth.json 上的符号链接逃逸。
-	_ = os.Remove(pA.AuthFile)
-	target := filepath.Join(home, "outside.json")
-	_ = os.WriteFile(target, []byte(`{}`), 0o600)
-	if err := os.Symlink(target, pA.AuthFile); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-	if err := mgrA.SetProviderAuth(context.Background(), "gw", contracts.ModelProviderAuthConfig{Type: "api_key", Key: "sk-1"}); !errors.Is(err, contracts.ErrConfigInvalid) {
-		t.Fatalf("expected ErrConfigInvalid on symlink auth.json, got %v", err)
+		// 必须拒绝 auth.json 上的符号链接逃逸。
+		_ = os.Remove(pA.AuthFile)
+		target := filepath.Join(home, "outside.json")
+		_ = os.WriteFile(target, []byte(`{}`), 0o600)
+		if err := os.Symlink(target, pA.AuthFile); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if err := mgrA.SetProviderAuth(context.Background(), "gw", contracts.ModelProviderAuthConfig{Type: "api_key", Key: "sk-1"}); !errors.Is(err, contracts.ErrConfigInvalid) {
+			t.Fatalf("expected ErrConfigInvalid on symlink auth.json, got %v", err)
+		}
 	}
 }
 
 func TestValidateSocketPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		if err := ValidateSocketPath(`\\.\pipe\verdor-d-0123456789abcdef`); err != nil {
+			t.Fatalf("expected valid windows named pipe to pass, got %v", err)
+		}
+		if err := ValidateSocketPath(`C:\Users\demo\.verdor\daemon\d.sock`); !errors.Is(err, contracts.ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for non-pipe path on windows, got %v", err)
+		}
+		return
+	}
 	if err := ValidateSocketPath("/tmp/z/d-0123456789abcdef.sock"); err != nil {
 		t.Fatalf("expected short socket path to pass, got %v", err)
 	}
@@ -101,6 +120,57 @@ func TestValidateSocketPath(t *testing.T) {
 	borderline := "/" + strings.Repeat("b", 94) // 95 字节 -> 拼接 ".tmp.<pid>" 后 >= 101 字节
 	if err := ValidateSocketPath(borderline); !errors.Is(err, contracts.ErrSocketPathTooLong) {
 		t.Fatalf("expected ErrSocketPathTooLong for borderline takeover path, got %v", err)
+	}
+}
+
+func TestValidateNamedPipePathAndSDDLParser(t *testing.T) {
+	if !IsWindowsNamedPipe(`\\.\pipe\verdor-d-0123456789abcdef`) || !IsWindowsNamedPipe("//./pipe/verdor-d-abc") {
+		t.Fatal("IsWindowsNamedPipe failed on valid pipe prefixes")
+	}
+	if IsWindowsNamedPipe("/tmp/verdor.sock") {
+		t.Fatal("IsWindowsNamedPipe must return false for unix path")
+	}
+
+	if err := ValidateNamedPipePath(`\\.\pipe\verdor-d-0123456789abcdef`); err != nil {
+		t.Fatalf("expected valid named pipe to pass, got %v", err)
+	}
+	for _, bad := range []string{
+		"",
+		`\\.\pipe\`,
+		"//./pipe/verdor-d-abc",
+		`C:\Users\demo\s.sock`,
+		`\\.\pipe\sub\name`,
+		`\\.\pipe\sub/name`,
+		`\\.\pipe\..evil`,
+		`\\.\pipe\bad` + "\x00name",
+	} {
+		if err := ValidateNamedPipePath(bad); !errors.Is(err, contracts.ErrInvalidArgument) {
+			t.Fatalf("ValidateNamedPipePath(%q) = %v, want ErrInvalidArgument", bad, err)
+		}
+	}
+	tooLongPipe := `\\.\pipe\` + strings.Repeat("a", MaxNamedPipePathChars)
+	if err := ValidateNamedPipePath(tooLongPipe); !errors.Is(err, contracts.ErrSocketPathTooLong) {
+		t.Fatalf("ValidateNamedPipePath(tooLong) = %v, want ErrSocketPathTooLong", err)
+	}
+
+	// SDDL 公开访问项解析校验（跨平台运行）
+	if hasPublicAllowACE("D:P(A;OICI;GA;;;S-1-5-21-1001)(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)") {
+		t.Fatal("private user/SY/BA SDDL must not be flagged as public")
+	}
+	if hasPublicAllowACE("D:P(D;;GA;;;WD)(A;;GA;;;SY)") {
+		t.Fatal("deny ACE for WD must not be flagged as public allow")
+	}
+	for _, publicSDDL := range []string{
+		"",
+		"D:NO_ACCESS_CONTROL",
+		"D:(A;;GR;;;WD)(A;;GA;;;SY)",
+		"D:(A;OICI;FA;;;AN)",
+		"D:(A;;FR;;;S-1-1-0)",
+		"D:(OA;;GR;;;S-1-5-7)",
+	} {
+		if !hasPublicAllowACE(publicSDDL) {
+			t.Fatalf("expected public SDDL %q to be rejected", publicSDDL)
+		}
 	}
 }
 
@@ -188,13 +258,18 @@ func TestIdentityPersistenceAndDirectTLS(t *testing.T) {
 func TestEndpointAtomicWriteAndOwnedRemoval(t *testing.T) {
 	mgr := newTestManager(t)
 	paths := mgr.Paths()
+	transportName := "unix"
 	shortSock := "/tmp/z-" + paths.HostHash + ".sock"
+	if runtime.GOOS == "windows" {
+		transportName = "npipe"
+		shortSock = `\\.\pipe\verdor-d-` + paths.HostHash
+	}
 
 	rec1 := contracts.EndpointRecord{
 		DaemonID:      "daemon-1",
 		DaemonEpoch:   "epoch-1",
 		PID:           1234,
-		Transport:     "unix",
+		Transport:     transportName,
 		Address:       shortSock,
 		StartedUnixMs: time.Now().UnixMilli(),
 	}

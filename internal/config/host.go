@@ -169,6 +169,10 @@ func WriteEndpointAtomically(paths contracts.Paths, rec contracts.EndpointRecord
 		if err := ValidateSocketPath(rec.Address); err != nil {
 			return err
 		}
+	} else if rec.Transport == "npipe" {
+		if err := ValidateNamedPipePath(rec.Address); err != nil {
+			return err
+		}
 	}
 	if rec.SchemaVersion == 0 {
 		rec.SchemaVersion = endpointSchemaVersion
@@ -195,7 +199,7 @@ func ReadEndpoint(paths contracts.Paths) (*contracts.EndpointRecord, error) {
 		}
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isSymlinkOrReparsePoint(paths.EndpointFile, info) {
 		return nil, fmt.Errorf("%w: endpoint.json must not be a symlink", contracts.ErrConfigInvalid)
 	}
 	if !info.Mode().IsRegular() {

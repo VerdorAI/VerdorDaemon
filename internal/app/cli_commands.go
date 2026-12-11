@@ -25,7 +25,6 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/updater"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 // ==============================
@@ -160,7 +159,7 @@ func setupDaemonFileLogger(logsDir string, stderrW io.Writer) func() {
 		return nil
 	}
 	var out io.Writer = f
-	if stderrW != nil {
+	if stderrW != nil && strings.TrimSpace(os.Getenv("VERDOR_DETACHED_FILE_LOG_ONLY")) != "1" {
 		out = io.MultiWriter(stderrW, f)
 	}
 	prev := slog.Default()
@@ -345,10 +344,7 @@ func outputIdentity(ctx context.Context, cfgMgr contracts.ConfigManager, sock st
 	)
 
 	if sock != "" {
-		if conn, err := grpc.NewClient(
-			"unix://"+sock,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		); err == nil {
+		if conn, err := transport.NewLocalGRPCClient(sock); err == nil {
 			callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			resp, rpcErr := corev1.NewConfigServiceClient(conn).GetIdentity(callCtx, &corev1.GetIdentityRequest{})
 			cancel()
@@ -445,10 +441,7 @@ func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) er
 	}
 
 	dial := func(sock string) (*grpc.ClientConn, error) {
-		return grpc.NewClient(
-			"unix://"+sock,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
+		return transport.NewLocalGRPCClient(sock)
 	}
 
 	out := factory.stdout()

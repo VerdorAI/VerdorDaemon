@@ -24,6 +24,11 @@ import (
 // MaxSocketPathBytes 是 Unix 域套接字路径及其原子接管临时兄弟路径的严格 UTF-8 字节上限（遵循 design/0002）。
 const MaxSocketPathBytes = 100
 
+// MaxNamedPipePathChars 是 Windows Named Pipe 路径允许的最大字符长度（Win32 限制为 256 字符）。
+const MaxNamedPipePathChars = 256
+
+const windowsNamedPipePrefix = `\\.\pipe\`
+
 // Option 用于定制路径解析与 [Manager] 行为（主要用于测试注入与定制部署环境）。
 type Option func(*options)
 
@@ -115,7 +120,7 @@ func ValidateSensitiveFile(path string) error {
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isSymlinkOrReparsePoint(path, info) {
 		return fmt.Errorf("%w: sensitive file %s must not be a symlink", contracts.ErrConfigInvalid, path)
 	}
 	if !info.Mode().IsRegular() {
@@ -124,9 +129,8 @@ func ValidateSensitiveFile(path string) error {
 	if err := checkOwnership(path, info); err != nil {
 		return err
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%w: sensitive file %s has overly permissive mode %04o (expected 0600)",
-			contracts.ErrConfigInvalid, path, info.Mode().Perm())
+	if err := checkSensitiveFilePerm(path, info); err != nil {
+		return err
 	}
 	return nil
 }
@@ -141,7 +145,7 @@ func ValidateManagedFileNoSymlink(path string) error {
 		}
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isSymlinkOrReparsePoint(path, info) {
 		return fmt.Errorf("%w: managed file %s must not be a symlink", contracts.ErrConfigInvalid, path)
 	}
 	if !info.Mode().IsRegular() {
@@ -155,12 +159,53 @@ func TempTakeoverSocketPath(socketPath string, pid int) string {
 	return fmt.Sprintf("%s.tmp.%d", socketPath, pid)
 }
 
-// ValidateSocketPath 校验 socketPath 为非空绝对路径，且自身与原子接管临时路径均严格小于 [MaxSocketPathBytes]（100 UTF-8 字节）。
+// IsWindowsNamedPipe 判断 addr 是否为 Windows Named Pipe 路径前缀（`\\.\pipe\` 或 `//./pipe/`）。
+func IsWindowsNamedPipe(addr string) bool {
+	trimmed := strings.TrimSpace(addr)
+	return strings.HasPrefix(trimmed, windowsNamedPipePrefix) ||
+		strings.HasPrefix(trimmed, "//./pipe/")
+}
+
+// ValidateNamedPipePath 校验 Windows Named Pipe 路径采用规范 `\\.\pipe\<name>` 格式，
+// 拒绝空名称、子路径分隔符、`..`、控制字符以及超过 [MaxNamedPipePathChars] 的超长路径。
+func ValidateNamedPipePath(pipePath string) error {
+	trimmed := strings.TrimSpace(pipePath)
+	if trimmed == "" {
+		return fmt.Errorf("%w: named pipe path cannot be empty", contracts.ErrInvalidArgument)
+	}
+	if !strings.HasPrefix(trimmed, windowsNamedPipePrefix) {
+		return fmt.Errorf("%w: named pipe path %q must start with %s", contracts.ErrInvalidArgument, trimmed, windowsNamedPipePrefix)
+	}
+	if len(trimmed) > MaxNamedPipePathChars {
+		return fmt.Errorf("%w: named pipe path length %d > %d (%s)", contracts.ErrSocketPathTooLong, len(trimmed), MaxNamedPipePathChars, trimmed)
+	}
+	name := strings.TrimPrefix(trimmed, windowsNamedPipePrefix)
+	if name == "" {
+		return fmt.Errorf("%w: named pipe name cannot be empty (%q)", contracts.ErrInvalidArgument, trimmed)
+	}
+	if strings.Contains(name, `\`) || strings.Contains(name, "/") || strings.Contains(name, "..") {
+		return fmt.Errorf("%w: named pipe name %q contains illegal path separator or traversal", contracts.ErrInvalidArgument, trimmed)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: named pipe path %q contains control character", contracts.ErrInvalidArgument, trimmed)
+		}
+	}
+	return nil
+}
+
+// ValidateSocketPath 校验本地监听端点路径：
+//   - Windows 平台校验规范的 Named Pipe 路径（`\\.\pipe\<name>`）；
+//   - Unix 平台校验非空绝对路径，且自身与原子接管临时路径均严格小于 [MaxSocketPathBytes]（100 UTF-8 字节）。
+//
 // 超限时返回 [contracts.ErrSocketPathTooLong]，绝不静默改写或回退至 /tmp 目录。
 func ValidateSocketPath(socketPath string) error {
 	trimmed := strings.TrimSpace(socketPath)
 	if trimmed == "" {
 		return fmt.Errorf("%w: socket path cannot be empty", contracts.ErrInvalidArgument)
+	}
+	if runtime.GOOS == "windows" {
+		return ValidateNamedPipePath(trimmed)
 	}
 	if !filepath.IsAbs(trimmed) {
 		return fmt.Errorf("%w: socket path %q must be absolute", contracts.ErrInvalidArgument, trimmed)
@@ -186,7 +231,7 @@ func WriteFileAtomically(path string, data []byte, perm os.FileMode) error {
 	if err != nil {
 		return fmt.Errorf("stat parent dir %s: %w", dir, err)
 	}
-	if dirInfo.Mode()&os.ModeSymlink != 0 {
+	if isSymlinkOrReparsePoint(dir, dirInfo) {
 		return fmt.Errorf("%w: parent directory %s must not be a symlink", contracts.ErrConfigInvalid, dir)
 	}
 	if !dirInfo.IsDir() {
@@ -229,6 +274,13 @@ func WriteFileAtomically(path string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("atomic rename %s -> %s: %w", tmpName, path, err)
 	}
 	cleanup = false
+
+	// 对私有敏感文件应用平台访问控制加固（Unix 已在 rename 前 chmod 0600，Windows 施加受保护 DACL）。
+	if perm&0o077 == 0 {
+		if err := hardenSensitiveFile(path); err != nil {
+			return fmt.Errorf("harden sensitive file %s: %w", path, err)
+		}
+	}
 
 	// 尽力执行父目录 fsync，使目录项重命名持久化。
 	if df, err := os.Open(dir); err == nil {
@@ -307,6 +359,11 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 	daemonDir := filepath.Join(rootDir, "daemon")
 	hostDir := filepath.Join(daemonDir, "hosts", hostHash)
 
+	defaultSocketPath := filepath.Join(daemonDir, fmt.Sprintf("d-%s.sock", hostHash))
+	if runtime.GOOS == "windows" {
+		defaultSocketPath = fmt.Sprintf(`%sverdor-d-%s`, windowsNamedPipePrefix, hostHash)
+	}
+
 	paths := contracts.Paths{
 		HomeDir:           homeDir,
 		RootDir:           rootDir,
@@ -319,7 +376,7 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 		SettingsFile:      filepath.Join(daemonDir, "settings.json"),
 		DatabaseFile:      filepath.Join(daemonDir, "database.sqlite3"),
 		AgentsFile:        filepath.Join(daemonDir, "AGENTS.md"),
-		DefaultSocketPath: filepath.Join(daemonDir, fmt.Sprintf("d-%s.sock", hostHash)),
+		DefaultSocketPath: defaultSocketPath,
 		IdentityFile:      filepath.Join(hostDir, "identity.json"),
 		LockFile:          filepath.Join(hostDir, "daemon.lock"),
 		EndpointFile:      filepath.Join(hostDir, "endpoint.json"),
@@ -368,9 +425,9 @@ func ensurePrivateDir(dir string) error {
 			if mkErr := os.Mkdir(dir, privateDirPerm); mkErr != nil {
 				return fmt.Errorf("create private dir %s: %w", dir, mkErr)
 			}
-			// 显式重设 0700，防止进程 umask 导致初始权限偏宽。
-			if chErr := os.Chmod(dir, privateDirPerm); chErr != nil {
-				return fmt.Errorf("chmod private dir %s: %w", dir, chErr)
+			// Unix 显式重设 0700 防 umask 偏宽；Windows 施加仅限当前用户及系统主体的受保护 DACL。
+			if hErr := hardenPrivateDir(dir); hErr != nil {
+				return fmt.Errorf("harden private dir %s: %w", dir, hErr)
 			}
 			return nil
 		}
@@ -380,7 +437,7 @@ func ensurePrivateDir(dir string) error {
 }
 
 func validatePrivateDirInfo(dir string, info os.FileInfo) error {
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isSymlinkOrReparsePoint(dir, info) {
 		return fmt.Errorf("%w: managed directory %s must not be a symlink", contracts.ErrConfigInvalid, dir)
 	}
 	if !info.IsDir() {
@@ -389,9 +446,8 @@ func validatePrivateDirInfo(dir string, info os.FileInfo) error {
 	if err := checkOwnership(dir, info); err != nil {
 		return err
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%w: directory %s has overly permissive mode %04o (must not allow group/other access)",
-			contracts.ErrConfigInvalid, dir, info.Mode().Perm())
+	if err := checkPrivateDirPerm(dir, info); err != nil {
+		return err
 	}
 	return nil
 }

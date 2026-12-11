@@ -2,11 +2,13 @@ package transport
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +18,6 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -62,12 +63,17 @@ func TestRequestOriginHelpers(t *testing.T) {
 func TestTransportPluginsInjectOriginForUnaryAndStream(t *testing.T) {
 	t.Run("UDS", func(t *testing.T) {
 		probe := &originProbeNodeServer{}
-		shortDir, err := os.MkdirTemp("/tmp", "vto-*")
-		if err != nil {
-			t.Fatalf("MkdirTemp: %v", err)
+		var sockPath string
+		if runtime.GOOS == "windows" {
+			sockPath = fmt.Sprintf(`\\.\pipe\verdor-test-origin-%d-%d`, os.Getpid(), time.Now().UnixNano())
+		} else {
+			shortDir, err := os.MkdirTemp("/tmp", "vto-*")
+			if err != nil {
+				t.Fatalf("MkdirTemp: %v", err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
+			sockPath = filepath.Join(shortDir, "o.sock")
 		}
-		t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
-		sockPath := filepath.Join(shortDir, "o.sock")
 		_, factory := NewUDSPlugin(UDSPluginConfig{
 			SocketPath:       sockPath,
 			UnlinkOwnOnClose: true,
@@ -89,9 +95,9 @@ func TestTransportPluginsInjectOriginForUnaryAndStream(t *testing.T) {
 			<-done
 		}()
 
-		conn, err := grpc.NewClient("unix://"+sockPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := NewLocalGRPCClient(sockPath)
 		if err != nil {
-			t.Fatalf("dial UDS: %v", err)
+			t.Fatalf("dial local endpoint: %v", err)
 		}
 		defer func() { _ = conn.Close() }()
 

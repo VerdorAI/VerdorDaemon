@@ -115,7 +115,7 @@ func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() applicati
 		xGrpc.WithUnaryInterceptors(OriginUnaryInterceptor(OriginLocalUDS)),
 		xGrpc.WithStreamInterceptors(OriginStreamInterceptor(OriginLocalUDS)),
 		xGrpc.WithListenerFactory(func(_ context.Context) (net.Listener, error) {
-			ln, err := ListenAtomicUDS(cfg.SocketPath, UDSListenOptions{
+			ln, err := ListenLocalEndpoint(cfg.SocketPath, UDSListenOptions{
 				UnlinkOwnOnClose: cfg.UnlinkOwnOnClose,
 			})
 			if err != nil {

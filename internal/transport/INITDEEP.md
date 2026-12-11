@@ -13,8 +13,8 @@ internal/transport/
 ├── doc.go                  # 包级契约：UDS 原子接管、TLS 1.3、Hub 中继与双协议嗅探
 ├── server.go               # Services 聚合全套 verdor.core.v1 服务与 DefaultServerOptions
 ├── origin.go               # RequestOrigin（local_uds / direct_tls / hub_relay）拦截器与上下文传递
-├── uds.go                  # ValidateUnixSocketPath（<100 字节）、ListenAtomicUDS 与 NewUDSPlugin
-├── uds_unix.go / uds_windows.go # 平台死套接字探活与文件设备号/inode 归属识别
+├── local.go / local_unix.go / local_windows.go # 跨平台本机监听/拨号抽象（Unix 原子 UDS / Windows Named Pipe + 当前用户 SDDL）与 NewLocalGRPCClient
+├── uds.go / uds_unix.go    # Unix 原子 UDS 接管（<100 字节）、死套接字探活与设备号/inode 归属识别
 ├── direct_tls.go           # ListenDirectTLS（强制 TLS 1.3 + h2）、ClientTLSConfigWithPin 与 Bearer 拦截器
 ├── hub_connector.go        # HubConnector（/bridge/v1/relay/daemon/control 外拨 WSS + 指数退避）与 NewHubRelayPlugin
 ├── noise_conn.go           # NoiseNKResponderConn（Noise_NK_25519_ChaChaPoly_SHA256 握手与 64 KiB 帧）
@@ -28,7 +28,7 @@ internal/transport/
 | 任务 | 位置 | 说明 |
 | --- | --- | --- |
 | 增减暴露的 `verdor.core.v1` gRPC 服务 | `server.go` + `hub_connect_bridge.go` | `Services` 需同时覆盖本地 gRPC 与 `ConnectHTTP1Handler` 路由表 |
-| 调整 UDS 100 字节约束或原子接管 | `uds.go` / `uds_*.go` | 先 500ms 拨号探活，再临时绑定 `0600` + `os.Rename` |
+| 调整本机 UDS / Windows Named Pipe 监听与拨号 | `local*.go` / `uds*.go` | Unix 先 500ms 探活再 `0600` + `os.Rename`；Windows 经 `go-winio` + 当前用户 SID SDDL 监听 `\\.\pipe\verdor-...` |
 | 修改 Direct TLS 或 Bearer 校验 | `direct_tls.go` | 强制 TLS 1.3、`h2` ALPN 与 `subtle.ConstantTimeCompare` |
 | 调整请求来源权限标记 | `origin.go` | 为远端通道（Direct TLS / Hub Relay）区分 `IsRemoteOrigin` |
 | 调整 VerdorHub 控制面外拨与重连 | `hub_connector.go` | 处理 `register_control`/`connect_request`/`revoke_notice` 与 401/403 永久止连 |

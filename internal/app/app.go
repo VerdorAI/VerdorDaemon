@@ -317,7 +317,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			sockPath = paths.DefaultSocketPath
 		}
 	}
-	if err := transport.ValidateUnixSocketPath(sockPath); err != nil {
+	if err := transport.ValidateLocalEndpointPath(sockPath); err != nil {
 		return err
 	}
 	r.mu.Lock()
