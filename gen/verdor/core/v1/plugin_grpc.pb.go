@@ -33,6 +33,14 @@ const (
 	PluginService_UpdateImportedPlugin_FullMethodName     = "/verdor.core.v1.PluginService/UpdateImportedPlugin"
 	PluginService_UninstallPlugin_FullMethodName          = "/verdor.core.v1.PluginService/UninstallPlugin"
 	PluginService_BrowserImportCookies_FullMethodName     = "/verdor.core.v1.PluginService/BrowserImportCookies"
+	PluginService_ListMarketSources_FullMethodName        = "/verdor.core.v1.PluginService/ListMarketSources"
+	PluginService_UpsertMarketSource_FullMethodName       = "/verdor.core.v1.PluginService/UpsertMarketSource"
+	PluginService_RemoveMarketSource_FullMethodName       = "/verdor.core.v1.PluginService/RemoveMarketSource"
+	PluginService_SearchMarket_FullMethodName             = "/verdor.core.v1.PluginService/SearchMarket"
+	PluginService_GetMarketItem_FullMethodName            = "/verdor.core.v1.PluginService/GetMarketItem"
+	PluginService_InspectMarketItem_FullMethodName        = "/verdor.core.v1.PluginService/InspectMarketItem"
+	PluginService_InstallMarketItem_FullMethodName        = "/verdor.core.v1.PluginService/InstallMarketItem"
+	PluginService_CheckMarketUpdates_FullMethodName       = "/verdor.core.v1.PluginService/CheckMarketUpdates"
 )
 
 // PluginServiceClient is the client API for PluginService service.
@@ -81,6 +89,22 @@ type PluginServiceClient interface {
 	UninstallPlugin(ctx context.Context, in *UninstallPluginRequest, opts ...grpc.CallOption) (*UninstallPluginResponse, error)
 	// BrowserImportCookies syncs cookies from the desktop built-in browser into the Daemon cookie store.
 	BrowserImportCookies(ctx context.Context, in *BrowserImportCookiesRequest, opts ...grpc.CallOption) (*BrowserImportCookiesResponse, error)
+	// ListMarketSources returns all configured Verdor market sources (official built-in and custom sources).
+	ListMarketSources(ctx context.Context, in *ListMarketSourcesRequest, opts ...grpc.CallOption) (*ListMarketSourcesResponse, error)
+	// UpsertMarketSource adds or updates a custom market source (or toggles an existing source).
+	UpsertMarketSource(ctx context.Context, in *UpsertMarketSourceRequest, opts ...grpc.CallOption) (*UpsertMarketSourceResponse, error)
+	// RemoveMarketSource removes a non-builtin custom market source by ID.
+	RemoveMarketSource(ctx context.Context, in *RemoveMarketSourceRequest, opts ...grpc.CallOption) (*RemoveMarketSourceResponse, error)
+	// SearchMarket queries enabled market sources with section/kind/tier/badge filters and pagination.
+	SearchMarket(ctx context.Context, in *SearchMarketRequest, opts ...grpc.CallOption) (*SearchMarketResponse, error)
+	// GetMarketItem returns full details, OVERVIEW.md, versions, and platform artifacts for a market listing.
+	GetMarketItem(ctx context.Context, in *GetMarketItemRequest, opts ...grpc.CallOption) (*GetMarketItemResponse, error)
+	// InspectMarketItem resolves target platform artifact, trust tier, permissions, and env requirements before installation.
+	InspectMarketItem(ctx context.Context, in *InspectMarketItemRequest, opts ...grpc.CallOption) (*InspectMarketItemResponse, error)
+	// InstallMarketItem downloads, verifies SHA-256/signature, atomically installs, and optionally trusts a market item.
+	InstallMarketItem(ctx context.Context, in *InstallMarketItemRequest, opts ...grpc.CallOption) (*InstallMarketItemResponse, error)
+	// CheckMarketUpdates checks installed market plugins against configured sources for updates and yanked advisories.
+	CheckMarketUpdates(ctx context.Context, in *CheckMarketUpdatesRequest, opts ...grpc.CallOption) (*CheckMarketUpdatesResponse, error)
 }
 
 type pluginServiceClient struct {
@@ -231,6 +255,86 @@ func (c *pluginServiceClient) BrowserImportCookies(ctx context.Context, in *Brow
 	return out, nil
 }
 
+func (c *pluginServiceClient) ListMarketSources(ctx context.Context, in *ListMarketSourcesRequest, opts ...grpc.CallOption) (*ListMarketSourcesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListMarketSourcesResponse)
+	err := c.cc.Invoke(ctx, PluginService_ListMarketSources_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) UpsertMarketSource(ctx context.Context, in *UpsertMarketSourceRequest, opts ...grpc.CallOption) (*UpsertMarketSourceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpsertMarketSourceResponse)
+	err := c.cc.Invoke(ctx, PluginService_UpsertMarketSource_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) RemoveMarketSource(ctx context.Context, in *RemoveMarketSourceRequest, opts ...grpc.CallOption) (*RemoveMarketSourceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveMarketSourceResponse)
+	err := c.cc.Invoke(ctx, PluginService_RemoveMarketSource_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) SearchMarket(ctx context.Context, in *SearchMarketRequest, opts ...grpc.CallOption) (*SearchMarketResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SearchMarketResponse)
+	err := c.cc.Invoke(ctx, PluginService_SearchMarket_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) GetMarketItem(ctx context.Context, in *GetMarketItemRequest, opts ...grpc.CallOption) (*GetMarketItemResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetMarketItemResponse)
+	err := c.cc.Invoke(ctx, PluginService_GetMarketItem_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) InspectMarketItem(ctx context.Context, in *InspectMarketItemRequest, opts ...grpc.CallOption) (*InspectMarketItemResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InspectMarketItemResponse)
+	err := c.cc.Invoke(ctx, PluginService_InspectMarketItem_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) InstallMarketItem(ctx context.Context, in *InstallMarketItemRequest, opts ...grpc.CallOption) (*InstallMarketItemResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InstallMarketItemResponse)
+	err := c.cc.Invoke(ctx, PluginService_InstallMarketItem_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) CheckMarketUpdates(ctx context.Context, in *CheckMarketUpdatesRequest, opts ...grpc.CallOption) (*CheckMarketUpdatesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CheckMarketUpdatesResponse)
+	err := c.cc.Invoke(ctx, PluginService_CheckMarketUpdates_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PluginServiceServer is the server API for PluginService service.
 // All implementations must embed UnimplementedPluginServiceServer
 // for forward compatibility.
@@ -277,6 +381,22 @@ type PluginServiceServer interface {
 	UninstallPlugin(context.Context, *UninstallPluginRequest) (*UninstallPluginResponse, error)
 	// BrowserImportCookies syncs cookies from the desktop built-in browser into the Daemon cookie store.
 	BrowserImportCookies(context.Context, *BrowserImportCookiesRequest) (*BrowserImportCookiesResponse, error)
+	// ListMarketSources returns all configured Verdor market sources (official built-in and custom sources).
+	ListMarketSources(context.Context, *ListMarketSourcesRequest) (*ListMarketSourcesResponse, error)
+	// UpsertMarketSource adds or updates a custom market source (or toggles an existing source).
+	UpsertMarketSource(context.Context, *UpsertMarketSourceRequest) (*UpsertMarketSourceResponse, error)
+	// RemoveMarketSource removes a non-builtin custom market source by ID.
+	RemoveMarketSource(context.Context, *RemoveMarketSourceRequest) (*RemoveMarketSourceResponse, error)
+	// SearchMarket queries enabled market sources with section/kind/tier/badge filters and pagination.
+	SearchMarket(context.Context, *SearchMarketRequest) (*SearchMarketResponse, error)
+	// GetMarketItem returns full details, OVERVIEW.md, versions, and platform artifacts for a market listing.
+	GetMarketItem(context.Context, *GetMarketItemRequest) (*GetMarketItemResponse, error)
+	// InspectMarketItem resolves target platform artifact, trust tier, permissions, and env requirements before installation.
+	InspectMarketItem(context.Context, *InspectMarketItemRequest) (*InspectMarketItemResponse, error)
+	// InstallMarketItem downloads, verifies SHA-256/signature, atomically installs, and optionally trusts a market item.
+	InstallMarketItem(context.Context, *InstallMarketItemRequest) (*InstallMarketItemResponse, error)
+	// CheckMarketUpdates checks installed market plugins against configured sources for updates and yanked advisories.
+	CheckMarketUpdates(context.Context, *CheckMarketUpdatesRequest) (*CheckMarketUpdatesResponse, error)
 	mustEmbedUnimplementedPluginServiceServer()
 }
 
@@ -328,6 +448,30 @@ func (UnimplementedPluginServiceServer) UninstallPlugin(context.Context, *Uninst
 }
 func (UnimplementedPluginServiceServer) BrowserImportCookies(context.Context, *BrowserImportCookiesRequest) (*BrowserImportCookiesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BrowserImportCookies not implemented")
+}
+func (UnimplementedPluginServiceServer) ListMarketSources(context.Context, *ListMarketSourcesRequest) (*ListMarketSourcesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListMarketSources not implemented")
+}
+func (UnimplementedPluginServiceServer) UpsertMarketSource(context.Context, *UpsertMarketSourceRequest) (*UpsertMarketSourceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpsertMarketSource not implemented")
+}
+func (UnimplementedPluginServiceServer) RemoveMarketSource(context.Context, *RemoveMarketSourceRequest) (*RemoveMarketSourceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveMarketSource not implemented")
+}
+func (UnimplementedPluginServiceServer) SearchMarket(context.Context, *SearchMarketRequest) (*SearchMarketResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SearchMarket not implemented")
+}
+func (UnimplementedPluginServiceServer) GetMarketItem(context.Context, *GetMarketItemRequest) (*GetMarketItemResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetMarketItem not implemented")
+}
+func (UnimplementedPluginServiceServer) InspectMarketItem(context.Context, *InspectMarketItemRequest) (*InspectMarketItemResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InspectMarketItem not implemented")
+}
+func (UnimplementedPluginServiceServer) InstallMarketItem(context.Context, *InstallMarketItemRequest) (*InstallMarketItemResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InstallMarketItem not implemented")
+}
+func (UnimplementedPluginServiceServer) CheckMarketUpdates(context.Context, *CheckMarketUpdatesRequest) (*CheckMarketUpdatesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CheckMarketUpdates not implemented")
 }
 func (UnimplementedPluginServiceServer) mustEmbedUnimplementedPluginServiceServer() {}
 func (UnimplementedPluginServiceServer) testEmbeddedByValue()                       {}
@@ -602,6 +746,150 @@ func _PluginService_BrowserImportCookies_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PluginService_ListMarketSources_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListMarketSourcesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).ListMarketSources(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_ListMarketSources_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).ListMarketSources(ctx, req.(*ListMarketSourcesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_UpsertMarketSource_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpsertMarketSourceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).UpsertMarketSource(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_UpsertMarketSource_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).UpsertMarketSource(ctx, req.(*UpsertMarketSourceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_RemoveMarketSource_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveMarketSourceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).RemoveMarketSource(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_RemoveMarketSource_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).RemoveMarketSource(ctx, req.(*RemoveMarketSourceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_SearchMarket_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SearchMarketRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).SearchMarket(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_SearchMarket_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).SearchMarket(ctx, req.(*SearchMarketRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_GetMarketItem_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetMarketItemRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).GetMarketItem(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_GetMarketItem_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).GetMarketItem(ctx, req.(*GetMarketItemRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_InspectMarketItem_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InspectMarketItemRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).InspectMarketItem(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_InspectMarketItem_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).InspectMarketItem(ctx, req.(*InspectMarketItemRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_InstallMarketItem_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InstallMarketItemRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).InstallMarketItem(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_InstallMarketItem_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).InstallMarketItem(ctx, req.(*InstallMarketItemRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_CheckMarketUpdates_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CheckMarketUpdatesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).CheckMarketUpdates(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_CheckMarketUpdates_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).CheckMarketUpdates(ctx, req.(*CheckMarketUpdatesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PluginService_ServiceDesc is the grpc.ServiceDesc for PluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -664,6 +952,38 @@ var PluginService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BrowserImportCookies",
 			Handler:    _PluginService_BrowserImportCookies_Handler,
+		},
+		{
+			MethodName: "ListMarketSources",
+			Handler:    _PluginService_ListMarketSources_Handler,
+		},
+		{
+			MethodName: "UpsertMarketSource",
+			Handler:    _PluginService_UpsertMarketSource_Handler,
+		},
+		{
+			MethodName: "RemoveMarketSource",
+			Handler:    _PluginService_RemoveMarketSource_Handler,
+		},
+		{
+			MethodName: "SearchMarket",
+			Handler:    _PluginService_SearchMarket_Handler,
+		},
+		{
+			MethodName: "GetMarketItem",
+			Handler:    _PluginService_GetMarketItem_Handler,
+		},
+		{
+			MethodName: "InspectMarketItem",
+			Handler:    _PluginService_InspectMarketItem_Handler,
+		},
+		{
+			MethodName: "InstallMarketItem",
+			Handler:    _PluginService_InstallMarketItem_Handler,
+		},
+		{
+			MethodName: "CheckMarketUpdates",
+			Handler:    _PluginService_CheckMarketUpdates_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

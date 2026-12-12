@@ -80,4 +80,28 @@ func TestPluginServerPreviewLinkEndToEnd(t *testing.T) {
 	if ssrfResp.GetOk() || ssrfResp.GetFailureReason() == "" {
 		t.Fatalf("expected ok=false with failure reason for SSRF URL, got %+v", ssrfResp)
 	}
+
+	// 4. 未绑定插件市场运行时时，8 个市场 RPC 必须返回 codes.Unimplemented。
+	checkUnimplemented := func(name string, err error) {
+		t.Helper()
+		if status.Code(err) != codes.Unimplemented {
+			t.Fatalf("%s: expected Unimplemented when runtime is nil, got %v", name, err)
+		}
+	}
+	_, err = client.ListMarketSources(context.Background(), &corev1.ListMarketSourcesRequest{})
+	checkUnimplemented("ListMarketSources", err)
+	_, err = client.UpsertMarketSource(context.Background(), &corev1.UpsertMarketSourceRequest{})
+	checkUnimplemented("UpsertMarketSource", err)
+	_, err = client.RemoveMarketSource(context.Background(), &corev1.RemoveMarketSourceRequest{})
+	checkUnimplemented("RemoveMarketSource", err)
+	_, err = client.SearchMarket(context.Background(), &corev1.SearchMarketRequest{})
+	checkUnimplemented("SearchMarket", err)
+	_, err = client.GetMarketItem(context.Background(), &corev1.GetMarketItemRequest{})
+	checkUnimplemented("GetMarketItem", err)
+	_, err = client.InspectMarketItem(context.Background(), &corev1.InspectMarketItemRequest{})
+	checkUnimplemented("InspectMarketItem", err)
+	_, err = client.InstallMarketItem(context.Background(), &corev1.InstallMarketItemRequest{})
+	checkUnimplemented("InstallMarketItem", err)
+	_, err = client.CheckMarketUpdates(context.Background(), &corev1.CheckMarketUpdatesRequest{})
+	checkUnimplemented("CheckMarketUpdates", err)
 }

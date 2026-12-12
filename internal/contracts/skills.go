@@ -40,17 +40,21 @@ type SkillRecord struct {
 	Enabled          bool   // 在目标会话或工作区上下文中是否处于启用状态
 	HasReferences    bool   // 源技能目录下是否存在 references/ 附属参考资料目录
 	SourceRepoID     string // 来源已登记项目库 ID（全局或插件来源时为空）
+	SourcePluginID   string // 若来自插件或市场安装，记录归属插件 ID（design/0037）
+	SourceMarketID   string // 若来自市场安装，记录 "<source_id>/<listing_id>"（design/0037）
 }
 
 // ToProto 将 [SkillRecord] 投影为线协议结构 [*corev1.SkillInfo]。
 func (r SkillRecord) ToProto() *corev1.SkillInfo {
 	return &corev1.SkillInfo{
-		Name:          r.Name,
-		Description:   r.Description,
-		Scope:         r.Scope,
-		Path:          r.OriginPath,
-		Enabled:       r.Enabled,
-		HasReferences: r.HasReferences,
+		Name:           r.Name,
+		Description:    r.Description,
+		Scope:          r.Scope,
+		Path:           r.OriginPath,
+		Enabled:        r.Enabled,
+		HasReferences:  r.HasReferences,
+		SourcePluginId: r.SourcePluginID,
+		SourceMarketId: r.SourceMarketID,
 	}
 }
 
@@ -117,4 +121,10 @@ type SkillRegistry interface {
 
 	// InvalidateProject 使指定虚拟项目的技能发现缓存失效（供挂载仓库、卸载或热切 Worktree 后联动调用）。
 	InvalidateProject(projectID string)
+}
+
+// SkillContentReader 是可选扩展接口，供市场详情面板只读预览任意已发现技能的 SKILL.md 正文与参考文档列表（design/0037）。
+type SkillContentReader interface {
+	// ReadDiscoveredSkill 按受信任可信根逐层防软链校验，安全读取已发现技能的正文（受 MaxSkillReadBytes 限制）。
+	ReadDiscoveredSkill(ctx context.Context, workspaceRoot, projectID, sessionID, name, scope, resourcePath string) (*SkillReadResult, SkillRecord, error)
 }

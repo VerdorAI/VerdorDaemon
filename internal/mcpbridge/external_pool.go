@@ -89,6 +89,14 @@ type pooledExternalClient struct {
 	inFlight    int
 }
 
+type serverRuntimeState struct {
+	fingerprint string
+	status      string // "connected" | "connecting" | "disconnected" | "error" | "disabled"
+	connected   bool
+	lastError   string
+	tools       []contracts.McpToolInfo
+}
+
 type initCall struct {
 	done   chan struct{}
 	client ExternalMCPClient
@@ -108,6 +116,7 @@ type ExternalMCPPool struct {
 	mu           sync.RWMutex
 	configs      map[string]contracts.McpServerConfig
 	clients      map[string]*pooledExternalClient
+	states       map[string]serverRuntimeState
 	inflight     map[string]*initCall
 	approvalHook ToolApprovalHook
 	closed       bool
@@ -151,6 +160,7 @@ func NewExternalMCPPool(opts ExternalPoolOptions) *ExternalMCPPool {
 		requiresApproval: opts.RequiresApproval,
 		configs:          cfgMap,
 		clients:          make(map[string]*pooledExternalClient),
+		states:           make(map[string]serverRuntimeState),
 		inflight:         make(map[string]*initCall),
 		approvalHook:     opts.ApprovalHook,
 	}
@@ -198,6 +208,25 @@ func (p *ExternalMCPPool) RefreshConfigs(ctx context.Context, configs []contract
 			delete(p.clients, serverID)
 		}
 	}
+	for serverID := range p.states {
+		if _, exists := nextConfigs[serverID]; !exists {
+			delete(p.states, serverID)
+		}
+	}
+	for serverID, cfg := range nextConfigs {
+		fp := configFingerprint(cfg)
+		if !cfg.Enabled {
+			p.states[serverID] = serverRuntimeState{
+				fingerprint: fp,
+				status:      "disabled",
+				connected:   false,
+			}
+			continue
+		}
+		if st, exists := p.states[serverID]; exists && st.fingerprint != fp {
+			delete(p.states, serverID)
+		}
+	}
 	p.mu.Unlock()
 
 	return closeExternalClients(ctx, toClose)
@@ -216,6 +245,12 @@ func (p *ExternalMCPPool) ReapIdle(ctx context.Context) int {
 		if now.Sub(entry.lastUsed) >= p.idleTTL {
 			toClose = append(toClose, entry.client)
 			delete(p.clients, serverID)
+			if st, exists := p.states[serverID]; exists && st.connected {
+				st.connected = false
+				st.status = "disconnected"
+				st.tools = nil
+				p.states[serverID] = st
+			}
 		}
 	}
 	p.mu.Unlock()
@@ -237,9 +272,136 @@ func (p *ExternalMCPPool) Close(ctx context.Context) error {
 		toClose = append(toClose, entry.client)
 		delete(p.clients, serverID)
 	}
+	clear(p.states)
 	p.mu.Unlock()
 
 	return closeExternalClients(ctx, toClose)
+}
+
+// RuntimeSnapshots 返回池内所有已配置外部 MCP 服务器的实时运行态快照（按名称升序排列）。
+// 若配置了 ConfigProvider，会先在无锁状态下同步最新配置，绝不持锁执行外部 I/O（incidents/0006）。
+func (p *ExternalMCPPool) RuntimeSnapshots(ctx context.Context) []contracts.McpServerRuntimeSnapshot {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p.configProvider != nil && ctx.Err() == nil {
+		_ = p.syncFromConfigProvider(ctx)
+	}
+
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	names := make([]string, 0, len(p.configs))
+	for name := range p.configs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	out := make([]contracts.McpServerRuntimeSnapshot, 0, len(names))
+	for _, name := range names {
+		out = append(out, p.snapshotForServerLocked(p.configs[name]))
+	}
+	return out
+}
+
+// ReconnectServer 关闭指定外部 MCP 服务器的既有缓存客户端，重新连接并刷新其工具清单后返回最新运行态快照。
+// 若目标服务已禁用，仅关闭旧连接并返回 status="disabled"；所有外部 I/O 均在释放池锁后执行（incidents/0006）。
+func (p *ExternalMCPPool) ReconnectServer(ctx context.Context, name string) (contracts.McpServerRuntimeSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return contracts.McpServerRuntimeSnapshot{}, err
+	}
+	serverID := strings.TrimSpace(name)
+	if serverID == "" {
+		return contracts.McpServerRuntimeSnapshot{}, fmt.Errorf("%w: mcp server name is required", contracts.ErrInvalidArgument)
+	}
+	if err := p.syncFromConfigProvider(ctx); err != nil {
+		return contracts.McpServerRuntimeSnapshot{}, err
+	}
+
+	var (
+		cfg       contracts.McpServerConfig
+		oldClient ExternalMCPClient
+	)
+	for {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return contracts.McpServerRuntimeSnapshot{}, fmt.Errorf("%w: external mcp pool is closed", contracts.ErrPreconditionFailed)
+		}
+		if call, loading := p.inflight[serverID]; loading {
+			p.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return contracts.McpServerRuntimeSnapshot{}, ctx.Err()
+			case <-call.done:
+				continue
+			}
+		}
+		foundCfg, exists := p.configs[serverID]
+		if !exists {
+			p.mu.Unlock()
+			return contracts.McpServerRuntimeSnapshot{}, fmt.Errorf("%w: external mcp server %q not found", contracts.ErrNotFound, serverID)
+		}
+		cfg = cloneMcpServerConfig(foundCfg)
+		if entry, hasClient := p.clients[serverID]; hasClient {
+			oldClient = entry.client
+			delete(p.clients, serverID)
+		}
+		if !cfg.Enabled {
+			p.states[serverID] = serverRuntimeState{
+				fingerprint: configFingerprint(cfg),
+				status:      "disabled",
+				connected:   false,
+			}
+			p.mu.Unlock()
+			if oldClient != nil {
+				_ = oldClient.Close(ctx)
+			}
+			return contracts.McpServerRuntimeSnapshot{
+				Name:      serverID,
+				Status:    "disabled",
+				Connected: false,
+			}, nil
+		}
+		delete(p.states, serverID)
+		p.mu.Unlock()
+		break
+	}
+
+	if oldClient != nil {
+		_ = oldClient.Close(ctx)
+	}
+
+	_, listErr := p.listServerToolsWithTimeout(ctx, cfg)
+	if listErr != nil && ctx.Err() != nil {
+		return contracts.McpServerRuntimeSnapshot{}, ctx.Err()
+	}
+
+	p.mu.RLock()
+	latestCfg, exists := p.configs[serverID]
+	var snap contracts.McpServerRuntimeSnapshot
+	if exists {
+		snap = p.snapshotForServerLocked(latestCfg)
+	} else {
+		snap = contracts.McpServerRuntimeSnapshot{
+			Name:      serverID,
+			Status:    "disconnected",
+			Connected: false,
+		}
+	}
+	p.mu.RUnlock()
+
+	if listErr != nil && snap.Status != "error" && snap.Status != "disabled" {
+		snap.Status = "error"
+		snap.Connected = false
+		snap.LastError = listErr.Error()
+		snap.ToolCount = 0
+		snap.Tools = nil
+	}
+	return snap, nil
 }
 
 // ListTools 枚举所有已启用外部 MCP Server 的工具并冠以 `mcp__<serverID>__<toolName>` 前缀。
@@ -328,21 +490,29 @@ func (p *ExternalMCPPool) listServerToolsWithTimeout(ctx context.Context, cfg co
 	srvCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	fp := configFingerprint(cfg)
 	client, release, err := p.acquireClient(srvCtx, cfg)
 	if err != nil {
+		if ctx.Err() == nil {
+			p.recordServerError(cfg.Name, fp, err)
+		}
 		return nil, err
 	}
 	schemas, err := client.ListTools(srvCtx)
 	release()
 	if err != nil {
-		// 非调用方主 ctx 主动取消导致的失败（含子进程退出、断连或单服务超时）按实例身份淘汰坏客户端。
-		if ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || isTerminalExternalClientError(err)) {
-			p.evictIfSame(cfg.Name, client)
+		// 非调用方主 ctx 主动取消导致的失败（含子进程退出、断连或单服务超时）按实例身份淘汰坏客户端并记录错误态。
+		if ctx.Err() == nil {
+			if errors.Is(err, context.DeadlineExceeded) || isTerminalExternalClientError(err) {
+				p.evictIfSame(cfg.Name, client)
+			}
+			p.recordServerError(cfg.Name, fp, err)
 		}
 		return nil, err
 	}
 
 	defs := make([]contracts.MCPToolDefinition, 0, len(schemas))
+	toolInfos := make([]contracts.McpToolInfo, 0, len(schemas))
 	for _, schema := range schemas {
 		if err := ValidateToolName(schema.Name); err != nil {
 			continue
@@ -360,7 +530,28 @@ func (p *ExternalMCPPool) listServerToolsWithTimeout(ctx context.Context, cfg co
 			RequiresApproval: reqApproval,
 			Source:           "external_mcp",
 		})
+		toolInfos = append(toolInfos, contracts.McpToolInfo{
+			Name:        schema.Name,
+			Description: schema.Description,
+		})
 	}
+	sort.Slice(toolInfos, func(i, j int) bool {
+		return toolInfos[i].Name < toolInfos[j].Name
+	})
+
+	p.mu.Lock()
+	if !p.closed {
+		if latestCfg, ok := p.configs[cfg.Name]; ok && latestCfg.Enabled && configFingerprint(latestCfg) == fp {
+			p.states[cfg.Name] = serverRuntimeState{
+				fingerprint: fp,
+				status:      "connected",
+				connected:   true,
+				lastError:   "",
+				tools:       toolInfos,
+			}
+		}
+	}
+	p.mu.Unlock()
 	return defs, nil
 }
 
@@ -421,14 +612,19 @@ func (p *ExternalMCPPool) CallTool(ctx context.Context, req contracts.MCPToolCal
 		defer callCancel()
 	}
 
+	fp := configFingerprint(cfg)
 	client, release, err := p.acquireClient(callCtx, cfg)
 	if err != nil {
+		if ctx.Err() == nil {
+			p.recordServerError(serverID, fp, err)
+		}
 		return contracts.MCPToolCallResult{}, fmt.Errorf("connect external mcp server %q: %w", serverID, err)
 	}
 	res, callErr := client.CallTool(callCtx, toolName, req.ArgumentsJSON)
 	release()
 	if callErr != nil && ctx.Err() == nil && isTerminalExternalClientError(callErr) {
 		p.evictIfSame(serverID, client)
+		p.recordServerError(serverID, fp, callErr)
 	}
 	return res, callErr
 }
@@ -504,10 +700,33 @@ func (p *ExternalMCPPool) acquireClient(ctx context.Context, cfg contracts.McpSe
 				inFlight:    1,
 			}
 			p.clients[cfg.Name] = entry
+			var preservedTools []contracts.McpToolInfo
+			if prev, ok := p.states[cfg.Name]; ok && prev.fingerprint == fp && len(prev.tools) > 0 {
+				preservedTools = prev.tools
+			}
+			p.states[cfg.Name] = serverRuntimeState{
+				fingerprint: fp,
+				status:      "connected",
+				connected:   true,
+				lastError:   "",
+				tools:       preservedTools,
+			}
 			call.client = client
 			p.mu.Unlock()
 			close(call.done)
 			return client, p.makeReleaseFunc(entry), nil
+		}
+		if !p.closed {
+			if latestCfg, stillExists := p.configs[cfg.Name]; stillExists && latestCfg.Enabled && configFingerprint(latestCfg) == fp {
+				if !errors.Is(err, context.Canceled) {
+					p.states[cfg.Name] = serverRuntimeState{
+						fingerprint: fp,
+						status:      "error",
+						connected:   false,
+						lastError:   err.Error(),
+					}
+				}
+			}
 		}
 		call.err = err
 		p.mu.Unlock()
@@ -539,10 +758,95 @@ func (p *ExternalMCPPool) evictIfSame(serverID string, target ExternalMCPClient)
 	if entry, exists := p.clients[serverID]; exists && entry.client == target {
 		delete(p.clients, serverID)
 		toClose = entry.client
+		if st, ok := p.states[serverID]; ok && st.connected {
+			st.connected = false
+			st.status = "disconnected"
+			st.tools = nil
+			p.states[serverID] = st
+		}
 	}
 	p.mu.Unlock()
 	if toClose != nil {
 		_ = toClose.Close(context.Background())
+	}
+}
+
+func (p *ExternalMCPPool) recordServerError(serverID, fp string, err error) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	p.mu.Lock()
+	if !p.closed {
+		if latestCfg, ok := p.configs[serverID]; ok && latestCfg.Enabled && configFingerprint(latestCfg) == fp {
+			p.states[serverID] = serverRuntimeState{
+				fingerprint: fp,
+				status:      "error",
+				connected:   false,
+				lastError:   err.Error(),
+			}
+		}
+	}
+	p.mu.Unlock()
+}
+
+func (p *ExternalMCPPool) snapshotForServerLocked(cfg contracts.McpServerConfig) contracts.McpServerRuntimeSnapshot {
+	if !cfg.Enabled {
+		return contracts.McpServerRuntimeSnapshot{
+			Name:      cfg.Name,
+			Status:    "disabled",
+			Connected: false,
+		}
+	}
+	if p.closed {
+		return contracts.McpServerRuntimeSnapshot{
+			Name:      cfg.Name,
+			Status:    "disconnected",
+			Connected: false,
+		}
+	}
+	if _, connecting := p.inflight[cfg.Name]; connecting {
+		return contracts.McpServerRuntimeSnapshot{
+			Name:      cfg.Name,
+			Status:    "connecting",
+			Connected: false,
+		}
+	}
+	fp := configFingerprint(cfg)
+	entry, hasClient := p.clients[cfg.Name]
+	st, hasState := p.states[cfg.Name]
+	if hasClient && entry.fingerprint == fp {
+		if hasState && st.fingerprint == fp && st.status == "error" && st.lastError != "" {
+			return contracts.McpServerRuntimeSnapshot{
+				Name:      cfg.Name,
+				Status:    "error",
+				Connected: false,
+				LastError: st.lastError,
+			}
+		}
+		var tools []contracts.McpToolInfo
+		if hasState && st.fingerprint == fp && len(st.tools) > 0 {
+			tools = append([]contracts.McpToolInfo(nil), st.tools...)
+		}
+		return contracts.McpServerRuntimeSnapshot{
+			Name:      cfg.Name,
+			Status:    "connected",
+			Connected: true,
+			ToolCount: uint32(len(tools)),
+			Tools:     tools,
+		}
+	}
+	if hasState && st.fingerprint == fp && st.status == "error" {
+		return contracts.McpServerRuntimeSnapshot{
+			Name:      cfg.Name,
+			Status:    "error",
+			Connected: false,
+			LastError: st.lastError,
+		}
+	}
+	return contracts.McpServerRuntimeSnapshot{
+		Name:      cfg.Name,
+		Status:    "disconnected",
+		Connected: false,
 	}
 }
 

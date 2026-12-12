@@ -59,6 +59,30 @@ service PluginService {
 
   // BrowserImportCookies syncs cookies from the desktop built-in browser into the Daemon cookie store.
   rpc BrowserImportCookies(BrowserImportCookiesRequest) returns (BrowserImportCookiesResponse);
+
+  // ListMarketSources returns all configured Verdor market sources (official built-in and custom sources).
+  rpc ListMarketSources(ListMarketSourcesRequest) returns (ListMarketSourcesResponse);
+
+  // UpsertMarketSource adds or updates a custom market source (or toggles an existing source).
+  rpc UpsertMarketSource(UpsertMarketSourceRequest) returns (UpsertMarketSourceResponse);
+
+  // RemoveMarketSource removes a non-builtin custom market source by ID.
+  rpc RemoveMarketSource(RemoveMarketSourceRequest) returns (RemoveMarketSourceResponse);
+
+  // SearchMarket queries enabled market sources with section/kind/tier/badge filters and pagination.
+  rpc SearchMarket(SearchMarketRequest) returns (SearchMarketResponse);
+
+  // GetMarketItem returns full details, OVERVIEW.md, versions, and platform artifacts for a market listing.
+  rpc GetMarketItem(GetMarketItemRequest) returns (GetMarketItemResponse);
+
+  // InspectMarketItem resolves target platform artifact, trust tier, permissions, and env requirements before installation.
+  rpc InspectMarketItem(InspectMarketItemRequest) returns (InspectMarketItemResponse);
+
+  // InstallMarketItem downloads, verifies SHA-256/signature, atomically installs, and optionally trusts a market item.
+  rpc InstallMarketItem(InstallMarketItemRequest) returns (InstallMarketItemResponse);
+
+  // CheckMarketUpdates checks installed market plugins against configured sources for updates and yanked advisories.
+  rpc CheckMarketUpdates(CheckMarketUpdatesRequest) returns (CheckMarketUpdatesResponse);
 }
 
 message PreviewLinkRequest {
@@ -228,6 +252,7 @@ message PluginInfo {
   repeated PluginLinkRuleInfo links = 19;
   string icon_asset_path = 20;
   ImportedPluginOrigin origin = 21;
+  MarketPluginOrigin market_origin = 22;
 }
 
 message ListPluginsRequest {
@@ -583,4 +608,223 @@ message BrowserImportCookiesRequest {
 message BrowserImportCookiesResponse {
   uint32 imported_count = 1;
   uint32 skipped_count = 2;
+}
+
+// -----------------------------------------------------------------------------
+// VerdorPlugins Dual-Zone Marketplace & Multi-Source Protocol (design/0037)
+// -----------------------------------------------------------------------------
+
+message MarketPluginOrigin {
+  string source_id = 1;
+  string listing_id = 2;
+  string section = 3;
+  string kind = 4;
+  string installed_version = 5;
+  string artifact_target = 6;
+  string artifact_sha256 = 7;
+  string trust_tier = 8;
+  string installed_at = 9;
+}
+
+message MarketSourceInfo {
+  string id = 1;
+  string name = 2;
+  string kind = 3; // "http_api" | "static_index"
+  string url = 4;
+  bool enabled = 5;
+  bool builtin = 6;
+  repeated string pinned_pubkeys = 7;
+  bool auth_configured = 8;
+  uint32 item_count = 9;
+  int64 last_synced_unix_ms = 10;
+  string last_error = 11;
+}
+
+message ListMarketSourcesRequest {
+  bool refresh = 1;
+}
+
+message ListMarketSourcesResponse {
+  repeated MarketSourceInfo sources = 1;
+}
+
+message UpsertMarketSourceRequest {
+  string id = 1;
+  string name = 2;
+  string kind = 3; // "http_api" | "static_index"
+  string url = 4;
+  bool enabled = 5;
+  repeated string pinned_pubkeys = 6;
+  string auth_token = 7; // Write-only optional token for private sources
+  bool clear_auth = 8;
+}
+
+message UpsertMarketSourceResponse {
+  MarketSourceInfo source = 1;
+}
+
+message RemoveMarketSourceRequest {
+  string id = 1;
+}
+
+message RemoveMarketSourceResponse {
+  bool removed = 1;
+  string id = 2;
+}
+
+message MarketListingSummary {
+  string source_id = 1;
+  string listing_id = 2;
+  string section = 3; // "plugins" | "mcp_skills"
+  string kind = 4; // "wasm_plugin" | "grpc_plugin" | "bundle_plugin" | "mcp_server" | "skill"
+  string display_name = 5;
+  string summary = 6;
+  string author = 7;
+  repeated string categories = 8;
+  repeated string tags = 9;
+  string trust_tier = 10; // "T0" | "T1" | "T2" | "T3"
+  string verification_badge = 11; // "official" | "verified" | "upstream" | "custom"
+  string latest_version = 12;
+  string icon_url = 13;
+  bool installed = 14;
+  string installed_plugin_id = 15;
+  string installed_version = 16;
+  bool update_available = 17;
+  bool yanked = 18;
+  bool compat_ok = 19;
+  string compat_note = 20;
+  string updated_at = 21;
+}
+
+message MarketArtifactSpec {
+  string target = 1; // "any" | "darwin-arm64" | ...
+  string format = 2; // "vpkg_zip" | "mcpb" | "skill_zip" | "remote_mcp" | "npm_pkg" | "pypi_pkg" | "oci_pkg"
+  string url = 3;
+  string sha256 = 4;
+  uint64 size_bytes = 5;
+  string mirror_url = 6;
+}
+
+message MarketVersionSpec {
+  string version = 1;
+  string published_at = 2;
+  string release_notes = 3;
+  string status = 4; // "live" | "unlisted" | "yanked"
+  string min_daemon_version = 5;
+  uint32 min_plugin_protocol = 6;
+  repeated MarketArtifactSpec artifacts = 7;
+}
+
+message MarketListingDetail {
+  MarketListingSummary summary = 1;
+  string overview_markdown = 2;
+  string license = 3;
+  string homepage = 4;
+  string repository = 5;
+  repeated string abilities_provides = 6;
+  repeated string abilities_uses = 7;
+  repeated string permissions = 8;
+  repeated MarketVersionSpec versions = 9;
+  repeated ExternalMcpServerPreview mcp_servers = 10;
+  repeated ImportEnvRequirement env_requirements = 11;
+  string advisory_severity = 12;
+  string advisory_reason = 13;
+}
+
+message SearchMarketRequest {
+  string source_id = 1; // Empty = search all enabled sources
+  string section = 2; // Empty = all | "plugins" | "mcp_skills"
+  string kind = 3; // Optional exact kind filter
+  string trust_tier = 4; // Optional comma-separated or single tier
+  string verification_badge = 5;
+  string category = 6;
+  string query = 7;
+  string sort = 8; // "featured" | "updated" | "popular"
+  string cursor = 9;
+  uint32 limit = 10;
+}
+
+message SearchMarketResponse {
+  repeated MarketListingSummary items = 1;
+  string next_cursor = 2;
+  uint32 total_estimate = 3;
+  repeated string warnings = 4;
+}
+
+message GetMarketItemRequest {
+  string source_id = 1;
+  string listing_id = 2;
+}
+
+message GetMarketItemResponse {
+  MarketListingDetail item = 1;
+}
+
+message MarketInspection {
+  string source_id = 1;
+  string listing_id = 2;
+  string suggested_plugin_id = 3;
+  string display_name = 4;
+  string section = 5;
+  string kind = 6;
+  string version = 7;
+  string trust_tier = 8;
+  string verification_badge = 9;
+  MarketArtifactSpec selected_artifact = 10;
+  repeated string permissions = 11;
+  repeated string abilities_provides = 12;
+  repeated ImportEnvRequirement env_requirements = 13;
+  repeated ExternalMcpServerPreview mcp_servers = 14;
+  bool requires_execution_approval = 15;
+  repeated string compat_warnings = 16;
+  bool id_conflict = 17;
+  string existing_plugin_id = 18;
+}
+
+message InspectMarketItemRequest {
+  string source_id = 1;
+  string listing_id = 2;
+  string version = 3; // Optional: empty resolves latest live version
+}
+
+message InspectMarketItemResponse {
+  MarketInspection inspection = 1;
+}
+
+message InstallMarketItemRequest {
+  string source_id = 1;
+  string listing_id = 2;
+  string version = 3;
+  string plugin_id = 4; // Optional override for conflict resolution
+  string expected_sha256 = 5;
+  repeated string approved_permissions = 6;
+  bool approve_execution = 7;
+  map<string, string> env_values = 8;
+  bool overwrite_existing = 9;
+}
+
+message InstallMarketItemResponse {
+  PluginInfo plugin = 1;
+  MarketInspection inspection = 2;
+}
+
+message MarketUpdateEntry {
+  string plugin_id = 1;
+  string source_id = 2;
+  string listing_id = 3;
+  string installed_version = 4;
+  string latest_version = 5;
+  bool update_available = 6;
+  bool yanked = 7;
+  string advisory_severity = 8;
+  string advisory_reason = 9;
+}
+
+message CheckMarketUpdatesRequest {
+  repeated string plugin_ids = 1; // Optional: empty checks all market-installed plugins
+}
+
+message CheckMarketUpdatesResponse {
+  repeated MarketUpdateEntry updates = 1;
+  repeated string warnings = 2;
 }

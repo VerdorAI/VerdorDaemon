@@ -15,6 +15,10 @@ service ConfigService {
   rpc DeleteProviderAuth(DeleteProviderAuthRequest) returns (DeleteProviderAuthResponse);
   rpc TestProviderConnection(TestProviderConnectionRequest) returns (TestProviderConnectionResponse);
   rpc ListMcpServers(ListMcpServersRequest) returns (ListMcpServersResponse);
+  rpc UpsertMcpServer(UpsertMcpServerRequest) returns (UpsertMcpServerResponse);
+  rpc DeleteMcpServer(DeleteMcpServerRequest) returns (DeleteMcpServerResponse);
+  rpc SetMcpServerEnabled(SetMcpServerEnabledRequest) returns (SetMcpServerEnabledResponse);
+  rpc ReconnectMcpServer(ReconnectMcpServerRequest) returns (ReconnectMcpServerResponse);
   rpc UpdateHarnessConfig(UpdateHarnessConfigRequest) returns (UpdateHarnessConfigResponse);
   rpc GetIdentity(GetIdentityRequest) returns (GetIdentityResponse);
   rpc GetDiagnostics(GetDiagnosticsRequest) returns (GetDiagnosticsResponse);
@@ -282,6 +286,11 @@ message ListProviderPresetsResponse {
   repeated ProviderPreset presets = 1;
 }
 
+message McpToolSummary {
+  string name = 1;
+  string description = 2;
+}
+
 message McpServerSummary {
   string name = 1;
   string transport = 2;
@@ -289,12 +298,63 @@ message McpServerSummary {
   bool connected = 4;
   uint32 tool_count = 5;
   string last_error = 6;
+  bool enabled = 7;
+  string status = 8;
+  string origin_kind = 9;
+  string source_plugin_id = 10;
+  repeated McpToolSummary tools = 11;
 }
 
 message ListMcpServersRequest {}
 
 message ListMcpServersResponse {
   repeated McpServerSummary servers = 1;
+}
+
+message UpsertMcpServerRequest {
+  string name = 1;
+  string transport = 2; // "stdio" | "http" | "sse"
+  string command = 3;
+  repeated string args = 4;
+  string cwd = 5;
+  string url = 6;
+  map<string, string> headers = 7;
+  map<string, string> env = 8;
+  repeated string unset_env_keys = 9;
+  repeated string unset_header_keys = 10;
+  uint32 startup_timeout_sec = 11;
+  uint32 tool_timeout_sec = 12;
+  bool enabled = 13;
+}
+
+message UpsertMcpServerResponse {
+  McpServerSummary server = 1;
+}
+
+message DeleteMcpServerRequest {
+  string name = 1;
+}
+
+message DeleteMcpServerResponse {
+  bool deleted = 1;
+  string name = 2;
+}
+
+message SetMcpServerEnabledRequest {
+  string name = 1;
+  bool enabled = 2;
+}
+
+message SetMcpServerEnabledResponse {
+  McpServerSummary server = 1;
+}
+
+message ReconnectMcpServerRequest {
+  string name = 1;
+}
+
+message ReconnectMcpServerResponse {
+  McpServerSummary server = 1;
 }
 
 message UpdateHarnessConfigRequest {

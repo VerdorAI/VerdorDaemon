@@ -743,3 +743,269 @@ func TestExternalMCPPoolSingleInstanceReusePrefixRoutingAndCleanup(t *testing.T)
 		t.Fatalf("second Close should be idempotent, got %v", err)
 	}
 }
+
+// ==============================
+// 5. 外部 MCP 池运行态快照、重连与审批守卫不退化测试（plan/0049 W1.1）
+// ==============================
+
+type fakeExternalMCPClient struct {
+	mu       sync.Mutex
+	tools    []ExternalToolSchema
+	listErr  error
+	callErr  error
+	closed   atomic.Bool
+	closeCnt atomic.Int32
+}
+
+func (f *fakeExternalMCPClient) ListTools(_ context.Context) ([]ExternalToolSchema, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return append([]ExternalToolSchema(nil), f.tools...), nil
+}
+
+func (f *fakeExternalMCPClient) CallTool(_ context.Context, toolName string, _ string) (contracts.MCPToolCallResult, error) {
+	f.mu.Lock()
+	err := f.callErr
+	f.mu.Unlock()
+	if err != nil {
+		return contracts.MCPToolCallResult{}, err
+	}
+	return contracts.MCPToolCallResult{Content: "ok:" + toolName}, nil
+}
+
+func (f *fakeExternalMCPClient) Close(_ context.Context) error {
+	f.closed.Store(true)
+	f.closeCnt.Add(1)
+	return nil
+}
+
+func TestExternalMCPPoolRuntimeSnapshotsReconnectAndApprovalGuard(t *testing.T) {
+	ctx := context.Background()
+
+	var (
+		mu             sync.Mutex
+		clientSeq      int
+		clientsCreated []*fakeExternalMCPClient
+		failBroken     = true
+		slowEntered    = make(chan struct{})
+		slowRelease    = make(chan struct{})
+	)
+
+	factory := func(fctx context.Context, cfg contracts.McpServerConfig) (ExternalMCPClient, error) {
+		switch cfg.Name {
+		case "healthy":
+			mu.Lock()
+			clientSeq++
+			seq := clientSeq
+			c := &fakeExternalMCPClient{
+				tools: []ExternalToolSchema{
+					{Name: fmt.Sprintf("tool_v%d", seq), Description: fmt.Sprintf("Version %d tool", seq)},
+					{Name: "alpha", Description: "Alpha tool"},
+				},
+			}
+			clientsCreated = append(clientsCreated, c)
+			mu.Unlock()
+			return c, nil
+		case "broken":
+			mu.Lock()
+			shouldFail := failBroken
+			mu.Unlock()
+			if shouldFail {
+				return nil, errors.New("dial tcp 127.0.0.1:1: connection refused")
+			}
+			return &fakeExternalMCPClient{
+				tools: []ExternalToolSchema{{Name: "recovered", Description: "Recovered tool"}},
+			}, nil
+		case "slow":
+			select {
+			case <-slowEntered:
+			default:
+				close(slowEntered)
+			}
+			select {
+			case <-slowRelease:
+				return &fakeExternalMCPClient{
+					tools: []ExternalToolSchema{{Name: "slow_tool", Description: "Slow tool"}},
+				}, nil
+			case <-fctx.Done():
+				return nil, fctx.Err()
+			}
+		default:
+			return nil, fmt.Errorf("unexpected server %q", cfg.Name)
+		}
+	}
+
+	var (
+		nowMu   sync.Mutex
+		nowTime = time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	)
+	nowFunc := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return nowTime
+	}
+
+	var (
+		approvalCalls atomic.Int32
+		denyCalls     atomic.Bool
+	)
+	pool := NewExternalMCPPool(ExternalPoolOptions{
+		Configs: []contracts.McpServerConfig{
+			{Name: "healthy", Transport: "http", URL: "https://healthy.example/mcp", Enabled: true},
+			{Name: "broken", Transport: "http", URL: "https://broken.example/mcp", Enabled: true},
+			{Name: "disabled", Transport: "http", URL: "https://disabled.example/mcp", Enabled: false},
+		},
+		ClientFactory: factory,
+		IdleTTL:       5 * time.Minute,
+		NowFunc:       nowFunc,
+		ApprovalHook: func(_ context.Context, req contracts.MCPToolCallRequest, _ contracts.MCPToolDefinition) (bool, string, error) {
+			approvalCalls.Add(1)
+			if denyCalls.Load() {
+				return false, "denied after reconnect", nil
+			}
+			return true, "", nil
+		},
+	})
+	defer func() { _ = pool.Close(context.Background()) }()
+
+	// 1. 初始尚未探测时：启用服为 disconnected，禁用服为 disabled。
+	initSnaps := snapMap(pool.RuntimeSnapshots(ctx))
+	if initSnaps["healthy"].Status != "disconnected" || initSnaps["healthy"].Connected {
+		t.Fatalf("expected healthy initial disconnected, got %+v", initSnaps["healthy"])
+	}
+	if initSnaps["broken"].Status != "disconnected" || initSnaps["broken"].Connected {
+		t.Fatalf("expected broken initial disconnected, got %+v", initSnaps["broken"])
+	}
+	if initSnaps["disabled"].Status != "disabled" || initSnaps["disabled"].Connected {
+		t.Fatalf("expected disabled status, got %+v", initSnaps["disabled"])
+	}
+
+	// 2. 触发 ListTools 后：healthy 记录 connected+tools，broken 记录 error+lastError，disabled 保持 disabled。
+	defs, err := pool.ListTools(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+	if len(defs) != 2 {
+		t.Fatalf("expected 2 tools from healthy server, got %d", len(defs))
+	}
+	afterList := snapMap(pool.RuntimeSnapshots(ctx))
+	hSnap := afterList["healthy"]
+	if !hSnap.Connected || hSnap.Status != "connected" || hSnap.ToolCount != 2 || len(hSnap.Tools) != 2 || hSnap.LastError != "" {
+		t.Fatalf("unexpected healthy snapshot: %+v", hSnap)
+	}
+	if hSnap.Tools[0].Name != "alpha" || hSnap.Tools[1].Name != "tool_v1" {
+		t.Fatalf("expected sorted raw tool names, got %+v", hSnap.Tools)
+	}
+	bSnap := afterList["broken"]
+	if bSnap.Connected || bSnap.Status != "error" || !strings.Contains(bSnap.LastError, "connection refused") {
+		t.Fatalf("unexpected broken snapshot: %+v", bSnap)
+	}
+
+	// 3. ReconnectServer("healthy") 必须关闭旧客户端并拉起新客户端，刷新工具清单。
+	reconnHealthy, err := pool.ReconnectServer(ctx, "healthy")
+	if err != nil {
+		t.Fatalf("ReconnectServer(healthy) failed: %v", err)
+	}
+	if !reconnHealthy.Connected || reconnHealthy.Status != "connected" || reconnHealthy.ToolCount != 2 {
+		t.Fatalf("unexpected reconnected healthy snapshot: %+v", reconnHealthy)
+	}
+	if reconnHealthy.Tools[1].Name != "tool_v2" {
+		t.Fatalf("expected refreshed tool_v2 after reconnect, got %+v", reconnHealthy.Tools)
+	}
+	mu.Lock()
+	if len(clientsCreated) != 2 || !clientsCreated[0].closed.Load() || clientsCreated[1].closed.Load() {
+		mu.Unlock()
+		t.Fatalf("expected first client closed and second active, count=%d", len(clientsCreated))
+	}
+	mu.Unlock()
+
+	// 4. 审批红线回归（incidents/0007）：重连后的 CallTool 仍必须经过 ApprovalHook，严禁绕过！
+	denyCalls.Store(true)
+	deniedRes, err := pool.CallTool(ctx, contracts.MCPToolCallRequest{
+		SessionID: "sess-1",
+		ToolName:  ExternalToolName("healthy", "alpha"),
+	})
+	if err != nil || !deniedRes.IsError || !strings.Contains(deniedRes.Content, "denied after reconnect") {
+		t.Fatalf("expected ApprovalHook to block post-reconnect CallTool, got res=%+v err=%v", deniedRes, err)
+	}
+	if approvalCalls.Load() != 1 {
+		t.Fatalf("expected 1 approval hook call, got %d", approvalCalls.Load())
+	}
+	denyCalls.Store(false)
+
+	// 5. ReconnectServer("disabled") 返回 status="disabled" 且不报错。
+	disSnap, err := pool.ReconnectServer(ctx, "disabled")
+	if err != nil || disSnap.Status != "disabled" || disSnap.Connected {
+		t.Fatalf("expected disabled snapshot on reconnect, got snap=%+v err=%v", disSnap, err)
+	}
+
+	// 6. ReconnectServer("missing") 返回 ErrNotFound。
+	if _, err := pool.ReconnectServer(ctx, "missing"); !errors.Is(err, contracts.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unknown server, got %v", err)
+	}
+
+	// 7. ReconnectServer("broken") 失败时返回 status="error" 与 LastError；修复后再次重连恢复 connected。
+	errSnap, err := pool.ReconnectServer(ctx, "broken")
+	if err != nil || errSnap.Status != "error" || errSnap.Connected || !strings.Contains(errSnap.LastError, "connection refused") {
+		t.Fatalf("expected error snapshot for failing reconnect, got snap=%+v err=%v", errSnap, err)
+	}
+	mu.Lock()
+	failBroken = false
+	mu.Unlock()
+	okSnap, err := pool.ReconnectServer(ctx, "broken")
+	if err != nil || okSnap.Status != "connected" || !okSnap.Connected || okSnap.ToolCount != 1 {
+		t.Fatalf("expected recovered connected snapshot, got snap=%+v err=%v", okSnap, err)
+	}
+
+	// 8. ReapIdle 回收闲置连接后，RuntimeSnapshots 状态应回落为 disconnected。
+	nowMu.Lock()
+	nowTime = nowTime.Add(6 * time.Minute)
+	nowMu.Unlock()
+	if reaped := pool.ReapIdle(ctx); reaped != 2 {
+		t.Fatalf("expected 2 reaped clients, got %d", reaped)
+	}
+	afterReap := snapMap(pool.RuntimeSnapshots(ctx))
+	if afterReap["healthy"].Status != "disconnected" || afterReap["healthy"].Connected {
+		t.Fatalf("expected healthy disconnected after ReapIdle, got %+v", afterReap["healthy"])
+	}
+
+	// 9. 无锁 I/O 并发验证（incidents/0006）：slow 初始化阻塞期间，RuntimeSnapshots 不阻塞且报告 connecting。
+	if err := pool.RefreshConfigs(ctx, []contracts.McpServerConfig{
+		{Name: "slow", Transport: "http", URL: "https://slow.example/mcp", Enabled: true},
+	}); err != nil {
+		t.Fatalf("RefreshConfigs(slow) failed: %v", err)
+	}
+	doneCh := make(chan error, 1)
+	go func() {
+		_, rErr := pool.ReconnectServer(ctx, "slow")
+		doneCh <- rErr
+	}()
+	select {
+	case <-slowEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow server factory to start")
+	}
+	connectingSnaps := snapMap(pool.RuntimeSnapshots(ctx))
+	if connectingSnaps["slow"].Status != "connecting" || connectingSnaps["slow"].Connected {
+		t.Fatalf("expected connecting status during in-flight init, got %+v", connectingSnaps["slow"])
+	}
+	close(slowRelease)
+	if err := <-doneCh; err != nil {
+		t.Fatalf("slow ReconnectServer failed: %v", err)
+	}
+	finalSnaps := snapMap(pool.RuntimeSnapshots(ctx))
+	if finalSnaps["slow"].Status != "connected" || !finalSnaps["slow"].Connected || finalSnaps["slow"].ToolCount != 1 {
+		t.Fatalf("expected slow server connected after release, got %+v", finalSnaps["slow"])
+	}
+}
+
+func snapMap(snaps []contracts.McpServerRuntimeSnapshot) map[string]contracts.McpServerRuntimeSnapshot {
+	out := make(map[string]contracts.McpServerRuntimeSnapshot, len(snaps))
+	for _, s := range snaps {
+		out[s.Name] = s
+	}
+	return out
+}

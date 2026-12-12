@@ -14,6 +14,26 @@ type BrowserCookieSyncServer interface {
 	BrowserImportCookies(ctx context.Context, req *corev1.BrowserImportCookiesRequest) (*corev1.BrowserImportCookiesResponse, error)
 }
 
+// PluginMarketServer 抽象插件多源市场引擎向 [PluginServer] 暴露的 8 个市场 RPC（design/0037）。
+type PluginMarketServer interface {
+	// ListMarketSources 返回已配置的市场源列表及运行态同步摘要。
+	ListMarketSources(ctx context.Context, req *corev1.ListMarketSourcesRequest) (*corev1.ListMarketSourcesResponse, error)
+	// UpsertMarketSource 新增或更新市场源配置与隔离凭据。
+	UpsertMarketSource(ctx context.Context, req *corev1.UpsertMarketSourceRequest) (*corev1.UpsertMarketSourceResponse, error)
+	// RemoveMarketSource 删除指定的自定义市场源。
+	RemoveMarketSource(ctx context.Context, req *corev1.RemoveMarketSourceRequest) (*corev1.RemoveMarketSourceResponse, error)
+	// SearchMarket 聚合检索启用市场源中的插件、MCP 与 Skill 条目。
+	SearchMarket(ctx context.Context, req *corev1.SearchMarketRequest) (*corev1.SearchMarketResponse, error)
+	// GetMarketItem 获取单个市场条目的完整详情与平台资产表。
+	GetMarketItem(ctx context.Context, req *corev1.GetMarketItemRequest) (*corev1.GetMarketItemResponse, error)
+	// InspectMarketItem 执行安装前跨平台选路、风险分级与 ID 冲突预审。
+	InspectMarketItem(ctx context.Context, req *corev1.InspectMarketItemRequest) (*corev1.InspectMarketItemResponse, error)
+	// InstallMarketItem 下载、校验并原子安装目标市场条目。
+	InstallMarketItem(ctx context.Context, req *corev1.InstallMarketItemRequest) (*corev1.InstallMarketItemResponse, error)
+	// CheckMarketUpdates 检查已装受管市场插件的可用更新与 yanked 安全通告。
+	CheckMarketUpdates(ctx context.Context, req *corev1.CheckMarketUpdatesRequest) (*corev1.CheckMarketUpdatesResponse, error)
+}
+
 // PluginRuntimeServer 抽象插件框架委托给 [PluginServer] 暴露的 gRPC 方法子集。
 type PluginRuntimeServer interface {
 	// ListPlugins 列举已发现的插件及其启用、信任与权限状态。
@@ -179,4 +199,87 @@ func (s *PluginServer) BrowserImportCookies(ctx context.Context, req *corev1.Bro
 		return nil, status.Error(codes.Unimplemented, "browser cookie sync unavailable")
 	}
 	return s.browser.BrowserImportCookies(ctx, req)
+}
+
+func (s *PluginServer) marketServer() (PluginMarketServer, error) {
+	if s.runtime == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin market service unavailable")
+	}
+	ms, ok := s.runtime.(PluginMarketServer)
+	if !ok || ms == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin market service unavailable")
+	}
+	return ms, nil
+}
+
+// ListMarketSources 返回已配置的市场源列表；当插件运行时未配置市场服务时返回 [codes.Unimplemented]。
+func (s *PluginServer) ListMarketSources(ctx context.Context, req *corev1.ListMarketSourcesRequest) (*corev1.ListMarketSourcesResponse, error) {
+	ms, err := s.marketServer()
+	if err != nil {
+		return nil, err
+	}
+	return ms.ListMarketSources(ctx, req)
+}
+
+// UpsertMarketSource 新增或更新市场源配置；当插件运行时未配置市场服务时返回 [codes.Unimplemented]。
+func (s *PluginServer) UpsertMarketSource(ctx context.Context, req *corev1.UpsertMarketSourceRequest) (*corev1.UpsertMarketSourceResponse, error) {
+	ms, err := s.marketServer()
+	if err != nil {
+		return nil, err
+	}
+	return ms.UpsertMarketSource(ctx, req)
+}
+
+// RemoveMarketSource 删除指定的自定义市场源；当插件运行时未配置市场服务时返回 [codes.Unimplemented]。
+func (s *PluginServer) RemoveMarketSource(ctx context.Context, req *corev1.RemoveMarketSourceRequest) (*corev1.RemoveMarketSourceResponse, error) {
+	ms, err := s.marketServer()
+	if err != nil {
+		return nil, err
+	}
+	return ms.RemoveMarketSource(ctx, req)
+}
+
+// SearchMarket 聚合检索已启用市场源；当插件运行时未配置市场服务时返回 [codes.Unimplemented]。
+func (s *PluginServer) SearchMarket(ctx context.Context, req *corev1.SearchMarketRequest) (*corev1.SearchMarketResponse, error) {
+	ms, err := s.marketServer()
+	if err != nil {
+		return nil, err
+	}
+	return ms.SearchMarket(ctx, req)
+}
+
+// GetMarketItem 获取市场条目完整详情；当插件运行时未配置市场服务时返回 [codes.Unimplemented]。
+func (s *PluginServer) GetMarketItem(ctx context.Context, req *corev1.GetMarketItemRequest) (*corev1.GetMarketItemResponse, error) {
+	ms, err := s.marketServer()
+	if err != nil {
+		return nil, err
+	}
+	return ms.GetMarketItem(ctx, req)
+}
+
+// InspectMarketItem 执行市场条目安装前预审；当插件运行时未配置市场服务时返回 [codes.Unimplemented]。
+func (s *PluginServer) InspectMarketItem(ctx context.Context, req *corev1.InspectMarketItemRequest) (*corev1.InspectMarketItemResponse, error) {
+	ms, err := s.marketServer()
+	if err != nil {
+		return nil, err
+	}
+	return ms.InspectMarketItem(ctx, req)
+}
+
+// InstallMarketItem 下载、校验并原子安装市场条目；当插件运行时未配置市场服务时返回 [codes.Unimplemented]。
+func (s *PluginServer) InstallMarketItem(ctx context.Context, req *corev1.InstallMarketItemRequest) (*corev1.InstallMarketItemResponse, error) {
+	ms, err := s.marketServer()
+	if err != nil {
+		return nil, err
+	}
+	return ms.InstallMarketItem(ctx, req)
+}
+
+// CheckMarketUpdates 检查已装市场插件的可用更新与撤回告警；当插件运行时未配置市场服务时返回 [codes.Unimplemented]。
+func (s *PluginServer) CheckMarketUpdates(ctx context.Context, req *corev1.CheckMarketUpdatesRequest) (*corev1.CheckMarketUpdatesResponse, error) {
+	ms, err := s.marketServer()
+	if err != nil {
+		return nil, err
+	}
+	return ms.CheckMarketUpdates(ctx, req)
 }

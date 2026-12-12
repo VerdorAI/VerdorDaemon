@@ -5,20 +5,65 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
-var (
-	providerIDKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9:_-]{0,63}$`)
-	customACPSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+// 内置官方扩展市场源常量（design/0037）。
+const (
+	OfficialMarketSourceID   = "official"
+	OfficialMarketSourceName = "Verdor 官方市场"
+	OfficialMarketSourceKind = "http_api"
+	OfficialMarketSourceURL  = "https://plugins.verdor.dev"
+
+	maxMcpServerNameLength = 128
 )
+
+var (
+	_ contracts.McpConfigManager    = (*Manager)(nil)
+	_ contracts.MarketSourceManager = (*Manager)(nil)
+
+	providerIDKeyPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9:_-]{0,63}$`)
+	customACPSlugPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+	marketSourceIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+)
+
+// ValidateMcpServerName 校验外部 MCP 服务器名称是否合法（与 mcpbridge.ValidateServerID 保持一致，阻断双下划线与路径字符）。
+func ValidateMcpServerName(raw string) error {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return fmt.Errorf("%w: mcp server name is required", contracts.ErrInvalidArgument)
+	}
+	if len(name) > maxMcpServerNameLength {
+		return fmt.Errorf("%w: mcp server name %q exceeds max length %d", contracts.ErrInvalidArgument, name, maxMcpServerNameLength)
+	}
+	if strings.Contains(name, "__") {
+		return fmt.Errorf("%w: mcp server name %q cannot contain '__'", contracts.ErrInvalidArgument, name)
+	}
+	for _, r := range name {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\' {
+			return fmt.Errorf("%w: mcp server name %q contains invalid character", contracts.ErrInvalidArgument, name)
+		}
+	}
+	return nil
+}
+
+// ValidateMarketSourceID 校验扩展市场源唯一标识是否合法（小写字母、数字、下划线或连字符，长度 1..64）。
+func ValidateMarketSourceID(raw string) error {
+	id := strings.TrimSpace(raw)
+	if !marketSourceIDPattern.MatchString(id) {
+		return fmt.Errorf("%w: invalid market source id %q (expected lowercase ^[a-z0-9][a-z0-9_-]{0,63}$)", contracts.ErrInvalidArgument, raw)
+	}
+	return nil
+}
 
 // ValidateProviderIDKey 校验 settings.json harnesses 映射中的 provider_id 键名是否合法。
 func ValidateProviderIDKey(raw string) error {
@@ -366,7 +411,7 @@ func (m *Manager) DeleteCustomACPProvider(_ context.Context, rawProviderID strin
 	return true, providerID, nil
 }
 
-// ListMcpServers 读取 settings.json 并返回已配置的全部 MCP 服务器条目切片副本。
+// ListMcpServers 读取 settings.json 并返回已配置的全部 MCP 服务器条目深拷贝切片。
 func (m *Manager) ListMcpServers(_ context.Context) ([]contracts.McpServerConfig, error) {
 	unlock, err := m.lockConfig()
 	if err != nil {
@@ -379,8 +424,382 @@ func (m *Manager) ListMcpServers(_ context.Context) ([]contracts.McpServerConfig
 		return nil, err
 	}
 	out := make([]contracts.McpServerConfig, len(cfg.McpServers))
-	copy(out, cfg.McpServers)
+	for i, s := range cfg.McpServers {
+		out[i] = cloneMcpServerConfig(s)
+	}
 	return out, nil
+}
+
+// UpsertMcpServer 新增或局部更新 settings.json 中的手工 MCP 服务器配置并原子写回磁盘。
+// 支持 env / headers 的增量合并与 unset_*_keys 显式删除，并在更新既有条目时保留 tool_approval_overrides。
+func (m *Manager) UpsertMcpServer(_ context.Context, req contracts.McpServerUpsert) (*contracts.McpServerConfig, error) {
+	name := strings.TrimSpace(req.Name)
+	if err := ValidateMcpServerName(name); err != nil {
+		return nil, err
+	}
+	transport := strings.ToLower(strings.TrimSpace(req.Transport))
+	if transport == "" && strings.TrimSpace(req.Command) != "" {
+		transport = "stdio"
+	}
+	switch transport {
+	case "stdio":
+		if strings.TrimSpace(req.Command) == "" {
+			return nil, fmt.Errorf("%w: stdio mcp server %q requires non-empty command", contracts.ErrInvalidArgument, name)
+		}
+	case "http", "sse":
+		if err := validateHTTPOrHTTPSURL(req.URL, transport+" mcp server url"); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("%w: unsupported mcp transport %q (expected stdio|http|sse)", contracts.ErrInvalidArgument, req.Transport)
+	}
+	if req.StartupTimeoutSec < 0 {
+		return nil, fmt.Errorf("%w: startup_timeout_sec cannot be negative", contracts.ErrInvalidArgument)
+	}
+	if req.ToolTimeoutSec < 0 {
+		return nil, fmt.Errorf("%w: tool_timeout_sec cannot be negative", contracts.ErrInvalidArgument)
+	}
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	cfg, err := m.readSettingsUnlocked()
+	if err != nil {
+		return nil, err
+	}
+
+	existingIdx := -1
+	var existing contracts.McpServerConfig
+	for i, s := range cfg.McpServers {
+		if strings.TrimSpace(s.Name) == name {
+			existingIdx = i
+			existing = s
+			break
+		}
+	}
+
+	mergedEnv := mergeStringMapWithUnset(existing.Env, req.Env, req.UnsetEnvKeys)
+	mergedHeaders := mergeStringMapWithUnset(existing.Headers, req.Headers, req.UnsetHeaderKeys)
+
+	var overrides map[string]string
+	if len(existing.ToolApprovalOverrides) > 0 {
+		overrides = make(map[string]string, len(existing.ToolApprovalOverrides))
+		for k, v := range existing.ToolApprovalOverrides {
+			overrides[k] = v
+		}
+	}
+
+	entry := contracts.McpServerConfig{
+		Name:                  name,
+		Transport:             transport,
+		Headers:               mergedHeaders,
+		Env:                   mergedEnv,
+		StartupTimeoutSec:     req.StartupTimeoutSec,
+		ToolTimeoutSec:        req.ToolTimeoutSec,
+		ToolApprovalOverrides: overrides,
+		Enabled:               req.Enabled,
+	}
+	if transport == "stdio" {
+		entry.Command = strings.TrimSpace(req.Command)
+		if len(req.Args) > 0 {
+			entry.Args = append([]string(nil), req.Args...)
+		}
+		entry.Cwd = strings.TrimSpace(req.Cwd)
+	} else {
+		entry.URL = strings.TrimSpace(req.URL)
+	}
+
+	if existingIdx >= 0 {
+		cfg.McpServers[existingIdx] = entry
+	} else {
+		cfg.McpServers = append(cfg.McpServers, entry)
+	}
+
+	if err := validateSettingsStruct(cfg); err != nil {
+		return nil, err
+	}
+	if err := m.writeSettingsUnlocked(cfg); err != nil {
+		return nil, err
+	}
+	cloned := cloneMcpServerConfig(entry)
+	return &cloned, nil
+}
+
+// DeleteMcpServer 移除 settings.json 中指定名称的手工 MCP 服务器条目并原子写回。
+func (m *Manager) DeleteMcpServer(_ context.Context, rawName string) (bool, error) {
+	name := strings.TrimSpace(rawName)
+	if err := ValidateMcpServerName(name); err != nil {
+		return false, err
+	}
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	cfg, err := m.readSettingsUnlocked()
+	if err != nil {
+		return false, err
+	}
+
+	foundIdx := -1
+	for i, s := range cfg.McpServers {
+		if strings.TrimSpace(s.Name) == name {
+			foundIdx = i
+			break
+		}
+	}
+	if foundIdx < 0 {
+		return false, nil
+	}
+
+	cfg.McpServers = append(cfg.McpServers[:foundIdx], cfg.McpServers[foundIdx+1:]...)
+	if len(cfg.McpServers) == 0 {
+		cfg.McpServers = nil
+	}
+	if err := m.writeSettingsUnlocked(cfg); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// SetMcpServerEnabled 切换 settings.json 中指定手工 MCP 服务器的启用状态并原子写回磁盘。
+func (m *Manager) SetMcpServerEnabled(_ context.Context, rawName string, enabled bool) (*contracts.McpServerConfig, error) {
+	name := strings.TrimSpace(rawName)
+	if err := ValidateMcpServerName(name); err != nil {
+		return nil, err
+	}
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	cfg, err := m.readSettingsUnlocked()
+	if err != nil {
+		return nil, err
+	}
+
+	for i, s := range cfg.McpServers {
+		if strings.TrimSpace(s.Name) == name {
+			cfg.McpServers[i].Enabled = enabled
+			if err := m.writeSettingsUnlocked(cfg); err != nil {
+				return nil, err
+			}
+			cloned := cloneMcpServerConfig(cfg.McpServers[i])
+			return &cloned, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: mcp server %q not found in settings", contracts.ErrNotFound, name)
+}
+
+// ListMarketSources 返回已订阅的全部扩展市场源列表，并始终确保内置官方源（id="official"）位于首位。
+// 若用户在 settings.json 中显式覆写了官方源的 enabled 状态，保留用户配置；官方源的 URL、kind 与 builtin 属性不可篡改。
+func (m *Manager) ListMarketSources(_ context.Context) ([]contracts.MarketSourceConfig, error) {
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	cfg, err := m.readSettingsUnlocked()
+	if err != nil {
+		return nil, err
+	}
+
+	official := defaultOfficialMarketSource()
+	custom := make([]contracts.MarketSourceConfig, 0, len(cfg.MarketSources))
+	seen := map[string]struct{}{OfficialMarketSourceID: {}}
+
+	for _, s := range cfg.MarketSources {
+		id := strings.ToLower(strings.TrimSpace(s.ID))
+		if id == "" {
+			continue
+		}
+		if id == OfficialMarketSourceID {
+			official.Enabled = s.Enabled
+			if name := strings.TrimSpace(s.Name); name != "" {
+				official.Name = name
+			}
+			if len(s.PinnedPubkeys) > 0 {
+				official.PinnedPubkeys = cloneTrimmedSlice(s.PinnedPubkeys)
+			}
+			official.AuthSecretRef = strings.TrimSpace(s.AuthSecretRef)
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		entry := cloneMarketSourceConfig(s)
+		entry.ID = id
+		entry.Builtin = false
+		if strings.TrimSpace(entry.Name) == "" {
+			entry.Name = id
+		}
+		custom = append(custom, entry)
+	}
+
+	out := make([]contracts.MarketSourceConfig, 0, 1+len(custom))
+	out = append(out, official)
+	out = append(out, custom...)
+	return out, nil
+}
+
+// UpsertMarketSource 新增或更新 settings.json 中 market_sources[] 的指定市场源配置并原子写回。
+// 校验源 ID 与 URL（仅允许 http/https），且严禁修改内置官方源的 URL 或 kind。
+func (m *Manager) UpsertMarketSource(_ context.Context, src contracts.MarketSourceConfig) (*contracts.MarketSourceConfig, error) {
+	id := strings.ToLower(strings.TrimSpace(src.ID))
+	if err := ValidateMarketSourceID(id); err != nil {
+		return nil, err
+	}
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	cfg, err := m.readSettingsUnlocked()
+	if err != nil {
+		return nil, err
+	}
+
+	existingIdx := -1
+	var existing contracts.MarketSourceConfig
+	for i, s := range cfg.MarketSources {
+		if strings.ToLower(strings.TrimSpace(s.ID)) == id {
+			existingIdx = i
+			existing = s
+			break
+		}
+	}
+
+	rawKind := strings.ToLower(strings.TrimSpace(src.Kind))
+	rawURL := strings.TrimSpace(src.URL)
+	rawName := strings.TrimSpace(src.Name)
+
+	var updated contracts.MarketSourceConfig
+	if id == OfficialMarketSourceID || (existingIdx >= 0 && existing.Builtin) {
+		if rawURL != "" && rawURL != OfficialMarketSourceURL {
+			return nil, fmt.Errorf("%w: builtin market source %q url cannot be modified", contracts.ErrPreconditionFailed, id)
+		}
+		if rawKind != "" && rawKind != OfficialMarketSourceKind {
+			return nil, fmt.Errorf("%w: builtin market source %q kind cannot be modified", contracts.ErrPreconditionFailed, id)
+		}
+		name := rawName
+		if name == "" {
+			if existingName := strings.TrimSpace(existing.Name); existingName != "" {
+				name = existingName
+			} else {
+				name = OfficialMarketSourceName
+			}
+		}
+		pinned := cloneTrimmedSlice(src.PinnedPubkeys)
+		if len(pinned) == 0 && len(existing.PinnedPubkeys) > 0 && src.PinnedPubkeys == nil {
+			pinned = cloneTrimmedSlice(existing.PinnedPubkeys)
+		}
+		updated = contracts.MarketSourceConfig{
+			ID:            OfficialMarketSourceID,
+			Name:          name,
+			Kind:          OfficialMarketSourceKind,
+			URL:           OfficialMarketSourceURL,
+			Enabled:       src.Enabled,
+			Builtin:       true,
+			PinnedPubkeys: pinned,
+			AuthSecretRef: strings.TrimSpace(src.AuthSecretRef),
+		}
+		if existingIdx >= 0 {
+			cfg.MarketSources[existingIdx] = updated
+		} else {
+			cfg.MarketSources = append([]contracts.MarketSourceConfig{updated}, cfg.MarketSources...)
+		}
+	} else {
+		if rawKind != "http_api" && rawKind != "static_index" {
+			return nil, fmt.Errorf("%w: invalid market source kind %q (expected http_api|static_index)", contracts.ErrInvalidArgument, src.Kind)
+		}
+		if err := validateHTTPOrHTTPSURL(rawURL, "market source url"); err != nil {
+			return nil, err
+		}
+		name := rawName
+		if name == "" {
+			name = id
+		}
+		updated = contracts.MarketSourceConfig{
+			ID:            id,
+			Name:          name,
+			Kind:          rawKind,
+			URL:           rawURL,
+			Enabled:       src.Enabled,
+			Builtin:       false,
+			PinnedPubkeys: cloneTrimmedSlice(src.PinnedPubkeys),
+			AuthSecretRef: strings.TrimSpace(src.AuthSecretRef),
+		}
+		if existingIdx >= 0 {
+			cfg.MarketSources[existingIdx] = updated
+		} else {
+			cfg.MarketSources = append(cfg.MarketSources, updated)
+		}
+	}
+
+	if err := validateSettingsStruct(cfg); err != nil {
+		return nil, err
+	}
+	if err := m.writeSettingsUnlocked(cfg); err != nil {
+		return nil, err
+	}
+	cloned := cloneMarketSourceConfig(updated)
+	return &cloned, nil
+}
+
+// RemoveMarketSource 移除 settings.json 中指定的自定义市场源；严禁删除 builtin=true 的官方源。
+func (m *Manager) RemoveMarketSource(_ context.Context, rawID string) (bool, error) {
+	id := strings.ToLower(strings.TrimSpace(rawID))
+	if err := ValidateMarketSourceID(id); err != nil {
+		return false, err
+	}
+	if id == OfficialMarketSourceID {
+		return false, fmt.Errorf("%w: builtin market source %q cannot be removed", contracts.ErrPreconditionFailed, id)
+	}
+
+	unlock, err := m.lockConfig()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	cfg, err := m.readSettingsUnlocked()
+	if err != nil {
+		return false, err
+	}
+
+	foundIdx := -1
+	for i, s := range cfg.MarketSources {
+		if strings.ToLower(strings.TrimSpace(s.ID)) == id {
+			if s.Builtin {
+				return false, fmt.Errorf("%w: builtin market source %q cannot be removed", contracts.ErrPreconditionFailed, id)
+			}
+			foundIdx = i
+			break
+		}
+	}
+	if foundIdx < 0 {
+		return false, nil
+	}
+
+	cfg.MarketSources = append(cfg.MarketSources[:foundIdx], cfg.MarketSources[foundIdx+1:]...)
+	if len(cfg.MarketSources) == 0 {
+		cfg.MarketSources = nil
+	}
+	if err := m.writeSettingsUnlocked(cfg); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // HarnessKindKey 返回执行引擎枚举在 settings.json 中使用的规范 snake_case 键名。
@@ -511,4 +930,102 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 		return err
 	}
 	return nil
+}
+
+func defaultOfficialMarketSource() contracts.MarketSourceConfig {
+	return contracts.MarketSourceConfig{
+		ID:      OfficialMarketSourceID,
+		Name:    OfficialMarketSourceName,
+		Kind:    OfficialMarketSourceKind,
+		URL:     OfficialMarketSourceURL,
+		Enabled: true,
+		Builtin: true,
+	}
+}
+
+func validateHTTPOrHTTPSURL(raw, fieldName string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("%w: %s is required", contracts.ErrInvalidArgument, fieldName)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("%w: invalid %s %q: %v", contracts.ErrInvalidArgument, fieldName, raw, err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
+		return fmt.Errorf("%w: %s must be an http or https URL with non-empty host (got %q)", contracts.ErrInvalidArgument, fieldName, raw)
+	}
+	return nil
+}
+
+func mergeStringMapWithUnset(existing, patch map[string]string, unsetKeys []string) map[string]string {
+	merged := make(map[string]string, len(existing)+len(patch))
+	for k, v := range existing {
+		merged[k] = v
+	}
+	for _, k := range unsetKeys {
+		delete(merged, strings.TrimSpace(k))
+	}
+	for k, v := range patch {
+		trimmedKey := strings.TrimSpace(k)
+		if trimmedKey == "" {
+			continue
+		}
+		merged[trimmedKey] = v
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
+func cloneTrimmedSlice(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func cloneMcpServerConfig(cfg contracts.McpServerConfig) contracts.McpServerConfig {
+	cloned := cfg
+	if len(cfg.Args) > 0 {
+		cloned.Args = append([]string(nil), cfg.Args...)
+	}
+	if len(cfg.Headers) > 0 {
+		cloned.Headers = make(map[string]string, len(cfg.Headers))
+		for k, v := range cfg.Headers {
+			cloned.Headers[k] = v
+		}
+	}
+	if len(cfg.Env) > 0 {
+		cloned.Env = make(map[string]string, len(cfg.Env))
+		for k, v := range cfg.Env {
+			cloned.Env[k] = v
+		}
+	}
+	if len(cfg.ToolApprovalOverrides) > 0 {
+		cloned.ToolApprovalOverrides = make(map[string]string, len(cfg.ToolApprovalOverrides))
+		for k, v := range cfg.ToolApprovalOverrides {
+			cloned.ToolApprovalOverrides[k] = v
+		}
+	}
+	return cloned
+}
+
+func cloneMarketSourceConfig(src contracts.MarketSourceConfig) contracts.MarketSourceConfig {
+	cloned := src
+	if len(src.PinnedPubkeys) > 0 {
+		cloned.PinnedPubkeys = append([]string(nil), src.PinnedPubkeys...)
+	}
+	return cloned
 }

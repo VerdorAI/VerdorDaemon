@@ -63,6 +63,12 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"executablePath":                {},
 	"persistenceMode":               {},
 	"browserPersistenceMode":        {},
+	"marketSources":                 {},
+	"pinnedPubkeys":                 {},
+	"authSecretRef":                 {},
+	"startupTimeoutSec":             {},
+	"toolTimeoutSec":                {},
+	"toolApprovalOverrides":         {},
 }
 
 func isForbiddenCamelKey(key string) bool {
@@ -135,7 +141,17 @@ func validateSettingsRawJSON(raw map[string]any) error {
 			if arr, ok := v.([]any); ok {
 				for idx, elem := range arr {
 					if obj, ok := elem.(map[string]any); ok {
-						if err := validateNoForbiddenCamelCase(obj, fmt.Sprintf("mcp_servers[%d]", idx), map[string]bool{"env": true}); err != nil {
+						if err := validateNoForbiddenCamelCase(obj, fmt.Sprintf("mcp_servers[%d]", idx), map[string]bool{"env": true, "headers": true, "tool_approval_overrides": true}); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		case "market_sources":
+			if arr, ok := v.([]any); ok {
+				for idx, elem := range arr {
+					if obj, ok := elem.(map[string]any); ok {
+						if err := validateNoForbiddenCamelCase(obj, fmt.Sprintf("market_sources[%d]", idx), nil); err != nil {
 							return err
 						}
 					}

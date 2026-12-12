@@ -68,6 +68,7 @@ type SettingsConfig struct {
 	Harnesses            map[string]HarnessConfigEntry    `json:"harnesses,omitempty"`            // 按 provider_id（兼容旧 snake_case 键名）索引的各执行引擎配置
 	CustomACPProviders   map[string]CustomACPProviderSpec `json:"custom_acp_providers,omitempty"` // 用户自定义的具名外部 ACP 代理声明（键为小写 slug，生成 custom:<slug>）
 	McpServers           []McpServerConfig             `json:"mcp_servers,omitempty"`            // 守护进程托管的 MCP 服务器配置列表
+	MarketSources        []MarketSourceConfig          `json:"market_sources,omitempty"`         // 已订阅的扩展市场源列表（内置官方源 + 用户自定义私有源，见 design/0037）
 	Plugins              *PluginsConfig                `json:"plugins,omitempty"`                // 插件子系统功能开关与单插件禁用配置
 	BambooCapabilities   *BambooCapabilitiesConfig     `json:"bamboo_capabilities,omitempty"`    // 平台内置高阶能力（Bamboo）总开关、轻量默认模型与子能力配置
 	HarnessPool          *HarnessPoolConfig            `json:"harness_pool,omitempty"`           // 外部执行引擎懒唤醒、闲置休眠与 ACP 按桶连接池调度参数
@@ -442,6 +443,65 @@ type McpServerConfig struct {
 	ToolTimeoutSec        int               `json:"tool_timeout_sec,omitempty"`        // 可选：单次工具调用超时时间（秒）
 	ToolApprovalOverrides map[string]string `json:"tool_approval_overrides,omitempty"` // 可选：按工具名称覆盖审批策略（"prompt" / "approve"）
 	Enabled               bool              `json:"enabled"`                           // 标识该 MCP 服务器是否处于启用状态
+}
+
+// McpToolInfo 描述 MCP 服务器暴露的单个工具摘要，供市场详情与运行态快照复用。
+type McpToolInfo struct {
+	Name        string // MCP 原始工具名
+	Description string // 工具功能简介
+}
+
+// McpServerRuntimeSnapshot 描述单台外部 MCP 服务器在 ExternalMCPPool 中的实时运行状态。
+type McpServerRuntimeSnapshot struct {
+	Name      string        // MCP 逻辑服务名
+	Status    string        // "connected" | "connecting" | "disconnected" | "error" | "disabled"
+	Connected bool          // 当前是否已建立有效连接
+	ToolCount uint32        // 已发现的可用工具数量
+	LastError string        // 最近一次连接或探测错误摘要
+	Tools     []McpToolInfo // 已发现的工具摘要列表
+}
+
+// McpServerUpsert 描述通过 ConfigService 新增或局部更新 settings.json 中手工 MCP 服务器的请求。
+type McpServerUpsert struct {
+	Name              string            // 逻辑服务名
+	Transport         string            // "stdio" | "http" | "sse"
+	Command           string            // stdio 可执行命令
+	Args              []string          // stdio 命令行参数
+	Cwd               string            // 可选工作目录
+	URL               string            // http/sse 远端 URL
+	Headers           map[string]string // 新增或覆盖的 HTTP 请求头
+	Env               map[string]string // 新增或覆盖的环境变量
+	UnsetEnvKeys      []string          // 显式删除的环境变量键
+	UnsetHeaderKeys   []string          // 显式删除的请求头键
+	StartupTimeoutSec int               // 可选握手超时（秒）
+	ToolTimeoutSec    int               // 可选单次调用超时（秒）
+	Enabled           bool              // 是否启用
+}
+
+// McpConfigManager 是可选扩展接口，供支持对 settings.json 中手工 MCP 服务器执行增删改启停的 ConfigManager 实现。
+type McpConfigManager interface {
+	UpsertMcpServer(ctx context.Context, req McpServerUpsert) (*McpServerConfig, error)
+	DeleteMcpServer(ctx context.Context, name string) (bool, error)
+	SetMcpServerEnabled(ctx context.Context, name string, enabled bool) (*McpServerConfig, error)
+}
+
+// MarketSourceConfig 描述 ~/.verdor/daemon/settings.json 中持久化的一条市场源订阅配置（design/0037）。
+type MarketSourceConfig struct {
+	ID            string   `json:"id"`                        // 唯一源标识（官方内置源固定为 "official"）
+	Name          string   `json:"name"`                      // 面向界面的友好源名称
+	Kind          string   `json:"kind"`                      // 源协议形态："http_api" | "static_index"
+	URL           string   `json:"url"`                       // API 根地址或静态 verdor-market.index.json 地址
+	Enabled       bool     `json:"enabled"`                   // 是否参与聚合搜索与更新检查
+	Builtin       bool     `json:"builtin,omitempty"`         // 是否为官方内置源（不可删除）
+	PinnedPubkeys []string `json:"pinned_pubkeys,omitempty"`  // 可选：钉扎的 Ed25519 公钥列表
+	AuthSecretRef string   `json:"auth_secret_ref,omitempty"` // 可选：私有源凭据隔离引用键（绝不写明文令牌）
+}
+
+// MarketSourceManager 是可选扩展接口，供支持维护 settings.json 中 market_sources[] 的 ConfigManager 实现。
+type MarketSourceManager interface {
+	ListMarketSources(ctx context.Context) ([]MarketSourceConfig, error)
+	UpsertMarketSource(ctx context.Context, src MarketSourceConfig) (*MarketSourceConfig, error)
+	RemoveMarketSource(ctx context.Context, id string) (bool, error)
 }
 
 // ModelsConfig 映射 ~/.verdor/daemon/models.json 的模型提供商目录配置（采用 snake_case 键名）。

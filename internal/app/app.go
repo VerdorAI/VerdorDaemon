@@ -436,6 +436,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 					out = append(out, skills.PluginSkillSource{
 						PluginID:  d.PluginID,
 						SkillsDir: d.SkillsDir,
+						MarketID:  d.MarketID,
 					})
 				}
 				return out, nil
@@ -596,8 +597,10 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	pluginServer := r.deps.PluginServer
 	if pluginServer == nil {
+		marketSources, _ := r.deps.Config.(contracts.MarketSourceManager)
 		broker := plugin.NewBroker(plugin.BrokerConfig{
 			ConfigManager: r.deps.Config,
+			MarketSources: marketSources,
 			Store:         r.deps.Store,
 			Notices:       r.noticeBus,
 			PromptSink:    r.corePool,
@@ -653,6 +656,61 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	if r.mcpBridge != nil && r.corePool != nil {
 		r.mcpBridge.SetToolFilter(r.corePool.MCPToolFilter())
+	}
+
+	// 将实时 MCP 连接池、插件托管 MCP 来源及热重载钩子统一注入 ConfigServiceHandler。
+	if mcpSetter, ok := cfgServer.(interface {
+		SetMCPRuntimeProvider(func(context.Context) []contracts.McpServerRuntimeSnapshot)
+		SetMCPReconnectHandler(func(context.Context, string) (contracts.McpServerRuntimeSnapshot, error))
+		SetPluginMCPProvider(func(context.Context) []config.PluginMcpEntry)
+		SetMCPRefreshCallback(func(context.Context))
+	}); ok {
+		mcpSetter.SetMCPRuntimeProvider(func(c context.Context) []contracts.McpServerRuntimeSnapshot {
+			r.mu.RLock()
+			extPool := r.externalMCPPool
+			r.mu.RUnlock()
+			if extPool == nil {
+				return nil
+			}
+			return extPool.RuntimeSnapshots(c)
+		})
+		mcpSetter.SetMCPReconnectHandler(func(c context.Context, name string) (contracts.McpServerRuntimeSnapshot, error) {
+			r.mu.RLock()
+			extPool := r.externalMCPPool
+			r.mu.RUnlock()
+			if extPool == nil {
+				return contracts.McpServerRuntimeSnapshot{}, contracts.ErrNotFound
+			}
+			return extPool.ReconnectServer(c, name)
+		})
+		mcpSetter.SetPluginMCPProvider(func(c context.Context) []config.PluginMcpEntry {
+			r.mu.RLock()
+			broker := r.pluginBroker
+			r.mu.RUnlock()
+			if broker == nil {
+				return nil
+			}
+			entries := broker.ListEnabledMcpServerEntries(c)
+			out := make([]config.PluginMcpEntry, 0, len(entries))
+			for _, e := range entries {
+				out = append(out, config.PluginMcpEntry{
+					Config:   e.Config,
+					PluginID: e.PluginID,
+				})
+			}
+			return out
+		})
+		mcpSetter.SetMCPRefreshCallback(func(c context.Context) {
+			r.mu.RLock()
+			extPool := r.externalMCPPool
+			r.mu.RUnlock()
+			if extPool == nil {
+				return
+			}
+			if cfgs, cErr := r.aggregateExternalMCPConfigs(c); cErr == nil {
+				_ = extPool.RefreshConfigs(c, cfgs)
+			}
+		})
 	}
 
 	svcs := transport.Services{

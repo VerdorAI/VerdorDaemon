@@ -2,11 +2,13 @@ package plugin
 
 import (
 	"errors"
+	"net/http"
 	"sync"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/plugin/market"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
 )
 
@@ -41,8 +43,11 @@ type BrokerConfig struct {
 	HostVersion      string                  // 握手时通告给外部插件的宿主版本标识
 	McpInvoker       McpToolInvoker          // 可选的外部 MCP JSON-RPC 工具调用器
 	GrpcConfig       GrpcSupervisorConfig    // 外部 gRPC 插件子进程监督器配置覆盖项
-	CallbackOptions  []HostCallbackOption    // 透传至 HostCallbackHub 的定制选项列表
-	OnPluginsChanged func()                  // 可选回调：插件安装、更新、卸载或信任变更后刷新宿主 Skill/MCP 缓存
+	CallbackOptions      []HostCallbackOption          // 透传至 HostCallbackHub 的定制选项列表
+	OnPluginsChanged     func()                        // 可选回调：插件安装、更新、卸载或信任变更后刷新宿主 Skill/MCP 缓存
+	MarketSources        contracts.MarketSourceManager // 可选：市场源持久化管理器（为空时自动尝试从 ConfigManager 断言获取或退化为内存表）
+	MarketHTTPClient     *http.Client                  // 可选：市场目录与更新接口 HTTP 客户端（便于测试注入）
+	MarketDownloadClient *http.Client                  // 可选：市场包体下载 HTTP 客户端（便于测试注入）
 }
 
 // Broker 是 VerdorDaemon 的中央插件注册表、信任守卫与多运行时能力调度器，
@@ -57,6 +62,9 @@ type Broker struct {
 
 	mu       sync.RWMutex                   // 保护内置插件注册表 builtins 的读写锁
 	builtins map[string]*BuiltinPluginEntry // 按 pluginID 索引的官方内置插件表
+
+	marketMu  sync.Mutex      // 保护懒初始化的多源市场引擎 marketSvc
+	marketSvc *market.Service // 多源扩展市场引擎实例（按需初始化）
 }
 
 // NewBroker 构造就绪的插件 [Broker]，装配授权管理器、回调中心、WASM 运行时、

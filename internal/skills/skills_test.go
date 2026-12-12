@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -518,4 +519,269 @@ func TestRegistryConcurrentRaceSafety(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestPluginSkillSourceTrackingAndProto(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	marketPluginDir := filepath.Join(tmp, "market-plugin-skills")
+	localPluginDir := filepath.Join(tmp, "local-plugin-skills")
+
+	helperWriteSkill(t, marketPluginDir, "market-review", "---\nname: market-review\ndescription: Market review skill\n---\n# Review\n", map[string]string{
+		"references/checklist.md": "# Checklist\n",
+	})
+	helperWriteSkill(t, localPluginDir, "local-helper", "---\nname: local-helper\ndescription: Local plugin skill\n---\n# Local\n", nil)
+
+	reg := NewRegistry(Options{
+		PluginProvider: func(_ context.Context) ([]PluginSkillSource, error) {
+			return []PluginSkillSource{
+				{
+					PluginID:  "verdor-review",
+					SkillsDir: marketPluginDir,
+					MarketID:  "official/verdor/code-review",
+				},
+				{
+					PluginID:  "acme-local",
+					SkillsDir: localPluginDir,
+				},
+			}, nil
+		},
+	})
+
+	discovered, err := reg.Discover(ctx, "", "")
+	if err != nil {
+		t.Fatalf("Discover failed: %v", err)
+	}
+	byName := make(map[string]contracts.SkillRecord, len(discovered))
+	for _, rec := range discovered {
+		byName[rec.Name] = rec
+	}
+
+	marketRec, ok := byName["market-review"]
+	if !ok {
+		t.Fatalf("missing market-review in discovered records: %+v", discovered)
+	}
+	if marketRec.Scope != contracts.SkillScopePlugin ||
+		marketRec.SourcePluginID != "verdor-review" ||
+		marketRec.SourceMarketID != "official/verdor/code-review" {
+		t.Fatalf("unexpected market-review source tracking: %+v", marketRec)
+	}
+	pb := marketRec.ToProto()
+	if pb.GetSourcePluginId() != "verdor-review" || pb.GetSourceMarketId() != "official/verdor/code-review" {
+		t.Fatalf("unexpected ToProto source fields: %+v", pb)
+	}
+
+	localRec, ok := byName["local-helper"]
+	if !ok {
+		t.Fatalf("missing local-helper in discovered records: %+v", discovered)
+	}
+	if localRec.SourcePluginID != "acme-local" || localRec.SourceMarketID != "" {
+		t.Fatalf("unexpected local-helper source tracking: %+v", localRec)
+	}
+
+	// 验证 ResolveSessionSkills 同样保留来源追踪字段。
+	resolved, err := reg.ResolveSessionSkills(ctx, "sess-source", "", "")
+	if err != nil {
+		t.Fatalf("ResolveSessionSkills failed: %v", err)
+	}
+	foundMarket := false
+	for _, rec := range resolved {
+		if rec.Name == "market-review" {
+			foundMarket = true
+			if rec.SourcePluginID != "verdor-review" || rec.SourceMarketID != "official/verdor/code-review" {
+				t.Fatalf("session resolved record lost source metadata: %+v", rec)
+			}
+		}
+	}
+	if !foundMarket {
+		t.Fatalf("market-review missing from ResolveSessionSkills result: %+v", resolved)
+	}
+}
+
+func TestReadDiscoveredSkillPreviewAndScopeFilter(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	wsRoot := filepath.Join(tmp, "ws")
+	pluginSkillsDir := filepath.Join(tmp, "plugin-skills")
+
+	helperWriteSkill(t, filepath.Join(wsRoot, ".verdor", "skills"), "proj-skill", "---\nname: proj-skill\ndescription: Project skill\n---\n# Project Skill Body\n", nil)
+	helperWriteSkill(t, pluginSkillsDir, "plug-skill", "---\nname: plug-skill\ndescription: Plugin skill\n---\n# Plugin Skill Body\n", map[string]string{
+		"references/guide.md": "# Plugin Guide\n",
+	})
+
+	reg := NewRegistry(Options{
+		PluginProvider: func(_ context.Context) ([]PluginSkillSource, error) {
+			return []PluginSkillSource{
+				{
+					PluginID:  "plug-demo",
+					SkillsDir: pluginSkillsDir,
+					MarketID:  "official/demo/plug-skill",
+				},
+			}, nil
+		},
+	})
+
+	// 1. 无会话上下文：默认 resourcePath == "" 读取 SKILL.md，返回完整来源与 references 列表。
+	res, rec, err := reg.ReadDiscoveredSkill(ctx, wsRoot, "", "", "plug-skill", contracts.SkillScopePlugin, "")
+	if err != nil {
+		t.Fatalf("ReadDiscoveredSkill(SKILL.md) failed: %v", err)
+	}
+	if res.Name != "plug-skill" || res.ResourcePath != "SKILL.md" || res.Truncated {
+		t.Fatalf("unexpected ReadDiscoveredSkill result: %+v", res)
+	}
+	if !strings.Contains(res.Content, "# Plugin Skill Body") {
+		t.Fatalf("unexpected SKILL.md content: %q", res.Content)
+	}
+	if len(res.References) != 1 || res.References[0] != "references/guide.md" {
+		t.Fatalf("unexpected references: %v", res.References)
+	}
+	if rec.SourcePluginID != "plug-demo" || rec.SourceMarketID != "official/demo/plug-skill" || !strings.HasSuffix(rec.OriginPath, filepath.Join("plug-skill", "SKILL.md")) {
+		t.Fatalf("unexpected skill record metadata: %+v", rec)
+	}
+
+	// 2. 读取 references/guide.md。
+	refRes, _, err := reg.ReadDiscoveredSkill(ctx, wsRoot, "", "", "plug-skill", "", "references/guide.md")
+	if err != nil {
+		t.Fatalf("ReadDiscoveredSkill(references/guide.md) failed: %v", err)
+	}
+	if refRes.ResourcePath != "references/guide.md" || refRes.Content != "# Plugin Guide\n" {
+		t.Fatalf("unexpected reference result: %+v", refRes)
+	}
+
+	// 3. scope 不匹配时必须返回 ErrNotFound。
+	if _, _, err := reg.ReadDiscoveredSkill(ctx, wsRoot, "", "", "plug-skill", contracts.SkillScopeProject, ""); !errors.Is(err, contracts.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on scope mismatch, got %v", err)
+	}
+
+	// 4. 会话中禁用某个技能后，ReadSkill 仍拦截，但只读预览 ReadDiscoveredSkill 应正常可读。
+	if _, err := reg.UpdateSessionSkills(ctx, "sess-preview", "", wsRoot, nil, []string{"proj-skill"}); err != nil {
+		t.Fatalf("UpdateSessionSkills failed: %v", err)
+	}
+	if _, err := reg.ReadSkill(ctx, "sess-preview", "proj-skill", ""); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ReadSkill blocked for disabled skill, got %v", err)
+	}
+	prevRes, prevRec, err := reg.ReadDiscoveredSkill(ctx, wsRoot, "", "sess-preview", "proj-skill", contracts.SkillScopeProject, "")
+	if err != nil {
+		t.Fatalf("ReadDiscoveredSkill should preview disabled session skill: %v", err)
+	}
+	if prevRec.Enabled {
+		t.Fatalf("expected disabled record metadata in session preview, got %+v", prevRec)
+	}
+	if !strings.Contains(prevRes.Content, "# Project Skill Body") {
+		t.Fatalf("unexpected disabled skill preview content: %q", prevRes.Content)
+	}
+}
+
+func TestReadDiscoveredSkillTruncationUTF8AndSymlinkEscape(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	daemonDir := filepath.Join(tmp, "daemon")
+	secretFile := filepath.Join(tmp, "host-secret.txt")
+	if err := os.WriteFile(secretFile, []byte("TOP_SECRET_HOST_DATA"), 0o600); err != nil {
+		t.Fatalf("write secretFile: %v", err)
+	}
+
+	// 1. 超过 256 KiB 的超大中文 Skill 验证截断与 UTF-8 边界。
+	bigBody := strings.Repeat("幽篁市场技能预览截断边界校验0123456789\n", 14000)
+	helperWriteSkill(t, filepath.Join(daemonDir, "skills"), "huge-preview", "---\nname: huge-preview\ndescription: Huge\n---\n"+bigBody, nil)
+
+	// 2. 含非法 UTF-8 字节的参考文件应被拒绝。
+	binDir := helperWriteSkill(t, filepath.Join(daemonDir, "skills"), "bin-ref", "---\nname: bin-ref\ndescription: Binary ref\n---\n# Valid MD\n", nil)
+	if err := os.MkdirAll(filepath.Join(binDir, "references"), 0o755); err != nil {
+		t.Fatalf("mkdir references: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "references", "bad.bin"), []byte{0xff, 0xfe, 0x80, 0x81}, 0o644); err != nil {
+		t.Fatalf("write bad.bin: %v", err)
+	}
+
+	// 3. 普通技能附带禁止直读文件。
+	safeDir := helperWriteSkill(t, filepath.Join(daemonDir, "skills"), "safe-preview", "---\nname: safe-preview\ndescription: Safe\n---\n# Safe\n", map[string]string{
+		"references/ok.md": "ok",
+		"scripts/run.sh":   "echo nope",
+	})
+
+	reg := NewRegistry(Options{DaemonDir: daemonDir})
+
+	hugeRes, _, err := reg.ReadDiscoveredSkill(ctx, "", "", "", "huge-preview", contracts.SkillScopeUser, "")
+	if err != nil {
+		t.Fatalf("ReadDiscoveredSkill(huge-preview) failed: %v", err)
+	}
+	if !hugeRes.Truncated || len(hugeRes.Content) > contracts.MaxSkillReadBytes || !utf8.ValidString(hugeRes.Content) {
+		t.Fatalf("unexpected truncation result: truncated=%v len=%d validUTF8=%v", hugeRes.Truncated, len(hugeRes.Content), utf8.ValidString(hugeRes.Content))
+	}
+
+	if _, _, err := reg.ReadDiscoveredSkill(ctx, "", "", "", "bin-ref", contracts.SkillScopeUser, "references/bad.bin"); !errors.Is(err, contracts.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for invalid UTF-8 reference, got %v", err)
+	}
+
+	// 路径穿越、裸绝对路径与非白名单子路径必须全部拦截。
+	for _, badPath := range []string{"../../host-secret.txt", secretFile, "scripts/run.sh", "../safe-preview/SKILL.md"} {
+		if _, _, err := reg.ReadDiscoveredSkill(ctx, "", "", "", "safe-preview", contracts.SkillScopeUser, badPath); !errors.Is(err, contracts.ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for disallowed resourcePath %q, got %v", badPath, err)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// 4. references/ 内指向外部文件的软链逃逸必须拦截。
+	if err := os.Symlink(secretFile, filepath.Join(safeDir, "references", "escape.md")); err != nil {
+		t.Fatalf("symlink escape.md: %v", err)
+	}
+	if _, _, err := reg.ReadDiscoveredSkill(ctx, "", "", "", "safe-preview", contracts.SkillScopeUser, "references/escape.md"); err == nil {
+		t.Fatal("expected ReadDiscoveredSkill to reject symlink escape inside references/")
+	}
+
+	// 5. 项目缓存命中后，技能目录被替换为指向外部目录的软链，必须被 openTrustedSkillRoot 拒绝。
+	outsideDir := filepath.Join(tmp, "outside-skill")
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatalf("mkdir outsideDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideDir, "SKILL.md"), []byte("---\nname: cached-skill\n---\nESCAPED_SECRET"), 0o644); err != nil {
+		t.Fatalf("write outside SKILL.md: %v", err)
+	}
+
+	repo := filepath.Join(tmp, "repo-cache-escape")
+	skillsRoot := filepath.Join(repo, ".agents", "skills")
+	cachedSkillDir := helperWriteSkill(t, skillsRoot, "cached-skill", "---\nname: cached-skill\ndescription: Legit\n---\n# Legit\n", nil)
+
+	projReg := NewRegistry(Options{
+		MountProvider: func(_ context.Context, projectID string) ([]MountSource, error) {
+			if projectID == "proj-sec" {
+				return []MountSource{{RepoID: "repo-sec", RootPath: repo, Status: contracts.MountStatusActive}}, nil
+			}
+			return nil, nil
+		},
+	})
+	// 预热项目缓存。
+	if _, _, err := projReg.ReadDiscoveredSkill(ctx, "", "proj-sec", "", "cached-skill", contracts.SkillScopeProject, ""); err != nil {
+		t.Fatalf("warm cache ReadDiscoveredSkill failed: %v", err)
+	}
+	// 将已缓存技能目录替换为指向外部目录的软链。
+	if err := os.RemoveAll(cachedSkillDir); err != nil {
+		t.Fatalf("remove cachedSkillDir: %v", err)
+	}
+	if err := os.Symlink(outsideDir, cachedSkillDir); err != nil {
+		t.Fatalf("symlink cachedSkillDir: %v", err)
+	}
+	if _, _, err := projReg.ReadDiscoveredSkill(ctx, "", "proj-sec", "", "cached-skill", contracts.SkillScopeProject, ""); err == nil {
+		t.Fatal("expected ReadDiscoveredSkill to block cached skill directory replaced with external symlink")
+	}
+
+	// 6. 将受信任来源根目录 (.agents/skills) 本身替换为指向外部目录的软链，也必须拒绝。
+	outsideSkillsRoot := filepath.Join(tmp, "outside-skills-root")
+	helperWriteSkill(t, outsideSkillsRoot, "cached-skill", "---\nname: cached-skill\n---\nESCAPED_ROOT_SECRET", nil)
+	if err := os.RemoveAll(skillsRoot); err != nil {
+		t.Fatalf("remove skillsRoot: %v", err)
+	}
+	if err := os.Symlink(outsideSkillsRoot, skillsRoot); err != nil {
+		t.Fatalf("symlink skillsRoot: %v", err)
+	}
+	if _, _, err := projReg.ReadDiscoveredSkill(ctx, "", "proj-sec", "", "cached-skill", contracts.SkillScopeProject, ""); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed when trusted skills root is replaced with symlink, got %v", err)
+	}
 }

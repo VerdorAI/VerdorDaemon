@@ -10,12 +10,16 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // 编译期接口一致性断言。
-var _ contracts.SkillRegistry = (*Registry)(nil)
+var (
+	_ contracts.SkillRegistry      = (*Registry)(nil)
+	_ contracts.SkillContentReader = (*Registry)(nil)
+)
 
 // ==============================
 // Registry 构造与并发状态定义
@@ -121,6 +125,14 @@ func (r *Registry) Discover(ctx context.Context, workspaceRoot, projectID string
 			plugSkills, scanErr := scanSkillDirEntries(dir, contracts.SkillScopePlugin, "")
 			if scanErr != nil {
 				return nil, scanErr
+			}
+			pluginID := strings.TrimSpace(src.PluginID)
+			marketID := strings.TrimSpace(src.MarketID)
+			if pluginID != "" || marketID != "" {
+				for i := range plugSkills {
+					plugSkills[i].SourcePluginID = pluginID
+					plugSkills[i].SourceMarketID = marketID
+				}
 			}
 			appendUnique(plugSkills)
 		}
@@ -414,49 +426,69 @@ func (r *Registry) ReadSkill(ctx context.Context, sessionID, name, resourcePath 
 		return nil, fmt.Errorf("%w: skill %q is disabled in session %q", contracts.ErrPreconditionFailed, name, sessionID)
 	}
 
-	skillRoot, closeRoots, err := openTrustedSkillRoot(rec)
-	if err != nil {
-		return nil, fmt.Errorf("open skill root %q: %w", rec.Name, err)
+	return readSkillRecordResource(rec, cleanRel, strings.TrimSpace(resourcePath) == "")
+}
+
+// ReadDiscoveredSkill 实现 [contracts.SkillContentReader]，按受信任可信根逐层防软链校验，
+// 只读预览已发现技能的 SKILL.md 正文或 references/ 子文件（单次硬限 256 KiB 并校验 UTF-8 文本）。
+//
+// 当提供 sessionID 时通过 [Registry.ResolveSessionSkills] 解析技能集合，否则通过 [Registry.Discover] 定位；
+// 当 scope 非空时须与目标技能的 Scope 一致。严禁接受裸绝对路径直接读取宿主机任意文件。
+func (r *Registry) ReadDiscoveredSkill(
+	ctx context.Context,
+	workspaceRoot, projectID, sessionID, name, scope, resourcePath string,
+) (*contracts.SkillReadResult, contracts.SkillRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, contracts.SkillRecord{}, err
 	}
-	defer closeRoots()
+
+	if err := ValidateSkillName(name); err != nil {
+		return nil, contracts.SkillRecord{}, err
+	}
+	cleanRel, err := sanitizeSkillResourcePath(resourcePath)
+	if err != nil {
+		return nil, contracts.SkillRecord{}, err
+	}
+
+	sessionID = strings.TrimSpace(sessionID)
+	projectID = strings.TrimSpace(projectID)
+	workspaceRoot = strings.TrimSpace(workspaceRoot)
+	scope = strings.TrimSpace(scope)
+
+	var records []contracts.SkillRecord
+	if sessionID != "" {
+		records, err = r.ResolveSessionSkills(ctx, sessionID, projectID, workspaceRoot)
+	} else {
+		records, err = r.Discover(ctx, workspaceRoot, projectID)
+	}
+	if err != nil {
+		return nil, contracts.SkillRecord{}, err
+	}
 
 	var (
-		content   string
-		truncated bool
+		rec   contracts.SkillRecord
+		found bool
 	)
-	if cleanRel == skillDocFilename {
-		content, truncated, err = readSkillFileBounded(skillRoot, skillDocFilename, contracts.MaxSkillReadBytes)
-	} else {
-		refsRoot, refsErr := skillRoot.OpenRoot(skillReferencesDir)
-		if refsErr != nil {
-			if errors.Is(refsErr, os.ErrNotExist) || errors.Is(refsErr, fs.ErrNotExist) {
-				return nil, fmt.Errorf("%w: resource %q not found in skill %q", contracts.ErrNotFound, cleanRel, rec.Name)
-			}
-			return nil, fmt.Errorf("open references root in skill %q: %w", rec.Name, refsErr)
+	for _, item := range records {
+		if item.Name != name {
+			continue
 		}
-		defer func() { _ = refsRoot.Close() }()
-		subRel := strings.TrimPrefix(cleanRel, skillReferencesDir+"/")
-		content, truncated, err = readSkillFileBounded(refsRoot, subRel, contracts.MaxSkillReadBytes)
+		if scope != "" && !strings.EqualFold(item.Scope, scope) {
+			continue
+		}
+		rec = item
+		found = true
+		break
 	}
+	if !found {
+		return nil, contracts.SkillRecord{}, fmt.Errorf("%w: skill %q not found", contracts.ErrNotFound, name)
+	}
+
+	res, err := readSkillRecordResource(rec, cleanRel, true)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("%w: resource %q not found in skill %q", contracts.ErrNotFound, cleanRel, rec.Name)
-		}
-		return nil, fmt.Errorf("read skill %q resource %q: %w", rec.Name, cleanRel, err)
+		return nil, contracts.SkillRecord{}, err
 	}
-
-	var refs []string
-	if strings.TrimSpace(resourcePath) == "" {
-		refs = listReferencesInRoot(skillRoot)
-	}
-
-	return &contracts.SkillReadResult{
-		Name:         rec.Name,
-		ResourcePath: cleanRel,
-		Content:      content,
-		Truncated:    truncated,
-		References:   refs,
-	}, nil
+	return res, rec, nil
 }
 
 // PeekSessionDelta 只读计算指定会话自上次消费以来的 Skill 增删差集，不推进基线。
@@ -851,8 +883,59 @@ func ensureSafeProjectionSkillsDir(projectionDir string, createIfMissing bool) (
 	return cur, nil
 }
 
+// readSkillRecordResource 经由受信任来源根逐层 os.OpenRoot 安全读取目标技能的 SKILL.md 或 references/ 子文件，
+// 强制限制单次上限为 contracts.MaxSkillReadBytes 并校验内容为合法 UTF-8 文本。
+func readSkillRecordResource(rec contracts.SkillRecord, cleanRel string, includeRefs bool) (*contracts.SkillReadResult, error) {
+	skillRoot, closeRoots, err := openTrustedSkillRoot(rec)
+	if err != nil {
+		return nil, fmt.Errorf("open skill root %q: %w", rec.Name, err)
+	}
+	defer closeRoots()
+
+	var (
+		content   string
+		truncated bool
+	)
+	if cleanRel == skillDocFilename {
+		content, truncated, err = readSkillFileBounded(skillRoot, skillDocFilename, contracts.MaxSkillReadBytes)
+	} else {
+		refsRoot, refsErr := skillRoot.OpenRoot(skillReferencesDir)
+		if refsErr != nil {
+			if errors.Is(refsErr, os.ErrNotExist) || errors.Is(refsErr, fs.ErrNotExist) {
+				return nil, fmt.Errorf("%w: resource %q not found in skill %q", contracts.ErrNotFound, cleanRel, rec.Name)
+			}
+			return nil, fmt.Errorf("open references root in skill %q: %w", rec.Name, refsErr)
+		}
+		defer func() { _ = refsRoot.Close() }()
+		subRel := strings.TrimPrefix(cleanRel, skillReferencesDir+"/")
+		content, truncated, err = readSkillFileBounded(refsRoot, subRel, contracts.MaxSkillReadBytes)
+	}
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: resource %q not found in skill %q", contracts.ErrNotFound, cleanRel, rec.Name)
+		}
+		return nil, fmt.Errorf("read skill %q resource %q: %w", rec.Name, cleanRel, err)
+	}
+	if !utf8.ValidString(content) {
+		return nil, fmt.Errorf("%w: skill %q resource %q is not valid UTF-8 text", contracts.ErrInvalidArgument, rec.Name, cleanRel)
+	}
+
+	var refs []string
+	if includeRefs {
+		refs = listReferencesInRoot(skillRoot)
+	}
+
+	return &contracts.SkillReadResult{
+		Name:         rec.Name,
+		ResourcePath: cleanRel,
+		Content:      content,
+		Truncated:    truncated,
+		References:   refs,
+	}, nil
+}
+
 // openTrustedSkillRoot 从可信来源 skills 根目录向下逐级 os.OpenRoot 打开目标技能目录，
-// 防止扫描完成后目标技能目录被替换为指向来源根外部的符号链接。
+// 防止扫描完成后来源根目录或目标技能目录被替换为指向来源根外部的符号链接。
 func openTrustedSkillRoot(rec contracts.SkillRecord) (*os.Root, func(), error) {
 	skillDir := filepath.Clean(rec.SkillDir)
 	sourceRoot := strings.TrimSpace(rec.SourceSkillsRoot)
@@ -860,6 +943,14 @@ func openTrustedSkillRoot(rec contracts.SkillRecord) (*os.Root, func(), error) {
 		sourceRoot = filepath.Dir(skillDir)
 	} else {
 		sourceRoot = filepath.Clean(sourceRoot)
+	}
+
+	if exists, isDir, isLink, err := inspectDirNoLink(sourceRoot); err != nil {
+		return nil, nil, err
+	} else if !exists {
+		return nil, nil, fmt.Errorf("%w: trusted skills root %q does not exist", contracts.ErrNotFound, sourceRoot)
+	} else if isLink || !isDir {
+		return nil, nil, fmt.Errorf("%w: trusted skills root %q must be a real directory (not a symlink/reparse point)", contracts.ErrPreconditionFailed, sourceRoot)
 	}
 
 	relDir, err := filepath.Rel(sourceRoot, skillDir)

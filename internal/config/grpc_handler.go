@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -49,22 +50,34 @@ type BrowserSettingsHook interface {
 	OnBrowserSettingsChanged(ctx context.Context)
 }
 
+// PluginMcpEntry 描述由已启用插件托管并暴露给 MCP 网关的外部 MCP 服务器条目及其归属插件标识。
+type PluginMcpEntry struct {
+	Config   contracts.McpServerConfig // 插件声明的外部 MCP 服务器配置
+	PluginID string                    // 来源插件唯一标识
+}
+
 // ConfigServiceHandler 实现 verdor.core.v1.ConfigServiceServer gRPC 服务端接口，
 // 将配置查询、局部修改、凭据写入、模型列表拉取、连通性探测与诊断映射到底层 [contracts.ConfigManager]。
 type ConfigServiceHandler struct {
 	corev1.UnimplementedConfigServiceServer // 嵌入 gRPC 未实现桩以保持向前协议兼容
 
-	manager                contracts.ConfigManager    // 负责配置读写、锁定与诊断的底层管理器
-	store                  contracts.Store            // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
-	tester                 ProviderConnectionTester   // 模型提供商连通性探测回调，默认走协议感知真实鉴权探测
-	modelCatalog           *modelcatalog.Catalog      // 可选 models.dev 模型元信息目录缓存
-	ephemeral              bool                       // 是否运行在 --ephemeral 临时边车模式（禁止绑定持久化中继）
-	hubHook                HubRelayRuntimeHook        // 可选运行时 HubConnector 热重载与状态查询桥接
-	browserHook            BrowserSettingsHook        // 可选共享 Cookie 开关变更失效回调
-	onConfigMutated          func()                                                     // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
-	onHarnessConfigMutated   func(corev1.HarnessKind)                                   // 可选引擎配置写后钩子（兼容按 HarnessKind 通知）
-	onProviderConfigMutated  func(string)                                               // 可选按 provider_id 精准通知 Registry 失效缓存与旧连接桶
-	onCustomACPChanged       func(providerID string, spec *contracts.CustomACPProviderSpec) // 可选自定义 ACP 增删热注册/热卸载回调（spec 为 nil 表示删除）
+	manager                 contracts.ConfigManager                                        // 负责配置读写、锁定与诊断的底层管理器
+	store                   contracts.Store                                                // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
+	tester                  ProviderConnectionTester                                       // 模型提供商连通性探测回调，默认走协议感知真实鉴权探测
+	modelCatalog            *modelcatalog.Catalog                                          // 可选 models.dev 模型元信息目录缓存
+	ephemeral               bool                                                           // 是否运行在 --ephemeral 临时边车模式（禁止绑定持久化中继）
+	hubHook                 HubRelayRuntimeHook                                            // 可选运行时 HubConnector 热重载与状态查询桥接
+	browserHook             BrowserSettingsHook                                            // 可选共享 Cookie 开关变更失效回调
+	onConfigMutated         func()                                                         // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
+	onHarnessConfigMutated  func(corev1.HarnessKind)                                       // 可选引擎配置写后钩子（兼容按 HarnessKind 通知）
+	onProviderConfigMutated func(string)                                                   // 可选按 provider_id 精准通知 Registry 失效缓存与旧连接桶
+	onCustomACPChanged      func(providerID string, spec *contracts.CustomACPProviderSpec) // 可选自定义 ACP 增删热注册/热卸载回调（spec 为 nil 表示删除）
+
+	mcpHooksMu     sync.RWMutex
+	mcpRuntimeFn   func(context.Context) []contracts.McpServerRuntimeSnapshot
+	mcpReconnectFn func(context.Context, string) (contracts.McpServerRuntimeSnapshot, error)
+	pluginMCPFn    func(context.Context) []PluginMcpEntry
+	mcpRefreshFn   func(context.Context)
 }
 
 // WithHubRelayHook 挂载运行时 VerdorHub 连接器热重载与状态查询接口。
@@ -85,6 +98,46 @@ func (h *ConfigServiceHandler) SetBrowserSettingsHook(hook BrowserSettingsHook) 
 	if h != nil {
 		h.browserHook = hook
 	}
+}
+
+// SetMCPRuntimeProvider 挂载外部 MCP 实时运行态快照查询钩子（通常桥接 ExternalMCPPool.RuntimeSnapshots）。
+func (h *ConfigServiceHandler) SetMCPRuntimeProvider(fn func(context.Context) []contracts.McpServerRuntimeSnapshot) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.mcpRuntimeFn = fn
+	h.mcpHooksMu.Unlock()
+}
+
+// SetMCPReconnectHandler 挂载外部 MCP 单服务重连探测钩子（通常桥接 ExternalMCPPool.ReconnectServer）。
+func (h *ConfigServiceHandler) SetMCPReconnectHandler(fn func(context.Context, string) (contracts.McpServerRuntimeSnapshot, error)) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.mcpReconnectFn = fn
+	h.mcpHooksMu.Unlock()
+}
+
+// SetPluginMCPProvider 挂载插件托管外部 MCP 服务器列表提供钩子（通常桥接 Broker.ListEnabledMcpServers）。
+func (h *ConfigServiceHandler) SetPluginMCPProvider(fn func(context.Context) []PluginMcpEntry) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.pluginMCPFn = fn
+	h.mcpHooksMu.Unlock()
+}
+
+// SetMCPRefreshCallback 挂载 settings.json MCP 配置变更后的即时热刷新回调（通常触发 ExternalMCPPool.RefreshConfigs）。
+func (h *ConfigServiceHandler) SetMCPRefreshCallback(fn func(context.Context)) {
+	if h == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.mcpRefreshFn = fn
+	h.mcpHooksMu.Unlock()
 }
 
 // NewConfigServiceHandler 创建由 manager 与可选 store 驱动的 [ConfigServiceHandler] 实例。
@@ -498,7 +551,8 @@ func (h *ConfigServiceHandler) ListProviderPresets(_ context.Context, _ *corev1.
 	}, nil
 }
 
-// ListMcpServers 列举 settings.json 中配置的全部 MCP 服务器摘要信息。
+// ListMcpServers 聚合列举 settings.json 手工配置与插件托管的全部外部 MCP 服务器，
+// 并按 ExternalMCPPool 实时运行态快照回填真实连通态、状态机、工具列表与错误摘要（绝不回显敏感 env/header 明文）。
 func (h *ConfigServiceHandler) ListMcpServers(ctx context.Context, _ *corev1.ListMcpServersRequest) (*corev1.ListMcpServersResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -507,22 +561,236 @@ func (h *ConfigServiceHandler) ListMcpServers(ctx context.Context, _ *corev1.Lis
 	if err != nil {
 		return nil, mapConfigError(err)
 	}
-	resp := &corev1.ListMcpServersResponse{
-		Servers: make([]*corev1.McpServerSummary, 0, len(servers)),
-	}
-	for _, s := range servers {
-		target := s.URL
-		if target == "" {
-			target = s.Command
+
+	runtimeFn, _, pluginFn, _ := h.snapshotMCPHooks()
+	snapByName := make(map[string]contracts.McpServerRuntimeSnapshot)
+	if runtimeFn != nil {
+		for _, snap := range runtimeFn(ctx) {
+			name := strings.TrimSpace(snap.Name)
+			if name != "" {
+				snapByName[name] = snap
+			}
 		}
-		resp.Servers = append(resp.Servers, &corev1.McpServerSummary{
-			Name:      s.Name,
-			Transport: s.Transport,
-			Target:    target,
-			Connected: s.Enabled,
-		})
 	}
+
+	var pluginEntries []PluginMcpEntry
+	if pluginFn != nil {
+		pluginEntries = pluginFn(ctx)
+	}
+
+	resp := &corev1.ListMcpServersResponse{
+		Servers: make([]*corev1.McpServerSummary, 0, len(servers)+len(pluginEntries)),
+	}
+	seen := make(map[string]struct{}, len(servers)+len(pluginEntries))
+
+	for _, s := range servers {
+		name := strings.TrimSpace(s.Name)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		s.Name = name
+		var snapPtr *contracts.McpServerRuntimeSnapshot
+		if snap, ok := snapByName[name]; ok {
+			cp := snap
+			snapPtr = &cp
+		}
+		resp.Servers = append(resp.Servers, buildMcpServerSummary(s, "settings", "", snapPtr))
+	}
+
+	for _, entry := range pluginEntries {
+		name := strings.TrimSpace(entry.Config.Name)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		cfg := entry.Config
+		cfg.Name = name
+		var snapPtr *contracts.McpServerRuntimeSnapshot
+		if snap, ok := snapByName[name]; ok {
+			cp := snap
+			snapPtr = &cp
+		}
+		resp.Servers = append(resp.Servers, buildMcpServerSummary(cfg, "plugin", strings.TrimSpace(entry.PluginID), snapPtr))
+	}
+
 	return resp, nil
+}
+
+// UpsertMcpServer 新增或局部更新 settings.json 中的手工外部 MCP 服务器配置（远端调用受 allow_remote_update 守卫）。
+// 严禁覆盖与插件托管同名的 MCP 条目；写盘成功后即时触发运行池热刷新并返回脱敏后的服务器摘要。
+func (h *ConfigServiceHandler) UpsertMcpServer(ctx context.Context, req *corev1.UpsertMcpServerRequest) (*corev1.UpsertMcpServerResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is nil")
+	}
+	if err := h.checkRemoteHostMutationAllowed(ctx, "remote MCP server configuration mutation is disabled by host settings"); err != nil {
+		return nil, err
+	}
+	mcpMgr, ok := h.manager.(contracts.McpConfigManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "mcp server configuration management is not supported")
+	}
+	name := strings.TrimSpace(req.GetName())
+	if name == "" {
+		return nil, status.Error(codes.InvalidArgument, "mcp server name is required")
+	}
+	if pluginID, isPlugin := h.findPluginMcpServer(ctx, name); isPlugin {
+		return nil, status.Errorf(codes.AlreadyExists, "mcp server %q is managed by plugin %q and cannot be overwritten in settings", name, pluginID)
+	}
+
+	updated, err := mcpMgr.UpsertMcpServer(ctx, contracts.McpServerUpsert{
+		Name:              name,
+		Transport:         req.GetTransport(),
+		Command:           req.GetCommand(),
+		Args:              req.GetArgs(),
+		Cwd:               req.GetCwd(),
+		URL:               req.GetUrl(),
+		Headers:           req.GetHeaders(),
+		Env:               req.GetEnv(),
+		UnsetEnvKeys:      req.GetUnsetEnvKeys(),
+		UnsetHeaderKeys:   req.GetUnsetHeaderKeys(),
+		StartupTimeoutSec: int(req.GetStartupTimeoutSec()),
+		ToolTimeoutSec:    int(req.GetToolTimeoutSec()),
+		Enabled:           req.GetEnabled(),
+	})
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	h.notifyConfigMutated()
+	h.notifyMCPRefresh(ctx)
+
+	snapPtr := h.lookupMCPRuntimeSnapshot(ctx, updated.Name)
+	return &corev1.UpsertMcpServerResponse{
+		Server: buildMcpServerSummary(*updated, "settings", "", snapPtr),
+	}, nil
+}
+
+// DeleteMcpServer 从 settings.json 移除指定手工外部 MCP 服务器（远端调用受 allow_remote_update 守卫）。
+// 严禁直接删除插件托管的 MCP 条目；删除成功后即时触发运行池热刷新。
+func (h *ConfigServiceHandler) DeleteMcpServer(ctx context.Context, req *corev1.DeleteMcpServerRequest) (*corev1.DeleteMcpServerResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetName()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "mcp server name is required")
+	}
+	if err := h.checkRemoteHostMutationAllowed(ctx, "remote MCP server deletion is disabled by host settings"); err != nil {
+		return nil, err
+	}
+	mcpMgr, ok := h.manager.(contracts.McpConfigManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "mcp server configuration management is not supported")
+	}
+	name := strings.TrimSpace(req.GetName())
+	if pluginID, isPlugin := h.findPluginMcpServer(ctx, name); isPlugin {
+		return nil, status.Errorf(codes.FailedPrecondition, "mcp server %q is managed by plugin %q; disable or uninstall the plugin instead", name, pluginID)
+	}
+
+	deleted, err := mcpMgr.DeleteMcpServer(ctx, name)
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	if deleted {
+		h.notifyConfigMutated()
+		h.notifyMCPRefresh(ctx)
+	}
+	return &corev1.DeleteMcpServerResponse{
+		Deleted: deleted,
+		Name:    name,
+	}, nil
+}
+
+// SetMcpServerEnabled 切换 settings.json 中指定手工外部 MCP 服务器的启用状态并触发运行池热刷新。
+func (h *ConfigServiceHandler) SetMcpServerEnabled(ctx context.Context, req *corev1.SetMcpServerEnabledRequest) (*corev1.SetMcpServerEnabledResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetName()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "mcp server name is required")
+	}
+	mcpMgr, ok := h.manager.(contracts.McpConfigManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "mcp server configuration management is not supported")
+	}
+	name := strings.TrimSpace(req.GetName())
+	updated, err := mcpMgr.SetMcpServerEnabled(ctx, name, req.GetEnabled())
+	if err != nil {
+		if errors.Is(err, contracts.ErrNotFound) {
+			if pluginID, isPlugin := h.findPluginMcpServer(ctx, name); isPlugin {
+				return nil, status.Errorf(codes.FailedPrecondition, "mcp server %q is managed by plugin %q; toggle the plugin instead", name, pluginID)
+			}
+		}
+		return nil, mapConfigError(err)
+	}
+	h.notifyConfigMutated()
+	h.notifyMCPRefresh(ctx)
+
+	snapPtr := h.lookupMCPRuntimeSnapshot(ctx, updated.Name)
+	return &corev1.SetMcpServerEnabledResponse{
+		Server: buildMcpServerSummary(*updated, "settings", "", snapPtr),
+	}, nil
+}
+
+// ReconnectMcpServer 触发外部 MCP 复用池关闭指定服务的旧连接、重新探测其工具列表并返回最新运行态摘要。
+func (h *ConfigServiceHandler) ReconnectMcpServer(ctx context.Context, req *corev1.ReconnectMcpServerRequest) (*corev1.ReconnectMcpServerResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetName()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "mcp server name is required")
+	}
+	name := strings.TrimSpace(req.GetName())
+	_, reconnectFn, pluginFn, _ := h.snapshotMCPHooks()
+	if reconnectFn == nil {
+		return nil, status.Error(codes.Unimplemented, "mcp server reconnect handler not configured")
+	}
+
+	snap, err := reconnectFn(ctx, name)
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	if strings.TrimSpace(snap.Name) == "" {
+		snap.Name = name
+	}
+
+	if servers, listErr := h.manager.ListMcpServers(ctx); listErr == nil {
+		for _, s := range servers {
+			if strings.TrimSpace(s.Name) == name {
+				s.Name = name
+				return &corev1.ReconnectMcpServerResponse{
+					Server: buildMcpServerSummary(s, "settings", "", &snap),
+				}, nil
+			}
+		}
+	}
+	if pluginFn != nil {
+		for _, entry := range pluginFn(ctx) {
+			if strings.TrimSpace(entry.Config.Name) == name {
+				cfg := entry.Config
+				cfg.Name = name
+				return &corev1.ReconnectMcpServerResponse{
+					Server: buildMcpServerSummary(cfg, "plugin", strings.TrimSpace(entry.PluginID), &snap),
+				}, nil
+			}
+		}
+	}
+
+	fallbackCfg := contracts.McpServerConfig{
+		Name:    name,
+		Enabled: strings.ToLower(strings.TrimSpace(snap.Status)) != "disabled",
+	}
+	return &corev1.ReconnectMcpServerResponse{
+		Server: buildMcpServerSummary(fallbackCfg, "settings", "", &snap),
+	}, nil
 }
 
 // UpdateHarnessConfig 更新 settings.json 中指定执行引擎的配置条目并返回更新后的摘要。
@@ -736,6 +1004,117 @@ func (h *ConfigServiceHandler) notifyProviderConfigMutated(providerID string) {
 	if h != nil && h.onProviderConfigMutated != nil && strings.TrimSpace(providerID) != "" {
 		h.onProviderConfigMutated(strings.TrimSpace(providerID))
 	}
+}
+
+func (h *ConfigServiceHandler) snapshotMCPHooks() (
+	runtimeFn func(context.Context) []contracts.McpServerRuntimeSnapshot,
+	reconnectFn func(context.Context, string) (contracts.McpServerRuntimeSnapshot, error),
+	pluginFn func(context.Context) []PluginMcpEntry,
+	refreshFn func(context.Context),
+) {
+	if h == nil {
+		return nil, nil, nil, nil
+	}
+	h.mcpHooksMu.RLock()
+	runtimeFn = h.mcpRuntimeFn
+	reconnectFn = h.mcpReconnectFn
+	pluginFn = h.pluginMCPFn
+	refreshFn = h.mcpRefreshFn
+	h.mcpHooksMu.RUnlock()
+	return runtimeFn, reconnectFn, pluginFn, refreshFn
+}
+
+func (h *ConfigServiceHandler) notifyMCPRefresh(ctx context.Context) {
+	_, _, _, refreshFn := h.snapshotMCPHooks()
+	if refreshFn != nil {
+		refreshFn(ctx)
+	}
+}
+
+func (h *ConfigServiceHandler) findPluginMcpServer(ctx context.Context, name string) (string, bool) {
+	_, _, pluginFn, _ := h.snapshotMCPHooks()
+	if pluginFn == nil {
+		return "", false
+	}
+	for _, entry := range pluginFn(ctx) {
+		if strings.TrimSpace(entry.Config.Name) == name {
+			return strings.TrimSpace(entry.PluginID), true
+		}
+	}
+	return "", false
+}
+
+func (h *ConfigServiceHandler) lookupMCPRuntimeSnapshot(ctx context.Context, name string) *contracts.McpServerRuntimeSnapshot {
+	runtimeFn, _, _, _ := h.snapshotMCPHooks()
+	if runtimeFn == nil {
+		return nil
+	}
+	for _, snap := range runtimeFn(ctx) {
+		if strings.TrimSpace(snap.Name) == name {
+			cp := snap
+			return &cp
+		}
+	}
+	return nil
+}
+
+func buildMcpServerSummary(
+	cfg contracts.McpServerConfig,
+	originKind string,
+	sourcePluginID string,
+	snap *contracts.McpServerRuntimeSnapshot,
+) *corev1.McpServerSummary {
+	target := strings.TrimSpace(cfg.URL)
+	if target == "" {
+		target = strings.TrimSpace(cfg.Command)
+	}
+	summary := &corev1.McpServerSummary{
+		Name:           cfg.Name,
+		Transport:      cfg.Transport,
+		Target:         target,
+		Enabled:        cfg.Enabled,
+		OriginKind:     originKind,
+		SourcePluginId: sourcePluginID,
+	}
+	if !cfg.Enabled {
+		summary.Connected = false
+		summary.Status = "disabled"
+		return summary
+	}
+	if snap == nil {
+		summary.Connected = false
+		summary.Status = "disconnected"
+		return summary
+	}
+
+	summary.Connected = snap.Connected
+	summary.LastError = snap.LastError
+	st := strings.TrimSpace(snap.Status)
+	if st == "" {
+		switch {
+		case snap.Connected:
+			st = "connected"
+		case snap.LastError != "":
+			st = "error"
+		default:
+			st = "disconnected"
+		}
+	}
+	summary.Status = st
+	if len(snap.Tools) > 0 {
+		summary.Tools = make([]*corev1.McpToolSummary, 0, len(snap.Tools))
+		for _, tool := range snap.Tools {
+			summary.Tools = append(summary.Tools, &corev1.McpToolSummary{
+				Name:        tool.Name,
+				Description: tool.Description,
+			})
+		}
+	}
+	summary.ToolCount = snap.ToolCount
+	if summary.ToolCount == 0 && len(summary.Tools) > 0 {
+		summary.ToolCount = uint32(len(summary.Tools))
+	}
+	return summary
 }
 
 func (h *ConfigServiceHandler) checkRemoteHostMutationAllowed(ctx context.Context, msg string) error {

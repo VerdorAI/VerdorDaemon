@@ -2,8 +2,10 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,10 +20,11 @@ import (
 // 导出 AI 工具注册与运行时执行入口
 // ==============================
 
-// PluginSkillDir 描述单个已启用插件暴露的只读 `skills/` 目录路径。
+// PluginSkillDir 描述单个已启用插件暴露的只读 `skills/` 目录路径及可选市场来源标识。
 type PluginSkillDir struct {
 	PluginID  string // 插件唯一标识
 	SkillsDir string // 插件根目录下存在的 `skills/` 绝对路径
+	MarketID  string // 若插件来自市场安装，记录 "<sourceId>/<listingId>"（从 `.verdor-market.json` 安全读取）
 }
 
 // ListEnabledSkillDirs 列举全部全局可信且启用的插件中真实存在的 Skill 只读目录（支持 `skillDirs` 多路径），供四级 Skill 注册表消费。
@@ -41,6 +44,7 @@ func (b *Broker) ListEnabledSkillDirs(ctx context.Context) []PluginSkillDir {
 		if tripped, _ := b.grpcSup.IsTripped(dp.workspaceRoot, dp.manifest.ID); tripped {
 			continue
 		}
+		marketID := readPluginMarketID(dp.dir)
 		for _, relDir := range dp.manifest.EffectiveSkillDirs() {
 			skillsDir, err := ResolveEntrypointPath(dp.dir, relDir)
 			if err != nil {
@@ -53,20 +57,27 @@ func (b *Broker) ListEnabledSkillDirs(ctx context.Context) []PluginSkillDir {
 			out = append(out, PluginSkillDir{
 				PluginID:  dp.manifest.ID,
 				SkillsDir: skillsDir,
+				MarketID:  marketID,
 			})
 		}
 	}
 	return out
 }
 
-// ListEnabledMcpServers 返回所有全局可信且启用的插件内联声明的 `mcpServers`，
-// 并从各插件隔离的 `secrets.json` 解析 `${SECRET:KEY}` 占位符后转换为 [contracts.McpServerConfig]。
-func (b *Broker) ListEnabledMcpServers(ctx context.Context) []contracts.McpServerConfig {
+// PluginMcpServerEntry 描述单个已启用插件托管并暴露的 MCP 服务器配置及其归属插件标识。
+type PluginMcpServerEntry struct {
+	PluginID string                    // 来源插件唯一标识
+	Config   contracts.McpServerConfig // 解析密钥占位符后的 MCP 服务器配置
+}
+
+// ListEnabledMcpServerEntries 返回所有全局可信且启用的插件内联声明的 `mcpServers` 及其归属插件 ID，
+// 供 ConfigService 聚合真实来源（`origin_kind="plugin"`, `source_plugin_id`）与 ExternalMCPPool 复用。
+func (b *Broker) ListEnabledMcpServerEntries(ctx context.Context) []PluginMcpServerEntry {
 	pluginsEnabled, all := b.discover(ctx, "")
 	if !pluginsEnabled {
 		return nil
 	}
-	var out []contracts.McpServerConfig
+	var out []PluginMcpServerEntry
 	for _, dp := range all {
 		if dp == nil || dp.manifest == nil || dp.loadErr != "" || len(dp.manifest.McpServers) == 0 {
 			continue
@@ -83,8 +94,25 @@ func (b *Broker) ListEnabledMcpServers(ctx context.Context) []contracts.McpServe
 			if !ok {
 				continue
 			}
-			out = append(out, cfg)
+			out = append(out, PluginMcpServerEntry{
+				PluginID: dp.manifest.ID,
+				Config:   cfg,
+			})
 		}
+	}
+	return out
+}
+
+// ListEnabledMcpServers 返回所有全局可信且启用的插件内联声明的 `mcpServers`，
+// 并从各插件隔离的 `secrets.json` 解析 `${SECRET:KEY}` 占位符后转换为 [contracts.McpServerConfig]。
+func (b *Broker) ListEnabledMcpServers(ctx context.Context) []contracts.McpServerConfig {
+	entries := b.ListEnabledMcpServerEntries(ctx)
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]contracts.McpServerConfig, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Config)
 	}
 	return out
 }
@@ -219,7 +247,67 @@ func (b *Broker) ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qu
 // 私有跨运行时分发辅助（builtin / grpc / wasm / mcp）
 // ==============================
 
-const toolCallTimeout = 30 * time.Second
+const (
+	toolCallTimeout          = 30 * time.Second
+	pluginMarketLockFile     = ".verdor-market.json"
+	maxPluginMarketLockBytes = 64 * 1024
+)
+
+// readPluginMarketID 从插件根目录安全读取常规文件 `.verdor-market.json`，
+// 经由 os.OpenRoot + Lstat 拒绝符号链接、目录与超长文件；
+// 仅当 `sourceId` 与 `listingId` 均非空时返回 `<sourceId>/<listingId>`。
+func readPluginMarketID(pluginDir string) string {
+	pluginDir = strings.TrimSpace(pluginDir)
+	if pluginDir == "" {
+		return ""
+	}
+	root, err := os.OpenRoot(pluginDir)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = root.Close() }()
+
+	info, err := root.Lstat(pluginMarketLockFile)
+	if err != nil {
+		return ""
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return ""
+	}
+	if info.Size() <= 0 || info.Size() > maxPluginMarketLockBytes {
+		return ""
+	}
+
+	f, err := root.Open(pluginMarketLockFile)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || !os.SameFile(info, fi) {
+		return ""
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxPluginMarketLockBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maxPluginMarketLockBytes {
+		return ""
+	}
+
+	var lock struct {
+		SourceID  string `json:"sourceId"`
+		ListingID string `json:"listingId"`
+	}
+	if err := json.Unmarshal(raw, &lock); err != nil {
+		return ""
+	}
+	sourceID := strings.TrimSpace(lock.SourceID)
+	listingID := strings.TrimSpace(lock.ListingID)
+	if sourceID == "" || listingID == "" {
+		return ""
+	}
+	return sourceID + "/" + listingID
+}
 
 func (b *Broker) dispatchCallTool(ctx context.Context, dp *discoveredPlugin, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
 	if dp.builtinServer != nil {

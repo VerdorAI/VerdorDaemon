@@ -26,6 +26,10 @@ const (
 	ConfigService_DeleteProviderAuth_FullMethodName      = "/verdor.core.v1.ConfigService/DeleteProviderAuth"
 	ConfigService_TestProviderConnection_FullMethodName  = "/verdor.core.v1.ConfigService/TestProviderConnection"
 	ConfigService_ListMcpServers_FullMethodName          = "/verdor.core.v1.ConfigService/ListMcpServers"
+	ConfigService_UpsertMcpServer_FullMethodName         = "/verdor.core.v1.ConfigService/UpsertMcpServer"
+	ConfigService_DeleteMcpServer_FullMethodName         = "/verdor.core.v1.ConfigService/DeleteMcpServer"
+	ConfigService_SetMcpServerEnabled_FullMethodName     = "/verdor.core.v1.ConfigService/SetMcpServerEnabled"
+	ConfigService_ReconnectMcpServer_FullMethodName      = "/verdor.core.v1.ConfigService/ReconnectMcpServer"
 	ConfigService_UpdateHarnessConfig_FullMethodName     = "/verdor.core.v1.ConfigService/UpdateHarnessConfig"
 	ConfigService_GetIdentity_FullMethodName             = "/verdor.core.v1.ConfigService/GetIdentity"
 	ConfigService_GetDiagnostics_FullMethodName          = "/verdor.core.v1.ConfigService/GetDiagnostics"
@@ -52,6 +56,10 @@ type ConfigServiceClient interface {
 	DeleteProviderAuth(ctx context.Context, in *DeleteProviderAuthRequest, opts ...grpc.CallOption) (*DeleteProviderAuthResponse, error)
 	TestProviderConnection(ctx context.Context, in *TestProviderConnectionRequest, opts ...grpc.CallOption) (*TestProviderConnectionResponse, error)
 	ListMcpServers(ctx context.Context, in *ListMcpServersRequest, opts ...grpc.CallOption) (*ListMcpServersResponse, error)
+	UpsertMcpServer(ctx context.Context, in *UpsertMcpServerRequest, opts ...grpc.CallOption) (*UpsertMcpServerResponse, error)
+	DeleteMcpServer(ctx context.Context, in *DeleteMcpServerRequest, opts ...grpc.CallOption) (*DeleteMcpServerResponse, error)
+	SetMcpServerEnabled(ctx context.Context, in *SetMcpServerEnabledRequest, opts ...grpc.CallOption) (*SetMcpServerEnabledResponse, error)
+	ReconnectMcpServer(ctx context.Context, in *ReconnectMcpServerRequest, opts ...grpc.CallOption) (*ReconnectMcpServerResponse, error)
 	UpdateHarnessConfig(ctx context.Context, in *UpdateHarnessConfigRequest, opts ...grpc.CallOption) (*UpdateHarnessConfigResponse, error)
 	GetIdentity(ctx context.Context, in *GetIdentityRequest, opts ...grpc.CallOption) (*GetIdentityResponse, error)
 	GetDiagnostics(ctx context.Context, in *GetDiagnosticsRequest, opts ...grpc.CallOption) (*GetDiagnosticsResponse, error)
@@ -137,6 +145,46 @@ func (c *configServiceClient) ListMcpServers(ctx context.Context, in *ListMcpSer
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListMcpServersResponse)
 	err := c.cc.Invoke(ctx, ConfigService_ListMcpServers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) UpsertMcpServer(ctx context.Context, in *UpsertMcpServerRequest, opts ...grpc.CallOption) (*UpsertMcpServerResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpsertMcpServerResponse)
+	err := c.cc.Invoke(ctx, ConfigService_UpsertMcpServer_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) DeleteMcpServer(ctx context.Context, in *DeleteMcpServerRequest, opts ...grpc.CallOption) (*DeleteMcpServerResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteMcpServerResponse)
+	err := c.cc.Invoke(ctx, ConfigService_DeleteMcpServer_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) SetMcpServerEnabled(ctx context.Context, in *SetMcpServerEnabledRequest, opts ...grpc.CallOption) (*SetMcpServerEnabledResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetMcpServerEnabledResponse)
+	err := c.cc.Invoke(ctx, ConfigService_SetMcpServerEnabled_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) ReconnectMcpServer(ctx context.Context, in *ReconnectMcpServerRequest, opts ...grpc.CallOption) (*ReconnectMcpServerResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReconnectMcpServerResponse)
+	err := c.cc.Invoke(ctx, ConfigService_ReconnectMcpServer_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -266,6 +314,10 @@ type ConfigServiceServer interface {
 	DeleteProviderAuth(context.Context, *DeleteProviderAuthRequest) (*DeleteProviderAuthResponse, error)
 	TestProviderConnection(context.Context, *TestProviderConnectionRequest) (*TestProviderConnectionResponse, error)
 	ListMcpServers(context.Context, *ListMcpServersRequest) (*ListMcpServersResponse, error)
+	UpsertMcpServer(context.Context, *UpsertMcpServerRequest) (*UpsertMcpServerResponse, error)
+	DeleteMcpServer(context.Context, *DeleteMcpServerRequest) (*DeleteMcpServerResponse, error)
+	SetMcpServerEnabled(context.Context, *SetMcpServerEnabledRequest) (*SetMcpServerEnabledResponse, error)
+	ReconnectMcpServer(context.Context, *ReconnectMcpServerRequest) (*ReconnectMcpServerResponse, error)
 	UpdateHarnessConfig(context.Context, *UpdateHarnessConfigRequest) (*UpdateHarnessConfigResponse, error)
 	GetIdentity(context.Context, *GetIdentityRequest) (*GetIdentityResponse, error)
 	GetDiagnostics(context.Context, *GetDiagnosticsRequest) (*GetDiagnosticsResponse, error)
@@ -307,6 +359,18 @@ func (UnimplementedConfigServiceServer) TestProviderConnection(context.Context, 
 }
 func (UnimplementedConfigServiceServer) ListMcpServers(context.Context, *ListMcpServersRequest) (*ListMcpServersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListMcpServers not implemented")
+}
+func (UnimplementedConfigServiceServer) UpsertMcpServer(context.Context, *UpsertMcpServerRequest) (*UpsertMcpServerResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpsertMcpServer not implemented")
+}
+func (UnimplementedConfigServiceServer) DeleteMcpServer(context.Context, *DeleteMcpServerRequest) (*DeleteMcpServerResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteMcpServer not implemented")
+}
+func (UnimplementedConfigServiceServer) SetMcpServerEnabled(context.Context, *SetMcpServerEnabledRequest) (*SetMcpServerEnabledResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetMcpServerEnabled not implemented")
+}
+func (UnimplementedConfigServiceServer) ReconnectMcpServer(context.Context, *ReconnectMcpServerRequest) (*ReconnectMcpServerResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReconnectMcpServer not implemented")
 }
 func (UnimplementedConfigServiceServer) UpdateHarnessConfig(context.Context, *UpdateHarnessConfigRequest) (*UpdateHarnessConfigResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateHarnessConfig not implemented")
@@ -484,6 +548,78 @@ func _ConfigService_ListMcpServers_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ConfigServiceServer).ListMcpServers(ctx, req.(*ListMcpServersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_UpsertMcpServer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpsertMcpServerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).UpsertMcpServer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_UpsertMcpServer_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).UpsertMcpServer(ctx, req.(*UpsertMcpServerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_DeleteMcpServer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteMcpServerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).DeleteMcpServer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_DeleteMcpServer_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).DeleteMcpServer(ctx, req.(*DeleteMcpServerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_SetMcpServerEnabled_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetMcpServerEnabledRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).SetMcpServerEnabled(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_SetMcpServerEnabled_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).SetMcpServerEnabled(ctx, req.(*SetMcpServerEnabledRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_ReconnectMcpServer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReconnectMcpServerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).ReconnectMcpServer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_ReconnectMcpServer_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).ReconnectMcpServer(ctx, req.(*ReconnectMcpServerRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -720,6 +856,22 @@ var ConfigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListMcpServers",
 			Handler:    _ConfigService_ListMcpServers_Handler,
+		},
+		{
+			MethodName: "UpsertMcpServer",
+			Handler:    _ConfigService_UpsertMcpServer_Handler,
+		},
+		{
+			MethodName: "DeleteMcpServer",
+			Handler:    _ConfigService_DeleteMcpServer_Handler,
+		},
+		{
+			MethodName: "SetMcpServerEnabled",
+			Handler:    _ConfigService_SetMcpServerEnabled_Handler,
+		},
+		{
+			MethodName: "ReconnectMcpServer",
+			Handler:    _ConfigService_ReconnectMcpServer_Handler,
 		},
 		{
 			MethodName: "UpdateHarnessConfig",

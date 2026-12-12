@@ -10,6 +10,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
+	"github.com/VerdorAI/VerdorDaemon/internal/plugin/market"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -333,6 +334,9 @@ func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1
 	if dp.dir != "" && dp.source != "builtin" {
 		if origin, oErr := importer.LoadImportOrigin(dp.dir); oErr == nil && origin != nil {
 			info.Origin = origin.ToProtoOrigin()
+		}
+		if mOrigin, mErr := market.LoadMarketOrigin(dp.dir); mErr == nil && mOrigin != nil {
+			info.MarketOrigin = mOrigin.ToProto()
 		}
 	}
 
