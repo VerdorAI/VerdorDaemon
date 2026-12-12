@@ -50,7 +50,13 @@ func mapDomainError(err error) error {
 		return err
 	}
 	switch {
-	case errors.Is(err, os.ErrPermission):
+	case errors.Is(err, contracts.ErrMountOutcomeUnknown):
+		return status.Error(codes.Unknown, contracts.ErrMountOutcomeUnknown.Error())
+	case errors.Is(err, contracts.ErrWorkspacePresetConflict):
+		return status.Error(codes.Aborted, err.Error())
+	case errors.Is(err, contracts.ErrWorkspacePresetNameTaken):
+		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, contracts.ErrSubSessionPreset), errors.Is(err, os.ErrPermission):
 		return status.Error(codes.PermissionDenied, err.Error())
 	case errors.Is(err, contracts.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())

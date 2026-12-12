@@ -504,6 +504,14 @@ func (s *ProjectServer) broadcastTopologyChange(
 	mount *contracts.ProjectMountRecord,
 	fallbackMountID string,
 ) {
+	projectID, summary := s.publishTopologyChange(action, details, mount, fallbackMountID)
+	if s.pool != nil && projectID != "" {
+		s.pool.NotifyProjectTopologyChanged(projectID, summary)
+	}
+}
+
+// publishTopologyChange 只分发单项兼容事件，批量操作在全部事件发出后统一刷新会话。
+func (s *ProjectServer) publishTopologyChange(action string, details *contracts.ProjectDetails, mount *contracts.ProjectMountRecord, fallbackMountID string) (string, string) {
 	projectID := ""
 	layoutMode := ""
 	if details != nil && details.Project != nil {
@@ -535,9 +543,7 @@ func (s *ProjectServer) broadcastTopologyChange(
 			layoutMode,
 		)
 	}
-	if s.pool != nil && projectID != "" {
-		s.pool.NotifyProjectTopologyChanged(projectID, formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode))
-	}
+	return projectID, formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode)
 }
 
 func formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode string) string {

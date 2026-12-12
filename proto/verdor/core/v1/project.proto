@@ -14,6 +14,12 @@ service ProjectService {
   rpc ApplyRepoName(ApplyRepoNameRequest) returns (ApplyRepoNameResponse);
   rpc UnregisterRepo(UnregisterRepoRequest) returns (UnregisterRepoResponse);
 
+  // 设备专属的项目清单；仅用户显式加入时改变已有会话的挂载。
+  rpc ListWorkspacePresets(ListWorkspacePresetsRequest) returns (ListWorkspacePresetsResponse);
+  rpc SaveWorkspacePreset(SaveWorkspacePresetRequest) returns (SaveWorkspacePresetResponse);
+  rpc DeleteWorkspacePreset(DeleteWorkspacePresetRequest) returns (DeleteWorkspacePresetResponse);
+  rpc AddWorkspaceToSession(AddWorkspaceToSessionRequest) returns (AddWorkspaceToSessionResponse);
+
   // 虚拟项目与动态软链/Junction 投影
   rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse);
   rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
@@ -25,6 +31,52 @@ service ProjectService {
   rpc DetachProjectMount(DetachProjectMountRequest) returns (DetachProjectMountResponse);
   rpc SwitchMountWorktree(SwitchMountWorktreeRequest) returns (SwitchMountWorktreeResponse);
   rpc TranslateProjectPaths(TranslateProjectPathsRequest) returns (TranslateProjectPathsResponse);
+}
+
+// WorkspacePreset 是已登记项目的有序选择，不关联投影或工作树。
+message WorkspacePreset {
+  string workspace_id = 1;
+  string name = 2;
+  repeated string repo_ids = 3;
+  uint64 revision = 4;
+  int64 created_unix_ms = 5;
+  int64 updated_unix_ms = 6;
+}
+
+message ListWorkspacePresetsRequest {}
+message ListWorkspacePresetsResponse {
+  repeated WorkspacePreset presets = 1;
+}
+
+message SaveWorkspacePresetRequest {
+  // 新建时 ID 留空，版本为 0；编辑时携带上次读取的版本。
+  string workspace_id = 1;
+  uint64 expected_revision = 2;
+  string name = 3;
+  repeated string repo_ids = 4;
+}
+message SaveWorkspacePresetResponse {
+  WorkspacePreset preset = 1;
+}
+
+message DeleteWorkspacePresetRequest {
+  string workspace_id = 1;
+  uint64 expected_revision = 2;
+}
+message DeleteWorkspacePresetResponse {
+  bool deleted = 1;
+}
+
+message AddWorkspaceToSessionRequest {
+  string session_id = 1;
+  string expected_project_id = 2;
+  string workspace_id = 3;
+  uint64 expected_revision = 4;
+}
+message AddWorkspaceToSessionResponse {
+  ProjectSummary project = 1;
+  repeated string added_repo_ids = 2;
+  repeated string existing_repo_ids = 3;
 }
 
 message RegisteredRepo {

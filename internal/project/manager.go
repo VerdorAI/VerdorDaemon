@@ -157,6 +157,8 @@ func (m *Manager) UpdateRegisteredRepo(ctx context.Context, req contracts.Update
 		return nil, fmt.Errorf("%w: repo_id is required", contracts.ErrInvalidArgument)
 	}
 
+	m.topoMu.Lock()
+	defer m.topoMu.Unlock()
 	existing, err := m.store.GetRegisteredRepo(ctx, repoID)
 	if err != nil {
 		return nil, err
@@ -444,34 +446,43 @@ func (m *Manager) AttachProjectMount(ctx context.Context, req contracts.AttachPr
 // rollbackAttachedMountLocked 在 AttachProjectMount 落盘 mount 后、刷新布局或快照失败时，
 // 使用独立有时限上下文安全单层撤销刚创建的软链与挂载记录，防止留下半残活跃挂载。
 func (m *Manager) rollbackAttachedMountLocked(ctx context.Context, proj *contracts.ProjectRecord, mount *contracts.ProjectMountRecord) {
-	if proj == nil || mount == nil {
-		return
-	}
+	_ = m.rollbackMountBatchLocked(ctx, proj, []*contracts.ProjectMountRecord{mount})
+}
+
+// rollbackMountBatchLocked 只逆序摘除本次新增项；即使个别清理失败也继续恢复其他项。
+func (m *Manager) rollbackMountBatchLocked(ctx context.Context, proj *contracts.ProjectRecord, mounts []*contracts.ProjectMountRecord) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	var failures []error
+	for i := len(mounts) - 1; i >= 0; i-- {
+		mount := mounts[i]
+		linkPath := filepath.Join(proj.ProjectionDir, mount.MountAlias)
+		if err := removeMountLinkSafe(linkPath); err != nil {
+			failures = append(failures, err)
+			continue
+		}
 
-	linkPath := filepath.Join(proj.ProjectionDir, mount.MountAlias)
-	_ = removeMountLinkSafe(linkPath)
-
-	nowMs := m.now().UnixMilli()
-	detachRev := &contracts.ProjectMountRevisionRecord{
-		RevisionID:          m.newID(),
-		ProjectID:           proj.ProjectID,
-		MountID:             mount.MountID,
-		MountAlias:          mount.MountAlias,
-		TargetPath:          mount.ActiveTargetPath,
-		WorktreeBranch:      mount.ActiveWorktreeBranch,
-		Action:              contracts.MountRevisionActionDetach,
-		EffectiveFromUnixMs: nowMs,
-		EffectiveToUnixMs:   nowMs,
+		nowMs := m.now().UnixMilli()
+		detachRev := &contracts.ProjectMountRevisionRecord{
+			RevisionID:          m.newID(),
+			ProjectID:           proj.ProjectID,
+			MountID:             mount.MountID,
+			MountAlias:          mount.MountAlias,
+			TargetPath:          mount.ActiveTargetPath,
+			WorktreeBranch:      mount.ActiveWorktreeBranch,
+			Action:              contracts.MountRevisionActionDetach,
+			EffectiveFromUnixMs: nowMs,
+			EffectiveToUnixMs:   nowMs,
+		}
+		if err := m.store.DetachProjectMount(cleanupCtx, mount.MountID, nowMs, detachRev); err != nil {
+			failures = append(failures, err)
+		}
 	}
-	_ = m.store.DetachProjectMount(cleanupCtx, mount.MountID, nowMs, detachRev)
-	if remaining, err := m.store.ListProjectMounts(cleanupCtx, proj.ProjectID, false); err == nil {
-		proj.LayoutMode = computeLayoutMode(remaining)
-		proj.UpdatedUnixMs = m.now().UnixMilli()
-		_ = m.store.UpdateProject(cleanupCtx, proj)
-		_ = m.writeProjectSnapshotLocked(proj, remaining)
+	remaining, err := m.store.ListProjectMounts(cleanupCtx, proj.ProjectID, false)
+	if err == nil {
+		err = m.syncProjectLayoutAndSnapshotLocked(cleanupCtx, proj, remaining)
 	}
+	return errors.Join(append(failures, err)...)
 }
 
 // DetachProjectMount 在校验活跃写锁后安全单层摘除指定子软链/Junction，
@@ -1208,7 +1219,9 @@ func (m *Manager) attachMountLocked(
 	}
 
 	if err := m.store.CreateProjectMount(ctx, mountRec, attachRev); err != nil {
-		_ = removeMountLinkSafe(linkPath)
+		if cleanupErr := removeMountLinkSafe(linkPath); cleanupErr != nil {
+			return nil, errors.Join(contracts.ErrMountOutcomeUnknown, err, cleanupErr)
+		}
 		return nil, err
 	}
 	return mountRec, nil

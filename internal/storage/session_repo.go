@@ -26,6 +26,8 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 		return fmt.Errorf("%w: session_id and workspace_root or project_id are required", contracts.ErrInvalidArgument)
 	}
 
+	s.bindingMu.Lock()
+	defer s.bindingMu.Unlock()
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -229,6 +231,8 @@ func (s *SQLiteStore) UpdateSessionBasicMetadata(ctx context.Context, sessionID 
 		args = append(args, int64(*upd.LastReadSeq))
 	}
 	if upd.ProjectID != nil {
+		s.bindingMu.Lock()
+		defer s.bindingMu.Unlock()
 		sets = append(sets, `project_id = ?`)
 		args = append(args, strings.TrimSpace(*upd.ProjectID))
 		contentModified = true
@@ -289,6 +293,10 @@ func (s *SQLiteStore) UpdateSessionMeta(ctx context.Context, rec *contracts.Sess
 		return fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
 
+	if strings.TrimSpace(rec.ProjectID) != "" {
+		s.bindingMu.Lock()
+		defer s.bindingMu.Unlock()
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -460,6 +468,13 @@ func (s *SQLiteStore) CountActiveChildSessions(ctx context.Context, parentSessio
 	return uint32(count), nil
 }
 
+// WithStableSessionBindings 冻结会话归属，不占用写事务，允许回调读写挂载记录。
+func (s *SQLiteStore) WithStableSessionBindings(fn func() error) error {
+	s.bindingMu.RLock()
+	defer s.bindingMu.RUnlock()
+	return fn()
+}
+
 // ListSessionsByProject 按 updated_unix_ms 降序、created_unix_ms 降序分页列举绑定指定虚拟项目的受管会话。
 // 当 projectID 为空时返回 [contracts.ErrInvalidArgument]。
 func (s *SQLiteStore) ListSessionsByProject(ctx context.Context, projectID string, limit, offset uint32) ([]*contracts.SessionRecord, uint32, error) {
@@ -513,6 +528,8 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error
 		return fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
 
+	s.bindingMu.Lock()
+	defer s.bindingMu.Unlock()
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 

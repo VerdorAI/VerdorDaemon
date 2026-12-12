@@ -25,10 +25,12 @@ import (
 // 所有写入和事务操作均通过互斥锁 writeMu 串行执行，以消除 SQLITE_BUSY 竞争，
 // 并保障每个会话内事件 seq 严格单调递增。
 type SQLiteStore struct {
-	path    string     // 数据库路径或内存 DSN 标识
-	gormDB  *gorm.DB   // 经 bamboo-base 适配器打开的 GORM 实例
-	sqlDB   *sql.DB    // 单连接受管的标准库 SQLite 连接池
-	writeMu sync.Mutex // 串行化全部写入与写事务的互斥锁
+	path   string   // 数据库路径或内存 DSN 标识
+	gormDB *gorm.DB // 经 bamboo-base 适配器打开的 GORM 实例
+	sqlDB  *sql.DB  // 单连接受管的标准库 SQLite 连接池
+	// 批量挂载期间冻结会话与投影的归属；必须先于 writeMu 获取。
+	bindingMu sync.RWMutex
+	writeMu   sync.Mutex // 串行化全部写入与写事务的互斥锁
 }
 
 // Open 在 dbPath 打开或首次初始化 SQLite 数据库（通常为 ~/.verdor/daemon/database.sqlite3）。

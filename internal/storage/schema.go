@@ -436,7 +436,29 @@ CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
 		},
 	},
 	{
-		// 13 已分配给并行的工作区预设，14 避免与 0053 测试库的旧编号冲突。
+		version: 13,
+		name:    "workspace_presets",
+		sql: `
+CREATE TABLE IF NOT EXISTS workspace_presets (
+	workspace_id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	name_key TEXT NOT NULL UNIQUE,
+	revision INTEGER NOT NULL,
+	created_unix_ms INTEGER NOT NULL,
+	updated_unix_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workspace_preset_members (
+	workspace_id TEXT NOT NULL REFERENCES workspace_presets(workspace_id) ON DELETE CASCADE,
+	repo_id TEXT NOT NULL,
+	sort_order INTEGER NOT NULL,
+	PRIMARY KEY (workspace_id, repo_id),
+	UNIQUE (workspace_id, sort_order)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_preset_members_repo_id ON workspace_preset_members(repo_id);
+`,
+	},
+	{
+		// 14 避免与 0053 测试库的旧编号冲突。
 		version: 15,
 		name:    "registered_repo_revision",
 		apply: func(ctx context.Context, tx *sql.Tx) error {
