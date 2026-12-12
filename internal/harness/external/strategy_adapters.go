@@ -90,7 +90,7 @@ func (a *driverStrategyAdapter) PurgeExternalSession(ctx context.Context, target
 	if purger, ok := a.drv.(contracts.HarnessStoragePurger); ok {
 		return purger.PurgeExternalSession(ctx, target)
 	}
-	return nil
+	return contracts.ErrUnsupported
 }
 
 func (a *driverStrategyAdapter) Name() string {

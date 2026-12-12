@@ -266,6 +266,9 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		}
 		patch.MaxRollbackCheckpoints = req.MaxRollbackCheckpoints
 	}
+	patch.AutoArchiveIdleDays = req.AutoArchiveIdleDays
+	patch.ArchivedWorktreeMaxCount = req.ArchivedWorktreeMaxCount
+	patch.ArchivedWorktreeTTLDays = req.ArchivedWorktreeTtlDays
 	browserMutated := false
 	if req.AllowBrowserInternalCookies != nil {
 		patch.AllowBrowserInternalCookies = req.AllowBrowserInternalCookies

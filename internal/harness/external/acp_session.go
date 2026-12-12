@@ -1062,7 +1062,7 @@ func (s *acpSession) Close(ctx context.Context) error {
 }
 
 // DeleteRemoteSession 在底层连接存活且代理声明支持 `session/delete` 时尽力清理远端持久化会话；
-// 若代理未声明该能力、会话已关闭或尚无远端会话 ID，直接返回 nil。
+// 明确区分代理不支持与连接暂时不可用，避免错误结清持久化任务。
 func (s *acpSession) DeleteRemoteSession(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -1071,7 +1071,7 @@ func (s *acpSession) DeleteRemoteSession(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	if s.sharedConn != nil && s.sharedConn.isDead() {
-		return nil
+		return fmt.Errorf("ACP purge connection unavailable")
 	}
 
 	s.mu.Lock()
@@ -1081,13 +1081,22 @@ func (s *acpSession) DeleteRemoteSession(ctx context.Context) error {
 	inactive := s.closing || s.closed || s.exited
 	s.mu.Unlock()
 
-	if !supportsDelete || inactive || extID == "" || conn == nil {
-		return nil
+	if !supportsDelete {
+		return contracts.ErrUnsupported
+	}
+	if inactive || extID == "" || conn == nil {
+		return fmt.Errorf("ACP purge session unavailable")
 	}
 
 	_, err := conn.DeleteSession(ctx, acp.DeleteSessionRequest{
 		SessionId: acp.SessionId(extID),
 	})
+	if err != nil {
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "-32601") || strings.Contains(lower, "method not found") {
+			return contracts.ErrUnsupported
+		}
+	}
 	return err
 }
 

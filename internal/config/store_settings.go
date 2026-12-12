@@ -206,6 +206,15 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		}
 		cfg.Update.Channel = ch
 	}
+	if patch.AutoArchiveIdleDays != nil {
+		cfg.AutoArchiveIdleDays = *patch.AutoArchiveIdleDays
+	}
+	if patch.ArchivedWorktreeMaxCount != nil {
+		cfg.ArchivedWorktreeMaxCount = *patch.ArchivedWorktreeMaxCount
+	}
+	if patch.ArchivedWorktreeTTLDays != nil {
+		cfg.ArchivedWorktreeTTLDays = *patch.ArchivedWorktreeTTLDays
+	}
 	if patch.MaxRollbackCheckpoints != nil {
 		v := int(*patch.MaxRollbackCheckpoints)
 		if v > contracts.MaxRollbackCheckpointsLimit {
@@ -934,6 +943,11 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 	}
 	if err := contracts.ValidateDaemonUpdateConfig(cfg.Update); err != nil {
 		return err
+	}
+	switch cfg.AutoArchiveIdleDays {
+	case 0, 7, 14, 30:
+	default:
+		return fmt.Errorf("%w: auto_archive_idle_days must be 0, 7, 14 or 30", contracts.ErrConfigInvalid)
 	}
 	if err := contracts.ValidateRollbackConfig(cfg.Rollback); err != nil {
 		return err

@@ -549,6 +549,7 @@ func (a *SessionActor) handleClearQueue(ctx context.Context, cmdID string, cmd *
 		return nil, mapDomainError(err)
 	}
 	a.queuedTurns = nil
+	a.queuedTurnCount.Store(0)
 
 	a.idemp.Put(cmdID, cmdAckRecord{
 		seq:             seq,

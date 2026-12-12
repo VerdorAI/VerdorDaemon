@@ -38,6 +38,9 @@ func (m *Manager) AddWorkspaceToSession(ctx context.Context, in contracts.AddWor
 		if rec.SubSessionDepth != 0 || rec.ParentSessionID != "" {
 			return contracts.ErrSubSessionPreset
 		}
+		if rec.ArchivedUnixMs != 0 {
+			return fmt.Errorf("%w: archived session is read-only", contracts.ErrPreconditionFailed)
+		}
 		if rec.ProjectID != in.ExpectedProjectID {
 			return fmt.Errorf("%w: session project changed", contracts.ErrPreconditionFailed)
 		}

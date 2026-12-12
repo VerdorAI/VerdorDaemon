@@ -280,6 +280,10 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		SocketPath:                  socketPath,
 		UpdateChannel:               updateChannel,
 		AllowRemoteUpdate:           allowRemoteUpdate,
+		ArchiveSupported:            true,
+		AutoArchiveIdleDays:         settingsCfg.AutoArchiveIdleDays,
+		ArchivedWorktreeMaxCount:    settingsCfg.ArchivedWorktreeMaxCount,
+		ArchivedWorktreeTtlDays:     settingsCfg.ArchivedWorktreeTTLDays,
 		MaxRollbackCheckpoints:      maxRollbackCheckpoints,
 		AllowBrowserInternalCookies: allowBrowserCookies,
 	}

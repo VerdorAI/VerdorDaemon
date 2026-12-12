@@ -43,11 +43,28 @@ func (d *PiDriver) PurgeExternalSession(_ context.Context, target contracts.Harn
 		}
 	}
 	if path == "" {
-		return nil
+		// 冷态只有 ID 时仅在默认受管目录精确匹配文件名，随后还需验证头部 ID。
+		id := strings.TrimSpace(target.ExternalSessionID)
+		dir := resolvePiSessionDir(resolvePiDaemonDir(nil), nil, contracts.OpenSessionOptions{})
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return fmt.Errorf("pi purge locate session: %w", err)
+		}
+		for _, entry := range entries {
+			if id != "" && strings.HasSuffix(entry.Name(), "_"+id+".jsonl") {
+				if path != "" {
+					return fmt.Errorf("pi purge ambiguous session file")
+				}
+				path = filepath.Join(dir, entry.Name())
+			}
+		}
+		if path == "" {
+			return fmt.Errorf("pi purge session path unresolved")
+		}
 	}
 	cleanPath := filepath.Clean(path)
 	if !filepath.IsAbs(cleanPath) || !strings.HasSuffix(strings.ToLower(cleanPath), ".jsonl") {
-		return nil
+		return fmt.Errorf("pi purge invalid session path")
 	}
 
 	fi, err := os.Lstat(cleanPath)
@@ -83,7 +100,15 @@ func (d *PiDriver) PurgeExternalSession(_ context.Context, target contracts.Harn
 	firstLine, readErr := reader.ReadString('\n')
 	_ = f.Close()
 	if readErr != nil && len(strings.TrimSpace(firstLine)) == 0 {
-		return nil
+		return fmt.Errorf("pi purge read header: %w", readErr)
+	}
+	if id := strings.TrimSpace(target.ExternalSessionID); id != "" && !filepath.IsAbs(id) {
+		var header struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal([]byte(firstLine), &header) != nil || header.ID != id {
+			return fmt.Errorf("pi purge refused mismatched session ID")
+		}
 	}
 	if !isPiSessionHeaderLine(firstLine) {
 		return fmt.Errorf("pi purge refused file without pi session header signature: %q", cleanPath)
@@ -246,7 +271,14 @@ func (p *piRollbackStrategy) BuildPurgeTargets(anchors []contracts.TurnRollbackA
 		if path == "" && filepath.IsAbs(strings.TrimSpace(a.PreTurnExternalID)) {
 			path = strings.TrimSpace(a.PreTurnExternalID)
 		}
-		if path == "" {
+		if path == "" && p != nil && p.sess != nil {
+			p.sess.stateMu.Lock()
+			if a.PreTurnExternalID != "" && a.PreTurnExternalID == p.sess.externalSessionID {
+				path = p.sess.sessionFile
+			}
+			p.sess.stateMu.Unlock()
+		}
+		if path == "" && strings.TrimSpace(a.PreTurnExternalID) == "" {
 			continue
 		}
 		out = append(out, contracts.HarnessStoragePurgeTarget{

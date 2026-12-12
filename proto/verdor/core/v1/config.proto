@@ -157,6 +157,10 @@ message GetConfigSummaryResponse {
   repeated CustomAcpProviderSummary custom_acp_providers = 19;
   // Server capability only; individual features still require explicit opt-in.
   bool bamboo_assistance_supported = 20;
+  uint32 auto_archive_idle_days = 21;
+  uint32 archived_worktree_max_count = 22;
+  uint32 archived_worktree_ttl_days = 23;
+  bool archive_supported = 24;
 }
 
 message UpdateSettingsRequest {
@@ -171,6 +175,9 @@ message UpdateSettingsRequest {
   optional string update_channel = 9;
   optional uint32 max_rollback_checkpoints = 10;
   optional bool allow_browser_internal_cookies = 11;
+  optional uint32 auto_archive_idle_days = 12;
+  optional uint32 archived_worktree_max_count = 13;
+  optional uint32 archived_worktree_ttl_days = 14;
 }
 
 message UpdateSettingsResponse {

@@ -349,7 +349,7 @@ func (m *Manager) GetProject(ctx context.Context, projectID string) (*contracts.
 
 // DeleteProject 归档或彻底删除指定虚拟项目；目标不存在时返回 (false, nil)。
 //
-// 当 archiveOnly 为 true 时仅标记 archived_unix_ms 并刷新快照；
+// 当 archiveOnly 为 true 时归档项目；仍有活跃会话引用时保留投影链接。
 // 当 archiveOnly 为 false 时，先安全单层摘除投影目录内的全部子软链/Junction 与受管快照，
 // 确认不含非受管真实用户目录后删除空投影目录并删库，100% 保证不追随删除用户原始仓库。
 func (m *Manager) DeleteProject(ctx context.Context, projectID string, archiveOnly bool) (bool, error) {
@@ -370,15 +370,8 @@ func (m *Manager) DeleteProject(ctx context.Context, projectID string, archiveOn
 	}
 
 	if archiveOnly {
-		nowMs := m.now().UnixMilli()
-		proj.ArchivedUnixMs = nowMs
-		proj.UpdatedUnixMs = nowMs
-		if err := m.store.UpdateProject(ctx, proj); err != nil {
-			return false, err
-		}
-		mounts, _ := m.store.ListProjectMounts(ctx, proj.ProjectID, false)
-		_ = m.writeProjectSnapshotLocked(proj, mounts)
-		return true, nil
+		err := m.changeProjectionLocked(ctx, proj, archiveExplicitProject, nil)
+		return err == nil, err
 	}
 
 	if err := m.cleanupProjectionDirSafe(proj.ProjectionDir); err != nil {
@@ -414,6 +407,9 @@ func (m *Manager) AttachProjectMount(ctx context.Context, req contracts.AttachPr
 		return nil, nil, err
 	}
 
+	if proj.ArchivedUnixMs != 0 {
+		return nil, nil, fmt.Errorf("%w: restore the archived project before attaching mounts", contracts.ErrPreconditionFailed)
+	}
 	mount, err := m.attachMountLocked(
 		ctx,
 		proj,
@@ -507,6 +503,9 @@ func (m *Manager) DetachProjectMount(ctx context.Context, projectID, mountID str
 	if err != nil {
 		return nil, err
 	}
+	if proj.ArchivedUnixMs != 0 {
+		return nil, fmt.Errorf("%w: restore the archived project before detaching mounts", contracts.ErrPreconditionFailed)
+	}
 	mount, err := m.store.GetProjectMount(ctx, mountID)
 	if err != nil {
 		return nil, err
@@ -579,6 +578,9 @@ func (m *Manager) SwitchMountWorktree(ctx context.Context, req contracts.SwitchM
 	proj, err := m.store.GetProject(ctx, projectID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if proj.ArchivedUnixMs != 0 {
+		return nil, nil, fmt.Errorf("%w: restore the archived project before switching worktrees", contracts.ErrPreconditionFailed)
 	}
 	mount, err := m.store.GetProjectMount(ctx, mountID)
 	if err != nil {

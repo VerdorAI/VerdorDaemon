@@ -497,7 +497,7 @@ func (d *CodexDriver) PurgeExternalSession(ctx context.Context, target contracts
 
 	binaryPath, err := resolveCodexBinary(nil)
 	if err != nil {
-		return nil
+		return err
 	}
 
 	var prof struct {

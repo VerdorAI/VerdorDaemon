@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,17 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"modernc.org/sqlite"
 )
+
+// SQLite 内建 lower 仅支持 ASCII；在分页前执行 Unicode 子串匹配，不解释通配符。
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("verdor_contains_fold", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		text, _ := args[0].(string)
+		query, _ := args[1].(string)
+		return strings.Contains(strings.ToLower(text), query), nil
+	})
+}
 
 // ==============================
 // 导出会话元数据仓储方法
@@ -132,6 +143,12 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 		args    []any
 	)
 
+	if query := strings.ToLower(strings.TrimSpace(filter.Query)); query != "" {
+		clauses = append(clauses, `(verdor_contains_fold(title, ?) OR EXISTS (
+			SELECT 1 FROM session_tag_bindings b JOIN session_tag_definitions d ON d.tag_id=b.tag_id
+			WHERE b.session_id=sessions.session_id AND verdor_contains_fold(d.name, ?)))`)
+		args = append(args, query, query)
+	}
 	if ws := strings.TrimSpace(filter.WorkspaceRoot); ws != "" {
 		clauses = append(clauses, `workspace_root = ?`)
 		args = append(args, ws)
@@ -147,16 +164,32 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 		clauses = append(clauses, `subsession_depth = 0 AND parent_session_id = ''`)
 	}
 
+	order := ` ORDER BY updated_unix_ms DESC, created_unix_ms DESC, session_id ASC`
+	switch filter.ArchiveFilter {
+	case corev1.SessionArchiveFilter_SESSION_ARCHIVE_FILTER_ONLY:
+		clauses = append(clauses, `archived_unix_ms > 0`)
+		order = ` ORDER BY archived_unix_ms DESC, session_id ASC`
+	case corev1.SessionArchiveFilter_SESSION_ARCHIVE_FILTER_INCLUDE:
+		// 合并检索仍按最近活动时间排序。
+	default:
+		clauses = append(clauses, `archived_unix_ms = 0`)
+	}
 	whereSQL := ""
 	if len(clauses) > 0 {
 		whereSQL = " WHERE " + strings.Join(clauses, " AND ")
 	}
 
 	countSQL := `SELECT COUNT(*) FROM sessions` + whereSQL
-	listSQL := selectSessionColumns + ` FROM sessions` + whereSQL + ` ORDER BY updated_unix_ms DESC, created_unix_ms DESC`
+	listSQL := selectSessionColumns + ` FROM sessions` + whereSQL + order
 
+	// 计数、分页和标签补全共享同一视图，避免并发归档导致总数与列表错位。
+	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
 	var total int64
-	if err := s.sqlDB.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count sessions: %w", err)
 	}
 
@@ -169,7 +202,7 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 		queryArgs = append(queryArgs, filter.Offset)
 	}
 
-	rows, err := s.sqlDB.QueryContext(ctx, listSQL, queryArgs...)
+	rows, err := tx.QueryContext(ctx, listSQL, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list sessions: %w", err)
 	}
@@ -186,7 +219,7 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("iterate sessions: %w", err)
 	}
-	if err := hydrateSessionsExtras(ctx, s.sqlDB, out); err != nil {
+	if err := hydrateSessionsExtras(ctx, tx, out); err != nil {
 		return nil, 0, err
 	}
 	return out, uint32(total), nil
@@ -559,21 +592,22 @@ const selectSessionColumns = `SELECT
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count, redo_count, redo_stack_json,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
 	last_read_seq, pinned, user_renamed,
-	created_unix_ms, updated_unix_ms`
+	created_unix_ms, updated_unix_ms, archived_unix_ms,
+	(SELECT worktree_state FROM session_archive_snapshots a WHERE a.session_id=sessions.session_id)`
 
 // capabilitiesJSON 定义持久化在 sessions.harness_capabilities_json 列中的扁平 JSON 架构。
 type capabilitiesJSON struct {
-	SupportsSteer              bool `json:"supports_steer"`                // 支持运行中引导指令
-	SupportsFollowUp           bool `json:"supports_follow_up"`            // 支持回合追问排队
-	SupportsApprovalRewrite    bool `json:"supports_approval_rewrite"`     // 支持审批时改写工具输入参数
-	SupportsCheckpointUndo     bool `json:"supports_checkpoint_undo"`      // 支持检查点回退撤销
-	UsesCoreModelCatalog       bool `json:"uses_core_model_catalog"`       // 使用核心模型目录配置
-	SupportsSessionResume      bool `json:"supports_session_resume"`       // 支持按外部会话 ID 恢复续接
-	SupportsStreaming          bool `json:"supports_streaming"`            // 支持增量流式输出
-	SupportsToolApproval       bool `json:"supports_tool_approval"`        // 支持人工介入工具调用审批
-	SupportsSkillIsolation     bool `json:"supports_skill_isolation"`      // 支持隔离外部引擎自带全局 Skill
-	SupportsMcpOverride        bool `json:"supports_mcp_override"`         // 支持通过 ACP McpServers 接管 MCP
-	SupportsSessionFork        bool `json:"supports_session_fork"`         // 支持从历史消息节点分叉新会话
+	SupportsSteer                bool `json:"supports_steer"`                 // 支持运行中引导指令
+	SupportsFollowUp             bool `json:"supports_follow_up"`             // 支持回合追问排队
+	SupportsApprovalRewrite      bool `json:"supports_approval_rewrite"`      // 支持审批时改写工具输入参数
+	SupportsCheckpointUndo       bool `json:"supports_checkpoint_undo"`       // 支持检查点回退撤销
+	UsesCoreModelCatalog         bool `json:"uses_core_model_catalog"`        // 使用核心模型目录配置
+	SupportsSessionResume        bool `json:"supports_session_resume"`        // 支持按外部会话 ID 恢复续接
+	SupportsStreaming            bool `json:"supports_streaming"`             // 支持增量流式输出
+	SupportsToolApproval         bool `json:"supports_tool_approval"`         // 支持人工介入工具调用审批
+	SupportsSkillIsolation       bool `json:"supports_skill_isolation"`       // 支持隔离外部引擎自带全局 Skill
+	SupportsMcpOverride          bool `json:"supports_mcp_override"`          // 支持通过 ACP McpServers 接管 MCP
+	SupportsSessionFork          bool `json:"supports_session_fork"`          // 支持从历史消息节点分叉新会话
 	SupportsQueueControl         bool `json:"supports_queue_control"`         // 支持运行时待发队列清空与同步
 	SupportsStructuredUIPrompt   bool `json:"supports_structured_ui_prompt"`  // 支持非二元结构化交互提示
 	SupportsConversationRollback bool `json:"supports_conversation_rollback"` // 支持零上下文丢失原位对话回退（design/0040）
@@ -592,6 +626,7 @@ func querySessionRow(ctx context.Context, q queryRower, sessionID string) (*cont
 }
 
 func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
+	var archiveState sql.NullInt32
 	var (
 		rec             contracts.SessionRecord
 		subDepth        int64
@@ -622,7 +657,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount, &redoCount, &redoStackJSON,
 		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &usageThought, &rec.Usage.CostUSD,
 		&lastReadSeq, &pinnedInt, &userRenamedInt,
-		&rec.CreatedUnixMs, &rec.UpdatedUnixMs,
+		&rec.CreatedUnixMs, &rec.UpdatedUnixMs, &rec.ArchivedUnixMs, &archiveState,
 	)
 	if err != nil {
 		return nil, err
@@ -638,6 +673,8 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	if redoCount > 0 {
 		rec.RedoCount = uint32(redoCount)
 	}
+	rec.HasArchiveSnapshot = archiveState.Valid
+	rec.ArchiveWorktreeState = corev1.ArchiveWorktreeState(archiveState.Int32)
 	rec.RedoStackJSON = redoStackJSON
 	rec.Usage.InputTokens = uint64(usageIn)
 	rec.Usage.OutputTokens = uint64(usageOut)
@@ -669,17 +706,17 @@ func marshalCapabilities(caps *corev1.HarnessCapabilities) (string, error) {
 		return "{}", nil
 	}
 	raw, err := json.Marshal(capabilitiesJSON{
-		SupportsSteer:              caps.GetSupportsSteer(),
-		SupportsFollowUp:           caps.GetSupportsFollowUp(),
-		SupportsApprovalRewrite:    caps.GetSupportsApprovalRewrite(),
-		SupportsCheckpointUndo:     caps.GetSupportsCheckpointUndo(),
-		UsesCoreModelCatalog:       caps.GetUsesCoreModelCatalog(),
-		SupportsSessionResume:      caps.GetSupportsSessionResume(),
-		SupportsStreaming:          caps.GetSupportsStreaming(),
-		SupportsToolApproval:       caps.GetSupportsToolApproval(),
-		SupportsSkillIsolation:     caps.GetSupportsSkillIsolation(),
-		SupportsMcpOverride:        caps.GetSupportsMcpOverride(),
-		SupportsSessionFork:        caps.GetSupportsSessionFork(),
+		SupportsSteer:                caps.GetSupportsSteer(),
+		SupportsFollowUp:             caps.GetSupportsFollowUp(),
+		SupportsApprovalRewrite:      caps.GetSupportsApprovalRewrite(),
+		SupportsCheckpointUndo:       caps.GetSupportsCheckpointUndo(),
+		UsesCoreModelCatalog:         caps.GetUsesCoreModelCatalog(),
+		SupportsSessionResume:        caps.GetSupportsSessionResume(),
+		SupportsStreaming:            caps.GetSupportsStreaming(),
+		SupportsToolApproval:         caps.GetSupportsToolApproval(),
+		SupportsSkillIsolation:       caps.GetSupportsSkillIsolation(),
+		SupportsMcpOverride:          caps.GetSupportsMcpOverride(),
+		SupportsSessionFork:          caps.GetSupportsSessionFork(),
 		SupportsQueueControl:         caps.GetSupportsQueueControl(),
 		SupportsStructuredUIPrompt:   caps.GetSupportsStructuredUiPrompt(),
 		SupportsConversationRollback: caps.GetSupportsConversationRollback(),
@@ -700,17 +737,17 @@ func unmarshalCapabilities(raw string) (*corev1.HarnessCapabilities, error) {
 		return nil, fmt.Errorf("unmarshal harness capabilities: %w", err)
 	}
 	return &corev1.HarnessCapabilities{
-		SupportsSteer:              c.SupportsSteer,
-		SupportsFollowUp:           c.SupportsFollowUp,
-		SupportsApprovalRewrite:    c.SupportsApprovalRewrite,
-		SupportsCheckpointUndo:     c.SupportsCheckpointUndo,
-		UsesCoreModelCatalog:       c.UsesCoreModelCatalog,
-		SupportsSessionResume:      c.SupportsSessionResume,
-		SupportsStreaming:          c.SupportsStreaming,
-		SupportsToolApproval:       c.SupportsToolApproval,
-		SupportsSkillIsolation:     c.SupportsSkillIsolation,
-		SupportsMcpOverride:        c.SupportsMcpOverride,
-		SupportsSessionFork:        c.SupportsSessionFork,
+		SupportsSteer:                c.SupportsSteer,
+		SupportsFollowUp:             c.SupportsFollowUp,
+		SupportsApprovalRewrite:      c.SupportsApprovalRewrite,
+		SupportsCheckpointUndo:       c.SupportsCheckpointUndo,
+		UsesCoreModelCatalog:         c.UsesCoreModelCatalog,
+		SupportsSessionResume:        c.SupportsSessionResume,
+		SupportsStreaming:            c.SupportsStreaming,
+		SupportsToolApproval:         c.SupportsToolApproval,
+		SupportsSkillIsolation:       c.SupportsSkillIsolation,
+		SupportsMcpOverride:          c.SupportsMcpOverride,
+		SupportsSessionFork:          c.SupportsSessionFork,
 		SupportsQueueControl:         c.SupportsQueueControl,
 		SupportsStructuredUiPrompt:   c.SupportsStructuredUIPrompt,
 		SupportsConversationRollback: c.SupportsConversationRollback,

@@ -25,6 +25,7 @@ service ProjectService {
   rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
   rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
   rpc DeleteProject(DeleteProjectRequest) returns (DeleteProjectResponse);
+  rpc UnarchiveProject(UnarchiveProjectRequest) returns (UnarchiveProjectResponse);
 
   // 动态挂载、热切 Worktree 与双向路径转义
   rpc AttachProjectMount(AttachProjectMountRequest) returns (AttachProjectMountResponse);
@@ -111,6 +112,7 @@ message ProjectSummary {
   repeated ProjectMount mounts = 6;
   int64 created_unix_ms = 7;
   int64 updated_unix_ms = 8;
+  int64 archived_unix_ms = 9;
 }
 
 message RegisterRepoRequest {
@@ -201,6 +203,14 @@ message GetProjectRequest {
 }
 
 message GetProjectResponse {
+  ProjectSummary project = 1;
+}
+
+message UnarchiveProjectRequest {
+  string project_id = 1;
+}
+
+message UnarchiveProjectResponse {
   ProjectSummary project = 1;
 }
 

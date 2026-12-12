@@ -19,6 +19,10 @@ service SessionService {
   rpc GetSessionSnapshot(GetSessionSnapshotRequest) returns (GetSessionSnapshotResponse);
   rpc ClearSessionRecap(ClearSessionRecapRequest) returns (ClearSessionRecapResponse);
   rpc ListSessionMessages(ListSessionMessagesRequest) returns (ListSessionMessagesResponse);
+  rpc ArchiveSession(ArchiveSessionRequest) returns (ArchiveSessionResponse);
+  rpc UnarchiveSession(UnarchiveSessionRequest) returns (UnarchiveSessionResponse);
+  rpc GetSessionArchiveSnapshot(GetSessionArchiveSnapshotRequest) returns (GetSessionArchiveSnapshotResponse);
+  rpc ReclaimArchivedWorktree(ReclaimArchivedWorktreeRequest) returns (ReclaimArchivedWorktreeResponse);
   rpc DeleteSession(DeleteSessionRequest) returns (DeleteSessionResponse);
 
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
@@ -175,6 +179,9 @@ message SessionSummary {
   bool pinned = 30;
   string forked_from_session_id = 31;
   uint32 redo_count = 32;
+  int64 archived_unix_ms = 33;
+  bool has_archive_snapshot = 34;
+  ArchiveWorktreeState archive_worktree_state = 35;
   string provider_id = 36;
 }
 
@@ -243,11 +250,14 @@ message ListSessionsRequest {
   string project_id = 4;
   string parent_session_id = 5;
   bool include_subsessions = 6;
+  SessionArchiveFilter archive_filter = 7;
+  string query = 8; // 标题或标签子串，不区分大小写。
 }
 
 message ListSessionsResponse {
   repeated SessionSummary sessions = 1;
   uint32 total = 2;
+  bool archive_supported = 3;
 }
 
 message GetSessionSnapshotRequest {
@@ -308,6 +318,9 @@ message DeleteSessionResponse {
   bool deleted = 1;
   bool worktree_removed = 2;
   uint32 killed_task_count = 3;
+  ExternalPurgeStatus external_purge_status = 4;
+  uint32 purged_external_count = 5;
+  uint32 queued_external_count = 6;
 }
 
 message WatchSessionRequest {
@@ -817,4 +830,133 @@ message GetTurnCheckpointDiffResponse {
   bool is_binary = 3;
   string old_content = 4;
   string new_content = 5;
+}
+
+enum SessionArchiveFilter {
+  SESSION_ARCHIVE_FILTER_UNSPECIFIED = 0; // 默认等价于 EXCLUDE（仅返回未归档活跃会话，100% 向后兼容）
+  SESSION_ARCHIVE_FILTER_EXCLUDE = 1;     // 仅未归档会话
+  SESSION_ARCHIVE_FILTER_INCLUDE = 2;     // 同时返回活跃与已归档会话（供 ⌘K 全局搜索）
+  SESSION_ARCHIVE_FILTER_ONLY = 3;        // 仅返回已归档会话（按 archived_unix_ms DESC 排序）
+}
+
+enum ArchiveWorktreeState {
+  ARCHIVE_WORKTREE_STATE_UNSPECIFIED = 0; // 未绑定独立隔离 Worktree（自由对话或直挂主仓）
+  ARCHIVE_WORKTREE_STATE_PRESENT = 1;     // 隔离 Worktree 物理目录仍在磁盘
+  ARCHIVE_WORKTREE_STATE_RECLAIMED = 2;   // 隔离 Worktree 目录已回收/不存在，可凭 Git 快照按主分支恢复
+}
+
+enum ArchiveRecoveryMode {
+  ARCHIVE_RECOVERY_MODE_UNSPECIFIED = 0;               // Worktree 仍在时原位恢复；Worktree 已删时默认走 RECREATE_ON_MAIN_WITH_SNAPSHOT
+  ARCHIVE_RECOVERY_MODE_KEEP_EXISTING = 1;             // 要求原目录仍在，若目录已丢失则返回 FAILED_PRECONDITION 提示用户选模式
+  ARCHIVE_RECOVERY_MODE_RECREATE_ON_MAIN_WITH_SNAPSHOT = 2; // 基于主仓当前最新主分支新建 Worktree 并三方合并迁移快照变更
+  ARCHIVE_RECOVERY_MODE_ATTACH_MAIN_BRANCH_DIRECTLY = 3;    // 不新建 Worktree，直接切回主仓库主分支目录续聊
+  ARCHIVE_RECOVERY_MODE_RESTORE_EXACT_SNAPSHOT_WORKTREE = 4; // 按归档快照冻结的基点 Commit 与未提交补丁 1:1 还原 Worktree
+}
+
+enum ExternalPurgeStatus {
+  EXTERNAL_PURGE_STATUS_UNSPECIFIED = 0;
+  EXTERNAL_PURGE_STATUS_NOT_APPLICABLE = 1;       // 内生引擎（Bamboo）或尚未分配外部会话 ID
+  EXTERNAL_PURGE_STATUS_COMPLETED = 2;            // 外部 Harness 自带存储已在本次请求内同步彻底删除
+  EXTERNAL_PURGE_STATUS_QUEUED_RETRY = 3;         // 已持久化写入后台重试发件箱异步保底清除
+  EXTERNAL_PURGE_STATUS_UNSUPPORTED_BY_AGENT = 4; // 第三方外部代理未提供删除接口且无本地受管文件
+}
+
+message ArchiveGitFileStat {
+  string path = 1;
+  string old_path = 2;
+  string status = 3; // "M", "A", "D", "R", "??"
+  bool staged = 4;
+  uint32 additions = 5;
+  uint32 deletions = 6;
+  bool is_binary = 7;
+}
+
+message ArchiveGitMountSnapshot {
+  string mount_key = 1;            // 单工作区为 "primary"，虚拟项目为 mount_id / mount_alias
+  string repo_id = 2;
+  string mount_alias = 3;
+  string origin_root_path = 4;     // 主仓库物理根目录
+  string captured_target_path = 5; // 归档时的实际目录（如隔离 Worktree 路径）
+  bool is_worktree = 6;
+  string main_branch = 7;          // 识别到的主分支名（如 "main"）
+  string main_head_commit = 8;     // 归档时刻主分支 HEAD SHA
+  string merge_base_commit = 9;    // 工作分支与主分支的分叉基点 SHA
+  string worktree_branch = 10;     // 归档时的工作分支名
+  string head_commit = 11;         // 归档时的工作树 HEAD SHA
+  string head_commit_subject = 12; // HEAD 提交首行标题
+  int32 ahead_count = 13;
+  int32 behind_count = 14;
+  bool was_dirty = 15;
+  string pinned_head_ref = 16;     // refs/verdor/archives/<sid>/<mkey>/head
+  string pinned_worktree_ref = 17; // refs/verdor/archives/<sid>/<mkey>/worktree（有脏改动时非空）
+  bool has_committed_patch = 18;
+  bool has_uncommitted_patch = 19;
+  uint64 patch_bundle_bytes = 20;
+  repeated ArchiveGitFileStat changed_files = 21;
+  repeated string skipped_large_files = 22;
+  ArchiveWorktreeState current_worktree_state = 23;
+}
+
+message SessionArchiveSnapshot {
+  string session_id = 1;
+  int64 archived_unix_ms = 2;
+  string archive_reason = 3; // "manual" | "auto_idle" | "project_archived"
+  string frozen_title = 4;
+  uint32 turn_count = 5;
+  uint32 message_count = 6;
+  uint64 frozen_latest_seq = 7;
+  string last_assistant_excerpt = 8; // 末轮回复紧凑摘要（<= 280 字符）
+  repeated SessionTagBinding frozen_tags = 9;
+  repeated ArchiveGitMountSnapshot git_mounts = 10;
+  uint32 archived_subsession_count = 11;
+}
+
+message ArchiveSessionRequest {
+  string session_id = 1;
+  bool force = 2;            // 为 true 时自动中止在途 Turn 与待决审批后归档
+  bool reclaim_worktree = 3; // 为 true 时拍完 Git 快照后立即尝试移除独占隔离 Worktree
+}
+
+message ArchiveSessionResponse {
+  SessionSummary session = 1;
+  SessionArchiveSnapshot snapshot = 2;
+  bool worktree_reclaimed = 3;
+  uint32 archived_subsession_count = 4;
+}
+
+message UnarchiveSessionRequest {
+  string session_id = 1;
+  ArchiveRecoveryMode recovery_mode = 2;
+  string target_branch = 3; // 可选：新建恢复 Worktree 时覆盖分支名
+}
+
+message UnarchiveSessionResponse {
+  SessionSummary session = 1;
+  ArchiveRecoveryMode applied_recovery_mode = 2;
+  string recovered_worktree_path = 3;
+  repeated string conflict_files = 4; // 三方合并存在冲突的文件相对路径列表
+}
+
+message GetSessionArchiveSnapshotRequest {
+  string session_id = 1;
+  bool include_patches = 2; // 为 true 时解压返回补丁文本供右侧 Diff 审阅或导出
+  string mount_key = 3;     // 可选：仅拉取指定挂载仓的补丁正文
+}
+
+message GetSessionArchiveSnapshotResponse {
+  SessionArchiveSnapshot snapshot = 1;
+  map<string, string> committed_patches = 2;   // mount_key -> unified diff
+  map<string, string> uncommitted_patches = 3;
+  bool reclaim_supported = 4; // 设备可核验工作树独占性，实际释放时还须重新验证快照和磁盘状态。 // mount_key -> unified diff
+}
+
+message ReclaimArchivedWorktreeRequest {
+  string session_id = 1;
+  bool force_discard_skipped_large_files = 2;
+}
+
+message ReclaimArchivedWorktreeResponse {
+  bool reclaimed = 1;
+  uint64 freed_worktree_count = 2;
+  SessionSummary session = 3;
 }

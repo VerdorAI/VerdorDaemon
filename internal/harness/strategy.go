@@ -208,7 +208,7 @@ func (d *StrategyDriver) PurgeExternalSession(ctx context.Context, target contra
 			return nil
 		}
 	}
-	return nil
+	return contracts.ErrUnsupported
 }
 
 // StrategyNames 返回当前驱动内部已注册的全部策略名称副本（按字典序升序排列）。

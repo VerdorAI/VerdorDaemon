@@ -979,7 +979,11 @@ type GetConfigSummaryResponse struct {
 	AllowBrowserInternalCookies bool                        `protobuf:"varint,18,opt,name=allow_browser_internal_cookies,json=allowBrowserInternalCookies,proto3" json:"allow_browser_internal_cookies,omitempty"`
 	CustomAcpProviders          []*CustomAcpProviderSummary `protobuf:"bytes,19,rep,name=custom_acp_providers,json=customAcpProviders,proto3" json:"custom_acp_providers,omitempty"`
 	// Server capability only; individual features still require explicit opt-in.
-	BambooAssistanceSupported bool `protobuf:"varint,20,opt,name=bamboo_assistance_supported,json=bambooAssistanceSupported,proto3" json:"bamboo_assistance_supported,omitempty"`
+	BambooAssistanceSupported bool   `protobuf:"varint,20,opt,name=bamboo_assistance_supported,json=bambooAssistanceSupported,proto3" json:"bamboo_assistance_supported,omitempty"`
+	AutoArchiveIdleDays       uint32 `protobuf:"varint,21,opt,name=auto_archive_idle_days,json=autoArchiveIdleDays,proto3" json:"auto_archive_idle_days,omitempty"`
+	ArchivedWorktreeMaxCount  uint32 `protobuf:"varint,22,opt,name=archived_worktree_max_count,json=archivedWorktreeMaxCount,proto3" json:"archived_worktree_max_count,omitempty"`
+	ArchivedWorktreeTtlDays   uint32 `protobuf:"varint,23,opt,name=archived_worktree_ttl_days,json=archivedWorktreeTtlDays,proto3" json:"archived_worktree_ttl_days,omitempty"`
+	ArchiveSupported          bool   `protobuf:"varint,24,opt,name=archive_supported,json=archiveSupported,proto3" json:"archive_supported,omitempty"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -1154,6 +1158,34 @@ func (x *GetConfigSummaryResponse) GetBambooAssistanceSupported() bool {
 	return false
 }
 
+func (x *GetConfigSummaryResponse) GetAutoArchiveIdleDays() uint32 {
+	if x != nil {
+		return x.AutoArchiveIdleDays
+	}
+	return 0
+}
+
+func (x *GetConfigSummaryResponse) GetArchivedWorktreeMaxCount() uint32 {
+	if x != nil {
+		return x.ArchivedWorktreeMaxCount
+	}
+	return 0
+}
+
+func (x *GetConfigSummaryResponse) GetArchivedWorktreeTtlDays() uint32 {
+	if x != nil {
+		return x.ArchivedWorktreeTtlDays
+	}
+	return 0
+}
+
+func (x *GetConfigSummaryResponse) GetArchiveSupported() bool {
+	if x != nil {
+		return x.ArchiveSupported
+	}
+	return false
+}
+
 type UpdateSettingsRequest struct {
 	state                       protoimpl.MessageState    `protogen:"open.v1"`
 	DefaultProvider             *string                   `protobuf:"bytes,1,opt,name=default_provider,json=defaultProvider,proto3,oneof" json:"default_provider,omitempty"`
@@ -1167,6 +1199,9 @@ type UpdateSettingsRequest struct {
 	UpdateChannel               *string                   `protobuf:"bytes,9,opt,name=update_channel,json=updateChannel,proto3,oneof" json:"update_channel,omitempty"`
 	MaxRollbackCheckpoints      *uint32                   `protobuf:"varint,10,opt,name=max_rollback_checkpoints,json=maxRollbackCheckpoints,proto3,oneof" json:"max_rollback_checkpoints,omitempty"`
 	AllowBrowserInternalCookies *bool                     `protobuf:"varint,11,opt,name=allow_browser_internal_cookies,json=allowBrowserInternalCookies,proto3,oneof" json:"allow_browser_internal_cookies,omitempty"`
+	AutoArchiveIdleDays         *uint32                   `protobuf:"varint,12,opt,name=auto_archive_idle_days,json=autoArchiveIdleDays,proto3,oneof" json:"auto_archive_idle_days,omitempty"`
+	ArchivedWorktreeMaxCount    *uint32                   `protobuf:"varint,13,opt,name=archived_worktree_max_count,json=archivedWorktreeMaxCount,proto3,oneof" json:"archived_worktree_max_count,omitempty"`
+	ArchivedWorktreeTtlDays     *uint32                   `protobuf:"varint,14,opt,name=archived_worktree_ttl_days,json=archivedWorktreeTtlDays,proto3,oneof" json:"archived_worktree_ttl_days,omitempty"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -1276,6 +1311,27 @@ func (x *UpdateSettingsRequest) GetAllowBrowserInternalCookies() bool {
 		return *x.AllowBrowserInternalCookies
 	}
 	return false
+}
+
+func (x *UpdateSettingsRequest) GetAutoArchiveIdleDays() uint32 {
+	if x != nil && x.AutoArchiveIdleDays != nil {
+		return *x.AutoArchiveIdleDays
+	}
+	return 0
+}
+
+func (x *UpdateSettingsRequest) GetArchivedWorktreeMaxCount() uint32 {
+	if x != nil && x.ArchivedWorktreeMaxCount != nil {
+		return *x.ArchivedWorktreeMaxCount
+	}
+	return 0
+}
+
+func (x *UpdateSettingsRequest) GetArchivedWorktreeTtlDays() uint32 {
+	if x != nil && x.ArchivedWorktreeTtlDays != nil {
+		return *x.ArchivedWorktreeTtlDays
+	}
+	return 0
 }
 
 type UpdateSettingsResponse struct {
@@ -4258,7 +4314,8 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\benv_keys\x18\x06 \x03(\tR\aenvKeys\x12-\n" +
 	"\x12allow_multiplexing\x18\a \x01(\bR\x11allowMultiplexing\x12\x18\n" +
 	"\aenabled\x18\b \x01(\bR\aenabled\"\x19\n" +
-	"\x17GetConfigSummaryRequest\"\xfa\b\n" +
+	"\x17GetConfigSummaryRequest\"\xd8\n" +
+	"\n" +
 	"\x18GetConfigSummaryResponse\x12)\n" +
 	"\x10default_provider\x18\x01 \x01(\tR\x0fdefaultProvider\x12#\n" +
 	"\rdefault_model\x18\x02 \x01(\tR\fdefaultModel\x124\n" +
@@ -4281,7 +4338,11 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x18max_rollback_checkpoints\x18\x11 \x01(\rR\x16maxRollbackCheckpoints\x12C\n" +
 	"\x1eallow_browser_internal_cookies\x18\x12 \x01(\bR\x1ballowBrowserInternalCookies\x12Z\n" +
 	"\x14custom_acp_providers\x18\x13 \x03(\v2(.verdor.core.v1.CustomAcpProviderSummaryR\x12customAcpProviders\x12>\n" +
-	"\x1bbamboo_assistance_supported\x18\x14 \x01(\bR\x19bambooAssistanceSupported\"\xc9\x06\n" +
+	"\x1bbamboo_assistance_supported\x18\x14 \x01(\bR\x19bambooAssistanceSupported\x123\n" +
+	"\x16auto_archive_idle_days\x18\x15 \x01(\rR\x13autoArchiveIdleDays\x12=\n" +
+	"\x1barchived_worktree_max_count\x18\x16 \x01(\rR\x18archivedWorktreeMaxCount\x12;\n" +
+	"\x1aarchived_worktree_ttl_days\x18\x17 \x01(\rR\x17archivedWorktreeTtlDays\x12+\n" +
+	"\x11archive_supported\x18\x18 \x01(\bR\x10archiveSupported\"\xe3\b\n" +
 	"\x15UpdateSettingsRequest\x12.\n" +
 	"\x10default_provider\x18\x01 \x01(\tH\x00R\x0fdefaultProvider\x88\x01\x01\x12(\n" +
 	"\rdefault_model\x18\x02 \x01(\tH\x01R\fdefaultModel\x88\x01\x01\x129\n" +
@@ -4295,7 +4356,11 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x0eupdate_channel\x18\t \x01(\tH\aR\rupdateChannel\x88\x01\x01\x12=\n" +
 	"\x18max_rollback_checkpoints\x18\n" +
 	" \x01(\rH\bR\x16maxRollbackCheckpoints\x88\x01\x01\x12H\n" +
-	"\x1eallow_browser_internal_cookies\x18\v \x01(\bH\tR\x1ballowBrowserInternalCookies\x88\x01\x01B\x13\n" +
+	"\x1eallow_browser_internal_cookies\x18\v \x01(\bH\tR\x1ballowBrowserInternalCookies\x88\x01\x01\x128\n" +
+	"\x16auto_archive_idle_days\x18\f \x01(\rH\n" +
+	"R\x13autoArchiveIdleDays\x88\x01\x01\x12B\n" +
+	"\x1barchived_worktree_max_count\x18\r \x01(\rH\vR\x18archivedWorktreeMaxCount\x88\x01\x01\x12@\n" +
+	"\x1aarchived_worktree_ttl_days\x18\x0e \x01(\rH\fR\x17archivedWorktreeTtlDays\x88\x01\x01B\x13\n" +
 	"\x11_default_providerB\x10\n" +
 	"\x0e_default_modelB\x19\n" +
 	"\x17_default_thinking_levelB\x15\n" +
@@ -4305,7 +4370,10 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\f_socket_pathB\x11\n" +
 	"\x0f_update_channelB\x1b\n" +
 	"\x19_max_rollback_checkpointsB!\n" +
-	"\x1f_allow_browser_internal_cookies\"\\\n" +
+	"\x1f_allow_browser_internal_cookiesB\x19\n" +
+	"\x17_auto_archive_idle_daysB\x1e\n" +
+	"\x1c_archived_worktree_max_countB\x1d\n" +
+	"\x1b_archived_worktree_ttl_days\"\\\n" +
 	"\x16UpdateSettingsResponse\x12B\n" +
 	"\asummary\x18\x01 \x01(\v2(.verdor.core.v1.GetConfigSummaryResponseR\asummary\"\x97\x03\n" +
 	"\x1aUpsertModelProviderRequest\x12\x1f\n" +

@@ -110,6 +110,7 @@ type SessionActor struct {
 	workspaceSyncTimer     *time.Timer                                 // 活跃防抖计时器（仅由 Actor 主循环读写）
 	workspaceSyncTimerCh   <-chan time.Time                            // 防抖到期通道（空时为 nil，不触发 select）
 	evicting               bool                                        // 标记冷 Actor 已获准淘汰，拒绝新附着/指令并引导池级透明重建
+	queuedTurnCount        atomic.Int32                                // 供归档守卫读取；不可跨协程访问 queuedTurns。
 	queuedTurns            []queuedTurn                                // 仅由 Actor 主循环维护，先插入、后追问，各自先进先出。
 	idemp                  *idempotencyTable                           // 最近客户端指令的幂等确认表（仅由 Actor 主循环读写）
 	ring                   *frameRing                                  // 近期有序输出帧环形缓存（仅由 Actor 主循环读写）

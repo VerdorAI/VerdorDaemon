@@ -97,6 +97,9 @@ func SingleStepContextWindow(u UsageTotals) *ContextWindowSnapshot {
 
 // SessionRecord 表示持久化存储在 SQLite 中的受管会话元数据行。
 type SessionRecord struct {
+	HasArchiveSnapshot       bool                          // 是否保存最近一次归档快照（恢复后仍保留）
+	ArchiveWorktreeState     corev1.ArchiveWorktreeState   // 快照中各挂载汇总的工作树状态
+	ArchivedUnixMs           int64                         // 归档时间戳（毫秒），0 表示未归档
 	SessionID                string                        // 会话全局唯一标识符
 	ProjectID                string                        // 关联的虚拟项目 ID（存量单仓会话为空字符串）
 	ParentSessionID          string                        // 发起派生的顶层父会话 ID（顶层会话为空字符串）
@@ -156,6 +159,9 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		TurnStatus:               r.TurnStatus,
 		CreatedUnixMs:            r.CreatedUnixMs,
 		UpdatedUnixMs:            r.UpdatedUnixMs,
+		ArchivedUnixMs:           r.ArchivedUnixMs,
+		HasArchiveSnapshot:       r.HasArchiveSnapshot,
+		ArchiveWorktreeState:     r.ArchiveWorktreeState,
 		ModelProvider:            r.ModelProvider,
 		ModelId:                  r.ModelID,
 		UndoCount:                r.UndoCount,
@@ -277,12 +283,24 @@ func (a *ApprovalRecord) ToPendingProto() *corev1.PendingApproval {
 
 // ListSessionsFilter 封装分页检索会话列表时的多维度过滤参数。
 type ListSessionsFilter struct {
-	WorkspaceRoot      string // 可选工作区根路径过滤
-	ProjectID          string // 可选虚拟项目 ID 过滤
-	ParentSessionID    string // 非空时仅返回该父会话派生的子会话
-	IncludeSubsessions bool   // 为 false 且 ParentSessionID 为空时，仅返回顶层会话
-	Limit              uint32 // 分页大小（0 表示不限条数）
-	Offset             uint32 // 分页偏移量
+	Query              string                      // 标题或标签名称子串，不区分大小写
+	ArchiveFilter      corev1.SessionArchiveFilter // 未指定时排除已归档会话
+	WorkspaceRoot      string                      // 可选工作区根路径过滤
+	ProjectID          string                      // 可选虚拟项目 ID 过滤
+	ParentSessionID    string                      // 非空时仅返回该父会话派生的子会话
+	IncludeSubsessions bool                        // 为 false 且 ParentSessionID 为空时，仅返回顶层会话
+	Limit              uint32                      // 分页大小（0 表示不限条数）
+	Offset             uint32                      // 分页偏移量
+}
+
+// SessionArchiveStore 是可选归档能力，不要求基础 Store 或测试替身实现。
+// 调用方传入父子完整快照集，代次为递增的 ArchivedUnixMs，FrozenLatestSeq 必须匹配当前水位。
+type SessionArchiveStore interface {
+	ArchiveSessions(ctx context.Context, snapshots []*corev1.SessionArchiveSnapshot) error
+	UnarchiveSession(ctx context.Context, id string) error
+	GetSessionArchiveSnapshot(ctx context.Context, id string) (*corev1.SessionArchiveSnapshot, error)
+	UpdateSessionArchiveSnapshot(ctx context.Context, snapshot *corev1.SessionArchiveSnapshot) error
+	CompactArchivedSessions(ctx context.Context, beforeMs int64) error
 }
 
 // SessionStatusUpdate 指定在 [Store.AppendEventTx] 同一事务内随事件同步更新的可变会话字段。
@@ -314,7 +332,7 @@ type CommitTurnParams struct {
 
 // SessionSnapshotData 聚合在单次只读事务中从持久化存储读取的一致会话状态快照。
 type SessionSnapshotData struct {
-	Recap             *corev1.SessionRecap // 独立回顾，不计入消息窗口
+	Recap             *corev1.SessionRecap               // 独立回顾，不计入消息窗口
 	Session           *SessionRecord                     // 会话元数据主体
 	LatestSeq         uint64                             // 读取时刻的会话最新事件序号
 	Messages          []*StoredMessage                   // 按序号升序排列的近期会话结构化消息窗口

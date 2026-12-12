@@ -19,25 +19,29 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	SessionService_CreateSession_FullMethodName         = "/verdor.core.v1.SessionService/CreateSession"
-	SessionService_CreateSessionStream_FullMethodName   = "/verdor.core.v1.SessionService/CreateSessionStream"
-	SessionService_ListSessions_FullMethodName          = "/verdor.core.v1.SessionService/ListSessions"
-	SessionService_GetSessionSnapshot_FullMethodName    = "/verdor.core.v1.SessionService/GetSessionSnapshot"
-	SessionService_ClearSessionRecap_FullMethodName     = "/verdor.core.v1.SessionService/ClearSessionRecap"
-	SessionService_ListSessionMessages_FullMethodName   = "/verdor.core.v1.SessionService/ListSessionMessages"
-	SessionService_DeleteSession_FullMethodName         = "/verdor.core.v1.SessionService/DeleteSession"
-	SessionService_WatchSession_FullMethodName          = "/verdor.core.v1.SessionService/WatchSession"
-	SessionService_SendSessionCommand_FullMethodName    = "/verdor.core.v1.SessionService/SendSessionCommand"
-	SessionService_UpdateSessionMetadata_FullMethodName = "/verdor.core.v1.SessionService/UpdateSessionMetadata"
-	SessionService_ListTagDefinitions_FullMethodName    = "/verdor.core.v1.SessionService/ListTagDefinitions"
-	SessionService_UpsertTagDefinition_FullMethodName   = "/verdor.core.v1.SessionService/UpsertTagDefinition"
-	SessionService_DeleteTagDefinition_FullMethodName   = "/verdor.core.v1.SessionService/DeleteTagDefinition"
-	SessionService_ListSessionForkPoints_FullMethodName = "/verdor.core.v1.SessionService/ListSessionForkPoints"
-	SessionService_ForkSession_FullMethodName           = "/verdor.core.v1.SessionService/ForkSession"
-	SessionService_RollbackSession_FullMethodName       = "/verdor.core.v1.SessionService/RollbackSession"
-	SessionService_RedoSession_FullMethodName           = "/verdor.core.v1.SessionService/RedoSession"
-	SessionService_ListTurnCheckpoints_FullMethodName   = "/verdor.core.v1.SessionService/ListTurnCheckpoints"
-	SessionService_GetTurnCheckpointDiff_FullMethodName = "/verdor.core.v1.SessionService/GetTurnCheckpointDiff"
+	SessionService_CreateSession_FullMethodName             = "/verdor.core.v1.SessionService/CreateSession"
+	SessionService_CreateSessionStream_FullMethodName       = "/verdor.core.v1.SessionService/CreateSessionStream"
+	SessionService_ListSessions_FullMethodName              = "/verdor.core.v1.SessionService/ListSessions"
+	SessionService_GetSessionSnapshot_FullMethodName        = "/verdor.core.v1.SessionService/GetSessionSnapshot"
+	SessionService_ClearSessionRecap_FullMethodName         = "/verdor.core.v1.SessionService/ClearSessionRecap"
+	SessionService_ListSessionMessages_FullMethodName       = "/verdor.core.v1.SessionService/ListSessionMessages"
+	SessionService_ArchiveSession_FullMethodName            = "/verdor.core.v1.SessionService/ArchiveSession"
+	SessionService_UnarchiveSession_FullMethodName          = "/verdor.core.v1.SessionService/UnarchiveSession"
+	SessionService_GetSessionArchiveSnapshot_FullMethodName = "/verdor.core.v1.SessionService/GetSessionArchiveSnapshot"
+	SessionService_ReclaimArchivedWorktree_FullMethodName   = "/verdor.core.v1.SessionService/ReclaimArchivedWorktree"
+	SessionService_DeleteSession_FullMethodName             = "/verdor.core.v1.SessionService/DeleteSession"
+	SessionService_WatchSession_FullMethodName              = "/verdor.core.v1.SessionService/WatchSession"
+	SessionService_SendSessionCommand_FullMethodName        = "/verdor.core.v1.SessionService/SendSessionCommand"
+	SessionService_UpdateSessionMetadata_FullMethodName     = "/verdor.core.v1.SessionService/UpdateSessionMetadata"
+	SessionService_ListTagDefinitions_FullMethodName        = "/verdor.core.v1.SessionService/ListTagDefinitions"
+	SessionService_UpsertTagDefinition_FullMethodName       = "/verdor.core.v1.SessionService/UpsertTagDefinition"
+	SessionService_DeleteTagDefinition_FullMethodName       = "/verdor.core.v1.SessionService/DeleteTagDefinition"
+	SessionService_ListSessionForkPoints_FullMethodName     = "/verdor.core.v1.SessionService/ListSessionForkPoints"
+	SessionService_ForkSession_FullMethodName               = "/verdor.core.v1.SessionService/ForkSession"
+	SessionService_RollbackSession_FullMethodName           = "/verdor.core.v1.SessionService/RollbackSession"
+	SessionService_RedoSession_FullMethodName               = "/verdor.core.v1.SessionService/RedoSession"
+	SessionService_ListTurnCheckpoints_FullMethodName       = "/verdor.core.v1.SessionService/ListTurnCheckpoints"
+	SessionService_GetTurnCheckpointDiff_FullMethodName     = "/verdor.core.v1.SessionService/GetTurnCheckpointDiff"
 )
 
 // SessionServiceClient is the client API for SessionService service.
@@ -56,6 +60,10 @@ type SessionServiceClient interface {
 	GetSessionSnapshot(ctx context.Context, in *GetSessionSnapshotRequest, opts ...grpc.CallOption) (*GetSessionSnapshotResponse, error)
 	ClearSessionRecap(ctx context.Context, in *ClearSessionRecapRequest, opts ...grpc.CallOption) (*ClearSessionRecapResponse, error)
 	ListSessionMessages(ctx context.Context, in *ListSessionMessagesRequest, opts ...grpc.CallOption) (*ListSessionMessagesResponse, error)
+	ArchiveSession(ctx context.Context, in *ArchiveSessionRequest, opts ...grpc.CallOption) (*ArchiveSessionResponse, error)
+	UnarchiveSession(ctx context.Context, in *UnarchiveSessionRequest, opts ...grpc.CallOption) (*UnarchiveSessionResponse, error)
+	GetSessionArchiveSnapshot(ctx context.Context, in *GetSessionArchiveSnapshotRequest, opts ...grpc.CallOption) (*GetSessionArchiveSnapshotResponse, error)
+	ReclaimArchivedWorktree(ctx context.Context, in *ReclaimArchivedWorktreeRequest, opts ...grpc.CallOption) (*ReclaimArchivedWorktreeResponse, error)
 	DeleteSession(ctx context.Context, in *DeleteSessionRequest, opts ...grpc.CallOption) (*DeleteSessionResponse, error)
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchSession(ctx context.Context, in *WatchSessionRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SessionServerFrame], error)
@@ -143,6 +151,46 @@ func (c *sessionServiceClient) ListSessionMessages(ctx context.Context, in *List
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListSessionMessagesResponse)
 	err := c.cc.Invoke(ctx, SessionService_ListSessionMessages_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) ArchiveSession(ctx context.Context, in *ArchiveSessionRequest, opts ...grpc.CallOption) (*ArchiveSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ArchiveSessionResponse)
+	err := c.cc.Invoke(ctx, SessionService_ArchiveSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) UnarchiveSession(ctx context.Context, in *UnarchiveSessionRequest, opts ...grpc.CallOption) (*UnarchiveSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnarchiveSessionResponse)
+	err := c.cc.Invoke(ctx, SessionService_UnarchiveSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) GetSessionArchiveSnapshot(ctx context.Context, in *GetSessionArchiveSnapshotRequest, opts ...grpc.CallOption) (*GetSessionArchiveSnapshotResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSessionArchiveSnapshotResponse)
+	err := c.cc.Invoke(ctx, SessionService_GetSessionArchiveSnapshot_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) ReclaimArchivedWorktree(ctx context.Context, in *ReclaimArchivedWorktreeRequest, opts ...grpc.CallOption) (*ReclaimArchivedWorktreeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReclaimArchivedWorktreeResponse)
+	err := c.cc.Invoke(ctx, SessionService_ReclaimArchivedWorktree_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +352,10 @@ type SessionServiceServer interface {
 	GetSessionSnapshot(context.Context, *GetSessionSnapshotRequest) (*GetSessionSnapshotResponse, error)
 	ClearSessionRecap(context.Context, *ClearSessionRecapRequest) (*ClearSessionRecapResponse, error)
 	ListSessionMessages(context.Context, *ListSessionMessagesRequest) (*ListSessionMessagesResponse, error)
+	ArchiveSession(context.Context, *ArchiveSessionRequest) (*ArchiveSessionResponse, error)
+	UnarchiveSession(context.Context, *UnarchiveSessionRequest) (*UnarchiveSessionResponse, error)
+	GetSessionArchiveSnapshot(context.Context, *GetSessionArchiveSnapshotRequest) (*GetSessionArchiveSnapshotResponse, error)
+	ReclaimArchivedWorktree(context.Context, *ReclaimArchivedWorktreeRequest) (*ReclaimArchivedWorktreeResponse, error)
 	DeleteSession(context.Context, *DeleteSessionRequest) (*DeleteSessionResponse, error)
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchSession(*WatchSessionRequest, grpc.ServerStreamingServer[SessionServerFrame]) error
@@ -345,6 +397,18 @@ func (UnimplementedSessionServiceServer) ClearSessionRecap(context.Context, *Cle
 }
 func (UnimplementedSessionServiceServer) ListSessionMessages(context.Context, *ListSessionMessagesRequest) (*ListSessionMessagesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListSessionMessages not implemented")
+}
+func (UnimplementedSessionServiceServer) ArchiveSession(context.Context, *ArchiveSessionRequest) (*ArchiveSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ArchiveSession not implemented")
+}
+func (UnimplementedSessionServiceServer) UnarchiveSession(context.Context, *UnarchiveSessionRequest) (*UnarchiveSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnarchiveSession not implemented")
+}
+func (UnimplementedSessionServiceServer) GetSessionArchiveSnapshot(context.Context, *GetSessionArchiveSnapshotRequest) (*GetSessionArchiveSnapshotResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSessionArchiveSnapshot not implemented")
+}
+func (UnimplementedSessionServiceServer) ReclaimArchivedWorktree(context.Context, *ReclaimArchivedWorktreeRequest) (*ReclaimArchivedWorktreeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReclaimArchivedWorktree not implemented")
 }
 func (UnimplementedSessionServiceServer) DeleteSession(context.Context, *DeleteSessionRequest) (*DeleteSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteSession not implemented")
@@ -503,6 +567,78 @@ func _SessionService_ListSessionMessages_Handler(srv interface{}, ctx context.Co
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(SessionServiceServer).ListSessionMessages(ctx, req.(*ListSessionMessagesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_ArchiveSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ArchiveSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).ArchiveSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_ArchiveSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).ArchiveSession(ctx, req.(*ArchiveSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_UnarchiveSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnarchiveSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).UnarchiveSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_UnarchiveSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).UnarchiveSession(ctx, req.(*UnarchiveSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_GetSessionArchiveSnapshot_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSessionArchiveSnapshotRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).GetSessionArchiveSnapshot(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_GetSessionArchiveSnapshot_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).GetSessionArchiveSnapshot(ctx, req.(*GetSessionArchiveSnapshotRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_ReclaimArchivedWorktree_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReclaimArchivedWorktreeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).ReclaimArchivedWorktree(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_ReclaimArchivedWorktree_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).ReclaimArchivedWorktree(ctx, req.(*ReclaimArchivedWorktreeRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -760,6 +896,22 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListSessionMessages",
 			Handler:    _SessionService_ListSessionMessages_Handler,
+		},
+		{
+			MethodName: "ArchiveSession",
+			Handler:    _SessionService_ArchiveSession_Handler,
+		},
+		{
+			MethodName: "UnarchiveSession",
+			Handler:    _SessionService_UnarchiveSession_Handler,
+		},
+		{
+			MethodName: "GetSessionArchiveSnapshot",
+			Handler:    _SessionService_GetSessionArchiveSnapshot_Handler,
+		},
+		{
+			MethodName: "ReclaimArchivedWorktree",
+			Handler:    _SessionService_ReclaimArchivedWorktree_Handler,
 		},
 		{
 			MethodName: "DeleteSession",

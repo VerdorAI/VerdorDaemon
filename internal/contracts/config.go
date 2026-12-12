@@ -58,23 +58,27 @@ func HarnessIsolationModeFromProto(mode corev1.HarnessIsolationMode) (string, bo
 
 // SettingsConfig 映射 ~/.verdor/daemon/settings.json 的全局配置结构（严格使用 snake_case 键名且不含明文密钥）。
 type SettingsConfig struct {
-	DefaultProvider      string                        `json:"default_provider,omitempty"`       // 默认选用的模型提供商 ID
-	DefaultModel         string                        `json:"default_model,omitempty"`          // 默认选用的模型 ID；设置时须同时配置 DefaultProvider
-	DefaultThinkingLevel string                        `json:"default_thinking_level,omitempty"` // 默认思考强度级别名称
-	SocketPath           string                        `json:"socket_path,omitempty"`            // 覆盖默认的 Unix 域套接字绝对路径
-	Direct               *DirectConfig                 `json:"direct,omitempty"`                 // 直连 TLS TCP 监听配置
-	Hub                  *HubConfig                    `json:"hub,omitempty"`                    // 零知识 VerdorHub 中继连接配置（向后兼容首节点镜像）
-	Hubs                 []HubConfig                   `json:"hubs,omitempty"`                   // 多 VerdorHub 并行接入端点列表（按配置序排列）
-	Harnesses            map[string]HarnessConfigEntry    `json:"harnesses,omitempty"`            // 按 provider_id（兼容旧 snake_case 键名）索引的各执行引擎配置
-	CustomACPProviders   map[string]CustomACPProviderSpec `json:"custom_acp_providers,omitempty"` // 用户自定义的具名外部 ACP 代理声明（键为小写 slug，生成 custom:<slug>）
-	McpServers           []McpServerConfig             `json:"mcp_servers,omitempty"`            // 守护进程托管的 MCP 服务器配置列表
-	MarketSources        []MarketSourceConfig          `json:"market_sources,omitempty"`         // 已订阅的扩展市场源列表（内置官方源 + 用户自定义私有源，见 design/0037）
-	Plugins              *PluginsConfig                `json:"plugins,omitempty"`                // 插件子系统功能开关与单插件禁用配置
-	BambooCapabilities   *BambooCapabilitiesConfig     `json:"bamboo_capabilities,omitempty"`    // 平台内置高阶能力（Bamboo）总开关、轻量默认模型与子能力配置
-	HarnessPool          *HarnessPoolConfig            `json:"harness_pool,omitempty"`           // 外部执行引擎懒唤醒、闲置休眠与 ACP 按桶连接池调度参数
-	Update               *DaemonUpdateConfig           `json:"update,omitempty"`                 // 守护进程更新追踪频道与远端更新授权开关配置
-	Rollback             *RollbackConfig               `json:"rollback,omitempty"`               // 单会话零损对话回退检查点保留窗口配置（硬上限 50，见 design/0040）
-	Browser              *BrowserConfig                `json:"browser,omitempty"`                // 内置浏览器共享 Cookie 复用开关配置（见 design/0013、design/0015）
+	AutoArchiveIdleDays      uint32 `json:"auto_archive_idle_days,omitempty"`      // 0 关闭，仅支持 7、14、30 天
+	ArchivedWorktreeMaxCount uint32 `json:"archived_worktree_max_count,omitempty"` // 0 不限制，不隐式启用回收
+	ArchivedWorktreeTTLDays  uint32 `json:"archived_worktree_ttl_days,omitempty"`  // 0 关闭到期回收
+
+	DefaultProvider      string                           `json:"default_provider,omitempty"`       // 默认选用的模型提供商 ID
+	DefaultModel         string                           `json:"default_model,omitempty"`          // 默认选用的模型 ID；设置时须同时配置 DefaultProvider
+	DefaultThinkingLevel string                           `json:"default_thinking_level,omitempty"` // 默认思考强度级别名称
+	SocketPath           string                           `json:"socket_path,omitempty"`            // 覆盖默认的 Unix 域套接字绝对路径
+	Direct               *DirectConfig                    `json:"direct,omitempty"`                 // 直连 TLS TCP 监听配置
+	Hub                  *HubConfig                       `json:"hub,omitempty"`                    // 零知识 VerdorHub 中继连接配置（向后兼容首节点镜像）
+	Hubs                 []HubConfig                      `json:"hubs,omitempty"`                   // 多 VerdorHub 并行接入端点列表（按配置序排列）
+	Harnesses            map[string]HarnessConfigEntry    `json:"harnesses,omitempty"`              // 按 provider_id（兼容旧 snake_case 键名）索引的各执行引擎配置
+	CustomACPProviders   map[string]CustomACPProviderSpec `json:"custom_acp_providers,omitempty"`   // 用户自定义的具名外部 ACP 代理声明（键为小写 slug，生成 custom:<slug>）
+	McpServers           []McpServerConfig                `json:"mcp_servers,omitempty"`            // 守护进程托管的 MCP 服务器配置列表
+	MarketSources        []MarketSourceConfig             `json:"market_sources,omitempty"`         // 已订阅的扩展市场源列表（内置官方源 + 用户自定义私有源，见 design/0037）
+	Plugins              *PluginsConfig                   `json:"plugins,omitempty"`                // 插件子系统功能开关与单插件禁用配置
+	BambooCapabilities   *BambooCapabilitiesConfig        `json:"bamboo_capabilities,omitempty"`    // 平台内置高阶能力（Bamboo）总开关、轻量默认模型与子能力配置
+	HarnessPool          *HarnessPoolConfig               `json:"harness_pool,omitempty"`           // 外部执行引擎懒唤醒、闲置休眠与 ACP 按桶连接池调度参数
+	Update               *DaemonUpdateConfig              `json:"update,omitempty"`                 // 守护进程更新追踪频道与远端更新授权开关配置
+	Rollback             *RollbackConfig                  `json:"rollback,omitempty"`               // 单会话零损对话回退检查点保留窗口配置（硬上限 50，见 design/0040）
+	Browser              *BrowserConfig                   `json:"browser,omitempty"`                // 内置浏览器共享 Cookie 复用开关配置（见 design/0013、design/0015）
 }
 
 // ==============================
@@ -576,14 +580,17 @@ type ModelProviderAuthConfig struct {
 
 // SettingsPatch 对 settings.json 执行选择性局部更新；仅非 nil 字段会被写入覆盖。
 type SettingsPatch struct {
-	DefaultProvider      *string                   // 非 nil 时更新默认模型提供商 ID
-	DefaultModel         *string                   // 非 nil 时更新默认模型 ID
-	DefaultThinkingLevel *string                   // 非 nil 时更新默认思考级别
-	DirectListenAddr     *string                   // 非 nil 时更新直连监听地址
-	DirectEnabled        *bool                     // 非 nil 时更新直连开关状态
-	HubEndpoint          *string                   // 非 nil 时更新 VerdorHub 中继端点
-	SocketPath           *string                   // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
-	BambooCapabilities     *BambooCapabilitiesConfig // 非 nil 时整体更新平台内置高阶能力配置块
+	AutoArchiveIdleDays         *uint32
+	ArchivedWorktreeMaxCount    *uint32
+	ArchivedWorktreeTTLDays     *uint32
+	DefaultProvider             *string                   // 非 nil 时更新默认模型提供商 ID
+	DefaultModel                *string                   // 非 nil 时更新默认模型 ID
+	DefaultThinkingLevel        *string                   // 非 nil 时更新默认思考级别
+	DirectListenAddr            *string                   // 非 nil 时更新直连监听地址
+	DirectEnabled               *bool                     // 非 nil 时更新直连开关状态
+	HubEndpoint                 *string                   // 非 nil 时更新 VerdorHub 中继端点
+	SocketPath                  *string                   // 非 nil 时更新自定义 Unix 域套接字路径（空串可清回默认路径）
+	BambooCapabilities          *BambooCapabilitiesConfig // 非 nil 时整体更新平台内置高阶能力配置块
 	UpdateChannel               *string                   // 非 nil 时更新更新追踪频道（stable|beta|nightly，兼容 preview/rc 归一为 beta）；不提供 AllowRemoteUpdate 字段以杜绝远程修改
 	MaxRollbackCheckpoints      *uint32                   // 非 nil 时更新单会话回退检查点上限（0..50，nil 保持原值防 incidents/0008）
 	AllowBrowserInternalCookies *bool                     // 非 nil 时更新网页预览是否允许按精确域名复用内置浏览器 Cookie（默认 false）

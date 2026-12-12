@@ -63,6 +63,7 @@ func (a *SessionActor) enqueueTurn(ctx context.Context, item queuedTurn) (*corev
 		return nil, mapDomainError(err)
 	}
 	a.queuedTurns = next
+	a.queuedTurnCount.Store(int32(len(next)))
 	a.idemp.Put(item.commandID, cmdAckRecord{seq: seq, message: "queued"})
 	return &corev1.SendSessionCommandResponse{Status: corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED, Seq: seq, Message: "queued"}, nil
 }
@@ -80,6 +81,7 @@ func (a *SessionActor) dispatchQueuedTurn(ctx context.Context) {
 		return
 	}
 	a.queuedTurns = slices.Delete(a.queuedTurns, 0, 1)
+	a.queuedTurnCount.Store(int32(len(a.queuedTurns)))
 	if _, err := a.publishTurnQueue(ctx, a.queuedTurns); err != nil {
 		a.emitModeSwitchNotice(ctx, "error", "queue_refresh_failed", "消息已提交，但待发列表刷新失败，请核对后再发送。")
 	}

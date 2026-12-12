@@ -87,14 +87,15 @@ func (p *ProjectRecord) ToSummary(mounts []*ProjectMountRecord) *corev1.ProjectS
 		}
 	}
 	return &corev1.ProjectSummary{
-		ProjectId:     p.ProjectID,
-		ProjectHash:   p.ProjectHash,
-		DisplayName:   p.DisplayName,
-		LayoutMode:    p.LayoutMode,
-		ProjectionDir: p.ProjectionDir,
-		Mounts:        protoMounts,
-		CreatedUnixMs: p.CreatedUnixMs,
-		UpdatedUnixMs: p.UpdatedUnixMs,
+		ProjectId:      p.ProjectID,
+		ProjectHash:    p.ProjectHash,
+		DisplayName:    p.DisplayName,
+		LayoutMode:     p.LayoutMode,
+		ProjectionDir:  p.ProjectionDir,
+		Mounts:         protoMounts,
+		CreatedUnixMs:  p.CreatedUnixMs,
+		UpdatedUnixMs:  p.UpdatedUnixMs,
+		ArchivedUnixMs: p.ArchivedUnixMs,
 	}
 }
 
@@ -144,6 +145,13 @@ type ProjectMountRevisionRecord struct {
 	Action              string // 变更动作："attach" | "switch_worktree" | "detach"
 	EffectiveFromUnixMs int64  // 生效起始 Unix 毫秒时间戳（含）
 	EffectiveToUnixMs   int64  // 生效结束 Unix 毫秒时间戳（0 表示当前仍生效）
+}
+
+// ProjectProjectionManager 是项目投影的可选归档能力，不改变会话的归档状态。
+// targets 按 mount ID 指定绝对路径，未指定的挂载沿用现有目标。
+type ProjectProjectionManager interface {
+	ArchiveProjectProjection(ctx context.Context, id string) error
+	RestoreProjectProjection(ctx context.Context, id string, targets map[string]string) error
 }
 
 // ProjectDetails 聚合虚拟项目元数据与其当前挂载记录（保留 GitCommonDir 等内部沙盒字段）。

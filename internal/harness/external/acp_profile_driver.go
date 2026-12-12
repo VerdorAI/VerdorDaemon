@@ -394,12 +394,12 @@ func (d *ACPProfileDriver) Warmup(
 	return res, nil
 }
 
-// PurgeExternalSession 尝试经现有活跃连接池或轻量会话销毁远端 ACP 历史会话，目标不存在或不支持时幂等返回 nil。
+// PurgeExternalSession 经连接池清理远端会话；无热连接时保留任务等待重试。
 func (d *ACPProfileDriver) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
 	if strings.TrimSpace(target.ExternalSessionID) == "" {
 		return nil
 	}
-	// 复用已有 ACP 清理机制；若代理未实现 session/delete 则安全幂等返回 nil。
+	// 复用已有 ACP 清理机制。
 	return purgeACPSessionFromPool(ctx, d.muxPool(), target.ExternalSessionID)
 }
 
@@ -912,7 +912,7 @@ func mergeProfileEnvSlice(base []string, extra map[string]string) []string {
 func purgeACPSessionFromPool(ctx context.Context, pool *acpMuxPool, externalSessionID string) error {
 	extID := strings.TrimSpace(externalSessionID)
 	if pool == nil || extID == "" {
-		return nil
+		return fmt.Errorf("ACP purge connection or session ID unavailable")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -934,7 +934,10 @@ func purgeACPSessionFromPool(ctx context.Context, pool *acpMuxPool, externalSess
 	}
 	pool.mu.RUnlock()
 
-	var lastErr error
+	if len(liveConns) == 0 {
+		return fmt.Errorf("no live ACP connection for purge")
+	}
+	var lastErr error = contracts.ErrUnsupported
 	for _, c := range liveConns {
 		if !c.supportsDelete || c.conn == nil {
 			continue
@@ -948,6 +951,9 @@ func purgeACPSessionFromPool(ctx context.Context, pool *acpMuxPool, externalSess
 			return nil
 		}
 		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "-32601") || strings.Contains(lower, "method not found") {
+			continue
+		}
 		if strings.Contains(lower, "not found") || strings.Contains(lower, "does not exist") || strings.Contains(lower, "unknown session") {
 			return nil
 		}

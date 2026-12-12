@@ -72,8 +72,7 @@ func (d *AntigravityDriver) PurgeExternalSession(ctx context.Context, target con
 	if binPath == "" {
 		resolved, err := resolveAgyBinary(nil, nil)
 		if err != nil {
-			// 宿主机未安装 agy 时无需无限重试卡死发件箱。
-			return nil
+			return fmt.Errorf("resolve agy for purge: %w", err)
 		}
 		binPath = resolved
 	}

@@ -300,7 +300,7 @@ func (r *Registry) ProcessOpenFileSoftLimit() (uint64, bool) {
 // 将外部会话或快照销毁目标路由至对应驱动执行。
 func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
 	if r == nil {
-		return nil
+		return fmt.Errorf("purge registry unavailable")
 	}
 	pid := contracts.ResolveEffectiveProviderID(target.ProviderID, target.HarnessKind)
 	var drv Driver
@@ -308,7 +308,7 @@ func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.Ha
 	if pid != "" {
 		drv = r.drivers[pid]
 	}
-	if drv == nil && target.HarnessKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+	if pid == "" && target.HarnessKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 		for _, cand := range r.drivers {
 			if cand != nil && cand.Kind() == target.HarnessKind {
 				drv = cand
@@ -318,12 +318,12 @@ func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.Ha
 	}
 	r.mu.RUnlock()
 	if drv == nil {
-		return nil
+		return fmt.Errorf("purge provider %q unavailable", pid)
 	}
 	if purger, ok := drv.(contracts.HarnessStoragePurger); ok {
 		return purger.PurgeExternalSession(ctx, target)
 	}
-	return nil
+	return contracts.ErrUnsupported
 }
 
 // Close 优雅关闭所有已注册驱动内部维护的共享连接池并终止其受管外部子进程。

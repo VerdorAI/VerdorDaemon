@@ -471,6 +471,30 @@ CREATE INDEX IF NOT EXISTS idx_workspace_preset_members_repo_id ON workspace_pre
 		name:    "bamboo_session_recaps",
 		sql:     sessionRecapSchemaSQL,
 	},
+	{
+		version: 17,
+		name:    "session_archives",
+		sql: `
+ALTER TABLE sessions ADD COLUMN archived_unix_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN events_compacted_unix_ms INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX idx_sessions_archived_updated ON sessions(archived_unix_ms, updated_unix_ms DESC, created_unix_ms DESC, session_id);
+CREATE INDEX idx_sessions_archive_page ON sessions(archived_unix_ms DESC, session_id) WHERE archived_unix_ms > 0;
+CREATE INDEX idx_sessions_archive_pending ON sessions(archived_unix_ms, session_id) WHERE archived_unix_ms > 0 AND events_compacted_unix_ms = 0;
+CREATE TABLE session_archive_snapshots (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    archived_unix_ms INTEGER NOT NULL,
+    worktree_state INTEGER NOT NULL DEFAULT 0,
+    snapshot_proto BLOB NOT NULL
+);
+CREATE TABLE session_archive_git_mounts (
+    session_id TEXT NOT NULL REFERENCES session_archive_snapshots(session_id) ON DELETE CASCADE,
+    mount_key TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    mount_proto BLOB NOT NULL,
+    PRIMARY KEY(session_id, mount_key)
+);
+`,
+	},
 }
 
 // ==============================

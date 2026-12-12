@@ -232,7 +232,11 @@ func (s *ProjectServer) DeleteProject(ctx context.Context, req *corev1.DeletePro
 	}
 	if deleted {
 		if s.noticeBus != nil {
-			s.noticeBus.PublishProjectTopologyChanged(projectID, "deleted", "", "", "", "", "")
+			action := "deleted"
+			if req.GetArchiveOnly() {
+				action = "archived"
+			}
+			s.noticeBus.PublishProjectTopologyChanged(projectID, action, "", "", "", "", "")
 		}
 		if s.pool != nil {
 			summary := fmt.Sprintf("project %q was deleted", projectID)
@@ -243,6 +247,27 @@ func (s *ProjectServer) DeleteProject(ctx context.Context, req *corev1.DeletePro
 		}
 	}
 	return &corev1.DeleteProjectResponse{Deleted: deleted}, nil
+}
+
+// UnarchiveProject 仅恢复项目及其挂载投影，不改变项目内任何会话的归档状态。
+func (s *ProjectServer) UnarchiveProject(ctx context.Context, req *corev1.UnarchiveProjectRequest) (*corev1.UnarchiveProjectResponse, error) {
+	id := strings.TrimSpace(req.GetProjectId())
+	if id == "" {
+		return nil, status.Error(codes.InvalidArgument, "project_id is required")
+	}
+	pm, ok := s.pm.(contracts.ProjectProjectionManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "project restore unavailable")
+	}
+	if err := pm.RestoreProjectProjection(ctx, id, nil); err != nil {
+		return nil, mapDomainError(err)
+	}
+	details, err := s.pm.GetProject(ctx, id)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	s.broadcastTopologyChange("unarchived", details, nil, "")
+	return &corev1.UnarchiveProjectResponse{Project: details.ToProto()}, nil
 }
 
 // AttachProjectMount 向虚拟项目动态挂载已登记仓库，并在成功后广播通知与排队会话拓扑声明。
@@ -552,6 +577,8 @@ func formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, 
 		label = mountID
 	}
 	switch action {
+	case "unarchived":
+		return fmt.Sprintf("project was unarchived (layout=%s)", layoutMode)
 	case contracts.MountRevisionActionAttach:
 		if activeWorktreeBranch != "" {
 			return fmt.Sprintf("mount %q attached (branch %q, target %q, layout=%s)", label, activeWorktreeBranch, activeTargetPath, layoutMode)

@@ -563,7 +563,7 @@ func (x *NoticeHeartbeat) GetDaemonEpoch() string {
 type SessionChangedNotice struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Action        string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"`
+	Action        string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"` // "created" | "updated" | "archived" | "unarchived" | "deleted"
 	Title         string                 `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
 	TurnStatus    TurnStatus             `protobuf:"varint,4,opt,name=turn_status,json=turnStatus,proto3,enum=verdor.core.v1.TurnStatus" json:"turn_status,omitempty"`
 	LatestSeq     uint64                 `protobuf:"varint,5,opt,name=latest_seq,json=latestSeq,proto3" json:"latest_seq,omitempty"`
@@ -1311,7 +1311,7 @@ func (x *WorkspaceFsChangedNotice) GetGitChanged() bool {
 type ProjectTopologyChangedNotice struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
 	ProjectId            string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
-	Action               string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"` // "attach" | "detach" | "switch_worktree" | "missing" | "deleted"
+	Action               string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"` // "attach" | "detach" | "switch_worktree" | "missing" | "archived" | "unarchived" | "deleted"
 	MountId              string                 `protobuf:"bytes,3,opt,name=mount_id,json=mountId,proto3" json:"mount_id,omitempty"`
 	MountAlias           string                 `protobuf:"bytes,4,opt,name=mount_alias,json=mountAlias,proto3" json:"mount_alias,omitempty"`
 	ActiveTargetPath     string                 `protobuf:"bytes,5,opt,name=active_target_path,json=activeTargetPath,proto3" json:"active_target_path,omitempty"`

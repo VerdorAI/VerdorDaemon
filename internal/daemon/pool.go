@@ -107,6 +107,7 @@ type CorePoolConfig struct {
 // 与 [NoticeBus]，并实现会话的创建、查询、快照读取、懒加载恢复、级联删除与全局关闭。
 // 所有导出方法均通过读写锁或委托到对应线程安全子组件以支持并发调用。
 type DaemonCorePool struct {
+	archiveGate             sessionArchiveGate // 归档/恢复、删除与常规写命令互斥，锁内不做 I/O
 	renames                 repoRenameProposals
 	store                   contracts.Store                      // SQLite 持久化存储契约
 	config                  contracts.ConfigManager              // 全局配置管理器
@@ -134,6 +135,7 @@ type DaemonCorePool struct {
 	reapCtx                 context.Context       // 池级闲置巡检可取消上下文（Close 时立即取消防止挂死）
 	reapCancel              context.CancelFunc    // 触发 reapCtx 取消的函数
 	reapStopCh              chan struct{}         // 通知后台闲置巡检协程退出的信号通道
+	archiveDoneCh           chan struct{}         // 归档巡检退出信号，与闲置巡检共享 reapCtx
 	reapDoneCh              chan struct{}         // 后台闲置巡检协程退出完成通道
 	fdSoftMaxOverride       int                   // 测试专用：覆盖外部进程软限制 FD 阈值（0 用默认值）
 	fdHighMaxOverride       int                   // 测试专用：覆盖外部进程高水位 FD 阈值（0 用默认值）
@@ -250,6 +252,8 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if pool.purgeWorker != nil {
 		pool.purgeWorker.Start(reapCtx)
 	}
+	pool.archiveDoneCh = make(chan struct{})
+	go pool.archiveMaintenanceLoop(reapCtx)
 	go pool.reapIdleLoop()
 	return pool
 }
@@ -608,6 +612,9 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 			<-reapDone
 		}
 	}
+	if p.archiveDoneCh != nil {
+		<-p.archiveDoneCh
+	}
 	if p.purgeWorker != nil {
 		p.purgeWorker.Stop()
 	}
@@ -730,6 +737,12 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 }
 
 func (p *DaemonCorePool) getOrRestoreActorWithMode(ctx context.Context, sessionID string, mode restoreMode) (*SessionActor, error) {
+	// 仅保护订阅者取得 Actor 的过程，不让长连接阻塞归档。
+	leave, err := p.archiveGate.enter(sessionID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
 	for {
 		actor, err := p.getOrRestoreDormantActor(ctx, sessionID)
 		if err != nil {

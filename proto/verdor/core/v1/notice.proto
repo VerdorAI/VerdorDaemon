@@ -62,7 +62,7 @@ message NoticeHeartbeat {
 
 message SessionChangedNotice {
   string session_id = 1;
-  string action = 2;
+  string action = 2; // "created" | "updated" | "archived" | "unarchived" | "deleted"
   string title = 3;
   TurnStatus turn_status = 4;
   uint64 latest_seq = 5;
@@ -142,7 +142,7 @@ message WorkspaceFsChangedNotice {
 
 message ProjectTopologyChangedNotice {
   string project_id = 1;
-  string action = 2; // "attach" | "detach" | "switch_worktree" | "missing" | "deleted"
+  string action = 2; // "attach" | "detach" | "switch_worktree" | "missing" | "archived" | "unarchived" | "deleted"
   string mount_id = 3;
   string mount_alias = 4;
   string active_target_path = 5;

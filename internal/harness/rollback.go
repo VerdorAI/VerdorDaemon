@@ -1071,14 +1071,21 @@ func CollectAllRollbackPurges(
 	}
 
 	// 提取持久化 redoStack 中滞留的外部快照 ID（如回退前活跃的旧分支 ID 与临时工作副本 ID）。
-	for _, entry := range decodeRedoStack(rec.RedoStackJSON) {
+	var redo []contracts.RollbackRedoEntry
+	if raw := strings.TrimSpace(rec.RedoStackJSON); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &redo); err != nil {
+			return nil, fmt.Errorf("decode redo stack for purge: %w", err)
+		}
+	}
+	for _, entry := range redo {
 		if id := strings.TrimSpace(entry.Token.PreviousExternalSessionID); id != "" && id != strings.TrimSpace(rec.ExternalSessionID) {
 			anchors = append(anchors, contracts.TurnRollbackAnchor{
 				SessionID:         rec.SessionID,
 				PreTurnExternalID: id,
 			})
 		}
-		if id := strings.TrimSpace(entry.Token.WorkingCopyExternalID); id != "" && id != strings.TrimSpace(rec.ExternalSessionID) {
+		id, path := strings.TrimSpace(entry.Token.WorkingCopyExternalID), strings.TrimSpace(entry.Token.WorkingCopyExternalPath)
+		if path != "" || (id != "" && id != strings.TrimSpace(rec.ExternalSessionID)) {
 			anchors = append(anchors, contracts.TurnRollbackAnchor{
 				SessionID:           rec.SessionID,
 				PreTurnExternalID:   id,
@@ -1092,10 +1099,9 @@ func CollectAllRollbackPurges(
 		}
 	}
 
-	// 休眠态或重启冷态（strategy == nil）删会话时，补充采集主线 ExternalSessionID 待清理任务，
-	// 防止外部本地会话文件或线程残留（design/0042）。
+	// 活跃策略也需要主线锚点，以保留运行时已知的路径、隔离配置和真实 provider。
 	mainExtID := strings.TrimSpace(rec.ExternalSessionID)
-	if strategy == nil && rec.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO && mainExtID != "" {
+	if rec.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO && mainExtID != "" {
 		hasMain := false
 		for _, anc := range anchors {
 			if strings.TrimSpace(anc.PreTurnExternalID) == mainExtID {
@@ -1122,6 +1128,11 @@ func CollectAllRollbackPurges(
 	if len(targets) == 0 {
 		// 冷态无活跃 Strategy 实例时，仍按锚点原始标识与会话真实 provider_id 构造脱敏销毁目标交由驱动级 Purger 处理。
 		targets = defaultPurgeTargetsFromAnchors(rec.SessionID, rec.HarnessKind, rec.ProviderID, anchors)
+	}
+	for i := range targets {
+		if strings.TrimSpace(targets[i].ProviderID) == "" {
+			targets[i].ProviderID = rec.ProviderID
+		}
 	}
 	if fallbackProf := buildSessionRecordPurgeProfileJSON(rec); fallbackProf != "" {
 		for i := range targets {

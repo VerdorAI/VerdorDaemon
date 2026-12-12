@@ -722,6 +722,8 @@ func (p *DaemonCorePool) ListSessions(ctx context.Context, req *corev1.ListSessi
 	var filter contracts.ListSessionsFilter
 	if req != nil {
 		filter = contracts.ListSessionsFilter{
+			ArchiveFilter:      req.GetArchiveFilter(),
+			Query:              strings.TrimSpace(req.GetQuery()),
 			WorkspaceRoot:      req.GetWorkspaceRoot(),
 			ProjectID:          strings.TrimSpace(req.GetProjectId()),
 			ParentSessionID:    strings.TrimSpace(req.GetParentSessionId()),
@@ -739,9 +741,11 @@ func (p *DaemonCorePool) ListSessions(ctx context.Context, req *corev1.ListSessi
 	for _, r := range recs {
 		summaries = append(summaries, p.buildSessionSummary(ctx, r, nil))
 	}
+	_, archiveSupported := p.store.(contracts.SessionArchiveStore)
 	return &corev1.ListSessionsResponse{
-		Sessions: summaries,
-		Total:    total,
+		ArchiveSupported: archiveSupported,
+		Sessions:         summaries,
+		Total:            total,
 	}, nil
 }
 
@@ -799,7 +803,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	}
 
 	sessionSummary := p.buildSessionSummary(ctx, snap.Session, projDetails)
-	if snap.Session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+	if snap.Session.ArchivedUnixMs == 0 && snap.Session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
 		p.refreshBambooSummaryConfigOptions(ctx, snap.Session, sessionSummary)
 	}
 
@@ -904,6 +908,11 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 	sessionID := req.GetSessionId()
+	leave, gateErr := p.archiveGate.enter(sessionID, true)
+	if gateErr != nil {
+		return nil, gateErr
+	}
+	defer leave()
 
 	var rec *contracts.SessionRecord
 	if p.store != nil {
@@ -928,6 +937,9 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 
 	// 0. 若删除顶层父会话，先在池锁内标记 deletingParents 阻断新派生并等待在途预留完成，
 	// 随后级联清理全部直属子会话；任一子会话清理失败立即传播错误，绝不删父记录留下孤儿子会话。
+	result := &sessionDeleteResult{DeleteSessionResponse: &corev1.DeleteSessionResponse{
+		ExternalPurgeStatus: corev1.ExternalPurgeStatus_EXTERNAL_PURGE_STATUS_NOT_APPLICABLE,
+	}, remaining: 2500 * time.Millisecond}
 	var killedTasks uint32
 	if rec == nil || rec.ParentSessionID == "" {
 		endDelete, delErr := p.beginParentDelete(ctx, sessionID)
@@ -936,13 +948,16 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 		}
 		defer endDelete()
 
-		childRecs := p.collectChildSessionsForCascadeDelete(ctx, sessionID)
+		childRecs, err := p.collectChildSessionsForCascadeDelete(ctx, sessionID)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
 		var childErrs []error
 		for _, child := range childRecs {
 			if child == nil || child.SessionID == "" || child.SessionID == sessionID {
 				continue
 			}
-			childKilled, cErr := p.deleteSingleSessionResources(ctx, child.SessionID, child, false, false)
+			childKilled, _, cErr := p.deleteSingleSessionFull(ctx, child.SessionID, child, false, false, result)
 			killedTasks += childKilled
 			if cErr != nil && status.Code(cErr) != codes.NotFound {
 				childErrs = append(childErrs, fmt.Errorf("delete child session %q: %w", child.SessionID, cErr))
@@ -953,28 +968,29 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 		}
 	}
 
-	selfKilled, worktreeRemoved, err := p.deleteSingleSessionFull(ctx, sessionID, rec, req.GetCleanupWorktree(), req.GetForceDirtyWorktree())
+	selfKilled, worktreeRemoved, err := p.deleteSingleSessionFull(ctx, sessionID, rec, req.GetCleanupWorktree(), req.GetForceDirtyWorktree(), result)
 	if err != nil {
 		return nil, err
 	}
 	killedTasks += selfKilled
 
-	return &corev1.DeleteSessionResponse{
-		Deleted:         true,
-		WorktreeRemoved: worktreeRemoved,
-		KilledTaskCount: killedTasks,
-	}, nil
+	result.Deleted = true
+	result.WorktreeRemoved = worktreeRemoved
+	result.KilledTaskCount = killedTasks
+	return result.DeleteSessionResponse, nil
 }
 
-func (p *DaemonCorePool) collectChildSessionsForCascadeDelete(ctx context.Context, parentID string) []*contracts.SessionRecord {
+func (p *DaemonCorePool) collectChildSessionsForCascadeDelete(ctx context.Context, parentID string) ([]*contracts.SessionRecord, error) {
 	byID := make(map[string]*contracts.SessionRecord)
 	if p.store != nil {
-		if children, err := p.store.ListChildSessions(ctx, parentID); err == nil {
-			for _, c := range children {
-				if c != nil && c.SessionID != "" {
-					cp := *c
-					byID[c.SessionID] = &cp
-				}
+		children, err := p.store.ListChildSessions(ctx, parentID)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range children {
+			if c != nil && c.SessionID != "" {
+				cp := *c
+				byID[c.SessionID] = &cp
 			}
 		}
 	}
@@ -1001,18 +1017,66 @@ func (p *DaemonCorePool) collectChildSessionsForCascadeDelete(ctx context.Contex
 	for _, c := range byID {
 		out = append(out, c)
 	}
-	return out
+	return out, nil
 }
 
-func (p *DaemonCorePool) deleteSingleSessionResources(
-	ctx context.Context,
-	sessionID string,
-	rec *contracts.SessionRecord,
-	cleanupWorktree bool,
-	forceDirtyWorktree bool,
-) (uint32, error) {
-	killed, _, err := p.deleteSingleSessionFull(ctx, sessionID, rec, cleanupWorktree, forceDirtyWorktree)
-	return killed, err
+type sessionPurgeStore interface {
+	DeleteSessionWithPurges(context.Context, string, []contracts.PendingExternalPurge) error
+}
+
+type sessionFastPurger interface {
+	PurgeNow(context.Context, contracts.PendingExternalPurge) error
+}
+
+type sessionDeleteResult struct {
+	*corev1.DeleteSessionResponse
+	remaining time.Duration // 父子会话共享快删预算
+}
+
+func (p *DaemonCorePool) finishSessionPurges(ctx context.Context, fast sessionFastPurger, live contracts.HarnessSession, purges []contracts.PendingExternalPurge, result *sessionDeleteResult) {
+	start := time.Now()
+	fastCtx, cancel := context.WithTimeout(ctx, result.remaining)
+	defer cancel()
+	for i, item := range purges {
+		if fastCtx.Err() != nil {
+			result.QueuedExternalCount += uint32(len(purges) - i)
+			break
+		}
+		var err error
+		if remote, ok := live.(contracts.RemoteDeletableSession); ok && item.ExternalSessionID != "" && item.ExternalSessionID == live.ExternalSessionID() {
+			err = remote.DeleteRemoteSession(fastCtx)
+			if err == nil || errors.Is(err, contracts.ErrUnsupported) {
+				if ack := p.store.CompleteExternalPurge(fastCtx, item.PurgeID); ack != nil {
+					err = ack
+				}
+			}
+		} else if fast != nil {
+			err = fast.PurgeNow(fastCtx, item)
+		} else {
+			result.QueuedExternalCount++
+			continue
+		}
+		switch {
+		case err == nil:
+			result.PurgedExternalCount++
+		case errors.Is(err, contracts.ErrUnsupported):
+			result.ExternalPurgeStatus = corev1.ExternalPurgeStatus_EXTERNAL_PURGE_STATUS_UNSUPPORTED_BY_AGENT
+		default:
+			result.QueuedExternalCount++
+		}
+	}
+	result.remaining -= time.Since(start)
+	if result.QueuedExternalCount > 0 {
+		p.notifyPurgeWorker()
+	}
+	// 不支持优先告警；混合结果仍通过计数暴露排队与成功的任务数。
+	if result.ExternalPurgeStatus != corev1.ExternalPurgeStatus_EXTERNAL_PURGE_STATUS_UNSUPPORTED_BY_AGENT {
+		if result.QueuedExternalCount > 0 {
+			result.ExternalPurgeStatus = corev1.ExternalPurgeStatus_EXTERNAL_PURGE_STATUS_QUEUED_RETRY
+		} else {
+			result.ExternalPurgeStatus = corev1.ExternalPurgeStatus_EXTERNAL_PURGE_STATUS_COMPLETED
+		}
+	}
 }
 
 func (p *DaemonCorePool) deleteSingleSessionFull(
@@ -1021,7 +1085,24 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 	rec *contracts.SessionRecord,
 	cleanupWorktree bool,
 	forceDirtyWorktree bool,
+	result *sessionDeleteResult,
 ) (uint32, bool, error) {
+	// 删除行之前取出快照句柄；删除失败须保留全部恢复材料。
+	if archives, ok := p.store.(contracts.SessionArchiveStore); ok {
+		snap, err := archives.GetSessionArchiveSnapshot(ctx, sessionID)
+		if err != nil && !errors.Is(err, contracts.ErrNotFound) {
+			return 0, false, mapDomainError(err)
+		}
+		if snap != nil {
+			defer func() {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer cancel()
+				if _, err := p.store.GetSession(cleanupCtx, sessionID); errors.Is(err, contracts.ErrNotFound) {
+					p.discardArchiveAssets(cleanupCtx, snap)
+				}
+			}()
+		}
+	}
 	// 1. 分离并关闭 SessionActor 及其 HarnessSession。
 	p.mu.Lock()
 	actor := p.actors[sessionID]
@@ -1032,27 +1113,55 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 
 	var projectID, projectionDir, parentID, title string
 	var activeRollbackStrat contracts.RollbackStrategy
-	var liveHarness, liveRemoteDeleted bool
+	var live contracts.HarnessSession
 	if actor != nil {
 		projectID = actor.ProjectID()
 		projectionDir = actor.currentProjectionDir()
 		parentID = actor.ParentSessionID()
 		title = actor.Title()
 		activeRollbackStrat = actor.ActiveRollbackStrategy()
-		liveHarness = actor.HasLiveHarness()
-		// 仅当底层连接仍存活且支持远端删除时先以 3s 短超时尽力清理上游远端会话，再 Close 释放本地连接；休眠态绝不反向唤醒进程。
-		if liveHarness {
-			if delSess, ok := actor.currentHarness().(contracts.RemoteDeletableSession); ok && delSess != nil {
-				delCtx, delCancel := context.WithTimeout(ctx, 3*time.Second)
-				if delErr := actor.DeleteRemoteSession(delCtx); delErr == nil {
-					liveRemoteDeleted = true
-				}
-				delCancel()
+		// ACP 热连接要保留至提交后执行 session/delete，但必须先停掉 Actor 写入。
+		if h := actor.currentHarness(); h != nil && h.Kind() == corev1.HarnessKind_HARNESS_KIND_ACP && actor.HasLiveHarness() {
+			actor.stopOnce.Do(func() { close(actor.stopCh) })
+			defer actor.Close(ctx)
+			select {
+			case <-actor.doneCh:
+				live = actor.currentHarness()
+			case <-ctx.Done():
+				return 0, false, mapDomainError(ctx.Err())
+			}
+		} else if err := actor.Close(ctx); err != nil {
+			return 0, false, mapDomainError(err)
+		}
+	}
+	var purges []contracts.PendingExternalPurge
+	atomicStore, _ := p.store.(sessionPurgeStore)
+	if p.store != nil {
+		var err error
+		rec, err = p.store.GetSession(ctx, sessionID)
+		if err != nil {
+			return 0, false, mapDomainError(err)
+		}
+		if rec == nil {
+			return 0, false, status.Error(codes.NotFound, "session not found")
+		}
+		if p.rollbackFactory != nil {
+			purges, err = p.rollbackFactory.CollectAllPurges(ctx, p.store, rec, activeRollbackStrat)
+			if err != nil {
+				return 0, false, status.Errorf(codes.Internal, "collect session purges: %v", err)
+			}
+		} else {
+			checkpoints, err := p.store.ListTurnCheckpoints(ctx, sessionID, "")
+			redo := strings.TrimSpace(rec.RedoStackJSON)
+			if err != nil || len(checkpoints) != 0 || (redo != "" && redo != "[]" && redo != "null") {
+				return 0, false, status.Error(codes.FailedPrecondition, "rollback purge collector unavailable")
 			}
 		}
-		_ = actor.Close(ctx)
-	}
-	if rec != nil {
+		isoMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind, rec.ProviderID)
+		purges = ensureAndEnrichMainlinePurges(purges, rec, isoMode, true)
+		if len(purges) != 0 && atomicStore == nil {
+			return 0, false, status.Error(codes.FailedPrecondition, "atomic external purge outbox unavailable")
+		}
 		if projectID == "" {
 			projectID = rec.ProjectID
 		}
@@ -1089,25 +1198,33 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		worktreeRemoved = true
 	}
 
-	// 4. 在级联删除会话记录前，连根收集全部未销毁的回退检查点、持久化 redoStack 外部快照，
-	// 以及休眠/冷态或未完成远端清理的主线 ExternalSessionID 并入队发件箱，杜绝孤儿泄漏（design/0040 & design/0042）。
+	// 4. 主线、检查点和 redo 销毁任务与本地删行一起提交。快路径在提交后执行。
 	if p.store != nil {
-		if rec != nil && p.rollbackFactory != nil {
+		if p.rollbackFactory != nil {
 			p.rollbackFactory.PruneWorkspaceCheckpoints(ctx, p.store, rec, p.workspaceCheckpointer)
-			if purges, pErr := p.rollbackFactory.CollectAllPurges(ctx, p.store, rec, activeRollbackStrat); pErr == nil {
-				isoMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind, rec.ProviderID)
-				purges = ensureAndEnrichMainlinePurges(purges, rec, isoMode, !liveHarness || !liveRemoteDeleted)
-				if len(purges) > 0 {
-					if eqErr := p.store.EnqueueExternalPurges(ctx, purges); eqErr == nil {
-						p.notifyPurgeWorker()
-					}
-				}
+		}
+		fast, _ := p.purgeWorker.(sessionFastPurger)
+		if fast != nil || live != nil {
+			// 短暂推迟后台领取；即使提交后断电，租期到达后也能重放。
+			until := time.Now().Add(3 * time.Second).UnixMilli()
+			for i := range purges {
+				purges[i].NextRetryUnixMs = until
 			}
 		}
-		if err := p.store.DeleteSession(ctx, sessionID); err != nil {
+		var err error
+		if atomicStore != nil {
+			err = atomicStore.DeleteSessionWithPurges(ctx, sessionID, purges)
+		} else {
+			// 仅兼容没有外部目标的旧存储。
+			err = p.store.DeleteSession(ctx, sessionID)
+		}
+		if err != nil {
 			return killedTasks, worktreeRemoved, mapDomainError(err)
 		}
 		p.recaps.cancelPending(sessionID, true)
+		if len(purges) != 0 {
+			p.finishSessionPurges(ctx, fast, live, purges, result)
+		}
 	}
 
 	// 4.5 删除子会话后，若其拥有独立的专属子虚拟项目且无其他会话引用，安全单层摘除投影目录（绝不删源仓或父 Worktree）。
@@ -1144,7 +1261,7 @@ func (p *DaemonCorePool) WatchSession(req *corev1.WatchSessionRequest, stream co
 		return status.Error(codes.InvalidArgument, "session_id is required")
 	}
 	mode := restoreDormant
-	if !p.resolvedHarnessPoolConfig(stream.Context()).LazyWakeupOnWatch {
+	if !p.resolvedHarnessPoolConfig(stream.Context()).LazyWakeupOnWatch && !p.isArchived(stream.Context(), req.GetSessionId()) {
 		mode = restoreWithWake
 	}
 	for attempt := 0; attempt < 5; attempt++ {
@@ -1171,6 +1288,16 @@ func (p *DaemonCorePool) SendSessionCommand(ctx context.Context, req *corev1.Sen
 	if req == nil || req.GetSessionId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
+	if req.GetSubmitTurn() != nil && p.isArchived(ctx, req.SessionId) {
+		if _, err := p.UnarchiveSession(ctx, &corev1.UnarchiveSessionRequest{SessionId: req.SessionId}); err != nil {
+			return nil, err
+		}
+	}
+	leave, err := p.beginSessionWrite(ctx, req.SessionId)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
 	needsWake := commandRequiresHarnessWakeup(req)
 	client := ExtractClientIdentity(ctx)
 
@@ -1311,6 +1438,11 @@ func (p *DaemonCorePool) RollbackSession(ctx context.Context, req *corev1.Rollba
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 	sessionID := strings.TrimSpace(req.GetSessionId())
+	leave, err := p.beginSessionWrite(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
 	restoreMode := restoreWithWake
 	if req.GetMode() == corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY {
 		restoreMode = restoreDormant
@@ -1344,6 +1476,11 @@ func (p *DaemonCorePool) RedoSession(ctx context.Context, req *corev1.RedoSessio
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 	sessionID := strings.TrimSpace(req.GetSessionId())
+	leave, err := p.beginSessionWrite(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
 	restoreMode := restoreDormant
 
 	for attempt := 0; attempt < 5; attempt++ {
@@ -1426,6 +1563,11 @@ func (p *DaemonCorePool) ForkSession(ctx context.Context, req *corev1.ForkSessio
 		return nil, status.Error(codes.FailedPrecondition, "session store unavailable for fork")
 	}
 	sourceID := strings.TrimSpace(req.GetSessionId())
+	leave, err := p.beginSessionWrite(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
 	sourceRec, err := p.store.GetSession(ctx, sourceID)
 	if err != nil {
 		return nil, mapDomainError(err)
@@ -2368,7 +2510,7 @@ func (p *DaemonCorePool) buildSessionSummary(
 		return nil
 	}
 	summary := rec.ToSummary()
-	if p.workspaceCheckpointer != nil {
+	if rec.ArchivedUnixMs == 0 && p.workspaceCheckpointer != nil {
 		if summary.HarnessCapabilities == nil {
 			summary.HarnessCapabilities = &corev1.HarnessCapabilities{}
 		}
@@ -2425,6 +2567,10 @@ func (p *DaemonCorePool) reserveChildSlot(ctx context.Context, parentID string) 
 	if p.deletingParents[parentID] > 0 {
 		p.subQuotaMu.Unlock()
 		return nil, status.Errorf(codes.FailedPrecondition, "parent session %q is being deleted", parentID)
+	}
+	if p.isArchived(ctx, parentID) {
+		p.subQuotaMu.Unlock()
+		return nil, status.Error(codes.FailedPrecondition, "parent session is archived")
 	}
 	activeChildren, err := p.countActiveChildSessions(ctx, parentID)
 	if err != nil {
@@ -2565,7 +2711,10 @@ func (p *DaemonCorePool) canSafelyRemoveSessionWorktree(ctx context.Context, ses
 	if p.store != nil {
 		if allSessions, _, err := p.store.ListSessionsFiltered(ctx, contracts.ListSessionsFilter{
 			IncludeSubsessions: true,
-		}); err == nil {
+			ArchiveFilter:      corev1.SessionArchiveFilter_SESSION_ARCHIVE_FILTER_INCLUDE,
+		}); err != nil {
+			return false
+		} else {
 			for _, other := range allSessions {
 				if other == nil || other.SessionID == sessionID {
 					continue
@@ -2580,7 +2729,9 @@ func (p *DaemonCorePool) canSafelyRemoveSessionWorktree(ctx context.Context, ses
 				}
 			}
 		}
-		if activeMounts, err := p.store.ListActiveProjectMounts(ctx); err == nil {
+		if activeMounts, err := p.store.ListActiveProjectMounts(ctx); err != nil {
+			return false
+		} else {
 			for _, m := range activeMounts {
 				if m == nil || m.Status == contracts.MountStatusDetached {
 					continue
