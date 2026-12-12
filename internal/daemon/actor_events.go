@@ -835,27 +835,42 @@ func (a *SessionActor) handleDeliverSystemNotice(req systemNoticeReq) error {
 }
 
 func extractSubSessionOutcomeSummary(msg *contracts.StoredMessage, errMsg string) string {
-	var parts []string
+	// 只读取足以判断截断的前缀，避免为整段长回复分配拼接字符串及 []rune。
+	const maxRunes = 240
+	var prefix [maxRunes]rune
+	n := 0
+	appendPart := func(text string) bool {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return true
+		}
+		if n > 0 {
+			if n == maxRunes {
+				return false
+			}
+			prefix[n] = '\n'
+			n++
+		}
+		for _, r := range text {
+			if n == maxRunes {
+				return false
+			}
+			prefix[n] = r
+			n++
+		}
+		return true
+	}
 	if msg != nil {
 		for _, blk := range msg.Blocks {
-			if blk == nil {
-				continue
-			}
-			if txt := blk.GetText(); txt != nil && strings.TrimSpace(txt.GetText()) != "" {
-				parts = append(parts, strings.TrimSpace(txt.GetText()))
+			if !appendPart(blk.GetText().GetText()) {
+				return string(prefix[:maxRunes-3]) + "..."
 			}
 		}
 	}
-	joined := strings.TrimSpace(strings.Join(parts, "\n"))
-	if joined == "" && strings.TrimSpace(errMsg) != "" {
-		joined = strings.TrimSpace(errMsg)
+	if n == 0 && !appendPart(errMsg) {
+		return string(prefix[:maxRunes-3]) + "..."
 	}
-	runes := []rune(joined)
-	const maxRunes = 240
-	if len(runes) > maxRunes {
-		return string(runes[:maxRunes-3]) + "..."
-	}
-	return joined
+	return string(prefix[:n])
 }
 
 func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolvedReq) error {

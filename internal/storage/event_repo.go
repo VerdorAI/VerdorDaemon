@@ -201,8 +201,8 @@ func (s *SQLiteStore) GetSnapshotDataWindow(ctx context.Context, sessionID strin
 		return nil, err
 	}
 
-	// 选取最近 N 条事件并按 seq 升序输出。
-	evLimit := recentEventLimit
+	// 只限制普通事件窗口；活跃回合和子代理的补齐逻辑仍独立执行。
+	evLimit := min(recentEventLimit, maxSnapshotRecentEvents)
 	if evLimit == 0 {
 		evLimit = defaultRecentEventLimit
 	}
@@ -663,7 +663,8 @@ func scanStoredEvent(s rowScanner) (*contracts.StoredEvent, error) {
 		return nil, err
 	}
 	ev.Seq = uint64(seq)
-	ev.PayloadBytes = append([]byte(nil), frameProto...)
+	// database/sql.Scan 至 *[]byte 时已将数据复制给调用方，无需再复制一份。
+	ev.PayloadBytes = frameProto
 
 	if len(frameProto) > 0 {
 		frame := &corev1.SessionServerFrame{}
@@ -676,6 +677,7 @@ func scanStoredEvent(s rowScanner) (*contracts.StoredEvent, error) {
 }
 
 const (
+	maxSnapshotRecentEvents       = 1000  // 普通近期事件窗口上限，不影响 WatchSession 的有序重放。
 	maxHistoricalSubagentScanRows = 10000 // 单次快照最多回溯扫描的事件行数
 	maxHistoricalSubagentFrames   = 600   // 归并后最多随快照返回的历史 SubAgent 时间线帧数
 )
@@ -719,10 +721,11 @@ func loadHistoricalSubagentEventsTx(
 	sessionID string,
 	beforeSeq uint64,
 ) ([]*contracts.StoredEvent, error) {
+	// 仅对序号取最近一窗，再按升序逐行读取正文。避免在 Go 中暂存上万条主会话帧后再反转。
 	query := `
 SELECT session_id, seq, turn_id, event_type, timestamp_unix_ms, frame_proto
-FROM events
-WHERE session_id = ?
+FROM events WHERE session_id = ? AND seq IN (
+  SELECT seq FROM events WHERE session_id = ?
   AND event_type IN (
     'subagent_updated',
     'subagent_message',
@@ -732,40 +735,19 @@ WHERE session_id = ?
     'tool_call_delta',
     'tool_call_completed'
   )`
-	args := []any{sessionID}
+	args := []any{sessionID, sessionID}
 	if beforeSeq > 0 {
 		query += ` AND seq < ?`
 		args = append(args, int64(beforeSeq))
 	}
-	query += ` ORDER BY seq DESC LIMIT ?`
+	query += ` ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`
 	args = append(args, maxHistoricalSubagentScanRows)
 
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query historical subagent events: %w", err)
 	}
-	var raw []*contracts.StoredEvent
-	for rows.Next() {
-		ev, err := scanStoredEvent(rows)
-		if err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		raw = append(raw, ev)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
-	}
-	_ = rows.Close()
-
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	// 倒序扫描后反转为严格 seq ASC。
-	for i, j := 0, len(raw)-1; i < j; i, j = i+1, j-1 {
-		raw[i], raw[j] = raw[j], raw[i]
-	}
+	defer func() { _ = rows.Close() }()
 
 	type streamSlot struct {
 		eventType string
@@ -780,23 +762,32 @@ WHERE session_id = ?
 		msgSlots       = make(map[string]*contracts.StoredEvent)
 	)
 
-	cloneEventWithFrame := func(src *contracts.StoredEvent) *contracts.StoredEvent {
-		cp := *src
-		cp.PayloadBytes = nil
-		if src.Frame != nil {
-			cp.Frame = proto.Clone(src.Frame).(*corev1.SessionServerFrame)
+	// 这些帧专供本次快照使用；直接合并，不保留失效的序列化副本。
+	// 相同输出字段重复追加时复用缓冲，避免逐段复制整段前缀。
+	buffers := make(map[*string]*strings.Builder)
+	appendChunk := func(dst *string, chunk string) {
+		buf := buffers[dst]
+		if buf == nil {
+			buf = new(strings.Builder)
+			buf.WriteString(*dst)
+			buffers[dst] = buf
 		}
-		return &cp
+		buf.WriteString(chunk)
+		*dst = buf.String()
 	}
-
-	for _, ev := range raw {
-		if ev == nil || ev.Frame == nil {
+	for rows.Next() {
+		ev, err := scanStoredEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		ev.PayloadBytes = nil
+		if ev.Frame == nil {
 			continue
 		}
 		switch ev.EventType {
 		case string(contracts.CanonicalEventSubagentUpdated):
 			if su := ev.Frame.GetSubagentUpdated(); su != nil && su.GetSubagent() != nil {
-				out = append(out, cloneEventWithFrame(ev))
+				out = append(out, ev)
 			}
 
 		case string(contracts.CanonicalEventSubagentMessage):
@@ -808,7 +799,7 @@ WHERE session_id = ?
 			if sm.GetIsChunk() && msgID != "" {
 				if prev := msgSlots[msgID]; prev != nil && prev.Frame != nil {
 					if prevSM := prev.Frame.GetSubagentMessage(); prevSM != nil {
-						prevSM.Content += sm.GetContent()
+						appendChunk(&prevSM.Content, sm.GetContent())
 						if prevSM.SenderSubagentId == "" {
 							prevSM.SenderSubagentId = sm.GetSenderSubagentId()
 						}
@@ -819,10 +810,9 @@ WHERE session_id = ?
 					}
 				}
 			}
-			cloned := cloneEventWithFrame(ev)
-			out = append(out, cloned)
+			out = append(out, ev)
 			if msgID != "" {
-				msgSlots[msgID] = cloned
+				msgSlots[msgID] = ev
 			}
 
 		case string(contracts.CanonicalEventTextDelta):
@@ -835,16 +825,15 @@ WHERE session_id = ?
 				slot.eventType == ev.EventType &&
 				slot.itemID == td.GetItemId() &&
 				slot.turnID == ev.TurnID {
-				slot.ev.Frame.GetTextDelta().Delta += td.GetDelta()
+				appendChunk(&slot.ev.Frame.GetTextDelta().Delta, td.GetDelta())
 				continue
 			}
-			cloned := cloneEventWithFrame(ev)
-			out = append(out, cloned)
+			out = append(out, ev)
 			lastStream[sid] = &streamSlot{
 				eventType: ev.EventType,
 				itemID:    td.GetItemId(),
 				turnID:    ev.TurnID,
-				ev:        cloned,
+				ev:        ev,
 			}
 
 		case string(contracts.CanonicalEventThinkingDelta):
@@ -857,16 +846,15 @@ WHERE session_id = ?
 				slot.eventType == ev.EventType &&
 				slot.itemID == th.GetItemId() &&
 				slot.turnID == ev.TurnID {
-				slot.ev.Frame.GetThinkingDelta().Delta += th.GetDelta()
+				appendChunk(&slot.ev.Frame.GetThinkingDelta().Delta, th.GetDelta())
 				continue
 			}
-			cloned := cloneEventWithFrame(ev)
-			out = append(out, cloned)
+			out = append(out, ev)
 			lastStream[sid] = &streamSlot{
 				eventType: ev.EventType,
 				itemID:    th.GetItemId(),
 				turnID:    ev.TurnID,
-				ev:        cloned,
+				ev:        ev,
 			}
 
 		case string(contracts.CanonicalEventToolCallStarted):
@@ -882,7 +870,7 @@ WHERE session_id = ?
 			if sid != "" {
 				delete(lastStream, sid)
 			}
-			out = append(out, cloneEventWithFrame(ev))
+			out = append(out, ev)
 
 		case string(contracts.CanonicalEventToolCallDelta):
 			td := ev.Frame.GetToolCallDelta()
@@ -893,13 +881,12 @@ WHERE session_id = ?
 			key := sid + "\x00" + td.GetToolCallId()
 			if prev := toolDeltaSlots[key]; prev != nil && prev.Frame != nil {
 				if prevTD := prev.Frame.GetToolCallDelta(); prevTD != nil {
-					prevTD.OutputDelta += td.GetOutputDelta()
+					appendChunk(&prevTD.OutputDelta, td.GetOutputDelta())
 					continue
 				}
 			}
-			cloned := cloneEventWithFrame(ev)
-			out = append(out, cloned)
-			toolDeltaSlots[key] = cloned
+			out = append(out, ev)
+			toolDeltaSlots[key] = ev
 
 		case string(contracts.CanonicalEventToolCallCompleted):
 			tc := ev.Frame.GetToolCallCompleted()
@@ -915,8 +902,11 @@ WHERE session_id = ?
 				delete(lastStream, sid)
 				delete(toolDeltaSlots, sid+"\x00"+tc.GetToolCallId())
 			}
-			out = append(out, cloneEventWithFrame(ev))
+			out = append(out, ev)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	if len(out) > maxHistoricalSubagentFrames {

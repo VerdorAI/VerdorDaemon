@@ -10,6 +10,29 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestAttachmentBudgets(t *testing.T) {
+	ctx := context.Background()
+	doc := &corev1.TurnAttachment{Kind: corev1.AttachmentKind_ATTACHMENT_KIND_INLINE_FILE, Name: "a.pdf", Data: make([]byte, 4*1024*1024+1)}
+	if _, _, err := prepareTurnAttachments(ctx, "s", "", nil, []*corev1.TurnAttachment{doc}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("oversized inline document: %v", err)
+	}
+	image := &corev1.TurnAttachment{
+		Kind:          corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE,
+		Name:          "image.png",
+		LocalPath:     "/tmp/image.png",
+		Data:          make([]byte, 192*1024+1),
+		ThumbnailData: make([]byte, 192*1024+1),
+	}
+	harness, stored, err := prepareTurnAttachments(ctx, "s", "", nil, []*corev1.TurnAttachment{image})
+	if err != nil || len(harness[0].Data) != len(image.Data) || len(stored[0].ThumbnailData) != 0 {
+		t.Fatalf("oversized preview should not change model input: %v", err)
+	}
+	image.Data = make([]byte, 10*1024*1024)
+	if _, _, err := prepareTurnAttachments(ctx, "s", "", nil, []*corev1.TurnAttachment{image, image, image}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("oversized batch: %v", err)
+	}
+}
+
 func TestPrepareTurnAttachmentsValidationAndRouting(t *testing.T) {
 	ctx := context.Background()
 	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02}

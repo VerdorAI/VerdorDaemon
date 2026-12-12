@@ -1865,9 +1865,9 @@ func (p *DaemonCorePool) handleSubSessionStateChanged(
 
 	p.recordSubSessionSummary(sessionID, newState, outcomeSummary)
 
-	// 异步向父会话投递轻量完成摘要事件，严禁阻塞子会话 Actor 循环或中断父会话运行中 Turn。
+	// 成功通知只携带定位信息；结果摘要由 ListSubSessions 按需返回，避免在父会话中重复存储和回放。
 	msg := fmt.Sprintf("SubSession %q (%s) %s", title, sessionID, newState)
-	if strings.TrimSpace(outcomeSummary) != "" {
+	if newState != contracts.SubSessionStateCompleted && strings.TrimSpace(outcomeSummary) != "" {
 		msg = fmt.Sprintf("%s: %s", msg, strings.TrimSpace(outcomeSummary))
 	}
 	code := "subsession_" + newState

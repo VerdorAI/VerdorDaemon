@@ -22,9 +22,9 @@ import (
 const (
 	maxTurnAttachments            = 16
 	maxInlineImageBytes           = 10 * 1024 * 1024 // 单张内联图片上限 10 MiB
-	maxInlineFileBytes            = 8 * 1024 * 1024  // 单个轻量内联文件上限 8 MiB
+	maxInlineFileBytes            = 4 * 1024 * 1024  // 与桌面端轻量文档上限 4 MiB 一致
 	maxTotalInlineAttachmentBytes = 20 * 1024 * 1024 // 单轮全部内联附件总上限 20 MiB
-	maxStoredThumbnailBytes       = 256 * 1024       // 持久化至 SQLite 的图片缩略图硬上限 256 KiB
+	maxStoredThumbnailBytes       = 192 * 1024       // 与桌面端生成的缩略图上限 192 KiB 一致
 )
 
 // disallowedInlineArchiveExts 禁止走内联字节上传的压缩包/磁盘镜像扩展名，必须通过本地路径链接引用。
@@ -47,9 +47,17 @@ func prepareTurnAttachments(
 		return nil, nil, status.Errorf(codes.InvalidArgument, "too many attachments: %d exceeds limit %d", len(raw), maxTurnAttachments)
 	}
 
+	// 按实际字节预检整批，避免在发现总量越界前已经暂存并复制前几项。
+	remaining := maxTotalInlineAttachmentBytes
+	for _, item := range raw {
+		if len(item.GetData()) > remaining {
+			return nil, nil, status.Errorf(codes.InvalidArgument, "total inline attachment payload exceeds %d MiB limit", maxTotalInlineAttachmentBytes/(1024*1024))
+		}
+		remaining -= len(item.GetData())
+	}
+
 	harnessAtts := make([]contracts.TurnAttachment, 0, len(raw))
 	storedBlocks := make([]*corev1.AttachmentContentBlock, 0, len(raw))
-	var totalInlineBytes int64
 
 	for idx, item := range raw {
 		if item == nil {
@@ -76,10 +84,6 @@ func prepareTurnAttachments(
 			}
 			if len(data) > maxInlineImageBytes {
 				return nil, nil, status.Errorf(codes.InvalidArgument, "image attachment %q exceeds %d MiB limit", name, maxInlineImageBytes/(1024*1024))
-			}
-			totalInlineBytes += int64(len(data))
-			if totalInlineBytes > maxTotalInlineAttachmentBytes {
-				return nil, nil, status.Errorf(codes.InvalidArgument, "total inline attachment payload exceeds %d MiB limit", maxTotalInlineAttachmentBytes/(1024*1024))
 			}
 			if mimeType == "" {
 				mimeType = inferImageMime(name)
@@ -163,10 +167,6 @@ func prepareTurnAttachments(
 			}
 			if len(data) > maxInlineFileBytes {
 				return nil, nil, status.Errorf(codes.InvalidArgument, "inline file attachment %q exceeds %d MiB limit", name, maxInlineFileBytes/(1024*1024))
-			}
-			totalInlineBytes += int64(len(data))
-			if totalInlineBytes > maxTotalInlineAttachmentBytes {
-				return nil, nil, status.Errorf(codes.InvalidArgument, "total inline attachment payload exceeds %d MiB limit", maxTotalInlineAttachmentBytes/(1024*1024))
 			}
 			stagedPath, err := stageSessionAttachment(sessionID, name, data)
 			if err != nil {
