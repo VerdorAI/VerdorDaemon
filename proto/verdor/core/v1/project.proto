@@ -10,6 +10,8 @@ service ProjectService {
   rpc RegisterRepo(RegisterRepoRequest) returns (RegisterRepoResponse);
   rpc ListRegisteredRepos(ListRegisteredReposRequest) returns (ListRegisteredReposResponse);
   rpc UpdateRegisteredRepo(UpdateRegisteredRepoRequest) returns (UpdateRegisteredRepoResponse);
+  rpc SuggestRepoName(SuggestRepoNameRequest) returns (SuggestRepoNameResponse);
+  rpc ApplyRepoName(ApplyRepoNameRequest) returns (ApplyRepoNameResponse);
   rpc UnregisterRepo(UnregisterRepoRequest) returns (UnregisterRepoResponse);
 
   // 虚拟项目与动态软链/Junction 投影
@@ -33,6 +35,7 @@ message RegisteredRepo {
   repeated string tags = 5;
   int64 created_unix_ms = 6;
   int64 updated_unix_ms = 7;
+  uint64 revision = 8;
 }
 
 message ProjectMount {
@@ -63,9 +66,31 @@ message RegisterRepoRequest {
   string display_name = 2; // 为空默认取路径末段目录名
   string description = 3;
   repeated string tags = 4;
+  bool generate_description = 5;
 }
 
 message RegisterRepoResponse {
+  RegisteredRepo repo = 1;
+  bool description_pending = 2;
+}
+
+message SuggestRepoNameRequest {
+  string repo_id = 1;
+}
+
+message SuggestRepoNameResponse {
+  string suggested_name = 1;
+  uint64 revision = 2;
+}
+
+message ApplyRepoNameRequest {
+  string repo_id = 1;
+  uint64 expected_revision = 2;
+  string display_name = 3;
+  string proposal_id = 4;
+}
+
+message ApplyRepoNameResponse {
   RegisteredRepo repo = 1;
 }
 
@@ -84,6 +109,7 @@ message UpdateRegisteredRepoRequest {
   string description = 4;
   repeated string tags = 5;
   bool update_tags = 6; // 区分未传与清空 tags
+  uint64 expected_revision = 7; // Zero for legacy clients.
 }
 
 message UpdateRegisteredRepoResponse {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -176,8 +177,13 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 			ModelID:       strings.TrimSpace(patch.BambooCapabilities.ModelID),
 			ThinkingLevel: strings.TrimSpace(patch.BambooCapabilities.ThinkingLevel),
 		}
+		if cfg.BambooCapabilities != nil {
+			bc.Features = maps.Clone(cfg.BambooCapabilities.Features)
+		}
 		if len(patch.BambooCapabilities.Features) > 0 {
-			bc.Features = make(map[string]bool, len(patch.BambooCapabilities.Features))
+			if bc.Features == nil {
+				bc.Features = make(map[string]bool, len(patch.BambooCapabilities.Features))
+			}
 			for k, v := range patch.BambooCapabilities.Features {
 				trimmedKey := strings.TrimSpace(k)
 				if trimmedKey != "" {
@@ -186,6 +192,9 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 			}
 		}
 		cfg.BambooCapabilities = bc
+	}
+	if patch.BambooCapabilities != nil {
+		m.assistanceRevision.Add(1)
 	}
 	if patch.UpdateChannel != nil {
 		ch, chErr := contracts.NormalizeUpdateChannel(*patch.UpdateChannel)

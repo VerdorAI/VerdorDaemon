@@ -1381,7 +1381,12 @@ func copyFileIfPresent0600(src, dst string) error {
 		_ = out.Close()
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return err
+	}
+	// Git 使用索引时间判断同一时间粒度内的等长写入是否需要重新比对内容。
+	// 临时副本若比原索引更新，跨秒采集时会把刚写入的文件误判成未修改。
+	return os.Chtimes(dst, info.ModTime(), info.ModTime())
 }
 
 func hasGitMetadataSegment(rel string) bool {

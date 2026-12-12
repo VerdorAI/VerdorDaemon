@@ -45,15 +45,47 @@ func (s *ProjectServer) RegisterRepo(ctx context.Context, req *corev1.RegisterRe
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
 	rec, err := s.pm.RegisterRepo(ctx, contracts.RegisterRepoInput{
-		OriginRootPath: req.GetOriginRootPath(),
-		DisplayName:    req.GetDisplayName(),
-		Description:    req.GetDescription(),
-		Tags:           append([]string(nil), req.GetTags()...),
+		GenerateDescription: req.GetGenerateDescription(),
+		OriginRootPath:      req.GetOriginRootPath(),
+		DisplayName:         req.GetDisplayName(),
+		Description:         req.GetDescription(),
+		Tags:                append([]string(nil), req.GetTags()...),
 	})
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
-	return &corev1.RegisterRepoResponse{Repo: rec.ToProto()}, nil
+	return &corev1.RegisterRepoResponse{Repo: rec.ToProto(), DescriptionPending: rec.DescriptionPending}, nil
+}
+
+// SuggestRepoName 仅返回候选及依据版本，不写项目库。
+func (s *ProjectServer) SuggestRepoName(ctx context.Context, req *corev1.SuggestRepoNameRequest) (*corev1.SuggestRepoNameResponse, error) {
+	pm, ok := s.pm.(contracts.RepoNaming)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "project naming unavailable")
+	}
+	name, rev, err := pm.SuggestRepoName(ctx, req.GetRepoId())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.SuggestRepoNameResponse{SuggestedName: name, Revision: rev}, nil
+}
+
+// ApplyRepoName 仅接受项目库用户确认；会话提案不得降级走普通确认。
+func (s *ProjectServer) ApplyRepoName(ctx context.Context, req *corev1.ApplyRepoNameRequest) (*corev1.ApplyRepoNameResponse, error) {
+	if req.GetProposalId() != "" {
+		if err := s.pool.consumeRenameProposal(ctx, req); err != nil {
+			return nil, mapDomainError(err)
+		}
+	}
+	pm, ok := s.pm.(contracts.RepoNaming)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "project naming unavailable")
+	}
+	rec, err := pm.ApplyRepoName(ctx, req.GetRepoId(), req.GetExpectedRevision(), req.GetDisplayName())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.ApplyRepoNameResponse{Repo: rec.ToProto()}, nil
 }
 
 // ListRegisteredRepos 按可选关键字过滤列举全部已登记项目库条目。
@@ -87,12 +119,13 @@ func (s *ProjectServer) UpdateRegisteredRepo(ctx context.Context, req *corev1.Up
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
 	rec, err := s.pm.UpdateRegisteredRepo(ctx, contracts.UpdateRegisteredRepoInput{
-		RepoID:         req.GetRepoId(),
-		DisplayName:    req.GetDisplayName(),
-		OriginRootPath: req.GetOriginRootPath(),
-		Description:    req.GetDescription(),
-		Tags:           append([]string(nil), req.GetTags()...),
-		UpdateTags:     req.GetUpdateTags(),
+		ExpectedRevision: req.GetExpectedRevision(),
+		RepoID:           req.GetRepoId(),
+		DisplayName:      req.GetDisplayName(),
+		OriginRootPath:   req.GetOriginRootPath(),
+		Description:      req.GetDescription(),
+		Tags:             append([]string(nil), req.GetTags()...),
+		UpdateTags:       req.GetUpdateTags(),
 	})
 	if err != nil {
 		return nil, mapDomainError(err)

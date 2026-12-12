@@ -79,26 +79,26 @@ func WithMaxSubSessionsPerParent(n int) PoolOption {
 
 // CorePoolConfig 定义构造 [DaemonCorePool] 所需的全部子系统依赖与运行参数。
 type CorePoolConfig struct {
-	Store                   contracts.Store               // 持久化存储接口；为 nil 时仅保留内存态会话且禁用快照与重启恢复
-	Config                  contracts.ConfigManager       // 配置管理器，用于读取默认模型与全局指令快照
-	Workspace               contracts.WorkspaceManager    // 工作区管理器，用于校验根目录与管理 Git Worktree
-	Projects                contracts.ProjectManager      // 虚拟项目与项目库管理器；为 nil 时保持存量单仓会话行为
-	ScopeArbiter            contracts.ScopeArbiter        // 单层 SubSession 作用域仲裁与父子同步扩权执行器
-	MaxSubSessionsPerParent int                           // 单父会话允许并发活跃的子会话上限；小于等于 0 时采用默认 8
-	Skills                  contracts.SkillRegistry       // 动态 Skill 注册表；为 nil 时保留旧版静态工作区扫描行为
-	MCPBridge               contracts.MCPBridge           // 会话作用域 verdor-mcp-bridge 聚合网关；为 nil 时跳过网关 Token 签发
-	ShimBinaryPath          string                        // 可选的 `verdor mcp-bridge` shim 二进制路径覆盖；为空时默认取 os.Executable()
+	Store                   contracts.Store                      // 持久化存储接口；为 nil 时仅保留内存态会话且禁用快照与重启恢复
+	Config                  contracts.ConfigManager              // 配置管理器，用于读取默认模型与全局指令快照
+	Workspace               contracts.WorkspaceManager           // 工作区管理器，用于校验根目录与管理 Git Worktree
+	Projects                contracts.ProjectManager             // 虚拟项目与项目库管理器；为 nil 时保持存量单仓会话行为
+	ScopeArbiter            contracts.ScopeArbiter               // 单层 SubSession 作用域仲裁与父子同步扩权执行器
+	MaxSubSessionsPerParent int                                  // 单父会话允许并发活跃的子会话上限；小于等于 0 时采用默认 8
+	Skills                  contracts.SkillRegistry              // 动态 Skill 注册表；为 nil 时保留旧版静态工作区扫描行为
+	MCPBridge               contracts.MCPBridge                  // 会话作用域 verdor-mcp-bridge 聚合网关；为 nil 时跳过网关 Token 签发
+	ShimBinaryPath          string                               // 可选的 `verdor mcp-bridge` shim 二进制路径覆盖；为空时默认取 os.Executable()
 	Harnesses               contracts.HarnessProvider            // Harness 执行引擎提供者，用于打开或恢复会话执行驱动
 	RollbackFactory         contracts.RollbackCoordinatorFactory // 可选回退薄封装协调器工厂（由 internal/app 注入）
 	WorkspaceCheckpointer   contracts.WorkspaceCheckpointer      // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
 	ExternalPurgeWorker     contracts.ExternalPurgeRunner        // 可选后台外部快照发件箱清理器（由 internal/app 注入）
 	Plugins                 contracts.PluginToolRuntime          // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
-	Background              *background.BackgroundManager // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
-	NoticeBus               *NoticeBus                    // 全局通知总线；为 nil 时构造内部默认实例
-	DaemonEpoch             string                        // 当前守护进程启动纪元标识
-	HeartbeatInterval       time.Duration                 // 会话流与通知流心跳间隔；小于等于 0 时采用各组件默认值
-	SubscriberBufSize       int                           // 会话订阅者有界发送队列容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
-	ReapInterval            time.Duration                 // 后台闲置休眠与冷 Actor 巡检周期；小于等于 0 时采用默认 30s
+	Background              *background.BackgroundManager        // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
+	NoticeBus               *NoticeBus                           // 全局通知总线；为 nil 时构造内部默认实例
+	DaemonEpoch             string                               // 当前守护进程启动纪元标识
+	HeartbeatInterval       time.Duration                        // 会话流与通知流心跳间隔；小于等于 0 时采用各组件默认值
+	SubscriberBufSize       int                                  // 会话订阅者有界发送队列容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
+	ReapInterval            time.Duration                        // 后台闲置休眠与冷 Actor 巡检周期；小于等于 0 时采用默认 30s
 }
 
 // DaemonCorePool 是 VerdorDaemon 多会话运行时的核心总控池。
@@ -107,35 +107,37 @@ type CorePoolConfig struct {
 // 与 [NoticeBus]，并实现会话的创建、查询、快照读取、懒加载恢复、级联删除与全局关闭。
 // 所有导出方法均通过读写锁或委托到对应线程安全子组件以支持并发调用。
 type DaemonCorePool struct {
-	store                   contracts.Store               // SQLite 持久化存储契约
-	config                  contracts.ConfigManager       // 全局配置管理器
-	workspace               contracts.WorkspaceManager    // 工作区与 Git Worktree 管理器
-	projects                contracts.ProjectManager      // 虚拟项目与项目库管理器（受 mu 保护）
-	scopeArbiter            contracts.ScopeArbiter        // SubSession 作用域仲裁器（受 mu 保护）
-	maxSubSessionsPerParent int                           // 单父活跃子会话并发上限（受 mu 保护）
-	skills                  contracts.SkillRegistry       // 多源动态 Skill 注册表（受 mu 保护）
-	mcpBridge               contracts.MCPBridge           // Loopback verdor-mcp-bridge 聚合网关（受 mu 保护）
-	shimBinaryPath          string                        // stdio shim 可执行文件路径覆盖（受 mu 保护）
-	harnesses               contracts.HarnessProvider     // Harness 执行引擎提供者
-	plugins                 contracts.PluginToolRuntime   // 插件 AI 工具发现与执行运行时（受 mu 保护）
-	background              *background.BackgroundManager // 后台 PTY 进程管理器
-	noticeBus               *NoticeBus                    // 守护进程全局通知总线
+	renames                 repoRenameProposals
+	store                   contracts.Store                      // SQLite 持久化存储契约
+	config                  contracts.ConfigManager              // 全局配置管理器
+	workspace               contracts.WorkspaceManager           // 工作区与 Git Worktree 管理器
+	projects                contracts.ProjectManager             // 虚拟项目与项目库管理器（受 mu 保护）
+	scopeArbiter            contracts.ScopeArbiter               // SubSession 作用域仲裁器（受 mu 保护）
+	maxSubSessionsPerParent int                                  // 单父活跃子会话并发上限（受 mu 保护）
+	skills                  contracts.SkillRegistry              // 多源动态 Skill 注册表（受 mu 保护）
+	mcpBridge               contracts.MCPBridge                  // Loopback verdor-mcp-bridge 聚合网关（受 mu 保护）
+	shimBinaryPath          string                               // stdio shim 可执行文件路径覆盖（受 mu 保护）
+	harnesses               contracts.HarnessProvider            // Harness 执行引擎提供者
+	plugins                 contracts.PluginToolRuntime          // 插件 AI 工具发现与执行运行时（受 mu 保护）
+	background              *background.BackgroundManager        // 后台 PTY 进程管理器
+	noticeBus               *NoticeBus                           // 守护进程全局通知总线
 	approvals               *ApprovalBroker                      // 跨端工具审批 First-Decision-Wins 仲裁器
 	rollbackFactory         contracts.RollbackCoordinatorFactory // 跨层注入的回退薄封装协调器工厂
 	workspaceCheckpointer   contracts.WorkspaceCheckpointer      // 跨层注入的宿主工作区文件检查点引擎
 	purgeWorker             contracts.ExternalPurgeRunner        // 后台消费 pending_external_purges 发件箱的无锁外部快照销毁工作器
-	titleSuggester          SessionTitleSuggester                // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
-	daemonEpoch             string                        // 当前守护进程启动纪元标识
-	heartbeatInterval       time.Duration                 // 订阅流保活心跳周期
-	subscriberBufSize       int                           // 会话订阅者有界通道大小
-	reapInterval            time.Duration                 // 后台闲置巡检周期
-	reapCtx                 context.Context               // 池级闲置巡检可取消上下文（Close 时立即取消防止挂死）
-	reapCancel              context.CancelFunc            // 触发 reapCtx 取消的函数
-	reapStopCh              chan struct{}                 // 通知后台闲置巡检协程退出的信号通道
-	reapDoneCh              chan struct{}                 // 后台闲置巡检协程退出完成通道
-	fdSoftMaxOverride       int                           // 测试专用：覆盖外部进程软限制 FD 阈值（0 用默认值）
-	fdHighMaxOverride       int                           // 测试专用：覆盖外部进程高水位 FD 阈值（0 用默认值）
-	fdEmergencyMaxOverride  int                           // 测试专用：覆盖外部进程紧急熔断 FD 阈值（0 用默认值）
+	recaps                  *recapScheduler
+	titleSuggester          SessionTitleSuggester // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
+	daemonEpoch             string                // 当前守护进程启动纪元标识
+	heartbeatInterval       time.Duration         // 订阅流保活心跳周期
+	subscriberBufSize       int                   // 会话订阅者有界通道大小
+	reapInterval            time.Duration         // 后台闲置巡检周期
+	reapCtx                 context.Context       // 池级闲置巡检可取消上下文（Close 时立即取消防止挂死）
+	reapCancel              context.CancelFunc    // 触发 reapCtx 取消的函数
+	reapStopCh              chan struct{}         // 通知后台闲置巡检协程退出的信号通道
+	reapDoneCh              chan struct{}         // 后台闲置巡检协程退出完成通道
+	fdSoftMaxOverride       int                   // 测试专用：覆盖外部进程软限制 FD 阈值（0 用默认值）
+	fdHighMaxOverride       int                   // 测试专用：覆盖外部进程高水位 FD 阈值（0 用默认值）
+	fdEmergencyMaxOverride  int                   // 测试专用：覆盖外部进程紧急熔断 FD 阈值（0 用默认值）
 
 	mu                    sync.RWMutex                               // 保护 actors、openingSessions、restoring、sessionLaunchOpts、hibernatingDone、plugins、projects、scopeArbiter、skills、mcpBridge 与 closed 状态
 	actors                map[string]*SessionActor                   // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
@@ -927,6 +929,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
 		InitialExternalSubagents:      initSubagents,
 		InitialAvailableCommands:      initCommands,
+		recaps:                        p.recaps,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
@@ -1147,6 +1150,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 
 	pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm, rec.SubSessionDepth)
 	hSess, err := p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
+		Restoring:              true,
 		SessionID:              rec.SessionID,
 		ProjectID:              rec.ProjectID,
 		WorkspaceRoot:          rec.WorkspaceRoot,
@@ -1159,6 +1163,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		Instruction:            rec.Instruction,
 		HarnessOptions:         mergedOpts,
 		RegisteredReposSummary: reposSummary,
+		ProposeRepoRename:      p.repoRenameTool(rec.SessionID, rec.ParentSessionID, rec.HarnessKind),
 		SandboxAllowedPaths:    sandboxPaths,
 		PluginTools:            pluginTools,
 		PluginRuntime:          pluginRT,

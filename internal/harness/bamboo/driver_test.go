@@ -101,8 +101,10 @@ func TestBambooDriver_ProbeWarmupAndStreamTurn(t *testing.T) {
 	})
 
 	sess, err := drv.Open(ctx, contracts.OpenSessionOptions{
-		SessionID:   "sess_bamboo_test",
-		HarnessKind: corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		SessionID:     "sess_bamboo_test",
+		ModelProvider: "openai",
+		ModelID:       "gpt-4.1",
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_BAMBOO,
 	}, nil, harness.DriverDeps{Config: mgr})
 	if err != nil {
 		t.Fatalf("Open bamboo session failed: %v", err)

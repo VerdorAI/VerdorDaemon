@@ -79,6 +79,7 @@ type RegisteredRepo struct {
 	Tags           []string               `protobuf:"bytes,5,rep,name=tags,proto3" json:"tags,omitempty"`
 	CreatedUnixMs  int64                  `protobuf:"varint,6,opt,name=created_unix_ms,json=createdUnixMs,proto3" json:"created_unix_ms,omitempty"`
 	UpdatedUnixMs  int64                  `protobuf:"varint,7,opt,name=updated_unix_ms,json=updatedUnixMs,proto3" json:"updated_unix_ms,omitempty"`
+	Revision       uint64                 `protobuf:"varint,8,opt,name=revision,proto3" json:"revision,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -158,6 +159,13 @@ func (x *RegisteredRepo) GetCreatedUnixMs() int64 {
 func (x *RegisteredRepo) GetUpdatedUnixMs() int64 {
 	if x != nil {
 		return x.UpdatedUnixMs
+	}
+	return 0
+}
+
+func (x *RegisteredRepo) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
 	}
 	return 0
 }
@@ -371,13 +379,14 @@ func (x *ProjectSummary) GetUpdatedUnixMs() int64 {
 }
 
 type RegisterRepoRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	OriginRootPath string                 `protobuf:"bytes,1,opt,name=origin_root_path,json=originRootPath,proto3" json:"origin_root_path,omitempty"`
-	DisplayName    string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"` // 为空默认取路径末段目录名
-	Description    string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	Tags           []string               `protobuf:"bytes,4,rep,name=tags,proto3" json:"tags,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	OriginRootPath      string                 `protobuf:"bytes,1,opt,name=origin_root_path,json=originRootPath,proto3" json:"origin_root_path,omitempty"`
+	DisplayName         string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"` // 为空默认取路径末段目录名
+	Description         string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	Tags                []string               `protobuf:"bytes,4,rep,name=tags,proto3" json:"tags,omitempty"`
+	GenerateDescription bool                   `protobuf:"varint,5,opt,name=generate_description,json=generateDescription,proto3" json:"generate_description,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *RegisterRepoRequest) Reset() {
@@ -438,11 +447,19 @@ func (x *RegisterRepoRequest) GetTags() []string {
 	return nil
 }
 
+func (x *RegisterRepoRequest) GetGenerateDescription() bool {
+	if x != nil {
+		return x.GenerateDescription
+	}
+	return false
+}
+
 type RegisterRepoResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Repo          *RegisteredRepo        `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Repo               *RegisteredRepo        `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	DescriptionPending bool                   `protobuf:"varint,2,opt,name=description_pending,json=descriptionPending,proto3" json:"description_pending,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *RegisterRepoResponse) Reset() {
@@ -482,6 +499,221 @@ func (x *RegisterRepoResponse) GetRepo() *RegisteredRepo {
 	return nil
 }
 
+func (x *RegisterRepoResponse) GetDescriptionPending() bool {
+	if x != nil {
+		return x.DescriptionPending
+	}
+	return false
+}
+
+type SuggestRepoNameRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RepoId        string                 `protobuf:"bytes,1,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SuggestRepoNameRequest) Reset() {
+	*x = SuggestRepoNameRequest{}
+	mi := &file_verdor_core_v1_project_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuggestRepoNameRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuggestRepoNameRequest) ProtoMessage() {}
+
+func (x *SuggestRepoNameRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_project_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuggestRepoNameRequest.ProtoReflect.Descriptor instead.
+func (*SuggestRepoNameRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *SuggestRepoNameRequest) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+type SuggestRepoNameResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SuggestedName string                 `protobuf:"bytes,1,opt,name=suggested_name,json=suggestedName,proto3" json:"suggested_name,omitempty"`
+	Revision      uint64                 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SuggestRepoNameResponse) Reset() {
+	*x = SuggestRepoNameResponse{}
+	mi := &file_verdor_core_v1_project_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuggestRepoNameResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuggestRepoNameResponse) ProtoMessage() {}
+
+func (x *SuggestRepoNameResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_project_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuggestRepoNameResponse.ProtoReflect.Descriptor instead.
+func (*SuggestRepoNameResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *SuggestRepoNameResponse) GetSuggestedName() string {
+	if x != nil {
+		return x.SuggestedName
+	}
+	return ""
+}
+
+func (x *SuggestRepoNameResponse) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+type ApplyRepoNameRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	RepoId           string                 `protobuf:"bytes,1,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	ExpectedRevision uint64                 `protobuf:"varint,2,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	DisplayName      string                 `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	ProposalId       string                 `protobuf:"bytes,4,opt,name=proposal_id,json=proposalId,proto3" json:"proposal_id,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ApplyRepoNameRequest) Reset() {
+	*x = ApplyRepoNameRequest{}
+	mi := &file_verdor_core_v1_project_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplyRepoNameRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplyRepoNameRequest) ProtoMessage() {}
+
+func (x *ApplyRepoNameRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_project_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplyRepoNameRequest.ProtoReflect.Descriptor instead.
+func (*ApplyRepoNameRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ApplyRepoNameRequest) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+func (x *ApplyRepoNameRequest) GetExpectedRevision() uint64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+func (x *ApplyRepoNameRequest) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *ApplyRepoNameRequest) GetProposalId() string {
+	if x != nil {
+		return x.ProposalId
+	}
+	return ""
+}
+
+type ApplyRepoNameResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repo          *RegisteredRepo        `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApplyRepoNameResponse) Reset() {
+	*x = ApplyRepoNameResponse{}
+	mi := &file_verdor_core_v1_project_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplyRepoNameResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplyRepoNameResponse) ProtoMessage() {}
+
+func (x *ApplyRepoNameResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_project_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplyRepoNameResponse.ProtoReflect.Descriptor instead.
+func (*ApplyRepoNameResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ApplyRepoNameResponse) GetRepo() *RegisteredRepo {
+	if x != nil {
+		return x.Repo
+	}
+	return nil
+}
+
 type ListRegisteredReposRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Query         string                 `protobuf:"bytes,1,opt,name=query,proto3" json:"query,omitempty"`
@@ -491,7 +723,7 @@ type ListRegisteredReposRequest struct {
 
 func (x *ListRegisteredReposRequest) Reset() {
 	*x = ListRegisteredReposRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[5]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -503,7 +735,7 @@ func (x *ListRegisteredReposRequest) String() string {
 func (*ListRegisteredReposRequest) ProtoMessage() {}
 
 func (x *ListRegisteredReposRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[5]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -516,7 +748,7 @@ func (x *ListRegisteredReposRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRegisteredReposRequest.ProtoReflect.Descriptor instead.
 func (*ListRegisteredReposRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{5}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ListRegisteredReposRequest) GetQuery() string {
@@ -535,7 +767,7 @@ type ListRegisteredReposResponse struct {
 
 func (x *ListRegisteredReposResponse) Reset() {
 	*x = ListRegisteredReposResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[6]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -547,7 +779,7 @@ func (x *ListRegisteredReposResponse) String() string {
 func (*ListRegisteredReposResponse) ProtoMessage() {}
 
 func (x *ListRegisteredReposResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[6]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -560,7 +792,7 @@ func (x *ListRegisteredReposResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRegisteredReposResponse.ProtoReflect.Descriptor instead.
 func (*ListRegisteredReposResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{6}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ListRegisteredReposResponse) GetRepos() []*RegisteredRepo {
@@ -571,20 +803,21 @@ func (x *ListRegisteredReposResponse) GetRepos() []*RegisteredRepo {
 }
 
 type UpdateRegisteredRepoRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	RepoId         string                 `protobuf:"bytes,1,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
-	DisplayName    string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	OriginRootPath string                 `protobuf:"bytes,3,opt,name=origin_root_path,json=originRootPath,proto3" json:"origin_root_path,omitempty"` // 支持目录迁移后重定位路径
-	Description    string                 `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
-	Tags           []string               `protobuf:"bytes,5,rep,name=tags,proto3" json:"tags,omitempty"`
-	UpdateTags     bool                   `protobuf:"varint,6,opt,name=update_tags,json=updateTags,proto3" json:"update_tags,omitempty"` // 区分未传与清空 tags
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	RepoId           string                 `protobuf:"bytes,1,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	DisplayName      string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	OriginRootPath   string                 `protobuf:"bytes,3,opt,name=origin_root_path,json=originRootPath,proto3" json:"origin_root_path,omitempty"` // 支持目录迁移后重定位路径
+	Description      string                 `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
+	Tags             []string               `protobuf:"bytes,5,rep,name=tags,proto3" json:"tags,omitempty"`
+	UpdateTags       bool                   `protobuf:"varint,6,opt,name=update_tags,json=updateTags,proto3" json:"update_tags,omitempty"`                   // 区分未传与清空 tags
+	ExpectedRevision uint64                 `protobuf:"varint,7,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"` // Zero for legacy clients.
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *UpdateRegisteredRepoRequest) Reset() {
 	*x = UpdateRegisteredRepoRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[7]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -596,7 +829,7 @@ func (x *UpdateRegisteredRepoRequest) String() string {
 func (*UpdateRegisteredRepoRequest) ProtoMessage() {}
 
 func (x *UpdateRegisteredRepoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[7]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -609,7 +842,7 @@ func (x *UpdateRegisteredRepoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateRegisteredRepoRequest.ProtoReflect.Descriptor instead.
 func (*UpdateRegisteredRepoRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{7}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *UpdateRegisteredRepoRequest) GetRepoId() string {
@@ -654,6 +887,13 @@ func (x *UpdateRegisteredRepoRequest) GetUpdateTags() bool {
 	return false
 }
 
+func (x *UpdateRegisteredRepoRequest) GetExpectedRevision() uint64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
 type UpdateRegisteredRepoResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Repo          *RegisteredRepo        `protobuf:"bytes,1,opt,name=repo,proto3" json:"repo,omitempty"`
@@ -663,7 +903,7 @@ type UpdateRegisteredRepoResponse struct {
 
 func (x *UpdateRegisteredRepoResponse) Reset() {
 	*x = UpdateRegisteredRepoResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[8]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -675,7 +915,7 @@ func (x *UpdateRegisteredRepoResponse) String() string {
 func (*UpdateRegisteredRepoResponse) ProtoMessage() {}
 
 func (x *UpdateRegisteredRepoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[8]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -688,7 +928,7 @@ func (x *UpdateRegisteredRepoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateRegisteredRepoResponse.ProtoReflect.Descriptor instead.
 func (*UpdateRegisteredRepoResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{8}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *UpdateRegisteredRepoResponse) GetRepo() *RegisteredRepo {
@@ -707,7 +947,7 @@ type UnregisterRepoRequest struct {
 
 func (x *UnregisterRepoRequest) Reset() {
 	*x = UnregisterRepoRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -719,7 +959,7 @@ func (x *UnregisterRepoRequest) String() string {
 func (*UnregisterRepoRequest) ProtoMessage() {}
 
 func (x *UnregisterRepoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -732,7 +972,7 @@ func (x *UnregisterRepoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnregisterRepoRequest.ProtoReflect.Descriptor instead.
 func (*UnregisterRepoRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{9}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *UnregisterRepoRequest) GetRepoId() string {
@@ -751,7 +991,7 @@ type UnregisterRepoResponse struct {
 
 func (x *UnregisterRepoResponse) Reset() {
 	*x = UnregisterRepoResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -763,7 +1003,7 @@ func (x *UnregisterRepoResponse) String() string {
 func (*UnregisterRepoResponse) ProtoMessage() {}
 
 func (x *UnregisterRepoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -776,7 +1016,7 @@ func (x *UnregisterRepoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnregisterRepoResponse.ProtoReflect.Descriptor instead.
 func (*UnregisterRepoResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{10}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *UnregisterRepoResponse) GetRemoved() bool {
@@ -796,7 +1036,7 @@ type CreateProjectRequest struct {
 
 func (x *CreateProjectRequest) Reset() {
 	*x = CreateProjectRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -808,7 +1048,7 @@ func (x *CreateProjectRequest) String() string {
 func (*CreateProjectRequest) ProtoMessage() {}
 
 func (x *CreateProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -821,7 +1061,7 @@ func (x *CreateProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateProjectRequest.ProtoReflect.Descriptor instead.
 func (*CreateProjectRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{11}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *CreateProjectRequest) GetDisplayName() string {
@@ -847,7 +1087,7 @@ type CreateProjectResponse struct {
 
 func (x *CreateProjectResponse) Reset() {
 	*x = CreateProjectResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[12]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -859,7 +1099,7 @@ func (x *CreateProjectResponse) String() string {
 func (*CreateProjectResponse) ProtoMessage() {}
 
 func (x *CreateProjectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[12]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -872,7 +1112,7 @@ func (x *CreateProjectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateProjectResponse.ProtoReflect.Descriptor instead.
 func (*CreateProjectResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{12}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CreateProjectResponse) GetProject() *ProjectSummary {
@@ -893,7 +1133,7 @@ type ListProjectsRequest struct {
 
 func (x *ListProjectsRequest) Reset() {
 	*x = ListProjectsRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -905,7 +1145,7 @@ func (x *ListProjectsRequest) String() string {
 func (*ListProjectsRequest) ProtoMessage() {}
 
 func (x *ListProjectsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -918,7 +1158,7 @@ func (x *ListProjectsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListProjectsRequest.ProtoReflect.Descriptor instead.
 func (*ListProjectsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{13}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ListProjectsRequest) GetIncludeArchived() bool {
@@ -952,7 +1192,7 @@ type ListProjectsResponse struct {
 
 func (x *ListProjectsResponse) Reset() {
 	*x = ListProjectsResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -964,7 +1204,7 @@ func (x *ListProjectsResponse) String() string {
 func (*ListProjectsResponse) ProtoMessage() {}
 
 func (x *ListProjectsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -977,7 +1217,7 @@ func (x *ListProjectsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListProjectsResponse.ProtoReflect.Descriptor instead.
 func (*ListProjectsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{14}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ListProjectsResponse) GetProjects() []*ProjectSummary {
@@ -1003,7 +1243,7 @@ type GetProjectRequest struct {
 
 func (x *GetProjectRequest) Reset() {
 	*x = GetProjectRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[15]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1015,7 +1255,7 @@ func (x *GetProjectRequest) String() string {
 func (*GetProjectRequest) ProtoMessage() {}
 
 func (x *GetProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[15]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1028,7 +1268,7 @@ func (x *GetProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProjectRequest.ProtoReflect.Descriptor instead.
 func (*GetProjectRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{15}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetProjectRequest) GetProjectId() string {
@@ -1047,7 +1287,7 @@ type GetProjectResponse struct {
 
 func (x *GetProjectResponse) Reset() {
 	*x = GetProjectResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[16]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1059,7 +1299,7 @@ func (x *GetProjectResponse) String() string {
 func (*GetProjectResponse) ProtoMessage() {}
 
 func (x *GetProjectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[16]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1072,7 +1312,7 @@ func (x *GetProjectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProjectResponse.ProtoReflect.Descriptor instead.
 func (*GetProjectResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{16}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *GetProjectResponse) GetProject() *ProjectSummary {
@@ -1092,7 +1332,7 @@ type DeleteProjectRequest struct {
 
 func (x *DeleteProjectRequest) Reset() {
 	*x = DeleteProjectRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[17]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1104,7 +1344,7 @@ func (x *DeleteProjectRequest) String() string {
 func (*DeleteProjectRequest) ProtoMessage() {}
 
 func (x *DeleteProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[17]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1117,7 +1357,7 @@ func (x *DeleteProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteProjectRequest.ProtoReflect.Descriptor instead.
 func (*DeleteProjectRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{17}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *DeleteProjectRequest) GetProjectId() string {
@@ -1143,7 +1383,7 @@ type DeleteProjectResponse struct {
 
 func (x *DeleteProjectResponse) Reset() {
 	*x = DeleteProjectResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[18]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1155,7 +1395,7 @@ func (x *DeleteProjectResponse) String() string {
 func (*DeleteProjectResponse) ProtoMessage() {}
 
 func (x *DeleteProjectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[18]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1168,7 +1408,7 @@ func (x *DeleteProjectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteProjectResponse.ProtoReflect.Descriptor instead.
 func (*DeleteProjectResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{18}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *DeleteProjectResponse) GetDeleted() bool {
@@ -1191,7 +1431,7 @@ type AttachProjectMountRequest struct {
 
 func (x *AttachProjectMountRequest) Reset() {
 	*x = AttachProjectMountRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[19]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1203,7 +1443,7 @@ func (x *AttachProjectMountRequest) String() string {
 func (*AttachProjectMountRequest) ProtoMessage() {}
 
 func (x *AttachProjectMountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[19]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1216,7 +1456,7 @@ func (x *AttachProjectMountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttachProjectMountRequest.ProtoReflect.Descriptor instead.
 func (*AttachProjectMountRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{19}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *AttachProjectMountRequest) GetProjectId() string {
@@ -1264,7 +1504,7 @@ type AttachProjectMountResponse struct {
 
 func (x *AttachProjectMountResponse) Reset() {
 	*x = AttachProjectMountResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[20]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1276,7 +1516,7 @@ func (x *AttachProjectMountResponse) String() string {
 func (*AttachProjectMountResponse) ProtoMessage() {}
 
 func (x *AttachProjectMountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[20]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1289,7 +1529,7 @@ func (x *AttachProjectMountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttachProjectMountResponse.ProtoReflect.Descriptor instead.
 func (*AttachProjectMountResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{20}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *AttachProjectMountResponse) GetProject() *ProjectSummary {
@@ -1317,7 +1557,7 @@ type DetachProjectMountRequest struct {
 
 func (x *DetachProjectMountRequest) Reset() {
 	*x = DetachProjectMountRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[21]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1329,7 +1569,7 @@ func (x *DetachProjectMountRequest) String() string {
 func (*DetachProjectMountRequest) ProtoMessage() {}
 
 func (x *DetachProjectMountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[21]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1342,7 +1582,7 @@ func (x *DetachProjectMountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DetachProjectMountRequest.ProtoReflect.Descriptor instead.
 func (*DetachProjectMountRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{21}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *DetachProjectMountRequest) GetProjectId() string {
@@ -1375,7 +1615,7 @@ type DetachProjectMountResponse struct {
 
 func (x *DetachProjectMountResponse) Reset() {
 	*x = DetachProjectMountResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[22]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1387,7 +1627,7 @@ func (x *DetachProjectMountResponse) String() string {
 func (*DetachProjectMountResponse) ProtoMessage() {}
 
 func (x *DetachProjectMountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[22]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1400,7 +1640,7 @@ func (x *DetachProjectMountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DetachProjectMountResponse.ProtoReflect.Descriptor instead.
 func (*DetachProjectMountResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{22}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *DetachProjectMountResponse) GetProject() *ProjectSummary {
@@ -1425,7 +1665,7 @@ type SwitchMountWorktreeRequest struct {
 
 func (x *SwitchMountWorktreeRequest) Reset() {
 	*x = SwitchMountWorktreeRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[23]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1437,7 +1677,7 @@ func (x *SwitchMountWorktreeRequest) String() string {
 func (*SwitchMountWorktreeRequest) ProtoMessage() {}
 
 func (x *SwitchMountWorktreeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[23]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1450,7 +1690,7 @@ func (x *SwitchMountWorktreeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SwitchMountWorktreeRequest.ProtoReflect.Descriptor instead.
 func (*SwitchMountWorktreeRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{23}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *SwitchMountWorktreeRequest) GetProjectId() string {
@@ -1512,7 +1752,7 @@ type SwitchMountWorktreeResponse struct {
 
 func (x *SwitchMountWorktreeResponse) Reset() {
 	*x = SwitchMountWorktreeResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[24]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1524,7 +1764,7 @@ func (x *SwitchMountWorktreeResponse) String() string {
 func (*SwitchMountWorktreeResponse) ProtoMessage() {}
 
 func (x *SwitchMountWorktreeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[24]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1537,7 +1777,7 @@ func (x *SwitchMountWorktreeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SwitchMountWorktreeResponse.ProtoReflect.Descriptor instead.
 func (*SwitchMountWorktreeResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{24}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *SwitchMountWorktreeResponse) GetProject() *ProjectSummary {
@@ -1566,7 +1806,7 @@ type TranslateProjectPathsRequest struct {
 
 func (x *TranslateProjectPathsRequest) Reset() {
 	*x = TranslateProjectPathsRequest{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[25]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1578,7 +1818,7 @@ func (x *TranslateProjectPathsRequest) String() string {
 func (*TranslateProjectPathsRequest) ProtoMessage() {}
 
 func (x *TranslateProjectPathsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[25]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1591,7 +1831,7 @@ func (x *TranslateProjectPathsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TranslateProjectPathsRequest.ProtoReflect.Descriptor instead.
 func (*TranslateProjectPathsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{25}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *TranslateProjectPathsRequest) GetProjectId() string {
@@ -1635,7 +1875,7 @@ type TranslatedPathEntry struct {
 
 func (x *TranslatedPathEntry) Reset() {
 	*x = TranslatedPathEntry{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[26]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1647,7 +1887,7 @@ func (x *TranslatedPathEntry) String() string {
 func (*TranslatedPathEntry) ProtoMessage() {}
 
 func (x *TranslatedPathEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[26]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1660,7 +1900,7 @@ func (x *TranslatedPathEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TranslatedPathEntry.ProtoReflect.Descriptor instead.
 func (*TranslatedPathEntry) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{26}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *TranslatedPathEntry) GetInputPath() string {
@@ -1707,7 +1947,7 @@ type TranslateProjectPathsResponse struct {
 
 func (x *TranslateProjectPathsResponse) Reset() {
 	*x = TranslateProjectPathsResponse{}
-	mi := &file_verdor_core_v1_project_proto_msgTypes[27]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1719,7 +1959,7 @@ func (x *TranslateProjectPathsResponse) String() string {
 func (*TranslateProjectPathsResponse) ProtoMessage() {}
 
 func (x *TranslateProjectPathsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_project_proto_msgTypes[27]
+	mi := &file_verdor_core_v1_project_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1732,7 +1972,7 @@ func (x *TranslateProjectPathsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TranslateProjectPathsResponse.ProtoReflect.Descriptor instead.
 func (*TranslateProjectPathsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{27}
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *TranslateProjectPathsResponse) GetEntries() []*TranslatedPathEntry {
@@ -1746,7 +1986,7 @@ var File_verdor_core_v1_project_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_project_proto_rawDesc = "" +
 	"\n" +
-	"\x1cverdor/core/v1/project.proto\x12\x0everdor.core.v1\"\xfc\x01\n" +
+	"\x1cverdor/core/v1/project.proto\x12\x0everdor.core.v1\"\x98\x02\n" +
 	"\x0eRegisteredRepo\x12\x17\n" +
 	"\arepo_id\x18\x01 \x01(\tR\x06repoId\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12(\n" +
@@ -1754,7 +1994,8 @@ const file_verdor_core_v1_project_proto_rawDesc = "" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\x12\x12\n" +
 	"\x04tags\x18\x05 \x03(\tR\x04tags\x12&\n" +
 	"\x0fcreated_unix_ms\x18\x06 \x01(\x03R\rcreatedUnixMs\x12&\n" +
-	"\x0fupdated_unix_ms\x18\a \x01(\x03R\rupdatedUnixMs\"\xc9\x02\n" +
+	"\x0fupdated_unix_ms\x18\a \x01(\x03R\rupdatedUnixMs\x12\x1a\n" +
+	"\brevision\x18\b \x01(\x04R\brevision\"\xc9\x02\n" +
 	"\fProjectMount\x12\x19\n" +
 	"\bmount_id\x18\x01 \x01(\tR\amountId\x12\x17\n" +
 	"\arepo_id\x18\x02 \x01(\tR\x06repoId\x12\x1f\n" +
@@ -1778,18 +2019,33 @@ const file_verdor_core_v1_project_proto_rawDesc = "" +
 	"\x0eprojection_dir\x18\x05 \x01(\tR\rprojectionDir\x124\n" +
 	"\x06mounts\x18\x06 \x03(\v2\x1c.verdor.core.v1.ProjectMountR\x06mounts\x12&\n" +
 	"\x0fcreated_unix_ms\x18\a \x01(\x03R\rcreatedUnixMs\x12&\n" +
-	"\x0fupdated_unix_ms\x18\b \x01(\x03R\rupdatedUnixMs\"\x98\x01\n" +
+	"\x0fupdated_unix_ms\x18\b \x01(\x03R\rupdatedUnixMs\"\xcb\x01\n" +
 	"\x13RegisterRepoRequest\x12(\n" +
 	"\x10origin_root_path\x18\x01 \x01(\tR\x0eoriginRootPath\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12 \n" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x12\x12\n" +
-	"\x04tags\x18\x04 \x03(\tR\x04tags\"J\n" +
+	"\x04tags\x18\x04 \x03(\tR\x04tags\x121\n" +
+	"\x14generate_description\x18\x05 \x01(\bR\x13generateDescription\"{\n" +
 	"\x14RegisterRepoResponse\x122\n" +
+	"\x04repo\x18\x01 \x01(\v2\x1e.verdor.core.v1.RegisteredRepoR\x04repo\x12/\n" +
+	"\x13description_pending\x18\x02 \x01(\bR\x12descriptionPending\"1\n" +
+	"\x16SuggestRepoNameRequest\x12\x17\n" +
+	"\arepo_id\x18\x01 \x01(\tR\x06repoId\"\\\n" +
+	"\x17SuggestRepoNameResponse\x12%\n" +
+	"\x0esuggested_name\x18\x01 \x01(\tR\rsuggestedName\x12\x1a\n" +
+	"\brevision\x18\x02 \x01(\x04R\brevision\"\xa0\x01\n" +
+	"\x14ApplyRepoNameRequest\x12\x17\n" +
+	"\arepo_id\x18\x01 \x01(\tR\x06repoId\x12+\n" +
+	"\x11expected_revision\x18\x02 \x01(\x04R\x10expectedRevision\x12!\n" +
+	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\x12\x1f\n" +
+	"\vproposal_id\x18\x04 \x01(\tR\n" +
+	"proposalId\"K\n" +
+	"\x15ApplyRepoNameResponse\x122\n" +
 	"\x04repo\x18\x01 \x01(\v2\x1e.verdor.core.v1.RegisteredRepoR\x04repo\"2\n" +
 	"\x1aListRegisteredReposRequest\x12\x14\n" +
 	"\x05query\x18\x01 \x01(\tR\x05query\"S\n" +
 	"\x1bListRegisteredReposResponse\x124\n" +
-	"\x05repos\x18\x01 \x03(\v2\x1e.verdor.core.v1.RegisteredRepoR\x05repos\"\xda\x01\n" +
+	"\x05repos\x18\x01 \x03(\v2\x1e.verdor.core.v1.RegisteredRepoR\x05repos\"\x87\x02\n" +
 	"\x1bUpdateRegisteredRepoRequest\x12\x17\n" +
 	"\arepo_id\x18\x01 \x01(\tR\x06repoId\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12(\n" +
@@ -1797,7 +2053,8 @@ const file_verdor_core_v1_project_proto_rawDesc = "" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\x12\x12\n" +
 	"\x04tags\x18\x05 \x03(\tR\x04tags\x12\x1f\n" +
 	"\vupdate_tags\x18\x06 \x01(\bR\n" +
-	"updateTags\"R\n" +
+	"updateTags\x12+\n" +
+	"\x11expected_revision\x18\a \x01(\x04R\x10expectedRevision\"R\n" +
 	"\x1cUpdateRegisteredRepoResponse\x122\n" +
 	"\x04repo\x18\x01 \x01(\v2\x1e.verdor.core.v1.RegisteredRepoR\x04repo\"0\n" +
 	"\x15UnregisterRepoRequest\x12\x17\n" +
@@ -1877,11 +2134,13 @@ const file_verdor_core_v1_project_proto_rawDesc = "" +
 	"\x16PathTranslateDirection\x12(\n" +
 	"$PATH_TRANSLATE_DIRECTION_UNSPECIFIED\x10\x00\x12,\n" +
 	"(PATH_TRANSLATE_DIRECTION_VIRTUAL_TO_REAL\x10\x01\x12,\n" +
-	"(PATH_TRANSLATE_DIRECTION_REAL_TO_VIRTUAL\x10\x022\xdb\t\n" +
+	"(PATH_TRANSLATE_DIRECTION_REAL_TO_VIRTUAL\x10\x022\x9d\v\n" +
 	"\x0eProjectService\x12Y\n" +
 	"\fRegisterRepo\x12#.verdor.core.v1.RegisterRepoRequest\x1a$.verdor.core.v1.RegisterRepoResponse\x12n\n" +
 	"\x13ListRegisteredRepos\x12*.verdor.core.v1.ListRegisteredReposRequest\x1a+.verdor.core.v1.ListRegisteredReposResponse\x12q\n" +
-	"\x14UpdateRegisteredRepo\x12+.verdor.core.v1.UpdateRegisteredRepoRequest\x1a,.verdor.core.v1.UpdateRegisteredRepoResponse\x12_\n" +
+	"\x14UpdateRegisteredRepo\x12+.verdor.core.v1.UpdateRegisteredRepoRequest\x1a,.verdor.core.v1.UpdateRegisteredRepoResponse\x12b\n" +
+	"\x0fSuggestRepoName\x12&.verdor.core.v1.SuggestRepoNameRequest\x1a'.verdor.core.v1.SuggestRepoNameResponse\x12\\\n" +
+	"\rApplyRepoName\x12$.verdor.core.v1.ApplyRepoNameRequest\x1a%.verdor.core.v1.ApplyRepoNameResponse\x12_\n" +
 	"\x0eUnregisterRepo\x12%.verdor.core.v1.UnregisterRepoRequest\x1a&.verdor.core.v1.UnregisterRepoResponse\x12\\\n" +
 	"\rCreateProject\x12$.verdor.core.v1.CreateProjectRequest\x1a%.verdor.core.v1.CreateProjectResponse\x12Y\n" +
 	"\fListProjects\x12#.verdor.core.v1.ListProjectsRequest\x1a$.verdor.core.v1.ListProjectsResponse\x12S\n" +
@@ -1907,7 +2166,7 @@ func file_verdor_core_v1_project_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_project_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_verdor_core_v1_project_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
+var file_verdor_core_v1_project_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_verdor_core_v1_project_proto_goTypes = []any{
 	(PathTranslateDirection)(0),           // 0: verdor.core.v1.PathTranslateDirection
 	(*RegisteredRepo)(nil),                // 1: verdor.core.v1.RegisteredRepo
@@ -1915,74 +2174,83 @@ var file_verdor_core_v1_project_proto_goTypes = []any{
 	(*ProjectSummary)(nil),                // 3: verdor.core.v1.ProjectSummary
 	(*RegisterRepoRequest)(nil),           // 4: verdor.core.v1.RegisterRepoRequest
 	(*RegisterRepoResponse)(nil),          // 5: verdor.core.v1.RegisterRepoResponse
-	(*ListRegisteredReposRequest)(nil),    // 6: verdor.core.v1.ListRegisteredReposRequest
-	(*ListRegisteredReposResponse)(nil),   // 7: verdor.core.v1.ListRegisteredReposResponse
-	(*UpdateRegisteredRepoRequest)(nil),   // 8: verdor.core.v1.UpdateRegisteredRepoRequest
-	(*UpdateRegisteredRepoResponse)(nil),  // 9: verdor.core.v1.UpdateRegisteredRepoResponse
-	(*UnregisterRepoRequest)(nil),         // 10: verdor.core.v1.UnregisterRepoRequest
-	(*UnregisterRepoResponse)(nil),        // 11: verdor.core.v1.UnregisterRepoResponse
-	(*CreateProjectRequest)(nil),          // 12: verdor.core.v1.CreateProjectRequest
-	(*CreateProjectResponse)(nil),         // 13: verdor.core.v1.CreateProjectResponse
-	(*ListProjectsRequest)(nil),           // 14: verdor.core.v1.ListProjectsRequest
-	(*ListProjectsResponse)(nil),          // 15: verdor.core.v1.ListProjectsResponse
-	(*GetProjectRequest)(nil),             // 16: verdor.core.v1.GetProjectRequest
-	(*GetProjectResponse)(nil),            // 17: verdor.core.v1.GetProjectResponse
-	(*DeleteProjectRequest)(nil),          // 18: verdor.core.v1.DeleteProjectRequest
-	(*DeleteProjectResponse)(nil),         // 19: verdor.core.v1.DeleteProjectResponse
-	(*AttachProjectMountRequest)(nil),     // 20: verdor.core.v1.AttachProjectMountRequest
-	(*AttachProjectMountResponse)(nil),    // 21: verdor.core.v1.AttachProjectMountResponse
-	(*DetachProjectMountRequest)(nil),     // 22: verdor.core.v1.DetachProjectMountRequest
-	(*DetachProjectMountResponse)(nil),    // 23: verdor.core.v1.DetachProjectMountResponse
-	(*SwitchMountWorktreeRequest)(nil),    // 24: verdor.core.v1.SwitchMountWorktreeRequest
-	(*SwitchMountWorktreeResponse)(nil),   // 25: verdor.core.v1.SwitchMountWorktreeResponse
-	(*TranslateProjectPathsRequest)(nil),  // 26: verdor.core.v1.TranslateProjectPathsRequest
-	(*TranslatedPathEntry)(nil),           // 27: verdor.core.v1.TranslatedPathEntry
-	(*TranslateProjectPathsResponse)(nil), // 28: verdor.core.v1.TranslateProjectPathsResponse
+	(*SuggestRepoNameRequest)(nil),        // 6: verdor.core.v1.SuggestRepoNameRequest
+	(*SuggestRepoNameResponse)(nil),       // 7: verdor.core.v1.SuggestRepoNameResponse
+	(*ApplyRepoNameRequest)(nil),          // 8: verdor.core.v1.ApplyRepoNameRequest
+	(*ApplyRepoNameResponse)(nil),         // 9: verdor.core.v1.ApplyRepoNameResponse
+	(*ListRegisteredReposRequest)(nil),    // 10: verdor.core.v1.ListRegisteredReposRequest
+	(*ListRegisteredReposResponse)(nil),   // 11: verdor.core.v1.ListRegisteredReposResponse
+	(*UpdateRegisteredRepoRequest)(nil),   // 12: verdor.core.v1.UpdateRegisteredRepoRequest
+	(*UpdateRegisteredRepoResponse)(nil),  // 13: verdor.core.v1.UpdateRegisteredRepoResponse
+	(*UnregisterRepoRequest)(nil),         // 14: verdor.core.v1.UnregisterRepoRequest
+	(*UnregisterRepoResponse)(nil),        // 15: verdor.core.v1.UnregisterRepoResponse
+	(*CreateProjectRequest)(nil),          // 16: verdor.core.v1.CreateProjectRequest
+	(*CreateProjectResponse)(nil),         // 17: verdor.core.v1.CreateProjectResponse
+	(*ListProjectsRequest)(nil),           // 18: verdor.core.v1.ListProjectsRequest
+	(*ListProjectsResponse)(nil),          // 19: verdor.core.v1.ListProjectsResponse
+	(*GetProjectRequest)(nil),             // 20: verdor.core.v1.GetProjectRequest
+	(*GetProjectResponse)(nil),            // 21: verdor.core.v1.GetProjectResponse
+	(*DeleteProjectRequest)(nil),          // 22: verdor.core.v1.DeleteProjectRequest
+	(*DeleteProjectResponse)(nil),         // 23: verdor.core.v1.DeleteProjectResponse
+	(*AttachProjectMountRequest)(nil),     // 24: verdor.core.v1.AttachProjectMountRequest
+	(*AttachProjectMountResponse)(nil),    // 25: verdor.core.v1.AttachProjectMountResponse
+	(*DetachProjectMountRequest)(nil),     // 26: verdor.core.v1.DetachProjectMountRequest
+	(*DetachProjectMountResponse)(nil),    // 27: verdor.core.v1.DetachProjectMountResponse
+	(*SwitchMountWorktreeRequest)(nil),    // 28: verdor.core.v1.SwitchMountWorktreeRequest
+	(*SwitchMountWorktreeResponse)(nil),   // 29: verdor.core.v1.SwitchMountWorktreeResponse
+	(*TranslateProjectPathsRequest)(nil),  // 30: verdor.core.v1.TranslateProjectPathsRequest
+	(*TranslatedPathEntry)(nil),           // 31: verdor.core.v1.TranslatedPathEntry
+	(*TranslateProjectPathsResponse)(nil), // 32: verdor.core.v1.TranslateProjectPathsResponse
 }
 var file_verdor_core_v1_project_proto_depIdxs = []int32{
 	2,  // 0: verdor.core.v1.ProjectSummary.mounts:type_name -> verdor.core.v1.ProjectMount
 	1,  // 1: verdor.core.v1.RegisterRepoResponse.repo:type_name -> verdor.core.v1.RegisteredRepo
-	1,  // 2: verdor.core.v1.ListRegisteredReposResponse.repos:type_name -> verdor.core.v1.RegisteredRepo
-	1,  // 3: verdor.core.v1.UpdateRegisteredRepoResponse.repo:type_name -> verdor.core.v1.RegisteredRepo
-	3,  // 4: verdor.core.v1.CreateProjectResponse.project:type_name -> verdor.core.v1.ProjectSummary
-	3,  // 5: verdor.core.v1.ListProjectsResponse.projects:type_name -> verdor.core.v1.ProjectSummary
-	3,  // 6: verdor.core.v1.GetProjectResponse.project:type_name -> verdor.core.v1.ProjectSummary
-	3,  // 7: verdor.core.v1.AttachProjectMountResponse.project:type_name -> verdor.core.v1.ProjectSummary
-	2,  // 8: verdor.core.v1.AttachProjectMountResponse.mount:type_name -> verdor.core.v1.ProjectMount
-	3,  // 9: verdor.core.v1.DetachProjectMountResponse.project:type_name -> verdor.core.v1.ProjectSummary
-	3,  // 10: verdor.core.v1.SwitchMountWorktreeResponse.project:type_name -> verdor.core.v1.ProjectSummary
-	2,  // 11: verdor.core.v1.SwitchMountWorktreeResponse.mount:type_name -> verdor.core.v1.ProjectMount
-	0,  // 12: verdor.core.v1.TranslateProjectPathsRequest.direction:type_name -> verdor.core.v1.PathTranslateDirection
-	27, // 13: verdor.core.v1.TranslateProjectPathsResponse.entries:type_name -> verdor.core.v1.TranslatedPathEntry
-	4,  // 14: verdor.core.v1.ProjectService.RegisterRepo:input_type -> verdor.core.v1.RegisterRepoRequest
-	6,  // 15: verdor.core.v1.ProjectService.ListRegisteredRepos:input_type -> verdor.core.v1.ListRegisteredReposRequest
-	8,  // 16: verdor.core.v1.ProjectService.UpdateRegisteredRepo:input_type -> verdor.core.v1.UpdateRegisteredRepoRequest
-	10, // 17: verdor.core.v1.ProjectService.UnregisterRepo:input_type -> verdor.core.v1.UnregisterRepoRequest
-	12, // 18: verdor.core.v1.ProjectService.CreateProject:input_type -> verdor.core.v1.CreateProjectRequest
-	14, // 19: verdor.core.v1.ProjectService.ListProjects:input_type -> verdor.core.v1.ListProjectsRequest
-	16, // 20: verdor.core.v1.ProjectService.GetProject:input_type -> verdor.core.v1.GetProjectRequest
-	18, // 21: verdor.core.v1.ProjectService.DeleteProject:input_type -> verdor.core.v1.DeleteProjectRequest
-	20, // 22: verdor.core.v1.ProjectService.AttachProjectMount:input_type -> verdor.core.v1.AttachProjectMountRequest
-	22, // 23: verdor.core.v1.ProjectService.DetachProjectMount:input_type -> verdor.core.v1.DetachProjectMountRequest
-	24, // 24: verdor.core.v1.ProjectService.SwitchMountWorktree:input_type -> verdor.core.v1.SwitchMountWorktreeRequest
-	26, // 25: verdor.core.v1.ProjectService.TranslateProjectPaths:input_type -> verdor.core.v1.TranslateProjectPathsRequest
-	5,  // 26: verdor.core.v1.ProjectService.RegisterRepo:output_type -> verdor.core.v1.RegisterRepoResponse
-	7,  // 27: verdor.core.v1.ProjectService.ListRegisteredRepos:output_type -> verdor.core.v1.ListRegisteredReposResponse
-	9,  // 28: verdor.core.v1.ProjectService.UpdateRegisteredRepo:output_type -> verdor.core.v1.UpdateRegisteredRepoResponse
-	11, // 29: verdor.core.v1.ProjectService.UnregisterRepo:output_type -> verdor.core.v1.UnregisterRepoResponse
-	13, // 30: verdor.core.v1.ProjectService.CreateProject:output_type -> verdor.core.v1.CreateProjectResponse
-	15, // 31: verdor.core.v1.ProjectService.ListProjects:output_type -> verdor.core.v1.ListProjectsResponse
-	17, // 32: verdor.core.v1.ProjectService.GetProject:output_type -> verdor.core.v1.GetProjectResponse
-	19, // 33: verdor.core.v1.ProjectService.DeleteProject:output_type -> verdor.core.v1.DeleteProjectResponse
-	21, // 34: verdor.core.v1.ProjectService.AttachProjectMount:output_type -> verdor.core.v1.AttachProjectMountResponse
-	23, // 35: verdor.core.v1.ProjectService.DetachProjectMount:output_type -> verdor.core.v1.DetachProjectMountResponse
-	25, // 36: verdor.core.v1.ProjectService.SwitchMountWorktree:output_type -> verdor.core.v1.SwitchMountWorktreeResponse
-	28, // 37: verdor.core.v1.ProjectService.TranslateProjectPaths:output_type -> verdor.core.v1.TranslateProjectPathsResponse
-	26, // [26:38] is the sub-list for method output_type
-	14, // [14:26] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	1,  // 2: verdor.core.v1.ApplyRepoNameResponse.repo:type_name -> verdor.core.v1.RegisteredRepo
+	1,  // 3: verdor.core.v1.ListRegisteredReposResponse.repos:type_name -> verdor.core.v1.RegisteredRepo
+	1,  // 4: verdor.core.v1.UpdateRegisteredRepoResponse.repo:type_name -> verdor.core.v1.RegisteredRepo
+	3,  // 5: verdor.core.v1.CreateProjectResponse.project:type_name -> verdor.core.v1.ProjectSummary
+	3,  // 6: verdor.core.v1.ListProjectsResponse.projects:type_name -> verdor.core.v1.ProjectSummary
+	3,  // 7: verdor.core.v1.GetProjectResponse.project:type_name -> verdor.core.v1.ProjectSummary
+	3,  // 8: verdor.core.v1.AttachProjectMountResponse.project:type_name -> verdor.core.v1.ProjectSummary
+	2,  // 9: verdor.core.v1.AttachProjectMountResponse.mount:type_name -> verdor.core.v1.ProjectMount
+	3,  // 10: verdor.core.v1.DetachProjectMountResponse.project:type_name -> verdor.core.v1.ProjectSummary
+	3,  // 11: verdor.core.v1.SwitchMountWorktreeResponse.project:type_name -> verdor.core.v1.ProjectSummary
+	2,  // 12: verdor.core.v1.SwitchMountWorktreeResponse.mount:type_name -> verdor.core.v1.ProjectMount
+	0,  // 13: verdor.core.v1.TranslateProjectPathsRequest.direction:type_name -> verdor.core.v1.PathTranslateDirection
+	31, // 14: verdor.core.v1.TranslateProjectPathsResponse.entries:type_name -> verdor.core.v1.TranslatedPathEntry
+	4,  // 15: verdor.core.v1.ProjectService.RegisterRepo:input_type -> verdor.core.v1.RegisterRepoRequest
+	10, // 16: verdor.core.v1.ProjectService.ListRegisteredRepos:input_type -> verdor.core.v1.ListRegisteredReposRequest
+	12, // 17: verdor.core.v1.ProjectService.UpdateRegisteredRepo:input_type -> verdor.core.v1.UpdateRegisteredRepoRequest
+	6,  // 18: verdor.core.v1.ProjectService.SuggestRepoName:input_type -> verdor.core.v1.SuggestRepoNameRequest
+	8,  // 19: verdor.core.v1.ProjectService.ApplyRepoName:input_type -> verdor.core.v1.ApplyRepoNameRequest
+	14, // 20: verdor.core.v1.ProjectService.UnregisterRepo:input_type -> verdor.core.v1.UnregisterRepoRequest
+	16, // 21: verdor.core.v1.ProjectService.CreateProject:input_type -> verdor.core.v1.CreateProjectRequest
+	18, // 22: verdor.core.v1.ProjectService.ListProjects:input_type -> verdor.core.v1.ListProjectsRequest
+	20, // 23: verdor.core.v1.ProjectService.GetProject:input_type -> verdor.core.v1.GetProjectRequest
+	22, // 24: verdor.core.v1.ProjectService.DeleteProject:input_type -> verdor.core.v1.DeleteProjectRequest
+	24, // 25: verdor.core.v1.ProjectService.AttachProjectMount:input_type -> verdor.core.v1.AttachProjectMountRequest
+	26, // 26: verdor.core.v1.ProjectService.DetachProjectMount:input_type -> verdor.core.v1.DetachProjectMountRequest
+	28, // 27: verdor.core.v1.ProjectService.SwitchMountWorktree:input_type -> verdor.core.v1.SwitchMountWorktreeRequest
+	30, // 28: verdor.core.v1.ProjectService.TranslateProjectPaths:input_type -> verdor.core.v1.TranslateProjectPathsRequest
+	5,  // 29: verdor.core.v1.ProjectService.RegisterRepo:output_type -> verdor.core.v1.RegisterRepoResponse
+	11, // 30: verdor.core.v1.ProjectService.ListRegisteredRepos:output_type -> verdor.core.v1.ListRegisteredReposResponse
+	13, // 31: verdor.core.v1.ProjectService.UpdateRegisteredRepo:output_type -> verdor.core.v1.UpdateRegisteredRepoResponse
+	7,  // 32: verdor.core.v1.ProjectService.SuggestRepoName:output_type -> verdor.core.v1.SuggestRepoNameResponse
+	9,  // 33: verdor.core.v1.ProjectService.ApplyRepoName:output_type -> verdor.core.v1.ApplyRepoNameResponse
+	15, // 34: verdor.core.v1.ProjectService.UnregisterRepo:output_type -> verdor.core.v1.UnregisterRepoResponse
+	17, // 35: verdor.core.v1.ProjectService.CreateProject:output_type -> verdor.core.v1.CreateProjectResponse
+	19, // 36: verdor.core.v1.ProjectService.ListProjects:output_type -> verdor.core.v1.ListProjectsResponse
+	21, // 37: verdor.core.v1.ProjectService.GetProject:output_type -> verdor.core.v1.GetProjectResponse
+	23, // 38: verdor.core.v1.ProjectService.DeleteProject:output_type -> verdor.core.v1.DeleteProjectResponse
+	25, // 39: verdor.core.v1.ProjectService.AttachProjectMount:output_type -> verdor.core.v1.AttachProjectMountResponse
+	27, // 40: verdor.core.v1.ProjectService.DetachProjectMount:output_type -> verdor.core.v1.DetachProjectMountResponse
+	29, // 41: verdor.core.v1.ProjectService.SwitchMountWorktree:output_type -> verdor.core.v1.SwitchMountWorktreeResponse
+	32, // 42: verdor.core.v1.ProjectService.TranslateProjectPaths:output_type -> verdor.core.v1.TranslateProjectPathsResponse
+	29, // [29:43] is the sub-list for method output_type
+	15, // [15:29] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_project_proto_init() }
@@ -1996,7 +2264,7 @@ func file_verdor_core_v1_project_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_project_proto_rawDesc), len(file_verdor_core_v1_project_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   28,
+			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

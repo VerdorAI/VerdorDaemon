@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -27,8 +28,12 @@ type Manager struct {
 	extraTLSSANs       []string         // 附加到直连自签名 TLS 证书的额外 SAN 列表
 	now                func() time.Time // 可注入的当前时钟源函数
 
-	configMu sync.Mutex // 进程内互斥锁，与跨进程 .config.lock flock 配合串行化配置访问
+	assistanceRevision atomic.Uint64
+	configMu           sync.Mutex // 进程内互斥锁，与跨进程 .config.lock flock 配合串行化配置访问
 }
+
+// AssistanceRevision 用于识别同一节点上授权撤销后恢复的旧任务。
+func (m *Manager) AssistanceRevision() uint64 { return m.assistanceRevision.Load() }
 
 // NewManager 解析配置目录布局，按 0700 权限初始化 ~/.verdor/daemon/ 与宿主机目录
 // （刻意不创建 AGENTS.md 或 ~/.verdor/desktop/），并返回就绪的 [Manager] 实例。
@@ -268,6 +273,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 	maxRollbackCheckpoints := uint32(contracts.ResolveMaxRollbackCheckpoints(settingsCfg.Rollback, nil))
 	allowBrowserCookies := contracts.ResolveAllowBrowserInternalCookies(settingsCfg.Browser)
 	resp := &corev1.GetConfigSummaryResponse{
+		BambooAssistanceSupported:   true,
 		DefaultProvider:             settingsCfg.DefaultProvider,
 		DefaultModel:                settingsCfg.DefaultModel,
 		DefaultThinkingLevel:        settingsCfg.DefaultThinkingLevel,

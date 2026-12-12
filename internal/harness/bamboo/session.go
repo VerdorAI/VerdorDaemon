@@ -39,8 +39,6 @@ type BambooSession struct {
 	permMode         string
 	activeTurnID     string
 	activeCancel     context.CancelFunc
-	steerQueue       []string
-	followUpQueue    []string
 	pendingApprovals map[string]chan contracts.ApprovalDecision
 	closed           bool
 	wg               sync.WaitGroup
@@ -114,18 +112,18 @@ func (s *BambooSession) SetConfigOption(ctx context.Context, optionID, value str
 	optID := strings.TrimSpace(optionID)
 	val := strings.TrimSpace(value)
 
+	var selected *platformai.ResolvedModelTarget
+	if optID == "model" {
+		target, err := resolveTarget(ctx, s.cfgMgr, "", val)
+		if err != nil {
+			return nil, err
+		}
+		selected = target
+	}
 	s.mu.Lock()
 	switch optID {
 	case "model":
-		if parts := strings.SplitN(val, "::", 2); len(parts) == 2 && strings.TrimSpace(parts[0]) != "" && strings.TrimSpace(parts[1]) != "" {
-			s.providerID = strings.TrimSpace(parts[0])
-			s.modelID = strings.TrimSpace(parts[1])
-		} else if val != "" {
-			s.modelID = val
-		} else {
-			s.mu.Unlock()
-			return nil, fmt.Errorf("%w: invalid model value %q", contracts.ErrInvalidArgument, value)
-		}
+		s.providerID, s.modelID = selected.ProviderID, selected.ModelID
 	case "thought_level":
 		tl := normalizeThoughtLevel(val)
 		if tl == "" {
@@ -152,6 +150,35 @@ func (s *BambooSession) SetConfigOption(ctx context.Context, optionID, value str
 
 // StartTurn 启动一个新的 Bamboo 流式推理回合；实际执行在后台协程异步推流。
 func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
+	prepared, err := s.PrepareTurn(ctx, input.ModelProvider, input.ModelID)
+	if err != nil {
+		return contracts.TurnHandle{}, err
+	}
+	return prepared.Start(ctx, input)
+}
+
+// PrepareTurn 冻结本轮目标，显式覆盖不会改变下一轮的会话绑定。
+func (s *BambooSession) PrepareTurn(ctx context.Context, provider, model string) (contracts.PreparedTurn, error) {
+	if strings.TrimSpace(provider) == "" && strings.TrimSpace(model) == "" {
+		s.mu.Lock()
+		provider, model = s.providerID, s.modelID
+		s.mu.Unlock()
+	}
+	target, err := resolveTarget(ctx, s.cfgMgr, provider, model)
+	if err != nil {
+		return contracts.PreparedTurn{}, err
+	}
+	return contracts.PreparedTurn{
+		ModelProvider: target.ProviderID,
+		ModelID:       target.ModelID,
+		Start: func(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
+			input.ModelProvider, input.ModelID = target.ProviderID, target.ModelID
+			return s.startTurn(ctx, input, target)
+		},
+	}, nil
+}
+
+func (s *BambooSession) startTurn(ctx context.Context, input contracts.TurnInput, target *platformai.ResolvedModelTarget) (contracts.TurnHandle, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -167,47 +194,14 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 		turnID = "turn_" + uuid.NewString()
 	}
 
-	providerID := strings.TrimSpace(input.ModelProvider)
-	modelID := strings.TrimSpace(input.ModelID)
-	if providerID == "" && modelID != "" {
-		if left, right, ok := strings.Cut(modelID, "::"); ok && strings.TrimSpace(left) != "" && strings.TrimSpace(right) != "" {
-			providerID = strings.TrimSpace(left)
-			modelID = strings.TrimSpace(right)
-		}
-	}
-	if providerID == "" {
-		providerID = s.providerID
-	}
-	if modelID == "" {
-		modelID = s.modelID
-	}
-	// 如果单轮显式切换了模型，同步更新会话当前绑定模型。
-	if providerID != "" && modelID != "" {
-		s.providerID = providerID
-		s.modelID = modelID
-	}
 	thoughtLevel := s.thoughtLevel
 	permMode := s.permMode
-
-	// 取出积压的 steer 引导语拼接至本轮提示词。
-	var pendingSteer []string
-	if len(s.steerQueue) > 0 {
-		pendingSteer = append(pendingSteer, s.steerQueue...)
-		s.steerQueue = nil
-	}
 
 	turnCtx, cancel := context.WithCancel(context.Background())
 	s.activeTurnID = turnID
 	s.activeCancel = cancel
 	s.wg.Add(1)
 	s.mu.Unlock()
-
-	target, err := platformai.ResolveModelTarget(ctx, s.cfgMgr, providerID, modelID)
-	if err != nil {
-		s.clearActiveTurn(turnID, cancel)
-		s.wg.Done()
-		return contracts.TurnHandle{}, fmt.Errorf("%w: %v", contracts.ErrPreconditionFailed, err)
-	}
 
 	client, err := s.clientBuilder(*target)
 	if err != nil {
@@ -216,7 +210,7 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 		return contracts.TurnHandle{}, err
 	}
 
-	promptText := buildTurnPrompt(input, pendingSteer)
+	promptText := buildTurnPrompt(input)
 
 	go s.runTurnLoop(turnCtx, cancel, turnID, target, client, promptText, thoughtLevel, permMode)
 
@@ -226,35 +220,14 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 	}, nil
 }
 
-// Steer 注入引导指令，在下一轮或队列消费时优先作用于会话方向。
-func (s *BambooSession) Steer(_ context.Context, text string) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return fmt.Errorf("%w: steer text is empty", contracts.ErrInvalidArgument)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return fmt.Errorf("%w: bamboo session is closed", contracts.ErrPreconditionFailed)
-	}
-	s.steerQueue = append(s.steerQueue, trimmed)
-	return nil
-}
+// UsesHostTurnQueue 让 Actor 在出队时通过正式提交创建回合及请求模型快照。
+func (*BambooSession) UsesHostTurnQueue() bool { return true }
 
-// FollowUp 将追问文本加入待执行队列，当前回合结算后自动续跑。
-func (s *BambooSession) FollowUp(_ context.Context, text string) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return fmt.Errorf("%w: follow_up text is empty", contracts.ErrInvalidArgument)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return fmt.Errorf("%w: bamboo session is closed", contracts.ErrPreconditionFailed)
-	}
-	s.followUpQueue = append(s.followUpQueue, trimmed)
-	return nil
-}
+// Steer 不直接写 SDK 状态；优先插入由 SessionActor 的队列承接。
+func (*BambooSession) Steer(context.Context, string) error { return contracts.ErrUnsupported }
+
+// FollowUp 由 SessionActor 统一调度，绕过宿主的调用不返回虚假成功。
+func (*BambooSession) FollowUp(context.Context, string) error { return contracts.ErrUnsupported }
 
 // Interrupt 立即中止正在运行的 Bamboo 回合并解除所有挂起审批阻塞。
 func (s *BambooSession) Interrupt(_ context.Context, turnID string, _ string) error {
@@ -343,7 +316,12 @@ func (s *BambooSession) runTurnLoop(
 		s.wg.Done()
 	}()
 
+	// Agent 每次 Chat 都显式传递 Model，不能只设置客户端默认值。
+	// WithConfig 整体替换配置，必须先于权限、会话存储等增量选项应用。
+	cfg := bambooagent.DefaultConfig()
+	cfg.Model = target.ModelID
 	agentOpts := []bambooagent.Option{
+		bambooagent.WithConfig(cfg),
 		bambooagent.WithSystemPrompt(buildSystemPrompt(s.opts)),
 		bambooagent.WithSessionStore(s.sessionStore),
 		bambooagent.WithSessionID(s.storeKey),
@@ -356,7 +334,11 @@ func (s *BambooSession) runTurnLoop(
 	if eff := mapThinkingEffort(thoughtLevel); eff != "" {
 		agentOpts = append(agentOpts, bambooagent.WithThinkingConfig(eff))
 	}
-	if tools := buildSessionTools(s.opts); len(tools) > 0 {
+	toolOpts := s.opts
+	if toolOpts.ProposeRepoRename != nil && !platformai.NewRunner(s.cfgMgr).IsFeatureEnabled(turnCtx, platformai.FeatureProjectRename) {
+		toolOpts.ProposeRepoRename = nil
+	}
+	if tools := buildSessionTools(toolOpts); len(tools) > 0 {
 		agentOpts = append(agentOpts, bambooagent.WithTools(tools...))
 	}
 
@@ -475,6 +457,8 @@ func (s *BambooSession) runTurnLoop(
 		_ = ag.SaveSession(context.Background())
 	}
 
+	// 结算事件一经发布，宿主就可以同步启动下一轮。
+	s.clearActiveTurn(turnID, cancel)
 	s.emitEvent(contracts.CanonicalEvent{
 		Kind:            contracts.CanonicalEventTurnSettled,
 		TurnID:          turnID,
@@ -580,11 +564,8 @@ func buildSystemPrompt(opts contracts.OpenSessionOptions) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func buildTurnPrompt(input contracts.TurnInput, steerItems []string) string {
+func buildTurnPrompt(input contracts.TurnInput) string {
 	var parts []string
-	if len(steerItems) > 0 {
-		parts = append(parts, "[补充引导]\n"+strings.Join(steerItems, "\n"))
-	}
 	if len(input.Mentions) > 0 {
 		parts = append(parts, "[关联文件引用]\n"+strings.Join(input.Mentions, "\n"))
 	}

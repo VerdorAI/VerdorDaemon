@@ -108,8 +108,18 @@ func TestPiRealE2ESmoke(t *testing.T) {
 		if gotModes := len(byID["mode"].GetChoices()); gotModes != 4 {
 			t.Fatalf("expected 4 permission modes, got %d", gotModes)
 		}
-		if gotThinking := len(byID["thought_level"].GetChoices()); gotThinking < 5 {
-			t.Fatalf("expected at least 5 thinking levels, got %d (%+v)", gotThinking, byID["thought_level"].GetChoices())
+		// Pi 的档位集合随当前模型而变；以真实可选值和选中值的一致性为准。
+		thinking := byID["thought_level"]
+		seen := make(map[string]bool)
+		for _, choice := range thinking.GetChoices() {
+			value := choice.GetValue()
+			if !containsStringIgnoreCase(piAllThinkingLevels, value) || seen[value] || choice.GetLabel() == "" {
+				t.Fatalf("invalid or duplicate Pi thinking choice: %+v", choice)
+			}
+			seen[value] = true
+		}
+		if len(seen) == 0 || !seen[thinking.GetCurrentValue()] {
+			t.Fatalf("current Pi thinking level not in advertised choices: %+v", thinking)
 		}
 		t.Logf("verdor_managed warmup finished in %s with %d options (%d thinking levels)",
 			elapsed, len(res.ConfigOptions), len(byID["thought_level"].GetChoices()))

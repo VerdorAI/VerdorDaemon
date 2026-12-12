@@ -59,8 +59,10 @@ func (s *SQLiteStore) CommitTurnTx(ctx context.Context, params contracts.CommitT
 	ev := params.Event
 	if ev == nil {
 		var prompt string
+		var requested *corev1.RequestedModel
 		var msgID string
 		if params.Message != nil {
+			requested = params.Message.RequestedModel
 			msgID = params.Message.MessageID
 			for _, b := range params.Message.Blocks {
 				if tb := b.GetText(); tb != nil {
@@ -80,10 +82,11 @@ func (s *SQLiteStore) CommitTurnTx(ctx context.Context, params contracts.CommitT
 				TurnId:          params.TurnID,
 				Event: &corev1.SessionServerFrame_UserTurnCommitted{
 					UserTurnCommitted: &corev1.UserTurnCommittedEvent{
-						MessageId:   msgID,
-						ClientCmdId: params.ClientCmdID,
-						ClientId:    params.ClientID,
-						Prompt:      prompt,
+						RequestedModel: requested,
+						MessageId:      msgID,
+						ClientCmdId:    params.ClientCmdID,
+						ClientId:       params.ClientID,
+						Prompt:         prompt,
 					},
 				},
 			},
@@ -298,6 +301,7 @@ WHERE session_id = ? AND seq >= ?`
 	}
 
 	return &contracts.SessionSnapshotData{
+		Recap:             snapshotRecap(ctx, tx, sessionID),
 		Session:           session,
 		LatestSeq:         session.LatestSeq,
 		Messages:          messages,
@@ -644,6 +648,7 @@ func scanStoredMessageWithSize(s rowScanner) (*contracts.StoredMessage, int, err
 			return nil, 0, fmt.Errorf("unmarshal message %q blocks_proto: %w", msg.MessageID, err)
 		}
 		msg.Blocks = pbMsg.GetBlocks()
+		msg.RequestedModel = pbMsg.GetRequestedModel()
 	}
 	return &msg, len(blocksProto), nil
 }

@@ -35,7 +35,25 @@ message NoticeFrame {
     ProjectTopologyChangedNotice project_topology_changed = 20;
     SubSessionChangedNotice sub_session_changed = 21;
     DaemonUpdateNotice daemon_update = 22;
+    RepoDescriptionNotice repo_description = 23;
+    RepoRenameProposalNotice repo_rename_proposal = 24;
   }
+}
+
+// Confirmation is a user action. The proposal ID is never returned to the model.
+message RepoRenameProposalNotice {
+  string session_id = 1;
+  string repo_id = 2;
+  string proposal_id = 3;
+  uint64 revision = 4;
+  string current_name = 5;
+  string suggested_name = 6;
+  int64 expires_unix_ms = 7;
+}
+
+message RepoDescriptionNotice {
+  string repo_id = 1;
+  bool updated = 2;
 }
 
 message NoticeHeartbeat {

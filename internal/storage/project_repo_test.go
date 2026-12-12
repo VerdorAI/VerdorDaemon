@@ -87,6 +87,37 @@ INSERT INTO sessions (
 	}
 }
 
+func TestRegisteredRepoConditionalWrites(t *testing.T) {
+	store, _ := openTestStore(t)
+	ctx := t.Context()
+	rec := &contracts.RegisteredRepoRecord{RepoID: "id", DisplayName: "Name", OriginRootPath: "/repo", NormalizedPathKey: "/repo"}
+	if err := store.CreateRegisteredRepo(ctx, rec); err != nil || rec.Revision != 1 {
+		t.Fatalf("create: %+v %v", rec, err)
+	}
+	stale := *rec
+	rec.Description = "Manual"
+	if err := store.UpdateRegisteredRepo(ctx, rec); err != nil || rec.Revision != 2 {
+		t.Fatalf("edit: %+v %v", rec, err)
+	}
+	if err := store.UpdateRegisteredRepo(ctx, &stale); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("stale update: %v", err)
+	}
+	if ok, err := store.FillRepoDescription(ctx, rec.RepoID, rec.Revision, "Generated", 200); err != nil || ok {
+		t.Fatalf("nonempty description: %v %v", ok, err)
+	}
+	rec.Description = ""
+	if err := store.UpdateRegisteredRepo(ctx, rec); err != nil || rec.Revision != 3 {
+		t.Fatalf("clear: %+v %v", rec, err)
+	}
+	if ok, err := store.FillRepoDescription(ctx, rec.RepoID, stale.Revision, "Late", 300); err != nil || ok {
+		t.Fatalf("stale generation: %v %v", ok, err)
+	}
+	got, err := store.GetRegisteredRepoByNormalizedKey(ctx, rec.NormalizedPathKey)
+	if err != nil || got.Revision != 3 || got.Description != "" {
+		t.Fatalf("unexpected write: %+v %v", got, err)
+	}
+}
+
 func TestProjectRepoCRUDCascadeAliasUniquenessAndTimeWindow(t *testing.T) {
 	store, _ := openTestStore(t)
 	ctx := context.Background()

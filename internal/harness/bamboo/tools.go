@@ -39,6 +39,10 @@ func buildSessionTools(opts contracts.OpenSessionOptions) []bambootool.Tool {
 		}
 	}
 
+	if opts.ProposeRepoRename != nil {
+		tools = append(tools, &proposeRepoRenameTool{propose: opts.ProposeRepoRename})
+	}
+
 	if opts.PluginRuntime != nil && len(opts.PluginTools) > 0 {
 		for _, spec := range opts.PluginTools {
 			tools = append(tools, &pluginBridgeTool{

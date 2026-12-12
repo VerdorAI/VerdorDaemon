@@ -291,17 +291,6 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	}
 
 	modelProvider, modelID := normalizeSessionModelPair(harnessKind, req.GetModelProvider(), req.GetModelId())
-	if harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO && (modelProvider == "" || modelID == "") && p.config != nil {
-		if settings, err := p.config.Settings(ctx); err == nil && settings != nil {
-			if modelProvider == "" {
-				modelProvider = strings.TrimSpace(settings.DefaultProvider)
-			}
-			if modelID == "" && modelProvider != "" && modelProvider == strings.TrimSpace(settings.DefaultProvider) {
-				modelID = strings.TrimSpace(settings.DefaultModel)
-			}
-		}
-		modelProvider, modelID = normalizeSessionModelPair(harnessKind, modelProvider, modelID)
-	}
 
 	title := strings.TrimSpace(req.GetTitle())
 	if title == "" {
@@ -417,6 +406,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			ModelID:                modelID,
 			Instruction:            instruction,
 			RegisteredReposSummary: wsCtx.reposSummary,
+			ProposeRepoRename:      p.repoRenameTool(sessionID, parentID, harnessKind),
 			SandboxAllowedPaths:    wsCtx.sandboxPaths,
 			HarnessOptions:         effectiveHarnessOpts,
 			PluginTools:            pluginTools,
@@ -497,7 +487,10 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		}
 		if modelVal := extractModelIDFromConfigOptions(configOpts); modelVal != "" {
 			cfgProvider, cfgModelID := normalizeSessionModelPair(harnessKind, modelProvider, modelVal)
-			if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
+			if harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+				// Driver 已校验并补全唯一绑定，不能再将创建请求中的半组值拼入。
+				modelProvider, modelID = normalizeSessionModelPair(harnessKind, "", modelVal)
+			} else if harnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
 				if cfgProvider != "" && cfgModelID != "" {
 					modelProvider = cfgProvider
 					modelID = cfgModelID
@@ -618,16 +611,17 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnHibernateBarrier:            p.registerSessionHibernateBarrier,
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
 		InitialMCPToken:               initialMCPToken,
+		recaps:                        p.recaps,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
 		OnResolveMaxCheckpoints: func() int {
 			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
 		},
-		OnPurgeQueued:                 p.notifyPurgeWorker,
-		DaemonEpoch:                   p.daemonEpoch,
-		HeartbeatInterval:             p.heartbeatInterval,
-		SubscriberBufSize:             p.subscriberBufSize,
+		OnPurgeQueued:     p.notifyPurgeWorker,
+		DaemonEpoch:       p.daemonEpoch,
+		HeartbeatInterval: p.heartbeatInterval,
+		SubscriberBufSize: p.subscriberBufSize,
 	})
 
 	p.mu.Lock()
@@ -810,6 +804,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	}
 
 	return &corev1.GetSessionSnapshotResponse{
+		Recap:             snap.Recap,
 		Session:           sessionSummary,
 		LatestSeq:         snap.LatestSeq,
 		Messages:          msgs,
@@ -1112,6 +1107,7 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		if err := p.store.DeleteSession(ctx, sessionID); err != nil {
 			return killedTasks, worktreeRemoved, mapDomainError(err)
 		}
+		p.recaps.cancelPending(sessionID, true)
 	}
 
 	// 4.5 删除子会话后，若其拥有独立的专属子虚拟项目且无其他会话引用，安全单层摘除投影目录（绝不删源仓或父 Worktree）。
@@ -2953,9 +2949,7 @@ func (p *DaemonCorePool) refreshBambooSummaryConfigOptions(
 			continue
 		}
 		if strings.EqualFold(opt.GetCategory(), "model") || strings.EqualFold(opt.GetId(), "model") {
-			if boundModelVal != "" {
-				opt.CurrentValue = boundModelVal
-			}
+			opt.CurrentValue = boundModelVal
 			continue
 		}
 		if prev, exists := prevByID[opt.GetId()]; exists && prev != nil {
@@ -2986,6 +2980,9 @@ func normalizeSessionModelPair(harnessKind corev1.HarnessKind, modelProvider, mo
 				m = r
 			}
 		}
+	}
+	if harnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+		return p, m
 	}
 	if p == "" && harnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
 		if left, right, ok := strings.Cut(m, "/"); ok {

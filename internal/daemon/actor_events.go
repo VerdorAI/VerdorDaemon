@@ -378,7 +378,12 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				},
 			},
 		}
-		seq, _ := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		seq, persistErr := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		if persistErr == nil && a.store != nil && a.recaps != nil && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
+			a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO && a.session.ParentSessionID == "" && a.session.SubSessionDepth == 0 &&
+			turnID != "" && turnID == a.session.ActiveTurnID && assistantMsg != nil && assistantMsg.TurnID == turnID && contracts.RecapText(assistantMsg) != "" {
+			a.recaps.enqueue(a.sessionID, turnID, seq)
+		}
 		a.finalizeRollbackAfterTurn(ctx, turnID)
 		a.session.ActiveTurnID = ""
 		a.setActiveTurnID("")
@@ -431,6 +436,10 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				summary := extractSubSessionOutcomeSummary(assistantMsg, ev.ErrorMessage)
 				a.onSubSessionStateChanged(a.sessionID, a.parentSessionID, nextSubState, a.session.Title, summary)
 			}
+		}
+
+		if persistErr == nil && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED {
+			a.dispatchQueuedTurn(ctx)
 		}
 
 	case contracts.CanonicalEventSystemNotice:

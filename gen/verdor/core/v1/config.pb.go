@@ -978,8 +978,10 @@ type GetConfigSummaryResponse struct {
 	MaxRollbackCheckpoints      uint32                      `protobuf:"varint,17,opt,name=max_rollback_checkpoints,json=maxRollbackCheckpoints,proto3" json:"max_rollback_checkpoints,omitempty"`
 	AllowBrowserInternalCookies bool                        `protobuf:"varint,18,opt,name=allow_browser_internal_cookies,json=allowBrowserInternalCookies,proto3" json:"allow_browser_internal_cookies,omitempty"`
 	CustomAcpProviders          []*CustomAcpProviderSummary `protobuf:"bytes,19,rep,name=custom_acp_providers,json=customAcpProviders,proto3" json:"custom_acp_providers,omitempty"`
-	unknownFields               protoimpl.UnknownFields
-	sizeCache                   protoimpl.SizeCache
+	// Server capability only; individual features still require explicit opt-in.
+	BambooAssistanceSupported bool `protobuf:"varint,20,opt,name=bamboo_assistance_supported,json=bambooAssistanceSupported,proto3" json:"bamboo_assistance_supported,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *GetConfigSummaryResponse) Reset() {
@@ -1143,6 +1145,13 @@ func (x *GetConfigSummaryResponse) GetCustomAcpProviders() []*CustomAcpProviderS
 		return x.CustomAcpProviders
 	}
 	return nil
+}
+
+func (x *GetConfigSummaryResponse) GetBambooAssistanceSupported() bool {
+	if x != nil {
+		return x.BambooAssistanceSupported
+	}
+	return false
 }
 
 type UpdateSettingsRequest struct {
@@ -4249,7 +4258,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\benv_keys\x18\x06 \x03(\tR\aenvKeys\x12-\n" +
 	"\x12allow_multiplexing\x18\a \x01(\bR\x11allowMultiplexing\x12\x18\n" +
 	"\aenabled\x18\b \x01(\bR\aenabled\"\x19\n" +
-	"\x17GetConfigSummaryRequest\"\xba\b\n" +
+	"\x17GetConfigSummaryRequest\"\xfa\b\n" +
 	"\x18GetConfigSummaryResponse\x12)\n" +
 	"\x10default_provider\x18\x01 \x01(\tR\x0fdefaultProvider\x12#\n" +
 	"\rdefault_model\x18\x02 \x01(\tR\fdefaultModel\x124\n" +
@@ -4271,7 +4280,8 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x13allow_remote_update\x18\x10 \x01(\bR\x11allowRemoteUpdate\x128\n" +
 	"\x18max_rollback_checkpoints\x18\x11 \x01(\rR\x16maxRollbackCheckpoints\x12C\n" +
 	"\x1eallow_browser_internal_cookies\x18\x12 \x01(\bR\x1ballowBrowserInternalCookies\x12Z\n" +
-	"\x14custom_acp_providers\x18\x13 \x03(\v2(.verdor.core.v1.CustomAcpProviderSummaryR\x12customAcpProviders\"\xc9\x06\n" +
+	"\x14custom_acp_providers\x18\x13 \x03(\v2(.verdor.core.v1.CustomAcpProviderSummaryR\x12customAcpProviders\x12>\n" +
+	"\x1bbamboo_assistance_supported\x18\x14 \x01(\bR\x19bambooAssistanceSupported\"\xc9\x06\n" +
 	"\x15UpdateSettingsRequest\x12.\n" +
 	"\x10default_provider\x18\x01 \x01(\tH\x00R\x0fdefaultProvider\x88\x01\x01\x12(\n" +
 	"\rdefault_model\x18\x02 \x01(\tH\x01R\fdefaultModel\x88\x01\x01\x129\n" +

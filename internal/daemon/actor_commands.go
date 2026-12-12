@@ -105,6 +105,32 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 
+	if a.usesHostTurnQueue() && a.session.ActiveTurnID != "" {
+		return nil, status.Error(codes.FailedPrecondition, "another turn is running; enqueue the message instead")
+	}
+	modelProvider, modelID := normalizeSessionModelPair(a.session.HarnessKind, cmd.GetModelProvider(), cmd.GetModelId())
+	startTurn := a.harness.StartTurn
+	var requested *corev1.RequestedModel
+	if preparer, ok := a.harness.(contracts.TurnPreparer); ok {
+		if modelProvider == "" && modelID == "" {
+			modelProvider, modelID = a.session.ModelProvider, a.session.ModelID
+		}
+		prepared, err := preparer.PrepareTurn(ctx, modelProvider, modelID)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		modelProvider, modelID, startTurn = prepared.ModelProvider, prepared.ModelID, prepared.Start
+		requested = &corev1.RequestedModel{ModelProvider: modelProvider, ModelId: modelID}
+	} else {
+		if modelProvider == "" {
+			modelProvider = a.session.ModelProvider
+		}
+		if modelID == "" {
+			modelID = a.session.ModelID
+		}
+		modelProvider, modelID = normalizeSessionModelPair(a.session.HarnessKind, modelProvider, modelID)
+	}
+
 	turnAttachments, storedAttachmentBlocks, attErr := prepareTurnAttachments(
 		ctx,
 		a.sessionID,
@@ -144,12 +170,13 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		TurnId:          turnID,
 		Event: &corev1.SessionServerFrame_UserTurnCommitted{
 			UserTurnCommitted: &corev1.UserTurnCommittedEvent{
-				MessageId:   msgID,
-				ClientCmdId: cmdID,
-				ClientId:    client.ID,
-				Prompt:      effectiveUserPrompt,
-				Mentions:    cmd.GetMentions(),
-				Attachments: storedAttachmentBlocks,
+				MessageId:      msgID,
+				ClientCmdId:    cmdID,
+				ClientId:       client.ID,
+				Prompt:         effectiveUserPrompt,
+				Mentions:       cmd.GetMentions(),
+				RequestedModel: requested,
+				Attachments:    storedAttachmentBlocks,
 			},
 		},
 	}
@@ -171,12 +198,13 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	}
 
 	userMsg := &contracts.StoredMessage{
-		MessageID:     msgID,
-		SessionID:     a.sessionID,
-		TurnID:        turnID,
-		Role:          corev1.MessageRole_MESSAGE_ROLE_USER,
-		Blocks:        userBlocks,
-		CreatedUnixMs: nowMs,
+		MessageID:      msgID,
+		SessionID:      a.sessionID,
+		TurnID:         turnID,
+		Role:           corev1.MessageRole_MESSAGE_ROLE_USER,
+		RequestedModel: requested,
+		Blocks:         userBlocks,
+		CreatedUnixMs:  nowMs,
 	}
 
 	var seq uint64
@@ -249,15 +277,6 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		}
 	}
 
-	modelProvider, modelID := normalizeSessionModelPair(a.session.HarnessKind, cmd.GetModelProvider(), cmd.GetModelId())
-	if modelProvider == "" {
-		modelProvider = a.session.ModelProvider
-	}
-	if modelID == "" {
-		modelID = a.session.ModelID
-	}
-	modelProvider, modelID = normalizeSessionModelPair(a.session.HarnessKind, modelProvider, modelID)
-
 	harnessPrompt := effectiveUserPrompt
 	var preambles []string
 	if topoUpdates := a.drainTopologyUpdates(); len(topoUpdates) > 0 {
@@ -287,7 +306,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		}
 	}
 
-	handle, err := a.harness.StartTurn(ctx, contracts.TurnInput{
+	handle, err := startTurn(ctx, contracts.TurnInput{
 		TurnID:        turnID,
 		Prompt:        harnessPrompt,
 		Mentions:      mentions,
@@ -338,6 +357,9 @@ func (a *SessionActor) handleSteer(ctx context.Context, cmdID string, client Cli
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 
+	if a.usesHostTurnQueue() {
+		return a.enqueueTurn(ctx, queuedTurn{commandID: cmdID, client: client, text: cmd.GetText(), priority: true})
+	}
 	nowMs := time.Now().UnixMilli()
 	frame := &corev1.SessionServerFrame{
 		SessionId:       a.sessionID,
@@ -387,6 +409,9 @@ func (a *SessionActor) handleFollowUp(ctx context.Context, cmdID string, client 
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 
+	if a.usesHostTurnQueue() {
+		return a.enqueueTurn(ctx, queuedTurn{commandID: cmdID, client: client, text: cmd.GetText()})
+	}
 	nowMs := time.Now().UnixMilli()
 	frame := &corev1.SessionServerFrame{
 		SessionId:       a.sessionID,
@@ -505,32 +530,25 @@ func (a *SessionActor) handleClearQueue(ctx context.Context, cmdID string, cmd *
 		}
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
-	qc, ok := a.harness.(contracts.QueueControlSession)
-	if !ok || qc == nil {
-		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support queue control", a.session.HarnessKind.String())
+	var clearedSteer, clearedFollow []string
+	if a.usesHostTurnQueue() {
+		clearedSteer, clearedFollow = queueTexts(a.queuedTurns)
+	} else {
+		qc, ok := a.harness.(contracts.QueueControlSession)
+		if !ok || qc == nil {
+			return nil, status.Errorf(codes.Unimplemented, "harness %s does not support queue control", a.session.HarnessKind.String())
+		}
+		var err error
+		clearedSteer, clearedFollow, err = qc.ClearQueue(ctx)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
 	}
-
-	clearedSteer, clearedFollow, err := qc.ClearQueue(ctx)
+	seq, err := a.publishTurnQueue(ctx, nil)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
-
-	nowMs := time.Now().UnixMilli()
-	frame := &corev1.SessionServerFrame{
-		SessionId:       a.sessionID,
-		TimestampUnixMs: nowMs,
-		TurnId:          a.session.ActiveTurnID,
-		Event: &corev1.SessionServerFrame_QueueUpdated{
-			QueueUpdated: &corev1.QueueUpdatedEvent{
-				Steering: nil,
-				FollowUp: nil,
-			},
-		},
-	}
-	seq, err := a.persistAndFanout(ctx, "queue_updated", frame, nil, nil)
-	if err != nil {
-		return nil, mapDomainError(err)
-	}
+	a.queuedTurns = nil
 
 	a.idemp.Put(cmdID, cmdAckRecord{
 		seq:             seq,

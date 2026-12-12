@@ -34,14 +34,16 @@ const (
 
 // RegisteredRepoRecord 表示用户通过「设置 → 项目库」显式登记的受管本地目录白名单条目。
 type RegisteredRepoRecord struct {
-	RepoID            string   // 项目库唯一 ID
-	DisplayName       string   // 面向界面的展示名称
-	OriginRootPath    string   // 原始物理目录绝对路径（保留大小写用于展示）
-	NormalizedPathKey string   // 跨平台规范化比对键（EvalSymlinks + 斜杠/大小写归一化）
-	Description       string   // 仓库用途简述（供 AI 感知可用项目库）
-	Tags              []string // 语义标签列表（SQLite 以 tags_json 存储）
-	CreatedUnixMs     int64    // 登记创建 Unix 毫秒时间戳
-	UpdatedUnixMs     int64    // 最近更新 Unix 毫秒时间戳
+	Revision           uint64   // 登记时为 1，每次写入递增
+	DescriptionPending bool     // 仅登记响应使用，不持久化
+	RepoID             string   // 项目库唯一 ID
+	DisplayName        string   // 面向界面的展示名称
+	OriginRootPath     string   // 原始物理目录绝对路径（保留大小写用于展示）
+	NormalizedPathKey  string   // 跨平台规范化比对键（EvalSymlinks + 斜杠/大小写归一化）
+	Description        string   // 仓库用途简述（供 AI 感知可用项目库）
+	Tags               []string // 语义标签列表（SQLite 以 tags_json 存储）
+	CreatedUnixMs      int64    // 登记创建 Unix 毫秒时间戳
+	UpdatedUnixMs      int64    // 最近更新 Unix 毫秒时间戳
 }
 
 // ToProto 将 RegisteredRepoRecord 转换为线协议结构 *corev1.RegisteredRepo。
@@ -50,6 +52,7 @@ func (r *RegisteredRepoRecord) ToProto() *corev1.RegisteredRepo {
 		return nil
 	}
 	return &corev1.RegisteredRepo{
+		Revision:       r.Revision,
 		RepoId:         r.RepoID,
 		DisplayName:    r.DisplayName,
 		OriginRootPath: r.OriginRootPath,
@@ -192,22 +195,36 @@ type ProjectHealthIssue struct {
 // 项目管理输入参数与写锁回调契约
 // ==============================
 
+// RepoAssistanceStore 提供项目库单字段条件写，不允许以整行更新降级替代。
+type RepoAssistanceStore interface {
+	RenameRegisteredRepo(ctx context.Context, repoID string, revision uint64, name string, nowMs int64) (*RegisteredRepoRecord, error)
+	FillRepoDescription(ctx context.Context, repoID string, revision uint64, description string, nowMs int64) (bool, error)
+}
+
+// RepoNaming 是项目库用户确认接口，不授予挂载工具写权限。
+type RepoNaming interface {
+	SuggestRepoName(ctx context.Context, repoID string) (string, uint64, error)
+	ApplyRepoName(ctx context.Context, repoID string, revision uint64, name string) (*RegisteredRepoRecord, error)
+}
+
 // RegisterRepoInput 封装向项目库登记合法本地仓库的请求参数。
 type RegisterRepoInput struct {
-	OriginRootPath string   // 本地物理目录绝对路径
-	DisplayName    string   // 可选显示名称（为空默认取路径末段目录名）
-	Description    string   // 可选仓库简述
-	Tags           []string // 可选标签列表
+	GenerateDescription bool     // 仅本次登记明确授权
+	OriginRootPath      string   // 本地物理目录绝对路径
+	DisplayName         string   // 可选显示名称（为空默认取路径末段目录名）
+	Description         string   // 可选仓库简述
+	Tags                []string // 可选标签列表
 }
 
 // UpdateRegisteredRepoInput 封装更新已登记项目库条目的局部补丁参数。
 type UpdateRegisteredRepoInput struct {
-	RepoID         string   // 目标项目库 ID
-	DisplayName    string   // 非空时更新显示名称
-	OriginRootPath string   // 非空时重定位物理路径并刷新规范化比对键
-	Description    string   // 更新后的描述文本
-	Tags           []string // 更新后的标签列表（需配合 UpdateTags 使用）
-	UpdateTags     bool     // 为 true 时以 Tags 覆盖现有标签（允许清空）
+	ExpectedRevision uint64   // 旧客户端为零，仍以服务端读到的版本做条件更新
+	RepoID           string   // 目标项目库 ID
+	DisplayName      string   // 非空时更新显示名称
+	OriginRootPath   string   // 非空时重定位物理路径并刷新规范化比对键
+	Description      string   // 更新后的描述文本
+	Tags             []string // 更新后的标签列表（需配合 UpdateTags 使用）
+	UpdateTags       bool     // 为 true 时以 Tags 覆盖现有标签（允许清空）
 }
 
 // AttachProjectMountInput 封装向既有虚拟项目动态挂载项目库仓库的请求参数。
@@ -252,7 +269,7 @@ type ProjectStore interface {
 	// ListRegisteredRepos 按关键字（匹配 display_name/origin_root_path/description）过滤并列举全部已登记项目库。
 	ListRegisteredRepos(ctx context.Context, query string) ([]*RegisteredRepoRecord, error)
 
-	// UpdateRegisteredRepo 更新已有项目库记录；目标不存在时返回 [ErrNotFound]，路径键冲突时返回 [ErrAlreadyExists]。
+	// UpdateRegisteredRepo 按 rec.Revision 条件更新并回填新版本；版本冲突返回 [ErrPreconditionFailed]，不存在返回 [ErrNotFound]，路径键冲突返回 [ErrAlreadyExists]。
 	UpdateRegisteredRepo(ctx context.Context, rec *RegisteredRepoRecord) error
 
 	// DeleteRegisteredRepo 从 registered_repos 移除指定项目库条目（不影响既有 project_mounts 历史）；不存在时返回 [ErrNotFound]。

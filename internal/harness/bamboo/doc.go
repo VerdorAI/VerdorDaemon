@@ -28,7 +28,7 @@
 // # 边界、能力声明与并发安全
 //
 //   - 唯一配置真源：消费 `~/.verdor/daemon/{models,auth,settings}.json`，与 `internal/platformai` 共享模型解析链；
-//   - 能力与热切：原生支持流式增量、工具审批、实时 `Steer`/`FollowUp` 引导、配置项热切及工作区只读文件工具与插件工具桥接；
+//   - 能力与热切：支持流式增量、工具审批、宿主排队（插入优先于追问，结算后创建独立回合）、配置项热切及工作区只读文件工具与插件工具桥接；
 //     `SupportsApprovalRewrite` 当前声明为 `false`，且未启用进程级会话重启；
 //   - 并发与生命周期：[BambooSession] 内部以互斥锁保护回合状态、引导/追问队列与挂起审批映射表，
 //     并发调用 `StartTurn` 时若已有活跃回合则返回包裹 [contracts.ErrPreconditionFailed] 的错误，

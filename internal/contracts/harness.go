@@ -38,6 +38,9 @@ const (
 
 // OpenSessionOptions 在打开具体执行引擎会话时传递会话作用域参数与插件工具依赖。
 type OpenSessionOptions struct {
+	// ProposeRepoRename 仅由 Bamboo 主会话使用；只发出确认提案，不具备写权限。
+	ProposeRepoRename      func(ctx context.Context, repoID, candidate string) error
+	Restoring              bool                // 恢复已有会话时不得重新应用新建默认模型
 	SessionID              string              // 守护进程内部受管会话 ID
 	ProjectID              string              // 关联的虚拟项目 ID（存量单仓会话为空）
 	WorkspaceRoot          string              // 规范化后的工作区根目录绝对路径
@@ -75,6 +78,18 @@ type TurnInput struct {
 	Attachments   []TurnAttachment // 随回合附带的多模态图片与外部文件链接列表
 	ModelProvider string           // 可选的本回合临时覆盖模型提供商 ID
 	ModelID       string           // 可选的本回合临时覆盖模型 ID
+}
+
+// PreparedTurn 将可持久化的模型标识与仅供本轮使用的启动函数分离，不向消息层暴露凭据。
+type PreparedTurn struct {
+	ModelProvider string
+	ModelID       string
+	Start         func(context.Context, TurnInput) (TurnHandle, error)
+}
+
+// TurnPreparer 在用户消息提交之前校验并冻结本轮目标，不启动推理。
+type TurnPreparer interface {
+	PrepareTurn(ctx context.Context, provider, model string) (PreparedTurn, error)
 }
 
 // TurnHandle 标识在 [HarnessSession] 内成功受理并启动的一个执行回合。
@@ -301,13 +316,13 @@ func (e *AuthRequiredError) Unwrap() error {
 
 // AuthPtySpec 描述外部执行引擎执行 ACP terminal 交互认证所需的隔离 PTY 启动参数。
 type AuthPtySpec struct {
-	ProviderID string            // 发起认证的逻辑助手标识
-	Command    string            // 已解析的代理可执行文件路径
-	Args       []string          // 含认证参数的完整命令行参数切片
-	Env        []string          // 完整环境变量切片（为空时继承当前进程环境）
-	Dir        string            // 工作目录（为空时回退至用户主目录）
-	Cols       uint32            // 初始终端列数（0 时采用默认 100）
-	Rows       uint32            // 初始终端行数（0 时采用默认 30）
+	ProviderID string   // 发起认证的逻辑助手标识
+	Command    string   // 已解析的代理可执行文件路径
+	Args       []string // 含认证参数的完整命令行参数切片
+	Env        []string // 完整环境变量切片（为空时继承当前进程环境）
+	Dir        string   // 工作目录（为空时回退至用户主目录）
+	Cols       uint32   // 初始终端列数（0 时采用默认 100）
+	Rows       uint32   // 初始终端行数（0 时采用默认 30）
 }
 
 // AuthPtyExit 描述一次交互认证 PTY 进程终止时的退出状态。

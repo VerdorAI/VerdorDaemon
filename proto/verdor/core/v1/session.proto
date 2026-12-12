@@ -17,6 +17,7 @@ service SessionService {
   rpc CreateSessionStream(CreateSessionRequest) returns (stream CreateSessionStreamFrame);
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
   rpc GetSessionSnapshot(GetSessionSnapshotRequest) returns (GetSessionSnapshotResponse);
+  rpc ClearSessionRecap(ClearSessionRecapRequest) returns (ClearSessionRecapResponse);
   rpc ListSessionMessages(ListSessionMessagesRequest) returns (ListSessionMessagesResponse);
   rpc DeleteSession(DeleteSessionRequest) returns (DeleteSessionResponse);
 
@@ -101,6 +102,12 @@ message ContentBlock {
   }
 }
 
+// The exact provider and model requested for this turn, not the session default.
+message RequestedModel {
+  string model_provider = 1;
+  string model_id = 2;
+}
+
 message StoredMessage {
   string message_id = 1;
   string session_id = 2;
@@ -109,6 +116,7 @@ message StoredMessage {
   repeated ContentBlock blocks = 5;
   uint64 seq = 6;
   int64 created_unix_ms = 7;
+  RequestedModel requested_model = 8;
 }
 
 message PendingApproval {
@@ -258,7 +266,25 @@ message GetSessionSnapshotResponse {
   uint64 oldest_message_seq = 7;
   repeated ExternalSubagentSnapshot external_subagents = 8;
   repeated SlashCommandInfo available_commands = 9;
+  SessionRecap recap = 10;
 }
+
+// Latest completed recap; never included in the conversation transcript.
+message SessionRecap {
+  string through_turn_id = 1;
+  uint64 through_seq = 2;
+  int64 generated_unix_ms = 3;
+  bool partial = 4;
+  repeated string done = 5;
+  repeated string next = 6;
+  repeated string blockers = 7;
+}
+
+message ClearSessionRecapRequest {
+  string session_id = 1;
+}
+
+message ClearSessionRecapResponse {}
 
 message ListSessionMessagesRequest {
   string session_id = 1;
@@ -358,6 +384,7 @@ message UserTurnCommittedEvent {
   string prompt = 4;
   repeated string mentions = 5;
   repeated AttachmentContentBlock attachments = 6;
+  RequestedModel requested_model = 7;
 }
 
 message SteerCommittedEvent {

@@ -435,6 +435,20 @@ CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
 			return nil
 		},
 	},
+	{
+		// 13 已分配给并行的工作区预设，14 避免与 0053 测试库的旧编号冲突。
+		version: 15,
+		name:    "registered_repo_revision",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			return ensureTableColumn(ctx, tx, "registered_repos", "revision",
+				`ALTER TABLE registered_repos ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;`)
+		},
+	},
+	{
+		version: 16,
+		name:    "bamboo_session_recaps",
+		sql:     sessionRecapSchemaSQL,
+	},
 }
 
 // ==============================

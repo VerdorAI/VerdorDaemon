@@ -48,17 +48,17 @@ func (d *Driver) ProviderID() string { return "bamboo" }
 // Probe 实时检查宿主机是否已配置至少一个可用模型服务商（存在模型且已配置有效凭据或为免鉴权本地端点）。
 func (d *Driver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *corev1.HarnessInfo {
 	info := &corev1.HarnessInfo{
-		Kind:         corev1.HarnessKind_HARNESS_KIND_BAMBOO,
-		Id:           "bamboo",
-		DisplayName:  "Bamboo",
-		Version:      "builtin",
-		Protocol:     "native",
-		Group:        corev1.HarnessGroup_HARNESS_GROUP_NATIVE,
-		Tier:         corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_FEATURED,
-		IconKey:      "bamboo",
-		InstallState: corev1.HarnessInstallState_HARNESS_INSTALL_STATE_SYSTEM_INSTALLED,
+		Kind:            corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		Id:              "bamboo",
+		DisplayName:     "Bamboo",
+		Version:         "builtin",
+		Protocol:        "native",
+		Group:           corev1.HarnessGroup_HARNESS_GROUP_NATIVE,
+		Tier:            corev1.HarnessCatalogTier_HARNESS_CATALOG_TIER_FEATURED,
+		IconKey:         "bamboo",
+		InstallState:    corev1.HarnessInstallState_HARNESS_INSTALL_STATE_SYSTEM_INSTALLED,
 		InstalledSource: "builtin",
-		Capabilities: bambooCapabilities(),
+		Capabilities:    bambooCapabilities(),
 	}
 
 	if cfg != nil && !cfg.Enabled {
@@ -122,7 +122,7 @@ func (d *Driver) Warmup(
 		}, nil
 	}
 
-	opts := buildConfigOptionsFromSummary(summary, "", "", "", defaultPermissionMode(cfg))
+	opts := buildConfigOptionsFromSummary(summary, summary.GetDefaultProvider(), summary.GetDefaultModel(), "", defaultPermissionMode(cfg))
 	if len(opts) == 0 {
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_BAMBOO,
@@ -151,14 +151,27 @@ func (d *Driver) Open(
 		return nil, fmt.Errorf("%w: config manager is required for bamboo harness", contracts.ErrPreconditionFailed)
 	}
 
-	// 验证目标或默认模型配置至少存在一个可执行服务商。
-	target, err := platformai.ResolveModelTarget(ctx, mgr, opts.ModelProvider, opts.ModelID)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", contracts.ErrPreconditionFailed, err)
+	// 既有绑定失效时仍允许打开会话并重新选择，启动推理前再严格校验。
+	provider, model := strings.TrimSpace(opts.ModelProvider), strings.TrimSpace(opts.ModelID)
+	settingsCfg, settingsErr := mgr.Settings(ctx)
+	if !opts.Restoring {
+		if provider == "" && model == "" {
+			if settingsErr != nil {
+				return nil, settingsErr
+			}
+			if settingsCfg != nil {
+				provider, model = settingsCfg.DefaultProvider, settingsCfg.DefaultModel
+			}
+		}
+		target, err := resolveTarget(ctx, mgr, provider, model)
+		if err != nil {
+			return nil, err
+		}
+		provider, model = target.ProviderID, target.ModelID
 	}
 
 	thinkingLevel := "medium"
-	if settingsCfg, sErr := mgr.Settings(ctx); sErr == nil && settingsCfg != nil {
+	if settingsErr == nil && settingsCfg != nil {
 		if tl := normalizeThoughtLevel(settingsCfg.DefaultThinkingLevel); tl != "" {
 			thinkingLevel = tl
 		}
@@ -182,8 +195,8 @@ func (d *Driver) Open(
 		mgr,
 		d.clientBuilder,
 		opts,
-		target.ProviderID,
-		target.ModelID,
+		provider,
+		model,
 		thinkingLevel,
 		permMode,
 	)
@@ -208,14 +221,15 @@ func (d *Driver) resolveConfigManager(deps harness.DriverDeps) contracts.ConfigM
 
 func bambooCapabilities() *corev1.HarnessCapabilities {
 	return &corev1.HarnessCapabilities{
-		SupportsSteer:           true,
-		SupportsFollowUp:        true,
-		SupportsApprovalRewrite: false,
-		SupportsCheckpointUndo:  false,
-		UsesCoreModelCatalog:    true,
-		SupportsSessionResume:   true,
-		SupportsStreaming:       true,
-		SupportsToolApproval:    true,
+		SupportsSteer:                true,
+		SupportsFollowUp:             true,
+		SupportsQueueControl:         true,
+		SupportsApprovalRewrite:      false,
+		SupportsCheckpointUndo:       false,
+		UsesCoreModelCatalog:         true,
+		SupportsSessionResume:        true,
+		SupportsStreaming:            true,
+		SupportsToolApproval:         true,
 		SupportsSkillIsolation:       true,
 		SupportsMcpOverride:          true,
 		SupportsConversationRollback: true,
@@ -289,11 +303,6 @@ func buildConfigOptionsFromSummary(
 	curModelVal := ""
 	if strings.TrimSpace(selectedProvider) != "" && strings.TrimSpace(selectedModel) != "" {
 		curModelVal = strings.TrimSpace(selectedProvider) + "::" + strings.TrimSpace(selectedModel)
-	} else if strings.TrimSpace(summary.GetDefaultProvider()) != "" && strings.TrimSpace(summary.GetDefaultModel()) != "" {
-		curModelVal = strings.TrimSpace(summary.GetDefaultProvider()) + "::" + strings.TrimSpace(summary.GetDefaultModel())
-	}
-	if !hasChoiceValue(modelChoices, curModelVal) {
-		curModelVal = modelChoices[0].Value
 	}
 
 	thoughtVal := normalizeThoughtLevel(selectedThought)
@@ -342,18 +351,6 @@ func buildConfigOptionsFromSummary(
 			},
 		},
 	}
-}
-
-func hasChoiceValue(choices []*corev1.SessionConfigChoice, val string) bool {
-	if val == "" {
-		return false
-	}
-	for _, opt := range choices {
-		if opt.Value == val {
-			return true
-		}
-	}
-	return false
 }
 
 func normalizeThoughtLevel(raw string) string {

@@ -187,13 +187,14 @@ type StoredEvent struct {
 
 // StoredMessage 保存携带结构化内容块（文本、思考、工具调用与工具结果）的会话消息。
 type StoredMessage struct {
-	MessageID     string                 // 消息全局唯一标识符
-	SessionID     string                 // 所属会话 ID
-	TurnID        string                 // 所属回合 ID
-	Role          corev1.MessageRole     // 消息角色（用户、助手或系统）
-	Blocks        []*corev1.ContentBlock // 按顺序排列的结构化内容块切片
-	Seq           uint64                 // 与该消息关联落盘的事件序号
-	CreatedUnixMs int64                  // 消息创建时的 Unix 毫秒时间戳
+	RequestedModel *corev1.RequestedModel // 本轮请求模型；旧消息和非推理消息为空
+	MessageID      string                 // 消息全局唯一标识符
+	SessionID      string                 // 所属会话 ID
+	TurnID         string                 // 所属回合 ID
+	Role           corev1.MessageRole     // 消息角色（用户、助手或系统）
+	Blocks         []*corev1.ContentBlock // 按顺序排列的结构化内容块切片
+	Seq            uint64                 // 与该消息关联落盘的事件序号
+	CreatedUnixMs  int64                  // 消息创建时的 Unix 毫秒时间戳
 }
 
 // ToProto 将 StoredMessage 转换为 Protobuf 线协议结构 *corev1.StoredMessage。
@@ -203,13 +204,14 @@ func (m *StoredMessage) ToProto() *corev1.StoredMessage {
 		return nil
 	}
 	return &corev1.StoredMessage{
-		MessageId:     m.MessageID,
-		SessionId:     m.SessionID,
-		TurnId:        m.TurnID,
-		Role:          m.Role,
-		Blocks:        m.Blocks,
-		Seq:           m.Seq,
-		CreatedUnixMs: m.CreatedUnixMs,
+		RequestedModel: m.RequestedModel,
+		MessageId:      m.MessageID,
+		SessionId:      m.SessionID,
+		TurnId:         m.TurnID,
+		Role:           m.Role,
+		Blocks:         m.Blocks,
+		Seq:            m.Seq,
+		CreatedUnixMs:  m.CreatedUnixMs,
 	}
 }
 
@@ -312,6 +314,7 @@ type CommitTurnParams struct {
 
 // SessionSnapshotData 聚合在单次只读事务中从持久化存储读取的一致会话状态快照。
 type SessionSnapshotData struct {
+	Recap             *corev1.SessionRecap // 独立回顾，不计入消息窗口
 	Session           *SessionRecord                     // 会话元数据主体
 	LatestSeq         uint64                             // 读取时刻的会话最新事件序号
 	Messages          []*StoredMessage                   // 按序号升序排列的近期会话结构化消息窗口

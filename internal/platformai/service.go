@@ -34,6 +34,7 @@ const (
 
 // InvokeRequest 描述一次无会话污染、零破坏性写工具的轻量平台 AI 调用参数。
 type InvokeRequest struct {
+	job            *Assistance
 	Feature        FeatureKey    // 目标子能力标识
 	SystemPrompt   string        // 系统指令
 	UserPrompt     string        // 用户/上下文输入文本
@@ -102,12 +103,24 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		return nil, fmt.Errorf("%w: user_prompt is required", contracts.ErrInvalidArgument)
 	}
 
+	job := req.job
+	if req.Feature.requiresGrant() {
+		if job == nil || job.runner != r || job.feature != req.Feature || ctx.Err() != nil {
+			return nil, contracts.ErrCapabilityDisabled
+		}
+	}
 	target, thinkingLevel, err := r.resolveEnabledTargetWithThinking(ctx, req.Feature)
+	if job != nil && (err != nil || !job.matches(target, thinkingLevel)) {
+		return nil, contracts.ErrCapabilityDisabled
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	client, err := r.clientBuilder(*target)
+	if job != nil && err != nil {
+		return nil, contracts.ErrCapabilityDisabled
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", contracts.ErrCapabilityDisabled, err)
 	}
@@ -138,11 +151,22 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		rc.ThinkingConfig = tc
 	}
 
+	if job != nil && !job.Valid(runCtx) {
+		return nil, contracts.ErrCapabilityDisabled
+	}
 	start := time.Now()
 	resp, err := client.Complete(runCtx, []bamboo.BambooMessage{
 		bamboo.NewUserMessage(req.UserPrompt),
 	}, req.SystemPrompt, rc)
 	latency := time.Since(start).Milliseconds()
+	if job != nil {
+		if !job.Valid(runCtx) {
+			return nil, contracts.ErrCapabilityDisabled
+		}
+		if err != nil || resp == nil {
+			return nil, errGeneration
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("platformai invoke %s: %w", req.Feature, err)
 	}
@@ -156,8 +180,12 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		}
 	}
 
+	text := textBuf.String()
+	if job == nil {
+		text = strings.TrimSpace(text)
+	}
 	return &InvokeResult{
-		Text:         strings.TrimSpace(textBuf.String()),
+		Text:         text,
 		ProviderID:   target.ProviderID,
 		ModelID:      target.ModelID,
 		InputTokens:  nonNegativeUint64(resp.Usage.InputTokens),
@@ -218,6 +246,9 @@ func (r *Runner) resolveEnabledTargetWithThinking(ctx context.Context, feature F
 	}
 
 	bc := settingsCfg.BambooCapabilities
+	if feature.requiresGrant() && (!bc.Features[string(feature)] || strings.TrimSpace(bc.ProviderID) == "" || strings.TrimSpace(bc.ModelID) == "") {
+		return nil, "", contracts.ErrCapabilityDisabled
+	}
 	if feature != "" && len(bc.Features) > 0 {
 		if enabled, explicitlySet := bc.Features[string(feature)]; explicitlySet && !enabled {
 			return nil, "", fmt.Errorf("%w: feature %q disabled", contracts.ErrCapabilityDisabled, feature)
@@ -225,6 +256,9 @@ func (r *Runner) resolveEnabledTargetWithThinking(ctx context.Context, feature F
 	}
 
 	target, err := ResolveModelTarget(ctx, r.cfgMgr, bc.ProviderID, bc.ModelID)
+	if feature.requiresGrant() && (err != nil || target.Model == nil || (!target.Provider.AuthOptional && extractAuthSecret(target.Auth) == "")) {
+		return nil, "", contracts.ErrCapabilityDisabled
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %v", contracts.ErrCapabilityDisabled, err)
 	}

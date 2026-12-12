@@ -339,6 +339,7 @@ func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.Ro
 		a.session.UpdatedUnixMs = out.EventFrame.GetTimestampUnixMs()
 	}
 	if out.Mode != corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY {
+		a.recaps.cancelPending(a.sessionID, true)
 		a.externalSubagents = make(map[string]*corev1.ExternalSubagentSnapshot)
 	}
 
@@ -392,6 +393,9 @@ func (a *SessionActor) handleRedoSession(ctx context.Context, req *corev1.RedoSe
 			}
 			a.recordAndFanout(frame)
 		}
+	}
+	if out.LastMode != corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY {
+		a.recaps.cancelPending(a.sessionID, true)
 	}
 	a.publishSessionRollbackNotice("session_redone")
 

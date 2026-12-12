@@ -155,6 +155,8 @@ message GetConfigSummaryResponse {
   uint32 max_rollback_checkpoints = 17;
   bool allow_browser_internal_cookies = 18;
   repeated CustomAcpProviderSummary custom_acp_providers = 19;
+  // Server capability only; individual features still require explicit opt-in.
+  bool bamboo_assistance_supported = 20;
 }
 
 message UpdateSettingsRequest {
