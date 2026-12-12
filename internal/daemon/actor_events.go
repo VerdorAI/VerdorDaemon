@@ -226,7 +226,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		if len(a.activeToolCalls) == 0 {
 			if a.pendingModeSwitch != nil {
 				_ = a.executeMidTurnModeCutover(ctx)
-			} else if a.pendingWorkspaceSync != nil {
+			} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
 				_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
 			}
 		}
@@ -409,10 +409,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			pending := a.pendingModeSwitch
 			a.pendingModeSwitch = nil
 			a.pendingWorkspaceSync = nil
+			a.stopWorkspaceSyncTimer()
 			if _, err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
 				a.emitModeSwitchNotice(ctx, "error", "permission_mode_switch_failed", fmt.Sprintf("切换权限模式重启会话失败：%v", err))
 			}
-		} else if a.pendingWorkspaceSync != nil {
+		} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
 			_ = a.reopenHarnessForWorkspaceSync(ctx)
 		}
 
@@ -528,7 +529,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			if clearSubagentToolCallSlots(a.activeToolCalls, subID) && len(a.activeToolCalls) == 0 {
 				if a.pendingModeSwitch != nil {
 					_ = a.executeMidTurnModeCutover(ctx)
-				} else if a.pendingWorkspaceSync != nil {
+				} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
 					_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
 				}
 			}

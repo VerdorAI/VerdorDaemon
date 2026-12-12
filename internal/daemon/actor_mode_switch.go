@@ -234,8 +234,9 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 		ctx = context.Background()
 	}
 
-	// 递增代次号以隔离旧连接关闭阶段可能发出的残留退出事件；同时合并消费待执行的挂载重建任务。
+	// 递增代次号以隔离旧连接关闭阶段可能发出的残留退出事件；同时合并消费待执行的挂载重建任务与防抖计时器。
 	a.pendingWorkspaceSync = nil
+	a.stopWorkspaceSyncTimer()
 	a.harnessGen++
 
 	oldHarness := a.harness

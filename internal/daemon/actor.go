@@ -104,6 +104,9 @@ type SessionActor struct {
 	cachedCommands        atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
 	pendingModeSwitch     *pendingPermissionModeSwitch     // 待在工具完成安全边界触发的权限模式重启续跑任务
 	pendingWorkspaceSync  *pendingWorkspaceSyncTask        // 待在工具完成安全边界触发的共享 ACP 挂载目录重建续跑任务
+	workspaceSyncDebounce time.Duration                    // 动态挂载拓扑变更的防抖动合并窗口（默认 800ms，防连续加项目连发多条消息）
+	workspaceSyncTimer    *time.Timer                      // 活跃防抖计时器（仅由 Actor 主循环读写）
+	workspaceSyncTimerCh  <-chan time.Time                 // 防抖到期通道（空时为 nil，不触发 select）
 	evicting              bool                             // 标记冷 Actor 已获准淘汰，拒绝新附着/指令并引导池级透明重建
 	idemp                 *idempotencyTable                // 最近客户端指令的幂等确认表（仅由 Actor 主循环读写）
 	ring                  *frameRing                       // 近期有序输出帧环形缓存（仅由 Actor 主循环读写）
@@ -308,6 +311,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		sessionSnapshotCh:             make(chan sessionSnapshotReq, 8),
 		refreshConfigCh:               make(chan refreshConfigOptionsReq, 8),
 		workspaceSyncCh:               make(chan struct{}, 1),
+		workspaceSyncDebounce:         defaultWorkspaceSyncDebounce,
 		harnessEvents:                 make(chan harnessEventEnvelope, 256),
 		stopCh:                        make(chan struct{}),
 		doneCh:                        make(chan struct{}),
@@ -964,7 +968,10 @@ func (a *SessionActor) pumpHarnessEvents(gen uint64, src <-chan contracts.Canoni
 }
 
 func (a *SessionActor) loop() {
-	defer close(a.doneCh)
+	defer func() {
+		a.stopWorkspaceSyncTimer()
+		close(a.doneCh)
+	}()
 
 	for {
 		select {
@@ -1007,6 +1014,10 @@ func (a *SessionActor) loop() {
 		case req := <-a.refreshConfigCh:
 			req.respCh <- a.handleRefreshConfigOptions(req.ctx)
 		case <-a.workspaceSyncCh:
+			a.scheduleDebouncedWorkspaceSync()
+		case <-a.workspaceSyncTimerCh:
+			a.workspaceSyncTimer = nil
+			a.workspaceSyncTimerCh = nil
 			a.handleWorkspaceSyncSignal()
 		case req := <-a.attachCh:
 			req.respCh <- a.handleAttach(req)
