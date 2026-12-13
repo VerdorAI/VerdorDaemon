@@ -41,6 +41,9 @@ message HarnessCapabilities {
   bool supports_conversation_rollback = 16;
   // Follow-ups are held by the session actor until the entire turn completes.
   bool daemon_follow_up = 17;
+  // Field 18..19 reserved for cross-provider continuation (design/0050).
+  bool supports_cross_provider_continuation = 18;
+  bool supports_native_model_switch = 19;
 }
 
 // HarnessGroup categorizes providers for settings and CLI presentation (not used for protocol routing).

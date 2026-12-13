@@ -94,3 +94,24 @@ type QuotaProbeDriver interface {
 	// 实现方严禁在返回的 ProviderQuotaSnapshot 或 error 中包含明文凭据、Authorization 头或完整 Cookie。
 	ProbeQuota(ctx context.Context, cfg *contracts.HarnessConfigEntry, deps DriverDeps) (*corev1.ProviderQuotaSnapshot, error)
 }
+
+// ContinuationDriver 为参与跨渠道对话接续的执行引擎 [Driver] 提供可选能力接口（design/0050 §2.5）。
+// 未实现该接口的驱动默认仅支持模型选择器只读预览，禁止作为跨渠道接续目标启用。
+type ContinuationDriver interface {
+	// ResolveContinuationTarget 解析并校验本次接续目标的实际接收方、稳定无凭据命名空间键与上下文窗口预算。
+	ResolveContinuationTarget(
+		ctx context.Context,
+		spec contracts.ContinuationTargetSpec,
+		cfg *contracts.HarnessConfigEntry,
+		deps DriverDeps,
+	) (*contracts.ResolvedContinuationTarget, error)
+
+	// ReconcileContinuationTurn 在首轮投递状态未知（断线/崩溃恢复）时查询目标是否已接纳指定 operationID。
+	// 不支持远端查询的驱动返回 [contracts.ErrUnsupported]，由上层进入人工核对隔离态。
+	ReconcileContinuationTurn(
+		ctx context.Context,
+		target contracts.ContinuationReconcileTarget,
+		cfg *contracts.HarnessConfigEntry,
+		deps DriverDeps,
+	) (contracts.ContinuationReconcileOutcome, error)
+}

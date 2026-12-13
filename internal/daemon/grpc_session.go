@@ -192,3 +192,51 @@ func (s *SessionServer) GetTurnCheckpointDiff(ctx context.Context, req *corev1.G
 	}
 	return s.pool.GetTurnCheckpointDiff(ctx, req)
 }
+
+// PrepareContinuation 在本机只读一致性事务中提取历史、净化脱敏、评估预算并生成短期预览令牌，委托给 [DaemonCorePool.PrepareContinuation]。
+func (s *SessionServer) PrepareContinuation(ctx context.Context, req *corev1.PrepareContinuationRequest) (*corev1.PrepareContinuationResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.PrepareContinuation(ctx, req)
+}
+
+// ReadContinuationPreview 分页读取与实际外发完全同源的净化历史预览记录，委托给 [DaemonCorePool.ReadContinuationPreview]。
+func (s *SessionServer) ReadContinuationPreview(ctx context.Context, req *corev1.ReadContinuationPreviewRequest) (*corev1.ReadContinuationPreviewResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.ReadContinuationPreview(ctx, req)
+}
+
+// GenerateContinuationSummary 基于已绑定预览与平台摘要指纹锁流式生成跨渠道接续摘要，委托给 [DaemonCorePool.GenerateContinuationSummary]。
+func (s *SessionServer) GenerateContinuationSummary(req *corev1.GenerateContinuationSummaryRequest, stream corev1.SessionService_GenerateContinuationSummaryServer) error {
+	if s.pool == nil {
+		return status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.GenerateContinuationSummary(req, stream)
+}
+
+// CommitContinuation 执行串行原子跨渠道换段与首轮投递，委托给 [DaemonCorePool.CommitContinuation]。
+func (s *SessionServer) CommitContinuation(ctx context.Context, req *corev1.CommitContinuationRequest) (*corev1.CommitContinuationResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.CommitContinuation(ctx, req)
+}
+
+// GetContinuation 查询指定或最新未终结接续操作状态，委托给 [DaemonCorePool.GetContinuation]。
+func (s *SessionServer) GetContinuation(ctx context.Context, req *corev1.GetContinuationRequest) (*corev1.GetContinuationResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.GetContinuation(ctx, req)
+}
+
+// CancelContinuation 释放未使用的预览缓存、取消未投递换段或结束人工核对态，委托给 [DaemonCorePool.CancelContinuation]。
+func (s *SessionServer) CancelContinuation(ctx context.Context, req *corev1.CancelContinuationRequest) (*corev1.CancelContinuationResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.CancelContinuation(ctx, req)
+}

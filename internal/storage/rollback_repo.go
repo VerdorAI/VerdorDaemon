@@ -134,6 +134,9 @@ ORDER BY seq ASC, created_unix_ms ASC`, sessionID)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := hydrateMessagesTurnSegments(ctx, s.sqlDB, sessionID, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -161,6 +164,9 @@ ORDER BY seq ASC, created_unix_ms ASC`, sessionID, int64(rollbackEventSeq))
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := hydrateMessagesTurnSegments(ctx, s.sqlDB, sessionID, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -227,6 +233,14 @@ func (s *SQLiteStore) CommitRollbackTx(ctx context.Context, params contracts.Com
 		); err != nil {
 			return 0, fmt.Errorf("supersede turn checkpoints: %w", err)
 		}
+
+		// 2b. 同步软归档首轮位于被回退轮次集合内的永久切换标记（design/0050）。
+		if _, err := tx.ExecContext(ctx,
+			fmt.Sprintf(`UPDATE session_continuation_markers SET superseded_by_seq = ? WHERE session_id = ? AND superseded_by_seq = 0 AND first_turn_id IN (%s)`, inClause),
+			msgArgs...,
+		); err != nil {
+			return 0, fmt.Errorf("supersede continuation markers: %w", err)
+		}
 	}
 
 	// 3. 写入追加式 SessionRolledBackEvent（单调递增 seq）。
@@ -250,6 +264,9 @@ func (s *SQLiteStore) CommitRollbackTx(ctx context.Context, params contracts.Com
 	}
 	args := []any{int64(nextSeq), int64(params.NewUndoCount), int64(params.NewRedoCount), redoJSON, now}
 	if params.NewExternalSessionID != nil {
+		if err := updateActiveSegmentHandleTx(ctx, tx, params.SessionID, params.ExpectedSegmentID, *params.NewExternalSessionID, ""); err != nil {
+			return 0, err
+		}
 		setClauses = append(setClauses, "external_session_id = ?")
 		args = append(args, *params.NewExternalSessionID)
 	}
@@ -300,13 +317,20 @@ func (s *SQLiteStore) CommitRedoTx(ctx context.Context, params contracts.CommitR
 		now = time.Now().UnixMilli()
 	}
 
-	// 1. 恢复对应回退步软归档的消息至活跃主线。
+	// 1. 恢复对应回退步软归档的消息与永久切换标记至活跃主线。
 	if _, err := tx.ExecContext(ctx, `
 UPDATE messages SET superseded_by_seq = 0
 WHERE session_id = ? AND superseded_by_seq = ?`,
 		params.SessionID, int64(params.RollbackEventSeq),
 	); err != nil {
 		return 0, fmt.Errorf("restore superseded messages: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE session_continuation_markers SET superseded_by_seq = 0
+WHERE session_id = ? AND superseded_by_seq = ?`,
+		params.SessionID, int64(params.RollbackEventSeq),
+	); err != nil {
+		return 0, fmt.Errorf("restore superseded continuation markers: %w", err)
 	}
 
 	// 2. 复原对应回合检查点状态为 active。
@@ -347,6 +371,9 @@ WHERE session_id = ? AND superseded_by_seq = ?`,
 	}
 	args := []any{int64(nextSeq), int64(params.NewUndoCount), int64(params.NewRedoCount), redoJSON, now}
 	if params.NewExternalSessionID != nil {
+		if err := updateActiveSegmentHandleTx(ctx, tx, params.SessionID, params.ExpectedSegmentID, *params.NewExternalSessionID, ""); err != nil {
+			return 0, err
+		}
 		setClauses = append(setClauses, "external_session_id = ?")
 		args = append(args, *params.NewExternalSessionID)
 	}
@@ -458,8 +485,8 @@ func (s *SQLiteStore) ListDueExternalPurges(ctx context.Context, nowUnixMs int64
 		limit = 32
 	}
 	rows, err := s.sqlDB.QueryContext(ctx, `
-SELECT purge_id, origin_session_id, harness_kind, provider_id, external_session_id,
-       external_session_path, launch_profile_json, attempt_count,
+SELECT purge_id, origin_session_id, harness_kind, provider_id, namespace_key, dedup_key,
+       external_session_id, external_session_path, launch_profile_json, attempt_count,
        next_retry_unix_ms, last_error, created_unix_ms
 FROM pending_external_purges
 WHERE next_retry_unix_ms <= ?
@@ -478,6 +505,7 @@ LIMIT ?`, nowUnixMs, limit)
 		)
 		if err := rows.Scan(
 			&item.PurgeID, &item.OriginSessionID, &harnessKind, &item.ProviderID,
+			&item.NamespaceKey, &item.DedupKey,
 			&item.ExternalSessionID, &item.ExternalSessionPath, &item.LaunchProfileJSON,
 			&item.AttemptCount, &item.NextRetryUnixMs, &item.LastError, &item.CreatedUnixMs,
 		); err != nil {
@@ -591,13 +619,15 @@ func insertExternalPurgesInTx(ctx context.Context, tx *sql.Tx, purges []contract
 			created = now
 		}
 		providerID := contracts.ResolveEffectiveProviderID(p.ProviderID, p.HarnessKind)
+		namespaceKey := strings.TrimSpace(p.NamespaceKey)
+		dedupKey := computePurgeDedupKey(namespaceKey, p.DedupKey, p.ExternalSessionID, p.ExternalSessionPath)
 		if _, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO pending_external_purges (
-	purge_id, origin_session_id, harness_kind, provider_id, external_session_id,
-	external_session_path, launch_profile_json, attempt_count,
+	purge_id, origin_session_id, harness_kind, provider_id, namespace_key, dedup_key,
+	external_session_id, external_session_path, launch_profile_json, attempt_count,
 	next_retry_unix_ms, last_error, created_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.PurgeID, p.OriginSessionID, int32(p.HarnessKind), providerID,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.PurgeID, p.OriginSessionID, int32(p.HarnessKind), providerID, namespaceKey, dedupKey,
 			p.ExternalSessionID, p.ExternalSessionPath, profileJSON,
 			p.AttemptCount, p.NextRetryUnixMs, p.LastError, created,
 		); err != nil {

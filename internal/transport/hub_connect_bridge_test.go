@@ -231,6 +231,7 @@ func TestConnectHTTP1HandlerProcedureCoverageAndValidation(t *testing.T) {
 		"/verdor.core.v1.NodeService/UpdateDaemon",
 		"/verdor.core.v1.NoticeService/WatchNotices",
 		"/verdor.core.v1.SessionService/CreateSessionStream",
+		"/verdor.core.v1.SessionService/GenerateContinuationSummary",
 		"/verdor.core.v1.SessionService/WatchSession",
 	}
 	gotStreams := h.StreamProcedures()

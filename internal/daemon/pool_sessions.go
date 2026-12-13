@@ -636,6 +636,12 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
 		DeliverySettings:              p.deliverySettings,
 		OnResolveMaxCheckpoints: func() int {
+			p.mu.RLock()
+			live := p.actors[sessionID]
+			p.mu.RUnlock()
+			if live != nil {
+				return p.resolveMaxRollbackCheckpoints(live.HarnessKind(), live.ProviderID(), sessionID)
+			}
 			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
 		},
 		OnPurgeQueued:     p.notifyPurgeWorker,
@@ -832,17 +838,19 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	}
 
 	return &corev1.GetSessionSnapshotResponse{
-		DeliveryQueue:     p.deliverySnapshot(snap),
-		Recap:             snap.Recap,
-		Session:           sessionSummary,
-		LatestSeq:         snap.LatestSeq,
-		Messages:          msgs,
-		PendingApprovals:  approvals,
-		RecentEvents:      recent,
-		HasMoreMessages:   snap.HasMoreMessages,
-		OldestMessageSeq:  snap.OldestMessageSeq,
-		ExternalSubagents: snap.ExternalSubagents,
-		AvailableCommands: snap.AvailableCommands,
+		DeliveryQueue:       p.deliverySnapshot(snap),
+		Recap:               snap.Recap,
+		Session:             sessionSummary,
+		LatestSeq:           snap.LatestSeq,
+		Messages:            msgs,
+		PendingApprovals:    approvals,
+		RecentEvents:        recent,
+		HasMoreMessages:     snap.HasMoreMessages,
+		OldestMessageSeq:    snap.OldestMessageSeq,
+		ExternalSubagents:   snap.ExternalSubagents,
+		AvailableCommands:   snap.AvailableCommands,
+		ContinuationMarkers: snap.ContinuationMarkers,
+		ActiveContinuation:  snap.ActiveContinuation,
 	}, nil
 }
 
@@ -874,9 +882,10 @@ func (p *DaemonCorePool) ListSessionMessages(ctx context.Context, req *corev1.Li
 	msgs := translateStoredMessagesForClient(ctx, pm, sess.ProjectID, projectionDir, page.Messages)
 
 	return &corev1.ListSessionMessagesResponse{
-		Messages:  msgs,
-		HasMore:   page.HasMore,
-		OldestSeq: page.OldestSeq,
+		Messages:            msgs,
+		HasMore:             page.HasMore,
+		OldestSeq:           page.OldestSeq,
+		ContinuationMarkers: page.ContinuationMarkers,
 	}, nil
 }
 
@@ -1068,7 +1077,7 @@ func (p *DaemonCorePool) finishSessionPurges(ctx context.Context, fast sessionFa
 			break
 		}
 		var err error
-		if remote, ok := live.(contracts.RemoteDeletableSession); ok && item.ExternalSessionID != "" && item.ExternalSessionID == live.ExternalSessionID() {
+		if remote, ok := live.(contracts.RemoteDeletableSession); ok && item.ExternalSessionID != "" && item.ExternalSessionID == live.ExternalSessionID() && item.HarnessKind == live.Kind() {
 			err = remote.DeleteRemoteSession(fastCtx)
 			if err == nil || errors.Is(err, contracts.ErrUnsupported) {
 				if ack := p.store.CompleteExternalPurge(fastCtx, item.PurgeID); ack != nil {
@@ -1183,7 +1192,7 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 			}
 		}
 		isoMode := p.resolveHarnessIsolationMode(ctx, rec.HarnessKind, rec.ProviderID)
-		purges = ensureAndEnrichMainlinePurges(purges, rec, isoMode, true)
+		purges = p.collectAllSegmentPurges(ctx, purges, rec, isoMode)
 		if len(purges) != 0 && atomicStore == nil {
 			return 0, false, status.Error(codes.FailedPrecondition, "atomic external purge outbox unavailable")
 		}
@@ -1202,6 +1211,7 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 	}
 	p.cancelAllSessionPendingApprovals(ctx, sessionID, "session deleted")
 	p.deleteSubSessionSummary(sessionID)
+	p.continuationPreviews.DeleteBySession(sessionID)
 	p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
 
 	// 2. 级联终止 TASK_SCOPE_SESSION 后台任务组（-pgid / Job Object），保留 TASK_SCOPE_WORKSPACE 用户终端。
@@ -1336,9 +1346,9 @@ func (p *DaemonCorePool) sendSessionCommandAs(ctx context.Context, req *corev1.S
 		if err != nil {
 			return nil, err
 		}
-		// 外部客户端向 AI_MANAGED 会话发送交互式写指令时免唤醒直走 Actor 门禁拒绝，避免白白拉起休眠子进程。
+		// 外部客户端向 AI_MANAGED 或只读核对态会话发送写指令时免唤醒直走 Actor 门禁拒绝，避免白白拉起休眠子进程。
 		skipWakeForAIManaged := !client.InternalParentMCP && actor.ControlMode() == corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED
-		if needsWake && !skipWakeForAIManaged {
+		if needsWake && !skipWakeForAIManaged && !actor.IsContinuationReadOnly() {
 			if err := actor.EnsureHarness(ctx); err != nil {
 				if errors.Is(err, errActorEvicting) {
 					if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
@@ -1496,6 +1506,9 @@ func (p *DaemonCorePool) RollbackSession(ctx context.Context, req *corev1.Rollba
 			restoreMode = restoreWithWake
 			continue
 		}
+		if err == nil {
+			p.continuationPreviews.DeleteBySession(sessionID)
+		}
 		return resp, err
 	}
 	return nil, status.Error(codes.Unavailable, "session actor busy; please retry")
@@ -1530,6 +1543,9 @@ func (p *DaemonCorePool) RedoSession(ctx context.Context, req *corev1.RedoSessio
 		if errors.Is(err, errHarnessDormant) {
 			restoreMode = restoreWithWake
 			continue
+		}
+		if err == nil {
+			p.continuationPreviews.DeleteBySession(sessionID)
 		}
 		return resp, err
 	}
@@ -2148,6 +2164,108 @@ func harnessProviderID(kind corev1.HarnessKind, modelProvider string) string {
 		return pid
 	}
 	return strings.TrimSpace(modelProvider)
+}
+
+// collectAllSegmentPurges 在删除会话前枚举全部 session_segments（active/closed/preparing/isolated）
+// 与全部检查点清理任务，按 dedup_key = namespace_key + "\x00" + (external_session_id || external_session_path)
+// 去重并分别为每段携带其各自的 provider_id、harness_kind、namespace_key 与脱敏 launch_profile_json。
+// 对未建段存量会话回落至 ensureAndEnrichMainlinePurges 保持 100% 兼容。
+func (p *DaemonCorePool) collectAllSegmentPurges(
+	ctx context.Context,
+	existingPurges []contracts.PendingExternalPurge,
+	rec *contracts.SessionRecord,
+	defaultIsolationMode string,
+) []contracts.PendingExternalPurge {
+	if rec == nil {
+		return existingPurges
+	}
+	var segs []*contracts.SessionSegmentRecord
+	if cs, ok := p.store.(contracts.ContinuationStore); ok && cs != nil {
+		if list, err := cs.ListSessionSegments(ctx, rec.SessionID); err == nil {
+			segs = list
+		}
+	}
+	if len(segs) == 0 {
+		return ensureAndEnrichMainlinePurges(existingPurges, rec, defaultIsolationMode, true)
+	}
+
+	activeNS := ""
+	for _, seg := range segs {
+		if seg != nil && seg.State == contracts.SessionSegmentStateActive && strings.TrimSpace(seg.NamespaceKey) != "" {
+			activeNS = strings.TrimSpace(seg.NamespaceKey)
+			break
+		}
+	}
+
+	out := make([]contracts.PendingExternalPurge, 0, len(existingPurges)+len(segs))
+	seen := make(map[string]struct{}, len(existingPurges)+len(segs))
+
+	for _, item := range existingPurges {
+		if strings.TrimSpace(item.ProviderID) == "" {
+			item.ProviderID = contracts.ResolveEffectiveProviderID(rec.ProviderID, item.HarnessKind)
+		}
+		if strings.TrimSpace(item.NamespaceKey) == "" && item.HarnessKind == rec.HarnessKind && activeNS != "" {
+			item.NamespaceKey = activeNS
+		}
+		dk := buildSegmentPurgeDedupKey(item.NamespaceKey, item.ProviderID, item.ExternalSessionID, item.ExternalSessionPath)
+		if dk != "" {
+			if _, dup := seen[dk]; dup {
+				continue
+			}
+			seen[dk] = struct{}{}
+			item.DedupKey = dk
+		}
+		isoMode := p.resolveHarnessIsolationMode(ctx, item.HarnessKind, item.ProviderID)
+		item.LaunchProfileJSON = mergeSanitizedLaunchProfileJSON(
+			item.LaunchProfileJSON,
+			rec.EffectiveCWD,
+			rec.WorkspaceRoot,
+			isoMode,
+		)
+		out = append(out, item)
+	}
+
+	nowMs := currentUnixMs()
+	for _, seg := range segs {
+		if seg == nil || seg.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+			continue
+		}
+		extID := strings.TrimSpace(seg.ExternalSessionID)
+		extPath := strings.TrimSpace(seg.ExternalSessionPath)
+		if extID == "" && extPath == "" {
+			continue
+		}
+		provID := contracts.ResolveEffectiveProviderID(seg.ProviderID, seg.HarnessKind)
+		nsKey := strings.TrimSpace(seg.NamespaceKey)
+		dk := buildSegmentPurgeDedupKey(nsKey, provID, extID, extPath)
+		if dk != "" {
+			if _, dup := seen[dk]; dup {
+				continue
+			}
+			seen[dk] = struct{}{}
+		}
+		isoMode := p.resolveHarnessIsolationMode(ctx, seg.HarnessKind, provID)
+		launchJSON := mergeSanitizedLaunchProfileJSON(
+			seg.LaunchProfileJSON,
+			rec.EffectiveCWD,
+			rec.WorkspaceRoot,
+			isoMode,
+		)
+		out = append(out, contracts.PendingExternalPurge{
+			PurgeID:             "purge_" + uuid.NewString(),
+			OriginSessionID:     rec.SessionID,
+			ProviderID:          provID,
+			HarnessKind:         seg.HarnessKind,
+			NamespaceKey:        nsKey,
+			DedupKey:            dk,
+			ExternalSessionID:   extID,
+			ExternalSessionPath: extPath,
+			LaunchProfileJSON:   launchJSON,
+			NextRetryUnixMs:     nowMs,
+			CreatedUnixMs:       nowMs,
+		})
+	}
+	return out
 }
 
 func ensureAndEnrichMainlinePurges(

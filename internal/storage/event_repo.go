@@ -310,18 +310,31 @@ WHERE session_id = ? AND seq >= ?`
 		}
 	}
 
+	markers, err := queryContinuationMarkersForMessages(ctx, tx, sessionID, messages)
+	if err != nil {
+		return nil, err
+	}
+	var activeContinuation *corev1.ContinuationOperation
+	if openOp, openErr := queryLatestOpenContinuationTx(ctx, tx, sessionID); openErr != nil {
+		return nil, openErr
+	} else if openOp != nil {
+		activeContinuation = openOp.ToProto(nil)
+	}
+
 	return &contracts.SessionSnapshotData{
-		Recap:             snapshotRecap(ctx, tx, sessionID),
-		Session:           session,
-		LatestSeq:         session.LatestSeq,
-		Messages:          messages,
-		Deliveries:        deliveries,
-		PendingApprovals:  approvals,
-		RecentEvents:      recentEvents,
-		HasMoreMessages:   hasMoreMessages,
-		OldestMessageSeq:  oldestMsgSeq,
-		ExternalSubagents: extSubagents,
-		AvailableCommands: availCmds,
+		Recap:               snapshotRecap(ctx, tx, sessionID),
+		Session:             session,
+		LatestSeq:           session.LatestSeq,
+		Messages:            messages,
+		Deliveries:          deliveries,
+		PendingApprovals:    approvals,
+		RecentEvents:        recentEvents,
+		HasMoreMessages:     hasMoreMessages,
+		OldestMessageSeq:    oldestMsgSeq,
+		ExternalSubagents:   extSubagents,
+		AvailableCommands:   availCmds,
+		ContinuationMarkers: markers,
+		ActiveContinuation:  activeContinuation,
 	}, nil
 }
 
@@ -380,10 +393,15 @@ func (s *SQLiteStore) ListSessionMessages(ctx context.Context, sessionID string,
 	if err != nil {
 		return nil, err
 	}
+	markers, err := queryContinuationMarkersForMessages(ctx, tx, sessionID, messages)
+	if err != nil {
+		return nil, err
+	}
 	return &contracts.SessionMessagesPage{
-		Messages:  messages,
-		HasMore:   hasMore,
-		OldestSeq: oldestSeq,
+		Messages:            messages,
+		HasMore:             hasMore,
+		OldestSeq:           oldestSeq,
+		ContinuationMarkers: markers,
 	}, nil
 }
 
@@ -456,6 +474,10 @@ FROM messages WHERE session_id = ? AND superseded_by_seq = 0`
 	// 反转为按 seq 升序返回。
 	for i, j := 0, len(collected)-1; i < j; i, j = i+1, j-1 {
 		collected[i], collected[j] = collected[j], collected[i]
+	}
+
+	if err := hydrateMessagesTurnSegments(ctx, q, sessionID, collected); err != nil {
+		return nil, false, 0, err
 	}
 
 	var oldestSeq uint64
@@ -636,11 +658,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 				statusUpdate.UsageDelta.CostUSD,
 			)
 		}
+		var configOptsJSONPtr *string
 		if statusUpdate.ConfigOptions != nil {
 			configOptsJSON, err := marshalConfigOptions(*statusUpdate.ConfigOptions)
 			if err != nil {
 				return 0, err
 			}
+			configOptsJSONPtr = &configOptsJSON
 			setClauses = append(setClauses, "config_options_json = ?")
 			args = append(args, configOptsJSON)
 		}
@@ -672,6 +696,25 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			setClauses = append(setClauses, "handover_to_user = ?")
 			args = append(args, handoverInt)
 		}
+		if statusUpdate.ExpectedSegmentID != nil ||
+			statusUpdate.ExternalSessionID != nil ||
+			statusUpdate.ModelProvider != nil ||
+			statusUpdate.ModelID != nil ||
+			configOptsJSONPtr != nil {
+			if err := syncActiveSegmentFieldsTx(
+				ctx,
+				tx,
+				sessionID,
+				statusUpdate.ExpectedSegmentID,
+				statusUpdate.ExternalSessionID,
+				nil,
+				statusUpdate.ModelProvider,
+				statusUpdate.ModelID,
+				configOptsJSONPtr,
+			); err != nil {
+				return 0, err
+			}
+		}
 	}
 	setClauses = append(setClauses, "updated_unix_ms = ?")
 	args = append(args, updatedAt, sessionID)
@@ -693,7 +736,15 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		}
 		turnID := resolveUsageLedgerTurnID(event, msg, statusUpdate, sessionActiveTurnID, nextSeq)
 		recordedMs := resolveUsageLedgerRecordedMs(event, statusUpdate, now)
-		effectiveProvider := contracts.ResolveEffectiveProviderID(sessionProviderID, corev1.HarnessKind(sessionHarnessKind))
+		usageHarnessKind := corev1.HarnessKind(sessionHarnessKind)
+		if statusUpdate.SegmentHarnessKind != nil && *statusUpdate.SegmentHarnessKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+			usageHarnessKind = *statusUpdate.SegmentHarnessKind
+		}
+		rawUsageProvider := sessionProviderID
+		if statusUpdate.SegmentProviderID != nil && strings.TrimSpace(*statusUpdate.SegmentProviderID) != "" {
+			rawUsageProvider = strings.TrimSpace(*statusUpdate.SegmentProviderID)
+		}
+		effectiveProvider := contracts.ResolveEffectiveProviderID(rawUsageProvider, usageHarnessKind)
 		costUSD := statusUpdate.UsageDelta.CostUSD
 		if costUSD < 0 {
 			costUSD = 0
@@ -706,7 +757,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			SessionID:        sessionID,
 			TurnID:           turnID,
 			ProviderID:       effectiveProvider,
-			HarnessKind:      corev1.HarnessKind(sessionHarnessKind),
+			HarnessKind:      usageHarnessKind,
 			ModelProvider:    modelProv,
 			ModelID:          modelID,
 			ProjectID:        sessionProjectID,

@@ -736,9 +736,11 @@ func antigravityCapabilities(protoName string) *corev1.HarnessCapabilities {
 		SupportsSessionResume:        true,
 		SupportsStreaming:            true,
 		SupportsToolApproval:         true,
-		SupportsSkillIsolation:       false,
-		SupportsMcpOverride:          true,
-		SupportsConversationRollback: true,
+		SupportsSkillIsolation:            false,
+		SupportsMcpOverride:               true,
+		SupportsConversationRollback:      true,
+		SupportsCrossProviderContinuation: true,
+		SupportsNativeModelSwitch:         true,
 	}
 }
 

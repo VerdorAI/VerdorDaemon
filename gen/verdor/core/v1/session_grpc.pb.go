@@ -19,29 +19,35 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	SessionService_CreateSession_FullMethodName             = "/verdor.core.v1.SessionService/CreateSession"
-	SessionService_CreateSessionStream_FullMethodName       = "/verdor.core.v1.SessionService/CreateSessionStream"
-	SessionService_ListSessions_FullMethodName              = "/verdor.core.v1.SessionService/ListSessions"
-	SessionService_GetSessionSnapshot_FullMethodName        = "/verdor.core.v1.SessionService/GetSessionSnapshot"
-	SessionService_ClearSessionRecap_FullMethodName         = "/verdor.core.v1.SessionService/ClearSessionRecap"
-	SessionService_ListSessionMessages_FullMethodName       = "/verdor.core.v1.SessionService/ListSessionMessages"
-	SessionService_ArchiveSession_FullMethodName            = "/verdor.core.v1.SessionService/ArchiveSession"
-	SessionService_UnarchiveSession_FullMethodName          = "/verdor.core.v1.SessionService/UnarchiveSession"
-	SessionService_GetSessionArchiveSnapshot_FullMethodName = "/verdor.core.v1.SessionService/GetSessionArchiveSnapshot"
-	SessionService_ReclaimArchivedWorktree_FullMethodName   = "/verdor.core.v1.SessionService/ReclaimArchivedWorktree"
-	SessionService_DeleteSession_FullMethodName             = "/verdor.core.v1.SessionService/DeleteSession"
-	SessionService_WatchSession_FullMethodName              = "/verdor.core.v1.SessionService/WatchSession"
-	SessionService_SendSessionCommand_FullMethodName        = "/verdor.core.v1.SessionService/SendSessionCommand"
-	SessionService_UpdateSessionMetadata_FullMethodName     = "/verdor.core.v1.SessionService/UpdateSessionMetadata"
-	SessionService_ListTagDefinitions_FullMethodName        = "/verdor.core.v1.SessionService/ListTagDefinitions"
-	SessionService_UpsertTagDefinition_FullMethodName       = "/verdor.core.v1.SessionService/UpsertTagDefinition"
-	SessionService_DeleteTagDefinition_FullMethodName       = "/verdor.core.v1.SessionService/DeleteTagDefinition"
-	SessionService_ListSessionForkPoints_FullMethodName     = "/verdor.core.v1.SessionService/ListSessionForkPoints"
-	SessionService_ForkSession_FullMethodName               = "/verdor.core.v1.SessionService/ForkSession"
-	SessionService_RollbackSession_FullMethodName           = "/verdor.core.v1.SessionService/RollbackSession"
-	SessionService_RedoSession_FullMethodName               = "/verdor.core.v1.SessionService/RedoSession"
-	SessionService_ListTurnCheckpoints_FullMethodName       = "/verdor.core.v1.SessionService/ListTurnCheckpoints"
-	SessionService_GetTurnCheckpointDiff_FullMethodName     = "/verdor.core.v1.SessionService/GetTurnCheckpointDiff"
+	SessionService_CreateSession_FullMethodName               = "/verdor.core.v1.SessionService/CreateSession"
+	SessionService_CreateSessionStream_FullMethodName         = "/verdor.core.v1.SessionService/CreateSessionStream"
+	SessionService_ListSessions_FullMethodName                = "/verdor.core.v1.SessionService/ListSessions"
+	SessionService_GetSessionSnapshot_FullMethodName          = "/verdor.core.v1.SessionService/GetSessionSnapshot"
+	SessionService_ClearSessionRecap_FullMethodName           = "/verdor.core.v1.SessionService/ClearSessionRecap"
+	SessionService_ListSessionMessages_FullMethodName         = "/verdor.core.v1.SessionService/ListSessionMessages"
+	SessionService_ArchiveSession_FullMethodName              = "/verdor.core.v1.SessionService/ArchiveSession"
+	SessionService_UnarchiveSession_FullMethodName            = "/verdor.core.v1.SessionService/UnarchiveSession"
+	SessionService_GetSessionArchiveSnapshot_FullMethodName   = "/verdor.core.v1.SessionService/GetSessionArchiveSnapshot"
+	SessionService_ReclaimArchivedWorktree_FullMethodName     = "/verdor.core.v1.SessionService/ReclaimArchivedWorktree"
+	SessionService_DeleteSession_FullMethodName               = "/verdor.core.v1.SessionService/DeleteSession"
+	SessionService_WatchSession_FullMethodName                = "/verdor.core.v1.SessionService/WatchSession"
+	SessionService_SendSessionCommand_FullMethodName          = "/verdor.core.v1.SessionService/SendSessionCommand"
+	SessionService_UpdateSessionMetadata_FullMethodName       = "/verdor.core.v1.SessionService/UpdateSessionMetadata"
+	SessionService_ListTagDefinitions_FullMethodName          = "/verdor.core.v1.SessionService/ListTagDefinitions"
+	SessionService_UpsertTagDefinition_FullMethodName         = "/verdor.core.v1.SessionService/UpsertTagDefinition"
+	SessionService_DeleteTagDefinition_FullMethodName         = "/verdor.core.v1.SessionService/DeleteTagDefinition"
+	SessionService_ListSessionForkPoints_FullMethodName       = "/verdor.core.v1.SessionService/ListSessionForkPoints"
+	SessionService_ForkSession_FullMethodName                 = "/verdor.core.v1.SessionService/ForkSession"
+	SessionService_RollbackSession_FullMethodName             = "/verdor.core.v1.SessionService/RollbackSession"
+	SessionService_RedoSession_FullMethodName                 = "/verdor.core.v1.SessionService/RedoSession"
+	SessionService_ListTurnCheckpoints_FullMethodName         = "/verdor.core.v1.SessionService/ListTurnCheckpoints"
+	SessionService_GetTurnCheckpointDiff_FullMethodName       = "/verdor.core.v1.SessionService/GetTurnCheckpointDiff"
+	SessionService_PrepareContinuation_FullMethodName         = "/verdor.core.v1.SessionService/PrepareContinuation"
+	SessionService_ReadContinuationPreview_FullMethodName     = "/verdor.core.v1.SessionService/ReadContinuationPreview"
+	SessionService_GenerateContinuationSummary_FullMethodName = "/verdor.core.v1.SessionService/GenerateContinuationSummary"
+	SessionService_CommitContinuation_FullMethodName          = "/verdor.core.v1.SessionService/CommitContinuation"
+	SessionService_GetContinuation_FullMethodName             = "/verdor.core.v1.SessionService/GetContinuation"
+	SessionService_CancelContinuation_FullMethodName          = "/verdor.core.v1.SessionService/CancelContinuation"
 )
 
 // SessionServiceClient is the client API for SessionService service.
@@ -78,6 +84,13 @@ type SessionServiceClient interface {
 	RedoSession(ctx context.Context, in *RedoSessionRequest, opts ...grpc.CallOption) (*RedoSessionResponse, error)
 	ListTurnCheckpoints(ctx context.Context, in *ListTurnCheckpointsRequest, opts ...grpc.CallOption) (*ListTurnCheckpointsResponse, error)
 	GetTurnCheckpointDiff(ctx context.Context, in *GetTurnCheckpointDiffRequest, opts ...grpc.CallOption) (*GetTurnCheckpointDiffResponse, error)
+	PrepareContinuation(ctx context.Context, in *PrepareContinuationRequest, opts ...grpc.CallOption) (*PrepareContinuationResponse, error)
+	ReadContinuationPreview(ctx context.Context, in *ReadContinuationPreviewRequest, opts ...grpc.CallOption) (*ReadContinuationPreviewResponse, error)
+	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+	GenerateContinuationSummary(ctx context.Context, in *GenerateContinuationSummaryRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ContinuationSummaryFrame], error)
+	CommitContinuation(ctx context.Context, in *CommitContinuationRequest, opts ...grpc.CallOption) (*CommitContinuationResponse, error)
+	GetContinuation(ctx context.Context, in *GetContinuationRequest, opts ...grpc.CallOption) (*GetContinuationResponse, error)
+	CancelContinuation(ctx context.Context, in *CancelContinuationRequest, opts ...grpc.CallOption) (*CancelContinuationResponse, error)
 }
 
 type sessionServiceClient struct {
@@ -336,6 +349,75 @@ func (c *sessionServiceClient) GetTurnCheckpointDiff(ctx context.Context, in *Ge
 	return out, nil
 }
 
+func (c *sessionServiceClient) PrepareContinuation(ctx context.Context, in *PrepareContinuationRequest, opts ...grpc.CallOption) (*PrepareContinuationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PrepareContinuationResponse)
+	err := c.cc.Invoke(ctx, SessionService_PrepareContinuation_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) ReadContinuationPreview(ctx context.Context, in *ReadContinuationPreviewRequest, opts ...grpc.CallOption) (*ReadContinuationPreviewResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadContinuationPreviewResponse)
+	err := c.cc.Invoke(ctx, SessionService_ReadContinuationPreview_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) GenerateContinuationSummary(ctx context.Context, in *GenerateContinuationSummaryRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ContinuationSummaryFrame], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &SessionService_ServiceDesc.Streams[2], SessionService_GenerateContinuationSummary_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[GenerateContinuationSummaryRequest, ContinuationSummaryFrame]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type SessionService_GenerateContinuationSummaryClient = grpc.ServerStreamingClient[ContinuationSummaryFrame]
+
+func (c *sessionServiceClient) CommitContinuation(ctx context.Context, in *CommitContinuationRequest, opts ...grpc.CallOption) (*CommitContinuationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CommitContinuationResponse)
+	err := c.cc.Invoke(ctx, SessionService_CommitContinuation_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) GetContinuation(ctx context.Context, in *GetContinuationRequest, opts ...grpc.CallOption) (*GetContinuationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetContinuationResponse)
+	err := c.cc.Invoke(ctx, SessionService_GetContinuation_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) CancelContinuation(ctx context.Context, in *CancelContinuationRequest, opts ...grpc.CallOption) (*CancelContinuationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelContinuationResponse)
+	err := c.cc.Invoke(ctx, SessionService_CancelContinuation_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SessionServiceServer is the server API for SessionService service.
 // All implementations must embed UnimplementedSessionServiceServer
 // for forward compatibility.
@@ -370,6 +452,13 @@ type SessionServiceServer interface {
 	RedoSession(context.Context, *RedoSessionRequest) (*RedoSessionResponse, error)
 	ListTurnCheckpoints(context.Context, *ListTurnCheckpointsRequest) (*ListTurnCheckpointsResponse, error)
 	GetTurnCheckpointDiff(context.Context, *GetTurnCheckpointDiffRequest) (*GetTurnCheckpointDiffResponse, error)
+	PrepareContinuation(context.Context, *PrepareContinuationRequest) (*PrepareContinuationResponse, error)
+	ReadContinuationPreview(context.Context, *ReadContinuationPreviewRequest) (*ReadContinuationPreviewResponse, error)
+	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+	GenerateContinuationSummary(*GenerateContinuationSummaryRequest, grpc.ServerStreamingServer[ContinuationSummaryFrame]) error
+	CommitContinuation(context.Context, *CommitContinuationRequest) (*CommitContinuationResponse, error)
+	GetContinuation(context.Context, *GetContinuationRequest) (*GetContinuationResponse, error)
+	CancelContinuation(context.Context, *CancelContinuationRequest) (*CancelContinuationResponse, error)
 	mustEmbedUnimplementedSessionServiceServer()
 }
 
@@ -448,6 +537,24 @@ func (UnimplementedSessionServiceServer) ListTurnCheckpoints(context.Context, *L
 }
 func (UnimplementedSessionServiceServer) GetTurnCheckpointDiff(context.Context, *GetTurnCheckpointDiffRequest) (*GetTurnCheckpointDiffResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetTurnCheckpointDiff not implemented")
+}
+func (UnimplementedSessionServiceServer) PrepareContinuation(context.Context, *PrepareContinuationRequest) (*PrepareContinuationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PrepareContinuation not implemented")
+}
+func (UnimplementedSessionServiceServer) ReadContinuationPreview(context.Context, *ReadContinuationPreviewRequest) (*ReadContinuationPreviewResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadContinuationPreview not implemented")
+}
+func (UnimplementedSessionServiceServer) GenerateContinuationSummary(*GenerateContinuationSummaryRequest, grpc.ServerStreamingServer[ContinuationSummaryFrame]) error {
+	return status.Error(codes.Unimplemented, "method GenerateContinuationSummary not implemented")
+}
+func (UnimplementedSessionServiceServer) CommitContinuation(context.Context, *CommitContinuationRequest) (*CommitContinuationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CommitContinuation not implemented")
+}
+func (UnimplementedSessionServiceServer) GetContinuation(context.Context, *GetContinuationRequest) (*GetContinuationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetContinuation not implemented")
+}
+func (UnimplementedSessionServiceServer) CancelContinuation(context.Context, *CancelContinuationRequest) (*CancelContinuationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelContinuation not implemented")
 }
 func (UnimplementedSessionServiceServer) mustEmbedUnimplementedSessionServiceServer() {}
 func (UnimplementedSessionServiceServer) testEmbeddedByValue()                        {}
@@ -870,6 +977,107 @@ func _SessionService_GetTurnCheckpointDiff_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SessionService_PrepareContinuation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PrepareContinuationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).PrepareContinuation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_PrepareContinuation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).PrepareContinuation(ctx, req.(*PrepareContinuationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_ReadContinuationPreview_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadContinuationPreviewRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).ReadContinuationPreview(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_ReadContinuationPreview_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).ReadContinuationPreview(ctx, req.(*ReadContinuationPreviewRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_GenerateContinuationSummary_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(GenerateContinuationSummaryRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(SessionServiceServer).GenerateContinuationSummary(m, &grpc.GenericServerStream[GenerateContinuationSummaryRequest, ContinuationSummaryFrame]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type SessionService_GenerateContinuationSummaryServer = grpc.ServerStreamingServer[ContinuationSummaryFrame]
+
+func _SessionService_CommitContinuation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CommitContinuationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).CommitContinuation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_CommitContinuation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).CommitContinuation(ctx, req.(*CommitContinuationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_GetContinuation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetContinuationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).GetContinuation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_GetContinuation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).GetContinuation(ctx, req.(*GetContinuationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_CancelContinuation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelContinuationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).CancelContinuation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_CancelContinuation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).CancelContinuation(ctx, req.(*CancelContinuationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SessionService_ServiceDesc is the grpc.ServiceDesc for SessionService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -961,6 +1169,26 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "GetTurnCheckpointDiff",
 			Handler:    _SessionService_GetTurnCheckpointDiff_Handler,
 		},
+		{
+			MethodName: "PrepareContinuation",
+			Handler:    _SessionService_PrepareContinuation_Handler,
+		},
+		{
+			MethodName: "ReadContinuationPreview",
+			Handler:    _SessionService_ReadContinuationPreview_Handler,
+		},
+		{
+			MethodName: "CommitContinuation",
+			Handler:    _SessionService_CommitContinuation_Handler,
+		},
+		{
+			MethodName: "GetContinuation",
+			Handler:    _SessionService_GetContinuation_Handler,
+		},
+		{
+			MethodName: "CancelContinuation",
+			Handler:    _SessionService_CancelContinuation_Handler,
+		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
@@ -971,6 +1199,11 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "WatchSession",
 			Handler:       _SessionService_WatchSession_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "GenerateContinuationSummary",
+			Handler:       _SessionService_GenerateContinuationSummary_Handler,
 			ServerStreams: true,
 		},
 	},

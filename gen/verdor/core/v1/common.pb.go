@@ -934,8 +934,11 @@ type HarnessCapabilities struct {
 	SupportsConversationRollback bool `protobuf:"varint,16,opt,name=supports_conversation_rollback,json=supportsConversationRollback,proto3" json:"supports_conversation_rollback,omitempty"`
 	// Follow-ups are held by the session actor until the entire turn completes.
 	DaemonFollowUp bool `protobuf:"varint,17,opt,name=daemon_follow_up,json=daemonFollowUp,proto3" json:"daemon_follow_up,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Field 18..19 reserved for cross-provider continuation (design/0050).
+	SupportsCrossProviderContinuation bool `protobuf:"varint,18,opt,name=supports_cross_provider_continuation,json=supportsCrossProviderContinuation,proto3" json:"supports_cross_provider_continuation,omitempty"`
+	SupportsNativeModelSwitch         bool `protobuf:"varint,19,opt,name=supports_native_model_switch,json=supportsNativeModelSwitch,proto3" json:"supports_native_model_switch,omitempty"`
+	unknownFields                     protoimpl.UnknownFields
+	sizeCache                         protoimpl.SizeCache
 }
 
 func (x *HarnessCapabilities) Reset() {
@@ -1069,6 +1072,20 @@ func (x *HarnessCapabilities) GetSupportsConversationRollback() bool {
 func (x *HarnessCapabilities) GetDaemonFollowUp() bool {
 	if x != nil {
 		return x.DaemonFollowUp
+	}
+	return false
+}
+
+func (x *HarnessCapabilities) GetSupportsCrossProviderContinuation() bool {
+	if x != nil {
+		return x.SupportsCrossProviderContinuation
+	}
+	return false
+}
+
+func (x *HarnessCapabilities) GetSupportsNativeModelSwitch() bool {
+	if x != nil {
+		return x.SupportsNativeModelSwitch
 	}
 	return false
 }
@@ -1799,7 +1816,7 @@ var File_verdor_core_v1_common_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\n" +
-	"\x1bverdor/core/v1/common.proto\x12\x0everdor.core.v1\"\xbf\x06\n" +
+	"\x1bverdor/core/v1/common.proto\x12\x0everdor.core.v1\"\xd1\a\n" +
 	"\x13HarnessCapabilities\x12%\n" +
 	"\x0esupports_steer\x18\x01 \x01(\bR\rsupportsSteer\x12,\n" +
 	"\x12supports_follow_up\x18\x02 \x01(\bR\x10supportsFollowUp\x12:\n" +
@@ -1816,7 +1833,9 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\x16supports_queue_control\x18\f \x01(\bR\x14supportsQueueControl\x12A\n" +
 	"\x1dsupports_structured_ui_prompt\x18\r \x01(\bR\x1asupportsStructuredUiPrompt\x12D\n" +
 	"\x1esupports_conversation_rollback\x18\x10 \x01(\bR\x1csupportsConversationRollback\x12(\n" +
-	"\x10daemon_follow_up\x18\x11 \x01(\bR\x0edaemonFollowUp\"m\n" +
+	"\x10daemon_follow_up\x18\x11 \x01(\bR\x0edaemonFollowUp\x12O\n" +
+	"$supports_cross_provider_continuation\x18\x12 \x01(\bR!supportsCrossProviderContinuation\x12?\n" +
+	"\x1csupports_native_model_switch\x18\x13 \x01(\bR\x19supportsNativeModelSwitch\"m\n" +
 	"\x11HarnessAuthMethod\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +

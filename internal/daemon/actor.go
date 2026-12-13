@@ -43,6 +43,8 @@ type SessionActorConfig struct {
 	InitialMCPToken               string                                                                                                                                                    // 随初始 Harness 签发的一次性 MCP Bridge Token（供首次休眠精确吊销）
 	InitialExternalSubagents      []*corev1.ExternalSubagentSnapshot                                                                                                                        // 休眠/冷启动恢复时从事件表水合的外部子代理快照
 	InitialAvailableCommands      []*corev1.SlashCommandInfo                                                                                                                                // 休眠/冷启动恢复时从事件表水合的引擎动态斜杠命令快照
+	ContinuationReadOnly          bool                                                                                                                                                      // 启动恢复发现已建段会话缺失唯一 active 段时置为 true，仅允许只读核对
+	InitialOpenContinuation       *contracts.ContinuationOperationRecord                                                                                                                    // 启动恢复存在未终结接续（如 reconcile_required）时注入 Actor 锁定写操作
 	recaps                        *recapScheduler
 	DeliverySettings              func() (mergeSteering, mergeFollowUp bool)
 	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
@@ -62,10 +64,8 @@ type SessionActorConfig struct {
 // 所有可变会话状态均严格归属于内部唯一事件循环 goroutine，
 // 从而在不引入粗粒度锁的情况下保持严格的帧序一致性，并对慢消费者执行单流隔离断路保护。
 type SessionActor struct {
-	sessionID         string             // 所托管会话唯一标识
-	parentSessionID   string             // 发起派生的顶层父会话 ID（不可变，顶层会话为空）
-	harnessKind       corev1.HarnessKind // 绑定的执行引擎类型（不可变，供池级无锁读取）
-	providerID        string             // 绑定的规范逻辑助手 ID（不可变，供池级无锁读取）
+	sessionID         string        // 所托管会话唯一标识
+	parentSessionID   string        // 发起派生的顶层父会话 ID（不可变，顶层会话为空）
 	subSessionDepth   uint32        // 会话派生深度（不可变，0=顶层，1=SubSession）
 	daemonEpoch       string        // 守护进程启动纪元标识
 	heartbeatInterval time.Duration // 订阅流心跳周期
@@ -96,17 +96,23 @@ type SessionActor struct {
 	onPurgeQueued                 func()
 	quotaObserver                 contracts.QuotaObserver
 	workspaceCheckpointer         contracts.WorkspaceCheckpointer
+	rollbackFactory               contracts.RollbackCoordinatorFactory
 	rollback                      contracts.SessionRollbackCoordinator
 	firstUserPromptFired          bool                     // 标记当前 Actor 是否已触发首轮用户消息回调（仅由 Actor 主循环独占读写）
 	harness                       contracts.HarnessSession // 底层执行引擎会话驱动（由主循环写入，经 metaMu 同步供跨协程安全读取）
 	activeMCPToken                string                   // 当前活跃底层 Harness 对应的当次 MCP Token（仅由 Actor 主循环独占读写）
 
 	session                contracts.SessionRecord                     // 当前会话元数据与累计使用量状态（仅由 Actor 主循环 goroutine 独占读写）
+	activeSegmentID        uint64                                      // 当前活跃运行段编号（未建段存量会话为 0，仅由 Actor 主循环独占读写）
+	segmentCount           uint32                                      // 当前会话累计运行段数量（仅由 Actor 主循环独占读写）
+	continuationReadOnly   bool                                        // 已建段会话缺失唯一 active 段时置为 true，拒绝全部写操作仅允许只读核对
+	continuationOp         *inFlightContinuation                       // 当前正在进行中或待人工核对的跨渠道接续操作（仅由 Actor 主循环独占读写）
 	initialSkillsInjected  bool                                        // 标记无虚拟项目会话是否已完成首轮 Skill 索引提示（仅由 Actor 主循环读写）
 	turnUsageEmitted       bool                                        // 标记当前活跃回合是否已通过 UsageUpdated 完成计费增量记账，防止 TurnSettled 二次累加
 	lastContextWindow      *contracts.ContextWindowSnapshot            // 当前会话最新校准的真实上下文窗口占用快照（与累计计费解耦）
 	delivery               actorDelivery                               // 仅由 loop 修改；快照从持久化事务读取。
 	harnessGen             uint64                                      // 底层 HarnessSession 代次号，用于隔离热重启/休眠时旧连接吐出的残留事件
+	harnessPumpSegID       *atomic.Uint64                              // 当前活跃事件泵绑定的运行段号（仅在首次 0->1 懒回填时原地晋升，换段时创建新实例隔离旧泵）
 	activeToolCalls          map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
 	boundApprovalToolCallIDs map[string]string                           // 当前轮次已绑定到上游真实 ToolCallID 的外部审批映射（approvalID -> toolCallID），避免并发同名调用冲突
 	harnessApprovalIDs       map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
@@ -126,8 +132,13 @@ type SessionActor struct {
 	subs                   map[uint64]*sessionSubscriber               // 当前活跃的流订阅者集合（仅由 Actor 主循环读写）
 	acc                    turnAccumulator                             // 当前回合流式内容块归并器（仅由 Actor 主循环读写）
 
-	metaMu             sync.RWMutex                // 轻量保护跨协程只读/排队状态（projectID、workspaceRoot、projectionDir、topoEpoch、activeTurnID、subSessionState、titleMirror、capsMirror、lastHibernateDone、evictDone、latestSandboxPaths、pendingTopoUpdates）
-	projectID          string                      // 关联虚拟项目 ID 镜像
+	metaMu                     sync.RWMutex                // 轻量保护跨协程只读/排队状态（harnessKindMirror、providerIDMirror、activeSegmentIDMirror、segmentCountMirror、continuationReadOnlyMirror、projectID、workspaceRoot、projectionDir、topoEpoch、activeTurnID、subSessionState、titleMirror、capsMirror、lastHibernateDone、evictDone、latestSandboxPaths、pendingTopoUpdates）
+	harnessKindMirror          corev1.HarnessKind          // 当前生效执行引擎类型镜像（跨段切换后由主循环原子刷新，供池级并发安全读取）
+	providerIDMirror           string                      // 当前生效规范逻辑助手 ID 镜像（跨段切换后由主循环原子刷新，供池级并发安全读取）
+	activeSegmentIDMirror      uint64                      // 当前活跃运行段编号镜像（供跨协程无锁读及回退事务段版本守卫读取）
+	segmentCountMirror         uint32                      // 当前累计运行段数量镜像
+	continuationReadOnlyMirror bool                        // 只读核对态镜像
+	projectID                  string                      // 关联虚拟项目 ID 镜像
 	workspaceRoot      string                      // 会话主工作区根目录镜像
 	projectionDir      string                      // 虚拟项目投影目录镜像
 	projectStateDirty  bool                        // 标记 SyncProjectState/QueueTopologyUpdate 已更新项目绑定（含解绑清空）
@@ -171,7 +182,13 @@ type SessionActor struct {
 	sessionSnapshotCh     chan sessionSnapshotReq          // 供 EnsureHarness 无竞态拷贝最新 SessionRecord 快照的通道
 	refreshConfigCh       chan refreshConfigOptionsReq     // 配置变更后串行刷新底层动态配置项并广播的通道
 	workspaceSyncCh       chan struct{}                    // 动态挂载目录变更触发共享池会话安全边界重建的合并信号通道
-	harnessEvents         chan harnessEventEnvelope        // 桥接自 Harness 的带代次有序规范事件与 EOF 通道
+	contCheckCh           chan continuationCheckReq        // PrepareContinuation 检查会话空闲与当前段信息的通道
+	contBeginCh           chan continuationBeginReq        // CommitContinuation 在 Actor 主循环抢占发送权并登记候选段的通道
+	contUpdateCh          chan continuationUpdateReq       // 换段阶段推进并广播 ContinuationUpdatedEvent 的通道
+	contCommitCh          chan continuationCommitReq       // 收到首轮接纳回执并完成 SQLite 事务后在 Actor 主循环原子换段与重放事件的通道
+	contAbortCh           chan continuationAbortReq        // 换段失败、取消或转入 reconcile_required 时收敛 Actor 状态的通道
+	contCancelCh          chan continuationCancelReq       // CancelContinuation 取消未投递换段或放弃 reconcile_required 的通道
+	harnessEvents         chan harnessEventEnvelope        // 桥接自 Harness 的带代次与段号有序规范事件与 EOF 通道
 	stopCh                chan struct{}                    // 触发 Actor 主循环退出的停止信号
 	doneCh                chan struct{}                    // Actor 主循环彻底退出后的完成信号
 	stopOnce              sync.Once                        // 保证 stopCh 仅关闭一次
@@ -184,9 +201,10 @@ type earlyApprovalCancel struct {
 }
 
 type harnessEventEnvelope struct {
-	gen    uint64
-	ev     contracts.CanonicalEvent
-	closed bool
+	segmentID uint64
+	gen       uint64
+	ev        contracts.CanonicalEvent
+	closed    bool
 }
 
 type subSessionStateSyncReq struct {
@@ -261,11 +279,10 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		projDir = rec.EffectiveCWD
 	}
 
+	effectiveProviderID := contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
 	actor := &SessionActor{
 		sessionID:                     rec.SessionID,
 		parentSessionID:               rec.ParentSessionID,
-		harnessKind:                   rec.HarnessKind,
-		providerID:                    contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind),
 		subSessionDepth:               rec.SubSessionDepth,
 		daemonEpoch:                   cfg.DaemonEpoch,
 		heartbeatInterval:             hb,
@@ -295,15 +312,23 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onPurgeQueued:                 cfg.OnPurgeQueued,
 		quotaObserver:                 cfg.QuotaObserver,
 		workspaceCheckpointer:         cfg.WorkspaceCheckpointer,
-		rollback:                      newActorRollbackCoordinator(cfg, rec),
+		rollbackFactory:               cfg.RollbackFactory,
 		harness:                       cfg.Harness,
 		activeMCPToken:                cfg.InitialMCPToken,
 		session:                       rec,
+		activeSegmentID:               rec.ActiveSegmentID,
+		segmentCount:                  rec.SegmentCount,
+		continuationReadOnly:          cfg.ContinuationReadOnly,
 		activeToolCalls:               make(map[string]struct{}),
 		boundApprovalToolCallIDs:      make(map[string]string),
 		harnessApprovalIDs:            make(map[string]struct{}),
 		earlyCanceledApprovals:        make(map[string]earlyApprovalCancel),
 		externalSubagents:             make(map[string]*corev1.ExternalSubagentSnapshot),
+		harnessKindMirror:             rec.HarnessKind,
+		providerIDMirror:              effectiveProviderID,
+		activeSegmentIDMirror:         rec.ActiveSegmentID,
+		segmentCountMirror:            rec.SegmentCount,
+		continuationReadOnlyMirror:    cfg.ContinuationReadOnly,
 		projectID:                     rec.ProjectID,
 		workspaceRoot:                 rec.WorkspaceRoot,
 		projectionDir:                 projDir,
@@ -335,10 +360,33 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		refreshConfigCh:               make(chan refreshConfigOptionsReq, 8),
 		workspaceSyncCh:               make(chan struct{}, 1),
 		workspaceSyncDebounce:         defaultWorkspaceSyncDebounce,
+		contCheckCh:                   make(chan continuationCheckReq, 8),
+		contBeginCh:                   make(chan continuationBeginReq, 4),
+		contUpdateCh:                  make(chan continuationUpdateReq, 8),
+		contCommitCh:                  make(chan continuationCommitReq, 4),
+		contAbortCh:                   make(chan continuationAbortReq, 4),
+		contCancelCh:                  make(chan continuationCancelReq, 4),
 		harnessEvents:                 make(chan harnessEventEnvelope, 256),
 		stopCh:                        make(chan struct{}),
 		doneCh:                        make(chan struct{}),
 	}
+	if cfg.InitialOpenContinuation != nil {
+		op := cfg.InitialOpenContinuation
+		actor.continuationOp = &inFlightContinuation{
+			operationID:         op.OperationID,
+			clientID:            op.ClientID,
+			sourceSegmentID:     op.SourceSegmentID,
+			targetSegmentID:     op.TargetSegmentID,
+			mode:                op.Mode,
+			phase:               op.Phase,
+			targetTurnID:        op.TargetTurnID,
+			requestDigestSHA256: op.RequestDigestSHA256,
+			reconcileRequired:   op.Phase == corev1.ContinuationPhase_CONTINUATION_PHASE_RECONCILE_REQUIRED,
+		}
+		actor.session.PendingContinuationID = op.OperationID
+		actor.session.ContinuationState = op.Phase
+	}
+	actor.rollback = actor.buildRollbackCoordinator(rec, cfg.Harness)
 	for _, snap := range cfg.InitialExternalSubagents {
 		if snap != nil && snap.GetSubagentId() != "" {
 			actor.externalSubagents[snap.GetSubagentId()] = proto.Clone(snap).(*corev1.ExternalSubagentSnapshot)
@@ -364,8 +412,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 	}
 
 	actor.delivery.init(cfg.Store, cfg.DeliverySettings)
-	if cfg.Harness != nil && cfg.Harness.Events() != nil {
-		go actor.pumpHarnessEvents(actor.harnessGen, cfg.Harness.Events())
+	if cfg.Harness != nil {
+		actor.startHarnessEventPump(cfg.Harness.Events())
 	}
 	go actor.loop()
 	return actor
@@ -569,9 +617,52 @@ func (a *SessionActor) ParentSessionID() string {
 	return a.parentSessionID
 }
 
-// ProviderID 返回当前会话绑定的规范逻辑助手 ID（无锁只读）。
+// ProviderID 线程安全地返回当前会话绑定的规范逻辑助手 ID 镜像。
 func (a *SessionActor) ProviderID() string {
-	return a.providerID
+	a.metaMu.RLock()
+	pid := a.providerIDMirror
+	a.metaMu.RUnlock()
+	return pid
+}
+
+// ActiveSegmentID 线程安全地返回当前会话活跃运行段编号（未建段存量会话为 0）。
+func (a *SessionActor) ActiveSegmentID() uint64 {
+	a.metaMu.RLock()
+	segID := a.activeSegmentIDMirror
+	a.metaMu.RUnlock()
+	return segID
+}
+
+// SegmentCount 线程安全地返回当前会话累计运行段数量镜像。
+func (a *SessionActor) SegmentCount() uint32 {
+	a.metaMu.RLock()
+	cnt := a.segmentCountMirror
+	a.metaMu.RUnlock()
+	return cnt
+}
+
+// IsContinuationReadOnly 报告当前会话是否因启动恢复异常处于只读核对态。
+func (a *SessionActor) IsContinuationReadOnly() bool {
+	a.metaMu.RLock()
+	ro := a.continuationReadOnlyMirror
+	a.metaMu.RUnlock()
+	return ro
+}
+
+func (a *SessionActor) setSegmentAndProviderMirrors(providerID string, kind corev1.HarnessKind, modelID string, activeSegID uint64, segCount uint32) {
+	a.metaMu.Lock()
+	a.providerIDMirror = contracts.ResolveEffectiveProviderID(providerID, kind)
+	a.harnessKindMirror = kind
+	a.modelIDMirror = modelID
+	a.activeSegmentIDMirror = activeSegID
+	a.segmentCountMirror = segCount
+	a.metaMu.Unlock()
+}
+
+func (a *SessionActor) setModelIDMirror(modelID string) {
+	a.metaMu.Lock()
+	a.modelIDMirror = modelID
+	a.metaMu.Unlock()
 }
 
 // SubSessionDepth 返回当前会话的派生深度（0=顶层会话，1=SubSession）。
@@ -957,22 +1048,33 @@ func (a *SessionActor) drainTopologyUpdates() []string {
 	return out
 }
 
-func (a *SessionActor) pumpHarnessEvents(gen uint64, src <-chan contracts.CanonicalEvent) {
+func (a *SessionActor) startHarnessEventPump(src <-chan contracts.CanonicalEvent) {
+	if src == nil {
+		return
+	}
+	segRef := &atomic.Uint64{}
+	segRef.Store(a.activeSegmentID)
+	a.harnessPumpSegID = segRef
+	go a.pumpHarnessEvents(segRef, a.harnessGen, src)
+}
+
+func (a *SessionActor) pumpHarnessEvents(segRef *atomic.Uint64, gen uint64, src <-chan contracts.CanonicalEvent) {
 	for {
 		select {
 		case <-a.stopCh:
 			return
 		case ev, ok := <-src:
+			segID := segRef.Load()
 			if !ok {
 				// 将 EOF 与普通规范事件投入同一有序通道，严格保证前序 TurnSettled 事件结算完成后再处理流关闭卸载。
 				select {
-				case a.harnessEvents <- harnessEventEnvelope{gen: gen, closed: true}:
+				case a.harnessEvents <- harnessEventEnvelope{segmentID: segID, gen: gen, closed: true}:
 				case <-a.stopCh:
 				}
 				return
 			}
 			select {
-			case a.harnessEvents <- harnessEventEnvelope{gen: gen, ev: ev}:
+			case a.harnessEvents <- harnessEventEnvelope{segmentID: segID, gen: gen, ev: ev}:
 			case <-a.stopCh:
 				return
 			}
@@ -1012,7 +1114,7 @@ func (a *SessionActor) loop() {
 		case frame := <-a.liveFrameCh:
 			a.fanoutLiveFrame(frame)
 		case env := <-a.harnessEvents:
-			if env.gen == a.harnessGen {
+			if env.segmentID == a.activeSegmentID && env.gen == a.harnessGen {
 				if env.closed {
 					a.handleHarnessStreamClosed(env.gen)
 				} else {
@@ -1049,6 +1151,18 @@ func (a *SessionActor) loop() {
 		case req := <-a.redoCh:
 			resp, err := a.handleRedoSession(req.ctx, req.req)
 			req.respCh <- redoSessionResult{resp: resp, err: err}
+		case req := <-a.contCheckCh:
+			req.respCh <- a.handleCheckContinuationReady(req)
+		case req := <-a.contBeginCh:
+			req.respCh <- a.handleBeginContinuation(req)
+		case req := <-a.contUpdateCh:
+			req.respCh <- a.handleUpdateContinuationPhase(req)
+		case req := <-a.contCommitCh:
+			req.respCh <- a.handleCommitContinuationSwitch(req)
+		case req := <-a.contAbortCh:
+			req.respCh <- a.handleAbortContinuation(req)
+		case req := <-a.contCancelCh:
+			req.respCh <- a.handleCancelContinuationInLoop(req)
 		}
 	}
 }
@@ -1117,6 +1231,28 @@ func (a *SessionActor) persistAndFanout(
 	msg *contracts.StoredMessage,
 	statusUpdate *contracts.SessionStatusUpdate,
 ) (uint64, error) {
+	effectiveUpdate := statusUpdate
+	if statusUpdate != nil {
+		if a.activeSegmentID > 0 {
+			updCopy := *statusUpdate
+			if updCopy.ExpectedSegmentID == nil {
+				segID := a.activeSegmentID
+				updCopy.ExpectedSegmentID = &segID
+			}
+			if updCopy.SegmentProviderID == nil {
+				provID := contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind)
+				updCopy.SegmentProviderID = &provID
+			}
+			if updCopy.SegmentHarnessKind == nil {
+				hk := a.session.HarnessKind
+				updCopy.SegmentHarnessKind = &hk
+			}
+			effectiveUpdate = &updCopy
+		}
+		if statusUpdate.ModelID != nil {
+			a.setModelIDMirror(*statusUpdate.ModelID)
+		}
+	}
 	var seq uint64
 	if a.store != nil {
 		payloadBytes, _ := proto.Marshal(frame)
@@ -1128,7 +1264,7 @@ func (a *SessionActor) persistAndFanout(
 			TimestampUnixMs: frame.GetTimestampUnixMs(),
 			Frame:           frame,
 			PayloadBytes:    payloadBytes,
-		}, msg, statusUpdate)
+		}, msg, effectiveUpdate)
 		if err != nil {
 			return 0, err
 		}

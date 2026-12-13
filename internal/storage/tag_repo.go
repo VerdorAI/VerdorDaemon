@@ -599,6 +599,10 @@ GROUP BY session_id`, args...)
 	}
 	_ = deltaRows.Close()
 
+	if err := hydrateSessionsContinuationExtras(ctx, q, inClause, args, byID); err != nil {
+		return err
+	}
+
 	// 若输入 recs 中存在同一 session_id 重复指针，确保全部一致。
 	for _, r := range recs {
 		if r == nil {
@@ -607,6 +611,10 @@ GROUP BY session_id`, args...)
 		if canonical, ok := byID[r.SessionID]; ok && canonical != r {
 			r.Tags = contracts.CloneSessionTagBindings(canonical.Tags)
 			r.PendingContextDeltaCount = canonical.PendingContextDeltaCount
+			r.ActiveSegmentID = canonical.ActiveSegmentID
+			r.SegmentCount = canonical.SegmentCount
+			r.PendingContinuationID = canonical.PendingContinuationID
+			r.ContinuationState = canonical.ContinuationState
 		}
 	}
 	return nil

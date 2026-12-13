@@ -23,7 +23,7 @@ const (
 var errGeneration = errors.New("platformai: generation failed or invalid output")
 
 func (f FeatureKey) requiresGrant() bool {
-	return f == FeatureProjectRename || f == FeatureProjectDescription || f == FeatureSessionRecap
+	return f == FeatureProjectRename || f == FeatureProjectDescription || f == FeatureSessionRecap || f == FeatureContextSummary
 }
 
 // Assistance 绑定投递时的节点、能力和目标指纹，不在等待队列保留明文凭据。

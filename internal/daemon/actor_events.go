@@ -40,6 +40,10 @@ func isDefaultPlaceholderTitle(title string) bool {
 }
 
 func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
+	if ev.Kind == contracts.CanonicalEventTurnAccepted {
+		// 内部生命周期接纳事件：仅在候选段换段握手阶段由专用监听协程消费，常规轮次静默忽略，绝不落盘 events 表。
+		return
+	}
 	if ev.Kind == contracts.CanonicalEventSessionDetached {
 		a.handleSessionDetached()
 		return
@@ -47,7 +51,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	if ev.Kind == contracts.CanonicalEventQuotaObserved {
 		// 纯旁路订阅配额观测：异步转交 QuotaObserver，严禁阻塞 Actor 主循环或写入对话消息流（incidents/0012）。
 		if a.quotaObserver != nil && ev.QuotaObserved != nil {
-			providerID := a.providerID
+			providerID := a.ProviderID()
 			if ev.QuotaObserved.ProviderId != "" {
 				providerID = ev.QuotaObserved.ProviderId
 			}

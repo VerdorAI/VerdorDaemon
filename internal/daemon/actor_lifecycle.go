@@ -569,9 +569,7 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 		_ = a.store.UpdateSessionMeta(ctx, &recCopy)
 	}
 
-	if req.harness.Events() != nil {
-		go a.pumpHarnessEvents(a.harnessGen, req.harness.Events())
-	}
+	a.startHarnessEventPump(req.harness.Events())
 	req.respCh <- nil
 }
 
@@ -606,7 +604,7 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 	if len(a.activeToolCalls) > 0 || a.hasPendingApprovalsInLoop() {
 		return false
 	}
-	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil {
+	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil || a.continuationOp != nil {
 		return false
 	}
 	if !req.forceLRU {
@@ -697,7 +695,7 @@ func (a *SessionActor) handleTryMarkEvicting(req evictActorReq) bool {
 	if len(a.activeToolCalls) > 0 || a.hasPendingApprovalsInLoop() {
 		return false
 	}
-	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil {
+	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil || a.continuationOp != nil {
 		return false
 	}
 	if req.idleActorTTL > 0 {
@@ -871,9 +869,7 @@ func (a *SessionActor) reopenHarnessForWorkspaceSync(ctx context.Context) error 
 		}
 	}
 
-	if newHarness.Events() != nil {
-		go a.pumpHarnessEvents(a.harnessGen, newHarness.Events())
-	}
+	a.startHarnessEventPump(newHarness.Events())
 	return nil
 }
 

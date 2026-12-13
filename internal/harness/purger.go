@@ -143,10 +143,30 @@ func (w *ExternalPurgeWorker) Stop() {
 }
 
 // PurgeNow 尝试销毁一条已提交的任务。仅在成功或代理明确不支持时结清发件箱，
+// 若存储支持多段归属核验且该外部句柄已被其他活跃/准备段重新绑定，则跳过物理删除并结清旧任务以防误杀；
 // 其他错误（包括结清失败）保留持久化任务，交由后台重试。
 func (w *ExternalPurgeWorker) PurgeNow(ctx context.Context, item contracts.PendingExternalPurge) error {
 	if w == nil || w.store == nil || w.purger == nil {
 		return errors.New("external purge worker unavailable")
+	}
+	if cs, ok := w.store.(contracts.ContinuationStore); ok && cs != nil {
+		owned, checkErr := cs.IsExternalHandleOwnedByActiveSegment(
+			ctx,
+			item.NamespaceKey,
+			item.ExternalSessionID,
+			item.ExternalSessionPath,
+		)
+		if checkErr != nil {
+			return checkErr
+		}
+		if owned {
+			slog.Warn("external purge skipped because handle is owned by an active or preparing segment",
+				"purge_id", item.PurgeID,
+				"namespace_key", item.NamespaceKey,
+				"provider_id", item.ProviderID,
+			)
+			return w.store.CompleteExternalPurge(ctx, item.PurgeID)
+		}
 	}
 	err := w.purger.PurgeExternalSession(ctx, contracts.HarnessStoragePurgeTarget{
 		OriginSessionID:     item.OriginSessionID,

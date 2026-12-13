@@ -725,8 +725,10 @@ func codexCapabilities(supportsSkillIso, supportsMCPOverride bool) *corev1.Harne
 		SupportsApprovalRewrite:      false,
 		SupportsFollowUp:             false,
 		SupportsQueueControl:         false,
-		SupportsCheckpointUndo:       false,
-		UsesCoreModelCatalog:         false,
+		SupportsCheckpointUndo:            false,
+		UsesCoreModelCatalog:              false,
+		SupportsCrossProviderContinuation: true,
+		SupportsNativeModelSwitch:         true,
 	}
 }
 

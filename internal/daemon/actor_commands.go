@@ -19,12 +19,60 @@ import (
 // 私有客户端控制指令路由与处理器
 // ==============================
 
+func isSegmentGuardedWriteCommand(req *corev1.SendSessionCommandRequest) bool {
+	if req == nil {
+		return false
+	}
+	switch req.Command.(type) {
+	case *corev1.SendSessionCommandRequest_SubmitTurn,
+		*corev1.SendSessionCommandRequest_Steer,
+		*corev1.SendSessionCommandRequest_FollowUp,
+		*corev1.SendSessionCommandRequest_SetConfigOption,
+		*corev1.SendSessionCommandRequest_SlashCommand:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *SessionActor) checkContinuationCommandAdmission(req *corev1.SendSessionCommandRequest) error {
+	if a.continuationReadOnly {
+		return status.Error(codes.FailedPrecondition, "session continuation state requires read-only reconciliation")
+	}
+	if a.continuationOp != nil {
+		switch req.Command.(type) {
+		case *corev1.SendSessionCommandRequest_SubmitTurn,
+			*corev1.SendSessionCommandRequest_Steer,
+			*corev1.SendSessionCommandRequest_FollowUp,
+			*corev1.SendSessionCommandRequest_SetConfigOption,
+			*corev1.SendSessionCommandRequest_SlashCommand,
+			*corev1.SendSessionCommandRequest_ClearQueue,
+			*corev1.SendSessionCommandRequest_ManageDelivery:
+			if a.continuationOp.reconcileRequired {
+				return status.Errorf(codes.FailedPrecondition, "%s: continuation delivery outcome is pending reconciliation", corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_RECONCILE_PENDING.String())
+			}
+			return status.Errorf(codes.FailedPrecondition, "%s: continuation switch is in progress", corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SESSION_BUSY.String())
+		}
+	}
+	expectedSeg := req.GetExpectedSegmentId()
+	if expectedSeg > 0 && a.activeSegmentID > 0 && expectedSeg != a.activeSegmentID {
+		return status.Errorf(codes.FailedPrecondition, "expected_segment_id %d does not match active segment %d", expectedSeg, a.activeSegmentID)
+	}
+	if expectedSeg == 0 && a.segmentCount > 1 && isSegmentGuardedWriteCommand(req) {
+		return status.Error(codes.FailedPrecondition, "session has switched channels; client must provide expected_segment_id")
+	}
+	return nil
+}
+
 func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessionCommandRequest, client ClientIdentity) (*corev1.SendSessionCommandResponse, error) {
 	if a.evicting {
 		return nil, errActorEvicting
 	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
+	if err := a.checkContinuationCommandAdmission(req); err != nil {
+		return nil, err
 	}
 	if err := a.checkControlModeAdmission(req, client); err != nil {
 		return nil, err
@@ -246,6 +294,11 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		Blocks:         userBlocks,
 		CreatedUnixMs:  nowMs,
 	}
+	if a.activeSegmentID > 0 {
+		userMsg.SegmentID = a.activeSegmentID
+		userMsg.SegmentProviderID = contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind)
+		userMsg.SegmentHarnessKind = a.session.HarnessKind
+	}
 
 	// 模型预检和上下文准备可能耗时；出队事务前再次核对该批受理时的权限范围。
 	if len(deliveryIDs) > 0 && !a.deliveryScopeCurrent() {
@@ -274,6 +327,22 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		})
 		if err != nil {
 			return nil, mapDomainError(err)
+		}
+		if a.activeSegmentID > 0 {
+			if cs, ok := a.store.(contracts.ContinuationStore); ok && cs != nil {
+				if segErr := cs.RecordTurnSegment(ctx, contracts.TurnSegmentRecord{
+					SessionID:     a.sessionID,
+					TurnID:        turnID,
+					SegmentID:     a.activeSegmentID,
+					ProviderID:    contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind),
+					HarnessKind:   a.session.HarnessKind,
+					ModelProvider: modelProvider,
+					ModelID:       modelID,
+					CreatedUnixMs: nowMs,
+				}); segErr != nil {
+					return nil, mapDomainError(segErr)
+				}
+			}
 		}
 	} else {
 		seq = a.session.LatestSeq + 1

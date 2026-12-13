@@ -358,7 +358,13 @@ func (s *SQLiteStore) UpdateSessionMeta(ctx context.Context, rec *contracts.Sess
 		userRenamedInt = 1
 	}
 
-	res, err := s.sqlDB.ExecContext(ctx, `
+	tx, err := s.sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin update session meta tx %q: %w", rec.SessionID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
 UPDATE sessions SET
 	project_id = CASE WHEN ? != '' THEN ? ELSE project_id END,
 	subsession_state = CASE WHEN ? != '' THEN ? ELSE subsession_state END,
@@ -418,6 +424,22 @@ WHERE session_id = ?`,
 	}
 	if n == 0 {
 		return fmt.Errorf("%w: session %q", contracts.ErrNotFound, rec.SessionID)
+	}
+
+	var expectedSeg *uint64
+	if rec.ActiveSegmentID > 0 {
+		segID := rec.ActiveSegmentID
+		expectedSeg = &segID
+	}
+	extID := rec.ExternalSessionID
+	modelProv := rec.ModelProvider
+	modelID := rec.ModelID
+	if err := syncActiveSegmentFieldsTx(ctx, tx, rec.SessionID, expectedSeg, &extID, nil, &modelProv, &modelID, &configOptsJSON); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit update session meta tx %q: %w", rec.SessionID, err)
 	}
 	return nil
 }
@@ -654,8 +676,11 @@ type capabilitiesJSON struct {
 	SupportsMcpOverride          bool `json:"supports_mcp_override"`          // 支持通过 ACP McpServers 接管 MCP
 	SupportsSessionFork          bool `json:"supports_session_fork"`          // 支持从历史消息节点分叉新会话
 	SupportsQueueControl         bool `json:"supports_queue_control"`         // 支持运行时待发队列清空与同步
-	SupportsStructuredUIPrompt   bool `json:"supports_structured_ui_prompt"`  // 支持非二元结构化交互提示
-	SupportsConversationRollback bool `json:"supports_conversation_rollback"` // 支持零上下文丢失原位对话回退（design/0040）
+	SupportsStructuredUIPrompt        bool `json:"supports_structured_ui_prompt"`                 // 支持非二元结构化交互提示
+	SupportsConversationRollback      bool `json:"supports_conversation_rollback"`                // 支持零上下文丢失原位对话回退（design/0040）
+	DaemonFollowUp                    bool `json:"daemon_follow_up,omitempty"`                    // 由 SessionActor 托管排队追问（design/0054）
+	SupportsCrossProviderContinuation bool `json:"supports_cross_provider_continuation,omitempty"` // 允许作为跨渠道接续目标（design/0050）
+	SupportsNativeModelSwitch         bool `json:"supports_native_model_switch,omitempty"`         // 支持同渠道同接收方保留上下文热切模型（design/0050）
 }
 
 func querySessionRow(ctx context.Context, q queryRower, sessionID string) (*contracts.SessionRecord, error) {
@@ -772,8 +797,11 @@ func marshalCapabilities(caps *corev1.HarnessCapabilities) (string, error) {
 		SupportsMcpOverride:          caps.GetSupportsMcpOverride(),
 		SupportsSessionFork:          caps.GetSupportsSessionFork(),
 		SupportsQueueControl:         caps.GetSupportsQueueControl(),
-		SupportsStructuredUIPrompt:   caps.GetSupportsStructuredUiPrompt(),
-		SupportsConversationRollback: caps.GetSupportsConversationRollback(),
+		SupportsStructuredUIPrompt:        caps.GetSupportsStructuredUiPrompt(),
+		SupportsConversationRollback:      caps.GetSupportsConversationRollback(),
+		DaemonFollowUp:                    caps.GetDaemonFollowUp(),
+		SupportsCrossProviderContinuation: caps.GetSupportsCrossProviderContinuation(),
+		SupportsNativeModelSwitch:         caps.GetSupportsNativeModelSwitch(),
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal harness capabilities: %w", err)
@@ -803,8 +831,11 @@ func unmarshalCapabilities(raw string) (*corev1.HarnessCapabilities, error) {
 		SupportsMcpOverride:          c.SupportsMcpOverride,
 		SupportsSessionFork:          c.SupportsSessionFork,
 		SupportsQueueControl:         c.SupportsQueueControl,
-		SupportsStructuredUiPrompt:   c.SupportsStructuredUIPrompt,
-		SupportsConversationRollback: c.SupportsConversationRollback,
+		SupportsStructuredUiPrompt:        c.SupportsStructuredUIPrompt,
+		SupportsConversationRollback:      c.SupportsConversationRollback,
+		DaemonFollowUp:                    c.DaemonFollowUp,
+		SupportsCrossProviderContinuation: c.SupportsCrossProviderContinuation,
+		SupportsNativeModelSwitch:         c.SupportsNativeModelSwitch,
 	}, nil
 }
 

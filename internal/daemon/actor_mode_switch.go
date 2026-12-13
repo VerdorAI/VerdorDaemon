@@ -294,9 +294,7 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 		return 0, err
 	}
 
-	if newHarness.Events() != nil {
-		go a.pumpHarnessEvents(a.harnessGen, newHarness.Events())
-	}
+	a.startHarnessEventPump(newHarness.Events())
 	return seq, nil
 }
 

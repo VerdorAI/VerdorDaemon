@@ -297,6 +297,15 @@ func (a *SessionActor) ensureRollbackPreconditions(ctx context.Context, requireH
 	if a.evicting {
 		return errActorEvicting
 	}
+	if a.continuationReadOnly {
+		return status.Error(codes.FailedPrecondition, "session continuation state requires read-only reconciliation")
+	}
+	if a.continuationOp != nil {
+		if a.continuationOp.reconcileRequired {
+			return status.Errorf(codes.FailedPrecondition, "%s: cannot roll back or redo while continuation reconciliation is pending", corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_RECONCILE_PENDING.String())
+		}
+		return status.Errorf(codes.FailedPrecondition, "%s: cannot roll back or redo while continuation switch is in progress", corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SESSION_BUSY.String())
+	}
 	if requireHarness && a.harness == nil {
 		if a.onEnsureHarness != nil {
 			return errHarnessDormant
@@ -333,6 +342,11 @@ func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.Ro
 	requireHarness := a.rollback.NeedsHarnessForRollback(req.GetMode())
 	if err := a.ensureRollbackPreconditions(ctx, requireHarness); err != nil {
 		return nil, err
+	}
+	if req.GetMode() != corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY && a.activeSegmentID > 0 {
+		if err := a.verifyRollbackWithinActiveSegment(ctx, req.GetTargetTurnId(), req.GetSteps()); err != nil {
+			return nil, err
+		}
 	}
 
 	out, err := a.rollback.Rollback(ctx, req.GetTargetTurnId(), req.GetSteps(), req.GetMode(), req.GetForce())
@@ -440,24 +454,126 @@ func (a *SessionActor) publishSessionRollbackNotice(action string) {
 	})
 }
 
-func newActorRollbackCoordinator(cfg SessionActorConfig, rec contracts.SessionRecord) contracts.SessionRollbackCoordinator {
-	if cfg.RollbackFactory == nil {
+// verifyRollbackWithinActiveSegment 在对话回退前校验全部待回退轮次必须归属于当前活跃运行段，
+// 严禁跨渠道切换边界静默截断历史运行段。
+func (a *SessionActor) verifyRollbackWithinActiveSegment(ctx context.Context, targetTurnID string, steps uint32) error {
+	const crossSegmentMsg = "无法直接回退到切换渠道之前的轮次，当前仅支持回退本次切换后的对话。"
+	cs, ok := a.store.(contracts.ContinuationStore)
+	if !ok || cs == nil {
 		return nil
 	}
-	maxCP := contracts.DefaultMaxRollbackCheckpoints
-	if cfg.OnResolveMaxCheckpoints != nil {
-		maxCP = cfg.OnResolveMaxCheckpoints()
+	trimmedTarget := strings.TrimSpace(targetTurnID)
+	if trimmedTarget != "" {
+		ts, err := cs.GetTurnSegment(ctx, a.sessionID, trimmedTarget)
+		if err != nil {
+			return mapDomainError(err)
+		}
+		if ts != nil && ts.SegmentID != a.activeSegmentID {
+			return status.Error(codes.FailedPrecondition, crossSegmentMsg)
+		}
 	}
-	coord := cfg.RollbackFactory.NewCoordinator(
+	activeMsgs, err := a.store.ListAllActiveMessages(ctx, a.sessionID)
+	if err != nil {
+		return mapDomainError(err)
+	}
+	// 按主线用户消息出现顺序提取有序轮次 ID（与 RollbackCoordinator.groupActiveUserTurns 保持一致）。
+	var turnOrder []string
+	seen := make(map[string]struct{})
+	for _, m := range activeMsgs {
+		if m == nil || m.Role != corev1.MessageRole_MESSAGE_ROLE_USER {
+			continue
+		}
+		tid := strings.TrimSpace(m.TurnID)
+		if tid == "" {
+			continue
+		}
+		if _, dup := seen[tid]; dup {
+			continue
+		}
+		seen[tid] = struct{}{}
+		turnOrder = append(turnOrder, tid)
+	}
+	if len(turnOrder) == 0 {
+		return nil
+	}
+
+	cutIdx := -1
+	if trimmedTarget != "" {
+		for i, tid := range turnOrder {
+			if tid == trimmedTarget {
+				cutIdx = i
+				break
+			}
+		}
+	} else {
+		n := int(steps)
+		if n <= 0 {
+			n = 1
+		}
+		if n >= len(turnOrder) {
+			cutIdx = 0
+		} else {
+			cutIdx = len(turnOrder) - n
+		}
+	}
+	if cutIdx < 0 || cutIdx >= len(turnOrder) {
+		return nil
+	}
+	for i := cutIdx; i < len(turnOrder); i++ {
+		ts, gErr := cs.GetTurnSegment(ctx, a.sessionID, turnOrder[i])
+		if gErr != nil {
+			return mapDomainError(gErr)
+		}
+		if ts != nil && ts.SegmentID != a.activeSegmentID {
+			return status.Error(codes.FailedPrecondition, crossSegmentMsg)
+		}
+	}
+	return nil
+}
+
+// segmentExpectedStore 包装 contracts.Store，在回退与重做写事务中自动注入当前活跃段号 ExpectedSegmentID，
+// 确保跨段并发或过期句柄无法越权改写活跃运行段记录。
+type segmentExpectedStore struct {
+	contracts.Store
+	activeSegmentFn func() uint64
+}
+
+func (s *segmentExpectedStore) CommitRollbackTx(ctx context.Context, params contracts.CommitRollbackParams) (uint64, error) {
+	if params.ExpectedSegmentID == 0 && s.activeSegmentFn != nil {
+		params.ExpectedSegmentID = s.activeSegmentFn()
+	}
+	return s.Store.CommitRollbackTx(ctx, params)
+}
+
+func (s *segmentExpectedStore) CommitRedoTx(ctx context.Context, params contracts.CommitRedoParams) (uint64, error) {
+	if params.ExpectedSegmentID == 0 && s.activeSegmentFn != nil {
+		params.ExpectedSegmentID = s.activeSegmentFn()
+	}
+	return s.Store.CommitRedoTx(ctx, params)
+}
+
+func (a *SessionActor) buildRollbackCoordinator(rec contracts.SessionRecord, h contracts.HarnessSession) contracts.SessionRollbackCoordinator {
+	if a == nil || a.rollbackFactory == nil {
+		return nil
+	}
+	maxCP := a.resolveEffectiveMaxCheckpoints()
+	var wrappedStore contracts.Store
+	if a.store != nil {
+		wrappedStore = &segmentExpectedStore{
+			Store:           a.store,
+			activeSegmentFn: a.ActiveSegmentID,
+		}
+	}
+	coord := a.rollbackFactory.NewCoordinator(
 		rec.SessionID,
 		rec.HarnessKind,
-		extractRollbackStrategy(cfg.Harness),
-		cfg.Store,
+		extractRollbackStrategy(h),
+		wrappedStore,
 		maxCP,
-		cfg.OnPurgeQueued,
+		a.onPurgeQueued,
 	)
-	if coord != nil && cfg.WorkspaceCheckpointer != nil {
-		coord.SetWorkspace(buildActorWorkspaceScope(rec), cfg.WorkspaceCheckpointer)
+	if coord != nil && a.workspaceCheckpointer != nil {
+		coord.SetWorkspace(buildActorWorkspaceScope(rec), a.workspaceCheckpointer)
 	}
 	return coord
 }

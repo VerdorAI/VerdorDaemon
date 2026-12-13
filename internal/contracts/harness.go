@@ -35,6 +35,7 @@ const (
 	CanonicalEventSessionInfoUpdated       CanonicalEventKind = "session_info_updated"       // 引擎推送的会话标题等元数据更新事件。
 	CanonicalEventApprovalCanceled         CanonicalEventKind = "approval_canceled"          // 底层代理完成带外征询或取消子代理时触发的审批自动收敛事件。
 	CanonicalEventQuotaObserved            CanonicalEventKind = "quota_observed"             // 活跃会话旁路捕获到的上游订阅配额快照（仅更新配额管理器与缓存，不写入消息流）。
+	CanonicalEventTurnAccepted             CanonicalEventKind = "turn_accepted"              // 内部生命周期事件：驱动已收到目标对首轮输入的明确接纳回执（不落盘 events 表，供跨渠道接续原子换段）。
 )
 
 // OpenSessionOptions 在打开具体执行引擎会话时传递会话作用域参数与插件工具依赖。

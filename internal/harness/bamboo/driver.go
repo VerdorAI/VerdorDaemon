@@ -231,9 +231,11 @@ func bambooCapabilities() *corev1.HarnessCapabilities {
 		SupportsSessionResume:        true,
 		SupportsStreaming:            true,
 		SupportsToolApproval:         true,
-		SupportsSkillIsolation:       true,
-		SupportsMcpOverride:          true,
-		SupportsConversationRollback: true,
+		SupportsSkillIsolation:            true,
+		SupportsMcpOverride:               true,
+		SupportsConversationRollback:      true,
+		SupportsCrossProviderContinuation: true,
+		SupportsNativeModelSwitch:         true,
 	}
 }
 

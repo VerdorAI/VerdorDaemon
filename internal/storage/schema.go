@@ -642,6 +642,141 @@ CREATE TABLE IF NOT EXISTS usage_quota_cache (
 `,
 		apply: backfillLegacySessionUsage,
 	},
+	{
+		version: 21,
+		name:    "cross_provider_conversation_continuation",
+		sql: `
+CREATE TABLE IF NOT EXISTS session_segments (
+	session_id            TEXT    NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	segment_id            INTEGER NOT NULL CHECK (segment_id > 0),
+	prev_segment_id       INTEGER NOT NULL DEFAULT 0 CHECK (prev_segment_id >= 0),
+	provider_id           TEXT    NOT NULL DEFAULT '',
+	harness_kind          INTEGER NOT NULL DEFAULT 0,
+	model_provider        TEXT    NOT NULL DEFAULT '',
+	model_id              TEXT    NOT NULL DEFAULT '',
+	account_ref           TEXT    NOT NULL DEFAULT '',
+	recipient_label       TEXT    NOT NULL DEFAULT '',
+	namespace_key         TEXT    NOT NULL CHECK (namespace_key <> ''),
+	external_session_id   TEXT    NOT NULL DEFAULT '',
+	external_session_path TEXT    NOT NULL DEFAULT '',
+	launch_profile_json   TEXT    NOT NULL DEFAULT '{}',
+	config_options_json   TEXT    NOT NULL DEFAULT '[]',
+	start_seq             INTEGER NOT NULL DEFAULT 0,
+	end_seq               INTEGER NOT NULL DEFAULT 0,
+	state                 TEXT    NOT NULL CHECK (state IN ('preparing', 'active', 'closed', 'isolated')),
+	created_unix_ms       INTEGER NOT NULL,
+	activated_unix_ms     INTEGER NOT NULL DEFAULT 0,
+	closed_unix_ms        INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (session_id, segment_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_segments_active
+	ON session_segments(session_id) WHERE state = 'active';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_segments_preparing
+	ON session_segments(session_id) WHERE state = 'preparing';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_segments_handle_id
+	ON session_segments(namespace_key, external_session_id)
+	WHERE external_session_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_segments_handle_path
+	ON session_segments(namespace_key, external_session_path)
+	WHERE external_session_path <> '';
+
+CREATE TABLE IF NOT EXISTS session_turn_segments (
+	session_id      TEXT    NOT NULL,
+	turn_id         TEXT    NOT NULL CHECK (turn_id <> ''),
+	segment_id      INTEGER NOT NULL,
+	provider_id     TEXT    NOT NULL DEFAULT '',
+	harness_kind    INTEGER NOT NULL DEFAULT 0,
+	model_provider  TEXT    NOT NULL DEFAULT '',
+	model_id        TEXT    NOT NULL DEFAULT '',
+	created_unix_ms INTEGER NOT NULL,
+	PRIMARY KEY (session_id, turn_id),
+	FOREIGN KEY (session_id, segment_id)
+		REFERENCES session_segments(session_id, segment_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_turn_segments_owner
+	ON session_turn_segments(session_id, segment_id);
+
+CREATE TABLE IF NOT EXISTS session_continuations (
+	session_id            TEXT    NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	operation_id          TEXT    NOT NULL CHECK (operation_id <> ''),
+	client_id             TEXT    NOT NULL DEFAULT '',
+	source_segment_id     INTEGER NOT NULL CHECK (source_segment_id > 0),
+	target_segment_id     INTEGER NOT NULL CHECK (target_segment_id > 0),
+	mode                  INTEGER NOT NULL DEFAULT 0,
+	history_version       TEXT    NOT NULL DEFAULT '',
+	cutoff_turn_id        TEXT    NOT NULL DEFAULT '',
+	cutoff_seq            INTEGER NOT NULL DEFAULT 0,
+	request_digest_sha256 TEXT    NOT NULL CHECK (request_digest_sha256 <> ''),
+	recipient_fingerprint TEXT    NOT NULL DEFAULT '',
+	phase                 TEXT    NOT NULL CHECK (phase IN (
+		'preparing', 'opening_target', 'dispatching', 'committed', 'failed', 'cancelled', 'reconcile_required'
+	)),
+	target_turn_id        TEXT    NOT NULL DEFAULT '',
+	target_ack_ref        TEXT    NOT NULL DEFAULT '',
+	error_code            TEXT    NOT NULL DEFAULT '',
+	error_message         TEXT    NOT NULL DEFAULT '',
+	created_unix_ms       INTEGER NOT NULL,
+	updated_unix_ms       INTEGER NOT NULL,
+	completed_unix_ms     INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (session_id, operation_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_continuations_session_phase
+	ON session_continuations(session_id, phase, updated_unix_ms DESC);
+
+CREATE TABLE IF NOT EXISTS session_continuation_markers (
+	session_id              TEXT    NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	operation_id            TEXT    NOT NULL CHECK (operation_id <> ''),
+	first_turn_id           TEXT    NOT NULL CHECK (first_turn_id <> ''),
+	marker_seq              INTEGER NOT NULL,
+	source_segment_id       INTEGER NOT NULL,
+	target_segment_id       INTEGER NOT NULL,
+	reason                  INTEGER NOT NULL DEFAULT 1,
+	mode                    INTEGER NOT NULL DEFAULT 1,
+	source_provider_id      TEXT    NOT NULL DEFAULT '',
+	source_harness_kind     INTEGER NOT NULL DEFAULT 0,
+	source_model_provider   TEXT    NOT NULL DEFAULT '',
+	source_model_id         TEXT    NOT NULL DEFAULT '',
+	target_provider_id      TEXT    NOT NULL DEFAULT '',
+	target_harness_kind     INTEGER NOT NULL DEFAULT 0,
+	target_model_provider   TEXT    NOT NULL DEFAULT '',
+	target_model_id         TEXT    NOT NULL DEFAULT '',
+	target_recipient_label  TEXT    NOT NULL DEFAULT '',
+	included_turn_count     INTEGER NOT NULL DEFAULT 0,
+	through_turn_id         TEXT    NOT NULL DEFAULT '',
+	first_source_message_id TEXT    NOT NULL DEFAULT '',
+	last_source_message_id  TEXT    NOT NULL DEFAULT '',
+	attachments_meta_json   TEXT    NOT NULL DEFAULT '[]',
+	confirmed_summary_text  TEXT    NOT NULL DEFAULT '',
+	superseded_by_seq       INTEGER NOT NULL DEFAULT 0,
+	created_unix_ms         INTEGER NOT NULL,
+	PRIMARY KEY (session_id, operation_id),
+	UNIQUE (session_id, first_turn_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_continuation_markers_session_active_seq
+	ON session_continuation_markers(session_id, superseded_by_seq, marker_seq ASC);
+`,
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			if err := ensureTableColumn(ctx, tx, "pending_external_purges", "namespace_key",
+				`ALTER TABLE pending_external_purges ADD COLUMN namespace_key TEXT NOT NULL DEFAULT '';`); err != nil {
+				return err
+			}
+			if err := ensureTableColumn(ctx, tx, "pending_external_purges", "dedup_key",
+				`ALTER TABLE pending_external_purges ADD COLUMN dedup_key TEXT NOT NULL DEFAULT '';`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_purges_dedup
+	ON pending_external_purges(dedup_key) WHERE dedup_key <> '';`); err != nil {
+				return fmt.Errorf("create idx_pending_purges_dedup: %w", err)
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================

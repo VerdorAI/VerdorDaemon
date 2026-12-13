@@ -134,10 +134,14 @@ type DaemonCorePool struct {
 	rollbackFactory         contracts.RollbackCoordinatorFactory // 跨层注入的回退薄封装协调器工厂
 	workspaceCheckpointer   contracts.WorkspaceCheckpointer      // 跨层注入的宿主工作区文件检查点引擎
 	purgeWorker             contracts.ExternalPurgeRunner        // 后台消费 pending_external_purges 发件箱的无锁外部快照销毁工作器
-	recaps                  *recapScheduler
-	titleSuggester          SessionTitleSuggester // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
-	quotaObserver           contracts.QuotaObserver // 可选旁路订阅配额观测器（异步接收活跃会话限额推送）
-	daemonEpoch             string                // 当前守护进程启动纪元标识
+	recaps                    *recapScheduler
+	titleSuggester            SessionTitleSuggester     // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
+	quotaObserver             contracts.QuotaObserver   // 可选旁路订阅配额观测器（异步接收活跃会话限额推送）
+	continuationPreviews      *continuationPreviewCache // 跨渠道接续有界短期预览与摘要幂等缓存（design/0050）
+	continuationSummarizer    ContinuationSummarizer    // 可选平台摘要服务（由 WithContinuationSummarizer 注入）
+	continuationEnabled       bool                      // 跨渠道接续功能开关（默认 true，支持灰度关闭）
+	continuationAcceptTimeout time.Duration             // 候选段首轮接纳握手超时覆盖（0 用默认 30s）
+	daemonEpoch               string                    // 当前守护进程启动纪元标识
 	heartbeatInterval       time.Duration         // 订阅流保活心跳周期
 	subscriberBufSize       int                   // 会话订阅者有界通道大小
 	reapInterval            time.Duration         // 后台闲置巡检周期
@@ -223,6 +227,8 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		background:              cfg.Background,
 		noticeBus:               noticeBus,
 		approvals:               NewApprovalBroker(cfg.Store),
+		continuationPreviews:    newContinuationPreviewCache(),
+		continuationEnabled:     true,
 		daemonEpoch:             cfg.DaemonEpoch,
 		heartbeatInterval:       cfg.HeartbeatInterval,
 		subscriberBufSize:       cfg.SubscriberBufSize,
@@ -256,6 +262,8 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if pool.purgeWorker != nil {
 		pool.purgeWorker.Start(reapCtx)
 	}
+	// 启动时扫描并按四大崩溃点规则收敛遗留的未终结跨渠道接续操作（design/0050 §4.1）。
+	pool.recoverOpenContinuationsOnStartup(reapCtx)
 	pool.archiveDoneCh = make(chan struct{})
 	go pool.archiveMaintenanceLoop(reapCtx)
 	go pool.reapIdleLoop()
@@ -831,13 +839,20 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 	if p.store == nil {
 		return nil, status.Errorf(codes.NotFound, "session %q not found", sessionID)
 	}
+
+	// 0. 恢复单会话前先检查运行段不变量并按四大崩溃点收敛遗留接续操作（绝不自动重投 dispatching）。
+	contReadOnly, openContOp, contErr := p.inspectAndRecoverSessionContinuation(ctx, sessionID)
+	if contErr != nil {
+		return nil, mapDomainError(contErr)
+	}
+
 	rec, err := p.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
 
-	// 若上次 Daemon 强杀遗留了非空 ActiveTurnID，在进入休眠态前先将库内与内存状态安全收敛为 FAILED。
-	if strings.TrimSpace(rec.ActiveTurnID) != "" {
+	// 若上次 Daemon 强杀遗留了非空 ActiveTurnID，在进入休眠态前先将库内与内存状态安全收敛为 FAILED（只读核对态禁写）。
+	if !contReadOnly && strings.TrimSpace(rec.ActiveTurnID) != "" {
 		nowMs := currentUnixMs()
 		interruptedTurnID := rec.ActiveTurnID
 		emptyTurn := ""
@@ -945,12 +960,20 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
 		InitialExternalSubagents:      initSubagents,
 		InitialAvailableCommands:      initCommands,
+		ContinuationReadOnly:          contReadOnly,
+		InitialOpenContinuation:       openContOp,
 		recaps:                        p.recaps,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
 		DeliverySettings:              p.deliverySettings,
 		OnResolveMaxCheckpoints: func() int {
+			p.mu.RLock()
+			live := p.actors[sessionID]
+			p.mu.RUnlock()
+			if live != nil {
+				return p.resolveMaxRollbackCheckpoints(live.HarnessKind(), live.ProviderID(), sessionID)
+			}
 			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
 		},
 		OnPurgeQueued:     p.notifyPurgeWorker,

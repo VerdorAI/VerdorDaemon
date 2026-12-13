@@ -470,8 +470,10 @@ func claudeCapabilities(supportsSkillIso, supportsMCPOverride bool) *corev1.Harn
 		SupportsSteer:                false,
 		SupportsFollowUp:             false,
 		SupportsQueueControl:         false,
-		SupportsCheckpointUndo:       false,
-		UsesCoreModelCatalog:         false,
+		SupportsCheckpointUndo:            false,
+		UsesCoreModelCatalog:              false,
+		SupportsCrossProviderContinuation: false,
+		SupportsNativeModelSwitch:         true,
 	}
 }
 

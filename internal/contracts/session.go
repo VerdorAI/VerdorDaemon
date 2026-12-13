@@ -193,6 +193,10 @@ type SessionRecord struct {
 	PendingContextDeltaCount uint32                        // 待随下一轮发言注入的未消费上下文变更数
 	Pinned                   bool                          // 是否置顶显示
 	UserRenamed              bool                          // 标识用户是否已手工重命名会话标题；为 true 时禁止自动标题与代理建议标题覆写
+	ActiveSegmentID          uint64                        // 当前活跃运行段编号（未切段存量会话为 0 或 1，design/0050）
+	SegmentCount             uint32                        // 当前会话累计运行段数量（未切段为 0 或 1，>1 表示发生过跨渠道接续）
+	PendingContinuationID    string                        // 当前未收敛接续操作 ID（空闲为空）
+	ContinuationState        corev1.ContinuationPhase      // 当前未收敛接续阶段（空闲为 UNSPECIFIED）
 	CreatedUnixMs            int64                         // 会话创建时的 Unix 毫秒时间戳
 	UpdatedUnixMs            int64                         // 会话最近变更时的 Unix 毫秒时间戳
 }
@@ -241,6 +245,10 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		LastReadSeq:              r.LastReadSeq,
 		PendingContextDeltaCount: r.PendingContextDeltaCount,
 		Pinned:                   r.Pinned,
+		ActiveSegmentId:          r.ActiveSegmentID,
+		SegmentCount:             r.SegmentCount,
+		PendingContinuationId:    r.PendingContinuationID,
+		ContinuationState:        r.ContinuationState,
 	}
 }
 
@@ -263,8 +271,11 @@ type StoredMessage struct {
 	TurnID         string                 // 所属回合 ID
 	Role           corev1.MessageRole     // 消息角色（用户、助手或系统）
 	Blocks         []*corev1.ContentBlock // 按顺序排列的结构化内容块切片
-	Seq            uint64                 // 与该消息关联落盘的事件序号
-	CreatedUnixMs  int64                  // 消息创建时的 Unix 毫秒时间戳
+	Seq                uint64                 // 与该消息关联落盘的事件序号
+	CreatedUnixMs      int64                  // 消息创建时的 Unix 毫秒时间戳
+	SegmentID          uint64                 // 所属运行段 ID（design/0050；存量未分段为 0）
+	SegmentProviderID  string                 // 该轮所属运行段的规范渠道 ID（design/0050）
+	SegmentHarnessKind corev1.HarnessKind     // 该轮所属运行段的执行引擎枚举（design/0050）
 }
 
 // ToProto 将 StoredMessage 转换为 Protobuf 线协议结构 *corev1.StoredMessage。
@@ -274,14 +285,17 @@ func (m *StoredMessage) ToProto() *corev1.StoredMessage {
 		return nil
 	}
 	return &corev1.StoredMessage{
-		RequestedModel: m.RequestedModel,
-		MessageId:      m.MessageID,
-		SessionId:      m.SessionID,
-		TurnId:         m.TurnID,
-		Role:           m.Role,
-		Blocks:         m.Blocks,
-		Seq:            m.Seq,
-		CreatedUnixMs:  m.CreatedUnixMs,
+		RequestedModel:     m.RequestedModel,
+		MessageId:          m.MessageID,
+		SessionId:          m.SessionID,
+		TurnId:             m.TurnID,
+		Role:               m.Role,
+		Blocks:             m.Blocks,
+		Seq:                m.Seq,
+		CreatedUnixMs:      m.CreatedUnixMs,
+		SegmentId:          m.SegmentID,
+		SegmentProviderId:  m.SegmentProviderID,
+		SegmentHarnessKind: m.SegmentHarnessKind,
 	}
 }
 
@@ -392,6 +406,9 @@ type SessionStatusUpdate struct {
 	ControlUpdatedUnixMs *int64                         // 非 nil 时原子更新控制权变更时间戳
 	TakeoverStartSeq     *uint64                        // 非 nil 时原子更新临时接管起始事件序号
 	HandoverToUser       *bool                          // 非 nil 时原子更新首轮自动交接开关
+	ExpectedSegmentID    *uint64                        // 非 nil 且会话已建段时，仅当当前活跃段匹配才允许更新外部句柄与记账（design/0050）
+	SegmentProviderID    *string                        // 非 nil 时显式指定本条用量归属的段渠道 ID
+	SegmentHarnessKind   *corev1.HarnessKind            // 非 nil 时显式指定本条用量归属的段引擎类型
 	UpdatedUnixMs        int64                          // 可选更新时间（为 0 时使用当前时间）
 }
 
@@ -418,15 +435,18 @@ type SessionSnapshotData struct {
 	RecentEvents      []*StoredEvent                     // 按序号升序排列的最近事件窗口切片
 	HasMoreMessages   bool                               // 是否存在比当前快照窗口更早的持久化历史消息
 	OldestMessageSeq  uint64                             // 当前窗口最早一条消息的事件序号（用于游标向前分页）
-	ExternalSubagents []*corev1.ExternalSubagentSnapshot // 从持久化事件流水水合的外部子代理快照列表
-	AvailableCommands []*corev1.SlashCommandInfo         // 最近一次引擎上报的可用斜杠命令列表
+	ExternalSubagents   []*corev1.ExternalSubagentSnapshot // 从持久化事件流水水合的外部子代理快照列表
+	AvailableCommands   []*corev1.SlashCommandInfo         // 最近一次引擎上报的可用斜杠命令列表
+	ContinuationMarkers []*corev1.ContinuationMarker       // 当前消息窗口覆盖的永久切换标记（design/0050）
+	ActiveContinuation  *corev1.ContinuationOperation      // 当前未收敛接续操作快照（design/0050）
 }
 
 // SessionMessagesPage 表示按游标向前分页加载的历史结构化消息切片。
 type SessionMessagesPage struct {
-	Messages  []*StoredMessage // 按序号升序排列的本页结构化消息列表
-	HasMore   bool             // 是否仍存在更早的消息记录
-	OldestSeq uint64           // 本页最早一条消息的事件序号（下一页传入 before_seq）
+	Messages            []*StoredMessage             // 按序号升序排列的本页结构化消息列表
+	HasMore             bool                         // 是否仍存在更早的消息记录
+	OldestSeq           uint64                       // 本页最早一条消息的事件序号（下一页传入 before_seq）
+	ContinuationMarkers []*corev1.ContinuationMarker // 本页消息范围内的永久切换标记（design/0050）
 }
 
 // Store 是 VerdorDaemon 的单拥有者 SQLite 持久化契约，保证每会话事件的严格单调序号与原子事务语义。

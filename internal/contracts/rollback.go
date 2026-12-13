@@ -121,6 +121,8 @@ type PendingExternalPurge struct {
 	OriginSessionID     string             // 原始受管会话 ID
 	ProviderID          string             // 目标外部执行引擎逻辑标识（design/0046）
 	HarnessKind         corev1.HarnessKind // 目标外部引擎类型
+	NamespaceKey        string             // 外部句柄所属稳定命名空间键（design/0050，防同号跨渠道误删）
+	DedupKey            string             // 确定性发件箱去重键（namespace_key + handle）
 	ExternalSessionID   string             // 待销毁外部会话 ID
 	ExternalSessionPath string             // 待销毁外部文件路径
 	LaunchProfileJSON   string             // 脱敏环境描述 JSON
@@ -141,6 +143,7 @@ type CommitRollbackParams struct {
 	RolledBackTurnIDs    []string               // 本次软归档的所有回合 ID（按时间正序；FilesOnly 为 true 时可为空）
 	Event                *StoredEvent           // 待追加的 SessionRolledBackEvent（Frame.Seq 由存储事务自动分配回填）
 	NewExternalSessionID *string                // 非 nil 时同步覆写 sessions.external_session_id
+	ExpectedSegmentID    uint64                 // 非 0 且会话已建段时，仅当当前活跃段匹配才允许更新外部句柄（design/0050）
 	NewUndoCount         uint32                 // 回退后剩余可回退轮数
 	NewRedoCount         uint32                 // 回退后当前可重做步数
 	RedoStackJSON        string                 // 更新后的持久化 redoStack JSON
@@ -155,6 +158,7 @@ type CommitRedoParams struct {
 	RestoredTurnIDs      []string               // 本次恢复回 active 状态的回合 ID 列表
 	Event                *StoredEvent           // 待追加的 SessionRedoneEvent（Frame.Seq 由存储事务自动分配回填）
 	NewExternalSessionID *string                // 非 nil 时同步覆写 sessions.external_session_id
+	ExpectedSegmentID    uint64                 // 非 0 且会话已建段时，仅当当前活跃段匹配才允许更新外部句柄（design/0050）
 	NewUndoCount         uint32                 // 重做后最新可回退轮数
 	NewRedoCount         uint32                 // 重做后剩余可重做步数
 	RedoStackJSON        string                 // 弹栈后的持久化 redoStack JSON

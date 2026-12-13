@@ -43,6 +43,19 @@ func (s *SQLiteStore) DeleteSessionWithPurges(ctx context.Context, sessionID str
 			return err
 		}
 		if inserted != 1 {
+			dedupKey := computePurgeDedupKey(p.NamespaceKey, p.DedupKey, p.ExternalSessionID, p.ExternalSessionPath)
+			if dedupKey != "" {
+				var alreadyQueued bool
+				if err := tx.QueryRowContext(ctx,
+					`SELECT EXISTS(SELECT 1 FROM pending_external_purges WHERE dedup_key = ? AND purge_id <> ?)`,
+					dedupKey, p.PurgeID,
+				).Scan(&alreadyQueued); err != nil {
+					return err
+				}
+				if alreadyQueued {
+					continue
+				}
+			}
 			return fmt.Errorf("external purge %q not inserted", p.PurgeID)
 		}
 	}

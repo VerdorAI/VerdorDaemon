@@ -38,6 +38,13 @@ service SessionService {
   rpc RedoSession(RedoSessionRequest) returns (RedoSessionResponse);
   rpc ListTurnCheckpoints(ListTurnCheckpointsRequest) returns (ListTurnCheckpointsResponse);
   rpc GetTurnCheckpointDiff(GetTurnCheckpointDiffRequest) returns (GetTurnCheckpointDiffResponse);
+  rpc PrepareContinuation(PrepareContinuationRequest) returns (PrepareContinuationResponse);
+  rpc ReadContinuationPreview(ReadContinuationPreviewRequest) returns (ReadContinuationPreviewResponse);
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc GenerateContinuationSummary(GenerateContinuationSummaryRequest) returns (stream ContinuationSummaryFrame);
+  rpc CommitContinuation(CommitContinuationRequest) returns (CommitContinuationResponse);
+  rpc GetContinuation(GetContinuationRequest) returns (GetContinuationResponse);
+  rpc CancelContinuation(CancelContinuationRequest) returns (CancelContinuationResponse);
 }
 
 enum MessageRole {
@@ -121,6 +128,9 @@ message StoredMessage {
   uint64 seq = 6;
   int64 created_unix_ms = 7;
   RequestedModel requested_model = 8;
+  uint64 segment_id = 9;
+  string segment_provider_id = 10;
+  HarnessKind segment_harness_kind = 11;
 }
 
 message PendingApproval {
@@ -190,6 +200,10 @@ message SessionSummary {
   SessionControlMode control_mode = 37;
   string spawned_by_session_id = 38;
   int64 control_updated_unix_ms = 39;
+  uint64 active_segment_id = 40;
+  uint32 segment_count = 41;
+  string pending_continuation_id = 42;
+  ContinuationPhase continuation_state = 43;
 }
 
 message CreateSessionRequest {
@@ -288,6 +302,8 @@ message GetSessionSnapshotResponse {
   repeated SlashCommandInfo available_commands = 9;
   SessionRecap recap = 10;
   QueueUpdatedEvent delivery_queue = 11;
+  repeated ContinuationMarker continuation_markers = 12;
+  ContinuationOperation active_continuation = 13;
 }
 
 // Latest completed recap; never included in the conversation transcript.
@@ -317,6 +333,7 @@ message ListSessionMessagesResponse {
   repeated StoredMessage messages = 1;
   bool has_more = 2;
   uint64 oldest_seq = 3;
+  repeated ContinuationMarker continuation_markers = 4;
 }
 
 message DeleteSessionRequest {
@@ -372,6 +389,8 @@ message SessionServerFrame {
     SessionRolledBackEvent session_rolled_back = 34;
     SessionRedoneEvent session_redone = 35;
     SessionControlChangedEvent control_changed = 36;
+    ContinuationUpdatedEvent continuation_updated = 37;
+    ContinuationCommittedEvent continuation_committed = 38;
   }
 }
 
@@ -596,6 +615,7 @@ message AvailableCommandsUpdatedEvent {
 message SendSessionCommandRequest {
   string session_id = 1;
   string client_cmd_id = 2;
+  uint64 expected_segment_id = 3;
   oneof command {
     SubmitTurnCommand submit_turn = 10;
     SteerCommand steer = 11;
@@ -1019,4 +1039,264 @@ message ReclaimArchivedWorktreeResponse {
   bool reclaimed = 1;
   uint64 freed_worktree_count = 2;
   SessionSummary session = 3;
+}
+
+// ==============================
+// Cross-provider conversation continuation (design/0050)
+// ==============================
+
+enum ContinuationMode {
+  CONTINUATION_MODE_UNSPECIFIED = 0;
+  CONTINUATION_MODE_FULL_TRANSCRIPT = 1;
+  CONTINUATION_MODE_SUMMARY = 2;
+}
+
+enum ContinuationReason {
+  CONTINUATION_REASON_UNSPECIFIED = 0;
+  CONTINUATION_REASON_CROSS_PROVIDER = 1;
+  CONTINUATION_REASON_RECIPIENT_CHANGED = 2;
+  CONTINUATION_REASON_CONTEXT_RESET_REQUIRED = 3;
+}
+
+enum ContinuationPhase {
+  CONTINUATION_PHASE_UNSPECIFIED = 0;
+  CONTINUATION_PHASE_PREPARING = 1;
+  CONTINUATION_PHASE_OPENING_TARGET = 2;
+  CONTINUATION_PHASE_DISPATCHING = 3;
+  CONTINUATION_PHASE_COMMITTED = 4;
+  CONTINUATION_PHASE_FAILED = 5;
+  CONTINUATION_PHASE_CANCELLED = 6;
+  CONTINUATION_PHASE_RECONCILE_REQUIRED = 7;
+}
+
+enum ContinuationErrorCode {
+  CONTINUATION_ERROR_CODE_UNSPECIFIED = 0;
+  CONTINUATION_ERROR_CODE_SESSION_BUSY = 1;
+  CONTINUATION_ERROR_CODE_QUEUE_NON_EMPTY = 2;
+  CONTINUATION_ERROR_CODE_CONTROL_MODE_BLOCKED = 3;
+  CONTINUATION_ERROR_CODE_UNSUPPORTED_DRIVER = 4;
+  CONTINUATION_ERROR_CODE_AUTH_REQUIRED = 5;
+  CONTINUATION_ERROR_CODE_MODEL_UNAVAILABLE = 6;
+  CONTINUATION_ERROR_CODE_BUDGET_EXCEEDED = 7;
+  CONTINUATION_ERROR_CODE_HISTORY_DRIFT = 8;
+  CONTINUATION_ERROR_CODE_PREVIEW_EXPIRED = 9;
+  CONTINUATION_ERROR_CODE_SUMMARY_UNCONFIGURED = 10;
+  CONTINUATION_ERROR_CODE_SUMMARY_DRIFT = 11;
+  CONTINUATION_ERROR_CODE_SUMMARY_FAILED = 12;
+  CONTINUATION_ERROR_CODE_RECONCILE_PENDING = 13;
+  CONTINUATION_ERROR_CODE_IDEMPOTENCY_CONFLICT = 14;
+}
+
+message ContinuationTargetRef {
+  string provider_id = 1;
+  HarnessKind harness_kind = 2;
+  string model_provider = 3;
+  string model_id = 4;
+  map<string, string> harness_options = 5;
+}
+
+message ContinuationRecipient {
+  string display_label = 1;
+  string provider_label = 2;
+  string account_alias = 3;
+  string recipient_fingerprint = 4;
+}
+
+message ContinuationBudget {
+  bool known = 1;
+  uint64 context_window_tokens = 2;
+  uint64 available_input_tokens = 3;
+  uint64 estimated_full_tokens = 4;
+  uint64 estimated_draft_tokens = 5;
+  bool fits_full_transcript = 6;
+  uint64 overflow_tokens = 7;
+}
+
+message ContinuationAttachmentCandidate {
+  string attachment_key = 1;
+  string message_id = 2;
+  uint32 turn_number = 3;
+  string name = 4;
+  string mime_type = 5;
+  AttachmentKind kind = 6;
+  uint64 size_bytes = 7;
+  bool available_locally = 8;
+  bool supported_by_target = 9;
+  string unavailable_reason = 10;
+}
+
+message ContinuationExclusionSummary {
+  uint32 hidden_thinking_count = 1;
+  uint32 rolled_back_message_count = 2;
+  uint32 omitted_attachment_count = 3;
+  uint32 redacted_secret_count = 4;
+  uint32 stripped_system_count = 5;
+}
+
+message PrepareContinuationRequest {
+  string session_id = 1;
+  uint64 expected_segment_id = 2;
+  ContinuationTargetRef target = 3;
+  repeated string selected_history_attachment_keys = 4;
+  uint64 draft_version = 5;
+  uint64 draft_char_count = 6;
+  uint64 new_attachments_bytes = 7;
+}
+
+message PrepareContinuationResponse {
+  string preview_id = 1;
+  int64 expires_unix_ms = 2;
+  ContinuationReason reason = 3;
+  uint64 source_segment_id = 4;
+  string history_version = 5;
+  string purified_content_sha256 = 6;
+  uint32 included_turn_count = 7;
+  string cutoff_turn_id = 8;
+  uint64 cutoff_seq = 9;
+  ContinuationRecipient target_recipient = 10;
+  ContinuationBudget target_budget = 11;
+  bool full_transcript_available = 12;
+  string full_transcript_blocked_reason = 13;
+  bool summary_available = 14;
+  string summary_blocked_reason = 15;
+  ContinuationRecipient summary_recipient = 16;
+  bool summary_same_as_target = 17;
+  ContinuationExclusionSummary exclusions = 18;
+  repeated ContinuationAttachmentCandidate history_attachments = 19;
+  string empty_draft_suggestion = 20;
+}
+
+message ReadContinuationPreviewRequest {
+  string preview_id = 1;
+  string cursor = 2;
+  uint32 page_size = 3;
+}
+
+message ContinuationPreviewRecord {
+  uint32 turn_number = 1;
+  string message_id = 2;
+  MessageRole role = 3;
+  string author_label = 4;
+  string purified_text = 5;
+  bool interrupted = 6;
+  repeated string tool_summaries = 7;
+  repeated string omitted_attachments = 8;
+}
+
+message ReadContinuationPreviewResponse {
+  repeated ContinuationPreviewRecord records = 1;
+  string next_cursor = 2;
+  bool has_more = 3;
+  ContinuationExclusionSummary exclusions = 4;
+}
+
+message GenerateContinuationSummaryRequest {
+  string preview_id = 1;
+  string summary_request_id = 2;
+  string confirmed_summary_recipient_fingerprint = 3;
+}
+
+message ContinuationSummaryFrame {
+  string summary_request_id = 1;
+  uint32 completed_chunks = 2;
+  uint32 total_chunks = 3;
+  string stage_label = 4;
+  string text_delta = 5;
+  bool done = 6;
+  string final_summary_text = 7;
+  uint64 estimated_summary_tokens = 8;
+  bool fits_target_budget = 9;
+  ContinuationErrorCode error_code = 10;
+  string error_message = 11;
+}
+
+message CommitContinuationRequest {
+  string session_id = 1;
+  string preview_id = 2;
+  string operation_id = 3;
+  ContinuationMode mode = 4;
+  string confirmed_history_version = 5;
+  string confirmed_purified_content_sha256 = 6;
+  string confirmed_target_recipient_fingerprint = 7;
+  repeated string selected_history_attachment_keys = 8;
+  string confirmed_summary_text = 9;
+  uint64 draft_version = 10;
+  string prompt = 11;
+  repeated string mentions = 12;
+  repeated TurnAttachment attachments = 13;
+}
+
+message ContinuationMarker {
+  string operation_id = 1;
+  string first_turn_id = 2;
+  uint64 marker_seq = 3;
+  uint64 source_segment_id = 4;
+  uint64 target_segment_id = 5;
+  ContinuationReason reason = 6;
+  ContinuationMode mode = 7;
+  string source_provider_id = 8;
+  HarnessKind source_harness_kind = 9;
+  string source_model_provider = 10;
+  string source_model_id = 11;
+  string target_provider_id = 12;
+  HarnessKind target_harness_kind = 13;
+  string target_model_provider = 14;
+  string target_model_id = 15;
+  string target_recipient_label = 16;
+  uint32 included_turn_count = 17;
+  string through_turn_id = 18;
+  string first_source_message_id = 19;
+  string last_source_message_id = 20;
+  repeated string included_attachment_names = 21;
+  repeated string omitted_attachment_names = 22;
+  string confirmed_summary_text = 23;
+  int64 created_unix_ms = 24;
+}
+
+message ContinuationOperation {
+  string session_id = 1;
+  string operation_id = 2;
+  uint64 source_segment_id = 3;
+  uint64 target_segment_id = 4;
+  ContinuationMode mode = 5;
+  ContinuationPhase phase = 6;
+  string target_turn_id = 7;
+  ContinuationErrorCode error_code = 8;
+  string error_message = 9;
+  ContinuationMarker marker = 10;
+  int64 updated_unix_ms = 11;
+}
+
+message CommitContinuationResponse {
+  ContinuationOperation operation = 1;
+}
+
+message GetContinuationRequest {
+  string session_id = 1;
+  string operation_id = 2;
+}
+
+message GetContinuationResponse {
+  ContinuationOperation operation = 1;
+}
+
+message CancelContinuationRequest {
+  string session_id = 1;
+  string preview_id = 2;
+  string operation_id = 3;
+  bool abandon_reconcile = 4;
+}
+
+message CancelContinuationResponse {
+  ContinuationPhase phase = 1;
+  bool released = 2;
+}
+
+message ContinuationUpdatedEvent {
+  ContinuationOperation operation = 1;
+}
+
+message ContinuationCommittedEvent {
+  ContinuationMarker marker = 1;
+  SessionSummary updated_session = 2;
 }

@@ -420,8 +420,10 @@ func piCapabilitiesForRuntime(supportsSkillIsolation, supportsMCPOverride, suppo
 		SupportsMcpOverride:          supportsMCPOverride,
 		SupportsSessionFork:          true,
 		SupportsQueueControl:         true,
-		SupportsStructuredUiPrompt:   true,
-		SupportsConversationRollback: true,
+		SupportsStructuredUiPrompt:        true,
+		SupportsConversationRollback:      true,
+		SupportsCrossProviderContinuation: true,
+		SupportsNativeModelSwitch:         true,
 	}
 }
 

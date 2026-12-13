@@ -472,7 +472,12 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if mgr, ok := projectMgr.(*project.Manager); ok {
 		mgr.SetRepoAssistance(ctx, platformRunner, r.noticeBus.PublishRepoDescription)
 	}
-	poolOpts = append(poolOpts, daemon.WithTitleSuggester(platformRunner), daemon.WithSessionRecap(platformRunner), daemon.WithRepoRenameProposals(platformRunner))
+	poolOpts = append(poolOpts,
+		daemon.WithTitleSuggester(platformRunner),
+		daemon.WithSessionRecap(platformRunner),
+		daemon.WithRepoRenameProposals(platformRunner),
+		daemon.WithContinuationSummarizer(platformRunner),
+	)
 
 	// 装配实时订阅配额与本地消耗台账管理器（design/0056）：启动加载脱敏缓存并接入活跃会话旁路回写与 NoticeBus 阈值通知。
 	var usageStore contracts.UsageStore

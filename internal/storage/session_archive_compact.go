@@ -136,9 +136,17 @@ func retireArchiveCheckpoints(ctx context.Context, tx *sql.Tx, rec *contracts.Se
 	}
 	var purges []contracts.PendingExternalPurge
 	for id, path := range targets {
+		trimmedPath := strings.TrimSpace(path)
 		var protected bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.provider_id=? AND s.harness_kind=? AND
-   (s.external_session_id=? OR EXISTS(SELECT 1 FROM session_turn_checkpoints c WHERE c.session_id=s.session_id AND c.status!='purged' AND c.pre_turn_external_id=?)))`, rec.ProviderID, rec.HarnessKind, id, id).Scan(&protected)
+		err := tx.QueryRowContext(ctx, `SELECT
+   EXISTS(SELECT 1 FROM sessions s WHERE s.provider_id=? AND s.harness_kind=? AND
+     (s.external_session_id=? OR EXISTS(SELECT 1 FROM session_turn_checkpoints c WHERE c.session_id=s.session_id AND c.status!='purged' AND c.pre_turn_external_id=?)))
+   OR EXISTS(SELECT 1 FROM session_segments seg WHERE ((seg.provider_id=? AND seg.harness_kind=?) OR seg.session_id=?) AND
+     ((? <> '' AND seg.external_session_id=?) OR (? <> '' AND seg.external_session_path=?)))`,
+			rec.ProviderID, rec.HarnessKind, id, id,
+			rec.ProviderID, rec.HarnessKind, rec.SessionID,
+			id, id, trimmedPath, trimmedPath,
+		).Scan(&protected)
 		if err != nil {
 			return err
 		}

@@ -26,9 +26,12 @@ func (a *SessionActor) ControlMode() corev1.SessionControlMode {
 	return contracts.NormalizeSessionControlMode(mode, a.subSessionDepth, a.parentSessionID)
 }
 
-// HarnessKind 无锁返回该会话绑定的执行引擎类型。
+// HarnessKind 线程安全地返回该会话当前绑定的执行引擎类型镜像。
 func (a *SessionActor) HarnessKind() corev1.HarnessKind {
-	return a.harnessKind
+	a.metaMu.RLock()
+	k := a.harnessKindMirror
+	a.metaMu.RUnlock()
+	return k
 }
 
 // ModelID 线程安全地返回该会话当前模型 ID 镜像。

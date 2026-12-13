@@ -1,0 +1,593 @@
+package daemon
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
+)
+
+// ==============================
+// 跨渠道接续统一净化、脱敏与历史附件核查（design/0050 §2.4.2）
+// ==============================
+
+const (
+	maxToolResultSummaryRunes = 320
+	continuationRedactedToken = "[REDACTED]"
+)
+
+// PurifiedContinuationSnapshot 是跨渠道接续预览、摘要与正式提交共享的净化单一真源。
+type PurifiedContinuationSnapshot struct {
+	SessionID               string
+	SourceSegmentID         uint64
+	HistoryVersion          string
+	PurifiedContentSHA256   string
+	IncludedTurnCount       uint32
+	CutoffTurnID            string
+	CutoffSeq               uint64
+	FirstSourceMessageID    string
+	LastSourceMessageID     string
+	Turns                   []PurifiedContinuationTurn
+	Records                 []*corev1.ContinuationPreviewRecord
+	Exclusions              *corev1.ContinuationExclusionSummary
+	HistoryAttachments      []*corev1.ContinuationAttachmentCandidate
+	SelectedAttachments     []PurifiedSelectedAttachment
+	IncludedAttachmentNames []string
+	OmittedAttachmentNames  []string
+	FullTranscriptBody      string
+}
+
+// PurifiedContinuationTurn 表示净化后的单个有序对话轮次。
+type PurifiedContinuationTurn struct {
+	TurnNumber  uint32
+	TurnID      string
+	Interrupted bool
+	Records     []*corev1.ContinuationPreviewRecord
+}
+
+// PurifiedSelectedAttachment 描述经用户显式勾选且通过本机安全与目标能力校验的历史附件。
+type PurifiedSelectedAttachment struct {
+	AttachmentKey string
+	MessageID     string
+	TurnNumber    uint32
+	Name          string
+	MimeType      string
+	Kind          corev1.AttachmentKind
+	LocalPath     string
+	SizeBytes     uint64
+}
+
+var (
+	// 常见敏感凭据与私钥脱敏正则，按高特异性优先排序，确保完整遮蔽无残留。
+	continuationSecretPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`),
+		regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`),
+		regexp.MustCompile(`(?i)\b(?:x-api-key|api[-_]?key)\s*[:=]\s*['"]?[A-Za-z0-9._-]{16,}['"]?`),
+		regexp.MustCompile(`\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b`),
+		regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}\b`),
+		regexp.MustCompile(`\bvhub_[A-Za-z0-9._-]{12,}\b`),
+		regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
+		regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`),
+	}
+
+	// 内部系统提示与审批授权剥离正则。
+	continuationInternalBlockPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?is)<system[-_]reminder>.*?</system[-_]reminder>`),
+		regexp.MustCompile(`(?is)<verdor[-_]system[-_]note>.*?</verdor[-_]system[-_]note>`),
+		regexp.MustCompile(`(?im)^\s*\[(?:approval_(?:granted|denied|resolved)|verdor_approval)[^\]]*\].*$`),
+	}
+)
+
+// purifyContinuationHistory 对一致性提取的历史轮次执行统一净化、密钥脱敏、历史附件安全核查，
+// 并生成确定性的 purified_content_sha256 与 FullTranscriptBody（预览、摘要与提交单一真源）。
+func purifyContinuationHistory(
+	extracted *extractedContinuationHistory,
+	target *contracts.ResolvedContinuationTarget,
+	selectedAttachmentKeys []string,
+) *PurifiedContinuationSnapshot {
+	exclusions := &corev1.ContinuationExclusionSummary{}
+	if extracted == nil {
+		return &PurifiedContinuationSnapshot{
+			Exclusions:            exclusions,
+			PurifiedContentSHA256: utility.SHA256Hex(nil),
+		}
+	}
+
+	exclusions.StrippedSystemCount = extracted.StrippedSystemCount
+	exclusions.RolledBackMessageCount = extracted.RolledBackCount
+
+	selectedKeySet := make(map[string]struct{}, len(selectedAttachmentKeys))
+	for _, rawKey := range selectedAttachmentKeys {
+		if k := strings.TrimSpace(rawKey); k != "" {
+			selectedKeySet[k] = struct{}{}
+		}
+	}
+
+	snap := &PurifiedContinuationSnapshot{
+		SessionID:            extracted.SessionID,
+		SourceSegmentID:      extracted.SourceSegmentID,
+		HistoryVersion:       extracted.HistoryVersion,
+		CutoffTurnID:         extracted.CutoffTurnID,
+		CutoffSeq:            extracted.CutoffSeq,
+		FirstSourceMessageID: extracted.FirstSourceMessageID,
+		LastSourceMessageID:  extracted.LastSourceMessageID,
+		Exclusions:           exclusions,
+		Turns:                make([]PurifiedContinuationTurn, 0, len(extracted.Turns)),
+	}
+
+	for _, turn := range extracted.Turns {
+		pTurn := PurifiedContinuationTurn{
+			TurnNumber:  turn.TurnNumber,
+			TurnID:      turn.TurnID,
+			Interrupted: turn.Interrupted,
+		}
+		hasAssistantRecord := false
+
+		for _, msg := range turn.Messages {
+			if msg == nil {
+				continue
+			}
+			if msg.Role == corev1.MessageRole_MESSAGE_ROLE_SYSTEM || msg.Role == corev1.MessageRole_MESSAGE_ROLE_UNSPECIFIED {
+				exclusions.StrippedSystemCount++
+				continue
+			}
+
+			var textParts []string
+			var toolSummaries []string
+			var omittedAtts []string
+
+			for blockIdx, blk := range msg.Blocks {
+				if blk == nil {
+					continue
+				}
+				switch b := blk.Block.(type) {
+				case *corev1.ContentBlock_Text:
+					if b.Text == nil {
+						continue
+					}
+					cleaned, sysStripped := stripInternalPromptsAndApprovals(b.Text.GetText())
+					exclusions.StrippedSystemCount += sysStripped
+					redacted, secretCount := redactContinuationSecrets(cleaned)
+					exclusions.RedactedSecretCount += secretCount
+					if strings.TrimSpace(redacted) != "" {
+						textParts = append(textParts, strings.TrimSpace(redacted))
+					}
+
+				case *corev1.ContentBlock_Thinking:
+					// 强制彻底剥离全部隐藏思考正文与签名。
+					exclusions.HiddenThinkingCount++
+
+				case *corev1.ContentBlock_ToolUse:
+					// 严禁带入原始 tool_call_id 与 input_json（其中常含凭据/环境变量/授权参数）。
+					continue
+
+				case *corev1.ContentBlock_ToolResult:
+					if b.ToolResult == nil {
+						continue
+					}
+					summary, secretCount := formatPurifiedToolResult(b.ToolResult)
+					exclusions.RedactedSecretCount += secretCount
+					if summary != "" {
+						toolSummaries = append(toolSummaries, summary)
+					}
+
+				case *corev1.ContentBlock_Attachment:
+					if b.Attachment == nil {
+						continue
+					}
+					attKey := fmt.Sprintf("%s:%d", msg.MessageID, blockIdx)
+					candidate, resolvedPath := inspectContinuationAttachmentCandidate(
+						attKey,
+						msg.MessageID,
+						turn.TurnNumber,
+						b.Attachment,
+						target,
+					)
+					snap.HistoryAttachments = append(snap.HistoryAttachments, candidate)
+
+					_, wantsInclude := selectedKeySet[attKey]
+					if wantsInclude && candidate.AvailableLocally && candidate.SupportedByTarget {
+						snap.SelectedAttachments = append(snap.SelectedAttachments, PurifiedSelectedAttachment{
+							AttachmentKey: candidate.AttachmentKey,
+							MessageID:     candidate.MessageId,
+							TurnNumber:    candidate.TurnNumber,
+							Name:          candidate.Name,
+							MimeType:      candidate.MimeType,
+							Kind:          candidate.Kind,
+							LocalPath:     resolvedPath,
+							SizeBytes:     candidate.SizeBytes,
+						})
+						snap.IncludedAttachmentNames = append(snap.IncludedAttachmentNames, candidate.Name)
+					} else {
+						omittedAtts = append(omittedAtts, fmt.Sprintf("%s（历史附件未携带）", candidate.Name))
+						snap.OmittedAttachmentNames = append(snap.OmittedAttachmentNames, candidate.Name)
+						exclusions.OmittedAttachmentCount++
+					}
+				}
+			}
+
+			purifiedText := strings.Join(textParts, "\n\n")
+			if purifiedText == "" && len(toolSummaries) == 0 && len(omittedAtts) == 0 {
+				continue
+			}
+
+			interruptedRecord := turn.Interrupted && msg.Role == corev1.MessageRole_MESSAGE_ROLE_ASSISTANT
+			if msg.Role == corev1.MessageRole_MESSAGE_ROLE_ASSISTANT {
+				hasAssistantRecord = true
+			}
+
+			rec := &corev1.ContinuationPreviewRecord{
+				TurnNumber:         turn.TurnNumber,
+				MessageId:          msg.MessageID,
+				Role:               msg.Role,
+				AuthorLabel:        formatContinuationAuthorLabel(msg),
+				PurifiedText:       purifiedText,
+				Interrupted:        interruptedRecord,
+				ToolSummaries:      toolSummaries,
+				OmittedAttachments: omittedAtts,
+			}
+			pTurn.Records = append(pTurn.Records, rec)
+			snap.Records = append(snap.Records, rec)
+		}
+
+		if turn.Interrupted && !hasAssistantRecord && len(pTurn.Records) > 0 {
+			rec := &corev1.ContinuationPreviewRecord{
+				TurnNumber:   turn.TurnNumber,
+				Role:         corev1.MessageRole_MESSAGE_ROLE_ASSISTANT,
+				AuthorLabel:  "助手",
+				PurifiedText: "[本轮回答已中断]",
+				Interrupted:  true,
+			}
+			pTurn.Records = append(pTurn.Records, rec)
+			snap.Records = append(snap.Records, rec)
+		}
+
+		if len(pTurn.Records) > 0 {
+			snap.Turns = append(snap.Turns, pTurn)
+		}
+	}
+
+	snap.IncludedTurnCount = uint32(len(snap.Turns))
+	snap.FullTranscriptBody = renderPurifiedTranscript(snap.Turns)
+	snap.PurifiedContentSHA256 = computePurifiedContentSHA256(snap)
+	return snap
+}
+
+// redactContinuationSecrets 对可见文本执行常见密钥/凭据模式脱敏，替换为 [REDACTED] 并返回命中次数。
+func redactContinuationSecrets(text string) (string, uint32) {
+	if text == "" {
+		return "", 0
+	}
+	var count uint32
+	out := text
+	for _, re := range continuationSecretPatterns {
+		matches := re.FindAllStringIndex(out, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		count += uint32(len(matches))
+		out = re.ReplaceAllString(out, continuationRedactedToken)
+	}
+	return out, count
+}
+
+// summaryRecipientMatchesTarget 判断平台摘要服务与目标渠道是否为同一上游服务商接收方，
+// 用于在前端知情披露「该服务生成摘要时也会收到原文」。
+func summaryRecipientMatchesTarget(
+	summary *platformai.ContextSummaryRecipient,
+	target *contracts.ResolvedContinuationTarget,
+) bool {
+	if summary == nil || target == nil {
+		return false
+	}
+	if summary.RecipientFingerprint != "" && summary.RecipientFingerprint == target.RecipientFingerprint {
+		return true
+	}
+	sameModelProvider := strings.TrimSpace(summary.ProviderID) != "" &&
+		strings.EqualFold(strings.TrimSpace(summary.ProviderID), strings.TrimSpace(target.ModelProvider))
+	sameProviderLabel := strings.TrimSpace(summary.ProviderLabel) != "" &&
+		strings.EqualFold(strings.TrimSpace(summary.ProviderLabel), strings.TrimSpace(target.RecipientProvider))
+	sameAccount := strings.TrimSpace(summary.AccountAlias) == "" ||
+		strings.TrimSpace(target.RecipientAccountAlias) == "" ||
+		strings.EqualFold(strings.TrimSpace(summary.AccountAlias), strings.TrimSpace(target.RecipientAccountAlias))
+
+	return (sameModelProvider || sameProviderLabel) && sameAccount
+}
+
+// ==============================
+// 私有净化渲染、工具摘要与历史附件安全核查辅助
+// ==============================
+
+func stripInternalPromptsAndApprovals(text string) (string, uint32) {
+	var count uint32
+	out, wrapperCount := stripContinuationWrapperAndDelta(text)
+	count += wrapperCount
+	for _, re := range continuationInternalBlockPatterns {
+		matches := re.FindAllStringIndex(out, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		count += uint32(len(matches))
+		out = re.ReplaceAllString(out, "")
+	}
+	return strings.TrimSpace(out), count
+}
+
+func formatPurifiedToolResult(tr *corev1.ToolResultContentBlock) (string, uint32) {
+	toolName := strings.TrimSpace(tr.GetToolName())
+	if toolName == "" {
+		toolName = "工具"
+	}
+	statusLabel := "成功"
+	if tr.GetIsError() {
+		statusLabel = "失败"
+	}
+
+	rawOutput := strings.TrimSpace(tr.GetOutput())
+	redacted, secretCount := redactContinuationSecrets(rawOutput)
+	collapsed := collapseCompactWhitespace(redacted)
+	if collapsed == "" {
+		return fmt.Sprintf("工具 %s（%s）", toolName, statusLabel), secretCount
+	}
+	excerpt := truncateRunesWithEllipsis(collapsed, maxToolResultSummaryRunes)
+	return fmt.Sprintf("工具 %s（%s）：%s", toolName, statusLabel, excerpt), secretCount
+}
+
+func collapseCompactWhitespace(s string) string {
+	fields := strings.Fields(s)
+	return strings.Join(fields, " ")
+}
+
+func truncateRunesWithEllipsis(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:maxRunes])) + "…"
+}
+
+func formatContinuationAuthorLabel(msg *contracts.StoredMessage) string {
+	if msg == nil {
+		return ""
+	}
+	switch msg.Role {
+	case corev1.MessageRole_MESSAGE_ROLE_USER:
+		return "用户"
+	case corev1.MessageRole_MESSAGE_ROLE_TOOL:
+		return "工具结果"
+	case corev1.MessageRole_MESSAGE_ROLE_ASSISTANT:
+		prov := strings.TrimSpace(msg.SegmentProviderID)
+		modelProv := strings.TrimSpace(msg.RequestedModel.GetModelProvider())
+		modelID := strings.TrimSpace(msg.RequestedModel.GetModelId())
+		switch {
+		case prov != "" && modelID != "":
+			return fmt.Sprintf("%s · %s", prov, modelID)
+		case modelProv != "" && modelID != "":
+			return fmt.Sprintf("%s · %s", modelProv, modelID)
+		case modelID != "":
+			return modelID
+		case prov != "":
+			return prov
+		default:
+			return "助手"
+		}
+	default:
+		return "消息"
+	}
+}
+
+func inspectContinuationAttachmentCandidate(
+	attKey string,
+	messageID string,
+	turnNumber uint32,
+	att *corev1.AttachmentContentBlock,
+	target *contracts.ResolvedContinuationTarget,
+) (*corev1.ContinuationAttachmentCandidate, string) {
+	name := sanitizeAttachmentName(att.GetName(), 0)
+	mimeType := strings.TrimSpace(att.GetMimeType())
+	kind := att.GetKind()
+	if kind == corev1.AttachmentKind_ATTACHMENT_KIND_UNSPECIFIED {
+		if strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+			kind = corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE
+		} else {
+			kind = corev1.AttachmentKind_ATTACHMENT_KIND_FILE_LINK
+		}
+	}
+
+	sizeBytes := att.GetSizeBytes()
+	localPath := normalizeAttachmentLocalPath(att.GetLocalPath())
+
+	supported := false
+	if target != nil {
+		if kind == corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE {
+			supported = target.SupportsImageAttach
+		} else {
+			supported = target.SupportsFileAttach
+		}
+	}
+
+	available, actualSize, localReason := verifyLocalAttachmentReadableNoSymlinkEscape(localPath, kind)
+	if available && actualSize > 0 {
+		sizeBytes = actualSize
+	}
+
+	unavailableReason := ""
+	switch {
+	case !available:
+		unavailableReason = localReason
+	case !supported:
+		if kind == corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE {
+			unavailableReason = "目标模型不支持图片附件"
+		} else {
+			unavailableReason = "目标渠道不支持文件附件"
+		}
+	}
+
+	return &corev1.ContinuationAttachmentCandidate{
+		AttachmentKey:     attKey,
+		MessageId:         messageID,
+		TurnNumber:        turnNumber,
+		Name:              name,
+		MimeType:          mimeType,
+		Kind:              kind,
+		SizeBytes:         sizeBytes,
+		AvailableLocally:  available,
+		SupportedByTarget: supported,
+		UnavailableReason: unavailableReason,
+	}, localPath
+}
+
+// verifyLocalAttachmentReadableNoSymlinkEscape 校验历史附件本机路径可读、非符号链接（含目录逃逸）且在大小上限内。
+func verifyLocalAttachmentReadableNoSymlinkEscape(localPath string, kind corev1.AttachmentKind) (bool, uint64, string) {
+	if localPath == "" || !filepath.IsAbs(localPath) {
+		return false, 0, "原文件已不在本机路径"
+	}
+	cleanPath := filepath.Clean(localPath)
+
+	info, err := os.Lstat(cleanPath)
+	if err != nil {
+		return false, 0, "原文件不存在或无法访问"
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return false, 0, "已拒绝符号链接或非常规文件"
+	}
+
+	// 检查父目录是否存在符号链接逃逸（兼容 macOS /var -> /private/var 与 /tmp -> /private/tmp 系统前缀）。
+	dir := filepath.Dir(cleanPath)
+	if dirInfo, dErr := os.Lstat(dir); dErr != nil || dirInfo.Mode()&os.ModeSymlink != 0 {
+		return false, 0, "已拒绝符号链接目录中的历史附件"
+	}
+	evalPath, err := filepath.EvalSymlinks(cleanPath)
+	if err != nil {
+		return false, 0, "无法解析历史附件真实路径"
+	}
+	if !pathsMatchAllowingDarwinPrivatePrefix(cleanPath, evalPath) {
+		return false, 0, "已拒绝经过符号链接逃逸的历史附件路径"
+	}
+
+	maxLimit := uint64(maxInlineFileBytes)
+	if kind == corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE {
+		maxLimit = uint64(maxInlineImageBytes)
+	}
+	if info.Size() < 0 || uint64(info.Size()) > maxLimit {
+		return false, uint64(max(info.Size(), 0)), "历史附件体积超出单文件上限"
+	}
+
+	f, err := os.Open(cleanPath)
+	if err != nil {
+		return false, 0, "历史附件当前不可读"
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil || !os.SameFile(info, stat) {
+		return false, 0, "历史附件在核查期间发生变更"
+	}
+
+	return true, uint64(stat.Size()), ""
+}
+
+func pathsMatchAllowingDarwinPrivatePrefix(cleanPath, evalPath string) bool {
+	if cleanPath == evalPath {
+		return true
+	}
+	// macOS 上 /var 与 /tmp 是 /private/var 与 /private/tmp 的系统级符号链接。
+	if strings.HasPrefix(cleanPath, "/var/") || strings.HasPrefix(cleanPath, "/tmp/") {
+		return "/private"+cleanPath == evalPath
+	}
+	return false
+}
+
+func renderPurifiedTranscript(turns []PurifiedContinuationTurn) string {
+	if len(turns) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(turns))
+	for _, turn := range turns {
+		parts = append(parts, renderPurifiedTurn(turn))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func renderPurifiedTurn(turn PurifiedContinuationTurn) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "### 第 %d 轮", turn.TurnNumber)
+	for _, rec := range turn.Records {
+		if rec == nil {
+			continue
+		}
+		b.WriteString("\n[")
+		label := strings.TrimSpace(rec.GetAuthorLabel())
+		if label == "" {
+			label = "消息"
+		}
+		b.WriteString(label)
+		b.WriteString("]\n")
+		if txt := strings.TrimSpace(rec.GetPurifiedText()); txt != "" {
+			b.WriteString(txt)
+		}
+		for _, ts := range rec.GetToolSummaries() {
+			if strings.TrimSpace(ts) == "" {
+				continue
+			}
+			if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+				b.WriteByte('\n')
+			}
+			b.WriteString("- ")
+			b.WriteString(ts)
+		}
+		for _, omitted := range rec.GetOmittedAttachments() {
+			if strings.TrimSpace(omitted) == "" {
+				continue
+			}
+			if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+				b.WriteByte('\n')
+			}
+			b.WriteString("[")
+			b.WriteString(omitted)
+			b.WriteString("]")
+		}
+		if rec.GetInterrupted() && !strings.Contains(rec.GetPurifiedText(), "[本轮回答已中断]") {
+			if !strings.HasSuffix(b.String(), "\n") {
+				b.WriteByte('\n')
+			}
+			b.WriteString("[本轮回答已中断]")
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func computePurifiedContentSHA256(snap *PurifiedContinuationSnapshot) string {
+	h := sha256.New()
+	writeLenStr(h, snap.HistoryVersion)
+	writeUint64(h, uint64(snap.IncludedTurnCount))
+	writeLenStr(h, snap.CutoffTurnID)
+	writeUint64(h, snap.CutoffSeq)
+	writeLenStr(h, snap.FullTranscriptBody)
+
+	sortedSelected := slices.Clone(snap.SelectedAttachments)
+	slices.SortFunc(sortedSelected, func(a, b PurifiedSelectedAttachment) int {
+		return strings.Compare(a.AttachmentKey, b.AttachmentKey)
+	})
+	writeUint64(h, uint64(len(sortedSelected)))
+	for _, att := range sortedSelected {
+		writeLenStr(h, att.AttachmentKey)
+		writeLenStr(h, att.Name)
+		writeLenStr(h, att.MimeType)
+		writeUint64(h, uint64(att.Kind))
+		writeUint64(h, att.SizeBytes)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
