@@ -3,6 +3,7 @@ package external
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -471,6 +472,154 @@ func (d *CodexDriver) Open(
 	return sess, nil
 }
 
+// ProbeQuota 实现 [harness.QuotaProbeDriver]（design/0056 §三.2）：
+//   - 若仅配置 API Key 且无本机 ChatGPT OAuth 会话，直接返回 QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO（零伪造窗口）；
+//   - 否则优先零进程开销复用 codexMuxPool 活跃热连接调用 `account/rateLimits/read`；
+//   - 无热连接时仅返回从 CODEX_HOME/auth.json 提取的脱敏安全元数据与 UNAVAILABLE 状态，严禁泄漏任何明文凭据。
+func (d *CodexDriver) ProbeQuota(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+) (*corev1.ProviderQuotaSnapshot, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	now := time.Now().UnixMilli()
+	localMeta := inspectCodexLocalAuth(cfg, deps)
+
+	if !localMeta.hasChatGPTSession && (localMeta.hasAPIKey || hasCodexCredentialsInConfig(cfg, nil)) {
+		return &corev1.ProviderQuotaSnapshot{
+			ProviderId:      "codex",
+			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+			DisplayName:     "Codex",
+			IconKey:         "codex",
+			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
+			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+			PlanLabel:       "API Key",
+			MaskedAccount:   localMeta.maskedEmail,
+			DataSource:      "local",
+			FetchedAtUnixMs: now,
+			StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+		}, nil
+	}
+
+	if d != nil {
+		if live := d.muxPool().anyLiveConn(); live != nil {
+			callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			rawLimits, rpcErr := live.call(callCtx, "account/rateLimits/read", map[string]any{})
+			var accEmail, accPlan, accAuthMode string
+			if rpcErr == nil && (localMeta.maskedEmail == "" || localMeta.planLabel == "") {
+				if accRaw, accErr := live.call(callCtx, "account/read", codexGetAccountParams{RefreshToken: false}); accErr == nil && len(accRaw) > 0 {
+					var accResp codexGetAccountResponse
+					if json.Unmarshal(accRaw, &accResp) == nil {
+						accEmail, accPlan, accAuthMode = extractCodexAccountMeta(accResp.Account)
+					}
+				}
+			}
+			cancel()
+
+			if strings.EqualFold(accAuthMode, "apiKey") || strings.EqualFold(accAuthMode, "api_key") {
+				return &corev1.ProviderQuotaSnapshot{
+					ProviderId:      "codex",
+					HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+					DisplayName:     "Codex",
+					IconKey:         "codex",
+					AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+					SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
+					FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+					PlanLabel:       "API Key",
+					DataSource:      "rpc",
+					FetchedAtUnixMs: now,
+					StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+				}, nil
+			}
+
+			if rpcErr == nil {
+				if snap := parseCodexRateLimitsSnapshot(rawLimits, accEmail, "rpc"); snap != nil {
+					if snap.MaskedAccount == "" {
+						snap.MaskedAccount = localMeta.maskedEmail
+					}
+					if snap.PlanLabel == "" {
+						snap.PlanLabel = utility.FirstNonBlank(formatCodexPlanLabel(accPlan), localMeta.planLabel)
+					}
+					return snap, nil
+				}
+			} else {
+				errLower := strings.ToLower(rpcErr.Error())
+				if strings.Contains(errLower, "unauth") || strings.Contains(errLower, "401") || strings.Contains(errLower, "login") {
+					return &corev1.ProviderQuotaSnapshot{
+						ProviderId:      "codex",
+						HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+						DisplayName:     "Codex",
+						IconKey:         "codex",
+						AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
+						SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+						FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
+						PlanLabel:       localMeta.planLabel,
+						MaskedAccount:   localMeta.maskedEmail,
+						DataSource:      "rpc",
+						FetchedAtUnixMs: now,
+						DiagnosticCode:  "AUTH_EXPIRED",
+						StatusMessage:   "Codex 登录凭据已失效，请重新登录后再试",
+					}, nil
+				}
+				return &corev1.ProviderQuotaSnapshot{
+					ProviderId:      "codex",
+					HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+					DisplayName:     "Codex",
+					IconKey:         "codex",
+					AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+					SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+					FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
+					PlanLabel:       localMeta.planLabel,
+					MaskedAccount:   localMeta.maskedEmail,
+					DataSource:      "rpc",
+					FetchedAtUnixMs: now,
+					DiagnosticCode:  "RPC_UNAVAILABLE",
+					StatusMessage:   "暂时无法从活跃 Codex 连接读取订阅额度，请稍后重试",
+				}, nil
+			}
+		}
+	}
+
+	if localMeta.hasChatGPTSession {
+		return &corev1.ProviderQuotaSnapshot{
+			ProviderId:      "codex",
+			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+			DisplayName:     "Codex",
+			IconKey:         "codex",
+			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
+			PlanLabel:       localMeta.planLabel,
+			MaskedAccount:   localMeta.maskedEmail,
+			DataSource:      "local",
+			FetchedAtUnixMs: now,
+			DiagnosticCode:  "NO_WARM_SESSION",
+			StatusMessage:   "暂无活跃 Codex 会话，发起对话后将自动同步实时额度",
+		}, nil
+	}
+
+	return &corev1.ProviderQuotaSnapshot{
+		ProviderId:      "codex",
+		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+		DisplayName:     "Codex",
+		IconKey:         "codex",
+		AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
+		SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+		FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
+		DataSource:      "local",
+		FetchedAtUnixMs: now,
+		DiagnosticCode:  "AUTH_EXPIRED",
+		StatusMessage:   "尚未检测到 Codex 登录凭据，请先完成登录",
+	}, nil
+}
+
 // PurgeExternalSession 实现 [contracts.HarnessStoragePurger]，
 // 优先通过池内活跃连接执行 `thread/delete`，冷态时启短命 `app-server` 清理目标线程，目标不存在时幂等返回 nil。
 func (d *CodexDriver) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
@@ -558,6 +707,7 @@ var (
 	_ harness.PoolInvalidatableDriver = (*CodexDriver)(nil)
 	_ harness.PoolStatsDriver         = (*CodexDriver)(nil)
 	_ harness.PoolHealthDriver        = (*CodexDriver)(nil)
+	_ harness.QuotaProbeDriver        = (*CodexDriver)(nil)
 	_ contracts.HarnessStoragePurger  = (*CodexDriver)(nil)
 )
 
@@ -679,4 +829,92 @@ func isCodexThreadNotFoundError(err error) bool {
 	}
 	lower := strings.ToLower(err.Error())
 	return strings.Contains(lower, "not found") || strings.Contains(lower, "does not exist") || strings.Contains(lower, "unknown thread")
+}
+
+type codexLocalAuthMeta struct {
+	hasChatGPTSession bool
+	hasAPIKey         bool
+	maskedEmail       string
+	planLabel         string
+}
+
+// inspectCodexLocalAuth 仅在局部栈内读取 CODEX_HOME/auth.json（拒绝符号链接）并立即提取脱敏元数据，
+// 原始 Token 与 API Key 绝不逸出本函数。
+func inspectCodexLocalAuth(cfg *contracts.HarnessConfigEntry, deps harness.DriverDeps) codexLocalAuthMeta {
+	codexHome := lookupEnvOrConfigOption(cfg, "CODEX_HOME")
+	if codexHome == "" {
+		if homeDir := resolveQuotaProbeHomeDir(deps); homeDir != "" {
+			codexHome = filepath.Join(homeDir, ".codex")
+		}
+	}
+	if codexHome == "" {
+		return codexLocalAuthMeta{}
+	}
+	raw, err := readRegularFileNoSymlink(filepath.Join(codexHome, "auth.json"), quotaMaxLocalFileBytes)
+	if err != nil || len(raw) == 0 {
+		return codexLocalAuthMeta{}
+	}
+
+	var doc struct {
+		AuthMode     string `json:"auth_mode"`
+		OpenAIAPIKey string `json:"OPENAI_API_KEY"`
+		PlanType     string `json:"plan_type"`
+		Email        string `json:"email"`
+		Tokens       *struct {
+			AccessToken string `json:"access_token"`
+			IDToken     string `json:"id_token"`
+		} `json:"tokens"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return codexLocalAuthMeta{}
+	}
+
+	var meta codexLocalAuthMeta
+	if strings.TrimSpace(doc.OpenAIAPIKey) != "" || strings.EqualFold(strings.TrimSpace(doc.AuthMode), "api_key") || strings.EqualFold(strings.TrimSpace(doc.AuthMode), "apikey") {
+		meta.hasAPIKey = true
+	}
+	modeLower := strings.ToLower(strings.TrimSpace(doc.AuthMode))
+	if modeLower == "chatgpt" || modeLower == "chatgpt_auth_tokens" ||
+		(doc.Tokens != nil && (strings.TrimSpace(doc.Tokens.AccessToken) != "" || strings.TrimSpace(doc.Tokens.IDToken) != "")) {
+		meta.hasChatGPTSession = true
+	}
+
+	rawEmail := strings.TrimSpace(doc.Email)
+	rawPlan := strings.TrimSpace(doc.PlanType)
+	if doc.Tokens != nil && strings.TrimSpace(doc.Tokens.IDToken) != "" {
+		jwtEmail, jwtPlan := extractRedactedClaimsFromJWT(doc.Tokens.IDToken)
+		if rawEmail == "" {
+			rawEmail = jwtEmail
+		}
+		if rawPlan == "" {
+			rawPlan = jwtPlan
+		}
+	}
+	meta.maskedEmail = maskQuotaAccountIdentity(rawEmail)
+	meta.planLabel = formatCodexPlanLabel(rawPlan)
+	return meta
+}
+
+func extractRedactedClaimsFromJWT(jwtToken string) (email string, planType string) {
+	parts := strings.Split(strings.TrimSpace(jwtToken), ".")
+	if len(parts) < 2 {
+		return "", ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || len(payload) == 0 {
+		return "", ""
+	}
+	var claims map[string]any
+	if json.Unmarshal(payload, &claims) != nil {
+		return "", ""
+	}
+	if v, ok := claims["email"].(string); ok {
+		email = strings.TrimSpace(v)
+	}
+	if authObj, ok := claims["https://api.openai.com/auth"].(map[string]any); ok {
+		if pt, ok := authObj["chatgpt_plan_type"].(string); ok {
+			planType = strings.TrimSpace(pt)
+		}
+	}
+	return email, planType
 }

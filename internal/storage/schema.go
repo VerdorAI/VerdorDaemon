@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
@@ -595,11 +598,168 @@ CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
 			return nil
 		},
 	},
+	{
+		// design/0056 规划编号为 v19，因 v19 已被 ai_session_control_and_origin_lineage 占用，顺延注册为 v20。
+		version: 20,
+		name:    "usage_turn_ledger_and_quota_cache",
+		sql: `
+CREATE TABLE IF NOT EXISTS usage_turn_ledger (
+	session_id          TEXT NOT NULL,
+	turn_id             TEXT NOT NULL,
+	provider_id         TEXT NOT NULL DEFAULT '',
+	harness_kind        INTEGER NOT NULL DEFAULT 0,
+	model_provider      TEXT NOT NULL DEFAULT '',
+	model_id            TEXT NOT NULL DEFAULT '',
+	project_id          TEXT NOT NULL DEFAULT '',
+	input_tokens        INTEGER NOT NULL DEFAULT 0,
+	output_tokens       INTEGER NOT NULL DEFAULT 0,
+	cache_read_tokens   INTEGER NOT NULL DEFAULT 0,
+	cache_write_tokens  INTEGER NOT NULL DEFAULT 0,
+	thought_tokens      INTEGER NOT NULL DEFAULT 0,
+	cost_usd            REAL NOT NULL DEFAULT 0,
+	cost_source         TEXT NOT NULL DEFAULT 'unknown'
+		CHECK (cost_source IN ('reported', 'estimated', 'unknown')),
+	recorded_unix_ms    INTEGER NOT NULL,
+	PRIMARY KEY (session_id, turn_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_ledger_recorded
+	ON usage_turn_ledger(recorded_unix_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_usage_ledger_provider_recorded
+	ON usage_turn_ledger(provider_id, recorded_unix_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_usage_ledger_project_recorded
+	ON usage_turn_ledger(project_id, recorded_unix_ms DESC);
+
+CREATE TABLE IF NOT EXISTS usage_quota_cache (
+	provider_id             TEXT PRIMARY KEY,
+	snapshot_proto          BLOB NOT NULL,
+	fetched_at_unix_ms      INTEGER NOT NULL,
+	cooldown_until_unix_ms  INTEGER NOT NULL DEFAULT 0,
+	updated_unix_ms         INTEGER NOT NULL
+);
+`,
+		apply: backfillLegacySessionUsage,
+	},
 }
 
 // ==============================
 // 内部迁移执行器
 // ==============================
+
+// backfillLegacySessionUsage 将存量 sessions 表中已有消耗的非零会话幂等回填至 usage_turn_ledger，
+// 确保升级后历史 Token 与费用总览零误差衔接且重复执行不产生重复计数。
+func backfillLegacySessionUsage(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `
+SELECT
+	session_id,
+	provider_id,
+	harness_kind,
+	model_provider,
+	model_id,
+	project_id,
+	usage_input_tokens,
+	usage_output_tokens,
+	usage_cache_read_tokens,
+	usage_cache_write_tokens,
+	usage_thought_tokens,
+	usage_cost_usd,
+	created_unix_ms,
+	updated_unix_ms
+FROM sessions
+WHERE (usage_input_tokens + usage_output_tokens + usage_cache_read_tokens + usage_cache_write_tokens + usage_thought_tokens) > 0
+   OR usage_cost_usd > 0`)
+	if err != nil {
+		return fmt.Errorf("query legacy session usage for backfill: %w", err)
+	}
+	type legacyRow struct {
+		sessionID     string
+		providerID    string
+		harnessKind   int32
+		modelProvider string
+		modelID       string
+		projectID     string
+		input         int64
+		output        int64
+		cacheRead     int64
+		cacheWrite    int64
+		thought       int64
+		costUSD       float64
+		createdMs     int64
+		updatedMs     int64
+	}
+	var batch []legacyRow
+	for rows.Next() {
+		var r legacyRow
+		if scanErr := rows.Scan(
+			&r.sessionID,
+			&r.providerID,
+			&r.harnessKind,
+			&r.modelProvider,
+			&r.modelID,
+			&r.projectID,
+			&r.input,
+			&r.output,
+			&r.cacheRead,
+			&r.cacheWrite,
+			&r.thought,
+			&r.costUSD,
+			&r.createdMs,
+			&r.updatedMs,
+		); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan legacy session usage: %w", scanErr)
+		}
+		batch = append(batch, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate legacy session usage: %w", err)
+	}
+	_ = rows.Close()
+
+	for _, r := range batch {
+		effectiveProvider := contracts.ResolveEffectiveProviderID(r.providerID, corev1.HarnessKind(r.harnessKind))
+		costUSD := r.costUSD
+		if costUSD < 0 {
+			costUSD = 0
+		}
+		costSource := contracts.UsageCostSourceUnknown
+		if costUSD > 0 {
+			costSource = contracts.UsageCostSourceReported
+		}
+		recordedMs := r.updatedMs
+		if recordedMs <= 0 {
+			recordedMs = r.createdMs
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO usage_turn_ledger (
+	session_id, turn_id, provider_id, harness_kind, model_provider, model_id, project_id,
+	input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, thought_tokens,
+	cost_usd, cost_source, recorded_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.sessionID,
+			contracts.LegacyUsageBackfillTurnID,
+			effectiveProvider,
+			r.harnessKind,
+			r.modelProvider,
+			r.modelID,
+			r.projectID,
+			r.input,
+			r.output,
+			r.cacheRead,
+			r.cacheWrite,
+			r.thought,
+			costUSD,
+			costSource,
+			recordedMs,
+		); err != nil {
+			return fmt.Errorf("backfill usage_turn_ledger for session %q: %w", r.sessionID, err)
+		}
+	}
+	return nil
+}
 
 // ensureTableColumn 校验指定表是否已存在目标列，仅在缺失时执行 alterSQL 以保证迁移幂等。
 func ensureTableColumn(ctx context.Context, tx *sql.Tx, table, column, alterSQL string) error {

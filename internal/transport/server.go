@@ -35,6 +35,7 @@ type Services struct {
 	Config     corev1.ConfigServiceServer     // 本地配置读取、更新与诊断服务
 	Plugin     corev1.PluginServiceServer     // 插件授权与扩展预览调用服务
 	Project    corev1.ProjectServiceServer    // 项目库白名单、虚拟项目投影与动态挂载服务
+	Usage      corev1.UsageServiceServer      // 已登录智能体实时订阅配额与本地用量台账服务
 }
 
 // UDSPluginConfig 描述绑定到原子 UDS 监听器的 bamboo-base xGrpc Worker 插件配置。
@@ -83,6 +84,9 @@ func RegisterAllServices(s *grpc.Server, svcs Services) {
 	}
 	if svcs.Project != nil {
 		corev1.RegisterProjectServiceServer(s, svcs.Project)
+	}
+	if svcs.Usage != nil {
+		corev1.RegisterUsageServiceServer(s, svcs.Usage)
 	}
 }
 

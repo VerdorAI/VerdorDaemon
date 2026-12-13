@@ -44,6 +44,21 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.handleSessionDetached()
 		return
 	}
+	if ev.Kind == contracts.CanonicalEventQuotaObserved {
+		// 纯旁路订阅配额观测：异步转交 QuotaObserver，严禁阻塞 Actor 主循环或写入对话消息流（incidents/0012）。
+		if a.quotaObserver != nil && ev.QuotaObserved != nil {
+			providerID := a.providerID
+			if ev.QuotaObserved.ProviderId != "" {
+				providerID = ev.QuotaObserved.ProviderId
+			}
+			snap, ok := proto.Clone(ev.QuotaObserved).(*corev1.ProviderQuotaSnapshot)
+			if ok && snap != nil {
+				obs := a.quotaObserver
+				go obs.RecordObserved(context.Background(), providerID, snap)
+			}
+		}
+		return
+	}
 	a.touchActivity()
 
 	ctx := context.Background()

@@ -921,9 +921,27 @@ func (c *codexMuxConn) dispatchInboundFrame(line []byte) {
 		return
 	}
 
-	// 3. ServerNotification：投递给所属 threadId 会话。
-	if msg.Method != "" && sess != nil {
-		sess.handleServerNotification(msg.Method, msg.Params)
+	// 3. ServerNotification：投递给所属 threadId 会话；
+	// 账号级通知（如 account/rateLimits/updated）不携带 threadId，在释放池锁后转发给任一活跃会话执行旁路配额上报。
+	if msg.Method != "" {
+		if sess != nil {
+			sess.handleServerNotification(msg.Method, msg.Params)
+			return
+		}
+		if msg.Method == "account/rateLimits/updated" {
+			var target *codexSession
+			c.mu.RLock()
+			for _, candidate := range c.threads {
+				if candidate != nil && !candidate.isClosed() {
+					target = candidate
+					break
+				}
+			}
+			c.mu.RUnlock()
+			if target != nil {
+				target.handleServerNotification(msg.Method, msg.Params)
+			}
+		}
 	}
 }
 

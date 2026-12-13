@@ -487,8 +487,26 @@ func (s *SQLiteStore) appendEventTxLocked(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var latestSeq int64
-	err = tx.QueryRowContext(ctx, `SELECT latest_seq FROM sessions WHERE session_id = ?`, sessionID).Scan(&latestSeq)
+	var (
+		latestSeq           int64
+		sessionProviderID   string
+		sessionHarnessKind  int32
+		sessionModelProv    string
+		sessionModelID      string
+		sessionProjectID    string
+		sessionActiveTurnID string
+	)
+	err = tx.QueryRowContext(ctx, `
+SELECT latest_seq, provider_id, harness_kind, model_provider, model_id, project_id, active_turn_id
+FROM sessions WHERE session_id = ?`, sessionID).Scan(
+		&latestSeq,
+		&sessionProviderID,
+		&sessionHarnessKind,
+		&sessionModelProv,
+		&sessionModelID,
+		&sessionProjectID,
+		&sessionActiveTurnID,
+	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, fmt.Errorf("%w: session %q", contracts.ErrNotFound, sessionID)
@@ -661,6 +679,48 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 	updateSQL := fmt.Sprintf("UPDATE sessions SET %s WHERE session_id = ?", strings.Join(setClauses, ", "))
 	if _, err := tx.ExecContext(ctx, updateSQL, args...); err != nil {
 		return 0, fmt.Errorf("update session latest_seq: %w", err)
+	}
+
+	// 同事务原子追加/累加本回合本地消耗台账，保证与 sessions.usage_* 严格一致且删会话后不失真。
+	if statusUpdate != nil && statusUpdate.UsageDelta != nil && hasNonZeroUsage(statusUpdate.UsageDelta) {
+		modelProv := sessionModelProv
+		if statusUpdate.ModelProvider != nil {
+			modelProv = *statusUpdate.ModelProvider
+		}
+		modelID := sessionModelID
+		if statusUpdate.ModelID != nil {
+			modelID = *statusUpdate.ModelID
+		}
+		turnID := resolveUsageLedgerTurnID(event, msg, statusUpdate, sessionActiveTurnID, nextSeq)
+		recordedMs := resolveUsageLedgerRecordedMs(event, statusUpdate, now)
+		effectiveProvider := contracts.ResolveEffectiveProviderID(sessionProviderID, corev1.HarnessKind(sessionHarnessKind))
+		costUSD := statusUpdate.UsageDelta.CostUSD
+		if costUSD < 0 {
+			costUSD = 0
+		}
+		costSource := contracts.UsageCostSourceUnknown
+		if costUSD > 0 {
+			costSource = contracts.UsageCostSourceReported
+		}
+		if err := upsertUsageTurnLedgerTx(ctx, tx, contracts.UsageLedgerRecord{
+			SessionID:        sessionID,
+			TurnID:           turnID,
+			ProviderID:       effectiveProvider,
+			HarnessKind:      corev1.HarnessKind(sessionHarnessKind),
+			ModelProvider:    modelProv,
+			ModelID:          modelID,
+			ProjectID:        sessionProjectID,
+			InputTokens:      statusUpdate.UsageDelta.InputTokens,
+			OutputTokens:     statusUpdate.UsageDelta.OutputTokens,
+			CacheReadTokens:  statusUpdate.UsageDelta.CacheReadTokens,
+			CacheWriteTokens: statusUpdate.UsageDelta.CacheWriteTokens,
+			ThoughtTokens:    statusUpdate.UsageDelta.ThoughtTokens,
+			CostUSD:          costUSD,
+			CostSource:       costSource,
+			RecordedUnixMs:   recordedMs,
+		}); err != nil {
+			return 0, fmt.Errorf("upsert usage_turn_ledger: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

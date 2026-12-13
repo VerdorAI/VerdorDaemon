@@ -86,3 +86,11 @@ type PoolHealthDriver interface {
 	// ForceClosePooledProcess 强制关闭指定 processKey 对应的失控共享池子进程。
 	ForceClosePooledProcess(ctx context.Context, processKey string) bool
 }
+
+// QuotaProbeDriver 为支持读取上游订阅限额的外部引擎 [Driver] 提供可选能力接口（design/0056 §三.3）。
+// 未实现该接口的驱动自动由 UsageQuotaManager 归入本地消耗统计路径，不强迫实现空方法。
+type QuotaProbeDriver interface {
+	// ProbeQuota 使用本机已登录凭据或热连接读取该智能体当前订阅配额（只读、零 Token 消耗）。
+	// 实现方严禁在返回的 ProviderQuotaSnapshot 或 error 中包含明文凭据、Authorization 头或完整 Cookie。
+	ProbeQuota(ctx context.Context, cfg *contracts.HarnessConfigEntry, deps DriverDeps) (*corev1.ProviderQuotaSnapshot, error)
+}

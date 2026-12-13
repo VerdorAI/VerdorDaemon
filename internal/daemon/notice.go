@@ -112,6 +112,8 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_DaemonUpdate{DaemonUpdate: p}
 	case *corev1.RepoRenameProposalNotice:
 		frame.Payload = &corev1.NoticeFrame_RepoRenameProposal{RepoRenameProposal: p}
+	case *corev1.QuotaThresholdNotice:
+		frame.Payload = &corev1.NoticeFrame_QuotaThreshold{QuotaThreshold: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:

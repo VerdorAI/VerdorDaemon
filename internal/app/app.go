@@ -30,6 +30,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/skills"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
+	"github.com/VerdorAI/VerdorDaemon/internal/usage"
 	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
 	"github.com/google/uuid"
@@ -472,6 +473,47 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		mgr.SetRepoAssistance(ctx, platformRunner, r.noticeBus.PublishRepoDescription)
 	}
 	poolOpts = append(poolOpts, daemon.WithTitleSuggester(platformRunner), daemon.WithSessionRecap(platformRunner), daemon.WithRepoRenameProposals(platformRunner))
+
+	// 装配实时订阅配额与本地消耗台账管理器（design/0056）：启动加载脱敏缓存并接入活跃会话旁路回写与 NoticeBus 阈值通知。
+	var usageStore contracts.UsageStore
+	if us, ok := r.deps.Store.(contracts.UsageStore); ok {
+		usageStore = us
+	}
+	usageMgr := usage.NewQuotaManager(usage.ManagerDeps{
+		Store: usageStore,
+		ListHarnesses: func(c context.Context) []*corev1.HarnessInfo {
+			if r.deps.Harnesses == nil {
+				return nil
+			}
+			list, lErr := r.deps.Harnesses.ListHarnesses(c, false)
+			if lErr != nil {
+				return nil
+			}
+			return list
+		},
+		ProbeProvider: func(c context.Context, providerID string) (*corev1.ProviderQuotaSnapshot, error) {
+			if prober, ok := r.deps.Harnesses.(interface {
+				ProbeQuota(context.Context, string) (*corev1.ProviderQuotaSnapshot, error)
+			}); ok && prober != nil {
+				return prober.ProbeQuota(c, providerID)
+			}
+			return nil, contracts.ErrQuotaUnsupported
+		},
+		IsBambooConfigured: func(c context.Context) bool {
+			if r.deps.Config == nil {
+				return false
+			}
+			auth, aErr := r.deps.Config.Auth(c)
+			return aErr == nil && auth != nil && len(auth.ModelsProvider) > 0
+		},
+		OnThreshold: func(ev contracts.QuotaThresholdEvent) {
+			if r.noticeBus != nil {
+				r.noticeBus.PublishQuotaThreshold(ev)
+			}
+		},
+	})
+	_ = usageMgr.LoadCache(ctx)
+	poolOpts = append(poolOpts, daemon.WithQuotaObserver(usageMgr))
 	var purgeWorker contracts.ExternalPurgeRunner
 	if r.deps.Store != nil {
 		if purger, ok := r.deps.Harnesses.(contracts.HarnessStoragePurger); ok && purger != nil {
@@ -747,6 +789,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		Config:     cfgServer,
 		Plugin:     pluginServer,
 		Project:    projServer,
+		Usage:      daemon.NewUsageServer(usageMgr),
 	}
 	r.hubCtrl.SetServices(svcs)
 

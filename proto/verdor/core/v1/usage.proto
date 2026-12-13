@@ -1,0 +1,187 @@
+syntax = "proto3";
+
+package verdor.core.v1;
+
+import "verdor/core/v1/common.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
+
+// UsageService exposes live subscription quotas for signed-in harnesses and local SQLite usage analytics.
+service UsageService {
+  // GetUsageOverview returns signed-in provider quotas plus local usage summary and daily trend for a time range.
+  rpc GetUsageOverview(GetUsageOverviewRequest) returns (GetUsageOverviewResponse);
+  // RefreshProviderQuota triggers a guarded on-demand quota refresh for one or all signed-in providers.
+  rpc RefreshProviderQuota(RefreshProviderQuotaRequest) returns (RefreshProviderQuotaResponse);
+  // GetProviderUsageDetail returns full quota windows, model breakdown, and top recent sessions for one provider.
+  rpc GetProviderUsageDetail(GetProviderUsageDetailRequest) returns (GetProviderUsageDetailResponse);
+}
+
+// UsageTimeRange selects the local SQLite ledger aggregation window.
+enum UsageTimeRange {
+  USAGE_TIME_RANGE_UNSPECIFIED = 0;
+  USAGE_TIME_RANGE_7D = 1;
+  USAGE_TIME_RANGE_30D = 2;
+  USAGE_TIME_RANGE_ALL = 3;
+}
+
+// QuotaSupportKind categorizes how a signed-in provider reports subscription limits.
+enum QuotaSupportKind {
+  QUOTA_SUPPORT_KIND_UNSPECIFIED = 0;
+  QUOTA_SUPPORT_KIND_LIVE_PLAN = 1;
+  QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO = 2;
+  QUOTA_SUPPORT_KIND_LOCAL_ONLY = 3;
+}
+
+// QuotaFetchStatus captures the freshness and upstream probe status of a provider snapshot.
+enum QuotaFetchStatus {
+  QUOTA_FETCH_STATUS_UNSPECIFIED = 0;
+  QUOTA_FETCH_STATUS_OK = 1;
+  QUOTA_FETCH_STATUS_STALE = 2;
+  QUOTA_FETCH_STATUS_RATE_LIMITED = 3;
+  QUOTA_FETCH_STATUS_AUTH_EXPIRED = 4;
+  QUOTA_FETCH_STATUS_UNAVAILABLE = 5;
+  QUOTA_FETCH_STATUS_UNSUPPORTED = 6;
+}
+
+// QuotaPacingState compares window consumption percent against elapsed window time.
+enum QuotaPacingState {
+  QUOTA_PACING_STATE_UNSPECIFIED = 0;
+  QUOTA_PACING_STATE_STEADY = 1;
+  QUOTA_PACING_STATE_FAST = 2;
+  QUOTA_PACING_STATE_CRITICAL = 3;
+}
+
+// QuotaWindow describes one sliding or calendar rate-limit window (e.g., 5-hour or 7-day plan limit).
+message QuotaWindow {
+  string window_id = 1;
+  string label = 2;
+  string scope_model = 3;
+  double used_percent = 4;
+  uint32 window_duration_mins = 5;
+  int64 resets_at_unix_ms = 6;
+  QuotaPacingState pacing = 7;
+  bool is_primary = 8;
+  double used_value = 9;
+  double limit_value = 10;
+  string unit = 11;
+}
+
+// ExtraUsageInfo captures optional overage spending or credit balance reported alongside plan windows.
+message ExtraUsageInfo {
+  bool enabled = 1;
+  double used_amount = 2;
+  double limit_amount = 3;
+  string currency = 4;
+  double remaining_credits = 5;
+}
+
+// ProviderQuotaSnapshot represents one signed-in harness's redacted subscription quota and local usage totals.
+message ProviderQuotaSnapshot {
+  string provider_id = 1;
+  HarnessKind harness_kind = 2;
+  string display_name = 3;
+  string icon_key = 4;
+  HarnessAuthState auth_state = 5;
+  QuotaSupportKind support_kind = 6;
+  QuotaFetchStatus fetch_status = 7;
+  string plan_label = 8;
+  string masked_account = 9;
+  repeated QuotaWindow windows = 10;
+  ExtraUsageInfo extra_usage = 11;
+  string data_source = 12;
+  int64 fetched_at_unix_ms = 13;
+  int64 cooldown_until_unix_ms = 14;
+  string status_message = 15;
+  string diagnostic_code = 16;
+  UsageMetrics range_local_usage = 17;
+  uint32 range_turn_count = 18;
+  uint32 range_session_count = 19;
+}
+
+// UsageDailyBucket aggregates local token and estimated cost totals for one calendar day.
+message UsageDailyBucket {
+  string day_key = 1;
+  UsageMetrics total = 2;
+  uint32 turn_count = 3;
+  map<string, UsageMetrics> by_provider = 4;
+}
+
+// ModelUsageRow aggregates local usage for one (provider_id, model_id) pair.
+message ModelUsageRow {
+  string provider_id = 1;
+  string provider_display_name = 2;
+  string icon_key = 3;
+  string model_id = 4;
+  UsageMetrics usage = 5;
+  uint32 turn_count = 6;
+  bool cost_estimated = 7;
+}
+
+// ProjectUsageRow aggregates local usage for one registered project (empty project_id denotes free chats).
+message ProjectUsageRow {
+  string project_id = 1;
+  string display_name = 2;
+  UsageMetrics usage = 3;
+  uint32 session_count = 4;
+  uint32 turn_count = 5;
+}
+
+// TopUsageSessionRow summarizes one high-consumption session for drill-down navigation.
+message TopUsageSessionRow {
+  string session_id = 1;
+  string title = 2;
+  string project_name = 3;
+  string model_id = 4;
+  UsageMetrics usage = 5;
+  int64 updated_unix_ms = 6;
+}
+
+// UsageLocalSummary holds overall KPI totals for the requested time range.
+message UsageLocalSummary {
+  UsageMetrics total = 1;
+  double cache_hit_rate = 2;
+  uint32 total_turns = 3;
+  uint32 active_sessions = 4;
+  uint32 active_providers = 5;
+  bool has_estimated_cost = 6;
+}
+
+message GetUsageOverviewRequest {
+  UsageTimeRange range = 1;
+  int32 tz_offset_minutes = 2;
+  bool include_unsigned_providers = 3;
+}
+
+message GetUsageOverviewResponse {
+  repeated ProviderQuotaSnapshot providers = 1;
+  uint32 unsigned_provider_count = 2;
+  UsageLocalSummary local_summary = 3;
+  repeated UsageDailyBucket daily_buckets = 4;
+  repeated ModelUsageRow top_models = 5;
+  repeated ProjectUsageRow top_projects = 6;
+  int64 generated_at_unix_ms = 7;
+}
+
+message RefreshProviderQuotaRequest {
+  string provider_id = 1;
+  bool force = 2;
+}
+
+message RefreshProviderQuotaResponse {
+  repeated ProviderQuotaSnapshot providers = 1;
+  uint32 refreshed_count = 2;
+  uint32 skipped_cooldown_count = 3;
+}
+
+message GetProviderUsageDetailRequest {
+  string provider_id = 1;
+  UsageTimeRange range = 2;
+  int32 tz_offset_minutes = 3;
+}
+
+message GetProviderUsageDetailResponse {
+  ProviderQuotaSnapshot snapshot = 1;
+  repeated ModelUsageRow models = 2;
+  repeated TopUsageSessionRow top_sessions = 3;
+  repeated UsageDailyBucket daily_buckets = 4;
+}

@@ -452,6 +452,7 @@ var (
 	_ harness.TransportStrategy       = (*ClaudeCodeDriver)(nil)
 	_ harness.WarmupDriver            = (*ClaudeCodeDriver)(nil)
 	_ harness.WarmupStrategy          = (*ClaudeCodeDriver)(nil)
+	_ harness.QuotaProbeDriver        = (*ClaudeCodeDriver)(nil)
 	_ contracts.HarnessStoragePurger  = (*ClaudeCodeDriver)(nil)
 )
 

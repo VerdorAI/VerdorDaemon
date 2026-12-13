@@ -979,7 +979,31 @@ func (s *claudeSession) handleInboundLine(line []byte) {
 
 	case "result":
 		s.handleResultFrame(frame)
+
+	case "rate_limit_event":
+		s.handleRateLimitEventFrame(line)
 	}
+}
+
+func (s *claudeSession) handleRateLimitEventFrame(line []byte) {
+	snap := parseClaudeRateLimitEvent(line)
+	if snap == nil {
+		return
+	}
+	s.stateMu.Lock()
+	var email string
+	if s.initResult != nil && s.initResult.Account != nil {
+		email = s.initResult.Account.Email
+	}
+	s.stateMu.Unlock()
+	if email != "" && snap.MaskedAccount == "" {
+		snap.MaskedAccount = maskQuotaAccountIdentity(email)
+	}
+	s.emitter.Emit(contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventQuotaObserved,
+		QuotaObserved:   snap,
+		TimestampUnixMs: time.Now().UnixMilli(),
+	})
 }
 
 func (s *claudeSession) handleSystemFrame(frame claudeInboundFrame) {

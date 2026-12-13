@@ -611,6 +611,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		Store:                         p.store,
 		Approvals:                     p.approvals,
 		NoticeBus:                     p.noticeBus,
+		QuotaObserver:                 p.quotaObserver,
 		Projects:                      pm,
 		Skills:                        p.SkillRegistry(),
 		ProjectionDir:                 wsCtx.projectionDir,

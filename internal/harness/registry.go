@@ -445,6 +445,48 @@ func (r *Registry) OpenSession(ctx context.Context, opts contracts.OpenSessionOp
 	return sess, nil
 }
 
+// ProbeQuota 按规范 provider_id 路由至实现 [QuotaProbeDriver] 的驱动执行只读订阅配额探测（design/0056 §三.3）。
+// 当驱动未注册或未实现 [QuotaProbeDriver] 时返回 [contracts.ErrQuotaUnsupported]。
+func (r *Registry) ProbeQuota(ctx context.Context, providerID string) (*corev1.ProviderQuotaSnapshot, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if r == nil {
+		return nil, contracts.ErrQuotaUnsupported
+	}
+	pid := contracts.NormalizeProviderID(providerID)
+	if pid == "" {
+		return nil, contracts.ErrQuotaUnsupported
+	}
+	drv, ok := r.resolveDriver(pid, corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED)
+	if !ok || drv == nil {
+		return nil, contracts.ErrQuotaUnsupported
+	}
+	qpd, ok := drv.(QuotaProbeDriver)
+	if !ok {
+		return nil, contracts.ErrQuotaUnsupported
+	}
+	settingsMap, err := r.loadHarnessConfigs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	actualPID := resolveDriverProviderID(drv)
+	cfgEntry := lookupHarnessConfigByProvider(settingsMap, actualPID, drv.Kind())
+	snap, err := qpd.ProbeQuota(ctx, cloneHarnessConfig(cfgEntry), r.Deps())
+	if err != nil {
+		return nil, err
+	}
+	if snap != nil {
+		if strings.TrimSpace(snap.ProviderId) == "" {
+			snap.ProviderId = actualPID
+		}
+		if snap.HarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+			snap.HarnessKind = drv.Kind()
+		}
+	}
+	return snap, nil
+}
+
 // StartHarnessAuth 委托已挂载的流式认证协调器执行指定 provider_id 的 ACP 认证流程。
 func (r *Registry) StartHarnessAuth(ctx context.Context, providerID, methodID string, emit func(*corev1.StartHarnessAuthResponse) error) error {
 	if r == nil {

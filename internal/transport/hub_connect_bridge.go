@@ -121,6 +121,9 @@ func NewConnectHTTP1HandlerWithOptions(svcs Services, opts ConnectHTTP1Options) 
 	if svcs.Project != nil {
 		h.registerService(&corev1.ProjectService_ServiceDesc, svcs.Project)
 	}
+	if svcs.Usage != nil {
+		h.registerService(&corev1.UsageService_ServiceDesc, svcs.Usage)
+	}
 
 	return h
 }

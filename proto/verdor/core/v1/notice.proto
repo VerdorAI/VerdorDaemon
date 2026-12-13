@@ -37,6 +37,7 @@ message NoticeFrame {
     DaemonUpdateNotice daemon_update = 22;
     RepoDescriptionNotice repo_description = 23;
     RepoRenameProposalNotice repo_rename_proposal = 24;
+    QuotaThresholdNotice quota_threshold = 25;
   }
 }
 
@@ -172,4 +173,14 @@ message DaemonUpdateNotice {
   string target_version = 3;
   string triggered_by_client_id = 4;
   string message = 5;
+}
+
+// QuotaThresholdNotice notifies clients once per reset cycle when a provider window crosses warning/critical watermarks.
+message QuotaThresholdNotice {
+  string provider_id = 1;
+  string display_name = 2;
+  string window_id = 3;
+  double used_percent = 4;
+  int64 resets_at_unix_ms = 5;
+  string level = 6; // "warning" | "critical"
 }

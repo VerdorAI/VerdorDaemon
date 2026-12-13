@@ -86,6 +86,7 @@ type NoticeFrame struct {
 	//	*NoticeFrame_DaemonUpdate
 	//	*NoticeFrame_RepoDescription
 	//	*NoticeFrame_RepoRenameProposal
+	//	*NoticeFrame_QuotaThreshold
 	Payload       isNoticeFrame_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -277,6 +278,15 @@ func (x *NoticeFrame) GetRepoRenameProposal() *RepoRenameProposalNotice {
 	return nil
 }
 
+func (x *NoticeFrame) GetQuotaThreshold() *QuotaThresholdNotice {
+	if x != nil {
+		if x, ok := x.Payload.(*NoticeFrame_QuotaThreshold); ok {
+			return x.QuotaThreshold
+		}
+	}
+	return nil
+}
+
 type isNoticeFrame_Payload interface {
 	isNoticeFrame_Payload()
 }
@@ -341,6 +351,10 @@ type NoticeFrame_RepoRenameProposal struct {
 	RepoRenameProposal *RepoRenameProposalNotice `protobuf:"bytes,24,opt,name=repo_rename_proposal,json=repoRenameProposal,proto3,oneof"`
 }
 
+type NoticeFrame_QuotaThreshold struct {
+	QuotaThreshold *QuotaThresholdNotice `protobuf:"bytes,25,opt,name=quota_threshold,json=quotaThreshold,proto3,oneof"`
+}
+
 func (*NoticeFrame_Heartbeat) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_SessionChanged) isNoticeFrame_Payload() {}
@@ -370,6 +384,8 @@ func (*NoticeFrame_DaemonUpdate) isNoticeFrame_Payload() {}
 func (*NoticeFrame_RepoDescription) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_RepoRenameProposal) isNoticeFrame_Payload() {}
+
+func (*NoticeFrame_QuotaThreshold) isNoticeFrame_Payload() {}
 
 // Confirmation is a user action. The proposal ID is never returned to the model.
 type RepoRenameProposalNotice struct {
@@ -1616,14 +1632,98 @@ func (x *DaemonUpdateNotice) GetMessage() string {
 	return ""
 }
 
+// QuotaThresholdNotice notifies clients once per reset cycle when a provider window crosses warning/critical watermarks.
+type QuotaThresholdNotice struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId     string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	DisplayName    string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	WindowId       string                 `protobuf:"bytes,3,opt,name=window_id,json=windowId,proto3" json:"window_id,omitempty"`
+	UsedPercent    float64                `protobuf:"fixed64,4,opt,name=used_percent,json=usedPercent,proto3" json:"used_percent,omitempty"`
+	ResetsAtUnixMs int64                  `protobuf:"varint,5,opt,name=resets_at_unix_ms,json=resetsAtUnixMs,proto3" json:"resets_at_unix_ms,omitempty"`
+	Level          string                 `protobuf:"bytes,6,opt,name=level,proto3" json:"level,omitempty"` // "warning" | "critical"
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *QuotaThresholdNotice) Reset() {
+	*x = QuotaThresholdNotice{}
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QuotaThresholdNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QuotaThresholdNotice) ProtoMessage() {}
+
+func (x *QuotaThresholdNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QuotaThresholdNotice.ProtoReflect.Descriptor instead.
+func (*QuotaThresholdNotice) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *QuotaThresholdNotice) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *QuotaThresholdNotice) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *QuotaThresholdNotice) GetWindowId() string {
+	if x != nil {
+		return x.WindowId
+	}
+	return ""
+}
+
+func (x *QuotaThresholdNotice) GetUsedPercent() float64 {
+	if x != nil {
+		return x.UsedPercent
+	}
+	return 0
+}
+
+func (x *QuotaThresholdNotice) GetResetsAtUnixMs() int64 {
+	if x != nil {
+		return x.ResetsAtUnixMs
+	}
+	return 0
+}
+
+func (x *QuotaThresholdNotice) GetLevel() string {
+	if x != nil {
+		return x.Level
+	}
+	return ""
+}
+
 var File_verdor_core_v1_notice_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\n" +
 	"\x1bverdor/core/v1/notice.proto\x12\x0everdor.core.v1\x1a\x1bverdor/core/v1/common.proto\x1a\x19verdor/core/v1/node.proto\x1a\x1bverdor/core/v1/plugin.proto\"=\n" +
 	"\x13WatchNoticesRequest\x12&\n" +
-	"\x0fafter_notice_id\x18\x01 \x01(\x04R\rafterNoticeId\"\xe5\n" +
-	"\n" +
+	"\x0fafter_notice_id\x18\x01 \x01(\x04R\rafterNoticeId\"\xb6\v\n" +
 	"\vNoticeFrame\x12\x1b\n" +
 	"\tnotice_id\x18\x01 \x01(\x04R\bnoticeId\x12*\n" +
 	"\x11timestamp_unix_ms\x18\x02 \x01(\x03R\x0ftimestampUnixMs\x12?\n" +
@@ -1642,7 +1742,8 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x13sub_session_changed\x18\x15 \x01(\v2'.verdor.core.v1.SubSessionChangedNoticeH\x00R\x11subSessionChanged\x12I\n" +
 	"\rdaemon_update\x18\x16 \x01(\v2\".verdor.core.v1.DaemonUpdateNoticeH\x00R\fdaemonUpdate\x12R\n" +
 	"\x10repo_description\x18\x17 \x01(\v2%.verdor.core.v1.RepoDescriptionNoticeH\x00R\x0frepoDescription\x12\\\n" +
-	"\x14repo_rename_proposal\x18\x18 \x01(\v2(.verdor.core.v1.RepoRenameProposalNoticeH\x00R\x12repoRenameProposalB\t\n" +
+	"\x14repo_rename_proposal\x18\x18 \x01(\v2(.verdor.core.v1.RepoRenameProposalNoticeH\x00R\x12repoRenameProposal\x12O\n" +
+	"\x0fquota_threshold\x18\x19 \x01(\v2$.verdor.core.v1.QuotaThresholdNoticeH\x00R\x0equotaThresholdB\t\n" +
 	"\apayload\"\x81\x02\n" +
 	"\x18RepoRenameProposalNotice\x12\x1d\n" +
 	"\n" +
@@ -1768,7 +1869,15 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x05stage\x18\x02 \x01(\x0e2!.verdor.core.v1.DaemonUpdateStageR\x05stage\x12%\n" +
 	"\x0etarget_version\x18\x03 \x01(\tR\rtargetVersion\x123\n" +
 	"\x16triggered_by_client_id\x18\x04 \x01(\tR\x13triggeredByClientId\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage2c\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\"\xdb\x01\n" +
+	"\x14QuotaThresholdNotice\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12!\n" +
+	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x1b\n" +
+	"\twindow_id\x18\x03 \x01(\tR\bwindowId\x12!\n" +
+	"\fused_percent\x18\x04 \x01(\x01R\vusedPercent\x12)\n" +
+	"\x11resets_at_unix_ms\x18\x05 \x01(\x03R\x0eresetsAtUnixMs\x12\x14\n" +
+	"\x05level\x18\x06 \x01(\tR\x05level2c\n" +
 	"\rNoticeService\x12R\n" +
 	"\fWatchNotices\x12#.verdor.core.v1.WatchNoticesRequest\x1a\x1b.verdor.core.v1.NoticeFrame0\x01B\xb7\x01\n" +
 	"\x12com.verdor.core.v1B\vNoticeProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
@@ -1785,7 +1894,7 @@ func file_verdor_core_v1_notice_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_notice_proto_rawDescData
 }
 
-var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*WatchNoticesRequest)(nil),          // 0: verdor.core.v1.WatchNoticesRequest
 	(*NoticeFrame)(nil),                  // 1: verdor.core.v1.NoticeFrame
@@ -1804,15 +1913,16 @@ var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*ProjectTopologyChangedNotice)(nil), // 14: verdor.core.v1.ProjectTopologyChangedNotice
 	(*SubSessionChangedNotice)(nil),      // 15: verdor.core.v1.SubSessionChangedNotice
 	(*DaemonUpdateNotice)(nil),           // 16: verdor.core.v1.DaemonUpdateNotice
-	(TurnStatus)(0),                      // 17: verdor.core.v1.TurnStatus
-	(HarnessKind)(0),                     // 18: verdor.core.v1.HarnessKind
-	(ApprovalDecisionKind)(0),            // 19: verdor.core.v1.ApprovalDecisionKind
-	(TaskScope)(0),                       // 20: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                      // 21: verdor.core.v1.TaskStatus
-	(PluginLifecycleState)(0),            // 22: verdor.core.v1.PluginLifecycleState
-	(*PluginViewPatch)(nil),              // 23: verdor.core.v1.PluginViewPatch
-	(SessionControlMode)(0),              // 24: verdor.core.v1.SessionControlMode
-	(DaemonUpdateStage)(0),               // 25: verdor.core.v1.DaemonUpdateStage
+	(*QuotaThresholdNotice)(nil),         // 17: verdor.core.v1.QuotaThresholdNotice
+	(TurnStatus)(0),                      // 18: verdor.core.v1.TurnStatus
+	(HarnessKind)(0),                     // 19: verdor.core.v1.HarnessKind
+	(ApprovalDecisionKind)(0),            // 20: verdor.core.v1.ApprovalDecisionKind
+	(TaskScope)(0),                       // 21: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                      // 22: verdor.core.v1.TaskStatus
+	(PluginLifecycleState)(0),            // 23: verdor.core.v1.PluginLifecycleState
+	(*PluginViewPatch)(nil),              // 24: verdor.core.v1.PluginViewPatch
+	(SessionControlMode)(0),              // 25: verdor.core.v1.SessionControlMode
+	(DaemonUpdateStage)(0),               // 26: verdor.core.v1.DaemonUpdateStage
 }
 var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	4,  // 0: verdor.core.v1.NoticeFrame.heartbeat:type_name -> verdor.core.v1.NoticeHeartbeat
@@ -1830,23 +1940,24 @@ var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	16, // 12: verdor.core.v1.NoticeFrame.daemon_update:type_name -> verdor.core.v1.DaemonUpdateNotice
 	3,  // 13: verdor.core.v1.NoticeFrame.repo_description:type_name -> verdor.core.v1.RepoDescriptionNotice
 	2,  // 14: verdor.core.v1.NoticeFrame.repo_rename_proposal:type_name -> verdor.core.v1.RepoRenameProposalNotice
-	17, // 15: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
-	18, // 16: verdor.core.v1.ApprovalPendingNotice.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	19, // 17: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	20, // 18: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
-	21, // 19: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
-	22, // 20: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
-	23, // 21: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
-	24, // 22: verdor.core.v1.SubSessionChangedNotice.control_mode:type_name -> verdor.core.v1.SessionControlMode
-	18, // 23: verdor.core.v1.SubSessionChangedNotice.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	25, // 24: verdor.core.v1.DaemonUpdateNotice.stage:type_name -> verdor.core.v1.DaemonUpdateStage
-	0,  // 25: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
-	1,  // 26: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
-	26, // [26:27] is the sub-list for method output_type
-	25, // [25:26] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	17, // 15: verdor.core.v1.NoticeFrame.quota_threshold:type_name -> verdor.core.v1.QuotaThresholdNotice
+	18, // 16: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
+	19, // 17: verdor.core.v1.ApprovalPendingNotice.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	20, // 18: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	21, // 19: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
+	22, // 20: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
+	23, // 21: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
+	24, // 22: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
+	25, // 23: verdor.core.v1.SubSessionChangedNotice.control_mode:type_name -> verdor.core.v1.SessionControlMode
+	19, // 24: verdor.core.v1.SubSessionChangedNotice.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	26, // 25: verdor.core.v1.DaemonUpdateNotice.stage:type_name -> verdor.core.v1.DaemonUpdateStage
+	0,  // 26: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
+	1,  // 27: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
+	27, // [27:28] is the sub-list for method output_type
+	26, // [26:27] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_notice_proto_init() }
@@ -1873,6 +1984,7 @@ func file_verdor_core_v1_notice_proto_init() {
 		(*NoticeFrame_DaemonUpdate)(nil),
 		(*NoticeFrame_RepoDescription)(nil),
 		(*NoticeFrame_RepoRenameProposal)(nil),
+		(*NoticeFrame_QuotaThreshold)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1880,7 +1992,7 @@ func file_verdor_core_v1_notice_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_notice_proto_rawDesc), len(file_verdor_core_v1_notice_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   17,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

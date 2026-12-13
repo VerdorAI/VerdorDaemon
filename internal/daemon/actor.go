@@ -50,6 +50,7 @@ type SessionActorConfig struct {
 	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                   // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
 	OnResolveMaxCheckpoints       func() int                                        // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
 	OnPurgeQueued                 func()                                            // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
+	QuotaObserver                 contracts.QuotaObserver                           // 可选旁路订阅配额观测器（异步接收活跃会话捕获的限额快照）
 	DaemonEpoch                   string                                            // 当前守护进程启动纪元标识
 	HeartbeatInterval             time.Duration                                     // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
 	SubscriberBufSize             int                                               // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
@@ -93,6 +94,7 @@ type SessionActor struct {
 	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)
 	onResolveMaxCheckpoints       func() int
 	onPurgeQueued                 func()
+	quotaObserver                 contracts.QuotaObserver
 	workspaceCheckpointer         contracts.WorkspaceCheckpointer
 	rollback                      contracts.SessionRollbackCoordinator
 	firstUserPromptFired          bool                     // 标记当前 Actor 是否已触发首轮用户消息回调（仅由 Actor 主循环独占读写）
@@ -291,6 +293,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
 		onResolveMaxCheckpoints:       cfg.OnResolveMaxCheckpoints,
 		onPurgeQueued:                 cfg.OnPurgeQueued,
+		quotaObserver:                 cfg.QuotaObserver,
 		workspaceCheckpointer:         cfg.WorkspaceCheckpointer,
 		rollback:                      newActorRollbackCoordinator(cfg, rec),
 		harness:                       cfg.Harness,

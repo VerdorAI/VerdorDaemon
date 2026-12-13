@@ -68,6 +68,13 @@ func WithTitleSuggester(suggester SessionTitleSuggester) PoolOption {
 	}
 }
 
+// WithQuotaObserver 注入旁路订阅配额观测器，供活跃会话零损耗回写上游限额快照。
+func WithQuotaObserver(observer contracts.QuotaObserver) PoolOption {
+	return func(p *DaemonCorePool) {
+		p.quotaObserver = observer
+	}
+}
+
 // WithMaxSubSessionsPerParent 覆盖单个顶层父会话允许并发活跃（running/waiting_approval）的子会话数量上限。
 // 传入小于等于 0 的值时保持默认值 [contracts.DefaultMaxSubSessionsPerParent]。
 func WithMaxSubSessionsPerParent(n int) PoolOption {
@@ -129,6 +136,7 @@ type DaemonCorePool struct {
 	purgeWorker             contracts.ExternalPurgeRunner        // 后台消费 pending_external_purges 发件箱的无锁外部快照销毁工作器
 	recaps                  *recapScheduler
 	titleSuggester          SessionTitleSuggester // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
+	quotaObserver           contracts.QuotaObserver // 可选旁路订阅配额观测器（异步接收活跃会话限额推送）
 	daemonEpoch             string                // 当前守护进程启动纪元标识
 	heartbeatInterval       time.Duration         // 订阅流保活心跳周期
 	subscriberBufSize       int                   // 会话订阅者有界通道大小
@@ -917,6 +925,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		Store:                         p.store,
 		Approvals:                     p.approvals,
 		NoticeBus:                     p.noticeBus,
+		QuotaObserver:                 p.quotaObserver,
 		Projects:                      pm,
 		Skills:                        skills,
 		ProjectionDir:                 projectionDir,

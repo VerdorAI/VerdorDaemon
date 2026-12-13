@@ -709,6 +709,15 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 			s.handleTokenUsageUpdated(p)
 		}
 
+	case "account/rateLimits/updated":
+		if snap := parseCodexRateLimitsSnapshot(rawParams, "", "live_stream"); snap != nil {
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:            contracts.CanonicalEventQuotaObserved,
+				QuotaObserved:   snap,
+				TimestampUnixMs: time.Now().UnixMilli(),
+			})
+		}
+
 	case "thread/compacted":
 		s.stateMu.Lock()
 		ch := s.compactWaitCh

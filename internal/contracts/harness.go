@@ -34,6 +34,7 @@ const (
 	CanonicalEventAvailableCommandsUpdated CanonicalEventKind = "available_commands_updated" // 引擎动态可用斜杠命令列表更新事件。
 	CanonicalEventSessionInfoUpdated       CanonicalEventKind = "session_info_updated"       // 引擎推送的会话标题等元数据更新事件。
 	CanonicalEventApprovalCanceled         CanonicalEventKind = "approval_canceled"          // 底层代理完成带外征询或取消子代理时触发的审批自动收敛事件。
+	CanonicalEventQuotaObserved            CanonicalEventKind = "quota_observed"             // 活跃会话旁路捕获到的上游订阅配额快照（仅更新配额管理器与缓存，不写入消息流）。
 )
 
 // OpenSessionOptions 在打开具体执行引擎会话时传递会话作用域参数与插件工具依赖。
@@ -171,6 +172,7 @@ type CanonicalEvent struct {
 	ElicitationID          string                        // ACP Elicitation 关联 ID
 	ElicitationURL         string                        // URL Mode Elicitation 跳转链接
 	AutoAllowed            bool                          // 用于 approval_canceled：true 表示代理侧已完成带外授权（ALLOW），false 表示取消（DENY）
+	QuotaObserved          *corev1.ProviderQuotaSnapshot // 用于 quota_observed：驱动在活跃对话中被动捕获到的已脱敏上游配额快照
 	TimestampUnixMs        int64                         // 事件产生时的 Unix 毫秒时间戳
 }
 

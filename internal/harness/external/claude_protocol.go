@@ -4,9 +4,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -614,4 +616,225 @@ func resolveClaudeSessionJSONLPath(homeDir, extSessionID string, cwds ...string)
 		return cand, nil
 	}
 	return "", os.ErrNotExist
+}
+
+// ==============================
+// 私有 Claude Code 订阅配额事件与 OAuth Usage 解码（design/0056 §三.2）
+// ==============================
+
+type claudeQuotaWindowPayload struct {
+	Utilization *float64        `json:"utilization"`
+	ResetsAt    json.RawMessage `json:"resets_at"`
+	ResetsAtCC  json.RawMessage `json:"resetsAt"`
+}
+
+func (w *claudeQuotaWindowPayload) effectiveResetsAtUnixMs() int64 {
+	if w == nil {
+		return 0
+	}
+	if ms := parseFlexibleUnixMs(w.ResetsAt); ms > 0 {
+		return ms
+	}
+	return parseFlexibleUnixMs(w.ResetsAtCC)
+}
+
+type claudeExtraUsagePayload struct {
+	Enabled          *bool    `json:"enabled"`
+	IsEnabled        *bool    `json:"is_enabled"`
+	UsedAmount       *float64 `json:"used_amount"`
+	LimitAmount      *float64 `json:"limit_amount"`
+	UsedCredits      *float64 `json:"used_credits"`
+	MonthlyLimit     *float64 `json:"monthly_limit"`
+	RemainingCredits *float64 `json:"remaining_credits"`
+	Currency         string   `json:"currency"`
+}
+
+type claudeQuotaBody struct {
+	FiveHour          *claudeQuotaWindowPayload `json:"five_hour"`
+	SevenDay          *claudeQuotaWindowPayload `json:"seven_day"`
+	SevenDaySonnet    *claudeQuotaWindowPayload `json:"seven_day_sonnet"`
+	SevenDayOpus      *claudeQuotaWindowPayload `json:"seven_day_opus"`
+	SevenDayOAuthApps *claudeQuotaWindowPayload `json:"seven_day_oauth_apps"`
+	ExtraUsage        *claudeExtraUsagePayload  `json:"extra_usage"`
+	// 单窗口流事件形态（部分 Claude Code stream-json 版本在 rate_limit_info 中上报）。
+	RateLimitType   string          `json:"rateLimitType"`
+	RateLimitTypeSn string          `json:"rate_limit_type"`
+	Utilization     *float64        `json:"utilization"`
+	ResetsAt        json.RawMessage `json:"resets_at"`
+	ResetsAtCC      json.RawMessage `json:"resetsAt"`
+	Status          string          `json:"status"`
+}
+
+type claudeRateLimitEnvelope struct {
+	Type          string           `json:"type"`
+	RateLimitInfo *claudeQuotaBody `json:"rate_limit_info"`
+	claudeQuotaBody
+}
+
+func normalizeClaudeUtilization(v float64) float64 {
+	if v <= 0 {
+		return 0
+	}
+	if v <= 1.0 {
+		return clampQuotaPercent(math.Round(v*10000) / 100)
+	}
+	return clampQuotaPercent(v)
+}
+
+func appendClaudeQuotaWindow(
+	windows *[]*corev1.QuotaWindow,
+	w *claudeQuotaWindowPayload,
+	windowID string,
+	label string,
+	scopeModel string,
+	durationMins uint32,
+	isPrimary bool,
+) {
+	if w == nil || w.Utilization == nil {
+		return
+	}
+	*windows = append(*windows, &corev1.QuotaWindow{
+		WindowId:           windowID,
+		Label:              label,
+		ScopeModel:         scopeModel,
+		UsedPercent:        normalizeClaudeUtilization(*w.Utilization),
+		WindowDurationMins: durationMins,
+		ResetsAtUnixMs:     w.effectiveResetsAtUnixMs(),
+		IsPrimary:          isPrimary,
+		Unit:               "percent",
+	})
+}
+
+func parseClaudeExtraUsage(p *claudeExtraUsagePayload) *corev1.ExtraUsageInfo {
+	if p == nil {
+		return nil
+	}
+	enabled := false
+	if p.IsEnabled != nil {
+		enabled = *p.IsEnabled
+	} else if p.Enabled != nil {
+		enabled = *p.Enabled
+	}
+	var used, limit, remaining float64
+	if p.UsedAmount != nil {
+		used = *p.UsedAmount
+	} else if p.UsedCredits != nil {
+		used = *p.UsedCredits
+	}
+	if p.LimitAmount != nil {
+		limit = *p.LimitAmount
+	} else if p.MonthlyLimit != nil {
+		limit = *p.MonthlyLimit
+	}
+	if p.RemainingCredits != nil {
+		remaining = *p.RemainingCredits
+	}
+	currency := strings.TrimSpace(p.Currency)
+	if currency == "" && (enabled || used > 0 || limit > 0 || remaining > 0) {
+		currency = "USD"
+	}
+	return &corev1.ExtraUsageInfo{
+		Enabled:          enabled,
+		UsedAmount:       used,
+		LimitAmount:      limit,
+		Currency:         currency,
+		RemainingCredits: remaining,
+	}
+}
+
+// parseClaudeRateLimitEvent 宽容解析 Claude Code `stream-json` 的 `type == "rate_limit_event"` 帧
+// （兼容顶层与嵌套 `rate_limit_info` 两种形态）为脱敏 [corev1.ProviderQuotaSnapshot]。
+func parseClaudeRateLimitEvent(raw json.RawMessage) *corev1.ProviderQuotaSnapshot {
+	return parseClaudeQuotaPayload(raw, "live_stream", "")
+}
+
+func parseClaudeQuotaPayload(raw json.RawMessage, dataSource string, planLabel string) *corev1.ProviderQuotaSnapshot {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var env claudeRateLimitEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil
+	}
+	if env.Type != "" && env.Type != "rate_limit_event" {
+		return nil
+	}
+
+	pickWindow := func(nested, top *claudeQuotaWindowPayload) *claudeQuotaWindowPayload {
+		if nested != nil {
+			return nested
+		}
+		return top
+	}
+	var nested claudeQuotaBody
+	if env.RateLimitInfo != nil {
+		nested = *env.RateLimitInfo
+	}
+
+	var windows []*corev1.QuotaWindow
+	appendClaudeQuotaWindow(&windows, pickWindow(nested.FiveHour, env.FiveHour), "five_hour", "5 小时窗口", "", 300, true)
+	appendClaudeQuotaWindow(&windows, pickWindow(nested.SevenDay, env.SevenDay), "seven_day", "本周额度", "", 10080, true)
+	appendClaudeQuotaWindow(&windows, pickWindow(nested.SevenDaySonnet, env.SevenDaySonnet), "seven_day_sonnet", "Sonnet 本周", "Sonnet", 10080, false)
+	appendClaudeQuotaWindow(&windows, pickWindow(nested.SevenDayOpus, env.SevenDayOpus), "seven_day_opus", "Opus 本周", "Opus", 10080, false)
+	appendClaudeQuotaWindow(&windows, pickWindow(nested.SevenDayOAuthApps, env.SevenDayOAuthApps), "seven_day_oauth_apps", "OAuth 应用本周", "", 10080, false)
+
+	// 兼容单窗口扁平 rate_limit_info 形态（rateLimitType + utilization + resetsAt）。
+	if len(windows) == 0 {
+		src := &env.claudeQuotaBody
+		if env.RateLimitInfo != nil && (env.RateLimitInfo.Utilization != nil || env.RateLimitInfo.RateLimitType != "" || env.RateLimitInfo.RateLimitTypeSn != "") {
+			src = env.RateLimitInfo
+		}
+		if src.Utilization != nil {
+			rlType := strings.ToLower(strings.TrimSpace(src.RateLimitType))
+			if rlType == "" {
+				rlType = strings.ToLower(strings.TrimSpace(src.RateLimitTypeSn))
+			}
+			w := &claudeQuotaWindowPayload{
+				Utilization: src.Utilization,
+				ResetsAt:    src.ResetsAt,
+				ResetsAtCC:  src.ResetsAtCC,
+			}
+			switch rlType {
+			case "seven_day", "7d", "weekly":
+				appendClaudeQuotaWindow(&windows, w, "seven_day", "本周额度", "", 10080, true)
+			case "seven_day_sonnet":
+				appendClaudeQuotaWindow(&windows, w, "seven_day_sonnet", "Sonnet 本周", "Sonnet", 10080, false)
+			case "seven_day_opus":
+				appendClaudeQuotaWindow(&windows, w, "seven_day_opus", "Opus 本周", "Opus", 10080, false)
+			default:
+				appendClaudeQuotaWindow(&windows, w, "five_hour", "5 小时窗口", "", 300, true)
+			}
+		}
+	}
+
+	extraPayload := nested.ExtraUsage
+	if extraPayload == nil {
+		extraPayload = env.ExtraUsage
+	}
+	extraUsage := parseClaudeExtraUsage(extraPayload)
+
+	if len(windows) == 0 && extraUsage == nil {
+		return nil
+	}
+
+	srcName := strings.TrimSpace(dataSource)
+	if srcName == "" {
+		srcName = "live_stream"
+	}
+
+	return &corev1.ProviderQuotaSnapshot{
+		ProviderId:      "claude-code",
+		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+		DisplayName:     "Claude Code",
+		IconKey:         "claude-code",
+		AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+		SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+		FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_OK,
+		PlanLabel:       strings.TrimSpace(planLabel),
+		Windows:         windows,
+		ExtraUsage:      extraUsage,
+		DataSource:      srcName,
+		FetchedAtUnixMs: time.Now().UnixMilli(),
+	}
 }

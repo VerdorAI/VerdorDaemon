@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -574,4 +576,384 @@ func codexTokenUsageChangedAccountNeedsAuth(accResp *codexGetAccountResponse) bo
 	trimmed := strings.TrimSpace(string(accResp.Account))
 	hasAccount := trimmed != "" && trimmed != "null"
 	return !hasAccount && accResp.RequiresOpenaiAuth
+}
+
+// ==============================
+// 私有 Codex 订阅配额协议解码（design/0056 §三.2）
+// ==============================
+
+type codexRateLimitWindow struct {
+	UsedPercent         *float64        `json:"usedPercent"`
+	UsedPercentSnake    *float64        `json:"used_percent"`
+	WindowDurationMins  *uint32         `json:"windowDurationMins"`
+	WindowDurationSnake *uint32         `json:"window_duration_mins"`
+	ResetsAt            json.RawMessage `json:"resetsAt"`
+	ResetsAtSnake       json.RawMessage `json:"resets_at"`
+}
+
+func (w *codexRateLimitWindow) effectiveUsedPercent() (float64, bool) {
+	if w == nil {
+		return 0, false
+	}
+	if w.UsedPercent != nil {
+		return clampQuotaPercent(*w.UsedPercent), true
+	}
+	if w.UsedPercentSnake != nil {
+		return clampQuotaPercent(*w.UsedPercentSnake), true
+	}
+	return 0, false
+}
+
+func (w *codexRateLimitWindow) effectiveDurationMins(defaultMins uint32) uint32 {
+	if w == nil {
+		return defaultMins
+	}
+	if w.WindowDurationMins != nil && *w.WindowDurationMins > 0 {
+		return *w.WindowDurationMins
+	}
+	if w.WindowDurationSnake != nil && *w.WindowDurationSnake > 0 {
+		return *w.WindowDurationSnake
+	}
+	return defaultMins
+}
+
+func (w *codexRateLimitWindow) effectiveResetsAtUnixMs() int64 {
+	if w == nil {
+		return 0
+	}
+	if ms := parseFlexibleUnixMs(w.ResetsAt); ms > 0 {
+		return ms
+	}
+	return parseFlexibleUnixMs(w.ResetsAtSnake)
+}
+
+type codexCreditsSnapshot struct {
+	HasCredits      bool            `json:"hasCredits"`
+	HasCreditsSnake bool            `json:"has_credits"`
+	Unlimited       bool            `json:"unlimited"`
+	Balance         json.RawMessage `json:"balance"`
+}
+
+type codexRateLimitBucket struct {
+	LimitID        string                `json:"limitId"`
+	LimitIDSnake   string                `json:"limit_id"`
+	LimitName      string                `json:"limitName"`
+	LimitNameSnake string                `json:"limit_name"`
+	Primary        *codexRateLimitWindow `json:"primary"`
+	Secondary      *codexRateLimitWindow `json:"secondary"`
+	Credits        *codexCreditsSnapshot `json:"credits"`
+	PlanType       string                `json:"planType"`
+	PlanTypeSnake  string                `json:"plan_type"`
+}
+
+func (b *codexRateLimitBucket) effectiveLimitID() string {
+	if b == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(b.LimitID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(b.LimitIDSnake)
+}
+
+func (b *codexRateLimitBucket) effectiveLimitName() string {
+	if b == nil {
+		return ""
+	}
+	if n := strings.TrimSpace(b.LimitName); n != "" {
+		return n
+	}
+	return strings.TrimSpace(b.LimitNameSnake)
+}
+
+func (b *codexRateLimitBucket) effectivePlanType() string {
+	if b == nil {
+		return ""
+	}
+	if p := strings.TrimSpace(b.PlanType); p != "" {
+		return p
+	}
+	return strings.TrimSpace(b.PlanTypeSnake)
+}
+
+type codexRateLimitsEnvelope struct {
+	RateLimits          *codexRateLimitBucket            `json:"rateLimits"`
+	RateLimitsSnake     *codexRateLimitBucket            `json:"rate_limits"`
+	RateLimitsByID      map[string]*codexRateLimitBucket `json:"rateLimitsByLimitId"`
+	RateLimitsByIDSnake map[string]*codexRateLimitBucket `json:"rate_limits_by_limit_id"`
+	// 顶层扁平形态兼容（部分版本或通知直接平铺 primary/secondary）。
+	LimitID        string                `json:"limitId"`
+	LimitIDSnake   string                `json:"limit_id"`
+	LimitName      string                `json:"limitName"`
+	LimitNameSnake string                `json:"limit_name"`
+	Primary        *codexRateLimitWindow `json:"primary"`
+	Secondary      *codexRateLimitWindow `json:"secondary"`
+	Credits        *codexCreditsSnapshot `json:"credits"`
+	PlanType       string                `json:"planType"`
+	PlanTypeSnake  string                `json:"plan_type"`
+}
+
+// parseCodexRateLimitsSnapshot 宽容解码 Codex `account/rateLimits/read` 响应与
+// `account/rateLimits/updated` 推送载荷为脱敏只读 [corev1.ProviderQuotaSnapshot]。
+func parseCodexRateLimitsSnapshot(raw json.RawMessage, accountEmail string, dataSource string) *corev1.ProviderQuotaSnapshot {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var env codexRateLimitsEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil
+	}
+
+	mainBucket := env.RateLimits
+	if mainBucket == nil {
+		mainBucket = env.RateLimitsSnake
+	}
+	if mainBucket == nil && (env.Primary != nil || env.Secondary != nil || env.Credits != nil || env.PlanType != "" || env.PlanTypeSnake != "") {
+		mainBucket = &codexRateLimitBucket{
+			LimitID:        env.LimitID,
+			LimitIDSnake:   env.LimitIDSnake,
+			LimitName:      env.LimitName,
+			LimitNameSnake: env.LimitNameSnake,
+			Primary:        env.Primary,
+			Secondary:      env.Secondary,
+			Credits:        env.Credits,
+			PlanType:       env.PlanType,
+			PlanTypeSnake:  env.PlanTypeSnake,
+		}
+	}
+
+	byID := make(map[string]*codexRateLimitBucket)
+	for k, v := range env.RateLimitsByID {
+		if v != nil {
+			byID[k] = v
+		}
+	}
+	for k, v := range env.RateLimitsByIDSnake {
+		if v != nil {
+			if _, exists := byID[k]; !exists {
+				byID[k] = v
+			}
+		}
+	}
+
+	// 若主桶缺失而 rateLimitsByLimitId 非空，优先选取 "codex"（或字典序首桶）作为主桶。
+	mainKey := ""
+	if mainBucket == nil && len(byID) > 0 {
+		if b, ok := byID["codex"]; ok {
+			mainBucket = b
+			mainKey = "codex"
+		} else {
+			keys := make([]string, 0, len(byID))
+			for k := range byID {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			mainKey = keys[0]
+			mainBucket = byID[mainKey]
+		}
+	}
+
+	var windows []*corev1.QuotaWindow
+	var planType string
+	var credits *codexCreditsSnapshot
+	mainLimitID := ""
+
+	if mainBucket != nil {
+		mainLimitID = mainBucket.effectiveLimitID()
+		planType = mainBucket.effectivePlanType()
+		credits = mainBucket.Credits
+
+		if mainBucket.Primary != nil {
+			if used, ok := mainBucket.Primary.effectiveUsedPercent(); ok {
+				windows = append(windows, &corev1.QuotaWindow{
+					WindowId:           "five_hour",
+					Label:              "5 小时窗口",
+					UsedPercent:        used,
+					WindowDurationMins: mainBucket.Primary.effectiveDurationMins(300),
+					ResetsAtUnixMs:     mainBucket.Primary.effectiveResetsAtUnixMs(),
+					IsPrimary:          true,
+					Unit:               "percent",
+				})
+			}
+		}
+		if mainBucket.Secondary != nil {
+			if used, ok := mainBucket.Secondary.effectiveUsedPercent(); ok {
+				windows = append(windows, &corev1.QuotaWindow{
+					WindowId:           "seven_day",
+					Label:              "本周额度",
+					UsedPercent:        used,
+					WindowDurationMins: mainBucket.Secondary.effectiveDurationMins(10080),
+					ResetsAtUnixMs:     mainBucket.Secondary.effectiveResetsAtUnixMs(),
+					IsPrimary:          true,
+					Unit:               "percent",
+				})
+			}
+		}
+	}
+
+	if len(byID) > 0 {
+		keys := make([]string, 0, len(byID))
+		for k := range byID {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+
+		for _, key := range keys {
+			b := byID[key]
+			if b == nil {
+				continue
+			}
+			if planType == "" {
+				planType = b.effectivePlanType()
+			}
+			if credits == nil && b.Credits != nil {
+				credits = b.Credits
+			}
+			if key == mainKey {
+				continue
+			}
+			bLimitID := b.effectiveLimitID()
+			if mainLimitID != "" && (strings.EqualFold(key, mainLimitID) || strings.EqualFold(bLimitID, mainLimitID)) {
+				continue
+			}
+			if mainLimitID == "" && mainBucket != nil && strings.EqualFold(key, "codex") && len(windows) > 0 {
+				continue
+			}
+
+			scope := b.effectiveLimitName()
+			if scope == "" {
+				scope = strings.TrimSpace(key)
+			}
+			slug := sanitizeQuotaWindowSlug(key)
+			if b.Primary != nil {
+				if used, ok := b.Primary.effectiveUsedPercent(); ok {
+					windows = append(windows, &corev1.QuotaWindow{
+						WindowId:           "five_hour_" + slug,
+						Label:              scope + " · 5 小时窗口",
+						ScopeModel:         scope,
+						UsedPercent:        used,
+						WindowDurationMins: b.Primary.effectiveDurationMins(300),
+						ResetsAtUnixMs:     b.Primary.effectiveResetsAtUnixMs(),
+						IsPrimary:          false,
+						Unit:               "percent",
+					})
+				}
+			}
+			if b.Secondary != nil {
+				if used, ok := b.Secondary.effectiveUsedPercent(); ok {
+					windows = append(windows, &corev1.QuotaWindow{
+						WindowId:           "seven_day_" + slug,
+						Label:              scope + " · 本周额度",
+						ScopeModel:         scope,
+						UsedPercent:        used,
+						WindowDurationMins: b.Secondary.effectiveDurationMins(10080),
+						ResetsAtUnixMs:     b.Secondary.effectiveResetsAtUnixMs(),
+						IsPrimary:          false,
+						Unit:               "percent",
+					})
+				}
+			}
+		}
+	}
+
+	var extraUsage *corev1.ExtraUsageInfo
+	if credits != nil {
+		hasCreds := credits.HasCredits || credits.HasCreditsSnake
+		bal, hasBal := parseFlexibleFloat(credits.Balance)
+		if hasCreds || credits.Unlimited || hasBal {
+			extraUsage = &corev1.ExtraUsageInfo{
+				Enabled:          hasCreds || credits.Unlimited,
+				RemainingCredits: bal,
+				Currency:         "USD",
+			}
+		}
+	}
+
+	if len(windows) == 0 && planType == "" && extraUsage == nil {
+		return nil
+	}
+
+	src := strings.TrimSpace(dataSource)
+	if src == "" {
+		src = "rpc"
+	}
+
+	return &corev1.ProviderQuotaSnapshot{
+		ProviderId:      "codex",
+		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+		DisplayName:     "Codex",
+		IconKey:         "codex",
+		AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+		SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+		FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_OK,
+		PlanLabel:       formatCodexPlanLabel(planType),
+		MaskedAccount:   maskQuotaAccountIdentity(accountEmail),
+		Windows:         windows,
+		ExtraUsage:      extraUsage,
+		DataSource:      src,
+		FetchedAtUnixMs: time.Now().UnixMilli(),
+	}
+}
+
+func formatCodexPlanLabel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return ""
+	case "plus":
+		return "Plus"
+	case "pro":
+		return "Pro"
+	case "team":
+		return "Team"
+	case "business":
+		return "Business"
+	case "enterprise":
+		return "Enterprise"
+	case "edu":
+		return "Edu"
+	case "free":
+		return "Free"
+	case "go":
+		return "Go"
+	default:
+		return strings.TrimSpace(raw)
+	}
+}
+
+func sanitizeQuotaWindowSlug(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	s := strings.Trim(b.String(), "_")
+	if s == "" {
+		return "extra"
+	}
+	return s
+}
+
+func extractCodexAccountMeta(accRaw json.RawMessage) (email string, planType string, authMode string) {
+	trimmed := strings.TrimSpace(string(accRaw))
+	if trimmed == "" || trimmed == "null" {
+		return "", "", ""
+	}
+	var obj struct {
+		Type     string `json:"type"`
+		Email    string `json:"email"`
+		PlanType string `json:"planType"`
+		PlanSnk  string `json:"plan_type"`
+	}
+	if json.Unmarshal(accRaw, &obj) != nil {
+		return "", "", ""
+	}
+	plan := strings.TrimSpace(obj.PlanType)
+	if plan == "" {
+		plan = strings.TrimSpace(obj.PlanSnk)
+	}
+	return strings.TrimSpace(obj.Email), plan, strings.TrimSpace(obj.Type)
 }
