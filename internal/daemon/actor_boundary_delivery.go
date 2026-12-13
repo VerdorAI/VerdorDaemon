@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -66,6 +67,10 @@ func (a *SessionActor) requestBoundaryStop(ctx context.Context) {
 	stopCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := stopper.StopAtBoundary(stopCtx, id); err != nil {
+		if errors.Is(err, delivery.ErrBoundaryPassed) {
+			// 没有发起停止；仅允许随后的自然完成触发接续，ABORTED 仍需暂停。
+			return
+		}
 		a.pauseDeliveries()
 		a.emitModeSwitchNotice(ctx, "warning", "steer_boundary_failed", "无法确认引擎已停止，插队消息已暂停，可取回。")
 		return

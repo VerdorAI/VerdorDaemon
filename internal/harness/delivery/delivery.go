@@ -4,6 +4,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
@@ -12,6 +13,10 @@ import (
 type TurnSteerer interface {
 	SteerTurn(ctx context.Context, turnID, text string) error
 }
+
+// ErrBoundaryPassed 表示原请求已经返回，驱动未发停止指令。
+// 宿主只能等待该段的真实终态，不能据此假定执行成功或允许续发。
+var ErrBoundaryPassed = errors.New("delivery: segment response already received")
 
 // BoundaryStopper 在宿主观察到当前工具批次完成时请求停止底层执行段。
 // 返回 nil 只表示已发起；必须等该段的真实终态才允许原会话续发。

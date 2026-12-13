@@ -379,6 +379,8 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 		return nil, mapDomainError(err)
 	}
 
+	// 用户停止撤销本次内部接管。即使驱动还在收尾，也应允许取回未发的消息。
+	a.delivery.boundary.stopping = ""
 	a.session.ActiveTurnID = ""
 	a.setActiveTurnID("")
 	a.session.TurnStatus = abortedStatus

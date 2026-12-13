@@ -11,18 +11,20 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"github.com/VerdorAI/VerdorDaemon/internal/storage"
 )
 
 // 模拟不支持原生注入的驱动。停止回执与真正的执行段终态由两个独立信号控制。
 type boundaryHarness struct {
 	*deliveryHarness
-	stops chan string
+	stops   chan string
+	stopErr error
 }
 
 func (h *boundaryHarness) StopAtBoundary(_ context.Context, id string) error {
 	h.stops <- id
-	return nil
+	return h.stopErr
 }
 
 func boundaryFixture(t *testing.T) (*SessionActor, *boundaryHarness, *storage.SQLiteStore, string) {
@@ -131,6 +133,52 @@ func TestBoundarySteerWaitsForLastToolAndDriverRelease(t *testing.T) {
 	if settled != 1 {
 		t.Fatalf("logical terminal count %d", settled)
 	}
+}
+
+func TestBoundarySteerReleaseRace(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result corev1.TurnStatus
+	}{
+		{"normal completion", corev1.TurnStatus_TURN_STATUS_COMPLETED},
+		{"unsolicited abort", corev1.TurnStatus_TURN_STATUS_ABORTED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, h, _, turn := boundaryFixture(t)
+			h.stopErr = delivery.ErrBoundaryPassed
+			h.tool(turn, "read", contracts.CanonicalEventToolCallStarted)
+			h.tool(turn, "read", contracts.CanonicalEventToolCallCompleted)
+			h.end(turn, tc.result)
+			if tc.result == corev1.TurnStatus_TURN_STATUS_COMPLETED {
+				if got := h.next(t); got.Prompt != "B" || a.ActiveTurnID() != turn {
+					t.Fatal(got)
+				}
+				return
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for !a.delivery.paused.Load() && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if !a.delivery.paused.Load() || len(h.started) > 0 {
+				t.Fatal("unsolicited abort resumed the session")
+			}
+		})
+	}
+	t.Run("user stop while awaiting release", func(t *testing.T) {
+		a, h, _, turn := boundaryFixture(t)
+		h.tool(turn, "read", contracts.CanonicalEventToolCallStarted)
+		h.tool(turn, "read", contracts.CanonicalEventToolCallCompleted)
+		select {
+		case <-h.stops:
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing boundary stop")
+		}
+		submitDelivery(t, a, "stop", "stop", "", turn)
+		clear := submitDelivery(t, a, "clear", "recover", "", "")
+		if len(clear.ClearedSteering) != 1 || clear.ClearedSteering[0] != "B" || len(clear.ClearedFollowUp) != 1 || clear.ClearedFollowUp[0] != "C" || len(h.started) > 0 {
+			t.Fatal(clear)
+		}
+	})
 }
 
 func TestBoundarySteerNaturalEndAndStop(t *testing.T) {

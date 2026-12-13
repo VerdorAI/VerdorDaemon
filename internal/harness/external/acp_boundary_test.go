@@ -14,7 +14,22 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 )
+
+func TestACPBoundaryAfterPromptReturn(t *testing.T) {
+	// 不提供连接：响应已抵达时不应有任何写操作。
+	s := &acpSession{promptReturned: true, activeTurn: &activeTurnState{id: "T"}}
+	if err := s.StopAtBoundary(t.Context(), "stale"); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("stale target accepted: %v", err)
+	}
+	for _, active := range []*activeTurnState{s.activeTurn, nil} {
+		s.activeTurn = active
+		if err := s.StopAtBoundary(t.Context(), "T"); !errors.Is(err, delivery.ErrBoundaryPassed) || s.boundary != nil {
+			t.Fatalf("unexpected stop after prompt returned: %v", err)
+		}
+	}
+}
 
 func TestACPStopAtBoundary(t *testing.T) {
 	for _, mode := range []string{"cancelled", "response-before-write", "timeout", "disconnect", "rpc-error"} {
