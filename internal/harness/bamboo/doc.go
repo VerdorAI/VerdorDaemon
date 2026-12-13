@@ -28,9 +28,12 @@
 // # 边界、能力声明与并发安全
 //
 //   - 唯一配置真源：消费 `~/.verdor/daemon/{models,auth,settings}.json`，与 `internal/platformai` 共享模型解析链；
-//   - 能力与热切：原生支持流式增量、工具审批、实时 `Steer`/`FollowUp` 引导、配置项热切及工作区只读文件工具与插件工具桥接；
+//   - 能力与热切：原生支持流式增量、工具审批、配置项热切及工作区只读文件工具与插件工具桥接；
 //     `SupportsApprovalRewrite` 当前声明为 `false`，且未启用进程级会话重启；
-//   - 并发与生命周期：[BambooSession] 内部以互斥锁保护回合状态、引导/追问队列与挂起审批映射表，
+//   - 运行中投递（design/0050 §2.2）：当前依赖不支持可靠的同轮插队，追问仅由主会话排队；
+//     直接调用 [BambooSession.Steer] 或 [BambooSession.FollowUp] 均返回包裹 [contracts.ErrUnsupported] 的错误。
+//     [BambooSession.SetBoundarySteer] 只请求在工具结果回填后结束底层循环，保存历史并释放活跃轮，续发由宿主决定；
+//   - 并发与生命周期：[BambooSession] 内部以互斥锁保护回合状态与挂起审批映射表，
 //     并发调用 `StartTurn` 时若已有活跃回合则返回包裹 [contracts.ErrPreconditionFailed] 的错误，
 //     执行 `Interrupt` 或 `Close` 时自动唤醒并拒绝所有挂起审批以防止协程泄漏。
 package bamboo

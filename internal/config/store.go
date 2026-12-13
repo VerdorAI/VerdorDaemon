@@ -274,6 +274,8 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		SocketPath:                  socketPath,
 		UpdateChannel:               updateChannel,
 		AllowRemoteUpdate:           allowRemoteUpdate,
+		MergeSteering:               settingsCfg.MergeSteering,
+		MergeFollowUp:               settingsCfg.MergeFollowUp,
 		MaxRollbackCheckpoints:      maxRollbackCheckpoints,
 		AllowBrowserInternalCookies: allowBrowserCookies,
 	}

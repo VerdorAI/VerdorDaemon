@@ -42,6 +42,10 @@ func (s *piSession) startBackgroundLoops(mp *supervisor.ManagedProcess) {
 }
 
 func (s *piSession) writeJSONLine(v any) error {
+	return s.writeTurnJSONLine("", v)
+}
+
+func (s *piSession) writeTurnJSONLine(turnID string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -50,6 +54,15 @@ func (s *piSession) writeJSONLine(v any) error {
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	// 在写锁内复核轮次，避免模式同步期间结算后把旧引导写到新 prompt 之后。
+	if turnID != "" {
+		s.stateMu.Lock()
+		valid := s.activeTurnID == turnID && !s.turnSettled && !s.closing && !s.abortRequested
+		s.stateMu.Unlock()
+		if !valid {
+			return fmt.Errorf("%w: pi turn no longer active", contracts.ErrPreconditionFailed)
+		}
+	}
 	if s.stdinClosed || s.stdin == nil {
 		return errors.New("pi stdin closed")
 	}
@@ -58,6 +71,13 @@ func (s *piSession) writeJSONLine(v any) error {
 }
 
 func (s *piSession) sendCommand(ctx context.Context, req piRPCRequest) (piRPCResponse, error) {
+	return s.sendTurnCommand(ctx, "", req)
+}
+
+func (s *piSession) sendTurnCommand(ctx context.Context, turnID string, req piRPCRequest) (piRPCResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return piRPCResponse{}, err
+	}
 	if req.ID == "" {
 		req.ID = fmt.Sprintf("pi-%d", s.cmdSeq.Add(1))
 	}
@@ -79,7 +99,7 @@ func (s *piSession) sendCommand(ctx context.Context, req piRPCRequest) (piRPCRes
 		s.cmdMu.Unlock()
 	}
 
-	if err := s.writeJSONLine(req); err != nil {
+	if err := s.writeTurnJSONLine(turnID, req); err != nil {
 		cleanup()
 		return piRPCResponse{}, err
 	}
@@ -156,10 +176,6 @@ func (s *piSession) waitLoop(stdoutDone, stderrDone <-chan struct{}) {
 	closing := s.closing
 	activeTurn := s.activeTurnID
 	settled := s.turnSettled
-	if s.agentEndTimer != nil {
-		s.agentEndTimer.Stop()
-		s.agentEndTimer = nil
-	}
 	s.stateMu.Unlock()
 
 	if !closing && (exitErr != nil || (activeTurn != "" && !settled)) {

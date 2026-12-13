@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -39,8 +40,7 @@ type BambooSession struct {
 	permMode         string
 	activeTurnID     string
 	activeCancel     context.CancelFunc
-	steerQueue       []string
-	followUpQueue    []string
+	boundary         atomic.Pointer[boundarySteerHook]
 	pendingApprovals map[string]chan contracts.ApprovalDecision
 	closed           bool
 	wg               sync.WaitGroup
@@ -158,8 +158,9 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 		return contracts.TurnHandle{}, fmt.Errorf("%w: bamboo session is closed", contracts.ErrPreconditionFailed)
 	}
 	if s.activeTurnID != "" {
+		activeID := s.activeTurnID
 		s.mu.Unlock()
-		return contracts.TurnHandle{}, fmt.Errorf("%w: another turn %q is already running", contracts.ErrPreconditionFailed, s.activeTurnID)
+		return contracts.TurnHandle{}, fmt.Errorf("%w: another turn %q is already running", contracts.ErrPreconditionFailed, activeID)
 	}
 
 	turnID := strings.TrimSpace(input.TurnID)
@@ -189,16 +190,10 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 	thoughtLevel := s.thoughtLevel
 	permMode := s.permMode
 
-	// 取出积压的 steer 引导语拼接至本轮提示词。
-	var pendingSteer []string
-	if len(s.steerQueue) > 0 {
-		pendingSteer = append(pendingSteer, s.steerQueue...)
-		s.steerQueue = nil
-	}
-
 	turnCtx, cancel := context.WithCancel(context.Background())
 	s.activeTurnID = turnID
 	s.activeCancel = cancel
+	s.boundary.Store(&boundarySteerHook{turnID: turnID})
 	s.wg.Add(1)
 	s.mu.Unlock()
 
@@ -216,7 +211,7 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 		return contracts.TurnHandle{}, err
 	}
 
-	promptText := buildTurnPrompt(input, pendingSteer)
+	promptText := buildTurnPrompt(input)
 
 	go s.runTurnLoop(turnCtx, cancel, turnID, target, client, promptText, thoughtLevel, permMode)
 
@@ -226,34 +221,24 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 	}, nil
 }
 
-// Steer 注入引导指令，在下一轮或队列消费时优先作用于会话方向。
-func (s *BambooSession) Steer(_ context.Context, text string) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return fmt.Errorf("%w: steer text is empty", contracts.ErrInvalidArgument)
+// SetBoundarySteer 无锁标记或撤回当前轮的边界停止请求，不等待模型、工具或审批。
+// 每次启动都分配独立标记，旧轮迟到的写入不会污染续发轮。消息由宿主持有。
+func (s *BambooSession) SetBoundarySteer(turnID string, pending bool) {
+	if h := s.boundary.Load(); h != nil && h.turnID == turnID {
+		h.pending.Store(pending)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return fmt.Errorf("%w: bamboo session is closed", contracts.ErrPreconditionFailed)
-	}
-	s.steerQueue = append(s.steerQueue, trimmed)
-	return nil
 }
 
-// FollowUp 将追问文本加入待执行队列，当前回合结算后自动续跑。
-func (s *BambooSession) FollowUp(_ context.Context, text string) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return fmt.Errorf("%w: follow_up text is empty", contracts.ErrInvalidArgument)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return fmt.Errorf("%w: bamboo session is closed", contracts.ErrPreconditionFailed)
-	}
-	s.followUpQueue = append(s.followUpQueue, trimmed)
-	return nil
+// Steer 明确拒绝同轮插队，不中断当前工作，也不把指令带到下一整轮。
+// bamboo-agent v0.0.2 的 HookPreIteration 不提供会话写入口，循环仅处理拒绝动作；
+// 在 Chat 层改写请求副本也不能将用户消息写回循环历史（design/0050 §2.2）。
+func (s *BambooSession) Steer(context.Context, string) error {
+	return fmt.Errorf("%w: bamboo cannot insert user messages into the running turn", contracts.ErrUnsupported)
+}
+
+// FollowUp 不在驱动内排队；由主会话在正常结算后通过 [BambooSession.StartTurn] 提交。
+func (s *BambooSession) FollowUp(context.Context, string) error {
+	return fmt.Errorf("%w: bamboo follow-up must be queued by the host session", contracts.ErrUnsupported)
 }
 
 // Interrupt 立即中止正在运行的 Bamboo 回合并解除所有挂起审批阻塞。
@@ -328,6 +313,24 @@ func (s *BambooSession) Close(_ context.Context) error {
 // 私有流式回合执行与审批映射
 // ==============================
 
+type boundarySteerHook struct {
+	turnID  string
+	pending atomic.Bool
+}
+
+func (*boundarySteerHook) Event() bambooagent.HookEvent {
+	return bambooagent.HookPreIteration
+}
+
+func (h *boundarySteerHook) Execute(_ context.Context, step bambooagent.HookContext) (*bambooagent.HookResult, error) {
+	// 首次请求必须执行。后续迭代开始前，上游已将上一小轮的全部工具结果写入历史。
+	// Deny 只让 ReAct 循环正常退出，不取消上下文或触碰正在执行的工具。
+	if step.Iteration > 0 && h.pending.Load() {
+		return &bambooagent.HookResult{Action: bambooagent.HookActionDeny}, nil
+	}
+	return nil, nil
+}
+
 func (s *BambooSession) runTurnLoop(
 	turnCtx context.Context,
 	cancel context.CancelFunc,
@@ -338,14 +341,24 @@ func (s *BambooSession) runTurnLoop(
 	thoughtLevel string,
 	permMode string,
 ) {
-	defer func() {
+	defer s.wg.Done()
+
+	// 先释放活跃轮再通知宿主；事件一旦可见，宿主就可能同步启动下一轮。
+	settle := func(status corev1.TurnStatus, message string) {
 		s.clearActiveTurn(turnID, cancel)
-		s.wg.Done()
-	}()
+		s.emitEvent(contracts.CanonicalEvent{
+			Kind:            contracts.CanonicalEventTurnSettled,
+			TurnID:          turnID,
+			TurnStatus:      status,
+			ErrorMessage:    message,
+			TimestampUnixMs: time.Now().UnixMilli(),
+		})
+	}
 
 	agentOpts := []bambooagent.Option{
 		bambooagent.WithSystemPrompt(buildSystemPrompt(s.opts)),
 		bambooagent.WithSessionStore(s.sessionStore),
+		bambooagent.WithHooks(s.boundary.Load()),
 		bambooagent.WithSessionID(s.storeKey),
 		bambooagent.WithPermissionMode(mapPermissionMode(permMode)),
 		bambooagent.WithPermissionHandler(s.makePermissionHandler(turnID, permMode)),
@@ -361,8 +374,11 @@ func (s *BambooSession) runTurnLoop(
 	}
 
 	ag := bambooagent.NewAgentWithOptions(client, agentOpts...)
-	// 若内存存储已有上一轮会话历史，自动恢复续接上下文。
-	_ = ag.ResumeSession(turnCtx, s.storeKey)
+	// 首轮允许没有历史，其他恢复错误不能静默退化成无上下文的新任务。
+	if err := ag.ResumeSession(turnCtx, s.storeKey); err != nil && !errors.Is(err, bambooagent.ErrSessionNotFound) {
+		settle(corev1.TurnStatus_TURN_STATUS_FAILED, err.Error())
+		return
+	}
 
 	evCh, err := ag.Stream(turnCtx, promptText)
 	if err != nil {
@@ -370,13 +386,7 @@ func (s *BambooSession) runTurnLoop(
 		if errors.Is(err, context.Canceled) || turnCtx.Err() != nil {
 			status = corev1.TurnStatus_TURN_STATUS_ABORTED
 		}
-		s.emitEvent(contracts.CanonicalEvent{
-			Kind:            contracts.CanonicalEventTurnSettled,
-			TurnID:          turnID,
-			TurnStatus:      status,
-			ErrorMessage:    err.Error(),
-			TimestampUnixMs: time.Now().UnixMilli(),
-		})
+		settle(status, err.Error())
 		return
 	}
 
@@ -472,16 +482,14 @@ func (s *BambooSession) runTurnLoop(
 	}
 
 	if finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED {
-		_ = ag.SaveSession(context.Background())
+		// 边界退出也走正常保存路径，确保宿主收到 COMPLETED 时已可直接续发。
+		if err := ag.SaveSession(context.Background()); err != nil {
+			settle(corev1.TurnStatus_TURN_STATUS_FAILED, err.Error())
+			return
+		}
 	}
 
-	s.emitEvent(contracts.CanonicalEvent{
-		Kind:            contracts.CanonicalEventTurnSettled,
-		TurnID:          turnID,
-		TurnStatus:      finalStatus,
-		ErrorMessage:    finalErr,
-		TimestampUnixMs: time.Now().UnixMilli(),
-	})
+	settle(finalStatus, finalErr)
 }
 
 func (s *BambooSession) makePermissionHandler(turnID, permMode string) bambooagent.PermissionHandler {
@@ -550,6 +558,7 @@ func (s *BambooSession) clearActiveTurn(turnID string, cancel context.CancelFunc
 	}
 	s.mu.Lock()
 	if s.activeTurnID == turnID {
+		s.boundary.Store(nil)
 		s.activeTurnID = ""
 		s.activeCancel = nil
 	}
@@ -580,11 +589,8 @@ func buildSystemPrompt(opts contracts.OpenSessionOptions) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func buildTurnPrompt(input contracts.TurnInput, steerItems []string) string {
+func buildTurnPrompt(input contracts.TurnInput) string {
 	var parts []string
-	if len(steerItems) > 0 {
-		parts = append(parts, "[补充引导]\n"+strings.Join(steerItems, "\n"))
-	}
 	if len(input.Mentions) > 0 {
 		parts = append(parts, "[关联文件引用]\n"+strings.Join(input.Mentions, "\n"))
 	}

@@ -19,9 +19,10 @@ internal/harness/
 ├── strategy.go                   # TransportStrategy / StrategyDriver：单引擎内部多协议路由与全策略池管理
 ├── rollback.go / purger.go       # RollbackCoordinator 双轨三模回退协调器（对话策略 + 工作区快照正交编排、<=50 滑动窗口/持久化 redoStack）与 ExternalPurgeWorker 异步发件箱清理
 ├── *_test.go                     # 注册表、并发发射器、超长帧/SSE/UTF-8、回退薄封装与多策略路由单元测试
+├── delivery/                     # 运行中消息的能力判断、目标轮校验与同源队首分批（design/0050）
 ├── bamboo/                       # 内生 BambooHarness 驱动（HARNESS_KIND_BAMBOO，直接消费 models/auth/settings）
 │   ├── doc.go / driver.go        # Driver（Probe / 零子进程 Warmup / Open）
-│   ├── session.go                # BambooSession：多轮对话循环、Steer/FollowUp、热切模型与审批挂钩
+│   ├── session.go                # BambooSession：多轮对话循环、热切模型与审批挂钩；追问由 Actor 代排
 │   ├── rollback.go               # Bamboo 原生 MemoryStore 零损回退重建策略
 │   └── tools.go                  # 工作区只读工具与内置 pluginBridgeTool
 └── external/                     # 外部执行引擎适配器、策略桥接、共享复用池与沙盒隔离

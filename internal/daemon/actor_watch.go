@@ -262,6 +262,7 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 	}
 
 	attached := &corev1.WatchAttachedEvent{
+		DeliveryQueue:       a.delivery.snapshot(),
 		DaemonEpoch:         a.daemonEpoch,
 		LatestSeq:           latestSeq,
 		ReplayFromSeq:       replayFrom,

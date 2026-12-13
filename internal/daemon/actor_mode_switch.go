@@ -81,6 +81,7 @@ func (a *SessionActor) handlePermissionModeSwitch(
 		a.autoApprovePendingHarnessApprovalsForYOLO(ctx)
 	}
 
+	a.pauseDeliveries()
 	a.pendingModeSwitch = pending
 
 	// 场景 C：存在在途工具调用，等待本次工具调用全部完成后再于安全边界掐断重启并续跑。
@@ -196,7 +197,7 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 	// 2. 优雅中止并关闭旧 HarnessSession，随后以同 Session / ExternalSessionID 重启目标权限会话。
 	if a.harness != nil && oldTurnID != "" {
 		intCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = a.harness.Interrupt(intCtx, oldTurnID, "permission_mode_switch_cutover")
+		_ = a.harness.Interrupt(intCtx, a.driverTurnID(oldTurnID), "permission_mode_switch_cutover")
 		cancel()
 	}
 

@@ -212,8 +212,8 @@ func (d *Driver) resolveConfigManager(deps harness.DriverDeps) contracts.ConfigM
 
 func bambooCapabilities() *corev1.HarnessCapabilities {
 	return &corev1.HarnessCapabilities{
-		SupportsSteer:           true,
-		SupportsFollowUp:        true,
+		SupportsSteer:           false,
+		SupportsFollowUp:        false, // 只声明驱动原生能力，追问由主会话代排。
 		SupportsApprovalRewrite: false,
 		SupportsCheckpointUndo:  false,
 		UsesCoreModelCatalog:    true,

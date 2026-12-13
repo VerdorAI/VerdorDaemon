@@ -62,7 +62,9 @@ type piSession struct {
 	cmdSeq      atomic.Uint64                 // 递增生成 RPC 请求关联 ID 的原子计数器
 	pendingCmds map[string]chan piRPCResponse // 等待响应的在途 RPC 命令路由表
 
-	stateMu                 sync.Mutex                   // 保护会话运行态、用量累计、审批表与定时器的互斥锁
+	steerMu                 sync.Mutex                   // 串行化策略同步与 steer，不占用 Actor
+	steerMerge              atomic.Bool                  // 宿主策略，零值逐条
+	stateMu                 sync.Mutex                   // 保护会话运行态、用量累计与审批表
 	externalSessionID       string                       // Pi 返回的外部会话 ID 或会话文件路径
 	sessionFile             string                       // Pi 外部会话持久化 JSONL 文件路径
 	modelProvider           string                       // 当前激活的模型提供商 ID
@@ -100,7 +102,6 @@ type piSession struct {
 	pendingMsgUsage         *contracts.UsageTotals       // 暂存尚未由 message_end/turn_end 确认的消息增量用量
 	turnUsage               contracts.UsageTotals        // 当前回合累计的 Token 与费用汇总
 	hasTurnUsage            bool                         // 标识 turnUsage 是否记录过有效用量数据
-	agentEndTimer           *time.Timer                  // 兼容旧版 Pi 缺少 agent_settled 时的兜底结算定时器
 	pendingApprovals        map[string]piPendingApproval // 等待调用方 ResolveApproval 的交互 UI 请求表
 	toolStartTimes          map[string]time.Time         // 记录各工具调用启动时间以补齐执行耗时
 	toolPartialOutput       map[string]string            // 追踪无 delta 仅推全量局部输出的工具上次前缀
@@ -182,9 +183,9 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 	}
 
 	s.stateMu.Lock()
-	if s.agentEndTimer != nil {
-		s.agentEndTimer.Stop()
-		s.agentEndTimer = nil
+	if s.activeTurnID != "" {
+		s.stateMu.Unlock()
+		return contracts.TurnHandle{}, fmt.Errorf("%w: another turn is already active", contracts.ErrPreconditionFailed)
 	}
 	s.activeTurnID = turnID
 	s.turnSettled = false
@@ -252,14 +253,48 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 	}, nil
 }
 
+// SetSteerMerge 只记录宿主策略，下一条引导发送前再同步给 Pi。
+func (s *piSession) SetSteerMerge(merge bool) {
+	s.steerMerge.Store(merge)
+}
+
 func (s *piSession) Steer(ctx context.Context, text string) error {
+	return s.SteerTurn(ctx, s.currentTurnID(), text)
+}
+
+// SteerTurn 仅对指定宿主轮下发引导。Pi RPC 没有独立的远端轮 ID。
+func (s *piSession) SteerTurn(ctx context.Context, turnID, text string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: steer text is required", contracts.ErrInvalidArgument)
 	}
-	resp, err := s.sendCommand(ctx, piRPCRequest{
+	if turnID == "" {
+		return fmt.Errorf("%w: no active pi turn to steer", contracts.ErrPreconditionFailed)
+	}
+	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	mode := "one-at-a-time"
+	if s.steerMerge.Load() {
+		mode = "all"
+	}
+	s.stateMu.Lock()
+	needSync := s.steeringMode != mode
+	s.stateMu.Unlock()
+	if needSync {
+		resp, err := s.sendTurnCommand(ctx, turnID, piRPCRequest{Type: "set_steering_mode", Mode: mode})
+		if err != nil {
+			return fmt.Errorf("pi set_steering_mode: %w", err)
+		}
+		if !resp.Success {
+			return fmt.Errorf("pi set_steering_mode rejected: %s", resp.Error)
+		}
+		s.stateMu.Lock()
+		s.steeringMode = mode
+		s.stateMu.Unlock()
+	}
+	resp, err := s.sendTurnCommand(ctx, turnID, piRPCRequest{
 		Type:    "steer",
 		Message: text,
 	})
@@ -269,7 +304,22 @@ func (s *piSession) Steer(ctx context.Context, text string) error {
 	if !resp.Success {
 		return fmt.Errorf("pi steer rejected: %s", resp.Error)
 	}
-	return nil
+	return checkPiQueueDisposition("steer", resp.Data)
+}
+
+func checkPiQueueDisposition(command string, data json.RawMessage) error {
+	var result struct {
+		Disposition string `json:"disposition"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return fmt.Errorf("pi %s disposition: %w", command, err)
+	}
+	switch result.Disposition {
+	case "handled", "queued": // 扩展已处理或仅入队；均不代表整轮结算。
+		return nil
+	default:
+		return fmt.Errorf("pi %s: unexpected disposition %q", command, result.Disposition)
+	}
 }
 
 func (s *piSession) FollowUp(ctx context.Context, text string) error {
@@ -289,7 +339,7 @@ func (s *piSession) FollowUp(ctx context.Context, text string) error {
 	if !resp.Success {
 		return fmt.Errorf("pi follow_up rejected: %s", resp.Error)
 	}
-	return nil
+	return checkPiQueueDisposition("follow_up", resp.Data)
 }
 
 func (s *piSession) Interrupt(ctx context.Context, _ string, _ string) error {
@@ -468,10 +518,6 @@ func (s *piSession) Close(ctx context.Context) error {
 		s.closing = true
 		promptFile = s.appendSystemPromptFile
 		s.appendSystemPromptFile = ""
-		if s.agentEndTimer != nil {
-			s.agentEndTimer.Stop()
-			s.agentEndTimer = nil
-		}
 		s.stateMu.Unlock()
 		s.signalBridgeReady()
 

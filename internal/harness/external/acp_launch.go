@@ -185,6 +185,7 @@ func OpenACPSession(
 	canResume := initResp.AgentCapabilities.LoadSession || initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 	supportsFork := initResp.AgentCapabilities.SessionCapabilities.Fork != nil
 	sess.caps = defaultACPCapabilities(canResume)
+	sess.caps.SupportsSteer = verifiedACPReentrantPrompts[inspectACPSteering("stdio", initResp)]
 	sess.caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
 	sess.caps.SupportsMcpOverride = true
 	sess.caps.SupportsConversationRollback = supportsFork && canResume

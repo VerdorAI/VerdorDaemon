@@ -435,6 +435,26 @@ CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
 			return nil
 		},
 	},
+	{
+		version: 13,
+		name:    "session_deliveries",
+		sql: `
+CREATE TABLE IF NOT EXISTS session_deliveries (
+	session_id     TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	client_cmd_id  TEXT NOT NULL,
+	client_id      TEXT NOT NULL,
+	client_kind    TEXT NOT NULL,
+	intent         TEXT NOT NULL,
+	target_turn_id TEXT NOT NULL,
+	text           TEXT NOT NULL,
+	state          TEXT NOT NULL CHECK (state IN ('pending','dispatching','unknown','accepted','rejected','cleared','started')),
+	turn_id        TEXT NOT NULL DEFAULT '',
+	seq            INTEGER NOT NULL,
+	PRIMARY KEY (session_id, client_cmd_id)
+);
+CREATE INDEX IF NOT EXISTS idx_session_deliveries_open ON session_deliveries(session_id, seq)
+	WHERE state IN ('pending','dispatching','unknown');`,
+	},
 }
 
 // ==============================

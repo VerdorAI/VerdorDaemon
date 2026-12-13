@@ -49,13 +49,14 @@ type antigravityStreamSession struct {
 
 	mu                sync.Mutex                       // 保护 activeTurn、externalSessionID、上下文水位与关闭状态标记
 	stdinMu           sync.Mutex                       // 串行化写入 stdinW 的互斥锁
+	boundaryStopSent  bool                             // 本轮仅允许尝试一次非破坏性边界停止
 	activeTurn        *activeTurnState                 // 当前活跃交互回合；空闲时为 nil
 	lastContextWindow *contracts.ContextWindowSnapshot // 最近单步真实上下文窗口占用快照
 	metaSubagents     map[string]struct{}              // 已宣告过的 stream-json L2 虚拟子代理 ID（"meta:<parentToolUseId>"）集合
 	closing           bool                             // 标记会话正在执行 Close
-	closed     bool             // 标记会话已停止并关闭事件发送
-	exited     bool             // 标记底层子进程已结束运行
-	exitErr    error            // 子进程 Wait 返回的退出状态错误
+	closed            bool                             // 标记会话已停止并关闭事件发送
+	exited            bool                             // 标记底层子进程已结束运行
+	exitErr           error                            // 子进程 Wait 返回的退出状态错误
 
 	closedCh     chan struct{} // Close 启动时广播关闭的通知通道
 	eventsClosed chan struct{} // events 通道关闭后解除阻塞发送的信号通道
@@ -114,8 +115,9 @@ func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contract
 		return contracts.TurnHandle{}, fmt.Errorf("%w: antigravity stream-json session is closed", contracts.ErrPreconditionFailed)
 	}
 	if s.activeTurn != nil {
+		activeID := s.activeTurn.id
 		s.mu.Unlock()
-		return contracts.TurnHandle{}, fmt.Errorf("%w: turn %s is already active", contracts.ErrPreconditionFailed, s.activeTurn.id)
+		return contracts.TurnHandle{}, fmt.Errorf("%w: turn %s is already active", contracts.ErrPreconditionFailed, activeID)
 	}
 	extID := s.externalSessionID
 	turn := &activeTurnState{
@@ -130,6 +132,7 @@ func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contract
 		s.summaryInjected = true
 	}
 	s.activeTurn = turn
+	s.boundaryStopSent = false
 	s.mu.Unlock()
 
 	promptText := input.Prompt
@@ -229,6 +232,24 @@ func (s *antigravityStreamSession) FollowUp(_ context.Context, _ string) error {
 
 func (s *antigravityStreamSession) ResolveApproval(_ context.Context, _ string, _ contracts.ApprovalDecision) error {
 	return contracts.ErrUnsupported
+}
+
+// StopAtBoundary 仅尝试 stream-json interrupt，不发送进程信号，也不设置 interrupted。
+// 对端可能忽略控制帧；只有真实 result 才能确认终态，超时不得重发或启动下一轮。
+func (s *antigravityStreamSession) StopAtBoundary(ctx context.Context, turnID string) error {
+	if !s.stdinMu.TryLock() {
+		return fmt.Errorf("%w: antigravity writer busy", contracts.ErrPreconditionFailed)
+	}
+	defer s.stdinMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	turn := s.activeTurn
+	if turnID == "" || turn == nil || turn.id != turnID || turn.interrupted || s.boundaryStopSent ||
+		s.closed || s.closing || s.exited || s.stdinW == nil {
+		return fmt.Errorf("%w: antigravity turn not available for boundary stop", contracts.ErrPreconditionFailed)
+	}
+	ctrl := []byte(`{"type":"control_request","subtype":"interrupt"}` + "\n")
+	return writeBoundaryInterrupt(ctx, s.stdinW, ctrl, &s.boundaryStopSent)
 }
 
 func (s *antigravityStreamSession) Interrupt(_ context.Context, turnID string, _ string) error {
@@ -394,6 +415,8 @@ func (s *antigravityStreamSession) settleTurn(turn *activeTurnState, status core
 	ctxWin := s.lastContextWindow.Clone()
 	s.mu.Unlock()
 	turn.settledOnce.Do(func() {
+		// 先释放驱动槽位，再允许 Actor 在整轮终态后启动追问。
+		s.clearTurn(turn)
 		s.emit(contracts.CanonicalEvent{
 			Kind:              contracts.CanonicalEventTurnSettled,
 			TurnID:            turn.id,
@@ -404,7 +427,6 @@ func (s *antigravityStreamSession) settleTurn(turn *activeTurnState, status core
 			ExternalSessionID: s.ExternalSessionID(),
 			TimestampUnixMs:   time.Now().UnixMilli(),
 		})
-		s.clearTurn(turn)
 	})
 }
 

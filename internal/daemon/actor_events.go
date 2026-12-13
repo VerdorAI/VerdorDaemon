@@ -56,9 +56,19 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	if nowMs == 0 {
 		nowMs = time.Now().UnixMilli()
 	}
+	// 对外保持原宿主轮；前段迟到通知不得混入续跑段。
+	if ev.TurnID != "" && a.delivery.boundary.segment != "" {
+		if ev.TurnID != a.delivery.boundary.segment {
+			return
+		}
+		ev.TurnID = a.session.ActiveTurnID
+	}
 	turnID := ev.TurnID
 	if turnID == "" {
 		turnID = a.session.ActiveTurnID
+	}
+	if ev.TurnID != "" && a.session.ActiveTurnID != "" && ev.TurnID != a.session.ActiveTurnID {
+		return // 同一连接上迟到的上一轮事件不能改写下一轮。
 	}
 	if ev.ExternalSessionID != "" {
 		a.session.ExternalSessionID = ev.ExternalSessionID
@@ -217,7 +227,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				},
 			},
 		}
-		_, _ = a.persistAndFanout(ctx, "tool_call_completed", frame, nil, nil)
+		_, toolErr := a.persistAndFanout(ctx, "tool_call_completed", frame, nil, nil)
+		_, tracked := a.activeToolCalls[daemonToolCallSlotKey(ev.SubagentID, ev.ToolCallID)]
+		if toolErr != nil {
+			a.pauseDeliveries()
+		}
 		if ev.ToolCallID != "" {
 			delete(a.activeToolCalls, daemonToolCallSlotKey(ev.SubagentID, ev.ToolCallID))
 		}
@@ -228,6 +242,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				_ = a.executeMidTurnModeCutover(ctx)
 			} else if a.pendingWorkspaceSync != nil {
 				_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
+			} else if tracked && ev.SubagentID == "" && toolErr == nil {
+				a.requestBoundaryStop(ctx)
 			}
 		}
 
@@ -318,6 +334,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		})
 
 	case contracts.CanonicalEventTurnSettled:
+		if a.continueAtBoundary(ctx, &ev) {
+			return
+		}
 		finalStatus := ev.TurnStatus
 		if finalStatus == corev1.TurnStatus_TURN_STATUS_UNSPECIFIED {
 			finalStatus = corev1.TurnStatus_TURN_STATUS_COMPLETED
@@ -378,7 +397,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				},
 			},
 		}
-		seq, _ := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		seq, settleErr := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		canAdvance := settleErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && len(a.harnessApprovalIDs) == 0
 		a.finalizeRollbackAfterTurn(ctx, turnID)
 		a.session.ActiveTurnID = ""
 		a.setActiveTurnID("")
@@ -416,6 +436,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			_ = a.reopenHarnessForWorkspaceSync(ctx)
 		}
 
+		if a.onDeliveryBoundary(canAdvance) {
+			return
+		}
 		if a.parentSessionID != "" {
 			nextSubState := contracts.SubSessionStateCompleted
 			switch finalStatus {
@@ -451,18 +474,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		_, _, _ = a.persistConfigOptionsIfChanged(ctx, turnID, ev.ConfigOptions, "")
 
 	case contracts.CanonicalEventQueueUpdated:
-		frame := &corev1.SessionServerFrame{
-			SessionId:       a.sessionID,
-			TimestampUnixMs: nowMs,
-			TurnId:          turnID,
-			Event: &corev1.SessionServerFrame_QueueUpdated{
-				QueueUpdated: &corev1.QueueUpdatedEvent{
-					Steering: append([]string(nil), ev.QueuedSteering...),
-					FollowUp: append([]string(nil), ev.QueuedFollowUp...),
-				},
-			},
-		}
-		_, _ = a.persistAndFanout(ctx, "queue_updated", frame, nil, nil)
+		a.delivery.engineSteer = append([]string(nil), ev.QueuedSteering...)
+		a.delivery.engineFollow = append([]string(nil), ev.QueuedFollowUp...)
+		a.publishQueue(ctx)
 
 	case contracts.CanonicalEventSubagentUpdated:
 		subID := strings.TrimSpace(ev.SubagentID)

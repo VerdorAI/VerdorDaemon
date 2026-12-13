@@ -76,7 +76,7 @@ func TestPiRealE2ESmoke(t *testing.T) {
 		t.Logf("probed pi version=%q", info.GetVersion())
 	})
 
-	t.Run("Warmup verdor_managed completes under 5s with 6 ConfigOptions", func(t *testing.T) {
+	t.Run("Warmup verdor_managed completes under 5s with 4 ConfigOptions", func(t *testing.T) {
 		deps, _ := newPiTestDeps(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -100,7 +100,7 @@ func TestPiRealE2ESmoke(t *testing.T) {
 		for _, opt := range res.ConfigOptions {
 			byID[opt.GetId()] = opt
 		}
-		for _, required := range []string{"model", "thought_level", "mode", "steering_mode", "follow_up_mode", "auto_compaction"} {
+		for _, required := range []string{"model", "thought_level", "mode", "auto_compaction"} {
 			if _, ok := byID[required]; !ok {
 				t.Fatalf("expected ConfigOption %q in Warmup result, got keys %v", required, byID)
 			}
@@ -108,8 +108,19 @@ func TestPiRealE2ESmoke(t *testing.T) {
 		if gotModes := len(byID["mode"].GetChoices()); gotModes != 4 {
 			t.Fatalf("expected 4 permission modes, got %d", gotModes)
 		}
-		if gotThinking := len(byID["thought_level"].GetChoices()); gotThinking < 5 {
-			t.Fatalf("expected at least 5 thinking levels, got %d (%+v)", gotThinking, byID["thought_level"].GetChoices())
+		// 实际档位由模型声明（例如 low..xhigh 共四档），完整七档另由 mock 固定验证。
+		levels := make(map[string]bool)
+		for _, choice := range byID["thought_level"].GetChoices() {
+			if choice.GetValue() == "" || levels[choice.GetValue()] {
+				t.Fatalf("invalid or duplicate thinking level: %v", choice)
+			}
+			levels[choice.GetValue()] = true
+		}
+		if !levels[byID["thought_level"].GetCurrentValue()] {
+			t.Fatal("current thinking level missing from choices")
+		}
+		if byID["steering_mode"] != nil || byID["follow_up_mode"] != nil {
+			t.Fatal("queue settings leaked into model options")
 		}
 		t.Logf("verdor_managed warmup finished in %s with %d options (%d thinking levels)",
 			elapsed, len(res.ConfigOptions), len(byID["thought_level"].GetChoices()))

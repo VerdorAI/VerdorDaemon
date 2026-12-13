@@ -75,6 +75,7 @@ type claudeSession struct {
 	turnCancelCh      chan struct{}
 	turnDoneCh        chan struct{}
 	interruptedTurn   bool
+	boundaryStopSent  bool // 本轮已尝试边界停止；写入结果不明时也不得重发
 	lastUserUUID      string
 	lastAssistantUUID string
 	turnUserUUID      string
@@ -310,6 +311,7 @@ func (s *claudeSession) StartTurn(ctx context.Context, input contracts.TurnInput
 	s.turnCancelCh = make(chan struct{})
 	s.turnDoneCh = make(chan struct{})
 	s.interruptedTurn = false
+	s.boundaryStopSent = false
 	s.turnUserUUID = ""
 	clear(s.toolNames)
 	clear(s.toolStartTimes)
@@ -335,6 +337,53 @@ func (s *claudeSession) Steer(_ context.Context, _ string) error {
 
 func (s *claudeSession) FollowUp(_ context.Context, _ string) error {
 	return fmt.Errorf("%w: claude stream-json does not support native follow-up queue", contracts.ErrUnsupported)
+}
+
+// StopAtBoundary 仅向当前轮发送一次 interrupt，不取消审批、等待回执或终止进程。
+// 返回 nil 只表示控制帧已写入；调用方必须等真实 result 结算后才能续发。
+func (s *claudeSession) StopAtBoundary(ctx context.Context, turnID string) error {
+	if !s.writeMu.TryLock() {
+		return fmt.Errorf("%w: claude writer busy", contracts.ErrPreconditionFailed)
+	}
+	defer s.writeMu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if turnID == "" || s.activeTurnID != turnID || s.interruptedTurn || s.boundaryStopSent ||
+		s.closed || s.closing || s.stdin == nil || len(s.pendingApprovals) != 0 || len(s.toolStartTimes) != 0 {
+		return fmt.Errorf("%w: claude turn not available for boundary stop", contracts.ErrPreconditionFailed)
+	}
+	frame, err := json.Marshal(claudeOutboundControlRequest{
+		Type:      "control_request",
+		RequestID: fmt.Sprintf("req-%d", s.ctrlSeq.Add(1)),
+		Request:   map[string]string{"subtype": "interrupt"},
+	})
+	if err != nil {
+		return err
+	}
+	return writeBoundaryInterrupt(ctx, s.stdin, append(frame, '\n'), &s.boundaryStopSent)
+}
+
+// 两种 stream-json 都没有目标轮字段。调用方持有写锁和轮次锁，限时写入，
+// 不遗留可能晚于下一条 user 帧执行的异步写任务。
+func writeBoundaryInterrupt(ctx context.Context, stdin *os.File, frame []byte, attempted *bool) error {
+	deadline := time.Now().Add(50 * time.Millisecond)
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+	}
+	if err := stdin.SetWriteDeadline(deadline); err != nil {
+		return fmt.Errorf("set boundary interrupt deadline: %w", err)
+	}
+	defer stdin.SetWriteDeadline(time.Time{})
+	*attempted = true
+	if _, err := stdin.Write(frame); err != nil {
+		return fmt.Errorf("write boundary interrupt: %w", err)
+	}
+	return nil
 }
 
 func (s *claudeSession) Interrupt(ctx context.Context, _ string, _ string) error {
@@ -1069,6 +1118,9 @@ func (s *claudeSession) handleResultFrame(frame claudeInboundFrame) {
 	interrupted := s.interruptedTurn
 	s.stateMu.Unlock()
 
+	if activeTurn == "" {
+		return
+	}
 	s.finishActiveTurn(activeTurn)
 
 	status := corev1.TurnStatus_TURN_STATUS_COMPLETED

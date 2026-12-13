@@ -38,7 +38,7 @@ func TestPiConfigOptionsAllSixAndSevenThinkingLevels(t *testing.T) {
 
 	opts := cfgSess.ConfigOptions()
 	byID := indexConfigOptionsByID(opts)
-	for _, id := range []string{"model", "thought_level", "mode", "steering_mode", "follow_up_mode", "auto_compaction"} {
+	for _, id := range []string{"model", "thought_level", "mode", "auto_compaction"} {
 		if _, exists := byID[id]; !exists {
 			t.Fatalf("expected config option %q in %v", id, opts)
 		}
@@ -88,16 +88,16 @@ func TestPiConfigOptionsAllSixAndSevenThinkingLevels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetConfigOption(steering_mode=all) failed: %v", err)
 	}
-	if indexConfigOptionsByID(updated)["steering_mode"].GetCurrentValue() != "all" {
-		t.Fatalf("expected steering_mode=all")
+	if byID["steering_mode"] != nil || indexConfigOptionsByID(updated)["steering_mode"] != nil {
+		t.Fatalf("steering_mode should be hidden")
 	}
 
 	updated, err = cfgSess.SetConfigOption(context.Background(), "follow_up_mode", "all", false, false)
 	if err != nil {
 		t.Fatalf("SetConfigOption(follow_up_mode=all) failed: %v", err)
 	}
-	if indexConfigOptionsByID(updated)["follow_up_mode"].GetCurrentValue() != "all" {
-		t.Fatalf("expected follow_up_mode=all")
+	if byID["follow_up_mode"] != nil || indexConfigOptionsByID(updated)["follow_up_mode"] != nil {
+		t.Fatalf("follow_up_mode should be hidden")
 	}
 
 	updated, err = cfgSess.SetConfigOption(context.Background(), "auto_compaction", "", false, true)

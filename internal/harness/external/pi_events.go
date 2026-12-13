@@ -39,13 +39,6 @@ func (s *piSession) handleStdoutLine(raw []byte) {
 		if env.ID != "" {
 			s.setExternalSessionID(env.ID)
 		}
-	case "agent_start":
-		s.stateMu.Lock()
-		if s.agentEndTimer != nil {
-			s.agentEndTimer.Stop()
-			s.agentEndTimer = nil
-		}
-		s.stateMu.Unlock()
 	case "message_update":
 		s.handleMessageUpdate(env)
 	case "message_end":
@@ -191,10 +184,9 @@ func (s *piSession) handleStdoutLine(raw []byte) {
 			s.lastError = env.FinalError
 			s.stateMu.Unlock()
 		}
-	case "turn_end":
+	case "turn_end", "agent_end":
+		// Pi 1.9.0 在重试、压缩或队列续跑前也可能发 agent_end，只有 agent_settled 才能结算。
 		s.flushPendingMessageUsage()
-	case "agent_end":
-		s.handleAgentEnd(env)
 	case "agent_settled":
 		s.handleAgentSettled(env)
 	}

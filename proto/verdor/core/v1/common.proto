@@ -39,6 +39,8 @@ message HarnessCapabilities {
   bool supports_structured_ui_prompt = 13;
   // Field 16 is reserved for zero-loss conversation rollback (design/0040).
   bool supports_conversation_rollback = 16;
+  // Follow-ups are held by the session actor until the entire turn completes.
+  bool daemon_follow_up = 17;
 }
 
 // HarnessGroup categorizes providers for settings and CLI presentation (not used for protocol routing).

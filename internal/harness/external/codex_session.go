@@ -328,10 +328,12 @@ func (s *codexSession) StartTurn(ctx context.Context, input contracts.TurnInput)
 	})
 	if err != nil {
 		s.stateMu.Lock()
-		if s.activeTurnID == turnID {
-			s.activeTurnID = ""
-			s.serverTurnID = ""
+		if s.activeTurnID != turnID {
+			s.stateMu.Unlock()
+			return contracts.TurnHandle{}, fmt.Errorf("codex turn/start: %w", err)
 		}
+		s.activeTurnID = ""
+		s.serverTurnID = ""
 		s.stateMu.Unlock()
 		s.emitter.EmitSettled(corev1.TurnStatus_TURN_STATUS_FAILED, err.Error())
 		return contracts.TurnHandle{}, fmt.Errorf("codex turn/start: %w", err)
@@ -355,6 +357,14 @@ func (s *codexSession) StartTurn(ctx context.Context, input contracts.TurnInput)
 }
 
 func (s *codexSession) Steer(ctx context.Context, text string) error {
+	s.stateMu.Lock()
+	turnID := s.activeTurnID
+	s.stateMu.Unlock()
+	return s.SteerTurn(ctx, turnID, text)
+}
+
+// SteerTurn 在同一临界区核对宿主轮并获取远端轮，后续竞态交给 expectedTurnId 拒绝。
+func (s *codexSession) SteerTurn(ctx context.Context, turnID, text string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -369,12 +379,10 @@ func (s *codexSession) Steer(ctx context.Context, text string) error {
 	s.stateMu.Lock()
 	tid := s.threadID
 	expectedTurn := strings.TrimSpace(s.serverTurnID)
-	if expectedTurn == "" {
-		expectedTurn = strings.TrimSpace(s.activeTurnID)
-	}
+	valid := turnID != "" && turnID == s.activeTurnID && expectedTurn != "" && tid != ""
 	s.stateMu.Unlock()
 
-	if expectedTurn == "" {
+	if !valid {
 		return fmt.Errorf("%w: no active codex turn to steer", contracts.ErrPreconditionFailed)
 	}
 
@@ -652,7 +660,7 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 		var p codexTurnNotification
 		if json.Unmarshal(rawParams, &p) == nil && strings.TrimSpace(p.Turn.ID) != "" {
 			s.stateMu.Lock()
-			if s.serverTurnID == "" {
+			if s.activeTurnID != "" && s.serverTurnID == "" && (p.ThreadID == "" || p.ThreadID == s.threadID) {
 				s.serverTurnID = strings.TrimSpace(p.Turn.ID)
 			}
 			s.stateMu.Unlock()
@@ -896,6 +904,11 @@ func (s *codexSession) handleTokenUsageUpdated(p codexThreadTokenUsageNotif) {
 func (s *codexSession) handleTurnCompleted(p codexTurnNotification) {
 	turnID := strings.TrimSpace(p.Turn.ID)
 	s.stateMu.Lock()
+	if s.activeTurnID == "" || turnID == "" || (p.ThreadID != "" && p.ThreadID != s.threadID) ||
+		(s.serverTurnID != "" && s.serverTurnID != turnID) || (s.serverTurnID == "" && turnID == s.lastCompletedTurnID) {
+		s.stateMu.Unlock()
+		return
+	}
 	s.activeTurnID = ""
 	s.serverTurnID = ""
 	if turnID != "" && p.Turn.Status != "failed" {

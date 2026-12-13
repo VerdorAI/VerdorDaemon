@@ -258,6 +258,7 @@ message GetSessionSnapshotResponse {
   uint64 oldest_message_seq = 7;
   repeated ExternalSubagentSnapshot external_subagents = 8;
   repeated SlashCommandInfo available_commands = 9;
+  QueueUpdatedEvent delivery_queue = 10;
 }
 
 message ListSessionMessagesRequest {
@@ -337,6 +338,7 @@ message WatchAttachedEvent {
   repeated ExternalSubagentSnapshot external_subagents = 10;
   repeated SlashCommandInfo available_commands = 11;
   string provider_id = 13;
+  QueueUpdatedEvent delivery_queue = 14;
 }
 
 message SessionHeartbeatEvent {
@@ -358,6 +360,7 @@ message UserTurnCommittedEvent {
   string prompt = 4;
   repeated string mentions = 5;
   repeated AttachmentContentBlock attachments = 6;
+  repeated string source_delivery_ids = 7;
 }
 
 message SteerCommittedEvent {
@@ -476,6 +479,11 @@ message ConfigOptionsUpdatedEvent {
 message QueueUpdatedEvent {
   repeated string steering = 1;
   repeated string follow_up = 2;
+  bool paused = 3;
+  string delivery_id = 4;
+  string delivery_state = 5;
+  string reason = 6;
+  repeated string follow_up_ids = 7;
 }
 
 message ExternalSubagentSnapshot {
@@ -540,10 +548,12 @@ message SubmitTurnCommand {
 
 message SteerCommand {
   string text = 1;
+  string expected_turn_id = 2;
 }
 
 message FollowUpCommand {
   string text = 1;
+  string expected_turn_id = 2;
 }
 
 message InterruptCommand {

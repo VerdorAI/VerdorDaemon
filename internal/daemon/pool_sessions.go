@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
@@ -609,13 +610,14 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
+		DeliverySettings:              p.deliverySettings,
 		OnResolveMaxCheckpoints: func() int {
 			return p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
 		},
-		OnPurgeQueued:                 p.notifyPurgeWorker,
-		DaemonEpoch:                   p.daemonEpoch,
-		HeartbeatInterval:             p.heartbeatInterval,
-		SubscriberBufSize:             p.subscriberBufSize,
+		OnPurgeQueued:     p.notifyPurgeWorker,
+		DaemonEpoch:       p.daemonEpoch,
+		HeartbeatInterval: p.heartbeatInterval,
+		SubscriberBufSize: p.subscriberBufSize,
 	})
 
 	p.mu.Lock()
@@ -798,6 +800,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	}
 
 	return &corev1.GetSessionSnapshotResponse{
+		DeliveryQueue:     p.deliverySnapshot(snap),
 		Session:           sessionSummary,
 		LatestSeq:         snap.LatestSeq,
 		Messages:          msgs,
@@ -2360,6 +2363,20 @@ func (p *DaemonCorePool) buildSessionSummary(
 		return nil
 	}
 	summary := rec.ToSummary()
+	if _, ok := p.store.(contracts.DeliveryStore); ok {
+		if summary.HarnessCapabilities == nil {
+			summary.HarnessCapabilities = &corev1.HarnessCapabilities{}
+		} else {
+			summary.HarnessCapabilities = proto.Clone(summary.HarnessCapabilities).(*corev1.HarnessCapabilities)
+		}
+		enableHostQueue(summary.HarnessCapabilities)
+		p.mu.RLock()
+		actor := p.actors[rec.SessionID]
+		p.mu.RUnlock()
+		if actor != nil && canYieldForSteer(actor.currentHarness()) {
+			summary.HarnessCapabilities.SupportsSteer = true
+		}
+	}
 	if p.workspaceCheckpointer != nil {
 		if summary.HarnessCapabilities == nil {
 			summary.HarnessCapabilities = &corev1.HarnessCapabilities{}

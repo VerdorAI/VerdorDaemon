@@ -1,0 +1,132 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+)
+
+var _ contracts.DeliveryStore = (*SQLiteStore)(nil)
+
+const deliveryColumns = `session_id, client_cmd_id, client_id, client_kind, intent, target_turn_id, text, state, turn_id, seq`
+
+func scanDelivery(row interface{ Scan(...any) error }) (contracts.DeliveryRecord, error) {
+	var r contracts.DeliveryRecord
+	err := row.Scan(&r.SessionID, &r.ClientCmdID, &r.ClientID, &r.ClientKind, &r.Intent, &r.TargetTurnID, &r.Text, &r.State, &r.TurnID, &r.Seq)
+	return r, err
+}
+
+// GetDelivery 查询原始受理记录及其当前状态；命令不存在时返回 nil, nil。
+func (s *SQLiteStore) GetDelivery(ctx context.Context, sessionID, cmdID string) (*contracts.DeliveryRecord, error) {
+	r, err := scanDelivery(s.sqlDB.QueryRowContext(ctx, `SELECT `+deliveryColumns+`
+FROM session_deliveries WHERE session_id = ? AND client_cmd_id = ?`, sessionID, cmdID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get delivery: %w", err)
+	}
+	return &r, nil
+}
+
+// ListDeliveries 按首次受理序号列出待发送、投递中及结果未知的记录。
+func (s *SQLiteStore) ListDeliveries(ctx context.Context, sessionID string) ([]contracts.DeliveryRecord, error) {
+	return queryDeliveries(ctx, s.sqlDB, sessionID)
+}
+
+func queryDeliveries(ctx context.Context, q queryRower, sessionID string) ([]contracts.DeliveryRecord, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+deliveryColumns+`
+FROM session_deliveries WHERE session_id = ? AND state IN ('pending','dispatching','unknown') ORDER BY seq`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("list deliveries: %w", err)
+	}
+	defer rows.Close()
+	var records []contracts.DeliveryRecord
+	for rows.Next() {
+		r, err := scanDelivery(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan delivery: %w", err)
+		}
+		records = append(records, r)
+	}
+	return records, rows.Err()
+}
+
+// AppendDeliveryTx 原子写入受理事件和投递记录。同键重试只核对不可变的身份与请求内容。
+func (s *SQLiteStore) AppendDeliveryTx(ctx context.Context, record contracts.DeliveryRecord, event *contracts.StoredEvent) (uint64, error) {
+	if strings.TrimSpace(record.SessionID) == "" || strings.TrimSpace(record.ClientCmdID) == "" || event == nil {
+		return 0, fmt.Errorf("%w: session_id, client_cmd_id and delivery event are required", contracts.ErrInvalidArgument)
+	}
+	if (record.State != "pending" && record.State != "dispatching") || record.TurnID != "" {
+		return 0, fmt.Errorf("%w: invalid initial delivery state or turn_id", contracts.ErrInvalidArgument)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	old, err := s.GetDelivery(ctx, record.SessionID, record.ClientCmdID)
+	if err != nil {
+		return 0, err
+	}
+	if old != nil {
+		if old.ClientID != record.ClientID || old.ClientKind != record.ClientKind || old.Intent != record.Intent ||
+			old.TargetTurnID != record.TargetTurnID || old.Text != record.Text {
+			return 0, fmt.Errorf("%w: delivery command %q has different identity or payload", contracts.ErrAlreadyExists, record.ClientCmdID)
+		}
+		return old.Seq, nil
+	}
+
+	return s.appendEventTxLocked(ctx, record.SessionID, event, nil, nil, func(tx *sql.Tx, seq uint64) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO session_deliveries (`+deliveryColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			record.SessionID, record.ClientCmdID, record.ClientID, record.ClientKind, record.Intent, record.TargetTurnID,
+			record.Text, record.State, record.TurnID, seq)
+		if err != nil {
+			return fmt.Errorf("insert delivery: %w", err)
+		}
+		return nil
+	})
+}
+
+// UpdateDeliveriesTx 批量清除待发项或记录驱动结果；任一命令不匹配时整批及事件回滚。
+func (s *SQLiteStore) UpdateDeliveriesTx(ctx context.Context, sessionID string, ids []string, state string, event *contracts.StoredEvent) (uint64, error) {
+	if strings.TrimSpace(sessionID) == "" || len(ids) == 0 || event == nil {
+		return 0, fmt.Errorf("%w: session_id, delivery ids and event are required", contracts.ErrInvalidArgument)
+	}
+	var from string
+	switch state {
+	case "cleared", "dispatching":
+		from = "pending"
+	case "accepted", "rejected", "unknown":
+		from = "dispatching"
+	default:
+		return 0, fmt.Errorf("%w: invalid delivery transition to %q", contracts.ErrInvalidArgument, state)
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.appendEventTxLocked(ctx, sessionID, event, nil, nil, transitionDeliveries(ctx, sessionID, ids, from, state, ""))
+}
+
+// 条件更新同时防止重复 ID、并发清除和后继回合重复消费。
+func transitionDeliveries(ctx context.Context, sessionID string, ids []string, from, to, turnID string) eventMutation {
+	return func(tx *sql.Tx, _ uint64) error {
+		for _, id := range ids {
+			result, err := tx.ExecContext(ctx, `UPDATE session_deliveries SET state = ?, turn_id = ?
+WHERE session_id = ? AND client_cmd_id = ? AND state = ?`, to, turnID, sessionID, id, from)
+			if err != nil {
+				return fmt.Errorf("update delivery %q: %w", id, err)
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("count updated deliveries: %w", err)
+			}
+			if n != 1 {
+				return fmt.Errorf("%w: delivery %q missing or not %s", contracts.ErrInvalidArgument, id, from)
+			}
+		}
+		return nil
+	}
+}

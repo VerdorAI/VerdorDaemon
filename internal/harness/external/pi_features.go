@@ -76,10 +76,6 @@ func (s *piSession) ExecuteSlashCommand(ctx context.Context, rawInput string) (b
 	wasIdle := s.activeTurnID == "" || s.turnSettled
 	if wasIdle {
 		allocatedTurnID = "turn_" + uuid.NewString()
-		if s.agentEndTimer != nil {
-			s.agentEndTimer.Stop()
-			s.agentEndTimer = nil
-		}
 		s.activeTurnID = allocatedTurnID
 		s.turnSettled = false
 		s.abortRequested = false

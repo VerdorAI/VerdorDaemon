@@ -16,6 +16,7 @@ internal/daemon/
 ├── pool_tags.go                  # 会话标签定义/绑定及 UpdateSessionMetadata（触发上下文净变更入队）
 ├── actor.go / actor_commands.go / actor_events.go / actor_buffers.go / actor_watch.go / actor_slash.go / actor_rollback.go
 │                                 # SessionActor：单会话单协程循环、1024 幂等环、2048 帧环、慢端断路、对称 /undo · /redo 斜杠命令与双轨三模原位回退（支持休眠态 FILES_ONLY 零唤醒）
+├── actor_delivery.go              # 同轮注入的异步回执、整轮结算后的宿主追问队列与持久恢复（design/0050）
 ├── actor_lifecycle.go            # singleflight 懒唤醒 EnsureHarness、休眠与拓扑变更重建屏障
 ├── actor_mode_switch.go          # 对话途中权限模式（含 YOLO）于安全边界掐断重启与续跑编排
 ├── actor_attachments.go          # 回合多模态附件校验（16 枚 / 单图 10 MiB / 总 20 MiB）、压缩包拦截与暂存
@@ -52,7 +53,7 @@ internal/daemon/
 - 每个活跃会话独占一个运行 `SessionActor` 循环的 goroutine，串行分配严格单调递增的 `seq`；
 - 幂等窗口维护容量 `IdempotencyTableCapacity`（1024）的 `client_cmd_id` 环形表，重复指令直接返回 `COMMAND_ACK_STATUS_DUPLICATE`；
 - 订阅者队列容量 `SessionSubscriberQueueSize`（256）溢出时仅对该慢消费者触发断路并发送 `StreamGapEvent`（`codes.ResourceExhausted`），绝不阻塞 Actor；
-- 不支持 `Steer`、`FollowUp`、审批改写或检查点回滚的 Harness 显式返回 `codes.Unimplemented`，禁止静默降级；
+- 同轮 `Steer` 必须核验目标轮和驱动能力，不得自动转成中断或追问；`FollowUp` 由具备投递事务的宿主在整轮结算后启动。无对应能力时显式拒绝；
 - `UpdateDaemon` 仅接受来自官方基址的签名制品（SHA-256 + Ed25519），远程渠道受 `allow_remote_update` 开关阻断，且在 `activeTurnCount > 0 || runningTaskCount > 0` 且 `force_when_busy == false` 时拒绝原地替换；
 - `EnsureHarness` 采用 `singleflight` 合并并发唤醒，且在全部等待方 `ctx` 取消时立即释放多余句柄并按精确令牌吊销 MCP Token。
 

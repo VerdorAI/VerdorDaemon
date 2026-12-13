@@ -152,6 +152,12 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		}
 		cfg.Update.Channel = ch
 	}
+	if patch.MergeSteering != nil {
+		cfg.MergeSteering = *patch.MergeSteering
+	}
+	if patch.MergeFollowUp != nil {
+		cfg.MergeFollowUp = *patch.MergeFollowUp
+	}
 	if patch.MaxRollbackCheckpoints != nil {
 		v := int(*patch.MaxRollbackCheckpoints)
 		if v > contracts.MaxRollbackCheckpointsLimit {

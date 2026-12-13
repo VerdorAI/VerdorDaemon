@@ -125,6 +125,9 @@ type acpSession struct {
 	emitMu sync.RWMutex                  // 协调 emit 发送与 events 通道关闭，杜绝并发关闭导致的 send on closed channel
 
 	mu                  sync.Mutex                       // 保护活跃回合、工具追踪、审批表、配置项快照、上下文水位、待注入系统提示与关闭状态标记
+	boundary            *acpBoundaryStop                 // 边界停止写入屏障；失败时保留，禁止复用不确定的会话
+	promptReturned      bool                             // 主请求已返回，禁止向正在结算的轮补发取消
+	promptGroup         *acpPromptGroup                  // 仅已核验的同轮插入代理使用
 	activeTurn          *activeTurnState                 // 当前正在执行的活跃回合状态；空闲时为 nil
 	lastContextWindow   *contracts.ContextWindowSnapshot // 最近一次由代理上报的真实上下文窗口占用快照
 	pendingSystemPrompt string                           // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
@@ -406,9 +409,13 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 		s.mu.Unlock()
 		return contracts.TurnHandle{}, fmt.Errorf("%w: ACP session is closed", contracts.ErrPreconditionFailed)
 	}
-	if s.activeTurn != nil {
+	if s.boundary != nil {
 		s.mu.Unlock()
-		return contracts.TurnHandle{}, fmt.Errorf("%w: turn %s is already active", contracts.ErrPreconditionFailed, s.activeTurn.id)
+		return contracts.TurnHandle{}, fmt.Errorf("%w: ACP boundary stop has not safely completed", contracts.ErrPreconditionFailed)
+	}
+	if active := s.activeTurn; active != nil {
+		s.mu.Unlock()
+		return contracts.TurnHandle{}, fmt.Errorf("%w: turn %s is already active", contracts.ErrPreconditionFailed, active.id)
 	}
 	extID := s.externalSessionID
 	turnCtx, turnCancel := context.WithCancel(context.Background())
@@ -419,6 +426,10 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 		done:     make(chan struct{}),
 	}
 	s.activeTurn = turn
+	s.promptReturned = false
+	if s.caps != nil && s.caps.SupportsSteer {
+		s.promptGroup = &acpPromptGroup{}
+	}
 	fallbackSysPrompt := s.pendingSystemPrompt
 	s.pendingSystemPrompt = ""
 	s.mu.Unlock()
@@ -445,14 +456,7 @@ func (s *acpSession) runTurn(
 ) {
 	defer close(turn.done)
 	defer turn.cancel()
-	defer func() {
-		s.mu.Lock()
-		if s.activeTurn == turn {
-			s.activeTurn = nil
-		}
-		s.mu.Unlock()
-	}()
-
+	// SDK v0.20.0 的 Prompt 返回前已按响应水位等待前序通知处理完成。
 	resp, err := s.conn.Prompt(turnCtx, acp.PromptRequest{
 		SessionId: sessionID,
 		Prompt:    blocks,
@@ -463,6 +467,27 @@ func (s *acpSession) runTurn(
 		ctxWin *contracts.ContextWindowSnapshot
 	)
 	s.mu.Lock()
+	if s.activeTurn != turn {
+		s.mu.Unlock()
+		return
+	}
+	s.promptReturned = true
+	boundary := s.boundary
+	if boundary != nil {
+		s.mu.Unlock()
+		<-boundary.written
+		s.mu.Lock()
+		if s.activeTurn != turn || boundary.err != nil {
+			s.mu.Unlock()
+			return
+		}
+	}
+	if group := s.promptGroup; group != nil {
+		group.sealed = true
+		s.mu.Unlock()
+		group.pending.Wait()
+		s.mu.Lock()
+	}
 	sawRealtimeCW := turn.sawContextWindowUpdate
 	toolSteps := turn.toolCallCount
 	lastCW := s.lastContextWindow.Clone()
@@ -498,7 +523,7 @@ func (s *acpSession) runTurn(
 
 	switch {
 	case err != nil:
-		if interrupted {
+		if interrupted && boundary == nil {
 			status = corev1.TurnStatus_TURN_STATUS_ABORTED
 		} else {
 			status = corev1.TurnStatus_TURN_STATUS_FAILED
@@ -532,7 +557,7 @@ func (s *acpSession) runTurn(
 				errMsg = fmt.Sprintf("%s (process exited)", errMsg)
 			}
 		}
-	case resp.StopReason == acp.StopReasonCancelled || interrupted:
+	case boundary != nil || resp.StopReason == acp.StopReasonCancelled || interrupted:
 		status = corev1.TurnStatus_TURN_STATUS_ABORTED
 	}
 
@@ -544,6 +569,33 @@ func (s *acpSession) settleTurn(turn *activeTurnState, status corev1.TurnStatus,
 		return
 	}
 	turn.settledOnce.Do(func() {
+		// 宿主收到结算即可立即启动下一轮，不能等 runTurn 的 defer 再释放。
+		s.mu.Lock()
+		if s.activeTurn == turn {
+			if stop := s.boundary; stop != nil {
+				stop.timer.Stop()
+				select {
+				case <-s.conn.Done():
+					status = corev1.TurnStatus_TURN_STATUS_FAILED
+					if errMsg == "" {
+						errMsg = "ACP connection lost during boundary stop"
+					}
+				default:
+				}
+				if s.exited || s.closing || !s.promptReturned {
+					status = corev1.TurnStatus_TURN_STATUS_FAILED
+					if errMsg == "" {
+						errMsg = "ACP boundary stop lost its prompt response"
+					}
+				}
+				if status == corev1.TurnStatus_TURN_STATUS_ABORTED {
+					s.boundary = nil
+				}
+			}
+			s.activeTurn = nil
+			s.promptGroup = nil
+		}
+		s.mu.Unlock()
 		s.emit(contracts.CanonicalEvent{
 			Kind:              contracts.CanonicalEventTurnSettled,
 			TurnID:            turn.id,
@@ -555,10 +607,6 @@ func (s *acpSession) settleTurn(turn *activeTurnState, status corev1.TurnStatus,
 			TimestampUnixMs:   time.Now().UnixMilli(),
 		})
 	})
-}
-
-func (s *acpSession) Steer(_ context.Context, _ string) error {
-	return contracts.ErrUnsupported
 }
 
 func (s *acpSession) FollowUp(_ context.Context, _ string) error {
@@ -581,10 +629,15 @@ func (s *acpSession) Interrupt(ctx context.Context, turnID string, _ string) err
 		turn.interrupted = true
 		close(turn.cancelCh)
 	}
+	boundaryPending := s.boundary != nil
 	s.mu.Unlock()
 
 	// 按 ACP 协议约定，取消回合时立即向所有待裁决的权限请求返回 cancelled。
 	s.cancelAllPendingApprovals()
+	if boundaryPending {
+		// 用户 Stop 仍取消审批，但复用已发的 Cancel，不能再启动软超时。
+		return nil
+	}
 
 	if ctx == nil {
 		ctx = context.Background()
@@ -1254,6 +1307,14 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 	}
 	if ev.TurnID == "" && s.activeTurn != nil {
 		ev.TurnID = s.activeTurn.id
+		// 只以主会话输出确认 A 已发出，不从输出推断小轮消费时机。
+		if s.promptGroup != nil && ev.SubagentID == "" {
+			switch ev.Kind {
+			case contracts.CanonicalEventTextDelta, contracts.CanonicalEventThinkingDelta,
+				contracts.CanonicalEventToolCallStarted, contracts.CanonicalEventApprovalRequested:
+				s.promptGroup.ready = true
+			}
+		}
 	}
 	if ev.ExternalSessionID == "" {
 		ev.ExternalSessionID = s.externalSessionID

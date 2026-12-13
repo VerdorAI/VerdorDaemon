@@ -384,13 +384,13 @@ func (p *DaemonCorePool) ExecuteMessageSubSessionTool(
 		resp *corev1.SendSessionCommandResponse
 		mode string
 	)
-	if actor.ActiveTurnID() != "" && actor.capabilities().GetSupportsFollowUp() {
+	if target := actor.ActiveTurnID(); target != "" {
 		mode = "follow_up"
 		resp, err = p.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
 			SessionId:   childRec.SessionID,
 			ClientCmdId: "sub_followup_" + uuid.NewString(),
 			Command: &corev1.SendSessionCommandRequest_FollowUp{
-				FollowUp: &corev1.FollowUpCommand{Text: args.Message},
+				FollowUp: &corev1.FollowUpCommand{Text: args.Message, ExpectedTurnId: target},
 			},
 		})
 	} else {

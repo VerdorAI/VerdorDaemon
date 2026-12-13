@@ -588,6 +588,9 @@ func (a *SessionActor) hasPendingApprovalsInLoop() bool {
 }
 
 func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
+	if len(a.delivery.steering) > 0 || len(a.delivery.engineSteer) > 0 || len(a.delivery.engineFollow) > 0 {
+		return false
+	}
 	// 严格验证 4 项安全不变式，任一不满足立即拒绝休眠。
 	if a.evicting || a.harness == nil || a.waking.Load() {
 		return false
@@ -756,6 +759,7 @@ func (a *SessionActor) handleWorkspaceSyncSignal() {
 		_ = a.reopenHarnessForWorkspaceSync(syncCtx)
 		return
 	}
+	a.pauseDeliveries()
 	a.pendingWorkspaceSync = &pendingWorkspaceSyncTask{
 		needsContinueTurn: true,
 		resumePrompt:      defaultWorkspaceSyncResumePrompt,
@@ -890,7 +894,7 @@ func (a *SessionActor) executeMidTurnWorkspaceSyncCutover(ctx context.Context) e
 
 	if a.harness != nil && oldTurnID != "" {
 		intCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = a.harness.Interrupt(intCtx, oldTurnID, "workspace_sync_cutover")
+		_ = a.harness.Interrupt(intCtx, a.driverTurnID(oldTurnID), "workspace_sync_cutover")
 		cancel()
 	}
 

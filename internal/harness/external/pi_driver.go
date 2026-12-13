@@ -386,14 +386,13 @@ func (d *PiDriver) Open(
 // ==============================
 
 const (
-	piProtocolName          = "pi-jsonl-rpc"         // Pi 驱动上报的协议名称标识
-	piStdoutReaderBufSize   = 64 * 1024              // Pi 标准输出行读缓冲初始大小（字节）
-	piStderrTailCap         = 8 * 1024               // Pi 标准错误环形尾部缓冲最大容量（字节）
-	piEventChannelBufSize   = 256                    // Pi 会话规范事件输出通道缓冲大小
-	piProbeTimeout          = 5 * time.Second        // 执行 pi --version 探测的超时上限
-	piInitStateTimeout      = 20 * time.Second       // 启动后首次 get_state RPC 握手的超时上限
-	piGracefulCloseTimeout  = 500 * time.Millisecond // 关闭 stdin 后等待 Pi 主进程优雅退出的宽限时间
-	piAgentEndFallbackDelay = 60 * time.Millisecond  // 兼容旧版 Pi 缺少 agent_settled 事件时的兜底结算延迟
+	piProtocolName         = "pi-jsonl-rpc"         // Pi 驱动上报的协议名称标识
+	piStdoutReaderBufSize  = 64 * 1024              // Pi 标准输出行读缓冲初始大小（字节）
+	piStderrTailCap        = 8 * 1024               // Pi 标准错误环形尾部缓冲最大容量（字节）
+	piEventChannelBufSize  = 256                    // Pi 会话规范事件输出通道缓冲大小
+	piProbeTimeout         = 5 * time.Second        // 执行 pi --version 探测的超时上限
+	piInitStateTimeout     = 20 * time.Second       // 启动后首次 get_state RPC 握手的超时上限
+	piGracefulCloseTimeout = 500 * time.Millisecond // 关闭 stdin 后等待 Pi 主进程优雅退出的宽限时间
 )
 
 var (

@@ -305,6 +305,7 @@ type CommitTurnParams struct {
 	TurnID          string         // 新建用户回合 ID
 	ClientCmdID     string         // 客户端幂等命令 ID
 	ClientID        string         // 发起请求的客户端 ID
+	DeliveryIDs     []string       // 与新回合同事务绑定的 pending 投递命令 ID
 	Message         *StoredMessage // 可选随回合一起持久化的用户消息
 	Event           *StoredEvent   // 可选自定义事件；为 nil 时默认构造 UserTurnCommittedEvent
 	TimestampUnixMs int64          // 统一写入时间戳（为 0 时使用当前时间）
@@ -315,6 +316,7 @@ type SessionSnapshotData struct {
 	Session           *SessionRecord                     // 会话元数据主体
 	LatestSeq         uint64                             // 读取时刻的会话最新事件序号
 	Messages          []*StoredMessage                   // 按序号升序排列的近期会话结构化消息窗口
+	Deliveries        []DeliveryRecord                   // 按受理顺序排列的待发、投递中及结果未知的记录
 	PendingApprovals  []*ApprovalRecord                  // 仍处于 pending 状态的待裁决审批列表
 	RecentEvents      []*StoredEvent                     // 按序号升序排列的最近事件窗口切片
 	HasMoreMessages   bool                               // 是否存在比当前快照窗口更早的持久化历史消息

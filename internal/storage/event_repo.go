@@ -37,7 +37,7 @@ func (s *SQLiteStore) AppendEventTx(
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	return s.appendEventTxLocked(ctx, sessionID, event, msg, statusUpdate)
+	return s.appendEventTxLocked(ctx, sessionID, event, msg, statusUpdate, nil)
 }
 
 // CommitTurnTx 在单个写事务内原子持久化新受理的用户回合：
@@ -101,7 +101,11 @@ func (s *SQLiteStore) CommitTurnTx(ctx context.Context, params contracts.CommitT
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	return s.appendEventTxLocked(ctx, params.SessionID, ev, params.Message, statusUpdate)
+	var bind eventMutation
+	if len(params.DeliveryIDs) != 0 {
+		bind = transitionDeliveries(ctx, params.SessionID, params.DeliveryIDs, "pending", "started", turnID)
+	}
+	return s.appendEventTxLocked(ctx, params.SessionID, ev, params.Message, statusUpdate, bind)
 }
 
 // ListEventsAfter 按 seq 升序返回指定会话在 afterSeq 之后的持久化事件切片。
@@ -193,6 +197,11 @@ func (s *SQLiteStore) GetSnapshotDataWindow(ctx context.Context, sessionID strin
 	}
 
 	// 加载仍在等待裁决的审批记录。
+	deliveries, err := queryDeliveries(ctx, tx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
 	approvals, err := queryPendingApprovals(ctx, tx, sessionID)
 	if err != nil {
 		return nil, err
@@ -301,6 +310,7 @@ WHERE session_id = ? AND seq >= ?`
 		Session:           session,
 		LatestSeq:         session.LatestSeq,
 		Messages:          messages,
+		Deliveries:        deliveries,
 		PendingApprovals:  approvals,
 		RecentEvents:      recentEvents,
 		HasMoreMessages:   hasMoreMessages,
@@ -454,6 +464,9 @@ FROM messages WHERE session_id = ? AND superseded_by_seq = 0`
 // 私有写事务与消息/事件行扫描
 // ==============================
 
+// eventMutation 在事件写入前执行与其共享序号和事务的附加写入。
+type eventMutation func(tx *sql.Tx, seq uint64) error
+
 // appendEventTxLocked 须在调用方已持有 s.writeMu 的前提下执行。
 func (s *SQLiteStore) appendEventTxLocked(
 	ctx context.Context,
@@ -461,6 +474,7 @@ func (s *SQLiteStore) appendEventTxLocked(
 	event *contracts.StoredEvent,
 	msg *contracts.StoredMessage,
 	statusUpdate *contracts.SessionStatusUpdate,
+	mutate eventMutation,
 ) (uint64, error) {
 	tx, err := s.sqlDB.BeginTx(ctx, nil)
 	if err != nil {
@@ -478,6 +492,11 @@ func (s *SQLiteStore) appendEventTxLocked(
 	}
 
 	nextSeq := uint64(latestSeq) + 1
+	if mutate != nil {
+		if err := mutate(tx, nextSeq); err != nil {
+			return 0, err
+		}
+	}
 	now := time.Now().UnixMilli()
 
 	if event != nil {

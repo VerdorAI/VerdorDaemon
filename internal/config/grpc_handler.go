@@ -54,17 +54,17 @@ type BrowserSettingsHook interface {
 type ConfigServiceHandler struct {
 	corev1.UnimplementedConfigServiceServer // 嵌入 gRPC 未实现桩以保持向前协议兼容
 
-	manager                contracts.ConfigManager    // 负责配置读写、锁定与诊断的底层管理器
-	store                  contracts.Store            // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
-	tester                 ProviderConnectionTester   // 模型提供商连通性探测回调，默认走协议感知真实鉴权探测
-	modelCatalog           *modelcatalog.Catalog      // 可选 models.dev 模型元信息目录缓存
-	ephemeral              bool                       // 是否运行在 --ephemeral 临时边车模式（禁止绑定持久化中继）
-	hubHook                HubRelayRuntimeHook        // 可选运行时 HubConnector 热重载与状态查询桥接
-	browserHook            BrowserSettingsHook        // 可选共享 Cookie 开关变更失效回调
-	onConfigMutated          func()                                                     // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
-	onHarnessConfigMutated   func(corev1.HarnessKind)                                   // 可选引擎配置写后钩子（兼容按 HarnessKind 通知）
-	onProviderConfigMutated  func(string)                                               // 可选按 provider_id 精准通知 Registry 失效缓存与旧连接桶
-	onCustomACPChanged       func(providerID string, spec *contracts.CustomACPProviderSpec) // 可选自定义 ACP 增删热注册/热卸载回调（spec 为 nil 表示删除）
+	manager                 contracts.ConfigManager                                        // 负责配置读写、锁定与诊断的底层管理器
+	store                   contracts.Store                                                // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
+	tester                  ProviderConnectionTester                                       // 模型提供商连通性探测回调，默认走协议感知真实鉴权探测
+	modelCatalog            *modelcatalog.Catalog                                          // 可选 models.dev 模型元信息目录缓存
+	ephemeral               bool                                                           // 是否运行在 --ephemeral 临时边车模式（禁止绑定持久化中继）
+	hubHook                 HubRelayRuntimeHook                                            // 可选运行时 HubConnector 热重载与状态查询桥接
+	browserHook             BrowserSettingsHook                                            // 可选共享 Cookie 开关变更失效回调
+	onConfigMutated         func()                                                         // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
+	onHarnessConfigMutated  func(corev1.HarnessKind)                                       // 可选引擎配置写后钩子（兼容按 HarnessKind 通知）
+	onProviderConfigMutated func(string)                                                   // 可选按 provider_id 精准通知 Registry 失效缓存与旧连接桶
+	onCustomACPChanged      func(providerID string, spec *contracts.CustomACPProviderSpec) // 可选自定义 ACP 增删热注册/热卸载回调（spec 为 nil 表示删除）
 }
 
 // WithHubRelayHook 挂载运行时 VerdorHub 连接器热重载与状态查询接口。
@@ -169,6 +169,8 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	}
 
 	patch := contracts.SettingsPatch{
+		MergeSteering:        req.MergeSteering,
+		MergeFollowUp:        req.MergeFollowUp,
 		DefaultProvider:      req.DefaultProvider,
 		DefaultModel:         req.DefaultModel,
 		DefaultThinkingLevel: req.DefaultThinkingLevel,

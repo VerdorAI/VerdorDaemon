@@ -29,6 +29,15 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 	a.touchActivity()
 	cmdID := req.GetClientCmdId()
 
+	// 投递按持久化的身份和原文判重；不能直接套用仅按命令 ID 命中的普通缓存。
+	switch req.Command.(type) {
+	case *corev1.SendSessionCommandRequest_Steer, *corev1.SendSessionCommandRequest_FollowUp:
+		if strings.TrimSpace(cmdID) == "" {
+			return nil, status.Error(codes.InvalidArgument, "client_cmd_id is required for delivery")
+		}
+		return a.acceptDelivery(ctx, req, client)
+	}
+
 	// 1. 幂等校验（检查最近 1024 条 client_cmd_id 环形表）。
 	if prev, dup := a.idemp.Get(cmdID); dup {
 		return &corev1.SendSessionCommandResponse{
@@ -44,11 +53,10 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 
 	switch cmd := req.Command.(type) {
 	case *corev1.SendSessionCommandRequest_SubmitTurn:
+		if a.session.ActiveTurnID != "" && (a.delivery.store != nil || len(a.delivery.steering) > 0) {
+			return nil, status.Error(codes.FailedPrecondition, "turn already running; use steer or follow_up")
+		}
 		return a.handleSubmitTurn(ctx, cmdID, client, cmd.SubmitTurn)
-	case *corev1.SendSessionCommandRequest_Steer:
-		return a.handleSteer(ctx, cmdID, client, cmd.Steer)
-	case *corev1.SendSessionCommandRequest_FollowUp:
-		return a.handleFollowUp(ctx, cmdID, client, cmd.FollowUp)
 	case *corev1.SendSessionCommandRequest_ClearQueue:
 		return a.handleClearQueue(ctx, cmdID, cmd.ClearQueue)
 	case *corev1.SendSessionCommandRequest_Interrupt:
@@ -94,7 +102,7 @@ func (a *SessionActor) handleCancelSubagent(ctx context.Context, cmdID string, c
 	}, nil
 }
 
-func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.SubmitTurnCommand) (*corev1.SendSessionCommandResponse, error) {
+func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.SubmitTurnCommand, deliveryIDs ...string) (*corev1.SendSessionCommandResponse, error) {
 	if cmd == nil || (strings.TrimSpace(cmd.GetPrompt()) == "" && len(cmd.GetAttachments()) == 0) {
 		return nil, status.Error(codes.InvalidArgument, "prompt or attachments is required")
 	}
@@ -144,12 +152,13 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		TurnId:          turnID,
 		Event: &corev1.SessionServerFrame_UserTurnCommitted{
 			UserTurnCommitted: &corev1.UserTurnCommittedEvent{
-				MessageId:   msgID,
-				ClientCmdId: cmdID,
-				ClientId:    client.ID,
-				Prompt:      effectiveUserPrompt,
-				Mentions:    cmd.GetMentions(),
-				Attachments: storedAttachmentBlocks,
+				MessageId:         msgID,
+				SourceDeliveryIds: deliveryIDs,
+				ClientCmdId:       cmdID,
+				ClientId:          client.ID,
+				Prompt:            effectiveUserPrompt,
+				Mentions:          cmd.GetMentions(),
+				Attachments:       storedAttachmentBlocks,
 			},
 		},
 	}
@@ -184,6 +193,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		payloadBytes, _ := proto.Marshal(frame)
 		var err error
 		seq, err = a.store.CommitTurnTx(ctx, contracts.CommitTurnParams{
+			DeliveryIDs: deliveryIDs,
 			SessionID:   a.sessionID,
 			TurnID:      turnID,
 			ClientCmdID: cmdID,
@@ -206,6 +216,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		seq = a.session.LatestSeq + 1
 	}
 
+	if len(deliveryIDs) > 0 {
+		a.delivery.pending = a.delivery.pending[len(deliveryIDs):]
+	}
 	frame.Seq = seq
 	a.session.LatestSeq = seq
 	// 在向底层引擎提交新回合前执行薄封装回退预打点（Turn 1 免备份短路、<= 50 滑动窗口裁剪、覆盖旧 redoStack）。
@@ -287,6 +300,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		}
 	}
 
+	a.delivery.boundary.segment = ""
+	a.delivery.boundary.stopping = ""
+	a.delivery.boundary.provider, a.delivery.boundary.model = modelProvider, modelID
 	handle, err := a.harness.StartTurn(ctx, contracts.TurnInput{
 		TurnID:        turnID,
 		Prompt:        harnessPrompt,
@@ -324,104 +340,6 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	}, nil
 }
 
-func (a *SessionActor) handleSteer(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.SteerCommand) (*corev1.SendSessionCommandResponse, error) {
-	if !a.capabilities().GetSupportsSteer() {
-		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support steer", a.session.HarnessKind.String())
-	}
-	if cmd == nil || strings.TrimSpace(cmd.GetText()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "steer text is required")
-	}
-	if a.harness == nil {
-		if a.onEnsureHarness != nil {
-			return nil, errHarnessDormant
-		}
-		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
-	}
-
-	nowMs := time.Now().UnixMilli()
-	frame := &corev1.SessionServerFrame{
-		SessionId:       a.sessionID,
-		TimestampUnixMs: nowMs,
-		TurnId:          a.session.ActiveTurnID,
-		Event: &corev1.SessionServerFrame_SteerCommitted{
-			SteerCommitted: &corev1.SteerCommittedEvent{
-				ClientCmdId: cmdID,
-				ClientId:    client.ID,
-				Text:        cmd.GetText(),
-			},
-		},
-	}
-
-	seq, err := a.persistAndFanout(ctx, "steer_committed", frame, nil, nil)
-	if err != nil {
-		return nil, mapDomainError(err)
-	}
-	if err := a.harness.Steer(ctx, cmd.GetText()); err != nil {
-		return nil, mapDomainError(err)
-	}
-
-	a.idemp.Put(cmdID, cmdAckRecord{
-		seq:     seq,
-		turnID:  a.session.ActiveTurnID,
-		message: "steer accepted",
-	})
-	return &corev1.SendSessionCommandResponse{
-		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
-		Seq:     seq,
-		TurnId:  a.session.ActiveTurnID,
-		Message: "steer accepted",
-	}, nil
-}
-
-func (a *SessionActor) handleFollowUp(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.FollowUpCommand) (*corev1.SendSessionCommandResponse, error) {
-	if !a.capabilities().GetSupportsFollowUp() {
-		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support follow_up", a.session.HarnessKind.String())
-	}
-	if cmd == nil || strings.TrimSpace(cmd.GetText()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "follow_up text is required")
-	}
-	if a.harness == nil {
-		if a.onEnsureHarness != nil {
-			return nil, errHarnessDormant
-		}
-		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
-	}
-
-	nowMs := time.Now().UnixMilli()
-	frame := &corev1.SessionServerFrame{
-		SessionId:       a.sessionID,
-		TimestampUnixMs: nowMs,
-		TurnId:          a.session.ActiveTurnID,
-		Event: &corev1.SessionServerFrame_FollowUpCommitted{
-			FollowUpCommitted: &corev1.FollowUpCommittedEvent{
-				ClientCmdId: cmdID,
-				ClientId:    client.ID,
-				Text:        cmd.GetText(),
-			},
-		},
-	}
-
-	seq, err := a.persistAndFanout(ctx, "follow_up_committed", frame, nil, nil)
-	if err != nil {
-		return nil, mapDomainError(err)
-	}
-	if err := a.harness.FollowUp(ctx, cmd.GetText()); err != nil {
-		return nil, mapDomainError(err)
-	}
-
-	a.idemp.Put(cmdID, cmdAckRecord{
-		seq:     seq,
-		turnID:  a.session.ActiveTurnID,
-		message: "follow_up accepted",
-	})
-	return &corev1.SendSessionCommandResponse{
-		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
-		Seq:     seq,
-		TurnId:  a.session.ActiveTurnID,
-		Message: "follow_up accepted",
-	}, nil
-}
-
 func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.InterruptCommand) (*corev1.SendSessionCommandResponse, error) {
 	turnID := a.session.ActiveTurnID
 	reason := ""
@@ -432,6 +350,10 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 		reason = cmd.GetReason()
 	}
 
+	if turnID != a.session.ActiveTurnID {
+		return nil, status.Error(codes.FailedPrecondition, "interrupt target changed")
+	}
+	a.pauseDeliveries()
 	nowMs := time.Now().UnixMilli()
 	abortedStatus := corev1.TurnStatus_TURN_STATUS_ABORTED
 	emptyTurn := ""
@@ -477,7 +399,7 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 		}
 	}
 	if a.harness != nil {
-		if err := a.harness.Interrupt(ctx, turnID, reason); err != nil {
+		if err := a.harness.Interrupt(ctx, a.driverTurnID(turnID), reason); err != nil {
 			return nil, mapDomainError(err)
 		}
 	}
@@ -499,37 +421,9 @@ func (a *SessionActor) handleClearQueue(ctx context.Context, cmdID string, cmd *
 	if cmd == nil {
 		return nil, status.Error(codes.InvalidArgument, "clear_queue is required")
 	}
-	if a.harness == nil {
-		if a.onEnsureHarness != nil {
-			return nil, errHarnessDormant
-		}
-		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
-	}
-	qc, ok := a.harness.(contracts.QueueControlSession)
-	if !ok || qc == nil {
-		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support queue control", a.session.HarnessKind.String())
-	}
-
-	clearedSteer, clearedFollow, err := qc.ClearQueue(ctx)
+	seq, clearedSteer, clearedFollow, err := a.clearDeliveries(ctx)
 	if err != nil {
-		return nil, mapDomainError(err)
-	}
-
-	nowMs := time.Now().UnixMilli()
-	frame := &corev1.SessionServerFrame{
-		SessionId:       a.sessionID,
-		TimestampUnixMs: nowMs,
-		TurnId:          a.session.ActiveTurnID,
-		Event: &corev1.SessionServerFrame_QueueUpdated{
-			QueueUpdated: &corev1.QueueUpdatedEvent{
-				Steering: nil,
-				FollowUp: nil,
-			},
-		},
-	}
-	seq, err := a.persistAndFanout(ctx, "queue_updated", frame, nil, nil)
-	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, err
 	}
 
 	a.idemp.Put(cmdID, cmdAckRecord{

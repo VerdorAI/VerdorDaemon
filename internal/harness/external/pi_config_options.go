@@ -17,7 +17,7 @@ import (
 
 var piAllThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 
-// ConfigOptions 返回当前 Pi 会话的运行时动态配置项列表（model、thought_level、mode、steering_mode、follow_up_mode、auto_compaction）深拷贝。
+// ConfigOptions 返回 Pi 模型与运行时选项的深拷贝；队列策略由宿主管理。
 func (s *piSession) ConfigOptions() []*corev1.SessionConfigOption {
 	s.stateMu.Lock()
 	opts := s.buildConfigOptionsLocked()
@@ -466,43 +466,7 @@ func (s *piSession) buildConfigOptionsLocked() []*corev1.SessionConfigOption {
 		Choices:      modeChoices,
 	})
 
-	// 4. steering_mode
-	steerMode := normalizePiQueueMode(s.steeringMode)
-	if steerMode == "" {
-		steerMode = "one-at-a-time"
-	}
-	out = append(out, &corev1.SessionConfigOption{
-		Id:           "steering_mode",
-		Name:         "引导排队策略",
-		Description:  "控制运行中注入引导指令（Steer）的投递方式",
-		Category:     "steering_mode",
-		Kind:         "select",
-		CurrentValue: steerMode,
-		Choices: []*corev1.SessionConfigChoice{
-			{Value: "one-at-a-time", Label: "逐条投递"},
-			{Value: "all", Label: "全部合并投递"},
-		},
-	})
-
-	// 5. follow_up_mode
-	followUpMode := normalizePiQueueMode(s.followUpMode)
-	if followUpMode == "" {
-		followUpMode = "one-at-a-time"
-	}
-	out = append(out, &corev1.SessionConfigOption{
-		Id:           "follow_up_mode",
-		Name:         "追问排队策略",
-		Description:  "控制本轮结束后待发追问（FollowUp）的处理方式",
-		Category:     "follow_up_mode",
-		Kind:         "select",
-		CurrentValue: followUpMode,
-		Choices: []*corev1.SessionConfigChoice{
-			{Value: "one-at-a-time", Label: "逐条执行"},
-			{Value: "all", Label: "全部合并执行"},
-		},
-	})
-
-	// 6. auto_compaction
+	// 4. auto_compaction
 	out = append(out, &corev1.SessionConfigOption{
 		Id:          "auto_compaction",
 		Name:        "自动上下文压缩",

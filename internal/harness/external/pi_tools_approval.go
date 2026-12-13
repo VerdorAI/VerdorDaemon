@@ -315,36 +315,9 @@ func (s *piSession) handleBridgeApprovalRequest(reqID string, env piEventEnvelop
 	return true
 }
 
-func (s *piSession) handleAgentEnd(env piEventEnvelope) {
-	s.flushPendingMessageUsage()
-	if env.WillRetry {
-		return
-	}
-
-	// Pi 1.7+ 在无更多后续自动任务时会在 agent_end 后紧接着发出 agent_settled；
-	// 为旧版省略 agent_settled 的 Pi 发行版挂载短时兜底定时器以保证回合正常结算。
-	s.stateMu.Lock()
-	turnID := s.activeTurnID
-	if turnID == "" || s.turnSettled {
-		s.stateMu.Unlock()
-		return
-	}
-	if s.agentEndTimer != nil {
-		s.agentEndTimer.Stop()
-	}
-	s.agentEndTimer = time.AfterFunc(piAgentEndFallbackDelay, func() {
-		s.settleFromTrackedState(turnID, false)
-	})
-	s.stateMu.Unlock()
-}
-
 func (s *piSession) handleAgentSettled(env piEventEnvelope) {
 	s.flushPendingMessageUsage()
 	s.stateMu.Lock()
-	if s.agentEndTimer != nil {
-		s.agentEndTimer.Stop()
-		s.agentEndTimer = nil
-	}
 	turnID := s.activeTurnID
 	s.stateMu.Unlock()
 
@@ -379,10 +352,6 @@ func (s *piSession) settleTurn(turnID string, status corev1.TurnStatus, errMsg s
 	if s.turnSettled || (s.activeTurnID != "" && s.activeTurnID != turnID) {
 		s.stateMu.Unlock()
 		return
-	}
-	if s.agentEndTimer != nil {
-		s.agentEndTimer.Stop()
-		s.agentEndTimer = nil
 	}
 	s.turnSettled = true
 	if turnID == "" {
