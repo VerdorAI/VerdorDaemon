@@ -667,7 +667,90 @@ func (s *Service) buildListingSummary(
 			out.Yanked = true
 		}
 	}
+
+	out.QuickInstallable = computeQuickInstallable(out.Yanked, compatOK, trustTier, item, ver)
+	out.ProvidesSummary = buildProvidesSummary(item, ver, trustTier)
 	return out
+}
+
+func computeQuickInstallable(yanked, compatOK bool, trustTier string, item *ListingWire, ver *VersionWire) bool {
+	if yanked || !compatOK {
+		return false
+	}
+	if trustTier != TrustTierT0 && trustTier != TrustTierT1 {
+		return false
+	}
+	if hasRequiredEnvVars(item, ver) {
+		return false
+	}
+	return true
+}
+
+func hasRequiredEnvVars(item *ListingWire, ver *VersionWire) bool {
+	if item != nil {
+		for _, er := range item.EnvRequirements {
+			if er.Required {
+				return true
+			}
+		}
+	}
+	if ver != nil {
+		for _, er := range ver.EnvRequirements {
+			if er.Required {
+				return true
+			}
+		}
+	}
+	for _, er := range extractEnvRequirementsWithVersion(item, ver, nil) {
+		if er.GetRequired() {
+			return true
+		}
+	}
+	return false
+}
+
+// buildProvidesSummary 生成面向用户的纯中文能力摘要（严禁暴露 T0–T3 或 stdio 等工程术语，见 spec/0007）。
+func buildProvidesSummary(item *ListingWire, ver *VersionWire, trustTier string) string {
+	if item != nil {
+		if custom := strings.TrimSpace(item.ProvidesSummary); custom != "" {
+			return custom
+		}
+	}
+	kind := ""
+	section := ""
+	hasScripts := false
+	if item != nil {
+		kind = strings.ToLower(strings.TrimSpace(item.Kind))
+		section = normalizeSection(item.Section, item.Kind)
+		hasScripts = item.HasScripts
+	}
+	if ver != nil && ver.HasScripts {
+		hasScripts = true
+	}
+
+	switch kind {
+	case "skill":
+		if hasScripts || trustTier == TrustTierT3 {
+			return "规则与本地脚本"
+		}
+		return "纯规则文档"
+	case "mcp_server":
+		if trustTier == TrustTierT1 {
+			return "联网工具服务"
+		}
+		return "工具连接器"
+	case "wasm_plugin":
+		return "沙箱扩展插件"
+	case "grpc_plugin":
+		return "本机运行插件"
+	case "bundle_plugin":
+		return "复合工作流套装"
+	default:
+		if section == "mcp_skills" {
+			return "扩展能力工具"
+		}
+		return "工作台扩展插件"
+	}
 }
 
 func (s *Service) buildListingDetail(
@@ -723,7 +806,8 @@ func (s *Service) buildListingDetail(
 	if summary.GetInstalledPluginId() != "" && s.cfg.LoadSecrets != nil {
 		existingSecrets, _ = s.cfg.LoadSecrets(summary.GetInstalledPluginId())
 	}
-	for _, e := range extractEnvRequirements(item, existingSecrets) {
+	latestVer := resolveLatestVersion(item)
+	for _, e := range extractEnvRequirementsWithVersion(item, latestVer, existingSecrets) {
 		detail.EnvRequirements = append(detail.EnvRequirements, e)
 	}
 

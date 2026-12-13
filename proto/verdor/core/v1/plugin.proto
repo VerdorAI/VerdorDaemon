@@ -638,6 +638,7 @@ message MarketSourceInfo {
   uint32 item_count = 9;
   int64 last_synced_unix_ms = 10;
   string last_error = 11;
+  string scope = 12; // "verdor_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
 }
 
 message ListMarketSourcesRequest {
@@ -657,6 +658,7 @@ message UpsertMarketSourceRequest {
   repeated string pinned_pubkeys = 6;
   string auth_token = 7; // Write-only optional token for private sources
   bool clear_auth = 8;
+  string scope = 9; // "verdor_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
 }
 
 message UpsertMarketSourceResponse {
@@ -694,6 +696,8 @@ message MarketListingSummary {
   bool compat_ok = 19;
   string compat_note = 20;
   string updated_at = 21;
+  bool quick_installable = 22;
+  string provides_summary = 23;
 }
 
 message MarketArtifactSpec {

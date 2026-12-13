@@ -149,6 +149,12 @@ func (s *Service) UpsertSource(ctx context.Context, req *corev1.UpsertMarketSour
 		}
 	}
 
+	scope := strings.TrimSpace(req.GetScope())
+	if scope == "" && existing != nil {
+		scope = existing.Scope
+	}
+	scope = contracts.NormalizeMarketSourceScope(scope)
+
 	cfg := contracts.MarketSourceConfig{
 		ID:            id,
 		Name:          name,
@@ -158,6 +164,7 @@ func (s *Service) UpsertSource(ctx context.Context, req *corev1.UpsertMarketSour
 		Builtin:       isBuiltin,
 		PinnedPubkeys: pinned,
 		AuthSecretRef: authRef,
+		Scope:         scope,
 	}
 
 	saved, err := s.persistUpsertSource(ctx, cfg)
@@ -241,6 +248,7 @@ func (s *Service) loadConfiguredSources(ctx context.Context) ([]contracts.Market
 			hasOfficial = true
 			src.Builtin = true
 		}
+		src.Scope = contracts.NormalizeMarketSourceScope(src.Scope)
 		out = append(out, src)
 	}
 	if !hasOfficial {
@@ -378,6 +386,7 @@ func (s *Service) sourceConfigToProto(src contracts.MarketSourceConfig, tokens m
 		ItemCount:        itemCount,
 		LastSyncedUnixMs: lastSynced,
 		LastError:        lastErr,
+		Scope:            contracts.NormalizeMarketSourceScope(src.Scope),
 	}
 }
 

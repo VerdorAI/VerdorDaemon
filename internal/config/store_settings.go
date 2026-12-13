@@ -654,6 +654,9 @@ func (m *Manager) ListMarketSources(_ context.Context) ([]contracts.MarketSource
 				official.PinnedPubkeys = cloneTrimmedSlice(s.PinnedPubkeys)
 			}
 			official.AuthSecretRef = strings.TrimSpace(s.AuthSecretRef)
+			if scope := strings.TrimSpace(s.Scope); scope != "" {
+				official.Scope = contracts.NormalizeMarketSourceScope(scope)
+			}
 			continue
 		}
 		if _, dup := seen[id]; dup {
@@ -663,6 +666,7 @@ func (m *Manager) ListMarketSources(_ context.Context) ([]contracts.MarketSource
 		entry := cloneMarketSourceConfig(s)
 		entry.ID = id
 		entry.Builtin = false
+		entry.Scope = contracts.NormalizeMarketSourceScope(entry.Scope)
 		if strings.TrimSpace(entry.Name) == "" {
 			entry.Name = id
 		}
@@ -728,6 +732,11 @@ func (m *Manager) UpsertMarketSource(_ context.Context, src contracts.MarketSour
 		if len(pinned) == 0 && len(existing.PinnedPubkeys) > 0 && src.PinnedPubkeys == nil {
 			pinned = cloneTrimmedSlice(existing.PinnedPubkeys)
 		}
+		scope := strings.TrimSpace(src.Scope)
+		if scope == "" {
+			scope = strings.TrimSpace(existing.Scope)
+		}
+		scope = contracts.NormalizeMarketSourceScope(scope)
 		updated = contracts.MarketSourceConfig{
 			ID:            OfficialMarketSourceID,
 			Name:          name,
@@ -737,6 +746,7 @@ func (m *Manager) UpsertMarketSource(_ context.Context, src contracts.MarketSour
 			Builtin:       true,
 			PinnedPubkeys: pinned,
 			AuthSecretRef: strings.TrimSpace(src.AuthSecretRef),
+			Scope:         scope,
 		}
 		if existingIdx >= 0 {
 			cfg.MarketSources[existingIdx] = updated
@@ -754,6 +764,11 @@ func (m *Manager) UpsertMarketSource(_ context.Context, src contracts.MarketSour
 		if name == "" {
 			name = id
 		}
+		scope := strings.TrimSpace(src.Scope)
+		if scope == "" && existingIdx >= 0 {
+			scope = strings.TrimSpace(existing.Scope)
+		}
+		scope = contracts.NormalizeMarketSourceScope(scope)
 		updated = contracts.MarketSourceConfig{
 			ID:            id,
 			Name:          name,
@@ -763,6 +778,7 @@ func (m *Manager) UpsertMarketSource(_ context.Context, src contracts.MarketSour
 			Builtin:       false,
 			PinnedPubkeys: cloneTrimmedSlice(src.PinnedPubkeys),
 			AuthSecretRef: strings.TrimSpace(src.AuthSecretRef),
+			Scope:         scope,
 		}
 		if existingIdx >= 0 {
 			cfg.MarketSources[existingIdx] = updated
@@ -954,6 +970,7 @@ func defaultOfficialMarketSource() contracts.MarketSourceConfig {
 		URL:     OfficialMarketSourceURL,
 		Enabled: true,
 		Builtin: true,
+		Scope:   contracts.MarketSourceScopeHybrid,
 	}
 }
 

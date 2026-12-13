@@ -27,6 +27,8 @@ const (
 	WorkspaceService_ListSkills_FullMethodName             = "/verdor.core.v1.WorkspaceService/ListSkills"
 	WorkspaceService_UpdateSessionSkills_FullMethodName    = "/verdor.core.v1.WorkspaceService/UpdateSessionSkills"
 	WorkspaceService_ReadSkillContent_FullMethodName       = "/verdor.core.v1.WorkspaceService/ReadSkillContent"
+	WorkspaceService_ScanLocalSkills_FullMethodName        = "/verdor.core.v1.WorkspaceService/ScanLocalSkills"
+	WorkspaceService_ImportSkill_FullMethodName            = "/verdor.core.v1.WorkspaceService/ImportSkill"
 	WorkspaceService_ListCommands_FullMethodName           = "/verdor.core.v1.WorkspaceService/ListCommands"
 	WorkspaceService_GetFileDiff_FullMethodName            = "/verdor.core.v1.WorkspaceService/GetFileDiff"
 	WorkspaceService_StageWorkspaceFiles_FullMethodName    = "/verdor.core.v1.WorkspaceService/StageWorkspaceFiles"
@@ -53,6 +55,8 @@ type WorkspaceServiceClient interface {
 	ListSkills(ctx context.Context, in *ListSkillsRequest, opts ...grpc.CallOption) (*ListSkillsResponse, error)
 	UpdateSessionSkills(ctx context.Context, in *UpdateSessionSkillsRequest, opts ...grpc.CallOption) (*UpdateSessionSkillsResponse, error)
 	ReadSkillContent(ctx context.Context, in *ReadSkillContentRequest, opts ...grpc.CallOption) (*ReadSkillContentResponse, error)
+	ScanLocalSkills(ctx context.Context, in *ScanLocalSkillsRequest, opts ...grpc.CallOption) (*ScanLocalSkillsResponse, error)
+	ImportSkill(ctx context.Context, in *ImportSkillRequest, opts ...grpc.CallOption) (*ImportSkillResponse, error)
 	ListCommands(ctx context.Context, in *ListCommandsRequest, opts ...grpc.CallOption) (*ListCommandsResponse, error)
 	GetFileDiff(ctx context.Context, in *GetFileDiffRequest, opts ...grpc.CallOption) (*GetFileDiffResponse, error)
 	StageWorkspaceFiles(ctx context.Context, in *StageWorkspaceFilesRequest, opts ...grpc.CallOption) (*StageWorkspaceFilesResponse, error)
@@ -147,6 +151,26 @@ func (c *workspaceServiceClient) ReadSkillContent(ctx context.Context, in *ReadS
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ReadSkillContentResponse)
 	err := c.cc.Invoke(ctx, WorkspaceService_ReadSkillContent_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) ScanLocalSkills(ctx context.Context, in *ScanLocalSkillsRequest, opts ...grpc.CallOption) (*ScanLocalSkillsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ScanLocalSkillsResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_ScanLocalSkills_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) ImportSkill(ctx context.Context, in *ImportSkillRequest, opts ...grpc.CallOption) (*ImportSkillResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ImportSkillResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_ImportSkill_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -267,6 +291,8 @@ type WorkspaceServiceServer interface {
 	ListSkills(context.Context, *ListSkillsRequest) (*ListSkillsResponse, error)
 	UpdateSessionSkills(context.Context, *UpdateSessionSkillsRequest) (*UpdateSessionSkillsResponse, error)
 	ReadSkillContent(context.Context, *ReadSkillContentRequest) (*ReadSkillContentResponse, error)
+	ScanLocalSkills(context.Context, *ScanLocalSkillsRequest) (*ScanLocalSkillsResponse, error)
+	ImportSkill(context.Context, *ImportSkillRequest) (*ImportSkillResponse, error)
 	ListCommands(context.Context, *ListCommandsRequest) (*ListCommandsResponse, error)
 	GetFileDiff(context.Context, *GetFileDiffRequest) (*GetFileDiffResponse, error)
 	StageWorkspaceFiles(context.Context, *StageWorkspaceFilesRequest) (*StageWorkspaceFilesResponse, error)
@@ -310,6 +336,12 @@ func (UnimplementedWorkspaceServiceServer) UpdateSessionSkills(context.Context, 
 }
 func (UnimplementedWorkspaceServiceServer) ReadSkillContent(context.Context, *ReadSkillContentRequest) (*ReadSkillContentResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReadSkillContent not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) ScanLocalSkills(context.Context, *ScanLocalSkillsRequest) (*ScanLocalSkillsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ScanLocalSkills not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) ImportSkill(context.Context, *ImportSkillRequest) (*ImportSkillResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ImportSkill not implemented")
 }
 func (UnimplementedWorkspaceServiceServer) ListCommands(context.Context, *ListCommandsRequest) (*ListCommandsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListCommands not implemented")
@@ -502,6 +534,42 @@ func _WorkspaceService_ReadSkillContent_Handler(srv interface{}, ctx context.Con
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(WorkspaceServiceServer).ReadSkillContent(ctx, req.(*ReadSkillContentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkspaceService_ScanLocalSkills_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ScanLocalSkillsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).ScanLocalSkills(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_ScanLocalSkills_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).ScanLocalSkills(ctx, req.(*ScanLocalSkillsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkspaceService_ImportSkill_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ImportSkillRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).ImportSkill(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_ImportSkill_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).ImportSkill(ctx, req.(*ImportSkillRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -724,6 +792,14 @@ var WorkspaceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReadSkillContent",
 			Handler:    _WorkspaceService_ReadSkillContent_Handler,
+		},
+		{
+			MethodName: "ScanLocalSkills",
+			Handler:    _WorkspaceService_ScanLocalSkills_Handler,
+		},
+		{
+			MethodName: "ImportSkill",
+			Handler:    _WorkspaceService_ImportSkill_Handler,
 		},
 		{
 			MethodName: "ListCommands",

@@ -4659,6 +4659,7 @@ type MarketSourceInfo struct {
 	ItemCount        uint32                 `protobuf:"varint,9,opt,name=item_count,json=itemCount,proto3" json:"item_count,omitempty"`
 	LastSyncedUnixMs int64                  `protobuf:"varint,10,opt,name=last_synced_unix_ms,json=lastSyncedUnixMs,proto3" json:"last_synced_unix_ms,omitempty"`
 	LastError        string                 `protobuf:"bytes,11,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	Scope            string                 `protobuf:"bytes,12,opt,name=scope,proto3" json:"scope,omitempty"` // "verdor_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -4770,6 +4771,13 @@ func (x *MarketSourceInfo) GetLastError() string {
 	return ""
 }
 
+func (x *MarketSourceInfo) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
 type ListMarketSourcesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Refresh       bool                   `protobuf:"varint,1,opt,name=refresh,proto3" json:"refresh,omitempty"`
@@ -4868,6 +4876,7 @@ type UpsertMarketSourceRequest struct {
 	PinnedPubkeys []string               `protobuf:"bytes,6,rep,name=pinned_pubkeys,json=pinnedPubkeys,proto3" json:"pinned_pubkeys,omitempty"`
 	AuthToken     string                 `protobuf:"bytes,7,opt,name=auth_token,json=authToken,proto3" json:"auth_token,omitempty"` // Write-only optional token for private sources
 	ClearAuth     bool                   `protobuf:"varint,8,opt,name=clear_auth,json=clearAuth,proto3" json:"clear_auth,omitempty"`
+	Scope         string                 `protobuf:"bytes,9,opt,name=scope,proto3" json:"scope,omitempty"` // "verdor_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4956,6 +4965,13 @@ func (x *UpsertMarketSourceRequest) GetClearAuth() bool {
 		return x.ClearAuth
 	}
 	return false
+}
+
+func (x *UpsertMarketSourceRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
 }
 
 type UpsertMarketSourceResponse struct {
@@ -5121,6 +5137,8 @@ type MarketListingSummary struct {
 	CompatOk          bool                   `protobuf:"varint,19,opt,name=compat_ok,json=compatOk,proto3" json:"compat_ok,omitempty"`
 	CompatNote        string                 `protobuf:"bytes,20,opt,name=compat_note,json=compatNote,proto3" json:"compat_note,omitempty"`
 	UpdatedAt         string                 `protobuf:"bytes,21,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	QuickInstallable  bool                   `protobuf:"varint,22,opt,name=quick_installable,json=quickInstallable,proto3" json:"quick_installable,omitempty"`
+	ProvidesSummary   string                 `protobuf:"bytes,23,opt,name=provides_summary,json=providesSummary,proto3" json:"provides_summary,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -5298,6 +5316,20 @@ func (x *MarketListingSummary) GetCompatNote() string {
 func (x *MarketListingSummary) GetUpdatedAt() string {
 	if x != nil {
 		return x.UpdatedAt
+	}
+	return ""
+}
+
+func (x *MarketListingSummary) GetQuickInstallable() bool {
+	if x != nil {
+		return x.QuickInstallable
+	}
+	return false
+}
+
+func (x *MarketListingSummary) GetProvidesSummary() string {
+	if x != nil {
+		return x.ProvidesSummary
 	}
 	return ""
 }
@@ -6944,7 +6976,7 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x0fartifact_sha256\x18\a \x01(\tR\x0eartifactSha256\x12\x1d\n" +
 	"\n" +
 	"trust_tier\x18\b \x01(\tR\ttrustTier\x12!\n" +
-	"\finstalled_at\x18\t \x01(\tR\vinstalledAt\"\xcd\x02\n" +
+	"\finstalled_at\x18\t \x01(\tR\vinstalledAt\"\xe3\x02\n" +
 	"\x10MarketSourceInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
@@ -6959,11 +6991,12 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x13last_synced_unix_ms\x18\n" +
 	" \x01(\x03R\x10lastSyncedUnixMs\x12\x1d\n" +
 	"\n" +
-	"last_error\x18\v \x01(\tR\tlastError\"4\n" +
+	"last_error\x18\v \x01(\tR\tlastError\x12\x14\n" +
+	"\x05scope\x18\f \x01(\tR\x05scope\"4\n" +
 	"\x18ListMarketSourcesRequest\x12\x18\n" +
 	"\arefresh\x18\x01 \x01(\bR\arefresh\"W\n" +
 	"\x19ListMarketSourcesResponse\x12:\n" +
-	"\asources\x18\x01 \x03(\v2 .verdor.core.v1.MarketSourceInfoR\asources\"\xe4\x01\n" +
+	"\asources\x18\x01 \x03(\v2 .verdor.core.v1.MarketSourceInfoR\asources\"\xfa\x01\n" +
 	"\x19UpsertMarketSourceRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
@@ -6974,14 +7007,15 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\n" +
 	"auth_token\x18\a \x01(\tR\tauthToken\x12\x1d\n" +
 	"\n" +
-	"clear_auth\x18\b \x01(\bR\tclearAuth\"V\n" +
+	"clear_auth\x18\b \x01(\bR\tclearAuth\x12\x14\n" +
+	"\x05scope\x18\t \x01(\tR\x05scope\"V\n" +
 	"\x1aUpsertMarketSourceResponse\x128\n" +
 	"\x06source\x18\x01 \x01(\v2 .verdor.core.v1.MarketSourceInfoR\x06source\"+\n" +
 	"\x19RemoveMarketSourceRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"F\n" +
 	"\x1aRemoveMarketSourceResponse\x12\x18\n" +
 	"\aremoved\x18\x01 \x01(\bR\aremoved\x12\x0e\n" +
-	"\x02id\x18\x02 \x01(\tR\x02id\"\xb4\x05\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\"\x8c\x06\n" +
 	"\x14MarketListingSummary\x12\x1b\n" +
 	"\tsource_id\x18\x01 \x01(\tR\bsourceId\x12\x1d\n" +
 	"\n" +
@@ -7010,7 +7044,9 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\vcompat_note\x18\x14 \x01(\tR\n" +
 	"compatNote\x12\x1d\n" +
 	"\n" +
-	"updated_at\x18\x15 \x01(\tR\tupdatedAt\"\xac\x01\n" +
+	"updated_at\x18\x15 \x01(\tR\tupdatedAt\x12+\n" +
+	"\x11quick_installable\x18\x16 \x01(\bR\x10quickInstallable\x12)\n" +
+	"\x10provides_summary\x18\x17 \x01(\tR\x0fprovidesSummary\"\xac\x01\n" +
 	"\x12MarketArtifactSpec\x12\x16\n" +
 	"\x06target\x18\x01 \x01(\tR\x06target\x12\x16\n" +
 	"\x06format\x18\x02 \x01(\tR\x06format\x12\x10\n" +

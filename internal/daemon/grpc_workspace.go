@@ -208,6 +208,33 @@ func (s *WorkspaceServer) ReadSkillContent(ctx context.Context, req *corev1.Read
 	}, nil
 }
 
+// ScanLocalSkills 只读扫描本机常见技能目录与可选工作区中的合法 SKILL.md 候选并去重标注托管状态。
+func (s *WorkspaceServer) ScanLocalSkills(ctx context.Context, req *corev1.ScanLocalSkillsRequest) (*corev1.ScanLocalSkillsResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	candidates, err := s.workspace.ScanLocalSkills(ctx, req.GetWorkspaceRoot())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.ScanLocalSkillsResponse{Candidates: candidates}, nil
+}
+
+// ImportSkill 将本地目录或 Git 仓库中的合法技能防软链逃逸地原子导入至全局或工作区托管目录，并在成功后失效技能发现缓存。
+func (s *WorkspaceServer) ImportSkill(ctx context.Context, req *corev1.ImportSkillRequest) (*corev1.ImportSkillResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	resp, err := s.workspace.ImportSkill(ctx, req)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if reg := s.resolveSkillRegistry(); reg != nil {
+		reg.InvalidateProject("")
+	}
+	return resp, nil
+}
+
 // GetFileDiff 读取指定文件的统一差异与统计信息。
 func (s *WorkspaceServer) GetFileDiff(ctx context.Context, req *corev1.GetFileDiffRequest) (*corev1.GetFileDiffResponse, error) {
 	if s.workspace == nil {

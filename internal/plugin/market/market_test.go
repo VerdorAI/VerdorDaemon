@@ -967,6 +967,320 @@ func TestVerdorPluginsSnapshotInterop(t *testing.T) {
 }
 
 // ==============================
+// 市场源 Scope 持久化、QuickInstallable 矩阵与 ProvidesSummary 校验测试（plan/0057）
+// ==============================
+
+func TestMarketSourceScopePersistenceAndNormalization(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	svc := NewService(ServiceConfig{
+		PluginsDir:    filepath.Join(tmp, "plugins"),
+		PluginDataDir: filepath.Join(tmp, "plugin-data"),
+		StateDir:      filepath.Join(tmp, "state"),
+	})
+
+	// 1. 默认内置官方源 scope 必须为 "hybrid"。
+	listResp, err := svc.ListSources(ctx, &corev1.ListMarketSourcesRequest{})
+	if err != nil {
+		t.Fatalf("ListSources: %v", err)
+	}
+	if len(listResp.GetSources()) != 1 || listResp.GetSources()[0].GetScope() != contracts.MarketSourceScopeHybrid {
+		t.Fatalf("expected builtin official source with scope=hybrid, got %+v", listResp.GetSources())
+	}
+
+	// 2. 新增不同 scope（含别名与非法值回退 hybrid）。
+	cases := []struct {
+		id       string
+		rawScope string
+		want     string
+	}{
+		{id: "plugin-only", rawScope: "verdor_plugin", want: contracts.MarketSourceScopeVerdorPlugin},
+		{id: "plugin-alias", rawScope: "plugins", want: contracts.MarketSourceScopeVerdorPlugin},
+		{id: "agent-only", rawScope: "agent_hub", want: contracts.MarketSourceScopeAgentHub},
+		{id: "agent-alias", rawScope: "mcp_skills", want: contracts.MarketSourceScopeAgentHub},
+		{id: "fallback-src", rawScope: "unknown-scope", want: contracts.MarketSourceScopeHybrid},
+	}
+	for _, tc := range cases {
+		up, err := svc.UpsertSource(ctx, &corev1.UpsertMarketSourceRequest{
+			Id:      tc.id,
+			Name:    tc.id,
+			Kind:    SourceKindStaticIndex,
+			Url:     "https://example.test/" + tc.id + ".json",
+			Enabled: true,
+			Scope:   tc.rawScope,
+		})
+		if err != nil {
+			t.Fatalf("UpsertSource(%s): %v", tc.id, err)
+		}
+		if got := up.GetSource().GetScope(); got != tc.want {
+			t.Fatalf("source %s scope=%q, want %q", tc.id, got, tc.want)
+		}
+	}
+
+	// 3. 更新已存在源但未传 scope 时，保留原 scope 不回退重置。
+	toggled, err := svc.UpsertSource(ctx, &corev1.UpsertMarketSourceRequest{
+		Id:      "agent-only",
+		Enabled: false,
+	})
+	if err != nil {
+		t.Fatalf("UpsertSource(toggle agent-only): %v", err)
+	}
+	if toggled.GetSource().GetScope() != contracts.MarketSourceScopeAgentHub || toggled.GetSource().GetEnabled() {
+		t.Fatalf("expected preserved agent_hub scope and enabled=false, got %+v", toggled.GetSource())
+	}
+
+	// 4. ListSources 返回归一化后的完整 scope。
+	listResp, err = svc.ListSources(ctx, &corev1.ListMarketSourcesRequest{})
+	if err != nil {
+		t.Fatalf("ListSources(after upsert): %v", err)
+	}
+	byID := make(map[string]string, len(listResp.GetSources()))
+	for _, src := range listResp.GetSources() {
+		byID[src.GetId()] = src.GetScope()
+	}
+	if byID[DefaultOfficialSourceID] != contracts.MarketSourceScopeHybrid ||
+		byID["plugin-only"] != contracts.MarketSourceScopeVerdorPlugin ||
+		byID["agent-only"] != contracts.MarketSourceScopeAgentHub {
+		t.Fatalf("unexpected source scopes from ListSources: %+v", byID)
+	}
+}
+
+func TestQuickInstallableMatrixAndProvidesSummary(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	snap := SnapshotWire{
+		SchemaVersion: 1,
+		Protocol:      MarketProtocolV1,
+		Items: []ListingWire{
+			{
+				ID:            "t0/clean-skill",
+				Section:       "mcp_skills",
+				Kind:          "skill",
+				DisplayName:   "纯规则技能",
+				LatestVersion: "1.0.0",
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "live",
+					Artifacts: []ArtifactWire{{Target: "any", Format: "skill_zip", URL: "https://example.test/a.zip", SHA256: strings.Repeat("1", 64)}},
+				}},
+			},
+			{
+				ID:            "t1/remote-mcp-optional-env",
+				Section:       "mcp_skills",
+				Kind:          "mcp_server",
+				DisplayName:   "免配远程 MCP",
+				LatestVersion: "1.0.0",
+				EnvRequirements: []EnvRequirementWire{
+					{Name: "OPTIONAL_ENDPOINT", Required: false, DefaultValue: "https://api.example.test"},
+				},
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "live",
+					Artifacts: []ArtifactWire{{Target: "any", Format: "remote_mcp", URL: "https://api.example.test/mcp"}},
+				}},
+			},
+			{
+				ID:            "t1/remote-mcp-required-env",
+				Section:       "mcp_skills",
+				Kind:          "mcp_server",
+				DisplayName:   "需填密钥远程 MCP",
+				LatestVersion: "1.0.0",
+				EnvRequirements: []EnvRequirementWire{
+					{Name: "API_TOKEN", Required: true},
+				},
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "live",
+					Artifacts: []ArtifactWire{{Target: "any", Format: "remote_mcp", URL: "https://api.example.test/mcp"}},
+				}},
+			},
+			{
+				ID:            "t0/version-required-env-skill",
+				Section:       "mcp_skills",
+				Kind:          "skill",
+				DisplayName:   "版本级必填变量技能",
+				LatestVersion: "1.0.0",
+				Versions: []VersionWire{{
+					Version:         "1.0.0",
+					Status:          "live",
+					EnvRequirements: []EnvRequirementWire{{Name: "SECRET_KEY", Required: true}},
+					Artifacts:       []ArtifactWire{{Target: "any", Format: "skill_zip", URL: "https://example.test/b.zip", SHA256: strings.Repeat("2", 64)}},
+				}},
+			},
+			{
+				ID:            "t1/remote-mcp-placeholder-env",
+				Section:       "mcp_skills",
+				Kind:          "mcp_server",
+				DisplayName:   "占位符必填密钥 MCP",
+				LatestVersion: "1.0.0",
+				McpServers: []McpServerWire{{
+					Name:      "docs",
+					Transport: "http",
+					URL:       "https://docs.example.test/mcp",
+					Headers:   map[string]string{"Authorization": "Bearer ${DOCS_API_KEY}"},
+				}},
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "live",
+					Artifacts: []ArtifactWire{{Target: "any", Format: "remote_mcp", URL: "https://docs.example.test/mcp"}},
+				}},
+			},
+			{
+				ID:            "t0/yanked-skill",
+				Section:       "mcp_skills",
+				Kind:          "skill",
+				DisplayName:   "已撤回技能",
+				LatestVersion: "1.0.0",
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "yanked",
+					Artifacts: []ArtifactWire{{Target: "any", Format: "skill_zip", URL: "https://example.test/c.zip", SHA256: strings.Repeat("3", 64)}},
+				}},
+			},
+			{
+				ID:            "t0/incompat-skill",
+				Section:       "mcp_skills",
+				Kind:          "skill",
+				DisplayName:   "平台不兼容技能",
+				LatestVersion: "1.0.0",
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "live",
+					Artifacts: []ArtifactWire{{Target: "linux-amd64", Format: "skill_zip", URL: "https://example.test/d.zip", SHA256: strings.Repeat("4", 64)}},
+				}},
+			},
+			{
+				ID:            "t2/wasm-plugin",
+				Section:       "plugins",
+				Kind:          "wasm_plugin",
+				DisplayName:   "沙箱插件",
+				LatestVersion: "1.0.0",
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "live",
+					Artifacts: []ArtifactWire{{Target: "any", Format: "vpkg_zip", URL: "https://example.test/e.zip", SHA256: strings.Repeat("5", 64)}},
+				}},
+			},
+			{
+				ID:            "t3/grpc-plugin",
+				Section:       "plugins",
+				Kind:          "grpc_plugin",
+				DisplayName:   "本机插件",
+				LatestVersion: "1.0.0",
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "live",
+					Artifacts: []ArtifactWire{{Target: "darwin-arm64", Format: "vpkg_zip", URL: "https://example.test/f.zip", SHA256: strings.Repeat("6", 64)}},
+				}},
+			},
+			{
+				ID:            "t3/local-mcp",
+				Section:       "mcp_skills",
+				Kind:          "mcp_server",
+				DisplayName:   "本机命令 MCP",
+				LatestVersion: "1.0.0",
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "live",
+					Artifacts: []ArtifactWire{{Target: "any", Format: "npm_pkg", PackageRef: "@example/mcp@1.0.0"}},
+				}},
+			},
+			{
+				ID:            "t2/bundle-plugin",
+				Section:       "plugins",
+				Kind:          "bundle_plugin",
+				DisplayName:   "复合套装",
+				LatestVersion: "1.0.0",
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "live",
+					Artifacts: []ArtifactWire{{Target: "any", Format: "vpkg_zip", URL: "https://example.test/g.zip", SHA256: strings.Repeat("7", 64)}},
+				}},
+			},
+			{
+				ID:              "t0/custom-provides",
+				Section:         "mcp_skills",
+				Kind:            "skill",
+				DisplayName:     "自定义摘要技能",
+				ProvidesSummary: "代码审阅规范与检查清单",
+				LatestVersion:   "1.0.0",
+				Versions: []VersionWire{{
+					Version: "1.0.0", Status: "live",
+					Artifacts: []ArtifactWire{{Target: "any", Format: "skill_zip", URL: "https://example.test/h.zip", SHA256: strings.Repeat("8", 64)}},
+				}},
+			},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(snap)
+	}))
+	defer srv.Close()
+
+	svc := NewService(ServiceConfig{
+		PluginsDir:    filepath.Join(tmp, "plugins"),
+		PluginDataDir: filepath.Join(tmp, "plugin-data"),
+		StateDir:      filepath.Join(tmp, "state"),
+		TargetOS:      "darwin",
+		TargetArch:    "arm64",
+	})
+	if _, err := svc.UpsertSource(ctx, &corev1.UpsertMarketSourceRequest{
+		Id:      "matrix-src",
+		Kind:    SourceKindStaticIndex,
+		Url:     srv.URL + "/index.json",
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertSource: %v", err)
+	}
+
+	resp, err := svc.Search(ctx, &corev1.SearchMarketRequest{
+		SourceId: "matrix-src",
+		Limit:    50,
+	})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+
+	byID := make(map[string]*corev1.MarketListingSummary, len(resp.GetItems()))
+	for _, it := range resp.GetItems() {
+		byID[it.GetListingId()] = it
+	}
+
+	expectations := []struct {
+		id              string
+		wantQuick       bool
+		wantProvides    string
+		wantTrustTier   string
+	}{
+		{"t0/clean-skill", true, "纯规则文档", TrustTierT0},
+		{"t1/remote-mcp-optional-env", true, "联网工具服务", TrustTierT1},
+		{"t1/remote-mcp-required-env", false, "联网工具服务", TrustTierT1},
+		{"t0/version-required-env-skill", false, "纯规则文档", TrustTierT0},
+		{"t1/remote-mcp-placeholder-env", false, "联网工具服务", TrustTierT1},
+		{"t0/yanked-skill", false, "纯规则文档", TrustTierT0},
+		{"t0/incompat-skill", false, "纯规则文档", TrustTierT0},
+		{"t2/wasm-plugin", false, "沙箱扩展插件", TrustTierT2},
+		{"t3/grpc-plugin", false, "本机运行插件", TrustTierT3},
+		{"t3/local-mcp", false, "工具连接器", TrustTierT3},
+		{"t2/bundle-plugin", false, "复合工作流套装", TrustTierT2},
+		{"t0/custom-provides", true, "代码审阅规范与检查清单", TrustTierT0},
+	}
+
+	forbiddenJargon := []string{"T0", "T1", "T2", "T3", "stdio"}
+	for _, exp := range expectations {
+		it, ok := byID[exp.id]
+		if !ok {
+			t.Fatalf("missing item %s in Search response", exp.id)
+		}
+		if it.GetTrustTier() != exp.wantTrustTier {
+			t.Errorf("%s trust_tier=%q, want %q", exp.id, it.GetTrustTier(), exp.wantTrustTier)
+		}
+		if it.GetQuickInstallable() != exp.wantQuick {
+			t.Errorf("%s quick_installable=%v, want %v", exp.id, it.GetQuickInstallable(), exp.wantQuick)
+		}
+		if it.GetProvidesSummary() != exp.wantProvides {
+			t.Errorf("%s provides_summary=%q, want %q", exp.id, it.GetProvidesSummary(), exp.wantProvides)
+		}
+		for _, jargon := range forbiddenJargon {
+			if strings.Contains(strings.ToLower(it.GetProvidesSummary()), strings.ToLower(jargon)) {
+				t.Errorf("%s provides_summary %q must not contain jargon %q", exp.id, it.GetProvidesSummary(), jargon)
+			}
+		}
+	}
+}
+
+// ==============================
 // 私有测试辅助
 // ==============================
 

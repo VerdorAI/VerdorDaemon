@@ -120,6 +120,12 @@ func (w *mockWorkspace) IsDirty(_ context.Context, _ string) (bool, error) { ret
 func (w *mockWorkspace) ListSkills(_ context.Context, _ string) ([]*corev1.SkillInfo, error) {
 	return nil, nil
 }
+func (w *mockWorkspace) ScanLocalSkills(_ context.Context, _ string) ([]*corev1.LocalSkillCandidate, error) {
+	return nil, nil
+}
+func (w *mockWorkspace) ImportSkill(_ context.Context, _ *corev1.ImportSkillRequest) (*corev1.ImportSkillResponse, error) {
+	return &corev1.ImportSkillResponse{}, nil
+}
 
 // ==============================
 // 模拟订阅流与上下文夹具

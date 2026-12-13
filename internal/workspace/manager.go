@@ -34,6 +34,13 @@ func WithDaemonDir(dir string) Option {
 	}
 }
 
+// WithHomeDir 覆盖用于扫描与导入本机用户技能的主目录（默认动态解析 os.UserHomeDir）。
+func WithHomeDir(dir string) Option {
+	return func(m *Manager) {
+		m.homeDir = strings.TrimSpace(dir)
+	}
+}
+
 // WithProjectManager 注入虚拟项目管理器，用于将位于投影目录 p/<hash>/ 内的路径解析至已授权活跃挂载的真实物理根。
 func WithProjectManager(pm contracts.ProjectManager) Option {
 	return func(m *Manager) {
@@ -50,6 +57,7 @@ type Manager struct {
 	gitWrites   sync.Mutex               // 串行执行 Git 写操作及其状态读取
 	fileWrites  keyedWriteLocks          // 按规范化物理目标路径串行化文件原子写回的进程内互斥锁表
 	daemonDir   string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
+	homeDir     string                   // 可选用户主目录覆盖项（为空时回退至 os.UserHomeDir）
 	pmMu        sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
 	projects    contracts.ProjectManager // 可选虚拟项目管理器（用于独立真根 os.OpenRoot 鉴权）
 }

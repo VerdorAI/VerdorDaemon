@@ -64,4 +64,10 @@ type WorkspaceManager interface {
 
 	// ListSkills 发现并解析工作区及用户级技能目录中的可用技能描述列表。
 	ListSkills(ctx context.Context, workspaceRoot string) ([]*corev1.SkillInfo, error)
+
+	// ScanLocalSkills 只读扫描本机常见技能目录及可选工作区中的合法 SKILL.md 候选并去重标注托管状态。
+	ScanLocalSkills(ctx context.Context, workspaceRoot string) ([]*corev1.LocalSkillCandidate, error)
+
+	// ImportSkill 将本地目录或 Git 仓库中的合法技能防软链逃逸地原子导入至全局或工作区托管目录。
+	ImportSkill(ctx context.Context, req *corev1.ImportSkillRequest) (*corev1.ImportSkillResponse, error)
 }

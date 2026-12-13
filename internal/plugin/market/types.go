@@ -175,6 +175,7 @@ type ListingWire struct {
 	Kind              string               `json:"kind"`
 	DisplayName       string               `json:"displayName"`
 	Summary           string               `json:"summary,omitempty"`
+	ProvidesSummary   string               `json:"providesSummary,omitempty"`
 	Author            string               `json:"author,omitempty"`
 	Categories        []string             `json:"categories,omitempty"`
 	Tags              []string             `json:"tags,omitempty"`
@@ -219,9 +220,10 @@ type VersionWire struct {
 	Status            string         `json:"status,omitempty"` // "live" | "unlisted" | "yanked"
 	MinDaemonVersion  string         `json:"minDaemonVersion,omitempty"`
 	MinPluginProtocol uint32         `json:"minPluginProtocol,omitempty"`
-	HasScripts        bool           `json:"hasScripts,omitempty"`
-	Advisory          *AdvisoryWire  `json:"advisory,omitempty"`
-	Artifacts         []ArtifactWire `json:"artifacts,omitempty"`
+	HasScripts        bool                 `json:"hasScripts,omitempty"`
+	EnvRequirements   []EnvRequirementWire `json:"envRequirements,omitempty"`
+	Advisory          *AdvisoryWire        `json:"advisory,omitempty"`
+	Artifacts         []ArtifactWire       `json:"artifacts,omitempty"`
 }
 
 // ArtifactWire 描述某个平台目标下的具体分发资产。
@@ -401,7 +403,7 @@ func NewService(cfg ServiceConfig) *Service {
 	}
 }
 
-// DefaultOfficialSource 返回内置默认官方市场源配置（`https://plugins.verdor.dev`）。
+// DefaultOfficialSource 返回内置默认官方市场源配置（`https://plugins.verdor.dev`，默认双区聚合 `hybrid`）。
 func DefaultOfficialSource() contracts.MarketSourceConfig {
 	return contracts.MarketSourceConfig{
 		ID:      DefaultOfficialSourceID,
@@ -410,6 +412,7 @@ func DefaultOfficialSource() contracts.MarketSourceConfig {
 		URL:     DefaultOfficialSourceURL,
 		Enabled: true,
 		Builtin: true,
+		Scope:   contracts.MarketSourceScopeHybrid,
 	}
 }
 

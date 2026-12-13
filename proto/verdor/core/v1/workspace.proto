@@ -16,6 +16,8 @@ service WorkspaceService {
   rpc ListSkills(ListSkillsRequest) returns (ListSkillsResponse);
   rpc UpdateSessionSkills(UpdateSessionSkillsRequest) returns (UpdateSessionSkillsResponse);
   rpc ReadSkillContent(ReadSkillContentRequest) returns (ReadSkillContentResponse);
+  rpc ScanLocalSkills(ScanLocalSkillsRequest) returns (ScanLocalSkillsResponse);
+  rpc ImportSkill(ImportSkillRequest) returns (ImportSkillResponse);
   rpc ListCommands(ListCommandsRequest) returns (ListCommandsResponse);
   rpc GetFileDiff(GetFileDiffRequest) returns (GetFileDiffResponse);
   rpc StageWorkspaceFiles(StageWorkspaceFilesRequest) returns (StageWorkspaceFilesResponse);
@@ -161,6 +163,39 @@ message ReadSkillContentResponse {
   string source_plugin_id = 6;
   string source_market_id = 7;
   string path = 8;
+}
+
+message ScanLocalSkillsRequest {
+  string workspace_root = 1;
+}
+
+message LocalSkillCandidate {
+  string slug = 1;
+  string name = 2;
+  string description = 3;
+  string source_path = 4;
+  string source_origin = 5; // "agents" | "claude" | "codex" | "workspace"
+  bool already_managed = 6;
+  bool has_references = 7;
+}
+
+message ScanLocalSkillsResponse {
+  repeated LocalSkillCandidate candidates = 1;
+}
+
+message ImportSkillRequest {
+  string source_kind = 1; // "git" | "local"
+  string source_uri = 2;
+  string target_scope = 3; // "global" | "workspace"
+  string workspace_root = 4;
+  bool overwrite = 5;
+  string slug = 6;
+}
+
+message ImportSkillResponse {
+  SkillInfo skill = 1;
+  string installed_path = 2;
+  bool overwritten = 3;
 }
 
 message ListCommandsRequest {

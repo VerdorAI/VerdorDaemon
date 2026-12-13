@@ -501,6 +501,26 @@ type MarketSourceConfig struct {
 	Builtin       bool     `json:"builtin,omitempty"`         // 是否为官方内置源（不可删除）
 	PinnedPubkeys []string `json:"pinned_pubkeys,omitempty"`  // 可选：钉扎的 Ed25519 公钥列表
 	AuthSecretRef string   `json:"auth_secret_ref,omitempty"` // 可选：私有源凭据隔离引用键（绝不写明文令牌）
+	Scope         string   `json:"scope,omitempty"`           // 所属能力体系："verdor_plugin" | "agent_hub" | "hybrid"（缺省按 "hybrid" 处理）
+}
+
+// 市场源能力体系枚举常量（design/0037 v2）。
+const (
+	MarketSourceScopeVerdorPlugin = "verdor_plugin" // Verdor 插件体系源
+	MarketSourceScopeAgentHub     = "agent_hub"     // Agent MCP & 技能生态源
+	MarketSourceScopeHybrid       = "hybrid"        // 双区聚合源（插件 + MCP/Skill）
+)
+
+// NormalizeMarketSourceScope 归一化市场源能力体系标识，缺省或未知值回退为 [MarketSourceScopeHybrid]。
+func NormalizeMarketSourceScope(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MarketSourceScopeVerdorPlugin, "plugins", "plugin":
+		return MarketSourceScopeVerdorPlugin
+	case MarketSourceScopeAgentHub, "mcp_skills", "agent", "mcp":
+		return MarketSourceScopeAgentHub
+	default:
+		return MarketSourceScopeHybrid
+	}
 }
 
 // MarketSourceManager 是可选扩展接口，供支持维护 settings.json 中 market_sources[] 的 ConfigManager 实现。

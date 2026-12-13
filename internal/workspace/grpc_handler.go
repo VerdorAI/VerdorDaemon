@@ -240,6 +240,33 @@ func (h *WorkspaceServiceHandler) UpdateSessionSkills(ctx context.Context, req *
 	}, nil
 }
 
+// ScanLocalSkills 只读扫描本机常见技能目录及可选工作区中的合法 SKILL.md 候选并去重标注托管状态。
+func (h *WorkspaceServiceHandler) ScanLocalSkills(ctx context.Context, req *corev1.ScanLocalSkillsRequest) (*corev1.ScanLocalSkillsResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	candidates, err := h.manager.ScanLocalSkills(ctx, req.GetWorkspaceRoot())
+	if err != nil {
+		return nil, mapWorkspaceError(err)
+	}
+	return &corev1.ScanLocalSkillsResponse{Candidates: candidates}, nil
+}
+
+// ImportSkill 将本地目录或 Git 仓库中的合法技能防软链逃逸地原子导入至全局或工作区托管目录。
+func (h *WorkspaceServiceHandler) ImportSkill(ctx context.Context, req *corev1.ImportSkillRequest) (*corev1.ImportSkillResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	resp, err := h.manager.ImportSkill(ctx, req)
+	if err != nil {
+		return nil, mapWorkspaceError(err)
+	}
+	if h.skills != nil {
+		h.skills.InvalidateProject("")
+	}
+	return resp, nil
+}
+
 // ListCommands 返回内置斜杠命令清单；若提供非空 session_id 且配置了 [CapabilitiesResolver]，
 // 则根据会话所属 Harness 的能力按需过滤检查点回滚与核心模型目录相关命令。
 func (h *WorkspaceServiceHandler) ListCommands(ctx context.Context, req *corev1.ListCommandsRequest) (*corev1.ListCommandsResponse, error) {

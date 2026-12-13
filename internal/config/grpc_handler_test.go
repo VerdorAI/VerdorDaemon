@@ -430,11 +430,11 @@ func TestMarketSourcesBuiltinProtectionAndValidation(t *testing.T) {
 		t.Fatalf("expected 1 default official market source, got %d", len(sources))
 	}
 	off := sources[0]
-	if off.ID != OfficialMarketSourceID || off.Name != OfficialMarketSourceName || off.Kind != OfficialMarketSourceKind || off.URL != OfficialMarketSourceURL || !off.Builtin || !off.Enabled {
+	if off.ID != OfficialMarketSourceID || off.Name != OfficialMarketSourceName || off.Kind != OfficialMarketSourceKind || off.URL != OfficialMarketSourceURL || !off.Builtin || !off.Enabled || off.Scope != contracts.MarketSourceScopeHybrid {
 		t.Fatalf("unexpected default official market source: %+v", off)
 	}
 
-	// 2. 允许新增自定义 static_index 与 http_api 源，官方源始终排首位。
+	// 2. 允许新增自定义 static_index 与 http_api 源，官方源始终排首位，且持久化归一化后的 scope。
 	added, err := mgr.UpsertMarketSource(ctx, contracts.MarketSourceConfig{
 		ID:            "acme-internal",
 		Name:          "Acme 内部市场",
@@ -443,16 +443,17 @@ func TestMarketSourcesBuiltinProtectionAndValidation(t *testing.T) {
 		Enabled:       true,
 		Builtin:       true, // 自定义源企图伪造 builtin=true 必须被强制清零
 		AuthSecretRef: "market_acme_token",
+		Scope:         "mcp_skills", // 别名归一为 agent_hub
 	})
 	if err != nil {
 		t.Fatalf("UpsertMarketSource(acme-internal) failed: %v", err)
 	}
-	if added.Builtin {
-		t.Fatalf("custom market source must not be marked builtin: %+v", added)
+	if added.Builtin || added.Scope != contracts.MarketSourceScopeAgentHub {
+		t.Fatalf("custom market source must not be marked builtin and must normalize scope to agent_hub: %+v", added)
 	}
 	sources, err = mgr.ListMarketSources(ctx)
-	if err != nil || len(sources) != 2 || sources[0].ID != OfficialMarketSourceID || sources[1].ID != "acme-internal" {
-		t.Fatalf("unexpected sources order after add: %+v err=%v", sources, err)
+	if err != nil || len(sources) != 2 || sources[0].ID != OfficialMarketSourceID || sources[1].ID != "acme-internal" || sources[1].Scope != contracts.MarketSourceScopeAgentHub {
+		t.Fatalf("unexpected sources order or scope after add: %+v err=%v", sources, err)
 	}
 
 	// 3. 官方源允许用户显式关闭 enabled，但严禁篡改 URL/kind 或删除。

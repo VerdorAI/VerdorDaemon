@@ -276,7 +276,7 @@ func (s *Service) inspectResolved(ctx context.Context, sourceID, listingID, requ
 		VerificationBadge:         normalizeVerificationBadge(*src, listing.VerificationBadge),
 		SelectedArtifact:          artifactToProto(selected),
 		Permissions:               append([]string(nil), listing.Permissions...),
-		EnvRequirements:           extractEnvRequirements(listing, existingSecrets),
+		EnvRequirements:           extractEnvRequirementsWithVersion(listing, ver, existingSecrets),
 		RequiresExecutionApproval: requiresApproval,
 		CompatWarnings:            compatWarnings,
 		IdConflict:                idConflict,
@@ -451,6 +451,10 @@ func sanitizeIdentifier(raw string) string {
 var envPlaceholderRegex = regexp.MustCompile(`\$\{(?:SECRET:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
 
 func extractEnvRequirements(listing *ListingWire, existingSecrets map[string]string) []*corev1.ImportEnvRequirement {
+	return extractEnvRequirementsWithVersion(listing, nil, existingSecrets)
+}
+
+func extractEnvRequirementsWithVersion(listing *ListingWire, ver *VersionWire, existingSecrets map[string]string) []*corev1.ImportEnvRequirement {
 	if listing == nil {
 		return nil
 	}
@@ -486,14 +490,20 @@ func extractEnvRequirements(listing *ListingWire, existingSecrets map[string]str
 		}
 	}
 
-	for _, er := range listing.EnvRequirements {
-		if len(er.ReferencedBy) == 0 {
-			addRef(er.Name, er.Required, er.DefaultValue, "")
-		} else {
-			for _, ref := range er.ReferencedBy {
-				addRef(er.Name, er.Required, er.DefaultValue, ref)
+	addEnvList := func(list []EnvRequirementWire) {
+		for _, er := range list {
+			if len(er.ReferencedBy) == 0 {
+				addRef(er.Name, er.Required, er.DefaultValue, "")
+			} else {
+				for _, ref := range er.ReferencedBy {
+					addRef(er.Name, er.Required, er.DefaultValue, ref)
+				}
 			}
 		}
+	}
+	addEnvList(listing.EnvRequirements)
+	if ver != nil {
+		addEnvList(ver.EnvRequirements)
 	}
 
 	scanStr := func(val, ref string) {
