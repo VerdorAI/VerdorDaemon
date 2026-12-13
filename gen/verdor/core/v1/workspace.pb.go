@@ -2279,7 +2279,12 @@ type WriteWorkspaceFileRequest struct {
 	RelativePath  string                 `protobuf:"bytes,2,opt,name=relative_path,json=relativePath,proto3" json:"relative_path,omitempty"`
 	TextContent   string                 `protobuf:"bytes,3,opt,name=text_content,json=textContent,proto3" json:"text_content,omitempty"`
 	// Optional optimistic concurrency guard: when non-empty, must match current file sha256.
+	// Empty string is only allowed for creating a new file when create_if_missing=true, or force_overwrite=true.
 	ExpectedSha256 string `protobuf:"bytes,4,opt,name=expected_sha256,json=expectedSha256,proto3" json:"expected_sha256,omitempty"`
+	// When true and expected_sha256 is empty, allow atomically creating a missing file inside workspace_root.
+	CreateIfMissing bool `protobuf:"varint,5,opt,name=create_if_missing,json=createIfMissing,proto3" json:"create_if_missing,omitempty"`
+	// When true, bypass expected_sha256 conflict rejection and overwrite the target regular file.
+	ForceOverwrite bool `protobuf:"varint,6,opt,name=force_overwrite,json=forceOverwrite,proto3" json:"force_overwrite,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -2342,12 +2347,31 @@ func (x *WriteWorkspaceFileRequest) GetExpectedSha256() string {
 	return ""
 }
 
+func (x *WriteWorkspaceFileRequest) GetCreateIfMissing() bool {
+	if x != nil {
+		return x.CreateIfMissing
+	}
+	return false
+}
+
+func (x *WriteWorkspaceFileRequest) GetForceOverwrite() bool {
+	if x != nil {
+		return x.ForceOverwrite
+	}
+	return false
+}
+
 type WriteWorkspaceFileResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TotalBytes    uint64                 `protobuf:"varint,1,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
 	Sha256        string                 `protobuf:"bytes,2,opt,name=sha256,proto3" json:"sha256,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ModTimeUnixMs int64                  `protobuf:"varint,3,opt,name=mod_time_unix_ms,json=modTimeUnixMs,proto3" json:"mod_time_unix_ms,omitempty"`
+	Conflict      bool                   `protobuf:"varint,4,opt,name=conflict,proto3" json:"conflict,omitempty"`
+	// Populated when conflict=true so the client can render latest-disk vs local-draft diff.
+	LatestTextContent string `protobuf:"bytes,5,opt,name=latest_text_content,json=latestTextContent,proto3" json:"latest_text_content,omitempty"`
+	LatestSha256      string `protobuf:"bytes,6,opt,name=latest_sha256,json=latestSha256,proto3" json:"latest_sha256,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *WriteWorkspaceFileResponse) Reset() {
@@ -2390,6 +2414,34 @@ func (x *WriteWorkspaceFileResponse) GetTotalBytes() uint64 {
 func (x *WriteWorkspaceFileResponse) GetSha256() string {
 	if x != nil {
 		return x.Sha256
+	}
+	return ""
+}
+
+func (x *WriteWorkspaceFileResponse) GetModTimeUnixMs() int64 {
+	if x != nil {
+		return x.ModTimeUnixMs
+	}
+	return 0
+}
+
+func (x *WriteWorkspaceFileResponse) GetConflict() bool {
+	if x != nil {
+		return x.Conflict
+	}
+	return false
+}
+
+func (x *WriteWorkspaceFileResponse) GetLatestTextContent() string {
+	if x != nil {
+		return x.LatestTextContent
+	}
+	return ""
+}
+
+func (x *WriteWorkspaceFileResponse) GetLatestSha256() string {
+	if x != nil {
+		return x.LatestSha256
 	}
 	return ""
 }
@@ -2867,16 +2919,22 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\rdetected_mime\x18\x05 \x01(\tR\fdetectedMime\x12\x1f\n" +
 	"\vtotal_bytes\x18\x06 \x01(\x04R\n" +
 	"totalBytes\x12\x16\n" +
-	"\x06sha256\x18\a \x01(\tR\x06sha256\"\xb3\x01\n" +
+	"\x06sha256\x18\a \x01(\tR\x06sha256\"\x88\x02\n" +
 	"\x19WriteWorkspaceFileRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12#\n" +
 	"\rrelative_path\x18\x02 \x01(\tR\frelativePath\x12!\n" +
 	"\ftext_content\x18\x03 \x01(\tR\vtextContent\x12'\n" +
-	"\x0fexpected_sha256\x18\x04 \x01(\tR\x0eexpectedSha256\"U\n" +
+	"\x0fexpected_sha256\x18\x04 \x01(\tR\x0eexpectedSha256\x12*\n" +
+	"\x11create_if_missing\x18\x05 \x01(\bR\x0fcreateIfMissing\x12'\n" +
+	"\x0fforce_overwrite\x18\x06 \x01(\bR\x0eforceOverwrite\"\xef\x01\n" +
 	"\x1aWriteWorkspaceFileResponse\x12\x1f\n" +
 	"\vtotal_bytes\x18\x01 \x01(\x04R\n" +
 	"totalBytes\x12\x16\n" +
-	"\x06sha256\x18\x02 \x01(\tR\x06sha256\"\x9b\x01\n" +
+	"\x06sha256\x18\x02 \x01(\tR\x06sha256\x12'\n" +
+	"\x10mod_time_unix_ms\x18\x03 \x01(\x03R\rmodTimeUnixMs\x12\x1a\n" +
+	"\bconflict\x18\x04 \x01(\bR\bconflict\x12.\n" +
+	"\x13latest_text_content\x18\x05 \x01(\tR\x11latestTextContent\x12#\n" +
+	"\rlatest_sha256\x18\x06 \x01(\tR\flatestSha256\"\x9b\x01\n" +
 	"\x17ReadExternalFileRequest\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12!\n" +
 	"\foffset_bytes\x18\x02 \x01(\rR\voffsetBytes\x12\x1b\n" +

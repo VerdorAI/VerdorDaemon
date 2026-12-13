@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -314,11 +315,15 @@ func TestWriteWorkspaceFileAndCAS(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "src", "app.ts"), []byte("export const a = 1;\n"), 0o644); err != nil {
+	appPath := filepath.Join(root, "src", "app.ts")
+	if err := os.WriteFile(appPath, []byte("export const a = 1;\n"), 0o640); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if err := os.Symlink(filepath.Join(root, "src", "app.ts"), filepath.Join(root, "src", "link.ts")); err != nil {
-		t.Fatalf("symlink: %v", err)
+	if err := os.Symlink(appPath, filepath.Join(root, "src", "link.ts")); err != nil {
+		t.Fatalf("symlink file: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(root, "src"), filepath.Join(root, "link-src")); err != nil {
+		t.Fatalf("symlink dir: %v", err)
 	}
 
 	m := NewManager()
@@ -329,7 +334,7 @@ func TestWriteWorkspaceFileAndCAS(t *testing.T) {
 		t.Fatalf("ReadWorkspaceFile: %v", err)
 	}
 
-	// 1. 乐观锁匹配时正常写回并更新 SHA-256
+	// 1. 乐观锁匹配时正常原子写回、更新 SHA-256、返回 mod_time_unix_ms 且保留原有权限。
 	updated, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
 		WorkspaceRoot:  root,
 		RelativePath:   "src/app.ts",
@@ -339,34 +344,77 @@ func TestWriteWorkspaceFileAndCAS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteWorkspaceFile: %v", err)
 	}
+	if updated.GetConflict() {
+		t.Fatalf("expected conflict=false, got %+v", updated)
+	}
 	if updated.GetSha256() == "" || updated.GetSha256() == initial.GetSha256() {
 		t.Fatalf("expected updated sha256, got %q", updated.GetSha256())
+	}
+	if updated.GetModTimeUnixMs() <= 0 {
+		t.Fatalf("expected positive mod_time_unix_ms, got %d", updated.GetModTimeUnixMs())
+	}
+	if info, statErr := os.Stat(appPath); statErr != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("expected preserved mode 0640, got mode=%v err=%v", info.Mode().Perm(), statErr)
 	}
 	reRead, err := m.ReadWorkspaceFile(ctx, root, "src/app.ts", 0, 0, false)
 	if err != nil || reRead.GetTextContent() != "export const a = 2;\n" || reRead.GetSha256() != updated.GetSha256() {
 		t.Fatalf("reRead mismatch: resp=%+v err=%v", reRead, err)
 	}
 
-	// 2. 过期 expected_sha256 返回 FailedPrecondition
-	if _, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
+	// 2. 过期 expected_sha256 返回 nil error + conflict=true 及最新磁盘文本与摘要（不覆盖磁盘）。
+	conflictResp, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
 		WorkspaceRoot:  root,
 		RelativePath:   "src/app.ts",
 		TextContent:    "export const a = 3;\n",
 		ExpectedSha256: initial.GetSha256(),
-	}); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("expected FailedPrecondition on stale sha256, got %v", err)
+	})
+	if err != nil {
+		t.Fatalf("expected nil error on CAS conflict, got %v", err)
+	}
+	if !conflictResp.GetConflict() ||
+		conflictResp.GetLatestTextContent() != "export const a = 2;\n" ||
+		conflictResp.GetLatestSha256() != updated.GetSha256() ||
+		conflictResp.GetSha256() != updated.GetSha256() ||
+		conflictResp.GetTotalBytes() != uint64(len("export const a = 2;\n")) ||
+		conflictResp.GetModTimeUnixMs() <= 0 {
+		t.Fatalf("unexpected conflict response: %+v", conflictResp)
+	}
+	afterConflict, err := m.ReadWorkspaceFile(ctx, root, "src/app.ts", 0, 0, false)
+	if err != nil || afterConflict.GetTextContent() != "export const a = 2;\n" {
+		t.Fatalf("conflict should not overwrite file: resp=%+v err=%v", afterConflict, err)
 	}
 
-	// 3. 拒绝符号链接、目录、路径越界与含 NUL 内容
+	// 3. force_overwrite=true 时忽略过期 expected_sha256 并强制覆盖。
+	forced, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
+		WorkspaceRoot:  root,
+		RelativePath:   "src/app.ts",
+		TextContent:    "export const a = 3;\n",
+		ExpectedSha256: initial.GetSha256(),
+		ForceOverwrite: true,
+	})
+	if err != nil {
+		t.Fatalf("force overwrite failed: %v", err)
+	}
+	if forced.GetConflict() || forced.GetModTimeUnixMs() <= 0 {
+		t.Fatalf("unexpected force overwrite response: %+v", forced)
+	}
+	afterForce, err := m.ReadWorkspaceFile(ctx, root, "src/app.ts", 0, 0, false)
+	if err != nil || afterForce.GetTextContent() != "export const a = 3;\n" || afterForce.GetSha256() != forced.GetSha256() {
+		t.Fatalf("after force overwrite mismatch: resp=%+v err=%v", afterForce, err)
+	}
+
+	// 4. 拒绝符号链接文件、符号链接父目录、目录、路径越界、含 NUL 内容与非法 UTF-8。
 	for _, tc := range []struct {
 		rel  string
 		body string
 		code codes.Code
 	}{
 		{"src/link.ts", "hijack", codes.PermissionDenied},
+		{"link-src/app.ts", "hijack-parent", codes.PermissionDenied},
 		{"src", "dir", codes.InvalidArgument},
 		{"../outside.txt", "escape", codes.InvalidArgument},
 		{"src/app.ts", "bad\x00byte", codes.InvalidArgument},
+		{"src/app.ts", string([]byte{0xff, 0xfe}), codes.InvalidArgument},
 	} {
 		if _, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
 			WorkspaceRoot: root,
@@ -375,5 +423,326 @@ func TestWriteWorkspaceFileAndCAS(t *testing.T) {
 		}); status.Code(err) != tc.code {
 			t.Fatalf("WriteWorkspaceFile(%q): got %v, want %v", tc.rel, status.Code(err), tc.code)
 		}
+	}
+
+	assertNoTempFiles(t, filepath.Join(root, "src"))
+	assertWriteLockMapEmpty(t, m)
+}
+
+func TestWriteWorkspaceFileExternalDeleteAndCreateIfMissing(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	writeFixture(t, root, "docs/note.md", []byte("# v1\n"))
+	if err := os.Symlink(filepath.Join(root, "docs"), filepath.Join(root, "docs-link")); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+
+	m := NewManager()
+	handler := NewWorkspaceServiceHandler(m, nil)
+
+	initial, err := m.ReadWorkspaceFile(ctx, root, "docs/note.md", 0, 0, false)
+	if err != nil {
+		t.Fatalf("ReadWorkspaceFile: %v", err)
+	}
+	// 模拟外部删除。
+	if err := os.Remove(filepath.Join(root, "docs", "note.md")); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	// 1. create_if_missing=false 拒绝写回缺失文件并返回 NotFound。
+	if _, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
+		WorkspaceRoot:   root,
+		RelativePath:    "docs/note.md",
+		TextContent:     "# v2\n",
+		CreateIfMissing: false,
+	}); status.Code(err) != codes.NotFound {
+		t.Fatalf("expected NotFound when create_if_missing=false, got %v", err)
+	}
+
+	// 2. create_if_missing=true 但携带非空 expected_sha256 且非强制覆盖时，仍返回 NotFound 以便前端感知外部删除。
+	if _, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
+		WorkspaceRoot:   root,
+		RelativePath:    "docs/note.md",
+		TextContent:     "# v2\n",
+		ExpectedSha256:  initial.GetSha256(),
+		CreateIfMissing: true,
+	}); status.Code(err) != codes.NotFound {
+		t.Fatalf("expected NotFound when create_if_missing=true with expected_sha256, got %v", err)
+	}
+
+	// 3. create_if_missing=true 且 expected_sha256 为空时原子重建，并支持自动创建嵌套父目录。
+	recreated, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
+		WorkspaceRoot:   root,
+		RelativePath:    "docs/nested/new-note.md",
+		TextContent:     "# recreated\n",
+		CreateIfMissing: true,
+	})
+	if err != nil {
+		t.Fatalf("recreate failed: %v", err)
+	}
+	if recreated.GetConflict() || recreated.GetTotalBytes() != uint64(len("# recreated\n")) || recreated.GetModTimeUnixMs() <= 0 {
+		t.Fatalf("unexpected recreate response: %+v", recreated)
+	}
+	readBack, err := m.ReadWorkspaceFile(ctx, root, "docs/nested/new-note.md", 0, 0, false)
+	if err != nil || readBack.GetTextContent() != "# recreated\n" || readBack.GetSha256() != recreated.GetSha256() {
+		t.Fatalf("readBack mismatch: resp=%+v err=%v", readBack, err)
+	}
+
+	// 4. create_if_missing=true 且 force_overwrite=true 时即使带旧 expected_sha256 也允许重建缺失文件。
+	forcedRecreate, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
+		WorkspaceRoot:   root,
+		RelativePath:    "docs/note.md",
+		TextContent:     "# restored\n",
+		ExpectedSha256:  initial.GetSha256(),
+		CreateIfMissing: true,
+		ForceOverwrite:  true,
+	})
+	if err != nil || forcedRecreate.GetConflict() {
+		t.Fatalf("forced recreate failed: resp=%+v err=%v", forcedRecreate, err)
+	}
+
+	// 5. 严禁通过符号链接父目录创建文件。
+	if _, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
+		WorkspaceRoot:   root,
+		RelativePath:    "docs-link/escaped-new.md",
+		TextContent:     "# nope\n",
+		CreateIfMissing: true,
+	}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected PermissionDenied for symlink parent create, got %v", err)
+	}
+
+	assertNoTempFiles(t, filepath.Join(root, "docs"))
+	assertNoTempFiles(t, filepath.Join(root, "docs", "nested"))
+	assertWriteLockMapEmpty(t, m)
+}
+
+func TestWriteWorkspaceFileConcurrentSameSHARace(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	writeFixture(t, root, "README.md", []byte("# initial\n"))
+
+	m := NewManager()
+	initial, err := m.ReadWorkspaceFile(ctx, root, "README.md", 0, 0, false)
+	if err != nil {
+		t.Fatalf("ReadWorkspaceFile: %v", err)
+	}
+
+	const workers = 16
+	type outcome struct {
+		idx  int
+		body string
+		resp *corev1.WriteWorkspaceFileResponse
+		err  error
+	}
+	results := make([]outcome, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			body := fmt.Sprintf("# writer-%02d\n", idx)
+			resp, werr := m.WriteWorkspaceFile(ctx, root, "README.md", body, initial.GetSha256(), contracts.WriteWorkspaceFileOptions{})
+			results[idx] = outcome{idx: idx, body: body, resp: resp, err: werr}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var (
+		succeeded int
+		conflicts int
+		winner    outcome
+	)
+	for _, r := range results {
+		if r.err != nil {
+			t.Fatalf("worker %d returned unexpected error: %v", r.idx, r.err)
+		}
+		if r.resp.GetConflict() {
+			conflicts++
+		} else {
+			succeeded++
+			winner = r
+		}
+	}
+	if succeeded != 1 || conflicts != workers-1 {
+		t.Fatalf("expected strictly 1 success and %d conflicts, got succeeded=%d conflicts=%d", workers-1, succeeded, conflicts)
+	}
+	for _, r := range results {
+		if r.resp.GetConflict() {
+			if r.resp.GetLatestTextContent() != winner.body || r.resp.GetLatestSha256() != winner.resp.GetSha256() {
+				t.Fatalf("conflict worker %d got latest=(%q, %q), want winner=(%q, %q)",
+					r.idx, r.resp.GetLatestTextContent(), r.resp.GetLatestSha256(), winner.body, winner.resp.GetSha256())
+			}
+		}
+	}
+	finalRead, err := m.ReadWorkspaceFile(ctx, root, "README.md", 0, 0, false)
+	if err != nil || finalRead.GetTextContent() != winner.body || finalRead.GetSha256() != winner.resp.GetSha256() {
+		t.Fatalf("final file mismatch: resp=%+v err=%v want=%q", finalRead, err, winner.body)
+	}
+	assertNoTempFiles(t, root)
+	assertWriteLockMapEmpty(t, m)
+}
+
+func TestWriteWorkspaceFileConcurrentCreateRace(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	m := NewManager()
+
+	const workers = 12
+	type outcome struct {
+		idx  int
+		body string
+		resp *corev1.WriteWorkspaceFileResponse
+		err  error
+	}
+	results := make([]outcome, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			body := fmt.Sprintf("# created-%02d\n", idx)
+			resp, werr := m.WriteWorkspaceFile(ctx, root, "created/doc.md", body, "", contracts.WriteWorkspaceFileOptions{
+				CreateIfMissing: true,
+			})
+			results[idx] = outcome{idx: idx, body: body, resp: resp, err: werr}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var (
+		succeeded int
+		conflicts int
+		winner    outcome
+	)
+	for _, r := range results {
+		if r.err != nil {
+			t.Fatalf("worker %d returned unexpected error: %v", r.idx, r.err)
+		}
+		if r.resp.GetConflict() {
+			conflicts++
+		} else {
+			succeeded++
+			winner = r
+		}
+	}
+	if succeeded != 1 || conflicts != workers-1 {
+		t.Fatalf("expected strictly 1 create success and %d conflicts, got succeeded=%d conflicts=%d", workers-1, succeeded, conflicts)
+	}
+	for _, r := range results {
+		if r.resp.GetConflict() {
+			if r.resp.GetLatestTextContent() != winner.body || r.resp.GetLatestSha256() != winner.resp.GetSha256() {
+				t.Fatalf("conflict worker %d got latest=(%q, %q), want winner=(%q, %q)",
+					r.idx, r.resp.GetLatestTextContent(), r.resp.GetLatestSha256(), winner.body, winner.resp.GetSha256())
+			}
+		}
+	}
+	assertNoTempFiles(t, filepath.Join(root, "created"))
+	assertWriteLockMapEmpty(t, m)
+}
+
+func TestWriteWorkspaceFileMultiMountAliasConcurrency(t *testing.T) {
+	ctx := context.Background()
+	realRoot := t.TempDir()
+	aliasContainer := t.TempDir()
+	symlinkRoot := filepath.Join(aliasContainer, "mount-alias")
+	if err := os.Symlink(realRoot, symlinkRoot); err != nil {
+		t.Fatalf("symlink root: %v", err)
+	}
+	writeFixture(t, realRoot, "docs/guide.md", []byte("# base\n"))
+	subRoot := filepath.Join(realRoot, "docs")
+
+	m := NewManager()
+	initial, err := m.ReadWorkspaceFile(ctx, realRoot, "docs/guide.md", 0, 0, false)
+	if err != nil {
+		t.Fatalf("ReadWorkspaceFile: %v", err)
+	}
+
+	type targetAlias struct {
+		root string
+		rel  string
+	}
+	aliases := []targetAlias{
+		{root: realRoot, rel: "docs/guide.md"},
+		{root: symlinkRoot, rel: "./docs/sub/../guide.md"},
+		{root: subRoot, rel: "guide.md"},
+	}
+
+	const workers = 18
+	type outcome struct {
+		idx  int
+		body string
+		resp *corev1.WriteWorkspaceFileResponse
+		err  error
+	}
+	results := make([]outcome, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			alias := aliases[idx%len(aliases)]
+			body := fmt.Sprintf("# alias-writer-%02d\n", idx)
+			resp, werr := m.WriteWorkspaceFile(ctx, alias.root, alias.rel, body, initial.GetSha256(), contracts.WriteWorkspaceFileOptions{})
+			results[idx] = outcome{idx: idx, body: body, resp: resp, err: werr}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var (
+		succeeded int
+		conflicts int
+		winner    outcome
+	)
+	for _, r := range results {
+		if r.err != nil {
+			t.Fatalf("worker %d returned unexpected error: %v", r.idx, r.err)
+		}
+		if r.resp.GetConflict() {
+			conflicts++
+		} else {
+			succeeded++
+			winner = r
+		}
+	}
+	if succeeded != 1 || conflicts != workers-1 {
+		t.Fatalf("expected strictly 1 success across mount aliases and %d conflicts, got succeeded=%d conflicts=%d", workers-1, succeeded, conflicts)
+	}
+	finalRead, err := m.ReadWorkspaceFile(ctx, realRoot, "docs/guide.md", 0, 0, false)
+	if err != nil || finalRead.GetTextContent() != winner.body || finalRead.GetSha256() != winner.resp.GetSha256() {
+		t.Fatalf("final file mismatch: resp=%+v err=%v want=%q", finalRead, err, winner.body)
+	}
+	assertNoTempFiles(t, subRoot)
+	assertWriteLockMapEmpty(t, m)
+}
+
+func assertNoTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", dir, err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".verdor-tmp-") {
+			t.Fatalf("found leftover temporary file %q in %s", entry.Name(), dir)
+		}
+	}
+}
+
+func assertWriteLockMapEmpty(t *testing.T, m *Manager) {
+	t.Helper()
+	m.fileWrites.mu.Lock()
+	remaining := len(m.fileWrites.locks)
+	m.fileWrites.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected keyedWriteLocks map to be empty, got %d remaining entries", remaining)
 	}
 }

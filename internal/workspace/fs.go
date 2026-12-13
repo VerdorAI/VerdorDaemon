@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -151,11 +152,19 @@ func (m *Manager) ReadWorkspaceFile(ctx context.Context, workspaceRoot, relative
 	return readRegularFilePreview(ctx, file, rel, offsetBytes, maxBytes, allowBinaryImage)
 }
 
-// WriteWorkspaceFile 在工作区边界内将 UTF-8 文本安全写回已有常规文件。
-// 严格通过 os.OpenRoot 限制边界、拒绝符号链接与目录，并在提供 expectedSHA256 时执行乐观锁防覆盖校验。
+// WriteWorkspaceFile 在工作区边界内将 UTF-8 文本原子写回常规文件。
+//
+// 严格通过 os.OpenRoot 限制边界、拒绝符号链接与目录，并按规范化物理目标路径加进程内互斥锁，
+// 确保多挂载别名或软链根指向同一真实文件时的并发写回严格串行执行。
+// 在锁内复核目标存在性与 expectedSHA256 乐观锁：
+//   - 当目标不存在时，仅在 opts.CreateIfMissing 且（expectedSHA256 为空或 opts.ForceOverwrite）时允许新建；
+//   - 当目标已存在且 !opts.ForceOverwrite，若 expectedSHA256 不匹配（或 CreateIfMissing 并发创建时目标已被他人抢先创建），
+//     返回 conflict=true 及最新磁盘文本与摘要而不覆盖文件；
+//   - 写盘采用同目录临时文件 Write + Sync + Close + Rename 原子替换，任何失败均清理临时文件。
 func (m *Manager) WriteWorkspaceFile(
 	ctx context.Context,
 	workspaceRoot, relativePath, textContent, expectedSHA256 string,
+	opts contracts.WriteWorkspaceFileOptions,
 ) (*corev1.WriteWorkspaceFileResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -174,59 +183,152 @@ func (m *Manager) WriteWorkspaceFile(
 	}
 	defer root.Close()
 
-	linfo, err := root.Lstat(rel)
-	if err != nil {
-		return nil, workspacePathError(err)
+	realRoot, evalErr := filepath.EvalSymlinks(root.Name())
+	if evalErr != nil {
+		realRoot = filepath.Clean(root.Name())
 	}
-	if linfo.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: refusing to write through symlink %q", os.ErrPermission, rel)
+	lockKey := filepath.Join(realRoot, filepath.FromSlash(rel))
+	unlock := m.fileWrites.lock(lockKey)
+	defer unlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	if !linfo.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %q is not a regular file", contracts.ErrInvalidArgument, rel)
+
+	// 校验所有已存在祖先目录段不得为符号链接或非目录，阻断借道父软链写入。
+	parentDir := path.Dir(rel)
+	if parentDir != "." {
+		var cur string
+		for _, seg := range strings.Split(parentDir, "/") {
+			cur = path.Join(cur, seg)
+			pinfo, perr := root.Lstat(cur)
+			if errors.Is(perr, os.ErrNotExist) {
+				break
+			}
+			if perr != nil {
+				return nil, workspacePathError(perr)
+			}
+			if pinfo.Mode()&os.ModeSymlink != 0 {
+				return nil, fmt.Errorf("%w: refusing to write through symlink directory %q", os.ErrPermission, cur)
+			}
+			if !pinfo.IsDir() {
+				return nil, fmt.Errorf("%w: parent path %q is not a directory", contracts.ErrInvalidArgument, cur)
+			}
+		}
 	}
 
 	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
-	if expected != "" {
-		existingFile, openErr := root.Open(rel)
-		if openErr != nil {
-			return nil, workspacePathError(openErr)
+	var (
+		existed bool
+		perm    fs.FileMode = 0o644
+	)
+
+	linfo, err := root.Lstat(rel)
+	if errors.Is(err, os.ErrNotExist) {
+		if !opts.CreateIfMissing || (expected != "" && !opts.ForceOverwrite) {
+			return nil, workspacePathError(err)
 		}
-		currentHash, _, _, inspectErr := inspectWorkspaceFile(ctx, existingFile, false)
-		_ = existingFile.Close()
-		if inspectErr != nil {
-			return nil, inspectErr
+		if parentDir != "." {
+			if mkErr := root.MkdirAll(parentDir, 0o755); mkErr != nil {
+				return nil, workspacePathError(mkErr)
+			}
 		}
-		if strings.ToLower(currentHash) != expected {
-			return nil, fmt.Errorf("%w: file %q was modified externally (sha256 mismatch)", contracts.ErrPreconditionFailed, rel)
+	} else if err != nil {
+		return nil, workspacePathError(err)
+	} else {
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: refusing to write through symlink %q", os.ErrPermission, rel)
+		}
+		if !linfo.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: %q is not a regular file", contracts.ErrInvalidArgument, rel)
+		}
+		existed = true
+		if existingPerm := linfo.Mode().Perm(); existingPerm != 0 {
+			perm = existingPerm
+		}
+
+		if !opts.ForceOverwrite && (expected != "" || opts.CreateIfMissing) {
+			existingFile, openErr := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			if openErr != nil {
+				return nil, workspacePathError(openErr)
+			}
+			actualInfo, statErr := existingFile.Stat()
+			if statErr != nil {
+				_ = existingFile.Close()
+				return nil, workspacePathError(statErr)
+			}
+			if !actualInfo.Mode().IsRegular() || !os.SameFile(linfo, actualInfo) {
+				_ = existingFile.Close()
+				return nil, fmt.Errorf("%w: refusing to write target %q after concurrent file replacement", os.ErrPermission, rel)
+			}
+			currentHash, currentBytes, latestText, readErr := readWorkspaceFileForConflict(ctx, existingFile)
+			_ = existingFile.Close()
+			if readErr != nil {
+				return nil, readErr
+			}
+			if expected == "" || strings.ToLower(currentHash) != expected {
+				return &corev1.WriteWorkspaceFileResponse{
+					TotalBytes:        uint64(currentBytes),
+					Sha256:            currentHash,
+					ModTimeUnixMs:     actualInfo.ModTime().UnixMilli(),
+					Conflict:          true,
+					LatestTextContent: latestText,
+					LatestSha256:      currentHash,
+				}, nil
+			}
 		}
 	}
 
-	perm := linfo.Mode().Perm()
-	if perm == 0 {
-		perm = 0o644
+	tmpRel, err := workspaceTempSiblingPath(rel)
+	if err != nil {
+		return nil, err
 	}
-	file, err := root.OpenFile(rel, os.O_WRONLY|os.O_TRUNC, perm)
+	tmpFile, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return nil, workspacePathError(err)
 	}
-	if _, err := file.Write(payload); err != nil {
-		_ = file.Close()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = root.Remove(tmpRel)
+		}
+	}()
+
+	if existed {
+		if err := tmpFile.Chmod(perm); err != nil {
+			_ = tmpFile.Close()
+			return nil, workspacePathError(err)
+		}
+	}
+	if _, err := tmpFile.Write(payload); err != nil {
+		_ = tmpFile.Close()
 		return nil, workspacePathError(err)
 	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
 		return nil, workspacePathError(err)
 	}
-	if err := file.Close(); err != nil {
+	if err := tmpFile.Close(); err != nil {
 		return nil, workspacePathError(err)
+	}
+	if err := root.Rename(tmpRel, rel); err != nil {
+		return nil, workspacePathError(err)
+	}
+	renamed = true
+
+	var modTimeUnixMs int64
+	if statInfo, statErr := root.Lstat(rel); statErr == nil {
+		modTimeUnixMs = statInfo.ModTime().UnixMilli()
 	}
 
 	m.gitCache.invalidateStatus(root.Name())
 
 	sum := sha256.Sum256(payload)
 	return &corev1.WriteWorkspaceFileResponse{
-		TotalBytes: uint64(len(payload)),
-		Sha256:     hex.EncodeToString(sum[:]),
+		TotalBytes:    uint64(len(payload)),
+		Sha256:        hex.EncodeToString(sum[:]),
+		ModTimeUnixMs: modTimeUnixMs,
+		Conflict:      false,
 	}, nil
 }
 
@@ -773,6 +875,101 @@ func inspectWorkspaceFile(ctx context.Context, file *os.File, validText bool) (s
 		}
 		if err != nil {
 			return "", 0, false, err
+		}
+	}
+}
+
+type keyedWriteLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// keyedWriteLocks 按规范化物理目标路径维护带引用计数的进程内互斥锁，
+// 在最后一个等待者释放后自动回收条目，避免长生命周期进程内 map 无限增长。
+type keyedWriteLocks struct {
+	mu    sync.Mutex
+	locks map[string]*keyedWriteLockEntry
+}
+
+func (l *keyedWriteLocks) lock(key string) func() {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = make(map[string]*keyedWriteLockEntry)
+	}
+	entry, ok := l.locks[key]
+	if !ok {
+		entry = &keyedWriteLockEntry{}
+		l.locks[key] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.locks, key)
+		}
+		l.mu.Unlock()
+		entry.mu.Unlock()
+	}
+}
+
+func workspaceTempSiblingPath(rel string) (string, error) {
+	var randBuf [8]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		return "", fmt.Errorf("generate temporary file suffix: %w", err)
+	}
+	suffix := hex.EncodeToString(randBuf[:])
+	dir := path.Dir(rel)
+	base := path.Base(rel)
+	var tmpName string
+	if len(base) > 180 {
+		tmpName = fmt.Sprintf(".verdor-tmp-%s", suffix)
+	} else {
+		tmpName = fmt.Sprintf(".%s.verdor-tmp-%s", base, suffix)
+	}
+	if dir == "." {
+		return tmpName, nil
+	}
+	return path.Join(dir, tmpName), nil
+}
+
+// readWorkspaceFileForConflict 流式计算当前文件 SHA-256 与总字节数，并在其为不超过上限的有效 UTF-8 文本时回传正文。
+func readWorkspaceFileForConflict(ctx context.Context, file *os.File) (hashHex string, total int64, latestText string, err error) {
+	hasher := sha256.New()
+	buf := make([]byte, 32*1024)
+	var (
+		captured []byte
+		exceeded bool
+	)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", 0, "", err
+		}
+		n, readErr := file.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			hasher.Write(chunk)
+			total += int64(n)
+			if !exceeded {
+				if len(captured)+n > maxWriteTextBytes {
+					exceeded = true
+					captured = nil
+				} else {
+					captured = append(captured, chunk...)
+				}
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			if !exceeded && utf8.Valid(captured) && bytes.IndexByte(captured, 0) < 0 {
+				latestText = string(captured)
+			}
+			return hex.EncodeToString(hasher.Sum(nil)), total, latestText, nil
+		}
+		if readErr != nil {
+			return "", 0, "", readErr
 		}
 	}
 }

@@ -335,12 +335,22 @@ func (h *WorkspaceServiceHandler) ReadWorkspaceFile(ctx context.Context, req *co
 	return result, mapWorkspaceError(err)
 }
 
-// WriteWorkspaceFile 在工作区边界内安全写回文本文件。
+// WriteWorkspaceFile 在工作区边界内安全原子写回文本文件。
 func (h *WorkspaceServiceHandler) WriteWorkspaceFile(ctx context.Context, req *corev1.WriteWorkspaceFileRequest) (*corev1.WriteWorkspaceFileResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
 	}
-	result, err := h.manager.WriteWorkspaceFile(ctx, req.GetWorkspaceRoot(), req.GetRelativePath(), req.GetTextContent(), req.GetExpectedSha256())
+	result, err := h.manager.WriteWorkspaceFile(
+		ctx,
+		req.GetWorkspaceRoot(),
+		req.GetRelativePath(),
+		req.GetTextContent(),
+		req.GetExpectedSha256(),
+		contracts.WriteWorkspaceFileOptions{
+			CreateIfMissing: req.GetCreateIfMissing(),
+			ForceOverwrite:  req.GetForceOverwrite(),
+		},
+	)
 	return result, mapWorkspaceError(err)
 }
 

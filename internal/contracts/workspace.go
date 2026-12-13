@@ -6,6 +6,12 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 )
 
+// WriteWorkspaceFileOptions 控制 [WorkspaceManager.WriteWorkspaceFile] 的缺失新建与强制覆盖策略。
+type WriteWorkspaceFileOptions struct {
+	CreateIfMissing bool // 当目标文件不存在且 expectedSHA256 为空（或 ForceOverwrite=true）时允许原子新建
+	ForceOverwrite  bool // 忽略 expectedSHA256 冲突校验并直接覆盖目标常规文件
+}
+
 // WorkspaceManager 负责工作区边界校验、@mention 路径补全、文件读取与监听、Git 读写、Worktree 管理与技能发现。
 type WorkspaceManager interface {
 	// ValidateRoot 验证 workspaceRoot 为已存在的绝对目录并返回解析符号链接后的规范化路径。
@@ -35,8 +41,8 @@ type WorkspaceManager interface {
 	// ReadWorkspaceFile 返回文件元数据和分页文本或受限的完整位图预览。
 	ReadWorkspaceFile(ctx context.Context, workspaceRoot, relativePath string, offsetBytes, maxBytes uint32, allowBinaryImage bool) (*corev1.ReadWorkspaceFileResponse, error)
 
-	// WriteWorkspaceFile 在工作区边界内将 UTF-8 文本写回已有常规文件（支持可选 expectedSHA256 乐观锁校验）。
-	WriteWorkspaceFile(ctx context.Context, workspaceRoot, relativePath, textContent, expectedSHA256 string) (*corev1.WriteWorkspaceFileResponse, error)
+	// WriteWorkspaceFile 在工作区边界内将 UTF-8 文本原子写回常规文件（支持 expectedSHA256 乐观锁校验、缺失新建与强制覆盖）。
+	WriteWorkspaceFile(ctx context.Context, workspaceRoot, relativePath, textContent, expectedSHA256 string, opts WriteWorkspaceFileOptions) (*corev1.WriteWorkspaceFileResponse, error)
 
 	// ReadExternalFile 在受控只读预览语义下读取选中工作区之外的常规文件元数据与分页文本或白名单位图。
 	ReadExternalFile(ctx context.Context, targetPath string, offsetBytes, maxBytes uint32, allowBinaryImage bool) (*corev1.ReadExternalFileResponse, error)

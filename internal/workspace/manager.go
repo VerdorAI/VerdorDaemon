@@ -48,6 +48,7 @@ type Manager struct {
 	gitCache    gitCache                 // Git 状态与 Worktree 单飞合并及后台异步预热缓存
 	ignoreCache ignoreMatcherCache       // 目录 .gitignore 编译结果轻量指纹缓存
 	gitWrites   sync.Mutex               // 串行执行 Git 写操作及其状态读取
+	fileWrites  keyedWriteLocks          // 按规范化物理目标路径串行化文件原子写回的进程内互斥锁表
 	daemonDir   string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
 	pmMu        sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
 	projects    contracts.ProjectManager // 可选虚拟项目管理器（用于独立真根 os.OpenRoot 鉴权）

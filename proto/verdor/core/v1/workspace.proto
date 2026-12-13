@@ -270,12 +270,22 @@ message WriteWorkspaceFileRequest {
   string relative_path = 2;
   string text_content = 3;
   // Optional optimistic concurrency guard: when non-empty, must match current file sha256.
+  // Empty string is only allowed for creating a new file when create_if_missing=true, or force_overwrite=true.
   string expected_sha256 = 4;
+  // When true and expected_sha256 is empty, allow atomically creating a missing file inside workspace_root.
+  bool create_if_missing = 5;
+  // When true, bypass expected_sha256 conflict rejection and overwrite the target regular file.
+  bool force_overwrite = 6;
 }
 
 message WriteWorkspaceFileResponse {
   uint64 total_bytes = 1;
   string sha256 = 2;
+  int64 mod_time_unix_ms = 3;
+  bool conflict = 4;
+  // Populated when conflict=true so the client can render latest-disk vs local-draft diff.
+  string latest_text_content = 5;
+  string latest_sha256 = 6;
 }
 
 message ReadExternalFileRequest {
