@@ -271,6 +271,15 @@ func (s *WorkspaceServer) ReadWorkspaceFile(ctx context.Context, req *corev1.Rea
 	return result, mapDomainError(err)
 }
 
+// WriteWorkspaceFile 在工作区边界内将 UTF-8 文本写回常规文件。
+func (s *WorkspaceServer) WriteWorkspaceFile(ctx context.Context, req *corev1.WriteWorkspaceFileRequest) (*corev1.WriteWorkspaceFileResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	result, err := s.workspace.WriteWorkspaceFile(ctx, req.GetWorkspaceRoot(), req.GetRelativePath(), req.GetTextContent(), req.GetExpectedSha256())
+	return result, mapDomainError(err)
+}
+
 // ReadExternalFile 读取工作区之外常规外部文件的受控只读预览及元数据。
 func (s *WorkspaceServer) ReadExternalFile(ctx context.Context, req *corev1.ReadExternalFileRequest) (*corev1.ReadExternalFileResponse, error) {
 	if s.workspace == nil {

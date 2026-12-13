@@ -364,9 +364,22 @@ func (p *DaemonCorePool) registerProjectMountApproval(
 		resultCh:               make(chan ProjectMountToolResult, 1),
 	}
 
-	p.mountApprovalsMu.Lock()
-	p.mountApprovals[approvalID] = pending
-	p.mountApprovalsMu.Unlock()
+	p.externalApprovals.Register(
+		approvalID,
+		sessionID,
+		func(resolveCtx context.Context, decision contracts.ApprovalDecision) error {
+			return p.resolveProjectMountApprovalEntry(resolveCtx, pending, decision)
+		},
+		func(err error) {
+			select {
+			case pending.resultCh <- ProjectMountToolResult{
+				Approved: false,
+				Err:      err,
+			}:
+			default:
+			}
+		},
+	)
 
 	var regErr error
 	if actor != nil {
@@ -416,9 +429,7 @@ func (p *DaemonCorePool) registerProjectMountApproval(
 		}
 	}
 	if regErr != nil {
-		p.mountApprovalsMu.Lock()
-		delete(p.mountApprovals, approvalID)
-		p.mountApprovalsMu.Unlock()
+		p.externalApprovals.Remove(approvalID)
 		return nil, nil, mapDomainError(regErr)
 	}
 
@@ -592,13 +603,7 @@ func (p *DaemonCorePool) waitProjectMountApprovalResult(
 		}
 		return res.Output, nil
 	case <-ctx.Done():
-		p.mountApprovalsMu.Lock()
-		_, existed := p.mountApprovals[approvalID]
-		if existed {
-			delete(p.mountApprovals, approvalID)
-		}
-		p.mountApprovalsMu.Unlock()
-		if existed {
+		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(sessionID, approvalID, "request_project_mount canceled")
 			if isSubSession && parentSessionID != "" {
 				p.restoreSubSessionRunningState(sessionID, parentSessionID, title)
@@ -1130,21 +1135,11 @@ func buildMountApprovalSummary(
 	return base
 }
 
-func (p *DaemonCorePool) resolveProjectMountApproval(
+func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 	ctx context.Context,
-	approvalID string,
+	pending *pendingProjectMountApproval,
 	decision contracts.ApprovalDecision,
-) (bool, error) {
-	p.mountApprovalsMu.Lock()
-	pending, ok := p.mountApprovals[approvalID]
-	if ok {
-		delete(p.mountApprovals, approvalID)
-	}
-	p.mountApprovalsMu.Unlock()
-	if !ok {
-		return false, nil
-	}
-
+) error {
 	if decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW &&
 		decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS {
 		msg := "request_project_mount denied by user"
@@ -1164,14 +1159,14 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 			Output:   string(outBytes),
 			Err:      status.Error(codes.PermissionDenied, msg),
 		}
-		return true, nil
+		return nil
 	}
 
 	pm := p.projectManager()
 	if pm == nil {
 		err := status.Error(codes.Unimplemented, "project service unavailable")
 		pending.resultCh <- ProjectMountToolResult{Approved: false, Err: err}
-		return true, err
+		return err
 	}
 
 	// SubSession 越界挂载批准：Check-at-Resolve + ScopeArbiter.ExecuteSyncExpand 原子「先父后子」父子同开。
@@ -1180,14 +1175,14 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 		if pErr != nil {
 			err := status.Errorf(codes.FailedPrecondition, "parent session %q no longer exists", pending.parentSessionID)
 			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: err}
-			return true, err
+			return err
 		}
 		// 二次核验目标 repo_id 仍位于项目库白名单内。
 		repos, rErr := pm.ListRegisteredRepos(ctx, "")
 		if rErr != nil {
 			mapped := mapDomainError(rErr)
 			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: mapped}
-			return true, mapped
+			return mapped
 		}
 		repoStillRegistered := false
 		for _, r := range repos {
@@ -1200,14 +1195,14 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 			err := status.Errorf(codes.PermissionDenied, "%v: repo_id %q is no longer in registered_repos", os.ErrPermission, pending.req.RepoID)
 			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
 			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: err}
-			return true, err
+			return err
 		}
 
 		parentProjectID, wrapErr := p.ensureParentVirtualProject(ctx, pm, parentRec, pending.projectID)
 		if wrapErr != nil {
 			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
 			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: wrapErr}
-			return true, wrapErr
+			return wrapErr
 		}
 
 		arbiter := p.ScopeArbiter()
@@ -1215,7 +1210,7 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 			err := status.Error(codes.FailedPrecondition, "scope arbiter unavailable for parent-child sync expand")
 			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
 			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: err}
-			return true, err
+			return err
 		}
 
 		syncRes, syncErr := arbiter.ExecuteSyncExpand(ctx, contracts.SyncExpandRequest{
@@ -1232,7 +1227,7 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
 			mapped := mapDomainError(syncErr)
 			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: mapped}
-			return true, mapped
+			return mapped
 		}
 
 		// 成功后双侧热刷活 ACP allowedPaths + QueueTopologyUpdate + Skill 缓存 + 广播拓扑与 scope_expanded 通知。
@@ -1297,7 +1292,7 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 			Approved: true,
 			Output:   string(outBytes),
 		}
-		return true, nil
+		return nil
 	}
 
 	var (
@@ -1361,7 +1356,7 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 			Approved: true,
 			Err:      mapped,
 		}
-		return true, mapped
+		return mapped
 	}
 
 	if pending.isSubSession && pending.parentSessionID != "" {
@@ -1423,49 +1418,7 @@ func (p *DaemonCorePool) resolveProjectMountApproval(
 		Approved: true,
 		Output:   string(outBytes),
 	}
-	return true, nil
-}
-
-func (p *DaemonCorePool) cancelSessionMountApprovals(sessionID string) {
-	p.mountApprovalsMu.Lock()
-	var cancelled []*pendingProjectMountApproval
-	for id, pending := range p.mountApprovals {
-		if pending.sessionID == sessionID {
-			cancelled = append(cancelled, pending)
-			delete(p.mountApprovals, id)
-		}
-	}
-	p.mountApprovalsMu.Unlock()
-
-	for _, pending := range cancelled {
-		select {
-		case pending.resultCh <- ProjectMountToolResult{
-			Approved: false,
-			Err:      status.Error(codes.Canceled, "session deleted"),
-		}:
-		default:
-		}
-	}
-}
-
-func (p *DaemonCorePool) cancelAllPendingMountApprovals() {
-	p.mountApprovalsMu.Lock()
-	cancelled := make([]*pendingProjectMountApproval, 0, len(p.mountApprovals))
-	for id, pending := range p.mountApprovals {
-		cancelled = append(cancelled, pending)
-		delete(p.mountApprovals, id)
-	}
-	p.mountApprovalsMu.Unlock()
-
-	for _, pending := range cancelled {
-		select {
-		case pending.resultCh <- ProjectMountToolResult{
-			Approved: false,
-			Err:      status.Error(codes.Unavailable, "daemon shutting down"),
-		}:
-		default:
-		}
-	}
+	return nil
 }
 
 func (p *DaemonCorePool) composeSessionTools(

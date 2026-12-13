@@ -304,32 +304,50 @@ func (p *DaemonCorePool) AuthorizeExternalMCPTool(
 		resultCh:   make(chan externalMCPApprovalResult, 1),
 	}
 
-	p.extMCPApprovalsMu.Lock()
-	if p.extMCPApprovals == nil {
-		p.extMCPApprovals = make(map[string]*pendingExternalMCPApproval)
-	}
-	p.extMCPApprovals[approvalID] = pending
-	p.extMCPApprovalsMu.Unlock()
+	p.externalApprovals.Register(
+		approvalID,
+		sessionID,
+		func(_ context.Context, decision contracts.ApprovalDecision) error {
+			if decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW &&
+				decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS {
+				msg := fmt.Sprintf("external mcp tool %s denied by user", pending.toolName)
+				if strings.TrimSpace(decision.Reason) != "" {
+					msg = fmt.Sprintf("%s: %s", msg, strings.TrimSpace(decision.Reason))
+				}
+				pending.resultCh <- externalMCPApprovalResult{
+					allowed: false,
+					reason:  msg,
+				}
+				return nil
+			}
+			pending.resultCh <- externalMCPApprovalResult{allowed: true}
+			return nil
+		},
+		func(err error) {
+			reason := "session deleted"
+			if err != nil {
+				reason = err.Error()
+			}
+			select {
+			case pending.resultCh <- externalMCPApprovalResult{
+				allowed: false,
+				reason:  reason,
+				err:     err,
+			}:
+			default:
+			}
+		},
+	)
 
-	var regErr error
-	if actor != nil {
-		regErr = actor.RegisterExternalApproval(ctx, rec)
-	} else {
-		regErr = p.approvals.Register(ctx, rec)
-		if regErr == nil && p.noticeBus != nil {
-			p.noticeBus.PublishApprovalPending(&corev1.ApprovalPendingNotice{
-				SessionId:  sessionID,
-				ApprovalId: approvalID,
-				ToolCallId: toolCallID,
-				ToolName:   toolName,
-				Summary:    summary,
-			})
-		}
-	}
+	regErr := p.registerAndPublishExternalApproval(ctx, actor, rec, &corev1.ApprovalPendingNotice{
+		SessionId:  sessionID,
+		ApprovalId: approvalID,
+		ToolCallId: toolCallID,
+		ToolName:   toolName,
+		Summary:    summary,
+	})
 	if regErr != nil {
-		p.extMCPApprovalsMu.Lock()
-		delete(p.extMCPApprovals, approvalID)
-		p.extMCPApprovalsMu.Unlock()
+		p.externalApprovals.Remove(approvalID)
 		return false, fmt.Sprintf("register approval failed: %v", regErr), mapDomainError(regErr)
 	}
 
@@ -337,13 +355,7 @@ func (p *DaemonCorePool) AuthorizeExternalMCPTool(
 	case res := <-pending.resultCh:
 		return res.allowed, res.reason, res.err
 	case <-ctx.Done():
-		p.extMCPApprovalsMu.Lock()
-		_, existed := p.extMCPApprovals[approvalID]
-		if existed {
-			delete(p.extMCPApprovals, approvalID)
-		}
-		p.extMCPApprovalsMu.Unlock()
-		if existed {
+		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(sessionID, approvalID, "external mcp tool request canceled")
 		}
 		return false, "external mcp tool request canceled", mapDomainError(ctx.Err())
@@ -387,16 +399,7 @@ func (p *DaemonCorePool) resolveExternalToolApproval(
 	approvalID string,
 	decision contracts.ApprovalDecision,
 ) (bool, error) {
-	if handled, err := p.resolveProjectMountApproval(ctx, approvalID, decision); handled {
-		return true, err
-	}
-	if handled, err := p.resolveSpawnSubSessionApproval(ctx, approvalID, decision); handled {
-		return true, err
-	}
-	if handled, err := p.resolvePluginToolApproval(ctx, approvalID, decision); handled {
-		return true, err
-	}
-	return p.resolveExternalMCPApproval(ctx, approvalID, decision)
+	return p.externalApprovals.Resolve(ctx, approvalID, decision)
 }
 
 func (p *DaemonCorePool) executePluginToolWithApproval(
@@ -446,33 +449,33 @@ func (p *DaemonCorePool) executePluginToolWithApproval(
 		resultCh:      make(chan pluginToolApprovalResult, 1),
 	}
 
-	p.pluginApprovalsMu.Lock()
-	p.pluginApprovals[approvalID] = pending
-	p.pluginApprovalsMu.Unlock()
-
 	if p.approvals == nil {
 		return "", status.Error(codes.FailedPrecondition, "approval broker unavailable")
 	}
 
-	var regErr error
-	if actor != nil {
-		regErr = actor.RegisterExternalApproval(ctx, rec)
-	} else {
-		regErr = p.approvals.Register(ctx, rec)
-		if regErr == nil && p.noticeBus != nil {
-			p.noticeBus.PublishApprovalPending(&corev1.ApprovalPendingNotice{
-				SessionId:  sessionID,
-				ApprovalId: approvalID,
-				ToolCallId: toolCallID,
-				ToolName:   qualifiedName,
-				Summary:    summary,
-			})
-		}
-	}
+	p.externalApprovals.Register(
+		approvalID,
+		sessionID,
+		func(resolveCtx context.Context, decision contracts.ApprovalDecision) error {
+			return p.resolvePluginToolApprovalEntry(resolveCtx, pending, decision)
+		},
+		func(err error) {
+			select {
+			case pending.resultCh <- pluginToolApprovalResult{err: err}:
+			default:
+			}
+		},
+	)
+
+	regErr := p.registerAndPublishExternalApproval(ctx, actor, rec, &corev1.ApprovalPendingNotice{
+		SessionId:  sessionID,
+		ApprovalId: approvalID,
+		ToolCallId: toolCallID,
+		ToolName:   qualifiedName,
+		Summary:    summary,
+	})
 	if regErr != nil {
-		p.pluginApprovalsMu.Lock()
-		delete(p.pluginApprovals, approvalID)
-		p.pluginApprovalsMu.Unlock()
+		p.externalApprovals.Remove(approvalID)
 		return "", mapDomainError(regErr)
 	}
 
@@ -480,34 +483,18 @@ func (p *DaemonCorePool) executePluginToolWithApproval(
 	case res := <-pending.resultCh:
 		return res.output, res.err
 	case <-ctx.Done():
-		p.pluginApprovalsMu.Lock()
-		_, existed := p.pluginApprovals[approvalID]
-		if existed {
-			delete(p.pluginApprovals, approvalID)
-		}
-		p.pluginApprovalsMu.Unlock()
-		if existed {
+		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(sessionID, approvalID, "plugin tool request canceled")
 		}
 		return "", mapDomainError(ctx.Err())
 	}
 }
 
-func (p *DaemonCorePool) resolvePluginToolApproval(
+func (p *DaemonCorePool) resolvePluginToolApprovalEntry(
 	ctx context.Context,
-	approvalID string,
+	pending *pendingPluginToolApproval,
 	decision contracts.ApprovalDecision,
-) (bool, error) {
-	p.pluginApprovalsMu.Lock()
-	pending, ok := p.pluginApprovals[approvalID]
-	if ok {
-		delete(p.pluginApprovals, approvalID)
-	}
-	p.pluginApprovalsMu.Unlock()
-	if !ok {
-		return false, nil
-	}
-
+) error {
 	qualifiedName := normalizePluginToolQualifiedName(pending.spec)
 	if decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW &&
 		decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS {
@@ -524,140 +511,24 @@ func (p *DaemonCorePool) resolvePluginToolApproval(
 			output: string(outBytes),
 			err:    status.Error(codes.PermissionDenied, msg),
 		}
-		return true, nil
+		return nil
 	}
 
 	pluginRT := p.pluginRuntime()
 	if pluginRT == nil {
 		err := status.Error(codes.FailedPrecondition, "plugin runtime unavailable")
 		pending.resultCh <- pluginToolApprovalResult{err: err}
-		return true, err
+		return err
 	}
 
 	out, execErr := pluginRT.ExecuteAITool(ctx, pending.workspaceRoot, pending.sessionID, qualifiedName, pending.inputJSON)
 	if execErr != nil {
 		mapped := mapDomainError(execErr)
 		pending.resultCh <- pluginToolApprovalResult{output: out, err: mapped}
-		return true, mapped
+		return mapped
 	}
 	pending.resultCh <- pluginToolApprovalResult{output: out}
-	return true, nil
-}
-
-func (p *DaemonCorePool) cancelSessionPluginApprovals(sessionID string) {
-	p.pluginApprovalsMu.Lock()
-	var cancelled []*pendingPluginToolApproval
-	for id, pending := range p.pluginApprovals {
-		if pending.sessionID == sessionID {
-			cancelled = append(cancelled, pending)
-			delete(p.pluginApprovals, id)
-		}
-	}
-	p.pluginApprovalsMu.Unlock()
-
-	for _, pending := range cancelled {
-		select {
-		case pending.resultCh <- pluginToolApprovalResult{
-			err: status.Error(codes.Canceled, "session deleted"),
-		}:
-		default:
-		}
-	}
-}
-
-func (p *DaemonCorePool) cancelAllPendingPluginApprovals() {
-	p.pluginApprovalsMu.Lock()
-	cancelled := make([]*pendingPluginToolApproval, 0, len(p.pluginApprovals))
-	for id, pending := range p.pluginApprovals {
-		cancelled = append(cancelled, pending)
-		delete(p.pluginApprovals, id)
-	}
-	p.pluginApprovalsMu.Unlock()
-
-	for _, pending := range cancelled {
-		select {
-		case pending.resultCh <- pluginToolApprovalResult{
-			err: status.Error(codes.Unavailable, "daemon shutting down"),
-		}:
-		default:
-		}
-	}
-}
-
-func (p *DaemonCorePool) resolveExternalMCPApproval(
-	_ context.Context,
-	approvalID string,
-	decision contracts.ApprovalDecision,
-) (bool, error) {
-	p.extMCPApprovalsMu.Lock()
-	pending, ok := p.extMCPApprovals[approvalID]
-	if ok {
-		delete(p.extMCPApprovals, approvalID)
-	}
-	p.extMCPApprovalsMu.Unlock()
-	if !ok {
-		return false, nil
-	}
-
-	if decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW &&
-		decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS {
-		msg := fmt.Sprintf("external mcp tool %s denied by user", pending.toolName)
-		if strings.TrimSpace(decision.Reason) != "" {
-			msg = fmt.Sprintf("%s: %s", msg, strings.TrimSpace(decision.Reason))
-		}
-		pending.resultCh <- externalMCPApprovalResult{
-			allowed: false,
-			reason:  msg,
-		}
-		return true, nil
-	}
-
-	pending.resultCh <- externalMCPApprovalResult{allowed: true}
-	return true, nil
-}
-
-func (p *DaemonCorePool) cancelSessionExternalMCPApprovals(sessionID string) {
-	p.extMCPApprovalsMu.Lock()
-	var cancelled []*pendingExternalMCPApproval
-	for id, pending := range p.extMCPApprovals {
-		if pending.sessionID == sessionID {
-			cancelled = append(cancelled, pending)
-			delete(p.extMCPApprovals, id)
-		}
-	}
-	p.extMCPApprovalsMu.Unlock()
-
-	for _, pending := range cancelled {
-		select {
-		case pending.resultCh <- externalMCPApprovalResult{
-			allowed: false,
-			reason:  "session deleted",
-			err:     status.Error(codes.Canceled, "session deleted"),
-		}:
-		default:
-		}
-	}
-}
-
-func (p *DaemonCorePool) cancelAllPendingExternalMCPApprovals() {
-	p.extMCPApprovalsMu.Lock()
-	cancelled := make([]*pendingExternalMCPApproval, 0, len(p.extMCPApprovals))
-	for id, pending := range p.extMCPApprovals {
-		cancelled = append(cancelled, pending)
-		delete(p.extMCPApprovals, id)
-	}
-	p.extMCPApprovalsMu.Unlock()
-
-	for _, pending := range cancelled {
-		select {
-		case pending.resultCh <- externalMCPApprovalResult{
-			allowed: false,
-			reason:  "daemon shutting down",
-			err:     status.Error(codes.Unavailable, "daemon shutting down"),
-		}:
-		default:
-		}
-	}
+	return nil
 }
 
 // abortPendingExternalApproval 在外部工具审批因断线/ctx 取消中止时，同步将 ApprovalBroker 标记为拒绝
@@ -695,9 +566,11 @@ func (p *DaemonCorePool) abortPendingExternalApproval(sessionID, approvalID, rea
 	}
 	if parentID, _, found := p.resolveSessionLineage(cleanupCtx, sessionID); found && parentID != "" {
 		toolCallID := ""
+		toolName := ""
 		turnID := ""
 		if resolvedRec != nil {
 			toolCallID = resolvedRec.ToolCallID
+			toolName = resolvedRec.ToolName
 			turnID = resolvedRec.TurnID
 		}
 		p.pushLiveFrameToParent(parentID, &corev1.SessionServerFrame{
@@ -712,6 +585,7 @@ func (p *DaemonCorePool) abortPendingExternalApproval(sessionID, approvalID, rea
 					Decision:           decision.Kind,
 					Reason:             decision.Reason,
 					ResolvedByClientId: canceledBy,
+					ToolName:           toolName,
 				},
 			},
 		})

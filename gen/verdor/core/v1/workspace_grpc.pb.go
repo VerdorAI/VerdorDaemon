@@ -34,6 +34,7 @@ const (
 	WorkspaceService_CommitWorkspaceChanges_FullMethodName = "/verdor.core.v1.WorkspaceService/CommitWorkspaceChanges"
 	WorkspaceService_ListDirectory_FullMethodName          = "/verdor.core.v1.WorkspaceService/ListDirectory"
 	WorkspaceService_ReadWorkspaceFile_FullMethodName      = "/verdor.core.v1.WorkspaceService/ReadWorkspaceFile"
+	WorkspaceService_WriteWorkspaceFile_FullMethodName     = "/verdor.core.v1.WorkspaceService/WriteWorkspaceFile"
 	WorkspaceService_ReadExternalFile_FullMethodName       = "/verdor.core.v1.WorkspaceService/ReadExternalFile"
 	WorkspaceService_WatchWorkspaceDirs_FullMethodName     = "/verdor.core.v1.WorkspaceService/WatchWorkspaceDirs"
 )
@@ -59,6 +60,7 @@ type WorkspaceServiceClient interface {
 	CommitWorkspaceChanges(ctx context.Context, in *CommitWorkspaceChangesRequest, opts ...grpc.CallOption) (*CommitWorkspaceChangesResponse, error)
 	ListDirectory(ctx context.Context, in *ListDirectoryRequest, opts ...grpc.CallOption) (*ListDirectoryResponse, error)
 	ReadWorkspaceFile(ctx context.Context, in *ReadWorkspaceFileRequest, opts ...grpc.CallOption) (*ReadWorkspaceFileResponse, error)
+	WriteWorkspaceFile(ctx context.Context, in *WriteWorkspaceFileRequest, opts ...grpc.CallOption) (*WriteWorkspaceFileResponse, error)
 	ReadExternalFile(ctx context.Context, in *ReadExternalFileRequest, opts ...grpc.CallOption) (*ReadExternalFileResponse, error)
 	WatchWorkspaceDirs(ctx context.Context, in *WatchWorkspaceDirsRequest, opts ...grpc.CallOption) (*WatchWorkspaceDirsResponse, error)
 }
@@ -221,6 +223,16 @@ func (c *workspaceServiceClient) ReadWorkspaceFile(ctx context.Context, in *Read
 	return out, nil
 }
 
+func (c *workspaceServiceClient) WriteWorkspaceFile(ctx context.Context, in *WriteWorkspaceFileRequest, opts ...grpc.CallOption) (*WriteWorkspaceFileResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WriteWorkspaceFileResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_WriteWorkspaceFile_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *workspaceServiceClient) ReadExternalFile(ctx context.Context, in *ReadExternalFileRequest, opts ...grpc.CallOption) (*ReadExternalFileResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ReadExternalFileResponse)
@@ -262,6 +274,7 @@ type WorkspaceServiceServer interface {
 	CommitWorkspaceChanges(context.Context, *CommitWorkspaceChangesRequest) (*CommitWorkspaceChangesResponse, error)
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
 	ReadWorkspaceFile(context.Context, *ReadWorkspaceFileRequest) (*ReadWorkspaceFileResponse, error)
+	WriteWorkspaceFile(context.Context, *WriteWorkspaceFileRequest) (*WriteWorkspaceFileResponse, error)
 	ReadExternalFile(context.Context, *ReadExternalFileRequest) (*ReadExternalFileResponse, error)
 	WatchWorkspaceDirs(context.Context, *WatchWorkspaceDirsRequest) (*WatchWorkspaceDirsResponse, error)
 	mustEmbedUnimplementedWorkspaceServiceServer()
@@ -318,6 +331,9 @@ func (UnimplementedWorkspaceServiceServer) ListDirectory(context.Context, *ListD
 }
 func (UnimplementedWorkspaceServiceServer) ReadWorkspaceFile(context.Context, *ReadWorkspaceFileRequest) (*ReadWorkspaceFileResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReadWorkspaceFile not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) WriteWorkspaceFile(context.Context, *WriteWorkspaceFileRequest) (*WriteWorkspaceFileResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method WriteWorkspaceFile not implemented")
 }
 func (UnimplementedWorkspaceServiceServer) ReadExternalFile(context.Context, *ReadExternalFileRequest) (*ReadExternalFileResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReadExternalFile not implemented")
@@ -616,6 +632,24 @@ func _WorkspaceService_ReadWorkspaceFile_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkspaceService_WriteWorkspaceFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WriteWorkspaceFileRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).WriteWorkspaceFile(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_WriteWorkspaceFile_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).WriteWorkspaceFile(ctx, req.(*WriteWorkspaceFileRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _WorkspaceService_ReadExternalFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ReadExternalFileRequest)
 	if err := dec(in); err != nil {
@@ -718,6 +752,10 @@ var WorkspaceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReadWorkspaceFile",
 			Handler:    _WorkspaceService_ReadWorkspaceFile_Handler,
+		},
+		{
+			MethodName: "WriteWorkspaceFile",
+			Handler:    _WorkspaceService_WriteWorkspaceFile_Handler,
 		},
 		{
 			MethodName: "ReadExternalFile",

@@ -286,6 +286,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.acc.reset(turnID)
 	a.turnUsageEmitted = false
 	a.activeToolCalls = make(map[string]struct{})
+	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
 
 	a.recordAndFanout(frame)
@@ -639,11 +640,14 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		}, nil
 	}
 
+	delete(a.boundApprovalToolCallIDs, cmd.GetApprovalId())
 	nowMs := time.Now().UnixMilli()
 	toolCallID := ""
+	toolName := ""
 	turnID := a.session.ActiveTurnID
 	if resolvedRec != nil {
 		toolCallID = resolvedRec.ToolCallID
+		toolName = resolvedRec.ToolName
 		if resolvedRec.TurnID != "" {
 			turnID = resolvedRec.TurnID
 		}
@@ -661,6 +665,7 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 				UpdatedInputJson:   cmd.GetUpdatedInputJson(),
 				Reason:             cmd.GetReason(),
 				ResolvedByClientId: client.ID,
+				ToolName:           toolName,
 			},
 		},
 	}
@@ -684,6 +689,7 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 					UpdatedInputJson:   cmd.GetUpdatedInputJson(),
 					Reason:             cmd.GetReason(),
 					ResolvedByClientId: client.ID,
+					ToolName:           toolName,
 				},
 			},
 		})

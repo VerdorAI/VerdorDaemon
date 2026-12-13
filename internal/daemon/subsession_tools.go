@@ -914,35 +914,32 @@ func (p *DaemonCorePool) executeSpawnSubSessionWithApproval(
 		resultCh:        make(chan spawnSubSessionApprovalResult, 1),
 	}
 
-	p.spawnApprovalsMu.Lock()
-	if p.spawnApprovals == nil {
-		p.spawnApprovals = make(map[string]*pendingSpawnSubSessionApproval)
-	}
-	p.spawnApprovals[approvalID] = pending
-	p.spawnApprovalsMu.Unlock()
+	p.externalApprovals.Register(
+		approvalID,
+		parentRec.SessionID,
+		func(resolveCtx context.Context, decision contracts.ApprovalDecision) error {
+			return p.resolveSpawnSubSessionApprovalEntry(resolveCtx, pending, decision)
+		},
+		func(err error) {
+			select {
+			case pending.resultCh <- spawnSubSessionApprovalResult{err: err}:
+			default:
+			}
+		},
+	)
 
-	var regErr error
-	if parentActor != nil {
-		regErr = parentActor.RegisterExternalApproval(ctx, rec)
-	} else {
-		regErr = p.approvals.Register(ctx, rec)
-		if regErr == nil && p.noticeBus != nil {
-			p.noticeBus.PublishApprovalPending(&corev1.ApprovalPendingNotice{
-				SessionId:          parentRec.SessionID,
-				ApprovalId:         approvalID,
-				ToolCallId:         toolCallID,
-				ToolName:           ToolNameSpawnSubSession,
-				Summary:            summaryReason,
-				OriginSessionId:    parentRec.SessionID,
-				ParentSessionId:    parentRec.SessionID,
-				ExpandsParentScope: true,
-			})
-		}
-	}
+	regErr := p.registerAndPublishExternalApproval(ctx, parentActor, rec, &corev1.ApprovalPendingNotice{
+		SessionId:          parentRec.SessionID,
+		ApprovalId:         approvalID,
+		ToolCallId:         toolCallID,
+		ToolName:           ToolNameSpawnSubSession,
+		Summary:            summaryReason,
+		OriginSessionId:    parentRec.SessionID,
+		ParentSessionId:    parentRec.SessionID,
+		ExpandsParentScope: true,
+	})
 	if regErr != nil {
-		p.spawnApprovalsMu.Lock()
-		delete(p.spawnApprovals, approvalID)
-		p.spawnApprovalsMu.Unlock()
+		p.externalApprovals.Remove(approvalID)
 		return "", mapDomainError(regErr)
 	}
 
@@ -950,34 +947,18 @@ func (p *DaemonCorePool) executeSpawnSubSessionWithApproval(
 	case res := <-pending.resultCh:
 		return res.output, res.err
 	case <-ctx.Done():
-		p.spawnApprovalsMu.Lock()
-		_, existed := p.spawnApprovals[approvalID]
-		if existed {
-			delete(p.spawnApprovals, approvalID)
-		}
-		p.spawnApprovalsMu.Unlock()
-		if existed {
+		if p.externalApprovals.Remove(approvalID) {
 			p.abortPendingExternalApproval(parentRec.SessionID, approvalID, "spawn_subsession approval canceled")
 		}
 		return "", mapDomainError(ctx.Err())
 	}
 }
 
-func (p *DaemonCorePool) resolveSpawnSubSessionApproval(
+func (p *DaemonCorePool) resolveSpawnSubSessionApprovalEntry(
 	ctx context.Context,
-	approvalID string,
+	pending *pendingSpawnSubSessionApproval,
 	decision contracts.ApprovalDecision,
-) (bool, error) {
-	p.spawnApprovalsMu.Lock()
-	pending, ok := p.spawnApprovals[approvalID]
-	if ok {
-		delete(p.spawnApprovals, approvalID)
-	}
-	p.spawnApprovalsMu.Unlock()
-	if !ok {
-		return false, nil
-	}
-
+) error {
 	if decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW &&
 		decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS {
 		msg := "spawn_subsession out-of-scope mount denied by user"
@@ -992,7 +973,7 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApproval(
 			output: string(outBytes),
 			err:    status.Error(codes.PermissionDenied, msg),
 		}
-		return true, nil
+		return nil
 	}
 
 	// Check-at-Resolve：重新验证父会话存活、虚拟项目就绪与并发上限。
@@ -1000,27 +981,27 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApproval(
 	if err != nil {
 		mapped := status.Errorf(codes.FailedPrecondition, "parent session %q no longer exists", pending.parentSessionID)
 		pending.resultCh <- spawnSubSessionApprovalResult{err: mapped}
-		return true, mapped
+		return mapped
 	}
 	pm := p.projectManager()
 	arbiter := p.ScopeArbiter()
 	if pm == nil || arbiter == nil {
 		mapped := status.Error(codes.FailedPrecondition, "project manager or scope arbiter unavailable for sync expand")
 		pending.resultCh <- spawnSubSessionApprovalResult{err: mapped}
-		return true, mapped
+		return mapped
 	}
 
 	parentProjectID, err := p.ensureParentVirtualProject(ctx, pm, parentRec, "")
 	if err != nil {
 		pending.resultCh <- spawnSubSessionApprovalResult{err: err}
-		return true, err
+		return err
 	}
 
 	// 先创建仅含父范围内挂载（或 0 挂载）的子会话，拿到独立 subProjectID，再逐项执行原子「先父后子」扩权。
 	createResp, err := p.CreateSession(ctx, p.buildSubSessionCreateRequest(parentRec, pending.args, pending.inScopeRepos))
 	if err != nil {
 		pending.resultCh <- spawnSubSessionApprovalResult{err: err}
-		return true, err
+		return err
 	}
 	subSummary := createResp.GetSession()
 	subID := subSummary.GetSessionId()
@@ -1030,7 +1011,7 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApproval(
 		if wtErr := p.applyIsolatedWorktreesForSubProject(ctx, parentRec, subID, subProjectID, pending.branchHints); wtErr != nil {
 			p.rollbackSpawnedSubSession(ctx, subID, subProjectID, "", nil)
 			pending.resultCh <- spawnSubSessionApprovalResult{err: wtErr}
-			return true, wtErr
+			return wtErr
 		}
 	}
 
@@ -1057,7 +1038,7 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApproval(
 			p.rollbackSpawnedSubSession(ctx, subID, subProjectID, parentProjectID, createdParentMountIDs)
 			mapped := mapDomainError(syncErr)
 			pending.resultCh <- spawnSubSessionApprovalResult{err: mapped}
-			return true, mapped
+			return mapped
 		}
 		if syncRes != nil && !syncRes.ParentReused && syncRes.ParentMount != nil && syncRes.ParentMount.MountID != "" {
 			createdParentMountIDs = append(createdParentMountIDs, syncRes.ParentMount.MountID)
@@ -1074,7 +1055,7 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApproval(
 	if turnErr != nil && (status.Code(turnErr) != codes.FailedPrecondition || !strings.Contains(turnErr.Error(), "harness session is not initialized")) {
 		p.rollbackSpawnedSubSession(ctx, subID, subProjectID, parentProjectID, createdParentMountIDs)
 		pending.resultCh <- spawnSubSessionApprovalResult{err: turnErr}
-		return true, turnErr
+		return turnErr
 	}
 
 	// 整批所有仓就绪且首轮 Turn 成功启动后，统一发布最终拓扑与 scope_expanded 通知。
@@ -1093,7 +1074,7 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApproval(
 
 	out, err := p.formatSpawnSubSessionOutput(ctx, subID, subSummary.GetTitle(), subProjectID, turnID, true, syncedProjectIDs)
 	pending.resultCh <- spawnSubSessionApprovalResult{output: out, err: err}
-	return true, err
+	return err
 }
 
 // rollbackSpawnedSubSession 在多仓 spawn_subsession 任一步骤失败时按逆序原子回滚本次新建资源：
@@ -1124,46 +1105,6 @@ func (p *DaemonCorePool) rollbackSpawnedSubSession(
 				}
 				_, _ = pm.DetachProjectMount(cleanupCtx, parentProjectID, mid, true)
 			}
-		}
-	}
-}
-
-func (p *DaemonCorePool) cancelSessionSpawnApprovals(sessionID string) {
-	p.spawnApprovalsMu.Lock()
-	var cancelled []*pendingSpawnSubSessionApproval
-	for id, pending := range p.spawnApprovals {
-		if pending.parentSessionID == sessionID {
-			cancelled = append(cancelled, pending)
-			delete(p.spawnApprovals, id)
-		}
-	}
-	p.spawnApprovalsMu.Unlock()
-
-	for _, pending := range cancelled {
-		select {
-		case pending.resultCh <- spawnSubSessionApprovalResult{
-			err: status.Error(codes.Canceled, "session deleted"),
-		}:
-		default:
-		}
-	}
-}
-
-func (p *DaemonCorePool) cancelAllPendingSpawnApprovals() {
-	p.spawnApprovalsMu.Lock()
-	cancelled := make([]*pendingSpawnSubSessionApproval, 0, len(p.spawnApprovals))
-	for id, pending := range p.spawnApprovals {
-		cancelled = append(cancelled, pending)
-		delete(p.spawnApprovals, id)
-	}
-	p.spawnApprovalsMu.Unlock()
-
-	for _, pending := range cancelled {
-		select {
-		case pending.resultCh <- spawnSubSessionApprovalResult{
-			err: status.Error(codes.Unavailable, "daemon shutting down"),
-		}:
-		default:
 		}
 	}
 }

@@ -292,3 +292,73 @@ func TestReadExternalFileAndHandler(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteWorkspaceFileAndCAS(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "app.ts"), []byte("export const a = 1;\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(root, "src", "app.ts"), filepath.Join(root, "src", "link.ts")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	m := NewManager()
+	handler := NewWorkspaceServiceHandler(m, nil)
+
+	initial, err := m.ReadWorkspaceFile(ctx, root, "src/app.ts", 0, 0, false)
+	if err != nil {
+		t.Fatalf("ReadWorkspaceFile: %v", err)
+	}
+
+	// 1. 乐观锁匹配时正常写回并更新 SHA-256
+	updated, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
+		WorkspaceRoot:  root,
+		RelativePath:   "src/app.ts",
+		TextContent:    "export const a = 2;\n",
+		ExpectedSha256: initial.GetSha256(),
+	})
+	if err != nil {
+		t.Fatalf("WriteWorkspaceFile: %v", err)
+	}
+	if updated.GetSha256() == "" || updated.GetSha256() == initial.GetSha256() {
+		t.Fatalf("expected updated sha256, got %q", updated.GetSha256())
+	}
+	reRead, err := m.ReadWorkspaceFile(ctx, root, "src/app.ts", 0, 0, false)
+	if err != nil || reRead.GetTextContent() != "export const a = 2;\n" || reRead.GetSha256() != updated.GetSha256() {
+		t.Fatalf("reRead mismatch: resp=%+v err=%v", reRead, err)
+	}
+
+	// 2. 过期 expected_sha256 返回 FailedPrecondition
+	if _, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
+		WorkspaceRoot:  root,
+		RelativePath:   "src/app.ts",
+		TextContent:    "export const a = 3;\n",
+		ExpectedSha256: initial.GetSha256(),
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition on stale sha256, got %v", err)
+	}
+
+	// 3. 拒绝符号链接、目录、路径越界与含 NUL 内容
+	for _, tc := range []struct {
+		rel  string
+		body string
+		code codes.Code
+	}{
+		{"src/link.ts", "hijack", codes.PermissionDenied},
+		{"src", "dir", codes.InvalidArgument},
+		{"../outside.txt", "escape", codes.InvalidArgument},
+		{"src/app.ts", "bad\x00byte", codes.InvalidArgument},
+	} {
+		if _, err := handler.WriteWorkspaceFile(ctx, &corev1.WriteWorkspaceFileRequest{
+			WorkspaceRoot: root,
+			RelativePath:  tc.rel,
+			TextContent:   tc.body,
+		}); status.Code(err) != tc.code {
+			t.Fatalf("WriteWorkspaceFile(%q): got %v, want %v", tc.rel, status.Code(err), tc.code)
+		}
+	}
+}

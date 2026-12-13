@@ -472,6 +472,7 @@ message ApprovalResolvedEvent {
   string updated_input_json = 4;
   string reason = 5;
   string resolved_by_client_id = 6;
+  string tool_name = 7;
 }
 
 message ContextWindowMetrics {

@@ -23,6 +23,7 @@ service WorkspaceService {
   rpc CommitWorkspaceChanges(CommitWorkspaceChangesRequest) returns (CommitWorkspaceChangesResponse);
   rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);
   rpc ReadWorkspaceFile(ReadWorkspaceFileRequest) returns (ReadWorkspaceFileResponse);
+  rpc WriteWorkspaceFile(WriteWorkspaceFileRequest) returns (WriteWorkspaceFileResponse);
   rpc ReadExternalFile(ReadExternalFileRequest) returns (ReadExternalFileResponse);
   rpc WatchWorkspaceDirs(WatchWorkspaceDirsRequest) returns (WatchWorkspaceDirsResponse);
 }
@@ -262,6 +263,19 @@ message ReadWorkspaceFileResponse {
   string detected_mime = 5;
   uint64 total_bytes = 6;
   string sha256 = 7;
+}
+
+message WriteWorkspaceFileRequest {
+  string workspace_root = 1;
+  string relative_path = 2;
+  string text_content = 3;
+  // Optional optimistic concurrency guard: when non-empty, must match current file sha256.
+  string expected_sha256 = 4;
+}
+
+message WriteWorkspaceFileResponse {
+  uint64 total_bytes = 1;
+  string sha256 = 2;
 }
 
 message ReadExternalFileRequest {

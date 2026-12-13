@@ -146,6 +146,85 @@ func (m *Manager) ReadWorkspaceFile(ctx context.Context, workspaceRoot, relative
 	return readRegularFilePreview(ctx, file, rel, offsetBytes, maxBytes, allowBinaryImage)
 }
 
+// WriteWorkspaceFile 在工作区边界内将 UTF-8 文本安全写回已有常规文件。
+// 严格通过 os.OpenRoot 限制边界、拒绝符号链接与目录，并在提供 expectedSHA256 时执行乐观锁防覆盖校验。
+func (m *Manager) WriteWorkspaceFile(
+	ctx context.Context,
+	workspaceRoot, relativePath, textContent, expectedSHA256 string,
+) (*corev1.WriteWorkspaceFileResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	payload := []byte(textContent)
+	if len(payload) > maxWriteTextBytes {
+		return nil, fmt.Errorf("%w: file content exceeds %d bytes limit", contracts.ErrInvalidArgument, maxWriteTextBytes)
+	}
+	if !utf8.Valid(payload) || bytes.IndexByte(payload, 0) >= 0 {
+		return nil, fmt.Errorf("%w: file content must be valid UTF-8 text without NUL bytes", contracts.ErrInvalidArgument)
+	}
+
+	root, rel, _, err := m.openWorkspaceForRelative(ctx, workspaceRoot, relativePath, false)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	linfo, err := root.Lstat(rel)
+	if err != nil {
+		return nil, workspacePathError(err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: refusing to write through symlink %q", os.ErrPermission, rel)
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %q is not a regular file", contracts.ErrInvalidArgument, rel)
+	}
+
+	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if expected != "" {
+		existingFile, openErr := root.Open(rel)
+		if openErr != nil {
+			return nil, workspacePathError(openErr)
+		}
+		currentHash, _, _, inspectErr := inspectWorkspaceFile(ctx, existingFile, false)
+		_ = existingFile.Close()
+		if inspectErr != nil {
+			return nil, inspectErr
+		}
+		if strings.ToLower(currentHash) != expected {
+			return nil, fmt.Errorf("%w: file %q was modified externally (sha256 mismatch)", contracts.ErrPreconditionFailed, rel)
+		}
+	}
+
+	perm := linfo.Mode().Perm()
+	if perm == 0 {
+		perm = 0o644
+	}
+	file, err := root.OpenFile(rel, os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return nil, workspacePathError(err)
+	}
+	if _, err := file.Write(payload); err != nil {
+		_ = file.Close()
+		return nil, workspacePathError(err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return nil, workspacePathError(err)
+	}
+	if err := file.Close(); err != nil {
+		return nil, workspacePathError(err)
+	}
+
+	m.gitCache.invalidate(root.Name())
+
+	sum := sha256.Sum256(payload)
+	return &corev1.WriteWorkspaceFileResponse{
+		TotalBytes: uint64(len(payload)),
+		Sha256:     hex.EncodeToString(sum[:]),
+	}, nil
+}
+
 // ReadExternalFile 读取选中工作区之外外部常规文件的受控只读预览与元数据。
 // 支持宿主机绝对路径与 ~/ 家目录展开，严格校验目标为常规文件（拒绝目录、设备与 FIFO 等），
 // 并沿用与 ReadWorkspaceFile 一致的 256 KiB UTF-8 安全分页与 2 MiB 白名单位图上限。
@@ -289,6 +368,7 @@ func resolveExternalRegularFilePath(raw string) (string, error) {
 const (
 	maxDirectoryEntries = 2_000
 	maxTextBytes        = 256 * 1024
+	maxWriteTextBytes   = 8 * 1024 * 1024
 	maxImageBytes       = 2 * 1024 * 1024
 	maxIgnoreFileBytes  = 1024 * 1024
 )

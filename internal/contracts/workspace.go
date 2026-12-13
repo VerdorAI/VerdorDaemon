@@ -35,6 +35,9 @@ type WorkspaceManager interface {
 	// ReadWorkspaceFile 返回文件元数据和分页文本或受限的完整位图预览。
 	ReadWorkspaceFile(ctx context.Context, workspaceRoot, relativePath string, offsetBytes, maxBytes uint32, allowBinaryImage bool) (*corev1.ReadWorkspaceFileResponse, error)
 
+	// WriteWorkspaceFile 在工作区边界内将 UTF-8 文本写回已有常规文件（支持可选 expectedSHA256 乐观锁校验）。
+	WriteWorkspaceFile(ctx context.Context, workspaceRoot, relativePath, textContent, expectedSHA256 string) (*corev1.WriteWorkspaceFileResponse, error)
+
 	// ReadExternalFile 在受控只读预览语义下读取选中工作区之外的常规文件元数据与分页文本或白名单位图。
 	ReadExternalFile(ctx context.Context, targetPath string, offsetBytes, maxBytes uint32, allowBinaryImage bool) (*corev1.ReadExternalFileResponse, error)
 

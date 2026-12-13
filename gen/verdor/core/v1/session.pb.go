@@ -4495,6 +4495,7 @@ type ApprovalResolvedEvent struct {
 	UpdatedInputJson   string                 `protobuf:"bytes,4,opt,name=updated_input_json,json=updatedInputJson,proto3" json:"updated_input_json,omitempty"`
 	Reason             string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
 	ResolvedByClientId string                 `protobuf:"bytes,6,opt,name=resolved_by_client_id,json=resolvedByClientId,proto3" json:"resolved_by_client_id,omitempty"`
+	ToolName           string                 `protobuf:"bytes,7,opt,name=tool_name,json=toolName,proto3" json:"tool_name,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -4567,6 +4568,13 @@ func (x *ApprovalResolvedEvent) GetReason() string {
 func (x *ApprovalResolvedEvent) GetResolvedByClientId() string {
 	if x != nil {
 		return x.ResolvedByClientId
+	}
+	return ""
+}
+
+func (x *ApprovalResolvedEvent) GetToolName() string {
+	if x != nil {
+		return x.ToolName
 	}
 	return ""
 }
@@ -9576,7 +9584,7 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"subagentId\x12,\n" +
 	"\x12linked_subagent_id\x18\a \x01(\tR\x10linkedSubagentId\"U\n" +
 	"\x16ApprovalRequestedEvent\x12;\n" +
-	"\bapproval\x18\x01 \x01(\v2\x1f.verdor.core.v1.PendingApprovalR\bapproval\"\x95\x02\n" +
+	"\bapproval\x18\x01 \x01(\v2\x1f.verdor.core.v1.PendingApprovalR\bapproval\"\xb2\x02\n" +
 	"\x15ApprovalResolvedEvent\x12\x1f\n" +
 	"\vapproval_id\x18\x01 \x01(\tR\n" +
 	"approvalId\x12 \n" +
@@ -9585,7 +9593,8 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\bdecision\x18\x03 \x01(\x0e2$.verdor.core.v1.ApprovalDecisionKindR\bdecision\x12,\n" +
 	"\x12updated_input_json\x18\x04 \x01(\tR\x10updatedInputJson\x12\x16\n" +
 	"\x06reason\x18\x05 \x01(\tR\x06reason\x121\n" +
-	"\x15resolved_by_client_id\x18\x06 \x01(\tR\x12resolvedByClientId\"\xbd\x02\n" +
+	"\x15resolved_by_client_id\x18\x06 \x01(\tR\x12resolvedByClientId\x12\x1b\n" +
+	"\ttool_name\x18\a \x01(\tR\btoolName\"\xbd\x02\n" +
 	"\x14ContextWindowMetrics\x12\x1f\n" +
 	"\vused_tokens\x18\x01 \x01(\x04R\n" +
 	"usedTokens\x12\x1d\n" +

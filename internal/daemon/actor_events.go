@@ -420,6 +420,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.session.UpdatedUnixMs = nowMs
 		a.turnUsageEmitted = false
 		a.activeToolCalls = make(map[string]struct{})
+		a.boundApprovalToolCallIDs = make(map[string]string)
 		a.harnessApprovalIDs = make(map[string]struct{})
 		// 父回合结算后同步收敛内存态孤儿 running/requires_action 子代理为 unknown，与冷 SQLite 水合保持严格一致。
 		for _, snap := range a.externalSubagents {
@@ -749,6 +750,9 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 	if rec.CreatedUnixMs == 0 {
 		rec.CreatedUnixMs = time.Now().UnixMilli()
 	}
+	// 统一将 MCP / 插件 / request_project_mount / spawn_subsession 等外部审批的空或占位 ToolCallID
+	// 回溯为上游 Harness 当前活跃的真实 ToolCallID，便于前端时间线将「已授权」直接合入操作行。
+	a.reconcileExternalApprovalToolCallID(rec)
 	if a.approvals != nil {
 		if err := a.approvals.Register(ctx, rec); err != nil {
 			return err
@@ -881,11 +885,14 @@ func extractSubSessionOutcomeSummary(msg *contracts.StoredMessage, errMsg string
 }
 
 func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolvedReq) error {
+	delete(a.boundApprovalToolCallIDs, req.approvalID)
 	nowMs := time.Now().UnixMilli()
 	toolCallID := ""
+	toolName := ""
 	turnID := a.session.ActiveTurnID
 	if req.rec != nil {
 		toolCallID = req.rec.ToolCallID
+		toolName = req.rec.ToolName
 		if req.rec.TurnID != "" {
 			turnID = req.rec.TurnID
 		}
@@ -902,6 +909,7 @@ func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolv
 				UpdatedInputJson:   req.decision.UpdatedInputJSON,
 				Reason:             req.decision.Reason,
 				ResolvedByClientId: req.clientID,
+				ToolName:           toolName,
 			},
 		},
 	}
@@ -922,6 +930,7 @@ func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolv
 					UpdatedInputJson:   req.decision.UpdatedInputJSON,
 					Reason:             req.decision.Reason,
 					ResolvedByClientId: req.clientID,
+					ToolName:           toolName,
 				},
 			},
 		})

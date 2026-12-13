@@ -149,14 +149,7 @@ type DaemonCorePool struct {
 	sessionLaunchOpts     map[string]map[string]string               // 按 sessionID 保留建会期会话级启动隔离选项（如 force_dedicated_process/sandbox/agent/env）
 	hibernatingDone       map[string]chan struct{}                   // 跨 Actor 代次保留的后台休眠收尾完成屏障表
 	closed                bool                                       // 标记池是否已进入关闭状态
-	mountApprovalsMu      sync.Mutex                                 // 保护内置 request_project_mount 待审批调用表
-	mountApprovals        map[string]*pendingProjectMountApproval    // 按 approvalID 索引的待裁决挂载工具调用
-	spawnApprovalsMu      sync.Mutex                                 // 保护 spawn_subsession 越界挂载待审批调用表
-	spawnApprovals        map[string]*pendingSpawnSubSessionApproval // 按 approvalID 索引的待裁决派生子会话越界审批
-	pluginApprovalsMu     sync.Mutex                                 // 保护经 MCP Bridge 调用的需审批插件工具等待表
-	pluginApprovals       map[string]*pendingPluginToolApproval      // 按 approvalID 索引的待裁决插件工具调用
-	extMCPApprovalsMu     sync.Mutex                                 // 保护经 MCP Bridge 调用的托管外部 MCP 工具审批等待表
-	extMCPApprovals       map[string]*pendingExternalMCPApproval     // 按 approvalID 索引的待裁决外部 MCP 工具调用
+	externalApprovals     *externalApprovalRegistry                  // 统一管理 request_project_mount / spawn_subsession / plugin__* / 外部 MCP 工具待审批调用表
 	subSessionSummariesMu sync.RWMutex                               // 保护子会话终态轻量摘要缓存
 	subSessionSummaries   map[string]subSessionOutcomeSummary        // 按 subSessionID 缓存最近完成/失败/取消摘要
 	subQuotaMu            sync.Mutex                                 // 保护单父并发子会话名额预留表与父会话删除阻断表
@@ -230,10 +223,7 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		restoring:               make(map[string]*restoreActorCall),
 		sessionLaunchOpts:       make(map[string]map[string]string),
 		hibernatingDone:         make(map[string]chan struct{}),
-		mountApprovals:          make(map[string]*pendingProjectMountApproval),
-		spawnApprovals:          make(map[string]*pendingSpawnSubSessionApproval),
-		pluginApprovals:         make(map[string]*pendingPluginToolApproval),
-		extMCPApprovals:         make(map[string]*pendingExternalMCPApproval),
+		externalApprovals:       newExternalApprovalRegistry(),
 		subSessionSummaries:     make(map[string]subSessionOutcomeSummary),
 		reservingChildren:       make(map[string]int),
 		deletingParents:         make(map[string]int),
@@ -620,10 +610,7 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 		p.purgeWorker.Stop()
 	}
 
-	p.cancelAllPendingMountApprovals()
-	p.cancelAllPendingSpawnApprovals()
-	p.cancelAllPendingPluginApprovals()
-	p.cancelAllPendingExternalMCPApprovals()
+	p.externalApprovals.CancelAll(status.Error(codes.Unavailable, "daemon shutting down"))
 
 	bridge := p.MCPBridge()
 	skills := p.SkillRegistry()

@@ -102,8 +102,9 @@ type SessionActor struct {
 	lastContextWindow      *contracts.ContextWindowSnapshot            // 当前会话最新校准的真实上下文窗口占用快照（与累计计费解耦）
 	delivery               actorDelivery                               // 仅由 loop 修改；快照从持久化事务读取。
 	harnessGen             uint64                                      // 底层 HarnessSession 代次号，用于隔离热重启/休眠时旧连接吐出的残留事件
-	activeToolCalls        map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
-	harnessApprovalIDs     map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
+	activeToolCalls          map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
+	boundApprovalToolCallIDs map[string]string                           // 当前轮次已绑定到上游真实 ToolCallID 的外部审批映射（approvalID -> toolCallID），避免并发同名调用冲突
+	harnessApprovalIDs       map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
 	earlyCanceledApprovals map[string]earlyApprovalCancel              // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
 	externalSubagents      map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
 	cachedCommands         atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
@@ -288,6 +289,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		activeMCPToken:                cfg.InitialMCPToken,
 		session:                       rec,
 		activeToolCalls:               make(map[string]struct{}),
+		boundApprovalToolCallIDs:      make(map[string]string),
 		harnessApprovalIDs:            make(map[string]struct{}),
 		earlyCanceledApprovals:        make(map[string]earlyApprovalCancel),
 		externalSubagents:             make(map[string]*corev1.ExternalSubagentSnapshot),

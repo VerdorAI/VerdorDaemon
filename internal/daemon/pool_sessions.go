@@ -2917,10 +2917,7 @@ func (p *DaemonCorePool) pushLiveFrameToParent(parentSessionID string, frame *co
 // cancelSessionMemoryApprovalWaiters 仅唤醒并清理指定会话在池内注册的各类内存工具审批等待器，
 // 绝不回调任何 Actor channel，可安全在 SessionActor 主循环回调中直接调用。
 func (p *DaemonCorePool) cancelSessionMemoryApprovalWaiters(sessionID, _ string) {
-	p.cancelSessionMountApprovals(sessionID)
-	p.cancelSessionSpawnApprovals(sessionID)
-	p.cancelSessionPluginApprovals(sessionID)
-	p.cancelSessionExternalMCPApprovals(sessionID)
+	p.externalApprovals.CancelSession(sessionID, status.Error(codes.Canceled, "session deleted"))
 	if p.approvals != nil {
 		p.approvals.ClearSession(sessionID)
 	}
@@ -2938,10 +2935,7 @@ func (p *DaemonCorePool) cancelAllSessionPendingApprovals(ctx context.Context, s
 	}
 
 	// 1. 先唤醒并移除内存等待器，防止工具协程继续阻塞。
-	p.cancelSessionMountApprovals(sessionID)
-	p.cancelSessionSpawnApprovals(sessionID)
-	p.cancelSessionPluginApprovals(sessionID)
-	p.cancelSessionExternalMCPApprovals(sessionID)
+	p.externalApprovals.CancelSession(sessionID, status.Error(codes.Canceled, "session deleted"))
 
 	if p.approvals == nil {
 		return
@@ -2983,10 +2977,14 @@ func (p *DaemonCorePool) cancelAllSessionPendingApprovals(ctx context.Context, s
 		}
 		// Actor 已不存在或已关闭时，直接同步广播父会话活流与全局 NoticeBus 清卡。
 		toolCallID := item.ToolCallID
+		toolName := item.ToolName
 		turnID := item.TurnID
 		if resolvedRec != nil {
 			if resolvedRec.ToolCallID != "" {
 				toolCallID = resolvedRec.ToolCallID
+			}
+			if resolvedRec.ToolName != "" {
+				toolName = resolvedRec.ToolName
 			}
 			if resolvedRec.TurnID != "" {
 				turnID = resolvedRec.TurnID
@@ -3005,6 +3003,7 @@ func (p *DaemonCorePool) cancelAllSessionPendingApprovals(ctx context.Context, s
 						Decision:           decision.Kind,
 						Reason:             decision.Reason,
 						ResolvedByClientId: canceledBy,
+						ToolName:           toolName,
 					},
 				},
 			})
