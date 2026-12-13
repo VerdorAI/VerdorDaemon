@@ -593,7 +593,7 @@ func (a *SessionActor) hasPendingApprovalsInLoop() bool {
 }
 
 func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
-	if len(a.delivery.steering) > 0 || len(a.delivery.engineSteer) > 0 || len(a.delivery.engineFollow) > 0 {
+	if len(a.delivery.steering) > 0 || a.delivery.boundary.stopping != "" || len(a.delivery.engineSteer) > 0 || len(a.delivery.engineFollow) > 0 {
 		return false
 	}
 	// 严格验证 4 项安全不变式，任一不满足立即拒绝休眠。
@@ -623,6 +623,7 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 	oldToken := a.activeMCPToken
 	a.harnessGen++
 	a.activeMCPToken = ""
+	a.pauseDeliveries()
 
 	done := make(chan struct{})
 	var releasePoolBarrier func()

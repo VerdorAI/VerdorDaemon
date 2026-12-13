@@ -236,7 +236,7 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 		q.Steering = slices.Insert(q.Steering, len(q.SteeringIds), text)
 		q.SteeringIds = append(q.SteeringIds, item.ClientCmdID)
 	} else {
-		q.FollowUp = append(q.FollowUp, text)
+		q.FollowUp = slices.Insert(q.FollowUp, len(q.FollowUpIds), text)
 		q.FollowUpIds = append(q.FollowUpIds, item.ClientCmdID)
 	}
 	q.DeliveryId = item.ClientCmdID
@@ -353,7 +353,7 @@ func (a *SessionActor) onDeliveryBoundary(completed bool) bool {
 	if len(d.pending) == 0 || d.paused.Load() {
 		return false
 	}
-	if !completed || len(d.steering) > 0 || d.generation != a.harnessGen || d.topology != a.deliveryTopology() || a.hasPendingApprovalsInLoop() || a.harness == nil {
+	if !completed || len(d.steering) > 0 || !a.deliveryScopeCurrent() || a.hasPendingApprovalsInLoop() || a.harness == nil {
 		a.pauseDeliveries()
 		return false
 	}

@@ -300,6 +300,9 @@ func (a *SessionActor) ensureRollbackPreconditions(ctx context.Context, requireH
 	if a.session.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING || strings.TrimSpace(a.session.ActiveTurnID) != "" {
 		return status.Error(codes.FailedPrecondition, "cannot roll back or redo while a turn is running")
 	}
+	if len(a.delivery.steering) > 0 || a.delivery.boundary.stopping != "" {
+		return status.Error(codes.FailedPrecondition, "cannot roll back or redo while delivery handoff is in progress")
+	}
 	if len(a.harnessApprovalIDs) > 0 {
 		return status.Error(codes.FailedPrecondition, "cannot roll back or redo while approvals are pending")
 	}
@@ -346,6 +349,7 @@ func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.Ro
 	if out.EventFrame != nil {
 		a.recordAndFanout(out.EventFrame)
 	}
+	a.pauseDeliveries()
 	a.publishSessionRollbackNotice("session_rolled_back")
 
 	summary := a.session.ToSummary()
@@ -397,6 +401,7 @@ func (a *SessionActor) handleRedoSession(ctx context.Context, req *corev1.RedoSe
 	if out.LastMode != corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY {
 		a.recaps.cancelPending(a.sessionID, true)
 	}
+	a.pauseDeliveries()
 	a.publishSessionRollbackNotice("session_redone")
 
 	summary := a.session.ToSummary()
