@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -114,9 +115,9 @@ func StreamUTF8Chunks(ctx context.Context, r io.Reader, emit *EventEmitter, norm
 			if errors.Is(readErr, io.EOF) {
 				complete = data
 			} else {
-				var rem []byte
-				complete, rem = splitCompleteUTF8(data)
-				if len(rem) > 0 {
+				end := utility.CompleteUTF8Prefix(data)
+				complete = data[:end]
+				if rem := data[end:]; len(rem) > 0 {
 					copy(carry[:], rem)
 					carryLen = len(rem)
 				}
@@ -303,23 +304,6 @@ func resolveMaxFrameBytes(maxFrameBytes int) int {
 		return DefaultMaxFrameBytes
 	}
 	return maxFrameBytes
-}
-
-func splitCompleteUTF8(buf []byte) (complete []byte, remainder []byte) {
-	maxLookback := utf8.UTFMax - 1
-	if len(buf) < maxLookback {
-		maxLookback = len(buf)
-	}
-	for tailLen := 1; tailLen <= maxLookback; tailLen++ {
-		if utf8.RuneStart(buf[len(buf)-tailLen]) {
-			tail := buf[len(buf)-tailLen:]
-			if utf8.FullRune(tail) {
-				return buf, nil
-			}
-			return buf[:len(buf)-tailLen], tail
-		}
-	}
-	return buf, nil
 }
 
 // readBoundedLine 读取一行并剥离末尾 '\r\n' 或 '\n'，单行允许最大有效字节数为 limit。

@@ -2,6 +2,7 @@ package preview
 
 import (
 	"bytes"
+	"cmp"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
@@ -220,20 +221,20 @@ func (s *WebPreviewService) InvalidateAuthCache() {
 
 // 网页抓取、解压、缓存与图片模板判定的默认阈值。
 const (
-	defaultWebTimeout       = 5 * time.Second  // 网页 OG 单次抓取默认超时
-	maxWebRawBytes          = 262144           // 原始 HTTP 响应体读取上限（256 KiB）
-	maxWebDecompressedBytes = 524288           // 解压后 HTML 字节上限（512 KiB）
-	maxWebRedirects         = 3                // 网页抓取允许跟随的最大重定向跳数
+	defaultWebTimeout        = 5 * time.Second  // 网页 OG 单次抓取默认超时
+	maxWebRawBytes           = 262144           // 原始 HTTP 响应体读取上限（256 KiB）
+	maxWebDecompressedBytes  = 524288           // 解压后 HTML 字节上限（512 KiB）
+	maxWebRedirects          = 3                // 网页抓取允许跟随的最大重定向跳数
 	defaultWebCacheCap       = 200              // 网页预览 LRU 缓存容量
 	defaultWebSuccessTTL     = 30 * time.Minute // 匿名成功预览结果缓存时间
 	defaultAuthWebSuccessTTL = 5 * time.Minute  // 携带内置浏览器 Cookie 的成功预览缓存时间
 	defaultWebFailureTTL     = 5 * time.Minute  // 失败预览结果负缓存时间
 	anonCachePrefix          = "anon:"          // 匿名抓取缓存桶前缀
 	authCachePrefix          = "auth:"          // 携带精确域名 Cookie 抓取缓存桶前缀
-	defaultMaxConcurrency   = 4                // 默认出站并发抓取槽位数
-	minBannerWidth          = 320              // 判定为横幅媒体卡片的最小宽度像素
-	minBannerAspectRatio    = 1.45             // 判定为横幅媒体卡片的最小宽高比
-	maxIconFetchAttempts    = 2                // 站点 favicon 最多依次尝试的候选链接数
+	defaultMaxConcurrency    = 4                // 默认出站并发抓取槽位数
+	minBannerWidth           = 320              // 判定为横幅媒体卡片的最小宽度像素
+	minBannerAspectRatio     = 1.45             // 判定为横幅媒体卡片的最小宽高比
+	maxIconFetchAttempts     = 2                // 站点 favicon 最多依次尝试的候选链接数
 )
 
 func withWebNetHooks(resolver ipResolver, dialRaw dialFunc) WebPreviewOption {
@@ -321,7 +322,7 @@ func (s *WebPreviewService) fetchAndBuild(ctx context.Context, targetURL string,
 	}
 
 	hostLabel := strings.ToLower(strings.TrimPrefix(finalURL.Hostname(), "www."))
-	siteLabel := firstNonEmpty(meta.SiteName, hostLabel)
+	siteLabel := cmp.Or(meta.SiteName, hostLabel)
 
 	card := &corev1.LinkCard{
 		Template:     corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_SUMMARY,
@@ -329,7 +330,7 @@ func (s *WebPreviewService) fetchAndBuild(ctx context.Context, targetURL string,
 		Title:        meta.Title,
 		Body:         meta.Description,
 		FooterText:   siteLabel,
-		CanonicalUrl: firstNonEmpty(meta.CanonicalURL, canonicalCacheURL(finalURL)),
+		CanonicalUrl: cmp.Or(meta.CanonicalURL, canonicalCacheURL(finalURL)),
 	}
 
 	// 通过 CardImageProxy 抓取预览主图；任何失败均静默降级为纯文本卡片。

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -81,26 +83,14 @@ func parseListOption(raw string) []string {
 	if trimmed == "" {
 		return nil
 	}
-	if strings.HasPrefix(trimmed, "[") {
-		var list []string
-		if err := json.Unmarshal([]byte(trimmed), &list); err == nil {
-			out := make([]string, 0, len(list))
-			for _, item := range list {
-				if s := strings.TrimSpace(item); s != "" {
-					out = append(out, s)
-				}
-			}
-			return out
-		}
+	var list []string
+	if !strings.HasPrefix(trimmed, "[") || json.Unmarshal([]byte(trimmed), &list) != nil {
+		list = strings.Split(trimmed, ",")
 	}
-	parts := strings.Split(trimmed, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if s := strings.TrimSpace(p); s != "" {
-			out = append(out, s)
-		}
+	if out := utility.TrimNonBlank(list); out != nil {
+		return out
 	}
-	return out
+	return []string{}
 }
 
 func buildProcessEnv(cfg *contracts.HarnessConfigEntry, opts map[string]string) []string {
@@ -156,9 +146,6 @@ func buildProcessEnv(cfg *contracts.HarnessConfigEntry, opts map[string]string) 
 }
 
 func optionValue(m map[string]string, key string) string {
-	if len(m) == 0 {
-		return ""
-	}
 	return strings.TrimSpace(m[key])
 }
 
@@ -174,15 +161,6 @@ func configPermissionMode(cfg *contracts.HarnessConfigEntry) string {
 		return ""
 	}
 	return strings.TrimSpace(cfg.DefaultPermissionMode)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }
 
 func isTruthyOption(v string) bool {
@@ -251,12 +229,56 @@ type activeTurnState struct {
 	done                   chan struct{}      // 回合异步执行协程完成清理后关闭的信号通道
 }
 
-// tailBuffer 是线程安全的有界尾部缓冲区，仅保留最近写入的 maxBytes 字节，
-// 用于在外部子进程握手失败或异常崩溃时提供浓缩 stderr 诊断上下文。
+var cliVersionRE = regexp.MustCompile(`\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?\b`)
+
+func parseCLIVersion(raw string) string {
+	if version := cliVersionRE.FindString(raw); version != "" {
+		return version
+	}
+	return firstLine(strings.TrimSpace(raw))
+}
+
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(s, "\n")
+	return strings.TrimSpace(line)
+}
+
+// withDefaultTimeout 只在没有上游截止时间时使用驱动的默认预算。
+func withDefaultTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+// setProcessEnvKey 返回新切片，在首个匹配位置替换并移除重复键。
+func setProcessEnvKey(env []string, key, val string) []string {
+	out := make([]string, 0, len(env)+1)
+	prefix := key + "="
+	replaced := false
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, prefix) {
+			out = append(out, kv)
+		} else if !replaced {
+			out = append(out, prefix+val)
+			replaced = true
+		}
+	}
+	if !replaced {
+		out = append(out, prefix+val)
+	}
+	return out
+}
+
+// tailBuffer 通过环形写入仅保留最近 maxBytes 字节的标准错误，无需反复移动历史输出。
 type tailBuffer struct {
-	mu       sync.Mutex // 保护 buf 切片读写的互斥锁
-	maxBytes int        // 允许保留的最大字节容量
-	buf      []byte     // 当前保存的尾部字节内容
+	mu       sync.Mutex
+	maxBytes int
+	buf      []byte
+	head     int // 缓冲区写满后，指向最早的字节。
 }
 
 func newTailBuffer(maxBytes int) *tailBuffer {
@@ -269,24 +291,29 @@ func newTailBuffer(maxBytes int) *tailBuffer {
 func (b *tailBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(p) >= b.maxBytes {
-		b.buf = append(b.buf[:0], p[len(p)-b.maxBytes:]...)
-		return len(p), nil
+	n := len(p)
+	if n >= b.maxBytes {
+		b.buf = append(b.buf[:0], p[n-b.maxBytes:]...)
+		b.head = 0
+		return n, nil
 	}
-	total := len(b.buf) + len(p)
-	if total > b.maxBytes {
-		drop := total - b.maxBytes
-		copy(b.buf, b.buf[drop:])
-		b.buf = b.buf[:len(b.buf)-drop]
+	if space := b.maxBytes - len(b.buf); space > 0 {
+		take := min(space, n)
+		b.buf = append(b.buf, p[:take]...)
+		p = p[take:]
 	}
-	b.buf = append(b.buf, p...)
-	return len(p), nil
+	if len(p) > 0 {
+		written := copy(b.buf[b.head:], p)
+		copy(b.buf, p[written:])
+		b.head = (b.head + len(p)) % b.maxBytes
+	}
+	return n, nil
 }
 
 func (b *tailBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return string(b.buf)
+	return string(b.buf[b.head:]) + string(b.buf[:b.head])
 }
 
 func commonUserBinDirs() []string {

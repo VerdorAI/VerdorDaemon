@@ -17,6 +17,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/bluekeyes/go-gitdiff/gitdiff"
 )
 
@@ -847,7 +848,7 @@ func parsedFileDiff(patch string, maxBytes uint32) (*corev1.GetFileDiffResponse,
 	if len(patch) > limit {
 		resp.Truncated = true
 		patch = patch[:limit]
-		patch = patch[:completeUTF8Prefix([]byte(patch))]
+		patch = patch[:utility.CompleteUTF8Prefix([]byte(patch))]
 	}
 	if !utf8.ValidString(patch) {
 		resp.IsBinary = true

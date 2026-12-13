@@ -66,6 +66,7 @@ INSERT INTO registered_repos (
 		}
 		return fmt.Errorf("insert registered_repo %q: %w", rec.RepoID, err)
 	}
+	rec.Revision = 1
 	return nil
 }
 
@@ -141,7 +142,7 @@ ORDER BY updated_unix_ms DESC, display_name ASC`,
 	return out, nil
 }
 
-// UpdateRegisteredRepo 更新已有项目库记录的名称、物理路径、规范键、描述或标签列表。
+// UpdateRegisteredRepo 按读取版本更新项目库记录；旧客户端由 Manager 补入当前版本。
 func (s *SQLiteStore) UpdateRegisteredRepo(ctx context.Context, rec *contracts.RegisteredRepoRecord) error {
 	if rec == nil || strings.TrimSpace(rec.RepoID) == "" ||
 		strings.TrimSpace(rec.DisplayName) == "" ||
@@ -162,37 +163,76 @@ func (s *SQLiteStore) UpdateRegisteredRepo(ctx context.Context, rec *contracts.R
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	res, err := s.sqlDB.ExecContext(ctx, `
+	var revision uint64
+	err = s.sqlDB.QueryRowContext(ctx, `
 UPDATE registered_repos SET
+	revision = revision + 1,
 	display_name = ?,
 	origin_root_path = ?,
 	normalized_path_key = ?,
 	description = ?,
 	tags_json = ?,
 	updated_unix_ms = ?
-WHERE repo_id = ?`,
+WHERE repo_id = ? AND revision = ? RETURNING revision`,
 		strings.TrimSpace(rec.DisplayName),
 		rec.OriginRootPath,
 		rec.NormalizedPathKey,
 		rec.Description,
 		tagsJSON,
 		updated,
-		strings.TrimSpace(rec.RepoID),
-	)
+		strings.TrimSpace(rec.RepoID), rec.Revision,
+	).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.repoWriteMiss(ctx, rec.RepoID)
+	}
 	if err != nil {
 		if isUniqueConstraintError(err) {
 			return fmt.Errorf("%w: normalized_path_key %q already registered", contracts.ErrAlreadyExists, rec.NormalizedPathKey)
 		}
 		return fmt.Errorf("update registered_repo %q: %w", rec.RepoID, err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	rec.Revision = revision
+	return nil
+}
+
+func (s *SQLiteStore) repoWriteMiss(ctx context.Context, id string) error {
+	if _, err := s.GetRegisteredRepo(ctx, id); err != nil {
 		return err
 	}
-	if n == 0 {
-		return fmt.Errorf("%w: registered repo %q", contracts.ErrNotFound, rec.RepoID)
+	return fmt.Errorf("%w: registered repo revision changed", contracts.ErrPreconditionFailed)
+}
+
+// RenameRegisteredRepo 按确认版本只改展示名，并返回同一条 SQL 写入的快照。
+func (s *SQLiteStore) RenameRegisteredRepo(ctx context.Context, id string, revision uint64, name string, nowMs int64) (*contracts.RegisteredRepoRecord, error) {
+	if revision == 0 || strings.TrimSpace(name) == "" {
+		return nil, contracts.ErrInvalidArgument
 	}
-	return nil
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	rec, err := scanRegisteredRepoRecord(s.sqlDB.QueryRowContext(ctx, `
+UPDATE registered_repos SET display_name=?, revision=revision+1, updated_unix_ms=?
+WHERE repo_id=? AND revision=? RETURNING `+registeredRepoColumns, name, nowMs, id, revision))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, s.repoWriteMiss(ctx, id)
+	}
+	return rec, err
+}
+
+// FillRepoDescription 只补登记时仍为空的描述；旧任务或记录已删除返回 false。
+func (s *SQLiteStore) FillRepoDescription(ctx context.Context, id string, revision uint64, description string, nowMs int64) (bool, error) {
+	if revision == 0 || strings.TrimSpace(description) == "" {
+		return false, contracts.ErrInvalidArgument
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.sqlDB.ExecContext(ctx, `
+UPDATE registered_repos SET description=?, revision=revision+1, updated_unix_ms=?
+WHERE repo_id=? AND revision=? AND trim(description)=''`, description, nowMs, id, revision)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // DeleteRegisteredRepo 从项目库移除指定记录；不级联修改历史 project_mounts，保障历史路径回放完整。
@@ -806,9 +846,10 @@ LIMIT 1`,
 // 私有列常量、行扫描与事务辅助函数
 // ==============================
 
-const selectRegisteredRepoColumns = `SELECT
+const selectRegisteredRepoColumns = `SELECT ` + registeredRepoColumns
+const registeredRepoColumns = `
 	repo_id, display_name, origin_root_path, normalized_path_key,
-	description, tags_json, created_unix_ms, updated_unix_ms`
+	description, tags_json, created_unix_ms, updated_unix_ms, revision`
 
 const selectProjectColumns = `SELECT
 	project_id, project_hash, display_name, layout_mode, projection_dir,
@@ -837,6 +878,7 @@ func scanRegisteredRepoRecord(s rowScanner) (*contracts.RegisteredRepoRecord, er
 		&tagsJSON,
 		&rec.CreatedUnixMs,
 		&rec.UpdatedUnixMs,
+		&rec.Revision,
 	); err != nil {
 		return nil, err
 	}

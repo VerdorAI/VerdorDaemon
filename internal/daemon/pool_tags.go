@@ -9,6 +9,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -95,9 +96,17 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 	}
 	sessionID := strings.TrimSpace(req.GetSessionId())
 
+	leave, err := p.archiveGate.enter(sessionID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
 	rec, err := p.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, mapDomainError(err)
+	}
+	if rec.ArchivedUnixMs != 0 {
+		return nil, status.Error(codes.FailedPrecondition, "archived session is read-only")
 	}
 
 	var basicUpd contracts.SessionBasicMetadataUpdate
@@ -129,7 +138,7 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 		newProjectID      = rec.ProjectID
 	)
 	if req.GetUpdateMountedRepos() {
-		projRes, pErr := p.syncSessionMountedRepos(ctx, rec, effectiveTitle, dedupeNonEmptyStrings(req.GetRepoIds()))
+		projRes, pErr := p.syncSessionMountedRepos(ctx, rec, effectiveTitle, utility.UniqueTrimmed(req.GetRepoIds()...))
 		if pErr != nil {
 			return nil, pErr
 		}

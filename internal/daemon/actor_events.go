@@ -9,6 +9,8 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 )
@@ -17,18 +19,11 @@ import (
 // 私有 Harness 事件状态机与帧映射
 // ==============================
 
-func daemonToolCallSlotKey(subagentID, toolCallID string) string {
-	if subagentID == "" {
-		return toolCallID
-	}
-	return subagentID + "\x00" + toolCallID
-}
-
 func clearSubagentToolCallSlots(active map[string]struct{}, subagentID string) bool {
 	if len(active) == 0 || subagentID == "" {
 		return false
 	}
-	prefix := subagentID + "\x00"
+	prefix := contracts.ToolCallSlotKey(subagentID, "")
 	removed := false
 	for k := range active {
 		if strings.HasPrefix(k, prefix) {
@@ -113,7 +108,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 
 	case contracts.CanonicalEventToolCallStarted:
 		if ev.ToolCallID != "" {
-			a.activeToolCalls[daemonToolCallSlotKey(ev.SubagentID, ev.ToolCallID)] = struct{}{}
+			slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
+			if a.acc.finished[slot] {
+				return
+			}
+			a.activeToolCalls[slot] = struct{}{}
 		}
 		inputJSON := ev.InputJSON
 		if a.projects != nil && a.session.ProjectID != "" {
@@ -128,10 +127,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					if tu != nil && tu.ToolCallId == ev.ToolCallID {
 						if ev.ToolName != "" {
 							tu.ToolName = ev.ToolName
+						} else {
+							ev.ToolName = tu.ToolName
 						}
-						if trimmed := strings.TrimSpace(inputJSON); trimmed != "" && trimmed != "{}" {
-							tu.InputJson = inputJSON
-						}
+						inputJSON = harness.PreserveToolPath(tu.InputJson, inputJSON)
+						tu.InputJson = inputJSON
 						updatedExistingToolUse = true
 						break
 					}
@@ -228,19 +228,24 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		_, toolErr := a.persistAndFanout(ctx, "tool_call_completed", frame, nil, nil)
-		_, tracked := a.activeToolCalls[daemonToolCallSlotKey(ev.SubagentID, ev.ToolCallID)]
+		_, tracked := a.activeToolCalls[contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)]
 		if toolErr != nil {
 			a.pauseDeliveries()
 		}
 		if ev.ToolCallID != "" {
-			delete(a.activeToolCalls, daemonToolCallSlotKey(ev.SubagentID, ev.ToolCallID))
+			slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
+			delete(a.activeToolCalls, slot)
+			if a.acc.finished == nil {
+				a.acc.finished = make(map[string]bool)
+			}
+			a.acc.finished[slot] = true
 		}
 		// 黄金安全边界：当所有在途工具调用落盘完成后、准备发起下一次模型请求前，
 		// 优先执行权限模式切桶重启（天然携带最新挂载目录）；否则若有待同步的虚拟项目挂载变更，执行同桶无感重连并续跑。
 		if len(a.activeToolCalls) == 0 {
 			if a.pendingModeSwitch != nil {
 				_ = a.executeMidTurnModeCutover(ctx)
-			} else if a.pendingWorkspaceSync != nil {
+			} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
 				_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
 			} else if tracked && ev.SubagentID == "" && toolErr == nil {
 				a.requestBoundaryStop(ctx)
@@ -397,8 +402,13 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				},
 			},
 		}
-		seq, settleErr := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
-		canAdvance := settleErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && len(a.harnessApprovalIDs) == 0
+		seq, persistErr := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		canAdvance := persistErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && len(a.harnessApprovalIDs) == 0
+		if persistErr == nil && a.store != nil && a.recaps != nil && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
+			a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO && a.session.ParentSessionID == "" && a.session.SubSessionDepth == 0 &&
+			turnID != "" && turnID == a.session.ActiveTurnID && assistantMsg != nil && assistantMsg.TurnID == turnID && contracts.RecapText(assistantMsg) != "" {
+			a.recaps.enqueue(a.sessionID, turnID, seq)
+		}
 		a.finalizeRollbackAfterTurn(ctx, turnID)
 		a.session.ActiveTurnID = ""
 		a.setActiveTurnID("")
@@ -429,15 +439,23 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			pending := a.pendingModeSwitch
 			a.pendingModeSwitch = nil
 			a.pendingWorkspaceSync = nil
+			a.stopWorkspaceSyncTimer()
 			if _, err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
 				a.emitModeSwitchNotice(ctx, "error", "permission_mode_switch_failed", fmt.Sprintf("切换权限模式重启会话失败：%v", err))
 			}
-		} else if a.pendingWorkspaceSync != nil {
+		} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
 			_ = a.reopenHarnessForWorkspaceSync(ctx)
 		}
 
-		if a.onDeliveryBoundary(canAdvance) {
-			return
+		if a.delivery.store != nil {
+			if a.onDeliveryBoundary(canAdvance) {
+				return
+			}
+		} else if canAdvance {
+			a.dispatchQueuedTurn(ctx)
+			if a.session.ActiveTurnID != "" {
+				return
+			}
 		}
 		if a.parentSessionID != "" {
 			nextSubState := contracts.SubSessionStateCompleted
@@ -505,26 +523,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			Cwd:              subCWD,
 			UpdatedUnixMs:    nowMs,
 		}
-		if prevSnap != nil {
-			if snap.ParentSubagentId == "" {
-				snap.ParentSubagentId = prevSnap.ParentSubagentId
-			}
-			if snap.ParentToolCallId == "" {
-				snap.ParentToolCallId = prevSnap.ParentToolCallId
-			}
-			if snap.RecognitionTier == "" {
-				snap.RecognitionTier = prevSnap.RecognitionTier
-			}
-			if snap.Title == "" {
-				snap.Title = prevSnap.Title
-			}
-			if snap.Description == "" {
-				snap.Description = prevSnap.Description
-			}
-			if snap.Cwd == "" {
-				snap.Cwd = prevSnap.Cwd
-			}
-		}
+		runtimesnapshot.FillSubagentMetadata(snap, prevSnap)
 		a.externalSubagents[subID] = proto.Clone(snap).(*corev1.ExternalSubagentSnapshot)
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -542,7 +541,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			if clearSubagentToolCallSlots(a.activeToolCalls, subID) && len(a.activeToolCalls) == 0 {
 				if a.pendingModeSwitch != nil {
 					_ = a.executeMidTurnModeCutover(ctx)
-				} else if a.pendingWorkspaceSync != nil {
+				} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
 					_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
 				}
 			}
@@ -590,7 +589,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		_, _ = a.persistAndFanout(ctx, "compaction_updated", frame, nil, nil)
 
 	case contracts.CanonicalEventAvailableCommandsUpdated:
-		cloned := cloneSlashCommands(ev.AvailableCommands)
+		cloned := runtimesnapshot.CloneSlashCommands(ev.AvailableCommands)
 		a.cachedCommands.Store(&cloned)
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -598,7 +597,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			TurnId:          turnID,
 			Event: &corev1.SessionServerFrame_AvailableCommandsUpdated{
 				AvailableCommandsUpdated: &corev1.AvailableCommandsUpdatedEvent{
-					Commands: cloneSlashCommands(ev.AvailableCommands),
+					Commands: runtimesnapshot.CloneSlashCommands(ev.AvailableCommands),
 				},
 			},
 		}
@@ -839,27 +838,42 @@ func (a *SessionActor) handleDeliverSystemNotice(req systemNoticeReq) error {
 }
 
 func extractSubSessionOutcomeSummary(msg *contracts.StoredMessage, errMsg string) string {
-	var parts []string
+	// 只读取足以判断截断的前缀，避免为整段长回复分配拼接字符串及 []rune。
+	const maxRunes = 240
+	var prefix [maxRunes]rune
+	n := 0
+	appendPart := func(text string) bool {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return true
+		}
+		if n > 0 {
+			if n == maxRunes {
+				return false
+			}
+			prefix[n] = '\n'
+			n++
+		}
+		for _, r := range text {
+			if n == maxRunes {
+				return false
+			}
+			prefix[n] = r
+			n++
+		}
+		return true
+	}
 	if msg != nil {
 		for _, blk := range msg.Blocks {
-			if blk == nil {
-				continue
-			}
-			if txt := blk.GetText(); txt != nil && strings.TrimSpace(txt.GetText()) != "" {
-				parts = append(parts, strings.TrimSpace(txt.GetText()))
+			if !appendPart(blk.GetText().GetText()) {
+				return string(prefix[:maxRunes-3]) + "..."
 			}
 		}
 	}
-	joined := strings.TrimSpace(strings.Join(parts, "\n"))
-	if joined == "" && strings.TrimSpace(errMsg) != "" {
-		joined = strings.TrimSpace(errMsg)
+	if n == 0 && !appendPart(errMsg) {
+		return string(prefix[:maxRunes-3]) + "..."
 	}
-	runes := []rune(joined)
-	const maxRunes = 240
-	if len(runes) > maxRunes {
-		return string(runes[:maxRunes-3]) + "..."
-	}
-	return joined
+	return string(prefix[:n])
 }
 
 func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolvedReq) error {

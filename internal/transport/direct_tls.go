@@ -2,17 +2,16 @@ package transport
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"strings"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -95,8 +94,7 @@ func ClientTLSConfigWithPin(expectedSHA256 string) *tls.Config {
 			if len(rawCerts) == 0 {
 				return errors.New("transport: server presented no TLS certificates")
 			}
-			sum := sha256.Sum256(rawCerts[0])
-			got := hex.EncodeToString(sum[:])
+			got := utility.SHA256Hex(rawCerts[0])
 			if subtle.ConstantTimeCompare([]byte(got), []byte(normalized)) != 1 {
 				return fmt.Errorf("transport: TLS certificate fingerprint mismatch: got %s want %s", got, normalized)
 			}

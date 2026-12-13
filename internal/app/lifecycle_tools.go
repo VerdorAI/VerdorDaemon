@@ -215,7 +215,7 @@ func (t *endpointPublisherTool) Start(ctx context.Context) *apperr.Error {
 			DaemonID:      t.rt.daemonID,
 			DaemonEpoch:   t.rt.daemonEpoch,
 			PID:           os.Getpid(),
-			Transport:     "unix",
+			Transport:     transport.LocalTransportName(),
 			Address:       t.rt.SocketPath(),
 			StartedUnixMs: time.Now().UnixMilli(),
 		}

@@ -21,6 +21,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -357,7 +358,7 @@ func (m *CheckpointManager) DiffToCurrent(
 	if len(rawPatch) > maxBytes {
 		res.Truncated = true
 		rawPatch = rawPatch[:maxBytes]
-		rawPatch = rawPatch[:completeUTF8Prefix([]byte(rawPatch))]
+		rawPatch = rawPatch[:utility.CompleteUTF8Prefix([]byte(rawPatch))]
 	}
 	res.UnifiedDiff = rawPatch
 	return res, nil
@@ -1090,7 +1091,7 @@ func (m *CheckpointManager) readTreeBlobText(
 	}
 	if len(out) > maxBytes {
 		cut := out[:maxBytes]
-		cut = cut[:completeUTF8Prefix([]byte(cut))]
+		cut = cut[:utility.CompleteUTF8Prefix([]byte(cut))]
 		return cut, true
 	}
 	return out, false
@@ -1377,11 +1378,16 @@ func copyFileIfPresent0600(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
+	copyErr, closeErr := utility.CopyAndClose(out, in)
+	if copyErr != nil {
+		return copyErr
 	}
-	return out.Close()
+	if closeErr != nil {
+		return closeErr
+	}
+	// Git 使用索引时间判断同一时间粒度内的等长写入是否需要重新比对内容。
+	// 临时副本若比原索引更新，跨秒采集时会把刚写入的文件误判成未修改。
+	return os.Chtimes(dst, info.ModTime(), info.ModTime())
 }
 
 func hasGitMetadataSegment(rel string) bool {

@@ -18,6 +18,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -256,13 +257,13 @@ func hasProcessPerSessionFlag(args []string, cfg *contracts.HarnessConfigEntry, 
 			return true
 		}
 	}
-	if isTruthyOption(firstNonEmpty(
+	if isTruthyOption(utility.FirstNonBlank(
 		optionValue(opts, "process_per_session"),
 		configOption(cfg, "process_per_session"),
 	)) {
 		return true
 	}
-	if isTruthyOption(firstNonEmpty(
+	if isTruthyOption(utility.FirstNonBlank(
 		optionValue(opts, "force_dedicated_process"),
 		configOption(cfg, "force_dedicated_process"),
 	)) {

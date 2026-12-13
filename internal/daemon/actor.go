@@ -10,6 +10,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -41,15 +42,16 @@ type SessionActorConfig struct {
 	InitialMCPToken               string                                                                                                                                                    // 随初始 Harness 签发的一次性 MCP Bridge Token（供首次休眠精确吊销）
 	InitialExternalSubagents      []*corev1.ExternalSubagentSnapshot                                                                                                                        // 休眠/冷启动恢复时从事件表水合的外部子代理快照
 	InitialAvailableCommands      []*corev1.SlashCommandInfo                                                                                                                                // 休眠/冷启动恢复时从事件表水合的引擎动态斜杠命令快照
-	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)                                                                                                         // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
-	RollbackFactory               contracts.RollbackCoordinatorFactory                                                                                                                      // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
-	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                                                                                                                           // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
+	recaps                        *recapScheduler
 	DeliverySettings              func() (mergeSteering, mergeFollowUp bool)
-	OnResolveMaxCheckpoints       func() int    // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
-	OnPurgeQueued                 func()        // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
-	DaemonEpoch                   string        // 当前守护进程启动纪元标识
-	HeartbeatInterval             time.Duration // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
-	SubscriberBufSize             int           // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
+	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
+	RollbackFactory               contracts.RollbackCoordinatorFactory              // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
+	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                   // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
+	OnResolveMaxCheckpoints       func() int                                        // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
+	OnPurgeQueued                 func()                                            // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
+	DaemonEpoch                   string                                            // 当前守护进程启动纪元标识
+	HeartbeatInterval             time.Duration                                     // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
+	SubscriberBufSize             int                                               // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
 }
 
 // SessionActor 为单个会话维护单线程 Actor 模型，串行化所有客户端指令、
@@ -84,6 +86,7 @@ type SessionActor struct {
 	onHibernateCleanup            func(sessionID, oldMCPToken string)
 	onHibernateBarrier            func(sessionID string, done chan struct{}) (release func())
 	onWaitHibernateDone           func(ctx context.Context, sessionID string) error
+	recaps                        *recapScheduler
 	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)
 	onResolveMaxCheckpoints       func() int
 	onPurgeQueued                 func()
@@ -106,7 +109,12 @@ type SessionActor struct {
 	cachedCommands         atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
 	pendingModeSwitch      *pendingPermissionModeSwitch                // 待在工具完成安全边界触发的权限模式重启续跑任务
 	pendingWorkspaceSync   *pendingWorkspaceSyncTask                   // 待在工具完成安全边界触发的共享 ACP 挂载目录重建续跑任务
+	workspaceSyncDebounce  time.Duration                               // 动态挂载拓扑变更的防抖动合并窗口（默认 800ms，防连续加项目连发多条消息）
+	workspaceSyncTimer     *time.Timer                                 // 活跃防抖计时器（仅由 Actor 主循环读写）
+	workspaceSyncTimerCh   <-chan time.Time                            // 防抖到期通道（空时为 nil，不触发 select）
 	evicting               bool                                        // 标记冷 Actor 已获准淘汰，拒绝新附着/指令并引导池级透明重建
+	queuedTurnCount        atomic.Int32                                // 供归档守卫读取；不可跨协程访问 queuedTurns。
+	queuedTurns            []queuedTurn                                // 仅由 Actor 主循环维护，先插入、后追问，各自先进先出。
 	idemp                  *idempotencyTable                           // 最近客户端指令的幂等确认表（仅由 Actor 主循环读写）
 	ring                   *frameRing                                  // 近期有序输出帧环形缓存（仅由 Actor 主循环读写）
 	subs                   map[uint64]*sessionSubscriber               // 当前活跃的流订阅者集合（仅由 Actor 主循环读写）
@@ -270,6 +278,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onHibernateCleanup:            cfg.OnHibernateCleanup,
 		onHibernateBarrier:            cfg.OnHibernateBarrier,
 		onWaitHibernateDone:           cfg.OnWaitHibernateDone,
+		recaps:                        cfg.recaps,
 		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
 		onResolveMaxCheckpoints:       cfg.OnResolveMaxCheckpoints,
 		onPurgeQueued:                 cfg.OnPurgeQueued,
@@ -310,6 +319,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		sessionSnapshotCh:             make(chan sessionSnapshotReq, 8),
 		refreshConfigCh:               make(chan refreshConfigOptionsReq, 8),
 		workspaceSyncCh:               make(chan struct{}, 1),
+		workspaceSyncDebounce:         defaultWorkspaceSyncDebounce,
 		harnessEvents:                 make(chan harnessEventEnvelope, 256),
 		stopCh:                        make(chan struct{}),
 		doneCh:                        make(chan struct{}),
@@ -320,7 +330,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		}
 	}
 	if len(cfg.InitialAvailableCommands) > 0 {
-		cloned := cloneSlashCommands(cfg.InitialAvailableCommands)
+		cloned := runtimesnapshot.CloneSlashCommands(cfg.InitialAvailableCommands)
 		actor.cachedCommands.Store(&cloned)
 	}
 	actor.lastActivityUnixMs.Store(time.Now().UnixMilli())
@@ -376,9 +386,9 @@ func (a *SessionActor) ListHarnessSlashCommands(ctx context.Context) []*corev1.S
 		qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		if cmds, err := slashSess.ListSlashCommands(qCtx); err == nil && len(cmds) > 0 {
-			cloned := cloneSlashCommands(cmds)
+			cloned := runtimesnapshot.CloneSlashCommands(cmds)
 			a.cachedCommands.Store(&cloned)
-			return cloneSlashCommands(cmds)
+			return runtimesnapshot.CloneSlashCommands(cmds)
 		}
 	}
 	return a.snapshotAvailableCommands()
@@ -671,26 +681,12 @@ func (a *SessionActor) IsUserRenamed() bool {
 	return a.userRenamedMirror
 }
 
-func cloneSlashCommands(in []*corev1.SlashCommandInfo) []*corev1.SlashCommandInfo {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]*corev1.SlashCommandInfo, 0, len(in))
-	for _, cmd := range in {
-		if cmd == nil {
-			continue
-		}
-		out = append(out, proto.Clone(cmd).(*corev1.SlashCommandInfo))
-	}
-	return out
-}
-
 func (a *SessionActor) snapshotAvailableCommands() []*corev1.SlashCommandInfo {
 	ptr := a.cachedCommands.Load()
 	if ptr == nil || len(*ptr) == 0 {
 		return nil
 	}
-	return cloneSlashCommands(*ptr)
+	return runtimesnapshot.CloneSlashCommands(*ptr)
 }
 
 func (a *SessionActor) snapshotExternalSubagents() []*corev1.ExternalSubagentSnapshot {
@@ -924,6 +920,9 @@ func (a *SessionActor) setActiveTurnID(turnID string) {
 	a.metaMu.Lock()
 	a.activeTurnIDMirror = turnID
 	a.metaMu.Unlock()
+	if turnID != "" && a.recaps != nil {
+		a.recaps.pause(a.sessionID)
+	}
 }
 
 func (a *SessionActor) currentProjectionDir() string {
@@ -967,7 +966,10 @@ func (a *SessionActor) pumpHarnessEvents(gen uint64, src <-chan contracts.Canoni
 }
 
 func (a *SessionActor) loop() {
-	defer close(a.doneCh)
+	defer func() {
+		a.stopWorkspaceSyncTimer()
+		close(a.doneCh)
+	}()
 
 	a.restoreDeliveries()
 	for {
@@ -1013,6 +1015,10 @@ func (a *SessionActor) loop() {
 		case req := <-a.refreshConfigCh:
 			req.respCh <- a.handleRefreshConfigOptions(req.ctx)
 		case <-a.workspaceSyncCh:
+			a.scheduleDebouncedWorkspaceSync()
+		case <-a.workspaceSyncTimerCh:
+			a.workspaceSyncTimer = nil
+			a.workspaceSyncTimerCh = nil
 			a.handleWorkspaceSyncSignal()
 		case req := <-a.attachCh:
 			req.respCh <- a.handleAttach(req)

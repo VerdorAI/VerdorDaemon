@@ -26,6 +26,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -55,16 +56,16 @@ const (
 
 // ACPManagedInstallerOptions 定义构造 [ACPManagedInstaller] 所需依赖与可选测试覆写项。
 type ACPManagedInstallerOptions struct {
-	Registry                 *harness.Registry     // 所属 Harness 注册表（用于安装/卸载后精准失效与池排空）
-	Config                   contracts.ConfigManager // 配置管理器（提供 DaemonDir）
-	DaemonDir                string                // 可选守护进程目录覆写（为空时取 Config.Paths().DaemonDir）
-	RegistryURL              string                // 可选官方 Registry URL 覆写（为空时走 DefaultACPRegistryURL）
-	HTTPClient               *http.Client          // 可选自定义 HTTP 客户端（测试注入 TLS Client）
-	HasActiveTurn            func() bool           // 可选全局活跃对话回合检查回调（向后兼容旧单测）
+	Registry                 *harness.Registry            // 所属 Harness 注册表（用于安装/卸载后精准失效与池排空）
+	Config                   contracts.ConfigManager      // 配置管理器（提供 DaemonDir）
+	DaemonDir                string                       // 可选守护进程目录覆写（为空时取 Config.Paths().DaemonDir）
+	RegistryURL              string                       // 可选官方 Registry URL 覆写（为空时走 DefaultACPRegistryURL）
+	HTTPClient               *http.Client                 // 可选自定义 HTTP 客户端（测试注入 TLS Client）
+	HasActiveTurn            func() bool                  // 可选全局活跃对话回合检查回调（向后兼容旧单测）
 	HasActiveTurnForProvider func(providerID string) bool // 可选按目标 provider_id 精确检查活跃回合回调（优先使用）
-	AllowInsecureHTTPForTest bool                  // 仅供本仓单测启用，生产恒为 false
-	GOOS                     string                // 可选目标 OS 覆写（测试跨平台逻辑）
-	GOARCH                   string                // 可选目标架构覆写（测试跨平台逻辑）
+	AllowInsecureHTTPForTest bool                         // 仅供本仓单测启用，生产恒为 false
+	GOOS                     string                       // 可选目标 OS 覆写（测试跨平台逻辑）
+	GOARCH                   string                       // 可选目标架构覆写（测试跨平台逻辑）
 }
 
 // ACPManagedInstaller 实现 [contracts.HarnessInstallerProvider]，提供 Local-First 边界内的按需托管安装、
@@ -698,7 +699,7 @@ func (i *ACPManagedInstaller) installBinary(
 	if len(args) == 0 && len(profile.ACPArgs) > 0 && profile.ProviderID != "antigravity" {
 		args = append([]string(nil), profile.ACPArgs...)
 	}
-	env := mergeEnvMaps(profile.DefaultEnv, binTarget.Env)
+	env := utility.MergeStringMaps(profile.DefaultEnv, binTarget.Env)
 	return &ManagedAgentManifest{
 		ProviderID:       profile.ProviderID,
 		RegistryID:       profile.RegistryID,
@@ -763,7 +764,7 @@ func (i *ACPManagedInstaller) installNPMPrefix(
 	if len(args) == 0 {
 		args = append([]string(nil), profile.ACPArgs...)
 	}
-	env := mergeEnvMaps(profile.DefaultEnv, entry.Distribution.NPX.Env)
+	env := utility.MergeStringMaps(profile.DefaultEnv, entry.Distribution.NPX.Env)
 	return &ManagedAgentManifest{
 		ProviderID:       profile.ProviderID,
 		RegistryID:       profile.RegistryID,
@@ -854,7 +855,7 @@ func (i *ACPManagedInstaller) installUVTool(
 	if len(args) == 0 {
 		args = append([]string(nil), profile.ACPArgs...)
 	}
-	env := mergeEnvMaps(profile.DefaultEnv, entry.Distribution.UVX.Env)
+	env := utility.MergeStringMaps(profile.DefaultEnv, entry.Distribution.UVX.Env)
 	return &ManagedAgentManifest{
 		ProviderID:       profile.ProviderID,
 		RegistryID:       profile.RegistryID,
@@ -1104,8 +1105,7 @@ func safeJoinUnder(baseDir, rawRel string) (string, error) {
 		return "", err
 	}
 	joined := filepath.Join(absBase, clean)
-	relCheck, err := filepath.Rel(absBase, joined)
-	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(os.PathSeparator)) {
+	if !utility.IsPathWithinBase(joined, absBase) {
 		return "", fmt.Errorf("path traversal rejected: %q", rawRel)
 	}
 	return joined, nil
@@ -1511,9 +1511,8 @@ func copyFileContents(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = out.Close() }()
-	_, err = io.Copy(out, in)
-	return err
+	copyErr, _ := utility.CopyAndClose(out, in)
+	return copyErr
 }
 
 func clearMacOSQuarantine(dir string) {

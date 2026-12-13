@@ -646,50 +646,16 @@ func decodeArgsObject(argumentsJSON string) (map[string]any, error) {
 }
 
 func extractSSEJSONForID(body []byte, expectedID int64) ([]byte, bool) {
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, maxRPCRequestBytes)
-
-	var eventBuf bytes.Buffer
-	tryMatch := func() ([]byte, bool) {
-		if eventBuf.Len() == 0 {
-			return nil, false
-		}
-		candidate := append([]byte(nil), bytes.TrimSpace(eventBuf.Bytes())...)
-		eventBuf.Reset()
-		if len(candidate) == 0 || !json.Valid(candidate) {
-			return nil, false
-		}
+	for candidate := range SSEDataFrames(body, maxRPCRequestBytes) {
 		var env struct {
 			ID json.RawMessage `json:"id"`
 		}
 		if err := json.Unmarshal(candidate, &env); err != nil || len(bytes.TrimSpace(env.ID)) == 0 {
-			return nil, false
+			continue
 		}
 		if jsonRPCIDMatchesInt64(env.ID, expectedID) {
 			return candidate, true
 		}
-		return nil, false
-	}
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.TrimSpace(line) == "" {
-			if matched, ok := tryMatch(); ok {
-				return matched, true
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "data:") {
-			part := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-			if eventBuf.Len() > 0 {
-				eventBuf.WriteByte('\n')
-			}
-			eventBuf.WriteString(part)
-		}
-	}
-	if matched, ok := tryMatch(); ok {
-		return matched, true
 	}
 	return nil, false
 }

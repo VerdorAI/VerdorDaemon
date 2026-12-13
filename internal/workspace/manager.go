@@ -15,6 +15,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 var _ contracts.WorkspaceManager = (*Manager)(nil)
@@ -135,7 +136,7 @@ func (m *Manager) ValidateRoot(ctx context.Context, workspaceRoot string) (strin
 	if err != nil {
 		return "", err
 	}
-	if !isPathWithinBase(resolvedSub, realRoot) {
+	if !utility.IsPathWithinBase(resolvedSub, realRoot) {
 		return "", fmt.Errorf("%w: workspace_root %q escapes authorized mount root", os.ErrPermission, workspaceRoot)
 	}
 	return resolvedSub, nil
@@ -198,7 +199,7 @@ func (m *Manager) resolveAuthorizedTarget(
 		return "", "", "", fmt.Errorf("%w: workspace_root %q must be an absolute path", contracts.ErrInvalidArgument, trimmedWS)
 	}
 	// 严禁在 workspaceRoot 中混入 `..` 段以企图从虚拟挂载目录逃逸至父投影目录或宿主机其他位置。
-	if hasParentTraversal(trimmedWS) {
+	if utility.HasParentSegment(trimmedWS) {
 		return "", "", "", fmt.Errorf("%w: workspace_root %q contains parent directory traversal", os.ErrPermission, trimmedWS)
 	}
 
@@ -290,51 +291,33 @@ func normalizeMountRelPath(mountRel string, allowRoot bool) (string, error) {
 	return workspacePath(trimmed, allowRoot)
 }
 
-func hasParentTraversal(rawPath string) bool {
-	normalized := strings.ReplaceAll(rawPath, "\\", "/")
-	for _, seg := range strings.Split(normalized, "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
 func (m *Manager) isProjectionDirPath(cleanedPath string) bool {
 	if cleanedPath == "" {
 		return false
 	}
 	if m.daemonDir != "" {
 		projBase := filepath.Clean(filepath.Join(m.daemonDir, "p"))
-		if isPathWithinBase(cleanedPath, projBase) {
+		if utility.IsPathWithinBase(cleanedPath, projBase) {
 			return true
 		}
 		if resolvedBase, err := filepath.EvalSymlinks(projBase); err == nil {
-			if isPathWithinBase(cleanedPath, resolvedBase) {
+			if utility.IsPathWithinBase(cleanedPath, resolvedBase) {
 				return true
 			}
 			// 仅对父目录求 EvalSymlinks，避免追随叶子挂载软链（如 p/<hash>/repo-a -> realRepo）而误判逃出投影根。
 			if resolvedParent, perr := filepath.EvalSymlinks(filepath.Dir(cleanedPath)); perr == nil {
-				if isPathWithinBase(resolvedParent, resolvedBase) {
+				if utility.IsPathWithinBase(resolvedParent, resolvedBase) {
 					return true
 				}
 			}
 			if resolvedCand, cerr := filepath.EvalSymlinks(cleanedPath); cerr == nil {
-				if isPathWithinBase(resolvedCand, resolvedBase) {
+				if utility.IsPathWithinBase(resolvedCand, resolvedBase) {
 					return true
 				}
 			}
 		}
 	}
 	return false
-}
-
-func isPathWithinBase(candidate, base string) bool {
-	rel, err := filepath.Rel(base, candidate)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }
 
 // CompleteMention 在深度与条目数限制内遍历工作区可见文件，返回按匹配度排序的 @mention 候选路径。

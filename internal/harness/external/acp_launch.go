@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -806,11 +807,7 @@ func buildACPMcpServersWithMode(spec *contracts.MCPBridgeSpec, caps acp.McpCapab
 		envMap[contracts.EnvMCPBridgeSessionID] = sid
 	}
 
-	keys := make([]string, 0, len(envMap))
-	for k := range envMap {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(envMap))
 
 	envVars := make([]acp.EnvVariable, 0, len(keys))
 	for _, k := range keys {

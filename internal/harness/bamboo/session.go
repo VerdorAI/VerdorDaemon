@@ -114,18 +114,18 @@ func (s *BambooSession) SetConfigOption(ctx context.Context, optionID, value str
 	optID := strings.TrimSpace(optionID)
 	val := strings.TrimSpace(value)
 
+	var selected *platformai.ResolvedModelTarget
+	if optID == "model" {
+		target, err := resolveTarget(ctx, s.cfgMgr, "", val)
+		if err != nil {
+			return nil, err
+		}
+		selected = target
+	}
 	s.mu.Lock()
 	switch optID {
 	case "model":
-		if parts := strings.SplitN(val, "::", 2); len(parts) == 2 && strings.TrimSpace(parts[0]) != "" && strings.TrimSpace(parts[1]) != "" {
-			s.providerID = strings.TrimSpace(parts[0])
-			s.modelID = strings.TrimSpace(parts[1])
-		} else if val != "" {
-			s.modelID = val
-		} else {
-			s.mu.Unlock()
-			return nil, fmt.Errorf("%w: invalid model value %q", contracts.ErrInvalidArgument, value)
-		}
+		s.providerID, s.modelID = selected.ProviderID, selected.ModelID
 	case "thought_level":
 		tl := normalizeThoughtLevel(val)
 		if tl == "" {
@@ -152,6 +152,35 @@ func (s *BambooSession) SetConfigOption(ctx context.Context, optionID, value str
 
 // StartTurn 启动一个新的 Bamboo 流式推理回合；实际执行在后台协程异步推流。
 func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
+	prepared, err := s.PrepareTurn(ctx, input.ModelProvider, input.ModelID)
+	if err != nil {
+		return contracts.TurnHandle{}, err
+	}
+	return prepared.Start(ctx, input)
+}
+
+// PrepareTurn 冻结本轮目标，显式覆盖不会改变下一轮的会话绑定。
+func (s *BambooSession) PrepareTurn(ctx context.Context, provider, model string) (contracts.PreparedTurn, error) {
+	if strings.TrimSpace(provider) == "" && strings.TrimSpace(model) == "" {
+		s.mu.Lock()
+		provider, model = s.providerID, s.modelID
+		s.mu.Unlock()
+	}
+	target, err := resolveTarget(ctx, s.cfgMgr, provider, model)
+	if err != nil {
+		return contracts.PreparedTurn{}, err
+	}
+	return contracts.PreparedTurn{
+		ModelProvider: target.ProviderID,
+		ModelID:       target.ModelID,
+		Start: func(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
+			input.ModelProvider, input.ModelID = target.ProviderID, target.ModelID
+			return s.startTurn(ctx, input, target)
+		},
+	}, nil
+}
+
+func (s *BambooSession) startTurn(ctx context.Context, input contracts.TurnInput, target *platformai.ResolvedModelTarget) (contracts.TurnHandle, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -168,25 +197,6 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 		turnID = "turn_" + uuid.NewString()
 	}
 
-	providerID := strings.TrimSpace(input.ModelProvider)
-	modelID := strings.TrimSpace(input.ModelID)
-	if providerID == "" && modelID != "" {
-		if left, right, ok := strings.Cut(modelID, "::"); ok && strings.TrimSpace(left) != "" && strings.TrimSpace(right) != "" {
-			providerID = strings.TrimSpace(left)
-			modelID = strings.TrimSpace(right)
-		}
-	}
-	if providerID == "" {
-		providerID = s.providerID
-	}
-	if modelID == "" {
-		modelID = s.modelID
-	}
-	// 如果单轮显式切换了模型，同步更新会话当前绑定模型。
-	if providerID != "" && modelID != "" {
-		s.providerID = providerID
-		s.modelID = modelID
-	}
 	thoughtLevel := s.thoughtLevel
 	permMode := s.permMode
 
@@ -196,13 +206,6 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 	s.boundary.Store(&boundarySteerHook{turnID: turnID})
 	s.wg.Add(1)
 	s.mu.Unlock()
-
-	target, err := platformai.ResolveModelTarget(ctx, s.cfgMgr, providerID, modelID)
-	if err != nil {
-		s.clearActiveTurn(turnID, cancel)
-		s.wg.Done()
-		return contracts.TurnHandle{}, fmt.Errorf("%w: %v", contracts.ErrPreconditionFailed, err)
-	}
 
 	client, err := s.clientBuilder(*target)
 	if err != nil {
@@ -221,6 +224,9 @@ func (s *BambooSession) StartTurn(ctx context.Context, input contracts.TurnInput
 	}, nil
 }
 
+// UsesHostTurnQueue 让 Actor 在出队时通过正式提交创建回合及请求模型快照。
+func (*BambooSession) UsesHostTurnQueue() bool { return true }
+
 // SetBoundarySteer 无锁标记或撤回当前轮的边界停止请求，不等待模型、工具或审批。
 // 每次启动都分配独立标记，旧轮迟到的写入不会污染续发轮。消息由宿主持有。
 func (s *BambooSession) SetBoundarySteer(turnID string, pending bool) {
@@ -231,7 +237,7 @@ func (s *BambooSession) SetBoundarySteer(turnID string, pending bool) {
 
 // Steer 明确拒绝同轮插队，不中断当前工作，也不把指令带到下一整轮。
 // bamboo-agent v0.0.2 的 HookPreIteration 不提供会话写入口，循环仅处理拒绝动作；
-// 在 Chat 层改写请求副本也不能将用户消息写回循环历史（design/0050 §2.2）。
+// 在 Chat 层改写请求副本也不能将用户消息写回循环历史（design/0054 §2.2）。
 func (s *BambooSession) Steer(context.Context, string) error {
 	return fmt.Errorf("%w: bamboo cannot insert user messages into the running turn", contracts.ErrUnsupported)
 }
@@ -355,7 +361,12 @@ func (s *BambooSession) runTurnLoop(
 		})
 	}
 
+	// Agent 每次 Chat 都显式传递 Model，不能只设置客户端默认值。
+	// WithConfig 整体替换配置，必须先于权限、会话存储等增量选项应用。
+	cfg := bambooagent.DefaultConfig()
+	cfg.Model = target.ModelID
 	agentOpts := []bambooagent.Option{
+		bambooagent.WithConfig(cfg),
 		bambooagent.WithSystemPrompt(buildSystemPrompt(s.opts)),
 		bambooagent.WithSessionStore(s.sessionStore),
 		bambooagent.WithHooks(s.boundary.Load()),
@@ -369,7 +380,11 @@ func (s *BambooSession) runTurnLoop(
 	if eff := mapThinkingEffort(thoughtLevel); eff != "" {
 		agentOpts = append(agentOpts, bambooagent.WithThinkingConfig(eff))
 	}
-	if tools := buildSessionTools(s.opts); len(tools) > 0 {
+	toolOpts := s.opts
+	if toolOpts.ProposeRepoRename != nil && !platformai.NewRunner(s.cfgMgr).IsFeatureEnabled(turnCtx, platformai.FeatureProjectRename) {
+		toolOpts.ProposeRepoRename = nil
+	}
+	if tools := buildSessionTools(toolOpts); len(tools) > 0 {
 		agentOpts = append(agentOpts, bambooagent.WithTools(tools...))
 	}
 
@@ -638,10 +653,10 @@ func mapThinkingEffort(level string) string {
 }
 
 func buildUsageTotals(u *bamboo.Usage, mdl *contracts.ModelEntryConfig) *contracts.UsageTotals {
-	inTok := clampUint64(u.InputTokens)
-	outTok := clampUint64(u.OutputTokens)
-	cacheRead := clampUint64(u.CacheReadInputTokens)
-	cacheWrite := clampUint64(u.CacheCreationInputTokens)
+	inTok := uint64(max(u.InputTokens, 0))
+	outTok := uint64(max(u.OutputTokens, 0))
+	cacheRead := uint64(max(u.CacheReadInputTokens, 0))
+	cacheWrite := uint64(max(u.CacheCreationInputTokens, 0))
 	var cost float64
 	if mdl != nil && mdl.Cost != nil {
 		cost = (float64(inTok)*mdl.Cost.Input +
@@ -656,13 +671,6 @@ func buildUsageTotals(u *bamboo.Usage, mdl *contracts.ModelEntryConfig) *contrac
 		CacheWriteTokens: cacheWrite,
 		CostUSD:          cost,
 	}
-}
-
-func clampUint64(v int64) uint64 {
-	if v <= 0 {
-		return 0
-	}
-	return uint64(v)
 }
 
 var (

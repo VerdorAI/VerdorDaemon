@@ -205,6 +205,7 @@ type turnAccumulator struct {
 	thinking strings.Builder        // 当前连续思考文本增量缓存
 	text     strings.Builder        // 当前连续正文文本增量缓存
 	blocks   []*corev1.ContentBlock // 已分段固化的内容块列表
+	finished map[string]bool        // 本轮已完成的工具复合键，拒绝迟到的开始帧
 }
 
 func (a *turnAccumulator) reset(turnID string) {
@@ -212,6 +213,7 @@ func (a *turnAccumulator) reset(turnID string) {
 	a.thinking.Reset()
 	a.text.Reset()
 	a.blocks = nil
+	clear(a.finished)
 }
 
 func (a *turnAccumulator) flushProse() {

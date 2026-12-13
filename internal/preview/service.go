@@ -7,9 +7,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -207,8 +207,8 @@ func SanitizeResponse(resp *corev1.PreviewLinkResponse) {
 	if resp == nil {
 		return
 	}
-	resp.PluginId = truncateRunes(strings.TrimSpace(resp.PluginId), maxPluginIDRunes)
-	resp.FailureReason = truncateRunes(strings.TrimSpace(resp.FailureReason), maxFailureReasonRunes)
+	resp.PluginId = utility.RunePrefix(strings.TrimSpace(resp.PluginId), maxPluginIDRunes)
+	resp.FailureReason = utility.RunePrefix(strings.TrimSpace(resp.FailureReason), maxFailureReasonRunes)
 	if resp.Card != nil {
 		SanitizeLinkCard(resp.Card)
 	}
@@ -234,13 +234,13 @@ func SanitizeLinkCard(card *corev1.LinkCard) {
 		card.Template = corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_SUMMARY
 	}
 
-	card.Label = truncateRunes(collapseWhitespace(card.Label), maxCardLabelRunes)
-	card.End = truncateRunes(collapseWhitespace(card.End), maxCardEndRunes)
-	card.Title = truncateRunes(collapseWhitespace(card.Title), maxCardTitleRunes)
-	card.Subtitle = truncateRunes(collapseWhitespace(card.Subtitle), maxCardSubtitleRunes)
-	card.Body = truncateRunes(collapseWhitespace(card.Body), maxCardBodyRunes)
-	card.FooterText = truncateRunes(collapseWhitespace(card.FooterText), maxCardFooterTextRunes)
-	card.CanonicalUrl = truncateRunes(strings.TrimSpace(card.CanonicalUrl), MaxPreviewURLLength)
+	card.Label = utility.RunePrefix(collapseWhitespace(card.Label), maxCardLabelRunes)
+	card.End = utility.RunePrefix(collapseWhitespace(card.End), maxCardEndRunes)
+	card.Title = utility.RunePrefix(collapseWhitespace(card.Title), maxCardTitleRunes)
+	card.Subtitle = utility.RunePrefix(collapseWhitespace(card.Subtitle), maxCardSubtitleRunes)
+	card.Body = utility.RunePrefix(collapseWhitespace(card.Body), maxCardBodyRunes)
+	card.FooterText = utility.RunePrefix(collapseWhitespace(card.FooterText), maxCardFooterTextRunes)
+	card.CanonicalUrl = utility.RunePrefix(strings.TrimSpace(card.CanonicalUrl), MaxPreviewURLLength)
 
 	if len(card.Badges) > 0 {
 		cleanBadges := make([]*corev1.LinkCardBadge, 0, min(len(card.Badges), maxCardBadges))
@@ -248,8 +248,8 @@ func SanitizeLinkCard(card *corev1.LinkCard) {
 			if b == nil {
 				continue
 			}
-			b.Text = truncateRunes(collapseWhitespace(b.Text), maxCardBadgeTextRunes)
-			b.Icon = truncateRunes(strings.TrimSpace(b.Icon), maxCardBadgeIconRunes)
+			b.Text = utility.RunePrefix(collapseWhitespace(b.Text), maxCardBadgeTextRunes)
+			b.Icon = utility.RunePrefix(strings.TrimSpace(b.Icon), maxCardBadgeIconRunes)
 			switch b.Tone {
 			case corev1.LinkCardTone_LINK_CARD_TONE_DEFAULT,
 				corev1.LinkCardTone_LINK_CARD_TONE_PRIMARY,
@@ -273,8 +273,8 @@ func SanitizeLinkCard(card *corev1.LinkCard) {
 			if f == nil {
 				continue
 			}
-			f.Label = truncateRunes(collapseWhitespace(f.Label), maxCardFieldLabelRunes)
-			f.Value = truncateRunes(collapseWhitespace(f.Value), maxCardFieldValueRunes)
+			f.Label = utility.RunePrefix(collapseWhitespace(f.Label), maxCardFieldLabelRunes)
+			f.Value = utility.RunePrefix(collapseWhitespace(f.Value), maxCardFieldValueRunes)
 			cleanFields = append(cleanFields, f)
 			if len(cleanFields) >= maxCardFields {
 				break
@@ -292,7 +292,7 @@ func SanitizeLinkCard(card *corev1.LinkCard) {
 		card.FooterIconDataUrl = ""
 	}
 	if card.Author != nil {
-		card.Author.Name = truncateRunes(collapseWhitespace(card.Author.Name), maxCardLabelRunes)
+		card.Author.Name = utility.RunePrefix(collapseWhitespace(card.Author.Name), maxCardLabelRunes)
 		card.Author.AvatarDataUrl = strings.TrimSpace(card.Author.AvatarDataUrl)
 		if card.Author.AvatarDataUrl != "" && !isAllowedImageDataURL(card.Author.AvatarDataUrl) {
 			card.Author.AvatarDataUrl = ""
@@ -390,7 +390,7 @@ func sanitizeCanvasSlot(slot *corev1.LinkCardCanvasSlot) {
 		slot.SduiViewJson = sdui
 	}
 
-	slot.FallbackSummary = truncateRunes(collapseWhitespace(slot.FallbackSummary), maxCardBodyRunes)
+	slot.FallbackSummary = utility.RunePrefix(collapseWhitespace(slot.FallbackSummary), maxCardBodyRunes)
 }
 
 func sanitizeCanvasIframePath(raw string) string {
@@ -431,21 +431,4 @@ func sanitizedInvalid(reason string) *corev1.PreviewLinkResponse {
 	}
 	SanitizeResponse(resp)
 	return resp
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || s == "" {
-		return ""
-	}
-	if utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	count := 0
-	for idx := range s {
-		if count == maxRunes {
-			return s[:idx]
-		}
-		count++
-	}
-	return s
 }

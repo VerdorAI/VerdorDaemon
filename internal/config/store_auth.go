@@ -226,6 +226,7 @@ func (m *Manager) readAuthUnlocked() (*contracts.AuthConfig, map[string]json.Raw
 }
 
 func (m *Manager) writeAuthUnlocked(cfg *contracts.AuthConfig, rawTop map[string]json.RawMessage) error {
+	m.assistanceRevision.Add(1)
 	envelope := make(map[string]any, len(rawTop)+3)
 	for k, v := range rawTop {
 		if k == "relay" || k == "direct" || k == "models_provider" {

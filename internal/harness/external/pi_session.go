@@ -50,7 +50,7 @@ type piSession struct {
 	writeMu     sync.Mutex // 串行化写入 stdin 并保护 stdinClosed 标记
 	stdinClosed bool       // 标识标准输入管道是否已关闭
 
-	stderrTail *piTailBuffer // 记录最近 stderr 输出的环形诊断缓冲
+	stderrTail *tailBuffer // 记录最近 stderr 输出的环形诊断缓冲
 
 	eventsMu     sync.RWMutex                  // 保护 eventsClosed 与事件发送路径的并发读写锁
 	eventsClosed bool                          // 标识 events 输出通道是否已关闭
@@ -72,6 +72,7 @@ type piSession struct {
 	contextWindowMax        uint64                       // 当前模型上下文窗口上限（Tokens）
 	thinkingLevel           string                       // 当前激活思考深度（off..max）
 	availableThinkingLevels []string                     // 当前模型真实支持的思考深度档位列表
+	configReady             bool                         // 初始模型与思考档位探测完成后，才允许推送配置快照
 	availableModels         []piModelEntry               // 当前会话可用模型目录快照
 	steeringMode            string                       // 当前引导排队策略（one-at-a-time / all）
 	followUpMode            string                       // 当前追问排队策略（one-at-a-time / all）
@@ -107,6 +108,7 @@ type piSession struct {
 	toolPartialOutput       map[string]string            // 追踪无 delta 仅推全量局部输出的工具上次前缀
 	streamTextByIdx         map[int]string               // 追踪缺失/补偿文本块的累计前缀（防重叠重复发射）
 	streamThinkingByIdx     map[int]string               // 追踪思考块的累计前缀
+	toolStreams             map[int]*piToolStream        // 当前助手消息内按 contentIndex 隔离的参数流
 	preparedToolCalls       map[string]bool              // 记录已在 toolcall_start 阶段预发工具事件的 callID
 	queuedSteering          []string                     // 最近一次 queue_update 返回的待投递 steer 列表
 	queuedFollowUp          []string                     // 最近一次 queue_update 返回的待投递 followUp 列表
@@ -604,4 +606,5 @@ func (s *piSession) resetTurnStreamStateLocked() {
 	clear(s.streamTextByIdx)
 	clear(s.streamThinkingByIdx)
 	clear(s.preparedToolCalls)
+	clear(s.toolStreams)
 }

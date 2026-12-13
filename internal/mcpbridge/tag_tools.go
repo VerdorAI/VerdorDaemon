@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // 编译期接口一致性断言。
@@ -220,7 +220,7 @@ func (p *TagToolProvider) handleAdd(ctx context.Context, sessionID string, rawTa
 		existingByNorm[strings.ToLower(strings.TrimSpace(b.Name))] = struct{}{}
 	}
 
-	trimmedReason := truncateRunes(strings.TrimSpace(reason), contracts.MaxTagReasonRunes)
+	trimmedReason := utility.RunePrefix(strings.TrimSpace(reason), contracts.MaxTagReasonRunes)
 	modelID := p.resolveModelID(ctx, sessionID)
 
 	var (
@@ -399,23 +399,6 @@ func normalizeUniqueTagNames(rawTags []string) ([]normalizedTagName, error) {
 		out = append(out, normalizedTagName{display: display, norm: norm})
 	}
 	return out, nil
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	count := 0
-	for _, r := range s {
-		if count >= maxRunes {
-			break
-		}
-		b.WriteRune(r)
-		count++
-	}
-	return b.String()
 }
 
 func toTagDefinitionPayloads(defs []*contracts.TagDefinitionRecord) []tagDefinitionPayload {

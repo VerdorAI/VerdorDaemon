@@ -4,11 +4,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -19,6 +17,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -87,8 +86,7 @@ func ReadDirectCertSHA256(paths contracts.Paths) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: parse certificate %s: %v", contracts.ErrConfigInvalid, paths.DirectCertFile, err)
 	}
-	sum := sha256.Sum256(cert.Raw)
-	return hex.EncodeToString(sum[:]), nil
+	return utility.SHA256Hex(cert.Raw), nil
 }
 
 // ==============================
@@ -122,13 +120,13 @@ func loadDirectTLSBundle(certPath, keyPath string, now time.Time) (*contracts.Di
 		return nil, false, nil
 	}
 
-	sum := sha256.Sum256(leaf.Raw)
+	fingerprint := utility.SHA256Hex(leaf.Raw)
 	return &contracts.DirectTLSBundle{
 		TLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{pair},
 		},
-		CertSHA256: hex.EncodeToString(sum[:]),
+		CertSHA256: fingerprint,
 		CertPath:   certPath,
 		KeyPath:    keyPath,
 	}, true, nil
@@ -223,14 +221,14 @@ func generateDirectTLSBundle(paths contracts.Paths, hostname string, extraSANs [
 	if leaf, err := x509.ParseCertificate(derBytes); err == nil {
 		pair.Leaf = leaf
 	}
-	sum := sha256.Sum256(derBytes)
+	fingerprint := utility.SHA256Hex(derBytes)
 
 	return &contracts.DirectTLSBundle{
 		TLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{pair},
 		},
-		CertSHA256: hex.EncodeToString(sum[:]),
+		CertSHA256: fingerprint,
 		CertPath:   paths.DirectCertFile,
 		KeyPath:    paths.DirectKeyFile,
 	}, nil

@@ -22,11 +22,18 @@ const (
 	ProjectService_RegisterRepo_FullMethodName          = "/verdor.core.v1.ProjectService/RegisterRepo"
 	ProjectService_ListRegisteredRepos_FullMethodName   = "/verdor.core.v1.ProjectService/ListRegisteredRepos"
 	ProjectService_UpdateRegisteredRepo_FullMethodName  = "/verdor.core.v1.ProjectService/UpdateRegisteredRepo"
+	ProjectService_SuggestRepoName_FullMethodName       = "/verdor.core.v1.ProjectService/SuggestRepoName"
+	ProjectService_ApplyRepoName_FullMethodName         = "/verdor.core.v1.ProjectService/ApplyRepoName"
 	ProjectService_UnregisterRepo_FullMethodName        = "/verdor.core.v1.ProjectService/UnregisterRepo"
+	ProjectService_ListWorkspacePresets_FullMethodName  = "/verdor.core.v1.ProjectService/ListWorkspacePresets"
+	ProjectService_SaveWorkspacePreset_FullMethodName   = "/verdor.core.v1.ProjectService/SaveWorkspacePreset"
+	ProjectService_DeleteWorkspacePreset_FullMethodName = "/verdor.core.v1.ProjectService/DeleteWorkspacePreset"
+	ProjectService_AddWorkspaceToSession_FullMethodName = "/verdor.core.v1.ProjectService/AddWorkspaceToSession"
 	ProjectService_CreateProject_FullMethodName         = "/verdor.core.v1.ProjectService/CreateProject"
 	ProjectService_ListProjects_FullMethodName          = "/verdor.core.v1.ProjectService/ListProjects"
 	ProjectService_GetProject_FullMethodName            = "/verdor.core.v1.ProjectService/GetProject"
 	ProjectService_DeleteProject_FullMethodName         = "/verdor.core.v1.ProjectService/DeleteProject"
+	ProjectService_UnarchiveProject_FullMethodName      = "/verdor.core.v1.ProjectService/UnarchiveProject"
 	ProjectService_AttachProjectMount_FullMethodName    = "/verdor.core.v1.ProjectService/AttachProjectMount"
 	ProjectService_DetachProjectMount_FullMethodName    = "/verdor.core.v1.ProjectService/DetachProjectMount"
 	ProjectService_SwitchMountWorktree_FullMethodName   = "/verdor.core.v1.ProjectService/SwitchMountWorktree"
@@ -43,12 +50,20 @@ type ProjectServiceClient interface {
 	RegisterRepo(ctx context.Context, in *RegisterRepoRequest, opts ...grpc.CallOption) (*RegisterRepoResponse, error)
 	ListRegisteredRepos(ctx context.Context, in *ListRegisteredReposRequest, opts ...grpc.CallOption) (*ListRegisteredReposResponse, error)
 	UpdateRegisteredRepo(ctx context.Context, in *UpdateRegisteredRepoRequest, opts ...grpc.CallOption) (*UpdateRegisteredRepoResponse, error)
+	SuggestRepoName(ctx context.Context, in *SuggestRepoNameRequest, opts ...grpc.CallOption) (*SuggestRepoNameResponse, error)
+	ApplyRepoName(ctx context.Context, in *ApplyRepoNameRequest, opts ...grpc.CallOption) (*ApplyRepoNameResponse, error)
 	UnregisterRepo(ctx context.Context, in *UnregisterRepoRequest, opts ...grpc.CallOption) (*UnregisterRepoResponse, error)
+	// 设备专属的项目清单；仅用户显式加入时改变已有会话的挂载。
+	ListWorkspacePresets(ctx context.Context, in *ListWorkspacePresetsRequest, opts ...grpc.CallOption) (*ListWorkspacePresetsResponse, error)
+	SaveWorkspacePreset(ctx context.Context, in *SaveWorkspacePresetRequest, opts ...grpc.CallOption) (*SaveWorkspacePresetResponse, error)
+	DeleteWorkspacePreset(ctx context.Context, in *DeleteWorkspacePresetRequest, opts ...grpc.CallOption) (*DeleteWorkspacePresetResponse, error)
+	AddWorkspaceToSession(ctx context.Context, in *AddWorkspaceToSessionRequest, opts ...grpc.CallOption) (*AddWorkspaceToSessionResponse, error)
 	// 虚拟项目与动态软链/Junction 投影
 	CreateProject(ctx context.Context, in *CreateProjectRequest, opts ...grpc.CallOption) (*CreateProjectResponse, error)
 	ListProjects(ctx context.Context, in *ListProjectsRequest, opts ...grpc.CallOption) (*ListProjectsResponse, error)
 	GetProject(ctx context.Context, in *GetProjectRequest, opts ...grpc.CallOption) (*GetProjectResponse, error)
 	DeleteProject(ctx context.Context, in *DeleteProjectRequest, opts ...grpc.CallOption) (*DeleteProjectResponse, error)
+	UnarchiveProject(ctx context.Context, in *UnarchiveProjectRequest, opts ...grpc.CallOption) (*UnarchiveProjectResponse, error)
 	// 动态挂载、热切 Worktree 与双向路径转义
 	AttachProjectMount(ctx context.Context, in *AttachProjectMountRequest, opts ...grpc.CallOption) (*AttachProjectMountResponse, error)
 	DetachProjectMount(ctx context.Context, in *DetachProjectMountRequest, opts ...grpc.CallOption) (*DetachProjectMountResponse, error)
@@ -94,10 +109,70 @@ func (c *projectServiceClient) UpdateRegisteredRepo(ctx context.Context, in *Upd
 	return out, nil
 }
 
+func (c *projectServiceClient) SuggestRepoName(ctx context.Context, in *SuggestRepoNameRequest, opts ...grpc.CallOption) (*SuggestRepoNameResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SuggestRepoNameResponse)
+	err := c.cc.Invoke(ctx, ProjectService_SuggestRepoName_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) ApplyRepoName(ctx context.Context, in *ApplyRepoNameRequest, opts ...grpc.CallOption) (*ApplyRepoNameResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplyRepoNameResponse)
+	err := c.cc.Invoke(ctx, ProjectService_ApplyRepoName_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *projectServiceClient) UnregisterRepo(ctx context.Context, in *UnregisterRepoRequest, opts ...grpc.CallOption) (*UnregisterRepoResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UnregisterRepoResponse)
 	err := c.cc.Invoke(ctx, ProjectService_UnregisterRepo_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) ListWorkspacePresets(ctx context.Context, in *ListWorkspacePresetsRequest, opts ...grpc.CallOption) (*ListWorkspacePresetsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListWorkspacePresetsResponse)
+	err := c.cc.Invoke(ctx, ProjectService_ListWorkspacePresets_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) SaveWorkspacePreset(ctx context.Context, in *SaveWorkspacePresetRequest, opts ...grpc.CallOption) (*SaveWorkspacePresetResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SaveWorkspacePresetResponse)
+	err := c.cc.Invoke(ctx, ProjectService_SaveWorkspacePreset_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) DeleteWorkspacePreset(ctx context.Context, in *DeleteWorkspacePresetRequest, opts ...grpc.CallOption) (*DeleteWorkspacePresetResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteWorkspacePresetResponse)
+	err := c.cc.Invoke(ctx, ProjectService_DeleteWorkspacePreset_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) AddWorkspaceToSession(ctx context.Context, in *AddWorkspaceToSessionRequest, opts ...grpc.CallOption) (*AddWorkspaceToSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AddWorkspaceToSessionResponse)
+	err := c.cc.Invoke(ctx, ProjectService_AddWorkspaceToSession_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +213,16 @@ func (c *projectServiceClient) DeleteProject(ctx context.Context, in *DeleteProj
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(DeleteProjectResponse)
 	err := c.cc.Invoke(ctx, ProjectService_DeleteProject_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) UnarchiveProject(ctx context.Context, in *UnarchiveProjectRequest, opts ...grpc.CallOption) (*UnarchiveProjectResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnarchiveProjectResponse)
+	err := c.cc.Invoke(ctx, ProjectService_UnarchiveProject_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -194,12 +279,20 @@ type ProjectServiceServer interface {
 	RegisterRepo(context.Context, *RegisterRepoRequest) (*RegisterRepoResponse, error)
 	ListRegisteredRepos(context.Context, *ListRegisteredReposRequest) (*ListRegisteredReposResponse, error)
 	UpdateRegisteredRepo(context.Context, *UpdateRegisteredRepoRequest) (*UpdateRegisteredRepoResponse, error)
+	SuggestRepoName(context.Context, *SuggestRepoNameRequest) (*SuggestRepoNameResponse, error)
+	ApplyRepoName(context.Context, *ApplyRepoNameRequest) (*ApplyRepoNameResponse, error)
 	UnregisterRepo(context.Context, *UnregisterRepoRequest) (*UnregisterRepoResponse, error)
+	// 设备专属的项目清单；仅用户显式加入时改变已有会话的挂载。
+	ListWorkspacePresets(context.Context, *ListWorkspacePresetsRequest) (*ListWorkspacePresetsResponse, error)
+	SaveWorkspacePreset(context.Context, *SaveWorkspacePresetRequest) (*SaveWorkspacePresetResponse, error)
+	DeleteWorkspacePreset(context.Context, *DeleteWorkspacePresetRequest) (*DeleteWorkspacePresetResponse, error)
+	AddWorkspaceToSession(context.Context, *AddWorkspaceToSessionRequest) (*AddWorkspaceToSessionResponse, error)
 	// 虚拟项目与动态软链/Junction 投影
 	CreateProject(context.Context, *CreateProjectRequest) (*CreateProjectResponse, error)
 	ListProjects(context.Context, *ListProjectsRequest) (*ListProjectsResponse, error)
 	GetProject(context.Context, *GetProjectRequest) (*GetProjectResponse, error)
 	DeleteProject(context.Context, *DeleteProjectRequest) (*DeleteProjectResponse, error)
+	UnarchiveProject(context.Context, *UnarchiveProjectRequest) (*UnarchiveProjectResponse, error)
 	// 动态挂载、热切 Worktree 与双向路径转义
 	AttachProjectMount(context.Context, *AttachProjectMountRequest) (*AttachProjectMountResponse, error)
 	DetachProjectMount(context.Context, *DetachProjectMountRequest) (*DetachProjectMountResponse, error)
@@ -224,8 +317,26 @@ func (UnimplementedProjectServiceServer) ListRegisteredRepos(context.Context, *L
 func (UnimplementedProjectServiceServer) UpdateRegisteredRepo(context.Context, *UpdateRegisteredRepoRequest) (*UpdateRegisteredRepoResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateRegisteredRepo not implemented")
 }
+func (UnimplementedProjectServiceServer) SuggestRepoName(context.Context, *SuggestRepoNameRequest) (*SuggestRepoNameResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SuggestRepoName not implemented")
+}
+func (UnimplementedProjectServiceServer) ApplyRepoName(context.Context, *ApplyRepoNameRequest) (*ApplyRepoNameResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplyRepoName not implemented")
+}
 func (UnimplementedProjectServiceServer) UnregisterRepo(context.Context, *UnregisterRepoRequest) (*UnregisterRepoResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UnregisterRepo not implemented")
+}
+func (UnimplementedProjectServiceServer) ListWorkspacePresets(context.Context, *ListWorkspacePresetsRequest) (*ListWorkspacePresetsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListWorkspacePresets not implemented")
+}
+func (UnimplementedProjectServiceServer) SaveWorkspacePreset(context.Context, *SaveWorkspacePresetRequest) (*SaveWorkspacePresetResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveWorkspacePreset not implemented")
+}
+func (UnimplementedProjectServiceServer) DeleteWorkspacePreset(context.Context, *DeleteWorkspacePresetRequest) (*DeleteWorkspacePresetResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteWorkspacePreset not implemented")
+}
+func (UnimplementedProjectServiceServer) AddWorkspaceToSession(context.Context, *AddWorkspaceToSessionRequest) (*AddWorkspaceToSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AddWorkspaceToSession not implemented")
 }
 func (UnimplementedProjectServiceServer) CreateProject(context.Context, *CreateProjectRequest) (*CreateProjectResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateProject not implemented")
@@ -238,6 +349,9 @@ func (UnimplementedProjectServiceServer) GetProject(context.Context, *GetProject
 }
 func (UnimplementedProjectServiceServer) DeleteProject(context.Context, *DeleteProjectRequest) (*DeleteProjectResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteProject not implemented")
+}
+func (UnimplementedProjectServiceServer) UnarchiveProject(context.Context, *UnarchiveProjectRequest) (*UnarchiveProjectResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnarchiveProject not implemented")
 }
 func (UnimplementedProjectServiceServer) AttachProjectMount(context.Context, *AttachProjectMountRequest) (*AttachProjectMountResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method AttachProjectMount not implemented")
@@ -326,6 +440,42 @@ func _ProjectService_UpdateRegisteredRepo_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ProjectService_SuggestRepoName_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SuggestRepoNameRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).SuggestRepoName(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_SuggestRepoName_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).SuggestRepoName(ctx, req.(*SuggestRepoNameRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_ApplyRepoName_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyRepoNameRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).ApplyRepoName(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_ApplyRepoName_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).ApplyRepoName(ctx, req.(*ApplyRepoNameRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _ProjectService_UnregisterRepo_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(UnregisterRepoRequest)
 	if err := dec(in); err != nil {
@@ -340,6 +490,78 @@ func _ProjectService_UnregisterRepo_Handler(srv interface{}, ctx context.Context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ProjectServiceServer).UnregisterRepo(ctx, req.(*UnregisterRepoRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_ListWorkspacePresets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListWorkspacePresetsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).ListWorkspacePresets(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_ListWorkspacePresets_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).ListWorkspacePresets(ctx, req.(*ListWorkspacePresetsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_SaveWorkspacePreset_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveWorkspacePresetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).SaveWorkspacePreset(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_SaveWorkspacePreset_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).SaveWorkspacePreset(ctx, req.(*SaveWorkspacePresetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_DeleteWorkspacePreset_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteWorkspacePresetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).DeleteWorkspacePreset(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_DeleteWorkspacePreset_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).DeleteWorkspacePreset(ctx, req.(*DeleteWorkspacePresetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_AddWorkspaceToSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AddWorkspaceToSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).AddWorkspaceToSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_AddWorkspaceToSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).AddWorkspaceToSession(ctx, req.(*AddWorkspaceToSessionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -412,6 +634,24 @@ func _ProjectService_DeleteProject_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ProjectServiceServer).DeleteProject(ctx, req.(*DeleteProjectRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_UnarchiveProject_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnarchiveProjectRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).UnarchiveProject(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_UnarchiveProject_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).UnarchiveProject(ctx, req.(*UnarchiveProjectRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -508,8 +748,32 @@ var ProjectService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _ProjectService_UpdateRegisteredRepo_Handler,
 		},
 		{
+			MethodName: "SuggestRepoName",
+			Handler:    _ProjectService_SuggestRepoName_Handler,
+		},
+		{
+			MethodName: "ApplyRepoName",
+			Handler:    _ProjectService_ApplyRepoName_Handler,
+		},
+		{
 			MethodName: "UnregisterRepo",
 			Handler:    _ProjectService_UnregisterRepo_Handler,
+		},
+		{
+			MethodName: "ListWorkspacePresets",
+			Handler:    _ProjectService_ListWorkspacePresets_Handler,
+		},
+		{
+			MethodName: "SaveWorkspacePreset",
+			Handler:    _ProjectService_SaveWorkspacePreset_Handler,
+		},
+		{
+			MethodName: "DeleteWorkspacePreset",
+			Handler:    _ProjectService_DeleteWorkspacePreset_Handler,
+		},
+		{
+			MethodName: "AddWorkspaceToSession",
+			Handler:    _ProjectService_AddWorkspaceToSession_Handler,
 		},
 		{
 			MethodName: "CreateProject",
@@ -526,6 +790,10 @@ var ProjectService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteProject",
 			Handler:    _ProjectService_DeleteProject_Handler,
+		},
+		{
+			MethodName: "UnarchiveProject",
+			Handler:    _ProjectService_UnarchiveProject_Handler,
 		},
 		{
 			MethodName: "AttachProjectMount",

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -337,32 +338,9 @@ func writeSanitizedJSONFileLocked(profileDir, targetPath string, payload map[str
 		return err
 	}
 	data = append(data, '\n')
-	tmpFile, err := os.CreateTemp(profileDir, ".settings-*.tmp")
-	if err != nil {
+	if err := utility.ReplaceWithPrivateTemp(profileDir, ".settings-*.tmp", targetPath, data); err != nil {
 		return err
 	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return err
-	}
-	cleanupTmp = false
 	return os.Chmod(targetPath, 0o600)
 }
 

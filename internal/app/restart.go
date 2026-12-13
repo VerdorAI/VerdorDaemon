@@ -13,8 +13,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 )
 
 const (
@@ -118,10 +117,7 @@ func probeRunningDaemon(ctx context.Context, paths contracts.Paths, socketOverri
 		return nil, ep, "", os.ErrNotExist
 	}
 
-	conn, err := grpc.NewClient(
-		"unix://"+sock,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
+	conn, err := transport.NewLocalGRPCClient(sock)
 	if err != nil {
 		return nil, ep, sock, err
 	}
@@ -282,11 +278,15 @@ func verifyRestartTargetIdentity(hs *corev1.HandshakeResponse, ep *contracts.End
 	return nil
 }
 
-// normalizeSocketPath 对 UDS 路径做 Clean + Abs + 符号链接归一化（兼容 macOS /tmp -> /private/tmp 等软链目录）。
+// normalizeSocketPath 对本地端点路径做归一化：
+// Windows Named Pipe 在内核中大小写不敏感，统一转为小写；Unix UDS 做 Clean + Abs + 符号链接归一化（兼容 macOS /tmp -> /private/tmp）。
 func normalizeSocketPath(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
+	}
+	if strings.HasPrefix(trimmed, `\\.\pipe\`) || strings.HasPrefix(trimmed, "//./pipe/") {
+		return strings.ToLower(strings.ReplaceAll(trimmed, "/", `\`))
 	}
 	cleaned := filepath.Clean(trimmed)
 	if abs, err := filepath.Abs(cleaned); err == nil && abs != "" {

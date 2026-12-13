@@ -2,6 +2,7 @@ package preview
 
 import (
 	"bytes"
+	"cmp"
 	"io"
 	"net/url"
 	"sort"
@@ -110,7 +111,7 @@ func ParseHTMLHead(raw []byte, pageURL *url.URL) PageMeta {
 			attrs := readTokenAttrs(tokenizer)
 			switch tagName {
 			case "meta":
-				key := strings.ToLower(strings.TrimSpace(firstNonEmpty(attrs["property"], attrs["name"])))
+				key := strings.ToLower(strings.TrimSpace(cmp.Or(attrs["property"], attrs["name"])))
 				val := collapseWhitespace(attrs["content"])
 				if key == "" || val == "" {
 					continue
@@ -216,13 +217,13 @@ done:
 	}
 
 	return PageMeta{
-		Title:        firstNonEmpty(ogTitle, twTitle, collapseWhitespace(htmlTitle.String())),
-		Description:  firstNonEmpty(ogDesc, twDesc, metaDesc),
+		Title:        cmp.Or(ogTitle, twTitle, collapseWhitespace(htmlTitle.String())),
+		Description:  cmp.Or(ogDesc, twDesc, metaDesc),
 		SiteName:     ogSiteName,
-		ImageURL:     firstNonEmpty(ogImageSecure, ogImage, twImage),
+		ImageURL:     cmp.Or(ogImageSecure, ogImage, twImage),
 		TwitterCard:  twCard,
 		IconURLs:     iconURLs,
-		CanonicalURL: firstNonEmpty(canonicalLink, ogURL),
+		CanonicalURL: cmp.Or(canonicalLink, ogURL),
 	}
 }
 
@@ -362,13 +363,4 @@ func collapseWhitespace(s string) string {
 		return ""
 	}
 	return strings.Join(fields, " ")
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

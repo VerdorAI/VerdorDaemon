@@ -20,6 +20,25 @@ type migration struct {
 	apply   func(ctx context.Context, tx *sql.Tx) error // 可选的程序化幂等迁移钩子（如按 PRAGMA table_info 补列）
 }
 
+const workspacePresetsSQL = `
+CREATE TABLE IF NOT EXISTS workspace_presets (
+	workspace_id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	name_key TEXT NOT NULL UNIQUE,
+	revision INTEGER NOT NULL,
+	created_unix_ms INTEGER NOT NULL,
+	updated_unix_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workspace_preset_members (
+	workspace_id TEXT NOT NULL REFERENCES workspace_presets(workspace_id) ON DELETE CASCADE,
+	repo_id TEXT NOT NULL,
+	sort_order INTEGER NOT NULL,
+	PRIMARY KEY (workspace_id, repo_id),
+	UNIQUE (workspace_id, sort_order)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_preset_members_repo_id ON workspace_preset_members(repo_id);
+`
+
 // schemaMigrations 保存全部按版本号顺序注册的持久化表结构迁移脚本。
 var schemaMigrations = []migration{
 	{
@@ -437,7 +456,51 @@ CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
 	},
 	{
 		version: 13,
+		name:    "workspace_presets",
+		sql:     workspacePresetsSQL,
+	},
+	{
+		// 14 避免与 0053 测试库的旧编号冲突。
+		version: 15,
+		name:    "registered_repo_revision",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			return ensureTableColumn(ctx, tx, "registered_repos", "revision",
+				`ALTER TABLE registered_repos ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;`)
+		},
+	},
+	{
+		version: 16,
+		name:    "bamboo_session_recaps",
+		sql:     sessionRecapSchemaSQL,
+	},
+	{
+		version: 17,
+		name:    "session_archives",
+		sql: `
+ALTER TABLE sessions ADD COLUMN archived_unix_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN events_compacted_unix_ms INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX idx_sessions_archived_updated ON sessions(archived_unix_ms, updated_unix_ms DESC, created_unix_ms DESC, session_id);
+CREATE INDEX idx_sessions_archive_page ON sessions(archived_unix_ms DESC, session_id) WHERE archived_unix_ms > 0;
+CREATE INDEX idx_sessions_archive_pending ON sessions(archived_unix_ms, session_id) WHERE archived_unix_ms > 0 AND events_compacted_unix_ms = 0;
+CREATE TABLE session_archive_snapshots (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    archived_unix_ms INTEGER NOT NULL,
+    worktree_state INTEGER NOT NULL DEFAULT 0,
+    snapshot_proto BLOB NOT NULL
+);
+CREATE TABLE session_archive_git_mounts (
+    session_id TEXT NOT NULL REFERENCES session_archive_snapshots(session_id) ON DELETE CASCADE,
+    mount_key TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    mount_proto BLOB NOT NULL,
+    PRIMARY KEY(session_id, mount_key)
+);
+`,
+	},
+	{
+		version: 18,
 		name:    "session_deliveries",
+		apply:   migrateLegacyDeliveryFrames,
 		sql: `
 CREATE TABLE IF NOT EXISTS session_deliveries (
 	session_id     TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,

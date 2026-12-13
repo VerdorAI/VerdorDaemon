@@ -12,6 +12,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/apperr"
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/ctxkey"
@@ -368,8 +369,7 @@ func hubCtrlStatePriority(state string) int {
 }
 
 func hashHubCredential(cred string) string {
-	sum := sha256.Sum256([]byte(cred))
-	return hex.EncodeToString(sum[:])
+	return utility.SHA256Hex([]byte(cred))
 }
 
 func hubRelayPluginKey(endpoint string) ctxkey.Key {

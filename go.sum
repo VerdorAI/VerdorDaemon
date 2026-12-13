@@ -1,3 +1,5 @@
+github.com/Microsoft/go-winio v0.6.2 h1:F2VQgta7ecxGYO8k3ZZz3RS8fVIXVxONVUPlNERoyfY=
+github.com/Microsoft/go-winio v0.6.2/go.mod h1:yd8OoFMLzJbo9gZq8j5qaps8bJ9aShtEA8Ipt1oGCvU=
 github.com/bamboo-services/bamboo-agent v0.0.2 h1:cagn5jG508V20zvFlwfJzfE70h9/sLSjnIrSRlLnq3s=
 github.com/bamboo-services/bamboo-agent v0.0.2/go.mod h1:xMia7ay4w6qZFNtUT9qNSROPtYOIBBg8OgDvAAfwr5w=
 github.com/bamboo-services/bamboo-base-go/application/v2 v2.0.0-rc.2 h1:K097fTQEsGuI5GW8wJYVfhJIgp3eXM+hIvbgBpw/ukM=

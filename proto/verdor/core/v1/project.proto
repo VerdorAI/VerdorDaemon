@@ -10,19 +10,74 @@ service ProjectService {
   rpc RegisterRepo(RegisterRepoRequest) returns (RegisterRepoResponse);
   rpc ListRegisteredRepos(ListRegisteredReposRequest) returns (ListRegisteredReposResponse);
   rpc UpdateRegisteredRepo(UpdateRegisteredRepoRequest) returns (UpdateRegisteredRepoResponse);
+  rpc SuggestRepoName(SuggestRepoNameRequest) returns (SuggestRepoNameResponse);
+  rpc ApplyRepoName(ApplyRepoNameRequest) returns (ApplyRepoNameResponse);
   rpc UnregisterRepo(UnregisterRepoRequest) returns (UnregisterRepoResponse);
+
+  // 设备专属的项目清单；仅用户显式加入时改变已有会话的挂载。
+  rpc ListWorkspacePresets(ListWorkspacePresetsRequest) returns (ListWorkspacePresetsResponse);
+  rpc SaveWorkspacePreset(SaveWorkspacePresetRequest) returns (SaveWorkspacePresetResponse);
+  rpc DeleteWorkspacePreset(DeleteWorkspacePresetRequest) returns (DeleteWorkspacePresetResponse);
+  rpc AddWorkspaceToSession(AddWorkspaceToSessionRequest) returns (AddWorkspaceToSessionResponse);
 
   // 虚拟项目与动态软链/Junction 投影
   rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse);
   rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
   rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
   rpc DeleteProject(DeleteProjectRequest) returns (DeleteProjectResponse);
+  rpc UnarchiveProject(UnarchiveProjectRequest) returns (UnarchiveProjectResponse);
 
   // 动态挂载、热切 Worktree 与双向路径转义
   rpc AttachProjectMount(AttachProjectMountRequest) returns (AttachProjectMountResponse);
   rpc DetachProjectMount(DetachProjectMountRequest) returns (DetachProjectMountResponse);
   rpc SwitchMountWorktree(SwitchMountWorktreeRequest) returns (SwitchMountWorktreeResponse);
   rpc TranslateProjectPaths(TranslateProjectPathsRequest) returns (TranslateProjectPathsResponse);
+}
+
+// WorkspacePreset 是已登记项目的有序选择，不关联投影或工作树。
+message WorkspacePreset {
+  string workspace_id = 1;
+  string name = 2;
+  repeated string repo_ids = 3;
+  uint64 revision = 4;
+  int64 created_unix_ms = 5;
+  int64 updated_unix_ms = 6;
+}
+
+message ListWorkspacePresetsRequest {}
+message ListWorkspacePresetsResponse {
+  repeated WorkspacePreset presets = 1;
+}
+
+message SaveWorkspacePresetRequest {
+  // 新建时 ID 留空，版本为 0；编辑时携带上次读取的版本。
+  string workspace_id = 1;
+  uint64 expected_revision = 2;
+  string name = 3;
+  repeated string repo_ids = 4;
+}
+message SaveWorkspacePresetResponse {
+  WorkspacePreset preset = 1;
+}
+
+message DeleteWorkspacePresetRequest {
+  string workspace_id = 1;
+  uint64 expected_revision = 2;
+}
+message DeleteWorkspacePresetResponse {
+  bool deleted = 1;
+}
+
+message AddWorkspaceToSessionRequest {
+  string session_id = 1;
+  string expected_project_id = 2;
+  string workspace_id = 3;
+  uint64 expected_revision = 4;
+}
+message AddWorkspaceToSessionResponse {
+  ProjectSummary project = 1;
+  repeated string added_repo_ids = 2;
+  repeated string existing_repo_ids = 3;
 }
 
 message RegisteredRepo {
@@ -33,6 +88,7 @@ message RegisteredRepo {
   repeated string tags = 5;
   int64 created_unix_ms = 6;
   int64 updated_unix_ms = 7;
+  uint64 revision = 8;
 }
 
 message ProjectMount {
@@ -56,6 +112,7 @@ message ProjectSummary {
   repeated ProjectMount mounts = 6;
   int64 created_unix_ms = 7;
   int64 updated_unix_ms = 8;
+  int64 archived_unix_ms = 9;
 }
 
 message RegisterRepoRequest {
@@ -63,9 +120,31 @@ message RegisterRepoRequest {
   string display_name = 2; // 为空默认取路径末段目录名
   string description = 3;
   repeated string tags = 4;
+  bool generate_description = 5;
 }
 
 message RegisterRepoResponse {
+  RegisteredRepo repo = 1;
+  bool description_pending = 2;
+}
+
+message SuggestRepoNameRequest {
+  string repo_id = 1;
+}
+
+message SuggestRepoNameResponse {
+  string suggested_name = 1;
+  uint64 revision = 2;
+}
+
+message ApplyRepoNameRequest {
+  string repo_id = 1;
+  uint64 expected_revision = 2;
+  string display_name = 3;
+  string proposal_id = 4;
+}
+
+message ApplyRepoNameResponse {
   RegisteredRepo repo = 1;
 }
 
@@ -84,6 +163,7 @@ message UpdateRegisteredRepoRequest {
   string description = 4;
   repeated string tags = 5;
   bool update_tags = 6; // 区分未传与清空 tags
+  uint64 expected_revision = 7; // Zero for legacy clients.
 }
 
 message UpdateRegisteredRepoResponse {
@@ -123,6 +203,14 @@ message GetProjectRequest {
 }
 
 message GetProjectResponse {
+  ProjectSummary project = 1;
+}
+
+message UnarchiveProjectRequest {
+  string project_id = 1;
+}
+
+message UnarchiveProjectResponse {
   ProjectSummary project = 1;
 }
 

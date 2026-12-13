@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -21,19 +22,19 @@ import (
 
 // PiIsolationProbe 记录对 `pi --help` 能力与隔离 CLI 标志探测的真实支持结果。
 type PiIsolationProbe struct {
-	SupportsAgentDir          bool  // 支持 `--agent-dir <dir>`
-	SupportsNoExtensions      bool  // 支持 `--no-extensions`
-	SupportsExtensionFlag     bool  // 支持 `--extension` / `-e`
-	SupportsSkillFlags        bool  // 同时支持 `--no-skills` 与 `--skill`
-	SupportsNoApprove         bool  // 支持 `--no-approve`
-	SupportsOffline           bool  // 支持 `--offline`
-	SupportsAppendSystemPrompt bool // 支持 `--append-system-prompt`
-	SupportsNoPromptTemplates bool  // 支持 `--no-prompt-templates`
-	SupportsNoThemes          bool  // 支持 `--no-themes`
-	SupportsToolsFlag         bool  // 支持 `--tools`
-	SupportsExcludeToolsFlag  bool  // 支持 `--exclude-tools`
-	Probed                    bool  // 标识本次探测是否成功完成帮助文本解析
-	Err                       error // 探测执行失败时的诊断错误（非 nil 时调用方应诚实降级）
+	SupportsAgentDir           bool  // 支持 `--agent-dir <dir>`
+	SupportsNoExtensions       bool  // 支持 `--no-extensions`
+	SupportsExtensionFlag      bool  // 支持 `--extension` / `-e`
+	SupportsSkillFlags         bool  // 同时支持 `--no-skills` 与 `--skill`
+	SupportsNoApprove          bool  // 支持 `--no-approve`
+	SupportsOffline            bool  // 支持 `--offline`
+	SupportsAppendSystemPrompt bool  // 支持 `--append-system-prompt`
+	SupportsNoPromptTemplates  bool  // 支持 `--no-prompt-templates`
+	SupportsNoThemes           bool  // 支持 `--no-themes`
+	SupportsToolsFlag          bool  // 支持 `--tools`
+	SupportsExcludeToolsFlag   bool  // 支持 `--exclude-tools`
+	Probed                     bool  // 标识本次探测是否成功完成帮助文本解析
+	Err                        error // 探测执行失败时的诊断错误（非 nil 时调用方应诚实降级）
 }
 
 // PiProfileOptions 控制 [IsolationProfileBuilder.BuildPiProfile] 的隔离目录构造与安全校验选项。
@@ -476,16 +477,6 @@ func parseAllowExtensionsList(raw string) []string {
 	return out
 }
 
-func hasParentTraversalSegment(rawPath string) bool {
-	normalized := strings.ReplaceAll(rawPath, "\\", "/")
-	for _, seg := range strings.Split(normalized, "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
 func resolvePiAllowExtensions(homeDir, hostPiAgentDir, raw string) (resolved []string, warnings []string) {
 	items := parseAllowExtensionsList(raw)
 	if len(items) == 0 {
@@ -499,7 +490,7 @@ func resolvePiAllowExtensions(homeDir, hostPiAgentDir, raw string) (resolved []s
 	seen := make(map[string]struct{}, len(items))
 
 	for _, entry := range items {
-		if strings.ContainsRune(entry, '\x00') || hasParentTraversalSegment(entry) {
+		if strings.ContainsRune(entry, '\x00') || utility.HasParentSegment(entry) {
 			warnings = append(warnings, fmt.Sprintf("已跳过不安全的扩展白名单路径（禁止上级目录穿越）：%s", entry))
 			continue
 		}
@@ -653,10 +644,10 @@ func writePiFallbackMCPConfigLocked(profileDir string, mcpSpec *contracts.MCPBri
 }
 
 func shouldRequirePiAuth(binPath string, cfg *contracts.HarnessConfigEntry, opts map[string]string) bool {
-	if raw := firstNonEmpty(optionValue(opts, "require_auth"), configOption(cfg, "require_auth")); raw != "" {
+	if raw := utility.FirstNonBlank(optionValue(opts, "require_auth"), configOption(cfg, "require_auth")); raw != "" {
 		return isTruthyOption(raw)
 	}
-	if isTruthyOption(firstNonEmpty(optionValue(opts, "skip_auth_check"), configOption(cfg, "skip_auth_check"))) {
+	if isTruthyOption(utility.FirstNonBlank(optionValue(opts, "skip_auth_check"), configOption(cfg, "skip_auth_check"))) {
 		return false
 	}
 	return isLikelyRealPiBinary(binPath)

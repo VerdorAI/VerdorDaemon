@@ -9,11 +9,12 @@ import (
 	"fmt"
 	"image/jpeg"
 	"image/png"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -169,14 +170,14 @@ func (p *CardImageProxy) Fetch(ctx context.Context, rawURL string) (ProxiedImage
 	}
 
 	// 最多读取 maxImageBytes+1 字节，确保任何超出 512 KiB 的载荷都能被干净拦截。
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
+	data, exceeded, err := utility.ReadLimited(resp.Body, maxImageBytes)
 	if err != nil {
 		return ProxiedImage{}, err
 	}
 	if len(data) == 0 {
 		return ProxiedImage{}, ErrUnsupportedImageType
 	}
-	if len(data) > maxImageBytes {
+	if exceeded {
 		return ProxiedImage{}, ErrImageTooLarge
 	}
 

@@ -394,6 +394,11 @@ func mapVerdorModeToCodex(
 	mode string,
 	writableRoots []string,
 ) (verdorMode string, approvalPolicy string, sandboxMode string, sandboxPolicy *codexSandboxPolicy) {
+	if contracts.IsYOLOPermissionMode(mode) {
+		return "yolo", "never", "danger-full-access", &codexSandboxPolicy{
+			Type: "dangerFullAccess",
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "plan", "read-only", "readonly":
 		return "plan", "on-request", "read-only", &codexSandboxPolicy{
@@ -406,10 +411,6 @@ func mapVerdorModeToCodex(
 			WritableRoots: writableRoots,
 			NetworkAccess: true,
 		}
-	case "yolo", "bypass", "bypass-permissions", "bypasspermissions":
-		return "yolo", "never", "danger-full-access", &codexSandboxPolicy{
-			Type: "dangerFullAccess",
-		}
 	default:
 		return "default", "on-request", "workspace-write", &codexSandboxPolicy{
 			Type:          "workspaceWrite",
@@ -420,8 +421,11 @@ func mapVerdorModeToCodex(
 }
 
 func isValidCodexMode(raw string) bool {
+	if contracts.IsYOLOPermissionMode(raw) {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "default", "ask", "plan", "read-only", "readonly", "accept-edits", "acceptedits", "auto-edit", "autoedits", "yolo", "bypass", "bypass-permissions", "bypasspermissions":
+	case "default", "ask", "plan", "read-only", "readonly", "accept-edits", "acceptedits", "auto-edit", "autoedits":
 		return true
 	default:
 		return false

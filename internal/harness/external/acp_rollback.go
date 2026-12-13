@@ -36,49 +36,7 @@ func (d *ACPDriver) PurgeExternalSession(ctx context.Context, target contracts.H
 // TryDeleteExternalSession 在连接池内查找任意存活且支持 `session/delete` 的热连接发送异步删除请求；
 // 严禁在持有池锁或连接锁期间发起 RPC（防 incidents/0006）。
 func (p *acpMuxPool) TryDeleteExternalSession(ctx context.Context, sid acp.SessionId) error {
-	if p == nil || sid == "" {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	p.mu.RLock()
-	var candidate *acpMuxConnection
-	for _, bucket := range p.buckets {
-		if bucket == nil {
-			continue
-		}
-		for _, c := range bucket.conns {
-			if c != nil && c.supportsDelete && c.isLive() && c.conn != nil {
-				candidate = c
-				break
-			}
-		}
-		if candidate != nil {
-			break
-		}
-	}
-	p.mu.RUnlock()
-
-	if candidate == nil {
-		return nil
-	}
-
-	rpcCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	_, err := candidate.conn.DeleteSession(rpcCtx, acp.DeleteSessionRequest{
-		SessionId: sid,
-	})
-	if err != nil {
-		// 对端返回不存在类错误视为幂等成功。
-		lower := strings.ToLower(err.Error())
-		if strings.Contains(lower, "not found") || strings.Contains(lower, "unknown session") || strings.Contains(lower, "-32601") {
-			return nil
-		}
-		return err
-	}
-	return nil
+	return purgeACPSessionFromPool(ctx, p, string(sid))
 }
 
 // rebindLogicalSession 在共享多路复用连接上原子将逻辑会话的外部路由从 oldID 切换至 newID，

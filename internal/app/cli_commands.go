@@ -20,12 +20,12 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/mcpbridge"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/VerdorAI/VerdorDaemon/internal/updater"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 // ==============================
@@ -160,7 +160,7 @@ func setupDaemonFileLogger(logsDir string, stderrW io.Writer) func() {
 		return nil
 	}
 	var out io.Writer = f
-	if stderrW != nil {
+	if stderrW != nil && strings.TrimSpace(os.Getenv("VERDOR_DETACHED_FILE_LOG_ONLY")) != "1" {
 		out = io.MultiWriter(stderrW, f)
 	}
 	prev := slog.Default()
@@ -345,10 +345,7 @@ func outputIdentity(ctx context.Context, cfgMgr contracts.ConfigManager, sock st
 	)
 
 	if sock != "" {
-		if conn, err := grpc.NewClient(
-			"unix://"+sock,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		); err == nil {
+		if conn, err := transport.NewLocalGRPCClient(sock); err == nil {
 			callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			resp, rpcErr := corev1.NewConfigServiceClient(conn).GetIdentity(callCtx, &corev1.GetIdentityRequest{})
 			cancel()
@@ -445,10 +442,7 @@ func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) er
 	}
 
 	dial := func(sock string) (*grpc.ClientConn, error) {
-		return grpc.NewClient(
-			"unix://"+sock,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
+		return transport.NewLocalGRPCClient(sock)
 	}
 
 	out := factory.stdout()
@@ -737,8 +731,7 @@ func forwardMCPBridgeFrame(
 
 	// 若网关以 text/event-stream 返回事件流，提取全部 data 帧并逐行转发至 stdout。
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
-		frames := extractSSEDataFrames(trimmedBody)
-		for _, f := range frames {
+		for f := range mcpbridge.SSEDataFrames(trimmedBody, mcpBridgeMaxRespBytes) {
 			if err := writeSingleLineJSON(stdout, f); err != nil {
 				return err
 			}
@@ -803,35 +796,6 @@ func parseJSONRPCErrorObject(raw []byte) (code int, message string, ok bool, has
 	trimmedID := bytes.TrimSpace(obj.ID)
 	hasID = len(trimmedID) > 0 && !bytes.Equal(trimmedID, []byte("null"))
 	return obj.Error.Code, obj.Error.Message, true, hasID
-}
-
-func extractSSEDataFrames(raw []byte) [][]byte {
-	var frames [][]byte
-	var cur bytes.Buffer
-	flush := func() {
-		if cur.Len() > 0 {
-			frames = append(frames, append([]byte(nil), bytes.TrimSpace(cur.Bytes())...))
-			cur.Reset()
-		}
-	}
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	scanner.Buffer(make([]byte, 0, 64*1024), mcpBridgeMaxRespBytes)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.TrimSpace(line) == "" {
-			flush()
-			continue
-		}
-		if strings.HasPrefix(line, "data:") {
-			part := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-			if cur.Len() > 0 {
-				cur.WriteByte('\n')
-			}
-			cur.WriteString(part)
-		}
-	}
-	flush()
-	return frames
 }
 
 func writeJSONRPCErrorLine(w io.Writer, id json.RawMessage, code int, message string) error {

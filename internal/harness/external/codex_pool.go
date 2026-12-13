@@ -18,6 +18,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -75,12 +76,10 @@ func buildCodexBucketKey(
 	var tokHash, epHash, srvName string
 	if mcpSpec != nil {
 		if tok := strings.TrimSpace(mcpSpec.Token); tok != "" {
-			sum := sha256.Sum256([]byte(tok))
-			tokHash = hex.EncodeToString(sum[:])
+			tokHash = utility.SHA256Hex([]byte(tok))
 		}
 		if ep := strings.TrimSpace(mcpSpec.EndpointURL); ep != "" {
-			sum := sha256.Sum256([]byte(ep))
-			epHash = hex.EncodeToString(sum[:])
+			epHash = utility.SHA256Hex([]byte(ep))
 		}
 		srvName = strings.TrimSpace(mcpSpec.ServerName)
 		if srvName == "" {

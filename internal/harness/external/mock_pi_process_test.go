@@ -130,7 +130,7 @@ func TestPiHelperProcess(t *testing.T) {
 	curThinking := "medium"
 	curSteeringMode := "one-at-a-time"
 	curFollowUpMode := "one-at-a-time"
-	curAutoCompaction := true
+	curAutoCompaction := mode != "compaction_off"
 	curMode := strings.TrimSpace(os.Getenv("VERDOR_PI_PERMISSION_MODE"))
 	if curMode == "" {
 		curMode = "default"
@@ -399,6 +399,9 @@ func TestPiHelperProcess(t *testing.T) {
 						})
 
 					case "set_model":
+						if mode == "compaction_off" {
+							curAutoCompaction = false // 模拟切换后需重新开启
+						}
 						reqProvider, _ := req["provider"].(string)
 						reqModelID, _ := req["modelId"].(string)
 						if mode == "strict_model" {

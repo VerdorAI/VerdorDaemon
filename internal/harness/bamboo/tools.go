@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	bambootool "github.com/bamboo-services/bamboo-agent/tool"
 )
 
@@ -37,6 +37,10 @@ func buildSessionTools(opts contracts.OpenSessionOptions) []bambootool.Tool {
 				&workspaceReadFileTool{rootDir: rootDir},
 			)
 		}
+	}
+
+	if opts.ProposeRepoRename != nil {
+		tools = append(tools, &proposeRepoRenameTool{propose: opts.ProposeRepoRename})
 	}
 
 	if opts.PluginRuntime != nil && len(opts.PluginTools) > 0 {
@@ -172,13 +176,9 @@ func (t *workspaceReadFileTool) Execute(_ context.Context, input json.RawMessage
 	}
 	defer func() { _ = f.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(f, maxWorkspaceReadBytes+1))
+	data, truncated, err := utility.ReadLimited(f, maxWorkspaceReadBytes)
 	if err != nil {
 		return &bambootool.ToolResult{Content: fmt.Sprintf("read file %q failed: %v", rel, err), IsError: true}, nil
-	}
-	truncated := len(data) > maxWorkspaceReadBytes
-	if truncated {
-		data = data[:maxWorkspaceReadBytes]
 	}
 	out := string(data)
 	if truncated {

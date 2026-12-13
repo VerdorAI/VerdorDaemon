@@ -2,7 +2,6 @@ package project
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -10,10 +9,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"unicode/utf16"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -23,42 +22,13 @@ import (
 // StripWindowsExtendedPrefix 剥离 Windows 扩展长路径前缀（\\?\、\\?\UNC\、\??\、\??\UNC\），
 // 还原面向用户展示的常规路径格式并保留原始大小写。
 func StripWindowsExtendedPrefix(raw string) string {
-	p := strings.TrimSpace(raw)
-	if len(p) < 4 {
-		return p
-	}
-	prefix := p[:4]
-	if prefix != `\\?\` && prefix != `\??\` {
-		return p
-	}
-	rest := p[4:]
-	if len(rest) >= 4 && strings.EqualFold(rest[:4], `UNC\`) {
-		return `\\` + rest[4:]
-	}
-	return rest
+	return utility.StripWindowsExtendedPrefix(raw)
 }
 
 // EnsureWindowsLongPath 为 Windows 绝对路径（盘符路径或 UNC 路径）补全 \\?\ 或 \\?\UNC\ 扩展前缀，
 // 以规避 Win32 API 的 MAX_PATH (260) 限制；若非 Windows 绝对路径则返回原值。
 func EnsureWindowsLongPath(raw string) string {
-	stripped := StripWindowsExtendedPrefix(raw)
-	if stripped == "" {
-		return stripped
-	}
-	winPath := strings.ReplaceAll(stripped, "/", `\`)
-	// UNC 路径：\\server\share\... -> \\?\UNC\server\share\...
-	if strings.HasPrefix(winPath, `\\`) && !strings.HasPrefix(winPath, `\\.\`) {
-		body := strings.TrimLeft(winPath[2:], `\`)
-		if body == "" {
-			return winPath
-		}
-		return `\\?\UNC\` + cleanWindowsBackslashPath(body)
-	}
-	// 盘符绝对路径：C:\foo\bar -> \\?\C:\foo\bar
-	if isWindowsDrivePath(winPath) {
-		return `\\?\` + cleanWindowsDrivePath(winPath)
-	}
-	return stripped
+	return utility.EnsureWindowsLongPath(raw)
 }
 
 // IsWindowsStyleAbsPath 判断路径是否为 Windows 绝对路径（盘符路径、UNC 路径或带 \\?\ / \??\ 前缀）。
@@ -70,7 +40,7 @@ func IsWindowsStyleAbsPath(raw string) bool {
 	if strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\??\`) || strings.HasPrefix(p, `\\`) {
 		return true
 	}
-	return isWindowsDrivePath(p)
+	return utility.IsWindowsDrivePath(p)
 }
 
 // NormalizePathKeyForPlatform 按指定平台规则生成用于唯一索引与前缀匹配的规范化路径键。
@@ -280,64 +250,14 @@ func (m *Manager) ResolveAuthorizedMountPath(ctx context.Context, virtualOrProjP
 }
 
 // ==============================
-// 私有转义核心、Windows Reparse Buffer 打包与路径辅助
+// 私有转义核心与路径辅助
 // ==============================
 
-const (
-	ioReparseTagMountPoint    uint32 = 0xA0000003 // IO_REPARSE_TAG_MOUNT_POINT
-	maxReparseDataBufferBytes int    = 16 * 1024  // Windows MAXIMUM_REPARSE_DATA_BUFFER_SIZE
-	reparseHeaderBytes        int    = 8          // ReparseTag(4) + ReparseDataLength(2) + Reserved(2)
-	mountPointSubHeaderBytes  int    = 8          // SubstituteNameOffset/Length + PrintNameOffset/Length
-)
-
-// buildMountPointReparseBuffer 按 MS-FSCC 2.1.2.1 构造标准 NTFS Directory Junction
-// REPARSE_DATA_BUFFER 字节切片，供 Windows DeviceIoControl(FSCTL_SET_REPARSE_POINT) 直接发送。
-// 该纯 Go 构造器独立于平台编译标签，便于在任意操作系统上单元测试字节布局与偏移量。
 func buildMountPointReparseBuffer(targetPath string) ([]byte, error) {
-	printName := strings.ReplaceAll(StripWindowsExtendedPrefix(targetPath), "/", `\`)
-	if printName == "" {
-		return nil, fmt.Errorf("%w: junction target path cannot be empty", contracts.ErrInvalidArgument)
+	buf, err := utility.BuildMountPointReparseBuffer(targetPath)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", contracts.ErrInvalidArgument, err)
 	}
-	if isWindowsDrivePath(printName) {
-		printName = cleanWindowsDrivePath(printName)
-	}
-	substituteName := `\??\` + printName
-
-	subUTF16 := utf16.Encode([]rune(substituteName))
-	printUTF16 := utf16.Encode([]rune(printName))
-
-	subByteLen := len(subUTF16) * 2
-	printByteLen := len(printUTF16) * 2
-	// 两个字符串各自末尾附加一个 UTF-16 NUL 终止符（各 2 字节）。
-	reparseDataLen := mountPointSubHeaderBytes + subByteLen + 2 + printByteLen + 2
-	totalLen := reparseHeaderBytes + reparseDataLen
-	if totalLen > maxReparseDataBufferBytes {
-		return nil, fmt.Errorf("%w: junction target path exceeds Windows reparse buffer limit (%d > %d bytes)",
-			contracts.ErrInvalidArgument, totalLen, maxReparseDataBufferBytes)
-	}
-
-	buf := make([]byte, totalLen)
-	binary.LittleEndian.PutUint32(buf[0:4], ioReparseTagMountPoint)
-	binary.LittleEndian.PutUint16(buf[4:6], uint16(reparseDataLen))
-	binary.LittleEndian.PutUint16(buf[6:8], 0) // Reserved
-
-	binary.LittleEndian.PutUint16(buf[8:10], 0)                     // SubstituteNameOffset
-	binary.LittleEndian.PutUint16(buf[10:12], uint16(subByteLen))   // SubstituteNameLength
-	binary.LittleEndian.PutUint16(buf[12:14], uint16(subByteLen+2)) // PrintNameOffset
-	binary.LittleEndian.PutUint16(buf[14:16], uint16(printByteLen)) // PrintNameLength
-
-	cursor := 16
-	for _, u := range subUTF16 {
-		binary.LittleEndian.PutUint16(buf[cursor:cursor+2], u)
-		cursor += 2
-	}
-	cursor += 2 // SubstituteName NUL
-
-	for _, u := range printUTF16 {
-		binary.LittleEndian.PutUint16(buf[cursor:cursor+2], u)
-		cursor += 2
-	}
-	// PrintName NUL 已由 make 零初始化。
 	return buf, nil
 }
 
@@ -726,42 +646,6 @@ func resolveSymlinksBestEffort(rawPath string) string {
 	}
 }
 
-func isWindowsDrivePath(p string) bool {
-	if len(p) < 2 {
-		return false
-	}
-	c := p[0]
-	isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-	if !isAlpha || p[1] != ':' {
-		return false
-	}
-	if len(p) == 2 {
-		return true
-	}
-	return p[2] == '\\' || p[2] == '/'
-}
-
-func cleanWindowsDrivePath(p string) string {
-	replaced := strings.ReplaceAll(p, "/", `\`)
-	drive := strings.ToUpper(replaced[:2])
-	rest := ""
-	if len(replaced) > 2 {
-		rest = replaced[2:]
-	}
-	cleanedRest := path.Clean("/" + strings.ReplaceAll(rest, `\`, "/"))
-	cleanedRest = strings.ReplaceAll(cleanedRest, "/", `\`)
-	if cleanedRest == `\` {
-		return drive + `\`
-	}
-	return drive + cleanedRest
-}
-
-func cleanWindowsBackslashPath(body string) string {
-	cleaned := path.Clean("/" + strings.ReplaceAll(body, `\`, "/"))
-	cleaned = strings.TrimPrefix(cleaned, "/")
-	return strings.ReplaceAll(cleaned, "/", `\`)
-}
-
 func normalizeWindowsPathKey(stripped string) string {
 	slash := strings.ReplaceAll(stripped, `\`, "/")
 	if strings.HasPrefix(slash, "//") {
@@ -770,7 +654,7 @@ func normalizeWindowsPathKey(stripped string) string {
 		cleaned = strings.TrimPrefix(cleaned, "/")
 		return strings.ToLower("//" + strings.TrimRight(cleaned, "/"))
 	}
-	if isWindowsDrivePath(slash) {
+	if utility.IsWindowsDrivePath(slash) {
 		drive := strings.ToLower(slash[:2])
 		rest := ""
 		if len(slash) > 2 {

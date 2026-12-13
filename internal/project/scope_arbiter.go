@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -656,7 +658,9 @@ func (a *ScopeArbiter) CascadeDetachFromChildren(
 		projectID string
 		mounts    []*contracts.ProjectMountRecord
 	}
-	cleanChildIDs := dedupeNonEmptyStrings(childProjectIDs, parentProjectID)
+	cleanChildIDs := slices.DeleteFunc(utility.UniqueTrimmed(childProjectIDs...), func(id string) bool {
+		return id == parentProjectID
+	})
 	childTargets := make([]childDetachTarget, 0, len(cleanChildIDs))
 	for _, cid := range cleanChildIDs {
 		mounts, listErr := a.store.ListProjectMounts(ctx, cid, false)
@@ -1395,25 +1399,7 @@ func suggestedMountAlias(parentMount *contracts.ProjectMountRecord, repo *contra
 }
 
 func buildSyncProjectIDs(parentProjectID, subProjectID string) []string {
-	return dedupeNonEmptyStrings([]string{parentProjectID, subProjectID}, "")
-}
-
-func dedupeNonEmptyStrings(items []string, exclude string) []string {
-	exclude = strings.TrimSpace(exclude)
-	seen := make(map[string]struct{}, len(items))
-	out := make([]string, 0, len(items))
-	for _, raw := range items {
-		val := strings.TrimSpace(raw)
-		if val == "" || val == exclude {
-			continue
-		}
-		if _, ok := seen[val]; ok {
-			continue
-		}
-		seen[val] = struct{}{}
-		out = append(out, val)
-	}
-	return out
+	return utility.UniqueTrimmed(parentProjectID, subProjectID)
 }
 
 func normalizeRepoOriginKey(repo *contracts.RegisteredRepoRecord) string {

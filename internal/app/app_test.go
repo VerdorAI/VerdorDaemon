@@ -390,6 +390,8 @@ func TestEphemeralSidecarCoexistsWithPersistentDaemonAndExitsOnParentEOF(t *test
 }
 
 func TestSetupDaemonFileLoggerSecurityAndRotation(t *testing.T) {
+	// 测试前台双写模式，不继承宿主守护进程的仅文件日志设置。
+	t.Setenv("VERDOR_DETACHED_FILE_LOG_ONLY", "")
 	logsDir := t.TempDir()
 	var stderr bytes.Buffer
 

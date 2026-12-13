@@ -1,4 +1,4 @@
-// Package delivery 定义运行中消息的纯投递决策（design/0050）。
+// Package delivery 定义运行中消息的纯投递决策（design/0054）。
 // 不依赖协议驱动、存储或 Actor；尤其不存在“取消后重发”这个动作。
 package delivery
 

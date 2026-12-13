@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -134,6 +136,7 @@ func ParseMarketplaceBytes(raw []byte, rootDir string, defaultEco corev1.Externa
 		if len(p.Policy) > 0 && eco == corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_UNSPECIFIED {
 			cat.Ecosystem = corev1.ExternalPluginEcosystem_EXTERNAL_PLUGIN_ECOSYSTEM_CODEX
 		}
+		lsp := bytes.TrimSpace(p.LspServers)
 		cat.Entries = append(cat.Entries, MarketplaceEntry{
 			Name:        strings.TrimSpace(p.Name),
 			DisplayName: strings.TrimSpace(p.DisplayName),
@@ -143,7 +146,7 @@ func ParseMarketplaceBytes(raw []byte, rootDir string, defaultEco corev1.Externa
 			SourceRaw:   p.Source,
 			Strict:      p.Strict,
 			SkillPaths:  parseStringOrSlice(p.Skills),
-			HasLsp:      len(bytesTrimSpace(p.LspServers)) > 0 && string(bytesTrimSpace(p.LspServers)) != "null",
+			HasLsp:      len(lsp) > 0 && string(lsp) != "null",
 		})
 	}
 	return cat, nil
@@ -288,7 +291,7 @@ func parseMarketplaceFile(path, rootDir string, eco corev1.ExternalPluginEcosyst
 }
 
 func parseStringOrSlice(raw json.RawMessage) []string {
-	trimmed := bytesTrimSpace(raw)
+	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return nil
 	}
@@ -302,23 +305,14 @@ func parseStringOrSlice(raw json.RawMessage) []string {
 	}
 	var arr []string
 	if err := json.Unmarshal(trimmed, &arr); err == nil {
-		var out []string
-		for _, item := range arr {
-			if s := strings.TrimSpace(item); s != "" {
-				out = append(out, s)
-			}
-		}
-		return out
+		return utility.TrimNonBlank(arr)
 	}
 	return nil
 }
 
 func isRegularFileNoSymlink(path string) bool {
-	st, err := os.Lstat(path)
-	if err != nil {
-		return false
-	}
-	return st.Mode()&os.ModeSymlink == 0 && st.Mode().IsRegular()
+	regular, _ := utility.IsRegularFileNoSymlink(path)
+	return regular
 }
 
 func isDirExists(path string) bool {
@@ -327,10 +321,6 @@ func isDirExists(path string) bool {
 }
 
 func isNonEmptyJSON(raw json.RawMessage) bool {
-	t := string(bytesTrimSpace(raw))
+	t := string(bytes.TrimSpace(raw))
 	return t != "" && t != "null" && t != "{}" && t != "[]"
-}
-
-func bytesTrimSpace(b []byte) []byte {
-	return []byte(strings.TrimSpace(string(b)))
 }

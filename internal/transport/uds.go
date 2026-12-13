@@ -1,3 +1,5 @@
+//go:build unix
+
 package transport
 
 import (
@@ -9,27 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
-// 导出常量、错误与原子 UDS 监听器
+// 导出原子 UDS 监听器（Unix）
 // ==============================
-
-// MaxUnixSocketPathBytes 是 Unix Domain Socket 路径允许的严格 UTF-8 字节长度上限，
-// 用于保护 macOS（103 字节）与 Linux（107 字节）内核 sun_path 缓冲区不溢出。
-const MaxUnixSocketPathBytes = 100
-
-// ErrLiveSocketExists 表示目标 Unix Domain Socket 路径上已有存活的监听进程正在服务。
-// 调用方可通过 errors.Is 识别该错误并放弃接管，避免误覆盖运行中的守护进程端点。
-var ErrLiveSocketExists = errors.New("transport: active listener already serves target unix socket")
-
-// UDSListenOptions 定制原子 Unix Domain Socket 监听器的创建与关闭清理行为。
-type UDSListenOptions struct {
-	UnlinkOwnOnClose bool // 关闭时是否删除套接字文件；仅当磁盘文件的设备号与 inode 仍匹配本监听器时执行，常驻守护进程应保持 false，临时边车设为 true
-}
 
 // AtomicUnixListener 封装 `*net.UnixListener`，提供幂等关闭与基于文件身份核验的防误删保护，
 // 确保退场中的守护进程绝不会移除继任者新绑定的套接字路径。
@@ -42,25 +30,6 @@ type AtomicUnixListener struct {
 
 	closeOnce sync.Once // 确保 Close 仅执行一次关闭与清理逻辑
 	closeErr  error     // 缓存首次 Close 返回的错误
-}
-
-// ValidateUnixSocketPath 校验目标路径 finalPath 及其同目录临时接管路径（格式为 `.p01234567.s`）
-// 的字节长度是否均严格小于 [MaxUnixSocketPathBytes]（100 字节）。
-// 当 finalPath 为空时返回包裹 [contracts.ErrInvalidArgument] 的错误，超长时返回包裹 [contracts.ErrSocketPathTooLong] 的错误。
-func ValidateUnixSocketPath(finalPath string) error {
-	if finalPath == "" {
-		return fmt.Errorf("%w: empty unix socket path", contracts.ErrInvalidArgument)
-	}
-	if len(finalPath) >= MaxUnixSocketPathBytes {
-		return fmt.Errorf("%w: socket path %q is %d bytes (limit <%d)", contracts.ErrSocketPathTooLong, finalPath, len(finalPath), MaxUnixSocketPathBytes)
-	}
-	// 临时接管文件采用同目录兄弟文件名 ".p<8hex>.s"（固定 12 个字节）。
-	dir := filepath.Dir(finalPath)
-	sampleTmp := filepath.Join(dir, ".p01234567.s")
-	if len(sampleTmp) >= MaxUnixSocketPathBytes {
-		return fmt.Errorf("%w: temp socket path %q is %d bytes (limit <%d)", contracts.ErrSocketPathTooLong, sampleTmp, len(sampleTmp), MaxUnixSocketPathBytes)
-	}
-	return nil
 }
 
 // ListenAtomicUDS 按「先探活、后临时绑定、再原子重命名」流程创建并接管 Unix Domain Socket 监听器。
@@ -161,10 +130,8 @@ func (l *AtomicUnixListener) Close() error {
 }
 
 // ==============================
-// 私有常量与临时名生成
+// 私有临时名生成
 // ==============================
-
-const udsProbeTimeout = 500 * time.Millisecond // 接管前探测既有 UDS 是否存活的拨号超时
 
 func randomTempSocketName() (string, error) {
 	var b [4]byte

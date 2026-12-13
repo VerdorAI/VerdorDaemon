@@ -212,15 +212,9 @@ func (s *piSession) handleBridgeStatusUpdate(statusKey, statusText string) {
 		if m := normalizePiPermissionMode(payload.Mode); m != "" {
 			s.permissionMode = m
 		}
-		opts := contracts.CloneSessionConfigOptions(s.buildConfigOptionsLocked())
-		turnID := s.activeTurnID
 		s.stateMu.Unlock()
 		s.signalBridgeReady()
-		s.emit(contracts.CanonicalEvent{
-			Kind:          contracts.CanonicalEventConfigOptionsUpdated,
-			TurnID:        turnID,
-			ConfigOptions: opts,
-		})
+		s.emitConfigOptions()
 
 	case "verdor-bridge-state":
 		var payload piBridgeStatePayload
@@ -231,23 +225,12 @@ func (s *piSession) handleBridgeStatusUpdate(statusKey, statusText string) {
 		if nextMode == "" {
 			return
 		}
-		var opts []*corev1.SessionConfigOption
-		var turnID string
-		changed := false
 		s.stateMu.Lock()
-		if s.permissionMode != nextMode {
-			s.permissionMode = nextMode
-			opts = contracts.CloneSessionConfigOptions(s.buildConfigOptionsLocked())
-			turnID = s.activeTurnID
-			changed = true
-		}
+		changed := s.permissionMode != nextMode
+		s.permissionMode = nextMode
 		s.stateMu.Unlock()
 		if changed {
-			s.emit(contracts.CanonicalEvent{
-				Kind:          contracts.CanonicalEventConfigOptionsUpdated,
-				TurnID:        turnID,
-				ConfigOptions: opts,
-			})
+			s.emitConfigOptions()
 		}
 
 	case "verdor-rewind-result":

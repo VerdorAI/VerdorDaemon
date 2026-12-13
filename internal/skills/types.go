@@ -14,10 +14,11 @@ type MountSource struct {
 	Status     string // 挂载状态；仅 "active" 状态挂载根会被纳入扫描
 }
 
-// PluginSkillSource 描述单个已启用插件暴露的只读技能根目录。
+// PluginSkillSource 描述单个已启用插件暴露的只读技能根目录及可选市场来源标识。
 type PluginSkillSource struct {
 	PluginID  string // 插件唯一标识
 	SkillsDir string // 插件包内 skills/ 目录的绝对路径
+	MarketID  string // 可选：若插件来自市场安装，记录 "<sourceId>/<listingId>"
 }
 
 // MountProvider 按虚拟项目 ID 返回其当前挂载列表。

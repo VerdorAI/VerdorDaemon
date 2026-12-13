@@ -35,7 +35,9 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 		if strings.TrimSpace(cmdID) == "" {
 			return nil, status.Error(codes.InvalidArgument, "client_cmd_id is required for delivery")
 		}
-		return a.acceptDelivery(ctx, req, client)
+		if a.delivery.store != nil || !a.usesHostTurnQueue() {
+			return a.acceptDelivery(ctx, req, client)
+		}
 	}
 
 	// 1. 幂等校验（检查最近 1024 条 client_cmd_id 环形表）。
@@ -57,6 +59,20 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 			return nil, status.Error(codes.FailedPrecondition, "turn already running; use steer or follow_up")
 		}
 		return a.handleSubmitTurn(ctx, cmdID, client, cmd.SubmitTurn)
+	case *corev1.SendSessionCommandRequest_Steer, *corev1.SendSessionCommandRequest_FollowUp:
+		// 仅无持久化投递的宿主队列走这里，使用上方普通命令幂等缓存。
+		text, target := req.GetFollowUp().GetText(), req.GetFollowUp().GetExpectedTurnId()
+		_, priority := cmd.(*corev1.SendSessionCommandRequest_Steer)
+		if priority {
+			text, target = req.GetSteer().GetText(), req.GetSteer().GetExpectedTurnId()
+		}
+		if strings.TrimSpace(text) == "" {
+			return nil, status.Error(codes.InvalidArgument, "delivery text is required")
+		}
+		if target != "" && target != a.session.ActiveTurnID {
+			return nil, status.Error(codes.FailedPrecondition, "delivery target is no longer active")
+		}
+		return a.enqueueTurn(ctx, queuedTurn{commandID: cmdID, client: client, text: text, priority: priority})
 	case *corev1.SendSessionCommandRequest_ClearQueue:
 		return a.handleClearQueue(ctx, cmdID, cmd.ClearQueue)
 	case *corev1.SendSessionCommandRequest_Interrupt:
@@ -113,6 +129,32 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 
+	if a.usesHostTurnQueue() && a.session.ActiveTurnID != "" {
+		return nil, status.Error(codes.FailedPrecondition, "another turn is running; enqueue the message instead")
+	}
+	modelProvider, modelID := normalizeSessionModelPair(a.session.HarnessKind, cmd.GetModelProvider(), cmd.GetModelId())
+	startTurn := a.harness.StartTurn
+	var requested *corev1.RequestedModel
+	if preparer, ok := a.harness.(contracts.TurnPreparer); ok {
+		if modelProvider == "" && modelID == "" {
+			modelProvider, modelID = a.session.ModelProvider, a.session.ModelID
+		}
+		prepared, err := preparer.PrepareTurn(ctx, modelProvider, modelID)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		modelProvider, modelID, startTurn = prepared.ModelProvider, prepared.ModelID, prepared.Start
+		requested = &corev1.RequestedModel{ModelProvider: modelProvider, ModelId: modelID}
+	} else {
+		if modelProvider == "" {
+			modelProvider = a.session.ModelProvider
+		}
+		if modelID == "" {
+			modelID = a.session.ModelID
+		}
+		modelProvider, modelID = normalizeSessionModelPair(a.session.HarnessKind, modelProvider, modelID)
+	}
+
 	turnAttachments, storedAttachmentBlocks, attErr := prepareTurnAttachments(
 		ctx,
 		a.sessionID,
@@ -153,11 +195,12 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		Event: &corev1.SessionServerFrame_UserTurnCommitted{
 			UserTurnCommitted: &corev1.UserTurnCommittedEvent{
 				MessageId:         msgID,
-				SourceDeliveryIds: deliveryIDs,
 				ClientCmdId:       cmdID,
 				ClientId:          client.ID,
 				Prompt:            effectiveUserPrompt,
 				Mentions:          cmd.GetMentions(),
+				SourceDeliveryIds: deliveryIDs,
+				RequestedModel:    requested,
 				Attachments:       storedAttachmentBlocks,
 			},
 		},
@@ -180,12 +223,13 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	}
 
 	userMsg := &contracts.StoredMessage{
-		MessageID:     msgID,
-		SessionID:     a.sessionID,
-		TurnID:        turnID,
-		Role:          corev1.MessageRole_MESSAGE_ROLE_USER,
-		Blocks:        userBlocks,
-		CreatedUnixMs: nowMs,
+		MessageID:      msgID,
+		SessionID:      a.sessionID,
+		TurnID:         turnID,
+		Role:           corev1.MessageRole_MESSAGE_ROLE_USER,
+		RequestedModel: requested,
+		Blocks:         userBlocks,
+		CreatedUnixMs:  nowMs,
 	}
 
 	var seq uint64
@@ -262,15 +306,6 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		}
 	}
 
-	modelProvider, modelID := normalizeSessionModelPair(a.session.HarnessKind, cmd.GetModelProvider(), cmd.GetModelId())
-	if modelProvider == "" {
-		modelProvider = a.session.ModelProvider
-	}
-	if modelID == "" {
-		modelID = a.session.ModelID
-	}
-	modelProvider, modelID = normalizeSessionModelPair(a.session.HarnessKind, modelProvider, modelID)
-
 	harnessPrompt := effectiveUserPrompt
 	var preambles []string
 	if topoUpdates := a.drainTopologyUpdates(); len(topoUpdates) > 0 {
@@ -303,7 +338,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.delivery.boundary.segment = ""
 	a.delivery.boundary.stopping = ""
 	a.delivery.boundary.provider, a.delivery.boundary.model = modelProvider, modelID
-	handle, err := a.harness.StartTurn(ctx, contracts.TurnInput{
+	handle, err := startTurn(ctx, contracts.TurnInput{
 		TurnID:        turnID,
 		Prompt:        harnessPrompt,
 		Mentions:      mentions,
@@ -423,10 +458,23 @@ func (a *SessionActor) handleClearQueue(ctx context.Context, cmdID string, cmd *
 	if cmd == nil {
 		return nil, status.Error(codes.InvalidArgument, "clear_queue is required")
 	}
-	seq, clearedSteer, clearedFollow, err := a.clearDeliveries(ctx)
-	if err != nil {
-		return nil, err
+	var seq uint64
+	var clearedSteer, clearedFollow []string
+	var err error
+	if a.delivery.store == nil && a.usesHostTurnQueue() {
+		clearedSteer, clearedFollow = queueTexts(a.queuedTurns)
+		seq, err = a.publishTurnQueue(ctx, nil)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+	} else {
+		seq, clearedSteer, clearedFollow, err = a.clearDeliveries(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
+	a.queuedTurns = nil
+	a.queuedTurnCount.Store(0)
 
 	a.idemp.Put(cmdID, cmdAckRecord{
 		seq:             seq,

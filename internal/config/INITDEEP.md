@@ -12,7 +12,8 @@
 internal/config/
 ├── doc.go                                # 包级契约：权限红线、snake_case 校验与全局指令优先级
 ├── paths.go / host.go                    # ResolvePaths、ComputeHostHash、HostLock、endpoint.json 原子读写
-├── platform_unix.go / platform_windows.go # 跨平台文件属主/权限检查与非阻塞 flock/LockFileEx 封装
+├── platform_unix.go / platform_windows.go # 跨平台文件属主/权限检查、NTFS DACL 加固与非阻塞 flock/LockFileEx 封装
+├── sddl.go                               # Windows SDDL 公开访问项与 NULL DACL 跨平台解析辅助
 ├── tls.go                                # EnsureDirectTLS、ReadDirectCertSHA256
 ├── instruction.go                        # ResolveGlobalInstruction（三层全局指令优先级）
 ├── store.go                              # Manager（configMu + .config.lock 跨进程互斥与摘要/诊断）
@@ -42,7 +43,7 @@ internal/config/
 
 ## 约定
 
-- 私有目录强制 `0700`，敏感文件（`identity.json`、`auth.json`、`direct-key.pem`）强制 `0600` 且拒绝符号链接；遇过宽权限直接返回 `contracts.ErrConfigInvalid`，绝不静默篡改掩盖；
+- 私有目录在 Unix 强制 `0700`、敏感文件（`identity.json`、`auth.json`、`direct-key.pem`）强制 `0600`；Windows 跳过伪 POSIX 模式位并经 `golang.org/x/sys/windows` 施加当前用户 + `SYSTEM` + `Administrators` 受保护 NTFS DACL，拦截 `Everyone`/`Anonymous`/NULL DACL 与 Reparse Point；遇过宽权限直接返回 `contracts.ErrConfigInvalid`，绝不静默篡改掩盖；
 - `settings.json`、`models.json`、`auth.json` 严格校验 `snake_case` 键名（仅放行外部 HTTP `headers`、引擎 `options`、MCP `env`、`auth extra`、`relay.nodes` URL 键与 `model_overrides` 模型键）；
 - 凭据仅允许 `${ENV_VAR}` 展开，严禁 `!command` 外壳执行凭据，且 `models_provider` 不可回退至 `relay` 或 `direct` 凭据；
 - `update.allow_remote_update` 默认 `false` 且仅能通过宿主机本地编辑 `settings.json` 开启，远程通道（Direct TLS / Hub Relay）无权经 RPC 打开或修改远端更新权限；

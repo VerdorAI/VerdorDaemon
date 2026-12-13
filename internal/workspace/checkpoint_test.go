@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
@@ -46,6 +47,27 @@ func writeFile(t *testing.T, p, content string) {
 	}
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		t.Fatalf("write %s: %v", p, err)
+	}
+}
+
+// TestCheckpointIndexCopyKeepsTimestamp 防止临时索引跨秒后丢失 Git 的等长改写检测。
+func TestCheckpointIndexCopyKeepsTimestamp(t *testing.T) {
+	dir := t.TempDir()
+	source, target := filepath.Join(dir, "index"), filepath.Join(dir, "temp-index")
+	writeFile(t, source, "index")
+	stamp := time.Unix(1700000000, 0)
+	if err := os.Chtimes(source, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFileIfPresent0600(source, target); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(stamp) {
+		t.Fatalf("copied index timestamp = %v, want %v", info.ModTime(), stamp)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -46,7 +47,7 @@ func replaceSkillLink(linkPath, newTargetPath string) error {
 
 	dir := filepath.Dir(linkPath)
 	base := filepath.Base(linkPath)
-	tmpPath := filepath.Join(dir, fmt.Sprintf(".tmp-skill-%s-%s", base, randomHexSuffix(6)))
+	tmpPath := filepath.Join(dir, fmt.Sprintf(".tmp-skill-%s-%s", base, utility.TempHexSuffix(6)))
 
 	if err := os.Symlink(newTargetPath, tmpPath); err != nil {
 		return fmt.Errorf("create temp skill symlink %q -> %q: %w", tmpPath, newTargetPath, err)

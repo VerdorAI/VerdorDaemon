@@ -225,6 +225,7 @@ func (m *Manager) readModelsUnlocked() (*contracts.ModelsConfig, map[string]json
 }
 
 func (m *Manager) writeModelsUnlocked(cfg *contracts.ModelsConfig, rawTop map[string]json.RawMessage) error {
+	m.assistanceRevision.Add(1)
 	envelope := make(map[string]any, len(rawTop)+1)
 	for k, v := range rawTop {
 		if k == "providers" {

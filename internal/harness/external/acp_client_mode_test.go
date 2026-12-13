@@ -116,6 +116,24 @@ func TestACPClientToolCallLocationsAndDeferredRawInput(t *testing.T) {
 		t.Fatalf("expected InputJSON to include location path, got %q", ev1.InputJSON)
 	}
 
+	// 位置单独更新时替换旧路径，随后只补充参数也不能丢失路径。
+	for _, upd := range []*acp.SessionToolCallUpdate{
+		{ToolCallId: "tc-loc-1", Locations: acp.PatchSet([]acp.ToolCallLocation{{Path: "next.go"}})},
+		{ToolCallId: "tc-loc-1", RawInput: acp.PatchSet(json.RawMessage(`{"limit":3}`))},
+	} {
+		if err := handler.SessionUpdate(t.Context(), acp.SessionNotification{Update: acp.SessionUpdate{ToolCallUpdate: upd}}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case ev := <-sess.events:
+			if ev.Kind != contracts.CanonicalEventToolCallStarted || ev.ToolCallID != "tc-loc-1" || !strings.Contains(ev.InputJSON, `"path":"next.go"`) || strings.Contains(ev.InputJSON, `"line"`) {
+				t.Fatalf("unexpected location update: %+v", ev)
+			}
+		default:
+			t.Fatal("missing live location update")
+		}
+	}
+
 	// 场景 2：初始 ToolCall 无入参，后续 ToolCallUpdate 才补充 RawInput 与 Locations
 	editName := "edit_file"
 	if err := handler.SessionUpdate(context.Background(), acp.SessionNotification{

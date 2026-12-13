@@ -144,12 +144,8 @@ func (d *PiDriver) Open(
 		return nil, fmt.Errorf("pi open: create isolated session dir %q: %w", sessionDir, err)
 	}
 
-	initCtx := ctx
-	if _, hasDeadline := initCtx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		initCtx, cancel = context.WithTimeout(initCtx, piInitStateTimeout)
-		defer cancel()
-	}
+	initCtx, cancelInit := withDefaultTimeout(ctx, piInitStateTimeout)
+	defer cancelInit()
 
 	isoProbe := ProbePiIsolation(initCtx, binaryPath)
 	isoBuilder := NewIsolationProfileBuilderFromConfig(deps.Config)
@@ -294,7 +290,7 @@ func (d *PiDriver) Open(
 		stdin:                  stdinW,
 		stdout:                 stdoutR,
 		stderr:                 stderrR,
-		stderrTail:             newPiTailBuffer(piStderrTailCap),
+		stderrTail:             newTailBuffer(piStderrTailCap),
 		events:                 make(chan contracts.CanonicalEvent, piEventChannelBufSize),
 		stopEmitCh:             make(chan struct{}),
 		cmdWaitDone:            make(chan struct{}),
@@ -331,8 +327,9 @@ func (d *PiDriver) Open(
 			return nil, fmt.Errorf("pi open: initial get_state failed: %w (stderr: %s)", err, tail)
 		}
 		return nil, fmt.Errorf("pi open: initial get_state failed: %w", err)
-	} else if resp.Success {
-		sess.applyStateResponse(resp.Data)
+	} else if err := sess.ensureAutoCompaction(initCtx, resp); err != nil {
+		_ = sess.Close(context.Background())
+		return nil, fmt.Errorf("pi open: %w", err)
 	}
 
 	if bridgeAttempted {
@@ -474,13 +471,6 @@ func parsePiVersionOutput(out string) string {
 	return ""
 }
 
-func firstLine(s string) string {
-	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
-		return strings.TrimSpace(s[:idx])
-	}
-	return strings.TrimSpace(s)
-}
-
 func resolvePiDaemonDir(cfgMgr contracts.ConfigManager) string {
 	if cfgMgr != nil {
 		if dir := strings.TrimSpace(cfgMgr.Paths().DaemonDir); dir != "" {
@@ -573,34 +563,34 @@ func buildPiEnv(
 ) ([]string, error) {
 	env := enrichedProcessEnv(nil, filepath.Dir(binaryPath))
 	if isoProfile != nil && isoProfile.Mode == contracts.HarnessIsolationModeVerdorManaged && isoProfile.ProfileDir != "" {
-		env = setPiEnvVar(env, "PI_CODING_AGENT_DIR", isoProfile.ProfileDir)
+		env = setProcessEnvKey(env, "PI_CODING_AGENT_DIR", isoProfile.ProfileDir)
 	} else if resolveIsolationMode(opts.IsolationMode, cfg) != contracts.HarnessIsolationModePassthrough && piOptionBool("isolate_agent_dir", opts, cfg) {
 		agentDir := filepath.Join(daemonDir, "harnesses", "pi", "agent")
 		if err := os.MkdirAll(agentDir, 0o700); err != nil {
 			return nil, fmt.Errorf("create isolated agent dir %q: %w", agentDir, err)
 		}
-		env = setPiEnvVar(env, "PI_CODING_AGENT_DIR", agentDir)
+		env = setProcessEnvKey(env, "PI_CODING_AGENT_DIR", agentDir)
 	}
 	if projectID := strings.TrimSpace(opts.ProjectID); projectID != "" {
-		env = setPiEnvVar(env, "VERDOR_PROJECT_ID", projectID)
+		env = setProcessEnvKey(env, "VERDOR_PROJECT_ID", projectID)
 	}
 	if allowed := mergeAllowedDirs(opts.SandboxAllowedPaths); len(allowed) > 0 {
-		env = setPiEnvVar(env, "VERDOR_SANDBOX_ALLOWED_PATHS", strings.Join(allowed, string(os.PathListSeparator)))
+		env = setProcessEnvKey(env, "VERDOR_SANDBOX_ALLOWED_PATHS", strings.Join(allowed, string(os.PathListSeparator)))
 	}
 	if opts.MCPBridge != nil && strings.TrimSpace(opts.MCPBridge.EndpointURL) != "" {
-		env = setPiEnvVar(env, contracts.EnvMCPBridgeEndpoint, strings.TrimSpace(opts.MCPBridge.EndpointURL))
-		env = setPiEnvVar(env, contracts.EnvMCPBridgeToken, opts.MCPBridge.Token)
+		env = setProcessEnvKey(env, contracts.EnvMCPBridgeEndpoint, strings.TrimSpace(opts.MCPBridge.EndpointURL))
+		env = setProcessEnvKey(env, contracts.EnvMCPBridgeToken, opts.MCPBridge.Token)
 		if sid := strings.TrimSpace(opts.MCPBridge.SessionID); sid != "" {
-			env = setPiEnvVar(env, contracts.EnvMCPBridgeSessionID, sid)
+			env = setProcessEnvKey(env, contracts.EnvMCPBridgeSessionID, sid)
 		}
 		serverName := strings.TrimSpace(opts.MCPBridge.ServerName)
 		if serverName == "" {
 			serverName = contracts.DefaultMCPBridgeServerName
 		}
-		env = setPiEnvVar(env, "VERDOR_PI_MCP_SERVER_NAME", serverName)
+		env = setProcessEnvKey(env, "VERDOR_PI_MCP_SERVER_NAME", serverName)
 	}
 	if bridgeAttempted {
-		env = setPiEnvVar(env, "VERDOR_PI_PERMISSION_MODE", permMode)
+		env = setProcessEnvKey(env, "VERDOR_PI_PERMISSION_MODE", permMode)
 	}
 	return env, nil
 }
@@ -684,26 +674,6 @@ func piOptionString(key string, opts contracts.OpenSessionOptions, cfg *contract
 
 func piOptionBool(key string, opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry) bool {
 	return strings.EqualFold(piOptionString(key, opts, cfg), "true")
-}
-
-func setPiEnvVar(env []string, key, value string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(env)+1)
-	replaced := false
-	for _, kv := range env {
-		if strings.HasPrefix(kv, prefix) {
-			if !replaced {
-				out = append(out, prefix+value)
-				replaced = true
-			}
-			continue
-		}
-		out = append(out, kv)
-	}
-	if !replaced {
-		out = append(out, prefix+value)
-	}
-	return out
 }
 
 func formatPiTurnMessage(input contracts.TurnInput) string {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -88,12 +90,7 @@ func NewCustomACPProfileDriver(slug string, spec contracts.CustomACPProviderSpec
 	}
 	cp := spec
 	cp.Args = append([]string(nil), spec.Args...)
-	if len(spec.Env) > 0 {
-		cp.Env = make(map[string]string, len(spec.Env))
-		for k, v := range spec.Env {
-			cp.Env[k] = v
-		}
-	}
+	cp.Env = maps.Clone(spec.Env)
 	return &ACPProfileDriver{
 		profile: ACPProviderProfile{
 			ProviderID:         pid,
@@ -150,7 +147,7 @@ func RegisterCuratedACPDrivers(reg *harness.Registry, cfgMgr contracts.ConfigMan
 	var legacyEnabled = true
 	if settingsCfg != nil {
 		if entry, ok := settingsCfg.Harnesses["acp"]; ok {
-			legacyCmd = firstNonEmpty(strings.TrimSpace(entry.BinaryPath), strings.TrimSpace(entry.Options["command"]))
+			legacyCmd = utility.FirstNonBlank(strings.TrimSpace(entry.BinaryPath), strings.TrimSpace(entry.Options["command"]))
 			legacyArgs = parseArgsOption(entry.Options["args"])
 			legacyEnabled = entry.Enabled
 		}
@@ -394,12 +391,12 @@ func (d *ACPProfileDriver) Warmup(
 	return res, nil
 }
 
-// PurgeExternalSession 尝试经现有活跃连接池或轻量会话销毁远端 ACP 历史会话，目标不存在或不支持时幂等返回 nil。
+// PurgeExternalSession 经连接池清理远端会话；无热连接时保留任务等待重试。
 func (d *ACPProfileDriver) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
 	if strings.TrimSpace(target.ExternalSessionID) == "" {
 		return nil
 	}
-	// 复用已有 ACP 清理机制；若代理未实现 session/delete 则安全幂等返回 nil。
+	// 复用已有 ACP 清理机制。
 	return purgeACPSessionFromPool(ctx, d.muxPool(), target.ExternalSessionID)
 }
 
@@ -452,7 +449,7 @@ func (d *ACPProfileDriver) resolveTarget(
 ) resolvedACPLaunchTarget {
 	// 自定义具名代理直接解析用户声明命令。
 	if d.isCustom && d.customSpec != nil {
-		rawCmd := firstNonEmpty(
+		rawCmd := utility.FirstNonBlank(
 			optionValue(opts, "binary_path"),
 			optionValue(opts, "command"),
 			configBinaryPath(cfg),
@@ -466,7 +463,7 @@ func (d *ACPProfileDriver) resolveTarget(
 			return resolvedACPLaunchTarget{Err: err}
 		}
 		args := append([]string(nil), d.customSpec.Args...)
-		if extra := parseArgsOption(firstNonEmpty(optionValue(opts, "args"), configOption(cfg, "args"))); len(extra) > 0 {
+		if extra := parseArgsOption(utility.FirstNonBlank(optionValue(opts, "args"), configOption(cfg, "args"))); len(extra) > 0 {
 			args = extra
 		}
 		cmd, finalArgs := wrapWindowsCmdIfNeeded(resolved, args)
@@ -481,13 +478,13 @@ func (d *ACPProfileDriver) resolveTarget(
 	}
 
 	// 1. 显式 binary_path 覆盖（最高优先级，绝不静默回退）。
-	if explicit := firstNonEmpty(optionValue(opts, "binary_path"), optionValue(opts, "command"), configBinaryPath(cfg)); explicit != "" {
+	if explicit := utility.FirstNonBlank(optionValue(opts, "binary_path"), optionValue(opts, "command"), configBinaryPath(cfg)); explicit != "" {
 		resolved, err := resolveExecutable(explicit)
 		if err != nil {
 			return resolvedACPLaunchTarget{Err: fmt.Errorf("configured binary_path %q not found: %v", explicit, err)}
 		}
 		args := append([]string(nil), d.profile.ACPArgs...)
-		if overrideArgs := parseArgsOption(firstNonEmpty(optionValue(opts, "args"), configOption(cfg, "args"))); len(overrideArgs) > 0 {
+		if overrideArgs := parseArgsOption(utility.FirstNonBlank(optionValue(opts, "args"), configOption(cfg, "args"))); len(overrideArgs) > 0 {
 			args = overrideArgs
 		}
 		cmd, finalArgs := wrapWindowsCmdIfNeeded(resolved, args)
@@ -514,14 +511,14 @@ func (d *ACPProfileDriver) resolveTarget(
 		managedVer = managedManifest.Version
 	}
 
-	preferSource := strings.ToLower(strings.TrimSpace(firstNonEmpty(
+	preferSource := strings.ToLower(strings.TrimSpace(utility.FirstNonBlank(
 		optionValue(opts, "prefer_source"),
 		configOption(cfg, "prefer_source"),
 	)))
 
 	makeSystemResult := func() resolvedACPLaunchTarget {
 		args := append([]string(nil), d.profile.ACPArgs...)
-		if extra := parseArgsOption(firstNonEmpty(optionValue(opts, "extra_args"), configOption(cfg, "extra_args"))); len(extra) > 0 {
+		if extra := parseArgsOption(utility.FirstNonBlank(optionValue(opts, "extra_args"), configOption(cfg, "extra_args"))); len(extra) > 0 {
 			args = append(args, extra...)
 		}
 		cmd, finalArgs := wrapWindowsCmdIfNeeded(sysBin, args)
@@ -540,10 +537,10 @@ func (d *ACPProfileDriver) resolveTarget(
 		if len(args) == 0 && managedManifest.DistributionKind != ACPInstallCarrierBinary {
 			args = append([]string(nil), d.profile.ACPArgs...)
 		}
-		if extra := parseArgsOption(firstNonEmpty(optionValue(opts, "extra_args"), configOption(cfg, "extra_args"))); len(extra) > 0 {
+		if extra := parseArgsOption(utility.FirstNonBlank(optionValue(opts, "extra_args"), configOption(cfg, "extra_args"))); len(extra) > 0 {
 			args = append(args, extra...)
 		}
-		mergedEnv := mergeEnvMaps(d.profile.DefaultEnv, managedManifest.Env)
+		mergedEnv := utility.MergeStringMaps(d.profile.DefaultEnv, managedManifest.Env)
 		cmd, finalArgs := wrapWindowsCmdIfNeeded(managedManifest.EntryCmd, args)
 		return resolvedACPLaunchTarget{
 			BinaryPath:      cmd,
@@ -568,7 +565,7 @@ func (d *ACPProfileDriver) resolveTarget(
 	}
 
 	// 4. 显式按需 npx / uvx 运行模式（默认关闭，须用户主动勾选 launch_mode）。
-	launchMode := strings.ToLower(strings.TrimSpace(firstNonEmpty(
+	launchMode := strings.ToLower(strings.TrimSpace(utility.FirstNonBlank(
 		optionValue(opts, "launch_mode"),
 		configOption(cfg, "launch_mode"),
 	)))
@@ -639,7 +636,7 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 
 	env := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfg, opts.HarnessOptions), target.ExtraEnv), filepath.Dir(target.BinaryPath))
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
-	explicitAddDirs := parseListOption(firstNonEmpty(
+	explicitAddDirs := parseListOption(utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "add_dir"),
 		optionValue(opts.HarnessOptions, "add_dirs"),
 		configOption(cfg, "add_dir"),
@@ -647,17 +644,17 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 	))
 	addDirs := mergeAllowedDirs(explicitAddDirs, opts.SandboxAllowedPaths)
 
-	rawMode := firstNonEmpty(
+	rawMode := utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "mode"),
 		optionValue(opts.HarnessOptions, "permission_mode"),
 		configPermissionMode(cfg),
 	)
-	autoApprove := isTruthyOption(firstNonEmpty(
+	autoApprove := isTruthyOption(utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "dangerously_skip_permissions"),
 		configOption(cfg, "dangerously_skip_permissions"),
 	)) || contracts.IsYOLOPermissionMode(rawMode)
-	sandbox := isTruthyOption(firstNonEmpty(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox")))
-	agent := firstNonEmpty(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
+	sandbox := isTruthyOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox")))
+	agent := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
 
 	poolCfg := resolveHarnessPoolConfig(ctx, deps)
 	forceDedicated := !poolCfg.ACPMultiplexingEnabled ||
@@ -680,8 +677,8 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 		Label:                  d.profile.ProviderID,
 		Protocol:               "acp",
 		Mode:                   rawMode,
-		Model:                  firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
-		Effort:                 firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")),
+		Model:                  utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
+		Effort:                 utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")),
 		StaticAdditionalDirs:   explicitAddDirs,
 		AdditionalDirs:         addDirs,
 		SandboxAllowedPaths:    opts.SandboxAllowedPaths,
@@ -865,20 +862,6 @@ func wrapWindowsCmdIfNeeded(binPath string, args []string) (string, []string) {
 	return binPath, args
 }
 
-func mergeEnvMaps(base, override map[string]string) map[string]string {
-	if len(base) == 0 && len(override) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(base)+len(override))
-	for k, v := range base {
-		out[k] = v
-	}
-	for k, v := range override {
-		out[k] = v
-	}
-	return out
-}
-
 func mergeProfileEnvSlice(base []string, extra map[string]string) []string {
 	if len(extra) == 0 {
 		return base
@@ -912,7 +895,7 @@ func mergeProfileEnvSlice(base []string, extra map[string]string) []string {
 func purgeACPSessionFromPool(ctx context.Context, pool *acpMuxPool, externalSessionID string) error {
 	extID := strings.TrimSpace(externalSessionID)
 	if pool == nil || extID == "" {
-		return nil
+		return fmt.Errorf("ACP purge connection or session ID unavailable")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -934,7 +917,10 @@ func purgeACPSessionFromPool(ctx context.Context, pool *acpMuxPool, externalSess
 	}
 	pool.mu.RUnlock()
 
-	var lastErr error
+	if len(liveConns) == 0 {
+		return fmt.Errorf("no live ACP connection for purge")
+	}
+	var lastErr error = contracts.ErrUnsupported
 	for _, c := range liveConns {
 		if !c.supportsDelete || c.conn == nil {
 			continue
@@ -948,6 +934,9 @@ func purgeACPSessionFromPool(ctx context.Context, pool *acpMuxPool, externalSess
 			return nil
 		}
 		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "-32601") || strings.Contains(lower, "method not found") {
+			continue
+		}
 		if strings.Contains(lower, "not found") || strings.Contains(lower, "does not exist") || strings.Contains(lower, "unknown session") {
 			return nil
 		}
@@ -1137,10 +1126,7 @@ func extractACPAuthMethodSpecs(raw []acp.AuthMethod) []contracts.AuthMethodSpec 
 			}
 			var envCopy map[string]string
 			if len(m.Terminal.Env) > 0 {
-				envCopy = make(map[string]string, len(m.Terminal.Env))
-				for k, v := range m.Terminal.Env {
-					envCopy[k] = v
-				}
+				envCopy = maps.Clone(m.Terminal.Env)
 			}
 			out = append(out, contracts.AuthMethodSpec{
 				ID:          string(m.Terminal.Id),

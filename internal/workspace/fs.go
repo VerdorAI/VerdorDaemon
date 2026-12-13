@@ -20,6 +20,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/git-pkgs/gitignore"
 )
 
@@ -234,7 +235,7 @@ func readRegularFilePreview(ctx context.Context, file *os.File, fileName string,
 		page = page[1:]
 		offset++
 	}
-	size := completeUTF8Prefix(page)
+	size := utility.CompleteUTF8Prefix(page)
 	resp.Truncated = offset+int64(size) < total
 	if !utf8.Valid(page[:size]) || bytes.IndexByte(page, 0) >= 0 {
 		resp.IsBinary = true
@@ -470,8 +471,8 @@ func directoryIgnoreMatcher(root *os.Root, dir string) (*gitignore.Matcher, erro
 			return err
 		}
 		defer file.Close()
-		data, err := io.ReadAll(io.LimitReader(file, maxIgnoreFileBytes+1))
-		if err == nil && len(data) <= maxIgnoreFileBytes {
+		data, exceeded, err := utility.ReadLimited(file, maxIgnoreFileBytes)
+		if err == nil && !exceeded {
 			matcher.AddPatterns(data, scope)
 		}
 		return err
@@ -549,18 +550,6 @@ func byteLimit(requested, maximum uint32) uint32 {
 	return min(requested, maximum)
 }
 
-func completeUTF8Prefix(data []byte) int {
-	for start := len(data) - 1; start >= 0 && len(data)-start <= utf8.UTFMax; start-- {
-		if utf8.RuneStart(data[start]) {
-			if !utf8.FullRune(data[start:]) {
-				return start
-			}
-			break
-		}
-	}
-	return len(data)
-}
-
 // inspectWorkspaceFile 流式校验文本并计算整文件摘要，保留跨缓冲区的 UTF-8 字符前缀。
 func inspectWorkspaceFile(ctx context.Context, file *os.File, validText bool) (string, int64, bool, error) {
 	hash := sha256.New()
@@ -576,7 +565,7 @@ func inspectWorkspaceFile(ctx context.Context, file *os.File, validText bool) (s
 		total += int64(n)
 		if validText {
 			data := buf[:carry+n]
-			end := completeUTF8Prefix(data)
+			end := utility.CompleteUTF8Prefix(data)
 			validText = utf8.Valid(data[:end]) && bytes.IndexByte(data, 0) < 0
 			carry = copy(buf, data[end:])
 		}

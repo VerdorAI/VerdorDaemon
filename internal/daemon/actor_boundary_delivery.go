@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// boundaryDelivery 为不支持原生插队的引擎保留一条优先队列（design/0050）。
+// boundaryDelivery 为不支持原生插队的引擎保留一条优先队列（design/0054）。
 // 整轮 ID 由 Actor 持有；只有驱动看见内部执行段 ID，避免迟到的旧终态结算新段。
 type boundaryDelivery struct {
 	items           []contracts.DeliveryRecord

@@ -39,6 +39,10 @@ func (s *piSession) handleStdoutLine(raw []byte) {
 		if env.ID != "" {
 			s.setExternalSessionID(env.ID)
 		}
+	case "message_start":
+		s.stateMu.Lock()
+		clear(s.toolStreams)
+		s.stateMu.Unlock()
 	case "message_update":
 		s.handleMessageUpdate(env)
 	case "message_end":
@@ -85,14 +89,8 @@ func (s *piSession) handleStdoutLine(raw []byte) {
 		if lvl := normalizePiThinkingLevel(env.Level); lvl != "" {
 			s.stateMu.Lock()
 			s.thinkingLevel = lvl
-			opts := contracts.CloneSessionConfigOptions(s.buildConfigOptionsLocked())
-			turnID := s.activeTurnID
 			s.stateMu.Unlock()
-			s.emit(contracts.CanonicalEvent{
-				Kind:          contracts.CanonicalEventConfigOptionsUpdated,
-				TurnID:        turnID,
-				ConfigOptions: opts,
-			})
+			s.emitConfigOptions()
 		}
 	case "queue_update":
 		steer := append([]string(nil), env.Steering...)
@@ -398,28 +396,8 @@ func (s *piSession) handleMessageUpdate(env piEventEnvelope) {
 				})
 			}
 		}
-	case "toolcall_start":
-		if callID := strings.TrimSpace(ev.ID); callID != "" {
-			emitPrepared := false
-			s.stateMu.Lock()
-			if s.preparedToolCalls == nil {
-				s.preparedToolCalls = make(map[string]bool)
-			}
-			if !s.preparedToolCalls[callID] {
-				s.preparedToolCalls[callID] = true
-				emitPrepared = true
-			}
-			s.stateMu.Unlock()
-			if emitPrepared {
-				s.emit(contracts.CanonicalEvent{
-					Kind:       contracts.CanonicalEventToolCallStarted,
-					TurnID:     turnID,
-					ToolCallID: callID,
-					ToolName:   ev.ToolName,
-					InputJSON:  "{}",
-				})
-			}
-		}
+	case "toolcall_start", "toolcall_delta", "toolcall_end":
+		s.handleToolStream(ev)
 	case "error":
 		errMsg := extractPiErrorMessage(ev.Error)
 		if errMsg == "" {
@@ -454,6 +432,7 @@ func (s *piSession) handleMessageEnd(env piEventEnvelope) {
 	}
 
 	s.stateMu.Lock()
+	clear(s.toolStreams)
 	if finalUsage == nil && s.pendingMsgUsage != nil {
 		u := *s.pendingMsgUsage
 		finalUsage = &u

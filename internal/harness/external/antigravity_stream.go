@@ -8,6 +8,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -15,30 +16,30 @@ import (
 // ==============================
 
 type streamJSONEnvelope struct {
-	Type           string          `json:"type"`                      // NDJSON 顶层帧类型（如 system、stream_event、result）
-	Subtype        string          `json:"subtype,omitempty"`         // 子类型标记（如 init、success、interrupted）
-	Status         string          `json:"status,omitempty"`          // 回合或事件结果状态字段
-	SessionID      string          `json:"session_id,omitempty"`      // 代理上报的会话 ID
-	ConversationID string          `json:"conversation_id,omitempty"` // Antigravity 对话 ID（可作外部会话 ID）
-	Text           string          `json:"text,omitempty"`            // 顶层直接携带的文本内容
-	Delta          json.RawMessage `json:"delta,omitempty"`           // 增量负载 JSON（文本字符串或结构体）
-	Content        json.RawMessage `json:"content,omitempty"`         // 工具输出或消息内容原始 JSON
-	Event          json.RawMessage `json:"event,omitempty"`           // 嵌套的流式事件原始 JSON
-	Message        json.RawMessage `json:"message,omitempty"`         // 完整助手消息负载 JSON
-	ToolCallID      string          `json:"tool_call_id,omitempty"`      // 工具调用唯一 ID（snake_case 字段）
-	ToolUseID       string          `json:"tool_use_id,omitempty"`       // Claude 风格工具调用 ID 兼容字段
+	Type            string          `json:"type"`                         // NDJSON 顶层帧类型（如 system、stream_event、result）
+	Subtype         string          `json:"subtype,omitempty"`            // 子类型标记（如 init、success、interrupted）
+	Status          string          `json:"status,omitempty"`             // 回合或事件结果状态字段
+	SessionID       string          `json:"session_id,omitempty"`         // 代理上报的会话 ID
+	ConversationID  string          `json:"conversation_id,omitempty"`    // Antigravity 对话 ID（可作外部会话 ID）
+	Text            string          `json:"text,omitempty"`               // 顶层直接携带的文本内容
+	Delta           json.RawMessage `json:"delta,omitempty"`              // 增量负载 JSON（文本字符串或结构体）
+	Content         json.RawMessage `json:"content,omitempty"`            // 工具输出或消息内容原始 JSON
+	Event           json.RawMessage `json:"event,omitempty"`              // 嵌套的流式事件原始 JSON
+	Message         json.RawMessage `json:"message,omitempty"`            // 完整助手消息负载 JSON
+	ToolCallID      string          `json:"tool_call_id,omitempty"`       // 工具调用唯一 ID（snake_case 字段）
+	ToolUseID       string          `json:"tool_use_id,omitempty"`        // Claude 风格工具调用 ID 兼容字段
 	ParentToolUseID string          `json:"parent_tool_use_id,omitempty"` // 嵌套子代理事件关联的父级工具调用 ID
-	ID              string          `json:"id,omitempty"`                // 通用回退标识符
-	ToolName       string          `json:"tool_name,omitempty"`       // 工具名称（tool_name 字段）
-	Name           string          `json:"name,omitempty"`            // 工具名称备用字段（name 字段）
-	Input          json.RawMessage `json:"input,omitempty"`           // 工具输入参数 JSON
-	Output         json.RawMessage `json:"output,omitempty"`          // 工具输出负载 JSON
-	Result         string          `json:"result,omitempty"`          // 结果文本或错误详情
-	Error          string          `json:"error,omitempty"`           // 顶层错误描述消息
-	IsError        bool            `json:"is_error,omitempty"`        // 标识工具或回合是否执行出错
-	Usage          *streamUsage    `json:"usage,omitempty"`           // 令牌用量统计结构
-	CostUSD        float64         `json:"cost_usd,omitempty"`        // 费用开销（美元，cost_usd 键）
-	TotalCostUSD   float64         `json:"total_cost_usd,omitempty"`  // 总费用开销（美元，total_cost_usd 键）
+	ID              string          `json:"id,omitempty"`                 // 通用回退标识符
+	ToolName        string          `json:"tool_name,omitempty"`          // 工具名称（tool_name 字段）
+	Name            string          `json:"name,omitempty"`               // 工具名称备用字段（name 字段）
+	Input           json.RawMessage `json:"input,omitempty"`              // 工具输入参数 JSON
+	Output          json.RawMessage `json:"output,omitempty"`             // 工具输出负载 JSON
+	Result          string          `json:"result,omitempty"`             // 结果文本或错误详情
+	Error           string          `json:"error,omitempty"`              // 顶层错误描述消息
+	IsError         bool            `json:"is_error,omitempty"`           // 标识工具或回合是否执行出错
+	Usage           *streamUsage    `json:"usage,omitempty"`              // 令牌用量统计结构
+	CostUSD         float64         `json:"cost_usd,omitempty"`           // 费用开销（美元，cost_usd 键）
+	TotalCostUSD    float64         `json:"total_cost_usd,omitempty"`     // 总费用开销（美元，total_cost_usd 键）
 }
 
 type streamUsage struct {
@@ -60,23 +61,23 @@ func buildAgyStreamJSONArgs(opts contracts.OpenSessionOptions, cfg *contracts.Ha
 		"-p=",
 	}
 
-	if mode := mapAgyMode(firstNonEmpty(optionValue(opts.HarnessOptions, "mode"), configOption(cfg, "mode"), configPermissionMode(cfg))); mode != "" {
+	if mode := mapAgyMode(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "mode"), configOption(cfg, "mode"), configPermissionMode(cfg))); mode != "" {
 		args = append(args, "--mode", mode)
 	}
-	if model := firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model")); model != "" {
+	if model := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model")); model != "" {
 		args = append(args, "--model", model)
 	}
-	if effort := firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")); effort != "" {
+	if effort := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")); effort != "" {
 		args = append(args, "--effort", effort)
 	}
-	if isTruthyOption(firstNonEmpty(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox"))) {
+	if isTruthyOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox"))) {
 		args = append(args, "--sandbox")
 	}
-	if agent := firstNonEmpty(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent")); agent != "" {
+	if agent := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent")); agent != "" {
 		args = append(args, "--agent", agent)
 	}
 	addDirs := mergeAllowedDirs(
-		parseListOption(firstNonEmpty(
+		parseListOption(utility.FirstNonBlank(
 			optionValue(opts.HarnessOptions, "add_dir"),
 			optionValue(opts.HarnessOptions, "add_dirs"),
 			configOption(cfg, "add_dir"),
@@ -93,10 +94,10 @@ func buildAgyStreamJSONArgs(opts contracts.OpenSessionOptions, cfg *contracts.Ha
 	if shouldSkipPermissions(cfg, opts.HarnessOptions) {
 		args = append(args, "--dangerously-skip-permissions")
 	}
-	if logFile := firstNonEmpty(optionValue(opts.HarnessOptions, "log_file"), configOption(cfg, "log_file")); logFile != "" {
+	if logFile := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "log_file"), configOption(cfg, "log_file")); logFile != "" {
 		args = append(args, "--log-file", logFile)
 	}
-	if extra := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "extra_args"), configOption(cfg, "extra_args"))); len(extra) > 0 {
+	if extra := parseArgsOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "extra_args"), configOption(cfg, "extra_args"))); len(extra) > 0 {
 		args = append(args, extra...)
 	}
 	return args
@@ -108,7 +109,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		return
 	}
 
-	if id := firstNonEmpty(env.SessionID, env.ConversationID); id != "" {
+	if id := utility.FirstNonBlank(env.SessionID, env.ConversationID); id != "" {
 		s.updateExternalSessionID(id)
 	}
 	nowMs := time.Now().UnixMilli()
@@ -121,7 +122,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 
 	switch strings.ToLower(strings.TrimSpace(env.Type)) {
 	case "system", "init":
-		msg := firstNonEmpty(env.Subtype, env.Text, "session initialized")
+		msg := utility.FirstNonBlank(env.Subtype, env.Text, "session initialized")
 		lowerSub := strings.ToLower(strings.TrimSpace(env.Subtype))
 		if strings.Contains(lowerSub, "compact") {
 			cw := &contracts.ContextWindowSnapshot{
@@ -159,7 +160,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		s.handleDeltaPayload(env.Delta, subID, parentTCID, nowMs)
 
 	case "text", "text_delta":
-		text := firstNonEmpty(env.Text, extractStringFromRaw(env.Delta))
+		text := utility.FirstNonBlank(env.Text, extractStringFromRaw(env.Delta))
 		if text != "" {
 			s.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventTextDelta,
@@ -171,7 +172,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		}
 
 	case "thinking", "thinking_delta":
-		thinking := firstNonEmpty(env.Text, extractStringFromRaw(env.Delta))
+		thinking := utility.FirstNonBlank(env.Text, extractStringFromRaw(env.Delta))
 		if thinking != "" {
 			s.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventThinkingDelta,
@@ -186,7 +187,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		s.handleAssistantMessage(env, subID, parentTCID, nowMs)
 
 	case "tool_use", "tool_call":
-		toolName := firstNonEmpty(env.ToolName, env.Name)
+		toolName := utility.FirstNonBlank(env.ToolName, env.Name)
 		recTier := ""
 		if subID != "" {
 			recTier = "meta_transcript"
@@ -195,7 +196,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		}
 		s.emit(contracts.CanonicalEvent{
 			Kind:             contracts.CanonicalEventToolCallStarted,
-			ToolCallID:       firstNonEmpty(env.ToolCallID, env.ToolUseID, env.ID),
+			ToolCallID:       utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID),
 			ToolName:         toolName,
 			InputJSON:        rawJSONToString(env.Input),
 			SubagentID:       subID,
@@ -205,11 +206,11 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		})
 
 	case "tool_result":
-		output := firstNonEmpty(extractStringFromRaw(env.Output), extractStringFromRaw(env.Content), env.Result)
+		output := utility.FirstNonBlank(extractStringFromRaw(env.Output), extractStringFromRaw(env.Content), env.Result)
 		s.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventToolCallCompleted,
-			ToolCallID:      firstNonEmpty(env.ToolCallID, env.ToolUseID, env.ID),
-			ToolName:        firstNonEmpty(env.ToolName, env.Name),
+			ToolCallID:      utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID),
+			ToolName:        utility.FirstNonBlank(env.ToolName, env.Name),
 			Output:          output,
 			IsError:         env.IsError,
 			SubagentID:      subID,
@@ -247,20 +248,20 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 
 		status := corev1.TurnStatus_TURN_STATUS_COMPLETED
 		errMsg := ""
-		sub := strings.ToLower(firstNonEmpty(env.Subtype, env.Status))
+		sub := strings.ToLower(utility.FirstNonBlank(env.Subtype, env.Status))
 		switch {
 		case interrupted || sub == "interrupted" || sub == "aborted" || sub == "cancelled" || sub == "canceled":
 			status = corev1.TurnStatus_TURN_STATUS_ABORTED
 		case env.IsError || sub == "error" || sub == "failed":
 			status = corev1.TurnStatus_TURN_STATUS_FAILED
-			errMsg = firstNonEmpty(env.Error, env.Result, "stream-json turn failed")
+			errMsg = utility.FirstNonBlank(env.Error, env.Result, "stream-json turn failed")
 		}
 		if turn != nil {
 			s.settleTurn(turn, status, errMsg, usage)
 		}
 
 	case "error":
-		errMsg := firstNonEmpty(env.Error, env.Text, "stream-json error")
+		errMsg := utility.FirstNonBlank(env.Error, env.Text, "stream-json error")
 		s.mu.Lock()
 		turn := s.activeTurn
 		s.mu.Unlock()

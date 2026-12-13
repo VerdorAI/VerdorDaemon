@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -233,69 +232,4 @@ func (s *piSession) closeEvents() {
 		close(s.events)
 	}
 	s.eventsMu.Unlock()
-}
-
-// ==============================
-// 私有环形标准错误尾部缓冲
-// ==============================
-
-// piTailBuffer 是线程安全的定长环形缓冲区，仅保留最近写入的 cap 字节 stderr 诊断内容。
-type piTailBuffer struct {
-	mu   sync.Mutex // 保护环形指针与缓冲区的互斥锁
-	cap  int        // 缓冲区固定总容量（字节）
-	buf  []byte     // 预分配的定长底层字节切片
-	head int        // 下次写入的位置游标
-	full bool       // 标识缓冲区是否至少绕回覆盖一次
-}
-
-func newPiTailBuffer(capacity int) *piTailBuffer {
-	if capacity <= 0 {
-		capacity = piStderrTailCap
-	}
-	return &piTailBuffer{
-		cap: capacity,
-		buf: make([]byte, capacity),
-	}
-}
-
-func (b *piTailBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n := len(p)
-	if n == 0 {
-		return 0, nil
-	}
-	if n >= b.cap {
-		copy(b.buf, p[n-b.cap:])
-		b.head = 0
-		b.full = true
-		return n, nil
-	}
-	remain := b.cap - b.head
-	if n <= remain {
-		copy(b.buf[b.head:], p)
-		b.head += n
-		if b.head == b.cap {
-			b.head = 0
-			b.full = true
-		}
-	} else {
-		copy(b.buf[b.head:], p[:remain])
-		copy(b.buf[0:], p[remain:])
-		b.head = n - remain
-		b.full = true
-	}
-	return n, nil
-}
-
-func (b *piTailBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !b.full {
-		return string(b.buf[:b.head])
-	}
-	out := make([]byte, b.cap)
-	copy(out, b.buf[b.head:])
-	copy(out[b.cap-b.head:], b.buf[:b.head])
-	return string(out)
 }

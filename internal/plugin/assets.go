@@ -3,7 +3,6 @@ package plugin
 import (
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -64,11 +64,11 @@ func ReadSandboxedAsset(pluginDir, manifestHash, assetPath, ifNoneMatch string) 
 	}
 	defer f.Close()
 
-	data, err := io.ReadAll(io.LimitReader(f, MaxPluginAssetBytes+1))
+	data, exceeded, err := utility.ReadLimited(f, MaxPluginAssetBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read plugin asset %q: %w", relPath, err)
 	}
-	if len(data) > MaxPluginAssetBytes {
+	if exceeded {
 		return nil, fmt.Errorf("plugin asset %q exceeds %d byte limit", relPath, MaxPluginAssetBytes)
 	}
 

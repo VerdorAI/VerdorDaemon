@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -153,8 +153,8 @@ func (h *WorkspaceServiceHandler) ListSkills(ctx context.Context, req *corev1.Li
 					return nil, status.Errorf(codes.InvalidArgument, "project_id %q does not match session %q", projectID, sessionID)
 				}
 				if workspaceRoot != "" &&
-					!sameWorkspacePath(workspaceRoot, resolvedWS) &&
-					(resolvedProjDir == "" || !sameWorkspacePath(workspaceRoot, resolvedProjDir)) {
+					!utility.SameWorkspacePath(workspaceRoot, resolvedWS) &&
+					(resolvedProjDir == "" || !utility.SameWorkspacePath(workspaceRoot, resolvedProjDir)) {
 					return nil, status.Errorf(codes.InvalidArgument, "workspace_root %q does not match session %q", workspaceRoot, sessionID)
 				}
 				projectID = resolvedProj
@@ -164,14 +164,14 @@ func (h *WorkspaceServiceHandler) ListSkills(ctx context.Context, req *corev1.Li
 			if err != nil {
 				return nil, mapWorkspaceError(err)
 			}
-			return &corev1.ListSkillsResponse{Skills: skillRecordsToProto(records)}, nil
+			return &corev1.ListSkillsResponse{Skills: contracts.SkillRecordsToProto(records)}, nil
 		}
 
 		records, err := h.skills.Discover(ctx, workspaceRoot, projectID)
 		if err != nil {
 			return nil, mapWorkspaceError(err)
 		}
-		return &corev1.ListSkillsResponse{Skills: skillRecordsToProto(records)}, nil
+		return &corev1.ListSkillsResponse{Skills: contracts.SkillRecordsToProto(records)}, nil
 	}
 
 	if h.manager == nil {
@@ -236,7 +236,7 @@ func (h *WorkspaceServiceHandler) UpdateSessionSkills(ctx context.Context, req *
 		}
 	}
 	return &corev1.UpdateSessionSkillsResponse{
-		ActiveSkills: skillRecordsToProto(active),
+		ActiveSkills: contracts.SkillRecordsToProto(active),
 	}, nil
 }
 
@@ -375,30 +375,6 @@ var builtinSlashCommands = []slashCommandSpec{
 	{name: "/cost", description: "Show cumulative token usage and estimated USD cost", usage: "/cost"},
 	{name: "/clear", description: "Clear active conversation view", usage: "/clear"},
 	{name: "/help", description: "List available slash commands", usage: "/help"},
-}
-
-func skillRecordsToProto(records []contracts.SkillRecord) []*corev1.SkillInfo {
-	out := make([]*corev1.SkillInfo, 0, len(records))
-	for _, r := range records {
-		out = append(out, r.ToProto())
-	}
-	return out
-}
-
-func sameWorkspacePath(a, b string) bool {
-	a = strings.TrimSpace(a)
-	b = strings.TrimSpace(b)
-	if a == "" || b == "" {
-		return a == b
-	}
-	ca := filepath.Clean(a)
-	cb := filepath.Clean(b)
-	if ca == cb {
-		return true
-	}
-	ra, errA := filepath.EvalSymlinks(ca)
-	rb, errB := filepath.EvalSymlinks(cb)
-	return errA == nil && errB == nil && filepath.Clean(ra) == filepath.Clean(rb)
 }
 
 func mapWorkspaceError(err error) error {

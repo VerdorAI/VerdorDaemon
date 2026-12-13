@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
 
@@ -241,11 +242,11 @@ func (m *Manifest) HasPermission(perm string) bool {
 // 严格禁止 manifest.json 为符号链接或非常规文件；allowReserved 为 true 时允许官方内置前缀。
 func LoadManifest(pluginDir string, allowReserved bool) (*Manifest, string, error) {
 	manifestPath := filepath.Join(pluginDir, "manifest.json")
-	info, err := os.Lstat(manifestPath)
+	regular, err := utility.IsRegularFileNoSymlink(manifestPath)
 	if err != nil {
 		return nil, "", fmt.Errorf("stat manifest.json: %w", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	if !regular {
 		return nil, "", errors.New("manifest.json must be a regular file (symlinks forbidden)")
 	}
 	raw, err := os.ReadFile(manifestPath)

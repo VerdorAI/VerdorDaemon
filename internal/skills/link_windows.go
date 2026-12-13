@@ -3,14 +3,12 @@
 package skills
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
-	"unsafe"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"golang.org/x/sys/windows"
 )
 
@@ -18,15 +16,11 @@ import (
 // 私有 Windows NTFS Directory Junction 与重解析点原语
 // ==============================
 
-const (
-	fsctlSetReparsePoint = 0x000900A4 // FSCTL_SET_REPARSE_POINT：原地写入或覆盖重解析点缓冲区
-)
-
 // createSkillLink 在 linkPath 创建指向 targetPath 的免提权 NTFS Directory Junction。
 // 若目标位于非 NTFS 分区或 UNC 网络路径导致 Junction 失败，清理空目录后降级检测开发者模式 os.Symlink，
 // 绝不静默拷贝源 Skill 目录。
 func createSkillLink(linkPath, targetPath string) error {
-	longLink := ensureWindowsLongPath(linkPath)
+	longLink := utility.EnsureWindowsLongPath(linkPath)
 	linkPtr, err := windows.UTF16PtrFromString(longLink)
 	if err != nil {
 		return fmt.Errorf("encode windows skill link path %q: %w", linkPath, err)
@@ -37,11 +31,11 @@ func createSkillLink(linkPath, targetPath string) error {
 			return fmt.Errorf("%w: refusal to overwrite non-reparse skill path %q", contracts.ErrPreconditionFailed, linkPath)
 		}
 		return fmt.Errorf("%w: skill reparse point %q already exists", contracts.ErrAlreadyExists, linkPath)
-	} else if !isWindowsNotExist(attrErr) {
+	} else if !utility.IsWindowsNotExist(attrErr) {
 		return fmt.Errorf("stat windows skill link path %q: %w", linkPath, attrErr)
 	}
 
-	if isWindowsUNCPath(targetPath) {
+	if utility.IsWindowsUNCPath(targetPath) {
 		return createWindowsSymlinkFallback(linkPath, targetPath, fmt.Errorf("NTFS directory junction does not support UNC target %q", targetPath))
 	}
 
@@ -54,7 +48,7 @@ func createSkillLink(linkPath, targetPath string) error {
 		return fmt.Errorf("create skill junction placeholder directory %q: %w", linkPath, err)
 	}
 
-	if err := setReparsePointOnPath(linkPtr, reparseBuf); err != nil {
+	if err := utility.SetReparsePointOnPath(linkPtr, reparseBuf); err != nil {
 		_ = windows.RemoveDirectory(linkPtr)
 		return createWindowsSymlinkFallback(linkPath, targetPath, err)
 	}
@@ -64,7 +58,7 @@ func createSkillLink(linkPath, targetPath string) error {
 // replaceSkillLink 优先使用 FSCTL_SET_REPARSE_POINT 原地改写既有 Junction；
 // 需降级重建时严格遵循「先在同目录探测临时链接再摘除旧链接」，确保失败时 100% 保留原有链接。
 func replaceSkillLink(linkPath, newTargetPath string) error {
-	longLink := ensureWindowsLongPath(linkPath)
+	longLink := utility.EnsureWindowsLongPath(linkPath)
 	linkPtr, err := windows.UTF16PtrFromString(longLink)
 	if err != nil {
 		return fmt.Errorf("encode windows skill link path %q: %w", linkPath, err)
@@ -72,7 +66,7 @@ func replaceSkillLink(linkPath, newTargetPath string) error {
 
 	attrs, attrErr := windows.GetFileAttributes(linkPtr)
 	if attrErr != nil {
-		if isWindowsNotExist(attrErr) {
+		if utility.IsWindowsNotExist(attrErr) {
 			return createSkillLink(linkPath, newTargetPath)
 		}
 		return fmt.Errorf("stat windows skill link path %q before replace: %w", linkPath, attrErr)
@@ -81,18 +75,18 @@ func replaceSkillLink(linkPath, newTargetPath string) error {
 		return fmt.Errorf("%w: refusal to replace non-reparse skill path %q", contracts.ErrPreconditionFailed, linkPath)
 	}
 
-	if !isWindowsUNCPath(newTargetPath) {
+	if !utility.IsWindowsUNCPath(newTargetPath) {
 		reparseBuf, err := buildMountPointReparseBuffer(newTargetPath)
 		if err != nil {
 			return err
 		}
-		if err := setReparsePointOnPath(linkPtr, reparseBuf); err == nil {
+		if err := utility.SetReparsePointOnPath(linkPtr, reparseBuf); err == nil {
 			return nil
 		}
 	}
 
 	// 降级重建前先在同目录探测创建权限，严禁先删后建导致失败丢旧链接（incidents/0003）。
-	probePath := filepath.Join(filepath.Dir(linkPath), fmt.Sprintf(".tmp-skill-probe-%s", randomHexSuffix(6)))
+	probePath := filepath.Join(filepath.Dir(linkPath), fmt.Sprintf(".tmp-skill-probe-%s", utility.TempHexSuffix(6)))
 	if probeErr := createSkillLink(probePath, newTargetPath); probeErr != nil {
 		return fmt.Errorf("replace skill link %q aborted (original link preserved): %w", linkPath, probeErr)
 	}
@@ -107,7 +101,7 @@ func replaceSkillLink(linkPath, newTargetPath string) error {
 // removeSkillLinkSafe 在确认具备 FILE_ATTRIBUTE_REPARSE_POINT 后仅执行单层 RemoveDirectoryW / DeleteFileW，
 // 严禁追随删除源 Skill 目录；遇到真实目录或普通文件时坚决拒绝。
 func removeSkillLinkSafe(linkPath string) error {
-	longLink := ensureWindowsLongPath(linkPath)
+	longLink := utility.EnsureWindowsLongPath(linkPath)
 	linkPtr, err := windows.UTF16PtrFromString(longLink)
 	if err != nil {
 		return fmt.Errorf("encode windows skill link path %q: %w", linkPath, err)
@@ -115,7 +109,7 @@ func removeSkillLinkSafe(linkPath string) error {
 
 	attrs, attrErr := windows.GetFileAttributes(linkPtr)
 	if attrErr != nil {
-		if isWindowsNotExist(attrErr) {
+		if utility.IsWindowsNotExist(attrErr) {
 			return nil
 		}
 		return fmt.Errorf("stat windows skill link path %q before remove: %w", linkPath, attrErr)
@@ -125,12 +119,12 @@ func removeSkillLinkSafe(linkPath string) error {
 	}
 
 	if attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
-		if err := windows.RemoveDirectory(linkPtr); err != nil && !isWindowsNotExist(err) {
+		if err := windows.RemoveDirectory(linkPtr); err != nil && !utility.IsWindowsNotExist(err) {
 			return fmt.Errorf("remove windows skill reparse directory %q: %w", linkPath, err)
 		}
 		return nil
 	}
-	if err := windows.DeleteFile(linkPtr); err != nil && !isWindowsNotExist(err) {
+	if err := windows.DeleteFile(linkPtr); err != nil && !utility.IsWindowsNotExist(err) {
 		return fmt.Errorf("remove windows skill reparse file %q: %w", linkPath, err)
 	}
 	return nil
@@ -138,14 +132,14 @@ func removeSkillLinkSafe(linkPath string) error {
 
 // inspectSkillLink 检查 path 是否为 Windows 重解析点并尽力读取其指向目标。
 func inspectSkillLink(linkPath string) (target string, isLink bool, err error) {
-	longPath := ensureWindowsLongPath(linkPath)
+	longPath := utility.EnsureWindowsLongPath(linkPath)
 	ptr, err := windows.UTF16PtrFromString(longPath)
 	if err != nil {
 		return "", false, err
 	}
 	attrs, attrErr := windows.GetFileAttributes(ptr)
 	if attrErr != nil {
-		if isWindowsNotExist(attrErr) {
+		if utility.IsWindowsNotExist(attrErr) {
 			return "", false, nil
 		}
 		return "", false, attrErr
@@ -157,19 +151,19 @@ func inspectSkillLink(linkPath string) (target string, isLink bool, err error) {
 	if readErr != nil {
 		return "", true, nil
 	}
-	return stripWindowsExtendedPrefix(dest), true, nil
+	return utility.StripWindowsExtendedPrefix(dest), true, nil
 }
 
 // inspectDirNoLink 使用 GetFileAttributes 检查路径是否存在、是否为真实目录以及是否为重解析点/软链（绝不追随）。
 func inspectDirNoLink(p string) (exists bool, isDir bool, isLink bool, err error) {
-	longPath := ensureWindowsLongPath(p)
+	longPath := utility.EnsureWindowsLongPath(p)
 	ptr, err := windows.UTF16PtrFromString(longPath)
 	if err != nil {
 		return false, false, false, err
 	}
 	attrs, attrErr := windows.GetFileAttributes(ptr)
 	if attrErr != nil {
-		if isWindowsNotExist(attrErr) {
+		if utility.IsWindowsNotExist(attrErr) {
 			return false, false, false, nil
 		}
 		return false, false, false, attrErr
@@ -180,41 +174,8 @@ func inspectDirNoLink(p string) (exists bool, isDir bool, isLink bool, err error
 	return true, attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0, false, nil
 }
 
-func setReparsePointOnPath(linkPtr *uint16, reparseBuf []byte) error {
-	handle, err := windows.CreateFile(
-		linkPtr,
-		windows.GENERIC_WRITE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,
-		0,
-	)
-	if err != nil {
-		return fmt.Errorf("open reparse point handle: %w", err)
-	}
-	defer func() { _ = windows.CloseHandle(handle) }()
-
-	var bytesReturned uint32
-	if err := windows.DeviceIoControl(
-		handle,
-		fsctlSetReparsePoint,
-		(*byte)(unsafe.Pointer(&reparseBuf[0])),
-		uint32(len(reparseBuf)),
-		nil,
-		0,
-		&bytesReturned,
-		nil,
-	); err != nil {
-		return fmt.Errorf("DeviceIoControl(FSCTL_SET_REPARSE_POINT): %w", err)
-	}
-	return nil
-}
-
 func createWindowsSymlinkFallback(linkPath, targetPath string, junctionErr error) error {
-	longLink := ensureWindowsLongPath(linkPath)
-	longTarget := ensureWindowsLongPath(targetPath)
-	if err := os.Symlink(longTarget, longLink); err != nil {
+	if err := utility.CreateWindowsSymlink(linkPath, targetPath); err != nil {
 		return fmt.Errorf(
 			"%w: failed to create NTFS directory junction (%v) and developer-mode symlink fallback (%v)",
 			contracts.ErrPreconditionFailed,
@@ -223,17 +184,4 @@ func createWindowsSymlinkFallback(linkPath, targetPath string, junctionErr error
 		)
 	}
 	return nil
-}
-
-func isWindowsNotExist(err error) bool {
-	return errors.Is(err, windows.ERROR_FILE_NOT_FOUND) ||
-		errors.Is(err, windows.ERROR_PATH_NOT_FOUND) ||
-		errors.Is(err, os.ErrNotExist)
-}
-
-func isWindowsUNCPath(p string) bool {
-	trimmed := strings.TrimSpace(p)
-	return strings.HasPrefix(trimmed, `\\?\UNC\`) ||
-		strings.HasPrefix(trimmed, `\\?\unc\`) ||
-		(strings.HasPrefix(trimmed, `\\`) && !strings.HasPrefix(trimmed, `\\?\`) && !strings.HasPrefix(trimmed, `\\.\`))
 }

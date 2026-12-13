@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -183,9 +183,9 @@ func (d *CodexDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEnt
 		return info
 	}
 
-	ver := parseCodexVersionOutput(stdout.String())
+	ver := parseCLIVersion(stdout.String())
 	if ver == "" {
-		ver = parseCodexVersionOutput(stderr.String())
+		ver = parseCLIVersion(stderr.String())
 	}
 	isoProbe := ProbeCodexIsolation(probeCtx, binaryPath)
 	skillIso := true
@@ -289,9 +289,9 @@ func (d *CodexDriver) Warmup(
 		}, nil
 	}
 
-	defaultModel := firstNonEmpty(optionValue(opts, "model"), configOption(cfg, "model"))
-	defaultEffort := firstNonEmpty(optionValue(opts, "thought_level"), configOption(cfg, "thought_level"))
-	defaultMode := firstNonEmpty(optionValue(opts, "mode"), configPermissionMode(cfg), "default")
+	defaultModel := utility.FirstNonBlank(optionValue(opts, "model"), configOption(cfg, "model"))
+	defaultEffort := utility.FirstNonBlank(optionValue(opts, "thought_level"), configOption(cfg, "thought_level"))
+	defaultMode := utility.FirstNonBlank(optionValue(opts, "mode"), configPermissionMode(cfg), "default")
 	configOpts := buildCodexConfigOptions(models, defaultModel, defaultEffort, defaultMode)
 
 	return &contracts.WarmupResult{
@@ -326,12 +326,8 @@ func (d *CodexDriver) Open(
 		effectiveCWD = "."
 	}
 
-	initCtx := ctx
-	if _, hasDeadline := initCtx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		initCtx, cancel = context.WithTimeout(initCtx, codexInitTimeout)
-		defer cancel()
-	}
+	initCtx, cancelInit := withDefaultTimeout(ctx, codexInitTimeout)
+	defer cancelInit()
 
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
 	isoBuilder := NewIsolationProfileBuilderFromConfig(deps.Config)
@@ -358,7 +354,8 @@ func (d *CodexDriver) Open(
 		parseListOption(configOption(cfg, "add_dir")),
 		parseListOption(optionValue(opts.HarnessOptions, "add_dir")),
 	)
-	initialMode := firstNonEmpty(optionValue(opts.HarnessOptions, "mode"), configPermissionMode(cfg), "default")
+	explicitMode, _ := contracts.ExtractPermissionModeFromHarnessOptions(opts.HarnessOptions)
+	initialMode := utility.FirstNonBlank(explicitMode, configPermissionMode(cfg), "default")
 	verdorMode, approvalPolicy, sandboxMode, _ := mapVerdorModeToCodex(initialMode, writableRoots)
 
 	args := buildCodexAppServerArgs(isoProfile, cfg, opts.HarnessOptions)
@@ -404,8 +401,8 @@ func (d *CodexDriver) Open(
 
 	models, _ := conn.listModelsCached(initCtx)
 
-	initialModel := firstNonEmpty(opts.ModelID, optionValue(opts.HarnessOptions, "model"), configOption(cfg, "model"))
-	initialThought := firstNonEmpty(optionValue(opts.HarnessOptions, "thought_level"), configOption(cfg, "thought_level"))
+	initialModel := utility.FirstNonBlank(opts.ModelID, optionValue(opts.HarnessOptions, "model"), configOption(cfg, "model"))
+	initialThought := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "thought_level"), configOption(cfg, "thought_level"))
 	if initialThought != "" {
 		if norm := normalizeCodexThoughtLevel(initialThought); norm != "" {
 			initialThought = norm
@@ -449,10 +446,10 @@ func (d *CodexDriver) Open(
 	}
 
 	if initialModel == "" {
-		initialModel = firstNonEmpty(threadEnv.Model, threadEnv.Thread.Model)
+		initialModel = utility.FirstNonBlank(threadEnv.Model, threadEnv.Thread.Model)
 	}
 	if initialThought == "" {
-		initialThought = firstNonEmpty(threadEnv.ReasoningEffort, threadEnv.Thread.ReasoningEffort)
+		initialThought = utility.FirstNonBlank(threadEnv.ReasoningEffort, threadEnv.Thread.ReasoningEffort)
 	}
 
 	sess := newCodexSession(codexSessionConfig{
@@ -496,7 +493,7 @@ func (d *CodexDriver) PurgeExternalSession(ctx context.Context, target contracts
 
 	binaryPath, err := resolveCodexBinary(nil)
 	if err != nil {
-		return nil
+		return err
 	}
 
 	var prof struct {
@@ -507,7 +504,7 @@ func (d *CodexDriver) PurgeExternalSession(ctx context.Context, target contracts
 	if trimmed := strings.TrimSpace(target.LaunchProfileJSON); trimmed != "" && trimmed != "{}" {
 		_ = json.Unmarshal([]byte(trimmed), &prof)
 	}
-	workDir := firstNonEmpty(prof.EffectiveCWD, prof.WorkspaceRoot, os.TempDir())
+	workDir := utility.FirstNonBlank(prof.EffectiveCWD, prof.WorkspaceRoot, os.TempDir())
 	var isoProfile *CodexIsolationProfile
 	if contracts.NormalizeHarnessIsolationMode(prof.IsolationMode) == contracts.HarnessIsolationModeVerdorManaged {
 		isoBuilder := NewIsolationProfileBuilder("", "")
@@ -562,8 +559,6 @@ var (
 	_ harness.PoolStatsDriver         = (*CodexDriver)(nil)
 	_ harness.PoolHealthDriver        = (*CodexDriver)(nil)
 	_ contracts.HarnessStoragePurger  = (*CodexDriver)(nil)
-
-	codexVersionRe = regexp.MustCompile(`\b(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)\b`)
 )
 
 func codexCapabilities(supportsSkillIso, supportsMCPOverride bool) *corev1.HarnessCapabilities {
@@ -611,17 +606,6 @@ func resolveCodexBinary(cfg *contracts.HarnessConfigEntry) (string, error) {
 		return "", fmt.Errorf("codex executable not found in PATH: %w", err)
 	}
 	return found, nil
-}
-
-func parseCodexVersionOutput(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	if m := codexVersionRe.FindStringSubmatch(trimmed); len(m) >= 2 {
-		return m[1]
-	}
-	return firstLine(trimmed)
 }
 
 func buildCodexAppServerArgs(

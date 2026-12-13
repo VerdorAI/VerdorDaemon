@@ -35,7 +35,7 @@ func inspectACPSteering(transport string, resp acp.InitializeResponse) acpSteerH
 }
 
 // 仅收录实测过的精确握手：同会话重入必须在小轮边界消费，错过边界须拒绝而非另起一轮，
-// 主响应负责整轮用量，附属响应只确认投递。design/0050 §2.3：目前没有通过实机验收的实现。
+// 主响应负责整轮用量，附属响应只确认投递。design/0054 §2.3：目前没有通过实机验收的实现。
 var verifiedACPReentrantPrompts = map[acpSteerHandshake]bool{}
 
 // acpPromptGroup 由单个逻辑会话的当前轮独占。准入与封口均由 acpSession.mu 保护。

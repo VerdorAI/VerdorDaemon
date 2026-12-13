@@ -4,40 +4,42 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 var (
 	dateSuffixRegex    = regexp.MustCompile(`-(?:20\d{6}|20\d{2}-\d{2}-\d{2}|\d{2}-\d{4})$`)
 	providerAliasTable = map[string]string{
-		"claude":           "anthropic",
-		"claude-code":      "anthropic",
-		"claude_code":      "anthropic",
-		"antigravity":      "google",
-		"gemini":           "google",
-		"google-ai":        "google",
-		"google_ai":        "google",
-		"vertex":           "google-vertex",
-		"codex":            "openai",
-		"openai-codex":     "openai",
-		"oai":              "openai",
-		"aliyun":           "alibaba",
-		"dashscope":        "alibaba",
-		"qwen":             "alibaba",
-		"zhipu":            "zai",
-		"zhipuai":          "zai",
-		"glm":              "zai",
-		"moonshot":         "moonshotai",
-		"kimi":             "moonshotai",
-		"x-ai":             "xai",
-		"grok":             "xai",
-		"bedrock":          "amazon-bedrock",
-		"aws-bedrock":      "amazon-bedrock",
-		"together":         "togetherai",
-		"fireworks":        "fireworks-ai",
-		"vercel-ai":        "vercel",
-		"ai-gateway":       "vercel",
-		"open-router":      "openrouter",
-		"silicon-flow":     "siliconflow",
+		"claude":       "anthropic",
+		"claude-code":  "anthropic",
+		"claude_code":  "anthropic",
+		"antigravity":  "google",
+		"gemini":       "google",
+		"google-ai":    "google",
+		"google_ai":    "google",
+		"vertex":       "google-vertex",
+		"codex":        "openai",
+		"openai-codex": "openai",
+		"oai":          "openai",
+		"aliyun":       "alibaba",
+		"dashscope":    "alibaba",
+		"qwen":         "alibaba",
+		"zhipu":        "zai",
+		"zhipuai":      "zai",
+		"glm":          "zai",
+		"moonshot":     "moonshotai",
+		"kimi":         "moonshotai",
+		"x-ai":         "xai",
+		"grok":         "xai",
+		"bedrock":      "amazon-bedrock",
+		"aws-bedrock":  "amazon-bedrock",
+		"together":     "togetherai",
+		"fireworks":    "fireworks-ai",
+		"vercel-ai":    "vercel",
+		"ai-gateway":   "vercel",
+		"open-router":  "openrouter",
+		"silicon-flow": "siliconflow",
 	}
 	priorityProviders = []string{
 		"anthropic",
@@ -174,7 +176,7 @@ func (idx *catalogIndex) lookup(providerID, modelID string) (*MatchResult, bool)
 	// 1. 同 Provider 精确匹配。
 	if mappedProvider != "" {
 		if pExact := idx.byProviderExact[mappedProvider]; pExact != nil {
-			for _, candidateID := range uniqueNonEmpty(cleanModel, tagStripped) {
+			for _, candidateID := range utility.UniqueTrimmed(cleanModel, tagStripped) {
 				if ce, ok := pExact[candidateID]; ok {
 					return toMatchResult(ce), true
 				}
@@ -190,7 +192,7 @@ func (idx *catalogIndex) lookup(providerID, modelID string) (*MatchResult, bool)
 	}
 
 	// 2. Canonical ID（如 `anthropic/claude-sonnet-4.5`）或带 `/` 模型 ID 精确匹配。
-	for _, candidateID := range uniqueNonEmpty(cleanModel, tagStripped) {
+	for _, candidateID := range utility.UniqueTrimmed(cleanModel, tagStripped) {
 		if mappedProvider != "" && !strings.Contains(candidateID, "/") {
 			if ce, ok := pickBestEntry(idx.byCanonicalExact[mappedProvider+"/"+candidateID], mappedProvider); ok {
 				return toMatchResult(ce), true
@@ -212,14 +214,14 @@ func (idx *catalogIndex) lookup(providerID, modelID string) (*MatchResult, bool)
 		}
 		shortModel = tagStripped[slash+1:]
 	}
-	for _, key := range uniqueNonEmpty(normalizeModelKey(tagStripped), normalizeModelKey(shortModel)) {
+	for _, key := range utility.UniqueTrimmed(normalizeModelKey(tagStripped), normalizeModelKey(shortModel)) {
 		if ce, ok := pickBestEntry(idx.byGlobalNorm[key], mappedProvider); ok {
 			return toMatchResult(ce), true
 		}
 	}
 
 	// 4. 剥离日期 / `-fast` / `-batch` / `-preview` 等修饰后缀后的基线模型匹配。
-	for _, key := range uniqueNonEmpty(normalizeModelKey(shortModel), normalizeModelKey(tagStripped)) {
+	for _, key := range utility.UniqueTrimmed(normalizeModelKey(shortModel), normalizeModelKey(tagStripped)) {
 		baseKey := stripModelModifiers(key)
 		if baseKey == "" {
 			continue
@@ -372,23 +374,6 @@ func stripModelModifiers(norm string) string {
 		}
 	}
 	return cur
-}
-
-func uniqueNonEmpty(values ...string) []string {
-	out := make([]string, 0, len(values))
-	seen := make(map[string]struct{}, len(values))
-	for _, val := range values {
-		v := strings.TrimSpace(val)
-		if v == "" {
-			continue
-		}
-		if _, exists := seen[v]; exists {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-	return out
 }
 
 func sortProvidersByPriority(keys []string) {

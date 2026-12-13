@@ -28,11 +28,11 @@ const maxConcurrentProbeWorkers = 6 // 强制探测时的有界并发上限，�
 type Registry struct {
 	deps DriverDeps // 构造时冻结并传递给各驱动的共享运行期依赖
 
-	mu             sync.RWMutex               // 保护 drivers、probeCache、warmupCache、warmupInFlight、authProvider 与 installer
-	drivers        map[string]Driver          // 按规范 provider_id 索引的已注册驱动表
-	probeCache     map[string]cachedProbe     // 按 provider_id 缓存的最新探测快照与配置指纹
-	warmupCache    map[string]cachedWarmup    // 按 provider_id 与配置指纹索引的短期预热配置项缓存
-	warmupInFlight map[string]*warmupCall     // 正在进行中的预热探测单飞合并表
+	mu             sync.RWMutex                       // 保护 drivers、probeCache、warmupCache、warmupInFlight、authProvider 与 installer
+	drivers        map[string]Driver                  // 按规范 provider_id 索引的已注册驱动表
+	probeCache     map[string]cachedProbe             // 按 provider_id 缓存的最新探测快照与配置指纹
+	warmupCache    map[string]cachedWarmup            // 按 provider_id 与配置指纹索引的短期预热配置项缓存
+	warmupInFlight map[string]*warmupCall             // 正在进行中的预热探测单飞合并表
 	authProvider   contracts.HarnessAuthProvider      // 可选：ACP 流式认证与登出协调器
 	installer      contracts.HarnessInstallerProvider // 可选：Local-First 托管下载与隔离安装协调器
 }
@@ -300,7 +300,7 @@ func (r *Registry) ProcessOpenFileSoftLimit() (uint64, bool) {
 // 将外部会话或快照销毁目标路由至对应驱动执行。
 func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.HarnessStoragePurgeTarget) error {
 	if r == nil {
-		return nil
+		return fmt.Errorf("purge registry unavailable")
 	}
 	pid := contracts.ResolveEffectiveProviderID(target.ProviderID, target.HarnessKind)
 	var drv Driver
@@ -308,7 +308,7 @@ func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.Ha
 	if pid != "" {
 		drv = r.drivers[pid]
 	}
-	if drv == nil && target.HarnessKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+	if pid == "" && target.HarnessKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 		for _, cand := range r.drivers {
 			if cand != nil && cand.Kind() == target.HarnessKind {
 				drv = cand
@@ -318,12 +318,12 @@ func (r *Registry) PurgeExternalSession(ctx context.Context, target contracts.Ha
 	}
 	r.mu.RUnlock()
 	if drv == nil {
-		return nil
+		return fmt.Errorf("purge provider %q unavailable", pid)
 	}
 	if purger, ok := drv.(contracts.HarnessStoragePurger); ok {
 		return purger.PurgeExternalSession(ctx, target)
 	}
-	return nil
+	return contracts.ErrUnsupported
 }
 
 // Close 优雅关闭所有已注册驱动内部维护的共享连接池并终止其受管外部子进程。
@@ -521,22 +521,7 @@ func (r *Registry) CheckHarnessCatalogUpdates(ctx context.Context, forceRefresh 
 
 // HarnessKindKey 返回 `kind` 在 `settings.json` 中使用的规范键名（保留以向后兼容既有调用方）。
 func HarnessKindKey(kind corev1.HarnessKind) (string, bool) {
-	switch kind {
-	case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
-		return "bamboo", true
-	case corev1.HarnessKind_HARNESS_KIND_ACP:
-		return "acp", true
-	case corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY:
-		return "antigravity", true
-	case corev1.HarnessKind_HARNESS_KIND_PI:
-		return "pi", true
-	case corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE:
-		return "claude_code", true
-	case corev1.HarnessKind_HARNESS_KIND_CODEX:
-		return "codex", true
-	default:
-		return "", false
-	}
+	return contracts.HarnessKindSettingsKey(kind)
 }
 
 func harnessDisplayKey(kind corev1.HarnessKind) string {

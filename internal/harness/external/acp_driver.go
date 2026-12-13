@@ -14,6 +14,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -175,27 +176,27 @@ func prepareACPLaunchPlan(
 		return nil, fmt.Errorf("%w: resolve ACP command %q: %v", contracts.ErrPreconditionFailed, rawCmd, err)
 	}
 
-	args := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "args"), configOption(cfg, "args")))
+	args := parseArgsOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "args"), configOption(cfg, "args")))
 	env := enrichedProcessEnv(buildProcessEnv(cfg, opts.HarnessOptions), filepath.Dir(binPath))
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
 
-	explicitAddDirs := parseListOption(firstNonEmpty(optionValue(opts.HarnessOptions, "add_dir"), optionValue(opts.HarnessOptions, "add_dirs"), configOption(cfg, "add_dir"), configOption(cfg, "add_dirs")))
+	explicitAddDirs := parseListOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "add_dir"), optionValue(opts.HarnessOptions, "add_dirs"), configOption(cfg, "add_dir"), configOption(cfg, "add_dirs")))
 	addDirs := mergeAllowedDirs(
 		explicitAddDirs,
 		opts.SandboxAllowedPaths,
 	)
 
-	rawMode := firstNonEmpty(
+	rawMode := utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "mode"),
 		optionValue(opts.HarnessOptions, "permission_mode"),
 		configPermissionMode(cfg),
 	)
-	autoApprove := isTruthyOption(firstNonEmpty(
+	autoApprove := isTruthyOption(utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "dangerously_skip_permissions"),
 		configOption(cfg, "dangerously_skip_permissions"),
 	)) || contracts.IsYOLOPermissionMode(rawMode)
-	sandbox := isTruthyOption(firstNonEmpty(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox")))
-	agent := firstNonEmpty(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
+	sandbox := isTruthyOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox")))
+	agent := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
 
 	poolCfg := resolveHarnessPoolConfig(ctx, deps)
 	forceDedicated := !poolCfg.ACPMultiplexingEnabled ||
@@ -215,8 +216,8 @@ func prepareACPLaunchPlan(
 		Label:                  "acp",
 		Protocol:               "acp",
 		Mode:                   rawMode,
-		Model:                  firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
-		Effort:                 firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")),
+		Model:                  utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID),
+		Effort:                 utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort")),
 		StaticAdditionalDirs:   explicitAddDirs,
 		AdditionalDirs:         addDirs,
 		SandboxAllowedPaths:    opts.SandboxAllowedPaths,

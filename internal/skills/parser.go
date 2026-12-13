@@ -3,7 +3,6 @@ package skills
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -14,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -166,7 +166,15 @@ func normalizeSingleLineDescription(raw string) string {
 		return ""
 	}
 	joined := strings.Join(fields, " ")
-	return truncateRunes(joined, maxDescriptionRunes)
+	if utf8.RuneCountInString(joined) > maxDescriptionRunes {
+		prefix := utility.RunePrefix(joined, maxDescriptionRunes-1)
+		// 维持原先逐码点写入的语义：被截断的非法字节逐个转为替换字符。
+		if !utf8.ValidString(prefix) {
+			prefix = string([]rune(prefix))
+		}
+		return prefix + "…"
+	}
+	return joined
 }
 
 func extractFallbackDescription(bodyLines []string) string {
@@ -207,23 +215,6 @@ func extractFallbackDescription(bodyLines []string) string {
 	return normalizeSingleLineDescription(heading)
 }
 
-func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	var b strings.Builder
-	count := 0
-	for _, r := range s {
-		if count >= maxRunes-1 {
-			break
-		}
-		b.WriteRune(r)
-		count++
-	}
-	b.WriteRune('…')
-	return b.String()
-}
-
 // readSkillFileBounded 使用已打开的 os.Root 在单次硬上限内安全读取目标相对路径文件。
 func readSkillFileBounded(root *os.Root, relPath string, maxBytes int64) (content string, truncated bool, err error) {
 	f, err := root.Open(relPath)
@@ -240,13 +231,12 @@ func readSkillFileBounded(root *os.Root, relPath string, maxBytes int64) (conten
 		return "", false, fmt.Errorf("%w: target %q is a directory", contracts.ErrInvalidArgument, relPath)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	raw, truncated, err := utility.ReadLimited(f, maxBytes)
 	if err != nil {
 		return "", false, err
 	}
-	if int64(len(raw)) > maxBytes {
-		truncated = true
-		raw = trimUTF8Boundary(raw[:maxBytes])
+	if truncated {
+		raw = trimUTF8Boundary(raw)
 	}
 	return string(raw), truncated, nil
 }
@@ -326,7 +316,7 @@ func sanitizeSkillResourcePath(raw string) (string, error) {
 	if strings.ContainsRune(trimmed, 0) {
 		return "", fmt.Errorf("%w: resourcePath contains NUL byte", contracts.ErrInvalidArgument)
 	}
-	if filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\`) || isWindowsDrivePath(trimmed) {
+	if filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\`) || utility.IsWindowsDrivePath(trimmed) {
 		return "", fmt.Errorf("%w: resourcePath %q must be a relative path", contracts.ErrInvalidArgument, raw)
 	}
 

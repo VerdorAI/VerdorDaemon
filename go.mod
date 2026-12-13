@@ -3,6 +3,7 @@ module github.com/VerdorAI/VerdorDaemon
 go 1.26.0
 
 require (
+	github.com/Microsoft/go-winio v0.6.2
 	github.com/bamboo-services/bamboo-agent v0.0.2
 	github.com/bamboo-services/bamboo-base-go/application/v2 v2.0.0-rc.2
 	github.com/bamboo-services/bamboo-base-go/foundation/v2 v2.0.0-rc.2
@@ -24,6 +25,7 @@ require (
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 	gorm.io/gorm v1.31.2
+	modernc.org/sqlite v1.53.0
 )
 
 require (
@@ -48,6 +50,4 @@ require (
 	modernc.org/libc v1.73.4 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
-	modernc.org/sqlite v1.53.0 // indirect
 )
-

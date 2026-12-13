@@ -29,6 +29,7 @@ var (
 const (
 	defaultWorkspaceSyncResumePrompt = "项目挂载目录已更新，请基于最新挂载工作区继续上述未完成的工作流程。"
 	defaultWorkspaceSyncTimeout      = 30 * time.Second
+	defaultWorkspaceSyncDebounce     = 800 * time.Millisecond
 )
 
 type wakeHarnessCall struct {
@@ -89,6 +90,10 @@ type pendingWorkspaceSyncTask struct {
 //   - 若全部并发等待方的 ctx 均已取消，后台唤醒协程会立即取消并关闭多余句柄、按精确令牌吊销 MCP Token，零资源泄漏；
 //   - 若上一次休眠清理协程仍在收尾（如共享 ACP 连接发送 session/close），会先等待其收敛后再发新恢复请求。
 func (a *SessionActor) EnsureHarness(ctx context.Context) error {
+	// 已归档的 Actor 只用于历史回放；解封会先关闭该代，再按需载入新一代。
+	if a.session.ArchivedUnixMs != 0 {
+		return status.Error(codes.FailedPrecondition, "archived session is read-only")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -601,7 +606,7 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 	if len(a.activeToolCalls) > 0 || a.hasPendingApprovalsInLoop() {
 		return false
 	}
-	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil {
+	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil {
 		return false
 	}
 	if !req.forceLRU {
@@ -691,7 +696,7 @@ func (a *SessionActor) handleTryMarkEvicting(req evictActorReq) bool {
 	if len(a.activeToolCalls) > 0 || a.hasPendingApprovalsInLoop() {
 		return false
 	}
-	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil {
+	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil {
 		return false
 	}
 	if req.idleActorTTL > 0 {
@@ -741,6 +746,37 @@ func (a *SessionActor) notifyWorkspaceSyncNeeded() {
 	case a.workspaceSyncCh <- struct{}{}:
 	default:
 	}
+}
+
+func (a *SessionActor) stopWorkspaceSyncTimer() {
+	if a.workspaceSyncTimer != nil {
+		if !a.workspaceSyncTimer.Stop() {
+			select {
+			case <-a.workspaceSyncTimer.C:
+			default:
+			}
+		}
+		a.workspaceSyncTimer = nil
+	}
+	a.workspaceSyncTimerCh = nil
+}
+
+// scheduleDebouncedWorkspaceSync 对短时间内连续触发的虚拟项目挂载/卸载/切分支变更执行防抖合并，
+// 避免每添加一个临时项目就立刻切分回合、重建 Harness 并发出一条独立的拓扑更新续跑消息（BUG 0046）。
+func (a *SessionActor) scheduleDebouncedWorkspaceSync() {
+	if a.evicting || a.harness == nil || a.onReopenHarness == nil {
+		a.stopWorkspaceSyncTimer()
+		return
+	}
+	delay := a.workspaceSyncDebounce
+	if delay <= 0 {
+		a.stopWorkspaceSyncTimer()
+		a.handleWorkspaceSyncSignal()
+		return
+	}
+	a.stopWorkspaceSyncTimer()
+	a.workspaceSyncTimer = time.NewTimer(delay)
+	a.workspaceSyncTimerCh = a.workspaceSyncTimer.C
 }
 
 func (a *SessionActor) handleWorkspaceSyncSignal() {
@@ -848,6 +884,16 @@ func (a *SessionActor) executeMidTurnWorkspaceSyncCutover(ctx context.Context) e
 		return nil
 	}
 	a.pendingWorkspaceSync = nil
+
+	if a.harness != nil {
+		a.metaMu.RLock()
+		latestPaths := append([]string(nil), a.latestSandboxPaths...)
+		a.metaMu.RUnlock()
+		if syncable, ok := a.harness.(contracts.WorkspaceSyncableSession); !ok || !syncable.NeedsWorkspaceReopen(latestPaths) {
+			// 当前活跃句柄已与最新挂载拓扑一致，跳过冗余重建与重复续跑消息。
+			return nil
+		}
+	}
 
 	if ctx == nil {
 		ctx = context.Background()

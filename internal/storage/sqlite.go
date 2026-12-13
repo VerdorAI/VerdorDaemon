@@ -25,10 +25,12 @@ import (
 // 所有写入和事务操作均通过互斥锁 writeMu 串行执行，以消除 SQLITE_BUSY 竞争，
 // 并保障每个会话内事件 seq 严格单调递增。
 type SQLiteStore struct {
-	path    string     // 数据库路径或内存 DSN 标识
-	gormDB  *gorm.DB   // 经 bamboo-base 适配器打开的 GORM 实例
-	sqlDB   *sql.DB    // 单连接受管的标准库 SQLite 连接池
-	writeMu sync.Mutex // 串行化全部写入与写事务的互斥锁
+	path   string   // 数据库路径或内存 DSN 标识
+	gormDB *gorm.DB // 经 bamboo-base 适配器打开的 GORM 实例
+	sqlDB  *sql.DB  // 单连接受管的标准库 SQLite 连接池
+	// 批量挂载期间冻结会话与投影的归属；必须先于 writeMu 获取。
+	bindingMu sync.RWMutex
+	writeMu   sync.Mutex // 串行化全部写入与写事务的互斥锁
 }
 
 // Open 在 dbPath 打开或首次初始化 SQLite 数据库（通常为 ~/.verdor/daemon/database.sqlite3）。
@@ -179,12 +181,12 @@ func prepareDatabaseFile(dbPath string) error {
 			if mkErr := os.MkdirAll(dir, dbDirPerm); mkErr != nil {
 				return fmt.Errorf("create database parent dir %s: %w", dir, mkErr)
 			}
-			_ = os.Chmod(dir, dbDirPerm)
+			hardenDatabaseDir(dir)
 		} else {
 			return fmt.Errorf("stat database parent dir %s: %w", dir, err)
 		}
 	} else {
-		if info.Mode()&os.ModeSymlink != 0 {
+		if isSymlinkOrReparsePoint(dir, info) {
 			return fmt.Errorf("%w: database parent dir %s must not be a symlink", contracts.ErrConfigInvalid, dir)
 		}
 		if !info.IsDir() {
@@ -201,12 +203,15 @@ func prepareDatabaseFile(dbPath string) error {
 				return fmt.Errorf("create database file %s: %w", dbPath, cErr)
 			}
 			_ = f.Close()
+			if createdInfo, stErr := os.Lstat(dbPath); stErr == nil {
+				hardenDatabaseFile(dbPath, createdInfo)
+			}
 			return nil
 		}
 		return fmt.Errorf("stat database file %s: %w", dbPath, err)
 	}
 
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isSymlinkOrReparsePoint(dbPath, info) {
 		return fmt.Errorf("%w: database file %s must not be a symlink", contracts.ErrConfigInvalid, dbPath)
 	}
 	if info.IsDir() {
@@ -217,10 +222,8 @@ func prepareDatabaseFile(dbPath string) error {
 
 func protectCompanionFiles(dbPath string) {
 	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-		if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
-			if info.Mode().Perm()&0o077 != 0 {
-				_ = os.Chmod(p, dbFilePerm)
-			}
+		if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() && !isSymlinkOrReparsePoint(p, info) {
+			hardenDatabaseFile(p, info)
 		}
 	}
 }

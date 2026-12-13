@@ -15,6 +15,10 @@ service ConfigService {
   rpc DeleteProviderAuth(DeleteProviderAuthRequest) returns (DeleteProviderAuthResponse);
   rpc TestProviderConnection(TestProviderConnectionRequest) returns (TestProviderConnectionResponse);
   rpc ListMcpServers(ListMcpServersRequest) returns (ListMcpServersResponse);
+  rpc UpsertMcpServer(UpsertMcpServerRequest) returns (UpsertMcpServerResponse);
+  rpc DeleteMcpServer(DeleteMcpServerRequest) returns (DeleteMcpServerResponse);
+  rpc SetMcpServerEnabled(SetMcpServerEnabledRequest) returns (SetMcpServerEnabledResponse);
+  rpc ReconnectMcpServer(ReconnectMcpServerRequest) returns (ReconnectMcpServerResponse);
   rpc UpdateHarnessConfig(UpdateHarnessConfigRequest) returns (UpdateHarnessConfigResponse);
   rpc GetIdentity(GetIdentityRequest) returns (GetIdentityResponse);
   rpc GetDiagnostics(GetDiagnosticsRequest) returns (GetDiagnosticsResponse);
@@ -151,8 +155,14 @@ message GetConfigSummaryResponse {
   uint32 max_rollback_checkpoints = 17;
   bool allow_browser_internal_cookies = 18;
   repeated CustomAcpProviderSummary custom_acp_providers = 19;
-  bool merge_steering = 20;
-  bool merge_follow_up = 21;
+  // Server capability only; individual features still require explicit opt-in.
+  bool bamboo_assistance_supported = 20;
+  uint32 auto_archive_idle_days = 21;
+  uint32 archived_worktree_max_count = 22;
+  uint32 archived_worktree_ttl_days = 23;
+  bool archive_supported = 24;
+  bool merge_steering = 25;
+  bool merge_follow_up = 26;
 }
 
 message UpdateSettingsRequest {
@@ -167,8 +177,11 @@ message UpdateSettingsRequest {
   optional string update_channel = 9;
   optional uint32 max_rollback_checkpoints = 10;
   optional bool allow_browser_internal_cookies = 11;
-  optional bool merge_steering = 12;
-  optional bool merge_follow_up = 13;
+  optional uint32 auto_archive_idle_days = 12;
+  optional uint32 archived_worktree_max_count = 13;
+  optional uint32 archived_worktree_ttl_days = 14;
+  optional bool merge_steering = 15;
+  optional bool merge_follow_up = 16;
 }
 
 message UpdateSettingsResponse {
@@ -286,6 +299,11 @@ message ListProviderPresetsResponse {
   repeated ProviderPreset presets = 1;
 }
 
+message McpToolSummary {
+  string name = 1;
+  string description = 2;
+}
+
 message McpServerSummary {
   string name = 1;
   string transport = 2;
@@ -293,12 +311,63 @@ message McpServerSummary {
   bool connected = 4;
   uint32 tool_count = 5;
   string last_error = 6;
+  bool enabled = 7;
+  string status = 8;
+  string origin_kind = 9;
+  string source_plugin_id = 10;
+  repeated McpToolSummary tools = 11;
 }
 
 message ListMcpServersRequest {}
 
 message ListMcpServersResponse {
   repeated McpServerSummary servers = 1;
+}
+
+message UpsertMcpServerRequest {
+  string name = 1;
+  string transport = 2; // "stdio" | "http" | "sse"
+  string command = 3;
+  repeated string args = 4;
+  string cwd = 5;
+  string url = 6;
+  map<string, string> headers = 7;
+  map<string, string> env = 8;
+  repeated string unset_env_keys = 9;
+  repeated string unset_header_keys = 10;
+  uint32 startup_timeout_sec = 11;
+  uint32 tool_timeout_sec = 12;
+  bool enabled = 13;
+}
+
+message UpsertMcpServerResponse {
+  McpServerSummary server = 1;
+}
+
+message DeleteMcpServerRequest {
+  string name = 1;
+}
+
+message DeleteMcpServerResponse {
+  bool deleted = 1;
+  string name = 2;
+}
+
+message SetMcpServerEnabledRequest {
+  string name = 1;
+  bool enabled = 2;
+}
+
+message SetMcpServerEnabledResponse {
+  McpServerSummary server = 1;
+}
+
+message ReconnectMcpServerRequest {
+  string name = 1;
+}
+
+message ReconnectMcpServerResponse {
+  McpServerSummary server = 1;
 }
 
 message UpdateHarnessConfigRequest {

@@ -70,7 +70,7 @@
 //     当请求的 after_seq 超出当前进度或早于可用历史时，下发 StreamGapEvent 并以 [codes.ResourceExhausted] 终止该流。
 //   - 慢消费者断路器：每个会话订阅者独享容量为 [SessionSubscriberQueueSize]（256，可由配置覆盖）的发送通道与唯一写协程；
 //     当慢消费者队列溢出时，仅对该订阅者触发断路并发送 StreamGapEvent，绝不阻塞 Actor 或其他健康客户端。
-//   - 运行中消息（design/0050）：Steer 只允许同轮注入；FollowUp 由具备投递事务的 Actor 在整轮正常结算后启动。
+//   - 运行中消息（design/0054）：Steer 只允许同轮注入；FollowUp 由具备投递事务的 Actor 在整轮正常结算后启动。
 //   - 能力诚实降级：不支持 Steer、审批输入改写或检查点回滚（/undo、/redo）的 Harness
 //     将明确返回 [codes.Unimplemented]，同时 [ListSlashCommandsForCapabilities] 如实标注命令可用性。
 //

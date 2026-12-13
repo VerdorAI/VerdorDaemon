@@ -15,6 +15,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 const (
@@ -29,7 +30,6 @@ const (
 	defaultHTTPTimeout   = 12 * time.Second
 	refreshCooldown      = 5 * time.Minute
 	privateDirPerm       = 0o700
-	sensitiveFilePerm    = 0o600
 )
 
 // Options 配置 [Catalog] 的本地缓存路径、远端端点与刷新策略。
@@ -737,31 +737,5 @@ func (c *Catalog) writeDiskCache(disk *DiskCache) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(c.stateDir, ".model-catalog-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(payload); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(sensitiveFilePerm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, c.cachePath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return utility.ReplaceWithPrivateTemp(c.stateDir, ".model-catalog-*.tmp", c.cachePath, payload)
 }

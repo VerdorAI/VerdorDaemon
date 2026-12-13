@@ -15,6 +15,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -280,7 +281,7 @@ func materializeMarketplaceSource(
 			return "", "", fmt.Errorf("无效 github 仓库标识: %q", repo)
 		}
 		repoURL := "https://github.com/" + strings.TrimPrefix(repo, "/") + ".git"
-		ref := firstNonEmptyStr(obj.SHA, obj.Ref)
+		ref := utility.FirstNonBlank(obj.SHA, obj.Ref)
 		if cErr := gitCloneShallow(ctx, repoURL, ref, tempDir); cErr != nil {
 			return "", "", cErr
 		}
@@ -290,7 +291,7 @@ func materializeMarketplaceSource(
 		if vErr := validateGitOrHTTPURL(obj.URL, true); vErr != nil {
 			return "", "", vErr
 		}
-		ref := firstNonEmptyStr(obj.SHA, obj.Ref)
+		ref := utility.FirstNonBlank(obj.SHA, obj.Ref)
 		if cErr := gitCloneShallow(ctx, obj.URL, ref, tempDir); cErr != nil {
 			return "", "", cErr
 		}
@@ -300,7 +301,7 @@ func materializeMarketplaceSource(
 		if vErr := validateGitOrHTTPURL(obj.URL, true); vErr != nil {
 			return "", "", vErr
 		}
-		ref := firstNonEmptyStr(obj.SHA, obj.Ref)
+		ref := utility.FirstNonBlank(obj.SHA, obj.Ref)
 		if cErr := gitCloneShallow(ctx, obj.URL, ref, tempDir); cErr != nil {
 			return "", "", cErr
 		}
@@ -476,13 +477,4 @@ func isFullGitSHA(s string) bool {
 		}
 	}
 	return true
-}
-
-func firstNonEmptyStr(vals ...string) string {
-	for _, v := range vals {
-		if t := strings.TrimSpace(v); t != "" {
-			return t
-		}
-	}
-	return ""
 }

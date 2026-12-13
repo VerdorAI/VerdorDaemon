@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -67,8 +68,10 @@ func TestConfigureHubRelayAndStatusRedaction(t *testing.T) {
 	if statErr != nil {
 		t.Fatalf("stat auth.json: %v", statErr)
 	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
-		t.Fatalf("auth.json perm expected 0600, got %#o", mode)
+	if runtime.GOOS != "windows" {
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("auth.json perm expected 0600, got %#o", mode)
+		}
 	}
 
 	// 3. --ephemeral 临时边车严禁绑定持久化中继。

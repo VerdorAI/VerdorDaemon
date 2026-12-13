@@ -13,10 +13,10 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
-func TestPiConfigOptionsAllSixAndSevenThinkingLevels(t *testing.T) {
+func TestPiConfigOptionsAndSevenThinkingLevels(t *testing.T) {
 	deps, _ := newPiTestDeps(t)
 	traceFile := filepath.Join(t.TempDir(), "trace.json")
-	wrapper := writePiMockWrapper(t, "basic", traceFile)
+	wrapper := writePiMockWrapper(t, "compaction_off", traceFile)
 
 	drv := NewPiDriver()
 	sess, err := drv.Open(context.Background(), contracts.OpenSessionOptions{
@@ -38,12 +38,16 @@ func TestPiConfigOptionsAllSixAndSevenThinkingLevels(t *testing.T) {
 
 	opts := cfgSess.ConfigOptions()
 	byID := indexConfigOptionsByID(opts)
-	for _, id := range []string{"model", "thought_level", "mode", "auto_compaction"} {
+	for _, id := range []string{"model", "thought_level", "mode"} {
 		if _, exists := byID[id]; !exists {
 			t.Fatalf("expected config option %q in %v", id, opts)
 		}
 	}
 
+	if byID["auto_compaction"] != nil || len(byID["model"].GetChoices()) < 2 {
+		t.Fatal("expected full model catalog without compaction control")
+	}
+	assertPiCompactionEnabled(t, sess.(*piSession))
 	tl := byID["thought_level"]
 	if len(tl.GetChoices()) != 7 {
 		t.Fatalf("expected all 7 thinking levels preserved without folding, got %d (%v)", len(tl.GetChoices()), tl.GetChoices())
@@ -67,6 +71,10 @@ func TestPiConfigOptionsAllSixAndSevenThinkingLevels(t *testing.T) {
 	uByID := indexConfigOptionsByID(updated)
 	if uByID["model"].GetCurrentValue() != "openai/gpt-5-nano" {
 		t.Fatalf("expected current model openai/gpt-5-nano, got %q", uByID["model"].GetCurrentValue())
+	}
+	assertPiCompactionEnabled(t, sess.(*piSession))
+	if len(uByID["model"].GetChoices()) < 2 {
+		t.Fatal("model catalog lost after switching")
 	}
 	if len(uByID["thought_level"].GetChoices()) != 3 {
 		t.Fatalf("expected thinking levels refreshed to 3 after model switch, got %d", len(uByID["thought_level"].GetChoices()))
@@ -100,12 +108,50 @@ func TestPiConfigOptionsAllSixAndSevenThinkingLevels(t *testing.T) {
 		t.Fatalf("follow_up_mode should be hidden")
 	}
 
-	updated, err = cfgSess.SetConfigOption(context.Background(), "auto_compaction", "", false, true)
-	if err != nil {
-		t.Fatalf("SetConfigOption(auto_compaction=false) failed: %v", err)
+	if _, err := cfgSess.SetConfigOption(context.Background(), "auto_compaction", "", false, true); !errors.Is(err, contracts.ErrNotFound) {
+		t.Fatalf("unexpected compaction override result: %v", err)
 	}
-	if indexConfigOptionsByID(updated)["auto_compaction"].GetCurrentBool() {
-		t.Fatalf("expected auto_compaction=false")
+}
+
+func assertPiCompactionEnabled(t *testing.T, s *piSession) {
+	t.Helper()
+	resp, err := s.sendCommand(context.Background(), piRPCRequest{Type: "get_state"})
+	var state piStateResponseData
+	if err != nil || !resp.Success || json.Unmarshal(resp.Data, &state) != nil || state.AutoCompactionEnabled == nil || !*state.AutoCompactionEnabled {
+		t.Fatalf("Pi runtime did not enable compaction: %v", err)
+	}
+}
+
+func TestPiResumeAndModelSwitchPreserveRuntimeSettings(t *testing.T) {
+	deps, _ := newPiTestDeps(t)
+	ctx := context.Background()
+	sess, err := NewPiDriver().Open(ctx, contracts.OpenSessionOptions{
+		SessionID:         "sess-resume-settings",
+		ExternalSessionID: "resume-id-42",
+		WorkspaceRoot:     t.TempDir(),
+	}, &contracts.HarnessConfigEntry{
+		Enabled:    true,
+		BinaryPath: writePiMockWrapper(t, "compaction_off", filepath.Join(t.TempDir(), "trace.json")),
+	}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+	s := sess.(*piSession)
+	assertPiCompactionEnabled(t, s)
+	for _, id := range []string{"steering_mode", "follow_up_mode"} {
+		if _, err := s.SetConfigOption(ctx, id, "all", false, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.SetConfigOption(ctx, "model", "openai/gpt-5-nano", false, false); err != nil {
+		t.Fatal(err)
+	}
+	assertPiCompactionEnabled(t, s)
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.steeringMode != "all" || s.followUpMode != "all" || s.modelID != "gpt-5-nano" {
+		t.Fatalf("unexpected runtime state: %s %s %s", s.steeringMode, s.followUpMode, s.modelID)
 	}
 }
 
@@ -139,7 +185,7 @@ func TestPiConfigOptionsFallbackModeRequiresRestartAndWarmup(t *testing.T) {
 		}
 	})
 
-	t.Run("warmup returns hydrated 6 config options", func(t *testing.T) {
+	t.Run("warmup returns hydrated model options", func(t *testing.T) {
 		drv := NewPiDriver()
 		res, err := drv.Warmup(context.Background(), &contracts.HarnessConfigEntry{
 			Enabled:    true,

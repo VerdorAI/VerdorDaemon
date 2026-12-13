@@ -14,6 +14,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -135,7 +136,7 @@ func FetchProviderModelsFromUpstream(
 		tempSummary := &corev1.GetConfigSummaryResponse{
 			Providers: []*corev1.ModelProviderSummary{
 				{
-					ProviderId: firstNonEmpty(providerID, prov.PresetID, api),
+					ProviderId: utility.FirstNonBlank(providerID, prov.PresetID, api),
 					Models:     models,
 				},
 			},
@@ -319,7 +320,7 @@ func parseModelsListResponse(api string, body []byte) ([]*corev1.ModelDefinition
 		out := make([]*corev1.ModelDefinition, 0, len(payload.Models))
 		seen := make(map[string]struct{}, len(payload.Models))
 		for _, item := range payload.Models {
-			if len(item.SupportedGenerationMethods) > 0 && !containsString(item.SupportedGenerationMethods, "generateContent") {
+			if len(item.SupportedGenerationMethods) > 0 && !utility.ContainsTrimmedFold(item.SupportedGenerationMethods, "generateContent") {
 				continue
 			}
 			id := strings.TrimSpace(item.BaseModelID)
@@ -382,7 +383,7 @@ func parseModelsListResponse(api string, body []byte) ([]*corev1.ModelDefinition
 				continue
 			}
 			seen[id] = struct{}{}
-			name := firstNonEmpty(item.DisplayName, item.Name, id)
+			name := utility.FirstNonBlank(item.DisplayName, item.Name, id)
 			out = append(out, &corev1.ModelDefinition{
 				Id:    id,
 				Name:  name,
@@ -392,22 +393,4 @@ func parseModelsListResponse(api string, body []byte) ([]*corev1.ModelDefinition
 		sort.Slice(out, func(i, j int) bool { return out[i].Id < out[j].Id })
 		return out, nil
 	}
-}
-
-func containsString(list []string, target string) bool {
-	for _, s := range list {
-		if strings.EqualFold(strings.TrimSpace(s), target) {
-			return true
-		}
-	}
-	return false
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }

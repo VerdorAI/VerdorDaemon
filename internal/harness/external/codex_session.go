@@ -13,6 +13,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -762,16 +763,16 @@ func (s *codexSession) handleItemStarted(item codexItemEntry) {
 			SubagentID:       subID,
 			ParentToolCallID: item.ID,
 			RecognitionTier:  "acp_native",
-			SubagentTitle:    firstNonEmpty(item.Tool, "Codex Subagent"),
+			SubagentTitle:    utility.FirstNonBlank(item.Tool, "Codex Subagent"),
 			SubagentState:    "running",
 		})
 	case "subAgentActivity":
-		subID := "codex-thread:" + firstNonEmpty(item.AgentThreadID, item.ID)
+		subID := "codex-thread:" + utility.FirstNonBlank(item.AgentThreadID, item.ID)
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventSubagentUpdated,
 			SubagentID:      subID,
 			RecognitionTier: "acp_native",
-			SubagentTitle:   firstNonEmpty(item.AgentPath, item.Kind, "Subagent"),
+			SubagentTitle:   utility.FirstNonBlank(item.AgentPath, item.Kind, "Subagent"),
 			SubagentState:   "running",
 		})
 	case "contextCompaction":
@@ -823,7 +824,7 @@ func (s *codexSession) handleItemCompleted(item codexItemEntry) {
 			ParentToolCallID:   item.ID,
 			RecognitionTier:    "acp_native",
 			SubagentState:      "idle",
-			SubagentIdleReason: firstNonEmpty(item.Status, "completed"),
+			SubagentIdleReason: utility.FirstNonBlank(item.Status, "completed"),
 		})
 	case "contextCompaction":
 		s.emitter.Emit(contracts.CanonicalEvent{
@@ -924,7 +925,7 @@ func (s *codexSession) handleTurnCompleted(p codexTurnNotification) {
 	case "failed":
 		status = corev1.TurnStatus_TURN_STATUS_FAILED
 		if p.Turn.Error != nil {
-			errMsg = firstNonEmpty(p.Turn.Error.Message, p.Turn.Error.AdditionalDetails)
+			errMsg = utility.FirstNonBlank(p.Turn.Error.Message, p.Turn.Error.AdditionalDetails)
 		}
 		if errMsg == "" {
 			errMsg = "codex turn failed"

@@ -7,6 +7,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 func TestExtractClaudeCodeMeta(t *testing.T) {
@@ -156,14 +157,14 @@ func TestDecodeACPSubagentState(t *testing.T) {
 }
 
 func TestToolCallSlotKey(t *testing.T) {
-	if got := toolCallSlotKey("", "call_1"); got != "call_1" {
+	if got := contracts.ToolCallSlotKey("", "call_1"); got != "call_1" {
 		t.Fatalf("parent tool call slot key mismatch: %q", got)
 	}
-	subKey := toolCallSlotKey("sub_1", "call_1")
+	subKey := contracts.ToolCallSlotKey("sub_1", "call_1")
 	if subKey != "sub_1\x00call_1" {
 		t.Fatalf("subagent tool call slot key mismatch: %q", subKey)
 	}
-	if subKey == toolCallSlotKey("", "call_1") {
+	if subKey == contracts.ToolCallSlotKey("", "call_1") {
 		t.Fatalf("subagent and parent slot keys must not collide")
 	}
 }

@@ -1,0 +1,44 @@
+package bamboo
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	bambootool "github.com/bamboo-services/bamboo-agent/tool"
+)
+
+// proposeRepoRenameTool 只能提出名称；确认凭证通过客户端通知单独送达，不进入模型上下文。
+type proposeRepoRenameTool struct {
+	propose func(ctx context.Context, repoID, candidate string) error
+}
+
+func (*proposeRepoRenameTool) IsConcurrencySafe() bool { return false }
+
+func (*proposeRepoRenameTool) Info() bambootool.ToolInfo {
+	return bambootool.ToolInfo{
+		Name:        "propose_project_rename",
+		Description: "仅当用户明确要求重命名当前挂载的项目时提出展示名称建议。多个项目且目标不明确时先询问用户。此操作必须由用户另行确认，不修改目录。",
+		Parameters: bambootool.InputSchema{
+			Type: "object", Required: []string{"repo_id"},
+			Properties: map[string]bambootool.PropertyDef{
+				"repo_id":      {Type: "string", Description: "当前挂载项目的项目库 ID"},
+				"display_name": {Type: "string", Description: "用户明确指定的新名称；未指定时留空，由 Bamboo 根据项目资料建议"},
+			},
+		},
+	}
+}
+
+func (t *proposeRepoRenameTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
+	var args struct {
+		RepoID      string `json:"repo_id"`
+		DisplayName string `json:"display_name"`
+	}
+	if err := json.Unmarshal(input, &args); err != nil || strings.TrimSpace(args.RepoID) == "" {
+		return &bambootool.ToolResult{Content: "请选择一个已挂载的项目。", IsError: true}, nil
+	}
+	if err := t.propose(ctx, strings.TrimSpace(args.RepoID), strings.TrimSpace(args.DisplayName)); err != nil {
+		return &bambootool.ToolResult{Content: "未提出改名建议，请检查项目挂载、名称及 Bamboo 改名设置。", IsError: true}, nil
+	}
+	return &bambootool.ToolResult{Content: "已提出名称建议，等待用户确认。项目名称尚未更改。"}, nil
+}

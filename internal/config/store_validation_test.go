@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -118,8 +119,8 @@ func TestGlobalInstructionPrecedenceAndErrors(t *testing.T) {
 	}
 	_ = os.Remove(paths.AgentsFile)
 
-	// 11. 不可读文件（0000）对非 root 用户必须返回 ErrInstructionLoad 且不泄漏正文。
-	if os.Geteuid() != 0 {
+	// 11. 不可读文件（0000）对非 root Unix 用户必须返回 ErrInstructionLoad 且不泄漏正文（Windows chmod 0000 仅设只读位，不阻断读取）。
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		if err := os.WriteFile(paths.AgentsFile, []byte("secret-body"), 0o000); err != nil {
 			t.Fatal(err)
 		}

@@ -24,7 +24,7 @@ const (
 // IsYOLOPermissionMode 判断权限模式取值是否表示全自动免审批（YOLO / bypass）模式。
 func IsYOLOPermissionMode(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "yolo", "bypass", "bypasspermissions", "dangerously-skip-permissions", "dangerously_skip_permissions", "full":
+	case "yolo", "bypass", "bypass-permissions", "bypass_permissions", "bypasspermissions", "dangerously-skip-permissions", "dangerously_skip_permissions", "full":
 		return true
 	default:
 		return false
@@ -57,6 +57,45 @@ func ExtractPermissionModeFromConfigOptions(opts []*corev1.SessionConfigOption) 
 		}
 	}
 	return ""
+}
+
+// ExtractPermissionModeFromHarnessOptions 从 HarnessOptions 映射中解析显式指定的权限模式。
+// 按 `mode` -> `permission_mode` -> `permission-mode` -> `dangerously_skip_permissions` / `dangerously-skip-permissions`
+// 的优先级提取（键名大小写不敏感）；未显式指定或均为空时返回 ("", false)。
+func ExtractPermissionModeFromHarnessOptions(opts map[string]string) (string, bool) {
+	if len(opts) == 0 {
+		return "", false
+	}
+	lookup := func(keys ...string) string {
+		for _, k := range keys {
+			if v := strings.TrimSpace(opts[k]); v != "" {
+				return v
+			}
+		}
+		for _, target := range keys {
+			for k, v := range opts {
+				if strings.EqualFold(strings.TrimSpace(k), target) {
+					if trimmed := strings.TrimSpace(v); trimmed != "" {
+						return trimmed
+					}
+				}
+			}
+		}
+		return ""
+	}
+
+	if val := lookup("mode", "permission_mode", "permission-mode"); val != "" {
+		return val, true
+	}
+	if rawSkip := lookup("dangerously_skip_permissions", "dangerously-skip-permissions"); rawSkip != "" {
+		switch strings.ToLower(rawSkip) {
+		case "1", "true", "yes", "on":
+			return DefaultYOLOModeValue, true
+		case "0", "false", "no", "off":
+			return DefaultPermissionModeDefaultValue, true
+		}
+	}
+	return "", false
 }
 
 // HarnessOptionsForPermissionMode 将权限模式值标准化为传递给外部 Harness 的启动参数映射。

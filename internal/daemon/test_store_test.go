@@ -20,6 +20,7 @@ import (
 type memStore struct {
 	mu             sync.Mutex
 	sessions       map[string]*contracts.SessionRecord
+	pendingPurges  []contracts.PendingExternalPurge
 	events         map[string][]*contracts.StoredEvent
 	messages       map[string][]*contracts.StoredMessage
 	approvals      map[string]*contracts.ApprovalRecord
@@ -151,12 +152,18 @@ func (s *memStore) UpdateSessionMeta(_ context.Context, rec *contracts.SessionRe
 	return nil
 }
 
-func (s *memStore) DeleteSession(_ context.Context, sessionID string) error {
+func (s *memStore) DeleteSession(ctx context.Context, sessionID string) error {
+	return s.DeleteSessionWithPurges(ctx, sessionID, nil)
+}
+
+// DeleteSessionWithPurges 在同一临界区内模拟发件箱入队与会话级联删除。
+func (s *memStore) DeleteSessionWithPurges(_ context.Context, sessionID string, purges []contracts.PendingExternalPurge) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.sessions[sessionID]; !ok {
 		return contracts.ErrNotFound
 	}
+	s.pendingPurges = append(s.pendingPurges, purges...)
 	delete(s.sessions, sessionID)
 	delete(s.events, sessionID)
 	delete(s.messages, sessionID)

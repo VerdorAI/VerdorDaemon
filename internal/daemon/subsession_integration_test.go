@@ -472,6 +472,23 @@ func collectNoticeHistory(bus *NoticeBus) []*corev1.NoticeFrame {
 // 集成测试用例 1：单层限制、并发上限、默认 0 挂载与 ListSessions 过滤
 // ==============================
 
+func TestSubSessionOutcomeSummaryBudget(t *testing.T) {
+	block := func(text string) *corev1.ContentBlock {
+		return &corev1.ContentBlock{Block: &corev1.ContentBlock_Text{Text: &corev1.TextContentBlock{Text: text}}}
+	}
+	msg := &contracts.StoredMessage{Blocks: []*corev1.ContentBlock{nil, block(" 一 "), block(strings.Repeat("文", 238))}}
+	if got := extractSubSessionOutcomeSummary(msg, "ignored"); got != "一\n"+strings.Repeat("文", 238) {
+		t.Fatalf("exact boundary: %q", got)
+	}
+	msg.Blocks = append(msg.Blocks, block("more"))
+	if got := extractSubSessionOutcomeSummary(msg, ""); got != "一\n"+strings.Repeat("文", 235)+"..." {
+		t.Fatalf("expected bounded summary: %q", got)
+	}
+	if got := extractSubSessionOutcomeSummary(nil, " failure "); got != "failure" {
+		t.Fatalf("error fallback: %q", got)
+	}
+}
+
 func TestSubSessionCreateSingleLayerConcurrencyAndList(t *testing.T) {
 	env := setupSubSessionTestEnv(t)
 
@@ -988,7 +1005,7 @@ func TestSubSessionMountScopeArbiterDualRoutingAndSyncExpand(t *testing.T) {
 		TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED,
 	}
 
-	waitForCondition(t, 3*time.Second, "subsession completed and parent received summary notice", func() bool {
+	waitForCondition(t, 3*time.Second, "subsession completed and parent received compact notice", func() bool {
 		rec, rerr := env.store.GetSession(env.ctx, subID)
 		if rerr != nil || rec.SubSessionState != contracts.SubSessionStateCompleted {
 			return false
@@ -998,7 +1015,13 @@ func TestSubSessionMountScopeArbiterDualRoutingAndSyncExpand(t *testing.T) {
 			return false
 		}
 		for _, ev := range snap.GetRecentEvents() {
-			if sn := ev.GetSystemNotice(); sn != nil && sn.GetCode() == "subsession_completed" && strings.Contains(sn.GetMessage(), "Beta audit passed cleanly.") {
+			if sn := ev.GetSystemNotice(); sn != nil && sn.GetCode() == "subsession_completed" {
+				if !strings.HasSuffix(sn.GetMessage(), "("+subID+") completed") {
+					t.Fatalf("unexpected completion notice: %q", sn.GetMessage())
+				}
+				if got := env.pool.getSubSessionSummary(subID).Summary; got != "Beta audit passed cleanly." {
+					t.Fatalf("missing child result summary: %q", got)
+				}
 				return true
 			}
 		}

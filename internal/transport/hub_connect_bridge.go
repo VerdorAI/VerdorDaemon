@@ -19,6 +19,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -51,9 +52,9 @@ type ConnectHTTP1Options struct {
 //   - Unary RPC：承接 `POST /verdor.core.v1.<Service>/<Method>`（`application/json`），
 //     使用 Proto3 标准 lowerCamelCase JSON 编解码与 Connect v1 错误码/HTTP 状态码映射；
 //   - Server-Streaming RPC（`WatchNotices`、`WatchSession`、`CreateSessionStream`、`WatchBackground`）：
-//     - 当请求 `Content-Type` 为 `application/connect+json` 时，按标准 Connect Protocol v1 5 字节大端 Envelope 帧
-//       解析请求并流式写出 `flags=0x00` 数据帧与 `flags=0x02` End-Stream 帧（每帧实时 `Flusher.Flush()`）；
-//     - 当请求 `Content-Type` 为 `application/json` 时，兼容现有 Web 适配器的裸 JSON 请求与 `application/x-ndjson` 实时逐行推流；
+//   - 当请求 `Content-Type` 为 `application/connect+json` 时，按标准 Connect Protocol v1 5 字节大端 Envelope 帧
+//     解析请求并流式写出 `flags=0x00` 数据帧与 `flags=0x02` End-Stream 帧（每帧实时 `Flusher.Flush()`）；
+//   - 当请求 `Content-Type` 为 `application/json` 时，兼容现有 Web 适配器的裸 JSON 请求与 `application/x-ndjson` 实时逐行推流；
 //   - 客户端断开或 `yamux` Stream 收到 `RST` 时通过 `r.Context()` 立即取消下游业务流，杜绝 goroutine 泄漏。
 type ConnectHTTP1Handler struct {
 	unaryRoutes     map[string]connectUnaryRoute
@@ -542,14 +543,14 @@ func readBoundedBody(body io.Reader, limit int64) ([]byte, error) {
 	if body == nil {
 		return nil, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	data, exceeded, err := utility.ReadLimited(body, limit)
 	if err != nil {
 		if isReadTimeoutError(err) {
 			return nil, status.Errorf(codes.DeadlineExceeded, "read request body timeout: %v", err)
 		}
 		return nil, status.Errorf(codes.InvalidArgument, "read request body: %v", err)
 	}
-	if int64(len(data)) > limit {
+	if exceeded {
 		return nil, status.Errorf(codes.ResourceExhausted, "request payload exceeds limit of %d bytes", limit)
 	}
 	return data, nil

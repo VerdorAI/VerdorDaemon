@@ -226,11 +226,3 @@ func decodeACPSubagentIdleReason(idle *acp.StateUpdateIdle) string {
 		return ""
 	}
 }
-
-// toolCallSlotKey 构造隔离父会话与各外部子代理的复合工具调用槽位键，防止同名 toolCallID 碰撞。
-func toolCallSlotKey(subagentID, toolCallID string) string {
-	if subagentID == "" {
-		return toolCallID
-	}
-	return subagentID + "\x00" + toolCallID
-}

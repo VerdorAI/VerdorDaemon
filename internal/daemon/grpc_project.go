@@ -45,15 +45,47 @@ func (s *ProjectServer) RegisterRepo(ctx context.Context, req *corev1.RegisterRe
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
 	rec, err := s.pm.RegisterRepo(ctx, contracts.RegisterRepoInput{
-		OriginRootPath: req.GetOriginRootPath(),
-		DisplayName:    req.GetDisplayName(),
-		Description:    req.GetDescription(),
-		Tags:           append([]string(nil), req.GetTags()...),
+		GenerateDescription: req.GetGenerateDescription(),
+		OriginRootPath:      req.GetOriginRootPath(),
+		DisplayName:         req.GetDisplayName(),
+		Description:         req.GetDescription(),
+		Tags:                append([]string(nil), req.GetTags()...),
 	})
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
-	return &corev1.RegisterRepoResponse{Repo: rec.ToProto()}, nil
+	return &corev1.RegisterRepoResponse{Repo: rec.ToProto(), DescriptionPending: rec.DescriptionPending}, nil
+}
+
+// SuggestRepoName 仅返回候选及依据版本，不写项目库。
+func (s *ProjectServer) SuggestRepoName(ctx context.Context, req *corev1.SuggestRepoNameRequest) (*corev1.SuggestRepoNameResponse, error) {
+	pm, ok := s.pm.(contracts.RepoNaming)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "project naming unavailable")
+	}
+	name, rev, err := pm.SuggestRepoName(ctx, req.GetRepoId())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.SuggestRepoNameResponse{SuggestedName: name, Revision: rev}, nil
+}
+
+// ApplyRepoName 仅接受项目库用户确认；会话提案不得降级走普通确认。
+func (s *ProjectServer) ApplyRepoName(ctx context.Context, req *corev1.ApplyRepoNameRequest) (*corev1.ApplyRepoNameResponse, error) {
+	if req.GetProposalId() != "" {
+		if err := s.pool.consumeRenameProposal(ctx, req); err != nil {
+			return nil, mapDomainError(err)
+		}
+	}
+	pm, ok := s.pm.(contracts.RepoNaming)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "project naming unavailable")
+	}
+	rec, err := pm.ApplyRepoName(ctx, req.GetRepoId(), req.GetExpectedRevision(), req.GetDisplayName())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.ApplyRepoNameResponse{Repo: rec.ToProto()}, nil
 }
 
 // ListRegisteredRepos 按可选关键字过滤列举全部已登记项目库条目。
@@ -87,12 +119,13 @@ func (s *ProjectServer) UpdateRegisteredRepo(ctx context.Context, req *corev1.Up
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
 	rec, err := s.pm.UpdateRegisteredRepo(ctx, contracts.UpdateRegisteredRepoInput{
-		RepoID:         req.GetRepoId(),
-		DisplayName:    req.GetDisplayName(),
-		OriginRootPath: req.GetOriginRootPath(),
-		Description:    req.GetDescription(),
-		Tags:           append([]string(nil), req.GetTags()...),
-		UpdateTags:     req.GetUpdateTags(),
+		ExpectedRevision: req.GetExpectedRevision(),
+		RepoID:           req.GetRepoId(),
+		DisplayName:      req.GetDisplayName(),
+		OriginRootPath:   req.GetOriginRootPath(),
+		Description:      req.GetDescription(),
+		Tags:             append([]string(nil), req.GetTags()...),
+		UpdateTags:       req.GetUpdateTags(),
 	})
 	if err != nil {
 		return nil, mapDomainError(err)
@@ -199,7 +232,11 @@ func (s *ProjectServer) DeleteProject(ctx context.Context, req *corev1.DeletePro
 	}
 	if deleted {
 		if s.noticeBus != nil {
-			s.noticeBus.PublishProjectTopologyChanged(projectID, "deleted", "", "", "", "", "")
+			action := "deleted"
+			if req.GetArchiveOnly() {
+				action = "archived"
+			}
+			s.noticeBus.PublishProjectTopologyChanged(projectID, action, "", "", "", "", "")
 		}
 		if s.pool != nil {
 			summary := fmt.Sprintf("project %q was deleted", projectID)
@@ -210,6 +247,27 @@ func (s *ProjectServer) DeleteProject(ctx context.Context, req *corev1.DeletePro
 		}
 	}
 	return &corev1.DeleteProjectResponse{Deleted: deleted}, nil
+}
+
+// UnarchiveProject 仅恢复项目及其挂载投影，不改变项目内任何会话的归档状态。
+func (s *ProjectServer) UnarchiveProject(ctx context.Context, req *corev1.UnarchiveProjectRequest) (*corev1.UnarchiveProjectResponse, error) {
+	id := strings.TrimSpace(req.GetProjectId())
+	if id == "" {
+		return nil, status.Error(codes.InvalidArgument, "project_id is required")
+	}
+	pm, ok := s.pm.(contracts.ProjectProjectionManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "project restore unavailable")
+	}
+	if err := pm.RestoreProjectProjection(ctx, id, nil); err != nil {
+		return nil, mapDomainError(err)
+	}
+	details, err := s.pm.GetProject(ctx, id)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	s.broadcastTopologyChange("unarchived", details, nil, "")
+	return &corev1.UnarchiveProjectResponse{Project: details.ToProto()}, nil
 }
 
 // AttachProjectMount 向虚拟项目动态挂载已登记仓库，并在成功后广播通知与排队会话拓扑声明。
@@ -471,6 +529,14 @@ func (s *ProjectServer) broadcastTopologyChange(
 	mount *contracts.ProjectMountRecord,
 	fallbackMountID string,
 ) {
+	projectID, summary := s.publishTopologyChange(action, details, mount, fallbackMountID)
+	if s.pool != nil && projectID != "" {
+		s.pool.NotifyProjectTopologyChanged(projectID, summary)
+	}
+}
+
+// publishTopologyChange 只分发单项兼容事件，批量操作在全部事件发出后统一刷新会话。
+func (s *ProjectServer) publishTopologyChange(action string, details *contracts.ProjectDetails, mount *contracts.ProjectMountRecord, fallbackMountID string) (string, string) {
 	projectID := ""
 	layoutMode := ""
 	if details != nil && details.Project != nil {
@@ -502,9 +568,7 @@ func (s *ProjectServer) broadcastTopologyChange(
 			layoutMode,
 		)
 	}
-	if s.pool != nil && projectID != "" {
-		s.pool.NotifyProjectTopologyChanged(projectID, formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode))
-	}
+	return projectID, formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode)
 }
 
 func formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode string) string {
@@ -513,6 +577,8 @@ func formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, 
 		label = mountID
 	}
 	switch action {
+	case "unarchived":
+		return fmt.Sprintf("project was unarchived (layout=%s)", layoutMode)
 	case contracts.MountRevisionActionAttach:
 		if activeWorktreeBranch != "" {
 			return fmt.Sprintf("mount %q attached (branch %q, target %q, layout=%s)", label, activeWorktreeBranch, activeTargetPath, layoutMode)

@@ -2,11 +2,11 @@ package daemon
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -105,34 +105,23 @@ func (s *WorkspaceServer) ListSkills(ctx context.Context, req *corev1.ListSkills
 
 	if reg := s.resolveSkillRegistry(); reg != nil {
 		if sessionID != "" {
-			if s.pool != nil {
-				resolvedProj, resolvedWS, resolvedProjDir, err := s.pool.ResolveSessionSkillContext(ctx, sessionID)
-				if err != nil {
-					return nil, err
-				}
-				if projectID != "" && projectID != resolvedProj {
-					return nil, status.Errorf(codes.InvalidArgument, "project_id %q does not match session %q", projectID, sessionID)
-				}
-				if workspaceRoot != "" &&
-					!sameWorkspacePath(workspaceRoot, resolvedWS) &&
-					(resolvedProjDir == "" || !sameWorkspacePath(workspaceRoot, resolvedProjDir)) {
-					return nil, status.Errorf(codes.InvalidArgument, "workspace_root %q does not match session %q", workspaceRoot, sessionID)
-				}
-				projectID = resolvedProj
-				workspaceRoot = resolvedWS
+			var err error
+			projectID, workspaceRoot, err = s.resolveAuthoritativeSkillScope(ctx, sessionID, projectID, workspaceRoot)
+			if err != nil {
+				return nil, err
 			}
 			records, err := reg.ResolveSessionSkills(ctx, sessionID, projectID, workspaceRoot)
 			if err != nil {
 				return nil, mapDomainError(err)
 			}
-			return &corev1.ListSkillsResponse{Skills: skillRecordsToProto(records)}, nil
+			return &corev1.ListSkillsResponse{Skills: contracts.SkillRecordsToProto(records)}, nil
 		}
 
 		records, err := reg.Discover(ctx, workspaceRoot, projectID)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &corev1.ListSkillsResponse{Skills: skillRecordsToProto(records)}, nil
+		return &corev1.ListSkillsResponse{Skills: contracts.SkillRecordsToProto(records)}, nil
 	}
 
 	if s.workspace == nil {
@@ -169,7 +158,53 @@ func (s *WorkspaceServer) UpdateSessionSkills(ctx context.Context, req *corev1.U
 		return nil, mapDomainError(err)
 	}
 	return &corev1.UpdateSessionSkillsResponse{
-		ActiveSkills: skillRecordsToProto(active),
+		ActiveSkills: contracts.SkillRecordsToProto(active),
+	}, nil
+}
+
+// ReadSkillContent 只读预览已发现技能的 SKILL.md 正文或 references/ 子文件（单次上限 256 KiB），
+// 严格执行会话/项目作用域一致性校验并依托 [contracts.SkillContentReader] 防软链逃逸读取。
+func (s *WorkspaceServer) ReadSkillContent(ctx context.Context, req *corev1.ReadSkillContentRequest) (*corev1.ReadSkillContentResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetName()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "name is required")
+	}
+
+	name := strings.TrimSpace(req.GetName())
+	scope := strings.TrimSpace(req.GetScope())
+	workspaceRoot := strings.TrimSpace(req.GetWorkspaceRoot())
+	sessionID := strings.TrimSpace(req.GetSessionId())
+	projectID := strings.TrimSpace(req.GetProjectId())
+	resourcePath := strings.TrimSpace(req.GetResourcePath())
+
+	reg := s.resolveSkillRegistry()
+	if reg == nil {
+		return nil, status.Error(codes.Unimplemented, "skill registry unavailable")
+	}
+	reader, ok := reg.(contracts.SkillContentReader)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "skill content reader unavailable")
+	}
+
+	var err error
+	projectID, workspaceRoot, err = s.resolveAuthoritativeSkillScope(ctx, sessionID, projectID, workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+
+	res, rec, err := reader.ReadDiscoveredSkill(ctx, workspaceRoot, projectID, sessionID, name, scope, resourcePath)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	return &corev1.ReadSkillContentResponse{
+		Name:           res.Name,
+		ResourcePath:   res.ResourcePath,
+		Content:        res.Content,
+		Truncated:      res.Truncated,
+		References:     res.References,
+		SourcePluginId: rec.SourcePluginID,
+		SourceMarketId: rec.SourceMarketID,
+		Path:           rec.OriginPath,
 	}, nil
 }
 
@@ -282,18 +317,24 @@ func (s *WorkspaceServer) resolveSkillRegistry() contracts.SkillRegistry {
 	return nil
 }
 
-func sameWorkspacePath(a, b string) bool {
-	a = strings.TrimSpace(a)
-	b = strings.TrimSpace(b)
-	if a == "" || b == "" {
-		return a == b
+func (s *WorkspaceServer) resolveAuthoritativeSkillScope(
+	ctx context.Context,
+	sessionID, projectID, workspaceRoot string,
+) (string, string, error) {
+	if sessionID == "" || s.pool == nil {
+		return projectID, workspaceRoot, nil
 	}
-	ca := filepath.Clean(a)
-	cb := filepath.Clean(b)
-	if ca == cb {
-		return true
+	resolvedProj, resolvedWS, resolvedProjDir, err := s.pool.ResolveSessionSkillContext(ctx, sessionID)
+	if err != nil {
+		return "", "", err
 	}
-	ra, errA := filepath.EvalSymlinks(ca)
-	rb, errB := filepath.EvalSymlinks(cb)
-	return errA == nil && errB == nil && filepath.Clean(ra) == filepath.Clean(rb)
+	if projectID != "" && projectID != resolvedProj {
+		return "", "", status.Errorf(codes.InvalidArgument, "project_id %q does not match session %q", projectID, sessionID)
+	}
+	if workspaceRoot != "" &&
+		!utility.SameWorkspacePath(workspaceRoot, resolvedWS) &&
+		(resolvedProjDir == "" || !utility.SameWorkspacePath(workspaceRoot, resolvedProjDir)) {
+		return "", "", status.Errorf(codes.InvalidArgument, "workspace_root %q does not match session %q", workspaceRoot, sessionID)
+	}
+	return resolvedProj, resolvedWS, nil
 }

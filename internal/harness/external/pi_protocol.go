@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelid"
 )
 
 // ==============================
@@ -116,6 +117,7 @@ type piAssistantMessageEvent struct {
 	Delta        string          `json:"delta"`        // 增量片段内容
 	Content      string          `json:"content"`      // 完整内容字段
 	ID           string          `json:"id"`           // 关联条目或 toolcall_start 标识
+	ToolCall     *piStreamCall   `json:"toolCall"`     // toolcall_end 的完整调用
 	ToolName     string          `json:"toolName"`     // 相关工具名称
 	Reason       string          `json:"reason"`       // 终止或出错原因标识（如 aborted）
 	Error        json.RawMessage `json:"error"`        // 错误详情字符串或 JSON 对象
@@ -272,19 +274,7 @@ func splitPiCompositeModel(provider, modelID string) (string, string) {
 			}
 		}
 	}
-	for p != "" {
-		left, right, ok := strings.Cut(m, "/")
-		if !ok {
-			break
-		}
-		l := strings.TrimSpace(left)
-		r := strings.TrimSpace(right)
-		if !strings.EqualFold(l, p) || r == "" {
-			break
-		}
-		m = r
-	}
-	return p, m
+	return p, modelid.StripProviderPrefix(p, m)
 }
 
 func formatPiCompositeModel(provider, modelID string) string {

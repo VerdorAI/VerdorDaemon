@@ -16,9 +16,16 @@ import (
 	"github.com/bamboo-services/bamboo-messages/bamboo"
 )
 
-type stubBambooClient struct{}
+type stubBambooClient struct {
+	requestedModels chan<- string
+}
 
-func (c *stubBambooClient) Chat(_ context.Context, _ []bamboo.BambooMessage, _ string, _ *bamboo.RequestConfig) (<-chan bamboo.StreamEvent, error) {
+func (c *stubBambooClient) Chat(ctx context.Context, _ []bamboo.BambooMessage, _ string, cfg *bamboo.RequestConfig) (<-chan bamboo.StreamEvent, error) {
+	select {
+	case c.requestedModels <- cfg.Model:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	ch := make(chan bamboo.StreamEvent, 2)
 	ch <- bamboo.StreamEvent{
 		Type:  bamboo.EventContentBlockDelta,
@@ -70,11 +77,12 @@ func TestDaemonPool_BambooModelSelectionRefreshAndHotSwitch(t *testing.T) {
 		mu          sync.Mutex
 		seenTargets []platformai.ResolvedModelTarget
 	)
+	requestedModels := make(chan string, 1)
 	drv := bambooharness.NewDriver(cfgMgr).WithClientBuilder(func(target platformai.ResolvedModelTarget) (bamboo.BambooClient, error) {
 		mu.Lock()
 		seenTargets = append(seenTargets, target)
 		mu.Unlock()
-		return &stubBambooClient{}, nil
+		return &stubBambooClient{requestedModels: requestedModels}, nil
 	})
 	reg := harness.NewRegistry(harness.DriverDeps{Config: cfgMgr}, drv)
 
@@ -195,15 +203,14 @@ func TestDaemonPool_BambooModelSelectionRefreshAndHotSwitch(t *testing.T) {
 		t.Fatalf("SubmitTurn failed: %v", err)
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		n := len(seenTargets)
-		mu.Unlock()
-		if n >= 1 {
-			break
+	// 工厂参数正确并不代表 Agent 循环实际提交了同一个模型。
+	select {
+	case got := <-requestedModels:
+		if got != "anthropic/claude-3.5-sonnet" {
+			t.Fatalf("Chat requested model %q, want anthropic/claude-3.5-sonnet", got)
 		}
-		time.Sleep(15 * time.Millisecond)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Bamboo Chat request")
 	}
 	mu.Lock()
 	defer mu.Unlock()

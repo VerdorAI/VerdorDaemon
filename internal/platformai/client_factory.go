@@ -3,11 +3,13 @@ package platformai
 import (
 	"context"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/bamboo-services/bamboo-messages/bamboo"
 	"github.com/bamboo-services/bamboo-messages/provider"
 	anthropicprov "github.com/bamboo-services/bamboo-messages/provider/anthropic"
@@ -33,14 +35,14 @@ type ResolvedModelTarget struct {
 //
 // 本函数由 [Service] 与 `internal/harness/bamboo` 共享复用，避免重复实现多协议客户端装配。
 func BuildBambooClient(target ResolvedModelTarget) (bamboo.BambooClient, error) {
-	api := config.NormalizeProviderAPI(firstNonEmpty(modelAPI(target.Model), target.Provider.API))
-	baseURL := strings.TrimSpace(firstNonEmpty(modelBaseURL(target.Model), target.Provider.BaseURL))
+	api := config.NormalizeProviderAPI(utility.FirstNonBlank(modelAPI(target.Model), target.Provider.API))
+	baseURL := strings.TrimSpace(utility.FirstNonBlank(modelBaseURL(target.Model), target.Provider.BaseURL))
 	secret := extractAuthSecret(target.Auth)
 	if !target.Provider.AuthOptional && secret == "" {
 		return nil, fmt.Errorf("%w: provider %q missing model credentials", contracts.ErrPreconditionFailed, target.ProviderID)
 	}
 
-	headers := mergeHeaders(target.Provider.Headers, modelHeaders(target.Model))
+	headers := utility.MergeStringMaps(target.Provider.Headers, modelHeaders(target.Model))
 
 	var p provider.Provider
 	switch api {
@@ -134,11 +136,7 @@ func ResolveModelTarget(ctx context.Context, cfgMgr contracts.ConfigManager, pro
 	}
 
 	resolveFirstReady := func() (*ResolvedModelTarget, error) {
-		providerIDs := make([]string, 0, len(modelsCfg.Providers))
-		for candidateID := range modelsCfg.Providers {
-			providerIDs = append(providerIDs, candidateID)
-		}
-		sort.Strings(providerIDs)
+		providerIDs := slices.Sorted(maps.Keys(modelsCfg.Providers))
 		for _, candidateID := range providerIDs {
 			candidateProv := modelsCfg.Providers[candidateID]
 			if len(candidateProv.Models) == 0 {
@@ -236,20 +234,6 @@ func modelHeaders(m *contracts.ModelEntryConfig) map[string]string {
 	return m.Headers
 }
 
-func mergeHeaders(base, override map[string]string) map[string]string {
-	if len(base) == 0 && len(override) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(base)+len(override))
-	for k, v := range base {
-		out[k] = v
-	}
-	for k, v := range override {
-		out[k] = v
-	}
-	return out
-}
-
 func extractAuthSecret(auth *contracts.ModelProviderAuthConfig) string {
 	if auth == nil {
 		return ""
@@ -260,13 +244,4 @@ func extractAuthSecret(auth *contracts.ModelProviderAuthConfig) string {
 	default:
 		return strings.TrimSpace(auth.Key)
 	}
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }

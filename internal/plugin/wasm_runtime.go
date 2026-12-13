@@ -2,14 +2,13 @@ package plugin
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"sync"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
@@ -79,8 +78,7 @@ func (w *WasmRuntime) Invoke(
 	if err != nil {
 		return fmt.Errorf("read wasm module %q: %w", wasmPath, err)
 	}
-	sum := sha256.Sum256(wasmBytes)
-	hash := hex.EncodeToString(sum[:])
+	hash := utility.SHA256Hex(wasmBytes)
 
 	key := auth.PluginID + "\x00" + wasmPath
 	w.mu.Lock()

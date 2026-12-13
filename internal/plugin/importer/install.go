@@ -1,17 +1,17 @@
 package importer
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -31,17 +31,17 @@ type InstallOptions struct {
 }
 
 type generatedManifestJSON struct {
-	SchemaVersion int                       `json:"schemaVersion"`
-	ID            string                    `json:"id"`
-	DisplayName   string                    `json:"displayName"`
-	Version       string                    `json:"version"`
-	Description   string                    `json:"description,omitempty"`
-	Icon          string                    `json:"icon,omitempty"`
-	Runtime       generatedRuntimeJSON      `json:"runtime"`
-	SkillDirs     []string                  `json:"skillDirs,omitempty"`
-	McpServers    []generatedMcpServerJSON  `json:"mcpServers,omitempty"`
-	Abilities     map[string][]string       `json:"abilities"`
-	Permissions   []string                  `json:"permissions,omitempty"`
+	SchemaVersion int                      `json:"schemaVersion"`
+	ID            string                   `json:"id"`
+	DisplayName   string                   `json:"displayName"`
+	Version       string                   `json:"version"`
+	Description   string                   `json:"description,omitempty"`
+	Icon          string                   `json:"icon,omitempty"`
+	Runtime       generatedRuntimeJSON     `json:"runtime"`
+	SkillDirs     []string                 `json:"skillDirs,omitempty"`
+	McpServers    []generatedMcpServerJSON `json:"mcpServers,omitempty"`
+	Abilities     map[string][]string      `json:"abilities"`
+	Permissions   []string                 `json:"permissions,omitempty"`
 }
 
 type generatedRuntimeJSON struct {
@@ -92,7 +92,7 @@ func MaterializeAndInstall(opts InstallOptions) (finalDir string, err error) {
 		return "", fmt.Errorf("plugin %q already exists (set overwrite_existing=true to replace)", pluginID)
 	}
 
-	stagingDir := filepath.Join(pluginsDir, ".staging-"+pluginID+"-"+randomHex(6))
+	stagingDir := filepath.Join(pluginsDir, ".staging-"+pluginID+"-"+utility.TempHexSuffixOrTime(6))
 	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
 		return "", fmt.Errorf("create staging dir: %w", err)
 	}
@@ -185,7 +185,7 @@ func MaterializeAndInstall(opts InstallOptions) (finalDir string, err error) {
 		converted, srvPerms := convertMcpServerForManifest(srv, srvID, targetDir, secretsToSave)
 		mcpList = append(mcpList, converted)
 		for _, p := range srvPerms {
-			if !containsStr(perms, p) {
+			if !slices.Contains(perms, p) {
 				perms = append(perms, p)
 			}
 		}
@@ -201,8 +201,8 @@ func MaterializeAndInstall(opts InstallOptions) (finalDir string, err error) {
 	manifestObj := generatedManifestJSON{
 		SchemaVersion: 1,
 		ID:            pluginID,
-		DisplayName:   firstNonEmptyStr(ins.DisplayName, pluginID),
-		Version:       firstNonEmptyStr(ins.Version, "0.1.0"),
+		DisplayName:   utility.FirstNonBlank(ins.DisplayName, pluginID),
+		Version:       utility.FirstNonBlank(ins.Version, "0.1.0"),
 		Description:   ins.Description,
 		Icon:          iconTargetRel,
 		Runtime:       generatedRuntimeJSON{Kind: "assets"},
@@ -240,7 +240,7 @@ func MaterializeAndInstall(opts InstallOptions) (finalDir string, err error) {
 	// 9. 同文件系统原子切入（覆写时先备份旧目录，失败回滚）。
 	var backupDir string
 	if _, statErr := os.Lstat(targetDir); statErr == nil {
-		backupDir = filepath.Join(pluginsDir, ".backup-"+pluginID+"-"+randomHex(6))
+		backupDir = filepath.Join(pluginsDir, ".backup-"+pluginID+"-"+utility.TempHexSuffixOrTime(6))
 		if rErr := os.Rename(targetDir, backupDir); rErr != nil {
 			return "", fmt.Errorf("backup existing plugin dir: %w", rErr)
 		}
@@ -304,7 +304,7 @@ func convertMcpServerForManifest(
 		URL:                   replaceVars(srv.URL, true),
 		StartupTimeoutSec:     srv.StartupTimeoutSec,
 		ToolTimeoutSec:        srv.ToolTimeoutSec,
-		ToolApprovalOverrides: cloneStringMap(srv.ToolApprovalOverrides),
+		ToolApprovalOverrides: cloneNonEmptyMap(srv.ToolApprovalOverrides),
 	}
 	for _, a := range srv.Args {
 		out.Args = append(out.Args, replaceVars(a, true))
@@ -462,17 +462,9 @@ func copySingleFile(src, dst string, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
+	copyErr, closeErr := utility.CopyAndClose(out, in)
+	if copyErr != nil {
+		return copyErr
 	}
-	return out.Close()
-}
-
-func randomHex(nBytes int) string {
-	b := make([]byte, nBytes)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b)
+	return closeErr
 }

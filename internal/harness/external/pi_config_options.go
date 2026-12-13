@@ -9,6 +9,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -68,8 +69,11 @@ func (s *piSession) SetConfigOption(
 
 		// 切模型后立即补查该模型支持的思考深度档位与最新上下文窗口上限。
 		refreshCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		s.refreshThinkingAndState(refreshCtx)
+		err = s.refreshThinkingAndState(refreshCtx)
 		cancel()
+		if err != nil {
+			return nil, err
+		}
 
 	case "thought_level", "effort", "thinking", "reasoning_effort":
 		normalized := normalizePiThinkingLevel(val)
@@ -79,7 +83,7 @@ func (s *piSession) SetConfigOption(
 		s.stateMu.Lock()
 		allowedLevels := append([]string(nil), s.availableThinkingLevels...)
 		s.stateMu.Unlock()
-		if len(allowedLevels) > 0 && !containsStringIgnoreCase(allowedLevels, normalized) {
+		if len(allowedLevels) > 0 && !utility.ContainsTrimmedFold(allowedLevels, normalized) {
 			return nil, fmt.Errorf("%w: thinking level %q is not supported by active model (supported: %s)", contracts.ErrInvalidArgument, normalized, strings.Join(allowedLevels, ", "))
 		}
 
@@ -161,28 +165,6 @@ func (s *piSession) SetConfigOption(
 		s.followUpMode = modeVal
 		s.stateMu.Unlock()
 
-	case "auto_compaction":
-		enabled := boolVal
-		if !isBool {
-			if val == "" {
-				return nil, fmt.Errorf("%w: auto_compaction boolean value is required", contracts.ErrInvalidArgument)
-			}
-			enabled = isTruthyOption(val)
-		}
-		resp, err := s.sendCommand(ctx, piRPCRequest{
-			Type:    "set_auto_compaction",
-			Enabled: &enabled,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("pi set_auto_compaction: %w", err)
-		}
-		if !resp.Success {
-			return nil, fmt.Errorf("pi set_auto_compaction rejected: %s", resp.Error)
-		}
-		s.stateMu.Lock()
-		s.autoCompactionEnabled = enabled
-		s.stateMu.Unlock()
-
 	default:
 		return nil, fmt.Errorf("%w: unknown pi config option %q", contracts.ErrNotFound, optionID)
 	}
@@ -233,9 +215,67 @@ func (s *piSession) hydrateRuntimeState(ctx context.Context) {
 		}
 	}
 	cCancel()
+
+	// Open 返回后由会话创建方读取完整 ConfigOptions；早到的桥接事件只更新状态。
+	s.stateMu.Lock()
+	s.configReady = true
+	s.stateMu.Unlock()
 }
 
-func (s *piSession) refreshThinkingAndState(ctx context.Context) {
+// emitConfigOptions 在初始化完成后才广播，避免启动期不完整选项排队覆盖完整目录。
+func (s *piSession) emitConfigOptions() {
+	s.stateMu.Lock()
+	if !s.configReady {
+		s.stateMu.Unlock()
+		return
+	}
+	opts := s.buildConfigOptionsLocked()
+	turnID := s.activeTurnID
+	s.stateMu.Unlock()
+	s.emit(contracts.CanonicalEvent{
+		Kind:          contracts.CanonicalEventConfigOptionsUpdated,
+		TurnID:        turnID,
+		ConfigOptions: opts,
+	})
+}
+
+// ensureAutoCompaction 仅在运行时未确认开启时写入，并以 Pi 回读结果为准。
+func (s *piSession) ensureAutoCompaction(ctx context.Context, state piRPCResponse) error {
+	enabled := func(resp piRPCResponse) bool {
+		var data struct {
+			Enabled bool `json:"autoCompactionEnabled"`
+		}
+		return resp.Success && json.Unmarshal(resp.Data, &data) == nil && data.Enabled
+	}
+	if enabled(state) {
+		return nil
+	}
+	on := true
+	resp, err := s.sendCommand(ctx, piRPCRequest{Type: "set_auto_compaction", Enabled: &on})
+	if err != nil {
+		return fmt.Errorf("pi set_auto_compaction: %w", err)
+	}
+	if !resp.Success {
+		return fmt.Errorf("pi set_auto_compaction rejected: %s", resp.Error)
+	}
+	state, err = s.sendCommand(ctx, piRPCRequest{Type: "get_state"})
+	if err != nil {
+		return fmt.Errorf("pi verify auto compaction: %w", err)
+	}
+	if !enabled(state) {
+		return fmt.Errorf("pi did not confirm auto compaction enabled")
+	}
+	return nil
+}
+
+func (s *piSession) refreshThinkingAndState(ctx context.Context) error {
+	state, err := s.sendCommand(ctx, piRPCRequest{Type: "get_state"})
+	if err != nil {
+		return fmt.Errorf("pi get_state after set_model: %w", err)
+	}
+	if err := s.ensureAutoCompaction(ctx, state); err != nil {
+		return err
+	}
 	if lvlResp, err := s.sendCommand(ctx, piRPCRequest{Type: "get_available_thinking_levels"}); err == nil && lvlResp.Success && len(lvlResp.Data) > 0 {
 		if lvls := parsePiThinkingLevels(lvlResp.Data); len(lvls) > 0 {
 			s.stateMu.Lock()
@@ -243,7 +283,7 @@ func (s *piSession) refreshThinkingAndState(ctx context.Context) {
 			s.stateMu.Unlock()
 		}
 	}
-	_, _ = s.sendCommand(ctx, piRPCRequest{Type: "get_state"})
+	return nil
 }
 
 // resolveTargetModel 将调用方传入的 (provider, modelID) 归一化为 Pi RPC 认可的单一 (provider, bareModelID)，
@@ -466,16 +506,6 @@ func (s *piSession) buildConfigOptionsLocked() []*corev1.SessionConfigOption {
 		Choices:      modeChoices,
 	})
 
-	// 4. auto_compaction
-	out = append(out, &corev1.SessionConfigOption{
-		Id:          "auto_compaction",
-		Name:        "自动上下文压缩",
-		Description: "接近上下文窗口上限时自动摘要早期历史",
-		Category:    "auto_compaction",
-		Kind:        "boolean",
-		CurrentBool: s.autoCompactionEnabled,
-	})
-
 	return out
 }
 
@@ -549,17 +579,18 @@ func formatPiThinkingLevelLabel(level string) string {
 
 func normalizePiPermissionMode(raw string) string {
 	v := strings.ToLower(strings.TrimSpace(raw))
+	if contracts.IsYOLOPermissionMode(v) {
+		return "yolo"
+	}
 	switch v {
 	case "":
 		return ""
 	case "plan":
 		return "plan"
-	case "default":
+	case "default", "ask":
 		return "default"
 	case "accept-edits", "accept_edits", "acceptedits":
 		return "accept-edits"
-	case "yolo", "bypass", "bypasspermissions", "dangerously-skip-permissions", "dangerously_skip_permissions", "full":
-		return "yolo"
 	default:
 		return ""
 	}
@@ -574,13 +605,4 @@ func normalizePiQueueMode(raw string) string {
 	default:
 		return ""
 	}
-}
-
-func containsStringIgnoreCase(items []string, target string) bool {
-	for _, it := range items {
-		if strings.EqualFold(strings.TrimSpace(it), target) {
-			return true
-		}
-	}
-	return false
 }

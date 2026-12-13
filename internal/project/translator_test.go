@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -242,17 +243,22 @@ func TestWindowsPathHelpersAndLongPathRoundTrip(t *testing.T) {
 
 // TestBuildMountPointReparseBuffer 跨平台核验 NTFS Directory Junction REPARSE_DATA_BUFFER 字节结构。
 func TestBuildMountPointReparseBuffer(t *testing.T) {
+	for _, target := range []string{" \t", `C:\` + strings.Repeat("x", 4087)} {
+		if _, err := buildMountPointReparseBuffer(target); !errors.Is(err, contracts.ErrInvalidArgument) {
+			t.Fatalf("invalid junction target: %v", err)
+		}
+	}
 	buf, err := buildMountPointReparseBuffer(`\\?\C:\Users\Alice\Repo`)
 	if err != nil {
 		t.Fatalf("buildMountPointReparseBuffer failed: %v", err)
 	}
 
 	tag := binary.LittleEndian.Uint32(buf[0:4])
-	if tag != ioReparseTagMountPoint {
-		t.Fatalf("ReparseTag = 0x%x, want 0x%x", tag, ioReparseTagMountPoint)
+	if tag != 0xA0000003 {
+		t.Fatalf("ReparseTag = 0x%x, want 0xA0000003", tag)
 	}
 	dataLen := int(binary.LittleEndian.Uint16(buf[4:6]))
-	if reparseHeaderBytes+dataLen != len(buf) {
+	if 8+dataLen != len(buf) {
 		t.Fatalf("ReparseDataLength=%d mismatches total len=%d", dataLen, len(buf))
 	}
 

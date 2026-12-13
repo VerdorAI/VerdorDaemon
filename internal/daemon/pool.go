@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -107,6 +108,8 @@ type CorePoolConfig struct {
 // 与 [NoticeBus]，并实现会话的创建、查询、快照读取、懒加载恢复、级联删除与全局关闭。
 // 所有导出方法均通过读写锁或委托到对应线程安全子组件以支持并发调用。
 type DaemonCorePool struct {
+	archiveGate             sessionArchiveGate // 归档/恢复、删除与常规写命令互斥，锁内不做 I/O
+	renames                 repoRenameProposals
 	store                   contracts.Store                      // SQLite 持久化存储契约
 	config                  contracts.ConfigManager              // 全局配置管理器
 	workspace               contracts.WorkspaceManager           // 工作区与 Git Worktree 管理器
@@ -124,18 +127,20 @@ type DaemonCorePool struct {
 	rollbackFactory         contracts.RollbackCoordinatorFactory // 跨层注入的回退薄封装协调器工厂
 	workspaceCheckpointer   contracts.WorkspaceCheckpointer      // 跨层注入的宿主工作区文件检查点引擎
 	purgeWorker             contracts.ExternalPurgeRunner        // 后台消费 pending_external_purges 发件箱的无锁外部快照销毁工作器
-	titleSuggester          SessionTitleSuggester                // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
-	daemonEpoch             string                               // 当前守护进程启动纪元标识
-	heartbeatInterval       time.Duration                        // 订阅流保活心跳周期
-	subscriberBufSize       int                                  // 会话订阅者有界通道大小
-	reapInterval            time.Duration                        // 后台闲置巡检周期
-	reapCtx                 context.Context                      // 池级闲置巡检可取消上下文（Close 时立即取消防止挂死）
-	reapCancel              context.CancelFunc                   // 触发 reapCtx 取消的函数
-	reapStopCh              chan struct{}                        // 通知后台闲置巡检协程退出的信号通道
-	reapDoneCh              chan struct{}                        // 后台闲置巡检协程退出完成通道
-	fdSoftMaxOverride       int                                  // 测试专用：覆盖外部进程软限制 FD 阈值（0 用默认值）
-	fdHighMaxOverride       int                                  // 测试专用：覆盖外部进程高水位 FD 阈值（0 用默认值）
-	fdEmergencyMaxOverride  int                                  // 测试专用：覆盖外部进程紧急熔断 FD 阈值（0 用默认值）
+	recaps                  *recapScheduler
+	titleSuggester          SessionTitleSuggester // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
+	daemonEpoch             string                // 当前守护进程启动纪元标识
+	heartbeatInterval       time.Duration         // 订阅流保活心跳周期
+	subscriberBufSize       int                   // 会话订阅者有界通道大小
+	reapInterval            time.Duration         // 后台闲置巡检周期
+	reapCtx                 context.Context       // 池级闲置巡检可取消上下文（Close 时立即取消防止挂死）
+	reapCancel              context.CancelFunc    // 触发 reapCtx 取消的函数
+	reapStopCh              chan struct{}         // 通知后台闲置巡检协程退出的信号通道
+	archiveDoneCh           chan struct{}         // 归档巡检退出信号，与闲置巡检共享 reapCtx
+	reapDoneCh              chan struct{}         // 后台闲置巡检协程退出完成通道
+	fdSoftMaxOverride       int                   // 测试专用：覆盖外部进程软限制 FD 阈值（0 用默认值）
+	fdHighMaxOverride       int                   // 测试专用：覆盖外部进程高水位 FD 阈值（0 用默认值）
+	fdEmergencyMaxOverride  int                   // 测试专用：覆盖外部进程紧急熔断 FD 阈值（0 用默认值）
 
 	mu                    sync.RWMutex                               // 保护 actors、openingSessions、restoring、sessionLaunchOpts、hibernatingDone、plugins、projects、scopeArbiter、skills、mcpBridge 与 closed 状态
 	actors                map[string]*SessionActor                   // 当前已激活的会话 Actor 映射表（以 sessionID 为键）
@@ -248,6 +253,8 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if pool.purgeWorker != nil {
 		pool.purgeWorker.Start(reapCtx)
 	}
+	pool.archiveDoneCh = make(chan struct{})
+	go pool.archiveMaintenanceLoop(reapCtx)
 	go pool.reapIdleLoop()
 	return pool
 }
@@ -280,7 +287,7 @@ func (p *DaemonCorePool) resolveMaxRollbackCheckpoints(kind corev1.HarnessKind, 
 			}
 		}
 		if exists && len(entry.Options) > 0 {
-			mergedOpts = cloneStringMap(entry.Options)
+			mergedOpts = maps.Clone(entry.Options)
 		}
 	}
 	p.mu.RLock()
@@ -606,6 +613,9 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 			<-reapDone
 		}
 	}
+	if p.archiveDoneCh != nil {
+		<-p.archiveDoneCh
+	}
 	if p.purgeWorker != nil {
 		p.purgeWorker.Stop()
 	}
@@ -728,6 +738,12 @@ func (p *DaemonCorePool) getOrRestoreActor(ctx context.Context, sessionID string
 }
 
 func (p *DaemonCorePool) getOrRestoreActorWithMode(ctx context.Context, sessionID string, mode restoreMode) (*SessionActor, error) {
+	// 仅保护订阅者取得 Actor 的过程，不让长连接阻塞归档。
+	leave, err := p.archiveGate.enter(sessionID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
 	for {
 		actor, err := p.getOrRestoreDormantActor(ctx, sessionID)
 		if err != nil {
@@ -927,6 +943,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
 		InitialExternalSubagents:      initSubagents,
 		InitialAvailableCommands:      initCommands,
+		recaps:                        p.recaps,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
@@ -960,22 +977,11 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 	return actor, nil
 }
 
-func cloneStringMap(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
 func (p *DaemonCorePool) saveSessionLaunchOpts(sessionID string, opts map[string]string) {
 	if strings.TrimSpace(sessionID) == "" || len(opts) == 0 {
 		return
 	}
-	cloned := cloneStringMap(opts)
+	cloned := maps.Clone(opts)
 	p.mu.Lock()
 	if p.sessionLaunchOpts == nil {
 		p.sessionLaunchOpts = make(map[string]map[string]string)
@@ -986,9 +992,12 @@ func (p *DaemonCorePool) saveSessionLaunchOpts(sessionID string, opts map[string
 
 func (p *DaemonCorePool) loadSessionLaunchOpts(sessionID string) map[string]string {
 	p.mu.RLock()
-	opts := cloneStringMap(p.sessionLaunchOpts[sessionID])
-	p.mu.RUnlock()
-	return opts
+	defer p.mu.RUnlock()
+	opts := p.sessionLaunchOpts[sessionID]
+	if len(opts) == 0 {
+		return nil
+	}
+	return maps.Clone(opts)
 }
 
 func (p *DaemonCorePool) registerSessionHibernateBarrier(sessionID string, done chan struct{}) func() {
@@ -1148,6 +1157,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 
 	pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm, rec.SubSessionDepth)
 	hSess, err := p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
+		Restoring:              true,
 		SessionID:              rec.SessionID,
 		ProjectID:              rec.ProjectID,
 		WorkspaceRoot:          rec.WorkspaceRoot,
@@ -1160,6 +1170,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		Instruction:            rec.Instruction,
 		HarnessOptions:         mergedOpts,
 		RegisteredReposSummary: reposSummary,
+		ProposeRepoRename:      p.repoRenameTool(rec.SessionID, rec.ParentSessionID, rec.HarnessKind),
 		SandboxAllowedPaths:    sandboxPaths,
 		PluginTools:            pluginTools,
 		PluginRuntime:          pluginRT,

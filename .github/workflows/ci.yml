@@ -40,6 +40,57 @@ jobs:
           go build -trimpath ./cmd/verdor
           go test ./...
 
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout VerdorDaemon
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Vet, pure-Go build, Windows ACL/Named Pipe tests, and daemon smoke
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          go vet ./cmd/... ./internal/config ./internal/transport
+          go build -trimpath -o verdor.exe ./cmd/verdor
+          go test -v ./internal/config ./internal/transport
+
+          $smokeHome = Join-Path $env:RUNNER_TEMP "verdor-win-smoke"
+          New-Item -ItemType Directory -Force -Path (Join-Path $smokeHome ".verdor") | Out-Null
+          $proc = Start-Process -FilePath ".\verdor.exe" -ArgumentList @("daemon", "--foreground", "--home", $smokeHome) -NoNewWindow -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              $PSNativeCommandUseErrorActionPreference = $false
+              $statusOut = & .\verdor.exe ctl status --home $smokeHome --json 2>$null
+              $PSNativeCommandUseErrorActionPreference = $true
+              if ($statusOut -match '"running"\s*:\s*true') {
+                Write-Host "Windows daemon smoke verified: $statusOut"
+                $ok = $true
+                break
+              }
+              Start-Sleep -Milliseconds 300
+            }
+            if (-not $ok) {
+              throw "Windows daemon failed ctl status smoke check"
+            }
+          } finally {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & .\verdor.exe ctl stop --home $smokeHome 2>$null | Out-Null
+            if (-not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item -Recurse -Force $smokeHome -ErrorAction SilentlyContinue
+          }
+
   docker-verify:
     runs-on: ubuntu-latest
     steps:

@@ -28,8 +28,8 @@ func deliveryStore(t *testing.T) (*SQLiteStore, string) {
 func TestDeliveryMigrationAndRecovery(t *testing.T) {
 	ctx := context.Background()
 	s, path := deliveryStore(t)
-	// 模拟升级前已有会话的 v12 库。
-	if _, err := s.sqlDB.Exec(`DROP TABLE session_deliveries; DELETE FROM schema_migrations WHERE version = 13`); err != nil {
+	// 模拟升级前已有会话的 v17 库。
+	if _, err := s.sqlDB.Exec(`DROP TABLE session_deliveries; DELETE FROM schema_migrations WHERE version = 18`); err != nil {
 		t.Fatal(err)
 	}
 	reopen := func() {

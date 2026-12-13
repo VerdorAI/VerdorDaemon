@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -141,6 +142,29 @@ func (w *ExternalPurgeWorker) Stop() {
 	<-w.doneCh
 }
 
+// PurgeNow 尝试销毁一条已提交的任务。仅在成功或代理明确不支持时结清发件箱，
+// 其他错误（包括结清失败）保留持久化任务，交由后台重试。
+func (w *ExternalPurgeWorker) PurgeNow(ctx context.Context, item contracts.PendingExternalPurge) error {
+	if w == nil || w.store == nil || w.purger == nil {
+		return errors.New("external purge worker unavailable")
+	}
+	err := w.purger.PurgeExternalSession(ctx, contracts.HarnessStoragePurgeTarget{
+		OriginSessionID:     item.OriginSessionID,
+		HarnessKind:         item.HarnessKind,
+		ProviderID:          item.ProviderID,
+		ExternalSessionID:   item.ExternalSessionID,
+		ExternalSessionPath: item.ExternalSessionPath,
+		LaunchProfileJSON:   item.LaunchProfileJSON,
+	})
+	if err != nil && !errors.Is(err, contracts.ErrUnsupported) {
+		return err
+	}
+	if ackErr := w.store.CompleteExternalPurge(ctx, item.PurgeID); ackErr != nil {
+		return ackErr
+	}
+	return err
+}
+
 // DrainOnce 同步消费当前一批到期任务，返回本次处理完成的任务数（供启动恢复及确定性单元测试直接调用）。
 func (w *ExternalPurgeWorker) DrainOnce(ctx context.Context) int {
 	if w == nil || w.store == nil || w.purger == nil {
@@ -161,23 +185,14 @@ func (w *ExternalPurgeWorker) DrainOnce(ctx context.Context) int {
 			break
 		}
 		taskCtx, cancel := context.WithTimeout(ctx, w.taskTimeout)
-		target := contracts.HarnessStoragePurgeTarget{
-			OriginSessionID:     item.OriginSessionID,
-			HarnessKind:         item.HarnessKind,
-			ProviderID:          item.ProviderID,
-			ExternalSessionID:   item.ExternalSessionID,
-			ExternalSessionPath: item.ExternalSessionPath,
-			LaunchProfileJSON:   item.LaunchProfileJSON,
-		}
-		purgeErr := w.purger.PurgeExternalSession(taskCtx, target)
+		purgeErr := w.PurgeNow(taskCtx, item)
 		cancel()
-
+		if errors.Is(purgeErr, contracts.ErrUnsupported) {
+			slog.Warn("external purge unsupported by agent", "purge_id", item.PurgeID)
+			continue
+		}
 		if purgeErr == nil {
-			if err := w.store.CompleteExternalPurge(ctx, item.PurgeID); err != nil {
-				slog.Warn("external purge worker failed to mark task complete", "purge_id", item.PurgeID, "error", err)
-			} else {
-				completed++
-			}
+			completed++
 			continue
 		}
 

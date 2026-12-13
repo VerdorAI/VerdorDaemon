@@ -3,14 +3,13 @@
 package project
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -48,7 +47,7 @@ func atomicReplaceMountLink(linkPath, newTargetPath string) error {
 
 	dir := filepath.Dir(linkPath)
 	alias := filepath.Base(linkPath)
-	tmpPath := filepath.Join(dir, fmt.Sprintf(".tmp-%s-%s", alias, randomHexSuffix(6)))
+	tmpPath := filepath.Join(dir, fmt.Sprintf(".tmp-%s-%s", alias, utility.TempHexSuffix(6)))
 
 	if err := os.Symlink(newTargetPath, tmpPath); err != nil {
 		return fmt.Errorf("create temp symlink %q -> %q: %w", tmpPath, newTargetPath, err)
@@ -96,12 +95,4 @@ func isMountLink(path string) (bool, error) {
 		return false, err
 	}
 	return info.Mode()&os.ModeSymlink != 0, nil
-}
-
-func randomHexSuffix(numBytes int) string {
-	buf := make([]byte, numBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return fmt.Sprintf("%d", os.Getpid())
-	}
-	return hex.EncodeToString(buf)
 }

@@ -3,7 +3,6 @@ package config
 import (
 	"crypto/ecdh"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/google/uuid"
 )
 
@@ -128,7 +128,6 @@ func LoadOrCreateIdentity(paths contracts.Paths, hostname, machineFingerprint st
 	}
 	pubBytes := privKey.PublicKey().Bytes()
 	privBytes := privKey.Bytes()
-	fp := sha256.Sum256(pubBytes)
 
 	id := &contracts.HostIdentity{
 		SchemaVersion:              identitySchemaVersion,
@@ -138,7 +137,7 @@ func LoadOrCreateIdentity(paths contracts.Paths, hostname, machineFingerprint st
 		MachineFingerprint:         machineFingerprint,
 		StaticPublicKeyHex:         hex.EncodeToString(pubBytes),
 		StaticPrivateKeyHex:        hex.EncodeToString(privBytes),
-		StaticPublicKeyFingerprint: hex.EncodeToString(fp[:]),
+		StaticPublicKeyFingerprint: utility.SHA256Hex(pubBytes),
 		CreatedUnixMs:              now.UnixMilli(),
 	}
 
@@ -169,6 +168,10 @@ func WriteEndpointAtomically(paths contracts.Paths, rec contracts.EndpointRecord
 		if err := ValidateSocketPath(rec.Address); err != nil {
 			return err
 		}
+	} else if rec.Transport == "npipe" {
+		if err := ValidateNamedPipePath(rec.Address); err != nil {
+			return err
+		}
 	}
 	if rec.SchemaVersion == 0 {
 		rec.SchemaVersion = endpointSchemaVersion
@@ -195,7 +198,7 @@ func ReadEndpoint(paths contracts.Paths) (*contracts.EndpointRecord, error) {
 		}
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isSymlinkOrReparsePoint(paths.EndpointFile, info) {
 		return nil, fmt.Errorf("%w: endpoint.json must not be a symlink", contracts.ErrConfigInvalid)
 	}
 	if !info.Mode().IsRegular() {
@@ -266,8 +269,7 @@ func validateIdentity(id *contracts.HostIdentity, expectedHostHash string) error
 	if _, err := ecdh.X25519().NewPrivateKey(privBytes); err != nil {
 		return fmt.Errorf("%w: identity.json invalid X25519 private key: %v", contracts.ErrConfigInvalid, err)
 	}
-	fp := sha256.Sum256(pubBytes)
-	expectedFP := hex.EncodeToString(fp[:])
+	expectedFP := utility.SHA256Hex(pubBytes)
 	if id.StaticPublicKeyFingerprint == "" {
 		id.StaticPublicKeyFingerprint = expectedFP
 	} else if id.StaticPublicKeyFingerprint != expectedFP {

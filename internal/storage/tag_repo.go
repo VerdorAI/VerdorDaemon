@@ -10,6 +10,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/google/uuid"
 )
 
@@ -219,7 +220,7 @@ func (s *SQLiteStore) ReplaceUserSessionTags(
 	if sid == "" {
 		return nil, nil, nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
-	uniqueIDs := dedupeTrimmedIDs(tagIDs)
+	uniqueIDs := utility.UniqueTrimmed(tagIDs...)
 	if len(uniqueIDs) > contracts.MaxSessionTags {
 		return nil, nil, nil, fmt.Errorf("%w: session cannot have more than %d tags", contracts.ErrInvalidArgument, contracts.MaxSessionTags)
 	}
@@ -417,7 +418,7 @@ func (s *SQLiteStore) RemoveSessionTags(
 	if sid == "" {
 		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
 	}
-	uniqueIDs := dedupeTrimmedIDs(tagIDs)
+	uniqueIDs := utility.UniqueTrimmed(tagIDs...)
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -653,26 +654,6 @@ WHERE tag_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 		return nil, fmt.Errorf("iterate tag definitions by ids: %w", err)
 	}
 	return out, nil
-}
-
-func dedupeTrimmedIDs(ids []string) []string {
-	if len(ids) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(ids))
-	out := make([]string, 0, len(ids))
-	for _, raw := range ids {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
-	}
-	return out
 }
 
 // Unused import guard for corev1 if needed by Tags []*corev1.SessionTagBinding.

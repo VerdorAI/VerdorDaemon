@@ -126,19 +126,19 @@ type Runtime struct {
 	hostname    string      // 节点对外展示主机名
 	socketPath  string      // 实际绑定监听的 UDS 路径
 
-	app          *application.App              // 底层 bamboo-base 应用调度器
-	supervisor   *supervisor.ProcessSupervisor // 进程组隔离与回收监管器
-	background   *background.BackgroundManager // 后台进程与终端任务管理器
-	noticeBus      *daemon.NoticeBus             // 全局系统通知事件总线
-	projects       contracts.ProjectManager      // 虚拟项目空间与项目库白名单管理器
-	skills          contracts.SkillRegistry      // 多源动态 Skill 注册表
-	mcpBridge       contracts.MCPBridge          // 会话作用域 verdor-mcp-bridge 聚合网关
-	externalMCPPool *mcpbridge.ExternalMCPPool   // 守护进程级外部 MCP 单例复用池
-	mcpToolAdapter  *daemon.DaemonMCPToolAdapter // 面向 MCPBridge 暴露 request_project_mount 与插件工具的适配器
-	corePool        *daemon.DaemonCorePool       // 多会话 Actor 池核心调度器
-	pluginBroker    *plugin.Broker               // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
-	browserMgr      *browser.Manager             // Daemon 统一内置浏览器与受控唯一 Cookie 管理器
-	hubCtrl         *hubRelayController          // 可热重载的 VerdorHub 中继插件生命周期控制器
+	app             *application.App              // 底层 bamboo-base 应用调度器
+	supervisor      *supervisor.ProcessSupervisor // 进程组隔离与回收监管器
+	background      *background.BackgroundManager // 后台进程与终端任务管理器
+	noticeBus       *daemon.NoticeBus             // 全局系统通知事件总线
+	projects        contracts.ProjectManager      // 虚拟项目空间与项目库白名单管理器
+	skills          contracts.SkillRegistry       // 多源动态 Skill 注册表
+	mcpBridge       contracts.MCPBridge           // 会话作用域 verdor-mcp-bridge 聚合网关
+	externalMCPPool *mcpbridge.ExternalMCPPool    // 守护进程级外部 MCP 单例复用池
+	mcpToolAdapter  *daemon.DaemonMCPToolAdapter  // 面向 MCPBridge 暴露 request_project_mount 与插件工具的适配器
+	corePool        *daemon.DaemonCorePool        // 多会话 Actor 池核心调度器
+	pluginBroker    *plugin.Broker                // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
+	browserMgr      *browser.Manager              // Daemon 统一内置浏览器与受控唯一 Cookie 管理器
+	hubCtrl         *hubRelayController           // 可热重载的 VerdorHub 中继插件生命周期控制器
 
 	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
 	directAddr string        // Direct TLS TCP 成功监听后的实际地址
@@ -317,7 +317,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			sockPath = paths.DefaultSocketPath
 		}
 	}
-	if err := transport.ValidateUnixSocketPath(sockPath); err != nil {
+	if err := transport.ValidateLocalEndpointPath(sockPath); err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -436,6 +436,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 					out = append(out, skills.PluginSkillSource{
 						PluginID:  d.PluginID,
 						SkillsDir: d.SkillsDir,
+						MarketID:  d.MarketID,
 					})
 				}
 				return out, nil
@@ -461,7 +462,10 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		poolOpts = append(poolOpts, daemon.WithShimBinaryPath(r.deps.ShimBinaryPath))
 	}
 	platformRunner := platformai.NewRunner(r.deps.Config)
-	poolOpts = append(poolOpts, daemon.WithTitleSuggester(platformRunner))
+	if mgr, ok := projectMgr.(*project.Manager); ok {
+		mgr.SetRepoAssistance(ctx, platformRunner, r.noticeBus.PublishRepoDescription)
+	}
+	poolOpts = append(poolOpts, daemon.WithTitleSuggester(platformRunner), daemon.WithSessionRecap(platformRunner), daemon.WithRepoRenameProposals(platformRunner))
 	var purgeWorker contracts.ExternalPurgeRunner
 	if r.deps.Store != nil {
 		if purger, ok := r.deps.Harnesses.(contracts.HarnessStoragePurger); ok && purger != nil {
@@ -587,7 +591,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if setter, ok := cfgServer.(interface{ SetModelCatalog(*modelcatalog.Catalog) }); ok {
 		setter.SetModelCatalog(modelCatalog)
 	}
-	if setter, ok := cfgServer.(interface{ SetBrowserSettingsHook(config.BrowserSettingsHook) }); ok {
+	if setter, ok := cfgServer.(interface {
+		SetBrowserSettingsHook(config.BrowserSettingsHook)
+	}); ok {
 		setter.SetBrowserSettingsHook(browserMgr)
 	}
 	projServer := r.deps.ProjectServer
@@ -596,8 +602,10 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	pluginServer := r.deps.PluginServer
 	if pluginServer == nil {
+		marketSources, _ := r.deps.Config.(contracts.MarketSourceManager)
 		broker := plugin.NewBroker(plugin.BrokerConfig{
 			ConfigManager: r.deps.Config,
+			MarketSources: marketSources,
 			Store:         r.deps.Store,
 			Notices:       r.noticeBus,
 			PromptSink:    r.corePool,
@@ -653,6 +661,61 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	if r.mcpBridge != nil && r.corePool != nil {
 		r.mcpBridge.SetToolFilter(r.corePool.MCPToolFilter())
+	}
+
+	// 将实时 MCP 连接池、插件托管 MCP 来源及热重载钩子统一注入 ConfigServiceHandler。
+	if mcpSetter, ok := cfgServer.(interface {
+		SetMCPRuntimeProvider(func(context.Context) []contracts.McpServerRuntimeSnapshot)
+		SetMCPReconnectHandler(func(context.Context, string) (contracts.McpServerRuntimeSnapshot, error))
+		SetPluginMCPProvider(func(context.Context) []config.PluginMcpEntry)
+		SetMCPRefreshCallback(func(context.Context))
+	}); ok {
+		mcpSetter.SetMCPRuntimeProvider(func(c context.Context) []contracts.McpServerRuntimeSnapshot {
+			r.mu.RLock()
+			extPool := r.externalMCPPool
+			r.mu.RUnlock()
+			if extPool == nil {
+				return nil
+			}
+			return extPool.RuntimeSnapshots(c)
+		})
+		mcpSetter.SetMCPReconnectHandler(func(c context.Context, name string) (contracts.McpServerRuntimeSnapshot, error) {
+			r.mu.RLock()
+			extPool := r.externalMCPPool
+			r.mu.RUnlock()
+			if extPool == nil {
+				return contracts.McpServerRuntimeSnapshot{}, contracts.ErrNotFound
+			}
+			return extPool.ReconnectServer(c, name)
+		})
+		mcpSetter.SetPluginMCPProvider(func(c context.Context) []config.PluginMcpEntry {
+			r.mu.RLock()
+			broker := r.pluginBroker
+			r.mu.RUnlock()
+			if broker == nil {
+				return nil
+			}
+			entries := broker.ListEnabledMcpServerEntries(c)
+			out := make([]config.PluginMcpEntry, 0, len(entries))
+			for _, e := range entries {
+				out = append(out, config.PluginMcpEntry{
+					Config:   e.Config,
+					PluginID: e.PluginID,
+				})
+			}
+			return out
+		})
+		mcpSetter.SetMCPRefreshCallback(func(c context.Context) {
+			r.mu.RLock()
+			extPool := r.externalMCPPool
+			r.mu.RUnlock()
+			if extPool == nil {
+				return
+			}
+			if cfgs, cErr := r.aggregateExternalMCPConfigs(c); cErr == nil {
+				_ = extPool.RefreshConfigs(c, cfgs)
+			}
+		})
 	}
 
 	svcs := transport.Services{

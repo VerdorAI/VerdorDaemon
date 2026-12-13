@@ -13,6 +13,8 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -70,7 +72,7 @@ func resolveParentToolSubagentLocked(
 	if cc.ParentToolUseID == "" {
 		return "", "", "", false
 	}
-	slotKey := toolCallSlotKey("", cc.ParentToolUseID)
+	slotKey := contracts.ToolCallSlotKey("", cc.ParentToolUseID)
 	if mappedL1 := sess.toolCallToL1Child[slotKey]; mappedL1 != "" {
 		return mappedL1, cc.ParentToolUseID, "acp_native", false
 	}
@@ -244,7 +246,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			if sess.toolCallToL1Child == nil {
 				sess.toolCallToL1Child = make(map[string]string)
 			}
-			sess.toolCallToL1Child[toolCallSlotKey(effectiveSubID, tcID)] = linkedSubID
+			sess.toolCallToL1Child[contracts.ToolCallSlotKey(effectiveSubID, tcID)] = linkedSubID
 			recTier = "acp_native"
 		}
 		if effectiveSubID != "" {
@@ -259,7 +261,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			recTier = "heuristic"
 		}
 
-		slotKey := toolCallSlotKey(effectiveSubID, tcID)
+		slotKey := contracts.ToolCallSlotKey(effectiveSubID, tcID)
 		sess.toolCalls[slotKey] = &trackedToolCall{
 			Name:             toolName,
 			InputJSON:        inputJSON,
@@ -282,7 +284,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				effectiveSubID,
 				acp.SessionId(linkedSubID),
 				tcID,
-				firstNonEmpty(tc.Title, toolName),
+				utility.FirstNonBlank(tc.Title, toolName),
 			)
 			if shouldAnnounceLinked && linkedBinding != nil {
 				emitSubagentBindingAnnouncement(sess, linkedBinding, nowMs)
@@ -362,7 +364,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			if sess.toolCallToL1Child == nil {
 				sess.toolCallToL1Child = make(map[string]string)
 			}
-			sess.toolCallToL1Child[toolCallSlotKey(effectiveSubID, tcID)] = linkedSubID
+			sess.toolCallToL1Child[contracts.ToolCallSlotKey(effectiveSubID, tcID)] = linkedSubID
 			recTier = "acp_native"
 		}
 		if effectiveSubID != "" {
@@ -371,7 +373,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			effectiveSubID, parentTCID, recTier, shouldAnnounceParentMeta = resolveParentToolSubagentLocked(sess, cc)
 		}
 
-		slotKey := toolCallSlotKey(effectiveSubID, tcID)
+		slotKey := contracts.ToolCallSlotKey(effectiveSubID, tcID)
 		tracked := sess.toolCalls[slotKey]
 		toolName := ""
 		prevInput := ""
@@ -403,13 +405,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 		enrichedInput := ""
 		if hasRawIn || hasLocs {
-			baseRaw := rawIn
-			if !hasRawIn || !hasMeaningfulJSONPayload(baseRaw) {
-				if prevInput != "" {
-					baseRaw = json.RawMessage(prevInput)
-				}
-			}
-			candidate := buildACPToolInputJSON(baseRaw, locs)
+			candidate := mergeACPToolInput(prevInput, rawIn, locs)
 			if candidate != "" && candidate != "{}" && candidate != prevInput {
 				enrichedInput = candidate
 			}
@@ -417,7 +413,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		if tracked == nil {
 			tracked = &trackedToolCall{
 				Name:             toolName,
-				InputJSON:        firstNonEmpty(enrichedInput, prevInput),
+				InputJSON:        utility.FirstNonBlank(enrichedInput, prevInput),
 				StartedAt:        time.Now(),
 				LinkedSubagentID: linkedSubID,
 				IsMetaSubagent:   isMetaStart,
@@ -481,7 +477,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				Kind:             contracts.CanonicalEventToolCallStarted,
 				ToolCallID:       tcID,
 				ToolName:         toolName,
-				InputJSON:        firstNonEmpty(enrichedInput, prevInput),
+				InputJSON:        utility.FirstNonBlank(enrichedInput, prevInput),
 				SubagentID:       effectiveSubID,
 				ParentToolCallID: parentTCID,
 				LinkedSubagentID: linkedSubID,
@@ -960,6 +956,31 @@ func hasMeaningfulJSONPayload(raw json.RawMessage) bool {
 	return trimmed != "" && trimmed != "null" && trimmed != "{}"
 }
 
+// 同帧 RawInput 的显式目标优先；单独补报 Locations 时则替换旧目标及其行号。
+func mergeACPToolInput(previous string, raw json.RawMessage, locs []acp.ToolCallLocation) string {
+	if hasMeaningfulJSONPayload(raw) {
+		return harness.PreserveToolPath(previous, buildACPToolInputJSON(raw, locs))
+	}
+	path, _ := firstNonEmptyACPLocation(locs)
+	if path == "" {
+		return previous
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(previous), &obj) != nil || obj == nil {
+		return buildACPToolInputJSON(nil, locs)
+	}
+	if harness.ToolInputPath(obj) == path {
+		return previous
+	}
+	for key := range obj {
+		if harness.ToolPathKey(key) || key == "line" {
+			delete(obj, key)
+		}
+	}
+	base, _ := json.Marshal(obj)
+	return buildACPToolInputJSON(base, locs)
+}
+
 func firstNonEmptyACPLocation(locs []acp.ToolCallLocation) (string, *int64) {
 	for _, loc := range locs {
 		if p := strings.TrimSpace(loc.Path); p != "" {
@@ -967,22 +988,6 @@ func firstNonEmptyACPLocation(locs []acp.ToolCallLocation) (string, *int64) {
 		}
 	}
 	return "", nil
-}
-
-func hasPathFieldInJSONMap(m map[string]any) bool {
-	for k, v := range m {
-		s, ok := v.(string)
-		if !ok || strings.TrimSpace(s) == "" {
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "path", "file_path", "filepath", "target_file", "targetfile",
-			"absolute_path", "absolutepath", "target_path", "targetpath",
-			"file", "filename", "uri":
-			return true
-		}
-	}
-	return false
 }
 
 // buildACPToolInputJSON 将 ACP 工具调用的 RawInput 与 Locations 合并为规范化输入 JSON，
@@ -1004,17 +1009,17 @@ func buildACPToolInputJSON(raw json.RawMessage, locs []acp.ToolCallLocation) str
 		return rawStr
 	}
 
-	var obj map[string]any
+	var obj map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(rawStr), &obj); err != nil || obj == nil {
 		return rawStr
 	}
-	if hasPathFieldInJSONMap(obj) {
+	if harness.ToolInputPath(obj) != "" {
 		return rawStr
 	}
-	obj["path"] = locPath
+	obj["path"], _ = json.Marshal(locPath)
 	if locLine != nil && *locLine > 0 {
 		if _, exists := obj["line"]; !exists {
-			obj["line"] = *locLine
+			obj["line"], _ = json.Marshal(*locLine)
 		}
 	}
 	if encoded, err := json.Marshal(obj); err == nil {

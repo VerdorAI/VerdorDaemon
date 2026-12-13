@@ -64,13 +64,13 @@ type StrategySelector func(opts map[string]string, cfg *contracts.HarnessConfigE
 // 返回值已执行去空白与小写归一化。
 func DefaultProtocolSelector(opts map[string]string, cfg *contracts.HarnessConfigEntry, defaultStrategy string) string {
 	candidates := []string{
-		lookupTrimmedOption(opts, "protocol"),
-		lookupTrimmedOption(opts, "transport"),
+		opts["protocol"],
+		opts["transport"],
 	}
 	if cfg != nil {
 		candidates = append(candidates,
-			lookupTrimmedOption(cfg.Options, "protocol"),
-			lookupTrimmedOption(cfg.Options, "transport"),
+			cfg.Options["protocol"],
+			cfg.Options["transport"],
 		)
 	}
 	candidates = append(candidates, defaultStrategy)
@@ -208,7 +208,7 @@ func (d *StrategyDriver) PurgeExternalSession(ctx context.Context, target contra
 			return nil
 		}
 	}
-	return nil
+	return contracts.ErrUnsupported
 }
 
 // StrategyNames 返回当前驱动内部已注册的全部策略名称副本（按字典序升序排列）。
@@ -629,11 +629,4 @@ func (d *StrategyDriver) unknownStrategyReason(selectedKey string) string {
 
 func normalizeStrategyName(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
-}
-
-func lookupTrimmedOption(opts map[string]string, key string) string {
-	if len(opts) == 0 {
-		return ""
-	}
-	return strings.TrimSpace(opts[key])
 }

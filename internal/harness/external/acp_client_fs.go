@@ -62,7 +62,7 @@ func handleACPRequestPermission(ctx context.Context, sess *acpSession, sub *acpS
 		toolName = strings.TrimSpace(t)
 	}
 	if toolName == "" {
-		slotKey := toolCallSlotKey(subagentID, tcID)
+		slotKey := contracts.ToolCallSlotKey(subagentID, tcID)
 		sess.mu.Lock()
 		if tracked := sess.toolCalls[slotKey]; tracked != nil {
 			toolName = tracked.Name

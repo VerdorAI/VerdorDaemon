@@ -1,15 +1,19 @@
 package importer
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -48,8 +52,8 @@ func InspectResolvedSource(
 				SourceKind:        res.SourceKind,
 				ExternalKey:       extKey,
 				Name:              e.Name,
-				DisplayName:       firstNonEmptyStr(e.DisplayName, e.Name),
-				Version:           firstNonEmptyStr(e.Version, "0.1.0"),
+				DisplayName:       utility.FirstNonBlank(e.DisplayName, e.Name),
+				Version:           utility.FirstNonBlank(e.Version, "0.1.0"),
 				Description:       e.Description,
 				MarketplaceName:   res.Catalog.Name,
 				SourceLocation:    res.Location,
@@ -61,7 +65,7 @@ func InspectResolvedSource(
 		return &Inspection{
 			Ecosystem:          res.Catalog.Ecosystem,
 			SourceKind:         res.SourceKind,
-			DisplayName:        firstNonEmptyStr(res.Catalog.Name, "Plugin Marketplace"),
+			DisplayName:        utility.FirstNonBlank(res.Catalog.Name, "Plugin Marketplace"),
 			MarketplaceName:    res.Catalog.Name,
 			SourceLocation:     res.Location,
 			SourceRevision:     res.SourceRevision,
@@ -250,11 +254,11 @@ func InspectResolvedSource(
 				Args:                  append([]string(nil), srv.Args...),
 				Cwd:                   srv.Cwd,
 				URL:                   srv.URL,
-				Headers:               cloneStringMap(srv.Headers),
-				Env:                   cloneStringMap(srv.Env),
+				Headers:               cloneNonEmptyMap(srv.Headers),
+				Env:                   cloneNonEmptyMap(srv.Env),
 				StartupTimeoutSec:     srv.StartupTimeoutSec,
 				ToolTimeoutSec:        srv.ToolTimeoutSec,
-				ToolApprovalOverrides: cloneStringMap(srv.ToolApprovalOverrides),
+				ToolApprovalOverrides: cloneNonEmptyMap(srv.ToolApprovalOverrides),
 				HasStdioCommand:       srv.Transport == "stdio",
 			}
 			ins.McpServers = append(ins.McpServers, preview)
@@ -385,7 +389,7 @@ func parsePackageMCPServers(pkg *DetectedPackage) ([]parsedMcpServer, error) {
 		configs = append(configs, raw)
 	}
 
-	trimmed := bytesTrimSpace(pkg.McpConfigValue)
+	trimmed := bytes.TrimSpace(pkg.McpConfigValue)
 	if len(trimmed) > 0 && string(trimmed) != "null" {
 		var relPath string
 		if json.Unmarshal(trimmed, &relPath) == nil && strings.TrimSpace(relPath) != "" {
@@ -506,7 +510,7 @@ func collectEnvRequirementsFromMcp(srv parsedMcpServer, existingSecrets map[stri
 				req.DefaultValue = def
 			}
 		}
-		if !containsStr(req.ReferencedBy, srv.OrigName) {
+		if !slices.Contains(req.ReferencedBy, srv.OrigName) {
 			req.ReferencedBy = append(req.ReferencedBy, srv.OrigName)
 		}
 	}
@@ -698,14 +702,20 @@ func hasDifferentPluginConflict(pluginsDir, pluginID string, eco corev1.External
 	return origin.Ecosystem != EcosystemString(eco) || origin.ExternalKey != externalKey
 }
 
-func resolveSafeSubdir(rootDir, rel string) (string, error) {
+// resolveImportPath 保留导入器更严格的双点前缀限制，包括 ..name。
+func resolveImportPath(rootDir, rel string) (string, bool) {
 	cleaned := filepath.Clean(strings.TrimSpace(rel))
 	if cleaned == "" || filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") {
-		return "", fmt.Errorf("relative path %q escapes root", rel)
+		return "", false
 	}
 	abs := filepath.Join(rootDir, cleaned)
 	relCheck, err := filepath.Rel(rootDir, abs)
-	if err != nil || strings.HasPrefix(relCheck, "..") {
+	return abs, err == nil && !strings.HasPrefix(relCheck, "..")
+}
+
+func resolveSafeSubdir(rootDir, rel string) (string, error) {
+	abs, ok := resolveImportPath(rootDir, rel)
+	if !ok {
 		return "", fmt.Errorf("relative path %q escapes root", rel)
 	}
 	st, err := os.Lstat(abs)
@@ -716,13 +726,8 @@ func resolveSafeSubdir(rootDir, rel string) (string, error) {
 }
 
 func resolveSafeSubfile(rootDir, rel string) (string, error) {
-	cleaned := filepath.Clean(strings.TrimSpace(rel))
-	if cleaned == "" || filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") {
-		return "", fmt.Errorf("relative file %q escapes root", rel)
-	}
-	abs := filepath.Join(rootDir, cleaned)
-	relCheck, err := filepath.Rel(rootDir, abs)
-	if err != nil || strings.HasPrefix(relCheck, "..") {
+	abs, ok := resolveImportPath(rootDir, rel)
+	if !ok {
 		return "", fmt.Errorf("relative file %q escapes root", rel)
 	}
 	if !isRegularFileNoSymlink(abs) {
@@ -731,22 +736,9 @@ func resolveSafeSubfile(rootDir, rel string) (string, error) {
 	return abs, nil
 }
 
-func cloneStringMap(src map[string]string) map[string]string {
+func cloneNonEmptyMap(src map[string]string) map[string]string {
 	if len(src) == 0 {
 		return nil
 	}
-	out := make(map[string]string, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
-	return out
-}
-
-func containsStr(slice []string, item string) bool {
-	for _, s := range slice {
-		if s == item {
-			return true
-		}
-	}
-	return false
+	return maps.Clone(src)
 }

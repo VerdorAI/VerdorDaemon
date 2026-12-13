@@ -18,6 +18,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -286,11 +287,11 @@ const (
 )
 
 func readRegularFileNoSymlink(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
+	regular, err := utility.IsRegularFileNoSymlink(path)
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	if !regular {
 		return nil, errors.New("file must be a regular non-symlink file")
 	}
 	return os.ReadFile(path)

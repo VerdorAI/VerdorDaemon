@@ -1,8 +1,6 @@
 package config
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +9,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -81,12 +80,11 @@ func ResolveGlobalInstruction(paths contracts.Paths) (*contracts.InstructionSnap
 			return nil, fmt.Errorf("%w: %s contains invalid UTF-8 bytes", contracts.ErrInstructionLoad, cand.path)
 		}
 
-		sum := sha256.Sum256(data)
 		return &contracts.InstructionSnapshot{
 			Source:   cand.source,
 			Path:     cand.path,
 			Content:  string(data),
-			SHA256:   hex.EncodeToString(sum[:]),
+			SHA256:   utility.SHA256Hex(data),
 			ByteSize: uint64(len(data)),
 		}, nil
 	}

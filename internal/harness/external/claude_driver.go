@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -127,9 +127,9 @@ func (d *ClaudeCodeDriver) Probe(ctx context.Context, cfg *contracts.HarnessConf
 		return info
 	}
 
-	ver := parseClaudeVersionOutput(stdout.String())
+	ver := parseCLIVersion(stdout.String())
 	if ver == "" {
-		ver = parseClaudeVersionOutput(stderr.String())
+		ver = parseCLIVersion(stderr.String())
 	}
 	isoProbe := ProbeClaudeIsolation(probeCtx, binaryPath)
 	skillIso := isoProbe.SupportsSettingSources && isoProbe.SupportsSettings && isoProbe.SupportsDisableSlashCommands
@@ -233,7 +233,7 @@ func (d *ClaudeCodeDriver) Warmup(
 	if defaultModel == "" {
 		defaultModel = strings.TrimSpace(configOption(cfg, "model"))
 	}
-	defaultMode := firstNonEmpty(optionValue(opts, "mode"), configPermissionMode(cfg), initRes.CurrentPermissionMode)
+	defaultMode := utility.FirstNonBlank(optionValue(opts, "mode"), configPermissionMode(cfg), initRes.CurrentPermissionMode)
 	configOpts := buildClaudeConfigOptions(initRes, defaultModel, optionValue(opts, "thought_level"), defaultMode)
 	return &contracts.WarmupResult{
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
@@ -268,12 +268,8 @@ func (d *ClaudeCodeDriver) Open(
 		effectiveCWD = "."
 	}
 
-	initCtx := ctx
-	if _, hasDeadline := initCtx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		initCtx, cancel = context.WithTimeout(initCtx, claudeInitTimeout)
-		defer cancel()
-	}
+	initCtx, cancelInit := withDefaultTimeout(ctx, claudeInitTimeout)
+	defer cancelInit()
 
 	isoProbe := ProbeClaudeIsolation(initCtx, binaryPath)
 	isoBuilder := NewIsolationProfileBuilderFromConfig(deps.Config)
@@ -311,9 +307,10 @@ func (d *ClaudeCodeDriver) Open(
 		extSessionID = uuid.NewString()
 	}
 
-	initialModel := firstNonEmpty(opts.ModelID, optionValue(opts.HarnessOptions, "model"), configOption(cfg, "model"))
-	initialMode := firstNonEmpty(optionValue(opts.HarnessOptions, "mode"), configPermissionMode(cfg), "default")
-	initialThought := firstNonEmpty(optionValue(opts.HarnessOptions, "thought_level"), configOption(cfg, "thought_level"), "medium")
+	initialModel := utility.FirstNonBlank(opts.ModelID, optionValue(opts.HarnessOptions, "model"), configOption(cfg, "model"))
+	explicitMode, _ := contracts.ExtractPermissionModeFromHarnessOptions(opts.HarnessOptions)
+	initialMode := utility.FirstNonBlank(explicitMode, configPermissionMode(cfg), "default")
+	initialThought := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "thought_level"), configOption(cfg, "thought_level"), "medium")
 
 	sup := deps.Supervisor
 	if sup == nil {
@@ -456,8 +453,6 @@ var (
 	_ harness.WarmupDriver            = (*ClaudeCodeDriver)(nil)
 	_ harness.WarmupStrategy          = (*ClaudeCodeDriver)(nil)
 	_ contracts.HarnessStoragePurger  = (*ClaudeCodeDriver)(nil)
-
-	claudeVersionRe = regexp.MustCompile(`\b(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)\b`)
 )
 
 func claudeCapabilities(supportsSkillIso, supportsMCPOverride bool) *corev1.HarnessCapabilities {
@@ -505,17 +500,6 @@ func resolveClaudeBinary(cfg *contracts.HarnessConfigEntry) (string, error) {
 		return "", fmt.Errorf("claude executable not found in PATH: %w", err)
 	}
 	return found, nil
-}
-
-func parseClaudeVersionOutput(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	if m := claudeVersionRe.FindStringSubmatch(trimmed); len(m) >= 2 {
-		return m[1]
-	}
-	return firstLine(trimmed)
 }
 
 type claudeLaunchConfig struct {
@@ -627,26 +611,6 @@ func buildClaudeProcessEnv(
 		env = setProcessEnvKey(env, contracts.EnvMCPBridgeToken, strings.TrimSpace(mcpSpec.Token))
 	}
 	return env
-}
-
-func setProcessEnvKey(env []string, key, val string) []string {
-	out := make([]string, 0, len(env)+1)
-	prefix := key + "="
-	replaced := false
-	for _, kv := range env {
-		if strings.HasPrefix(kv, prefix) {
-			if !replaced {
-				out = append(out, prefix+val)
-				replaced = true
-			}
-			continue
-		}
-		out = append(out, kv)
-	}
-	if !replaced {
-		out = append(out, prefix+val)
-	}
-	return out
 }
 
 func stripStrictMCPFlag(args []string) []string {

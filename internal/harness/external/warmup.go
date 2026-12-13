@@ -3,6 +3,7 @@ package external
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -48,7 +49,7 @@ func (d *AntigravityDriver) Warmup(
 		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, fmt.Errorf("%w: unsupported antigravity protocol %q", contracts.ErrInvalidArgument, protoName)), nil
 	}
 
-	warmupCtx, cancel := withWarmupDeadline(ctx)
+	warmupCtx, cancel := withDefaultTimeout(ctx, defaultDriverWarmupTimeout)
 	defer cancel()
 
 	daemonDir := d.daemonDir
@@ -90,7 +91,7 @@ func (d *AntigravityDriver) Warmup(
 		EffectiveCWD:   tmpDir,
 		HarnessKind:    corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
 		ProviderID:     "antigravity",
-		HarnessOptions: cloneStringMap(opts),
+		HarnessOptions: writableWarmupOptions(opts),
 		IsolationMode:  opts["isolation_mode"],
 	}
 
@@ -113,7 +114,7 @@ func (d *ACPDriver) Warmup(
 	opts map[string]string,
 	deps harness.DriverDeps,
 ) (*contracts.WarmupResult, error) {
-	warmupCtx, cancel := withWarmupDeadline(ctx)
+	warmupCtx, cancel := withDefaultTimeout(ctx, defaultDriverWarmupTimeout)
 	defer cancel()
 
 	tmpDir, err := os.MkdirTemp("", "verdor-warmup-acp-*")
@@ -127,7 +128,7 @@ func (d *ACPDriver) Warmup(
 		WorkspaceRoot:  tmpDir,
 		EffectiveCWD:   tmpDir,
 		HarnessKind:    corev1.HarnessKind_HARNESS_KIND_ACP,
-		HarnessOptions: cloneStringMap(opts),
+		HarnessOptions: writableWarmupOptions(opts),
 		IsolationMode:  opts["isolation_mode"],
 	}
 
@@ -155,7 +156,7 @@ func (d *PiDriver) Warmup(
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	mergedOpts := cloneStringMap(opts)
+	mergedOpts := writableWarmupOptions(opts)
 	mergedOpts["session_dir"] = tmpDir
 
 	sess, err := d.Open(warmupCtx, contracts.OpenSessionOptions{
@@ -191,12 +192,6 @@ func withPiWarmupDeadline(
 	cfg *contracts.HarnessConfigEntry,
 	opts map[string]string,
 ) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if _, hasDeadline := ctx.Deadline(); hasDeadline {
-		return ctx, func() {}
-	}
 	isoMode := resolveIsolationMode(opts["isolation_mode"], cfg)
 	allowExt := strings.TrimSpace(opts["allow_extensions"])
 	if allowExt == "" && cfg != nil && cfg.Options != nil {
@@ -206,7 +201,7 @@ func withPiWarmupDeadline(
 	if isoMode == contracts.HarnessIsolationModePassthrough || allowExt != "" {
 		timeout = 25 * time.Second
 	}
-	return context.WithTimeout(ctx, timeout)
+	return withDefaultTimeout(ctx, timeout)
 }
 
 // ==============================
@@ -256,16 +251,6 @@ func warmupACPWithPool(
 	}, nil
 }
 
-func withWarmupDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if _, hasDeadline := ctx.Deadline(); hasDeadline {
-		return ctx, func() {}
-	}
-	return context.WithTimeout(ctx, defaultDriverWarmupTimeout)
-}
-
 func classifyWarmupOpenError(kind corev1.HarnessKind, err error) *contracts.WarmupResult {
 	msg := strings.TrimSpace(err.Error())
 	lower := strings.ToLower(msg)
@@ -289,10 +274,8 @@ func classifyWarmupOpenError(kind corev1.HarnessKind, err error) *contracts.Warm
 	}
 }
 
-func cloneStringMap(m map[string]string) map[string]string {
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
+func writableWarmupOptions(opts map[string]string) map[string]string {
+	out := make(map[string]string, len(opts))
+	maps.Copy(out, opts)
 	return out
 }

@@ -3,11 +3,13 @@ package config
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -27,8 +29,12 @@ type Manager struct {
 	extraTLSSANs       []string         // 附加到直连自签名 TLS 证书的额外 SAN 列表
 	now                func() time.Time // 可注入的当前时钟源函数
 
-	configMu sync.Mutex // 进程内互斥锁，与跨进程 .config.lock flock 配合串行化配置访问
+	assistanceRevision atomic.Uint64
+	configMu           sync.Mutex // 进程内互斥锁，与跨进程 .config.lock flock 配合串行化配置访问
 }
+
+// AssistanceRevision 用于识别同一节点上授权撤销后恢复的旧任务。
+func (m *Manager) AssistanceRevision() uint64 { return m.assistanceRevision.Load() }
 
 // NewManager 解析配置目录布局，按 0700 权限初始化 ~/.verdor/daemon/ 与宿主机目录
 // （刻意不创建 AGENTS.md 或 ~/.verdor/desktop/），并返回就绪的 [Manager] 实例。
@@ -268,6 +274,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 	maxRollbackCheckpoints := uint32(contracts.ResolveMaxRollbackCheckpoints(settingsCfg.Rollback, nil))
 	allowBrowserCookies := contracts.ResolveAllowBrowserInternalCookies(settingsCfg.Browser)
 	resp := &corev1.GetConfigSummaryResponse{
+		BambooAssistanceSupported:   true,
 		DefaultProvider:             settingsCfg.DefaultProvider,
 		DefaultModel:                settingsCfg.DefaultModel,
 		DefaultThinkingLevel:        settingsCfg.DefaultThinkingLevel,
@@ -276,6 +283,10 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		AllowRemoteUpdate:           allowRemoteUpdate,
 		MergeSteering:               settingsCfg.MergeSteering,
 		MergeFollowUp:               settingsCfg.MergeFollowUp,
+		ArchiveSupported:            true,
+		AutoArchiveIdleDays:         settingsCfg.AutoArchiveIdleDays,
+		ArchivedWorktreeMaxCount:    settingsCfg.ArchivedWorktreeMaxCount,
+		ArchivedWorktreeTtlDays:     settingsCfg.ArchivedWorktreeTTLDays,
 		MaxRollbackCheckpoints:      maxRollbackCheckpoints,
 		AllowBrowserInternalCookies: allowBrowserCookies,
 	}
@@ -315,11 +326,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 	}
 
 	// 按提供商 ID 排序生成脱敏后的提供商摘要列表。
-	providerIDs := make([]string, 0, len(modelsCfg.Providers))
-	for pid := range modelsCfg.Providers {
-		providerIDs = append(providerIDs, pid)
-	}
-	sort.Strings(providerIDs)
+	providerIDs := slices.Sorted(maps.Keys(modelsCfg.Providers))
 
 	for _, pid := range providerIDs {
 		prov := modelsCfg.Providers[pid]
@@ -341,11 +348,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		}
 		normalizedHarnesses[pid] = entry
 	}
-	harnessIDs := make([]string, 0, len(normalizedHarnesses))
-	for pid := range normalizedHarnesses {
-		harnessIDs = append(harnessIDs, pid)
-	}
-	sort.Strings(harnessIDs)
+	harnessIDs := slices.Sorted(maps.Keys(normalizedHarnesses))
 	for _, pid := range harnessIDs {
 		entry := normalizedHarnesses[pid]
 		kind := contracts.HarnessKindForProviderID(pid)
@@ -354,11 +357,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 
 	// 按 slug 排序输出严格脱敏后的自定义外部 ACP 代理摘要（仅返回 env_keys）。
 	if len(settingsCfg.CustomACPProviders) > 0 {
-		slugs := make([]string, 0, len(settingsCfg.CustomACPProviders))
-		for slug := range settingsCfg.CustomACPProviders {
-			slugs = append(slugs, slug)
-		}
-		sort.Strings(slugs)
+		slugs := slices.Sorted(maps.Keys(settingsCfg.CustomACPProviders))
 		resp.CustomAcpProviders = make([]*corev1.CustomAcpProviderSummary, 0, len(slugs))
 		for _, slug := range slugs {
 			resp.CustomAcpProviders = append(resp.CustomAcpProviders, CustomACPSpecToSummary(slug, settingsCfg.CustomACPProviders[slug]))
@@ -428,14 +427,7 @@ func buildProviderSummary(providerID string, prov contracts.ModelProviderConfig,
 		Models:       make([]*corev1.ModelDefinition, 0, len(prov.Models)),
 	}
 
-	if len(prov.Headers) > 0 {
-		keys := make([]string, 0, len(prov.Headers))
-		for k := range prov.Headers {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		summary.CustomHeaderKeys = keys
-	}
+	summary.CustomHeaderKeys = slices.Sorted(maps.Keys(prov.Headers))
 
 	if authCfg != nil {
 		if rec, ok := authCfg.ModelsProvider[providerID]; ok {

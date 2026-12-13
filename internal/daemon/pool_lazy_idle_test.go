@@ -1651,3 +1651,138 @@ func TestPoolFDWatchdogSoftHighAndEmergencyRecycle(t *testing.T) {
 	assertNotice("busyPooledWatcher", pooledWatcher.frames)
 	assertNotice("busyDedWatcher", dedWatcher.frames)
 }
+
+func TestWorkspaceSyncDebouncesRapidMultiMountBurst(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore()
+
+	repoA := t.TempDir()
+	repoB := t.TempDir()
+	repoC := t.TempDir()
+	repoD := t.TempDir()
+	projDir := t.TempDir()
+
+	pm := &fakeStaticProjectManager{
+		details: map[string]*contracts.ProjectDetails{
+			"proj-debounce": {
+				Project: &contracts.ProjectRecord{ProjectID: "proj-debounce", ProjectionDir: projDir, DisplayName: "DebounceProj"},
+				Mounts: []*contracts.ProjectMountRecord{
+					{MountID: "m1", RepoID: "r1", MountAlias: "repoA", OriginRootPath: repoA, ActiveTargetPath: repoA, Status: contracts.MountStatusActive},
+				},
+			},
+		},
+	}
+
+	var mu sync.Mutex
+	var resumePrompts []string
+	turnStarted := make(chan struct{}, 1)
+	prov := &lazyTestHarnessProvider{
+		onOpen: func(_ context.Context, opts contracts.OpenSessionOptions) (contracts.HarnessSession, error) {
+			s := newLazyTestHarnessSession(opts.HarnessKind, "ext-debounce-1", opts.SandboxAllowedPaths, true)
+			s.onStartTurn = func(_ context.Context, in contracts.TurnInput, emit func(contracts.CanonicalEvent)) {
+				if strings.Contains(in.Prompt, defaultWorkspaceSyncResumePrompt) {
+					mu.Lock()
+					resumePrompts = append(resumePrompts, in.Prompt)
+					mu.Unlock()
+					emit(contracts.CanonicalEvent{Kind: contracts.CanonicalEventTextDelta, TurnID: in.TurnID, TextDelta: "ok"})
+					emit(contracts.CanonicalEvent{Kind: contracts.CanonicalEventTurnSettled, TurnID: in.TurnID, TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED})
+					return
+				}
+				// 首轮保持运行态等待防抖窗口合并多次连续挂载。
+				select {
+				case turnStarted <- struct{}{}:
+				default:
+				}
+			}
+			return s, nil
+		},
+	}
+
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:        store,
+		Projects:     pm,
+		Harnesses:    prov,
+		ReapInterval: time.Hour,
+	})
+	defer func() { _ = pool.Close(ctx) }()
+
+	created, err := pool.CreateSession(ctx, &corev1.CreateSessionRequest{
+		ProjectId:   "proj-debounce",
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := created.GetSession().GetSessionId()
+
+	if _, err := pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   sid,
+		ClientCmdId: "turn-initial-burst",
+		Command:     &corev1.SendSessionCommandRequest_SubmitTurn{SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "initial"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-turnStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial turn start")
+	}
+
+	// 连续快速添加 3 个临时挂载项目（间隔 120ms < 800ms 防抖窗口）。
+	burstMounts := []struct {
+		id, repo, alias, dir string
+	}{
+		{"m2", "r2", "repoB", repoB},
+		{"m3", "r3", "repoC", repoC},
+		{"m4", "r4", "repoD", repoD},
+	}
+	for _, m := range burstMounts {
+		pm.mu.Lock()
+		prev := pm.details["proj-debounce"]
+		nextMounts := append([]*contracts.ProjectMountRecord(nil), prev.Mounts...)
+		nextMounts = append(nextMounts, &contracts.ProjectMountRecord{
+			MountID:          m.id,
+			RepoID:           m.repo,
+			MountAlias:       m.alias,
+			OriginRootPath:   m.dir,
+			ActiveTargetPath: m.dir,
+			Status:           contracts.MountStatusActive,
+		})
+		pm.details["proj-debounce"] = &contracts.ProjectDetails{
+			Project: prev.Project,
+			Mounts:  nextMounts,
+		}
+		pm.mu.Unlock()
+		pool.NotifyProjectTopologyChanged("proj-debounce", "mount "+m.alias+" attached")
+		time.Sleep(120 * time.Millisecond)
+	}
+
+	// 等待防抖收敛后完成单次重建与单条合并续跑消息。
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(resumePrompts)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	// 再观察 300ms 确认没有多余重复续跑消息。
+	time.Sleep(300 * time.Millisecond)
+
+	mu.Lock()
+	gotPrompts := append([]string(nil), resumePrompts...)
+	mu.Unlock()
+	if len(gotPrompts) != 1 {
+		t.Fatalf("expected rapid 3-mount burst to coalesce into 1 resume message, got %d: %#v", len(gotPrompts), gotPrompts)
+	}
+	if prov.openCnt.Load() != 2 {
+		t.Fatalf("expected exactly 1 reopen (total opens=2), got %d", prov.openCnt.Load())
+	}
+	for _, want := range []string{"repoB", "repoC", "repoD"} {
+		if !strings.Contains(gotPrompts[0], want) {
+			t.Fatalf("expected coalesced topology update to include %q, got %q", want, gotPrompts[0])
+		}
+	}
+}

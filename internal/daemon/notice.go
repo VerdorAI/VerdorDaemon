@@ -102,12 +102,16 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_PluginViewPatched{PluginViewPatched: p}
 	case *corev1.WorkspaceFsChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_WorkspaceFsChanged{WorkspaceFsChanged: p}
+	case *corev1.RepoDescriptionNotice:
+		frame.Payload = &corev1.NoticeFrame_RepoDescription{RepoDescription: p}
 	case *corev1.ProjectTopologyChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_ProjectTopologyChanged{ProjectTopologyChanged: p}
 	case *corev1.SubSessionChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_SubSessionChanged{SubSessionChanged: p}
 	case *corev1.DaemonUpdateNotice:
 		frame.Payload = &corev1.NoticeFrame_DaemonUpdate{DaemonUpdate: p}
+	case *corev1.RepoRenameProposalNotice:
+		frame.Payload = &corev1.NoticeFrame_RepoRenameProposal{RepoRenameProposal: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:

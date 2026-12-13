@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -674,10 +675,10 @@ func resolveIsolationMode(optMode string, cfg *contracts.HarnessConfigEntry) str
 }
 
 func shouldRequireAntigravityAuth(binPath string, cfg *contracts.HarnessConfigEntry, opts map[string]string) bool {
-	if raw := firstNonEmpty(optionValue(opts, "require_auth"), configOption(cfg, "require_auth")); raw != "" {
+	if raw := utility.FirstNonBlank(optionValue(opts, "require_auth"), configOption(cfg, "require_auth")); raw != "" {
 		return isTruthyOption(raw)
 	}
-	if isTruthyOption(firstNonEmpty(optionValue(opts, "skip_auth_check"), configOption(cfg, "skip_auth_check"))) {
+	if isTruthyOption(utility.FirstNonBlank(optionValue(opts, "skip_auth_check"), configOption(cfg, "skip_auth_check"))) {
 		return false
 	}
 	return isLikelyRealAgyBinary(binPath)

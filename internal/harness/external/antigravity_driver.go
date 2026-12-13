@@ -15,6 +15,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -244,7 +245,7 @@ func resolveAntigravityLaunchTarget(
 	}
 
 	// 1. 显式 binary_path 覆盖最高优先，绝不被 prefer_source 抢占。
-	if explicit := strings.TrimSpace(firstNonEmpty(optionValue(harnessOpts, "binary_path"), configBinaryPath(cfg))); explicit != "" {
+	if explicit := strings.TrimSpace(utility.FirstNonBlank(optionValue(harnessOpts, "binary_path"), configBinaryPath(cfg))); explicit != "" {
 		binPath, err := resolveAgyBinary(cfg, harnessOpts)
 		if err != nil {
 			return antigravityLaunchTarget{
@@ -262,7 +263,7 @@ func resolveAntigravityLaunchTarget(
 
 	sysBin, sysErr := resolveAgyBinary(nil, nil)
 	hasSys := sysErr == nil && strings.TrimSpace(sysBin) != ""
-	preferManaged := strings.EqualFold(strings.TrimSpace(firstNonEmpty(
+	preferManaged := strings.EqualFold(strings.TrimSpace(utility.FirstNonBlank(
 		optionValue(harnessOpts, "prefer_source"),
 		configOption(cfg, "prefer_source"),
 	)), "managed")
@@ -360,7 +361,7 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 	// 托管版官方 antigravity-acp 二进制为独立 ACP 服务器（如 agy_acp_server.par/.exe），
 	// 直接启动即可，不附加 `agy acp --stdio`，也不使用 `agy clean` 清理路径。
 	args := append([]string(nil), manifest.Args...)
-	extraArgs := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "extra_args"), configOption(cfg, "extra_args")))
+	extraArgs := parseArgsOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "extra_args"), configOption(cfg, "extra_args")))
 	if len(extraArgs) > 0 {
 		args = append(args, extraArgs...)
 	}
@@ -368,16 +369,16 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 	env := buildProcessEnv(cfg, opts.HarnessOptions)
 	poolCfg := resolveHarnessPoolConfig(ctx, deps)
 	skipPermissions := shouldSkipPermissions(cfg, opts.HarnessOptions)
-	rawMode := firstNonEmpty(
+	rawMode := utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "mode"),
 		optionValue(opts.HarnessOptions, "permission_mode"),
 		configOption(cfg, "mode"),
 		configPermissionMode(cfg),
 	)
 	mode := mapAgyMode(rawMode)
-	model := firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
-	effort := firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
-	explicitAddDirs := parseListOption(firstNonEmpty(
+	model := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
+	effort := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
+	explicitAddDirs := parseListOption(utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "add_dir"),
 		optionValue(opts.HarnessOptions, "add_dirs"),
 		configOption(cfg, "add_dir"),
@@ -469,11 +470,11 @@ func prepareAntigravityACPLaunchPlan(
 		baseArgs = append(baseArgs, isoProfile.ExtraACPArgs...)
 	}
 
-	sandbox := isTruthyOption(firstNonEmpty(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox")))
+	sandbox := isTruthyOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "sandbox"), configOption(cfg, "sandbox")))
 	if sandbox {
 		baseArgs = append(baseArgs, "--sandbox")
 	}
-	agent := firstNonEmpty(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
+	agent := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
 	if agent != "" {
 		baseArgs = append(baseArgs, "--agent", agent)
 	}
@@ -482,7 +483,7 @@ func prepareAntigravityACPLaunchPlan(
 		baseArgs = append(baseArgs, "--dangerously-skip-permissions")
 	}
 
-	explicitAddDirs := parseListOption(firstNonEmpty(
+	explicitAddDirs := parseListOption(utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "add_dir"),
 		optionValue(opts.HarnessOptions, "add_dirs"),
 		configOption(cfg, "add_dir"),
@@ -490,8 +491,8 @@ func prepareAntigravityACPLaunchPlan(
 	))
 	addDirs := mergeAllowedDirs(explicitAddDirs, opts.SandboxAllowedPaths)
 
-	logFile := firstNonEmpty(optionValue(opts.HarnessOptions, "log_file"), configOption(cfg, "log_file"))
-	extraArgs := parseArgsOption(firstNonEmpty(optionValue(opts.HarnessOptions, "extra_args"), configOption(cfg, "extra_args")))
+	logFile := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "log_file"), configOption(cfg, "log_file"))
+	extraArgs := parseArgsOption(utility.FirstNonBlank(optionValue(opts.HarnessOptions, "extra_args"), configOption(cfg, "extra_args")))
 
 	// 共享池候选参数严禁携带进程级 --add-dir（防止跨会话 OS 层目录穿透），仅通过会话级 AdditionalDirectories 下发。
 	pooledArgs := append([]string(nil), baseArgs...)
@@ -517,15 +518,15 @@ func prepareAntigravityACPLaunchPlan(
 		len(explicitAddDirs) > 0 ||
 		hasCLIAddDirFlag(extraArgs)
 
-	rawMode := firstNonEmpty(
+	rawMode := utility.FirstNonBlank(
 		optionValue(opts.HarnessOptions, "mode"),
 		optionValue(opts.HarnessOptions, "permission_mode"),
 		configOption(cfg, "mode"),
 		configPermissionMode(cfg),
 	)
 	mode := mapAgyMode(rawMode)
-	model := firstNonEmpty(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
-	effort := firstNonEmpty(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
+	model := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
+	effort := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
 	env := buildProcessEnv(cfg, opts.HarnessOptions)
 
 	baseLaunchCfg := ACPLaunchConfig{
@@ -727,14 +728,14 @@ func antigravityCapabilities(protoName string) *corev1.HarnessCapabilities {
 		}
 	}
 	return &corev1.HarnessCapabilities{
-		SupportsSteer:           false,
-		SupportsFollowUp:        false,
-		SupportsApprovalRewrite: false,
-		SupportsCheckpointUndo:  false,
-		UsesCoreModelCatalog:    false,
-		SupportsSessionResume:   true,
-		SupportsStreaming:       true,
-		SupportsToolApproval:    true,
+		SupportsSteer:                false,
+		SupportsFollowUp:             false,
+		SupportsApprovalRewrite:      false,
+		SupportsCheckpointUndo:       false,
+		UsesCoreModelCatalog:         false,
+		SupportsSessionResume:        true,
+		SupportsStreaming:            true,
+		SupportsToolApproval:         true,
 		SupportsSkillIsolation:       false,
 		SupportsMcpOverride:          true,
 		SupportsConversationRollback: true,
@@ -742,7 +743,7 @@ func antigravityCapabilities(protoName string) *corev1.HarnessCapabilities {
 }
 
 func resolveAntigravityProtocol(cfg *contracts.HarnessConfigEntry, opts map[string]string) string {
-	p := strings.ToLower(firstNonEmpty(
+	p := strings.ToLower(utility.FirstNonBlank(
 		optionValue(opts, "protocol"),
 		configOption(cfg, "protocol"),
 	))
@@ -753,7 +754,7 @@ func resolveAntigravityProtocol(cfg *contracts.HarnessConfigEntry, opts map[stri
 }
 
 func resolveAgyBinary(cfg *contracts.HarnessConfigEntry, opts map[string]string) (string, error) {
-	if explicit := firstNonEmpty(optionValue(opts, "binary_path"), optionValue(opts, "command")); explicit != "" {
+	if explicit := utility.FirstNonBlank(optionValue(opts, "binary_path"), optionValue(opts, "command")); explicit != "" {
 		return resolveExecutable(explicit)
 	}
 	if cfg != nil && strings.TrimSpace(cfg.BinaryPath) != "" {
@@ -813,7 +814,7 @@ func mapAgyMode(mode string) string {
 }
 
 func shouldSkipPermissions(cfg *contracts.HarnessConfigEntry, opts map[string]string) bool {
-	if raw := firstNonEmpty(
+	if raw := utility.FirstNonBlank(
 		optionValue(opts, "dangerously_skip_permissions"),
 		configOption(cfg, "dangerously_skip_permissions"),
 	); raw != "" {
@@ -824,7 +825,7 @@ func shouldSkipPermissions(cfg *contracts.HarnessConfigEntry, opts map[string]st
 			return false
 		}
 	}
-	permMode := firstNonEmpty(
+	permMode := utility.FirstNonBlank(
 		optionValue(opts, "mode"),
 		optionValue(opts, "permission_mode"),
 		configPermissionMode(cfg),
