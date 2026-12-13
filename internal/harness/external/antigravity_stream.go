@@ -218,10 +218,21 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		})
 
 	case "result":
+		sub := strings.ToLower(utility.FirstNonBlank(env.Subtype, env.Status))
+		aborted := sub == "interrupted" || sub == "aborted" || sub == "cancelled" || sub == "canceled"
+		failed := env.IsError || env.Error != "" || sub == "failed" || strings.HasPrefix(sub, "error")
 		s.mu.Lock()
 		turn := s.activeTurn
-		interrupted := turn != nil && turn.interrupted
-		emittedStep := turn != nil && turn.turnEmittedStepUsage
+		if turn == nil || s.boundary.returned {
+			s.mu.Unlock()
+			return
+		}
+		interrupted := turn.interrupted
+		s.boundary.result(turn.id, !interrupted && !failed && sub == "success")
+		if s.boundary.attempted && !aborted && sub != "success" {
+			failed = true
+		}
+		emittedStep := turn.turnEmittedStepUsage
 		lastCW := s.lastContextWindow.Clone()
 		s.mu.Unlock()
 
@@ -248,17 +259,14 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 
 		status := corev1.TurnStatus_TURN_STATUS_COMPLETED
 		errMsg := ""
-		sub := strings.ToLower(utility.FirstNonBlank(env.Subtype, env.Status))
 		switch {
-		case interrupted || sub == "interrupted" || sub == "aborted" || sub == "cancelled" || sub == "canceled":
+		case interrupted || (aborted && !failed):
 			status = corev1.TurnStatus_TURN_STATUS_ABORTED
-		case env.IsError || sub == "error" || sub == "failed":
+		case failed:
 			status = corev1.TurnStatus_TURN_STATUS_FAILED
 			errMsg = utility.FirstNonBlank(env.Error, env.Result, "stream-json turn failed")
 		}
-		if turn != nil {
-			s.settleTurn(turn, status, errMsg, usage)
-		}
+		s.settleTurn(turn, status, errMsg, usage)
 
 	case "error":
 		errMsg := utility.FirstNonBlank(env.Error, env.Text, "stream-json error")

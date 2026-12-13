@@ -20,6 +20,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -47,9 +48,9 @@ type antigravityStreamSession struct {
 
 	events chan contracts.CanonicalEvent // 规范化事件输出通道
 
-	mu                sync.Mutex                       // 保护 activeTurn、externalSessionID、上下文水位与关闭状态标记
-	stdinMu           sync.Mutex                       // 串行化写入 stdinW 的互斥锁
-	boundaryStopSent  bool                             // 本轮仅允许尝试一次非破坏性边界停止
+	mu                sync.Mutex // 保护 activeTurn、externalSessionID、上下文水位与关闭状态标记
+	stdinMu           sync.Mutex // 串行化写入 stdinW 的互斥锁
+	boundary          streamBoundary
 	activeTurn        *activeTurnState                 // 当前活跃交互回合；空闲时为 nil
 	lastContextWindow *contracts.ContextWindowSnapshot // 最近单步真实上下文窗口占用快照
 	metaSubagents     map[string]struct{}              // 已宣告过的 stream-json L2 虚拟子代理 ID（"meta:<parentToolUseId>"）集合
@@ -131,8 +132,12 @@ func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contract
 		reposSummary = s.registeredReposSummary
 		s.summaryInjected = true
 	}
+	if s.boundary.unsafe {
+		s.mu.Unlock()
+		return contracts.TurnHandle{}, fmt.Errorf("%w: antigravity boundary stop unconfirmed", contracts.ErrPreconditionFailed)
+	}
 	s.activeTurn = turn
-	s.boundaryStopSent = false
+	s.boundary = streamBoundary{}
 	s.mu.Unlock()
 
 	promptText := input.Prompt
@@ -244,18 +249,32 @@ func (s *antigravityStreamSession) StopAtBoundary(ctx context.Context, turnID st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	turn := s.activeTurn
-	if turnID == "" || turn == nil || turn.id != turnID || turn.interrupted || s.boundaryStopSent ||
+	if turnID != "" && s.boundary.passedID == turnID {
+		return delivery.ErrBoundaryPassed
+	}
+	if turnID == "" || turn == nil || turn.id != turnID || turn.interrupted || s.boundary.attempted || s.boundary.returned ||
 		s.closed || s.closing || s.exited || s.stdinW == nil {
 		return fmt.Errorf("%w: antigravity turn not available for boundary stop", contracts.ErrPreconditionFailed)
 	}
 	ctrl := []byte(`{"type":"control_request","subtype":"interrupt"}` + "\n")
-	return writeBoundaryInterrupt(ctx, s.stdinW, ctrl, &s.boundaryStopSent)
+	err := writeBoundaryInterrupt(ctx, s.stdinW, ctrl, &s.boundary.attempted)
+	s.boundary.watch(err, func() {
+		s.mu.Lock()
+		if s.activeTurn != turn || s.boundary.returned || s.closing {
+			s.mu.Unlock()
+			return
+		}
+		s.boundary.unsafe = true
+		s.mu.Unlock()
+		s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_FAILED, "antigravity boundary stop timed out", nil)
+	})
+	return err
 }
 
 func (s *antigravityStreamSession) Interrupt(_ context.Context, turnID string, _ string) error {
 	s.mu.Lock()
 	turn := s.activeTurn
-	if turn == nil || (turnID != "" && turn.id != turnID) {
+	if turn == nil || (turnID != "" && turn.id != turnID) || s.boundary.attempted || s.boundary.returned {
 		s.mu.Unlock()
 		return nil
 	}
@@ -382,10 +401,11 @@ func (s *antigravityStreamSession) watchProcess() {
 	s.exitErr = waitErr
 	closing := s.closing
 	turn := s.activeTurn
+	interrupted := turn != nil && turn.interrupted && !s.boundary.attempted
 	s.mu.Unlock()
 
 	if !closing && turn != nil {
-		if turn.interrupted {
+		if interrupted {
 			s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_ABORTED, "", nil)
 		} else {
 			tail := strings.TrimSpace(s.stderrBuf.String())
@@ -411,10 +431,20 @@ func (s *antigravityStreamSession) settleTurn(turn *activeTurnState, status core
 	if turn == nil {
 		return
 	}
-	s.mu.Lock()
-	ctxWin := s.lastContextWindow.Clone()
-	s.mu.Unlock()
 	turn.settledOnce.Do(func() {
+		s.mu.Lock()
+		ctxWin := s.lastContextWindow.Clone()
+		if s.activeTurn == turn && s.boundary.attempted {
+			s.boundary.timer.Stop()
+			if !s.boundary.returned || s.boundary.unsafe {
+				s.boundary.unsafe = true
+				status = corev1.TurnStatus_TURN_STATUS_FAILED
+				if errMsg == "" {
+					errMsg = "antigravity boundary stop unconfirmed"
+				}
+			}
+		}
+		s.mu.Unlock()
 		// 先释放驱动槽位，再允许 Actor 在整轮终态后启动追问。
 		s.clearTurn(turn)
 		s.emit(contracts.CanonicalEvent{

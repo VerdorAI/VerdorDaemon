@@ -110,6 +110,22 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 	for i, r := range batch {
 		ids[i], parts[i] = r.ClientCmdID, r.Text
 	}
+	// Bamboo 等驱动先校验并冻结模型，失败时消息仍为 pending，用户可直接取回。
+	start := a.harness.StartTurn
+	provider, model := b.provider, b.model
+	if preparer, ok := a.harness.(contracts.TurnPreparer); ok {
+		prepared, err := preparer.PrepareTurn(ctx, provider, model)
+		if err != nil || prepared.Start == nil {
+			a.pauseDeliveries()
+			a.emitModeSwitchNotice(ctx, "warning", "steer_model_unavailable", "插队消息未发送：模型不可用，请取回消息并检查配置。")
+			return false
+		}
+		provider, model, start = prepared.ModelProvider, prepared.ModelID, prepared.Start
+	}
+	if !a.deliveryScopeCurrent() {
+		a.pauseDeliveries()
+		return false
+	}
 	q := d.snapshot()
 	q.DeliveryId, q.DeliveryState = ids[0], "dispatching"
 	if _, err := a.commitDelivery(ctx, q, nil, ids...); err != nil {
@@ -131,7 +147,13 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 	if requested {
 		prompt = "请按以下补充要求继续当前未完成的任务：\n\n" + prompt
 	}
-	handle, err := a.harness.StartTurn(ctx, contracts.TurnInput{TurnID: segment, Prompt: prompt, ModelProvider: b.provider, ModelID: b.model})
+	var handle contracts.TurnHandle
+	var err error
+	if !a.deliveryScopeCurrent() {
+		err = contracts.ErrPreconditionFailed
+	} else {
+		handle, err = start(ctx, contracts.TurnInput{TurnID: segment, Prompt: prompt, ModelProvider: provider, ModelID: model})
+	}
 	result := steerResult{gen: a.harnessGen, err: err}
 	for _, r := range batch {
 		a.recordSteerResult(r, result)

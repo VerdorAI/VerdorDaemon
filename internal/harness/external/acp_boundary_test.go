@@ -19,12 +19,15 @@ import (
 
 func TestACPBoundaryAfterPromptReturn(t *testing.T) {
 	// 不提供连接：响应已抵达时不应有任何写操作。
-	s := &acpSession{promptReturned: true, activeTurn: &activeTurnState{id: "T"}}
+	s := &acpSession{promptReturned: true, boundaryPassedID: "T", activeTurn: &activeTurnState{id: "T"}}
 	if err := s.StopAtBoundary(t.Context(), "stale"); !errors.Is(err, contracts.ErrPreconditionFailed) {
 		t.Fatalf("stale target accepted: %v", err)
 	}
 	for _, active := range []*activeTurnState{s.activeTurn, nil} {
 		s.activeTurn = active
+		if !errors.Is(s.StopAtBoundary(t.Context(), "other"), contracts.ErrPreconditionFailed) {
+			t.Fatal("wrong turn accepted after release")
+		}
 		if err := s.StopAtBoundary(t.Context(), "T"); !errors.Is(err, delivery.ErrBoundaryPassed) || s.boundary != nil {
 			t.Fatalf("unexpected stop after prompt returned: %v", err)
 		}
@@ -32,7 +35,7 @@ func TestACPBoundaryAfterPromptReturn(t *testing.T) {
 }
 
 func TestACPStopAtBoundary(t *testing.T) {
-	for _, mode := range []string{"cancelled", "response-before-write", "timeout", "disconnect", "rpc-error"} {
+	for _, mode := range []string{"cancelled", "response-before-write", "timeout", "disconnect", "rpc-error", "unknown-reason"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.Background()
@@ -123,6 +126,8 @@ func TestACPStopAtBoundary(t *testing.T) {
 					time.Sleep(acpBoundaryTimeout)
 				case "disconnect":
 					responses.Close()
+				case "unknown-reason":
+					reply(id, "unexpected")
 				case "rpc-error":
 					fmt.Fprintf(responses, `{"jsonrpc":"2.0","id":%d,"error":{"code":-32603,"message":"failed"}}`+"\n", id)
 				}

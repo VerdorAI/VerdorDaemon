@@ -33,14 +33,26 @@ FROM session_deliveries WHERE session_id = ? AND client_cmd_id = ?`, sessionID, 
 	return &r, nil
 }
 
-// ListDeliveries 按首次受理序号列出待发送、投递中及结果未知的记录。
+// RecoverInterruptedDeliveries 在常驻 Daemon 获得主机排他锁后、启动 Actor 前调用。
+// 只有原进程能知道发包是否成功；不重放、不伪造已送达，也不触碰真正的待发项。
+func (s *SQLiteStore) RecoverInterruptedDeliveries(ctx context.Context) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.sqlDB.ExecContext(ctx, `UPDATE session_deliveries SET state='unknown' WHERE state='dispatching'`)
+	if err != nil {
+		return fmt.Errorf("recover interrupted deliveries: %w", err)
+	}
+	return nil
+}
+
+// ListDeliveries 按受理顺序返回未执行、在途及尚未被用户核对的记录。
 func (s *SQLiteStore) ListDeliveries(ctx context.Context, sessionID string) ([]contracts.DeliveryRecord, error) {
 	return queryDeliveries(ctx, s.sqlDB, sessionID)
 }
 
 func queryDeliveries(ctx context.Context, q queryRower, sessionID string) ([]contracts.DeliveryRecord, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+deliveryColumns+`
-FROM session_deliveries WHERE session_id = ? AND state IN ('pending','dispatching','unknown') ORDER BY seq`, sessionID)
+FROM session_deliveries WHERE session_id = ? AND state IN ('pending','dispatching','unknown','rejected') ORDER BY seq`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("list deliveries: %w", err)
 	}
@@ -98,6 +110,29 @@ func (s *SQLiteStore) UpdateDeliveriesTx(ctx context.Context, sessionID string, 
 	}
 	var from string
 	switch state {
+	case "acknowledged":
+		// 复用 v18 终态 cleared。用户核对只消除提醒，不能修改在途/待发项。
+		if len(ids) != 1 {
+			return 0, fmt.Errorf("%w: expected one delivery issue", contracts.ErrInvalidArgument)
+		}
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		return s.appendEventTxLocked(ctx, sessionID, event, nil, nil, func(tx *sql.Tx, _ uint64) error {
+			res, err := tx.ExecContext(ctx, `UPDATE session_deliveries SET state='cleared' WHERE session_id=? AND client_cmd_id=? AND state IN ('unknown','rejected')`, sessionID, ids[0])
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return fmt.Errorf("%w: delivery is not awaiting review", contracts.ErrPreconditionFailed)
+			}
+			return nil
+		})
+	case "withdrawn":
+		from, state = "pending", "cleared"
 	case "cleared", "dispatching":
 		from = "pending"
 	case "accepted", "rejected", "unknown":

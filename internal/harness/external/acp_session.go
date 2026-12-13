@@ -23,9 +23,9 @@ import (
 // ==============================
 
 var (
-	_ contracts.HarnessSession           = (*acpSession)(nil)
-	_ contracts.ConfigOptionsSession     = (*acpSession)(nil)
-	_ contracts.WorkspaceSyncableSession = (*acpSession)(nil)
+	_ contracts.HarnessSession              = (*acpSession)(nil)
+	_ contracts.ConfigOptionsSession        = (*acpSession)(nil)
+	_ contracts.WorkspaceSyncableSession    = (*acpSession)(nil)
 	_ contracts.PoolMetadataSession         = (*acpSession)(nil)
 	_ contracts.RemoteDeletableSession      = (*acpSession)(nil)
 	_ contracts.SlashCommandsSession        = (*acpSession)(nil)
@@ -124,32 +124,33 @@ type acpSession struct {
 	events chan contracts.CanonicalEvent // 向上层输出规范化事件的通道
 	emitMu sync.RWMutex                  // 协调 emit 发送与 events 通道关闭，杜绝并发关闭导致的 send on closed channel
 
-	mu                  sync.Mutex                       // 保护活跃回合、工具追踪、审批表、配置项快照、上下文水位、待注入系统提示与关闭状态标记
-	boundary            *acpBoundaryStop                 // 边界停止写入屏障；失败时保留，禁止复用不确定的会话
-	promptReturned      bool                             // 主请求已返回，禁止向正在结算的轮补发取消
-	promptGroup         *acpPromptGroup                  // 仅已核验的同轮插入代理使用
-	activeTurn          *activeTurnState                 // 当前正在执行的活跃回合状态；空闲时为 nil
-	lastContextWindow   *contracts.ContextWindowSnapshot // 最近一次由代理上报的真实上下文窗口占用快照
-	pendingSystemPrompt string                           // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
-	configOptions       []*corev1.SessionConfigOption    // 会话握手及运行中最新水合的动态配置项列表
-	availableModes      []acp.SessionMode                // 握手阶段 ACP 返回的可用模式集合
-	currentMode         string                           // 当前 ACP 会话模式标识
-	toolCalls             map[string]*trackedToolCall             // 按复合键（subagentID + "\x00" + toolCallID）追踪中的工具元数据
-	pendingApprovals      map[string]*pendingApproval             // 等待用户裁决的阻塞权限/征询请求映射表
-	pendingElicitations   map[acp.ElicitationId]*pendingApproval  // 按 ElicitationId 索引的挂起 URL Mode 征询表
-	subagents             map[acp.SessionId]*acpSubagentBinding   // 按子会话 ID 索引的已宣告 L1 外部子代理绑定表
+	mu                    sync.Mutex                                  // 保护活跃回合、工具追踪、审批表、配置项快照、上下文水位、待注入系统提示与关闭状态标记
+	boundary              *acpBoundaryStop                            // 边界停止写入屏障；失败时保留，禁止复用不确定的会话
+	promptReturned        bool                                        // 主请求已返回，禁止向正在结算的轮补发取消
+	boundaryPassedID      string                                      // 仅记录未请求停止且自然结束的目标轮，保留到下一轮开始。
+	promptGroup           *acpPromptGroup                             // 仅已核验的同轮插入代理使用
+	activeTurn            *activeTurnState                            // 当前正在执行的活跃回合状态；空闲时为 nil
+	lastContextWindow     *contracts.ContextWindowSnapshot            // 最近一次由代理上报的真实上下文窗口占用快照
+	pendingSystemPrompt   string                                      // 代理不支持 SessionCapabilities.SystemPrompt 时，留待首轮前导注入的系统指令
+	configOptions         []*corev1.SessionConfigOption               // 会话握手及运行中最新水合的动态配置项列表
+	availableModes        []acp.SessionMode                           // 握手阶段 ACP 返回的可用模式集合
+	currentMode           string                                      // 当前 ACP 会话模式标识
+	toolCalls             map[string]*trackedToolCall                 // 按复合键（subagentID + "\x00" + toolCallID）追踪中的工具元数据
+	pendingApprovals      map[string]*pendingApproval                 // 等待用户裁决的阻塞权限/征询请求映射表
+	pendingElicitations   map[acp.ElicitationId]*pendingApproval      // 按 ElicitationId 索引的挂起 URL Mode 征询表
+	subagents             map[acp.SessionId]*acpSubagentBinding       // 按子会话 ID 索引的已宣告 L1 外部子代理绑定表
 	earlySubagentUpdates  map[acp.SessionId][]acp.SessionNotification // 1:1 模式下早于 subagent_update/SessionReference 到达的子会话事件前置缓冲
-	earlySubagentOrder    []acp.SessionId                         // 前置缓冲子会话插入顺序，用于超限 FIFO 淘汰
-	subagentMessageRoutes map[string]subagentMessageRoute         // 跨会话消息 messageId -> (sender, recipient) 路由表，供 SessionMessageChunk 补齐归属
-	nativeSubagentsActive bool                                    // 一旦收到真实 L1 subagent_update 即置 true，用于压制同会话 L2 虚拟条目防双卡片
-	toolCallToL1Child     map[string]string                       // 父 toolCallId 到已关联 L1 子会话 ID 的映射表（用于 L1/L2 去重）
-	metaSubagents         map[string]struct{}                     // 已宣告过的 L2 虚拟子代理 ID（"meta:<tcID>"）集合
-	compactions           map[string]*acpCompactionState          // 按 compactionId 追踪中的结构化上下文压缩状态与摘要缓冲
-	availableCommands     []acp.AvailableCommand                  // 代理经 available_commands_update 上报的动态斜杠命令列表
-	closing               bool                                    // 标记 Close 已被调用并进入收尾阶段
-	closed              bool                             // 标记会话已完全关闭且不再接受发送事件
-	exitErr             error                            // 子进程 Wait 返回的退出错误
-	exited              bool                             // 标记子进程已退出
+	earlySubagentOrder    []acp.SessionId                             // 前置缓冲子会话插入顺序，用于超限 FIFO 淘汰
+	subagentMessageRoutes map[string]subagentMessageRoute             // 跨会话消息 messageId -> (sender, recipient) 路由表，供 SessionMessageChunk 补齐归属
+	nativeSubagentsActive bool                                        // 一旦收到真实 L1 subagent_update 即置 true，用于压制同会话 L2 虚拟条目防双卡片
+	toolCallToL1Child     map[string]string                           // 父 toolCallId 到已关联 L1 子会话 ID 的映射表（用于 L1/L2 去重）
+	metaSubagents         map[string]struct{}                         // 已宣告过的 L2 虚拟子代理 ID（"meta:<tcID>"）集合
+	compactions           map[string]*acpCompactionState              // 按 compactionId 追踪中的结构化上下文压缩状态与摘要缓冲
+	availableCommands     []acp.AvailableCommand                      // 代理经 available_commands_update 上报的动态斜杠命令列表
+	closing               bool                                        // 标记 Close 已被调用并进入收尾阶段
+	closed                bool                                        // 标记会话已完全关闭且不再接受发送事件
+	exitErr               error                                       // 子进程 Wait 返回的退出错误
+	exited                bool                                        // 标记子进程已退出
 
 	closedCh     chan struct{} // Close 或父进程退出时立即关闭的停机广播通道
 	eventsClosed chan struct{} // events 通道关闭前先关闭的解除阻塞信号通道
@@ -427,6 +428,7 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 	}
 	s.activeTurn = turn
 	s.promptReturned = false
+	s.boundaryPassedID = ""
 	if s.caps != nil && s.caps.SupportsSteer {
 		s.promptGroup = &acpPromptGroup{}
 	}
@@ -473,6 +475,9 @@ func (s *acpSession) runTurn(
 	}
 	s.promptReturned = true
 	boundary := s.boundary
+	if boundary == nil && err == nil && resp.StopReason == acp.StopReasonEndTurn && !turn.interrupted {
+		s.boundaryPassedID = turn.id
+	}
 	if boundary != nil {
 		s.mu.Unlock()
 		<-boundary.written
@@ -557,6 +562,9 @@ func (s *acpSession) runTurn(
 				errMsg = fmt.Sprintf("%s (process exited)", errMsg)
 			}
 		}
+	case boundary != nil && resp.StopReason != acp.StopReasonCancelled && resp.StopReason != acp.StopReasonEndTurn:
+		status = corev1.TurnStatus_TURN_STATUS_FAILED
+		errMsg = fmt.Sprintf("unexpected ACP boundary stop reason: %q", resp.StopReason)
 	case boundary != nil || resp.StopReason == acp.StopReasonCancelled || interrupted:
 		status = corev1.TurnStatus_TURN_STATUS_ABORTED
 	}

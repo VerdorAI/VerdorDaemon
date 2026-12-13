@@ -81,7 +81,7 @@ func TestDeliveryMigrationAndRecovery(t *testing.T) {
 	}
 	r.Seq, r.State = 1, "unknown"
 	got, err := s.ListDeliveries(ctx, "s")
-	if err != nil || len(got) != 3 || got[0] != r || got[1].ClientCmdID != "a" || got[2].ClientCmdID != "b" {
+	if err != nil || len(got) != 4 || got[0] != r || got[1].ClientCmdID != "a" || got[2].ClientCmdID != "b" || got[3].ClientCmdID != "d" || got[3].State != "rejected" {
 		t.Fatalf("recovered: %+v, %v", got, err)
 	}
 	snapshot, err := s.GetSnapshotDataWindow(ctx, "s", 1, 1)

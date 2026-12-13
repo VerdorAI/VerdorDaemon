@@ -20,10 +20,10 @@ type DeliveryRecord struct {
 type DeliveryStore interface {
 	// GetDelivery 按会话与命令 ID 查询任意状态的记录；不存在时返回 nil, nil。
 	GetDelivery(ctx context.Context, sessionID, cmdID string) (*DeliveryRecord, error)
-	// ListDeliveries 按受理顺序返回 pending、dispatching 和 unknown 记录。
+	// ListDeliveries 按受理顺序返回 pending、dispatching、unknown 和 rejected 记录。
 	ListDeliveries(ctx context.Context, sessionID string) ([]DeliveryRecord, error)
 	// AppendDeliveryTx 同事务写入首次受理记录与事件；相同命令重试返回原序号。
 	AppendDeliveryTx(ctx context.Context, record DeliveryRecord, event *StoredEvent) (uint64, error)
-	// UpdateDeliveriesTx 清除 pending、领取待插队批次（pending → dispatching）或记录在途结果；事件必传。
+	// UpdateDeliveriesTx 按前态领取、撤回、清除或确认投递结果；事件必传，确认不代表已消费。
 	UpdateDeliveriesTx(ctx context.Context, sessionID string, ids []string, state string, event *StoredEvent) (uint64, error)
 }

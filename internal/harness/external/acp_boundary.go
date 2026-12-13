@@ -39,7 +39,7 @@ func (s *acpSession) StopAtBoundary(ctx context.Context, turnID string) error {
 	turn := s.activeTurn
 	// 工具完成帧仍在 Actor 队列中时，原 Prompt 可能已经返回甚至释放槽位。
 	// 此时绝不补发会话级 Cancel，也不把尚未消费的正常终态误判为停止失败。
-	if turnID != "" && s.promptReturned && s.boundary == nil && (turn == nil || turn.id == turnID) {
+	if turnID != "" && s.boundaryPassedID == turnID && s.boundary == nil && (turn == nil || turn.id == turnID) {
 		s.mu.Unlock()
 		return delivery.ErrBoundaryPassed
 	}

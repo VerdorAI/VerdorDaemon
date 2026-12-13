@@ -52,6 +52,10 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		nowMs = time.Now().UnixMilli()
 	}
 	// 对外保持原宿主轮；前段迟到通知不得混入续跑段。
+	// 已停止或已结算的续跑段不能再次结算空宿主轮。
+	if ev.TurnID != "" && a.session.ActiveTurnID == "" && ev.TurnID == a.delivery.boundary.segment {
+		return
+	}
 	if ev.TurnID != "" && a.delivery.boundary.segment != "" {
 		if ev.TurnID != a.delivery.boundary.segment {
 			return

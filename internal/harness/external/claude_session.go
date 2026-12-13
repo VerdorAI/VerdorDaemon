@@ -18,6 +18,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -75,7 +76,8 @@ type claudeSession struct {
 	turnCancelCh      chan struct{}
 	turnDoneCh        chan struct{}
 	interruptedTurn   bool
-	boundaryStopSent  bool // 本轮已尝试边界停止；写入结果不明时也不得重发
+	boundary          streamBoundary
+	boundaryRequestID string // 仅匹配本轮 interrupt 的控制回执。
 	lastUserUUID      string
 	lastAssistantUUID string
 	turnUserUUID      string
@@ -307,11 +309,16 @@ func (s *claudeSession) StartTurn(ctx context.Context, input contracts.TurnInput
 		s.stateMu.Unlock()
 		return contracts.TurnHandle{}, fmt.Errorf("%w: another turn is already active", contracts.ErrPreconditionFailed)
 	}
+	if s.boundary.unsafe {
+		s.stateMu.Unlock()
+		return contracts.TurnHandle{}, fmt.Errorf("%w: claude boundary stop unconfirmed", contracts.ErrPreconditionFailed)
+	}
 	s.activeTurnID = turnID
 	s.turnCancelCh = make(chan struct{})
 	s.turnDoneCh = make(chan struct{})
 	s.interruptedTurn = false
-	s.boundaryStopSent = false
+	s.boundary = streamBoundary{}
+	s.boundaryRequestID = ""
 	s.turnUserUUID = ""
 	clear(s.toolNames)
 	clear(s.toolStartTimes)
@@ -342,25 +349,42 @@ func (s *claudeSession) FollowUp(_ context.Context, _ string) error {
 // StopAtBoundary 仅向当前轮发送一次 interrupt，不取消审批、等待回执或终止进程。
 // 返回 nil 只表示控制帧已写入；调用方必须等真实 result 结算后才能续发。
 func (s *claudeSession) StopAtBoundary(ctx context.Context, turnID string) error {
-	if !s.writeMu.TryLock() {
-		return fmt.Errorf("%w: claude writer busy", contracts.ErrPreconditionFailed)
-	}
-	defer s.writeMu.Unlock()
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
-	if turnID == "" || s.activeTurnID != turnID || s.interruptedTurn || s.boundaryStopSent ||
+	if turnID != "" && s.boundary.passedID == turnID {
+		return delivery.ErrBoundaryPassed
+	}
+	if turnID == "" || s.activeTurnID != turnID || s.interruptedTurn || s.boundary.attempted || s.boundary.returned ||
 		s.closed || s.closing || s.stdin == nil || len(s.pendingApprovals) != 0 || len(s.toolStartTimes) != 0 {
 		return fmt.Errorf("%w: claude turn not available for boundary stop", contracts.ErrPreconditionFailed)
 	}
+	s.boundaryRequestID = fmt.Sprintf("req-%d", s.ctrlSeq.Add(1))
 	frame, err := json.Marshal(claudeOutboundControlRequest{
 		Type:      "control_request",
-		RequestID: fmt.Sprintf("req-%d", s.ctrlSeq.Add(1)),
+		RequestID: s.boundaryRequestID,
 		Request:   map[string]string{"subtype": "interrupt"},
 	})
 	if err != nil {
 		return err
 	}
-	return writeBoundaryInterrupt(ctx, s.stdin, append(frame, '\n'), &s.boundaryStopSent)
+	if !s.writeMu.TryLock() {
+		return fmt.Errorf("%w: claude writer busy", contracts.ErrPreconditionFailed)
+	}
+	defer s.writeMu.Unlock()
+	err = writeBoundaryInterrupt(ctx, s.stdin, append(frame, '\n'), &s.boundary.attempted)
+	done := s.turnDoneCh
+	s.boundary.watch(err, func() {
+		s.stateMu.Lock()
+		if s.turnDoneCh != done || s.activeTurnID != turnID || s.boundary.returned || s.closing {
+			s.stateMu.Unlock()
+			return
+		}
+		s.boundary.unsafe = true
+		s.finishActiveTurnLocked(turnID)
+		s.stateMu.Unlock()
+		s.emitter.EmitSettled(corev1.TurnStatus_TURN_STATUS_FAILED, "claude boundary stop timed out")
+	})
+	return err
 }
 
 // 两种 stream-json 都没有目标轮字段。调用方持有写锁和轮次锁，限时写入，
@@ -386,12 +410,16 @@ func writeBoundaryInterrupt(ctx context.Context, stdin *os.File, frame []byte, a
 	return nil
 }
 
-func (s *claudeSession) Interrupt(ctx context.Context, _ string, _ string) error {
+func (s *claudeSession) Interrupt(ctx context.Context, turnID string, _ string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	s.stateMu.Lock()
 	activeTurn := s.activeTurnID
+	if (turnID != "" && turnID != activeTurn) || s.boundary.attempted || s.boundary.returned {
+		s.stateMu.Unlock()
+		return nil
+	}
 	doneCh := s.turnDoneCh
 	cancelCh := s.turnCancelCh
 	if activeTurn != "" {
@@ -733,9 +761,13 @@ func (s *claudeSession) runProcessLoops(
 	s.stateMu.Lock()
 	activeTurn := s.activeTurnID
 	closing := s.closing
-	interrupted := s.interruptedTurn
+	interrupted := s.interruptedTurn && !s.boundary.attempted
 	restarting := s.proc != mp
 	if !restarting {
+		if activeTurn != "" && s.boundary.attempted {
+			s.boundary.timer.Stop()
+			s.boundary.unsafe = true
+		}
 		s.activeTurnID = ""
 		if s.turnDoneCh != nil {
 			select {
@@ -912,6 +944,13 @@ func (s *claudeSession) handleInboundLine(line []byte) {
 	switch frame.Type {
 	case "control_response":
 		if frame.Response != nil {
+			if frame.Response.Subtype != "success" || frame.Response.Error != "" {
+				s.stateMu.Lock()
+				if s.boundary.attempted && !s.boundary.returned && frame.Response.RequestID == s.boundaryRequestID {
+					s.boundary.unsafe = true
+				}
+				s.stateMu.Unlock()
+			}
 			s.ctrlMu.Lock()
 			ch := s.pendingControls[frame.Response.RequestID]
 			s.ctrlMu.Unlock()
@@ -1069,6 +1108,19 @@ func (s *claudeSession) handleUserFrame(frame claudeInboundFrame) {
 }
 
 func (s *claudeSession) handleResultFrame(frame claudeInboundFrame) {
+	s.stateMu.Lock()
+	activeTurn := s.activeTurnID
+	if activeTurn == "" || s.boundary.returned {
+		s.stateMu.Unlock()
+		return
+	}
+	interrupted := s.interruptedTurn
+	failed := frame.IsError || len(frame.Errors) != 0 || strings.HasPrefix(frame.Subtype, "error")
+	s.boundary.result(activeTurn, !interrupted && !failed && frame.Subtype == "success")
+	if s.boundary.attempted {
+		failed = failed || s.boundary.unsafe || (frame.Subtype != "success" && frame.Subtype != "interrupted")
+	}
+	s.stateMu.Unlock()
 	if sid := strings.TrimSpace(frame.SessionID); sid != "" {
 		s.stateMu.Lock()
 		s.externalSessionID = sid
@@ -1113,21 +1165,13 @@ func (s *claudeSession) handleResultFrame(frame claudeInboundFrame) {
 		})
 	}
 
-	s.stateMu.Lock()
-	activeTurn := s.activeTurnID
-	interrupted := s.interruptedTurn
-	s.stateMu.Unlock()
-
-	if activeTurn == "" {
-		return
-	}
 	s.finishActiveTurn(activeTurn)
 
 	status := corev1.TurnStatus_TURN_STATUS_COMPLETED
 	errMsg := ""
-	if interrupted || frame.Subtype == "interrupted" {
+	if interrupted || (!failed && frame.Subtype == "interrupted") {
 		status = corev1.TurnStatus_TURN_STATUS_ABORTED
-	} else if frame.IsError || frame.Subtype == "error_during_execution" || frame.Subtype == "error_max_turns" {
+	} else if failed {
 		status = corev1.TurnStatus_TURN_STATUS_FAILED
 		if len(frame.Errors) > 0 {
 			errMsg = strings.Join(frame.Errors, "; ")
@@ -1209,6 +1253,11 @@ func (s *claudeSession) scopedEmitterForParentTool(parentToolUseID string) harne
 
 func (s *claudeSession) finishActiveTurn(turnID string) {
 	s.stateMu.Lock()
+	s.finishActiveTurnLocked(turnID)
+	s.stateMu.Unlock()
+}
+
+func (s *claudeSession) finishActiveTurnLocked(turnID string) {
 	if s.activeTurnID == turnID || turnID == "" {
 		s.activeTurnID = ""
 		if s.turnDoneCh != nil {
@@ -1219,7 +1268,6 @@ func (s *claudeSession) finishActiveTurn(turnID string) {
 			}
 		}
 	}
-	s.stateMu.Unlock()
 }
 
 func parseClaudeApprovalInputObject(updatedRaw, origRaw string) (map[string]any, error) {

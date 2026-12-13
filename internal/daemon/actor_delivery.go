@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -21,6 +22,7 @@ type actorDelivery struct {
 	boundary                  boundaryDelivery
 	store                     contracts.DeliveryStore
 	settings                  func() (bool, bool)
+	issues                    []contracts.DeliveryRecord // 只供人工核对，绝不参与出队
 	pending                   []contracts.DeliveryRecord
 	steering                  []contracts.DeliveryRecord
 	engineSteer, engineFollow []string
@@ -63,6 +65,11 @@ func (a *SessionActor) deliveryTopology() uint64 {
 	return a.topoEpoch
 }
 
+func (a *SessionActor) deliveryScopeCurrent() bool {
+	d := &a.delivery
+	return !d.paused.Load() && d.generation == a.harnessGen && d.topology == a.deliveryTopology() && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil
+}
+
 // 冷启动绝不从 SQLite 自动重放：原引擎可能在断线前已读到指令。
 func (a *SessionActor) restoreDeliveries() {
 	d := &a.delivery
@@ -72,18 +79,30 @@ func (a *SessionActor) restoreDeliveries() {
 	rows, err := d.store.ListDeliveries(context.Background(), a.sessionID)
 	d.restoreErr = err
 	for _, r := range rows {
-		if r.State == "pending" {
-			d.addPending(r)
-		}
+		d.restoreRecord(r)
 	}
 	d.paused.Store(d.hasPending() || err != nil)
 }
 
+func (d *actorDelivery) restoreRecord(r contracts.DeliveryRecord) {
+	switch r.State {
+	case "pending":
+		d.addPending(r)
+	case "unknown", "rejected":
+		d.issues = append(d.issues, r)
+	}
+}
+
 func (d *actorDelivery) snapshot() *corev1.QueueUpdatedEvent {
-	q := &corev1.QueueUpdatedEvent{Paused: d.paused.Load(), Steering: append([]string(nil), d.engineSteer...)}
+	q := &corev1.QueueUpdatedEvent{Paused: d.paused.Load(), IssuesComplete: d.restoreErr == nil}
+	for _, r := range d.issues {
+		q.Issues = append(q.Issues, deliveryIssue(r))
+	}
 	for _, r := range d.boundary.items {
 		q.Steering = append(q.Steering, r.Text)
+		q.SteeringIds = append(q.SteeringIds, r.ClientCmdID)
 	}
+	q.Steering = append(q.Steering, d.engineSteer...)
 	for _, r := range d.pending {
 		q.FollowUp = append(q.FollowUp, r.Text)
 		q.FollowUpIds = append(q.FollowUpIds, r.ClientCmdID)
@@ -98,9 +117,7 @@ func (p *DaemonCorePool) deliverySnapshot(snap *contracts.SessionSnapshotData) *
 	p.mu.RUnlock()
 	var view actorDelivery
 	for _, r := range snap.Deliveries {
-		if r.State == "pending" {
-			view.addPending(r)
-		}
+		view.restoreRecord(r)
 	}
 	view.paused.Store(view.hasPending() && (actor == nil || actor.delivery.paused.Load()))
 	q := view.snapshot()
@@ -108,7 +125,7 @@ func (p *DaemonCorePool) deliverySnapshot(snap *contracts.SessionSnapshotData) *
 		if r.State != "pending" {
 			q.DeliveryId = r.ClientCmdID
 			q.DeliveryState = r.State
-			if actor == nil {
+			if actor == nil && r.State == "dispatching" {
 				q.DeliveryState = "unknown"
 			}
 		}
@@ -170,6 +187,8 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 	if d.restoreErr != nil {
 		return nil, mapDomainError(d.restoreErr)
 	}
+	// 在存储 I/O 前绑定当前范围，不能在写入后把旧批次重新归到新拓扑。
+	epoch := a.deliveryTopology()
 	old, err := d.store.GetDelivery(ctx, a.sessionID, req.ClientCmdId)
 	if err != nil {
 		return nil, mapDomainError(err)
@@ -192,17 +211,21 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 		}
 		return nil, status.Error(codes.FailedPrecondition, "delivery target is no longer active")
 	}
-	if a.harness == nil || a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || d.paused.Load() {
+	if !d.hasPending() && len(d.steering) == 0 {
+		d.generation = a.harnessGen
+		d.topology = epoch
+	}
+	if a.harness == nil || !a.deliveryScopeCurrent() {
 		return nil, status.Error(codes.FailedPrecondition, "delivery unavailable; recover paused messages first")
 	}
 	// 限制单次快照及事件大小，不能挤掉早先已受理的消息。
 	size := len(text)
-	for _, queue := range [][]contracts.DeliveryRecord{d.pending, d.steering, d.boundary.items} {
+	for _, queue := range [][]contracts.DeliveryRecord{d.pending, d.steering, d.boundary.items, d.issues} {
 		for _, item := range queue {
 			size += len(item.Text)
 		}
 	}
-	if size > 256<<10 || len(d.pending)+len(d.steering)+len(d.boundary.items) >= 64 || len(req.ClientCmdId) > 256 {
+	if size > 256<<10 || len(d.pending)+len(d.steering)+len(d.boundary.items)+len(d.issues) >= 64 || len(req.ClientCmdId) > 256 {
 		return nil, status.Error(codes.ResourceExhausted, "session delivery queue full")
 	}
 	item := contracts.DeliveryRecord{SessionID: a.sessionID, ClientCmdID: req.ClientCmdId, ClientID: client.ID, ClientKind: client.Kind, Intent: string(intent), Text: text, TargetTurnID: a.session.ActiveTurnID, State: "pending"}
@@ -210,7 +233,8 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 	if intent == delivery.Steer && native {
 		item.State = "dispatching"
 	} else if intent == delivery.Steer {
-		q.Steering = append(q.Steering, text)
+		q.Steering = slices.Insert(q.Steering, len(q.SteeringIds), text)
+		q.SteeringIds = append(q.SteeringIds, item.ClientCmdID)
 	} else {
 		q.FollowUp = append(q.FollowUp, text)
 		q.FollowUpIds = append(q.FollowUpIds, item.ClientCmdID)
@@ -228,12 +252,10 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 			a.startSteer()
 		}
 	} else {
-		if !d.hasPending() {
-			d.generation = a.harnessGen
-			d.topology = a.deliveryTopology()
-		}
 		d.addPending(item)
-		if intent == delivery.Steer {
+		if !a.deliveryScopeCurrent() {
+			a.pauseDeliveries()
+		} else if intent == delivery.Steer {
 			a.armBoundaryGate(true)
 		}
 	}
@@ -255,7 +277,7 @@ func (a *SessionActor) startSteer() {
 	setter, native := h.(delivery.MergeSetter)
 	batch := delivery.Next(d.steering, merge && !native)
 	result := steerResult{batch: batch, gen: a.harnessGen}
-	if !ok || a.session.ActiveTurnID != item.TargetTurnID || d.paused.Load() || a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil {
+	if !ok || a.session.ActiveTurnID != item.TargetTurnID || !a.deliveryScopeCurrent() {
 		result.err = contracts.ErrPreconditionFailed
 		d.results <- result
 		return
@@ -264,11 +286,16 @@ func (a *SessionActor) startSteer() {
 	for i, r := range batch {
 		parts[i] = r.Text
 	}
+	epoch := d.topology
 	go func() {
 		if native {
 			setter.SetSteerMerge(merge)
 		}
-		result.err = driver.SteerTurn(context.Background(), item.TargetTurnID, strings.Join(parts, "\n\n"))
+		if epoch != a.deliveryTopology() || a.ActiveTurnID() != item.TargetTurnID {
+			result.err = contracts.ErrPreconditionFailed
+		} else {
+			result.err = driver.SteerTurn(context.Background(), item.TargetTurnID, strings.Join(parts, "\n\n"))
+		}
 		select {
 		case d.results <- result:
 		case <-a.stopCh:
@@ -306,9 +333,15 @@ func (a *SessionActor) recordSteerResult(item contracts.DeliveryRecord, result s
 	default:
 		q.DeliveryState = "accepted"
 	}
+	if q.DeliveryState != "accepted" {
+		item.State = q.DeliveryState
+		q.Issues = append(q.Issues, deliveryIssue(item))
+	}
 	if _, err := a.commitDelivery(ctx, q, nil, item.ClientCmdID); err != nil {
 		a.pauseDeliveries()
-	} else if q.DeliveryState == "accepted" {
+	} else if q.DeliveryState != "accepted" {
+		d.issues = append(d.issues, item)
+	} else {
 		frame := &corev1.SessionServerFrame{SessionId: a.sessionID, TurnId: item.TargetTurnID, TimestampUnixMs: time.Now().UnixMilli(), Event: &corev1.SessionServerFrame_SteerCommitted{SteerCommitted: &corev1.SteerCommittedEvent{ClientCmdId: item.ClientCmdID, ClientId: item.ClientID, Text: item.Text}}}
 		_, _ = a.persistAndFanout(ctx, "steer_committed", frame, nil, nil)
 	}
@@ -365,7 +398,7 @@ func (a *SessionActor) clearDeliveries(ctx context.Context) (uint64, []string, [
 	} else if d.store == nil {
 		return 0, nil, nil, status.Error(codes.Unimplemented, "queue control unavailable")
 	}
-	q := &corev1.QueueUpdatedEvent{DeliveryState: "cleared"}
+	q := &corev1.QueueUpdatedEvent{DeliveryState: "cleared", IssuesComplete: d.restoreErr == nil, Issues: d.snapshot().Issues}
 	var seq uint64
 	if d.hasPending() {
 		ids := make([]string, 0, len(d.pending)+len(d.boundary.items))

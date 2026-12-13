@@ -516,6 +516,12 @@ message ConfigOptionsUpdatedEvent {
   repeated SessionConfigOption config_options = 1;
 }
 
+message DeliveryIssue {
+  string delivery_id = 1;
+  string text = 2;
+  string state = 3;
+}
+
 message QueueUpdatedEvent {
   repeated string steering = 1;
   repeated string follow_up = 2;
@@ -524,6 +530,11 @@ message QueueUpdatedEvent {
   string delivery_state = 5;
   string reason = 6;
   repeated string follow_up_ids = 7;
+  repeated DeliveryIssue issues = 8;
+  // Only a complete projection can replace previously observed unresolved results.
+  bool issues_complete = 9;
+  // Aligned with the host-owned prefix of steering. Engine entries cannot be withdrawn by ID.
+  repeated string steering_ids = 10;
 }
 
 message ExternalSubagentSnapshot {
@@ -575,6 +586,7 @@ message SendSessionCommandRequest {
     SetSessionConfigOptionCommand set_config_option = 16;
     ClearQueueCommand clear_queue = 17;
     CancelSubagentCommand cancel_subagent = 18;
+    ManageDeliveryCommand manage_delivery = 19;
   }
 }
 
@@ -610,6 +622,12 @@ message ResolveApprovalCommand {
 }
 
 message ClearQueueCommand {}
+
+// A distinct command prevents older servers interpreting a single withdrawal as clear-all.
+message ManageDeliveryCommand {
+  string acknowledge_delivery_id = 1;
+  string withdraw_delivery_id = 2;
+}
 
 message CancelSubagentCommand {
   string subagent_id = 1;

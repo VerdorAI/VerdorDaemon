@@ -31,6 +31,11 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 
 	// 投递按持久化的身份和原文判重；不能直接套用仅按命令 ID 命中的普通缓存。
 	switch req.Command.(type) {
+	case *corev1.SendSessionCommandRequest_ManageDelivery:
+		if strings.TrimSpace(cmdID) == "" {
+			return nil, status.Error(codes.InvalidArgument, "client_cmd_id is required for delivery management")
+		}
+		return a.manageDelivery(ctx, cmdID, client, req.GetManageDelivery())
 	case *corev1.SendSessionCommandRequest_Steer, *corev1.SendSessionCommandRequest_FollowUp:
 		if strings.TrimSpace(cmdID) == "" {
 			return nil, status.Error(codes.InvalidArgument, "client_cmd_id is required for delivery")
@@ -42,6 +47,9 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 
 	// 1. 幂等校验（检查最近 1024 条 client_cmd_id 环形表）。
 	if prev, dup := a.idemp.Get(cmdID); dup {
+		if prev.manageID != "" {
+			return nil, status.Error(codes.AlreadyExists, "command id used for delivery management")
+		}
 		return &corev1.SendSessionCommandResponse{
 			Status:             corev1.CommandAckStatus_COMMAND_ACK_STATUS_DUPLICATE,
 			Seq:                prev.seq,
@@ -232,6 +240,10 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		CreatedUnixMs:  nowMs,
 	}
 
+	// 模型预检和上下文准备可能耗时；出队事务前再次核对该批受理时的权限范围。
+	if len(deliveryIDs) > 0 && !a.deliveryScopeCurrent() {
+		return nil, status.Error(codes.FailedPrecondition, "queued delivery context changed")
+	}
 	var seq uint64
 	if a.store != nil {
 		payloadBytes, _ := proto.Marshal(frame)
@@ -338,14 +350,21 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.delivery.boundary.segment = ""
 	a.delivery.boundary.stopping = ""
 	a.delivery.boundary.provider, a.delivery.boundary.model = modelProvider, modelID
-	handle, err := startTurn(ctx, contracts.TurnInput{
-		TurnID:        turnID,
-		Prompt:        harnessPrompt,
-		Mentions:      mentions,
-		Attachments:   turnAttachments,
-		ModelProvider: modelProvider,
-		ModelID:       modelID,
-	})
+	// 校验与提交之间可能有外部工作区更新；预打点/技能同步期间再次变化也不能送进驱动。
+	var handle contracts.TurnHandle
+	var err error
+	if len(deliveryIDs) > 0 && !a.deliveryScopeCurrent() {
+		err = fmt.Errorf("%w: delivery scope changed before start", contracts.ErrPreconditionFailed)
+	} else {
+		handle, err = startTurn(ctx, contracts.TurnInput{
+			TurnID:        turnID,
+			Prompt:        harnessPrompt,
+			Mentions:      mentions,
+			Attachments:   turnAttachments,
+			ModelProvider: modelProvider,
+			ModelID:       modelID,
+		})
+	}
 	if err != nil {
 		// 立即记录失败结算帧，防止前端持续停留在 RUNNING 状态；不消费待注入上下文变更，留待重试继续携带。
 		a.handleHarnessEvent(contracts.CanonicalEvent{
@@ -798,6 +817,9 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 	}
 	isModeOpt := !cmd.GetIsBool() && contracts.IsPermissionModeOption(matchedOpt, cmd.GetOptionId())
 
+	if isModeOpt && (len(a.delivery.steering) > 0 || a.delivery.boundary.stopping != "") {
+		return nil, status.Error(codes.FailedPrecondition, "delivery handoff in progress; retry the permission change after release")
+	}
 	cfgSess, ok := a.harness.(contracts.ConfigOptionsSession)
 	if !ok {
 		if isModeOpt && a.onReopenHarness != nil {
@@ -814,6 +836,9 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 		return nil, mapDomainError(err)
 	}
 
+	if isModeOpt && strings.TrimSpace(cmd.GetValue()) != contracts.ExtractPermissionModeFromConfigOptions(a.session.ConfigOptions) {
+		a.pauseDeliveries()
+	}
 	seq, _, err := a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, updated, "")
 	if err != nil {
 		return nil, mapDomainError(err)
@@ -857,6 +882,10 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 		return a.session.LatestSeq, false, nil
 	}
 	nowMs := time.Now().UnixMilli()
+	// 同时覆盖驱动原生热切、订阅更新与重建路径，不将旧授权带入下一批。
+	if contracts.ExtractPermissionModeFromConfigOptions(cloned) != contracts.ExtractPermissionModeFromConfigOptions(a.session.ConfigOptions) {
+		a.pauseDeliveries()
+	}
 	a.session.ConfigOptions = cloned
 	statusUpd := &contracts.SessionStatusUpdate{
 		ConfigOptions: &cloned,

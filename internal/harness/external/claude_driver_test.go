@@ -124,7 +124,9 @@ for raw in sys.stdin:
         emit({"type": "user", "uuid": u_uuid, "isReplay": True, "session_id": ext_sid, "message": {"role": "user", "content": content}})
         append_jsonl({"type": "user", "uuid": u_uuid, "message": {"role": "user", "content": prompt_text}})
 
-        if "ASK_TEST" in prompt_text:
+        if "WAIT_BOUNDARY" in prompt_text:
+            emit({"type":"stream_event", "event":{"type":"content_block_delta", "delta":{"type":"text_delta", "text":"waiting"}}})
+        elif "ASK_TEST" in prompt_text:
             emit({
                 "type": "control_request",
                 "request_id": "ctrl-ask-1",
@@ -159,6 +161,53 @@ func writeMockClaudeBinary(t *testing.T) string {
 		t.Fatalf("write mock claude: %v", err)
 	}
 	return binPath
+}
+
+func TestClaudeBoundaryAgentProcess(t *testing.T) {
+	home, state, ws := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MOCK_CLAUDE_LOG", filepath.Join(state, "calls.log"))
+	deps, _ := newPiTestDeps(t)
+	deps.Config = &piTestConfigManager{paths: contracts.Paths{HomeDir: home, StateDir: state, DaemonDir: state}}
+	sess, err := NewClaudeCodeDriver().Open(t.Context(), contracts.OpenSessionOptions{
+		SessionID: "boundary", WorkspaceRoot: ws, EffectiveCWD: ws, HarnessKind: corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+		ProviderID: "claude-code", IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
+	}, &contracts.HarnessConfigEntry{Enabled: true, BinaryPath: writeMockClaudeBinary(t), IsolationMode: contracts.HarnessIsolationModeVerdorManaged}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close(context.Background())
+	stop := sess.(boundaryTestSession)
+	for _, input := range []contracts.TurnInput{{TurnID: "A", Prompt: "WAIT_BOUNDARY"}, {TurnID: "B", Prompt: "next"}} {
+		if _, err := sess.StartTurn(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+		want := corev1.TurnStatus_TURN_STATUS_COMPLETED
+		deadline := time.After(5 * time.Second)
+	wait:
+		for {
+			select {
+			case ev, ok := <-sess.Events():
+				if !ok {
+					t.Fatal("agent disconnected")
+				}
+				if ev.TextDelta == "waiting" {
+					if err := stop.StopAtBoundary(t.Context(), "A"); err != nil {
+						t.Fatal(err)
+					}
+					want = corev1.TurnStatus_TURN_STATUS_ABORTED
+				}
+				if ev.Kind == contracts.CanonicalEventTurnSettled {
+					if ev.TurnID != input.TurnID || ev.TurnStatus != want {
+						t.Fatalf("settlement: %+v", ev)
+					}
+					break wait
+				}
+			case <-deadline:
+				t.Fatal("timeout", input.TurnID)
+			}
+		}
+	}
 }
 
 func TestClaudeCodeDriver_ProbeWarmupOpenTurnApprovalRollbackAndPurge(t *testing.T) {

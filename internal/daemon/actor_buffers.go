@@ -25,6 +25,8 @@ const (
 // ==============================
 
 type cmdAckRecord struct {
+	manageID           string // 单条管理命令绑定目标、动作及调用方，不能与清空队列复用
+	manageClient       ClientIdentity
 	seq                uint64   // 该命令初次执行分配到的单调序列号
 	turnID             string   // 该命令关联的回合 ID
 	message            string   // 确认响应中的描述信息

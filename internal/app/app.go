@@ -288,6 +288,12 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 				_ = hl.Release()
 			}
 		}()
+		// 不能放在 storage.Open：检查工具、第二个启动进程和临时节点均不拥有这些在途命令。
+		if recovery, ok := r.deps.Store.(interface{ RecoverInterruptedDeliveries(context.Context) error }); ok {
+			if err := recovery.RecoverInterruptedDeliveries(ctx); err != nil {
+				return fmt.Errorf("app: recover interrupted deliveries: %w", err)
+			}
+		}
 	}
 
 	ident, err := r.deps.Config.Identity(ctx)
