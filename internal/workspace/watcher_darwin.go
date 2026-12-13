@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"sync"
+	"sync/atomic"
 
 	"github.com/fsnotify/fsnotify"
 	"golang.org/x/sys/unix"
@@ -20,7 +21,13 @@ import (
 
 // fsnotify 的 kqueue 后端会按宿主路径重新枚举并打开子项。这里直接注册
 // os.Root 打开的文件描述符，使目录刷新和子文件监听均保留工作区边界。
-const maxRootedKqueueFiles = 4096
+// 单实例与跨多仓全局 FD 双重预算避免多项目挂载时触及 macOS 进程 RLIMIT_NOFILE。
+const (
+	maxRootedKqueueFiles       = 1024
+	maxGlobalRootedKqueueFiles = 4096
+)
+
+var globalRootedKqueueFiles atomic.Int64
 
 type rootedKqueue struct {
 	root     *os.Root
@@ -139,17 +146,31 @@ func (w *rootedKqueue) Events() <-chan fsnotify.Event { return w.events }
 func (w *rootedKqueue) Errors() <-chan error          { return w.errs }
 
 func (w *rootedKqueue) open(dir, name string, directory bool) (*os.File, error) {
+	if !directory {
+		if !tryAcquireGlobalKqueueFD() {
+			return nil, fs.ErrPermission
+		}
+	}
 	file, err := w.root.OpenFile(path.Join(dir, name), os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
+		if !directory {
+			releaseGlobalKqueueFD()
+		}
 		return nil, err
 	}
 	info, err := file.Stat()
 	if err != nil {
 		file.Close()
+		if !directory {
+			releaseGlobalKqueueFD()
+		}
 		return nil, err
 	}
 	if directory && !info.IsDir() || !directory && !info.Mode().IsRegular() {
 		file.Close()
+		if !directory {
+			releaseGlobalKqueueFD()
+		}
 		return nil, fs.ErrInvalid
 	}
 
@@ -162,14 +183,47 @@ func (w *rootedKqueue) open(dir, name string, directory bool) (*os.File, error) 
 	}
 	if _, err := unix.Kevent(w.queue, []unix.Kevent_t{event}, nil, nil); err != nil {
 		file.Close()
+		if !directory {
+			releaseGlobalKqueueFD()
+		}
 		return nil, fmt.Errorf("register kqueue watch: %w", err)
 	}
 	w.files[id] = kqueueEntry{dir: dir, name: name}
 	return file, nil
 }
 
+func tryAcquireGlobalKqueueFD() bool {
+	for {
+		cur := globalRootedKqueueFiles.Load()
+		if cur >= maxGlobalRootedKqueueFiles {
+			return false
+		}
+		if globalRootedKqueueFiles.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+func releaseGlobalKqueueFD() {
+	for {
+		cur := globalRootedKqueueFiles.Load()
+		if cur <= 0 {
+			return
+		}
+		if globalRootedKqueueFiles.CompareAndSwap(cur, cur-1) {
+			return
+		}
+	}
+}
+
 func (w *rootedKqueue) release(file *os.File) {
-	delete(w.files, uint64(file.Fd()))
+	id := uint64(file.Fd())
+	if entry, ok := w.files[id]; ok {
+		delete(w.files, id)
+		if entry.name != "" {
+			releaseGlobalKqueueFD()
+		}
+	}
 	_ = file.Close()
 }
 

@@ -44,12 +44,13 @@ func WithProjectManager(pm contracts.ProjectManager) Option {
 // Manager 实现 [contracts.WorkspaceManager] 契约，负责路径边界校验、
 // @mention 路径补全、Git 与 Worktree 管理、文件读取、目录监听及 SKILL.md 技能扫描。
 type Manager struct {
-	watches   watchState               // 活跃目录监听与通知发布状态
-	gitCache  gitCache                 // Git 状态与 Worktree 单飞合并及后台异步预热缓存
-	gitWrites sync.Mutex               // 串行执行 Git 写操作及其状态读取
-	daemonDir string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
-	pmMu      sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
-	projects  contracts.ProjectManager // 可选虚拟项目管理器（用于独立真根 os.OpenRoot 鉴权）
+	watches     watchState               // 活跃目录监听与通知发布状态
+	gitCache    gitCache                 // Git 状态与 Worktree 单飞合并及后台异步预热缓存
+	ignoreCache ignoreMatcherCache       // 目录 .gitignore 编译结果轻量指纹缓存
+	gitWrites   sync.Mutex               // 串行执行 Git 写操作及其状态读取
+	daemonDir   string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
+	pmMu        sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
+	projects    contracts.ProjectManager // 可选虚拟项目管理器（用于独立真根 os.OpenRoot 鉴权）
 }
 
 // SetProjectManager 在运行时动态挂载或替换虚拟项目管理器。
@@ -60,6 +61,7 @@ func (m *Manager) SetProjectManager(pm contracts.ProjectManager) {
 }
 
 // NotifyExternalGitChange 在宿主侧直接还原工作区文件检查点后即时触发 Git 状态缓存失效与异步预热（design/0043）。
+// 仅对存在活跃健康监听的工作区执行后台预热，避免对未监听或非 Git 目录盲目发起 git 子进程。
 func (m *Manager) NotifyExternalGitChange(roots ...string) {
 	if m == nil {
 		return
@@ -69,9 +71,12 @@ func (m *Manager) NotifyExternalGitChange(roots ...string) {
 		if !ok {
 			continue
 		}
-		m.gitCache.triggerWarmAsync(clean, func(ctx context.Context) (*corev1.GetGitStatusResponse, error) {
-			return m.computeGitStatus(ctx, clean)
-		})
+		m.gitCache.invalidate(clean)
+		if m.isRootWatched(clean) {
+			m.gitCache.triggerWarmAsync(clean, true, func(ctx context.Context) (*corev1.GetGitStatusResponse, error) {
+				return m.computeGitStatus(ctx, clean)
+			})
+		}
 	}
 }
 
@@ -96,10 +101,14 @@ func NewManager(opts ...Option) *Manager {
 			m.daemonDir = filepath.Join(home, ".verdor", "daemon")
 		}
 	}
-	m.watches.onGitChanged = func(root string) {
-		m.gitCache.triggerWarmAsync(root, func(ctx context.Context) (*corev1.GetGitStatusResponse, error) {
+	m.watches.onGitChanged = func(root string, gitMetaChanged bool) {
+		m.gitCache.triggerWarmAsync(root, gitMetaChanged, func(ctx context.Context) (*corev1.GetGitStatusResponse, error) {
 			return m.computeGitStatus(ctx, root)
 		})
+	}
+	m.watches.onRootUnwatched = func(root string) {
+		m.gitCache.evictRoot(root)
+		m.ignoreCache.evictRoot(root)
 	}
 	return m
 }

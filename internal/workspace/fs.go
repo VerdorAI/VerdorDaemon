@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode/utf8"
 
@@ -41,15 +42,19 @@ func (m *Manager) ListDirectory(ctx context.Context, workspaceRoot, relativeDir 
 	if err != nil {
 		return nil, err
 	}
-	matcher, err := directoryIgnoreMatcher(root, dir)
+	matcher, err := m.directoryIgnoreMatcherCached(root, dir)
 	if err != nil {
 		return nil, err
 	}
-	status, err := m.GitStatus(ctx, root.Name())
-	if err != nil {
-		return nil, err
+	// ListDirectory 与完整 GitStatus 解耦：仅消费已有只读祖先徽标快照（零同步 git fork、零重复冒泡）。
+	// 若当前目录处于健康 Git watcher 下且快照缺失或已过期，仅非阻塞触发一次后台异步预热。
+	gitStatuses, hit, stale := m.gitCache.peekStatusSnapshot(root.Name())
+	if (!hit || stale) && m.isRootWatched(root.Name()) {
+		watchedRoot := root.Name()
+		m.gitCache.warmIfIdle(watchedRoot, func(warmCtx context.Context) (*corev1.GetGitStatusResponse, error) {
+			return m.computeGitStatus(warmCtx, watchedRoot)
+		})
 	}
-	gitStatuses := directoryGitStatuses(status.GetChanges())
 
 	type resolvedEntry struct {
 		name  string
@@ -216,7 +221,7 @@ func (m *Manager) WriteWorkspaceFile(
 		return nil, workspacePathError(err)
 	}
 
-	m.gitCache.invalidate(root.Name())
+	m.gitCache.invalidateStatus(root.Name())
 
 	sum := sha256.Sum256(payload)
 	return &corev1.WriteWorkspaceFileResponse{
@@ -528,6 +533,120 @@ func readWorkspaceDirectory(root *os.Root, rel string) ([]fs.DirEntry, error) {
 		return nil, fmt.Errorf("%w: %q is not a directory", contracts.ErrInvalidArgument, rel)
 	}
 	return file.ReadDir(-1)
+}
+
+type ignoreFileStamp struct {
+	rel     string
+	exists  bool
+	size    int64
+	modNano int64
+}
+
+type ignoreMatcherEntry struct {
+	stamps  []ignoreFileStamp
+	matcher *gitignore.Matcher
+}
+
+// ignoreMatcherCache 缓存每个 (workspaceRoot, relativeDir) 编译后的并发安全 *gitignore.Matcher，
+// 仅在相关 .gitignore / .git/info/exclude 文件指纹变动时重新读取并编译规则。
+type ignoreMatcherCache struct {
+	mu      sync.Mutex
+	entries map[string]ignoreMatcherEntry
+}
+
+const maxIgnoreMatcherCacheEntries = 512
+
+func (c *ignoreMatcherCache) lookup(key string, stamps []ignoreFileStamp) (*gitignore.Matcher, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || len(entry.stamps) != len(stamps) {
+		return nil, false
+	}
+	for i := range stamps {
+		if entry.stamps[i] != stamps[i] {
+			return nil, false
+		}
+	}
+	return entry.matcher, true
+}
+
+func (c *ignoreMatcherCache) store(key string, stamps []ignoreFileStamp, matcher *gitignore.Matcher) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]ignoreMatcherEntry)
+	}
+	if len(c.entries) >= maxIgnoreMatcherCacheEntries {
+		clear(c.entries)
+	}
+	c.entries[key] = ignoreMatcherEntry{
+		stamps:  stamps,
+		matcher: matcher,
+	}
+}
+
+func (c *ignoreMatcherCache) evictRoot(root string) {
+	if root == "" {
+		return
+	}
+	prefix := root + "\x00"
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.entries {
+		if strings.HasPrefix(key, prefix) {
+			delete(c.entries, key)
+		}
+	}
+}
+
+func (m *Manager) directoryIgnoreMatcherCached(root *os.Root, dir string) (*gitignore.Matcher, error) {
+	// 先轻量探测候选 ignore 文件的 Lstat 指纹；若命中缓存直接复用并发安全的 matcher。
+	candidates := make([]string, 0, 4)
+	if info, err := root.Lstat(".git"); err == nil && info.IsDir() {
+		candidates = append(candidates, ".git/info/exclude")
+	}
+	candidates = append(candidates, ".gitignore")
+	if dir != "." {
+		var scope string
+		for _, part := range strings.Split(dir, "/") {
+			scope = path.Join(scope, part)
+			candidates = append(candidates, path.Join(scope, ".gitignore"))
+		}
+	}
+
+	stamps := make([]ignoreFileStamp, 0, len(candidates))
+	for _, rel := range candidates {
+		info, err := root.Lstat(rel)
+		if errors.Is(err, os.ErrNotExist) {
+			stamps = append(stamps, ignoreFileStamp{rel: rel, exists: false})
+			continue
+		}
+		if err != nil {
+			return nil, workspacePathError(err)
+		}
+		if !info.Mode().IsRegular() || info.Size() > maxIgnoreFileBytes {
+			stamps = append(stamps, ignoreFileStamp{rel: rel, exists: false})
+			continue
+		}
+		stamps = append(stamps, ignoreFileStamp{
+			rel:     rel,
+			exists:  true,
+			size:    info.Size(),
+			modNano: info.ModTime().UnixNano(),
+		})
+	}
+
+	cacheKey := root.Name() + "\x00" + dir
+	if cached, ok := m.ignoreCache.lookup(cacheKey, stamps); ok {
+		return cached, nil
+	}
+	matcher, err := directoryIgnoreMatcher(root, dir)
+	if err != nil {
+		return nil, err
+	}
+	m.ignoreCache.store(cacheKey, stamps, matcher)
+	return matcher, nil
 }
 
 func directoryIgnoreMatcher(root *os.Root, dir string) (*gitignore.Matcher, error) {

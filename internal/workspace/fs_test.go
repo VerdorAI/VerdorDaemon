@@ -163,6 +163,21 @@ func TestListDirectoryIgnoreAndStatus(t *testing.T) {
 	} {
 		writeFixture(t, root, name, []byte(contents))
 	}
+	// 冷缓存态调用 ListDirectory 严禁同步触发 git fork，仍完整返回目录排序与 .gitignore 忽略标记。
+	coldResp, err := m.ListDirectory(ctx, root, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range coldResp.GetEntries() {
+		if entry.GetGitStatus() != "" {
+			t.Fatalf("cold ListDirectory should not synchronously compute git status, got %v", entry)
+		}
+	}
+
+	// 预热 GitStatus 后，ListDirectory 零 fork 复用预构建祖先目录徽标快照。
+	if _, err := m.GitStatus(ctx, root); err != nil {
+		t.Fatal(err)
+	}
 	resp, err := m.ListDirectory(ctx, root, "", true)
 	if err != nil {
 		t.Fatal(err)

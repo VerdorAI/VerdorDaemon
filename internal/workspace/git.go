@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -34,13 +35,31 @@ func (m *Manager) GitStatus(ctx context.Context, workspaceRoot string) (*corev1.
 	if err != nil {
 		return nil, err
 	}
-	return m.gitCache.getStatus(ctx, root, m.isRootWatched(root), func(callCtx context.Context) (*corev1.GetGitStatusResponse, error) {
+	return m.gitCache.getStatus(ctx, root, m.isRootWatched(root), false, func(callCtx context.Context) (*corev1.GetGitStatusResponse, error) {
 		return m.computeGitStatus(callCtx, root)
 	})
 }
 
-func (m *Manager) computeGitStatus(ctx context.Context, root string) (*corev1.GetGitStatusResponse, error) {
+// gitStatusFresh 绕过展示层长缓存执行强一致 Git 状态查询，供破坏性操作或变更兜底使用。
+func (m *Manager) gitStatusFresh(ctx context.Context, root string) (*corev1.GetGitStatusResponse, error) {
+	return m.gitCache.getStatus(ctx, root, false, true, func(callCtx context.Context) (*corev1.GetGitStatusResponse, error) {
+		return m.computeGitStatus(callCtx, root)
+	})
+}
+
+func (m *Manager) isGitRepoCached(ctx context.Context, root string) (bool, string) {
+	if isGit, topLevel, hit := m.gitCache.lookupRepoCheck(root); hit {
+		return isGit, topLevel
+	}
 	ok, topLevel := isGitRepo(ctx, root)
+	if ctx.Err() == nil {
+		m.gitCache.storeRepoCheck(root, ok, topLevel)
+	}
+	return ok, topLevel
+}
+
+func (m *Manager) computeGitStatus(ctx context.Context, root string) (*corev1.GetGitStatusResponse, error) {
+	ok, topLevel := m.isGitRepoCached(ctx, root)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -102,13 +121,20 @@ func (m *Manager) ListWorktrees(ctx context.Context, workspaceRoot string) ([]*c
 	if err != nil {
 		return nil, err
 	}
-	return m.gitCache.getWorktrees(ctx, root, m.isRootWatched(root), func(callCtx context.Context) ([]*corev1.WorktreeInfo, error) {
+	return m.gitCache.getWorktrees(ctx, root, m.isRootWatched(root), false, func(callCtx context.Context) ([]*corev1.WorktreeInfo, error) {
+		return m.computeListWorktrees(callCtx, root)
+	})
+}
+
+// listWorktreesFresh 绕过展示层长缓存执行强一致 Worktree 列表查询，供删除/创建校验使用。
+func (m *Manager) listWorktreesFresh(ctx context.Context, root string) ([]*corev1.WorktreeInfo, error) {
+	return m.gitCache.getWorktrees(ctx, root, false, true, func(callCtx context.Context) ([]*corev1.WorktreeInfo, error) {
 		return m.computeListWorktrees(callCtx, root)
 	})
 }
 
 func (m *Manager) computeListWorktrees(ctx context.Context, root string) ([]*corev1.WorktreeInfo, error) {
-	ok, _ := isGitRepo(ctx, root)
+	ok, _ := m.isGitRepoCached(ctx, root)
 	if !ok {
 		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, root)
 	}
@@ -233,10 +259,11 @@ func (m *Manager) CreateWorktree(ctx context.Context, workspaceRoot, branch, bas
 		resolvedDest = r
 	}
 
-	// 失效相关缓存并回查权威 worktree 列表以补齐提交与属性信息。
-	m.gitCache.invalidate(root)
-	m.gitCache.invalidate(topLevel)
-	wts, err := m.ListWorktrees(ctx, topLevel)
+	// 失效同仓所有相关 worktree 缓存并强一致回查权威 worktree 列表以补齐提交与属性信息。
+	m.gitCache.invalidateWorktreesForRepo(topLevel, root, resolvedDest)
+	m.gitCache.invalidateStatus(root)
+	m.gitCache.invalidateStatus(topLevel)
+	wts, err := m.listWorktreesFresh(ctx, topLevel)
 	if err == nil {
 		for _, wt := range wts {
 			if wt.Path == resolvedDest {
@@ -282,7 +309,8 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 		wtPath = resolved
 	}
 
-	wts, err := m.ListWorktrees(ctx, topLevel)
+	// 破坏性移除操作必须强一致查询权威 worktree 列表，绝不依赖展示层长缓存。
+	wts, err := m.listWorktreesFresh(ctx, topLevel)
 	if err != nil {
 		return err
 	}
@@ -320,9 +348,10 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 	if _, stderr, err := runGit(ctx, topLevel, args...); err != nil {
 		return fmt.Errorf("git worktree remove failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
-	m.gitCache.invalidate(root)
-	m.gitCache.invalidate(topLevel)
-	m.gitCache.invalidate(wtPath)
+	m.gitCache.invalidateWorktreesForRepo(topLevel, root, wtPath)
+	m.gitCache.invalidateStatus(root)
+	m.gitCache.invalidateStatus(topLevel)
+	m.gitCache.evictRoot(wtPath)
 	return nil
 }
 
@@ -356,6 +385,20 @@ func (m *Manager) GetFileDiff(ctx context.Context, workspaceRoot, relativePath s
 		if candidate.GetPath() == rel {
 			change = candidate
 			break
+		}
+	}
+	// 当展示层长缓存中未命中该路径且文件当前真实存在于工作区时，执行一次强一致刷新兜底，
+	// 防止刚新建的未跟踪文件或刚产生冲突的文件因缓存尚未刷新而选错 diff 模式。
+	if change == nil && !staged {
+		if _, statErr := root.Lstat(rel); statErr == nil {
+			if fresh, freshErr := m.gitStatusFresh(ctx, root.Name()); freshErr == nil && fresh.GetIsGitRepo() {
+				for _, candidate := range fresh.GetChanges() {
+					if candidate.GetPath() == rel {
+						change = candidate
+						break
+					}
+				}
+			}
 		}
 	}
 
@@ -428,8 +471,8 @@ func (m *Manager) StageWorkspaceFiles(ctx context.Context, workspaceRoot string,
 	if err := runGitWrite(ctx, root.Name(), args, files); err != nil {
 		return nil, err
 	}
-	m.gitCache.invalidate(root.Name())
-	return m.GitStatus(ctx, root.Name())
+	m.gitCache.invalidateStatus(root.Name())
+	return m.gitStatusFresh(ctx, root.Name())
 }
 
 // DiscardWorkspaceFiles 恢复指定文件的工作区内容，保留暂存区，移除未跟踪文件。
@@ -465,7 +508,8 @@ func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot strin
 	for _, file := range strings.Split(index, "\x00") {
 		tracked[file] = true
 	}
-	status, err := m.GitStatus(ctx, root.Name())
+	// 破坏性丢弃操作必须使用强一致 Git 状态识别未跟踪文件，严禁消费展示层长缓存。
+	status, err := m.gitStatusFresh(ctx, root.Name())
 	if err != nil {
 		return nil, err
 	}
@@ -510,8 +554,8 @@ func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot strin
 			return nil, workspacePathError(err)
 		}
 	}
-	m.gitCache.invalidate(root.Name())
-	return m.GitStatus(ctx, root.Name())
+	m.gitCache.invalidateStatus(root.Name())
+	return m.gitStatusFresh(ctx, root.Name())
 }
 
 // CommitWorkspaceChanges 提交工作树的暂存区并返回新提交哈希及最新状态。
@@ -544,8 +588,8 @@ func (m *Manager) CommitWorkspaceChanges(ctx context.Context, workspaceRoot, mes
 	if err := runGitWrite(ctx, root.Name(), args, nil); err != nil {
 		return "", nil, err
 	}
-	m.gitCache.invalidate(root.Name())
-	status, err := m.GitStatus(ctx, root.Name())
+	m.gitCache.invalidateStatus(root.Name())
+	status, err := m.gitStatusFresh(ctx, root.Name())
 	if err != nil {
 		return "", nil, err
 	}
@@ -864,10 +908,17 @@ type gitNumstatEntry struct {
 	isBinary  bool
 }
 
-const maxUntrackedStatBytes = 512 * 1024
+const (
+	maxUntrackedStatBytes      = 512 * 1024
+	maxUntrackedStatFiles      = 100
+	maxUntrackedStatTotalBytes = 8 * 1024 * 1024
+	untrackedStatTimeBudget    = 1500 * time.Millisecond
+	gitNumstatTimeout          = 4 * time.Second
+)
 
 // populateGitChangeStats 一次性并发计算全部变更文件的增删行数统计（numstat），
 // 与重型单文件补丁读取（GetFileDiff）解耦，使列表秒显 +N/-M 而正文保持按需懒加载。
+// 对子进程与未跟踪文件扫描均施加显式文件数、字节数与时间预算上限，避免大型产物目录拖挂守护进程。
 func (m *Manager) populateGitChangeStats(ctx context.Context, root, relPrefix string, changes []*corev1.GitFileChange) {
 	var needUnstaged, needStaged, needUntracked bool
 	for _, change := range changes {
@@ -898,7 +949,9 @@ func (m *Manager) populateGitChangeStats(ctx context.Context, root, relPrefix st
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if out, _, err := runGit(ctx, root, "--no-optional-locks", "diff", "--numstat", "-z", "--", "."); err == nil {
+			numCtx, cancel := context.WithTimeout(ctx, gitNumstatTimeout)
+			defer cancel()
+			if out, _, err := runGit(numCtx, root, "--no-optional-locks", "diff", "--numstat", "-z", "--", "."); err == nil {
 				unstagedStats = parseGitNumstatZ(out, relPrefix)
 			}
 		}()
@@ -907,7 +960,9 @@ func (m *Manager) populateGitChangeStats(ctx context.Context, root, relPrefix st
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if out, _, err := runGit(ctx, root, "--no-optional-locks", "diff", "--cached", "--numstat", "-z", "--", "."); err == nil {
+			numCtx, cancel := context.WithTimeout(ctx, gitNumstatTimeout)
+			defer cancel()
+			if out, _, err := runGit(numCtx, root, "--no-optional-locks", "diff", "--cached", "--numstat", "-z", "--", "."); err == nil {
 				stagedStats = parseGitNumstatZ(out, relPrefix)
 			}
 		}()
@@ -923,12 +978,23 @@ func (m *Manager) populateGitChangeStats(ctx context.Context, root, relPrefix st
 
 	wg.Wait()
 
+	untrackedCount := 0
+	var untrackedBytes int64
+	untrackedDeadline := time.Now().Add(untrackedStatTimeBudget)
+	untrackedBudgetExhausted := false
+
 	for _, change := range changes {
 		if change.Status == "??" {
-			if fsRoot == nil {
+			if fsRoot == nil || untrackedBudgetExhausted {
 				continue
 			}
-			if entry, ok := countUntrackedFileStat(fsRoot, change.Path); ok {
+			if ctx.Err() != nil || untrackedCount >= maxUntrackedStatFiles || untrackedBytes >= maxUntrackedStatTotalBytes || time.Now().After(untrackedDeadline) {
+				untrackedBudgetExhausted = true
+				continue
+			}
+			if entry, bytesRead, ok := countUntrackedFileStat(fsRoot, change.Path, maxUntrackedStatTotalBytes-untrackedBytes); ok {
+				untrackedCount++
+				untrackedBytes += bytesRead
 				change.Additions = entry.additions
 				change.Deletions = 0
 				change.IsBinary = entry.isBinary
@@ -1004,40 +1070,45 @@ func parseGitNumstatZ(output, relPrefix string) map[string]gitNumstatEntry {
 }
 
 // countUntrackedFileStat 经由 os.Root 安全统计未跟踪普通文件的行数与二进制判定（零子进程 fork）。
-func countUntrackedFileStat(root *os.Root, relPath string) (gitNumstatEntry, bool) {
+// 返回统计结果、本次消耗的读取字节数与是否成功；若超出单文件或剩余总字节预算则安全跳过。
+func countUntrackedFileStat(root *os.Root, relPath string, remainingBudget int64) (gitNumstatEntry, int64, bool) {
 	if relPath == "" || strings.HasPrefix(relPath, "/") || strings.Contains(relPath, "..") {
-		return gitNumstatEntry{}, false
+		return gitNumstatEntry{}, 0, false
 	}
 	info, err := root.Lstat(relPath)
 	if err != nil || !info.Mode().IsRegular() {
-		return gitNumstatEntry{}, false
+		return gitNumstatEntry{}, 0, false
 	}
 	if info.Size() == 0 {
-		return gitNumstatEntry{additions: 0}, true
+		return gitNumstatEntry{additions: 0}, 0, true
 	}
-	if info.Size() > maxUntrackedStatBytes {
-		return gitNumstatEntry{}, false
+	if info.Size() > maxUntrackedStatBytes || (remainingBudget > 0 && info.Size() > remainingBudget) {
+		return gitNumstatEntry{}, 0, false
 	}
 	f, err := root.Open(relPath)
 	if err != nil {
-		return gitNumstatEntry{}, false
+		return gitNumstatEntry{}, 0, false
 	}
 	defer f.Close()
 
-	data, err := io.ReadAll(io.LimitReader(f, maxUntrackedStatBytes+1))
-	if err != nil {
-		return gitNumstatEntry{}, false
+	readLimit := int64(maxUntrackedStatBytes)
+	if remainingBudget > 0 && remainingBudget < readLimit {
+		readLimit = remainingBudget
+	}
+	data, err := io.ReadAll(io.LimitReader(f, readLimit+1))
+	if err != nil || int64(len(data)) > readLimit {
+		return gitNumstatEntry{}, 0, false
 	}
 	probeLen := len(data)
 	if probeLen > 8192 {
 		probeLen = 8192
 	}
 	if bytes.IndexByte(data[:probeLen], 0) >= 0 {
-		return gitNumstatEntry{isBinary: true}, true
+		return gitNumstatEntry{isBinary: true}, int64(len(data)), true
 	}
 	lines := uint32(bytes.Count(data, []byte{'\n'}))
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		lines++
 	}
-	return gitNumstatEntry{additions: lines}, true
+	return gitNumstatEntry{additions: lines}, int64(len(data)), true
 }

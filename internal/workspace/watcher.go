@@ -64,13 +64,18 @@ func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, 
 	if len(paths) == 0 && len(metaSpecs) == 0 {
 		var oldMeta []*gitMetaWatcher
 		var closeErr error
+		onUnwatched := state.onRootUnwatched
 		if current != nil {
+			current.healthy = false
 			delete(state.roots, root.Name())
 			oldMeta = current.metaWatchers
 			current.metaWatchers = nil
 			closeErr = current.watcher.Close()
 		}
 		state.mu.Unlock()
+		if onUnwatched != nil {
+			onUnwatched(root.Name())
+		}
 		closeErr = errors.Join(closeErr, closeGitMetaWatchers(oldMeta))
 		if closeErr != nil {
 			return nil, closeErr
@@ -85,6 +90,7 @@ func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, 
 		}
 		current = &workspaceWatch{
 			watcher:    watcher,
+			healthy:    true,
 			metaEvents: make(chan struct{}, 1),
 		}
 		if state.roots == nil {
@@ -142,7 +148,7 @@ func (m *Manager) Close() error {
 	return state.closeErr
 }
 
-// isRootWatched 判断规范化工作区根路径是否已注册含 Git 监听的活跃 watcher。
+// isRootWatched 判断规范化工作区根路径是否已注册健康且含 Git 监听的活跃 watcher。
 func (m *Manager) isRootWatched(root string) bool {
 	if root == "" {
 		return false
@@ -154,7 +160,7 @@ func (m *Manager) isRootWatched(root string) bool {
 		return false
 	}
 	current := state.roots[root]
-	return current != nil && current.watchGit
+	return current != nil && current.healthy && current.watchGit
 }
 
 // ==============================
@@ -164,25 +170,28 @@ func (m *Manager) isRootWatched(root string) bool {
 const (
 	maxWatchedDirs    = 256
 	watchDebounce     = 150 * time.Millisecond
+	watchMaxWait      = 1000 * time.Millisecond
 	maxGitPointerSize = 4096
 )
 
 // watchState 的 mu 保护注册表、回调与各工作区的 dirs。关闭后不再增加 workers。
 type watchState struct {
-	mu           sync.Mutex
-	roots        map[string]*workspaceWatch
-	publish      func(*corev1.WorkspaceFsChangedNotice)
-	onGitChanged func(root string)
-	workers      sync.WaitGroup
-	closed       bool
-	closeOnce    sync.Once
-	closeErr     error
+	mu              sync.Mutex
+	roots           map[string]*workspaceWatch
+	publish         func(*corev1.WorkspaceFsChangedNotice)
+	onGitChanged    func(root string, gitMetaChanged bool)
+	onRootUnwatched func(root string)
+	workers         sync.WaitGroup
+	closed          bool
+	closeOnce       sync.Once
+	closeErr        error
 }
 
 type workspaceWatch struct {
 	watcher      directoryWatcher
 	dirs         map[string]bool // 值为 true 时将该目录作为 Git 元数据目录处理
 	watchGit     bool            // 标识是否处于 Git 仓库且已启用 Git 变更监听
+	healthy      bool            // 标识底层 watcher 协程仍存活且未异常退出
 	metaEvents   chan struct{}   // 附加 Git 元数据监听器（Worktree gitdir / refs/heads）的信号通道
 	metaSpecs    []gitMetaWatchSpec
 	metaWatchers []*gitMetaWatcher
@@ -483,12 +492,57 @@ func updateWatchPaths(root *os.Root, current *workspaceWatch, paths map[string]b
 }
 
 func (s *watchState) run(root string, current *workspaceWatch) {
+	defer func() {
+		var oldMeta []*gitMetaWatcher
+		var onUnwatched func(string)
+		s.mu.Lock()
+		current.healthy = false
+		if s.roots[root] == current {
+			delete(s.roots, root)
+			oldMeta = current.metaWatchers
+			current.metaWatchers = nil
+			onUnwatched = s.onRootUnwatched
+		}
+		s.mu.Unlock()
+		_ = closeGitMetaWatchers(oldMeta)
+		if onUnwatched != nil {
+			onUnwatched(root)
+		}
+	}()
+
 	timer := time.NewTimer(watchDebounce)
 	timer.Stop()
 	defer timer.Stop()
 
+	maxTimer := time.NewTimer(watchMaxWait)
+	maxTimer.Stop()
+	defer maxTimer.Stop()
+
 	dirs := make(map[string]struct{})
 	gitChanged := false
+	gitMetaChanged := false
+	pending := false
+
+	armTimers := func() {
+		timer.Reset(watchDebounce)
+		if !pending {
+			pending = true
+			maxTimer.Reset(watchMaxWait)
+		}
+	}
+	flush := func() {
+		timer.Stop()
+		maxTimer.Stop()
+		if !pending {
+			return
+		}
+		pending = false
+		s.publishChanges(root, current, dirs, gitChanged, gitMetaChanged)
+		clear(dirs)
+		gitChanged = false
+		gitMetaChanged = false
+	}
+
 	for {
 		select {
 		case event, ok := <-current.watcher.Events():
@@ -500,11 +554,12 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 				continue
 			}
 			s.mu.Lock()
-			changed, git := collectWatchEvent(current.dirs, current.watchGit, event.Name, dirs)
+			changed, git, gitMeta := collectWatchEvent(current.dirs, current.watchGit, event.Name, dirs)
 			s.mu.Unlock()
-			if changed || git {
+			if changed || git || gitMeta {
 				gitChanged = gitChanged || git
-				timer.Reset(watchDebounce)
+				gitMetaChanged = gitMetaChanged || gitMeta
+				armTimers()
 			}
 		case <-current.metaEvents:
 			s.mu.Lock()
@@ -512,7 +567,8 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 			s.mu.Unlock()
 			if watchGit {
 				gitChanged = true
-				timer.Reset(watchDebounce)
+				gitMetaChanged = true
+				armTimers()
 			}
 		case err, ok := <-current.watcher.Errors():
 			if !ok {
@@ -522,35 +578,41 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 				s.mu.Lock()
 				if current.watchGit {
 					gitChanged = true
+					gitMetaChanged = true
 				}
 				for rel, isGit := range current.dirs {
 					if isGit {
 						gitChanged = true
+						gitMetaChanged = true
 					} else {
 						dirs[rel] = struct{}{}
 					}
 				}
 				s.mu.Unlock()
-				timer.Reset(watchDebounce)
+				armTimers()
 			}
 		case <-timer.C:
-			s.publishChanges(root, current, dirs, gitChanged)
-			clear(dirs)
-			gitChanged = false
+			flush()
+		case <-maxTimer.C:
+			flush()
 		}
 	}
 }
 
-func collectWatchEvent(watched map[string]bool, watchGit bool, rel string, dirs map[string]struct{}) (changed, git bool) {
+func collectWatchEvent(watched map[string]bool, watchGit bool, rel string, dirs map[string]struct{}) (changed, git, gitMeta bool) {
 	parent := path.Dir(rel)
 	if watched[".git"] {
 		if rel == ".git" {
 			git = true
+			gitMeta = true
 		}
 		if parent == ".git" {
 			switch path.Base(rel) {
-			case "index", "HEAD", "MERGE_HEAD", "ORIG_HEAD", "packed-refs":
+			case "index":
 				git = true
+			case "HEAD", "MERGE_HEAD", "ORIG_HEAD", "packed-refs":
+				git = true
+				gitMeta = true
 			}
 		}
 	}
@@ -562,14 +624,14 @@ func collectWatchEvent(watched map[string]bool, watchGit bool, rel string, dirs 
 		dirs[rel] = struct{}{}
 		changed = true
 	}
-	// 当工作区开启了 Git 监听且受监控的非 .git 目录发生真实文件变更时，同步标记 Git 状态已变化。
+	// 当工作区开启了 Git 监听且受监控的非 .git 目录发生真实文件变更时，同步标记 Git 状态已变化（不连带失效 Worktree 列表）。
 	if changed && watchGit {
 		git = true
 	}
-	return changed, git
+	return changed, git, gitMeta
 }
 
-func (s *watchState) publishChanges(root string, current *workspaceWatch, dirs map[string]struct{}, gitChanged bool) {
+func (s *watchState) publishChanges(root string, current *workspaceWatch, dirs map[string]struct{}, gitChanged, gitMetaChanged bool) {
 	s.mu.Lock()
 	publish := s.publish
 	onGitChanged := s.onGitChanged
@@ -584,11 +646,12 @@ func (s *watchState) publishChanges(root string, current *workspaceWatch, dirs m
 		}
 	}
 	gitChanged = gitChanged && current.watchGit
+	gitMetaChanged = gitMetaChanged && current.watchGit
 	s.mu.Unlock()
 
 	// 先在后台异步触发 Git 状态预热（非阻塞），使客户端随后读取时可直接命中单飞或新鲜快照。
 	if gitChanged && onGitChanged != nil {
-		onGitChanged(root)
+		onGitChanged(root, gitMetaChanged)
 	}
 	if publish != nil && (len(changed) > 0 || gitChanged) {
 		sort.Strings(changed)
