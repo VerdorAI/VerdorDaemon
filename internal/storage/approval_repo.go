@@ -60,13 +60,15 @@ INSERT INTO approvals (
 	turn_id, tool_call_id, tool_name, input_json, reason,
 	supports_rewrite, interaction_kind, interaction_options_json, interaction_placeholder, interaction_prefill,
 	subagent_id, subagent_title, elicitation_id, elicitation_url,
+	origin_harness_kind, origin_model_id, origin_title, decision_context,
 	status, decision, updated_input_json, decision_reason,
 	resolved_by_client_id, created_unix_ms, resolved_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ApprovalID, rec.SessionID, strings.TrimSpace(rec.OriginSessionID), syncTargetsJSON, expandsParentScope,
 		rec.TurnID, rec.ToolCallID, rec.ToolName, rec.InputJSON, rec.Reason,
 		supportsRewrite, strings.TrimSpace(rec.InteractionKind), interactionOptsJSON, rec.InteractionPlaceholder, rec.InteractionPrefill,
 		strings.TrimSpace(rec.SubagentID), rec.SubagentTitle, strings.TrimSpace(rec.ElicitationID), rec.ElicitationURL,
+		int32(rec.OriginHarnessKind), strings.TrimSpace(rec.OriginModelID), strings.TrimSpace(rec.OriginTitle), strings.TrimSpace(rec.DecisionContext),
 		status, int32(rec.Decision), rec.UpdatedInputJSON, rec.DecisionReason,
 		rec.ResolvedByClientID, created, rec.ResolvedUnixMs,
 	)
@@ -183,7 +185,8 @@ WHERE approval_id = ? AND status = 'pending' AND (
 	session_id = ?
 	OR EXISTS (
 		SELECT 1 FROM sessions s
-		WHERE s.session_id = approvals.session_id AND s.parent_session_id = ?
+		WHERE s.session_id = approvals.session_id
+		  AND (s.parent_session_id = ? OR (s.spawned_by_session_id = ? AND s.control_mode = 1))
 	)
 )`,
 			int32(decision.Kind),
@@ -192,6 +195,7 @@ WHERE approval_id = ? AND status = 'pending' AND (
 			resolvedByClientID,
 			resolvedUnixMs,
 			approvalID,
+			sessionID,
 			sessionID,
 			sessionID,
 		)
@@ -279,6 +283,7 @@ const selectApprovalColumns = `SELECT
 	turn_id, tool_call_id, tool_name, input_json, reason,
 	supports_rewrite, interaction_kind, interaction_options_json, interaction_placeholder, interaction_prefill,
 	subagent_id, subagent_title, elicitation_id, elicitation_url,
+	origin_harness_kind, origin_model_id, origin_title, decision_context,
 	status, decision, updated_input_json, decision_reason,
 	resolved_by_client_id, created_unix_ms, resolved_unix_ms`
 
@@ -311,9 +316,10 @@ func queryApprovalRowForSessionOrParent(ctx context.Context, q queryRower, appro
 		session_id = ?
 		OR EXISTS (
 			SELECT 1 FROM sessions s
-			WHERE s.session_id = approvals.session_id AND s.parent_session_id = ?
+			WHERE s.session_id = approvals.session_id
+			  AND (s.parent_session_id = ? OR (s.spawned_by_session_id = ? AND s.control_mode = 1))
 		)
-	)`, approvalID, actingSessionID, actingSessionID)
+	)`, approvalID, actingSessionID, actingSessionID, actingSessionID)
 	rec, err := scanApprovalRecord(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -352,6 +358,7 @@ func scanApprovalRecord(s rowScanner) (*contracts.ApprovalRecord, error) {
 		interactionOptionsJSON string
 		expandsParentScope     int
 		supportsRewrite        int
+		originHarnessKind      int32
 		decision               int32
 	)
 	if err := s.Scan(
@@ -359,6 +366,7 @@ func scanApprovalRecord(s rowScanner) (*contracts.ApprovalRecord, error) {
 		&rec.TurnID, &rec.ToolCallID, &rec.ToolName, &rec.InputJSON, &rec.Reason,
 		&supportsRewrite, &rec.InteractionKind, &interactionOptionsJSON, &rec.InteractionPlaceholder, &rec.InteractionPrefill,
 		&rec.SubagentID, &rec.SubagentTitle, &rec.ElicitationID, &rec.ElicitationURL,
+		&originHarnessKind, &rec.OriginModelID, &rec.OriginTitle, &rec.DecisionContext,
 		&rec.Status, &decision, &rec.UpdatedInputJSON, &rec.DecisionReason,
 		&rec.ResolvedByClientID, &rec.CreatedUnixMs, &rec.ResolvedUnixMs,
 	); err != nil {
@@ -366,6 +374,7 @@ func scanApprovalRecord(s rowScanner) (*contracts.ApprovalRecord, error) {
 	}
 	rec.SupportsRewrite = supportsRewrite != 0
 	rec.ExpandsParentScope = expandsParentScope != 0
+	rec.OriginHarnessKind = corev1.HarnessKind(originHarnessKind)
 	rec.Decision = corev1.ApprovalDecisionKind(decision)
 	targets, err := unmarshalSyncTargets(syncTargetsJSON)
 	if err != nil {

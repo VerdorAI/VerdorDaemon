@@ -987,14 +987,8 @@ func TestSubSessionMountScopeArbiterDualRoutingAndSyncExpand(t *testing.T) {
 	}
 
 	// 8. 子会话 Turn 结算自动流转至 completed 并向父会话投递轻量完成摘要。
-	if _, err := env.pool.SendSessionCommand(env.ctx, &corev1.SendSessionCommandRequest{
-		SessionId:   subID,
-		ClientCmdId: "sub_run_1",
-		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
-			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "summarize beta"},
-		},
-	}); err != nil {
-		t.Fatalf("submit turn on sub: %v", err)
+	if _, err := env.pool.ExecuteMessageSubSessionTool(env.ctx, parentID, `{"subsession_id":"`+subID+`","message":"summarize beta"}`); err != nil {
+		t.Fatalf("submit turn on sub via parent MCP: %v", err)
 	}
 	subHarness.events <- contracts.CanonicalEvent{
 		Kind:      contracts.CanonicalEventTextDelta,
@@ -1088,13 +1082,7 @@ func TestParentDetachCascadeAndDeleteParentCascade(t *testing.T) {
 	}
 
 	// 1. 子会话正处于活跃 Turn 时，父卸载 RepoA（force=false）必须被写锁拦截（incidents/0003）。
-	if _, err := env.pool.SendSessionCommand(env.ctx, &corev1.SendSessionCommandRequest{
-		SessionId:   subID,
-		ClientCmdId: "sub_busy_write",
-		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
-			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "editing repoA"},
-		},
-	}); err != nil {
+	if _, err := env.pool.ExecuteMessageSubSessionTool(env.ctx, parentID, fmt.Sprintf(`{"subsession_id":%q,"message":"editing repoA"}`, subID)); err != nil {
 		t.Fatalf("submit turn on sub: %v", err)
 	}
 	projSrv := NewProjectServer(env.pm, env.noticeBus, env.pool)

@@ -634,6 +634,26 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			setClauses = append(setClauses, "model_id = ?")
 			args = append(args, *statusUpdate.ModelID)
 		}
+		if statusUpdate.ControlMode != nil {
+			setClauses = append(setClauses, "control_mode = ?")
+			args = append(args, contracts.SessionControlModeToDB(*statusUpdate.ControlMode))
+		}
+		if statusUpdate.ControlUpdatedUnixMs != nil {
+			setClauses = append(setClauses, "control_updated_unix_ms = ?")
+			args = append(args, *statusUpdate.ControlUpdatedUnixMs)
+		}
+		if statusUpdate.TakeoverStartSeq != nil {
+			setClauses = append(setClauses, "takeover_start_seq = ?")
+			args = append(args, int64(*statusUpdate.TakeoverStartSeq))
+		}
+		if statusUpdate.HandoverToUser != nil {
+			handoverInt := 0
+			if *statusUpdate.HandoverToUser {
+				handoverInt = 1
+			}
+			setClauses = append(setClauses, "handover_to_user = ?")
+			args = append(args, handoverInt)
+		}
 	}
 	setClauses = append(setClauses, "updated_unix_ms = ?")
 	args = append(args, updatedAt, sessionID)

@@ -66,6 +66,7 @@ message SessionChangedNotice {
   string title = 3;
   TurnStatus turn_status = 4;
   uint64 latest_seq = 5;
+  string spawned_by_session_id = 6;
 }
 
 message ApprovalPendingNotice {
@@ -80,6 +81,10 @@ message ApprovalPendingNotice {
   string subagent_id = 9;
   string subagent_title = 10;
   string interaction_kind = 11;
+  HarnessKind origin_harness_kind = 12;
+  string origin_model_id = 13;
+  string origin_title = 14;
+  string decision_context = 15;
 }
 
 message ApprovalResolvedNotice {
@@ -153,9 +158,12 @@ message ProjectTopologyChangedNotice {
 message SubSessionChangedNotice {
   string session_id = 1;
   string parent_session_id = 2;
-  string action = 3;           // "spawned" | "state_changed" | "scope_expanded" | "cancelled" | "deleted"
+  string action = 3;           // "spawned" | "state_changed" | "scope_expanded" | "cancelled" | "deleted" | "taken_over" | "control_released"
   string subsession_state = 4; // "running" | "waiting_approval" | "completed" | "failed" | "cancelled"
   string title = 5;
+  SessionControlMode control_mode = 6;
+  HarnessKind harness_kind = 7;
+  string model_id = 8;
 }
 
 message DaemonUpdateNotice {

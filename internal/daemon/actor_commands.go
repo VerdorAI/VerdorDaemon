@@ -26,6 +26,9 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
+	if err := a.checkControlModeAdmission(req, client); err != nil {
+		return nil, err
+	}
 	a.touchActivity()
 	cmdID := req.GetClientCmdId()
 
@@ -93,6 +96,10 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 		return a.handleSetConfigOption(ctx, cmdID, cmd.SetConfigOption)
 	case *corev1.SendSessionCommandRequest_CancelSubagent:
 		return a.handleCancelSubagent(ctx, cmdID, cmd.CancelSubagent)
+	case *corev1.SendSessionCommandRequest_TakeoverSession:
+		return a.handleTakeoverSession(ctx, cmdID, client, cmd.TakeoverSession)
+	case *corev1.SendSessionCommandRequest_ReleaseSessionControl:
+		return a.handleReleaseSessionControl(ctx, cmdID, client, cmd.ReleaseSessionControl)
 	default:
 		return nil, status.Error(codes.InvalidArgument, "command payload is required")
 	}
@@ -675,9 +682,10 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		return nil, mapDomainError(err)
 	}
 
-	if a.parentSessionID != "" && a.onSubSessionApprovalResolved != nil {
-		a.onSubSessionApprovalResolved(a.parentSessionID, &corev1.SessionServerFrame{
-			SessionId:       a.parentSessionID,
+	hostID := a.attentionHostSessionID()
+	if hostID != "" && a.onSubSessionApprovalResolved != nil {
+		a.onSubSessionApprovalResolved(hostID, &corev1.SessionServerFrame{
+			SessionId:       hostID,
 			Seq:             0,
 			TimestampUnixMs: nowMs,
 			TurnId:          turnID,
@@ -733,12 +741,9 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 				return nil, mapDomainError(err)
 			}
 		}
-		// 非内置审批（如子会话自身工具审批）裁决完成后，若子会话仍处于 waiting_approval 则恢复 running。
-		if targetSessionID == a.sessionID && a.parentSessionID != "" && a.CompareAndSwapSubSessionState(contracts.SubSessionStateWaitingApproval, contracts.SubSessionStateRunning) {
-			a.session.SubSessionState = contracts.SubSessionStateRunning
-			if a.onSubSessionStateChanged != nil {
-				a.onSubSessionStateChanged(a.sessionID, a.parentSessionID, contracts.SubSessionStateRunning, a.session.Title, "")
-			}
+		// 非内置审批（如子会话自身工具审批）裁决完成后，若已无其余待审批项则将 waiting_approval 回弹为 running。
+		if targetSessionID == a.sessionID {
+			a.reboundWaitingApprovalToRunningIfClear(ctx)
 		}
 	}
 

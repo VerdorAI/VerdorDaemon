@@ -160,6 +160,12 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 	}
 
 	switch toolName {
+	case ToolNameListAvailableProviders:
+		out, err := a.pool.ExecuteListAvailableProvidersTool(ctx, sessionID, req.ArgumentsJSON)
+		if err != nil {
+			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
+		}
+		return contracts.MCPToolCallResult{Content: out}, nil
 	case ToolNameSpawnSubSession:
 		out, err := a.pool.ExecuteSpawnSubSessionTool(ctx, sessionID, req.ArgumentsJSON)
 		if err != nil {
@@ -170,8 +176,30 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
 		}
 		return contracts.MCPToolCallResult{Content: out}, nil
+	case ToolNameCreateNewSession:
+		out, err := a.pool.ExecuteCreateNewSessionTool(ctx, sessionID, req.ArgumentsJSON)
+		if err != nil {
+			msg := out
+			if strings.TrimSpace(msg) == "" {
+				msg = err.Error()
+			}
+			return contracts.MCPToolCallResult{Content: msg, IsError: true}, err
+		}
+		return contracts.MCPToolCallResult{Content: out}, nil
 	case ToolNameListSubSessions:
 		out, err := a.pool.ExecuteListSubSessionsTool(ctx, sessionID)
+		if err != nil {
+			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
+		}
+		return contracts.MCPToolCallResult{Content: out}, nil
+	case ToolNameReadSubSession:
+		out, err := a.pool.ExecuteReadSubSessionTool(ctx, sessionID, req.ArgumentsJSON)
+		if err != nil {
+			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
+		}
+		return contracts.MCPToolCallResult{Content: out}, nil
+	case ToolNameWaitSubSessions:
+		out, err := a.pool.ExecuteWaitSubSessionsTool(ctx, sessionID, req.ArgumentsJSON)
 		if err != nil {
 			return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 		}

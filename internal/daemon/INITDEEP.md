@@ -17,6 +17,7 @@ internal/daemon/
 ├── actor.go / actor_commands.go / actor_events.go / actor_buffers.go / actor_watch.go / actor_slash.go / actor_rollback.go
 │                                 # SessionActor：单会话单协程循环、1024 幂等环、2048 帧环、慢端断路、对称 /undo · /redo 斜杠命令与双轨三模原位回退（支持休眠态 FILES_ONLY 零唤醒）
 ├── actor_delivery.go              # 同轮注入的异步回执、整轮结算后的宿主追问队列与持久恢复（design/0054）
+├── actor_control_mode.go         # AI_MANAGED ⇄ USER_TAKEN_OVER 控制权互斥门禁、接管增量摘要与跨会话审批决策上下文提取（design/0044）
 ├── actor_lifecycle.go            # singleflight 懒唤醒 EnsureHarness、休眠与拓扑变更重建屏障
 ├── actor_mode_switch.go          # 对话途中权限模式（含 YOLO）于安全边界掐断重启与续跑编排
 ├── actor_attachments.go          # 回合多模态附件校验（16 枚 / 单图 10 MiB / 总 20 MiB）、压缩包拦截与暂存
@@ -30,7 +31,8 @@ internal/daemon/
 ├── mcp_bridge_wiring.go          # 会话级 MCP 网关与内置工具接线
 ├── project_tool.go / project_translate.go # 虚拟项目工具及路径转义接线
 ├── subsession_tools.go           # 子会话派发与生命周期工具
-└── *_test.go                     # Actor、懒唤醒、模式切换、标签净变更、自更新与回归测试
+├── subsession_orchestration_tools.go # 跨 Provider 发现（list_available_providers）、read/wait_subsessions 与 create_new_session（design/0044）
+└── *_test.go                     # Actor、懒唤醒、模式切换、控制权互斥、标签净变更、自更新与回归测试
 ```
 
 ## 导航指南
@@ -43,6 +45,7 @@ internal/daemon/
 | 调整附件校验与缩略图落盘限制 | `actor_attachments.go` | 禁压缩包内联，支持图像/文件链接暂存与 256 KiB 缩略图上限 |
 | 调整标签管理与元数据批量更新 | `pool_tags.go` | `UpdateSessionMetadata`、标题/置顶不入上下文变更队列 |
 | 调整单会话事件循环或幂等窗口 | `actor.go` / `actor_buffers.go` | 1024 幂等环形表、2048 帧内存环 |
+| 调整 AI 托管控制权与跨 Provider 编排 | `actor_control_mode.go` / `subsession_orchestration_tools.go` | `TakeoverSession` / `ReleaseSessionControl`、`InternalParentMCP` 门禁、`list_available_providers` / `read_subsession` / `wait_subsessions` / `create_new_session` |
 | 排查流式订阅缺口与慢消费者 | `actor_watch.go` / `actor_events.go` | `StreamGapEvent` 与 256 帧订阅者队列 |
 | 修改审批并发裁决语义 | `approval.go` | `ApprovalBroker.Resolve`、`ErrAlreadyResolved` |
 | 修改受控自更新检查与流式升级 | `grpc_node.go` / `grpc_node_update.go` | `CheckDaemonUpdate` / `UpdateDaemon` 四重安全守卫（互斥、来源、可更新、忙锁） |

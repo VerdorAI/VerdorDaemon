@@ -587,8 +587,10 @@ func contextDeltaCategoryOrder(category string) int {
 		return 3
 	case contracts.ContextDeltaCategoryWorkspace:
 		return 4
-	default:
+	case contracts.ContextDeltaCategorySubSession:
 		return 5
+	default:
+		return 6
 	}
 }
 
@@ -627,6 +629,11 @@ func formatSingleContextDelta(d *contracts.ContextDeltaRecord) string {
 		}
 		return fmt.Sprintf("启用了技能「%s」", label)
 	case contracts.ContextDeltaCategoryWorkspace:
+		if op == contracts.ContextDeltaOpRemove {
+			return ""
+		}
+		return label
+	case contracts.ContextDeltaCategorySubSession:
 		if op == contracts.ContextDeltaOpRemove {
 			return ""
 		}

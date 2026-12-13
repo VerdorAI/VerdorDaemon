@@ -35,25 +35,57 @@ func BuiltinSubSessionToolSpecs() []contracts.PluginToolSpec {
 	return []contracts.PluginToolSpec{
 		{
 			PluginID:         "verdor_builtin",
+			ToolName:         ToolNameListAvailableProviders,
+			QualifiedName:    ToolNameListAvailableProviders,
+			Description:      "Discover ready heterogeneous Agent providers (Bamboo model providers and installed authenticated external harnesses) along with their available models and reasoning efforts.",
+			RequiresApproval: false,
+			InputSchemaJSON:  listAvailableProvidersSchemaJSON,
+		},
+		{
+			PluginID:         "verdor_builtin",
 			ToolName:         ToolNameSpawnSubSession,
 			QualifiedName:    ToolNameSpawnSubSession,
-			Description:      "Spawn a single-layer Verdor SubSession with an isolated virtual project (empty by default, auto-allowed within parent ActiveRepos, or prompts user approval to sync-expand parent & child for out-of-scope registered repos) and start its first turn.",
+			Description:      "Spawn a single-layer AI-managed Verdor SubSession (supports heterogeneous cross-provider routing) with an isolated virtual project and start its first turn.",
 			RequiresApproval: false,
 			InputSchemaJSON:  spawnSubSessionSchemaJSON,
 		},
 		{
 			PluginID:         "verdor_builtin",
+			ToolName:         ToolNameCreateNewSession,
+			QualifiedName:    ToolNameCreateNewSession,
+			Description:      "Create an independent top-level NewSession in the sidebar (background startup without stealing user focus, optionally runs first turn then hands over control to the user).",
+			RequiresApproval: false,
+			InputSchemaJSON:  createNewSessionSchemaJSON,
+		},
+		{
+			PluginID:         "verdor_builtin",
 			ToolName:         ToolNameListSubSessions,
 			QualifiedName:    ToolNameListSubSessions,
-			Description:      "List all direct SubSessions spawned by the current top-level session, including their state, spawn purpose, mounted repositories, and latest outcome summary.",
+			Description:      "List all direct SubSessions spawned by the current top-level session, including their provider, control mode, state, mounted repositories, and latest outcome summary.",
 			RequiresApproval: false,
 			InputSchemaJSON:  listSubSessionsSchemaJSON,
 		},
 		{
 			PluginID:         "verdor_builtin",
+			ToolName:         ToolNameReadSubSession,
+			QualifiedName:    ToolNameReadSubSession,
+			Description:      "Read a direct SubSession's latest full assistant conclusion, trimmed recent messages, control mode, and uncommitted changed files summary.",
+			RequiresApproval: false,
+			InputSchemaJSON:  readSubSessionSchemaJSON,
+		},
+		{
+			PluginID:         "verdor_builtin",
+			ToolName:         ToolNameWaitSubSessions,
+			QualifiedName:    ToolNameWaitSubSessions,
+			Description:      "Block without polling until any or all target direct SubSessions reach a terminal state, waiting_approval, or user_taken_over.",
+			RequiresApproval: false,
+			InputSchemaJSON:  waitSubSessionsSchemaJSON,
+		},
+		{
+			PluginID:         "verdor_builtin",
 			ToolName:         ToolNameMessageSubSession,
 			QualifiedName:    ToolNameMessageSubSession,
-			Description:      "Send a follow-up message or new turn prompt to a direct SubSession spawned by the current top-level session.",
+			Description:      "Send a follow-up message or new turn prompt to a direct AI-managed SubSession (defers safely if user temporarily took over control).",
 			RequiresApproval: false,
 			InputSchemaJSON:  messageSubSessionSchemaJSON,
 		},
@@ -61,7 +93,7 @@ func BuiltinSubSessionToolSpecs() []contracts.PluginToolSpec {
 			PluginID:         "verdor_builtin",
 			ToolName:         ToolNameCancelSubSession,
 			QualifiedName:    ToolNameCancelSubSession,
-			Description:      "Cancel a direct SubSession's active turn, clear its pending approvals, and mark it cancelled.",
+			Description:      "Cancel a direct AI-managed SubSession's active turn, clear its pending approvals, and mark it cancelled.",
 			RequiresApproval: false,
 			InputSchemaJSON:  cancelSubSessionSchemaJSON,
 		},
@@ -115,15 +147,16 @@ func (p *DaemonCorePool) MCPToolFilter() contracts.MCPToolFilterFunc {
 // ==============================
 
 type spawnSubSessionToolArgs struct {
-	Title            string   `json:"title,omitempty"`
-	Prompt           string   `json:"prompt"`
-	RepoIDs          []string `json:"repo_ids,omitempty"`
-	IsolatedWorktree bool     `json:"isolated_worktree,omitempty"`
-	HarnessKind      string   `json:"harness_kind,omitempty"`
-	ProviderID       string   `json:"provider_id,omitempty"`
-	ModelProvider    string   `json:"model_provider,omitempty"`
-	ModelID          string   `json:"model_id,omitempty"`
-	SpawnPurpose     string   `json:"spawn_purpose,omitempty"`
+	Title            string            `json:"title,omitempty"`
+	Prompt           string            `json:"prompt"`
+	RepoIDs          []string          `json:"repo_ids,omitempty"`
+	IsolatedWorktree bool              `json:"isolated_worktree,omitempty"`
+	HarnessKind      string            `json:"harness_kind,omitempty"`
+	ProviderID       string            `json:"provider_id,omitempty"`
+	ModelProvider    string            `json:"model_provider,omitempty"`
+	ModelID          string            `json:"model_id,omitempty"`
+	HarnessOptions   map[string]string `json:"harness_options,omitempty"`
+	SpawnPurpose     string            `json:"spawn_purpose,omitempty"`
 }
 
 type messageSubSessionToolArgs struct {
@@ -269,15 +302,21 @@ func (p *DaemonCorePool) ExecuteListSubSessionsTool(ctx context.Context, callerS
 		IsWorktree           bool   `json:"is_worktree"`
 	}
 	type itemView struct {
-		SubSessionID  string      `json:"subsession_id"`
-		Title         string      `json:"title"`
-		State         string      `json:"state"`
-		SpawnPurpose  string      `json:"spawn_purpose,omitempty"`
-		ProjectID     string      `json:"project_id,omitempty"`
-		MountedRepos  []mountView `json:"mounted_repos"`
-		ResultSummary string      `json:"result_summary,omitempty"`
-		CreatedUnixMs int64       `json:"created_unix_ms"`
-		UpdatedUnixMs int64       `json:"updated_unix_ms"`
+		SubSessionID        string      `json:"subsession_id"`
+		Title               string      `json:"title"`
+		State               string      `json:"state"`
+		HarnessKind         string      `json:"harness_kind"`
+		ProviderID          string      `json:"provider_id"`
+		ModelProvider       string      `json:"model_provider,omitempty"`
+		ModelID             string      `json:"model_id,omitempty"`
+		ControlMode         string      `json:"control_mode"`
+		HasUserIntervention bool        `json:"has_user_intervention"`
+		SpawnPurpose        string      `json:"spawn_purpose,omitempty"`
+		ProjectID           string      `json:"project_id,omitempty"`
+		MountedRepos        []mountView `json:"mounted_repos"`
+		ResultSummary       string      `json:"result_summary,omitempty"`
+		CreatedUnixMs       int64       `json:"created_unix_ms"`
+		UpdatedUnixMs       int64       `json:"updated_unix_ms"`
 	}
 
 	items := make([]itemView, 0, len(children))
@@ -308,17 +347,25 @@ func (p *DaemonCorePool) ExecuteListSubSessionsTool(ctx context.Context, callerS
 		if liveState, ok := p.liveActorSubSessionState(child.SessionID); ok && liveState != "" {
 			state = liveState
 		}
+		controlMode := p.liveActorControlMode(ctx, child.SessionID, child)
 		summary := p.getSubSessionSummary(child.SessionID)
+		hasIntervention := controlMode == corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_TAKEN_OVER || child.TakeoverStartSeq > 0
 		items = append(items, itemView{
-			SubSessionID:  child.SessionID,
-			Title:         child.Title,
-			State:         state,
-			SpawnPurpose:  child.SpawnPurpose,
-			ProjectID:     child.ProjectID,
-			MountedRepos:  mounts,
-			ResultSummary: summary.Summary,
-			CreatedUnixMs: child.CreatedUnixMs,
-			UpdatedUnixMs: child.UpdatedUnixMs,
+			SubSessionID:        child.SessionID,
+			Title:               child.Title,
+			State:               state,
+			HarnessKind:         harnessKindToShortName(child.HarnessKind),
+			ProviderID:          contracts.ResolveEffectiveProviderID(child.ProviderID, child.HarnessKind),
+			ModelProvider:       child.ModelProvider,
+			ModelID:             child.ModelID,
+			ControlMode:         contracts.SessionControlModeString(controlMode),
+			HasUserIntervention: hasIntervention,
+			SpawnPurpose:        child.SpawnPurpose,
+			ProjectID:           child.ProjectID,
+			MountedRepos:        mounts,
+			ResultSummary:       summary.Summary,
+			CreatedUnixMs:       child.CreatedUnixMs,
+			UpdatedUnixMs:       child.UpdatedUnixMs,
 		})
 	}
 
@@ -367,6 +414,18 @@ func (p *DaemonCorePool) ExecuteMessageSubSessionTool(
 		return "", err
 	}
 
+	// 双向防抢话：用户临时接管期间不抛错也不强插消息，返回结构化 deferred_user_taken_over。
+	if actor.ControlMode() == corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_TAKEN_OVER {
+		outBytes, _ := json.Marshal(map[string]any{
+			"subsession_id": childRec.SessionID,
+			"delivered":     false,
+			"status":        "deferred_user_taken_over",
+			"control_mode":  "user_taken_over",
+			"message":       "user temporarily took over this subsession; wait until user releases control back to AI",
+		})
+		return string(outBytes), nil
+	}
+
 	// 若目标子会话当前处于终态（completed/failed/cancelled），通过 message_subsession 重新激活前
 	// 必须与 CreateSession 共用单父并发配额预留表，严防绕过 8 个活跃子会话上限。
 	curState := actor.SubSessionState()
@@ -381,28 +440,34 @@ func (p *DaemonCorePool) ExecuteMessageSubSessionTool(
 		defer releaseSlot()
 	}
 
+	internalClient := ClientIdentity{
+		Kind:              "parent_mcp",
+		ID:                "verdor_parent_mcp:" + callerRec.SessionID,
+		InternalParentMCP: true,
+	}
+
 	var (
 		resp *corev1.SendSessionCommandResponse
 		mode string
 	)
 	if target := actor.ActiveTurnID(); target != "" {
 		mode = "follow_up"
-		resp, err = p.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		resp, err = p.sendSessionCommandAs(ctx, &corev1.SendSessionCommandRequest{
 			SessionId:   childRec.SessionID,
 			ClientCmdId: "sub_followup_" + uuid.NewString(),
 			Command: &corev1.SendSessionCommandRequest_FollowUp{
 				FollowUp: &corev1.FollowUpCommand{Text: args.Message, ExpectedTurnId: target},
 			},
-		})
+		}, internalClient)
 	} else {
 		mode = "submit_turn"
-		resp, err = p.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		resp, err = p.sendSessionCommandAs(ctx, &corev1.SendSessionCommandRequest{
 			SessionId:   childRec.SessionID,
 			ClientCmdId: "sub_turn_" + uuid.NewString(),
 			Command: &corev1.SendSessionCommandRequest_SubmitTurn{
 				SubmitTurn: &corev1.SubmitTurnCommand{Prompt: args.Message},
 			},
-		})
+		}, internalClient)
 	}
 	if err != nil {
 		return "", err
@@ -410,9 +475,11 @@ func (p *DaemonCorePool) ExecuteMessageSubSessionTool(
 
 	outBytes, _ := json.Marshal(map[string]any{
 		"subsession_id": childRec.SessionID,
+		"delivered":     true,
 		"mode":          mode,
 		"turn_id":       resp.GetTurnId(),
 		"status":        resp.GetStatus().String(),
+		"control_mode":  contracts.SessionControlModeString(actor.ControlMode()),
 	})
 	return string(outBytes), nil
 }
@@ -446,9 +513,24 @@ func (p *DaemonCorePool) ExecuteCancelSubSessionTool(
 		return "", err
 	}
 
+	// 禁止父 AI 强杀用户正在亲自临时接管操作中的子会话。
+	if p.liveActorControlMode(ctx, childRec.SessionID, childRec) == corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_TAKEN_OVER {
+		return "", status.Errorf(
+			codes.FailedPrecondition,
+			"subsession %q is currently taken over by the user and cannot be cancelled by parent AI",
+			childRec.SessionID,
+		)
+	}
+
 	reason := args.Reason
 	if reason == "" {
 		reason = "cancelled by parent session"
+	}
+
+	internalClient := ClientIdentity{
+		Kind:              "parent_mcp",
+		ID:                "verdor_parent_mcp:" + callerRec.SessionID,
+		InternalParentMCP: true,
 	}
 
 	p.mu.RLock()
@@ -456,13 +538,13 @@ func (p *DaemonCorePool) ExecuteCancelSubSessionTool(
 	p.mu.RUnlock()
 	if actor != nil {
 		if actor.ActiveTurnID() != "" {
-			_, _ = p.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+			_, _ = p.sendSessionCommandAs(ctx, &corev1.SendSessionCommandRequest{
 				SessionId:   childRec.SessionID,
 				ClientCmdId: "sub_cancel_" + uuid.NewString(),
 				Command: &corev1.SendSessionCommandRequest_Interrupt{
 					Interrupt: &corev1.InterruptCommand{Reason: reason},
 				},
-			})
+			}, internalClient)
 		}
 		_, _ = actor.SyncSubSessionState(ctx, "", contracts.SubSessionStateCancelled)
 	}
@@ -474,6 +556,7 @@ func (p *DaemonCorePool) ExecuteCancelSubSessionTool(
 		_ = p.store.UpdateSessionSubSessionState(ctx, childRec.SessionID, contracts.SubSessionStateCancelled)
 	}
 	p.recordSubSessionSummary(childRec.SessionID, contracts.SubSessionStateCancelled, reason)
+	p.notifySubSessionWake()
 
 	if p.noticeBus != nil {
 		p.noticeBus.PublishSubSessionChanged(&corev1.SubSessionChangedNotice{
@@ -482,6 +565,9 @@ func (p *DaemonCorePool) ExecuteCancelSubSessionTool(
 			Action:          "cancelled",
 			SubsessionState: contracts.SubSessionStateCancelled,
 			Title:           childRec.Title,
+			ControlMode:     p.liveActorControlMode(ctx, childRec.SessionID, childRec),
+			HarnessKind:     childRec.HarnessKind,
+			ModelId:         childRec.ModelID,
 		})
 	}
 
@@ -691,6 +777,7 @@ const spawnSubSessionSchemaJSON = `{
     "provider_id": { "type": "string", "description": "Optional explicit provider_id override (e.g. gemini, cursor, opencode, custom:<slug>). Inherits parent provider_id when omitted." },
     "model_provider": { "type": "string", "description": "Optional model provider override." },
     "model_id": { "type": "string", "description": "Optional model ID override." },
+    "harness_options": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional harness-specific launch options." },
     "spawn_purpose": { "type": "string", "description": "Optional concise purpose summary shown in UI." }
   },
   "additionalProperties": false
@@ -740,7 +827,14 @@ type spawnSubSessionApprovalResult struct {
 
 func isSubSessionOrchestrationTool(name string) bool {
 	switch strings.TrimSpace(name) {
-	case ToolNameSpawnSubSession, ToolNameListSubSessions, ToolNameMessageSubSession, ToolNameCancelSubSession:
+	case ToolNameListAvailableProviders,
+		ToolNameSpawnSubSession,
+		ToolNameCreateNewSession,
+		ToolNameListSubSessions,
+		ToolNameReadSubSession,
+		ToolNameWaitSubSessions,
+		ToolNameMessageSubSession,
+		ToolNameCancelSubSession:
 		return true
 	default:
 		return false
@@ -780,36 +874,35 @@ func (p *DaemonCorePool) requireOwnedSubSession(ctx context.Context, parentSessi
 }
 
 func (p *DaemonCorePool) buildSubSessionCreateRequest(
+	ctx context.Context,
 	parentRec *contracts.SessionRecord,
 	args spawnSubSessionToolArgs,
 	repoIDs []string,
-) *corev1.CreateSessionRequest {
-	harnessKind, childProviderID := resolveSubSessionHarnessTarget(args.HarnessKind, args.ProviderID, parentRec)
-	modelProvider := strings.TrimSpace(args.ModelProvider)
-	if modelProvider == "" {
-		modelProvider = parentRec.ModelProvider
-	}
-	modelID := strings.TrimSpace(args.ModelID)
-	if modelID == "" {
-		modelID = parentRec.ModelID
-	}
-	inheritedMode := resolveInheritedSubSessionPermissionMode(
+) (*corev1.CreateSessionRequest, error) {
+	eng, err := p.resolveSpawnTargetEngine(
+		ctx,
 		parentRec,
-		p.loadSessionLaunchOpts(parentRec.SessionID),
-		harnessKind,
-		childProviderID,
+		args.HarnessKind,
+		args.ProviderID,
+		args.ModelProvider,
+		args.ModelID,
+		args.HarnessOptions,
 	)
-	return &corev1.CreateSessionRequest{
-		Title:           args.Title,
-		HarnessKind:     harnessKind,
-		ProviderId:      childProviderID,
-		ModelProvider:   modelProvider,
-		ModelId:         modelID,
-		RepoIds:         repoIDs,
-		ParentSessionId: parentRec.SessionID,
-		SpawnPurpose:    args.SpawnPurpose,
-		HarnessOptions:  contracts.HarnessOptionsForPermissionMode(inheritedMode),
+	if err != nil {
+		return nil, err
 	}
+	return &corev1.CreateSessionRequest{
+		Title:              args.Title,
+		HarnessKind:        eng.HarnessKind,
+		ProviderId:         eng.ProviderID,
+		ModelProvider:      eng.ModelProvider,
+		ModelId:            eng.ModelID,
+		RepoIds:            repoIDs,
+		ParentSessionId:    parentRec.SessionID,
+		SpawnPurpose:       args.SpawnPurpose,
+		HarnessOptions:     eng.HarnessOptions,
+		InitialControlMode: corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED,
+	}, nil
 }
 
 func (p *DaemonCorePool) finalizeSpawnSubSession(
@@ -819,7 +912,11 @@ func (p *DaemonCorePool) finalizeSpawnSubSession(
 	inScopeRepos []string,
 	branchHints map[string]string,
 ) (string, error) {
-	createResp, err := p.CreateSession(ctx, p.buildSubSessionCreateRequest(parentRec, args, inScopeRepos))
+	createReq, reqErr := p.buildSubSessionCreateRequest(ctx, parentRec, args, inScopeRepos)
+	if reqErr != nil {
+		return "", reqErr
+	}
+	createResp, err := p.CreateSession(ctx, createReq)
 	if err != nil {
 		return "", err
 	}
@@ -834,7 +931,7 @@ func (p *DaemonCorePool) finalizeSpawnSubSession(
 		}
 	}
 
-	turnID, turnErr := p.startSubSessionInitialTurn(ctx, subID, args.Prompt)
+	turnID, turnErr := p.startSubSessionInitialTurnForParent(ctx, parentRec.SessionID, subID, args.Prompt)
 	if turnErr != nil {
 		// Harness 未挂载（如纯控制面单测）时允许返回已创建的子会话元信息，真实 Harness 启动失败则按逆序原子回滚并透传错误。
 		if status.Code(turnErr) != codes.FailedPrecondition || !strings.Contains(turnErr.Error(), "harness session is not initialized") {
@@ -843,7 +940,7 @@ func (p *DaemonCorePool) finalizeSpawnSubSession(
 		}
 	}
 
-	return p.formatSpawnSubSessionOutput(ctx, subID, subSummary.GetTitle(), subProjectID, turnID, false, nil)
+	return p.formatSpawnSubSessionOutput(ctx, subSummary, subProjectID, turnID, false, nil)
 }
 
 func (p *DaemonCorePool) executeSpawnSubSessionWithApproval(
@@ -998,7 +1095,12 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApprovalEntry(
 	}
 
 	// 先创建仅含父范围内挂载（或 0 挂载）的子会话，拿到独立 subProjectID，再逐项执行原子「先父后子」扩权。
-	createResp, err := p.CreateSession(ctx, p.buildSubSessionCreateRequest(parentRec, pending.args, pending.inScopeRepos))
+	createReq, reqErr := p.buildSubSessionCreateRequest(ctx, parentRec, pending.args, pending.inScopeRepos)
+	if reqErr != nil {
+		pending.resultCh <- spawnSubSessionApprovalResult{err: reqErr}
+		return reqErr
+	}
+	createResp, err := p.CreateSession(ctx, createReq)
 	if err != nil {
 		pending.resultCh <- spawnSubSessionApprovalResult{err: err}
 		return err
@@ -1051,7 +1153,7 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApprovalEntry(
 		}
 	}
 
-	turnID, turnErr := p.startSubSessionInitialTurn(ctx, subID, pending.args.Prompt)
+	turnID, turnErr := p.startSubSessionInitialTurnForParent(ctx, parentRec.SessionID, subID, pending.args.Prompt)
 	if turnErr != nil && (status.Code(turnErr) != codes.FailedPrecondition || !strings.Contains(turnErr.Error(), "harness session is not initialized")) {
 		p.rollbackSpawnedSubSession(ctx, subID, subProjectID, parentProjectID, createdParentMountIDs)
 		pending.resultCh <- spawnSubSessionApprovalResult{err: turnErr}
@@ -1069,10 +1171,13 @@ func (p *DaemonCorePool) resolveSpawnSubSessionApprovalEntry(
 			Action:          "scope_expanded",
 			SubsessionState: contracts.SubSessionStateRunning,
 			Title:           subSummary.GetTitle(),
+			ControlMode:     subSummary.GetControlMode(),
+			HarnessKind:     subSummary.GetHarnessKind(),
+			ModelId:         subSummary.GetModelId(),
 		})
 	}
 
-	out, err := p.formatSpawnSubSessionOutput(ctx, subID, subSummary.GetTitle(), subProjectID, turnID, true, syncedProjectIDs)
+	out, err := p.formatSpawnSubSessionOutput(ctx, subSummary, subProjectID, turnID, true, syncedProjectIDs)
 	pending.resultCh <- spawnSubSessionApprovalResult{output: out, err: err}
 	return err
 }
@@ -1446,16 +1551,20 @@ func (p *DaemonCorePool) applyIsolatedWorktreesForSubProject(
 	return nil
 }
 
-func (p *DaemonCorePool) startSubSessionInitialTurn(ctx context.Context, subSessionID, prompt string) (string, error) {
+func (p *DaemonCorePool) startSubSessionInitialTurnForParent(ctx context.Context, parentSessionID, subSessionID, prompt string) (string, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return "", nil
 	}
-	resp, err := p.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+	resp, err := p.sendSessionCommandAs(ctx, &corev1.SendSessionCommandRequest{
 		SessionId:   subSessionID,
 		ClientCmdId: "sub_init_" + uuid.NewString(),
 		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
 			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: prompt},
 		},
+	}, ClientIdentity{
+		Kind:              "parent_mcp",
+		ID:                "verdor_parent_mcp:" + parentSessionID,
+		InternalParentMCP: true,
 	})
 	if err != nil {
 		return "", err
@@ -1465,13 +1574,14 @@ func (p *DaemonCorePool) startSubSessionInitialTurn(ctx context.Context, subSess
 
 func (p *DaemonCorePool) formatSpawnSubSessionOutput(
 	ctx context.Context,
-	subSessionID string,
-	title string,
+	subSummary *corev1.SessionSummary,
 	subProjectID string,
 	turnID string,
 	expandedParent bool,
 	syncedProjectIDs []string,
 ) (string, error) {
+	subSessionID := subSummary.GetSessionId()
+	title := subSummary.GetTitle()
 	mountedRepos := make([]map[string]any, 0)
 	if pm := p.projectManager(); pm != nil && subProjectID != "" {
 		if details, err := pm.GetProject(ctx, subProjectID); err == nil && details != nil {
@@ -1494,6 +1604,11 @@ func (p *DaemonCorePool) formatSpawnSubSessionOutput(
 		"subsession_id":        subSessionID,
 		"title":                title,
 		"project_id":           subProjectID,
+		"harness_kind":         harnessKindToShortName(subSummary.GetHarnessKind()),
+		"provider_id":          subSummary.GetProviderId(),
+		"model_provider":       subSummary.GetModelProvider(),
+		"model_id":             subSummary.GetModelId(),
+		"control_mode":         contracts.SessionControlModeString(subSummary.GetControlMode()),
 		"state":                contracts.SubSessionStateRunning,
 		"turn_id":              turnID,
 		"mounted_repos":        mountedRepos,
@@ -1789,14 +1904,38 @@ func (p *DaemonCorePool) handleSubSessionStateChanged(
 		_ = p.store.UpdateSessionSubSessionState(context.Background(), sessionID, newState)
 	}
 	if p.noticeBus != nil {
+		var (
+			ctrlMode    corev1.SessionControlMode
+			harnessKind corev1.HarnessKind
+			modelID     string
+		)
+		// 严禁在 SessionActor 主循环回调内调用 p.getSessionRecord（无 store 时会向同一 Actor 的 sessionSnapshotCh 发送请求导致自死锁）。
+		p.mu.RLock()
+		liveActor := p.actors[sessionID]
+		p.mu.RUnlock()
+		if liveActor != nil {
+			ctrlMode = liveActor.ControlMode()
+			harnessKind = liveActor.HarnessKind()
+			modelID = liveActor.ModelID()
+		} else if p.store != nil {
+			if rec, err := p.store.GetSession(context.Background(), sessionID); err == nil && rec != nil {
+				ctrlMode = contracts.NormalizeSessionControlMode(rec.ControlMode, rec.SubSessionDepth, rec.ParentSessionID)
+				harnessKind = rec.HarnessKind
+				modelID = rec.ModelID
+			}
+		}
 		p.noticeBus.PublishSubSessionChanged(&corev1.SubSessionChangedNotice{
 			SessionId:       sessionID,
 			ParentSessionId: parentSessionID,
 			Action:          "state_changed",
 			SubsessionState: newState,
 			Title:           title,
+			ControlMode:     ctrlMode,
+			HarnessKind:     harnessKind,
+			ModelId:         modelID,
 		})
 	}
+	p.notifySubSessionWake()
 
 	isTerminal := newState == contracts.SubSessionStateCompleted ||
 		newState == contracts.SubSessionStateFailed ||
@@ -1871,7 +2010,22 @@ func (p *DaemonCorePool) resolveChildHarnessApproval(
 	if childActor == nil {
 		return nil
 	}
-	return childActor.ResolveHarnessApproval(ctx, approvalID, decision)
+	if err := childActor.ResolveHarnessApproval(ctx, approvalID, decision); err != nil {
+		return err
+	}
+	// 主对话原地代批完最后一条子会话底层 Harness 审批后，立即将子会话状态从 waiting_approval 回弹为 running。
+	if childActor.ParentSessionID() != "" && childActor.SubSessionState() == contracts.SubSessionStateWaitingApproval {
+		hasMore := false
+		if p.approvals != nil {
+			if remaining, err := p.approvals.PendingForSession(ctx, targetSessionID); err == nil && len(remaining) > 0 {
+				hasMore = true
+			}
+		}
+		if !hasMore && childActor.CompareAndSwapSubSessionState(contracts.SubSessionStateWaitingApproval, contracts.SubSessionStateRunning) {
+			p.handleSubSessionStateChanged(targetSessionID, childActor.ParentSessionID(), contracts.SubSessionStateRunning, childActor.Title(), "")
+		}
+	}
+	return nil
 }
 
 func (p *DaemonCorePool) recordSubSessionSummary(sessionID, state, summary string) {

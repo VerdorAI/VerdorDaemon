@@ -78,11 +78,18 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 	if redoStackJSON == "" {
 		redoStackJSON = "[]"
 	}
+	controlMode := contracts.NormalizeSessionControlMode(rec.ControlMode, rec.SubSessionDepth, rec.ParentSessionID)
+	controlModeDB := contracts.SessionControlModeToDB(controlMode)
+	handoverInt := 0
+	if rec.HandoverToUser {
+		handoverInt = 1
+	}
 
 	providerID := contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO sessions (
 	session_id, project_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
+	control_mode, control_updated_unix_ms, takeover_start_seq, spawned_by_session_id, handover_to_user,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, provider_id, harness_capabilities_json, config_options_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
@@ -90,8 +97,9 @@ INSERT INTO sessions (
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
 	last_read_seq, pinned, user_renamed,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), strings.TrimSpace(rec.ForkedFromSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
+		controlModeDB, rec.ControlUpdatedUnixMs, int64(rec.TakeoverStartSeq), strings.TrimSpace(rec.SpawnedBySessionID), handoverInt,
 		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
 		int32(rec.HarnessKind), providerID, capsJSON, configOptsJSON, rec.ExternalSessionID,
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
@@ -480,6 +488,42 @@ func (s *SQLiteStore) ListChildSessions(ctx context.Context, parentSessionID str
 	return out, nil
 }
 
+// ListAttentionManagedSessions 按 created_unix_ms 降序列举由 hostSessionID 承载注意力的全部托管会话：
+// 包括其直属 SubSession（parent_session_id = hostSessionID）及尚处于首轮 AI_MANAGED 期的派生 NewSession。
+func (s *SQLiteStore) ListAttentionManagedSessions(ctx context.Context, hostSessionID string) ([]*contracts.SessionRecord, error) {
+	hid := strings.TrimSpace(hostSessionID)
+	if hid == "" {
+		return nil, fmt.Errorf("%w: host_session_id is required", contracts.ErrInvalidArgument)
+	}
+
+	rows, err := s.sqlDB.QueryContext(
+		ctx,
+		selectSessionColumns+` FROM sessions WHERE parent_session_id = ? OR (spawned_by_session_id = ? AND control_mode = 1) ORDER BY created_unix_ms DESC`,
+		hid,
+		hid,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list attention managed sessions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.SessionRecord
+	for rows.Next() {
+		rec, scanErr := scanSessionRecord(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate attention managed sessions: %w", err)
+	}
+	if err := hydrateSessionsExtras(ctx, s.sqlDB, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CountActiveChildSessions 统计指定父会话下处于活跃运行态（running 或 waiting_approval）的子会话数量。
 // 当 parentSessionID 为空时返回 [contracts.ErrInvalidArgument]。
 func (s *SQLiteStore) CountActiveChildSessions(ctx context.Context, parentSessionID string) (uint32, error) {
@@ -586,6 +630,7 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error
 
 const selectSessionColumns = `SELECT
 	session_id, project_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
+	control_mode, control_updated_unix_ms, takeover_start_seq, spawned_by_session_id, handover_to_user,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, provider_id, harness_capabilities_json, config_options_json, external_session_id,
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
@@ -628,29 +673,33 @@ func querySessionRow(ctx context.Context, q queryRower, sessionID string) (*cont
 func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	var archiveState sql.NullInt32
 	var (
-		rec             contracts.SessionRecord
-		subDepth        int64
-		harnessKind     int32
-		capsJSON        string
-		configOptsJSON  string
-		instSource      int32
-		instByteSize    int64
-		latestSeq       int64
-		turnStatus      int32
-		undoCount       int64
-		redoCount       int64
-		redoStackJSON   string
-		usageIn         int64
-		usageOut        int64
-		usageCacheRead  int64
-		usageCacheWrite int64
-		usageThought    int64
-		lastReadSeq     int64
-		pinnedInt       int64
-		userRenamedInt  int64
+		rec              contracts.SessionRecord
+		subDepth         int64
+		controlModeDB    int32
+		takeoverStartSeq int64
+		handoverInt      int64
+		harnessKind      int32
+		capsJSON         string
+		configOptsJSON   string
+		instSource       int32
+		instByteSize     int64
+		latestSeq        int64
+		turnStatus       int32
+		undoCount        int64
+		redoCount        int64
+		redoStackJSON    string
+		usageIn          int64
+		usageOut         int64
+		usageCacheRead   int64
+		usageCacheWrite  int64
+		usageThought     int64
+		lastReadSeq      int64
+		pinnedInt        int64
+		userRenamedInt   int64
 	)
 	err := s.Scan(
 		&rec.SessionID, &rec.ProjectID, &rec.ParentSessionID, &rec.ForkedFromSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
+		&controlModeDB, &rec.ControlUpdatedUnixMs, &takeoverStartSeq, &rec.SpawnedBySessionID, &handoverInt,
 		&rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
 		&harnessKind, &rec.ProviderID, &capsJSON, &configOptsJSON, &rec.ExternalSessionID,
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
@@ -663,6 +712,11 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		return nil, err
 	}
 	rec.SubSessionDepth = uint32(subDepth)
+	rec.ControlMode = contracts.SessionControlModeFromDB(controlModeDB)
+	if takeoverStartSeq > 0 {
+		rec.TakeoverStartSeq = uint64(takeoverStartSeq)
+	}
+	rec.HandoverToUser = handoverInt != 0
 	rec.HarnessKind = corev1.HarnessKind(harnessKind)
 	rec.ProviderID = contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
 	rec.Instruction.Source = corev1.InstructionSource(instSource)

@@ -901,13 +901,7 @@ func TestNeonRegression_UnrelatedEmptySubSessionTurnDoesNotBlockParentDetach(t *
 		t.Fatal(err)
 	}
 	emptySubID := emptySubResp.GetSession().GetSessionId()
-	if _, err := env.pool.SendSessionCommand(withClient(env.ctx, "desktop", "c1"), &corev1.SendSessionCommandRequest{
-		SessionId:   emptySubID,
-		ClientCmdId: "cmd-empty-sub-turn",
-		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
-			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "think without repo"},
-		},
-	}); err != nil {
+	if _, err := env.pool.ExecuteMessageSubSessionTool(env.ctx, parentID, fmt.Sprintf(`{"subsession_id":%q,"message":"think without repo"}`, emptySubID)); err != nil {
 		t.Fatalf("submit turn on empty subsession: %v", err)
 	}
 	<-turnStarted

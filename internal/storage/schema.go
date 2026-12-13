@@ -518,6 +518,83 @@ CREATE TABLE IF NOT EXISTS session_deliveries (
 CREATE INDEX IF NOT EXISTS idx_session_deliveries_open ON session_deliveries(session_id, seq)
 	WHERE state IN ('pending','dispatching','unknown');`,
 	},
+	{
+		version: 19,
+		name:    "ai_session_control_and_origin_lineage",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			sessionCols := []struct {
+				col string
+				ddl string
+			}{
+				{"control_mode", `ALTER TABLE sessions ADD COLUMN control_mode INTEGER NOT NULL DEFAULT 0;`},
+				{"control_updated_unix_ms", `ALTER TABLE sessions ADD COLUMN control_updated_unix_ms INTEGER NOT NULL DEFAULT 0;`},
+				{"takeover_start_seq", `ALTER TABLE sessions ADD COLUMN takeover_start_seq INTEGER NOT NULL DEFAULT 0;`},
+				{"spawned_by_session_id", `ALTER TABLE sessions ADD COLUMN spawned_by_session_id TEXT NOT NULL DEFAULT '';`},
+				{"handover_to_user", `ALTER TABLE sessions ADD COLUMN handover_to_user INTEGER NOT NULL DEFAULT 0;`},
+			}
+			for _, c := range sessionCols {
+				if err := ensureTableColumn(ctx, tx, "sessions", c.col, c.ddl); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `
+UPDATE sessions
+   SET control_mode = 1
+ WHERE control_mode = 0 AND (subsession_depth >= 1 OR parent_session_id != '');`); err != nil {
+				return fmt.Errorf("backfill sessions.control_mode: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_sessions_spawned_by
+	ON sessions(spawned_by_session_id)
+	WHERE spawned_by_session_id != '';`); err != nil {
+				return fmt.Errorf("create idx_sessions_spawned_by: %w", err)
+			}
+
+			approvalCols := []struct {
+				col string
+				ddl string
+			}{
+				{"origin_harness_kind", `ALTER TABLE approvals ADD COLUMN origin_harness_kind INTEGER NOT NULL DEFAULT 0;`},
+				{"origin_model_id", `ALTER TABLE approvals ADD COLUMN origin_model_id TEXT NOT NULL DEFAULT '';`},
+				{"origin_title", `ALTER TABLE approvals ADD COLUMN origin_title TEXT NOT NULL DEFAULT '';`},
+				{"decision_context", `ALTER TABLE approvals ADD COLUMN decision_context TEXT NOT NULL DEFAULT '';`},
+			}
+			for _, c := range approvalCols {
+				if err := ensureTableColumn(ctx, tx, "approvals", c.col, c.ddl); err != nil {
+					return err
+				}
+			}
+
+			if _, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS session_context_deltas_v19 (
+	delta_id         TEXT PRIMARY KEY,
+	session_id       TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	category         TEXT NOT NULL CHECK (category IN ('tag', 'project', 'file', 'skill', 'workspace', 'subsession')),
+	op               TEXT NOT NULL CHECK (op IN ('add', 'remove')),
+	target_key       TEXT NOT NULL,
+	display_label    TEXT NOT NULL,
+	created_unix_ms  INTEGER NOT NULL,
+	consumed_turn_id TEXT
+);
+
+INSERT INTO session_context_deltas_v19 (
+	delta_id, session_id, category, op, target_key, display_label, created_unix_ms, consumed_turn_id
+)
+SELECT
+	delta_id, session_id, category, op, target_key, display_label, created_unix_ms, consumed_turn_id
+FROM session_context_deltas;
+
+DROP TABLE session_context_deltas;
+ALTER TABLE session_context_deltas_v19 RENAME TO session_context_deltas;
+
+CREATE INDEX IF NOT EXISTS idx_session_context_deltas_pending
+	ON session_context_deltas(session_id, created_unix_ms)
+	WHERE consumed_turn_id IS NULL;`); err != nil {
+				return fmt.Errorf("rebuild session_context_deltas_v19: %w", err)
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================

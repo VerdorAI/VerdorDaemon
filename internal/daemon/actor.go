@@ -30,6 +30,7 @@ type SessionActorConfig struct {
 	OnResolveChildApproval        func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string) // 父会话代裁决子会话审批时同步通知子会话的回调
 	OnResolveChildHarnessApproval func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error                                                  // 父会话代裁决子会话底层 Harness 审批时的转发回调
 	OnSubSessionStateChanged      func(sessionID, parentSessionID, newState, title, outcomeSummary string)                                                                                  // 子会话运行态变化或结算时的池级持久化与父会话通知回调
+	OnControlModeChanged          func(sessionID, hostSessionID string, mode corev1.SessionControlMode, handbackSummary string)                                                             // 会话控制权变更时的池级通知回调（用于唤醒 wait_subsessions）
 	OnListPendingApprovals        func(ctx context.Context, sessionID string) []*corev1.PendingApproval                                                                                     // 聚合查询待审批列表回调（父会话握手自动包含直属子审批）
 	OnSubSessionApprovalRequested func(parentSessionID string, frame *corev1.SessionServerFrame)                                                                                            // 子会话产生新审批时向直属父会话活流实时推送帧的回调
 	OnSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)                                                                                            // 子会话审批结束时向直属父会话活流实时推送消卡帧的回调
@@ -60,9 +61,10 @@ type SessionActorConfig struct {
 // 所有可变会话状态均严格归属于内部唯一事件循环 goroutine，
 // 从而在不引入粗粒度锁的情况下保持严格的帧序一致性，并对慢消费者执行单流隔离断路保护。
 type SessionActor struct {
-	sessionID         string        // 所托管会话唯一标识
-	parentSessionID   string        // 发起派生的顶层父会话 ID（不可变，顶层会话为空）
-	providerID        string        // 绑定的规范逻辑助手 ID（不可变，供池级无锁读取）
+	sessionID         string             // 所托管会话唯一标识
+	parentSessionID   string             // 发起派生的顶层父会话 ID（不可变，顶层会话为空）
+	harnessKind       corev1.HarnessKind // 绑定的执行引擎类型（不可变，供池级无锁读取）
+	providerID        string             // 绑定的规范逻辑助手 ID（不可变，供池级无锁读取）
 	subSessionDepth   uint32        // 会话派生深度（不可变，0=顶层，1=SubSession）
 	daemonEpoch       string        // 守护进程启动纪元标识
 	heartbeatInterval time.Duration // 订阅流心跳周期
@@ -77,6 +79,7 @@ type SessionActor struct {
 	onResolveChildApproval        func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string)
 	onResolveChildHarnessApproval func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error
 	onSubSessionStateChanged      func(sessionID, parentSessionID, newState, title, outcomeSummary string)
+	onControlModeChanged          func(sessionID, hostSessionID string, mode corev1.SessionControlMode, handbackSummary string)
 	onListPendingApprovals        func(ctx context.Context, sessionID string) []*corev1.PendingApproval
 	onSubSessionApprovalRequested func(parentSessionID string, frame *corev1.SessionServerFrame)
 	onSubSessionApprovalResolved  func(parentSessionID string, frame *corev1.SessionServerFrame)
@@ -129,6 +132,8 @@ type SessionActor struct {
 	topoEpoch          uint64                      // 单调递增的挂载/项目拓扑快照代次，供懒唤醒挂入句柄前校验撤权竞态
 	activeTurnIDMirror string                      // 当前活跃回合 ID 镜像（供 HasActiveWriteOnProject 无阻塞查询）
 	subSessionState    string                      // 子会话运行态镜像
+	controlModeMirror  corev1.SessionControlMode   // 会话控制权状态镜像（供跨协程无竞态查询）
+	modelIDMirror      string                      // 当前模型 ID 镜像（供池级无锁读取，禁止回调主循环 channel）
 	titleMirror        string                      // 会话标题镜像
 	userRenamedMirror  bool                        // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
 	capsMirror         *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
@@ -248,6 +253,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 	if rec.HarnessCapabilities == nil && cfg.Harness != nil {
 		rec.HarnessCapabilities = cfg.Harness.Capabilities()
 	}
+	rec.ControlMode = contracts.NormalizeSessionControlMode(rec.ControlMode, rec.SubSessionDepth, rec.ParentSessionID)
 	projDir := cfg.ProjectionDir
 	if projDir == "" && rec.ProjectID != "" {
 		projDir = rec.EffectiveCWD
@@ -256,6 +262,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 	actor := &SessionActor{
 		sessionID:                     rec.SessionID,
 		parentSessionID:               rec.ParentSessionID,
+		harnessKind:                   rec.HarnessKind,
 		providerID:                    contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind),
 		subSessionDepth:               rec.SubSessionDepth,
 		daemonEpoch:                   cfg.DaemonEpoch,
@@ -270,6 +277,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onResolveChildApproval:        cfg.OnResolveChildApproval,
 		onResolveChildHarnessApproval: cfg.OnResolveChildHarnessApproval,
 		onSubSessionStateChanged:      cfg.OnSubSessionStateChanged,
+		onControlModeChanged:          cfg.OnControlModeChanged,
 		onListPendingApprovals:        cfg.OnListPendingApprovals,
 		onSubSessionApprovalRequested: cfg.OnSubSessionApprovalRequested,
 		onSubSessionApprovalResolved:  cfg.OnSubSessionApprovalResolved,
@@ -298,6 +306,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		projectionDir:                 projDir,
 		activeTurnIDMirror:            rec.ActiveTurnID,
 		subSessionState:               rec.SubSessionState,
+		controlModeMirror:             rec.ControlMode,
+		modelIDMirror:                 rec.ModelID,
 		titleMirror:                   rec.Title,
 		userRenamedMirror:             rec.UserRenamed,
 		capsMirror:                    rec.HarnessCapabilities,

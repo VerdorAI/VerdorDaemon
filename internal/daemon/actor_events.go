@@ -477,6 +477,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				a.onSubSessionStateChanged(a.sessionID, a.parentSessionID, nextSubState, a.session.Title, summary)
 			}
 		}
+		a.autoHandoverNewSessionIfNeeded(ctx, nowMs)
 
 	case contracts.CanonicalEventSystemNotice:
 		frame := &corev1.SessionServerFrame{
@@ -741,8 +742,23 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 	if rec.SessionID == "" {
 		rec.SessionID = a.sessionID
 	}
-	if rec.OriginSessionID == "" && a.parentSessionID != "" {
+	hostID := a.attentionHostSessionID()
+	if rec.OriginSessionID == "" && hostID != "" {
 		rec.OriginSessionID = a.sessionID
+	}
+	if hostID != "" {
+		if rec.OriginHarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+			rec.OriginHarnessKind = a.session.HarnessKind
+		}
+		if strings.TrimSpace(rec.OriginModelID) == "" {
+			rec.OriginModelID = a.session.ModelID
+		}
+		if strings.TrimSpace(rec.OriginTitle) == "" {
+			rec.OriginTitle = a.session.Title
+		}
+		if strings.TrimSpace(rec.DecisionContext) == "" {
+			rec.DecisionContext = a.extractApprovalDecisionContext(ctx, rec.CreatedUnixMs)
+		}
 	}
 	if rec.TurnID == "" {
 		rec.TurnID = a.session.ActiveTurnID
@@ -772,7 +788,7 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 	if _, err := a.persistAndFanout(ctx, "approval_requested", frame, nil, nil); err != nil {
 		return err
 	}
-	if a.parentSessionID != "" && a.onSubSessionApprovalRequested != nil {
+	if hostID != "" && a.onSubSessionApprovalRequested != nil {
 		parentApproval := proto.Clone(pendingProto).(*corev1.PendingApproval)
 		if parentApproval.OriginSessionId == "" {
 			parentApproval.OriginSessionId = a.sessionID
@@ -781,9 +797,12 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 			projDir := a.currentProjectionDir()
 			parentApproval.InputJson = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, projDir, parentApproval.InputJson, parentApproval.CreatedUnixMs)
 			parentApproval.Reason = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, projDir, parentApproval.Reason, parentApproval.CreatedUnixMs)
+			if parentApproval.DecisionContext != "" {
+				parentApproval.DecisionContext = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, projDir, parentApproval.DecisionContext, parentApproval.CreatedUnixMs)
+			}
 		}
-		a.onSubSessionApprovalRequested(a.parentSessionID, &corev1.SessionServerFrame{
-			SessionId:       a.parentSessionID,
+		a.onSubSessionApprovalRequested(hostID, &corev1.SessionServerFrame{
+			SessionId:       hostID,
 			Seq:             0,
 			TimestampUnixMs: rec.CreatedUnixMs,
 			TurnId:          rec.TurnID,
@@ -796,7 +815,7 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 	}
 	if a.noticeBus != nil {
 		originID := rec.OriginSessionID
-		if originID == "" && a.parentSessionID != "" {
+		if originID == "" && hostID != "" {
 			originID = a.sessionID
 		}
 		a.noticeBus.PublishApprovalPending(&corev1.ApprovalPendingNotice{
@@ -806,11 +825,15 @@ func (a *SessionActor) handleExternalApproval(ctx context.Context, rec *contract
 			ToolName:           rec.ToolName,
 			Summary:            rec.Reason,
 			OriginSessionId:    originID,
-			ParentSessionId:    a.parentSessionID,
+			ParentSessionId:    hostID,
 			ExpandsParentScope: rec.ExpandsParentScope,
 			SubagentId:         rec.SubagentID,
 			SubagentTitle:      rec.SubagentTitle,
 			InteractionKind:    rec.InteractionKind,
+			OriginHarnessKind:  rec.OriginHarnessKind,
+			OriginModelId:      rec.OriginModelID,
+			OriginTitle:        rec.OriginTitle,
+			DecisionContext:    rec.DecisionContext,
 		})
 	}
 	if a.parentSessionID != "" && a.SubSessionState() != contracts.SubSessionStateWaitingApproval {
@@ -916,9 +939,10 @@ func (a *SessionActor) handleExternalApprovalResolved(req externalApprovalResolv
 	if _, err := a.persistAndFanout(req.ctx, "approval_resolved", frame, nil, nil); err != nil {
 		return err
 	}
-	if a.parentSessionID != "" && !req.skipParentForward && a.onSubSessionApprovalResolved != nil {
-		a.onSubSessionApprovalResolved(a.parentSessionID, &corev1.SessionServerFrame{
-			SessionId:       a.parentSessionID,
+	hostID := a.attentionHostSessionID()
+	if hostID != "" && !req.skipParentForward && a.onSubSessionApprovalResolved != nil {
+		a.onSubSessionApprovalResolved(hostID, &corev1.SessionServerFrame{
+			SessionId:       hostID,
 			Seq:             0,
 			TimestampUnixMs: nowMs,
 			TurnId:          turnID,

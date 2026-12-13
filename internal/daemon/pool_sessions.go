@@ -545,14 +545,27 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	}
 
 	nowMs := currentUnixMs()
+	initialControlMode := req.GetInitialControlMode()
+	if parentID != "" {
+		if initialControlMode == corev1.SessionControlMode_SESSION_CONTROL_MODE_UNSPECIFIED {
+			initialControlMode = corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED
+		}
+	} else {
+		initialControlMode = contracts.NormalizeSessionControlMode(initialControlMode, subDepth, parentID)
+	}
+	spawnedByID := strings.TrimSpace(req.GetSpawnedBySessionId())
 	rec := &contracts.SessionRecord{
-		SessionID:           sessionID,
-		ProjectID:           wsCtx.projectID,
-		ParentSessionID:     parentID,
-		SubSessionDepth:     subDepth,
-		SubSessionState:     subState,
-		SpawnPurpose:        spawnPurpose,
-		Title:               title,
+		SessionID:            sessionID,
+		ProjectID:            wsCtx.projectID,
+		ParentSessionID:      parentID,
+		SubSessionDepth:      subDepth,
+		SubSessionState:      subState,
+		SpawnPurpose:         spawnPurpose,
+		ControlMode:          initialControlMode,
+		ControlUpdatedUnixMs: nowMs,
+		SpawnedBySessionID:   spawnedByID,
+		HandoverToUser:       req.GetHandoverToUserAfterFirstTurn(),
+		Title:                title,
 		WorkspaceRoot:       wsCtx.wsRoot,
 		EffectiveCWD:        wsCtx.effectiveCWD,
 		WorktreePath:        wsCtx.wtPath,
@@ -605,6 +618,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnResolveChildApproval:        p.notifyChildApprovalResolved,
 		OnResolveChildHarnessApproval: p.resolveChildHarnessApproval,
 		OnSubSessionStateChanged:      p.handleSubSessionStateChanged,
+		OnControlModeChanged:          p.handleControlModeChanged,
 		OnListPendingApprovals:        p.listAggregatedPendingApprovalsForSession,
 		OnSubSessionApprovalRequested: p.pushLiveFrameToParent,
 		OnSubSessionApprovalResolved:  p.pushLiveFrameToParent,
@@ -672,11 +686,12 @@ func (p *DaemonCorePool) createSessionWithObserver(
 
 	if p.noticeBus != nil {
 		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
-			SessionId:  sessionID,
-			Action:     "created",
-			Title:      title,
-			TurnStatus: rec.TurnStatus,
-			LatestSeq:  rec.LatestSeq,
+			SessionId:          sessionID,
+			Action:             "created",
+			Title:              title,
+			TurnStatus:         rec.TurnStatus,
+			LatestSeq:          rec.LatestSeq,
+			SpawnedBySessionId: rec.SpawnedBySessionID,
 		})
 		if parentID != "" {
 			p.noticeBus.PublishSubSessionChanged(&corev1.SubSessionChangedNotice{
@@ -685,6 +700,9 @@ func (p *DaemonCorePool) createSessionWithObserver(
 				Action:          "spawned",
 				SubsessionState: subState,
 				Title:           title,
+				ControlMode:     rec.ControlMode,
+				HarnessKind:     rec.HarnessKind,
+				ModelId:         rec.ModelID,
 			})
 		}
 	}
@@ -1291,6 +1309,12 @@ func (p *DaemonCorePool) WatchSession(req *corev1.WatchSessionRequest, stream co
 // 仅对依赖底层执行引擎的业务指令（SubmitTurn、SetConfigOption、非内置 SlashCommand 等）在入邮箱前执行主循环外单飞唤醒，
 // Interrupt、ResolveApproval 与 Verdor 内置命令在休眠态下免唤醒直接处理。
 func (p *DaemonCorePool) SendSessionCommand(ctx context.Context, req *corev1.SendSessionCommandRequest) (*corev1.SendSessionCommandResponse, error) {
+	client := ExtractClientIdentity(ctx)
+	client.InternalParentMCP = false
+	return p.sendSessionCommandAs(ctx, req, client)
+}
+
+func (p *DaemonCorePool) sendSessionCommandAs(ctx context.Context, req *corev1.SendSessionCommandRequest, client ClientIdentity) (*corev1.SendSessionCommandResponse, error) {
 	if req == nil || req.GetSessionId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
@@ -1305,14 +1329,15 @@ func (p *DaemonCorePool) SendSessionCommand(ctx context.Context, req *corev1.Sen
 	}
 	defer leave()
 	needsWake := commandRequiresHarnessWakeup(req)
-	client := ExtractClientIdentity(ctx)
 
 	for attempt := 0; attempt < 5; attempt++ {
 		actor, err := p.getOrRestoreActorWithMode(ctx, req.GetSessionId(), restoreDormant)
 		if err != nil {
 			return nil, err
 		}
-		if needsWake {
+		// 外部客户端向 AI_MANAGED 会话发送交互式写指令时免唤醒直走 Actor 门禁拒绝，避免白白拉起休眠子进程。
+		skipWakeForAIManaged := !client.InternalParentMCP && actor.ControlMode() == corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED
+		if needsWake && !skipWakeForAIManaged {
 			if err := actor.EnsureHarness(ctx); err != nil {
 				if errors.Is(err, errActorEvicting) {
 					if waitErr := actor.waitEvictRemoved(ctx); waitErr != nil {
@@ -2840,7 +2865,7 @@ func (p *DaemonCorePool) appendDirectChildPendingApprovals(
 	approvals []*corev1.PendingApproval,
 	seenApprovalIDs map[string]struct{},
 ) []*corev1.PendingApproval {
-	children := p.listDirectChildSessions(ctx, parentSessionID)
+	children := p.listAttentionManagedSessions(ctx, parentSessionID)
 	if len(children) == 0 {
 		return approvals
 	}
@@ -2882,9 +2907,24 @@ func (p *DaemonCorePool) appendDirectChildPendingApprovals(
 			if pa.OriginSessionId == "" {
 				pa.OriginSessionId = child.SessionID
 			}
+			if pa.OriginHarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
+				pa.OriginHarnessKind = child.HarnessKind
+			}
+			if strings.TrimSpace(pa.OriginModelId) == "" {
+				pa.OriginModelId = child.ModelID
+			}
+			if strings.TrimSpace(pa.OriginTitle) == "" {
+				pa.OriginTitle = child.Title
+			}
+			if strings.TrimSpace(pa.DecisionContext) == "" && strings.TrimSpace(child.SpawnPurpose) != "" {
+				pa.DecisionContext = truncateRunes(collapseInlineWhitespace(child.SpawnPurpose), maxApprovalDecisionContextRunes)
+			}
 			if pm != nil && child.ProjectID != "" {
 				pa.InputJson = translateJSONVirtualPaths(ctx, pm, child.ProjectID, childProjDir, pa.InputJson, pa.CreatedUnixMs)
 				pa.Reason = translateFreeTextVirtualPaths(ctx, pm, child.ProjectID, childProjDir, pa.Reason, pa.CreatedUnixMs)
+				if pa.DecisionContext != "" {
+					pa.DecisionContext = translateFreeTextVirtualPaths(ctx, pm, child.ProjectID, childProjDir, pa.DecisionContext, pa.CreatedUnixMs)
+				}
 			}
 			seenApprovalIDs[pa.GetApprovalId()] = struct{}{}
 			approvals = append(approvals, pa)

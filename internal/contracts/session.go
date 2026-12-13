@@ -20,7 +20,63 @@ const (
 	SubSessionStateCompleted       = "completed"        // 子会话已完成执行
 	SubSessionStateFailed          = "failed"           // 子会话执行失败终结
 	SubSessionStateCancelled       = "cancelled"        // 子会话已被主动中止
+
+	// SQLite sessions.control_mode 持久层整数编码（与 design/0044 §数据与接口 对齐）。
+	ControlModeDBUserStandard  int32 = 0 // 常规用户主导会话
+	ControlModeDBAIManaged     int32 = 1 // AI 优先托管态（SubSession 默认及首轮后台 NewSession）
+	ControlModeDBUserTakenOver int32 = 2 // 用户临时介入态
 )
+
+// NormalizeSessionControlMode 返回规范化后的会话控制权枚举；未指定时按谱系兜底推导。
+func NormalizeSessionControlMode(mode corev1.SessionControlMode, subDepth uint32, parentSessionID string) corev1.SessionControlMode {
+	switch mode {
+	case corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_STANDARD,
+		corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED,
+		corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_TAKEN_OVER:
+		return mode
+	default:
+		if subDepth >= 1 || parentSessionID != "" {
+			return corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED
+		}
+		return corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_STANDARD
+	}
+}
+
+// SessionControlModeFromDB 将 SQLite sessions.control_mode 整数值映射为 Protobuf 枚举。
+func SessionControlModeFromDB(v int32) corev1.SessionControlMode {
+	switch v {
+	case ControlModeDBAIManaged:
+		return corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED
+	case ControlModeDBUserTakenOver:
+		return corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_TAKEN_OVER
+	default:
+		return corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_STANDARD
+	}
+}
+
+// SessionControlModeToDB 将 Protobuf 控制权枚举映射为 SQLite sessions.control_mode 整数值。
+func SessionControlModeToDB(mode corev1.SessionControlMode) int32 {
+	switch mode {
+	case corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED:
+		return ControlModeDBAIManaged
+	case corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_TAKEN_OVER:
+		return ControlModeDBUserTakenOver
+	default:
+		return ControlModeDBUserStandard
+	}
+}
+
+// SessionControlModeString 将控制权枚举转为 MCP JSON 返回使用的蛇形标识串。
+func SessionControlModeString(mode corev1.SessionControlMode) string {
+	switch mode {
+	case corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED:
+		return "ai_managed"
+	case corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_TAKEN_OVER:
+		return "user_taken_over"
+	default:
+		return "user_standard"
+	}
+}
 
 // UsageTotals 表示会话累计消耗的 Token 数量与美元费用统计。
 type UsageTotals struct {
@@ -107,6 +163,11 @@ type SessionRecord struct {
 	SubSessionDepth          uint32                        // 会话派生深度（0=顶层会话，1=SubSession）
 	SubSessionState          string                        // 子会话运行态（顶层为空，子会话取 SubSessionState* 常量）
 	SpawnPurpose             string                        // 父会话派发该子会话时声明的任务目的摘要
+	ControlMode              corev1.SessionControlMode     // 会话输入与编排控制权归属状态（USER_STANDARD / AI_MANAGED / USER_TAKEN_OVER）
+	ControlUpdatedUnixMs     int64                         // 最近一次控制权变更时间戳（毫秒）
+	TakeoverStartSeq         uint64                        // 最近一次人工临时介入起始事件序号（用于归还时提炼增量摘要）
+	SpawnedBySessionID       string                        // 经 create_new_session 派生的顶层会话溯源 ID（非此来源为空）
+	HandoverToUser           bool                          // 为 true 时在首轮 TurnSettled 后自动从 AI_MANAGED 转交为 USER_STANDARD
 	Title                    string                        // 会话展示标题
 	WorkspaceRoot            string                        // 规范化后的工作区根目录绝对路径
 	EffectiveCWD             string                        // 实际执行命令时的工作目录（可为工作树目录）
@@ -172,6 +233,9 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		SubsessionDepth:          r.SubSessionDepth,
 		SubsessionState:          r.SubSessionState,
 		SpawnPurpose:             r.SpawnPurpose,
+		ControlMode:              NormalizeSessionControlMode(r.ControlMode, r.SubSessionDepth, r.ParentSessionID),
+		SpawnedBySessionId:       r.SpawnedBySessionID,
+		ControlUpdatedUnixMs:     r.ControlUpdatedUnixMs,
 		ConfigOptions:            CloneSessionConfigOptions(r.ConfigOptions),
 		Tags:                     CloneSessionTagBindings(r.Tags),
 		LastReadSeq:              r.LastReadSeq,
@@ -242,6 +306,10 @@ type ApprovalRecord struct {
 	SubagentTitle          string                      // 外部子代理展示标题（供审批卡片显式归属）
 	ElicitationID          string                      // ACP Elicitation 征询标识
 	ElicitationURL         string                      // ACP URL Mode Elicitation 外部跳转链接
+	OriginHarnessKind      corev1.HarnessKind          // 跨会话审批发起源会话的执行引擎类型
+	OriginModelID          string                      // 跨会话审批发起源会话的模型标识
+	OriginTitle            string                      // 跨会话审批发起源会话的任务标题
+	DecisionContext        string                      // 跨会话审批触发前提取的自包含前置进展摘要（<= 200 字符）
 	Status                 string                      // 审批生命周期状态，取值为 "pending" 或 "resolved"
 	Decision               corev1.ApprovalDecisionKind // 裁决结果枚举（允许、拒绝等）
 	UpdatedInputJSON       string                      // 批准且改写后生效的新工具参数 JSON
@@ -278,6 +346,10 @@ func (a *ApprovalRecord) ToPendingProto() *corev1.PendingApproval {
 		SubagentTitle:      a.SubagentTitle,
 		ElicitationId:      a.ElicitationID,
 		ElicitationUrl:     a.ElicitationURL,
+		OriginHarnessKind:  a.OriginHarnessKind,
+		OriginModelId:      a.OriginModelID,
+		OriginTitle:        a.OriginTitle,
+		DecisionContext:    a.DecisionContext,
 	}
 }
 
@@ -314,9 +386,13 @@ type SessionStatusUpdate struct {
 	RedoStackJSON     *string                        // 非 nil 时覆写持久化重做栈 JSON
 	UsageDelta        *UsageTotals                   // 非 nil 时按字段增量累加至会话累计用量
 	ConfigOptions     *[]*corev1.SessionConfigOption // 非 nil 时覆写会话动态配置项快照
-	ModelProvider     *string                        // 非 nil 时同步覆写会话当前模型供应方 ID
-	ModelID           *string                        // 非 nil 时同步覆写会话当前模型 ID
-	UpdatedUnixMs     int64                          // 可选更新时间（为 0 时使用当前时间）
+	ModelProvider        *string                        // 非 nil 时同步覆写会话当前模型供应方 ID
+	ModelID              *string                        // 非 nil 时同步覆写会话当前模型 ID
+	ControlMode          *corev1.SessionControlMode     // 非 nil 时原子更新控制权状态
+	ControlUpdatedUnixMs *int64                         // 非 nil 时原子更新控制权变更时间戳
+	TakeoverStartSeq     *uint64                        // 非 nil 时原子更新临时接管起始事件序号
+	HandoverToUser       *bool                          // 非 nil 时原子更新首轮自动交接开关
+	UpdatedUnixMs        int64                          // 可选更新时间（为 0 时使用当前时间）
 }
 
 // CommitTurnParams 封装受理一条用户新回合时执行的原子写入参数。

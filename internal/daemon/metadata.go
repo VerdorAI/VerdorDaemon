@@ -16,9 +16,13 @@ import (
 // ==============================
 
 // ClientIdentity 保存从 gRPC 入站请求元数据中解析出的调用方客户端身份信息。
+//
+// 安全边界：InternalParentMCP 仅允许由进程内 DaemonCorePool 编排器构造并置位；
+// 一切经由外部 gRPC 元数据解析的 [ExtractClientIdentity] 恒为 false，严禁客户端伪造。
 type ClientIdentity struct {
-	Kind string // 客户端类型标识（对应 x-verdor-client-kind 请求头）
-	ID   string // 客户端实例唯一标识（对应 x-verdor-client-id 请求头）
+	Kind              string // 客户端类型标识（对应 x-verdor-client-kind 请求头）
+	ID                string // 客户端实例唯一标识（对应 x-verdor-client-id 请求头）
+	InternalParentMCP bool   // 仅服务端内部父会话 MCP 调度通道可置位，用于穿透 AI_MANAGED 门禁
 }
 
 // ExtractClientIdentity 从入站上下文 ctx 的 gRPC 元数据中提取客户端类型与客户端 ID。

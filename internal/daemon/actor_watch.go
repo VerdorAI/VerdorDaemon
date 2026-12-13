@@ -275,6 +275,7 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		ConfigOptions:       contracts.CloneSessionConfigOptions(a.session.ConfigOptions),
 		ExternalSubagents:   a.snapshotExternalSubagents(),
 		AvailableCommands:   a.snapshotAvailableCommands(),
+		ControlMode:         a.currentControlMode(),
 	}
 	return attachResult{
 		sub:      sub,

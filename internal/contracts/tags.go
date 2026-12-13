@@ -30,8 +30,9 @@ const (
 	ContextDeltaCategoryProject   = "project"   // 关联项目挂载变更
 	ContextDeltaCategoryTag       = "tag"       // 会话标签变更
 	ContextDeltaCategoryFile      = "file"      // 常驻附件文件变更
-	ContextDeltaCategorySkill     = "skill"     // 动态技能启停变更
-	ContextDeltaCategoryWorkspace = "workspace" // 工作区文件检查点仅还原文件或归档迁移变更
+	ContextDeltaCategorySkill      = "skill"      // 动态技能启停变更
+	ContextDeltaCategoryWorkspace  = "workspace"  // 工作区文件检查点仅还原文件或归档迁移变更
+	ContextDeltaCategorySubSession = "subsession" // 子会话人工介入归还后的增量进展同步
 
 	ContextDeltaOpAdd    = "add"    // 新增/关联/启用操作
 	ContextDeltaOpRemove = "remove" // 移除/卸载/停用操作
@@ -281,7 +282,7 @@ func CloneSessionTagBindings(src []*corev1.SessionTagBinding) []*corev1.SessionT
 func ValidateContextDeltaCategory(category string) (string, error) {
 	c := strings.ToLower(strings.TrimSpace(category))
 	switch c {
-	case ContextDeltaCategoryProject, ContextDeltaCategoryTag, ContextDeltaCategoryFile, ContextDeltaCategorySkill, ContextDeltaCategoryWorkspace:
+	case ContextDeltaCategoryProject, ContextDeltaCategoryTag, ContextDeltaCategoryFile, ContextDeltaCategorySkill, ContextDeltaCategoryWorkspace, ContextDeltaCategorySubSession:
 		return c, nil
 	default:
 		return "", fmt.Errorf("%w: unsupported context delta category %q", ErrInvalidArgument, category)

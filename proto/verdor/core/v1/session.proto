@@ -144,6 +144,10 @@ message PendingApproval {
   string subagent_title = 18;
   string elicitation_id = 19;
   string elicitation_url = 20;
+  HarnessKind origin_harness_kind = 21;
+  string origin_model_id = 22;
+  string origin_title = 23;
+  string decision_context = 24;
 }
 
 message SessionSummary {
@@ -183,6 +187,9 @@ message SessionSummary {
   bool has_archive_snapshot = 34;
   ArchiveWorktreeState archive_worktree_state = 35;
   string provider_id = 36;
+  SessionControlMode control_mode = 37;
+  string spawned_by_session_id = 38;
+  int64 control_updated_unix_ms = 39;
 }
 
 message CreateSessionRequest {
@@ -198,6 +205,9 @@ message CreateSessionRequest {
   repeated string repo_ids = 10;
   string parent_session_id = 11;
   string spawn_purpose = 12;
+  SessionControlMode initial_control_mode = 13;
+  string spawned_by_session_id = 14;
+  bool handover_to_user_after_first_turn = 15;
   string provider_id = 16;
 }
 
@@ -361,7 +371,15 @@ message SessionServerFrame {
     AvailableCommandsUpdatedEvent available_commands_updated = 33;
     SessionRolledBackEvent session_rolled_back = 34;
     SessionRedoneEvent session_redone = 35;
+    SessionControlChangedEvent control_changed = 36;
   }
+}
+
+message SessionControlChangedEvent {
+  SessionControlMode previous_mode = 1;
+  SessionControlMode current_mode = 2;
+  string changed_by_client_id = 3;
+  string handback_summary = 4;
 }
 
 message WatchAttachedEvent {
@@ -376,6 +394,7 @@ message WatchAttachedEvent {
   repeated SessionConfigOption config_options = 9;
   repeated ExternalSubagentSnapshot external_subagents = 10;
   repeated SlashCommandInfo available_commands = 11;
+  SessionControlMode control_mode = 12;
   string provider_id = 13;
   QueueUpdatedEvent delivery_queue = 14;
 }
@@ -588,7 +607,19 @@ message SendSessionCommandRequest {
     ClearQueueCommand clear_queue = 17;
     CancelSubagentCommand cancel_subagent = 18;
     ManageDeliveryCommand manage_delivery = 19;
+    TakeoverSessionCommand takeover_session = 20;
+    ReleaseSessionControlCommand release_session_control = 21;
   }
+}
+
+message TakeoverSessionCommand {
+  bool interrupt_active_turn = 1;
+  string reason = 2;
+}
+
+message ReleaseSessionControlCommand {
+  bool interrupt_if_running = 1;
+  string handback_note = 2;
 }
 
 message SubmitTurnCommand {

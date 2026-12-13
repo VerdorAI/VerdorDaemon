@@ -155,6 +155,11 @@ type DaemonCorePool struct {
 	subQuotaMu            sync.Mutex                                 // 保护单父并发子会话名额预留表与父会话删除阻断表
 	reservingChildren     map[string]int                             // 按 parentSessionID 计数正在创建或复活中的子会话预留名额
 	deletingParents       map[string]int                             // 按 parentSessionID 计数正在级联删除中的父会话，阻断并发新派生
+	subWaitMu             sync.Mutex                                 // 保护 wait_subsessions 无锁状态变更等待通道表（严禁与 p.mu 交叉持锁）
+	subWaiters            map[uint64]chan struct{}                   // 活跃的 wait_subsessions 订阅通道集合
+	subWaitSeq            uint64                                     // 单调递增的等待者订阅 ID
+	newSessQuotaMu        sync.Mutex                                 // 保护 create_new_session 单父单轮创建上限计数器
+	newSessTurnQuota      map[string]int                             // key = parentSessionID + "\x00" + activeTurnID -> 本轮已创建独立新会话数
 }
 
 type openingSessionContext struct {
@@ -919,6 +924,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnResolveChildApproval:        p.notifyChildApprovalResolved,
 		OnResolveChildHarnessApproval: p.resolveChildHarnessApproval,
 		OnSubSessionStateChanged:      p.handleSubSessionStateChanged,
+		OnControlModeChanged:          p.handleControlModeChanged,
 		OnListPendingApprovals:        p.listAggregatedPendingApprovalsForSession,
 		OnSubSessionApprovalRequested: p.pushLiveFrameToParent,
 		OnSubSessionApprovalResolved:  p.pushLiveFrameToParent,

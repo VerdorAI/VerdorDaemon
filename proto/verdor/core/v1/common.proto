@@ -173,6 +173,14 @@ enum TurnStatus {
   TURN_STATUS_FAILED = 4;
 }
 
+// SessionControlMode governs who currently owns interactive input and orchestration control of a session.
+enum SessionControlMode {
+  SESSION_CONTROL_MODE_UNSPECIFIED = 0;
+  SESSION_CONTROL_MODE_USER_STANDARD = 1;
+  SESSION_CONTROL_MODE_AI_MANAGED = 2;
+  SESSION_CONTROL_MODE_USER_TAKEN_OVER = 3;
+}
+
 // TaskScope differentiates session-owned background tasks from workspace-owned user PTYs.
 enum TaskScope {
   TASK_SCOPE_UNSPECIFIED = 0;

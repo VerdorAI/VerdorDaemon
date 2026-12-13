@@ -46,6 +46,9 @@ func (a *SessionActor) RollbackSession(ctx context.Context, req *corev1.Rollback
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if a.ControlMode() == corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED {
+		return nil, status.Error(codes.FailedPrecondition, "session is AI-managed; take over control before modifying conversation history")
+	}
 
 	needsHarness := a.rollback == nil || a.rollback.NeedsHarnessForRollback(req.GetMode())
 	for attempt := 0; attempt < 2; attempt++ {
@@ -88,6 +91,9 @@ func (a *SessionActor) RedoSession(ctx context.Context, req *corev1.RedoSessionR
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if a.ControlMode() == corev1.SessionControlMode_SESSION_CONTROL_MODE_AI_MANAGED {
+		return nil, status.Error(codes.FailedPrecondition, "session is AI-managed; take over control before modifying conversation history")
 	}
 
 	needsHarness := a.rollback == nil || a.rollback.NeedsHarnessForRedo(ctx, req.GetSteps())
@@ -315,6 +321,9 @@ func (a *SessionActor) ensureRollbackPreconditions(ctx context.Context, requireH
 }
 
 func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.RollbackSessionRequest) (*corev1.RollbackSessionResponse, error) {
+	if err := a.checkControlModeMutationAdmission(); err != nil {
+		return nil, err
+	}
 	if a.rollback == nil {
 		return nil, status.Error(codes.Unimplemented, "rollback is not available")
 	}
@@ -367,6 +376,9 @@ func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.Ro
 }
 
 func (a *SessionActor) handleRedoSession(ctx context.Context, req *corev1.RedoSessionRequest) (*corev1.RedoSessionResponse, error) {
+	if err := a.checkControlModeMutationAdmission(); err != nil {
+		return nil, err
+	}
 	if a.rollback == nil {
 		return nil, status.Error(codes.Unimplemented, "redo is not available")
 	}
