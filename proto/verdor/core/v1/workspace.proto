@@ -66,6 +66,12 @@ message GetGitStatusRequest {
   string workspace_root = 1;
 }
 
+message GitUnpushedCommit {
+  string hash = 1;
+  string short_hash = 2;
+  string summary = 3;
+}
+
 message GetGitStatusResponse {
   bool is_git_repo = 1;
   string branch = 2;
@@ -74,6 +80,7 @@ message GetGitStatusResponse {
   int32 ahead = 5;
   int32 behind = 6;
   repeated GitFileChange changes = 7;
+  repeated GitUnpushedCommit unpushed_commits = 8;
 }
 
 message WorktreeInfo {

@@ -184,6 +184,7 @@ message ProjectTopologyChangedNotice {
   string active_target_path = 5;
   string active_worktree_branch = 6;
   string layout_mode = 7;
+  bool is_worktree = 8;
 }
 
 message SubSessionChangedNotice {

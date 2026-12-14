@@ -1693,6 +1693,7 @@ type ProjectTopologyChangedNotice struct {
 	ActiveTargetPath     string                 `protobuf:"bytes,5,opt,name=active_target_path,json=activeTargetPath,proto3" json:"active_target_path,omitempty"`
 	ActiveWorktreeBranch string                 `protobuf:"bytes,6,opt,name=active_worktree_branch,json=activeWorktreeBranch,proto3" json:"active_worktree_branch,omitempty"`
 	LayoutMode           string                 `protobuf:"bytes,7,opt,name=layout_mode,json=layoutMode,proto3" json:"layout_mode,omitempty"`
+	IsWorktree           bool                   `protobuf:"varint,8,opt,name=is_worktree,json=isWorktree,proto3" json:"is_worktree,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -1774,6 +1775,13 @@ func (x *ProjectTopologyChangedNotice) GetLayoutMode() string {
 		return x.LayoutMode
 	}
 	return ""
+}
+
+func (x *ProjectTopologyChangedNotice) GetIsWorktree() bool {
+	if x != nil {
+		return x.IsWorktree
+	}
+	return false
 }
 
 type SubSessionChangedNotice struct {
@@ -2186,7 +2194,7 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12!\n" +
 	"\fchanged_dirs\x18\x02 \x03(\tR\vchangedDirs\x12\x1f\n" +
 	"\vgit_changed\x18\x03 \x01(\bR\n" +
-	"gitChanged\"\x96\x02\n" +
+	"gitChanged\"\xb7\x02\n" +
 	"\x1cProjectTopologyChangedNotice\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x16\n" +
@@ -2197,7 +2205,9 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x12active_target_path\x18\x05 \x01(\tR\x10activeTargetPath\x124\n" +
 	"\x16active_worktree_branch\x18\x06 \x01(\tR\x14activeWorktreeBranch\x12\x1f\n" +
 	"\vlayout_mode\x18\a \x01(\tR\n" +
-	"layoutMode\"\xdf\x02\n" +
+	"layoutMode\x12\x1f\n" +
+	"\vis_worktree\x18\b \x01(\bR\n" +
+	"isWorktree\"\xdf\x02\n" +
 	"\x17SubSessionChangedNotice\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12*\n" +

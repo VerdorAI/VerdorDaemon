@@ -559,6 +559,7 @@ func (s *ProjectServer) publishTopologyChange(action string, details *contracts.
 	mountAlias := ""
 	activeTargetPath := ""
 	activeWorktreeBranch := ""
+	isWorktree := false
 	if mount != nil {
 		if mount.MountID != "" {
 			mountID = mount.MountID
@@ -567,6 +568,7 @@ func (s *ProjectServer) publishTopologyChange(action string, details *contracts.
 		if action != contracts.MountRevisionActionDetach {
 			activeTargetPath = mount.ActiveTargetPath
 			activeWorktreeBranch = mount.ActiveWorktreeBranch
+			isWorktree = mount.IsWorktree
 		}
 	}
 	if s.noticeBus != nil && projectID != "" {
@@ -578,6 +580,7 @@ func (s *ProjectServer) publishTopologyChange(action string, details *contracts.
 			activeTargetPath,
 			activeWorktreeBranch,
 			layoutMode,
+			isWorktree,
 		)
 	}
 	return projectID, formatTopologyUpdateMessage(action, mountAlias, mountID, activeTargetPath, activeWorktreeBranch, layoutMode)

@@ -90,8 +90,54 @@ func (m *Manager) computeGitStatus(ctx context.Context, root string) (*corev1.Ge
 	if len(resp.Changes) > 0 {
 		m.populateGitChangeStats(ctx, root, relPrefix, resp.Changes)
 	}
+	// BUG 0114：由 Daemon 权威查询未推送提交列表（@{u}..HEAD），消除客户端从聊天时间线启发式拼凑。
+	if resp.Ahead > 0 {
+		resp.UnpushedCommits = listUnpushedCommits(ctx, root, int(resp.Ahead))
+	}
 	resp.IsGitRepo = true
 	return resp, nil
+}
+
+func listUnpushedCommits(ctx context.Context, root string, ahead int) []*corev1.GitUnpushedCommit {
+	limit := ahead
+	if limit <= 0 {
+		return nil
+	}
+	if limit > 25 {
+		limit = 25
+	}
+	stdout, _, err := runGit(
+		ctx,
+		root,
+		"--no-optional-locks",
+		"log",
+		fmt.Sprintf("-n%d", limit),
+		"--format=%H\x1f%h\x1f%s",
+		"@{u}..HEAD",
+	)
+	if err != nil || strings.TrimSpace(stdout) == "" {
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(stdout, "\r\n"), "\n")
+	out := make([]*corev1.GitUnpushedCommit, 0, len(lines))
+	for _, line := range lines {
+		parts := strings.SplitN(line, "\x1f", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		hash := strings.TrimSpace(parts[0])
+		shortHash := strings.TrimSpace(parts[1])
+		summary := strings.TrimSpace(parts[2])
+		if hash == "" && shortHash == "" {
+			continue
+		}
+		out = append(out, &corev1.GitUnpushedCommit{
+			Hash:      hash,
+			ShortHash: shortHash,
+			Summary:   summary,
+		})
+	}
+	return out
 }
 
 // IsDirty 检测 dir 指向的 Git 工作树是否存在未提交或未追踪的文件变更。

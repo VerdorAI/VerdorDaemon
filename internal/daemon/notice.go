@@ -261,9 +261,14 @@ func (b *NoticeBus) PublishWorkspaceFsChanged(n *corev1.WorkspaceFsChangedNotice
 // PublishProjectTopologyChanged 广播虚拟项目挂载拓扑、Worktree 热切或项目删除通知；b 为 nil 时忽略。
 func (b *NoticeBus) PublishProjectTopologyChanged(
 	projectID, action, mountID, mountAlias, activeTargetPath, activeWorktreeBranch, layoutMode string,
+	isWorktree ...bool,
 ) {
 	if b == nil {
 		return
+	}
+	wt := false
+	if len(isWorktree) > 0 {
+		wt = isWorktree[0]
 	}
 	b.Publish(&corev1.ProjectTopologyChangedNotice{
 		ProjectId:            projectID,
@@ -273,6 +278,7 @@ func (b *NoticeBus) PublishProjectTopologyChanged(
 		ActiveTargetPath:     activeTargetPath,
 		ActiveWorktreeBranch: activeWorktreeBranch,
 		LayoutMode:           layoutMode,
+		IsWorktree:           wt,
 	})
 }
 
