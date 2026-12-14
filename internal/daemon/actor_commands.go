@@ -119,6 +119,7 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 			OperationState:     prev.operationState,
 			StateRevision:      prev.stateRevision,
 			ClientCmdId:        cmdID,
+			ApprovalExecution:  cloneApprovalExecution(prev.approvalExecution),
 		}, nil
 	}
 
@@ -757,11 +758,13 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		if resolvedRec != nil {
 			winner = resolvedRec.ResolvedByClientID
 		}
+		existingExec := cloneApprovalExecution(a.approvalExecutions[cmd.GetApprovalId()])
 		a.idemp.Put(cmdID, cmdAckRecord{
 			seq:                a.session.LatestSeq,
 			turnID:             a.session.ActiveTurnID,
 			message:            "approval already resolved",
 			resolvedByClientID: winner,
+			approvalExecution:  cloneApprovalExecution(existingExec),
 		})
 		return &corev1.SendSessionCommandResponse{
 			Status:             corev1.CommandAckStatus_COMMAND_ACK_STATUS_ALREADY_RESOLVED,
@@ -769,10 +772,13 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 			TurnId:             a.session.ActiveTurnID,
 			Message:            "approval already resolved",
 			ResolvedByClientId: winner,
+			ClientCmdId:        cmdID,
+			ApprovalExecution:  existingExec,
 		}, nil
 	}
 
 	delete(a.boundApprovalToolCallIDs, cmd.GetApprovalId())
+	delete(a.harnessApprovalIDs, cmd.GetApprovalId())
 	nowMs := time.Now().UnixMilli()
 	toolCallID := ""
 	toolName := ""
@@ -840,53 +846,95 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 	if resolvedRec != nil && resolvedRec.SessionID != "" {
 		targetSessionID = resolvedRec.SessionID
 	}
-	if targetSessionID != a.sessionID && a.onResolveChildApproval != nil {
-		a.onResolveChildApproval(ctx, targetSessionID, resolvedRec, cmd.GetApprovalId(), decision, client.ID)
-	}
 
-	handledByBuiltin := false
-	if a.onResolveMountApproval != nil {
-		var builtinErr error
-		handledByBuiltin, builtinErr = a.onResolveMountApproval(ctx, cmd.GetApprovalId(), decision)
-		if builtinErr != nil {
-			return nil, mapDomainError(builtinErr)
-		}
+	// BUG 0107：审批裁决与副作用执行解耦，Actor 内仅完成归属/First-Decision-Wins 落库与任务登记，
+	// 立即返回毫秒级 ACK，真实插件/子会话/挂载/Harness 副作用由受控 Worker 异步执行并回投 ApprovalExecutionChangedEvent。
+	opID := strings.TrimSpace(cmdID)
+	if opID == "" {
+		opID = "aprexec_" + uuid.NewString()
 	}
+	needsSideEffect := (targetSessionID != a.sessionID && (a.onResolveChildApproval != nil || a.onResolveChildHarnessApproval != nil)) ||
+		a.onResolveMountApproval != nil ||
+		(targetSessionID == a.sessionID && a.harness != nil)
 
-	if !handledByBuiltin {
-		delete(a.harnessApprovalIDs, cmd.GetApprovalId())
-		if targetSessionID != a.sessionID {
-			if a.onResolveChildHarnessApproval != nil {
-				if err := a.onResolveChildHarnessApproval(ctx, targetSessionID, cmd.GetApprovalId(), decision); err != nil {
-					return nil, mapDomainError(err)
-				}
-			}
-		} else if a.harness != nil {
-			if err := a.harness.ResolveApproval(ctx, cmd.GetApprovalId(), decision); err != nil {
-				return nil, mapDomainError(err)
-			}
-		}
-		// 非内置审批（如子会话自身工具审批）裁决完成后，若已无其余待审批项则将 waiting_approval 回弹为 running。
-		if targetSessionID == a.sessionID {
-			a.reboundWaitingApprovalToRunningIfClear(ctx)
-		}
+	execState := corev1.ApprovalExecutionState_APPROVAL_EXECUTION_STATE_PENDING
+	opState := corev1.CommandOperationState_COMMAND_OPERATION_STATE_PENDING
+	if !needsSideEffect {
+		execState = corev1.ApprovalExecutionState_APPROVAL_EXECUTION_STATE_NOT_REQUIRED
+		opState = corev1.CommandOperationState_COMMAND_OPERATION_STATE_COMPLETED
 	}
-
-	// BUG 0097: 所有阻塞审批解决后自动唤醒被 gate 暂挂的边界插队或待发队列。
-	a.resumeDeliveriesAfterGateClear(ctx)
+	execProto := &corev1.ApprovalExecution{
+		ApprovalId:    cmd.GetApprovalId(),
+		OperationId:   opID,
+		State:         execState,
+		Revision:      1,
+		UpdatedUnixMs: nowMs,
+		ToolCallId:    toolCallID,
+		ToolName:      toolName,
+	}
+	a.recordApprovalExecution(execProto)
 
 	a.idemp.Put(cmdID, cmdAckRecord{
 		seq:                seq,
 		turnID:             turnID,
 		message:            "approval resolved",
 		resolvedByClientID: client.ID,
+		operationID:        opID,
+		operationState:     opState,
+		stateRevision:      execProto.GetRevision(),
+		approvalExecution:  cloneApprovalExecution(execProto),
 	})
+
+	if needsSideEffect {
+		a.startApprovalExecWorker()
+		var resolvedRecCopy *contracts.ApprovalRecord
+		if resolvedRec != nil {
+			cp := *resolvedRec
+			resolvedRecCopy = &cp
+		}
+		var targetHarness contracts.HarnessSession
+		if targetSessionID == a.sessionID {
+			targetHarness = a.harness
+		}
+		task := approvalExecTask{
+			approvalID:                    cmd.GetApprovalId(),
+			operationID:                   opID,
+			cmdID:                         cmdID,
+			turnID:                        turnID,
+			toolCallID:                    toolCallID,
+			toolName:                      toolName,
+			targetSessionID:               targetSessionID,
+			clientID:                      client.ID,
+			decision:                      decision,
+			resolvedRec:                   resolvedRecCopy,
+			harness:                       targetHarness,
+			onResolveChildApproval:        a.onResolveChildApproval,
+			onResolveMountApproval:        a.onResolveMountApproval,
+			onResolveChildHarnessApproval: a.onResolveChildHarnessApproval,
+		}
+		select {
+		case a.approvalExecTaskCh <- task:
+		default:
+			go a.executeApprovalSideEffect(context.Background(), task)
+		}
+	} else {
+		if targetSessionID == a.sessionID {
+			a.reboundWaitingApprovalToRunningIfClear(ctx)
+		}
+		a.resumeDeliveriesAfterGateClear(ctx)
+	}
+
 	return &corev1.SendSessionCommandResponse{
 		Status:             corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
 		Seq:                seq,
 		TurnId:             turnID,
 		Message:            "approval resolved",
 		ResolvedByClientId: client.ID,
+		OperationId:        opID,
+		OperationState:     opState,
+		StateRevision:      execProto.GetRevision(),
+		ClientCmdId:        cmdID,
+		ApprovalExecution:  cloneApprovalExecution(execProto),
 	}, nil
 }
 

@@ -104,6 +104,7 @@ func (a *SessionActor) handleGetCommandResult(ctx context.Context, cmdID string)
 			OperationState:    opState,
 			StateRevision:     prev.stateRevision,
 			ClientCmdId:       id,
+			ApprovalExecution: cloneApprovalExecution(prev.approvalExecution),
 		}, nil
 	}
 	if a.delivery.store != nil {

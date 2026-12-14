@@ -191,6 +191,10 @@ func TestMultiClientSyncIdempotencyAndFirstDecisionWinsApproval(t *testing.T) {
 			t.Fatalf("expected winner %q reported on both acks, got %+v", winnerID, r)
 		}
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for hSess.resolveCount.Load() != 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if hSess.resolveCount.Load() != 1 {
 		t.Fatalf("expected Harness.ResolveApproval called exactly once, got %d", hSess.resolveCount.Load())
 	}

@@ -38,6 +38,7 @@ type cmdAckRecord struct {
 	disposition        corev1.DeliveryDisposition
 	operationState     corev1.CommandOperationState
 	stateRevision      uint64
+	approvalExecution  *corev1.ApprovalExecution
 }
 
 // idempotencyTable 是定长 FIFO 淘汰的幂等命令确认缓存表，保留最近 N 个 client_cmd_id 映射。

@@ -863,6 +863,14 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		p.refreshBambooSummaryConfigOptions(ctx, snap.Session, sessionSummary)
 	}
 
+	var approvalExecs []*corev1.ApprovalExecution
+	p.mu.RLock()
+	activeActor := p.actors[req.GetSessionId()]
+	p.mu.RUnlock()
+	if activeActor != nil {
+		approvalExecs = activeActor.SnapshotApprovalExecutions()
+	}
+
 	return &corev1.GetSessionSnapshotResponse{
 		DeliveryQueue:       p.deliverySnapshot(snap),
 		Recap:               snap.Recap,
@@ -877,6 +885,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		AvailableCommands:   snap.AvailableCommands,
 		ContinuationMarkers: snap.ContinuationMarkers,
 		ActiveContinuation:  snap.ActiveContinuation,
+		ApprovalExecutions:  approvalExecs,
 	}, nil
 }
 

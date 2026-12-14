@@ -305,6 +305,7 @@ message GetSessionSnapshotResponse {
   QueueUpdatedEvent delivery_queue = 11;
   repeated ContinuationMarker continuation_markers = 12;
   ContinuationOperation active_continuation = 13;
+  repeated ApprovalExecution approval_executions = 14;
 }
 
 // Latest completed recap; never included in the conversation transcript.
@@ -392,6 +393,7 @@ message SessionServerFrame {
     SessionControlChangedEvent control_changed = 36;
     ContinuationUpdatedEvent continuation_updated = 37;
     ContinuationCommittedEvent continuation_committed = 38;
+    ApprovalExecutionChangedEvent approval_execution_changed = 39;
   }
 }
 
@@ -515,6 +517,30 @@ message ApprovalResolvedEvent {
   string reason = 5;
   string resolved_by_client_id = 6;
   string tool_name = 7;
+}
+
+enum ApprovalExecutionState {
+  APPROVAL_EXECUTION_STATE_UNSPECIFIED = 0;
+  APPROVAL_EXECUTION_STATE_NOT_REQUIRED = 1;
+  APPROVAL_EXECUTION_STATE_PENDING = 2;
+  APPROVAL_EXECUTION_STATE_RUNNING = 3;
+  APPROVAL_EXECUTION_STATE_SUCCEEDED = 4;
+  APPROVAL_EXECUTION_STATE_FAILED = 5;
+}
+
+message ApprovalExecution {
+  string approval_id = 1;
+  string operation_id = 2;
+  ApprovalExecutionState state = 3;
+  string failure_reason = 4;
+  uint64 revision = 5;
+  int64 updated_unix_ms = 6;
+  string tool_call_id = 7;
+  string tool_name = 8;
+}
+
+message ApprovalExecutionChangedEvent {
+  ApprovalExecution execution = 1;
 }
 
 message ContextWindowMetrics {
@@ -777,6 +803,7 @@ message SendSessionCommandResponse {
   CommandOperationState operation_state = 11;
   uint64 state_revision = 12;
   string client_cmd_id = 13;
+  ApprovalExecution approval_execution = 14;
 }
 
 message GetSessionCommandResultRequest {
@@ -796,6 +823,7 @@ message GetSessionCommandResultResponse {
   CommandOperationState operation_state = 9;
   uint64 state_revision = 10;
   string client_cmd_id = 11;
+  ApprovalExecution approval_execution = 12;
 }
 
 enum TagOrigin {

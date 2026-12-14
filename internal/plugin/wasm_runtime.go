@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
@@ -49,12 +50,17 @@ func (w *WasmRuntime) Close() error {
 	w.mu.Unlock()
 
 	for _, inst := range all {
-		inst.mu.Lock()
-		inst.close()
-		inst.mu.Unlock()
+		closeCtx, cancel := context.WithTimeout(context.Background(), wasmCloseTimeout)
+		if inst.lock(closeCtx) == nil {
+			inst.close()
+			inst.unlock()
+		}
+		cancel()
 	}
 	if w.compCache != nil {
-		return w.compCache.Close(context.Background())
+		closeCtx, cancel := context.WithTimeout(context.Background(), wasmCloseTimeout)
+		defer cancel()
+		return w.compCache.Close(closeCtx)
 	}
 	return nil
 }
@@ -63,6 +69,7 @@ func (w *WasmRuntime) Close() error {
 // 调用导出函数 `fnName(ptr, len) -> (respPtr << 32 | respLen)` 并将结果反序列化至 resp。
 //
 // 若磁盘文件哈希变更则自动重建实例；若调用被 ctx 取消或模块异常关闭，则立即销毁热实例以便下次冷启动恢复。
+// BUG 0107：热实例互斥等待与首次编译/_initialize 均受调用方 ctx 与独立初始化时间预算约束，杜绝绕过超时锁死。
 func (w *WasmRuntime) Invoke(
 	ctx context.Context,
 	auth *PluginSessionAuth,
@@ -74,6 +81,9 @@ func (w *WasmRuntime) Invoke(
 	if auth == nil || auth.Manifest == nil {
 		return errors.New("wasm plugin auth is required")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	wasmBytes, err := os.ReadFile(wasmPath)
 	if err != nil {
 		return fmt.Errorf("read wasm module %q: %w", wasmPath, err)
@@ -84,18 +94,21 @@ func (w *WasmRuntime) Invoke(
 	w.mu.Lock()
 	inst, ok := w.instances[key]
 	if !ok {
-		inst = &warmWasmInstance{}
+		inst = newWarmWasmInstance()
 		w.instances[key] = inst
 	}
 	w.mu.Unlock()
 
-	inst.mu.Lock()
-	defer inst.mu.Unlock()
+	if err := inst.lock(ctx); err != nil {
+		return fmt.Errorf("acquire wasm plugin %q instance lock: %w", auth.PluginID, err)
+	}
+	defer inst.unlock()
 
 	if inst.mod == nil || inst.hash != hash {
 		inst.close()
-		// 热模块绑定至非取消的背景上下文，使 WithCloseOnContextDone(true) 仅在单次调用超时时中断 guest。
-		rt, mod, instErr := w.instantiate(context.Background(), auth, wasmBytes)
+		initCtx, initCancel := context.WithTimeout(ctx, wasmInitTimeout)
+		rt, mod, instErr := w.instantiate(initCtx, auth, wasmBytes)
+		initCancel()
 		if instErr != nil {
 			return instErr
 		}
@@ -127,13 +140,17 @@ func (w *WasmRuntime) InvokeBytes(
 	if auth == nil || auth.Manifest == nil {
 		return errors.New("wasm plugin auth is required")
 	}
-	rt, mod, err := w.instantiate(ctx, auth, wasmBytes)
+	initCtx, initCancel := context.WithTimeout(ctx, wasmInitTimeout)
+	rt, mod, err := w.instantiate(initCtx, auth, wasmBytes)
+	initCancel()
 	if err != nil {
 		return err
 	}
 	defer func() {
-		_ = mod.Close(context.Background())
-		_ = rt.Close(context.Background())
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), wasmCloseTimeout)
+		defer closeCancel()
+		_ = mod.Close(closeCtx)
+		_ = rt.Close(closeCtx)
 	}()
 	return w.callModule(ctx, auth, mod, fnName, req, resp)
 }
@@ -142,9 +159,11 @@ func (w *WasmRuntime) InvokeBytes(
 // 私有 ABI 常量、热实例与宿主桥接
 // ==============================
 
-// WASM 内存上限与线性内存 ABI 导出函数名常量。
+// WASM 内存上限、生命周期预算与线性内存 ABI 导出函数名常量。
 const (
-	wasmMemoryLimitPages  uint32 = 1024                       // 单个 WASM 实例最大线性内存页数（64 MiB）
+	wasmInitTimeout             = 15 * time.Second           // 首次编译与 _initialize 启动硬预算（BUG 0107）
+	wasmCloseTimeout            = 5 * time.Second            // 实例与编译缓存关闭预算
+	wasmMemoryLimitPages uint32 = 1024                       // 单个 WASM 实例最大线性内存页数（64 MiB）
 	wasmFnAlloc                  = "verdor_alloc"             // 宿主向 guest 申请线性内存块的导出函数名
 	wasmFnFree                   = "verdor_free"              // 宿主释放 guest 线性内存块的导出函数名
 	wasmFnHandshake              = "verdor_handshake"         // 握手探测导出函数名
@@ -169,19 +188,40 @@ func wasmAuthFromContext(ctx context.Context) *PluginSessionAuth {
 }
 
 type warmWasmInstance struct {
-	mu   sync.Mutex     // 串行化同一热实例并发调用与重置的互斥锁
+	sem  chan struct{}  // 支持 Context 取消的容量为 1 的互斥信号量（BUG 0107）
 	hash string         // 当前实例化模块对应的 WASM 字节码 SHA-256 摘要
 	rt   wazero.Runtime // 承载模块生命周期的 wazero 运行时
 	mod  api.Module     // 已实例化并保留状态的 WASM 模块
 }
 
+func newWarmWasmInstance() *warmWasmInstance {
+	return &warmWasmInstance{
+		sem: make(chan struct{}, 1),
+	}
+}
+
+func (inst *warmWasmInstance) lock(ctx context.Context) error {
+	select {
+	case inst.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (inst *warmWasmInstance) unlock() {
+	<-inst.sem
+}
+
 func (inst *warmWasmInstance) close() {
+	closeCtx, cancel := context.WithTimeout(context.Background(), wasmCloseTimeout)
+	defer cancel()
 	if inst.mod != nil {
-		_ = inst.mod.Close(context.Background())
+		_ = inst.mod.Close(closeCtx)
 		inst.mod = nil
 	}
 	if inst.rt != nil {
-		_ = inst.rt.Close(context.Background())
+		_ = inst.rt.Close(closeCtx)
 		inst.rt = nil
 	}
 }

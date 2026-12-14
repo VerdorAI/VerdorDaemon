@@ -118,6 +118,7 @@ type SessionActor struct {
 	activeToolCalls          map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
 	boundApprovalToolCallIDs map[string]string                           // 当前轮次已绑定到上游真实 ToolCallID 的外部审批映射（approvalID -> toolCallID），避免并发同名调用冲突
 	harnessApprovalIDs       map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
+	approvalExecutions       map[string]*corev1.ApprovalExecution        // 审批副作用执行权威状态表（仅由 Actor 主循环独占读写，BUG 0107）
 	waitingForDecision       bool                                        // 权威任务决策等待态（如非阻塞 ask_question / AskUserQuestion，BUG 0097）
 	waitingDecisionTurnID    string                                      // 触发决策等待的原始回合 ID
 	drainingTurnID           string                                      // 用户中断后等待底层驱动释放 activeTurn 的排空轮次 ID（BUG 0098）
@@ -155,6 +156,7 @@ type SessionActor struct {
 	titleMirror        string                      // 会话标题镜像
 	userRenamedMirror  bool                        // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
 	capsMirror          *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
+	approvalExecsMirror []*corev1.ApprovalExecution // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
 	lastHibernateDone   chan struct{}               // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
 	evictDone          chan struct{}               // 冷淘汰从池映射表摘除完毕后关闭的完成信号通道
 	evictDoneOnce      sync.Once                   // 确保 evictDone 仅关闭一次
@@ -172,6 +174,9 @@ type SessionActor struct {
 
 	cmdCh                  chan commandEnvelope             // 客户端控制指令串行邮箱
 	cmdResultCh            chan cmdResultQueryReq           // 按 client_cmd_id 查询权威受理与执行结果的通道（BUG 0106）
+	approvalExecTaskCh     chan approvalExecTask            // 审批副作用异步执行任务通道（BUG 0107）
+	approvalExecUpdateCh   chan approvalExecUpdate          // 审批副作用执行状态回投通道（BUG 0107）
+	approvalExecWorkerOnce sync.Once                        // 确保审批副作用受控 Worker 至多启动一次（BUG 0107）
 	extApprovalCh          chan externalApprovalRequest     // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
 	extApprovalResolvedCh chan externalApprovalResolvedReq // 外部工具审批断线取消后向 Actor 写回结束帧的通道
 	sysNoticeCh           chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
@@ -328,6 +333,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		activeToolCalls:               make(map[string]struct{}),
 		boundApprovalToolCallIDs:      make(map[string]string),
 		harnessApprovalIDs:            make(map[string]struct{}),
+		approvalExecutions:            make(map[string]*corev1.ApprovalExecution),
 		earlyCanceledApprovals:        make(map[string]earlyApprovalCancel),
 		externalSubagents:             make(map[string]*corev1.ExternalSubagentSnapshot),
 		harnessKindMirror:             rec.HarnessKind,
@@ -350,6 +356,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		subs:                          make(map[uint64]*sessionSubscriber),
 		cmdCh:                         make(chan commandEnvelope, 64),
 		cmdResultCh:                   make(chan cmdResultQueryReq, 16),
+		approvalExecTaskCh:            make(chan approvalExecTask, approvalExecQueueCapacity),
+		approvalExecUpdateCh:          make(chan approvalExecUpdate, approvalExecQueueCapacity),
 		extApprovalCh:                 make(chan externalApprovalRequest, 32),
 		extApprovalResolvedCh:         make(chan externalApprovalResolvedReq, 32),
 		sysNoticeCh:                   make(chan systemNoticeReq, 32),
@@ -1172,6 +1180,8 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 		return false
 		case result := <-a.delivery.results:
 			a.finishSteer(result)
+		case upd := <-a.approvalExecUpdateCh:
+			a.handleApprovalExecUpdate(upd)
 		case env := <-a.cmdCh:
 			resp, err := a.handleCommand(env.ctx, env.req, env.client)
 			env.respCh <- commandResult{resp: resp, err: err}

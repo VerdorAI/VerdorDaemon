@@ -255,9 +255,17 @@ func TestSessionActor_ElicitationFormRewriteAllowedWhenHarnessRewriteDisabled(t 
 	}); err != nil {
 		t.Fatalf("ResolveApproval(elicitation_form) failed: %v", err)
 	}
-	h.mu.Lock()
-	formDec := h.decisions["apr-form-1"]
-	h.mu.Unlock()
+	var formDec contracts.ApprovalDecision
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		h.mu.Lock()
+		formDec = h.decisions["apr-form-1"]
+		h.mu.Unlock()
+		if formDec.UpdatedInputJSON == `{"env":"prod"}` {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if formDec.UpdatedInputJSON != `{"env":"prod"}` {
 		t.Fatalf("expected UpdatedInputJSON forwarded, got %+v", formDec)
 	}
