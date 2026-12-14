@@ -32,6 +32,7 @@ const (
 	SessionService_DeleteSession_FullMethodName               = "/verdor.core.v1.SessionService/DeleteSession"
 	SessionService_WatchSession_FullMethodName                = "/verdor.core.v1.SessionService/WatchSession"
 	SessionService_SendSessionCommand_FullMethodName          = "/verdor.core.v1.SessionService/SendSessionCommand"
+	SessionService_GetSessionCommandResult_FullMethodName     = "/verdor.core.v1.SessionService/GetSessionCommandResult"
 	SessionService_UpdateSessionMetadata_FullMethodName       = "/verdor.core.v1.SessionService/UpdateSessionMetadata"
 	SessionService_ListTagDefinitions_FullMethodName          = "/verdor.core.v1.SessionService/ListTagDefinitions"
 	SessionService_UpsertTagDefinition_FullMethodName         = "/verdor.core.v1.SessionService/UpsertTagDefinition"
@@ -74,6 +75,7 @@ type SessionServiceClient interface {
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchSession(ctx context.Context, in *WatchSessionRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SessionServerFrame], error)
 	SendSessionCommand(ctx context.Context, in *SendSessionCommandRequest, opts ...grpc.CallOption) (*SendSessionCommandResponse, error)
+	GetSessionCommandResult(ctx context.Context, in *GetSessionCommandResultRequest, opts ...grpc.CallOption) (*GetSessionCommandResultResponse, error)
 	UpdateSessionMetadata(ctx context.Context, in *UpdateSessionMetadataRequest, opts ...grpc.CallOption) (*UpdateSessionMetadataResponse, error)
 	ListTagDefinitions(ctx context.Context, in *ListTagDefinitionsRequest, opts ...grpc.CallOption) (*ListTagDefinitionsResponse, error)
 	UpsertTagDefinition(ctx context.Context, in *UpsertTagDefinitionRequest, opts ...grpc.CallOption) (*UpsertTagDefinitionResponse, error)
@@ -243,6 +245,16 @@ func (c *sessionServiceClient) SendSessionCommand(ctx context.Context, in *SendS
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SendSessionCommandResponse)
 	err := c.cc.Invoke(ctx, SessionService_SendSessionCommand_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) GetSessionCommandResult(ctx context.Context, in *GetSessionCommandResultRequest, opts ...grpc.CallOption) (*GetSessionCommandResultResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSessionCommandResultResponse)
+	err := c.cc.Invoke(ctx, SessionService_GetSessionCommandResult_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -442,6 +454,7 @@ type SessionServiceServer interface {
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchSession(*WatchSessionRequest, grpc.ServerStreamingServer[SessionServerFrame]) error
 	SendSessionCommand(context.Context, *SendSessionCommandRequest) (*SendSessionCommandResponse, error)
+	GetSessionCommandResult(context.Context, *GetSessionCommandResultRequest) (*GetSessionCommandResultResponse, error)
 	UpdateSessionMetadata(context.Context, *UpdateSessionMetadataRequest) (*UpdateSessionMetadataResponse, error)
 	ListTagDefinitions(context.Context, *ListTagDefinitionsRequest) (*ListTagDefinitionsResponse, error)
 	UpsertTagDefinition(context.Context, *UpsertTagDefinitionRequest) (*UpsertTagDefinitionResponse, error)
@@ -507,6 +520,9 @@ func (UnimplementedSessionServiceServer) WatchSession(*WatchSessionRequest, grpc
 }
 func (UnimplementedSessionServiceServer) SendSessionCommand(context.Context, *SendSessionCommandRequest) (*SendSessionCommandResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SendSessionCommand not implemented")
+}
+func (UnimplementedSessionServiceServer) GetSessionCommandResult(context.Context, *GetSessionCommandResultRequest) (*GetSessionCommandResultResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSessionCommandResult not implemented")
 }
 func (UnimplementedSessionServiceServer) UpdateSessionMetadata(context.Context, *UpdateSessionMetadataRequest) (*UpdateSessionMetadataResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateSessionMetadata not implemented")
@@ -793,6 +809,24 @@ func _SessionService_SendSessionCommand_Handler(srv interface{}, ctx context.Con
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(SessionServiceServer).SendSessionCommand(ctx, req.(*SendSessionCommandRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_GetSessionCommandResult_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSessionCommandResultRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).GetSessionCommandResult(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_GetSessionCommandResult_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).GetSessionCommandResult(ctx, req.(*GetSessionCommandResultRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1128,6 +1162,10 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SendSessionCommand",
 			Handler:    _SessionService_SendSessionCommand_Handler,
+		},
+		{
+			MethodName: "GetSessionCommandResult",
+			Handler:    _SessionService_GetSessionCommandResult_Handler,
 		},
 		{
 			MethodName: "UpdateSessionMetadata",

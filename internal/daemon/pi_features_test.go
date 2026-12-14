@@ -24,6 +24,7 @@ type mockPiAdapterSession struct {
 	steering       []string
 	followUp       []string
 	forkPoints     []*corev1.SessionForkPoint
+	resolveMu      sync.Mutex
 	lastResolved   *contracts.ApprovalDecision
 	copiedMessages []*contracts.StoredMessage
 }
@@ -59,8 +60,20 @@ func (m *mockPiAdapterSession) ForkSession(_ context.Context, entryID string) (*
 
 func (m *mockPiAdapterSession) ResolveApproval(_ context.Context, _ string, d contracts.ApprovalDecision) error {
 	cp := d
+	m.resolveMu.Lock()
 	m.lastResolved = &cp
+	m.resolveMu.Unlock()
 	return m.mockHarnessSession.ResolveApproval(context.Background(), "", d)
+}
+
+func (m *mockPiAdapterSession) getLastResolved() *contracts.ApprovalDecision {
+	m.resolveMu.Lock()
+	defer m.resolveMu.Unlock()
+	if m.lastResolved == nil {
+		return nil
+	}
+	cp := *m.lastResolved
+	return &cp
 }
 
 type mockPiAdapterProvider struct {
@@ -264,8 +277,17 @@ func TestDaemonPiFeaturesForkQueueSlashAndApprovalValidation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("valid ResolveApproval failed: %v", err)
 	}
-	if piSess.lastResolved == nil || piSess.lastResolved.SelectedValue != "b" {
-		t.Fatalf("expected SelectedValue='b' passed to harness, got %+v", piSess.lastResolved)
+	waitResolveDeadline := time.Now().Add(2 * time.Second)
+	var resolved *contracts.ApprovalDecision
+	for time.Now().Before(waitResolveDeadline) {
+		resolved = piSess.getLastResolved()
+		if resolved != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if resolved == nil || resolved.SelectedValue != "b" {
+		t.Fatalf("expected SelectedValue='b' passed to harness, got %+v", resolved)
 	}
 
 	// 4. 验证 ListSessionForkPoints 与 ForkSession 生成平行顶层兄弟会话并复制标签与消息。

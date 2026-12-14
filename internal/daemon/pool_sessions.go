@@ -1355,7 +1355,7 @@ func (p *DaemonCorePool) sendSessionCommandAs(ctx context.Context, req *corev1.S
 	if req == nil || req.GetSessionId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
-	if req.GetSubmitTurn() != nil && p.isArchived(ctx, req.SessionId) {
+	if (req.GetSubmitTurn() != nil || req.GetDeliverTurn() != nil) && p.isArchived(ctx, req.SessionId) {
 		if _, err := p.UnarchiveSession(ctx, &corev1.UnarchiveSessionRequest{SessionId: req.SessionId}); err != nil {
 			return nil, err
 		}
@@ -1399,6 +1399,61 @@ func (p *DaemonCorePool) sendSessionCommandAs(ctx context.Context, req *corev1.S
 		return resp, err
 	}
 	return nil, status.Error(codes.Unavailable, "session actor busy; please retry")
+}
+
+// GetSessionCommandResult 按 session_id 与 client_cmd_id 查询权威命令受理与执行状态（BUG 0106）。
+// 优先查询活跃 Actor 内存幂等表与持久投递表；冷/休眠会话免唤醒直查 SQLite 持久化记录。
+func (p *DaemonCorePool) GetSessionCommandResult(ctx context.Context, req *corev1.GetSessionCommandResultRequest) (*corev1.GetSessionCommandResultResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	cmdID := strings.TrimSpace(req.GetClientCmdId())
+	if cmdID == "" {
+		return nil, status.Error(codes.InvalidArgument, "client_cmd_id is required")
+	}
+	sid := strings.TrimSpace(req.GetSessionId())
+	p.mu.RLock()
+	actor := p.actors[sid]
+	p.mu.RUnlock()
+	if actor != nil {
+		resp, err := actor.GetCommandResult(ctx, cmdID)
+		if err == nil {
+			return resp, nil
+		}
+		if !errors.Is(err, errActorEvicting) {
+			return nil, err
+		}
+	}
+	// 冷会话免唤醒直查持久化投递表
+	if p.store != nil {
+		if _, err := p.store.GetSession(ctx, sid); err != nil {
+			return nil, mapDomainError(err)
+		}
+		if ds, ok := p.store.(contracts.DeliveryStore); ok && ds != nil {
+			rec, err := ds.GetDelivery(ctx, sid, cmdID)
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			if rec != nil {
+				disp, opState := deliveryRecordStatusToProto(rec)
+				return &corev1.GetSessionCommandResultResponse{
+					Found:          true,
+					Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+					Seq:            rec.Seq,
+					TurnId:         rec.TargetTurnID,
+					Message:        rec.State,
+					DeliveryId:     rec.ClientCmdID,
+					Disposition:    disp,
+					OperationState: opState,
+					ClientCmdId:    cmdID,
+				}, nil
+			}
+		}
+	}
+	return &corev1.GetSessionCommandResultResponse{
+		Found:       false,
+		ClientCmdId: cmdID,
+	}, nil
 }
 
 // ListCommandsForSession 返回按目标会话 [corev1.HarnessCapabilities] 与活跃执行引擎动态指令合并后的斜杠命令列表。

@@ -154,8 +154,8 @@ type SessionActor struct {
 	modelIDMirror      string                      // 当前模型 ID 镜像（供池级无锁读取，禁止回调主循环 channel）
 	titleMirror        string                      // 会话标题镜像
 	userRenamedMirror  bool                        // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
-	capsMirror         *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
-	lastHibernateDone  chan struct{}               // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
+	capsMirror          *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
+	lastHibernateDone   chan struct{}               // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
 	evictDone          chan struct{}               // 冷淘汰从池映射表摘除完毕后关闭的完成信号通道
 	evictDoneOnce      sync.Once                   // 确保 evictDone 仅关闭一次
 	latestSandboxPaths []string                    // 最近一次同步的沙盒/挂载放行路径快照（供挂载重建判重与唤醒收紧）
@@ -170,8 +170,9 @@ type SessionActor struct {
 
 	nextSubID atomic.Uint64 // 递增生成订阅者标识的原子计数器
 
-	cmdCh                 chan commandEnvelope             // 客户端控制指令串行邮箱
-	extApprovalCh         chan externalApprovalRequest     // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
+	cmdCh                  chan commandEnvelope             // 客户端控制指令串行邮箱
+	cmdResultCh            chan cmdResultQueryReq           // 按 client_cmd_id 查询权威受理与执行结果的通道（BUG 0106）
+	extApprovalCh          chan externalApprovalRequest     // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
 	extApprovalResolvedCh chan externalApprovalResolvedReq // 外部工具审批断线取消后向 Actor 写回结束帧的通道
 	sysNoticeCh           chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
 	subStateCh            chan subSessionStateSyncReq      // 串行同步更新子会话私有状态与镜像的通道
@@ -348,6 +349,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		ring:                          newFrameRing(FrameRingCapacity),
 		subs:                          make(map[uint64]*sessionSubscriber),
 		cmdCh:                         make(chan commandEnvelope, 64),
+		cmdResultCh:                   make(chan cmdResultQueryReq, 16),
 		extApprovalCh:                 make(chan externalApprovalRequest, 32),
 		extApprovalResolvedCh:         make(chan externalApprovalResolvedReq, 32),
 		sysNoticeCh:                   make(chan systemNoticeReq, 32),
@@ -1173,6 +1175,9 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 		case env := <-a.cmdCh:
 			resp, err := a.handleCommand(env.ctx, env.req, env.client)
 			env.respCh <- commandResult{resp: resp, err: err}
+		case req := <-a.cmdResultCh:
+			resp, err := a.handleGetCommandResult(req.ctx, req.cmdID)
+			req.respCh <- cmdResultQueryResp{resp: resp, err: err}
 		case req := <-a.extApprovalCh:
 			req.respCh <- a.handleExternalApproval(req.ctx, req.rec)
 		case req := <-a.extApprovalResolvedCh:

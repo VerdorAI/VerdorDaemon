@@ -25,6 +25,7 @@ func isSegmentGuardedWriteCommand(req *corev1.SendSessionCommandRequest) bool {
 	}
 	switch req.Command.(type) {
 	case *corev1.SendSessionCommandRequest_SubmitTurn,
+		*corev1.SendSessionCommandRequest_DeliverTurn,
 		*corev1.SendSessionCommandRequest_Steer,
 		*corev1.SendSessionCommandRequest_FollowUp,
 		*corev1.SendSessionCommandRequest_SetConfigOption,
@@ -42,6 +43,7 @@ func (a *SessionActor) checkContinuationCommandAdmission(req *corev1.SendSession
 	if a.continuationOp != nil {
 		switch req.Command.(type) {
 		case *corev1.SendSessionCommandRequest_SubmitTurn,
+			*corev1.SendSessionCommandRequest_DeliverTurn,
 			*corev1.SendSessionCommandRequest_Steer,
 			*corev1.SendSessionCommandRequest_FollowUp,
 			*corev1.SendSessionCommandRequest_SetConfigOption,
@@ -82,6 +84,8 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 
 	// 投递按持久化的身份和原文判重；不能直接套用仅按命令 ID 命中的普通缓存。
 	switch req.Command.(type) {
+	case *corev1.SendSessionCommandRequest_DeliverTurn:
+		return a.handleDeliverTurn(ctx, req, client)
 	case *corev1.SendSessionCommandRequest_ManageDelivery:
 		if strings.TrimSpace(cmdID) == "" {
 			return nil, status.Error(codes.InvalidArgument, "client_cmd_id is required for delivery management")
@@ -109,6 +113,12 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 			ResolvedByClientId: prev.resolvedByClientID,
 			ClearedSteering:    append([]string(nil), prev.clearedSteering...),
 			ClearedFollowUp:    append([]string(nil), prev.clearedFollowUp...),
+			OperationId:        prev.operationID,
+			DeliveryId:         prev.deliveryID,
+			Disposition:        prev.disposition,
+			OperationState:     prev.operationState,
+			StateRevision:      prev.stateRevision,
+			ClientCmdId:        cmdID,
 		}, nil
 	}
 
@@ -379,9 +389,12 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 
 	a.recordAndFanout(frame)
 	a.idemp.Put(cmdID, cmdAckRecord{
-		seq:     seq,
-		turnID:  turnID,
-		message: "turn accepted",
+		seq:            seq,
+		turnID:         turnID,
+		message:        "turn accepted",
+		disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STARTED,
+		operationState: corev1.CommandOperationState_COMMAND_OPERATION_STATE_RUNNING,
+		stateRevision:  a.delivery.queueRevision,
 	})
 
 	if a.noticeBus != nil {
@@ -495,10 +508,14 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	}
 
 	return &corev1.SendSessionCommandResponse{
-		Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
-		Seq:     seq,
-		TurnId:  turnID,
-		Message: "turn accepted",
+		Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:            seq,
+		TurnId:         turnID,
+		Message:        "turn accepted",
+		Disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STARTED,
+		OperationState: corev1.CommandOperationState_COMMAND_OPERATION_STATE_RUNNING,
+		StateRevision:  a.delivery.queueRevision,
+		ClientCmdId:    cmdID,
 	}, nil
 }
 

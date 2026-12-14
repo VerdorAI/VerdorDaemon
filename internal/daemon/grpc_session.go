@@ -113,6 +113,14 @@ func (s *SessionServer) SendSessionCommand(ctx context.Context, req *corev1.Send
 	return s.pool.SendSessionCommand(ctx, req)
 }
 
+// GetSessionCommandResult 按 client_cmd_id 查询权威命令受理与执行状态，委托给 [DaemonCorePool.GetSessionCommandResult]。
+func (s *SessionServer) GetSessionCommandResult(ctx context.Context, req *corev1.GetSessionCommandResultRequest) (*corev1.GetSessionCommandResultResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.GetSessionCommandResult(ctx, req)
+}
+
 // UpdateSessionMetadata 更新会话标题、置顶状态、已读位点、多选关联项目或标签绑定，委托给 [DaemonCorePool.UpdateSessionMetadata]。
 func (s *SessionServer) UpdateSessionMetadata(ctx context.Context, req *corev1.UpdateSessionMetadataRequest) (*corev1.UpdateSessionMetadataResponse, error) {
 	if s.pool == nil {

@@ -28,6 +28,7 @@ service SessionService {
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc WatchSession(WatchSessionRequest) returns (stream SessionServerFrame);
   rpc SendSessionCommand(SendSessionCommandRequest) returns (SendSessionCommandResponse);
+  rpc GetSessionCommandResult(GetSessionCommandResultRequest) returns (GetSessionCommandResultResponse);
   rpc UpdateSessionMetadata(UpdateSessionMetadataRequest) returns (UpdateSessionMetadataResponse);
   rpc ListTagDefinitions(ListTagDefinitionsRequest) returns (ListTagDefinitionsResponse);
   rpc UpsertTagDefinition(UpsertTagDefinitionRequest) returns (UpsertTagDefinitionResponse);
@@ -577,6 +578,8 @@ message QueueUpdatedEvent {
   bool issues_complete = 9;
   // Aligned with the host-owned prefix of steering. Engine entries cannot be withdrawn by ID.
   repeated string steering_ids = 10;
+  // Monotonic queue revision incremented on each authoritative queue mutation for CAS control.
+  uint64 queue_revision = 11;
 }
 
 message ExternalSubagentSnapshot {
@@ -632,7 +635,50 @@ message SendSessionCommandRequest {
     ManageDeliveryCommand manage_delivery = 19;
     TakeoverSessionCommand takeover_session = 20;
     ReleaseSessionControlCommand release_session_control = 21;
+    DeliverTurnCommand deliver_turn = 22;
   }
+}
+
+enum DeliveryIntent {
+  DELIVERY_INTENT_UNSPECIFIED = 0;
+  // Normal submit: Daemon starts a turn when idle or enqueues when running.
+  DELIVERY_INTENT_AUTO = 1;
+  // Explicit queue placement: starts when idle without blocking gate, otherwise enqueues durably.
+  DELIVERY_INTENT_ENQUEUE = 2;
+  // Priority insert into current turn (never implicitly upgraded to hard interrupt).
+  DELIVERY_INTENT_INSERT = 3;
+  // Explicit immediate execution: Daemon orchestrates interrupt, drain, and dispatch.
+  DELIVERY_INTENT_SEND_NOW = 4;
+  // Decision reply to pending ask_question / interactive turn decision (head-priority, never merged).
+  DELIVERY_INTENT_REPLY = 5;
+}
+
+enum DeliveryDisposition {
+  DELIVERY_DISPOSITION_UNSPECIFIED = 0;
+  DELIVERY_DISPOSITION_STARTED = 1;
+  DELIVERY_DISPOSITION_QUEUED = 2;
+  DELIVERY_DISPOSITION_STEERING = 3;
+  DELIVERY_DISPOSITION_WAITING_BOUNDARY = 4;
+  DELIVERY_DISPOSITION_INTERRUPTING = 5;
+  DELIVERY_DISPOSITION_WAITING_APPROVAL = 6;
+}
+
+enum CommandOperationState {
+  COMMAND_OPERATION_STATE_UNSPECIFIED = 0;
+  COMMAND_OPERATION_STATE_PENDING = 1;
+  COMMAND_OPERATION_STATE_RUNNING = 2;
+  COMMAND_OPERATION_STATE_COMPLETED = 3;
+  COMMAND_OPERATION_STATE_FAILED = 4;
+  COMMAND_OPERATION_STATE_REJECTED = 5;
+  COMMAND_OPERATION_STATE_UNKNOWN = 6;
+}
+
+message DeliverTurnCommand {
+  SubmitTurnCommand content = 1;
+  DeliveryIntent intent = 2;
+  string reply_to_question_id = 3;
+  // Optional CAS guard; ordinary insert/enqueue does not require client-known active_turn_id.
+  optional string expected_turn_id = 4;
 }
 
 message TakeoverSessionCommand {
@@ -693,6 +739,11 @@ message ManageDeliveryCommand {
   string acknowledge_delivery_id = 1;
   string withdraw_delivery_id = 2;
   bool resume_queue = 3;
+  string promote_delivery_id = 4;
+  string dispatch_now_delivery_id = 5;
+  bool pause_queue = 6;
+  repeated string reorder_delivery_ids = 7;
+  optional uint64 expected_queue_revision = 8;
 }
 
 message CancelSubagentCommand {
@@ -720,6 +771,31 @@ message SendSessionCommandResponse {
   string resolved_by_client_id = 5;
   repeated string cleared_steering = 6;
   repeated string cleared_follow_up = 7;
+  string operation_id = 8;
+  string delivery_id = 9;
+  DeliveryDisposition disposition = 10;
+  CommandOperationState operation_state = 11;
+  uint64 state_revision = 12;
+  string client_cmd_id = 13;
+}
+
+message GetSessionCommandResultRequest {
+  string session_id = 1;
+  string client_cmd_id = 2;
+}
+
+message GetSessionCommandResultResponse {
+  bool found = 1;
+  CommandAckStatus status = 2;
+  uint64 seq = 3;
+  string turn_id = 4;
+  string message = 5;
+  string operation_id = 6;
+  string delivery_id = 7;
+  DeliveryDisposition disposition = 8;
+  CommandOperationState operation_state = 9;
+  uint64 state_revision = 10;
+  string client_cmd_id = 11;
 }
 
 enum TagOrigin {

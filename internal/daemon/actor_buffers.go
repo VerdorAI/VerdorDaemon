@@ -33,6 +33,11 @@ type cmdAckRecord struct {
 	resolvedByClientID string   // 审批裁决类命令记录的胜出客户端标识
 	clearedSteering    []string // ClearQueue 清除并返还的引导队列原文
 	clearedFollowUp    []string // ClearQueue 清除并返还的追问队列原文
+	operationID        string
+	deliveryID         string
+	disposition        corev1.DeliveryDisposition
+	operationState     corev1.CommandOperationState
+	stateRevision      uint64
 }
 
 // idempotencyTable 是定长 FIFO 淘汰的幂等命令确认缓存表，保留最近 N 个 client_cmd_id 映射。
@@ -190,11 +195,11 @@ type attachRequest struct {
 }
 
 type attachResult struct {
-	sub      *sessionSubscriber           // 新建并注册的订阅者句柄
-	attached *corev1.WatchAttachedEvent   // 附着成功握手事件
-	replay   []*corev1.SessionServerFrame // 需在进入实时循环前重放的有序历史帧
-	gap      *corev1.StreamGapEvent       // 若重放窗口存在不可恢复缺口则返回该事件
-	err      error                        // 重放查询过程中的非预期错误
+	sub                  *sessionSubscriber           // 新建并注册的订阅者句柄
+	attached             *corev1.WatchAttachedEvent   // 附着成功握手事件
+	replay               []*corev1.SessionServerFrame // 需在进入实时循环前重放的有序历史帧
+	gap                  *corev1.StreamGapEvent       // 若重放窗口存在不可恢复缺口则返回该事件
+	err                  error                        // 重放查询过程中的非预期错误
 }
 
 type detachRequest struct {

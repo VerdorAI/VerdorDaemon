@@ -30,13 +30,18 @@ type actorDelivery struct {
 	paused                    atomic.Bool
 	pausedByGate              bool // 仅因审批或任务决策等待态自动暂停；阻塞解除且回合正常结束后可安全自动续发（BUG 0097）
 	generation, topology      uint64
+	queueRevision             uint64             // 单调递增的权威队列版本号，用于多端 CAS 控制（BUG 0106）
+	sendNowTargetID           string             // 服务端编排 SEND_NOW / dispatch_now 等待排空续发的目标投递 ID（BUG 0106）
+	steerSeq                  uint64             // 原生 SteerTurn 批次代次号，用于中断/结算收敛后丢弃过期回执（BUG 0108）
+	steerCancel               context.CancelFunc // 当前在途原生 SteerTurn 的取消函数（BUG 0108）
 	restoreErr                error
 }
 
 type steerResult struct {
-	batch []contracts.DeliveryRecord
-	gen   uint64
-	err   error
+	batch    []contracts.DeliveryRecord
+	gen      uint64
+	steerSeq uint64
+	err      error
 }
 
 func (d *actorDelivery) init(store contracts.Store, settings func() (bool, bool)) {
@@ -95,7 +100,11 @@ func (d *actorDelivery) restoreRecord(r contracts.DeliveryRecord) {
 }
 
 func (d *actorDelivery) snapshot() *corev1.QueueUpdatedEvent {
-	q := &corev1.QueueUpdatedEvent{Paused: d.paused.Load(), IssuesComplete: d.restoreErr == nil}
+	q := &corev1.QueueUpdatedEvent{
+		Paused:         d.paused.Load(),
+		IssuesComplete: d.restoreErr == nil,
+		QueueRevision:  d.queueRevision,
+	}
 	for _, r := range d.issues {
 		q.Issues = append(q.Issues, deliveryIssue(r))
 	}
@@ -139,6 +148,7 @@ func (a *SessionActor) queueFrame(q *corev1.QueueUpdatedEvent) *corev1.SessionSe
 }
 
 func (a *SessionActor) publishQueue(ctx context.Context) {
+	a.delivery.queueRevision++
 	_, _ = a.persistAndFanout(ctx, "queue_updated", a.queueFrame(a.delivery.snapshot()), nil, nil)
 }
 
@@ -190,6 +200,8 @@ func (a *SessionActor) resumeDeliveriesAfterGateClear(ctx context.Context) {
 
 // commitDelivery 在同一事务内记录队列投影和状态，提交成功后才能发布。
 func (a *SessionActor) commitDelivery(ctx context.Context, q *corev1.QueueUpdatedEvent, insert *contracts.DeliveryRecord, ids ...string) (uint64, error) {
+	nextRev := a.delivery.queueRevision + 1
+	q.QueueRevision = nextRev
 	frame := a.queueFrame(q)
 	payload, err := proto.Marshal(frame)
 	if err != nil {
@@ -205,6 +217,7 @@ func (a *SessionActor) commitDelivery(ctx context.Context, q *corev1.QueueUpdate
 	if err != nil {
 		return 0, mapDomainError(err)
 	}
+	a.delivery.queueRevision = nextRev
 	frame.Seq = seq
 	a.session.LatestSeq = seq
 	a.session.UpdatedUnixMs = frame.TimestampUnixMs
@@ -213,27 +226,51 @@ func (a *SessionActor) commitDelivery(ctx context.Context, q *corev1.QueueUpdate
 }
 
 func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessionCommandRequest, client ClientIdentity) (*corev1.SendSessionCommandResponse, error) {
-	d := &a.delivery
-	var (
-		intent          = delivery.FollowUp
-		text            = req.GetFollowUp().GetText()
-		target          = req.GetFollowUp().GetExpectedTurnId()
-		mentions        = append([]string(nil), req.GetFollowUp().GetMentions()...)
-		modelProvider   = strings.TrimSpace(req.GetFollowUp().GetModelProvider())
-		modelID         = strings.TrimSpace(req.GetFollowUp().GetModelId())
-		attachments     = req.GetFollowUp().GetAttachments()
-		isDecisionReply = req.GetFollowUp().GetIsDecisionReply()
-	)
+	var params deliveryAcceptParams
+	params.intent = delivery.FollowUp
+	params.text = req.GetFollowUp().GetText()
+	params.targetTurnID = req.GetFollowUp().GetExpectedTurnId()
+	params.mentions = append([]string(nil), req.GetFollowUp().GetMentions()...)
+	params.modelProvider = strings.TrimSpace(req.GetFollowUp().GetModelProvider())
+	params.modelID = strings.TrimSpace(req.GetFollowUp().GetModelId())
+	params.attachments = req.GetFollowUp().GetAttachments()
+	params.isDecisionReply = req.GetFollowUp().GetIsDecisionReply()
 	if cmd := req.GetSteer(); cmd != nil {
-		intent = delivery.Steer
-		text = cmd.GetText()
-		target = cmd.GetExpectedTurnId()
-		mentions = append([]string(nil), cmd.GetMentions()...)
-		modelProvider = strings.TrimSpace(cmd.GetModelProvider())
-		modelID = strings.TrimSpace(cmd.GetModelId())
-		attachments = cmd.GetAttachments()
-		isDecisionReply = false
+		params.intent = delivery.Steer
+		params.text = cmd.GetText()
+		params.targetTurnID = cmd.GetExpectedTurnId()
+		params.mentions = append([]string(nil), cmd.GetMentions()...)
+		params.modelProvider = strings.TrimSpace(cmd.GetModelProvider())
+		params.modelID = strings.TrimSpace(cmd.GetModelId())
+		params.attachments = cmd.GetAttachments()
+		params.isDecisionReply = false
 	}
+	return a.acceptDeliveryWithParams(ctx, req.GetClientCmdId(), client, params)
+}
+
+type deliveryAcceptParams struct {
+	intent           delivery.Intent
+	text             string
+	targetTurnID     string
+	mentions         []string
+	modelProvider    string
+	modelID          string
+	attachments      []*corev1.TurnAttachment
+	isDecisionReply  bool
+	headPriority     bool // 强制插入队首（用于 SEND_NOW 与决策回复）
+	allowWhilePaused bool // 允许在暂停态先持久化入队（用于 SEND_NOW 随后立即中断并续发）
+}
+
+func (a *SessionActor) acceptDeliveryWithParams(ctx context.Context, cmdID string, client ClientIdentity, p deliveryAcceptParams) (*corev1.SendSessionCommandResponse, error) {
+	d := &a.delivery
+	intent := p.intent
+	text := p.text
+	target := p.targetTurnID
+	mentions := p.mentions
+	modelProvider := p.modelProvider
+	modelID := p.modelID
+	attachments := p.attachments
+	isDecisionReply := p.isDecisionReply
 	if strings.TrimSpace(text) == "" && len(attachments) == 0 && len(mentions) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "delivery text or attachments are required")
 	}
@@ -245,7 +282,7 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 	}
 	// 在存储 I/O 前绑定当前范围，不能在写入后把旧批次重新归到新拓扑。
 	epoch := a.deliveryTopology()
-	old, err := d.store.GetDelivery(ctx, a.sessionID, req.ClientCmdId)
+	old, err := d.store.GetDelivery(ctx, a.sessionID, cmdID)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
@@ -253,9 +290,20 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 		if old.ClientID != client.ID || old.ClientKind != client.Kind || old.Text != text || old.Intent != string(intent) || (target != "" && target != old.TargetTurnID) {
 			return nil, status.Error(codes.AlreadyExists, "delivery command id already used")
 		}
-		return &corev1.SendSessionCommandResponse{Status: corev1.CommandAckStatus_COMMAND_ACK_STATUS_DUPLICATE, Seq: old.Seq, TurnId: old.TargetTurnID, Message: old.State}, nil
+		disp, opState := deliveryRecordStatusToProto(old)
+		return &corev1.SendSessionCommandResponse{
+			Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_DUPLICATE,
+			Seq:            old.Seq,
+			TurnId:         old.TargetTurnID,
+			Message:        old.State,
+			DeliveryId:     old.ClientCmdID,
+			Disposition:    disp,
+			OperationState: opState,
+			StateRevision:  d.queueRevision,
+			ClientCmdId:    cmdID,
+		}, nil
 	}
-	if _, used := a.idemp.Get(req.ClientCmdId); used {
+	if _, used := a.idemp.Get(cmdID); used {
 		return nil, status.Error(codes.AlreadyExists, "command id already used")
 	}
 	_, bound := a.harness.(delivery.TurnSteerer)
@@ -277,7 +325,7 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 		d.generation = a.harnessGen
 		d.topology = epoch
 	}
-	if a.harness == nil || (!isDecisionReply && !a.deliveryScopeCurrent()) {
+	if a.harness == nil || (!isDecisionReply && !p.allowWhilePaused && !a.deliveryScopeCurrent()) {
 		return nil, status.Error(codes.FailedPrecondition, "delivery unavailable; recover paused messages first")
 	}
 	// 限制单次快照及事件大小，不能挤掉早先已受理的消息。
@@ -287,7 +335,7 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 			size += len(item.Text)
 		}
 	}
-	if size > 256<<10 || len(d.pending)+len(d.steering)+len(d.boundary.items)+len(d.issues) >= 64 || len(req.ClientCmdId) > 256 {
+	if size > 256<<10 || len(d.pending)+len(d.steering)+len(d.boundary.items)+len(d.issues) >= 64 || len(cmdID) > 256 {
 		return nil, status.Error(codes.ResourceExhausted, "session delivery queue full")
 	}
 	displayText := text
@@ -302,7 +350,7 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 	}
 	item := contracts.DeliveryRecord{
 		SessionID:       a.sessionID,
-		ClientCmdID:     req.ClientCmdId,
+		ClientCmdID:     cmdID,
 		ClientID:        client.ID,
 		ClientKind:      client.Kind,
 		Intent:          string(intent),
@@ -316,6 +364,7 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 		IsDecisionReply: isDecisionReply,
 	}
 	q := d.snapshot()
+	headInsert := isDecisionReply || p.headPriority
 	if useNativeSteer {
 		// BUG 0097: 审批或决策等待态禁止原生 Steer 穿透直发，暂停/挂起待阻塞解除后再处理。
 		if a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
@@ -325,8 +374,8 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 	} else if intent == delivery.Steer {
 		q.Steering = slices.Insert(q.Steering, len(q.SteeringIds), displayText)
 		q.SteeringIds = append(q.SteeringIds, item.ClientCmdID)
-	} else if isDecisionReply {
-		// BUG 0097: 决策回复插入队首，优先于所有普通排队消息恢复原任务。
+	} else if headInsert {
+		// 决策回复或 SEND_NOW 插入队首，优先于普通排队消息。
 		q.FollowUp = slices.Insert(q.FollowUp, 0, displayText)
 		q.FollowUpIds = slices.Insert(q.FollowUpIds, 0, item.ClientCmdID)
 	} else {
@@ -340,28 +389,50 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 		return nil, err
 	}
 	item.Seq = seq
+	var disp corev1.DeliveryDisposition
+	var opState corev1.CommandOperationState
 	if useNativeSteer {
 		d.steering = append(d.steering, item)
 		if len(d.steering) == 1 {
 			a.startSteer()
 		}
+		disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STEERING
+		opState = corev1.CommandOperationState_COMMAND_OPERATION_STATE_RUNNING
 	} else {
-		if isDecisionReply {
+		if headInsert && intent != delivery.Steer {
 			d.pending = slices.Insert(d.pending, 0, item)
 		} else {
 			d.addPending(item)
 		}
-		if !isDecisionReply && !a.deliveryScopeCurrent() {
+		if !isDecisionReply && !p.allowWhilePaused && !a.deliveryScopeCurrent() {
 			a.pauseDeliveries()
 		} else if intent == delivery.Steer {
 			a.armBoundaryGate(true)
 		}
+		if intent == delivery.Steer {
+			disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_WAITING_BOUNDARY
+		} else if a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
+			disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_WAITING_APPROVAL
+		} else {
+			disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_QUEUED
+		}
+		opState = corev1.CommandOperationState_COMMAND_OPERATION_STATE_PENDING
 	}
-	return &corev1.SendSessionCommandResponse{Status: corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED, Seq: seq, TurnId: item.TargetTurnID, Message: item.State}, nil
+	return &corev1.SendSessionCommandResponse{
+		Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:            seq,
+		TurnId:         item.TargetTurnID,
+		Message:        item.State,
+		DeliveryId:     item.ClientCmdID,
+		Disposition:    disp,
+		OperationState: opState,
+		StateRevision:  d.queueRevision,
+		ClientCmdId:    cmdID,
+	}, nil
 }
 
-// startSteer 最多保留一个在途驱动请求。其生命周期不绑定客户端 RPC；
-// 某些 ACP SDK 会把请求 context 的取消升级为整个会话的取消。
+// startSteer 最多保留一个在途驱动请求。其生命周期绑定服务端硬超时（defaultNativeSteerTimeout）
+// 与 Actor 停机/中断取消，绝不裸传无限阻塞的 context.Background()（BUG 0108）。
 func (a *SessionActor) startSteer() {
 	d := &a.delivery
 	item := d.steering[0]
@@ -374,7 +445,9 @@ func (a *SessionActor) startSteer() {
 	// 原生批处理由驱动消费；其他驱动只合并在上一条回执前已受理的同源积压。
 	setter, native := h.(delivery.MergeSetter)
 	batch := delivery.Next(d.steering, merge && !native)
-	result := steerResult{batch: batch, gen: a.harnessGen}
+	d.steerSeq++
+	mySeq := d.steerSeq
+	result := steerResult{batch: batch, gen: a.harnessGen, steerSeq: mySeq}
 	if !ok || a.session.ActiveTurnID != item.TargetTurnID || !a.deliveryScopeCurrent() || a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
 		result.err = contracts.ErrPreconditionFailed
 		d.results <- result
@@ -385,14 +458,20 @@ func (a *SessionActor) startSteer() {
 		parts[i] = r.Text
 	}
 	epoch := d.topology
+	steerCtx, cancel := context.WithCancel(context.Background())
+	if d.steerCancel != nil {
+		d.steerCancel()
+	}
+	d.steerCancel = cancel
 	go func() {
+		defer cancel()
 		if native {
 			setter.SetSteerMerge(merge)
 		}
 		if epoch != a.deliveryTopology() || a.ActiveTurnID() != item.TargetTurnID {
 			result.err = contracts.ErrPreconditionFailed
 		} else {
-			result.err = driver.SteerTurn(context.Background(), item.TargetTurnID, strings.Join(parts, "\n\n"))
+			result.err = driver.SteerTurn(steerCtx, item.TargetTurnID, strings.Join(parts, "\n\n"))
 		}
 		select {
 		case d.results <- result:
@@ -403,6 +482,17 @@ func (a *SessionActor) startSteer() {
 
 func (a *SessionActor) finishSteer(result steerResult) {
 	d := &a.delivery
+	if result.steerSeq != 0 && result.steerSeq != d.steerSeq {
+		return
+	}
+	if d.steerCancel != nil {
+		d.steerCancel()
+		d.steerCancel = nil
+	}
+	if len(d.steering) < len(result.batch) {
+		d.steering = nil
+		return
+	}
 	d.steering = d.steering[len(result.batch):]
 	for _, item := range result.batch {
 		a.recordSteerResult(item, result)
@@ -411,6 +501,7 @@ func (a *SessionActor) finishSteer(result steerResult) {
 		a.startSteer()
 	}
 }
+
 
 func (a *SessionActor) recordSteerResult(item contracts.DeliveryRecord, result steerResult) {
 	ctx := context.Background()
