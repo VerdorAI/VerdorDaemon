@@ -1435,15 +1435,17 @@ func (x *UpdateSettingsResponse) GetSummaryWarning() string {
 }
 
 type UpsertModelProviderRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
-	BaseUrl       string                 `protobuf:"bytes,2,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
-	Api           string                 `protobuf:"bytes,3,opt,name=api,proto3" json:"api,omitempty"`
-	Headers       map[string]string      `protobuf:"bytes,4,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Models        []*ModelDefinition     `protobuf:"bytes,5,rep,name=models,proto3" json:"models,omitempty"`
-	DisplayName   string                 `protobuf:"bytes,6,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	PresetId      string                 `protobuf:"bytes,7,opt,name=preset_id,json=presetId,proto3" json:"preset_id,omitempty"`
-	AuthOptional  bool                   `protobuf:"varint,8,opt,name=auth_optional,json=authOptional,proto3" json:"auth_optional,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId   string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	BaseUrl      string                 `protobuf:"bytes,2,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
+	Api          string                 `protobuf:"bytes,3,opt,name=api,proto3" json:"api,omitempty"`
+	Headers      map[string]string      `protobuf:"bytes,4,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Models       []*ModelDefinition     `protobuf:"bytes,5,rep,name=models,proto3" json:"models,omitempty"`
+	DisplayName  string                 `protobuf:"bytes,6,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	PresetId     string                 `protobuf:"bytes,7,opt,name=preset_id,json=presetId,proto3" json:"preset_id,omitempty"`
+	AuthOptional bool                   `protobuf:"varint,8,opt,name=auth_optional,json=authOptional,proto3" json:"auth_optional,omitempty"`
+	// Optional inline API key persisted atomically AFTER provider validation succeeds (BUG 0115).
+	InlineApiKey  *ApiKeyAuthInput `protobuf:"bytes,9,opt,name=inline_api_key,json=inlineApiKey,proto3" json:"inline_api_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1532,6 +1534,13 @@ func (x *UpsertModelProviderRequest) GetAuthOptional() bool {
 		return x.AuthOptional
 	}
 	return false
+}
+
+func (x *UpsertModelProviderRequest) GetInlineApiKey() *ApiKeyAuthInput {
+	if x != nil {
+		return x.InlineApiKey
+	}
+	return nil
 }
 
 type UpsertModelProviderResponse struct {
@@ -4439,7 +4448,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\asummary\x18\x01 \x01(\v2(.verdor.core.v1.GetConfigSummaryResponseR\asummary\x12\x18\n" +
 	"\aapplied\x18\x02 \x01(\bR\aapplied\x12\x1a\n" +
 	"\brevision\x18\x03 \x01(\x04R\brevision\x12'\n" +
-	"\x0fsummary_warning\x18\x04 \x01(\tR\x0esummaryWarning\"\x97\x03\n" +
+	"\x0fsummary_warning\x18\x04 \x01(\tR\x0esummaryWarning\"\xde\x03\n" +
 	"\x1aUpsertModelProviderRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12\x19\n" +
@@ -4449,7 +4458,8 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x06models\x18\x05 \x03(\v2\x1f.verdor.core.v1.ModelDefinitionR\x06models\x12!\n" +
 	"\fdisplay_name\x18\x06 \x01(\tR\vdisplayName\x12\x1b\n" +
 	"\tpreset_id\x18\a \x01(\tR\bpresetId\x12#\n" +
-	"\rauth_optional\x18\b \x01(\bR\fauthOptional\x1a:\n" +
+	"\rauth_optional\x18\b \x01(\bR\fauthOptional\x12E\n" +
+	"\x0einline_api_key\x18\t \x01(\v2\x1f.verdor.core.v1.ApiKeyAuthInputR\finlineApiKey\x1a:\n" +
 	"\fHeadersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"_\n" +
@@ -4826,80 +4836,81 @@ var file_verdor_core_v1_config_proto_depIdxs = []int32{
 	11, // 15: verdor.core.v1.UpdateSettingsResponse.summary:type_name -> verdor.core.v1.GetConfigSummaryResponse
 	61, // 16: verdor.core.v1.UpsertModelProviderRequest.headers:type_name -> verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
 	1,  // 17: verdor.core.v1.UpsertModelProviderRequest.models:type_name -> verdor.core.v1.ModelDefinition
-	6,  // 18: verdor.core.v1.UpsertModelProviderResponse.provider:type_name -> verdor.core.v1.ModelProviderSummary
-	62, // 19: verdor.core.v1.OAuthAuthInput.extra:type_name -> verdor.core.v1.OAuthAuthInput.ExtraEntry
-	16, // 20: verdor.core.v1.SetProviderAuthRequest.api_key:type_name -> verdor.core.v1.ApiKeyAuthInput
-	17, // 21: verdor.core.v1.SetProviderAuthRequest.oauth:type_name -> verdor.core.v1.OAuthAuthInput
-	63, // 22: verdor.core.v1.TestProviderConnectionRequest.headers:type_name -> verdor.core.v1.TestProviderConnectionRequest.HeadersEntry
-	64, // 23: verdor.core.v1.FetchProviderModelsRequest.headers:type_name -> verdor.core.v1.FetchProviderModelsRequest.HeadersEntry
-	1,  // 24: verdor.core.v1.FetchProviderModelsResponse.models:type_name -> verdor.core.v1.ModelDefinition
-	28, // 25: verdor.core.v1.ListProviderPresetsResponse.presets:type_name -> verdor.core.v1.ProviderPreset
-	31, // 26: verdor.core.v1.McpServerSummary.tools:type_name -> verdor.core.v1.McpToolSummary
-	32, // 27: verdor.core.v1.ListMcpServersResponse.servers:type_name -> verdor.core.v1.McpServerSummary
-	65, // 28: verdor.core.v1.UpsertMcpServerRequest.headers:type_name -> verdor.core.v1.UpsertMcpServerRequest.HeadersEntry
-	66, // 29: verdor.core.v1.UpsertMcpServerRequest.env:type_name -> verdor.core.v1.UpsertMcpServerRequest.EnvEntry
-	32, // 30: verdor.core.v1.UpsertMcpServerResponse.server:type_name -> verdor.core.v1.McpServerSummary
-	32, // 31: verdor.core.v1.SetMcpServerEnabledResponse.server:type_name -> verdor.core.v1.McpServerSummary
-	32, // 32: verdor.core.v1.ReconnectMcpServerResponse.server:type_name -> verdor.core.v1.McpServerSummary
-	69, // 33: verdor.core.v1.UpdateHarnessConfigRequest.kind:type_name -> verdor.core.v1.HarnessKind
-	67, // 34: verdor.core.v1.UpdateHarnessConfigRequest.options:type_name -> verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
-	70, // 35: verdor.core.v1.UpdateHarnessConfigRequest.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
-	8,  // 36: verdor.core.v1.UpdateHarnessConfigResponse.harness:type_name -> verdor.core.v1.HarnessConfigSummary
-	68, // 37: verdor.core.v1.UpsertCustomAcpProviderRequest.env:type_name -> verdor.core.v1.UpsertCustomAcpProviderRequest.EnvEntry
-	9,  // 38: verdor.core.v1.UpsertCustomAcpProviderResponse.provider:type_name -> verdor.core.v1.CustomAcpProviderSummary
-	72, // 39: verdor.core.v1.GetDiagnosticsResponse.instruction_source:type_name -> verdor.core.v1.InstructionSource
-	51, // 40: verdor.core.v1.GetDiagnosticsResponse.checks:type_name -> verdor.core.v1.DiagnosticCheck
-	58, // 41: verdor.core.v1.SetHubRelayConfigResponse.status:type_name -> verdor.core.v1.GetHubRelayStatusResponse
-	54, // 42: verdor.core.v1.GetHubRelayStatusResponse.hubs:type_name -> verdor.core.v1.HubRelayEndpointStatus
-	10, // 43: verdor.core.v1.ConfigService.GetConfigSummary:input_type -> verdor.core.v1.GetConfigSummaryRequest
-	12, // 44: verdor.core.v1.ConfigService.UpdateSettings:input_type -> verdor.core.v1.UpdateSettingsRequest
-	14, // 45: verdor.core.v1.ConfigService.UpsertModelProvider:input_type -> verdor.core.v1.UpsertModelProviderRequest
-	18, // 46: verdor.core.v1.ConfigService.SetProviderAuth:input_type -> verdor.core.v1.SetProviderAuthRequest
-	20, // 47: verdor.core.v1.ConfigService.DeleteProviderAuth:input_type -> verdor.core.v1.DeleteProviderAuthRequest
-	24, // 48: verdor.core.v1.ConfigService.TestProviderConnection:input_type -> verdor.core.v1.TestProviderConnectionRequest
-	33, // 49: verdor.core.v1.ConfigService.ListMcpServers:input_type -> verdor.core.v1.ListMcpServersRequest
-	35, // 50: verdor.core.v1.ConfigService.UpsertMcpServer:input_type -> verdor.core.v1.UpsertMcpServerRequest
-	37, // 51: verdor.core.v1.ConfigService.DeleteMcpServer:input_type -> verdor.core.v1.DeleteMcpServerRequest
-	39, // 52: verdor.core.v1.ConfigService.SetMcpServerEnabled:input_type -> verdor.core.v1.SetMcpServerEnabledRequest
-	41, // 53: verdor.core.v1.ConfigService.ReconnectMcpServer:input_type -> verdor.core.v1.ReconnectMcpServerRequest
-	43, // 54: verdor.core.v1.ConfigService.UpdateHarnessConfig:input_type -> verdor.core.v1.UpdateHarnessConfigRequest
-	49, // 55: verdor.core.v1.ConfigService.GetIdentity:input_type -> verdor.core.v1.GetIdentityRequest
-	52, // 56: verdor.core.v1.ConfigService.GetDiagnostics:input_type -> verdor.core.v1.GetDiagnosticsRequest
-	4,  // 57: verdor.core.v1.ConfigService.ResolveModelMetadata:input_type -> verdor.core.v1.ResolveModelMetadataRequest
-	22, // 58: verdor.core.v1.ConfigService.DeleteModelProvider:input_type -> verdor.core.v1.DeleteModelProviderRequest
-	26, // 59: verdor.core.v1.ConfigService.FetchProviderModels:input_type -> verdor.core.v1.FetchProviderModelsRequest
-	29, // 60: verdor.core.v1.ConfigService.ListProviderPresets:input_type -> verdor.core.v1.ListProviderPresetsRequest
-	55, // 61: verdor.core.v1.ConfigService.SetHubRelayConfig:input_type -> verdor.core.v1.SetHubRelayConfigRequest
-	57, // 62: verdor.core.v1.ConfigService.GetHubRelayStatus:input_type -> verdor.core.v1.GetHubRelayStatusRequest
-	45, // 63: verdor.core.v1.ConfigService.UpsertCustomAcpProvider:input_type -> verdor.core.v1.UpsertCustomAcpProviderRequest
-	47, // 64: verdor.core.v1.ConfigService.DeleteCustomAcpProvider:input_type -> verdor.core.v1.DeleteCustomAcpProviderRequest
-	11, // 65: verdor.core.v1.ConfigService.GetConfigSummary:output_type -> verdor.core.v1.GetConfigSummaryResponse
-	13, // 66: verdor.core.v1.ConfigService.UpdateSettings:output_type -> verdor.core.v1.UpdateSettingsResponse
-	15, // 67: verdor.core.v1.ConfigService.UpsertModelProvider:output_type -> verdor.core.v1.UpsertModelProviderResponse
-	19, // 68: verdor.core.v1.ConfigService.SetProviderAuth:output_type -> verdor.core.v1.SetProviderAuthResponse
-	21, // 69: verdor.core.v1.ConfigService.DeleteProviderAuth:output_type -> verdor.core.v1.DeleteProviderAuthResponse
-	25, // 70: verdor.core.v1.ConfigService.TestProviderConnection:output_type -> verdor.core.v1.TestProviderConnectionResponse
-	34, // 71: verdor.core.v1.ConfigService.ListMcpServers:output_type -> verdor.core.v1.ListMcpServersResponse
-	36, // 72: verdor.core.v1.ConfigService.UpsertMcpServer:output_type -> verdor.core.v1.UpsertMcpServerResponse
-	38, // 73: verdor.core.v1.ConfigService.DeleteMcpServer:output_type -> verdor.core.v1.DeleteMcpServerResponse
-	40, // 74: verdor.core.v1.ConfigService.SetMcpServerEnabled:output_type -> verdor.core.v1.SetMcpServerEnabledResponse
-	42, // 75: verdor.core.v1.ConfigService.ReconnectMcpServer:output_type -> verdor.core.v1.ReconnectMcpServerResponse
-	44, // 76: verdor.core.v1.ConfigService.UpdateHarnessConfig:output_type -> verdor.core.v1.UpdateHarnessConfigResponse
-	50, // 77: verdor.core.v1.ConfigService.GetIdentity:output_type -> verdor.core.v1.GetIdentityResponse
-	53, // 78: verdor.core.v1.ConfigService.GetDiagnostics:output_type -> verdor.core.v1.GetDiagnosticsResponse
-	5,  // 79: verdor.core.v1.ConfigService.ResolveModelMetadata:output_type -> verdor.core.v1.ResolveModelMetadataResponse
-	23, // 80: verdor.core.v1.ConfigService.DeleteModelProvider:output_type -> verdor.core.v1.DeleteModelProviderResponse
-	27, // 81: verdor.core.v1.ConfigService.FetchProviderModels:output_type -> verdor.core.v1.FetchProviderModelsResponse
-	30, // 82: verdor.core.v1.ConfigService.ListProviderPresets:output_type -> verdor.core.v1.ListProviderPresetsResponse
-	56, // 83: verdor.core.v1.ConfigService.SetHubRelayConfig:output_type -> verdor.core.v1.SetHubRelayConfigResponse
-	58, // 84: verdor.core.v1.ConfigService.GetHubRelayStatus:output_type -> verdor.core.v1.GetHubRelayStatusResponse
-	46, // 85: verdor.core.v1.ConfigService.UpsertCustomAcpProvider:output_type -> verdor.core.v1.UpsertCustomAcpProviderResponse
-	48, // 86: verdor.core.v1.ConfigService.DeleteCustomAcpProvider:output_type -> verdor.core.v1.DeleteCustomAcpProviderResponse
-	65, // [65:87] is the sub-list for method output_type
-	43, // [43:65] is the sub-list for method input_type
-	43, // [43:43] is the sub-list for extension type_name
-	43, // [43:43] is the sub-list for extension extendee
-	0,  // [0:43] is the sub-list for field type_name
+	16, // 18: verdor.core.v1.UpsertModelProviderRequest.inline_api_key:type_name -> verdor.core.v1.ApiKeyAuthInput
+	6,  // 19: verdor.core.v1.UpsertModelProviderResponse.provider:type_name -> verdor.core.v1.ModelProviderSummary
+	62, // 20: verdor.core.v1.OAuthAuthInput.extra:type_name -> verdor.core.v1.OAuthAuthInput.ExtraEntry
+	16, // 21: verdor.core.v1.SetProviderAuthRequest.api_key:type_name -> verdor.core.v1.ApiKeyAuthInput
+	17, // 22: verdor.core.v1.SetProviderAuthRequest.oauth:type_name -> verdor.core.v1.OAuthAuthInput
+	63, // 23: verdor.core.v1.TestProviderConnectionRequest.headers:type_name -> verdor.core.v1.TestProviderConnectionRequest.HeadersEntry
+	64, // 24: verdor.core.v1.FetchProviderModelsRequest.headers:type_name -> verdor.core.v1.FetchProviderModelsRequest.HeadersEntry
+	1,  // 25: verdor.core.v1.FetchProviderModelsResponse.models:type_name -> verdor.core.v1.ModelDefinition
+	28, // 26: verdor.core.v1.ListProviderPresetsResponse.presets:type_name -> verdor.core.v1.ProviderPreset
+	31, // 27: verdor.core.v1.McpServerSummary.tools:type_name -> verdor.core.v1.McpToolSummary
+	32, // 28: verdor.core.v1.ListMcpServersResponse.servers:type_name -> verdor.core.v1.McpServerSummary
+	65, // 29: verdor.core.v1.UpsertMcpServerRequest.headers:type_name -> verdor.core.v1.UpsertMcpServerRequest.HeadersEntry
+	66, // 30: verdor.core.v1.UpsertMcpServerRequest.env:type_name -> verdor.core.v1.UpsertMcpServerRequest.EnvEntry
+	32, // 31: verdor.core.v1.UpsertMcpServerResponse.server:type_name -> verdor.core.v1.McpServerSummary
+	32, // 32: verdor.core.v1.SetMcpServerEnabledResponse.server:type_name -> verdor.core.v1.McpServerSummary
+	32, // 33: verdor.core.v1.ReconnectMcpServerResponse.server:type_name -> verdor.core.v1.McpServerSummary
+	69, // 34: verdor.core.v1.UpdateHarnessConfigRequest.kind:type_name -> verdor.core.v1.HarnessKind
+	67, // 35: verdor.core.v1.UpdateHarnessConfigRequest.options:type_name -> verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
+	70, // 36: verdor.core.v1.UpdateHarnessConfigRequest.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
+	8,  // 37: verdor.core.v1.UpdateHarnessConfigResponse.harness:type_name -> verdor.core.v1.HarnessConfigSummary
+	68, // 38: verdor.core.v1.UpsertCustomAcpProviderRequest.env:type_name -> verdor.core.v1.UpsertCustomAcpProviderRequest.EnvEntry
+	9,  // 39: verdor.core.v1.UpsertCustomAcpProviderResponse.provider:type_name -> verdor.core.v1.CustomAcpProviderSummary
+	72, // 40: verdor.core.v1.GetDiagnosticsResponse.instruction_source:type_name -> verdor.core.v1.InstructionSource
+	51, // 41: verdor.core.v1.GetDiagnosticsResponse.checks:type_name -> verdor.core.v1.DiagnosticCheck
+	58, // 42: verdor.core.v1.SetHubRelayConfigResponse.status:type_name -> verdor.core.v1.GetHubRelayStatusResponse
+	54, // 43: verdor.core.v1.GetHubRelayStatusResponse.hubs:type_name -> verdor.core.v1.HubRelayEndpointStatus
+	10, // 44: verdor.core.v1.ConfigService.GetConfigSummary:input_type -> verdor.core.v1.GetConfigSummaryRequest
+	12, // 45: verdor.core.v1.ConfigService.UpdateSettings:input_type -> verdor.core.v1.UpdateSettingsRequest
+	14, // 46: verdor.core.v1.ConfigService.UpsertModelProvider:input_type -> verdor.core.v1.UpsertModelProviderRequest
+	18, // 47: verdor.core.v1.ConfigService.SetProviderAuth:input_type -> verdor.core.v1.SetProviderAuthRequest
+	20, // 48: verdor.core.v1.ConfigService.DeleteProviderAuth:input_type -> verdor.core.v1.DeleteProviderAuthRequest
+	24, // 49: verdor.core.v1.ConfigService.TestProviderConnection:input_type -> verdor.core.v1.TestProviderConnectionRequest
+	33, // 50: verdor.core.v1.ConfigService.ListMcpServers:input_type -> verdor.core.v1.ListMcpServersRequest
+	35, // 51: verdor.core.v1.ConfigService.UpsertMcpServer:input_type -> verdor.core.v1.UpsertMcpServerRequest
+	37, // 52: verdor.core.v1.ConfigService.DeleteMcpServer:input_type -> verdor.core.v1.DeleteMcpServerRequest
+	39, // 53: verdor.core.v1.ConfigService.SetMcpServerEnabled:input_type -> verdor.core.v1.SetMcpServerEnabledRequest
+	41, // 54: verdor.core.v1.ConfigService.ReconnectMcpServer:input_type -> verdor.core.v1.ReconnectMcpServerRequest
+	43, // 55: verdor.core.v1.ConfigService.UpdateHarnessConfig:input_type -> verdor.core.v1.UpdateHarnessConfigRequest
+	49, // 56: verdor.core.v1.ConfigService.GetIdentity:input_type -> verdor.core.v1.GetIdentityRequest
+	52, // 57: verdor.core.v1.ConfigService.GetDiagnostics:input_type -> verdor.core.v1.GetDiagnosticsRequest
+	4,  // 58: verdor.core.v1.ConfigService.ResolveModelMetadata:input_type -> verdor.core.v1.ResolveModelMetadataRequest
+	22, // 59: verdor.core.v1.ConfigService.DeleteModelProvider:input_type -> verdor.core.v1.DeleteModelProviderRequest
+	26, // 60: verdor.core.v1.ConfigService.FetchProviderModels:input_type -> verdor.core.v1.FetchProviderModelsRequest
+	29, // 61: verdor.core.v1.ConfigService.ListProviderPresets:input_type -> verdor.core.v1.ListProviderPresetsRequest
+	55, // 62: verdor.core.v1.ConfigService.SetHubRelayConfig:input_type -> verdor.core.v1.SetHubRelayConfigRequest
+	57, // 63: verdor.core.v1.ConfigService.GetHubRelayStatus:input_type -> verdor.core.v1.GetHubRelayStatusRequest
+	45, // 64: verdor.core.v1.ConfigService.UpsertCustomAcpProvider:input_type -> verdor.core.v1.UpsertCustomAcpProviderRequest
+	47, // 65: verdor.core.v1.ConfigService.DeleteCustomAcpProvider:input_type -> verdor.core.v1.DeleteCustomAcpProviderRequest
+	11, // 66: verdor.core.v1.ConfigService.GetConfigSummary:output_type -> verdor.core.v1.GetConfigSummaryResponse
+	13, // 67: verdor.core.v1.ConfigService.UpdateSettings:output_type -> verdor.core.v1.UpdateSettingsResponse
+	15, // 68: verdor.core.v1.ConfigService.UpsertModelProvider:output_type -> verdor.core.v1.UpsertModelProviderResponse
+	19, // 69: verdor.core.v1.ConfigService.SetProviderAuth:output_type -> verdor.core.v1.SetProviderAuthResponse
+	21, // 70: verdor.core.v1.ConfigService.DeleteProviderAuth:output_type -> verdor.core.v1.DeleteProviderAuthResponse
+	25, // 71: verdor.core.v1.ConfigService.TestProviderConnection:output_type -> verdor.core.v1.TestProviderConnectionResponse
+	34, // 72: verdor.core.v1.ConfigService.ListMcpServers:output_type -> verdor.core.v1.ListMcpServersResponse
+	36, // 73: verdor.core.v1.ConfigService.UpsertMcpServer:output_type -> verdor.core.v1.UpsertMcpServerResponse
+	38, // 74: verdor.core.v1.ConfigService.DeleteMcpServer:output_type -> verdor.core.v1.DeleteMcpServerResponse
+	40, // 75: verdor.core.v1.ConfigService.SetMcpServerEnabled:output_type -> verdor.core.v1.SetMcpServerEnabledResponse
+	42, // 76: verdor.core.v1.ConfigService.ReconnectMcpServer:output_type -> verdor.core.v1.ReconnectMcpServerResponse
+	44, // 77: verdor.core.v1.ConfigService.UpdateHarnessConfig:output_type -> verdor.core.v1.UpdateHarnessConfigResponse
+	50, // 78: verdor.core.v1.ConfigService.GetIdentity:output_type -> verdor.core.v1.GetIdentityResponse
+	53, // 79: verdor.core.v1.ConfigService.GetDiagnostics:output_type -> verdor.core.v1.GetDiagnosticsResponse
+	5,  // 80: verdor.core.v1.ConfigService.ResolveModelMetadata:output_type -> verdor.core.v1.ResolveModelMetadataResponse
+	23, // 81: verdor.core.v1.ConfigService.DeleteModelProvider:output_type -> verdor.core.v1.DeleteModelProviderResponse
+	27, // 82: verdor.core.v1.ConfigService.FetchProviderModels:output_type -> verdor.core.v1.FetchProviderModelsResponse
+	30, // 83: verdor.core.v1.ConfigService.ListProviderPresets:output_type -> verdor.core.v1.ListProviderPresetsResponse
+	56, // 84: verdor.core.v1.ConfigService.SetHubRelayConfig:output_type -> verdor.core.v1.SetHubRelayConfigResponse
+	58, // 85: verdor.core.v1.ConfigService.GetHubRelayStatus:output_type -> verdor.core.v1.GetHubRelayStatusResponse
+	46, // 86: verdor.core.v1.ConfigService.UpsertCustomAcpProvider:output_type -> verdor.core.v1.UpsertCustomAcpProviderResponse
+	48, // 87: verdor.core.v1.ConfigService.DeleteCustomAcpProvider:output_type -> verdor.core.v1.DeleteCustomAcpProviderResponse
+	66, // [66:88] is the sub-list for method output_type
+	44, // [44:66] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_config_proto_init() }

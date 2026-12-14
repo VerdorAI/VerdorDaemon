@@ -358,6 +358,15 @@ func (h *ConfigServiceHandler) UpsertModelProvider(ctx context.Context, req *cor
 	if err != nil {
 		return nil, mapConfigError(err)
 	}
+	// BUG 0115：仅在 provider 配置校验并落盘成功后才原子写入内联 API Key，彻底杜绝配置失败遗留孤儿凭据。
+	if inlineKey := strings.TrimSpace(req.GetInlineApiKey().GetApiKey()); inlineKey != "" {
+		if authErr := h.manager.SetProviderAuth(ctx, providerID, contracts.ModelProviderAuthConfig{
+			Type: "api_key",
+			Key:  inlineKey,
+		}); authErr != nil {
+			return nil, mapConfigError(authErr)
+		}
+	}
 	h.notifyConfigMutated()
 
 	authCfg, err := h.manager.Auth(ctx)

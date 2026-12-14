@@ -107,7 +107,7 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 				mode = corev1.ArchiveRecoveryMode_ARCHIVE_RECOVERY_MODE_RECREATE_ON_MAIN_WITH_SNAPSHOT
 			}
 			if mode == respKeepExisting {
-				return nil, status.Error(codes.FailedPrecondition, "original worktree is missing; select a recovery mode")
+				return nil, errorWithReason(codes.FailedPrecondition, "WORKTREE_MISSING", "original worktree is missing; select a recovery mode")
 			}
 			path := recovered[m.CapturedTargetPath]
 			if path == "" {

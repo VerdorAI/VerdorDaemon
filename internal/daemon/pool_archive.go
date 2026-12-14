@@ -230,7 +230,7 @@ func (p *DaemonCorePool) preflightArchive(ctx context.Context, r *contracts.Sess
 	restoring := p.restoring[r.SessionID] != nil
 	p.mu.RUnlock()
 	if restoring || (a != nil && (a.waking.Load() || a.queuedTurnCount.Load() > 0)) {
-		return status.Error(codes.FailedPrecondition, "session has pending commands or is waking up")
+		return errorWithReason(codes.FailedPrecondition, "SESSION_HAS_PENDING_DELIVERIES", "session has pending commands or is waking up")
 	}
 	// 持久化队列在冷会话中也可能有待取回的消息，不能只看 Actor 的内存计数。
 	if store, ok := p.store.(contracts.DeliveryStore); ok {
@@ -240,7 +240,7 @@ func (p *DaemonCorePool) preflightArchive(ctx context.Context, r *contracts.Sess
 		}
 		for _, row := range rows {
 			if row.State == "pending" || row.State == "dispatching" {
-				return status.Error(codes.FailedPrecondition, "session has pending deliveries")
+				return errorWithReason(codes.FailedPrecondition, "SESSION_HAS_PENDING_DELIVERIES", "session has pending deliveries")
 			}
 		}
 	}
@@ -249,10 +249,10 @@ func (p *DaemonCorePool) preflightArchive(ctx context.Context, r *contracts.Sess
 		return mapDomainError(err)
 	}
 	if !force && (r.ActiveTurnID != "" || r.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING || len(pending) > 0 || (a != nil && a.ActiveTurnID() != "")) {
-		return status.Error(codes.FailedPrecondition, "session or child is running or awaiting approval; confirm interruption before archiving")
+		return errorWithReason(codes.FailedPrecondition, "SESSION_BUSY_CONFIRM_REQUIRED", "session or child is running or awaiting approval; confirm interruption before archiving")
 	}
 	if isAutoArchive(ctx) && (r.Pinned || r.LastReadSeq < r.LatestSeq || r.SubSessionState == contracts.SubSessionStateRunning || r.SubSessionState == contracts.SubSessionStateWaitingApproval) {
-		return status.Error(codes.FailedPrecondition, "session needs attention")
+		return errorWithReason(codes.FailedPrecondition, "SESSION_NEEDS_ATTENTION", "session needs attention")
 	}
 	return nil
 }

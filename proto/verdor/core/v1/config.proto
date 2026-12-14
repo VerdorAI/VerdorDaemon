@@ -200,6 +200,8 @@ message UpsertModelProviderRequest {
   string display_name = 6;
   string preset_id = 7;
   bool auth_optional = 8;
+  // Optional inline API key persisted atomically AFTER provider validation succeeds (BUG 0115).
+  ApiKeyAuthInput inline_api_key = 9;
 }
 
 message UpsertModelProviderResponse {
