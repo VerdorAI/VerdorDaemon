@@ -16,6 +16,7 @@ service NoticeService {
 
 message WatchNoticesRequest {
   uint64 after_notice_id = 1;
+  string expected_daemon_epoch = 2;
 }
 
 message NoticeFrame {
@@ -38,6 +39,7 @@ message NoticeFrame {
     RepoDescriptionNotice repo_description = 23;
     RepoRenameProposalNotice repo_rename_proposal = 24;
     QuotaThresholdNotice quota_threshold = 25;
+    NoticeGapEvent notice_gap = 26;
   }
 }
 
@@ -59,6 +61,16 @@ message RepoDescriptionNotice {
 
 message NoticeHeartbeat {
   string daemon_epoch = 1;
+  StreamRecoveryInfo recovery = 2;
+}
+
+message NoticeGapEvent {
+  uint64 requested_after_notice_id = 1;
+  uint64 earliest_available_notice_id = 2;
+  uint64 latest_notice_id = 3;
+  string reason = 4;
+  repeated string required_resync_domains = 5;
+  StreamRecoveryInfo recovery = 6;
 }
 
 message SessionChangedNotice {

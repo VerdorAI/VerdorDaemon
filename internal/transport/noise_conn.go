@@ -67,9 +67,17 @@ type NoiseNKResponderConn struct {
 
 	writeMu sync.Mutex // 串行化明文分片、加密与发帧，确保 Noise Nonce 严格单调递增
 
-	deadlineMu    sync.Mutex // 保护读写截止时间字段
-	readDeadline  time.Time  // 当前读截止时间（零值表示无超时）
-	writeDeadline time.Time  // 当前写截止时间（零值表示无超时）
+	deadlineMu    sync.Mutex         // 保护读写截止时间与在途唤醒取消器（BUG 0109）
+	readDeadline  time.Time          // 当前读截止时间（零值表示无超时）
+	writeDeadline time.Time          // 当前写截止时间（零值表示无超时）
+	readGen       uint64             // 在途读操作代次号
+	readCancel    context.CancelFunc // 正在阻塞的读操作取消器
+	readTimer     *time.Timer        // 在途读截止时间定时器
+	readTimedOut  bool               // 标记当前在途读因 SetReadDeadline / SetDeadline 被打断
+	writeGen      uint64             // 在途写操作代次号
+	writeCancel   context.CancelFunc // 正在阻塞的写操作取消器
+	writeTimer    *time.Timer        // 在途写截止时间定时器
+	writeTimedOut bool               // 标记当前在途写因 SetWriteDeadline / SetDeadline 被打断
 
 	closed    atomic.Bool // 标识连接是否已关闭
 	closeOnce sync.Once   // 确保 Close 幂等执行
@@ -176,16 +184,14 @@ func (c *NoiseNKResponderConn) Read(p []byte) (int, error) {
 	}
 
 	for len(c.readBuf) == 0 {
-		rctx, cancel, expired := c.readContext()
+		rctx, rgen, expired := c.beginReadIO()
 		if expired {
 			return 0, os.ErrDeadlineExceeded
 		}
 		typ, payload, err := c.ws.Read(rctx)
-		if cancel != nil {
-			cancel()
-		}
+		timedOut := c.endReadIO(rgen)
 		if err != nil {
-			return 0, c.classifyIOErr(err, rctx)
+			return 0, c.classifyIOErr(err, rctx, timedOut)
 		}
 		if typ != websocket.MessageBinary {
 			_ = c.Close()
@@ -228,7 +234,7 @@ func (c *NoiseNKResponderConn) Write(p []byte) (int, error) {
 		if c.closed.Load() {
 			return written, net.ErrClosed
 		}
-		wctx, cancel, expired := c.writeContext()
+		wctx, wgen, expired := c.beginWriteIO()
 		if expired {
 			return written, os.ErrDeadlineExceeded
 		}
@@ -239,20 +245,16 @@ func (c *NoiseNKResponderConn) Write(p []byte) (int, error) {
 		}
 		ciphertext, err := c.sendCS.Encrypt(nil, nil, p[:chunkLen])
 		if err != nil {
-			if cancel != nil {
-				cancel()
-			}
+			_ = c.endWriteIO(wgen)
 			_ = c.Close()
 			return written, fmt.Errorf("transport: noise encrypt failed: %w", err)
 		}
 		err = c.ws.Write(wctx, websocket.MessageBinary, ciphertext)
-		if cancel != nil {
-			cancel()
-		}
+		timedOut := c.endWriteIO(wgen)
 		if err != nil {
 			// Encrypt 已推进本地发送 Nonce，底层发送失败必须立刻关闭连接杜绝 Nonce 失步后的二次误用。
 			_ = c.Close()
-			return written, c.classifyIOErr(err, wctx)
+			return written, c.classifyIOErr(err, wctx, timedOut)
 		}
 		written += chunkLen
 		p = p[chunkLen:]
@@ -282,27 +284,31 @@ func (c *NoiseNKResponderConn) RemoteAddr() net.Addr {
 	return c.remoteAddr
 }
 
-// SetDeadline 同时更新连接的读与写截止时间（零值表示取消截止时间限制）。
+// SetDeadline 同时更新连接的读与写截止时间（零值表示取消截止时间限制），并即时唤醒在途阻塞 I/O（BUG 0109）。
 func (c *NoiseNKResponderConn) SetDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	c.readDeadline = t
 	c.writeDeadline = t
+	c.applyReadDeadlineLocked(t)
+	c.applyWriteDeadlineLocked(t)
 	c.deadlineMu.Unlock()
 	return nil
 }
 
-// SetReadDeadline 更新连接的读截止时间（零值表示取消读超时）。
+// SetReadDeadline 更新连接的读截止时间（零值表示取消读超时），并即时唤醒在途阻塞 Read（BUG 0109）。
 func (c *NoiseNKResponderConn) SetReadDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	c.readDeadline = t
+	c.applyReadDeadlineLocked(t)
 	c.deadlineMu.Unlock()
 	return nil
 }
 
-// SetWriteDeadline 更新连接的写截止时间（零值表示取消写超时）。
+// SetWriteDeadline 更新连接的写截止时间（零值表示取消写超时），并即时唤醒在途阻塞 Write（BUG 0109）。
 func (c *NoiseNKResponderConn) SetWriteDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	c.writeDeadline = t
+	c.applyWriteDeadlineLocked(t)
 	c.deadlineMu.Unlock()
 	return nil
 }
@@ -321,32 +327,126 @@ type relayNetAddr struct {
 func (a relayNetAddr) Network() string { return a.network }
 func (a relayNetAddr) String() string  { return a.address }
 
-func (c *NoiseNKResponderConn) readContext() (context.Context, context.CancelFunc, bool) {
+func (c *NoiseNKResponderConn) beginReadIO() (context.Context, uint64, bool) {
 	c.deadlineMu.Lock()
-	dl := c.readDeadline
-	c.deadlineMu.Unlock()
-	return c.deriveDeadlineContext(dl)
+	defer c.deadlineMu.Unlock()
+	if !c.readDeadline.IsZero() && !time.Now().Before(c.readDeadline) {
+		return nil, 0, true
+	}
+	c.readGen++
+	gen := c.readGen
+	ioCtx, cancel := context.WithCancel(c.ctx)
+	c.readCancel = cancel
+	c.readTimedOut = false
+	c.applyReadDeadlineLocked(c.readDeadline)
+	return ioCtx, gen, false
 }
 
-func (c *NoiseNKResponderConn) writeContext() (context.Context, context.CancelFunc, bool) {
+func (c *NoiseNKResponderConn) endReadIO(gen uint64) bool {
 	c.deadlineMu.Lock()
-	dl := c.writeDeadline
-	c.deadlineMu.Unlock()
-	return c.deriveDeadlineContext(dl)
+	defer c.deadlineMu.Unlock()
+	if c.readGen != gen {
+		return false
+	}
+	timedOut := c.readTimedOut
+	if c.readTimer != nil {
+		c.readTimer.Stop()
+		c.readTimer = nil
+	}
+	if c.readCancel != nil {
+		c.readCancel()
+		c.readCancel = nil
+	}
+	c.readTimedOut = false
+	return timedOut
 }
 
-func (c *NoiseNKResponderConn) deriveDeadlineContext(dl time.Time) (context.Context, context.CancelFunc, bool) {
-	if dl.IsZero() {
-		return c.ctx, nil, false
+func (c *NoiseNKResponderConn) applyReadDeadlineLocked(dl time.Time) {
+	if c.readTimer != nil {
+		c.readTimer.Stop()
+		c.readTimer = nil
+	}
+	if c.readCancel == nil || dl.IsZero() {
+		return
 	}
 	if !time.Now().Before(dl) {
-		return nil, nil, true
+		c.readTimedOut = true
+		c.readCancel()
+		return
 	}
-	ctx, cancel := context.WithDeadline(c.ctx, dl)
-	return ctx, cancel, false
+	gen := c.readGen
+	c.readTimer = time.AfterFunc(time.Until(dl), func() {
+		c.deadlineMu.Lock()
+		if c.readGen == gen && c.readCancel != nil {
+			c.readTimedOut = true
+			c.readCancel()
+		}
+		c.deadlineMu.Unlock()
+	})
 }
 
-func (c *NoiseNKResponderConn) classifyIOErr(err error, ioCtx context.Context) error {
+func (c *NoiseNKResponderConn) beginWriteIO() (context.Context, uint64, bool) {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	if !c.writeDeadline.IsZero() && !time.Now().Before(c.writeDeadline) {
+		return nil, 0, true
+	}
+	c.writeGen++
+	gen := c.writeGen
+	ioCtx, cancel := context.WithCancel(c.ctx)
+	c.writeCancel = cancel
+	c.writeTimedOut = false
+	c.applyWriteDeadlineLocked(c.writeDeadline)
+	return ioCtx, gen, false
+}
+
+func (c *NoiseNKResponderConn) endWriteIO(gen uint64) bool {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	if c.writeGen != gen {
+		return false
+	}
+	timedOut := c.writeTimedOut
+	if c.writeTimer != nil {
+		c.writeTimer.Stop()
+		c.writeTimer = nil
+	}
+	if c.writeCancel != nil {
+		c.writeCancel()
+		c.writeCancel = nil
+	}
+	c.writeTimedOut = false
+	return timedOut
+}
+
+func (c *NoiseNKResponderConn) applyWriteDeadlineLocked(dl time.Time) {
+	if c.writeTimer != nil {
+		c.writeTimer.Stop()
+		c.writeTimer = nil
+	}
+	if c.writeCancel == nil || dl.IsZero() {
+		return
+	}
+	if !time.Now().Before(dl) {
+		c.writeTimedOut = true
+		c.writeCancel()
+		return
+	}
+	gen := c.writeGen
+	c.writeTimer = time.AfterFunc(time.Until(dl), func() {
+		c.deadlineMu.Lock()
+		if c.writeGen == gen && c.writeCancel != nil {
+			c.writeTimedOut = true
+			c.writeCancel()
+		}
+		c.deadlineMu.Unlock()
+	})
+}
+
+func (c *NoiseNKResponderConn) classifyIOErr(err error, ioCtx context.Context, timedOut bool) error {
+	if timedOut {
+		return os.ErrDeadlineExceeded
+	}
 	if c.closed.Load() {
 		return net.ErrClosed
 	}

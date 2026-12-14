@@ -1877,6 +1877,83 @@ func (x *SlashCommandInfo) GetSource() string {
 	return ""
 }
 
+// StreamRecoveryInfo carries authoritative replay window completeness and resync negotiation metadata.
+type StreamRecoveryInfo struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	DaemonEpoch          string                 `protobuf:"bytes,1,opt,name=daemon_epoch,json=daemonEpoch,proto3" json:"daemon_epoch,omitempty"`
+	EarliestAvailableSeq uint64                 `protobuf:"varint,2,opt,name=earliest_available_seq,json=earliestAvailableSeq,proto3" json:"earliest_available_seq,omitempty"`
+	LatestSeq            uint64                 `protobuf:"varint,3,opt,name=latest_seq,json=latestSeq,proto3" json:"latest_seq,omitempty"`
+	ReplayComplete       bool                   `protobuf:"varint,4,opt,name=replay_complete,json=replayComplete,proto3" json:"replay_complete,omitempty"`
+	SnapshotRequired     bool                   `protobuf:"varint,5,opt,name=snapshot_required,json=snapshotRequired,proto3" json:"snapshot_required,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *StreamRecoveryInfo) Reset() {
+	*x = StreamRecoveryInfo{}
+	mi := &file_verdor_core_v1_common_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StreamRecoveryInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StreamRecoveryInfo) ProtoMessage() {}
+
+func (x *StreamRecoveryInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_common_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StreamRecoveryInfo.ProtoReflect.Descriptor instead.
+func (*StreamRecoveryInfo) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *StreamRecoveryInfo) GetDaemonEpoch() string {
+	if x != nil {
+		return x.DaemonEpoch
+	}
+	return ""
+}
+
+func (x *StreamRecoveryInfo) GetEarliestAvailableSeq() uint64 {
+	if x != nil {
+		return x.EarliestAvailableSeq
+	}
+	return 0
+}
+
+func (x *StreamRecoveryInfo) GetLatestSeq() uint64 {
+	if x != nil {
+		return x.LatestSeq
+	}
+	return 0
+}
+
+func (x *StreamRecoveryInfo) GetReplayComplete() bool {
+	if x != nil {
+		return x.ReplayComplete
+	}
+	return false
+}
+
+func (x *StreamRecoveryInfo) GetSnapshotRequired() bool {
+	if x != nil {
+		return x.SnapshotRequired
+	}
+	return false
+}
+
 var File_verdor_core_v1_common_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_common_proto_rawDesc = "" +
@@ -1968,7 +2045,14 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\x05usage\x18\x03 \x01(\tR\x05usage\x12\x1c\n" +
 	"\tavailable\x18\x04 \x01(\bR\tavailable\x12-\n" +
 	"\x12unavailable_reason\x18\x05 \x01(\tR\x11unavailableReason\x12\x16\n" +
-	"\x06source\x18\x06 \x01(\tR\x06source*\xc3\x01\n" +
+	"\x06source\x18\x06 \x01(\tR\x06source\"\xe2\x01\n" +
+	"\x12StreamRecoveryInfo\x12!\n" +
+	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\x124\n" +
+	"\x16earliest_available_seq\x18\x02 \x01(\x04R\x14earliestAvailableSeq\x12\x1d\n" +
+	"\n" +
+	"latest_seq\x18\x03 \x01(\x04R\tlatestSeq\x12'\n" +
+	"\x0freplay_complete\x18\x04 \x01(\bR\x0ereplayComplete\x12+\n" +
+	"\x11snapshot_required\x18\x05 \x01(\bR\x10snapshotRequired*\xc3\x01\n" +
 	"\vHarnessKind\x12\x1c\n" +
 	"\x18HARNESS_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13HARNESS_KIND_BAMBOO\x10\x01\x12\x14\n" +
@@ -2087,7 +2171,7 @@ func file_verdor_core_v1_common_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 17)
-var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_verdor_core_v1_common_proto_goTypes = []any{
 	(HarnessKind)(0),                // 0: verdor.core.v1.HarnessKind
 	(HarnessIsolationMode)(0),       // 1: verdor.core.v1.HarnessIsolationMode
@@ -2114,6 +2198,7 @@ var file_verdor_core_v1_common_proto_goTypes = []any{
 	(*SessionConfigChoice)(nil),     // 22: verdor.core.v1.SessionConfigChoice
 	(*SessionConfigOption)(nil),     // 23: verdor.core.v1.SessionConfigOption
 	(*SlashCommandInfo)(nil),        // 24: verdor.core.v1.SlashCommandInfo
+	(*StreamRecoveryInfo)(nil),      // 25: verdor.core.v1.StreamRecoveryInfo
 }
 var file_verdor_core_v1_common_proto_depIdxs = []int32{
 	2,  // 0: verdor.core.v1.HarnessCapabilities.steer_capability:type_name -> verdor.core.v1.SteerCapability
@@ -2144,7 +2229,7 @@ func file_verdor_core_v1_common_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_common_proto_rawDesc), len(file_verdor_core_v1_common_proto_rawDesc)),
 			NumEnums:      17,
-			NumMessages:   8,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

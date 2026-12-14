@@ -1037,6 +1037,10 @@ func TestHubVirtualListenerDualProtocolConcurrencyLargePayloadAndCancellation(t 
 	case <-time.After(1 * time.Second):
 		t.Fatal("server WatchSession stream did NOT cancel promptly after yamux stream close")
 	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for activeLongStreams.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if got := activeLongStreams.Load(); got != 0 {
 		t.Fatalf("expected 0 active long streams after cancel, got %d", got)
 	}

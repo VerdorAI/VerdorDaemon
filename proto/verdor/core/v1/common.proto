@@ -266,3 +266,12 @@ message SlashCommandInfo {
   string unavailable_reason = 5;
   string source = 6;
 }
+
+// StreamRecoveryInfo carries authoritative replay window completeness and resync negotiation metadata.
+message StreamRecoveryInfo {
+  string daemon_epoch = 1;
+  uint64 earliest_available_seq = 2;
+  uint64 latest_seq = 3;
+  bool replay_complete = 4;
+  bool snapshot_required = 5;
+}

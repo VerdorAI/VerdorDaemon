@@ -105,6 +105,15 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 
 	// 2.5 若请求的 after_seq 无法无缝衔接，补发 StreamGapEvent 后以 ResourceExhausted 退出。
 	if gap != nil {
+		if gap.Recovery == nil {
+			gap.Recovery = &corev1.StreamRecoveryInfo{
+				DaemonEpoch:          a.daemonEpoch,
+				EarliestAvailableSeq: gap.GetEarliestAvailableSeq(),
+				LatestSeq:            gap.GetLatestSeq(),
+				ReplayComplete:       false,
+				SnapshotRequired:     true,
+			}
+		}
 		_ = stream.Send(&corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			Seq:             0,
@@ -288,6 +297,13 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		ExternalSubagents:   a.snapshotExternalSubagents(),
 		AvailableCommands:   a.snapshotAvailableCommands(),
 		ControlMode:         a.currentControlMode(),
+		Recovery: &corev1.StreamRecoveryInfo{
+			DaemonEpoch:          a.daemonEpoch,
+			EarliestAvailableSeq: earliestInRing,
+			LatestSeq:            latestSeq,
+			ReplayComplete:       gap == nil,
+			SnapshotRequired:     gap != nil,
+		},
 	}
 	return attachResult{
 		sub:                  sub,

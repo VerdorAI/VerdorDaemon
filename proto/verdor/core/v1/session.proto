@@ -419,6 +419,7 @@ message WatchAttachedEvent {
   SessionControlMode control_mode = 12;
   string provider_id = 13;
   QueueUpdatedEvent delivery_queue = 14;
+  StreamRecoveryInfo recovery = 15;
 }
 
 message SessionHeartbeatEvent {
@@ -431,6 +432,7 @@ message StreamGapEvent {
   uint64 earliest_available_seq = 2;
   uint64 latest_seq = 3;
   string reason = 4;
+  StreamRecoveryInfo recovery = 5;
 }
 
 message UserTurnCommittedEvent {

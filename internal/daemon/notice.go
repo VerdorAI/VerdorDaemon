@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -269,9 +270,13 @@ func (b *NoticeBus) PublishDaemonUpdate(
 // 将重放内存中保留的后续通知并通过水位线去重。若总线已关闭返回 [codes.Unavailable]；
 // 若慢消费者队列溢出，则返回 [codes.ResourceExhausted]。
 func (b *NoticeBus) WatchNotices(req *corev1.WatchNoticesRequest, stream corev1.NoticeService_WatchNoticesServer) error {
-	var afterID uint64
+	var (
+		afterID       uint64
+		expectedEpoch string
+	)
 	if req != nil {
 		afterID = req.GetAfterNoticeId()
+		expectedEpoch = strings.TrimSpace(req.GetExpectedDaemonEpoch())
 	}
 
 	sub := &noticeSubscriber{
@@ -285,8 +290,29 @@ func (b *NoticeBus) WatchNotices(req *corev1.WatchNoticesRequest, stream corev1.
 		b.mu.Unlock()
 		return status.Error(codes.Unavailable, "daemon shutting down")
 	}
+	var earliestID uint64
+	if len(b.history) > 0 {
+		earliestID = b.history[0].GetNoticeId()
+	}
+	latestID := b.nextID
+	var (
+		hasGap    bool
+		gapReason string
+	)
+	if expectedEpoch != "" && expectedEpoch != b.daemonEpoch {
+		hasGap = true
+		gapReason = "daemon_epoch changed; full domain resync required"
+	} else if afterID > 0 {
+		if afterID > latestID {
+			hasGap = true
+			gapReason = "requested after_notice_id exceeds latest notice_id"
+		} else if earliestID > 0 && afterID+1 < earliestID {
+			hasGap = true
+			gapReason = "requested after_notice_id predates retained notice history"
+		}
+	}
 	var replay []*corev1.NoticeFrame
-	if afterID > 0 {
+	if afterID > 0 && !hasGap {
 		for _, f := range b.history {
 			if f.GetNoticeId() > afterID {
 				replay = append(replay, f)
@@ -296,6 +322,15 @@ func (b *NoticeBus) WatchNotices(req *corev1.WatchNoticesRequest, stream corev1.
 	replayWatermark := uint64(0)
 	if len(replay) > 0 {
 		replayWatermark = replay[len(replay)-1].GetNoticeId()
+	} else if hasGap {
+		replayWatermark = latestID
+	}
+	recovery := &corev1.StreamRecoveryInfo{
+		DaemonEpoch:          b.daemonEpoch,
+		EarliestAvailableSeq: earliestID,
+		LatestSeq:            latestID,
+		ReplayComplete:       !hasGap,
+		SnapshotRequired:     hasGap,
 	}
 	b.subs[sub.id] = sub
 	b.mu.Unlock()
@@ -307,15 +342,39 @@ func (b *NoticeBus) WatchNotices(req *corev1.WatchNoticesRequest, stream corev1.
 		b.mu.Unlock()
 	}()
 
-	// 建连后立即发送首帧心跳以确认流活跃状态。
+	nowMs := time.Now().UnixMilli()
+	// 建连后立即发送首帧心跳并附带权威 StreamRecoveryInfo。
 	if err := stream.Send(&corev1.NoticeFrame{
 		NoticeId:        0,
-		TimestampUnixMs: time.Now().UnixMilli(),
+		TimestampUnixMs: nowMs,
 		Payload: &corev1.NoticeFrame_Heartbeat{
-			Heartbeat: &corev1.NoticeHeartbeat{DaemonEpoch: b.daemonEpoch},
+			Heartbeat: &corev1.NoticeHeartbeat{
+				DaemonEpoch: b.daemonEpoch,
+				Recovery:    recovery,
+			},
 		},
 	}); err != nil {
 		return err
+	}
+
+	// BUG 0109: 当历史缓冲截断或 daemon_epoch 变化时显式下发 NoticeGapEvent 触发客户端全量域刷新。
+	if hasGap {
+		if err := stream.Send(&corev1.NoticeFrame{
+			NoticeId:        0,
+			TimestampUnixMs: nowMs,
+			Payload: &corev1.NoticeFrame_NoticeGap{
+				NoticeGap: &corev1.NoticeGapEvent{
+					RequestedAfterNoticeId:    afterID,
+					EarliestAvailableNoticeId: earliestID,
+					LatestNoticeId:            latestID,
+					Reason:                    gapReason,
+					RequiredResyncDomains:     []string{"sessions", "approvals", "projects", "plugins", "config", "harnesses"},
+					Recovery:                  recovery,
+				},
+			},
+		}); err != nil {
+			return err
+		}
 	}
 
 	for _, f := range replay {
