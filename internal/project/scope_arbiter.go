@@ -80,11 +80,12 @@ type ScopeArbiter struct {
 	onBeforeSubAttach      func(ctx context.Context, req contracts.SyncExpandRequest, parentMount *contracts.ProjectMountRecord) error
 
 	// 严格保持固定锁序：parentScopeLock(parentProjectID) -> repoWorktreeLock(repoKey) -> mgr.topoMu
+	// BUG 0113：使用 1 容量 channel 信号量替代裸 sync.Mutex，支持等待方响应 ctx.Done() 立即退出。
 	parentLocksMu sync.Mutex
-	parentLocks   map[string]*sync.Mutex
+	parentLocks   map[string]chan struct{}
 
 	repoWTLocksMu sync.Mutex
-	repoWTLocks   map[string]*sync.Mutex
+	repoWTLocks   map[string]chan struct{}
 }
 
 // 编译期契约一致性断言。
@@ -101,8 +102,8 @@ func NewScopeArbiter(mgr *Manager, store contracts.Store, opts ...ScopeArbiterOp
 		mgr:                    mgr,
 		store:                  store,
 		maxSubWorktreesPerRepo: DefaultMaxSubWorktreesPerRepo,
-		parentLocks:            make(map[string]*sync.Mutex),
-		repoWTLocks:            make(map[string]*sync.Mutex),
+		parentLocks:            make(map[string]chan struct{}),
+		repoWTLocks:            make(map[string]chan struct{}),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -112,44 +113,62 @@ func NewScopeArbiter(mgr *Manager, store contracts.Store, opts ...ScopeArbiterOp
 	return a
 }
 
-func (a *ScopeArbiter) lockParentScope(parentProjectID string) func() {
+func acquireCtxSem(ctx context.Context, sem chan struct{}) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+	}
+	select {
+	case sem <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-sem })
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (a *ScopeArbiter) lockParentScope(ctx context.Context, parentProjectID string) (func(), error) {
 	key := strings.TrimSpace(parentProjectID)
 	if key == "" {
 		key = "__legacy_parent__"
 	}
 	a.parentLocksMu.Lock()
 	if a.parentLocks == nil {
-		a.parentLocks = make(map[string]*sync.Mutex)
+		a.parentLocks = make(map[string]chan struct{})
 	}
-	mu, ok := a.parentLocks[key]
+	sem, ok := a.parentLocks[key]
 	if !ok {
-		mu = &sync.Mutex{}
-		a.parentLocks[key] = mu
+		sem = make(chan struct{}, 1)
+		a.parentLocks[key] = sem
 	}
 	a.parentLocksMu.Unlock()
 
-	mu.Lock()
-	return mu.Unlock
+	return acquireCtxSem(ctx, sem)
 }
 
-func (a *ScopeArbiter) lockRepoWorktree(repoKey string) func() {
+func (a *ScopeArbiter) lockRepoWorktree(ctx context.Context, repoKey string) (func(), error) {
 	key := strings.TrimSpace(repoKey)
 	if key == "" {
 		key = "__default_repo__"
 	}
 	a.repoWTLocksMu.Lock()
 	if a.repoWTLocks == nil {
-		a.repoWTLocks = make(map[string]*sync.Mutex)
+		a.repoWTLocks = make(map[string]chan struct{})
 	}
-	mu, ok := a.repoWTLocks[key]
+	sem, ok := a.repoWTLocks[key]
 	if !ok {
-		mu = &sync.Mutex{}
-		a.repoWTLocks[key] = mu
+		sem = make(chan struct{}, 1)
+		a.repoWTLocks[key] = sem
 	}
 	a.repoWTLocksMu.Unlock()
 
-	mu.Lock()
-	return mu.Unlock
+	return acquireCtxSem(ctx, sem)
 }
 
 // EvaluateSubSessionMount 依据项目库白名单（registered_repos）与父会话当前活跃挂载集合（ActiveRepos），
@@ -221,7 +240,10 @@ func (a *ScopeArbiter) ExecuteSyncExpand(ctx context.Context, req contracts.Sync
 		}
 	}
 
-	unlockParent := a.lockParentScope(parentProjectID)
+	unlockParent, lockErr := a.lockParentScope(ctx, parentProjectID)
+	if lockErr != nil {
+		return nil, lockErr
+	}
 	defer unlockParent()
 
 	// Check-at-Resolve：校验目标 repo 仍在白名单内且物理目录可达。
@@ -368,7 +390,10 @@ func (a *ScopeArbiter) ExecuteSyncExpand(ctx context.Context, req contracts.Sync
 
 	// 若同时要求为子会话创建独立隔离 Worktree，在按仓锁内原子核验单仓上限并执行热切；失败时父子一并补偿回滚。
 	if createBranch != "" {
-		unlockWT := a.lockRepoWorktree(repo.RepoID)
+		unlockWT, wtLockErr := a.lockRepoWorktree(ctx, repo.RepoID)
+		if wtLockErr != nil {
+			return nil, rollbackAll(wtLockErr)
+		}
 		if err := a.enforceSubWorktreeLimit(ctx, repo, originPath, originNormKey, subMount, createBranch); err != nil {
 			unlockWT()
 			return nil, rollbackAll(err)
@@ -424,7 +449,10 @@ func (a *ScopeArbiter) AttachSubSessionMountInScope(
 		return nil, nil, nil, fmt.Errorf("%w: parent_project_id and sub_project_id must differ", contracts.ErrInvalidArgument)
 	}
 
-	unlockParent := a.lockParentScope(parentProjectID)
+	unlockParent, lockErr := a.lockParentScope(ctx, parentProjectID)
+	if lockErr != nil {
+		return nil, nil, nil, lockErr
+	}
 	defer unlockParent()
 
 	decision, evalErr := a.evaluateAttach(ctx, contracts.SubSessionMountEvalRequest{
@@ -495,7 +523,10 @@ func (a *ScopeArbiter) SwitchSubSessionWorktree(
 		return nil, nil, fmt.Errorf("%w: sub_project_id and mount_id are required", contracts.ErrInvalidArgument)
 	}
 
-	unlockParent := a.lockParentScope(parentProjectID)
+	unlockParent, lockErr := a.lockParentScope(ctx, parentProjectID)
+	if lockErr != nil {
+		return nil, nil, lockErr
+	}
 	defer unlockParent()
 
 	evalReq := contracts.SubSessionMountEvalRequest{
@@ -561,7 +592,10 @@ func (a *ScopeArbiter) SwitchSubSessionWorktree(
 		}
 	}
 
-	unlockWT := a.lockRepoWorktree(repoKey)
+	unlockWT, wtLockErr := a.lockRepoWorktree(ctx, repoKey)
+	if wtLockErr != nil {
+		return nil, nil, wtLockErr
+	}
 	defer unlockWT()
 
 	decision, err := a.evaluateSwitchWorktree(ctx, evalReq)
@@ -606,7 +640,10 @@ func (a *ScopeArbiter) CascadeDetachFromChildren(
 		return nil, fmt.Errorf("%w: parent_project_id and repo_id are required", contracts.ErrInvalidArgument)
 	}
 
-	unlockParent := a.lockParentScope(parentProjectID)
+	unlockParent, lockErr := a.lockParentScope(ctx, parentProjectID)
+	if lockErr != nil {
+		return nil, lockErr
+	}
 	defer unlockParent()
 
 	// 确认父项目存在。

@@ -2939,12 +2939,15 @@ func (x *ReadExternalFileResponse) GetResolvedPath() string {
 }
 
 type WatchWorkspaceDirsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkspaceRoot string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
-	RelativeDirs  []string               `protobuf:"bytes,2,rep,name=relative_dirs,json=relativeDirs,proto3" json:"relative_dirs,omitempty"`
-	IncludeGitDir bool                   `protobuf:"varint,3,opt,name=include_git_dir,json=includeGitDir,proto3" json:"include_git_dir,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceRoot        string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	RelativeDirs         []string               `protobuf:"bytes,2,rep,name=relative_dirs,json=relativeDirs,proto3" json:"relative_dirs,omitempty"`
+	IncludeGitDir        bool                   `protobuf:"varint,3,opt,name=include_git_dir,json=includeGitDir,proto3" json:"include_git_dir,omitempty"`
+	SubscriptionId       string                 `protobuf:"bytes,4,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
+	ClientInstanceId     string                 `protobuf:"bytes,5,opt,name=client_instance_id,json=clientInstanceId,proto3" json:"client_instance_id,omitempty"`
+	SubscriptionRevision uint64                 `protobuf:"varint,6,opt,name=subscription_revision,json=subscriptionRevision,proto3" json:"subscription_revision,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *WatchWorkspaceDirsRequest) Reset() {
@@ -2996,6 +2999,27 @@ func (x *WatchWorkspaceDirsRequest) GetIncludeGitDir() bool {
 		return x.IncludeGitDir
 	}
 	return false
+}
+
+func (x *WatchWorkspaceDirsRequest) GetSubscriptionId() string {
+	if x != nil {
+		return x.SubscriptionId
+	}
+	return ""
+}
+
+func (x *WatchWorkspaceDirsRequest) GetClientInstanceId() string {
+	if x != nil {
+		return x.ClientInstanceId
+	}
+	return ""
+}
+
+func (x *WatchWorkspaceDirsRequest) GetSubscriptionRevision() uint64 {
+	if x != nil {
+		return x.SubscriptionRevision
+	}
+	return 0
 }
 
 type WatchWorkspaceDirsResponse struct {
@@ -3302,11 +3326,14 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\vtotal_bytes\x18\x06 \x01(\x04R\n" +
 	"totalBytes\x12\x16\n" +
 	"\x06sha256\x18\a \x01(\tR\x06sha256\x12#\n" +
-	"\rresolved_path\x18\b \x01(\tR\fresolvedPath\"\x8f\x01\n" +
+	"\rresolved_path\x18\b \x01(\tR\fresolvedPath\"\x9b\x02\n" +
 	"\x19WatchWorkspaceDirsRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12#\n" +
 	"\rrelative_dirs\x18\x02 \x03(\tR\frelativeDirs\x12&\n" +
-	"\x0finclude_git_dir\x18\x03 \x01(\bR\rincludeGitDir\"\x86\x01\n" +
+	"\x0finclude_git_dir\x18\x03 \x01(\bR\rincludeGitDir\x12'\n" +
+	"\x0fsubscription_id\x18\x04 \x01(\tR\x0esubscriptionId\x12,\n" +
+	"\x12client_instance_id\x18\x05 \x01(\tR\x10clientInstanceId\x123\n" +
+	"\x15subscription_revision\x18\x06 \x01(\x04R\x14subscriptionRevision\"\x86\x01\n" +
 	"\x1aWatchWorkspaceDirsResponse\x12#\n" +
 	"\rwatched_count\x18\x01 \x01(\rR\fwatchedCount\x12\x1c\n" +
 	"\ttruncated\x18\x02 \x01(\bR\ttruncated\x12%\n" +

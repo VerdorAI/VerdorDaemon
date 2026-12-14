@@ -30,11 +30,22 @@ func (m *Manager) SetNoticePublisher(fn func(*corev1.WorkspaceFsChangedNotice)) 
 	m.watches.publish = fn
 }
 
-// WatchWorkspaceDirs 替换工作区的活跃目录集合。空列表表示停止普通目录监听，
-// 空路径或 "." 表示工作区根。单个工作区最多监听 256 个目录，包含启用时的 .git。
-// 若工作区属于 Git Worktree（.git 为指向外部 gitdir 的普通文件）或包含 .git/refs/heads，
-// 启用 includeGitDir 时会自动附加对应的 Git 元数据目录监听。
+// WatchWorkspaceDirs 兼容旧单桶调用入口（委托给多端订阅隔离实现）。
 func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, relativeDirs []string, includeGitDir bool) (*corev1.WatchWorkspaceDirsResponse, error) {
+	return m.WatchWorkspaceDirsWithSubscription(ctx, workspaceRoot, relativeDirs, includeGitDir, "", "", 0)
+}
+
+// WatchWorkspaceDirsWithSubscription 按 (clientInstanceID, subscriptionID) 隔离维护工作区目录监听集合，
+// 物理 fsnotify watcher 始终订阅同一工作区全部活跃客户端的并集路径，防止多端切换工作区相互关闭监听（BUG 0113）。
+func (m *Manager) WatchWorkspaceDirsWithSubscription(
+	ctx context.Context,
+	workspaceRoot string,
+	relativeDirs []string,
+	includeGitDir bool,
+	clientInstanceID string,
+	subscriptionID string,
+	subscriptionRevision uint64,
+) (*corev1.WatchWorkspaceDirsResponse, error) {
 	root, adjustedDirs, err := m.openWorkspaceForRelativeList(ctx, workspaceRoot, relativeDirs, true)
 	if err != nil {
 		return nil, err
@@ -50,6 +61,8 @@ func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, 
 		metaSpecs = resolveGitMetaWatchSpecs(root)
 	}
 
+	subKey := buildWatchSubscriptionKey(clientInstanceID, subscriptionID)
+
 	state := &m.watches
 	state.mu.Lock()
 	if state.closed {
@@ -61,27 +74,14 @@ func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, 
 		return nil, err
 	}
 	current := state.roots[root.Name()]
-	if len(paths) == 0 && len(metaSpecs) == 0 {
-		var oldMeta []*gitMetaWatcher
-		var closeErr error
-		onUnwatched := state.onRootUnwatched
-		if current != nil {
-			current.healthy = false
-			delete(state.roots, root.Name())
-			oldMeta = current.metaWatchers
-			current.metaWatchers = nil
-			closeErr = current.watcher.Close()
-		}
+	now := time.Now()
+
+	// 若本次提交为空且目标工作区根本不存在活跃 watcher，直接返回。
+	if len(paths) == 0 && len(metaSpecs) == 0 && current == nil {
 		state.mu.Unlock()
-		if onUnwatched != nil {
-			onUnwatched(root.Name())
-		}
-		closeErr = errors.Join(closeErr, closeGitMetaWatchers(oldMeta))
-		if closeErr != nil {
-			return nil, closeErr
-		}
 		return &corev1.WatchWorkspaceDirsResponse{WorkspaceRoot: root.Name()}, nil
 	}
+
 	if current == nil {
 		watcher, err := newDirectoryWatcher(root)
 		if err != nil {
@@ -92,6 +92,7 @@ func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, 
 			watcher:    watcher,
 			healthy:    true,
 			metaEvents: make(chan struct{}, 1),
+			subs:       make(map[string]watchSubscription),
 		}
 		if state.roots == nil {
 			state.roots = make(map[string]*workspaceWatch)
@@ -99,7 +100,63 @@ func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, 
 		state.roots[root.Name()] = current
 		state.workers.Go(func() { state.run(root.Name(), current) })
 	}
-	if err := updateWatchPaths(root, current, paths); err != nil {
+	if current.subs == nil {
+		current.subs = make(map[string]watchSubscription)
+	}
+
+	// 清理已超期孤儿订阅（防止断连未显式退订的旧客户端永久占位）
+	for k, existing := range current.subs {
+		if k != subKey && watchSubscriptionTTL > 0 && now.Sub(existing.updatedAt) > watchSubscriptionTTL {
+			delete(current.subs, k)
+		}
+	}
+
+	// 同一订阅键按单调 revision 拒绝乱序旧包
+	if prev, ok := current.subs[subKey]; ok && subscriptionRevision > 0 && prev.revision > subscriptionRevision {
+		watchedCount := uint32(len(current.dirs))
+		state.mu.Unlock()
+		return &corev1.WatchWorkspaceDirsResponse{
+			WatchedCount:  watchedCount,
+			Truncated:     truncated,
+			WorkspaceRoot: root.Name(),
+		}, nil
+	}
+
+	if len(paths) == 0 && len(metaSpecs) == 0 {
+		delete(current.subs, subKey)
+	} else {
+		current.subs[subKey] = watchSubscription{
+			paths:         paths,
+			metaSpecs:     metaSpecs,
+			includeGitDir: includeGitDir,
+			revision:      subscriptionRevision,
+			updatedAt:     now,
+		}
+	}
+
+	// 计算该工作区全部活跃订阅的路径与 Git 元数据并集
+	unionPaths, unionMetaSpecs, anyIncludeGit := mergeWatchSubscriptions(current.subs)
+	if len(unionPaths) == 0 && len(unionMetaSpecs) == 0 {
+		var oldMeta []*gitMetaWatcher
+		var closeErr error
+		onUnwatched := state.onRootUnwatched
+		current.healthy = false
+		delete(state.roots, root.Name())
+		oldMeta = current.metaWatchers
+		current.metaWatchers = nil
+		closeErr = current.watcher.Close()
+		state.mu.Unlock()
+		if onUnwatched != nil {
+			onUnwatched(root.Name())
+		}
+		closeErr = errors.Join(closeErr, closeGitMetaWatchers(oldMeta))
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		return &corev1.WatchWorkspaceDirsResponse{WorkspaceRoot: root.Name()}, nil
+	}
+
+	if err := updateWatchPaths(root, current, unionPaths); err != nil {
 		delete(state.roots, root.Name())
 		oldMeta := current.metaWatchers
 		current.metaWatchers = nil
@@ -108,19 +165,19 @@ func (m *Manager) WatchWorkspaceDirs(ctx context.Context, workspaceRoot string, 
 	}
 
 	var oldMeta []*gitMetaWatcher
-	if !equalGitMetaSpecs(current.metaSpecs, metaSpecs) {
-		newMeta := startGitMetaWatchers(metaSpecs, current.metaEvents)
+	if !equalGitMetaSpecs(current.metaSpecs, unionMetaSpecs) {
+		newMeta := startGitMetaWatchers(unionMetaSpecs, current.metaEvents)
 		oldMeta = current.metaWatchers
 		current.metaWatchers = newMeta
-		current.metaSpecs = metaSpecs
+		current.metaSpecs = unionMetaSpecs
 	}
-	current.dirs = paths
-	current.watchGit = includeGitDir && (paths[".git"] || len(current.metaWatchers) > 0)
+	current.dirs = unionPaths
+	current.watchGit = anyIncludeGit && (unionPaths[".git"] || len(current.metaWatchers) > 0)
 	state.mu.Unlock()
 
 	_ = closeGitMetaWatchers(oldMeta)
 	return &corev1.WatchWorkspaceDirsResponse{
-		WatchedCount:  uint32(len(paths)),
+		WatchedCount:  uint32(len(unionPaths)),
 		Truncated:     truncated,
 		WorkspaceRoot: root.Name(),
 	}, nil
@@ -187,6 +244,51 @@ type watchState struct {
 	closeErr        error
 }
 
+const watchSubscriptionTTL = 10 * time.Minute
+
+type watchSubscription struct {
+	paths         map[string]bool
+	metaSpecs     []gitMetaWatchSpec
+	includeGitDir bool
+	revision      uint64
+	updatedAt     time.Time
+}
+
+func buildWatchSubscriptionKey(clientInstanceID, subscriptionID string) string {
+	cid := strings.TrimSpace(clientInstanceID)
+	sid := strings.TrimSpace(subscriptionID)
+	if cid == "" && sid == "" {
+		return "__legacy__"
+	}
+	return cid + "\x00" + sid
+}
+
+func mergeWatchSubscriptions(subs map[string]watchSubscription) (map[string]bool, []gitMetaWatchSpec, bool) {
+	unionPaths := make(map[string]bool)
+	seenMeta := make(map[string]struct{})
+	var unionMeta []gitMetaWatchSpec
+	anyGit := false
+	for _, sub := range subs {
+		if sub.includeGitDir {
+			anyGit = true
+		}
+		for p, isGit := range sub.paths {
+			if prev, exists := unionPaths[p]; !exists || isGit {
+				unionPaths[p] = prev || isGit
+			}
+		}
+		for _, spec := range sub.metaSpecs {
+			key := fmt.Sprintf("%s\x00%t", spec.dir, spec.filterRootKey)
+			if _, ok := seenMeta[key]; ok {
+				continue
+			}
+			seenMeta[key] = struct{}{}
+			unionMeta = append(unionMeta, spec)
+		}
+	}
+	return unionPaths, unionMeta, anyGit
+}
+
 type workspaceWatch struct {
 	watcher      directoryWatcher
 	dirs         map[string]bool // 值为 true 时将该目录作为 Git 元数据目录处理
@@ -195,6 +297,7 @@ type workspaceWatch struct {
 	metaEvents   chan struct{}   // 附加 Git 元数据监听器（Worktree gitdir / refs/heads）的信号通道
 	metaSpecs    []gitMetaWatchSpec
 	metaWatchers []*gitMetaWatcher
+	subs         map[string]watchSubscription // 按 (clientInstanceID, subscriptionID) 隔离的订阅集合（BUG 0113）
 }
 
 // directoryWatcher 使用工作区相对路径注册监听和传递事件。

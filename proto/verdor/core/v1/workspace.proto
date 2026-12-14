@@ -345,6 +345,9 @@ message WatchWorkspaceDirsRequest {
   string workspace_root = 1;
   repeated string relative_dirs = 2;
   bool include_git_dir = 3;
+  string subscription_id = 4;
+  string client_instance_id = 5;
+  uint64 subscription_revision = 6;
 }
 
 message WatchWorkspaceDirsResponse {

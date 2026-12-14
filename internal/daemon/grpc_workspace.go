@@ -326,10 +326,37 @@ func (s *WorkspaceServer) ReadExternalFile(ctx context.Context, req *corev1.Read
 	return result, mapDomainError(err)
 }
 
-// WatchWorkspaceDirs 更新工作区的活跃目录监听集合。
+// WatchWorkspaceDirs 更新工作区的活跃目录监听集合（支持按 client_instance_id + subscription_id 多端隔离，BUG 0113）。
 func (s *WorkspaceServer) WatchWorkspaceDirs(ctx context.Context, req *corev1.WatchWorkspaceDirsRequest) (*corev1.WatchWorkspaceDirsResponse, error) {
 	if s.workspace == nil {
 		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	type subscriptionWatcher interface {
+		WatchWorkspaceDirsWithSubscription(
+			ctx context.Context,
+			workspaceRoot string,
+			relativeDirs []string,
+			includeGitDir bool,
+			clientInstanceID string,
+			subscriptionID string,
+			subscriptionRevision uint64,
+		) (*corev1.WatchWorkspaceDirsResponse, error)
+	}
+	if sw, ok := s.workspace.(subscriptionWatcher); ok {
+		clientID := strings.TrimSpace(req.GetClientInstanceId())
+		if clientID == "" {
+			clientID = strings.TrimSpace(ExtractClientIdentity(ctx).ID)
+		}
+		result, err := sw.WatchWorkspaceDirsWithSubscription(
+			ctx,
+			req.GetWorkspaceRoot(),
+			req.GetRelativeDirs(),
+			req.GetIncludeGitDir(),
+			clientID,
+			req.GetSubscriptionId(),
+			req.GetSubscriptionRevision(),
+		)
+		return result, mapDomainError(err)
 	}
 	result, err := s.workspace.WatchWorkspaceDirs(ctx, req.GetWorkspaceRoot(), req.GetRelativeDirs(), req.GetIncludeGitDir())
 	return result, mapDomainError(err)
