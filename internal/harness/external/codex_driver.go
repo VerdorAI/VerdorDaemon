@@ -33,6 +33,7 @@ import (
 // 内部通过按隔离桶复用的 [codexMuxPool] 承载单进程多 Thread 并发执行，并强制将 `MCPBridgeTokenHash`
 // 纳入分桶键，杜绝跨会话 `VERDOR_MCP_TOKEN` 串号或连坐 401。
 type CodexDriver struct {
+	cfg      contracts.ConfigManager
 	poolOnce sync.Once
 	pool     *codexMuxPool
 }
@@ -40,6 +41,12 @@ type CodexDriver struct {
 // NewCodexDriver 创建 OpenAI Codex 原生 `app-server` 驱动实例。
 func NewCodexDriver() *CodexDriver {
 	return &CodexDriver{}
+}
+
+// NewCodexDriverWithConfig 创建绑定 [contracts.ConfigManager] 的 OpenAI Codex 原生驱动，
+// 确保后台清理外部会话（PurgeExternalSession）使用当前隔离运行时根而非穿透宿主机 ~/.verdor。
+func NewCodexDriverWithConfig(cfg contracts.ConfigManager) *CodexDriver {
+	return &CodexDriver{cfg: cfg}
 }
 
 func (d *CodexDriver) muxPool() *codexMuxPool {
@@ -656,7 +663,7 @@ func (d *CodexDriver) PurgeExternalSession(ctx context.Context, target contracts
 	workDir := utility.FirstNonBlank(prof.EffectiveCWD, prof.WorkspaceRoot, os.TempDir())
 	var isoProfile *CodexIsolationProfile
 	if contracts.NormalizeHarnessIsolationMode(prof.IsolationMode) == contracts.HarnessIsolationModeVerdorManaged {
-		isoBuilder := NewIsolationProfileBuilder("", "")
+		isoBuilder := NewIsolationProfileBuilderFromConfig(d.cfg)
 		if p, bErr := isoBuilder.BuildCodexProfile(CodexProfileOptions{IsolationMode: contracts.HarnessIsolationModeVerdorManaged}); bErr == nil {
 			isoProfile = p
 		}

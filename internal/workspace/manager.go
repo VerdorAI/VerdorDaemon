@@ -106,7 +106,9 @@ func NewManager(opts ...Option) *Manager {
 		}
 	}
 	if m.daemonDir == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if vh := strings.TrimSpace(os.Getenv("VERDOR_HOME")); vh != "" && filepath.IsAbs(vh) {
+			m.daemonDir = filepath.Join(filepath.Clean(vh), "daemon")
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
 			m.daemonDir = filepath.Join(home, ".verdor", "daemon")
 		}
 	}

@@ -39,6 +39,7 @@ func runDaemonCmd(ctx context.Context, args []string, factory DependencyFactory)
 	ephemeral := fs.Bool("ephemeral", false, "run isolated ephemeral sidecar without daemon.lock or endpoint.json")
 	socketPath := fs.String("socket", "", "unix domain socket path (required for --ephemeral)")
 	homeDir := fs.String("home", "", "override home directory")
+	verdorHome := fs.String("verdor-home", "", "override verdor runtime root directory (preserves real HOME)")
 	waitLockMs := fs.Int("wait-lock-ms", 0, "milliseconds to wait for host lock handoff during restart (max 60000)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -53,10 +54,7 @@ func runDaemonCmd(ctx context.Context, args []string, factory DependencyFactory)
 		clampedWaitMs = int(MaxWaitLockTimeout / time.Millisecond)
 	}
 
-	if factory.NewConfig == nil {
-		return errors.New("cli: NewConfig factory is required")
-	}
-	cfgMgr, err := factory.NewConfig(*homeDir)
+	cfgMgr, err := factory.openConfig(*homeDir, *verdorHome)
 	if err != nil {
 		return err
 	}
@@ -66,6 +64,7 @@ func runDaemonCmd(ctx context.Context, args []string, factory DependencyFactory)
 	slog.Info("starting verdor daemon",
 		"ephemeral", *ephemeral,
 		"socket", *socketPath,
+		"verdor_root", cfgMgr.Paths().RootDir,
 		"logs_dir", cfgMgr.Paths().LogsDir,
 	)
 	var store contracts.Store
@@ -76,12 +75,9 @@ func runDaemonCmd(ctx context.Context, args []string, factory DependencyFactory)
 		}
 		defer func() { _ = store.Close() }()
 	}
-	var ws contracts.WorkspaceManager
-	if factory.NewWorkspace != nil {
-		ws, err = factory.NewWorkspace()
-		if err != nil {
-			return err
-		}
+	ws, err := factory.openWorkspace(cfgMgr.Paths())
+	if err != nil {
+		return err
 	}
 
 	stateDir := cfgMgr.Paths().StateDir
@@ -119,6 +115,7 @@ func runDaemonCmd(ctx context.Context, args []string, factory DependencyFactory)
 		Ephemeral:         *ephemeral,
 		SocketPath:        *socketPath,
 		HomeDir:           *homeDir,
+		VerdorHome:        *verdorHome,
 		WaitLockTimeout:   time.Duration(clampedWaitMs) * time.Millisecond,
 		ParentWatchReader: factory.stdin(),
 	})
@@ -177,19 +174,21 @@ func runOnceCmd(ctx context.Context, args []string, factory DependencyFactory) e
 	harnessFlag := fs.String("harness", "bamboo", "harness kind (bamboo|claude_code|codex|pi|acp|antigravity)")
 	workspaceFlag := fs.String("workspace", "", "workspace directory")
 	homeDir := fs.String("home", "", "override home directory")
+	verdorHome := fs.String("verdor-home", "", "override verdor runtime root directory")
 	modelFlag := fs.String("model", "", "optional model override as provider/model_id")
-	if err := fs.Parse(args); err != nil {
+	normalizedArgs := hoistOnceFlags(args)
+	if err := fs.Parse(normalizedArgs); err != nil {
 		return err
 	}
 	prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if prompt == "" {
-		return errors.New("usage: verdor once \"<prompt>\" [--harness <kind>] [--workspace <dir>]")
+		return errors.New("usage: verdor once \"<prompt>\" [--harness <kind>] [--workspace <dir>] [--home <dir>] [--verdor-home <dir>]")
 	}
 
-	if factory.NewConfig == nil || factory.NewHarnesses == nil {
+	if !factory.hasConfigFactory() || factory.NewHarnesses == nil {
 		return errors.New("cli: NewConfig and NewHarnesses factories are required for once mode")
 	}
-	cfgMgr, err := factory.NewConfig(*homeDir)
+	cfgMgr, err := factory.openConfig(*homeDir, *verdorHome)
 	if err != nil {
 		return err
 	}
@@ -198,12 +197,11 @@ func runOnceCmd(ctx context.Context, args []string, factory DependencyFactory) e
 	if wsRoot == "" {
 		wsRoot, _ = os.Getwd()
 	}
-	var ws contracts.WorkspaceManager
-	if factory.NewWorkspace != nil {
-		ws, err = factory.NewWorkspace()
-		if err != nil {
-			return err
-		}
+	ws, err := factory.openWorkspace(cfgMgr.Paths())
+	if err != nil {
+		return err
+	}
+	if ws != nil {
 		if resolved, vErr := ws.ValidateRoot(ctx, wsRoot); vErr == nil {
 			wsRoot = resolved
 		}
@@ -302,6 +300,46 @@ func runOnceCmd(ctx context.Context, args []string, factory DependencyFactory) e
 	}
 }
 
+// hoistOnceFlags 将 `verdor once` 中位于 `<prompt>` 之后的合法值型标志前置，
+// 兼容 `verdor once "hi" --verdor-home /tmp/x` 与 `verdor once --verdor-home /tmp/x "hi"` 两种写法，并尊重 `--` 终止符。
+func hoistOnceFlags(args []string) []string {
+	valueFlags := map[string]struct{}{
+		"harness":     {},
+		"workspace":   {},
+		"home":        {},
+		"verdor-home": {},
+		"model":       {},
+	}
+	flagsPart := make([]string, 0, len(args))
+	positional := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positional = append(positional, args[i:]...)
+			break
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			trimmed := strings.TrimLeft(arg, "-")
+			name := trimmed
+			hasEq := false
+			if eqIdx := strings.IndexByte(trimmed, '='); eqIdx >= 0 {
+				name = trimmed[:eqIdx]
+				hasEq = true
+			}
+			if _, isVal := valueFlags[name]; isVal {
+				flagsPart = append(flagsPart, arg)
+				if !hasEq && i+1 < len(args) {
+					i++
+					flagsPart = append(flagsPart, args[i])
+				}
+				continue
+			}
+		}
+		positional = append(positional, arg)
+	}
+	return append(flagsPart, positional...)
+}
+
 // ==============================
 // identity 与 ctl 子命令控制面分发
 // ==============================
@@ -310,16 +348,14 @@ func runIdentityCmd(ctx context.Context, args []string, factory DependencyFactor
 	fs := flag.NewFlagSet("identity", flag.ContinueOnError)
 	fs.SetOutput(factory.stderr())
 	homeDir := fs.String("home", "", "override home directory")
+	verdorHome := fs.String("verdor-home", "", "override verdor runtime root directory")
 	socketOverride := fs.String("socket", "", "override unix socket path")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	if factory.NewConfig == nil {
-		return errors.New("cli: NewConfig factory is required")
-	}
-	cfgMgr, err := factory.NewConfig(*homeDir)
+	cfgMgr, err := factory.openConfig(*homeDir, *verdorHome)
 	if err != nil {
 		return err
 	}
@@ -408,12 +444,13 @@ func formatIdentityShortFingerprint(pubHex, fullFP string) string {
 
 func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) error {
 	if len(args) == 0 {
-		return errors.New("usage: verdor ctl <status|stop|restart|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--force] [--json]")
+		return errors.New("usage: verdor ctl <status|stop|restart|doctor|harnesses|identity> [--home <dir>] [--verdor-home <dir>] [--socket <path>] [--force] [--json]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("ctl "+sub, flag.ContinueOnError)
 	fs.SetOutput(factory.stderr())
 	homeDir := fs.String("home", "", "override home directory")
+	verdorHome := fs.String("verdor-home", "", "override verdor runtime root directory")
 	socketOverride := fs.String("socket", "", "override unix socket path")
 	force := fs.Bool("force", false, "force restart even when active turns or background tasks are running")
 	asJSON := fs.Bool("json", false, "output JSON")
@@ -421,10 +458,7 @@ func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) er
 		return err
 	}
 
-	if factory.NewConfig == nil {
-		return errors.New("cli: NewConfig factory is required")
-	}
-	cfgMgr, err := factory.NewConfig(*homeDir)
+	cfgMgr, err := factory.openConfig(*homeDir, *verdorHome)
 	if err != nil {
 		return err
 	}
@@ -498,15 +532,21 @@ func runCtlCmd(ctx context.Context, args []string, factory DependencyFactory) er
 		return nil
 
 	case "stop":
-		ep, err := ReadEndpoint(paths.EndpointFile)
+		hs, ep, sock, err := probeRunningDaemon(ctx, paths, *socketOverride)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				_, _ = fmt.Fprintln(out, "daemon is not running")
 				return nil
 			}
+			return fmt.Errorf("refusing to stop stale or unreachable daemon endpoint (%s): %w", sock, err)
+		}
+		if ep == nil || ep.PID <= 0 {
+			return errors.New("cannot determine running daemon PID from endpoint.json")
+		}
+		if err := verifyRestartTargetIdentity(hs, ep, sock); err != nil {
 			return err
 		}
-		if err := terminatePID(ep.PID); err != nil {
+		if err := terminatePIDFn(ep.PID); err != nil {
 			return fmt.Errorf("stop daemon pid %d: %w", ep.PID, err)
 		}
 		_, _ = fmt.Fprintf(out, "sent shutdown signal to daemon pid %d (epoch %s)\n", ep.PID, ep.DaemonEpoch)
@@ -844,6 +884,7 @@ func runUpdateCmd(ctx context.Context, args []string, factory DependencyFactory)
 	channel := fs.String("channel", "", "release channel (stable|beta|nightly; defaults to settings.update.channel or stable)")
 	baseURL := fs.String("base-url", "", "override VerdorIndex update origin")
 	homeDir := fs.String("home", "", "override home directory")
+	verdorHome := fs.String("verdor-home", "", "override verdor runtime root directory")
 	socketOverride := fs.String("socket", "", "override unix socket path for daemon restart")
 	restart := fs.Bool("restart", false, "restart running local daemon after replacing binary")
 	force := fs.Bool("force", false, "force restart even when active turns or background tasks are running")
@@ -872,10 +913,20 @@ func runUpdateCmd(ctx context.Context, args []string, factory DependencyFactory)
 	}
 
 	var cfgMgr contracts.ConfigManager
-	if factory.NewConfig != nil {
-		if mgr, cfgErr := factory.NewConfig(*homeDir); cfgErr == nil {
+	explicitRootRequested := strings.TrimSpace(*homeDir) != "" ||
+		strings.TrimSpace(*verdorHome) != "" ||
+		strings.TrimSpace(os.Getenv("VERDOR_HOME")) != ""
+	if factory.hasConfigFactory() {
+		mgr, cfgErr := factory.openConfig(*homeDir, *verdorHome)
+		if cfgErr != nil {
+			if explicitRootRequested {
+				return fmt.Errorf("initialize config for update target root: %w", cfgErr)
+			}
+		} else {
 			cfgMgr = mgr
 		}
+	} else if explicitRootRequested {
+		return errors.New("cli: NewConfig factory is required when --home/--verdor-home/VERDOR_HOME is set")
 	}
 
 	rawChannel := strings.TrimSpace(*channel)

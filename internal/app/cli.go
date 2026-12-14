@@ -21,11 +21,13 @@ import (
 // DependencyFactory 为 CLI 子命令分发提供配置、存储、工作区、Harness 与标准流依赖注入，
 // 使 `cmd/verdor` 入口与具体基础设施构造函数解耦并支持测试替身替换。
 type DependencyFactory struct {
-	DaemonVersion string                                                                                                                                    // 对外展示及握手通告的守护进程版本号；为空时回退为 `"0.1.0-dev"`
-	NewConfig     func(homeDir string) (contracts.ConfigManager, error)                                                                                     // 根据覆盖主目录构造配置管理器（daemon / once / ctl 均依赖）
-	OpenStore     func(paths contracts.Paths) (contracts.Store, error)                                                                                      // 打开持久化 SQLite 存储（daemon 与离线 ctl doctor 可选使用）
-	NewWorkspace  func() (contracts.WorkspaceManager, error)                                                                                                // 构造工作区管理器（daemon 与 once 可选使用）
-	NewHarnesses  func(cfg contracts.ConfigManager, sup *supervisor.ProcessSupervisor, bg *background.BackgroundManager) (contracts.HarnessProvider, error) // 构造 Harness 驱动提供者（once 必填，daemon 与离线 ctl harnesses 可选）
+	DaemonVersion           string                                                                                                                                    // 对外展示及握手通告的守护进程版本号；为空时回退为 `"0.1.0-dev"`
+	NewConfig               func(homeDir string) (contracts.ConfigManager, error)                                                                                     // 根据覆盖主目录构造配置管理器（向后兼容旧注入方）
+	NewConfigWithVerdorHome func(homeDir, verdorHome string) (contracts.ConfigManager, error)                                                                         // 支持同时传入 --home 与 --verdor-home 构造配置管理器
+	OpenStore               func(paths contracts.Paths) (contracts.Store, error)                                                                                      // 打开持久化 SQLite 存储（daemon 与离线 ctl doctor 可选使用）
+	NewWorkspace            func() (contracts.WorkspaceManager, error)                                                                                                // 构造工作区管理器（向后兼容旧注入方）
+	NewWorkspaceWithPaths   func(paths contracts.Paths) (contracts.WorkspaceManager, error)                                                                           // 按生效路径布局构造工作区管理器（绑定隔离 DaemonDir 与真实 HomeDir）
+	NewHarnesses            func(cfg contracts.ConfigManager, sup *supervisor.ProcessSupervisor, bg *background.BackgroundManager) (contracts.HarnessProvider, error) // 构造 Harness 驱动提供者（once 必填，daemon 与离线 ctl harnesses 可选）
 
 	Stdout io.Writer // 标准输出流；为 nil 时回退为 os.Stdout
 	Stderr io.Writer // 标准错误流；为 nil 时回退为 os.Stderr
@@ -33,12 +35,12 @@ type DependencyFactory struct {
 }
 
 // RunCLI 分发 VerdorDaemon 单二进制的各运行模式与辅助子命令：
-//   - `verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>] [--wait-lock-ms <ms>]`
-//   - `verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--home <dir>] [--model <provider/id>]`
-//   - `verdor identity [--home <dir>] [--socket <path>] [--json]`
-//   - `verdor ctl <status|stop|restart|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--force] [--json]`
+//   - `verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>] [--verdor-home <dir>] [--wait-lock-ms <ms>]`
+//   - `verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--home <dir>] [--verdor-home <dir>] [--model <provider/id>]`
+//   - `verdor identity [--home <dir>] [--verdor-home <dir>] [--socket <path>] [--json]`
+//   - `verdor ctl <status|stop|restart|doctor|harnesses|identity> [--home <dir>] [--verdor-home <dir>] [--socket <path>] [--force] [--json]`
 //   - `verdor mcp-bridge [--session <id>]`
-//   - `verdor update [--check] [--channel stable|beta|nightly] [--restart] [--force] [--base-url <url>] [--json]`
+//   - `verdor update [--check] [--channel stable|beta|nightly] [--home <dir>] [--verdor-home <dir>] [--restart] [--force] [--base-url <url>] [--json]`
 //   - `verdor version` 与 `verdor help`
 //
 // 当 args 为空或命中 help 标志时输出用法并返回 nil；未知子命令向错误流输出用法并返回错误。
@@ -101,16 +103,43 @@ func (f *DependencyFactory) stdin() io.Reader {
 	return os.Stdin
 }
 
+func (f *DependencyFactory) hasConfigFactory() bool {
+	return f.NewConfigWithVerdorHome != nil || f.NewConfig != nil
+}
+
+func (f *DependencyFactory) openConfig(homeDir, verdorHome string) (contracts.ConfigManager, error) {
+	if f.NewConfigWithVerdorHome != nil {
+		return f.NewConfigWithVerdorHome(homeDir, verdorHome)
+	}
+	if strings.TrimSpace(verdorHome) != "" {
+		return nil, fmt.Errorf("cli: NewConfigWithVerdorHome factory is required when --verdor-home is set")
+	}
+	if f.NewConfig != nil {
+		return f.NewConfig(homeDir)
+	}
+	return nil, fmt.Errorf("cli: NewConfig factory is required")
+}
+
+func (f *DependencyFactory) openWorkspace(paths contracts.Paths) (contracts.WorkspaceManager, error) {
+	if f.NewWorkspaceWithPaths != nil {
+		return f.NewWorkspaceWithPaths(paths)
+	}
+	if f.NewWorkspace != nil {
+		return f.NewWorkspace()
+	}
+	return nil, nil
+}
+
 func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, `VerdorDaemon (verdor) - Autonomous Multi-Harness Agent Daemon
 
 Usage:
-  verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>] [--wait-lock-ms <ms>]
-  verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--model <provider/id>] [--home <dir>]
-  verdor identity [--home <dir>] [--socket <path>] [--json]
-  verdor ctl <status|stop|restart|doctor|harnesses|identity> [--home <dir>] [--socket <path>] [--force] [--json]
+  verdor daemon [--foreground] [--ephemeral] [--socket <path>] [--home <dir>] [--verdor-home <dir>] [--wait-lock-ms <ms>]
+  verdor once "<prompt>" [--harness <kind>] [--workspace <dir>] [--model <provider/id>] [--home <dir>] [--verdor-home <dir>]
+  verdor identity [--home <dir>] [--verdor-home <dir>] [--socket <path>] [--json]
+  verdor ctl <status|stop|restart|doctor|harnesses|identity> [--home <dir>] [--verdor-home <dir>] [--socket <path>] [--force] [--json]
   verdor mcp-bridge [--session <id>]
-  verdor update [--check] [--channel stable|beta|nightly] [--restart] [--force] [--base-url <url>] [--json]
+  verdor update [--check] [--channel stable|beta|nightly] [--home <dir>] [--verdor-home <dir>] [--restart] [--force] [--base-url <url>] [--json]
   verdor version`)
 }
 

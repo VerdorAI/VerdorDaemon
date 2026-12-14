@@ -68,8 +68,12 @@ func NewIsolationProfileBuilder(homeDir, stateDir string) *IsolationProfileBuild
 		}
 	}
 	resolvedState := strings.TrimSpace(stateDir)
-	if resolvedState == "" && resolvedHome != "" {
-		resolvedState = filepath.Join(resolvedHome, ".verdor", "daemon", "state")
+	if resolvedState == "" {
+		if vh := strings.TrimSpace(os.Getenv("VERDOR_HOME")); vh != "" && filepath.IsAbs(vh) {
+			resolvedState = filepath.Join(filepath.Clean(vh), "daemon", "state")
+		} else if resolvedHome != "" {
+			resolvedState = filepath.Join(resolvedHome, ".verdor", "daemon", "state")
+		}
 	}
 	return &IsolationProfileBuilder{
 		homeDir:  resolvedHome,

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
 )
 
@@ -19,6 +20,7 @@ type InstallProbeOptions struct {
 	Ephemeral        bool                // 是否处于 Electron 临时边车模式（--ephemeral）
 	ExecutablePath   string              // 可选可执行文件路径覆盖；为空时解析 os.Executable() 真实路径
 	HomeDir          string              // 可选用户主目录覆盖；为空时读取 os.UserHomeDir()
+	VerdorHome       string              // 可选生效运行时根目录覆盖；为空时依次读取 VERDOR_HOME 或 <HomeDir>/.verdor
 	GOOS             string              // 可选操作系统名覆盖；为空时取 runtime.GOOS
 	Getenv           func(string) string // 可选环境变量读取函数；为空时取 os.Getenv
 	FileExists       func(string) bool   // 可选文件存在性探测函数；为空时取 os.Stat
@@ -80,8 +82,16 @@ func ProbeInstallInfo(opts InstallProbeOptions) daemon.InstallInfo {
 		}
 	}
 
-	// 3. ~/.verdor/bin/ 本地托管或 --ephemeral 临时边车模式。
+	// 3. <effectiveRootDir>/bin/ 本地托管或 --ephemeral 临时边车模式。
 	homeDir := resolveProbeHomeDir(opts.HomeDir)
+	defaultRoot := ""
+	if homeDir != "" {
+		defaultRoot = filepath.Join(homeDir, ".verdor")
+	}
+	effectiveRoot := resolveProbeVerdorHome(opts.VerdorHome, getenv, defaultRoot)
+	isIsolatedRoot := effectiveRoot != "" && defaultRoot != "" &&
+		config.CanonicalPathForHash(effectiveRoot, goos) != config.CanonicalPathForHash(defaultRoot, goos)
+
 	if opts.Ephemeral {
 		return daemon.InstallInfo{
 			InstallKind:         corev1.DaemonInstallKind_DAEMON_INSTALL_KIND_MANAGED_LOCAL,
@@ -91,7 +101,7 @@ func ProbeInstallInfo(opts InstallProbeOptions) daemon.InstallInfo {
 			ExecutablePath:      exePath,
 		}
 	}
-	if isUnderManagedLocalBin(exePath, homeDir, goos) {
+	if isUnderManagedRootBin(exePath, effectiveRoot, goos) {
 		if exeDir != "" && checkWritable(exeDir) {
 			return daemon.InstallInfo{
 				InstallKind:    corev1.DaemonInstallKind_DAEMON_INSTALL_KIND_MANAGED_LOCAL,
@@ -104,6 +114,21 @@ func ProbeInstallInfo(opts InstallProbeOptions) daemon.InstallInfo {
 			InstallKind:         corev1.DaemonInstallKind_DAEMON_INSTALL_KIND_MANAGED_LOCAL,
 			Updatable:           false,
 			UpdateBlockedReason: "binary_dir_not_writable",
+			Supervised:          supervised,
+			ExecutablePath:      exePath,
+		}
+	}
+
+	// 非默认隔离根下，任何不在 <effectiveRootDir>/bin/ 内的外部二进制（源码仓/手选/线上 bin/）一律禁止原地自更新。
+	if isIsolatedRoot {
+		kind := corev1.DaemonInstallKind_DAEMON_INSTALL_KIND_STANDALONE
+		if supervised {
+			kind = corev1.DaemonInstallKind_DAEMON_INSTALL_KIND_SYSTEM_SERVICE
+		}
+		return daemon.InstallInfo{
+			InstallKind:         kind,
+			Updatable:           false,
+			UpdateBlockedReason: "external_binary_in_isolated_root",
 			Supervised:          supervised,
 			ExecutablePath:      exePath,
 		}
@@ -248,11 +273,31 @@ func isPackageManagedExecutable(exePath, exeDir, goos string, checkWritable func
 	return false
 }
 
-func isUnderManagedLocalBin(exePath, homeDir, goos string) bool {
-	if exePath == "" || homeDir == "" {
+func resolveProbeVerdorHome(override string, getenv func(string) string, defaultRoot string) string {
+	raw := strings.TrimSpace(override)
+	if raw == "" && getenv != nil {
+		raw = strings.TrimSpace(getenv("VERDOR_HOME"))
+	}
+	if raw == "" {
+		raw = strings.TrimSpace(defaultRoot)
+	}
+	if raw == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(raw); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(raw)
+}
+
+func isUnderManagedRootBin(exePath, rootDir, goos string) bool {
+	if exePath == "" || rootDir == "" {
 		return false
 	}
-	managedDir := filepath.Clean(filepath.Join(homeDir, ".verdor", "bin"))
+	managedDir := filepath.Clean(filepath.Join(rootDir, "bin"))
+	if resolved, err := filepath.EvalSymlinks(managedDir); err == nil && resolved != "" {
+		managedDir = filepath.Clean(resolved)
+	}
 	cleanExe := filepath.Clean(exePath)
 
 	rel, err := filepath.Rel(managedDir, cleanExe)

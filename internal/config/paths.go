@@ -38,6 +38,14 @@ func WithHomeDir(dir string) Option {
 	}
 }
 
+// WithVerdorHome 显式指定 Verdor 运行时根目录（替代默认的 `<homeDir>/.verdor`），
+// 同时保留真实用户主目录 [contracts.Paths.HomeDir] 供 Git、SSH 与外部 Harness 读取宿主配置。
+func WithVerdorHome(dir string) Option {
+	return func(o *options) {
+		o.verdorHome = dir
+	}
+}
+
 // WithMachineID 覆盖用于计算宿主机哈希 hosthash 的机器标识检测结果。
 func WithMachineID(id string) Option {
 	return func(o *options) {
@@ -72,6 +80,108 @@ func ComputeHostHash(machineID string) (string, string) {
 	return fullHex[:16], fullHex
 }
 
+// CanonicalPathForHash 按 design/0058 §二.4.2 冻结的四步规范归一化路径，供双端字节级对称哈希：
+//  1. 转为绝对路径并 Clean；
+//  2. 若路径或祖先存在则做符号链接解析并拼回剩余段（消除 macOS /tmp ↔ /private/tmp 等别名）；
+//  3. 剥除非文件系统根的末尾路径分隔符；
+//  4. Windows 统一反斜杠 `\` 并转小写，Unix 保留原大小写。
+func CanonicalPathForHash(raw, goos string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	targetOS := strings.ToLower(strings.TrimSpace(goos))
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+	if targetOS == "windows" {
+		if runtime.GOOS == "windows" {
+			cleaned := filepath.Clean(trimmed)
+			if abs, err := filepath.Abs(cleaned); err == nil && abs != "" {
+				cleaned = abs
+			}
+			cleaned = evalSymlinksWithExistingAncestor(cleaned)
+			return strings.ToLower(trimTrailingWindowsSep(strings.ReplaceAll(cleaned, "/", `\`)))
+		}
+		return strings.ToLower(trimTrailingWindowsSep(cleanWindowsPathCrossOS(trimmed)))
+	}
+
+	cleaned := filepath.Clean(trimmed)
+	if abs, err := filepath.Abs(cleaned); err == nil && abs != "" {
+		cleaned = abs
+	}
+	if runtime.GOOS != "windows" {
+		cleaned = evalSymlinksWithExistingAncestor(cleaned)
+	}
+	for len(cleaned) > 1 && strings.HasSuffix(cleaned, "/") {
+		cleaned = strings.TrimSuffix(cleaned, "/")
+	}
+	return cleaned
+}
+
+// ComputeRootHash 计算运行时根目录经 [CanonicalPathForHash] 归一化后的 SHA-256 摘要，
+// 返回 8 字符前缀（Windows Named Pipe 防撞）、12 字符前缀（Unix 短 UDS / 插件目录）与完整 64 字符十六进制摘要。
+func ComputeRootHash(rootDir, goos string) (rootHash8, rootHash12, fullHex string) {
+	canonical := CanonicalPathForHash(rootDir, goos)
+	fullHex = utility.SHA256Hex([]byte(canonical))
+	return fullHex[:8], fullHex[:12], fullHex
+}
+
+// IsDefaultVerdorRoot 判断 rootDir 是否等价于默认生产根 `<homeDir>/.verdor`。
+func IsDefaultVerdorRoot(rootDir, homeDir string) bool {
+	return isDefaultVerdorRootForOS(rootDir, homeDir, runtime.GOOS)
+}
+
+// FitsUnixSocketBudget 判定 Unix UDS 路径是否同时满足原子接管与插件临时兄弟路径的 `< 100` UTF-8 字节预算：
+//   - `len(p + ".tmp.9999999") < 100`（即 `len(p) <= 87` UTF-8 字节）；
+//   - `len(filepath.Join(filepath.Dir(p), ".p01234567.s")) < 100`。
+func FitsUnixSocketBudget(socketPath string) bool {
+	cleaned := filepath.Clean(strings.TrimSpace(socketPath))
+	if cleaned == "" || cleaned == "." {
+		return false
+	}
+	if len(cleaned) >= MaxSocketPathBytes {
+		return false
+	}
+	if len(cleaned+".tmp.9999999") >= MaxSocketPathBytes {
+		return false
+	}
+	sibling := filepath.Join(filepath.Dir(cleaned), ".p01234567.s")
+	return len(sibling) < MaxSocketPathBytes
+}
+
+// EnsurePluginSocketDir 计算并加固插件回调与 gRPC 套接字目录：
+// 当默认 `paths.StateDir` 拼接 24 字节插件文件名达到或超过 [MaxSocketPathBytes] 时，
+// 在 Unix 平台自动复用确定性短运行时目录下的 `p-<rootHash12>` 并执行 `0700`/属主/拒软链加固。
+func EnsurePluginSocketDir(paths contracts.Paths) (string, error) {
+	if runtime.GOOS == "windows" {
+		return paths.StateDir, nil
+	}
+	sample := filepath.Join(paths.StateDir, "hc-0123456789abcdef.sock")
+	if len(sample) < MaxSocketPathBytes && FitsUnixSocketBudget(sample) {
+		return paths.StateDir, nil
+	}
+	_, rootHash12, _ := ComputeRootHash(paths.RootDir, runtime.GOOS)
+	relProbe := filepath.Join("p-"+rootHash12, "hc-0123456789abcdef.sock")
+	shortBase, fromXDG, err := resolveShortUnixRuntimeDir(runtime.GOOS, os.Getenv, os.Geteuid(), relProbe)
+	if err != nil {
+		return "", err
+	}
+	if fromXDG {
+		if err := ValidatePrivateDir(filepath.Dir(shortBase)); err != nil {
+			return "", err
+		}
+	}
+	if err := ensurePrivateDir(shortBase); err != nil {
+		return "", err
+	}
+	pluginDir := filepath.Join(shortBase, "p-"+rootHash12)
+	if err := ensurePrivateDir(pluginDir); err != nil {
+		return "", err
+	}
+	return pluginDir, nil
+}
+
 // ResolvePaths 解析全部 ~/.verdor/daemon/ 相关绝对路径但不创建任何磁盘目录或文件。
 // 若覆盖或探测得到的家目录非绝对路径，则返回 [contracts.ErrInvalidArgument]。
 func ResolvePaths(opts ...Option) (contracts.Paths, error) {
@@ -80,9 +190,19 @@ func ResolvePaths(opts ...Option) (contracts.Paths, error) {
 	return paths, err
 }
 
-// EnsureLayout 以 0700 权限创建所需的 ~/.verdor/daemon/ 目录树，并核验既有受管目录的所有权与权限位。
-// 该函数刻意绝不自动创建 AGENTS.md 或 ~/.verdor/desktop/ 目录。
+// EnsureLayout 以 0700 权限创建所需的 ~/.verdor/daemon/（或独立 --verdor-home）目录树，
+// 并在必要时补齐 RootDir 父目录、加固短 UDS 目录以及核验既有受管目录的所有权与权限位。
+// 该函数刻意绝不自动创建 AGENTS.md 或 desktop/ 目录。
 func EnsureLayout(paths contracts.Paths) error {
+	parentDir := filepath.Dir(paths.RootDir)
+	if parentDir != "" && parentDir != paths.RootDir {
+		if _, err := os.Lstat(parentDir); errors.Is(err, os.ErrNotExist) {
+			if mkErr := os.MkdirAll(parentDir, privateDirPerm); mkErr != nil {
+				return fmt.Errorf("create root parent dir %s: %w", parentDir, mkErr)
+			}
+		}
+	}
+
 	hostsDir := filepath.Join(paths.DaemonDir, "hosts")
 	dirs := []string{
 		paths.RootDir,
@@ -96,6 +216,25 @@ func EnsureLayout(paths contracts.Paths) error {
 	for _, dir := range dirs {
 		if err := ensurePrivateDir(dir); err != nil {
 			return err
+		}
+	}
+
+	// 若 Unix 平台因隔离根过长派生了独立短 UDS 目录，必须以同样严格的 0700/属主/拒软链校验建树。
+	if runtime.GOOS != "windows" && strings.TrimSpace(paths.DefaultSocketPath) != "" {
+		sockDir := filepath.Dir(filepath.Clean(paths.DefaultSocketPath))
+		if sockDir != filepath.Clean(paths.DaemonDir) {
+			if runtime.GOOS == "linux" && filepath.Base(sockDir) == "vd" {
+				if err := ValidatePrivateDir(filepath.Dir(sockDir)); err != nil {
+					return err
+				}
+			}
+			if err := ensurePrivateDir(sockDir); err != nil {
+				return err
+			}
+			if !FitsUnixSocketBudget(paths.DefaultSocketPath) {
+				return fmt.Errorf("%w: derived short socket path %q exceeds <%d byte budget",
+					contracts.ErrSocketPathTooLong, paths.DefaultSocketPath, MaxSocketPathBytes)
+			}
 		}
 	}
 	return nil
@@ -213,6 +352,10 @@ func ValidateSocketPath(socketPath string) error {
 		return fmt.Errorf("%w: socket path length %d bytes >= %d byte limit (%s)",
 			contracts.ErrSocketPathTooLong, len(cleaned), MaxSocketPathBytes, cleaned)
 	}
+	if !FitsUnixSocketBudget(cleaned) {
+		return fmt.Errorf("%w: socket path %q exceeds <%d byte budget with takeover/temp suffixes",
+			contracts.ErrSocketPathTooLong, cleaned, MaxSocketPathBytes)
+	}
 	tmpPath := TempTakeoverSocketPath(cleaned, os.Getpid())
 	if len(tmpPath) >= MaxSocketPathBytes {
 		return fmt.Errorf("%w: temporary takeover socket path length %d bytes >= %d byte limit (%s)",
@@ -300,11 +443,15 @@ const (
 
 // options 存储经各 [Option] 汇总后的路径解析与管理器运行时定制参数。
 type options struct {
-	homeDir      string           // 覆盖用户家目录路径的测试或部署指定值
-	machineID    string           // 覆盖机器唯一标识的指定值
-	hostname     string           // 覆盖主机名探测结果的指定值
-	extraTLSSANs []string         // 附加到直连自签名 TLS 证书中的额外 SAN 列表
-	now          func() time.Time // 当前时钟源函数，默认使用 time.Now
+	homeDir      string              // 覆盖用户家目录路径的测试或部署指定值
+	verdorHome   string              // 显式指定的独立 Verdor 运行时根目录（高于 --home 与 VERDOR_HOME）
+	machineID    string              // 覆盖机器唯一标识的指定值
+	hostname     string              // 覆盖主机名探测结果的指定值
+	extraTLSSANs []string            // 附加到直连自签名 TLS 证书中的额外 SAN 列表
+	now          func() time.Time    // 当前时钟源函数，默认使用 time.Now
+	goos         string              // 内部测试覆盖的目标操作系统名（为空时使用 runtime.GOOS）
+	getenv       func(string) string // 内部测试覆盖的环境变量读取函数（为空时使用 os.Getenv）
+	uid          int                 // 内部测试覆盖的有效用户 UID（负值时使用 os.Geteuid()）
 }
 
 var ioPlatformUUIDRegex = regexp.MustCompile(`"IOPlatformUUID"\s*=\s*"([^"]+)"`)
@@ -312,6 +459,7 @@ var ioPlatformUUIDRegex = regexp.MustCompile(`"IOPlatformUUID"\s*=\s*"([^"]+)"`)
 func applyOptions(opts []Option) options {
 	cfg := options{
 		now: time.Now,
+		uid: -1,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -321,11 +469,34 @@ func applyOptions(opts []Option) options {
 	if cfg.now == nil {
 		cfg.now = time.Now
 	}
+	if cfg.goos == "" {
+		cfg.goos = runtime.GOOS
+	}
+	if cfg.getenv == nil {
+		cfg.getenv = os.Getenv
+	}
+	if cfg.uid < 0 {
+		cfg.uid = os.Geteuid()
+	}
 	return cfg
 }
 
 func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) {
-	homeDir := strings.TrimSpace(cfg.homeDir)
+	targetOS := cfg.goos
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+	getenv := cfg.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	uid := cfg.uid
+	if uid < 0 {
+		uid = os.Geteuid()
+	}
+
+	explicitHome := strings.TrimSpace(cfg.homeDir)
+	homeDir := explicitHome
 	if homeDir == "" {
 		var err error
 		homeDir, err = os.UserHomeDir()
@@ -333,9 +504,27 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 			return contracts.Paths{}, "", "", fmt.Errorf("resolve user home dir: %w", err)
 		}
 	}
-	homeDir = filepath.Clean(homeDir)
-	if !filepath.IsAbs(homeDir) {
+	homeDir = cleanPathForOS(homeDir, targetOS)
+	if !isAbsForOS(homeDir, targetOS) {
 		return contracts.Paths{}, "", "", fmt.Errorf("%w: home directory %q must be absolute", contracts.ErrInvalidArgument, homeDir)
+	}
+
+	// 4 级根解析优先级：WithVerdorHome -> 显式 WithHomeDir -> 环境变量 VERDOR_HOME -> 默认 <UserHomeDir>/.verdor。
+	var rootDir string
+	if explicitVH := strings.TrimSpace(cfg.verdorHome); explicitVH != "" {
+		if !isAbsForOS(explicitVH, targetOS) {
+			return contracts.Paths{}, "", "", fmt.Errorf("%w: verdor home %q must be absolute", contracts.ErrInvalidArgument, explicitVH)
+		}
+		rootDir = cleanPathForOS(explicitVH, targetOS)
+	} else if explicitHome != "" {
+		rootDir = joinPathForOS(homeDir, ".verdor", targetOS)
+	} else if envVH := strings.TrimSpace(getenv("VERDOR_HOME")); envVH != "" {
+		if !isAbsForOS(envVH, targetOS) {
+			return contracts.Paths{}, "", "", fmt.Errorf("%w: VERDOR_HOME %q must be absolute", contracts.ErrInvalidArgument, envVH)
+		}
+		rootDir = cleanPathForOS(envVH, targetOS)
+	} else {
+		rootDir = joinPathForOS(homeDir, ".verdor", targetOS)
 	}
 
 	hostname := strings.TrimSpace(cfg.hostname)
@@ -353,13 +542,31 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 	}
 	hostHash, machineFingerprint := ComputeHostHash(machineID)
 
-	rootDir := filepath.Join(homeDir, ".verdor")
-	daemonDir := filepath.Join(rootDir, "daemon")
-	hostDir := filepath.Join(daemonDir, "hosts", hostHash)
+	daemonDir := joinPathForOS(rootDir, "daemon", targetOS)
+	hostDir := joinPathForOS(joinPathForOS(daemonDir, "hosts", targetOS), hostHash, targetOS)
 
-	defaultSocketPath := filepath.Join(daemonDir, fmt.Sprintf("d-%s.sock", hostHash))
-	if runtime.GOOS == "windows" {
-		defaultSocketPath = fmt.Sprintf(`%sverdor-d-%s`, windowsNamedPipePrefix, hostHash)
+	isDefaultRoot := isDefaultVerdorRootForOS(rootDir, homeDir, targetOS)
+	rootHash8, rootHash12, _ := ComputeRootHash(rootDir, targetOS)
+
+	var defaultSocketPath string
+	if targetOS == "windows" {
+		if isDefaultRoot {
+			defaultSocketPath = fmt.Sprintf(`%sverdor-d-%s`, windowsNamedPipePrefix, hostHash)
+		} else {
+			defaultSocketPath = fmt.Sprintf(`%sverdor-d-%s-%s`, windowsNamedPipePrefix, hostHash, rootHash8)
+		}
+	} else {
+		candidate := filepath.Join(daemonDir, fmt.Sprintf("d-%s.sock", hostHash))
+		if isDefaultRoot || FitsUnixSocketBudget(candidate) {
+			defaultSocketPath = candidate
+		} else {
+			sockName := fmt.Sprintf("d-%s.sock", rootHash12)
+			shortDir, _, err := resolveShortUnixRuntimeDir(targetOS, getenv, uid, sockName)
+			if err != nil {
+				return contracts.Paths{}, "", "", err
+			}
+			defaultSocketPath = filepath.Join(shortDir, sockName)
+		}
 	}
 
 	paths := contracts.Paths{
@@ -367,26 +574,183 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 		RootDir:           rootDir,
 		DaemonDir:         daemonDir,
 		HostDir:           hostDir,
-		StateDir:          filepath.Join(hostDir, "state"),
-		LogsDir:           filepath.Join(hostDir, "logs"),
-		ModelsFile:        filepath.Join(daemonDir, "models.json"),
-		AuthFile:          filepath.Join(daemonDir, "auth.json"),
-		SettingsFile:      filepath.Join(daemonDir, "settings.json"),
-		DatabaseFile:      filepath.Join(daemonDir, "database.sqlite3"),
-		AgentsFile:        filepath.Join(daemonDir, "AGENTS.md"),
+		StateDir:          joinPathForOS(hostDir, "state", targetOS),
+		LogsDir:           joinPathForOS(hostDir, "logs", targetOS),
+		ModelsFile:        joinPathForOS(daemonDir, "models.json", targetOS),
+		AuthFile:          joinPathForOS(daemonDir, "auth.json", targetOS),
+		SettingsFile:      joinPathForOS(daemonDir, "settings.json", targetOS),
+		DatabaseFile:      joinPathForOS(daemonDir, "database.sqlite3", targetOS),
+		AgentsFile:        joinPathForOS(daemonDir, "AGENTS.md", targetOS),
 		DefaultSocketPath: defaultSocketPath,
-		IdentityFile:      filepath.Join(hostDir, "identity.json"),
-		LockFile:          filepath.Join(hostDir, "daemon.lock"),
-		EndpointFile:      filepath.Join(hostDir, "endpoint.json"),
-		DirectCertFile:    filepath.Join(hostDir, "direct-cert.pem"),
-		DirectKeyFile:     filepath.Join(hostDir, "direct-key.pem"),
-		PluginsDir:        filepath.Join(daemonDir, "plugins"),
-		PluginDataDir:     filepath.Join(daemonDir, "plugin-data"),
-		ProjectsDir:       filepath.Join(daemonDir, "p"),
+		IdentityFile:      joinPathForOS(hostDir, "identity.json", targetOS),
+		LockFile:          joinPathForOS(hostDir, "daemon.lock", targetOS),
+		EndpointFile:      joinPathForOS(hostDir, "endpoint.json", targetOS),
+		DirectCertFile:    joinPathForOS(hostDir, "direct-cert.pem", targetOS),
+		DirectKeyFile:     joinPathForOS(hostDir, "direct-key.pem", targetOS),
+		PluginsDir:        joinPathForOS(daemonDir, "plugins", targetOS),
+		PluginDataDir:     joinPathForOS(daemonDir, "plugin-data", targetOS),
+		ProjectsDir:       joinPathForOS(daemonDir, "p", targetOS),
 		HostHash:          hostHash,
 	}
 
 	return paths, hostname, machineFingerprint, nil
+}
+
+func isDefaultVerdorRootForOS(rootDir, homeDir, targetOS string) bool {
+	if strings.TrimSpace(rootDir) == "" || strings.TrimSpace(homeDir) == "" {
+		return false
+	}
+	defaultRoot := joinPathForOS(homeDir, ".verdor", targetOS)
+	return CanonicalPathForHash(rootDir, targetOS) == CanonicalPathForHash(defaultRoot, targetOS)
+}
+
+// resolveShortUnixRuntimeDir 按 design/0058 §二.4.2 两步确定性候选解析 Unix 短运行时目录，零写盘：
+//  1. Linux 下若 $XDG_RUNTIME_DIR 合法且与 vd 子目录满足 0700/属主/非软链及 <100 字节预算，返回 <XDG_RUNTIME_DIR>/vd；
+//  2. 否则返回 /tmp/verdor-u<uid> 并复检 <100 字节预算。
+func resolveShortUnixRuntimeDir(targetOS string, getenv func(string) string, uid int, relProbe string) (string, bool, error) {
+	if targetOS == "linux" && getenv != nil {
+		if xdg := strings.TrimSpace(getenv("XDG_RUNTIME_DIR")); xdg != "" && filepath.IsAbs(xdg) {
+			xdgClean := filepath.Clean(xdg)
+			vdDir := filepath.Join(xdgClean, "vd")
+			if FitsUnixSocketBudget(filepath.Join(vdDir, relProbe)) && isValidExistingPrivateDir(xdgClean) && isMissingOrValidPrivateDir(vdDir) {
+				return vdDir, true, nil
+			}
+		}
+	}
+	if uid < 0 {
+		uid = 0
+	}
+	shortDir := fmt.Sprintf("/tmp/verdor-u%d", uid)
+	if !FitsUnixSocketBudget(filepath.Join(shortDir, relProbe)) {
+		return "", false, fmt.Errorf("%w: derived short unix runtime dir %q cannot fit %q within <%d bytes",
+			contracts.ErrSocketPathTooLong, shortDir, relProbe, MaxSocketPathBytes)
+	}
+	return shortDir, false, nil
+}
+
+func isValidExistingPrivateDir(dir string) bool {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return false
+	}
+	return validatePrivateDirInfo(dir, info) == nil
+}
+
+func isMissingOrValidPrivateDir(dir string) bool {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return validatePrivateDirInfo(dir, info) == nil
+}
+
+func evalSymlinksWithExistingAncestor(cleaned string) string {
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	var tail []string
+	cur := cleaned
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil && resolved != "" {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, filepath.Clean(resolved))
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+	}
+}
+
+func isAbsForOS(p, targetOS string) bool {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return false
+	}
+	if targetOS == "windows" {
+		if len(trimmed) >= 3 && isASCIIAlpha(trimmed[0]) && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/') {
+			return true
+		}
+		return strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//")
+	}
+	return strings.HasPrefix(trimmed, "/")
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func cleanPathForOS(p, targetOS string) string {
+	if targetOS == "windows" && runtime.GOOS != "windows" {
+		return cleanWindowsPathCrossOS(p)
+	}
+	return filepath.Clean(p)
+}
+
+func joinPathForOS(base, elem, targetOS string) string {
+	if targetOS == "windows" && runtime.GOOS != "windows" {
+		b := trimTrailingWindowsSep(cleanWindowsPathCrossOS(base))
+		e := strings.TrimLeft(strings.ReplaceAll(elem, "/", `\`), `\`)
+		if strings.HasSuffix(b, `\`) {
+			return b + e
+		}
+		return b + `\` + e
+	}
+	return filepath.Join(base, elem)
+}
+
+func cleanWindowsPathCrossOS(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), "/", `\`)
+	var prefix string
+	var rest string
+	if len(s) >= 2 && isASCIIAlpha(s[0]) && s[1] == ':' {
+		prefix = s[:2] + `\`
+		rest = strings.TrimLeft(s[2:], `\`)
+	} else if strings.HasPrefix(s, `\\`) {
+		prefix = `\\`
+		rest = strings.TrimLeft(s[2:], `\`)
+	} else {
+		rest = s
+	}
+	var stack []string
+	for _, seg := range strings.Split(rest, `\`) {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		default:
+			stack = append(stack, seg)
+		}
+	}
+	if prefix != "" {
+		return prefix + strings.Join(stack, `\`)
+	}
+	if len(stack) == 0 {
+		return "."
+	}
+	return strings.Join(stack, `\`)
+}
+
+func trimTrailingWindowsSep(p string) string {
+	if len(p) <= 3 && len(p) >= 2 && isASCIIAlpha(p[0]) && p[1] == ':' {
+		if len(p) == 2 {
+			return p + `\`
+		}
+		return p
+	}
+	for len(p) > 3 && strings.HasSuffix(p, `\`) {
+		p = strings.TrimSuffix(p, `\`)
+	}
+	return p
 }
 
 func detectMachineID(hostname string) string {

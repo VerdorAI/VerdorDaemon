@@ -99,8 +99,12 @@ func NewCheckpointManager(opts CheckpointManagerOptions) *CheckpointManager {
 		}
 	}
 	daemonDir := strings.TrimSpace(opts.DaemonDir)
-	if daemonDir == "" && homeDir != "" {
-		daemonDir = filepath.Join(homeDir, ".verdor", "daemon")
+	if daemonDir == "" {
+		if vh := strings.TrimSpace(os.Getenv("VERDOR_HOME")); vh != "" && filepath.IsAbs(vh) {
+			daemonDir = filepath.Join(filepath.Clean(vh), "daemon")
+		} else if homeDir != "" {
+			daemonDir = filepath.Join(homeDir, ".verdor", "daemon")
+		}
 	}
 	timeout := opts.GitTimeout
 	if timeout <= 0 {

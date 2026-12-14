@@ -479,6 +479,9 @@ func resolvePiDaemonDir(cfgMgr contracts.ConfigManager) string {
 			return dir
 		}
 	}
+	if vh := strings.TrimSpace(os.Getenv("VERDOR_HOME")); vh != "" && filepath.IsAbs(vh) {
+		return filepath.Join(filepath.Clean(vh), "daemon")
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return filepath.Join(home, ".verdor", "daemon")
 	}

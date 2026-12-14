@@ -35,11 +35,27 @@ func main() {
 			}
 			return config.NewManager(opts...)
 		},
+		NewConfigWithVerdorHome: func(homeDir, verdorHome string) (contracts.ConfigManager, error) {
+			var opts []config.Option
+			if homeDir != "" {
+				opts = append(opts, config.WithHomeDir(homeDir))
+			}
+			if verdorHome != "" {
+				opts = append(opts, config.WithVerdorHome(verdorHome))
+			}
+			return config.NewManager(opts...)
+		},
 		OpenStore: func(paths contracts.Paths) (contracts.Store, error) {
 			return storage.Open(paths.DatabaseFile)
 		},
 		NewWorkspace: func() (contracts.WorkspaceManager, error) {
 			return workspace.NewManager(), nil
+		},
+		NewWorkspaceWithPaths: func(paths contracts.Paths) (contracts.WorkspaceManager, error) {
+			return workspace.NewManager(
+				workspace.WithDaemonDir(paths.DaemonDir),
+				workspace.WithHomeDir(paths.HomeDir),
+			), nil
 		},
 		NewHarnesses: func(cfg contracts.ConfigManager, sup *supervisor.ProcessSupervisor, bg *background.BackgroundManager) (contracts.HarnessProvider, error) {
 			return defaultHarnessProvider(cfg, sup, bg)

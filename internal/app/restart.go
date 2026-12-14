@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 )
@@ -35,14 +36,17 @@ type restartDaemonResult struct {
 	Socket        string `json:"socket,omitempty"`
 }
 
-// spawnHandoffDaemon 以独立会话（detached）派生新版 verdor daemon 进程并携带 --wait-lock-ms 等待锁接力。
-func spawnHandoffDaemon(exePath, homeDir, socketPath string, waitLockMs int) (int, error) {
+// spawnHandoffDaemonFn 允许测试替换重启派生实现，以断言 --verdor-home / VERDOR_HOME 透传参数。
+var spawnHandoffDaemonFn = spawnHandoffDaemon
+
+// buildHandoffDaemonCommand 构造带 --wait-lock-ms 与隔离根透传的锁接力子进程命令。
+func buildHandoffDaemonCommand(exePath, homeDir, verdorHome, socketPath string, waitLockMs int) (*exec.Cmd, error) {
 	target := strings.TrimSpace(exePath)
 	if target == "" {
 		var err error
 		target, err = os.Executable()
 		if err != nil {
-			return 0, fmt.Errorf("app: resolve current executable for restart: %w", err)
+			return nil, fmt.Errorf("app: resolve current executable for restart: %w", err)
 		}
 	}
 	if resolved, err := filepath.EvalSymlinks(target); err == nil && resolved != "" {
@@ -63,6 +67,9 @@ func spawnHandoffDaemon(exePath, homeDir, socketPath string, waitLockMs int) (in
 	if h := strings.TrimSpace(homeDir); h != "" {
 		args = append(args, "--home", h)
 	}
+	if vh := strings.TrimSpace(verdorHome); vh != "" {
+		args = append(args, "--verdor-home", vh)
+	}
 	if s := strings.TrimSpace(socketPath); s != "" {
 		args = append(args, "--socket", s)
 	}
@@ -71,10 +78,21 @@ func spawnHandoffDaemon(exePath, homeDir, socketPath string, waitLockMs int) (in
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
+	if vh := strings.TrimSpace(verdorHome); vh != "" {
+		cmd.Env = withEnvVar(os.Environ(), "VERDOR_HOME", vh)
+	}
 	configureDetachedProcess(cmd)
+	return cmd, nil
+}
 
+// spawnHandoffDaemon 以独立会话（detached）派生新版 verdor daemon 进程并携带 --wait-lock-ms 等待锁接力。
+func spawnHandoffDaemon(exePath, homeDir, verdorHome, socketPath string, waitLockMs int) (int, error) {
+	cmd, err := buildHandoffDaemonCommand(exePath, homeDir, verdorHome, socketPath, waitLockMs)
+	if err != nil {
+		return 0, err
+	}
 	if err := cmd.Start(); err != nil {
-		return 0, fmt.Errorf("app: spawn handoff daemon %q: %w", target, err)
+		return 0, fmt.Errorf("app: spawn handoff daemon %q: %w", cmd.Path, err)
 	}
 	pid := 0
 	if cmd.Process != nil {
@@ -82,6 +100,34 @@ func spawnHandoffDaemon(exePath, homeDir, socketPath string, waitLockMs int) (in
 		_ = cmd.Process.Release()
 	}
 	return pid, nil
+}
+
+func withEnvVar(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	replaced := false
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			if !replaced {
+				out = append(out, prefix+value)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, entry)
+	}
+	if !replaced {
+		out = append(out, prefix+value)
+	}
+	return out
+}
+
+func effectiveIsolatedVerdorHome(paths contracts.Paths, explicitVerdorHome string) string {
+	root := strings.TrimSpace(paths.RootDir)
+	if root != "" && !config.IsDefaultVerdorRoot(root, paths.HomeDir) {
+		return root
+	}
+	return strings.TrimSpace(explicitVerdorHome)
 }
 
 // restartSelf 在 UpdateDaemon 替换磁盘二进制后执行安全自举重启：
@@ -95,7 +141,13 @@ func (r *Runtime) restartSelf(ctx context.Context) error {
 	if install.Supervised {
 		return r.Shutdown()
 	}
-	if _, err := spawnHandoffDaemon(install.ExecutablePath, r.deps.HomeDir, r.deps.SocketPath, defaultHandoffWaitLockMs); err != nil {
+	var verdorHome string
+	if r.deps.Config != nil {
+		verdorHome = effectiveIsolatedVerdorHome(r.deps.Config.Paths(), r.deps.VerdorHome)
+	} else {
+		verdorHome = strings.TrimSpace(r.deps.VerdorHome)
+	}
+	if _, err := spawnHandoffDaemonFn(install.ExecutablePath, r.deps.HomeDir, verdorHome, r.deps.SocketPath, defaultHandoffWaitLockMs); err != nil {
 		return err
 	}
 	return r.Shutdown()
@@ -178,7 +230,8 @@ func restartRunningDaemon(
 		if exeErr != nil {
 			return nil, fmt.Errorf("locate verdor executable: %w", exeErr)
 		}
-		if _, spawnErr := spawnHandoffDaemon(exePath, homeDir, socketOverride, defaultHandoffWaitLockMs); spawnErr != nil {
+		verdorHome := effectiveIsolatedVerdorHome(paths, "")
+		if _, spawnErr := spawnHandoffDaemonFn(exePath, homeDir, verdorHome, socketOverride, defaultHandoffWaitLockMs); spawnErr != nil {
 			return nil, spawnErr
 		}
 	}

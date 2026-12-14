@@ -102,6 +102,7 @@ type RuntimeDeps struct {
 	Ephemeral       bool          // 启用 Electron 临时边车隔离模式：跳过锁与端点发布、禁用 Direct TLS 并监听父进程退出
 	SocketPath      string        // 监听的 UDS 绝对路径；在 Ephemeral 模式下必填，否则按配置与默认路径回退
 	HomeDir         string        // 可选记录 CLI 传入的 --home 覆盖目录，供锁接力重启透传给新版进程
+	VerdorHome      string        // 可选记录 CLI 传入的 --verdor-home 覆盖目录，供安装自省与锁接力重启透传
 	WaitLockTimeout time.Duration // 常驻模式等待旧进程释放主机锁的窗口时长（对应 --wait-lock-ms，默认 0，上限 60s）
 
 	InstallProbe    func() daemon.InstallInfo       // 可选覆盖宿主安装形态与可更新性探测器（默认使用 ProbeInstallInfo）
@@ -655,6 +656,10 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	pluginServer := r.deps.PluginServer
 	if pluginServer == nil {
+		pluginSocketDir, sockDirErr := config.EnsurePluginSocketDir(paths)
+		if sockDirErr != nil {
+			return fmt.Errorf("app: prepare plugin socket dir: %w", sockDirErr)
+		}
 		marketSources, _ := r.deps.Config.(contracts.MarketSourceManager)
 		broker := plugin.NewBroker(plugin.BrokerConfig{
 			ConfigManager: r.deps.Config,
@@ -662,7 +667,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			Store:         r.deps.Store,
 			Notices:       r.noticeBus,
 			PromptSink:    r.corePool,
-			SocketDir:     paths.StateDir,
+			SocketDir:     pluginSocketDir,
 			HomeDir:       paths.HomeDir,
 			StagingDir:    filepath.Join(paths.StateDir, "plugin-import-staging"),
 			HostVersion:   r.deps.DaemonVersion,
@@ -838,12 +843,20 @@ func (r *Runtime) probeInstallInfo() daemon.InstallInfo {
 		return r.deps.InstallProbe()
 	}
 	homeDir := r.deps.HomeDir
-	if homeDir == "" && r.deps.Config != nil {
-		homeDir = r.deps.Config.Paths().HomeDir
+	verdorHome := r.deps.VerdorHome
+	if r.deps.Config != nil {
+		paths := r.deps.Config.Paths()
+		if homeDir == "" {
+			homeDir = paths.HomeDir
+		}
+		if verdorHome == "" {
+			verdorHome = paths.RootDir
+		}
 	}
 	return ProbeInstallInfo(InstallProbeOptions{
-		Ephemeral: r.deps.Ephemeral,
-		HomeDir:   homeDir,
+		Ephemeral:  r.deps.Ephemeral,
+		HomeDir:    homeDir,
+		VerdorHome: verdorHome,
 	})
 }
 
@@ -1027,7 +1040,7 @@ func NewDefaultHarnessProvider(
 			corev1.HarnessKind_HARNESS_KIND_CODEX,
 			"app-server",
 			nil,
-			external.NewCodexDriver(),
+			external.NewCodexDriverWithConfig(cfg),
 		),
 	)
 	external.RegisterCuratedACPDrivers(reg, cfg)

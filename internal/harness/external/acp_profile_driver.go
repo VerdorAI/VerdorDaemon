@@ -728,7 +728,9 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 func ManagedAgentsRootDir(daemonDir string) string {
 	dir := strings.TrimSpace(daemonDir)
 	if dir == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if vh := strings.TrimSpace(os.Getenv("VERDOR_HOME")); vh != "" && filepath.IsAbs(vh) {
+			dir = filepath.Join(filepath.Clean(vh), "daemon")
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
 			dir = filepath.Join(home, ".verdor", "daemon")
 		}
 	}
