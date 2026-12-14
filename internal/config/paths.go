@@ -798,6 +798,14 @@ func ensurePrivateDir(dir string) error {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			if mkErr := os.Mkdir(dir, privateDirPerm); mkErr != nil {
+				if errors.Is(mkErr, os.ErrExist) {
+					// 并发进程（如 daemon 启动与 ctl status 同时 EnsureLayout）抢先创建时，重新 Lstat 并严格校验安全属性。
+					reInfo, reErr := os.Lstat(dir)
+					if reErr != nil {
+						return fmt.Errorf("stat private dir %s after race: %w", dir, reErr)
+					}
+					return validatePrivateDirInfo(dir, reInfo)
+				}
 				return fmt.Errorf("create private dir %s: %w", dir, mkErr)
 			}
 			// Unix 显式重设 0700 防 umask 偏宽；Windows 施加仅限当前用户及系统主体的受保护 DACL。
