@@ -29,7 +29,14 @@ func (s *NodeServer) StartHarnessAuth(req *corev1.StartHarnessAuthRequest, strea
 		return status.Error(codes.Unimplemented, "harness authentication coordinator is not configured")
 	}
 	return authProv.StartHarnessAuth(stream.Context(), req.GetProviderId(), req.GetMethodId(), func(frame *corev1.StartHarnessAuthResponse) error {
-		return stream.Send(frame)
+		if err := stream.Send(frame); err != nil {
+			return err
+		}
+		if s.noticeBus != nil && frame != nil &&
+			(frame.GetStage() == corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_COMPLETED || frame.GetCompleted()) {
+			s.noticeBus.PublishHarnessCatalogChanged(contracts.NormalizeProviderID(req.GetProviderId()), "auth_updated")
+		}
+		return nil
 	})
 }
 
@@ -48,6 +55,9 @@ func (s *NodeServer) LogoutHarness(ctx context.Context, req *corev1.LogoutHarnes
 	resp, err := authProv.LogoutHarness(ctx, req.GetProviderId())
 	if err != nil {
 		return nil, mapDomainError(err)
+	}
+	if s.noticeBus != nil {
+		s.noticeBus.PublishHarnessCatalogChanged(contracts.NormalizeProviderID(req.GetProviderId()), "logged_out")
 	}
 	return resp, nil
 }

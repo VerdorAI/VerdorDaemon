@@ -6,10 +6,34 @@ import (
 	"os"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
+
+// ErrorDomainVerdor 是 VerdorDaemon 挂载在 google.rpc.ErrorInfo 上的统一结构化错误域标识（BUG 0112）。
+const ErrorDomainVerdor = "verdor.core.v1"
+
+// errorWithReason 构造携带标准 google.rpc.ErrorInfo 的 gRPC 状态错误，供多端（Desktop/Mobile/CLI）
+// 按机器可读 reason 分流，无需正则匹配报错文案（BUG 0112）。
+func errorWithReason(code codes.Code, reason, msg string, meta ...map[string]string) error {
+	st := status.New(code, msg)
+	if reason == "" {
+		return st.Err()
+	}
+	info := &errdetails.ErrorInfo{
+		Reason: reason,
+		Domain: ErrorDomainVerdor,
+	}
+	if len(meta) > 0 && len(meta[0]) > 0 {
+		info.Metadata = meta[0]
+	}
+	if detailed, err := st.WithDetails(info); err == nil {
+		return detailed.Err()
+	}
+	return st.Err()
+}
 
 // ==============================
 // 导出身份结构与提取器
@@ -55,30 +79,37 @@ func mapDomainError(err error) error {
 	}
 	switch {
 	case errors.Is(err, contracts.ErrMountOutcomeUnknown):
-		return status.Error(codes.Unknown, contracts.ErrMountOutcomeUnknown.Error())
+		return errorWithReason(codes.Unknown, "MOUNT_OUTCOME_UNKNOWN", contracts.ErrMountOutcomeUnknown.Error())
 	case errors.Is(err, contracts.ErrWorkspacePresetConflict):
-		return status.Error(codes.Aborted, err.Error())
+		return errorWithReason(codes.Aborted, "PRESET_REVISION_MISMATCH", err.Error())
 	case errors.Is(err, contracts.ErrWorkspacePresetNameTaken):
-		return status.Error(codes.AlreadyExists, err.Error())
-	case errors.Is(err, contracts.ErrSubSessionPreset), errors.Is(err, os.ErrPermission):
-		return status.Error(codes.PermissionDenied, err.Error())
+		return errorWithReason(codes.AlreadyExists, "PRESET_NAME_TAKEN", err.Error())
+	case errors.Is(err, contracts.ErrSubSessionPreset):
+		return errorWithReason(codes.PermissionDenied, "SUBSESSION_PRESET_FORBIDDEN", err.Error())
+	case errors.Is(err, os.ErrPermission):
+		return errorWithReason(codes.PermissionDenied, "PERMISSION_DENIED", err.Error())
 	case errors.Is(err, contracts.ErrNotFound):
-		return status.Error(codes.NotFound, err.Error())
+		return errorWithReason(codes.NotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, contracts.ErrAlreadyExists):
-		return status.Error(codes.AlreadyExists, err.Error())
-	case errors.Is(err, contracts.ErrInvalidArgument), errors.Is(err, contracts.ErrConfigInvalid):
-		return status.Error(codes.InvalidArgument, err.Error())
+		return errorWithReason(codes.AlreadyExists, "ALREADY_EXISTS", err.Error())
+	case errors.Is(err, contracts.ErrConfigInvalid):
+		return errorWithReason(codes.InvalidArgument, "CONFIG_INVALID", err.Error())
+	case errors.Is(err, contracts.ErrInvalidArgument):
+		return errorWithReason(codes.InvalidArgument, "INVALID_ARGUMENT", err.Error())
 	case errors.Is(err, contracts.ErrUnsupported):
-		return status.Error(codes.Unimplemented, err.Error())
-	case errors.Is(err, contracts.ErrPreconditionFailed),
-		errors.Is(err, contracts.ErrDirtyWorktree),
-		errors.Is(err, contracts.ErrWorkspaceExternalDrift),
-		errors.Is(err, contracts.ErrInstructionLoad):
-		return status.Error(codes.FailedPrecondition, err.Error())
+		return errorWithReason(codes.Unimplemented, "UNSUPPORTED", err.Error())
+	case errors.Is(err, contracts.ErrDirtyWorktree):
+		return errorWithReason(codes.FailedPrecondition, "WORKTREE_DIRTY", err.Error())
+	case errors.Is(err, contracts.ErrWorkspaceExternalDrift):
+		return errorWithReason(codes.FailedPrecondition, "WORKSPACE_EXTERNAL_DRIFT", err.Error())
+	case errors.Is(err, contracts.ErrInstructionLoad):
+		return errorWithReason(codes.FailedPrecondition, "INSTRUCTION_LOAD_FAILED", err.Error())
+	case errors.Is(err, contracts.ErrPreconditionFailed):
+		return errorWithReason(codes.FailedPrecondition, "PRECONDITION_FAILED", err.Error())
 	case errors.Is(err, context.Canceled):
-		return status.Error(codes.Canceled, err.Error())
+		return errorWithReason(codes.Canceled, "CANCELED", err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
-		return status.Error(codes.DeadlineExceeded, err.Error())
+		return errorWithReason(codes.DeadlineExceeded, "DEADLINE_EXCEEDED", err.Error())
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}

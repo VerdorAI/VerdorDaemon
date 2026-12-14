@@ -40,7 +40,25 @@ message NoticeFrame {
     RepoRenameProposalNotice repo_rename_proposal = 24;
     QuotaThresholdNotice quota_threshold = 25;
     NoticeGapEvent notice_gap = 26;
+    ConfigChangedNotice config_changed = 27;
+    HarnessCatalogChangedNotice harness_catalog_changed = 28;
+    RepoLibraryChangedNotice repo_library_changed = 29;
   }
+}
+
+message ConfigChangedNotice {
+  string scope = 1; // "settings" | "provider" | "harness" | "mcp" | "all"
+  uint64 revision = 2;
+}
+
+message HarnessCatalogChangedNotice {
+  string provider_id = 1;
+  string action = 2; // "auth_updated" | "logged_out" | "installed" | "uninstalled" | "custom_acp_updated" | "config_updated"
+}
+
+message RepoLibraryChangedNotice {
+  string repo_id = 1;
+  string action = 2; // "registered" | "updated" | "renamed" | "unregistered"
 }
 
 // Confirmation is a user action. The proposal ID is never returned to the model.

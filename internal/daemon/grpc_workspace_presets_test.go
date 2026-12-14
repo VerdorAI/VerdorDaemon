@@ -76,13 +76,25 @@ func TestWorkspacePresetRPCAndCompatibleNotices(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(bus.history) != 3 {
-		t.Fatalf("notices: %d", len(bus.history))
-	}
+	var topoNotices, repoNotices int
 	for _, notice := range bus.history {
-		if notice.GetProjectTopologyChanged().GetAction() != "attach" {
-			t.Fatal(notice)
+		switch {
+		case notice.GetProjectTopologyChanged() != nil:
+			if notice.GetProjectTopologyChanged().GetAction() != "attach" {
+				t.Fatal(notice)
+			}
+			topoNotices++
+		case notice.GetRepoLibraryChanged() != nil:
+			if notice.GetRepoLibraryChanged().GetAction() != "registered" {
+				t.Fatal(notice)
+			}
+			repoNotices++
+		default:
+			t.Fatalf("unexpected notice: %v", notice)
 		}
+	}
+	if topoNotices != 3 || repoNotices != 4 {
+		t.Fatalf("unexpected notice counts: topo=%d repo=%d total=%d", topoNotices, repoNotices, len(bus.history))
 	}
 	after, err := pm.GetProject(ctx, proj.Project.ProjectID)
 	if err != nil || len(after.Mounts) != 4 || after.Mounts[0].MountID != proj.Mounts[0].MountID {

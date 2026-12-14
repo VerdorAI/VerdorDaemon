@@ -297,6 +297,7 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		ExternalSubagents:   a.snapshotExternalSubagents(),
 		AvailableCommands:   a.snapshotAvailableCommands(),
 		ControlMode:         a.currentControlMode(),
+		RuntimeState:        a.buildRuntimeStateLocked(),
 		Recovery: &corev1.StreamRecoveryInfo{
 			DaemonEpoch:          a.daemonEpoch,
 			EarliestAvailableSeq: earliestInRing,

@@ -186,6 +186,9 @@ message UpdateSettingsRequest {
 
 message UpdateSettingsResponse {
   GetConfigSummaryResponse summary = 1;
+  bool applied = 2;
+  uint64 revision = 3;
+  string summary_warning = 4;
 }
 
 message UpsertModelProviderRequest {

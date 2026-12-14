@@ -54,6 +54,9 @@ func (s *ProjectServer) RegisterRepo(ctx context.Context, req *corev1.RegisterRe
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
+	if s.noticeBus != nil && rec != nil {
+		s.noticeBus.PublishRepoLibraryChanged(rec.RepoID, "registered")
+	}
 	return &corev1.RegisterRepoResponse{Repo: rec.ToProto(), DescriptionPending: rec.DescriptionPending}, nil
 }
 
@@ -84,6 +87,9 @@ func (s *ProjectServer) ApplyRepoName(ctx context.Context, req *corev1.ApplyRepo
 	rec, err := pm.ApplyRepoName(ctx, req.GetRepoId(), req.GetExpectedRevision(), req.GetDisplayName())
 	if err != nil {
 		return nil, mapDomainError(err)
+	}
+	if s.noticeBus != nil && rec != nil {
+		s.noticeBus.PublishRepoLibraryChanged(rec.RepoID, "renamed")
 	}
 	return &corev1.ApplyRepoNameResponse{Repo: rec.ToProto()}, nil
 }
@@ -130,6 +136,9 @@ func (s *ProjectServer) UpdateRegisteredRepo(ctx context.Context, req *corev1.Up
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
+	if s.noticeBus != nil && rec != nil {
+		s.noticeBus.PublishRepoLibraryChanged(rec.RepoID, "updated")
+	}
 	return &corev1.UpdateRegisteredRepoResponse{Repo: rec.ToProto()}, nil
 }
 
@@ -144,6 +153,9 @@ func (s *ProjectServer) UnregisterRepo(ctx context.Context, req *corev1.Unregist
 	removed, err := s.pm.UnregisterRepo(ctx, req.GetRepoId())
 	if err != nil {
 		return nil, mapDomainError(err)
+	}
+	if removed && s.noticeBus != nil {
+		s.noticeBus.PublishRepoLibraryChanged(req.GetRepoId(), "unregistered")
 	}
 	return &corev1.UnregisterRepoResponse{Removed: removed}, nil
 }

@@ -44,7 +44,14 @@ func (s *NodeServer) InstallHarness(req *corev1.InstallHarnessRequest, stream co
 		return status.Error(codes.Unimplemented, "harness managed installer is not configured")
 	}
 	return inst.InstallHarness(ctx, req, func(frame *corev1.InstallHarnessResponse) error {
-		return stream.Send(frame)
+		if err := stream.Send(frame); err != nil {
+			return err
+		}
+		if s.noticeBus != nil && frame != nil &&
+			frame.GetStage() == corev1.HarnessInstallStage_HARNESS_INSTALL_STAGE_READY {
+			s.noticeBus.PublishHarnessCatalogChanged(pid, "installed")
+		}
+		return nil
 	})
 }
 
@@ -67,6 +74,9 @@ func (s *NodeServer) UninstallHarness(ctx context.Context, req *corev1.Uninstall
 	resp, err := inst.UninstallHarness(ctx, req.GetProviderId())
 	if err != nil {
 		return nil, mapDomainError(err)
+	}
+	if s.noticeBus != nil {
+		s.noticeBus.PublishHarnessCatalogChanged(contracts.NormalizeProviderID(req.GetProviderId()), "uninstalled")
 	}
 	return resp, nil
 }

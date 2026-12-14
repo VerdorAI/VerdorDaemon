@@ -306,6 +306,7 @@ message GetSessionSnapshotResponse {
   repeated ContinuationMarker continuation_markers = 12;
   ContinuationOperation active_continuation = 13;
   repeated ApprovalExecution approval_executions = 14;
+  SessionRuntimeState runtime_state = 15;
 }
 
 // Latest completed recap; never included in the conversation transcript.
@@ -394,7 +395,35 @@ message SessionServerFrame {
     ContinuationUpdatedEvent continuation_updated = 37;
     ContinuationCommittedEvent continuation_committed = 38;
     ApprovalExecutionChangedEvent approval_execution_changed = 39;
+    RuntimeStateChangedEvent runtime_state_changed = 40;
   }
+}
+
+enum HarnessRuntimeState {
+  HARNESS_RUNTIME_STATE_UNSPECIFIED = 0;
+  HARNESS_RUNTIME_STATE_DORMANT = 1;
+  HARNESS_RUNTIME_STATE_WAKING = 2;
+  HARNESS_RUNTIME_STATE_ACTIVE = 3;
+  HARNESS_RUNTIME_STATE_REOPENING = 4;
+}
+
+// Authoritative session runtime state projection with monotonic revision (BUG 0112).
+message SessionRuntimeState {
+  uint64 revision = 1;
+  string active_turn_id = 2;
+  TurnStatus turn_status = 3;
+  bool waiting_for_decision = 4;
+  string waiting_decision_turn_id = 5;
+  HarnessRuntimeState harness_state = 6;
+  bool mode_switch_pending = 7;
+  bool workspace_sync_pending = 8;
+  bool interrupt_pending = 9;
+  QueueUpdatedEvent queue = 10;
+  repeated ApprovalExecution approval_executions = 11;
+}
+
+message RuntimeStateChangedEvent {
+  SessionRuntimeState runtime_state = 1;
 }
 
 message SessionControlChangedEvent {
@@ -420,6 +449,7 @@ message WatchAttachedEvent {
   string provider_id = 13;
   QueueUpdatedEvent delivery_queue = 14;
   StreamRecoveryInfo recovery = 15;
+  SessionRuntimeState runtime_state = 16;
 }
 
 message SessionHeartbeatEvent {

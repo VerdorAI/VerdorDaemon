@@ -1367,10 +1367,13 @@ func (x *UpdateSettingsRequest) GetMergeFollowUp() bool {
 }
 
 type UpdateSettingsResponse struct {
-	state         protoimpl.MessageState    `protogen:"open.v1"`
-	Summary       *GetConfigSummaryResponse `protobuf:"bytes,1,opt,name=summary,proto3" json:"summary,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState    `protogen:"open.v1"`
+	Summary        *GetConfigSummaryResponse `protobuf:"bytes,1,opt,name=summary,proto3" json:"summary,omitempty"`
+	Applied        bool                      `protobuf:"varint,2,opt,name=applied,proto3" json:"applied,omitempty"`
+	Revision       uint64                    `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	SummaryWarning string                    `protobuf:"bytes,4,opt,name=summary_warning,json=summaryWarning,proto3" json:"summary_warning,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *UpdateSettingsResponse) Reset() {
@@ -1408,6 +1411,27 @@ func (x *UpdateSettingsResponse) GetSummary() *GetConfigSummaryResponse {
 		return x.Summary
 	}
 	return nil
+}
+
+func (x *UpdateSettingsResponse) GetApplied() bool {
+	if x != nil {
+		return x.Applied
+	}
+	return false
+}
+
+func (x *UpdateSettingsResponse) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *UpdateSettingsResponse) GetSummaryWarning() string {
+	if x != nil {
+		return x.SummaryWarning
+	}
+	return ""
 }
 
 type UpsertModelProviderRequest struct {
@@ -4410,9 +4434,12 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x1c_archived_worktree_max_countB\x1d\n" +
 	"\x1b_archived_worktree_ttl_daysB\x11\n" +
 	"\x0f_merge_steeringB\x12\n" +
-	"\x10_merge_follow_up\"\\\n" +
+	"\x10_merge_follow_up\"\xbb\x01\n" +
 	"\x16UpdateSettingsResponse\x12B\n" +
-	"\asummary\x18\x01 \x01(\v2(.verdor.core.v1.GetConfigSummaryResponseR\asummary\"\x97\x03\n" +
+	"\asummary\x18\x01 \x01(\v2(.verdor.core.v1.GetConfigSummaryResponseR\asummary\x12\x18\n" +
+	"\aapplied\x18\x02 \x01(\bR\aapplied\x12\x1a\n" +
+	"\brevision\x18\x03 \x01(\x04R\brevision\x12'\n" +
+	"\x0fsummary_warning\x18\x04 \x01(\tR\x0esummaryWarning\"\x97\x03\n" +
 	"\x1aUpsertModelProviderRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12\x19\n" +

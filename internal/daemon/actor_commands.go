@@ -126,7 +126,7 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 	switch cmd := req.Command.(type) {
 	case *corev1.SendSessionCommandRequest_SubmitTurn:
 		if a.session.ActiveTurnID != "" && (a.delivery.store != nil || len(a.delivery.steering) > 0) {
-			return nil, status.Error(codes.FailedPrecondition, "turn already running; use steer or follow_up")
+			return nil, errorWithReason(codes.FailedPrecondition, "SESSION_RUNNING", "turn already running; use steer or follow_up")
 		}
 		return a.handleSubmitTurn(ctx, cmdID, client, cmd.SubmitTurn)
 	case *corev1.SendSessionCommandRequest_Steer, *corev1.SendSessionCommandRequest_FollowUp:
@@ -137,10 +137,10 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 			text, target = req.GetSteer().GetText(), req.GetSteer().GetExpectedTurnId()
 		}
 		if strings.TrimSpace(text) == "" {
-			return nil, status.Error(codes.InvalidArgument, "delivery text is required")
+			return nil, errorWithReason(codes.InvalidArgument, "INVALID_ARGUMENT", "delivery text is required")
 		}
 		if target != "" && target != a.session.ActiveTurnID {
-			return nil, status.Error(codes.FailedPrecondition, "delivery target is no longer active")
+			return nil, errorWithReason(codes.FailedPrecondition, "TURN_CHANGED", "delivery target is no longer active")
 		}
 		return a.enqueueTurn(ctx, queuedTurn{commandID: cmdID, client: client, text: text, priority: priority})
 	case *corev1.SendSessionCommandRequest_ClearQueue:
@@ -537,7 +537,7 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	}
 
 	if turnID != a.session.ActiveTurnID {
-		return nil, status.Error(codes.FailedPrecondition, "interrupt target changed")
+		return nil, errorWithReason(codes.FailedPrecondition, "TURN_CHANGED", "interrupt target changed")
 	}
 	a.pauseDeliveries()
 	driverTurn := a.driverTurnID(turnID)
@@ -594,6 +594,18 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	a.session.ActiveTurnID = ""
 	a.setActiveTurnID("")
 	a.session.TurnStatus = abortedStatus
+	a.publishRuntimeStateChanged()
+	if a.noticeBus != nil {
+		// BUG 0112：中断后立即向全局 NoticeBus 广播 turn_aborted，使未订阅该会话的侧栏与其他端实时脱离 RUNNING。
+		a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+			SessionId:          a.sessionID,
+			Action:             "turn_aborted",
+			Title:              a.session.Title,
+			TurnStatus:         abortedStatus,
+			LatestSeq:          seq,
+			SpawnedBySessionId: a.session.ParentSessionID,
+		})
+	}
 	cancelReason := strings.TrimSpace(reason)
 	if cancelReason == "" {
 		cancelReason = "turn interrupted"

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -605,24 +606,44 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		handler := config.NewConfigServiceHandler(r.deps.Config, r.deps.Store).
 			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral).
 			WithBrowserSettingsHook(browserMgr)
+		var configNoticeRev atomic.Uint64
+		publishConfigChanged := func(scope string) {
+			if r.noticeBus != nil {
+				r.noticeBus.PublishConfigChanged(scope, configNoticeRev.Add(1))
+			}
+		}
 		if invalidator, ok := r.deps.Harnesses.(interface{ InvalidateKind(corev1.HarnessKind) }); ok {
 			handler.WithOnConfigMutated(func() {
 				invalidator.InvalidateKind(corev1.HarnessKind_HARNESS_KIND_BAMBOO)
 				if r.corePool != nil {
 					r.corePool.RefreshBambooSessionsConfigOptions(context.Background())
 				}
+				publishConfigChanged("settings")
 			})
 			handler.WithOnHarnessConfigMutated(func(kind corev1.HarnessKind) {
 				invalidator.InvalidateKind(kind)
+				publishConfigChanged("harness")
+				if r.noticeBus != nil {
+					r.noticeBus.PublishHarnessCatalogChanged(kind.String(), "config_updated")
+				}
 			})
 		} else if r.corePool != nil {
 			handler.WithOnConfigMutated(func() {
 				r.corePool.RefreshBambooSessionsConfigOptions(context.Background())
+				publishConfigChanged("settings")
+			})
+		} else {
+			handler.WithOnConfigMutated(func() {
+				publishConfigChanged("settings")
 			})
 		}
 		if byProvider, ok := r.deps.Harnesses.(interface{ InvalidateProvider(string) }); ok {
 			handler.WithOnProviderConfigMutated(func(providerID string) {
 				byProvider.InvalidateProvider(providerID)
+				publishConfigChanged("provider")
+				if r.noticeBus != nil {
+					r.noticeBus.PublishHarnessCatalogChanged(providerID, "config_updated")
+				}
 			})
 		}
 		if reg, ok := r.deps.Harnesses.(*harness.Registry); ok {
@@ -633,11 +654,19 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 				}
 				if spec == nil {
 					reg.Unregister(pid)
+					publishConfigChanged("harness")
+					if r.noticeBus != nil {
+						r.noticeBus.PublishHarnessCatalogChanged(pid, "custom_acp_updated")
+					}
 					return
 				}
 				slug := strings.TrimPrefix(pid, "custom:")
 				reg.Register(external.NewCustomACPProfileDriver(slug, *spec, paths.DaemonDir))
 				reg.InvalidateProvider(pid)
+				publishConfigChanged("harness")
+				if r.noticeBus != nil {
+					r.noticeBus.PublishHarnessCatalogChanged(pid, "custom_acp_updated")
+				}
 			})
 		}
 		cfgServer = handler

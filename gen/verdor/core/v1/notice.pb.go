@@ -96,6 +96,9 @@ type NoticeFrame struct {
 	//	*NoticeFrame_RepoRenameProposal
 	//	*NoticeFrame_QuotaThreshold
 	//	*NoticeFrame_NoticeGap
+	//	*NoticeFrame_ConfigChanged
+	//	*NoticeFrame_HarnessCatalogChanged
+	//	*NoticeFrame_RepoLibraryChanged
 	Payload       isNoticeFrame_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -305,6 +308,33 @@ func (x *NoticeFrame) GetNoticeGap() *NoticeGapEvent {
 	return nil
 }
 
+func (x *NoticeFrame) GetConfigChanged() *ConfigChangedNotice {
+	if x != nil {
+		if x, ok := x.Payload.(*NoticeFrame_ConfigChanged); ok {
+			return x.ConfigChanged
+		}
+	}
+	return nil
+}
+
+func (x *NoticeFrame) GetHarnessCatalogChanged() *HarnessCatalogChangedNotice {
+	if x != nil {
+		if x, ok := x.Payload.(*NoticeFrame_HarnessCatalogChanged); ok {
+			return x.HarnessCatalogChanged
+		}
+	}
+	return nil
+}
+
+func (x *NoticeFrame) GetRepoLibraryChanged() *RepoLibraryChangedNotice {
+	if x != nil {
+		if x, ok := x.Payload.(*NoticeFrame_RepoLibraryChanged); ok {
+			return x.RepoLibraryChanged
+		}
+	}
+	return nil
+}
+
 type isNoticeFrame_Payload interface {
 	isNoticeFrame_Payload()
 }
@@ -377,6 +407,18 @@ type NoticeFrame_NoticeGap struct {
 	NoticeGap *NoticeGapEvent `protobuf:"bytes,26,opt,name=notice_gap,json=noticeGap,proto3,oneof"`
 }
 
+type NoticeFrame_ConfigChanged struct {
+	ConfigChanged *ConfigChangedNotice `protobuf:"bytes,27,opt,name=config_changed,json=configChanged,proto3,oneof"`
+}
+
+type NoticeFrame_HarnessCatalogChanged struct {
+	HarnessCatalogChanged *HarnessCatalogChangedNotice `protobuf:"bytes,28,opt,name=harness_catalog_changed,json=harnessCatalogChanged,proto3,oneof"`
+}
+
+type NoticeFrame_RepoLibraryChanged struct {
+	RepoLibraryChanged *RepoLibraryChangedNotice `protobuf:"bytes,29,opt,name=repo_library_changed,json=repoLibraryChanged,proto3,oneof"`
+}
+
 func (*NoticeFrame_Heartbeat) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_SessionChanged) isNoticeFrame_Payload() {}
@@ -411,6 +453,168 @@ func (*NoticeFrame_QuotaThreshold) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_NoticeGap) isNoticeFrame_Payload() {}
 
+func (*NoticeFrame_ConfigChanged) isNoticeFrame_Payload() {}
+
+func (*NoticeFrame_HarnessCatalogChanged) isNoticeFrame_Payload() {}
+
+func (*NoticeFrame_RepoLibraryChanged) isNoticeFrame_Payload() {}
+
+type ConfigChangedNotice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Scope         string                 `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"` // "settings" | "provider" | "harness" | "mcp" | "all"
+	Revision      uint64                 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConfigChangedNotice) Reset() {
+	*x = ConfigChangedNotice{}
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConfigChangedNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConfigChangedNotice) ProtoMessage() {}
+
+func (x *ConfigChangedNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConfigChangedNotice.ProtoReflect.Descriptor instead.
+func (*ConfigChangedNotice) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ConfigChangedNotice) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *ConfigChangedNotice) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+type HarnessCatalogChangedNotice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	Action        string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"` // "auth_updated" | "logged_out" | "installed" | "uninstalled" | "custom_acp_updated" | "config_updated"
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HarnessCatalogChangedNotice) Reset() {
+	*x = HarnessCatalogChangedNotice{}
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HarnessCatalogChangedNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HarnessCatalogChangedNotice) ProtoMessage() {}
+
+func (x *HarnessCatalogChangedNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HarnessCatalogChangedNotice.ProtoReflect.Descriptor instead.
+func (*HarnessCatalogChangedNotice) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *HarnessCatalogChangedNotice) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *HarnessCatalogChangedNotice) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+type RepoLibraryChangedNotice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RepoId        string                 `protobuf:"bytes,1,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	Action        string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"` // "registered" | "updated" | "renamed" | "unregistered"
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RepoLibraryChangedNotice) Reset() {
+	*x = RepoLibraryChangedNotice{}
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RepoLibraryChangedNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RepoLibraryChangedNotice) ProtoMessage() {}
+
+func (x *RepoLibraryChangedNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RepoLibraryChangedNotice.ProtoReflect.Descriptor instead.
+func (*RepoLibraryChangedNotice) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *RepoLibraryChangedNotice) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+func (x *RepoLibraryChangedNotice) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
 // Confirmation is a user action. The proposal ID is never returned to the model.
 type RepoRenameProposalNotice struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -427,7 +631,7 @@ type RepoRenameProposalNotice struct {
 
 func (x *RepoRenameProposalNotice) Reset() {
 	*x = RepoRenameProposalNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[2]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -439,7 +643,7 @@ func (x *RepoRenameProposalNotice) String() string {
 func (*RepoRenameProposalNotice) ProtoMessage() {}
 
 func (x *RepoRenameProposalNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[2]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -452,7 +656,7 @@ func (x *RepoRenameProposalNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepoRenameProposalNotice.ProtoReflect.Descriptor instead.
 func (*RepoRenameProposalNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{2}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *RepoRenameProposalNotice) GetSessionId() string {
@@ -514,7 +718,7 @@ type RepoDescriptionNotice struct {
 
 func (x *RepoDescriptionNotice) Reset() {
 	*x = RepoDescriptionNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[3]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -526,7 +730,7 @@ func (x *RepoDescriptionNotice) String() string {
 func (*RepoDescriptionNotice) ProtoMessage() {}
 
 func (x *RepoDescriptionNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[3]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -539,7 +743,7 @@ func (x *RepoDescriptionNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepoDescriptionNotice.ProtoReflect.Descriptor instead.
 func (*RepoDescriptionNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{3}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *RepoDescriptionNotice) GetRepoId() string {
@@ -566,7 +770,7 @@ type NoticeHeartbeat struct {
 
 func (x *NoticeHeartbeat) Reset() {
 	*x = NoticeHeartbeat{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[4]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -578,7 +782,7 @@ func (x *NoticeHeartbeat) String() string {
 func (*NoticeHeartbeat) ProtoMessage() {}
 
 func (x *NoticeHeartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[4]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -591,7 +795,7 @@ func (x *NoticeHeartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NoticeHeartbeat.ProtoReflect.Descriptor instead.
 func (*NoticeHeartbeat) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{4}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *NoticeHeartbeat) GetDaemonEpoch() string {
@@ -622,7 +826,7 @@ type NoticeGapEvent struct {
 
 func (x *NoticeGapEvent) Reset() {
 	*x = NoticeGapEvent{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[5]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -634,7 +838,7 @@ func (x *NoticeGapEvent) String() string {
 func (*NoticeGapEvent) ProtoMessage() {}
 
 func (x *NoticeGapEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[5]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -647,7 +851,7 @@ func (x *NoticeGapEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NoticeGapEvent.ProtoReflect.Descriptor instead.
 func (*NoticeGapEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{5}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *NoticeGapEvent) GetRequestedAfterNoticeId() uint64 {
@@ -706,7 +910,7 @@ type SessionChangedNotice struct {
 
 func (x *SessionChangedNotice) Reset() {
 	*x = SessionChangedNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[6]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -718,7 +922,7 @@ func (x *SessionChangedNotice) String() string {
 func (*SessionChangedNotice) ProtoMessage() {}
 
 func (x *SessionChangedNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[6]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -731,7 +935,7 @@ func (x *SessionChangedNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionChangedNotice.ProtoReflect.Descriptor instead.
 func (*SessionChangedNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{6}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SessionChangedNotice) GetSessionId() string {
@@ -799,7 +1003,7 @@ type ApprovalPendingNotice struct {
 
 func (x *ApprovalPendingNotice) Reset() {
 	*x = ApprovalPendingNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[7]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -811,7 +1015,7 @@ func (x *ApprovalPendingNotice) String() string {
 func (*ApprovalPendingNotice) ProtoMessage() {}
 
 func (x *ApprovalPendingNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[7]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -824,7 +1028,7 @@ func (x *ApprovalPendingNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalPendingNotice.ProtoReflect.Descriptor instead.
 func (*ApprovalPendingNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{7}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ApprovalPendingNotice) GetSessionId() string {
@@ -944,7 +1148,7 @@ type ApprovalResolvedNotice struct {
 
 func (x *ApprovalResolvedNotice) Reset() {
 	*x = ApprovalResolvedNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[8]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -956,7 +1160,7 @@ func (x *ApprovalResolvedNotice) String() string {
 func (*ApprovalResolvedNotice) ProtoMessage() {}
 
 func (x *ApprovalResolvedNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[8]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -969,7 +1173,7 @@ func (x *ApprovalResolvedNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalResolvedNotice.ProtoReflect.Descriptor instead.
 func (*ApprovalResolvedNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{8}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ApprovalResolvedNotice) GetSessionId() string {
@@ -1014,7 +1218,7 @@ type BackgroundTaskNotice struct {
 
 func (x *BackgroundTaskNotice) Reset() {
 	*x = BackgroundTaskNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1026,7 +1230,7 @@ func (x *BackgroundTaskNotice) String() string {
 func (*BackgroundTaskNotice) ProtoMessage() {}
 
 func (x *BackgroundTaskNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1039,7 +1243,7 @@ func (x *BackgroundTaskNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackgroundTaskNotice.ProtoReflect.Descriptor instead.
 func (*BackgroundTaskNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{9}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *BackgroundTaskNotice) GetTaskId() string {
@@ -1095,7 +1299,7 @@ type DaemonStatusNotice struct {
 
 func (x *DaemonStatusNotice) Reset() {
 	*x = DaemonStatusNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1107,7 +1311,7 @@ func (x *DaemonStatusNotice) String() string {
 func (*DaemonStatusNotice) ProtoMessage() {}
 
 func (x *DaemonStatusNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1120,7 +1324,7 @@ func (x *DaemonStatusNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DaemonStatusNotice.ProtoReflect.Descriptor instead.
 func (*DaemonStatusNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{10}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *DaemonStatusNotice) GetDaemonEpoch() string {
@@ -1159,7 +1363,7 @@ type PluginStateChangedNotice struct {
 
 func (x *PluginStateChangedNotice) Reset() {
 	*x = PluginStateChangedNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1171,7 +1375,7 @@ func (x *PluginStateChangedNotice) String() string {
 func (*PluginStateChangedNotice) ProtoMessage() {}
 
 func (x *PluginStateChangedNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1184,7 +1388,7 @@ func (x *PluginStateChangedNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginStateChangedNotice.ProtoReflect.Descriptor instead.
 func (*PluginStateChangedNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{11}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *PluginStateChangedNotice) GetPluginId() string {
@@ -1254,7 +1458,7 @@ type PluginUiEffectNotice struct {
 
 func (x *PluginUiEffectNotice) Reset() {
 	*x = PluginUiEffectNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[12]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1266,7 +1470,7 @@ func (x *PluginUiEffectNotice) String() string {
 func (*PluginUiEffectNotice) ProtoMessage() {}
 
 func (x *PluginUiEffectNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[12]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1279,7 +1483,7 @@ func (x *PluginUiEffectNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginUiEffectNotice.ProtoReflect.Descriptor instead.
 func (*PluginUiEffectNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{12}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *PluginUiEffectNotice) GetPluginId() string {
@@ -1364,7 +1568,7 @@ type PluginViewPatchedNotice struct {
 
 func (x *PluginViewPatchedNotice) Reset() {
 	*x = PluginViewPatchedNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1376,7 +1580,7 @@ func (x *PluginViewPatchedNotice) String() string {
 func (*PluginViewPatchedNotice) ProtoMessage() {}
 
 func (x *PluginViewPatchedNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1389,7 +1593,7 @@ func (x *PluginViewPatchedNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginViewPatchedNotice.ProtoReflect.Descriptor instead.
 func (*PluginViewPatchedNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{13}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *PluginViewPatchedNotice) GetPluginId() string {
@@ -1431,7 +1635,7 @@ type WorkspaceFsChangedNotice struct {
 
 func (x *WorkspaceFsChangedNotice) Reset() {
 	*x = WorkspaceFsChangedNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1443,7 +1647,7 @@ func (x *WorkspaceFsChangedNotice) String() string {
 func (*WorkspaceFsChangedNotice) ProtoMessage() {}
 
 func (x *WorkspaceFsChangedNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1456,7 +1660,7 @@ func (x *WorkspaceFsChangedNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkspaceFsChangedNotice.ProtoReflect.Descriptor instead.
 func (*WorkspaceFsChangedNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{14}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *WorkspaceFsChangedNotice) GetWorkspaceRoot() string {
@@ -1495,7 +1699,7 @@ type ProjectTopologyChangedNotice struct {
 
 func (x *ProjectTopologyChangedNotice) Reset() {
 	*x = ProjectTopologyChangedNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[15]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1507,7 +1711,7 @@ func (x *ProjectTopologyChangedNotice) String() string {
 func (*ProjectTopologyChangedNotice) ProtoMessage() {}
 
 func (x *ProjectTopologyChangedNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[15]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1520,7 +1724,7 @@ func (x *ProjectTopologyChangedNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProjectTopologyChangedNotice.ProtoReflect.Descriptor instead.
 func (*ProjectTopologyChangedNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{15}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ProjectTopologyChangedNotice) GetProjectId() string {
@@ -1588,7 +1792,7 @@ type SubSessionChangedNotice struct {
 
 func (x *SubSessionChangedNotice) Reset() {
 	*x = SubSessionChangedNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[16]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1600,7 +1804,7 @@ func (x *SubSessionChangedNotice) String() string {
 func (*SubSessionChangedNotice) ProtoMessage() {}
 
 func (x *SubSessionChangedNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[16]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1613,7 +1817,7 @@ func (x *SubSessionChangedNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubSessionChangedNotice.ProtoReflect.Descriptor instead.
 func (*SubSessionChangedNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{16}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *SubSessionChangedNotice) GetSessionId() string {
@@ -1685,7 +1889,7 @@ type DaemonUpdateNotice struct {
 
 func (x *DaemonUpdateNotice) Reset() {
 	*x = DaemonUpdateNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[17]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1697,7 +1901,7 @@ func (x *DaemonUpdateNotice) String() string {
 func (*DaemonUpdateNotice) ProtoMessage() {}
 
 func (x *DaemonUpdateNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[17]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1710,7 +1914,7 @@ func (x *DaemonUpdateNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DaemonUpdateNotice.ProtoReflect.Descriptor instead.
 func (*DaemonUpdateNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{17}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *DaemonUpdateNotice) GetDaemonEpoch() string {
@@ -1763,7 +1967,7 @@ type QuotaThresholdNotice struct {
 
 func (x *QuotaThresholdNotice) Reset() {
 	*x = QuotaThresholdNotice{}
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[18]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1775,7 +1979,7 @@ func (x *QuotaThresholdNotice) String() string {
 func (*QuotaThresholdNotice) ProtoMessage() {}
 
 func (x *QuotaThresholdNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_notice_proto_msgTypes[18]
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1788,7 +1992,7 @@ func (x *QuotaThresholdNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuotaThresholdNotice.ProtoReflect.Descriptor instead.
 func (*QuotaThresholdNotice) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{18}
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *QuotaThresholdNotice) GetProviderId() string {
@@ -1840,7 +2044,7 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x1bverdor/core/v1/notice.proto\x12\x0everdor.core.v1\x1a\x1bverdor/core/v1/common.proto\x1a\x19verdor/core/v1/node.proto\x1a\x1bverdor/core/v1/plugin.proto\"q\n" +
 	"\x13WatchNoticesRequest\x12&\n" +
 	"\x0fafter_notice_id\x18\x01 \x01(\x04R\rafterNoticeId\x122\n" +
-	"\x15expected_daemon_epoch\x18\x02 \x01(\tR\x13expectedDaemonEpoch\"\xf7\v\n" +
+	"\x15expected_daemon_epoch\x18\x02 \x01(\tR\x13expectedDaemonEpoch\"\x8a\x0e\n" +
 	"\vNoticeFrame\x12\x1b\n" +
 	"\tnotice_id\x18\x01 \x01(\x04R\bnoticeId\x12*\n" +
 	"\x11timestamp_unix_ms\x18\x02 \x01(\x03R\x0ftimestampUnixMs\x12?\n" +
@@ -1862,8 +2066,21 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x14repo_rename_proposal\x18\x18 \x01(\v2(.verdor.core.v1.RepoRenameProposalNoticeH\x00R\x12repoRenameProposal\x12O\n" +
 	"\x0fquota_threshold\x18\x19 \x01(\v2$.verdor.core.v1.QuotaThresholdNoticeH\x00R\x0equotaThreshold\x12?\n" +
 	"\n" +
-	"notice_gap\x18\x1a \x01(\v2\x1e.verdor.core.v1.NoticeGapEventH\x00R\tnoticeGapB\t\n" +
-	"\apayload\"\x81\x02\n" +
+	"notice_gap\x18\x1a \x01(\v2\x1e.verdor.core.v1.NoticeGapEventH\x00R\tnoticeGap\x12L\n" +
+	"\x0econfig_changed\x18\x1b \x01(\v2#.verdor.core.v1.ConfigChangedNoticeH\x00R\rconfigChanged\x12e\n" +
+	"\x17harness_catalog_changed\x18\x1c \x01(\v2+.verdor.core.v1.HarnessCatalogChangedNoticeH\x00R\x15harnessCatalogChanged\x12\\\n" +
+	"\x14repo_library_changed\x18\x1d \x01(\v2(.verdor.core.v1.RepoLibraryChangedNoticeH\x00R\x12repoLibraryChangedB\t\n" +
+	"\apayload\"G\n" +
+	"\x13ConfigChangedNotice\x12\x14\n" +
+	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
+	"\brevision\x18\x02 \x01(\x04R\brevision\"V\n" +
+	"\x1bHarnessCatalogChangedNotice\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12\x16\n" +
+	"\x06action\x18\x02 \x01(\tR\x06action\"K\n" +
+	"\x18RepoLibraryChangedNotice\x12\x17\n" +
+	"\arepo_id\x18\x01 \x01(\tR\x06repoId\x12\x16\n" +
+	"\x06action\x18\x02 \x01(\tR\x06action\"\x81\x02\n" +
 	"\x18RepoRenameProposalNotice\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
@@ -2021,75 +2238,81 @@ func file_verdor_core_v1_notice_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_notice_proto_rawDescData
 }
 
-var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*WatchNoticesRequest)(nil),          // 0: verdor.core.v1.WatchNoticesRequest
 	(*NoticeFrame)(nil),                  // 1: verdor.core.v1.NoticeFrame
-	(*RepoRenameProposalNotice)(nil),     // 2: verdor.core.v1.RepoRenameProposalNotice
-	(*RepoDescriptionNotice)(nil),        // 3: verdor.core.v1.RepoDescriptionNotice
-	(*NoticeHeartbeat)(nil),              // 4: verdor.core.v1.NoticeHeartbeat
-	(*NoticeGapEvent)(nil),               // 5: verdor.core.v1.NoticeGapEvent
-	(*SessionChangedNotice)(nil),         // 6: verdor.core.v1.SessionChangedNotice
-	(*ApprovalPendingNotice)(nil),        // 7: verdor.core.v1.ApprovalPendingNotice
-	(*ApprovalResolvedNotice)(nil),       // 8: verdor.core.v1.ApprovalResolvedNotice
-	(*BackgroundTaskNotice)(nil),         // 9: verdor.core.v1.BackgroundTaskNotice
-	(*DaemonStatusNotice)(nil),           // 10: verdor.core.v1.DaemonStatusNotice
-	(*PluginStateChangedNotice)(nil),     // 11: verdor.core.v1.PluginStateChangedNotice
-	(*PluginUiEffectNotice)(nil),         // 12: verdor.core.v1.PluginUiEffectNotice
-	(*PluginViewPatchedNotice)(nil),      // 13: verdor.core.v1.PluginViewPatchedNotice
-	(*WorkspaceFsChangedNotice)(nil),     // 14: verdor.core.v1.WorkspaceFsChangedNotice
-	(*ProjectTopologyChangedNotice)(nil), // 15: verdor.core.v1.ProjectTopologyChangedNotice
-	(*SubSessionChangedNotice)(nil),      // 16: verdor.core.v1.SubSessionChangedNotice
-	(*DaemonUpdateNotice)(nil),           // 17: verdor.core.v1.DaemonUpdateNotice
-	(*QuotaThresholdNotice)(nil),         // 18: verdor.core.v1.QuotaThresholdNotice
-	(*StreamRecoveryInfo)(nil),           // 19: verdor.core.v1.StreamRecoveryInfo
-	(TurnStatus)(0),                      // 20: verdor.core.v1.TurnStatus
-	(HarnessKind)(0),                     // 21: verdor.core.v1.HarnessKind
-	(ApprovalDecisionKind)(0),            // 22: verdor.core.v1.ApprovalDecisionKind
-	(TaskScope)(0),                       // 23: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                      // 24: verdor.core.v1.TaskStatus
-	(PluginLifecycleState)(0),            // 25: verdor.core.v1.PluginLifecycleState
-	(*PluginViewPatch)(nil),              // 26: verdor.core.v1.PluginViewPatch
-	(SessionControlMode)(0),              // 27: verdor.core.v1.SessionControlMode
-	(DaemonUpdateStage)(0),               // 28: verdor.core.v1.DaemonUpdateStage
+	(*ConfigChangedNotice)(nil),          // 2: verdor.core.v1.ConfigChangedNotice
+	(*HarnessCatalogChangedNotice)(nil),  // 3: verdor.core.v1.HarnessCatalogChangedNotice
+	(*RepoLibraryChangedNotice)(nil),     // 4: verdor.core.v1.RepoLibraryChangedNotice
+	(*RepoRenameProposalNotice)(nil),     // 5: verdor.core.v1.RepoRenameProposalNotice
+	(*RepoDescriptionNotice)(nil),        // 6: verdor.core.v1.RepoDescriptionNotice
+	(*NoticeHeartbeat)(nil),              // 7: verdor.core.v1.NoticeHeartbeat
+	(*NoticeGapEvent)(nil),               // 8: verdor.core.v1.NoticeGapEvent
+	(*SessionChangedNotice)(nil),         // 9: verdor.core.v1.SessionChangedNotice
+	(*ApprovalPendingNotice)(nil),        // 10: verdor.core.v1.ApprovalPendingNotice
+	(*ApprovalResolvedNotice)(nil),       // 11: verdor.core.v1.ApprovalResolvedNotice
+	(*BackgroundTaskNotice)(nil),         // 12: verdor.core.v1.BackgroundTaskNotice
+	(*DaemonStatusNotice)(nil),           // 13: verdor.core.v1.DaemonStatusNotice
+	(*PluginStateChangedNotice)(nil),     // 14: verdor.core.v1.PluginStateChangedNotice
+	(*PluginUiEffectNotice)(nil),         // 15: verdor.core.v1.PluginUiEffectNotice
+	(*PluginViewPatchedNotice)(nil),      // 16: verdor.core.v1.PluginViewPatchedNotice
+	(*WorkspaceFsChangedNotice)(nil),     // 17: verdor.core.v1.WorkspaceFsChangedNotice
+	(*ProjectTopologyChangedNotice)(nil), // 18: verdor.core.v1.ProjectTopologyChangedNotice
+	(*SubSessionChangedNotice)(nil),      // 19: verdor.core.v1.SubSessionChangedNotice
+	(*DaemonUpdateNotice)(nil),           // 20: verdor.core.v1.DaemonUpdateNotice
+	(*QuotaThresholdNotice)(nil),         // 21: verdor.core.v1.QuotaThresholdNotice
+	(*StreamRecoveryInfo)(nil),           // 22: verdor.core.v1.StreamRecoveryInfo
+	(TurnStatus)(0),                      // 23: verdor.core.v1.TurnStatus
+	(HarnessKind)(0),                     // 24: verdor.core.v1.HarnessKind
+	(ApprovalDecisionKind)(0),            // 25: verdor.core.v1.ApprovalDecisionKind
+	(TaskScope)(0),                       // 26: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                      // 27: verdor.core.v1.TaskStatus
+	(PluginLifecycleState)(0),            // 28: verdor.core.v1.PluginLifecycleState
+	(*PluginViewPatch)(nil),              // 29: verdor.core.v1.PluginViewPatch
+	(SessionControlMode)(0),              // 30: verdor.core.v1.SessionControlMode
+	(DaemonUpdateStage)(0),               // 31: verdor.core.v1.DaemonUpdateStage
 }
 var file_verdor_core_v1_notice_proto_depIdxs = []int32{
-	4,  // 0: verdor.core.v1.NoticeFrame.heartbeat:type_name -> verdor.core.v1.NoticeHeartbeat
-	6,  // 1: verdor.core.v1.NoticeFrame.session_changed:type_name -> verdor.core.v1.SessionChangedNotice
-	7,  // 2: verdor.core.v1.NoticeFrame.approval_pending:type_name -> verdor.core.v1.ApprovalPendingNotice
-	8,  // 3: verdor.core.v1.NoticeFrame.approval_resolved:type_name -> verdor.core.v1.ApprovalResolvedNotice
-	9,  // 4: verdor.core.v1.NoticeFrame.background_task:type_name -> verdor.core.v1.BackgroundTaskNotice
-	10, // 5: verdor.core.v1.NoticeFrame.daemon_status:type_name -> verdor.core.v1.DaemonStatusNotice
-	11, // 6: verdor.core.v1.NoticeFrame.plugin_state_changed:type_name -> verdor.core.v1.PluginStateChangedNotice
-	12, // 7: verdor.core.v1.NoticeFrame.plugin_ui_effect:type_name -> verdor.core.v1.PluginUiEffectNotice
-	13, // 8: verdor.core.v1.NoticeFrame.plugin_view_patched:type_name -> verdor.core.v1.PluginViewPatchedNotice
-	14, // 9: verdor.core.v1.NoticeFrame.workspace_fs_changed:type_name -> verdor.core.v1.WorkspaceFsChangedNotice
-	15, // 10: verdor.core.v1.NoticeFrame.project_topology_changed:type_name -> verdor.core.v1.ProjectTopologyChangedNotice
-	16, // 11: verdor.core.v1.NoticeFrame.sub_session_changed:type_name -> verdor.core.v1.SubSessionChangedNotice
-	17, // 12: verdor.core.v1.NoticeFrame.daemon_update:type_name -> verdor.core.v1.DaemonUpdateNotice
-	3,  // 13: verdor.core.v1.NoticeFrame.repo_description:type_name -> verdor.core.v1.RepoDescriptionNotice
-	2,  // 14: verdor.core.v1.NoticeFrame.repo_rename_proposal:type_name -> verdor.core.v1.RepoRenameProposalNotice
-	18, // 15: verdor.core.v1.NoticeFrame.quota_threshold:type_name -> verdor.core.v1.QuotaThresholdNotice
-	5,  // 16: verdor.core.v1.NoticeFrame.notice_gap:type_name -> verdor.core.v1.NoticeGapEvent
-	19, // 17: verdor.core.v1.NoticeHeartbeat.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
-	19, // 18: verdor.core.v1.NoticeGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
-	20, // 19: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
-	21, // 20: verdor.core.v1.ApprovalPendingNotice.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	22, // 21: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	23, // 22: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
-	24, // 23: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
-	25, // 24: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
-	26, // 25: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
-	27, // 26: verdor.core.v1.SubSessionChangedNotice.control_mode:type_name -> verdor.core.v1.SessionControlMode
-	21, // 27: verdor.core.v1.SubSessionChangedNotice.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	28, // 28: verdor.core.v1.DaemonUpdateNotice.stage:type_name -> verdor.core.v1.DaemonUpdateStage
-	0,  // 29: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
-	1,  // 30: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
-	30, // [30:31] is the sub-list for method output_type
-	29, // [29:30] is the sub-list for method input_type
-	29, // [29:29] is the sub-list for extension type_name
-	29, // [29:29] is the sub-list for extension extendee
-	0,  // [0:29] is the sub-list for field type_name
+	7,  // 0: verdor.core.v1.NoticeFrame.heartbeat:type_name -> verdor.core.v1.NoticeHeartbeat
+	9,  // 1: verdor.core.v1.NoticeFrame.session_changed:type_name -> verdor.core.v1.SessionChangedNotice
+	10, // 2: verdor.core.v1.NoticeFrame.approval_pending:type_name -> verdor.core.v1.ApprovalPendingNotice
+	11, // 3: verdor.core.v1.NoticeFrame.approval_resolved:type_name -> verdor.core.v1.ApprovalResolvedNotice
+	12, // 4: verdor.core.v1.NoticeFrame.background_task:type_name -> verdor.core.v1.BackgroundTaskNotice
+	13, // 5: verdor.core.v1.NoticeFrame.daemon_status:type_name -> verdor.core.v1.DaemonStatusNotice
+	14, // 6: verdor.core.v1.NoticeFrame.plugin_state_changed:type_name -> verdor.core.v1.PluginStateChangedNotice
+	15, // 7: verdor.core.v1.NoticeFrame.plugin_ui_effect:type_name -> verdor.core.v1.PluginUiEffectNotice
+	16, // 8: verdor.core.v1.NoticeFrame.plugin_view_patched:type_name -> verdor.core.v1.PluginViewPatchedNotice
+	17, // 9: verdor.core.v1.NoticeFrame.workspace_fs_changed:type_name -> verdor.core.v1.WorkspaceFsChangedNotice
+	18, // 10: verdor.core.v1.NoticeFrame.project_topology_changed:type_name -> verdor.core.v1.ProjectTopologyChangedNotice
+	19, // 11: verdor.core.v1.NoticeFrame.sub_session_changed:type_name -> verdor.core.v1.SubSessionChangedNotice
+	20, // 12: verdor.core.v1.NoticeFrame.daemon_update:type_name -> verdor.core.v1.DaemonUpdateNotice
+	6,  // 13: verdor.core.v1.NoticeFrame.repo_description:type_name -> verdor.core.v1.RepoDescriptionNotice
+	5,  // 14: verdor.core.v1.NoticeFrame.repo_rename_proposal:type_name -> verdor.core.v1.RepoRenameProposalNotice
+	21, // 15: verdor.core.v1.NoticeFrame.quota_threshold:type_name -> verdor.core.v1.QuotaThresholdNotice
+	8,  // 16: verdor.core.v1.NoticeFrame.notice_gap:type_name -> verdor.core.v1.NoticeGapEvent
+	2,  // 17: verdor.core.v1.NoticeFrame.config_changed:type_name -> verdor.core.v1.ConfigChangedNotice
+	3,  // 18: verdor.core.v1.NoticeFrame.harness_catalog_changed:type_name -> verdor.core.v1.HarnessCatalogChangedNotice
+	4,  // 19: verdor.core.v1.NoticeFrame.repo_library_changed:type_name -> verdor.core.v1.RepoLibraryChangedNotice
+	22, // 20: verdor.core.v1.NoticeHeartbeat.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
+	22, // 21: verdor.core.v1.NoticeGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
+	23, // 22: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
+	24, // 23: verdor.core.v1.ApprovalPendingNotice.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	25, // 24: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	26, // 25: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
+	27, // 26: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
+	28, // 27: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
+	29, // 28: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
+	30, // 29: verdor.core.v1.SubSessionChangedNotice.control_mode:type_name -> verdor.core.v1.SessionControlMode
+	24, // 30: verdor.core.v1.SubSessionChangedNotice.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	31, // 31: verdor.core.v1.DaemonUpdateNotice.stage:type_name -> verdor.core.v1.DaemonUpdateStage
+	0,  // 32: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
+	1,  // 33: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
+	33, // [33:34] is the sub-list for method output_type
+	32, // [32:33] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_notice_proto_init() }
@@ -2118,6 +2341,9 @@ func file_verdor_core_v1_notice_proto_init() {
 		(*NoticeFrame_RepoRenameProposal)(nil),
 		(*NoticeFrame_QuotaThreshold)(nil),
 		(*NoticeFrame_NoticeGap)(nil),
+		(*NoticeFrame_ConfigChanged)(nil),
+		(*NoticeFrame_HarnessCatalogChanged)(nil),
+		(*NoticeFrame_RepoLibraryChanged)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -2125,7 +2351,7 @@ func file_verdor_core_v1_notice_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_notice_proto_rawDesc), len(file_verdor_core_v1_notice_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   19,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

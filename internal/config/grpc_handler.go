@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -78,6 +79,8 @@ type ConfigServiceHandler struct {
 	mcpReconnectFn func(context.Context, string) (contracts.McpServerRuntimeSnapshot, error)
 	pluginMCPFn    func(context.Context) []PluginMcpEntry
 	mcpRefreshFn   func(context.Context)
+
+	settingsRevision atomic.Uint64 // UpdateSettings 单调写修订号（BUG 0112）
 }
 
 // WithHubRelayHook 挂载运行时 VerdorHub 连接器热重载与状态查询接口。
@@ -280,20 +283,30 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
 		return nil, mapConfigError(err)
 	}
+	rev := h.settingsRevision.Add(1)
 	h.notifyConfigMutated()
 	if browserMutated && h.browserHook != nil {
 		h.browserHook.OnBrowserSettingsChanged(ctx)
 	}
 
+	// BUG 0112：解耦写 ACK 与读模型刷新——写盘成功即权威生效，后续 ConfigSummary 构造失败绝不反转写入结果。
 	summary, err := h.manager.ConfigSummary(ctx)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return &corev1.UpdateSettingsResponse{
+			Applied:        true,
+			Revision:       rev,
+			SummaryWarning: err.Error(),
+		}, nil
 	}
 	if h.modelCatalog != nil {
 		h.modelCatalog.EnsureFreshAsync(ctx)
 		h.modelCatalog.EnrichConfigSummary(summary)
 	}
-	return &corev1.UpdateSettingsResponse{Summary: summary}, nil
+	return &corev1.UpdateSettingsResponse{
+		Summary:  summary,
+		Applied:  true,
+		Revision: rev,
+	}, nil
 }
 
 // UpsertModelProvider 新增或替换 models.json 中的指定提供商配置，并返回脱敏后的提供商摘要。

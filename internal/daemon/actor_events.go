@@ -179,12 +179,17 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		}
 		if ev.SubagentID == "" {
+			prevWait := a.waitingForDecision
+			prevWaitTurn := a.waitingDecisionTurnID
 			if isAskQuestionToolName(ev.ToolName) {
 				a.waitingForDecision = true
 				a.waitingDecisionTurnID = turnID
 			} else if a.waitingForDecision {
 				a.waitingForDecision = false
 				a.waitingDecisionTurnID = ""
+			}
+			if a.waitingForDecision != prevWait || a.waitingDecisionTurnID != prevWaitTurn {
+				a.publishRuntimeStateChanged()
 			}
 		}
 		frame := &corev1.SessionServerFrame{
@@ -275,6 +280,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		// BUG 0097: 识别非阻塞 ask_question / AskUserQuestion（即使立即 ToolCallCompleted 也保持决策等待态）；
 		// 若工具调用失败，或后续开始了新的非提问工具，说明不再处于该次问答决策等待。
+		prevWaitDone := a.waitingForDecision
+		prevWaitTurnDone := a.waitingDecisionTurnID
 		if ev.SubagentID == "" && isAskQuestionToolName(ev.ToolName) {
 			if ev.IsError {
 				a.waitingForDecision = false
@@ -286,6 +293,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		} else if ev.SubagentID == "" && a.waitingForDecision && !isAskQuestionToolName(ev.ToolName) {
 			a.waitingForDecision = false
 			a.waitingDecisionTurnID = ""
+		}
+		if a.waitingForDecision != prevWaitDone || a.waitingDecisionTurnID != prevWaitTurnDone {
+			a.publishRuntimeStateChanged()
 		}
 		// 黄金安全边界：当所有在途工具调用落盘完成后、准备发起下一次模型请求前，
 		// 优先执行权限模式切桶重启（天然携带最新挂载目录）；否则若有待同步的虚拟项目挂载变更，执行同桶无感重连并续跑。

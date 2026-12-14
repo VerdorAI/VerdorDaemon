@@ -88,6 +88,7 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 	}
 	a.pendingWorkspaceSync = nil
 	a.stopWorkspaceSyncTimer()
+	a.reopeningHarness = true
 	a.harnessGen++
 	gen := a.harnessGen
 
@@ -95,6 +96,7 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 	oldToken := a.activeMCPToken
 	a.setHarness(nil)
 	a.activeMCPToken = ""
+	a.publishRuntimeStateChanged()
 
 	recSnapshot := a.session
 	_, dirty := a.overlayAuthoritativeProjectState(&recSnapshot)
@@ -159,13 +161,15 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 		}
 		return
 	}
+	a.reopeningHarness = false
 
 	ctx, cancel := a.contextWithStop(defaultControlRPCTimeout)
 	defer cancel()
 
 	if res.err != nil {
 		a.setHarness(nil)
-			slog.Warn("async harness reopen failed",
+		a.publishRuntimeStateChanged()
+		slog.Warn("async harness reopen failed",
 			"session_id", a.sessionID,
 			"gen", res.gen,
 			"kind", string(res.spec.kind),
@@ -182,6 +186,7 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 	a.activeMCPToken = res.mcpToken
 	a.drainingTurnID = ""
 	a.touchActivity()
+	a.publishRuntimeStateChanged()
 
 	if caps := res.harness.Capabilities(); caps != nil {
 		a.session.HarnessCapabilities = caps

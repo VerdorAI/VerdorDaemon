@@ -183,6 +183,61 @@ func (BootstrapStepStatus) EnumDescriptor() ([]byte, []int) {
 	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{2}
 }
 
+type HarnessRuntimeState int32
+
+const (
+	HarnessRuntimeState_HARNESS_RUNTIME_STATE_UNSPECIFIED HarnessRuntimeState = 0
+	HarnessRuntimeState_HARNESS_RUNTIME_STATE_DORMANT     HarnessRuntimeState = 1
+	HarnessRuntimeState_HARNESS_RUNTIME_STATE_WAKING      HarnessRuntimeState = 2
+	HarnessRuntimeState_HARNESS_RUNTIME_STATE_ACTIVE      HarnessRuntimeState = 3
+	HarnessRuntimeState_HARNESS_RUNTIME_STATE_REOPENING   HarnessRuntimeState = 4
+)
+
+// Enum value maps for HarnessRuntimeState.
+var (
+	HarnessRuntimeState_name = map[int32]string{
+		0: "HARNESS_RUNTIME_STATE_UNSPECIFIED",
+		1: "HARNESS_RUNTIME_STATE_DORMANT",
+		2: "HARNESS_RUNTIME_STATE_WAKING",
+		3: "HARNESS_RUNTIME_STATE_ACTIVE",
+		4: "HARNESS_RUNTIME_STATE_REOPENING",
+	}
+	HarnessRuntimeState_value = map[string]int32{
+		"HARNESS_RUNTIME_STATE_UNSPECIFIED": 0,
+		"HARNESS_RUNTIME_STATE_DORMANT":     1,
+		"HARNESS_RUNTIME_STATE_WAKING":      2,
+		"HARNESS_RUNTIME_STATE_ACTIVE":      3,
+		"HARNESS_RUNTIME_STATE_REOPENING":   4,
+	}
+)
+
+func (x HarnessRuntimeState) Enum() *HarnessRuntimeState {
+	p := new(HarnessRuntimeState)
+	*p = x
+	return p
+}
+
+func (x HarnessRuntimeState) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (HarnessRuntimeState) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_session_proto_enumTypes[3].Descriptor()
+}
+
+func (HarnessRuntimeState) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_session_proto_enumTypes[3]
+}
+
+func (x HarnessRuntimeState) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use HarnessRuntimeState.Descriptor instead.
+func (HarnessRuntimeState) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{3}
+}
+
 type ApprovalExecutionState int32
 
 const (
@@ -225,11 +280,11 @@ func (x ApprovalExecutionState) String() string {
 }
 
 func (ApprovalExecutionState) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[3].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[4].Descriptor()
 }
 
 func (ApprovalExecutionState) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[3]
+	return &file_verdor_core_v1_session_proto_enumTypes[4]
 }
 
 func (x ApprovalExecutionState) Number() protoreflect.EnumNumber {
@@ -238,7 +293,7 @@ func (x ApprovalExecutionState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ApprovalExecutionState.Descriptor instead.
 func (ApprovalExecutionState) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{3}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{4}
 }
 
 type DeliveryIntent int32
@@ -288,11 +343,11 @@ func (x DeliveryIntent) String() string {
 }
 
 func (DeliveryIntent) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[4].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[5].Descriptor()
 }
 
 func (DeliveryIntent) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[4]
+	return &file_verdor_core_v1_session_proto_enumTypes[5]
 }
 
 func (x DeliveryIntent) Number() protoreflect.EnumNumber {
@@ -301,7 +356,7 @@ func (x DeliveryIntent) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DeliveryIntent.Descriptor instead.
 func (DeliveryIntent) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{4}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{5}
 }
 
 type DeliveryDisposition int32
@@ -349,11 +404,11 @@ func (x DeliveryDisposition) String() string {
 }
 
 func (DeliveryDisposition) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[5].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[6].Descriptor()
 }
 
 func (DeliveryDisposition) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[5]
+	return &file_verdor_core_v1_session_proto_enumTypes[6]
 }
 
 func (x DeliveryDisposition) Number() protoreflect.EnumNumber {
@@ -362,7 +417,7 @@ func (x DeliveryDisposition) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DeliveryDisposition.Descriptor instead.
 func (DeliveryDisposition) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{5}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{6}
 }
 
 type CommandOperationState int32
@@ -410,11 +465,11 @@ func (x CommandOperationState) String() string {
 }
 
 func (CommandOperationState) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[6].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[7].Descriptor()
 }
 
 func (CommandOperationState) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[6]
+	return &file_verdor_core_v1_session_proto_enumTypes[7]
 }
 
 func (x CommandOperationState) Number() protoreflect.EnumNumber {
@@ -423,7 +478,7 @@ func (x CommandOperationState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CommandOperationState.Descriptor instead.
 func (CommandOperationState) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{6}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{7}
 }
 
 type TagOrigin int32
@@ -459,11 +514,11 @@ func (x TagOrigin) String() string {
 }
 
 func (TagOrigin) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[7].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[8].Descriptor()
 }
 
 func (TagOrigin) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[7]
+	return &file_verdor_core_v1_session_proto_enumTypes[8]
 }
 
 func (x TagOrigin) Number() protoreflect.EnumNumber {
@@ -472,7 +527,7 @@ func (x TagOrigin) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TagOrigin.Descriptor instead.
 func (TagOrigin) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{7}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{8}
 }
 
 type RollbackMode int32
@@ -511,11 +566,11 @@ func (x RollbackMode) String() string {
 }
 
 func (RollbackMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[8].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[9].Descriptor()
 }
 
 func (RollbackMode) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[8]
+	return &file_verdor_core_v1_session_proto_enumTypes[9]
 }
 
 func (x RollbackMode) Number() protoreflect.EnumNumber {
@@ -524,7 +579,7 @@ func (x RollbackMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RollbackMode.Descriptor instead.
 func (RollbackMode) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{8}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{9}
 }
 
 type SessionArchiveFilter int32
@@ -563,11 +618,11 @@ func (x SessionArchiveFilter) String() string {
 }
 
 func (SessionArchiveFilter) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[9].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[10].Descriptor()
 }
 
 func (SessionArchiveFilter) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[9]
+	return &file_verdor_core_v1_session_proto_enumTypes[10]
 }
 
 func (x SessionArchiveFilter) Number() protoreflect.EnumNumber {
@@ -576,7 +631,7 @@ func (x SessionArchiveFilter) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SessionArchiveFilter.Descriptor instead.
 func (SessionArchiveFilter) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{9}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{10}
 }
 
 type ArchiveWorktreeState int32
@@ -612,11 +667,11 @@ func (x ArchiveWorktreeState) String() string {
 }
 
 func (ArchiveWorktreeState) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[10].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[11].Descriptor()
 }
 
 func (ArchiveWorktreeState) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[10]
+	return &file_verdor_core_v1_session_proto_enumTypes[11]
 }
 
 func (x ArchiveWorktreeState) Number() protoreflect.EnumNumber {
@@ -625,7 +680,7 @@ func (x ArchiveWorktreeState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ArchiveWorktreeState.Descriptor instead.
 func (ArchiveWorktreeState) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{10}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{11}
 }
 
 type ArchiveRecoveryMode int32
@@ -667,11 +722,11 @@ func (x ArchiveRecoveryMode) String() string {
 }
 
 func (ArchiveRecoveryMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[11].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[12].Descriptor()
 }
 
 func (ArchiveRecoveryMode) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[11]
+	return &file_verdor_core_v1_session_proto_enumTypes[12]
 }
 
 func (x ArchiveRecoveryMode) Number() protoreflect.EnumNumber {
@@ -680,7 +735,7 @@ func (x ArchiveRecoveryMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ArchiveRecoveryMode.Descriptor instead.
 func (ArchiveRecoveryMode) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{11}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{12}
 }
 
 type ExternalPurgeStatus int32
@@ -722,11 +777,11 @@ func (x ExternalPurgeStatus) String() string {
 }
 
 func (ExternalPurgeStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[12].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[13].Descriptor()
 }
 
 func (ExternalPurgeStatus) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[12]
+	return &file_verdor_core_v1_session_proto_enumTypes[13]
 }
 
 func (x ExternalPurgeStatus) Number() protoreflect.EnumNumber {
@@ -735,7 +790,7 @@ func (x ExternalPurgeStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ExternalPurgeStatus.Descriptor instead.
 func (ExternalPurgeStatus) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{12}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{13}
 }
 
 type ContinuationMode int32
@@ -771,11 +826,11 @@ func (x ContinuationMode) String() string {
 }
 
 func (ContinuationMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[13].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[14].Descriptor()
 }
 
 func (ContinuationMode) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[13]
+	return &file_verdor_core_v1_session_proto_enumTypes[14]
 }
 
 func (x ContinuationMode) Number() protoreflect.EnumNumber {
@@ -784,7 +839,7 @@ func (x ContinuationMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ContinuationMode.Descriptor instead.
 func (ContinuationMode) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{13}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{14}
 }
 
 type ContinuationReason int32
@@ -823,11 +878,11 @@ func (x ContinuationReason) String() string {
 }
 
 func (ContinuationReason) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[14].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[15].Descriptor()
 }
 
 func (ContinuationReason) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[14]
+	return &file_verdor_core_v1_session_proto_enumTypes[15]
 }
 
 func (x ContinuationReason) Number() protoreflect.EnumNumber {
@@ -836,7 +891,7 @@ func (x ContinuationReason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ContinuationReason.Descriptor instead.
 func (ContinuationReason) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{14}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{15}
 }
 
 type ContinuationPhase int32
@@ -887,11 +942,11 @@ func (x ContinuationPhase) String() string {
 }
 
 func (ContinuationPhase) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[15].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[16].Descriptor()
 }
 
 func (ContinuationPhase) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[15]
+	return &file_verdor_core_v1_session_proto_enumTypes[16]
 }
 
 func (x ContinuationPhase) Number() protoreflect.EnumNumber {
@@ -900,7 +955,7 @@ func (x ContinuationPhase) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ContinuationPhase.Descriptor instead.
 func (ContinuationPhase) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{15}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{16}
 }
 
 type ContinuationErrorCode int32
@@ -972,11 +1027,11 @@ func (x ContinuationErrorCode) String() string {
 }
 
 func (ContinuationErrorCode) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_session_proto_enumTypes[16].Descriptor()
+	return file_verdor_core_v1_session_proto_enumTypes[17].Descriptor()
 }
 
 func (ContinuationErrorCode) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_session_proto_enumTypes[16]
+	return &file_verdor_core_v1_session_proto_enumTypes[17]
 }
 
 func (x ContinuationErrorCode) Number() protoreflect.EnumNumber {
@@ -985,7 +1040,7 @@ func (x ContinuationErrorCode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ContinuationErrorCode.Descriptor instead.
 func (ContinuationErrorCode) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{16}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{17}
 }
 
 type TextContentBlock struct {
@@ -3057,6 +3112,7 @@ type GetSessionSnapshotResponse struct {
 	ContinuationMarkers []*ContinuationMarker       `protobuf:"bytes,12,rep,name=continuation_markers,json=continuationMarkers,proto3" json:"continuation_markers,omitempty"`
 	ActiveContinuation  *ContinuationOperation      `protobuf:"bytes,13,opt,name=active_continuation,json=activeContinuation,proto3" json:"active_continuation,omitempty"`
 	ApprovalExecutions  []*ApprovalExecution        `protobuf:"bytes,14,rep,name=approval_executions,json=approvalExecutions,proto3" json:"approval_executions,omitempty"`
+	RuntimeState        *SessionRuntimeState        `protobuf:"bytes,15,opt,name=runtime_state,json=runtimeState,proto3" json:"runtime_state,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -3185,6 +3241,13 @@ func (x *GetSessionSnapshotResponse) GetActiveContinuation() *ContinuationOperat
 func (x *GetSessionSnapshotResponse) GetApprovalExecutions() []*ApprovalExecution {
 	if x != nil {
 		return x.ApprovalExecutions
+	}
+	return nil
+}
+
+func (x *GetSessionSnapshotResponse) GetRuntimeState() *SessionRuntimeState {
+	if x != nil {
+		return x.RuntimeState
 	}
 	return nil
 }
@@ -3724,6 +3787,7 @@ type SessionServerFrame struct {
 	//	*SessionServerFrame_ContinuationUpdated
 	//	*SessionServerFrame_ContinuationCommitted
 	//	*SessionServerFrame_ApprovalExecutionChanged
+	//	*SessionServerFrame_RuntimeStateChanged
 	Event         isSessionServerFrame_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4064,6 +4128,15 @@ func (x *SessionServerFrame) GetApprovalExecutionChanged() *ApprovalExecutionCha
 	return nil
 }
 
+func (x *SessionServerFrame) GetRuntimeStateChanged() *RuntimeStateChangedEvent {
+	if x != nil {
+		if x, ok := x.Event.(*SessionServerFrame_RuntimeStateChanged); ok {
+			return x.RuntimeStateChanged
+		}
+	}
+	return nil
+}
+
 type isSessionServerFrame_Event interface {
 	isSessionServerFrame_Event()
 }
@@ -4188,6 +4261,10 @@ type SessionServerFrame_ApprovalExecutionChanged struct {
 	ApprovalExecutionChanged *ApprovalExecutionChangedEvent `protobuf:"bytes,39,opt,name=approval_execution_changed,json=approvalExecutionChanged,proto3,oneof"`
 }
 
+type SessionServerFrame_RuntimeStateChanged struct {
+	RuntimeStateChanged *RuntimeStateChangedEvent `protobuf:"bytes,40,opt,name=runtime_state_changed,json=runtimeStateChanged,proto3,oneof"`
+}
+
 func (*SessionServerFrame_WatchAttached) isSessionServerFrame_Event() {}
 
 func (*SessionServerFrame_Heartbeat) isSessionServerFrame_Event() {}
@@ -4248,6 +4325,177 @@ func (*SessionServerFrame_ContinuationCommitted) isSessionServerFrame_Event() {}
 
 func (*SessionServerFrame_ApprovalExecutionChanged) isSessionServerFrame_Event() {}
 
+func (*SessionServerFrame_RuntimeStateChanged) isSessionServerFrame_Event() {}
+
+// Authoritative session runtime state projection with monotonic revision (BUG 0112).
+type SessionRuntimeState struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	Revision              uint64                 `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	ActiveTurnId          string                 `protobuf:"bytes,2,opt,name=active_turn_id,json=activeTurnId,proto3" json:"active_turn_id,omitempty"`
+	TurnStatus            TurnStatus             `protobuf:"varint,3,opt,name=turn_status,json=turnStatus,proto3,enum=verdor.core.v1.TurnStatus" json:"turn_status,omitempty"`
+	WaitingForDecision    bool                   `protobuf:"varint,4,opt,name=waiting_for_decision,json=waitingForDecision,proto3" json:"waiting_for_decision,omitempty"`
+	WaitingDecisionTurnId string                 `protobuf:"bytes,5,opt,name=waiting_decision_turn_id,json=waitingDecisionTurnId,proto3" json:"waiting_decision_turn_id,omitempty"`
+	HarnessState          HarnessRuntimeState    `protobuf:"varint,6,opt,name=harness_state,json=harnessState,proto3,enum=verdor.core.v1.HarnessRuntimeState" json:"harness_state,omitempty"`
+	ModeSwitchPending     bool                   `protobuf:"varint,7,opt,name=mode_switch_pending,json=modeSwitchPending,proto3" json:"mode_switch_pending,omitempty"`
+	WorkspaceSyncPending  bool                   `protobuf:"varint,8,opt,name=workspace_sync_pending,json=workspaceSyncPending,proto3" json:"workspace_sync_pending,omitempty"`
+	InterruptPending      bool                   `protobuf:"varint,9,opt,name=interrupt_pending,json=interruptPending,proto3" json:"interrupt_pending,omitempty"`
+	Queue                 *QueueUpdatedEvent     `protobuf:"bytes,10,opt,name=queue,proto3" json:"queue,omitempty"`
+	ApprovalExecutions    []*ApprovalExecution   `protobuf:"bytes,11,rep,name=approval_executions,json=approvalExecutions,proto3" json:"approval_executions,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *SessionRuntimeState) Reset() {
+	*x = SessionRuntimeState{}
+	mi := &file_verdor_core_v1_session_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionRuntimeState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionRuntimeState) ProtoMessage() {}
+
+func (x *SessionRuntimeState) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_session_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionRuntimeState.ProtoReflect.Descriptor instead.
+func (*SessionRuntimeState) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *SessionRuntimeState) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *SessionRuntimeState) GetActiveTurnId() string {
+	if x != nil {
+		return x.ActiveTurnId
+	}
+	return ""
+}
+
+func (x *SessionRuntimeState) GetTurnStatus() TurnStatus {
+	if x != nil {
+		return x.TurnStatus
+	}
+	return TurnStatus_TURN_STATUS_UNSPECIFIED
+}
+
+func (x *SessionRuntimeState) GetWaitingForDecision() bool {
+	if x != nil {
+		return x.WaitingForDecision
+	}
+	return false
+}
+
+func (x *SessionRuntimeState) GetWaitingDecisionTurnId() string {
+	if x != nil {
+		return x.WaitingDecisionTurnId
+	}
+	return ""
+}
+
+func (x *SessionRuntimeState) GetHarnessState() HarnessRuntimeState {
+	if x != nil {
+		return x.HarnessState
+	}
+	return HarnessRuntimeState_HARNESS_RUNTIME_STATE_UNSPECIFIED
+}
+
+func (x *SessionRuntimeState) GetModeSwitchPending() bool {
+	if x != nil {
+		return x.ModeSwitchPending
+	}
+	return false
+}
+
+func (x *SessionRuntimeState) GetWorkspaceSyncPending() bool {
+	if x != nil {
+		return x.WorkspaceSyncPending
+	}
+	return false
+}
+
+func (x *SessionRuntimeState) GetInterruptPending() bool {
+	if x != nil {
+		return x.InterruptPending
+	}
+	return false
+}
+
+func (x *SessionRuntimeState) GetQueue() *QueueUpdatedEvent {
+	if x != nil {
+		return x.Queue
+	}
+	return nil
+}
+
+func (x *SessionRuntimeState) GetApprovalExecutions() []*ApprovalExecution {
+	if x != nil {
+		return x.ApprovalExecutions
+	}
+	return nil
+}
+
+type RuntimeStateChangedEvent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RuntimeState  *SessionRuntimeState   `protobuf:"bytes,1,opt,name=runtime_state,json=runtimeState,proto3" json:"runtime_state,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RuntimeStateChangedEvent) Reset() {
+	*x = RuntimeStateChangedEvent{}
+	mi := &file_verdor_core_v1_session_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimeStateChangedEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimeStateChangedEvent) ProtoMessage() {}
+
+func (x *RuntimeStateChangedEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_session_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimeStateChangedEvent.ProtoReflect.Descriptor instead.
+func (*RuntimeStateChangedEvent) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *RuntimeStateChangedEvent) GetRuntimeState() *SessionRuntimeState {
+	if x != nil {
+		return x.RuntimeState
+	}
+	return nil
+}
+
 type SessionControlChangedEvent struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	PreviousMode      SessionControlMode     `protobuf:"varint,1,opt,name=previous_mode,json=previousMode,proto3,enum=verdor.core.v1.SessionControlMode" json:"previous_mode,omitempty"`
@@ -4260,7 +4508,7 @@ type SessionControlChangedEvent struct {
 
 func (x *SessionControlChangedEvent) Reset() {
 	*x = SessionControlChangedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[30]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4272,7 +4520,7 @@ func (x *SessionControlChangedEvent) String() string {
 func (*SessionControlChangedEvent) ProtoMessage() {}
 
 func (x *SessionControlChangedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[30]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4285,7 +4533,7 @@ func (x *SessionControlChangedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionControlChangedEvent.ProtoReflect.Descriptor instead.
 func (*SessionControlChangedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{30}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *SessionControlChangedEvent) GetPreviousMode() SessionControlMode {
@@ -4333,13 +4581,14 @@ type WatchAttachedEvent struct {
 	ProviderId          string                      `protobuf:"bytes,13,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
 	DeliveryQueue       *QueueUpdatedEvent          `protobuf:"bytes,14,opt,name=delivery_queue,json=deliveryQueue,proto3" json:"delivery_queue,omitempty"`
 	Recovery            *StreamRecoveryInfo         `protobuf:"bytes,15,opt,name=recovery,proto3" json:"recovery,omitempty"`
+	RuntimeState        *SessionRuntimeState        `protobuf:"bytes,16,opt,name=runtime_state,json=runtimeState,proto3" json:"runtime_state,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
 
 func (x *WatchAttachedEvent) Reset() {
 	*x = WatchAttachedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[31]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4351,7 +4600,7 @@ func (x *WatchAttachedEvent) String() string {
 func (*WatchAttachedEvent) ProtoMessage() {}
 
 func (x *WatchAttachedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[31]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4364,7 +4613,7 @@ func (x *WatchAttachedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchAttachedEvent.ProtoReflect.Descriptor instead.
 func (*WatchAttachedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{31}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *WatchAttachedEvent) GetDaemonEpoch() string {
@@ -4472,6 +4721,13 @@ func (x *WatchAttachedEvent) GetRecovery() *StreamRecoveryInfo {
 	return nil
 }
 
+func (x *WatchAttachedEvent) GetRuntimeState() *SessionRuntimeState {
+	if x != nil {
+		return x.RuntimeState
+	}
+	return nil
+}
+
 type SessionHeartbeatEvent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DaemonEpoch   string                 `protobuf:"bytes,1,opt,name=daemon_epoch,json=daemonEpoch,proto3" json:"daemon_epoch,omitempty"`
@@ -4482,7 +4738,7 @@ type SessionHeartbeatEvent struct {
 
 func (x *SessionHeartbeatEvent) Reset() {
 	*x = SessionHeartbeatEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[32]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4494,7 +4750,7 @@ func (x *SessionHeartbeatEvent) String() string {
 func (*SessionHeartbeatEvent) ProtoMessage() {}
 
 func (x *SessionHeartbeatEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[32]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4507,7 +4763,7 @@ func (x *SessionHeartbeatEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionHeartbeatEvent.ProtoReflect.Descriptor instead.
 func (*SessionHeartbeatEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{32}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *SessionHeartbeatEvent) GetDaemonEpoch() string {
@@ -4537,7 +4793,7 @@ type StreamGapEvent struct {
 
 func (x *StreamGapEvent) Reset() {
 	*x = StreamGapEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[33]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4549,7 +4805,7 @@ func (x *StreamGapEvent) String() string {
 func (*StreamGapEvent) ProtoMessage() {}
 
 func (x *StreamGapEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[33]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4562,7 +4818,7 @@ func (x *StreamGapEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamGapEvent.ProtoReflect.Descriptor instead.
 func (*StreamGapEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{33}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *StreamGapEvent) GetRequestedAfterSeq() uint64 {
@@ -4616,7 +4872,7 @@ type UserTurnCommittedEvent struct {
 
 func (x *UserTurnCommittedEvent) Reset() {
 	*x = UserTurnCommittedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4628,7 +4884,7 @@ func (x *UserTurnCommittedEvent) String() string {
 func (*UserTurnCommittedEvent) ProtoMessage() {}
 
 func (x *UserTurnCommittedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4641,7 +4897,7 @@ func (x *UserTurnCommittedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserTurnCommittedEvent.ProtoReflect.Descriptor instead.
 func (*UserTurnCommittedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{34}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *UserTurnCommittedEvent) GetMessageId() string {
@@ -4714,7 +4970,7 @@ type SteerCommittedEvent struct {
 
 func (x *SteerCommittedEvent) Reset() {
 	*x = SteerCommittedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4726,7 +4982,7 @@ func (x *SteerCommittedEvent) String() string {
 func (*SteerCommittedEvent) ProtoMessage() {}
 
 func (x *SteerCommittedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4739,7 +4995,7 @@ func (x *SteerCommittedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SteerCommittedEvent.ProtoReflect.Descriptor instead.
 func (*SteerCommittedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{35}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *SteerCommittedEvent) GetClientCmdId() string {
@@ -4795,7 +5051,7 @@ type FollowUpCommittedEvent struct {
 
 func (x *FollowUpCommittedEvent) Reset() {
 	*x = FollowUpCommittedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[36]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4807,7 +5063,7 @@ func (x *FollowUpCommittedEvent) String() string {
 func (*FollowUpCommittedEvent) ProtoMessage() {}
 
 func (x *FollowUpCommittedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[36]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4820,7 +5076,7 @@ func (x *FollowUpCommittedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FollowUpCommittedEvent.ProtoReflect.Descriptor instead.
 func (*FollowUpCommittedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{36}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *FollowUpCommittedEvent) GetClientCmdId() string {
@@ -4855,7 +5111,7 @@ type TurnAbortedEvent struct {
 
 func (x *TurnAbortedEvent) Reset() {
 	*x = TurnAbortedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[37]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4867,7 +5123,7 @@ func (x *TurnAbortedEvent) String() string {
 func (*TurnAbortedEvent) ProtoMessage() {}
 
 func (x *TurnAbortedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[37]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4880,7 +5136,7 @@ func (x *TurnAbortedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnAbortedEvent.ProtoReflect.Descriptor instead.
 func (*TurnAbortedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{37}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *TurnAbortedEvent) GetClientCmdId() string {
@@ -4915,7 +5171,7 @@ type TextDeltaEvent struct {
 
 func (x *TextDeltaEvent) Reset() {
 	*x = TextDeltaEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[38]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4927,7 +5183,7 @@ func (x *TextDeltaEvent) String() string {
 func (*TextDeltaEvent) ProtoMessage() {}
 
 func (x *TextDeltaEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[38]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4940,7 +5196,7 @@ func (x *TextDeltaEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextDeltaEvent.ProtoReflect.Descriptor instead.
 func (*TextDeltaEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{38}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *TextDeltaEvent) GetItemId() string {
@@ -4975,7 +5231,7 @@ type ThinkingDeltaEvent struct {
 
 func (x *ThinkingDeltaEvent) Reset() {
 	*x = ThinkingDeltaEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[39]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4987,7 +5243,7 @@ func (x *ThinkingDeltaEvent) String() string {
 func (*ThinkingDeltaEvent) ProtoMessage() {}
 
 func (x *ThinkingDeltaEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[39]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5000,7 +5256,7 @@ func (x *ThinkingDeltaEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ThinkingDeltaEvent.ProtoReflect.Descriptor instead.
 func (*ThinkingDeltaEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{39}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ThinkingDeltaEvent) GetItemId() string {
@@ -5039,7 +5295,7 @@ type ToolCallStartedEvent struct {
 
 func (x *ToolCallStartedEvent) Reset() {
 	*x = ToolCallStartedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[40]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5051,7 +5307,7 @@ func (x *ToolCallStartedEvent) String() string {
 func (*ToolCallStartedEvent) ProtoMessage() {}
 
 func (x *ToolCallStartedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[40]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5064,7 +5320,7 @@ func (x *ToolCallStartedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCallStartedEvent.ProtoReflect.Descriptor instead.
 func (*ToolCallStartedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{40}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ToolCallStartedEvent) GetToolCallId() string {
@@ -5129,7 +5385,7 @@ type ToolCallDeltaEvent struct {
 
 func (x *ToolCallDeltaEvent) Reset() {
 	*x = ToolCallDeltaEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[41]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5141,7 +5397,7 @@ func (x *ToolCallDeltaEvent) String() string {
 func (*ToolCallDeltaEvent) ProtoMessage() {}
 
 func (x *ToolCallDeltaEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[41]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5154,7 +5410,7 @@ func (x *ToolCallDeltaEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCallDeltaEvent.ProtoReflect.Descriptor instead.
 func (*ToolCallDeltaEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{41}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ToolCallDeltaEvent) GetToolCallId() string {
@@ -5207,7 +5463,7 @@ type ToolCallCompletedEvent struct {
 
 func (x *ToolCallCompletedEvent) Reset() {
 	*x = ToolCallCompletedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[42]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5219,7 +5475,7 @@ func (x *ToolCallCompletedEvent) String() string {
 func (*ToolCallCompletedEvent) ProtoMessage() {}
 
 func (x *ToolCallCompletedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[42]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5232,7 +5488,7 @@ func (x *ToolCallCompletedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCallCompletedEvent.ProtoReflect.Descriptor instead.
 func (*ToolCallCompletedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{42}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *ToolCallCompletedEvent) GetToolCallId() string {
@@ -5293,7 +5549,7 @@ type ApprovalRequestedEvent struct {
 
 func (x *ApprovalRequestedEvent) Reset() {
 	*x = ApprovalRequestedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[43]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5305,7 +5561,7 @@ func (x *ApprovalRequestedEvent) String() string {
 func (*ApprovalRequestedEvent) ProtoMessage() {}
 
 func (x *ApprovalRequestedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[43]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5318,7 +5574,7 @@ func (x *ApprovalRequestedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalRequestedEvent.ProtoReflect.Descriptor instead.
 func (*ApprovalRequestedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{43}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ApprovalRequestedEvent) GetApproval() *PendingApproval {
@@ -5343,7 +5599,7 @@ type ApprovalResolvedEvent struct {
 
 func (x *ApprovalResolvedEvent) Reset() {
 	*x = ApprovalResolvedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[44]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5355,7 +5611,7 @@ func (x *ApprovalResolvedEvent) String() string {
 func (*ApprovalResolvedEvent) ProtoMessage() {}
 
 func (x *ApprovalResolvedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[44]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5368,7 +5624,7 @@ func (x *ApprovalResolvedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalResolvedEvent.ProtoReflect.Descriptor instead.
 func (*ApprovalResolvedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{44}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ApprovalResolvedEvent) GetApprovalId() string {
@@ -5436,7 +5692,7 @@ type ApprovalExecution struct {
 
 func (x *ApprovalExecution) Reset() {
 	*x = ApprovalExecution{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[45]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5448,7 +5704,7 @@ func (x *ApprovalExecution) String() string {
 func (*ApprovalExecution) ProtoMessage() {}
 
 func (x *ApprovalExecution) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[45]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5461,7 +5717,7 @@ func (x *ApprovalExecution) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalExecution.ProtoReflect.Descriptor instead.
 func (*ApprovalExecution) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{45}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ApprovalExecution) GetApprovalId() string {
@@ -5529,7 +5785,7 @@ type ApprovalExecutionChangedEvent struct {
 
 func (x *ApprovalExecutionChangedEvent) Reset() {
 	*x = ApprovalExecutionChangedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[46]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5541,7 +5797,7 @@ func (x *ApprovalExecutionChangedEvent) String() string {
 func (*ApprovalExecutionChangedEvent) ProtoMessage() {}
 
 func (x *ApprovalExecutionChangedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[46]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5554,7 +5810,7 @@ func (x *ApprovalExecutionChangedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalExecutionChangedEvent.ProtoReflect.Descriptor instead.
 func (*ApprovalExecutionChangedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{46}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ApprovalExecutionChangedEvent) GetExecution() *ApprovalExecution {
@@ -5580,7 +5836,7 @@ type ContextWindowMetrics struct {
 
 func (x *ContextWindowMetrics) Reset() {
 	*x = ContextWindowMetrics{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[47]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5592,7 +5848,7 @@ func (x *ContextWindowMetrics) String() string {
 func (*ContextWindowMetrics) ProtoMessage() {}
 
 func (x *ContextWindowMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[47]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5605,7 +5861,7 @@ func (x *ContextWindowMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContextWindowMetrics.ProtoReflect.Descriptor instead.
 func (*ContextWindowMetrics) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{47}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ContextWindowMetrics) GetUsedTokens() uint64 {
@@ -5675,7 +5931,7 @@ type UsageUpdatedEvent struct {
 
 func (x *UsageUpdatedEvent) Reset() {
 	*x = UsageUpdatedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[48]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5687,7 +5943,7 @@ func (x *UsageUpdatedEvent) String() string {
 func (*UsageUpdatedEvent) ProtoMessage() {}
 
 func (x *UsageUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[48]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5700,7 +5956,7 @@ func (x *UsageUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*UsageUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{48}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *UsageUpdatedEvent) GetTurnUsage() *UsageMetrics {
@@ -5737,7 +5993,7 @@ type TurnSettledEvent struct {
 
 func (x *TurnSettledEvent) Reset() {
 	*x = TurnSettledEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[49]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5749,7 +6005,7 @@ func (x *TurnSettledEvent) String() string {
 func (*TurnSettledEvent) ProtoMessage() {}
 
 func (x *TurnSettledEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[49]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5762,7 +6018,7 @@ func (x *TurnSettledEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnSettledEvent.ProtoReflect.Descriptor instead.
 func (*TurnSettledEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{49}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *TurnSettledEvent) GetStatus() TurnStatus {
@@ -5812,7 +6068,7 @@ type SlashCommandOutputEvent struct {
 
 func (x *SlashCommandOutputEvent) Reset() {
 	*x = SlashCommandOutputEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[50]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5824,7 +6080,7 @@ func (x *SlashCommandOutputEvent) String() string {
 func (*SlashCommandOutputEvent) ProtoMessage() {}
 
 func (x *SlashCommandOutputEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[50]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5837,7 +6093,7 @@ func (x *SlashCommandOutputEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SlashCommandOutputEvent.ProtoReflect.Descriptor instead.
 func (*SlashCommandOutputEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{50}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *SlashCommandOutputEvent) GetCommand() string {
@@ -5879,7 +6135,7 @@ type SystemNoticeEvent struct {
 
 func (x *SystemNoticeEvent) Reset() {
 	*x = SystemNoticeEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[51]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5891,7 +6147,7 @@ func (x *SystemNoticeEvent) String() string {
 func (*SystemNoticeEvent) ProtoMessage() {}
 
 func (x *SystemNoticeEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[51]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5904,7 +6160,7 @@ func (x *SystemNoticeEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SystemNoticeEvent.ProtoReflect.Descriptor instead.
 func (*SystemNoticeEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{51}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *SystemNoticeEvent) GetLevel() string {
@@ -5937,7 +6193,7 @@ type ConfigOptionsUpdatedEvent struct {
 
 func (x *ConfigOptionsUpdatedEvent) Reset() {
 	*x = ConfigOptionsUpdatedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[52]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5949,7 +6205,7 @@ func (x *ConfigOptionsUpdatedEvent) String() string {
 func (*ConfigOptionsUpdatedEvent) ProtoMessage() {}
 
 func (x *ConfigOptionsUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[52]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5962,7 +6218,7 @@ func (x *ConfigOptionsUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigOptionsUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*ConfigOptionsUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{52}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ConfigOptionsUpdatedEvent) GetConfigOptions() []*SessionConfigOption {
@@ -5983,7 +6239,7 @@ type DeliveryIssue struct {
 
 func (x *DeliveryIssue) Reset() {
 	*x = DeliveryIssue{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[53]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5995,7 +6251,7 @@ func (x *DeliveryIssue) String() string {
 func (*DeliveryIssue) ProtoMessage() {}
 
 func (x *DeliveryIssue) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[53]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6008,7 +6264,7 @@ func (x *DeliveryIssue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeliveryIssue.ProtoReflect.Descriptor instead.
 func (*DeliveryIssue) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{53}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *DeliveryIssue) GetDeliveryId() string {
@@ -6054,7 +6310,7 @@ type QueueUpdatedEvent struct {
 
 func (x *QueueUpdatedEvent) Reset() {
 	*x = QueueUpdatedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[54]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6066,7 +6322,7 @@ func (x *QueueUpdatedEvent) String() string {
 func (*QueueUpdatedEvent) ProtoMessage() {}
 
 func (x *QueueUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[54]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6079,7 +6335,7 @@ func (x *QueueUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueueUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*QueueUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{54}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *QueueUpdatedEvent) GetSteering() []string {
@@ -6177,7 +6433,7 @@ type ExternalSubagentSnapshot struct {
 
 func (x *ExternalSubagentSnapshot) Reset() {
 	*x = ExternalSubagentSnapshot{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[55]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6189,7 +6445,7 @@ func (x *ExternalSubagentSnapshot) String() string {
 func (*ExternalSubagentSnapshot) ProtoMessage() {}
 
 func (x *ExternalSubagentSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[55]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6202,7 +6458,7 @@ func (x *ExternalSubagentSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExternalSubagentSnapshot.ProtoReflect.Descriptor instead.
 func (*ExternalSubagentSnapshot) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{55}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *ExternalSubagentSnapshot) GetSubagentId() string {
@@ -6284,7 +6540,7 @@ type SubagentUpdatedEvent struct {
 
 func (x *SubagentUpdatedEvent) Reset() {
 	*x = SubagentUpdatedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[56]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6296,7 +6552,7 @@ func (x *SubagentUpdatedEvent) String() string {
 func (*SubagentUpdatedEvent) ProtoMessage() {}
 
 func (x *SubagentUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[56]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6309,7 +6565,7 @@ func (x *SubagentUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubagentUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*SubagentUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{56}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *SubagentUpdatedEvent) GetSubagent() *ExternalSubagentSnapshot {
@@ -6332,7 +6588,7 @@ type SubagentMessageEvent struct {
 
 func (x *SubagentMessageEvent) Reset() {
 	*x = SubagentMessageEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[57]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6344,7 +6600,7 @@ func (x *SubagentMessageEvent) String() string {
 func (*SubagentMessageEvent) ProtoMessage() {}
 
 func (x *SubagentMessageEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[57]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6357,7 +6613,7 @@ func (x *SubagentMessageEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubagentMessageEvent.ProtoReflect.Descriptor instead.
 func (*SubagentMessageEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{57}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *SubagentMessageEvent) GetMessageId() string {
@@ -6407,7 +6663,7 @@ type CompactionUpdatedEvent struct {
 
 func (x *CompactionUpdatedEvent) Reset() {
 	*x = CompactionUpdatedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[58]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6419,7 +6675,7 @@ func (x *CompactionUpdatedEvent) String() string {
 func (*CompactionUpdatedEvent) ProtoMessage() {}
 
 func (x *CompactionUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[58]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6432,7 +6688,7 @@ func (x *CompactionUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompactionUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*CompactionUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{58}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *CompactionUpdatedEvent) GetCompactionId() string {
@@ -6472,7 +6728,7 @@ type AvailableCommandsUpdatedEvent struct {
 
 func (x *AvailableCommandsUpdatedEvent) Reset() {
 	*x = AvailableCommandsUpdatedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[59]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6484,7 +6740,7 @@ func (x *AvailableCommandsUpdatedEvent) String() string {
 func (*AvailableCommandsUpdatedEvent) ProtoMessage() {}
 
 func (x *AvailableCommandsUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[59]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6497,7 +6753,7 @@ func (x *AvailableCommandsUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AvailableCommandsUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*AvailableCommandsUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{59}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *AvailableCommandsUpdatedEvent) GetCommands() []*SlashCommandInfo {
@@ -6534,7 +6790,7 @@ type SendSessionCommandRequest struct {
 
 func (x *SendSessionCommandRequest) Reset() {
 	*x = SendSessionCommandRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[60]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6546,7 +6802,7 @@ func (x *SendSessionCommandRequest) String() string {
 func (*SendSessionCommandRequest) ProtoMessage() {}
 
 func (x *SendSessionCommandRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[60]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6559,7 +6815,7 @@ func (x *SendSessionCommandRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendSessionCommandRequest.ProtoReflect.Descriptor instead.
 func (*SendSessionCommandRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{60}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *SendSessionCommandRequest) GetSessionId() string {
@@ -6802,7 +7058,7 @@ type DeliverTurnCommand struct {
 
 func (x *DeliverTurnCommand) Reset() {
 	*x = DeliverTurnCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[61]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6814,7 +7070,7 @@ func (x *DeliverTurnCommand) String() string {
 func (*DeliverTurnCommand) ProtoMessage() {}
 
 func (x *DeliverTurnCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[61]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6827,7 +7083,7 @@ func (x *DeliverTurnCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeliverTurnCommand.ProtoReflect.Descriptor instead.
 func (*DeliverTurnCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{61}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *DeliverTurnCommand) GetContent() *SubmitTurnCommand {
@@ -6868,7 +7124,7 @@ type TakeoverSessionCommand struct {
 
 func (x *TakeoverSessionCommand) Reset() {
 	*x = TakeoverSessionCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[62]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6880,7 +7136,7 @@ func (x *TakeoverSessionCommand) String() string {
 func (*TakeoverSessionCommand) ProtoMessage() {}
 
 func (x *TakeoverSessionCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[62]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6893,7 +7149,7 @@ func (x *TakeoverSessionCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TakeoverSessionCommand.ProtoReflect.Descriptor instead.
 func (*TakeoverSessionCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{62}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *TakeoverSessionCommand) GetInterruptActiveTurn() bool {
@@ -6920,7 +7176,7 @@ type ReleaseSessionControlCommand struct {
 
 func (x *ReleaseSessionControlCommand) Reset() {
 	*x = ReleaseSessionControlCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[63]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6932,7 +7188,7 @@ func (x *ReleaseSessionControlCommand) String() string {
 func (*ReleaseSessionControlCommand) ProtoMessage() {}
 
 func (x *ReleaseSessionControlCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[63]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6945,7 +7201,7 @@ func (x *ReleaseSessionControlCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseSessionControlCommand.ProtoReflect.Descriptor instead.
 func (*ReleaseSessionControlCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{63}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *ReleaseSessionControlCommand) GetInterruptIfRunning() bool {
@@ -6976,7 +7232,7 @@ type SubmitTurnCommand struct {
 
 func (x *SubmitTurnCommand) Reset() {
 	*x = SubmitTurnCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[64]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6988,7 +7244,7 @@ func (x *SubmitTurnCommand) String() string {
 func (*SubmitTurnCommand) ProtoMessage() {}
 
 func (x *SubmitTurnCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[64]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7001,7 +7257,7 @@ func (x *SubmitTurnCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitTurnCommand.ProtoReflect.Descriptor instead.
 func (*SubmitTurnCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{64}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *SubmitTurnCommand) GetPrompt() string {
@@ -7060,7 +7316,7 @@ type SteerCommand struct {
 
 func (x *SteerCommand) Reset() {
 	*x = SteerCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[65]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7072,7 +7328,7 @@ func (x *SteerCommand) String() string {
 func (*SteerCommand) ProtoMessage() {}
 
 func (x *SteerCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[65]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7085,7 +7341,7 @@ func (x *SteerCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SteerCommand.ProtoReflect.Descriptor instead.
 func (*SteerCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{65}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *SteerCommand) GetText() string {
@@ -7145,7 +7401,7 @@ type FollowUpCommand struct {
 
 func (x *FollowUpCommand) Reset() {
 	*x = FollowUpCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[66]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7157,7 +7413,7 @@ func (x *FollowUpCommand) String() string {
 func (*FollowUpCommand) ProtoMessage() {}
 
 func (x *FollowUpCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[66]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7170,7 +7426,7 @@ func (x *FollowUpCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FollowUpCommand.ProtoReflect.Descriptor instead.
 func (*FollowUpCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{66}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *FollowUpCommand) GetText() string {
@@ -7232,7 +7488,7 @@ type InterruptCommand struct {
 
 func (x *InterruptCommand) Reset() {
 	*x = InterruptCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[67]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7244,7 +7500,7 @@ func (x *InterruptCommand) String() string {
 func (*InterruptCommand) ProtoMessage() {}
 
 func (x *InterruptCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[67]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7257,7 +7513,7 @@ func (x *InterruptCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InterruptCommand.ProtoReflect.Descriptor instead.
 func (*InterruptCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{67}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *InterruptCommand) GetTurnId() string {
@@ -7287,7 +7543,7 @@ type ResolveApprovalCommand struct {
 
 func (x *ResolveApprovalCommand) Reset() {
 	*x = ResolveApprovalCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[68]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7299,7 +7555,7 @@ func (x *ResolveApprovalCommand) String() string {
 func (*ResolveApprovalCommand) ProtoMessage() {}
 
 func (x *ResolveApprovalCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[68]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7312,7 +7568,7 @@ func (x *ResolveApprovalCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveApprovalCommand.ProtoReflect.Descriptor instead.
 func (*ResolveApprovalCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{68}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *ResolveApprovalCommand) GetApprovalId() string {
@@ -7358,7 +7614,7 @@ type ClearQueueCommand struct {
 
 func (x *ClearQueueCommand) Reset() {
 	*x = ClearQueueCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[69]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7370,7 +7626,7 @@ func (x *ClearQueueCommand) String() string {
 func (*ClearQueueCommand) ProtoMessage() {}
 
 func (x *ClearQueueCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[69]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7383,7 +7639,7 @@ func (x *ClearQueueCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearQueueCommand.ProtoReflect.Descriptor instead.
 func (*ClearQueueCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{69}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{71}
 }
 
 // A distinct command prevents older servers interpreting a single withdrawal as clear-all.
@@ -7403,7 +7659,7 @@ type ManageDeliveryCommand struct {
 
 func (x *ManageDeliveryCommand) Reset() {
 	*x = ManageDeliveryCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[70]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7415,7 +7671,7 @@ func (x *ManageDeliveryCommand) String() string {
 func (*ManageDeliveryCommand) ProtoMessage() {}
 
 func (x *ManageDeliveryCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[70]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7428,7 +7684,7 @@ func (x *ManageDeliveryCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManageDeliveryCommand.ProtoReflect.Descriptor instead.
 func (*ManageDeliveryCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{70}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *ManageDeliveryCommand) GetAcknowledgeDeliveryId() string {
@@ -7496,7 +7752,7 @@ type CancelSubagentCommand struct {
 
 func (x *CancelSubagentCommand) Reset() {
 	*x = CancelSubagentCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[71]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7508,7 +7764,7 @@ func (x *CancelSubagentCommand) String() string {
 func (*CancelSubagentCommand) ProtoMessage() {}
 
 func (x *CancelSubagentCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[71]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7521,7 +7777,7 @@ func (x *CancelSubagentCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelSubagentCommand.ProtoReflect.Descriptor instead.
 func (*CancelSubagentCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{71}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *CancelSubagentCommand) GetSubagentId() string {
@@ -7542,7 +7798,7 @@ type SlashCommand struct {
 
 func (x *SlashCommand) Reset() {
 	*x = SlashCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[72]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7554,7 +7810,7 @@ func (x *SlashCommand) String() string {
 func (*SlashCommand) ProtoMessage() {}
 
 func (x *SlashCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[72]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7567,7 +7823,7 @@ func (x *SlashCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SlashCommand.ProtoReflect.Descriptor instead.
 func (*SlashCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{72}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *SlashCommand) GetName() string {
@@ -7603,7 +7859,7 @@ type SetSessionConfigOptionCommand struct {
 
 func (x *SetSessionConfigOptionCommand) Reset() {
 	*x = SetSessionConfigOptionCommand{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[73]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7615,7 +7871,7 @@ func (x *SetSessionConfigOptionCommand) String() string {
 func (*SetSessionConfigOptionCommand) ProtoMessage() {}
 
 func (x *SetSessionConfigOptionCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[73]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7628,7 +7884,7 @@ func (x *SetSessionConfigOptionCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetSessionConfigOptionCommand.ProtoReflect.Descriptor instead.
 func (*SetSessionConfigOptionCommand) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{73}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *SetSessionConfigOptionCommand) GetOptionId() string {
@@ -7681,7 +7937,7 @@ type SendSessionCommandResponse struct {
 
 func (x *SendSessionCommandResponse) Reset() {
 	*x = SendSessionCommandResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[74]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7693,7 +7949,7 @@ func (x *SendSessionCommandResponse) String() string {
 func (*SendSessionCommandResponse) ProtoMessage() {}
 
 func (x *SendSessionCommandResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[74]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7706,7 +7962,7 @@ func (x *SendSessionCommandResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendSessionCommandResponse.ProtoReflect.Descriptor instead.
 func (*SendSessionCommandResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{74}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *SendSessionCommandResponse) GetStatus() CommandAckStatus {
@@ -7817,7 +8073,7 @@ type GetSessionCommandResultRequest struct {
 
 func (x *GetSessionCommandResultRequest) Reset() {
 	*x = GetSessionCommandResultRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[75]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7829,7 +8085,7 @@ func (x *GetSessionCommandResultRequest) String() string {
 func (*GetSessionCommandResultRequest) ProtoMessage() {}
 
 func (x *GetSessionCommandResultRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[75]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7842,7 +8098,7 @@ func (x *GetSessionCommandResultRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSessionCommandResultRequest.ProtoReflect.Descriptor instead.
 func (*GetSessionCommandResultRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{75}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *GetSessionCommandResultRequest) GetSessionId() string {
@@ -7879,7 +8135,7 @@ type GetSessionCommandResultResponse struct {
 
 func (x *GetSessionCommandResultResponse) Reset() {
 	*x = GetSessionCommandResultResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[76]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7891,7 +8147,7 @@ func (x *GetSessionCommandResultResponse) String() string {
 func (*GetSessionCommandResultResponse) ProtoMessage() {}
 
 func (x *GetSessionCommandResultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[76]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7904,7 +8160,7 @@ func (x *GetSessionCommandResultResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSessionCommandResultResponse.ProtoReflect.Descriptor instead.
 func (*GetSessionCommandResultResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{76}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *GetSessionCommandResultResponse) GetFound() bool {
@@ -8005,7 +8261,7 @@ type SessionTagDefinition struct {
 
 func (x *SessionTagDefinition) Reset() {
 	*x = SessionTagDefinition{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[77]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8017,7 +8273,7 @@ func (x *SessionTagDefinition) String() string {
 func (*SessionTagDefinition) ProtoMessage() {}
 
 func (x *SessionTagDefinition) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[77]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8030,7 +8286,7 @@ func (x *SessionTagDefinition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionTagDefinition.ProtoReflect.Descriptor instead.
 func (*SessionTagDefinition) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{77}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *SessionTagDefinition) GetTagId() string {
@@ -8091,7 +8347,7 @@ type SessionTagBinding struct {
 
 func (x *SessionTagBinding) Reset() {
 	*x = SessionTagBinding{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[78]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8103,7 +8359,7 @@ func (x *SessionTagBinding) String() string {
 func (*SessionTagBinding) ProtoMessage() {}
 
 func (x *SessionTagBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[78]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8116,7 +8372,7 @@ func (x *SessionTagBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionTagBinding.ProtoReflect.Descriptor instead.
 func (*SessionTagBinding) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{78}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *SessionTagBinding) GetTagId() string {
@@ -8191,7 +8447,7 @@ type UpdateSessionMetadataRequest struct {
 
 func (x *UpdateSessionMetadataRequest) Reset() {
 	*x = UpdateSessionMetadataRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[79]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8203,7 +8459,7 @@ func (x *UpdateSessionMetadataRequest) String() string {
 func (*UpdateSessionMetadataRequest) ProtoMessage() {}
 
 func (x *UpdateSessionMetadataRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[79]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8216,7 +8472,7 @@ func (x *UpdateSessionMetadataRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateSessionMetadataRequest.ProtoReflect.Descriptor instead.
 func (*UpdateSessionMetadataRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{79}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *UpdateSessionMetadataRequest) GetSessionId() string {
@@ -8284,7 +8540,7 @@ type UpdateSessionMetadataResponse struct {
 
 func (x *UpdateSessionMetadataResponse) Reset() {
 	*x = UpdateSessionMetadataResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[80]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8296,7 +8552,7 @@ func (x *UpdateSessionMetadataResponse) String() string {
 func (*UpdateSessionMetadataResponse) ProtoMessage() {}
 
 func (x *UpdateSessionMetadataResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[80]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8309,7 +8565,7 @@ func (x *UpdateSessionMetadataResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateSessionMetadataResponse.ProtoReflect.Descriptor instead.
 func (*UpdateSessionMetadataResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{80}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *UpdateSessionMetadataResponse) GetSession() *SessionSummary {
@@ -8327,7 +8583,7 @@ type ListTagDefinitionsRequest struct {
 
 func (x *ListTagDefinitionsRequest) Reset() {
 	*x = ListTagDefinitionsRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[81]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8339,7 +8595,7 @@ func (x *ListTagDefinitionsRequest) String() string {
 func (*ListTagDefinitionsRequest) ProtoMessage() {}
 
 func (x *ListTagDefinitionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[81]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8352,7 +8608,7 @@ func (x *ListTagDefinitionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTagDefinitionsRequest.ProtoReflect.Descriptor instead.
 func (*ListTagDefinitionsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{81}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{83}
 }
 
 type ListTagDefinitionsResponse struct {
@@ -8364,7 +8620,7 @@ type ListTagDefinitionsResponse struct {
 
 func (x *ListTagDefinitionsResponse) Reset() {
 	*x = ListTagDefinitionsResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[82]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8376,7 +8632,7 @@ func (x *ListTagDefinitionsResponse) String() string {
 func (*ListTagDefinitionsResponse) ProtoMessage() {}
 
 func (x *ListTagDefinitionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[82]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8389,7 +8645,7 @@ func (x *ListTagDefinitionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTagDefinitionsResponse.ProtoReflect.Descriptor instead.
 func (*ListTagDefinitionsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{82}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *ListTagDefinitionsResponse) GetTags() []*SessionTagDefinition {
@@ -8411,7 +8667,7 @@ type UpsertTagDefinitionRequest struct {
 
 func (x *UpsertTagDefinitionRequest) Reset() {
 	*x = UpsertTagDefinitionRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[83]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8423,7 +8679,7 @@ func (x *UpsertTagDefinitionRequest) String() string {
 func (*UpsertTagDefinitionRequest) ProtoMessage() {}
 
 func (x *UpsertTagDefinitionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[83]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8436,7 +8692,7 @@ func (x *UpsertTagDefinitionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertTagDefinitionRequest.ProtoReflect.Descriptor instead.
 func (*UpsertTagDefinitionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{83}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *UpsertTagDefinitionRequest) GetTagId() string {
@@ -8476,7 +8732,7 @@ type UpsertTagDefinitionResponse struct {
 
 func (x *UpsertTagDefinitionResponse) Reset() {
 	*x = UpsertTagDefinitionResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[84]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8488,7 +8744,7 @@ func (x *UpsertTagDefinitionResponse) String() string {
 func (*UpsertTagDefinitionResponse) ProtoMessage() {}
 
 func (x *UpsertTagDefinitionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[84]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8501,7 +8757,7 @@ func (x *UpsertTagDefinitionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertTagDefinitionResponse.ProtoReflect.Descriptor instead.
 func (*UpsertTagDefinitionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{84}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *UpsertTagDefinitionResponse) GetTag() *SessionTagDefinition {
@@ -8520,7 +8776,7 @@ type DeleteTagDefinitionRequest struct {
 
 func (x *DeleteTagDefinitionRequest) Reset() {
 	*x = DeleteTagDefinitionRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[85]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8532,7 +8788,7 @@ func (x *DeleteTagDefinitionRequest) String() string {
 func (*DeleteTagDefinitionRequest) ProtoMessage() {}
 
 func (x *DeleteTagDefinitionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[85]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8545,7 +8801,7 @@ func (x *DeleteTagDefinitionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTagDefinitionRequest.ProtoReflect.Descriptor instead.
 func (*DeleteTagDefinitionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{85}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *DeleteTagDefinitionRequest) GetTagId() string {
@@ -8563,7 +8819,7 @@ type DeleteTagDefinitionResponse struct {
 
 func (x *DeleteTagDefinitionResponse) Reset() {
 	*x = DeleteTagDefinitionResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[86]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8575,7 +8831,7 @@ func (x *DeleteTagDefinitionResponse) String() string {
 func (*DeleteTagDefinitionResponse) ProtoMessage() {}
 
 func (x *DeleteTagDefinitionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[86]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8588,7 +8844,7 @@ func (x *DeleteTagDefinitionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTagDefinitionResponse.ProtoReflect.Descriptor instead.
 func (*DeleteTagDefinitionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{86}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{88}
 }
 
 type SessionForkPoint struct {
@@ -8604,7 +8860,7 @@ type SessionForkPoint struct {
 
 func (x *SessionForkPoint) Reset() {
 	*x = SessionForkPoint{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[87]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8616,7 +8872,7 @@ func (x *SessionForkPoint) String() string {
 func (*SessionForkPoint) ProtoMessage() {}
 
 func (x *SessionForkPoint) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[87]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8629,7 +8885,7 @@ func (x *SessionForkPoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionForkPoint.ProtoReflect.Descriptor instead.
 func (*SessionForkPoint) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{87}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *SessionForkPoint) GetEntryId() string {
@@ -8676,7 +8932,7 @@ type ListSessionForkPointsRequest struct {
 
 func (x *ListSessionForkPointsRequest) Reset() {
 	*x = ListSessionForkPointsRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[88]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8688,7 +8944,7 @@ func (x *ListSessionForkPointsRequest) String() string {
 func (*ListSessionForkPointsRequest) ProtoMessage() {}
 
 func (x *ListSessionForkPointsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[88]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8701,7 +8957,7 @@ func (x *ListSessionForkPointsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSessionForkPointsRequest.ProtoReflect.Descriptor instead.
 func (*ListSessionForkPointsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{88}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *ListSessionForkPointsRequest) GetSessionId() string {
@@ -8721,7 +8977,7 @@ type ListSessionForkPointsResponse struct {
 
 func (x *ListSessionForkPointsResponse) Reset() {
 	*x = ListSessionForkPointsResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[89]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8733,7 +8989,7 @@ func (x *ListSessionForkPointsResponse) String() string {
 func (*ListSessionForkPointsResponse) ProtoMessage() {}
 
 func (x *ListSessionForkPointsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[89]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8746,7 +9002,7 @@ func (x *ListSessionForkPointsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSessionForkPointsResponse.ProtoReflect.Descriptor instead.
 func (*ListSessionForkPointsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{89}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *ListSessionForkPointsResponse) GetPoints() []*SessionForkPoint {
@@ -8774,7 +9030,7 @@ type ForkSessionRequest struct {
 
 func (x *ForkSessionRequest) Reset() {
 	*x = ForkSessionRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[90]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8786,7 +9042,7 @@ func (x *ForkSessionRequest) String() string {
 func (*ForkSessionRequest) ProtoMessage() {}
 
 func (x *ForkSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[90]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8799,7 +9055,7 @@ func (x *ForkSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForkSessionRequest.ProtoReflect.Descriptor instead.
 func (*ForkSessionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{90}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *ForkSessionRequest) GetSessionId() string {
@@ -8833,7 +9089,7 @@ type ForkSessionResponse struct {
 
 func (x *ForkSessionResponse) Reset() {
 	*x = ForkSessionResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[91]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8845,7 +9101,7 @@ func (x *ForkSessionResponse) String() string {
 func (*ForkSessionResponse) ProtoMessage() {}
 
 func (x *ForkSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[91]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8858,7 +9114,7 @@ func (x *ForkSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForkSessionResponse.ProtoReflect.Descriptor instead.
 func (*ForkSessionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{91}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *ForkSessionResponse) GetSession() *SessionSummary {
@@ -8888,7 +9144,7 @@ type RollbackSessionRequest struct {
 
 func (x *RollbackSessionRequest) Reset() {
 	*x = RollbackSessionRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[92]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8900,7 +9156,7 @@ func (x *RollbackSessionRequest) String() string {
 func (*RollbackSessionRequest) ProtoMessage() {}
 
 func (x *RollbackSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[92]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8913,7 +9169,7 @@ func (x *RollbackSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RollbackSessionRequest.ProtoReflect.Descriptor instead.
 func (*RollbackSessionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{92}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *RollbackSessionRequest) GetSessionId() string {
@@ -8967,7 +9223,7 @@ type RollbackSessionResponse struct {
 
 func (x *RollbackSessionResponse) Reset() {
 	*x = RollbackSessionResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[93]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8979,7 +9235,7 @@ func (x *RollbackSessionResponse) String() string {
 func (*RollbackSessionResponse) ProtoMessage() {}
 
 func (x *RollbackSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[93]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8992,7 +9248,7 @@ func (x *RollbackSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RollbackSessionResponse.ProtoReflect.Descriptor instead.
 func (*RollbackSessionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{93}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *RollbackSessionResponse) GetSession() *SessionSummary {
@@ -9061,7 +9317,7 @@ type RedoSessionRequest struct {
 
 func (x *RedoSessionRequest) Reset() {
 	*x = RedoSessionRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[94]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9073,7 +9329,7 @@ func (x *RedoSessionRequest) String() string {
 func (*RedoSessionRequest) ProtoMessage() {}
 
 func (x *RedoSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[94]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9086,7 +9342,7 @@ func (x *RedoSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RedoSessionRequest.ProtoReflect.Descriptor instead.
 func (*RedoSessionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{94}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *RedoSessionRequest) GetSessionId() string {
@@ -9116,7 +9372,7 @@ type RedoSessionResponse struct {
 
 func (x *RedoSessionResponse) Reset() {
 	*x = RedoSessionResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[95]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9128,7 +9384,7 @@ func (x *RedoSessionResponse) String() string {
 func (*RedoSessionResponse) ProtoMessage() {}
 
 func (x *RedoSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[95]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9141,7 +9397,7 @@ func (x *RedoSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RedoSessionResponse.ProtoReflect.Descriptor instead.
 func (*RedoSessionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{95}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *RedoSessionResponse) GetSession() *SessionSummary {
@@ -9197,7 +9453,7 @@ type SessionRolledBackEvent struct {
 
 func (x *SessionRolledBackEvent) Reset() {
 	*x = SessionRolledBackEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[96]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9209,7 +9465,7 @@ func (x *SessionRolledBackEvent) String() string {
 func (*SessionRolledBackEvent) ProtoMessage() {}
 
 func (x *SessionRolledBackEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[96]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9222,7 +9478,7 @@ func (x *SessionRolledBackEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionRolledBackEvent.ProtoReflect.Descriptor instead.
 func (*SessionRolledBackEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{96}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *SessionRolledBackEvent) GetMode() RollbackMode {
@@ -9308,7 +9564,7 @@ type SessionRedoneEvent struct {
 
 func (x *SessionRedoneEvent) Reset() {
 	*x = SessionRedoneEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[97]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9320,7 +9576,7 @@ func (x *SessionRedoneEvent) String() string {
 func (*SessionRedoneEvent) ProtoMessage() {}
 
 func (x *SessionRedoneEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[97]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9333,7 +9589,7 @@ func (x *SessionRedoneEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionRedoneEvent.ProtoReflect.Descriptor instead.
 func (*SessionRedoneEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{97}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *SessionRedoneEvent) GetRestoredMessages() []*StoredMessage {
@@ -9387,7 +9643,7 @@ type CheckpointFileChange struct {
 
 func (x *CheckpointFileChange) Reset() {
 	*x = CheckpointFileChange{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[98]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9399,7 +9655,7 @@ func (x *CheckpointFileChange) String() string {
 func (*CheckpointFileChange) ProtoMessage() {}
 
 func (x *CheckpointFileChange) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[98]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9412,7 +9668,7 @@ func (x *CheckpointFileChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckpointFileChange.ProtoReflect.Descriptor instead.
 func (*CheckpointFileChange) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{98}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *CheckpointFileChange) GetMountKey() string {
@@ -9489,7 +9745,7 @@ type TurnCheckpointSummary struct {
 
 func (x *TurnCheckpointSummary) Reset() {
 	*x = TurnCheckpointSummary{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[99]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9501,7 +9757,7 @@ func (x *TurnCheckpointSummary) String() string {
 func (*TurnCheckpointSummary) ProtoMessage() {}
 
 func (x *TurnCheckpointSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[99]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9514,7 +9770,7 @@ func (x *TurnCheckpointSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnCheckpointSummary.ProtoReflect.Descriptor instead.
 func (*TurnCheckpointSummary) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{99}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *TurnCheckpointSummary) GetTurnId() string {
@@ -9597,7 +9853,7 @@ type ListTurnCheckpointsRequest struct {
 
 func (x *ListTurnCheckpointsRequest) Reset() {
 	*x = ListTurnCheckpointsRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[100]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9609,7 +9865,7 @@ func (x *ListTurnCheckpointsRequest) String() string {
 func (*ListTurnCheckpointsRequest) ProtoMessage() {}
 
 func (x *ListTurnCheckpointsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[100]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9622,7 +9878,7 @@ func (x *ListTurnCheckpointsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTurnCheckpointsRequest.ProtoReflect.Descriptor instead.
 func (*ListTurnCheckpointsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{100}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *ListTurnCheckpointsRequest) GetSessionId() string {
@@ -9650,7 +9906,7 @@ type ListTurnCheckpointsResponse struct {
 
 func (x *ListTurnCheckpointsResponse) Reset() {
 	*x = ListTurnCheckpointsResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[101]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9662,7 +9918,7 @@ func (x *ListTurnCheckpointsResponse) String() string {
 func (*ListTurnCheckpointsResponse) ProtoMessage() {}
 
 func (x *ListTurnCheckpointsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[101]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9675,7 +9931,7 @@ func (x *ListTurnCheckpointsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTurnCheckpointsResponse.ProtoReflect.Descriptor instead.
 func (*ListTurnCheckpointsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{101}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *ListTurnCheckpointsResponse) GetCheckpoints() []*TurnCheckpointSummary {
@@ -9713,7 +9969,7 @@ type GetTurnCheckpointDiffRequest struct {
 
 func (x *GetTurnCheckpointDiffRequest) Reset() {
 	*x = GetTurnCheckpointDiffRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[102]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9725,7 +9981,7 @@ func (x *GetTurnCheckpointDiffRequest) String() string {
 func (*GetTurnCheckpointDiffRequest) ProtoMessage() {}
 
 func (x *GetTurnCheckpointDiffRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[102]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9738,7 +9994,7 @@ func (x *GetTurnCheckpointDiffRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTurnCheckpointDiffRequest.ProtoReflect.Descriptor instead.
 func (*GetTurnCheckpointDiffRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{102}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *GetTurnCheckpointDiffRequest) GetSessionId() string {
@@ -9796,7 +10052,7 @@ type GetTurnCheckpointDiffResponse struct {
 
 func (x *GetTurnCheckpointDiffResponse) Reset() {
 	*x = GetTurnCheckpointDiffResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[103]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9808,7 +10064,7 @@ func (x *GetTurnCheckpointDiffResponse) String() string {
 func (*GetTurnCheckpointDiffResponse) ProtoMessage() {}
 
 func (x *GetTurnCheckpointDiffResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[103]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9821,7 +10077,7 @@ func (x *GetTurnCheckpointDiffResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTurnCheckpointDiffResponse.ProtoReflect.Descriptor instead.
 func (*GetTurnCheckpointDiffResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{103}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *GetTurnCheckpointDiffResponse) GetUnifiedDiff() string {
@@ -9874,7 +10130,7 @@ type ArchiveGitFileStat struct {
 
 func (x *ArchiveGitFileStat) Reset() {
 	*x = ArchiveGitFileStat{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[104]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9886,7 +10142,7 @@ func (x *ArchiveGitFileStat) String() string {
 func (*ArchiveGitFileStat) ProtoMessage() {}
 
 func (x *ArchiveGitFileStat) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[104]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9899,7 +10155,7 @@ func (x *ArchiveGitFileStat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArchiveGitFileStat.ProtoReflect.Descriptor instead.
 func (*ArchiveGitFileStat) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{104}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *ArchiveGitFileStat) GetPath() string {
@@ -9982,7 +10238,7 @@ type ArchiveGitMountSnapshot struct {
 
 func (x *ArchiveGitMountSnapshot) Reset() {
 	*x = ArchiveGitMountSnapshot{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[105]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9994,7 +10250,7 @@ func (x *ArchiveGitMountSnapshot) String() string {
 func (*ArchiveGitMountSnapshot) ProtoMessage() {}
 
 func (x *ArchiveGitMountSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[105]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10007,7 +10263,7 @@ func (x *ArchiveGitMountSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArchiveGitMountSnapshot.ProtoReflect.Descriptor instead.
 func (*ArchiveGitMountSnapshot) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{105}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *ArchiveGitMountSnapshot) GetMountKey() string {
@@ -10190,7 +10446,7 @@ type SessionArchiveSnapshot struct {
 
 func (x *SessionArchiveSnapshot) Reset() {
 	*x = SessionArchiveSnapshot{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[106]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10202,7 +10458,7 @@ func (x *SessionArchiveSnapshot) String() string {
 func (*SessionArchiveSnapshot) ProtoMessage() {}
 
 func (x *SessionArchiveSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[106]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10215,7 +10471,7 @@ func (x *SessionArchiveSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionArchiveSnapshot.ProtoReflect.Descriptor instead.
 func (*SessionArchiveSnapshot) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{106}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *SessionArchiveSnapshot) GetSessionId() string {
@@ -10306,7 +10562,7 @@ type ArchiveSessionRequest struct {
 
 func (x *ArchiveSessionRequest) Reset() {
 	*x = ArchiveSessionRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[107]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10318,7 +10574,7 @@ func (x *ArchiveSessionRequest) String() string {
 func (*ArchiveSessionRequest) ProtoMessage() {}
 
 func (x *ArchiveSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[107]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10331,7 +10587,7 @@ func (x *ArchiveSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArchiveSessionRequest.ProtoReflect.Descriptor instead.
 func (*ArchiveSessionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{107}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *ArchiveSessionRequest) GetSessionId() string {
@@ -10367,7 +10623,7 @@ type ArchiveSessionResponse struct {
 
 func (x *ArchiveSessionResponse) Reset() {
 	*x = ArchiveSessionResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[108]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10379,7 +10635,7 @@ func (x *ArchiveSessionResponse) String() string {
 func (*ArchiveSessionResponse) ProtoMessage() {}
 
 func (x *ArchiveSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[108]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10392,7 +10648,7 @@ func (x *ArchiveSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArchiveSessionResponse.ProtoReflect.Descriptor instead.
 func (*ArchiveSessionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{108}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *ArchiveSessionResponse) GetSession() *SessionSummary {
@@ -10434,7 +10690,7 @@ type UnarchiveSessionRequest struct {
 
 func (x *UnarchiveSessionRequest) Reset() {
 	*x = UnarchiveSessionRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[109]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10446,7 +10702,7 @@ func (x *UnarchiveSessionRequest) String() string {
 func (*UnarchiveSessionRequest) ProtoMessage() {}
 
 func (x *UnarchiveSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[109]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10459,7 +10715,7 @@ func (x *UnarchiveSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnarchiveSessionRequest.ProtoReflect.Descriptor instead.
 func (*UnarchiveSessionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{109}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *UnarchiveSessionRequest) GetSessionId() string {
@@ -10495,7 +10751,7 @@ type UnarchiveSessionResponse struct {
 
 func (x *UnarchiveSessionResponse) Reset() {
 	*x = UnarchiveSessionResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[110]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10507,7 +10763,7 @@ func (x *UnarchiveSessionResponse) String() string {
 func (*UnarchiveSessionResponse) ProtoMessage() {}
 
 func (x *UnarchiveSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[110]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10520,7 +10776,7 @@ func (x *UnarchiveSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnarchiveSessionResponse.ProtoReflect.Descriptor instead.
 func (*UnarchiveSessionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{110}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *UnarchiveSessionResponse) GetSession() *SessionSummary {
@@ -10562,7 +10818,7 @@ type GetSessionArchiveSnapshotRequest struct {
 
 func (x *GetSessionArchiveSnapshotRequest) Reset() {
 	*x = GetSessionArchiveSnapshotRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[111]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10574,7 +10830,7 @@ func (x *GetSessionArchiveSnapshotRequest) String() string {
 func (*GetSessionArchiveSnapshotRequest) ProtoMessage() {}
 
 func (x *GetSessionArchiveSnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[111]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10587,7 +10843,7 @@ func (x *GetSessionArchiveSnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSessionArchiveSnapshotRequest.ProtoReflect.Descriptor instead.
 func (*GetSessionArchiveSnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{111}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *GetSessionArchiveSnapshotRequest) GetSessionId() string {
@@ -10623,7 +10879,7 @@ type GetSessionArchiveSnapshotResponse struct {
 
 func (x *GetSessionArchiveSnapshotResponse) Reset() {
 	*x = GetSessionArchiveSnapshotResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[112]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10635,7 +10891,7 @@ func (x *GetSessionArchiveSnapshotResponse) String() string {
 func (*GetSessionArchiveSnapshotResponse) ProtoMessage() {}
 
 func (x *GetSessionArchiveSnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[112]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10648,7 +10904,7 @@ func (x *GetSessionArchiveSnapshotResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use GetSessionArchiveSnapshotResponse.ProtoReflect.Descriptor instead.
 func (*GetSessionArchiveSnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{112}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *GetSessionArchiveSnapshotResponse) GetSnapshot() *SessionArchiveSnapshot {
@@ -10689,7 +10945,7 @@ type ReclaimArchivedWorktreeRequest struct {
 
 func (x *ReclaimArchivedWorktreeRequest) Reset() {
 	*x = ReclaimArchivedWorktreeRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[113]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10701,7 +10957,7 @@ func (x *ReclaimArchivedWorktreeRequest) String() string {
 func (*ReclaimArchivedWorktreeRequest) ProtoMessage() {}
 
 func (x *ReclaimArchivedWorktreeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[113]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10714,7 +10970,7 @@ func (x *ReclaimArchivedWorktreeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReclaimArchivedWorktreeRequest.ProtoReflect.Descriptor instead.
 func (*ReclaimArchivedWorktreeRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{113}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *ReclaimArchivedWorktreeRequest) GetSessionId() string {
@@ -10742,7 +10998,7 @@ type ReclaimArchivedWorktreeResponse struct {
 
 func (x *ReclaimArchivedWorktreeResponse) Reset() {
 	*x = ReclaimArchivedWorktreeResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[114]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10754,7 +11010,7 @@ func (x *ReclaimArchivedWorktreeResponse) String() string {
 func (*ReclaimArchivedWorktreeResponse) ProtoMessage() {}
 
 func (x *ReclaimArchivedWorktreeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[114]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10767,7 +11023,7 @@ func (x *ReclaimArchivedWorktreeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReclaimArchivedWorktreeResponse.ProtoReflect.Descriptor instead.
 func (*ReclaimArchivedWorktreeResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{114}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *ReclaimArchivedWorktreeResponse) GetReclaimed() bool {
@@ -10804,7 +11060,7 @@ type ContinuationTargetRef struct {
 
 func (x *ContinuationTargetRef) Reset() {
 	*x = ContinuationTargetRef{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[115]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10816,7 +11072,7 @@ func (x *ContinuationTargetRef) String() string {
 func (*ContinuationTargetRef) ProtoMessage() {}
 
 func (x *ContinuationTargetRef) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[115]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10829,7 +11085,7 @@ func (x *ContinuationTargetRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationTargetRef.ProtoReflect.Descriptor instead.
 func (*ContinuationTargetRef) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{115}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *ContinuationTargetRef) GetProviderId() string {
@@ -10879,7 +11135,7 @@ type ContinuationRecipient struct {
 
 func (x *ContinuationRecipient) Reset() {
 	*x = ContinuationRecipient{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[116]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10891,7 +11147,7 @@ func (x *ContinuationRecipient) String() string {
 func (*ContinuationRecipient) ProtoMessage() {}
 
 func (x *ContinuationRecipient) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[116]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10904,7 +11160,7 @@ func (x *ContinuationRecipient) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationRecipient.ProtoReflect.Descriptor instead.
 func (*ContinuationRecipient) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{116}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *ContinuationRecipient) GetDisplayLabel() string {
@@ -10950,7 +11206,7 @@ type ContinuationBudget struct {
 
 func (x *ContinuationBudget) Reset() {
 	*x = ContinuationBudget{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[117]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10962,7 +11218,7 @@ func (x *ContinuationBudget) String() string {
 func (*ContinuationBudget) ProtoMessage() {}
 
 func (x *ContinuationBudget) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[117]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10975,7 +11231,7 @@ func (x *ContinuationBudget) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationBudget.ProtoReflect.Descriptor instead.
 func (*ContinuationBudget) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{117}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *ContinuationBudget) GetKnown() bool {
@@ -11045,7 +11301,7 @@ type ContinuationAttachmentCandidate struct {
 
 func (x *ContinuationAttachmentCandidate) Reset() {
 	*x = ContinuationAttachmentCandidate{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[118]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11057,7 +11313,7 @@ func (x *ContinuationAttachmentCandidate) String() string {
 func (*ContinuationAttachmentCandidate) ProtoMessage() {}
 
 func (x *ContinuationAttachmentCandidate) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[118]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11070,7 +11326,7 @@ func (x *ContinuationAttachmentCandidate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationAttachmentCandidate.ProtoReflect.Descriptor instead.
 func (*ContinuationAttachmentCandidate) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{118}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *ContinuationAttachmentCandidate) GetAttachmentKey() string {
@@ -11156,7 +11412,7 @@ type ContinuationExclusionSummary struct {
 
 func (x *ContinuationExclusionSummary) Reset() {
 	*x = ContinuationExclusionSummary{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[119]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11168,7 +11424,7 @@ func (x *ContinuationExclusionSummary) String() string {
 func (*ContinuationExclusionSummary) ProtoMessage() {}
 
 func (x *ContinuationExclusionSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[119]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11181,7 +11437,7 @@ func (x *ContinuationExclusionSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationExclusionSummary.ProtoReflect.Descriptor instead.
 func (*ContinuationExclusionSummary) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{119}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *ContinuationExclusionSummary) GetHiddenThinkingCount() uint32 {
@@ -11234,7 +11490,7 @@ type PrepareContinuationRequest struct {
 
 func (x *PrepareContinuationRequest) Reset() {
 	*x = PrepareContinuationRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[120]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11246,7 +11502,7 @@ func (x *PrepareContinuationRequest) String() string {
 func (*PrepareContinuationRequest) ProtoMessage() {}
 
 func (x *PrepareContinuationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[120]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11259,7 +11515,7 @@ func (x *PrepareContinuationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareContinuationRequest.ProtoReflect.Descriptor instead.
 func (*PrepareContinuationRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{120}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *PrepareContinuationRequest) GetSessionId() string {
@@ -11339,7 +11595,7 @@ type PrepareContinuationResponse struct {
 
 func (x *PrepareContinuationResponse) Reset() {
 	*x = PrepareContinuationResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[121]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11351,7 +11607,7 @@ func (x *PrepareContinuationResponse) String() string {
 func (*PrepareContinuationResponse) ProtoMessage() {}
 
 func (x *PrepareContinuationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[121]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11364,7 +11620,7 @@ func (x *PrepareContinuationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareContinuationResponse.ProtoReflect.Descriptor instead.
 func (*PrepareContinuationResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{121}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *PrepareContinuationResponse) GetPreviewId() string {
@@ -11518,7 +11774,7 @@ type ReadContinuationPreviewRequest struct {
 
 func (x *ReadContinuationPreviewRequest) Reset() {
 	*x = ReadContinuationPreviewRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[122]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11530,7 +11786,7 @@ func (x *ReadContinuationPreviewRequest) String() string {
 func (*ReadContinuationPreviewRequest) ProtoMessage() {}
 
 func (x *ReadContinuationPreviewRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[122]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11543,7 +11799,7 @@ func (x *ReadContinuationPreviewRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadContinuationPreviewRequest.ProtoReflect.Descriptor instead.
 func (*ReadContinuationPreviewRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{122}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *ReadContinuationPreviewRequest) GetPreviewId() string {
@@ -11583,7 +11839,7 @@ type ContinuationPreviewRecord struct {
 
 func (x *ContinuationPreviewRecord) Reset() {
 	*x = ContinuationPreviewRecord{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[123]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11595,7 +11851,7 @@ func (x *ContinuationPreviewRecord) String() string {
 func (*ContinuationPreviewRecord) ProtoMessage() {}
 
 func (x *ContinuationPreviewRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[123]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11608,7 +11864,7 @@ func (x *ContinuationPreviewRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationPreviewRecord.ProtoReflect.Descriptor instead.
 func (*ContinuationPreviewRecord) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{123}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{125}
 }
 
 func (x *ContinuationPreviewRecord) GetTurnNumber() uint32 {
@@ -11679,7 +11935,7 @@ type ReadContinuationPreviewResponse struct {
 
 func (x *ReadContinuationPreviewResponse) Reset() {
 	*x = ReadContinuationPreviewResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[124]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11691,7 +11947,7 @@ func (x *ReadContinuationPreviewResponse) String() string {
 func (*ReadContinuationPreviewResponse) ProtoMessage() {}
 
 func (x *ReadContinuationPreviewResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[124]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11704,7 +11960,7 @@ func (x *ReadContinuationPreviewResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadContinuationPreviewResponse.ProtoReflect.Descriptor instead.
 func (*ReadContinuationPreviewResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{124}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *ReadContinuationPreviewResponse) GetRecords() []*ContinuationPreviewRecord {
@@ -11746,7 +12002,7 @@ type GenerateContinuationSummaryRequest struct {
 
 func (x *GenerateContinuationSummaryRequest) Reset() {
 	*x = GenerateContinuationSummaryRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[125]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11758,7 +12014,7 @@ func (x *GenerateContinuationSummaryRequest) String() string {
 func (*GenerateContinuationSummaryRequest) ProtoMessage() {}
 
 func (x *GenerateContinuationSummaryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[125]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11771,7 +12027,7 @@ func (x *GenerateContinuationSummaryRequest) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use GenerateContinuationSummaryRequest.ProtoReflect.Descriptor instead.
 func (*GenerateContinuationSummaryRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{125}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *GenerateContinuationSummaryRequest) GetPreviewId() string {
@@ -11814,7 +12070,7 @@ type ContinuationSummaryFrame struct {
 
 func (x *ContinuationSummaryFrame) Reset() {
 	*x = ContinuationSummaryFrame{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[126]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11826,7 +12082,7 @@ func (x *ContinuationSummaryFrame) String() string {
 func (*ContinuationSummaryFrame) ProtoMessage() {}
 
 func (x *ContinuationSummaryFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[126]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11839,7 +12095,7 @@ func (x *ContinuationSummaryFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationSummaryFrame.ProtoReflect.Descriptor instead.
 func (*ContinuationSummaryFrame) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{126}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{128}
 }
 
 func (x *ContinuationSummaryFrame) GetSummaryRequestId() string {
@@ -11940,7 +12196,7 @@ type CommitContinuationRequest struct {
 
 func (x *CommitContinuationRequest) Reset() {
 	*x = CommitContinuationRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[127]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11952,7 +12208,7 @@ func (x *CommitContinuationRequest) String() string {
 func (*CommitContinuationRequest) ProtoMessage() {}
 
 func (x *CommitContinuationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[127]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11965,7 +12221,7 @@ func (x *CommitContinuationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitContinuationRequest.ProtoReflect.Descriptor instead.
 func (*CommitContinuationRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{127}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{129}
 }
 
 func (x *CommitContinuationRequest) GetSessionId() string {
@@ -12091,7 +12347,7 @@ type ContinuationMarker struct {
 
 func (x *ContinuationMarker) Reset() {
 	*x = ContinuationMarker{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[128]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12103,7 +12359,7 @@ func (x *ContinuationMarker) String() string {
 func (*ContinuationMarker) ProtoMessage() {}
 
 func (x *ContinuationMarker) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[128]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12116,7 +12372,7 @@ func (x *ContinuationMarker) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationMarker.ProtoReflect.Descriptor instead.
 func (*ContinuationMarker) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{128}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{130}
 }
 
 func (x *ContinuationMarker) GetOperationId() string {
@@ -12306,7 +12562,7 @@ type ContinuationOperation struct {
 
 func (x *ContinuationOperation) Reset() {
 	*x = ContinuationOperation{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[129]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12318,7 +12574,7 @@ func (x *ContinuationOperation) String() string {
 func (*ContinuationOperation) ProtoMessage() {}
 
 func (x *ContinuationOperation) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[129]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12331,7 +12587,7 @@ func (x *ContinuationOperation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationOperation.ProtoReflect.Descriptor instead.
 func (*ContinuationOperation) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{129}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *ContinuationOperation) GetSessionId() string {
@@ -12420,7 +12676,7 @@ type CommitContinuationResponse struct {
 
 func (x *CommitContinuationResponse) Reset() {
 	*x = CommitContinuationResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[130]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12432,7 +12688,7 @@ func (x *CommitContinuationResponse) String() string {
 func (*CommitContinuationResponse) ProtoMessage() {}
 
 func (x *CommitContinuationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[130]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12445,7 +12701,7 @@ func (x *CommitContinuationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitContinuationResponse.ProtoReflect.Descriptor instead.
 func (*CommitContinuationResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{130}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *CommitContinuationResponse) GetOperation() *ContinuationOperation {
@@ -12465,7 +12721,7 @@ type GetContinuationRequest struct {
 
 func (x *GetContinuationRequest) Reset() {
 	*x = GetContinuationRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[131]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12477,7 +12733,7 @@ func (x *GetContinuationRequest) String() string {
 func (*GetContinuationRequest) ProtoMessage() {}
 
 func (x *GetContinuationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[131]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12490,7 +12746,7 @@ func (x *GetContinuationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetContinuationRequest.ProtoReflect.Descriptor instead.
 func (*GetContinuationRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{131}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *GetContinuationRequest) GetSessionId() string {
@@ -12516,7 +12772,7 @@ type GetContinuationResponse struct {
 
 func (x *GetContinuationResponse) Reset() {
 	*x = GetContinuationResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[132]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12528,7 +12784,7 @@ func (x *GetContinuationResponse) String() string {
 func (*GetContinuationResponse) ProtoMessage() {}
 
 func (x *GetContinuationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[132]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12541,7 +12797,7 @@ func (x *GetContinuationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetContinuationResponse.ProtoReflect.Descriptor instead.
 func (*GetContinuationResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{132}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *GetContinuationResponse) GetOperation() *ContinuationOperation {
@@ -12563,7 +12819,7 @@ type CancelContinuationRequest struct {
 
 func (x *CancelContinuationRequest) Reset() {
 	*x = CancelContinuationRequest{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[133]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12575,7 +12831,7 @@ func (x *CancelContinuationRequest) String() string {
 func (*CancelContinuationRequest) ProtoMessage() {}
 
 func (x *CancelContinuationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[133]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12588,7 +12844,7 @@ func (x *CancelContinuationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelContinuationRequest.ProtoReflect.Descriptor instead.
 func (*CancelContinuationRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{133}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *CancelContinuationRequest) GetSessionId() string {
@@ -12629,7 +12885,7 @@ type CancelContinuationResponse struct {
 
 func (x *CancelContinuationResponse) Reset() {
 	*x = CancelContinuationResponse{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[134]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12641,7 +12897,7 @@ func (x *CancelContinuationResponse) String() string {
 func (*CancelContinuationResponse) ProtoMessage() {}
 
 func (x *CancelContinuationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[134]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12654,7 +12910,7 @@ func (x *CancelContinuationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelContinuationResponse.ProtoReflect.Descriptor instead.
 func (*CancelContinuationResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{134}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *CancelContinuationResponse) GetPhase() ContinuationPhase {
@@ -12680,7 +12936,7 @@ type ContinuationUpdatedEvent struct {
 
 func (x *ContinuationUpdatedEvent) Reset() {
 	*x = ContinuationUpdatedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[135]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12692,7 +12948,7 @@ func (x *ContinuationUpdatedEvent) String() string {
 func (*ContinuationUpdatedEvent) ProtoMessage() {}
 
 func (x *ContinuationUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[135]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12705,7 +12961,7 @@ func (x *ContinuationUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*ContinuationUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{135}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{137}
 }
 
 func (x *ContinuationUpdatedEvent) GetOperation() *ContinuationOperation {
@@ -12725,7 +12981,7 @@ type ContinuationCommittedEvent struct {
 
 func (x *ContinuationCommittedEvent) Reset() {
 	*x = ContinuationCommittedEvent{}
-	mi := &file_verdor_core_v1_session_proto_msgTypes[136]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12737,7 +12993,7 @@ func (x *ContinuationCommittedEvent) String() string {
 func (*ContinuationCommittedEvent) ProtoMessage() {}
 
 func (x *ContinuationCommittedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_session_proto_msgTypes[136]
+	mi := &file_verdor_core_v1_session_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12750,7 +13006,7 @@ func (x *ContinuationCommittedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContinuationCommittedEvent.ProtoReflect.Descriptor instead.
 func (*ContinuationCommittedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{136}
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *ContinuationCommittedEvent) GetMarker() *ContinuationMarker {
@@ -12988,7 +13244,7 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12,\n" +
 	"\x12recent_event_limit\x18\x02 \x01(\rR\x10recentEventLimit\x120\n" +
-	"\x14recent_message_limit\x18\x03 \x01(\rR\x12recentMessageLimit\"\xcc\a\n" +
+	"\x14recent_message_limit\x18\x03 \x01(\rR\x12recentMessageLimit\"\x96\b\n" +
 	"\x1aGetSessionSnapshotResponse\x128\n" +
 	"\asession\x18\x01 \x01(\v2\x1e.verdor.core.v1.SessionSummaryR\asession\x12\x1d\n" +
 	"\n" +
@@ -13005,7 +13261,8 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x0edelivery_queue\x18\v \x01(\v2!.verdor.core.v1.QueueUpdatedEventR\rdeliveryQueue\x12U\n" +
 	"\x14continuation_markers\x18\f \x03(\v2\".verdor.core.v1.ContinuationMarkerR\x13continuationMarkers\x12V\n" +
 	"\x13active_continuation\x18\r \x01(\v2%.verdor.core.v1.ContinuationOperationR\x12activeContinuation\x12R\n" +
-	"\x13approval_executions\x18\x0e \x03(\v2!.verdor.core.v1.ApprovalExecutionR\x12approvalExecutions\"\xe1\x01\n" +
+	"\x13approval_executions\x18\x0e \x03(\v2!.verdor.core.v1.ApprovalExecutionR\x12approvalExecutions\x12H\n" +
+	"\rruntime_state\x18\x0f \x01(\v2#.verdor.core.v1.SessionRuntimeStateR\fruntimeState\"\xe1\x01\n" +
 	"\fSessionRecap\x12&\n" +
 	"\x0fthrough_turn_id\x18\x01 \x01(\tR\rthroughTurnId\x12\x1f\n" +
 	"\vthrough_seq\x18\x02 \x01(\x04R\n" +
@@ -13046,7 +13303,7 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x13WatchSessionRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
-	"\tafter_seq\x18\x02 \x01(\x04R\bafterSeq\"\xf0\x14\n" +
+	"\tafter_seq\x18\x02 \x01(\x04R\bafterSeq\"\xd0\x15\n" +
 	"\x12SessionServerFrame\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x10\n" +
@@ -13085,13 +13342,30 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x0fcontrol_changed\x18$ \x01(\v2*.verdor.core.v1.SessionControlChangedEventH\x00R\x0econtrolChanged\x12]\n" +
 	"\x14continuation_updated\x18% \x01(\v2(.verdor.core.v1.ContinuationUpdatedEventH\x00R\x13continuationUpdated\x12c\n" +
 	"\x16continuation_committed\x18& \x01(\v2*.verdor.core.v1.ContinuationCommittedEventH\x00R\x15continuationCommitted\x12m\n" +
-	"\x1aapproval_execution_changed\x18' \x01(\v2-.verdor.core.v1.ApprovalExecutionChangedEventH\x00R\x18approvalExecutionChangedB\a\n" +
-	"\x05event\"\x88\x02\n" +
+	"\x1aapproval_execution_changed\x18' \x01(\v2-.verdor.core.v1.ApprovalExecutionChangedEventH\x00R\x18approvalExecutionChanged\x12^\n" +
+	"\x15runtime_state_changed\x18( \x01(\v2(.verdor.core.v1.RuntimeStateChangedEventH\x00R\x13runtimeStateChangedB\a\n" +
+	"\x05event\"\xe9\x04\n" +
+	"\x13SessionRuntimeState\x12\x1a\n" +
+	"\brevision\x18\x01 \x01(\x04R\brevision\x12$\n" +
+	"\x0eactive_turn_id\x18\x02 \x01(\tR\factiveTurnId\x12;\n" +
+	"\vturn_status\x18\x03 \x01(\x0e2\x1a.verdor.core.v1.TurnStatusR\n" +
+	"turnStatus\x120\n" +
+	"\x14waiting_for_decision\x18\x04 \x01(\bR\x12waitingForDecision\x127\n" +
+	"\x18waiting_decision_turn_id\x18\x05 \x01(\tR\x15waitingDecisionTurnId\x12H\n" +
+	"\rharness_state\x18\x06 \x01(\x0e2#.verdor.core.v1.HarnessRuntimeStateR\fharnessState\x12.\n" +
+	"\x13mode_switch_pending\x18\a \x01(\bR\x11modeSwitchPending\x124\n" +
+	"\x16workspace_sync_pending\x18\b \x01(\bR\x14workspaceSyncPending\x12+\n" +
+	"\x11interrupt_pending\x18\t \x01(\bR\x10interruptPending\x127\n" +
+	"\x05queue\x18\n" +
+	" \x01(\v2!.verdor.core.v1.QueueUpdatedEventR\x05queue\x12R\n" +
+	"\x13approval_executions\x18\v \x03(\v2!.verdor.core.v1.ApprovalExecutionR\x12approvalExecutions\"d\n" +
+	"\x18RuntimeStateChangedEvent\x12H\n" +
+	"\rruntime_state\x18\x01 \x01(\v2#.verdor.core.v1.SessionRuntimeStateR\fruntimeState\"\x88\x02\n" +
 	"\x1aSessionControlChangedEvent\x12G\n" +
 	"\rprevious_mode\x18\x01 \x01(\x0e2\".verdor.core.v1.SessionControlModeR\fpreviousMode\x12E\n" +
 	"\fcurrent_mode\x18\x02 \x01(\x0e2\".verdor.core.v1.SessionControlModeR\vcurrentMode\x12/\n" +
 	"\x14changed_by_client_id\x18\x03 \x01(\tR\x11changedByClientId\x12)\n" +
-	"\x10handback_summary\x18\x04 \x01(\tR\x0fhandbackSummary\"\xaf\a\n" +
+	"\x10handback_summary\x18\x04 \x01(\tR\x0fhandbackSummary\"\xf9\a\n" +
 	"\x12WatchAttachedEvent\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\x12\x1d\n" +
 	"\n" +
@@ -13111,7 +13385,8 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\vprovider_id\x18\r \x01(\tR\n" +
 	"providerId\x12H\n" +
 	"\x0edelivery_queue\x18\x0e \x01(\v2!.verdor.core.v1.QueueUpdatedEventR\rdeliveryQueue\x12>\n" +
-	"\brecovery\x18\x0f \x01(\v2\".verdor.core.v1.StreamRecoveryInfoR\brecovery\"Y\n" +
+	"\brecovery\x18\x0f \x01(\v2\".verdor.core.v1.StreamRecoveryInfoR\brecovery\x12H\n" +
+	"\rruntime_state\x18\x10 \x01(\v2#.verdor.core.v1.SessionRuntimeStateR\fruntimeState\"Y\n" +
 	"\x15SessionHeartbeatEvent\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\x12\x1d\n" +
 	"\n" +
@@ -13910,7 +14185,13 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x1dBOOTSTRAP_STEP_STATUS_RUNNING\x10\x01\x12#\n" +
 	"\x1fBOOTSTRAP_STEP_STATUS_COMPLETED\x10\x02\x12!\n" +
 	"\x1dBOOTSTRAP_STEP_STATUS_SKIPPED\x10\x03\x12 \n" +
-	"\x1cBOOTSTRAP_STEP_STATUS_FAILED\x10\x04*\x86\x02\n" +
+	"\x1cBOOTSTRAP_STEP_STATUS_FAILED\x10\x04*\xc8\x01\n" +
+	"\x13HarnessRuntimeState\x12%\n" +
+	"!HARNESS_RUNTIME_STATE_UNSPECIFIED\x10\x00\x12!\n" +
+	"\x1dHARNESS_RUNTIME_STATE_DORMANT\x10\x01\x12 \n" +
+	"\x1cHARNESS_RUNTIME_STATE_WAKING\x10\x02\x12 \n" +
+	"\x1cHARNESS_RUNTIME_STATE_ACTIVE\x10\x03\x12#\n" +
+	"\x1fHARNESS_RUNTIME_STATE_REOPENING\x10\x04*\x86\x02\n" +
 	"\x16ApprovalExecutionState\x12(\n" +
 	"$APPROVAL_EXECUTION_STATE_UNSPECIFIED\x10\x00\x12)\n" +
 	"%APPROVAL_EXECUTION_STATE_NOT_REQUIRED\x10\x01\x12$\n" +
@@ -14051,444 +14332,455 @@ func file_verdor_core_v1_session_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_session_proto_rawDescData
 }
 
-var file_verdor_core_v1_session_proto_enumTypes = make([]protoimpl.EnumInfo, 17)
-var file_verdor_core_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 141)
+var file_verdor_core_v1_session_proto_enumTypes = make([]protoimpl.EnumInfo, 18)
+var file_verdor_core_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 143)
 var file_verdor_core_v1_session_proto_goTypes = []any{
 	(MessageRole)(0),                           // 0: verdor.core.v1.MessageRole
 	(AttachmentKind)(0),                        // 1: verdor.core.v1.AttachmentKind
 	(BootstrapStepStatus)(0),                   // 2: verdor.core.v1.BootstrapStepStatus
-	(ApprovalExecutionState)(0),                // 3: verdor.core.v1.ApprovalExecutionState
-	(DeliveryIntent)(0),                        // 4: verdor.core.v1.DeliveryIntent
-	(DeliveryDisposition)(0),                   // 5: verdor.core.v1.DeliveryDisposition
-	(CommandOperationState)(0),                 // 6: verdor.core.v1.CommandOperationState
-	(TagOrigin)(0),                             // 7: verdor.core.v1.TagOrigin
-	(RollbackMode)(0),                          // 8: verdor.core.v1.RollbackMode
-	(SessionArchiveFilter)(0),                  // 9: verdor.core.v1.SessionArchiveFilter
-	(ArchiveWorktreeState)(0),                  // 10: verdor.core.v1.ArchiveWorktreeState
-	(ArchiveRecoveryMode)(0),                   // 11: verdor.core.v1.ArchiveRecoveryMode
-	(ExternalPurgeStatus)(0),                   // 12: verdor.core.v1.ExternalPurgeStatus
-	(ContinuationMode)(0),                      // 13: verdor.core.v1.ContinuationMode
-	(ContinuationReason)(0),                    // 14: verdor.core.v1.ContinuationReason
-	(ContinuationPhase)(0),                     // 15: verdor.core.v1.ContinuationPhase
-	(ContinuationErrorCode)(0),                 // 16: verdor.core.v1.ContinuationErrorCode
-	(*TextContentBlock)(nil),                   // 17: verdor.core.v1.TextContentBlock
-	(*ThinkingContentBlock)(nil),               // 18: verdor.core.v1.ThinkingContentBlock
-	(*ToolUseContentBlock)(nil),                // 19: verdor.core.v1.ToolUseContentBlock
-	(*ToolResultContentBlock)(nil),             // 20: verdor.core.v1.ToolResultContentBlock
-	(*TurnAttachment)(nil),                     // 21: verdor.core.v1.TurnAttachment
-	(*AttachmentContentBlock)(nil),             // 22: verdor.core.v1.AttachmentContentBlock
-	(*ContentBlock)(nil),                       // 23: verdor.core.v1.ContentBlock
-	(*RequestedModel)(nil),                     // 24: verdor.core.v1.RequestedModel
-	(*StoredMessage)(nil),                      // 25: verdor.core.v1.StoredMessage
-	(*PendingApproval)(nil),                    // 26: verdor.core.v1.PendingApproval
-	(*SessionSummary)(nil),                     // 27: verdor.core.v1.SessionSummary
-	(*CreateSessionRequest)(nil),               // 28: verdor.core.v1.CreateSessionRequest
-	(*CreateSessionResponse)(nil),              // 29: verdor.core.v1.CreateSessionResponse
-	(*BootstrapStepEvent)(nil),                 // 30: verdor.core.v1.BootstrapStepEvent
-	(*BootstrapAuthRequiredEvent)(nil),         // 31: verdor.core.v1.BootstrapAuthRequiredEvent
-	(*BootstrapReadyEvent)(nil),                // 32: verdor.core.v1.BootstrapReadyEvent
-	(*CreateSessionStreamFrame)(nil),           // 33: verdor.core.v1.CreateSessionStreamFrame
-	(*ListSessionsRequest)(nil),                // 34: verdor.core.v1.ListSessionsRequest
-	(*ListSessionsResponse)(nil),               // 35: verdor.core.v1.ListSessionsResponse
-	(*GetSessionSnapshotRequest)(nil),          // 36: verdor.core.v1.GetSessionSnapshotRequest
-	(*GetSessionSnapshotResponse)(nil),         // 37: verdor.core.v1.GetSessionSnapshotResponse
-	(*SessionRecap)(nil),                       // 38: verdor.core.v1.SessionRecap
-	(*ClearSessionRecapRequest)(nil),           // 39: verdor.core.v1.ClearSessionRecapRequest
-	(*ClearSessionRecapResponse)(nil),          // 40: verdor.core.v1.ClearSessionRecapResponse
-	(*ListSessionMessagesRequest)(nil),         // 41: verdor.core.v1.ListSessionMessagesRequest
-	(*ListSessionMessagesResponse)(nil),        // 42: verdor.core.v1.ListSessionMessagesResponse
-	(*DeleteSessionRequest)(nil),               // 43: verdor.core.v1.DeleteSessionRequest
-	(*DeleteSessionResponse)(nil),              // 44: verdor.core.v1.DeleteSessionResponse
-	(*WatchSessionRequest)(nil),                // 45: verdor.core.v1.WatchSessionRequest
-	(*SessionServerFrame)(nil),                 // 46: verdor.core.v1.SessionServerFrame
-	(*SessionControlChangedEvent)(nil),         // 47: verdor.core.v1.SessionControlChangedEvent
-	(*WatchAttachedEvent)(nil),                 // 48: verdor.core.v1.WatchAttachedEvent
-	(*SessionHeartbeatEvent)(nil),              // 49: verdor.core.v1.SessionHeartbeatEvent
-	(*StreamGapEvent)(nil),                     // 50: verdor.core.v1.StreamGapEvent
-	(*UserTurnCommittedEvent)(nil),             // 51: verdor.core.v1.UserTurnCommittedEvent
-	(*SteerCommittedEvent)(nil),                // 52: verdor.core.v1.SteerCommittedEvent
-	(*FollowUpCommittedEvent)(nil),             // 53: verdor.core.v1.FollowUpCommittedEvent
-	(*TurnAbortedEvent)(nil),                   // 54: verdor.core.v1.TurnAbortedEvent
-	(*TextDeltaEvent)(nil),                     // 55: verdor.core.v1.TextDeltaEvent
-	(*ThinkingDeltaEvent)(nil),                 // 56: verdor.core.v1.ThinkingDeltaEvent
-	(*ToolCallStartedEvent)(nil),               // 57: verdor.core.v1.ToolCallStartedEvent
-	(*ToolCallDeltaEvent)(nil),                 // 58: verdor.core.v1.ToolCallDeltaEvent
-	(*ToolCallCompletedEvent)(nil),             // 59: verdor.core.v1.ToolCallCompletedEvent
-	(*ApprovalRequestedEvent)(nil),             // 60: verdor.core.v1.ApprovalRequestedEvent
-	(*ApprovalResolvedEvent)(nil),              // 61: verdor.core.v1.ApprovalResolvedEvent
-	(*ApprovalExecution)(nil),                  // 62: verdor.core.v1.ApprovalExecution
-	(*ApprovalExecutionChangedEvent)(nil),      // 63: verdor.core.v1.ApprovalExecutionChangedEvent
-	(*ContextWindowMetrics)(nil),               // 64: verdor.core.v1.ContextWindowMetrics
-	(*UsageUpdatedEvent)(nil),                  // 65: verdor.core.v1.UsageUpdatedEvent
-	(*TurnSettledEvent)(nil),                   // 66: verdor.core.v1.TurnSettledEvent
-	(*SlashCommandOutputEvent)(nil),            // 67: verdor.core.v1.SlashCommandOutputEvent
-	(*SystemNoticeEvent)(nil),                  // 68: verdor.core.v1.SystemNoticeEvent
-	(*ConfigOptionsUpdatedEvent)(nil),          // 69: verdor.core.v1.ConfigOptionsUpdatedEvent
-	(*DeliveryIssue)(nil),                      // 70: verdor.core.v1.DeliveryIssue
-	(*QueueUpdatedEvent)(nil),                  // 71: verdor.core.v1.QueueUpdatedEvent
-	(*ExternalSubagentSnapshot)(nil),           // 72: verdor.core.v1.ExternalSubagentSnapshot
-	(*SubagentUpdatedEvent)(nil),               // 73: verdor.core.v1.SubagentUpdatedEvent
-	(*SubagentMessageEvent)(nil),               // 74: verdor.core.v1.SubagentMessageEvent
-	(*CompactionUpdatedEvent)(nil),             // 75: verdor.core.v1.CompactionUpdatedEvent
-	(*AvailableCommandsUpdatedEvent)(nil),      // 76: verdor.core.v1.AvailableCommandsUpdatedEvent
-	(*SendSessionCommandRequest)(nil),          // 77: verdor.core.v1.SendSessionCommandRequest
-	(*DeliverTurnCommand)(nil),                 // 78: verdor.core.v1.DeliverTurnCommand
-	(*TakeoverSessionCommand)(nil),             // 79: verdor.core.v1.TakeoverSessionCommand
-	(*ReleaseSessionControlCommand)(nil),       // 80: verdor.core.v1.ReleaseSessionControlCommand
-	(*SubmitTurnCommand)(nil),                  // 81: verdor.core.v1.SubmitTurnCommand
-	(*SteerCommand)(nil),                       // 82: verdor.core.v1.SteerCommand
-	(*FollowUpCommand)(nil),                    // 83: verdor.core.v1.FollowUpCommand
-	(*InterruptCommand)(nil),                   // 84: verdor.core.v1.InterruptCommand
-	(*ResolveApprovalCommand)(nil),             // 85: verdor.core.v1.ResolveApprovalCommand
-	(*ClearQueueCommand)(nil),                  // 86: verdor.core.v1.ClearQueueCommand
-	(*ManageDeliveryCommand)(nil),              // 87: verdor.core.v1.ManageDeliveryCommand
-	(*CancelSubagentCommand)(nil),              // 88: verdor.core.v1.CancelSubagentCommand
-	(*SlashCommand)(nil),                       // 89: verdor.core.v1.SlashCommand
-	(*SetSessionConfigOptionCommand)(nil),      // 90: verdor.core.v1.SetSessionConfigOptionCommand
-	(*SendSessionCommandResponse)(nil),         // 91: verdor.core.v1.SendSessionCommandResponse
-	(*GetSessionCommandResultRequest)(nil),     // 92: verdor.core.v1.GetSessionCommandResultRequest
-	(*GetSessionCommandResultResponse)(nil),    // 93: verdor.core.v1.GetSessionCommandResultResponse
-	(*SessionTagDefinition)(nil),               // 94: verdor.core.v1.SessionTagDefinition
-	(*SessionTagBinding)(nil),                  // 95: verdor.core.v1.SessionTagBinding
-	(*UpdateSessionMetadataRequest)(nil),       // 96: verdor.core.v1.UpdateSessionMetadataRequest
-	(*UpdateSessionMetadataResponse)(nil),      // 97: verdor.core.v1.UpdateSessionMetadataResponse
-	(*ListTagDefinitionsRequest)(nil),          // 98: verdor.core.v1.ListTagDefinitionsRequest
-	(*ListTagDefinitionsResponse)(nil),         // 99: verdor.core.v1.ListTagDefinitionsResponse
-	(*UpsertTagDefinitionRequest)(nil),         // 100: verdor.core.v1.UpsertTagDefinitionRequest
-	(*UpsertTagDefinitionResponse)(nil),        // 101: verdor.core.v1.UpsertTagDefinitionResponse
-	(*DeleteTagDefinitionRequest)(nil),         // 102: verdor.core.v1.DeleteTagDefinitionRequest
-	(*DeleteTagDefinitionResponse)(nil),        // 103: verdor.core.v1.DeleteTagDefinitionResponse
-	(*SessionForkPoint)(nil),                   // 104: verdor.core.v1.SessionForkPoint
-	(*ListSessionForkPointsRequest)(nil),       // 105: verdor.core.v1.ListSessionForkPointsRequest
-	(*ListSessionForkPointsResponse)(nil),      // 106: verdor.core.v1.ListSessionForkPointsResponse
-	(*ForkSessionRequest)(nil),                 // 107: verdor.core.v1.ForkSessionRequest
-	(*ForkSessionResponse)(nil),                // 108: verdor.core.v1.ForkSessionResponse
-	(*RollbackSessionRequest)(nil),             // 109: verdor.core.v1.RollbackSessionRequest
-	(*RollbackSessionResponse)(nil),            // 110: verdor.core.v1.RollbackSessionResponse
-	(*RedoSessionRequest)(nil),                 // 111: verdor.core.v1.RedoSessionRequest
-	(*RedoSessionResponse)(nil),                // 112: verdor.core.v1.RedoSessionResponse
-	(*SessionRolledBackEvent)(nil),             // 113: verdor.core.v1.SessionRolledBackEvent
-	(*SessionRedoneEvent)(nil),                 // 114: verdor.core.v1.SessionRedoneEvent
-	(*CheckpointFileChange)(nil),               // 115: verdor.core.v1.CheckpointFileChange
-	(*TurnCheckpointSummary)(nil),              // 116: verdor.core.v1.TurnCheckpointSummary
-	(*ListTurnCheckpointsRequest)(nil),         // 117: verdor.core.v1.ListTurnCheckpointsRequest
-	(*ListTurnCheckpointsResponse)(nil),        // 118: verdor.core.v1.ListTurnCheckpointsResponse
-	(*GetTurnCheckpointDiffRequest)(nil),       // 119: verdor.core.v1.GetTurnCheckpointDiffRequest
-	(*GetTurnCheckpointDiffResponse)(nil),      // 120: verdor.core.v1.GetTurnCheckpointDiffResponse
-	(*ArchiveGitFileStat)(nil),                 // 121: verdor.core.v1.ArchiveGitFileStat
-	(*ArchiveGitMountSnapshot)(nil),            // 122: verdor.core.v1.ArchiveGitMountSnapshot
-	(*SessionArchiveSnapshot)(nil),             // 123: verdor.core.v1.SessionArchiveSnapshot
-	(*ArchiveSessionRequest)(nil),              // 124: verdor.core.v1.ArchiveSessionRequest
-	(*ArchiveSessionResponse)(nil),             // 125: verdor.core.v1.ArchiveSessionResponse
-	(*UnarchiveSessionRequest)(nil),            // 126: verdor.core.v1.UnarchiveSessionRequest
-	(*UnarchiveSessionResponse)(nil),           // 127: verdor.core.v1.UnarchiveSessionResponse
-	(*GetSessionArchiveSnapshotRequest)(nil),   // 128: verdor.core.v1.GetSessionArchiveSnapshotRequest
-	(*GetSessionArchiveSnapshotResponse)(nil),  // 129: verdor.core.v1.GetSessionArchiveSnapshotResponse
-	(*ReclaimArchivedWorktreeRequest)(nil),     // 130: verdor.core.v1.ReclaimArchivedWorktreeRequest
-	(*ReclaimArchivedWorktreeResponse)(nil),    // 131: verdor.core.v1.ReclaimArchivedWorktreeResponse
-	(*ContinuationTargetRef)(nil),              // 132: verdor.core.v1.ContinuationTargetRef
-	(*ContinuationRecipient)(nil),              // 133: verdor.core.v1.ContinuationRecipient
-	(*ContinuationBudget)(nil),                 // 134: verdor.core.v1.ContinuationBudget
-	(*ContinuationAttachmentCandidate)(nil),    // 135: verdor.core.v1.ContinuationAttachmentCandidate
-	(*ContinuationExclusionSummary)(nil),       // 136: verdor.core.v1.ContinuationExclusionSummary
-	(*PrepareContinuationRequest)(nil),         // 137: verdor.core.v1.PrepareContinuationRequest
-	(*PrepareContinuationResponse)(nil),        // 138: verdor.core.v1.PrepareContinuationResponse
-	(*ReadContinuationPreviewRequest)(nil),     // 139: verdor.core.v1.ReadContinuationPreviewRequest
-	(*ContinuationPreviewRecord)(nil),          // 140: verdor.core.v1.ContinuationPreviewRecord
-	(*ReadContinuationPreviewResponse)(nil),    // 141: verdor.core.v1.ReadContinuationPreviewResponse
-	(*GenerateContinuationSummaryRequest)(nil), // 142: verdor.core.v1.GenerateContinuationSummaryRequest
-	(*ContinuationSummaryFrame)(nil),           // 143: verdor.core.v1.ContinuationSummaryFrame
-	(*CommitContinuationRequest)(nil),          // 144: verdor.core.v1.CommitContinuationRequest
-	(*ContinuationMarker)(nil),                 // 145: verdor.core.v1.ContinuationMarker
-	(*ContinuationOperation)(nil),              // 146: verdor.core.v1.ContinuationOperation
-	(*CommitContinuationResponse)(nil),         // 147: verdor.core.v1.CommitContinuationResponse
-	(*GetContinuationRequest)(nil),             // 148: verdor.core.v1.GetContinuationRequest
-	(*GetContinuationResponse)(nil),            // 149: verdor.core.v1.GetContinuationResponse
-	(*CancelContinuationRequest)(nil),          // 150: verdor.core.v1.CancelContinuationRequest
-	(*CancelContinuationResponse)(nil),         // 151: verdor.core.v1.CancelContinuationResponse
-	(*ContinuationUpdatedEvent)(nil),           // 152: verdor.core.v1.ContinuationUpdatedEvent
-	(*ContinuationCommittedEvent)(nil),         // 153: verdor.core.v1.ContinuationCommittedEvent
-	nil,                                        // 154: verdor.core.v1.CreateSessionRequest.HarnessOptionsEntry
-	nil,                                        // 155: verdor.core.v1.GetSessionArchiveSnapshotResponse.CommittedPatchesEntry
-	nil,                                        // 156: verdor.core.v1.GetSessionArchiveSnapshotResponse.UncommittedPatchesEntry
-	nil,                                        // 157: verdor.core.v1.ContinuationTargetRef.HarnessOptionsEntry
-	(HarnessKind)(0),                           // 158: verdor.core.v1.HarnessKind
-	(*HarnessCapabilities)(nil),                // 159: verdor.core.v1.HarnessCapabilities
-	(*InstructionSnapshotMeta)(nil),            // 160: verdor.core.v1.InstructionSnapshotMeta
-	(TurnStatus)(0),                            // 161: verdor.core.v1.TurnStatus
-	(*ProjectMount)(nil),                       // 162: verdor.core.v1.ProjectMount
-	(*SessionConfigOption)(nil),                // 163: verdor.core.v1.SessionConfigOption
-	(SessionControlMode)(0),                    // 164: verdor.core.v1.SessionControlMode
-	(WorktreeMode)(0),                          // 165: verdor.core.v1.WorktreeMode
-	(*HarnessAuthMethod)(nil),                  // 166: verdor.core.v1.HarnessAuthMethod
-	(*SlashCommandInfo)(nil),                   // 167: verdor.core.v1.SlashCommandInfo
-	(*StreamRecoveryInfo)(nil),                 // 168: verdor.core.v1.StreamRecoveryInfo
-	(ApprovalDecisionKind)(0),                  // 169: verdor.core.v1.ApprovalDecisionKind
-	(*UsageMetrics)(nil),                       // 170: verdor.core.v1.UsageMetrics
-	(CommandAckStatus)(0),                      // 171: verdor.core.v1.CommandAckStatus
+	(HarnessRuntimeState)(0),                   // 3: verdor.core.v1.HarnessRuntimeState
+	(ApprovalExecutionState)(0),                // 4: verdor.core.v1.ApprovalExecutionState
+	(DeliveryIntent)(0),                        // 5: verdor.core.v1.DeliveryIntent
+	(DeliveryDisposition)(0),                   // 6: verdor.core.v1.DeliveryDisposition
+	(CommandOperationState)(0),                 // 7: verdor.core.v1.CommandOperationState
+	(TagOrigin)(0),                             // 8: verdor.core.v1.TagOrigin
+	(RollbackMode)(0),                          // 9: verdor.core.v1.RollbackMode
+	(SessionArchiveFilter)(0),                  // 10: verdor.core.v1.SessionArchiveFilter
+	(ArchiveWorktreeState)(0),                  // 11: verdor.core.v1.ArchiveWorktreeState
+	(ArchiveRecoveryMode)(0),                   // 12: verdor.core.v1.ArchiveRecoveryMode
+	(ExternalPurgeStatus)(0),                   // 13: verdor.core.v1.ExternalPurgeStatus
+	(ContinuationMode)(0),                      // 14: verdor.core.v1.ContinuationMode
+	(ContinuationReason)(0),                    // 15: verdor.core.v1.ContinuationReason
+	(ContinuationPhase)(0),                     // 16: verdor.core.v1.ContinuationPhase
+	(ContinuationErrorCode)(0),                 // 17: verdor.core.v1.ContinuationErrorCode
+	(*TextContentBlock)(nil),                   // 18: verdor.core.v1.TextContentBlock
+	(*ThinkingContentBlock)(nil),               // 19: verdor.core.v1.ThinkingContentBlock
+	(*ToolUseContentBlock)(nil),                // 20: verdor.core.v1.ToolUseContentBlock
+	(*ToolResultContentBlock)(nil),             // 21: verdor.core.v1.ToolResultContentBlock
+	(*TurnAttachment)(nil),                     // 22: verdor.core.v1.TurnAttachment
+	(*AttachmentContentBlock)(nil),             // 23: verdor.core.v1.AttachmentContentBlock
+	(*ContentBlock)(nil),                       // 24: verdor.core.v1.ContentBlock
+	(*RequestedModel)(nil),                     // 25: verdor.core.v1.RequestedModel
+	(*StoredMessage)(nil),                      // 26: verdor.core.v1.StoredMessage
+	(*PendingApproval)(nil),                    // 27: verdor.core.v1.PendingApproval
+	(*SessionSummary)(nil),                     // 28: verdor.core.v1.SessionSummary
+	(*CreateSessionRequest)(nil),               // 29: verdor.core.v1.CreateSessionRequest
+	(*CreateSessionResponse)(nil),              // 30: verdor.core.v1.CreateSessionResponse
+	(*BootstrapStepEvent)(nil),                 // 31: verdor.core.v1.BootstrapStepEvent
+	(*BootstrapAuthRequiredEvent)(nil),         // 32: verdor.core.v1.BootstrapAuthRequiredEvent
+	(*BootstrapReadyEvent)(nil),                // 33: verdor.core.v1.BootstrapReadyEvent
+	(*CreateSessionStreamFrame)(nil),           // 34: verdor.core.v1.CreateSessionStreamFrame
+	(*ListSessionsRequest)(nil),                // 35: verdor.core.v1.ListSessionsRequest
+	(*ListSessionsResponse)(nil),               // 36: verdor.core.v1.ListSessionsResponse
+	(*GetSessionSnapshotRequest)(nil),          // 37: verdor.core.v1.GetSessionSnapshotRequest
+	(*GetSessionSnapshotResponse)(nil),         // 38: verdor.core.v1.GetSessionSnapshotResponse
+	(*SessionRecap)(nil),                       // 39: verdor.core.v1.SessionRecap
+	(*ClearSessionRecapRequest)(nil),           // 40: verdor.core.v1.ClearSessionRecapRequest
+	(*ClearSessionRecapResponse)(nil),          // 41: verdor.core.v1.ClearSessionRecapResponse
+	(*ListSessionMessagesRequest)(nil),         // 42: verdor.core.v1.ListSessionMessagesRequest
+	(*ListSessionMessagesResponse)(nil),        // 43: verdor.core.v1.ListSessionMessagesResponse
+	(*DeleteSessionRequest)(nil),               // 44: verdor.core.v1.DeleteSessionRequest
+	(*DeleteSessionResponse)(nil),              // 45: verdor.core.v1.DeleteSessionResponse
+	(*WatchSessionRequest)(nil),                // 46: verdor.core.v1.WatchSessionRequest
+	(*SessionServerFrame)(nil),                 // 47: verdor.core.v1.SessionServerFrame
+	(*SessionRuntimeState)(nil),                // 48: verdor.core.v1.SessionRuntimeState
+	(*RuntimeStateChangedEvent)(nil),           // 49: verdor.core.v1.RuntimeStateChangedEvent
+	(*SessionControlChangedEvent)(nil),         // 50: verdor.core.v1.SessionControlChangedEvent
+	(*WatchAttachedEvent)(nil),                 // 51: verdor.core.v1.WatchAttachedEvent
+	(*SessionHeartbeatEvent)(nil),              // 52: verdor.core.v1.SessionHeartbeatEvent
+	(*StreamGapEvent)(nil),                     // 53: verdor.core.v1.StreamGapEvent
+	(*UserTurnCommittedEvent)(nil),             // 54: verdor.core.v1.UserTurnCommittedEvent
+	(*SteerCommittedEvent)(nil),                // 55: verdor.core.v1.SteerCommittedEvent
+	(*FollowUpCommittedEvent)(nil),             // 56: verdor.core.v1.FollowUpCommittedEvent
+	(*TurnAbortedEvent)(nil),                   // 57: verdor.core.v1.TurnAbortedEvent
+	(*TextDeltaEvent)(nil),                     // 58: verdor.core.v1.TextDeltaEvent
+	(*ThinkingDeltaEvent)(nil),                 // 59: verdor.core.v1.ThinkingDeltaEvent
+	(*ToolCallStartedEvent)(nil),               // 60: verdor.core.v1.ToolCallStartedEvent
+	(*ToolCallDeltaEvent)(nil),                 // 61: verdor.core.v1.ToolCallDeltaEvent
+	(*ToolCallCompletedEvent)(nil),             // 62: verdor.core.v1.ToolCallCompletedEvent
+	(*ApprovalRequestedEvent)(nil),             // 63: verdor.core.v1.ApprovalRequestedEvent
+	(*ApprovalResolvedEvent)(nil),              // 64: verdor.core.v1.ApprovalResolvedEvent
+	(*ApprovalExecution)(nil),                  // 65: verdor.core.v1.ApprovalExecution
+	(*ApprovalExecutionChangedEvent)(nil),      // 66: verdor.core.v1.ApprovalExecutionChangedEvent
+	(*ContextWindowMetrics)(nil),               // 67: verdor.core.v1.ContextWindowMetrics
+	(*UsageUpdatedEvent)(nil),                  // 68: verdor.core.v1.UsageUpdatedEvent
+	(*TurnSettledEvent)(nil),                   // 69: verdor.core.v1.TurnSettledEvent
+	(*SlashCommandOutputEvent)(nil),            // 70: verdor.core.v1.SlashCommandOutputEvent
+	(*SystemNoticeEvent)(nil),                  // 71: verdor.core.v1.SystemNoticeEvent
+	(*ConfigOptionsUpdatedEvent)(nil),          // 72: verdor.core.v1.ConfigOptionsUpdatedEvent
+	(*DeliveryIssue)(nil),                      // 73: verdor.core.v1.DeliveryIssue
+	(*QueueUpdatedEvent)(nil),                  // 74: verdor.core.v1.QueueUpdatedEvent
+	(*ExternalSubagentSnapshot)(nil),           // 75: verdor.core.v1.ExternalSubagentSnapshot
+	(*SubagentUpdatedEvent)(nil),               // 76: verdor.core.v1.SubagentUpdatedEvent
+	(*SubagentMessageEvent)(nil),               // 77: verdor.core.v1.SubagentMessageEvent
+	(*CompactionUpdatedEvent)(nil),             // 78: verdor.core.v1.CompactionUpdatedEvent
+	(*AvailableCommandsUpdatedEvent)(nil),      // 79: verdor.core.v1.AvailableCommandsUpdatedEvent
+	(*SendSessionCommandRequest)(nil),          // 80: verdor.core.v1.SendSessionCommandRequest
+	(*DeliverTurnCommand)(nil),                 // 81: verdor.core.v1.DeliverTurnCommand
+	(*TakeoverSessionCommand)(nil),             // 82: verdor.core.v1.TakeoverSessionCommand
+	(*ReleaseSessionControlCommand)(nil),       // 83: verdor.core.v1.ReleaseSessionControlCommand
+	(*SubmitTurnCommand)(nil),                  // 84: verdor.core.v1.SubmitTurnCommand
+	(*SteerCommand)(nil),                       // 85: verdor.core.v1.SteerCommand
+	(*FollowUpCommand)(nil),                    // 86: verdor.core.v1.FollowUpCommand
+	(*InterruptCommand)(nil),                   // 87: verdor.core.v1.InterruptCommand
+	(*ResolveApprovalCommand)(nil),             // 88: verdor.core.v1.ResolveApprovalCommand
+	(*ClearQueueCommand)(nil),                  // 89: verdor.core.v1.ClearQueueCommand
+	(*ManageDeliveryCommand)(nil),              // 90: verdor.core.v1.ManageDeliveryCommand
+	(*CancelSubagentCommand)(nil),              // 91: verdor.core.v1.CancelSubagentCommand
+	(*SlashCommand)(nil),                       // 92: verdor.core.v1.SlashCommand
+	(*SetSessionConfigOptionCommand)(nil),      // 93: verdor.core.v1.SetSessionConfigOptionCommand
+	(*SendSessionCommandResponse)(nil),         // 94: verdor.core.v1.SendSessionCommandResponse
+	(*GetSessionCommandResultRequest)(nil),     // 95: verdor.core.v1.GetSessionCommandResultRequest
+	(*GetSessionCommandResultResponse)(nil),    // 96: verdor.core.v1.GetSessionCommandResultResponse
+	(*SessionTagDefinition)(nil),               // 97: verdor.core.v1.SessionTagDefinition
+	(*SessionTagBinding)(nil),                  // 98: verdor.core.v1.SessionTagBinding
+	(*UpdateSessionMetadataRequest)(nil),       // 99: verdor.core.v1.UpdateSessionMetadataRequest
+	(*UpdateSessionMetadataResponse)(nil),      // 100: verdor.core.v1.UpdateSessionMetadataResponse
+	(*ListTagDefinitionsRequest)(nil),          // 101: verdor.core.v1.ListTagDefinitionsRequest
+	(*ListTagDefinitionsResponse)(nil),         // 102: verdor.core.v1.ListTagDefinitionsResponse
+	(*UpsertTagDefinitionRequest)(nil),         // 103: verdor.core.v1.UpsertTagDefinitionRequest
+	(*UpsertTagDefinitionResponse)(nil),        // 104: verdor.core.v1.UpsertTagDefinitionResponse
+	(*DeleteTagDefinitionRequest)(nil),         // 105: verdor.core.v1.DeleteTagDefinitionRequest
+	(*DeleteTagDefinitionResponse)(nil),        // 106: verdor.core.v1.DeleteTagDefinitionResponse
+	(*SessionForkPoint)(nil),                   // 107: verdor.core.v1.SessionForkPoint
+	(*ListSessionForkPointsRequest)(nil),       // 108: verdor.core.v1.ListSessionForkPointsRequest
+	(*ListSessionForkPointsResponse)(nil),      // 109: verdor.core.v1.ListSessionForkPointsResponse
+	(*ForkSessionRequest)(nil),                 // 110: verdor.core.v1.ForkSessionRequest
+	(*ForkSessionResponse)(nil),                // 111: verdor.core.v1.ForkSessionResponse
+	(*RollbackSessionRequest)(nil),             // 112: verdor.core.v1.RollbackSessionRequest
+	(*RollbackSessionResponse)(nil),            // 113: verdor.core.v1.RollbackSessionResponse
+	(*RedoSessionRequest)(nil),                 // 114: verdor.core.v1.RedoSessionRequest
+	(*RedoSessionResponse)(nil),                // 115: verdor.core.v1.RedoSessionResponse
+	(*SessionRolledBackEvent)(nil),             // 116: verdor.core.v1.SessionRolledBackEvent
+	(*SessionRedoneEvent)(nil),                 // 117: verdor.core.v1.SessionRedoneEvent
+	(*CheckpointFileChange)(nil),               // 118: verdor.core.v1.CheckpointFileChange
+	(*TurnCheckpointSummary)(nil),              // 119: verdor.core.v1.TurnCheckpointSummary
+	(*ListTurnCheckpointsRequest)(nil),         // 120: verdor.core.v1.ListTurnCheckpointsRequest
+	(*ListTurnCheckpointsResponse)(nil),        // 121: verdor.core.v1.ListTurnCheckpointsResponse
+	(*GetTurnCheckpointDiffRequest)(nil),       // 122: verdor.core.v1.GetTurnCheckpointDiffRequest
+	(*GetTurnCheckpointDiffResponse)(nil),      // 123: verdor.core.v1.GetTurnCheckpointDiffResponse
+	(*ArchiveGitFileStat)(nil),                 // 124: verdor.core.v1.ArchiveGitFileStat
+	(*ArchiveGitMountSnapshot)(nil),            // 125: verdor.core.v1.ArchiveGitMountSnapshot
+	(*SessionArchiveSnapshot)(nil),             // 126: verdor.core.v1.SessionArchiveSnapshot
+	(*ArchiveSessionRequest)(nil),              // 127: verdor.core.v1.ArchiveSessionRequest
+	(*ArchiveSessionResponse)(nil),             // 128: verdor.core.v1.ArchiveSessionResponse
+	(*UnarchiveSessionRequest)(nil),            // 129: verdor.core.v1.UnarchiveSessionRequest
+	(*UnarchiveSessionResponse)(nil),           // 130: verdor.core.v1.UnarchiveSessionResponse
+	(*GetSessionArchiveSnapshotRequest)(nil),   // 131: verdor.core.v1.GetSessionArchiveSnapshotRequest
+	(*GetSessionArchiveSnapshotResponse)(nil),  // 132: verdor.core.v1.GetSessionArchiveSnapshotResponse
+	(*ReclaimArchivedWorktreeRequest)(nil),     // 133: verdor.core.v1.ReclaimArchivedWorktreeRequest
+	(*ReclaimArchivedWorktreeResponse)(nil),    // 134: verdor.core.v1.ReclaimArchivedWorktreeResponse
+	(*ContinuationTargetRef)(nil),              // 135: verdor.core.v1.ContinuationTargetRef
+	(*ContinuationRecipient)(nil),              // 136: verdor.core.v1.ContinuationRecipient
+	(*ContinuationBudget)(nil),                 // 137: verdor.core.v1.ContinuationBudget
+	(*ContinuationAttachmentCandidate)(nil),    // 138: verdor.core.v1.ContinuationAttachmentCandidate
+	(*ContinuationExclusionSummary)(nil),       // 139: verdor.core.v1.ContinuationExclusionSummary
+	(*PrepareContinuationRequest)(nil),         // 140: verdor.core.v1.PrepareContinuationRequest
+	(*PrepareContinuationResponse)(nil),        // 141: verdor.core.v1.PrepareContinuationResponse
+	(*ReadContinuationPreviewRequest)(nil),     // 142: verdor.core.v1.ReadContinuationPreviewRequest
+	(*ContinuationPreviewRecord)(nil),          // 143: verdor.core.v1.ContinuationPreviewRecord
+	(*ReadContinuationPreviewResponse)(nil),    // 144: verdor.core.v1.ReadContinuationPreviewResponse
+	(*GenerateContinuationSummaryRequest)(nil), // 145: verdor.core.v1.GenerateContinuationSummaryRequest
+	(*ContinuationSummaryFrame)(nil),           // 146: verdor.core.v1.ContinuationSummaryFrame
+	(*CommitContinuationRequest)(nil),          // 147: verdor.core.v1.CommitContinuationRequest
+	(*ContinuationMarker)(nil),                 // 148: verdor.core.v1.ContinuationMarker
+	(*ContinuationOperation)(nil),              // 149: verdor.core.v1.ContinuationOperation
+	(*CommitContinuationResponse)(nil),         // 150: verdor.core.v1.CommitContinuationResponse
+	(*GetContinuationRequest)(nil),             // 151: verdor.core.v1.GetContinuationRequest
+	(*GetContinuationResponse)(nil),            // 152: verdor.core.v1.GetContinuationResponse
+	(*CancelContinuationRequest)(nil),          // 153: verdor.core.v1.CancelContinuationRequest
+	(*CancelContinuationResponse)(nil),         // 154: verdor.core.v1.CancelContinuationResponse
+	(*ContinuationUpdatedEvent)(nil),           // 155: verdor.core.v1.ContinuationUpdatedEvent
+	(*ContinuationCommittedEvent)(nil),         // 156: verdor.core.v1.ContinuationCommittedEvent
+	nil,                                        // 157: verdor.core.v1.CreateSessionRequest.HarnessOptionsEntry
+	nil,                                        // 158: verdor.core.v1.GetSessionArchiveSnapshotResponse.CommittedPatchesEntry
+	nil,                                        // 159: verdor.core.v1.GetSessionArchiveSnapshotResponse.UncommittedPatchesEntry
+	nil,                                        // 160: verdor.core.v1.ContinuationTargetRef.HarnessOptionsEntry
+	(HarnessKind)(0),                           // 161: verdor.core.v1.HarnessKind
+	(*HarnessCapabilities)(nil),                // 162: verdor.core.v1.HarnessCapabilities
+	(*InstructionSnapshotMeta)(nil),            // 163: verdor.core.v1.InstructionSnapshotMeta
+	(TurnStatus)(0),                            // 164: verdor.core.v1.TurnStatus
+	(*ProjectMount)(nil),                       // 165: verdor.core.v1.ProjectMount
+	(*SessionConfigOption)(nil),                // 166: verdor.core.v1.SessionConfigOption
+	(SessionControlMode)(0),                    // 167: verdor.core.v1.SessionControlMode
+	(WorktreeMode)(0),                          // 168: verdor.core.v1.WorktreeMode
+	(*HarnessAuthMethod)(nil),                  // 169: verdor.core.v1.HarnessAuthMethod
+	(*SlashCommandInfo)(nil),                   // 170: verdor.core.v1.SlashCommandInfo
+	(*StreamRecoveryInfo)(nil),                 // 171: verdor.core.v1.StreamRecoveryInfo
+	(ApprovalDecisionKind)(0),                  // 172: verdor.core.v1.ApprovalDecisionKind
+	(*UsageMetrics)(nil),                       // 173: verdor.core.v1.UsageMetrics
+	(CommandAckStatus)(0),                      // 174: verdor.core.v1.CommandAckStatus
 }
 var file_verdor_core_v1_session_proto_depIdxs = []int32{
 	1,   // 0: verdor.core.v1.TurnAttachment.kind:type_name -> verdor.core.v1.AttachmentKind
 	1,   // 1: verdor.core.v1.AttachmentContentBlock.kind:type_name -> verdor.core.v1.AttachmentKind
-	17,  // 2: verdor.core.v1.ContentBlock.text:type_name -> verdor.core.v1.TextContentBlock
-	18,  // 3: verdor.core.v1.ContentBlock.thinking:type_name -> verdor.core.v1.ThinkingContentBlock
-	19,  // 4: verdor.core.v1.ContentBlock.tool_use:type_name -> verdor.core.v1.ToolUseContentBlock
-	20,  // 5: verdor.core.v1.ContentBlock.tool_result:type_name -> verdor.core.v1.ToolResultContentBlock
-	22,  // 6: verdor.core.v1.ContentBlock.attachment:type_name -> verdor.core.v1.AttachmentContentBlock
+	18,  // 2: verdor.core.v1.ContentBlock.text:type_name -> verdor.core.v1.TextContentBlock
+	19,  // 3: verdor.core.v1.ContentBlock.thinking:type_name -> verdor.core.v1.ThinkingContentBlock
+	20,  // 4: verdor.core.v1.ContentBlock.tool_use:type_name -> verdor.core.v1.ToolUseContentBlock
+	21,  // 5: verdor.core.v1.ContentBlock.tool_result:type_name -> verdor.core.v1.ToolResultContentBlock
+	23,  // 6: verdor.core.v1.ContentBlock.attachment:type_name -> verdor.core.v1.AttachmentContentBlock
 	0,   // 7: verdor.core.v1.StoredMessage.role:type_name -> verdor.core.v1.MessageRole
-	23,  // 8: verdor.core.v1.StoredMessage.blocks:type_name -> verdor.core.v1.ContentBlock
-	24,  // 9: verdor.core.v1.StoredMessage.requested_model:type_name -> verdor.core.v1.RequestedModel
-	158, // 10: verdor.core.v1.StoredMessage.segment_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	158, // 11: verdor.core.v1.PendingApproval.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	158, // 12: verdor.core.v1.SessionSummary.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	159, // 13: verdor.core.v1.SessionSummary.harness_capabilities:type_name -> verdor.core.v1.HarnessCapabilities
-	160, // 14: verdor.core.v1.SessionSummary.instruction_meta:type_name -> verdor.core.v1.InstructionSnapshotMeta
-	161, // 15: verdor.core.v1.SessionSummary.turn_status:type_name -> verdor.core.v1.TurnStatus
-	162, // 16: verdor.core.v1.SessionSummary.mounted_repos:type_name -> verdor.core.v1.ProjectMount
-	163, // 17: verdor.core.v1.SessionSummary.config_options:type_name -> verdor.core.v1.SessionConfigOption
-	95,  // 18: verdor.core.v1.SessionSummary.tags:type_name -> verdor.core.v1.SessionTagBinding
-	10,  // 19: verdor.core.v1.SessionSummary.archive_worktree_state:type_name -> verdor.core.v1.ArchiveWorktreeState
-	164, // 20: verdor.core.v1.SessionSummary.control_mode:type_name -> verdor.core.v1.SessionControlMode
-	15,  // 21: verdor.core.v1.SessionSummary.continuation_state:type_name -> verdor.core.v1.ContinuationPhase
-	158, // 22: verdor.core.v1.CreateSessionRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	165, // 23: verdor.core.v1.CreateSessionRequest.worktree_mode:type_name -> verdor.core.v1.WorktreeMode
-	154, // 24: verdor.core.v1.CreateSessionRequest.harness_options:type_name -> verdor.core.v1.CreateSessionRequest.HarnessOptionsEntry
-	164, // 25: verdor.core.v1.CreateSessionRequest.initial_control_mode:type_name -> verdor.core.v1.SessionControlMode
-	27,  // 26: verdor.core.v1.CreateSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	24,  // 8: verdor.core.v1.StoredMessage.blocks:type_name -> verdor.core.v1.ContentBlock
+	25,  // 9: verdor.core.v1.StoredMessage.requested_model:type_name -> verdor.core.v1.RequestedModel
+	161, // 10: verdor.core.v1.StoredMessage.segment_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	161, // 11: verdor.core.v1.PendingApproval.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	161, // 12: verdor.core.v1.SessionSummary.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	162, // 13: verdor.core.v1.SessionSummary.harness_capabilities:type_name -> verdor.core.v1.HarnessCapabilities
+	163, // 14: verdor.core.v1.SessionSummary.instruction_meta:type_name -> verdor.core.v1.InstructionSnapshotMeta
+	164, // 15: verdor.core.v1.SessionSummary.turn_status:type_name -> verdor.core.v1.TurnStatus
+	165, // 16: verdor.core.v1.SessionSummary.mounted_repos:type_name -> verdor.core.v1.ProjectMount
+	166, // 17: verdor.core.v1.SessionSummary.config_options:type_name -> verdor.core.v1.SessionConfigOption
+	98,  // 18: verdor.core.v1.SessionSummary.tags:type_name -> verdor.core.v1.SessionTagBinding
+	11,  // 19: verdor.core.v1.SessionSummary.archive_worktree_state:type_name -> verdor.core.v1.ArchiveWorktreeState
+	167, // 20: verdor.core.v1.SessionSummary.control_mode:type_name -> verdor.core.v1.SessionControlMode
+	16,  // 21: verdor.core.v1.SessionSummary.continuation_state:type_name -> verdor.core.v1.ContinuationPhase
+	161, // 22: verdor.core.v1.CreateSessionRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	168, // 23: verdor.core.v1.CreateSessionRequest.worktree_mode:type_name -> verdor.core.v1.WorktreeMode
+	157, // 24: verdor.core.v1.CreateSessionRequest.harness_options:type_name -> verdor.core.v1.CreateSessionRequest.HarnessOptionsEntry
+	167, // 25: verdor.core.v1.CreateSessionRequest.initial_control_mode:type_name -> verdor.core.v1.SessionControlMode
+	28,  // 26: verdor.core.v1.CreateSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
 	2,   // 27: verdor.core.v1.BootstrapStepEvent.status:type_name -> verdor.core.v1.BootstrapStepStatus
-	166, // 28: verdor.core.v1.BootstrapAuthRequiredEvent.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
-	27,  // 29: verdor.core.v1.BootstrapReadyEvent.session:type_name -> verdor.core.v1.SessionSummary
-	30,  // 30: verdor.core.v1.CreateSessionStreamFrame.step:type_name -> verdor.core.v1.BootstrapStepEvent
-	31,  // 31: verdor.core.v1.CreateSessionStreamFrame.auth_required:type_name -> verdor.core.v1.BootstrapAuthRequiredEvent
-	32,  // 32: verdor.core.v1.CreateSessionStreamFrame.ready:type_name -> verdor.core.v1.BootstrapReadyEvent
-	9,   // 33: verdor.core.v1.ListSessionsRequest.archive_filter:type_name -> verdor.core.v1.SessionArchiveFilter
-	27,  // 34: verdor.core.v1.ListSessionsResponse.sessions:type_name -> verdor.core.v1.SessionSummary
-	27,  // 35: verdor.core.v1.GetSessionSnapshotResponse.session:type_name -> verdor.core.v1.SessionSummary
-	25,  // 36: verdor.core.v1.GetSessionSnapshotResponse.messages:type_name -> verdor.core.v1.StoredMessage
-	26,  // 37: verdor.core.v1.GetSessionSnapshotResponse.pending_approvals:type_name -> verdor.core.v1.PendingApproval
-	46,  // 38: verdor.core.v1.GetSessionSnapshotResponse.recent_events:type_name -> verdor.core.v1.SessionServerFrame
-	72,  // 39: verdor.core.v1.GetSessionSnapshotResponse.external_subagents:type_name -> verdor.core.v1.ExternalSubagentSnapshot
-	167, // 40: verdor.core.v1.GetSessionSnapshotResponse.available_commands:type_name -> verdor.core.v1.SlashCommandInfo
-	38,  // 41: verdor.core.v1.GetSessionSnapshotResponse.recap:type_name -> verdor.core.v1.SessionRecap
-	71,  // 42: verdor.core.v1.GetSessionSnapshotResponse.delivery_queue:type_name -> verdor.core.v1.QueueUpdatedEvent
-	145, // 43: verdor.core.v1.GetSessionSnapshotResponse.continuation_markers:type_name -> verdor.core.v1.ContinuationMarker
-	146, // 44: verdor.core.v1.GetSessionSnapshotResponse.active_continuation:type_name -> verdor.core.v1.ContinuationOperation
-	62,  // 45: verdor.core.v1.GetSessionSnapshotResponse.approval_executions:type_name -> verdor.core.v1.ApprovalExecution
-	25,  // 46: verdor.core.v1.ListSessionMessagesResponse.messages:type_name -> verdor.core.v1.StoredMessage
-	145, // 47: verdor.core.v1.ListSessionMessagesResponse.continuation_markers:type_name -> verdor.core.v1.ContinuationMarker
-	12,  // 48: verdor.core.v1.DeleteSessionResponse.external_purge_status:type_name -> verdor.core.v1.ExternalPurgeStatus
-	48,  // 49: verdor.core.v1.SessionServerFrame.watch_attached:type_name -> verdor.core.v1.WatchAttachedEvent
-	49,  // 50: verdor.core.v1.SessionServerFrame.heartbeat:type_name -> verdor.core.v1.SessionHeartbeatEvent
-	50,  // 51: verdor.core.v1.SessionServerFrame.stream_gap:type_name -> verdor.core.v1.StreamGapEvent
-	51,  // 52: verdor.core.v1.SessionServerFrame.user_turn_committed:type_name -> verdor.core.v1.UserTurnCommittedEvent
-	52,  // 53: verdor.core.v1.SessionServerFrame.steer_committed:type_name -> verdor.core.v1.SteerCommittedEvent
-	53,  // 54: verdor.core.v1.SessionServerFrame.follow_up_committed:type_name -> verdor.core.v1.FollowUpCommittedEvent
-	54,  // 55: verdor.core.v1.SessionServerFrame.turn_aborted:type_name -> verdor.core.v1.TurnAbortedEvent
-	55,  // 56: verdor.core.v1.SessionServerFrame.text_delta:type_name -> verdor.core.v1.TextDeltaEvent
-	56,  // 57: verdor.core.v1.SessionServerFrame.thinking_delta:type_name -> verdor.core.v1.ThinkingDeltaEvent
-	57,  // 58: verdor.core.v1.SessionServerFrame.tool_call_started:type_name -> verdor.core.v1.ToolCallStartedEvent
-	58,  // 59: verdor.core.v1.SessionServerFrame.tool_call_delta:type_name -> verdor.core.v1.ToolCallDeltaEvent
-	59,  // 60: verdor.core.v1.SessionServerFrame.tool_call_completed:type_name -> verdor.core.v1.ToolCallCompletedEvent
-	60,  // 61: verdor.core.v1.SessionServerFrame.approval_requested:type_name -> verdor.core.v1.ApprovalRequestedEvent
-	61,  // 62: verdor.core.v1.SessionServerFrame.approval_resolved:type_name -> verdor.core.v1.ApprovalResolvedEvent
-	65,  // 63: verdor.core.v1.SessionServerFrame.usage_updated:type_name -> verdor.core.v1.UsageUpdatedEvent
-	66,  // 64: verdor.core.v1.SessionServerFrame.turn_settled:type_name -> verdor.core.v1.TurnSettledEvent
-	67,  // 65: verdor.core.v1.SessionServerFrame.slash_command_output:type_name -> verdor.core.v1.SlashCommandOutputEvent
-	68,  // 66: verdor.core.v1.SessionServerFrame.system_notice:type_name -> verdor.core.v1.SystemNoticeEvent
-	69,  // 67: verdor.core.v1.SessionServerFrame.config_options_updated:type_name -> verdor.core.v1.ConfigOptionsUpdatedEvent
-	71,  // 68: verdor.core.v1.SessionServerFrame.queue_updated:type_name -> verdor.core.v1.QueueUpdatedEvent
-	73,  // 69: verdor.core.v1.SessionServerFrame.subagent_updated:type_name -> verdor.core.v1.SubagentUpdatedEvent
-	74,  // 70: verdor.core.v1.SessionServerFrame.subagent_message:type_name -> verdor.core.v1.SubagentMessageEvent
-	75,  // 71: verdor.core.v1.SessionServerFrame.compaction_updated:type_name -> verdor.core.v1.CompactionUpdatedEvent
-	76,  // 72: verdor.core.v1.SessionServerFrame.available_commands_updated:type_name -> verdor.core.v1.AvailableCommandsUpdatedEvent
-	113, // 73: verdor.core.v1.SessionServerFrame.session_rolled_back:type_name -> verdor.core.v1.SessionRolledBackEvent
-	114, // 74: verdor.core.v1.SessionServerFrame.session_redone:type_name -> verdor.core.v1.SessionRedoneEvent
-	47,  // 75: verdor.core.v1.SessionServerFrame.control_changed:type_name -> verdor.core.v1.SessionControlChangedEvent
-	152, // 76: verdor.core.v1.SessionServerFrame.continuation_updated:type_name -> verdor.core.v1.ContinuationUpdatedEvent
-	153, // 77: verdor.core.v1.SessionServerFrame.continuation_committed:type_name -> verdor.core.v1.ContinuationCommittedEvent
-	63,  // 78: verdor.core.v1.SessionServerFrame.approval_execution_changed:type_name -> verdor.core.v1.ApprovalExecutionChangedEvent
-	164, // 79: verdor.core.v1.SessionControlChangedEvent.previous_mode:type_name -> verdor.core.v1.SessionControlMode
-	164, // 80: verdor.core.v1.SessionControlChangedEvent.current_mode:type_name -> verdor.core.v1.SessionControlMode
-	158, // 81: verdor.core.v1.WatchAttachedEvent.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	159, // 82: verdor.core.v1.WatchAttachedEvent.harness_capabilities:type_name -> verdor.core.v1.HarnessCapabilities
-	161, // 83: verdor.core.v1.WatchAttachedEvent.turn_status:type_name -> verdor.core.v1.TurnStatus
-	26,  // 84: verdor.core.v1.WatchAttachedEvent.pending_approvals:type_name -> verdor.core.v1.PendingApproval
-	163, // 85: verdor.core.v1.WatchAttachedEvent.config_options:type_name -> verdor.core.v1.SessionConfigOption
-	72,  // 86: verdor.core.v1.WatchAttachedEvent.external_subagents:type_name -> verdor.core.v1.ExternalSubagentSnapshot
-	167, // 87: verdor.core.v1.WatchAttachedEvent.available_commands:type_name -> verdor.core.v1.SlashCommandInfo
-	164, // 88: verdor.core.v1.WatchAttachedEvent.control_mode:type_name -> verdor.core.v1.SessionControlMode
-	71,  // 89: verdor.core.v1.WatchAttachedEvent.delivery_queue:type_name -> verdor.core.v1.QueueUpdatedEvent
-	168, // 90: verdor.core.v1.WatchAttachedEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
-	168, // 91: verdor.core.v1.StreamGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
-	22,  // 92: verdor.core.v1.UserTurnCommittedEvent.attachments:type_name -> verdor.core.v1.AttachmentContentBlock
-	24,  // 93: verdor.core.v1.UserTurnCommittedEvent.requested_model:type_name -> verdor.core.v1.RequestedModel
-	22,  // 94: verdor.core.v1.SteerCommittedEvent.attachments:type_name -> verdor.core.v1.AttachmentContentBlock
-	26,  // 95: verdor.core.v1.ApprovalRequestedEvent.approval:type_name -> verdor.core.v1.PendingApproval
-	169, // 96: verdor.core.v1.ApprovalResolvedEvent.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	3,   // 97: verdor.core.v1.ApprovalExecution.state:type_name -> verdor.core.v1.ApprovalExecutionState
-	62,  // 98: verdor.core.v1.ApprovalExecutionChangedEvent.execution:type_name -> verdor.core.v1.ApprovalExecution
-	170, // 99: verdor.core.v1.UsageUpdatedEvent.turn_usage:type_name -> verdor.core.v1.UsageMetrics
-	170, // 100: verdor.core.v1.UsageUpdatedEvent.session_total:type_name -> verdor.core.v1.UsageMetrics
-	64,  // 101: verdor.core.v1.UsageUpdatedEvent.context_window:type_name -> verdor.core.v1.ContextWindowMetrics
-	161, // 102: verdor.core.v1.TurnSettledEvent.status:type_name -> verdor.core.v1.TurnStatus
-	170, // 103: verdor.core.v1.TurnSettledEvent.turn_usage:type_name -> verdor.core.v1.UsageMetrics
-	64,  // 104: verdor.core.v1.TurnSettledEvent.context_window:type_name -> verdor.core.v1.ContextWindowMetrics
-	163, // 105: verdor.core.v1.ConfigOptionsUpdatedEvent.config_options:type_name -> verdor.core.v1.SessionConfigOption
-	70,  // 106: verdor.core.v1.QueueUpdatedEvent.issues:type_name -> verdor.core.v1.DeliveryIssue
-	72,  // 107: verdor.core.v1.SubagentUpdatedEvent.subagent:type_name -> verdor.core.v1.ExternalSubagentSnapshot
-	167, // 108: verdor.core.v1.AvailableCommandsUpdatedEvent.commands:type_name -> verdor.core.v1.SlashCommandInfo
-	81,  // 109: verdor.core.v1.SendSessionCommandRequest.submit_turn:type_name -> verdor.core.v1.SubmitTurnCommand
-	82,  // 110: verdor.core.v1.SendSessionCommandRequest.steer:type_name -> verdor.core.v1.SteerCommand
-	83,  // 111: verdor.core.v1.SendSessionCommandRequest.follow_up:type_name -> verdor.core.v1.FollowUpCommand
-	84,  // 112: verdor.core.v1.SendSessionCommandRequest.interrupt:type_name -> verdor.core.v1.InterruptCommand
-	85,  // 113: verdor.core.v1.SendSessionCommandRequest.resolve_approval:type_name -> verdor.core.v1.ResolveApprovalCommand
-	89,  // 114: verdor.core.v1.SendSessionCommandRequest.slash_command:type_name -> verdor.core.v1.SlashCommand
-	90,  // 115: verdor.core.v1.SendSessionCommandRequest.set_config_option:type_name -> verdor.core.v1.SetSessionConfigOptionCommand
-	86,  // 116: verdor.core.v1.SendSessionCommandRequest.clear_queue:type_name -> verdor.core.v1.ClearQueueCommand
-	88,  // 117: verdor.core.v1.SendSessionCommandRequest.cancel_subagent:type_name -> verdor.core.v1.CancelSubagentCommand
-	87,  // 118: verdor.core.v1.SendSessionCommandRequest.manage_delivery:type_name -> verdor.core.v1.ManageDeliveryCommand
-	79,  // 119: verdor.core.v1.SendSessionCommandRequest.takeover_session:type_name -> verdor.core.v1.TakeoverSessionCommand
-	80,  // 120: verdor.core.v1.SendSessionCommandRequest.release_session_control:type_name -> verdor.core.v1.ReleaseSessionControlCommand
-	78,  // 121: verdor.core.v1.SendSessionCommandRequest.deliver_turn:type_name -> verdor.core.v1.DeliverTurnCommand
-	81,  // 122: verdor.core.v1.DeliverTurnCommand.content:type_name -> verdor.core.v1.SubmitTurnCommand
-	4,   // 123: verdor.core.v1.DeliverTurnCommand.intent:type_name -> verdor.core.v1.DeliveryIntent
-	21,  // 124: verdor.core.v1.SubmitTurnCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
-	21,  // 125: verdor.core.v1.SteerCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
-	21,  // 126: verdor.core.v1.FollowUpCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
-	169, // 127: verdor.core.v1.ResolveApprovalCommand.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	171, // 128: verdor.core.v1.SendSessionCommandResponse.status:type_name -> verdor.core.v1.CommandAckStatus
-	5,   // 129: verdor.core.v1.SendSessionCommandResponse.disposition:type_name -> verdor.core.v1.DeliveryDisposition
-	6,   // 130: verdor.core.v1.SendSessionCommandResponse.operation_state:type_name -> verdor.core.v1.CommandOperationState
-	62,  // 131: verdor.core.v1.SendSessionCommandResponse.approval_execution:type_name -> verdor.core.v1.ApprovalExecution
-	171, // 132: verdor.core.v1.GetSessionCommandResultResponse.status:type_name -> verdor.core.v1.CommandAckStatus
-	5,   // 133: verdor.core.v1.GetSessionCommandResultResponse.disposition:type_name -> verdor.core.v1.DeliveryDisposition
-	6,   // 134: verdor.core.v1.GetSessionCommandResultResponse.operation_state:type_name -> verdor.core.v1.CommandOperationState
-	62,  // 135: verdor.core.v1.GetSessionCommandResultResponse.approval_execution:type_name -> verdor.core.v1.ApprovalExecution
-	7,   // 136: verdor.core.v1.SessionTagBinding.origin:type_name -> verdor.core.v1.TagOrigin
-	27,  // 137: verdor.core.v1.UpdateSessionMetadataResponse.session:type_name -> verdor.core.v1.SessionSummary
-	94,  // 138: verdor.core.v1.ListTagDefinitionsResponse.tags:type_name -> verdor.core.v1.SessionTagDefinition
-	94,  // 139: verdor.core.v1.UpsertTagDefinitionResponse.tag:type_name -> verdor.core.v1.SessionTagDefinition
-	104, // 140: verdor.core.v1.ListSessionForkPointsResponse.points:type_name -> verdor.core.v1.SessionForkPoint
-	27,  // 141: verdor.core.v1.ForkSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
-	8,   // 142: verdor.core.v1.RollbackSessionRequest.mode:type_name -> verdor.core.v1.RollbackMode
-	27,  // 143: verdor.core.v1.RollbackSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
-	22,  // 144: verdor.core.v1.RollbackSessionResponse.restored_attachments:type_name -> verdor.core.v1.AttachmentContentBlock
-	27,  // 145: verdor.core.v1.RedoSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
-	8,   // 146: verdor.core.v1.RedoSessionResponse.redone_mode:type_name -> verdor.core.v1.RollbackMode
-	8,   // 147: verdor.core.v1.SessionRolledBackEvent.mode:type_name -> verdor.core.v1.RollbackMode
-	22,  // 148: verdor.core.v1.SessionRolledBackEvent.restored_attachments:type_name -> verdor.core.v1.AttachmentContentBlock
-	25,  // 149: verdor.core.v1.SessionRedoneEvent.restored_messages:type_name -> verdor.core.v1.StoredMessage
-	8,   // 150: verdor.core.v1.SessionRedoneEvent.mode:type_name -> verdor.core.v1.RollbackMode
-	115, // 151: verdor.core.v1.TurnCheckpointSummary.files:type_name -> verdor.core.v1.CheckpointFileChange
-	116, // 152: verdor.core.v1.ListTurnCheckpointsResponse.checkpoints:type_name -> verdor.core.v1.TurnCheckpointSummary
-	121, // 153: verdor.core.v1.ArchiveGitMountSnapshot.changed_files:type_name -> verdor.core.v1.ArchiveGitFileStat
-	10,  // 154: verdor.core.v1.ArchiveGitMountSnapshot.current_worktree_state:type_name -> verdor.core.v1.ArchiveWorktreeState
-	95,  // 155: verdor.core.v1.SessionArchiveSnapshot.frozen_tags:type_name -> verdor.core.v1.SessionTagBinding
-	122, // 156: verdor.core.v1.SessionArchiveSnapshot.git_mounts:type_name -> verdor.core.v1.ArchiveGitMountSnapshot
-	27,  // 157: verdor.core.v1.ArchiveSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
-	123, // 158: verdor.core.v1.ArchiveSessionResponse.snapshot:type_name -> verdor.core.v1.SessionArchiveSnapshot
-	11,  // 159: verdor.core.v1.UnarchiveSessionRequest.recovery_mode:type_name -> verdor.core.v1.ArchiveRecoveryMode
-	27,  // 160: verdor.core.v1.UnarchiveSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
-	11,  // 161: verdor.core.v1.UnarchiveSessionResponse.applied_recovery_mode:type_name -> verdor.core.v1.ArchiveRecoveryMode
-	123, // 162: verdor.core.v1.GetSessionArchiveSnapshotResponse.snapshot:type_name -> verdor.core.v1.SessionArchiveSnapshot
-	155, // 163: verdor.core.v1.GetSessionArchiveSnapshotResponse.committed_patches:type_name -> verdor.core.v1.GetSessionArchiveSnapshotResponse.CommittedPatchesEntry
-	156, // 164: verdor.core.v1.GetSessionArchiveSnapshotResponse.uncommitted_patches:type_name -> verdor.core.v1.GetSessionArchiveSnapshotResponse.UncommittedPatchesEntry
-	27,  // 165: verdor.core.v1.ReclaimArchivedWorktreeResponse.session:type_name -> verdor.core.v1.SessionSummary
-	158, // 166: verdor.core.v1.ContinuationTargetRef.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	157, // 167: verdor.core.v1.ContinuationTargetRef.harness_options:type_name -> verdor.core.v1.ContinuationTargetRef.HarnessOptionsEntry
-	1,   // 168: verdor.core.v1.ContinuationAttachmentCandidate.kind:type_name -> verdor.core.v1.AttachmentKind
-	132, // 169: verdor.core.v1.PrepareContinuationRequest.target:type_name -> verdor.core.v1.ContinuationTargetRef
-	14,  // 170: verdor.core.v1.PrepareContinuationResponse.reason:type_name -> verdor.core.v1.ContinuationReason
-	133, // 171: verdor.core.v1.PrepareContinuationResponse.target_recipient:type_name -> verdor.core.v1.ContinuationRecipient
-	134, // 172: verdor.core.v1.PrepareContinuationResponse.target_budget:type_name -> verdor.core.v1.ContinuationBudget
-	133, // 173: verdor.core.v1.PrepareContinuationResponse.summary_recipient:type_name -> verdor.core.v1.ContinuationRecipient
-	136, // 174: verdor.core.v1.PrepareContinuationResponse.exclusions:type_name -> verdor.core.v1.ContinuationExclusionSummary
-	135, // 175: verdor.core.v1.PrepareContinuationResponse.history_attachments:type_name -> verdor.core.v1.ContinuationAttachmentCandidate
-	0,   // 176: verdor.core.v1.ContinuationPreviewRecord.role:type_name -> verdor.core.v1.MessageRole
-	140, // 177: verdor.core.v1.ReadContinuationPreviewResponse.records:type_name -> verdor.core.v1.ContinuationPreviewRecord
-	136, // 178: verdor.core.v1.ReadContinuationPreviewResponse.exclusions:type_name -> verdor.core.v1.ContinuationExclusionSummary
-	16,  // 179: verdor.core.v1.ContinuationSummaryFrame.error_code:type_name -> verdor.core.v1.ContinuationErrorCode
-	13,  // 180: verdor.core.v1.CommitContinuationRequest.mode:type_name -> verdor.core.v1.ContinuationMode
-	21,  // 181: verdor.core.v1.CommitContinuationRequest.attachments:type_name -> verdor.core.v1.TurnAttachment
-	14,  // 182: verdor.core.v1.ContinuationMarker.reason:type_name -> verdor.core.v1.ContinuationReason
-	13,  // 183: verdor.core.v1.ContinuationMarker.mode:type_name -> verdor.core.v1.ContinuationMode
-	158, // 184: verdor.core.v1.ContinuationMarker.source_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	158, // 185: verdor.core.v1.ContinuationMarker.target_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	13,  // 186: verdor.core.v1.ContinuationOperation.mode:type_name -> verdor.core.v1.ContinuationMode
-	15,  // 187: verdor.core.v1.ContinuationOperation.phase:type_name -> verdor.core.v1.ContinuationPhase
-	16,  // 188: verdor.core.v1.ContinuationOperation.error_code:type_name -> verdor.core.v1.ContinuationErrorCode
-	145, // 189: verdor.core.v1.ContinuationOperation.marker:type_name -> verdor.core.v1.ContinuationMarker
-	146, // 190: verdor.core.v1.CommitContinuationResponse.operation:type_name -> verdor.core.v1.ContinuationOperation
-	146, // 191: verdor.core.v1.GetContinuationResponse.operation:type_name -> verdor.core.v1.ContinuationOperation
-	15,  // 192: verdor.core.v1.CancelContinuationResponse.phase:type_name -> verdor.core.v1.ContinuationPhase
-	146, // 193: verdor.core.v1.ContinuationUpdatedEvent.operation:type_name -> verdor.core.v1.ContinuationOperation
-	145, // 194: verdor.core.v1.ContinuationCommittedEvent.marker:type_name -> verdor.core.v1.ContinuationMarker
-	27,  // 195: verdor.core.v1.ContinuationCommittedEvent.updated_session:type_name -> verdor.core.v1.SessionSummary
-	28,  // 196: verdor.core.v1.SessionService.CreateSession:input_type -> verdor.core.v1.CreateSessionRequest
-	28,  // 197: verdor.core.v1.SessionService.CreateSessionStream:input_type -> verdor.core.v1.CreateSessionRequest
-	34,  // 198: verdor.core.v1.SessionService.ListSessions:input_type -> verdor.core.v1.ListSessionsRequest
-	36,  // 199: verdor.core.v1.SessionService.GetSessionSnapshot:input_type -> verdor.core.v1.GetSessionSnapshotRequest
-	39,  // 200: verdor.core.v1.SessionService.ClearSessionRecap:input_type -> verdor.core.v1.ClearSessionRecapRequest
-	41,  // 201: verdor.core.v1.SessionService.ListSessionMessages:input_type -> verdor.core.v1.ListSessionMessagesRequest
-	124, // 202: verdor.core.v1.SessionService.ArchiveSession:input_type -> verdor.core.v1.ArchiveSessionRequest
-	126, // 203: verdor.core.v1.SessionService.UnarchiveSession:input_type -> verdor.core.v1.UnarchiveSessionRequest
-	128, // 204: verdor.core.v1.SessionService.GetSessionArchiveSnapshot:input_type -> verdor.core.v1.GetSessionArchiveSnapshotRequest
-	130, // 205: verdor.core.v1.SessionService.ReclaimArchivedWorktree:input_type -> verdor.core.v1.ReclaimArchivedWorktreeRequest
-	43,  // 206: verdor.core.v1.SessionService.DeleteSession:input_type -> verdor.core.v1.DeleteSessionRequest
-	45,  // 207: verdor.core.v1.SessionService.WatchSession:input_type -> verdor.core.v1.WatchSessionRequest
-	77,  // 208: verdor.core.v1.SessionService.SendSessionCommand:input_type -> verdor.core.v1.SendSessionCommandRequest
-	92,  // 209: verdor.core.v1.SessionService.GetSessionCommandResult:input_type -> verdor.core.v1.GetSessionCommandResultRequest
-	96,  // 210: verdor.core.v1.SessionService.UpdateSessionMetadata:input_type -> verdor.core.v1.UpdateSessionMetadataRequest
-	98,  // 211: verdor.core.v1.SessionService.ListTagDefinitions:input_type -> verdor.core.v1.ListTagDefinitionsRequest
-	100, // 212: verdor.core.v1.SessionService.UpsertTagDefinition:input_type -> verdor.core.v1.UpsertTagDefinitionRequest
-	102, // 213: verdor.core.v1.SessionService.DeleteTagDefinition:input_type -> verdor.core.v1.DeleteTagDefinitionRequest
-	105, // 214: verdor.core.v1.SessionService.ListSessionForkPoints:input_type -> verdor.core.v1.ListSessionForkPointsRequest
-	107, // 215: verdor.core.v1.SessionService.ForkSession:input_type -> verdor.core.v1.ForkSessionRequest
-	109, // 216: verdor.core.v1.SessionService.RollbackSession:input_type -> verdor.core.v1.RollbackSessionRequest
-	111, // 217: verdor.core.v1.SessionService.RedoSession:input_type -> verdor.core.v1.RedoSessionRequest
-	117, // 218: verdor.core.v1.SessionService.ListTurnCheckpoints:input_type -> verdor.core.v1.ListTurnCheckpointsRequest
-	119, // 219: verdor.core.v1.SessionService.GetTurnCheckpointDiff:input_type -> verdor.core.v1.GetTurnCheckpointDiffRequest
-	137, // 220: verdor.core.v1.SessionService.PrepareContinuation:input_type -> verdor.core.v1.PrepareContinuationRequest
-	139, // 221: verdor.core.v1.SessionService.ReadContinuationPreview:input_type -> verdor.core.v1.ReadContinuationPreviewRequest
-	142, // 222: verdor.core.v1.SessionService.GenerateContinuationSummary:input_type -> verdor.core.v1.GenerateContinuationSummaryRequest
-	144, // 223: verdor.core.v1.SessionService.CommitContinuation:input_type -> verdor.core.v1.CommitContinuationRequest
-	148, // 224: verdor.core.v1.SessionService.GetContinuation:input_type -> verdor.core.v1.GetContinuationRequest
-	150, // 225: verdor.core.v1.SessionService.CancelContinuation:input_type -> verdor.core.v1.CancelContinuationRequest
-	29,  // 226: verdor.core.v1.SessionService.CreateSession:output_type -> verdor.core.v1.CreateSessionResponse
-	33,  // 227: verdor.core.v1.SessionService.CreateSessionStream:output_type -> verdor.core.v1.CreateSessionStreamFrame
-	35,  // 228: verdor.core.v1.SessionService.ListSessions:output_type -> verdor.core.v1.ListSessionsResponse
-	37,  // 229: verdor.core.v1.SessionService.GetSessionSnapshot:output_type -> verdor.core.v1.GetSessionSnapshotResponse
-	40,  // 230: verdor.core.v1.SessionService.ClearSessionRecap:output_type -> verdor.core.v1.ClearSessionRecapResponse
-	42,  // 231: verdor.core.v1.SessionService.ListSessionMessages:output_type -> verdor.core.v1.ListSessionMessagesResponse
-	125, // 232: verdor.core.v1.SessionService.ArchiveSession:output_type -> verdor.core.v1.ArchiveSessionResponse
-	127, // 233: verdor.core.v1.SessionService.UnarchiveSession:output_type -> verdor.core.v1.UnarchiveSessionResponse
-	129, // 234: verdor.core.v1.SessionService.GetSessionArchiveSnapshot:output_type -> verdor.core.v1.GetSessionArchiveSnapshotResponse
-	131, // 235: verdor.core.v1.SessionService.ReclaimArchivedWorktree:output_type -> verdor.core.v1.ReclaimArchivedWorktreeResponse
-	44,  // 236: verdor.core.v1.SessionService.DeleteSession:output_type -> verdor.core.v1.DeleteSessionResponse
-	46,  // 237: verdor.core.v1.SessionService.WatchSession:output_type -> verdor.core.v1.SessionServerFrame
-	91,  // 238: verdor.core.v1.SessionService.SendSessionCommand:output_type -> verdor.core.v1.SendSessionCommandResponse
-	93,  // 239: verdor.core.v1.SessionService.GetSessionCommandResult:output_type -> verdor.core.v1.GetSessionCommandResultResponse
-	97,  // 240: verdor.core.v1.SessionService.UpdateSessionMetadata:output_type -> verdor.core.v1.UpdateSessionMetadataResponse
-	99,  // 241: verdor.core.v1.SessionService.ListTagDefinitions:output_type -> verdor.core.v1.ListTagDefinitionsResponse
-	101, // 242: verdor.core.v1.SessionService.UpsertTagDefinition:output_type -> verdor.core.v1.UpsertTagDefinitionResponse
-	103, // 243: verdor.core.v1.SessionService.DeleteTagDefinition:output_type -> verdor.core.v1.DeleteTagDefinitionResponse
-	106, // 244: verdor.core.v1.SessionService.ListSessionForkPoints:output_type -> verdor.core.v1.ListSessionForkPointsResponse
-	108, // 245: verdor.core.v1.SessionService.ForkSession:output_type -> verdor.core.v1.ForkSessionResponse
-	110, // 246: verdor.core.v1.SessionService.RollbackSession:output_type -> verdor.core.v1.RollbackSessionResponse
-	112, // 247: verdor.core.v1.SessionService.RedoSession:output_type -> verdor.core.v1.RedoSessionResponse
-	118, // 248: verdor.core.v1.SessionService.ListTurnCheckpoints:output_type -> verdor.core.v1.ListTurnCheckpointsResponse
-	120, // 249: verdor.core.v1.SessionService.GetTurnCheckpointDiff:output_type -> verdor.core.v1.GetTurnCheckpointDiffResponse
-	138, // 250: verdor.core.v1.SessionService.PrepareContinuation:output_type -> verdor.core.v1.PrepareContinuationResponse
-	141, // 251: verdor.core.v1.SessionService.ReadContinuationPreview:output_type -> verdor.core.v1.ReadContinuationPreviewResponse
-	143, // 252: verdor.core.v1.SessionService.GenerateContinuationSummary:output_type -> verdor.core.v1.ContinuationSummaryFrame
-	147, // 253: verdor.core.v1.SessionService.CommitContinuation:output_type -> verdor.core.v1.CommitContinuationResponse
-	149, // 254: verdor.core.v1.SessionService.GetContinuation:output_type -> verdor.core.v1.GetContinuationResponse
-	151, // 255: verdor.core.v1.SessionService.CancelContinuation:output_type -> verdor.core.v1.CancelContinuationResponse
-	226, // [226:256] is the sub-list for method output_type
-	196, // [196:226] is the sub-list for method input_type
-	196, // [196:196] is the sub-list for extension type_name
-	196, // [196:196] is the sub-list for extension extendee
-	0,   // [0:196] is the sub-list for field type_name
+	169, // 28: verdor.core.v1.BootstrapAuthRequiredEvent.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
+	28,  // 29: verdor.core.v1.BootstrapReadyEvent.session:type_name -> verdor.core.v1.SessionSummary
+	31,  // 30: verdor.core.v1.CreateSessionStreamFrame.step:type_name -> verdor.core.v1.BootstrapStepEvent
+	32,  // 31: verdor.core.v1.CreateSessionStreamFrame.auth_required:type_name -> verdor.core.v1.BootstrapAuthRequiredEvent
+	33,  // 32: verdor.core.v1.CreateSessionStreamFrame.ready:type_name -> verdor.core.v1.BootstrapReadyEvent
+	10,  // 33: verdor.core.v1.ListSessionsRequest.archive_filter:type_name -> verdor.core.v1.SessionArchiveFilter
+	28,  // 34: verdor.core.v1.ListSessionsResponse.sessions:type_name -> verdor.core.v1.SessionSummary
+	28,  // 35: verdor.core.v1.GetSessionSnapshotResponse.session:type_name -> verdor.core.v1.SessionSummary
+	26,  // 36: verdor.core.v1.GetSessionSnapshotResponse.messages:type_name -> verdor.core.v1.StoredMessage
+	27,  // 37: verdor.core.v1.GetSessionSnapshotResponse.pending_approvals:type_name -> verdor.core.v1.PendingApproval
+	47,  // 38: verdor.core.v1.GetSessionSnapshotResponse.recent_events:type_name -> verdor.core.v1.SessionServerFrame
+	75,  // 39: verdor.core.v1.GetSessionSnapshotResponse.external_subagents:type_name -> verdor.core.v1.ExternalSubagentSnapshot
+	170, // 40: verdor.core.v1.GetSessionSnapshotResponse.available_commands:type_name -> verdor.core.v1.SlashCommandInfo
+	39,  // 41: verdor.core.v1.GetSessionSnapshotResponse.recap:type_name -> verdor.core.v1.SessionRecap
+	74,  // 42: verdor.core.v1.GetSessionSnapshotResponse.delivery_queue:type_name -> verdor.core.v1.QueueUpdatedEvent
+	148, // 43: verdor.core.v1.GetSessionSnapshotResponse.continuation_markers:type_name -> verdor.core.v1.ContinuationMarker
+	149, // 44: verdor.core.v1.GetSessionSnapshotResponse.active_continuation:type_name -> verdor.core.v1.ContinuationOperation
+	65,  // 45: verdor.core.v1.GetSessionSnapshotResponse.approval_executions:type_name -> verdor.core.v1.ApprovalExecution
+	48,  // 46: verdor.core.v1.GetSessionSnapshotResponse.runtime_state:type_name -> verdor.core.v1.SessionRuntimeState
+	26,  // 47: verdor.core.v1.ListSessionMessagesResponse.messages:type_name -> verdor.core.v1.StoredMessage
+	148, // 48: verdor.core.v1.ListSessionMessagesResponse.continuation_markers:type_name -> verdor.core.v1.ContinuationMarker
+	13,  // 49: verdor.core.v1.DeleteSessionResponse.external_purge_status:type_name -> verdor.core.v1.ExternalPurgeStatus
+	51,  // 50: verdor.core.v1.SessionServerFrame.watch_attached:type_name -> verdor.core.v1.WatchAttachedEvent
+	52,  // 51: verdor.core.v1.SessionServerFrame.heartbeat:type_name -> verdor.core.v1.SessionHeartbeatEvent
+	53,  // 52: verdor.core.v1.SessionServerFrame.stream_gap:type_name -> verdor.core.v1.StreamGapEvent
+	54,  // 53: verdor.core.v1.SessionServerFrame.user_turn_committed:type_name -> verdor.core.v1.UserTurnCommittedEvent
+	55,  // 54: verdor.core.v1.SessionServerFrame.steer_committed:type_name -> verdor.core.v1.SteerCommittedEvent
+	56,  // 55: verdor.core.v1.SessionServerFrame.follow_up_committed:type_name -> verdor.core.v1.FollowUpCommittedEvent
+	57,  // 56: verdor.core.v1.SessionServerFrame.turn_aborted:type_name -> verdor.core.v1.TurnAbortedEvent
+	58,  // 57: verdor.core.v1.SessionServerFrame.text_delta:type_name -> verdor.core.v1.TextDeltaEvent
+	59,  // 58: verdor.core.v1.SessionServerFrame.thinking_delta:type_name -> verdor.core.v1.ThinkingDeltaEvent
+	60,  // 59: verdor.core.v1.SessionServerFrame.tool_call_started:type_name -> verdor.core.v1.ToolCallStartedEvent
+	61,  // 60: verdor.core.v1.SessionServerFrame.tool_call_delta:type_name -> verdor.core.v1.ToolCallDeltaEvent
+	62,  // 61: verdor.core.v1.SessionServerFrame.tool_call_completed:type_name -> verdor.core.v1.ToolCallCompletedEvent
+	63,  // 62: verdor.core.v1.SessionServerFrame.approval_requested:type_name -> verdor.core.v1.ApprovalRequestedEvent
+	64,  // 63: verdor.core.v1.SessionServerFrame.approval_resolved:type_name -> verdor.core.v1.ApprovalResolvedEvent
+	68,  // 64: verdor.core.v1.SessionServerFrame.usage_updated:type_name -> verdor.core.v1.UsageUpdatedEvent
+	69,  // 65: verdor.core.v1.SessionServerFrame.turn_settled:type_name -> verdor.core.v1.TurnSettledEvent
+	70,  // 66: verdor.core.v1.SessionServerFrame.slash_command_output:type_name -> verdor.core.v1.SlashCommandOutputEvent
+	71,  // 67: verdor.core.v1.SessionServerFrame.system_notice:type_name -> verdor.core.v1.SystemNoticeEvent
+	72,  // 68: verdor.core.v1.SessionServerFrame.config_options_updated:type_name -> verdor.core.v1.ConfigOptionsUpdatedEvent
+	74,  // 69: verdor.core.v1.SessionServerFrame.queue_updated:type_name -> verdor.core.v1.QueueUpdatedEvent
+	76,  // 70: verdor.core.v1.SessionServerFrame.subagent_updated:type_name -> verdor.core.v1.SubagentUpdatedEvent
+	77,  // 71: verdor.core.v1.SessionServerFrame.subagent_message:type_name -> verdor.core.v1.SubagentMessageEvent
+	78,  // 72: verdor.core.v1.SessionServerFrame.compaction_updated:type_name -> verdor.core.v1.CompactionUpdatedEvent
+	79,  // 73: verdor.core.v1.SessionServerFrame.available_commands_updated:type_name -> verdor.core.v1.AvailableCommandsUpdatedEvent
+	116, // 74: verdor.core.v1.SessionServerFrame.session_rolled_back:type_name -> verdor.core.v1.SessionRolledBackEvent
+	117, // 75: verdor.core.v1.SessionServerFrame.session_redone:type_name -> verdor.core.v1.SessionRedoneEvent
+	50,  // 76: verdor.core.v1.SessionServerFrame.control_changed:type_name -> verdor.core.v1.SessionControlChangedEvent
+	155, // 77: verdor.core.v1.SessionServerFrame.continuation_updated:type_name -> verdor.core.v1.ContinuationUpdatedEvent
+	156, // 78: verdor.core.v1.SessionServerFrame.continuation_committed:type_name -> verdor.core.v1.ContinuationCommittedEvent
+	66,  // 79: verdor.core.v1.SessionServerFrame.approval_execution_changed:type_name -> verdor.core.v1.ApprovalExecutionChangedEvent
+	49,  // 80: verdor.core.v1.SessionServerFrame.runtime_state_changed:type_name -> verdor.core.v1.RuntimeStateChangedEvent
+	164, // 81: verdor.core.v1.SessionRuntimeState.turn_status:type_name -> verdor.core.v1.TurnStatus
+	3,   // 82: verdor.core.v1.SessionRuntimeState.harness_state:type_name -> verdor.core.v1.HarnessRuntimeState
+	74,  // 83: verdor.core.v1.SessionRuntimeState.queue:type_name -> verdor.core.v1.QueueUpdatedEvent
+	65,  // 84: verdor.core.v1.SessionRuntimeState.approval_executions:type_name -> verdor.core.v1.ApprovalExecution
+	48,  // 85: verdor.core.v1.RuntimeStateChangedEvent.runtime_state:type_name -> verdor.core.v1.SessionRuntimeState
+	167, // 86: verdor.core.v1.SessionControlChangedEvent.previous_mode:type_name -> verdor.core.v1.SessionControlMode
+	167, // 87: verdor.core.v1.SessionControlChangedEvent.current_mode:type_name -> verdor.core.v1.SessionControlMode
+	161, // 88: verdor.core.v1.WatchAttachedEvent.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	162, // 89: verdor.core.v1.WatchAttachedEvent.harness_capabilities:type_name -> verdor.core.v1.HarnessCapabilities
+	164, // 90: verdor.core.v1.WatchAttachedEvent.turn_status:type_name -> verdor.core.v1.TurnStatus
+	27,  // 91: verdor.core.v1.WatchAttachedEvent.pending_approvals:type_name -> verdor.core.v1.PendingApproval
+	166, // 92: verdor.core.v1.WatchAttachedEvent.config_options:type_name -> verdor.core.v1.SessionConfigOption
+	75,  // 93: verdor.core.v1.WatchAttachedEvent.external_subagents:type_name -> verdor.core.v1.ExternalSubagentSnapshot
+	170, // 94: verdor.core.v1.WatchAttachedEvent.available_commands:type_name -> verdor.core.v1.SlashCommandInfo
+	167, // 95: verdor.core.v1.WatchAttachedEvent.control_mode:type_name -> verdor.core.v1.SessionControlMode
+	74,  // 96: verdor.core.v1.WatchAttachedEvent.delivery_queue:type_name -> verdor.core.v1.QueueUpdatedEvent
+	171, // 97: verdor.core.v1.WatchAttachedEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
+	48,  // 98: verdor.core.v1.WatchAttachedEvent.runtime_state:type_name -> verdor.core.v1.SessionRuntimeState
+	171, // 99: verdor.core.v1.StreamGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
+	23,  // 100: verdor.core.v1.UserTurnCommittedEvent.attachments:type_name -> verdor.core.v1.AttachmentContentBlock
+	25,  // 101: verdor.core.v1.UserTurnCommittedEvent.requested_model:type_name -> verdor.core.v1.RequestedModel
+	23,  // 102: verdor.core.v1.SteerCommittedEvent.attachments:type_name -> verdor.core.v1.AttachmentContentBlock
+	27,  // 103: verdor.core.v1.ApprovalRequestedEvent.approval:type_name -> verdor.core.v1.PendingApproval
+	172, // 104: verdor.core.v1.ApprovalResolvedEvent.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	4,   // 105: verdor.core.v1.ApprovalExecution.state:type_name -> verdor.core.v1.ApprovalExecutionState
+	65,  // 106: verdor.core.v1.ApprovalExecutionChangedEvent.execution:type_name -> verdor.core.v1.ApprovalExecution
+	173, // 107: verdor.core.v1.UsageUpdatedEvent.turn_usage:type_name -> verdor.core.v1.UsageMetrics
+	173, // 108: verdor.core.v1.UsageUpdatedEvent.session_total:type_name -> verdor.core.v1.UsageMetrics
+	67,  // 109: verdor.core.v1.UsageUpdatedEvent.context_window:type_name -> verdor.core.v1.ContextWindowMetrics
+	164, // 110: verdor.core.v1.TurnSettledEvent.status:type_name -> verdor.core.v1.TurnStatus
+	173, // 111: verdor.core.v1.TurnSettledEvent.turn_usage:type_name -> verdor.core.v1.UsageMetrics
+	67,  // 112: verdor.core.v1.TurnSettledEvent.context_window:type_name -> verdor.core.v1.ContextWindowMetrics
+	166, // 113: verdor.core.v1.ConfigOptionsUpdatedEvent.config_options:type_name -> verdor.core.v1.SessionConfigOption
+	73,  // 114: verdor.core.v1.QueueUpdatedEvent.issues:type_name -> verdor.core.v1.DeliveryIssue
+	75,  // 115: verdor.core.v1.SubagentUpdatedEvent.subagent:type_name -> verdor.core.v1.ExternalSubagentSnapshot
+	170, // 116: verdor.core.v1.AvailableCommandsUpdatedEvent.commands:type_name -> verdor.core.v1.SlashCommandInfo
+	84,  // 117: verdor.core.v1.SendSessionCommandRequest.submit_turn:type_name -> verdor.core.v1.SubmitTurnCommand
+	85,  // 118: verdor.core.v1.SendSessionCommandRequest.steer:type_name -> verdor.core.v1.SteerCommand
+	86,  // 119: verdor.core.v1.SendSessionCommandRequest.follow_up:type_name -> verdor.core.v1.FollowUpCommand
+	87,  // 120: verdor.core.v1.SendSessionCommandRequest.interrupt:type_name -> verdor.core.v1.InterruptCommand
+	88,  // 121: verdor.core.v1.SendSessionCommandRequest.resolve_approval:type_name -> verdor.core.v1.ResolveApprovalCommand
+	92,  // 122: verdor.core.v1.SendSessionCommandRequest.slash_command:type_name -> verdor.core.v1.SlashCommand
+	93,  // 123: verdor.core.v1.SendSessionCommandRequest.set_config_option:type_name -> verdor.core.v1.SetSessionConfigOptionCommand
+	89,  // 124: verdor.core.v1.SendSessionCommandRequest.clear_queue:type_name -> verdor.core.v1.ClearQueueCommand
+	91,  // 125: verdor.core.v1.SendSessionCommandRequest.cancel_subagent:type_name -> verdor.core.v1.CancelSubagentCommand
+	90,  // 126: verdor.core.v1.SendSessionCommandRequest.manage_delivery:type_name -> verdor.core.v1.ManageDeliveryCommand
+	82,  // 127: verdor.core.v1.SendSessionCommandRequest.takeover_session:type_name -> verdor.core.v1.TakeoverSessionCommand
+	83,  // 128: verdor.core.v1.SendSessionCommandRequest.release_session_control:type_name -> verdor.core.v1.ReleaseSessionControlCommand
+	81,  // 129: verdor.core.v1.SendSessionCommandRequest.deliver_turn:type_name -> verdor.core.v1.DeliverTurnCommand
+	84,  // 130: verdor.core.v1.DeliverTurnCommand.content:type_name -> verdor.core.v1.SubmitTurnCommand
+	5,   // 131: verdor.core.v1.DeliverTurnCommand.intent:type_name -> verdor.core.v1.DeliveryIntent
+	22,  // 132: verdor.core.v1.SubmitTurnCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
+	22,  // 133: verdor.core.v1.SteerCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
+	22,  // 134: verdor.core.v1.FollowUpCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
+	172, // 135: verdor.core.v1.ResolveApprovalCommand.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	174, // 136: verdor.core.v1.SendSessionCommandResponse.status:type_name -> verdor.core.v1.CommandAckStatus
+	6,   // 137: verdor.core.v1.SendSessionCommandResponse.disposition:type_name -> verdor.core.v1.DeliveryDisposition
+	7,   // 138: verdor.core.v1.SendSessionCommandResponse.operation_state:type_name -> verdor.core.v1.CommandOperationState
+	65,  // 139: verdor.core.v1.SendSessionCommandResponse.approval_execution:type_name -> verdor.core.v1.ApprovalExecution
+	174, // 140: verdor.core.v1.GetSessionCommandResultResponse.status:type_name -> verdor.core.v1.CommandAckStatus
+	6,   // 141: verdor.core.v1.GetSessionCommandResultResponse.disposition:type_name -> verdor.core.v1.DeliveryDisposition
+	7,   // 142: verdor.core.v1.GetSessionCommandResultResponse.operation_state:type_name -> verdor.core.v1.CommandOperationState
+	65,  // 143: verdor.core.v1.GetSessionCommandResultResponse.approval_execution:type_name -> verdor.core.v1.ApprovalExecution
+	8,   // 144: verdor.core.v1.SessionTagBinding.origin:type_name -> verdor.core.v1.TagOrigin
+	28,  // 145: verdor.core.v1.UpdateSessionMetadataResponse.session:type_name -> verdor.core.v1.SessionSummary
+	97,  // 146: verdor.core.v1.ListTagDefinitionsResponse.tags:type_name -> verdor.core.v1.SessionTagDefinition
+	97,  // 147: verdor.core.v1.UpsertTagDefinitionResponse.tag:type_name -> verdor.core.v1.SessionTagDefinition
+	107, // 148: verdor.core.v1.ListSessionForkPointsResponse.points:type_name -> verdor.core.v1.SessionForkPoint
+	28,  // 149: verdor.core.v1.ForkSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	9,   // 150: verdor.core.v1.RollbackSessionRequest.mode:type_name -> verdor.core.v1.RollbackMode
+	28,  // 151: verdor.core.v1.RollbackSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	23,  // 152: verdor.core.v1.RollbackSessionResponse.restored_attachments:type_name -> verdor.core.v1.AttachmentContentBlock
+	28,  // 153: verdor.core.v1.RedoSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	9,   // 154: verdor.core.v1.RedoSessionResponse.redone_mode:type_name -> verdor.core.v1.RollbackMode
+	9,   // 155: verdor.core.v1.SessionRolledBackEvent.mode:type_name -> verdor.core.v1.RollbackMode
+	23,  // 156: verdor.core.v1.SessionRolledBackEvent.restored_attachments:type_name -> verdor.core.v1.AttachmentContentBlock
+	26,  // 157: verdor.core.v1.SessionRedoneEvent.restored_messages:type_name -> verdor.core.v1.StoredMessage
+	9,   // 158: verdor.core.v1.SessionRedoneEvent.mode:type_name -> verdor.core.v1.RollbackMode
+	118, // 159: verdor.core.v1.TurnCheckpointSummary.files:type_name -> verdor.core.v1.CheckpointFileChange
+	119, // 160: verdor.core.v1.ListTurnCheckpointsResponse.checkpoints:type_name -> verdor.core.v1.TurnCheckpointSummary
+	124, // 161: verdor.core.v1.ArchiveGitMountSnapshot.changed_files:type_name -> verdor.core.v1.ArchiveGitFileStat
+	11,  // 162: verdor.core.v1.ArchiveGitMountSnapshot.current_worktree_state:type_name -> verdor.core.v1.ArchiveWorktreeState
+	98,  // 163: verdor.core.v1.SessionArchiveSnapshot.frozen_tags:type_name -> verdor.core.v1.SessionTagBinding
+	125, // 164: verdor.core.v1.SessionArchiveSnapshot.git_mounts:type_name -> verdor.core.v1.ArchiveGitMountSnapshot
+	28,  // 165: verdor.core.v1.ArchiveSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	126, // 166: verdor.core.v1.ArchiveSessionResponse.snapshot:type_name -> verdor.core.v1.SessionArchiveSnapshot
+	12,  // 167: verdor.core.v1.UnarchiveSessionRequest.recovery_mode:type_name -> verdor.core.v1.ArchiveRecoveryMode
+	28,  // 168: verdor.core.v1.UnarchiveSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	12,  // 169: verdor.core.v1.UnarchiveSessionResponse.applied_recovery_mode:type_name -> verdor.core.v1.ArchiveRecoveryMode
+	126, // 170: verdor.core.v1.GetSessionArchiveSnapshotResponse.snapshot:type_name -> verdor.core.v1.SessionArchiveSnapshot
+	158, // 171: verdor.core.v1.GetSessionArchiveSnapshotResponse.committed_patches:type_name -> verdor.core.v1.GetSessionArchiveSnapshotResponse.CommittedPatchesEntry
+	159, // 172: verdor.core.v1.GetSessionArchiveSnapshotResponse.uncommitted_patches:type_name -> verdor.core.v1.GetSessionArchiveSnapshotResponse.UncommittedPatchesEntry
+	28,  // 173: verdor.core.v1.ReclaimArchivedWorktreeResponse.session:type_name -> verdor.core.v1.SessionSummary
+	161, // 174: verdor.core.v1.ContinuationTargetRef.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	160, // 175: verdor.core.v1.ContinuationTargetRef.harness_options:type_name -> verdor.core.v1.ContinuationTargetRef.HarnessOptionsEntry
+	1,   // 176: verdor.core.v1.ContinuationAttachmentCandidate.kind:type_name -> verdor.core.v1.AttachmentKind
+	135, // 177: verdor.core.v1.PrepareContinuationRequest.target:type_name -> verdor.core.v1.ContinuationTargetRef
+	15,  // 178: verdor.core.v1.PrepareContinuationResponse.reason:type_name -> verdor.core.v1.ContinuationReason
+	136, // 179: verdor.core.v1.PrepareContinuationResponse.target_recipient:type_name -> verdor.core.v1.ContinuationRecipient
+	137, // 180: verdor.core.v1.PrepareContinuationResponse.target_budget:type_name -> verdor.core.v1.ContinuationBudget
+	136, // 181: verdor.core.v1.PrepareContinuationResponse.summary_recipient:type_name -> verdor.core.v1.ContinuationRecipient
+	139, // 182: verdor.core.v1.PrepareContinuationResponse.exclusions:type_name -> verdor.core.v1.ContinuationExclusionSummary
+	138, // 183: verdor.core.v1.PrepareContinuationResponse.history_attachments:type_name -> verdor.core.v1.ContinuationAttachmentCandidate
+	0,   // 184: verdor.core.v1.ContinuationPreviewRecord.role:type_name -> verdor.core.v1.MessageRole
+	143, // 185: verdor.core.v1.ReadContinuationPreviewResponse.records:type_name -> verdor.core.v1.ContinuationPreviewRecord
+	139, // 186: verdor.core.v1.ReadContinuationPreviewResponse.exclusions:type_name -> verdor.core.v1.ContinuationExclusionSummary
+	17,  // 187: verdor.core.v1.ContinuationSummaryFrame.error_code:type_name -> verdor.core.v1.ContinuationErrorCode
+	14,  // 188: verdor.core.v1.CommitContinuationRequest.mode:type_name -> verdor.core.v1.ContinuationMode
+	22,  // 189: verdor.core.v1.CommitContinuationRequest.attachments:type_name -> verdor.core.v1.TurnAttachment
+	15,  // 190: verdor.core.v1.ContinuationMarker.reason:type_name -> verdor.core.v1.ContinuationReason
+	14,  // 191: verdor.core.v1.ContinuationMarker.mode:type_name -> verdor.core.v1.ContinuationMode
+	161, // 192: verdor.core.v1.ContinuationMarker.source_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	161, // 193: verdor.core.v1.ContinuationMarker.target_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	14,  // 194: verdor.core.v1.ContinuationOperation.mode:type_name -> verdor.core.v1.ContinuationMode
+	16,  // 195: verdor.core.v1.ContinuationOperation.phase:type_name -> verdor.core.v1.ContinuationPhase
+	17,  // 196: verdor.core.v1.ContinuationOperation.error_code:type_name -> verdor.core.v1.ContinuationErrorCode
+	148, // 197: verdor.core.v1.ContinuationOperation.marker:type_name -> verdor.core.v1.ContinuationMarker
+	149, // 198: verdor.core.v1.CommitContinuationResponse.operation:type_name -> verdor.core.v1.ContinuationOperation
+	149, // 199: verdor.core.v1.GetContinuationResponse.operation:type_name -> verdor.core.v1.ContinuationOperation
+	16,  // 200: verdor.core.v1.CancelContinuationResponse.phase:type_name -> verdor.core.v1.ContinuationPhase
+	149, // 201: verdor.core.v1.ContinuationUpdatedEvent.operation:type_name -> verdor.core.v1.ContinuationOperation
+	148, // 202: verdor.core.v1.ContinuationCommittedEvent.marker:type_name -> verdor.core.v1.ContinuationMarker
+	28,  // 203: verdor.core.v1.ContinuationCommittedEvent.updated_session:type_name -> verdor.core.v1.SessionSummary
+	29,  // 204: verdor.core.v1.SessionService.CreateSession:input_type -> verdor.core.v1.CreateSessionRequest
+	29,  // 205: verdor.core.v1.SessionService.CreateSessionStream:input_type -> verdor.core.v1.CreateSessionRequest
+	35,  // 206: verdor.core.v1.SessionService.ListSessions:input_type -> verdor.core.v1.ListSessionsRequest
+	37,  // 207: verdor.core.v1.SessionService.GetSessionSnapshot:input_type -> verdor.core.v1.GetSessionSnapshotRequest
+	40,  // 208: verdor.core.v1.SessionService.ClearSessionRecap:input_type -> verdor.core.v1.ClearSessionRecapRequest
+	42,  // 209: verdor.core.v1.SessionService.ListSessionMessages:input_type -> verdor.core.v1.ListSessionMessagesRequest
+	127, // 210: verdor.core.v1.SessionService.ArchiveSession:input_type -> verdor.core.v1.ArchiveSessionRequest
+	129, // 211: verdor.core.v1.SessionService.UnarchiveSession:input_type -> verdor.core.v1.UnarchiveSessionRequest
+	131, // 212: verdor.core.v1.SessionService.GetSessionArchiveSnapshot:input_type -> verdor.core.v1.GetSessionArchiveSnapshotRequest
+	133, // 213: verdor.core.v1.SessionService.ReclaimArchivedWorktree:input_type -> verdor.core.v1.ReclaimArchivedWorktreeRequest
+	44,  // 214: verdor.core.v1.SessionService.DeleteSession:input_type -> verdor.core.v1.DeleteSessionRequest
+	46,  // 215: verdor.core.v1.SessionService.WatchSession:input_type -> verdor.core.v1.WatchSessionRequest
+	80,  // 216: verdor.core.v1.SessionService.SendSessionCommand:input_type -> verdor.core.v1.SendSessionCommandRequest
+	95,  // 217: verdor.core.v1.SessionService.GetSessionCommandResult:input_type -> verdor.core.v1.GetSessionCommandResultRequest
+	99,  // 218: verdor.core.v1.SessionService.UpdateSessionMetadata:input_type -> verdor.core.v1.UpdateSessionMetadataRequest
+	101, // 219: verdor.core.v1.SessionService.ListTagDefinitions:input_type -> verdor.core.v1.ListTagDefinitionsRequest
+	103, // 220: verdor.core.v1.SessionService.UpsertTagDefinition:input_type -> verdor.core.v1.UpsertTagDefinitionRequest
+	105, // 221: verdor.core.v1.SessionService.DeleteTagDefinition:input_type -> verdor.core.v1.DeleteTagDefinitionRequest
+	108, // 222: verdor.core.v1.SessionService.ListSessionForkPoints:input_type -> verdor.core.v1.ListSessionForkPointsRequest
+	110, // 223: verdor.core.v1.SessionService.ForkSession:input_type -> verdor.core.v1.ForkSessionRequest
+	112, // 224: verdor.core.v1.SessionService.RollbackSession:input_type -> verdor.core.v1.RollbackSessionRequest
+	114, // 225: verdor.core.v1.SessionService.RedoSession:input_type -> verdor.core.v1.RedoSessionRequest
+	120, // 226: verdor.core.v1.SessionService.ListTurnCheckpoints:input_type -> verdor.core.v1.ListTurnCheckpointsRequest
+	122, // 227: verdor.core.v1.SessionService.GetTurnCheckpointDiff:input_type -> verdor.core.v1.GetTurnCheckpointDiffRequest
+	140, // 228: verdor.core.v1.SessionService.PrepareContinuation:input_type -> verdor.core.v1.PrepareContinuationRequest
+	142, // 229: verdor.core.v1.SessionService.ReadContinuationPreview:input_type -> verdor.core.v1.ReadContinuationPreviewRequest
+	145, // 230: verdor.core.v1.SessionService.GenerateContinuationSummary:input_type -> verdor.core.v1.GenerateContinuationSummaryRequest
+	147, // 231: verdor.core.v1.SessionService.CommitContinuation:input_type -> verdor.core.v1.CommitContinuationRequest
+	151, // 232: verdor.core.v1.SessionService.GetContinuation:input_type -> verdor.core.v1.GetContinuationRequest
+	153, // 233: verdor.core.v1.SessionService.CancelContinuation:input_type -> verdor.core.v1.CancelContinuationRequest
+	30,  // 234: verdor.core.v1.SessionService.CreateSession:output_type -> verdor.core.v1.CreateSessionResponse
+	34,  // 235: verdor.core.v1.SessionService.CreateSessionStream:output_type -> verdor.core.v1.CreateSessionStreamFrame
+	36,  // 236: verdor.core.v1.SessionService.ListSessions:output_type -> verdor.core.v1.ListSessionsResponse
+	38,  // 237: verdor.core.v1.SessionService.GetSessionSnapshot:output_type -> verdor.core.v1.GetSessionSnapshotResponse
+	41,  // 238: verdor.core.v1.SessionService.ClearSessionRecap:output_type -> verdor.core.v1.ClearSessionRecapResponse
+	43,  // 239: verdor.core.v1.SessionService.ListSessionMessages:output_type -> verdor.core.v1.ListSessionMessagesResponse
+	128, // 240: verdor.core.v1.SessionService.ArchiveSession:output_type -> verdor.core.v1.ArchiveSessionResponse
+	130, // 241: verdor.core.v1.SessionService.UnarchiveSession:output_type -> verdor.core.v1.UnarchiveSessionResponse
+	132, // 242: verdor.core.v1.SessionService.GetSessionArchiveSnapshot:output_type -> verdor.core.v1.GetSessionArchiveSnapshotResponse
+	134, // 243: verdor.core.v1.SessionService.ReclaimArchivedWorktree:output_type -> verdor.core.v1.ReclaimArchivedWorktreeResponse
+	45,  // 244: verdor.core.v1.SessionService.DeleteSession:output_type -> verdor.core.v1.DeleteSessionResponse
+	47,  // 245: verdor.core.v1.SessionService.WatchSession:output_type -> verdor.core.v1.SessionServerFrame
+	94,  // 246: verdor.core.v1.SessionService.SendSessionCommand:output_type -> verdor.core.v1.SendSessionCommandResponse
+	96,  // 247: verdor.core.v1.SessionService.GetSessionCommandResult:output_type -> verdor.core.v1.GetSessionCommandResultResponse
+	100, // 248: verdor.core.v1.SessionService.UpdateSessionMetadata:output_type -> verdor.core.v1.UpdateSessionMetadataResponse
+	102, // 249: verdor.core.v1.SessionService.ListTagDefinitions:output_type -> verdor.core.v1.ListTagDefinitionsResponse
+	104, // 250: verdor.core.v1.SessionService.UpsertTagDefinition:output_type -> verdor.core.v1.UpsertTagDefinitionResponse
+	106, // 251: verdor.core.v1.SessionService.DeleteTagDefinition:output_type -> verdor.core.v1.DeleteTagDefinitionResponse
+	109, // 252: verdor.core.v1.SessionService.ListSessionForkPoints:output_type -> verdor.core.v1.ListSessionForkPointsResponse
+	111, // 253: verdor.core.v1.SessionService.ForkSession:output_type -> verdor.core.v1.ForkSessionResponse
+	113, // 254: verdor.core.v1.SessionService.RollbackSession:output_type -> verdor.core.v1.RollbackSessionResponse
+	115, // 255: verdor.core.v1.SessionService.RedoSession:output_type -> verdor.core.v1.RedoSessionResponse
+	121, // 256: verdor.core.v1.SessionService.ListTurnCheckpoints:output_type -> verdor.core.v1.ListTurnCheckpointsResponse
+	123, // 257: verdor.core.v1.SessionService.GetTurnCheckpointDiff:output_type -> verdor.core.v1.GetTurnCheckpointDiffResponse
+	141, // 258: verdor.core.v1.SessionService.PrepareContinuation:output_type -> verdor.core.v1.PrepareContinuationResponse
+	144, // 259: verdor.core.v1.SessionService.ReadContinuationPreview:output_type -> verdor.core.v1.ReadContinuationPreviewResponse
+	146, // 260: verdor.core.v1.SessionService.GenerateContinuationSummary:output_type -> verdor.core.v1.ContinuationSummaryFrame
+	150, // 261: verdor.core.v1.SessionService.CommitContinuation:output_type -> verdor.core.v1.CommitContinuationResponse
+	152, // 262: verdor.core.v1.SessionService.GetContinuation:output_type -> verdor.core.v1.GetContinuationResponse
+	154, // 263: verdor.core.v1.SessionService.CancelContinuation:output_type -> verdor.core.v1.CancelContinuationResponse
+	234, // [234:264] is the sub-list for method output_type
+	204, // [204:234] is the sub-list for method input_type
+	204, // [204:204] is the sub-list for extension type_name
+	204, // [204:204] is the sub-list for extension extendee
+	0,   // [0:204] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_session_proto_init() }
@@ -14541,8 +14833,9 @@ func file_verdor_core_v1_session_proto_init() {
 		(*SessionServerFrame_ContinuationUpdated)(nil),
 		(*SessionServerFrame_ContinuationCommitted)(nil),
 		(*SessionServerFrame_ApprovalExecutionChanged)(nil),
+		(*SessionServerFrame_RuntimeStateChanged)(nil),
 	}
-	file_verdor_core_v1_session_proto_msgTypes[60].OneofWrappers = []any{
+	file_verdor_core_v1_session_proto_msgTypes[62].OneofWrappers = []any{
 		(*SendSessionCommandRequest_SubmitTurn)(nil),
 		(*SendSessionCommandRequest_Steer)(nil),
 		(*SendSessionCommandRequest_FollowUp)(nil),
@@ -14557,16 +14850,16 @@ func file_verdor_core_v1_session_proto_init() {
 		(*SendSessionCommandRequest_ReleaseSessionControl)(nil),
 		(*SendSessionCommandRequest_DeliverTurn)(nil),
 	}
-	file_verdor_core_v1_session_proto_msgTypes[61].OneofWrappers = []any{}
-	file_verdor_core_v1_session_proto_msgTypes[70].OneofWrappers = []any{}
-	file_verdor_core_v1_session_proto_msgTypes[79].OneofWrappers = []any{}
+	file_verdor_core_v1_session_proto_msgTypes[63].OneofWrappers = []any{}
+	file_verdor_core_v1_session_proto_msgTypes[72].OneofWrappers = []any{}
+	file_verdor_core_v1_session_proto_msgTypes[81].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_session_proto_rawDesc), len(file_verdor_core_v1_session_proto_rawDesc)),
-			NumEnums:      17,
-			NumMessages:   141,
+			NumEnums:      18,
+			NumMessages:   143,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

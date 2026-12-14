@@ -864,11 +864,22 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	}
 
 	var approvalExecs []*corev1.ApprovalExecution
+	var runtimeState *corev1.SessionRuntimeState
 	p.mu.RLock()
 	activeActor := p.actors[req.GetSessionId()]
 	p.mu.RUnlock()
 	if activeActor != nil {
 		approvalExecs = activeActor.SnapshotApprovalExecutions()
+		runtimeState = activeActor.SnapshotRuntimeState()
+	} else {
+		runtimeState = &corev1.SessionRuntimeState{
+			Revision:           0,
+			ActiveTurnId:       snap.Session.ActiveTurnID,
+			TurnStatus:         snap.Session.TurnStatus,
+			HarnessState:       corev1.HarnessRuntimeState_HARNESS_RUNTIME_STATE_DORMANT,
+			Queue:              p.deliverySnapshot(snap),
+			ApprovalExecutions: approvalExecs,
+		}
 	}
 
 	return &corev1.GetSessionSnapshotResponse{
@@ -886,6 +897,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		ContinuationMarkers: snap.ContinuationMarkers,
 		ActiveContinuation:  snap.ActiveContinuation,
 		ApprovalExecutions:  approvalExecs,
+		RuntimeState:        runtimeState,
 	}, nil
 }
 

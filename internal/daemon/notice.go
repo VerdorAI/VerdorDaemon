@@ -115,6 +115,12 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_RepoRenameProposal{RepoRenameProposal: p}
 	case *corev1.QuotaThresholdNotice:
 		frame.Payload = &corev1.NoticeFrame_QuotaThreshold{QuotaThreshold: p}
+	case *corev1.ConfigChangedNotice:
+		frame.Payload = &corev1.NoticeFrame_ConfigChanged{ConfigChanged: p}
+	case *corev1.HarnessCatalogChangedNotice:
+		frame.Payload = &corev1.NoticeFrame_HarnessCatalogChanged{HarnessCatalogChanged: p}
+	case *corev1.RepoLibraryChangedNotice:
+		frame.Payload = &corev1.NoticeFrame_RepoLibraryChanged{RepoLibraryChanged: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:
@@ -185,6 +191,42 @@ func (b *NoticeBus) PublishDaemonStatus(level, msg string) {
 		DaemonEpoch: b.daemonEpoch,
 		Level:       level,
 		Message:     msg,
+	})
+}
+
+// PublishConfigChanged 广播配置、模型提供商或 MCP 等全局配置变更通知（BUG 0112）。
+func (b *NoticeBus) PublishConfigChanged(scope string, revision uint64) {
+	if b == nil {
+		return
+	}
+	if scope == "" {
+		scope = "all"
+	}
+	b.Publish(&corev1.ConfigChangedNotice{
+		Scope:    scope,
+		Revision: revision,
+	})
+}
+
+// PublishHarnessCatalogChanged 广播引擎鉴权、托管安装/卸载或自定义 ACP 配置变更通知（BUG 0112）。
+func (b *NoticeBus) PublishHarnessCatalogChanged(providerID, action string) {
+	if b == nil {
+		return
+	}
+	b.Publish(&corev1.HarnessCatalogChangedNotice{
+		ProviderId: providerID,
+		Action:     action,
+	})
+}
+
+// PublishRepoLibraryChanged 广播项目库白名单注册、重命名、更新或移出变更通知（BUG 0112）。
+func (b *NoticeBus) PublishRepoLibraryChanged(repoID, action string) {
+	if b == nil {
+		return
+	}
+	b.Publish(&corev1.RepoLibraryChangedNotice{
+		RepoId: repoID,
+		Action: action,
 	})
 }
 
