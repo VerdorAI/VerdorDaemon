@@ -423,8 +423,12 @@ func TestRuntimeMultiHubZeroJitterRevokeRecoveryAndSingleClear(t *testing.T) {
 		t.Fatalf("hubB should remain connected after hubA single clear, disconnects=%d", hubB.disconnects.Load())
 	}
 
-	// 5. Stop()/Shutdown 清理全部剩余连接器无泄漏。
+	// 5. Stop()/Shutdown 清理全部剩余连接器无泄漏（等待模拟服务端异步读循环观察到 TCP 关闭）。
 	shutdownRuntime()
+	stopDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(stopDeadline) && hubB.disconnects.Load() < 1 {
+		time.Sleep(20 * time.Millisecond)
+	}
 	if hubB.disconnects.Load() != 1 {
 		t.Fatalf("expected hubB disconnected cleanly on Stop, disconnects=%d", hubB.disconnects.Load())
 	}

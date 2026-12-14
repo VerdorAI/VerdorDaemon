@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -106,13 +107,19 @@ func CanonicalPathForHash(raw, goos string) string {
 		return strings.ToLower(trimTrailingWindowsSep(cleanWindowsPathCrossOS(trimmed)))
 	}
 
+	if runtime.GOOS == "windows" {
+		cleaned := path.Clean(strings.ReplaceAll(trimmed, `\`, "/"))
+		for len(cleaned) > 1 && strings.HasSuffix(cleaned, "/") {
+			cleaned = strings.TrimSuffix(cleaned, "/")
+		}
+		return cleaned
+	}
+
 	cleaned := filepath.Clean(trimmed)
 	if abs, err := filepath.Abs(cleaned); err == nil && abs != "" {
 		cleaned = abs
 	}
-	if runtime.GOOS != "windows" {
-		cleaned = evalSymlinksWithExistingAncestor(cleaned)
-	}
+	cleaned = evalSymlinksWithExistingAncestor(cleaned)
 	for len(cleaned) > 1 && strings.HasSuffix(cleaned, "/") {
 		cleaned = strings.TrimSuffix(cleaned, "/")
 	}
@@ -556,7 +563,7 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 			defaultSocketPath = fmt.Sprintf(`%sverdor-d-%s-%s`, windowsNamedPipePrefix, hostHash, rootHash8)
 		}
 	} else {
-		candidate := filepath.Join(daemonDir, fmt.Sprintf("d-%s.sock", hostHash))
+		candidate := joinPathForOS(daemonDir, fmt.Sprintf("d-%s.sock", hostHash), targetOS)
 		if isDefaultRoot || FitsUnixSocketBudget(candidate) {
 			defaultSocketPath = candidate
 		} else {
@@ -565,7 +572,7 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 			if err != nil {
 				return contracts.Paths{}, "", "", err
 			}
-			defaultSocketPath = filepath.Join(shortDir, sockName)
+			defaultSocketPath = joinPathForOS(shortDir, sockName, targetOS)
 		}
 	}
 
@@ -690,6 +697,9 @@ func cleanPathForOS(p, targetOS string) string {
 	if targetOS == "windows" && runtime.GOOS != "windows" {
 		return cleanWindowsPathCrossOS(p)
 	}
+	if targetOS != "windows" && runtime.GOOS == "windows" {
+		return path.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"))
+	}
 	return filepath.Clean(p)
 }
 
@@ -701,6 +711,9 @@ func joinPathForOS(base, elem, targetOS string) string {
 			return b + e
 		}
 		return b + `\` + e
+	}
+	if targetOS != "windows" && runtime.GOOS == "windows" {
+		return path.Join(strings.ReplaceAll(strings.TrimSpace(base), `\`, "/"), strings.ReplaceAll(strings.TrimSpace(elem), `\`, "/"))
 	}
 	return filepath.Join(base, elem)
 }

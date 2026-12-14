@@ -165,7 +165,7 @@ func TestShortUnixUDSAndWindowsIsolatedNamedPipe(t *testing.T) {
 	}
 	// len("/daemon/d-0123456789abcdef.sock") == 31，rootDir=56 字节 -> candidate=87 字节（刚好满足 <=87）
 	root87 := "/" + strings.Repeat("a", 55)
-	p87, err := ResolvePaths(unixOpt, WithVerdorHome(root87), WithMachineID("unix-m"))
+	p87, err := ResolvePaths(unixOpt, WithHomeDir("/Users/dev"), WithVerdorHome(root87), WithMachineID("unix-m"))
 	if err != nil {
 		t.Fatalf("ResolvePaths(87): %v", err)
 	}
@@ -176,11 +176,11 @@ func TestShortUnixUDSAndWindowsIsolatedNamedPipe(t *testing.T) {
 	// rootDir=57 字节 -> candidate=88 字节（超限 -> 触发 /tmp/verdor-u501/d-<rootHash12>.sock）
 	root88A := "/" + strings.Repeat("a", 56)
 	root88B := "/" + strings.Repeat("b", 56)
-	p88A, err := ResolvePaths(unixOpt, WithVerdorHome(root88A), WithMachineID("unix-m"))
+	p88A, err := ResolvePaths(unixOpt, WithHomeDir("/Users/dev"), WithVerdorHome(root88A), WithMachineID("unix-m"))
 	if err != nil {
 		t.Fatalf("ResolvePaths(88A): %v", err)
 	}
-	p88B, err := ResolvePaths(unixOpt, WithVerdorHome(root88B), WithMachineID("unix-m"))
+	p88B, err := ResolvePaths(unixOpt, WithHomeDir("/Users/dev"), WithVerdorHome(root88B), WithMachineID("unix-m"))
 	if err != nil {
 		t.Fatalf("ResolvePaths(88B): %v", err)
 	}
