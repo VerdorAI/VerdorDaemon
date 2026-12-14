@@ -1091,6 +1091,9 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
+	if isModeOpt && contracts.IsYOLOPermissionMode(cmd.GetValue()) {
+		a.autoApprovePendingHarnessApprovalsForYOLO(ctx)
+	}
 
 	a.idemp.Put(cmdID, cmdAckRecord{
 		seq:     seq,
@@ -1135,6 +1138,7 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 		a.pauseDeliveries()
 	}
 	a.session.ConfigOptions = cloned
+	a.setPermissionModeMirror(cloned)
 	statusUpd := &contracts.SessionStatusUpdate{
 		ConfigOptions: &cloned,
 		UpdatedUnixMs: nowMs,

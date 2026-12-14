@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -250,9 +251,15 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 		}
 
 		var out string
-		if matched.RequiresApproval {
+		if matched.RequiresApproval && !a.pool.isSessionYOLOPermissionMode(ctx, sessionID) {
 			out, err = a.pool.executePluginToolWithApproval(ctx, sessionID, workspaceRoot, *matched, req.ArgumentsJSON)
 		} else {
+			if matched.RequiresApproval {
+				slog.Info("plugin tool auto-approved in YOLO permission mode",
+					"session_id", sessionID,
+					"tool_name", toolName,
+				)
+			}
 			out, err = pluginRT.ExecuteAITool(ctx, workspaceRoot, sessionID, toolName, req.ArgumentsJSON)
 		}
 		if err != nil {
@@ -269,11 +276,13 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 	return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, err
 }
 
-// AuthorizeExternalMCPTool 为经 MCP Bridge 触发的托管外部 MCP 工具调用挂起人工审批并阻塞等待裁决。
+// AuthorizeExternalMCPTool 为经 MCP Bridge 触发的托管外部 MCP 工具调用执行权限判定与审批闭环。
 //
-// 安全边界：
+// 安全边界（BUG 0117 分级策略）：
 //   - 当审批仲裁器缺失或会话 ID 为空时采取 Fail-Closed 策略直接拒绝执行；
-//   - 复用 [ApprovalBroker] 与 [ApprovalPendingNotice] 跨端审批闭环；
+//   - 当目标会话已处于全自动（YOLO / bypass）权限模式时，外部托管 MCP 工具属于用户已主动挂载的常规工具，
+//     记录结构化审计日志后直接放行（敏感越权操作如 `request_project_mount`、越界 `spawn_subsession` 等不走此分支，仍强制人工审批）；
+//   - 非 YOLO 模式下复用 [ApprovalBroker] 与 [ApprovalPendingNotice] 挂起人工审批并阻塞等待裁决；
 //   - 当调用方 ctx 取消时，同步在 [ApprovalBroker] 标记该审批已取消并广播 [corev1.ApprovalResolvedNotice]，绝不残留僵尸审批卡。
 func (p *DaemonCorePool) AuthorizeExternalMCPTool(
 	ctx context.Context,
@@ -296,6 +305,14 @@ func (p *DaemonCorePool) AuthorizeExternalMCPTool(
 	}
 	if toolName == "" {
 		return false, "tool_name is required", nil
+	}
+
+	if p.isSessionYOLOPermissionMode(ctx, sessionID) {
+		slog.Info("external mcp tool auto-approved in YOLO permission mode",
+			"session_id", sessionID,
+			"tool_name", toolName,
+		)
+		return true, "", nil
 	}
 
 	toolCallID := "tc_mcp_" + uuid.NewString()
@@ -332,9 +349,10 @@ func (p *DaemonCorePool) AuthorizeExternalMCPTool(
 		resultCh:   make(chan externalMCPApprovalResult, 1),
 	}
 
-	p.externalApprovals.Register(
+	p.externalApprovals.RegisterWithYOLOPolicy(
 		approvalID,
 		sessionID,
+		true,
 		func(_ context.Context, decision contracts.ApprovalDecision) error {
 			if decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW &&
 				decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS {
@@ -421,6 +439,39 @@ type externalMCPApprovalResult struct {
 	err     error
 }
 
+// isSessionYOLOPermissionMode 线程安全地判定目标会话当前是否处于全自动（YOLO / bypass）权限模式。
+//
+// 优先无阻塞读取活跃 [SessionActor] 的权限模式镜像；若 Actor 尚未常驻内存，则回退读取持久化会话记录中的 ConfigOptions。
+// 任意查无会话、存储不可用或模式未显式标记为 YOLO 的场景均 Fail-Closed 返回 false。
+func (p *DaemonCorePool) isSessionYOLOPermissionMode(ctx context.Context, sessionID string) bool {
+	if p == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+
+	p.mu.RLock()
+	actor := p.actors[sid]
+	p.mu.RUnlock()
+	if actor != nil {
+		return contracts.IsYOLOPermissionMode(actor.PermissionMode())
+	}
+
+	if p.store == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rec, err := p.store.GetSession(ctx, sid)
+	if err != nil || rec == nil {
+		return false
+	}
+	return contracts.IsYOLOPermissionMode(contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions))
+}
+
 // resolveExternalToolApproval 统一分发内置 `request_project_mount`、`spawn_subsession` 越界挂载、需审批插件工具与托管外部 MCP 工具裁决。
 func (p *DaemonCorePool) resolveExternalToolApproval(
 	ctx context.Context,
@@ -481,9 +532,10 @@ func (p *DaemonCorePool) executePluginToolWithApproval(
 		return "", status.Error(codes.FailedPrecondition, "approval broker unavailable")
 	}
 
-	p.externalApprovals.Register(
+	p.externalApprovals.RegisterWithYOLOPolicy(
 		approvalID,
 		sessionID,
+		true,
 		func(resolveCtx context.Context, decision contracts.ApprovalDecision) error {
 			return p.resolvePluginToolApprovalEntry(resolveCtx, pending, decision)
 		},

@@ -573,6 +573,7 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 		a.segmentCount,
 	)
 	a.setActiveTurnID(a.session.ActiveTurnID)
+	a.setPermissionModeMirror(a.session.ConfigOptions)
 	a.activeMCPToken = req.candMCPToken
 
 	a.metaMu.Lock()

@@ -278,6 +278,7 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		if cfgSess, ok := a.harness.(contracts.ConfigOptionsSession); ok && cfgSess != nil {
 			if fresh := cfgSess.ConfigOptions(); len(fresh) > 0 {
 				a.session.ConfigOptions = contracts.CloneSessionConfigOptions(fresh)
+				a.setPermissionModeMirror(a.session.ConfigOptions)
 			}
 		}
 	}

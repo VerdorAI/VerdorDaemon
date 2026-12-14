@@ -17,10 +17,11 @@ import (
 // ==============================
 
 type pendingExternalApprovalEntry struct {
-	approvalID string
-	sessionID  string
-	onResolve  func(ctx context.Context, decision contracts.ApprovalDecision) error
-	onCancel   func(err error)
+	approvalID        string
+	sessionID         string
+	autoApproveOnYOLO bool
+	onResolve         func(ctx context.Context, decision contracts.ApprovalDecision) error
+	onCancel          func(err error)
 }
 
 // externalApprovalRegistry 统一管理经 MCP Bridge 与内置受控工具触发的挂起审批等待器
@@ -43,6 +44,16 @@ func (r *externalApprovalRegistry) Register(
 	onResolve func(ctx context.Context, decision contracts.ApprovalDecision) error,
 	onCancel func(err error),
 ) {
+	r.RegisterWithYOLOPolicy(approvalID, sessionID, false, onResolve, onCancel)
+}
+
+func (r *externalApprovalRegistry) RegisterWithYOLOPolicy(
+	approvalID string,
+	sessionID string,
+	autoApproveOnYOLO bool,
+	onResolve func(ctx context.Context, decision contracts.ApprovalDecision) error,
+	onCancel func(err error),
+) {
 	if r == nil || strings.TrimSpace(approvalID) == "" {
 		return
 	}
@@ -51,12 +62,30 @@ func (r *externalApprovalRegistry) Register(
 		r.entries = make(map[string]*pendingExternalApprovalEntry)
 	}
 	r.entries[approvalID] = &pendingExternalApprovalEntry{
-		approvalID: approvalID,
-		sessionID:  sessionID,
-		onResolve:  onResolve,
-		onCancel:   onCancel,
+		approvalID:        approvalID,
+		sessionID:         sessionID,
+		autoApproveOnYOLO: autoApproveOnYOLO,
+		onResolve:         onResolve,
+		onCancel:          onCancel,
 	}
 	r.mu.Unlock()
+}
+
+// ListYOLOAutoApproveIDs 返回指定会话中允许随切入 YOLO 模式自动放行的挂起外部审批 ID 列表。
+// 仅包含显式标记 autoApproveOnYOLO=true 的非敏感工具（外部 MCP / 常规插件），绝不含敏感越权审批。
+func (r *externalApprovalRegistry) ListYOLOAutoApproveIDs(sessionID string) []string {
+	if r == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	r.mu.Lock()
+	var ids []string
+	for id, entry := range r.entries {
+		if entry != nil && entry.sessionID == sessionID && entry.autoApproveOnYOLO {
+			ids = append(ids, id)
+		}
+	}
+	r.mu.Unlock()
+	return ids
 }
 
 func (r *externalApprovalRegistry) Remove(approvalID string) bool {

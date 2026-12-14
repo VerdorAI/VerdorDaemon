@@ -28,7 +28,8 @@ type SessionActorConfig struct {
 	Projects                      contracts.ProjectManager                                                                                                                                  // 可选虚拟项目管理器，用于实时事件路径还原与拓扑同步
 	Skills                        contracts.SkillRegistry                                                                                                                                   // 可选动态 Skill 注册表，用于 Turn 前置增量索引注入（通道 B）
 	ProjectionDir                 string                                                                                                                                                    // 虚拟项目投影根目录绝对路径（为空时默认取 Session.EffectiveCWD）
-	OnResolveMountApproval        func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error)                                                           // 处理内置挂载、派生越界与需审批插件工具裁决的回调
+	OnResolveMountApproval           func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error)                                                           // 处理内置挂载、派生越界与需审批插件工具裁决的回调
+	OnListYOLOAutoApproveExternalIDs func(sessionID string) []string                                                                                                                           // 查询当前会话允许随 YOLO 切换自动放行的非敏感挂起外部审批 ID（仅含外部 MCP 与常规插件，不含越权挂载审批）
 	OnResolveChildApproval        func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string) // 父会话代裁决子会话审批时同步通知子会话的回调
 	OnResolveChildHarnessApproval func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error                                                  // 父会话代裁决子会话底层 Harness 审批时的转发回调
 	OnSubSessionStateChanged      func(sessionID, parentSessionID, newState, title, outcomeSummary string)                                                                                  // 子会话运行态变化或结算时的池级持久化与父会话通知回调
@@ -78,7 +79,8 @@ type SessionActor struct {
 	noticeBus                     *NoticeBus                                                                                      // 全局通知总线
 	projects                      contracts.ProjectManager                                                                        // 虚拟项目管理器
 	skills                        contracts.SkillRegistry                                                                         // 动态 Skill 注册表（用于 Turn 增量差集消费）
-	onResolveMountApproval        func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error) // 内置挂载与需审批插件工具裁决回调
+	onResolveMountApproval           func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error) // 内置挂载与需审批插件工具裁决回调
+	onListYOLOAutoApproveExternalIDs func(sessionID string) []string                                                                 // 查询允许随 YOLO 切换自动放行的非敏感外部审批 ID 回调
 	onResolveChildApproval        func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string)
 	onResolveChildHarnessApproval func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error
 	onSubSessionStateChanged      func(sessionID, parentSessionID, newState, title, outcomeSummary string)
@@ -140,7 +142,7 @@ type SessionActor struct {
 	subs                   map[uint64]*sessionSubscriber               // 当前活跃的流订阅者集合（仅由 Actor 主循环读写）
 	acc                    turnAccumulator                             // 当前回合流式内容块归并器（仅由 Actor 主循环读写）
 
-	metaMu                     sync.RWMutex                // 轻量保护跨协程只读/排队状态（harnessKindMirror、providerIDMirror、activeSegmentIDMirror、segmentCountMirror、continuationReadOnlyMirror、projectID、workspaceRoot、projectionDir、topoEpoch、activeTurnID、subSessionState、titleMirror、capsMirror、lastHibernateDone、evictDone、latestSandboxPaths、pendingTopoUpdates）
+	metaMu                     sync.RWMutex                // 轻量保护跨协程只读/排队状态（harnessKindMirror、providerIDMirror、activeSegmentIDMirror、segmentCountMirror、continuationReadOnlyMirror、projectID、workspaceRoot、projectionDir、topoEpoch、activeTurnID、subSessionState、permissionModeMirror、titleMirror、capsMirror、lastHibernateDone、evictDone、latestSandboxPaths、pendingTopoUpdates）
 	harnessKindMirror          corev1.HarnessKind          // 当前生效执行引擎类型镜像（跨段切换后由主循环原子刷新，供池级并发安全读取）
 	providerIDMirror           string                      // 当前生效规范逻辑助手 ID 镜像（跨段切换后由主循环原子刷新，供池级并发安全读取）
 	activeSegmentIDMirror      uint64                      // 当前活跃运行段编号镜像（供跨协程无锁读及回退事务段版本守卫读取）
@@ -154,6 +156,7 @@ type SessionActor struct {
 	activeTurnIDMirror string                      // 当前活跃回合 ID 镜像（供 HasActiveWriteOnProject 无阻塞查询）
 	subSessionState    string                      // 子会话运行态镜像
 	controlModeMirror  corev1.SessionControlMode   // 会话控制权状态镜像（供跨协程无竞态查询）
+	permissionModeMirror string                    // 当前会话权限模式镜像（如 bypassPermissions / yolo / default，供池级免阻塞判定 YOLO 状态）
 	modelIDMirror      string                      // 当前模型 ID 镜像（供池级无锁读取，禁止回调主循环 channel）
 	titleMirror        string                      // 会话标题镜像
 	userRenamedMirror  bool                        // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
@@ -307,7 +310,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		noticeBus:                     cfg.NoticeBus,
 		projects:                      cfg.Projects,
 		skills:                        cfg.Skills,
-		onResolveMountApproval:        cfg.OnResolveMountApproval,
+		onResolveMountApproval:           cfg.OnResolveMountApproval,
+		onListYOLOAutoApproveExternalIDs: cfg.OnListYOLOAutoApproveExternalIDs,
 		onResolveChildApproval:        cfg.OnResolveChildApproval,
 		onResolveChildHarnessApproval: cfg.OnResolveChildHarnessApproval,
 		onSubSessionStateChanged:      cfg.OnSubSessionStateChanged,
@@ -351,6 +355,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		activeTurnIDMirror:            rec.ActiveTurnID,
 		subSessionState:               rec.SubSessionState,
 		controlModeMirror:             rec.ControlMode,
+		permissionModeMirror:          contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions),
 		modelIDMirror:                 rec.ModelID,
 		titleMirror:                   rec.Title,
 		userRenamedMirror:             rec.UserRenamed,
@@ -729,6 +734,23 @@ func (a *SessionActor) setSegmentAndProviderMirrors(providerID string, kind core
 func (a *SessionActor) setModelIDMirror(modelID string) {
 	a.metaMu.Lock()
 	a.modelIDMirror = modelID
+	a.metaMu.Unlock()
+}
+
+// PermissionMode 线程安全地返回当前会话权限模式取值镜像（如 `bypassPermissions`、`yolo`、`default`）。
+//
+// 供池级 MCP/插件工具审批门禁无阻塞读取当前会话是否处于全自动（YOLO）模式，严禁跨协程直接访问 Actor 内部 ConfigOptions。
+func (a *SessionActor) PermissionMode() string {
+	a.metaMu.RLock()
+	mode := a.permissionModeMirror
+	a.metaMu.RUnlock()
+	return mode
+}
+
+func (a *SessionActor) setPermissionModeMirror(opts []*corev1.SessionConfigOption) {
+	mode := contracts.ExtractPermissionModeFromConfigOptions(opts)
+	a.metaMu.Lock()
+	a.permissionModeMirror = mode
 	a.metaMu.Unlock()
 }
 

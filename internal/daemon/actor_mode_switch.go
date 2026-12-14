@@ -76,9 +76,9 @@ func (a *SessionActor) handlePermissionModeSwitch(
 		return nil, mapDomainError(err)
 	}
 
-	// 场景 B：当前轮次正在运行。若切入 YOLO 且存在等待确认的外部 Harness 审批，
-	// 先放行已挂起的 Harness 工具审批（绝不放行虚拟项目挂载等受控安全审批），让工具安全完成。
-	if isYOLO && len(a.harnessApprovalIDs) > 0 {
+	// 场景 B：当前轮次正在运行。若切入 YOLO，先放行已挂起的 Harness 工具与非敏感外部 MCP/插件工具审批
+	// （绝不放行虚拟项目挂载、越界派生或跨会话创建等敏感权限审批），让工具安全完成。
+	if isYOLO {
 		a.autoApprovePendingHarnessApprovalsForYOLO(ctx)
 	}
 
@@ -117,12 +117,28 @@ func (a *SessionActor) handlePermissionModeSwitch(
 	}, nil
 }
 
-// autoApprovePendingHarnessApprovalsForYOLO 在切入 YOLO 模式时自动放行挂起中的外部 Harness 工具审批。
-// 仅作用于由 CanonicalEventApprovalRequested 登记在 a.harnessApprovalIDs 中的审批，绝不触碰项目挂载或越界安全审批。
+// autoApprovePendingHarnessApprovalsForYOLO 在切入 YOLO 模式时自动放行挂起中的非敏感工具审批：
+//   - 由 CanonicalEventApprovalRequested 登记在 a.harnessApprovalIDs 中的外部 Harness 审批；
+//   - 经 onListYOLOAutoApproveExternalIDs 返回的外部 MCP / 常规插件工具审批（标记 autoApproveOnYOLO=true）。
+// 严禁触碰虚拟项目挂载（request_project_mount）、越界派生（spawn_subsession）与跨会话创建（create_new_session）等敏感越权审批。
 func (a *SessionActor) autoApprovePendingHarnessApprovalsForYOLO(ctx context.Context) {
+	seen := make(map[string]struct{}, len(a.harnessApprovalIDs))
 	ids := make([]string, 0, len(a.harnessApprovalIDs))
 	for id := range a.harnessApprovalIDs {
+		seen[id] = struct{}{}
 		ids = append(ids, id)
+	}
+	if a.onListYOLOAutoApproveExternalIDs != nil {
+		for _, id := range a.onListYOLOAutoApproveExternalIDs(a.sessionID) {
+			if id == "" {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
 	}
 	for _, approvalID := range ids {
 		delete(a.harnessApprovalIDs, approvalID)
