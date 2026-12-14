@@ -284,6 +284,17 @@ func (p *DaemonCorePool) resolveMaxRollbackCheckpoints(kind corev1.HarnessKind, 
 	if err != nil || settings == nil {
 		return contracts.DefaultMaxRollbackCheckpoints
 	}
+	return p.resolveMaxRollbackCheckpointsWithSettings(settings, kind, providerID, sessionID)
+}
+
+func (p *DaemonCorePool) resolveMaxRollbackCheckpointsWithSettings(
+	settings *contracts.SettingsConfig,
+	kind corev1.HarnessKind,
+	providerID, sessionID string,
+) int {
+	if p == nil || settings == nil {
+		return contracts.DefaultMaxRollbackCheckpoints
+	}
 	var mergedOpts map[string]string
 	if settings.Harnesses != nil {
 		var entry contracts.HarnessConfigEntry

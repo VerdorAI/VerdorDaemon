@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
-	"slices"
+	"reflect"
 	"testing"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -81,14 +81,14 @@ func TestDeliveryMigrationAndRecovery(t *testing.T) {
 	}
 	r.Seq, r.State = 1, "unknown"
 	got, err := s.ListDeliveries(ctx, "s")
-	if err != nil || len(got) != 4 || got[0] != r || got[1].ClientCmdID != "a" || got[2].ClientCmdID != "b" || got[3].ClientCmdID != "d" || got[3].State != "rejected" {
+	if err != nil || len(got) != 4 || !reflect.DeepEqual(got[0], r) || got[1].ClientCmdID != "a" || got[2].ClientCmdID != "b" || got[3].ClientCmdID != "d" || got[3].State != "rejected" {
 		t.Fatalf("recovered: %+v, %v", got, err)
 	}
 	snapshot, err := s.GetSnapshotDataWindow(ctx, "s", 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.LatestSeq != 10 || !slices.Equal(snapshot.Deliveries, got) {
+	if snapshot.LatestSeq != 10 || !reflect.DeepEqual(snapshot.Deliveries, got) {
 		t.Fatalf("snapshot seq=%d deliveries=%+v, want seq=10 deliveries=%+v", snapshot.LatestSeq, snapshot.Deliveries, got)
 	}
 	if events, err := s.ListEventsAfter(ctx, "s", 0, 20); err != nil || len(events) != 10 {

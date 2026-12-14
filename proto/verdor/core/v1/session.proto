@@ -445,6 +445,9 @@ message SteerCommittedEvent {
   string client_cmd_id = 1;
   string client_id = 2;
   string text = 3;
+  string message_id = 4;
+  repeated string mentions = 5;
+  repeated AttachmentContentBlock attachments = 6;
 }
 
 message FollowUpCommittedEvent {
@@ -648,16 +651,26 @@ message SubmitTurnCommand {
   string model_provider = 3;
   string model_id = 4;
   repeated TurnAttachment attachments = 5;
+  bool is_decision_reply = 6;
 }
 
 message SteerCommand {
   string text = 1;
   string expected_turn_id = 2;
+  repeated string mentions = 3;
+  string model_provider = 4;
+  string model_id = 5;
+  repeated TurnAttachment attachments = 6;
 }
 
 message FollowUpCommand {
   string text = 1;
   string expected_turn_id = 2;
+  repeated string mentions = 3;
+  string model_provider = 4;
+  string model_id = 5;
+  repeated TurnAttachment attachments = 6;
+  bool is_decision_reply = 7;
 }
 
 message InterruptCommand {
@@ -679,6 +692,7 @@ message ClearQueueCommand {}
 message ManageDeliveryCommand {
   string acknowledge_delivery_id = 1;
   string withdraw_delivery_id = 2;
+  bool resume_queue = 3;
 }
 
 message CancelSubagentCommand {

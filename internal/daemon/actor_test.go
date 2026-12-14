@@ -69,9 +69,9 @@ func TestSlowConsumerBackpressureCircuitBreaker(t *testing.T) {
 		}
 	}
 
-	// 突发灌入 320 帧（超过 256 帧缓冲容量）触发 s3 背压断路；
-	// 分批微微让渡调度，避免高负载 CI 下健康订阅者的写协程在首轮未获调度就被一次性灌满 256 队列。
-	const totalFrames = 320
+	// 突发灌入超过 SessionSubscriberQueueSize 的帧数触发 s3 背压断路；
+	// 分批微微让渡调度，避免高负载 CI 下健康订阅者的写协程在首轮未获调度就被一次性灌满队列。
+	const totalFrames = SessionSubscriberQueueSize + 64
 	for i := 0; i < totalFrames; i++ {
 		hSess.events <- contracts.CanonicalEvent{
 			Kind:      contracts.CanonicalEventTextDelta,

@@ -28,6 +28,7 @@ type actorDelivery struct {
 	engineSteer, engineFollow []string
 	results                   chan steerResult
 	paused                    atomic.Bool
+	pausedByGate              bool // 仅因审批或任务决策等待态自动暂停；阻塞解除且回合正常结束后可安全自动续发（BUG 0097）
 	generation, topology      uint64
 	restoreErr                error
 }
@@ -142,9 +143,48 @@ func (a *SessionActor) publishQueue(ctx context.Context) {
 }
 
 func (a *SessionActor) pauseDeliveries() {
+	a.delivery.pausedByGate = false
 	if a.delivery.hasPending() && !a.delivery.paused.Swap(true) {
 		a.armBoundaryGate(false)
 		a.publishQueue(context.Background())
+	}
+}
+
+// pauseDeliveriesForGate 仅在审批或任务决策等待态期间暂挂队列，区别于错误/中断/重载暂停。
+func (a *SessionActor) pauseDeliveriesForGate() {
+	if !a.delivery.hasPending() {
+		return
+	}
+	if !a.delivery.paused.Load() {
+		a.delivery.pausedByGate = true
+		a.delivery.paused.Store(true)
+		a.armBoundaryGate(false)
+		a.publishQueue(context.Background())
+	}
+}
+
+// resumeDeliveriesAfterGateClear 在所有待决审批与任务决策等待态清空后，唤醒被阻塞门控暂挂的插队或待发队列（BUG 0097）。
+func (a *SessionActor) resumeDeliveriesAfterGateClear(ctx context.Context) {
+	if a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() || a.harness == nil {
+		return
+	}
+	d := &a.delivery
+	if d.pausedByGate && d.paused.Load() {
+		d.pausedByGate = false
+		d.paused.Store(false)
+		a.publishQueue(ctx)
+	}
+	if a.session.ActiveTurnID != "" {
+		if len(d.boundary.items) > 0 && !d.paused.Load() {
+			a.armBoundaryGate(true)
+			if len(a.activeToolCalls) == 0 {
+				a.requestBoundaryStop(ctx)
+			}
+		}
+		return
+	}
+	if len(d.pending) > 0 && !d.paused.Load() {
+		a.onDeliveryBoundary(true)
 	}
 }
 
@@ -174,12 +214,28 @@ func (a *SessionActor) commitDelivery(ctx context.Context, q *corev1.QueueUpdate
 
 func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessionCommandRequest, client ClientIdentity) (*corev1.SendSessionCommandResponse, error) {
 	d := &a.delivery
-	intent, text, target := delivery.FollowUp, req.GetFollowUp().GetText(), req.GetFollowUp().GetExpectedTurnId()
+	var (
+		intent          = delivery.FollowUp
+		text            = req.GetFollowUp().GetText()
+		target          = req.GetFollowUp().GetExpectedTurnId()
+		mentions        = append([]string(nil), req.GetFollowUp().GetMentions()...)
+		modelProvider   = strings.TrimSpace(req.GetFollowUp().GetModelProvider())
+		modelID         = strings.TrimSpace(req.GetFollowUp().GetModelId())
+		attachments     = req.GetFollowUp().GetAttachments()
+		isDecisionReply = req.GetFollowUp().GetIsDecisionReply()
+	)
 	if cmd := req.GetSteer(); cmd != nil {
-		intent, text, target = delivery.Steer, cmd.Text, cmd.ExpectedTurnId
+		intent = delivery.Steer
+		text = cmd.GetText()
+		target = cmd.GetExpectedTurnId()
+		mentions = append([]string(nil), cmd.GetMentions()...)
+		modelProvider = strings.TrimSpace(cmd.GetModelProvider())
+		modelID = strings.TrimSpace(cmd.GetModelId())
+		attachments = cmd.GetAttachments()
+		isDecisionReply = false
 	}
-	if strings.TrimSpace(text) == "" {
-		return nil, status.Error(codes.InvalidArgument, "delivery text is required")
+	if strings.TrimSpace(text) == "" && len(attachments) == 0 && len(mentions) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "delivery text or attachments are required")
 	}
 	if d.store == nil {
 		return nil, status.Error(codes.Unimplemented, "durable delivery is unavailable")
@@ -204,6 +260,9 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 	}
 	_, bound := a.harness.(delivery.TurnSteerer)
 	native := bound && a.harness.Capabilities().GetSupportsSteer()
+	hasRichSteerPayload := len(attachments) > 0 || modelProvider != "" || modelID != ""
+	// 原生 Steer 通道仅传输纯文本；若用户携带附件或模型覆盖且支持边界让出，则走边界段完整载荷透传。
+	useNativeSteer := intent == delivery.Steer && native && !hasRichSteerPayload
 	profile := delivery.Profile{InPlace: native || canYieldForSteer(a.harness), HostQueue: true}
 	if err := delivery.Decide(profile, intent, a.session.ActiveTurnID, target); err != nil {
 		if errors.Is(err, contracts.ErrUnsupported) {
@@ -211,11 +270,14 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 		}
 		return nil, status.Error(codes.FailedPrecondition, "delivery target is no longer active")
 	}
+	if intent == delivery.Steer && !useNativeSteer && !canYieldForSteer(a.harness) {
+		return nil, status.Error(codes.Unimplemented, "same-turn steering with attachments or model override requires boundary support")
+	}
 	if !d.hasPending() && len(d.steering) == 0 {
 		d.generation = a.harnessGen
 		d.topology = epoch
 	}
-	if a.harness == nil || !a.deliveryScopeCurrent() {
+	if a.harness == nil || (!isDecisionReply && !a.deliveryScopeCurrent()) {
 		return nil, status.Error(codes.FailedPrecondition, "delivery unavailable; recover paused messages first")
 	}
 	// 限制单次快照及事件大小，不能挤掉早先已受理的消息。
@@ -228,15 +290,47 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 	if size > 256<<10 || len(d.pending)+len(d.steering)+len(d.boundary.items)+len(d.issues) >= 64 || len(req.ClientCmdId) > 256 {
 		return nil, status.Error(codes.ResourceExhausted, "session delivery queue full")
 	}
-	item := contracts.DeliveryRecord{SessionID: a.sessionID, ClientCmdID: req.ClientCmdId, ClientID: client.ID, ClientKind: client.Kind, Intent: string(intent), Text: text, TargetTurnID: a.session.ActiveTurnID, State: "pending"}
+	displayText := text
+	if strings.TrimSpace(displayText) == "" && len(attachments) > 0 {
+		names := make([]string, 0, len(attachments))
+		for _, att := range attachments {
+			if n := strings.TrimSpace(att.GetName()); n != "" {
+				names = append(names, n)
+			}
+		}
+		displayText = strings.Join(names, ", ")
+	}
+	item := contracts.DeliveryRecord{
+		SessionID:       a.sessionID,
+		ClientCmdID:     req.ClientCmdId,
+		ClientID:        client.ID,
+		ClientKind:      client.Kind,
+		Intent:          string(intent),
+		Text:            text,
+		TargetTurnID:    a.session.ActiveTurnID,
+		State:           "pending",
+		Mentions:        mentions,
+		ModelProvider:   modelProvider,
+		ModelID:         modelID,
+		Attachments:     attachments,
+		IsDecisionReply: isDecisionReply,
+	}
 	q := d.snapshot()
-	if intent == delivery.Steer && native {
+	if useNativeSteer {
+		// BUG 0097: 审批或决策等待态禁止原生 Steer 穿透直发，暂停/挂起待阻塞解除后再处理。
+		if a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
+			return nil, status.Error(codes.FailedPrecondition, "session is awaiting approval or user decision")
+		}
 		item.State = "dispatching"
 	} else if intent == delivery.Steer {
-		q.Steering = slices.Insert(q.Steering, len(q.SteeringIds), text)
+		q.Steering = slices.Insert(q.Steering, len(q.SteeringIds), displayText)
 		q.SteeringIds = append(q.SteeringIds, item.ClientCmdID)
+	} else if isDecisionReply {
+		// BUG 0097: 决策回复插入队首，优先于所有普通排队消息恢复原任务。
+		q.FollowUp = slices.Insert(q.FollowUp, 0, displayText)
+		q.FollowUpIds = slices.Insert(q.FollowUpIds, 0, item.ClientCmdID)
 	} else {
-		q.FollowUp = slices.Insert(q.FollowUp, len(q.FollowUpIds), text)
+		q.FollowUp = slices.Insert(q.FollowUp, len(q.FollowUpIds), displayText)
 		q.FollowUpIds = append(q.FollowUpIds, item.ClientCmdID)
 	}
 	q.DeliveryId = item.ClientCmdID
@@ -246,14 +340,18 @@ func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessi
 		return nil, err
 	}
 	item.Seq = seq
-	if intent == delivery.Steer && native {
+	if useNativeSteer {
 		d.steering = append(d.steering, item)
 		if len(d.steering) == 1 {
 			a.startSteer()
 		}
 	} else {
-		d.addPending(item)
-		if !a.deliveryScopeCurrent() {
+		if isDecisionReply {
+			d.pending = slices.Insert(d.pending, 0, item)
+		} else {
+			d.addPending(item)
+		}
+		if !isDecisionReply && !a.deliveryScopeCurrent() {
 			a.pauseDeliveries()
 		} else if intent == delivery.Steer {
 			a.armBoundaryGate(true)
@@ -277,7 +375,7 @@ func (a *SessionActor) startSteer() {
 	setter, native := h.(delivery.MergeSetter)
 	batch := delivery.Next(d.steering, merge && !native)
 	result := steerResult{batch: batch, gen: a.harnessGen}
-	if !ok || a.session.ActiveTurnID != item.TargetTurnID || !a.deliveryScopeCurrent() {
+	if !ok || a.session.ActiveTurnID != item.TargetTurnID || !a.deliveryScopeCurrent() || a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
 		result.err = contracts.ErrPreconditionFailed
 		d.results <- result
 		return
@@ -323,7 +421,9 @@ func (a *SessionActor) recordSteerResult(item contracts.DeliveryRecord, result s
 	case errors.Is(result.err, contracts.ErrPreconditionFailed), errors.Is(result.err, contracts.ErrInvalidArgument), errors.Is(result.err, contracts.ErrUnsupported):
 		q.DeliveryState = "rejected"
 		q.Reason = "steer not inserted"
-	case result.err != nil || result.gen != a.harnessGen || item.TargetTurnID != a.session.ActiveTurnID:
+	// BUG 0096: 原生 Steer 成功返回但同毫秒 TurnSettled 刚清空 ActiveTurnID 时不再误判为 unknown 锁死队列；
+	// 仅在出错、驱动换代或已切换至其他不同活跃轮次时标记 unknown。
+	case result.err != nil || result.gen != a.harnessGen || (a.session.ActiveTurnID != "" && item.TargetTurnID != a.session.ActiveTurnID):
 		q.DeliveryState = "unknown"
 		q.Reason = "steer result unknown; do not resend automatically"
 		if len(d.pending) > 0 {
@@ -342,19 +442,94 @@ func (a *SessionActor) recordSteerResult(item contracts.DeliveryRecord, result s
 	} else if q.DeliveryState != "accepted" {
 		d.issues = append(d.issues, item)
 	} else {
-		frame := &corev1.SessionServerFrame{SessionId: a.sessionID, TurnId: item.TargetTurnID, TimestampUnixMs: time.Now().UnixMilli(), Event: &corev1.SessionServerFrame_SteerCommitted{SteerCommitted: &corev1.SteerCommittedEvent{ClientCmdId: item.ClientCmdID, ClientId: item.ClientID, Text: item.Text}}}
-		_, _ = a.persistAndFanout(ctx, "steer_committed", frame, nil, nil)
+		// BUG 0096: Steer 投递确认后落库真实用户消息，并随 SteerCommittedEvent 携带 message_id，
+		// 彻底消除实时时间线与刷新重载历史中 Steer 消息隐身的问题。
+		nowMs := time.Now().UnixMilli()
+		msgID := "msg_" + uuid.NewString()
+		storedBlocks := make([]*corev1.ContentBlock, 0, 1+len(item.Attachments))
+		if item.Text != "" || len(item.Attachments) == 0 {
+			storedBlocks = append(storedBlocks, &corev1.ContentBlock{
+				Block: &corev1.ContentBlock_Text{
+					Text: &corev1.TextContentBlock{Text: item.Text},
+				},
+			})
+		}
+		var attBlocks []*corev1.AttachmentContentBlock
+		for _, att := range item.Attachments {
+			if att == nil {
+				continue
+			}
+			ab := &corev1.AttachmentContentBlock{
+				Name:          att.GetName(),
+				MimeType:      att.GetMimeType(),
+				Kind:          att.GetKind(),
+				LocalPath:     att.GetLocalPath(),
+				SizeBytes:     att.GetSizeBytes(),
+				ThumbnailData: att.GetThumbnailData(),
+			}
+			attBlocks = append(attBlocks, ab)
+			storedBlocks = append(storedBlocks, &corev1.ContentBlock{
+				Block: &corev1.ContentBlock_Attachment{Attachment: ab},
+			})
+		}
+		userMsg := &contracts.StoredMessage{
+			MessageID:     msgID,
+			SessionID:     a.sessionID,
+			TurnID:        item.TargetTurnID,
+			Role:          corev1.MessageRole_MESSAGE_ROLE_USER,
+			Blocks:        storedBlocks,
+			CreatedUnixMs: nowMs,
+		}
+		if a.activeSegmentID > 0 {
+			userMsg.SegmentID = a.activeSegmentID
+			userMsg.SegmentProviderID = contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind)
+			userMsg.SegmentHarnessKind = a.session.HarnessKind
+		}
+		frame := &corev1.SessionServerFrame{
+			SessionId:       a.sessionID,
+			TurnId:          item.TargetTurnID,
+			TimestampUnixMs: nowMs,
+			Event: &corev1.SessionServerFrame_SteerCommitted{
+				SteerCommitted: &corev1.SteerCommittedEvent{
+					ClientCmdId: item.ClientCmdID,
+					ClientId:    item.ClientID,
+					Text:        item.Text,
+					MessageId:   msgID,
+					Mentions:    append([]string(nil), item.Mentions...),
+					Attachments: attBlocks,
+				},
+			},
+		}
+		_, _ = a.persistAndFanout(ctx, "steer_committed", frame, userMsg, nil)
 	}
 }
 
 // onDeliveryBoundary 只由已落库的整轮终态触发。不能挂在工具完成或文本流结束处。
 func (a *SessionActor) onDeliveryBoundary(completed bool) bool {
 	d := &a.delivery
-	if len(d.pending) == 0 || d.paused.Load() {
+	if len(d.pending) == 0 {
 		return false
 	}
-	if !completed || len(d.steering) > 0 || !a.deliveryScopeCurrent() || a.hasPendingApprovalsInLoop() || a.harness == nil {
-		a.pauseDeliveries()
+	headIsDecisionReply := d.pending[0].IsDecisionReply
+	if d.paused.Load() && !headIsDecisionReply {
+		if completed && d.pausedByGate && !a.hasPendingApprovalsInLoop() && !a.isWaitingForDecision() && a.harness != nil && len(d.steering) == 0 && d.generation == a.harnessGen && d.topology == a.deliveryTopology() && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil {
+			// 上一轮（含问答恢复轮）正常完成且阻塞门控已全部清空，自动解冻 gate 暂停并续发。
+			d.pausedByGate = false
+			d.paused.Store(false)
+		} else {
+			return false
+		}
+	}
+	if !headIsDecisionReply {
+		if a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
+			a.pauseDeliveriesForGate()
+			return false
+		}
+		if !completed || len(d.steering) > 0 || !a.deliveryScopeCurrent() || a.harness == nil {
+			a.pauseDeliveries()
+			return false
+		}
+	} else if a.harness == nil || len(d.steering) > 0 || a.hasPendingApprovalsInLoop() {
 		return false
 	}
 	select {
@@ -368,14 +543,39 @@ func (a *SessionActor) onDeliveryBoundary(completed bool) bool {
 	}
 	batch := delivery.Next(d.pending, merge)
 	ids := make([]string, len(batch))
-	parts := make([]string, len(batch))
+	parts := make([]string, 0, len(batch))
+	mentionSeen := make(map[string]struct{})
+	var mergedMentions []string
+	var mergedAttachments []*corev1.TurnAttachment
+	var modelProvider, modelID string
 	for i, item := range batch {
 		ids[i] = item.ClientCmdID
-		parts[i] = item.Text
+		if strings.TrimSpace(item.Text) != "" {
+			parts = append(parts, item.Text)
+		}
+		for _, m := range item.Mentions {
+			if _, ok := mentionSeen[m]; !ok {
+				mentionSeen[m] = struct{}{}
+				mergedMentions = append(mergedMentions, m)
+			}
+		}
+		if len(item.Attachments) > 0 {
+			mergedAttachments = append(mergedAttachments, item.Attachments...)
+		}
+		if item.ModelProvider != "" || item.ModelID != "" {
+			modelProvider, modelID = item.ModelProvider, item.ModelID
+		}
 	}
 	client := ClientIdentity{ID: batch[0].ClientID, Kind: batch[0].ClientKind}
 	ctx := context.Background()
-	_, err := a.handleSubmitTurn(ctx, "queued_"+uuid.NewString(), client, &corev1.SubmitTurnCommand{Prompt: strings.Join(parts, "\n\n")}, ids...)
+	_, err := a.handleSubmitTurn(ctx, "queued_"+uuid.NewString(), client, &corev1.SubmitTurnCommand{
+		Prompt:          strings.Join(parts, "\n\n"),
+		Mentions:        mergedMentions,
+		ModelProvider:   modelProvider,
+		ModelId:         modelID,
+		Attachments:     mergedAttachments,
+		IsDecisionReply: batch[0].IsDecisionReply,
+	}, ids...)
 	if err != nil {
 		a.pauseDeliveries()
 	}

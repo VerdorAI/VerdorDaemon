@@ -767,9 +767,35 @@ func (p *DaemonCorePool) ListSessions(ctx context.Context, req *corev1.ListSessi
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	buildOpts := sessionSummaryBuildOpts{
+		fastListMode: true,
+	}
+	if p.config != nil {
+		if settings, sErr := p.config.Settings(ctx); sErr == nil && settings != nil {
+			buildOpts.hasSettings = true
+			buildOpts.settings = settings
+		}
+	}
+	neededProjects := make(map[string]struct{})
+	for _, r := range recs {
+		if r != nil && r.ProjectID != "" {
+			neededProjects[r.ProjectID] = struct{}{}
+		}
+	}
+	if len(neededProjects) > 0 {
+		buildOpts.projectsByID = p.batchLoadProjectDetails(ctx, neededProjects)
+	}
+
 	summaries := make([]*corev1.SessionSummary, 0, len(recs))
 	for _, r := range recs {
-		summaries = append(summaries, p.buildSessionSummary(ctx, r, nil))
+		if err := ctx.Err(); err != nil {
+			return nil, mapDomainError(err)
+		}
+		summaries = append(summaries, p.buildSessionSummaryWithOpts(ctx, r, buildOpts))
 	}
 	_, archiveSupported := p.store.(contracts.SessionArchiveStore)
 	return &corev1.ListSessionsResponse{
@@ -2624,10 +2650,89 @@ func (p *DaemonCorePool) resolveLegacyWorktree(
 	return wtPath, wtBranch, effectiveCWD, nil
 }
 
+type fastWorkspaceCheckpointer interface {
+	SupportsWorkspaceFast(
+		ctx context.Context,
+		scope contracts.WorkspaceScope,
+		preloadedMounts []*contracts.ProjectMountRecord,
+		hasPreloadedMounts bool,
+	) bool
+}
+
+type sessionSummaryBuildOpts struct {
+	preloadedProject *contracts.ProjectDetails
+	projectsByID     map[string]*contracts.ProjectDetails
+	hasSettings      bool
+	settings         *contracts.SettingsConfig
+	fastListMode     bool
+}
+
+func (p *DaemonCorePool) batchLoadProjectDetails(
+	ctx context.Context,
+	needed map[string]struct{},
+) map[string]*contracts.ProjectDetails {
+	out := make(map[string]*contracts.ProjectDetails, len(needed))
+	if len(needed) == 0 || ctx.Err() != nil {
+		return out
+	}
+	// 优先通过 SQLite Store 仅以 2 次常数查询批量加载项目与全部活跃挂载，彻底消除 1+3N 查询抢锁。
+	if p.store != nil {
+		if projs, _, err := p.store.ListProjects(ctx, true, 0, 0); err == nil {
+			for _, proj := range projs {
+				if proj == nil {
+					continue
+				}
+				if _, want := needed[proj.ProjectID]; want {
+					out[proj.ProjectID] = &contracts.ProjectDetails{Project: proj}
+				}
+			}
+			if len(out) > 0 {
+				if mounts, mErr := p.store.ListActiveProjectMounts(ctx); mErr == nil {
+					for _, mt := range mounts {
+						if mt == nil {
+							continue
+						}
+						if d, ok := out[mt.ProjectID]; ok {
+							d.Mounts = append(d.Mounts, mt)
+						}
+					}
+				}
+			}
+		}
+	}
+	// 兼容未写入同一 Store 的自定义 ProjectManager（测试 mock 等）：对未命中的去重 projectID 兜底单查一次。
+	if len(out) < len(needed) {
+		if pm := p.projectManager(); pm != nil {
+			for pid := range needed {
+				if _, ok := out[pid]; ok {
+					continue
+				}
+				if ctx.Err() != nil {
+					break
+				}
+				if d, err := pm.GetProject(ctx, pid); err == nil && d != nil {
+					out[pid] = d
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (p *DaemonCorePool) buildSessionSummary(
 	ctx context.Context,
 	rec *contracts.SessionRecord,
 	preloaded *contracts.ProjectDetails,
+) *corev1.SessionSummary {
+	return p.buildSessionSummaryWithOpts(ctx, rec, sessionSummaryBuildOpts{
+		preloadedProject: preloaded,
+	})
+}
+
+func (p *DaemonCorePool) buildSessionSummaryWithOpts(
+	ctx context.Context,
+	rec *contracts.SessionRecord,
+	opts sessionSummaryBuildOpts,
 ) *corev1.SessionSummary {
 	if rec == nil {
 		return nil
@@ -2643,27 +2748,62 @@ func (p *DaemonCorePool) buildSessionSummary(
 		p.mu.RLock()
 		actor := p.actors[rec.SessionID]
 		p.mu.RUnlock()
-		if actor != nil && canYieldForSteer(actor.currentHarness()) {
-			summary.HarnessCapabilities.SupportsSteer = true
+		if actor != nil {
+			tier := classifySteerCapability(actor.currentHarness())
+			summary.HarnessCapabilities.SteerCapability = tier
+			if tier != corev1.SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY {
+				summary.HarnessCapabilities.SupportsSteer = true
+			}
 		}
 	}
+
+	var details *contracts.ProjectDetails
+	hasDetails := false
+	if rec.ProjectID != "" {
+		details = opts.preloadedProject
+		if details != nil {
+			hasDetails = true
+		} else if opts.projectsByID != nil {
+			details, hasDetails = opts.projectsByID[rec.ProjectID]
+		} else if pm := p.projectManager(); pm != nil {
+			if d, err := pm.GetProject(ctx, rec.ProjectID); err == nil {
+				details = d
+				hasDetails = true
+			}
+		}
+	}
+
 	if rec.ArchivedUnixMs == 0 && p.workspaceCheckpointer != nil {
 		if summary.HarnessCapabilities == nil {
 			summary.HarnessCapabilities = &corev1.HarnessCapabilities{}
 		}
-		maxCP := p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
-		summary.HarnessCapabilities.SupportsCheckpointUndo = maxCP > 0 && p.workspaceCheckpointer.SupportsWorkspace(ctx, buildActorWorkspaceScope(*rec))
+		var maxCP int
+		if opts.hasSettings {
+			maxCP = p.resolveMaxRollbackCheckpointsWithSettings(opts.settings, rec.HarnessKind, rec.ProviderID, rec.SessionID)
+		} else {
+			maxCP = p.resolveMaxRollbackCheckpoints(rec.HarnessKind, rec.ProviderID, rec.SessionID)
+		}
+		if maxCP > 0 {
+			scope := buildActorWorkspaceScope(*rec)
+			if opts.fastListMode {
+				if fastCP, ok := p.workspaceCheckpointer.(fastWorkspaceCheckpointer); ok {
+					var preloadedMounts []*contracts.ProjectMountRecord
+					if hasDetails && details != nil {
+						preloadedMounts = details.Mounts
+					}
+					summary.HarnessCapabilities.SupportsCheckpointUndo = fastCP.SupportsWorkspaceFast(ctx, scope, preloadedMounts, hasDetails)
+				} else {
+					summary.HarnessCapabilities.SupportsCheckpointUndo = p.workspaceCheckpointer.SupportsWorkspace(ctx, scope)
+				}
+			} else {
+				summary.HarnessCapabilities.SupportsCheckpointUndo = p.workspaceCheckpointer.SupportsWorkspace(ctx, scope)
+			}
+		} else {
+			summary.HarnessCapabilities.SupportsCheckpointUndo = false
+		}
 	}
 	if rec.ProjectID == "" {
 		return summary
-	}
-	details := preloaded
-	if details == nil {
-		if pm := p.projectManager(); pm != nil {
-			if d, err := pm.GetProject(ctx, rec.ProjectID); err == nil {
-				details = d
-			}
-		}
 	}
 	if details == nil || details.Project == nil {
 		return summary

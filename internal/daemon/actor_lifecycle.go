@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -733,6 +734,14 @@ func (a *SessionActor) handleHarnessStreamClosed(gen uint64) {
 	if gen != a.harnessGen {
 		return
 	}
+	slog.Warn("harness event stream closed",
+		"session_id", a.sessionID,
+		"harness_gen", gen,
+		"pid", harnessProcessPID(a.harness),
+		"external_session_id", a.session.ExternalSessionID,
+		"active_turn_id", a.session.ActiveTurnID,
+		"reason", "harness_eof",
+	)
 	a.handleSessionDetached()
 }
 

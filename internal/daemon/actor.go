@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,7 +118,10 @@ type SessionActor struct {
 	activeToolCalls          map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
 	boundApprovalToolCallIDs map[string]string                           // 当前轮次已绑定到上游真实 ToolCallID 的外部审批映射（approvalID -> toolCallID），避免并发同名调用冲突
 	harnessApprovalIDs       map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
-	earlyCanceledApprovals map[string]earlyApprovalCancel              // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
+	waitingForDecision       bool                                        // 权威任务决策等待态（如非阻塞 ask_question / AskUserQuestion，BUG 0097）
+	waitingDecisionTurnID    string                                      // 触发决策等待的原始回合 ID
+	drainingTurnID           string                                      // 用户中断后等待底层驱动释放 activeTurn 的排空轮次 ID（BUG 0098）
+	earlyCanceledApprovals map[string]earlyApprovalCancel                // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
 	externalSubagents      map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
 	cachedCommands         atomic.Pointer[[]*corev1.SlashCommandInfo]  // 最近一次水合的外部引擎动态斜杠命令原子快照（供休眠态免唤醒读取）
 	pendingModeSwitch      *pendingPermissionModeSwitch                // 待在工具完成安全边界触发的权限模式重启续跑任务
@@ -429,6 +434,53 @@ func (a *SessionActor) setHarness(h contracts.HarnessSession) {
 	}
 	a.metaMu.Unlock()
 	a.syncRollbackCoordinator(h)
+}
+
+type harnessUnusableChecker interface {
+	IsUnusable() bool
+}
+
+func isHarnessUnusable(h contracts.HarnessSession) bool {
+	if h == nil {
+		return false
+	}
+	if chk, ok := h.(harnessUnusableChecker); ok {
+		return chk.IsUnusable()
+	}
+	return false
+}
+
+func harnessProcessPID(h contracts.HarnessSession) int {
+	if h == nil {
+		return 0
+	}
+	if meta, ok := harnessPoolMeta(h); ok {
+		return meta.OSPID
+	}
+	return 0
+}
+
+func (a *SessionActor) isWaitingForDecision() bool {
+	return a != nil && a.waitingForDecision
+}
+
+func isAskQuestionToolName(name string) bool {
+	norm := strings.ToLower(strings.TrimSpace(name))
+	if norm == "" {
+		return false
+	}
+	if idx := strings.LastIndex(norm, "__"); idx >= 0 {
+		norm = norm[idx+2:]
+	}
+	if idx := strings.LastIndex(norm, ":"); idx >= 0 {
+		norm = norm[idx+1:]
+	}
+	switch norm {
+	case "ask_question", "askuserquestion", "ask_user_question", "ask-user-question", "request_user_input", "requestuserinput":
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *SessionActor) currentHarness() contracts.HarnessSession {
@@ -1090,9 +1142,32 @@ func (a *SessionActor) loop() {
 
 	a.restoreDeliveries()
 	for {
-		select {
-		case <-a.stopCh:
+		if !a.runLoopStep() {
 			return
+		}
+	}
+}
+
+// runLoopStep 执行单次 Actor 事件循环步进并包裹 recover()，避免单会话边界异常击穿整个守护进程（BUG 0099）。
+func (a *SessionActor) runLoopStep() (keepRunning bool) {
+	keepRunning = true
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("panic recovered in SessionActor.loop",
+				"session_id", a.sessionID,
+				"harness_gen", a.harnessGen,
+				"active_turn_id", a.session.ActiveTurnID,
+				"panic", r,
+				"stack", string(debug.Stack()),
+			)
+			a.pauseDeliveries()
+			keepRunning = true
+		}
+	}()
+
+	select {
+	case <-a.stopCh:
+		return false
 		case result := <-a.delivery.results:
 			a.finishSteer(result)
 		case env := <-a.cmdCh:
@@ -1164,7 +1239,7 @@ func (a *SessionActor) loop() {
 		case req := <-a.contCancelCh:
 			req.respCh <- a.handleCancelContinuationInLoop(req)
 		}
-	}
+	return true
 }
 
 func (a *SessionActor) fanoutLiveFrame(frame *corev1.SessionServerFrame) {
@@ -1219,7 +1294,9 @@ func (a *SessionActor) capabilities() *corev1.HarnessCapabilities {
 	}
 	if a.delivery.store != nil {
 		enableHostQueue(base)
-		base.SupportsSteer = base.SupportsSteer || canYieldForSteer(a.currentHarness())
+		tier := classifySteerCapability(a.currentHarness())
+		base.SteerCapability = tier
+		base.SupportsSteer = base.SupportsSteer || tier != corev1.SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY
 	}
 	return base
 }

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -235,6 +236,8 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 		ctx = context.Background()
 	}
 
+	oldGen := a.harnessGen
+	oldPID := harnessProcessPID(a.harness)
 	// 递增代次号以隔离旧连接关闭阶段可能发出的残留退出事件；同时合并消费待执行的挂载重建任务与防抖计时器。
 	a.pendingWorkspaceSync = nil
 	a.stopWorkspaceSyncTimer()
@@ -255,16 +258,40 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 
 	recSnapshot := a.session
 	_, dirty := a.overlayAuthoritativeProjectState(&recSnapshot)
-	recSnapshot.ConfigOptions = contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, targetMode)
-	newHarness, newToken, err := a.onReopenHarness(ctx, recSnapshot, contracts.HarnessOptionsForPermissionMode(targetMode))
+	if targetMode != "" {
+		recSnapshot.ConfigOptions = contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, targetMode)
+	}
+	var reopenOpts map[string]string
+	if targetMode != "" {
+		reopenOpts = contracts.HarnessOptionsForPermissionMode(targetMode)
+	}
+	newHarness, newToken, err := a.onReopenHarness(ctx, recSnapshot, reopenOpts)
 	if err != nil {
 		a.setHarness(nil)
+		slog.Warn("harness reopen failed",
+			"session_id", a.sessionID,
+			"old_gen", oldGen,
+			"new_gen", a.harnessGen,
+			"old_pid", oldPID,
+			"target_mode", targetMode,
+			"err", err,
+		)
 		return 0, err
 	}
 
 	a.setHarness(newHarness)
 	a.activeMCPToken = newToken
+	a.drainingTurnID = ""
 	a.touchActivity()
+	slog.Info("harness reopened in place",
+		"session_id", a.sessionID,
+		"old_gen", oldGen,
+		"new_gen", a.harnessGen,
+		"old_pid", oldPID,
+		"new_pid", harnessProcessPID(newHarness),
+		"external_session_id", strings.TrimSpace(newHarness.ExternalSessionID()),
+		"target_mode", targetMode,
+	)
 	if dirty {
 		a.session.ProjectID = recSnapshot.ProjectID
 		a.session.WorkspaceRoot = recSnapshot.WorkspaceRoot

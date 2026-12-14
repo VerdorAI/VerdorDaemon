@@ -256,7 +256,8 @@ func (s *antigravityStreamSession) StopAtBoundary(ctx context.Context, turnID st
 		s.closed || s.closing || s.exited || s.stdinW == nil {
 		return fmt.Errorf("%w: antigravity turn not available for boundary stop", contracts.ErrPreconditionFailed)
 	}
-	ctrl := []byte(`{"type":"control_request","subtype":"interrupt"}` + "\n")
+	reqID := fmt.Sprintf("agy-ctrl-%d", time.Now().UnixNano())
+	ctrl := []byte(fmt.Sprintf(`{"type":"control_request","request_id":%q,"subtype":"interrupt","request":{"subtype":"interrupt"}}`+"\n", reqID))
 	err := writeBoundaryInterrupt(ctx, s.stdinW, ctrl, &s.boundary.attempted)
 	s.boundary.watch(err, func() {
 		s.mu.Lock()
@@ -271,13 +272,21 @@ func (s *antigravityStreamSession) StopAtBoundary(ctx context.Context, turnID st
 	return err
 }
 
+// IsUnusable 报告当前 Antigravity stream-json 会话是否已退出或边界失步不可复用（BUG 0098）。
+func (s *antigravityStreamSession) IsUnusable() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed || s.exited || s.boundary.unsafe
+}
+
 func (s *antigravityStreamSession) Interrupt(_ context.Context, turnID string, _ string) error {
 	s.mu.Lock()
 	turn := s.activeTurn
-	if turn == nil || (turnID != "" && turn.id != turnID) || s.boundary.attempted || s.boundary.returned {
+	if turn == nil || (turnID != "" && turn.id != turnID) || s.boundary.returned {
 		s.mu.Unlock()
 		return nil
 	}
+	boundaryAttempted := s.boundary.attempted
 	if !turn.interrupted {
 		turn.interrupted = true
 		close(turn.cancelCh)
@@ -288,11 +297,15 @@ func (s *antigravityStreamSession) Interrupt(_ context.Context, turnID string, _
 	}
 	s.mu.Unlock()
 
-	// 同时下发结构化控制帧（若对端支持）并向隔离进程组发送 SIGINT。
-	ctrl := []byte(`{"type":"control_request","subtype":"interrupt"}` + "\n")
-	s.stdinMu.Lock()
-	_, _ = s.stdinW.Write(ctrl)
-	s.stdinMu.Unlock()
+	// BUG 0098: 补齐 control_request 的 request_id；即便处于 StopAtBoundary 等待期，
+	// 用户 Interrupt 也必须发送进程组信号并挂起宽限兜底，避免静默 return nil 形成死锁。
+	if !boundaryAttempted {
+		reqID := fmt.Sprintf("agy-ctrl-%d", time.Now().UnixNano())
+		ctrl := []byte(fmt.Sprintf(`{"type":"control_request","request_id":%q,"subtype":"interrupt","request":{"subtype":"interrupt"}}`+"\n", reqID))
+		s.stdinMu.Lock()
+		_, _ = s.stdinW.Write(ctrl)
+		s.stdinMu.Unlock()
+	}
 
 	interruptProcessGroup(pgid)
 
@@ -303,6 +316,9 @@ func (s *antigravityStreamSession) Interrupt(_ context.Context, turnID string, _
 		case <-turn.done:
 		case <-s.closedCh:
 		case <-timer.C:
+			s.mu.Lock()
+			s.boundary.unsafe = true
+			s.mu.Unlock()
 			s.settleTurn(turn, corev1.TurnStatus_TURN_STATUS_ABORTED, "", nil)
 			if s.proc != nil {
 				_ = s.proc.Kill()

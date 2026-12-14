@@ -1,19 +1,28 @@
 package contracts
 
-import "context"
+import (
+	"context"
 
-// DeliveryRecord 保存运行中消息的原始命令、受理顺序与当前投递结果。
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+)
+
+// DeliveryRecord 保存运行中消息的原始命令、受理顺序、完整用户载荷与当前投递结果。
 type DeliveryRecord struct {
-	SessionID    string
-	ClientCmdID  string
-	ClientID     string
-	ClientKind   string
-	Intent       string
-	TargetTurnID string // 原始目标回合
-	Text         string
-	State        string
-	TurnID       string // started 时绑定的后继回合
-	Seq          uint64 // 首次受理事件序号，状态变化时不更新
+	SessionID       string
+	ClientCmdID     string
+	ClientID        string
+	ClientKind      string
+	Intent          string
+	TargetTurnID    string // 原始目标回合
+	Text            string
+	State           string
+	TurnID          string // started 时绑定的后继回合
+	Seq             uint64 // 首次受理事件序号，状态变化时不更新
+	Mentions        []string
+	ModelProvider   string
+	ModelID         string
+	Attachments     []*corev1.TurnAttachment
+	IsDecisionReply bool
 }
 
 // DeliveryStore 是会话存储可选的运行中消息投递能力。

@@ -236,16 +236,30 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 		}
 	}
 
+	onlyLastReadSeqUpdated := req.Title == nil &&
+		req.Pinned == nil &&
+		!req.GetUpdateMountedRepos() &&
+		!req.GetUpdateTags() &&
+		req.LastReadSeq != nil
+
 	latestRec, err := p.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
-	summary := p.buildSessionSummary(ctx, latestRec, latestProjDetails)
+	summary := p.buildSessionSummaryWithOpts(ctx, latestRec, sessionSummaryBuildOpts{
+		preloadedProject: latestProjDetails,
+		fastListMode:     onlyLastReadSeqUpdated,
+	})
 
 	if p.noticeBus != nil {
+		// 仅推进 last_read_seq 时使用轻量专用 action，避免客户端把它当全量元数据变更触发 ListSessions 回声风暴。
+		action := "metadata_updated"
+		if onlyLastReadSeqUpdated {
+			action = "read_seq_updated"
+		}
 		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 			SessionId:  sessionID,
-			Action:     "metadata_updated",
+			Action:     action,
 			Title:      summary.GetTitle(),
 			TurnStatus: summary.GetTurnStatus(),
 			LatestSeq:  summary.GetLatestSeq(),

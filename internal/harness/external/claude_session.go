@@ -410,26 +410,30 @@ func writeBoundaryInterrupt(ctx context.Context, stdin *os.File, frame []byte, a
 	return nil
 }
 
+// IsUnusable 报告当前 Claude 会话是否已进入边界不安全或关闭态，需由 Actor 安全换代重建（BUG 0098）。
+func (s *claudeSession) IsUnusable() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.closed || s.boundary.unsafe
+}
+
 func (s *claudeSession) Interrupt(ctx context.Context, turnID string, _ string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	s.stateMu.Lock()
 	activeTurn := s.activeTurnID
-	if (turnID != "" && turnID != activeTurn) || s.boundary.attempted || s.boundary.returned {
+	if activeTurn == "" || (turnID != "" && turnID != activeTurn) || s.boundary.returned {
 		s.stateMu.Unlock()
 		return nil
 	}
+	boundaryAttempted := s.boundary.attempted
 	doneCh := s.turnDoneCh
 	cancelCh := s.turnCancelCh
-	if activeTurn != "" {
-		s.interruptedTurn = true
-	}
+	procDoneCh := s.procDoneCh
+	s.interruptedTurn = true
 	s.stateMu.Unlock()
 
-	if activeTurn == "" {
-		return nil
-	}
 	if cancelCh != nil {
 		select {
 		case <-cancelCh:
@@ -438,31 +442,43 @@ func (s *claudeSession) Interrupt(ctx context.Context, turnID string, _ string) 
 		}
 	}
 
-	ctrlCtx, cancelCtrl := context.WithTimeout(ctx, 2*time.Second)
-	_, _ = s.sendControlRequest(ctrlCtx, map[string]any{"subtype": "interrupt"})
-	cancelCtrl()
+	// BUG 0098: 即使处于 StopAtBoundary 等待期间，用户 Interrupt 也不再静默 return nil；
+	// 同时将宽限超时与兜底强杀移入异步协程，严禁在 Actor 主循环内同步阻塞 3 秒。
+	if !boundaryAttempted {
+		ctrlCtx, cancelCtrl := context.WithTimeout(ctx, 2*time.Second)
+		_, _ = s.sendControlRequest(ctrlCtx, map[string]any{"subtype": "interrupt"})
+		cancelCtrl()
+	}
 
-	waitTimer := time.NewTimer(claudeInterruptWaitTimeout)
-	defer waitTimer.Stop()
-	if doneCh != nil {
-		select {
-		case <-doneCh:
-			return nil
-		case <-waitTimer.C:
-		case <-ctx.Done():
-			return ctx.Err()
+	go func() {
+		waitTimer := time.NewTimer(claudeInterruptWaitTimeout)
+		defer waitTimer.Stop()
+		if doneCh != nil {
+			select {
+			case <-doneCh:
+				return
+			case <-procDoneCh:
+				return
+			case <-waitTimer.C:
+			}
 		}
-	}
 
-	// 宽限超时后安全终止子进程组并结算为 INTERRUPTED（design/0048 §二.5）。
-	s.stateMu.Lock()
-	proc := s.proc
-	s.stateMu.Unlock()
-	if proc != nil {
-		_ = proc.Kill()
-	}
-	s.finishActiveTurn(activeTurn)
-	s.emitter.EmitSettled(corev1.TurnStatus_TURN_STATUS_ABORTED, "interrupted by user")
+		// 宽限超时后安全终止子进程组并标为不可复用，待 Actor 自动换代重建。
+		s.stateMu.Lock()
+		if s.activeTurnID != activeTurn || s.closing {
+			s.stateMu.Unlock()
+			return
+		}
+		s.boundary.unsafe = true
+		proc := s.proc
+		s.stateMu.Unlock()
+		if proc != nil {
+			_ = proc.Kill()
+		}
+		s.finishActiveTurn(activeTurn)
+		s.emitter.EmitSettled(corev1.TurnStatus_TURN_STATUS_ABORTED, "interrupted by user")
+	}()
+
 	return nil
 }
 

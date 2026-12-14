@@ -133,6 +133,62 @@ func (HarnessIsolationMode) EnumDescriptor() ([]byte, []int) {
 	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{1}
 }
 
+// SteerCapability declares the honest mid-turn steer capability tier of a harness.
+type SteerCapability int32
+
+const (
+	SteerCapability_STEER_CAPABILITY_UNSPECIFIED          SteerCapability = 0
+	SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY       SteerCapability = 1
+	SteerCapability_STEER_CAPABILITY_SEGMENT_RESUME       SteerCapability = 2
+	SteerCapability_STEER_CAPABILITY_COOPERATIVE_BOUNDARY SteerCapability = 3
+	SteerCapability_STEER_CAPABILITY_NATIVE_STEER         SteerCapability = 4
+)
+
+// Enum value maps for SteerCapability.
+var (
+	SteerCapability_name = map[int32]string{
+		0: "STEER_CAPABILITY_UNSPECIFIED",
+		1: "STEER_CAPABILITY_FOLLOW_UP_ONLY",
+		2: "STEER_CAPABILITY_SEGMENT_RESUME",
+		3: "STEER_CAPABILITY_COOPERATIVE_BOUNDARY",
+		4: "STEER_CAPABILITY_NATIVE_STEER",
+	}
+	SteerCapability_value = map[string]int32{
+		"STEER_CAPABILITY_UNSPECIFIED":          0,
+		"STEER_CAPABILITY_FOLLOW_UP_ONLY":       1,
+		"STEER_CAPABILITY_SEGMENT_RESUME":       2,
+		"STEER_CAPABILITY_COOPERATIVE_BOUNDARY": 3,
+		"STEER_CAPABILITY_NATIVE_STEER":         4,
+	}
+)
+
+func (x SteerCapability) Enum() *SteerCapability {
+	p := new(SteerCapability)
+	*p = x
+	return p
+}
+
+func (x SteerCapability) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SteerCapability) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_common_proto_enumTypes[2].Descriptor()
+}
+
+func (SteerCapability) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_common_proto_enumTypes[2]
+}
+
+func (x SteerCapability) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SteerCapability.Descriptor instead.
+func (SteerCapability) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{2}
+}
+
 // HarnessGroup categorizes providers for settings and CLI presentation (not used for protocol routing).
 type HarnessGroup int32
 
@@ -176,11 +232,11 @@ func (x HarnessGroup) String() string {
 }
 
 func (HarnessGroup) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[2].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[3].Descriptor()
 }
 
 func (HarnessGroup) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[2]
+	return &file_verdor_core_v1_common_proto_enumTypes[3]
 }
 
 func (x HarnessGroup) Number() protoreflect.EnumNumber {
@@ -189,7 +245,7 @@ func (x HarnessGroup) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HarnessGroup.Descriptor instead.
 func (HarnessGroup) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{2}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{3}
 }
 
 // HarnessCatalogTier separates top-level featured entries from expandable curated entries.
@@ -226,11 +282,11 @@ func (x HarnessCatalogTier) String() string {
 }
 
 func (HarnessCatalogTier) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[3].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[4].Descriptor()
 }
 
 func (HarnessCatalogTier) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[3]
+	return &file_verdor_core_v1_common_proto_enumTypes[4]
 }
 
 func (x HarnessCatalogTier) Number() protoreflect.EnumNumber {
@@ -239,7 +295,7 @@ func (x HarnessCatalogTier) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HarnessCatalogTier.Descriptor instead.
 func (HarnessCatalogTier) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{3}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{4}
 }
 
 // HarnessInstallState reports how a harness binary or runner was resolved locally.
@@ -285,11 +341,11 @@ func (x HarnessInstallState) String() string {
 }
 
 func (HarnessInstallState) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[4].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[5].Descriptor()
 }
 
 func (HarnessInstallState) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[4]
+	return &file_verdor_core_v1_common_proto_enumTypes[5]
 }
 
 func (x HarnessInstallState) Number() protoreflect.EnumNumber {
@@ -298,7 +354,7 @@ func (x HarnessInstallState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HarnessInstallState.Descriptor instead.
 func (HarnessInstallState) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{4}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{5}
 }
 
 // HarnessAuthState reports the observed authentication status of an external harness.
@@ -338,11 +394,11 @@ func (x HarnessAuthState) String() string {
 }
 
 func (HarnessAuthState) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[5].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[6].Descriptor()
 }
 
 func (HarnessAuthState) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[5]
+	return &file_verdor_core_v1_common_proto_enumTypes[6]
 }
 
 func (x HarnessAuthState) Number() protoreflect.EnumNumber {
@@ -351,7 +407,7 @@ func (x HarnessAuthState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HarnessAuthState.Descriptor instead.
 func (HarnessAuthState) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{5}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{6}
 }
 
 // HarnessAuthStage represents progress stages during streaming external harness authentication.
@@ -400,11 +456,11 @@ func (x HarnessAuthStage) String() string {
 }
 
 func (HarnessAuthStage) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[6].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[7].Descriptor()
 }
 
 func (HarnessAuthStage) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[6]
+	return &file_verdor_core_v1_common_proto_enumTypes[7]
 }
 
 func (x HarnessAuthStage) Number() protoreflect.EnumNumber {
@@ -413,7 +469,7 @@ func (x HarnessAuthStage) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HarnessAuthStage.Descriptor instead.
 func (HarnessAuthStage) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{6}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{7}
 }
 
 // HarnessInstallStage represents progress stages during streaming managed harness installation.
@@ -465,11 +521,11 @@ func (x HarnessInstallStage) String() string {
 }
 
 func (HarnessInstallStage) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[7].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[8].Descriptor()
 }
 
 func (HarnessInstallStage) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[7]
+	return &file_verdor_core_v1_common_proto_enumTypes[8]
 }
 
 func (x HarnessInstallStage) Number() protoreflect.EnumNumber {
@@ -478,7 +534,7 @@ func (x HarnessInstallStage) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HarnessInstallStage.Descriptor instead.
 func (HarnessInstallStage) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{7}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{8}
 }
 
 // WorktreeMode specifies Git worktree isolation strategy for a session.
@@ -518,11 +574,11 @@ func (x WorktreeMode) String() string {
 }
 
 func (WorktreeMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[8].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[9].Descriptor()
 }
 
 func (WorktreeMode) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[8]
+	return &file_verdor_core_v1_common_proto_enumTypes[9]
 }
 
 func (x WorktreeMode) Number() protoreflect.EnumNumber {
@@ -531,7 +587,7 @@ func (x WorktreeMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use WorktreeMode.Descriptor instead.
 func (WorktreeMode) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{8}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{9}
 }
 
 // ApprovalDecisionKind represents a user decision on a pending tool approval.
@@ -571,11 +627,11 @@ func (x ApprovalDecisionKind) String() string {
 }
 
 func (ApprovalDecisionKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[9].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[10].Descriptor()
 }
 
 func (ApprovalDecisionKind) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[9]
+	return &file_verdor_core_v1_common_proto_enumTypes[10]
 }
 
 func (x ApprovalDecisionKind) Number() protoreflect.EnumNumber {
@@ -584,7 +640,7 @@ func (x ApprovalDecisionKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ApprovalDecisionKind.Descriptor instead.
 func (ApprovalDecisionKind) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{9}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{10}
 }
 
 // CommandAckStatus represents the immediate admission outcome of SendSessionCommand.
@@ -627,11 +683,11 @@ func (x CommandAckStatus) String() string {
 }
 
 func (CommandAckStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[10].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[11].Descriptor()
 }
 
 func (CommandAckStatus) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[10]
+	return &file_verdor_core_v1_common_proto_enumTypes[11]
 }
 
 func (x CommandAckStatus) Number() protoreflect.EnumNumber {
@@ -640,7 +696,7 @@ func (x CommandAckStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CommandAckStatus.Descriptor instead.
 func (CommandAckStatus) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{10}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{11}
 }
 
 // TurnStatus represents the lifecycle state of an Agent turn.
@@ -683,11 +739,11 @@ func (x TurnStatus) String() string {
 }
 
 func (TurnStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[11].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[12].Descriptor()
 }
 
 func (TurnStatus) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[11]
+	return &file_verdor_core_v1_common_proto_enumTypes[12]
 }
 
 func (x TurnStatus) Number() protoreflect.EnumNumber {
@@ -696,7 +752,7 @@ func (x TurnStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TurnStatus.Descriptor instead.
 func (TurnStatus) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{11}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{12}
 }
 
 // SessionControlMode governs who currently owns interactive input and orchestration control of a session.
@@ -736,11 +792,11 @@ func (x SessionControlMode) String() string {
 }
 
 func (SessionControlMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[12].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[13].Descriptor()
 }
 
 func (SessionControlMode) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[12]
+	return &file_verdor_core_v1_common_proto_enumTypes[13]
 }
 
 func (x SessionControlMode) Number() protoreflect.EnumNumber {
@@ -749,7 +805,7 @@ func (x SessionControlMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SessionControlMode.Descriptor instead.
 func (SessionControlMode) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{12}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{13}
 }
 
 // TaskScope differentiates session-owned background tasks from workspace-owned user PTYs.
@@ -786,11 +842,11 @@ func (x TaskScope) String() string {
 }
 
 func (TaskScope) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[13].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[14].Descriptor()
 }
 
 func (TaskScope) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[13]
+	return &file_verdor_core_v1_common_proto_enumTypes[14]
 }
 
 func (x TaskScope) Number() protoreflect.EnumNumber {
@@ -799,7 +855,7 @@ func (x TaskScope) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TaskScope.Descriptor instead.
 func (TaskScope) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{13}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{14}
 }
 
 // TaskStatus represents the lifecycle state of a managed background task or PTY.
@@ -842,11 +898,11 @@ func (x TaskStatus) String() string {
 }
 
 func (TaskStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[14].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[15].Descriptor()
 }
 
 func (TaskStatus) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[14]
+	return &file_verdor_core_v1_common_proto_enumTypes[15]
 }
 
 func (x TaskStatus) Number() protoreflect.EnumNumber {
@@ -855,7 +911,7 @@ func (x TaskStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TaskStatus.Descriptor instead.
 func (TaskStatus) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{14}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{15}
 }
 
 // InstructionSource identifies which user-level global instruction file was selected.
@@ -898,11 +954,11 @@ func (x InstructionSource) String() string {
 }
 
 func (InstructionSource) Descriptor() protoreflect.EnumDescriptor {
-	return file_verdor_core_v1_common_proto_enumTypes[15].Descriptor()
+	return file_verdor_core_v1_common_proto_enumTypes[16].Descriptor()
 }
 
 func (InstructionSource) Type() protoreflect.EnumType {
-	return &file_verdor_core_v1_common_proto_enumTypes[15]
+	return &file_verdor_core_v1_common_proto_enumTypes[16]
 }
 
 func (x InstructionSource) Number() protoreflect.EnumNumber {
@@ -911,7 +967,7 @@ func (x InstructionSource) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use InstructionSource.Descriptor instead.
 func (InstructionSource) EnumDescriptor() ([]byte, []int) {
-	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{15}
+	return file_verdor_core_v1_common_proto_rawDescGZIP(), []int{16}
 }
 
 // HarnessCapabilities declares honest runtime capabilities of a harness.
@@ -937,8 +993,10 @@ type HarnessCapabilities struct {
 	// Field 18..19 reserved for cross-provider continuation (design/0050).
 	SupportsCrossProviderContinuation bool `protobuf:"varint,18,opt,name=supports_cross_provider_continuation,json=supportsCrossProviderContinuation,proto3" json:"supports_cross_provider_continuation,omitempty"`
 	SupportsNativeModelSwitch         bool `protobuf:"varint,19,opt,name=supports_native_model_switch,json=supportsNativeModelSwitch,proto3" json:"supports_native_model_switch,omitempty"`
-	unknownFields                     protoimpl.UnknownFields
-	sizeCache                         protoimpl.SizeCache
+	// Explicit 4-tier steer capability classification (BUG 0096).
+	SteerCapability SteerCapability `protobuf:"varint,20,opt,name=steer_capability,json=steerCapability,proto3,enum=verdor.core.v1.SteerCapability" json:"steer_capability,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *HarnessCapabilities) Reset() {
@@ -1088,6 +1146,13 @@ func (x *HarnessCapabilities) GetSupportsNativeModelSwitch() bool {
 		return x.SupportsNativeModelSwitch
 	}
 	return false
+}
+
+func (x *HarnessCapabilities) GetSteerCapability() SteerCapability {
+	if x != nil {
+		return x.SteerCapability
+	}
+	return SteerCapability_STEER_CAPABILITY_UNSPECIFIED
 }
 
 // HarnessAuthMethod describes an advertised ACP authentication method.
@@ -1816,7 +1881,7 @@ var File_verdor_core_v1_common_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\n" +
-	"\x1bverdor/core/v1/common.proto\x12\x0everdor.core.v1\"\xd1\a\n" +
+	"\x1bverdor/core/v1/common.proto\x12\x0everdor.core.v1\"\x9d\b\n" +
 	"\x13HarnessCapabilities\x12%\n" +
 	"\x0esupports_steer\x18\x01 \x01(\bR\rsupportsSteer\x12,\n" +
 	"\x12supports_follow_up\x18\x02 \x01(\bR\x10supportsFollowUp\x12:\n" +
@@ -1835,7 +1900,8 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\x1esupports_conversation_rollback\x18\x10 \x01(\bR\x1csupportsConversationRollback\x12(\n" +
 	"\x10daemon_follow_up\x18\x11 \x01(\bR\x0edaemonFollowUp\x12O\n" +
 	"$supports_cross_provider_continuation\x18\x12 \x01(\bR!supportsCrossProviderContinuation\x12?\n" +
-	"\x1csupports_native_model_switch\x18\x13 \x01(\bR\x19supportsNativeModelSwitch\"m\n" +
+	"\x1csupports_native_model_switch\x18\x13 \x01(\bR\x19supportsNativeModelSwitch\x12J\n" +
+	"\x10steer_capability\x18\x14 \x01(\x0e2\x1f.verdor.core.v1.SteerCapabilityR\x0fsteerCapability\"m\n" +
 	"\x11HarnessAuthMethod\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -1914,7 +1980,13 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\x14HarnessIsolationMode\x12&\n" +
 	"\"HARNESS_ISOLATION_MODE_UNSPECIFIED\x10\x00\x12)\n" +
 	"%HARNESS_ISOLATION_MODE_VERDOR_MANAGED\x10\x01\x12&\n" +
-	"\"HARNESS_ISOLATION_MODE_PASSTHROUGH\x10\x02*\xbd\x01\n" +
+	"\"HARNESS_ISOLATION_MODE_PASSTHROUGH\x10\x02*\xcb\x01\n" +
+	"\x0fSteerCapability\x12 \n" +
+	"\x1cSTEER_CAPABILITY_UNSPECIFIED\x10\x00\x12#\n" +
+	"\x1fSTEER_CAPABILITY_FOLLOW_UP_ONLY\x10\x01\x12#\n" +
+	"\x1fSTEER_CAPABILITY_SEGMENT_RESUME\x10\x02\x12)\n" +
+	"%STEER_CAPABILITY_COOPERATIVE_BOUNDARY\x10\x03\x12!\n" +
+	"\x1dSTEER_CAPABILITY_NATIVE_STEER\x10\x04*\xbd\x01\n" +
 	"\fHarnessGroup\x12\x1d\n" +
 	"\x19HARNESS_GROUP_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14HARNESS_GROUP_NATIVE\x10\x01\x12\x1f\n" +
@@ -2014,49 +2086,51 @@ func file_verdor_core_v1_common_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_common_proto_rawDescData
 }
 
-var file_verdor_core_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 16)
+var file_verdor_core_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 17)
 var file_verdor_core_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_verdor_core_v1_common_proto_goTypes = []any{
 	(HarnessKind)(0),                // 0: verdor.core.v1.HarnessKind
 	(HarnessIsolationMode)(0),       // 1: verdor.core.v1.HarnessIsolationMode
-	(HarnessGroup)(0),               // 2: verdor.core.v1.HarnessGroup
-	(HarnessCatalogTier)(0),         // 3: verdor.core.v1.HarnessCatalogTier
-	(HarnessInstallState)(0),        // 4: verdor.core.v1.HarnessInstallState
-	(HarnessAuthState)(0),           // 5: verdor.core.v1.HarnessAuthState
-	(HarnessAuthStage)(0),           // 6: verdor.core.v1.HarnessAuthStage
-	(HarnessInstallStage)(0),        // 7: verdor.core.v1.HarnessInstallStage
-	(WorktreeMode)(0),               // 8: verdor.core.v1.WorktreeMode
-	(ApprovalDecisionKind)(0),       // 9: verdor.core.v1.ApprovalDecisionKind
-	(CommandAckStatus)(0),           // 10: verdor.core.v1.CommandAckStatus
-	(TurnStatus)(0),                 // 11: verdor.core.v1.TurnStatus
-	(SessionControlMode)(0),         // 12: verdor.core.v1.SessionControlMode
-	(TaskScope)(0),                  // 13: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                 // 14: verdor.core.v1.TaskStatus
-	(InstructionSource)(0),          // 15: verdor.core.v1.InstructionSource
-	(*HarnessCapabilities)(nil),     // 16: verdor.core.v1.HarnessCapabilities
-	(*HarnessAuthMethod)(nil),       // 17: verdor.core.v1.HarnessAuthMethod
-	(*HarnessInfo)(nil),             // 18: verdor.core.v1.HarnessInfo
-	(*InstructionSnapshotMeta)(nil), // 19: verdor.core.v1.InstructionSnapshotMeta
-	(*UsageMetrics)(nil),            // 20: verdor.core.v1.UsageMetrics
-	(*SessionConfigChoice)(nil),     // 21: verdor.core.v1.SessionConfigChoice
-	(*SessionConfigOption)(nil),     // 22: verdor.core.v1.SessionConfigOption
-	(*SlashCommandInfo)(nil),        // 23: verdor.core.v1.SlashCommandInfo
+	(SteerCapability)(0),            // 2: verdor.core.v1.SteerCapability
+	(HarnessGroup)(0),               // 3: verdor.core.v1.HarnessGroup
+	(HarnessCatalogTier)(0),         // 4: verdor.core.v1.HarnessCatalogTier
+	(HarnessInstallState)(0),        // 5: verdor.core.v1.HarnessInstallState
+	(HarnessAuthState)(0),           // 6: verdor.core.v1.HarnessAuthState
+	(HarnessAuthStage)(0),           // 7: verdor.core.v1.HarnessAuthStage
+	(HarnessInstallStage)(0),        // 8: verdor.core.v1.HarnessInstallStage
+	(WorktreeMode)(0),               // 9: verdor.core.v1.WorktreeMode
+	(ApprovalDecisionKind)(0),       // 10: verdor.core.v1.ApprovalDecisionKind
+	(CommandAckStatus)(0),           // 11: verdor.core.v1.CommandAckStatus
+	(TurnStatus)(0),                 // 12: verdor.core.v1.TurnStatus
+	(SessionControlMode)(0),         // 13: verdor.core.v1.SessionControlMode
+	(TaskScope)(0),                  // 14: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                 // 15: verdor.core.v1.TaskStatus
+	(InstructionSource)(0),          // 16: verdor.core.v1.InstructionSource
+	(*HarnessCapabilities)(nil),     // 17: verdor.core.v1.HarnessCapabilities
+	(*HarnessAuthMethod)(nil),       // 18: verdor.core.v1.HarnessAuthMethod
+	(*HarnessInfo)(nil),             // 19: verdor.core.v1.HarnessInfo
+	(*InstructionSnapshotMeta)(nil), // 20: verdor.core.v1.InstructionSnapshotMeta
+	(*UsageMetrics)(nil),            // 21: verdor.core.v1.UsageMetrics
+	(*SessionConfigChoice)(nil),     // 22: verdor.core.v1.SessionConfigChoice
+	(*SessionConfigOption)(nil),     // 23: verdor.core.v1.SessionConfigOption
+	(*SlashCommandInfo)(nil),        // 24: verdor.core.v1.SlashCommandInfo
 }
 var file_verdor_core_v1_common_proto_depIdxs = []int32{
-	0,  // 0: verdor.core.v1.HarnessInfo.kind:type_name -> verdor.core.v1.HarnessKind
-	16, // 1: verdor.core.v1.HarnessInfo.capabilities:type_name -> verdor.core.v1.HarnessCapabilities
-	2,  // 2: verdor.core.v1.HarnessInfo.group:type_name -> verdor.core.v1.HarnessGroup
-	3,  // 3: verdor.core.v1.HarnessInfo.tier:type_name -> verdor.core.v1.HarnessCatalogTier
-	4,  // 4: verdor.core.v1.HarnessInfo.install_state:type_name -> verdor.core.v1.HarnessInstallState
-	5,  // 5: verdor.core.v1.HarnessInfo.auth_state:type_name -> verdor.core.v1.HarnessAuthState
-	17, // 6: verdor.core.v1.HarnessInfo.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
-	15, // 7: verdor.core.v1.InstructionSnapshotMeta.source:type_name -> verdor.core.v1.InstructionSource
-	21, // 8: verdor.core.v1.SessionConfigOption.choices:type_name -> verdor.core.v1.SessionConfigChoice
-	9,  // [9:9] is the sub-list for method output_type
-	9,  // [9:9] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	2,  // 0: verdor.core.v1.HarnessCapabilities.steer_capability:type_name -> verdor.core.v1.SteerCapability
+	0,  // 1: verdor.core.v1.HarnessInfo.kind:type_name -> verdor.core.v1.HarnessKind
+	17, // 2: verdor.core.v1.HarnessInfo.capabilities:type_name -> verdor.core.v1.HarnessCapabilities
+	3,  // 3: verdor.core.v1.HarnessInfo.group:type_name -> verdor.core.v1.HarnessGroup
+	4,  // 4: verdor.core.v1.HarnessInfo.tier:type_name -> verdor.core.v1.HarnessCatalogTier
+	5,  // 5: verdor.core.v1.HarnessInfo.install_state:type_name -> verdor.core.v1.HarnessInstallState
+	6,  // 6: verdor.core.v1.HarnessInfo.auth_state:type_name -> verdor.core.v1.HarnessAuthState
+	18, // 7: verdor.core.v1.HarnessInfo.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
+	16, // 8: verdor.core.v1.InstructionSnapshotMeta.source:type_name -> verdor.core.v1.InstructionSource
+	22, // 9: verdor.core.v1.SessionConfigOption.choices:type_name -> verdor.core.v1.SessionConfigChoice
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_common_proto_init() }
@@ -2069,7 +2143,7 @@ func file_verdor_core_v1_common_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_common_proto_rawDesc), len(file_verdor_core_v1_common_proto_rawDesc)),
-			NumEnums:      16,
+			NumEnums:      17,
 			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,

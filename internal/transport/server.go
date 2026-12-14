@@ -2,7 +2,9 @@ package transport
 
 import (
 	"context"
+	"log/slog"
 	"net"
+	"runtime/debug"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -11,7 +13,9 @@ import (
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/ctxkey"
 	xGrpc "github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/status"
 )
 
 // ==============================
@@ -90,6 +94,41 @@ func RegisterAllServices(s *grpc.Server, svcs Services) {
 	}
 }
 
+// RecoveryUnaryInterceptor 捕获一元 gRPC 处理器中意外抛出的 panic，记录完整堆栈并返回 Internal 错误，
+// 防止单次边界异常击穿整个 VerdorDaemon 守护进程（BUG 0099）。
+func RecoveryUnaryInterceptor() grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("panic recovered in gRPC unary handler",
+					"method", info.FullMethod,
+					"panic", r,
+					"stack", string(debug.Stack()),
+				)
+				err = status.Errorf(codes.Internal, "internal server error: %v", r)
+			}
+		}()
+		return handler(ctx, req)
+	}
+}
+
+// RecoveryStreamInterceptor 捕获流式 gRPC 处理器中意外抛出的 panic，记录完整堆栈并返回 Internal 错误（BUG 0099）。
+func RecoveryStreamInterceptor() grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("panic recovered in gRPC stream handler",
+					"method", info.FullMethod,
+					"panic", r,
+					"stack", string(debug.Stack()),
+				)
+				err = status.Errorf(codes.Internal, "internal server error: %v", r)
+			}
+		}()
+		return handler(srv, ss)
+	}
+}
+
 // DefaultServerOptions 返回 VerdorDaemon 的标准 gRPC 服务端选项，
 // 包含 MinTime 为 10 秒且允许无流保活的 Keepalive 强控策略，以避免跨重连或 NAT/frp 穿透链路时触发 ENHANCE_YOUR_CALM 断连，
 // 并将单条消息收发上限设为 64 MiB，避免长会话快照或重工具输出在传输边界触发 RESOURCE_EXHAUSTED。
@@ -116,8 +155,8 @@ func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() applicati
 		xGrpc.WithName("VerdorGRPC_UDS"),
 		xGrpc.WithReflection(false),
 		xGrpc.WithServerOptions(DefaultServerOptions()...),
-		xGrpc.WithUnaryInterceptors(OriginUnaryInterceptor(OriginLocalUDS)),
-		xGrpc.WithStreamInterceptors(OriginStreamInterceptor(OriginLocalUDS)),
+		xGrpc.WithUnaryInterceptors(RecoveryUnaryInterceptor(), OriginUnaryInterceptor(OriginLocalUDS)),
+		xGrpc.WithStreamInterceptors(RecoveryStreamInterceptor(), OriginStreamInterceptor(OriginLocalUDS)),
 		xGrpc.WithListenerFactory(func(_ context.Context) (net.Listener, error) {
 			ln, err := ListenLocalEndpoint(cfg.SocketPath, UDSListenOptions{
 				UnlinkOwnOnClose: cfg.UnlinkOwnOnClose,
@@ -154,10 +193,12 @@ func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func
 		xGrpc.WithReflection(false),
 		xGrpc.WithServerOptions(DefaultServerOptions()...),
 		xGrpc.WithUnaryInterceptors(
+			RecoveryUnaryInterceptor(),
 			OriginUnaryInterceptor(OriginDirectTLS),
 			BearerUnaryInterceptor(cfg.TokenProvider),
 		),
 		xGrpc.WithStreamInterceptors(
+			RecoveryStreamInterceptor(),
 			OriginStreamInterceptor(OriginDirectTLS),
 			BearerStreamInterceptor(cfg.TokenProvider),
 		),

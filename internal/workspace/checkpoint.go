@@ -44,7 +44,23 @@ const (
 	defaultCheckpointDiffBytes   = 256 << 10 // 256 KiB
 
 	checkpointRefPrefix = "refs/verdor/checkpoints"
+
+	// eligibilityCacheTTL 为目录检查点资格探测缓存的新鲜窗口（供 SupportsWorkspace 单飞去重）。
+	eligibilityCacheTTL = 45 * time.Second
+	// eligibilityCacheMaxEntries 限制目录资格缓存的条目上限，避免长期运行无限增长。
+	eligibilityCacheMaxEntries = 256
 )
+
+type targetEligibilityEntry struct {
+	eligible  bool
+	checkedAt time.Time
+}
+
+type targetEligibilityFlight struct {
+	done      chan struct{}
+	eligible  bool
+	cacheable bool
+}
 
 // ProjectMountsResolver 按虚拟项目 ID 查询其挂载列表，供 [CheckpointManager] 在零耦合存储实现的前提下遍历多挂载仓。
 type ProjectMountsResolver func(ctx context.Context, projectID string) ([]*contracts.ProjectMountRecord, error)
@@ -66,6 +82,10 @@ type CheckpointManager struct {
 	mountsResolver ProjectMountsResolver
 	gitTimeout     time.Duration
 	onRestored     func(paths []string)
+
+	eligMu      sync.Mutex
+	eligCache   map[string]targetEligibilityEntry
+	eligFlights map[string]*targetEligibilityFlight
 }
 
 var _ contracts.WorkspaceCheckpointer = (*CheckpointManager)(nil)
@@ -92,6 +112,8 @@ func NewCheckpointManager(opts CheckpointManagerOptions) *CheckpointManager {
 		mountsResolver: opts.MountsResolver,
 		gitTimeout:     timeout,
 		onRestored:     opts.OnRestored,
+		eligCache:      make(map[string]targetEligibilityEntry),
+		eligFlights:    make(map[string]*targetEligibilityFlight),
 	}
 	mgr.sweepStaleTempIndexes()
 	return mgr
@@ -102,12 +124,58 @@ func (m *CheckpointManager) SupportsWorkspace(ctx context.Context, scope contrac
 	if m == nil {
 		return false
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
 	targets, err := m.resolveMountTargets(ctx, scope)
 	if err != nil || len(targets) == 0 {
 		return false
 	}
+	seen := make(map[string]struct{}, len(targets))
 	for _, t := range targets {
+		if ctx != nil && ctx.Err() != nil {
+			return false
+		}
+		if _, dup := seen[t.targetPath]; dup {
+			continue
+		}
+		seen[t.targetPath] = struct{}{}
 		if !m.isTargetEligible(ctx, t.targetPath) {
+			return false
+		}
+	}
+	return true
+}
+
+// SupportsWorkspaceFast 在零 git 子进程 fork、零 WalkDir 扫盘的前提下快速判定列表展示所需的检查点可用性。
+//
+// 行为约束：
+//   - 若调用方已批量预加载虚拟项目挂载（preloadedMounts != nil），直接复用以避免 1+N 数据库查询；
+//   - 优先消费目录资格缓存；未命中时仅执行 O(1) 的宽泛目录检查与 .git stat 探测，
+//     绝不派生 git 子进程或递归扫盘；真实 CaptureTurnStart / Restore 仍执行强一致实时探测。
+func (m *CheckpointManager) SupportsWorkspaceFast(
+	ctx context.Context,
+	scope contracts.WorkspaceScope,
+	preloadedMounts []*contracts.ProjectMountRecord,
+	hasPreloadedMounts bool,
+) bool {
+	if m == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	targets, err := m.resolveMountTargetsWithPreloaded(ctx, scope, preloadedMounts, hasPreloadedMounts)
+	if err != nil || len(targets) == 0 {
+		return false
+	}
+	seen := make(map[string]struct{}, len(targets))
+	for _, t := range targets {
+		if _, dup := seen[t.targetPath]; dup {
+			continue
+		}
+		seen[t.targetPath] = struct{}{}
+		if !m.isTargetEligibleFast(t.targetPath) {
 			return false
 		}
 	}
@@ -482,10 +550,28 @@ var defaultShadowExcludeLines = []string{
 }
 
 func (m *CheckpointManager) resolveMountTargets(ctx context.Context, scope contracts.WorkspaceScope) ([]resolvedMountTarget, error) {
-	if pid := strings.TrimSpace(scope.ProjectID); pid != "" && m.mountsResolver != nil {
-		mounts, err := m.mountsResolver(ctx, pid)
-		if err != nil {
-			return nil, err
+	return m.resolveMountTargetsWithPreloaded(ctx, scope, nil, false)
+}
+
+func (m *CheckpointManager) resolveMountTargetsWithPreloaded(
+	ctx context.Context,
+	scope contracts.WorkspaceScope,
+	preloadedMounts []*contracts.ProjectMountRecord,
+	hasPreloadedMounts bool,
+) ([]resolvedMountTarget, error) {
+	if pid := strings.TrimSpace(scope.ProjectID); pid != "" {
+		var mounts []*contracts.ProjectMountRecord
+		if hasPreloadedMounts {
+			mounts = preloadedMounts
+		} else if m.mountsResolver != nil {
+			var err error
+			mounts, err = m.mountsResolver(ctx, pid)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			// 若会话关联了虚拟项目但尚未注入 MountsResolver 且未预加载，拒绝直接扫软链投影父目录 p/<hash>/。
+			return nil, nil
 		}
 		var out []resolvedMountTarget
 		for _, rec := range mounts {
@@ -524,10 +610,6 @@ func (m *CheckpointManager) resolveMountTargets(ctx context.Context, scope contr
 	if raw == "" {
 		return nil, nil
 	}
-	// 若会话关联了虚拟项目但尚未注入 MountsResolver，拒绝直接扫软链投影父目录 p/<hash>/。
-	if strings.TrimSpace(scope.ProjectID) != "" {
-		return nil, nil
-	}
 	clean, ok := normalizeRealDirectory(raw)
 	if !ok {
 		return nil, nil
@@ -539,18 +621,126 @@ func (m *CheckpointManager) resolveMountTargets(ctx context.Context, scope contr
 	}}, nil
 }
 
-func (m *CheckpointManager) isTargetEligible(ctx context.Context, targetPath string) bool {
+func (m *CheckpointManager) isTargetEligibleFast(targetPath string) bool {
 	if m.isBroadSystemDirectory(targetPath) {
 		return false
 	}
-	isGit, topLevel, _, _ := m.inspectGitLayout(ctx, targetPath)
-	if isGit && sameCleanPath(topLevel, targetPath) && !m.isBroadSystemDirectory(topLevel) {
+	now := time.Now()
+	if eligible, ok := m.lookupEligibilityCache(targetPath, now); ok {
+		return eligible
+	}
+	// 零 fork 快速判定：工作区根目录下存在 .git 目录或 Worktree .git 文件即可安全启用 Git 检查点。
+	if _, err := os.Stat(filepath.Join(targetPath, ".git")); err == nil {
+		m.storeEligibilityCache(targetPath, true, now)
 		return true
 	}
-	if strings.TrimSpace(m.daemonDir) == "" {
+	// 非 Git 普通目录：列表展示路径绝不执行 WalkDir 扫盘；只要配置了 daemonDir 且目录合法，
+	// 列表乐观返回 true，由进入单会话或真实捕获时再做精确文件数上限校验。
+	return strings.TrimSpace(m.daemonDir) != ""
+}
+
+func (m *CheckpointManager) lookupEligibilityCache(key string, now time.Time) (bool, bool) {
+	m.eligMu.Lock()
+	defer m.eligMu.Unlock()
+	if entry, ok := m.eligCache[key]; ok && now.Sub(entry.checkedAt) < eligibilityCacheTTL {
+		return entry.eligible, true
+	}
+	return false, false
+}
+
+func (m *CheckpointManager) storeEligibilityCache(key string, eligible bool, now time.Time) {
+	m.eligMu.Lock()
+	defer m.eligMu.Unlock()
+	if m.eligCache == nil {
+		m.eligCache = make(map[string]targetEligibilityEntry)
+	}
+	if len(m.eligCache) >= eligibilityCacheMaxEntries {
+		for k, v := range m.eligCache {
+			if now.Sub(v.checkedAt) >= eligibilityCacheTTL {
+				delete(m.eligCache, k)
+			}
+		}
+		if len(m.eligCache) >= eligibilityCacheMaxEntries {
+			clear(m.eligCache)
+		}
+	}
+	m.eligCache[key] = targetEligibilityEntry{
+		eligible:  eligible,
+		checkedAt: now,
+	}
+}
+
+func (m *CheckpointManager) isTargetEligible(ctx context.Context, targetPath string) bool {
+	if ctx != nil && ctx.Err() != nil {
 		return false
 	}
-	return countEligibleRegularFiles(targetPath, maxShadowBareFiles+1) <= maxShadowBareFiles
+	if m.isBroadSystemDirectory(targetPath) {
+		return false
+	}
+	now := time.Now()
+	if eligible, ok := m.lookupEligibilityCache(targetPath, now); ok {
+		return eligible
+	}
+
+	m.eligMu.Lock()
+	if entry, ok := m.eligCache[targetPath]; ok && now.Sub(entry.checkedAt) < eligibilityCacheTTL {
+		m.eligMu.Unlock()
+		return entry.eligible
+	}
+	if flight, ok := m.eligFlights[targetPath]; ok {
+		m.eligMu.Unlock()
+		if ctx == nil {
+			<-flight.done
+			return flight.eligible
+		}
+		select {
+		case <-flight.done:
+			return flight.eligible
+		case <-ctx.Done():
+			return false
+		}
+	}
+	if m.eligFlights == nil {
+		m.eligFlights = make(map[string]*targetEligibilityFlight)
+	}
+	flight := &targetEligibilityFlight{done: make(chan struct{})}
+	m.eligFlights[targetPath] = flight
+	m.eligMu.Unlock()
+
+	eligible, cacheable := m.computeTargetEligible(ctx, targetPath)
+	flight.eligible = eligible
+	flight.cacheable = cacheable
+
+	m.eligMu.Lock()
+	delete(m.eligFlights, targetPath)
+	m.eligMu.Unlock()
+	if cacheable {
+		m.storeEligibilityCache(targetPath, eligible, time.Now())
+	}
+	close(flight.done)
+	return eligible
+}
+
+func (m *CheckpointManager) computeTargetEligible(ctx context.Context, targetPath string) (eligible bool, cacheable bool) {
+	if ctx != nil && ctx.Err() != nil {
+		return false, false
+	}
+	isGit, topLevel, _, _, err := m.inspectGitLayout(ctx, targetPath)
+	if err != nil {
+		// 上下文取消或超时绝不跌落到全盘 WalkDir，也不污染缓存。
+		return false, false
+	}
+	if isGit && sameCleanPath(topLevel, targetPath) && !m.isBroadSystemDirectory(topLevel) {
+		return true, true
+	}
+	if strings.TrimSpace(m.daemonDir) == "" {
+		return false, true
+	}
+	count, walkErr := countEligibleRegularFiles(ctx, targetPath, maxShadowBareFiles+1)
+	if walkErr != nil {
+		return false, false
+	}
+	return count <= maxShadowBareFiles, true
 }
 
 func (m *CheckpointManager) captureScope(
@@ -616,7 +806,10 @@ func (m *CheckpointManager) captureSingleMount(
 		return contracts.MountTreeSnapshot{}, fmt.Errorf("%w: refusing to checkpoint broad directory %q", contracts.ErrPreconditionFailed, target.targetPath)
 	}
 
-	isGit, topLevel, gitDir, gitCommonDir := m.inspectGitLayout(ctx, target.targetPath)
+	isGit, topLevel, gitDir, gitCommonDir, inspectErr := m.inspectGitLayout(ctx, target.targetPath)
+	if inspectErr != nil {
+		return contracts.MountTreeSnapshot{}, inspectErr
+	}
 	useGitCommon := isGit && sameCleanPath(topLevel, target.targetPath) && !m.isBroadSystemDirectory(topLevel)
 
 	snap := contracts.MountTreeSnapshot{
@@ -669,7 +862,11 @@ func (m *CheckpointManager) captureSingleMount(
 		snap.WorktreeTreeSHA = wtTree
 		snap.SkippedLargeFiles = skipped
 	} else {
-		if countEligibleRegularFiles(target.targetPath, maxShadowBareFiles+1) > maxShadowBareFiles {
+		fileCount, countErr := countEligibleRegularFiles(ctx, target.targetPath, maxShadowBareFiles+1)
+		if countErr != nil {
+			return contracts.MountTreeSnapshot{}, countErr
+		}
+		if fileCount > maxShadowBareFiles {
 			return contracts.MountTreeSnapshot{}, fmt.Errorf("%w: non-git workspace exceeds %d file limit", contracts.ErrPreconditionFailed, maxShadowBareFiles)
 		}
 		bareDir, err := m.ensureShadowBareRepo(ctx, sessionID, target.mountKey)
@@ -1101,14 +1298,20 @@ func (m *CheckpointManager) readTreeBlobText(
 // 私有 Git 环境隔离、影子裸库与路径安全辅助
 // ==============================
 
-func (m *CheckpointManager) inspectGitLayout(ctx context.Context, dir string) (isGit bool, topLevel, gitDir, gitCommonDir string) {
-	out, _, err := m.runScopedGit(ctx, "", dir, "", nil, "--no-optional-locks", "rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-dir", "--git-common-dir")
-	if err != nil {
-		return false, "", "", ""
+func (m *CheckpointManager) inspectGitLayout(ctx context.Context, dir string) (isGit bool, topLevel, gitDir, gitCommonDir string, err error) {
+	if ctx != nil && ctx.Err() != nil {
+		return false, "", "", "", ctx.Err()
+	}
+	out, _, runErr := m.runScopedGit(ctx, "", dir, "", nil, "--no-optional-locks", "rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-dir", "--git-common-dir")
+	if runErr != nil {
+		if (ctx != nil && ctx.Err() != nil) || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+			return false, "", "", "", runErr
+		}
+		return false, "", "", "", nil
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 4 || strings.TrimSpace(lines[0]) != "true" {
-		return false, "", "", ""
+		return false, "", "", "", nil
 	}
 	resolveRel := func(p string) string {
 		p = strings.TrimSpace(p)
@@ -1123,7 +1326,7 @@ func (m *CheckpointManager) inspectGitLayout(ctx context.Context, dir string) (i
 		}
 		return filepath.Clean(p)
 	}
-	return true, resolveRel(lines[1]), resolveRel(lines[2]), resolveRel(lines[3])
+	return true, resolveRel(lines[1]), resolveRel(lines[2]), resolveRel(lines[3]), nil
 }
 
 func (m *CheckpointManager) runScopedGit(
@@ -1431,7 +1634,10 @@ func pruneEmptyParentDirs(root *os.Root, rel string) {
 	}
 }
 
-func countEligibleRegularFiles(rootDir string, stopAt int) int {
+func countEligibleRegularFiles(ctx context.Context, rootDir string, stopAt int) (int, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
 	excludedDirs := map[string]struct{}{
 		".git":         {},
 		"node_modules": {},
@@ -1447,7 +1653,10 @@ func countEligibleRegularFiles(rootDir string, stopAt int) int {
 		"__pycache__":  {},
 	}
 	count := 0
-	_ = filepath.WalkDir(rootDir, func(p string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(rootDir, func(p string, d fs.DirEntry, err error) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return nil
 		}
@@ -1467,7 +1676,10 @@ func countEligibleRegularFiles(rootDir string, stopAt int) int {
 		}
 		return nil
 	})
-	return count
+	if walkErr != nil && !errors.Is(walkErr, fs.SkipAll) {
+		return count, walkErr
+	}
+	return count, nil
 }
 
 func sanitizeRefSegment(raw string) string {

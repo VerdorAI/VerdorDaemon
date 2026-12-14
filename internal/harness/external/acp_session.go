@@ -621,6 +621,13 @@ func (s *acpSession) FollowUp(_ context.Context, _ string) error {
 	return contracts.ErrUnsupported
 }
 
+// IsUnusable 报告当前 ACP 会话是否因连接退出或边界停止超时残留而不可继续复用（BUG 0098）。
+func (s *acpSession) IsUnusable() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed || s.exited || (s.boundary != nil && s.activeTurn == nil)
+}
+
 func (s *acpSession) Interrupt(ctx context.Context, turnID string, _ string) error {
 	s.mu.Lock()
 	turn := s.activeTurn
@@ -642,19 +649,19 @@ func (s *acpSession) Interrupt(ctx context.Context, turnID string, _ string) err
 
 	// 按 ACP 协议约定，取消回合时立即向所有待裁决的权限请求返回 cancelled。
 	s.cancelAllPendingApprovals()
-	if boundaryPending {
-		// 用户 Stop 仍取消审批，但复用已发的 Cancel，不能再启动软超时。
-		return nil
+
+	var cancelErr error
+	if !boundaryPending {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		cancelErr = s.conn.Cancel(ctx, acp.CancelNotification{
+			SessionId: acp.SessionId(extID),
+		})
 	}
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cancelErr := s.conn.Cancel(ctx, acp.CancelNotification{
-		SessionId: acp.SessionId(extID),
-	})
-
-	// 兜底超时保护：若 ACP 代理未在宽限窗口内响应 session/cancel，主动取消在途 Prompt 上下文以确保回合以 ABORTED 收敛。
+	// BUG 0098: 即便 StopAtBoundary 已发出过 Cancel，用户显式 Interrupt 时也必须挂起宽限兜底取消，
+	// 避免旧 Prompt 迟迟不回包导致前后端彻底死锁失步。
 	go func() {
 		timer := time.NewTimer(defaultACPInterruptWait)
 		defer timer.Stop()

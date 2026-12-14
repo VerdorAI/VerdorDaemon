@@ -23,6 +23,10 @@ type boundaryDelivery struct {
 
 func canYieldForSteer(h contracts.HarnessSession) bool { return delivery.CanYield(h) }
 
+func classifySteerCapability(h contracts.HarnessSession) corev1.SteerCapability {
+	return delivery.ClassifySteerCapability(h)
+}
+
 func (d *actorDelivery) hasPending() bool { return len(d.pending) > 0 || len(d.boundary.items) > 0 }
 
 func (d *actorDelivery) addPending(r contracts.DeliveryRecord) {
@@ -52,7 +56,7 @@ func (a *SessionActor) canResumeSteer() bool {
 		d.boundary.items[0].TargetTurnID == a.session.ActiveTurnID &&
 		d.generation == a.harnessGen && d.topology == a.deliveryTopology() &&
 		a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil &&
-		len(a.activeToolCalls) == 0 && !a.hasPendingApprovalsInLoop()
+		len(a.activeToolCalls) == 0 && !a.hasPendingApprovalsInLoop() && !a.isWaitingForDecision()
 }
 
 // requestBoundaryStop 只在已知的最后一个在途工具完成且结果已经落盘后调用。
@@ -106,13 +110,35 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 	}
 	batch := delivery.Next(b.items, merge)
 	ids := make([]string, len(batch))
-	parts := make([]string, len(batch))
+	parts := make([]string, 0, len(batch))
+	mentionSeen := make(map[string]struct{})
+	var mergedMentions []string
+	var mergedAttachments []*corev1.TurnAttachment
+	overrideProvider, overrideModel := "", ""
 	for i, r := range batch {
-		ids[i], parts[i] = r.ClientCmdID, r.Text
+		ids[i] = r.ClientCmdID
+		if strings.TrimSpace(r.Text) != "" {
+			parts = append(parts, r.Text)
+		}
+		for _, m := range r.Mentions {
+			if _, ok := mentionSeen[m]; !ok {
+				mentionSeen[m] = struct{}{}
+				mergedMentions = append(mergedMentions, m)
+			}
+		}
+		if len(r.Attachments) > 0 {
+			mergedAttachments = append(mergedAttachments, r.Attachments...)
+		}
+		if r.ModelProvider != "" || r.ModelID != "" {
+			overrideProvider, overrideModel = r.ModelProvider, r.ModelID
+		}
 	}
-	// Bamboo 等驱动先校验并冻结模型，失败时消息仍为 pending，用户可直接取回。
+	// Bamboo 等驱动先校验并冻结模型，优先使用本条插队携带的模型覆盖，失败时消息仍为 pending，用户可直接取回。
 	start := a.harness.StartTurn
 	provider, model := b.provider, b.model
+	if overrideProvider != "" || overrideModel != "" {
+		provider, model = overrideProvider, overrideModel
+	}
 	if preparer, ok := a.harness.(contracts.TurnPreparer); ok {
 		prepared, err := preparer.PrepareTurn(ctx, provider, model)
 		if err != nil || prepared.Start == nil {
@@ -121,6 +147,12 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 			return false
 		}
 		provider, model, start = prepared.ModelProvider, prepared.ModelID, prepared.Start
+	}
+	turnAttachments, _, attErr := prepareTurnAttachments(ctx, a.sessionID, a.session.ProjectID, a.projects, mergedAttachments)
+	if attErr != nil {
+		a.pauseDeliveries()
+		a.emitModeSwitchNotice(ctx, "warning", "steer_attachment_unavailable", "插队消息未发送：附件准备失败，请取回消息重试。")
+		return false
 	}
 	if !a.deliveryScopeCurrent() {
 		a.pauseDeliveries()
@@ -147,12 +179,61 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 	if requested {
 		prompt = "请按以下补充要求继续当前未完成的任务：\n\n" + prompt
 	}
+
+	// BUG 0096: 边界续跑段补齐 ContextDeltas、拓扑更新、Skill 前言与虚拟路径 Mentions 翻译。
+	var hasPendingContextDeltas bool
+	if a.store != nil {
+		if deltas, derr := a.store.ListPendingContextDeltas(ctx, a.sessionID); derr == nil && len(deltas) > 0 {
+			if prefix := FormatContextDeltaPrefix(deltas); prefix != "" {
+				hasPendingContextDeltas = true
+				if strings.TrimSpace(prompt) != "" {
+					prompt = prefix + "\n\n" + prompt
+				} else {
+					prompt = prefix
+				}
+			}
+		}
+	}
+	var preambles []string
+	if topoUpdates := a.drainTopologyUpdates(); len(topoUpdates) > 0 {
+		var tb strings.Builder
+		tb.WriteString("[Project Topology Update]\n")
+		for _, upd := range topoUpdates {
+			tb.WriteString("- ")
+			tb.WriteString(upd)
+			tb.WriteByte('\n')
+		}
+		preambles = append(preambles, strings.TrimSpace(tb.String()))
+	}
+	skillNotice, commitSkills := a.prepareTurnSkillPreamble(ctx)
+	if skillNotice != "" {
+		preambles = append(preambles, skillNotice)
+	}
+	if len(preambles) > 0 {
+		prompt = strings.Join(preambles, "\n\n") + "\n\n" + prompt
+	}
+	mentions := append([]string(nil), mergedMentions...)
+	if a.projects != nil && a.session.ProjectID != "" && len(mentions) > 0 {
+		for i, m := range mentions {
+			if tr, trErr := a.projects.TranslateRealToVirtual(ctx, a.session.ProjectID, m); trErr == nil && tr.Matched && tr.TranslatedPath != "" {
+				mentions[i] = tr.TranslatedPath
+			}
+		}
+	}
+
 	var handle contracts.TurnHandle
 	var err error
 	if !a.deliveryScopeCurrent() {
 		err = contracts.ErrPreconditionFailed
 	} else {
-		handle, err = start(ctx, contracts.TurnInput{TurnID: segment, Prompt: prompt, ModelProvider: provider, ModelID: model})
+		handle, err = start(ctx, contracts.TurnInput{
+			TurnID:        segment,
+			Prompt:        prompt,
+			Mentions:      mentions,
+			Attachments:   turnAttachments,
+			ModelProvider: provider,
+			ModelID:       model,
+		})
 	}
 	result := steerResult{gen: a.harnessGen, err: err}
 	for _, r := range batch {
@@ -165,6 +246,13 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 		ev.ErrorMessage = "插队续发失败，请核对当前任务状态。"
 		return false
 	}
+	if hasPendingContextDeltas && a.store != nil {
+		_ = a.store.ConsumeContextDeltas(ctx, a.sessionID, turn)
+	}
+	if commitSkills != nil {
+		commitSkills()
+	}
+	b.provider, b.model = provider, model
 	b.segment = segment
 	if handle.ExternalSessionID != "" {
 		a.session.ExternalSessionID = handle.ExternalSessionID

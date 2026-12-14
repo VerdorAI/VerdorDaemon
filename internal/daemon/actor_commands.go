@@ -192,6 +192,15 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 
+	// BUG 0098: 若底层 Harness 因边界停止超时/强杀进入不可复用态（IsUnusable），
+	// 自动安全关闭并换代重建新一代干净实例，杜绝整条会话永久报废。
+	if isHarnessUnusable(a.harness) && a.onReopenHarness != nil {
+		a.pauseDeliveries()
+		if _, reopenErr := a.reopenHarnessInPlace(ctx, ""); reopenErr != nil {
+			return nil, mapDomainError(reopenErr)
+		}
+	}
+
 	if a.usesHostTurnQueue() && a.session.ActiveTurnID != "" {
 		return nil, status.Error(codes.FailedPrecondition, "another turn is running; enqueue the message instead")
 	}
@@ -364,6 +373,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.activeToolCalls = make(map[string]struct{})
 	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
+	// 新用户回合（包括问答决策回复或手动打字答复）启动后解除旧的任务决策等待态。
+	a.waitingForDecision = false
+	a.waitingDecisionTurnID = ""
 
 	a.recordAndFanout(frame)
 	a.idemp.Put(cmdID, cmdAckRecord{
@@ -433,14 +445,33 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	if len(deliveryIDs) > 0 && !a.deliveryScopeCurrent() {
 		err = fmt.Errorf("%w: delivery scope changed before start", contracts.ErrPreconditionFailed)
 	} else {
-		handle, err = startTurn(ctx, contracts.TurnInput{
+		turnInput := contracts.TurnInput{
 			TurnID:        turnID,
 			Prompt:        harnessPrompt,
 			Mentions:      mentions,
 			Attachments:   turnAttachments,
 			ModelProvider: modelProvider,
 			ModelID:       modelID,
-		})
+		}
+		handle, err = startTurn(ctx, turnInput)
+		// BUG 0098: 若上轮刚被 Interrupt 处于底层驱动毫秒级排空窗口，短窗等待并重试一次，
+		// 杜绝「停止当前任务并发送」触发的 turn is already active 误报失败。
+		if err != nil && errors.Is(err, contracts.ErrPreconditionFailed) && a.drainingTurnID != "" {
+			for range 8 {
+				select {
+				case <-ctx.Done():
+					err = ctx.Err()
+				case <-time.After(50 * time.Millisecond):
+					handle, err = startTurn(ctx, turnInput)
+				}
+				if err == nil || !errors.Is(err, contracts.ErrPreconditionFailed) {
+					break
+				}
+			}
+		}
+		if err == nil {
+			a.drainingTurnID = ""
+		}
 	}
 	if err != nil {
 		// 立即记录失败结算帧，防止前端持续停留在 RUNNING 状态；不消费待注入上下文变更，留待重试继续携带。
@@ -485,6 +516,14 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 		return nil, status.Error(codes.FailedPrecondition, "interrupt target changed")
 	}
 	a.pauseDeliveries()
+	driverTurn := a.driverTurnID(turnID)
+	// BUG 0098: 先向底层驱动下发 Interrupt 并登记 drainingTurnID 排空门控，再对外广播 turn_aborted，
+	// 防止客户端毫秒级抢跑 SubmitTurn 撞上尚未释放的驱动 activeTurn。
+	var interruptErr error
+	if a.harness != nil && driverTurn != "" {
+		a.drainingTurnID = driverTurn
+		interruptErr = a.harness.Interrupt(ctx, driverTurn, reason)
+	}
 	nowMs := time.Now().UnixMilli()
 	abortedStatus := corev1.TurnStatus_TURN_STATUS_ABORTED
 	emptyTurn := ""
@@ -512,6 +551,8 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 
 	// 用户停止撤销本次内部接管。即使驱动还在收尾，也应允许取回未发的消息。
 	a.delivery.boundary.stopping = ""
+	a.waitingForDecision = false
+	a.waitingDecisionTurnID = ""
 	a.session.ActiveTurnID = ""
 	a.setActiveTurnID("")
 	a.session.TurnStatus = abortedStatus
@@ -531,10 +572,8 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 			a.onSubSessionStateChanged(a.sessionID, a.parentSessionID, contracts.SubSessionStateCancelled, a.session.Title, strings.TrimSpace(reason))
 		}
 	}
-	if a.harness != nil {
-		if err := a.harness.Interrupt(ctx, a.driverTurnID(turnID), reason); err != nil {
-			return nil, mapDomainError(err)
-		}
+	if interruptErr != nil {
+		return nil, mapDomainError(interruptErr)
 	}
 
 	a.idemp.Put(cmdID, cmdAckRecord{
@@ -815,6 +854,9 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 			a.reboundWaitingApprovalToRunningIfClear(ctx)
 		}
 	}
+
+	// BUG 0097: 所有阻塞审批解决后自动唤醒被 gate 暂挂的边界插队或待发队列。
+	a.resumeDeliveriesAfterGateClear(ctx)
 
 	a.idemp.Put(cmdID, cmdAckRecord{
 		seq:                seq,

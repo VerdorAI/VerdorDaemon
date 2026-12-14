@@ -22,6 +22,15 @@ enum HarnessIsolationMode {
   HARNESS_ISOLATION_MODE_PASSTHROUGH = 2;
 }
 
+// SteerCapability declares the honest mid-turn steer capability tier of a harness.
+enum SteerCapability {
+  STEER_CAPABILITY_UNSPECIFIED = 0;
+  STEER_CAPABILITY_FOLLOW_UP_ONLY = 1;
+  STEER_CAPABILITY_SEGMENT_RESUME = 2;
+  STEER_CAPABILITY_COOPERATIVE_BOUNDARY = 3;
+  STEER_CAPABILITY_NATIVE_STEER = 4;
+}
+
 // HarnessCapabilities declares honest runtime capabilities of a harness.
 message HarnessCapabilities {
   bool supports_steer = 1;
@@ -44,6 +53,8 @@ message HarnessCapabilities {
   // Field 18..19 reserved for cross-provider continuation (design/0050).
   bool supports_cross_provider_continuation = 18;
   bool supports_native_model_switch = 19;
+  // Explicit 4-tier steer capability classification (BUG 0096).
+  SteerCapability steer_capability = 20;
 }
 
 // HarnessGroup categorizes providers for settings and CLI presentation (not used for protocol routing).

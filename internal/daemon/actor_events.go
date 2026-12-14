@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
@@ -177,6 +178,15 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				}
 			}
 		}
+		if ev.SubagentID == "" {
+			if isAskQuestionToolName(ev.ToolName) {
+				a.waitingForDecision = true
+				a.waitingDecisionTurnID = turnID
+			} else if a.waitingForDecision {
+				a.waitingForDecision = false
+				a.waitingDecisionTurnID = ""
+			}
+		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
@@ -262,6 +272,20 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				a.acc.finished = make(map[string]bool)
 			}
 			a.acc.finished[slot] = true
+		}
+		// BUG 0097: 识别非阻塞 ask_question / AskUserQuestion（即使立即 ToolCallCompleted 也保持决策等待态）；
+		// 若工具调用失败，或后续开始了新的非提问工具，说明不再处于该次问答决策等待。
+		if ev.SubagentID == "" && isAskQuestionToolName(ev.ToolName) {
+			if ev.IsError {
+				a.waitingForDecision = false
+				a.waitingDecisionTurnID = ""
+			} else {
+				a.waitingForDecision = true
+				a.waitingDecisionTurnID = turnID
+			}
+		} else if ev.SubagentID == "" && a.waitingForDecision && !isAskQuestionToolName(ev.ToolName) {
+			a.waitingForDecision = false
+			a.waitingDecisionTurnID = ""
 		}
 		// 黄金安全边界：当所有在途工具调用落盘完成后、准备发起下一次模型请求前，
 		// 优先执行权限模式切桶重启（天然携带最新挂载目录）；否则若有待同步的虚拟项目挂载变更，执行同桶无感重连并续跑。
@@ -362,6 +386,13 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		})
 
 	case contracts.CanonicalEventTurnSettled:
+		// BUG 0098: 收到已中断旧轮次的迟到驱动结算事件时，清空排空标记并静默吸收，避免污染空闲态或新轮次。
+		if a.drainingTurnID != "" && ev.TurnID != "" && ev.TurnID == a.drainingTurnID {
+			a.drainingTurnID = ""
+			if a.session.ActiveTurnID == "" {
+				return
+			}
+		}
 		if a.continueAtBoundary(ctx, &ev) {
 			return
 		}
@@ -426,7 +457,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		seq, persistErr := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
-		canAdvance := persistErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && len(a.harnessApprovalIDs) == 0
+		canAdvance := persistErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && len(a.harnessApprovalIDs) == 0 && !a.isWaitingForDecision()
 		if persistErr == nil && a.store != nil && a.recaps != nil && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
 			a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO && a.session.ParentSessionID == "" && a.session.SubSessionDepth == 0 &&
 			turnID != "" && turnID == a.session.ActiveTurnID && assistantMsg != nil && assistantMsg.TurnID == turnID && contracts.RecapText(assistantMsg) != "" {
@@ -469,6 +500,20 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
 			_ = a.reopenHarnessForWorkspaceSync(ctx)
+		}
+
+		// BUG 0098: 若本轮结算后底层驱动已进入不可复用态（如边界停止超时），立即冻结队列禁止自动出队，
+		// 并在下一轮发起或显式恢复前自动安全关闭换代重建。
+		if isHarnessUnusable(a.harness) {
+			a.pauseDeliveries()
+			canAdvance = false
+			slog.Warn("harness became unusable after turn settled; deliveries paused pending recovery",
+				"session_id", a.sessionID,
+				"harness_gen", a.harnessGen,
+				"pid", harnessProcessPID(a.harness),
+				"turn_id", turnID,
+				"status", finalStatus.String(),
+			)
 		}
 
 		if a.delivery.store != nil {
@@ -568,6 +613,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					_ = a.executeMidTurnModeCutover(ctx)
 				} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
 					_ = a.executeMidTurnWorkspaceSyncCutover(ctx)
+				} else {
+					a.requestBoundaryStop(ctx)
 				}
 			}
 		}
@@ -746,6 +793,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				ResolvedByClientId: resolvedBy,
 			})
 		}
+		a.resumeDeliveriesAfterGateClear(ctx)
 	}
 }
 

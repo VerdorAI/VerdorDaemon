@@ -25,9 +25,67 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 	if d.restoreErr != nil {
 		return nil, mapDomainError(d.restoreErr)
 	}
-	ackID, withdrawID := cmd.GetAcknowledgeDeliveryId(), cmd.GetWithdrawDeliveryId()
-	if (ackID == "") == (withdrawID == "") || strings.TrimSpace(ackID+withdrawID) == "" || len(cmdID) > 256 || len(ackID+withdrawID) > 256 {
-		return nil, status.Error(codes.InvalidArgument, "specify exactly one delivery to acknowledge or withdraw")
+	ackID, withdrawID, resumeQueue := cmd.GetAcknowledgeDeliveryId(), cmd.GetWithdrawDeliveryId(), cmd.GetResumeQueue()
+	actionCount := 0
+	if strings.TrimSpace(ackID) != "" {
+		actionCount++
+	}
+	if strings.TrimSpace(withdrawID) != "" {
+		actionCount++
+	}
+	if resumeQueue {
+		actionCount++
+	}
+	if actionCount != 1 || len(cmdID) > 256 || len(ackID+withdrawID) > 256 {
+		return nil, status.Error(codes.InvalidArgument, "specify exactly one delivery action: acknowledge, withdraw, or resume_queue")
+	}
+	if resumeQueue {
+		if prev, dup := a.idemp.Get(cmdID); dup {
+			if prev.message != "resumed" || prev.manageClient != client {
+				return nil, status.Error(codes.AlreadyExists, "delivery management command id already used")
+			}
+			return &corev1.SendSessionCommandResponse{
+				Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_DUPLICATE,
+				Seq:     prev.seq,
+				TurnId:  prev.turnID,
+				Message: "resumed",
+			}, nil
+		}
+		if a.harness == nil {
+			return nil, status.Error(codes.FailedPrecondition, "harness is unavailable")
+		}
+		if a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
+			return nil, status.Error(codes.FailedPrecondition, "resolve pending approvals or questions before resuming queue")
+		}
+		d.pausedByGate = false
+		d.paused.Store(false)
+		d.generation = a.harnessGen
+		d.topology = a.deliveryTopology()
+		q := d.snapshot()
+		q.Paused = false
+		q.DeliveryState = "resumed"
+		seq, err := a.persistAndFanout(ctx, "queue_updated", a.queueFrame(q), nil, nil)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		if a.session.ActiveTurnID != "" {
+			if len(d.boundary.items) > 0 {
+				a.armBoundaryGate(true)
+				if len(a.activeToolCalls) == 0 {
+					a.requestBoundaryStop(ctx)
+				}
+			}
+		} else if len(d.pending) > 0 {
+			a.onDeliveryBoundary(true)
+		}
+		resp := &corev1.SendSessionCommandResponse{
+			Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+			Seq:     seq,
+			TurnId:  a.session.ActiveTurnID,
+			Message: "resumed",
+		}
+		a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: resp.TurnId, message: "resumed", manageClient: client})
+		return resp, nil
 	}
 	id, state := withdrawID, "withdrawn"
 	if ackID != "" {

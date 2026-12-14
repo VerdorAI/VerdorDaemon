@@ -16,7 +16,7 @@ import (
 const (
 	IdempotencyTableCapacity        = 1024             // 单个会话在内存中保留的最近 client_cmd_id 幂等记录上限
 	FrameRingCapacity               = 2048             // 单个会话在内存中保留的最近有序 SessionServerFrame 帧上限
-	SessionSubscriberQueueSize      = 256              // 单个订阅流的有界帧缓冲队列默认长度
+	SessionSubscriberQueueSize      = 1024             // 单个订阅流的有界帧缓冲队列默认长度（BUG 0099 提升背压容忍度）
 	DefaultSessionHeartbeatInterval = 25 * time.Second // WatchSession 流默认应用层心跳周期
 )
 

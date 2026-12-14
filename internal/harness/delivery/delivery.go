@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
@@ -34,6 +35,24 @@ func CanYield(h contracts.HarnessSession) bool {
 	_, gate := h.(BoundaryGate)
 	_, stop := h.(BoundaryStopper)
 	return gate || stop
+}
+
+// ClassifySteerCapability 显式区分 4 级插队能力，避免将原生同轮插入、协作式边界让出、
+// 分段停止续跑与仅支持整轮后排队混为单一布尔值（BUG 0096）。
+func ClassifySteerCapability(h contracts.HarnessSession) corev1.SteerCapability {
+	if h == nil {
+		return corev1.SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY
+	}
+	if _, native := h.(TurnSteerer); native && h.Capabilities().GetSupportsSteer() {
+		return corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
+	}
+	if _, gate := h.(BoundaryGate); gate {
+		return corev1.SteerCapability_STEER_CAPABILITY_COOPERATIVE_BOUNDARY
+	}
+	if _, stop := h.(BoundaryStopper); stop {
+		return corev1.SteerCapability_STEER_CAPABILITY_SEGMENT_RESUME
+	}
+	return corev1.SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY
 }
 
 // MergeSetter 由在引擎内部管理小轮消费批次的适配器实现。
@@ -78,9 +97,11 @@ func Next(items []contracts.DeliveryRecord, merge bool) []contracts.DeliveryReco
 	}
 	first := items[0]
 	n := 1
-	if merge && first.ClientID != "" {
+	// 决策回复（AskQuestion）独立成批，严禁与普通排队消息合并拼接；
+	// 当 ClientID 为空时仍按同源 (ClientID, ClientKind, Intent, TargetTurnID) 正常合并，修复 BUG 0096 静默失效。
+	if merge && !first.IsDecisionReply {
 		for _, item := range items[1:] {
-			if item.ClientID != first.ClientID || item.ClientKind != first.ClientKind || item.Intent != first.Intent || item.TargetTurnID != first.TargetTurnID {
+			if item.IsDecisionReply || item.ClientID != first.ClientID || item.ClientKind != first.ClientKind || item.Intent != first.Intent || item.TargetTurnID != first.TargetTurnID {
 				break
 			}
 			n++
