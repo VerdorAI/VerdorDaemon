@@ -66,22 +66,59 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 		return err
 	}
 
-	// 2. 若请求的 after_seq 无法无缝衔接，补发 StreamGapEvent 后以 ResourceExhausted 退出。
-	if res.gap != nil {
+	// 2. BUG 0108: 若环形缓冲未命中需要从 SQLite 补全历史帧，在当前 WatchSession 流协程内执行查询，
+	// 严禁在 SessionActor.loop() 内同步扫描全量历史事件。
+	replayFrames := res.replay
+	gap := res.gap
+	if gap == nil && res.needsStoreReplay && a.store != nil {
+		stored, storeErr := a.store.ListEventsAfter(ctx, a.sessionID, res.storeReplayAfterSeq, 0)
+		if storeErr != nil {
+			return mapDomainError(storeErr)
+		}
+		if len(stored) > 0 && stored[0].Seq > res.storeReplayAfterSeq+1 {
+			gap = &corev1.StreamGapEvent{
+				RequestedAfterSeq:    res.storeReplayAfterSeq,
+				EarliestAvailableSeq: stored[0].Seq,
+				LatestSeq:            res.storeReplayLatestSeq,
+				Reason:               "requested after_seq predates earliest persisted event",
+			}
+		} else if len(stored) == 0 && res.storeReplayLatestSeq > res.storeReplayAfterSeq {
+			earliest := res.storeReplayEarliest
+			if earliest == 0 {
+				earliest = res.storeReplayLatestSeq
+			}
+			gap = &corev1.StreamGapEvent{
+				RequestedAfterSeq:    res.storeReplayAfterSeq,
+				EarliestAvailableSeq: earliest,
+				LatestSeq:            res.storeReplayLatestSeq,
+				Reason:               "requested after_seq not found in replay window",
+			}
+		} else {
+			replayFrames = make([]*corev1.SessionServerFrame, 0, len(stored))
+			for _, ev := range stored {
+				if f := storedEventToFrame(ev); f != nil {
+					replayFrames = append(replayFrames, f)
+				}
+			}
+		}
+	}
+
+	// 2.5 若请求的 after_seq 无法无缝衔接，补发 StreamGapEvent 后以 ResourceExhausted 退出。
+	if gap != nil {
 		_ = stream.Send(&corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			Seq:             0,
 			TimestampUnixMs: time.Now().UnixMilli(),
 			Event: &corev1.SessionServerFrame_StreamGap{
-				StreamGap: res.gap,
+				StreamGap: gap,
 			},
 		})
-		return status.Error(codes.ResourceExhausted, res.gap.GetReason())
+		return status.Error(codes.ResourceExhausted, gap.GetReason())
 	}
 
 	// 3. 顺序重放缺失的历史帧并维护已发送水位线。
 	watermark := uint64(0)
-	for _, f := range res.replay {
+	for _, f := range replayFrames {
 		if f.GetSeq() > watermark {
 			watermark = f.GetSeq()
 		}
@@ -180,9 +217,11 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 	replayFrom := latestSeq
 	var replay []*corev1.SessionServerFrame
 	var gap *corev1.StreamGapEvent
+	needsStoreReplay := false
+	earliestInRing := a.ring.EarliestSeq()
 
 	if req.afterSeq > latestSeq {
-		earliest := a.ring.EarliestSeq()
+		earliest := earliestInRing
 		if earliest == 0 {
 			earliest = latestSeq
 		}
@@ -197,38 +236,11 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 			replay = ringFrames
 			replayFrom = req.afterSeq + 1
 		} else if a.store != nil {
-			stored, err := a.store.ListEventsAfter(req.ctx, a.sessionID, req.afterSeq, 0)
-			if err != nil {
-				return attachResult{err: mapDomainError(err)}
-			}
-			if len(stored) > 0 && stored[0].Seq > req.afterSeq+1 {
-				gap = &corev1.StreamGapEvent{
-					RequestedAfterSeq:    req.afterSeq,
-					EarliestAvailableSeq: stored[0].Seq,
-					LatestSeq:            latestSeq,
-					Reason:               "requested after_seq predates earliest persisted event",
-				}
-			} else if len(stored) == 0 && latestSeq > req.afterSeq {
-				earliest := a.ring.EarliestSeq()
-				if earliest == 0 {
-					earliest = latestSeq
-				}
-				gap = &corev1.StreamGapEvent{
-					RequestedAfterSeq:    req.afterSeq,
-					EarliestAvailableSeq: earliest,
-					LatestSeq:            latestSeq,
-					Reason:               "requested after_seq not found in replay window",
-				}
-			} else {
-				for _, ev := range stored {
-					if f := storedEventToFrame(ev); f != nil {
-						replay = append(replay, f)
-					}
-				}
-				replayFrom = req.afterSeq + 1
-			}
+			// BUG 0108: 将 SQLite 全量事件重放移出 Actor 主循环，交由 WatchSession 独立协程执行。
+			needsStoreReplay = true
+			replayFrom = req.afterSeq + 1
 		} else {
-			earliest := a.ring.EarliestSeq()
+			earliest := earliestInRing
 			if earliest == 0 {
 				earliest = latestSeq
 			}
@@ -278,9 +290,13 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		ControlMode:         a.currentControlMode(),
 	}
 	return attachResult{
-		sub:      sub,
-		attached: attached,
-		replay:   replay,
-		gap:      gap,
+		sub:                  sub,
+		attached:             attached,
+		replay:               replay,
+		gap:                  gap,
+		needsStoreReplay:     needsStoreReplay,
+		storeReplayAfterSeq:  req.afterSeq,
+		storeReplayLatestSeq: latestSeq,
+		storeReplayEarliest:  earliestInRing,
 	}
 }

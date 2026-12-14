@@ -3435,7 +3435,8 @@ func (p *DaemonCorePool) refreshBambooSummaryConfigOptions(
 	if !ok || warmup == nil {
 		return
 	}
-	res, err := warmup.WarmupHarness(ctx, corev1.HarnessKind_HARNESS_KIND_BAMBOO, nil, true)
+	// BUG 0108: 摘要/快照查询严禁强刷外部探测（forceRefresh=false），复用缓存配置目录。
+	res, err := warmup.WarmupHarness(ctx, corev1.HarnessKind_HARNESS_KIND_BAMBOO, nil, false)
 	if err != nil || res == nil || len(res.ConfigOptions) == 0 {
 		return
 	}

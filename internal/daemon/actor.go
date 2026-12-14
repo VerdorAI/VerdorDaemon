@@ -177,6 +177,7 @@ type SessionActor struct {
 	approvalExecTaskCh     chan approvalExecTask            // 审批副作用异步执行任务通道（BUG 0107）
 	approvalExecUpdateCh   chan approvalExecUpdate          // 审批副作用执行状态回投通道（BUG 0107）
 	approvalExecWorkerOnce sync.Once                        // 确保审批副作用受控 Worker 至多启动一次（BUG 0107）
+	reopenResultCh         chan reopenHarnessResult         // 后台异步重建 HarnessSession 结果回投通道（BUG 0108）
 	extApprovalCh          chan externalApprovalRequest     // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
 	extApprovalResolvedCh chan externalApprovalResolvedReq // 外部工具审批断线取消后向 Actor 写回结束帧的通道
 	sysNoticeCh           chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
@@ -358,6 +359,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		cmdResultCh:                   make(chan cmdResultQueryReq, 16),
 		approvalExecTaskCh:            make(chan approvalExecTask, approvalExecQueueCapacity),
 		approvalExecUpdateCh:          make(chan approvalExecUpdate, approvalExecQueueCapacity),
+		reopenResultCh:                make(chan reopenHarnessResult, 4),
 		extApprovalCh:                 make(chan externalApprovalRequest, 32),
 		extApprovalResolvedCh:         make(chan externalApprovalResolvedReq, 32),
 		sysNoticeCh:                   make(chan systemNoticeReq, 32),
@@ -1182,6 +1184,8 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 			a.finishSteer(result)
 		case upd := <-a.approvalExecUpdateCh:
 			a.handleApprovalExecUpdate(upd)
+		case res := <-a.reopenResultCh:
+			a.handleReopenHarnessResult(res)
 		case env := <-a.cmdCh:
 			resp, err := a.handleCommand(env.ctx, env.req, env.client)
 			env.respCh <- commandResult{resp: resp, err: err}

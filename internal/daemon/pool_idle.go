@@ -534,12 +534,25 @@ func commandRequiresHarnessWakeup(req *corev1.SendSessionCommandRequest) bool {
 	}
 	switch cmd := req.Command.(type) {
 	case *corev1.SendSessionCommandRequest_SubmitTurn,
-		*corev1.SendSessionCommandRequest_SetConfigOption,
+		*corev1.SendSessionCommandRequest_DeliverTurn,
 		*corev1.SendSessionCommandRequest_Steer,
-		*corev1.SendSessionCommandRequest_FollowUp,
-		*corev1.SendSessionCommandRequest_ClearQueue:
+		*corev1.SendSessionCommandRequest_FollowUp:
 		return true
-	case *corev1.SendSessionCommandRequest_Interrupt,
+	case *corev1.SendSessionCommandRequest_SetConfigOption:
+		// BUG 0108: 休眠态权限模式修改直接落盘，严禁先冷启旧进程再销毁重启；仅其他实时配置项需唤醒。
+		opt := cmd.SetConfigOption
+		if opt == nil {
+			return false
+		}
+		if !opt.GetIsBool() && contracts.IsPermissionModeOption(nil, opt.GetOptionId()) {
+			return false
+		}
+		return true
+	case *corev1.SendSessionCommandRequest_ManageDelivery:
+		md := cmd.ManageDelivery
+		return md.GetResumeQueue() || strings.TrimSpace(md.GetDispatchNowDeliveryId()) != ""
+	case *corev1.SendSessionCommandRequest_ClearQueue,
+		*corev1.SendSessionCommandRequest_Interrupt,
 		*corev1.SendSessionCommandRequest_ResolveApproval,
 		*corev1.SendSessionCommandRequest_CancelSubagent,
 		*corev1.SendSessionCommandRequest_TakeoverSession,

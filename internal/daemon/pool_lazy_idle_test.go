@@ -157,7 +157,8 @@ func (s *lazyTestHarnessSession) closeEvents() {
 func (s *lazyTestHarnessSession) StartTurn(ctx context.Context, in contracts.TurnInput) (contracts.TurnHandle, error) {
 	s.startTurnCount.Add(1)
 	if s.onStartTurn != nil {
-		go s.onStartTurn(ctx, in, s.emit)
+		// StartTurn 的 ctx 仅覆盖握手 RPC 阶段，异步推流协程不得绑定短命的 StartTurn RPC context。
+		go s.onStartTurn(context.WithoutCancel(ctx), in, s.emit)
 	}
 	return contracts.TurnHandle{TurnID: in.TurnID, ExternalSessionID: s.extID}, nil
 }

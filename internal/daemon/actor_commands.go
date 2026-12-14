@@ -176,7 +176,9 @@ func (a *SessionActor) handleCancelSubagent(ctx context.Context, cmdID string, c
 	if !ok || ctrl == nil {
 		return nil, status.Error(codes.Unimplemented, "harness does not support cancelling subagents")
 	}
-	if err := ctrl.CancelSubagent(ctx, subID); err != nil {
+	cancelCtx, cancelTimeout := withBoundedTimeout(ctx, defaultControlRPCTimeout)
+	defer cancelTimeout()
+	if err := ctrl.CancelSubagent(cancelCtx, subID); err != nil {
 		return nil, mapDomainError(err)
 	}
 	a.idemp.Put(cmdID, cmdAckRecord{
@@ -467,7 +469,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			ModelProvider: modelProvider,
 			ModelID:       modelID,
 		}
-		handle, err = startTurn(ctx, turnInput)
+		startCtx, startCancel := withBoundedTimeout(ctx, defaultControlRPCTimeout)
+		handle, err = startTurn(startCtx, turnInput)
+		startCancel()
 		// BUG 0098: 若上轮刚被 Interrupt 处于底层驱动毫秒级排空窗口，短窗等待并重试一次，
 		// 杜绝「停止当前任务并发送」触发的 turn is already active 误报失败。
 		if err != nil && errors.Is(err, contracts.ErrPreconditionFailed) && a.drainingTurnID != "" {
@@ -476,7 +480,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 				case <-ctx.Done():
 					err = ctx.Err()
 				case <-time.After(50 * time.Millisecond):
-					handle, err = startTurn(ctx, turnInput)
+					retryCtx, retryCancel := withBoundedTimeout(ctx, defaultControlRPCTimeout)
+					handle, err = startTurn(retryCtx, turnInput)
+					retryCancel()
 				}
 				if err == nil || !errors.Is(err, contracts.ErrPreconditionFailed) {
 					break
@@ -535,13 +541,27 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	}
 	a.pauseDeliveries()
 	driverTurn := a.driverTurnID(turnID)
-	// BUG 0098: 先向底层驱动下发 Interrupt 并登记 drainingTurnID 排空门控，再对外广播 turn_aborted，
-	// 防止客户端毫秒级抢跑 SubmitTurn 撞上尚未释放的驱动 activeTurn。
+	// BUG 0098 / BUG 0108: 为底层驱动 Interrupt 注入硬超时（2s）；超时即强拆挂起句柄并清理排空门控，
+	// 确保紧急停止永远不会冻结 SessionActor.loop()，并立即收敛悬挂的原生 SteerTurn。
 	var interruptErr error
 	if a.harness != nil && driverTurn != "" {
 		a.drainingTurnID = driverTurn
-		interruptErr = a.harness.Interrupt(ctx, driverTurn, reason)
+		intCtx, intCancel := withBoundedTimeout(ctx, defaultInterruptRPCTimeout)
+		interruptErr = a.harness.Interrupt(intCtx, driverTurn, reason)
+		timedOut := errors.Is(interruptErr, context.DeadlineExceeded) || errors.Is(intCtx.Err(), context.DeadlineExceeded)
+		intCancel()
+		if timedOut {
+			oldHarness := a.harness
+			oldToken := a.activeMCPToken
+			a.harnessGen++
+			a.setHarness(nil)
+			a.activeMCPToken = ""
+			a.drainingTurnID = ""
+			a.closeHarnessAsync(oldHarness, oldToken)
+			interruptErr = nil
+		}
 	}
+	a.convergePendingSteerOnInterrupt(ctx, strings.TrimSpace(reason))
 	nowMs := time.Now().UnixMilli()
 	abortedStatus := corev1.TurnStatus_TURN_STATUS_ABORTED
 	emptyTurn := ""
@@ -989,12 +1009,6 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 	if cmd == nil || strings.TrimSpace(cmd.GetOptionId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "option_id is required")
 	}
-	if a.harness == nil {
-		if a.onEnsureHarness != nil {
-			return nil, errHarnessDormant
-		}
-		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
-	}
 	var matchedOpt *corev1.SessionConfigOption
 	for _, opt := range a.session.ConfigOptions {
 		if opt != nil && opt.GetId() == strings.TrimSpace(cmd.GetOptionId()) {
@@ -1003,6 +1017,39 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 		}
 	}
 	isModeOpt := !cmd.GetIsBool() && contracts.IsPermissionModeOption(matchedOpt, cmd.GetOptionId())
+
+	if a.harness == nil {
+		// BUG 0108: 休眠态切换权限模式直接持久化新配置，严禁先冷启动旧进程再杀掉重启。
+		if isModeOpt {
+			targetValue := strings.TrimSpace(cmd.GetValue())
+			if targetValue == "" {
+				return nil, status.Error(codes.InvalidArgument, "permission mode value is required")
+			}
+			if targetValue != contracts.ExtractPermissionModeFromConfigOptions(a.session.ConfigOptions) {
+				a.pauseDeliveries()
+			}
+			updatedOpts := contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, targetValue)
+			seq, _, err := a.persistConfigOptionsIfChanged(ctx, "", updatedOpts, "")
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			a.idemp.Put(cmdID, cmdAckRecord{
+				seq:     seq,
+				turnID:  "",
+				message: "permission mode updated while dormant",
+			})
+			return &corev1.SendSessionCommandResponse{
+				Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+				Seq:     seq,
+				TurnId:  "",
+				Message: "permission mode updated while dormant",
+			}, nil
+		}
+		if a.onEnsureHarness != nil {
+			return nil, errHarnessDormant
+		}
+		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
+	}
 
 	if isModeOpt && (len(a.delivery.steering) > 0 || a.delivery.boundary.stopping != "") {
 		return nil, status.Error(codes.FailedPrecondition, "delivery handoff in progress; retry the permission change after release")
@@ -1015,7 +1062,9 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 		return nil, status.Errorf(codes.Unimplemented, "harness %s does not support runtime config options", a.session.HarnessKind.String())
 	}
 
-	updated, err := cfgSess.SetConfigOption(ctx, cmd.GetOptionId(), cmd.GetValue(), cmd.GetBoolValue(), cmd.GetIsBool())
+	cfgCtx, cfgCancel := withBoundedTimeout(ctx, defaultControlRPCTimeout)
+	updated, err := cfgSess.SetConfigOption(cfgCtx, cmd.GetOptionId(), cmd.GetValue(), cmd.GetBoolValue(), cmd.GetIsBool())
+	cfgCancel()
 	if err != nil {
 		if errors.Is(err, contracts.ErrModeSwitchRequiresRestart) && isModeOpt && a.onReopenHarness != nil {
 			return a.handlePermissionModeSwitch(ctx, cmdID, cmd.GetOptionId(), cmd.GetValue())

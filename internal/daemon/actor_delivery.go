@@ -458,7 +458,7 @@ func (a *SessionActor) startSteer() {
 		parts[i] = r.Text
 	}
 	epoch := d.topology
-	steerCtx, cancel := context.WithCancel(context.Background())
+	steerCtx, cancel := a.contextWithStop(defaultNativeSteerTimeout)
 	if d.steerCancel != nil {
 		d.steerCancel()
 	}
@@ -502,6 +502,42 @@ func (a *SessionActor) finishSteer(result steerResult) {
 	}
 }
 
+// convergePendingSteerOnInterrupt 在用户主动 Interrupt 或回合结算时立即取消并收敛悬挂的原生 SteerTurn，
+// 防止外部进程不回包导致 len(d.steering) > 0 永久锁死发消息、清队列、切模式、回退与休眠（BUG 0108）。
+func (a *SessionActor) convergePendingSteerOnInterrupt(ctx context.Context, reason string) {
+	d := &a.delivery
+	if d.steerCancel != nil {
+		d.steerCancel()
+		d.steerCancel = nil
+	}
+	if len(d.steering) == 0 {
+		return
+	}
+	d.steerSeq++
+	pending := append([]contracts.DeliveryRecord(nil), d.steering...)
+	d.steering = nil
+
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = a.contextWithStop(5 * time.Second)
+		defer cancel()
+	}
+	msgReason := strings.TrimSpace(reason)
+	if msgReason == "" {
+		msgReason = "steer interrupted before confirmation; do not resend automatically"
+	}
+	for _, item := range pending {
+		q := d.snapshot()
+		q.DeliveryId = item.ClientCmdID
+		q.DeliveryState = "unknown"
+		q.Reason = msgReason
+		item.State = "unknown"
+		q.Issues = append(q.Issues, deliveryIssue(item))
+		if _, err := a.commitDelivery(ctx, q, nil, item.ClientCmdID); err == nil {
+			d.issues = append(d.issues, item)
+		}
+	}
+}
 
 func (a *SessionActor) recordSteerResult(item contracts.DeliveryRecord, result steerResult) {
 	ctx := context.Background()
@@ -658,7 +694,8 @@ func (a *SessionActor) onDeliveryBoundary(completed bool) bool {
 		}
 	}
 	client := ClientIdentity{ID: batch[0].ClientID, Kind: batch[0].ClientKind}
-	ctx := context.Background()
+	ctx, cancel := a.contextWithStop(defaultControlRPCTimeout)
+	defer cancel()
 	_, err := a.handleSubmitTurn(ctx, "queued_"+uuid.NewString(), client, &corev1.SubmitTurnCommand{
 		Prompt:          strings.Join(parts, "\n\n"),
 		Mentions:        mergedMentions,

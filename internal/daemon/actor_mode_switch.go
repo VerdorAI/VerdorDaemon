@@ -195,34 +195,18 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 		a.session.UpdatedUnixMs = nowMs
 	}
 
-	// 2. 优雅中止并关闭旧 HarnessSession，随后以同 Session / ExternalSessionID 重启目标权限会话。
-	if a.harness != nil && oldTurnID != "" {
-		intCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = a.harness.Interrupt(intCtx, a.driverTurnID(oldTurnID), "permission_mode_switch_cutover")
-		cancel()
-	}
-
-	if _, err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
-		a.emitModeSwitchNotice(ctx, "error", "permission_mode_switch_failed", fmt.Sprintf("切换权限模式重启会话失败：%v", err))
-		return err
-	}
-
-	a.emitModeSwitchNotice(ctx, "info", "permission_mode_resuming", modeResumingNoticeText(pending.isYOLO))
-
-	// 3. 在同一会话上自动下发续跑指令，无缝接续未完成工作流程。
-	if pending.needsContinueTurn && strings.TrimSpace(pending.resumePrompt) != "" {
-		resumeCmdID := "mode_resume_" + uuid.NewString()
-		_, err := a.handleSubmitTurn(
-			ctx,
-			resumeCmdID,
-			ClientIdentity{ID: "daemon-mode-switch", Kind: "daemon"},
-			&corev1.SubmitTurnCommand{Prompt: pending.resumePrompt},
-		)
-		if err != nil {
-			a.emitModeSwitchNotice(ctx, "error", "permission_mode_resume_failed", fmt.Sprintf("自动继续未完成流程失败：%v", err))
-			return err
-		}
-	}
+	// 2. BUG 0108: 将旧句柄中断、关闭与 onReopenHarness + 自动续跑迁出 Actor 主循环，杜绝冻结会话控制面。
+	a.startAsyncReopen(reopenHarnessSpec{
+		kind:              reopenKindModeCutover,
+		targetMode:        pending.targetValue,
+		isYOLO:            pending.isYOLO,
+		oldTurnID:         a.driverTurnID(oldTurnID),
+		interruptReason:   "permission_mode_switch_cutover",
+		needsContinueTurn: pending.needsContinueTurn,
+		resumePrompt:      pending.resumePrompt,
+		resumeClientID:    "daemon-mode-switch",
+		resumeCmdPrefix:   "mode_resume_",
+	})
 	return nil
 }
 
@@ -247,14 +231,7 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 	oldToken := a.activeMCPToken
 	a.setHarness(nil)
 	a.activeMCPToken = ""
-	if oldHarness != nil {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = oldHarness.Close(closeCtx)
-		cancel()
-	}
-	if a.onHibernateCleanup != nil && oldToken != "" {
-		a.onHibernateCleanup(a.sessionID, oldToken)
-	}
+	a.closeHarnessAsync(oldHarness, oldToken)
 
 	recSnapshot := a.session
 	_, dirty := a.overlayAuthoritativeProjectState(&recSnapshot)
@@ -265,7 +242,9 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 	if targetMode != "" {
 		reopenOpts = contracts.HarnessOptionsForPermissionMode(targetMode)
 	}
-	newHarness, newToken, err := a.onReopenHarness(ctx, recSnapshot, reopenOpts)
+	reopenCtx, reopenCancel := withBoundedTimeout(ctx, defaultReopenHarnessTimeout)
+	newHarness, newToken, err := a.onReopenHarness(reopenCtx, recSnapshot, reopenOpts)
+	reopenCancel()
 	if err != nil {
 		a.setHarness(nil)
 		slog.Warn("harness reopen failed",

@@ -9,7 +9,6 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
-	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -816,69 +815,14 @@ func (a *SessionActor) handleWorkspaceSyncSignal() {
 }
 
 // reopenHarnessForWorkspaceSync 在空闲期或安全边界保持顶层 SessionID、ExternalSessionID 与订阅流不断开的前提下，
-// 同桶无感重建底层逻辑会话以携带最新 AdditionalDirectories 挂载目录列表。
-func (a *SessionActor) reopenHarnessForWorkspaceSync(ctx context.Context) error {
+// 在循环外异步重建底层逻辑会话以携带最新 AdditionalDirectories 挂载目录列表（BUG 0108）。
+func (a *SessionActor) reopenHarnessForWorkspaceSync(_ context.Context) error {
 	if a.onReopenHarness == nil {
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	a.pendingWorkspaceSync = nil
-	a.harnessGen++
-
-	oldHarness := a.harness
-	oldToken := a.activeMCPToken
-	a.setHarness(nil)
-	a.activeMCPToken = ""
-	if oldHarness != nil {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = oldHarness.Close(closeCtx)
-		cancel()
-	}
-	if a.onHibernateCleanup != nil && oldToken != "" {
-		a.onHibernateCleanup(a.sessionID, oldToken)
-	}
-
-	recSnapshot := a.session
-	_, dirty := a.overlayAuthoritativeProjectState(&recSnapshot)
-	savedMode := contracts.ExtractPermissionModeFromConfigOptions(recSnapshot.ConfigOptions)
-
-	newHarness, newToken, err := a.onReopenHarness(ctx, recSnapshot, contracts.HarnessOptionsForPermissionMode(savedMode))
-	if err != nil {
-		a.setHarness(nil)
-		return err
-	}
-
-	a.setHarness(newHarness)
-	a.activeMCPToken = newToken
-	a.touchActivity()
-
-	if caps := newHarness.Capabilities(); caps != nil {
-		a.session.HarnessCapabilities = caps
-		a.updateCapsMirror(caps)
-	}
-	if extID := strings.TrimSpace(newHarness.ExternalSessionID()); extID != "" {
-		a.session.ExternalSessionID = extID
-	}
-	if dirty {
-		a.session.ProjectID = recSnapshot.ProjectID
-		a.session.WorkspaceRoot = recSnapshot.WorkspaceRoot
-		a.session.EffectiveCWD = recSnapshot.EffectiveCWD
-	}
-
-	if cfgSess, ok := newHarness.(contracts.ConfigOptionsSession); ok {
-		if liveOpts := cfgSess.ConfigOptions(); len(liveOpts) > 0 {
-			mergedOpts := liveOpts
-			if savedMode != "" {
-				mergedOpts = contracts.EnsureYOLOPermissionModeOption(liveOpts, savedMode)
-			}
-			_, _, _ = a.persistConfigOptionsIfChanged(ctx, a.session.ActiveTurnID, mergedOpts, a.session.ExternalSessionID)
-		}
-	}
-
-	a.startHarnessEventPump(newHarness.Events())
+	a.startAsyncReopen(reopenHarnessSpec{
+		kind: reopenKindWorkspaceSync,
+	})
 	return nil
 }
 
@@ -944,27 +888,15 @@ func (a *SessionActor) executeMidTurnWorkspaceSyncCutover(ctx context.Context) e
 		a.session.UpdatedUnixMs = nowMs
 	}
 
-	if a.harness != nil && oldTurnID != "" {
-		intCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = a.harness.Interrupt(intCtx, a.driverTurnID(oldTurnID), "workspace_sync_cutover")
-		cancel()
-	}
-
-	if err := a.reopenHarnessForWorkspaceSync(ctx); err != nil {
-		return err
-	}
-
-	if pending.needsContinueTurn && strings.TrimSpace(pending.resumePrompt) != "" {
-		resumeCmdID := "ws_sync_resume_" + uuid.NewString()
-		_, err := a.handleSubmitTurn(
-			ctx,
-			resumeCmdID,
-			ClientIdentity{ID: "daemon-workspace-sync", Kind: "daemon"},
-			&corev1.SubmitTurnCommand{Prompt: pending.resumePrompt},
-		)
-		if err != nil {
-			return err
-		}
-	}
+	// BUG 0108: 将旧句柄中断、关闭、重建与自动续跑全部移出 Actor 主循环异步执行。
+	a.startAsyncReopen(reopenHarnessSpec{
+		kind:              reopenKindWorkspaceCutover,
+		oldTurnID:         a.driverTurnID(oldTurnID),
+		interruptReason:   "workspace_sync_cutover",
+		needsContinueTurn: pending.needsContinueTurn,
+		resumePrompt:      pending.resumePrompt,
+		resumeClientID:    "daemon-workspace-sync",
+		resumeCmdPrefix:   "ws_sync_resume_",
+	})
 	return nil
 }

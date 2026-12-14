@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -66,7 +65,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	}
 	a.touchActivity()
 
-	ctx := context.Background()
+	ctx, cancel := a.contextWithStop(defaultControlRPCTimeout)
+	defer cancel()
 	nowMs := ev.TimestampUnixMs
 	if nowMs == 0 {
 		nowMs = time.Now().UnixMilli()
@@ -386,10 +386,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		})
 
 	case contracts.CanonicalEventTurnSettled:
-		// BUG 0098: 收到已中断旧轮次的迟到驱动结算事件时，清空排空标记并静默吸收，避免污染空闲态或新轮次。
+		// BUG 0098 & 0106: 收到已中断旧轮次的迟到驱动结算事件时，清空排空标记；若存在待排空续发的 SEND_NOW 队首则立即续发。
 		if a.drainingTurnID != "" && ev.TurnID != "" && ev.TurnID == a.drainingTurnID {
 			a.drainingTurnID = ""
 			if a.session.ActiveTurnID == "" {
+				a.maybeResumeDeferredSendNow(ctx)
 				return
 			}
 		}
@@ -489,17 +490,26 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			})
 		}
 
-		// 若原轮次在工具完成后直接自然结束，则在空闲态完成目标权限重启或挂载目录重建，无需再发送续跑消息或落盘聊天提示。
+		// BUG 0108: 若回合已结算但仍有悬挂未回执的原生 SteerTurn，立即收敛解锁会话避免永久封死。
+		if len(a.delivery.steering) > 0 {
+			a.convergePendingSteerOnInterrupt(ctx, "turn settled before steer confirmation")
+		}
+
+		// 若原轮次在工具完成后直接自然结束，则在循环外异步完成目标权限重启或挂载目录重建，严禁阻塞 Actor 主循环（BUG 0108）。
 		if a.pendingModeSwitch != nil {
 			pending := a.pendingModeSwitch
 			a.pendingModeSwitch = nil
 			a.pendingWorkspaceSync = nil
 			a.stopWorkspaceSyncTimer()
-			if _, err := a.reopenHarnessInPlace(ctx, pending.targetValue); err != nil {
-				a.emitModeSwitchNotice(ctx, "error", "permission_mode_switch_failed", fmt.Sprintf("切换权限模式重启会话失败：%v", err))
-			}
+			a.startAsyncReopen(reopenHarnessSpec{
+				kind:       reopenKindModeIdle,
+				targetMode: pending.targetValue,
+				isYOLO:     pending.isYOLO,
+			})
 		} else if a.pendingWorkspaceSync != nil && a.workspaceSyncTimer == nil {
-			_ = a.reopenHarnessForWorkspaceSync(ctx)
+			a.startAsyncReopen(reopenHarnessSpec{
+				kind: reopenKindWorkspaceSync,
+			})
 		}
 
 		// BUG 0098: 若本轮结算后底层驱动已进入不可复用态（如边界停止超时），立即冻结队列禁止自动出队，

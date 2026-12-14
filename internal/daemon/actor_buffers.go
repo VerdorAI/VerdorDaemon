@@ -200,6 +200,10 @@ type attachResult struct {
 	attached             *corev1.WatchAttachedEvent   // 附着成功握手事件
 	replay               []*corev1.SessionServerFrame // 需在进入实时循环前重放的有序历史帧
 	gap                  *corev1.StreamGapEvent       // 若重放窗口存在不可恢复缺口则返回该事件
+	needsStoreReplay     bool                         // 环形缓冲未命中时，移交 WatchSession 流协程异步查 SQLite 重放（BUG 0108）
+	storeReplayAfterSeq  uint64                       // 需从 SQLite 重放的起始序号（不含）
+	storeReplayLatestSeq uint64                       // 附着瞬间会话最新序号快照
+	storeReplayEarliest  uint64                       // 内存环形缓冲最早序号快照（兜底 gap 提示）
 	err                  error                        // 重放查询过程中的非预期错误
 }
 
