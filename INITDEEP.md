@@ -120,3 +120,4 @@ buf generate proto                                  # 修改 proto/*.proto 后�
 - [plugin 知识索引](./internal/plugin/INITDEEP.md) — 多运行时插件宿主、`HostCallbackHub`、哈希授权、`secrets.json` 与 `importer/` 导入
 - [project 知识索引](./internal/project/INITDEEP.md) — 虚拟项目投影空间、原子挂载与范围仲裁
 - [workspace 知识索引](./internal/workspace/INITDEEP.md) — 工作区/外部文件预览、`@mention`、Git 缓存/Worktree 与目录监听
+
