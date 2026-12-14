@@ -37,7 +37,7 @@ func newFakeModeSwitchSession(extID string, mode string, emitFailOnClose bool) *
 				CurrentValue: mode,
 				Choices: []*corev1.SessionConfigChoice{
 					{Value: "default", Label: "默认"},
-					{Value: "yolo", Label: "全自动 (YOLO)"},
+					{Value: "yolo", Label: "完全权限"},
 				},
 			},
 		},
@@ -402,5 +402,125 @@ drainLoop:
 	}
 	if len(sessions[1].startedTurns) != 0 {
 		t.Fatalf("expected no continuation prompt when switching while idle, got %+v", sessions[1].startedTurns)
+	}
+}
+
+func TestSessionActorYOLOModeSwitchWhenIdleIsAsyncAndCoalescesSubmitTurn(t *testing.T) {
+	store := newMemStore()
+	reopenGate := make(chan struct{})
+	reopenStarted := make(chan struct{}, 1)
+	var (
+		mu       sync.Mutex
+		sessions []*fakeModeSwitchSession
+	)
+	provider := &mockConfigHarnessProvider{
+		factory: func(opts contracts.OpenSessionOptions) contracts.HarnessSession {
+			mu.Lock()
+			idx := len(sessions)
+			mu.Unlock()
+			if idx == 1 {
+				select {
+				case reopenStarted <- struct{}{}:
+				default:
+				}
+				<-reopenGate
+			}
+			extID := opts.ExternalSessionID
+			if extID == "" {
+				extID = "acp-ext-async-idle"
+			}
+			mode := "default"
+			if opts.HarnessOptions != nil && opts.HarnessOptions["mode"] != "" {
+				mode = opts.HarnessOptions["mode"]
+			}
+			sess := newFakeModeSwitchSession(extID, mode, false)
+			mu.Lock()
+			sessions = append(sessions, sess)
+			mu.Unlock()
+			return sess
+		},
+	}
+
+	pool := NewDaemonCorePool(CorePoolConfig{
+		Store:             store,
+		Harnesses:         provider,
+		DaemonEpoch:       "epoch-yolo-async-idle",
+		HeartbeatInterval: 30 * time.Second,
+	})
+	t.Cleanup(func() { _ = pool.Close(context.Background()) })
+
+	ctx := withClient(context.Background(), "desktop", "desk-1")
+	createResp, err := pool.CreateSession(ctx, &corev1.CreateSessionRequest{
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+		Title:         "YOLO Async Idle Switch Test",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessionID := createResp.GetSession().GetSessionId()
+
+	// SetConfigOption(yolo) 必须立即返回 Accepted，绝不被阻塞在慢速 OpenSession 上。
+	start := time.Now()
+	resp, err := pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   sessionID,
+		ClientCmdId: "cmd-async-idle-yolo",
+		Command: &corev1.SendSessionCommandRequest_SetConfigOption{
+			SetConfigOption: &corev1.SetSessionConfigOptionCommand{
+				OptionId: "mode",
+				Value:    "yolo",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SetConfigOption(yolo) idle async: %v", err)
+	}
+	if resp.GetStatus() != corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED {
+		t.Fatalf("expected ACCEPTED, got %v", resp.GetStatus())
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("expected async idle mode switch to return promptly, took %v", elapsed)
+	}
+
+	select {
+	case <-reopenStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for async reopen goroutine to start")
+	}
+
+	// 在后台重启尚未完成时发起 SubmitTurn，EnsureHarness 应等待异步重启收敛而非重复拉起第 3 个进程。
+	submitErrCh := make(chan error, 1)
+	go func() {
+		_, sErr := pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+			SessionId:   sessionID,
+			ClientCmdId: "cmd-turn-during-reopen",
+			Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+				SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "after yolo reopen"},
+			},
+		})
+		submitErrCh <- sErr
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	close(reopenGate)
+
+	select {
+	case sErr := <-submitErrCh:
+		if sErr != nil {
+			t.Fatalf("SubmitTurn after async reopen failed: %v", sErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timeout waiting for SubmitTurn to resume after async reopen")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sessions) != 2 {
+		t.Fatalf("expected exactly 2 harness sessions (no duplicate wake), got %d", len(sessions))
+	}
+	sessions[1].mu.Lock()
+	defer sessions[1].mu.Unlock()
+	if len(sessions[1].startedTurns) != 1 || sessions[1].startedTurns[0].Prompt != "after yolo reopen" {
+		t.Fatalf("expected SubmitTurn to run on reopened YOLO session, got %+v", sessions[1].startedTurns)
 	}
 }

@@ -164,6 +164,7 @@ type SessionActor struct {
 	approvalExecsMirror []*corev1.ApprovalExecution // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
 	runtimeStateMirror  *corev1.SessionRuntimeState // 权威 SessionRuntimeState 只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0112）
 	lastHibernateDone   chan struct{}               // 最近一次后台休眠收尾协程的完成通道（供新唤醒等待旧 session/close 收敛）
+	reopenDone          chan struct{}               // 当前后台异步重建 HarnessSession 的完成信号通道（供 EnsureHarness 等待收敛，避免并发双开）
 	evictDone          chan struct{}               // 冷淘汰从池映射表摘除完毕后关闭的完成信号通道
 	evictDoneOnce      sync.Once                   // 确保 evictDone 仅关闭一次
 	latestSandboxPaths []string                    // 最近一次同步的沙盒/挂载放行路径快照（供挂载重建判重与唤醒收紧）
@@ -1174,6 +1175,7 @@ func (a *SessionActor) pumpHarnessEvents(segRef *atomic.Uint64, gen uint64, src 
 func (a *SessionActor) loop() {
 	defer func() {
 		a.stopWorkspaceSyncTimer()
+		a.finishReopenWaiter()
 		close(a.doneCh)
 	}()
 

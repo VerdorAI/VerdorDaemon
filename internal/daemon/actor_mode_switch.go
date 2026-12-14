@@ -54,13 +54,20 @@ func (a *SessionActor) handlePermissionModeSwitch(
 		needsContinueTurn: a.session.ActiveTurnID != "",
 	}
 
-	// 场景 A：会话当前空闲，立刻原地重启底层 Harness 使目标权限生效，仅发射一次 config_options_updated，不落盘 system_notice。
+	// 场景 A：会话当前空闲，立刻持久化目标权限配置并在 Actor 主循环外异步重启底层 Harness，
+	// 立即返回 Accepted 避免因外部进程重启导致前端与 Actor 控制面卡死；仅发射一次 config_options_updated，不落盘 system_notice。
 	if a.session.ActiveTurnID == "" {
-		seq, err := a.reopenHarnessInPlace(ctx, pending.targetValue)
+		updatedOpts := contracts.EnsureYOLOPermissionModeOption(a.session.ConfigOptions, targetValue)
+		seq, _, err := a.persistConfigOptionsIfChanged(ctx, "", updatedOpts, "")
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		ackMsg := "permission mode switched"
+		a.startAsyncReopen(reopenHarnessSpec{
+			kind:       reopenKindModeIdle,
+			targetMode: pending.targetValue,
+			isYOLO:     pending.isYOLO,
+		})
+		ackMsg := "permission mode switch scheduled"
 		a.idemp.Put(cmdID, cmdAckRecord{seq: seq, turnID: "", message: ackMsg})
 		return &corev1.SendSessionCommandResponse{
 			Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,

@@ -485,7 +485,7 @@ func (s *piSession) buildConfigOptionsLocked() []*corev1.SessionConfigOption {
 			{Value: "plan", Label: "只读计划 (Plan)", Description: "仅允许只读检查工具，禁止修改文件或执行命令"},
 			{Value: "default", Label: "默认（按需确认）", Description: "修改文件或执行命令前请求确认"},
 			{Value: "accept-edits", Label: "自动编辑", Description: "自动放行文件编辑与写入，命令执行仍需确认"},
-			{Value: "yolo", Label: "全自动 (YOLO)", Description: "跳过工具审批，全程自动执行编辑与命令"},
+			{Value: "yolo", Label: "完全权限", Description: "跳过工具审批，全程自动执行编辑与命令"},
 		}
 	} else {
 		if curMode != "plan" {
@@ -493,7 +493,7 @@ func (s *piSession) buildConfigOptionsLocked() []*corev1.SessionConfigOption {
 		}
 		modeChoices = []*corev1.SessionConfigChoice{
 			{Value: "plan", Label: "只读计划 (Plan)", Description: "仅启用只读检查工具，切换模式需重启会话"},
-			{Value: "yolo", Label: "全自动 (YOLO)", Description: "开放全量内置工具执行，切换模式需重启会话"},
+			{Value: "yolo", Label: "完全权限", Description: "开放全量内置工具执行，切换模式需重启会话"},
 		}
 	}
 	out = append(out, &corev1.SessionConfigOption{

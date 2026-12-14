@@ -80,6 +80,34 @@ func (a *SessionActor) closeHarnessAsync(old contracts.HarnessSession, oldToken 
 	}()
 }
 
+// beginReopenWaiter 确保存在未关闭的异步重建完成通道，供循环外 EnsureHarness 等待收敛而非重复拉起子进程。
+func (a *SessionActor) beginReopenWaiter() {
+	a.metaMu.Lock()
+	if a.reopenDone == nil {
+		a.reopenDone = make(chan struct{})
+	}
+	a.metaMu.Unlock()
+}
+
+// finishReopenWaiter 关闭并清空当前异步重建完成通道，唤醒所有等待 EnsureHarness 的调用方。
+func (a *SessionActor) finishReopenWaiter() {
+	a.metaMu.Lock()
+	ch := a.reopenDone
+	a.reopenDone = nil
+	a.metaMu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+// currentReopenDone 返回当前在途异步重建的完成通道；无在途异步重建时返回 nil。
+func (a *SessionActor) currentReopenDone() <-chan struct{} {
+	a.metaMu.RLock()
+	ch := a.reopenDone
+	a.metaMu.RUnlock()
+	return ch
+}
+
 // startAsyncReopen 在 Actor 主循环内完成代次推进与旧句柄解绑，随后在循环外单飞 goroutine 中执行
 // 中断（如需要）、关闭旧句柄与 onReopenHarness，并将结果回投至 a.reopenResultCh（零主循环阻塞）。
 func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
@@ -89,6 +117,7 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 	a.pendingWorkspaceSync = nil
 	a.stopWorkspaceSyncTimer()
 	a.reopeningHarness = true
+	a.beginReopenWaiter()
 	a.harnessGen++
 	gen := a.harnessGen
 
@@ -155,19 +184,28 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 // handleReopenHarnessResult 在 SessionActor.loop() 内原子收敛异步重建结果：
 // 校验代次未过期、挂入新句柄、落盘配置项、启动事件泵并按需自动续跑。
 func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
-	if a.evicting || res.gen != a.harnessGen {
+	if a.evicting {
+		a.reopeningHarness = false
+		a.finishReopenWaiter()
 		if res.harness != nil || res.mcpToken != "" {
 			a.closeHarnessAsync(res.harness, res.mcpToken)
 		}
 		return
 	}
-	a.reopeningHarness = false
+	if res.gen != a.harnessGen {
+		if res.harness != nil || res.mcpToken != "" {
+			a.closeHarnessAsync(res.harness, res.mcpToken)
+		}
+		return
+	}
 
 	ctx, cancel := a.contextWithStop(defaultControlRPCTimeout)
 	defer cancel()
 
 	if res.err != nil {
 		a.setHarness(nil)
+		a.reopeningHarness = false
+		a.finishReopenWaiter()
 		a.publishRuntimeStateChanged()
 		slog.Warn("async harness reopen failed",
 			"session_id", a.sessionID,
@@ -185,6 +223,8 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 	a.setHarness(res.harness)
 	a.activeMCPToken = res.mcpToken
 	a.drainingTurnID = ""
+	a.reopeningHarness = false
+	a.finishReopenWaiter()
 	a.touchActivity()
 	a.publishRuntimeStateChanged()
 

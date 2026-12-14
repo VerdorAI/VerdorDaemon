@@ -150,7 +150,7 @@ func EnsureYOLOPermissionModeOption(opts []*corev1.SessionConfigOption, preferre
 				},
 				{
 					Value:       DefaultYOLOModeValue,
-					Label:       "全自动 (YOLO)",
+					Label:       "完全权限",
 					Description: "跳过常规工具审批，全程自动执行编辑与命令",
 				},
 			},
@@ -170,7 +170,7 @@ func EnsureYOLOPermissionModeOption(opts []*corev1.SessionConfigOption, preferre
 		yoloChoiceVal = DefaultYOLOModeValue
 		modeOpt.Choices = append(modeOpt.Choices, &corev1.SessionConfigChoice{
 			Value:       DefaultYOLOModeValue,
-			Label:       "全自动 (YOLO)",
+			Label:       "完全权限",
 			Description: "跳过常规工具审批，全程自动执行编辑与命令",
 		})
 	}

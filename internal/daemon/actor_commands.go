@@ -1031,7 +1031,8 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 	isModeOpt := !cmd.GetIsBool() && contracts.IsPermissionModeOption(matchedOpt, cmd.GetOptionId())
 
 	if a.harness == nil {
-		// BUG 0108: 休眠态切换权限模式直接持久化新配置，严禁先冷启动旧进程再杀掉重启。
+		// BUG 0108: 休眠态切换权限模式直接持久化新配置，严禁先冷启动旧进程再杀掉重启；
+		// 若当前正处于后台异步重启中（reopeningHarness），同步拉起新一代异步重启以覆盖旧目标权限。
 		if isModeOpt {
 			targetValue := strings.TrimSpace(cmd.GetValue())
 			if targetValue == "" {
@@ -1045,16 +1046,25 @@ func (a *SessionActor) handleSetConfigOption(ctx context.Context, cmdID string, 
 			if err != nil {
 				return nil, mapDomainError(err)
 			}
+			msg := "permission mode updated while dormant"
+			if a.reopeningHarness && a.onReopenHarness != nil {
+				a.startAsyncReopen(reopenHarnessSpec{
+					kind:       reopenKindModeIdle,
+					targetMode: targetValue,
+					isYOLO:     contracts.IsYOLOPermissionMode(targetValue),
+				})
+				msg = "permission mode switch rescheduled"
+			}
 			a.idemp.Put(cmdID, cmdAckRecord{
 				seq:     seq,
 				turnID:  "",
-				message: "permission mode updated while dormant",
+				message: msg,
 			})
 			return &corev1.SendSessionCommandResponse{
 				Status:  corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
 				Seq:     seq,
 				TurnId:  "",
-				Message: "permission mode updated while dormant",
+				Message: msg,
 			}, nil
 		}
 		if a.onEnsureHarness != nil {

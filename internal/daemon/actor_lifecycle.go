@@ -100,8 +100,24 @@ func (a *SessionActor) EnsureHarness(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return mapDomainError(err)
 	}
-	if a.currentHarness() != nil {
-		return nil
+	for {
+		if a.currentHarness() != nil {
+			return nil
+		}
+		reopenDone := a.currentReopenDone()
+		if reopenDone == nil {
+			break
+		}
+		select {
+		case <-reopenDone:
+		case <-a.doneCh:
+			if a.isEvicting() {
+				return errActorEvicting
+			}
+			return status.Error(codes.Unavailable, "session actor closed")
+		case <-ctx.Done():
+			return mapDomainError(ctx.Err())
+		}
 	}
 
 	a.wakeMu.Lock()
