@@ -83,6 +83,7 @@ type claudeSession struct {
 	turnUserUUID      string
 	toolNames         map[string]string
 	toolStartTimes    map[string]time.Time
+	toolArgTracker    *harness.ToolArgStreamTracker
 	pendingApprovals  map[string]claudePendingApproval
 	redoStack         []contracts.RollbackRedoToken
 	procDoneCh        chan struct{}
@@ -103,6 +104,7 @@ func newClaudeSession(sup *supervisor.ProcessSupervisor, cfg claudeLaunchConfig)
 		currentMode:       mapClaudeModeToVerdor(mapVerdorModeToClaude(cfg.InitialMode)),
 		toolNames:         make(map[string]string),
 		toolStartTimes:    make(map[string]time.Time),
+		toolArgTracker:    harness.NewToolArgStreamTracker(harness.ToolArgStreamTrackerOptions{}),
 		pendingApprovals:  make(map[string]claudePendingApproval),
 	}
 	if s.externalSessionID != "" {
@@ -322,6 +324,9 @@ func (s *claudeSession) StartTurn(ctx context.Context, input contracts.TurnInput
 	s.turnUserUUID = ""
 	clear(s.toolNames)
 	clear(s.toolStartTimes)
+	if s.toolArgTracker != nil {
+		s.toolArgTracker.Reset()
+	}
 	s.stateMu.Unlock()
 
 	s.emitter.BeginTurn(turnID)
@@ -1041,18 +1046,73 @@ func (s *claudeSession) handleSystemFrame(frame claudeInboundFrame) {
 	}
 }
 
+func (s *claudeSession) ensureToolArgTrackerLocked() *harness.ToolArgStreamTracker {
+	if s.toolArgTracker == nil {
+		s.toolArgTracker = harness.NewToolArgStreamTracker(harness.ToolArgStreamTrackerOptions{})
+	}
+	return s.toolArgTracker
+}
+
 func (s *claudeSession) handleStreamEventFrame(frame claudeInboundFrame) {
-	if frame.Event == nil || frame.Event.Delta == nil {
+	if frame.Event == nil {
 		return
 	}
 	parentTU := strings.TrimSpace(frame.ParentToolUseID)
 	emit := s.scopedEmitterForParentTool(parentTU)
+	subID := ""
+	if parentTU != "" {
+		subID = "claude-task:" + parentTU
+	}
+	streamKey := fmt.Sprintf("%s:%d", parentTU, frame.Event.Index)
 
+	switch frame.Event.Type {
+	case "content_block_start":
+		blk := frame.Event.ContentBlock
+		if blk == nil || blk.Type != "tool_use" || strings.TrimSpace(blk.ID) == "" {
+			return
+		}
+		s.stateMu.Lock()
+		turnID := s.activeTurnID
+		events := s.ensureToolArgTrackerLocked().Start(streamKey, blk.ID, blk.Name, turnID, subID, parentTU)
+		s.stateMu.Unlock()
+		for _, ev := range events {
+			if subID != "" && ev.RecognitionTier == "" {
+				ev.RecognitionTier = "meta_transcript"
+			}
+			s.emitter.Emit(ev)
+		}
+		return
+
+	case "content_block_stop":
+		s.stateMu.Lock()
+		if s.toolArgTracker != nil {
+			s.toolArgTracker.Stop(streamKey)
+		}
+		s.stateMu.Unlock()
+		return
+	}
+
+	if frame.Event.Delta == nil {
+		return
+	}
 	switch frame.Event.Delta.Type {
 	case "text_delta":
 		emit.EmitText("", frame.Event.Delta.Text)
 	case "thinking_delta":
 		emit.EmitThinking("", frame.Event.Delta.Thinking)
+	case "input_json_delta":
+		if frame.Event.Delta.PartialJSON == "" {
+			return
+		}
+		s.stateMu.Lock()
+		events := s.ensureToolArgTrackerLocked().AppendDelta(streamKey, frame.Event.Delta.PartialJSON)
+		s.stateMu.Unlock()
+		for _, ev := range events {
+			if subID != "" && ev.RecognitionTier == "" {
+				ev.RecognitionTier = "meta_transcript"
+			}
+			s.emitter.Emit(ev)
+		}
 	}
 }
 
@@ -1079,7 +1139,13 @@ func (s *claudeSession) handleAssistantFrame(frame claudeInboundFrame) {
 			}
 			s.stateMu.Lock()
 			s.toolNames[block.ID] = block.Name
-			s.toolStartTimes[block.ID] = time.Now()
+			tracker := s.ensureToolArgTrackerLocked()
+			if ts, ok := tracker.ConsumeStartTime(block.ID); ok {
+				s.toolStartTimes[block.ID] = ts
+			} else if _, exists := s.toolStartTimes[block.ID]; !exists {
+				s.toolStartTimes[block.ID] = time.Now()
+			}
+			tracker.MarkStarted(block.ID)
 			s.stateMu.Unlock()
 			emit.EmitToolStart(block.ID, block.Name, inJSON)
 

@@ -15,6 +15,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -107,9 +108,8 @@ type piSession struct {
 	toolStartTimes          map[string]time.Time         // 记录各工具调用启动时间以补齐执行耗时
 	toolPartialOutput       map[string]string            // 追踪无 delta 仅推全量局部输出的工具上次前缀
 	streamTextByIdx         map[int]string               // 追踪缺失/补偿文本块的累计前缀（防重叠重复发射）
-	streamThinkingByIdx     map[int]string               // 追踪思考块的累计前缀
-	toolStreams             map[int]*piToolStream        // 当前助手消息内按 contentIndex 隔离的参数流
-	preparedToolCalls       map[string]bool              // 记录已在 toolcall_start 阶段预发工具事件的 callID
+	streamThinkingByIdx     map[int]string                  // 追踪思考块的累计前缀
+	toolArgTracker          *harness.ToolArgStreamTracker   // 统一工具参数流式追踪器（占位、路径补全与长编辑进度节流）
 	queuedSteering          []string                     // 最近一次 queue_update 返回的待投递 steer 列表
 	queuedFollowUp          []string                     // 最近一次 queue_update 返回的待投递 followUp 列表
 	cachedCommands          []*corev1.SlashCommandInfo   // 最近一次 get_commands 拉取并过滤后的命令缓存
@@ -605,6 +605,7 @@ func (s *piSession) signalBridgeReady() {
 func (s *piSession) resetTurnStreamStateLocked() {
 	clear(s.streamTextByIdx)
 	clear(s.streamThinkingByIdx)
-	clear(s.preparedToolCalls)
-	clear(s.toolStreams)
+	if s.toolArgTracker != nil {
+		s.toolArgTracker.Reset()
+	}
 }

@@ -103,6 +103,9 @@ func NewConnectHTTP1HandlerWithOptions(svcs Services, opts ConnectHTTP1Options) 
 	if svcs.Notice != nil {
 		h.registerService(&corev1.NoticeService_ServiceDesc, svcs.Notice)
 	}
+	if svcs.Callback != nil {
+		h.registerService(&corev1.CallbackService_ServiceDesc, svcs.Callback)
+	}
 	if svcs.Session != nil {
 		h.registerService(&corev1.SessionService_ServiceDesc, svcs.Session)
 	}

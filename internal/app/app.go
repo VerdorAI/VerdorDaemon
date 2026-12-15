@@ -133,6 +133,7 @@ type Runtime struct {
 	supervisor      *supervisor.ProcessSupervisor // 进程组隔离与回收监管器
 	background      *background.BackgroundManager // 后台进程与终端任务管理器
 	noticeBus       *daemon.NoticeBus             // 全局系统通知事件总线
+	callbackBus     *daemon.CallbackBus           // 纯内存瞬时回调事件总线（CallbackService）
 	projects        contracts.ProjectManager      // 虚拟项目空间与项目库白名单管理器
 	skills          contracts.SkillRegistry       // 多源动态 Skill 注册表
 	mcpBridge       contracts.MCPBridge           // 会话作用域 verdor-mcp-bridge 聚合网关
@@ -349,6 +350,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	r.supervisor = sup
 
 	r.noticeBus = daemon.NewNoticeBus(r.daemonEpoch, r.deps.HeartbeatInterval)
+	r.callbackBus = daemon.NewCallbackBus(r.daemonEpoch, r.deps.HeartbeatInterval)
 	if workspace, ok := r.deps.Workspace.(interface {
 		SetNoticePublisher(func(*corev1.WorkspaceFsChangedNotice))
 		io.Closer
@@ -552,6 +554,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		ExternalPurgeWorker:   purgeWorker,
 		Background:            bg,
 		NoticeBus:             r.noticeBus,
+		CallbackBus:           r.callbackBus,
 		DaemonEpoch:           r.daemonEpoch,
 		HeartbeatInterval:     r.deps.HeartbeatInterval,
 		SubscriberBufSize:     r.deps.SubscriberBufSize,
@@ -822,6 +825,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			UpdateOps:          r.deps.UpdateOps,
 		}),
 		Notice:     daemon.NewNoticeServer(r.noticeBus),
+		Callback:   daemon.NewCallbackServer(r.callbackBus),
 		Session:    daemon.NewSessionServer(r.corePool),
 		Background: r.background,
 		Workspace:  wsServer,

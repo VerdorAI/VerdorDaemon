@@ -3,11 +3,13 @@ package external
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -22,6 +24,8 @@ type streamJSONEnvelope struct {
 	SessionID       string          `json:"session_id,omitempty"`         // 代理上报的会话 ID
 	ConversationID  string          `json:"conversation_id,omitempty"`    // Antigravity 对话 ID（可作外部会话 ID）
 	Text            string          `json:"text,omitempty"`               // 顶层直接携带的文本内容
+	Index           int             `json:"index,omitempty"`              // Anthropic 风格内容块索引（用于关联 input_json_delta）
+	ContentBlock    json.RawMessage `json:"content_block,omitempty"`      // content_block_start 载荷 JSON
 	Delta           json.RawMessage `json:"delta,omitempty"`              // 增量负载 JSON（文本字符串或结构体）
 	Content         json.RawMessage `json:"content,omitempty"`            // 工具输出或消息内容原始 JSON
 	Event           json.RawMessage `json:"event,omitempty"`              // 嵌套的流式事件原始 JSON
@@ -156,8 +160,14 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 	case "stream_event":
 		s.handleStreamEventPayload(env.Event, subID, parentTCID, nowMs)
 
+	case "content_block_start":
+		s.handleContentBlockStart(env.Index, env.ContentBlock, subID, parentTCID)
+
 	case "content_block_delta":
-		s.handleDeltaPayload(env.Delta, subID, parentTCID, nowMs)
+		s.handleDeltaPayload(env.Index, env.Delta, subID, parentTCID, nowMs)
+
+	case "content_block_stop":
+		s.handleContentBlockStop(env.Index, subID)
 
 	case "text", "text_delta":
 		text := utility.FirstNonBlank(env.Text, extractStringFromRaw(env.Delta))
@@ -188,6 +198,8 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 
 	case "tool_use", "tool_call":
 		toolName := utility.FirstNonBlank(env.ToolName, env.Name)
+		toolCallID := utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID)
+		s.recordToolStart(toolCallID)
 		recTier := ""
 		if subID != "" {
 			recTier = "meta_transcript"
@@ -196,7 +208,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		}
 		s.emit(contracts.CanonicalEvent{
 			Kind:             contracts.CanonicalEventToolCallStarted,
-			ToolCallID:       utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID),
+			ToolCallID:       toolCallID,
 			ToolName:         toolName,
 			InputJSON:        rawJSONToString(env.Input),
 			SubagentID:       subID,
@@ -207,12 +219,15 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 
 	case "tool_result":
 		output := utility.FirstNonBlank(extractStringFromRaw(env.Output), extractStringFromRaw(env.Content), env.Result)
+		toolCallID := utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID)
+		durMs := s.consumeToolDurationMs(toolCallID)
 		s.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventToolCallCompleted,
-			ToolCallID:      utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID),
+			ToolCallID:      toolCallID,
 			ToolName:        utility.FirstNonBlank(env.ToolName, env.Name),
 			Output:          output,
 			IsError:         env.IsError,
+			DurationMs:      durMs,
 			SubagentID:      subID,
 			TimestampUnixMs: nowMs,
 		})
@@ -313,30 +328,123 @@ func (s *antigravityStreamSession) ensureMetaSubagentAnnounced(virtualID, parent
 	})
 }
 
+func (s *antigravityStreamSession) ensureToolArgTrackerLocked() *harness.ToolArgStreamTracker {
+	if s.toolArgTracker == nil {
+		s.toolArgTracker = harness.NewToolArgStreamTracker(harness.ToolArgStreamTrackerOptions{})
+	}
+	return s.toolArgTracker
+}
+
+func (s *antigravityStreamSession) recordToolStart(toolCallID string) {
+	if toolCallID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.toolStartTimes == nil {
+		s.toolStartTimes = make(map[string]time.Time)
+	}
+	tracker := s.ensureToolArgTrackerLocked()
+	if ts, ok := tracker.ConsumeStartTime(toolCallID); ok {
+		s.toolStartTimes[toolCallID] = ts
+	} else if _, exists := s.toolStartTimes[toolCallID]; !exists {
+		s.toolStartTimes[toolCallID] = time.Now()
+	}
+	tracker.MarkStarted(toolCallID)
+	s.mu.Unlock()
+}
+
+func (s *antigravityStreamSession) consumeToolDurationMs(toolCallID string) int64 {
+	if toolCallID == "" {
+		return 0
+	}
+	s.mu.Lock()
+	ts, ok := s.toolStartTimes[toolCallID]
+	delete(s.toolStartTimes, toolCallID)
+	if !ok && s.toolArgTracker != nil {
+		ts, ok = s.toolArgTracker.ConsumeStartTime(toolCallID)
+	}
+	s.mu.Unlock()
+	if !ok || ts.IsZero() {
+		return 0
+	}
+	if d := time.Since(ts).Milliseconds(); d > 0 {
+		return d
+	}
+	return 0
+}
+
+func agyToolStreamKey(subID string, index int) string {
+	return subID + ":" + strconv.Itoa(index)
+}
+
+func (s *antigravityStreamSession) handleContentBlockStart(index int, raw json.RawMessage, subID, parentTCID string) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	var blk struct {
+		Type string `json:"type"`
+		ID   string `json:"id,omitempty"`
+		Name string `json:"name,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &blk); err != nil || blk.Type != "tool_use" || strings.TrimSpace(blk.ID) == "" {
+		return
+	}
+	s.mu.Lock()
+	turnID := ""
+	if s.activeTurn != nil {
+		turnID = s.activeTurn.id
+	}
+	events := s.ensureToolArgTrackerLocked().Start(agyToolStreamKey(subID, index), blk.ID, blk.Name, turnID, subID, parentTCID)
+	s.mu.Unlock()
+
+	for _, ev := range events {
+		if subID != "" && ev.RecognitionTier == "" {
+			ev.RecognitionTier = "meta_transcript"
+		}
+		s.emit(ev)
+	}
+}
+
+func (s *antigravityStreamSession) handleContentBlockStop(index int, subID string) {
+	s.mu.Lock()
+	if s.toolArgTracker != nil {
+		s.toolArgTracker.Stop(agyToolStreamKey(subID, index))
+	}
+	s.mu.Unlock()
+}
+
 func (s *antigravityStreamSession) handleStreamEventPayload(raw json.RawMessage, subID, parentTCID string, nowMs int64) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return
 	}
 	var inner struct {
-		Type  string          `json:"type"`
-		Delta json.RawMessage `json:"delta,omitempty"`
+		Type         string          `json:"type"`
+		Index        int             `json:"index,omitempty"`
+		ContentBlock json.RawMessage `json:"content_block,omitempty"`
+		Delta        json.RawMessage `json:"delta,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &inner); err != nil {
 		return
 	}
-	if inner.Type == "content_block_delta" {
-		s.handleDeltaPayload(inner.Delta, subID, parentTCID, nowMs)
+	switch inner.Type {
+	case "content_block_start":
+		s.handleContentBlockStart(inner.Index, inner.ContentBlock, subID, parentTCID)
+	case "content_block_delta":
+		s.handleDeltaPayload(inner.Index, inner.Delta, subID, parentTCID, nowMs)
+	case "content_block_stop":
+		s.handleContentBlockStop(inner.Index, subID)
 	}
 }
 
-func (s *antigravityStreamSession) handleDeltaPayload(raw json.RawMessage, subID, parentTCID string, nowMs int64) {
+func (s *antigravityStreamSession) handleDeltaPayload(index int, raw json.RawMessage, subID, parentTCID string, nowMs int64) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return
 	}
 	var d struct {
-		Type     string `json:"type"`
-		Text     string `json:"text,omitempty"`
-		Thinking string `json:"thinking,omitempty"`
+		Type        string `json:"type"`
+		Text        string `json:"text,omitempty"`
+		Thinking    string `json:"thinking,omitempty"`
+		PartialJSON string `json:"partial_json,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return
@@ -361,6 +469,19 @@ func (s *antigravityStreamSession) handleDeltaPayload(raw json.RawMessage, subID
 				ParentToolCallID: parentTCID,
 				TimestampUnixMs:  nowMs,
 			})
+		}
+	case "input_json_delta":
+		if d.PartialJSON == "" {
+			return
+		}
+		s.mu.Lock()
+		events := s.ensureToolArgTrackerLocked().AppendDelta(agyToolStreamKey(subID, index), d.PartialJSON)
+		s.mu.Unlock()
+		for _, ev := range events {
+			if subID != "" && ev.RecognitionTier == "" {
+				ev.RecognitionTier = "meta_transcript"
+			}
+			s.emit(ev)
 		}
 	}
 }
@@ -415,6 +536,7 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 				})
 			}
 		case "tool_use":
+			s.recordToolStart(blk.ID)
 			recTier := ""
 			if subID != "" {
 				recTier = "meta_transcript"

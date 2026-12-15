@@ -2,13 +2,13 @@
 
 ## 职责与入口
 
-承担 `VerdorDaemon` 的进程装配、多会话 Actor 调度、跨端 HITL 审批仲裁、全局通知总线与单写者 SQLite 持久化。主要入口为 `cmd/verdor/main.go`、`internal/app/app.go`（`NewRuntime` / `RunCLI`）、`internal/contracts/`、`internal/daemon/`（`DaemonCorePool` / `SessionActor` / `ApprovalBroker` / `NoticeBus`）及 `internal/storage/sqlite.go`（`Open` / `SQLiteStore`）。
+承担 `VerdorDaemon` 的进程装配、多会话 Actor 调度、跨端 HITL 审批仲裁、全局通知总线、纯内存瞬时回调总线与单写者 SQLite 持久化。主要入口为 `cmd/verdor/main.go`、`internal/app/app.go`（`NewRuntime` / `RunCLI`）、`internal/contracts/`、`internal/daemon/`（`DaemonCorePool` / `SessionActor` / `ApprovalBroker` / `NoticeBus` / `CallbackBus`）及 `internal/storage/sqlite.go`（`Open` / `SQLiteStore`）。
 
 ## 依赖与数据流
 
 - 允许依赖方向：`cmd/verdor` → `internal/app` → `internal/daemon`、`internal/storage`、`internal/contracts`、`gen/verdor/core/v1`；`internal/daemon` 仅依赖 `internal/contracts`、`internal/background`、`internal/preview` 与 `gen/verdor/core/v1`；`internal/storage` 仅依赖 `internal/contracts` 与 `gen/verdor/core/v1`。
 - 禁止反向依赖：`internal/contracts` 严禁引入任何 `internal/*` 实现包；`internal/daemon` 不得直接 `import` `internal/storage`、`internal/config`、`internal/harness`、`internal/plugin`、`internal/project`、`internal/skills` 或 `internal/mcpbridge`，一切协作经 `internal/contracts` 接口由 `internal/app` 接线。
-- 数据流：gRPC 请求 → `internal/daemon/grpc_*.go` → `DaemonCorePool` → 单会话协程 `SessionActor`（分配单调 `seq` + `CommitTurnTx` / `AppendEventTx` 落盘 `SQLiteStore` + 2048 帧环形缓冲扇出）→ `WatchSession` / `NoticeBus`。
+- 数据流：gRPC 请求 → `internal/daemon/grpc_*.go` → `DaemonCorePool` → 单会话协程 `SessionActor`（持久事件分配单调 `seq` + `CommitTurnTx` / `AppendEventTx` 落盘 `SQLiteStore` + 2048 帧环形缓冲扇出至 `WatchSession` / `NoticeBus`；瞬时编辑进度事件绕过 SQLite 直推 `CallbackBus` 经 `CallbackService.SubscribeCallbacks` 扇出）。
 
 ## 边界约束
 

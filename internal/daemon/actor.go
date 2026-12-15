@@ -25,6 +25,7 @@ type SessionActorConfig struct {
 	Store                         contracts.Store                                                                                                                                           // SQLite 持久化接口；为 nil 时仅更新内存状态与环形缓冲
 	Approvals                     *ApprovalBroker                                                                                                                                           // 跨端审批仲裁器；为 nil 时 ResolveApproval 返回前置条件失败
 	NoticeBus                     *NoticeBus                                                                                                                                                // 全局通知总线；为 nil 时跳过全局会话及审批通知广播
+	CallbackBus                   *CallbackBus                                                                                                                                              // 纯内存瞬时回调总线；为 nil 时跳过 CallbackService 实时进度扇出
 	Projects                      contracts.ProjectManager                                                                                                                                  // 可选虚拟项目管理器，用于实时事件路径还原与拓扑同步
 	Skills                        contracts.SkillRegistry                                                                                                                                   // 可选动态 Skill 注册表，用于 Turn 前置增量索引注入（通道 B）
 	ProjectionDir                 string                                                                                                                                                    // 虚拟项目投影根目录绝对路径（为空时默认取 Session.EffectiveCWD）
@@ -77,6 +78,7 @@ type SessionActor struct {
 	store                         contracts.Store                                                                                 // SQLite 持久化契约
 	approvals                     *ApprovalBroker                                                                                 // 工具审批仲裁器
 	noticeBus                     *NoticeBus                                                                                      // 全局通知总线
+	callbackBus                   *CallbackBus                                                                                    // 纯内存瞬时回调总线（绝不落盘）
 	projects                      contracts.ProjectManager                                                                        // 虚拟项目管理器
 	skills                        contracts.SkillRegistry                                                                         // 动态 Skill 注册表（用于 Turn 增量差集消费）
 	onResolveMountApproval           func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error) // 内置挂载与需审批插件工具裁决回调
@@ -118,6 +120,7 @@ type SessionActor struct {
 	harnessGen             uint64                                      // 底层 HarnessSession 代次号，用于隔离热重启/休眠时旧连接吐出的残留事件
 	harnessPumpSegID       *atomic.Uint64                              // 当前活跃事件泵绑定的运行段号（仅在首次 0->1 懒回填时原地晋升，换段时创建新实例隔离旧泵）
 	activeToolCalls          map[string]struct{}                         // 当前轮次在途执行中的工具调用复合键（subagentID + "\x00" + toolCallID）集合（用于安全边界判定）
+	toolStartUnixMs          map[string]int64                            // 当前轮次各工具调用首次进入流式/执行阶段的毫秒时间戳（用于校准完整端到端耗时）
 	boundApprovalToolCallIDs map[string]string                           // 当前轮次已绑定到上游真实 ToolCallID 的外部审批映射（approvalID -> toolCallID），避免并发同名调用冲突
 	harnessApprovalIDs       map[string]struct{}                         // 当前轮次来自底层 Harness 的待审批 ID 集合（与受控挂载审批严格隔离）
 	approvalExecutions       map[string]*corev1.ApprovalExecution        // 审批副作用执行权威状态表（仅由 Actor 主循环独占读写，BUG 0107）
@@ -309,6 +312,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		store:                         cfg.Store,
 		approvals:                     cfg.Approvals,
 		noticeBus:                     cfg.NoticeBus,
+		callbackBus:                   cfg.CallbackBus,
 		projects:                      cfg.Projects,
 		skills:                        cfg.Skills,
 		onResolveMountApproval:           cfg.OnResolveMountApproval,
@@ -340,6 +344,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		segmentCount:                  rec.SegmentCount,
 		continuationReadOnly:          cfg.ContinuationReadOnly,
 		activeToolCalls:               make(map[string]struct{}),
+		toolStartUnixMs:               make(map[string]int64),
 		boundApprovalToolCallIDs:      make(map[string]string),
 		harnessApprovalIDs:            make(map[string]struct{}),
 		approvalExecutions:            make(map[string]*corev1.ApprovalExecution),

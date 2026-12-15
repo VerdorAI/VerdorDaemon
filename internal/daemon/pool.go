@@ -103,6 +103,7 @@ type CorePoolConfig struct {
 	Plugins                 contracts.PluginToolRuntime          // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
 	Background              *background.BackgroundManager        // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
 	NoticeBus               *NoticeBus                           // 全局通知总线；为 nil 时构造内部默认实例
+	CallbackBus             *CallbackBus                         // 纯内存瞬时回调总线；为 nil 时构造内部默认实例
 	DaemonEpoch             string                               // 当前守护进程启动纪元标识
 	HeartbeatInterval       time.Duration                        // 会话流与通知流心跳间隔；小于等于 0 时采用各组件默认值
 	SubscriberBufSize       int                                  // 会话订阅者有界发送队列容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
@@ -130,6 +131,7 @@ type DaemonCorePool struct {
 	plugins                 contracts.PluginToolRuntime          // 插件 AI 工具发现与执行运行时（受 mu 保护）
 	background              *background.BackgroundManager        // 后台 PTY 进程管理器
 	noticeBus               *NoticeBus                           // 守护进程全局通知总线
+	callbackBus             *CallbackBus                         // 守护进程纯内存瞬时回调总线
 	approvals               *ApprovalBroker                      // 跨端工具审批 First-Decision-Wins 仲裁器
 	rollbackFactory         contracts.RollbackCoordinatorFactory // 跨层注入的回退薄封装协调器工厂
 	workspaceCheckpointer   contracts.WorkspaceCheckpointer      // 跨层注入的宿主工作区文件检查点引擎
@@ -204,6 +206,10 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if noticeBus == nil {
 		noticeBus = NewNoticeBus(cfg.DaemonEpoch, cfg.HeartbeatInterval)
 	}
+	callbackBus := cfg.CallbackBus
+	if callbackBus == nil {
+		callbackBus = NewCallbackBus(cfg.DaemonEpoch, cfg.HeartbeatInterval)
+	}
 	maxSubSessions := cfg.MaxSubSessionsPerParent
 	if maxSubSessions <= 0 {
 		maxSubSessions = contracts.DefaultMaxSubSessionsPerParent
@@ -226,6 +232,7 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		plugins:                 cfg.Plugins,
 		background:              cfg.Background,
 		noticeBus:               noticeBus,
+		callbackBus:             callbackBus,
 		approvals:               NewApprovalBroker(cfg.Store),
 		continuationPreviews:    newContinuationPreviewCache(),
 		continuationEnabled:     true,
@@ -328,6 +335,11 @@ func (p *DaemonCorePool) resolveMaxRollbackCheckpointsWithSettings(
 // NoticeBus 返回当前池关联的全局 [NoticeBus] 实例。
 func (p *DaemonCorePool) NoticeBus() *NoticeBus {
 	return p.noticeBus
+}
+
+// CallbackBus 返回当前池关联的纯内存瞬时回调总线 [CallbackBus]。
+func (p *DaemonCorePool) CallbackBus() *CallbackBus {
+	return p.callbackBus
 }
 
 // Approvals 返回当前池共享的 [ApprovalBroker] 审批仲裁器。
@@ -680,6 +692,9 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 	if p.noticeBus != nil {
 		p.noticeBus.Close()
 	}
+	if p.callbackBus != nil {
+		p.callbackBus.Close()
+	}
 	return errors.Join(errs...)
 }
 
@@ -951,6 +966,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		Store:                         p.store,
 		Approvals:                     p.approvals,
 		NoticeBus:                     p.noticeBus,
+		CallbackBus:                   p.callbackBus,
 		QuotaObserver:                 p.quotaObserver,
 		Projects:                      pm,
 		Skills:                        skills,

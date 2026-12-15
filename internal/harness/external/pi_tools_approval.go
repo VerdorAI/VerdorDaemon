@@ -21,7 +21,16 @@ func (s *piSession) handleToolExecutionStart(env piEventEnvelope) {
 	}
 	s.stateMu.Lock()
 	if env.ToolCallID != "" {
-		s.toolStartTimes[env.ToolCallID] = time.Now()
+		if s.toolArgTracker != nil {
+			if ts, ok := s.toolArgTracker.ConsumeStartTime(env.ToolCallID); ok {
+				s.toolStartTimes[env.ToolCallID] = ts
+			} else if _, exists := s.toolStartTimes[env.ToolCallID]; !exists {
+				s.toolStartTimes[env.ToolCallID] = time.Now()
+			}
+			s.toolArgTracker.MarkStarted(env.ToolCallID)
+		} else {
+			s.toolStartTimes[env.ToolCallID] = time.Now()
+		}
 		delete(s.toolPartialOutput, env.ToolCallID)
 	}
 	turnID := s.activeTurnID

@@ -54,6 +54,8 @@ type antigravityStreamSession struct {
 	activeTurn        *activeTurnState                 // 当前活跃交互回合；空闲时为 nil
 	lastContextWindow *contracts.ContextWindowSnapshot // 最近单步真实上下文窗口占用快照
 	metaSubagents     map[string]struct{}              // 已宣告过的 stream-json L2 虚拟子代理 ID（"meta:<parentToolUseId>"）集合
+	toolArgTracker    *harness.ToolArgStreamTracker    // 工具参数流式追踪器（首字节占位、路径补全与长编辑进度节流）
+	toolStartTimes    map[string]time.Time             // 工具调用真实起始时间表（保留自参数流首个分片开始的耗时）
 	closing           bool                             // 标记会话正在执行 Close
 	closed            bool                             // 标记会话已停止并关闭事件发送
 	exited            bool                             // 标记底层子进程已结束运行
@@ -138,6 +140,10 @@ func (s *antigravityStreamSession) StartTurn(ctx context.Context, input contract
 	}
 	s.activeTurn = turn
 	s.boundary = streamBoundary{}
+	if s.toolArgTracker != nil {
+		s.toolArgTracker.Reset()
+	}
+	clear(s.toolStartTimes)
 	s.mu.Unlock()
 
 	promptText := input.Prompt
@@ -218,6 +224,10 @@ func (s *antigravityStreamSession) clearTurn(turn *activeTurnState) {
 	s.mu.Lock()
 	if s.activeTurn == turn {
 		s.activeTurn = nil
+		if s.toolArgTracker != nil {
+			s.toolArgTracker.Reset()
+		}
+		clear(s.toolStartTimes)
 	}
 	s.mu.Unlock()
 	select {

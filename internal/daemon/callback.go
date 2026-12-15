@@ -1,0 +1,249 @@
+package daemon
+
+import (
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// 回调总线默认心跳周期与单订阅者有界队列容量。
+const (
+	defaultCallbackHeartbeatInterval = 25 * time.Second // SubscribeCallbacks 流默认应用层心跳周期
+	callbackSubscriberQueueSize      = 128              // 单个回调订阅者的有界瞬时帧队列容量（满载时丢弃最旧瞬时帧）
+)
+
+// ==============================
+// 导出瞬时回调总线与发布接口
+// ==============================
+
+// CallbackBus 承载守护进程到客户端的纯内存、零持久化长连接回调流（CallbackService.SubscribeCallbacks）。
+//
+// 与 [NoticeBus] 和 [SessionActor] 的持久化事件流严格解耦：
+//   - 不写 SQLite，不消耗 WatchSession 序列号，不保留历史回放窗口；
+//   - 按 session_id 与 topic 白名单在内存中轻量过滤扇出；
+//   - 当某个订阅者消费偏慢导致队列满载时，仅丢弃该订阅者队列中最旧的瞬时帧并投递最新帧，
+//     绝不阻塞生产者，也不因瞬时 UI 补充帧断开长连接。
+type CallbackBus struct {
+	corev1.UnimplementedCallbackServiceServer
+
+	daemonEpoch       string        // 当前守护进程启动纪元标识
+	heartbeatInterval time.Duration // 定期发送心跳帧的时间间隔
+
+	nextSubID atomic.Uint64 // 递增生成订阅者唯一 ID 的原子计数器
+
+	mu      sync.RWMutex                   // 保护序列号、关闭态与订阅者集合的读写锁
+	nextID  uint64                         // 单调递增的 callback_id
+	subs    map[uint64]*callbackSubscriber // 当前活跃的回调流订阅者集合
+	closed  bool                           // 标记总线是否已关闭
+	closeCh chan struct{}                  // 总线关闭时广播退出的信号通道
+}
+
+// NewCallbackBus 创建并初始化绑定 daemonEpoch 的 [CallbackBus] 实例。
+// 当 heartbeatInterval 小于等于 0 时，默认回退为 25 秒。
+func NewCallbackBus(daemonEpoch string, heartbeatInterval time.Duration) *CallbackBus {
+	if heartbeatInterval <= 0 {
+		heartbeatInterval = defaultCallbackHeartbeatInterval
+	}
+	return &CallbackBus{
+		daemonEpoch:       daemonEpoch,
+		heartbeatInterval: heartbeatInterval,
+		subs:              make(map[uint64]*callbackSubscriber),
+		closeCh:           make(chan struct{}),
+	}
+}
+
+// Close 幂等地关闭回调总线，并通知所有活跃的 SubscribeCallbacks 流优雅退出。
+func (b *CallbackBus) Close() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if !b.closed {
+		b.closed = true
+		close(b.closeCh)
+	}
+	b.mu.Unlock()
+}
+
+// PublishToolEditProgress 向匹配的活跃回调订阅者扇出一条长耗时文件编辑进度帧。
+// b 或 cb 为 nil、或总线已关闭时返回 nil。
+func (b *CallbackBus) PublishToolEditProgress(
+	sessionID, turnID string,
+	timestampUnixMs int64,
+	cb *corev1.ToolEditProgressCallback,
+) *corev1.CallbackFrame {
+	if b == nil || cb == nil {
+		return nil
+	}
+	if timestampUnixMs <= 0 {
+		timestampUnixMs = time.Now().UnixMilli()
+	}
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil
+	}
+	b.nextID++
+	frame := &corev1.CallbackFrame{
+		CallbackId:      b.nextID,
+		TimestampUnixMs: timestampUnixMs,
+		SessionId:       sessionID,
+		TurnId:          turnID,
+		Topic:           corev1.CallbackTopic_CALLBACK_TOPIC_TOOL_EDIT_PROGRESS,
+		Payload: &corev1.CallbackFrame_ToolEditProgress{
+			ToolEditProgress: cb,
+		},
+	}
+	targets := make([]*callbackSubscriber, 0, len(b.subs))
+	for _, sub := range b.subs {
+		if sub.matches(sessionID, frame.Topic) {
+			targets = append(targets, sub)
+		}
+	}
+	b.mu.Unlock()
+
+	for _, sub := range targets {
+		sub.enqueueDropOldest(frame)
+	}
+	return frame
+}
+
+// SubscribeCallbacks 实现 [corev1.CallbackServiceServer] 服务端长流订阅接口。
+//
+// 建连后立即下发首帧心跳确认通道就绪，随后按 req.session_id 与 req.topics 过滤并实时推送回调帧。
+func (b *CallbackBus) SubscribeCallbacks(
+	req *corev1.SubscribeCallbacksRequest,
+	stream corev1.CallbackService_SubscribeCallbacksServer,
+) error {
+	var (
+		sessionFilter string
+		topicAllow    map[corev1.CallbackTopic]struct{}
+	)
+	if req != nil {
+		sessionFilter = strings.TrimSpace(req.GetSessionId())
+		for _, t := range req.GetTopics() {
+			if t == corev1.CallbackTopic_CALLBACK_TOPIC_UNSPECIFIED {
+				continue
+			}
+			if topicAllow == nil {
+				topicAllow = make(map[corev1.CallbackTopic]struct{}, len(req.GetTopics()))
+			}
+			topicAllow[t] = struct{}{}
+		}
+	}
+
+	sub := &callbackSubscriber{
+		id:            b.nextSubID.Add(1),
+		sessionFilter: sessionFilter,
+		topicAllow:    topicAllow,
+		ch:            make(chan *corev1.CallbackFrame, callbackSubscriberQueueSize),
+	}
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return status.Error(codes.Unavailable, "daemon shutting down")
+	}
+	b.subs[sub.id] = sub
+	b.mu.Unlock()
+
+	defer func() {
+		sub.closed.Store(true)
+		b.mu.Lock()
+		delete(b.subs, sub.id)
+		b.mu.Unlock()
+	}()
+
+	// 首帧立即下发心跳确认回调通道就绪。
+	if err := stream.Send(&corev1.CallbackFrame{
+		CallbackId:      0,
+		TimestampUnixMs: time.Now().UnixMilli(),
+		Topic:           corev1.CallbackTopic_CALLBACK_TOPIC_UNSPECIFIED,
+		Payload: &corev1.CallbackFrame_Heartbeat{
+			Heartbeat: &corev1.CallbackHeartbeat{DaemonEpoch: b.daemonEpoch},
+		},
+	}); err != nil {
+		return err
+	}
+
+	ticker := time.NewTicker(b.heartbeatInterval)
+	defer ticker.Stop()
+
+	ctx := stream.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-b.closeCh:
+			return nil
+		case frame := <-sub.ch:
+			if err := stream.Send(frame); err != nil {
+				return err
+			}
+		case <-ticker.C:
+			if err := stream.Send(&corev1.CallbackFrame{
+				CallbackId:      0,
+				TimestampUnixMs: time.Now().UnixMilli(),
+				Topic:           corev1.CallbackTopic_CALLBACK_TOPIC_UNSPECIFIED,
+				Payload: &corev1.CallbackFrame_Heartbeat{
+					Heartbeat: &corev1.CallbackHeartbeat{DaemonEpoch: b.daemonEpoch},
+				},
+			}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// ==============================
+// 私有回调订阅者与背压丢旧队列
+// ==============================
+
+type callbackSubscriber struct {
+	id            uint64
+	sessionFilter string
+	topicAllow    map[corev1.CallbackTopic]struct{}
+	ch            chan *corev1.CallbackFrame
+	closed        atomic.Bool
+}
+
+func (s *callbackSubscriber) matches(sessionID string, topic corev1.CallbackTopic) bool {
+	if s.closed.Load() {
+		return false
+	}
+	if s.sessionFilter != "" && s.sessionFilter != sessionID {
+		return false
+	}
+	if len(s.topicAllow) > 0 {
+		if _, ok := s.topicAllow[topic]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *callbackSubscriber) enqueueDropOldest(frame *corev1.CallbackFrame) {
+	if s.closed.Load() {
+		return
+	}
+	select {
+	case s.ch <- frame:
+		return
+	default:
+	}
+	// 瞬时回调通道满载时丢弃最旧帧并尝试推入最新帧，保障前端始终拿到最新进度且不断流。
+	select {
+	case <-s.ch:
+	default:
+	}
+	select {
+	case s.ch <- frame:
+	default:
+	}
+}

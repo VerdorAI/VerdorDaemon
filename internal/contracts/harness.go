@@ -36,7 +36,19 @@ const (
 	CanonicalEventApprovalCanceled         CanonicalEventKind = "approval_canceled"          // 底层代理完成带外征询或取消子代理时触发的审批自动收敛事件。
 	CanonicalEventQuotaObserved            CanonicalEventKind = "quota_observed"             // 活跃会话旁路捕获到的上游订阅配额快照（仅更新配额管理器与缓存，不写入消息流）。
 	CanonicalEventTurnAccepted             CanonicalEventKind = "turn_accepted"              // 内部生命周期事件：驱动已收到目标对首轮输入的明确接纳回执（不落盘 events 表，供跨渠道接续原子换段）。
+	CanonicalEventToolEditProgress         CanonicalEventKind = "tool_edit_progress"         // 纯内存瞬时编辑进度事件：由 SessionActor 经 CallbackService 推送，绝不落盘 SQLite 或占用 WatchSession 序。
 )
+
+// ToolEditProgressSnapshot 描述长耗时文件写入/编辑类工具在参数流式生成期间的节流进度快照。
+type ToolEditProgressSnapshot struct {
+	TargetPath       string // 已解析的目标文件路径（可能尚未解析出时为空）
+	AddedLines       uint32 // 累计新增/写入行数估算
+	RemovedLines     uint32 // 累计删除/被替换行数估算
+	StreamedBytes    uint64 // 已流式接收的工具编辑载荷字节数
+	ElapsedMs        int64  // 自该工具参数开始流式生成以来的累计毫秒耗时
+	PreviewSnippet   string // 受限（<= 8KB UTF-8）的最新增量预览片段
+	PreviewTruncated bool   // 预览片段是否因超过上限而做过尾部窗口截断
+}
 
 // OpenSessionOptions 在打开具体执行引擎会话时传递会话作用域参数与插件工具依赖。
 type OpenSessionOptions struct {
@@ -174,6 +186,7 @@ type CanonicalEvent struct {
 	ElicitationURL         string                        // URL Mode Elicitation 跳转链接
 	AutoAllowed            bool                          // 用于 approval_canceled：true 表示代理侧已完成带外授权（ALLOW），false 表示取消（DENY）
 	QuotaObserved          *corev1.ProviderQuotaSnapshot // 用于 quota_observed：驱动在活跃对话中被动捕获到的已脱敏上游配额快照
+	ToolEditProgress       *ToolEditProgressSnapshot     // 用于 tool_edit_progress：长耗时文件编辑参数流式生成期的节流进度快照（仅走 CallbackService，不落盘）
 	TimestampUnixMs        int64                         // 事件产生时的 Unix 毫秒时间戳
 }
 

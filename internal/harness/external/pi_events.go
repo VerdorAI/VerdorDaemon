@@ -41,7 +41,9 @@ func (s *piSession) handleStdoutLine(raw []byte) {
 		}
 	case "message_start":
 		s.stateMu.Lock()
-		clear(s.toolStreams)
+		if s.toolArgTracker != nil {
+			s.toolArgTracker.ClearActiveStreams()
+		}
 		s.stateMu.Unlock()
 	case "message_update":
 		s.handleMessageUpdate(env)
@@ -432,7 +434,9 @@ func (s *piSession) handleMessageEnd(env piEventEnvelope) {
 	}
 
 	s.stateMu.Lock()
-	clear(s.toolStreams)
+	if s.toolArgTracker != nil {
+		s.toolArgTracker.ClearActiveStreams()
+	}
 	if finalUsage == nil && s.pendingMsgUsage != nil {
 		u := *s.pendingMsgUsage
 		finalUsage = &u

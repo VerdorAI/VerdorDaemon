@@ -301,7 +301,7 @@ func (d *PiDriver) Open(
 		toolPartialOutput:      make(map[string]string),
 		streamTextByIdx:        make(map[int]string),
 		streamThinkingByIdx:    make(map[int]string),
-		preparedToolCalls:      make(map[string]bool),
+		toolArgTracker:         harness.NewToolArgStreamTracker(harness.ToolArgStreamTrackerOptions{}),
 		bridgeReadyCh:          make(chan struct{}),
 		externalSessionID:      opts.ExternalSessionID,
 		modelProvider:          targetProvider,

@@ -33,6 +33,7 @@ const (
 type Services struct {
 	Node       corev1.NodeServiceServer       // 节点握手、身份摘要与 Harness 探测服务
 	Notice     corev1.NoticeServiceServer     // 守护进程系统通知订阅流服务
+	Callback   corev1.CallbackServiceServer   // 守护进程纯内存瞬时回调长连接服务（BUG 0123）
 	Session    corev1.SessionServiceServer    // 会话生命周期、实时事件与指令控制服务
 	Background corev1.BackgroundServiceServer // 后台进程与终端任务管理服务
 	Workspace  corev1.WorkspaceServiceServer  // 工作区校验、Git 状态、Worktree 与技能服务
@@ -70,6 +71,9 @@ func RegisterAllServices(s *grpc.Server, svcs Services) {
 	}
 	if svcs.Notice != nil {
 		corev1.RegisterNoticeServiceServer(s, svcs.Notice)
+	}
+	if svcs.Callback != nil {
+		corev1.RegisterCallbackServiceServer(s, svcs.Callback)
 	}
 	if svcs.Session != nil {
 		corev1.RegisterSessionServiceServer(s, svcs.Session)

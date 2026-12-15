@@ -130,6 +130,37 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		_, _ = a.persistAndFanout(ctx, "thinking_delta", frame, nil, nil)
 
+	case contracts.CanonicalEventToolEditProgress:
+		// 纯内存瞬时回调事件：直推 CallbackBus，严禁落盘 SQLite 或占用 WatchSession 序列号（BUG 0123）。
+		if a.callbackBus == nil || ev.ToolEditProgress == nil {
+			return
+		}
+		snap := ev.ToolEditProgress
+		targetPath := snap.TargetPath
+		previewSnippet := snap.PreviewSnippet
+		if a.projects != nil && a.session.ProjectID != "" {
+			projDir := a.currentProjectionDir()
+			if targetPath != "" {
+				targetPath = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, projDir, targetPath, nowMs)
+			}
+			if previewSnippet != "" {
+				previewSnippet = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, projDir, previewSnippet, nowMs)
+			}
+		}
+		a.callbackBus.PublishToolEditProgress(a.sessionID, turnID, nowMs, &corev1.ToolEditProgressCallback{
+			ToolCallId:       ev.ToolCallID,
+			ToolName:         ev.ToolName,
+			SubagentId:       ev.SubagentID,
+			TargetPath:       targetPath,
+			AddedLines:       snap.AddedLines,
+			RemovedLines:     snap.RemovedLines,
+			StreamedBytes:    snap.StreamedBytes,
+			ElapsedMs:        snap.ElapsedMs,
+			PreviewSnippet:   previewSnippet,
+			PreviewTruncated: snap.PreviewTruncated,
+		})
+		return
+
 	case contracts.CanonicalEventToolCallStarted:
 		if ev.ToolCallID != "" {
 			slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
@@ -137,6 +168,12 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				return
 			}
 			a.activeToolCalls[slot] = struct{}{}
+			if a.toolStartUnixMs == nil {
+				a.toolStartUnixMs = make(map[string]int64)
+			}
+			if _, exists := a.toolStartUnixMs[slot]; !exists {
+				a.toolStartUnixMs[slot] = nowMs
+			}
 		}
 		inputJSON := ev.InputJSON
 		if a.projects != nil && a.session.ProjectID != "" {
@@ -249,6 +286,15 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				},
 			})
 		}
+		durationMs := ev.DurationMs
+		if ev.ToolCallID != "" {
+			slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
+			if startMs, ok := a.toolStartUnixMs[slot]; ok && startMs > 0 && nowMs >= startMs {
+				if totalMs := nowMs - startMs; totalMs > durationMs {
+					durationMs = totalMs
+				}
+			}
+		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
@@ -259,7 +305,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					ToolName:         ev.ToolName,
 					Output:           output,
 					IsError:          ev.IsError,
-					DurationMs:       ev.DurationMs,
+					DurationMs:       durationMs,
 					SubagentId:       ev.SubagentID,
 					LinkedSubagentId: ev.LinkedSubagentID,
 				},
@@ -273,6 +319,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		if ev.ToolCallID != "" {
 			slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
 			delete(a.activeToolCalls, slot)
+			delete(a.toolStartUnixMs, slot)
 			if a.acc.finished == nil {
 				a.acc.finished = make(map[string]bool)
 			}
@@ -481,6 +528,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.session.UpdatedUnixMs = nowMs
 		a.turnUsageEmitted = false
 		a.activeToolCalls = make(map[string]struct{})
+		a.toolStartUnixMs = make(map[string]int64)
 		a.boundApprovalToolCallIDs = make(map[string]string)
 		a.harnessApprovalIDs = make(map[string]struct{})
 		// 父回合结算后同步收敛内存态孤儿 running/requires_action 子代理为 unknown，与冷 SQLite 水合保持严格一致。

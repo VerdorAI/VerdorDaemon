@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package verdor.core.v1;
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
+
+// CallbackService streams ephemeral, low-latency daemon-to-client webhook-style callback events
+// that supplement client UI behaviors (such as live long-file edit progress and previews)
+// without persisting high-frequency transient frames to SQLite or consuming WatchSession seqs.
+service CallbackService {
+  // SubscribeCallbacks opens a long-lived server-streaming channel for client callback supplements.
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc SubscribeCallbacks(SubscribeCallbacksRequest) returns (stream CallbackFrame);
+}
+
+// CallbackTopic identifies logical callback channels that clients can selectively subscribe to.
+enum CallbackTopic {
+  CALLBACK_TOPIC_UNSPECIFIED = 0;
+  CALLBACK_TOPIC_TOOL_EDIT_PROGRESS = 1;
+}
+
+message SubscribeCallbacksRequest {
+  // Optional session scope filter; empty subscribes to callbacks across all sessions on this node.
+  string session_id = 1;
+  // Optional topic allowlist; empty subscribes to all callback topics.
+  repeated CallbackTopic topics = 2;
+  // Optional client instance identifier for diagnostics.
+  string client_id = 3;
+}
+
+message CallbackFrame {
+  uint64 callback_id = 1;
+  int64 timestamp_unix_ms = 2;
+  string session_id = 3;
+  string turn_id = 4;
+  CallbackTopic topic = 5;
+  oneof payload {
+    CallbackHeartbeat heartbeat = 10;
+    ToolEditProgressCallback tool_edit_progress = 11;
+  }
+}
+
+message CallbackHeartbeat {
+  string daemon_epoch = 1;
+}
+
+// ToolEditProgressCallback carries throttled live progress for long-running file write/edit
+// tool argument streaming (elapsed >= 300ms, emitted every ~350ms), allowing frontends to
+// drive live diff counters and bounded incremental previews without bloating SQLite.
+message ToolEditProgressCallback {
+  string tool_call_id = 1;
+  string tool_name = 2;
+  string subagent_id = 3;
+  string target_path = 4;
+  uint32 added_lines = 5;
+  uint32 removed_lines = 6;
+  uint64 streamed_bytes = 7;
+  int64 elapsed_ms = 8;
+  // Bounded incremental preview snippet (<= 8KB UTF-8) of the latest streamed content or patch.
+  string preview_snippet = 9;
+  bool preview_truncated = 10;
+}

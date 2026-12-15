@@ -199,6 +199,7 @@ func TestConnectHTTP1HandlerProcedureCoverageAndValidation(t *testing.T) {
 	fullSvcs := Services{
 		Node:       &corev1.UnimplementedNodeServiceServer{},
 		Notice:     &corev1.UnimplementedNoticeServiceServer{},
+		Callback:   &corev1.UnimplementedCallbackServiceServer{},
 		Session:    &corev1.UnimplementedSessionServiceServer{},
 		Background: &corev1.UnimplementedBackgroundServiceServer{},
 		Workspace:  &corev1.UnimplementedWorkspaceServiceServer{},
@@ -213,6 +214,7 @@ func TestConnectHTTP1HandlerProcedureCoverageAndValidation(t *testing.T) {
 
 	expectedUnaryCount := len(corev1.NodeService_ServiceDesc.Methods) +
 		len(corev1.NoticeService_ServiceDesc.Methods) +
+		len(corev1.CallbackService_ServiceDesc.Methods) +
 		len(corev1.SessionService_ServiceDesc.Methods) +
 		len(corev1.BackgroundService_ServiceDesc.Methods) +
 		len(corev1.WorkspaceService_ServiceDesc.Methods) +
@@ -226,6 +228,7 @@ func TestConnectHTTP1HandlerProcedureCoverageAndValidation(t *testing.T) {
 
 	wantStreams := []string{
 		"/verdor.core.v1.BackgroundService/WatchBackground",
+		"/verdor.core.v1.CallbackService/SubscribeCallbacks",
 		"/verdor.core.v1.NodeService/InstallHarness",
 		"/verdor.core.v1.NodeService/StartHarnessAuth",
 		"/verdor.core.v1.NodeService/UpdateDaemon",
