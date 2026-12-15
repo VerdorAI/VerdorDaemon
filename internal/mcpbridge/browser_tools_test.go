@@ -247,6 +247,18 @@ func TestBrowserToolProvider_L3AllowlistAndScreenshotImageBlock(t *testing.T) {
 		t.Fatalf("base64 payload mismatch")
 	}
 
+	// 桌面端按比例压缩回传 JPEG 时，应按魔数自动识别为 image/jpeg。
+	jpegBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}
+	backend.resp.ImagePNG = jpegBytes
+	jpegRes, err := p.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID:     "s1",
+		ToolName:      "verdor_browser_screenshot",
+		ArgumentsJSON: `{"tab_id":"t1"}`,
+	})
+	if err != nil || len(jpegRes.Contents) != 2 || jpegRes.Contents[1].MimeType != "image/jpeg" {
+		t.Fatalf("expected image/jpeg block for compressed JPEG screenshot, got %+v err=%v", jpegRes, err)
+	}
+
 	// 序列化输出验证。
 	serialized := serializeMCPContentBlocks(shotRes)
 	if len(serialized) != 2 || serialized[1]["type"] != "image" || serialized[1]["mimeType"] != "image/png" {

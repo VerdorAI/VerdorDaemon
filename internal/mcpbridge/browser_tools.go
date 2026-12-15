@@ -294,7 +294,7 @@ func (p *BrowserToolProvider) CallTool(ctx context.Context, req contracts.MCPToo
 			Content: metaText,
 			Contents: []contracts.MCPContentBlock{
 				{Type: "text", Text: untrustedWebNoticeHeader + metaText},
-				{Type: "image", MimeType: "image/png", Data: encoded},
+				{Type: "image", MimeType: detectBrowserImageMIME(resp.ImagePNG), Data: encoded},
 			},
 		}, nil
 	}
@@ -385,6 +385,19 @@ func errToolResult(msg string) contracts.MCPToolCallResult {
 	return contracts.MCPToolCallResult{Content: msg, IsError: true}
 }
 
+// detectBrowserImageMIME 依据魔数识别桌面端回传的压缩截图格式（JPEG / WebP / PNG），默认回退 image/png。
+func detectBrowserImageMIME(data []byte) string {
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return "image/jpeg"
+	}
+	if len(data) >= 12 &&
+		string(data[0:4]) == "RIFF" &&
+		string(data[8:12]) == "WEBP" {
+		return "image/webp"
+	}
+	return "image/png"
+}
+
 func formatBrowserErrorForModel(err error) string {
 	switch {
 	case errors.Is(err, contracts.ErrBrowserClientUnavailable):
@@ -433,8 +446,8 @@ var baseBrowserToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:            "verdor_browser_click",
-		Description:     "Click an interactive element using its epoch-tagged ref from verdor_browser_snapshot.",
-		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"ref":{"type":"string"},"button":{"type":"string","enum":["left","right","middle"]},"double_click":{"type":"boolean"}},"required":["ref"]}`,
+		Description:     "Click an element by epoch-tagged ref from verdor_browser_snapshot, or by proportional visual coordinates (ratio_x/ratio_y in [0,1], or image_x/image_y mapped from the latest compressed screenshot).",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"ref":{"type":"string"},"ratio_x":{"type":"number","minimum":0,"maximum":1},"ratio_y":{"type":"number","minimum":0,"maximum":1},"image_x":{"type":"number","minimum":0},"image_y":{"type":"number","minimum":0},"button":{"type":"string","enum":["left","right","middle"]},"double_click":{"type":"boolean"}}}`,
 		Source:          "builtin",
 	},
 	{
@@ -463,8 +476,8 @@ var baseBrowserToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:            "verdor_browser_screenshot",
-		Description:     "Capture a real-time PNG screenshot of the viewport or a specific element ref for visual verification.",
-		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"full_page":{"type":"boolean"},"ref":{"type":"string"}}}`,
+		Description:     "Capture an aspect-ratio-compressed screenshot of the viewport or an element ref, returning exact viewport/image dimensions and coordinate scale factors for proportional pointing.",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"},"full_page":{"type":"boolean"},"ref":{"type":"string"},"max_dimension":{"type":"integer","minimum":320,"maximum":2048},"quality":{"type":"integer","minimum":40,"maximum":95}}}`,
 		Source:          "builtin",
 	},
 	{
