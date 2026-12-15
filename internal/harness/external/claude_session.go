@@ -1085,10 +1085,17 @@ func (s *claudeSession) handleStreamEventFrame(frame claudeInboundFrame) {
 
 	case "content_block_stop":
 		s.stateMu.Lock()
+		var events []contracts.CanonicalEvent
 		if s.toolArgTracker != nil {
-			s.toolArgTracker.Stop(streamKey)
+			events = s.toolArgTracker.StopEvents(streamKey)
 		}
 		s.stateMu.Unlock()
+		for _, ev := range events {
+			if subID != "" && ev.RecognitionTier == "" {
+				ev.RecognitionTier = "meta_transcript"
+			}
+			s.emitter.Emit(ev)
+		}
 		return
 	}
 

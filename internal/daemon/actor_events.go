@@ -162,9 +162,36 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		return
 
 	case contracts.CanonicalEventToolCallStarted:
+		inputJSON := ev.InputJSON
+		if a.projects != nil && a.session.ProjectID != "" {
+			inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
+		}
 		if ev.ToolCallID != "" {
 			slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
 			if a.acc.finished[slot] {
+				// BUG 0130：快速完成的工具可能先收到 tool_result 再收到完整 tool_use 入参；
+				// 若此前仅落盘了占位 {} 或 {"path":"..."}，允许原位补全 ToolUse.InputJson 并下发富化帧，
+				// 不重开 activeToolCalls、不改变完成态与决策等待态。
+				if ev.SubagentID != "" || !a.backfillFinishedToolInput(ev.ToolCallID, ev.ToolName, &inputJSON) {
+					return
+				}
+				frame := &corev1.SessionServerFrame{
+					SessionId:       a.sessionID,
+					TimestampUnixMs: nowMs,
+					TurnId:          turnID,
+					Event: &corev1.SessionServerFrame_ToolCallStarted{
+						ToolCallStarted: &corev1.ToolCallStartedEvent{
+							ToolCallId:       ev.ToolCallID,
+							ToolName:         ev.ToolName,
+							InputJson:        inputJSON,
+							SubagentId:       ev.SubagentID,
+							ParentToolCallId: ev.ParentToolCallID,
+							LinkedSubagentId: ev.LinkedSubagentID,
+							RecognitionTier:  ev.RecognitionTier,
+						},
+					},
+				}
+				_, _ = a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
 				return
 			}
 			a.activeToolCalls[slot] = struct{}{}
@@ -174,10 +201,6 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			if _, exists := a.toolStartUnixMs[slot]; !exists {
 				a.toolStartUnixMs[slot] = nowMs
 			}
-		}
-		inputJSON := ev.InputJSON
-		if a.projects != nil && a.session.ProjectID != "" {
-			inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
 		}
 		if ev.SubagentID == "" {
 			a.acc.flushProse()
@@ -1128,4 +1151,32 @@ func storedEventToFrame(ev *contracts.StoredEvent) *corev1.SessionServerFrame {
 		}
 	}
 	return nil
+}
+
+// backfillFinishedToolInput 在快速完成的工具先收到 tool_result 后才收到完整 tool_use 入参时，
+// 仅当新入参比已有 ToolUse 块更完整时原位补全 InputJson，确保落库与历史水合不退化为 {"path":"..."}。
+func (a *SessionActor) backfillFinishedToolInput(toolCallID, toolName string, inputJSON *string) bool {
+	if toolCallID == "" || inputJSON == nil {
+		return false
+	}
+	for i := len(a.acc.blocks) - 1; i >= 0; i-- {
+		tu := a.acc.blocks[i].GetToolUse()
+		if tu == nil || tu.ToolCallId != toolCallID {
+			continue
+		}
+		if !harness.IsRicherToolInput(tu.InputJson, *inputJSON) {
+			return false
+		}
+		if toolName != "" && tu.ToolName == "" {
+			tu.ToolName = toolName
+		}
+		merged := harness.PreserveToolPath(tu.InputJson, *inputJSON)
+		if merged == tu.InputJson {
+			return false
+		}
+		tu.InputJson = merged
+		*inputJSON = merged
+		return true
+	}
+	return false
 }

@@ -407,10 +407,17 @@ func (s *antigravityStreamSession) handleContentBlockStart(index int, raw json.R
 
 func (s *antigravityStreamSession) handleContentBlockStop(index int, subID string) {
 	s.mu.Lock()
+	var events []contracts.CanonicalEvent
 	if s.toolArgTracker != nil {
-		s.toolArgTracker.Stop(agyToolStreamKey(subID, index))
+		events = s.toolArgTracker.StopEvents(agyToolStreamKey(subID, index))
 	}
 	s.mu.Unlock()
+	for _, ev := range events {
+		if subID != "" && ev.RecognitionTier == "" {
+			ev.RecognitionTier = "meta_transcript"
+		}
+		s.emit(ev)
+	}
 }
 
 func (s *antigravityStreamSession) handleStreamEventPayload(raw json.RawMessage, subID, parentTCID string, nowMs int64) {

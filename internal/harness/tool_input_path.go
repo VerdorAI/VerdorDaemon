@@ -34,7 +34,61 @@ func ToolInputPath(obj map[string]json.RawMessage) string {
 	return path
 }
 
-// PreserveToolPath 仅补回缺失的目标，不把旧编辑内容混入新参数。
+// IsStubToolInput 判断工具入参 JSON 是否为空、空对象或仅含路径占位字段（如 {"path":"..."}）。
+func IsStubToolInput(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return true
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(trimmed), &obj) != nil || len(obj) == 0 {
+		return true
+	}
+	for k := range obj {
+		if !ToolPathKey(k) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsRicherToolInput 判断新到达的入参是否比既有入参携带更多有效业务字段（避免精简占位反向覆写完整入参）。
+func IsRicherToolInput(previous, next string) bool {
+	nextTrim := strings.TrimSpace(next)
+	if nextTrim == "" || nextTrim == "{}" || nextTrim == "null" {
+		return false
+	}
+	var nextObj map[string]json.RawMessage
+	if json.Unmarshal([]byte(nextTrim), &nextObj) != nil || len(nextObj) == 0 {
+		return false
+	}
+	prevTrim := strings.TrimSpace(previous)
+	if prevTrim == "" || prevTrim == "{}" || prevTrim == "null" {
+		return true
+	}
+	if prevTrim == nextTrim {
+		return false
+	}
+	prevStub := IsStubToolInput(prevTrim)
+	nextStub := IsStubToolInput(nextTrim)
+	if nextStub {
+		return false
+	}
+	if prevStub {
+		return true
+	}
+	// 两者皆为非占位对象时，若新入参字段数更多或体积显著更大则视为更完整
+	var prevObj map[string]json.RawMessage
+	if json.Unmarshal([]byte(prevTrim), &prevObj) != nil {
+		return true
+	}
+	if len(nextObj) > len(prevObj) {
+		return true
+	}
+	return len(nextTrim) > len(prevTrim)
+}
+
+// PreserveToolPath 仅补回缺失的目标，且严禁同路径精简占位反向覆写已有完整编辑参数（BUG 0130）。
 func PreserveToolPath(previous, next string) string {
 	if previous == "" || previous == "{}" || previous == next {
 		return next
@@ -43,11 +97,19 @@ func PreserveToolPath(previous, next string) string {
 	if json.Unmarshal([]byte(next), &obj) != nil || len(obj) == 0 {
 		return previous
 	}
-	if ToolInputPath(obj) != "" {
+	var old map[string]json.RawMessage
+	oldValid := json.Unmarshal([]byte(previous), &old) == nil
+	nextPath := ToolInputPath(obj)
+	if oldValid && !IsStubToolInput(previous) && IsStubToolInput(next) {
+		prevPath := ToolInputPath(old)
+		if nextPath == "" || nextPath == prevPath {
+			return previous
+		}
+	}
+	if nextPath != "" {
 		return next
 	}
-	var old map[string]json.RawMessage
-	if json.Unmarshal([]byte(previous), &old) != nil {
+	if !oldValid {
 		return next
 	}
 	path := ToolInputPath(old)

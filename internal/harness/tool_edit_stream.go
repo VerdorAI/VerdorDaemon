@@ -274,6 +274,44 @@ func (t *ToolArgStreamTracker) Stop(streamKey string) {
 	delete(t.streams, streamKey)
 }
 
+// StopEvents 在块索引闭合时释放对应在途流状态；若为编辑类工具且已缓冲到合法非占位完整 JSON 入参，
+// 立即补发完整 ToolCallStarted，防止短耗时编辑（<300ms）先于 assistant 帧完成时丢失变更行统计（BUG 0130）。
+func (t *ToolArgStreamTracker) StopEvents(streamKey string) []contracts.CanonicalEvent {
+	s := t.streams[streamKey]
+	if s == nil {
+		return nil
+	}
+	delete(t.streams, streamKey)
+	if !s.isEditTool || s.rawJSONOverflow || len(s.rawJSONBuf) == 0 {
+		return nil
+	}
+	trimmed := strings.TrimSpace(string(s.rawJSONBuf))
+	if IsStubToolInput(trimmed) {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(trimmed), &obj) != nil || len(obj) == 0 {
+		return nil
+	}
+	if s.path != "" && ToolInputPath(obj) == "" {
+		obj["path"], _ = json.Marshal(s.path)
+		if merged, err := json.Marshal(obj); err == nil {
+			trimmed = string(merged)
+		}
+	}
+	now := t.nowFn()
+	return []contracts.CanonicalEvent{{
+		Kind:             contracts.CanonicalEventToolCallStarted,
+		TurnID:           s.turnID,
+		ToolCallID:       s.id,
+		ToolName:         s.name,
+		InputJSON:        trimmed,
+		SubagentID:       s.subagentID,
+		ParentToolCallID: s.parentToolCallID,
+		TimestampUnixMs:  now.UnixMilli(),
+	}}
+}
+
 // IsStreamingEditTool 判断工具名称是否属于文件写入、替换或补丁类编辑工具。
 func IsStreamingEditTool(rawName string) bool {
 	norm := normalizeToolShortName(rawName)
@@ -353,6 +391,8 @@ type activeToolArgStream struct {
 	previewBuf       []byte
 	previewTruncated bool
 	hasAddPreview    bool
+	rawJSONBuf       []byte
+	rawJSONOverflow  bool
 
 	// 节流状态
 	lastEmitAt    time.Time
@@ -402,7 +442,17 @@ func (t *ToolArgStreamTracker) maybeBuildProgressEvent(s *activeToolArgStream, n
 	}
 }
 
+const maxRawEditInputBytes = 512 * 1024
+
 func (s *activeToolArgStream) appendDelta(delta string) {
+	if s.isEditTool && !s.rawJSONOverflow {
+		if len(s.rawJSONBuf)+len(delta) <= maxRawEditInputBytes {
+			s.rawJSONBuf = append(s.rawJSONBuf, delta...)
+		} else {
+			s.rawJSONOverflow = true
+			s.rawJSONBuf = nil
+		}
+	}
 	for i := 0; i < len(delta); i++ {
 		c := delta[i]
 		if s.done {
