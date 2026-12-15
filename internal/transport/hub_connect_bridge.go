@@ -127,6 +127,10 @@ func NewConnectHTTP1HandlerWithOptions(svcs Services, opts ConnectHTTP1Options) 
 	if svcs.Usage != nil {
 		h.registerService(&corev1.UsageService_ServiceDesc, svcs.Usage)
 	}
+	if svcs.Browser != nil {
+		// Connect HTTP/1.1 仅暴露 BrowserService 的 Unary 状态/控制接口；registerService 自动跳过双向流 AttachBrowserClient。
+		h.registerService(&corev1.BrowserService_ServiceDesc, svcs.Browser)
+	}
 
 	return h
 }

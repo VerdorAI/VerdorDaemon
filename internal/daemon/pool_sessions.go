@@ -2572,6 +2572,9 @@ func (p *DaemonCorePool) cleanupSessionRuntime(ctx context.Context, sessionID, p
 	if bridge := p.MCPBridge(); bridge != nil {
 		bridge.RevokeSession(sessionID)
 	}
+	if browserBackend := p.BrowserBackend(); browserBackend != nil {
+		browserBackend.ReleaseSession(ctx, sessionID)
+	}
 	if reg := p.SkillRegistry(); reg != nil {
 		hasSibling := projectID != "" && p.hasOtherActiveSessionOnProject(projectID, sessionID)
 		cleanupDir := ""

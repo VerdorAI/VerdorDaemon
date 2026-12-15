@@ -117,6 +117,8 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_QuotaThreshold{QuotaThreshold: p}
 	case *corev1.ConfigChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_ConfigChanged{ConfigChanged: p}
+	case *corev1.BrowserControlStateNotice:
+		frame.Payload = &corev1.NoticeFrame_BrowserControlState{BrowserControlState: p}
 	case *corev1.HarnessCatalogChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_HarnessCatalogChanged{HarnessCatalogChanged: p}
 	case *corev1.RepoLibraryChangedNotice:

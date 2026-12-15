@@ -231,12 +231,41 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		}
 		cfg.Rollback.MaxCheckpoints = &v
 	}
-	if patch.AllowBrowserInternalCookies != nil {
+	if patch.AllowBrowserInternalCookies != nil ||
+		patch.BrowserUseEnabled != nil ||
+		patch.EnableFullCDPAccess != nil ||
+		patch.BrowserUseAllowedDomains != nil {
 		if cfg.Browser == nil {
 			cfg.Browser = &contracts.BrowserConfig{}
 		}
-		v := *patch.AllowBrowserInternalCookies
-		cfg.Browser.AllowInternalCookies = &v
+		if patch.AllowBrowserInternalCookies != nil {
+			v := *patch.AllowBrowserInternalCookies
+			cfg.Browser.AllowInternalCookies = &v
+		}
+		if patch.BrowserUseEnabled != nil {
+			v := *patch.BrowserUseEnabled
+			cfg.Browser.BrowserUseEnabled = &v
+		}
+		if patch.EnableFullCDPAccess != nil {
+			v := *patch.EnableFullCDPAccess
+			cfg.Browser.EnableFullCDPAccess = &v
+		}
+		if patch.BrowserUseAllowedDomains != nil {
+			cleaned := make([]string, 0, len(*patch.BrowserUseAllowedDomains))
+			seen := make(map[string]struct{}, len(*patch.BrowserUseAllowedDomains))
+			for _, raw := range *patch.BrowserUseAllowedDomains {
+				host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+				if host == "" {
+					continue
+				}
+				if _, dup := seen[host]; dup {
+					continue
+				}
+				seen[host] = struct{}{}
+				cleaned = append(cleaned, host)
+			}
+			cfg.Browser.BrowserUseAllowedDomain = &cleaned
+		}
 	}
 
 	if err := validateSettingsStruct(cfg); err != nil {

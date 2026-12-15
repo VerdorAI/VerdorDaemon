@@ -87,12 +87,18 @@ type SettingsConfig struct {
 // 内置浏览器共享 Cookie 复用配置（design/0013 · design/0015）
 // ==============================
 
-// BrowserConfig 定义 ~/.verdor/daemon/settings.json 中 browser 分区的内部 Cookie 共享开关配置。
+// DefaultBrowserUseAllowedDomains 定义内置浏览器免域级二次确认的默认信任本地回环主机列表。
+var DefaultBrowserUseAllowedDomains = []string{"localhost", "127.0.0.1", "::1"}
+
+// BrowserConfig 定义 ~/.verdor/daemon/settings.json 中 browser 分区的配置（design/0013 · design/0015 · design/0061）。
 //
-// AllowInternalCookies 为指针以严格区分「未配置（nil -> 默认 false）」与显式开关值，
+// 所有开关与域名切片均采用指针语义，严格区分「未配置（nil -> 默认值）」与显式值/显式空切片，
 // 防止局部更新其余设置时发生零值覆写（参见 incidents/0008）。
 type BrowserConfig struct {
-	AllowInternalCookies *bool `json:"allow_internal_cookies,omitempty"` // 是否允许网页预览按精确域名复用内置浏览器 Cookie（默认 false）
+	AllowInternalCookies    *bool     `json:"allow_internal_cookies,omitempty"`      // 是否允许网页预览按精确域名复用内置浏览器 Cookie（默认 false）
+	BrowserUseEnabled       *bool     `json:"browser_use_enabled,omitempty"`         // 是否允许智能体控制在线桌面端内置浏览器（默认 true）
+	EnableFullCDPAccess     *bool     `json:"enable_full_cdp_access,omitempty"`      // 开发者模式：是否开放白名单高级浏览器调试指令（默认 false）
+	BrowserUseAllowedDomain *[]string `json:"browser_use_allowed_domains,omitempty"` // 免域级审批的信任主机列表（nil -> 默认本地回环，非 nil 空切片 -> 显式清空）
 }
 
 // ResolveAllowBrowserInternalCookies 将可选的 [BrowserConfig] 归一化为生效开关值；缺省严格返回 false。
@@ -101,6 +107,47 @@ func ResolveAllowBrowserInternalCookies(cfg *BrowserConfig) bool {
 		return false
 	}
 	return *cfg.AllowInternalCookies
+}
+
+// ResolveBrowserUseEnabled 解析 Browser Use 总开关；缺省返回 true。
+func ResolveBrowserUseEnabled(cfg *BrowserConfig) bool {
+	if cfg == nil || cfg.BrowserUseEnabled == nil {
+		return true
+	}
+	return *cfg.BrowserUseEnabled
+}
+
+// ResolveEnableFullCDPAccess 解析开发者模式高级浏览器调试开关；缺省严格返回 false。
+func ResolveEnableFullCDPAccess(cfg *BrowserConfig) bool {
+	if cfg == nil || cfg.EnableFullCDPAccess == nil {
+		return false
+	}
+	return *cfg.EnableFullCDPAccess
+}
+
+// ResolveBrowserUseAllowedDomains 解析免审批信任主机列表；未配置时返回默认本地回环列表的副本，
+// 已显式配置（含空切片）时返回清洗后的副本。
+func ResolveBrowserUseAllowedDomains(cfg *BrowserConfig) []string {
+	if cfg == nil || cfg.BrowserUseAllowedDomain == nil {
+		out := make([]string, len(DefaultBrowserUseAllowedDomains))
+		copy(out, DefaultBrowserUseAllowedDomains)
+		return out
+	}
+	src := *cfg.BrowserUseAllowedDomain
+	out := make([]string, 0, len(src))
+	seen := make(map[string]struct{}, len(src))
+	for _, raw := range src {
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+		if host == "" {
+			continue
+		}
+		if _, dup := seen[host]; dup {
+			continue
+		}
+		seen[host] = struct{}{}
+		out = append(out, host)
+	}
+	return out
 }
 
 // ==============================
@@ -618,6 +665,9 @@ type SettingsPatch struct {
 	UpdateChannel               *string                   // 非 nil 时更新更新追踪频道（stable|beta|nightly，兼容 preview/rc 归一为 beta）；不提供 AllowRemoteUpdate 字段以杜绝远程修改
 	MaxRollbackCheckpoints      *uint32                   // 非 nil 时更新单会话回退检查点上限（0..50，nil 保持原值防 incidents/0008）
 	AllowBrowserInternalCookies *bool                     // 非 nil 时更新网页预览是否允许按精确域名复用内置浏览器 Cookie（默认 false）
+	BrowserUseEnabled           *bool                     // 非 nil 时更新是否允许智能体控制内置浏览器（默认 true）
+	EnableFullCDPAccess         *bool                     // 非 nil 时更新开发者模式高级浏览器调试开关（默认 false）
+	BrowserUseAllowedDomains    *[]string                 // 非 nil 时整体替换免审批信任主机列表（空切片表示显式清空）
 }
 
 // HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。

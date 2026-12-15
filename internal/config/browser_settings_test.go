@@ -69,3 +69,64 @@ func TestBrowserSettingsDefaultsPatchAndIsolation(t *testing.T) {
 		t.Fatalf("expected camelCase key under browser to be rejected")
 	}
 }
+
+func TestBrowserUseSettingsPresenceAndMulticastHooks(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManager(t)
+	hookA := &stubBrowserSettingsHook{}
+	hookB := &stubBrowserSettingsHook{}
+	handler := NewConfigServiceHandler(mgr, nil).WithBrowserSettingsHook(hookA)
+	handler.AddBrowserSettingsHook(hookB)
+
+	// 默认值：browser_use_enabled=true、enable_full_cdp_access=false、默认本地回环白名单。
+	initSummary, err := handler.GetConfigSummary(ctx, &corev1.GetConfigSummaryRequest{})
+	if err != nil {
+		t.Fatalf("GetConfigSummary failed: %v", err)
+	}
+	if !initSummary.GetBrowserUseEnabled() {
+		t.Fatalf("expected browser_use_enabled default true")
+	}
+	if initSummary.GetEnableFullCdpAccess() {
+		t.Fatalf("expected enable_full_cdp_access default false")
+	}
+	if got := initSummary.GetBrowserUseAllowedDomains().GetHosts(); len(got) != 3 {
+		t.Fatalf("expected 3 default allowed hosts, got %v", got)
+	}
+
+	// 显式清空允许域名列表（空 hosts 切片），同时关闭 browser_use_enabled、开启高级调试。
+	useFalse := false
+	cdpTrue := true
+	updated, err := handler.UpdateSettings(ctx, &corev1.UpdateSettingsRequest{
+		BrowserUseEnabled:        &useFalse,
+		EnableFullCdpAccess:      &cdpTrue,
+		BrowserUseAllowedDomains: &corev1.BrowserAllowedDomains{Hosts: []string{}},
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings failed: %v", err)
+	}
+	if updated.GetSummary().GetBrowserUseEnabled() {
+		t.Fatalf("expected browser_use_enabled=false")
+	}
+	if !updated.GetSummary().GetEnableFullCdpAccess() {
+		t.Fatalf("expected enable_full_cdp_access=true")
+	}
+	if got := updated.GetSummary().GetBrowserUseAllowedDomains().GetHosts(); len(got) != 0 {
+		t.Fatalf("expected explicit empty allowed hosts, got %v", got)
+	}
+	if hookA.changedCount != 1 || hookB.changedCount != 1 {
+		t.Fatalf("expected both browser hooks notified once, got A=%d B=%d", hookA.changedCount, hookB.changedCount)
+	}
+
+	// 无关局部更新不得覆写已清空的域名列表或开关。
+	thinking := "medium"
+	afterOther, err := handler.UpdateSettings(ctx, &corev1.UpdateSettingsRequest{DefaultThinkingLevel: &thinking})
+	if err != nil {
+		t.Fatalf("UpdateSettings unrelated failed: %v", err)
+	}
+	if afterOther.GetSummary().GetBrowserUseEnabled() || !afterOther.GetSummary().GetEnableFullCdpAccess() {
+		t.Fatalf("unrelated update clobbered browser use flags")
+	}
+	if got := afterOther.GetSummary().GetBrowserUseAllowedDomains().GetHosts(); len(got) != 0 {
+		t.Fatalf("unrelated update clobbered explicit empty allowed domains: %v", got)
+	}
+}

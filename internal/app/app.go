@@ -142,6 +142,7 @@ type Runtime struct {
 	corePool        *daemon.DaemonCorePool        // 多会话 Actor 池核心调度器
 	pluginBroker    *plugin.Broker                // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
 	browserMgr      *browser.Manager              // Daemon 统一内置浏览器与受控唯一 Cookie 管理器
+	browserHub      *browser.ClientBridgeHub      // 在线桌面端 Browser Use 双向控制枢纽（design/0061）
 	hubCtrl         *hubRelayController           // 可热重载的 VerdorHub 中继插件生命周期控制器
 
 	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
@@ -599,16 +600,30 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	browserMgr := browser.NewManager(browser.ManagerOptions{
 		ConfigManager: r.deps.Config,
 	})
+	browserHub := browser.NewClientBridgeHub(browser.BridgeHubOptions{
+		ConfigManager: r.deps.Config,
+		PublishNotice: func(payload any) {
+			if r.noticeBus != nil {
+				r.noticeBus.Publish(payload)
+			}
+		},
+	})
 	r.mu.Lock()
 	r.browserMgr = browserMgr
+	r.browserHub = browserHub
 	r.mu.Unlock()
-	defer func() { _ = browserMgr.Close() }()
+	if r.corePool != nil {
+		r.corePool.SetBrowserBackend(browserHub)
+	}
+	defer func() {
+		browserHub.RevokeAll(context.Background(), "daemon_shutdown")
+		_ = browserMgr.Close()
+	}()
 
 	cfgServer := r.deps.ConfigServer
 	if cfgServer == nil {
 		handler := config.NewConfigServiceHandler(r.deps.Config, r.deps.Store).
-			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral).
-			WithBrowserSettingsHook(browserMgr)
+			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral)
 		var configNoticeRev atomic.Uint64
 		publishConfigChanged := func(scope string) {
 			if r.noticeBus != nil {
@@ -681,6 +696,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		SetBrowserSettingsHook(config.BrowserSettingsHook)
 	}); ok {
 		setter.SetBrowserSettingsHook(browserMgr)
+		setter.SetBrowserSettingsHook(browserHub)
 	}
 	projServer := r.deps.ProjectServer
 	if projServer == nil {
@@ -833,6 +849,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		Plugin:     pluginServer,
 		Project:    projServer,
 		Usage:      daemon.NewUsageServer(usageMgr),
+		Browser:    daemon.NewBrowserServer(browserHub),
 	}
 	r.hubCtrl.SetServices(svcs)
 
@@ -957,6 +974,32 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 			Name:     "daemon",
 			Provider: r.mcpToolAdapter,
 			Executor: r.mcpToolAdapter,
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if r.browserHub != nil {
+		browserProv, bErr := mcpbridge.NewBrowserToolProvider(mcpbridge.BrowserToolProviderOptions{
+			Backend:       r.browserHub,
+			ConfigManager: r.deps.Config,
+			Authorizer: func(c context.Context, sessionID, toolName, summary, argsJSON string) (bool, string, error) {
+				if r.corePool == nil {
+					return false, "approval broker unavailable (fail-closed)", nil
+				}
+				return r.corePool.AuthorizeBrowserTool(c, sessionID, toolName, summary, argsJSON)
+			},
+			ResolveBinding: r.browserHub.ResolveBindingForSession,
+			VerifyBinding:  r.browserHub.VerifyBindingSnapshot,
+		})
+		if bErr != nil {
+			return nil, nil, bErr
+		}
+		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
+			Name:     "browser",
+			Prefix:   mcpbridge.BrowserToolPrefix,
+			Provider: browserProv,
+			Executor: browserProv,
 		}); err != nil {
 			return nil, nil, err
 		}

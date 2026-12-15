@@ -41,6 +41,7 @@ type Services struct {
 	Plugin     corev1.PluginServiceServer     // 插件授权与扩展预览调用服务
 	Project    corev1.ProjectServiceServer    // 项目库白名单、虚拟项目投影与动态挂载服务
 	Usage      corev1.UsageServiceServer      // 已登录智能体实时订阅配额与本地用量台账服务
+	Browser    corev1.BrowserServiceServer    // Browser Use 在线桌面端双向控制桥与状态查询服务（design/0061）
 }
 
 // UDSPluginConfig 描述绑定到原子 UDS 监听器的 bamboo-base xGrpc Worker 插件配置。
@@ -95,6 +96,9 @@ func RegisterAllServices(s *grpc.Server, svcs Services) {
 	}
 	if svcs.Usage != nil {
 		corev1.RegisterUsageServiceServer(s, svcs.Usage)
+	}
+	if svcs.Browser != nil {
+		corev1.RegisterBrowserServiceServer(s, svcs.Browser)
 	}
 }
 

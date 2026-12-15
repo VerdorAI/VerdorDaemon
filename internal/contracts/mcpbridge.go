@@ -75,10 +75,19 @@ type MCPToolCallRequest struct {
 	ArgumentsJSON string // 模型传入的 JSON 对象参数字符串
 }
 
-// MCPToolCallResult 表示路由器执行单次 MCP 工具调用后返回的标准文本载荷。
+// MCPContentBlock 表示单条结构化 MCP 工具返回内容块（文本或图像，design/0061）。
+type MCPContentBlock struct {
+	Type     string // "text" | "image"
+	Text     string // Type == "text" 时的文本正文
+	MimeType string // Type == "image" 时的 MIME 类型（如 "image/png"）
+	Data     string // Type == "image" 时的标准 Base64 图像载荷
+}
+
+// MCPToolCallResult 表示路由器执行单次 MCP 工具调用后返回的标准文本或多模态载荷。
 type MCPToolCallResult struct {
-	Content string // 工具返回文本或 JSON 序列化结果
-	IsError bool   // 工具执行失败或被拒绝时为 true
+	Content  string            // 工具返回文本或 JSON 序列化结果（向后兼容全部纯文本工具）
+	Contents []MCPContentBlock // 非空时由网关序列化为多模态 MCP content 数组（支持 text + image）
+	IsError  bool              // 工具执行失败或被拒绝时为 true
 }
 
 // MCPToolFilterFunc 为会话级动态工具过滤钩子（依据 design/0020 按 SubSession 派生深度裁剪工具清单）。

@@ -99,6 +99,7 @@ type NoticeFrame struct {
 	//	*NoticeFrame_ConfigChanged
 	//	*NoticeFrame_HarnessCatalogChanged
 	//	*NoticeFrame_RepoLibraryChanged
+	//	*NoticeFrame_BrowserControlState
 	Payload       isNoticeFrame_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -335,6 +336,15 @@ func (x *NoticeFrame) GetRepoLibraryChanged() *RepoLibraryChangedNotice {
 	return nil
 }
 
+func (x *NoticeFrame) GetBrowserControlState() *BrowserControlStateNotice {
+	if x != nil {
+		if x, ok := x.Payload.(*NoticeFrame_BrowserControlState); ok {
+			return x.BrowserControlState
+		}
+	}
+	return nil
+}
+
 type isNoticeFrame_Payload interface {
 	isNoticeFrame_Payload()
 }
@@ -419,6 +429,10 @@ type NoticeFrame_RepoLibraryChanged struct {
 	RepoLibraryChanged *RepoLibraryChangedNotice `protobuf:"bytes,29,opt,name=repo_library_changed,json=repoLibraryChanged,proto3,oneof"`
 }
 
+type NoticeFrame_BrowserControlState struct {
+	BrowserControlState *BrowserControlStateNotice `protobuf:"bytes,30,opt,name=browser_control_state,json=browserControlState,proto3,oneof"`
+}
+
 func (*NoticeFrame_Heartbeat) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_SessionChanged) isNoticeFrame_Payload() {}
@@ -458,6 +472,8 @@ func (*NoticeFrame_ConfigChanged) isNoticeFrame_Payload() {}
 func (*NoticeFrame_HarnessCatalogChanged) isNoticeFrame_Payload() {}
 
 func (*NoticeFrame_RepoLibraryChanged) isNoticeFrame_Payload() {}
+
+func (*NoticeFrame_BrowserControlState) isNoticeFrame_Payload() {}
 
 type ConfigChangedNotice struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2045,14 +2061,107 @@ func (x *QuotaThresholdNotice) GetLevel() string {
 	return ""
 }
 
+// BrowserControlStateNotice broadcasts privacy-minimized built-in browser control transitions.
+type BrowserControlStateNotice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	TabId         string                 `protobuf:"bytes,2,opt,name=tab_id,json=tabId,proto3" json:"tab_id,omitempty"`
+	ControlState  BrowserControlState    `protobuf:"varint,3,opt,name=control_state,json=controlState,proto3,enum=verdor.core.v1.BrowserControlState" json:"control_state,omitempty"`
+	ControlEpoch  uint64                 `protobuf:"varint,4,opt,name=control_epoch,json=controlEpoch,proto3" json:"control_epoch,omitempty"`
+	StateRevision uint64                 `protobuf:"varint,5,opt,name=state_revision,json=stateRevision,proto3" json:"state_revision,omitempty"`
+	DisplayHost   string                 `protobuf:"bytes,6,opt,name=display_host,json=displayHost,proto3" json:"display_host,omitempty"`
+	PauseReason   string                 `protobuf:"bytes,7,opt,name=pause_reason,json=pauseReason,proto3" json:"pause_reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BrowserControlStateNotice) Reset() {
+	*x = BrowserControlStateNotice{}
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BrowserControlStateNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BrowserControlStateNotice) ProtoMessage() {}
+
+func (x *BrowserControlStateNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_notice_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BrowserControlStateNotice.ProtoReflect.Descriptor instead.
+func (*BrowserControlStateNotice) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_notice_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *BrowserControlStateNotice) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *BrowserControlStateNotice) GetTabId() string {
+	if x != nil {
+		return x.TabId
+	}
+	return ""
+}
+
+func (x *BrowserControlStateNotice) GetControlState() BrowserControlState {
+	if x != nil {
+		return x.ControlState
+	}
+	return BrowserControlState_BROWSER_CONTROL_STATE_UNSPECIFIED
+}
+
+func (x *BrowserControlStateNotice) GetControlEpoch() uint64 {
+	if x != nil {
+		return x.ControlEpoch
+	}
+	return 0
+}
+
+func (x *BrowserControlStateNotice) GetStateRevision() uint64 {
+	if x != nil {
+		return x.StateRevision
+	}
+	return 0
+}
+
+func (x *BrowserControlStateNotice) GetDisplayHost() string {
+	if x != nil {
+		return x.DisplayHost
+	}
+	return ""
+}
+
+func (x *BrowserControlStateNotice) GetPauseReason() string {
+	if x != nil {
+		return x.PauseReason
+	}
+	return ""
+}
+
 var File_verdor_core_v1_notice_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\n" +
-	"\x1bverdor/core/v1/notice.proto\x12\x0everdor.core.v1\x1a\x1bverdor/core/v1/common.proto\x1a\x19verdor/core/v1/node.proto\x1a\x1bverdor/core/v1/plugin.proto\"q\n" +
+	"\x1bverdor/core/v1/notice.proto\x12\x0everdor.core.v1\x1a\x1cverdor/core/v1/browser.proto\x1a\x1bverdor/core/v1/common.proto\x1a\x19verdor/core/v1/node.proto\x1a\x1bverdor/core/v1/plugin.proto\"q\n" +
 	"\x13WatchNoticesRequest\x12&\n" +
 	"\x0fafter_notice_id\x18\x01 \x01(\x04R\rafterNoticeId\x122\n" +
-	"\x15expected_daemon_epoch\x18\x02 \x01(\tR\x13expectedDaemonEpoch\"\x8a\x0e\n" +
+	"\x15expected_daemon_epoch\x18\x02 \x01(\tR\x13expectedDaemonEpoch\"\xeb\x0e\n" +
 	"\vNoticeFrame\x12\x1b\n" +
 	"\tnotice_id\x18\x01 \x01(\x04R\bnoticeId\x12*\n" +
 	"\x11timestamp_unix_ms\x18\x02 \x01(\x03R\x0ftimestampUnixMs\x12?\n" +
@@ -2077,7 +2186,8 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"notice_gap\x18\x1a \x01(\v2\x1e.verdor.core.v1.NoticeGapEventH\x00R\tnoticeGap\x12L\n" +
 	"\x0econfig_changed\x18\x1b \x01(\v2#.verdor.core.v1.ConfigChangedNoticeH\x00R\rconfigChanged\x12e\n" +
 	"\x17harness_catalog_changed\x18\x1c \x01(\v2+.verdor.core.v1.HarnessCatalogChangedNoticeH\x00R\x15harnessCatalogChanged\x12\\\n" +
-	"\x14repo_library_changed\x18\x1d \x01(\v2(.verdor.core.v1.RepoLibraryChangedNoticeH\x00R\x12repoLibraryChangedB\t\n" +
+	"\x14repo_library_changed\x18\x1d \x01(\v2(.verdor.core.v1.RepoLibraryChangedNoticeH\x00R\x12repoLibraryChanged\x12_\n" +
+	"\x15browser_control_state\x18\x1e \x01(\v2).verdor.core.v1.BrowserControlStateNoticeH\x00R\x13browserControlStateB\t\n" +
 	"\apayload\"G\n" +
 	"\x13ConfigChangedNotice\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
@@ -2231,7 +2341,16 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\twindow_id\x18\x03 \x01(\tR\bwindowId\x12!\n" +
 	"\fused_percent\x18\x04 \x01(\x01R\vusedPercent\x12)\n" +
 	"\x11resets_at_unix_ms\x18\x05 \x01(\x03R\x0eresetsAtUnixMs\x12\x14\n" +
-	"\x05level\x18\x06 \x01(\tR\x05level2c\n" +
+	"\x05level\x18\x06 \x01(\tR\x05level\"\xad\x02\n" +
+	"\x19BrowserControlStateNotice\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x15\n" +
+	"\x06tab_id\x18\x02 \x01(\tR\x05tabId\x12H\n" +
+	"\rcontrol_state\x18\x03 \x01(\x0e2#.verdor.core.v1.BrowserControlStateR\fcontrolState\x12#\n" +
+	"\rcontrol_epoch\x18\x04 \x01(\x04R\fcontrolEpoch\x12%\n" +
+	"\x0estate_revision\x18\x05 \x01(\x04R\rstateRevision\x12!\n" +
+	"\fdisplay_host\x18\x06 \x01(\tR\vdisplayHost\x12!\n" +
+	"\fpause_reason\x18\a \x01(\tR\vpauseReason2c\n" +
 	"\rNoticeService\x12R\n" +
 	"\fWatchNotices\x12#.verdor.core.v1.WatchNoticesRequest\x1a\x1b.verdor.core.v1.NoticeFrame0\x01B\xb7\x01\n" +
 	"\x12com.verdor.core.v1B\vNoticeProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
@@ -2248,7 +2367,7 @@ func file_verdor_core_v1_notice_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_notice_proto_rawDescData
 }
 
-var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*WatchNoticesRequest)(nil),          // 0: verdor.core.v1.WatchNoticesRequest
 	(*NoticeFrame)(nil),                  // 1: verdor.core.v1.NoticeFrame
@@ -2272,16 +2391,18 @@ var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*SubSessionChangedNotice)(nil),      // 19: verdor.core.v1.SubSessionChangedNotice
 	(*DaemonUpdateNotice)(nil),           // 20: verdor.core.v1.DaemonUpdateNotice
 	(*QuotaThresholdNotice)(nil),         // 21: verdor.core.v1.QuotaThresholdNotice
-	(*StreamRecoveryInfo)(nil),           // 22: verdor.core.v1.StreamRecoveryInfo
-	(TurnStatus)(0),                      // 23: verdor.core.v1.TurnStatus
-	(HarnessKind)(0),                     // 24: verdor.core.v1.HarnessKind
-	(ApprovalDecisionKind)(0),            // 25: verdor.core.v1.ApprovalDecisionKind
-	(TaskScope)(0),                       // 26: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                      // 27: verdor.core.v1.TaskStatus
-	(PluginLifecycleState)(0),            // 28: verdor.core.v1.PluginLifecycleState
-	(*PluginViewPatch)(nil),              // 29: verdor.core.v1.PluginViewPatch
-	(SessionControlMode)(0),              // 30: verdor.core.v1.SessionControlMode
-	(DaemonUpdateStage)(0),               // 31: verdor.core.v1.DaemonUpdateStage
+	(*BrowserControlStateNotice)(nil),    // 22: verdor.core.v1.BrowserControlStateNotice
+	(*StreamRecoveryInfo)(nil),           // 23: verdor.core.v1.StreamRecoveryInfo
+	(TurnStatus)(0),                      // 24: verdor.core.v1.TurnStatus
+	(HarnessKind)(0),                     // 25: verdor.core.v1.HarnessKind
+	(ApprovalDecisionKind)(0),            // 26: verdor.core.v1.ApprovalDecisionKind
+	(TaskScope)(0),                       // 27: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                      // 28: verdor.core.v1.TaskStatus
+	(PluginLifecycleState)(0),            // 29: verdor.core.v1.PluginLifecycleState
+	(*PluginViewPatch)(nil),              // 30: verdor.core.v1.PluginViewPatch
+	(SessionControlMode)(0),              // 31: verdor.core.v1.SessionControlMode
+	(DaemonUpdateStage)(0),               // 32: verdor.core.v1.DaemonUpdateStage
+	(BrowserControlState)(0),             // 33: verdor.core.v1.BrowserControlState
 }
 var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	7,  // 0: verdor.core.v1.NoticeFrame.heartbeat:type_name -> verdor.core.v1.NoticeHeartbeat
@@ -2304,25 +2425,27 @@ var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	2,  // 17: verdor.core.v1.NoticeFrame.config_changed:type_name -> verdor.core.v1.ConfigChangedNotice
 	3,  // 18: verdor.core.v1.NoticeFrame.harness_catalog_changed:type_name -> verdor.core.v1.HarnessCatalogChangedNotice
 	4,  // 19: verdor.core.v1.NoticeFrame.repo_library_changed:type_name -> verdor.core.v1.RepoLibraryChangedNotice
-	22, // 20: verdor.core.v1.NoticeHeartbeat.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
-	22, // 21: verdor.core.v1.NoticeGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
-	23, // 22: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
-	24, // 23: verdor.core.v1.ApprovalPendingNotice.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	25, // 24: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	26, // 25: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
-	27, // 26: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
-	28, // 27: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
-	29, // 28: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
-	30, // 29: verdor.core.v1.SubSessionChangedNotice.control_mode:type_name -> verdor.core.v1.SessionControlMode
-	24, // 30: verdor.core.v1.SubSessionChangedNotice.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	31, // 31: verdor.core.v1.DaemonUpdateNotice.stage:type_name -> verdor.core.v1.DaemonUpdateStage
-	0,  // 32: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
-	1,  // 33: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
-	33, // [33:34] is the sub-list for method output_type
-	32, // [32:33] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	22, // 20: verdor.core.v1.NoticeFrame.browser_control_state:type_name -> verdor.core.v1.BrowserControlStateNotice
+	23, // 21: verdor.core.v1.NoticeHeartbeat.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
+	23, // 22: verdor.core.v1.NoticeGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
+	24, // 23: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
+	25, // 24: verdor.core.v1.ApprovalPendingNotice.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	26, // 25: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	27, // 26: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
+	28, // 27: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
+	29, // 28: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
+	30, // 29: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
+	31, // 30: verdor.core.v1.SubSessionChangedNotice.control_mode:type_name -> verdor.core.v1.SessionControlMode
+	25, // 31: verdor.core.v1.SubSessionChangedNotice.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	32, // 32: verdor.core.v1.DaemonUpdateNotice.stage:type_name -> verdor.core.v1.DaemonUpdateStage
+	33, // 33: verdor.core.v1.BrowserControlStateNotice.control_state:type_name -> verdor.core.v1.BrowserControlState
+	0,  // 34: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
+	1,  // 35: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
+	35, // [35:36] is the sub-list for method output_type
+	34, // [34:35] is the sub-list for method input_type
+	34, // [34:34] is the sub-list for extension type_name
+	34, // [34:34] is the sub-list for extension extendee
+	0,  // [0:34] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_notice_proto_init() }
@@ -2330,6 +2453,7 @@ func file_verdor_core_v1_notice_proto_init() {
 	if File_verdor_core_v1_notice_proto != nil {
 		return
 	}
+	file_verdor_core_v1_browser_proto_init()
 	file_verdor_core_v1_common_proto_init()
 	file_verdor_core_v1_node_proto_init()
 	file_verdor_core_v1_plugin_proto_init()
@@ -2354,6 +2478,7 @@ func file_verdor_core_v1_notice_proto_init() {
 		(*NoticeFrame_ConfigChanged)(nil),
 		(*NoticeFrame_HarnessCatalogChanged)(nil),
 		(*NoticeFrame_RepoLibraryChanged)(nil),
+		(*NoticeFrame_BrowserControlState)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -2361,7 +2486,7 @@ func file_verdor_core_v1_notice_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_notice_proto_rawDesc), len(file_verdor_core_v1_notice_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   22,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package verdor.core.v1;
 
+import "verdor/core/v1/browser.proto";
 import "verdor/core/v1/common.proto";
 import "verdor/core/v1/node.proto";
 import "verdor/core/v1/plugin.proto";
@@ -43,6 +44,7 @@ message NoticeFrame {
     ConfigChangedNotice config_changed = 27;
     HarnessCatalogChangedNotice harness_catalog_changed = 28;
     RepoLibraryChangedNotice repo_library_changed = 29;
+    BrowserControlStateNotice browser_control_state = 30;
   }
 }
 
@@ -214,4 +216,15 @@ message QuotaThresholdNotice {
   double used_percent = 4;
   int64 resets_at_unix_ms = 5;
   string level = 6; // "warning" | "critical"
+}
+
+// BrowserControlStateNotice broadcasts privacy-minimized built-in browser control transitions.
+message BrowserControlStateNotice {
+  string session_id = 1;
+  string tab_id = 2;
+  BrowserControlState control_state = 3;
+  uint64 control_epoch = 4;
+  uint64 state_revision = 5;
+  string display_host = 6;
+  string pause_reason = 7;
 }

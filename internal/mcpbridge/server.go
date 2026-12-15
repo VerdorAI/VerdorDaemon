@@ -531,25 +531,67 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, ctx context.Context, req
 		ArgumentsJSON: argsJSON,
 	})
 	if callErr != nil {
-		callRes = contracts.MCPToolCallResult{
-			Content: callErr.Error(),
-			IsError: true,
+		if strings.TrimSpace(callRes.Content) == "" && len(callRes.Contents) == 0 {
+			callRes = contracts.MCPToolCallResult{
+				Content: callErr.Error(),
+				IsError: true,
+			}
+		} else {
+			callRes.IsError = true
 		}
 	}
 
+	contentBlocks := serializeMCPContentBlocks(callRes)
 	writeJSONRPC(w, http.StatusOK, jsonRPCResponse{
 		JSONRPC: "2.0",
 		ID:      req.ID,
 		Result: map[string]any{
-			"content": []map[string]any{
-				{
-					"type": "text",
-					"text": callRes.Content,
-				},
-			},
+			"content": contentBlocks,
 			"isError": callRes.IsError,
 		},
 	})
+}
+
+func serializeMCPContentBlocks(res contracts.MCPToolCallResult) []map[string]any {
+	if len(res.Contents) == 0 {
+		return []map[string]any{
+			{
+				"type": "text",
+				"text": res.Content,
+			},
+		}
+	}
+	out := make([]map[string]any, 0, len(res.Contents))
+	for _, blk := range res.Contents {
+		switch blk.Type {
+		case "image":
+			data := strings.TrimSpace(blk.Data)
+			if data == "" || len(data) > maxBrowserBase64PNGBytes {
+				continue
+			}
+			mimeType := strings.TrimSpace(blk.MimeType)
+			if mimeType == "" {
+				mimeType = "image/png"
+			}
+			if mimeType != "image/png" && mimeType != "image/jpeg" && mimeType != "image/webp" {
+				continue
+			}
+			out = append(out, map[string]any{
+				"type":     "image",
+				"mimeType": mimeType,
+				"data":     data,
+			})
+		default:
+			out = append(out, map[string]any{
+				"type": "text",
+				"text": blk.Text,
+			})
+		}
+	}
+	if len(out) == 0 {
+		return []map[string]any{{"type": "text", "text": res.Content}}
+	}
+	return out
 }
 
 func (s *Server) filteredToolsForSession(ctx context.Context, sessionID string) ([]contracts.MCPToolDefinition, error) {

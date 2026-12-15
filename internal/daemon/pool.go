@@ -129,6 +129,7 @@ type DaemonCorePool struct {
 	shimBinaryPath          string                               // stdio shim 可执行文件路径覆盖（受 mu 保护）
 	harnesses               contracts.HarnessProvider            // Harness 执行引擎提供者
 	plugins                 contracts.PluginToolRuntime          // 插件 AI 工具发现与执行运行时（受 mu 保护）
+	browserBackend          contracts.BrowserBackend             // 在线内置浏览器控制后端（受 mu 保护，会话清理时释放受控绑定）
 	background              *background.BackgroundManager        // 后台 PTY 进程管理器
 	noticeBus               *NoticeBus                           // 守护进程全局通知总线
 	callbackBus             *CallbackBus                         // 守护进程纯内存瞬时回调总线
@@ -352,6 +353,20 @@ func (p *DaemonCorePool) SetPluginRuntime(rt contracts.PluginToolRuntime) {
 	p.mu.Lock()
 	p.plugins = rt
 	p.mu.Unlock()
+}
+
+// SetBrowserBackend 注入内置浏览器执行后端，以便在会话删除或归档时自动释放该会话名下的受控标签绑定。
+func (p *DaemonCorePool) SetBrowserBackend(backend contracts.BrowserBackend) {
+	p.mu.Lock()
+	p.browserBackend = backend
+	p.mu.Unlock()
+}
+
+// BrowserBackend 返回当前注入的内置浏览器执行后端；未注入时返回 nil。
+func (p *DaemonCorePool) BrowserBackend() contracts.BrowserBackend {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.browserBackend
 }
 
 // SetProjectManager 动态挂载或替换虚拟项目管理器，并自动向其注册活跃写锁检查回调。

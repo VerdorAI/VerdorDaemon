@@ -1,0 +1,255 @@
+package mcpbridge
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+)
+
+type stubBrowserBackend struct {
+	mu          sync.Mutex
+	status      contracts.BrowserControlStatusSummary
+	lastReq     contracts.BrowserCommandRequest
+	resp        contracts.BrowserCommandResponse
+	err         error
+	executeHits int
+}
+
+func (b *stubBrowserBackend) ExecuteCommand(_ context.Context, req contracts.BrowserCommandRequest) (contracts.BrowserCommandResponse, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lastReq = req
+	b.executeHits++
+	return b.resp, b.err
+}
+
+func (b *stubBrowserBackend) Status(_ context.Context, _ string) contracts.BrowserControlStatusSummary {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.status
+}
+
+func (b *stubBrowserBackend) UpdateTabControl(_ context.Context, _, _, _ string) (contracts.BrowserTabBinding, error) {
+	return contracts.BrowserTabBinding{}, nil
+}
+
+func (b *stubBrowserBackend) ReleaseSession(_ context.Context, _ string) {}
+func (b *stubBrowserBackend) RevokeAll(_ context.Context, _ string)      {}
+
+type stubBrowserCfg struct {
+	contracts.ConfigManager
+	enabled bool
+	fullCDP bool
+	domains []string
+}
+
+func (c *stubBrowserCfg) Settings(_ context.Context) (*contracts.SettingsConfig, error) {
+	e := c.enabled
+	f := c.fullCDP
+	var domPtr *[]string
+	if c.domains != nil {
+		cp := append([]string(nil), c.domains...)
+		domPtr = &cp
+	}
+	return &contracts.SettingsConfig{
+		Browser: &contracts.BrowserConfig{
+			BrowserUseEnabled:       &e,
+			EnableFullCDPAccess:     &f,
+			BrowserUseAllowedDomain: domPtr,
+		},
+	}, nil
+}
+
+func TestBrowserToolProvider_ToggleVisibilityAndSchemeGuard(t *testing.T) {
+	backend := &stubBrowserBackend{
+		status: contracts.BrowserControlStatusSummary{DesktopClientAvailable: true, BrowserUseEnabled: true},
+		resp:   contracts.BrowserCommandResponse{OK: true, ResultJSON: `{"title":"ok"}`},
+	}
+	cfg := &stubBrowserCfg{enabled: false, fullCDP: false}
+	p, err := NewBrowserToolProvider(BrowserToolProviderOptions{
+		Backend:       backend,
+		ConfigManager: cfg,
+	})
+	if err != nil {
+		t.Fatalf("NewBrowserToolProvider: %v", err)
+	}
+
+	// 总开关关闭时：工具列表为空且调用被硬拒绝。
+	defs, err := p.ListTools(context.Background(), "s1")
+	if err != nil || len(defs) != 0 {
+		t.Fatalf("expected 0 tools when disabled, got %d err=%v", len(defs), err)
+	}
+	if _, err := p.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID: "s1", ToolName: "verdor_browser_list_tabs",
+	}); !errors.Is(err, contracts.ErrBrowserUseDisabled) {
+		t.Fatalf("expected ErrBrowserUseDisabled, got %v", err)
+	}
+
+	// 开启总开关（默认关闭 L3）：暴露 14 个基础工具，不含 cdp_command。
+	cfg.enabled = true
+	defs, err = p.ListTools(context.Background(), "s1")
+	if err != nil || len(defs) != 14 {
+		t.Fatalf("expected 14 base tools, got %d err=%v", len(defs), err)
+	}
+	for _, d := range defs {
+		if d.Name == "verdor_browser_cdp_command" {
+			t.Fatalf("cdp_command must not be exposed when enable_full_cdp_access=false")
+		}
+	}
+
+	// 危险协议硬拒绝。
+	for _, badURL := range []string{"file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "data:text/html,hi"} {
+		res, err := p.CallTool(context.Background(), contracts.MCPToolCallRequest{
+			SessionID:     "s1",
+			ToolName:      "verdor_browser_navigate",
+			ArgumentsJSON: `{"tab_id":"t1","url":"` + badURL + `"}`,
+		})
+		if !errors.Is(err, contracts.ErrInvalidArgument) || !res.IsError {
+			t.Fatalf("expected invalid argument for %q, got res=%+v err=%v", badURL, res, err)
+		}
+	}
+
+	// localhost 在默认白名单内，无需审批直接执行，并附带不受信任网页隔离头。
+	res, err := p.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID:     "s1",
+		ToolName:      "verdor_browser_navigate",
+		ArgumentsJSON: `{"tab_id":"t1","url":"http://localhost:3000/app"}`,
+	})
+	if err != nil || res.IsError || !strings.HasPrefix(res.Content, untrustedWebNoticeHeader) {
+		t.Fatalf("expected localhost navigate success with untrusted header, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestBrowserToolProvider_FailClosedApprovalAndPostCheck(t *testing.T) {
+	backend := &stubBrowserBackend{
+		resp: contracts.BrowserCommandResponse{OK: true, ResultJSON: `{"val":42}`},
+	}
+	cfg := &stubBrowserCfg{enabled: true, fullCDP: false}
+
+	// 未配置 authorizer 时，高风险外域/evaluate 必须 fail-closed 拒绝。
+	pNoAuth, _ := NewBrowserToolProvider(BrowserToolProviderOptions{
+		Backend:       backend,
+		ConfigManager: cfg,
+	})
+	if _, err := pNoAuth.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID:     "s1",
+		ToolName:      "verdor_browser_evaluate",
+		ArgumentsJSON: `{"tab_id":"t1","expression":"document.title"}`,
+	}); !errors.Is(err, contracts.ErrPermissionDenied) {
+		t.Fatalf("expected fail-closed ErrPermissionDenied, got %v", err)
+	}
+
+	// 审批通过后若目标标签页代次漂移，二次复核必须拦截执行。
+	authCalls := 0
+	pDrift, _ := NewBrowserToolProvider(BrowserToolProviderOptions{
+		Backend:       backend,
+		ConfigManager: cfg,
+		Authorizer: func(_ context.Context, _, _, _, _ string) (bool, string, error) {
+			authCalls++
+			return true, "", nil
+		},
+		ResolveBinding: func(_, _ string) (contracts.BrowserTabBinding, error) {
+			return contracts.BrowserTabBinding{
+				TabID:          "t1",
+				OwnerSessionID: "s1",
+				ControlState:   contracts.BrowserControlStateAgentControlled,
+				ControlEpoch:   1,
+				DisplayHost:    "localhost:3000",
+			}, nil
+		},
+		VerifyBinding: func(_, _ string, _ uint64, _ string) error {
+			return contracts.ErrBrowserPausedByHuman
+		},
+	})
+	if _, err := pDrift.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID:     "s1",
+		ToolName:      "verdor_browser_evaluate",
+		ArgumentsJSON: `{"expression":"1+1"}`,
+	}); !errors.Is(err, contracts.ErrBrowserPausedByHuman) {
+		t.Fatalf("expected post-approval ErrBrowserPausedByHuman, got %v", err)
+	}
+	if authCalls != 1 || backend.executeHits != 0 {
+		t.Fatalf("expected 1 auth call and 0 backend executions, got auth=%d hits=%d", authCalls, backend.executeHits)
+	}
+
+	// fill(submit: true) 必须要求审批（无 authorizer 时 fail-closed）。
+	if _, err := pNoAuth.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID:     "s1",
+		ToolName:      "verdor_browser_fill",
+		ArgumentsJSON: `{"tab_id":"t1","ref":"e1@1","value":"hello","submit":true}`,
+	}); !errors.Is(err, contracts.ErrPermissionDenied) {
+		t.Fatalf("expected fail-closed ErrPermissionDenied for fill(submit:true), got %v", err)
+	}
+}
+
+func TestBrowserToolProvider_L3AllowlistAndScreenshotImageBlock(t *testing.T) {
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01}
+	backend := &stubBrowserBackend{
+		resp: contracts.BrowserCommandResponse{
+			OK:         true,
+			ResultJSON: `{"width":1280,"height":720}`,
+			ImagePNG:   pngBytes,
+		},
+	}
+	cfg := &stubBrowserCfg{enabled: true, fullCDP: true}
+	p, _ := NewBrowserToolProvider(BrowserToolProviderOptions{
+		Backend:       backend,
+		ConfigManager: cfg,
+		Authorizer: func(_ context.Context, _, _, _, _ string) (bool, string, error) {
+			return true, "", nil
+		},
+	})
+
+	// 开启 L3 后共 15 个工具。
+	defs, err := p.ListTools(context.Background(), "s1")
+	if err != nil || len(defs) != 15 {
+		t.Fatalf("expected 15 tools with L3 enabled, got %d err=%v", len(defs), err)
+	}
+
+	// 非白名单高危 CDP 方法一律硬拒绝。
+	for _, forbidden := range []string{"Network.getAllCookies", "Browser.setDownloadBehavior", "Target.createBrowserContext", "Runtime.evaluate"} {
+		if _, err := p.CallTool(context.Background(), contracts.MCPToolCallRequest{
+			SessionID:     "s1",
+			ToolName:      "verdor_browser_cdp_command",
+			ArgumentsJSON: `{"tab_id":"t1","method":"` + forbidden + `"}`,
+		}); !errors.Is(err, contracts.ErrPermissionDenied) {
+			t.Fatalf("expected ErrPermissionDenied for %q, got %v", forbidden, err)
+		}
+	}
+
+	// 白名单方法经审批放行。
+	if _, err := p.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID:     "s1",
+		ToolName:      "verdor_browser_cdp_command",
+		ArgumentsJSON: `{"tab_id":"t1","method":"Page.getLayoutMetrics"}`,
+	}); err != nil {
+		t.Fatalf("expected allowlisted CDP method to succeed, got %v", err)
+	}
+
+	// 截图应以 MCP image 内容块返回，不污染文本 JSON。
+	shotRes, err := p.CallTool(context.Background(), contracts.MCPToolCallRequest{
+		SessionID:     "s1",
+		ToolName:      "verdor_browser_screenshot",
+		ArgumentsJSON: `{"tab_id":"t1"}`,
+	})
+	if err != nil || len(shotRes.Contents) != 2 {
+		t.Fatalf("expected 2 MCP content blocks, got %+v err=%v", shotRes, err)
+	}
+	if shotRes.Contents[1].Type != "image" || shotRes.Contents[1].MimeType != "image/png" {
+		t.Fatalf("expected image/png block, got %+v", shotRes.Contents[1])
+	}
+	if shotRes.Contents[1].Data != base64.StdEncoding.EncodeToString(pngBytes) {
+		t.Fatalf("base64 payload mismatch")
+	}
+
+	// 序列化输出验证。
+	serialized := serializeMCPContentBlocks(shotRes)
+	if len(serialized) != 2 || serialized[1]["type"] != "image" || serialized[1]["mimeType"] != "image/png" {
+		t.Fatalf("unexpected serialized MCP blocks: %+v", serialized)
+	}
+}

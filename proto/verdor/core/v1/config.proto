@@ -132,6 +132,11 @@ message CustomAcpProviderSummary {
   bool enabled = 8;
 }
 
+// BrowserAllowedDomains wraps repeated hostnames to provide explicit presence on Settings updates.
+message BrowserAllowedDomains {
+  repeated string hosts = 1;
+}
+
 message GetConfigSummaryRequest {}
 
 // GetConfigSummaryResponse strictly redacts all credentials and secrets.
@@ -163,6 +168,9 @@ message GetConfigSummaryResponse {
   bool archive_supported = 24;
   bool merge_steering = 25;
   bool merge_follow_up = 26;
+  optional bool browser_use_enabled = 27;
+  optional bool enable_full_cdp_access = 28;
+  BrowserAllowedDomains browser_use_allowed_domains = 29;
 }
 
 message UpdateSettingsRequest {
@@ -182,6 +190,9 @@ message UpdateSettingsRequest {
   optional uint32 archived_worktree_ttl_days = 14;
   optional bool merge_steering = 15;
   optional bool merge_follow_up = 16;
+  optional bool browser_use_enabled = 17;
+  optional bool enable_full_cdp_access = 18;
+  BrowserAllowedDomains browser_use_allowed_domains = 19;
 }
 
 message UpdateSettingsResponse {

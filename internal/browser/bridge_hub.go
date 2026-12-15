@@ -1,0 +1,997 @@
+package browser
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/google/uuid"
+)
+
+// ==============================
+// Client-Attached 浏览器控制枢纽（design/0061）
+// ==============================
+
+const (
+	defaultBrowserCmdTimeout = 30 * time.Second
+	clientSendQueueCapacity  = 64
+)
+
+// BridgeHubOptions 配置 [ClientBridgeHub] 的窄依赖回调（零反向依赖 internal/daemon）。
+type BridgeHubOptions struct {
+	ConfigManager contracts.ConfigManager
+	PublishNotice func(payload any) // 可选：向 NoticeBus 广播脱敏 BrowserControlStateNotice
+}
+
+type attachedBrowserClient struct {
+	clientID             string
+	clientKind           string
+	connectionGeneration uint64
+	capabilities         []string
+	maxSurfaces          uint32
+	activeSessionID      string
+	sendCh               chan *corev1.BrowserDaemonFrame
+	doneCh               chan struct{}
+	closeOnce            sync.Once
+}
+
+func (c *attachedBrowserClient) enqueue(frame *corev1.BrowserDaemonFrame) bool {
+	if c == nil || frame == nil {
+		return false
+	}
+	select {
+	case <-c.doneCh:
+		return false
+	default:
+	}
+	select {
+	case c.sendCh <- frame:
+		return true
+	case <-c.doneCh:
+		return false
+	default:
+		return false
+	}
+}
+
+func (c *attachedBrowserClient) close() {
+	c.closeOnce.Do(func() { close(c.doneCh) })
+}
+
+type boundTabRecord struct {
+	clientID             string
+	connectionGeneration uint64
+	binding              contracts.BrowserTabBinding
+}
+
+type pendingBrowserRequest struct {
+	clientID             string
+	connectionGeneration uint64
+	sessionID            string
+	tabID                string
+	respCh               chan contracts.BrowserCommandResponse
+}
+
+// ClientBridgeHub 管理在线 Electron 桌面端双向浏览器控制流，并实现 [contracts.BrowserBackend]。
+//
+// 安全与并发不变式：
+//   - 每条双向流使用单写协程 + 有界发送队列（64），严禁多协程并发写同一 gRPC Stream；
+//   - 针对已有 tab_id 的动作严格按 (clientID, connectionGeneration, sessionID, tabID, controlEpoch) 精确路由，绝不跨端回落；
+//   - 当全局开关关闭、调用方 ctx 取消或客户端断线时，立即 fail-fast 并下发 CancelBrowserCommand。
+type ClientBridgeHub struct {
+	cfgMgr        contracts.ConfigManager
+	publishNotice func(any)
+
+	stateRev atomic.Uint64
+
+	mu      sync.RWMutex
+	clients map[string]*attachedBrowserClient
+	tabs    map[string]*boundTabRecord // key = tabID
+	pending map[string]*pendingBrowserRequest
+}
+
+var _ contracts.BrowserBackend = (*ClientBridgeHub)(nil)
+
+// NewClientBridgeHub 构造 [ClientBridgeHub] 实例。
+func NewClientBridgeHub(opts BridgeHubOptions) *ClientBridgeHub {
+	return &ClientBridgeHub{
+		cfgMgr:        opts.ConfigManager,
+		publishNotice: opts.PublishNotice,
+		clients:       make(map[string]*attachedBrowserClient),
+		tabs:          make(map[string]*boundTabRecord),
+		pending:       make(map[string]*pendingBrowserRequest),
+	}
+}
+
+// OnBrowserSettingsChanged 实现 config.BrowserSettingsHook：
+// 当 settings.browser.browser_use_enabled 关闭时，立即中止全部在途指令并向桌面端撤销受控租约。
+func (h *ClientBridgeHub) OnBrowserSettingsChanged(ctx context.Context) {
+	if h == nil || h.isBrowserUseEnabled(ctx) {
+		return
+	}
+	h.RevokeAll(ctx, "settings_disabled")
+}
+
+// AttachStream 接管一条 BrowserService.AttachBrowserClient 双向流直至对端断开或 ctx 取消。
+func (h *ClientBridgeHub) AttachStream(stream corev1.BrowserService_AttachBrowserClientServer) error {
+	if stream == nil {
+		return fmt.Errorf("%w: stream is nil", contracts.ErrInvalidArgument)
+	}
+	first, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	hello := first.GetHello()
+	if hello == nil || strings.TrimSpace(hello.GetClientId()) == "" {
+		return fmt.Errorf("%w: first frame must be BrowserClientHello with client_id", contracts.ErrInvalidArgument)
+	}
+	clientID := strings.TrimSpace(hello.GetClientId())
+	kind := strings.TrimSpace(hello.GetClientKind())
+	if kind == "" {
+		kind = "desktop_electron"
+	}
+	gen := hello.GetConnectionGeneration()
+	if gen == 0 {
+		gen = uint64(time.Now().UnixNano())
+	}
+
+	client := &attachedBrowserClient{
+		clientID:             clientID,
+		clientKind:           kind,
+		connectionGeneration: gen,
+		capabilities:         append([]string(nil), hello.GetCapabilities()...),
+		maxSurfaces:          hello.GetMaxSurfaces(),
+		activeSessionID:      strings.TrimSpace(hello.GetActiveSessionId()),
+		sendCh:               make(chan *corev1.BrowserDaemonFrame, clientSendQueueCapacity),
+		doneCh:               make(chan struct{}),
+	}
+
+	h.registerClient(client)
+	defer h.unregisterClient(client)
+
+	// 单写协程：唯一允许调用 stream.Send 的执行单元。
+	writeErrCh := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-client.doneCh:
+				writeErrCh <- nil
+				return
+			case <-stream.Context().Done():
+				writeErrCh <- stream.Context().Err()
+				return
+			case frame := <-client.sendCh:
+				if frame == nil {
+					continue
+				}
+				if sendErr := stream.Send(frame); sendErr != nil {
+					writeErrCh <- sendErr
+					return
+				}
+			}
+		}
+	}()
+
+	// 独立读循环。
+	for {
+		frame, recvErr := stream.Recv()
+		if recvErr != nil {
+			client.close()
+			<-writeErrCh
+			return recvErr
+		}
+		h.handleClientFrame(client, frame)
+	}
+}
+
+// ExecuteCommand 实现 [contracts.BrowserBackend]，向匹配的在线桌面端下发原子浏览器指令并等待回执。
+func (h *ClientBridgeHub) ExecuteCommand(ctx context.Context, req contracts.BrowserCommandRequest) (contracts.BrowserCommandResponse, error) {
+	if !h.isBrowserUseEnabled(ctx) {
+		return contracts.BrowserCommandResponse{}, contracts.ErrBrowserUseDisabled
+	}
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		return contracts.BrowserCommandResponse{}, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+	action := strings.TrimSpace(req.Action)
+	if action == "" {
+		return contracts.BrowserCommandResponse{}, fmt.Errorf("%w: action is required", contracts.ErrInvalidArgument)
+	}
+	if strings.TrimSpace(req.RequestID) == "" {
+		req.RequestID = "bcmd_" + uuid.NewString()
+	}
+
+	client, resolvedTabID, expectedEpoch, err := h.resolveTargetClient(sessionID, strings.TrimSpace(req.TabID), action)
+	if err != nil {
+		return contracts.BrowserCommandResponse{}, err
+	}
+	if req.TabID == "" && resolvedTabID != "" {
+		req.TabID = resolvedTabID
+	}
+	if req.ExpectedControlEpoch == 0 && expectedEpoch > 0 {
+		req.ExpectedControlEpoch = expectedEpoch
+	}
+
+	timeout := defaultBrowserCmdTimeout
+	if req.TimeoutMs > 0 {
+		timeout = time.Duration(req.TimeoutMs) * time.Millisecond
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	pending := &pendingBrowserRequest{
+		clientID:             client.clientID,
+		connectionGeneration: client.connectionGeneration,
+		sessionID:            sessionID,
+		tabID:                strings.TrimSpace(req.TabID),
+		respCh:               make(chan contracts.BrowserCommandResponse, 1),
+	}
+
+	h.mu.Lock()
+	h.pending[req.RequestID] = pending
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.pending, req.RequestID)
+		h.mu.Unlock()
+	}()
+
+	frame := &corev1.BrowserDaemonFrame{
+		Payload: &corev1.BrowserDaemonFrame_CommandRequest{
+			CommandRequest: &corev1.BrowserCommandRequest{
+				RequestId:            req.RequestID,
+				SessionId:            sessionID,
+				TabId:                strings.TrimSpace(req.TabID),
+				Action:               action,
+				PayloadJson:          req.PayloadJSON,
+				TimeoutMs:            uint32(timeout.Milliseconds()),
+				ExpectedControlEpoch: req.ExpectedControlEpoch,
+			},
+		},
+	}
+	if !client.enqueue(frame) {
+		return contracts.BrowserCommandResponse{}, contracts.ErrBrowserClientUnavailable
+	}
+
+	select {
+	case resp := <-pending.respCh:
+		if !resp.OK {
+			return resp, mapBrowserErrorCode(resp.ErrorCode, resp.ErrorMessage)
+		}
+		return resp, nil
+	case <-client.doneCh:
+		return contracts.BrowserCommandResponse{}, contracts.ErrBrowserClientUnavailable
+	case <-callCtx.Done():
+		reason := "caller_cancelled"
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			reason = "timeout"
+		}
+		_ = client.enqueue(&corev1.BrowserDaemonFrame{
+			Payload: &corev1.BrowserDaemonFrame_CancelCommand{
+				CancelCommand: &corev1.CancelBrowserCommand{
+					RequestId: req.RequestID,
+					Reason:    reason,
+				},
+			},
+		})
+		return contracts.BrowserCommandResponse{}, callCtx.Err()
+	}
+}
+
+// Status 返回指定会话视角下的在线桌面端可用性、总开关及已绑定标签列表。
+func (h *ClientBridgeHub) Status(ctx context.Context, sessionID string) contracts.BrowserControlStatusSummary {
+	sessionID = strings.TrimSpace(sessionID)
+	h.mu.RLock()
+	desktopAvailable := false
+	for _, c := range h.clients {
+		if c.clientKind == "desktop_electron" {
+			desktopAvailable = true
+			break
+		}
+	}
+	var sessionTabs []contracts.BrowserTabBinding
+	for _, rec := range h.tabs {
+		if sessionID == "" || rec.binding.OwnerSessionID == sessionID {
+			sessionTabs = append(sessionTabs, rec.binding)
+		}
+	}
+	h.mu.RUnlock()
+
+	return contracts.BrowserControlStatusSummary{
+		DesktopClientAvailable: desktopAvailable,
+		BrowserUseEnabled:      h.isBrowserUseEnabled(ctx),
+		FullCDPEnabled:         h.isFullCDPEnabled(ctx),
+		SessionTabs:            sessionTabs,
+	}
+}
+
+// UpdateTabControl 向持有目标标签页的桌面端下发暂停/恢复/收回指令（移交由桌面端本机发起并经 tab_state_changed 上报）。
+func (h *ClientBridgeHub) UpdateTabControl(ctx context.Context, sessionID, tabID, action string) (contracts.BrowserTabBinding, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	tabID = strings.TrimSpace(tabID)
+	action = strings.ToLower(strings.TrimSpace(action))
+	if sessionID == "" || tabID == "" {
+		return contracts.BrowserTabBinding{}, fmt.Errorf("%w: session_id and tab_id are required", contracts.ErrInvalidArgument)
+	}
+	switch action {
+	case "pause", "resume", "reclaim":
+	case "handoff":
+		return contracts.BrowserTabBinding{}, fmt.Errorf("%w: manual tab handoff must be initiated locally on the desktop window", contracts.ErrPermissionDenied)
+	default:
+		return contracts.BrowserTabBinding{}, fmt.Errorf("%w: unsupported browser tab action %q", contracts.ErrInvalidArgument, action)
+	}
+
+	h.mu.Lock()
+	rec, ok := h.tabs[tabID]
+	if !ok || rec.binding.OwnerSessionID != sessionID {
+		h.mu.Unlock()
+		return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
+	}
+	client := h.clients[rec.clientID]
+	if client == nil || client.connectionGeneration != rec.connectionGeneration {
+		h.mu.Unlock()
+		return contracts.BrowserTabBinding{}, contracts.ErrBrowserClientUnavailable
+	}
+	prevBinding := rec.binding
+	var cancelReqIDs []string
+	switch action {
+	case "pause":
+		rec.binding.ControlState = contracts.BrowserControlStatePausedByHuman
+		rec.binding.ControlEpoch++
+		rec.binding.PauseReason = "paused_by_user"
+	case "resume":
+		rec.binding.ControlState = contracts.BrowserControlStateAgentControlled
+		rec.binding.ControlEpoch++
+		rec.binding.PauseReason = ""
+	case "reclaim":
+		rec.binding.ControlState = contracts.BrowserControlStateIdle
+		rec.binding.ControlEpoch++
+		rec.binding.PauseReason = "reclaimed"
+		delete(h.tabs, tabID)
+	}
+	if action == "pause" || action == "reclaim" {
+		for reqID, p := range h.pending {
+			if p.sessionID == sessionID && (p.tabID == tabID || p.tabID == "") && p.clientID == client.clientID {
+				cancelReqIDs = append(cancelReqIDs, reqID)
+			}
+		}
+	}
+	updated := rec.binding
+	h.mu.Unlock()
+
+	if !client.enqueue(&corev1.BrowserDaemonFrame{
+		Payload: &corev1.BrowserDaemonFrame_ControlDirective{
+			ControlDirective: &corev1.UpdateBrowserTabControlRequest{
+				SessionId: sessionID,
+				TabId:     tabID,
+				Action:    action,
+			},
+		},
+	}) {
+		// 下发失败时回滚乐观状态变更，避免 Daemon 与桌面端失步。
+		h.mu.Lock()
+		if action == "reclaim" {
+			h.tabs[tabID] = &boundTabRecord{
+				clientID:             rec.clientID,
+				connectionGeneration: rec.connectionGeneration,
+				binding:              prevBinding,
+			}
+		} else if cur, exists := h.tabs[tabID]; exists && cur == rec {
+			cur.binding = prevBinding
+		}
+		h.mu.Unlock()
+		return contracts.BrowserTabBinding{}, contracts.ErrBrowserClientUnavailable
+	}
+	for _, reqID := range cancelReqIDs {
+		_ = client.enqueue(&corev1.BrowserDaemonFrame{
+			Payload: &corev1.BrowserDaemonFrame_CancelCommand{
+				CancelCommand: &corev1.CancelBrowserCommand{
+					RequestId: reqID,
+					Reason:    "tab_" + action,
+				},
+			},
+		})
+	}
+	h.emitTabNotice(updated)
+	return updated, nil
+}
+
+// ReleaseSession 在会话删除或归档时释放该会话名下的全部受控标签页并通知桌面端解除附着。
+func (h *ClientBridgeHub) ReleaseSession(_ context.Context, sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	type releaseCancel struct {
+		client *attachedBrowserClient
+		reqID  string
+	}
+	type releaseItem struct {
+		client  *attachedBrowserClient
+		binding contracts.BrowserTabBinding
+	}
+	var cancels []releaseCancel
+	var items []releaseItem
+
+	h.mu.Lock()
+	for reqID, p := range h.pending {
+		if p.sessionID == sessionID {
+			delete(h.pending, reqID)
+			if c := h.clients[p.clientID]; c != nil && c.connectionGeneration == p.connectionGeneration {
+				cancels = append(cancels, releaseCancel{client: c, reqID: reqID})
+			}
+			select {
+			case p.respCh <- contracts.BrowserCommandResponse{
+				RequestID:    reqID,
+				OK:           false,
+				ErrorCode:    "TAB_NOT_FOUND",
+				ErrorMessage: "session released",
+			}:
+			default:
+			}
+		}
+	}
+	for tabID, rec := range h.tabs {
+		if rec.binding.OwnerSessionID != sessionID {
+			continue
+		}
+		delete(h.tabs, tabID)
+		if c := h.clients[rec.clientID]; c != nil {
+			items = append(items, releaseItem{client: c, binding: rec.binding})
+		}
+	}
+	h.mu.Unlock()
+
+	for _, c := range cancels {
+		_ = c.client.enqueue(&corev1.BrowserDaemonFrame{
+			Payload: &corev1.BrowserDaemonFrame_CancelCommand{
+				CancelCommand: &corev1.CancelBrowserCommand{
+					RequestId: c.reqID,
+					Reason:    "session_released",
+				},
+			},
+		})
+	}
+
+	for _, it := range items {
+		_ = it.client.enqueue(&corev1.BrowserDaemonFrame{
+			Payload: &corev1.BrowserDaemonFrame_ControlDirective{
+				ControlDirective: &corev1.UpdateBrowserTabControlRequest{
+					SessionId: sessionID,
+					TabId:     it.binding.TabID,
+					Action:    "reclaim",
+				},
+			},
+		})
+		it.binding.ControlState = contracts.BrowserControlStateIdle
+		it.binding.PauseReason = "session_released"
+		h.emitTabNotice(it.binding)
+	}
+}
+
+// RevokeAll 在全局开关关闭时取消所有在途指令并向全部在线桌面端下发解除绑定。
+func (h *ClientBridgeHub) RevokeAll(_ context.Context, reason string) {
+	if strings.TrimSpace(reason) == "" {
+		reason = "settings_disabled"
+	}
+	type cancelItem struct {
+		client *attachedBrowserClient
+		reqID  string
+	}
+	type reclaimItem struct {
+		client  *attachedBrowserClient
+		binding contracts.BrowserTabBinding
+	}
+	var cancels []cancelItem
+	var reclaims []reclaimItem
+
+	h.mu.Lock()
+	for reqID, p := range h.pending {
+		delete(h.pending, reqID)
+		if c := h.clients[p.clientID]; c != nil {
+			cancels = append(cancels, cancelItem{client: c, reqID: reqID})
+		}
+		select {
+		case p.respCh <- contracts.BrowserCommandResponse{
+			RequestID:    reqID,
+			OK:           false,
+			ErrorCode:    "BROWSER_USE_DISABLED",
+			ErrorMessage: "browser use disabled",
+		}:
+		default:
+		}
+	}
+	for tabID, rec := range h.tabs {
+		delete(h.tabs, tabID)
+		if c := h.clients[rec.clientID]; c != nil {
+			reclaims = append(reclaims, reclaimItem{client: c, binding: rec.binding})
+		}
+	}
+	h.mu.Unlock()
+
+	for _, c := range cancels {
+		_ = c.client.enqueue(&corev1.BrowserDaemonFrame{
+			Payload: &corev1.BrowserDaemonFrame_CancelCommand{
+				CancelCommand: &corev1.CancelBrowserCommand{
+					RequestId: c.reqID,
+					Reason:    reason,
+				},
+			},
+		})
+	}
+	for _, r := range reclaims {
+		_ = r.client.enqueue(&corev1.BrowserDaemonFrame{
+			Payload: &corev1.BrowserDaemonFrame_ControlDirective{
+				ControlDirective: &corev1.UpdateBrowserTabControlRequest{
+					SessionId: r.binding.OwnerSessionID,
+					TabId:     r.binding.TabID,
+					Action:    "reclaim",
+				},
+			},
+		})
+		r.binding.ControlState = contracts.BrowserControlStateIdle
+		r.binding.PauseReason = reason
+		h.emitTabNotice(r.binding)
+	}
+}
+
+// ResolveBindingForSession 在审批发起前解析并冻结当前会话目标标签页的精确绑定快照（支持显式或唯一隐式 tab_id）。
+func (h *ClientBridgeHub) ResolveBindingForSession(sessionID, tabID string) (contracts.BrowserTabBinding, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	tabID = strings.TrimSpace(tabID)
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	if tabID != "" {
+		rec, ok := h.tabs[tabID]
+		if !ok || rec.binding.OwnerSessionID != sessionID {
+			return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
+		}
+		if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
+			return contracts.BrowserTabBinding{}, contracts.ErrBrowserPausedByHuman
+		}
+		if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
+			return contracts.BrowserTabBinding{}, contracts.ErrBrowserDevToolsAttached
+		}
+		if rec.binding.ControlState != contracts.BrowserControlStateAgentControlled {
+			return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
+		}
+		return rec.binding, nil
+	}
+
+	var matched []contracts.BrowserTabBinding
+	for _, rec := range h.tabs {
+		if rec.binding.OwnerSessionID != sessionID {
+			continue
+		}
+		if rec.binding.ControlState == contracts.BrowserControlStateAgentControlled {
+			if c := h.clients[rec.clientID]; c != nil && c.connectionGeneration == rec.connectionGeneration {
+				matched = append(matched, rec.binding)
+			}
+		}
+	}
+	if len(matched) == 1 {
+		return matched[0], nil
+	}
+	if len(matched) > 1 {
+		return contracts.BrowserTabBinding{}, fmt.Errorf("%w: session has multiple controlled tabs; specify tab_id explicitly", contracts.ErrInvalidArgument)
+	}
+	return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
+}
+
+// VerifyBindingSnapshot 在审批通过后强一致性复核目标标签页归属、控制代次与所在主机是否未发生漂移。
+func (h *ClientBridgeHub) VerifyBindingSnapshot(sessionID, tabID string, expectedEpoch uint64, expectedHost string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	tabID = strings.TrimSpace(tabID)
+	expectedHost = strings.TrimSpace(expectedHost)
+	if tabID == "" {
+		return contracts.ErrBrowserTabNotFound
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	rec, ok := h.tabs[tabID]
+	if !ok || rec.binding.OwnerSessionID != sessionID {
+		return contracts.ErrBrowserTabNotFound
+	}
+	if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
+		return contracts.ErrBrowserPausedByHuman
+	}
+	if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
+		return contracts.ErrBrowserDevToolsAttached
+	}
+	if rec.binding.ControlState != contracts.BrowserControlStateAgentControlled {
+		return contracts.ErrBrowserTabNotFound
+	}
+	if expectedEpoch > 0 && rec.binding.ControlEpoch != expectedEpoch {
+		return contracts.ErrBrowserPausedByHuman
+	}
+	if expectedHost != "" && !strings.EqualFold(strings.TrimSpace(rec.binding.DisplayHost), expectedHost) {
+		return contracts.ErrBrowserPausedByHuman
+	}
+	return nil
+}
+
+// VerifyBindingForSession 校验指定会话是否仍拥有目标 tab_id 的有效受控绑定及控制代次（兼容薄封装）。
+func (h *ClientBridgeHub) VerifyBindingForSession(sessionID, tabID string, expectedEpoch uint64) error {
+	return h.VerifyBindingSnapshot(sessionID, tabID, expectedEpoch, "")
+}
+
+// ==============================
+// 私有连接注册、消息处理与客户端仲裁
+// ==============================
+
+func (h *ClientBridgeHub) registerClient(client *attachedBrowserClient) {
+	h.mu.Lock()
+	if prev := h.clients[client.clientID]; prev != nil {
+		prev.close()
+		h.cleanupClientStateLocked(prev)
+	}
+	h.clients[client.clientID] = client
+	h.mu.Unlock()
+}
+
+func (h *ClientBridgeHub) unregisterClient(client *attachedBrowserClient) {
+	client.close()
+	h.mu.Lock()
+	if cur := h.clients[client.clientID]; cur == client {
+		delete(h.clients, client.clientID)
+	}
+	h.cleanupClientStateLocked(client)
+	h.mu.Unlock()
+}
+
+func (h *ClientBridgeHub) cleanupClientStateLocked(client *attachedBrowserClient) {
+	for tabID, rec := range h.tabs {
+		if rec.clientID == client.clientID && rec.connectionGeneration == client.connectionGeneration {
+			delete(h.tabs, tabID)
+		}
+	}
+	for reqID, p := range h.pending {
+		if p.clientID == client.clientID && p.connectionGeneration == client.connectionGeneration {
+			delete(h.pending, reqID)
+			select {
+			case p.respCh <- contracts.BrowserCommandResponse{
+				RequestID:    reqID,
+				OK:           false,
+				ErrorCode:    "CLIENT_DISCONNECTED",
+				ErrorMessage: "desktop browser client disconnected",
+			}:
+			default:
+			}
+		}
+	}
+}
+
+func (h *ClientBridgeHub) handleClientFrame(client *attachedBrowserClient, frame *corev1.BrowserClientFrame) {
+	if frame == nil {
+		return
+	}
+	h.mu.RLock()
+	isCurrent := h.clients[client.clientID] == client
+	h.mu.RUnlock()
+	if !isCurrent {
+		return
+	}
+
+	switch p := frame.GetPayload().(type) {
+	case *corev1.BrowserClientFrame_Heartbeat:
+		hb := p.Heartbeat
+		if hb == nil {
+			return
+		}
+		if hb.GetConnectionGeneration() > 0 && hb.GetConnectionGeneration() != client.connectionGeneration {
+			return
+		}
+		h.mu.Lock()
+		if h.clients[client.clientID] != client {
+			h.mu.Unlock()
+			return
+		}
+		client.activeSessionID = strings.TrimSpace(hb.GetActiveSessionId())
+		// 按心跳快照对账本客户端名下的受控标签，支持重连后恢复绑定且绝不越权修改其他客户端标签。
+		reported := make(map[string]struct{}, len(hb.GetTabs()))
+		for _, tb := range hb.GetTabs() {
+			if tb == nil || strings.TrimSpace(tb.GetTabId()) == "" {
+				continue
+			}
+			binding := protoToBinding(tb)
+			if binding.ControlState == contracts.BrowserControlStateIdle || binding.OwnerSessionID == "" {
+				continue
+			}
+			if existing, ok := h.tabs[binding.TabID]; ok && existing.clientID != client.clientID {
+				continue
+			} else if ok && existing.connectionGeneration == client.connectionGeneration && binding.ControlEpoch < existing.binding.ControlEpoch {
+				reported[binding.TabID] = struct{}{}
+				continue
+			}
+			reported[binding.TabID] = struct{}{}
+			h.tabs[binding.TabID] = &boundTabRecord{
+				clientID:             client.clientID,
+				connectionGeneration: client.connectionGeneration,
+				binding:              binding,
+			}
+		}
+		for tabID, rec := range h.tabs {
+			if rec.clientID == client.clientID && rec.connectionGeneration == client.connectionGeneration {
+				if _, stillAlive := reported[tabID]; !stillAlive {
+					delete(h.tabs, tabID)
+				}
+			}
+		}
+		h.mu.Unlock()
+	case *corev1.BrowserClientFrame_TabStateChanged:
+		tb := p.TabStateChanged
+		if tb == nil || strings.TrimSpace(tb.GetTabId()) == "" {
+			return
+		}
+		binding := protoToBinding(tb)
+		var shouldEmit bool
+		h.mu.Lock()
+		if h.clients[client.clientID] != client {
+			h.mu.Unlock()
+			return
+		}
+		existing, exists := h.tabs[binding.TabID]
+		if exists && existing.clientID != client.clientID {
+			h.mu.Unlock()
+			return
+		}
+		if exists && existing.connectionGeneration == client.connectionGeneration && binding.ControlEpoch < existing.binding.ControlEpoch {
+			h.mu.Unlock()
+			return
+		}
+		if binding.ControlState == contracts.BrowserControlStateIdle || binding.OwnerSessionID == "" {
+			if exists {
+				delete(h.tabs, binding.TabID)
+			}
+			shouldEmit = true
+		} else {
+			h.tabs[binding.TabID] = &boundTabRecord{
+				clientID:             client.clientID,
+				connectionGeneration: client.connectionGeneration,
+				binding:              binding,
+			}
+			shouldEmit = true
+		}
+		h.mu.Unlock()
+		if shouldEmit {
+			h.emitTabNotice(binding)
+		}
+	case *corev1.BrowserClientFrame_CommandResponse:
+		cr := p.CommandResponse
+		if cr == nil || strings.TrimSpace(cr.GetRequestId()) == "" {
+			return
+		}
+		h.mu.RLock()
+		pending := h.pending[cr.GetRequestId()]
+		h.mu.RUnlock()
+		if pending == nil || pending.clientID != client.clientID || pending.connectionGeneration != client.connectionGeneration {
+			return
+		}
+		select {
+		case pending.respCh <- contracts.BrowserCommandResponse{
+			RequestID:    cr.GetRequestId(),
+			OK:           cr.GetOk(),
+			ErrorCode:    cr.GetErrorCode(),
+			ErrorMessage: cr.GetErrorMessage(),
+			ResultJSON:   cr.GetResultJson(),
+			ImagePNG:     cr.GetImagePng(),
+		}:
+		default:
+		}
+	}
+}
+
+func (h *ClientBridgeHub) resolveTargetClient(sessionID, tabID, action string) (*attachedBrowserClient, string, uint64, error) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	// 1. 已有 tab_id 动作严格按精确绑定路由，绝不跨端回落（P0-11）。
+	if tabID != "" {
+		rec, ok := h.tabs[tabID]
+		if !ok || rec.binding.OwnerSessionID != sessionID {
+			return nil, "", 0, contracts.ErrBrowserTabNotFound
+		}
+		if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
+			return nil, "", 0, contracts.ErrBrowserPausedByHuman
+		}
+		if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
+			return nil, "", 0, contracts.ErrBrowserDevToolsAttached
+		}
+		client := h.clients[rec.clientID]
+		if client == nil || client.connectionGeneration != rec.connectionGeneration {
+			return nil, "", 0, contracts.ErrBrowserClientUnavailable
+		}
+		return client, tabID, rec.binding.ControlEpoch, nil
+	}
+
+	// 2. 未指定 tab_id 且非 open 动作：仅当本会话存在唯一活跃受控标签时回填该 tab_id，多标签则明确要求指定。
+	if action != "open" {
+		var matched []*boundTabRecord
+		var matchedClients []*attachedBrowserClient
+		for _, rec := range h.tabs {
+			if rec.binding.OwnerSessionID != sessionID {
+				continue
+			}
+			c := h.clients[rec.clientID]
+			if c == nil || c.connectionGeneration != rec.connectionGeneration {
+				continue
+			}
+			matched = append(matched, rec)
+			matchedClients = append(matchedClients, c)
+		}
+		if len(matched) == 1 {
+			rec := matched[0]
+			if rec.binding.ControlState == contracts.BrowserControlStatePausedByHuman {
+				return nil, "", 0, contracts.ErrBrowserPausedByHuman
+			}
+			if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
+				return nil, "", 0, contracts.ErrBrowserDevToolsAttached
+			}
+			if rec.binding.ControlState != contracts.BrowserControlStateAgentControlled {
+				return nil, "", 0, contracts.ErrBrowserTabNotFound
+			}
+			return matchedClients[0], rec.binding.TabID, rec.binding.ControlEpoch, nil
+		}
+		if len(matched) > 1 {
+			return nil, "", 0, fmt.Errorf("%w: multiple controlled tabs belong to this session; please pass tab_id", contracts.ErrInvalidArgument)
+		}
+		return nil, "", 0, contracts.ErrBrowserTabNotFound
+	}
+
+	// 3. open 新建动作：优先沿用本会话所在客户端 -> 按 active_session_id 匹配 -> 唯一在线 desktop_electron 客户端。
+	var ownedClients []*attachedBrowserClient
+	seenOwned := make(map[string]struct{})
+	for _, rec := range h.tabs {
+		if rec.binding.OwnerSessionID != sessionID {
+			continue
+		}
+		if c := h.clients[rec.clientID]; c != nil && c.connectionGeneration == rec.connectionGeneration {
+			if _, dup := seenOwned[c.clientID]; !dup {
+				seenOwned[c.clientID] = struct{}{}
+				ownedClients = append(ownedClients, c)
+			}
+		}
+	}
+	if len(ownedClients) == 1 {
+		return ownedClients[0], "", 0, nil
+	}
+
+	var activeMatches []*attachedBrowserClient
+	var desktopClients []*attachedBrowserClient
+	for _, c := range h.clients {
+		if c.clientKind != "desktop_electron" {
+			continue
+		}
+		desktopClients = append(desktopClients, c)
+		if c.activeSessionID == sessionID {
+			activeMatches = append(activeMatches, c)
+		}
+	}
+	if len(activeMatches) == 1 {
+		return activeMatches[0], "", 0, nil
+	}
+	if len(activeMatches) > 1 {
+		return nil, "", 0, contracts.ErrBrowserAmbiguousClient
+	}
+	if len(desktopClients) == 0 {
+		return nil, "", 0, contracts.ErrBrowserClientUnavailable
+	}
+	if len(desktopClients) == 1 {
+		return desktopClients[0], "", 0, nil
+	}
+	return nil, "", 0, contracts.ErrBrowserAmbiguousClient
+}
+
+func (h *ClientBridgeHub) isBrowserUseEnabled(ctx context.Context) bool {
+	if h.cfgMgr == nil {
+		return true
+	}
+	s, err := h.cfgMgr.Settings(ctx)
+	if err != nil {
+		return false
+	}
+	if s == nil {
+		return true
+	}
+	return contracts.ResolveBrowserUseEnabled(s.Browser)
+}
+
+func (h *ClientBridgeHub) isFullCDPEnabled(ctx context.Context) bool {
+	if h.cfgMgr == nil {
+		return false
+	}
+	s, err := h.cfgMgr.Settings(ctx)
+	if err != nil || s == nil {
+		return false
+	}
+	return contracts.ResolveEnableFullCDPAccess(s.Browser)
+}
+
+func (h *ClientBridgeHub) emitTabNotice(binding contracts.BrowserTabBinding) {
+	if h.publishNotice == nil {
+		return
+	}
+	rev := h.stateRev.Add(1)
+	h.publishNotice(&corev1.BrowserControlStateNotice{
+		SessionId:     binding.OwnerSessionID,
+		TabId:         binding.TabID,
+		ControlState:  bindingStateToProto(binding.ControlState),
+		ControlEpoch:  binding.ControlEpoch,
+		StateRevision: rev,
+		DisplayHost:   binding.DisplayHost,
+		PauseReason:   binding.PauseReason,
+	})
+}
+
+func protoToBinding(tb *corev1.BrowserTabBinding) contracts.BrowserTabBinding {
+	return contracts.BrowserTabBinding{
+		TabID:             strings.TrimSpace(tb.GetTabId()),
+		OwnerSessionID:    strings.TrimSpace(tb.GetOwnerSessionId()),
+		HandedOffFromUser: tb.GetHandedOffFromUser(),
+		ControlState:      protoStateToBinding(tb.GetControlState()),
+		ControlEpoch:      tb.GetControlEpoch(),
+		DisplayHost:       strings.TrimSpace(tb.GetDisplayHost()),
+		Title:             strings.TrimSpace(tb.GetTitle()),
+		PauseReason:       strings.TrimSpace(tb.GetPauseReason()),
+	}
+}
+
+func protoStateToBinding(st corev1.BrowserControlState) contracts.BrowserControlState {
+	switch st {
+	case corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_CONTROLLED:
+		return contracts.BrowserControlStateAgentControlled
+	case corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_HUMAN:
+		return contracts.BrowserControlStatePausedByHuman
+	case corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_DEVTOOLS:
+		return contracts.BrowserControlStatePausedByDevTool
+	default:
+		return contracts.BrowserControlStateIdle
+	}
+}
+
+func bindingStateToProto(st contracts.BrowserControlState) corev1.BrowserControlState {
+	switch st {
+	case contracts.BrowserControlStateAgentControlled:
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_CONTROLLED
+	case contracts.BrowserControlStatePausedByHuman:
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_HUMAN
+	case contracts.BrowserControlStatePausedByDevTool:
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_DEVTOOLS
+	default:
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_IDLE
+	}
+}
+
+func mapBrowserErrorCode(code, msg string) error {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "PAUSED_BY_HUMAN":
+		return fmt.Errorf("%w: %s", contracts.ErrBrowserPausedByHuman, msg)
+	case "DEVTOOLS_ATTACHED", "PAUSED_BY_DEVTOOLS":
+		return fmt.Errorf("%w: %s", contracts.ErrBrowserDevToolsAttached, msg)
+	case "PERMISSION_DENIED":
+		return fmt.Errorf("%w: %s", contracts.ErrPermissionDenied, msg)
+	case "STALE_REF":
+		return fmt.Errorf("%w: %s", contracts.ErrBrowserStaleRef, msg)
+	case "TAB_NOT_FOUND":
+		return fmt.Errorf("%w: %s", contracts.ErrBrowserTabNotFound, msg)
+	case "BROWSER_USE_DISABLED":
+		return fmt.Errorf("%w: %s", contracts.ErrBrowserUseDisabled, msg)
+	case "CLIENT_DISCONNECTED":
+		return fmt.Errorf("%w: %s", contracts.ErrBrowserClientUnavailable, msg)
+	default:
+		if strings.TrimSpace(msg) != "" {
+			return errors.New(msg)
+		}
+		if strings.TrimSpace(code) != "" {
+			return errors.New(code)
+		}
+		return errors.New("browser command failed")
+	}
+}

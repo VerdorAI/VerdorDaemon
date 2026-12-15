@@ -408,6 +408,109 @@ func (p *DaemonCorePool) AuthorizeExternalMCPTool(
 	}
 }
 
+// AuthorizeBrowserTool 为高风险 Browser Use 操作（未授权外域导航、L2 脚本求值、L3 高级调试）执行
+// 严格 fail-closed 人工审批（普通模式与 YOLO 模式均不可绕过，design/0061 P0-05/P0-06）。
+func (p *DaemonCorePool) AuthorizeBrowserTool(
+	ctx context.Context,
+	sessionID, toolName, summary, argsJSON string,
+) (bool, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p == nil || p.approvals == nil || p.externalApprovals == nil {
+		return false, "browser approval broker unavailable (fail-closed)", nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	toolName = strings.TrimSpace(toolName)
+	if sessionID == "" || toolName == "" {
+		return false, "session_id and tool_name are required", nil
+	}
+	if strings.TrimSpace(summary) == "" {
+		summary = fmt.Sprintf("执行内置浏览器受控操作 %s", toolName)
+	}
+
+	toolCallID := "tc_browser_" + uuid.NewString()
+	approvalID := "apr_" + uuid.NewString()
+	nowMs := time.Now().UnixMilli()
+
+	rec := &contracts.ApprovalRecord{
+		ApprovalID:      approvalID,
+		SessionID:       sessionID,
+		ToolCallID:      toolCallID,
+		ToolName:        toolName,
+		InputJSON:       argsJSON,
+		Reason:          summary,
+		SupportsRewrite: false,
+		Status:          "pending",
+		CreatedUnixMs:   nowMs,
+	}
+
+	p.mu.RLock()
+	actor := p.actors[sessionID]
+	p.mu.RUnlock()
+	if actor != nil {
+		rec.TurnID = actor.ActiveTurnID()
+	}
+
+	pending := &pendingExternalMCPApproval{
+		approvalID: approvalID,
+		sessionID:  sessionID,
+		toolName:   toolName,
+		resultCh:   make(chan externalMCPApprovalResult, 1),
+	}
+
+	// autoApproveInYOLO = false：等待审批期间即使切换 YOLO 也不得跳过高风险浏览器确认。
+	p.externalApprovals.RegisterWithYOLOPolicy(
+		approvalID,
+		sessionID,
+		false,
+		func(_ context.Context, decision contracts.ApprovalDecision) error {
+			if decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW &&
+				decision.Kind != corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW_ALWAYS {
+				msg := fmt.Sprintf("browser tool %s denied by user", pending.toolName)
+				if strings.TrimSpace(decision.Reason) != "" {
+					msg = fmt.Sprintf("%s: %s", msg, strings.TrimSpace(decision.Reason))
+				}
+				pending.resultCh <- externalMCPApprovalResult{allowed: false, reason: msg}
+				return nil
+			}
+			pending.resultCh <- externalMCPApprovalResult{allowed: true}
+			return nil
+		},
+		func(err error) {
+			reason := "session closed"
+			if err != nil {
+				reason = err.Error()
+			}
+			select {
+			case pending.resultCh <- externalMCPApprovalResult{allowed: false, reason: reason, err: err}:
+			default:
+			}
+		},
+	)
+
+	if regErr := p.registerAndPublishExternalApproval(ctx, actor, rec, &corev1.ApprovalPendingNotice{
+		SessionId:  sessionID,
+		ApprovalId: approvalID,
+		ToolCallId: toolCallID,
+		ToolName:   toolName,
+		Summary:    summary,
+	}); regErr != nil {
+		p.externalApprovals.Remove(approvalID)
+		return false, fmt.Sprintf("register browser approval failed: %v", regErr), mapDomainError(regErr)
+	}
+
+	select {
+	case res := <-pending.resultCh:
+		return res.allowed, res.reason, res.err
+	case <-ctx.Done():
+		if p.externalApprovals.Remove(approvalID) {
+			p.abortPendingExternalApproval(sessionID, approvalID, "browser tool request canceled")
+		}
+		return false, "browser tool request canceled", mapDomainError(ctx.Err())
+	}
+}
+
 // ==============================
 // 私有插件与外部 MCP 审批闭环与工具名归一化辅助
 // ==============================

@@ -68,7 +68,7 @@ type ConfigServiceHandler struct {
 	modelCatalog            *modelcatalog.Catalog                                          // 可选 models.dev 模型元信息目录缓存
 	ephemeral               bool                                                           // 是否运行在 --ephemeral 临时边车模式（禁止绑定持久化中继）
 	hubHook                 HubRelayRuntimeHook                                            // 可选运行时 HubConnector 热重载与状态查询桥接
-	browserHook             BrowserSettingsHook                                            // 可选共享 Cookie 开关变更失效回调
+	browserHooks            []BrowserSettingsHook                                          // 可选浏览器设置变更广播回调列表（支持 Cookie Store 与 Browser Bridge 共同订阅）
 	onConfigMutated         func()                                                         // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
 	onHarnessConfigMutated  func(corev1.HarnessKind)                                       // 可选引擎配置写后钩子（兼容按 HarnessKind 通知）
 	onProviderConfigMutated func(string)                                                   // 可选按 provider_id 精准通知 Registry 失效缓存与旧连接桶
@@ -90,17 +90,25 @@ func (h *ConfigServiceHandler) WithHubRelayHook(hook HubRelayRuntimeHook, epheme
 	return h
 }
 
-// WithBrowserSettingsHook 挂载浏览器 Cookie 共享开关变更回调。
+// WithBrowserSettingsHook 挂载浏览器设置变更回调（多播追加，不覆写已有监听者）。
 func (h *ConfigServiceHandler) WithBrowserSettingsHook(hook BrowserSettingsHook) *ConfigServiceHandler {
-	h.browserHook = hook
+	h.AddBrowserSettingsHook(hook)
 	return h
 }
 
-// SetBrowserSettingsHook 在装配阶段挂载浏览器 Cookie 共享开关变更回调。
+// SetBrowserSettingsHook 在装配阶段挂载浏览器设置变更回调（保留兼容性，内部委托 AddBrowserSettingsHook 避免覆写既有监听者）。
 func (h *ConfigServiceHandler) SetBrowserSettingsHook(hook BrowserSettingsHook) {
-	if h != nil {
-		h.browserHook = hook
+	h.AddBrowserSettingsHook(hook)
+}
+
+// AddBrowserSettingsHook 追加一个浏览器设置变更监听者（同时通知 Cookie Store 与 Browser Use 控制枢纽）。
+func (h *ConfigServiceHandler) AddBrowserSettingsHook(hook BrowserSettingsHook) {
+	if h == nil || hook == nil {
+		return
 	}
+	h.mcpHooksMu.Lock()
+	h.browserHooks = append(h.browserHooks, hook)
+	h.mcpHooksMu.Unlock()
 }
 
 // SetMCPRuntimeProvider 挂载外部 MCP 实时运行态快照查询钩子（通常桥接 ExternalMCPPool.RuntimeSnapshots）。
@@ -279,14 +287,35 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		patch.AllowBrowserInternalCookies = req.AllowBrowserInternalCookies
 		browserMutated = true
 	}
+	if req.BrowserUseEnabled != nil {
+		patch.BrowserUseEnabled = req.BrowserUseEnabled
+		browserMutated = true
+	}
+	if req.EnableFullCdpAccess != nil {
+		patch.EnableFullCDPAccess = req.EnableFullCdpAccess
+		browserMutated = true
+	}
+	if req.BrowserUseAllowedDomains != nil {
+		hosts := make([]string, len(req.BrowserUseAllowedDomains.GetHosts()))
+		copy(hosts, req.BrowserUseAllowedDomains.GetHosts())
+		patch.BrowserUseAllowedDomains = &hosts
+		browserMutated = true
+	}
 
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
 		return nil, mapConfigError(err)
 	}
 	rev := h.settingsRevision.Add(1)
 	h.notifyConfigMutated()
-	if browserMutated && h.browserHook != nil {
-		h.browserHook.OnBrowserSettingsChanged(ctx)
+	if browserMutated {
+		h.mcpHooksMu.RLock()
+		hooks := append([]BrowserSettingsHook(nil), h.browserHooks...)
+		h.mcpHooksMu.RUnlock()
+		for _, hook := range hooks {
+			if hook != nil {
+				hook.OnBrowserSettingsChanged(ctx)
+			}
+		}
 	}
 
 	// BUG 0112：解耦写 ACK 与读模型刷新——写盘成功即权威生效，后续 ConfigSummary 构造失败绝不反转写入结果。

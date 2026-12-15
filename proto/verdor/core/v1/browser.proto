@@ -1,0 +1,115 @@
+syntax = "proto3";
+
+package verdor.core.v1;
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
+
+// BrowserService coordinates Client-Attached Desktop built-in browsers with Daemon MCP tools.
+service BrowserService {
+  // Desktop Electron main process attaches as a controllable browser backend over a bidi stream.
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc AttachBrowserClient(stream BrowserClientFrame) returns (stream BrowserDaemonFrame);
+
+  // Query currently attached browser capabilities and session-bound tab states.
+  rpc GetBrowserControlStatus(GetBrowserControlStatusRequest) returns (GetBrowserControlStatusResponse);
+
+  // User-initiated control state transitions (handoff, pause, resume, reclaim).
+  rpc UpdateBrowserTabControl(UpdateBrowserTabControlRequest) returns (UpdateBrowserTabControlResponse);
+}
+
+enum BrowserControlState {
+  BROWSER_CONTROL_STATE_UNSPECIFIED = 0;
+  BROWSER_CONTROL_STATE_IDLE = 1;
+  BROWSER_CONTROL_STATE_AGENT_CONTROLLED = 2;
+  BROWSER_CONTROL_STATE_PAUSED_BY_HUMAN = 3;
+  BROWSER_CONTROL_STATE_PAUSED_BY_DEVTOOLS = 4;
+}
+
+message BrowserClientHello {
+  string client_id = 1;
+  string client_kind = 2;
+  string active_session_id = 3;
+  repeated string capabilities = 4;
+  uint32 max_surfaces = 5;
+  uint64 connection_generation = 6;
+}
+
+message BrowserClientHeartbeat {
+  string active_session_id = 1;
+  repeated BrowserTabBinding tabs = 2;
+  uint64 connection_generation = 3;
+}
+
+message BrowserTabBinding {
+  string tab_id = 1;
+  string owner_session_id = 2;
+  bool handed_off_from_user = 3;
+  BrowserControlState control_state = 4;
+  uint64 control_epoch = 5;
+  string display_host = 6;
+  string title = 7;
+  string pause_reason = 8;
+}
+
+message BrowserCommandRequest {
+  string request_id = 1;
+  string session_id = 2;
+  string tab_id = 3;
+  string action = 4;
+  string payload_json = 5;
+  uint32 timeout_ms = 6;
+  uint64 expected_control_epoch = 7;
+}
+
+message CancelBrowserCommand {
+  string request_id = 1;
+  string reason = 2;
+}
+
+message BrowserCommandResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string error_code = 3;
+  string error_message = 4;
+  string result_json = 5;
+  bytes image_png = 6;
+}
+
+message BrowserClientFrame {
+  oneof payload {
+    BrowserClientHello hello = 1;
+    BrowserClientHeartbeat heartbeat = 2;
+    BrowserCommandResponse command_response = 3;
+    BrowserTabBinding tab_state_changed = 4;
+  }
+}
+
+message BrowserDaemonFrame {
+  oneof payload {
+    BrowserCommandRequest command_request = 1;
+    UpdateBrowserTabControlRequest control_directive = 2;
+    CancelBrowserCommand cancel_command = 3;
+  }
+}
+
+message GetBrowserControlStatusRequest {
+  string session_id = 1;
+}
+
+message GetBrowserControlStatusResponse {
+  bool desktop_client_available = 1;
+  bool browser_use_enabled = 2;
+  bool full_cdp_enabled = 3;
+  repeated BrowserTabBinding session_tabs = 4;
+}
+
+message UpdateBrowserTabControlRequest {
+  string session_id = 1;
+  string tab_id = 2;
+  string action = 3;
+}
+
+message UpdateBrowserTabControlResponse {
+  BrowserTabBinding tab = 1;
+}

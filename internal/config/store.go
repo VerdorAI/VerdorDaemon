@@ -273,6 +273,9 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 	updateChannel, allowRemoteUpdate := contracts.ResolveUpdateConfig(settingsCfg.Update)
 	maxRollbackCheckpoints := uint32(contracts.ResolveMaxRollbackCheckpoints(settingsCfg.Rollback, nil))
 	allowBrowserCookies := contracts.ResolveAllowBrowserInternalCookies(settingsCfg.Browser)
+	browserUseEnabled := contracts.ResolveBrowserUseEnabled(settingsCfg.Browser)
+	enableFullCDP := contracts.ResolveEnableFullCDPAccess(settingsCfg.Browser)
+	allowedDomains := contracts.ResolveBrowserUseAllowedDomains(settingsCfg.Browser)
 	resp := &corev1.GetConfigSummaryResponse{
 		BambooAssistanceSupported:   true,
 		DefaultProvider:             settingsCfg.DefaultProvider,
@@ -289,6 +292,9 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		ArchivedWorktreeTtlDays:     settingsCfg.ArchivedWorktreeTTLDays,
 		MaxRollbackCheckpoints:      maxRollbackCheckpoints,
 		AllowBrowserInternalCookies: allowBrowserCookies,
+		BrowserUseEnabled:           &browserUseEnabled,
+		EnableFullCdpAccess:         &enableFullCDP,
+		BrowserUseAllowedDomains:    &corev1.BrowserAllowedDomains{Hosts: allowedDomains},
 	}
 
 	if settingsCfg.Direct != nil {
