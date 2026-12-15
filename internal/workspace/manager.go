@@ -51,15 +51,16 @@ func WithProjectManager(pm contracts.ProjectManager) Option {
 // Manager 实现 [contracts.WorkspaceManager] 契约，负责路径边界校验、
 // @mention 路径补全、Git 与 Worktree 管理、文件读取、目录监听及 SKILL.md 技能扫描。
 type Manager struct {
-	watches     watchState               // 活跃目录监听与通知发布状态
-	gitCache    gitCache                 // Git 状态与 Worktree 单飞合并及后台异步预热缓存
-	ignoreCache ignoreMatcherCache       // 目录 .gitignore 编译结果轻量指纹缓存
-	gitWrites   sync.Mutex               // 串行执行 Git 写操作及其状态读取
-	fileWrites  keyedWriteLocks          // 按规范化物理目标路径串行化文件原子写回的进程内互斥锁表
-	daemonDir   string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
-	homeDir     string                   // 可选用户主目录覆盖项（为空时回退至 os.UserHomeDir）
-	pmMu        sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
-	projects    contracts.ProjectManager // 可选虚拟项目管理器（用于独立真根 os.OpenRoot 鉴权）
+	watches       watchState               // 活跃目录监听与通知发布状态
+	diffCallbacks diffCallbackCoordinator  // 异步文件级 Diff 变更回调合并与构帧协调器（BUG 0127）
+	gitCache      gitCache                 // Git 状态与 Worktree 单飞合并及后台异步预热缓存
+	ignoreCache   ignoreMatcherCache       // 目录 .gitignore 编译结果轻量指纹缓存
+	gitWrites     sync.Mutex               // 串行执行 Git 写操作及其状态读取
+	fileWrites    keyedWriteLocks          // 按规范化物理目标路径串行化文件原子写回的进程内互斥锁表
+	daemonDir     string                   // 用户级技能扫描根路径（为空时默认回退至 ~/.verdor/daemon）
+	homeDir       string                   // 可选用户主目录覆盖项（为空时回退至 os.UserHomeDir）
+	pmMu          sync.RWMutex             // 保护虚拟项目管理器的并发读取与动态替换
+	projects      contracts.ProjectManager // 可选虚拟项目管理器（用于独立真根 os.OpenRoot 鉴权）
 }
 
 // SetProjectManager 在运行时动态挂载或替换虚拟项目管理器。
@@ -86,6 +87,11 @@ func (m *Manager) NotifyExternalGitChange(roots ...string) {
 				return m.computeGitStatus(ctx, clean)
 			})
 		}
+		m.NotifyDiffChanged(WorkspaceDiffChangeEvent{
+			WorkspaceRoot:  clean,
+			GitChanged:     true,
+			GitMetaChanged: true,
+		})
 	}
 }
 
@@ -117,9 +123,13 @@ func NewManager(opts ...Option) *Manager {
 			return m.computeGitStatus(ctx, root)
 		})
 	}
+	m.watches.onDiffChanged = func(ev WorkspaceDiffChangeEvent) {
+		m.NotifyDiffChanged(ev)
+	}
 	m.watches.onRootUnwatched = func(root string) {
 		m.gitCache.evictRoot(root)
 		m.ignoreCache.evictRoot(root)
+		m.diffCallbacks.evictRoot(root)
 	}
 	return m
 }

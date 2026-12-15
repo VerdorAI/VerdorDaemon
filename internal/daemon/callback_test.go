@@ -287,3 +287,70 @@ func TestSessionActorToolEditProgressZeroSQLiteAndDurationCalibration(t *testing
 	}
 	t.Fatal("timed out waiting for tool_call_completed in SQLite")
 }
+
+func TestCallbackBusWorkspaceDiffFilteringAndSubscriberCheck(t *testing.T) {
+	bus := NewCallbackBus("epoch-diff-1", time.Hour)
+	defer bus.Close()
+
+	if bus.HasWorkspaceDiffSubscribers("/repo/a") {
+		t.Fatal("expected false when no subscriber connected")
+	}
+
+	ctxSess, cancelSess := context.WithCancel(context.Background())
+	defer cancelSess()
+	stSessOnly := newFakeCallbackStream(ctxSess, 8)
+	go func() {
+		_ = bus.SubscribeCallbacks(&corev1.SubscribeCallbacksRequest{SessionId: "sess-1"}, stSessOnly)
+	}()
+	<-stSessOnly.frames // 首帧心跳
+
+	// 仅过滤单会话且未显式订阅工作区 Diff 主题时，不视为工作区 Diff 活跃订阅者。
+	if bus.HasWorkspaceDiffSubscribers("/repo/a") {
+		t.Fatal("session-only subscriber without workspace topic should not match workspace diff")
+	}
+
+	ctxRepoA, cancelRepoA := context.WithCancel(context.Background())
+	defer cancelRepoA()
+	stRepoA := newFakeCallbackStream(ctxRepoA, 8)
+	go func() {
+		_ = bus.SubscribeCallbacks(&corev1.SubscribeCallbacksRequest{
+			Topics:         []corev1.CallbackTopic{corev1.CallbackTopic_CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED},
+			WorkspaceRoots: []string{"/repo/a/"},
+		}, stRepoA)
+	}()
+	<-stRepoA.frames // 首帧心跳
+
+	if !bus.HasWorkspaceDiffSubscribers("/repo/a") {
+		t.Fatal("expected HasWorkspaceDiffSubscribers(/repo/a) = true")
+	}
+	if bus.HasWorkspaceDiffSubscribers("/repo/b") {
+		t.Fatal("expected HasWorkspaceDiffSubscribers(/repo/b) = false")
+	}
+
+	bus.PublishWorkspaceDiffChanged("/repo/b", 1000, &corev1.WorkspaceDiffChangedCallback{
+		WorkspaceRoot: "/repo/b",
+		Revision:      1,
+		ChangedPaths:  []string{"b.go"},
+	})
+	bus.PublishWorkspaceDiffChanged("/repo/a", 1001, &corev1.WorkspaceDiffChangedCallback{
+		WorkspaceRoot: "/repo/a",
+		Revision:      2,
+		ChangedPaths:  []string{"a.go"},
+	})
+
+	select {
+	case f := <-stRepoA.frames:
+		cb := f.GetWorkspaceDiffChanged()
+		if cb == nil || cb.GetWorkspaceRoot() != "/repo/a" || cb.GetRevision() != 2 {
+			t.Fatalf("unexpected workspace diff frame: %+v", f)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for workspace_diff_changed frame")
+	}
+
+	select {
+	case unexpected := <-stSessOnly.frames:
+		t.Fatalf("session-only stream should not receive workspace diff frame, got %+v", unexpected)
+	case <-time.After(60 * time.Millisecond):
+	}
+}

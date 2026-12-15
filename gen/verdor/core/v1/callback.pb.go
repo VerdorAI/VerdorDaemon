@@ -25,8 +25,9 @@ const (
 type CallbackTopic int32
 
 const (
-	CallbackTopic_CALLBACK_TOPIC_UNSPECIFIED        CallbackTopic = 0
-	CallbackTopic_CALLBACK_TOPIC_TOOL_EDIT_PROGRESS CallbackTopic = 1
+	CallbackTopic_CALLBACK_TOPIC_UNSPECIFIED            CallbackTopic = 0
+	CallbackTopic_CALLBACK_TOPIC_TOOL_EDIT_PROGRESS     CallbackTopic = 1
+	CallbackTopic_CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED CallbackTopic = 2
 )
 
 // Enum value maps for CallbackTopic.
@@ -34,10 +35,12 @@ var (
 	CallbackTopic_name = map[int32]string{
 		0: "CALLBACK_TOPIC_UNSPECIFIED",
 		1: "CALLBACK_TOPIC_TOOL_EDIT_PROGRESS",
+		2: "CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED",
 	}
 	CallbackTopic_value = map[string]int32{
-		"CALLBACK_TOPIC_UNSPECIFIED":        0,
-		"CALLBACK_TOPIC_TOOL_EDIT_PROGRESS": 1,
+		"CALLBACK_TOPIC_UNSPECIFIED":            0,
+		"CALLBACK_TOPIC_TOOL_EDIT_PROGRESS":     1,
+		"CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED": 2,
 	}
 )
 
@@ -75,9 +78,11 @@ type SubscribeCallbacksRequest struct {
 	// Optional topic allowlist; empty subscribes to all callback topics.
 	Topics []CallbackTopic `protobuf:"varint,2,rep,packed,name=topics,proto3,enum=verdor.core.v1.CallbackTopic" json:"topics,omitempty"`
 	// Optional client instance identifier for diagnostics.
-	ClientId      string `protobuf:"bytes,3,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ClientId string `protobuf:"bytes,3,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	// Optional workspace root allowlist for workspace-scoped callback topics; empty subscribes to all workspaces.
+	WorkspaceRoots []string `protobuf:"bytes,4,rep,name=workspace_roots,json=workspaceRoots,proto3" json:"workspace_roots,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SubscribeCallbacksRequest) Reset() {
@@ -131,6 +136,13 @@ func (x *SubscribeCallbacksRequest) GetClientId() string {
 	return ""
 }
 
+func (x *SubscribeCallbacksRequest) GetWorkspaceRoots() []string {
+	if x != nil {
+		return x.WorkspaceRoots
+	}
+	return nil
+}
+
 type CallbackFrame struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	CallbackId      uint64                 `protobuf:"varint,1,opt,name=callback_id,json=callbackId,proto3" json:"callback_id,omitempty"`
@@ -142,6 +154,7 @@ type CallbackFrame struct {
 	//
 	//	*CallbackFrame_Heartbeat
 	//	*CallbackFrame_ToolEditProgress
+	//	*CallbackFrame_WorkspaceDiffChanged
 	Payload       isCallbackFrame_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -237,6 +250,15 @@ func (x *CallbackFrame) GetToolEditProgress() *ToolEditProgressCallback {
 	return nil
 }
 
+func (x *CallbackFrame) GetWorkspaceDiffChanged() *WorkspaceDiffChangedCallback {
+	if x != nil {
+		if x, ok := x.Payload.(*CallbackFrame_WorkspaceDiffChanged); ok {
+			return x.WorkspaceDiffChanged
+		}
+	}
+	return nil
+}
+
 type isCallbackFrame_Payload interface {
 	isCallbackFrame_Payload()
 }
@@ -249,9 +271,15 @@ type CallbackFrame_ToolEditProgress struct {
 	ToolEditProgress *ToolEditProgressCallback `protobuf:"bytes,11,opt,name=tool_edit_progress,json=toolEditProgress,proto3,oneof"`
 }
 
+type CallbackFrame_WorkspaceDiffChanged struct {
+	WorkspaceDiffChanged *WorkspaceDiffChangedCallback `protobuf:"bytes,12,opt,name=workspace_diff_changed,json=workspaceDiffChanged,proto3,oneof"`
+}
+
 func (*CallbackFrame_Heartbeat) isCallbackFrame_Payload() {}
 
 func (*CallbackFrame_ToolEditProgress) isCallbackFrame_Payload() {}
+
+func (*CallbackFrame_WorkspaceDiffChanged) isCallbackFrame_Payload() {}
 
 type CallbackHeartbeat struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -417,16 +445,242 @@ func (x *ToolEditProgressCallback) GetPreviewTruncated() bool {
 	return false
 }
 
+// WorkspaceDiffFileUpdate carries a single file's incremental Git change metadata and optional
+// bounded unified diff payload so active diff viewers can patch only the affected file in place
+// without wiping or globally refreshing the workspace diff cache.
+type WorkspaceDiffFileUpdate struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	RelativePath string                 `protobuf:"bytes,1,opt,name=relative_path,json=relativePath,proto3" json:"relative_path,omitempty"`
+	Staged       bool                   `protobuf:"varint,2,opt,name=staged,proto3" json:"staged,omitempty"`
+	// True when the file is no longer dirty in this staged/unstaged slot (reverted, committed, or moved).
+	Removed bool `protobuf:"varint,3,opt,name=removed,proto3" json:"removed,omitempty"`
+	// Latest authoritative GitFileChange entry for this path when still present; omitted when removed=true.
+	Change *GitFileChange `protobuf:"bytes,4,opt,name=change,proto3" json:"change,omitempty"`
+	// Optional bounded inline unified diff computed by daemon; when omitted and removed=false,
+	// active viewers incrementally re-fetch GetFileDiff only for this path.
+	Diff *GetFileDiffResponse `protobuf:"bytes,5,opt,name=diff,proto3" json:"diff,omitempty"`
+	// True when diff was intentionally omitted (e.g., batch or byte budget exceeded).
+	DiffOmitted   bool `protobuf:"varint,6,opt,name=diff_omitted,json=diffOmitted,proto3" json:"diff_omitted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WorkspaceDiffFileUpdate) Reset() {
+	*x = WorkspaceDiffFileUpdate{}
+	mi := &file_verdor_core_v1_callback_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkspaceDiffFileUpdate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkspaceDiffFileUpdate) ProtoMessage() {}
+
+func (x *WorkspaceDiffFileUpdate) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_callback_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkspaceDiffFileUpdate.ProtoReflect.Descriptor instead.
+func (*WorkspaceDiffFileUpdate) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_callback_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *WorkspaceDiffFileUpdate) GetRelativePath() string {
+	if x != nil {
+		return x.RelativePath
+	}
+	return ""
+}
+
+func (x *WorkspaceDiffFileUpdate) GetStaged() bool {
+	if x != nil {
+		return x.Staged
+	}
+	return false
+}
+
+func (x *WorkspaceDiffFileUpdate) GetRemoved() bool {
+	if x != nil {
+		return x.Removed
+	}
+	return false
+}
+
+func (x *WorkspaceDiffFileUpdate) GetChange() *GitFileChange {
+	if x != nil {
+		return x.Change
+	}
+	return nil
+}
+
+func (x *WorkspaceDiffFileUpdate) GetDiff() *GetFileDiffResponse {
+	if x != nil {
+		return x.Diff
+	}
+	return nil
+}
+
+func (x *WorkspaceDiffFileUpdate) GetDiffOmitted() bool {
+	if x != nil {
+		return x.DiffOmitted
+	}
+	return false
+}
+
+// WorkspaceDiffChangedCallback streams incremental workspace file/Git diff changes over CallbackService,
+// enabling active diff viewers to patch individual files in place without global refresh or missed edits.
+type WorkspaceDiffChangedCallback struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceRoot string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	// Monotonically increasing revision per workspace_root inside the current daemon epoch.
+	Revision uint64 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	// True when Git metadata (HEAD, branch, refs, commit, merge, or watcher overflow) changed and
+	// clients should silently reconcile git status (SWR) without wiping unchanged cached diffs.
+	GitMetaChanged bool `protobuf:"varint,3,opt,name=git_meta_changed,json=gitMetaChanged,proto3" json:"git_meta_changed,omitempty"`
+	// Deduplicated workspace-relative paths directly observed changing in this batch.
+	ChangedPaths []string `protobuf:"bytes,4,rep,name=changed_paths,json=changedPaths,proto3" json:"changed_paths,omitempty"`
+	// Per-file incremental diff updates (bounded to avoid oversized frames).
+	FileUpdates []*WorkspaceDiffFileUpdate `protobuf:"bytes,5,rep,name=file_updates,json=fileUpdates,proto3" json:"file_updates,omitempty"`
+	// True when changed_paths exceeded the batch cap or the OS watcher reported an overflow.
+	Overflow bool `protobuf:"varint,6,opt,name=overflow,proto3" json:"overflow,omitempty"`
+	// Latest branch/head/ahead/behind summary when available from git status reconciliation.
+	Branch        string `protobuf:"bytes,7,opt,name=branch,proto3" json:"branch,omitempty"`
+	HeadCommit    string `protobuf:"bytes,8,opt,name=head_commit,json=headCommit,proto3" json:"head_commit,omitempty"`
+	Ahead         int32  `protobuf:"varint,9,opt,name=ahead,proto3" json:"ahead,omitempty"`
+	Behind        int32  `protobuf:"varint,10,opt,name=behind,proto3" json:"behind,omitempty"`
+	HasGitSummary bool   `protobuf:"varint,11,opt,name=has_git_summary,json=hasGitSummary,proto3" json:"has_git_summary,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WorkspaceDiffChangedCallback) Reset() {
+	*x = WorkspaceDiffChangedCallback{}
+	mi := &file_verdor_core_v1_callback_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkspaceDiffChangedCallback) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkspaceDiffChangedCallback) ProtoMessage() {}
+
+func (x *WorkspaceDiffChangedCallback) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_callback_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkspaceDiffChangedCallback.ProtoReflect.Descriptor instead.
+func (*WorkspaceDiffChangedCallback) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_callback_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *WorkspaceDiffChangedCallback) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *WorkspaceDiffChangedCallback) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *WorkspaceDiffChangedCallback) GetGitMetaChanged() bool {
+	if x != nil {
+		return x.GitMetaChanged
+	}
+	return false
+}
+
+func (x *WorkspaceDiffChangedCallback) GetChangedPaths() []string {
+	if x != nil {
+		return x.ChangedPaths
+	}
+	return nil
+}
+
+func (x *WorkspaceDiffChangedCallback) GetFileUpdates() []*WorkspaceDiffFileUpdate {
+	if x != nil {
+		return x.FileUpdates
+	}
+	return nil
+}
+
+func (x *WorkspaceDiffChangedCallback) GetOverflow() bool {
+	if x != nil {
+		return x.Overflow
+	}
+	return false
+}
+
+func (x *WorkspaceDiffChangedCallback) GetBranch() string {
+	if x != nil {
+		return x.Branch
+	}
+	return ""
+}
+
+func (x *WorkspaceDiffChangedCallback) GetHeadCommit() string {
+	if x != nil {
+		return x.HeadCommit
+	}
+	return ""
+}
+
+func (x *WorkspaceDiffChangedCallback) GetAhead() int32 {
+	if x != nil {
+		return x.Ahead
+	}
+	return 0
+}
+
+func (x *WorkspaceDiffChangedCallback) GetBehind() int32 {
+	if x != nil {
+		return x.Behind
+	}
+	return 0
+}
+
+func (x *WorkspaceDiffChangedCallback) GetHasGitSummary() bool {
+	if x != nil {
+		return x.HasGitSummary
+	}
+	return false
+}
+
 var File_verdor_core_v1_callback_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_callback_proto_rawDesc = "" +
 	"\n" +
-	"\x1dverdor/core/v1/callback.proto\x12\x0everdor.core.v1\"\x8e\x01\n" +
+	"\x1dverdor/core/v1/callback.proto\x12\x0everdor.core.v1\x1a\x1everdor/core/v1/workspace.proto\"\xb7\x01\n" +
 	"\x19SubscribeCallbacksRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x125\n" +
 	"\x06topics\x18\x02 \x03(\x0e2\x1d.verdor.core.v1.CallbackTopicR\x06topics\x12\x1b\n" +
-	"\tclient_id\x18\x03 \x01(\tR\bclientId\"\xf1\x02\n" +
+	"\tclient_id\x18\x03 \x01(\tR\bclientId\x12'\n" +
+	"\x0fworkspace_roots\x18\x04 \x03(\tR\x0eworkspaceRoots\"\xd7\x03\n" +
 	"\rCallbackFrame\x12\x1f\n" +
 	"\vcallback_id\x18\x01 \x01(\x04R\n" +
 	"callbackId\x12*\n" +
@@ -437,7 +691,8 @@ const file_verdor_core_v1_callback_proto_rawDesc = "" +
 	"\x05topic\x18\x05 \x01(\x0e2\x1d.verdor.core.v1.CallbackTopicR\x05topic\x12A\n" +
 	"\theartbeat\x18\n" +
 	" \x01(\v2!.verdor.core.v1.CallbackHeartbeatH\x00R\theartbeat\x12X\n" +
-	"\x12tool_edit_progress\x18\v \x01(\v2(.verdor.core.v1.ToolEditProgressCallbackH\x00R\x10toolEditProgressB\t\n" +
+	"\x12tool_edit_progress\x18\v \x01(\v2(.verdor.core.v1.ToolEditProgressCallbackH\x00R\x10toolEditProgress\x12d\n" +
+	"\x16workspace_diff_changed\x18\f \x01(\v2,.verdor.core.v1.WorkspaceDiffChangedCallbackH\x00R\x14workspaceDiffChangedB\t\n" +
 	"\apayload\"6\n" +
 	"\x11CallbackHeartbeat\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\"\xfd\x02\n" +
@@ -457,10 +712,32 @@ const file_verdor_core_v1_callback_proto_rawDesc = "" +
 	"elapsed_ms\x18\b \x01(\x03R\telapsedMs\x12'\n" +
 	"\x0fpreview_snippet\x18\t \x01(\tR\x0epreviewSnippet\x12+\n" +
 	"\x11preview_truncated\x18\n" +
-	" \x01(\bR\x10previewTruncated*V\n" +
+	" \x01(\bR\x10previewTruncated\"\x83\x02\n" +
+	"\x17WorkspaceDiffFileUpdate\x12#\n" +
+	"\rrelative_path\x18\x01 \x01(\tR\frelativePath\x12\x16\n" +
+	"\x06staged\x18\x02 \x01(\bR\x06staged\x12\x18\n" +
+	"\aremoved\x18\x03 \x01(\bR\aremoved\x125\n" +
+	"\x06change\x18\x04 \x01(\v2\x1d.verdor.core.v1.GitFileChangeR\x06change\x127\n" +
+	"\x04diff\x18\x05 \x01(\v2#.verdor.core.v1.GetFileDiffResponseR\x04diff\x12!\n" +
+	"\fdiff_omitted\x18\x06 \x01(\bR\vdiffOmitted\"\xa7\x03\n" +
+	"\x1cWorkspaceDiffChangedCallback\x12%\n" +
+	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12\x1a\n" +
+	"\brevision\x18\x02 \x01(\x04R\brevision\x12(\n" +
+	"\x10git_meta_changed\x18\x03 \x01(\bR\x0egitMetaChanged\x12#\n" +
+	"\rchanged_paths\x18\x04 \x03(\tR\fchangedPaths\x12J\n" +
+	"\ffile_updates\x18\x05 \x03(\v2'.verdor.core.v1.WorkspaceDiffFileUpdateR\vfileUpdates\x12\x1a\n" +
+	"\boverflow\x18\x06 \x01(\bR\boverflow\x12\x16\n" +
+	"\x06branch\x18\a \x01(\tR\x06branch\x12\x1f\n" +
+	"\vhead_commit\x18\b \x01(\tR\n" +
+	"headCommit\x12\x14\n" +
+	"\x05ahead\x18\t \x01(\x05R\x05ahead\x12\x16\n" +
+	"\x06behind\x18\n" +
+	" \x01(\x05R\x06behind\x12&\n" +
+	"\x0fhas_git_summary\x18\v \x01(\bR\rhasGitSummary*\x81\x01\n" +
 	"\rCallbackTopic\x12\x1e\n" +
 	"\x1aCALLBACK_TOPIC_UNSPECIFIED\x10\x00\x12%\n" +
-	"!CALLBACK_TOPIC_TOOL_EDIT_PROGRESS\x10\x012s\n" +
+	"!CALLBACK_TOPIC_TOOL_EDIT_PROGRESS\x10\x01\x12)\n" +
+	"%CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED\x10\x022s\n" +
 	"\x0fCallbackService\x12`\n" +
 	"\x12SubscribeCallbacks\x12).verdor.core.v1.SubscribeCallbacksRequest\x1a\x1d.verdor.core.v1.CallbackFrame0\x01B\xb9\x01\n" +
 	"\x12com.verdor.core.v1B\rCallbackProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
@@ -478,26 +755,34 @@ func file_verdor_core_v1_callback_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_callback_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_verdor_core_v1_callback_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_verdor_core_v1_callback_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_verdor_core_v1_callback_proto_goTypes = []any{
-	(CallbackTopic)(0),                // 0: verdor.core.v1.CallbackTopic
-	(*SubscribeCallbacksRequest)(nil), // 1: verdor.core.v1.SubscribeCallbacksRequest
-	(*CallbackFrame)(nil),             // 2: verdor.core.v1.CallbackFrame
-	(*CallbackHeartbeat)(nil),         // 3: verdor.core.v1.CallbackHeartbeat
-	(*ToolEditProgressCallback)(nil),  // 4: verdor.core.v1.ToolEditProgressCallback
+	(CallbackTopic)(0),                   // 0: verdor.core.v1.CallbackTopic
+	(*SubscribeCallbacksRequest)(nil),    // 1: verdor.core.v1.SubscribeCallbacksRequest
+	(*CallbackFrame)(nil),                // 2: verdor.core.v1.CallbackFrame
+	(*CallbackHeartbeat)(nil),            // 3: verdor.core.v1.CallbackHeartbeat
+	(*ToolEditProgressCallback)(nil),     // 4: verdor.core.v1.ToolEditProgressCallback
+	(*WorkspaceDiffFileUpdate)(nil),      // 5: verdor.core.v1.WorkspaceDiffFileUpdate
+	(*WorkspaceDiffChangedCallback)(nil), // 6: verdor.core.v1.WorkspaceDiffChangedCallback
+	(*GitFileChange)(nil),                // 7: verdor.core.v1.GitFileChange
+	(*GetFileDiffResponse)(nil),          // 8: verdor.core.v1.GetFileDiffResponse
 }
 var file_verdor_core_v1_callback_proto_depIdxs = []int32{
 	0, // 0: verdor.core.v1.SubscribeCallbacksRequest.topics:type_name -> verdor.core.v1.CallbackTopic
 	0, // 1: verdor.core.v1.CallbackFrame.topic:type_name -> verdor.core.v1.CallbackTopic
 	3, // 2: verdor.core.v1.CallbackFrame.heartbeat:type_name -> verdor.core.v1.CallbackHeartbeat
 	4, // 3: verdor.core.v1.CallbackFrame.tool_edit_progress:type_name -> verdor.core.v1.ToolEditProgressCallback
-	1, // 4: verdor.core.v1.CallbackService.SubscribeCallbacks:input_type -> verdor.core.v1.SubscribeCallbacksRequest
-	2, // 5: verdor.core.v1.CallbackService.SubscribeCallbacks:output_type -> verdor.core.v1.CallbackFrame
-	5, // [5:6] is the sub-list for method output_type
-	4, // [4:5] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	6, // 4: verdor.core.v1.CallbackFrame.workspace_diff_changed:type_name -> verdor.core.v1.WorkspaceDiffChangedCallback
+	7, // 5: verdor.core.v1.WorkspaceDiffFileUpdate.change:type_name -> verdor.core.v1.GitFileChange
+	8, // 6: verdor.core.v1.WorkspaceDiffFileUpdate.diff:type_name -> verdor.core.v1.GetFileDiffResponse
+	5, // 7: verdor.core.v1.WorkspaceDiffChangedCallback.file_updates:type_name -> verdor.core.v1.WorkspaceDiffFileUpdate
+	1, // 8: verdor.core.v1.CallbackService.SubscribeCallbacks:input_type -> verdor.core.v1.SubscribeCallbacksRequest
+	2, // 9: verdor.core.v1.CallbackService.SubscribeCallbacks:output_type -> verdor.core.v1.CallbackFrame
+	9, // [9:10] is the sub-list for method output_type
+	8, // [8:9] is the sub-list for method input_type
+	8, // [8:8] is the sub-list for extension type_name
+	8, // [8:8] is the sub-list for extension extendee
+	0, // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_callback_proto_init() }
@@ -505,9 +790,11 @@ func file_verdor_core_v1_callback_proto_init() {
 	if File_verdor_core_v1_callback_proto != nil {
 		return
 	}
+	file_verdor_core_v1_workspace_proto_init()
 	file_verdor_core_v1_callback_proto_msgTypes[1].OneofWrappers = []any{
 		(*CallbackFrame_Heartbeat)(nil),
 		(*CallbackFrame_ToolEditProgress)(nil),
+		(*CallbackFrame_WorkspaceDiffChanged)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -515,7 +802,7 @@ func file_verdor_core_v1_callback_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_callback_proto_rawDesc), len(file_verdor_core_v1_callback_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   4,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

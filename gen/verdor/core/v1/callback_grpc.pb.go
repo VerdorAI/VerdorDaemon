@@ -27,8 +27,9 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // CallbackService streams ephemeral, low-latency daemon-to-client webhook-style callback events
-// that supplement client UI behaviors (such as live long-file edit progress and previews)
-// without persisting high-frequency transient frames to SQLite or consuming WatchSession seqs.
+// that supplement client UI behaviors (such as live long-file edit progress and incremental
+// workspace diff synchronization) without persisting high-frequency transient frames to SQLite
+// or consuming WatchSession seqs.
 type CallbackServiceClient interface {
 	// SubscribeCallbacks opens a long-lived server-streaming channel for client callback supplements.
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
@@ -67,8 +68,9 @@ type CallbackService_SubscribeCallbacksClient = grpc.ServerStreamingClient[Callb
 // for forward compatibility.
 //
 // CallbackService streams ephemeral, low-latency daemon-to-client webhook-style callback events
-// that supplement client UI behaviors (such as live long-file edit progress and previews)
-// without persisting high-frequency transient frames to SQLite or consuming WatchSession seqs.
+// that supplement client UI behaviors (such as live long-file edit progress and incremental
+// workspace diff synchronization) without persisting high-frequency transient frames to SQLite
+// or consuming WatchSession seqs.
 type CallbackServiceServer interface {
 	// SubscribeCallbacks opens a long-lived server-streaming channel for client callback supplements.
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME

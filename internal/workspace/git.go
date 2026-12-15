@@ -35,9 +35,13 @@ func (m *Manager) GitStatus(ctx context.Context, workspaceRoot string) (*corev1.
 	if err != nil {
 		return nil, err
 	}
-	return m.gitCache.getStatus(ctx, root, m.isRootWatched(root), false, func(callCtx context.Context) (*corev1.GetGitStatusResponse, error) {
+	resp, err := m.gitCache.getStatus(ctx, root, m.isRootWatched(root), false, func(callCtx context.Context) (*corev1.GetGitStatusResponse, error) {
 		return m.computeGitStatus(callCtx, root)
 	})
+	if err == nil && resp != nil && resp.GetIsGitRepo() {
+		m.diffCallbacks.seedBaselineStatus(root, resp)
+	}
+	return resp, err
 }
 
 // gitStatusFresh 绕过展示层长缓存执行强一致 Git 状态查询，供破坏性操作或变更兜底使用。
@@ -518,7 +522,21 @@ func (m *Manager) StageWorkspaceFiles(ctx context.Context, workspaceRoot string,
 		return nil, err
 	}
 	m.gitCache.invalidateStatus(root.Name())
-	return m.gitStatusFresh(ctx, root.Name())
+	status, err := m.gitStatusFresh(ctx, root.Name())
+	if err != nil {
+		return nil, err
+	}
+	var changedPaths []string
+	if len(adjustedPaths) > 0 {
+		changedPaths = files
+	}
+	m.NotifyDiffChanged(WorkspaceDiffChangeEvent{
+		WorkspaceRoot:  root.Name(),
+		ChangedPaths:   changedPaths,
+		GitChanged:     true,
+		GitMetaChanged: len(changedPaths) == 0,
+	})
+	return status, nil
 }
 
 // DiscardWorkspaceFiles 恢复指定文件的工作区内容，保留暂存区，移除未跟踪文件。
@@ -601,7 +619,16 @@ func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot strin
 		}
 	}
 	m.gitCache.invalidateStatus(root.Name())
-	return m.gitStatusFresh(ctx, root.Name())
+	nextStatus, err := m.gitStatusFresh(ctx, root.Name())
+	if err != nil {
+		return nil, err
+	}
+	m.NotifyDiffChanged(WorkspaceDiffChangeEvent{
+		WorkspaceRoot: root.Name(),
+		ChangedPaths:  files,
+		GitChanged:    true,
+	})
+	return nextStatus, nil
 }
 
 // CommitWorkspaceChanges 提交工作树的暂存区并返回新提交哈希及最新状态。
@@ -639,6 +666,11 @@ func (m *Manager) CommitWorkspaceChanges(ctx context.Context, workspaceRoot, mes
 	if err != nil {
 		return "", nil, err
 	}
+	m.NotifyDiffChanged(WorkspaceDiffChangeEvent{
+		WorkspaceRoot:  root.Name(),
+		GitChanged:     true,
+		GitMetaChanged: true,
+	})
 	return status.GetHeadCommit(), status, nil
 }
 

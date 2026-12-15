@@ -363,6 +363,19 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			}
 		}()
 	}
+	if wsDiff, ok := r.deps.Workspace.(interface {
+		SetDiffCallbackPublisher(func(string) bool, func(*corev1.WorkspaceDiffChangedCallback))
+	}); ok {
+		wsDiff.SetDiffCallbackPublisher(
+			r.callbackBus.HasWorkspaceDiffSubscribers,
+			func(cb *corev1.WorkspaceDiffChangedCallback) {
+				if cb == nil {
+					return
+				}
+				r.callbackBus.PublishWorkspaceDiffChanged(cb.GetWorkspaceRoot(), 0, cb)
+			},
+		)
+	}
 
 	bg := r.deps.Background
 	if bg == nil {

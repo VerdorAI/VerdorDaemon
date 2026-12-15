@@ -322,6 +322,11 @@ func (m *Manager) WriteWorkspaceFile(
 	}
 
 	m.gitCache.invalidateStatus(root.Name())
+	m.NotifyDiffChanged(WorkspaceDiffChangeEvent{
+		WorkspaceRoot: root.Name(),
+		ChangedPaths:  []string{rel},
+		GitChanged:    true,
+	})
 
 	sum := sha256.Sum256(payload)
 	return &corev1.WriteWorkspaceFileResponse{

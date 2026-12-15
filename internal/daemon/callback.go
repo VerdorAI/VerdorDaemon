@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -114,16 +115,85 @@ func (b *CallbackBus) PublishToolEditProgress(
 	return frame
 }
 
+// HasWorkspaceDiffSubscribers 判断当前是否存在至少一个会接收指定工作区 Diff 增量回调的活跃订阅者。
+// 用于工作区监听层短路昂贵的单文件 Diff 预计算，确保无订阅端时零后台开销（BUG 0127）。
+func (b *CallbackBus) HasWorkspaceDiffSubscribers(workspaceRoot string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.closed || len(b.subs) == 0 {
+		return false
+	}
+	for _, sub := range b.subs {
+		if sub.matchesWorkspace(workspaceRoot, corev1.CallbackTopic_CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED) {
+			return true
+		}
+	}
+	return false
+}
+
+// PublishWorkspaceDiffChanged 向匹配的活跃回调订阅者扇出一条工作区文件与 Diff 增量变更帧（BUG 0127）。
+// b 或 cb 为 nil、或总线已关闭时返回 nil。
+func (b *CallbackBus) PublishWorkspaceDiffChanged(
+	workspaceRoot string,
+	timestampUnixMs int64,
+	cb *corev1.WorkspaceDiffChangedCallback,
+) *corev1.CallbackFrame {
+	if b == nil || cb == nil {
+		return nil
+	}
+	root := strings.TrimSpace(workspaceRoot)
+	if root == "" {
+		root = strings.TrimSpace(cb.GetWorkspaceRoot())
+	}
+	if root == "" {
+		return nil
+	}
+	if timestampUnixMs <= 0 {
+		timestampUnixMs = time.Now().UnixMilli()
+	}
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil
+	}
+	b.nextID++
+	frame := &corev1.CallbackFrame{
+		CallbackId:      b.nextID,
+		TimestampUnixMs: timestampUnixMs,
+		Topic:           corev1.CallbackTopic_CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED,
+		Payload: &corev1.CallbackFrame_WorkspaceDiffChanged{
+			WorkspaceDiffChanged: cb,
+		},
+	}
+	targets := make([]*callbackSubscriber, 0, len(b.subs))
+	for _, sub := range b.subs {
+		if sub.matchesWorkspace(root, frame.Topic) {
+			targets = append(targets, sub)
+		}
+	}
+	b.mu.Unlock()
+
+	for _, sub := range targets {
+		sub.enqueueDropOldest(frame)
+	}
+	return frame
+}
+
 // SubscribeCallbacks 实现 [corev1.CallbackServiceServer] 服务端长流订阅接口。
 //
-// 建连后立即下发首帧心跳确认通道就绪，随后按 req.session_id 与 req.topics 过滤并实时推送回调帧。
+// 建连后立即下发首帧心跳确认通道就绪，随后按 req.session_id、req.topics 与 req.workspace_roots 过滤并实时推送回调帧。
 func (b *CallbackBus) SubscribeCallbacks(
 	req *corev1.SubscribeCallbacksRequest,
 	stream corev1.CallbackService_SubscribeCallbacksServer,
 ) error {
 	var (
-		sessionFilter string
-		topicAllow    map[corev1.CallbackTopic]struct{}
+		sessionFilter   string
+		topicAllow      map[corev1.CallbackTopic]struct{}
+		workspaceFilter map[string]struct{}
 	)
 	if req != nil {
 		sessionFilter = strings.TrimSpace(req.GetSessionId())
@@ -136,13 +206,25 @@ func (b *CallbackBus) SubscribeCallbacks(
 			}
 			topicAllow[t] = struct{}{}
 		}
+		for _, rawRoot := range req.GetWorkspaceRoots() {
+			cleaned := strings.TrimSpace(rawRoot)
+			if cleaned == "" {
+				continue
+			}
+			cleaned = filepath.Clean(cleaned)
+			if workspaceFilter == nil {
+				workspaceFilter = make(map[string]struct{}, len(req.GetWorkspaceRoots()))
+			}
+			workspaceFilter[cleaned] = struct{}{}
+		}
 	}
 
 	sub := &callbackSubscriber{
-		id:            b.nextSubID.Add(1),
-		sessionFilter: sessionFilter,
-		topicAllow:    topicAllow,
-		ch:            make(chan *corev1.CallbackFrame, callbackSubscriberQueueSize),
+		id:              b.nextSubID.Add(1),
+		sessionFilter:   sessionFilter,
+		topicAllow:      topicAllow,
+		workspaceFilter: workspaceFilter,
+		ch:              make(chan *corev1.CallbackFrame, callbackSubscriberQueueSize),
 	}
 
 	b.mu.Lock()
@@ -206,11 +288,12 @@ func (b *CallbackBus) SubscribeCallbacks(
 // ==============================
 
 type callbackSubscriber struct {
-	id            uint64
-	sessionFilter string
-	topicAllow    map[corev1.CallbackTopic]struct{}
-	ch            chan *corev1.CallbackFrame
-	closed        atomic.Bool
+	id              uint64
+	sessionFilter   string
+	topicAllow      map[corev1.CallbackTopic]struct{}
+	workspaceFilter map[string]struct{}
+	ch              chan *corev1.CallbackFrame
+	closed          atomic.Bool
 }
 
 func (s *callbackSubscriber) matches(sessionID string, topic corev1.CallbackTopic) bool {
@@ -222,6 +305,30 @@ func (s *callbackSubscriber) matches(sessionID string, topic corev1.CallbackTopi
 	}
 	if len(s.topicAllow) > 0 {
 		if _, ok := s.topicAllow[topic]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *callbackSubscriber) matchesWorkspace(workspaceRoot string, topic corev1.CallbackTopic) bool {
+	if s.closed.Load() {
+		return false
+	}
+	if len(s.topicAllow) > 0 {
+		if _, ok := s.topicAllow[topic]; !ok {
+			return false
+		}
+	} else if s.sessionFilter != "" && len(s.workspaceFilter) == 0 {
+		// 仅绑定单一会话且未显式订阅工作区 Diff 主题的流，不混入全局工作区变更帧。
+		return false
+	}
+	if len(s.workspaceFilter) > 0 {
+		cleanRoot := strings.TrimSpace(workspaceRoot)
+		if cleanRoot == "" {
+			return false
+		}
+		if _, ok := s.workspaceFilter[filepath.Clean(cleanRoot)]; !ok {
 			return false
 		}
 	}

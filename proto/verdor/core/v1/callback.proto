@@ -2,11 +2,14 @@ syntax = "proto3";
 
 package verdor.core.v1;
 
+import "verdor/core/v1/workspace.proto";
+
 option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
 
 // CallbackService streams ephemeral, low-latency daemon-to-client webhook-style callback events
-// that supplement client UI behaviors (such as live long-file edit progress and previews)
-// without persisting high-frequency transient frames to SQLite or consuming WatchSession seqs.
+// that supplement client UI behaviors (such as live long-file edit progress and incremental
+// workspace diff synchronization) without persisting high-frequency transient frames to SQLite
+// or consuming WatchSession seqs.
 service CallbackService {
   // SubscribeCallbacks opens a long-lived server-streaming channel for client callback supplements.
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
@@ -17,6 +20,7 @@ service CallbackService {
 enum CallbackTopic {
   CALLBACK_TOPIC_UNSPECIFIED = 0;
   CALLBACK_TOPIC_TOOL_EDIT_PROGRESS = 1;
+  CALLBACK_TOPIC_WORKSPACE_DIFF_CHANGED = 2;
 }
 
 message SubscribeCallbacksRequest {
@@ -26,6 +30,8 @@ message SubscribeCallbacksRequest {
   repeated CallbackTopic topics = 2;
   // Optional client instance identifier for diagnostics.
   string client_id = 3;
+  // Optional workspace root allowlist for workspace-scoped callback topics; empty subscribes to all workspaces.
+  repeated string workspace_roots = 4;
 }
 
 message CallbackFrame {
@@ -37,6 +43,7 @@ message CallbackFrame {
   oneof payload {
     CallbackHeartbeat heartbeat = 10;
     ToolEditProgressCallback tool_edit_progress = 11;
+    WorkspaceDiffChangedCallback workspace_diff_changed = 12;
   }
 }
 
@@ -59,4 +66,44 @@ message ToolEditProgressCallback {
   // Bounded incremental preview snippet (<= 8KB UTF-8) of the latest streamed content or patch.
   string preview_snippet = 9;
   bool preview_truncated = 10;
+}
+
+// WorkspaceDiffFileUpdate carries a single file's incremental Git change metadata and optional
+// bounded unified diff payload so active diff viewers can patch only the affected file in place
+// without wiping or globally refreshing the workspace diff cache.
+message WorkspaceDiffFileUpdate {
+  string relative_path = 1;
+  bool staged = 2;
+  // True when the file is no longer dirty in this staged/unstaged slot (reverted, committed, or moved).
+  bool removed = 3;
+  // Latest authoritative GitFileChange entry for this path when still present; omitted when removed=true.
+  GitFileChange change = 4;
+  // Optional bounded inline unified diff computed by daemon; when omitted and removed=false,
+  // active viewers incrementally re-fetch GetFileDiff only for this path.
+  GetFileDiffResponse diff = 5;
+  // True when diff was intentionally omitted (e.g., batch or byte budget exceeded).
+  bool diff_omitted = 6;
+}
+
+// WorkspaceDiffChangedCallback streams incremental workspace file/Git diff changes over CallbackService,
+// enabling active diff viewers to patch individual files in place without global refresh or missed edits.
+message WorkspaceDiffChangedCallback {
+  string workspace_root = 1;
+  // Monotonically increasing revision per workspace_root inside the current daemon epoch.
+  uint64 revision = 2;
+  // True when Git metadata (HEAD, branch, refs, commit, merge, or watcher overflow) changed and
+  // clients should silently reconcile git status (SWR) without wiping unchanged cached diffs.
+  bool git_meta_changed = 3;
+  // Deduplicated workspace-relative paths directly observed changing in this batch.
+  repeated string changed_paths = 4;
+  // Per-file incremental diff updates (bounded to avoid oversized frames).
+  repeated WorkspaceDiffFileUpdate file_updates = 5;
+  // True when changed_paths exceeded the batch cap or the OS watcher reported an overflow.
+  bool overflow = 6;
+  // Latest branch/head/ahead/behind summary when available from git status reconciliation.
+  string branch = 7;
+  string head_commit = 8;
+  int32 ahead = 9;
+  int32 behind = 10;
+  bool has_git_summary = 11;
 }

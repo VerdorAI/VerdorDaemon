@@ -200,6 +200,7 @@ func (m *Manager) Close() error {
 
 		state.closeErr = errors.Join(state.closeErr, closeGitMetaWatchers(allMeta))
 		state.workers.Wait()
+		m.diffCallbacks.close()
 		m.gitCache.close()
 	})
 	return state.closeErr
@@ -237,6 +238,7 @@ type watchState struct {
 	roots           map[string]*workspaceWatch
 	publish         func(*corev1.WorkspaceFsChangedNotice)
 	onGitChanged    func(root string, gitMetaChanged bool)
+	onDiffChanged   func(ev WorkspaceDiffChangeEvent)
 	onRootUnwatched func(root string)
 	workers         sync.WaitGroup
 	closed          bool
@@ -622,8 +624,10 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 	defer maxTimer.Stop()
 
 	dirs := make(map[string]struct{})
+	files := make(map[string]struct{})
 	gitChanged := false
 	gitMetaChanged := false
+	overflow := false
 	pending := false
 
 	armTimers := func() {
@@ -640,10 +644,12 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 			return
 		}
 		pending = false
-		s.publishChanges(root, current, dirs, gitChanged, gitMetaChanged)
+		s.publishChanges(root, current, dirs, files, gitChanged, gitMetaChanged, overflow)
 		clear(dirs)
+		clear(files)
 		gitChanged = false
 		gitMetaChanged = false
+		overflow = false
 	}
 
 	for {
@@ -657,11 +663,12 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 				continue
 			}
 			s.mu.Lock()
-			changed, git, gitMeta := collectWatchEvent(current.dirs, current.watchGit, event.Name, dirs)
+			changed, git, gitMeta, fileOverflow := collectWatchEvent(current.dirs, current.watchGit, event.Name, dirs, files)
 			s.mu.Unlock()
-			if changed || git || gitMeta {
+			if changed || git || gitMeta || fileOverflow {
 				gitChanged = gitChanged || git
 				gitMetaChanged = gitMetaChanged || gitMeta
+				overflow = overflow || fileOverflow
 				armTimers()
 			}
 		case <-current.metaEvents:
@@ -683,6 +690,7 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 					gitChanged = true
 					gitMetaChanged = true
 				}
+				overflow = true
 				for rel, isGit := range current.dirs {
 					if isGit {
 						gitChanged = true
@@ -702,7 +710,13 @@ func (s *watchState) run(root string, current *workspaceWatch) {
 	}
 }
 
-func collectWatchEvent(watched map[string]bool, watchGit bool, rel string, dirs map[string]struct{}) (changed, git, gitMeta bool) {
+func collectWatchEvent(
+	watched map[string]bool,
+	watchGit bool,
+	rel string,
+	dirs map[string]struct{},
+	files map[string]struct{},
+) (changed, git, gitMeta, fileOverflow bool) {
 	parent := path.Dir(rel)
 	if watched[".git"] {
 		if rel == ".git" {
@@ -722,6 +736,15 @@ func collectWatchEvent(watched map[string]bool, watchGit bool, rel string, dirs 
 	if isGit, ok := watched[parent]; ok && !isGit {
 		dirs[parent] = struct{}{}
 		changed = true
+		if normFile := normalizeRelativeSlashPath(rel); normFile != "" {
+			if _, watchedSelf := watched[normFile]; !watchedSelf {
+				if len(files) < maxCallbackChangedPaths {
+					files[normFile] = struct{}{}
+				} else {
+					fileOverflow = true
+				}
+			}
+		}
 	}
 	if isGit, ok := watched[rel]; ok && !isGit {
 		dirs[rel] = struct{}{}
@@ -731,13 +754,20 @@ func collectWatchEvent(watched map[string]bool, watchGit bool, rel string, dirs 
 	if changed && watchGit {
 		git = true
 	}
-	return changed, git, gitMeta
+	return changed, git, gitMeta, fileOverflow
 }
 
-func (s *watchState) publishChanges(root string, current *workspaceWatch, dirs map[string]struct{}, gitChanged, gitMetaChanged bool) {
+func (s *watchState) publishChanges(
+	root string,
+	current *workspaceWatch,
+	dirs map[string]struct{},
+	files map[string]struct{},
+	gitChanged, gitMetaChanged, overflow bool,
+) {
 	s.mu.Lock()
 	publish := s.publish
 	onGitChanged := s.onGitChanged
+	onDiffChanged := s.onDiffChanged
 	if s.roots[root] != current {
 		s.mu.Unlock()
 		return
@@ -748,16 +778,32 @@ func (s *watchState) publishChanges(root string, current *workspaceWatch, dirs m
 			changed = append(changed, rel)
 		}
 	}
+	changedFiles := make([]string, 0, len(files))
+	for rel := range files {
+		changedFiles = append(changedFiles, rel)
+	}
 	gitChanged = gitChanged && current.watchGit
 	gitMetaChanged = gitMetaChanged && current.watchGit
 	s.mu.Unlock()
+
+	sort.Strings(changed)
+	sort.Strings(changedFiles)
 
 	// 先在后台异步触发 Git 状态预热（非阻塞），使客户端随后读取时可直接命中单飞或新鲜快照。
 	if gitChanged && onGitChanged != nil {
 		onGitChanged(root, gitMetaChanged)
 	}
+	if onDiffChanged != nil && (gitChanged || gitMetaChanged || overflow) {
+		onDiffChanged(WorkspaceDiffChangeEvent{
+			WorkspaceRoot:  root,
+			ChangedPaths:   changedFiles,
+			ChangedDirs:    changed,
+			GitChanged:     gitChanged,
+			GitMetaChanged: gitMetaChanged,
+			Overflow:       overflow,
+		})
+	}
 	if publish != nil && (len(changed) > 0 || gitChanged) {
-		sort.Strings(changed)
 		publish(&corev1.WorkspaceFsChangedNotice{WorkspaceRoot: root, ChangedDirs: changed, GitChanged: gitChanged})
 	}
 }
