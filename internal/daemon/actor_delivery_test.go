@@ -189,3 +189,95 @@ func TestDeliveryStopAndRestore(t *testing.T) {
 		t.Fatal(clear)
 	}
 }
+
+func TestBug0133DeliveryRichPayloadRestoreDisplayAndDispatch(t *testing.T) {
+	a, h, store := deliveryFixture(t, false)
+	turn := submitDelivery(t, a, "start", "t1", "第一轮", "").TurnId
+	<-h.started
+
+	imgBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	// 纯图片附件（无正文）+ Mentions + 模型覆盖入队，验证 SQLite payload_json 持久化与重启恢复。
+	if _, err := a.SendCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   "s",
+		ClientCmdId: "rich-q1",
+		Command: &corev1.SendSessionCommandRequest_FollowUp{
+			FollowUp: &corev1.FollowUpCommand{
+				Text:           "",
+				ExpectedTurnId: turn,
+				Mentions:       []string{"docs/spec.md"},
+				ModelProvider:  "anthropic",
+				ModelId:        "claude-sonnet-4",
+				Attachments: []*corev1.TurnAttachment{
+					{
+						Name:      "shot.png",
+						MimeType:  "image/png",
+						Kind:      corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE,
+						Data:      imgBytes,
+						SizeBytes: uint64(len(imgBytes)),
+					},
+				},
+			},
+		},
+	}, ClientIdentity{Kind: "desktop", ID: "alice"}); err != nil {
+		t.Fatalf("enqueue rich follow-up: %v", err)
+	}
+
+	// 模拟当前轮次自然结束前直接停机重启（保留 pending 状态）。
+	if err := a.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateSessionMeta(ctx, &contracts.SessionRecord{
+		SessionID:     "s",
+		WorkspaceRoot: a.session.WorkspaceRoot,
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CODEX,
+		ActiveTurnID:  "",
+		TurnStatus:    corev1.TurnStatus_TURN_STATUS_COMPLETED,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snapData, err := store.GetSnapshotDataWindow(ctx, "s", 10, 50)
+	if err != nil {
+		t.Fatalf("get snapshot: %v", err)
+	}
+	pool := &DaemonCorePool{store: store, actors: map[string]*SessionActor{}}
+	qSnap := pool.deliverySnapshot(snapData)
+	if !qSnap.GetPaused() || len(qSnap.GetFollowUp()) != 1 || qSnap.GetFollowUp()[0] != "shot.png" {
+		t.Fatalf("expected restored attachment display text shot.png in snapshot, got %+v", qSnap)
+	}
+
+	rec, err := store.GetSession(ctx, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := NewSessionActor(SessionActorConfig{Session: rec, Store: store, Harness: h})
+	defer restored.Close(context.Background())
+
+	if _, err := restored.SendCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   "s",
+		ClientCmdId: "resume-rich",
+		Command: &corev1.SendSessionCommandRequest_ManageDelivery{
+			ManageDelivery: &corev1.ManageDeliveryCommand{ResumeQueue: true},
+		},
+	}, ClientIdentity{Kind: "desktop", ID: "alice"}); err != nil {
+		t.Fatalf("resume restored rich delivery: %v", err)
+	}
+
+	select {
+	case next := <-h.started:
+		if len(next.Mentions) != 1 || next.Mentions[0] != "docs/spec.md" {
+			t.Fatalf("restored mentions lost: %+v", next.Mentions)
+		}
+		if next.ModelProvider != "anthropic" || next.ModelID != "claude-sonnet-4" {
+			t.Fatalf("restored model override lost: %s/%s", next.ModelProvider, next.ModelID)
+		}
+		if len(next.Attachments) != 1 || next.Attachments[0].Name != "shot.png" || string(next.Attachments[0].Data) != string(imgBytes) {
+			t.Fatalf("restored attachment lost: %+v", next.Attachments)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for resumed rich delivery turn")
+	}
+}

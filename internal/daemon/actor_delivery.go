@@ -99,6 +99,24 @@ func (d *actorDelivery) restoreRecord(r contracts.DeliveryRecord) {
 	}
 }
 
+// deliveryDisplayText 返回队列项面向用户的展示文本：正文为空时回退至附件文件名摘要，
+// 避免纯图片/纯附件排队消息在切会话、重排或冷启动恢复后在队列栏显示为空白（BUG 0133）。
+func deliveryDisplayText(r contracts.DeliveryRecord) string {
+	if strings.TrimSpace(r.Text) != "" {
+		return r.Text
+	}
+	if len(r.Attachments) == 0 {
+		return r.Text
+	}
+	names := make([]string, 0, len(r.Attachments))
+	for _, att := range r.Attachments {
+		if n := strings.TrimSpace(att.GetName()); n != "" {
+			names = append(names, n)
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
 func (d *actorDelivery) snapshot() *corev1.QueueUpdatedEvent {
 	q := &corev1.QueueUpdatedEvent{
 		Paused:         d.paused.Load(),
@@ -109,12 +127,12 @@ func (d *actorDelivery) snapshot() *corev1.QueueUpdatedEvent {
 		q.Issues = append(q.Issues, deliveryIssue(r))
 	}
 	for _, r := range d.boundary.items {
-		q.Steering = append(q.Steering, r.Text)
+		q.Steering = append(q.Steering, deliveryDisplayText(r))
 		q.SteeringIds = append(q.SteeringIds, r.ClientCmdID)
 	}
 	q.Steering = append(q.Steering, d.engineSteer...)
 	for _, r := range d.pending {
-		q.FollowUp = append(q.FollowUp, r.Text)
+		q.FollowUp = append(q.FollowUp, deliveryDisplayText(r))
 		q.FollowUpIds = append(q.FollowUpIds, r.ClientCmdID)
 	}
 	q.FollowUp = append(q.FollowUp, d.engineFollow...)
@@ -338,16 +356,6 @@ func (a *SessionActor) acceptDeliveryWithParams(ctx context.Context, cmdID strin
 	if size > 256<<10 || len(d.pending)+len(d.steering)+len(d.boundary.items)+len(d.issues) >= 64 || len(cmdID) > 256 {
 		return nil, status.Error(codes.ResourceExhausted, "session delivery queue full")
 	}
-	displayText := text
-	if strings.TrimSpace(displayText) == "" && len(attachments) > 0 {
-		names := make([]string, 0, len(attachments))
-		for _, att := range attachments {
-			if n := strings.TrimSpace(att.GetName()); n != "" {
-				names = append(names, n)
-			}
-		}
-		displayText = strings.Join(names, ", ")
-	}
 	item := contracts.DeliveryRecord{
 		SessionID:       a.sessionID,
 		ClientCmdID:     cmdID,
@@ -363,6 +371,7 @@ func (a *SessionActor) acceptDeliveryWithParams(ctx context.Context, cmdID strin
 		Attachments:     attachments,
 		IsDecisionReply: isDecisionReply,
 	}
+	displayText := deliveryDisplayText(item)
 	q := d.snapshot()
 	headInsert := isDecisionReply || p.headPriority
 	if useNativeSteer {
