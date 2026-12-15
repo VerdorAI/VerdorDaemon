@@ -885,6 +885,8 @@ WHERE session_id = ? AND operation_id = ? AND target_segment_id = ?
 		"config_options_json = ?",
 		"active_turn_id = ?",
 		"turn_status = ?",
+		"redo_count = ?",
+		"redo_stack_json = ?",
 		"latest_seq = ?",
 		"updated_unix_ms = ?",
 	}
@@ -897,6 +899,8 @@ WHERE session_id = ? AND operation_id = ? AND target_segment_id = ?
 		finalConfigJSON,
 		newActiveTurnID,
 		int32(newTurnStatus),
+		int64(0),
+		"[]",
 		int64(finalSeq),
 		now,
 	}

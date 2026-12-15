@@ -326,6 +326,8 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	if len(deliveryIDs) > 0 && !a.deliveryScopeCurrent() {
 		return nil, status.Error(codes.FailedPrecondition, "queued delivery context changed")
 	}
+	// 若存在未消费的挂起回退分支，在 CommitTurnTx 原子清零 SQLite redo_stack_json 前先暂存快照供后续异步销毁（BUG 0124）。
+	a.stagePendingRedoStackBeforeCommit(ctx)
 	var seq uint64
 	if a.store != nil {
 		payloadBytes, _ := proto.Marshal(frame)

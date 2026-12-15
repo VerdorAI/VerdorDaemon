@@ -115,12 +115,13 @@ type RollbackCoordinator struct {
 	beforeTurnDelay time.Duration
 	onPurgeQueued   func()
 
-	mu             sync.RWMutex
-	strategy       contracts.RollbackStrategy
-	wsScope        contracts.WorkspaceScope
-	wsCheckpointer contracts.WorkspaceCheckpointer
-	wsEligible     bool
-	maxCheckpoints int
+	mu                  sync.RWMutex
+	strategy            contracts.RollbackStrategy
+	wsScope             contracts.WorkspaceScope
+	wsCheckpointer      contracts.WorkspaceCheckpointer
+	wsEligible          bool
+	maxCheckpoints      int
+	stagedRedoStackJSON string // 暂存已在 CommitTurnTx/CommitContinuationSegmentTx 原子清零前的旧 redoStack，供后续异步回收外部快照与隐藏 Git 引用
 }
 
 // NewRollbackCoordinator 构造绑定到单个受管会话的回退薄封装协调器。
@@ -187,6 +188,21 @@ func (c *RollbackCoordinator) SetMaxCheckpoints(limit int) {
 	}
 	c.mu.Lock()
 	c.maxCheckpoints = clampRollbackCheckpoints(limit)
+	c.mu.Unlock()
+}
+
+// StageDiscardedRedoStack 暂存已在写事务中原子清零前的旧 redoStack JSON，
+// 使紧随其后的 PrepareTurn 仍能完整回收废弃外部快照与工作区隐藏 Git 引用（BUG 0124）。
+func (c *RollbackCoordinator) StageDiscardedRedoStack(rawJSON string) {
+	if c == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(rawJSON)
+	if trimmed == "" || trimmed == "[]" {
+		return
+	}
+	c.mu.Lock()
+	c.stagedRedoStackJSON = trimmed
 	c.mu.Unlock()
 }
 
@@ -1157,7 +1173,15 @@ func (c *RollbackCoordinator) discardPendingRedoBranch(
 	if err != nil {
 		return err
 	}
+	c.mu.Lock()
+	stagedJSON := c.stagedRedoStackJSON
+	c.stagedRedoStackJSON = ""
+	c.mu.Unlock()
+
 	redoStack := decodeRedoStack(rec.RedoStackJSON)
+	if stagedJSON != "" {
+		redoStack = append(redoStack, decodeRedoStack(stagedJSON)...)
+	}
 	supersededCPs, err := c.store.ListTurnCheckpoints(ctx, c.sessionID, contracts.TurnCheckpointStatusSuperseded)
 	if err != nil {
 		return err

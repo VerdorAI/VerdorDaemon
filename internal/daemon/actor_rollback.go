@@ -260,8 +260,45 @@ func (a *SessionActor) syncRollbackCoordinator(h contracts.HarnessSession) {
 	a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
 }
 
+type redoStackStager interface {
+	StageDiscardedRedoStack(rawJSON string)
+}
+
+func stageDiscardedRedoStack(coord contracts.SessionRollbackCoordinator, rawJSON string) {
+	if coord == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(rawJSON)
+	if trimmed == "" || trimmed == "[]" {
+		return
+	}
+	if stager, ok := coord.(redoStackStager); ok {
+		stager.StageDiscardedRedoStack(trimmed)
+	}
+}
+
+func (a *SessionActor) stagePendingRedoStackBeforeCommit(ctx context.Context) {
+	if a == nil || a.store == nil || a.rollback == nil {
+		return
+	}
+	if a.session.RedoCount == 0 && (strings.TrimSpace(a.session.RedoStackJSON) == "" || strings.TrimSpace(a.session.RedoStackJSON) == "[]") {
+		return
+	}
+	if rec, err := a.store.GetSession(ctx, a.sessionID); err == nil && rec != nil {
+		stageDiscardedRedoStack(a.rollback, rec.RedoStackJSON)
+		return
+	}
+	stageDiscardedRedoStack(a.rollback, a.session.RedoStackJSON)
+}
+
 func (a *SessionActor) prepareRollbackBeforeTurn(ctx context.Context, turnID string, turnSeq uint64) {
-	if a == nil || a.rollback == nil || a.store == nil {
+	if a == nil {
+		return
+	}
+	// 新用户回合覆盖旧回退分支：无论 rollback 协调器或 store 是否挂载，均强制归零内存态 RedoCount（BUG 0124）。
+	a.session.RedoCount = 0
+	a.session.RedoStackJSON = "[]"
+	if a.rollback == nil || a.store == nil {
 		return
 	}
 	a.refreshRollbackWorkspaceBinding()
@@ -282,8 +319,6 @@ func (a *SessionActor) prepareRollbackBeforeTurn(ctx context.Context, turnID str
 	}
 
 	_ = a.rollback.PrepareTurn(ctx, turnIndex, turnID, turnSeq)
-	a.session.RedoCount = 0
-	a.session.RedoStackJSON = "[]"
 }
 
 func (a *SessionActor) finalizeRollbackAfterTurn(ctx context.Context, turnID string) {

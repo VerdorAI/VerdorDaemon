@@ -914,6 +914,12 @@ func (p *DaemonCorePool) CommitContinuation(
 		},
 	}
 
+	priorRedoStackJSON := ""
+	if p.store != nil {
+		if preRec, gErr := p.store.GetSession(dispatchCtx, sessionID); gErr == nil && preRec != nil {
+			priorRedoStackJSON = preRec.RedoStackJSON
+		}
+	}
 	commitRes, commitErr := cs.CommitContinuationSegmentTx(dispatchCtx, contracts.CommitContinuationSegmentParams{
 		SessionID:           sessionID,
 		OperationID:         opID,
@@ -969,17 +975,18 @@ func (p *DaemonCorePool) CommitContinuation(
 
 	// 13. 在 Actor 主循环内原子切换段/代次/驱动/镜像、按序广播并重放候选缓冲事件、异步回收源段旧句柄与旧 MCP Token。
 	if swErr := actor.CommitContinuationSwitch(continuationCommitReq{
-		ctx:            dispatchCtx,
-		operationID:    opID,
-		targetSegment:  targetSegID,
-		targetTurnID:   targetTurnID,
-		userTurnSeq:    commitRes.UserTurnSeq,
-		updatedSession: commitRes.UpdatedSession,
-		candHarness:    candHarness,
-		candMCPToken:   candMCPToken,
-		committedFrame: committedFrame,
-		userTurnFrame:  userTurnFrame,
-		bufferedEvents: awaitRes.bufferedEvents,
+		ctx:                dispatchCtx,
+		operationID:        opID,
+		targetSegment:      targetSegID,
+		targetTurnID:       targetTurnID,
+		userTurnSeq:        commitRes.UserTurnSeq,
+		priorRedoStackJSON: priorRedoStackJSON,
+		updatedSession:     commitRes.UpdatedSession,
+		candHarness:        candHarness,
+		candMCPToken:       candMCPToken,
+		committedFrame:     committedFrame,
+		userTurnFrame:      userTurnFrame,
+		bufferedEvents:     awaitRes.bufferedEvents,
 	}); swErr != nil {
 		return nil, mapDomainError(swErr)
 	}

@@ -79,18 +79,19 @@ type continuationUpdateReq struct {
 }
 
 type continuationCommitReq struct {
-	ctx            context.Context
-	operationID    string
-	targetSegment  uint64
-	targetTurnID   string
-	userTurnSeq    uint64
-	updatedSession *contracts.SessionRecord
-	candHarness    contracts.HarnessSession
-	candMCPToken   string
-	committedFrame *corev1.SessionServerFrame
-	userTurnFrame  *corev1.SessionServerFrame
-	bufferedEvents []contracts.CanonicalEvent
-	respCh         chan error
+	ctx                context.Context
+	operationID        string
+	targetSegment      uint64
+	targetTurnID       string
+	userTurnSeq        uint64
+	priorRedoStackJSON string
+	updatedSession     *contracts.SessionRecord
+	candHarness        contracts.HarnessSession
+	candMCPToken       string
+	committedFrame     *corev1.SessionServerFrame
+	userTurnFrame      *corev1.SessionServerFrame
+	bufferedEvents     []contracts.CanonicalEvent
+	respCh             chan error
 }
 
 type continuationAbortReq struct {
@@ -563,6 +564,9 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 	a.segmentCount = a.session.SegmentCount
 	a.session.PendingContinuationID = ""
 	a.session.ContinuationState = corev1.ContinuationPhase_CONTINUATION_PHASE_UNSPECIFIED
+	// 跨渠道续接开启新段首轮即产生新时间线分支，内存态同步清零 RedoCount/RedoStackJSON（BUG 0124）。
+	a.session.RedoCount = 0
+	a.session.RedoStackJSON = "[]"
 
 	// 2. 刷新跨协程只读镜像与底层 Harness 绑定。
 	a.setSegmentAndProviderMirrors(
@@ -589,6 +593,7 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 	// 3. 重建适配新渠道 HarnessKind 的回退协调器，并为新段首轮记录段内第 1 轮检查点（若支持）。
 	a.rollback = a.buildRollbackCoordinator(a.session, req.candHarness)
 	if a.rollback != nil && req.targetTurnID != "" {
+		stageDiscardedRedoStack(a.rollback, req.priorRedoStackJSON)
 		a.refreshRollbackWorkspaceBinding()
 		a.rollback.SetMaxCheckpoints(a.resolveEffectiveMaxCheckpoints())
 		_ = a.rollback.PrepareTurn(req.ctx, 0, req.targetTurnID, req.userTurnSeq)

@@ -96,9 +96,13 @@ func (s *SQLiteStore) CommitTurnTx(ctx context.Context, params contracts.CommitT
 
 	turnID := params.TurnID
 	running := corev1.TurnStatus_TURN_STATUS_RUNNING
+	zeroRedo := uint32(0)
+	emptyRedoStack := "[]"
 	statusUpdate := &contracts.SessionStatusUpdate{
 		ActiveTurnID:  &turnID,
 		TurnStatus:    &running,
+		RedoCount:     &zeroRedo,
+		RedoStackJSON: &emptyRedoStack,
 		UpdatedUnixMs: ts,
 	}
 
