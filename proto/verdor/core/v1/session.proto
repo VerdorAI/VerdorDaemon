@@ -46,6 +46,9 @@ service SessionService {
   rpc CommitContinuation(CommitContinuationRequest) returns (CommitContinuationResponse);
   rpc GetContinuation(GetContinuationRequest) returns (GetContinuationResponse);
   rpc CancelContinuation(CancelContinuationRequest) returns (CancelContinuationResponse);
+  rpc GetComposerDraft(GetComposerDraftRequest) returns (GetComposerDraftResponse);
+  rpc UpsertComposerDraft(UpsertComposerDraftRequest) returns (UpsertComposerDraftResponse);
+  rpc DeleteComposerDraft(DeleteComposerDraftRequest) returns (DeleteComposerDraftResponse);
 }
 
 enum MessageRole {
@@ -307,6 +310,7 @@ message GetSessionSnapshotResponse {
   ContinuationOperation active_continuation = 13;
   repeated ApprovalExecution approval_executions = 14;
   SessionRuntimeState runtime_state = 15;
+  ComposerDraft composer_draft = 16;
 }
 
 // Latest completed recap; never included in the conversation transcript.
@@ -1450,3 +1454,36 @@ message ContinuationCommittedEvent {
   ContinuationMarker marker = 1;
   SessionSummary updated_session = 2;
 }
+
+// ComposerDraft persists an unsent composer draft in the daemon SQLite database
+// (both session-scoped drafts keyed by "session:<id>" and welcome/new-session drafts keyed by "welcome").
+message ComposerDraft {
+  string draft_key = 1;
+  string session_id = 2;
+  string markup = 3;
+  repeated TurnAttachment attachments = 4;
+  string payload_json = 5;
+  int64 updated_unix_ms = 6;
+}
+
+message GetComposerDraftRequest {
+  string draft_key = 1;
+}
+
+message GetComposerDraftResponse {
+  ComposerDraft draft = 1;
+}
+
+message UpsertComposerDraftRequest {
+  ComposerDraft draft = 1;
+}
+
+message UpsertComposerDraftResponse {
+  ComposerDraft draft = 1;
+}
+
+message DeleteComposerDraftRequest {
+  string draft_key = 1;
+}
+
+message DeleteComposerDraftResponse {}

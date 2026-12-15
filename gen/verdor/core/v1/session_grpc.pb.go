@@ -49,6 +49,9 @@ const (
 	SessionService_CommitContinuation_FullMethodName          = "/verdor.core.v1.SessionService/CommitContinuation"
 	SessionService_GetContinuation_FullMethodName             = "/verdor.core.v1.SessionService/GetContinuation"
 	SessionService_CancelContinuation_FullMethodName          = "/verdor.core.v1.SessionService/CancelContinuation"
+	SessionService_GetComposerDraft_FullMethodName            = "/verdor.core.v1.SessionService/GetComposerDraft"
+	SessionService_UpsertComposerDraft_FullMethodName         = "/verdor.core.v1.SessionService/UpsertComposerDraft"
+	SessionService_DeleteComposerDraft_FullMethodName         = "/verdor.core.v1.SessionService/DeleteComposerDraft"
 )
 
 // SessionServiceClient is the client API for SessionService service.
@@ -93,6 +96,9 @@ type SessionServiceClient interface {
 	CommitContinuation(ctx context.Context, in *CommitContinuationRequest, opts ...grpc.CallOption) (*CommitContinuationResponse, error)
 	GetContinuation(ctx context.Context, in *GetContinuationRequest, opts ...grpc.CallOption) (*GetContinuationResponse, error)
 	CancelContinuation(ctx context.Context, in *CancelContinuationRequest, opts ...grpc.CallOption) (*CancelContinuationResponse, error)
+	GetComposerDraft(ctx context.Context, in *GetComposerDraftRequest, opts ...grpc.CallOption) (*GetComposerDraftResponse, error)
+	UpsertComposerDraft(ctx context.Context, in *UpsertComposerDraftRequest, opts ...grpc.CallOption) (*UpsertComposerDraftResponse, error)
+	DeleteComposerDraft(ctx context.Context, in *DeleteComposerDraftRequest, opts ...grpc.CallOption) (*DeleteComposerDraftResponse, error)
 }
 
 type sessionServiceClient struct {
@@ -430,6 +436,36 @@ func (c *sessionServiceClient) CancelContinuation(ctx context.Context, in *Cance
 	return out, nil
 }
 
+func (c *sessionServiceClient) GetComposerDraft(ctx context.Context, in *GetComposerDraftRequest, opts ...grpc.CallOption) (*GetComposerDraftResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetComposerDraftResponse)
+	err := c.cc.Invoke(ctx, SessionService_GetComposerDraft_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) UpsertComposerDraft(ctx context.Context, in *UpsertComposerDraftRequest, opts ...grpc.CallOption) (*UpsertComposerDraftResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpsertComposerDraftResponse)
+	err := c.cc.Invoke(ctx, SessionService_UpsertComposerDraft_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) DeleteComposerDraft(ctx context.Context, in *DeleteComposerDraftRequest, opts ...grpc.CallOption) (*DeleteComposerDraftResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteComposerDraftResponse)
+	err := c.cc.Invoke(ctx, SessionService_DeleteComposerDraft_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SessionServiceServer is the server API for SessionService service.
 // All implementations must embed UnimplementedSessionServiceServer
 // for forward compatibility.
@@ -472,6 +508,9 @@ type SessionServiceServer interface {
 	CommitContinuation(context.Context, *CommitContinuationRequest) (*CommitContinuationResponse, error)
 	GetContinuation(context.Context, *GetContinuationRequest) (*GetContinuationResponse, error)
 	CancelContinuation(context.Context, *CancelContinuationRequest) (*CancelContinuationResponse, error)
+	GetComposerDraft(context.Context, *GetComposerDraftRequest) (*GetComposerDraftResponse, error)
+	UpsertComposerDraft(context.Context, *UpsertComposerDraftRequest) (*UpsertComposerDraftResponse, error)
+	DeleteComposerDraft(context.Context, *DeleteComposerDraftRequest) (*DeleteComposerDraftResponse, error)
 	mustEmbedUnimplementedSessionServiceServer()
 }
 
@@ -571,6 +610,15 @@ func (UnimplementedSessionServiceServer) GetContinuation(context.Context, *GetCo
 }
 func (UnimplementedSessionServiceServer) CancelContinuation(context.Context, *CancelContinuationRequest) (*CancelContinuationResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CancelContinuation not implemented")
+}
+func (UnimplementedSessionServiceServer) GetComposerDraft(context.Context, *GetComposerDraftRequest) (*GetComposerDraftResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetComposerDraft not implemented")
+}
+func (UnimplementedSessionServiceServer) UpsertComposerDraft(context.Context, *UpsertComposerDraftRequest) (*UpsertComposerDraftResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpsertComposerDraft not implemented")
+}
+func (UnimplementedSessionServiceServer) DeleteComposerDraft(context.Context, *DeleteComposerDraftRequest) (*DeleteComposerDraftResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteComposerDraft not implemented")
 }
 func (UnimplementedSessionServiceServer) mustEmbedUnimplementedSessionServiceServer() {}
 func (UnimplementedSessionServiceServer) testEmbeddedByValue()                        {}
@@ -1112,6 +1160,60 @@ func _SessionService_CancelContinuation_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SessionService_GetComposerDraft_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetComposerDraftRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).GetComposerDraft(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_GetComposerDraft_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).GetComposerDraft(ctx, req.(*GetComposerDraftRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_UpsertComposerDraft_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpsertComposerDraftRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).UpsertComposerDraft(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_UpsertComposerDraft_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).UpsertComposerDraft(ctx, req.(*UpsertComposerDraftRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_DeleteComposerDraft_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteComposerDraftRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).DeleteComposerDraft(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_DeleteComposerDraft_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).DeleteComposerDraft(ctx, req.(*DeleteComposerDraftRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SessionService_ServiceDesc is the grpc.ServiceDesc for SessionService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1226,6 +1328,18 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CancelContinuation",
 			Handler:    _SessionService_CancelContinuation_Handler,
+		},
+		{
+			MethodName: "GetComposerDraft",
+			Handler:    _SessionService_GetComposerDraft_Handler,
+		},
+		{
+			MethodName: "UpsertComposerDraft",
+			Handler:    _SessionService_UpsertComposerDraft_Handler,
+		},
+		{
+			MethodName: "DeleteComposerDraft",
+			Handler:    _SessionService_DeleteComposerDraft_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
