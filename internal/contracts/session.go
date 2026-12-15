@@ -439,6 +439,7 @@ type SessionSnapshotData struct {
 	AvailableCommands   []*corev1.SlashCommandInfo         // 最近一次引擎上报的可用斜杠命令列表
 	ContinuationMarkers []*corev1.ContinuationMarker       // 当前消息窗口覆盖的永久切换标记（design/0050）
 	ActiveContinuation  *corev1.ContinuationOperation      // 当前未收敛接续操作快照（design/0050）
+	ComposerDraft       *corev1.ComposerDraft              // 会话当前未发送的持久化输入框草稿（BUG 0133）
 }
 
 // SessionMessagesPage 表示按游标向前分页加载的历史结构化消息切片。

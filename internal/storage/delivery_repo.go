@@ -12,12 +12,20 @@ import (
 
 var _ contracts.DeliveryStore = (*SQLiteStore)(nil)
 
-const deliveryColumns = `session_id, client_cmd_id, client_id, client_kind, intent, target_turn_id, text, state, turn_id, seq`
+const deliveryColumns = `session_id, client_cmd_id, client_id, client_kind, intent, target_turn_id, text, state, turn_id, seq, payload_json`
 
 func scanDelivery(row interface{ Scan(...any) error }) (contracts.DeliveryRecord, error) {
-	var r contracts.DeliveryRecord
-	err := row.Scan(&r.SessionID, &r.ClientCmdID, &r.ClientID, &r.ClientKind, &r.Intent, &r.TargetTurnID, &r.Text, &r.State, &r.TurnID, &r.Seq)
-	return r, err
+	var (
+		r           contracts.DeliveryRecord
+		payloadJSON string
+	)
+	if err := row.Scan(&r.SessionID, &r.ClientCmdID, &r.ClientID, &r.ClientKind, &r.Intent, &r.TargetTurnID, &r.Text, &r.State, &r.TurnID, &r.Seq, &payloadJSON); err != nil {
+		return r, err
+	}
+	if err := applyDeliveryPayloadJSON(&r, payloadJSON); err != nil {
+		return r, err
+	}
+	return r, nil
 }
 
 // GetDelivery 查询原始受理记录及其当前状态；命令不存在时返回 nil, nil。
@@ -77,6 +85,11 @@ func (s *SQLiteStore) AppendDeliveryTx(ctx context.Context, record contracts.Del
 		return 0, fmt.Errorf("%w: invalid initial delivery state or turn_id", contracts.ErrInvalidArgument)
 	}
 
+	payloadJSON, err := encodeDeliveryPayloadJSON(record)
+	if err != nil {
+		return 0, err
+	}
+
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -85,17 +98,21 @@ func (s *SQLiteStore) AppendDeliveryTx(ctx context.Context, record contracts.Del
 		return 0, err
 	}
 	if old != nil {
+		oldPayloadJSON, encErr := encodeDeliveryPayloadJSON(*old)
+		if encErr != nil {
+			return 0, encErr
+		}
 		if old.ClientID != record.ClientID || old.ClientKind != record.ClientKind || old.Intent != record.Intent ||
-			old.TargetTurnID != record.TargetTurnID || old.Text != record.Text {
+			old.TargetTurnID != record.TargetTurnID || old.Text != record.Text || oldPayloadJSON != payloadJSON {
 			return 0, fmt.Errorf("%w: delivery command %q has different identity or payload", contracts.ErrAlreadyExists, record.ClientCmdID)
 		}
 		return old.Seq, nil
 	}
 
 	return s.appendEventTxLocked(ctx, record.SessionID, event, nil, nil, func(tx *sql.Tx, seq uint64) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO session_deliveries (`+deliveryColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		_, err := tx.ExecContext(ctx, `INSERT INTO session_deliveries (`+deliveryColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			record.SessionID, record.ClientCmdID, record.ClientID, record.ClientKind, record.Intent, record.TargetTurnID,
-			record.Text, record.State, record.TurnID, seq)
+			record.Text, record.State, record.TurnID, seq, payloadJSON)
 		if err != nil {
 			return fmt.Errorf("insert delivery: %w", err)
 		}

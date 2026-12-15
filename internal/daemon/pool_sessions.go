@@ -900,6 +900,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		ActiveContinuation:  snap.ActiveContinuation,
 		ApprovalExecutions:  approvalExecs,
 		RuntimeState:        runtimeState,
+		ComposerDraft:       snap.ComposerDraft,
 	}, nil
 }
 

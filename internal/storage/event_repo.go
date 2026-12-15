@@ -339,6 +339,7 @@ WHERE session_id = ? AND seq >= ?`
 		AvailableCommands:   availCmds,
 		ContinuationMarkers: markers,
 		ActiveContinuation:  activeContinuation,
+		ComposerDraft:       snapshotComposerDraft(ctx, tx, sessionID),
 	}, nil
 }
 

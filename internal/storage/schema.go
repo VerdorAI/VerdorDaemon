@@ -516,6 +516,7 @@ CREATE TABLE IF NOT EXISTS session_deliveries (
 	state          TEXT NOT NULL CHECK (state IN ('pending','dispatching','unknown','accepted','rejected','cleared','started')),
 	turn_id        TEXT NOT NULL DEFAULT '',
 	seq            INTEGER NOT NULL,
+	payload_json   TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (session_id, client_cmd_id)
 );
 CREATE INDEX IF NOT EXISTS idx_session_deliveries_open ON session_deliveries(session_id, seq)
@@ -775,6 +776,33 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_purges_dedup
 				return fmt.Errorf("create idx_pending_purges_dedup: %w", err)
 			}
 			return nil
+		},
+	},
+	{
+		version: 22,
+		name:    "composer_drafts_and_delivery_payload",
+		sql: `
+CREATE TABLE IF NOT EXISTS session_drafts (
+	draft_key       TEXT PRIMARY KEY CHECK (draft_key <> ''),
+	session_id      TEXT NOT NULL DEFAULT '',
+	markup          TEXT NOT NULL DEFAULT '',
+	payload_json    TEXT NOT NULL DEFAULT '',
+	updated_unix_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_drafts_session
+	ON session_drafts(session_id)
+	WHERE session_id <> '';
+
+CREATE TRIGGER IF NOT EXISTS trg_sessions_delete_composer_drafts
+AFTER DELETE ON sessions
+BEGIN
+	DELETE FROM session_drafts WHERE session_id = OLD.session_id;
+END;
+`,
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			return ensureTableColumn(ctx, tx, "session_deliveries", "payload_json",
+				`ALTER TABLE session_deliveries ADD COLUMN payload_json TEXT NOT NULL DEFAULT '';`)
 		},
 	},
 }
