@@ -383,11 +383,12 @@ jobs:
           echo "Verified ${bin_count} release binaries with .sha256, .sig, and checksums.txt."
 
       - name: Publish Release with Kataribe
-        uses: bamboo-services/kataribe-action@v0.1.0-rc.2
+        uses: bamboo-services/kataribe-action@v0.1.0-rc.3
         with:
           llm_api_key: ${{ secrets.BAMBOO_LLM_API_KEY }}
           llm_base_url: ${{ vars.BAMBOO_LLM_BASE_URL }}
           llm_model: ${{ vars.BAMBOO_LLM_MODEL }}
+          llm_reasoning_effort: ${{ vars.BAMBOO_LLM_REASONING_EFFORT }}
           target_mode: release
           language: zh-CN
           tag_name: ${{ needs.resolve-metadata.outputs.tag }}
