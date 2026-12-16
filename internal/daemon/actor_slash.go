@@ -280,6 +280,8 @@ func (a *SessionActor) commitStartedSlashTurn(
 		}},
 	}
 
+	// 若存在未消费的挂起回退分支，在 CommitTurnTx 原子清零 SQLite redo_stack_json 前先暂存快照供后续异步销毁（BUG 0134）。
+	a.stagePendingRedoStackBeforeCommit(ctx)
 	var seq uint64
 	if a.store != nil {
 		payloadBytes, _ := proto.Marshal(frame)
@@ -309,6 +311,8 @@ func (a *SessionActor) commitStartedSlashTurn(
 
 	frame.Seq = seq
 	a.session.LatestSeq = seq
+	// 新斜杠命令回合覆盖旧回退分支：强制清零内存态 RedoCount/RedoStackJSON，并触发检查点预打点与暂存旧栈回收（BUG 0134）。
+	a.prepareRollbackBeforeTurn(ctx, turnID, seq)
 	a.session.ActiveTurnID = turnID
 	a.setActiveTurnID(turnID)
 	a.session.TurnStatus = corev1.TurnStatus_TURN_STATUS_RUNNING
