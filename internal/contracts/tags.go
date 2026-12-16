@@ -27,9 +27,9 @@ const (
 	DefaultTagIcon       = "tag"     // 默认兜底的 Lucide 图标名
 	DefaultTagColorToken = "neutral" // 默认兜底的纸墨语义色系
 
-	ContextDeltaCategoryProject   = "project"   // 关联项目挂载变更
-	ContextDeltaCategoryTag       = "tag"       // 会话标签变更
-	ContextDeltaCategoryFile      = "file"      // 常驻附件文件变更
+	ContextDeltaCategoryProject    = "project"    // 关联项目挂载变更
+	ContextDeltaCategoryTag        = "tag"        // 会话标签变更
+	ContextDeltaCategoryFile       = "file"       // 常驻附件文件变更
 	ContextDeltaCategorySkill      = "skill"      // 动态技能启停变更
 	ContextDeltaCategoryWorkspace  = "workspace"  // 工作区文件检查点仅还原文件或归档迁移变更
 	ContextDeltaCategorySubSession = "subsession" // 子会话人工介入归还后的增量进展同步
@@ -136,14 +136,24 @@ type ContextDeltaRecord struct {
 
 // SessionBasicMetadataUpdate 封装对会话基础元数据的局部更新补丁（所有指针为 nil 表示跳过不更新）。
 type SessionBasicMetadataUpdate struct {
-	Title         *string // 非 nil 时覆写会话标题
-	Pinned        *bool   // 非 nil 时覆写置顶状态
-	UserRenamed   *bool   // 非 nil 时同步更新用户手工重命名标记
-	LastReadSeq   *uint64 // 非 nil 时覆写已读事件位点
-	ProjectID     *string // 非 nil 时覆写关联虚拟项目 ID（允许置空切回自由对话）
-	WorkspaceRoot *string // 非 nil 时覆写主工作区根目录
-	EffectiveCWD  *string // 非 nil 时覆写有效工作目录
-	UpdatedUnixMs int64   // 可选更新时间；为 0 时仅在内容级字段变更时自动补填当前时间
+	Title         *string            // 非 nil 时覆写会话标题
+	TitleSource   SessionTitleSource // 仅随 Title 写入；零值表示普通命名
+	ExpectedTitle string             // 自动命名时校验原始标题，防止覆盖并发改名
+	Pinned        *bool              // 非 nil 时覆写置顶状态
+	UserRenamed   *bool              // 非 nil 时同步更新用户手工重命名标记
+	LastReadSeq   *uint64            // 非 nil 时覆写已读事件位点
+	ProjectID     *string            // 非 nil 时覆写关联虚拟项目 ID（允许置空切回自由对话）
+	WorkspaceRoot *string            // 非 nil 时覆写主工作区根目录
+	EffectiveCWD  *string            // 非 nil 时覆写有效工作目录
+	UpdatedUnixMs int64              // 可选更新时间；为 0 时仅在内容级字段变更时自动补填当前时间
+}
+
+// EffectiveTitleSource 兼容仅设置 UserRenamed 的手工改名调用方。
+func (u SessionBasicMetadataUpdate) EffectiveTitleSource() SessionTitleSource {
+	if u.UserRenamed != nil && *u.UserRenamed {
+		return SessionTitleSourceUser
+	}
+	return u.TitleSource
 }
 
 // ==============================

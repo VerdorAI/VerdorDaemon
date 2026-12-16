@@ -86,6 +86,20 @@ func mapDomainError(err error) error {
 		return errorWithReason(codes.AlreadyExists, "PRESET_NAME_TAKEN", err.Error())
 	case errors.Is(err, contracts.ErrSubSessionPreset):
 		return errorWithReason(codes.PermissionDenied, "SUBSESSION_PRESET_FORBIDDEN", err.Error())
+	case errors.Is(err, contracts.ErrComputerLocalPeerDenied),
+		errors.Is(err, contracts.ErrComputerCallerUnauthorized),
+		errors.Is(err, contracts.ErrComputerDenied):
+		return errorWithReason(codes.PermissionDenied, "COMPUTER_USE_PERMISSION_DENIED", err.Error())
+	case errors.Is(err, contracts.ErrComputerUseDisabled),
+		errors.Is(err, contracts.ErrComputerPaused),
+		errors.Is(err, contracts.ErrComputerStopped),
+		errors.Is(err, contracts.ErrComputerStaleSnapshot),
+		errors.Is(err, contracts.ErrComputerDeliveryUnknown):
+		return errorWithReason(codes.FailedPrecondition, "COMPUTER_USE_PRECONDITION_FAILED", err.Error())
+	case errors.Is(err, contracts.ErrComputerBusy),
+		errors.Is(err, contracts.ErrComputerTargetLost),
+		errors.Is(err, contracts.ErrComputerUnavailable):
+		return errorWithReason(codes.Unavailable, "COMPUTER_USE_UNAVAILABLE", err.Error())
 	case errors.Is(err, os.ErrPermission):
 		return errorWithReason(codes.PermissionDenied, "PERMISSION_DENIED", err.Error())
 	case errors.Is(err, contracts.ErrNotFound):

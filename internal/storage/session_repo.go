@@ -95,9 +95,9 @@ INSERT INTO sessions (
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count, redo_count, redo_stack_json,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
-	last_read_seq, pinned, user_renamed,
+	last_read_seq, pinned, user_renamed, title_source,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), strings.TrimSpace(rec.ForkedFromSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
 		controlModeDB, rec.ControlUpdatedUnixMs, int64(rec.TakeoverStartSeq), strings.TrimSpace(rec.SpawnedBySessionID), handoverInt,
 		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
@@ -105,7 +105,7 @@ INSERT INTO sessions (
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
 		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount), int64(rec.RedoCount), redoStackJSON,
 		int64(rec.Usage.InputTokens), int64(rec.Usage.OutputTokens), int64(rec.Usage.CacheReadTokens), int64(rec.Usage.CacheWriteTokens), int64(rec.Usage.ThoughtTokens), rec.Usage.CostUSD,
-		int64(rec.LastReadSeq), pinnedInt, userRenamedInt,
+		int64(rec.LastReadSeq), pinnedInt, userRenamedInt, rec.TitleSource,
 		created, updated,
 	)
 	if err != nil {
@@ -246,9 +246,10 @@ func (s *SQLiteStore) UpdateSessionBasicMetadata(ctx context.Context, sessionID 
 		args            []any
 		contentModified bool
 	)
+	titleSource := upd.EffectiveTitleSource()
 	if upd.Title != nil {
-		sets = append(sets, `title = ?`)
-		args = append(args, strings.TrimSpace(*upd.Title))
+		sets = append(sets, `title = ?`, `title_source = ?`)
+		args = append(args, strings.TrimSpace(*upd.Title), titleSource)
 		contentModified = true
 	}
 	if upd.Pinned != nil {
@@ -313,7 +314,13 @@ func (s *SQLiteStore) UpdateSessionBasicMetadata(ctx context.Context, sessionID 
 	}
 	args = append(args, sid)
 
-	res, err := s.sqlDB.ExecContext(ctx, `UPDATE sessions SET `+strings.Join(sets, ", ")+` WHERE session_id = ?`, args...)
+	where := ` WHERE session_id = ?`
+	autoTitle := upd.Title != nil && titleSource.IsAutomatic()
+	if autoTitle {
+		where += ` AND user_renamed = 0 AND title_source = 0 AND title = ?`
+		args = append(args, upd.ExpectedTitle)
+	}
+	res, err := s.sqlDB.ExecContext(ctx, `UPDATE sessions SET `+strings.Join(sets, ", ")+where, args...)
 	if err != nil {
 		return fmt.Errorf("update session basic metadata %q: %w", sid, err)
 	}
@@ -322,12 +329,15 @@ func (s *SQLiteStore) UpdateSessionBasicMetadata(ctx context.Context, sessionID 
 		return err
 	}
 	if n == 0 {
+		if autoTitle {
+			return fmt.Errorf("%w: session %q no longer eligible for automatic title", contracts.ErrPreconditionFailed, sid)
+		}
 		return fmt.Errorf("%w: session %q", contracts.ErrNotFound, sid)
 	}
 	return nil
 }
 
-// UpdateSessionMeta 更新既有会话的可变元数据字段。
+// UpdateSessionMeta 更新运行时元数据；标题、来源和手工改名锁由 UpdateSessionBasicMetadata 独占，避免旧快照回写。
 // 当 rec 为 nil 或 SessionID 为空时返回 [contracts.ErrInvalidArgument]；目标不存在时返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) UpdateSessionMeta(ctx context.Context, rec *contracts.SessionRecord) error {
 	if rec == nil || strings.TrimSpace(rec.SessionID) == "" {
@@ -353,11 +363,6 @@ func (s *SQLiteStore) UpdateSessionMeta(ctx context.Context, rec *contracts.Sess
 	if updated == 0 {
 		updated = time.Now().UnixMilli()
 	}
-	userRenamedInt := 0
-	if rec.UserRenamed {
-		userRenamedInt = 1
-	}
-
 	tx, err := s.sqlDB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin update session meta tx %q: %w", rec.SessionID, err)
@@ -368,8 +373,6 @@ func (s *SQLiteStore) UpdateSessionMeta(ctx context.Context, rec *contracts.Sess
 UPDATE sessions SET
 	project_id = CASE WHEN ? != '' THEN ? ELSE project_id END,
 	subsession_state = CASE WHEN ? != '' THEN ? ELSE subsession_state END,
-	title = ?,
-	user_renamed = ?,
 	effective_cwd = ?,
 	worktree_path = ?,
 	worktree_branch = ?,
@@ -393,8 +396,6 @@ WHERE session_id = ?`,
 		strings.TrimSpace(rec.ProjectID),
 		strings.TrimSpace(rec.SubSessionState),
 		strings.TrimSpace(rec.SubSessionState),
-		rec.Title,
-		userRenamedInt,
 		rec.EffectiveCWD,
 		rec.WorktreePath,
 		rec.WorktreeBranch,
@@ -658,7 +659,7 @@ const selectSessionColumns = `SELECT
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count, redo_count, redo_stack_json,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
-	last_read_seq, pinned, user_renamed,
+	last_read_seq, pinned, user_renamed, title_source,
 	created_unix_ms, updated_unix_ms, archived_unix_ms,
 	(SELECT worktree_state FROM session_archive_snapshots a WHERE a.session_id=sessions.session_id)`
 
@@ -730,7 +731,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
 		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount, &redoCount, &redoStackJSON,
 		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &usageThought, &rec.Usage.CostUSD,
-		&lastReadSeq, &pinnedInt, &userRenamedInt,
+		&lastReadSeq, &pinnedInt, &userRenamedInt, &rec.TitleSource,
 		&rec.CreatedUnixMs, &rec.UpdatedUnixMs, &rec.ArchivedUnixMs, &archiveState,
 	)
 	if err != nil {

@@ -1028,6 +1028,17 @@ func (s *claudeSession) handleRateLimitEventFrame(line []byte) {
 }
 
 func (s *claudeSession) handleSystemFrame(frame claudeInboundFrame) {
+	if frame.Subtype == "session_title_changed" {
+		// 标题帧不参与会话换绑，忽略子任务和旧会话的迟到通知。
+		sid := strings.TrimSpace(frame.SessionID)
+		if current := s.ExternalSessionID(); frame.ParentToolUseID != "" || (current != "" && sid != current) {
+			return
+		}
+		if title := strings.TrimSpace(frame.Title); title != "" {
+			s.emitter.Emit(contracts.CanonicalEvent{Kind: contracts.CanonicalEventSessionInfoUpdated, SessionTitle: title})
+		}
+		return
+	}
 	if sid := strings.TrimSpace(frame.SessionID); sid != "" {
 		s.stateMu.Lock()
 		s.externalSessionID = sid

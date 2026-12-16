@@ -148,6 +148,9 @@ func (s *memStore) UpdateSessionMeta(_ context.Context, rec *contracts.SessionRe
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp := *rec
+	if prev := s.sessions[rec.SessionID]; prev != nil {
+		cp.Title, cp.TitleSource, cp.UserRenamed = prev.Title, prev.TitleSource, prev.UserRenamed
+	}
 	s.sessions[rec.SessionID] = &cp
 	return nil
 }
@@ -881,7 +884,12 @@ func (s *memStore) UpdateSessionBasicMetadata(_ context.Context, sessionID strin
 		return contracts.ErrNotFound
 	}
 	if upd.Title != nil {
+		source := upd.EffectiveTitleSource()
+		if source.IsAutomatic() && (rec.UserRenamed || rec.TitleSource != contracts.SessionTitleSourceDefault || rec.Title != upd.ExpectedTitle) {
+			return contracts.ErrPreconditionFailed
+		}
 		rec.Title = strings.TrimSpace(*upd.Title)
+		rec.TitleSource = source
 	}
 	if upd.Pinned != nil {
 		rec.Pinned = *upd.Pinned

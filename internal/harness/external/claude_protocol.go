@@ -71,6 +71,7 @@ type claudeInboundFrame struct {
 	Type            string                     `json:"type"`
 	Subtype         string                     `json:"subtype,omitempty"`
 	SessionID       string                     `json:"session_id,omitempty"`
+	Title           string                     `json:"title,omitempty"` // system/session_title_changed
 	UUID            string                     `json:"uuid,omitempty"`
 	ParentToolUseID string                     `json:"parent_tool_use_id,omitempty"`
 	IsReplay        bool                       `json:"isReplay,omitempty"`
