@@ -68,17 +68,37 @@ func (a *SessionActor) endComputerTurn(ctx context.Context, turnID, reason strin
 
 const computerToolPrefix = "verdor_computer_"
 
+// canonicalComputerToolName 识别裸名（verdor_computer_*）及带外部 MCP 服务前缀
+// （如 mcp__verdor-core__verdor_computer_observe、verdor-core/verdor_computer_act）的桌面控制工具名，
+// 并归约返回规范名称与是否匹配。
+func canonicalComputerToolName(name string) (string, bool) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", false
+	}
+	if strings.HasPrefix(trimmed, computerToolPrefix) {
+		return trimmed, true
+	}
+	for _, sep := range []string{"__" + computerToolPrefix, "/" + computerToolPrefix, ":" + computerToolPrefix, "." + computerToolPrefix} {
+		if idx := strings.LastIndex(trimmed, sep); idx >= 0 {
+			return trimmed[idx+len(sep)-len(computerToolPrefix):], true
+		}
+	}
+	return "", false
+}
+
 // isComputerToolName 判断工具名是否属于内置桌面控制（Computer Use）工具集合。
 func isComputerToolName(name string) bool {
-	return strings.HasPrefix(strings.TrimSpace(name), computerToolPrefix)
+	_, ok := canonicalComputerToolName(name)
+	return ok
 }
 
 func classifyComputerToolOperation(toolName string) string {
-	trimmed := strings.TrimSpace(toolName)
-	if !strings.HasPrefix(trimmed, computerToolPrefix) {
+	canon, ok := canonicalComputerToolName(toolName)
+	if !ok {
 		return "desktop"
 	}
-	op := strings.TrimPrefix(trimmed, computerToolPrefix)
+	op := strings.TrimPrefix(canon, computerToolPrefix)
 	switch op {
 	case "status", "observe", "act", "release":
 		return op
@@ -90,14 +110,14 @@ func classifyComputerToolOperation(toolName string) string {
 // resolveComputerToolCall 检查当前事件是否属于 Computer Use 调用，并按槽位追踪未带工具名的流式碎片。
 func (a *SessionActor) resolveComputerToolCall(turnID, slot, toolName string) (canonicalTool string, isComputer bool) {
 	trimmed := strings.TrimSpace(toolName)
-	if isComputerToolName(trimmed) {
+	if canon, ok := canonicalComputerToolName(trimmed); ok {
 		if slot != "" {
 			if a.computerToolCalls == nil {
 				a.computerToolCalls = make(map[string]string)
 			}
-			a.computerToolCalls[slot] = trimmed
+			a.computerToolCalls[slot] = canon
 		}
-		return trimmed, true
+		return canon, true
 	}
 	if slot != "" && a.computerToolCalls != nil {
 		if prev, ok := a.computerToolCalls[slot]; ok {
@@ -144,7 +164,7 @@ func redactComputerToolInput(toolName, rawInputJSON string) string {
 		}
 		if json.Unmarshal([]byte(rawInputJSON), &parsed) == nil {
 			switch strings.TrimSpace(parsed.Action) {
-			case "press", "set_value":
+			case "press", "set_value", "click", "type", "key", "scroll":
 				action = strings.TrimSpace(parsed.Action)
 			}
 		}

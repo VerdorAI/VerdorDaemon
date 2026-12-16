@@ -228,7 +228,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 
 	computerSub := computerTurnSubmissionFromContext(ctx)
 	if computerSub != nil {
-		if a.parentSessionID != "" || a.subSessionDepth > 0 || a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+		if a.parentSessionID != "" || a.subSessionDepth > 0 || a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 			return nil, mapDomainError(contracts.ErrComputerCallerUnauthorized)
 		}
 		if a.session.ActiveTurnID != "" || a.drainingTurnID != "" || len(a.activeToolCalls) > 0 || a.hasPendingApprovalsInLoop() || a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil {
@@ -492,7 +492,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		preambles = append(preambles, skillNotice)
 	}
 	if computerAllocated {
-		preambles = append(preambles, "[Computer Use Authorized Turn]\nThis turn is bound to a single authorized desktop window. Call verdor_computer_observe before attempting any action.")
+		preambles = append(preambles, "[Computer Use Authorized Turn]\nThis turn is bound to a single authorized desktop window. Use verdor_computer_* MCP tools rather than shell automation such as osascript. Call verdor_computer_observe first (pass {\"image\": true} when visual inspection is needed or when accessibility nodes are empty). Use verdor_computer_act with semantic ref actions (press/set_value) when nodes exist, or universal window-normalized actions (click/scroll with ratio_x, ratio_y in [0,1], type with value and optional ratio_x/ratio_y, or key) for any custom-rendered app. Call verdor_computer_release when done.")
 	} else {
 		a.resetComputerTurnState()
 	}

@@ -327,6 +327,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		projectionDir:   wsCtx.projectionDir,
 		parentSessionID: parentID,
 		subSessionDepth: subDepth,
+		harnessKind:     harnessKind,
 	}
 	p.mu.Unlock()
 	defer func() {

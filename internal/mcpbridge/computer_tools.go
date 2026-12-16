@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -24,16 +25,18 @@ const (
 
 // ComputerToolProviderOptions 配置 [ComputerToolProvider]。
 type ComputerToolProviderOptions struct {
-	Backend       contracts.ComputerBackend
-	ConfigManager contracts.ConfigManager
+	Backend                 contracts.ComputerBackend
+	ConfigManager           contracts.ConfigManager
+	AllowSessionScopeAccess func(ctx context.Context, sessionID string) bool // 可选：判断常规会话 Token 是否属于允许通过会话级 MCP 访问 Computer Use 的顶层外部引擎
 }
 
-// ComputerToolProvider 将 [contracts.ComputerBackend] 封装为仅向合法逐轮顶层凭据开放的严格 Schema 工具集。
+// ComputerToolProvider 将 [contracts.ComputerBackend] 封装为面向顶层受控回合的严格 Schema 工具集。
 // 所有工具均设置 RequiresApproval=false，避免经过可被 YOLO 自动放行的 Router.approvalHook；
 // 所有执行授权与敏感确认均 fail-closed 收口于本机桌面客户端。
 type ComputerToolProvider struct {
-	backend contracts.ComputerBackend
-	cfgMgr  contracts.ConfigManager
+	backend                 contracts.ComputerBackend
+	cfgMgr                  contracts.ConfigManager
+	allowSessionScopeAccess func(ctx context.Context, sessionID string) bool
 }
 
 var _ contracts.MCPToolProvider = (*ComputerToolProvider)(nil)
@@ -45,13 +48,14 @@ func NewComputerToolProvider(opts ComputerToolProviderOptions) (*ComputerToolPro
 		return nil, fmt.Errorf("%w: computer backend is required", contracts.ErrInvalidArgument)
 	}
 	return &ComputerToolProvider{
-		backend: opts.Backend,
-		cfgMgr:  opts.ConfigManager,
+		backend:                 opts.Backend,
+		cfgMgr:                  opts.ConfigManager,
+		allowSessionScopeAccess: opts.AllowSessionScopeAccess,
 	}, nil
 }
 
-// ListTools 仅当宿主机总开关开启、调用携带有效逐轮凭据且通过后端归属核验时返回 4 个受控工具。
-// 常规会话 Token 与子会话一律返回空切片。
+// ListTools 在宿主机总开关开启时，对持有效逐轮凭据的通道以及已放行的顶层外部引擎会话暴露 4 个受控工具。
+// Bamboo 常规会话 Token 与任何子会话一律返回空切片。
 func (p *ComputerToolProvider) ListTools(ctx context.Context, sessionID string) ([]contracts.MCPToolDefinition, error) {
 	if !p.canAccessTools(ctx, sessionID) {
 		return nil, nil
@@ -85,7 +89,17 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 	}
 
 	auth, ok := resolveCallAuth(ctx, req)
-	if !ok || auth.Scope != contracts.MCPTokenScopeComputerTurn || strings.TrimSpace(req.SessionID) != auth.SessionID {
+	if !ok || strings.TrimSpace(req.SessionID) != auth.SessionID {
+		return computerErrResult(contracts.ErrComputerCallerUnauthorized.Error()), contracts.ErrComputerCallerUnauthorized
+	}
+	switch auth.Scope {
+	case contracts.MCPTokenScopeComputerTurn:
+		// 逐轮专用凭据由后端精确校验租约与轮次绑定。
+	case contracts.MCPTokenScopeSession:
+		if p.allowSessionScopeAccess == nil || !p.allowSessionScopeAccess(ctx, auth.SessionID) {
+			return computerErrResult(contracts.ErrComputerCallerUnauthorized.Error()), contracts.ErrComputerCallerUnauthorized
+		}
+	default:
 		return computerErrResult(contracts.ErrComputerCallerUnauthorized.Error()), contracts.ErrComputerCallerUnauthorized
 	}
 	if err := p.backend.VerifyTurnCaller(ctx, auth); err != nil {
@@ -219,13 +233,19 @@ func (p *ComputerToolProvider) canAccessTools(ctx context.Context, sessionID str
 		return false
 	}
 	auth, ok := contracts.MCPCallAuthFromContext(ctx)
-	if !ok || auth.Scope != contracts.MCPTokenScopeComputerTurn {
+	if !ok || strings.TrimSpace(sessionID) != auth.SessionID {
 		return false
 	}
-	if strings.TrimSpace(sessionID) != auth.SessionID {
+	switch auth.Scope {
+	case contracts.MCPTokenScopeComputerTurn:
+		return p.backend.VerifyTurnCaller(ctx, auth) == nil
+	case contracts.MCPTokenScopeSession:
+		// 外部顶层引擎（如 Antigravity/ACP、Claude Code、Codex、Pi）仅在会话建立时缓存一次 tools/list，
+		// 因此在总开关开启时向其暴露工具定义；真正的执行仍由 CallTool + VerifyTurnCaller 按当前活跃租约 fail-closed 拦截。
+		return p.allowSessionScopeAccess != nil && p.allowSessionScopeAccess(ctx, auth.SessionID)
+	default:
 		return false
 	}
-	return p.backend.VerifyTurnCaller(ctx, auth) == nil
 }
 
 func (p *ComputerToolProvider) isComputerUseEnabled(ctx context.Context) bool {
@@ -309,12 +329,39 @@ func decodeObserveArgs(raw string) (bool, error) {
 	return false, nil
 }
 
+var allowedComputerKeys = map[string]struct{}{
+	"enter": {}, "return": {}, "escape": {}, "tab": {}, "backspace": {}, "delete": {}, "space": {},
+	"up": {}, "down": {}, "left": {}, "right": {}, "home": {}, "end": {}, "page_up": {}, "page_down": {},
+	"cmd+f": {}, "cmd+a": {}, "cmd+c": {}, "cmd+v": {}, "cmd+x": {}, "cmd+z": {}, "cmd+shift+z": {},
+	"cmd+l": {}, "cmd+k": {}, "cmd+r": {}, "cmd+enter": {},
+	"ctrl+f": {}, "ctrl+a": {}, "ctrl+c": {}, "ctrl+v": {}, "ctrl+x": {}, "ctrl+z": {}, "ctrl+y": {},
+	"ctrl+l": {}, "ctrl+k": {}, "ctrl+r": {}, "ctrl+enter": {},
+}
+
+func validateUnitRatio(name string, v *float64) (float64, error) {
+	if v == nil {
+		return 0, fmt.Errorf("%s is required", name)
+	}
+	val := *v
+	if math.IsNaN(val) || math.IsInf(val, 0) || val < 0 || val > 1 {
+		return 0, fmt.Errorf("%s must be a finite number in [0, 1]", name)
+	}
+	return val, nil
+}
+
 func decodeActArgs(raw string) (string, error) {
 	var args struct {
-		Snapshot string  `json:"snapshot"`
-		Ref      string  `json:"ref"`
-		Action   string  `json:"action"`
-		Value    *string `json:"value"`
+		Snapshot string   `json:"snapshot"`
+		Ref      string   `json:"ref"`
+		Action   string   `json:"action"`
+		Value    *string  `json:"value"`
+		RatioX   *float64 `json:"ratio_x"`
+		RatioY   *float64 `json:"ratio_y"`
+		Button   *string  `json:"button"`
+		Clicks   *int     `json:"clicks"`
+		Key      *string  `json:"key"`
+		DeltaX   *int     `json:"delta_x"`
+		DeltaY   *int     `json:"delta_y"`
 	}
 	if err := decodeStrictObject(raw, &args); err != nil {
 		return "", err
@@ -325,13 +372,14 @@ func decodeActArgs(raw string) (string, error) {
 	if snapshot == "" {
 		return "", fmt.Errorf("snapshot is required")
 	}
-	if ref == "" {
-		return "", fmt.Errorf("ref is required")
-	}
+
 	switch action {
 	case "press":
-		if args.Value != nil {
-			return "", fmt.Errorf("value is forbidden when action is press")
+		if ref == "" {
+			return "", fmt.Errorf("ref is required when action is press")
+		}
+		if args.Value != nil || args.RatioX != nil || args.RatioY != nil || args.Button != nil || args.Clicks != nil || args.Key != nil || args.DeltaX != nil || args.DeltaY != nil {
+			return "", fmt.Errorf("only snapshot, ref, and action are allowed when action is press")
 		}
 		b, err := json.Marshal(struct {
 			Snapshot string `json:"snapshot"`
@@ -339,9 +387,16 @@ func decodeActArgs(raw string) (string, error) {
 			Action   string `json:"action"`
 		}{Snapshot: snapshot, Ref: ref, Action: action})
 		return string(b), err
+
 	case "set_value":
+		if ref == "" {
+			return "", fmt.Errorf("ref is required when action is set_value")
+		}
 		if args.Value == nil {
 			return "", fmt.Errorf("value is required when action is set_value")
+		}
+		if args.RatioX != nil || args.RatioY != nil || args.Button != nil || args.Clicks != nil || args.Key != nil || args.DeltaX != nil || args.DeltaY != nil {
+			return "", fmt.Errorf("only snapshot, ref, action, and value are allowed when action is set_value")
 		}
 		b, err := json.Marshal(struct {
 			Snapshot string `json:"snapshot"`
@@ -350,8 +405,133 @@ func decodeActArgs(raw string) (string, error) {
 			Value    string `json:"value"`
 		}{Snapshot: snapshot, Ref: ref, Action: action, Value: *args.Value})
 		return string(b), err
+
+	case "click":
+		if ref != "" || args.Value != nil || args.Key != nil || args.DeltaX != nil || args.DeltaY != nil {
+			return "", fmt.Errorf("ref, value, key, and delta fields are forbidden when action is click")
+		}
+		rx, err := validateUnitRatio("ratio_x", args.RatioX)
+		if err != nil {
+			return "", err
+		}
+		ry, err := validateUnitRatio("ratio_y", args.RatioY)
+		if err != nil {
+			return "", err
+		}
+		button := "left"
+		if args.Button != nil {
+			button = strings.ToLower(strings.TrimSpace(*args.Button))
+			if button != "left" && button != "right" {
+				return "", fmt.Errorf("button must be \"left\" or \"right\"")
+			}
+		}
+		clicks := 1
+		if args.Clicks != nil {
+			clicks = *args.Clicks
+			if clicks < 1 || clicks > 2 {
+				return "", fmt.Errorf("clicks must be 1 or 2")
+			}
+		}
+		b, err := json.Marshal(struct {
+			Snapshot string  `json:"snapshot"`
+			Action   string  `json:"action"`
+			RatioX   float64 `json:"ratio_x"`
+			RatioY   float64 `json:"ratio_y"`
+			Button   string  `json:"button"`
+			Clicks   int     `json:"clicks"`
+		}{Snapshot: snapshot, Action: action, RatioX: rx, RatioY: ry, Button: button, Clicks: clicks})
+		return string(b), err
+
+	case "scroll":
+		if ref != "" || args.Value != nil || args.Key != nil || args.Button != nil || args.Clicks != nil {
+			return "", fmt.Errorf("ref, value, key, button, and clicks are forbidden when action is scroll")
+		}
+		rx, err := validateUnitRatio("ratio_x", args.RatioX)
+		if err != nil {
+			return "", err
+		}
+		ry, err := validateUnitRatio("ratio_y", args.RatioY)
+		if err != nil {
+			return "", err
+		}
+		dx, dy := 0, 0
+		if args.DeltaX != nil {
+			dx = *args.DeltaX
+		}
+		if args.DeltaY != nil {
+			dy = *args.DeltaY
+		}
+		if dx == 0 && dy == 0 {
+			return "", fmt.Errorf("delta_x or delta_y must be non-zero when action is scroll")
+		}
+		if dx < -2000 || dx > 2000 || dy < -2000 || dy > 2000 {
+			return "", fmt.Errorf("scroll delta must be within [-2000, 2000]")
+		}
+		b, err := json.Marshal(struct {
+			Snapshot string  `json:"snapshot"`
+			Action   string  `json:"action"`
+			RatioX   float64 `json:"ratio_x"`
+			RatioY   float64 `json:"ratio_y"`
+			DeltaX   int     `json:"delta_x"`
+			DeltaY   int     `json:"delta_y"`
+		}{Snapshot: snapshot, Action: action, RatioX: rx, RatioY: ry, DeltaX: dx, DeltaY: dy})
+		return string(b), err
+
+	case "type":
+		if ref != "" || args.Key != nil || args.Button != nil || args.Clicks != nil || args.DeltaX != nil || args.DeltaY != nil {
+			return "", fmt.Errorf("ref, key, button, clicks, and delta fields are forbidden when action is type")
+		}
+		if args.Value == nil || *args.Value == "" {
+			return "", fmt.Errorf("non-empty value is required when action is type")
+		}
+		if len([]rune(*args.Value)) > 2000 {
+			return "", fmt.Errorf("type value exceeds 2000 characters limit")
+		}
+		if (args.RatioX == nil) != (args.RatioY == nil) {
+			return "", fmt.Errorf("ratio_x and ratio_y must both be provided or both omitted when action is type")
+		}
+		out := struct {
+			Snapshot string   `json:"snapshot"`
+			Action   string   `json:"action"`
+			Value    string   `json:"value"`
+			RatioX   *float64 `json:"ratio_x,omitempty"`
+			RatioY   *float64 `json:"ratio_y,omitempty"`
+		}{Snapshot: snapshot, Action: action, Value: *args.Value}
+		if args.RatioX != nil && args.RatioY != nil {
+			rx, err := validateUnitRatio("ratio_x", args.RatioX)
+			if err != nil {
+				return "", err
+			}
+			ry, err := validateUnitRatio("ratio_y", args.RatioY)
+			if err != nil {
+				return "", err
+			}
+			out.RatioX = &rx
+			out.RatioY = &ry
+		}
+		b, err := json.Marshal(out)
+		return string(b), err
+
+	case "key":
+		if ref != "" || args.Value != nil || args.RatioX != nil || args.RatioY != nil || args.Button != nil || args.Clicks != nil || args.DeltaX != nil || args.DeltaY != nil {
+			return "", fmt.Errorf("only snapshot, action, and key are allowed when action is key")
+		}
+		if args.Key == nil {
+			return "", fmt.Errorf("key is required when action is key")
+		}
+		keyNorm := strings.ToLower(strings.TrimSpace(*args.Key))
+		if _, ok := allowedComputerKeys[keyNorm]; !ok {
+			return "", fmt.Errorf("unsupported or forbidden key %q", *args.Key)
+		}
+		b, err := json.Marshal(struct {
+			Snapshot string `json:"snapshot"`
+			Action   string `json:"action"`
+			Key      string `json:"key"`
+		}{Snapshot: snapshot, Action: action, Key: keyNorm})
+		return string(b), err
+
 	default:
-		return "", fmt.Errorf("action must be \"press\" or \"set_value\"")
+		return "", fmt.Errorf("action must be one of \"press\", \"set_value\", \"click\", \"type\", \"key\", or \"scroll\"")
 	}
 }
 
@@ -365,15 +545,15 @@ var computerToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:             "verdor_computer_observe",
-		Description:      "Observe the semantic accessibility tree (and optional single-window image if enabled and approved) of the authorized desktop window.",
+		Description:      "Observe the authorized desktop window's semantic accessibility tree and window dimensions, plus an optional single-window image (image: true) for visual inspection of any app including custom-rendered UIs.",
 		InputSchemaJSON:  `{"type":"object","properties":{"image":{"type":"boolean","default":false}},"additionalProperties":false}`,
 		Source:           "builtin",
 		RequiresApproval: false,
 	},
 	{
 		Name:             "verdor_computer_act",
-		Description:      "Execute a single semantic action (press or set_value) targeting a ref from the latest observe snapshot.",
-		InputSchemaJSON:  `{"type":"object","properties":{"snapshot":{"type":"string"},"ref":{"type":"string"},"action":{"type":"string","enum":["press","set_value"]},"value":{"type":"string"}},"required":["snapshot","ref","action"],"additionalProperties":false}`,
+		Description:      "Execute a single window-scoped action using the latest observe snapshot: semantic AX actions (press/set_value with ref) OR universal visual/keyboard actions (click/scroll with normalized window ratio_x/ratio_y in [0,1], type text with optional ratio_x/ratio_y focus click, or key shortcut).",
+		InputSchemaJSON:  `{"type":"object","properties":{"snapshot":{"type":"string"},"action":{"type":"string","enum":["press","set_value","click","type","key","scroll"]},"ref":{"type":"string"},"value":{"type":"string"},"ratio_x":{"type":"number","minimum":0,"maximum":1},"ratio_y":{"type":"number","minimum":0,"maximum":1},"button":{"type":"string","enum":["left","right"]},"clicks":{"type":"integer","minimum":1,"maximum":2},"key":{"type":"string"},"delta_x":{"type":"integer","minimum":-2000,"maximum":2000},"delta_y":{"type":"integer","minimum":-2000,"maximum":2000}},"required":["snapshot","action"],"additionalProperties":false}`,
 		Source:           "builtin",
 		RequiresApproval: false,
 	},

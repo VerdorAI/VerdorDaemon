@@ -392,3 +392,144 @@ func TestComputerToolProvider_StrictSchemaAndImageGates(t *testing.T) {
 		t.Fatalf("expected size limit reason in text, got %q", resTooBig.Content)
 	}
 }
+
+func TestComputerToolProvider_ExternalTopLevelSessionScopeAccess(t *testing.T) {
+	cfg := &stubComputerCfg{enabled: true, imagesEnabled: true}
+	backend := &stubComputerBackend{
+		verifyErr: contracts.ErrComputerCallerUnauthorized,
+		outcome: contracts.ComputerToolCallOutcome{
+			Delivery:   contracts.ComputerDeliveryNotDispatched,
+			ResultJSON: `{"ok":true}`,
+		},
+	}
+	prov, err := NewComputerToolProvider(ComputerToolProviderOptions{
+		Backend:       backend,
+		ConfigManager: cfg,
+		AllowSessionScopeAccess: func(_ context.Context, sessionID string) bool {
+			return sessionID == "sess-acp-top"
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewComputerToolProvider: %v", err)
+	}
+
+	// 1. 允许的外部顶层会话：即使尚无活跃租约，tools/list 可发现 4 个工具，但 CallTool 仍 fail-closed。
+	extAuth := contracts.MCPCallAuthContext{
+		Scope:     contracts.MCPTokenScopeSession,
+		SessionID: "sess-acp-top",
+	}
+	extCtx := contracts.WithMCPCallAuth(context.Background(), extAuth)
+	defs, err := prov.ListTools(extCtx, "sess-acp-top")
+	if err != nil || len(defs) != 4 {
+		t.Fatalf("expected 4 computer tools visible to external top-level session, got len=%d err=%v", len(defs), err)
+	}
+	if _, callErr := prov.CallTool(extCtx, contracts.MCPToolCallRequest{
+		SessionID:     "sess-acp-top",
+		ToolName:      "verdor_computer_status",
+		ArgumentsJSON: "{}",
+		Auth:          &extAuth,
+	}); !errors.Is(callErr, contracts.ErrComputerCallerUnauthorized) {
+		t.Fatalf("expected fail-closed ErrComputerCallerUnauthorized outside authorized turn, got %v", callErr)
+	}
+
+	// 2. 进入活跃受控轮次后（VerifyTurnCaller 返回 nil），CallTool 放行。
+	backend.verifyErr = nil
+	res, callErr := prov.CallTool(extCtx, contracts.MCPToolCallRequest{
+		SessionID:     "sess-acp-top",
+		ToolName:      "verdor_computer_status",
+		ArgumentsJSON: "{}",
+		Auth:          &extAuth,
+	})
+	if callErr != nil || res.IsError {
+		t.Fatalf("expected authorized external session call to succeed, got res=%+v err=%v", res, callErr)
+	}
+
+	// 3. 未放行的会话（如 Bamboo 常规会话或子会话）不可见也不可调。
+	deniedAuth := contracts.MCPCallAuthContext{
+		Scope:     contracts.MCPTokenScopeSession,
+		SessionID: "sess-sub-or-bamboo",
+	}
+	deniedCtx := contracts.WithMCPCallAuth(context.Background(), deniedAuth)
+	if defsDenied, _ := prov.ListTools(deniedCtx, "sess-sub-or-bamboo"); len(defsDenied) != 0 {
+		t.Fatalf("expected 0 computer tools for non-allowed session, got %d", len(defsDenied))
+	}
+	if _, deniedErr := prov.CallTool(deniedCtx, contracts.MCPToolCallRequest{
+		SessionID:     "sess-sub-or-bamboo",
+		ToolName:      "verdor_computer_status",
+		ArgumentsJSON: "{}",
+		Auth:          &deniedAuth,
+	}); !errors.Is(deniedErr, contracts.ErrComputerCallerUnauthorized) {
+		t.Fatalf("expected ErrComputerCallerUnauthorized for non-allowed session, got %v", deniedErr)
+	}
+}
+
+func TestComputerToolProvider_UniversalWindowActionsSchemaValidation(t *testing.T) {
+	cfg := &stubComputerCfg{enabled: true, imagesEnabled: true}
+	auth := contracts.MCPCallAuthContext{
+		Scope:     contracts.MCPTokenScopeSession,
+		SessionID: "sess-universal",
+	}
+	backend := &stubComputerBackend{
+		outcome: contracts.ComputerToolCallOutcome{
+			Delivery:   contracts.ComputerDeliveryDispatched,
+			ResultJSON: `{"ok":true,"delivery":"dispatched"}`,
+		},
+	}
+	prov, err := NewComputerToolProvider(ComputerToolProviderOptions{
+		Backend:       backend,
+		ConfigManager: cfg,
+		AllowSessionScopeAccess: func(_ context.Context, sid string) bool {
+			return sid == "sess-universal"
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewComputerToolProvider: %v", err)
+	}
+	ctx := contracts.WithMCPCallAuth(context.Background(), auth)
+
+	// 合法通用单窗视觉与键盘动作均应放行
+	goodCases := []string{
+		`{"snapshot":"s1","action":"click","ratio_x":0.5,"ratio_y":0.25}`,
+		`{"snapshot":"s1","action":"click","ratio_x":0.8,"ratio_y":0.1,"button":"right","clicks":2}`,
+		`{"snapshot":"s1","action":"scroll","ratio_x":0.5,"ratio_y":0.5,"delta_y":-240}`,
+		`{"snapshot":"s1","action":"type","value":"ray"}`,
+		`{"snapshot":"s1","action":"type","value":"ray","ratio_x":0.3,"ratio_y":0.06}`,
+		`{"snapshot":"s1","action":"key","key":"enter"}`,
+		`{"snapshot":"s1","action":"key","key":"cmd+f"}`,
+	}
+	for _, raw := range goodCases {
+		res, callErr := prov.CallTool(ctx, contracts.MCPToolCallRequest{
+			SessionID:     auth.SessionID,
+			ToolName:      "verdor_computer_act",
+			ArgumentsJSON: raw,
+			Auth:          &auth,
+		})
+		if callErr != nil || res.IsError {
+			t.Fatalf("expected valid universal act %s to succeed, got res=%+v err=%v", raw, res, callErr)
+		}
+	}
+
+	// 越界坐标、危险热键、缺参、混传字段均必须被拒
+	badCases := []string{
+		`{"snapshot":"s1","action":"click","ratio_x":1.2,"ratio_y":0.5}`,
+		`{"snapshot":"s1","action":"click","ratio_x":-0.1,"ratio_y":0.5}`,
+		`{"snapshot":"s1","action":"click","ratio_x":0.5,"ratio_y":0.5,"clicks":3}`,
+		`{"snapshot":"s1","action":"click","ratio_x":0.5,"ratio_y":0.5,"ref":"r1"}`,
+		`{"snapshot":"s1","action":"scroll","ratio_x":0.5,"ratio_y":0.5,"delta_x":0,"delta_y":0}`,
+		`{"snapshot":"s1","action":"type","value":""}`,
+		`{"snapshot":"s1","action":"type","value":"ray","ratio_x":0.3}`,
+		`{"snapshot":"s1","action":"key","key":"cmd+q"}`,
+		`{"snapshot":"s1","action":"key","key":"cmd+tab"}`,
+		`{"snapshot":"s1","action":"key","key":"cmd+opt+esc"}`,
+	}
+	for _, raw := range badCases {
+		if _, callErr := prov.CallTool(ctx, contracts.MCPToolCallRequest{
+			SessionID:     auth.SessionID,
+			ToolName:      "verdor_computer_act",
+			ArgumentsJSON: raw,
+			Auth:          &auth,
+		}); !errors.Is(callErr, contracts.ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for bad universal act %s, got %v", raw, callErr)
+		}
+	}
+}

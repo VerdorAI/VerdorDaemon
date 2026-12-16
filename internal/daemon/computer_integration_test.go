@@ -268,6 +268,9 @@ func setupComputerIntegrationHarness(t *testing.T, onTurn func(ctx context.Conte
 	compProv, err := mcpbridge.NewComputerToolProvider(mcpbridge.ComputerToolProviderOptions{
 		Backend:       hub,
 		ConfigManager: cfg,
+		AllowSessionScopeAccess: func(c context.Context, sessionID string) bool {
+			return starter.pool != nil && starter.pool.AllowSessionScopedComputerTools(c, sessionID)
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewComputerToolProvider: %v", err)
@@ -606,37 +609,226 @@ func TestComputerDaemonIntegration_FullTurnC5RedactionAndRevocation(t *testing.T
 		t.Fatalf("expected sanitized computer metadata retained in stored blocks for turn %s, got: %s", ranTurnID, string(msgBytes))
 	}
 
-	// Verify sub-session & non-Bamboo session cannot initiate computer turns
+	// Verify external top-level harnesses (e.g. ACP / Claude Code / Codex / Pi) ARE allowed,
+	// while sub-sessions and cross-session / unauthorized-turn calls remain strictly denied.
 	extSess, err := pool.CreateSession(ctx, &corev1.CreateSessionRequest{
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession external ACP: %v", err)
+	}
+	extSID := extSess.GetSession().GetSessionId()
+	extBridgeSpec, err := mcpSrv.IssueSession(extSID)
+	if err != nil {
+		t.Fatalf("IssueSession external ACP: %v", err)
+	}
+
+	// External top-level session token sees verdor_computer_* at tools/list,
+	// but fails closed on tools/call outside an authorized Computer Use turn.
+	code, extListBody := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 201, "tools/list", map[string]any{})
+	if code != http.StatusOK {
+		t.Fatalf("external tools/list status=%d", code)
+	}
+	extListRaw, _ := json.Marshal(extListBody)
+	if !strings.Contains(string(extListRaw), "verdor_computer_observe") {
+		t.Fatalf("expected external top-level session to discover verdor_computer_* tools, got: %s", extListRaw)
+	}
+	_, unauthExtCall := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 202, "tools/call", map[string]any{
+		"name":      "verdor_computer_status",
+		"arguments": map[string]any{},
+	})
+	unauthExtRaw, _ := json.Marshal(unauthExtCall)
+	if !strings.Contains(string(unauthExtRaw), `"isError":true`) && unauthExtCall["error"] == nil {
+		t.Fatalf("expected external session token rejected outside authorized computer turn, got: %s", unauthExtRaw)
+	}
+
+	// Another top-level external session for cross-session isolation verification
+	otherExtSess, err := pool.CreateSession(ctx, &corev1.CreateSessionRequest{
 		WorkspaceRoot: t.TempDir(),
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 	})
 	if err != nil {
-		t.Fatalf("CreateSession external: %v", err)
+		t.Fatalf("CreateSession other external: %v", err)
 	}
-	prepExt, err := desktop.PrepareTurn(ctx, &corev1.ComputerPrepareTurnRequest{
-		PrepareId:           "prep_ext",
-		SessionId:           extSess.GetSession().GetSessionId(),
-		ClientCmdId:         "cmd_ext_reject",
+	otherExtBridgeSpec, err := mcpSrv.IssueSession(otherExtSess.GetSession().GetSessionId())
+	if err != nil {
+		t.Fatalf("IssueSession other external: %v", err)
+	}
+
+	// Verify sub-session is STILL denied both on StartTurn and MCP tools/list
+	subSess, err := pool.CreateSession(ctx, &corev1.CreateSessionRequest{
+		ParentSessionId: extSID,
+		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_ACP,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession subsession: %v", err)
+	}
+	subSID := subSess.GetSession().GetSessionId()
+	subBridgeSpec, err := mcpSrv.IssueSession(subSID)
+	if err != nil {
+		t.Fatalf("IssueSession subsession: %v", err)
+	}
+	_, subListBody := postMCPJSONRPC(t, subBridgeSpec.EndpointURL, subBridgeSpec.Token, 203, "tools/list", map[string]any{})
+	subListRaw, _ := json.Marshal(subListBody)
+	if strings.Contains(string(subListRaw), "verdor_computer_") {
+		t.Fatalf("sub-session must NEVER see verdor_computer_* tools: %s", subListRaw)
+	}
+	prepSub, err := desktop.PrepareTurn(ctx, &corev1.ComputerPrepareTurnRequest{
+		PrepareId:           "prep_sub_reject",
+		SessionId:           subSID,
+		ClientCmdId:         "cmd_sub_reject",
 		TargetAlias:         "Window",
-		TargetFingerprint:   "fp-ext",
+		TargetFingerprint:   "fp-sub",
+		ContentDigestSha256: digest,
+	})
+	if err != nil || !prepSub.GetOk() {
+		t.Fatalf("PrepareTurn sub failed unexpectedly: %v %v", prepSub, err)
+	}
+	startSub, err := desktop.StartTurn(ctx, &corev1.ComputerStartTurnRequest{
+		StartId:               "start_sub_reject",
+		SessionId:             subSID,
+		ClientCmdId:           "cmd_sub_reject",
+		CommitTicket:          prepSub.GetCommitTicket(),
+		SubmitTurn:            submit,
+		LocalLockAcquired:     true,
+		IndependentStopReady:  true,
+		VisibleIndicatorReady: true,
+	})
+	if err != nil || startSub.GetOk() {
+		t.Fatalf("expected sub-session rejected on StartTurn, got ok=%v", startSub.GetOk())
+	}
+
+	// Execute a real authorized Computer Use turn on the external ACP session via its session MCP token
+	var (
+		extStatusOK      bool
+		extObserveOK     bool
+		extActOK         bool
+		crossSessDenied  bool
+	)
+	extTurnDone := make(chan string, 1)
+	// Swap harness callback for external session turn execution
+	pool.mu.RLock()
+	extActor := pool.actors[extSID]
+	pool.mu.RUnlock()
+	if extActor == nil {
+		t.Fatalf("expected active actor for %s", extSID)
+	}
+	extFakeHarness := extActor.harness.(*cuFakeHarnessSession)
+	extFakeHarness.onTurn = func(_ context.Context, s *cuFakeHarnessSession, in contracts.TurnInput) {
+		if c, body := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 301, "tools/call", map[string]any{
+			"name":      "verdor_computer_status",
+			"arguments": map[string]any{},
+		}); c == http.StatusOK && body["error"] == nil {
+			raw, _ := json.Marshal(body)
+			extStatusOK = !strings.Contains(string(raw), `"isError":true`)
+		}
+		// Cross-session call from another external session must fail closed even while extSID holds active lease.
+		_, crossBody := postMCPJSONRPC(t, otherExtBridgeSpec.EndpointURL, otherExtBridgeSpec.Token, 302, "tools/call", map[string]any{
+			"name":      "verdor_computer_status",
+			"arguments": map[string]any{},
+		})
+		crossRaw, _ := json.Marshal(crossBody)
+		crossSessDenied = strings.Contains(string(crossRaw), `"isError":true`) || crossBody["error"] != nil
+
+		s.events <- contracts.CanonicalEvent{
+			Kind:       contracts.CanonicalEventToolCallStarted,
+			TurnID:     in.TurnID,
+			ToolCallID: "tc_ext_obs",
+			ToolName:   "mcp__verdor-core__verdor_computer_observe",
+			InputJSON:  `{"image":false,"secret":"EXT_SECRET_INPUT"}`,
+		}
+		if c, obsBody := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 303, "tools/call", map[string]any{
+			"name":      "verdor_computer_observe",
+			"arguments": map[string]any{"image": false},
+		}); c == http.StatusOK {
+			raw, _ := json.Marshal(obsBody)
+			extObserveOK = strings.Contains(string(raw), "AXTextAreaSecret")
+		}
+		s.events <- contracts.CanonicalEvent{
+			Kind:       contracts.CanonicalEventToolCallCompleted,
+			TurnID:     in.TurnID,
+			ToolCallID: "tc_ext_obs",
+			ToolName:   "mcp__verdor-core__verdor_computer_observe",
+			Output:     `{"summary":"EXT_SECRET_OUTPUT"}`,
+		}
+
+		if c, actBody := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 304, "tools/call", map[string]any{
+			"name":      "verdor_computer_act",
+			"arguments": map[string]any{"action": "press", "ref": "el_1", "snapshot": "snap_1"},
+		}); c == http.StatusOK {
+			raw, _ := json.Marshal(actBody)
+			extActOK = strings.Contains(string(raw), "dispatched")
+		}
+		s.events <- contracts.CanonicalEvent{
+			Kind:       contracts.CanonicalEventTurnSettled,
+			TurnID:     in.TurnID,
+			TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED,
+		}
+		extTurnDone <- in.TurnID
+	}
+
+	prepExt, err := desktop.PrepareTurn(ctx, &corev1.ComputerPrepareTurnRequest{
+		PrepareId:           "prep_ext_ok",
+		SessionId:           extSID,
+		ClientCmdId:         "cmd_ext_ok",
+		TargetAlias:         "网易云音乐",
+		TargetFingerprint:   "fp-ext-ok",
 		ContentDigestSha256: digest,
 	})
 	if err != nil || !prepExt.GetOk() {
 		t.Fatalf("PrepareTurn ext failed unexpectedly: %v %v", prepExt, err)
 	}
 	startExt, err := desktop.StartTurn(ctx, &corev1.ComputerStartTurnRequest{
-		StartId:               "start_ext",
-		SessionId:             extSess.GetSession().GetSessionId(),
-		ClientCmdId:           "cmd_ext_reject",
+		StartId:               "start_ext_ok",
+		SessionId:             extSID,
+		ClientCmdId:           "cmd_ext_ok",
 		CommitTicket:          prepExt.GetCommitTicket(),
 		SubmitTurn:            submit,
 		LocalLockAcquired:     true,
 		IndependentStopReady:  true,
 		VisibleIndicatorReady: true,
 	})
-	if err != nil || startExt.GetOk() {
-		t.Fatalf("expected non-Bamboo session rejected on StartTurn, got ok=%v", startExt.GetOk())
+	if err != nil || !startExt.GetOk() {
+		t.Fatalf("expected external top-level ACP session allowed on StartTurn, got err=%v resp=%+v", err, startExt)
+	}
+	select {
+	case <-extTurnDone:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for external ACP computer turn to settle")
+	}
+	if !extStatusOK || !extObserveOK || !extActOK || !crossSessDenied {
+		t.Fatalf("external computer turn assertions failed: status=%v observe=%v act=%v crossSessDenied=%v",
+			extStatusOK, extObserveOK, extActOK, crossSessDenied)
+	}
+
+	// Verify C5 redaction for prefixed external MCP tool names (mcp__verdor-core__verdor_computer_observe)
+	extWaitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(extWaitDeadline) {
+		if hub.Status(ctx, contracts.MCPCallAuthContext{}).ActiveLeaseID == "" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	extSnapData, err := store.GetSnapshotData(ctx, extSID, 100)
+	if err != nil {
+		t.Fatalf("store.GetSnapshotData(ext): %v", err)
+	}
+	extMsgBytes, _ := json.Marshal(extSnapData.Messages)
+	for _, secret := range []string{"EXT_SECRET_INPUT", "EXT_SECRET_OUTPUT"} {
+		if strings.Contains(string(extMsgBytes), secret) {
+			t.Fatalf("C5 leak detected in external session persisted messages (%q): %s", secret, string(extMsgBytes))
+		}
+	}
+
+	// After TurnSettled, external session token must fail closed again.
+	_, postTurnExtCall := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 305, "tools/call", map[string]any{
+		"name":      "verdor_computer_status",
+		"arguments": map[string]any{},
+	})
+	postTurnRaw, _ := json.Marshal(postTurnExtCall)
+	if !strings.Contains(string(postTurnRaw), `"isError":true`) && postTurnExtCall["error"] == nil {
+		t.Fatalf("expected external session token rejected after TurnSettled, got: %s", postTurnRaw)
 	}
 
 	desktop.Close()

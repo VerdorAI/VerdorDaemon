@@ -184,6 +184,7 @@ type openingSessionContext struct {
 	projectionDir   string
 	parentSessionID string
 	subSessionDepth uint32
+	harnessKind     corev1.HarnessKind
 }
 
 type subSessionOutcomeSummary struct {
@@ -400,7 +401,45 @@ type StartComputerTurnResult struct {
 	Seq    uint64
 }
 
-// StartComputerTurn 在严格校验顶层会话、Bamboo 引擎与空闲边界后原子签发逐轮凭据并启动回合（C2）。
+// AllowSessionScopedComputerTools 判断指定 sessionID 是否允许通过常规会话级 MCP 令牌
+// 发现并在活跃受控轮次内调用 verdor_computer_* 工具。
+//
+// 仅对顶层外部引擎会话（非 SubSession 且非 Bamboo）返回 true；Bamboo 仍强制走逐轮专用凭据，
+// 子会话与未知会话一律 fail-closed 返回 false。
+func (p *DaemonCorePool) AllowSessionScopedComputerTools(ctx context.Context, sessionID string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false
+	}
+	p.mu.RLock()
+	opening, isOpening := p.openingSessions[sessionID]
+	actor := p.actors[sessionID]
+	p.mu.RUnlock()
+
+	if isOpening {
+		return opening.parentSessionID == "" &&
+			opening.subSessionDepth == 0 &&
+			opening.harnessKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED &&
+			opening.harnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO
+	}
+	if actor != nil {
+		return actor.ParentSessionID() == "" &&
+			actor.SubSessionDepth() == 0 &&
+			actor.HarnessKind() != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED &&
+			actor.HarnessKind() != corev1.HarnessKind_HARNESS_KIND_BAMBOO
+	}
+	if p.store != nil {
+		if rec, err := p.store.GetSession(ctx, sessionID); err == nil && rec != nil {
+			return rec.ParentSessionID == "" &&
+				rec.SubSessionDepth == 0 &&
+				rec.HarnessKind != corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED &&
+				rec.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO
+		}
+	}
+	return false
+}
+
+// StartComputerTurn 在严格校验顶层会话与空闲边界后原子签发受控轮次租约并启动回合（支持全模型/全顶层引擎）。
 func (p *DaemonCorePool) StartComputerTurn(ctx context.Context, req StartComputerTurnRequest) (StartComputerTurnResult, error) {
 	sessionID := strings.TrimSpace(req.SessionID)
 	clientCmdID := strings.TrimSpace(req.ClientCmdID)
@@ -421,7 +460,7 @@ func (p *DaemonCorePool) StartComputerTurn(ctx context.Context, req StartCompute
 	if actor.ParentSessionID() != "" || actor.SubSessionDepth() > 0 {
 		return StartComputerTurnResult{}, mapDomainError(contracts.ErrComputerCallerUnauthorized)
 	}
-	if actor.HarnessKind() != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+	if actor.HarnessKind() == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 		return StartComputerTurnResult{}, mapDomainError(contracts.ErrUnsupported)
 	}
 	if actor.IsContinuationReadOnly() {
@@ -1281,6 +1320,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 			projectionDir:   projectionDir,
 			parentSessionID: rec.ParentSessionID,
 			subSessionDepth: rec.SubSessionDepth,
+			harnessKind:     rec.HarnessKind,
 		}
 		registeredOpening = true
 	}

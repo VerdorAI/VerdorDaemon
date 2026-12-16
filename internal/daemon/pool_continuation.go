@@ -1683,6 +1683,7 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 			projectionDir:   projectionDir,
 			parentSessionID: srcRec.ParentSessionID,
 			subSessionDepth: srcRec.SubSessionDepth,
+			harnessKind:     target.HarnessKind,
 		}
 		registeredOpening = true
 	}

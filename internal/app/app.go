@@ -1050,6 +1050,12 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		computerProv, cErr := mcpbridge.NewComputerToolProvider(mcpbridge.ComputerToolProviderOptions{
 			Backend:       r.computerHub,
 			ConfigManager: r.deps.Config,
+			AllowSessionScopeAccess: func(c context.Context, sessionID string) bool {
+				if r.corePool == nil {
+					return false
+				}
+				return r.corePool.AllowSessionScopedComputerTools(c, sessionID)
+			},
 		})
 		if cErr != nil {
 			return nil, nil, cErr
