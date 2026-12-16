@@ -7,6 +7,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -30,6 +31,7 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 	resumeQueue := cmd.GetResumeQueue()
 	promoteID := strings.TrimSpace(cmd.GetPromoteDeliveryId())
 	dispatchNowID := strings.TrimSpace(cmd.GetDispatchNowDeliveryId())
+	insertNowID := strings.TrimSpace(cmd.GetInsertNowDeliveryId())
 	pauseQueue := cmd.GetPauseQueue()
 	reorderIDs := cmd.GetReorderDeliveryIds()
 
@@ -49,14 +51,17 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 	if dispatchNowID != "" {
 		actionCount++
 	}
+	if insertNowID != "" {
+		actionCount++
+	}
 	if pauseQueue {
 		actionCount++
 	}
 	if len(reorderIDs) > 0 {
 		actionCount++
 	}
-	if actionCount != 1 || len(cmdID) > 256 || len(ackID+withdrawID+promoteID+dispatchNowID) > 512 {
-		return nil, status.Error(codes.InvalidArgument, "specify exactly one delivery action: acknowledge, withdraw, resume_queue, pause_queue, promote, dispatch_now, or reorder")
+	if actionCount != 1 || len(cmdID) > 256 || len(ackID+withdrawID+promoteID+dispatchNowID+insertNowID) > 512 {
+		return nil, status.Error(codes.InvalidArgument, "specify exactly one delivery action: acknowledge, withdraw, resume_queue, pause_queue, promote, dispatch_now, insert_now, or reorder")
 	}
 
 	// 可选 CAS 队列版本校验（BUG 0106）
@@ -366,6 +371,101 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 			deliveryID:     dispatchNowID,
 			disposition:    resp.GetDisposition(),
 			operationState: resp.GetOperationState(),
+			stateRevision:  d.queueRevision,
+		})
+		return resp, nil
+	}
+
+	// 5.5 服务端权威「插入当前轮」指定排队项（insert_now_delivery_id，BUG 0138）。
+	// 严格不中断当前任务、不触发 Interrupt / Cancel / 停段重发；不支持或状态不满足时保留原队列项不变。
+	if insertNowID != "" {
+		if prev, dup := a.idemp.Get(cmdID); dup {
+			if prev.manageID != insertNowID || prev.message != "steering" || prev.manageClient != client {
+				return nil, status.Error(codes.AlreadyExists, "delivery management command id already used")
+			}
+			return &corev1.SendSessionCommandResponse{
+				Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_DUPLICATE,
+				Seq:            prev.seq,
+				TurnId:         prev.turnID,
+				Message:        prev.message,
+				DeliveryId:     insertNowID,
+				Disposition:    prev.disposition,
+				OperationState: prev.operationState,
+				StateRevision:  d.queueRevision,
+				ClientCmdId:    cmdID,
+			}, nil
+		}
+		if a.harness == nil {
+			if a.onEnsureHarness != nil {
+				return nil, errHarnessDormant
+			}
+			return nil, status.Error(codes.FailedPrecondition, "harness is unavailable")
+		}
+		if a.session.ActiveTurnID == "" {
+			return nil, status.Error(codes.FailedPrecondition, "no active turn to insert into")
+		}
+		if !delivery.SupportsNonInterruptingSteer(a.harness) {
+			return nil, status.Error(codes.Unimplemented, "same-turn insert is unavailable for current harness")
+		}
+		if a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
+			return nil, status.Error(codes.FailedPrecondition, "session is awaiting approval or user decision")
+		}
+		if !a.deliveryScopeCurrent() {
+			return nil, status.Error(codes.FailedPrecondition, "delivery unavailable; recover paused messages first")
+		}
+		idx := slices.IndexFunc(d.pending, func(r contracts.DeliveryRecord) bool { return r.ClientCmdID == insertNowID })
+		if idx < 0 {
+			return nil, status.Error(codes.FailedPrecondition, "delivery already started or no longer pending")
+		}
+		picked := d.pending[idx]
+		if len(picked.Attachments) > 0 || picked.ModelProvider != "" || picked.ModelID != "" {
+			return nil, status.Error(codes.Unimplemented, "same-turn insert does not support attachments or model override")
+		}
+		q := d.snapshot()
+		q.FollowUp = slices.Delete(q.FollowUp, idx, idx+1)
+		q.FollowUpIds = slices.Delete(q.FollowUpIds, idx, idx+1)
+		if len(q.SteeringIds)+len(q.FollowUpIds) == 0 {
+			q.Paused = false
+		}
+		q.DeliveryId = insertNowID
+		q.DeliveryState = "dispatching"
+		seq, err := a.commitDelivery(ctx, q, nil, insertNowID)
+		if err != nil {
+			return nil, err
+		}
+		d.pending = slices.Delete(d.pending, idx, idx+1)
+		if d.sendNowTargetID == insertNowID {
+			d.sendNowTargetID = ""
+		}
+		d.paused.Store(q.Paused)
+		picked.Intent = string(delivery.Steer)
+		picked.State = "dispatching"
+		picked.TargetTurnID = a.session.ActiveTurnID
+		picked.Seq = seq
+		d.steering = append(d.steering, picked)
+		if len(d.steering) == 1 {
+			a.startSteer()
+		}
+		resp := &corev1.SendSessionCommandResponse{
+			Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+			Seq:            seq,
+			TurnId:         picked.TargetTurnID,
+			Message:        "steering",
+			DeliveryId:     insertNowID,
+			Disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STEERING,
+			OperationState: corev1.CommandOperationState_COMMAND_OPERATION_STATE_RUNNING,
+			StateRevision:  d.queueRevision,
+			ClientCmdId:    cmdID,
+		}
+		a.idemp.Put(cmdID, cmdAckRecord{
+			seq:            seq,
+			turnID:         resp.TurnId,
+			message:        "steering",
+			manageID:       insertNowID,
+			manageClient:   client,
+			deliveryID:     insertNowID,
+			disposition:    resp.Disposition,
+			operationState: resp.OperationState,
 			stateRevision:  d.queueRevision,
 		})
 		return resp, nil

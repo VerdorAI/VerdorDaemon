@@ -324,20 +324,20 @@ func (a *SessionActor) acceptDeliveryWithParams(ctx context.Context, cmdID strin
 	if _, used := a.idemp.Get(cmdID); used {
 		return nil, status.Error(codes.AlreadyExists, "command id already used")
 	}
-	_, bound := a.harness.(delivery.TurnSteerer)
-	native := bound && a.harness.Capabilities().GetSupportsSteer()
+	native := delivery.SupportsNonInterruptingSteer(a.harness)
 	hasRichSteerPayload := len(attachments) > 0 || modelProvider != "" || modelID != ""
-	// 原生 Steer 通道仅传输纯文本；若用户携带附件或模型覆盖且支持边界让出，则走边界段完整载荷透传。
+	// BUG 0138: 同轮插入严禁降级为“停下当前执行段再另发一段”或任何形式的取消/中断重发；
+	// 仅原生无中断 Steer 通道可受理同轮插入，且携带附件或模型覆盖时明确拒绝并保留草稿供用户改选排队。
 	useNativeSteer := intent == delivery.Steer && native && !hasRichSteerPayload
-	profile := delivery.Profile{InPlace: native || canYieldForSteer(a.harness), HostQueue: true}
+	profile := delivery.Profile{InPlace: native, HostQueue: true}
 	if err := delivery.Decide(profile, intent, a.session.ActiveTurnID, target); err != nil {
 		if errors.Is(err, contracts.ErrUnsupported) {
-			return nil, status.Error(codes.Unimplemented, "same-turn steering is unavailable")
+			return nil, status.Error(codes.Unimplemented, "same-turn insert is unavailable for current harness")
 		}
 		return nil, status.Error(codes.FailedPrecondition, "delivery target is no longer active")
 	}
-	if intent == delivery.Steer && !useNativeSteer && !canYieldForSteer(a.harness) {
-		return nil, status.Error(codes.Unimplemented, "same-turn steering with attachments or model override requires boundary support")
+	if intent == delivery.Steer && hasRichSteerPayload {
+		return nil, status.Error(codes.Unimplemented, "same-turn insert does not support attachments or model override")
 	}
 	if !d.hasPending() && len(d.steering) == 0 {
 		d.generation = a.harnessGen

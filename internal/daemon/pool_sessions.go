@@ -2849,10 +2849,11 @@ func (p *DaemonCorePool) buildSessionSummaryWithOpts(
 		actor := p.actors[rec.SessionID]
 		p.mu.RUnlock()
 		if actor != nil {
-			tier := classifySteerCapability(actor.currentHarness())
-			summary.HarnessCapabilities.SteerCapability = tier
-			if tier != corev1.SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY {
-				summary.HarnessCapabilities.SupportsSteer = true
+			if h := actor.currentHarness(); h != nil {
+				tier := classifySteerCapability(h)
+				summary.HarnessCapabilities.SteerCapability = tier
+				// BUG 0138: 仅真正支持同轮无中断插入（NATIVE_STEER）才暴露 SupportsSteer=true。
+				summary.HarnessCapabilities.SupportsSteer = tier == corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
 			}
 		}
 	}

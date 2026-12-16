@@ -38,7 +38,7 @@ func CanYield(h contracts.HarnessSession) bool {
 }
 
 // ClassifySteerCapability 显式区分 4 级插队能力，避免将原生同轮插入、协作式边界让出、
-// 分段停止续跑与仅支持整轮后排队混为单一布尔值（BUG 0096）。
+// 分段停止续跑与仅支持整轮后排队混为单一布尔值（BUG 0096 / BUG 0138）。
 func ClassifySteerCapability(h contracts.HarnessSession) corev1.SteerCapability {
 	if h == nil {
 		return corev1.SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY
@@ -53,6 +53,13 @@ func ClassifySteerCapability(h contracts.HarnessSession) corev1.SteerCapability 
 		return corev1.SteerCapability_STEER_CAPABILITY_SEGMENT_RESUME
 	}
 	return corev1.SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY
+}
+
+// SupportsNonInterruptingSteer 返回该驱动是否真正支持运行中同轮无中断插入（BUG 0138）。
+// 仅原生 TurnSteerer 满足要求；严禁把停段重发（BoundaryStopper）或退出循环另起一段（BoundaryGate）
+// 冒充为不中断同轮插入。
+func SupportsNonInterruptingSteer(h contracts.HarnessSession) bool {
+	return ClassifySteerCapability(h) == corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
 }
 
 // MergeSetter 由在引擎内部管理小轮消费批次的适配器实现。

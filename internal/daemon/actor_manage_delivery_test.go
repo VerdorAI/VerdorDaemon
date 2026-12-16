@@ -25,7 +25,8 @@ func manageOne(t *testing.T, a *SessionActor, client, cmd, ack, withdraw string)
 
 func TestDeliveryWithdrawByID(t *testing.T) {
 	a, h, store, turn := boundaryFixture(t)
-	submitDelivery(t, a, "follow", "c2", "C", turn)
+	submitDelivery(t, a, "follow", "b", "B", turn)
+	submitDelivery(t, a, "follow", "c2", "C2", turn)
 	if _, err := manageOne(t, a, "other", "bad", "c", "b"); status.Code(err) != codes.InvalidArgument {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestDeliveryWithdrawByID(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 	h.end(turn, corev1.TurnStatus_TURN_STATUS_COMPLETED)
-	if next := h.next(t); next.Prompt != "C" {
+	if next := h.next(t); next.Prompt != "C2" {
 		t.Fatal(next)
 	}
 	if _, err := manageOne(t, a, "other", "late", "", "c2"); status.Code(err) != codes.FailedPrecondition {
@@ -198,13 +199,13 @@ func TestDeliveryGuardDuringHandoff(t *testing.T) {
 			defer a.Close(context.Background())
 			turn := submitDelivery(t, a, "start", "a", "A", "").TurnId
 			<-h.started
-			submitDelivery(t, a, "steer", "b", "B", turn)
+			submitDelivery(t, a, "follow", "b", "B", turn)
 			submitDelivery(t, a, "follow", "c", "C", turn)
 			switch kind {
 			case "model-unavailable":
 				h.prepare = func() error { return errors.New("model removed") }
 			case "topology-changed":
-				h.prepare = func() error { a.SyncProjectState("new", &contracts.ProjectDetails{}); return nil }
+				a.SyncProjectState("new", &contracts.ProjectDetails{})
 			case "hot-mode-switch":
 				_, err = a.SendCommand(ctx, &corev1.SendSessionCommandRequest{SessionId: "s", ClientCmdId: "mode", Command: &corev1.SendSessionCommandRequest_SetConfigOption{SetConfigOption: &corev1.SetSessionConfigOptionCommand{OptionId: "mode", Value: "yolo"}}}, ClientIdentity{})
 				if err != nil {
@@ -220,7 +221,7 @@ func TestDeliveryGuardDuringHandoff(t *testing.T) {
 				t.Fatal("unsafe continuation or no terminal")
 			}
 			clear := submitDelivery(t, a, "clear", "take", "", "")
-			if len(clear.ClearedSteering) != 1 || len(clear.ClearedFollowUp) != 1 {
+			if len(clear.ClearedFollowUp) != 2 {
 				t.Fatal(clear)
 			}
 		})

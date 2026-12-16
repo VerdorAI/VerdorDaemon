@@ -806,6 +806,7 @@ message ManageDeliveryCommand {
   bool pause_queue = 6;
   repeated string reorder_delivery_ids = 7;
   optional uint64 expected_queue_revision = 8;
+  string insert_now_delivery_id = 9;
 }
 
 message CancelSubagentCommand {
