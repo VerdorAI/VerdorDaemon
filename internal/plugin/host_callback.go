@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
@@ -45,13 +46,45 @@ type SessionPromptSink interface {
 	SendPluginSessionPrompt(ctx context.Context, pluginID, sessionID, prompt string, mentions []string, quoteOnly bool) (string, error)
 }
 
-// PluginSessionAuth 描述绑定至单个运行中插件令牌或 WASM 调用上下文的权限上下文。
+// InvocationScope 绑定插件单次宿主回调所处的业务作用域与授权修订号（design/0014 §7.1.1）。
+// 所有会话、工作区、Git 与项目回调均以此为唯一真源校验资源归属，杜绝插件伪造跨作用域 ID。
+type InvocationScope struct {
+	ProjectID       string   // 当前授权虚拟项目 ID（空表示全局无项目绑定）
+	BoundSessionID  string   // 当前调用绑定的会话 ID（空表示未绑定单会话）
+	AllowedMountIDs []string // 当前允许访问的 Mount ID 白名单
+	GrantRevision   uint64   // 签发该上下文时的授权修订号，用于瞬时撤权校验
+}
+
+// PluginSessionAuth 描述绑定至单个运行中插件令牌或 WASM 调用上下文的权限与作用域上下文。
 type PluginSessionAuth struct {
-	PluginID           string    // 所属插件的唯一标识符
-	WorkspaceRoot      string    // 关联的工作区根路径；全局或内置插件为空
-	DataDir            string    // 分配给该插件的隔离持久化数据目录
-	Manifest           *Manifest // 解析并验证完成的插件清单快照
-	GrantedPermissions []string  // 当前生效且经用户授予的细粒度权限集合
+	PluginID           string          // 所属插件的唯一标识符
+	WorkspaceRoot      string          // 关联的工作区根路径；全局或内置插件为空
+	DataDir            string          // 分配给该插件的隔离持久化数据目录
+	Manifest           *Manifest       // 解析并验证完成的插件清单快照
+	GrantedPermissions []string        // 当前生效且经用户授予的细粒度权限集合
+	Scope              InvocationScope // 当前调用绑定的业务作用域与授权修订号
+}
+
+// WithInvocationScope 克隆一份附加了新作用域字段的 [PluginSessionAuth]，不修改原对象。
+func (a *PluginSessionAuth) WithInvocationScope(scope InvocationScope) *PluginSessionAuth {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	cp.GrantedPermissions = append([]string(nil), a.GrantedPermissions...)
+	if scope.ProjectID != "" {
+		cp.Scope.ProjectID = strings.TrimSpace(scope.ProjectID)
+	}
+	if scope.BoundSessionID != "" {
+		cp.Scope.BoundSessionID = strings.TrimSpace(scope.BoundSessionID)
+	}
+	if len(scope.AllowedMountIDs) > 0 {
+		cp.Scope.AllowedMountIDs = append([]string(nil), scope.AllowedMountIDs...)
+	}
+	if scope.GrantRevision > 0 {
+		cp.Scope.GrantRevision = scope.GrantRevision
+	}
+	return &cp
 }
 
 // HostCallbackOption 用于定制 [HostCallbackHub]（主要用于隔离单元测试）。
@@ -84,6 +117,21 @@ type HostCallbackHub struct {
 	promptSink   SessionPromptSink // 可选的插件会话提示词投递接收器
 	httpClient   *http.Client      // 代理插件 HTTP 请求的安全客户端
 	allowPrivate bool              // 测试专用的私网访问豁免开关
+
+	approvals       *PluginActionApprovalBroker                  // 独立于 YOLO 模式的宿主动作审批管理器
+	domains         HostDomainProviders                          // 由 internal/app 注入的窄领域读写适配接口
+	events          *PluginEventRouter                           // host.events@v1 统一事件路由器
+	grantRevChecker func(workspaceRoot, pluginID string) uint64  // 可选：查询插件当前最新 grant_revision 的回调
+	storageMu       sync.Mutex                                   // 串行化插件私有 settings.json 读改写 CAS 操作
+	rateMu          sync.Mutex                                   // 保护配额刷新冷却时间表
+	quotaCooldowns  map[string]time.Time                         // 按 (pluginID, providerID) 记录最近一次配额刷新时间
+	deliveryMu      sync.Mutex                                   // 保护插件自有投递记录映射
+	ownDeliveries   map[string]*ownedPluginDelivery              // 按 (pluginID, sessionID, idempotencyKey) 记录本插件投递
+	proposalMu      sync.Mutex                                   // 保护两阶段工作区写回建议表
+	editProposals   map[string]*workspaceEditProposal            // 按 proposal_id 索引的待审批/已审批写回建议
+	logMu           sync.Mutex                                   // 保护结构化插件诊断日志环缓存
+	logs            []PluginLogEntry                             // 最近插件日志条目缓存（供 L3 诊断视图读取）
+	logSink         func(PluginLogEntry)                         // 可选日志接收回调
 
 	mu         sync.RWMutex                  // 保护令牌表与 UDS 监听生命周期字段的互斥锁
 	tokens     map[string]*PluginSessionAuth // 活跃回调令牌到会话权限上下文的映射
@@ -186,6 +234,53 @@ func (h *HostCallbackHub) Close() error {
 	return nil
 }
 
+// SetGrantRevisionChecker 注册查询插件当前最新 grant_revision 的回调，
+// 使已签发令牌或调用上下文在用户撤权后立即被判定失效。
+func (h *HostCallbackHub) SetGrantRevisionChecker(fn func(workspaceRoot, pluginID string) uint64) {
+	h.mu.Lock()
+	h.grantRevChecker = fn
+	h.mu.Unlock()
+}
+
+// SetActionApprovalBroker 注入宿主独立动作审批管理器（供 Wave 2/4 受控写操作与投递使用）。
+func (h *HostCallbackHub) SetActionApprovalBroker(b *PluginActionApprovalBroker) {
+	h.mu.Lock()
+	h.approvals = b
+	h.mu.Unlock()
+}
+
+// RevokePluginTokens 立即吊销指定插件（含全局或特定工作区作用域）的全部活跃回调令牌，返回吊销数量。
+func (h *HostCallbackHub) RevokePluginTokens(workspaceRoot, pluginID string) int {
+	ws := strings.TrimSpace(workspaceRoot)
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return 0
+	}
+	removed := 0
+	h.mu.Lock()
+	for tok, auth := range h.tokens {
+		if auth == nil || auth.PluginID != pid {
+			continue
+		}
+		if ws == "" || strings.TrimSpace(auth.WorkspaceRoot) == ws {
+			delete(h.tokens, tok)
+			removed++
+		}
+	}
+	h.mu.Unlock()
+	return removed
+}
+
+// RevokeToken 吊销指定的插件回调令牌；传入空串时静默返回。
+func (h *HostCallbackHub) RevokeToken(token string) {
+	if token == "" {
+		return
+	}
+	h.mu.Lock()
+	delete(h.tokens, token)
+	h.mu.Unlock()
+}
+
 // IssueToken 为 auth 签发 256 位随机十六进制回调令牌，用于校验来自 gRPC 子进程的入站请求。
 func (h *HostCallbackHub) IssueToken(auth *PluginSessionAuth) (string, error) {
 	if auth == nil || auth.Manifest == nil {
@@ -198,21 +293,12 @@ func (h *HostCallbackHub) IssueToken(auth *PluginSessionAuth) (string, error) {
 	tok := hex.EncodeToString(raw[:])
 	cp := *auth
 	cp.GrantedPermissions = append([]string(nil), auth.GrantedPermissions...)
+	cp.Scope.AllowedMountIDs = append([]string(nil), auth.Scope.AllowedMountIDs...)
 
 	h.mu.Lock()
 	h.tokens[tok] = &cp
 	h.mu.Unlock()
 	return tok, nil
-}
-
-// RevokeToken 吊销指定的插件回调令牌；传入空串时静默返回。
-func (h *HostCallbackHub) RevokeToken(token string) {
-	if token == "" {
-		return
-	}
-	h.mu.Lock()
-	delete(h.tokens, token)
-	h.mu.Unlock()
 }
 
 // HttpFetch 校验 gRPC 入站令牌后委托 [HostCallbackHub.HttpFetchForAuth] 执行受控 HTTP 代理请求。
@@ -260,8 +346,44 @@ func (h *HostCallbackHub) SendSessionPrompt(ctx context.Context, req *pluginv1.S
 	return h.SendSessionPromptForAuth(ctx, auth, req)
 }
 
+// SetSetting 校验 gRPC 入站令牌后委托 [HostCallbackHub.SetSettingForAuth] 写入插件私有非敏感配置项。
+func (h *HostCallbackHub) SetSetting(ctx context.Context, req *pluginv1.SetSettingRequest) (*pluginv1.SetSettingResponse, error) {
+	auth, err := h.authenticateContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.SetSettingForAuth(ctx, auth, req)
+}
+
+// DeleteSetting 校验 gRPC 入站令牌后委托 [HostCallbackHub.DeleteSettingForAuth] 删除插件私有配置项。
+func (h *HostCallbackHub) DeleteSetting(ctx context.Context, req *pluginv1.DeleteSettingRequest) (*pluginv1.DeleteSettingResponse, error) {
+	auth, err := h.authenticateContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.DeleteSettingForAuth(ctx, auth, req)
+}
+
+// ListSettings 校验 gRPC 入站令牌后委托 [HostCallbackHub.ListSettingsForAuth] 列举插件私有配置项。
+func (h *HostCallbackHub) ListSettings(ctx context.Context, req *pluginv1.ListSettingsRequest) (*pluginv1.ListSettingsResponse, error) {
+	auth, err := h.authenticateContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.ListSettingsForAuth(ctx, auth, req)
+}
+
+// EmitPluginLog 校验 gRPC 入站令牌后委托 [HostCallbackHub.EmitPluginLogForAuth] 归档插件结构化日志。
+func (h *HostCallbackHub) EmitPluginLog(ctx context.Context, req *pluginv1.EmitPluginLogRequest) (*pluginv1.EmitPluginLogResponse, error) {
+	auth, err := h.authenticateContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.EmitPluginLogForAuth(ctx, auth, req)
+}
+
 // ==============================
-// 私有入站鉴权与权限判定辅助
+// 私有入站鉴权、作用域边界与结构化错误辅助
 // ==============================
 
 func (a *PluginSessionAuth) hasAbilityAndPermission(ability, perm string) bool {
@@ -275,6 +397,91 @@ func (a *PluginSessionAuth) hasAbilityAndPermission(ability, perm string) bool {
 		return true
 	}
 	return a.Manifest.HasPermission(perm) && slices.Contains(a.GrantedPermissions, perm)
+}
+
+// resolveSessionID 按 InvocationScope 校验或回退目标 session_id；跨绑定会话访问返回 SCOPE_MISMATCH。
+func (a *PluginSessionAuth) resolveSessionID(requested string) (string, error) {
+	reqID := strings.TrimSpace(requested)
+	bound := strings.TrimSpace(a.Scope.BoundSessionID)
+	if bound != "" {
+		if reqID != "" && reqID != bound {
+			return "", pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,
+				fmt.Sprintf("requested session %q does not match bound invocation scope session", reqID))
+		}
+		return bound, nil
+	}
+	if reqID == "" {
+		return "", pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "session_id is required")
+	}
+	return reqID, nil
+}
+
+// resolveProjectID 按 InvocationScope 校验或回退目标 project_id；跨授权项目访问返回 SCOPE_MISMATCH。
+func (a *PluginSessionAuth) resolveProjectID(requested string) (string, error) {
+	reqID := strings.TrimSpace(requested)
+	bound := strings.TrimSpace(a.Scope.ProjectID)
+	if bound != "" {
+		if reqID != "" && reqID != bound {
+			return "", pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,
+				fmt.Sprintf("requested project %q does not match bound invocation scope project", reqID))
+		}
+		return bound, nil
+	}
+	return reqID, nil
+}
+
+// resolveMountID 按 InvocationScope.AllowedMountIDs 校验目标 mount_id；越权访问返回 SCOPE_MISMATCH。
+func (a *PluginSessionAuth) resolveMountID(requested string) (string, error) {
+	reqID := strings.TrimSpace(requested)
+	if len(a.Scope.AllowedMountIDs) > 0 {
+		if reqID == "" {
+			if len(a.Scope.AllowedMountIDs) == 1 {
+				return a.Scope.AllowedMountIDs[0], nil
+			}
+			return "", pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "mount_id is required when multiple mounts are attached")
+		}
+		if !slices.Contains(a.Scope.AllowedMountIDs, reqID) {
+			return "", pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_SCOPE_MISMATCH,
+				fmt.Sprintf("mount %q is outside plugin invocation scope", reqID))
+		}
+		return reqID, nil
+	}
+	if reqID == "" {
+		return "", pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, "mount_id is required")
+	}
+	return reqID, nil
+}
+
+func (h *HostCallbackHub) checkAuthActive(auth *PluginSessionAuth) error {
+	if auth == nil || auth.Manifest == nil {
+		return pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED, "plugin session auth is missing")
+	}
+	h.mu.RLock()
+	checker := h.grantRevChecker
+	h.mu.RUnlock()
+	if checker != nil && auth.Scope.GrantRevision > 0 {
+		currentRev := checker(auth.WorkspaceRoot, auth.PluginID)
+		if currentRev > auth.Scope.GrantRevision {
+			return pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_PERMISSION_DENIED,
+				fmt.Sprintf("plugin %q grant revision revoked (token=%d current=%d)", auth.PluginID, auth.Scope.GrantRevision, currentRev))
+		}
+	}
+	return nil
+}
+
+func pluginErr(code pluginv1.PluginErrorCode, msg string) error {
+	return pluginsdk.StatusError(&pluginv1.PluginErrorInfo{
+		Code:    code,
+		Message: msg,
+	})
+}
+
+func pluginErrInfo(info *pluginv1.PluginErrorInfo) error {
+	return pluginsdk.StatusError(info)
+}
+
+func extractPluginErr(err error) *pluginv1.PluginErrorInfo {
+	return pluginsdk.ExtractPluginError(err)
 }
 
 func (h *HostCallbackHub) authenticateContext(ctx context.Context) (*PluginSessionAuth, error) {
@@ -291,6 +498,9 @@ func (h *HostCallbackHub) authenticateContext(ctx context.Context) (*PluginSessi
 	h.mu.RUnlock()
 	if auth == nil {
 		return nil, status.Error(codes.Unauthenticated, "invalid or revoked plugin token")
+	}
+	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
 	}
 	return auth, nil
 }

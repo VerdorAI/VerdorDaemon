@@ -131,8 +131,11 @@ func (s *GrpcSupervisor) EnsureClient(
 	}
 
 	if p.running && p.client != nil && p.entrypoint == entrypoint {
-		p.lastUsed = time.Now()
-		return p.client, p.handshake, nil
+		revMatch := p.auth != nil && p.auth.Scope.GrantRevision == auth.Scope.GrantRevision
+		if revMatch {
+			p.lastUsed = time.Now()
+			return p.client, p.handshake, nil
+		}
 	}
 
 	if err := s.startLocked(ctx, p, auth, entrypoint); err != nil {

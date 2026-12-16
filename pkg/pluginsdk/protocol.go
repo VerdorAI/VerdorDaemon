@@ -31,7 +31,7 @@ const (
 // 开放 Ability 能力标识
 // ==============================
 
-// 对齐 spec/0005 开放能力注册表的 Ability 标识符常量。
+// 对齐 spec/0005 开放能力注册表的 Ability 标识符常量（首批 11 项 + 第二批域级聚合 12 项）。
 const (
 	AbilityAITools      = "ai.tools@v1"       // 插件向 AI 暴露自定义工具的能力标识（provides）
 	AbilityUIRightSide  = "ui.right_side@v1"  // 插件注册右侧栏面板入口与 Sheet 策略的能力标识（provides）
@@ -42,8 +42,22 @@ const (
 	AbilityBoardStatus  = "board.status@v1"   // 插件向实况看板推送紧凑状态行的能力标识（provides）
 	AbilityHostHTTP     = "host.http@v1"      // 插件经宿主代理发起受控 HTTP 请求的能力标识（uses）
 	AbilityHostSecret   = "host.secret@v1"    // 插件读取本插件命名空间加密凭据的能力标识（uses）
-	AbilityHostSession  = "host.session@v1"   // 插件向会话注入引用或触发新回合的能力标识（uses）
+	AbilityHostSession  = "host.session@v1"   // 既有兼容能力：向会话注入引用或触发传统单轮提示词（uses，冻结边界）
 	AbilityHostUiEffect = "host.ui_effect@v1" // 插件经 NoticeService 下发界面联动与增量补丁的能力标识（uses）
+
+	// 第二批域级聚合开放 Ability（spec/0005 §4.2 · design/0014 §7）。
+	AbilityHostStorage         = "host.storage@v1"          // 插件私有非敏感 KV 存储与日志上报能力（uses）
+	AbilityHostSessionRead     = "host.session_read@v1"     // 会话只读上下文、运行态、Recap、命令与 SubSession 查询能力（uses）
+	AbilityHostSessionDelivery = "host.session_delivery@v1" // 受控会话投递（AUTO/ENQUEUE）、幂等结果与队列脱敏查询能力（uses）
+	AbilityHostWorkspace       = "host.workspace@v1"        // 授权 Mount 内目录/文件只读、Mention 与两阶段审批写回能力（uses）
+	AbilityHostGit             = "host.git@v1"              // 授权仓库 Git 摘要、Diff、Worktree 拓扑与宿主审批写操作能力（uses）
+	AbilityHostProject         = "host.project@v1"          // 当前授权虚拟项目多仓拓扑只读能力（uses）
+	AbilityHostUsage           = "host.usage@v1"            // 授权用量聚合、配额窗口只读与限流刷新能力（uses）
+	AbilityHostCatalog         = "host.catalog@v1"          // 宿主只读生态目录（模型缓存、Skill、MCP 摘要、后台任务状态）（uses）
+	AbilityHostEvents          = "host.events@v1"           // 统一作用域事件订阅路由器能力（uses）
+	AbilityCommandSlash        = "command.slash@v1"         // 原生斜杠命令命名空间扩展能力（provides）
+	AbilityContextMention      = "context.mention@v1"       // 原生 @ 补全外部资源候选扩展能力（provides）
+	AbilityGitCommitMessage    = "git.commit_message@v1"    // Git 提交说明草稿生成扩展能力（provides）
 )
 
 // ==============================

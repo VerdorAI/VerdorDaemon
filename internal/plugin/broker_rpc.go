@@ -76,11 +76,8 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 	if target.source == "workspace" {
 		grantScope = target.workspaceRoot
 	}
-	grantedPerms := req.GetGrantedPermissions()
-	if req.GetTrusted() && len(grantedPerms) == 0 {
-		grantedPerms = append([]string(nil), target.manifest.Permissions...)
-	}
-	grantedPerms = filterDeclaredPermissions(target.manifest.Permissions, grantedPerms)
+	// Phase 0 安全红线：彻底废止空 GrantedPermissions 静默全授语义，仅授予用户显式批准且在清单中声明的权限。
+	grantedPerms := filterDeclaredPermissions(target.manifest.Permissions, req.GetGrantedPermissions())
 
 	now := time.Now().UnixMilli()
 	rec := &contracts.PluginGrantRecord{
@@ -102,14 +99,20 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 	if !rec.Trusted || !rec.Enabled {
 		b.grpcSup.StopPlugin(target.workspaceRoot, target.manifest.ID)
 	} else {
+		// 授权变更后停止旧子进程以便下次调用使用新 GrantRevision 与新权限集合重新握手签发令牌。
+		b.grpcSup.StopPlugin(target.workspaceRoot, target.manifest.ID)
 		b.grpcSup.ResetCircuit(target.workspaceRoot, target.manifest.ID)
 	}
 
 	// 使用新落盘的授权记录原地刷新插件视图信息。
+	pendingSensitive := missingSensitivePermissions(target.manifest.Permissions, rec.GrantedPermissions)
 	target.trust = TrustEvaluation{
-		Trusted:            rec.Trusted,
-		Enabled:            rec.Enabled,
-		GrantedPermissions: rec.GrantedPermissions,
+		Trusted:                     rec.Trusted,
+		Enabled:                     rec.Enabled,
+		GrantRevision:               rec.GrantRevision,
+		GrantedPermissions:          rec.GrantedPermissions,
+		PendingSensitivePermissions: pendingSensitive,
+		RequiresPermissionReview:    len(pendingSensitive) > 0,
 	}
 	info := b.toPluginInfo(target, pluginsEnabled)
 
@@ -121,10 +124,39 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 			Trusted:       info.GetTrusted(),
 			Enabled:       info.GetEnabled(),
 			ManifestHash:  info.GetManifestHash(),
+			GrantRevision: rec.GrantRevision,
 		})
 	}
 	b.notifyPluginsChanged()
 	return &corev1.SetPluginTrustResponse{Plugin: info}, nil
+}
+
+// ListPendingPluginApprovals 列举当前待用户决议的宿主插件动作审批单。
+func (b *Broker) ListPendingPluginApprovals(_ context.Context, req *corev1.ListPendingPluginApprovalsRequest) (*corev1.ListPendingPluginApprovalsResponse, error) {
+	projectID := ""
+	pluginID := ""
+	if req != nil {
+		projectID = req.GetProjectId()
+		pluginID = req.GetPluginId()
+	}
+	return &corev1.ListPendingPluginApprovalsResponse{
+		Approvals: b.approvals.ListPending(projectID, pluginID),
+	}, nil
+}
+
+// ResolvePluginApproval 由用户批准或拒绝一张待决宿主插件动作审批单。
+func (b *Broker) ResolvePluginApproval(_ context.Context, req *corev1.ResolvePluginApprovalRequest) (*corev1.ResolvePluginApprovalResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetApprovalId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "approval_id is required")
+	}
+	info, err := b.approvals.Resolve(req.GetApprovalId(), req.GetApprove(), req.GetReason())
+	if err != nil {
+		if errors.Is(err, ErrPluginApprovalNotFound) {
+			return nil, status.Error(codes.NotFound, err.Error())
+		}
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return &corev1.ResolvePluginApprovalResponse{Approval: info}, nil
 }
 
 // ReadPluginAsset 为已信任且声明 `ui.iframe@v1` 能力的启用插件安全读取 `ui/` 静态资源文件。

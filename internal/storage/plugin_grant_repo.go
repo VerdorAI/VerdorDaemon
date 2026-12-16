@@ -49,19 +49,28 @@ func (s *SQLiteStore) UpsertPluginGrant(ctx context.Context, rec *contracts.Plug
 		enabledInt = 1
 	}
 
+	rev := rec.GrantRevision
+	if rev == 0 {
+		rev = 1
+	}
+
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO plugin_grants (
 	workspace_root, plugin_id, manifest_hash, granted_permissions_json,
-	trusted, enabled, trusted_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	trusted, enabled, grant_revision, trusted_unix_ms, updated_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(workspace_root, plugin_id) DO UPDATE SET
 	manifest_hash = excluded.manifest_hash,
 	granted_permissions_json = excluded.granted_permissions_json,
 	trusted = excluded.trusted,
 	enabled = excluded.enabled,
+	grant_revision = CASE
+		WHEN excluded.grant_revision > plugin_grants.grant_revision THEN excluded.grant_revision
+		ELSE plugin_grants.grant_revision + 1
+	END,
 	trusted_unix_ms = excluded.trusted_unix_ms,
 	updated_unix_ms = excluded.updated_unix_ms`,
 		strings.TrimSpace(rec.WorkspaceRoot),
@@ -70,6 +79,7 @@ ON CONFLICT(workspace_root, plugin_id) DO UPDATE SET
 		string(permsJSON),
 		trustedInt,
 		enabledInt,
+		rev,
 		trustedAt,
 		updated,
 	)
@@ -84,7 +94,7 @@ ON CONFLICT(workspace_root, plugin_id) DO UPDATE SET
 func (s *SQLiteStore) GetPluginGrant(ctx context.Context, workspaceRoot, pluginID string) (*contracts.PluginGrantRecord, error) {
 	row := s.sqlDB.QueryRowContext(ctx, `
 SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json,
-       trusted, enabled, trusted_unix_ms, updated_unix_ms
+       trusted, enabled, grant_revision, trusted_unix_ms, updated_unix_ms
 FROM plugin_grants
 WHERE workspace_root = ? AND plugin_id = ?`,
 		strings.TrimSpace(workspaceRoot),
@@ -112,13 +122,13 @@ func (s *SQLiteStore) ListPluginGrants(ctx context.Context, workspaceRoot string
 	if ws == "" {
 		rows, err = s.sqlDB.QueryContext(ctx, `
 SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json,
-       trusted, enabled, trusted_unix_ms, updated_unix_ms
+       trusted, enabled, grant_revision, trusted_unix_ms, updated_unix_ms
 FROM plugin_grants
 ORDER BY workspace_root ASC, plugin_id ASC`)
 	} else {
 		rows, err = s.sqlDB.QueryContext(ctx, `
 SELECT workspace_root, plugin_id, manifest_hash, granted_permissions_json,
-       trusted, enabled, trusted_unix_ms, updated_unix_ms
+       trusted, enabled, grant_revision, trusted_unix_ms, updated_unix_ms
 FROM plugin_grants
 WHERE workspace_root = '' OR workspace_root = ?
 ORDER BY workspace_root ASC, plugin_id ASC`, ws)
@@ -176,6 +186,7 @@ func scanPluginGrantRecord(s rowScanner) (*contracts.PluginGrantRecord, error) {
 		&permsJSON,
 		&trusted,
 		&enabled,
+		&rec.GrantRevision,
 		&rec.TrustedUnixMs,
 		&rec.UpdatedUnixMs,
 	); err != nil {

@@ -1,0 +1,252 @@
+syntax = "proto3";
+
+package verdor.plugin.v1;
+
+import "verdor/plugin/v1/errors.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1;pluginv1";
+
+// -----------------------------------------------------------------------------
+// host.project@v1 (logical aliases only; physical host paths stripped)
+// -----------------------------------------------------------------------------
+
+message GetProjectTopologyRequest {
+  // Optional; defaults to InvocationScope.ProjectID. Cross-project queries fail
+  // with PLUGIN_ERROR_CODE_SCOPE_MISMATCH.
+  string project_id = 1;
+}
+
+message PluginProjectMount {
+  string mount_id = 1;
+  string mount_alias = 2;
+  string status = 3;
+  bool is_worktree = 4;
+  string active_branch = 5;
+  uint32 sort_order = 6;
+}
+
+message PluginProjectTopology {
+  string project_id = 1;
+  string display_name = 2;
+  string layout_mode = 3;
+  repeated PluginProjectMount mounts = 4;
+}
+
+message GetProjectTopologyResponse {
+  PluginProjectTopology project = 1;
+  PluginErrorInfo error = 2;
+}
+
+// -----------------------------------------------------------------------------
+// host.workspace@v1 (mount-scoped relative paths, secret-path filtering,
+// two-stage approved writes with expected_sha256 CAS; force_overwrite forbidden)
+// -----------------------------------------------------------------------------
+
+message ListWorkspaceDirectoryRequest {
+  string mount_id = 1;
+  string relative_path = 2;
+  uint32 limit = 3;
+  string cursor = 4;
+}
+
+message PluginWorkspaceEntry {
+  string name = 1;
+  string relative_path = 2;
+  bool is_dir = 3;
+  int64 size_bytes = 4;
+  int64 mod_unix_ms = 5;
+}
+
+message ListWorkspaceDirectoryResponse {
+  string mount_id = 1;
+  string relative_path = 2;
+  repeated PluginWorkspaceEntry entries = 3;
+  string next_cursor = 4;
+  bool truncated = 5;
+  PluginErrorInfo error = 6;
+}
+
+message ReadWorkspaceFileRequest {
+  string mount_id = 1;
+  string relative_path = 2;
+  uint32 max_bytes = 3;
+  uint32 start_line = 4;
+  uint32 end_line = 5;
+}
+
+message ReadWorkspaceFileResponse {
+  string mount_id = 1;
+  string relative_path = 2;
+  string content = 3;
+  string sha256 = 4;
+  int64 size_bytes = 5;
+  uint32 total_lines = 6;
+  bool truncated = 7;
+  bool is_binary = 8;
+  PluginErrorInfo error = 9;
+}
+
+message CompleteWorkspaceMentionRequest {
+  string mount_id = 1;
+  string query = 2;
+  uint32 limit = 3;
+}
+
+message PluginWorkspaceMentionCandidate {
+  string mount_id = 1;
+  string mount_alias = 2;
+  string relative_path = 3;
+  bool is_dir = 4;
+}
+
+message CompleteWorkspaceMentionResponse {
+  repeated PluginWorkspaceMentionCandidate candidates = 1;
+  PluginErrorInfo error = 2;
+}
+
+message ProposeWorkspaceEditRequest {
+  string mount_id = 1;
+  string relative_path = 2;
+  string new_content = 3;
+  // Required for modifying existing files; must be empty when create_new=true.
+  string expected_sha256 = 4;
+  bool create_new = 5;
+  string reason = 6;
+}
+
+message ProposeWorkspaceEditResponse {
+  string proposal_id = 1;
+  string approval_id = 2;
+  string diff_preview = 3;
+  string target_sha256 = 4;
+  string proposed_sha256 = 5;
+  int64 expires_unix_ms = 6;
+  PluginErrorInfo error = 7;
+}
+
+message ApplyApprovedWorkspaceEditRequest {
+  string proposal_id = 1;
+  string approval_id = 2;
+}
+
+message ApplyApprovedWorkspaceEditResponse {
+  bool applied = 1;
+  string mount_id = 2;
+  string relative_path = 3;
+  string new_sha256 = 4;
+  int64 size_bytes = 5;
+  PluginErrorInfo error = 6;
+}
+
+// -----------------------------------------------------------------------------
+// host.git@v1 (authorized mount Git read & host-approved scoped writes)
+// -----------------------------------------------------------------------------
+
+message GetGitSummaryRequest {
+  string mount_id = 1;
+}
+
+message PluginGitChangedFile {
+  string relative_path = 1;
+  string status = 2;
+  bool staged = 3;
+  uint32 additions = 4;
+  uint32 deletions = 5;
+}
+
+message PluginGitUnpushedCommit {
+  string short_sha = 1;
+  string subject = 2;
+  int64 committed_unix_ms = 3;
+}
+
+message PluginGitSummary {
+  string mount_id = 1;
+  string mount_alias = 2;
+  bool is_git_repo = 3;
+  string branch = 4;
+  string head_sha = 5;
+  uint32 ahead = 6;
+  uint32 behind = 7;
+  bool clean = 8;
+  bool is_worktree = 9;
+  repeated PluginGitChangedFile changed_files = 10;
+  repeated PluginGitUnpushedCommit unpushed_commits = 11;
+}
+
+message GetGitSummaryResponse {
+  PluginGitSummary summary = 1;
+  PluginErrorInfo error = 2;
+}
+
+message GetWorkspaceFileDiffRequest {
+  string mount_id = 1;
+  string relative_path = 2;
+  bool staged = 3;
+  uint32 context_lines = 4;
+  uint32 max_bytes = 5;
+}
+
+message GetWorkspaceFileDiffResponse {
+  string mount_id = 1;
+  string relative_path = 2;
+  string unified_diff = 3;
+  uint32 additions = 4;
+  uint32 deletions = 5;
+  bool truncated = 6;
+  bool is_binary = 7;
+  PluginErrorInfo error = 8;
+}
+
+message ListWorktreeTopologyRequest {
+  string mount_id = 1;
+}
+
+// PluginWorktreeEntry omits host physical absolute paths; only logical alias
+// and branch/head topology are projected.
+message PluginWorktreeEntry {
+  string worktree_alias = 1;
+  string branch = 2;
+  string head_sha = 3;
+  bool is_main = 4;
+  bool is_current = 5;
+  bool is_worktree = 6;
+  bool locked = 7;
+}
+
+message ListWorktreeTopologyResponse {
+  string mount_id = 1;
+  repeated PluginWorktreeEntry worktrees = 2;
+  PluginErrorInfo error = 3;
+}
+
+enum PluginGitOperationKind {
+  PLUGIN_GIT_OPERATION_KIND_UNSPECIFIED = 0;
+  PLUGIN_GIT_OPERATION_KIND_STAGE = 1;
+  PLUGIN_GIT_OPERATION_KIND_COMMIT = 2;
+  PLUGIN_GIT_OPERATION_KIND_WORKTREE_CREATE = 3;
+}
+
+message RequestGitOperationRequest {
+  string mount_id = 1;
+  PluginGitOperationKind kind = 2;
+  // Exact relative paths required for STAGE / COMMIT (empty or '.' forbidden).
+  repeated string relative_paths = 3;
+  string commit_message = 4;
+  string branch_name = 5;
+  string base_ref = 6;
+  // Required HEAD SHA guard to prevent TOCTOU races.
+  string expected_head_sha = 7;
+  string reason = 8;
+  // Empty on first call to request host approval; populated once user approves.
+  string approval_id = 9;
+}
+
+message RequestGitOperationResponse {
+  bool executed = 1;
+  string approval_id = 2;
+  string commit_sha = 3;
+  string worktree_alias = 4;
+  string summary = 5;
+  PluginErrorInfo error = 6;
+}

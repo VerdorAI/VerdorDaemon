@@ -64,13 +64,14 @@ func (b *Broker) InstallMarketItem(ctx context.Context, req *corev1.InstallMarke
 	b.grpcSup.StopPlugin("", res.PluginID)
 
 	// Default-Deny：T3 或需要执行批准的条目，若 approve_execution=false 则以 Trusted=false, Enabled=false 落盘，绝不拉起。
+	// 未显式传入 approved_permissions 时仅自动放行非敏感基础权限，所有敏感业务权限严格默认拒绝。
 	trusted := !res.RequiresExecutionApproval || req.GetApproveExecution()
 	var granted []string
 	if trusted {
 		if len(req.GetApprovedPermissions()) > 0 {
 			granted = filterDeclaredPermissions(res.DeclaredPermissions, req.GetApprovedPermissions())
 		} else {
-			granted = append([]string(nil), res.DeclaredPermissions...)
+			granted = FilterNonSensitivePermissions(res.DeclaredPermissions)
 		}
 	}
 

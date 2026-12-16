@@ -1,0 +1,75 @@
+syntax = "proto3";
+
+package verdor.plugin.v1;
+
+import "verdor/plugin/v1/errors.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1;pluginv1";
+
+// PluginSettingEntry represents one non-sensitive JSON key/value stored under
+// the plugin's isolated <plugin-data>/<plugin-id>/settings.json namespace.
+message PluginSettingEntry {
+  string key = 1;
+  string value_json = 2;
+  uint64 revision = 3;
+  int64 updated_unix_ms = 4;
+}
+
+message SetSettingRequest {
+  string key = 1;
+  string value_json = 2;
+  // Optional optimistic-concurrency guard. When > 0, the write fails with
+  // PLUGIN_ERROR_CODE_CONFLICT unless the current entry revision matches.
+  uint64 expected_revision = 3;
+}
+
+message SetSettingResponse {
+  bool ok = 1;
+  uint64 revision = 2;
+  PluginErrorInfo error = 3;
+}
+
+message DeleteSettingRequest {
+  string key = 1;
+  // Optional CAS revision guard (> 0 enforces exact match).
+  uint64 expected_revision = 2;
+}
+
+message DeleteSettingResponse {
+  bool ok = 1;
+  bool deleted = 2;
+  PluginErrorInfo error = 3;
+}
+
+message ListSettingsRequest {
+  string prefix = 1;
+  uint32 limit = 2;
+  string cursor = 3;
+}
+
+message ListSettingsResponse {
+  repeated PluginSettingEntry entries = 1;
+  string next_cursor = 2;
+  uint64 total_bytes = 3;
+  uint32 total_keys = 4;
+  PluginErrorInfo error = 5;
+}
+
+enum PluginLogLevel {
+  PLUGIN_LOG_LEVEL_UNSPECIFIED = 0;
+  PLUGIN_LOG_LEVEL_DEBUG = 1;
+  PLUGIN_LOG_LEVEL_INFO = 2;
+  PLUGIN_LOG_LEVEL_WARN = 3;
+  PLUGIN_LOG_LEVEL_ERROR = 4;
+}
+
+message EmitPluginLogRequest {
+  PluginLogLevel level = 1;
+  string message = 2;
+  map<string, string> fields = 3;
+}
+
+message EmitPluginLogResponse {
+  bool ok = 1;
+  PluginErrorInfo error = 2;
+}

@@ -732,6 +732,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			HomeDir:       paths.HomeDir,
 			StagingDir:    filepath.Join(paths.StateDir, "plugin-import-staging"),
 			HostVersion:   r.deps.DaemonVersion,
+			Domains:       r.buildPluginDomainProviders(projectMgr, usageMgr, modelCatalog),
 			OnPluginsChanged: func() {
 				r.mu.RLock()
 				skillsReg := r.skills
@@ -750,6 +751,11 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		r.mu.Lock()
 		r.pluginBroker = broker
 		r.mu.Unlock()
+		if r.noticeBus != nil && broker.EventRouter() != nil {
+			r.noticeBus.SetPublishHook(func(frame *corev1.NoticeFrame) {
+				bridgeNoticeFrameToPluginEvents(broker.EventRouter(), frame)
+			})
+		}
 		r.corePool.SetPluginRuntime(broker)
 		previewSvc := preview.NewService(
 			preview.WithPluginResolver(broker),

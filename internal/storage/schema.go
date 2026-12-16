@@ -805,6 +805,14 @@ END;
 				`ALTER TABLE session_deliveries ADD COLUMN payload_json TEXT NOT NULL DEFAULT '';`)
 		},
 	},
+	{
+		version: 23,
+		name:    "plugin_grant_revision",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			return ensureTableColumn(ctx, tx, "plugin_grants", "grant_revision",
+				`ALTER TABLE plugin_grants ADD COLUMN grant_revision INTEGER NOT NULL DEFAULT 1;`)
+		},
+	},
 }
 
 // ==============================

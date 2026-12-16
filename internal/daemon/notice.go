@@ -41,6 +41,17 @@ type NoticeBus struct {
 	subs    map[uint64]*noticeSubscriber // 当前活跃的流订阅者集合
 	closed  bool                         // 标记总线是否已关闭
 	closeCh chan struct{}                // 总线关闭时广播退出的信号通道
+	hook    func(*corev1.NoticeFrame)    // 可选：每帧广播后同步触发的进程内脱敏观测钩子（如 PluginEventRouter）
+}
+
+// SetPublishHook 注册进程内轻量观测钩子，在每次广播完成后以脱敏方式桥接至插件事件路由器。
+func (b *NoticeBus) SetPublishHook(fn func(*corev1.NoticeFrame)) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.hook = fn
+	b.mu.Unlock()
 }
 
 // NewNoticeBus 创建并初始化绑定 daemonEpoch 的 [NoticeBus] 实例。
@@ -119,6 +130,8 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_ConfigChanged{ConfigChanged: p}
 	case *corev1.BrowserControlStateNotice:
 		frame.Payload = &corev1.NoticeFrame_BrowserControlState{BrowserControlState: p}
+	case *corev1.PluginActionApprovalNotice:
+		frame.Payload = &corev1.NoticeFrame_PluginActionApproval{PluginActionApproval: p}
 	case *corev1.HarnessCatalogChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_HarnessCatalogChanged{HarnessCatalogChanged: p}
 	case *corev1.RepoLibraryChangedNotice:
@@ -141,7 +154,12 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 	for _, sub := range b.subs {
 		subs = append(subs, sub)
 	}
+	hook := b.hook
 	b.mu.Unlock()
+
+	if hook != nil {
+		hook(frame)
+	}
 
 	for _, sub := range subs {
 		if sub.closed.Load() {
@@ -248,6 +266,13 @@ func (b *NoticeBus) PublishPluginUiEffect(n *corev1.PluginUiEffectNotice) {
 
 // PublishPluginViewPatched 广播插件视图局部增量更新通知；b 或 n 为 nil 时忽略。
 func (b *NoticeBus) PublishPluginViewPatched(n *corev1.PluginViewPatchedNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
+}
+
+// PublishPluginActionApproval 广播插件宿主受控写操作审批单创建或决议通知；b 或 n 为 nil 时忽略。
+func (b *NoticeBus) PublishPluginActionApproval(n *corev1.PluginActionApprovalNotice) {
 	if b != nil && n != nil {
 		b.Publish(n)
 	}

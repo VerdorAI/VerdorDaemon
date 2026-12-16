@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package verdor.plugin.v1;
+
+import "verdor/plugin/v1/errors.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1;pluginv1";
+
+// -----------------------------------------------------------------------------
+// host.usage@v1 (scoped native aggregation; masked_account, diagnostic_code,
+// and top_sessions are hard-stripped by the host projection layer)
+// -----------------------------------------------------------------------------
+
+enum PluginUsageScope {
+  PLUGIN_USAGE_SCOPE_UNSPECIFIED = 0;
+  PLUGIN_USAGE_SCOPE_PROJECT = 1;
+  PLUGIN_USAGE_SCOPE_GLOBAL = 2;
+}
+
+message GetUsageSummaryRequest {
+  PluginUsageScope scope = 1;
+  int64 window_days = 2;
+}
+
+message PluginProviderUsageBucket {
+  string provider_id = 1;
+  uint64 input_tokens = 2;
+  uint64 output_tokens = 3;
+  uint64 cache_read_tokens = 4;
+  uint64 total_tokens = 5;
+  uint64 request_count = 6;
+  double estimated_cost_usd = 7;
+}
+
+message GetUsageSummaryResponse {
+  PluginUsageScope scope = 1;
+  string project_id = 2;
+  uint64 total_input_tokens = 3;
+  uint64 total_output_tokens = 4;
+  uint64 total_cache_read_tokens = 5;
+  uint64 total_tokens = 6;
+  uint64 total_requests = 7;
+  double estimated_cost_usd = 8;
+  repeated PluginProviderUsageBucket by_provider = 9;
+  int64 computed_unix_ms = 10;
+  PluginErrorInfo error = 11;
+}
+
+message GetProviderQuotaRequest {
+  string provider_id = 1;
+}
+
+message PluginQuotaWindow {
+  string window_id = 1;
+  string label = 2;
+  double used_ratio = 3;
+  int64 resets_unix_ms = 4;
+}
+
+// PluginProviderQuota intentionally strips masked_account, diagnostic_code,
+// and top_sessions per design/0014 §7.2 & spec/0005 §4.2.
+message PluginProviderQuota {
+  string provider_id = 1;
+  string status = 2;
+  repeated PluginQuotaWindow windows = 3;
+  int64 refreshed_unix_ms = 4;
+}
+
+message GetProviderQuotaResponse {
+  repeated PluginProviderQuota quotas = 1;
+  PluginErrorInfo error = 2;
+}
+
+message RequestQuotaRefreshRequest {
+  string provider_id = 1;
+}
+
+message RequestQuotaRefreshResponse {
+  bool accepted = 1;
+  int64 next_allowed_unix_ms = 2;
+  PluginErrorInfo error = 3;
+}

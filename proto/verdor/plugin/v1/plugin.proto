@@ -2,6 +2,13 @@ syntax = "proto3";
 
 package verdor.plugin.v1;
 
+import "verdor/plugin/v1/events.proto";
+import "verdor/plugin/v1/host_catalog.proto";
+import "verdor/plugin/v1/host_session.proto";
+import "verdor/plugin/v1/host_storage.proto";
+import "verdor/plugin/v1/host_usage.proto";
+import "verdor/plugin/v1/host_workspace.proto";
+
 option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1;pluginv1";
 
 // VerdorPluginService is implemented by external plugins (go-grpc-plugins subprocesses
@@ -15,16 +22,78 @@ service VerdorPluginService {
   rpc RenderTui(RenderTuiRequest) returns (RenderTuiResponse);
   rpc ResolveLinkCard(ResolveLinkCardRequest) returns (ResolveLinkCardResponse);
   rpc GetBoardStatus(GetBoardStatusRequest) returns (GetBoardStatusResponse);
+
+  // Wave 2: host.events@v1 async event batch delivery.
+  rpc OnEvent(OnEventRequest) returns (OnEventResponse);
+
+  // Wave 3: protocol-level zero-new-UI interactive extensions.
+  rpc ListSlashCommands(ListSlashCommandsRequest) returns (ListSlashCommandsResponse);
+  rpc InvokeSlashCommand(InvokeSlashCommandRequest) returns (InvokeSlashCommandResponse);
+  rpc CompletePluginMention(CompletePluginMentionRequest) returns (CompletePluginMentionResponse);
+  rpc ResolvePluginMention(ResolvePluginMentionRequest) returns (ResolvePluginMentionResponse);
+  rpc SuggestCommitMessage(SuggestCommitMessageRequest) returns (SuggestCommitMessageResponse);
 }
 
 // HostCallbackService is exposed by VerdorDaemon to plugins over an authenticated
-// per-session callback channel. Every RPC enforces manifest.json permissions.
+// per-session callback channel. Every RPC enforces manifest.json permissions and
+// InvocationScope boundaries.
 service HostCallbackService {
+  // Wave 0 / Legacy v1 baseline callbacks.
   rpc HttpFetch(HttpFetchRequest) returns (HttpFetchResponse);
   rpc GetSecret(GetSecretRequest) returns (GetSecretResponse);
   rpc GetSetting(GetSettingRequest) returns (GetSettingResponse);
   rpc EmitUiEffect(EmitUiEffectRequest) returns (EmitUiEffectResponse);
   rpc SendSessionPrompt(SendSessionPromptRequest) returns (SendSessionPromptResponse);
+
+  // Wave 0: host.storage@v1 & structured plugin logging.
+  rpc SetSetting(SetSettingRequest) returns (SetSettingResponse);
+  rpc DeleteSetting(DeleteSettingRequest) returns (DeleteSettingResponse);
+  rpc ListSettings(ListSettingsRequest) returns (ListSettingsResponse);
+  rpc EmitPluginLog(EmitPluginLogRequest) returns (EmitPluginLogResponse);
+
+  // Wave 1: host.session_read@v1.
+  rpc GetSessionContext(GetSessionContextRequest) returns (GetSessionContextResponse);
+  rpc GetSessionRuntimeState(GetSessionRuntimeStateRequest) returns (GetSessionRuntimeStateResponse);
+  rpc ListScopedSessions(ListScopedSessionsRequest) returns (ListScopedSessionsResponse);
+  rpc GetSessionRecap(GetSessionRecapRequest) returns (GetSessionRecapResponse);
+  rpc ListSessionCommands(ListSessionCommandsRequest) returns (ListSessionCommandsResponse);
+  rpc ListSubSessions(ListSubSessionsRequest) returns (ListSubSessionsResponse);
+
+  // Wave 1: host.project@v1.
+  rpc GetProjectTopology(GetProjectTopologyRequest) returns (GetProjectTopologyResponse);
+
+  // Wave 1 & Wave 4: host.workspace@v1.
+  rpc ListWorkspaceDirectory(ListWorkspaceDirectoryRequest) returns (ListWorkspaceDirectoryResponse);
+  rpc ReadWorkspaceFile(ReadWorkspaceFileRequest) returns (ReadWorkspaceFileResponse);
+  rpc CompleteWorkspaceMention(CompleteWorkspaceMentionRequest) returns (CompleteWorkspaceMentionResponse);
+  rpc ProposeWorkspaceEdit(ProposeWorkspaceEditRequest) returns (ProposeWorkspaceEditResponse);
+  rpc ApplyApprovedWorkspaceEdit(ApplyApprovedWorkspaceEditRequest) returns (ApplyApprovedWorkspaceEditResponse);
+
+  // Wave 1 & Wave 4: host.git@v1.
+  rpc GetGitSummary(GetGitSummaryRequest) returns (GetGitSummaryResponse);
+  rpc GetWorkspaceFileDiff(GetWorkspaceFileDiffRequest) returns (GetWorkspaceFileDiffResponse);
+  rpc ListWorktreeTopology(ListWorktreeTopologyRequest) returns (ListWorktreeTopologyResponse);
+  rpc RequestGitOperation(RequestGitOperationRequest) returns (RequestGitOperationResponse);
+
+  // Wave 1: host.usage@v1.
+  rpc GetUsageSummary(GetUsageSummaryRequest) returns (GetUsageSummaryResponse);
+  rpc GetProviderQuota(GetProviderQuotaRequest) returns (GetProviderQuotaResponse);
+  rpc RequestQuotaRefresh(RequestQuotaRefreshRequest) returns (RequestQuotaRefreshResponse);
+
+  // Wave 1: host.catalog@v1.
+  rpc GetHostCatalog(GetHostCatalogRequest) returns (GetHostCatalogResponse);
+  rpc ResolveModelMetadata(ResolveModelMetadataRequest) returns (ResolveModelMetadataResponse);
+  rpc ListAvailableSkills(ListAvailableSkillsRequest) returns (ListAvailableSkillsResponse);
+  rpc ReadSkillResource(ReadSkillResourceRequest) returns (ReadSkillResourceResponse);
+  rpc ListMcpCatalog(ListMcpCatalogRequest) returns (ListMcpCatalogResponse);
+  rpc ListBackgroundTaskStatus(ListBackgroundTaskStatusRequest) returns (ListBackgroundTaskStatusResponse);
+
+  // Wave 2: host.events@v1 & host.session_delivery@v1.
+  rpc UpdateEventSubscription(UpdateEventSubscriptionRequest) returns (UpdateEventSubscriptionResponse);
+  rpc GetEventRecoveryState(GetEventRecoveryStateRequest) returns (GetEventRecoveryStateResponse);
+  rpc DeliverSessionTurn(DeliverSessionTurnRequest) returns (DeliverSessionTurnResponse);
+  rpc GetDeliveryResult(GetDeliveryResultRequest) returns (GetDeliveryResultResponse);
+  rpc GetDeliveryQueue(GetDeliveryQueueRequest) returns (GetDeliveryQueueResponse);
 }
 
 message HandshakeRequest {

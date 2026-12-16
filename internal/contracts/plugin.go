@@ -10,6 +10,7 @@ type PluginGrantRecord struct {
 	GrantedPermissions []string // 用户显式授予该插件的权限集合
 	Trusted            bool     // 标识该插件当前清单哈希是否已被用户信任
 	Enabled            bool     // 标识该插件在当前作用域是否处于启用状态
+	GrantRevision      uint64   // 单调递增授权修订号，每次权限或信任变更时递增用于瞬时撤权
 	TrustedUnixMs      int64    // 首次授予信任时的 Unix 毫秒时间戳
 	UpdatedUnixMs      int64    // 授权记录最近更新的 Unix 毫秒时间戳
 }

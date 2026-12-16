@@ -65,6 +65,33 @@ func (w *WasmRuntime) Close() error {
 	return nil
 }
 
+// EvictPlugin 在插件撤权、停用或卸载时立即驱逐并关闭该插件的所有热 WASM 实例。
+func (w *WasmRuntime) EvictPlugin(pluginID string) {
+	if w == nil || pluginID == "" {
+		return
+	}
+	prefix := pluginID + "\x00"
+	var evicted []*warmWasmInstance
+
+	w.mu.Lock()
+	for k, inst := range w.instances {
+		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
+			evicted = append(evicted, inst)
+			delete(w.instances, k)
+		}
+	}
+	w.mu.Unlock()
+
+	for _, inst := range evicted {
+		closeCtx, cancel := context.WithTimeout(context.Background(), wasmCloseTimeout)
+		if inst.lock(closeCtx) == nil {
+			inst.close()
+			inst.unlock()
+		}
+		cancel()
+	}
+}
+
 // Invoke 加载或复用 wasmPath 对应的热 wazero 实例，将 req 编码写入线性内存（通过 verdor_alloc），
 // 调用导出函数 `fnName(ptr, len) -> (respPtr << 32 | respLen)` 并将结果反序列化至 resp。
 //
@@ -172,8 +199,14 @@ const (
 	wasmFnGetView                = "verdor_get_view"          // SDUI 视图查询 ABI 导出函数名
 	wasmFnInvokeAction           = "verdor_invoke_action"     // UI 动作执行 ABI 导出函数名
 	wasmFnRenderTui              = "verdor_render_tui"        // TUI 帧渲染 ABI 导出函数名
-	wasmFnResolveLinkCard        = "verdor_resolve_link_card" // 链接卡片解析 ABI 导出函数名
-	wasmFnGetBoardStatus         = "verdor_get_board_status"  // 状态面板指标 ABI 导出函数名
+	wasmFnResolveLinkCard        = "verdor_resolve_link_card"      // 链接卡片解析 ABI 导出函数名
+	wasmFnGetBoardStatus         = "verdor_get_board_status"       // 状态面板指标 ABI 导出函数名
+	wasmFnOnEvent                = "verdor_on_event"               // 异步事件批次派发 ABI 导出函数名
+	wasmFnListSlashCommands      = "verdor_list_slash_commands"    // 斜杠命令发现 ABI 导出函数名
+	wasmFnInvokeSlashCommand     = "verdor_invoke_slash_command"   // 斜杠命令执行 ABI 导出函数名
+	wasmFnCompleteMention        = "verdor_complete_mention"       // 外部资源 Mention 补全 ABI 导出函数名
+	wasmFnResolveMention         = "verdor_resolve_mention"        // 外部资源 Mention 展开 ABI 导出函数名
+	wasmFnSuggestCommitMessage   = "verdor_suggest_commit_message" // 提交说明草稿生成 ABI 导出函数名
 )
 
 type wasmAuthCtxKey struct{}
@@ -439,8 +472,93 @@ func (w *WasmRuntime) registerHostModule(ctx context.Context, rt wazero.Runtime)
 		}).
 		Export("host_send_session_prompt")
 
+	// Wave 0: host.storage@v1 & EmitPluginLog（100% 共享 *ForAuth 处理器与结构化 PluginErrorInfo）。
+	registerWasmHostBridge(w, builder, "host_set_setting",
+		func() *pluginv1.SetSettingRequest { return &pluginv1.SetSettingRequest{} },
+		func(errInfo *pluginv1.PluginErrorInfo) *pluginv1.SetSettingResponse {
+			return &pluginv1.SetSettingResponse{Ok: false, Error: errInfo}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.SetSettingRequest) (*pluginv1.SetSettingResponse, error) {
+			return w.callback.SetSettingForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_delete_setting",
+		func() *pluginv1.DeleteSettingRequest { return &pluginv1.DeleteSettingRequest{} },
+		func(errInfo *pluginv1.PluginErrorInfo) *pluginv1.DeleteSettingResponse {
+			return &pluginv1.DeleteSettingResponse{Ok: false, Error: errInfo}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.DeleteSettingRequest) (*pluginv1.DeleteSettingResponse, error) {
+			return w.callback.DeleteSettingForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_list_settings",
+		func() *pluginv1.ListSettingsRequest { return &pluginv1.ListSettingsRequest{} },
+		func(errInfo *pluginv1.PluginErrorInfo) *pluginv1.ListSettingsResponse {
+			return &pluginv1.ListSettingsResponse{Error: errInfo}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ListSettingsRequest) (*pluginv1.ListSettingsResponse, error) {
+			return w.callback.ListSettingsForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_emit_plugin_log",
+		func() *pluginv1.EmitPluginLogRequest { return &pluginv1.EmitPluginLogRequest{} },
+		func(errInfo *pluginv1.PluginErrorInfo) *pluginv1.EmitPluginLogResponse {
+			return &pluginv1.EmitPluginLogResponse{Ok: false, Error: errInfo}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.EmitPluginLogRequest) (*pluginv1.EmitPluginLogResponse, error) {
+			return w.callback.EmitPluginLogForAuth(ctx, auth, req)
+		},
+	)
+
+	// Wave 1: 六大核心只读业务域（与 gRPC HostCallbackService 100% 共享 *ForAuth 处理器）。
+	w.registerWave1WasmHostBridges(builder)
+
+	// Wave 2: 统一事件订阅与受控会话投递。
+	w.registerWave2WasmHostBridges(builder)
+
+	// Wave 4: 经宿主独立审批屏障保护的两阶段文件写回与受控 Git 写操作。
+	w.registerWave4WasmHostBridges(builder)
+
 	_, err := builder.Instantiate(ctx)
 	return err
+}
+
+// registerWasmHostBridge 将任意强类型 HostCallbackService `*ForAuth` 处理器以零样板方式注册为
+// WASM `verdor` 宿主导入函数，确保 gRPC 与 WASM 100% 共享鉴权、作用域边界、脱敏投影与 PluginErrorInfo。
+func registerWasmHostBridge[Req proto.Message, Resp proto.Message](
+	w *WasmRuntime,
+	builder wazero.HostModuleBuilder,
+	exportName string,
+	newReq func() Req,
+	newErrResp func(*pluginv1.PluginErrorInfo) Resp,
+	handler func(context.Context, *PluginSessionAuth, Req) (Resp, error),
+) {
+	builder.NewFunctionBuilder().
+		WithFunc(func(callCtx context.Context, m api.Module, reqPtr, reqLen uint32) uint64 {
+			return w.handleHostBridge(callCtx, m, reqPtr, reqLen, func(auth *PluginSessionAuth, in []byte) (proto.Message, error) {
+				req := newReq()
+				if len(in) > 0 {
+					if err := proto.Unmarshal(in, req); err != nil {
+						return newErrResp(&pluginv1.PluginErrorInfo{
+							Code:    pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT,
+							Message: err.Error(),
+						}), nil
+					}
+				}
+				if w.callback == nil {
+					return newErrResp(&pluginv1.PluginErrorInfo{
+						Code:    pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE,
+						Message: "host callback unavailable",
+					}), nil
+				}
+				resp, err := handler(callCtx, auth, req)
+				if err != nil {
+					return newErrResp(extractPluginErr(err)), nil
+				}
+				return resp, nil
+			})
+		}).
+		Export(exportName)
 }
 
 func (w *WasmRuntime) handleHostBridge(

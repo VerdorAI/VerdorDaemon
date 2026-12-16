@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sync"
@@ -48,17 +49,20 @@ type BrokerConfig struct {
 	MarketSources        contracts.MarketSourceManager // 可选：市场源持久化管理器（为空时自动尝试从 ConfigManager 断言获取或退化为内存表）
 	MarketHTTPClient     *http.Client                  // 可选：市场目录与更新接口 HTTP 客户端（便于测试注入）
 	MarketDownloadClient *http.Client                  // 可选：市场包体下载 HTTP 客户端（便于测试注入）
+	Domains              HostDomainProviders           // 可选：由 internal/app 装配的窄领域读写与事件监听适配接口
 }
 
 // Broker 是 VerdorDaemon 的中央插件注册表、信任守卫与多运行时能力调度器，
 // 同时实现 [contracts.PluginToolRuntime] 与 [preview.PluginLinkCardResolver]。
 type Broker struct {
-	cfg      BrokerConfig     // 构造时注入的经纪人配置快照
-	grants   *GrantManager    // 基于哈希锁定与 Default-Deny 的授权管理器
-	callback *HostCallbackHub // 向外部插件暴露受控宿主能力的回调中心
-	grpcSup  *GrpcSupervisor  // 管理外部 go-grpc-plugins 子进程的监督器
-	wasmRT   *WasmRuntime     // 执行零信任 WASM 插件的进程内沙盒运行时
-	mcpAdapt *McpAdapter      // 映射并调度受管 MCP 服务器的适配器
+	cfg         BrokerConfig                // 构造时注入的经纪人配置快照
+	grants      *GrantManager               // 基于哈希锁定与 Default-Deny 的授权管理器
+	approvals   *PluginActionApprovalBroker // 独立于 YOLO 模式的宿主动作审批屏障
+	eventRouter *PluginEventRouter          // host.events@v1 统一事件路由器（含每插件邮箱与防循环）
+	callback    *HostCallbackHub            // 向外部插件暴露受控宿主能力的回调中心
+	grpcSup     *GrpcSupervisor             // 管理外部 go-grpc-plugins 子进程的监督器
+	wasmRT      *WasmRuntime                // 执行零信任 WASM 插件的进程内沙盒运行时
+	mcpAdapt    *McpAdapter                 // 映射并调度受管 MCP 服务器的适配器
 
 	mu       sync.RWMutex                   // 保护内置插件注册表 builtins 的读写锁
 	builtins map[string]*BuiltinPluginEntry // 按 pluginID 索引的官方内置插件表
@@ -73,7 +77,13 @@ type Broker struct {
 // 调用方在守护进程退出前应调用 [Broker.Close] 停止所有受管子进程、WASM 实例与本地回调监听器。
 func NewBroker(cfg BrokerConfig) *Broker {
 	grants := NewGrantManager(cfg.Store)
+	approvals := NewPluginActionApprovalBroker(cfg.Notices)
 	callback := NewHostCallbackHub(cfg.Notices, cfg.PromptSink, cfg.CallbackOptions...)
+	callback.SetActionApprovalBroker(approvals)
+	callback.SetDomainProviders(cfg.Domains)
+	callback.SetGrantRevisionChecker(func(workspaceRoot, pluginID string) uint64 {
+		return grants.CurrentRevision(context.Background(), workspaceRoot, pluginID)
+	})
 
 	grpcCfg := cfg.GrpcConfig
 	if grpcCfg.HostVersion == "" {
@@ -87,13 +97,22 @@ func NewBroker(cfg BrokerConfig) *Broker {
 	}
 
 	b := &Broker{
-		cfg:      cfg,
-		grants:   grants,
-		callback: callback,
-		wasmRT:   NewWasmRuntime(callback),
-		mcpAdapt: NewMcpAdapter(cfg.ConfigManager, cfg.McpInvoker),
-		builtins: make(map[string]*BuiltinPluginEntry),
+		cfg:       cfg,
+		grants:    grants,
+		approvals: approvals,
+		callback:  callback,
+		wasmRT:    NewWasmRuntime(callback),
+		mcpAdapt:  NewMcpAdapter(cfg.ConfigManager, cfg.McpInvoker),
+		builtins:  make(map[string]*BuiltinPluginEntry),
 	}
+
+	b.eventRouter = NewPluginEventRouter(b.dispatchPluginEvent)
+	b.eventRouter.SetWorkspaceWatcher(cfg.Domains.WorkspaceWatcher)
+	callback.SetEventRouter(b.eventRouter)
+
+	grants.SetOnGrantChanged(func(workspaceRoot, pluginID string, _ uint64) {
+		b.revokePluginRuntime(workspaceRoot, pluginID)
+	})
 
 	origTrip := grpcCfg.OnCircuitTrip
 	grpcCfg.OnCircuitTrip = func(pluginID, workspaceRoot, reason string) {
@@ -125,6 +144,68 @@ func (b *Broker) GrpcSupervisor() *GrpcSupervisor {
 	return b.grpcSup
 }
 
+// GrantManager 返回底层 [GrantManager] 实例，便于测试与外部装配核查授权修订号。
+func (b *Broker) GrantManager() *GrantManager {
+	return b.grants
+}
+
+// ActionApprovals 返回宿主独立的 [PluginActionApprovalBroker] 实例。
+func (b *Broker) ActionApprovals() *PluginActionApprovalBroker {
+	return b.approvals
+}
+
+// EventRouter 返回底层 [PluginEventRouter] 实例，供宿主通知总线桥接脱敏插件事件。
+func (b *Broker) EventRouter() *PluginEventRouter {
+	return b.eventRouter
+}
+
+func (b *Broker) revokePluginRuntime(workspaceRoot, pluginID string) {
+	if b.eventRouter != nil {
+		b.eventRouter.RevokePlugin(workspaceRoot, pluginID)
+	}
+	if b.callback != nil {
+		b.callback.RevokePluginTokens(workspaceRoot, pluginID)
+	}
+	if b.wasmRT != nil {
+		b.wasmRT.EvictPlugin(pluginID)
+	}
+	if b.approvals != nil {
+		b.approvals.RevokeByPlugin(pluginID)
+	}
+}
+
+func (b *Broker) dispatchPluginEvent(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.OnEventRequest) (*pluginv1.OnEventResponse, error) {
+	if auth == nil || auth.Manifest == nil {
+		return nil, errors.New("plugin auth is nil")
+	}
+	dp, err := b.findPlugin(ctx, auth.WorkspaceRoot, auth.PluginID)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.requireExecutable(dp); err != nil {
+		return nil, err
+	}
+	if dp.builtinServer != nil {
+		return dp.builtinServer.OnEvent(ctx, req)
+	}
+	switch dp.manifest.Runtime.Kind {
+	case "grpc":
+		client, _, err := b.grpcSup.EnsureClient(ctx, auth, dp.entrypoint)
+		if err != nil {
+			return nil, err
+		}
+		return client.OnEvent(ctx, req)
+	case "wasm":
+		var resp pluginv1.OnEventResponse
+		if err := b.wasmRT.Invoke(ctx, auth, dp.entrypoint, wasmFnOnEvent, req, &resp); err != nil {
+			return nil, err
+		}
+		return &resp, nil
+	default:
+		return &pluginv1.OnEventResponse{Ok: true}, nil
+	}
+}
+
 // RegisterBuiltin 注册官方内部插件（允许使用 `verdor-*` 等保留前缀），在清单校验通过后加入内置通道。
 func (b *Broker) RegisterBuiltin(entry BuiltinPluginEntry) error {
 	if entry.Manifest == nil || entry.Server == nil {
@@ -143,6 +224,11 @@ func (b *Broker) RegisterBuiltin(entry BuiltinPluginEntry) error {
 // 并聚合返回过程中产生的全部错误。
 func (b *Broker) Close() error {
 	var errs []error
+	if b.eventRouter != nil {
+		if err := b.eventRouter.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if b.grpcSup != nil {
 		if err := b.grpcSup.Close(); err != nil {
 			errs = append(errs, err)

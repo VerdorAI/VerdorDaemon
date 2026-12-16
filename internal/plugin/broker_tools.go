@@ -309,20 +309,34 @@ func readPluginMarketID(pluginDir string) string {
 	return sourceID + "/" + listingID
 }
 
+func (b *Broker) resolveAuthForCall(ctx context.Context, dp *discoveredPlugin, workspaceRoot, sessionID string) *PluginSessionAuth {
+	auth := dp.sessionAuth()
+	if strings.TrimSpace(sessionID) != "" {
+		auth.Scope.BoundSessionID = strings.TrimSpace(sessionID)
+	}
+	if resolver := b.callback.domainProviders().ScopeResolver; resolver != nil {
+		if scope, err := resolver.ResolveInvocationScope(ctx, workspaceRoot, sessionID); err == nil {
+			auth = auth.WithInvocationScope(scope)
+		}
+	}
+	return auth
+}
+
 func (b *Broker) dispatchCallTool(ctx context.Context, dp *discoveredPlugin, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
 	if dp.builtinServer != nil {
 		return dp.builtinServer.CallTool(ctx, req)
 	}
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
-		client, _, err := b.grpcSup.EnsureClient(ctx, dp.sessionAuth(), dp.entrypoint)
+		client, _, err := b.grpcSup.EnsureClient(ctx, auth, dp.entrypoint)
 		if err != nil {
 			return nil, err
 		}
 		return client.CallTool(ctx, req)
 	case "wasm":
 		var resp pluginv1.CallToolResponse
-		if err := b.wasmRT.Invoke(ctx, dp.sessionAuth(), dp.entrypoint, wasmFnCallTool, req, &resp); err != nil {
+		if err := b.wasmRT.Invoke(ctx, auth, dp.entrypoint, wasmFnCallTool, req, &resp); err != nil {
 			return nil, err
 		}
 		return &resp, nil
@@ -337,16 +351,17 @@ func (b *Broker) dispatchGetView(ctx context.Context, dp *discoveredPlugin, req 
 	if dp.builtinServer != nil {
 		return dp.builtinServer.GetView(ctx, req)
 	}
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
-		client, _, err := b.grpcSup.EnsureClient(ctx, dp.sessionAuth(), dp.entrypoint)
+		client, _, err := b.grpcSup.EnsureClient(ctx, auth, dp.entrypoint)
 		if err != nil {
 			return nil, err
 		}
 		return client.GetView(ctx, req)
 	case "wasm":
 		var resp pluginv1.GetViewResponse
-		if err := b.wasmRT.Invoke(ctx, dp.sessionAuth(), dp.entrypoint, wasmFnGetView, req, &resp); err != nil {
+		if err := b.wasmRT.Invoke(ctx, auth, dp.entrypoint, wasmFnGetView, req, &resp); err != nil {
 			return nil, err
 		}
 		return &resp, nil
@@ -359,16 +374,17 @@ func (b *Broker) dispatchInvokeAction(ctx context.Context, dp *discoveredPlugin,
 	if dp.builtinServer != nil {
 		return dp.builtinServer.InvokeAction(ctx, req)
 	}
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
-		client, _, err := b.grpcSup.EnsureClient(ctx, dp.sessionAuth(), dp.entrypoint)
+		client, _, err := b.grpcSup.EnsureClient(ctx, auth, dp.entrypoint)
 		if err != nil {
 			return nil, err
 		}
 		return client.InvokeAction(ctx, req)
 	case "wasm":
 		var resp pluginv1.InvokeActionResponse
-		if err := b.wasmRT.Invoke(ctx, dp.sessionAuth(), dp.entrypoint, wasmFnInvokeAction, req, &resp); err != nil {
+		if err := b.wasmRT.Invoke(ctx, auth, dp.entrypoint, wasmFnInvokeAction, req, &resp); err != nil {
 			return nil, err
 		}
 		return &resp, nil

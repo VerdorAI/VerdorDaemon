@@ -31,8 +31,9 @@ const (
 	MaxTuiFrameBytes       = 256 * 1024      // 单次 RenderTui 帧允许的最大 ANSI/UTF-8 字节长度（256 KiB）
 )
 
-// KnownOpenAbilities 枚举 spec/0005 冻结的 11 项开放能力标识符及其合法声明方向（provides 或 uses）。
+// KnownOpenAbilities 枚举 spec/0005 登记的全部 23 项开放能力标识符（首批 11 项 + 第二批域级聚合 12 项）及其合法声明方向（provides 或 uses）。
 var KnownOpenAbilities = map[string]string{
+	// 首批 11 项基础 Ability。
 	pluginsdk.AbilityAITools:      "provides",
 	pluginsdk.AbilityUIRightSide:  "provides",
 	pluginsdk.AbilityUISDUI:       "provides",
@@ -44,9 +45,24 @@ var KnownOpenAbilities = map[string]string{
 	pluginsdk.AbilityHostSecret:   "uses",
 	pluginsdk.AbilityHostSession:  "uses",
 	pluginsdk.AbilityHostUiEffect: "uses",
+
+	// 第二批 12 项域级聚合 Ability（spec/0005 §4.2）。
+	pluginsdk.AbilityHostStorage:         "uses",
+	pluginsdk.AbilityHostSessionRead:     "uses",
+	pluginsdk.AbilityHostSessionDelivery: "uses",
+	pluginsdk.AbilityHostWorkspace:       "uses",
+	pluginsdk.AbilityHostGit:             "uses",
+	pluginsdk.AbilityHostProject:         "uses",
+	pluginsdk.AbilityHostUsage:           "uses",
+	pluginsdk.AbilityHostCatalog:         "uses",
+	pluginsdk.AbilityHostEvents:          "uses",
+	pluginsdk.AbilityCommandSlash:        "provides",
+	pluginsdk.AbilityContextMention:      "provides",
+	pluginsdk.AbilityGitCommitMessage:    "provides",
 }
 
 // HostSupportedAbilities 列出当前 VerdorDaemon 版本支持并向插件握手返回的全部宿主能力清单。
+// 各波次新 Ability 可在此统一灰度开关或按波次独立回滚。
 var HostSupportedAbilities = []string{
 	pluginsdk.AbilityAITools,
 	pluginsdk.AbilityUIRightSide,
@@ -59,6 +75,108 @@ var HostSupportedAbilities = []string{
 	pluginsdk.AbilityHostSecret,
 	pluginsdk.AbilityHostSession,
 	pluginsdk.AbilityHostUiEffect,
+	pluginsdk.AbilityHostStorage,
+	pluginsdk.AbilityHostSessionRead,
+	pluginsdk.AbilityHostProject,
+	pluginsdk.AbilityHostWorkspace,
+	pluginsdk.AbilityHostGit,
+	pluginsdk.AbilityHostUsage,
+	pluginsdk.AbilityHostCatalog,
+	pluginsdk.AbilityHostEvents,
+	pluginsdk.AbilityHostSessionDelivery,
+	pluginsdk.AbilityCommandSlash,
+	pluginsdk.AbilityContextMention,
+	pluginsdk.AbilityGitCommitMessage,
+}
+
+// AllowedEventDomains 枚举 host.events@v1 允许显式订阅的 13 个事件域（10+1 核心只读域与 2 个脱敏元数据观测域），严禁 events:* 通配符。
+var AllowedEventDomains = map[string]struct{}{
+	"events:session":    {},
+	"events:runtime":    {},
+	"events:turn":       {},
+	"events:delivery":   {},
+	"events:subsession": {},
+	"events:workspace":  {},
+	"events:project":    {},
+	"events:usage":      {},
+	"events:quota":      {},
+	"events:catalog":    {},
+	"events:background": {},
+	"events:approval":   {},
+	"events:tool":       {},
+}
+
+// IsSensitivePermission 报告 perm 是否属于 spec/0005 §6.1 与 design/0014 §7.1 规定的敏感业务权限。
+// 所有敏感权限对全局插件与工作区插件统一实行 Default-Deny，必须由用户显式授权。
+func IsSensitivePermission(perm string) bool {
+	p := strings.ToLower(strings.TrimSpace(perm))
+	switch {
+	case strings.HasPrefix(p, "workspace:"),
+		strings.HasPrefix(p, "git:"),
+		strings.HasPrefix(p, "project:"),
+		strings.HasPrefix(p, "session:"),
+		strings.HasPrefix(p, "subsession:"),
+		strings.HasPrefix(p, "usage:"),
+		strings.HasPrefix(p, "quota:"),
+		strings.HasPrefix(p, "skills:"),
+		strings.HasPrefix(p, "mcp:"),
+		strings.HasPrefix(p, "background:"),
+		strings.HasPrefix(p, "events:"):
+		return true
+	default:
+		return false
+	}
+}
+
+// IsHighRiskPermission 报告 perm 是否属于可产生写副作用或主动投递的高危权限（宿主独立审批屏障保护）。
+func IsHighRiskPermission(perm string) bool {
+	switch strings.ToLower(strings.TrimSpace(perm)) {
+	case "workspace:write", "workspace:create",
+		"git:stage", "git:commit", "git:worktree_create",
+		"session:deliver", "session:send":
+		return true
+	default:
+		return false
+	}
+}
+
+// ClassifyPermissionRisk 返回权限的风险等级标签："high_risk"、"sensitive" 或 "standard"。
+func ClassifyPermissionRisk(perm string) string {
+	if IsHighRiskPermission(perm) {
+		return "high_risk"
+	}
+	if IsSensitivePermission(perm) {
+		return "sensitive"
+	}
+	return "standard"
+}
+
+// FilterNonSensitivePermissions 仅保留非敏感基础权限，用于全局插件无显式授权记录时的最小安全基线。
+func FilterNonSensitivePermissions(perms []string) []string {
+	if len(perms) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(perms))
+	for _, p := range perms {
+		if !IsSensitivePermission(p) && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// FilterSensitivePermissions 提取权限列表中的全部敏感业务权限（去重保序）。
+func FilterSensitivePermissions(perms []string) []string {
+	if len(perms) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(perms))
+	for _, p := range perms {
+		if IsSensitivePermission(p) && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ==============================
@@ -366,6 +484,16 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 		}
 		if dir, known := KnownOpenAbilities[ab]; known && dir != "uses" {
 			return fmt.Errorf("ability %q must be declared under abilities.provides, not uses", ab)
+		}
+	}
+
+	for _, perm := range m.Permissions {
+		trimmed := strings.TrimSpace(perm)
+		if trimmed == "" {
+			return errors.New("manifest permissions must not contain empty entries")
+		}
+		if strings.EqualFold(trimmed, "events:*") || (strings.HasPrefix(strings.ToLower(trimmed), "events:") && strings.Contains(trimmed, "*")) {
+			return fmt.Errorf("wildcard event permission %q is forbidden; declare explicit event domains", perm)
 		}
 	}
 

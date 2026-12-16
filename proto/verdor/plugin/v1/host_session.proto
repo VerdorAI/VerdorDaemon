@@ -1,0 +1,212 @@
+syntax = "proto3";
+
+package verdor.plugin.v1;
+
+import "verdor/plugin/v1/errors.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1;pluginv1";
+
+// -----------------------------------------------------------------------------
+// host.session_read@v1 (strictly isolated from legacy host.session@v1)
+// -----------------------------------------------------------------------------
+
+message GetSessionContextRequest {
+  // Optional: defaults to InvocationScope.BoundSessionID. Cross-scope session IDs
+  // are rejected with PLUGIN_ERROR_CODE_SCOPE_MISMATCH.
+  string session_id = 1;
+}
+
+// PluginSessionContext is a redacted, read-only projection of session metadata.
+// Physical paths, raw messages, thinking blocks, raw approval payloads, and
+// external harness session IDs are intentionally omitted.
+message PluginSessionContext {
+  string session_id = 1;
+  string project_id = 2;
+  string title = 3;
+  string provider_id = 4;
+  string model_id = 5;
+  string status = 6;
+  string control_mode = 7;
+  bool archived = 8;
+  bool pinned = 9;
+  uint64 turn_count = 10;
+  int64 created_unix_ms = 11;
+  int64 updated_unix_ms = 12;
+  repeated string tags = 13;
+  string parent_session_id = 14;
+  uint32 subsession_depth = 15;
+}
+
+message GetSessionContextResponse {
+  PluginSessionContext context = 1;
+  PluginErrorInfo error = 2;
+}
+
+message GetSessionRuntimeStateRequest {
+  string session_id = 1;
+}
+
+message PluginSessionRuntimeState {
+  string session_id = 1;
+  string phase = 2;
+  bool is_running = 3;
+  string active_turn_id = 4;
+  uint32 pending_approval_count = 5;
+  uint32 queued_delivery_count = 6;
+  string control_mode = 7;
+  string steer_capability = 8;
+  int64 updated_unix_ms = 9;
+}
+
+message GetSessionRuntimeStateResponse {
+  PluginSessionRuntimeState state = 1;
+  PluginErrorInfo error = 2;
+}
+
+message ListScopedSessionsRequest {
+  bool include_archived = 1;
+  uint32 limit = 2;
+  string cursor = 3;
+}
+
+message PluginSessionSummary {
+  string session_id = 1;
+  string project_id = 2;
+  string title = 3;
+  string status = 4;
+  bool is_running = 5;
+  bool archived = 6;
+  bool pinned = 7;
+  int64 updated_unix_ms = 8;
+  string parent_session_id = 9;
+}
+
+message ListScopedSessionsResponse {
+  repeated PluginSessionSummary sessions = 1;
+  string next_cursor = 2;
+  PluginErrorInfo error = 3;
+}
+
+message GetSessionRecapRequest {
+  string session_id = 1;
+}
+
+message PluginSessionRecap {
+  string session_id = 1;
+  string summary = 2;
+  repeated string highlights = 3;
+  uint64 covered_turn_count = 4;
+  int64 generated_unix_ms = 5;
+}
+
+message GetSessionRecapResponse {
+  bool found = 1;
+  PluginSessionRecap recap = 2;
+  PluginErrorInfo error = 3;
+}
+
+message ListSessionCommandsRequest {
+  string session_id = 1;
+}
+
+message PluginVisibleCommand {
+  string name = 1;
+  string description = 2;
+  string category = 3;
+  string source = 4;
+}
+
+message ListSessionCommandsResponse {
+  repeated PluginVisibleCommand commands = 1;
+  PluginErrorInfo error = 2;
+}
+
+message ListSubSessionsRequest {
+  string parent_session_id = 1;
+  uint32 limit = 2;
+}
+
+message PluginSubSessionSummary {
+  string session_id = 1;
+  string parent_session_id = 2;
+  uint32 depth = 3;
+  string state = 4;
+  string provider_id = 5;
+  string spawn_purpose = 6;
+  int64 created_unix_ms = 7;
+  int64 updated_unix_ms = 8;
+}
+
+message ListSubSessionsResponse {
+  repeated PluginSubSessionSummary subsessions = 1;
+  PluginErrorInfo error = 2;
+}
+
+// -----------------------------------------------------------------------------
+// host.session_delivery@v1 (AUTO / ENQUEUE only; never SEND_NOW / REPLY)
+// -----------------------------------------------------------------------------
+
+enum PluginDeliveryIntent {
+  PLUGIN_DELIVERY_INTENT_UNSPECIFIED = 0;
+  PLUGIN_DELIVERY_INTENT_AUTO = 1;
+  PLUGIN_DELIVERY_INTENT_ENQUEUE = 2;
+}
+
+message DeliverSessionTurnRequest {
+  string session_id = 1;
+  string prompt = 2;
+  repeated string mentions = 3;
+  PluginDeliveryIntent intent = 4;
+  // Required plugin-scoped idempotency key to prevent duplicate delivery.
+  string idempotency_key = 5;
+  // Optional pre-approved Host Action approval ID when host policy requires confirmation.
+  string approval_id = 6;
+}
+
+message DeliverSessionTurnResponse {
+  bool ok = 1;
+  string delivery_id = 2;
+  string turn_id = 3;
+  string status = 4;
+  bool deduplicated = 5;
+  PluginErrorInfo error = 6;
+}
+
+message GetDeliveryResultRequest {
+  string session_id = 1;
+  string delivery_id = 2;
+  string idempotency_key = 3;
+}
+
+message GetDeliveryResultResponse {
+  bool found = 1;
+  string delivery_id = 2;
+  string idempotency_key = 3;
+  string turn_id = 4;
+  string status = 5;
+  string failure_reason = 6;
+  int64 created_unix_ms = 7;
+  int64 updated_unix_ms = 8;
+  PluginErrorInfo error = 9;
+}
+
+message GetDeliveryQueueRequest {
+  string session_id = 1;
+}
+
+message PluginOwnedDeliveryItem {
+  string delivery_id = 1;
+  string idempotency_key = 2;
+  string status = 3;
+  uint32 position = 4;
+  int64 created_unix_ms = 5;
+}
+
+// GetDeliveryQueueResponse exposes full metadata only for items owned by the
+// calling plugin; items from other sources are redacted to aggregate counts.
+message GetDeliveryQueueResponse {
+  uint32 total_queued = 1;
+  uint32 other_queued_count = 2;
+  repeated PluginOwnedDeliveryItem own_items = 3;
+  PluginErrorInfo error = 4;
+}

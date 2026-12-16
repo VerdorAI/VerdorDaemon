@@ -1,0 +1,131 @@
+syntax = "proto3";
+
+package verdor.plugin.v1;
+
+import "verdor/plugin/v1/errors.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1;pluginv1";
+
+// -----------------------------------------------------------------------------
+// host.catalog@v1 (cached host ecosystem metadata; strips MCP launch args/env,
+// background raw commands, physical paths, and PTY output)
+// -----------------------------------------------------------------------------
+
+message GetHostCatalogRequest {}
+
+message PluginHarnessInfo {
+  string harness_id = 1;
+  string display_name = 2;
+  string kind = 3;
+  bool available = 4;
+  bool supports_native_steer = 5;
+}
+
+message PluginProviderCatalogEntry {
+  string provider_id = 1;
+  string display_name = 2;
+  bool configured = 3;
+  repeated string cached_model_ids = 4;
+}
+
+message GetHostCatalogResponse {
+  string host_version = 1;
+  uint32 host_protocol_version = 2;
+  repeated string supported_abilities = 3;
+  repeated PluginHarnessInfo harnesses = 4;
+  repeated PluginProviderCatalogEntry providers = 5;
+  PluginErrorInfo error = 6;
+}
+
+message ResolveModelMetadataRequest {
+  string provider_id = 1;
+  string model_id = 2;
+}
+
+message PluginModelMetadata {
+  string provider_id = 1;
+  string model_id = 2;
+  string display_name = 3;
+  uint64 context_window = 4;
+  uint64 max_output_tokens = 5;
+  bool supports_vision = 6;
+  bool supports_tools = 7;
+  bool supports_reasoning = 8;
+}
+
+message ResolveModelMetadataResponse {
+  bool found = 1;
+  PluginModelMetadata metadata = 2;
+  PluginErrorInfo error = 3;
+}
+
+message ListAvailableSkillsRequest {
+  string session_id = 1;
+  string query = 2;
+  uint32 limit = 3;
+}
+
+message PluginSkillSummary {
+  string name = 1;
+  string description = 2;
+  string scope = 3;
+  string source_id = 4;
+}
+
+message ListAvailableSkillsResponse {
+  repeated PluginSkillSummary skills = 1;
+  PluginErrorInfo error = 2;
+}
+
+message ReadSkillResourceRequest {
+  string session_id = 1;
+  string skill_name = 2;
+  uint32 max_bytes = 3;
+}
+
+message ReadSkillResourceResponse {
+  bool found = 1;
+  string skill_name = 2;
+  string content = 3;
+  bool truncated = 4;
+  PluginErrorInfo error = 5;
+}
+
+message ListMcpCatalogRequest {}
+
+// PluginMcpServerSummary exposes read-only health and tool names while strictly
+// omitting transport targets, command args, env vars, and raw error details.
+message PluginMcpServerSummary {
+  string name = 1;
+  string origin_kind = 2;
+  string health_status = 3;
+  bool enabled = 4;
+  repeated string tool_names = 5;
+}
+
+message ListMcpCatalogResponse {
+  repeated PluginMcpServerSummary servers = 1;
+  PluginErrorInfo error = 2;
+}
+
+message ListBackgroundTaskStatusRequest {
+  string session_id = 1;
+  bool include_completed = 2;
+}
+
+// PluginBackgroundTaskStatus strips raw command strings, physical working dirs,
+// and PTY output bytes.
+message PluginBackgroundTaskStatus {
+  string task_id = 1;
+  string session_id = 2;
+  string label = 3;
+  string status = 4;
+  int32 exit_code = 5;
+  int64 started_unix_ms = 6;
+  int64 finished_unix_ms = 7;
+}
+
+message ListBackgroundTaskStatusResponse {
+  repeated PluginBackgroundTaskStatus tasks = 1;
+  PluginErrorInfo error = 2;
+}

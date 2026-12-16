@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package verdor.plugin.v1;
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1;pluginv1";
+
+// PluginErrorCode defines structured, runtime-agnostic error codes shared between
+// gRPC HostCallbackService status details and WASM linear-memory responses.
+enum PluginErrorCode {
+  PLUGIN_ERROR_CODE_UNSPECIFIED = 0;
+  PLUGIN_ERROR_CODE_PERMISSION_DENIED = 1;
+  PLUGIN_ERROR_CODE_SCOPE_MISMATCH = 2;
+  PLUGIN_ERROR_CODE_CONFLICT = 3;
+  PLUGIN_ERROR_CODE_RATE_LIMITED = 4;
+  PLUGIN_ERROR_CODE_APPROVAL_REQUIRED = 5;
+  PLUGIN_ERROR_CODE_QUOTA_EXCEEDED = 6;
+  PLUGIN_ERROR_CODE_NOT_FOUND = 7;
+  PLUGIN_ERROR_CODE_INVALID_ARGUMENT = 8;
+  PLUGIN_ERROR_CODE_UNAVAILABLE = 9;
+  PLUGIN_ERROR_CODE_INTERNAL = 10;
+}
+
+// PluginErrorInfo carries structured error metadata aligned with design/0014 §7.1.
+message PluginErrorInfo {
+  PluginErrorCode code = 1;
+  string message = 2;
+  int64 retry_after_ms = 3;
+  string approval_id = 4;
+  string detail_json = 5;
+}

@@ -45,6 +45,7 @@ message NoticeFrame {
     HarnessCatalogChangedNotice harness_catalog_changed = 28;
     RepoLibraryChangedNotice repo_library_changed = 29;
     BrowserControlStateNotice browser_control_state = 30;
+    PluginActionApprovalNotice plugin_action_approval = 31;
   }
 }
 
@@ -150,6 +151,11 @@ message PluginStateChangedNotice {
   bool enabled = 5;
   string reason = 6;
   string manifest_hash = 7;
+  uint64 grant_revision = 8;
+}
+
+message PluginActionApprovalNotice {
+  PluginActionApprovalInfo approval = 1;
 }
 
 message PluginUiEffectNotice {

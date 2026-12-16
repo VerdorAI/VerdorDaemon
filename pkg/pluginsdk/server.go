@@ -208,6 +208,60 @@ func (s *Server) GetBoardStatus(ctx context.Context, req *pluginv1.GetBoardStatu
 	return s.cfg.BoardStatus.GetBoardStatus(ctx, s.Host(), req)
 }
 
+// OnEvent 将宿主事件路由器推送的脱敏事件批次委派给已注册的 [EventProvider]。
+func (s *Server) OnEvent(ctx context.Context, req *pluginv1.OnEventRequest) (*pluginv1.OnEventResponse, error) {
+	if s.cfg.Events == nil {
+		var last uint64
+		for _, ev := range req.GetEvents() {
+			if ev.GetCursor() > last {
+				last = ev.GetCursor()
+			}
+		}
+		return &pluginv1.OnEventResponse{Ok: true, AckCursor: last}, nil
+	}
+	return s.cfg.Events.OnEvent(ctx, s.Host(), req)
+}
+
+// ListSlashCommands 将斜杠命令发现委派给已注册的 [SlashCommandProvider]。
+func (s *Server) ListSlashCommands(ctx context.Context, req *pluginv1.ListSlashCommandsRequest) (*pluginv1.ListSlashCommandsResponse, error) {
+	if s.cfg.SlashCommands == nil {
+		return &pluginv1.ListSlashCommandsResponse{}, nil
+	}
+	return s.cfg.SlashCommands.ListSlashCommands(ctx, s.Host(), req)
+}
+
+// InvokeSlashCommand 将斜杠命令执行委派给已注册的 [SlashCommandProvider]。
+func (s *Server) InvokeSlashCommand(ctx context.Context, req *pluginv1.InvokeSlashCommandRequest) (*pluginv1.InvokeSlashCommandResponse, error) {
+	if s.cfg.SlashCommands == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not provide command.slash@v1")
+	}
+	return s.cfg.SlashCommands.InvokeSlashCommand(ctx, s.Host(), req)
+}
+
+// CompletePluginMention 将外部资源 @-Mention 补全委派给已注册的 [MentionProvider]。
+func (s *Server) CompletePluginMention(ctx context.Context, req *pluginv1.CompletePluginMentionRequest) (*pluginv1.CompletePluginMentionResponse, error) {
+	if s.cfg.Mentions == nil {
+		return &pluginv1.CompletePluginMentionResponse{}, nil
+	}
+	return s.cfg.Mentions.CompletePluginMention(ctx, s.Host(), req)
+}
+
+// ResolvePluginMention 将选中的 @-Mention 展开预览委派给已注册的 [MentionProvider]。
+func (s *Server) ResolvePluginMention(ctx context.Context, req *pluginv1.ResolvePluginMentionRequest) (*pluginv1.ResolvePluginMentionResponse, error) {
+	if s.cfg.Mentions == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not provide context.mention@v1")
+	}
+	return s.cfg.Mentions.ResolvePluginMention(ctx, s.Host(), req)
+}
+
+// SuggestCommitMessage 将提交说明草稿生成委派给已注册的 [CommitMessageProvider]。
+func (s *Server) SuggestCommitMessage(ctx context.Context, req *pluginv1.SuggestCommitMessageRequest) (*pluginv1.SuggestCommitMessageResponse, error) {
+	if s.cfg.CommitMessage == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not provide git.commit_message@v1")
+	}
+	return s.cfg.CommitMessage.SuggestCommitMessage(ctx, s.Host(), req)
+}
+
 // ==============================
 // 私有能力推导辅助函数
 // ==============================
@@ -231,6 +285,15 @@ func collectProvidedAbilities(cfg ServeConfig) []string {
 	}
 	if cfg.BoardStatus != nil {
 		provided = append(provided, AbilityBoardStatus)
+	}
+	if cfg.SlashCommands != nil {
+		provided = append(provided, AbilityCommandSlash)
+	}
+	if cfg.Mentions != nil {
+		provided = append(provided, AbilityContextMention)
+	}
+	if cfg.CommitMessage != nil {
+		provided = append(provided, AbilityGitCommitMessage)
 	}
 	return provided
 }

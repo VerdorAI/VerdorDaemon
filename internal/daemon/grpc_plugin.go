@@ -14,6 +14,21 @@ type BrowserCookieSyncServer interface {
 	BrowserImportCookies(ctx context.Context, req *corev1.BrowserImportCookiesRequest) (*corev1.BrowserImportCookiesResponse, error)
 }
 
+// PluginApprovalServer 抽象宿主独立插件动作审批屏障向 [PluginServer] 暴露的 RPC（design/0014 §7.1.4）。
+type PluginApprovalServer interface {
+	ListPendingPluginApprovals(ctx context.Context, req *corev1.ListPendingPluginApprovalsRequest) (*corev1.ListPendingPluginApprovalsResponse, error)
+	ResolvePluginApproval(ctx context.Context, req *corev1.ResolvePluginApprovalRequest) (*corev1.ResolvePluginApprovalResponse, error)
+}
+
+// PluginInteractiveServer 抽象协议级零新 UI 骨架交互扩展（command.slash@v1 / context.mention@v1 / git.commit_message@v1）。
+type PluginInteractiveServer interface {
+	ListPluginSlashCommands(ctx context.Context, req *corev1.ListPluginSlashCommandsRequest) (*corev1.ListPluginSlashCommandsResponse, error)
+	InvokePluginSlashCommand(ctx context.Context, req *corev1.InvokePluginSlashCommandRequest) (*corev1.InvokePluginSlashCommandResponse, error)
+	CompletePluginMention(ctx context.Context, req *corev1.CompletePluginMentionRequest) (*corev1.CompletePluginMentionResponse, error)
+	ResolvePluginMention(ctx context.Context, req *corev1.ResolvePluginMentionRequest) (*corev1.ResolvePluginMentionResponse, error)
+	SuggestPluginCommitMessage(ctx context.Context, req *corev1.SuggestPluginCommitMessageRequest) (*corev1.SuggestPluginCommitMessageResponse, error)
+}
+
 // PluginMarketServer 抽象插件多源市场引擎向 [PluginServer] 暴露的 8 个市场 RPC（design/0037）。
 type PluginMarketServer interface {
 	// ListMarketSources 返回已配置的市场源列表及运行态同步摘要。
@@ -282,4 +297,60 @@ func (s *PluginServer) CheckMarketUpdates(ctx context.Context, req *corev1.Check
 		return nil, err
 	}
 	return ms.CheckMarketUpdates(ctx, req)
+}
+
+// ListPendingPluginApprovals 列举当前待用户审批的宿主插件写操作单。
+func (s *PluginServer) ListPendingPluginApprovals(ctx context.Context, req *corev1.ListPendingPluginApprovalsRequest) (*corev1.ListPendingPluginApprovalsResponse, error) {
+	if ap, ok := s.runtime.(PluginApprovalServer); ok && ap != nil {
+		return ap.ListPendingPluginApprovals(ctx, req)
+	}
+	return &corev1.ListPendingPluginApprovalsResponse{}, nil
+}
+
+// ResolvePluginApproval 提交用户对插件宿主受控动作的批准或拒绝决议。
+func (s *PluginServer) ResolvePluginApproval(ctx context.Context, req *corev1.ResolvePluginApprovalRequest) (*corev1.ResolvePluginApprovalResponse, error) {
+	if ap, ok := s.runtime.(PluginApprovalServer); ok && ap != nil {
+		return ap.ResolvePluginApproval(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin approval service unavailable")
+}
+
+// ListPluginSlashCommands 汇总已启用插件注册的命名空间斜杠命令。
+func (s *PluginServer) ListPluginSlashCommands(ctx context.Context, req *corev1.ListPluginSlashCommandsRequest) (*corev1.ListPluginSlashCommandsResponse, error) {
+	if iv, ok := s.runtime.(PluginInteractiveServer); ok && iv != nil {
+		return iv.ListPluginSlashCommands(ctx, req)
+	}
+	return &corev1.ListPluginSlashCommandsResponse{}, nil
+}
+
+// InvokePluginSlashCommand 执行已启用插件的命名空间斜杠命令。
+func (s *PluginServer) InvokePluginSlashCommand(ctx context.Context, req *corev1.InvokePluginSlashCommandRequest) (*corev1.InvokePluginSlashCommandResponse, error) {
+	if iv, ok := s.runtime.(PluginInteractiveServer); ok && iv != nil {
+		return iv.InvokePluginSlashCommand(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin slash command service unavailable")
+}
+
+// CompletePluginMention 汇总已启用插件贡献的 @-Mention 候选列表。
+func (s *PluginServer) CompletePluginMention(ctx context.Context, req *corev1.CompletePluginMentionRequest) (*corev1.CompletePluginMentionResponse, error) {
+	if iv, ok := s.runtime.(PluginInteractiveServer); ok && iv != nil {
+		return iv.CompletePluginMention(ctx, req)
+	}
+	return &corev1.CompletePluginMentionResponse{}, nil
+}
+
+// ResolvePluginMention 展开选中的插件 @-Mention 供用户预览后插入正文。
+func (s *PluginServer) ResolvePluginMention(ctx context.Context, req *corev1.ResolvePluginMentionRequest) (*corev1.ResolvePluginMentionResponse, error) {
+	if iv, ok := s.runtime.(PluginInteractiveServer); ok && iv != nil {
+		return iv.ResolvePluginMention(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin mention service unavailable")
+}
+
+// SuggestPluginCommitMessage 调用 git.commit_message@v1 插件生成提交说明草稿。
+func (s *PluginServer) SuggestPluginCommitMessage(ctx context.Context, req *corev1.SuggestPluginCommitMessageRequest) (*corev1.SuggestPluginCommitMessageResponse, error) {
+	if iv, ok := s.runtime.(PluginInteractiveServer); ok && iv != nil {
+		return iv.SuggestPluginCommitMessage(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin commit message service unavailable")
 }

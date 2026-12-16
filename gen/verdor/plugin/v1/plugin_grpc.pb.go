@@ -19,14 +19,20 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	VerdorPluginService_Handshake_FullMethodName       = "/verdor.plugin.v1.VerdorPluginService/Handshake"
-	VerdorPluginService_HealthCheck_FullMethodName     = "/verdor.plugin.v1.VerdorPluginService/HealthCheck"
-	VerdorPluginService_CallTool_FullMethodName        = "/verdor.plugin.v1.VerdorPluginService/CallTool"
-	VerdorPluginService_GetView_FullMethodName         = "/verdor.plugin.v1.VerdorPluginService/GetView"
-	VerdorPluginService_InvokeAction_FullMethodName    = "/verdor.plugin.v1.VerdorPluginService/InvokeAction"
-	VerdorPluginService_RenderTui_FullMethodName       = "/verdor.plugin.v1.VerdorPluginService/RenderTui"
-	VerdorPluginService_ResolveLinkCard_FullMethodName = "/verdor.plugin.v1.VerdorPluginService/ResolveLinkCard"
-	VerdorPluginService_GetBoardStatus_FullMethodName  = "/verdor.plugin.v1.VerdorPluginService/GetBoardStatus"
+	VerdorPluginService_Handshake_FullMethodName             = "/verdor.plugin.v1.VerdorPluginService/Handshake"
+	VerdorPluginService_HealthCheck_FullMethodName           = "/verdor.plugin.v1.VerdorPluginService/HealthCheck"
+	VerdorPluginService_CallTool_FullMethodName              = "/verdor.plugin.v1.VerdorPluginService/CallTool"
+	VerdorPluginService_GetView_FullMethodName               = "/verdor.plugin.v1.VerdorPluginService/GetView"
+	VerdorPluginService_InvokeAction_FullMethodName          = "/verdor.plugin.v1.VerdorPluginService/InvokeAction"
+	VerdorPluginService_RenderTui_FullMethodName             = "/verdor.plugin.v1.VerdorPluginService/RenderTui"
+	VerdorPluginService_ResolveLinkCard_FullMethodName       = "/verdor.plugin.v1.VerdorPluginService/ResolveLinkCard"
+	VerdorPluginService_GetBoardStatus_FullMethodName        = "/verdor.plugin.v1.VerdorPluginService/GetBoardStatus"
+	VerdorPluginService_OnEvent_FullMethodName               = "/verdor.plugin.v1.VerdorPluginService/OnEvent"
+	VerdorPluginService_ListSlashCommands_FullMethodName     = "/verdor.plugin.v1.VerdorPluginService/ListSlashCommands"
+	VerdorPluginService_InvokeSlashCommand_FullMethodName    = "/verdor.plugin.v1.VerdorPluginService/InvokeSlashCommand"
+	VerdorPluginService_CompletePluginMention_FullMethodName = "/verdor.plugin.v1.VerdorPluginService/CompletePluginMention"
+	VerdorPluginService_ResolvePluginMention_FullMethodName  = "/verdor.plugin.v1.VerdorPluginService/ResolvePluginMention"
+	VerdorPluginService_SuggestCommitMessage_FullMethodName  = "/verdor.plugin.v1.VerdorPluginService/SuggestCommitMessage"
 )
 
 // VerdorPluginServiceClient is the client API for VerdorPluginService service.
@@ -44,6 +50,14 @@ type VerdorPluginServiceClient interface {
 	RenderTui(ctx context.Context, in *RenderTuiRequest, opts ...grpc.CallOption) (*RenderTuiResponse, error)
 	ResolveLinkCard(ctx context.Context, in *ResolveLinkCardRequest, opts ...grpc.CallOption) (*ResolveLinkCardResponse, error)
 	GetBoardStatus(ctx context.Context, in *GetBoardStatusRequest, opts ...grpc.CallOption) (*GetBoardStatusResponse, error)
+	// Wave 2: host.events@v1 async event batch delivery.
+	OnEvent(ctx context.Context, in *OnEventRequest, opts ...grpc.CallOption) (*OnEventResponse, error)
+	// Wave 3: protocol-level zero-new-UI interactive extensions.
+	ListSlashCommands(ctx context.Context, in *ListSlashCommandsRequest, opts ...grpc.CallOption) (*ListSlashCommandsResponse, error)
+	InvokeSlashCommand(ctx context.Context, in *InvokeSlashCommandRequest, opts ...grpc.CallOption) (*InvokeSlashCommandResponse, error)
+	CompletePluginMention(ctx context.Context, in *CompletePluginMentionRequest, opts ...grpc.CallOption) (*CompletePluginMentionResponse, error)
+	ResolvePluginMention(ctx context.Context, in *ResolvePluginMentionRequest, opts ...grpc.CallOption) (*ResolvePluginMentionResponse, error)
+	SuggestCommitMessage(ctx context.Context, in *SuggestCommitMessageRequest, opts ...grpc.CallOption) (*SuggestCommitMessageResponse, error)
 }
 
 type verdorPluginServiceClient struct {
@@ -134,6 +148,66 @@ func (c *verdorPluginServiceClient) GetBoardStatus(ctx context.Context, in *GetB
 	return out, nil
 }
 
+func (c *verdorPluginServiceClient) OnEvent(ctx context.Context, in *OnEventRequest, opts ...grpc.CallOption) (*OnEventResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OnEventResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_OnEvent_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) ListSlashCommands(ctx context.Context, in *ListSlashCommandsRequest, opts ...grpc.CallOption) (*ListSlashCommandsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListSlashCommandsResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_ListSlashCommands_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) InvokeSlashCommand(ctx context.Context, in *InvokeSlashCommandRequest, opts ...grpc.CallOption) (*InvokeSlashCommandResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InvokeSlashCommandResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_InvokeSlashCommand_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) CompletePluginMention(ctx context.Context, in *CompletePluginMentionRequest, opts ...grpc.CallOption) (*CompletePluginMentionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompletePluginMentionResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_CompletePluginMention_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) ResolvePluginMention(ctx context.Context, in *ResolvePluginMentionRequest, opts ...grpc.CallOption) (*ResolvePluginMentionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolvePluginMentionResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_ResolvePluginMention_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) SuggestCommitMessage(ctx context.Context, in *SuggestCommitMessageRequest, opts ...grpc.CallOption) (*SuggestCommitMessageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SuggestCommitMessageResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_SuggestCommitMessage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // VerdorPluginServiceServer is the server API for VerdorPluginService service.
 // All implementations must embed UnimplementedVerdorPluginServiceServer
 // for forward compatibility.
@@ -149,6 +223,14 @@ type VerdorPluginServiceServer interface {
 	RenderTui(context.Context, *RenderTuiRequest) (*RenderTuiResponse, error)
 	ResolveLinkCard(context.Context, *ResolveLinkCardRequest) (*ResolveLinkCardResponse, error)
 	GetBoardStatus(context.Context, *GetBoardStatusRequest) (*GetBoardStatusResponse, error)
+	// Wave 2: host.events@v1 async event batch delivery.
+	OnEvent(context.Context, *OnEventRequest) (*OnEventResponse, error)
+	// Wave 3: protocol-level zero-new-UI interactive extensions.
+	ListSlashCommands(context.Context, *ListSlashCommandsRequest) (*ListSlashCommandsResponse, error)
+	InvokeSlashCommand(context.Context, *InvokeSlashCommandRequest) (*InvokeSlashCommandResponse, error)
+	CompletePluginMention(context.Context, *CompletePluginMentionRequest) (*CompletePluginMentionResponse, error)
+	ResolvePluginMention(context.Context, *ResolvePluginMentionRequest) (*ResolvePluginMentionResponse, error)
+	SuggestCommitMessage(context.Context, *SuggestCommitMessageRequest) (*SuggestCommitMessageResponse, error)
 	mustEmbedUnimplementedVerdorPluginServiceServer()
 }
 
@@ -182,6 +264,24 @@ func (UnimplementedVerdorPluginServiceServer) ResolveLinkCard(context.Context, *
 }
 func (UnimplementedVerdorPluginServiceServer) GetBoardStatus(context.Context, *GetBoardStatusRequest) (*GetBoardStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetBoardStatus not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) OnEvent(context.Context, *OnEventRequest) (*OnEventResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method OnEvent not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) ListSlashCommands(context.Context, *ListSlashCommandsRequest) (*ListSlashCommandsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListSlashCommands not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) InvokeSlashCommand(context.Context, *InvokeSlashCommandRequest) (*InvokeSlashCommandResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InvokeSlashCommand not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) CompletePluginMention(context.Context, *CompletePluginMentionRequest) (*CompletePluginMentionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompletePluginMention not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) ResolvePluginMention(context.Context, *ResolvePluginMentionRequest) (*ResolvePluginMentionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolvePluginMention not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) SuggestCommitMessage(context.Context, *SuggestCommitMessageRequest) (*SuggestCommitMessageResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SuggestCommitMessage not implemented")
 }
 func (UnimplementedVerdorPluginServiceServer) mustEmbedUnimplementedVerdorPluginServiceServer() {}
 func (UnimplementedVerdorPluginServiceServer) testEmbeddedByValue()                             {}
@@ -348,6 +448,114 @@ func _VerdorPluginService_GetBoardStatus_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VerdorPluginService_OnEvent_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OnEventRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).OnEvent(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_OnEvent_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).OnEvent(ctx, req.(*OnEventRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_ListSlashCommands_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSlashCommandsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).ListSlashCommands(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_ListSlashCommands_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).ListSlashCommands(ctx, req.(*ListSlashCommandsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_InvokeSlashCommand_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InvokeSlashCommandRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).InvokeSlashCommand(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_InvokeSlashCommand_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).InvokeSlashCommand(ctx, req.(*InvokeSlashCommandRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_CompletePluginMention_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompletePluginMentionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).CompletePluginMention(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_CompletePluginMention_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).CompletePluginMention(ctx, req.(*CompletePluginMentionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_ResolvePluginMention_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolvePluginMentionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).ResolvePluginMention(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_ResolvePluginMention_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).ResolvePluginMention(ctx, req.(*ResolvePluginMentionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_SuggestCommitMessage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SuggestCommitMessageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).SuggestCommitMessage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_SuggestCommitMessage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).SuggestCommitMessage(ctx, req.(*SuggestCommitMessageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // VerdorPluginService_ServiceDesc is the grpc.ServiceDesc for VerdorPluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -387,17 +595,75 @@ var VerdorPluginService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "GetBoardStatus",
 			Handler:    _VerdorPluginService_GetBoardStatus_Handler,
 		},
+		{
+			MethodName: "OnEvent",
+			Handler:    _VerdorPluginService_OnEvent_Handler,
+		},
+		{
+			MethodName: "ListSlashCommands",
+			Handler:    _VerdorPluginService_ListSlashCommands_Handler,
+		},
+		{
+			MethodName: "InvokeSlashCommand",
+			Handler:    _VerdorPluginService_InvokeSlashCommand_Handler,
+		},
+		{
+			MethodName: "CompletePluginMention",
+			Handler:    _VerdorPluginService_CompletePluginMention_Handler,
+		},
+		{
+			MethodName: "ResolvePluginMention",
+			Handler:    _VerdorPluginService_ResolvePluginMention_Handler,
+		},
+		{
+			MethodName: "SuggestCommitMessage",
+			Handler:    _VerdorPluginService_SuggestCommitMessage_Handler,
+		},
 	},
 	Streams:  []grpc.StreamDesc{},
 	Metadata: "verdor/plugin/v1/plugin.proto",
 }
 
 const (
-	HostCallbackService_HttpFetch_FullMethodName         = "/verdor.plugin.v1.HostCallbackService/HttpFetch"
-	HostCallbackService_GetSecret_FullMethodName         = "/verdor.plugin.v1.HostCallbackService/GetSecret"
-	HostCallbackService_GetSetting_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/GetSetting"
-	HostCallbackService_EmitUiEffect_FullMethodName      = "/verdor.plugin.v1.HostCallbackService/EmitUiEffect"
-	HostCallbackService_SendSessionPrompt_FullMethodName = "/verdor.plugin.v1.HostCallbackService/SendSessionPrompt"
+	HostCallbackService_HttpFetch_FullMethodName                  = "/verdor.plugin.v1.HostCallbackService/HttpFetch"
+	HostCallbackService_GetSecret_FullMethodName                  = "/verdor.plugin.v1.HostCallbackService/GetSecret"
+	HostCallbackService_GetSetting_FullMethodName                 = "/verdor.plugin.v1.HostCallbackService/GetSetting"
+	HostCallbackService_EmitUiEffect_FullMethodName               = "/verdor.plugin.v1.HostCallbackService/EmitUiEffect"
+	HostCallbackService_SendSessionPrompt_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/SendSessionPrompt"
+	HostCallbackService_SetSetting_FullMethodName                 = "/verdor.plugin.v1.HostCallbackService/SetSetting"
+	HostCallbackService_DeleteSetting_FullMethodName              = "/verdor.plugin.v1.HostCallbackService/DeleteSetting"
+	HostCallbackService_ListSettings_FullMethodName               = "/verdor.plugin.v1.HostCallbackService/ListSettings"
+	HostCallbackService_EmitPluginLog_FullMethodName              = "/verdor.plugin.v1.HostCallbackService/EmitPluginLog"
+	HostCallbackService_GetSessionContext_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/GetSessionContext"
+	HostCallbackService_GetSessionRuntimeState_FullMethodName     = "/verdor.plugin.v1.HostCallbackService/GetSessionRuntimeState"
+	HostCallbackService_ListScopedSessions_FullMethodName         = "/verdor.plugin.v1.HostCallbackService/ListScopedSessions"
+	HostCallbackService_GetSessionRecap_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/GetSessionRecap"
+	HostCallbackService_ListSessionCommands_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/ListSessionCommands"
+	HostCallbackService_ListSubSessions_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/ListSubSessions"
+	HostCallbackService_GetProjectTopology_FullMethodName         = "/verdor.plugin.v1.HostCallbackService/GetProjectTopology"
+	HostCallbackService_ListWorkspaceDirectory_FullMethodName     = "/verdor.plugin.v1.HostCallbackService/ListWorkspaceDirectory"
+	HostCallbackService_ReadWorkspaceFile_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/ReadWorkspaceFile"
+	HostCallbackService_CompleteWorkspaceMention_FullMethodName   = "/verdor.plugin.v1.HostCallbackService/CompleteWorkspaceMention"
+	HostCallbackService_ProposeWorkspaceEdit_FullMethodName       = "/verdor.plugin.v1.HostCallbackService/ProposeWorkspaceEdit"
+	HostCallbackService_ApplyApprovedWorkspaceEdit_FullMethodName = "/verdor.plugin.v1.HostCallbackService/ApplyApprovedWorkspaceEdit"
+	HostCallbackService_GetGitSummary_FullMethodName              = "/verdor.plugin.v1.HostCallbackService/GetGitSummary"
+	HostCallbackService_GetWorkspaceFileDiff_FullMethodName       = "/verdor.plugin.v1.HostCallbackService/GetWorkspaceFileDiff"
+	HostCallbackService_ListWorktreeTopology_FullMethodName       = "/verdor.plugin.v1.HostCallbackService/ListWorktreeTopology"
+	HostCallbackService_RequestGitOperation_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/RequestGitOperation"
+	HostCallbackService_GetUsageSummary_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/GetUsageSummary"
+	HostCallbackService_GetProviderQuota_FullMethodName           = "/verdor.plugin.v1.HostCallbackService/GetProviderQuota"
+	HostCallbackService_RequestQuotaRefresh_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/RequestQuotaRefresh"
+	HostCallbackService_GetHostCatalog_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/GetHostCatalog"
+	HostCallbackService_ResolveModelMetadata_FullMethodName       = "/verdor.plugin.v1.HostCallbackService/ResolveModelMetadata"
+	HostCallbackService_ListAvailableSkills_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/ListAvailableSkills"
+	HostCallbackService_ReadSkillResource_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/ReadSkillResource"
+	HostCallbackService_ListMcpCatalog_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/ListMcpCatalog"
+	HostCallbackService_ListBackgroundTaskStatus_FullMethodName   = "/verdor.plugin.v1.HostCallbackService/ListBackgroundTaskStatus"
+	HostCallbackService_UpdateEventSubscription_FullMethodName    = "/verdor.plugin.v1.HostCallbackService/UpdateEventSubscription"
+	HostCallbackService_GetEventRecoveryState_FullMethodName      = "/verdor.plugin.v1.HostCallbackService/GetEventRecoveryState"
+	HostCallbackService_DeliverSessionTurn_FullMethodName         = "/verdor.plugin.v1.HostCallbackService/DeliverSessionTurn"
+	HostCallbackService_GetDeliveryResult_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/GetDeliveryResult"
+	HostCallbackService_GetDeliveryQueue_FullMethodName           = "/verdor.plugin.v1.HostCallbackService/GetDeliveryQueue"
 )
 
 // HostCallbackServiceClient is the client API for HostCallbackService service.
@@ -405,13 +671,57 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // HostCallbackService is exposed by VerdorDaemon to plugins over an authenticated
-// per-session callback channel. Every RPC enforces manifest.json permissions.
+// per-session callback channel. Every RPC enforces manifest.json permissions and
+// InvocationScope boundaries.
 type HostCallbackServiceClient interface {
+	// Wave 0 / Legacy v1 baseline callbacks.
 	HttpFetch(ctx context.Context, in *HttpFetchRequest, opts ...grpc.CallOption) (*HttpFetchResponse, error)
 	GetSecret(ctx context.Context, in *GetSecretRequest, opts ...grpc.CallOption) (*GetSecretResponse, error)
 	GetSetting(ctx context.Context, in *GetSettingRequest, opts ...grpc.CallOption) (*GetSettingResponse, error)
 	EmitUiEffect(ctx context.Context, in *EmitUiEffectRequest, opts ...grpc.CallOption) (*EmitUiEffectResponse, error)
 	SendSessionPrompt(ctx context.Context, in *SendSessionPromptRequest, opts ...grpc.CallOption) (*SendSessionPromptResponse, error)
+	// Wave 0: host.storage@v1 & structured plugin logging.
+	SetSetting(ctx context.Context, in *SetSettingRequest, opts ...grpc.CallOption) (*SetSettingResponse, error)
+	DeleteSetting(ctx context.Context, in *DeleteSettingRequest, opts ...grpc.CallOption) (*DeleteSettingResponse, error)
+	ListSettings(ctx context.Context, in *ListSettingsRequest, opts ...grpc.CallOption) (*ListSettingsResponse, error)
+	EmitPluginLog(ctx context.Context, in *EmitPluginLogRequest, opts ...grpc.CallOption) (*EmitPluginLogResponse, error)
+	// Wave 1: host.session_read@v1.
+	GetSessionContext(ctx context.Context, in *GetSessionContextRequest, opts ...grpc.CallOption) (*GetSessionContextResponse, error)
+	GetSessionRuntimeState(ctx context.Context, in *GetSessionRuntimeStateRequest, opts ...grpc.CallOption) (*GetSessionRuntimeStateResponse, error)
+	ListScopedSessions(ctx context.Context, in *ListScopedSessionsRequest, opts ...grpc.CallOption) (*ListScopedSessionsResponse, error)
+	GetSessionRecap(ctx context.Context, in *GetSessionRecapRequest, opts ...grpc.CallOption) (*GetSessionRecapResponse, error)
+	ListSessionCommands(ctx context.Context, in *ListSessionCommandsRequest, opts ...grpc.CallOption) (*ListSessionCommandsResponse, error)
+	ListSubSessions(ctx context.Context, in *ListSubSessionsRequest, opts ...grpc.CallOption) (*ListSubSessionsResponse, error)
+	// Wave 1: host.project@v1.
+	GetProjectTopology(ctx context.Context, in *GetProjectTopologyRequest, opts ...grpc.CallOption) (*GetProjectTopologyResponse, error)
+	// Wave 1 & Wave 4: host.workspace@v1.
+	ListWorkspaceDirectory(ctx context.Context, in *ListWorkspaceDirectoryRequest, opts ...grpc.CallOption) (*ListWorkspaceDirectoryResponse, error)
+	ReadWorkspaceFile(ctx context.Context, in *ReadWorkspaceFileRequest, opts ...grpc.CallOption) (*ReadWorkspaceFileResponse, error)
+	CompleteWorkspaceMention(ctx context.Context, in *CompleteWorkspaceMentionRequest, opts ...grpc.CallOption) (*CompleteWorkspaceMentionResponse, error)
+	ProposeWorkspaceEdit(ctx context.Context, in *ProposeWorkspaceEditRequest, opts ...grpc.CallOption) (*ProposeWorkspaceEditResponse, error)
+	ApplyApprovedWorkspaceEdit(ctx context.Context, in *ApplyApprovedWorkspaceEditRequest, opts ...grpc.CallOption) (*ApplyApprovedWorkspaceEditResponse, error)
+	// Wave 1 & Wave 4: host.git@v1.
+	GetGitSummary(ctx context.Context, in *GetGitSummaryRequest, opts ...grpc.CallOption) (*GetGitSummaryResponse, error)
+	GetWorkspaceFileDiff(ctx context.Context, in *GetWorkspaceFileDiffRequest, opts ...grpc.CallOption) (*GetWorkspaceFileDiffResponse, error)
+	ListWorktreeTopology(ctx context.Context, in *ListWorktreeTopologyRequest, opts ...grpc.CallOption) (*ListWorktreeTopologyResponse, error)
+	RequestGitOperation(ctx context.Context, in *RequestGitOperationRequest, opts ...grpc.CallOption) (*RequestGitOperationResponse, error)
+	// Wave 1: host.usage@v1.
+	GetUsageSummary(ctx context.Context, in *GetUsageSummaryRequest, opts ...grpc.CallOption) (*GetUsageSummaryResponse, error)
+	GetProviderQuota(ctx context.Context, in *GetProviderQuotaRequest, opts ...grpc.CallOption) (*GetProviderQuotaResponse, error)
+	RequestQuotaRefresh(ctx context.Context, in *RequestQuotaRefreshRequest, opts ...grpc.CallOption) (*RequestQuotaRefreshResponse, error)
+	// Wave 1: host.catalog@v1.
+	GetHostCatalog(ctx context.Context, in *GetHostCatalogRequest, opts ...grpc.CallOption) (*GetHostCatalogResponse, error)
+	ResolveModelMetadata(ctx context.Context, in *ResolveModelMetadataRequest, opts ...grpc.CallOption) (*ResolveModelMetadataResponse, error)
+	ListAvailableSkills(ctx context.Context, in *ListAvailableSkillsRequest, opts ...grpc.CallOption) (*ListAvailableSkillsResponse, error)
+	ReadSkillResource(ctx context.Context, in *ReadSkillResourceRequest, opts ...grpc.CallOption) (*ReadSkillResourceResponse, error)
+	ListMcpCatalog(ctx context.Context, in *ListMcpCatalogRequest, opts ...grpc.CallOption) (*ListMcpCatalogResponse, error)
+	ListBackgroundTaskStatus(ctx context.Context, in *ListBackgroundTaskStatusRequest, opts ...grpc.CallOption) (*ListBackgroundTaskStatusResponse, error)
+	// Wave 2: host.events@v1 & host.session_delivery@v1.
+	UpdateEventSubscription(ctx context.Context, in *UpdateEventSubscriptionRequest, opts ...grpc.CallOption) (*UpdateEventSubscriptionResponse, error)
+	GetEventRecoveryState(ctx context.Context, in *GetEventRecoveryStateRequest, opts ...grpc.CallOption) (*GetEventRecoveryStateResponse, error)
+	DeliverSessionTurn(ctx context.Context, in *DeliverSessionTurnRequest, opts ...grpc.CallOption) (*DeliverSessionTurnResponse, error)
+	GetDeliveryResult(ctx context.Context, in *GetDeliveryResultRequest, opts ...grpc.CallOption) (*GetDeliveryResultResponse, error)
+	GetDeliveryQueue(ctx context.Context, in *GetDeliveryQueueRequest, opts ...grpc.CallOption) (*GetDeliveryQueueResponse, error)
 }
 
 type hostCallbackServiceClient struct {
@@ -472,18 +782,402 @@ func (c *hostCallbackServiceClient) SendSessionPrompt(ctx context.Context, in *S
 	return out, nil
 }
 
+func (c *hostCallbackServiceClient) SetSetting(ctx context.Context, in *SetSettingRequest, opts ...grpc.CallOption) (*SetSettingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetSettingResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_SetSetting_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) DeleteSetting(ctx context.Context, in *DeleteSettingRequest, opts ...grpc.CallOption) (*DeleteSettingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteSettingResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_DeleteSetting_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListSettings(ctx context.Context, in *ListSettingsRequest, opts ...grpc.CallOption) (*ListSettingsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListSettingsResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListSettings_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) EmitPluginLog(ctx context.Context, in *EmitPluginLogRequest, opts ...grpc.CallOption) (*EmitPluginLogResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EmitPluginLogResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_EmitPluginLog_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetSessionContext(ctx context.Context, in *GetSessionContextRequest, opts ...grpc.CallOption) (*GetSessionContextResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSessionContextResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetSessionContext_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetSessionRuntimeState(ctx context.Context, in *GetSessionRuntimeStateRequest, opts ...grpc.CallOption) (*GetSessionRuntimeStateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSessionRuntimeStateResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetSessionRuntimeState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListScopedSessions(ctx context.Context, in *ListScopedSessionsRequest, opts ...grpc.CallOption) (*ListScopedSessionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListScopedSessionsResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListScopedSessions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetSessionRecap(ctx context.Context, in *GetSessionRecapRequest, opts ...grpc.CallOption) (*GetSessionRecapResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSessionRecapResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetSessionRecap_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListSessionCommands(ctx context.Context, in *ListSessionCommandsRequest, opts ...grpc.CallOption) (*ListSessionCommandsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListSessionCommandsResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListSessionCommands_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListSubSessions(ctx context.Context, in *ListSubSessionsRequest, opts ...grpc.CallOption) (*ListSubSessionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListSubSessionsResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListSubSessions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetProjectTopology(ctx context.Context, in *GetProjectTopologyRequest, opts ...grpc.CallOption) (*GetProjectTopologyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetProjectTopologyResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetProjectTopology_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListWorkspaceDirectory(ctx context.Context, in *ListWorkspaceDirectoryRequest, opts ...grpc.CallOption) (*ListWorkspaceDirectoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListWorkspaceDirectoryResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListWorkspaceDirectory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ReadWorkspaceFile(ctx context.Context, in *ReadWorkspaceFileRequest, opts ...grpc.CallOption) (*ReadWorkspaceFileResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadWorkspaceFileResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ReadWorkspaceFile_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) CompleteWorkspaceMention(ctx context.Context, in *CompleteWorkspaceMentionRequest, opts ...grpc.CallOption) (*CompleteWorkspaceMentionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompleteWorkspaceMentionResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_CompleteWorkspaceMention_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ProposeWorkspaceEdit(ctx context.Context, in *ProposeWorkspaceEditRequest, opts ...grpc.CallOption) (*ProposeWorkspaceEditResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ProposeWorkspaceEditResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ProposeWorkspaceEdit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ApplyApprovedWorkspaceEdit(ctx context.Context, in *ApplyApprovedWorkspaceEditRequest, opts ...grpc.CallOption) (*ApplyApprovedWorkspaceEditResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplyApprovedWorkspaceEditResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ApplyApprovedWorkspaceEdit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetGitSummary(ctx context.Context, in *GetGitSummaryRequest, opts ...grpc.CallOption) (*GetGitSummaryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetGitSummaryResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetGitSummary_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetWorkspaceFileDiff(ctx context.Context, in *GetWorkspaceFileDiffRequest, opts ...grpc.CallOption) (*GetWorkspaceFileDiffResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetWorkspaceFileDiffResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetWorkspaceFileDiff_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListWorktreeTopology(ctx context.Context, in *ListWorktreeTopologyRequest, opts ...grpc.CallOption) (*ListWorktreeTopologyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListWorktreeTopologyResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListWorktreeTopology_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) RequestGitOperation(ctx context.Context, in *RequestGitOperationRequest, opts ...grpc.CallOption) (*RequestGitOperationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RequestGitOperationResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_RequestGitOperation_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetUsageSummary(ctx context.Context, in *GetUsageSummaryRequest, opts ...grpc.CallOption) (*GetUsageSummaryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetUsageSummaryResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetUsageSummary_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetProviderQuota(ctx context.Context, in *GetProviderQuotaRequest, opts ...grpc.CallOption) (*GetProviderQuotaResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetProviderQuotaResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetProviderQuota_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) RequestQuotaRefresh(ctx context.Context, in *RequestQuotaRefreshRequest, opts ...grpc.CallOption) (*RequestQuotaRefreshResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RequestQuotaRefreshResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_RequestQuotaRefresh_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetHostCatalog(ctx context.Context, in *GetHostCatalogRequest, opts ...grpc.CallOption) (*GetHostCatalogResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetHostCatalogResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetHostCatalog_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ResolveModelMetadata(ctx context.Context, in *ResolveModelMetadataRequest, opts ...grpc.CallOption) (*ResolveModelMetadataResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveModelMetadataResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ResolveModelMetadata_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListAvailableSkills(ctx context.Context, in *ListAvailableSkillsRequest, opts ...grpc.CallOption) (*ListAvailableSkillsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListAvailableSkillsResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListAvailableSkills_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ReadSkillResource(ctx context.Context, in *ReadSkillResourceRequest, opts ...grpc.CallOption) (*ReadSkillResourceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadSkillResourceResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ReadSkillResource_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListMcpCatalog(ctx context.Context, in *ListMcpCatalogRequest, opts ...grpc.CallOption) (*ListMcpCatalogResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListMcpCatalogResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListMcpCatalog_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListBackgroundTaskStatus(ctx context.Context, in *ListBackgroundTaskStatusRequest, opts ...grpc.CallOption) (*ListBackgroundTaskStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListBackgroundTaskStatusResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListBackgroundTaskStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) UpdateEventSubscription(ctx context.Context, in *UpdateEventSubscriptionRequest, opts ...grpc.CallOption) (*UpdateEventSubscriptionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateEventSubscriptionResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_UpdateEventSubscription_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetEventRecoveryState(ctx context.Context, in *GetEventRecoveryStateRequest, opts ...grpc.CallOption) (*GetEventRecoveryStateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetEventRecoveryStateResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetEventRecoveryState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) DeliverSessionTurn(ctx context.Context, in *DeliverSessionTurnRequest, opts ...grpc.CallOption) (*DeliverSessionTurnResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeliverSessionTurnResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_DeliverSessionTurn_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetDeliveryResult(ctx context.Context, in *GetDeliveryResultRequest, opts ...grpc.CallOption) (*GetDeliveryResultResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetDeliveryResultResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetDeliveryResult_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetDeliveryQueue(ctx context.Context, in *GetDeliveryQueueRequest, opts ...grpc.CallOption) (*GetDeliveryQueueResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetDeliveryQueueResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetDeliveryQueue_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // HostCallbackServiceServer is the server API for HostCallbackService service.
 // All implementations must embed UnimplementedHostCallbackServiceServer
 // for forward compatibility.
 //
 // HostCallbackService is exposed by VerdorDaemon to plugins over an authenticated
-// per-session callback channel. Every RPC enforces manifest.json permissions.
+// per-session callback channel. Every RPC enforces manifest.json permissions and
+// InvocationScope boundaries.
 type HostCallbackServiceServer interface {
+	// Wave 0 / Legacy v1 baseline callbacks.
 	HttpFetch(context.Context, *HttpFetchRequest) (*HttpFetchResponse, error)
 	GetSecret(context.Context, *GetSecretRequest) (*GetSecretResponse, error)
 	GetSetting(context.Context, *GetSettingRequest) (*GetSettingResponse, error)
 	EmitUiEffect(context.Context, *EmitUiEffectRequest) (*EmitUiEffectResponse, error)
 	SendSessionPrompt(context.Context, *SendSessionPromptRequest) (*SendSessionPromptResponse, error)
+	// Wave 0: host.storage@v1 & structured plugin logging.
+	SetSetting(context.Context, *SetSettingRequest) (*SetSettingResponse, error)
+	DeleteSetting(context.Context, *DeleteSettingRequest) (*DeleteSettingResponse, error)
+	ListSettings(context.Context, *ListSettingsRequest) (*ListSettingsResponse, error)
+	EmitPluginLog(context.Context, *EmitPluginLogRequest) (*EmitPluginLogResponse, error)
+	// Wave 1: host.session_read@v1.
+	GetSessionContext(context.Context, *GetSessionContextRequest) (*GetSessionContextResponse, error)
+	GetSessionRuntimeState(context.Context, *GetSessionRuntimeStateRequest) (*GetSessionRuntimeStateResponse, error)
+	ListScopedSessions(context.Context, *ListScopedSessionsRequest) (*ListScopedSessionsResponse, error)
+	GetSessionRecap(context.Context, *GetSessionRecapRequest) (*GetSessionRecapResponse, error)
+	ListSessionCommands(context.Context, *ListSessionCommandsRequest) (*ListSessionCommandsResponse, error)
+	ListSubSessions(context.Context, *ListSubSessionsRequest) (*ListSubSessionsResponse, error)
+	// Wave 1: host.project@v1.
+	GetProjectTopology(context.Context, *GetProjectTopologyRequest) (*GetProjectTopologyResponse, error)
+	// Wave 1 & Wave 4: host.workspace@v1.
+	ListWorkspaceDirectory(context.Context, *ListWorkspaceDirectoryRequest) (*ListWorkspaceDirectoryResponse, error)
+	ReadWorkspaceFile(context.Context, *ReadWorkspaceFileRequest) (*ReadWorkspaceFileResponse, error)
+	CompleteWorkspaceMention(context.Context, *CompleteWorkspaceMentionRequest) (*CompleteWorkspaceMentionResponse, error)
+	ProposeWorkspaceEdit(context.Context, *ProposeWorkspaceEditRequest) (*ProposeWorkspaceEditResponse, error)
+	ApplyApprovedWorkspaceEdit(context.Context, *ApplyApprovedWorkspaceEditRequest) (*ApplyApprovedWorkspaceEditResponse, error)
+	// Wave 1 & Wave 4: host.git@v1.
+	GetGitSummary(context.Context, *GetGitSummaryRequest) (*GetGitSummaryResponse, error)
+	GetWorkspaceFileDiff(context.Context, *GetWorkspaceFileDiffRequest) (*GetWorkspaceFileDiffResponse, error)
+	ListWorktreeTopology(context.Context, *ListWorktreeTopologyRequest) (*ListWorktreeTopologyResponse, error)
+	RequestGitOperation(context.Context, *RequestGitOperationRequest) (*RequestGitOperationResponse, error)
+	// Wave 1: host.usage@v1.
+	GetUsageSummary(context.Context, *GetUsageSummaryRequest) (*GetUsageSummaryResponse, error)
+	GetProviderQuota(context.Context, *GetProviderQuotaRequest) (*GetProviderQuotaResponse, error)
+	RequestQuotaRefresh(context.Context, *RequestQuotaRefreshRequest) (*RequestQuotaRefreshResponse, error)
+	// Wave 1: host.catalog@v1.
+	GetHostCatalog(context.Context, *GetHostCatalogRequest) (*GetHostCatalogResponse, error)
+	ResolveModelMetadata(context.Context, *ResolveModelMetadataRequest) (*ResolveModelMetadataResponse, error)
+	ListAvailableSkills(context.Context, *ListAvailableSkillsRequest) (*ListAvailableSkillsResponse, error)
+	ReadSkillResource(context.Context, *ReadSkillResourceRequest) (*ReadSkillResourceResponse, error)
+	ListMcpCatalog(context.Context, *ListMcpCatalogRequest) (*ListMcpCatalogResponse, error)
+	ListBackgroundTaskStatus(context.Context, *ListBackgroundTaskStatusRequest) (*ListBackgroundTaskStatusResponse, error)
+	// Wave 2: host.events@v1 & host.session_delivery@v1.
+	UpdateEventSubscription(context.Context, *UpdateEventSubscriptionRequest) (*UpdateEventSubscriptionResponse, error)
+	GetEventRecoveryState(context.Context, *GetEventRecoveryStateRequest) (*GetEventRecoveryStateResponse, error)
+	DeliverSessionTurn(context.Context, *DeliverSessionTurnRequest) (*DeliverSessionTurnResponse, error)
+	GetDeliveryResult(context.Context, *GetDeliveryResultRequest) (*GetDeliveryResultResponse, error)
+	GetDeliveryQueue(context.Context, *GetDeliveryQueueRequest) (*GetDeliveryQueueResponse, error)
 	mustEmbedUnimplementedHostCallbackServiceServer()
 }
 
@@ -508,6 +1202,108 @@ func (UnimplementedHostCallbackServiceServer) EmitUiEffect(context.Context, *Emi
 }
 func (UnimplementedHostCallbackServiceServer) SendSessionPrompt(context.Context, *SendSessionPromptRequest) (*SendSessionPromptResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SendSessionPrompt not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) SetSetting(context.Context, *SetSettingRequest) (*SetSettingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetSetting not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) DeleteSetting(context.Context, *DeleteSettingRequest) (*DeleteSettingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteSetting not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListSettings(context.Context, *ListSettingsRequest) (*ListSettingsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListSettings not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) EmitPluginLog(context.Context, *EmitPluginLogRequest) (*EmitPluginLogResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EmitPluginLog not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetSessionContext(context.Context, *GetSessionContextRequest) (*GetSessionContextResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSessionContext not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetSessionRuntimeState(context.Context, *GetSessionRuntimeStateRequest) (*GetSessionRuntimeStateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSessionRuntimeState not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListScopedSessions(context.Context, *ListScopedSessionsRequest) (*ListScopedSessionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListScopedSessions not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetSessionRecap(context.Context, *GetSessionRecapRequest) (*GetSessionRecapResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSessionRecap not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListSessionCommands(context.Context, *ListSessionCommandsRequest) (*ListSessionCommandsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListSessionCommands not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListSubSessions(context.Context, *ListSubSessionsRequest) (*ListSubSessionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListSubSessions not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetProjectTopology(context.Context, *GetProjectTopologyRequest) (*GetProjectTopologyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetProjectTopology not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListWorkspaceDirectory(context.Context, *ListWorkspaceDirectoryRequest) (*ListWorkspaceDirectoryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListWorkspaceDirectory not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ReadWorkspaceFile(context.Context, *ReadWorkspaceFileRequest) (*ReadWorkspaceFileResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadWorkspaceFile not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) CompleteWorkspaceMention(context.Context, *CompleteWorkspaceMentionRequest) (*CompleteWorkspaceMentionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteWorkspaceMention not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ProposeWorkspaceEdit(context.Context, *ProposeWorkspaceEditRequest) (*ProposeWorkspaceEditResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ProposeWorkspaceEdit not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ApplyApprovedWorkspaceEdit(context.Context, *ApplyApprovedWorkspaceEditRequest) (*ApplyApprovedWorkspaceEditResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplyApprovedWorkspaceEdit not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetGitSummary(context.Context, *GetGitSummaryRequest) (*GetGitSummaryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetGitSummary not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetWorkspaceFileDiff(context.Context, *GetWorkspaceFileDiffRequest) (*GetWorkspaceFileDiffResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetWorkspaceFileDiff not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListWorktreeTopology(context.Context, *ListWorktreeTopologyRequest) (*ListWorktreeTopologyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListWorktreeTopology not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) RequestGitOperation(context.Context, *RequestGitOperationRequest) (*RequestGitOperationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RequestGitOperation not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetUsageSummary(context.Context, *GetUsageSummaryRequest) (*GetUsageSummaryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetUsageSummary not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetProviderQuota(context.Context, *GetProviderQuotaRequest) (*GetProviderQuotaResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetProviderQuota not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) RequestQuotaRefresh(context.Context, *RequestQuotaRefreshRequest) (*RequestQuotaRefreshResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RequestQuotaRefresh not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetHostCatalog(context.Context, *GetHostCatalogRequest) (*GetHostCatalogResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetHostCatalog not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ResolveModelMetadata(context.Context, *ResolveModelMetadataRequest) (*ResolveModelMetadataResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveModelMetadata not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListAvailableSkills(context.Context, *ListAvailableSkillsRequest) (*ListAvailableSkillsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListAvailableSkills not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ReadSkillResource(context.Context, *ReadSkillResourceRequest) (*ReadSkillResourceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadSkillResource not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListMcpCatalog(context.Context, *ListMcpCatalogRequest) (*ListMcpCatalogResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListMcpCatalog not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListBackgroundTaskStatus(context.Context, *ListBackgroundTaskStatusRequest) (*ListBackgroundTaskStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListBackgroundTaskStatus not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) UpdateEventSubscription(context.Context, *UpdateEventSubscriptionRequest) (*UpdateEventSubscriptionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateEventSubscription not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetEventRecoveryState(context.Context, *GetEventRecoveryStateRequest) (*GetEventRecoveryStateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetEventRecoveryState not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) DeliverSessionTurn(context.Context, *DeliverSessionTurnRequest) (*DeliverSessionTurnResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeliverSessionTurn not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetDeliveryResult(context.Context, *GetDeliveryResultRequest) (*GetDeliveryResultResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetDeliveryResult not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetDeliveryQueue(context.Context, *GetDeliveryQueueRequest) (*GetDeliveryQueueResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetDeliveryQueue not implemented")
 }
 func (UnimplementedHostCallbackServiceServer) mustEmbedUnimplementedHostCallbackServiceServer() {}
 func (UnimplementedHostCallbackServiceServer) testEmbeddedByValue()                             {}
@@ -620,6 +1416,618 @@ func _HostCallbackService_SendSessionPrompt_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostCallbackService_SetSetting_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetSettingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).SetSetting(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_SetSetting_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).SetSetting(ctx, req.(*SetSettingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_DeleteSetting_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteSettingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).DeleteSetting(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_DeleteSetting_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).DeleteSetting(ctx, req.(*DeleteSettingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListSettings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSettingsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListSettings(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListSettings_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListSettings(ctx, req.(*ListSettingsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_EmitPluginLog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EmitPluginLogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).EmitPluginLog(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_EmitPluginLog_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).EmitPluginLog(ctx, req.(*EmitPluginLogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetSessionContext_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSessionContextRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetSessionContext(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetSessionContext_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetSessionContext(ctx, req.(*GetSessionContextRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetSessionRuntimeState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSessionRuntimeStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetSessionRuntimeState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetSessionRuntimeState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetSessionRuntimeState(ctx, req.(*GetSessionRuntimeStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListScopedSessions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListScopedSessionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListScopedSessions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListScopedSessions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListScopedSessions(ctx, req.(*ListScopedSessionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetSessionRecap_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSessionRecapRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetSessionRecap(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetSessionRecap_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetSessionRecap(ctx, req.(*GetSessionRecapRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListSessionCommands_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSessionCommandsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListSessionCommands(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListSessionCommands_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListSessionCommands(ctx, req.(*ListSessionCommandsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListSubSessions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSubSessionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListSubSessions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListSubSessions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListSubSessions(ctx, req.(*ListSubSessionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetProjectTopology_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetProjectTopologyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetProjectTopology(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetProjectTopology_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetProjectTopology(ctx, req.(*GetProjectTopologyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListWorkspaceDirectory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListWorkspaceDirectoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListWorkspaceDirectory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListWorkspaceDirectory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListWorkspaceDirectory(ctx, req.(*ListWorkspaceDirectoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ReadWorkspaceFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadWorkspaceFileRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ReadWorkspaceFile(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ReadWorkspaceFile_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ReadWorkspaceFile(ctx, req.(*ReadWorkspaceFileRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_CompleteWorkspaceMention_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompleteWorkspaceMentionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).CompleteWorkspaceMention(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_CompleteWorkspaceMention_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).CompleteWorkspaceMention(ctx, req.(*CompleteWorkspaceMentionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ProposeWorkspaceEdit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProposeWorkspaceEditRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ProposeWorkspaceEdit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ProposeWorkspaceEdit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ProposeWorkspaceEdit(ctx, req.(*ProposeWorkspaceEditRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ApplyApprovedWorkspaceEdit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyApprovedWorkspaceEditRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ApplyApprovedWorkspaceEdit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ApplyApprovedWorkspaceEdit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ApplyApprovedWorkspaceEdit(ctx, req.(*ApplyApprovedWorkspaceEditRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetGitSummary_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetGitSummaryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetGitSummary(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetGitSummary_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetGitSummary(ctx, req.(*GetGitSummaryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetWorkspaceFileDiff_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWorkspaceFileDiffRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetWorkspaceFileDiff(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetWorkspaceFileDiff_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetWorkspaceFileDiff(ctx, req.(*GetWorkspaceFileDiffRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListWorktreeTopology_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListWorktreeTopologyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListWorktreeTopology(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListWorktreeTopology_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListWorktreeTopology(ctx, req.(*ListWorktreeTopologyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_RequestGitOperation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RequestGitOperationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).RequestGitOperation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_RequestGitOperation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).RequestGitOperation(ctx, req.(*RequestGitOperationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetUsageSummary_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetUsageSummaryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetUsageSummary(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetUsageSummary_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetUsageSummary(ctx, req.(*GetUsageSummaryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetProviderQuota_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetProviderQuotaRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetProviderQuota(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetProviderQuota_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetProviderQuota(ctx, req.(*GetProviderQuotaRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_RequestQuotaRefresh_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RequestQuotaRefreshRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).RequestQuotaRefresh(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_RequestQuotaRefresh_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).RequestQuotaRefresh(ctx, req.(*RequestQuotaRefreshRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetHostCatalog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetHostCatalogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetHostCatalog(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetHostCatalog_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetHostCatalog(ctx, req.(*GetHostCatalogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ResolveModelMetadata_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveModelMetadataRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ResolveModelMetadata(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ResolveModelMetadata_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ResolveModelMetadata(ctx, req.(*ResolveModelMetadataRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListAvailableSkills_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListAvailableSkillsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListAvailableSkills(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListAvailableSkills_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListAvailableSkills(ctx, req.(*ListAvailableSkillsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ReadSkillResource_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadSkillResourceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ReadSkillResource(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ReadSkillResource_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ReadSkillResource(ctx, req.(*ReadSkillResourceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListMcpCatalog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListMcpCatalogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListMcpCatalog(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListMcpCatalog_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListMcpCatalog(ctx, req.(*ListMcpCatalogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListBackgroundTaskStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListBackgroundTaskStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListBackgroundTaskStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListBackgroundTaskStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListBackgroundTaskStatus(ctx, req.(*ListBackgroundTaskStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_UpdateEventSubscription_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateEventSubscriptionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).UpdateEventSubscription(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_UpdateEventSubscription_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).UpdateEventSubscription(ctx, req.(*UpdateEventSubscriptionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetEventRecoveryState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetEventRecoveryStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetEventRecoveryState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetEventRecoveryState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetEventRecoveryState(ctx, req.(*GetEventRecoveryStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_DeliverSessionTurn_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeliverSessionTurnRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).DeliverSessionTurn(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_DeliverSessionTurn_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).DeliverSessionTurn(ctx, req.(*DeliverSessionTurnRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetDeliveryResult_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDeliveryResultRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetDeliveryResult(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetDeliveryResult_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetDeliveryResult(ctx, req.(*GetDeliveryResultRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetDeliveryQueue_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDeliveryQueueRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetDeliveryQueue(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetDeliveryQueue_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetDeliveryQueue(ctx, req.(*GetDeliveryQueueRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // HostCallbackService_ServiceDesc is the grpc.ServiceDesc for HostCallbackService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -646,6 +2054,142 @@ var HostCallbackService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SendSessionPrompt",
 			Handler:    _HostCallbackService_SendSessionPrompt_Handler,
+		},
+		{
+			MethodName: "SetSetting",
+			Handler:    _HostCallbackService_SetSetting_Handler,
+		},
+		{
+			MethodName: "DeleteSetting",
+			Handler:    _HostCallbackService_DeleteSetting_Handler,
+		},
+		{
+			MethodName: "ListSettings",
+			Handler:    _HostCallbackService_ListSettings_Handler,
+		},
+		{
+			MethodName: "EmitPluginLog",
+			Handler:    _HostCallbackService_EmitPluginLog_Handler,
+		},
+		{
+			MethodName: "GetSessionContext",
+			Handler:    _HostCallbackService_GetSessionContext_Handler,
+		},
+		{
+			MethodName: "GetSessionRuntimeState",
+			Handler:    _HostCallbackService_GetSessionRuntimeState_Handler,
+		},
+		{
+			MethodName: "ListScopedSessions",
+			Handler:    _HostCallbackService_ListScopedSessions_Handler,
+		},
+		{
+			MethodName: "GetSessionRecap",
+			Handler:    _HostCallbackService_GetSessionRecap_Handler,
+		},
+		{
+			MethodName: "ListSessionCommands",
+			Handler:    _HostCallbackService_ListSessionCommands_Handler,
+		},
+		{
+			MethodName: "ListSubSessions",
+			Handler:    _HostCallbackService_ListSubSessions_Handler,
+		},
+		{
+			MethodName: "GetProjectTopology",
+			Handler:    _HostCallbackService_GetProjectTopology_Handler,
+		},
+		{
+			MethodName: "ListWorkspaceDirectory",
+			Handler:    _HostCallbackService_ListWorkspaceDirectory_Handler,
+		},
+		{
+			MethodName: "ReadWorkspaceFile",
+			Handler:    _HostCallbackService_ReadWorkspaceFile_Handler,
+		},
+		{
+			MethodName: "CompleteWorkspaceMention",
+			Handler:    _HostCallbackService_CompleteWorkspaceMention_Handler,
+		},
+		{
+			MethodName: "ProposeWorkspaceEdit",
+			Handler:    _HostCallbackService_ProposeWorkspaceEdit_Handler,
+		},
+		{
+			MethodName: "ApplyApprovedWorkspaceEdit",
+			Handler:    _HostCallbackService_ApplyApprovedWorkspaceEdit_Handler,
+		},
+		{
+			MethodName: "GetGitSummary",
+			Handler:    _HostCallbackService_GetGitSummary_Handler,
+		},
+		{
+			MethodName: "GetWorkspaceFileDiff",
+			Handler:    _HostCallbackService_GetWorkspaceFileDiff_Handler,
+		},
+		{
+			MethodName: "ListWorktreeTopology",
+			Handler:    _HostCallbackService_ListWorktreeTopology_Handler,
+		},
+		{
+			MethodName: "RequestGitOperation",
+			Handler:    _HostCallbackService_RequestGitOperation_Handler,
+		},
+		{
+			MethodName: "GetUsageSummary",
+			Handler:    _HostCallbackService_GetUsageSummary_Handler,
+		},
+		{
+			MethodName: "GetProviderQuota",
+			Handler:    _HostCallbackService_GetProviderQuota_Handler,
+		},
+		{
+			MethodName: "RequestQuotaRefresh",
+			Handler:    _HostCallbackService_RequestQuotaRefresh_Handler,
+		},
+		{
+			MethodName: "GetHostCatalog",
+			Handler:    _HostCallbackService_GetHostCatalog_Handler,
+		},
+		{
+			MethodName: "ResolveModelMetadata",
+			Handler:    _HostCallbackService_ResolveModelMetadata_Handler,
+		},
+		{
+			MethodName: "ListAvailableSkills",
+			Handler:    _HostCallbackService_ListAvailableSkills_Handler,
+		},
+		{
+			MethodName: "ReadSkillResource",
+			Handler:    _HostCallbackService_ReadSkillResource_Handler,
+		},
+		{
+			MethodName: "ListMcpCatalog",
+			Handler:    _HostCallbackService_ListMcpCatalog_Handler,
+		},
+		{
+			MethodName: "ListBackgroundTaskStatus",
+			Handler:    _HostCallbackService_ListBackgroundTaskStatus_Handler,
+		},
+		{
+			MethodName: "UpdateEventSubscription",
+			Handler:    _HostCallbackService_UpdateEventSubscription_Handler,
+		},
+		{
+			MethodName: "GetEventRecoveryState",
+			Handler:    _HostCallbackService_GetEventRecoveryState_Handler,
+		},
+		{
+			MethodName: "DeliverSessionTurn",
+			Handler:    _HostCallbackService_DeliverSessionTurn_Handler,
+		},
+		{
+			MethodName: "GetDeliveryResult",
+			Handler:    _HostCallbackService_GetDeliveryResult_Handler,
+		},
+		{
+			MethodName: "GetDeliveryQueue",
+			Handler:    _HostCallbackService_GetDeliveryQueue_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

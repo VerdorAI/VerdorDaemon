@@ -263,8 +263,16 @@ func (dp *discoveredPlugin) sessionAuth() *PluginSessionAuth {
 		WorkspaceRoot:      dp.workspaceRoot,
 		DataDir:            dp.dataDir,
 		Manifest:           dp.manifest,
-		GrantedPermissions: dp.trust.GrantedPermissions,
+		GrantedPermissions: append([]string(nil), dp.trust.GrantedPermissions...),
+		Scope: InvocationScope{
+			GrantRevision: dp.trust.GrantRevision,
+		},
 	}
+}
+
+func (dp *discoveredPlugin) sessionAuthWithScope(scope InvocationScope) *PluginSessionAuth {
+	auth := dp.sessionAuth()
+	return auth.WithInvocationScope(scope)
 }
 
 func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1.PluginInfo {
@@ -313,23 +321,28 @@ func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1
 	}
 
 	info := &corev1.PluginInfo{
-		PluginId:           m.ID,
-		DisplayName:        m.DisplayName,
-		Version:            m.Version,
-		Description:        m.Description,
-		Source:             srcKind,
-		WorkspaceRoot:      dp.workspaceRoot,
-		RuntimeKind:        rtKind,
-		State:              state,
-		Trusted:            dp.trust.Trusted,
-		Enabled:            pluginsEnabled && dp.trust.Enabled && !tripped,
-		ManifestHash:       dp.manifestHash,
-		LastError:          lastErr,
-		AbilitiesProvides:  append([]string(nil), m.Abilities.Provides...),
-		AbilitiesUses:      append([]string(nil), m.Abilities.Uses...),
-		Permissions:        append([]string(nil), m.Permissions...),
-		GrantedPermissions: append([]string(nil), dp.trust.GrantedPermissions...),
-		IconAssetPath:      m.Icon,
+		PluginId:                    m.ID,
+		DisplayName:                 m.DisplayName,
+		Version:                     m.Version,
+		Description:                 m.Description,
+		Source:                      srcKind,
+		WorkspaceRoot:               dp.workspaceRoot,
+		RuntimeKind:                 rtKind,
+		State:                       state,
+		Trusted:                     dp.trust.Trusted,
+		Enabled:                     pluginsEnabled && dp.trust.Enabled && !tripped,
+		ManifestHash:                dp.manifestHash,
+		LastError:                   lastErr,
+		AbilitiesProvides:           append([]string(nil), m.Abilities.Provides...),
+		AbilitiesUses:               append([]string(nil), m.Abilities.Uses...),
+		Permissions:                 append([]string(nil), m.Permissions...),
+		GrantedPermissions:          append([]string(nil), dp.trust.GrantedPermissions...),
+		IconAssetPath:               m.Icon,
+		GrantRevision:               dp.trust.GrantRevision,
+		PendingSensitivePermissions: append([]string(nil), dp.trust.PendingSensitivePermissions...),
+		RequiresPermissionReview:    dp.trust.RequiresPermissionReview,
+		SupportsMention:             m.HasProvidedAbility(pluginsdk.AbilityContextMention),
+		SupportsCommitMessage:       m.HasProvidedAbility(pluginsdk.AbilityGitCommitMessage),
 	}
 	if dp.dir != "" && dp.source != "builtin" {
 		if origin, oErr := importer.LoadImportOrigin(dp.dir); oErr == nil && origin != nil {

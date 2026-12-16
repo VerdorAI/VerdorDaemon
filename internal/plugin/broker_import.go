@@ -142,7 +142,7 @@ func (b *Broker) InstallExternalPlugin(ctx context.Context, req *corev1.InstallE
 	now := time.Now().UnixMilli()
 	var granted []string
 	if trusted {
-		granted = append([]string(nil), validatedManifest.Permissions...)
+		granted = FilterNonSensitivePermissions(validatedManifest.Permissions)
 	}
 	grantRec := &contracts.PluginGrantRecord{
 		WorkspaceRoot:      "",

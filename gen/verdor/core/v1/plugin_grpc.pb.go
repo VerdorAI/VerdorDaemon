@@ -19,28 +19,35 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	PluginService_PreviewLink_FullMethodName              = "/verdor.core.v1.PluginService/PreviewLink"
-	PluginService_ListPlugins_FullMethodName              = "/verdor.core.v1.PluginService/ListPlugins"
-	PluginService_SetPluginTrust_FullMethodName           = "/verdor.core.v1.PluginService/SetPluginTrust"
-	PluginService_ReadPluginAsset_FullMethodName          = "/verdor.core.v1.PluginService/ReadPluginAsset"
-	PluginService_GetPluginView_FullMethodName            = "/verdor.core.v1.PluginService/GetPluginView"
-	PluginService_InvokePluginAction_FullMethodName       = "/verdor.core.v1.PluginService/InvokePluginAction"
-	PluginService_RenderPluginTui_FullMethodName          = "/verdor.core.v1.PluginService/RenderPluginTui"
-	PluginService_ListPluginBoardStatus_FullMethodName    = "/verdor.core.v1.PluginService/ListPluginBoardStatus"
-	PluginService_ScanLocalExternalPlugins_FullMethodName = "/verdor.core.v1.PluginService/ScanLocalExternalPlugins"
-	PluginService_InspectExternalPlugin_FullMethodName    = "/verdor.core.v1.PluginService/InspectExternalPlugin"
-	PluginService_InstallExternalPlugin_FullMethodName    = "/verdor.core.v1.PluginService/InstallExternalPlugin"
-	PluginService_UpdateImportedPlugin_FullMethodName     = "/verdor.core.v1.PluginService/UpdateImportedPlugin"
-	PluginService_UninstallPlugin_FullMethodName          = "/verdor.core.v1.PluginService/UninstallPlugin"
-	PluginService_BrowserImportCookies_FullMethodName     = "/verdor.core.v1.PluginService/BrowserImportCookies"
-	PluginService_ListMarketSources_FullMethodName        = "/verdor.core.v1.PluginService/ListMarketSources"
-	PluginService_UpsertMarketSource_FullMethodName       = "/verdor.core.v1.PluginService/UpsertMarketSource"
-	PluginService_RemoveMarketSource_FullMethodName       = "/verdor.core.v1.PluginService/RemoveMarketSource"
-	PluginService_SearchMarket_FullMethodName             = "/verdor.core.v1.PluginService/SearchMarket"
-	PluginService_GetMarketItem_FullMethodName            = "/verdor.core.v1.PluginService/GetMarketItem"
-	PluginService_InspectMarketItem_FullMethodName        = "/verdor.core.v1.PluginService/InspectMarketItem"
-	PluginService_InstallMarketItem_FullMethodName        = "/verdor.core.v1.PluginService/InstallMarketItem"
-	PluginService_CheckMarketUpdates_FullMethodName       = "/verdor.core.v1.PluginService/CheckMarketUpdates"
+	PluginService_PreviewLink_FullMethodName                = "/verdor.core.v1.PluginService/PreviewLink"
+	PluginService_ListPlugins_FullMethodName                = "/verdor.core.v1.PluginService/ListPlugins"
+	PluginService_SetPluginTrust_FullMethodName             = "/verdor.core.v1.PluginService/SetPluginTrust"
+	PluginService_ReadPluginAsset_FullMethodName            = "/verdor.core.v1.PluginService/ReadPluginAsset"
+	PluginService_GetPluginView_FullMethodName              = "/verdor.core.v1.PluginService/GetPluginView"
+	PluginService_InvokePluginAction_FullMethodName         = "/verdor.core.v1.PluginService/InvokePluginAction"
+	PluginService_RenderPluginTui_FullMethodName            = "/verdor.core.v1.PluginService/RenderPluginTui"
+	PluginService_ListPluginBoardStatus_FullMethodName      = "/verdor.core.v1.PluginService/ListPluginBoardStatus"
+	PluginService_ScanLocalExternalPlugins_FullMethodName   = "/verdor.core.v1.PluginService/ScanLocalExternalPlugins"
+	PluginService_InspectExternalPlugin_FullMethodName      = "/verdor.core.v1.PluginService/InspectExternalPlugin"
+	PluginService_InstallExternalPlugin_FullMethodName      = "/verdor.core.v1.PluginService/InstallExternalPlugin"
+	PluginService_UpdateImportedPlugin_FullMethodName       = "/verdor.core.v1.PluginService/UpdateImportedPlugin"
+	PluginService_UninstallPlugin_FullMethodName            = "/verdor.core.v1.PluginService/UninstallPlugin"
+	PluginService_BrowserImportCookies_FullMethodName       = "/verdor.core.v1.PluginService/BrowserImportCookies"
+	PluginService_ListMarketSources_FullMethodName          = "/verdor.core.v1.PluginService/ListMarketSources"
+	PluginService_UpsertMarketSource_FullMethodName         = "/verdor.core.v1.PluginService/UpsertMarketSource"
+	PluginService_RemoveMarketSource_FullMethodName         = "/verdor.core.v1.PluginService/RemoveMarketSource"
+	PluginService_SearchMarket_FullMethodName               = "/verdor.core.v1.PluginService/SearchMarket"
+	PluginService_GetMarketItem_FullMethodName              = "/verdor.core.v1.PluginService/GetMarketItem"
+	PluginService_InspectMarketItem_FullMethodName          = "/verdor.core.v1.PluginService/InspectMarketItem"
+	PluginService_InstallMarketItem_FullMethodName          = "/verdor.core.v1.PluginService/InstallMarketItem"
+	PluginService_CheckMarketUpdates_FullMethodName         = "/verdor.core.v1.PluginService/CheckMarketUpdates"
+	PluginService_ListPendingPluginApprovals_FullMethodName = "/verdor.core.v1.PluginService/ListPendingPluginApprovals"
+	PluginService_ResolvePluginApproval_FullMethodName      = "/verdor.core.v1.PluginService/ResolvePluginApproval"
+	PluginService_ListPluginSlashCommands_FullMethodName    = "/verdor.core.v1.PluginService/ListPluginSlashCommands"
+	PluginService_InvokePluginSlashCommand_FullMethodName   = "/verdor.core.v1.PluginService/InvokePluginSlashCommand"
+	PluginService_CompletePluginMention_FullMethodName      = "/verdor.core.v1.PluginService/CompletePluginMention"
+	PluginService_ResolvePluginMention_FullMethodName       = "/verdor.core.v1.PluginService/ResolvePluginMention"
+	PluginService_SuggestPluginCommitMessage_FullMethodName = "/verdor.core.v1.PluginService/SuggestPluginCommitMessage"
 )
 
 // PluginServiceClient is the client API for PluginService service.
@@ -105,6 +112,20 @@ type PluginServiceClient interface {
 	InstallMarketItem(ctx context.Context, in *InstallMarketItemRequest, opts ...grpc.CallOption) (*InstallMarketItemResponse, error)
 	// CheckMarketUpdates checks installed market plugins against configured sources for updates and yanked advisories.
 	CheckMarketUpdates(ctx context.Context, in *CheckMarketUpdatesRequest, opts ...grpc.CallOption) (*CheckMarketUpdatesResponse, error)
+	// ListPendingPluginApprovals returns pending host-side plugin action approval requests.
+	ListPendingPluginApprovals(ctx context.Context, in *ListPendingPluginApprovalsRequest, opts ...grpc.CallOption) (*ListPendingPluginApprovalsResponse, error)
+	// ResolvePluginApproval approves or denies a pending host-side plugin action approval request.
+	ResolvePluginApproval(ctx context.Context, in *ResolvePluginApprovalRequest, opts ...grpc.CallOption) (*ResolvePluginApprovalResponse, error)
+	// ListPluginSlashCommands aggregates namespaced slash commands from enabled command.slash@v1 plugins.
+	ListPluginSlashCommands(ctx context.Context, in *ListPluginSlashCommandsRequest, opts ...grpc.CallOption) (*ListPluginSlashCommandsResponse, error)
+	// InvokePluginSlashCommand executes a namespaced plugin slash command within the active scope.
+	InvokePluginSlashCommand(ctx context.Context, in *InvokePluginSlashCommandRequest, opts ...grpc.CallOption) (*InvokePluginSlashCommandResponse, error)
+	// CompletePluginMention aggregates @-mention candidates from enabled context.mention@v1 plugins.
+	CompletePluginMention(ctx context.Context, in *CompletePluginMentionRequest, opts ...grpc.CallOption) (*CompletePluginMentionResponse, error)
+	// ResolvePluginMention expands a selected plugin @-mention candidate for preview before insertion.
+	ResolvePluginMention(ctx context.Context, in *ResolvePluginMentionRequest, opts ...grpc.CallOption) (*ResolvePluginMentionResponse, error)
+	// SuggestPluginCommitMessage requests a commit message draft from an enabled git.commit_message@v1 plugin.
+	SuggestPluginCommitMessage(ctx context.Context, in *SuggestPluginCommitMessageRequest, opts ...grpc.CallOption) (*SuggestPluginCommitMessageResponse, error)
 }
 
 type pluginServiceClient struct {
@@ -335,6 +356,76 @@ func (c *pluginServiceClient) CheckMarketUpdates(ctx context.Context, in *CheckM
 	return out, nil
 }
 
+func (c *pluginServiceClient) ListPendingPluginApprovals(ctx context.Context, in *ListPendingPluginApprovalsRequest, opts ...grpc.CallOption) (*ListPendingPluginApprovalsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListPendingPluginApprovalsResponse)
+	err := c.cc.Invoke(ctx, PluginService_ListPendingPluginApprovals_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) ResolvePluginApproval(ctx context.Context, in *ResolvePluginApprovalRequest, opts ...grpc.CallOption) (*ResolvePluginApprovalResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolvePluginApprovalResponse)
+	err := c.cc.Invoke(ctx, PluginService_ResolvePluginApproval_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) ListPluginSlashCommands(ctx context.Context, in *ListPluginSlashCommandsRequest, opts ...grpc.CallOption) (*ListPluginSlashCommandsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListPluginSlashCommandsResponse)
+	err := c.cc.Invoke(ctx, PluginService_ListPluginSlashCommands_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) InvokePluginSlashCommand(ctx context.Context, in *InvokePluginSlashCommandRequest, opts ...grpc.CallOption) (*InvokePluginSlashCommandResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InvokePluginSlashCommandResponse)
+	err := c.cc.Invoke(ctx, PluginService_InvokePluginSlashCommand_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) CompletePluginMention(ctx context.Context, in *CompletePluginMentionRequest, opts ...grpc.CallOption) (*CompletePluginMentionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompletePluginMentionResponse)
+	err := c.cc.Invoke(ctx, PluginService_CompletePluginMention_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) ResolvePluginMention(ctx context.Context, in *ResolvePluginMentionRequest, opts ...grpc.CallOption) (*ResolvePluginMentionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolvePluginMentionResponse)
+	err := c.cc.Invoke(ctx, PluginService_ResolvePluginMention_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) SuggestPluginCommitMessage(ctx context.Context, in *SuggestPluginCommitMessageRequest, opts ...grpc.CallOption) (*SuggestPluginCommitMessageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SuggestPluginCommitMessageResponse)
+	err := c.cc.Invoke(ctx, PluginService_SuggestPluginCommitMessage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PluginServiceServer is the server API for PluginService service.
 // All implementations must embed UnimplementedPluginServiceServer
 // for forward compatibility.
@@ -397,6 +488,20 @@ type PluginServiceServer interface {
 	InstallMarketItem(context.Context, *InstallMarketItemRequest) (*InstallMarketItemResponse, error)
 	// CheckMarketUpdates checks installed market plugins against configured sources for updates and yanked advisories.
 	CheckMarketUpdates(context.Context, *CheckMarketUpdatesRequest) (*CheckMarketUpdatesResponse, error)
+	// ListPendingPluginApprovals returns pending host-side plugin action approval requests.
+	ListPendingPluginApprovals(context.Context, *ListPendingPluginApprovalsRequest) (*ListPendingPluginApprovalsResponse, error)
+	// ResolvePluginApproval approves or denies a pending host-side plugin action approval request.
+	ResolvePluginApproval(context.Context, *ResolvePluginApprovalRequest) (*ResolvePluginApprovalResponse, error)
+	// ListPluginSlashCommands aggregates namespaced slash commands from enabled command.slash@v1 plugins.
+	ListPluginSlashCommands(context.Context, *ListPluginSlashCommandsRequest) (*ListPluginSlashCommandsResponse, error)
+	// InvokePluginSlashCommand executes a namespaced plugin slash command within the active scope.
+	InvokePluginSlashCommand(context.Context, *InvokePluginSlashCommandRequest) (*InvokePluginSlashCommandResponse, error)
+	// CompletePluginMention aggregates @-mention candidates from enabled context.mention@v1 plugins.
+	CompletePluginMention(context.Context, *CompletePluginMentionRequest) (*CompletePluginMentionResponse, error)
+	// ResolvePluginMention expands a selected plugin @-mention candidate for preview before insertion.
+	ResolvePluginMention(context.Context, *ResolvePluginMentionRequest) (*ResolvePluginMentionResponse, error)
+	// SuggestPluginCommitMessage requests a commit message draft from an enabled git.commit_message@v1 plugin.
+	SuggestPluginCommitMessage(context.Context, *SuggestPluginCommitMessageRequest) (*SuggestPluginCommitMessageResponse, error)
 	mustEmbedUnimplementedPluginServiceServer()
 }
 
@@ -472,6 +577,27 @@ func (UnimplementedPluginServiceServer) InstallMarketItem(context.Context, *Inst
 }
 func (UnimplementedPluginServiceServer) CheckMarketUpdates(context.Context, *CheckMarketUpdatesRequest) (*CheckMarketUpdatesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CheckMarketUpdates not implemented")
+}
+func (UnimplementedPluginServiceServer) ListPendingPluginApprovals(context.Context, *ListPendingPluginApprovalsRequest) (*ListPendingPluginApprovalsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListPendingPluginApprovals not implemented")
+}
+func (UnimplementedPluginServiceServer) ResolvePluginApproval(context.Context, *ResolvePluginApprovalRequest) (*ResolvePluginApprovalResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolvePluginApproval not implemented")
+}
+func (UnimplementedPluginServiceServer) ListPluginSlashCommands(context.Context, *ListPluginSlashCommandsRequest) (*ListPluginSlashCommandsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListPluginSlashCommands not implemented")
+}
+func (UnimplementedPluginServiceServer) InvokePluginSlashCommand(context.Context, *InvokePluginSlashCommandRequest) (*InvokePluginSlashCommandResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InvokePluginSlashCommand not implemented")
+}
+func (UnimplementedPluginServiceServer) CompletePluginMention(context.Context, *CompletePluginMentionRequest) (*CompletePluginMentionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompletePluginMention not implemented")
+}
+func (UnimplementedPluginServiceServer) ResolvePluginMention(context.Context, *ResolvePluginMentionRequest) (*ResolvePluginMentionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolvePluginMention not implemented")
+}
+func (UnimplementedPluginServiceServer) SuggestPluginCommitMessage(context.Context, *SuggestPluginCommitMessageRequest) (*SuggestPluginCommitMessageResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SuggestPluginCommitMessage not implemented")
 }
 func (UnimplementedPluginServiceServer) mustEmbedUnimplementedPluginServiceServer() {}
 func (UnimplementedPluginServiceServer) testEmbeddedByValue()                       {}
@@ -890,6 +1016,132 @@ func _PluginService_CheckMarketUpdates_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PluginService_ListPendingPluginApprovals_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListPendingPluginApprovalsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).ListPendingPluginApprovals(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_ListPendingPluginApprovals_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).ListPendingPluginApprovals(ctx, req.(*ListPendingPluginApprovalsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_ResolvePluginApproval_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolvePluginApprovalRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).ResolvePluginApproval(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_ResolvePluginApproval_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).ResolvePluginApproval(ctx, req.(*ResolvePluginApprovalRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_ListPluginSlashCommands_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListPluginSlashCommandsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).ListPluginSlashCommands(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_ListPluginSlashCommands_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).ListPluginSlashCommands(ctx, req.(*ListPluginSlashCommandsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_InvokePluginSlashCommand_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InvokePluginSlashCommandRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).InvokePluginSlashCommand(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_InvokePluginSlashCommand_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).InvokePluginSlashCommand(ctx, req.(*InvokePluginSlashCommandRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_CompletePluginMention_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompletePluginMentionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).CompletePluginMention(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_CompletePluginMention_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).CompletePluginMention(ctx, req.(*CompletePluginMentionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_ResolvePluginMention_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolvePluginMentionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).ResolvePluginMention(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_ResolvePluginMention_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).ResolvePluginMention(ctx, req.(*ResolvePluginMentionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_SuggestPluginCommitMessage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SuggestPluginCommitMessageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).SuggestPluginCommitMessage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_SuggestPluginCommitMessage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).SuggestPluginCommitMessage(ctx, req.(*SuggestPluginCommitMessageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PluginService_ServiceDesc is the grpc.ServiceDesc for PluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -984,6 +1236,34 @@ var PluginService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CheckMarketUpdates",
 			Handler:    _PluginService_CheckMarketUpdates_Handler,
+		},
+		{
+			MethodName: "ListPendingPluginApprovals",
+			Handler:    _PluginService_ListPendingPluginApprovals_Handler,
+		},
+		{
+			MethodName: "ResolvePluginApproval",
+			Handler:    _PluginService_ResolvePluginApproval_Handler,
+		},
+		{
+			MethodName: "ListPluginSlashCommands",
+			Handler:    _PluginService_ListPluginSlashCommands_Handler,
+		},
+		{
+			MethodName: "InvokePluginSlashCommand",
+			Handler:    _PluginService_InvokePluginSlashCommand_Handler,
+		},
+		{
+			MethodName: "CompletePluginMention",
+			Handler:    _PluginService_CompletePluginMention_Handler,
+		},
+		{
+			MethodName: "ResolvePluginMention",
+			Handler:    _PluginService_ResolvePluginMention_Handler,
+		},
+		{
+			MethodName: "SuggestPluginCommitMessage",
+			Handler:    _PluginService_SuggestPluginCommitMessage_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

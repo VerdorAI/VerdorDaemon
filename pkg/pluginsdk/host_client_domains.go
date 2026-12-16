@@ -1,0 +1,388 @@
+package pluginsdk
+
+import (
+	"context"
+	"fmt"
+
+	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+)
+
+// ==============================
+// 导出宿主领域子客户端访问入口
+// ==============================
+
+// Storage 返回 `host.storage@v1` 私有非敏感存储与日志上报领域客户端。
+func (c *HostClient) Storage() *StorageClient { return &StorageClient{host: c} }
+
+// Session 返回 `host.session_read@v1` 会话只读业务域客户端。
+func (c *HostClient) Session() *SessionReadClient { return &SessionReadClient{host: c} }
+
+// Delivery 返回 `host.session_delivery@v1` 受控会话投递领域客户端。
+func (c *HostClient) Delivery() *SessionDeliveryClient { return &SessionDeliveryClient{host: c} }
+
+// Workspace 返回 `host.workspace@v1` 授权工作区读写与 Mention 领域客户端。
+func (c *HostClient) Workspace() *WorkspaceClient { return &WorkspaceClient{host: c} }
+
+// Git 返回 `host.git@v1` 授权仓库 Git 状态、Diff、Worktree 与受控操作领域客户端。
+func (c *HostClient) Git() *GitClient { return &GitClient{host: c} }
+
+// Project 返回 `host.project@v1` 虚拟项目拓扑只读领域客户端。
+func (c *HostClient) Project() *ProjectClient { return &ProjectClient{host: c} }
+
+// Usage 返回 `host.usage@v1` 用量汇总与配额窗口领域客户端。
+func (c *HostClient) Usage() *UsageClient { return &UsageClient{host: c} }
+
+// Catalog 返回 `host.catalog@v1` 宿主生态目录只读领域客户端。
+func (c *HostClient) Catalog() *CatalogClient { return &CatalogClient{host: c} }
+
+// Events 返回 `host.events@v1` 统一事件订阅领域客户端。
+func (c *HostClient) Events() *EventsClient { return &EventsClient{host: c} }
+
+// ==============================
+// StorageClient（host.storage@v1）
+// ==============================
+
+// StorageClient 封装插件私有非敏感设置存储（CAS + 配额）与日志上报回调。
+type StorageClient struct {
+	host *HostClient
+}
+
+// GetSetting 读取当前插件隔离目录中的非密文 JSON 配置项。
+func (s *StorageClient) GetSetting(ctx context.Context, key string) (string, bool, error) {
+	return s.host.GetSetting(ctx, key)
+}
+
+// SetSetting 写入或更新插件私有非敏感配置项，可选携带 expectedRevision 执行 CAS 乐观锁保护。
+func (s *StorageClient) SetSetting(ctx context.Context, req *pluginv1.SetSettingRequest) (*pluginv1.SetSettingResponse, error) {
+	if err := s.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return s.host.client.SetSetting(s.host.withToken(ctx), req)
+}
+
+// DeleteSetting 删除指定键名的插件私有配置项，可选携带 expectedRevision 执行 CAS 校验。
+func (s *StorageClient) DeleteSetting(ctx context.Context, req *pluginv1.DeleteSettingRequest) (*pluginv1.DeleteSettingResponse, error) {
+	if err := s.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return s.host.client.DeleteSetting(s.host.withToken(ctx), req)
+}
+
+// ListSettings 分页列举当前插件私有存储空间下的配置键、版本号与配额使用情况。
+func (s *StorageClient) ListSettings(ctx context.Context, req *pluginv1.ListSettingsRequest) (*pluginv1.ListSettingsResponse, error) {
+	if err := s.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return s.host.client.ListSettings(s.host.withToken(ctx), req)
+}
+
+// EmitLog 上报一条结构化插件运行日志至宿主 L3 诊断视图。
+func (s *StorageClient) EmitLog(ctx context.Context, req *pluginv1.EmitPluginLogRequest) (*pluginv1.EmitPluginLogResponse, error) {
+	if err := s.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return s.host.client.EmitPluginLog(s.host.withToken(ctx), req)
+}
+
+// ==============================
+// SessionReadClient & SessionDeliveryClient
+// ==============================
+
+// SessionReadClient 封装 `host.session_read@v1` 会话只读业务域回调。
+type SessionReadClient struct {
+	host *HostClient
+}
+
+// GetContext 查询授权会话脱敏元数据上下文。
+func (s *SessionReadClient) GetContext(ctx context.Context, req *pluginv1.GetSessionContextRequest) (*pluginv1.GetSessionContextResponse, error) {
+	if err := s.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return s.host.client.GetSessionContext(s.host.withToken(ctx), req)
+}
+
+// GetRuntimeState 查询授权会话的权威运行态（phase、运行中标志、排队计数等）。
+func (s *SessionReadClient) GetRuntimeState(ctx context.Context, req *pluginv1.GetSessionRuntimeStateRequest) (*pluginv1.GetSessionRuntimeStateResponse, error) {
+	if err := s.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return s.host.client.GetSessionRuntimeState(s.host.withToken(ctx), req)
+}
+
+// ListScopedSessions 列举当前授权项目作用域内的脱敏会话摘要列表。
+func (s *SessionReadClient) ListScopedSessions(ctx context.Context, req *pluginv1.ListScopedSessionsRequest) (*pluginv1.ListScopedSessionsResponse, error) {
+	if err := s.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return s.host.client.ListScopedSessions(s.host.withToken(ctx), req)
+}
+
+// GetRecap 读取授权会话的 Recap 摘要信息。
+func (s *SessionReadClient) GetRecap(ctx context.Context, req *pluginv1.GetSessionRecapRequest) (*pluginv1.GetSessionRecapResponse, error) {
+	if err := s.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return s.host.client.GetSessionRecap(s.host.withToken(ctx), req)
+}
+
+// ListCommands 列举当前会话可见的命令清单。
+func (s *SessionReadClient) ListCommands(ctx context.Context, req *pluginv1.ListSessionCommandsRequest) (*pluginv1.ListSessionCommandsResponse, error) {
+	if err := s.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return s.host.client.ListSessionCommands(s.host.withToken(ctx), req)
+}
+
+// ListSubSessions 查询授权父会话下派生的 SubSession 只读状态树。
+func (s *SessionReadClient) ListSubSessions(ctx context.Context, req *pluginv1.ListSubSessionsRequest) (*pluginv1.ListSubSessionsResponse, error) {
+	if err := s.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return s.host.client.ListSubSessions(s.host.withToken(ctx), req)
+}
+
+// SessionDeliveryClient 封装 `host.session_delivery@v1` 受控投递回调。
+type SessionDeliveryClient struct {
+	host *HostClient
+}
+
+// DeliverTurn 以 AUTO 或 ENQUEUE 意图向授权会话提交带幂等键的受控回合投递。
+func (d *SessionDeliveryClient) DeliverTurn(ctx context.Context, req *pluginv1.DeliverSessionTurnRequest) (*pluginv1.DeliverSessionTurnResponse, error) {
+	if err := d.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return d.host.client.DeliverSessionTurn(d.host.withToken(ctx), req)
+}
+
+// GetResult 查询本插件提交的指定投递结果。
+func (d *SessionDeliveryClient) GetResult(ctx context.Context, req *pluginv1.GetDeliveryResultRequest) (*pluginv1.GetDeliveryResultResponse, error) {
+	if err := d.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return d.host.client.GetDeliveryResult(d.host.withToken(ctx), req)
+}
+
+// GetQueue 查询授权会话的脱敏投递队列（仅返回本插件自有明细与他人排队计数）。
+func (d *SessionDeliveryClient) GetQueue(ctx context.Context, req *pluginv1.GetDeliveryQueueRequest) (*pluginv1.GetDeliveryQueueResponse, error) {
+	if err := d.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return d.host.client.GetDeliveryQueue(d.host.withToken(ctx), req)
+}
+
+// ==============================
+// WorkspaceClient、GitClient 与 ProjectClient
+// ==============================
+
+// WorkspaceClient 封装 `host.workspace@v1` 受控文件读写与 Mention 补全回调。
+type WorkspaceClient struct {
+	host *HostClient
+}
+
+// ListDirectory 列举授权 Mount 内指定相对路径下的受控目录项。
+func (w *WorkspaceClient) ListDirectory(ctx context.Context, req *pluginv1.ListWorkspaceDirectoryRequest) (*pluginv1.ListWorkspaceDirectoryResponse, error) {
+	if err := w.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return w.host.client.ListWorkspaceDirectory(w.host.withToken(ctx), req)
+}
+
+// ReadFile 限长读取授权 Mount 内的非敏感文件内容与 SHA-256 摘要。
+func (w *WorkspaceClient) ReadFile(ctx context.Context, req *pluginv1.ReadWorkspaceFileRequest) (*pluginv1.ReadWorkspaceFileResponse, error) {
+	if err := w.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return w.host.client.ReadWorkspaceFile(w.host.withToken(ctx), req)
+}
+
+// CompleteMention 在授权 Mount 内执行文件路径 Mention 补全。
+func (w *WorkspaceClient) CompleteMention(ctx context.Context, req *pluginv1.CompleteWorkspaceMentionRequest) (*pluginv1.CompleteWorkspaceMentionResponse, error) {
+	if err := w.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return w.host.client.CompleteWorkspaceMention(w.host.withToken(ctx), req)
+}
+
+// ProposeEdit 提交两阶段文件修改建议，生成宿主审批单与 Diff 预览。
+func (w *WorkspaceClient) ProposeEdit(ctx context.Context, req *pluginv1.ProposeWorkspaceEditRequest) (*pluginv1.ProposeWorkspaceEditResponse, error) {
+	if err := w.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return w.host.client.ProposeWorkspaceEdit(w.host.withToken(ctx), req)
+}
+
+// ApplyApprovedEdit 应用已获宿主用户批准的文件修改建议（含 expected_sha256 CAS 保护）。
+func (w *WorkspaceClient) ApplyApprovedEdit(ctx context.Context, req *pluginv1.ApplyApprovedWorkspaceEditRequest) (*pluginv1.ApplyApprovedWorkspaceEditResponse, error) {
+	if err := w.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return w.host.client.ApplyApprovedWorkspaceEdit(w.host.withToken(ctx), req)
+}
+
+// GitClient 封装 `host.git@v1` 授权仓库 Git 摘要、Diff、Worktree 与受控写操作回调。
+type GitClient struct {
+	host *HostClient
+}
+
+// GetSummary 查询授权 Mount 的 Git 状态摘要与未推送提交列表。
+func (g *GitClient) GetSummary(ctx context.Context, req *pluginv1.GetGitSummaryRequest) (*pluginv1.GetGitSummaryResponse, error) {
+	if err := g.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return g.host.client.GetGitSummary(g.host.withToken(ctx), req)
+}
+
+// GetFileDiff 查询授权 Mount 内单文件的限长 Unified Diff。
+func (g *GitClient) GetFileDiff(ctx context.Context, req *pluginv1.GetWorkspaceFileDiffRequest) (*pluginv1.GetWorkspaceFileDiffResponse, error) {
+	if err := g.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return g.host.client.GetWorkspaceFileDiff(g.host.withToken(ctx), req)
+}
+
+// ListWorktrees 查询授权仓库脱敏后的 Worktree 逻辑别名拓扑。
+func (g *GitClient) ListWorktrees(ctx context.Context, req *pluginv1.ListWorktreeTopologyRequest) (*pluginv1.ListWorktreeTopologyResponse, error) {
+	if err := g.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return g.host.client.ListWorktreeTopology(g.host.withToken(ctx), req)
+}
+
+// RequestOperation 发起经宿主审批与 HEAD 校验的受控 Git 操作（stage / commit / worktree_create）。
+func (g *GitClient) RequestOperation(ctx context.Context, req *pluginv1.RequestGitOperationRequest) (*pluginv1.RequestGitOperationResponse, error) {
+	if err := g.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return g.host.client.RequestGitOperation(g.host.withToken(ctx), req)
+}
+
+// ProjectClient 封装 `host.project@v1` 虚拟项目拓扑只读回调。
+type ProjectClient struct {
+	host *HostClient
+}
+
+// GetTopology 查询当前授权虚拟项目的多仓逻辑挂载拓扑（不含宿主机物理路径）。
+func (p *ProjectClient) GetTopology(ctx context.Context, req *pluginv1.GetProjectTopologyRequest) (*pluginv1.GetProjectTopologyResponse, error) {
+	if err := p.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return p.host.client.GetProjectTopology(p.host.withToken(ctx), req)
+}
+
+// ==============================
+// UsageClient、CatalogClient 与 EventsClient
+// ==============================
+
+// UsageClient 封装 `host.usage@v1` 用量与配额窗口回调。
+type UsageClient struct {
+	host *HostClient
+}
+
+// GetSummary 按作用域查询聚合用量统计。
+func (u *UsageClient) GetSummary(ctx context.Context, req *pluginv1.GetUsageSummaryRequest) (*pluginv1.GetUsageSummaryResponse, error) {
+	if err := u.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return u.host.client.GetUsageSummary(u.host.withToken(ctx), req)
+}
+
+// GetProviderQuota 查询已剥离敏感账号与诊断码的 Provider 配额窗口。
+func (u *UsageClient) GetProviderQuota(ctx context.Context, req *pluginv1.GetProviderQuotaRequest) (*pluginv1.GetProviderQuotaResponse, error) {
+	if err := u.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return u.host.client.GetProviderQuota(u.host.withToken(ctx), req)
+}
+
+// RequestQuotaRefresh 请求受宿主冷却限流保护的配额窗口刷新。
+func (u *UsageClient) RequestQuotaRefresh(ctx context.Context, req *pluginv1.RequestQuotaRefreshRequest) (*pluginv1.RequestQuotaRefreshResponse, error) {
+	if err := u.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return u.host.client.RequestQuotaRefresh(u.host.withToken(ctx), req)
+}
+
+// CatalogClient 封装 `host.catalog@v1` 宿主生态只读目录回调。
+type CatalogClient struct {
+	host *HostClient
+}
+
+// GetHostCatalog 查询宿主能力、可用 Harness 与本地缓存 Provider 目录。
+func (c *CatalogClient) GetHostCatalog(ctx context.Context, req *pluginv1.GetHostCatalogRequest) (*pluginv1.GetHostCatalogResponse, error) {
+	if err := c.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return c.host.client.GetHostCatalog(c.host.withToken(ctx), req)
+}
+
+// ResolveModelMetadata 仅从宿主本地缓存解析模型上下文窗口与特性元数据。
+func (c *CatalogClient) ResolveModelMetadata(ctx context.Context, req *pluginv1.ResolveModelMetadataRequest) (*pluginv1.ResolveModelMetadataResponse, error) {
+	if err := c.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return c.host.client.ResolveModelMetadata(c.host.withToken(ctx), req)
+}
+
+// ListAvailableSkills 列举当前会话作用域内可见的 Skill 摘要列表。
+func (c *CatalogClient) ListAvailableSkills(ctx context.Context, req *pluginv1.ListAvailableSkillsRequest) (*pluginv1.ListAvailableSkillsResponse, error) {
+	if err := c.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return c.host.client.ListAvailableSkills(c.host.withToken(ctx), req)
+}
+
+// ReadSkillResource 读取指定可见 Skill 的文档内容。
+func (c *CatalogClient) ReadSkillResource(ctx context.Context, req *pluginv1.ReadSkillResourceRequest) (*pluginv1.ReadSkillResourceResponse, error) {
+	if err := c.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return c.host.client.ReadSkillResource(c.host.withToken(ctx), req)
+}
+
+// ListMcpCatalog 查询已脱敏的 MCP 服务器健康状态与工具名摘要。
+func (c *CatalogClient) ListMcpCatalog(ctx context.Context, req *pluginv1.ListMcpCatalogRequest) (*pluginv1.ListMcpCatalogResponse, error) {
+	if err := c.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return c.host.client.ListMcpCatalog(c.host.withToken(ctx), req)
+}
+
+// ListBackgroundTaskStatus 查询授权作用域内脱敏的后台任务状态（不含原始命令与 PTY 输出）。
+func (c *CatalogClient) ListBackgroundTaskStatus(ctx context.Context, req *pluginv1.ListBackgroundTaskStatusRequest) (*pluginv1.ListBackgroundTaskStatusResponse, error) {
+	if err := c.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return c.host.client.ListBackgroundTaskStatus(c.host.withToken(ctx), req)
+}
+
+// EventsClient 封装 `host.events@v1` 统一事件订阅回调。
+type EventsClient struct {
+	host *HostClient
+}
+
+// UpdateSubscription 更新当前插件订阅的显式事件域集合并协商游标恢复状态。
+func (e *EventsClient) UpdateSubscription(ctx context.Context, req *pluginv1.UpdateEventSubscriptionRequest) (*pluginv1.UpdateEventSubscriptionResponse, error) {
+	if err := e.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return e.host.client.UpdateEventSubscription(e.host.withToken(ctx), req)
+}
+
+// GetRecoveryState 查询当前插件事件邮箱的游标、积压长度与缺口恢复信息。
+func (e *EventsClient) GetRecoveryState(ctx context.Context, req *pluginv1.GetEventRecoveryStateRequest) (*pluginv1.GetEventRecoveryStateResponse, error) {
+	if err := e.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return e.host.client.GetEventRecoveryState(e.host.withToken(ctx), req)
+}
+
+// ==============================
+// 私有连接校验辅助
+// ==============================
+
+func (c *HostClient) requireConnected() error {
+	if c == nil || c.client == nil {
+		return fmt.Errorf("host callback client is not connected")
+	}
+	return nil
+}

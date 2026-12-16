@@ -33,6 +33,9 @@ import (
 // 除在请求发起前校验目标 URL 与主机权限外，若上游返回 3xx 重定向且跳转至不同主机，
 // 也会对最终主机再次验证 `network:<host>` 授权；响应体最多读取 4 MiB。
 func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.HttpFetchRequest) (*pluginv1.HttpFetchResponse, error) {
+	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
 	if req == nil || strings.TrimSpace(req.GetUrl()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "url is required")
 	}
@@ -137,6 +140,9 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 // 严格从插件隔离目录 `<plugin-data>/<plugin-id>/secrets.json` 读取非符号链接常规文件中的密钥，
 // 绝不读取守护进程全局 auth.json。
 func (h *HostCallbackHub) GetSecretForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.GetSecretRequest) (*pluginv1.GetSecretResponse, error) {
+	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
 	key := strings.TrimSpace(req.GetKey())
 	if key == "" {
 		return nil, status.Error(codes.InvalidArgument, "secret key is required")
@@ -164,8 +170,12 @@ func (h *HostCallbackHub) GetSecretForAuth(_ context.Context, auth *PluginSessio
 	return &pluginv1.GetSecretResponse{Found: ok, Value: val}, nil
 }
 
-// GetSettingForAuth 从插件隔离目录 `<plugin-data>/<plugin-id>/settings.json` 读取非敏感 JSON 配置项。
+// GetSettingForAuth 从插件隔离目录 `<plugin-data>/<plugin-id>/settings.json` 读取非敏感 JSON 配置项，
+// 同时兼容新版带 CAS 版本号的 v2 信封格式与旧版纯键值 JSON 格式。
 func (h *HostCallbackHub) GetSettingForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.GetSettingRequest) (*pluginv1.GetSettingResponse, error) {
+	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
 	key := strings.TrimSpace(req.GetKey())
 	if key == "" {
 		return nil, status.Error(codes.InvalidArgument, "setting key is required")
@@ -173,28 +183,25 @@ func (h *HostCallbackHub) GetSettingForAuth(_ context.Context, auth *PluginSessi
 	if strings.TrimSpace(auth.DataDir) == "" {
 		return &pluginv1.GetSettingResponse{Found: false}, nil
 	}
-	settingsPath := filepath.Join(auth.DataDir, "settings.json")
-	raw, err := readRegularFileNoSymlink(settingsPath)
+	h.storageMu.Lock()
+	doc, err := loadPluginSettingsDoc(auth.DataDir)
+	h.storageMu.Unlock()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &pluginv1.GetSettingResponse{Found: false}, nil
-		}
 		return nil, status.Errorf(codes.Internal, "read plugin settings: %v", err)
 	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, status.Errorf(codes.Internal, "parse plugin settings: %v", err)
-	}
-	val, ok := m[key]
+	ent, ok := doc.Entries[key]
 	if !ok {
 		return &pluginv1.GetSettingResponse{Found: false}, nil
 	}
-	return &pluginv1.GetSettingResponse{Found: true, ValueJson: string(val)}, nil
+	return &pluginv1.GetSettingResponse{Found: true, ValueJson: ent.ValueJSON}, nil
 }
 
 // EmitUiEffectForAuth 校验 `host.ui_effect@v1`、`ui:open_tab` 与 `rightSide.sheet.enabled` 约束后，
 // 向通知总线广播 [corev1.PluginUiEffectNotice] 及可选的 [corev1.PluginViewPatchedNotice]。
 func (h *HostCallbackHub) EmitUiEffectForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.EmitUiEffectRequest) (*pluginv1.EmitUiEffectResponse, error) {
+	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "ui effect request is required")
 	}
@@ -239,6 +246,9 @@ func (h *HostCallbackHub) EmitUiEffectForAuth(_ context.Context, auth *PluginSes
 // SendSessionPromptForAuth 校验 `host.session@v1` 能力（当 QuoteOnly 为 false 发起真实回合时额外要求 `session:send` 权限）
 // 后向目标会话投递提示词。
 func (h *HostCallbackHub) SendSessionPromptForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.SendSessionPromptRequest) (*pluginv1.SendSessionPromptResponse, error) {
+	if err := h.checkAuthActive(auth); err != nil {
+		return nil, err
+	}
 	if req == nil || strings.TrimSpace(req.GetPrompt()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "prompt is required")
 	}
@@ -249,6 +259,10 @@ func (h *HostCallbackHub) SendSessionPromptForAuth(ctx context.Context, auth *Pl
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSession, requiredPerm) {
 		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks host.session@v1 / %q permission", auth.PluginID, requiredPerm)
 	}
+	sessionID, scopeErr := auth.resolveSessionID(req.GetSessionId())
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
 	if h.promptSink == nil {
 		return &pluginv1.SendSessionPromptResponse{
 			Ok:           false,
@@ -258,7 +272,7 @@ func (h *HostCallbackHub) SendSessionPromptForAuth(ctx context.Context, auth *Pl
 	turnID, err := h.promptSink.SendPluginSessionPrompt(
 		ctx,
 		auth.PluginID,
-		strings.TrimSpace(req.GetSessionId()),
+		sessionID,
 		req.GetPrompt(),
 		req.GetMentions(),
 		req.GetQuoteOnly(),

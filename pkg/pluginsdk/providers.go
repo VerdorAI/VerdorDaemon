@@ -50,6 +50,36 @@ type BoardStatusProvider interface {
 	GetBoardStatus(ctx context.Context, host *HostClient, req *pluginv1.GetBoardStatusRequest) (*pluginv1.GetBoardStatusResponse, error)
 }
 
+// EventProvider 由订阅 [AbilityHostEvents] 异步事件推送的插件实现。
+type EventProvider interface {
+	// OnEvent 接收宿主事件路由器分发的脱敏事件批次，并返回已消费确认游标。
+	OnEvent(ctx context.Context, host *HostClient, req *pluginv1.OnEventRequest) (*pluginv1.OnEventResponse, error)
+}
+
+// SlashCommandProvider 由对外提供 [AbilityCommandSlash] 能力的插件实现。
+type SlashCommandProvider interface {
+	// ListSlashCommands 返回插件在命名空间下注册的斜杠命令列表。
+	ListSlashCommands(ctx context.Context, host *HostClient, req *pluginv1.ListSlashCommandsRequest) (*pluginv1.ListSlashCommandsResponse, error)
+
+	// InvokeSlashCommand 执行用户触发的命名空间斜杠命令。
+	InvokeSlashCommand(ctx context.Context, host *HostClient, req *pluginv1.InvokeSlashCommandRequest) (*pluginv1.InvokeSlashCommandResponse, error)
+}
+
+// MentionProvider 由对外提供 [AbilityContextMention] 能力的插件实现。
+type MentionProvider interface {
+	// CompletePluginMention 根据输入关键字返回外部资源 @-Mention 补全候选项。
+	CompletePluginMention(ctx context.Context, host *HostClient, req *pluginv1.CompletePluginMentionRequest) (*pluginv1.CompletePluginMentionResponse, error)
+
+	// ResolvePluginMention 将用户选中的候选项展开为预览摘要与可注入上下文。
+	ResolvePluginMention(ctx context.Context, host *HostClient, req *pluginv1.ResolvePluginMentionRequest) (*pluginv1.ResolvePluginMentionResponse, error)
+}
+
+// CommitMessageProvider 由对外提供 [AbilityGitCommitMessage] 能力的插件实现。
+type CommitMessageProvider interface {
+	// SuggestCommitMessage 基于授权仓库的限长 Diff 摘要生成提交说明草稿（绝不直接执行提交）。
+	SuggestCommitMessage(ctx context.Context, host *HostClient, req *pluginv1.SuggestCommitMessageRequest) (*pluginv1.SuggestCommitMessageResponse, error)
+}
+
 // ==============================
 // 服务运行配置
 // ==============================
@@ -62,11 +92,15 @@ type ServeConfig struct {
 	UsedAbilities     []string // 声明需要向宿主申请调用的受控 Ability 列表
 	MagicCookie       string   // 期望的启动握手魔术 Cookie 值，为空时回退为 [DefaultMagicCookieValue]
 
-	Tools       ToolProvider        // [AbilityAITools] 能力实现；为 nil 时 CallTool 返回 Unimplemented
-	Views       ViewProvider        // [AbilityUISDUI] 能力实现；为 nil 时 GetView 与 InvokeAction 返回 Unimplemented
-	LinkCards   LinkCardProvider    // [AbilityLinkCard] 能力实现；为 nil 时 ResolveLinkCard 返回未匹配响应
-	TuiCanvas   TuiCanvasProvider   // [AbilityUITuiCanvas] 能力实现；为 nil 时 RenderTui 返回 Unimplemented
-	BoardStatus BoardStatusProvider // [AbilityBoardStatus] 能力实现；为 nil 时 GetBoardStatus 返回空列表
+	Tools         ToolProvider          // [AbilityAITools] 能力实现；为 nil 时 CallTool 返回 Unimplemented
+	Views         ViewProvider          // [AbilityUISDUI] 能力实现；为 nil 时 GetView 与 InvokeAction 返回 Unimplemented
+	LinkCards     LinkCardProvider      // [AbilityLinkCard] 能力实现；为 nil 时 ResolveLinkCard 返回未匹配响应
+	TuiCanvas     TuiCanvasProvider     // [AbilityUITuiCanvas] 能力实现；为 nil 时 RenderTui 返回 Unimplemented
+	BoardStatus   BoardStatusProvider   // [AbilityBoardStatus] 能力实现；为 nil 时 GetBoardStatus 返回空列表
+	Events        EventProvider         // [AbilityHostEvents] 异步事件接收实现；为 nil 时 OnEvent 返回 Ok=true 空确认
+	SlashCommands SlashCommandProvider  // [AbilityCommandSlash] 能力实现；为 nil 时 ListSlashCommands 返回空列表
+	Mentions      MentionProvider       // [AbilityContextMention] 能力实现；为 nil 时 CompletePluginMention 返回空列表
+	CommitMessage CommitMessageProvider // [AbilityGitCommitMessage] 能力实现；为 nil 时 SuggestCommitMessage 返回 Unimplemented
 
 	OnHandshake func(ctx context.Context, host *HostClient, req *pluginv1.HandshakeRequest) error // 握手建连完成后的可选钩子，返回错误将导致 Handshake 失败
 	Stdout      io.Writer                                                                         // 输出首行握手串的目标写入器，为 nil 时默认使用 os.Stdout

@@ -83,6 +83,27 @@ service PluginService {
 
   // CheckMarketUpdates checks installed market plugins against configured sources for updates and yanked advisories.
   rpc CheckMarketUpdates(CheckMarketUpdatesRequest) returns (CheckMarketUpdatesResponse);
+
+  // ListPendingPluginApprovals returns pending host-side plugin action approval requests.
+  rpc ListPendingPluginApprovals(ListPendingPluginApprovalsRequest) returns (ListPendingPluginApprovalsResponse);
+
+  // ResolvePluginApproval approves or denies a pending host-side plugin action approval request.
+  rpc ResolvePluginApproval(ResolvePluginApprovalRequest) returns (ResolvePluginApprovalResponse);
+
+  // ListPluginSlashCommands aggregates namespaced slash commands from enabled command.slash@v1 plugins.
+  rpc ListPluginSlashCommands(ListPluginSlashCommandsRequest) returns (ListPluginSlashCommandsResponse);
+
+  // InvokePluginSlashCommand executes a namespaced plugin slash command within the active scope.
+  rpc InvokePluginSlashCommand(InvokePluginSlashCommandRequest) returns (InvokePluginSlashCommandResponse);
+
+  // CompletePluginMention aggregates @-mention candidates from enabled context.mention@v1 plugins.
+  rpc CompletePluginMention(CompletePluginMentionRequest) returns (CompletePluginMentionResponse);
+
+  // ResolvePluginMention expands a selected plugin @-mention candidate for preview before insertion.
+  rpc ResolvePluginMention(ResolvePluginMentionRequest) returns (ResolvePluginMentionResponse);
+
+  // SuggestPluginCommitMessage requests a commit message draft from an enabled git.commit_message@v1 plugin.
+  rpc SuggestPluginCommitMessage(SuggestPluginCommitMessageRequest) returns (SuggestPluginCommitMessageResponse);
 }
 
 message PreviewLinkRequest {
@@ -253,6 +274,12 @@ message PluginInfo {
   string icon_asset_path = 20;
   ImportedPluginOrigin origin = 21;
   MarketPluginOrigin market_origin = 22;
+  uint64 grant_revision = 23;
+  repeated string pending_sensitive_permissions = 24;
+  bool requires_permission_review = 25;
+  repeated PluginSlashCommandDescriptor slash_commands = 26;
+  bool supports_mention = 27;
+  bool supports_commit_message = 28;
 }
 
 message ListPluginsRequest {
@@ -831,4 +858,144 @@ message CheckMarketUpdatesRequest {
 message CheckMarketUpdatesResponse {
   repeated MarketUpdateEntry updates = 1;
   repeated string warnings = 2;
+}
+
+// -----------------------------------------------------------------------------
+// Host Action Approvals & Protocol-Level Interactive Extensions (plan/0063)
+// -----------------------------------------------------------------------------
+
+enum PluginActionApprovalState {
+  PLUGIN_ACTION_APPROVAL_STATE_UNSPECIFIED = 0;
+  PLUGIN_ACTION_APPROVAL_STATE_PENDING = 1;
+  PLUGIN_ACTION_APPROVAL_STATE_APPROVED = 2;
+  PLUGIN_ACTION_APPROVAL_STATE_DENIED = 3;
+  PLUGIN_ACTION_APPROVAL_STATE_EXPIRED = 4;
+  PLUGIN_ACTION_APPROVAL_STATE_REVOKED = 5;
+}
+
+message PluginActionApprovalInfo {
+  string approval_id = 1;
+  string plugin_id = 2;
+  string plugin_display_name = 3;
+  string action_kind = 4; // "workspace_edit" | "git_stage" | "git_commit" | "git_worktree_create" | "session_deliver"
+  string target_summary = 5;
+  string preview_diff = 6;
+  string content_sha256 = 7;
+  string reason = 8;
+  string project_id = 9;
+  string session_id = 10;
+  string mount_id = 11;
+  PluginActionApprovalState state = 12;
+  int64 created_unix_ms = 13;
+  int64 expires_unix_ms = 14;
+  int64 resolved_unix_ms = 15;
+}
+
+message ListPendingPluginApprovalsRequest {
+  string project_id = 1;
+  string plugin_id = 2;
+}
+
+message ListPendingPluginApprovalsResponse {
+  repeated PluginActionApprovalInfo approvals = 1;
+}
+
+message ResolvePluginApprovalRequest {
+  string approval_id = 1;
+  bool approve = 2;
+  string reason = 3;
+}
+
+message ResolvePluginApprovalResponse {
+  PluginActionApprovalInfo approval = 1;
+}
+
+message PluginSlashCommandDescriptor {
+  string plugin_id = 1;
+  string plugin_display_name = 2;
+  string name = 3;
+  string qualified_command = 4;
+  string description = 5;
+  string argument_hint = 6;
+}
+
+message ListPluginSlashCommandsRequest {
+  string workspace_root = 1;
+  string project_id = 2;
+  string session_id = 3;
+}
+
+message ListPluginSlashCommandsResponse {
+  repeated PluginSlashCommandDescriptor commands = 1;
+}
+
+message InvokePluginSlashCommandRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string project_id = 3;
+  string session_id = 4;
+  string command = 5;
+  string arguments = 6;
+}
+
+message InvokePluginSlashCommandResponse {
+  bool ok = 1;
+  string output_markdown = 2;
+  string compose_quote = 3;
+  string error_message = 4;
+}
+
+message PluginMentionCandidateItem {
+  string plugin_id = 1;
+  string plugin_display_name = 2;
+  string id = 3;
+  string label = 4;
+  string subtitle = 5;
+  string insert_token = 6;
+  string icon = 7;
+}
+
+message CompletePluginMentionRequest {
+  string workspace_root = 1;
+  string project_id = 2;
+  string session_id = 3;
+  string query = 4;
+  uint32 limit = 5;
+}
+
+message CompletePluginMentionResponse {
+  repeated PluginMentionCandidateItem candidates = 1;
+}
+
+message ResolvePluginMentionRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string project_id = 3;
+  string session_id = 4;
+  string mention_id = 5;
+  string insert_token = 6;
+}
+
+message ResolvePluginMentionResponse {
+  bool ok = 1;
+  string title = 2;
+  string preview_markdown = 3;
+  string resolved_context = 4;
+  string error_message = 5;
+}
+
+message SuggestPluginCommitMessageRequest {
+  string plugin_id = 1; // Optional: empty picks the first enabled git.commit_message@v1 plugin
+  string workspace_root = 2;
+  string project_id = 3;
+  string mount_id = 4;
+  string locale = 5;
+}
+
+message SuggestPluginCommitMessageResponse {
+  bool ok = 1;
+  string plugin_id = 2;
+  string subject = 3;
+  string body = 4;
+  string error_message = 5;
 }
