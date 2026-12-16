@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -32,11 +33,12 @@ type PluginEventDispatcher func(ctx context.Context, auth *PluginSessionAuth, re
 type PluginEventRouter struct {
 	dispatch PluginEventDispatcher
 
-	mu        sync.RWMutex
-	watcher   PluginWorkspaceWatcherBridge
-	mailboxes map[string]*pluginEventMailbox // key: workspaceRoot + "\x00" + pluginID
-	stopCh    chan struct{}
-	stopOnce  sync.Once
+	mu                     sync.RWMutex
+	watcher                PluginWorkspaceWatcherBridge
+	mailboxes              map[string]*pluginEventMailbox // key: workspaceRoot + "\x00" + pluginID
+	failedWatchUnregisters []string
+	stopCh                 chan struct{}
+	stopOnce               sync.Once
 }
 
 // NewPluginEventRouter 构造统一事件路由器实例。
@@ -99,10 +101,12 @@ func (r *PluginEventRouter) UpdateSubscription(
 	sort.Strings(cleanDomains)
 
 	mb := r.getOrCreateMailbox(auth)
+	// 先托管 events:workspace 对应的宿主 WatchWorkspaceDirsWithSubscription 生命周期，失败时绝不静默吞错。
+	if err := r.syncWorkspaceWatch(ctx, mb, auth, wantsWorkspace); err != nil {
+		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE,
+			fmt.Sprintf("workspace event watch setup failed: %v", err))
+	}
 	recovery := mb.setSubscription(auth, cleanDomains, req.GetResumeAfterCursor())
-
-	// 托管 events:workspace 对应的宿主 WatchWorkspaceDirsWithSubscription 生命周期。
-	r.syncWorkspaceWatch(ctx, mb, auth, wantsWorkspace)
 
 	return &pluginv1.UpdateEventSubscriptionResponse{
 		Ok:            true,
@@ -196,7 +200,9 @@ func (r *PluginEventRouter) RevokePlugin(workspaceRoot, pluginID string) {
 
 	if watcher != nil {
 		for _, subID := range subIDs {
-			_ = watcher.UnregisterPluginWorkspaceWatch(context.Background(), subID)
+			if err := watcher.UnregisterPluginWorkspaceWatch(context.Background(), subID); err != nil {
+				r.recordWatchCleanupError(subID, err)
+			}
 		}
 	}
 }
@@ -212,15 +218,27 @@ func (r *PluginEventRouter) Close() error {
 	watcher := r.watcher
 	all := r.mailboxes
 	r.mailboxes = make(map[string]*pluginEventMailbox)
+	pendingFailed := r.failedWatchUnregisters
+	r.failedWatchUnregisters = nil
 	r.mu.Unlock()
 
+	var errs []error
 	for _, mb := range all {
 		subID := mb.close()
 		if watcher != nil && subID != "" {
-			_ = watcher.UnregisterPluginWorkspaceWatch(context.Background(), subID)
+			if err := watcher.UnregisterPluginWorkspaceWatch(context.Background(), subID); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
-	return nil
+	if watcher != nil {
+		for _, subID := range pendingFailed {
+			if err := watcher.UnregisterPluginWorkspaceWatch(context.Background(), subID); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ==============================
@@ -273,12 +291,12 @@ func (r *PluginEventRouter) runMailboxLoop(mb *pluginEventMailbox) {
 	}
 }
 
-func (r *PluginEventRouter) syncWorkspaceWatch(ctx context.Context, mb *pluginEventMailbox, auth *PluginSessionAuth, wantsWorkspace bool) {
+func (r *PluginEventRouter) syncWorkspaceWatch(ctx context.Context, mb *pluginEventMailbox, auth *PluginSessionAuth, wantsWorkspace bool) error {
 	r.mu.RLock()
 	watcher := r.watcher
 	r.mu.RUnlock()
 	if watcher == nil {
-		return
+		return nil
 	}
 
 	mb.mu.Lock()
@@ -287,22 +305,43 @@ func (r *PluginEventRouter) syncWorkspaceWatch(ctx context.Context, mb *pluginEv
 
 	if !wantsWorkspace {
 		if existingSubID != "" {
+			if err := watcher.UnregisterPluginWorkspaceWatch(ctx, existingSubID); err != nil {
+				r.recordWatchCleanupError(existingSubID, err)
+				return err
+			}
 			mb.mu.Lock()
 			mb.watchSubID = ""
 			mb.mu.Unlock()
-			_ = watcher.UnregisterPluginWorkspaceWatch(ctx, existingSubID)
 		}
-		return
+		return nil
 	}
 
 	subID := existingSubID
+	created := false
 	if subID == "" {
 		subID = generateOpaquePluginWatchSubID(auth.PluginID)
+		created = true
+	}
+	if err := watcher.RegisterPluginWorkspaceWatch(ctx, subID, auth.Scope.ProjectID, auth.Scope.AllowedMountIDs); err != nil {
+		return err
+	}
+	if created {
 		mb.mu.Lock()
 		mb.watchSubID = subID
 		mb.mu.Unlock()
 	}
-	_ = watcher.RegisterPluginWorkspaceWatch(ctx, subID, auth.Scope.ProjectID, auth.Scope.AllowedMountIDs)
+	return nil
+}
+
+func (r *PluginEventRouter) recordWatchCleanupError(subID string, err error) {
+	if err == nil || strings.TrimSpace(subID) == "" {
+		return
+	}
+	r.mu.Lock()
+	if !slices.Contains(r.failedWatchUnregisters, subID) {
+		r.failedWatchUnregisters = append(r.failedWatchUnregisters, subID)
+	}
+	r.mu.Unlock()
 }
 
 func generateOpaquePluginWatchSubID(pluginID string) string {

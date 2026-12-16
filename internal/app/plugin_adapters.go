@@ -3,9 +3,12 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -198,9 +201,13 @@ func (a *pluginHostAdapter) GetSessionRuntimeState(ctx context.Context, projectI
 	}, nil
 }
 
-func (a *pluginHostAdapter) ListScopedSessions(ctx context.Context, projectID string, includeArchived bool, limit uint32, _ string) ([]*pluginv1.PluginSessionSummary, string, error) {
+func (a *pluginHostAdapter) ListScopedSessions(ctx context.Context, projectID string, includeArchived bool, limit uint32, cursor string) ([]*pluginv1.PluginSessionSummary, string, error) {
 	if a.runtime.corePool == nil {
 		return nil, "", pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "session pool unavailable"))
+	}
+	offset, err := parsePluginPageCursor(cursor)
+	if err != nil {
+		return nil, "", pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, err.Error()))
 	}
 	archiveFilter := corev1.SessionArchiveFilter_SESSION_ARCHIVE_FILTER_EXCLUDE
 	if includeArchived {
@@ -209,12 +216,12 @@ func (a *pluginHostAdapter) ListScopedSessions(ctx context.Context, projectID st
 	resp, err := a.runtime.corePool.ListSessions(ctx, &corev1.ListSessionsRequest{
 		ProjectId:     projectID,
 		ArchiveFilter: archiveFilter,
-		Limit:         limit,
+		Limit:         0,
 	})
 	if err != nil {
 		return nil, "", err
 	}
-	out := make([]*pluginv1.PluginSessionSummary, 0, len(resp.GetSessions()))
+	all := make([]*pluginv1.PluginSessionSummary, 0, len(resp.GetSessions()))
 	for _, s := range resp.GetSessions() {
 		if s == nil {
 			continue
@@ -222,7 +229,7 @@ func (a *pluginHostAdapter) ListScopedSessions(ctx context.Context, projectID st
 		if projectID != "" && s.GetProjectId() != projectID {
 			continue
 		}
-		out = append(out, &pluginv1.PluginSessionSummary{
+		all = append(all, &pluginv1.PluginSessionSummary{
 			SessionId:       s.GetSessionId(),
 			ProjectId:       s.GetProjectId(),
 			Title:           s.GetTitle(),
@@ -234,7 +241,22 @@ func (a *pluginHostAdapter) ListScopedSessions(ctx context.Context, projectID st
 			ParentSessionId: s.GetParentSessionId(),
 		})
 	}
-	return out, "", nil
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].UpdatedUnixMs != all[j].UpdatedUnixMs {
+			return all[i].UpdatedUnixMs > all[j].UpdatedUnixMs
+		}
+		return all[i].SessionId < all[j].SessionId
+	})
+	if offset >= len(all) {
+		return nil, "", nil
+	}
+	end := len(all)
+	nextCursor := ""
+	if limit > 0 && offset+int(limit) < end {
+		end = offset + int(limit)
+		nextCursor = formatPluginPageCursor(end)
+	}
+	return all[offset:end], nextCursor, nil
 }
 
 func (a *pluginHostAdapter) GetSessionRecap(ctx context.Context, projectID, sessionID string) (*pluginv1.PluginSessionRecap, bool, error) {
@@ -401,9 +423,13 @@ func (a *pluginHostAdapter) resolveMountTarget(ctx context.Context, projectID, m
 	return "", "", false, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_NOT_FOUND, "mount not found"))
 }
 
-func (a *pluginHostAdapter) ListWorkspaceDirectory(ctx context.Context, projectID, mountID, relativePath string, limit uint32, _ string) (*pluginv1.ListWorkspaceDirectoryResponse, error) {
+func (a *pluginHostAdapter) ListWorkspaceDirectory(ctx context.Context, projectID, mountID, relativePath string, limit uint32, cursor string) (*pluginv1.ListWorkspaceDirectoryResponse, error) {
 	if a.runtime.deps.Workspace == nil {
 		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE, "workspace manager unavailable"))
+	}
+	offset, err := parsePluginPageCursor(cursor)
+	if err != nil {
+		return nil, pluginsdk.StatusError(pluginsdk.NewPluginError(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_ARGUMENT, err.Error()))
 	}
 	targetRoot, _, _, err := a.resolveMountTarget(ctx, projectID, mountID)
 	if err != nil {
@@ -413,17 +439,12 @@ func (a *pluginHostAdapter) ListWorkspaceDirectory(ctx context.Context, projectI
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]*pluginv1.PluginWorkspaceEntry, 0, len(resp.GetEntries()))
-	truncated := resp.GetTruncated()
+	all := make([]*pluginv1.PluginWorkspaceEntry, 0, len(resp.GetEntries()))
 	for _, ent := range resp.GetEntries() {
 		if ent == nil {
 			continue
 		}
-		if limit > 0 && uint32(len(entries)) >= limit {
-			truncated = true
-			break
-		}
-		entries = append(entries, &pluginv1.PluginWorkspaceEntry{
+		all = append(all, &pluginv1.PluginWorkspaceEntry{
 			Name:         ent.GetName(),
 			RelativePath: ent.GetPath(),
 			IsDir:        ent.GetIsDir(),
@@ -431,10 +452,33 @@ func (a *pluginHostAdapter) ListWorkspaceDirectory(ctx context.Context, projectI
 			ModUnixMs:    ent.GetModTimeUnixMs(),
 		})
 	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].IsDir != all[j].IsDir {
+			return all[i].IsDir
+		}
+		return all[i].Name < all[j].Name
+	})
+	if offset >= len(all) {
+		return &pluginv1.ListWorkspaceDirectoryResponse{
+			MountId:      mountID,
+			RelativePath: relativePath,
+			Entries:      nil,
+			Truncated:    resp.GetTruncated(),
+		}, nil
+	}
+	end := len(all)
+	nextCursor := ""
+	truncated := resp.GetTruncated()
+	if limit > 0 && offset+int(limit) < end {
+		end = offset + int(limit)
+		nextCursor = formatPluginPageCursor(end)
+		truncated = true
+	}
 	return &pluginv1.ListWorkspaceDirectoryResponse{
 		MountId:      mountID,
 		RelativePath: relativePath,
-		Entries:      entries,
+		Entries:      all[offset:end],
+		NextCursor:   nextCursor,
 		Truncated:    truncated,
 	}, nil
 }
@@ -1155,18 +1199,32 @@ func (a *pluginHostAdapter) RegisterPluginWorkspaceWatch(ctx context.Context, su
 	}
 	rev := a.watchSeq.Add(1)
 	var watched []string
+	var errs []error
 	for _, mid := range mountIDs {
 		root, _, _, err := a.resolveMountTarget(ctx, projectID, mid)
-		if err != nil || strings.TrimSpace(root) == "" {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("resolve mount %q: %w", mid, err))
 			continue
 		}
-		if _, wErr := sw.WatchWorkspaceDirsWithSubscription(ctx, root, []string{"."}, true, "plugin-runtime", subscriptionID, rev); wErr == nil {
-			watched = append(watched, root)
+		if strings.TrimSpace(root) == "" {
+			continue
 		}
+		if _, wErr := sw.WatchWorkspaceDirsWithSubscription(ctx, root, []string{"."}, true, "plugin-runtime", subscriptionID, rev); wErr != nil {
+			errs = append(errs, fmt.Errorf("watch mount %q: %w", mid, wErr))
+			continue
+		}
+		watched = append(watched, root)
 	}
 	a.watchMu.Lock()
-	a.watchPaths[subscriptionID] = watched
+	if len(watched) > 0 {
+		a.watchPaths[subscriptionID] = watched
+	} else {
+		delete(a.watchPaths, subscriptionID)
+	}
 	a.watchMu.Unlock()
+	if len(watched) == 0 && len(errs) > 0 {
+		return errors.Join(errs...)
+	}
 	return nil
 }
 
@@ -1176,15 +1234,46 @@ func (a *pluginHostAdapter) UnregisterPluginWorkspaceWatch(ctx context.Context, 
 		return nil
 	}
 	a.watchMu.Lock()
-	roots := a.watchPaths[subscriptionID]
-	delete(a.watchPaths, subscriptionID)
+	roots := append([]string(nil), a.watchPaths[subscriptionID]...)
 	a.watchMu.Unlock()
 
 	rev := a.watchSeq.Add(1)
+	var remaining []string
+	var errs []error
 	for _, root := range roots {
-		_, _ = sw.WatchWorkspaceDirsWithSubscription(ctx, root, nil, false, "plugin-runtime", subscriptionID, rev)
+		if _, err := sw.WatchWorkspaceDirsWithSubscription(ctx, root, nil, false, "plugin-runtime", subscriptionID, rev); err != nil {
+			remaining = append(remaining, root)
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	a.watchMu.Lock()
+	if len(remaining) == 0 {
+		delete(a.watchPaths, subscriptionID)
+	} else {
+		a.watchPaths[subscriptionID] = remaining
+	}
+	a.watchMu.Unlock()
+	return errors.Join(errs...)
+}
+
+func parsePluginPageCursor(raw string) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, nil
+	}
+	const prefix = "offset:"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return 0, fmt.Errorf("invalid pagination cursor %q", raw)
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(trimmed, prefix))
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid pagination cursor %q", raw)
+	}
+	return n, nil
+}
+
+func formatPluginPageCursor(offset int) string {
+	return fmt.Sprintf("offset:%d", offset)
 }
 
 // bridgeNoticeFrameToPluginEvents 将守护进程内部 NoticeFrame 严格脱敏投影为插件可订阅的 PluginEventEnvelope，
@@ -1213,6 +1302,11 @@ func bridgeNoticeFrameToPluginEvents(router *plugin.PluginEventRouter, frame *co
 		publish("events:session", "SessionChanged", "", sc.GetSessionId(), "", map[string]any{
 			"action":      sc.GetAction(),
 			"turn_status": sc.GetTurnStatus().String(),
+		})
+		publish("events:runtime", "RuntimeStateChanged", "", sc.GetSessionId(), "", map[string]any{
+			"action":      sc.GetAction(),
+			"turn_status": sc.GetTurnStatus().String(),
+			"is_running":  sc.GetTurnStatus() == corev1.TurnStatus_TURN_STATUS_RUNNING,
 		})
 		if sc.GetTurnStatus() == corev1.TurnStatus_TURN_STATUS_COMPLETED ||
 			sc.GetTurnStatus() == corev1.TurnStatus_TURN_STATUS_ABORTED ||

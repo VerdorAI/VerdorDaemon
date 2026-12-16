@@ -104,7 +104,8 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 		b.grpcSup.ResetCircuit(target.workspaceRoot, target.manifest.ID)
 	}
 
-	// 使用新落盘的授权记录原地刷新插件视图信息。
+	// 使用新落盘的授权记录原地刷新插件视图信息；用户刚刚针对当前 manifestHash 提交了显式决策，
+	// 因此已信任插件不再重复触发待审阅横幅（未授予的敏感权限仍保留在 PendingSensitivePermissions 供随时按需开启）。
 	pendingSensitive := missingSensitivePermissions(target.manifest.Permissions, rec.GrantedPermissions)
 	target.trust = TrustEvaluation{
 		Trusted:                     rec.Trusted,
@@ -112,7 +113,7 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 		GrantRevision:               rec.GrantRevision,
 		GrantedPermissions:          rec.GrantedPermissions,
 		PendingSensitivePermissions: pendingSensitive,
-		RequiresPermissionReview:    len(pendingSensitive) > 0,
+		RequiresPermissionReview:    !rec.Trusted && len(pendingSensitive) > 0,
 	}
 	info := b.toPluginInfo(target, pluginsEnabled)
 

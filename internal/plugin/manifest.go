@@ -89,7 +89,8 @@ var HostSupportedAbilities = []string{
 	pluginsdk.AbilityGitCommitMessage,
 }
 
-// AllowedEventDomains 枚举 host.events@v1 允许显式订阅的 13 个事件域（10+1 核心只读域与 2 个脱敏元数据观测域），严禁 events:* 通配符。
+// AllowedEventDomains 枚举 host.events@v1 允许显式订阅的 11 个真实业务事件域（全部具备宿主生产者，严禁 events:* 通配符）。
+// 说明：用量统计由 host.usage@v1 按需拉取，额度阈值通知归口 events:quota，避免声明无生产者的空壳事件域。
 var AllowedEventDomains = map[string]struct{}{
 	"events:session":    {},
 	"events:runtime":    {},
@@ -98,12 +99,10 @@ var AllowedEventDomains = map[string]struct{}{
 	"events:subsession": {},
 	"events:workspace":  {},
 	"events:project":    {},
-	"events:usage":      {},
 	"events:quota":      {},
 	"events:catalog":    {},
 	"events:background": {},
 	"events:approval":   {},
-	"events:tool":       {},
 }
 
 // IsSensitivePermission 报告 perm 是否属于 spec/0005 §6.1 与 design/0014 §7.1 规定的敏感业务权限。

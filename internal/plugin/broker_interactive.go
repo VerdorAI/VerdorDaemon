@@ -28,21 +28,23 @@ const (
 
 // reservedHostSlashCommands 列举严禁插件覆盖或劫持的宿主内建安全斜杠命令。
 var reservedHostSlashCommands = map[string]struct{}{
-	"help":     {},
-	"clear":    {},
-	"reset":    {},
-	"compact":  {},
-	"rollback": {},
-	"redo":     {},
-	"approve":  {},
-	"deny":     {},
-	"exit":     {},
-	"quit":     {},
-	"settings": {},
-	"trust":    {},
-	"new":      {},
-	"fork":     {},
-	"recap":    {},
+	"help":        {},
+	"clear":       {},
+	"clear-draft": {},
+	"reset":       {},
+	"compact":     {},
+	"undo":        {},
+	"rollback":    {},
+	"redo":        {},
+	"approve":     {},
+	"deny":        {},
+	"exit":        {},
+	"quit":        {},
+	"settings":    {},
+	"trust":       {},
+	"new":         {},
+	"fork":        {},
+	"recap":       {},
 }
 
 // ListPluginSlashCommands 聚合所有已信任启用且声明 `command.slash@v1` 插件注册的命名空间斜杠命令。

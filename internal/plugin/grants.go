@@ -266,13 +266,14 @@ func (g *GrantManager) Evaluate(
 		}
 		granted := filterDeclaredPermissions(manifest.Permissions, grant.GrantedPermissions)
 		pending := missingSensitivePermissions(manifest.Permissions, granted)
+		// 仅在清单哈希与上次显式审阅不一致时要求重新复核；已针对当前版本明确拒绝过的权限不反复弹窗。
 		return TrustEvaluation{
 			Trusted:                     true,
 			Enabled:                     grant.Enabled,
 			GrantRevision:               grant.GrantRevision,
 			GrantedPermissions:          granted,
 			PendingSensitivePermissions: pending,
-			RequiresPermissionReview:    len(pending) > 0,
+			RequiresPermissionReview:    len(pending) > 0 && grant.ManifestHash != currentHash,
 		}
 	}
 
@@ -317,13 +318,14 @@ func (g *GrantManager) Evaluate(
 		}
 		granted := filterDeclaredPermissions(manifest.Permissions, grant.GrantedPermissions)
 		pending := missingSensitivePermissions(manifest.Permissions, granted)
+		needsReview := len(pending) > 0 && (grant.ManifestHash == "" || grant.ManifestHash != currentHash)
 		return TrustEvaluation{
 			Trusted:                     true,
 			Enabled:                     grant.Enabled,
 			GrantRevision:               grant.GrantRevision,
 			GrantedPermissions:          granted,
 			PendingSensitivePermissions: pending,
-			RequiresPermissionReview:    len(pending) > 0,
+			RequiresPermissionReview:    needsReview,
 		}
 	}
 
