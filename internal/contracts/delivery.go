@@ -36,3 +36,21 @@ type DeliveryStore interface {
 	// UpdateDeliveriesTx 按前态领取、撤回、清除或确认投递结果；事件必传，确认不代表已消费。
 	UpdateDeliveriesTx(ctx context.Context, sessionID string, ids []string, state string, event *StoredEvent) (uint64, error)
 }
+
+// CommittedTurnReceipt 表示已落盘 `user_turn_committed` 事件的权威命令回执（BUG 0135）。
+type CommittedTurnReceipt struct {
+	SessionID   string
+	TurnID      string
+	Seq         uint64
+	ClientCmdID string
+	ClientID    string
+	MessageID   string
+	Prompt      string
+}
+
+// CommittedTurnLookupStore 是会话存储可选的已提交回合幂等回溯能力，
+// 用于在守护进程重启或 Actor 驱逐后仍能按 client_cmd_id 权威对账直发回合。
+type CommittedTurnLookupStore interface {
+	// FindCommittedTurnByClientCmdID 按会话与命令 ID 回溯已落盘的 user_turn_committed 记录；未命中返回 nil, nil。
+	FindCommittedTurnByClientCmdID(ctx context.Context, sessionID, clientCmdID string) (*CommittedTurnReceipt, error)
+}

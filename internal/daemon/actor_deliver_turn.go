@@ -128,6 +128,30 @@ func (a *SessionActor) handleGetCommandResult(ctx context.Context, cmdID string)
 			}, nil
 		}
 	}
+	// 重启或 Actor 重建后内存幂等表已空，兜底回溯已落盘的 user_turn_committed 事件防止对账漏判（BUG 0135）。
+	if lookup, ok := a.store.(contracts.CommittedTurnLookupStore); ok && lookup != nil {
+		receipt, err := lookup.FindCommittedTurnByClientCmdID(ctx, a.sessionID, id)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		if receipt != nil {
+			opState := corev1.CommandOperationState_COMMAND_OPERATION_STATE_COMPLETED
+			if a.session.ActiveTurnID != "" && a.session.ActiveTurnID == receipt.TurnID {
+				opState = corev1.CommandOperationState_COMMAND_OPERATION_STATE_RUNNING
+			}
+			return &corev1.GetSessionCommandResultResponse{
+				Found:          true,
+				Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+				Seq:            receipt.Seq,
+				TurnId:         receipt.TurnID,
+				Message:        "turn accepted",
+				Disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STARTED,
+				OperationState: opState,
+				StateRevision:  a.delivery.queueRevision,
+				ClientCmdId:    id,
+			}, nil
+		}
+	}
 	return &corev1.GetSessionCommandResultResponse{
 		Found:       false,
 		ClientCmdId: id,
@@ -198,25 +222,67 @@ func (a *SessionActor) handleDeliverTurn(ctx context.Context, req *corev1.SendSe
 			}, nil
 		}
 	}
+	// 兜底查询已落盘的 user_turn_committed，保障重启或 Actor 驱逐后相同 client_cmd_id 重试稳定返回 DUPLICATE（BUG 0135）。
+	if lookup, ok := a.store.(contracts.CommittedTurnLookupStore); ok && lookup != nil {
+		if receipt, err := lookup.FindCommittedTurnByClientCmdID(ctx, a.sessionID, cmdID); err != nil {
+			return nil, mapDomainError(err)
+		} else if receipt != nil {
+			opState := corev1.CommandOperationState_COMMAND_OPERATION_STATE_COMPLETED
+			if a.session.ActiveTurnID != "" && a.session.ActiveTurnID == receipt.TurnID {
+				opState = corev1.CommandOperationState_COMMAND_OPERATION_STATE_RUNNING
+			}
+			return &corev1.SendSessionCommandResponse{
+				Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_DUPLICATE,
+				Seq:            receipt.Seq,
+				TurnId:         receipt.TurnID,
+				Message:        "turn accepted",
+				Disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STARTED,
+				OperationState: opState,
+				StateRevision:  a.delivery.queueRevision,
+				ClientCmdId:    cmdID,
+			}, nil
+		}
+	}
 
-	// 2. 仅当调用方显式要求 CAS 时校验 expected_turn_id；普通插入/排队无需客户端感知 active_turn_id。
+	// 2. 仅当调用方显式要求 CAS 且语义绑定特定运行轮（INSERT / SEND_NOW）或已切入其他不同活跃轮时拒绝；
+	// 对 AUTO / ENQUEUE / REPLY 若原目标轮恰好在同毫秒结算回到空闲态，自动顺延按空闲态直发/正常排队，杜绝尾毫秒误拒单（BUG 0135）。
 	expectedTurnID := ""
 	if cmd.ExpectedTurnId != nil {
 		expectedTurnID = strings.TrimSpace(cmd.GetExpectedTurnId())
 		if expectedTurnID != "" && expectedTurnID != a.session.ActiveTurnID {
-			return nil, status.Error(codes.FailedPrecondition, "delivery target is no longer active")
+			strictTargetMatch := intent == corev1.DeliveryIntent_DELIVERY_INTENT_INSERT ||
+				intent == corev1.DeliveryIntent_DELIVERY_INTENT_SEND_NOW
+			if strictTargetMatch || a.session.ActiveTurnID != "" {
+				return nil, status.Error(codes.FailedPrecondition, "delivery target is no longer active")
+			}
+			expectedTurnID = ""
 		}
 	}
 
+	isRunning := a.session.ActiveTurnID != "" || len(a.delivery.steering) > 0
+	hasGate := a.hasPendingApprovalsInLoop() || a.isWaitingForDecision()
+
+	// 休眠态下若 ENQUEUE 只需写入 SQLite 持久队列（已有排队项或待审批门控），免唤醒外部引擎直接落库（BUG 0135）。
 	if a.harness == nil {
+		if intent == corev1.DeliveryIntent_DELIVERY_INTENT_ENQUEUE &&
+			a.delivery.store != nil &&
+			(hasGate || a.delivery.hasPending()) {
+			return a.acceptDeliveryWithParams(ctx, cmdID, client, deliveryAcceptParams{
+				intent:          delivery.FollowUp,
+				text:            content.GetPrompt(),
+				targetTurnID:    expectedTurnID,
+				mentions:        append([]string(nil), content.GetMentions()...),
+				modelProvider:   strings.TrimSpace(content.GetModelProvider()),
+				modelID:         strings.TrimSpace(content.GetModelId()),
+				attachments:     content.GetAttachments(),
+				isDecisionReply: content.GetIsDecisionReply(),
+			})
+		}
 		if a.onEnsureHarness != nil {
 			return nil, errHarnessDormant
 		}
 		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
-
-	isRunning := a.session.ActiveTurnID != "" || len(a.delivery.steering) > 0
-	hasGate := a.hasPendingApprovalsInLoop() || a.isWaitingForDecision()
 
 	switch intent {
 	case corev1.DeliveryIntent_DELIVERY_INTENT_REPLY:

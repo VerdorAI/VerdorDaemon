@@ -1473,6 +1473,24 @@ func (p *DaemonCorePool) GetSessionCommandResult(ctx context.Context, req *corev
 				}, nil
 			}
 		}
+		if lookup, ok := p.store.(contracts.CommittedTurnLookupStore); ok && lookup != nil {
+			receipt, err := lookup.FindCommittedTurnByClientCmdID(ctx, sid, cmdID)
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			if receipt != nil {
+				return &corev1.GetSessionCommandResultResponse{
+					Found:          true,
+					Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+					Seq:            receipt.Seq,
+					TurnId:         receipt.TurnID,
+					Message:        "turn accepted",
+					Disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STARTED,
+					OperationState: corev1.CommandOperationState_COMMAND_OPERATION_STATE_COMPLETED,
+					ClientCmdId:    cmdID,
+				}, nil
+			}
+		}
 	}
 	return &corev1.GetSessionCommandResultResponse{
 		Found:       false,

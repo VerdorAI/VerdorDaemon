@@ -497,6 +497,15 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	}
 	if err != nil {
 		// 立即记录失败结算帧，防止前端持续停留在 RUNNING 状态；不消费待注入上下文变更，留待重试继续携带。
+		// 同步将幂等记录标记为 FAILED（保留已落库 seq 与 turnID），供客户端 GetSessionCommandResult 准确识别消息已入库（BUG 0135）。
+		a.idemp.Put(cmdID, cmdAckRecord{
+			seq:            seq,
+			turnID:         turnID,
+			message:        err.Error(),
+			disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STARTED,
+			operationState: corev1.CommandOperationState_COMMAND_OPERATION_STATE_FAILED,
+			stateRevision:  a.delivery.queueRevision,
+		})
 		a.handleHarnessEvent(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventTurnSettled,
 			TurnID:          turnID,

@@ -1122,3 +1122,60 @@ ORDER BY seq ASC`, sessionID)
 	}
 	return subagents, commands, nil
 }
+
+// FindCommittedTurnByClientCmdID 按会话与 client_cmd_id 倒序回溯已落盘的 user_turn_committed 事件，
+// 保障守护进程重启或 Actor 驱逐后仍可对直发消息进行权威幂等去重与对账（BUG 0135）。
+func (s *SQLiteStore) FindCommittedTurnByClientCmdID(ctx context.Context, sessionID, clientCmdID string) (*contracts.CommittedTurnReceipt, error) {
+	sid := strings.TrimSpace(sessionID)
+	cid := strings.TrimSpace(clientCmdID)
+	if sid == "" || cid == "" {
+		return nil, nil
+	}
+	rows, err := s.sqlDB.QueryContext(ctx, `
+SELECT seq, turn_id, frame_proto
+FROM events
+WHERE session_id = ? AND event_type = 'user_turn_committed'
+ORDER BY seq DESC`, sid)
+	if err != nil {
+		return nil, fmt.Errorf("query committed turn by client_cmd_id: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var (
+			seq        uint64
+			turnID     string
+			frameProto []byte
+		)
+		if err := rows.Scan(&seq, &turnID, &frameProto); err != nil {
+			return nil, fmt.Errorf("scan committed turn event: %w", err)
+		}
+		var frame corev1.SessionServerFrame
+		if err := proto.Unmarshal(frameProto, &frame); err != nil {
+			continue
+		}
+		utc := frame.GetUserTurnCommitted()
+		if utc == nil {
+			continue
+		}
+		if strings.TrimSpace(utc.GetClientCmdId()) == cid {
+			resolvedTurnID := strings.TrimSpace(turnID)
+			if resolvedTurnID == "" {
+				resolvedTurnID = strings.TrimSpace(frame.GetTurnId())
+			}
+			return &contracts.CommittedTurnReceipt{
+				SessionID:   sid,
+				TurnID:      resolvedTurnID,
+				Seq:         seq,
+				ClientCmdID: cid,
+				ClientID:    strings.TrimSpace(utc.GetClientId()),
+				MessageID:   strings.TrimSpace(utc.GetMessageId()),
+				Prompt:      utc.GetPrompt(),
+			}, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate committed turn events: %w", err)
+	}
+	return nil, nil
+}
