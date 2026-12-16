@@ -62,16 +62,15 @@ func (s *probeComputerServer) AttachComputerClient(stream corev1.ComputerService
 }
 
 func TestComputerServiceIsIsolatedToLocalUDSAndPeerVerified(t *testing.T) {
-	shortDir, err := os.MkdirTemp("/tmp", "vcu-*")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
-
 	var sockPath string
 	if runtime.GOOS == "windows" {
 		sockPath = fmt.Sprintf(`\\.\pipe\verdor-cu-test-%d-%d`, os.Getpid(), time.Now().UnixNano())
 	} else {
+		shortDir, err := os.MkdirTemp("/tmp", "vcu-*")
+		if err != nil {
+			t.Fatalf("MkdirTemp: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
 		sockPath = filepath.Join(shortDir, "cu.sock")
 	}
 
