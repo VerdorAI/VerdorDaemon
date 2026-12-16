@@ -883,3 +883,102 @@ func TestPreAndPostDispatchTakeoverAndDeliveryUnknownC3(t *testing.T) {
 		}
 	})
 }
+
+func TestExternalPauseUntilSettlement(t *testing.T) {
+	h, _, _, _, _, _ := setupTestHub(t, true, false)
+	auth := contracts.MCPCallAuthContext{SessionID: "s", Scope: contracts.MCPTokenScopeSession}
+	lease := &activeComputerLease{sessionID: "s", leaseID: "l", turnID: "t", caller: "antigravity_top_level"}
+	h.mu.Lock()
+	h.recordTerminatedLeaseLocked(lease, contracts.ErrComputerPaused)
+	h.mu.Unlock()
+	ctx := context.Background()
+	if err := h.VerifyTurnCaller(ctx, auth); err != contracts.ErrComputerPaused {
+		t.Fatal(err)
+	}
+	other := auth
+	other.SessionID = "other"
+	if err := h.VerifyTurnCaller(ctx, other); err != contracts.ErrComputerCallerUnauthorized {
+		t.Fatal(err)
+	}
+	h.RevokeTurn(ctx, "s", "t", "turn_settled")
+	if err := h.VerifyTurnCaller(ctx, auth); err != contracts.ErrComputerCallerUnauthorized {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveTopLevelCallerAndExternalSessionScopeAuth(t *testing.T) {
+	cases := []struct {
+		input string
+		want  string
+		ok    bool
+	}{
+		{"HARNESS_KIND_BAMBOO", callerBambooTopLevel, true},
+		{"bamboo", callerBambooTopLevel, true},
+		{"HARNESS_KIND_ACP", "acp_top_level", true},
+		{"HARNESS_KIND_CLAUDE_CODE", "claude_code_top_level", true},
+		{"HARNESS_KIND_CODEX", "codex_top_level", true},
+		{"HARNESS_KIND_PI", "pi_top_level", true},
+		{"HARNESS_KIND_UNSPECIFIED", "", false},
+		{"", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := resolveTopLevelCaller(tc.input)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("resolveTopLevelCaller(%q) = (%q, %v), want (%q, %v)", tc.input, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	hub, _, _, _, starter, _ := setupTestHub(t, true, false)
+	c, err := ConnectFakeDesktop(context.Background(), hub, contracts.OriginLocalUDS, DefaultVerifiedPeerInfo(), nil)
+	if err != nil {
+		t.Fatalf("ConnectFakeDesktop: %v", err)
+	}
+	defer c.Disconnect()
+	waitForClientAttached(t, hub, true)
+
+	// 1. Bamboo 活跃租约绝不放行常规 MCPTokenScopeSession。
+	starter.HarnessKind = "HARNESS_KIND_BAMBOO"
+	_, bambooAuth := startAuthorizedTestTurn(t, hub, c, starter, "sess-bamboo", "cmd-bamboo", "open", 0, 0)
+	if err := hub.VerifyTurnCaller(context.Background(), contracts.MCPCallAuthContext{
+		Scope:     contracts.MCPTokenScopeSession,
+		SessionID: "sess-bamboo",
+	}); !errors.Is(err, contracts.ErrComputerCallerUnauthorized) {
+		t.Fatalf("bamboo session token must be denied, got %v", err)
+	}
+	hub.RevokeTurn(context.Background(), bambooAuth.SessionID, bambooAuth.TurnID, "done")
+
+	// 2. 外部顶层引擎（如 ACP）活跃租约允许同会话 MCPTokenScopeSession，但拒绝其他会话。
+	starter.HarnessKind = "HARNESS_KIND_ACP"
+	_, acpAuth := startAuthorizedTestTurn(t, hub, c, starter, "sess-acp", "cmd-acp", "play song", 0, 0)
+	if acpAuth.Caller != "acp_top_level" {
+		t.Fatalf("expected acp_top_level caller, got %q", acpAuth.Caller)
+	}
+	if err := hub.VerifyTurnCaller(context.Background(), contracts.MCPCallAuthContext{
+		Scope:     contracts.MCPTokenScopeSession,
+		SessionID: "sess-acp",
+	}); err != nil {
+		t.Fatalf("expected active external session token authorized, got %v", err)
+	}
+	if err := hub.VerifyTurnCaller(context.Background(), contracts.MCPCallAuthContext{
+		Scope:     contracts.MCPTokenScopeSession,
+		SessionID: "sess-other",
+	}); !errors.Is(err, contracts.ErrComputerCallerUnauthorized) {
+		t.Fatalf("expected cross-session token denied, got %v", err)
+	}
+	if _, err := hub.ExecuteOperation(context.Background(), contracts.ComputerToolCallParams{
+		Auth: contracts.MCPCallAuthContext{
+			Scope:     contracts.MCPTokenScopeSession,
+			SessionID: "sess-acp",
+		},
+		Operation: "status",
+	}); err != nil {
+		t.Fatalf("expected status via external session token allowed, got %v", err)
+	}
+	hub.RevokeTurn(context.Background(), acpAuth.SessionID, acpAuth.TurnID, "done")
+	if err := hub.VerifyTurnCaller(context.Background(), contracts.MCPCallAuthContext{
+		Scope:     contracts.MCPTokenScopeSession,
+		SessionID: "sess-acp",
+	}); !errors.Is(err, contracts.ErrComputerCallerUnauthorized) {
+		t.Fatalf("expected external session token denied after revoke, got %v", err)
+	}
+}

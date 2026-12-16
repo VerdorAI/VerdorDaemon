@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -142,9 +143,9 @@ type attachedDesktopClient struct {
 	writerDone chan struct{}
 	closeOnce  sync.Once
 
-	mu        sync.Mutex
-	closed    bool
-	closeErr  error
+	mu       sync.Mutex
+	closed   bool
+	closeErr error
 }
 
 type terminatedLeaseRecord struct {
@@ -155,6 +156,7 @@ type terminatedLeaseRecord struct {
 	controlEpoch         uint64
 	caller               string
 	err                  error
+	pendingSettlement    bool
 }
 
 // ==============================
@@ -268,12 +270,14 @@ func (h *BridgeHub) Status(ctx context.Context, auth contracts.MCPCallAuthContex
 	return summary
 }
 
-// VerifyTurnCaller 校验调用方持有的逐轮凭据是否严格匹配当前活跃租约（C2）。
+// VerifyTurnCaller 校验调用方持有的凭据是否严格匹配当前活跃租约（C2）。
+// Bamboo 使用逐轮专用凭据；外部顶层 Harness 使用绑定真实会话 ID 的会话级 MCP 凭据，
+// 且仅在该会话持有活跃中的非 Bamboo 桌面控制租约时放行。
 func (h *BridgeHub) VerifyTurnCaller(ctx context.Context, auth contracts.MCPCallAuthContext) error {
 	if !h.isComputerUseEnabled(ctx) {
 		return contracts.ErrComputerUseDisabled
 	}
-	if auth.Scope != contracts.MCPTokenScopeComputerTurn {
+	if auth.Scope != contracts.MCPTokenScopeComputerTurn && auth.Scope != contracts.MCPTokenScopeSession {
 		return contracts.ErrComputerCallerUnauthorized
 	}
 
@@ -284,9 +288,11 @@ func (h *BridgeHub) VerifyTurnCaller(ctx context.Context, auth contracts.MCPCall
 		if err, ok := h.lookupTerminatedLeaseErrLocked(auth); ok {
 			return err
 		}
+		slog.Warn("computer.verify", "reason", "no_active_lease", "scope", auth.Scope)
 		return contracts.ErrComputerCallerUnauthorized
 	}
 	if !matchesLeaseAuth(h.activeLease, auth) {
+		slog.Warn("computer.verify", "reason", "credential_mismatch", "scope", auth.Scope, "session_match", h.activeLease.sessionID == auth.SessionID)
 		return contracts.ErrComputerCallerUnauthorized
 	}
 	if h.activeLease.revoked {
@@ -932,6 +938,7 @@ func (h *BridgeHub) completeStartTurn(
 				client:               client,
 			}
 			h.activeLease = lease
+			slog.Info("computer.start", "external", caller != callerBambooTopLevel)
 			allocatedLease = lease
 			issuedTurnID = turnID
 			h.mu.Unlock()
@@ -1060,7 +1067,7 @@ func (h *BridgeHub) ExecuteOperation(ctx context.Context, params contracts.Compu
 	if !h.isComputerUseEnabled(ctx) {
 		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUseDisabled
 	}
-	if params.Auth.Scope != contracts.MCPTokenScopeComputerTurn {
+	if params.Auth.Scope != contracts.MCPTokenScopeComputerTurn && params.Auth.Scope != contracts.MCPTokenScopeSession {
 		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerCallerUnauthorized
 	}
 
@@ -1563,6 +1570,12 @@ func (h *BridgeHub) RevokeTurn(ctx context.Context, sessionID, turnID, reason st
 	h.sessionInvalidationSeq[sessionID]++
 	h.deletePreparedTicketsForSessionLocked(sessionID)
 	tokenIssuer = h.tokenIssuer
+	for id, rec := range h.terminatedLeases {
+		if rec.sessionID == sessionID && (turnID == "" || rec.turnID == turnID) && rec.pendingSettlement {
+			rec.pendingSettlement = false
+			h.terminatedLeases[id] = rec
+		}
+	}
 	if h.activeLease != nil && h.activeLease.sessionID == sessionID && (turnID == "" || h.activeLease.turnID == turnID) {
 		effects = h.revokeActiveLeaseLocked(sanitizeNoticeReason(reason, "turn_revoked"), contracts.ErrComputerStopped, contracts.ComputerControlStateStopped)
 	}
@@ -1730,6 +1743,7 @@ func (h *BridgeHub) revokeActiveLeaseLocked(reason string, stopErr error, finalS
 		lease.hardTimer = nil
 	}
 
+	slog.Info("computer.revoke", "state", finalState, "paused", errors.Is(stopErr, contracts.ErrComputerPaused))
 	lease.revoked = true
 	if lease.pending != nil && lease.pending.operation == "act" && lease.pending.enteredActiveDispatch {
 		lease.lastDeliveryUnknown = true
@@ -1890,10 +1904,25 @@ func (h *BridgeHub) recordTerminatedLeaseLocked(lease *activeComputerLease, err 
 		controlEpoch:         lease.controlEpoch,
 		caller:               lease.caller,
 		err:                  err,
+		pendingSettlement:    errors.Is(err, contracts.ErrComputerPaused),
 	}
 }
 
 func (h *BridgeHub) lookupTerminatedLeaseErrLocked(auth contracts.MCPCallAuthContext) (error, bool) {
+	// Session 凭据没有 leaseID；仅回报本会话尚未结算的暂停，不授予操作权限。
+	if auth.Scope == contracts.MCPTokenScopeSession && auth.SessionID != "" {
+		for i := len(h.terminatedOrder) - 1; i >= 0; i-- {
+			rec := h.terminatedLeases[h.terminatedOrder[i]]
+			if rec.sessionID != auth.SessionID {
+				continue
+			}
+			if rec.pendingSettlement && rec.caller != "" && rec.caller != callerBambooTopLevel {
+				return contracts.ErrComputerPaused, true
+			}
+			break
+		}
+		return nil, false
+	}
 	if auth.LeaseID == "" {
 		return nil, false
 	}
@@ -2026,11 +2055,15 @@ func isRelayExecutable(execPath string) bool {
 }
 
 func resolveTopLevelCaller(harnessKind string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(harnessKind)) {
-	case "bamboo", "harness_kind_bamboo":
+	normalized := strings.ToLower(strings.TrimSpace(harnessKind))
+	normalized = strings.TrimPrefix(normalized, "harness_kind_")
+	switch normalized {
+	case "", "unspecified":
+		return "", false
+	case "bamboo":
 		return callerBambooTopLevel, true
 	default:
-		return "", false
+		return normalized + "_top_level", true
 	}
 }
 
@@ -2038,12 +2071,24 @@ func matchesLeaseAuth(lease *activeComputerLease, auth contracts.MCPCallAuthCont
 	if lease == nil {
 		return false
 	}
-	return lease.leaseID == auth.LeaseID &&
-		lease.sessionID == auth.SessionID &&
-		lease.turnID == auth.TurnID &&
-		lease.connectionGeneration == auth.ConnectionGeneration &&
-		lease.controlEpoch == auth.ControlEpoch &&
-		lease.caller == auth.Caller
+	switch auth.Scope {
+	case contracts.MCPTokenScopeComputerTurn:
+		return lease.leaseID == auth.LeaseID &&
+			lease.sessionID == auth.SessionID &&
+			lease.turnID == auth.TurnID &&
+			lease.connectionGeneration == auth.ConnectionGeneration &&
+			lease.controlEpoch == auth.ControlEpoch &&
+			lease.caller == auth.Caller
+	case contracts.MCPTokenScopeSession:
+		// 外部顶层引擎（Antigravity/ACP、Claude Code、Codex、Pi 等）通过会话级 MCP Token 回连，
+		// 仅允许在当前会话持有活跃的非 Bamboo 桌面租约时通过，绝不放行 Bamboo 常规会话 Token（保持 C2 隔离）。
+		return auth.SessionID != "" &&
+			lease.sessionID == auth.SessionID &&
+			lease.caller != "" &&
+			lease.caller != callerBambooTopLevel
+	default:
+		return false
+	}
 }
 
 func resolveTimeout(ms uint32, maxDefault time.Duration) time.Duration {
