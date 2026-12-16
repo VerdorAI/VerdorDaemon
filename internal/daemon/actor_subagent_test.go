@@ -58,8 +58,12 @@ func (h *subagentTestHarness) SetConfigOption(_ context.Context, id, _ string, _
 func (h *subagentTestHarness) StartTurn(_ context.Context, in contracts.TurnInput) (contracts.TurnHandle, error) {
 	return contracts.TurnHandle{TurnID: in.TurnID, ExternalSessionID: h.extID}, nil
 }
-func (h *subagentTestHarness) Steer(_ context.Context, _ string) error         { return contracts.ErrUnsupported }
-func (h *subagentTestHarness) FollowUp(_ context.Context, _ string) error      { return contracts.ErrUnsupported }
+func (h *subagentTestHarness) Steer(_ context.Context, _ string) error {
+	return contracts.ErrUnsupported
+}
+func (h *subagentTestHarness) FollowUp(_ context.Context, _ string) error {
+	return contracts.ErrUnsupported
+}
 func (h *subagentTestHarness) Interrupt(_ context.Context, _, _ string) error { return nil }
 func (h *subagentTestHarness) ResolveApproval(_ context.Context, id string, dec contracts.ApprovalDecision) error {
 	h.mu.Lock()
@@ -290,6 +294,49 @@ func TestSessionActor_ElicitationFormRewriteAllowedWhenHarnessRewriteDisabled(t 
 	}
 }
 
+func TestHarnessSessionTitle(t *testing.T) {
+	prefix := "🌱" + strings.Repeat("字", 34)
+	for _, tc := range []struct {
+		initial, want string
+		source        contracts.SessionTitleSource
+	}{
+		{"New Chat", "引擎标题", 1},
+		{prefix + "…", "引擎标题", 1},
+		{"自定义名称", "自定义名称", 0},
+	} {
+		t.Run(tc.initial, func(t *testing.T) {
+			store := newMemStore()
+			prov := &subagentHarnessProvider{factory: func(contracts.OpenSessionOptions) *subagentTestHarness {
+				return newSubagentTestHarness("ext-title", &corev1.HarnessCapabilities{SupportsStreaming: true}, nil)
+			}}
+			pool := NewDaemonCorePool(CorePoolConfig{Store: store, Harnesses: prov, DaemonEpoch: "ep-title"})
+			defer pool.Close(context.Background())
+			ctx := withClient(t.Context(), "desktop", "desk-1")
+			created, err := pool.CreateSession(ctx, &corev1.CreateSessionRequest{WorkspaceRoot: t.TempDir(), HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP, Title: tc.initial})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sid := created.GetSession().GetSessionId()
+			st, _ := watchAndAttach(t, ctx, pool, sid)
+			if _, err := pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+				SessionId: sid, ClientCmdId: "title-turn", Command: &corev1.SendSessionCommandRequest_SubmitTurn{SubmitTurn: &corev1.SubmitTurnCommand{Prompt: prefix + "内容"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			events := prov.sessions[0].events
+			events <- contracts.CanonicalEvent{Kind: contracts.CanonicalEventSessionInfoUpdated, SessionTitle: "子代理", SubagentID: "sub"}
+			events <- contracts.CanonicalEvent{Kind: contracts.CanonicalEventSessionInfoUpdated, SessionTitle: " 引擎标题 "}
+			events <- contracts.CanonicalEvent{Kind: contracts.CanonicalEventSessionInfoUpdated, SessionTitle: "迟到的标题"}
+			events <- contracts.CanonicalEvent{Kind: contracts.CanonicalEventTextDelta, TextDelta: "sync"}
+			waitDaemonFrame(t, st.recvCh, func(f *corev1.SessionServerFrame) bool { return f.GetTextDelta().GetDelta() == "sync" }, "sync")
+			rec, err := store.GetSession(ctx, sid)
+			if err != nil || rec.Title != tc.want || rec.TitleSource != tc.source || rec.UserRenamed {
+				t.Fatalf("unexpected title: %+v, %v", rec, err)
+			}
+		})
+	}
+}
+
 // 9. 冷快照水合、孤儿 running 收敛 unknown、user_renamed 保护与删除/取消免唤醒序。
 func TestSessionSnapshot_ColdHydrationUserRenamedAndDeleteOrder(t *testing.T) {
 	sqlStore, err := storage.Open(filepath.Join(t.TempDir(), "daemon.sqlite3"))
@@ -379,7 +426,7 @@ func TestSessionSnapshot_ColdHydrationUserRenamedAndDeleteOrder(t *testing.T) {
 	hActive := prov.sessions[0]
 
 	pool.applyAutoSessionTitleIfDefault(ctx, activeID, "Auto Title")
-	if rec, _ := sqlStore.GetSession(ctx, activeID); rec.Title != "Auto Title" || rec.UserRenamed {
+	if rec, _ := sqlStore.GetSession(ctx, activeID); rec.Title != "Auto Title" || rec.TitleSource != contracts.SessionTitleSourceBamboo || rec.UserRenamed {
 		t.Fatalf("expected auto title without user_renamed, got %+v", rec)
 	}
 	if _, err := pool.UpdateSessionMetadata(ctx, &corev1.UpdateSessionMetadataRequest{SessionId: activeID, Title: proto.String("User Custom Title")}); err != nil {
@@ -390,7 +437,7 @@ func TestSessionSnapshot_ColdHydrationUserRenamedAndDeleteOrder(t *testing.T) {
 	waitDaemonFrame(t, stActive.recvCh, func(f *corev1.SessionServerFrame) bool {
 		return f.GetTextDelta() != nil && f.GetTextDelta().GetDelta() == "sync-barrier"
 	}, "sync barrier")
-	if rec, _ := sqlStore.GetSession(ctx, activeID); rec.Title != "User Custom Title" || !rec.UserRenamed {
+	if rec, _ := sqlStore.GetSession(ctx, activeID); rec.Title != "User Custom Title" || rec.TitleSource != contracts.SessionTitleSourceUser || !rec.UserRenamed {
 		t.Fatalf("SessionInfoUpdate must NOT overwrite user-renamed title, got %+v", rec)
 	}
 	if _, err := pool.DeleteSession(ctx, &corev1.DeleteSessionRequest{SessionId: activeID}); err != nil {

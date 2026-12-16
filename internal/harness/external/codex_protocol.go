@@ -166,9 +166,10 @@ type codexTurnStartParams struct {
 }
 
 type codexTurnSteerParams struct {
-	ThreadID       string `json:"threadId"`
-	ExpectedTurnID string `json:"expectedTurnId"`
-	Input          []any  `json:"input"`
+	ThreadID            string `json:"threadId"`
+	ExpectedTurnID      string `json:"expectedTurnId"`
+	ClientUserMessageID string `json:"clientUserMessageId,omitempty"`
+	Input               []any  `json:"input"`
 }
 
 type codexTurnInterruptParams struct {
@@ -196,7 +197,9 @@ type codexTurnError struct {
 type codexItemEntry struct {
 	ID              string                   `json:"id"`
 	Type            string                   `json:"type"`
+	ClientID        string                   `json:"clientId,omitempty"`
 	Text            string                   `json:"text,omitempty"`
+	Content         json.RawMessage          `json:"content,omitempty"`
 	Command         string                   `json:"command,omitempty"`
 	CWD             string                   `json:"cwd,omitempty"`
 	ExitCode        *int                     `json:"exitCode,omitempty"`

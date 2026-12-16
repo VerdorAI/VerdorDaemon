@@ -259,7 +259,7 @@ func (a *SessionActor) handleDeliverTurn(ctx context.Context, req *corev1.SendSe
 		}
 	}
 
-	isRunning := a.session.ActiveTurnID != "" || len(a.delivery.steering) > 0
+	isRunning := a.session.ActiveTurnID != "" || a.delivery.hasActiveSteer()
 	hasGate := a.hasPendingApprovalsInLoop() || a.isWaitingForDecision()
 
 	// 休眠态下若 ENQUEUE 只需写入 SQLite 持久队列（已有排队项或待审批门控），免唤醒外部引擎直接落库（BUG 0135）。

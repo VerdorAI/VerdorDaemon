@@ -13,6 +13,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -29,6 +30,8 @@ var (
 	_ contracts.RemoteDeletableSession   = (*codexSession)(nil)
 	_ contracts.WorkspaceSyncableSession = (*codexSession)(nil)
 	_ contracts.PoolMetadataSession      = (*codexSession)(nil)
+	_ delivery.TurnSteererWithID         = (*codexSession)(nil)
+	_ delivery.SteerConsumptionReporter  = (*codexSession)(nil)
 )
 
 type codexSessionConfig struct {
@@ -55,6 +58,12 @@ type codexPendingServerReq struct {
 	Questions   []codexUserInputQuestion
 }
 
+type codexPendingSteer struct {
+	turnID     string
+	deliveryID string
+	text       string
+}
+
 type codexSession struct {
 	sessionID       string
 	effectiveCWD    string
@@ -76,6 +85,8 @@ type codexSession struct {
 	configOptions       []*corev1.SessionConfigOption
 	activeTurnID        string
 	serverTurnID        string
+	interruptedTurn     bool
+	pendingSteers       []codexPendingSteer
 	lastCompletedTurnID string
 	lastTotalUsage      codexTokenBreakdown
 	hasLastTotalUsage   bool
@@ -312,6 +323,8 @@ func (s *codexSession) StartTurn(ctx context.Context, input contracts.TurnInput)
 	_, approvalPolicy, _, sandboxPolicy := mapVerdorModeToCodex(s.currentMode, roots)
 	s.activeTurnID = turnID
 	s.serverTurnID = ""
+	s.interruptedTurn = false
+	s.pendingSteers = nil
 	clear(s.toolNames)
 	clear(s.toolStartTimes)
 	s.stateMu.Unlock()
@@ -357,6 +370,10 @@ func (s *codexSession) StartTurn(ctx context.Context, input contracts.TurnInput)
 	}, nil
 }
 
+// ReportsSteerConsumption 表明 Codex 会在小轮边界实际纳入插入消息时发射 userMessage 项，
+// 宿主据此区分 RPC ACK 与模型真实消费（BUG 0147）。
+func (*codexSession) ReportsSteerConsumption() bool { return true }
+
 func (s *codexSession) Steer(ctx context.Context, text string) error {
 	s.stateMu.Lock()
 	turnID := s.activeTurnID
@@ -366,6 +383,11 @@ func (s *codexSession) Steer(ctx context.Context, text string) error {
 
 // SteerTurn 在同一临界区核对宿主轮并获取远端轮，后续竞态交给 expectedTurnId 拒绝。
 func (s *codexSession) SteerTurn(ctx context.Context, turnID, text string) error {
+	return s.SteerTurnWithID(ctx, turnID, "", text)
+}
+
+// SteerTurnWithID 透传 clientUserMessageId 以在 item/completed(userMessage) 精准关联小轮消费证据（BUG 0147）。
+func (s *codexSession) SteerTurnWithID(ctx context.Context, turnID, deliveryID, text string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -377,10 +399,19 @@ func (s *codexSession) SteerTurn(ctx context.Context, turnID, text string) error
 		return fmt.Errorf("%w: codex session is closed", contracts.ErrPreconditionFailed)
 	}
 
+	entry := codexPendingSteer{
+		turnID:     turnID,
+		deliveryID: strings.TrimSpace(deliveryID),
+		text:       trimmed,
+	}
+
 	s.stateMu.Lock()
 	tid := s.threadID
 	expectedTurn := strings.TrimSpace(s.serverTurnID)
-	valid := turnID != "" && turnID == s.activeTurnID && expectedTurn != "" && tid != ""
+	valid := turnID != "" && turnID == s.activeTurnID && expectedTurn != "" && tid != "" && !s.interruptedTurn
+	if valid {
+		s.pendingSteers = append(s.pendingSteers, entry)
+	}
 	s.stateMu.Unlock()
 
 	if !valid {
@@ -388,16 +419,30 @@ func (s *codexSession) SteerTurn(ctx context.Context, turnID, text string) error
 	}
 
 	_, err := s.conn.call(ctx, "turn/steer", codexTurnSteerParams{
-		ThreadID:       tid,
-		ExpectedTurnID: expectedTurn,
+		ThreadID:            tid,
+		ExpectedTurnID:      expectedTurn,
+		ClientUserMessageID: entry.deliveryID,
 		Input: []any{
 			map[string]any{"type": "text", "text": trimmed},
 		},
 	})
 	if err != nil {
+		s.removePendingSteer(entry)
 		return fmt.Errorf("codex turn/steer: %w", err)
 	}
 	return nil
+}
+
+func (s *codexSession) removePendingSteer(target codexPendingSteer) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	for i := len(s.pendingSteers) - 1; i >= 0; i-- {
+		cur := s.pendingSteers[i]
+		if cur.turnID == target.turnID && cur.deliveryID == target.deliveryID && cur.text == target.text {
+			s.pendingSteers = append(s.pendingSteers[:i], s.pendingSteers[i+1:]...)
+			return
+		}
+	}
 }
 
 func (s *codexSession) FollowUp(_ context.Context, _ string) error {
@@ -412,6 +457,8 @@ func (s *codexSession) Interrupt(ctx context.Context, _ string, _ string) error 
 		return nil
 	}
 	s.stateMu.Lock()
+	s.interruptedTurn = true
+	s.pendingSteers = nil
 	tid := s.threadID
 	srvTurn := strings.TrimSpace(s.serverTurnID)
 	if srvTurn == "" {
@@ -538,6 +585,8 @@ func (s *codexSession) handleMuxConnBroken(errMsg string) {
 	activeTurn := s.activeTurnID
 	s.activeTurnID = ""
 	s.serverTurnID = ""
+	s.interruptedTurn = false
+	s.pendingSteers = nil
 	closed := s.closed
 	s.stateMu.Unlock()
 
@@ -657,6 +706,18 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 
 func (s *codexSession) handleServerNotification(method string, rawParams json.RawMessage) {
 	switch method {
+	case "thread/name/updated":
+		var p struct {
+			ThreadID   string `json:"threadId"`
+			ThreadName string `json:"threadName"`
+		}
+		if json.Unmarshal(rawParams, &p) != nil || p.ThreadID == "" || p.ThreadID != s.ExternalSessionID() {
+			return
+		}
+		if title := strings.TrimSpace(p.ThreadName); title != "" {
+			s.emitter.Emit(contracts.CanonicalEvent{Kind: contracts.CanonicalEventSessionInfoUpdated, SessionTitle: title})
+		}
+
 	case "turn/started":
 		var p codexTurnNotification
 		if json.Unmarshal(rawParams, &p) == nil && strings.TrimSpace(p.Turn.ID) != "" {
@@ -795,6 +856,8 @@ func (s *codexSession) handleItemStarted(item codexItemEntry) {
 
 func (s *codexSession) handleItemCompleted(item codexItemEntry) {
 	switch item.Type {
+	case "userMessage":
+		s.handleSteerUserMessageCompleted(item)
 	case "agentMessage":
 		if strings.TrimSpace(item.Text) != "" {
 			s.emitter.EmitFinalTextIfEmpty(item.ID, item.Text)
@@ -921,6 +984,8 @@ func (s *codexSession) handleTurnCompleted(p codexTurnNotification) {
 	}
 	s.activeTurnID = ""
 	s.serverTurnID = ""
+	s.interruptedTurn = false
+	s.pendingSteers = nil
 	if turnID != "" && p.Turn.Status != "failed" {
 		s.lastCompletedTurnID = turnID
 	}
@@ -941,6 +1006,74 @@ func (s *codexSession) handleTurnCompleted(p codexTurnNotification) {
 		}
 	}
 	s.emitter.EmitSettled(status, errMsg)
+}
+
+func (s *codexSession) handleSteerUserMessageCompleted(item codexItemEntry) {
+	clientID := strings.TrimSpace(item.ClientID)
+	msgText := strings.TrimSpace(extractCodexUserMessageText(item))
+
+	s.stateMu.Lock()
+	if s.interruptedTurn || s.activeTurnID == "" || len(s.pendingSteers) == 0 {
+		s.stateMu.Unlock()
+		return
+	}
+	matchIdx := -1
+	if clientID != "" {
+		for i, p := range s.pendingSteers {
+			if p.deliveryID != "" && p.deliveryID == clientID {
+				matchIdx = i
+				break
+			}
+		}
+	}
+	if matchIdx < 0 && msgText != "" {
+		for i, p := range s.pendingSteers {
+			if p.text == msgText {
+				matchIdx = i
+				break
+			}
+		}
+	}
+	if matchIdx < 0 {
+		s.stateMu.Unlock()
+		return
+	}
+	matched := s.pendingSteers[matchIdx]
+	s.pendingSteers = append(s.pendingSteers[:matchIdx], s.pendingSteers[matchIdx+1:]...)
+	activeTurn := s.activeTurnID
+	s.stateMu.Unlock()
+
+	text := matched.text
+	if text == "" {
+		text = msgText
+	}
+	s.emitter.Emit(contracts.CanonicalEvent{
+		Kind:      contracts.CanonicalEventSteerConsumed,
+		TurnID:    activeTurn,
+		ItemID:    matched.deliveryID,
+		TextDelta: text,
+	})
+}
+
+func extractCodexUserMessageText(item codexItemEntry) string {
+	if len(item.Content) > 0 {
+		var parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(item.Content, &parts) == nil && len(parts) > 0 {
+			var texts []string
+			for _, p := range parts {
+				if t := strings.TrimSpace(p.Text); t != "" {
+					texts = append(texts, t)
+				}
+			}
+			if len(texts) > 0 {
+				return strings.Join(texts, "\n")
+			}
+		}
+	}
+	return strings.TrimSpace(item.Text)
 }
 
 func breakdownToUsageTotals(b codexTokenBreakdown) contracts.UsageTotals {

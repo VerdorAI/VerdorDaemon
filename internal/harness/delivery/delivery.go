@@ -15,6 +15,19 @@ type TurnSteerer interface {
 	SteerTurn(ctx context.Context, turnID, text string) error
 }
 
+// TurnSteererWithID 由支持透传投递标识以精确关联同轮小轮边界消费证据的原生驱动实现（BUG 0147）。
+type TurnSteererWithID interface {
+	TurnSteerer
+	SteerTurnWithID(ctx context.Context, turnID, deliveryID, text string) error
+}
+
+// SteerConsumptionReporter 由能在引擎实际把插入消息纳入下一小轮上下文时发射
+// [contracts.CanonicalEventSteerConsumed] 的原生驱动实现（BUG 0147）。
+// 返回 true 时，宿主不得把 RPC ACK 误判为模型已读，而必须等消费事件才落盘 steer_committed。
+type SteerConsumptionReporter interface {
+	ReportsSteerConsumption() bool
+}
+
 // ErrBoundaryPassed 表示原请求已经返回，驱动未发停止指令。
 // 宿主只能等待该段的真实终态，不能据此假定执行成功或允许续发。
 var ErrBoundaryPassed = errors.New("delivery: segment response already received")

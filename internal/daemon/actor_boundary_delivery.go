@@ -27,7 +27,13 @@ func classifySteerCapability(h contracts.HarnessSession) corev1.SteerCapability 
 	return delivery.ClassifySteerCapability(h)
 }
 
-func (d *actorDelivery) hasPending() bool { return len(d.pending) > 0 || len(d.boundary.items) > 0 }
+func (d *actorDelivery) hasPending() bool {
+	return len(d.pending) > 0 || len(d.boundary.items) > 0 || len(d.steerDeferred) > 0
+}
+
+func (d *actorDelivery) hasActiveSteer() bool {
+	return len(d.steering) > 0 || len(d.steerQueued) > 0
+}
 
 func (d *actorDelivery) addPending(r contracts.DeliveryRecord) {
 	if r.Intent == string(delivery.Steer) {

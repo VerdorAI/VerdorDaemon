@@ -124,10 +124,11 @@ type piAssistantMessageEvent struct {
 }
 
 type piMessagePayload struct {
-	Role         string   `json:"role"`         // 消息角色（仅 assistant 会进入用量与错误归集）
-	StopReason   string   `json:"stopReason"`   // 停止原因（如 stop、aborted、error）
-	ErrorMessage string   `json:"errorMessage"` // 助手消息级别的错误说明
-	Usage        *piUsage `json:"usage"`        // 消息携带的累计 Token 与费用用量
+	Role         string          `json:"role"`         // 消息角色（assistant 归集用量与错误，user 用于识别小轮边界插入消费）
+	Content      json.RawMessage `json:"content"`      // 消息内容载荷（字符串或内容块数组）
+	StopReason   string          `json:"stopReason"`   // 停止原因（如 stop、aborted、error）
+	ErrorMessage string          `json:"errorMessage"` // 助手消息级别的错误说明
+	Usage        *piUsage        `json:"usage"`        // 消息携带的累计 Token 与费用用量
 }
 
 type piEventEnvelope struct {

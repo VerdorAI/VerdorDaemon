@@ -109,7 +109,9 @@ func (s *piSession) handleStdoutLine(raw []byte) {
 			QueuedFollowUp: follow,
 		})
 	case "session_info_changed":
-		// 会话名称或元信息更新：外部状态同步安全确认，避免误报未识别事件。
+		if title := strings.TrimSpace(env.Name); title != "" {
+			s.emit(contracts.CanonicalEvent{Kind: contracts.CanonicalEventSessionInfoUpdated, SessionTitle: title})
+		}
 	case "summarization_retry_scheduled":
 		msg := "正在重摘要历史分支"
 		if env.MaxAttempts > 0 {
@@ -458,6 +460,10 @@ func (s *piSession) handleMessageEnd(env piEventEnvelope) {
 	if err := json.Unmarshal(env.Message, &msg); err != nil {
 		return
 	}
+	if msg.Role == "user" {
+		s.handlePiUserMessageConsumed(msg.Content)
+		return
+	}
 	if msg.Role != "assistant" {
 		return
 	}
@@ -521,6 +527,70 @@ func (s *piSession) handleMessageEnd(env piEventEnvelope) {
 			ContextWindow: cw,
 		})
 	}
+}
+
+func (s *piSession) handlePiUserMessageConsumed(rawContent json.RawMessage) {
+	text := strings.TrimSpace(extractPiMessageContentText(rawContent))
+	if text == "" {
+		return
+	}
+	s.stateMu.Lock()
+	if s.abortRequested || s.turnSettled || s.activeTurnID == "" || len(s.pendingSteers) == 0 {
+		s.stateMu.Unlock()
+		return
+	}
+	matchIdx := -1
+	for i, p := range s.pendingSteers {
+		if strings.TrimSpace(p.text) == text {
+			matchIdx = i
+			break
+		}
+	}
+	if matchIdx < 0 {
+		s.stateMu.Unlock()
+		return
+	}
+	matched := s.pendingSteers[matchIdx]
+	s.pendingSteers = append(s.pendingSteers[:matchIdx], s.pendingSteers[matchIdx+1:]...)
+	turnID := s.activeTurnID
+	s.stateMu.Unlock()
+
+	s.emit(contracts.CanonicalEvent{
+		Kind:      contracts.CanonicalEventSteerConsumed,
+		TurnID:    turnID,
+		ItemID:    matched.deliveryID,
+		TextDelta: matched.text,
+	})
+}
+
+func extractPiMessageContentText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			return s
+		}
+		return ""
+	}
+	if trimmed[0] == '[' {
+		var parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(trimmed, &parts) == nil {
+			var out []string
+			for _, p := range parts {
+				if (p.Type == "" || p.Type == "text") && p.Text != "" {
+					out = append(out, p.Text)
+				}
+			}
+			return strings.Join(out, "\n")
+		}
+	}
+	return ""
 }
 
 func (s *piSession) flushPendingMessageUsage() {

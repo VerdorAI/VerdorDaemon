@@ -125,7 +125,7 @@ func (s *SQLiteStore) UpdateDeliveriesTx(ctx context.Context, sessionID string, 
 	if strings.TrimSpace(sessionID) == "" || len(ids) == 0 || event == nil {
 		return 0, fmt.Errorf("%w: session_id, delivery ids and event are required", contracts.ErrInvalidArgument)
 	}
-	var from string
+	var fromStates []string
 	switch state {
 	case "acknowledged":
 		// 复用 v18 终态 cleared。用户核对只消除提醒，不能修改在途/待发项。
@@ -149,25 +149,41 @@ func (s *SQLiteStore) UpdateDeliveriesTx(ctx context.Context, sessionID string, 
 			return nil
 		})
 	case "withdrawn":
-		from, state = "pending", "cleared"
-	case "cleared", "dispatching":
-		from = "pending"
-	case "accepted", "rejected", "unknown":
-		from = "dispatching"
+		fromStates, state = []string{"pending"}, "cleared"
+	case "dispatching":
+		fromStates = []string{"pending"}
+	case "cleared":
+		fromStates = []string{"pending", "dispatching"}
+	case "rejected":
+		fromStates = []string{"pending", "dispatching"}
+	case "accepted", "unknown":
+		fromStates = []string{"dispatching"}
 	default:
 		return 0, fmt.Errorf("%w: invalid delivery transition to %q", contracts.ErrInvalidArgument, state)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.appendEventTxLocked(ctx, sessionID, event, nil, nil, transitionDeliveries(ctx, sessionID, ids, from, state, ""))
+	return s.appendEventTxLocked(ctx, sessionID, event, nil, nil, transitionDeliveriesFromAny(ctx, sessionID, ids, fromStates, state, ""))
 }
 
 // 条件更新同时防止重复 ID、并发清除和后继回合重复消费。
 func transitionDeliveries(ctx context.Context, sessionID string, ids []string, from, to, turnID string) eventMutation {
+	return transitionDeliveriesFromAny(ctx, sessionID, ids, []string{from}, to, turnID)
+}
+
+func transitionDeliveriesFromAny(ctx context.Context, sessionID string, ids []string, fromStates []string, to, turnID string) eventMutation {
 	return func(tx *sql.Tx, _ uint64) error {
+		placeholders := strings.Repeat("?,", len(fromStates))
+		placeholders = strings.TrimSuffix(placeholders, ",")
+		query := `UPDATE session_deliveries SET state = ?, turn_id = ?
+WHERE session_id = ? AND client_cmd_id = ? AND state IN (` + placeholders + `)`
 		for _, id := range ids {
-			result, err := tx.ExecContext(ctx, `UPDATE session_deliveries SET state = ?, turn_id = ?
-WHERE session_id = ? AND client_cmd_id = ? AND state = ?`, to, turnID, sessionID, id, from)
+			args := make([]any, 0, 4+len(fromStates))
+			args = append(args, to, turnID, sessionID, id)
+			for _, st := range fromStates {
+				args = append(args, st)
+			}
+			result, err := tx.ExecContext(ctx, query, args...)
 			if err != nil {
 				return fmt.Errorf("update delivery %q: %w", id, err)
 			}
@@ -176,7 +192,7 @@ WHERE session_id = ? AND client_cmd_id = ? AND state = ?`, to, turnID, sessionID
 				return fmt.Errorf("count updated deliveries: %w", err)
 			}
 			if n != 1 {
-				return fmt.Errorf("%w: delivery %q missing or not %s", contracts.ErrInvalidArgument, id, from)
+				return fmt.Errorf("%w: delivery %q missing or not in %v", contracts.ErrInvalidArgument, id, fromStates)
 			}
 		}
 		return nil

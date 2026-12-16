@@ -253,7 +253,7 @@ func TestBug0138InsertGuardsPreserveQueueAndNeverInterrupt(t *testing.T) {
 		}
 	})
 
-	t.Run("pending approval blocks insert_now without losing queued item", func(t *testing.T) {
+	t.Run("pending approval defers insert_now without bypassing approval or interrupting", func(t *testing.T) {
 		a, h, store := deliveryFixture(t, true)
 		turnA := submitDelivery(t, a, "start", "cmd-a", "task-A", "").GetTurnId()
 		<-h.started
@@ -266,22 +266,39 @@ func TestBug0138InsertGuardsPreserveQueueAndNeverInterrupt(t *testing.T) {
 			ApprovalID: "apr-0138",
 			ToolName:   "bash",
 		}
+		// 等待 approval_requested 落盘进入 Actor 状态（避免直接并发读 Actor 内部字段触发 race）。
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
-			if _, err := sendInsertNowFromQueue(t, a, "mgr-apr-"+time.Now().Format("150405.000000"), "cmd-q"); status.Code(err) == codes.FailedPrecondition {
-				break
+			evs, listErr := store.ListEventsAfter(t.Context(), "s", 0, 50)
+			if listErr == nil {
+				found := false
+				for _, ev := range evs {
+					if ev.EventType == "approval_requested" {
+						found = true
+						break
+					}
+				}
+				if found {
+					break
+				}
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		if _, err := sendInsertNowFromQueue(t, a, "mgr-apr-final", "cmd-q"); status.Code(err) != codes.FailedPrecondition {
-			t.Fatalf("expected FailedPrecondition during approval, got %v", err)
+		resp, err := sendInsertNowFromQueue(t, a, "mgr-apr-final", "cmd-q")
+		if err != nil {
+			t.Fatalf("expected deferred insert_now acceptance during approval, got %v", err)
 		}
-		if h.interrupts.Load() != 0 {
-			t.Fatalf("expected 0 interrupts during approval guard, got %d", h.interrupts.Load())
+		if resp.GetDisposition() != corev1.DeliveryDisposition_DELIVERY_DISPOSITION_WAITING_APPROVAL {
+			t.Fatalf("expected WAITING_APPROVAL disposition during pending approval, got %+v", resp)
+		}
+		// 审批未决期间绝不能提前发往驱动、绕过审批或触发中断。
+		time.Sleep(30 * time.Millisecond)
+		if h.interrupts.Load() != 0 || len(h.inserted) != 0 {
+			t.Fatalf("must not interrupt or dispatch steer before approval resolves: interrupts=%d inserted=%d", h.interrupts.Load(), len(h.inserted))
 		}
 		rows, err := store.ListDeliveries(t.Context(), "s")
 		if err != nil || len(rows) != 1 || rows[0].ClientCmdID != "cmd-q" || rows[0].State != "pending" {
-			t.Fatalf("queued item must remain pending during approval: rows=%+v err=%v", rows, err)
+			t.Fatalf("deferred insert item must remain pending during approval: rows=%+v err=%v", rows, err)
 		}
 	})
 

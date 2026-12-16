@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -32,6 +33,22 @@ func clearSubagentToolCallSlots(active map[string]struct{}, subagentID string) b
 		}
 	}
 	return removed
+}
+
+// firstPromptPreview 与 Desktop WelcomeStage 的 slice(0, 36) 对齐，按 UTF-16 码元计数。
+func firstPromptPreview(cmd *corev1.SubmitTurnCommand) string {
+	text := strings.TrimSpace(cmd.GetPrompt())
+	if text == "" && len(cmd.GetAttachments()) > 0 {
+		text = cmd.GetAttachments()[0].GetName()
+	}
+	units := 0
+	for i, r := range text {
+		units += utf16.RuneLen(r)
+		if units > 36 {
+			return text[:i] + "…"
+		}
+	}
+	return text
 }
 
 func isDefaultPlaceholderTitle(title string) bool {
@@ -131,6 +148,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		_, _ = a.persistAndFanout(ctx, "thinking_delta", frame, nil, nil)
 
 	case contracts.CanonicalEventToolEditProgress:
+		if slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID); true {
+			if _, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName); isComputer {
+				return
+			}
+		}
 		// 纯内存瞬时回调事件：直推 CallbackBus，严禁落盘 SQLite 或占用 WatchSession 序列号（BUG 0123）。
 		if a.callbackBus == nil || ev.ToolEditProgress == nil {
 			return
@@ -162,13 +184,20 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		return
 
 	case contracts.CanonicalEventToolCallStarted:
+		slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
+		canonTool, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName)
 		inputJSON := ev.InputJSON
-		if a.projects != nil && a.session.ProjectID != "" {
+		if isComputer {
+			ev.ToolName = canonTool
+			inputJSON = redactComputerToolInput(canonTool, ev.InputJSON)
+		} else if a.projects != nil && a.session.ProjectID != "" {
 			inputJSON = translateJSONVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), inputJSON, nowMs)
 		}
 		if ev.ToolCallID != "" {
-			slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
 			if a.acc.finished[slot] {
+				if isComputer {
+					return
+				}
 				// BUG 0130：快速完成的工具可能先收到 tool_result 再收到完整 tool_use 入参；
 				// 若此前仅落盘了占位 {} 或 {"path":"..."}，允许原位补全 ToolUse.InputJson 并下发富化帧，
 				// 不重开 activeToolCalls、不改变完成态与决策等待态。
@@ -214,7 +243,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 						} else {
 							ev.ToolName = tu.ToolName
 						}
-						inputJSON = harness.PreserveToolPath(tu.InputJson, inputJSON)
+						if !isComputer {
+							inputJSON = harness.PreserveToolPath(tu.InputJson, inputJSON)
+						}
 						tu.InputJson = inputJSON
 						updatedExistingToolUse = true
 						break
@@ -271,8 +302,13 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		_, _ = a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
 
 	case contracts.CanonicalEventToolCallDelta:
+		slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
+		canonTool, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName)
 		outputDelta := ev.OutputDelta
-		if a.projects != nil && a.session.ProjectID != "" {
+		if isComputer {
+			ev.ToolName = canonTool
+			outputDelta = ""
+		} else if a.projects != nil && a.session.ProjectID != "" {
 			outputDelta = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), outputDelta, nowMs)
 		}
 		frame := &corev1.SessionServerFrame{
@@ -292,8 +328,21 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		_, _ = a.persistAndFanout(ctx, "tool_call_delta", frame, nil, nil)
 
 	case contracts.CanonicalEventToolCallCompleted:
+		slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
+		canonTool, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName)
+		durationMs := ev.DurationMs
+		if ev.ToolCallID != "" {
+			if startMs, ok := a.toolStartUnixMs[slot]; ok && startMs > 0 && nowMs >= startMs {
+				if totalMs := nowMs - startMs; totalMs > durationMs {
+					durationMs = totalMs
+				}
+			}
+		}
 		output := ev.Output
-		if a.projects != nil && a.session.ProjectID != "" {
+		if isComputer {
+			ev.ToolName = canonTool
+			output = redactComputerToolOutput(canonTool, ev.Output, ev.IsError, durationMs)
+		} else if a.projects != nil && a.session.ProjectID != "" {
 			output = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), output, nowMs)
 		}
 		if ev.SubagentID == "" {
@@ -308,15 +357,6 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					},
 				},
 			})
-		}
-		durationMs := ev.DurationMs
-		if ev.ToolCallID != "" {
-			slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
-			if startMs, ok := a.toolStartUnixMs[slot]; ok && startMs > 0 && nowMs >= startMs {
-				if totalMs := nowMs - startMs; totalMs > durationMs {
-					durationMs = totalMs
-				}
-			}
 		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -468,6 +508,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	case contracts.CanonicalEventTurnSettled:
 		// BUG 0098 & 0106: 收到已中断旧轮次的迟到驱动结算事件时，清空排空标记；若存在待排空续发的 SEND_NOW 队首则立即续发。
 		if a.drainingTurnID != "" && ev.TurnID != "" && ev.TurnID == a.drainingTurnID {
+			a.endComputerTurn(ctx, turnID, "turn_drained")
 			a.drainingTurnID = ""
 			if a.session.ActiveTurnID == "" {
 				a.maybeResumeDeferredSendNow(ctx)
@@ -549,6 +590,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.setActiveTurnID("")
 		a.session.TurnStatus = finalStatus
 		a.session.UpdatedUnixMs = nowMs
+		a.endComputerTurn(ctx, turnID, "turn_settled_"+finalStatus.String())
 		a.turnUsageEmitted = false
 		a.activeToolCalls = make(map[string]struct{})
 		a.toolStartUnixMs = make(map[string]int64)
@@ -571,9 +613,12 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			})
 		}
 
-		// BUG 0108: 若回合已结算但仍有悬挂未回执的原生 SteerTurn，立即收敛解锁会话避免永久封死。
-		if len(a.delivery.steering) > 0 {
-			a.convergePendingSteerOnInterrupt(ctx, "turn settled before steer confirmation")
+		// BUG 0108 / BUG 0147: 若回合已结算但仍有悬挂未回执、已受理未消费或审批期暂存的原生插入，
+		// 立即收敛为可追踪状态，绝不误标为已消费，并在存在结果未知项时暂停普通队列抢跑。
+		if len(a.delivery.steering) > 0 || len(a.delivery.steerQueued) > 0 || len(a.delivery.steerDeferred) > 0 {
+			if a.convergePendingSteerOnInterrupt(ctx, "turn settled before steer confirmation") {
+				canAdvance = false
+			}
 		}
 
 		// 若原轮次在工具完成后直接自然结束，则在循环外异步完成目标权限重启或挂载目录重建，严禁阻塞 Actor 主循环（BUG 0108）。
@@ -656,6 +701,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.delivery.engineSteer = append([]string(nil), ev.QueuedSteering...)
 		a.delivery.engineFollow = append([]string(nil), ev.QueuedFollowUp...)
 		a.publishQueue(ctx)
+
+	case contracts.CanonicalEventSteerConsumed:
+		a.handleSteerConsumed(ctx, turnID, ev.ItemID, ev.TextDelta)
 
 	case contracts.CanonicalEventSubagentUpdated:
 		subID := strings.TrimSpace(ev.SubagentID)
@@ -768,30 +816,23 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 
 	case contracts.CanonicalEventSessionInfoUpdated:
 		newTitle := strings.TrimSpace(ev.SessionTitle)
-		if newTitle == "" || a.IsUserRenamed() || !isDefaultPlaceholderTitle(a.Title()) {
+		current := a.Title()
+		if ev.SubagentID != "" || newTitle == "" || a.IsUserRenamed() || a.session.TitleSource != contracts.SessionTitleSourceDefault {
+			return
+		}
+		if !isDefaultPlaceholderTitle(current) && current != a.firstPromptTitle {
 			return
 		}
 		if a.store != nil {
-			// 二次读库确认未被并发用户手工改名覆盖。
-			if latest, gErr := a.store.GetSession(ctx, a.sessionID); gErr == nil && latest != nil {
-				if latest.UserRenamed || !isDefaultPlaceholderTitle(latest.Title) {
-					a.session.Title = latest.Title
-					a.session.UserRenamed = latest.UserRenamed
-					if latest.UserRenamed {
-						a.MarkUserTitleUpdated(latest.Title)
-					} else {
-						a.UpdateTitleMirror(latest.Title)
-					}
-					return
-				}
-			}
+			// 原标题、来源和手工锁在同一条 UPDATE 中校验，避免读写间隙覆盖用户改名。
 			if err := a.store.UpdateSessionBasicMetadata(ctx, a.sessionID, contracts.SessionBasicMetadataUpdate{
-				Title: &newTitle,
+				Title: &newTitle, TitleSource: contracts.SessionTitleSourceHarness, ExpectedTitle: current,
 			}); err != nil {
 				return
 			}
 		}
 		a.session.Title = newTitle
+		a.session.TitleSource = contracts.SessionTitleSourceHarness
 		a.UpdateTitleMirror(newTitle)
 		if a.noticeBus != nil {
 			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{

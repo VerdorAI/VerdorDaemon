@@ -166,6 +166,7 @@ func (s *piSession) ClearQueue(ctx context.Context) ([]string, []string, error) 
 	s.stateMu.Lock()
 	s.queuedSteering = nil
 	s.queuedFollowUp = nil
+	s.pendingSteers = nil
 	s.stateMu.Unlock()
 	return data.Steering, data.FollowUp, nil
 }

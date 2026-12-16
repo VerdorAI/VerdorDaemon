@@ -16,6 +16,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -24,9 +25,17 @@ import (
 // ==============================
 
 var (
-	_ contracts.HarnessSession     = (*piSession)(nil)
-	_ contracts.CompactableSession = (*piSession)(nil)
+	_ contracts.HarnessSession          = (*piSession)(nil)
+	_ contracts.CompactableSession      = (*piSession)(nil)
+	_ delivery.TurnSteererWithID        = (*piSession)(nil)
+	_ delivery.SteerConsumptionReporter = (*piSession)(nil)
 )
+
+type piPendingSteer struct {
+	turnID     string
+	deliveryID string
+	text       string
+}
 
 type piPendingApproval struct {
 	ID               string   // 交互 UI 请求原始 ID，响应时原样回填
@@ -112,6 +121,7 @@ type piSession struct {
 	toolArgTracker          *harness.ToolArgStreamTracker   // 统一工具参数流式追踪器（占位、路径补全与长编辑进度节流）
 	queuedSteering          []string                     // 最近一次 queue_update 返回的待投递 steer 列表
 	queuedFollowUp          []string                     // 最近一次 queue_update 返回的待投递 followUp 列表
+	pendingSteers           []piPendingSteer             // 已发往 Pi 且尚未收到小轮边界 user 消息消费确认的插入记录（BUG 0147）
 	cachedCommands          []*corev1.SlashCommandInfo   // 最近一次 get_commands 拉取并过滤后的命令缓存
 
 	exitMu      sync.Mutex    // 保护 exitErr 写入与读取的互斥锁
@@ -255,6 +265,10 @@ func (s *piSession) StartTurn(ctx context.Context, input contracts.TurnInput) (c
 	}, nil
 }
 
+// ReportsSteerConsumption 表明 Pi 会在当前小轮全部工具完成后、下一次模型调用前
+// 发射 role="user" 的 message_end 作为插入消费边界证据（BUG 0147）。
+func (*piSession) ReportsSteerConsumption() bool { return true }
+
 // SetSteerMerge 只记录宿主策略，下一条引导发送前再同步给 Pi。
 func (s *piSession) SetSteerMerge(merge bool) {
 	s.steerMerge.Store(merge)
@@ -266,10 +280,16 @@ func (s *piSession) Steer(ctx context.Context, text string) error {
 
 // SteerTurn 仅对指定宿主轮下发引导。Pi RPC 没有独立的远端轮 ID。
 func (s *piSession) SteerTurn(ctx context.Context, turnID, text string) error {
+	return s.SteerTurnWithID(ctx, turnID, "", text)
+}
+
+// SteerTurnWithID 在发往 Pi 前登记投递标识，以便在 message_end(role=user) 精确关联小轮边界消费（BUG 0147）。
+func (s *piSession) SteerTurnWithID(ctx context.Context, turnID, deliveryID, text string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if strings.TrimSpace(text) == "" {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
 		return fmt.Errorf("%w: steer text is required", contracts.ErrInvalidArgument)
 	}
 	if turnID == "" {
@@ -296,32 +316,82 @@ func (s *piSession) SteerTurn(ctx context.Context, turnID, text string) error {
 		s.steeringMode = mode
 		s.stateMu.Unlock()
 	}
+
+	entry := piPendingSteer{
+		turnID:     turnID,
+		deliveryID: strings.TrimSpace(deliveryID),
+		text:       text,
+	}
+	s.stateMu.Lock()
+	if s.activeTurnID != turnID || s.turnSettled || s.closing || s.abortRequested {
+		s.stateMu.Unlock()
+		return fmt.Errorf("%w: pi turn no longer active", contracts.ErrPreconditionFailed)
+	}
+	s.pendingSteers = append(s.pendingSteers, entry)
+	s.stateMu.Unlock()
+
 	resp, err := s.sendTurnCommand(ctx, turnID, piRPCRequest{
 		Type:    "steer",
 		Message: text,
 	})
 	if err != nil {
+		s.removePendingSteer(entry)
 		return fmt.Errorf("pi steer: %w", err)
 	}
 	if !resp.Success {
+		s.removePendingSteer(entry)
 		return fmt.Errorf("pi steer rejected: %s", resp.Error)
 	}
-	return checkPiQueueDisposition("steer", resp.Data)
+	disp, err := parsePiQueueDisposition("steer", resp.Data)
+	if err != nil {
+		s.removePendingSteer(entry)
+		return err
+	}
+	if disp == "handled" {
+		// 扩展已同步处理该输入，不再进入后续小轮队列；立即弹出并报告消费完成。
+		if s.removePendingSteer(entry) {
+			s.emit(contracts.CanonicalEvent{
+				Kind:      contracts.CanonicalEventSteerConsumed,
+				TurnID:    turnID,
+				ItemID:    entry.deliveryID,
+				TextDelta: entry.text,
+			})
+		}
+	}
+	return nil
 }
 
-func checkPiQueueDisposition(command string, data json.RawMessage) error {
+func (s *piSession) removePendingSteer(target piPendingSteer) bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	for i := len(s.pendingSteers) - 1; i >= 0; i-- {
+		cur := s.pendingSteers[i]
+		if cur.turnID == target.turnID && cur.deliveryID == target.deliveryID && cur.text == target.text {
+			s.pendingSteers = append(s.pendingSteers[:i], s.pendingSteers[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+func parsePiQueueDisposition(command string, data json.RawMessage) (string, error) {
 	var result struct {
 		Disposition string `json:"disposition"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
-		return fmt.Errorf("pi %s disposition: %w", command, err)
+		return "", fmt.Errorf("pi %s disposition: %w", command, err)
 	}
 	switch result.Disposition {
 	case "handled", "queued": // 扩展已处理或仅入队；均不代表整轮结算。
-		return nil
+		return result.Disposition, nil
 	default:
-		return fmt.Errorf("pi %s: unexpected disposition %q", command, result.Disposition)
+		return "", fmt.Errorf("pi %s: unexpected disposition %q", command, result.Disposition)
 	}
+}
+
+func checkPiQueueDisposition(command string, data json.RawMessage) error {
+	_, err := parsePiQueueDisposition(command, data)
+	return err
 }
 
 func (s *piSession) FollowUp(ctx context.Context, text string) error {
@@ -350,6 +420,7 @@ func (s *piSession) Interrupt(ctx context.Context, _ string, _ string) error {
 	}
 	s.stateMu.Lock()
 	s.abortRequested = true
+	s.pendingSteers = nil
 	s.stateMu.Unlock()
 
 	resp, err := s.sendCommand(ctx, piRPCRequest{
@@ -605,6 +676,7 @@ func (s *piSession) signalBridgeReady() {
 func (s *piSession) resetTurnStreamStateLocked() {
 	clear(s.streamTextByIdx)
 	clear(s.streamThinkingByIdx)
+	s.pendingSteers = nil
 	if s.toolArgTracker != nil {
 		s.toolArgTracker.Reset()
 	}

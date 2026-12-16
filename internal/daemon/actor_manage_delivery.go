@@ -380,7 +380,7 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 	// 严格不中断当前任务、不触发 Interrupt / Cancel / 停段重发；不支持或状态不满足时保留原队列项不变。
 	if insertNowID != "" {
 		if prev, dup := a.idemp.Get(cmdID); dup {
-			if prev.manageID != insertNowID || prev.message != "steering" || prev.manageClient != client {
+			if prev.manageID != insertNowID || (prev.message != "steering" && prev.message != "waiting_approval") || prev.manageClient != client {
 				return nil, status.Error(codes.AlreadyExists, "delivery management command id already used")
 			}
 			return &corev1.SendSessionCommandResponse{
@@ -407,8 +407,8 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 		if !delivery.SupportsNonInterruptingSteer(a.harness) {
 			return nil, status.Error(codes.Unimplemented, "same-turn insert is unavailable for current harness")
 		}
-		if a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
-			return nil, status.Error(codes.FailedPrecondition, "session is awaiting approval or user decision")
+		if a.isWaitingForDecision() {
+			return nil, status.Error(codes.FailedPrecondition, "session is awaiting user decision")
 		}
 		if !a.deliveryScopeCurrent() {
 			return nil, status.Error(codes.FailedPrecondition, "delivery unavailable; recover paused messages first")
@@ -421,17 +421,41 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 		if len(picked.Attachments) > 0 || picked.ModelProvider != "" || picked.ModelID != "" {
 			return nil, status.Error(codes.Unimplemented, "same-turn insert does not support attachments or model override")
 		}
+		deferForApproval := a.hasPendingApprovalsInLoop()
+		displayText := deliveryDisplayText(picked)
 		q := d.snapshot()
 		q.FollowUp = slices.Delete(q.FollowUp, idx, idx+1)
 		q.FollowUpIds = slices.Delete(q.FollowUpIds, idx, idx+1)
+		if deferForApproval {
+			q.Steering = slices.Insert(q.Steering, len(q.SteeringIds), displayText)
+			q.SteeringIds = append(q.SteeringIds, picked.ClientCmdID)
+			q.DeliveryState = "pending"
+		} else {
+			q.Steering = append(q.Steering, displayText)
+			q.DeliveryState = "dispatching"
+		}
 		if len(q.SteeringIds)+len(q.FollowUpIds) == 0 {
 			q.Paused = false
 		}
 		q.DeliveryId = insertNowID
-		q.DeliveryState = "dispatching"
-		seq, err := a.commitDelivery(ctx, q, nil, insertNowID)
-		if err != nil {
-			return nil, err
+		var (
+			seq uint64
+			err error
+		)
+		if deferForApproval {
+			// 审批未决期间仅由 FollowUp 转为暂存同轮插入，数据库记录保持 pending，仅落盘队列投影事件（BUG 0147）。
+			nextRev := d.queueRevision + 1
+			q.QueueRevision = nextRev
+			seq, err = a.persistAndFanout(ctx, "queue_updated", a.queueFrame(q), nil, nil)
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			d.queueRevision = nextRev
+		} else {
+			seq, err = a.commitDelivery(ctx, q, nil, insertNowID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		d.pending = slices.Delete(d.pending, idx, idx+1)
 		if d.sendNowTargetID == insertNowID {
@@ -439,28 +463,44 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 		}
 		d.paused.Store(q.Paused)
 		picked.Intent = string(delivery.Steer)
-		picked.State = "dispatching"
 		picked.TargetTurnID = a.session.ActiveTurnID
 		picked.Seq = seq
-		d.steering = append(d.steering, picked)
-		if len(d.steering) == 1 {
-			a.startSteer()
+		var (
+			msgLabel string
+			disp     corev1.DeliveryDisposition
+			opState  corev1.CommandOperationState
+		)
+		if deferForApproval {
+			picked.State = "pending"
+			d.steerDeferred = append(d.steerDeferred, picked)
+			msgLabel = "waiting_approval"
+			disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_WAITING_APPROVAL
+			opState = corev1.CommandOperationState_COMMAND_OPERATION_STATE_PENDING
+		} else {
+			picked.State = "dispatching"
+			d.steering = append(d.steering, picked)
+			if len(d.steering) == 1 {
+				a.startSteer(nil)
+			}
+			msgLabel = "steering"
+			disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STEERING
+			opState = corev1.CommandOperationState_COMMAND_OPERATION_STATE_RUNNING
 		}
 		resp := &corev1.SendSessionCommandResponse{
 			Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
 			Seq:            seq,
 			TurnId:         picked.TargetTurnID,
-			Message:        "steering",
+			Message:        msgLabel,
 			DeliveryId:     insertNowID,
-			Disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STEERING,
-			OperationState: corev1.CommandOperationState_COMMAND_OPERATION_STATE_RUNNING,
+			Disposition:    disp,
+			OperationState: opState,
 			StateRevision:  d.queueRevision,
 			ClientCmdId:    cmdID,
 		}
 		a.idemp.Put(cmdID, cmdAckRecord{
 			seq:            seq,
 			turnID:         resp.TurnId,
-			message:        "steering",
+			message:        msgLabel,
 			manageID:       insertNowID,
 			manageClient:   client,
 			deliveryID:     insertNowID,
@@ -528,6 +568,13 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 		resp.ClearedSteering = []string{(*source)[idx].Text}
 		q.Steering = slices.Delete(q.Steering, idx, idx+1)
 		q.SteeringIds = slices.Delete(q.SteeringIds, idx, idx+1)
+	case slices.ContainsFunc(d.steerDeferred, matches):
+		source = &d.steerDeferred
+		idx = slices.IndexFunc(*source, matches)
+		resp.ClearedSteering = []string{(*source)[idx].Text}
+		snapIdx := len(d.boundary.items) + idx
+		q.Steering = slices.Delete(q.Steering, snapIdx, snapIdx+1)
+		q.SteeringIds = slices.Delete(q.SteeringIds, snapIdx, snapIdx+1)
 	default:
 		source = &d.pending
 		idx = slices.IndexFunc(*source, matches)
