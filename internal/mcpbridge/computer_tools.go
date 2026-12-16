@@ -552,7 +552,7 @@ var computerToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:             "verdor_computer_act",
-		Description:      "Execute a single window-scoped action using the latest observe snapshot: semantic AX actions (press/set_value with ref) OR universal visual/keyboard actions (click/scroll with normalized window ratio_x/ratio_y in [0,1], type text with optional ratio_x/ratio_y focus click, or key shortcut).",
+		Description:      "Execute a single window-scoped action using the latest observe snapshot. ALWAYS prefer non-intrusive semantic AX actions (press/set_value with ref) so the target window can be driven silently in the background without touching the user's mouse or focus. Only fall back to universal visual/keyboard actions (click/scroll with normalized window ratio_x/ratio_y in [0,1], type text with optional ratio_x/ratio_y, or key shortcut) for custom-rendered controls that expose no semantic ref.",
 		InputSchemaJSON:  `{"type":"object","properties":{"snapshot":{"type":"string"},"action":{"type":"string","enum":["press","set_value","click","type","key","scroll"]},"ref":{"type":"string"},"value":{"type":"string"},"ratio_x":{"type":"number","minimum":0,"maximum":1},"ratio_y":{"type":"number","minimum":0,"maximum":1},"button":{"type":"string","enum":["left","right"]},"clicks":{"type":"integer","minimum":1,"maximum":2},"key":{"type":"string"},"delta_x":{"type":"integer","minimum":-2000,"maximum":2000},"delta_y":{"type":"integer","minimum":-2000,"maximum":2000}},"required":["snapshot","action"],"additionalProperties":false}`,
 		Source:           "builtin",
 		RequiresApproval: false,
