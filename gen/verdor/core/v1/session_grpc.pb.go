@@ -52,6 +52,9 @@ const (
 	SessionService_GetComposerDraft_FullMethodName            = "/verdor.core.v1.SessionService/GetComposerDraft"
 	SessionService_UpsertComposerDraft_FullMethodName         = "/verdor.core.v1.SessionService/UpsertComposerDraft"
 	SessionService_DeleteComposerDraft_FullMethodName         = "/verdor.core.v1.SessionService/DeleteComposerDraft"
+	SessionService_GetSessionRightSideState_FullMethodName    = "/verdor.core.v1.SessionService/GetSessionRightSideState"
+	SessionService_UpsertSessionRightSideState_FullMethodName = "/verdor.core.v1.SessionService/UpsertSessionRightSideState"
+	SessionService_DeleteSessionRightSideState_FullMethodName = "/verdor.core.v1.SessionService/DeleteSessionRightSideState"
 )
 
 // SessionServiceClient is the client API for SessionService service.
@@ -99,6 +102,9 @@ type SessionServiceClient interface {
 	GetComposerDraft(ctx context.Context, in *GetComposerDraftRequest, opts ...grpc.CallOption) (*GetComposerDraftResponse, error)
 	UpsertComposerDraft(ctx context.Context, in *UpsertComposerDraftRequest, opts ...grpc.CallOption) (*UpsertComposerDraftResponse, error)
 	DeleteComposerDraft(ctx context.Context, in *DeleteComposerDraftRequest, opts ...grpc.CallOption) (*DeleteComposerDraftResponse, error)
+	GetSessionRightSideState(ctx context.Context, in *GetSessionRightSideStateRequest, opts ...grpc.CallOption) (*GetSessionRightSideStateResponse, error)
+	UpsertSessionRightSideState(ctx context.Context, in *UpsertSessionRightSideStateRequest, opts ...grpc.CallOption) (*UpsertSessionRightSideStateResponse, error)
+	DeleteSessionRightSideState(ctx context.Context, in *DeleteSessionRightSideStateRequest, opts ...grpc.CallOption) (*DeleteSessionRightSideStateResponse, error)
 }
 
 type sessionServiceClient struct {
@@ -466,6 +472,36 @@ func (c *sessionServiceClient) DeleteComposerDraft(ctx context.Context, in *Dele
 	return out, nil
 }
 
+func (c *sessionServiceClient) GetSessionRightSideState(ctx context.Context, in *GetSessionRightSideStateRequest, opts ...grpc.CallOption) (*GetSessionRightSideStateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSessionRightSideStateResponse)
+	err := c.cc.Invoke(ctx, SessionService_GetSessionRightSideState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) UpsertSessionRightSideState(ctx context.Context, in *UpsertSessionRightSideStateRequest, opts ...grpc.CallOption) (*UpsertSessionRightSideStateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpsertSessionRightSideStateResponse)
+	err := c.cc.Invoke(ctx, SessionService_UpsertSessionRightSideState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) DeleteSessionRightSideState(ctx context.Context, in *DeleteSessionRightSideStateRequest, opts ...grpc.CallOption) (*DeleteSessionRightSideStateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteSessionRightSideStateResponse)
+	err := c.cc.Invoke(ctx, SessionService_DeleteSessionRightSideState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SessionServiceServer is the server API for SessionService service.
 // All implementations must embed UnimplementedSessionServiceServer
 // for forward compatibility.
@@ -511,6 +547,9 @@ type SessionServiceServer interface {
 	GetComposerDraft(context.Context, *GetComposerDraftRequest) (*GetComposerDraftResponse, error)
 	UpsertComposerDraft(context.Context, *UpsertComposerDraftRequest) (*UpsertComposerDraftResponse, error)
 	DeleteComposerDraft(context.Context, *DeleteComposerDraftRequest) (*DeleteComposerDraftResponse, error)
+	GetSessionRightSideState(context.Context, *GetSessionRightSideStateRequest) (*GetSessionRightSideStateResponse, error)
+	UpsertSessionRightSideState(context.Context, *UpsertSessionRightSideStateRequest) (*UpsertSessionRightSideStateResponse, error)
+	DeleteSessionRightSideState(context.Context, *DeleteSessionRightSideStateRequest) (*DeleteSessionRightSideStateResponse, error)
 	mustEmbedUnimplementedSessionServiceServer()
 }
 
@@ -619,6 +658,15 @@ func (UnimplementedSessionServiceServer) UpsertComposerDraft(context.Context, *U
 }
 func (UnimplementedSessionServiceServer) DeleteComposerDraft(context.Context, *DeleteComposerDraftRequest) (*DeleteComposerDraftResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteComposerDraft not implemented")
+}
+func (UnimplementedSessionServiceServer) GetSessionRightSideState(context.Context, *GetSessionRightSideStateRequest) (*GetSessionRightSideStateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSessionRightSideState not implemented")
+}
+func (UnimplementedSessionServiceServer) UpsertSessionRightSideState(context.Context, *UpsertSessionRightSideStateRequest) (*UpsertSessionRightSideStateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpsertSessionRightSideState not implemented")
+}
+func (UnimplementedSessionServiceServer) DeleteSessionRightSideState(context.Context, *DeleteSessionRightSideStateRequest) (*DeleteSessionRightSideStateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteSessionRightSideState not implemented")
 }
 func (UnimplementedSessionServiceServer) mustEmbedUnimplementedSessionServiceServer() {}
 func (UnimplementedSessionServiceServer) testEmbeddedByValue()                        {}
@@ -1214,6 +1262,60 @@ func _SessionService_DeleteComposerDraft_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SessionService_GetSessionRightSideState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSessionRightSideStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).GetSessionRightSideState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_GetSessionRightSideState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).GetSessionRightSideState(ctx, req.(*GetSessionRightSideStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_UpsertSessionRightSideState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpsertSessionRightSideStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).UpsertSessionRightSideState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_UpsertSessionRightSideState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).UpsertSessionRightSideState(ctx, req.(*UpsertSessionRightSideStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_DeleteSessionRightSideState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteSessionRightSideStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).DeleteSessionRightSideState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_DeleteSessionRightSideState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).DeleteSessionRightSideState(ctx, req.(*DeleteSessionRightSideStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SessionService_ServiceDesc is the grpc.ServiceDesc for SessionService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1340,6 +1442,18 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteComposerDraft",
 			Handler:    _SessionService_DeleteComposerDraft_Handler,
+		},
+		{
+			MethodName: "GetSessionRightSideState",
+			Handler:    _SessionService_GetSessionRightSideState_Handler,
+		},
+		{
+			MethodName: "UpsertSessionRightSideState",
+			Handler:    _SessionService_UpsertSessionRightSideState_Handler,
+		},
+		{
+			MethodName: "DeleteSessionRightSideState",
+			Handler:    _SessionService_DeleteSessionRightSideState_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

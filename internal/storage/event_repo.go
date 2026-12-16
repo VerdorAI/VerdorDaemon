@@ -340,6 +340,7 @@ WHERE session_id = ? AND seq >= ?`
 		ContinuationMarkers: markers,
 		ActiveContinuation:  activeContinuation,
 		ComposerDraft:       snapshotComposerDraft(ctx, tx, sessionID),
+		RightSideState:      snapshotSessionRightSide(ctx, tx, sessionID),
 	}, nil
 }
 

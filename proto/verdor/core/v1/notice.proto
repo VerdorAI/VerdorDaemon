@@ -4,6 +4,7 @@ package verdor.core.v1;
 
 import "verdor/core/v1/browser.proto";
 import "verdor/core/v1/common.proto";
+import "verdor/core/v1/computer.proto";
 import "verdor/core/v1/node.proto";
 import "verdor/core/v1/plugin.proto";
 
@@ -46,6 +47,8 @@ message NoticeFrame {
     RepoLibraryChangedNotice repo_library_changed = 29;
     BrowserControlStateNotice browser_control_state = 30;
     PluginActionApprovalNotice plugin_action_approval = 31;
+    ComputerControlStateNotice computer_control_state = 32;
+    SessionRightSideChangedNotice session_right_side_changed = 33;
   }
 }
 
@@ -101,6 +104,13 @@ message SessionChangedNotice {
   TurnStatus turn_status = 4;
   uint64 latest_seq = 5;
   string spawned_by_session_id = 6;
+}
+
+message SessionRightSideChangedNotice {
+  string session_id = 1;
+  uint64 revision = 2;
+  string updated_by_client_id = 3;
+  int64 updated_unix_ms = 4;
 }
 
 message ApprovalPendingNotice {
@@ -233,4 +243,16 @@ message BrowserControlStateNotice {
   uint64 state_revision = 5;
   string display_host = 6;
   string pause_reason = 7;
+}
+
+// ComputerControlStateNotice broadcasts redacted metadata-only Computer Use lease transitions.
+message ComputerControlStateNotice {
+  string lease_id = 1;
+  string session_id = 2;
+  string turn_id = 3;
+  ComputerControlState state = 4;
+  uint64 control_epoch = 5;
+  string target_alias = 6;
+  string reason = 7;
+  uint64 state_revision = 8;
 }

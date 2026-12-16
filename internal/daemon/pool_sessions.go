@@ -634,6 +634,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		InitialMCPToken:               initialMCPToken,
 		recaps:                        p.recaps,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
+		OnComputerTurnEnded:           p.revokeComputerTurn,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
 		DeliverySettings:              p.deliverySettings,
@@ -901,6 +902,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		ApprovalExecutions:  approvalExecs,
 		RuntimeState:        runtimeState,
 		ComposerDraft:       snap.ComposerDraft,
+		RightSideState:      snap.RightSideState,
 	}, nil
 }
 
@@ -1379,6 +1381,22 @@ func (p *DaemonCorePool) sendSessionCommandAs(ctx context.Context, req *corev1.S
 	if req == nil || req.GetSessionId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
+	if computerTurnSubmissionFromContext(ctx) == nil {
+		switch req.Command.(type) {
+		case *corev1.SendSessionCommandRequest_SubmitTurn,
+			*corev1.SendSessionCommandRequest_DeliverTurn,
+			*corev1.SendSessionCommandRequest_Steer,
+			*corev1.SendSessionCommandRequest_FollowUp,
+			*corev1.SendSessionCommandRequest_Interrupt,
+			*corev1.SendSessionCommandRequest_TakeoverSession,
+			*corev1.SendSessionCommandRequest_ReleaseSessionControl,
+			*corev1.SendSessionCommandRequest_SetConfigOption,
+			*corev1.SendSessionCommandRequest_SlashCommand:
+			if cb := p.ComputerBackend(); cb != nil {
+				cb.InvalidatePreparedForSession(req.GetSessionId(), "non_computer_command")
+			}
+		}
+	}
 	if (req.GetSubmitTurn() != nil || req.GetDeliverTurn() != nil) && p.isArchived(ctx, req.SessionId) {
 		if _, err := p.UnarchiveSession(ctx, &corev1.UnarchiveSessionRequest{SessionId: req.SessionId}); err != nil {
 			return nil, err
@@ -1603,6 +1621,9 @@ func (p *DaemonCorePool) RollbackSession(ctx context.Context, req *corev1.Rollba
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 	sessionID := strings.TrimSpace(req.GetSessionId())
+	if cb := p.ComputerBackend(); cb != nil {
+		cb.InvalidatePreparedForSession(sessionID, "session_rollback")
+	}
 	leave, err := p.beginSessionWrite(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -1644,6 +1665,9 @@ func (p *DaemonCorePool) RedoSession(ctx context.Context, req *corev1.RedoSessio
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 	sessionID := strings.TrimSpace(req.GetSessionId())
+	if cb := p.ComputerBackend(); cb != nil {
+		cb.InvalidatePreparedForSession(sessionID, "session_redo")
+	}
 	leave, err := p.beginSessionWrite(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -1734,6 +1758,9 @@ func (p *DaemonCorePool) ForkSession(ctx context.Context, req *corev1.ForkSessio
 		return nil, status.Error(codes.FailedPrecondition, "session store unavailable for fork")
 	}
 	sourceID := strings.TrimSpace(req.GetSessionId())
+	if cb := p.ComputerBackend(); cb != nil {
+		cb.InvalidatePreparedForSession(sourceID, "session_fork")
+	}
 	leave, err := p.beginSessionWrite(ctx, sourceID)
 	if err != nil {
 		return nil, err
@@ -2593,6 +2620,9 @@ func (p *DaemonCorePool) cleanupSessionRuntime(ctx context.Context, sessionID, p
 	}
 	if browserBackend := p.BrowserBackend(); browserBackend != nil {
 		browserBackend.ReleaseSession(ctx, sessionID)
+	}
+	if cb := p.ComputerBackend(); cb != nil {
+		cb.RevokeSession(ctx, sessionID, "session_cleanup")
 	}
 	if reg := p.SkillRegistry(); reg != nil {
 		hasSibling := projectID != "" && p.hasOtherActiveSessionOnProject(projectID, sessionID)

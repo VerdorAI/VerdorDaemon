@@ -1465,3 +1465,22 @@ func TestConnectHTTP1HandlerReadBodyDeadlineAndLongStream(t *testing.T) {
 		}
 	})
 }
+
+func TestConnectHTTP1BridgeExposesSessionRightSideRPCs(t *testing.T) {
+	h := NewConnectHTTP1Handler(Services{
+		Session: corev1.UnimplementedSessionServiceServer{},
+	})
+	registered := make(map[string]struct{})
+	for _, proc := range h.UnaryProcedures() {
+		registered[proc] = struct{}{}
+	}
+	for _, want := range []string{
+		corev1.SessionService_GetSessionRightSideState_FullMethodName,
+		corev1.SessionService_UpsertSessionRightSideState_FullMethodName,
+		corev1.SessionService_DeleteSessionRightSideState_FullMethodName,
+	} {
+		if _, ok := registered[want]; !ok {
+			t.Fatalf("expected ConnectHTTP1Handler to expose %s", want)
+		}
+	}
+}

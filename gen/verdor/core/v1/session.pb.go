@@ -3114,6 +3114,7 @@ type GetSessionSnapshotResponse struct {
 	ApprovalExecutions  []*ApprovalExecution        `protobuf:"bytes,14,rep,name=approval_executions,json=approvalExecutions,proto3" json:"approval_executions,omitempty"`
 	RuntimeState        *SessionRuntimeState        `protobuf:"bytes,15,opt,name=runtime_state,json=runtimeState,proto3" json:"runtime_state,omitempty"`
 	ComposerDraft       *ComposerDraft              `protobuf:"bytes,16,opt,name=composer_draft,json=composerDraft,proto3" json:"composer_draft,omitempty"`
+	RightSideState      *SessionRightSideState      `protobuf:"bytes,17,opt,name=right_side_state,json=rightSideState,proto3" json:"right_side_state,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -3256,6 +3257,13 @@ func (x *GetSessionSnapshotResponse) GetRuntimeState() *SessionRuntimeState {
 func (x *GetSessionSnapshotResponse) GetComposerDraft() *ComposerDraft {
 	if x != nil {
 		return x.ComposerDraft
+	}
+	return nil
+}
+
+func (x *GetSessionSnapshotResponse) GetRightSideState() *SessionRightSideState {
+	if x != nil {
+		return x.RightSideState
 	}
 	return nil
 }
@@ -13381,6 +13389,388 @@ func (*DeleteComposerDraftResponse) Descriptor() ([]byte, []int) {
 	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{145}
 }
 
+// SessionRightSideState persists a conversation's Right Side workspace layout,
+// module tabs, open file tabs, module view state, and manual browser tabs.
+type SessionRightSideState struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	SessionId         string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	SchemaVersion     uint32                 `protobuf:"varint,2,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	Revision          uint64                 `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	StateJson         string                 `protobuf:"bytes,4,opt,name=state_json,json=stateJson,proto3" json:"state_json,omitempty"`
+	UpdatedByClientId string                 `protobuf:"bytes,5,opt,name=updated_by_client_id,json=updatedByClientId,proto3" json:"updated_by_client_id,omitempty"`
+	UpdatedUnixMs     int64                  `protobuf:"varint,6,opt,name=updated_unix_ms,json=updatedUnixMs,proto3" json:"updated_unix_ms,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *SessionRightSideState) Reset() {
+	*x = SessionRightSideState{}
+	mi := &file_verdor_core_v1_session_proto_msgTypes[146]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionRightSideState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionRightSideState) ProtoMessage() {}
+
+func (x *SessionRightSideState) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_session_proto_msgTypes[146]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionRightSideState.ProtoReflect.Descriptor instead.
+func (*SessionRightSideState) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{146}
+}
+
+func (x *SessionRightSideState) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *SessionRightSideState) GetSchemaVersion() uint32 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
+func (x *SessionRightSideState) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *SessionRightSideState) GetStateJson() string {
+	if x != nil {
+		return x.StateJson
+	}
+	return ""
+}
+
+func (x *SessionRightSideState) GetUpdatedByClientId() string {
+	if x != nil {
+		return x.UpdatedByClientId
+	}
+	return ""
+}
+
+func (x *SessionRightSideState) GetUpdatedUnixMs() int64 {
+	if x != nil {
+		return x.UpdatedUnixMs
+	}
+	return 0
+}
+
+type GetSessionRightSideStateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetSessionRightSideStateRequest) Reset() {
+	*x = GetSessionRightSideStateRequest{}
+	mi := &file_verdor_core_v1_session_proto_msgTypes[147]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetSessionRightSideStateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetSessionRightSideStateRequest) ProtoMessage() {}
+
+func (x *GetSessionRightSideStateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_session_proto_msgTypes[147]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetSessionRightSideStateRequest.ProtoReflect.Descriptor instead.
+func (*GetSessionRightSideStateRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{147}
+}
+
+func (x *GetSessionRightSideStateRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+type GetSessionRightSideStateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	State         *SessionRightSideState `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetSessionRightSideStateResponse) Reset() {
+	*x = GetSessionRightSideStateResponse{}
+	mi := &file_verdor_core_v1_session_proto_msgTypes[148]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetSessionRightSideStateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetSessionRightSideStateResponse) ProtoMessage() {}
+
+func (x *GetSessionRightSideStateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_session_proto_msgTypes[148]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetSessionRightSideStateResponse.ProtoReflect.Descriptor instead.
+func (*GetSessionRightSideStateResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{148}
+}
+
+func (x *GetSessionRightSideStateResponse) GetState() *SessionRightSideState {
+	if x != nil {
+		return x.State
+	}
+	return nil
+}
+
+type UpsertSessionRightSideStateRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	SessionId        string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	SchemaVersion    uint32                 `protobuf:"varint,2,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	ExpectedRevision uint64                 `protobuf:"varint,3,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	StateJson        string                 `protobuf:"bytes,4,opt,name=state_json,json=stateJson,proto3" json:"state_json,omitempty"`
+	ClientId         string                 `protobuf:"bytes,5,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *UpsertSessionRightSideStateRequest) Reset() {
+	*x = UpsertSessionRightSideStateRequest{}
+	mi := &file_verdor_core_v1_session_proto_msgTypes[149]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpsertSessionRightSideStateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpsertSessionRightSideStateRequest) ProtoMessage() {}
+
+func (x *UpsertSessionRightSideStateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_session_proto_msgTypes[149]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpsertSessionRightSideStateRequest.ProtoReflect.Descriptor instead.
+func (*UpsertSessionRightSideStateRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{149}
+}
+
+func (x *UpsertSessionRightSideStateRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *UpsertSessionRightSideStateRequest) GetSchemaVersion() uint32 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
+func (x *UpsertSessionRightSideStateRequest) GetExpectedRevision() uint64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+func (x *UpsertSessionRightSideStateRequest) GetStateJson() string {
+	if x != nil {
+		return x.StateJson
+	}
+	return ""
+}
+
+func (x *UpsertSessionRightSideStateRequest) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+type UpsertSessionRightSideStateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	State         *SessionRightSideState `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
+	Conflict      bool                   `protobuf:"varint,2,opt,name=conflict,proto3" json:"conflict,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpsertSessionRightSideStateResponse) Reset() {
+	*x = UpsertSessionRightSideStateResponse{}
+	mi := &file_verdor_core_v1_session_proto_msgTypes[150]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpsertSessionRightSideStateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpsertSessionRightSideStateResponse) ProtoMessage() {}
+
+func (x *UpsertSessionRightSideStateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_session_proto_msgTypes[150]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpsertSessionRightSideStateResponse.ProtoReflect.Descriptor instead.
+func (*UpsertSessionRightSideStateResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{150}
+}
+
+func (x *UpsertSessionRightSideStateResponse) GetState() *SessionRightSideState {
+	if x != nil {
+		return x.State
+	}
+	return nil
+}
+
+func (x *UpsertSessionRightSideStateResponse) GetConflict() bool {
+	if x != nil {
+		return x.Conflict
+	}
+	return false
+}
+
+type DeleteSessionRightSideStateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteSessionRightSideStateRequest) Reset() {
+	*x = DeleteSessionRightSideStateRequest{}
+	mi := &file_verdor_core_v1_session_proto_msgTypes[151]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteSessionRightSideStateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteSessionRightSideStateRequest) ProtoMessage() {}
+
+func (x *DeleteSessionRightSideStateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_session_proto_msgTypes[151]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteSessionRightSideStateRequest.ProtoReflect.Descriptor instead.
+func (*DeleteSessionRightSideStateRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{151}
+}
+
+func (x *DeleteSessionRightSideStateRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+type DeleteSessionRightSideStateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteSessionRightSideStateResponse) Reset() {
+	*x = DeleteSessionRightSideStateResponse{}
+	mi := &file_verdor_core_v1_session_proto_msgTypes[152]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteSessionRightSideStateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteSessionRightSideStateResponse) ProtoMessage() {}
+
+func (x *DeleteSessionRightSideStateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_session_proto_msgTypes[152]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteSessionRightSideStateResponse.ProtoReflect.Descriptor instead.
+func (*DeleteSessionRightSideStateResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_session_proto_rawDescGZIP(), []int{152}
+}
+
 var File_verdor_core_v1_session_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_session_proto_rawDesc = "" +
@@ -13602,7 +13992,7 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12,\n" +
 	"\x12recent_event_limit\x18\x02 \x01(\rR\x10recentEventLimit\x120\n" +
-	"\x14recent_message_limit\x18\x03 \x01(\rR\x12recentMessageLimit\"\xdc\b\n" +
+	"\x14recent_message_limit\x18\x03 \x01(\rR\x12recentMessageLimit\"\xad\t\n" +
 	"\x1aGetSessionSnapshotResponse\x128\n" +
 	"\asession\x18\x01 \x01(\v2\x1e.verdor.core.v1.SessionSummaryR\asession\x12\x1d\n" +
 	"\n" +
@@ -13621,7 +14011,8 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x13active_continuation\x18\r \x01(\v2%.verdor.core.v1.ContinuationOperationR\x12activeContinuation\x12R\n" +
 	"\x13approval_executions\x18\x0e \x03(\v2!.verdor.core.v1.ApprovalExecutionR\x12approvalExecutions\x12H\n" +
 	"\rruntime_state\x18\x0f \x01(\v2#.verdor.core.v1.SessionRuntimeStateR\fruntimeState\x12D\n" +
-	"\x0ecomposer_draft\x18\x10 \x01(\v2\x1d.verdor.core.v1.ComposerDraftR\rcomposerDraft\"\xe1\x01\n" +
+	"\x0ecomposer_draft\x18\x10 \x01(\v2\x1d.verdor.core.v1.ComposerDraftR\rcomposerDraft\x12O\n" +
+	"\x10right_side_state\x18\x11 \x01(\v2%.verdor.core.v1.SessionRightSideStateR\x0erightSideState\"\xe1\x01\n" +
 	"\fSessionRecap\x12&\n" +
 	"\x0fthrough_turn_id\x18\x01 \x01(\tR\rthroughTurnId\x12\x1f\n" +
 	"\vthrough_seq\x18\x02 \x01(\x04R\n" +
@@ -14547,7 +14938,36 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x05draft\x18\x01 \x01(\v2\x1d.verdor.core.v1.ComposerDraftR\x05draft\"9\n" +
 	"\x1aDeleteComposerDraftRequest\x12\x1b\n" +
 	"\tdraft_key\x18\x01 \x01(\tR\bdraftKey\"\x1d\n" +
-	"\x1bDeleteComposerDraftResponse*\x8e\x01\n" +
+	"\x1bDeleteComposerDraftResponse\"\xf1\x01\n" +
+	"\x15SessionRightSideState\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12%\n" +
+	"\x0eschema_version\x18\x02 \x01(\rR\rschemaVersion\x12\x1a\n" +
+	"\brevision\x18\x03 \x01(\x04R\brevision\x12\x1d\n" +
+	"\n" +
+	"state_json\x18\x04 \x01(\tR\tstateJson\x12/\n" +
+	"\x14updated_by_client_id\x18\x05 \x01(\tR\x11updatedByClientId\x12&\n" +
+	"\x0fupdated_unix_ms\x18\x06 \x01(\x03R\rupdatedUnixMs\"@\n" +
+	"\x1fGetSessionRightSideStateRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\"_\n" +
+	" GetSessionRightSideStateResponse\x12;\n" +
+	"\x05state\x18\x01 \x01(\v2%.verdor.core.v1.SessionRightSideStateR\x05state\"\xd3\x01\n" +
+	"\"UpsertSessionRightSideStateRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12%\n" +
+	"\x0eschema_version\x18\x02 \x01(\rR\rschemaVersion\x12+\n" +
+	"\x11expected_revision\x18\x03 \x01(\x04R\x10expectedRevision\x12\x1d\n" +
+	"\n" +
+	"state_json\x18\x04 \x01(\tR\tstateJson\x12\x1b\n" +
+	"\tclient_id\x18\x05 \x01(\tR\bclientId\"~\n" +
+	"#UpsertSessionRightSideStateResponse\x12;\n" +
+	"\x05state\x18\x01 \x01(\v2%.verdor.core.v1.SessionRightSideStateR\x05state\x12\x1a\n" +
+	"\bconflict\x18\x02 \x01(\bR\bconflict\"C\n" +
+	"\"DeleteSessionRightSideStateRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\"%\n" +
+	"#DeleteSessionRightSideStateResponse*\x8e\x01\n" +
 	"\vMessageRole\x12\x1c\n" +
 	"\x18MESSAGE_ROLE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11MESSAGE_ROLE_USER\x10\x01\x12\x1a\n" +
@@ -14665,7 +15085,7 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"%CONTINUATION_ERROR_CODE_SUMMARY_DRIFT\x10\v\x12*\n" +
 	"&CONTINUATION_ERROR_CODE_SUMMARY_FAILED\x10\f\x12-\n" +
 	")CONTINUATION_ERROR_CODE_RECONCILE_PENDING\x10\r\x120\n" +
-	",CONTINUATION_ERROR_CODE_IDEMPOTENCY_CONFLICT\x10\x0e2\x85\x1c\n" +
+	",CONTINUATION_ERROR_CODE_IDEMPOTENCY_CONFLICT\x10\x0e2\x96\x1f\n" +
 	"\x0eSessionService\x12\\\n" +
 	"\rCreateSession\x12$.verdor.core.v1.CreateSessionRequest\x1a%.verdor.core.v1.CreateSessionResponse\x12g\n" +
 	"\x13CreateSessionStream\x12$.verdor.core.v1.CreateSessionRequest\x1a(.verdor.core.v1.CreateSessionStreamFrame0\x01\x12Y\n" +
@@ -14699,7 +15119,10 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x12CancelContinuation\x12).verdor.core.v1.CancelContinuationRequest\x1a*.verdor.core.v1.CancelContinuationResponse\x12e\n" +
 	"\x10GetComposerDraft\x12'.verdor.core.v1.GetComposerDraftRequest\x1a(.verdor.core.v1.GetComposerDraftResponse\x12n\n" +
 	"\x13UpsertComposerDraft\x12*.verdor.core.v1.UpsertComposerDraftRequest\x1a+.verdor.core.v1.UpsertComposerDraftResponse\x12n\n" +
-	"\x13DeleteComposerDraft\x12*.verdor.core.v1.DeleteComposerDraftRequest\x1a+.verdor.core.v1.DeleteComposerDraftResponseB\xb8\x01\n" +
+	"\x13DeleteComposerDraft\x12*.verdor.core.v1.DeleteComposerDraftRequest\x1a+.verdor.core.v1.DeleteComposerDraftResponse\x12}\n" +
+	"\x18GetSessionRightSideState\x12/.verdor.core.v1.GetSessionRightSideStateRequest\x1a0.verdor.core.v1.GetSessionRightSideStateResponse\x12\x86\x01\n" +
+	"\x1bUpsertSessionRightSideState\x122.verdor.core.v1.UpsertSessionRightSideStateRequest\x1a3.verdor.core.v1.UpsertSessionRightSideStateResponse\x12\x86\x01\n" +
+	"\x1bDeleteSessionRightSideState\x122.verdor.core.v1.DeleteSessionRightSideStateRequest\x1a3.verdor.core.v1.DeleteSessionRightSideStateResponseB\xb8\x01\n" +
 	"\x12com.verdor.core.v1B\fSessionProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -14715,190 +15138,197 @@ func file_verdor_core_v1_session_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_session_proto_enumTypes = make([]protoimpl.EnumInfo, 18)
-var file_verdor_core_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 150)
+var file_verdor_core_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 157)
 var file_verdor_core_v1_session_proto_goTypes = []any{
-	(MessageRole)(0),                           // 0: verdor.core.v1.MessageRole
-	(AttachmentKind)(0),                        // 1: verdor.core.v1.AttachmentKind
-	(BootstrapStepStatus)(0),                   // 2: verdor.core.v1.BootstrapStepStatus
-	(HarnessRuntimeState)(0),                   // 3: verdor.core.v1.HarnessRuntimeState
-	(ApprovalExecutionState)(0),                // 4: verdor.core.v1.ApprovalExecutionState
-	(DeliveryIntent)(0),                        // 5: verdor.core.v1.DeliveryIntent
-	(DeliveryDisposition)(0),                   // 6: verdor.core.v1.DeliveryDisposition
-	(CommandOperationState)(0),                 // 7: verdor.core.v1.CommandOperationState
-	(TagOrigin)(0),                             // 8: verdor.core.v1.TagOrigin
-	(RollbackMode)(0),                          // 9: verdor.core.v1.RollbackMode
-	(SessionArchiveFilter)(0),                  // 10: verdor.core.v1.SessionArchiveFilter
-	(ArchiveWorktreeState)(0),                  // 11: verdor.core.v1.ArchiveWorktreeState
-	(ArchiveRecoveryMode)(0),                   // 12: verdor.core.v1.ArchiveRecoveryMode
-	(ExternalPurgeStatus)(0),                   // 13: verdor.core.v1.ExternalPurgeStatus
-	(ContinuationMode)(0),                      // 14: verdor.core.v1.ContinuationMode
-	(ContinuationReason)(0),                    // 15: verdor.core.v1.ContinuationReason
-	(ContinuationPhase)(0),                     // 16: verdor.core.v1.ContinuationPhase
-	(ContinuationErrorCode)(0),                 // 17: verdor.core.v1.ContinuationErrorCode
-	(*TextContentBlock)(nil),                   // 18: verdor.core.v1.TextContentBlock
-	(*ThinkingContentBlock)(nil),               // 19: verdor.core.v1.ThinkingContentBlock
-	(*ToolUseContentBlock)(nil),                // 20: verdor.core.v1.ToolUseContentBlock
-	(*ToolResultContentBlock)(nil),             // 21: verdor.core.v1.ToolResultContentBlock
-	(*TurnAttachment)(nil),                     // 22: verdor.core.v1.TurnAttachment
-	(*AttachmentContentBlock)(nil),             // 23: verdor.core.v1.AttachmentContentBlock
-	(*ContentBlock)(nil),                       // 24: verdor.core.v1.ContentBlock
-	(*RequestedModel)(nil),                     // 25: verdor.core.v1.RequestedModel
-	(*StoredMessage)(nil),                      // 26: verdor.core.v1.StoredMessage
-	(*PendingApproval)(nil),                    // 27: verdor.core.v1.PendingApproval
-	(*SessionSummary)(nil),                     // 28: verdor.core.v1.SessionSummary
-	(*CreateSessionRequest)(nil),               // 29: verdor.core.v1.CreateSessionRequest
-	(*CreateSessionResponse)(nil),              // 30: verdor.core.v1.CreateSessionResponse
-	(*BootstrapStepEvent)(nil),                 // 31: verdor.core.v1.BootstrapStepEvent
-	(*BootstrapAuthRequiredEvent)(nil),         // 32: verdor.core.v1.BootstrapAuthRequiredEvent
-	(*BootstrapReadyEvent)(nil),                // 33: verdor.core.v1.BootstrapReadyEvent
-	(*CreateSessionStreamFrame)(nil),           // 34: verdor.core.v1.CreateSessionStreamFrame
-	(*ListSessionsRequest)(nil),                // 35: verdor.core.v1.ListSessionsRequest
-	(*ListSessionsResponse)(nil),               // 36: verdor.core.v1.ListSessionsResponse
-	(*GetSessionSnapshotRequest)(nil),          // 37: verdor.core.v1.GetSessionSnapshotRequest
-	(*GetSessionSnapshotResponse)(nil),         // 38: verdor.core.v1.GetSessionSnapshotResponse
-	(*SessionRecap)(nil),                       // 39: verdor.core.v1.SessionRecap
-	(*ClearSessionRecapRequest)(nil),           // 40: verdor.core.v1.ClearSessionRecapRequest
-	(*ClearSessionRecapResponse)(nil),          // 41: verdor.core.v1.ClearSessionRecapResponse
-	(*ListSessionMessagesRequest)(nil),         // 42: verdor.core.v1.ListSessionMessagesRequest
-	(*ListSessionMessagesResponse)(nil),        // 43: verdor.core.v1.ListSessionMessagesResponse
-	(*DeleteSessionRequest)(nil),               // 44: verdor.core.v1.DeleteSessionRequest
-	(*DeleteSessionResponse)(nil),              // 45: verdor.core.v1.DeleteSessionResponse
-	(*WatchSessionRequest)(nil),                // 46: verdor.core.v1.WatchSessionRequest
-	(*SessionServerFrame)(nil),                 // 47: verdor.core.v1.SessionServerFrame
-	(*SessionRuntimeState)(nil),                // 48: verdor.core.v1.SessionRuntimeState
-	(*RuntimeStateChangedEvent)(nil),           // 49: verdor.core.v1.RuntimeStateChangedEvent
-	(*SessionControlChangedEvent)(nil),         // 50: verdor.core.v1.SessionControlChangedEvent
-	(*WatchAttachedEvent)(nil),                 // 51: verdor.core.v1.WatchAttachedEvent
-	(*SessionHeartbeatEvent)(nil),              // 52: verdor.core.v1.SessionHeartbeatEvent
-	(*StreamGapEvent)(nil),                     // 53: verdor.core.v1.StreamGapEvent
-	(*UserTurnCommittedEvent)(nil),             // 54: verdor.core.v1.UserTurnCommittedEvent
-	(*SteerCommittedEvent)(nil),                // 55: verdor.core.v1.SteerCommittedEvent
-	(*FollowUpCommittedEvent)(nil),             // 56: verdor.core.v1.FollowUpCommittedEvent
-	(*TurnAbortedEvent)(nil),                   // 57: verdor.core.v1.TurnAbortedEvent
-	(*TextDeltaEvent)(nil),                     // 58: verdor.core.v1.TextDeltaEvent
-	(*ThinkingDeltaEvent)(nil),                 // 59: verdor.core.v1.ThinkingDeltaEvent
-	(*ToolCallStartedEvent)(nil),               // 60: verdor.core.v1.ToolCallStartedEvent
-	(*ToolCallDeltaEvent)(nil),                 // 61: verdor.core.v1.ToolCallDeltaEvent
-	(*ToolCallCompletedEvent)(nil),             // 62: verdor.core.v1.ToolCallCompletedEvent
-	(*ApprovalRequestedEvent)(nil),             // 63: verdor.core.v1.ApprovalRequestedEvent
-	(*ApprovalResolvedEvent)(nil),              // 64: verdor.core.v1.ApprovalResolvedEvent
-	(*ApprovalExecution)(nil),                  // 65: verdor.core.v1.ApprovalExecution
-	(*ApprovalExecutionChangedEvent)(nil),      // 66: verdor.core.v1.ApprovalExecutionChangedEvent
-	(*ContextWindowMetrics)(nil),               // 67: verdor.core.v1.ContextWindowMetrics
-	(*UsageUpdatedEvent)(nil),                  // 68: verdor.core.v1.UsageUpdatedEvent
-	(*TurnSettledEvent)(nil),                   // 69: verdor.core.v1.TurnSettledEvent
-	(*SlashCommandOutputEvent)(nil),            // 70: verdor.core.v1.SlashCommandOutputEvent
-	(*SystemNoticeEvent)(nil),                  // 71: verdor.core.v1.SystemNoticeEvent
-	(*ConfigOptionsUpdatedEvent)(nil),          // 72: verdor.core.v1.ConfigOptionsUpdatedEvent
-	(*DeliveryIssue)(nil),                      // 73: verdor.core.v1.DeliveryIssue
-	(*QueueUpdatedEvent)(nil),                  // 74: verdor.core.v1.QueueUpdatedEvent
-	(*ExternalSubagentSnapshot)(nil),           // 75: verdor.core.v1.ExternalSubagentSnapshot
-	(*SubagentUpdatedEvent)(nil),               // 76: verdor.core.v1.SubagentUpdatedEvent
-	(*SubagentMessageEvent)(nil),               // 77: verdor.core.v1.SubagentMessageEvent
-	(*CompactionUpdatedEvent)(nil),             // 78: verdor.core.v1.CompactionUpdatedEvent
-	(*AvailableCommandsUpdatedEvent)(nil),      // 79: verdor.core.v1.AvailableCommandsUpdatedEvent
-	(*SendSessionCommandRequest)(nil),          // 80: verdor.core.v1.SendSessionCommandRequest
-	(*DeliverTurnCommand)(nil),                 // 81: verdor.core.v1.DeliverTurnCommand
-	(*TakeoverSessionCommand)(nil),             // 82: verdor.core.v1.TakeoverSessionCommand
-	(*ReleaseSessionControlCommand)(nil),       // 83: verdor.core.v1.ReleaseSessionControlCommand
-	(*SubmitTurnCommand)(nil),                  // 84: verdor.core.v1.SubmitTurnCommand
-	(*SteerCommand)(nil),                       // 85: verdor.core.v1.SteerCommand
-	(*FollowUpCommand)(nil),                    // 86: verdor.core.v1.FollowUpCommand
-	(*InterruptCommand)(nil),                   // 87: verdor.core.v1.InterruptCommand
-	(*ResolveApprovalCommand)(nil),             // 88: verdor.core.v1.ResolveApprovalCommand
-	(*ClearQueueCommand)(nil),                  // 89: verdor.core.v1.ClearQueueCommand
-	(*ManageDeliveryCommand)(nil),              // 90: verdor.core.v1.ManageDeliveryCommand
-	(*CancelSubagentCommand)(nil),              // 91: verdor.core.v1.CancelSubagentCommand
-	(*SlashCommand)(nil),                       // 92: verdor.core.v1.SlashCommand
-	(*SetSessionConfigOptionCommand)(nil),      // 93: verdor.core.v1.SetSessionConfigOptionCommand
-	(*SendSessionCommandResponse)(nil),         // 94: verdor.core.v1.SendSessionCommandResponse
-	(*GetSessionCommandResultRequest)(nil),     // 95: verdor.core.v1.GetSessionCommandResultRequest
-	(*GetSessionCommandResultResponse)(nil),    // 96: verdor.core.v1.GetSessionCommandResultResponse
-	(*SessionTagDefinition)(nil),               // 97: verdor.core.v1.SessionTagDefinition
-	(*SessionTagBinding)(nil),                  // 98: verdor.core.v1.SessionTagBinding
-	(*UpdateSessionMetadataRequest)(nil),       // 99: verdor.core.v1.UpdateSessionMetadataRequest
-	(*UpdateSessionMetadataResponse)(nil),      // 100: verdor.core.v1.UpdateSessionMetadataResponse
-	(*ListTagDefinitionsRequest)(nil),          // 101: verdor.core.v1.ListTagDefinitionsRequest
-	(*ListTagDefinitionsResponse)(nil),         // 102: verdor.core.v1.ListTagDefinitionsResponse
-	(*UpsertTagDefinitionRequest)(nil),         // 103: verdor.core.v1.UpsertTagDefinitionRequest
-	(*UpsertTagDefinitionResponse)(nil),        // 104: verdor.core.v1.UpsertTagDefinitionResponse
-	(*DeleteTagDefinitionRequest)(nil),         // 105: verdor.core.v1.DeleteTagDefinitionRequest
-	(*DeleteTagDefinitionResponse)(nil),        // 106: verdor.core.v1.DeleteTagDefinitionResponse
-	(*SessionForkPoint)(nil),                   // 107: verdor.core.v1.SessionForkPoint
-	(*ListSessionForkPointsRequest)(nil),       // 108: verdor.core.v1.ListSessionForkPointsRequest
-	(*ListSessionForkPointsResponse)(nil),      // 109: verdor.core.v1.ListSessionForkPointsResponse
-	(*ForkSessionRequest)(nil),                 // 110: verdor.core.v1.ForkSessionRequest
-	(*ForkSessionResponse)(nil),                // 111: verdor.core.v1.ForkSessionResponse
-	(*RollbackSessionRequest)(nil),             // 112: verdor.core.v1.RollbackSessionRequest
-	(*RollbackSessionResponse)(nil),            // 113: verdor.core.v1.RollbackSessionResponse
-	(*RedoSessionRequest)(nil),                 // 114: verdor.core.v1.RedoSessionRequest
-	(*RedoSessionResponse)(nil),                // 115: verdor.core.v1.RedoSessionResponse
-	(*SessionRolledBackEvent)(nil),             // 116: verdor.core.v1.SessionRolledBackEvent
-	(*SessionRedoneEvent)(nil),                 // 117: verdor.core.v1.SessionRedoneEvent
-	(*CheckpointFileChange)(nil),               // 118: verdor.core.v1.CheckpointFileChange
-	(*TurnCheckpointSummary)(nil),              // 119: verdor.core.v1.TurnCheckpointSummary
-	(*ListTurnCheckpointsRequest)(nil),         // 120: verdor.core.v1.ListTurnCheckpointsRequest
-	(*ListTurnCheckpointsResponse)(nil),        // 121: verdor.core.v1.ListTurnCheckpointsResponse
-	(*GetTurnCheckpointDiffRequest)(nil),       // 122: verdor.core.v1.GetTurnCheckpointDiffRequest
-	(*GetTurnCheckpointDiffResponse)(nil),      // 123: verdor.core.v1.GetTurnCheckpointDiffResponse
-	(*ArchiveGitFileStat)(nil),                 // 124: verdor.core.v1.ArchiveGitFileStat
-	(*ArchiveGitMountSnapshot)(nil),            // 125: verdor.core.v1.ArchiveGitMountSnapshot
-	(*SessionArchiveSnapshot)(nil),             // 126: verdor.core.v1.SessionArchiveSnapshot
-	(*ArchiveSessionRequest)(nil),              // 127: verdor.core.v1.ArchiveSessionRequest
-	(*ArchiveSessionResponse)(nil),             // 128: verdor.core.v1.ArchiveSessionResponse
-	(*UnarchiveSessionRequest)(nil),            // 129: verdor.core.v1.UnarchiveSessionRequest
-	(*UnarchiveSessionResponse)(nil),           // 130: verdor.core.v1.UnarchiveSessionResponse
-	(*GetSessionArchiveSnapshotRequest)(nil),   // 131: verdor.core.v1.GetSessionArchiveSnapshotRequest
-	(*GetSessionArchiveSnapshotResponse)(nil),  // 132: verdor.core.v1.GetSessionArchiveSnapshotResponse
-	(*ReclaimArchivedWorktreeRequest)(nil),     // 133: verdor.core.v1.ReclaimArchivedWorktreeRequest
-	(*ReclaimArchivedWorktreeResponse)(nil),    // 134: verdor.core.v1.ReclaimArchivedWorktreeResponse
-	(*ContinuationTargetRef)(nil),              // 135: verdor.core.v1.ContinuationTargetRef
-	(*ContinuationRecipient)(nil),              // 136: verdor.core.v1.ContinuationRecipient
-	(*ContinuationBudget)(nil),                 // 137: verdor.core.v1.ContinuationBudget
-	(*ContinuationAttachmentCandidate)(nil),    // 138: verdor.core.v1.ContinuationAttachmentCandidate
-	(*ContinuationExclusionSummary)(nil),       // 139: verdor.core.v1.ContinuationExclusionSummary
-	(*PrepareContinuationRequest)(nil),         // 140: verdor.core.v1.PrepareContinuationRequest
-	(*PrepareContinuationResponse)(nil),        // 141: verdor.core.v1.PrepareContinuationResponse
-	(*ReadContinuationPreviewRequest)(nil),     // 142: verdor.core.v1.ReadContinuationPreviewRequest
-	(*ContinuationPreviewRecord)(nil),          // 143: verdor.core.v1.ContinuationPreviewRecord
-	(*ReadContinuationPreviewResponse)(nil),    // 144: verdor.core.v1.ReadContinuationPreviewResponse
-	(*GenerateContinuationSummaryRequest)(nil), // 145: verdor.core.v1.GenerateContinuationSummaryRequest
-	(*ContinuationSummaryFrame)(nil),           // 146: verdor.core.v1.ContinuationSummaryFrame
-	(*CommitContinuationRequest)(nil),          // 147: verdor.core.v1.CommitContinuationRequest
-	(*ContinuationMarker)(nil),                 // 148: verdor.core.v1.ContinuationMarker
-	(*ContinuationOperation)(nil),              // 149: verdor.core.v1.ContinuationOperation
-	(*CommitContinuationResponse)(nil),         // 150: verdor.core.v1.CommitContinuationResponse
-	(*GetContinuationRequest)(nil),             // 151: verdor.core.v1.GetContinuationRequest
-	(*GetContinuationResponse)(nil),            // 152: verdor.core.v1.GetContinuationResponse
-	(*CancelContinuationRequest)(nil),          // 153: verdor.core.v1.CancelContinuationRequest
-	(*CancelContinuationResponse)(nil),         // 154: verdor.core.v1.CancelContinuationResponse
-	(*ContinuationUpdatedEvent)(nil),           // 155: verdor.core.v1.ContinuationUpdatedEvent
-	(*ContinuationCommittedEvent)(nil),         // 156: verdor.core.v1.ContinuationCommittedEvent
-	(*ComposerDraft)(nil),                      // 157: verdor.core.v1.ComposerDraft
-	(*GetComposerDraftRequest)(nil),            // 158: verdor.core.v1.GetComposerDraftRequest
-	(*GetComposerDraftResponse)(nil),           // 159: verdor.core.v1.GetComposerDraftResponse
-	(*UpsertComposerDraftRequest)(nil),         // 160: verdor.core.v1.UpsertComposerDraftRequest
-	(*UpsertComposerDraftResponse)(nil),        // 161: verdor.core.v1.UpsertComposerDraftResponse
-	(*DeleteComposerDraftRequest)(nil),         // 162: verdor.core.v1.DeleteComposerDraftRequest
-	(*DeleteComposerDraftResponse)(nil),        // 163: verdor.core.v1.DeleteComposerDraftResponse
-	nil,                                        // 164: verdor.core.v1.CreateSessionRequest.HarnessOptionsEntry
-	nil,                                        // 165: verdor.core.v1.GetSessionArchiveSnapshotResponse.CommittedPatchesEntry
-	nil,                                        // 166: verdor.core.v1.GetSessionArchiveSnapshotResponse.UncommittedPatchesEntry
-	nil,                                        // 167: verdor.core.v1.ContinuationTargetRef.HarnessOptionsEntry
-	(HarnessKind)(0),                           // 168: verdor.core.v1.HarnessKind
-	(*HarnessCapabilities)(nil),                // 169: verdor.core.v1.HarnessCapabilities
-	(*InstructionSnapshotMeta)(nil),            // 170: verdor.core.v1.InstructionSnapshotMeta
-	(TurnStatus)(0),                            // 171: verdor.core.v1.TurnStatus
-	(*ProjectMount)(nil),                       // 172: verdor.core.v1.ProjectMount
-	(*SessionConfigOption)(nil),                // 173: verdor.core.v1.SessionConfigOption
-	(SessionControlMode)(0),                    // 174: verdor.core.v1.SessionControlMode
-	(WorktreeMode)(0),                          // 175: verdor.core.v1.WorktreeMode
-	(*HarnessAuthMethod)(nil),                  // 176: verdor.core.v1.HarnessAuthMethod
-	(*SlashCommandInfo)(nil),                   // 177: verdor.core.v1.SlashCommandInfo
-	(*StreamRecoveryInfo)(nil),                 // 178: verdor.core.v1.StreamRecoveryInfo
-	(ApprovalDecisionKind)(0),                  // 179: verdor.core.v1.ApprovalDecisionKind
-	(*UsageMetrics)(nil),                       // 180: verdor.core.v1.UsageMetrics
-	(CommandAckStatus)(0),                      // 181: verdor.core.v1.CommandAckStatus
+	(MessageRole)(0),                            // 0: verdor.core.v1.MessageRole
+	(AttachmentKind)(0),                         // 1: verdor.core.v1.AttachmentKind
+	(BootstrapStepStatus)(0),                    // 2: verdor.core.v1.BootstrapStepStatus
+	(HarnessRuntimeState)(0),                    // 3: verdor.core.v1.HarnessRuntimeState
+	(ApprovalExecutionState)(0),                 // 4: verdor.core.v1.ApprovalExecutionState
+	(DeliveryIntent)(0),                         // 5: verdor.core.v1.DeliveryIntent
+	(DeliveryDisposition)(0),                    // 6: verdor.core.v1.DeliveryDisposition
+	(CommandOperationState)(0),                  // 7: verdor.core.v1.CommandOperationState
+	(TagOrigin)(0),                              // 8: verdor.core.v1.TagOrigin
+	(RollbackMode)(0),                           // 9: verdor.core.v1.RollbackMode
+	(SessionArchiveFilter)(0),                   // 10: verdor.core.v1.SessionArchiveFilter
+	(ArchiveWorktreeState)(0),                   // 11: verdor.core.v1.ArchiveWorktreeState
+	(ArchiveRecoveryMode)(0),                    // 12: verdor.core.v1.ArchiveRecoveryMode
+	(ExternalPurgeStatus)(0),                    // 13: verdor.core.v1.ExternalPurgeStatus
+	(ContinuationMode)(0),                       // 14: verdor.core.v1.ContinuationMode
+	(ContinuationReason)(0),                     // 15: verdor.core.v1.ContinuationReason
+	(ContinuationPhase)(0),                      // 16: verdor.core.v1.ContinuationPhase
+	(ContinuationErrorCode)(0),                  // 17: verdor.core.v1.ContinuationErrorCode
+	(*TextContentBlock)(nil),                    // 18: verdor.core.v1.TextContentBlock
+	(*ThinkingContentBlock)(nil),                // 19: verdor.core.v1.ThinkingContentBlock
+	(*ToolUseContentBlock)(nil),                 // 20: verdor.core.v1.ToolUseContentBlock
+	(*ToolResultContentBlock)(nil),              // 21: verdor.core.v1.ToolResultContentBlock
+	(*TurnAttachment)(nil),                      // 22: verdor.core.v1.TurnAttachment
+	(*AttachmentContentBlock)(nil),              // 23: verdor.core.v1.AttachmentContentBlock
+	(*ContentBlock)(nil),                        // 24: verdor.core.v1.ContentBlock
+	(*RequestedModel)(nil),                      // 25: verdor.core.v1.RequestedModel
+	(*StoredMessage)(nil),                       // 26: verdor.core.v1.StoredMessage
+	(*PendingApproval)(nil),                     // 27: verdor.core.v1.PendingApproval
+	(*SessionSummary)(nil),                      // 28: verdor.core.v1.SessionSummary
+	(*CreateSessionRequest)(nil),                // 29: verdor.core.v1.CreateSessionRequest
+	(*CreateSessionResponse)(nil),               // 30: verdor.core.v1.CreateSessionResponse
+	(*BootstrapStepEvent)(nil),                  // 31: verdor.core.v1.BootstrapStepEvent
+	(*BootstrapAuthRequiredEvent)(nil),          // 32: verdor.core.v1.BootstrapAuthRequiredEvent
+	(*BootstrapReadyEvent)(nil),                 // 33: verdor.core.v1.BootstrapReadyEvent
+	(*CreateSessionStreamFrame)(nil),            // 34: verdor.core.v1.CreateSessionStreamFrame
+	(*ListSessionsRequest)(nil),                 // 35: verdor.core.v1.ListSessionsRequest
+	(*ListSessionsResponse)(nil),                // 36: verdor.core.v1.ListSessionsResponse
+	(*GetSessionSnapshotRequest)(nil),           // 37: verdor.core.v1.GetSessionSnapshotRequest
+	(*GetSessionSnapshotResponse)(nil),          // 38: verdor.core.v1.GetSessionSnapshotResponse
+	(*SessionRecap)(nil),                        // 39: verdor.core.v1.SessionRecap
+	(*ClearSessionRecapRequest)(nil),            // 40: verdor.core.v1.ClearSessionRecapRequest
+	(*ClearSessionRecapResponse)(nil),           // 41: verdor.core.v1.ClearSessionRecapResponse
+	(*ListSessionMessagesRequest)(nil),          // 42: verdor.core.v1.ListSessionMessagesRequest
+	(*ListSessionMessagesResponse)(nil),         // 43: verdor.core.v1.ListSessionMessagesResponse
+	(*DeleteSessionRequest)(nil),                // 44: verdor.core.v1.DeleteSessionRequest
+	(*DeleteSessionResponse)(nil),               // 45: verdor.core.v1.DeleteSessionResponse
+	(*WatchSessionRequest)(nil),                 // 46: verdor.core.v1.WatchSessionRequest
+	(*SessionServerFrame)(nil),                  // 47: verdor.core.v1.SessionServerFrame
+	(*SessionRuntimeState)(nil),                 // 48: verdor.core.v1.SessionRuntimeState
+	(*RuntimeStateChangedEvent)(nil),            // 49: verdor.core.v1.RuntimeStateChangedEvent
+	(*SessionControlChangedEvent)(nil),          // 50: verdor.core.v1.SessionControlChangedEvent
+	(*WatchAttachedEvent)(nil),                  // 51: verdor.core.v1.WatchAttachedEvent
+	(*SessionHeartbeatEvent)(nil),               // 52: verdor.core.v1.SessionHeartbeatEvent
+	(*StreamGapEvent)(nil),                      // 53: verdor.core.v1.StreamGapEvent
+	(*UserTurnCommittedEvent)(nil),              // 54: verdor.core.v1.UserTurnCommittedEvent
+	(*SteerCommittedEvent)(nil),                 // 55: verdor.core.v1.SteerCommittedEvent
+	(*FollowUpCommittedEvent)(nil),              // 56: verdor.core.v1.FollowUpCommittedEvent
+	(*TurnAbortedEvent)(nil),                    // 57: verdor.core.v1.TurnAbortedEvent
+	(*TextDeltaEvent)(nil),                      // 58: verdor.core.v1.TextDeltaEvent
+	(*ThinkingDeltaEvent)(nil),                  // 59: verdor.core.v1.ThinkingDeltaEvent
+	(*ToolCallStartedEvent)(nil),                // 60: verdor.core.v1.ToolCallStartedEvent
+	(*ToolCallDeltaEvent)(nil),                  // 61: verdor.core.v1.ToolCallDeltaEvent
+	(*ToolCallCompletedEvent)(nil),              // 62: verdor.core.v1.ToolCallCompletedEvent
+	(*ApprovalRequestedEvent)(nil),              // 63: verdor.core.v1.ApprovalRequestedEvent
+	(*ApprovalResolvedEvent)(nil),               // 64: verdor.core.v1.ApprovalResolvedEvent
+	(*ApprovalExecution)(nil),                   // 65: verdor.core.v1.ApprovalExecution
+	(*ApprovalExecutionChangedEvent)(nil),       // 66: verdor.core.v1.ApprovalExecutionChangedEvent
+	(*ContextWindowMetrics)(nil),                // 67: verdor.core.v1.ContextWindowMetrics
+	(*UsageUpdatedEvent)(nil),                   // 68: verdor.core.v1.UsageUpdatedEvent
+	(*TurnSettledEvent)(nil),                    // 69: verdor.core.v1.TurnSettledEvent
+	(*SlashCommandOutputEvent)(nil),             // 70: verdor.core.v1.SlashCommandOutputEvent
+	(*SystemNoticeEvent)(nil),                   // 71: verdor.core.v1.SystemNoticeEvent
+	(*ConfigOptionsUpdatedEvent)(nil),           // 72: verdor.core.v1.ConfigOptionsUpdatedEvent
+	(*DeliveryIssue)(nil),                       // 73: verdor.core.v1.DeliveryIssue
+	(*QueueUpdatedEvent)(nil),                   // 74: verdor.core.v1.QueueUpdatedEvent
+	(*ExternalSubagentSnapshot)(nil),            // 75: verdor.core.v1.ExternalSubagentSnapshot
+	(*SubagentUpdatedEvent)(nil),                // 76: verdor.core.v1.SubagentUpdatedEvent
+	(*SubagentMessageEvent)(nil),                // 77: verdor.core.v1.SubagentMessageEvent
+	(*CompactionUpdatedEvent)(nil),              // 78: verdor.core.v1.CompactionUpdatedEvent
+	(*AvailableCommandsUpdatedEvent)(nil),       // 79: verdor.core.v1.AvailableCommandsUpdatedEvent
+	(*SendSessionCommandRequest)(nil),           // 80: verdor.core.v1.SendSessionCommandRequest
+	(*DeliverTurnCommand)(nil),                  // 81: verdor.core.v1.DeliverTurnCommand
+	(*TakeoverSessionCommand)(nil),              // 82: verdor.core.v1.TakeoverSessionCommand
+	(*ReleaseSessionControlCommand)(nil),        // 83: verdor.core.v1.ReleaseSessionControlCommand
+	(*SubmitTurnCommand)(nil),                   // 84: verdor.core.v1.SubmitTurnCommand
+	(*SteerCommand)(nil),                        // 85: verdor.core.v1.SteerCommand
+	(*FollowUpCommand)(nil),                     // 86: verdor.core.v1.FollowUpCommand
+	(*InterruptCommand)(nil),                    // 87: verdor.core.v1.InterruptCommand
+	(*ResolveApprovalCommand)(nil),              // 88: verdor.core.v1.ResolveApprovalCommand
+	(*ClearQueueCommand)(nil),                   // 89: verdor.core.v1.ClearQueueCommand
+	(*ManageDeliveryCommand)(nil),               // 90: verdor.core.v1.ManageDeliveryCommand
+	(*CancelSubagentCommand)(nil),               // 91: verdor.core.v1.CancelSubagentCommand
+	(*SlashCommand)(nil),                        // 92: verdor.core.v1.SlashCommand
+	(*SetSessionConfigOptionCommand)(nil),       // 93: verdor.core.v1.SetSessionConfigOptionCommand
+	(*SendSessionCommandResponse)(nil),          // 94: verdor.core.v1.SendSessionCommandResponse
+	(*GetSessionCommandResultRequest)(nil),      // 95: verdor.core.v1.GetSessionCommandResultRequest
+	(*GetSessionCommandResultResponse)(nil),     // 96: verdor.core.v1.GetSessionCommandResultResponse
+	(*SessionTagDefinition)(nil),                // 97: verdor.core.v1.SessionTagDefinition
+	(*SessionTagBinding)(nil),                   // 98: verdor.core.v1.SessionTagBinding
+	(*UpdateSessionMetadataRequest)(nil),        // 99: verdor.core.v1.UpdateSessionMetadataRequest
+	(*UpdateSessionMetadataResponse)(nil),       // 100: verdor.core.v1.UpdateSessionMetadataResponse
+	(*ListTagDefinitionsRequest)(nil),           // 101: verdor.core.v1.ListTagDefinitionsRequest
+	(*ListTagDefinitionsResponse)(nil),          // 102: verdor.core.v1.ListTagDefinitionsResponse
+	(*UpsertTagDefinitionRequest)(nil),          // 103: verdor.core.v1.UpsertTagDefinitionRequest
+	(*UpsertTagDefinitionResponse)(nil),         // 104: verdor.core.v1.UpsertTagDefinitionResponse
+	(*DeleteTagDefinitionRequest)(nil),          // 105: verdor.core.v1.DeleteTagDefinitionRequest
+	(*DeleteTagDefinitionResponse)(nil),         // 106: verdor.core.v1.DeleteTagDefinitionResponse
+	(*SessionForkPoint)(nil),                    // 107: verdor.core.v1.SessionForkPoint
+	(*ListSessionForkPointsRequest)(nil),        // 108: verdor.core.v1.ListSessionForkPointsRequest
+	(*ListSessionForkPointsResponse)(nil),       // 109: verdor.core.v1.ListSessionForkPointsResponse
+	(*ForkSessionRequest)(nil),                  // 110: verdor.core.v1.ForkSessionRequest
+	(*ForkSessionResponse)(nil),                 // 111: verdor.core.v1.ForkSessionResponse
+	(*RollbackSessionRequest)(nil),              // 112: verdor.core.v1.RollbackSessionRequest
+	(*RollbackSessionResponse)(nil),             // 113: verdor.core.v1.RollbackSessionResponse
+	(*RedoSessionRequest)(nil),                  // 114: verdor.core.v1.RedoSessionRequest
+	(*RedoSessionResponse)(nil),                 // 115: verdor.core.v1.RedoSessionResponse
+	(*SessionRolledBackEvent)(nil),              // 116: verdor.core.v1.SessionRolledBackEvent
+	(*SessionRedoneEvent)(nil),                  // 117: verdor.core.v1.SessionRedoneEvent
+	(*CheckpointFileChange)(nil),                // 118: verdor.core.v1.CheckpointFileChange
+	(*TurnCheckpointSummary)(nil),               // 119: verdor.core.v1.TurnCheckpointSummary
+	(*ListTurnCheckpointsRequest)(nil),          // 120: verdor.core.v1.ListTurnCheckpointsRequest
+	(*ListTurnCheckpointsResponse)(nil),         // 121: verdor.core.v1.ListTurnCheckpointsResponse
+	(*GetTurnCheckpointDiffRequest)(nil),        // 122: verdor.core.v1.GetTurnCheckpointDiffRequest
+	(*GetTurnCheckpointDiffResponse)(nil),       // 123: verdor.core.v1.GetTurnCheckpointDiffResponse
+	(*ArchiveGitFileStat)(nil),                  // 124: verdor.core.v1.ArchiveGitFileStat
+	(*ArchiveGitMountSnapshot)(nil),             // 125: verdor.core.v1.ArchiveGitMountSnapshot
+	(*SessionArchiveSnapshot)(nil),              // 126: verdor.core.v1.SessionArchiveSnapshot
+	(*ArchiveSessionRequest)(nil),               // 127: verdor.core.v1.ArchiveSessionRequest
+	(*ArchiveSessionResponse)(nil),              // 128: verdor.core.v1.ArchiveSessionResponse
+	(*UnarchiveSessionRequest)(nil),             // 129: verdor.core.v1.UnarchiveSessionRequest
+	(*UnarchiveSessionResponse)(nil),            // 130: verdor.core.v1.UnarchiveSessionResponse
+	(*GetSessionArchiveSnapshotRequest)(nil),    // 131: verdor.core.v1.GetSessionArchiveSnapshotRequest
+	(*GetSessionArchiveSnapshotResponse)(nil),   // 132: verdor.core.v1.GetSessionArchiveSnapshotResponse
+	(*ReclaimArchivedWorktreeRequest)(nil),      // 133: verdor.core.v1.ReclaimArchivedWorktreeRequest
+	(*ReclaimArchivedWorktreeResponse)(nil),     // 134: verdor.core.v1.ReclaimArchivedWorktreeResponse
+	(*ContinuationTargetRef)(nil),               // 135: verdor.core.v1.ContinuationTargetRef
+	(*ContinuationRecipient)(nil),               // 136: verdor.core.v1.ContinuationRecipient
+	(*ContinuationBudget)(nil),                  // 137: verdor.core.v1.ContinuationBudget
+	(*ContinuationAttachmentCandidate)(nil),     // 138: verdor.core.v1.ContinuationAttachmentCandidate
+	(*ContinuationExclusionSummary)(nil),        // 139: verdor.core.v1.ContinuationExclusionSummary
+	(*PrepareContinuationRequest)(nil),          // 140: verdor.core.v1.PrepareContinuationRequest
+	(*PrepareContinuationResponse)(nil),         // 141: verdor.core.v1.PrepareContinuationResponse
+	(*ReadContinuationPreviewRequest)(nil),      // 142: verdor.core.v1.ReadContinuationPreviewRequest
+	(*ContinuationPreviewRecord)(nil),           // 143: verdor.core.v1.ContinuationPreviewRecord
+	(*ReadContinuationPreviewResponse)(nil),     // 144: verdor.core.v1.ReadContinuationPreviewResponse
+	(*GenerateContinuationSummaryRequest)(nil),  // 145: verdor.core.v1.GenerateContinuationSummaryRequest
+	(*ContinuationSummaryFrame)(nil),            // 146: verdor.core.v1.ContinuationSummaryFrame
+	(*CommitContinuationRequest)(nil),           // 147: verdor.core.v1.CommitContinuationRequest
+	(*ContinuationMarker)(nil),                  // 148: verdor.core.v1.ContinuationMarker
+	(*ContinuationOperation)(nil),               // 149: verdor.core.v1.ContinuationOperation
+	(*CommitContinuationResponse)(nil),          // 150: verdor.core.v1.CommitContinuationResponse
+	(*GetContinuationRequest)(nil),              // 151: verdor.core.v1.GetContinuationRequest
+	(*GetContinuationResponse)(nil),             // 152: verdor.core.v1.GetContinuationResponse
+	(*CancelContinuationRequest)(nil),           // 153: verdor.core.v1.CancelContinuationRequest
+	(*CancelContinuationResponse)(nil),          // 154: verdor.core.v1.CancelContinuationResponse
+	(*ContinuationUpdatedEvent)(nil),            // 155: verdor.core.v1.ContinuationUpdatedEvent
+	(*ContinuationCommittedEvent)(nil),          // 156: verdor.core.v1.ContinuationCommittedEvent
+	(*ComposerDraft)(nil),                       // 157: verdor.core.v1.ComposerDraft
+	(*GetComposerDraftRequest)(nil),             // 158: verdor.core.v1.GetComposerDraftRequest
+	(*GetComposerDraftResponse)(nil),            // 159: verdor.core.v1.GetComposerDraftResponse
+	(*UpsertComposerDraftRequest)(nil),          // 160: verdor.core.v1.UpsertComposerDraftRequest
+	(*UpsertComposerDraftResponse)(nil),         // 161: verdor.core.v1.UpsertComposerDraftResponse
+	(*DeleteComposerDraftRequest)(nil),          // 162: verdor.core.v1.DeleteComposerDraftRequest
+	(*DeleteComposerDraftResponse)(nil),         // 163: verdor.core.v1.DeleteComposerDraftResponse
+	(*SessionRightSideState)(nil),               // 164: verdor.core.v1.SessionRightSideState
+	(*GetSessionRightSideStateRequest)(nil),     // 165: verdor.core.v1.GetSessionRightSideStateRequest
+	(*GetSessionRightSideStateResponse)(nil),    // 166: verdor.core.v1.GetSessionRightSideStateResponse
+	(*UpsertSessionRightSideStateRequest)(nil),  // 167: verdor.core.v1.UpsertSessionRightSideStateRequest
+	(*UpsertSessionRightSideStateResponse)(nil), // 168: verdor.core.v1.UpsertSessionRightSideStateResponse
+	(*DeleteSessionRightSideStateRequest)(nil),  // 169: verdor.core.v1.DeleteSessionRightSideStateRequest
+	(*DeleteSessionRightSideStateResponse)(nil), // 170: verdor.core.v1.DeleteSessionRightSideStateResponse
+	nil,                             // 171: verdor.core.v1.CreateSessionRequest.HarnessOptionsEntry
+	nil,                             // 172: verdor.core.v1.GetSessionArchiveSnapshotResponse.CommittedPatchesEntry
+	nil,                             // 173: verdor.core.v1.GetSessionArchiveSnapshotResponse.UncommittedPatchesEntry
+	nil,                             // 174: verdor.core.v1.ContinuationTargetRef.HarnessOptionsEntry
+	(HarnessKind)(0),                // 175: verdor.core.v1.HarnessKind
+	(*HarnessCapabilities)(nil),     // 176: verdor.core.v1.HarnessCapabilities
+	(*InstructionSnapshotMeta)(nil), // 177: verdor.core.v1.InstructionSnapshotMeta
+	(TurnStatus)(0),                 // 178: verdor.core.v1.TurnStatus
+	(*ProjectMount)(nil),            // 179: verdor.core.v1.ProjectMount
+	(*SessionConfigOption)(nil),     // 180: verdor.core.v1.SessionConfigOption
+	(SessionControlMode)(0),         // 181: verdor.core.v1.SessionControlMode
+	(WorktreeMode)(0),               // 182: verdor.core.v1.WorktreeMode
+	(*HarnessAuthMethod)(nil),       // 183: verdor.core.v1.HarnessAuthMethod
+	(*SlashCommandInfo)(nil),        // 184: verdor.core.v1.SlashCommandInfo
+	(*StreamRecoveryInfo)(nil),      // 185: verdor.core.v1.StreamRecoveryInfo
+	(ApprovalDecisionKind)(0),       // 186: verdor.core.v1.ApprovalDecisionKind
+	(*UsageMetrics)(nil),            // 187: verdor.core.v1.UsageMetrics
+	(CommandAckStatus)(0),           // 188: verdor.core.v1.CommandAckStatus
 }
 var file_verdor_core_v1_session_proto_depIdxs = []int32{
 	1,   // 0: verdor.core.v1.TurnAttachment.kind:type_name -> verdor.core.v1.AttachmentKind
@@ -14911,25 +15341,25 @@ var file_verdor_core_v1_session_proto_depIdxs = []int32{
 	0,   // 7: verdor.core.v1.StoredMessage.role:type_name -> verdor.core.v1.MessageRole
 	24,  // 8: verdor.core.v1.StoredMessage.blocks:type_name -> verdor.core.v1.ContentBlock
 	25,  // 9: verdor.core.v1.StoredMessage.requested_model:type_name -> verdor.core.v1.RequestedModel
-	168, // 10: verdor.core.v1.StoredMessage.segment_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	168, // 11: verdor.core.v1.PendingApproval.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	168, // 12: verdor.core.v1.SessionSummary.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	169, // 13: verdor.core.v1.SessionSummary.harness_capabilities:type_name -> verdor.core.v1.HarnessCapabilities
-	170, // 14: verdor.core.v1.SessionSummary.instruction_meta:type_name -> verdor.core.v1.InstructionSnapshotMeta
-	171, // 15: verdor.core.v1.SessionSummary.turn_status:type_name -> verdor.core.v1.TurnStatus
-	172, // 16: verdor.core.v1.SessionSummary.mounted_repos:type_name -> verdor.core.v1.ProjectMount
-	173, // 17: verdor.core.v1.SessionSummary.config_options:type_name -> verdor.core.v1.SessionConfigOption
+	175, // 10: verdor.core.v1.StoredMessage.segment_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	175, // 11: verdor.core.v1.PendingApproval.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	175, // 12: verdor.core.v1.SessionSummary.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	176, // 13: verdor.core.v1.SessionSummary.harness_capabilities:type_name -> verdor.core.v1.HarnessCapabilities
+	177, // 14: verdor.core.v1.SessionSummary.instruction_meta:type_name -> verdor.core.v1.InstructionSnapshotMeta
+	178, // 15: verdor.core.v1.SessionSummary.turn_status:type_name -> verdor.core.v1.TurnStatus
+	179, // 16: verdor.core.v1.SessionSummary.mounted_repos:type_name -> verdor.core.v1.ProjectMount
+	180, // 17: verdor.core.v1.SessionSummary.config_options:type_name -> verdor.core.v1.SessionConfigOption
 	98,  // 18: verdor.core.v1.SessionSummary.tags:type_name -> verdor.core.v1.SessionTagBinding
 	11,  // 19: verdor.core.v1.SessionSummary.archive_worktree_state:type_name -> verdor.core.v1.ArchiveWorktreeState
-	174, // 20: verdor.core.v1.SessionSummary.control_mode:type_name -> verdor.core.v1.SessionControlMode
+	181, // 20: verdor.core.v1.SessionSummary.control_mode:type_name -> verdor.core.v1.SessionControlMode
 	16,  // 21: verdor.core.v1.SessionSummary.continuation_state:type_name -> verdor.core.v1.ContinuationPhase
-	168, // 22: verdor.core.v1.CreateSessionRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	175, // 23: verdor.core.v1.CreateSessionRequest.worktree_mode:type_name -> verdor.core.v1.WorktreeMode
-	164, // 24: verdor.core.v1.CreateSessionRequest.harness_options:type_name -> verdor.core.v1.CreateSessionRequest.HarnessOptionsEntry
-	174, // 25: verdor.core.v1.CreateSessionRequest.initial_control_mode:type_name -> verdor.core.v1.SessionControlMode
+	175, // 22: verdor.core.v1.CreateSessionRequest.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	182, // 23: verdor.core.v1.CreateSessionRequest.worktree_mode:type_name -> verdor.core.v1.WorktreeMode
+	171, // 24: verdor.core.v1.CreateSessionRequest.harness_options:type_name -> verdor.core.v1.CreateSessionRequest.HarnessOptionsEntry
+	181, // 25: verdor.core.v1.CreateSessionRequest.initial_control_mode:type_name -> verdor.core.v1.SessionControlMode
 	28,  // 26: verdor.core.v1.CreateSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
 	2,   // 27: verdor.core.v1.BootstrapStepEvent.status:type_name -> verdor.core.v1.BootstrapStepStatus
-	176, // 28: verdor.core.v1.BootstrapAuthRequiredEvent.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
+	183, // 28: verdor.core.v1.BootstrapAuthRequiredEvent.auth_methods:type_name -> verdor.core.v1.HarnessAuthMethod
 	28,  // 29: verdor.core.v1.BootstrapReadyEvent.session:type_name -> verdor.core.v1.SessionSummary
 	31,  // 30: verdor.core.v1.CreateSessionStreamFrame.step:type_name -> verdor.core.v1.BootstrapStepEvent
 	32,  // 31: verdor.core.v1.CreateSessionStreamFrame.auth_required:type_name -> verdor.core.v1.BootstrapAuthRequiredEvent
@@ -14941,7 +15371,7 @@ var file_verdor_core_v1_session_proto_depIdxs = []int32{
 	27,  // 37: verdor.core.v1.GetSessionSnapshotResponse.pending_approvals:type_name -> verdor.core.v1.PendingApproval
 	47,  // 38: verdor.core.v1.GetSessionSnapshotResponse.recent_events:type_name -> verdor.core.v1.SessionServerFrame
 	75,  // 39: verdor.core.v1.GetSessionSnapshotResponse.external_subagents:type_name -> verdor.core.v1.ExternalSubagentSnapshot
-	177, // 40: verdor.core.v1.GetSessionSnapshotResponse.available_commands:type_name -> verdor.core.v1.SlashCommandInfo
+	184, // 40: verdor.core.v1.GetSessionSnapshotResponse.available_commands:type_name -> verdor.core.v1.SlashCommandInfo
 	39,  // 41: verdor.core.v1.GetSessionSnapshotResponse.recap:type_name -> verdor.core.v1.SessionRecap
 	74,  // 42: verdor.core.v1.GetSessionSnapshotResponse.delivery_queue:type_name -> verdor.core.v1.QueueUpdatedEvent
 	148, // 43: verdor.core.v1.GetSessionSnapshotResponse.continuation_markers:type_name -> verdor.core.v1.ContinuationMarker
@@ -14949,238 +15379,247 @@ var file_verdor_core_v1_session_proto_depIdxs = []int32{
 	65,  // 45: verdor.core.v1.GetSessionSnapshotResponse.approval_executions:type_name -> verdor.core.v1.ApprovalExecution
 	48,  // 46: verdor.core.v1.GetSessionSnapshotResponse.runtime_state:type_name -> verdor.core.v1.SessionRuntimeState
 	157, // 47: verdor.core.v1.GetSessionSnapshotResponse.composer_draft:type_name -> verdor.core.v1.ComposerDraft
-	26,  // 48: verdor.core.v1.ListSessionMessagesResponse.messages:type_name -> verdor.core.v1.StoredMessage
-	148, // 49: verdor.core.v1.ListSessionMessagesResponse.continuation_markers:type_name -> verdor.core.v1.ContinuationMarker
-	13,  // 50: verdor.core.v1.DeleteSessionResponse.external_purge_status:type_name -> verdor.core.v1.ExternalPurgeStatus
-	51,  // 51: verdor.core.v1.SessionServerFrame.watch_attached:type_name -> verdor.core.v1.WatchAttachedEvent
-	52,  // 52: verdor.core.v1.SessionServerFrame.heartbeat:type_name -> verdor.core.v1.SessionHeartbeatEvent
-	53,  // 53: verdor.core.v1.SessionServerFrame.stream_gap:type_name -> verdor.core.v1.StreamGapEvent
-	54,  // 54: verdor.core.v1.SessionServerFrame.user_turn_committed:type_name -> verdor.core.v1.UserTurnCommittedEvent
-	55,  // 55: verdor.core.v1.SessionServerFrame.steer_committed:type_name -> verdor.core.v1.SteerCommittedEvent
-	56,  // 56: verdor.core.v1.SessionServerFrame.follow_up_committed:type_name -> verdor.core.v1.FollowUpCommittedEvent
-	57,  // 57: verdor.core.v1.SessionServerFrame.turn_aborted:type_name -> verdor.core.v1.TurnAbortedEvent
-	58,  // 58: verdor.core.v1.SessionServerFrame.text_delta:type_name -> verdor.core.v1.TextDeltaEvent
-	59,  // 59: verdor.core.v1.SessionServerFrame.thinking_delta:type_name -> verdor.core.v1.ThinkingDeltaEvent
-	60,  // 60: verdor.core.v1.SessionServerFrame.tool_call_started:type_name -> verdor.core.v1.ToolCallStartedEvent
-	61,  // 61: verdor.core.v1.SessionServerFrame.tool_call_delta:type_name -> verdor.core.v1.ToolCallDeltaEvent
-	62,  // 62: verdor.core.v1.SessionServerFrame.tool_call_completed:type_name -> verdor.core.v1.ToolCallCompletedEvent
-	63,  // 63: verdor.core.v1.SessionServerFrame.approval_requested:type_name -> verdor.core.v1.ApprovalRequestedEvent
-	64,  // 64: verdor.core.v1.SessionServerFrame.approval_resolved:type_name -> verdor.core.v1.ApprovalResolvedEvent
-	68,  // 65: verdor.core.v1.SessionServerFrame.usage_updated:type_name -> verdor.core.v1.UsageUpdatedEvent
-	69,  // 66: verdor.core.v1.SessionServerFrame.turn_settled:type_name -> verdor.core.v1.TurnSettledEvent
-	70,  // 67: verdor.core.v1.SessionServerFrame.slash_command_output:type_name -> verdor.core.v1.SlashCommandOutputEvent
-	71,  // 68: verdor.core.v1.SessionServerFrame.system_notice:type_name -> verdor.core.v1.SystemNoticeEvent
-	72,  // 69: verdor.core.v1.SessionServerFrame.config_options_updated:type_name -> verdor.core.v1.ConfigOptionsUpdatedEvent
-	74,  // 70: verdor.core.v1.SessionServerFrame.queue_updated:type_name -> verdor.core.v1.QueueUpdatedEvent
-	76,  // 71: verdor.core.v1.SessionServerFrame.subagent_updated:type_name -> verdor.core.v1.SubagentUpdatedEvent
-	77,  // 72: verdor.core.v1.SessionServerFrame.subagent_message:type_name -> verdor.core.v1.SubagentMessageEvent
-	78,  // 73: verdor.core.v1.SessionServerFrame.compaction_updated:type_name -> verdor.core.v1.CompactionUpdatedEvent
-	79,  // 74: verdor.core.v1.SessionServerFrame.available_commands_updated:type_name -> verdor.core.v1.AvailableCommandsUpdatedEvent
-	116, // 75: verdor.core.v1.SessionServerFrame.session_rolled_back:type_name -> verdor.core.v1.SessionRolledBackEvent
-	117, // 76: verdor.core.v1.SessionServerFrame.session_redone:type_name -> verdor.core.v1.SessionRedoneEvent
-	50,  // 77: verdor.core.v1.SessionServerFrame.control_changed:type_name -> verdor.core.v1.SessionControlChangedEvent
-	155, // 78: verdor.core.v1.SessionServerFrame.continuation_updated:type_name -> verdor.core.v1.ContinuationUpdatedEvent
-	156, // 79: verdor.core.v1.SessionServerFrame.continuation_committed:type_name -> verdor.core.v1.ContinuationCommittedEvent
-	66,  // 80: verdor.core.v1.SessionServerFrame.approval_execution_changed:type_name -> verdor.core.v1.ApprovalExecutionChangedEvent
-	49,  // 81: verdor.core.v1.SessionServerFrame.runtime_state_changed:type_name -> verdor.core.v1.RuntimeStateChangedEvent
-	171, // 82: verdor.core.v1.SessionRuntimeState.turn_status:type_name -> verdor.core.v1.TurnStatus
-	3,   // 83: verdor.core.v1.SessionRuntimeState.harness_state:type_name -> verdor.core.v1.HarnessRuntimeState
-	74,  // 84: verdor.core.v1.SessionRuntimeState.queue:type_name -> verdor.core.v1.QueueUpdatedEvent
-	65,  // 85: verdor.core.v1.SessionRuntimeState.approval_executions:type_name -> verdor.core.v1.ApprovalExecution
-	48,  // 86: verdor.core.v1.RuntimeStateChangedEvent.runtime_state:type_name -> verdor.core.v1.SessionRuntimeState
-	174, // 87: verdor.core.v1.SessionControlChangedEvent.previous_mode:type_name -> verdor.core.v1.SessionControlMode
-	174, // 88: verdor.core.v1.SessionControlChangedEvent.current_mode:type_name -> verdor.core.v1.SessionControlMode
-	168, // 89: verdor.core.v1.WatchAttachedEvent.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	169, // 90: verdor.core.v1.WatchAttachedEvent.harness_capabilities:type_name -> verdor.core.v1.HarnessCapabilities
-	171, // 91: verdor.core.v1.WatchAttachedEvent.turn_status:type_name -> verdor.core.v1.TurnStatus
-	27,  // 92: verdor.core.v1.WatchAttachedEvent.pending_approvals:type_name -> verdor.core.v1.PendingApproval
-	173, // 93: verdor.core.v1.WatchAttachedEvent.config_options:type_name -> verdor.core.v1.SessionConfigOption
-	75,  // 94: verdor.core.v1.WatchAttachedEvent.external_subagents:type_name -> verdor.core.v1.ExternalSubagentSnapshot
-	177, // 95: verdor.core.v1.WatchAttachedEvent.available_commands:type_name -> verdor.core.v1.SlashCommandInfo
-	174, // 96: verdor.core.v1.WatchAttachedEvent.control_mode:type_name -> verdor.core.v1.SessionControlMode
-	74,  // 97: verdor.core.v1.WatchAttachedEvent.delivery_queue:type_name -> verdor.core.v1.QueueUpdatedEvent
-	178, // 98: verdor.core.v1.WatchAttachedEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
-	48,  // 99: verdor.core.v1.WatchAttachedEvent.runtime_state:type_name -> verdor.core.v1.SessionRuntimeState
-	178, // 100: verdor.core.v1.StreamGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
-	23,  // 101: verdor.core.v1.UserTurnCommittedEvent.attachments:type_name -> verdor.core.v1.AttachmentContentBlock
-	25,  // 102: verdor.core.v1.UserTurnCommittedEvent.requested_model:type_name -> verdor.core.v1.RequestedModel
-	23,  // 103: verdor.core.v1.SteerCommittedEvent.attachments:type_name -> verdor.core.v1.AttachmentContentBlock
-	27,  // 104: verdor.core.v1.ApprovalRequestedEvent.approval:type_name -> verdor.core.v1.PendingApproval
-	179, // 105: verdor.core.v1.ApprovalResolvedEvent.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	4,   // 106: verdor.core.v1.ApprovalExecution.state:type_name -> verdor.core.v1.ApprovalExecutionState
-	65,  // 107: verdor.core.v1.ApprovalExecutionChangedEvent.execution:type_name -> verdor.core.v1.ApprovalExecution
-	180, // 108: verdor.core.v1.UsageUpdatedEvent.turn_usage:type_name -> verdor.core.v1.UsageMetrics
-	180, // 109: verdor.core.v1.UsageUpdatedEvent.session_total:type_name -> verdor.core.v1.UsageMetrics
-	67,  // 110: verdor.core.v1.UsageUpdatedEvent.context_window:type_name -> verdor.core.v1.ContextWindowMetrics
-	171, // 111: verdor.core.v1.TurnSettledEvent.status:type_name -> verdor.core.v1.TurnStatus
-	180, // 112: verdor.core.v1.TurnSettledEvent.turn_usage:type_name -> verdor.core.v1.UsageMetrics
-	67,  // 113: verdor.core.v1.TurnSettledEvent.context_window:type_name -> verdor.core.v1.ContextWindowMetrics
-	173, // 114: verdor.core.v1.ConfigOptionsUpdatedEvent.config_options:type_name -> verdor.core.v1.SessionConfigOption
-	73,  // 115: verdor.core.v1.QueueUpdatedEvent.issues:type_name -> verdor.core.v1.DeliveryIssue
-	75,  // 116: verdor.core.v1.SubagentUpdatedEvent.subagent:type_name -> verdor.core.v1.ExternalSubagentSnapshot
-	177, // 117: verdor.core.v1.AvailableCommandsUpdatedEvent.commands:type_name -> verdor.core.v1.SlashCommandInfo
-	84,  // 118: verdor.core.v1.SendSessionCommandRequest.submit_turn:type_name -> verdor.core.v1.SubmitTurnCommand
-	85,  // 119: verdor.core.v1.SendSessionCommandRequest.steer:type_name -> verdor.core.v1.SteerCommand
-	86,  // 120: verdor.core.v1.SendSessionCommandRequest.follow_up:type_name -> verdor.core.v1.FollowUpCommand
-	87,  // 121: verdor.core.v1.SendSessionCommandRequest.interrupt:type_name -> verdor.core.v1.InterruptCommand
-	88,  // 122: verdor.core.v1.SendSessionCommandRequest.resolve_approval:type_name -> verdor.core.v1.ResolveApprovalCommand
-	92,  // 123: verdor.core.v1.SendSessionCommandRequest.slash_command:type_name -> verdor.core.v1.SlashCommand
-	93,  // 124: verdor.core.v1.SendSessionCommandRequest.set_config_option:type_name -> verdor.core.v1.SetSessionConfigOptionCommand
-	89,  // 125: verdor.core.v1.SendSessionCommandRequest.clear_queue:type_name -> verdor.core.v1.ClearQueueCommand
-	91,  // 126: verdor.core.v1.SendSessionCommandRequest.cancel_subagent:type_name -> verdor.core.v1.CancelSubagentCommand
-	90,  // 127: verdor.core.v1.SendSessionCommandRequest.manage_delivery:type_name -> verdor.core.v1.ManageDeliveryCommand
-	82,  // 128: verdor.core.v1.SendSessionCommandRequest.takeover_session:type_name -> verdor.core.v1.TakeoverSessionCommand
-	83,  // 129: verdor.core.v1.SendSessionCommandRequest.release_session_control:type_name -> verdor.core.v1.ReleaseSessionControlCommand
-	81,  // 130: verdor.core.v1.SendSessionCommandRequest.deliver_turn:type_name -> verdor.core.v1.DeliverTurnCommand
-	84,  // 131: verdor.core.v1.DeliverTurnCommand.content:type_name -> verdor.core.v1.SubmitTurnCommand
-	5,   // 132: verdor.core.v1.DeliverTurnCommand.intent:type_name -> verdor.core.v1.DeliveryIntent
-	22,  // 133: verdor.core.v1.SubmitTurnCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
-	22,  // 134: verdor.core.v1.SteerCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
-	22,  // 135: verdor.core.v1.FollowUpCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
-	179, // 136: verdor.core.v1.ResolveApprovalCommand.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	181, // 137: verdor.core.v1.SendSessionCommandResponse.status:type_name -> verdor.core.v1.CommandAckStatus
-	6,   // 138: verdor.core.v1.SendSessionCommandResponse.disposition:type_name -> verdor.core.v1.DeliveryDisposition
-	7,   // 139: verdor.core.v1.SendSessionCommandResponse.operation_state:type_name -> verdor.core.v1.CommandOperationState
-	65,  // 140: verdor.core.v1.SendSessionCommandResponse.approval_execution:type_name -> verdor.core.v1.ApprovalExecution
-	181, // 141: verdor.core.v1.GetSessionCommandResultResponse.status:type_name -> verdor.core.v1.CommandAckStatus
-	6,   // 142: verdor.core.v1.GetSessionCommandResultResponse.disposition:type_name -> verdor.core.v1.DeliveryDisposition
-	7,   // 143: verdor.core.v1.GetSessionCommandResultResponse.operation_state:type_name -> verdor.core.v1.CommandOperationState
-	65,  // 144: verdor.core.v1.GetSessionCommandResultResponse.approval_execution:type_name -> verdor.core.v1.ApprovalExecution
-	8,   // 145: verdor.core.v1.SessionTagBinding.origin:type_name -> verdor.core.v1.TagOrigin
-	28,  // 146: verdor.core.v1.UpdateSessionMetadataResponse.session:type_name -> verdor.core.v1.SessionSummary
-	97,  // 147: verdor.core.v1.ListTagDefinitionsResponse.tags:type_name -> verdor.core.v1.SessionTagDefinition
-	97,  // 148: verdor.core.v1.UpsertTagDefinitionResponse.tag:type_name -> verdor.core.v1.SessionTagDefinition
-	107, // 149: verdor.core.v1.ListSessionForkPointsResponse.points:type_name -> verdor.core.v1.SessionForkPoint
-	28,  // 150: verdor.core.v1.ForkSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
-	9,   // 151: verdor.core.v1.RollbackSessionRequest.mode:type_name -> verdor.core.v1.RollbackMode
-	28,  // 152: verdor.core.v1.RollbackSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
-	23,  // 153: verdor.core.v1.RollbackSessionResponse.restored_attachments:type_name -> verdor.core.v1.AttachmentContentBlock
-	28,  // 154: verdor.core.v1.RedoSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
-	9,   // 155: verdor.core.v1.RedoSessionResponse.redone_mode:type_name -> verdor.core.v1.RollbackMode
-	9,   // 156: verdor.core.v1.SessionRolledBackEvent.mode:type_name -> verdor.core.v1.RollbackMode
-	23,  // 157: verdor.core.v1.SessionRolledBackEvent.restored_attachments:type_name -> verdor.core.v1.AttachmentContentBlock
-	26,  // 158: verdor.core.v1.SessionRedoneEvent.restored_messages:type_name -> verdor.core.v1.StoredMessage
-	9,   // 159: verdor.core.v1.SessionRedoneEvent.mode:type_name -> verdor.core.v1.RollbackMode
-	118, // 160: verdor.core.v1.TurnCheckpointSummary.files:type_name -> verdor.core.v1.CheckpointFileChange
-	119, // 161: verdor.core.v1.ListTurnCheckpointsResponse.checkpoints:type_name -> verdor.core.v1.TurnCheckpointSummary
-	124, // 162: verdor.core.v1.ArchiveGitMountSnapshot.changed_files:type_name -> verdor.core.v1.ArchiveGitFileStat
-	11,  // 163: verdor.core.v1.ArchiveGitMountSnapshot.current_worktree_state:type_name -> verdor.core.v1.ArchiveWorktreeState
-	98,  // 164: verdor.core.v1.SessionArchiveSnapshot.frozen_tags:type_name -> verdor.core.v1.SessionTagBinding
-	125, // 165: verdor.core.v1.SessionArchiveSnapshot.git_mounts:type_name -> verdor.core.v1.ArchiveGitMountSnapshot
-	28,  // 166: verdor.core.v1.ArchiveSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
-	126, // 167: verdor.core.v1.ArchiveSessionResponse.snapshot:type_name -> verdor.core.v1.SessionArchiveSnapshot
-	12,  // 168: verdor.core.v1.UnarchiveSessionRequest.recovery_mode:type_name -> verdor.core.v1.ArchiveRecoveryMode
-	28,  // 169: verdor.core.v1.UnarchiveSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
-	12,  // 170: verdor.core.v1.UnarchiveSessionResponse.applied_recovery_mode:type_name -> verdor.core.v1.ArchiveRecoveryMode
-	126, // 171: verdor.core.v1.GetSessionArchiveSnapshotResponse.snapshot:type_name -> verdor.core.v1.SessionArchiveSnapshot
-	165, // 172: verdor.core.v1.GetSessionArchiveSnapshotResponse.committed_patches:type_name -> verdor.core.v1.GetSessionArchiveSnapshotResponse.CommittedPatchesEntry
-	166, // 173: verdor.core.v1.GetSessionArchiveSnapshotResponse.uncommitted_patches:type_name -> verdor.core.v1.GetSessionArchiveSnapshotResponse.UncommittedPatchesEntry
-	28,  // 174: verdor.core.v1.ReclaimArchivedWorktreeResponse.session:type_name -> verdor.core.v1.SessionSummary
-	168, // 175: verdor.core.v1.ContinuationTargetRef.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	167, // 176: verdor.core.v1.ContinuationTargetRef.harness_options:type_name -> verdor.core.v1.ContinuationTargetRef.HarnessOptionsEntry
-	1,   // 177: verdor.core.v1.ContinuationAttachmentCandidate.kind:type_name -> verdor.core.v1.AttachmentKind
-	135, // 178: verdor.core.v1.PrepareContinuationRequest.target:type_name -> verdor.core.v1.ContinuationTargetRef
-	15,  // 179: verdor.core.v1.PrepareContinuationResponse.reason:type_name -> verdor.core.v1.ContinuationReason
-	136, // 180: verdor.core.v1.PrepareContinuationResponse.target_recipient:type_name -> verdor.core.v1.ContinuationRecipient
-	137, // 181: verdor.core.v1.PrepareContinuationResponse.target_budget:type_name -> verdor.core.v1.ContinuationBudget
-	136, // 182: verdor.core.v1.PrepareContinuationResponse.summary_recipient:type_name -> verdor.core.v1.ContinuationRecipient
-	139, // 183: verdor.core.v1.PrepareContinuationResponse.exclusions:type_name -> verdor.core.v1.ContinuationExclusionSummary
-	138, // 184: verdor.core.v1.PrepareContinuationResponse.history_attachments:type_name -> verdor.core.v1.ContinuationAttachmentCandidate
-	0,   // 185: verdor.core.v1.ContinuationPreviewRecord.role:type_name -> verdor.core.v1.MessageRole
-	143, // 186: verdor.core.v1.ReadContinuationPreviewResponse.records:type_name -> verdor.core.v1.ContinuationPreviewRecord
-	139, // 187: verdor.core.v1.ReadContinuationPreviewResponse.exclusions:type_name -> verdor.core.v1.ContinuationExclusionSummary
-	17,  // 188: verdor.core.v1.ContinuationSummaryFrame.error_code:type_name -> verdor.core.v1.ContinuationErrorCode
-	14,  // 189: verdor.core.v1.CommitContinuationRequest.mode:type_name -> verdor.core.v1.ContinuationMode
-	22,  // 190: verdor.core.v1.CommitContinuationRequest.attachments:type_name -> verdor.core.v1.TurnAttachment
-	15,  // 191: verdor.core.v1.ContinuationMarker.reason:type_name -> verdor.core.v1.ContinuationReason
-	14,  // 192: verdor.core.v1.ContinuationMarker.mode:type_name -> verdor.core.v1.ContinuationMode
-	168, // 193: verdor.core.v1.ContinuationMarker.source_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	168, // 194: verdor.core.v1.ContinuationMarker.target_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	14,  // 195: verdor.core.v1.ContinuationOperation.mode:type_name -> verdor.core.v1.ContinuationMode
-	16,  // 196: verdor.core.v1.ContinuationOperation.phase:type_name -> verdor.core.v1.ContinuationPhase
-	17,  // 197: verdor.core.v1.ContinuationOperation.error_code:type_name -> verdor.core.v1.ContinuationErrorCode
-	148, // 198: verdor.core.v1.ContinuationOperation.marker:type_name -> verdor.core.v1.ContinuationMarker
-	149, // 199: verdor.core.v1.CommitContinuationResponse.operation:type_name -> verdor.core.v1.ContinuationOperation
-	149, // 200: verdor.core.v1.GetContinuationResponse.operation:type_name -> verdor.core.v1.ContinuationOperation
-	16,  // 201: verdor.core.v1.CancelContinuationResponse.phase:type_name -> verdor.core.v1.ContinuationPhase
-	149, // 202: verdor.core.v1.ContinuationUpdatedEvent.operation:type_name -> verdor.core.v1.ContinuationOperation
-	148, // 203: verdor.core.v1.ContinuationCommittedEvent.marker:type_name -> verdor.core.v1.ContinuationMarker
-	28,  // 204: verdor.core.v1.ContinuationCommittedEvent.updated_session:type_name -> verdor.core.v1.SessionSummary
-	22,  // 205: verdor.core.v1.ComposerDraft.attachments:type_name -> verdor.core.v1.TurnAttachment
-	157, // 206: verdor.core.v1.GetComposerDraftResponse.draft:type_name -> verdor.core.v1.ComposerDraft
-	157, // 207: verdor.core.v1.UpsertComposerDraftRequest.draft:type_name -> verdor.core.v1.ComposerDraft
-	157, // 208: verdor.core.v1.UpsertComposerDraftResponse.draft:type_name -> verdor.core.v1.ComposerDraft
-	29,  // 209: verdor.core.v1.SessionService.CreateSession:input_type -> verdor.core.v1.CreateSessionRequest
-	29,  // 210: verdor.core.v1.SessionService.CreateSessionStream:input_type -> verdor.core.v1.CreateSessionRequest
-	35,  // 211: verdor.core.v1.SessionService.ListSessions:input_type -> verdor.core.v1.ListSessionsRequest
-	37,  // 212: verdor.core.v1.SessionService.GetSessionSnapshot:input_type -> verdor.core.v1.GetSessionSnapshotRequest
-	40,  // 213: verdor.core.v1.SessionService.ClearSessionRecap:input_type -> verdor.core.v1.ClearSessionRecapRequest
-	42,  // 214: verdor.core.v1.SessionService.ListSessionMessages:input_type -> verdor.core.v1.ListSessionMessagesRequest
-	127, // 215: verdor.core.v1.SessionService.ArchiveSession:input_type -> verdor.core.v1.ArchiveSessionRequest
-	129, // 216: verdor.core.v1.SessionService.UnarchiveSession:input_type -> verdor.core.v1.UnarchiveSessionRequest
-	131, // 217: verdor.core.v1.SessionService.GetSessionArchiveSnapshot:input_type -> verdor.core.v1.GetSessionArchiveSnapshotRequest
-	133, // 218: verdor.core.v1.SessionService.ReclaimArchivedWorktree:input_type -> verdor.core.v1.ReclaimArchivedWorktreeRequest
-	44,  // 219: verdor.core.v1.SessionService.DeleteSession:input_type -> verdor.core.v1.DeleteSessionRequest
-	46,  // 220: verdor.core.v1.SessionService.WatchSession:input_type -> verdor.core.v1.WatchSessionRequest
-	80,  // 221: verdor.core.v1.SessionService.SendSessionCommand:input_type -> verdor.core.v1.SendSessionCommandRequest
-	95,  // 222: verdor.core.v1.SessionService.GetSessionCommandResult:input_type -> verdor.core.v1.GetSessionCommandResultRequest
-	99,  // 223: verdor.core.v1.SessionService.UpdateSessionMetadata:input_type -> verdor.core.v1.UpdateSessionMetadataRequest
-	101, // 224: verdor.core.v1.SessionService.ListTagDefinitions:input_type -> verdor.core.v1.ListTagDefinitionsRequest
-	103, // 225: verdor.core.v1.SessionService.UpsertTagDefinition:input_type -> verdor.core.v1.UpsertTagDefinitionRequest
-	105, // 226: verdor.core.v1.SessionService.DeleteTagDefinition:input_type -> verdor.core.v1.DeleteTagDefinitionRequest
-	108, // 227: verdor.core.v1.SessionService.ListSessionForkPoints:input_type -> verdor.core.v1.ListSessionForkPointsRequest
-	110, // 228: verdor.core.v1.SessionService.ForkSession:input_type -> verdor.core.v1.ForkSessionRequest
-	112, // 229: verdor.core.v1.SessionService.RollbackSession:input_type -> verdor.core.v1.RollbackSessionRequest
-	114, // 230: verdor.core.v1.SessionService.RedoSession:input_type -> verdor.core.v1.RedoSessionRequest
-	120, // 231: verdor.core.v1.SessionService.ListTurnCheckpoints:input_type -> verdor.core.v1.ListTurnCheckpointsRequest
-	122, // 232: verdor.core.v1.SessionService.GetTurnCheckpointDiff:input_type -> verdor.core.v1.GetTurnCheckpointDiffRequest
-	140, // 233: verdor.core.v1.SessionService.PrepareContinuation:input_type -> verdor.core.v1.PrepareContinuationRequest
-	142, // 234: verdor.core.v1.SessionService.ReadContinuationPreview:input_type -> verdor.core.v1.ReadContinuationPreviewRequest
-	145, // 235: verdor.core.v1.SessionService.GenerateContinuationSummary:input_type -> verdor.core.v1.GenerateContinuationSummaryRequest
-	147, // 236: verdor.core.v1.SessionService.CommitContinuation:input_type -> verdor.core.v1.CommitContinuationRequest
-	151, // 237: verdor.core.v1.SessionService.GetContinuation:input_type -> verdor.core.v1.GetContinuationRequest
-	153, // 238: verdor.core.v1.SessionService.CancelContinuation:input_type -> verdor.core.v1.CancelContinuationRequest
-	158, // 239: verdor.core.v1.SessionService.GetComposerDraft:input_type -> verdor.core.v1.GetComposerDraftRequest
-	160, // 240: verdor.core.v1.SessionService.UpsertComposerDraft:input_type -> verdor.core.v1.UpsertComposerDraftRequest
-	162, // 241: verdor.core.v1.SessionService.DeleteComposerDraft:input_type -> verdor.core.v1.DeleteComposerDraftRequest
-	30,  // 242: verdor.core.v1.SessionService.CreateSession:output_type -> verdor.core.v1.CreateSessionResponse
-	34,  // 243: verdor.core.v1.SessionService.CreateSessionStream:output_type -> verdor.core.v1.CreateSessionStreamFrame
-	36,  // 244: verdor.core.v1.SessionService.ListSessions:output_type -> verdor.core.v1.ListSessionsResponse
-	38,  // 245: verdor.core.v1.SessionService.GetSessionSnapshot:output_type -> verdor.core.v1.GetSessionSnapshotResponse
-	41,  // 246: verdor.core.v1.SessionService.ClearSessionRecap:output_type -> verdor.core.v1.ClearSessionRecapResponse
-	43,  // 247: verdor.core.v1.SessionService.ListSessionMessages:output_type -> verdor.core.v1.ListSessionMessagesResponse
-	128, // 248: verdor.core.v1.SessionService.ArchiveSession:output_type -> verdor.core.v1.ArchiveSessionResponse
-	130, // 249: verdor.core.v1.SessionService.UnarchiveSession:output_type -> verdor.core.v1.UnarchiveSessionResponse
-	132, // 250: verdor.core.v1.SessionService.GetSessionArchiveSnapshot:output_type -> verdor.core.v1.GetSessionArchiveSnapshotResponse
-	134, // 251: verdor.core.v1.SessionService.ReclaimArchivedWorktree:output_type -> verdor.core.v1.ReclaimArchivedWorktreeResponse
-	45,  // 252: verdor.core.v1.SessionService.DeleteSession:output_type -> verdor.core.v1.DeleteSessionResponse
-	47,  // 253: verdor.core.v1.SessionService.WatchSession:output_type -> verdor.core.v1.SessionServerFrame
-	94,  // 254: verdor.core.v1.SessionService.SendSessionCommand:output_type -> verdor.core.v1.SendSessionCommandResponse
-	96,  // 255: verdor.core.v1.SessionService.GetSessionCommandResult:output_type -> verdor.core.v1.GetSessionCommandResultResponse
-	100, // 256: verdor.core.v1.SessionService.UpdateSessionMetadata:output_type -> verdor.core.v1.UpdateSessionMetadataResponse
-	102, // 257: verdor.core.v1.SessionService.ListTagDefinitions:output_type -> verdor.core.v1.ListTagDefinitionsResponse
-	104, // 258: verdor.core.v1.SessionService.UpsertTagDefinition:output_type -> verdor.core.v1.UpsertTagDefinitionResponse
-	106, // 259: verdor.core.v1.SessionService.DeleteTagDefinition:output_type -> verdor.core.v1.DeleteTagDefinitionResponse
-	109, // 260: verdor.core.v1.SessionService.ListSessionForkPoints:output_type -> verdor.core.v1.ListSessionForkPointsResponse
-	111, // 261: verdor.core.v1.SessionService.ForkSession:output_type -> verdor.core.v1.ForkSessionResponse
-	113, // 262: verdor.core.v1.SessionService.RollbackSession:output_type -> verdor.core.v1.RollbackSessionResponse
-	115, // 263: verdor.core.v1.SessionService.RedoSession:output_type -> verdor.core.v1.RedoSessionResponse
-	121, // 264: verdor.core.v1.SessionService.ListTurnCheckpoints:output_type -> verdor.core.v1.ListTurnCheckpointsResponse
-	123, // 265: verdor.core.v1.SessionService.GetTurnCheckpointDiff:output_type -> verdor.core.v1.GetTurnCheckpointDiffResponse
-	141, // 266: verdor.core.v1.SessionService.PrepareContinuation:output_type -> verdor.core.v1.PrepareContinuationResponse
-	144, // 267: verdor.core.v1.SessionService.ReadContinuationPreview:output_type -> verdor.core.v1.ReadContinuationPreviewResponse
-	146, // 268: verdor.core.v1.SessionService.GenerateContinuationSummary:output_type -> verdor.core.v1.ContinuationSummaryFrame
-	150, // 269: verdor.core.v1.SessionService.CommitContinuation:output_type -> verdor.core.v1.CommitContinuationResponse
-	152, // 270: verdor.core.v1.SessionService.GetContinuation:output_type -> verdor.core.v1.GetContinuationResponse
-	154, // 271: verdor.core.v1.SessionService.CancelContinuation:output_type -> verdor.core.v1.CancelContinuationResponse
-	159, // 272: verdor.core.v1.SessionService.GetComposerDraft:output_type -> verdor.core.v1.GetComposerDraftResponse
-	161, // 273: verdor.core.v1.SessionService.UpsertComposerDraft:output_type -> verdor.core.v1.UpsertComposerDraftResponse
-	163, // 274: verdor.core.v1.SessionService.DeleteComposerDraft:output_type -> verdor.core.v1.DeleteComposerDraftResponse
-	242, // [242:275] is the sub-list for method output_type
-	209, // [209:242] is the sub-list for method input_type
-	209, // [209:209] is the sub-list for extension type_name
-	209, // [209:209] is the sub-list for extension extendee
-	0,   // [0:209] is the sub-list for field type_name
+	164, // 48: verdor.core.v1.GetSessionSnapshotResponse.right_side_state:type_name -> verdor.core.v1.SessionRightSideState
+	26,  // 49: verdor.core.v1.ListSessionMessagesResponse.messages:type_name -> verdor.core.v1.StoredMessage
+	148, // 50: verdor.core.v1.ListSessionMessagesResponse.continuation_markers:type_name -> verdor.core.v1.ContinuationMarker
+	13,  // 51: verdor.core.v1.DeleteSessionResponse.external_purge_status:type_name -> verdor.core.v1.ExternalPurgeStatus
+	51,  // 52: verdor.core.v1.SessionServerFrame.watch_attached:type_name -> verdor.core.v1.WatchAttachedEvent
+	52,  // 53: verdor.core.v1.SessionServerFrame.heartbeat:type_name -> verdor.core.v1.SessionHeartbeatEvent
+	53,  // 54: verdor.core.v1.SessionServerFrame.stream_gap:type_name -> verdor.core.v1.StreamGapEvent
+	54,  // 55: verdor.core.v1.SessionServerFrame.user_turn_committed:type_name -> verdor.core.v1.UserTurnCommittedEvent
+	55,  // 56: verdor.core.v1.SessionServerFrame.steer_committed:type_name -> verdor.core.v1.SteerCommittedEvent
+	56,  // 57: verdor.core.v1.SessionServerFrame.follow_up_committed:type_name -> verdor.core.v1.FollowUpCommittedEvent
+	57,  // 58: verdor.core.v1.SessionServerFrame.turn_aborted:type_name -> verdor.core.v1.TurnAbortedEvent
+	58,  // 59: verdor.core.v1.SessionServerFrame.text_delta:type_name -> verdor.core.v1.TextDeltaEvent
+	59,  // 60: verdor.core.v1.SessionServerFrame.thinking_delta:type_name -> verdor.core.v1.ThinkingDeltaEvent
+	60,  // 61: verdor.core.v1.SessionServerFrame.tool_call_started:type_name -> verdor.core.v1.ToolCallStartedEvent
+	61,  // 62: verdor.core.v1.SessionServerFrame.tool_call_delta:type_name -> verdor.core.v1.ToolCallDeltaEvent
+	62,  // 63: verdor.core.v1.SessionServerFrame.tool_call_completed:type_name -> verdor.core.v1.ToolCallCompletedEvent
+	63,  // 64: verdor.core.v1.SessionServerFrame.approval_requested:type_name -> verdor.core.v1.ApprovalRequestedEvent
+	64,  // 65: verdor.core.v1.SessionServerFrame.approval_resolved:type_name -> verdor.core.v1.ApprovalResolvedEvent
+	68,  // 66: verdor.core.v1.SessionServerFrame.usage_updated:type_name -> verdor.core.v1.UsageUpdatedEvent
+	69,  // 67: verdor.core.v1.SessionServerFrame.turn_settled:type_name -> verdor.core.v1.TurnSettledEvent
+	70,  // 68: verdor.core.v1.SessionServerFrame.slash_command_output:type_name -> verdor.core.v1.SlashCommandOutputEvent
+	71,  // 69: verdor.core.v1.SessionServerFrame.system_notice:type_name -> verdor.core.v1.SystemNoticeEvent
+	72,  // 70: verdor.core.v1.SessionServerFrame.config_options_updated:type_name -> verdor.core.v1.ConfigOptionsUpdatedEvent
+	74,  // 71: verdor.core.v1.SessionServerFrame.queue_updated:type_name -> verdor.core.v1.QueueUpdatedEvent
+	76,  // 72: verdor.core.v1.SessionServerFrame.subagent_updated:type_name -> verdor.core.v1.SubagentUpdatedEvent
+	77,  // 73: verdor.core.v1.SessionServerFrame.subagent_message:type_name -> verdor.core.v1.SubagentMessageEvent
+	78,  // 74: verdor.core.v1.SessionServerFrame.compaction_updated:type_name -> verdor.core.v1.CompactionUpdatedEvent
+	79,  // 75: verdor.core.v1.SessionServerFrame.available_commands_updated:type_name -> verdor.core.v1.AvailableCommandsUpdatedEvent
+	116, // 76: verdor.core.v1.SessionServerFrame.session_rolled_back:type_name -> verdor.core.v1.SessionRolledBackEvent
+	117, // 77: verdor.core.v1.SessionServerFrame.session_redone:type_name -> verdor.core.v1.SessionRedoneEvent
+	50,  // 78: verdor.core.v1.SessionServerFrame.control_changed:type_name -> verdor.core.v1.SessionControlChangedEvent
+	155, // 79: verdor.core.v1.SessionServerFrame.continuation_updated:type_name -> verdor.core.v1.ContinuationUpdatedEvent
+	156, // 80: verdor.core.v1.SessionServerFrame.continuation_committed:type_name -> verdor.core.v1.ContinuationCommittedEvent
+	66,  // 81: verdor.core.v1.SessionServerFrame.approval_execution_changed:type_name -> verdor.core.v1.ApprovalExecutionChangedEvent
+	49,  // 82: verdor.core.v1.SessionServerFrame.runtime_state_changed:type_name -> verdor.core.v1.RuntimeStateChangedEvent
+	178, // 83: verdor.core.v1.SessionRuntimeState.turn_status:type_name -> verdor.core.v1.TurnStatus
+	3,   // 84: verdor.core.v1.SessionRuntimeState.harness_state:type_name -> verdor.core.v1.HarnessRuntimeState
+	74,  // 85: verdor.core.v1.SessionRuntimeState.queue:type_name -> verdor.core.v1.QueueUpdatedEvent
+	65,  // 86: verdor.core.v1.SessionRuntimeState.approval_executions:type_name -> verdor.core.v1.ApprovalExecution
+	48,  // 87: verdor.core.v1.RuntimeStateChangedEvent.runtime_state:type_name -> verdor.core.v1.SessionRuntimeState
+	181, // 88: verdor.core.v1.SessionControlChangedEvent.previous_mode:type_name -> verdor.core.v1.SessionControlMode
+	181, // 89: verdor.core.v1.SessionControlChangedEvent.current_mode:type_name -> verdor.core.v1.SessionControlMode
+	175, // 90: verdor.core.v1.WatchAttachedEvent.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	176, // 91: verdor.core.v1.WatchAttachedEvent.harness_capabilities:type_name -> verdor.core.v1.HarnessCapabilities
+	178, // 92: verdor.core.v1.WatchAttachedEvent.turn_status:type_name -> verdor.core.v1.TurnStatus
+	27,  // 93: verdor.core.v1.WatchAttachedEvent.pending_approvals:type_name -> verdor.core.v1.PendingApproval
+	180, // 94: verdor.core.v1.WatchAttachedEvent.config_options:type_name -> verdor.core.v1.SessionConfigOption
+	75,  // 95: verdor.core.v1.WatchAttachedEvent.external_subagents:type_name -> verdor.core.v1.ExternalSubagentSnapshot
+	184, // 96: verdor.core.v1.WatchAttachedEvent.available_commands:type_name -> verdor.core.v1.SlashCommandInfo
+	181, // 97: verdor.core.v1.WatchAttachedEvent.control_mode:type_name -> verdor.core.v1.SessionControlMode
+	74,  // 98: verdor.core.v1.WatchAttachedEvent.delivery_queue:type_name -> verdor.core.v1.QueueUpdatedEvent
+	185, // 99: verdor.core.v1.WatchAttachedEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
+	48,  // 100: verdor.core.v1.WatchAttachedEvent.runtime_state:type_name -> verdor.core.v1.SessionRuntimeState
+	185, // 101: verdor.core.v1.StreamGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
+	23,  // 102: verdor.core.v1.UserTurnCommittedEvent.attachments:type_name -> verdor.core.v1.AttachmentContentBlock
+	25,  // 103: verdor.core.v1.UserTurnCommittedEvent.requested_model:type_name -> verdor.core.v1.RequestedModel
+	23,  // 104: verdor.core.v1.SteerCommittedEvent.attachments:type_name -> verdor.core.v1.AttachmentContentBlock
+	27,  // 105: verdor.core.v1.ApprovalRequestedEvent.approval:type_name -> verdor.core.v1.PendingApproval
+	186, // 106: verdor.core.v1.ApprovalResolvedEvent.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	4,   // 107: verdor.core.v1.ApprovalExecution.state:type_name -> verdor.core.v1.ApprovalExecutionState
+	65,  // 108: verdor.core.v1.ApprovalExecutionChangedEvent.execution:type_name -> verdor.core.v1.ApprovalExecution
+	187, // 109: verdor.core.v1.UsageUpdatedEvent.turn_usage:type_name -> verdor.core.v1.UsageMetrics
+	187, // 110: verdor.core.v1.UsageUpdatedEvent.session_total:type_name -> verdor.core.v1.UsageMetrics
+	67,  // 111: verdor.core.v1.UsageUpdatedEvent.context_window:type_name -> verdor.core.v1.ContextWindowMetrics
+	178, // 112: verdor.core.v1.TurnSettledEvent.status:type_name -> verdor.core.v1.TurnStatus
+	187, // 113: verdor.core.v1.TurnSettledEvent.turn_usage:type_name -> verdor.core.v1.UsageMetrics
+	67,  // 114: verdor.core.v1.TurnSettledEvent.context_window:type_name -> verdor.core.v1.ContextWindowMetrics
+	180, // 115: verdor.core.v1.ConfigOptionsUpdatedEvent.config_options:type_name -> verdor.core.v1.SessionConfigOption
+	73,  // 116: verdor.core.v1.QueueUpdatedEvent.issues:type_name -> verdor.core.v1.DeliveryIssue
+	75,  // 117: verdor.core.v1.SubagentUpdatedEvent.subagent:type_name -> verdor.core.v1.ExternalSubagentSnapshot
+	184, // 118: verdor.core.v1.AvailableCommandsUpdatedEvent.commands:type_name -> verdor.core.v1.SlashCommandInfo
+	84,  // 119: verdor.core.v1.SendSessionCommandRequest.submit_turn:type_name -> verdor.core.v1.SubmitTurnCommand
+	85,  // 120: verdor.core.v1.SendSessionCommandRequest.steer:type_name -> verdor.core.v1.SteerCommand
+	86,  // 121: verdor.core.v1.SendSessionCommandRequest.follow_up:type_name -> verdor.core.v1.FollowUpCommand
+	87,  // 122: verdor.core.v1.SendSessionCommandRequest.interrupt:type_name -> verdor.core.v1.InterruptCommand
+	88,  // 123: verdor.core.v1.SendSessionCommandRequest.resolve_approval:type_name -> verdor.core.v1.ResolveApprovalCommand
+	92,  // 124: verdor.core.v1.SendSessionCommandRequest.slash_command:type_name -> verdor.core.v1.SlashCommand
+	93,  // 125: verdor.core.v1.SendSessionCommandRequest.set_config_option:type_name -> verdor.core.v1.SetSessionConfigOptionCommand
+	89,  // 126: verdor.core.v1.SendSessionCommandRequest.clear_queue:type_name -> verdor.core.v1.ClearQueueCommand
+	91,  // 127: verdor.core.v1.SendSessionCommandRequest.cancel_subagent:type_name -> verdor.core.v1.CancelSubagentCommand
+	90,  // 128: verdor.core.v1.SendSessionCommandRequest.manage_delivery:type_name -> verdor.core.v1.ManageDeliveryCommand
+	82,  // 129: verdor.core.v1.SendSessionCommandRequest.takeover_session:type_name -> verdor.core.v1.TakeoverSessionCommand
+	83,  // 130: verdor.core.v1.SendSessionCommandRequest.release_session_control:type_name -> verdor.core.v1.ReleaseSessionControlCommand
+	81,  // 131: verdor.core.v1.SendSessionCommandRequest.deliver_turn:type_name -> verdor.core.v1.DeliverTurnCommand
+	84,  // 132: verdor.core.v1.DeliverTurnCommand.content:type_name -> verdor.core.v1.SubmitTurnCommand
+	5,   // 133: verdor.core.v1.DeliverTurnCommand.intent:type_name -> verdor.core.v1.DeliveryIntent
+	22,  // 134: verdor.core.v1.SubmitTurnCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
+	22,  // 135: verdor.core.v1.SteerCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
+	22,  // 136: verdor.core.v1.FollowUpCommand.attachments:type_name -> verdor.core.v1.TurnAttachment
+	186, // 137: verdor.core.v1.ResolveApprovalCommand.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	188, // 138: verdor.core.v1.SendSessionCommandResponse.status:type_name -> verdor.core.v1.CommandAckStatus
+	6,   // 139: verdor.core.v1.SendSessionCommandResponse.disposition:type_name -> verdor.core.v1.DeliveryDisposition
+	7,   // 140: verdor.core.v1.SendSessionCommandResponse.operation_state:type_name -> verdor.core.v1.CommandOperationState
+	65,  // 141: verdor.core.v1.SendSessionCommandResponse.approval_execution:type_name -> verdor.core.v1.ApprovalExecution
+	188, // 142: verdor.core.v1.GetSessionCommandResultResponse.status:type_name -> verdor.core.v1.CommandAckStatus
+	6,   // 143: verdor.core.v1.GetSessionCommandResultResponse.disposition:type_name -> verdor.core.v1.DeliveryDisposition
+	7,   // 144: verdor.core.v1.GetSessionCommandResultResponse.operation_state:type_name -> verdor.core.v1.CommandOperationState
+	65,  // 145: verdor.core.v1.GetSessionCommandResultResponse.approval_execution:type_name -> verdor.core.v1.ApprovalExecution
+	8,   // 146: verdor.core.v1.SessionTagBinding.origin:type_name -> verdor.core.v1.TagOrigin
+	28,  // 147: verdor.core.v1.UpdateSessionMetadataResponse.session:type_name -> verdor.core.v1.SessionSummary
+	97,  // 148: verdor.core.v1.ListTagDefinitionsResponse.tags:type_name -> verdor.core.v1.SessionTagDefinition
+	97,  // 149: verdor.core.v1.UpsertTagDefinitionResponse.tag:type_name -> verdor.core.v1.SessionTagDefinition
+	107, // 150: verdor.core.v1.ListSessionForkPointsResponse.points:type_name -> verdor.core.v1.SessionForkPoint
+	28,  // 151: verdor.core.v1.ForkSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	9,   // 152: verdor.core.v1.RollbackSessionRequest.mode:type_name -> verdor.core.v1.RollbackMode
+	28,  // 153: verdor.core.v1.RollbackSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	23,  // 154: verdor.core.v1.RollbackSessionResponse.restored_attachments:type_name -> verdor.core.v1.AttachmentContentBlock
+	28,  // 155: verdor.core.v1.RedoSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	9,   // 156: verdor.core.v1.RedoSessionResponse.redone_mode:type_name -> verdor.core.v1.RollbackMode
+	9,   // 157: verdor.core.v1.SessionRolledBackEvent.mode:type_name -> verdor.core.v1.RollbackMode
+	23,  // 158: verdor.core.v1.SessionRolledBackEvent.restored_attachments:type_name -> verdor.core.v1.AttachmentContentBlock
+	26,  // 159: verdor.core.v1.SessionRedoneEvent.restored_messages:type_name -> verdor.core.v1.StoredMessage
+	9,   // 160: verdor.core.v1.SessionRedoneEvent.mode:type_name -> verdor.core.v1.RollbackMode
+	118, // 161: verdor.core.v1.TurnCheckpointSummary.files:type_name -> verdor.core.v1.CheckpointFileChange
+	119, // 162: verdor.core.v1.ListTurnCheckpointsResponse.checkpoints:type_name -> verdor.core.v1.TurnCheckpointSummary
+	124, // 163: verdor.core.v1.ArchiveGitMountSnapshot.changed_files:type_name -> verdor.core.v1.ArchiveGitFileStat
+	11,  // 164: verdor.core.v1.ArchiveGitMountSnapshot.current_worktree_state:type_name -> verdor.core.v1.ArchiveWorktreeState
+	98,  // 165: verdor.core.v1.SessionArchiveSnapshot.frozen_tags:type_name -> verdor.core.v1.SessionTagBinding
+	125, // 166: verdor.core.v1.SessionArchiveSnapshot.git_mounts:type_name -> verdor.core.v1.ArchiveGitMountSnapshot
+	28,  // 167: verdor.core.v1.ArchiveSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	126, // 168: verdor.core.v1.ArchiveSessionResponse.snapshot:type_name -> verdor.core.v1.SessionArchiveSnapshot
+	12,  // 169: verdor.core.v1.UnarchiveSessionRequest.recovery_mode:type_name -> verdor.core.v1.ArchiveRecoveryMode
+	28,  // 170: verdor.core.v1.UnarchiveSessionResponse.session:type_name -> verdor.core.v1.SessionSummary
+	12,  // 171: verdor.core.v1.UnarchiveSessionResponse.applied_recovery_mode:type_name -> verdor.core.v1.ArchiveRecoveryMode
+	126, // 172: verdor.core.v1.GetSessionArchiveSnapshotResponse.snapshot:type_name -> verdor.core.v1.SessionArchiveSnapshot
+	172, // 173: verdor.core.v1.GetSessionArchiveSnapshotResponse.committed_patches:type_name -> verdor.core.v1.GetSessionArchiveSnapshotResponse.CommittedPatchesEntry
+	173, // 174: verdor.core.v1.GetSessionArchiveSnapshotResponse.uncommitted_patches:type_name -> verdor.core.v1.GetSessionArchiveSnapshotResponse.UncommittedPatchesEntry
+	28,  // 175: verdor.core.v1.ReclaimArchivedWorktreeResponse.session:type_name -> verdor.core.v1.SessionSummary
+	175, // 176: verdor.core.v1.ContinuationTargetRef.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	174, // 177: verdor.core.v1.ContinuationTargetRef.harness_options:type_name -> verdor.core.v1.ContinuationTargetRef.HarnessOptionsEntry
+	1,   // 178: verdor.core.v1.ContinuationAttachmentCandidate.kind:type_name -> verdor.core.v1.AttachmentKind
+	135, // 179: verdor.core.v1.PrepareContinuationRequest.target:type_name -> verdor.core.v1.ContinuationTargetRef
+	15,  // 180: verdor.core.v1.PrepareContinuationResponse.reason:type_name -> verdor.core.v1.ContinuationReason
+	136, // 181: verdor.core.v1.PrepareContinuationResponse.target_recipient:type_name -> verdor.core.v1.ContinuationRecipient
+	137, // 182: verdor.core.v1.PrepareContinuationResponse.target_budget:type_name -> verdor.core.v1.ContinuationBudget
+	136, // 183: verdor.core.v1.PrepareContinuationResponse.summary_recipient:type_name -> verdor.core.v1.ContinuationRecipient
+	139, // 184: verdor.core.v1.PrepareContinuationResponse.exclusions:type_name -> verdor.core.v1.ContinuationExclusionSummary
+	138, // 185: verdor.core.v1.PrepareContinuationResponse.history_attachments:type_name -> verdor.core.v1.ContinuationAttachmentCandidate
+	0,   // 186: verdor.core.v1.ContinuationPreviewRecord.role:type_name -> verdor.core.v1.MessageRole
+	143, // 187: verdor.core.v1.ReadContinuationPreviewResponse.records:type_name -> verdor.core.v1.ContinuationPreviewRecord
+	139, // 188: verdor.core.v1.ReadContinuationPreviewResponse.exclusions:type_name -> verdor.core.v1.ContinuationExclusionSummary
+	17,  // 189: verdor.core.v1.ContinuationSummaryFrame.error_code:type_name -> verdor.core.v1.ContinuationErrorCode
+	14,  // 190: verdor.core.v1.CommitContinuationRequest.mode:type_name -> verdor.core.v1.ContinuationMode
+	22,  // 191: verdor.core.v1.CommitContinuationRequest.attachments:type_name -> verdor.core.v1.TurnAttachment
+	15,  // 192: verdor.core.v1.ContinuationMarker.reason:type_name -> verdor.core.v1.ContinuationReason
+	14,  // 193: verdor.core.v1.ContinuationMarker.mode:type_name -> verdor.core.v1.ContinuationMode
+	175, // 194: verdor.core.v1.ContinuationMarker.source_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	175, // 195: verdor.core.v1.ContinuationMarker.target_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	14,  // 196: verdor.core.v1.ContinuationOperation.mode:type_name -> verdor.core.v1.ContinuationMode
+	16,  // 197: verdor.core.v1.ContinuationOperation.phase:type_name -> verdor.core.v1.ContinuationPhase
+	17,  // 198: verdor.core.v1.ContinuationOperation.error_code:type_name -> verdor.core.v1.ContinuationErrorCode
+	148, // 199: verdor.core.v1.ContinuationOperation.marker:type_name -> verdor.core.v1.ContinuationMarker
+	149, // 200: verdor.core.v1.CommitContinuationResponse.operation:type_name -> verdor.core.v1.ContinuationOperation
+	149, // 201: verdor.core.v1.GetContinuationResponse.operation:type_name -> verdor.core.v1.ContinuationOperation
+	16,  // 202: verdor.core.v1.CancelContinuationResponse.phase:type_name -> verdor.core.v1.ContinuationPhase
+	149, // 203: verdor.core.v1.ContinuationUpdatedEvent.operation:type_name -> verdor.core.v1.ContinuationOperation
+	148, // 204: verdor.core.v1.ContinuationCommittedEvent.marker:type_name -> verdor.core.v1.ContinuationMarker
+	28,  // 205: verdor.core.v1.ContinuationCommittedEvent.updated_session:type_name -> verdor.core.v1.SessionSummary
+	22,  // 206: verdor.core.v1.ComposerDraft.attachments:type_name -> verdor.core.v1.TurnAttachment
+	157, // 207: verdor.core.v1.GetComposerDraftResponse.draft:type_name -> verdor.core.v1.ComposerDraft
+	157, // 208: verdor.core.v1.UpsertComposerDraftRequest.draft:type_name -> verdor.core.v1.ComposerDraft
+	157, // 209: verdor.core.v1.UpsertComposerDraftResponse.draft:type_name -> verdor.core.v1.ComposerDraft
+	164, // 210: verdor.core.v1.GetSessionRightSideStateResponse.state:type_name -> verdor.core.v1.SessionRightSideState
+	164, // 211: verdor.core.v1.UpsertSessionRightSideStateResponse.state:type_name -> verdor.core.v1.SessionRightSideState
+	29,  // 212: verdor.core.v1.SessionService.CreateSession:input_type -> verdor.core.v1.CreateSessionRequest
+	29,  // 213: verdor.core.v1.SessionService.CreateSessionStream:input_type -> verdor.core.v1.CreateSessionRequest
+	35,  // 214: verdor.core.v1.SessionService.ListSessions:input_type -> verdor.core.v1.ListSessionsRequest
+	37,  // 215: verdor.core.v1.SessionService.GetSessionSnapshot:input_type -> verdor.core.v1.GetSessionSnapshotRequest
+	40,  // 216: verdor.core.v1.SessionService.ClearSessionRecap:input_type -> verdor.core.v1.ClearSessionRecapRequest
+	42,  // 217: verdor.core.v1.SessionService.ListSessionMessages:input_type -> verdor.core.v1.ListSessionMessagesRequest
+	127, // 218: verdor.core.v1.SessionService.ArchiveSession:input_type -> verdor.core.v1.ArchiveSessionRequest
+	129, // 219: verdor.core.v1.SessionService.UnarchiveSession:input_type -> verdor.core.v1.UnarchiveSessionRequest
+	131, // 220: verdor.core.v1.SessionService.GetSessionArchiveSnapshot:input_type -> verdor.core.v1.GetSessionArchiveSnapshotRequest
+	133, // 221: verdor.core.v1.SessionService.ReclaimArchivedWorktree:input_type -> verdor.core.v1.ReclaimArchivedWorktreeRequest
+	44,  // 222: verdor.core.v1.SessionService.DeleteSession:input_type -> verdor.core.v1.DeleteSessionRequest
+	46,  // 223: verdor.core.v1.SessionService.WatchSession:input_type -> verdor.core.v1.WatchSessionRequest
+	80,  // 224: verdor.core.v1.SessionService.SendSessionCommand:input_type -> verdor.core.v1.SendSessionCommandRequest
+	95,  // 225: verdor.core.v1.SessionService.GetSessionCommandResult:input_type -> verdor.core.v1.GetSessionCommandResultRequest
+	99,  // 226: verdor.core.v1.SessionService.UpdateSessionMetadata:input_type -> verdor.core.v1.UpdateSessionMetadataRequest
+	101, // 227: verdor.core.v1.SessionService.ListTagDefinitions:input_type -> verdor.core.v1.ListTagDefinitionsRequest
+	103, // 228: verdor.core.v1.SessionService.UpsertTagDefinition:input_type -> verdor.core.v1.UpsertTagDefinitionRequest
+	105, // 229: verdor.core.v1.SessionService.DeleteTagDefinition:input_type -> verdor.core.v1.DeleteTagDefinitionRequest
+	108, // 230: verdor.core.v1.SessionService.ListSessionForkPoints:input_type -> verdor.core.v1.ListSessionForkPointsRequest
+	110, // 231: verdor.core.v1.SessionService.ForkSession:input_type -> verdor.core.v1.ForkSessionRequest
+	112, // 232: verdor.core.v1.SessionService.RollbackSession:input_type -> verdor.core.v1.RollbackSessionRequest
+	114, // 233: verdor.core.v1.SessionService.RedoSession:input_type -> verdor.core.v1.RedoSessionRequest
+	120, // 234: verdor.core.v1.SessionService.ListTurnCheckpoints:input_type -> verdor.core.v1.ListTurnCheckpointsRequest
+	122, // 235: verdor.core.v1.SessionService.GetTurnCheckpointDiff:input_type -> verdor.core.v1.GetTurnCheckpointDiffRequest
+	140, // 236: verdor.core.v1.SessionService.PrepareContinuation:input_type -> verdor.core.v1.PrepareContinuationRequest
+	142, // 237: verdor.core.v1.SessionService.ReadContinuationPreview:input_type -> verdor.core.v1.ReadContinuationPreviewRequest
+	145, // 238: verdor.core.v1.SessionService.GenerateContinuationSummary:input_type -> verdor.core.v1.GenerateContinuationSummaryRequest
+	147, // 239: verdor.core.v1.SessionService.CommitContinuation:input_type -> verdor.core.v1.CommitContinuationRequest
+	151, // 240: verdor.core.v1.SessionService.GetContinuation:input_type -> verdor.core.v1.GetContinuationRequest
+	153, // 241: verdor.core.v1.SessionService.CancelContinuation:input_type -> verdor.core.v1.CancelContinuationRequest
+	158, // 242: verdor.core.v1.SessionService.GetComposerDraft:input_type -> verdor.core.v1.GetComposerDraftRequest
+	160, // 243: verdor.core.v1.SessionService.UpsertComposerDraft:input_type -> verdor.core.v1.UpsertComposerDraftRequest
+	162, // 244: verdor.core.v1.SessionService.DeleteComposerDraft:input_type -> verdor.core.v1.DeleteComposerDraftRequest
+	165, // 245: verdor.core.v1.SessionService.GetSessionRightSideState:input_type -> verdor.core.v1.GetSessionRightSideStateRequest
+	167, // 246: verdor.core.v1.SessionService.UpsertSessionRightSideState:input_type -> verdor.core.v1.UpsertSessionRightSideStateRequest
+	169, // 247: verdor.core.v1.SessionService.DeleteSessionRightSideState:input_type -> verdor.core.v1.DeleteSessionRightSideStateRequest
+	30,  // 248: verdor.core.v1.SessionService.CreateSession:output_type -> verdor.core.v1.CreateSessionResponse
+	34,  // 249: verdor.core.v1.SessionService.CreateSessionStream:output_type -> verdor.core.v1.CreateSessionStreamFrame
+	36,  // 250: verdor.core.v1.SessionService.ListSessions:output_type -> verdor.core.v1.ListSessionsResponse
+	38,  // 251: verdor.core.v1.SessionService.GetSessionSnapshot:output_type -> verdor.core.v1.GetSessionSnapshotResponse
+	41,  // 252: verdor.core.v1.SessionService.ClearSessionRecap:output_type -> verdor.core.v1.ClearSessionRecapResponse
+	43,  // 253: verdor.core.v1.SessionService.ListSessionMessages:output_type -> verdor.core.v1.ListSessionMessagesResponse
+	128, // 254: verdor.core.v1.SessionService.ArchiveSession:output_type -> verdor.core.v1.ArchiveSessionResponse
+	130, // 255: verdor.core.v1.SessionService.UnarchiveSession:output_type -> verdor.core.v1.UnarchiveSessionResponse
+	132, // 256: verdor.core.v1.SessionService.GetSessionArchiveSnapshot:output_type -> verdor.core.v1.GetSessionArchiveSnapshotResponse
+	134, // 257: verdor.core.v1.SessionService.ReclaimArchivedWorktree:output_type -> verdor.core.v1.ReclaimArchivedWorktreeResponse
+	45,  // 258: verdor.core.v1.SessionService.DeleteSession:output_type -> verdor.core.v1.DeleteSessionResponse
+	47,  // 259: verdor.core.v1.SessionService.WatchSession:output_type -> verdor.core.v1.SessionServerFrame
+	94,  // 260: verdor.core.v1.SessionService.SendSessionCommand:output_type -> verdor.core.v1.SendSessionCommandResponse
+	96,  // 261: verdor.core.v1.SessionService.GetSessionCommandResult:output_type -> verdor.core.v1.GetSessionCommandResultResponse
+	100, // 262: verdor.core.v1.SessionService.UpdateSessionMetadata:output_type -> verdor.core.v1.UpdateSessionMetadataResponse
+	102, // 263: verdor.core.v1.SessionService.ListTagDefinitions:output_type -> verdor.core.v1.ListTagDefinitionsResponse
+	104, // 264: verdor.core.v1.SessionService.UpsertTagDefinition:output_type -> verdor.core.v1.UpsertTagDefinitionResponse
+	106, // 265: verdor.core.v1.SessionService.DeleteTagDefinition:output_type -> verdor.core.v1.DeleteTagDefinitionResponse
+	109, // 266: verdor.core.v1.SessionService.ListSessionForkPoints:output_type -> verdor.core.v1.ListSessionForkPointsResponse
+	111, // 267: verdor.core.v1.SessionService.ForkSession:output_type -> verdor.core.v1.ForkSessionResponse
+	113, // 268: verdor.core.v1.SessionService.RollbackSession:output_type -> verdor.core.v1.RollbackSessionResponse
+	115, // 269: verdor.core.v1.SessionService.RedoSession:output_type -> verdor.core.v1.RedoSessionResponse
+	121, // 270: verdor.core.v1.SessionService.ListTurnCheckpoints:output_type -> verdor.core.v1.ListTurnCheckpointsResponse
+	123, // 271: verdor.core.v1.SessionService.GetTurnCheckpointDiff:output_type -> verdor.core.v1.GetTurnCheckpointDiffResponse
+	141, // 272: verdor.core.v1.SessionService.PrepareContinuation:output_type -> verdor.core.v1.PrepareContinuationResponse
+	144, // 273: verdor.core.v1.SessionService.ReadContinuationPreview:output_type -> verdor.core.v1.ReadContinuationPreviewResponse
+	146, // 274: verdor.core.v1.SessionService.GenerateContinuationSummary:output_type -> verdor.core.v1.ContinuationSummaryFrame
+	150, // 275: verdor.core.v1.SessionService.CommitContinuation:output_type -> verdor.core.v1.CommitContinuationResponse
+	152, // 276: verdor.core.v1.SessionService.GetContinuation:output_type -> verdor.core.v1.GetContinuationResponse
+	154, // 277: verdor.core.v1.SessionService.CancelContinuation:output_type -> verdor.core.v1.CancelContinuationResponse
+	159, // 278: verdor.core.v1.SessionService.GetComposerDraft:output_type -> verdor.core.v1.GetComposerDraftResponse
+	161, // 279: verdor.core.v1.SessionService.UpsertComposerDraft:output_type -> verdor.core.v1.UpsertComposerDraftResponse
+	163, // 280: verdor.core.v1.SessionService.DeleteComposerDraft:output_type -> verdor.core.v1.DeleteComposerDraftResponse
+	166, // 281: verdor.core.v1.SessionService.GetSessionRightSideState:output_type -> verdor.core.v1.GetSessionRightSideStateResponse
+	168, // 282: verdor.core.v1.SessionService.UpsertSessionRightSideState:output_type -> verdor.core.v1.UpsertSessionRightSideStateResponse
+	170, // 283: verdor.core.v1.SessionService.DeleteSessionRightSideState:output_type -> verdor.core.v1.DeleteSessionRightSideStateResponse
+	248, // [248:284] is the sub-list for method output_type
+	212, // [212:248] is the sub-list for method input_type
+	212, // [212:212] is the sub-list for extension type_name
+	212, // [212:212] is the sub-list for extension extendee
+	0,   // [0:212] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_session_proto_init() }
@@ -15259,7 +15698,7 @@ func file_verdor_core_v1_session_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_session_proto_rawDesc), len(file_verdor_core_v1_session_proto_rawDesc)),
 			NumEnums:      18,
-			NumMessages:   150,
+			NumMessages:   157,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

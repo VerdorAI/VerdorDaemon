@@ -151,6 +151,21 @@ func SingleStepContextWindow(u UsageTotals) *ContextWindowSnapshot {
 	}
 }
 
+// SessionTitleSource 记录当前标题的生成来源；手工改名保护由 UserRenamed 独立表达。
+type SessionTitleSource int
+
+const (
+	SessionTitleSourceDefault SessionTitleSource = 0 // 存量、默认或创建时指定
+	SessionTitleSourceHarness SessionTitleSource = 1 // 外部引擎提供
+	SessionTitleSourceBamboo  SessionTitleSource = 2 // Bamboo 内置能力生成
+	SessionTitleSourceUser    SessionTitleSource = 3 // 用户手动改名
+)
+
+// IsAutomatic 判断标题写入是否需要自动命名的并发保护。
+func (s SessionTitleSource) IsAutomatic() bool {
+	return s == SessionTitleSourceHarness || s == SessionTitleSourceBamboo
+}
+
 // SessionRecord 表示持久化存储在 SQLite 中的受管会话元数据行。
 type SessionRecord struct {
 	HasArchiveSnapshot       bool                          // 是否保存最近一次归档快照（恢复后仍保留）
@@ -169,6 +184,7 @@ type SessionRecord struct {
 	SpawnedBySessionID       string                        // 经 create_new_session 派生的顶层会话溯源 ID（非此来源为空）
 	HandoverToUser           bool                          // 为 true 时在首轮 TurnSettled 后自动从 AI_MANAGED 转交为 USER_STANDARD
 	Title                    string                        // 会话展示标题
+	TitleSource              SessionTitleSource            // 当前标题来源
 	WorkspaceRoot            string                        // 规范化后的工作区根目录绝对路径
 	EffectiveCWD             string                        // 实际执行命令时的工作目录（可为工作树目录）
 	WorktreePath             string                        // 关联的 Git worktree 路径（未绑定时为空）
@@ -265,12 +281,12 @@ type StoredEvent struct {
 
 // StoredMessage 保存携带结构化内容块（文本、思考、工具调用与工具结果）的会话消息。
 type StoredMessage struct {
-	RequestedModel *corev1.RequestedModel // 本轮请求模型；旧消息和非推理消息为空
-	MessageID      string                 // 消息全局唯一标识符
-	SessionID      string                 // 所属会话 ID
-	TurnID         string                 // 所属回合 ID
-	Role           corev1.MessageRole     // 消息角色（用户、助手或系统）
-	Blocks         []*corev1.ContentBlock // 按顺序排列的结构化内容块切片
+	RequestedModel     *corev1.RequestedModel // 本轮请求模型；旧消息和非推理消息为空
+	MessageID          string                 // 消息全局唯一标识符
+	SessionID          string                 // 所属会话 ID
+	TurnID             string                 // 所属回合 ID
+	Role               corev1.MessageRole     // 消息角色（用户、助手或系统）
+	Blocks             []*corev1.ContentBlock // 按顺序排列的结构化内容块切片
 	Seq                uint64                 // 与该消息关联落盘的事件序号
 	CreatedUnixMs      int64                  // 消息创建时的 Unix 毫秒时间戳
 	SegmentID          uint64                 // 所属运行段 ID（design/0050；存量未分段为 0）
@@ -392,14 +408,14 @@ type SessionArchiveStore interface {
 // SessionStatusUpdate 指定在 [Store.AppendEventTx] 同一事务内随事件同步更新的可变会话字段。
 // 所有指针字段均采用 nil 表示跳过不更新、非 nil 表示覆写（UsageDelta 为增量累加）。
 type SessionStatusUpdate struct {
-	ActiveTurnID      *string                        // 非 nil 时覆写当前活跃回合 ID
-	TurnStatus        *corev1.TurnStatus             // 非 nil 时覆写当前回合状态
-	ExternalSessionID *string                        // 非 nil 时覆写外部执行引擎会话 ID
-	UndoCount         *uint32                        // 非 nil 时覆写可撤销检查点计数
-	RedoCount         *uint32                        // 非 nil 时覆写可重做步数
-	RedoStackJSON     *string                        // 非 nil 时覆写持久化重做栈 JSON
-	UsageDelta        *UsageTotals                   // 非 nil 时按字段增量累加至会话累计用量
-	ConfigOptions     *[]*corev1.SessionConfigOption // 非 nil 时覆写会话动态配置项快照
+	ActiveTurnID         *string                        // 非 nil 时覆写当前活跃回合 ID
+	TurnStatus           *corev1.TurnStatus             // 非 nil 时覆写当前回合状态
+	ExternalSessionID    *string                        // 非 nil 时覆写外部执行引擎会话 ID
+	UndoCount            *uint32                        // 非 nil 时覆写可撤销检查点计数
+	RedoCount            *uint32                        // 非 nil 时覆写可重做步数
+	RedoStackJSON        *string                        // 非 nil 时覆写持久化重做栈 JSON
+	UsageDelta           *UsageTotals                   // 非 nil 时按字段增量累加至会话累计用量
+	ConfigOptions        *[]*corev1.SessionConfigOption // 非 nil 时覆写会话动态配置项快照
 	ModelProvider        *string                        // 非 nil 时同步覆写会话当前模型供应方 ID
 	ModelID              *string                        // 非 nil 时同步覆写会话当前模型 ID
 	ControlMode          *corev1.SessionControlMode     // 非 nil 时原子更新控制权状态
@@ -426,20 +442,21 @@ type CommitTurnParams struct {
 
 // SessionSnapshotData 聚合在单次只读事务中从持久化存储读取的一致会话状态快照。
 type SessionSnapshotData struct {
-	Recap             *corev1.SessionRecap               // 独立回顾，不计入消息窗口
-	Session           *SessionRecord                     // 会话元数据主体
-	LatestSeq         uint64                             // 读取时刻的会话最新事件序号
-	Messages          []*StoredMessage                   // 按序号升序排列的近期会话结构化消息窗口
-	Deliveries        []DeliveryRecord                   // 按受理顺序排列的待发、投递中及结果未知的记录
-	PendingApprovals  []*ApprovalRecord                  // 仍处于 pending 状态的待裁决审批列表
-	RecentEvents      []*StoredEvent                     // 按序号升序排列的最近事件窗口切片
-	HasMoreMessages   bool                               // 是否存在比当前快照窗口更早的持久化历史消息
-	OldestMessageSeq  uint64                             // 当前窗口最早一条消息的事件序号（用于游标向前分页）
+	Recap               *corev1.SessionRecap               // 独立回顾，不计入消息窗口
+	Session             *SessionRecord                     // 会话元数据主体
+	LatestSeq           uint64                             // 读取时刻的会话最新事件序号
+	Messages            []*StoredMessage                   // 按序号升序排列的近期会话结构化消息窗口
+	Deliveries          []DeliveryRecord                   // 按受理顺序排列的待发、投递中及结果未知的记录
+	PendingApprovals    []*ApprovalRecord                  // 仍处于 pending 状态的待裁决审批列表
+	RecentEvents        []*StoredEvent                     // 按序号升序排列的最近事件窗口切片
+	HasMoreMessages     bool                               // 是否存在比当前快照窗口更早的持久化历史消息
+	OldestMessageSeq    uint64                             // 当前窗口最早一条消息的事件序号（用于游标向前分页）
 	ExternalSubagents   []*corev1.ExternalSubagentSnapshot // 从持久化事件流水水合的外部子代理快照列表
 	AvailableCommands   []*corev1.SlashCommandInfo         // 最近一次引擎上报的可用斜杠命令列表
 	ContinuationMarkers []*corev1.ContinuationMarker       // 当前消息窗口覆盖的永久切换标记（design/0050）
 	ActiveContinuation  *corev1.ContinuationOperation      // 当前未收敛接续操作快照（design/0050）
 	ComposerDraft       *corev1.ComposerDraft              // 会话当前未发送的持久化输入框草稿（BUG 0133）
+	RightSideState      *corev1.SessionRightSideState      // 会话持久化 Right Side 协作面板状态（design/0063）
 }
 
 // SessionMessagesPage 表示按游标向前分页加载的历史结构化消息切片。

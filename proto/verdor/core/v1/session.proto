@@ -49,6 +49,9 @@ service SessionService {
   rpc GetComposerDraft(GetComposerDraftRequest) returns (GetComposerDraftResponse);
   rpc UpsertComposerDraft(UpsertComposerDraftRequest) returns (UpsertComposerDraftResponse);
   rpc DeleteComposerDraft(DeleteComposerDraftRequest) returns (DeleteComposerDraftResponse);
+  rpc GetSessionRightSideState(GetSessionRightSideStateRequest) returns (GetSessionRightSideStateResponse);
+  rpc UpsertSessionRightSideState(UpsertSessionRightSideStateRequest) returns (UpsertSessionRightSideStateResponse);
+  rpc DeleteSessionRightSideState(DeleteSessionRightSideStateRequest) returns (DeleteSessionRightSideStateResponse);
 }
 
 enum MessageRole {
@@ -311,6 +314,7 @@ message GetSessionSnapshotResponse {
   repeated ApprovalExecution approval_executions = 14;
   SessionRuntimeState runtime_state = 15;
   ComposerDraft composer_draft = 16;
+  SessionRightSideState right_side_state = 17;
 }
 
 // Latest completed recap; never included in the conversation transcript.
@@ -1488,3 +1492,41 @@ message DeleteComposerDraftRequest {
 }
 
 message DeleteComposerDraftResponse {}
+
+// SessionRightSideState persists a conversation's Right Side workspace layout,
+// module tabs, open file tabs, module view state, and manual browser tabs.
+message SessionRightSideState {
+  string session_id = 1;
+  uint32 schema_version = 2;
+  uint64 revision = 3;
+  string state_json = 4;
+  string updated_by_client_id = 5;
+  int64 updated_unix_ms = 6;
+}
+
+message GetSessionRightSideStateRequest {
+  string session_id = 1;
+}
+
+message GetSessionRightSideStateResponse {
+  SessionRightSideState state = 1;
+}
+
+message UpsertSessionRightSideStateRequest {
+  string session_id = 1;
+  uint32 schema_version = 2;
+  uint64 expected_revision = 3;
+  string state_json = 4;
+  string client_id = 5;
+}
+
+message UpsertSessionRightSideStateResponse {
+  SessionRightSideState state = 1;
+  bool conflict = 2;
+}
+
+message DeleteSessionRightSideStateRequest {
+  string session_id = 1;
+}
+
+message DeleteSessionRightSideStateResponse {}

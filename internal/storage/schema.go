@@ -813,6 +813,31 @@ END;
 				`ALTER TABLE plugin_grants ADD COLUMN grant_revision INTEGER NOT NULL DEFAULT 1;`)
 		},
 	},
+	{
+		version: 24,
+		name:    "session_right_sides",
+		sql: `
+CREATE TABLE IF NOT EXISTS session_right_sides (
+	session_id            TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+	schema_version        INTEGER NOT NULL DEFAULT 1,
+	revision              INTEGER NOT NULL DEFAULT 1,
+	state_json            TEXT NOT NULL DEFAULT '{}',
+	updated_by_client_id  TEXT NOT NULL DEFAULT '',
+	updated_unix_ms       INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_right_sides_updated
+	ON session_right_sides(updated_unix_ms DESC);
+`,
+	},
+	{
+		version: 25,
+		name:    "session_title_source",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			return ensureTableColumn(ctx, tx, "sessions", "title_source",
+				`ALTER TABLE sessions ADD COLUMN title_source INTEGER NOT NULL DEFAULT 0 CHECK (title_source IN (0, 1, 2, 3))`)
+		},
+	},
 }
 
 // ==============================

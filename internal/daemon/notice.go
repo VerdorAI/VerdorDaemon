@@ -130,12 +130,16 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_ConfigChanged{ConfigChanged: p}
 	case *corev1.BrowserControlStateNotice:
 		frame.Payload = &corev1.NoticeFrame_BrowserControlState{BrowserControlState: p}
+	case *corev1.ComputerControlStateNotice:
+		frame.Payload = &corev1.NoticeFrame_ComputerControlState{ComputerControlState: p}
 	case *corev1.PluginActionApprovalNotice:
 		frame.Payload = &corev1.NoticeFrame_PluginActionApproval{PluginActionApproval: p}
 	case *corev1.HarnessCatalogChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_HarnessCatalogChanged{HarnessCatalogChanged: p}
 	case *corev1.RepoLibraryChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_RepoLibraryChanged{RepoLibraryChanged: p}
+	case *corev1.SessionRightSideChangedNotice:
+		frame.Payload = &corev1.NoticeFrame_SessionRightSideChanged{SessionRightSideChanged: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:
@@ -176,6 +180,13 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 
 // PublishSessionChanged 广播会话生命周期或回合状态变更通知；b 或 n 为 nil 时忽略。
 func (b *NoticeBus) PublishSessionChanged(n *corev1.SessionChangedNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
+}
+
+// PublishSessionRightSideChanged 广播会话 Right Side 状态变更通知；b 或 n 为 nil 时忽略。
+func (b *NoticeBus) PublishSessionRightSideChanged(n *corev1.SessionRightSideChangedNotice) {
 	if b != nil && n != nil {
 		b.Publish(n)
 	}
@@ -252,6 +263,13 @@ func (b *NoticeBus) PublishRepoLibraryChanged(repoID, action string) {
 
 // PublishPluginStateChanged 广播插件启用或信任状态变更通知；b 或 n 为 nil 时忽略。
 func (b *NoticeBus) PublishPluginStateChanged(n *corev1.PluginStateChangedNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
+}
+
+// PublishComputerControlState 广播脱敏后的本机 Computer Use 租约状态迁移通知；b 或 n 为 nil 时忽略。
+func (b *NoticeBus) PublishComputerControlState(n *corev1.ComputerControlStateNotice) {
 	if b != nil && n != nil {
 		b.Publish(n)
 	}
