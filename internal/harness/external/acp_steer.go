@@ -42,6 +42,7 @@ var verifiedACPReentrantPrompts = map[acpSteerHandshake]bool{}
 type acpPromptGroup struct {
 	ready, sealed bool
 	pending       sync.WaitGroup
+	agy           *agyPromptChain
 }
 
 func (s *acpSession) Steer(ctx context.Context, text string) error {
@@ -56,6 +57,13 @@ func (s *acpSession) Steer(ctx context.Context, text string) error {
 
 // SteerTurn 仅向目标轮投递附属 Prompt。返回前等待代理回执，不持有会话锁。
 func (s *acpSession) SteerTurn(ctx context.Context, turnID, text string) error {
+	if s.ReportsSteerConsumption() {
+		return s.SteerTurnWithID(ctx, turnID, "", text)
+	}
+	return s.steerReentrantPrompt(ctx, turnID, text)
+}
+
+func (s *acpSession) steerReentrantPrompt(ctx context.Context, turnID, text string) error {
 	s.mu.Lock()
 	if s.caps == nil || !s.caps.SupportsSteer {
 		s.mu.Unlock()

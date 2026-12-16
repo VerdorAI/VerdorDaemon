@@ -431,6 +431,9 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 	s.boundaryPassedID = ""
 	if s.caps != nil && s.caps.SupportsSteer {
 		s.promptGroup = &acpPromptGroup{}
+		if s.ReportsSteerConsumption() {
+			s.promptGroup.agy = &agyPromptChain{ctx: turnCtx, ready: make(chan struct{})}
+		}
 	}
 	fallbackSysPrompt := s.pendingSystemPrompt
 	s.pendingSystemPrompt = ""
@@ -472,6 +475,13 @@ func (s *acpSession) runTurn(
 	if s.activeTurn != turn {
 		s.mu.Unlock()
 		return
+	}
+	if group := s.promptGroup; group != nil && group.agy != nil {
+		resp, err = s.followAgyPromptsLocked(turn, group, resp, err)
+		if s.activeTurn != turn {
+			s.mu.Unlock()
+			return
+		}
 	}
 	s.promptReturned = true
 	boundary := s.boundary
@@ -1336,6 +1346,9 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 			switch ev.Kind {
 			case contracts.CanonicalEventTextDelta, contracts.CanonicalEventThinkingDelta,
 				contracts.CanonicalEventToolCallStarted, contracts.CanonicalEventApprovalRequested:
+				if !s.promptGroup.ready && s.promptGroup.agy != nil {
+					close(s.promptGroup.agy.ready)
+				}
 				s.promptGroup.ready = true
 			}
 		}

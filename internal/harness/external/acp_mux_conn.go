@@ -811,7 +811,7 @@ func (c *acpMuxConnection) openSession(
 
 	canResume := c.supportsLoad || c.supportsResume
 	caps := defaultACPCapabilities(canResume)
-	caps.SupportsSteer = verifiedACPReentrantPrompts[inspectACPSteering("stdio", c.initResp)]
+	caps.SupportsSteer = supportsACPSteering(kind, c.initResp)
 	caps.SupportsSkillIsolation = cfg.SupportsSkillIsolation
 	caps.SupportsMcpOverride = true
 	caps.SupportsConversationRollback = c.supportsFork && canResume
