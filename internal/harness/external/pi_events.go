@@ -171,17 +171,52 @@ func (s *piSession) handleStdoutLine(raw []byte) {
 			})
 		}
 	case "auto_retry_start":
+		noticeMsg := strings.TrimSpace(env.ErrorMessage)
+		if env.Attempt > 0 {
+			if env.MaxAttempts > 0 {
+				if noticeMsg != "" {
+					noticeMsg = fmt.Sprintf("正在自动重试（第 %d/%d 次）：%s", env.Attempt, env.MaxAttempts, noticeMsg)
+				} else {
+					noticeMsg = fmt.Sprintf("正在自动重试（第 %d/%d 次）", env.Attempt, env.MaxAttempts)
+				}
+			} else if noticeMsg != "" {
+				noticeMsg = fmt.Sprintf("正在自动重试（第 %d 次）：%s", env.Attempt, noticeMsg)
+			} else {
+				noticeMsg = fmt.Sprintf("正在自动重试（第 %d 次）", env.Attempt)
+			}
+		}
 		s.emit(contracts.CanonicalEvent{
 			Kind:          contracts.CanonicalEventSystemNotice,
 			TurnID:        s.currentTurnID(),
 			NoticeLevel:   "warning",
 			NoticeCode:    "pi_auto_retry",
-			NoticeMessage: env.ErrorMessage,
+			NoticeMessage: noticeMsg,
 		})
 	case "auto_retry_end":
-		if !env.Success && env.FinalError != "" {
+		// BUG 0142: 自动重试成功时必须清除先前已恢复的瞬态错误，避免最终 agent_settled 误判为 FAILED；
+		// 重试耗尽失败时优先记录 finalError，且仅记录状态不提前结算（统一由 agent_settled 结算）。
+		if env.Success {
 			s.stateMu.Lock()
-			s.lastError = env.FinalError
+			s.lastError = ""
+			s.stateMu.Unlock()
+			s.emit(contracts.CanonicalEvent{
+				Kind:          contracts.CanonicalEventSystemNotice,
+				TurnID:        s.currentTurnID(),
+				NoticeLevel:   "info",
+				NoticeCode:    "pi_auto_retry_succeeded",
+				NoticeMessage: "自动重试已恢复",
+			})
+		} else {
+			finalErr := strings.TrimSpace(env.FinalError)
+			if finalErr == "" {
+				finalErr = strings.TrimSpace(env.ErrorMessage)
+			}
+			s.stateMu.Lock()
+			if finalErr != "" {
+				s.lastError = finalErr
+			} else if s.lastError == "" {
+				s.lastError = "auto retry failed"
+			}
 			s.stateMu.Unlock()
 		}
 	case "turn_end", "agent_end":
@@ -450,10 +485,25 @@ func (s *piSession) handleMessageEnd(env piEventEnvelope) {
 		s.turnUsage.CostUSD += finalUsage.CostUSD
 		s.hasTurnUsage = true
 	}
-	if msg.StopReason == "aborted" {
+	switch strings.TrimSpace(msg.StopReason) {
+	case "aborted":
 		s.sawAborted = true
-	} else if msg.StopReason == "error" && msg.ErrorMessage != "" {
-		s.lastError = msg.ErrorMessage
+	case "error":
+		errMsg := strings.TrimSpace(msg.ErrorMessage)
+		if errMsg == "" && s.lastError == "" {
+			errMsg = "assistant message ended with error"
+		}
+		if errMsg != "" {
+			s.lastError = errMsg
+		}
+	case "stop", "toolUse", "length":
+		// BUG 0142: 后续助手消息正常完成（未以 error/aborted 结束）说明先前瞬态错误已恢复，
+		// 清除旧的 lastError；若后续小轮再次发生新错误则会重新写入 s.lastError。
+		s.lastError = ""
+	default:
+		if errMsg := strings.TrimSpace(msg.ErrorMessage); errMsg != "" {
+			s.lastError = errMsg
+		}
 	}
 	turnID := s.activeTurnID
 	maxTokens := s.contextWindowMax
