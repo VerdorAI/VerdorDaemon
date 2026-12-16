@@ -171,6 +171,7 @@ func isSyntheticExternalToolCallID(id string) bool {
 		return true
 	}
 	return strings.HasPrefix(trimmed, "tc_mcp_") ||
+		strings.HasPrefix(trimmed, "tc_cu_") ||
 		strings.HasPrefix(trimmed, "tc_plg_") ||
 		strings.HasPrefix(trimmed, "tc_pm_") ||
 		strings.HasPrefix(trimmed, "tc_spawn_") ||

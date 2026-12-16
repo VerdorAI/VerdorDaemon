@@ -607,14 +607,14 @@ func (a *SessionActor) hasPendingApprovalsInLoop() bool {
 }
 
 func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
-	if len(a.delivery.steering) > 0 || a.delivery.boundary.stopping != "" || len(a.delivery.engineSteer) > 0 || len(a.delivery.engineFollow) > 0 {
+	if a.delivery.hasActiveSteer() || len(a.delivery.steerDeferred) > 0 || a.delivery.boundary.stopping != "" || len(a.delivery.engineSteer) > 0 || len(a.delivery.engineFollow) > 0 {
 		return false
 	}
 	// 严格验证 4 项安全不变式，任一不满足立即拒绝休眠。
 	if a.evicting || a.harness == nil || a.waking.Load() {
 		return false
 	}
-	if a.session.ActiveTurnID != "" {
+	if a.session.ActiveTurnID != "" || a.activeComputerTurnID != "" {
 		return false
 	}
 	if len(a.activeToolCalls) > 0 || a.hasPendingApprovalsInLoop() {
@@ -736,6 +736,7 @@ func (a *SessionActor) handleSessionDetached() {
 	if a.harness == nil || a.session.ActiveTurnID != "" {
 		return
 	}
+	a.endComputerTurn(context.Background(), a.activeComputerTurnID, "session_detached")
 	oldToken := a.activeMCPToken
 	a.harnessGen++
 	a.setHarness(nil)
@@ -902,6 +903,7 @@ func (a *SessionActor) executeMidTurnWorkspaceSyncCutover(ctx context.Context) e
 		a.setActiveTurnID("")
 		a.session.TurnStatus = completedStatus
 		a.session.UpdatedUnixMs = nowMs
+		a.endComputerTurn(ctx, oldTurnID, "turn_cutover")
 	}
 
 	// BUG 0108: 将旧句柄中断、关闭、重建与自动续跑全部移出 Actor 主循环异步执行。

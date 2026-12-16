@@ -101,6 +101,18 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 	}
 
 	// 1. 幂等校验（检查最近 1024 条 client_cmd_id 环形表）。
+	// 受控 Computer Use 轮次严禁走“重复命令返回旧回合”路径，必须显式校验唯一性与空闲态。
+	if computerTurnSubmissionFromContext(ctx) != nil {
+		if strings.TrimSpace(cmdID) == "" {
+			return nil, status.Error(codes.InvalidArgument, "client_cmd_id is required for computer turn")
+		}
+		if _, dup := a.idemp.Get(cmdID); dup {
+			return nil, status.Error(codes.AlreadyExists, "duplicate computer turn command id")
+		}
+		if a.session.ActiveTurnID != "" {
+			return nil, mapDomainError(contracts.ErrComputerBusy)
+		}
+	}
 	if prev, dup := a.idemp.Get(cmdID); dup {
 		if prev.manageID != "" {
 			return nil, status.Error(codes.AlreadyExists, "command id used for delivery management")
@@ -214,6 +226,16 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		}
 	}
 
+	computerSub := computerTurnSubmissionFromContext(ctx)
+	if computerSub != nil {
+		if a.parentSessionID != "" || a.subSessionDepth > 0 || a.session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+			return nil, mapDomainError(contracts.ErrComputerCallerUnauthorized)
+		}
+		if a.session.ActiveTurnID != "" || a.drainingTurnID != "" || len(a.activeToolCalls) > 0 || a.hasPendingApprovalsInLoop() || a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil {
+			return nil, mapDomainError(contracts.ErrComputerBusy)
+		}
+	}
+
 	if a.usesHostTurnQueue() && a.session.ActiveTurnID != "" {
 		return nil, status.Error(codes.FailedPrecondition, "another turn is running; enqueue the message instead")
 	}
@@ -254,6 +276,25 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	nowMs := time.Now().UnixMilli()
 	turnID := "turn_" + uuid.NewString()
 	msgID := "msg_" + uuid.NewString()
+
+	var (
+		computerCred      *contracts.ComputerTurnCredential
+		computerAllocated bool
+	)
+	if computerSub != nil {
+		if computerSub.onTurnAllocated == nil {
+			return nil, mapDomainError(contracts.ErrComputerUnavailable)
+		}
+		var allocErr error
+		computerCred, allocErr = computerSub.onTurnAllocated(ctx, turnID, a.session.HarnessKind.String())
+		if allocErr != nil {
+			return nil, mapDomainError(allocErr)
+		}
+		computerAllocated = true
+		a.activeComputerTurnID = turnID
+		a.computerToolCalls = make(map[string]string)
+		a.nonComputerToolCalls = make(map[string]bool)
+	}
 
 	// 查询待随本轮用户发言注入的未消费上下文变更（仅拼接到用户消息前，严禁修改 System Prompt 以保护 Prompt Cache）。
 	var (
@@ -350,6 +391,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			TimestampUnixMs: nowMs,
 		})
 		if err != nil {
+			if computerAllocated {
+				a.endComputerTurn(ctx, turnID, "commit_turn_failed")
+			}
 			return nil, mapDomainError(err)
 		}
 		if a.activeSegmentID > 0 {
@@ -364,6 +408,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 					ModelID:       modelID,
 					CreatedUnixMs: nowMs,
 				}); segErr != nil {
+					if computerAllocated {
+						a.endComputerTurn(ctx, turnID, "record_segment_failed")
+					}
 					return nil, mapDomainError(segErr)
 				}
 			}
@@ -376,6 +423,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		a.delivery.pending = a.delivery.pending[len(deliveryIDs):]
 	}
 	frame.Seq = seq
+	if a.session.LatestSeq == 0 && a.parentSessionID == "" && a.session.Title == firstPromptPreview(cmd) {
+		a.firstPromptTitle = a.session.Title
+	}
 	a.session.LatestSeq = seq
 	// 在向底层引擎提交新回合前执行薄封装回退预打点（Turn 1 免备份短路、<= 50 滑动窗口裁剪、覆盖旧 redoStack）。
 	a.prepareRollbackBeforeTurn(ctx, turnID, seq)
@@ -441,6 +491,11 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	if skillNotice != "" {
 		preambles = append(preambles, skillNotice)
 	}
+	if computerAllocated {
+		preambles = append(preambles, "[Computer Use Authorized Turn]\nThis turn is bound to a single authorized desktop window. Call verdor_computer_observe before attempting any action.")
+	} else {
+		a.resetComputerTurnState()
+	}
 	if len(preambles) > 0 {
 		harnessPrompt = strings.Join(preambles, "\n\n") + "\n\n" + harnessPrompt
 	}
@@ -464,12 +519,13 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		err = fmt.Errorf("%w: delivery scope changed before start", contracts.ErrPreconditionFailed)
 	} else {
 		turnInput := contracts.TurnInput{
-			TurnID:        turnID,
-			Prompt:        harnessPrompt,
-			Mentions:      mentions,
-			Attachments:   turnAttachments,
-			ModelProvider: modelProvider,
-			ModelID:       modelID,
+			TurnID:           turnID,
+			Prompt:           harnessPrompt,
+			Mentions:         mentions,
+			Attachments:      turnAttachments,
+			ModelProvider:    modelProvider,
+			ModelID:          modelID,
+			ComputerTurnAuth: computerCred,
 		}
 		startCtx, startCancel := withBoundedTimeout(ctx, defaultControlRPCTimeout)
 		handle, err = startTurn(startCtx, turnInput)
@@ -551,6 +607,7 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 		return nil, errorWithReason(codes.FailedPrecondition, "TURN_CHANGED", "interrupt target changed")
 	}
 	a.pauseDeliveries()
+	a.endComputerTurn(ctx, turnID, "turn_interrupted")
 	driverTurn := a.driverTurnID(turnID)
 	// BUG 0098 / BUG 0108: 为底层驱动 Interrupt 注入硬超时（2s）；超时即强拆挂起句柄并清理排空门控，
 	// 确保紧急停止永远不会冻结 SessionActor.loop()，并立即收敛悬挂的原生 SteerTurn。
@@ -936,8 +993,14 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 			resolvedRecCopy = &cp
 		}
 		var targetHarness contracts.HarnessSession
+		var waitBeforeHarnessResolve <-chan struct{}
 		if targetSessionID == a.sessionID {
 			targetHarness = a.harness
+			// BUG 0147: 当本会话最后一个未决工具审批被裁决时，先将审批期间暂存的同轮插入送入驱动队列，
+			// 再由异步执行器放行 harness.ResolveApproval，消除审批解除后的微秒级小轮边界竞态。
+			if !a.hasPendingApprovalsInLoop() && !a.isWaitingForDecision() && a.session.ActiveTurnID != "" && len(a.delivery.steerDeferred) > 0 && !a.delivery.paused.Load() {
+				waitBeforeHarnessResolve = a.flushDeferredSteersBeforeApprovalResolve(ctx)
+			}
 		}
 		task := approvalExecTask{
 			approvalID:                    cmd.GetApprovalId(),
@@ -951,6 +1014,7 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 			decision:                      decision,
 			resolvedRec:                   resolvedRecCopy,
 			harness:                       targetHarness,
+			waitBeforeHarnessResolve:      waitBeforeHarnessResolve,
 			onResolveChildApproval:        a.onResolveChildApproval,
 			onResolveMountApproval:        a.onResolveMountApproval,
 			onResolveChildHarnessApproval: a.onResolveChildHarnessApproval,

@@ -51,6 +51,12 @@ type BrowserSettingsHook interface {
 	OnBrowserSettingsChanged(ctx context.Context)
 }
 
+// ComputerSettingsHook 定义配置层与 Computer Use 仲裁中枢之间的开关变更通知契约。
+type ComputerSettingsHook interface {
+	// OnComputerSettingsChanged 在本机桌面控制总开关或截图开关变更后通知下游立即执行收紧或吊销。
+	OnComputerSettingsChanged(ctx context.Context)
+}
+
 // PluginMcpEntry 描述由已启用插件托管并暴露给 MCP 网关的外部 MCP 服务器条目及其归属插件标识。
 type PluginMcpEntry struct {
 	Config   contracts.McpServerConfig // 插件声明的外部 MCP 服务器配置
@@ -69,6 +75,7 @@ type ConfigServiceHandler struct {
 	ephemeral               bool                                                           // 是否运行在 --ephemeral 临时边车模式（禁止绑定持久化中继）
 	hubHook                 HubRelayRuntimeHook                                            // 可选运行时 HubConnector 热重载与状态查询桥接
 	browserHooks            []BrowserSettingsHook                                          // 可选浏览器设置变更广播回调列表（支持 Cookie Store 与 Browser Bridge 共同订阅）
+	computerHooks           []ComputerSettingsHook                                         // 可选 Computer Use 设置变更广播回调列表
 	onConfigMutated         func()                                                         // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
 	onHarnessConfigMutated  func(corev1.HarnessKind)                                       // 可选引擎配置写后钩子（兼容按 HarnessKind 通知）
 	onProviderConfigMutated func(string)                                                   // 可选按 provider_id 精准通知 Registry 失效缓存与旧连接桶
@@ -108,6 +115,27 @@ func (h *ConfigServiceHandler) AddBrowserSettingsHook(hook BrowserSettingsHook) 
 	}
 	h.mcpHooksMu.Lock()
 	h.browserHooks = append(h.browserHooks, hook)
+	h.mcpHooksMu.Unlock()
+}
+
+// WithComputerSettingsHook 挂载 Computer Use 设置变更回调（多播追加，不覆写已有监听者）。
+func (h *ConfigServiceHandler) WithComputerSettingsHook(hook ComputerSettingsHook) *ConfigServiceHandler {
+	h.AddComputerSettingsHook(hook)
+	return h
+}
+
+// SetComputerSettingsHook 在装配阶段挂载 Computer Use 设置变更回调（内部委托多播追加）。
+func (h *ConfigServiceHandler) SetComputerSettingsHook(hook ComputerSettingsHook) {
+	h.AddComputerSettingsHook(hook)
+}
+
+// AddComputerSettingsHook 追加一个 Computer Use 设置变更监听者。
+func (h *ConfigServiceHandler) AddComputerSettingsHook(hook ComputerSettingsHook) {
+	if h == nil || hook == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.computerHooks = append(h.computerHooks, hook)
 	h.mcpHooksMu.Unlock()
 }
 
@@ -301,6 +329,14 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		patch.BrowserUseAllowedDomains = &hosts
 		browserMutated = true
 	}
+	computerMutated := false
+	if req.ComputerUseEnabled != nil || req.ComputerUseImagesEnabled != nil {
+		patch.ComputerUse = &contracts.ComputerUseConfig{
+			Enabled:       req.ComputerUseEnabled,
+			ImagesEnabled: req.ComputerUseImagesEnabled,
+		}
+		computerMutated = true
+	}
 
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
 		return nil, mapConfigError(err)
@@ -314,6 +350,16 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		for _, hook := range hooks {
 			if hook != nil {
 				hook.OnBrowserSettingsChanged(ctx)
+			}
+		}
+	}
+	if computerMutated {
+		h.mcpHooksMu.RLock()
+		hooks := append([]ComputerSettingsHook(nil), h.computerHooks...)
+		h.mcpHooksMu.RUnlock()
+		for _, hook := range hooks {
+			if hook != nil {
+				hook.OnComputerSettingsChanged(ctx)
 			}
 		}
 	}

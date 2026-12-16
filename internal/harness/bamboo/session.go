@@ -216,7 +216,7 @@ func (s *BambooSession) startTurn(ctx context.Context, input contracts.TurnInput
 
 	promptText := buildTurnPrompt(input)
 
-	go s.runTurnLoop(turnCtx, cancel, turnID, target, client, promptText, thoughtLevel, permMode)
+	go s.runTurnLoop(turnCtx, cancel, turnID, target, client, promptText, thoughtLevel, permMode, input.ComputerTurnAuth)
 
 	return contracts.TurnHandle{
 		TurnID:            turnID,
@@ -346,6 +346,7 @@ func (s *BambooSession) runTurnLoop(
 	promptText string,
 	thoughtLevel string,
 	permMode string,
+	computerAuth *contracts.ComputerTurnCredential,
 ) {
 	defer s.wg.Done()
 
@@ -384,7 +385,11 @@ func (s *BambooSession) runTurnLoop(
 	if toolOpts.ProposeRepoRename != nil && !platformai.NewRunner(s.cfgMgr).IsFeatureEnabled(turnCtx, platformai.FeatureProjectRename) {
 		toolOpts.ProposeRepoRename = nil
 	}
-	if tools := buildSessionTools(toolOpts); len(tools) > 0 {
+	tools := buildSessionTools(toolOpts)
+	if cuTools := buildComputerTurnTools(computerAuth); len(cuTools) > 0 {
+		tools = append(tools, cuTools...)
+	}
+	if len(tools) > 0 {
 		agentOpts = append(agentOpts, bambooagent.WithTools(tools...))
 	}
 
@@ -509,6 +514,9 @@ func (s *BambooSession) runTurnLoop(
 
 func (s *BambooSession) makePermissionHandler(turnID, permMode string) bambooagent.PermissionHandler {
 	return func(ctx context.Context, toolName string, input json.RawMessage) (bambooagent.PermissionResult, error) {
+		if strings.HasPrefix(toolName, computerToolPrefix) {
+			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "computer use confirmed locally on desktop"}, nil
+		}
 		if permMode == "yolo" {
 			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "yolo mode"}, nil
 		}

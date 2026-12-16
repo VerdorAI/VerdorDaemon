@@ -35,6 +35,7 @@ type approvalExecTask struct {
 	decision                      contracts.ApprovalDecision
 	resolvedRec                   *contracts.ApprovalRecord
 	harness                       contracts.HarnessSession
+	waitBeforeHarnessResolve      <-chan struct{} // 若存在审批期暂存的同轮插入，先等 SteerTurn 入队再放行审批（BUG 0147）
 	onResolveChildApproval        func(ctx context.Context, targetSessionID string, rec *contracts.ApprovalRecord, approvalID string, decision contracts.ApprovalDecision, clientID string)
 	onResolveMountApproval        func(ctx context.Context, approvalID string, decision contracts.ApprovalDecision) (bool, error)
 	onResolveChildHarnessApproval func(ctx context.Context, targetSessionID, approvalID string, decision contracts.ApprovalDecision) error
@@ -209,6 +210,14 @@ func (a *SessionActor) executeApprovalSideEffect(workerCtx context.Context, task
 					}
 				}
 			} else if task.harness != nil {
+				// BUG 0147: 若用户在审批未决期间提交了同轮插入，先等 SteerTurn 完成驱动入队再回写审批结果，
+				// 确保工具放行或拒绝后不会与下一小轮模型请求竞争漏过边界，同时审批期间从未提前触发引擎。
+				if task.waitBeforeHarnessResolve != nil {
+					select {
+					case <-task.waitBeforeHarnessResolve:
+					case <-execCtx.Done():
+					}
+				}
 				if err := task.harness.ResolveApproval(execCtx, task.approvalID, task.decision); err != nil {
 					execErr = err
 					return

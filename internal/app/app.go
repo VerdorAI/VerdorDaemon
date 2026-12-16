@@ -16,6 +16,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/browser"
+	"github.com/VerdorAI/VerdorDaemon/internal/computer"
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
@@ -143,6 +144,7 @@ type Runtime struct {
 	pluginBroker    *plugin.Broker                // 内置扩展插件经纪人（未覆盖 PluginServer 时初始化）
 	browserMgr      *browser.Manager              // Daemon 统一内置浏览器与受控唯一 Cookie 管理器
 	browserHub      *browser.ClientBridgeHub      // 在线桌面端 Browser Use 双向控制枢纽（design/0061）
+	computerHub     *computer.BridgeHub           // 在线桌面端 Computer Use 本机控制中枢（design/0062）
 	hubCtrl         *hubRelayController           // 可热重载的 VerdorHub 中继插件生命周期控制器
 
 	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
@@ -621,14 +623,26 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			}
 		},
 	})
+	computerHub := computer.NewBridgeHub(computer.BridgeHubOptions{
+		ConfigManager: r.deps.Config,
+		PublishNotice: func(payload any) {
+			if r.noticeBus != nil {
+				r.noticeBus.Publish(payload)
+			}
+		},
+		TurnStarter: &appComputerTurnStarter{pool: r.corePool},
+	})
 	r.mu.Lock()
 	r.browserMgr = browserMgr
 	r.browserHub = browserHub
+	r.computerHub = computerHub
 	r.mu.Unlock()
 	if r.corePool != nil {
 		r.corePool.SetBrowserBackend(browserHub)
+		r.corePool.SetComputerBackend(computerHub)
 	}
 	defer func() {
+		computerHub.RevokeAll(context.Background(), "daemon_shutdown")
 		browserHub.RevokeAll(context.Background(), "daemon_shutdown")
 		_ = browserMgr.Close()
 	}()
@@ -711,6 +725,11 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		setter.SetBrowserSettingsHook(browserMgr)
 		setter.SetBrowserSettingsHook(browserHub)
 	}
+	if setter, ok := cfgServer.(interface {
+		SetComputerSettingsHook(config.ComputerSettingsHook)
+	}); ok {
+		setter.SetComputerSettingsHook(computerHub)
+	}
 	projServer := r.deps.ProjectServer
 	if projServer == nil {
 		projServer = daemon.NewProjectServer(projectMgr, r.noticeBus, r.corePool)
@@ -786,6 +805,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	if r.mcpBridge != nil && r.corePool != nil {
 		r.mcpBridge.SetToolFilter(r.corePool.MCPToolFilter())
+	}
+	if issuer, ok := r.mcpBridge.(contracts.MCPTurnTokenIssuer); ok && issuer != nil && computerHub != nil {
+		computerHub.SetTokenIssuer(issuer)
 	}
 
 	// 将实时 MCP 连接池、插件托管 MCP 来源及热重载钩子统一注入 ConfigServiceHandler。
@@ -1024,6 +1046,24 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		}
 	}
 
+	if r.computerHub != nil {
+		computerProv, cErr := mcpbridge.NewComputerToolProvider(mcpbridge.ComputerToolProviderOptions{
+			Backend:       r.computerHub,
+			ConfigManager: r.deps.Config,
+		})
+		if cErr != nil {
+			return nil, nil, cErr
+		}
+		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
+			Name:     "computer",
+			Prefix:   mcpbridge.ComputerToolPrefix,
+			Provider: computerProv,
+			Executor: computerProv,
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+
 	approvalHook := mcpbridge.ToolApprovalHook(func(c context.Context, req contracts.MCPToolCallRequest, def contracts.MCPToolDefinition) (bool, string, error) {
 		if r.corePool == nil {
 			return false, "approval broker unavailable", nil
@@ -1065,6 +1105,41 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		return nil, nil, err
 	}
 	return srv, extPool, nil
+}
+
+type appComputerTurnStarter struct {
+	pool *daemon.DaemonCorePool
+}
+
+func (s *appComputerTurnStarter) StartComputerTurn(ctx context.Context, req computer.ComputerStartTurnInput) (computer.ComputerStartTurnResult, error) {
+	if s == nil || s.pool == nil {
+		return computer.ComputerStartTurnResult{}, contracts.ErrComputerUnavailable
+	}
+	res, err := s.pool.StartComputerTurn(ctx, daemon.StartComputerTurnRequest{
+		SessionID:         req.SessionID,
+		ClientCmdID:       req.ClientCmdID,
+		SubmitTurn:        req.SubmitTurn,
+		TargetAlias:       req.TargetAlias,
+		TargetFingerprint: req.TargetFingerprint,
+		OnTurnAllocated:   req.OnTurnAllocated,
+	})
+	if err != nil {
+		return computer.ComputerStartTurnResult{}, err
+	}
+	return computer.ComputerStartTurnResult{
+		TurnID: res.TurnID,
+		Seq:    res.Seq,
+	}, nil
+}
+
+func (r *Runtime) localComputerServer() corev1.ComputerServiceServer {
+	r.mu.RLock()
+	hub := r.computerHub
+	r.mu.RUnlock()
+	if hub == nil {
+		return nil
+	}
+	return daemon.NewComputerServer(hub)
 }
 
 func (r *Runtime) aggregateExternalMCPConfigs(ctx context.Context) ([]contracts.McpServerConfig, error) {

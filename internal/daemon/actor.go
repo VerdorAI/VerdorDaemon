@@ -52,6 +52,7 @@ type SessionActorConfig struct {
 	recaps                        *recapScheduler
 	DeliverySettings              func() (mergeSteering, mergeFollowUp bool)
 	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
+	OnComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string) // 受控 Computer Use 回合结算、中断或脱离时同步撤销租约与逐轮凭据的回调
 	RollbackFactory               contracts.RollbackCoordinatorFactory              // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
 	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                   // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
 	OnResolveMaxCheckpoints       func() int                                        // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
@@ -98,6 +99,7 @@ type SessionActor struct {
 	onWaitHibernateDone           func(ctx context.Context, sessionID string) error
 	recaps                        *recapScheduler
 	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)
+	onComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string)
 	onResolveMaxCheckpoints       func() int
 	onPurgeQueued                 func()
 	quotaObserver                 contracts.QuotaObserver
@@ -105,6 +107,7 @@ type SessionActor struct {
 	rollbackFactory               contracts.RollbackCoordinatorFactory
 	rollback                      contracts.SessionRollbackCoordinator
 	firstUserPromptFired          bool                     // 标记当前 Actor 是否已触发首轮用户消息回调（仅由 Actor 主循环独占读写）
+	firstPromptTitle              string                   // 与桌面首轮预览完全匹配的临时标题，仅供 Harness 接管
 	harness                       contracts.HarnessSession // 底层执行引擎会话驱动（由主循环写入，经 metaMu 同步供跨协程安全读取）
 	activeMCPToken                string                   // 当前活跃底层 Harness 对应的当次 MCP Token（仅由 Actor 主循环独占读写）
 
@@ -115,6 +118,9 @@ type SessionActor struct {
 	continuationOp         *inFlightContinuation                       // 当前正在进行中或待人工核对的跨渠道接续操作（仅由 Actor 主循环独占读写）
 	initialSkillsInjected  bool                                        // 标记无虚拟项目会话是否已完成首轮 Skill 索引提示（仅由 Actor 主循环读写）
 	turnUsageEmitted       bool                                        // 标记当前活跃回合是否已通过 UsageUpdated 完成计费增量记账，防止 TurnSettled 二次累加
+	activeComputerTurnID   string                                      // 当前活跃受控 Computer Use 回合 ID（非空时对未知/桌面工具启用 C5 强制脱敏）
+	computerToolCalls      map[string]string                           // 当前轮次已归类的 Computer Use 工具槽位映射（slot -> canonical tool name）
+	nonComputerToolCalls   map[string]bool                             // 当前轮次已确认非 Computer Use 的普通工具槽位集合
 	lastContextWindow      *contracts.ContextWindowSnapshot            // 当前会话最新校准的真实上下文窗口占用快照（与累计计费解耦）
 	delivery               actorDelivery                               // 仅由 loop 修改；快照从持久化事务读取。
 	harnessGen             uint64                                      // 底层 HarnessSession 代次号，用于隔离热重启/休眠时旧连接吐出的残留事件
@@ -332,6 +338,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onWaitHibernateDone:           cfg.OnWaitHibernateDone,
 		recaps:                        cfg.recaps,
 		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
+		onComputerTurnEnded:           cfg.OnComputerTurnEnded,
 		onResolveMaxCheckpoints:       cfg.OnResolveMaxCheckpoints,
 		onPurgeQueued:                 cfg.OnPurgeQueued,
 		quotaObserver:                 cfg.QuotaObserver,
@@ -344,6 +351,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		segmentCount:                  rec.SegmentCount,
 		continuationReadOnly:          cfg.ContinuationReadOnly,
 		activeToolCalls:               make(map[string]struct{}),
+		computerToolCalls:             make(map[string]string),
+		nonComputerToolCalls:          make(map[string]bool),
 		toolStartUnixMs:               make(map[string]int64),
 		boundApprovalToolCallIDs:      make(map[string]string),
 		harnessApprovalIDs:            make(map[string]struct{}),
@@ -863,7 +872,9 @@ func (a *SessionActor) SetProjectBinding(projectID, projectionDir string) {
 // UpdateTitleMirror 刷新活跃 Actor 缓存的会话标题镜像（不改变用户手工改名标记）。
 func (a *SessionActor) UpdateTitleMirror(title string) {
 	a.metaMu.Lock()
-	a.titleMirror = title
+	if !a.userRenamedMirror {
+		a.titleMirror = title
+	}
 	a.metaMu.Unlock()
 }
 
@@ -1179,6 +1190,7 @@ func (a *SessionActor) pumpHarnessEvents(segRef *atomic.Uint64, gen uint64, src 
 
 func (a *SessionActor) loop() {
 	defer func() {
+		a.endComputerTurn(context.Background(), a.activeComputerTurnID, "actor_closed")
 		a.stopWorkspaceSyncTimer()
 		a.finishReopenWaiter()
 		close(a.doneCh)

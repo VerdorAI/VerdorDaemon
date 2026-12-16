@@ -81,6 +81,7 @@ type SettingsConfig struct {
 	Update               *DaemonUpdateConfig              `json:"update,omitempty"`                 // 守护进程更新追踪频道与远端更新授权开关配置
 	Rollback             *RollbackConfig                  `json:"rollback,omitempty"`               // 单会话零损对话回退检查点保留窗口配置（硬上限 50，见 design/0040）
 	Browser              *BrowserConfig                   `json:"browser,omitempty"`                // 内置浏览器共享 Cookie 复用开关配置（见 design/0013、design/0015）
+	ComputerUse          *ComputerUseConfig               `json:"computer_use,omitempty"`           // 本机单窗口桌面控制与单窗截图开关配置（见 design/0062，默认关闭）
 }
 
 // ==============================
@@ -668,6 +669,7 @@ type SettingsPatch struct {
 	BrowserUseEnabled           *bool                     // 非 nil 时更新是否允许智能体控制内置浏览器（默认 true）
 	EnableFullCDPAccess         *bool                     // 非 nil 时更新开发者模式高级浏览器调试开关（默认 false）
 	BrowserUseAllowedDomains    *[]string                 // 非 nil 时整体替换免审批信任主机列表（空切片表示显式清空）
+	ComputerUse                 *ComputerUseConfig        // 非 nil 时局部更新本机桌面窗口控制总开关与截图开关（均默认 false）
 }
 
 // HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。

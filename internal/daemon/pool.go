@@ -130,6 +130,7 @@ type DaemonCorePool struct {
 	harnesses               contracts.HarnessProvider            // Harness 执行引擎提供者
 	plugins                 contracts.PluginToolRuntime          // 插件 AI 工具发现与执行运行时（受 mu 保护）
 	browserBackend          contracts.BrowserBackend             // 在线内置浏览器控制后端（受 mu 保护，会话清理时释放受控绑定）
+	computerBackend         contracts.ComputerBackend            // 在线本机 Computer Use 控制仲裁后端（受 mu 保护，仅本机 UDS 可达）
 	background              *background.BackgroundManager        // 后台 PTY 进程管理器
 	noticeBus               *NoticeBus                           // 守护进程全局通知总线
 	callbackBus             *CallbackBus                         // 守护进程纯内存瞬时回调总线
@@ -367,6 +368,102 @@ func (p *DaemonCorePool) BrowserBackend() contracts.BrowserBackend {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.browserBackend
+}
+
+// SetComputerBackend 注入本机 Computer Use 控制仲裁后端，用于受控回合调度、普通指令预票据失效与关闭清理。
+func (p *DaemonCorePool) SetComputerBackend(backend contracts.ComputerBackend) {
+	p.mu.Lock()
+	p.computerBackend = backend
+	p.mu.Unlock()
+}
+
+// ComputerBackend 返回当前注入的本机 Computer Use 控制仲裁后端；未注入时返回 nil。
+func (p *DaemonCorePool) ComputerBackend() contracts.ComputerBackend {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.computerBackend
+}
+
+// StartComputerTurnRequest 描述由本机 Computer Use 控制中枢发起受控顶层回合的入参。
+type StartComputerTurnRequest struct {
+	SessionID         string
+	ClientCmdID       string
+	SubmitTurn        *corev1.SubmitTurnCommand
+	TargetAlias       string
+	TargetFingerprint string
+	OnTurnAllocated   func(ctx context.Context, turnID, harnessKind string) (*contracts.ComputerTurnCredential, error)
+}
+
+// StartComputerTurnResult 描述受控 Computer Use 回合成功进入运行态后的回执。
+type StartComputerTurnResult struct {
+	TurnID string
+	Seq    uint64
+}
+
+// StartComputerTurn 在严格校验顶层会话、Bamboo 引擎与空闲边界后原子签发逐轮凭据并启动回合（C2）。
+func (p *DaemonCorePool) StartComputerTurn(ctx context.Context, req StartComputerTurnRequest) (StartComputerTurnResult, error) {
+	sessionID := strings.TrimSpace(req.SessionID)
+	clientCmdID := strings.TrimSpace(req.ClientCmdID)
+	if sessionID == "" || clientCmdID == "" || req.SubmitTurn == nil || req.OnTurnAllocated == nil {
+		return StartComputerTurnResult{}, status.Error(codes.InvalidArgument, "session_id, client_cmd_id, submit_turn, and onTurnAllocated are required")
+	}
+	if strings.TrimSpace(req.SubmitTurn.GetPrompt()) == "" && len(req.SubmitTurn.GetAttachments()) == 0 {
+		return StartComputerTurnResult{}, status.Error(codes.InvalidArgument, "prompt or attachments is required")
+	}
+	if p.isArchived(ctx, sessionID) {
+		return StartComputerTurnResult{}, mapDomainError(contracts.ErrComputerCallerUnauthorized)
+	}
+
+	actor, err := p.getOrRestoreActorWithMode(ctx, sessionID, restoreDormant)
+	if err != nil {
+		return StartComputerTurnResult{}, err
+	}
+	if actor.ParentSessionID() != "" || actor.SubSessionDepth() > 0 {
+		return StartComputerTurnResult{}, mapDomainError(contracts.ErrComputerCallerUnauthorized)
+	}
+	if actor.HarnessKind() != corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+		return StartComputerTurnResult{}, mapDomainError(contracts.ErrUnsupported)
+	}
+	if actor.IsContinuationReadOnly() {
+		return StartComputerTurnResult{}, status.Error(codes.FailedPrecondition, "session is read-only during continuation recovery")
+	}
+	if actor.ActiveTurnID() != "" {
+		return StartComputerTurnResult{}, mapDomainError(contracts.ErrComputerBusy)
+	}
+
+	subCtx := withComputerTurnSubmission(ctx, &computerTurnSubmission{
+		targetAlias:       strings.TrimSpace(req.TargetAlias),
+		targetFingerprint: strings.TrimSpace(req.TargetFingerprint),
+		onTurnAllocated:   req.OnTurnAllocated,
+	})
+	resp, err := p.sendSessionCommandAs(subCtx, &corev1.SendSessionCommandRequest{
+		SessionId:   sessionID,
+		ClientCmdId: clientCmdID,
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: req.SubmitTurn,
+		},
+	}, ClientIdentity{
+		ID:   "desktop-computer-use",
+		Kind: "desktop",
+	})
+	if err != nil {
+		return StartComputerTurnResult{}, err
+	}
+	return StartComputerTurnResult{
+		TurnID: resp.GetTurnId(),
+		Seq:    resp.GetSeq(),
+	}, nil
+}
+
+func (p *DaemonCorePool) revokeComputerTurn(ctx context.Context, sessionID, turnID, reason string) {
+	if cb := p.ComputerBackend(); cb != nil {
+		cb.RevokeTurn(ctx, sessionID, turnID, reason)
+	}
+	if bridge := p.MCPBridge(); bridge != nil {
+		if issuer, ok := bridge.(contracts.MCPTurnTokenIssuer); ok && issuer != nil {
+			issuer.RevokeComputerTurnToken(sessionID, turnID)
+		}
+	}
 }
 
 // SetProjectManager 动态挂载或替换虚拟项目管理器，并自动向其注册活跃写锁检查回调。
@@ -669,6 +766,9 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 		p.purgeWorker.Stop()
 	}
 
+	if cb := p.ComputerBackend(); cb != nil {
+		cb.RevokeAll(ctx, "daemon_pool_close")
+	}
 	p.externalApprovals.CancelAll(status.Error(codes.Unavailable, "daemon shutting down"))
 
 	bridge := p.MCPBridge()
@@ -1007,6 +1107,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		InitialOpenContinuation:       openContOp,
 		recaps:                        p.recaps,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
+		OnComputerTurnEnded:           p.revokeComputerTurn,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
 		DeliverySettings:              p.deliverySettings,
@@ -1335,7 +1436,7 @@ func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, first
 }
 
 // applyAutoSessionTitleIfDefault 仅在会话未被用户手工重命名且仍为默认占位标题时写入自动标题，
-// 保持 user_renamed = false，不阻断后续来自引擎或用户的合法标题更新。
+// 保持 user_renamed = false，用户仍可随时改名。
 func (p *DaemonCorePool) applyAutoSessionTitleIfDefault(ctx context.Context, sessionID, titleVal string) {
 	if p == nil || p.store == nil || titleVal == "" {
 		return
@@ -1345,7 +1446,7 @@ func (p *DaemonCorePool) applyAutoSessionTitleIfDefault(ctx context.Context, ses
 		return
 	}
 	if err := p.store.UpdateSessionBasicMetadata(ctx, sessionID, contracts.SessionBasicMetadataUpdate{
-		Title: &titleVal,
+		Title: &titleVal, TitleSource: contracts.SessionTitleSourceBamboo, ExpectedTitle: rec.Title,
 	}); err != nil {
 		return
 	}

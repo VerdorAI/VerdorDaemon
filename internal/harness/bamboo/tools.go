@@ -1,9 +1,12 @@
 package bamboo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -55,6 +58,217 @@ func buildSessionTools(opts contracts.OpenSessionOptions) []bambootool.Tool {
 	}
 
 	return tools
+}
+
+// ==============================
+// 逐轮受限 Computer Use Loopback 工具桥接（C2/C5）
+// ==============================
+
+const computerToolPrefix = "verdor_computer_"
+
+type computerBridgeTool struct {
+	name        string
+	description string
+	schema      bambootool.InputSchema
+	concurrency bool
+	endpointURL string
+	token       string
+	httpClient  *http.Client
+}
+
+func buildComputerTurnTools(auth *contracts.ComputerTurnCredential) []bambootool.Tool {
+	if auth == nil || strings.TrimSpace(auth.Token) == "" || strings.TrimSpace(auth.EndpointURL) == "" {
+		return nil
+	}
+	client := &http.Client{}
+	endpoint := strings.TrimSpace(auth.EndpointURL)
+	token := auth.Token
+
+	return []bambootool.Tool{
+		&computerBridgeTool{
+			name:        "verdor_computer_status",
+			description: "查询本轮授权桌面窗口租约当前控制状态",
+			schema: bambootool.InputSchema{
+				Type: "object",
+			},
+			concurrency: true,
+			endpointURL: endpoint,
+			token:       token,
+			httpClient:  client,
+		},
+		&computerBridgeTool{
+			name:        "verdor_computer_observe",
+			description: "读取当前已授权桌面窗口的语义无障碍树快照（Bamboo 文本模式固定禁用截图传输）",
+			schema: bambootool.InputSchema{
+				Type: "object",
+				Properties: map[string]bambootool.PropertyDef{
+					"image": {
+						Type:        "boolean",
+						Description: "Bamboo 纯文本上下文固定强制禁用图像回传（保留兼容性参数）",
+					},
+				},
+			},
+			concurrency: false,
+			endpointURL: endpoint,
+			token:       token,
+			httpClient:  client,
+		},
+		&computerBridgeTool{
+			name:        "verdor_computer_act",
+			description: "对最新一次 observe 快照中的指定控件执行单次语义动作（press 或 set_value）",
+			schema: bambootool.InputSchema{
+				Type: "object",
+				Properties: map[string]bambootool.PropertyDef{
+					"snapshot": {Type: "string", Description: "最近一次 observe 返回的快照标识"},
+					"ref":      {Type: "string", Description: "目标控件引用标识"},
+					"action":   {Type: "string", Description: "动作类型：仅允许 press 或 set_value"},
+					"value":    {Type: "string", Description: "当 action=set_value 时必填的目标文本值；action=press 时禁止提供"},
+				},
+				Required: []string{"snapshot", "ref", "action"},
+			},
+			concurrency: false,
+			endpointURL: endpoint,
+			token:       token,
+			httpClient:  client,
+		},
+		&computerBridgeTool{
+			name:        "verdor_computer_release",
+			description: "主动释放本轮单窗口桌面控制租约",
+			schema: bambootool.InputSchema{
+				Type: "object",
+			},
+			concurrency: false,
+			endpointURL: endpoint,
+			token:       token,
+			httpClient:  client,
+		},
+	}
+}
+
+func (t *computerBridgeTool) IsConcurrencySafe() bool { return t.concurrency }
+
+func (t *computerBridgeTool) Info() bambootool.ToolInfo {
+	return bambootool.ToolInfo{
+		Name:               t.name,
+		Description:        t.description,
+		Parameters:         t.schema,
+		MaxResultSizeChars: 32000,
+	}
+}
+
+func (t *computerBridgeTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
+	if strings.TrimSpace(t.endpointURL) == "" || t.token == "" || t.httpClient == nil {
+		return &bambootool.ToolResult{Content: "computer turn credentials unavailable", IsError: true}, nil
+	}
+
+	rawArgs := strings.TrimSpace(string(input))
+	if rawArgs == "" || rawArgs == "null" {
+		rawArgs = "{}"
+	}
+	// C5 硬门禁：bamboo-agent v0.0.2 ToolResult 仅为纯文本，无法隔离原始图片字节，
+	// 因此调用 verdor_computer_observe 时必须强制降级 image=false，绝不将图片拉入 Bamboo 文本历史。
+	if t.name == "verdor_computer_observe" {
+		var obj map[string]any
+		if json.Unmarshal([]byte(rawArgs), &obj) == nil && obj != nil {
+			if _, hasImage := obj["image"]; hasImage {
+				obj["image"] = false
+				if b, err := json.Marshal(obj); err == nil {
+					rawArgs = string(b)
+				}
+			}
+		}
+	}
+
+	var argsRaw json.RawMessage = json.RawMessage("{}")
+	if json.Valid([]byte(rawArgs)) {
+		argsRaw = json.RawMessage(rawArgs)
+	}
+
+	reqBody, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      t.name,
+			"arguments": argsRaw,
+		},
+	})
+	if err != nil {
+		return &bambootool.ToolResult{Content: sanitizeComputerToolError(err.Error(), t.token), IsError: true}, nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpointURL, bytes.NewReader(reqBody))
+	if err != nil {
+		return &bambootool.ToolResult{Content: sanitizeComputerToolError(err.Error(), t.token), IsError: true}, nil
+	}
+	req.Header.Set("Authorization", "Bearer "+t.token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := t.httpClient.Do(req)
+	if err != nil {
+		return &bambootool.ToolResult{Content: sanitizeComputerToolError(err.Error(), t.token), IsError: true}, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return &bambootool.ToolResult{
+			Content: fmt.Sprintf("computer tool %s unauthorized or rejected (http %d)", t.name, resp.StatusCode),
+			IsError: true,
+		}, nil
+	}
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return &bambootool.ToolResult{Content: sanitizeComputerToolError(err.Error(), t.token), IsError: true}, nil
+	}
+
+	var rpcResp struct {
+		Result *struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(bodyBytes, &rpcResp); err != nil {
+		return &bambootool.ToolResult{Content: "invalid computer mcp bridge response", IsError: true}, nil
+	}
+	if rpcResp.Error != nil {
+		return &bambootool.ToolResult{
+			Content: sanitizeComputerToolError(rpcResp.Error.Message, t.token),
+			IsError: true,
+		}, nil
+	}
+	if rpcResp.Result == nil {
+		return &bambootool.ToolResult{Content: "empty computer mcp bridge result", IsError: true}, nil
+	}
+
+	var texts []string
+	for _, blk := range rpcResp.Result.Content {
+		if blk.Type == "text" && blk.Text != "" {
+			texts = append(texts, blk.Text)
+		}
+	}
+	outText := strings.Join(texts, "\n")
+	if outText == "" {
+		outText = "{}"
+	}
+	return &bambootool.ToolResult{
+		Content: sanitizeComputerToolError(outText, t.token),
+		IsError: rpcResp.Result.IsError,
+	}, nil
+}
+
+func sanitizeComputerToolError(msg, secretToken string) string {
+	if secretToken == "" || msg == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, secretToken, "[REDACTED]")
 }
 
 // workspaceListDirTool 使用 Go 1.24+ os.OpenRoot 安全列举工作区目录，严防路径与软链逃逸。

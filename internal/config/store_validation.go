@@ -76,6 +76,10 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"startupTimeoutSec":             {},
 	"toolTimeoutSec":                {},
 	"toolApprovalOverrides":         {},
+	"computerUse":                   {},
+	"computerUseEnabled":            {},
+	"computerUseImagesEnabled":      {},
+	"imagesEnabled":                 {},
 }
 
 func isForbiddenCamelKey(key string) bool {
@@ -105,7 +109,7 @@ func validateSettingsRawJSON(raw map[string]any) error {
 			return fmt.Errorf("%w: settings.json key %q must be snake_case", contracts.ErrConfigInvalid, k)
 		}
 		switch k {
-		case "direct", "hub", "bamboo_capabilities", "harness_pool", "update", "rollback", "browser":
+		case "direct", "hub", "bamboo_capabilities", "harness_pool", "update", "rollback", "browser", "computer_use":
 			if obj, ok := v.(map[string]any); ok {
 				if err := validateNoForbiddenCamelCase(obj, k, nil); err != nil {
 					return err

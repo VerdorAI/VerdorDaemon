@@ -49,3 +49,45 @@ func IsRemoteOrigin(ctx context.Context) bool {
 		return false
 	}
 }
+
+// ==============================
+// 本机连接对端内核凭据与图形登录会话校验上下文（C3）
+// ==============================
+
+// LocalPeerInfo 记录在本地监听握手期从操作系统内核及活动登录会话提取的对端进程归属证明。
+// 必须严格由底层监听器注入，绝不信任对端请求头或客户端自报。
+type LocalPeerInfo struct {
+	Verified                 bool   // 是否已通过当前内核 UID/PID 归属校验
+	PID                      int32  // 对端操作系统进程 ID
+	UID                      uint32 // 对端有效用户 ID（Unix）
+	GID                      uint32 // 对端有效主组 ID（Unix）
+	Username                 string // 对端用户名或 SID
+	ExecutablePath           string // 从 OS 内核查询到的对端可执行文件路径（非 argv[0]）
+	ProcessCommand           string // 辅助诊断进程名/命令行（禁止打印凭据）
+	GraphicalSessionVerified bool   // 是否已核实对端处于本机非远程的活动图形登录会话中
+	SessionType              string // "macos_aqua" | "windows_console" | "linux_x11" | "linux_wayland" | ""
+	ScreenLocked             bool   // 校验瞬间当前图形桌面是否处于锁屏态
+	RejectReason             string // 验证失败时记录的结构化拒绝原因
+}
+
+type localPeerInfoContextKey struct{}
+
+// WithLocalPeerInfo 向 ctx 注入在本地传输握手阶段采集的 [LocalPeerInfo]。
+func WithLocalPeerInfo(ctx context.Context, info LocalPeerInfo) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, localPeerInfoContextKey{}, info)
+}
+
+// LocalPeerInfoFromContext 从 ctx 提取本机对端核验信息；未经过本地凭据握手时返回零值与 false。
+func LocalPeerInfoFromContext(ctx context.Context) (LocalPeerInfo, bool) {
+	if ctx == nil {
+		return LocalPeerInfo{}, false
+	}
+	v, ok := ctx.Value(localPeerInfoContextKey{}).(LocalPeerInfo)
+	if !ok {
+		return LocalPeerInfo{}, false
+	}
+	return v, true
+}

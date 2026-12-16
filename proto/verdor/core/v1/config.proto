@@ -171,6 +171,8 @@ message GetConfigSummaryResponse {
   optional bool browser_use_enabled = 27;
   optional bool enable_full_cdp_access = 28;
   BrowserAllowedDomains browser_use_allowed_domains = 29;
+  optional bool computer_use_enabled = 30;
+  optional bool computer_use_images_enabled = 31;
 }
 
 message UpdateSettingsRequest {
@@ -193,6 +195,8 @@ message UpdateSettingsRequest {
   optional bool browser_use_enabled = 17;
   optional bool enable_full_cdp_access = 18;
   BrowserAllowedDomains browser_use_allowed_domains = 19;
+  optional bool computer_use_enabled = 20;
+  optional bool computer_use_images_enabled = 21;
 }
 
 message UpdateSettingsResponse {

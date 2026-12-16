@@ -1034,6 +1034,8 @@ type GetConfigSummaryResponse struct {
 	BrowserUseEnabled         *bool                  `protobuf:"varint,27,opt,name=browser_use_enabled,json=browserUseEnabled,proto3,oneof" json:"browser_use_enabled,omitempty"`
 	EnableFullCdpAccess       *bool                  `protobuf:"varint,28,opt,name=enable_full_cdp_access,json=enableFullCdpAccess,proto3,oneof" json:"enable_full_cdp_access,omitempty"`
 	BrowserUseAllowedDomains  *BrowserAllowedDomains `protobuf:"bytes,29,opt,name=browser_use_allowed_domains,json=browserUseAllowedDomains,proto3" json:"browser_use_allowed_domains,omitempty"`
+	ComputerUseEnabled        *bool                  `protobuf:"varint,30,opt,name=computer_use_enabled,json=computerUseEnabled,proto3,oneof" json:"computer_use_enabled,omitempty"`
+	ComputerUseImagesEnabled  *bool                  `protobuf:"varint,31,opt,name=computer_use_images_enabled,json=computerUseImagesEnabled,proto3,oneof" json:"computer_use_images_enabled,omitempty"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -1271,6 +1273,20 @@ func (x *GetConfigSummaryResponse) GetBrowserUseAllowedDomains() *BrowserAllowed
 	return nil
 }
 
+func (x *GetConfigSummaryResponse) GetComputerUseEnabled() bool {
+	if x != nil && x.ComputerUseEnabled != nil {
+		return *x.ComputerUseEnabled
+	}
+	return false
+}
+
+func (x *GetConfigSummaryResponse) GetComputerUseImagesEnabled() bool {
+	if x != nil && x.ComputerUseImagesEnabled != nil {
+		return *x.ComputerUseImagesEnabled
+	}
+	return false
+}
+
 type UpdateSettingsRequest struct {
 	state                       protoimpl.MessageState    `protogen:"open.v1"`
 	DefaultProvider             *string                   `protobuf:"bytes,1,opt,name=default_provider,json=defaultProvider,proto3,oneof" json:"default_provider,omitempty"`
@@ -1292,6 +1308,8 @@ type UpdateSettingsRequest struct {
 	BrowserUseEnabled           *bool                     `protobuf:"varint,17,opt,name=browser_use_enabled,json=browserUseEnabled,proto3,oneof" json:"browser_use_enabled,omitempty"`
 	EnableFullCdpAccess         *bool                     `protobuf:"varint,18,opt,name=enable_full_cdp_access,json=enableFullCdpAccess,proto3,oneof" json:"enable_full_cdp_access,omitempty"`
 	BrowserUseAllowedDomains    *BrowserAllowedDomains    `protobuf:"bytes,19,opt,name=browser_use_allowed_domains,json=browserUseAllowedDomains,proto3" json:"browser_use_allowed_domains,omitempty"`
+	ComputerUseEnabled          *bool                     `protobuf:"varint,20,opt,name=computer_use_enabled,json=computerUseEnabled,proto3,oneof" json:"computer_use_enabled,omitempty"`
+	ComputerUseImagesEnabled    *bool                     `protobuf:"varint,21,opt,name=computer_use_images_enabled,json=computerUseImagesEnabled,proto3,oneof" json:"computer_use_images_enabled,omitempty"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -1457,6 +1475,20 @@ func (x *UpdateSettingsRequest) GetBrowserUseAllowedDomains() *BrowserAllowedDom
 		return x.BrowserUseAllowedDomains
 	}
 	return nil
+}
+
+func (x *UpdateSettingsRequest) GetComputerUseEnabled() bool {
+	if x != nil && x.ComputerUseEnabled != nil {
+		return *x.ComputerUseEnabled
+	}
+	return false
+}
+
+func (x *UpdateSettingsRequest) GetComputerUseImagesEnabled() bool {
+	if x != nil && x.ComputerUseImagesEnabled != nil {
+		return *x.ComputerUseImagesEnabled
+	}
+	return false
 }
 
 type UpdateSettingsResponse struct {
@@ -4474,7 +4506,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\aenabled\x18\b \x01(\bR\aenabled\"-\n" +
 	"\x15BrowserAllowedDomains\x12\x14\n" +
 	"\x05hosts\x18\x01 \x03(\tR\x05hosts\"\x19\n" +
-	"\x17GetConfigSummaryRequest\"\xaf\r\n" +
+	"\x17GetConfigSummaryRequest\"\xe3\x0e\n" +
 	"\x18GetConfigSummaryResponse\x12)\n" +
 	"\x10default_provider\x18\x01 \x01(\tR\x0fdefaultProvider\x12#\n" +
 	"\rdefault_model\x18\x02 \x01(\tR\fdefaultModel\x124\n" +
@@ -4506,9 +4538,13 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x0fmerge_follow_up\x18\x1a \x01(\bR\rmergeFollowUp\x123\n" +
 	"\x13browser_use_enabled\x18\x1b \x01(\bH\x00R\x11browserUseEnabled\x88\x01\x01\x128\n" +
 	"\x16enable_full_cdp_access\x18\x1c \x01(\bH\x01R\x13enableFullCdpAccess\x88\x01\x01\x12d\n" +
-	"\x1bbrowser_use_allowed_domains\x18\x1d \x01(\v2%.verdor.core.v1.BrowserAllowedDomainsR\x18browserUseAllowedDomainsB\x16\n" +
+	"\x1bbrowser_use_allowed_domains\x18\x1d \x01(\v2%.verdor.core.v1.BrowserAllowedDomainsR\x18browserUseAllowedDomains\x125\n" +
+	"\x14computer_use_enabled\x18\x1e \x01(\bH\x02R\x12computerUseEnabled\x88\x01\x01\x12B\n" +
+	"\x1bcomputer_use_images_enabled\x18\x1f \x01(\bH\x03R\x18computerUseImagesEnabled\x88\x01\x01B\x16\n" +
 	"\x14_browser_use_enabledB\x19\n" +
-	"\x17_enable_full_cdp_access\"\xeb\v\n" +
+	"\x17_enable_full_cdp_accessB\x17\n" +
+	"\x15_computer_use_enabledB\x1e\n" +
+	"\x1c_computer_use_images_enabled\"\x9f\r\n" +
 	"\x15UpdateSettingsRequest\x12.\n" +
 	"\x10default_provider\x18\x01 \x01(\tH\x00R\x0fdefaultProvider\x88\x01\x01\x12(\n" +
 	"\rdefault_model\x18\x02 \x01(\tH\x01R\fdefaultModel\x88\x01\x01\x129\n" +
@@ -4531,7 +4567,9 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x0fmerge_follow_up\x18\x10 \x01(\bH\x0eR\rmergeFollowUp\x88\x01\x01\x123\n" +
 	"\x13browser_use_enabled\x18\x11 \x01(\bH\x0fR\x11browserUseEnabled\x88\x01\x01\x128\n" +
 	"\x16enable_full_cdp_access\x18\x12 \x01(\bH\x10R\x13enableFullCdpAccess\x88\x01\x01\x12d\n" +
-	"\x1bbrowser_use_allowed_domains\x18\x13 \x01(\v2%.verdor.core.v1.BrowserAllowedDomainsR\x18browserUseAllowedDomainsB\x13\n" +
+	"\x1bbrowser_use_allowed_domains\x18\x13 \x01(\v2%.verdor.core.v1.BrowserAllowedDomainsR\x18browserUseAllowedDomains\x125\n" +
+	"\x14computer_use_enabled\x18\x14 \x01(\bH\x11R\x12computerUseEnabled\x88\x01\x01\x12B\n" +
+	"\x1bcomputer_use_images_enabled\x18\x15 \x01(\bH\x12R\x18computerUseImagesEnabled\x88\x01\x01B\x13\n" +
 	"\x11_default_providerB\x10\n" +
 	"\x0e_default_modelB\x19\n" +
 	"\x17_default_thinking_levelB\x15\n" +
@@ -4548,7 +4586,9 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x0f_merge_steeringB\x12\n" +
 	"\x10_merge_follow_upB\x16\n" +
 	"\x14_browser_use_enabledB\x19\n" +
-	"\x17_enable_full_cdp_access\"\xbb\x01\n" +
+	"\x17_enable_full_cdp_accessB\x17\n" +
+	"\x15_computer_use_enabledB\x1e\n" +
+	"\x1c_computer_use_images_enabled\"\xbb\x01\n" +
 	"\x16UpdateSettingsResponse\x12B\n" +
 	"\asummary\x18\x01 \x01(\v2(.verdor.core.v1.GetConfigSummaryResponseR\asummary\x12\x18\n" +
 	"\aapplied\x18\x02 \x01(\bR\aapplied\x12\x1a\n" +

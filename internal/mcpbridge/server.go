@@ -19,6 +19,7 @@ import (
 var (
 	_ contracts.MCPBridge              = (*Server)(nil)
 	_ contracts.MCPBridgeTokenObserver = (*Server)(nil)
+	_ contracts.MCPTurnTokenIssuer     = (*Server)(nil)
 )
 
 // ==============================
@@ -156,6 +157,43 @@ func (s *Server) Authenticate(token string) (string, bool) {
 	return s.tokens.authenticate(token)
 }
 
+// AuthenticateContext 校验 Bearer Token 并解析出包含作用域与轮次绑定信息的完整上下文。
+func (s *Server) AuthenticateContext(token string) (contracts.MCPCallAuthContext, bool) {
+	return s.tokens.authenticateContext(token)
+}
+
+// IssueComputerTurnToken 为指定顶层 Computer Use 回合签发一次性逐轮令牌，绝不影响会话常规令牌（C2）。
+func (s *Server) IssueComputerTurnToken(binding contracts.ComputerTurnTokenBinding) (contracts.ComputerTurnCredential, error) {
+	s.mu.RLock()
+	closed := s.closed
+	endpoint := s.endpointURL
+	s.mu.RUnlock()
+
+	if closed {
+		return contracts.ComputerTurnCredential{}, fmt.Errorf("%w: mcp bridge server is closed", contracts.ErrPreconditionFailed)
+	}
+
+	tok, err := s.tokens.issueComputerTurn(binding)
+	if err != nil {
+		return contracts.ComputerTurnCredential{}, err
+	}
+	return contracts.ComputerTurnCredential{
+		Token:       tok,
+		EndpointURL: endpoint,
+		Binding:     binding,
+	}, nil
+}
+
+// RevokeComputerTurnToken 立即吊销指定 (sessionID, turnID) 的逐轮桌面控制令牌。
+func (s *Server) RevokeComputerTurnToken(sessionID, turnID string) {
+	s.tokens.revokeComputerTurn(sessionID, turnID)
+}
+
+// RevokeSessionComputerTurnTokens 立即吊销指定会话名下全部逐轮桌面控制令牌，保留常规会话令牌。
+func (s *Server) RevokeSessionComputerTurnTokens(sessionID string) {
+	s.tokens.revokeSessionComputerTurns(sessionID)
+}
+
 // SetToolFilter 线程安全地注册或替换会话级动态工具过滤函数（nil 表示不做额外过滤）。
 func (s *Server) SetToolFilter(fn contracts.MCPToolFilterFunc) {
 	s.mu.Lock()
@@ -275,19 +313,20 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeUnauthorized(w)
 		return
 	}
-	sessionID, authed := s.Authenticate(token)
+	authCtx, authed := s.AuthenticateContext(token)
 	if !authed {
 		writeUnauthorized(w)
 		return
 	}
+	authedReq := r.WithContext(contracts.WithMCPCallAuth(r.Context(), authCtx))
 
-	switch r.Method {
+	switch authedReq.Method {
 	case http.MethodGet:
-		s.handleSSEStream(w, r)
+		s.handleSSEStream(w, authedReq)
 	case http.MethodDelete:
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodPost:
-		s.handleJSONRPCPost(w, r, sessionID, token)
+		s.handleJSONRPCPost(w, authedReq, authCtx, token)
 	default:
 		w.Header().Set("Allow", "GET, POST, DELETE")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -328,7 +367,7 @@ func (s *Server) handleSSEStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleJSONRPCPost(w http.ResponseWriter, r *http.Request, sessionID, token string) {
+func (s *Server) handleJSONRPCPost(w http.ResponseWriter, r *http.Request, authCtx contracts.MCPCallAuthContext, token string) {
 	limited := io.LimitReader(r.Body, maxRPCRequestBytes+1)
 	rawBody, err := io.ReadAll(limited)
 	if err != nil {
@@ -379,9 +418,9 @@ func (s *Server) handleJSONRPCPost(w http.ResponseWriter, r *http.Request, sessi
 			Result:  map[string]any{},
 		})
 	case "tools/list":
-		s.handleToolsList(w, r.Context(), req, sessionID, token)
+		s.handleToolsList(w, r.Context(), req, authCtx, token)
 	case "tools/call":
-		s.handleToolsCall(w, r.Context(), req, sessionID, token)
+		s.handleToolsCall(w, r.Context(), req, authCtx, token)
 	default:
 		writeJSONRPC(w, http.StatusOK, jsonRPCResponse{
 			JSONRPC: "2.0",
@@ -439,8 +478,8 @@ type mcpToolWireItem struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-func (s *Server) handleToolsList(w http.ResponseWriter, ctx context.Context, req jsonRPCRequest, sessionID, token string) {
-	tools, err := s.filteredToolsForSession(ctx, sessionID)
+func (s *Server) handleToolsList(w http.ResponseWriter, ctx context.Context, req jsonRPCRequest, authCtx contracts.MCPCallAuthContext, token string) {
+	tools, err := s.filteredToolsForSession(ctx, authCtx)
 	if err != nil {
 		writeJSONRPC(w, http.StatusOK, jsonRPCResponse{
 			JSONRPC: "2.0",
@@ -474,7 +513,7 @@ func (s *Server) handleToolsList(w http.ResponseWriter, ctx context.Context, req
 	})
 }
 
-func (s *Server) handleToolsCall(w http.ResponseWriter, ctx context.Context, req jsonRPCRequest, sessionID, token string) {
+func (s *Server) handleToolsCall(w http.ResponseWriter, ctx context.Context, req jsonRPCRequest, authCtx contracts.MCPCallAuthContext, token string) {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments,omitempty"`
@@ -497,9 +536,8 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, ctx context.Context, req
 		return
 	}
 
-	// 双重过滤防绕过：校验目标工具存在且通过当前会话的 MCPToolFilterFunc，防止模型绕过 tools/list 盲调被裁剪工具。
-	// 当路由器支持按目标工具精确解析时，绝不因调用内置工具而触发无关外部 MCP 池全量重扫。
-	permitted, err := s.isToolAllowedForSession(ctx, sessionID, params.Name)
+	// 双重过滤防绕过：校验目标工具存在且通过当前会话与作用域过滤，防止模型绕过 tools/list 盲调越权工具。
+	permitted, err := s.isToolAllowedForSession(ctx, authCtx, params.Name)
 	if err != nil {
 		writeJSONRPC(w, http.StatusOK, jsonRPCResponse{
 			JSONRPC: "2.0",
@@ -524,11 +562,12 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, ctx context.Context, req
 		argsJSON = trimmed
 	}
 
-	// 红线：仅使用经 Bearer Token 鉴权解析出的 sessionID，完全忽略入参中任何自报字段。
+	// 红线：仅使用经 Bearer Token 鉴权解析出的 sessionID 与 authCtx，完全忽略入参中任何自报字段。
 	callRes, callErr := s.router.CallTool(ctx, contracts.MCPToolCallRequest{
-		SessionID:     sessionID,
+		SessionID:     authCtx.SessionID,
 		ToolName:      params.Name,
 		ArgumentsJSON: argsJSON,
+		Auth:          &authCtx,
 	})
 	if callErr != nil {
 		if strings.TrimSpace(callRes.Content) == "" && len(callRes.Contents) == 0 {
@@ -594,8 +633,8 @@ func serializeMCPContentBlocks(res contracts.MCPToolCallResult) []map[string]any
 	return out
 }
 
-func (s *Server) filteredToolsForSession(ctx context.Context, sessionID string) ([]contracts.MCPToolDefinition, error) {
-	tools, err := s.router.ListTools(ctx, sessionID)
+func (s *Server) filteredToolsForSession(ctx context.Context, authCtx contracts.MCPCallAuthContext) ([]contracts.MCPToolDefinition, error) {
+	tools, err := s.router.ListTools(ctx, authCtx.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -605,17 +644,29 @@ func (s *Server) filteredToolsForSession(ctx context.Context, sessionID string) 
 	s.mu.RUnlock()
 
 	if filter != nil {
-		tools = filter(ctx, sessionID, tools)
+		tools = filter(ctx, authCtx.SessionID, tools)
+	}
+	if authCtx.Scope == contracts.MCPTokenScopeComputerTurn {
+		scoped := make([]contracts.MCPToolDefinition, 0, len(tools))
+		for _, t := range tools {
+			if strings.HasPrefix(t.Name, ComputerToolPrefix) {
+				scoped = append(scoped, t)
+			}
+		}
+		return scoped, nil
 	}
 	return tools, nil
 }
 
-func (s *Server) isToolAllowedForSession(ctx context.Context, sessionID, toolName string) (bool, error) {
+func (s *Server) isToolAllowedForSession(ctx context.Context, authCtx contracts.MCPCallAuthContext, toolName string) (bool, error) {
+	if authCtx.Scope == contracts.MCPTokenScopeComputerTurn && !strings.HasPrefix(toolName, ComputerToolPrefix) {
+		return false, nil
+	}
 	type singleToolResolver interface {
 		ResolveTool(ctx context.Context, sessionID, toolName string) (contracts.MCPToolDefinition, bool, error)
 	}
 	if resolver, ok := s.router.(singleToolResolver); ok {
-		def, found, err := resolver.ResolveTool(ctx, sessionID, toolName)
+		def, found, err := resolver.ResolveTool(ctx, authCtx.SessionID, toolName)
 		if err != nil {
 			return false, err
 		}
@@ -628,7 +679,7 @@ func (s *Server) isToolAllowedForSession(ctx context.Context, sessionID, toolNam
 		if filter == nil {
 			return true, nil
 		}
-		kept := filter(ctx, sessionID, []contracts.MCPToolDefinition{def})
+		kept := filter(ctx, authCtx.SessionID, []contracts.MCPToolDefinition{def})
 		for _, k := range kept {
 			if k.Name == toolName {
 				return true, nil
@@ -637,7 +688,7 @@ func (s *Server) isToolAllowedForSession(ctx context.Context, sessionID, toolNam
 		return false, nil
 	}
 
-	allowedTools, err := s.filteredToolsForSession(ctx, sessionID)
+	allowedTools, err := s.filteredToolsForSession(ctx, authCtx)
 	if err != nil {
 		return false, err
 	}

@@ -1,0 +1,203 @@
+syntax = "proto3";
+
+package verdor.core.v1;
+
+import "verdor/core/v1/session.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
+
+// ComputerService coordinates local-only single-window Computer Use sessions
+// between the verified Desktop main process and VerdorDaemon.
+service ComputerService {
+  // Desktop Electron main process attaches over local UDS / Named Pipe only.
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc AttachComputerClient(stream ComputerClientFrame) returns (stream ComputerDaemonFrame);
+
+  // Query local-only Computer Use capability and active lease status.
+  rpc GetComputerControlStatus(GetComputerControlStatusRequest) returns (GetComputerControlStatusResponse);
+}
+
+enum ComputerControlState {
+  COMPUTER_CONTROL_STATE_UNSPECIFIED = 0;
+  COMPUTER_CONTROL_STATE_IDLE = 1;
+  COMPUTER_CONTROL_STATE_ACTIVE = 2;
+  COMPUTER_CONTROL_STATE_AWAITING_CONFIRMATION = 3;
+  COMPUTER_CONTROL_STATE_PAUSED_BY_HUMAN = 4;
+  COMPUTER_CONTROL_STATE_STOPPED = 5;
+  COMPUTER_CONTROL_STATE_UNKNOWN = 6;
+}
+
+enum ComputerDeliveryOutcome {
+  COMPUTER_DELIVERY_OUTCOME_UNSPECIFIED = 0;
+  COMPUTER_DELIVERY_OUTCOME_NOT_DISPATCHED = 1;
+  COMPUTER_DELIVERY_OUTCOME_DISPATCHED = 2;
+  COMPUTER_DELIVERY_OUTCOME_UNKNOWN = 3;
+}
+
+enum ComputerActionKind {
+  COMPUTER_ACTION_KIND_UNSPECIFIED = 0;
+  COMPUTER_ACTION_KIND_PRESS = 1;
+  COMPUTER_ACTION_KIND_SET_VALUE = 2;
+}
+
+message ComputerCapabilities {
+  string platform = 1;
+  string arch = 2;
+  string session_type = 3;
+  string helper_version = 4;
+  bool semantic_read = 5;
+  bool semantic_write = 6;
+  bool single_window_image = 7;
+  bool overlay_positioning = 8;
+  bool independent_stop_ready = 9;
+  bool human_input_detection = 10;
+  repeated string missing_requirements = 11;
+  string signing_subject = 12;
+}
+
+message ComputerClientHello {
+  uint32 protocol_version = 1;
+  string client_id = 2;
+  uint64 connection_generation = 3;
+  ComputerCapabilities capabilities = 4;
+  string desktop_executable_path = 5;
+  string desktop_version = 6;
+}
+
+message ComputerClientHeartbeat {
+  uint64 connection_generation = 1;
+  string active_lease_id = 2;
+  uint64 control_epoch = 3;
+  ComputerControlState state = 4;
+  bool independent_stop_ready = 5;
+  bool screen_locked = 6;
+}
+
+message ComputerPrepareTurnRequest {
+  string prepare_id = 1;
+  string session_id = 2;
+  string client_cmd_id = 3;
+  string target_alias = 4;
+  string target_fingerprint = 5;
+  string content_digest_sha256 = 6;
+  uint32 idle_timeout_ms = 7;
+  uint32 hard_timeout_ms = 8;
+}
+
+message ComputerPrepareTurnResponse {
+  string prepare_id = 1;
+  bool ok = 2;
+  string commit_ticket = 3;
+  uint32 expires_in_ms = 4;
+  string error_code = 5;
+  string error_message = 6;
+}
+
+message ComputerStartTurnRequest {
+  string start_id = 1;
+  string session_id = 2;
+  string client_cmd_id = 3;
+  string commit_ticket = 4;
+  SubmitTurnCommand submit_turn = 5;
+  bool local_lock_acquired = 6;
+  bool independent_stop_ready = 7;
+  bool visible_indicator_ready = 8;
+}
+
+message ComputerStartTurnResponse {
+  string start_id = 1;
+  bool ok = 2;
+  string lease_id = 3;
+  string turn_id = 4;
+  uint64 control_epoch = 5;
+  uint64 seq = 6;
+  string error_code = 7;
+  string error_message = 8;
+}
+
+message ComputerLeaseStateUpdate {
+  string lease_id = 1;
+  string session_id = 2;
+  string turn_id = 3;
+  uint64 control_epoch = 4;
+  ComputerControlState state = 5;
+  string reason = 6;
+  bool target_alive = 7;
+}
+
+message ComputerCommandRequest {
+  string request_id = 1;
+  string lease_id = 2;
+  string session_id = 3;
+  string turn_id = 4;
+  uint64 control_epoch = 5;
+  string operation = 6;
+  string payload_json = 7;
+  uint32 remaining_ms = 8;
+  bool include_image = 9;
+}
+
+message ComputerCancelCommand {
+  string request_id = 1;
+  string lease_id = 2;
+  string reason = 3;
+}
+
+message ComputerRevokeLease {
+  string lease_id = 1;
+  string session_id = 2;
+  string turn_id = 3;
+  string reason = 4;
+}
+
+message ComputerCommandResponse {
+  string request_id = 1;
+  string lease_id = 2;
+  uint64 control_epoch = 3;
+  bool ok = 4;
+  ComputerDeliveryOutcome delivery = 5;
+  string error_code = 6;
+  string error_message = 7;
+  string result_json = 8;
+  bytes image_png = 9;
+  string image_mime_type = 10;
+}
+
+message ComputerClientFrame {
+  oneof payload {
+    ComputerClientHello hello = 1;
+    ComputerClientHeartbeat heartbeat = 2;
+    ComputerPrepareTurnRequest prepare_turn = 3;
+    ComputerStartTurnRequest start_turn = 4;
+    ComputerLeaseStateUpdate lease_state = 5;
+    ComputerCommandResponse command_response = 6;
+  }
+}
+
+message ComputerDaemonFrame {
+  oneof payload {
+    ComputerPrepareTurnResponse prepare_turn_response = 1;
+    ComputerStartTurnResponse start_turn_response = 2;
+    ComputerCommandRequest command_request = 3;
+    ComputerCancelCommand cancel_command = 4;
+    ComputerRevokeLease revoke_lease = 5;
+  }
+}
+
+message GetComputerControlStatusRequest {
+  string session_id = 1;
+}
+
+message GetComputerControlStatusResponse {
+  bool computer_use_enabled = 1;
+  bool images_enabled = 2;
+  bool local_client_attached = 3;
+  ComputerCapabilities capabilities = 4;
+  string active_lease_id = 5;
+  string active_session_id = 6;
+  string active_turn_id = 7;
+  ComputerControlState state = 8;
+  uint64 control_epoch = 9;
+  string target_alias = 10;
+}

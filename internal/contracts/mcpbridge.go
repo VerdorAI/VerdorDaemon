@@ -1,6 +1,9 @@
 package contracts
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // ==============================
 // verdor-mcp-bridge 网关标识与环境变量常量
@@ -67,12 +70,59 @@ type MCPToolDefinition struct {
 	Source           string // 工具来源分类："builtin" | "plugin" | "external_mcp"
 }
 
+// MCPTokenScope 区分会话级常规 MCP Token 与单轮顶层 Computer Use 专用凭据（C2）。
+type MCPTokenScope string
+
+const (
+	// MCPTokenScopeSession 为标准会话作用域 MCP 令牌（不可调用 Computer Use 工具）。
+	MCPTokenScopeSession MCPTokenScope = "session"
+	// MCPTokenScopeComputerTurn 为单轮顶层执行通道专用 MCP 令牌。
+	MCPTokenScopeComputerTurn MCPTokenScope = "computer_turn"
+)
+
+// MCPCallAuthContext 保存经 Loopback MCP 网关校验后解析出的调用归属上下文。
+type MCPCallAuthContext struct {
+	SessionID            string        // 真实受管会话 ID
+	Scope                MCPTokenScope // 令牌作用域（session 或 computer_turn）
+	TurnID               string        // 仅 Scope == computer_turn 时绑定真实轮次 ID
+	LeaseID              string        // 仅 Scope == computer_turn 时绑定真实桌面占用 ID
+	ConnectionGeneration uint64        // 绑定的 Desktop 本地连接代际
+	ControlEpoch         uint64        // 绑定的本机控制代次
+	Caller               string        // 授权调用通道标识
+}
+
+type mcpCallAuthContextKey struct{}
+
+// WithMCPCallAuth 将网关鉴权后的 [MCPCallAuthContext] 写入上下文。
+func WithMCPCallAuth(ctx context.Context, auth MCPCallAuthContext) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(string(auth.Scope)) == "" {
+		auth.Scope = MCPTokenScopeSession
+	}
+	return context.WithValue(ctx, mcpCallAuthContextKey{}, auth)
+}
+
+// MCPCallAuthFromContext 从上下文读取网关鉴权上下文；未注入时返回零值与 false。
+func MCPCallAuthFromContext(ctx context.Context) (MCPCallAuthContext, bool) {
+	if ctx == nil {
+		return MCPCallAuthContext{}, false
+	}
+	v, ok := ctx.Value(mcpCallAuthContextKey{}).(MCPCallAuthContext)
+	if !ok || strings.TrimSpace(v.SessionID) == "" {
+		return MCPCallAuthContext{}, false
+	}
+	return v, true
+}
+
 // MCPToolCallRequest 封装经网关鉴权后转发至路由器的单次工具调用请求。
-// SessionID 必须来自 Token 查表结果，绝不信任模型入参自报。
+// SessionID 与 Auth 必须来自 Token 查表结果，绝不信任模型入参自报。
 type MCPToolCallRequest struct {
-	SessionID     string // 经网关 Token 鉴权解析出的真实会话 ID
-	ToolName      string // 目标工具限定名
-	ArgumentsJSON string // 模型传入的 JSON 对象参数字符串
+	SessionID     string              // 经网关 Token 鉴权解析出的真实会话 ID
+	ToolName      string              // 目标工具限定名
+	ArgumentsJSON string              // 模型传入的 JSON 对象参数字符串
+	Auth          *MCPCallAuthContext // 可选：经网关查表填充的调用归属详情（nil 时回退 session 级）
 }
 
 // MCPContentBlock 表示单条结构化 MCP 工具返回内容块（文本或图像，design/0061）。
@@ -137,4 +187,15 @@ type MCPBridge interface {
 
 	// Close 优雅关闭网关监听并吊销所有活动会话令牌。
 	Close(ctx context.Context) error
+}
+
+// MCPTurnTokenIssuer 为 [MCPBridge] 提供可选的逐轮 Computer Use 专用高熵凭据签发与吊销接口（C2）。
+// 签发或吊销单轮凭据绝不覆盖同一会话现有的常规会话 MCP Token。
+type MCPTurnTokenIssuer interface {
+	// IssueComputerTurnToken 为已绑定的单轮顶层执行通道签发独立高熵 Bearer Token。
+	IssueComputerTurnToken(binding ComputerTurnTokenBinding) (ComputerTurnCredential, error)
+	// RevokeComputerTurnToken 立即吊销指定会话与轮次的专用桌面控制令牌。
+	RevokeComputerTurnToken(sessionID, turnID string)
+	// RevokeSessionComputerTurnTokens 立即吊销指定会话名下所有单轮桌面控制令牌。
+	RevokeSessionComputerTurnTokens(sessionID string)
 }

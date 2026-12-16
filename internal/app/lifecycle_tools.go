@@ -50,6 +50,7 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 		// 常驻套接字遵守绝不盲删公共路径约束；临时边车仅在设备号与 inode 仍归属自身时清理临时套接字。
 		UnlinkOwnOnClose: r.deps.Ephemeral,
 		Services:         svcs,
+		LocalComputer:    r.localComputerServer(),
 		Requires:         []ctxkey.Key{pluginKeyRuntimeCore},
 	})
 	if err := baseApp.RegisterWorker(udsInfo, udsFactory); err != nil {

@@ -267,6 +267,19 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 			cfg.Browser.BrowserUseAllowedDomain = &cleaned
 		}
 	}
+	if patch.ComputerUse != nil {
+		if cfg.ComputerUse == nil {
+			cfg.ComputerUse = &contracts.ComputerUseConfig{}
+		}
+		if patch.ComputerUse.Enabled != nil {
+			v := *patch.ComputerUse.Enabled
+			cfg.ComputerUse.Enabled = &v
+		}
+		if patch.ComputerUse.ImagesEnabled != nil {
+			v := *patch.ComputerUse.ImagesEnabled
+			cfg.ComputerUse.ImagesEnabled = &v
+		}
+	}
 
 	if err := validateSettingsStruct(cfg); err != nil {
 		return nil, err

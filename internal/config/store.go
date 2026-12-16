@@ -276,6 +276,8 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 	browserUseEnabled := contracts.ResolveBrowserUseEnabled(settingsCfg.Browser)
 	enableFullCDP := contracts.ResolveEnableFullCDPAccess(settingsCfg.Browser)
 	allowedDomains := contracts.ResolveBrowserUseAllowedDomains(settingsCfg.Browser)
+	computerUseEnabled := contracts.ResolveComputerUseEnabled(settingsCfg.ComputerUse)
+	computerUseImagesEnabled := contracts.ResolveComputerUseImagesEnabled(settingsCfg.ComputerUse)
 	resp := &corev1.GetConfigSummaryResponse{
 		BambooAssistanceSupported:   true,
 		DefaultProvider:             settingsCfg.DefaultProvider,
@@ -295,6 +297,8 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		BrowserUseEnabled:           &browserUseEnabled,
 		EnableFullCdpAccess:         &enableFullCDP,
 		BrowserUseAllowedDomains:    &corev1.BrowserAllowedDomains{Hosts: allowedDomains},
+		ComputerUseEnabled:          &computerUseEnabled,
+		ComputerUseImagesEnabled:    &computerUseImagesEnabled,
 	}
 
 	if settingsCfg.Direct != nil {

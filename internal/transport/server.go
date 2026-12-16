@@ -46,12 +46,14 @@ type Services struct {
 
 // UDSPluginConfig 描述绑定到原子 UDS 监听器的 bamboo-base xGrpc Worker 插件配置。
 type UDSPluginConfig struct {
-	Key              ctxkey.Key          // 可选自定义插件键；无效时默认使用 [PluginKeyUDS]
-	SocketPath       string              // 目标 Unix Domain Socket 绝对路径
-	UnlinkOwnOnClose bool                // 关闭时是否在 inode 仍归属本监听器时删除套接字文件
-	Services         Services            // 待注册的 gRPC 服务实现集合
-	Requires         []ctxkey.Key        // 前置依赖插件键列表
-	OnListen         func(addr net.Addr) // 监听器绑定成功后的可选回调，接收最终监听地址
+	Key               ctxkey.Key                 // 可选自定义插件键；无效时默认使用 [PluginKeyUDS]
+	SocketPath        string                     // 目标 Unix Domain Socket 绝对路径
+	UnlinkOwnOnClose  bool                       // 关闭时是否在 inode 仍归属本监听器时删除套接字文件
+	Services          Services                   // 待注册的公共 gRPC 服务实现集合
+	LocalComputer     corev1.ComputerServiceServer // 仅限本机端点暴露的 ComputerService（严禁加入 Services/RegisterAllServices）
+	LocalPeerVerifier LocalPeerSessionVerifier   // 可选本机对端内核/图形会话校验器（默认 DefaultLocalPeerSessionVerifier）
+	Requires          []ctxkey.Key               // 前置依赖插件键列表
+	OnListen          func(addr net.Addr)        // 监听器绑定成功后的可选回调，接收最终监听地址
 }
 
 // DirectTLSPluginConfig 描述绑定到强制 TLS 1.3 TCP 监听器的 bamboo-base xGrpc Worker 插件配置。
@@ -162,9 +164,9 @@ func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() applicati
 		xGrpc.WithKey(key),
 		xGrpc.WithName("VerdorGRPC_UDS"),
 		xGrpc.WithReflection(false),
-		xGrpc.WithServerOptions(DefaultServerOptions()...),
-		xGrpc.WithUnaryInterceptors(RecoveryUnaryInterceptor(), OriginUnaryInterceptor(OriginLocalUDS)),
-		xGrpc.WithStreamInterceptors(RecoveryStreamInterceptor(), OriginStreamInterceptor(OriginLocalUDS)),
+		xGrpc.WithServerOptions(append(DefaultServerOptions(), grpc.Creds(NewLocalPeerCredentials(cfg.LocalPeerVerifier)))...),
+		xGrpc.WithUnaryInterceptors(RecoveryUnaryInterceptor(), OriginUnaryInterceptor(OriginLocalUDS), LocalPeerUnaryInterceptor()),
+		xGrpc.WithStreamInterceptors(RecoveryStreamInterceptor(), OriginStreamInterceptor(OriginLocalUDS), LocalPeerStreamInterceptor()),
 		xGrpc.WithListenerFactory(func(_ context.Context) (net.Listener, error) {
 			ln, err := ListenLocalEndpoint(cfg.SocketPath, UDSListenOptions{
 				UnlinkOwnOnClose: cfg.UnlinkOwnOnClose,
@@ -179,6 +181,9 @@ func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() applicati
 		}),
 		xGrpc.WithService(func(_ context.Context, s *grpc.Server) {
 			RegisterAllServices(s, cfg.Services)
+			if cfg.LocalComputer != nil {
+				corev1.RegisterComputerServiceServer(s, cfg.LocalComputer)
+			}
 		}),
 	}
 	if len(cfg.Requires) > 0 {

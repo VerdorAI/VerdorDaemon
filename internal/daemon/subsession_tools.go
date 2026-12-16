@@ -133,7 +133,7 @@ func (p *DaemonCorePool) MCPToolFilter() contracts.MCPToolFilterFunc {
 		}
 		filtered := make([]contracts.MCPToolDefinition, 0, len(tools))
 		for _, t := range tools {
-			if isSubSessionOrchestrationTool(t.Name) {
+			if isSubSessionOrchestrationTool(t.Name) || isComputerToolName(t.Name) {
 				continue
 			}
 			filtered = append(filtered, t)

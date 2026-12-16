@@ -37,6 +37,7 @@ const (
 	CanonicalEventQuotaObserved            CanonicalEventKind = "quota_observed"             // 活跃会话旁路捕获到的上游订阅配额快照（仅更新配额管理器与缓存，不写入消息流）。
 	CanonicalEventTurnAccepted             CanonicalEventKind = "turn_accepted"              // 内部生命周期事件：驱动已收到目标对首轮输入的明确接纳回执（不落盘 events 表，供跨渠道接续原子换段）。
 	CanonicalEventToolEditProgress         CanonicalEventKind = "tool_edit_progress"         // 纯内存瞬时编辑进度事件：由 SessionActor 经 CallbackService 推送，绝不落盘 SQLite 或占用 WatchSession 序。
+	CanonicalEventSteerConsumed            CanonicalEventKind = "steer_consumed"             // 内部生命周期事件：原生支持同轮插入的驱动已于 ReAct 小轮完整结束后、下一次模型调用前实际消费了插入消息（BUG 0147）。
 )
 
 // ToolEditProgressSnapshot 描述长耗时文件写入/编辑类工具在参数流式生成期间的节流进度快照。
@@ -86,12 +87,13 @@ type TurnAttachment struct {
 
 // TurnInput 表示向 [HarnessSession] 提交的单轮用户输入。
 type TurnInput struct {
-	TurnID        string           // 守护进程分配的当前回合 ID
-	Prompt        string           // 用户输入文本提示词
-	Mentions      []string         // 解析并随回合附带的工作区文件引用路径列表
-	Attachments   []TurnAttachment // 随回合附带的多模态图片与外部文件链接列表
-	ModelProvider string           // 可选的本回合临时覆盖模型提供商 ID
-	ModelID       string           // 可选的本回合临时覆盖模型 ID
+	TurnID           string                  // 守护进程分配的当前回合 ID
+	Prompt           string                  // 用户输入文本提示词
+	Mentions         []string                // 解析并随回合附带的工作区文件引用路径列表
+	Attachments      []TurnAttachment        // 随回合附带的多模态图片与外部文件链接列表
+	ModelProvider    string                  // 可选的本回合临时覆盖模型提供商 ID
+	ModelID          string                  // 可选的本回合临时覆盖模型 ID
+	ComputerTurnAuth *ComputerTurnCredential `json:"-"` // 仅限受控单轮顶层通道的一次性 Computer Use 凭据（C2）
 }
 
 // PreparedTurn 将可持久化的模型标识与仅供本轮使用的启动函数分离，不向消息层暴露凭据。
