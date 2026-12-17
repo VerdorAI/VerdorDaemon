@@ -62,11 +62,12 @@ type ComputerTurnStarter interface {
 
 // BridgeHubOptions 配置 BridgeHub 的全部外部依赖。
 type BridgeHubOptions struct {
-	ConfigManager contracts.ConfigManager
-	PublishNotice func(any)
-	Clock         Clock
-	TurnStarter   ComputerTurnStarter
-	TokenIssuer   contracts.MCPTurnTokenIssuer
+	ConfigManager        contracts.ConfigManager
+	PublishNotice        func(any)
+	OnAllowedAppsChanged func()
+	Clock                Clock
+	TurnStarter          ComputerTurnStarter
+	TokenIssuer          contracts.MCPTurnTokenIssuer
 }
 
 // ==============================
@@ -107,6 +108,7 @@ type activeComputerLease struct {
 	controlEpoch         uint64
 	caller               string
 	harnessKind          string
+	appID                string
 	targetAlias          string
 	targetFingerprint    string
 	state                contracts.ComputerControlState
@@ -166,9 +168,10 @@ type terminatedLeaseRecord struct {
 // BridgeHub 实现本机唯一可信桌面客户端的 UDS 双向控制流、预检票据、单窗口租约与逐轮调用仲裁。
 // 实现 contracts.ComputerBackend 与 config.ComputerSettingsHook 语义。
 type BridgeHub struct {
-	cfgMgr        contracts.ConfigManager
-	publishNotice func(any)
-	clock         Clock
+	cfgMgr               contracts.ConfigManager
+	publishNotice        func(any)
+	onAllowedAppsChanged func()
+	clock                Clock
 
 	mu                     sync.Mutex
 	turnStarter            ComputerTurnStarter
@@ -178,6 +181,8 @@ type BridgeHub struct {
 	nextControlEpoch       uint64
 	nextStateRevision      uint64
 	startingTurnSessionID  string
+	bindingSessionID       string
+	controlPending         map[string]*pendingOperation
 	tickets                map[string]*preparedTicket
 	sessionInvalidationSeq map[string]uint64
 	activeLease            *activeComputerLease
@@ -196,9 +201,11 @@ func NewBridgeHub(opts BridgeHubOptions) *BridgeHub {
 	return &BridgeHub{
 		cfgMgr:                 opts.ConfigManager,
 		publishNotice:          opts.PublishNotice,
+		onAllowedAppsChanged:   opts.OnAllowedAppsChanged,
 		clock:                  clk,
 		turnStarter:            opts.TurnStarter,
 		tokenIssuer:            opts.TokenIssuer,
+		controlPending:         make(map[string]*pendingOperation),
 		tickets:                make(map[string]*preparedTicket),
 		sessionInvalidationSeq: make(map[string]uint64),
 		terminatedLeases:       make(map[string]terminatedLeaseRecord),
@@ -219,11 +226,23 @@ func (h *BridgeHub) SetTokenIssuer(issuer contracts.MCPTurnTokenIssuer) {
 	h.mu.Unlock()
 }
 
-// OnComputerSettingsChanged 响应宿主机配置变更；当总开关被关闭时立即撤销全部占用与预检票据。
+// OnComputerSettingsChanged 响应宿主机配置变更；当总开关被关闭时立即撤销全部占用与预检票据，
+// 当当前受控窗口所属软件已从已授权软件白名单移除时亦立即撤销该活跃租约。
 func (h *BridgeHub) OnComputerSettingsChanged(ctx context.Context) {
 	if !h.isComputerUseEnabled(ctx) {
 		h.RevokeAll(ctx, "computer_use_disabled")
+		return
 	}
+	allowed := h.allowedAppsSet(ctx)
+	var effects []revocationEffect
+	h.mu.Lock()
+	if h.activeLease != nil && !h.activeLease.revoked && h.activeLease.appID != "" {
+		if _, ok := allowed[h.activeLease.appID]; !ok {
+			effects = h.revokeActiveLeaseLocked("app_authorization_revoked", contracts.ErrComputerStopped, contracts.ComputerControlStateStopped)
+		}
+	}
+	h.mu.Unlock()
+	h.applyRevocationEffects(ctx, effects)
 }
 
 // Capabilities 返回当前已连接桌面客户端上报的能力声明拷贝；未连接时返回 nil。
@@ -240,6 +259,7 @@ func (h *BridgeHub) Capabilities() *corev1.ComputerCapabilities {
 func (h *BridgeHub) Status(ctx context.Context, auth contracts.MCPCallAuthContext) contracts.ComputerStatusSummary {
 	enabled := h.isComputerUseEnabled(ctx)
 	imagesEnabled := h.areImagesEnabled(ctx)
+	allowedApps := h.allowedApps(ctx)
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -250,6 +270,7 @@ func (h *BridgeHub) Status(ctx context.Context, auth contracts.MCPCallAuthContex
 		LocalClientAttached: h.activeClient != nil && !h.activeClient.isClosed(),
 		ControlEpoch:        h.nextControlEpoch,
 		State:               contracts.ComputerControlStateIdle,
+		AllowedApps:         allowedApps,
 	}
 	if h.activeClient != nil && h.activeClient.capabilities != nil && len(h.activeClient.capabilities.GetMissingRequirements()) > 0 {
 		summary.MissingRequirements = append([]string(nil), h.activeClient.capabilities.GetMissingRequirements()...)
@@ -270,14 +291,19 @@ func (h *BridgeHub) Status(ctx context.Context, auth contracts.MCPCallAuthContex
 	return summary
 }
 
-// VerifyTurnCaller 校验调用方持有的凭据是否严格匹配当前活跃租约（C2）。
-// Bamboo 使用逐轮专用凭据；外部顶层 Harness 使用绑定真实会话 ID 的会话级 MCP 凭据，
-// 且仅在该会话持有活跃中的非 Bamboo 桌面控制租约时放行。
+// VerifyTurnCaller 校验调用方凭据归属：
+// - 存在活跃租约时，仅匹配租约持有者放行（保持跨会话隔离与 Bamboo/Session C2 隔离）；
+// - 无活跃租约且无未结算人工接管暂停时，放行顶层外部会话凭据（Session）与自主逐轮凭据（auto:*），
+//   允许模型按需执行 status / list_windows / select_window / open_app；
+// - 传统固定租约逐轮凭据仍严格匹配当前活跃租约（保持向后兼容）。
 func (h *BridgeHub) VerifyTurnCaller(ctx context.Context, auth contracts.MCPCallAuthContext) error {
 	if !h.isComputerUseEnabled(ctx) {
 		return contracts.ErrComputerUseDisabled
 	}
-	if auth.Scope != contracts.MCPTokenScopeComputerTurn && auth.Scope != contracts.MCPTokenScopeSession {
+	if strings.TrimSpace(auth.SessionID) == "" {
+		return contracts.ErrComputerCallerUnauthorized
+	}
+	if auth.Scope != contracts.MCPTokenScopeSession && auth.Scope != contracts.MCPTokenScopeComputerTurn {
 		return contracts.ErrComputerCallerUnauthorized
 	}
 
@@ -287,6 +313,9 @@ func (h *BridgeHub) VerifyTurnCaller(ctx context.Context, auth contracts.MCPCall
 	if h.activeLease == nil {
 		if err, ok := h.lookupTerminatedLeaseErrLocked(auth); ok {
 			return err
+		}
+		if auth.Scope == contracts.MCPTokenScopeSession || (auth.Scope == contracts.MCPTokenScopeComputerTurn && isAutonomousTurnAuth(auth)) {
+			return nil
 		}
 		slog.Warn("computer.verify", "reason", "no_active_lease", "scope", auth.Scope)
 		return contracts.ErrComputerCallerUnauthorized
@@ -1062,7 +1091,7 @@ func (h *BridgeHub) completeStartTurn(
 // 工具操作执行与接管/断连精确判定（C1/C2/C5）
 // ==============================
 
-// ExecuteOperation 在校验本轮绑定凭据、租约状态与单请求串行后执行 status/observe/act/release。
+// ExecuteOperation 在校验调用方归属后执行 status/list_windows/select_window/open_app/observe/act/release。
 func (h *BridgeHub) ExecuteOperation(ctx context.Context, params contracts.ComputerToolCallParams) (contracts.ComputerToolCallOutcome, error) {
 	if !h.isComputerUseEnabled(ctx) {
 		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUseDisabled
@@ -1070,26 +1099,32 @@ func (h *BridgeHub) ExecuteOperation(ctx context.Context, params contracts.Compu
 	if params.Auth.Scope != contracts.MCPTokenScopeComputerTurn && params.Auth.Scope != contracts.MCPTokenScopeSession {
 		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerCallerUnauthorized
 	}
-
-	lease, err := h.lookupAuthorizedLease(params.Auth)
-	if err != nil {
-		return contracts.ComputerToolCallOutcome{}, err
-	}
-
-	select {
-	case <-lease.readyCh:
-	case <-lease.revokeCh:
-		return contracts.ComputerToolCallOutcome{}, h.leaseStopErr(lease)
-	case <-ctx.Done():
-		return contracts.ComputerToolCallOutcome{}, ctx.Err()
+	if strings.TrimSpace(params.Auth.SessionID) == "" {
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerCallerUnauthorized
 	}
 
 	switch params.Operation {
 	case "status":
-		return h.executeStatusOperation(ctx, params.Auth, lease)
-	case "release":
-		return h.executeReleaseOperation(ctx, params.Auth, lease)
-	case "observe", "act":
+		return h.executeAutonomousStatus(ctx, params.Auth)
+	case "list_windows":
+		return h.executeListWindows(ctx, params.Auth)
+	case "select_window", "open_app":
+		return h.executeSelectOrOpenWindow(ctx, params)
+	case "release", "observe", "act":
+		lease, err := h.lookupAuthorizedLease(params.Auth)
+		if err != nil {
+			return contracts.ComputerToolCallOutcome{}, err
+		}
+		select {
+		case <-lease.readyCh:
+		case <-lease.revokeCh:
+			return contracts.ComputerToolCallOutcome{}, h.leaseStopErr(lease)
+		case <-ctx.Done():
+			return contracts.ComputerToolCallOutcome{}, ctx.Err()
+		}
+		if params.Operation == "release" {
+			return h.executeReleaseOperation(ctx, params.Auth, lease)
+		}
 		return h.executeRemoteOperation(ctx, params, lease)
 	default:
 		return contracts.ComputerToolCallOutcome{}, fmt.Errorf("%w: unknown computer operation %q", contracts.ErrUnsupported, params.Operation)
@@ -1104,12 +1139,433 @@ func (h *BridgeHub) lookupAuthorizedLease(auth contracts.MCPCallAuthContext) (*a
 		if err, ok := h.lookupTerminatedLeaseErrLocked(auth); ok {
 			return nil, err
 		}
+		if auth.Scope == contracts.MCPTokenScopeSession || isAutonomousTurnAuth(auth) {
+			return nil, contracts.ErrComputerNoActiveWindow
+		}
 		return nil, contracts.ErrComputerCallerUnauthorized
 	}
 	if !matchesLeaseAuth(h.activeLease, auth) {
+		if auth.Scope == contracts.MCPTokenScopeSession || isAutonomousTurnAuth(auth) {
+			return nil, contracts.ErrComputerBusy
+		}
 		return nil, contracts.ErrComputerCallerUnauthorized
 	}
 	return h.activeLease, nil
+}
+
+func (h *BridgeHub) executeAutonomousStatus(ctx context.Context, auth contracts.MCPCallAuthContext) (contracts.ComputerToolCallOutcome, error) {
+	// 传统固定租约令牌保持既有严格校验语义。
+	if auth.Scope == contracts.MCPTokenScopeComputerTurn && !isAutonomousTurnAuth(auth) {
+		lease, err := h.lookupAuthorizedLease(auth)
+		if err != nil {
+			return contracts.ComputerToolCallOutcome{}, err
+		}
+		select {
+		case <-lease.readyCh:
+		case <-lease.revokeCh:
+			return contracts.ComputerToolCallOutcome{}, h.leaseStopErr(lease)
+		case <-ctx.Done():
+			return contracts.ComputerToolCallOutcome{}, ctx.Err()
+		}
+		return h.executeStatusOperation(ctx, auth, lease)
+	}
+
+	allowedApps := h.allowedApps(ctx)
+	imagesEnabled := h.areImagesEnabled(ctx)
+
+	h.mu.Lock()
+	if !h.isComputerUseEnabled(ctx) {
+		h.mu.Unlock()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUseDisabled
+	}
+	if h.activeLease == nil {
+		if err, ok := h.lookupTerminatedLeaseErrLocked(auth); ok {
+			h.mu.Unlock()
+			return contracts.ComputerToolCallOutcome{}, err
+		}
+	}
+	if h.activeLease != nil && !h.activeLease.revoked {
+		if !matchesLeaseAuth(h.activeLease, auth) {
+			h.mu.Unlock()
+			return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerCallerUnauthorized
+		}
+		lease := h.activeLease
+		h.mu.Unlock()
+		select {
+		case <-lease.readyCh:
+		case <-lease.revokeCh:
+			return contracts.ComputerToolCallOutcome{}, h.leaseStopErr(lease)
+		case <-ctx.Done():
+			return contracts.ComputerToolCallOutcome{}, ctx.Err()
+		}
+		return h.executeStatusOperation(ctx, auth, lease)
+	}
+
+	clientAttached := h.activeClient != nil && !h.activeClient.isClosed()
+	busyByOther := h.activeLease != nil && !h.activeLease.revoked && h.activeLease.sessionID != auth.SessionID
+	var platform, sessionType string
+	var missingReqs []string
+	if h.activeClient != nil && h.activeClient.capabilities != nil {
+		platform = h.activeClient.capabilities.GetPlatform()
+		sessionType = h.activeClient.capabilities.GetSessionType()
+		missingReqs = append([]string(nil), h.activeClient.capabilities.GetMissingRequirements()...)
+	}
+	h.mu.Unlock()
+
+	if allowedApps == nil {
+		allowedApps = []string{}
+	}
+	payload := struct {
+		ComputerUseEnabled  bool                           `json:"computer_use_enabled"`
+		LocalClientAttached bool                           `json:"local_client_attached"`
+		ImagesEnabled       bool                           `json:"images_enabled"`
+		WindowBound         bool                           `json:"window_bound"`
+		BusyByOtherSession  bool                           `json:"busy_by_other_session,omitempty"`
+		State               contracts.ComputerControlState `json:"state"`
+		AllowedApps         []string                       `json:"allowed_apps"`
+		Platform            string                         `json:"platform,omitempty"`
+		SessionType         string                         `json:"session_type,omitempty"`
+		MissingRequirements []string                       `json:"missing_requirements,omitempty"`
+		Hint                string                         `json:"hint"`
+	}{
+		ComputerUseEnabled:  true,
+		LocalClientAttached: clientAttached,
+		ImagesEnabled:       imagesEnabled,
+		WindowBound:         false,
+		BusyByOtherSession:  busyByOther,
+		State:               contracts.ComputerControlStateIdle,
+		AllowedApps:         allowedApps,
+		Platform:            platform,
+		SessionType:         sessionType,
+		MissingRequirements: missingReqs,
+		Hint:                "Call verdor_computer_list_windows to inspect open desktop windows, verdor_computer_select_window to select one, or verdor_computer_open_app to launch an installed app. First-time access to any app prompts the user once and remembers the grant.",
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return contracts.ComputerToolCallOutcome{}, err
+	}
+	return contracts.ComputerToolCallOutcome{
+		Delivery:   contracts.ComputerDeliveryNotDispatched,
+		ResultJSON: string(raw),
+	}, nil
+}
+
+func (h *BridgeHub) executeListWindows(ctx context.Context, auth contracts.MCPCallAuthContext) (contracts.ComputerToolCallOutcome, error) {
+	h.mu.Lock()
+	if !h.isComputerUseEnabled(ctx) {
+		h.mu.Unlock()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUseDisabled
+	}
+	if h.activeLease == nil {
+		if err, ok := h.lookupTerminatedLeaseErrLocked(auth); ok {
+			h.mu.Unlock()
+			return contracts.ComputerToolCallOutcome{}, err
+		}
+	} else if !h.activeLease.revoked && !matchesLeaseAuth(h.activeLease, auth) {
+		h.mu.Unlock()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerCallerUnauthorized
+	}
+	client := h.activeClient
+	if client == nil || client.isClosed() {
+		h.mu.Unlock()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUnavailable
+	}
+	if client.screenLocked {
+		h.mu.Unlock()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerPaused
+	}
+
+	reqID := "cu_list_" + uuid.NewString()
+	pending := &pendingOperation{
+		requestID: reqID,
+		operation: "list_windows",
+		respCh:    make(chan *corev1.ComputerCommandResponse, 1),
+	}
+	h.controlPending[reqID] = pending
+
+	remainingMs := uint32(15_000)
+	if dl, ok := ctx.Deadline(); ok {
+		if d := dl.Sub(h.clock.Now()); d > 0 && d < 15*time.Second {
+			remainingMs = uint32(d / time.Millisecond)
+			if remainingMs == 0 {
+				remainingMs = 1
+			}
+		}
+	}
+	cmdFrame := &corev1.ComputerDaemonFrame{
+		Payload: &corev1.ComputerDaemonFrame_CommandRequest{
+			CommandRequest: &corev1.ComputerCommandRequest{
+				RequestId:   reqID,
+				SessionId:   auth.SessionID,
+				TurnId:      auth.TurnID,
+				Operation:   "list_windows",
+				PayloadJson: "{}",
+				RemainingMs: remainingMs,
+			},
+		},
+	}
+	h.mu.Unlock()
+
+	defer h.deleteControlPending(reqID, pending)
+
+	if !client.tryEnqueueFrame(cmdFrame) {
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUnavailable
+	}
+
+	select {
+	case resp := <-pending.respCh:
+		if resp == nil {
+			return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUnavailable
+		}
+		if !resp.GetOk() {
+			return contracts.ComputerToolCallOutcome{
+				Delivery:     contracts.ComputerDeliveryNotDispatched,
+				ErrorCode:    resp.GetErrorCode(),
+				ErrorMessage: resp.GetErrorMessage(),
+			}, mapComputerErrorCode(resp.GetErrorCode(), resp.GetErrorMessage())
+		}
+		return contracts.ComputerToolCallOutcome{
+			Delivery:   contracts.ComputerDeliveryNotDispatched,
+			ResultJSON: resp.GetResultJson(),
+		}, nil
+	case <-client.doneCh:
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUnavailable
+	case <-ctx.Done():
+		return contracts.ComputerToolCallOutcome{}, ctx.Err()
+	}
+}
+
+func (h *BridgeHub) executeSelectOrOpenWindow(ctx context.Context, params contracts.ComputerToolCallParams) (contracts.ComputerToolCallOutcome, error) {
+	auth := params.Auth
+	var prevEffects []revocationEffect
+
+	h.mu.Lock()
+	if !h.isComputerUseEnabled(ctx) {
+		h.mu.Unlock()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUseDisabled
+	}
+	if h.activeLease == nil {
+		if err, ok := h.lookupTerminatedLeaseErrLocked(auth); ok {
+			h.mu.Unlock()
+			return contracts.ComputerToolCallOutcome{}, err
+		}
+	}
+	client := h.activeClient
+	if client == nil || client.isClosed() {
+		h.mu.Unlock()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUnavailable
+	}
+	if client.screenLocked {
+		h.mu.Unlock()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerPaused
+	}
+	if h.startingTurnSessionID != "" || h.bindingSessionID != "" {
+		h.mu.Unlock()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerBusy
+	}
+	if h.activeLease != nil && !h.activeLease.revoked {
+		if !matchesLeaseAuth(h.activeLease, auth) {
+			h.mu.Unlock()
+			return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerCallerUnauthorized
+		}
+		// 同一会话切换目标软件/窗口时，先干净释放旧窗口租约。
+		prevEffects = h.revokeActiveLeaseLocked("switched_window", contracts.ErrComputerStopped, contracts.ComputerControlStateStopped)
+	}
+
+	h.bindingSessionID = auth.SessionID
+	h.nextControlEpoch++
+	epoch := h.nextControlEpoch
+	leaseID := "cu_lease_" + uuid.NewString()
+	reqID := "cu_bind_" + uuid.NewString()
+	pending := &pendingOperation{
+		requestID:    reqID,
+		operation:    params.Operation,
+		controlEpoch: epoch,
+		respCh:       make(chan *corev1.ComputerCommandResponse, 1),
+	}
+	h.controlPending[reqID] = pending
+
+	remainingMs := uint32(70_000)
+	if dl, ok := ctx.Deadline(); ok {
+		if d := dl.Sub(h.clock.Now()); d > 0 && d < 70*time.Second {
+			remainingMs = uint32(d / time.Millisecond)
+			if remainingMs == 0 {
+				remainingMs = 1
+			}
+		}
+	}
+	cmdFrame := &corev1.ComputerDaemonFrame{
+		Payload: &corev1.ComputerDaemonFrame_CommandRequest{
+			CommandRequest: &corev1.ComputerCommandRequest{
+				RequestId:    reqID,
+				LeaseId:      leaseID,
+				SessionId:    auth.SessionID,
+				TurnId:       auth.TurnID,
+				ControlEpoch: epoch,
+				Operation:    params.Operation,
+				PayloadJson:  params.ArgumentsJSON,
+				RemainingMs:  remainingMs,
+			},
+		},
+	}
+	h.mu.Unlock()
+
+	h.applyRevocationEffects(ctx, prevEffects)
+
+	clearBinding := func() {
+		h.mu.Lock()
+		if h.bindingSessionID == auth.SessionID {
+			h.bindingSessionID = ""
+		}
+		if cur, ok := h.controlPending[reqID]; ok && cur == pending {
+			delete(h.controlPending, reqID)
+		}
+		h.mu.Unlock()
+	}
+
+	if !client.tryEnqueueFrame(cmdFrame) {
+		clearBinding()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUnavailable
+	}
+
+	var resp *corev1.ComputerCommandResponse
+	select {
+	case resp = <-pending.respCh:
+	case <-client.doneCh:
+		clearBinding()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUnavailable
+	case <-ctx.Done():
+		client.enqueueCancel(&corev1.ComputerCancelCommand{
+			RequestId: reqID,
+			LeaseId:   leaseID,
+			Reason:    "caller_canceled",
+		})
+		clearBinding()
+		return contracts.ComputerToolCallOutcome{}, ctx.Err()
+	}
+
+	if resp == nil {
+		clearBinding()
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUnavailable
+	}
+	if !resp.GetOk() {
+		clearBinding()
+		return contracts.ComputerToolCallOutcome{
+			Delivery:     contracts.ComputerDeliveryNotDispatched,
+			ErrorCode:    resp.GetErrorCode(),
+			ErrorMessage: resp.GetErrorMessage(),
+		}, mapComputerErrorCode(resp.GetErrorCode(), resp.GetErrorMessage())
+	}
+
+	var meta struct {
+		Bound                *bool  `json:"bound"`
+		AppID                string `json:"app_id"`
+		AppName              string `json:"app_name"`
+		TargetAlias          string `json:"target_alias"`
+		TargetFingerprint    string `json:"target_fingerprint"`
+		NewlyAuthorizedAppID string `json:"newly_authorized_app_id"`
+	}
+	_ = json.Unmarshal([]byte(resp.GetResultJson()), &meta)
+
+	if grantedID := contracts.NormalizeComputerAppID(meta.NewlyAuthorizedAppID); grantedID != "" {
+		if err := h.persistAllowedApp(ctx, grantedID); err != nil {
+			slog.Warn("computer.persist_allowed_app_failed", "error", err)
+		}
+	}
+
+	isBound := true
+	if meta.Bound != nil {
+		isBound = *meta.Bound
+	}
+	if !isBound {
+		clearBinding()
+		return contracts.ComputerToolCallOutcome{
+			Delivery:   contracts.ComputerDeliveryNotDispatched,
+			ResultJSON: resp.GetResultJson(),
+		}, nil
+	}
+
+	now := h.clock.Now()
+	caller := strings.TrimSpace(auth.Caller)
+	if caller == "" {
+		if auth.Scope == contracts.MCPTokenScopeSession {
+			caller = "external_top_level"
+		} else {
+			caller = callerBambooTopLevel
+		}
+	}
+	alias := strings.TrimSpace(meta.TargetAlias)
+	if alias == "" {
+		alias = strings.TrimSpace(meta.AppName)
+	}
+	if alias == "" {
+		alias = "desktop_window"
+	}
+
+	var notice *corev1.ComputerControlStateNotice
+	h.mu.Lock()
+	if h.bindingSessionID == auth.SessionID {
+		h.bindingSessionID = ""
+	}
+	if cur, ok := h.controlPending[reqID]; ok && cur == pending {
+		delete(h.controlPending, reqID)
+	}
+	if h.activeClient != client || client.isClosed() || !h.isComputerUseEnabled(ctx) {
+		h.mu.Unlock()
+		client.enqueueRevoke(&corev1.ComputerRevokeLease{
+			LeaseId:   leaseID,
+			SessionId: auth.SessionID,
+			TurnId:    auth.TurnID,
+			Reason:    "bind_aborted",
+		})
+		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerUnavailable
+	}
+
+	lease := &activeComputerLease{
+		leaseID:              leaseID,
+		sessionID:            auth.SessionID,
+		turnID:               auth.TurnID,
+		clientID:             client.clientID,
+		connectionGeneration: client.generation,
+		controlEpoch:         epoch,
+		caller:               caller,
+		appID:                contracts.NormalizeComputerAppID(meta.AppID),
+		targetAlias:          alias,
+		targetFingerprint:    strings.TrimSpace(meta.TargetFingerprint),
+		state:                contracts.ComputerControlStateActive,
+		firstObserveRequired: true,
+		readyCh:              make(chan struct{}),
+		revokeCh:             make(chan struct{}),
+		idleTimeout:          defaultLeaseIdleTimeout,
+		hardDeadline:         now.Add(defaultLeaseHardTimeout),
+		client:               client,
+	}
+	close(lease.readyCh)
+	lease.idleTimer = h.clock.AfterFunc(defaultLeaseIdleTimeout, func() {
+		h.onLeaseIdleTimeout(lease)
+	})
+	lease.hardTimer = h.clock.AfterFunc(defaultLeaseHardTimeout, func() {
+		h.onLeaseHardTimeout(lease)
+	})
+	h.activeLease = lease
+	notice = h.buildNoticeLocked(lease, contracts.ComputerControlStateActive, "started")
+	h.mu.Unlock()
+
+	if notice != nil {
+		h.emitNotice(notice)
+	}
+	return contracts.ComputerToolCallOutcome{
+		Delivery:   contracts.ComputerDeliveryDispatched,
+		ResultJSON: resp.GetResultJson(),
+	}, nil
+}
+
+func (h *BridgeHub) deleteControlPending(reqID string, pending *pendingOperation) {
+	h.mu.Lock()
+	if cur, ok := h.controlPending[reqID]; ok && cur == pending {
+		delete(h.controlPending, reqID)
+	}
+	h.mu.Unlock()
 }
 
 func (h *BridgeHub) executeStatusOperation(ctx context.Context, auth contracts.MCPCallAuthContext, lease *activeComputerLease) (contracts.ComputerToolCallOutcome, error) {
@@ -1134,24 +1590,36 @@ func (h *BridgeHub) executeStatusOperation(ctx context.Context, auth contracts.M
 		h.mu.Unlock()
 		return contracts.ComputerToolCallOutcome{}, err
 	}
+	allowedApps := h.allowedApps(ctx)
+	if allowedApps == nil {
+		allowedApps = []string{}
+	}
 	payload := struct {
+		ComputerUseEnabled   bool                           `json:"computer_use_enabled"`
+		WindowBound          bool                           `json:"window_bound"`
 		LeaseID              string                         `json:"lease_id"`
 		State                contracts.ComputerControlState `json:"state"`
 		ControlEpoch         uint64                         `json:"control_epoch"`
 		TargetAlias          string                         `json:"target_alias"`
+		AppID                string                         `json:"app_id,omitempty"`
 		FirstObserveRequired bool                           `json:"first_observe_required"`
 		LastDeliveryUnknown  bool                           `json:"last_delivery_unknown"`
 		LocalClientAttached  bool                           `json:"local_client_attached"`
 		ImagesEnabled        bool                           `json:"images_enabled"`
+		AllowedApps          []string                       `json:"allowed_apps"`
 	}{
+		ComputerUseEnabled:   true,
+		WindowBound:          true,
 		LeaseID:              lease.leaseID,
 		State:                lease.state,
 		ControlEpoch:         lease.controlEpoch,
 		TargetAlias:          lease.targetAlias,
+		AppID:                lease.appID,
 		FirstObserveRequired: lease.firstObserveRequired,
 		LastDeliveryUnknown:  lease.lastDeliveryUnknown,
 		LocalClientAttached:  lease.client != nil && !lease.client.isClosed(),
 		ImagesEnabled:        h.areImagesEnabled(ctx),
+		AllowedApps:          allowedApps,
 	}
 	h.mu.Unlock()
 
@@ -1518,6 +1986,15 @@ func (h *BridgeHub) handleCommandResponse(client *attachedDesktopClient, resp *c
 		h.mu.Unlock()
 		return
 	}
+	if ctrlPending, ok := h.controlPending[resp.GetRequestId()]; ok && ctrlPending != nil && !ctrlPending.canceled {
+		delete(h.controlPending, resp.GetRequestId())
+		h.mu.Unlock()
+		select {
+		case ctrlPending.respCh <- resp:
+		default:
+		}
+		return
+	}
 	lease := h.activeLease
 	if lease == nil || lease.leaseID != resp.GetLeaseId() || lease.controlEpoch != resp.GetControlEpoch() {
 		h.mu.Unlock()
@@ -1576,7 +2053,7 @@ func (h *BridgeHub) RevokeTurn(ctx context.Context, sessionID, turnID, reason st
 			h.terminatedLeases[id] = rec
 		}
 	}
-	if h.activeLease != nil && h.activeLease.sessionID == sessionID && (turnID == "" || h.activeLease.turnID == turnID) {
+	if h.activeLease != nil && h.activeLease.sessionID == sessionID && (turnID == "" || h.activeLease.turnID == "" || h.activeLease.turnID == turnID) {
 		effects = h.revokeActiveLeaseLocked(sanitizeNoticeReason(reason, "turn_revoked"), contracts.ErrComputerStopped, contracts.ComputerControlStateStopped)
 	}
 	h.mu.Unlock()
@@ -1909,7 +2386,7 @@ func (h *BridgeHub) recordTerminatedLeaseLocked(lease *activeComputerLease, err 
 }
 
 func (h *BridgeHub) lookupTerminatedLeaseErrLocked(auth contracts.MCPCallAuthContext) (error, bool) {
-	// Session 凭据没有 leaseID；仅回报本会话尚未结算的暂停，不授予操作权限。
+	// Session 凭据没有 leaseID；回报本会话尚未结算的人工接管暂停。
 	if auth.Scope == contracts.MCPTokenScopeSession && auth.SessionID != "" {
 		for i := len(h.terminatedOrder) - 1; i >= 0; i-- {
 			rec := h.terminatedLeases[h.terminatedOrder[i]]
@@ -1917,6 +2394,20 @@ func (h *BridgeHub) lookupTerminatedLeaseErrLocked(auth contracts.MCPCallAuthCon
 				continue
 			}
 			if rec.pendingSettlement && rec.caller != "" && rec.caller != callerBambooTopLevel {
+				return contracts.ErrComputerPaused, true
+			}
+			break
+		}
+		return nil, false
+	}
+	// 自主逐轮凭据（auto:*）在人工接管暂停后，同样在轮次结算前持续回报 ErrComputerPaused。
+	if isAutonomousTurnAuth(auth) && auth.SessionID != "" && auth.TurnID != "" {
+		for i := len(h.terminatedOrder) - 1; i >= 0; i-- {
+			rec := h.terminatedLeases[h.terminatedOrder[i]]
+			if rec.sessionID != auth.SessionID || rec.turnID != auth.TurnID {
+				continue
+			}
+			if rec.pendingSettlement {
 				return contracts.ErrComputerPaused, true
 			}
 			break
@@ -1963,6 +2454,66 @@ func (h *BridgeHub) areImagesEnabled(ctx context.Context) bool {
 		return false
 	}
 	return *summary.ComputerUseImagesEnabled
+}
+
+func (h *BridgeHub) allowedApps(ctx context.Context) []string {
+	if h.cfgMgr == nil {
+		return nil
+	}
+	if cfg, err := h.cfgMgr.Settings(ctx); err == nil && cfg != nil && cfg.ComputerUse != nil {
+		return contracts.ResolveComputerUseAllowedApps(cfg.ComputerUse)
+	}
+	summary, err := h.cfgMgr.ConfigSummary(ctx)
+	if err != nil || summary == nil || summary.ComputerUseAllowedApps == nil {
+		return nil
+	}
+	ids := summary.ComputerUseAllowedApps.GetAppIds()
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		if norm := contracts.NormalizeComputerAppID(raw); norm != "" {
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+func (h *BridgeHub) allowedAppsSet(ctx context.Context) map[string]struct{} {
+	apps := h.allowedApps(ctx)
+	set := make(map[string]struct{}, len(apps))
+	for _, id := range apps {
+		set[id] = struct{}{}
+	}
+	return set
+}
+
+func (h *BridgeHub) persistAllowedApp(ctx context.Context, rawAppID string) error {
+	appID := contracts.NormalizeComputerAppID(rawAppID)
+	if appID == "" || h.cfgMgr == nil {
+		return nil
+	}
+	existing := h.allowedApps(ctx)
+	for _, id := range existing {
+		if id == appID {
+			return nil
+		}
+	}
+	next := make([]string, 0, len(existing)+1)
+	next = append(next, existing...)
+	next = append(next, appID)
+	if _, err := h.cfgMgr.UpdateSettings(ctx, contracts.SettingsPatch{
+		ComputerUse: &contracts.ComputerUseConfig{
+			AllowedApps: &next,
+		},
+	}); err != nil {
+		return err
+	}
+	if h.onAllowedAppsChanged != nil {
+		h.onAllowedAppsChanged()
+	}
+	return nil
 }
 
 // ==============================
@@ -2067,12 +2618,22 @@ func resolveTopLevelCaller(harnessKind string) (string, bool) {
 	}
 }
 
+func isAutonomousTurnAuth(auth contracts.MCPCallAuthContext) bool {
+	return auth.Scope == contracts.MCPTokenScopeComputerTurn &&
+		strings.HasPrefix(strings.TrimSpace(auth.LeaseID), contracts.ComputerAutonomousLeasePrefix)
+}
+
 func matchesLeaseAuth(lease *activeComputerLease, auth contracts.MCPCallAuthContext) bool {
 	if lease == nil {
 		return false
 	}
 	switch auth.Scope {
 	case contracts.MCPTokenScopeComputerTurn:
+		if isAutonomousTurnAuth(auth) {
+			return lease.sessionID == auth.SessionID &&
+				(lease.turnID == "" || lease.turnID == auth.TurnID) &&
+				lease.caller == auth.Caller
+		}
 		return lease.leaseID == auth.LeaseID &&
 			lease.sessionID == auth.SessionID &&
 			lease.turnID == auth.TurnID &&
@@ -2081,7 +2642,7 @@ func matchesLeaseAuth(lease *activeComputerLease, auth contracts.MCPCallAuthCont
 			lease.caller == auth.Caller
 	case contracts.MCPTokenScopeSession:
 		// 外部顶层引擎（Antigravity/ACP、Claude Code、Codex、Pi 等）通过会话级 MCP Token 回连，
-		// 仅允许在当前会话持有活跃的非 Bamboo 桌面租约时通过，绝不放行 Bamboo 常规会话 Token（保持 C2 隔离）。
+		// 仅允许操作归属于本会话的非 Bamboo 活跃桌面租约（保持子会话与跨会话隔离）。
 		return auth.SessionID != "" &&
 			lease.sessionID == auth.SessionID &&
 			lease.caller != "" &&
@@ -2225,7 +2786,8 @@ func sanitizeNoticeReason(raw, fallback string) string {
 		"stopped_by_human", "stopped_by_client", "released_by_agent", "idle_timeout",
 		"hard_timeout", "heartbeat_timeout", "screen_locked", "target_lost",
 		"delivery_unknown", "turn_settled", "ordinary_command", "session_cleanup",
-		"daemon_shutdown", "computer_use_disabled", "client_detached", "client_reattached",
+		"daemon_shutdown", "computer_use_disabled", "app_authorization_revoked",
+		"switched_window", "client_detached", "client_reattached",
 		"independent_stop_unavailable", "interrupt", "mid_turn_cutover":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:

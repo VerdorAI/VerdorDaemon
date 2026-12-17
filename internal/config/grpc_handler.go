@@ -330,11 +330,17 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		browserMutated = true
 	}
 	computerMutated := false
-	if req.ComputerUseEnabled != nil || req.ComputerUseImagesEnabled != nil {
-		patch.ComputerUse = &contracts.ComputerUseConfig{
+	if req.ComputerUseEnabled != nil || req.ComputerUseImagesEnabled != nil || req.ComputerUseAllowedApps != nil {
+		cuPatch := &contracts.ComputerUseConfig{
 			Enabled:       req.ComputerUseEnabled,
 			ImagesEnabled: req.ComputerUseImagesEnabled,
 		}
+		if req.ComputerUseAllowedApps != nil {
+			ids := make([]string, len(req.ComputerUseAllowedApps.GetAppIds()))
+			copy(ids, req.ComputerUseAllowedApps.GetAppIds())
+			cuPatch.AllowedApps = &ids
+		}
+		patch.ComputerUse = cuPatch
 		computerMutated = true
 	}
 

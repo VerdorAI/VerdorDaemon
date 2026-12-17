@@ -278,6 +278,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 	allowedDomains := contracts.ResolveBrowserUseAllowedDomains(settingsCfg.Browser)
 	computerUseEnabled := contracts.ResolveComputerUseEnabled(settingsCfg.ComputerUse)
 	computerUseImagesEnabled := contracts.ResolveComputerUseImagesEnabled(settingsCfg.ComputerUse)
+	computerUseAllowedApps := contracts.ResolveComputerUseAllowedApps(settingsCfg.ComputerUse)
 	resp := &corev1.GetConfigSummaryResponse{
 		BambooAssistanceSupported:   true,
 		DefaultProvider:             settingsCfg.DefaultProvider,
@@ -299,6 +300,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		BrowserUseAllowedDomains:    &corev1.BrowserAllowedDomains{Hosts: allowedDomains},
 		ComputerUseEnabled:          &computerUseEnabled,
 		ComputerUseImagesEnabled:    &computerUseImagesEnabled,
+		ComputerUseAllowedApps:      &corev1.ComputerAllowedApps{AppIds: computerUseAllowedApps},
 	}
 
 	if settingsCfg.Direct != nil {

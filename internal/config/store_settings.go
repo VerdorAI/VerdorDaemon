@@ -279,6 +279,22 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 			v := *patch.ComputerUse.ImagesEnabled
 			cfg.ComputerUse.ImagesEnabled = &v
 		}
+		if patch.ComputerUse.AllowedApps != nil {
+			cleaned := make([]string, 0, len(*patch.ComputerUse.AllowedApps))
+			seen := make(map[string]struct{}, len(*patch.ComputerUse.AllowedApps))
+			for _, raw := range *patch.ComputerUse.AllowedApps {
+				appID := contracts.NormalizeComputerAppID(raw)
+				if appID == "" {
+					continue
+				}
+				if _, dup := seen[appID]; dup {
+					continue
+				}
+				seen[appID] = struct{}{}
+				cleaned = append(cleaned, appID)
+			}
+			cfg.ComputerUse.AllowedApps = &cleaned
+		}
 	}
 
 	if err := validateSettingsStruct(cfg); err != nil {

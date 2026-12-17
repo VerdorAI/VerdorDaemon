@@ -200,4 +200,5 @@ message GetComputerControlStatusResponse {
   ComputerControlState state = 8;
   uint64 control_epoch = 9;
   string target_alias = 10;
+  repeated string allowed_apps = 11;
 }

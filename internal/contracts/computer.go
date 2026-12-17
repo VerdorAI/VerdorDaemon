@@ -3,6 +3,7 @@ package contracts
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // ==============================
@@ -30,6 +31,8 @@ var (
 	ErrComputerDeliveryUnknown = errors.New("computer use action delivery outcome is unknown; verify target state manually")
 	// ErrComputerCallerUnauthorized 表示调用方未使用当前轮次顶层执行通道绑定的有效凭据。
 	ErrComputerCallerUnauthorized = errors.New("caller is not authorized for the active computer use turn")
+	// ErrComputerNoActiveWindow 表示当前会话尚未选定或绑定桌面窗口。
+	ErrComputerNoActiveWindow = errors.New("no desktop window is currently selected; call verdor_computer_list_windows and verdor_computer_select_window (or verdor_computer_open_app) first")
 	// ErrComputerLocalPeerDenied 表示连接未通过本机图形登录会话或受信任端验证。
 	ErrComputerLocalPeerDenied = errors.New("computer use local peer verification failed")
 )
@@ -59,11 +62,45 @@ const (
 // Computer Use 配置与默认安全策略（design/0062）
 // ==============================
 
+// ComputerAutonomousLeasePrefix 标识由顶层会话自动签发的按需选窗逐轮令牌前缀（如 "auto:<turnID>"）。
+const ComputerAutonomousLeasePrefix = "auto:"
+
 // ComputerUseConfig 定义 ~/.verdor/daemon/settings.json 中 computer_use 分区的配置。
 // 所有开关采用指针语义以兼容局部更新，默认严格关闭（false）。
 type ComputerUseConfig struct {
-	Enabled       *bool `json:"enabled,omitempty"`        // 是否开启本机桌面窗口控制总开关（默认 false）
-	ImagesEnabled *bool `json:"images_enabled,omitempty"` // 是否允许单窗截图随确认发往模型（默认 false）
+	Enabled       *bool     `json:"enabled,omitempty"`        // 是否开启本机桌面窗口控制总开关（默认 false）
+	ImagesEnabled *bool     `json:"images_enabled,omitempty"` // 是否允许单窗截图随观察发往模型（默认 false）
+	AllowedApps   *[]string `json:"allowed_apps,omitempty"`   // 已通过首次授权的软件规范化标识列表（跨会话持久化，随时可撤销）
+}
+
+// NormalizeComputerAppID 将各平台应用标识（Bundle ID / 可执行名 / Desktop ID / 应用名）归一化为稳定小写键。
+func NormalizeComputerAppID(raw string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return ""
+	}
+	return trimmed
+}
+
+// ResolveComputerUseAllowedApps 解析并返回去重归一化后的已授权软件标识列表拷贝。
+func ResolveComputerUseAllowedApps(cfg *ComputerUseConfig) []string {
+	if cfg == nil || cfg.AllowedApps == nil || len(*cfg.AllowedApps) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(*cfg.AllowedApps))
+	seen := make(map[string]struct{}, len(*cfg.AllowedApps))
+	for _, raw := range *cfg.AllowedApps {
+		id := NormalizeComputerAppID(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 // ResolveComputerUseEnabled 解析 Computer Use 总开关；未显式开启时严格返回 false。
@@ -117,6 +154,7 @@ type ComputerStatusSummary struct {
 	ControlEpoch        uint64
 	TargetAlias         string
 	MissingRequirements []string
+	AllowedApps         []string
 }
 
 // ComputerToolCallParams 封装通过受限网关鉴权后下发至桌面执行器的调用参数。

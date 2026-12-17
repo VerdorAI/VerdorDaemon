@@ -121,6 +121,50 @@ func (p *ComputerToolProvider) CallTool(ctx context.Context, req contracts.MCPTo
 		}
 		return contracts.MCPToolCallResult{Content: out.ResultJSON}, nil
 
+	case "verdor_computer_list_windows":
+		if err := decodeStrictEmptyObject(req.ArgumentsJSON); err != nil {
+			return computerErrResult(err.Error()), fmt.Errorf("%w: %v", contracts.ErrInvalidArgument, err)
+		}
+		out, err := p.backend.ExecuteOperation(ctx, contracts.ComputerToolCallParams{
+			Auth:          auth,
+			Operation:     "list_windows",
+			ArgumentsJSON: "{}",
+		})
+		if err != nil {
+			return computerErrResult(err.Error()), err
+		}
+		return contracts.MCPToolCallResult{Content: out.ResultJSON}, nil
+
+	case "verdor_computer_select_window":
+		canonicalArgs, err := decodeSelectWindowArgs(req.ArgumentsJSON)
+		if err != nil {
+			return computerErrResult(err.Error()), fmt.Errorf("%w: %v", contracts.ErrInvalidArgument, err)
+		}
+		out, err := p.backend.ExecuteOperation(ctx, contracts.ComputerToolCallParams{
+			Auth:          auth,
+			Operation:     "select_window",
+			ArgumentsJSON: canonicalArgs,
+		})
+		if err != nil {
+			return computerErrResult(err.Error()), err
+		}
+		return contracts.MCPToolCallResult{Content: out.ResultJSON}, nil
+
+	case "verdor_computer_open_app":
+		canonicalArgs, err := decodeOpenAppArgs(req.ArgumentsJSON)
+		if err != nil {
+			return computerErrResult(err.Error()), fmt.Errorf("%w: %v", contracts.ErrInvalidArgument, err)
+		}
+		out, err := p.backend.ExecuteOperation(ctx, contracts.ComputerToolCallParams{
+			Auth:          auth,
+			Operation:     "open_app",
+			ArgumentsJSON: canonicalArgs,
+		})
+		if err != nil {
+			return computerErrResult(err.Error()), err
+		}
+		return contracts.MCPToolCallResult{Content: out.ResultJSON}, nil
+
 	case "verdor_computer_release":
 		if err := decodeStrictEmptyObject(req.ArgumentsJSON); err != nil {
 			return computerErrResult(err.Error()), fmt.Errorf("%w: %v", contracts.ErrInvalidArgument, err)
@@ -327,6 +371,67 @@ func decodeObserveArgs(raw string) (bool, error) {
 		return *args.Image, nil
 	}
 	return false, nil
+}
+
+func decodeSelectWindowArgs(raw string) (string, error) {
+	var args struct {
+		TargetID    string `json:"target_id"`
+		Fingerprint string `json:"fingerprint"`
+		AppID       string `json:"app_id"`
+		AppName     string `json:"app_name"`
+		WindowTitle string `json:"window_title"`
+	}
+	if err := decodeStrictObject(raw, &args); err != nil {
+		return "", err
+	}
+	targetID := strings.TrimSpace(args.TargetID)
+	fingerprint := strings.TrimSpace(args.Fingerprint)
+	appID := strings.TrimSpace(args.AppID)
+	appName := strings.TrimSpace(args.AppName)
+	windowTitle := strings.TrimSpace(args.WindowTitle)
+	if targetID == "" && fingerprint == "" && appID == "" && appName == "" {
+		return "", fmt.Errorf("at least one of target_id, fingerprint, app_id, or app_name is required")
+	}
+	b, err := json.Marshal(struct {
+		TargetID    string `json:"target_id,omitempty"`
+		Fingerprint string `json:"fingerprint,omitempty"`
+		AppID       string `json:"app_id,omitempty"`
+		AppName     string `json:"app_name,omitempty"`
+		WindowTitle string `json:"window_title,omitempty"`
+	}{
+		TargetID:    targetID,
+		Fingerprint: fingerprint,
+		AppID:       appID,
+		AppName:     appName,
+		WindowTitle: windowTitle,
+	})
+	return string(b), err
+}
+
+func decodeOpenAppArgs(raw string) (string, error) {
+	var args struct {
+		AppName string `json:"app_name"`
+		AppID   string `json:"app_id"`
+	}
+	if err := decodeStrictObject(raw, &args); err != nil {
+		return "", err
+	}
+	appName := strings.TrimSpace(args.AppName)
+	appID := strings.TrimSpace(args.AppID)
+	if appName == "" && appID == "" {
+		return "", fmt.Errorf("app_name or app_id is required")
+	}
+	if len([]rune(appName)) > 200 || len([]rune(appID)) > 200 {
+		return "", fmt.Errorf("app_name/app_id exceeds 200 characters limit")
+	}
+	b, err := json.Marshal(struct {
+		AppName string `json:"app_name,omitempty"`
+		AppID   string `json:"app_id,omitempty"`
+	}{
+		AppName: appName,
+		AppID:   appID,
+	})
+	return string(b), err
 }
 
 var allowedComputerKeys = map[string]struct{}{
@@ -538,21 +643,42 @@ func decodeActArgs(raw string) (string, error) {
 var computerToolDefs = []contracts.MCPToolDefinition{
 	{
 		Name:             "verdor_computer_status",
-		Description:      "Query the current authorized desktop window lease status for this turn.",
+		Description:      "Query Computer Use availability, authorized apps, and current bound desktop window status for this session.",
 		InputSchemaJSON:  `{"type":"object","properties":{},"additionalProperties":false}`,
 		Source:           "builtin",
 		RequiresApproval: false,
 	},
 	{
+		Name:             "verdor_computer_list_windows",
+		Description:      "List currently open, eligible desktop application windows on the local machine (including target_id, app_id, app_name, window_title, and whether the app is already authorized). Call this first to find a window before selecting it.",
+		InputSchemaJSON:  `{"type":"object","properties":{},"additionalProperties":false}`,
+		Source:           "builtin",
+		RequiresApproval: false,
+	},
+	{
+		Name:             "verdor_computer_select_window",
+		Description:      "Select and bind a desktop application window to observe and control. Pass target_id (from verdor_computer_list_windows) or app_id/app_name (with optional window_title). The first time an app is accessed, the user is prompted once to approve that app; subsequent uses of the same app proceed automatically without re-prompting.",
+		InputSchemaJSON:  `{"type":"object","properties":{"target_id":{"type":"string"},"fingerprint":{"type":"string"},"app_id":{"type":"string"},"app_name":{"type":"string"},"window_title":{"type":"string"}},"additionalProperties":false}`,
+		Source:           "builtin",
+		RequiresApproval: false,
+	},
+	{
+		Name:             "verdor_computer_open_app",
+		Description:      "Launch an installed desktop application (or focus/bind it if already running) by app_name or app_id, then bind its window for Computer Use. The first time an app is launched/controlled, the user is prompted once to approve that app and the grant is remembered.",
+		InputSchemaJSON:  `{"type":"object","properties":{"app_name":{"type":"string"},"app_id":{"type":"string"}},"additionalProperties":false}`,
+		Source:           "builtin",
+		RequiresApproval: false,
+	},
+	{
 		Name:             "verdor_computer_observe",
-		Description:      "Observe the authorized desktop window's semantic accessibility tree and window dimensions, plus an optional single-window image (image: true) for visual inspection of any app including custom-rendered UIs.",
+		Description:      "Observe the currently selected desktop window's semantic accessibility tree and window dimensions, plus an optional single-window image (image: true) for visual inspection of any app including custom-rendered UIs.",
 		InputSchemaJSON:  `{"type":"object","properties":{"image":{"type":"boolean","default":false}},"additionalProperties":false}`,
 		Source:           "builtin",
 		RequiresApproval: false,
 	},
 	{
 		Name:             "verdor_computer_act",
-		Description:      "Execute a single window-scoped action using the latest observe snapshot. ALWAYS prefer non-intrusive semantic AX actions (press/set_value with ref) so the target window can be driven silently in the background without touching the user's mouse or focus. Only fall back to universal visual/keyboard actions (click/scroll with normalized window ratio_x/ratio_y in [0,1], type text with optional ratio_x/ratio_y, or key shortcut) for custom-rendered controls that expose no semantic ref.",
+		Description:      "Execute a single window-scoped action on the currently selected window using the latest observe snapshot. ALWAYS prefer non-intrusive semantic AX actions (press/set_value with ref) so the target window can be driven silently in the background without touching the user's mouse or focus. Only fall back to universal visual/keyboard actions (click/scroll with normalized window ratio_x/ratio_y in [0,1], type text with optional ratio_x/ratio_y, or key shortcut) for custom-rendered controls that expose no semantic ref.",
 		InputSchemaJSON:  `{"type":"object","properties":{"snapshot":{"type":"string"},"action":{"type":"string","enum":["press","set_value","click","type","key","scroll"]},"ref":{"type":"string"},"value":{"type":"string"},"ratio_x":{"type":"number","minimum":0,"maximum":1},"ratio_y":{"type":"number","minimum":0,"maximum":1},"button":{"type":"string","enum":["left","right"]},"clicks":{"type":"integer","minimum":1,"maximum":2},"key":{"type":"string"},"delta_x":{"type":"integer","minimum":-2000,"maximum":2000},"delta_y":{"type":"integer","minimum":-2000,"maximum":2000}},"required":["snapshot","action"],"additionalProperties":false}`,
 		Source:           "builtin",
 		RequiresApproval: false,

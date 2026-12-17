@@ -87,7 +87,7 @@ func buildComputerTurnTools(auth *contracts.ComputerTurnCredential) []bambootool
 	return []bambootool.Tool{
 		&computerBridgeTool{
 			name:        "verdor_computer_status",
-			description: "查询本轮授权桌面窗口租约当前控制状态",
+			description: "查询本机桌面控制可用性、已授权软件及当前绑定窗口状态",
 			schema: bambootool.InputSchema{
 				Type: "object",
 			},
@@ -97,8 +97,52 @@ func buildComputerTurnTools(auth *contracts.ComputerTurnCredential) []bambootool
 			httpClient:  client,
 		},
 		&computerBridgeTool{
+			name:        "verdor_computer_list_windows",
+			description: "列举当前本机可操作的已打开应用窗口列表（含 target_id、app_id、app_name、window_title 及是否已首次授权）",
+			schema: bambootool.InputSchema{
+				Type: "object",
+			},
+			concurrency: true,
+			endpointURL: endpoint,
+			token:       token,
+			httpClient:  client,
+		},
+		&computerBridgeTool{
+			name:        "verdor_computer_select_window",
+			description: "按 target_id 或 app_id/app_name 选择并绑定一个已打开的桌面窗口；某软件首次被选中时会自动向用户请求一次授权，后续免询问",
+			schema: bambootool.InputSchema{
+				Type: "object",
+				Properties: map[string]bambootool.PropertyDef{
+					"target_id":    {Type: "string", Description: "verdor_computer_list_windows 返回的窗口 target_id"},
+					"fingerprint":  {Type: "string", Description: "可选窗口指纹标识"},
+					"app_id":       {Type: "string", Description: "可选规范化应用标识"},
+					"app_name":     {Type: "string", Description: "可选应用显示名称"},
+					"window_title": {Type: "string", Description: "可选窗口标题关键字"},
+				},
+			},
+			concurrency: false,
+			endpointURL: endpoint,
+			token:       token,
+			httpClient:  client,
+		},
+		&computerBridgeTool{
+			name:        "verdor_computer_open_app",
+			description: "按应用名或 app_id 启动本机已安装的桌面软件（若已打开则直接绑定）；首次启动/操作该软件时会向用户请求一次授权，后续免询问",
+			schema: bambootool.InputSchema{
+				Type: "object",
+				Properties: map[string]bambootool.PropertyDef{
+					"app_name": {Type: "string", Description: "应用显示名称（如 Obsidian、Notes、Calculator）"},
+					"app_id":   {Type: "string", Description: "可选应用标识（如 md.obsidian）"},
+				},
+			},
+			concurrency: false,
+			endpointURL: endpoint,
+			token:       token,
+			httpClient:  client,
+		},
+		&computerBridgeTool{
 			name:        "verdor_computer_observe",
-			description: "读取当前已授权桌面窗口的语义无障碍树快照（Bamboo 文本模式固定禁用截图传输）",
+			description: "读取当前已绑定桌面窗口的语义无障碍树快照（Bamboo 文本模式固定禁用截图传输）",
 			schema: bambootool.InputSchema{
 				Type: "object",
 				Properties: map[string]bambootool.PropertyDef{

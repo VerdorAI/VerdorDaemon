@@ -75,6 +75,7 @@ func (s *ComputerServer) GetComputerControlStatus(ctx context.Context, req *core
 		State:               contractComputerStateToProto(summary.State),
 		ControlEpoch:        summary.ControlEpoch,
 		TargetAlias:         summary.TargetAlias,
+		AllowedApps:         summary.AllowedApps,
 	}, nil
 }
 

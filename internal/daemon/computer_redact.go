@@ -45,14 +45,20 @@ func (a *SessionActor) resetComputerTurnState() {
 }
 
 func (a *SessionActor) endComputerTurn(ctx context.Context, turnID, reason string) {
-	if a.activeComputerTurnID == "" {
-		return
-	}
-	if turnID != "" && turnID != a.activeComputerTurnID {
-		return
-	}
 	endedTurnID := a.activeComputerTurnID
-	a.resetComputerTurnState()
+	if endedTurnID != "" {
+		if turnID != "" && turnID != endedTurnID {
+			return
+		}
+		a.resetComputerTurnState()
+	} else if a.parentSessionID == "" && turnID != "" {
+		// 自主选窗模式下，普通顶层回合可能由模型在执行过程中按需绑定了桌面窗口；
+		// 回合结束、中断或切换时同步通知后端释放本轮租约与光幕。
+		endedTurnID = turnID
+		a.resetComputerTurnState()
+	} else {
+		return
+	}
 	if a.onComputerTurnEnded != nil {
 		endCtx := ctx
 		if endCtx == nil {
@@ -100,7 +106,7 @@ func classifyComputerToolOperation(toolName string) string {
 	}
 	op := strings.TrimPrefix(canon, computerToolPrefix)
 	switch op {
-	case "status", "observe", "act", "release":
+	case "status", "list_windows", "select_window", "open_app", "observe", "act", "release":
 		return op
 	default:
 		return "desktop"

@@ -494,6 +494,38 @@ func (p *DaemonCorePool) StartComputerTurn(ctx context.Context, req StartCompute
 	}, nil
 }
 
+func (p *DaemonCorePool) issueAutonomousComputerTurn(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool) {
+	sessionID = strings.TrimSpace(sessionID)
+	turnID = strings.TrimSpace(turnID)
+	if sessionID == "" || turnID == "" {
+		return nil, false
+	}
+	cb := p.ComputerBackend()
+	if cb == nil {
+		return nil, false
+	}
+	status := cb.Status(ctx, contracts.MCPCallAuthContext{SessionID: sessionID})
+	if !status.ComputerUseEnabled {
+		return nil, false
+	}
+	bridge := p.MCPBridge()
+	issuer, ok := bridge.(contracts.MCPTurnTokenIssuer)
+	if !ok || issuer == nil {
+		return nil, false
+	}
+	cred, err := issuer.IssueComputerTurnToken(contracts.ComputerTurnTokenBinding{
+		SessionID:   sessionID,
+		TurnID:      turnID,
+		LeaseID:     contracts.ComputerAutonomousLeasePrefix + turnID,
+		Caller:      "bamboo_top_level",
+		HarnessKind: corev1.HarnessKind_HARNESS_KIND_BAMBOO.String(),
+	})
+	if err != nil {
+		return nil, false
+	}
+	return &cred, true
+}
+
 func (p *DaemonCorePool) revokeComputerTurn(ctx context.Context, sessionID, turnID, reason string) {
 	if cb := p.ComputerBackend(); cb != nil {
 		cb.RevokeTurn(ctx, sessionID, turnID, reason)
@@ -1147,6 +1179,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		recaps:                        p.recaps,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		OnComputerTurnEnded:           p.revokeComputerTurn,
+		OnIssueAutonomousComputerTurn: p.issueAutonomousComputerTurn,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
 		DeliverySettings:              p.deliverySettings,

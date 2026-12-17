@@ -139,6 +139,7 @@ type FakeConfigManager struct {
 	mu            sync.RWMutex
 	enabled       bool
 	imagesEnabled bool
+	allowedApps   []string
 }
 
 func NewFakeConfigManager(enabled, imagesEnabled bool) *FakeConfigManager {
@@ -149,6 +150,12 @@ func (m *FakeConfigManager) SetEnabled(enabled, imagesEnabled bool) {
 	m.mu.Lock()
 	m.enabled = enabled
 	m.imagesEnabled = imagesEnabled
+	m.mu.Unlock()
+}
+
+func (m *FakeConfigManager) SetAllowedApps(apps []string) {
+	m.mu.Lock()
+	m.allowedApps = append([]string(nil), apps...)
 	m.mu.Unlock()
 }
 
@@ -164,11 +171,13 @@ func (m *FakeConfigManager) Settings(context.Context) (*contracts.SettingsConfig
 	m.mu.RLock()
 	enabled := m.enabled
 	images := m.imagesEnabled
+	allowed := append([]string(nil), m.allowedApps...)
 	m.mu.RUnlock()
 	return &contracts.SettingsConfig{
 		ComputerUse: &contracts.ComputerUseConfig{
 			Enabled:       &enabled,
 			ImagesEnabled: &images,
+			AllowedApps:   &allowed,
 		},
 	}, nil
 }
@@ -197,14 +206,29 @@ func (m *FakeConfigManager) ConfigSummary(context.Context) (*corev1.GetConfigSum
 	m.mu.RLock()
 	enabled := m.enabled
 	images := m.imagesEnabled
+	allowed := append([]string(nil), m.allowedApps...)
 	m.mu.RUnlock()
 	return &corev1.GetConfigSummaryResponse{
 		ComputerUseEnabled:       &enabled,
 		ComputerUseImagesEnabled: &images,
+		ComputerUseAllowedApps:   &corev1.ComputerAllowedApps{AppIds: allowed},
 	}, nil
 }
 
-func (m *FakeConfigManager) UpdateSettings(context.Context, contracts.SettingsPatch) (*contracts.SettingsConfig, error) {
+func (m *FakeConfigManager) UpdateSettings(_ context.Context, patch contracts.SettingsPatch) (*contracts.SettingsConfig, error) {
+	m.mu.Lock()
+	if patch.ComputerUse != nil {
+		if patch.ComputerUse.Enabled != nil {
+			m.enabled = *patch.ComputerUse.Enabled
+		}
+		if patch.ComputerUse.ImagesEnabled != nil {
+			m.imagesEnabled = *patch.ComputerUse.ImagesEnabled
+		}
+		if patch.ComputerUse.AllowedApps != nil {
+			m.allowedApps = append([]string(nil), (*patch.ComputerUse.AllowedApps)...)
+		}
+	}
+	m.mu.Unlock()
 	return m.Settings(context.Background())
 }
 

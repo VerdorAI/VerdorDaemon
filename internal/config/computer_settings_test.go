@@ -66,6 +66,34 @@ func TestComputerUseSettingsDefaultsPatchAndMulticastHooks(t *testing.T) {
 		t.Fatalf("expected multicast hooks called twice, got %d / %d", hookA.changedCount, hookB.changedCount)
 	}
 
+	// 写入与归一化计算机已授权软件白名单（去重、小写归一化、支持清空）。
+	withAllowed, err := handler.UpdateSettings(ctx, &corev1.UpdateSettingsRequest{
+		ComputerUseAllowedApps: &corev1.ComputerAllowedApps{
+			AppIds: []string{" Com.Apple.Notes ", "com.apple.notes", "net.netease.music", ""},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings computer_use_allowed_apps failed: %v", err)
+	}
+	gotAllowed := withAllowed.GetSummary().GetComputerUseAllowedApps().GetAppIds()
+	if len(gotAllowed) != 2 || gotAllowed[0] != "com.apple.notes" || gotAllowed[1] != "net.netease.music" {
+		t.Fatalf("unexpected normalized allowed_apps: %v", gotAllowed)
+	}
+	if hookA.changedCount != 3 || hookB.changedCount != 3 {
+		t.Fatalf("expected multicast hooks called 3 times after allowed_apps update, got %d / %d", hookA.changedCount, hookB.changedCount)
+	}
+
+	// 清空已授权软件列表。
+	clearedAllowed, err := handler.UpdateSettings(ctx, &corev1.UpdateSettingsRequest{
+		ComputerUseAllowedApps: &corev1.ComputerAllowedApps{AppIds: []string{}},
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings clear allowed_apps failed: %v", err)
+	}
+	if len(clearedAllowed.GetSummary().GetComputerUseAllowedApps().GetAppIds()) != 0 {
+		t.Fatalf("expected empty allowed_apps after clear, got %v", clearedAllowed.GetSummary().GetComputerUseAllowedApps().GetAppIds())
+	}
+
 	// 无关设置更新不得覆写 computer_use 字段，也不得触发 hook。
 	thinking := "low"
 	afterUnrelated, err := handler.UpdateSettings(ctx, &corev1.UpdateSettingsRequest{
@@ -77,7 +105,7 @@ func TestComputerUseSettingsDefaultsPatchAndMulticastHooks(t *testing.T) {
 	if !afterUnrelated.GetSummary().GetComputerUseEnabled() || !afterUnrelated.GetSummary().GetComputerUseImagesEnabled() {
 		t.Fatal("unrelated update clobbered computer_use settings")
 	}
-	if hookA.changedCount != 2 || hookB.changedCount != 2 {
+	if hookA.changedCount != 4 || hookB.changedCount != 4 {
 		t.Fatal("unrelated update unexpectedly triggered ComputerSettingsHook")
 	}
 

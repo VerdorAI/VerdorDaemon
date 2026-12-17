@@ -53,6 +53,7 @@ type SessionActorConfig struct {
 	DeliverySettings              func() (mergeSteering, mergeFollowUp bool)
 	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
 	OnComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string) // 受控 Computer Use 回合结算、中断或脱离时同步撤销租约与逐轮凭据的回调
+	OnIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool) // 顶层 Bamboo 回合在总开关开启时按需签发自主 Computer Use 逐轮凭据的回调
 	RollbackFactory               contracts.RollbackCoordinatorFactory              // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
 	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                   // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
 	OnResolveMaxCheckpoints       func() int                                        // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
@@ -100,6 +101,7 @@ type SessionActor struct {
 	recaps                        *recapScheduler
 	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)
 	onComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string)
+	onIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool)
 	onResolveMaxCheckpoints       func() int
 	onPurgeQueued                 func()
 	quotaObserver                 contracts.QuotaObserver
@@ -339,6 +341,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		recaps:                        cfg.recaps,
 		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
 		onComputerTurnEnded:           cfg.OnComputerTurnEnded,
+		onIssueAutonomousComputerTurn: cfg.OnIssueAutonomousComputerTurn,
 		onResolveMaxCheckpoints:       cfg.OnResolveMaxCheckpoints,
 		onPurgeQueued:                 cfg.OnPurgeQueued,
 		quotaObserver:                 cfg.QuotaObserver,

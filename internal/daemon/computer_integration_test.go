@@ -625,22 +625,30 @@ func TestComputerDaemonIntegration_FullTurnC5RedactionAndRevocation(t *testing.T
 	}
 
 	// External top-level session token sees verdor_computer_* at tools/list,
-	// but fails closed on tools/call outside an authorized Computer Use turn.
+	// can inspect status when idle (window_bound=false), but cannot observe/act before selecting a window.
 	code, extListBody := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 201, "tools/list", map[string]any{})
 	if code != http.StatusOK {
 		t.Fatalf("external tools/list status=%d", code)
 	}
 	extListRaw, _ := json.Marshal(extListBody)
-	if !strings.Contains(string(extListRaw), "verdor_computer_observe") {
-		t.Fatalf("expected external top-level session to discover verdor_computer_* tools, got: %s", extListRaw)
+	if !strings.Contains(string(extListRaw), "verdor_computer_select_window") || !strings.Contains(string(extListRaw), "verdor_computer_open_app") {
+		t.Fatalf("expected external top-level session to discover autonomous verdor_computer_* tools, got: %s", extListRaw)
 	}
-	_, unauthExtCall := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 202, "tools/call", map[string]any{
+	_, idleExtStatus := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 202, "tools/call", map[string]any{
 		"name":      "verdor_computer_status",
 		"arguments": map[string]any{},
 	})
+	idleExtStatusRaw, _ := json.Marshal(idleExtStatus)
+	if !strings.Contains(string(idleExtStatusRaw), `window_bound\":false`) {
+		t.Fatalf("expected idle external status with window_bound=false, got: %s", idleExtStatusRaw)
+	}
+	_, unauthExtCall := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 2021, "tools/call", map[string]any{
+		"name":      "verdor_computer_observe",
+		"arguments": map[string]any{"image": false},
+	})
 	unauthExtRaw, _ := json.Marshal(unauthExtCall)
 	if !strings.Contains(string(unauthExtRaw), `"isError":true`) && unauthExtCall["error"] == nil {
-		t.Fatalf("expected external session token rejected outside authorized computer turn, got: %s", unauthExtRaw)
+		t.Fatalf("expected external session observe rejected when no window selected, got: %s", unauthExtRaw)
 	}
 
 	// Another top-level external session for cross-session isolation verification
@@ -821,14 +829,14 @@ func TestComputerDaemonIntegration_FullTurnC5RedactionAndRevocation(t *testing.T
 		}
 	}
 
-	// After TurnSettled, external session token must fail closed again.
+	// After TurnSettled, active lease is released so observe fails closed until a new window is selected.
 	_, postTurnExtCall := postMCPJSONRPC(t, extBridgeSpec.EndpointURL, extBridgeSpec.Token, 305, "tools/call", map[string]any{
-		"name":      "verdor_computer_status",
-		"arguments": map[string]any{},
+		"name":      "verdor_computer_observe",
+		"arguments": map[string]any{"image": false},
 	})
 	postTurnRaw, _ := json.Marshal(postTurnExtCall)
 	if !strings.Contains(string(postTurnRaw), `"isError":true`) && postTurnExtCall["error"] == nil {
-		t.Fatalf("expected external session token rejected after TurnSettled, got: %s", postTurnRaw)
+		t.Fatalf("expected external session observe rejected after TurnSettled released lease, got: %s", postTurnRaw)
 	}
 
 	desktop.Close()

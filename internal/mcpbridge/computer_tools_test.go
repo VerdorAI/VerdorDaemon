@@ -210,11 +210,11 @@ func TestComputerToolProvider_ScopeTokenIsolationAndServerC2(t *testing.T) {
 		t.Fatalf("expected error calling verdor_computer_status with regular session token, got %+v", blindCall)
 	}
 
-	// 2. 逐轮 Token 可见并可执行 4 个 verdor_computer_* 工具，且不暴露 regular_workspace_ping，且不触发 approvalHook。
+	// 2. 逐轮 Token 可见并可执行 7 个 verdor_computer_* 工具，且不暴露 regular_workspace_ping，且不触发 approvalHook。
 	listTurn := callMCPJSONRPC(t, srv.EndpointURL(), turnCred.Token, 3, "tools/list", map[string]any{})
 	toolsTurn := listTurn["result"].(map[string]any)["tools"].([]any)
-	if len(toolsTurn) != 4 {
-		t.Fatalf("expected 4 computer tools for turn token, got %d: %+v", len(toolsTurn), toolsTurn)
+	if len(toolsTurn) != 7 {
+		t.Fatalf("expected 7 computer tools for turn token, got %d: %+v", len(toolsTurn), toolsTurn)
 	}
 	for _, rawTool := range toolsTurn {
 		name := rawTool.(map[string]any)["name"].(string)
@@ -284,8 +284,8 @@ func TestComputerToolProvider_StrictSchemaAndImageGates(t *testing.T) {
 	}
 	ctx := contracts.WithMCPCallAuth(context.Background(), auth)
 
-	// 1. status & release 拒绝任何非空字段。
-	for _, tool := range []string{"verdor_computer_status", "verdor_computer_release"} {
+	// 1. status / list_windows / release 拒绝任何非空字段。
+	for _, tool := range []string{"verdor_computer_status", "verdor_computer_list_windows", "verdor_computer_release"} {
 		for _, badArgs := range []string{`{"session_id":"s"}`, `{"pid":123}`, `{"window_id":"w1"}`, `{"force":true}`, `null`, `[]`} {
 			res, callErr := prov.CallTool(ctx, contracts.MCPToolCallRequest{
 				SessionID:     auth.SessionID,
@@ -297,6 +297,44 @@ func TestComputerToolProvider_StrictSchemaAndImageGates(t *testing.T) {
 				t.Fatalf("%s with %s expected ErrInvalidArgument, got res=%+v err=%v", tool, badArgs, res, callErr)
 			}
 		}
+	}
+
+	// 1b. select_window 与 open_app 严格校验必填字段与未知字段。
+	for _, badSel := range []string{`{}`, `{"window_title":"only title"}`, `{"target_id":"w1","extra":1}`} {
+		if _, err := prov.CallTool(ctx, contracts.MCPToolCallRequest{
+			SessionID:     auth.SessionID,
+			ToolName:      "verdor_computer_select_window",
+			ArgumentsJSON: badSel,
+			Auth:          &auth,
+		}); !errors.Is(err, contracts.ErrInvalidArgument) {
+			t.Fatalf("select_window with %s expected ErrInvalidArgument, got %v", badSel, err)
+		}
+	}
+	for _, badOpen := range []string{`{}`, `{"app_name":"Notes","cmd":"rm -rf /"}`} {
+		if _, err := prov.CallTool(ctx, contracts.MCPToolCallRequest{
+			SessionID:     auth.SessionID,
+			ToolName:      "verdor_computer_open_app",
+			ArgumentsJSON: badOpen,
+			Auth:          &auth,
+		}); !errors.Is(err, contracts.ErrInvalidArgument) {
+			t.Fatalf("open_app with %s expected ErrInvalidArgument, got %v", badOpen, err)
+		}
+	}
+	if res, err := prov.CallTool(ctx, contracts.MCPToolCallRequest{
+		SessionID:     auth.SessionID,
+		ToolName:      "verdor_computer_select_window",
+		ArgumentsJSON: `{"app_name":"Notes","window_title":"Draft"}`,
+		Auth:          &auth,
+	}); err != nil || res.IsError {
+		t.Fatalf("expected valid select_window to succeed, got res=%+v err=%v", res, err)
+	}
+	if res, err := prov.CallTool(ctx, contracts.MCPToolCallRequest{
+		SessionID:     auth.SessionID,
+		ToolName:      "verdor_computer_open_app",
+		ArgumentsJSON: `{"app_id":"com.apple.Notes"}`,
+		Auth:          &auth,
+	}); err != nil || res.IsError {
+		t.Fatalf("expected valid open_app to succeed, got res=%+v err=%v", res, err)
 	}
 
 	// 2. observe 未知字段被拒。
@@ -413,15 +451,15 @@ func TestComputerToolProvider_ExternalTopLevelSessionScopeAccess(t *testing.T) {
 		t.Fatalf("NewComputerToolProvider: %v", err)
 	}
 
-	// 1. 允许的外部顶层会话：即使尚无活跃租约，tools/list 可发现 4 个工具，但 CallTool 仍 fail-closed。
+	// 1. 允许的外部顶层会话：tools/list 可发现 7 个工具，CallTool 仍受 VerifyTurnCaller 校验约束。
 	extAuth := contracts.MCPCallAuthContext{
 		Scope:     contracts.MCPTokenScopeSession,
 		SessionID: "sess-acp-top",
 	}
 	extCtx := contracts.WithMCPCallAuth(context.Background(), extAuth)
 	defs, err := prov.ListTools(extCtx, "sess-acp-top")
-	if err != nil || len(defs) != 4 {
-		t.Fatalf("expected 4 computer tools visible to external top-level session, got len=%d err=%v", len(defs), err)
+	if err != nil || len(defs) != 7 {
+		t.Fatalf("expected 7 computer tools visible to external top-level session, got len=%d err=%v", len(defs), err)
 	}
 	if _, callErr := prov.CallTool(extCtx, contracts.MCPToolCallRequest{
 		SessionID:     "sess-acp-top",

@@ -1643,6 +1643,7 @@ type GetComputerControlStatusResponse struct {
 	State               ComputerControlState   `protobuf:"varint,8,opt,name=state,proto3,enum=verdor.core.v1.ComputerControlState" json:"state,omitempty"`
 	ControlEpoch        uint64                 `protobuf:"varint,9,opt,name=control_epoch,json=controlEpoch,proto3" json:"control_epoch,omitempty"`
 	TargetAlias         string                 `protobuf:"bytes,10,opt,name=target_alias,json=targetAlias,proto3" json:"target_alias,omitempty"`
+	AllowedApps         []string               `protobuf:"bytes,11,rep,name=allowed_apps,json=allowedApps,proto3" json:"allowed_apps,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -1745,6 +1746,13 @@ func (x *GetComputerControlStatusResponse) GetTargetAlias() string {
 		return x.TargetAlias
 	}
 	return ""
+}
+
+func (x *GetComputerControlStatusResponse) GetAllowedApps() []string {
+	if x != nil {
+		return x.AllowedApps
+	}
+	return nil
 }
 
 var File_verdor_core_v1_computer_proto protoreflect.FileDescriptor
@@ -1887,7 +1895,7 @@ const file_verdor_core_v1_computer_proto_rawDesc = "" +
 	"\apayload\"@\n" +
 	"\x1fGetComputerControlStatusRequest\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\"\xf7\x03\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\"\x9a\x04\n" +
 	" GetComputerControlStatusResponse\x120\n" +
 	"\x14computer_use_enabled\x18\x01 \x01(\bR\x12computerUseEnabled\x12%\n" +
 	"\x0eimages_enabled\x18\x02 \x01(\bR\rimagesEnabled\x122\n" +
@@ -1899,7 +1907,8 @@ const file_verdor_core_v1_computer_proto_rawDesc = "" +
 	"\x05state\x18\b \x01(\x0e2$.verdor.core.v1.ComputerControlStateR\x05state\x12#\n" +
 	"\rcontrol_epoch\x18\t \x01(\x04R\fcontrolEpoch\x12!\n" +
 	"\ftarget_alias\x18\n" +
-	" \x01(\tR\vtargetAlias*\xa8\x02\n" +
+	" \x01(\tR\vtargetAlias\x12!\n" +
+	"\fallowed_apps\x18\v \x03(\tR\vallowedApps*\xa8\x02\n" +
 	"\x14ComputerControlState\x12&\n" +
 	"\"COMPUTER_CONTROL_STATE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bCOMPUTER_CONTROL_STATE_IDLE\x10\x01\x12!\n" +

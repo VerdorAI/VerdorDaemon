@@ -294,6 +294,11 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		a.activeComputerTurnID = turnID
 		a.computerToolCalls = make(map[string]string)
 		a.nonComputerToolCalls = make(map[string]bool)
+	} else if a.parentSessionID == "" && a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO && a.onIssueAutonomousComputerTurn != nil {
+		// 自主选窗模式下，顶层 Bamboo 常规回合在总开关开启时自动获取逐轮隔离凭据（严禁子会话继承）。
+		if cred, ok := a.onIssueAutonomousComputerTurn(ctx, a.sessionID, turnID); ok && cred != nil {
+			computerCred = cred
+		}
 	}
 
 	// 查询待随本轮用户发言注入的未消费上下文变更（仅拼接到用户消息前，严禁修改 System Prompt 以保护 Prompt Cache）。

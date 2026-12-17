@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -897,12 +899,19 @@ func TestExternalPauseUntilSettlement(t *testing.T) {
 	}
 	other := auth
 	other.SessionID = "other"
-	if err := h.VerifyTurnCaller(ctx, other); err != contracts.ErrComputerCallerUnauthorized {
-		t.Fatal(err)
+	// 其他会话在桌面空闲且自身未被暂停时允许通过 VerifyTurnCaller（自主查询/选窗），但未绑定窗口时 observe 仍返回 ErrComputerNoActiveWindow。
+	if err := h.VerifyTurnCaller(ctx, other); err != nil {
+		t.Fatalf("expected idle other session allowed to inspect/select, got %v", err)
+	}
+	if _, err := h.ExecuteOperation(ctx, contracts.ComputerToolCallParams{
+		Auth:      other,
+		Operation: "observe",
+	}); !errors.Is(err, contracts.ErrComputerNoActiveWindow) {
+		t.Fatalf("expected ErrComputerNoActiveWindow before select_window, got %v", err)
 	}
 	h.RevokeTurn(ctx, "s", "t", "turn_settled")
-	if err := h.VerifyTurnCaller(ctx, auth); err != contracts.ErrComputerCallerUnauthorized {
-		t.Fatal(err)
+	if err := h.VerifyTurnCaller(ctx, auth); err != nil {
+		t.Fatalf("expected paused session unblocked after turn_settled, got %v", err)
 	}
 }
 
@@ -975,10 +984,201 @@ func TestResolveTopLevelCallerAndExternalSessionScopeAuth(t *testing.T) {
 		t.Fatalf("expected status via external session token allowed, got %v", err)
 	}
 	hub.RevokeTurn(context.Background(), acpAuth.SessionID, acpAuth.TurnID, "done")
-	if err := hub.VerifyTurnCaller(context.Background(), contracts.MCPCallAuthContext{
-		Scope:     contracts.MCPTokenScopeSession,
-		SessionID: "sess-acp",
-	}); !errors.Is(err, contracts.ErrComputerCallerUnauthorized) {
-		t.Fatalf("expected external session token denied after revoke, got %v", err)
+	// 撤销后外部顶层会话回到空闲状态：status 报告 window_bound=false，observe 拒绝执行。
+	statusOut, err := hub.ExecuteOperation(context.Background(), contracts.ComputerToolCallParams{
+		Auth: contracts.MCPCallAuthContext{
+			Scope:     contracts.MCPTokenScopeSession,
+			SessionID: "sess-acp",
+		},
+		Operation: "status",
+	})
+	if err != nil || !strings.Contains(statusOut.ResultJSON, `"window_bound":false`) {
+		t.Fatalf("expected idle status with window_bound=false after revoke, got out=%+v err=%v", statusOut, err)
+	}
+	if _, err := hub.ExecuteOperation(context.Background(), contracts.ComputerToolCallParams{
+		Auth: contracts.MCPCallAuthContext{
+			Scope:     contracts.MCPTokenScopeSession,
+			SessionID: "sess-acp",
+		},
+		Operation: "observe",
+	}); !errors.Is(err, contracts.ErrComputerNoActiveWindow) {
+		t.Fatalf("expected ErrComputerNoActiveWindow after revoke, got %v", err)
+	}
+}
+
+func TestAutonomousListSelectOpenAndAllowlistRevocation(t *testing.T) {
+	clk := NewFakeClock(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	cfg := NewFakeConfigManager(true, false)
+	issuer := NewFakeTokenIssuer()
+	starter := &FakeTurnStarter{}
+	var allowedChanged int
+	hub := NewBridgeHub(BridgeHubOptions{
+		ConfigManager: cfg,
+		Clock:         clk,
+		TurnStarter:   starter,
+		TokenIssuer:   issuer,
+		OnAllowedAppsChanged: func() {
+			allowedChanged++
+		},
+	})
+
+	c, err := ConnectFakeDesktop(context.Background(), hub, contracts.OriginLocalUDS, DefaultVerifiedPeerInfo(), nil)
+	if err != nil {
+		t.Fatalf("ConnectFakeDesktop: %v", err)
+	}
+	defer c.Disconnect()
+	waitForClientAttached(t, hub, true)
+
+	ctx := context.Background()
+	autoAuth := contracts.MCPCallAuthContext{
+		Scope:     contracts.MCPTokenScopeComputerTurn,
+		SessionID: "sess-auto",
+		TurnID:    "turn-auto-1",
+		LeaseID:   contracts.ComputerAutonomousLeasePrefix + "turn-auto-1",
+		Caller:    callerBambooTopLevel,
+	}
+
+	// 1. 空闲态 status 返回 window_bound=false 且 observe 返回 ErrComputerNoActiveWindow。
+	st, err := hub.ExecuteOperation(ctx, contracts.ComputerToolCallParams{Auth: autoAuth, Operation: "status"})
+	if err != nil || !strings.Contains(st.ResultJSON, `"window_bound":false`) {
+		t.Fatalf("expected idle status, got out=%+v err=%v", st, err)
+	}
+	if _, err := hub.ExecuteOperation(ctx, contracts.ComputerToolCallParams{Auth: autoAuth, Operation: "observe"}); !errors.Is(err, contracts.ErrComputerNoActiveWindow) {
+		t.Fatalf("expected ErrComputerNoActiveWindow when idle, got %v", err)
+	}
+
+	// 2. list_windows 转发给 Desktop 并原样透传结果。
+	listDone := make(chan contracts.ComputerToolCallOutcome, 1)
+	listErr := make(chan error, 1)
+	go func() {
+		out, e := hub.ExecuteOperation(ctx, contracts.ComputerToolCallParams{Auth: autoAuth, Operation: "list_windows", ArgumentsJSON: "{}"})
+		listDone <- out
+		listErr <- e
+	}()
+	for {
+		f, _ := c.RecvFrame(ctx)
+		if cr := f.GetCommandRequest(); cr != nil && cr.GetOperation() == "list_windows" {
+			_ = c.SendCommandResponse(&corev1.ComputerCommandResponse{
+				RequestId:  cr.GetRequestId(),
+				Ok:         true,
+				Delivery:   corev1.ComputerDeliveryOutcome_COMPUTER_DELIVERY_OUTCOME_NOT_DISPATCHED,
+				ResultJson: `{"windows":[{"target_id":"w1","app_id":"com.apple.Notes","app_name":"Notes","authorized":false}]}`,
+			})
+			break
+		}
+	}
+	if e := <-listErr; e != nil {
+		t.Fatalf("list_windows failed: %v", e)
+	}
+	if out := <-listDone; !strings.Contains(out.ResultJSON, `"com.apple.Notes"`) {
+		t.Fatalf("unexpected list_windows output: %s", out.ResultJSON)
+	}
+
+	// 3. select_window 首次授权成功后建立活跃租约，并将 newly_authorized_app_id 持久化进配置白名单。
+	selDone := make(chan contracts.ComputerToolCallOutcome, 1)
+	selErr := make(chan error, 1)
+	go func() {
+		out, e := hub.ExecuteOperation(ctx, contracts.ComputerToolCallParams{
+			Auth:          autoAuth,
+			Operation:     "select_window",
+			ArgumentsJSON: `{"target_id":"w1"}`,
+		})
+		selDone <- out
+		selErr <- e
+	}()
+	for {
+		f, _ := c.RecvFrame(ctx)
+		if cr := f.GetCommandRequest(); cr != nil && cr.GetOperation() == "select_window" {
+			_ = c.SendCommandResponse(&corev1.ComputerCommandResponse{
+				RequestId:    cr.GetRequestId(),
+				LeaseId:      cr.GetLeaseId(),
+				ControlEpoch: cr.GetControlEpoch(),
+				Ok:           true,
+				Delivery:     corev1.ComputerDeliveryOutcome_COMPUTER_DELIVERY_OUTCOME_DISPATCHED,
+				ResultJson:   `{"bound":true,"app_id":"com.apple.Notes","app_name":"Notes","target_alias":"Notes","target_fingerprint":"fp-notes","newly_authorized_app_id":"Com.Apple.Notes"}`,
+			})
+			break
+		}
+	}
+	if e := <-selErr; e != nil {
+		t.Fatalf("select_window failed: %v", e)
+	}
+	_ = <-selDone
+	if allowedChanged != 1 {
+		t.Fatalf("expected OnAllowedAppsChanged called once, got %d", allowedChanged)
+	}
+	statusAfterBind := hub.Status(ctx, autoAuth)
+	if statusAfterBind.ActiveLeaseID == "" || len(statusAfterBind.AllowedApps) != 1 || statusAfterBind.AllowedApps[0] != "com.apple.notes" {
+		t.Fatalf("unexpected status after select_window: %+v", statusAfterBind)
+	}
+
+	// 4. 在该自主租约上 observe 成功，且用户从设置中撤销该软件白名单后立即销毁活跃租约！
+	obsErr := make(chan error, 1)
+	go func() {
+		_, e := hub.ExecuteOperation(ctx, contracts.ComputerToolCallParams{Auth: autoAuth, Operation: "observe", ArgumentsJSON: `{"image":false}`})
+		obsErr <- e
+	}()
+	for {
+		f, _ := c.RecvFrame(ctx)
+		if cr := f.GetCommandRequest(); cr != nil && cr.GetOperation() == "observe" {
+			_ = c.SendCommandResponse(&corev1.ComputerCommandResponse{
+				RequestId:    cr.GetRequestId(),
+				LeaseId:      cr.GetLeaseId(),
+				ControlEpoch: cr.GetControlEpoch(),
+				Ok:           true,
+				Delivery:     corev1.ComputerDeliveryOutcome_COMPUTER_DELIVERY_OUTCOME_DISPATCHED,
+				ResultJson:   `{"snapshot":"s-auto-1"}`,
+			})
+			break
+		}
+	}
+	if e := <-obsErr; e != nil {
+		t.Fatalf("observe on autonomous lease failed: %v", e)
+	}
+
+	// 从白名单移除 com.apple.notes 并触发设置变更钩子，租约必须立即被回收。
+	cfg.SetAllowedApps(nil)
+	hub.OnComputerSettingsChanged(ctx)
+	if afterRevoke := hub.Status(ctx, autoAuth); afterRevoke.ActiveLeaseID != "" {
+		t.Fatalf("expected active lease revoked when app removed from allowed_apps, got %+v", afterRevoke)
+	}
+
+	// 5. open_app 启动但尚未出现可绑定窗口（bound=false）时，不占用活跃租约，但仍持久化新授权软件。
+	openDone := make(chan contracts.ComputerToolCallOutcome, 1)
+	openErr := make(chan error, 1)
+	go func() {
+		out, e := hub.ExecuteOperation(ctx, contracts.ComputerToolCallParams{
+			Auth:          autoAuth,
+			Operation:     "open_app",
+			ArgumentsJSON: `{"app_name":"Calculator"}`,
+		})
+		openDone <- out
+		openErr <- e
+	}()
+	for {
+		f, _ := c.RecvFrame(ctx)
+		if cr := f.GetCommandRequest(); cr != nil && cr.GetOperation() == "open_app" {
+			_ = c.SendCommandResponse(&corev1.ComputerCommandResponse{
+				RequestId:    cr.GetRequestId(),
+				LeaseId:      cr.GetLeaseId(),
+				ControlEpoch: cr.GetControlEpoch(),
+				Ok:           true,
+				Delivery:     corev1.ComputerDeliveryOutcome_COMPUTER_DELIVERY_OUTCOME_NOT_DISPATCHED,
+				ResultJson:   `{"launched":true,"bound":false,"app_id":"com.apple.calculator","app_name":"Calculator","newly_authorized_app_id":"com.apple.calculator"}`,
+			})
+			break
+		}
+	}
+	if e := <-openErr; e != nil {
+		t.Fatalf("open_app failed: %v", e)
+	}
+	var openRes map[string]any
+	_ = json.Unmarshal([]byte((<-openDone).ResultJSON), &openRes)
+	if openRes["launched"] != true || openRes["bound"] != false {
+		t.Fatalf("unexpected open_app response: %+v", openRes)
+	}
+	stAfterOpen := hub.Status(ctx, autoAuth)
+	if stAfterOpen.ActiveLeaseID != "" || len(stAfterOpen.AllowedApps) != 1 || stAfterOpen.AllowedApps[0] != "com.apple.calculator" {
+		t.Fatalf("expected no active lease and persisted calculator allowlist, got %+v", stAfterOpen)
 	}
 }

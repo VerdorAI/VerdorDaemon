@@ -630,6 +630,11 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 				r.noticeBus.Publish(payload)
 			}
 		},
+		OnAllowedAppsChanged: func() {
+			if r.noticeBus != nil {
+				r.noticeBus.PublishConfigChanged("settings", uint64(time.Now().UnixMilli()))
+			}
+		},
 		TurnStarter: &appComputerTurnStarter{pool: r.corePool},
 	})
 	r.mu.Lock()

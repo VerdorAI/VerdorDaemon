@@ -137,6 +137,11 @@ message BrowserAllowedDomains {
   repeated string hosts = 1;
 }
 
+// ComputerAllowedApps wraps repeated normalized app identifiers granted for autonomous Computer Use.
+message ComputerAllowedApps {
+  repeated string app_ids = 1;
+}
+
 message GetConfigSummaryRequest {}
 
 // GetConfigSummaryResponse strictly redacts all credentials and secrets.
@@ -173,6 +178,7 @@ message GetConfigSummaryResponse {
   BrowserAllowedDomains browser_use_allowed_domains = 29;
   optional bool computer_use_enabled = 30;
   optional bool computer_use_images_enabled = 31;
+  ComputerAllowedApps computer_use_allowed_apps = 32;
 }
 
 message UpdateSettingsRequest {
@@ -197,6 +203,7 @@ message UpdateSettingsRequest {
   BrowserAllowedDomains browser_use_allowed_domains = 19;
   optional bool computer_use_enabled = 20;
   optional bool computer_use_images_enabled = 21;
+  ComputerAllowedApps computer_use_allowed_apps = 22;
 }
 
 message UpdateSettingsResponse {
