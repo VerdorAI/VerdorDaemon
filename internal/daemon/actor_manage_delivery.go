@@ -380,7 +380,7 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 	// 严格不中断当前任务、不触发 Interrupt / Cancel / 停段重发；不支持或状态不满足时保留原队列项不变。
 	if insertNowID != "" {
 		if prev, dup := a.idemp.Get(cmdID); dup {
-			if prev.manageID != insertNowID || (prev.message != "steering" && prev.message != "waiting_approval") || prev.manageClient != client {
+			if prev.manageID != insertNowID || (prev.message != "steering" && prev.message != "waiting_approval" && prev.message != "waiting_boundary") || prev.manageClient != client {
 				return nil, status.Error(codes.AlreadyExists, "delivery management command id already used")
 			}
 			return &corev1.SendSessionCommandResponse{
@@ -405,12 +405,12 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 			return nil, status.Error(codes.FailedPrecondition, "no active turn to insert into")
 		}
 		if !delivery.SupportsNonInterruptingSteer(a.harness) {
-			return nil, status.Error(codes.Unimplemented, "same-turn insert is unavailable for current harness")
+			return nil, status.Error(codes.Unimplemented, "当前引擎暂不支持运行中插入当前轮，消息保留在排队中")
 		}
 		if a.isWaitingForDecision() {
 			return nil, status.Error(codes.FailedPrecondition, "session is awaiting user decision")
 		}
-		if !a.deliveryScopeCurrent() {
+		if !a.deliveryScopeAllowsInsert() {
 			return nil, status.Error(codes.FailedPrecondition, "delivery unavailable; recover paused messages first")
 		}
 		idx := slices.IndexFunc(d.pending, func(r contracts.DeliveryRecord) bool { return r.ClientCmdID == insertNowID })
@@ -418,15 +418,17 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 			return nil, status.Error(codes.FailedPrecondition, "delivery already started or no longer pending")
 		}
 		picked := d.pending[idx]
-		if len(picked.Attachments) > 0 || picked.ModelProvider != "" || picked.ModelID != "" {
-			return nil, status.Error(codes.Unimplemented, "same-turn insert does not support attachments or model override")
+		tier := classifySteerCapability(a.harness)
+		isCoopBoundary := tier == corev1.SteerCapability_STEER_CAPABILITY_COOPERATIVE_BOUNDARY
+		if !isCoopBoundary && (len(picked.Attachments) > 0 || picked.ModelProvider != "" || picked.ModelID != "") {
+			return nil, status.Error(codes.Unimplemented, "带附件或切换模型的消息暂不支持原生插入当前轮，消息保留在排队中")
 		}
 		deferForApproval := a.hasPendingApprovalsInLoop()
 		displayText := deliveryDisplayText(picked)
 		q := d.snapshot()
 		q.FollowUp = slices.Delete(q.FollowUp, idx, idx+1)
 		q.FollowUpIds = slices.Delete(q.FollowUpIds, idx, idx+1)
-		if deferForApproval {
+		if isCoopBoundary || deferForApproval {
 			q.Steering = slices.Insert(q.Steering, len(q.SteeringIds), displayText)
 			q.SteeringIds = append(q.SteeringIds, picked.ClientCmdID)
 			q.DeliveryState = "pending"
@@ -442,8 +444,8 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 			seq uint64
 			err error
 		)
-		if deferForApproval {
-			// 审批未决期间仅由 FollowUp 转为暂存同轮插入，数据库记录保持 pending，仅落盘队列投影事件（BUG 0147）。
+		if isCoopBoundary || deferForApproval {
+			// 协作边界或审批未决期间仅由 FollowUp 转为待插队，数据库记录保持 pending，仅落盘队列投影事件（BUG 0147）。
 			nextRev := d.queueRevision + 1
 			q.QueueRevision = nextRev
 			seq, err = a.persistAndFanout(ctx, "queue_updated", a.queueFrame(q), nil, nil)
@@ -470,7 +472,21 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 			disp     corev1.DeliveryDisposition
 			opState  corev1.CommandOperationState
 		)
-		if deferForApproval {
+		if isCoopBoundary {
+			picked.State = "pending"
+			d.boundary.items = append(d.boundary.items, picked)
+			if !deferForApproval && !d.paused.Load() {
+				a.armBoundaryGate(true)
+			}
+			if deferForApproval {
+				msgLabel = "waiting_approval"
+				disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_WAITING_APPROVAL
+			} else {
+				msgLabel = "waiting_boundary"
+				disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_WAITING_BOUNDARY
+			}
+			opState = corev1.CommandOperationState_COMMAND_OPERATION_STATE_PENDING
+		} else if deferForApproval {
 			picked.State = "pending"
 			d.steerDeferred = append(d.steerDeferred, picked)
 			msgLabel = "waiting_approval"

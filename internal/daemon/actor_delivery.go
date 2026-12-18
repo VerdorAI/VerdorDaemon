@@ -42,7 +42,10 @@ type actorDelivery struct {
 	steering                  []contracts.DeliveryRecord
 	steerDeferred             []contracts.DeliveryRecord // 工具审批未决期间暂存的原生同轮插入，审批解除前绝不触达驱动（BUG 0147）
 	steerQueued               []steerQueuedBatch         // 已获驱动 RPC ACK、等待小轮边界消费确认的原生插入（BUG 0147）
-	earlySteerConsumed        []earlySteerConsume        // 极少数场景下先于 RPC 返回到达的消费事件缓冲
+	activeSteer               *steerQueuedBatch          // 当前在途 SteerTurn RPC 对应的批次，供先到消费事件即时落盘避免顺序反转
+	activeSteerSeq            uint64                     // activeSteer 绑定的 steerSeq 代次号
+	activeSteerConsumed       bool                       // 当前在途批次是否已由 handleSteerConsumed 提前确认落盘
+	earlySteerConsumed        []earlySteerConsume        // 极少数场景下未命中 activeSteer 的消费事件兜底缓冲
 	engineSteer, engineFollow []string
 	results                   chan steerResult
 	paused                    atomic.Bool
@@ -76,6 +79,46 @@ func enableHostQueue(caps *corev1.HarnessCapabilities) {
 	caps.SupportsQueueControl = true
 }
 
+// applyAuthoritativeDeliveryCapabilities 统一按服务端权威能力分级计算会话的排队与同轮无中断插入能力，
+// 供会话创建、休眠摘要、活跃能力读取及重绑唤醒全路径共用，彻底消除前端猜测与休眠滞后。
+func applyAuthoritativeDeliveryCapabilities(
+	caps *corev1.HarnessCapabilities,
+	h contracts.HarnessSession,
+	kind corev1.HarnessKind,
+	hasDeliveryStore bool,
+) *corev1.HarnessCapabilities {
+	if caps == nil {
+		caps = &corev1.HarnessCapabilities{}
+	} else {
+		caps = proto.Clone(caps).(*corev1.HarnessCapabilities)
+	}
+	if !hasDeliveryStore {
+		return caps
+	}
+	enableHostQueue(caps)
+	if h != nil {
+		tier := classifySteerCapability(h)
+		caps.SteerCapability = tier
+		caps.SupportsSteer = delivery.SupportsNonInterruptingSteer(h)
+		return caps
+	}
+	if caps.SteerCapability == corev1.SteerCapability_STEER_CAPABILITY_UNSPECIFIED {
+		switch {
+		case kind == corev1.HarnessKind_HARNESS_KIND_BAMBOO:
+			caps.SteerCapability = corev1.SteerCapability_STEER_CAPABILITY_COOPERATIVE_BOUNDARY
+		case kind == corev1.HarnessKind_HARNESS_KIND_CODEX || kind == corev1.HarnessKind_HARNESS_KIND_PI:
+			caps.SteerCapability = corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
+		case caps.SupportsSteer:
+			caps.SteerCapability = corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
+		default:
+			caps.SteerCapability = corev1.SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY
+		}
+	}
+	caps.SupportsSteer = caps.SteerCapability == corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER ||
+		caps.SteerCapability == corev1.SteerCapability_STEER_CAPABILITY_COOPERATIVE_BOUNDARY
+	return caps
+}
+
 func (p *DaemonCorePool) deliverySettings() (bool, bool) {
 	if p.config != nil {
 		if cfg, err := p.config.Settings(context.Background()); err == nil && cfg != nil {
@@ -94,6 +137,14 @@ func (a *SessionActor) deliveryTopology() uint64 {
 func (a *SessionActor) deliveryScopeCurrent() bool {
 	d := &a.delivery
 	return !d.paused.Load() && d.generation == a.harnessGen && d.topology == a.deliveryTopology() && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil
+}
+
+// deliveryScopeAllowsInsert 允许在因工具审批暂时挂起普通排队（pausedByGate）时仍安全受理同轮插入并暂存，
+// 待审批裁决完成后再按原小轮边界生效，不再因 pausedByGate 误杀审批期同轮插入（BUG 0147）。
+func (a *SessionActor) deliveryScopeAllowsInsert() bool {
+	d := &a.delivery
+	pausedBlocked := d.paused.Load() && !(d.pausedByGate && a.hasPendingApprovalsInLoop())
+	return !pausedBlocked && d.generation == a.harnessGen && d.topology == a.deliveryTopology() && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil
 }
 
 // 冷启动绝不从 SQLite 自动重放：原引擎可能在断线前已读到指令。
@@ -371,26 +422,33 @@ func (a *SessionActor) acceptDeliveryWithParams(ctx context.Context, cmdID strin
 	if _, used := a.idemp.Get(cmdID); used {
 		return nil, status.Error(codes.AlreadyExists, "command id already used")
 	}
-	native := delivery.SupportsNonInterruptingSteer(a.harness)
+	tier := classifySteerCapability(a.harness)
+	native := tier == corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
+	coopBoundary := tier == corev1.SteerCapability_STEER_CAPABILITY_COOPERATIVE_BOUNDARY
+	canInsert := native || coopBoundary
 	hasRichSteerPayload := len(attachments) > 0 || modelProvider != "" || modelID != ""
-	// BUG 0138: 同轮插入严禁降级为“停下当前执行段再另发一段”或任何形式的取消/中断重发；
-	// 仅原生无中断 Steer 通道可受理同轮插入，且携带附件或模型覆盖时明确拒绝并保留草稿供用户改选排队。
+	// 严禁把强停续跑（SEGMENT_RESUME / BoundaryStopper）冒充为无中断同轮插入；
+	// 仅原生无中断 Steer（Codex / Pi / Antigravity ACP）与协作式小轮自然让出（Bamboo BoundaryGate）可受理同轮插入。
 	useNativeSteer := intent == delivery.Steer && native && !hasRichSteerPayload
-	profile := delivery.Profile{InPlace: native, HostQueue: true}
+	profile := delivery.Profile{InPlace: canInsert, HostQueue: true}
 	if err := delivery.Decide(profile, intent, a.session.ActiveTurnID, target); err != nil {
 		if errors.Is(err, contracts.ErrUnsupported) {
-			return nil, status.Error(codes.Unimplemented, "same-turn insert is unavailable for current harness")
+			return nil, status.Error(codes.Unimplemented, "当前引擎暂不支持运行中插入当前轮，草稿已保留，可改选排队发送")
 		}
 		return nil, status.Error(codes.FailedPrecondition, "delivery target is no longer active")
 	}
-	if intent == delivery.Steer && hasRichSteerPayload {
-		return nil, status.Error(codes.Unimplemented, "same-turn insert does not support attachments or model override")
+	if intent == delivery.Steer && native && hasRichSteerPayload {
+		return nil, status.Error(codes.Unimplemented, "带附件或切换模型的消息暂不支持原生插入当前轮，草稿已保留，可改选排队发送")
 	}
 	if !d.hasPending() && !d.hasActiveSteer() {
 		d.generation = a.harnessGen
 		d.topology = epoch
 	}
-	if a.harness == nil || (!isDecisionReply && !p.allowWhilePaused && !a.deliveryScopeCurrent()) {
+	scopeOK := a.deliveryScopeCurrent()
+	if intent == delivery.Steer {
+		scopeOK = a.deliveryScopeAllowsInsert()
+	}
+	if a.harness == nil || (!isDecisionReply && !p.allowWhilePaused && !scopeOK) {
 		return nil, status.Error(codes.FailedPrecondition, "delivery unavailable; recover paused messages first")
 	}
 	// 限制单次快照及事件大小，不能挤掉早先已受理的消息。
@@ -445,6 +503,9 @@ func (a *SessionActor) acceptDeliveryWithParams(ctx context.Context, cmdID strin
 			q.Steering = append(q.Steering, displayText)
 		}
 	} else if intent == delivery.Steer {
+		if a.isWaitingForDecision() {
+			return nil, status.Error(codes.FailedPrecondition, "session is awaiting user decision")
+		}
 		q.Steering = slices.Insert(q.Steering, len(q.SteeringIds), displayText)
 		q.SteeringIds = append(q.SteeringIds, item.ClientCmdID)
 	} else if headInsert {
@@ -481,13 +542,17 @@ func (a *SessionActor) acceptDeliveryWithParams(ctx context.Context, cmdID strin
 		} else {
 			d.addPending(item)
 		}
-		if !isDecisionReply && !p.allowWhilePaused && !a.deliveryScopeCurrent() {
+		if !isDecisionReply && !p.allowWhilePaused && !scopeOK {
 			a.pauseDeliveries()
-		} else if intent == delivery.Steer {
+		} else if intent == delivery.Steer && !a.hasPendingApprovalsInLoop() && !d.paused.Load() {
 			a.armBoundaryGate(true)
 		}
 		if intent == delivery.Steer {
-			disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_WAITING_BOUNDARY
+			if a.hasPendingApprovalsInLoop() {
+				disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_WAITING_APPROVAL
+			} else {
+				disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_WAITING_BOUNDARY
+			}
 		} else if a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
 			disp = corev1.DeliveryDisposition_DELIVERY_DISPOSITION_WAITING_APPROVAL
 		} else {
@@ -591,6 +656,9 @@ func (a *SessionActor) startSteer(readyCh chan struct{}) {
 		reportsConsumption: reportsConsumption,
 	}
 	if !ok || a.session.ActiveTurnID != item.TargetTurnID || !a.deliveryScopeCurrent() || a.hasPendingApprovalsInLoop() || a.isWaitingForDecision() {
+		d.activeSteer = nil
+		d.activeSteerSeq = 0
+		d.activeSteerConsumed = false
 		if readyCh != nil {
 			close(readyCh)
 		}
@@ -598,8 +666,34 @@ func (a *SessionActor) startSteer(readyCh chan struct{}) {
 		d.results <- result
 		return
 	}
+	if reportsConsumption {
+		d.activeSteer = &steerQueuedBatch{
+			deliveryID: batch[0].ClientCmdID,
+			turnID:     batch[0].TargetTurnID,
+			text:       joined,
+			items:      append([]contracts.DeliveryRecord(nil), batch...),
+		}
+		d.activeSteerSeq = mySeq
+		d.activeSteerConsumed = false
+	} else {
+		d.activeSteer = nil
+		d.activeSteerSeq = 0
+		d.activeSteerConsumed = false
+	}
 	epoch := d.topology
-	steerCtx, cancel := a.contextWithStop(defaultNativeSteerTimeout)
+	awaitsTurnStep := false
+	if awaiter, okAwait := h.(delivery.SteerHandoffAwaiter); okAwait {
+		awaitsTurnStep = awaiter.AwaitsTurnStepForSteerAck()
+	}
+	var steerCtx context.Context
+	var cancel context.CancelFunc
+	if awaitsTurnStep {
+		// 等待活跃执行步自然交接的原生驱动（如 Antigravity ACP）绑定回合中断/结算/停机取消，
+		// 绝不受 15 秒短 RPC 超时截断而误标 unknown。
+		steerCtx, cancel = a.contextWithStopNoTimeout()
+	} else {
+		steerCtx, cancel = a.contextWithStop(defaultNativeSteerTimeout)
+	}
 	if d.steerCancel != nil {
 		d.steerCancel()
 	}
@@ -635,6 +729,18 @@ func (a *SessionActor) finishSteer(result steerResult) {
 		d.steerCancel()
 		d.steerCancel = nil
 	}
+	if d.activeSteerConsumed && d.activeSteerSeq == result.steerSeq {
+		d.activeSteer = nil
+		d.activeSteerSeq = 0
+		d.activeSteerConsumed = false
+		if len(d.steering) > 0 {
+			a.startSteer(nil)
+		}
+		return
+	}
+	d.activeSteer = nil
+	d.activeSteerSeq = 0
+	d.activeSteerConsumed = false
 	if len(d.steering) < len(result.batch) {
 		d.steering = nil
 		return
@@ -717,7 +823,29 @@ func (a *SessionActor) handleSteerConsumed(ctx context.Context, turnID, delivery
 		a.commitConsumedSteerBatch(ctx, matched)
 		return
 	}
-	// 若事件早于 SteerTurn RPC 返回到达，先缓冲供 finishSteer 对账消费。
+	// 当 CanonicalEventSteerConsumed 早于 finishSteer 到达时，若命中当前在途批次则当场确认并落盘，
+	// 确保 steer_committed 严格先于插入后的首批模型思考/正文/工具事件，杜绝实时时间线乱序。
+	if d.activeSteer != nil && !d.activeSteerConsumed && d.activeSteerSeq == d.steerSeq {
+		active := d.activeSteer
+		turnOK := turnID == "" || active.turnID == turnID
+		idOK := trimmedID != "" && active.deliveryID == trimmedID
+		textOK := trimmedID == "" && trimmedText != "" && strings.TrimSpace(active.text) == trimmedText
+		if !idOK && !textOK && trimmedText != "" && strings.TrimSpace(active.text) == trimmedText {
+			textOK = true
+		}
+		if turnOK && (idOK || textOK) {
+			matched := *active
+			d.activeSteerConsumed = true
+			if len(d.steering) >= len(matched.items) {
+				d.steering = d.steering[len(matched.items):]
+			} else {
+				d.steering = nil
+			}
+			a.commitConsumedSteerBatch(ctx, matched)
+			return
+		}
+	}
+	// 兜底缓冲尚未命中队列或活跃批次的消费事件供后续 finishSteer 对账。
 	if len(d.steering) > 0 {
 		if len(d.earlySteerConsumed) >= 32 {
 			d.earlySteerConsumed = d.earlySteerConsumed[1:]
@@ -764,6 +892,9 @@ func (a *SessionActor) convergePendingSteerOnInterrupt(ctx context.Context, reas
 		d.steerCancel = nil
 	}
 	d.earlySteerConsumed = nil
+	d.activeSteer = nil
+	d.activeSteerSeq = 0
+	d.activeSteerConsumed = false
 	if len(d.steering) == 0 && len(d.steerQueued) == 0 && len(d.steerDeferred) == 0 {
 		return false
 	}
@@ -853,9 +984,30 @@ func (a *SessionActor) recordSteerResult(item contracts.DeliveryRecord, result s
 }
 
 func (a *SessionActor) persistAndFanoutSteerCommitted(ctx context.Context, item contracts.DeliveryRecord) {
-	// BUG 0096 / BUG 0147: 确认小轮消费后落库真实用户消息，并随 SteerCommittedEvent 携带 message_id，
-	// 使实时时间线与刷新重载历史中插入消息严格出现在消费边界处。
+	// BUG 0096 / BUG 0147: 确认小轮消费后以「实际受理时间」落库真实用户消息，并随 SteerCommittedEvent 携带 message_id，
+	// 同时先把本轮插入前已产生的助手思考/工具/正文固化为先序 Assistant 消息，保证实时流与刷新重载的时间线顺序完全一致。
 	nowMs := time.Now().UnixMilli()
+	if a.session.UpdatedUnixMs > nowMs {
+		nowMs = a.session.UpdatedUnixMs
+	}
+	if a.acc.turnID == item.TargetTurnID && a.acc.hasPendingContent() {
+		preMs := a.acc.lastEventMs
+		if preMs <= 0 || preMs > nowMs {
+			preMs = nowMs
+		}
+		if preMsg := a.acc.finalize(a.sessionID, a.session.LatestSeq+1, preMs); preMsg != nil {
+			if a.activeSegmentID > 0 {
+				preMsg.SegmentID = a.activeSegmentID
+				preMsg.SegmentProviderID = contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind)
+				preMsg.SegmentHarnessKind = a.session.HarnessKind
+			}
+			if a.store != nil {
+				if preSeq, err := a.store.AppendEventTx(ctx, a.sessionID, nil, preMsg, nil); err == nil {
+					a.session.LatestSeq = preSeq
+				}
+			}
+		}
+	}
 	msgID := "msg_" + uuid.NewString()
 	storedBlocks := make([]*corev1.ContentBlock, 0, 1+len(item.Attachments))
 	if item.Text != "" || len(item.Attachments) == 0 {
@@ -911,7 +1063,9 @@ func (a *SessionActor) persistAndFanoutSteerCommitted(ctx context.Context, item 
 			},
 		},
 	}
-	_, _ = a.persistAndFanout(ctx, "steer_committed", frame, userMsg, nil)
+	_, _ = a.persistAndFanout(ctx, "steer_committed", frame, userMsg, &contracts.SessionStatusUpdate{
+		UpdatedUnixMs: nowMs,
+	})
 }
 
 // onDeliveryBoundary 只由已落库的整轮终态触发。不能挂在工具完成或文本流结束处。

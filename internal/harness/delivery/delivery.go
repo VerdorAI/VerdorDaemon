@@ -35,6 +35,13 @@ type SteerAfterApprovalResolver interface {
 	DefersSteerUntilApprovalResolved() bool
 }
 
+// SteerHandoffAwaiter 由在 SteerTurnWithID 内等待当前执行步自然交接才返回回执的原生驱动实现
+// （如 Antigravity ACP，design/0054 §2.3）。此类驱动在长工具或长推理期间交接耗时可能超过普通
+// RPC 预算，宿主不得用 15 秒短超时截断并误标为 unknown，而应绑定回合中断、结算与停机生命周期。
+type SteerHandoffAwaiter interface {
+	AwaitsTurnStepForSteerAck() bool
+}
+
 // ErrBoundaryPassed 表示原请求已经返回，驱动未发停止指令。
 // 宿主只能等待该段的真实终态，不能据此假定执行成功或允许续发。
 var ErrBoundaryPassed = errors.New("delivery: segment response already received")
@@ -75,11 +82,18 @@ func ClassifySteerCapability(h contracts.HarnessSession) corev1.SteerCapability 
 	return corev1.SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY
 }
 
-// SupportsNonInterruptingSteer 返回该驱动是否真正支持运行中同轮无中断插入（BUG 0138）。
-// 仅原生 TurnSteerer 满足要求；严禁把停段重发（BoundaryStopper）或退出循环另起一段（BoundaryGate）
-// 冒充为不中断同轮插入。
-func SupportsNonInterruptingSteer(h contracts.HarnessSession) bool {
+// SupportsNativeInPlaceSteer 返回该驱动是否支持原生同轮直接注入通道（Codex / Pi / Antigravity ACP）。
+func SupportsNativeInPlaceSteer(h contracts.HarnessSession) bool {
 	return ClassifySteerCapability(h) == corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
+}
+
+// SupportsNonInterruptingSteer 返回该驱动是否真正支持运行中同轮无中断插入。
+// 原生 TurnSteerer（NATIVE_STEER）与协作式小轮自然让出（COOPERATIVE_BOUNDARY，如 Bamboo）均不触发
+// Interrupt/Cancel；严禁把强停续跑（SEGMENT_RESUME / BoundaryStopper）冒充为无中断同轮插入。
+func SupportsNonInterruptingSteer(h contracts.HarnessSession) bool {
+	tier := ClassifySteerCapability(h)
+	return tier == corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER ||
+		tier == corev1.SteerCapability_STEER_CAPABILITY_COOPERATIVE_BOUNDARY
 }
 
 // MergeSetter 由在引擎内部管理小轮消费批次的适配器实现。

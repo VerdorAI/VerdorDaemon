@@ -300,10 +300,7 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 		a.session.WorkspaceRoot = recSnapshot.WorkspaceRoot
 		a.session.EffectiveCWD = recSnapshot.EffectiveCWD
 	}
-	if caps := newHarness.Capabilities(); caps != nil {
-		a.session.HarnessCapabilities = caps
-		a.updateCapsMirror(caps)
-	}
+	capsChanged := a.syncAuthoritativeCapabilities(newHarness)
 	if extID := strings.TrimSpace(newHarness.ExternalSessionID()); extID != "" {
 		a.session.ExternalSessionID = extID
 	}
@@ -325,6 +322,9 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 	}
 
 	a.startHarnessEventPump(newHarness.Events())
+	if capsChanged {
+		a.notifyCapabilitiesUpdated()
+	}
 	return seq, nil
 }
 

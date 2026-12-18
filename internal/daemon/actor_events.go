@@ -150,6 +150,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	case contracts.CanonicalEventTextDelta:
 		if ev.SubagentID == "" {
 			a.acc.text.WriteString(ev.TextDelta)
+			a.acc.noteEventTime(nowMs)
 		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -168,6 +169,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	case contracts.CanonicalEventThinkingDelta:
 		if ev.SubagentID == "" {
 			a.acc.thinking.WriteString(ev.ThinkingDelta)
+			a.acc.noteEventTime(nowMs)
 		}
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
@@ -269,6 +271,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		if ev.SubagentID == "" {
 			a.acc.flushProse()
+			a.acc.noteEventTime(nowMs)
 			updatedExistingToolUse := false
 			if ev.ToolCallID != "" {
 				for i := len(a.acc.blocks) - 1; i >= 0; i-- {
@@ -383,6 +386,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		if ev.SubagentID == "" {
 			a.acc.flushProse()
+			a.acc.noteEventTime(nowMs)
 			a.acc.blocks = append(a.acc.blocks, &corev1.ContentBlock{
 				Block: &corev1.ContentBlock_ToolResult{
 					ToolResult: &corev1.ToolResultContentBlock{

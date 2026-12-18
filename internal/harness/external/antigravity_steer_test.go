@@ -398,6 +398,82 @@ func TestAntigravitySteerWaitingForAnswerAndSerialization(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("handoff-emits-steer-consumed-before-next-output-without-disconnect", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			requests, out := io.Pipe()
+			in, responses := io.Pipe()
+			defer requests.Close()
+			defer responses.Close()
+			mux := &acpMuxConnection{sessions: map[acp.SessionId]*acpSession{}}
+			s := &acpSession{
+				conn:              acp.NewClientSideConnection(&acpMuxClientHandler{conn: mux}, out, in),
+				externalSessionID: "S",
+				kind:              corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+				agyTurnUsage:      true,
+				caps:              defaultACPCapabilities(false),
+				events:            make(chan contracts.CanonicalEvent, 16),
+				pendingApprovals:  map[string]*pendingApproval{},
+			}
+			s.caps.SupportsSteer = true
+			mux.sessions["S"] = s
+			if !s.AwaitsTurnStepForSteerAck() {
+				t.Fatal("Antigravity ACP session must declare AwaitsTurnStepForSteerAck=true")
+			}
+			dec := json.NewDecoder(requests)
+			readPrompt := func() int {
+				t.Helper()
+				var req struct {
+					ID     int
+					Method string
+				}
+				if err := dec.Decode(&req); err != nil || req.Method != "session/prompt" {
+					t.Fatalf("expected session/prompt without session/cancel, got %+v %v", req, err)
+				}
+				return req.ID
+			}
+			ctx := context.Background()
+			if _, err := s.StartTurn(ctx, contracts.TurnInput{TurnID: "T-stream", Prompt: "A"}); err != nil {
+				t.Fatal(err)
+			}
+			firstID := readPrompt()
+			fmt.Fprintln(responses, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"part-A"}}}}`)
+			if ev := <-s.events; ev.Kind != contracts.CanonicalEventTextDelta || ev.TextDelta != "part-A" {
+				t.Fatalf("unexpected first delta: %+v", ev)
+			}
+			ack := make(chan error, 1)
+			go func() { ack <- s.SteerTurnWithID(ctx, "T-stream", "B-live", "B") }()
+			secondID := readPrompt()
+			// 旧 Prompt 以 end_turn 无断开交接给新 Prompt。
+			fmt.Fprintf(responses, `{"jsonrpc":"2.0","id":%d,"result":{"stopReason":"end_turn"}}`+"\n", firstID)
+			if err := <-ack; err != nil {
+				t.Fatalf("handoff ack failed: %v", err)
+			}
+			// 新 Prompt 开始产出首个流式片段：必须先发射 SteerConsumed(B-live)，紧接着才是 part-B，全程同一 turnID 且无 TurnSettled。
+			fmt.Fprintln(responses, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"S","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"part-B"}}}}`)
+			evConsumed := <-s.events
+			if evConsumed.Kind != contracts.CanonicalEventSteerConsumed || evConsumed.ItemID != "B-live" || evConsumed.TurnID != "T-stream" {
+				t.Fatalf("expected SteerConsumed(B-live) immediately before part-B, got %+v", evConsumed)
+			}
+			evPartB := <-s.events
+			if evPartB.Kind != contracts.CanonicalEventTextDelta || evPartB.TextDelta != "part-B" || evPartB.TurnID != "T-stream" {
+				t.Fatalf("expected part-B on same turn T-stream, got %+v", evPartB)
+			}
+			// 末段正常结束：不得重复发射 SteerConsumed，整轮只结算一次（允许先发射 usage_updated）。
+			fmt.Fprintf(responses, `{"jsonrpc":"2.0","id":%d,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}`+"\n", secondID)
+			for ev := range s.events {
+				if ev.Kind == contracts.CanonicalEventSteerConsumed {
+					t.Fatalf("unexpected duplicate SteerConsumed after already emitted on first output: %+v", ev)
+				}
+				if ev.Kind == contracts.CanonicalEventTurnSettled {
+					if ev.TurnID != "T-stream" || ev.TurnStatus != corev1.TurnStatus_TURN_STATUS_COMPLETED {
+						t.Fatalf("expected clean TurnSettled, got %+v", ev)
+					}
+					break
+				}
+			}
+		})
+	})
 }
 
 // 显式启用才会在独立临时工作区发起真实模型请求，避免普通测试消耗配额。

@@ -1410,20 +1410,7 @@ func (a *SessionActor) capabilities() *corev1.HarnessCapabilities {
 		base.SupportsCheckpointUndo = rbCaps.SupportsFiles
 	}
 	if a.delivery.store != nil {
-		enableHostQueue(base)
-		if h := a.currentHarness(); h != nil {
-			tier := classifySteerCapability(h)
-			base.SteerCapability = tier
-			// BUG 0138: 仅真正支持运行中同轮无中断插入（NATIVE_STEER）才暴露 SupportsSteer=true，
-			// 严禁把停段重发（SEGMENT_RESUME）或退出循环续段（COOPERATIVE_BOUNDARY）冒充为同轮无中断插入。
-			base.SupportsSteer = tier == corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
-		} else if base.SteerCapability == corev1.SteerCapability_STEER_CAPABILITY_UNSPECIFIED {
-			if base.SupportsSteer {
-				base.SteerCapability = corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
-			} else {
-				base.SteerCapability = corev1.SteerCapability_STEER_CAPABILITY_FOLLOW_UP_ONLY
-			}
-		}
+		base = applyAuthoritativeDeliveryCapabilities(base, a.currentHarness(), a.session.HarnessKind, true)
 	}
 	return base
 }

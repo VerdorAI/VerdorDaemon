@@ -213,11 +213,12 @@ type detachRequest struct {
 
 // turnAccumulator 在单个回合内顺序归并流式文本块、思考块与工具调用块，并在回合结算时落库为 Assistant 消息。
 type turnAccumulator struct {
-	turnID   string                 // 当前正在累积的回合 ID
-	thinking strings.Builder        // 当前连续思考文本增量缓存
-	text     strings.Builder        // 当前连续正文文本增量缓存
-	blocks   []*corev1.ContentBlock // 已分段固化的内容块列表
-	finished map[string]bool        // 本轮已完成的工具复合键，拒绝迟到的开始帧
+	turnID      string                 // 当前正在累积的回合 ID
+	thinking    strings.Builder        // 当前连续思考文本增量缓存
+	text        strings.Builder        // 当前连续正文文本增量缓存
+	blocks      []*corev1.ContentBlock // 已分段固化的内容块列表
+	finished    map[string]bool        // 本轮已完成的工具复合键，拒绝迟到的开始帧
+	lastEventMs int64                  // 当前缓冲段最后一次收到模型输出/工具事件的毫秒时间戳
 }
 
 func (a *turnAccumulator) reset(turnID string) {
@@ -225,7 +226,18 @@ func (a *turnAccumulator) reset(turnID string) {
 	a.thinking.Reset()
 	a.text.Reset()
 	a.blocks = nil
+	a.lastEventMs = 0
 	clear(a.finished)
+}
+
+func (a *turnAccumulator) noteEventTime(tsMs int64) {
+	if tsMs > a.lastEventMs {
+		a.lastEventMs = tsMs
+	}
+}
+
+func (a *turnAccumulator) hasPendingContent() bool {
+	return a.thinking.Len() > 0 || a.text.Len() > 0 || len(a.blocks) > 0
 }
 
 func (a *turnAccumulator) flushProse() {
@@ -254,6 +266,7 @@ func (a *turnAccumulator) finalize(sessionID string, seq uint64, tsMs int64) *co
 	}
 	blocks := a.blocks
 	a.blocks = nil
+	a.lastEventMs = 0
 	return &contracts.StoredMessage{
 		MessageID:     "msg_" + uuid.NewString(),
 		SessionID:     sessionID,

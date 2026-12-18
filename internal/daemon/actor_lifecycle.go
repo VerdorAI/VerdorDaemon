@@ -11,6 +11,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
@@ -324,10 +325,56 @@ func (a *SessionActor) contextWithStop(timeout time.Duration) (context.Context, 
 	return ctx, cancel
 }
 
+// contextWithStopNoTimeout 创建不设短 RPC 截止时间、仅受 Actor 停机或显式取消控制的上下文，
+// 专供等待活跃执行步自然交接的原生插队通道（如 Antigravity ACP）使用。
+func (a *SessionActor) contextWithStopNoTimeout() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-a.stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
 func (a *SessionActor) updateCapsMirror(caps *corev1.HarnessCapabilities) {
 	a.metaMu.Lock()
 	a.capsMirror = caps
 	a.metaMu.Unlock()
+}
+
+// syncAuthoritativeCapabilities 在重绑底层 Harness 后立即计算权威投递能力并更新内存镜像，
+// 返回本次能力是否较之前发生了实质变更，供落库后统一向订阅端广播。
+func (a *SessionActor) syncAuthoritativeCapabilities(h contracts.HarnessSession) bool {
+	if h == nil {
+		return false
+	}
+	prev := a.session.HarnessCapabilities
+	next := applyAuthoritativeDeliveryCapabilities(
+		h.Capabilities(),
+		h,
+		a.session.HarnessKind,
+		a.delivery.store != nil,
+	)
+	changed := !proto.Equal(prev, next)
+	a.session.HarnessCapabilities = next
+	a.updateCapsMirror(next)
+	return changed
+}
+
+func (a *SessionActor) notifyCapabilitiesUpdated() {
+	a.publishRuntimeStateChanged()
+	if a.noticeBus != nil {
+		a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+			SessionId:  a.sessionID,
+			Action:     "updated",
+			Title:      a.Title(),
+			TurnStatus: a.session.TurnStatus,
+			LatestSeq:  a.session.LatestSeq,
+		})
+	}
 }
 
 func (a *SessionActor) snapshotSessionRecord(ctx context.Context) (sessionSnapshotResp, error) {
@@ -548,9 +595,8 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 			metaDirty = true
 		}
 	}
-	if caps := req.harness.Capabilities(); caps != nil {
-		a.session.HarnessCapabilities = caps
-		a.updateCapsMirror(caps)
+	capsChanged := a.syncAuthoritativeCapabilities(req.harness)
+	if capsChanged || req.harness.Capabilities() != nil {
 		metaDirty = true
 	}
 	if extID := strings.TrimSpace(req.harness.ExternalSessionID()); extID != "" && extID != a.session.ExternalSessionID {
@@ -586,6 +632,9 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 	}
 
 	a.startHarnessEventPump(req.harness.Events())
+	if capsChanged {
+		a.notifyCapabilitiesUpdated()
+	}
 	req.respCh <- nil
 }
 

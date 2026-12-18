@@ -21,7 +21,6 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
@@ -504,7 +503,8 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			return nil, mapDomainError(ctxErr)
 		}
 
-		caps = hSess.Capabilities()
+		_, hasDeliveryStore := p.store.(contracts.DeliveryStore)
+		caps = applyAuthoritativeDeliveryCapabilities(hSess.Capabilities(), hSess, harnessKind, hasDeliveryStore)
 		extSessionID = hSess.ExternalSessionID()
 		if cfgSess, ok := hSess.(contracts.ConfigOptionsSession); ok {
 			configOpts = cfgSess.ConfigOptions()
@@ -2907,23 +2907,19 @@ func (p *DaemonCorePool) buildSessionSummaryWithOpts(
 		summary.AccountLabel = p.resolveAccountLabel(ctx, summary.ProviderId, summary.AccountId)
 	}
 	if _, ok := p.store.(contracts.DeliveryStore); ok {
-		if summary.HarnessCapabilities == nil {
-			summary.HarnessCapabilities = &corev1.HarnessCapabilities{}
-		} else {
-			summary.HarnessCapabilities = proto.Clone(summary.HarnessCapabilities).(*corev1.HarnessCapabilities)
-		}
-		enableHostQueue(summary.HarnessCapabilities)
 		p.mu.RLock()
 		actor := p.actors[rec.SessionID]
 		p.mu.RUnlock()
+		var liveHarness contracts.HarnessSession
 		if actor != nil {
-			if h := actor.currentHarness(); h != nil {
-				tier := classifySteerCapability(h)
-				summary.HarnessCapabilities.SteerCapability = tier
-				// BUG 0138: 仅真正支持同轮无中断插入（NATIVE_STEER）才暴露 SupportsSteer=true。
-				summary.HarnessCapabilities.SupportsSteer = tier == corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
-			}
+			liveHarness = actor.currentHarness()
 		}
+		summary.HarnessCapabilities = applyAuthoritativeDeliveryCapabilities(
+			summary.HarnessCapabilities,
+			liveHarness,
+			rec.HarnessKind,
+			true,
+		)
 	}
 
 	var details *contracts.ProjectDetails

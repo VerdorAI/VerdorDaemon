@@ -1341,16 +1341,24 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 		s.mu.Unlock()
 		return
 	}
+	var consumedIDs []string
 	if ev.TurnID == "" && s.activeTurn != nil {
 		ev.TurnID = s.activeTurn.id
-		// 只以主会话输出确认 A 已发出，不从输出推断小轮消费时机。
 		if s.promptGroup != nil && ev.SubagentID == "" {
 			switch ev.Kind {
 			case contracts.CanonicalEventTextDelta, contracts.CanonicalEventThinkingDelta,
 				contracts.CanonicalEventToolCallStarted, contracts.CanonicalEventApprovalRequested,
 				contracts.CanonicalEventUsageUpdated:
-				if !s.promptGroup.ready && s.promptGroup.agy != nil {
-					close(s.promptGroup.agy.ready)
+				if s.promptGroup.agy != nil {
+					if !s.promptGroup.ready {
+						close(s.promptGroup.agy.ready)
+					}
+					// 当 Antigravity ACP 完成同轮交接且新段产出首个有效模型/工具事件时，
+					// 立即在其之前发射 CanonicalEventSteerConsumed，使时间线按因果顺序落位且队列即时清空。
+					if !s.activeTurn.interrupted && len(s.promptGroup.agy.pendingConsume) > 0 {
+						consumedIDs = append(consumedIDs, s.promptGroup.agy.pendingConsume...)
+						s.promptGroup.agy.pendingConsume = nil
+					}
 				}
 				s.promptGroup.ready = true
 			}
@@ -1375,6 +1383,23 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 	}
 	if s.events == nil {
 		return
+	}
+	for _, id := range consumedIDs {
+		if id == "" {
+			continue
+		}
+		consumeEv := contracts.CanonicalEvent{
+			Kind:              contracts.CanonicalEventSteerConsumed,
+			TurnID:            ev.TurnID,
+			ItemID:            id,
+			ExternalSessionID: ev.ExternalSessionID,
+			TimestampUnixMs:   ev.TimestampUnixMs,
+		}
+		select {
+		case s.events <- consumeEv:
+		case <-s.eventsClosed:
+			return
+		}
 	}
 	select {
 	case s.events <- ev:

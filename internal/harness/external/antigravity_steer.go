@@ -37,6 +37,7 @@ var (
 	_ delivery.TurnSteererWithID          = (*acpSession)(nil)
 	_ delivery.SteerConsumptionReporter   = (*acpSession)(nil)
 	_ delivery.SteerAfterApprovalResolver = (*acpSession)(nil)
+	_ delivery.SteerHandoffAwaiter        = (*acpSession)(nil)
 )
 
 // supportsACPSteering 按实测协议版本与服务端身份动态判定同轮插入准入（design/0054 §2.3）。
@@ -147,10 +148,11 @@ func isAgyDefinitePreHandoffRejection(err error) bool {
 // gate 是容量为 1 的令牌通道，串行化连续同轮插入：每次新插入只与已被 agy 接纳的当前活跃 Prompt 竞速交接，
 // 避免并发发送多条尚未确认的 Prompt 导致乱序或误拒（design/0054 §2.3）。
 type agyPromptChain struct {
-	ctx   context.Context
-	ready chan struct{}
-	gate  chan struct{}
-	next  *agyHandoff
+	ctx            context.Context
+	ready          chan struct{}
+	gate           chan struct{}
+	next           *agyHandoff
+	pendingConsume []string
 }
 
 func newAgyPromptChain(ctx context.Context) *agyPromptChain {
@@ -199,6 +201,12 @@ func (s *acpSession) ReportsSteerConsumption() bool {
 // DefersSteerUntilApprovalResolved 表示 Antigravity ACP 在权限/提问卡未应答前会拒收并发 Prompt，
 // 宿主须先调用 ResolveApproval 解除底层阻塞，再在审批副作用完成后刷出暂存的同轮插入（design/0054 §2.3）。
 func (s *acpSession) DefersSteerUntilApprovalResolved() bool {
+	return s.ReportsSteerConsumption()
+}
+
+// AwaitsTurnStepForSteerAck 表示 Antigravity ACP 的同轮重入 Prompt 需等待当前活跃步自然返回 end_turn
+// 才完成交接回执，宿主不得以 15 秒短 RPC 超时截断而误标为 unknown。
+func (s *acpSession) AwaitsTurnStepForSteerAck() bool {
 	return s.ReportsSteerConsumption()
 }
 
@@ -342,7 +350,6 @@ func (s *acpSession) followAgyPromptsLocked(
 	err error,
 ) (acp.PromptResponse, error, int) {
 	var (
-		ids        []string
 		totalUsage *acp.Usage
 		handoffs   int
 	)
@@ -355,7 +362,9 @@ func (s *acpSession) followAgyPromptsLocked(
 			next.release(group.agy.gate)
 			next.ack <- fmt.Errorf("antigravity: prompt handoff not confirmed")
 		} else {
-			ids = append(ids, next.id)
+			if next.id != "" {
+				group.agy.pendingConsume = append(group.agy.pendingConsume, next.id)
+			}
 			handoffs++
 			next.release(group.agy.gate)
 			next.ack <- nil
@@ -377,9 +386,11 @@ func (s *acpSession) followAgyPromptsLocked(
 	if totalUsage != nil {
 		resp.Usage = totalUsage
 	}
+	remaining := group.agy.pendingConsume
+	group.agy.pendingConsume = nil
 	if err == nil && resp.StopReason == acp.StopReasonEndTurn && (!s.agyTurnUsage || finalHasUsage) &&
 		!turn.interrupted && !s.closed && !s.exited {
-		for _, id := range ids {
+		for _, id := range remaining {
 			if id != "" {
 				s.mu.Unlock()
 				s.emit(contracts.CanonicalEvent{Kind: contracts.CanonicalEventSteerConsumed, TurnID: turn.id, ItemID: id})

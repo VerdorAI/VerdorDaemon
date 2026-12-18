@@ -228,10 +228,7 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 	a.touchActivity()
 	a.publishRuntimeStateChanged()
 
-	if caps := res.harness.Capabilities(); caps != nil {
-		a.session.HarnessCapabilities = caps
-		a.updateCapsMirror(caps)
-	}
+	capsChanged := a.syncAuthoritativeCapabilities(res.harness)
 	if extID := strings.TrimSpace(res.harness.ExternalSessionID()); extID != "" {
 		a.session.ExternalSessionID = extID
 	}
@@ -258,6 +255,9 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 	}
 
 	a.startHarnessEventPump(res.harness.Events())
+	if capsChanged {
+		a.notifyCapabilitiesUpdated()
+	}
 
 	if res.spec.kind == reopenKindModeCutover {
 		a.emitModeSwitchNotice(ctx, "info", "permission_mode_resuming", modeResumingNoticeText(res.spec.isYOLO))

@@ -690,8 +690,9 @@ type capabilitiesJSON struct {
 	SupportsStructuredUIPrompt        bool `json:"supports_structured_ui_prompt"`                 // 支持非二元结构化交互提示
 	SupportsConversationRollback      bool `json:"supports_conversation_rollback"`                // 支持零上下文丢失原位对话回退（design/0040）
 	DaemonFollowUp                    bool `json:"daemon_follow_up,omitempty"`                    // 由 SessionActor 托管排队追问（design/0054）
-	SupportsCrossProviderContinuation bool `json:"supports_cross_provider_continuation,omitempty"` // 允许作为跨渠道接续目标（design/0050）
-	SupportsNativeModelSwitch         bool `json:"supports_native_model_switch,omitempty"`         // 支持同渠道同接收方保留上下文热切模型（design/0050）
+	SupportsCrossProviderContinuation bool  `json:"supports_cross_provider_continuation,omitempty"` // 允许作为跨渠道接续目标（design/0050）
+	SupportsNativeModelSwitch         bool  `json:"supports_native_model_switch,omitempty"`         // 支持同渠道同接收方保留上下文热切模型（design/0050）
+	SteerCapability                   int32 `json:"steer_capability,omitempty"`                     // 4 级运行中同轮插入能力分级（BUG 0096 / design/0054）
 }
 
 func querySessionRow(ctx context.Context, q queryRower, sessionID string) (*contracts.SessionRecord, error) {
@@ -820,6 +821,7 @@ func marshalCapabilities(caps *corev1.HarnessCapabilities) (string, error) {
 		DaemonFollowUp:                    caps.GetDaemonFollowUp(),
 		SupportsCrossProviderContinuation: caps.GetSupportsCrossProviderContinuation(),
 		SupportsNativeModelSwitch:         caps.GetSupportsNativeModelSwitch(),
+		SteerCapability:                   int32(caps.GetSteerCapability()),
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal harness capabilities: %w", err)
@@ -836,24 +838,29 @@ func unmarshalCapabilities(raw string) (*corev1.HarnessCapabilities, error) {
 	if err := json.Unmarshal([]byte(trimmed), &c); err != nil {
 		return nil, fmt.Errorf("unmarshal harness capabilities: %w", err)
 	}
+	steerCap := corev1.SteerCapability(c.SteerCapability)
+	if steerCap == corev1.SteerCapability_STEER_CAPABILITY_UNSPECIFIED && c.SupportsSteer {
+		steerCap = corev1.SteerCapability_STEER_CAPABILITY_NATIVE_STEER
+	}
 	return &corev1.HarnessCapabilities{
-		SupportsSteer:                c.SupportsSteer,
-		SupportsFollowUp:             c.SupportsFollowUp,
-		SupportsApprovalRewrite:      c.SupportsApprovalRewrite,
-		SupportsCheckpointUndo:       c.SupportsCheckpointUndo,
-		UsesCoreModelCatalog:         c.UsesCoreModelCatalog,
-		SupportsSessionResume:        c.SupportsSessionResume,
-		SupportsStreaming:            c.SupportsStreaming,
-		SupportsToolApproval:         c.SupportsToolApproval,
-		SupportsSkillIsolation:       c.SupportsSkillIsolation,
-		SupportsMcpOverride:          c.SupportsMcpOverride,
-		SupportsSessionFork:          c.SupportsSessionFork,
-		SupportsQueueControl:         c.SupportsQueueControl,
+		SupportsSteer:                     c.SupportsSteer,
+		SupportsFollowUp:                  c.SupportsFollowUp,
+		SupportsApprovalRewrite:           c.SupportsApprovalRewrite,
+		SupportsCheckpointUndo:            c.SupportsCheckpointUndo,
+		UsesCoreModelCatalog:              c.UsesCoreModelCatalog,
+		SupportsSessionResume:             c.SupportsSessionResume,
+		SupportsStreaming:                 c.SupportsStreaming,
+		SupportsToolApproval:              c.SupportsToolApproval,
+		SupportsSkillIsolation:            c.SupportsSkillIsolation,
+		SupportsMcpOverride:               c.SupportsMcpOverride,
+		SupportsSessionFork:               c.SupportsSessionFork,
+		SupportsQueueControl:              c.SupportsQueueControl,
 		SupportsStructuredUiPrompt:        c.SupportsStructuredUIPrompt,
 		SupportsConversationRollback:      c.SupportsConversationRollback,
 		DaemonFollowUp:                    c.DaemonFollowUp,
 		SupportsCrossProviderContinuation: c.SupportsCrossProviderContinuation,
 		SupportsNativeModelSwitch:         c.SupportsNativeModelSwitch,
+		SteerCapability:                   steerCap,
 	}, nil
 }
 
