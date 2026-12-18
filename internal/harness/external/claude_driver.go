@@ -158,14 +158,27 @@ func (d *ClaudeCodeDriver) Warmup(
 	opts map[string]string,
 	deps harness.DriverDeps,
 ) (*contracts.WarmupResult, error) {
+	return d.WarmupAccount(ctx, cfg, opts, nil, deps)
+}
+
+// WarmupAccount 在指定账号的隔离 CLAUDE_CONFIG_DIR 与 env_profile 上下文中轻量预热 Claude Code（design/0068）。
+func (d *ClaudeCodeDriver) WarmupAccount(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+	account *contracts.ResolvedHarnessAccount,
+	deps harness.DriverDeps,
+) (*contracts.WarmupResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	accountID := effectiveAccountID("", account)
 	binaryPath, err := resolveClaudeBinary(cfg)
 	if err != nil {
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 			ProviderID:   "claude-code",
+			AccountID:    accountID,
 			Ready:        false,
 			ErrorMessage: err.Error(),
 		}, nil
@@ -185,6 +198,7 @@ func (d *ClaudeCodeDriver) Warmup(
 		isoProfile, err = isoBuilder.BuildClaudeProfile(ClaudeProfileOptions{
 			IsolationMode: isoMode,
 			Probe:         isoProbe,
+			Account:       account,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("claude warmup: build isolation profile: %w", err)
@@ -196,7 +210,7 @@ func (d *ClaudeCodeDriver) Warmup(
 		IsoProbe:        isoProbe,
 		WarmupNoPersist: true,
 	})
-	env := buildClaudeProcessEnv(binaryPath, cfg, opts, nil)
+	env := buildClaudeProcessEnvWithAccount(binaryPath, isoProfile, account, cfg, opts, nil)
 
 	initCtx, cancel := context.WithTimeout(ctx, claudeWarmupTimeout)
 	defer cancel()
@@ -213,16 +227,18 @@ func (d *ClaudeCodeDriver) Warmup(
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 			ProviderID:   "claude-code",
+			AccountID:    accountID,
 			Ready:        false,
 			ErrorMessage: err.Error(),
 		}, nil
 	}
 
-	hasCreds := hasClaudeInitAuth(initRes, isoProfile, cfg, opts)
+	hasCreds := hasClaudeInitAuth(initRes, isoProfile, cfg, opts) || hasClaudeAccountEnvCredentials(account)
 	if !hasCreds {
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 			ProviderID:   "claude-code",
+			AccountID:    accountID,
 			Ready:        false,
 			AuthRequired: true,
 			ErrorMessage: claudeAuthRequiredHint(),
@@ -238,6 +254,7 @@ func (d *ClaudeCodeDriver) Warmup(
 	return &contracts.WarmupResult{
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 		ProviderID:    "claude-code",
+		AccountID:     accountID,
 		Ready:         true,
 		ConfigOptions: configOpts,
 	}, nil
@@ -280,6 +297,7 @@ func (d *ClaudeCodeDriver) Open(
 			IsolationMode: isoMode,
 			Probe:         isoProbe,
 			MCPBridge:     opts.MCPBridge,
+			Account:       opts.AccountRuntime,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("claude open: isolation profile: %w", err)
@@ -337,6 +355,7 @@ func (d *ClaudeCodeDriver) Open(
 		InitialMode:        initialMode,
 		InitialThought:     initialThought,
 		MCPBridge:          opts.MCPBridge,
+		Account:            opts.AccountRuntime,
 		Cfg:                cfg,
 		Opts:               opts.HarnessOptions,
 	}
@@ -522,6 +541,7 @@ type claudeLaunchConfig struct {
 	InitialMode        string
 	InitialThought     string
 	MCPBridge          *contracts.MCPBridgeSpec
+	Account            *contracts.ResolvedHarnessAccount
 	Cfg                *contracts.HarnessConfigEntry
 	Opts               map[string]string
 	WarmupNoPersist    bool
@@ -608,8 +628,25 @@ func buildClaudeProcessEnv(
 	opts map[string]string,
 	mcpSpec *contracts.MCPBridgeSpec,
 ) []string {
+	return buildClaudeProcessEnvWithAccount(binaryPath, nil, nil, cfg, opts, mcpSpec)
+}
+
+func buildClaudeProcessEnvWithAccount(
+	binaryPath string,
+	isoProfile *ClaudeIsolationProfile,
+	account *contracts.ResolvedHarnessAccount,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+	mcpSpec *contracts.MCPBridgeSpec,
+) []string {
 	env := buildProcessEnv(cfg, opts)
 	env = enrichedProcessEnv(env, filepath.Dir(binaryPath))
+	if isoProfile != nil && strings.TrimSpace(isoProfile.ClaudeConfigDir) != "" {
+		env = setProcessEnvKey(env, "CLAUDE_CONFIG_DIR", strings.TrimSpace(isoProfile.ClaudeConfigDir))
+	} else if isManagedNonDefaultAccount(account) {
+		env = setProcessEnvKey(env, "CLAUDE_CONFIG_DIR", strings.TrimSpace(account.IsolatedDir))
+	}
+	env = applyAccountEnv(env, account)
 	if mcpSpec != nil && strings.TrimSpace(mcpSpec.Token) != "" {
 		env = setProcessEnvKey(env, contracts.EnvMCPBridgeToken, strings.TrimSpace(mcpSpec.Token))
 	}

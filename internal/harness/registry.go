@@ -175,6 +175,30 @@ func (r *Registry) InvalidateProvider(providerID string) {
 	}
 }
 
+// InvalidateAccount 仅精准清除指定 (providerID, accountID) 的预热缓存与对应复用池桶，
+// 并失效该引擎探测缓存以刷新账号列表摘要，绝不波及同引擎其他账号的活跃连接（design/0068）。
+func (r *Registry) InvalidateAccount(providerID, accountID string) {
+	if r == nil {
+		return
+	}
+	pid := contracts.NormalizeProviderID(providerID)
+	if pid == "" {
+		return
+	}
+	aid := contracts.NormalizeAccountID(accountID)
+	r.mu.Lock()
+	drv := r.drivers[pid]
+	delete(r.probeCache, pid)
+	r.clearWarmupCacheForAccountLocked(pid, aid)
+	r.mu.Unlock()
+
+	if inv, ok := drv.(AccountPoolInvalidatableDriver); ok {
+		inv.InvalidateAccountPool(aid)
+	} else if inv, ok := drv.(PoolInvalidatableDriver); ok {
+		inv.InvalidatePool()
+	}
+}
+
 // InvalidateKind 兼容旧调用方：失效所有归属指定 HarnessKind 枚举的驱动缓存与旧连接桶。
 func (r *Registry) InvalidateKind(kind corev1.HarnessKind) {
 	if r == nil || kind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
@@ -438,7 +462,29 @@ func (r *Registry) OpenSession(ctx context.Context, opts contracts.OpenSessionOp
 		return nil, fmt.Errorf("%w: harness %s is unavailable: %s", contracts.ErrPreconditionFailed, actualPID, reason)
 	}
 
-	sess, err := drv.Open(ctx, opts, cloneHarnessConfig(cfgEntry), r.Deps())
+	// 解析目标账号运行时上下文（design/0068）：若未显式指定 account_id，自动回落该引擎的默认建会账号。
+	deps := r.Deps()
+	resolvedAccountID := strings.TrimSpace(opts.AccountID)
+	if acctMgr, ok := deps.Config.(contracts.HarnessAccountConfigManager); ok && acctMgr != nil {
+		if resolvedAccountID == "" {
+			if defID, _, defErr := acctMgr.ListHarnessAccounts(ctx, actualPID); defErr == nil {
+				resolvedAccountID = defID
+			}
+		}
+		resolvedAccountID = contracts.NormalizeAccountID(resolvedAccountID)
+		opts.AccountID = resolvedAccountID
+		if opts.AccountRuntime == nil {
+			runtimeAcct, rerr := acctMgr.ResolveHarnessAccountRuntime(ctx, actualPID, resolvedAccountID)
+			if rerr != nil {
+				return nil, fmt.Errorf("resolve harness account %s/%s: %w", actualPID, resolvedAccountID, rerr)
+			}
+			opts.AccountRuntime = runtimeAcct
+		}
+	} else {
+		opts.AccountID = contracts.NormalizeAccountID(resolvedAccountID)
+	}
+
+	sess, err := drv.Open(ctx, opts, cloneHarnessConfig(cfgEntry), deps)
 	if err != nil {
 		return nil, fmt.Errorf("open harness %s: %w", actualPID, err)
 	}
@@ -448,6 +494,11 @@ func (r *Registry) OpenSession(ctx context.Context, opts contracts.OpenSessionOp
 // ProbeQuota 按规范 provider_id 路由至实现 [QuotaProbeDriver] 的驱动执行只读订阅配额探测（design/0056 §三.3）。
 // 当驱动未注册或未实现 [QuotaProbeDriver] 时返回 [contracts.ErrQuotaUnsupported]。
 func (r *Registry) ProbeQuota(ctx context.Context, providerID string) (*corev1.ProviderQuotaSnapshot, error) {
+	return r.ProbeAccountQuota(ctx, providerID, contracts.DefaultHarnessAccountID)
+}
+
+// ProbeAccountQuota 按 (provider_id, account_id) 路由至支持多账号配额探测的驱动执行只读订阅配额探测（design/0068）。
+func (r *Registry) ProbeAccountQuota(ctx context.Context, providerID, accountID string) (*corev1.ProviderQuotaSnapshot, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -462,17 +513,50 @@ func (r *Registry) ProbeQuota(ctx context.Context, providerID string) (*corev1.P
 	if !ok || drv == nil {
 		return nil, contracts.ErrQuotaUnsupported
 	}
-	qpd, ok := drv.(QuotaProbeDriver)
-	if !ok {
-		return nil, contracts.ErrQuotaUnsupported
-	}
 	settingsMap, err := r.loadHarnessConfigs(ctx)
 	if err != nil {
 		return nil, err
 	}
 	actualPID := resolveDriverProviderID(drv)
 	cfgEntry := lookupHarnessConfigByProvider(settingsMap, actualPID, drv.Kind())
-	snap, err := qpd.ProbeQuota(ctx, cloneHarnessConfig(cfgEntry), r.Deps())
+	deps := r.Deps()
+	normAccountID := contracts.NormalizeAccountID(accountID)
+
+	var (
+		resolvedAcct *contracts.ResolvedHarnessAccount
+		defaultAcct  = contracts.DefaultHarnessAccountID
+	)
+	if acctMgr, ok := deps.Config.(contracts.HarnessAccountConfigManager); ok && acctMgr != nil {
+		if defID, _, defErr := acctMgr.ListHarnessAccounts(ctx, actualPID); defErr == nil {
+			defaultAcct = contracts.NormalizeAccountID(defID)
+		}
+		if rt, rerr := acctMgr.ResolveHarnessAccountRuntime(ctx, actualPID, normAccountID); rerr == nil {
+			resolvedAcct = rt
+		} else if normAccountID != contracts.DefaultHarnessAccountID {
+			return nil, rerr
+		}
+	}
+	if resolvedAcct == nil {
+		resolvedAcct = &contracts.ResolvedHarnessAccount{
+			ProviderID: actualPID,
+			AccountID:  normAccountID,
+			Label:      contracts.DefaultHarnessAccountLabel,
+			Kind:       contracts.HarnessAccountKindHostDefault,
+			AuthMode:   contracts.HarnessAccountAuthModeOAuth,
+		}
+	}
+
+	var snap *corev1.ProviderQuotaSnapshot
+	if aqpd, ok := drv.(AccountQuotaProbeDriver); ok {
+		snap, err = aqpd.ProbeAccountQuota(ctx, cloneHarnessConfig(cfgEntry), resolvedAcct, deps)
+	} else if qpd, ok := drv.(QuotaProbeDriver); ok {
+		if normAccountID != contracts.DefaultHarnessAccountID {
+			return nil, contracts.ErrQuotaUnsupported
+		}
+		snap, err = qpd.ProbeQuota(ctx, cloneHarnessConfig(cfgEntry), deps)
+	} else {
+		return nil, contracts.ErrQuotaUnsupported
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -483,6 +567,11 @@ func (r *Registry) ProbeQuota(ctx context.Context, providerID string) (*corev1.P
 		if snap.HarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 			snap.HarnessKind = drv.Kind()
 		}
+		snap.AccountId = normAccountID
+		if strings.TrimSpace(snap.AccountLabel) == "" {
+			snap.AccountLabel = resolvedAcct.Label
+		}
+		snap.IsDefaultAccount = normAccountID == defaultAcct
 	}
 	return snap, nil
 }
@@ -501,8 +590,30 @@ func (r *Registry) StartHarnessAuth(ctx context.Context, providerID, methodID st
 	return ap.StartHarnessAuth(ctx, providerID, methodID, emit)
 }
 
+// StartHarnessAccountAuth 委托支持多账号隔离的认证协调器在目标账号下流式执行登录认证（design/0068）。
+func (r *Registry) StartHarnessAccountAuth(ctx context.Context, providerID, accountID, methodID string, emit func(*corev1.StartHarnessAuthResponse) error) error {
+	if r == nil {
+		return contracts.ErrUnsupported
+	}
+	r.mu.RLock()
+	ap := r.authProvider
+	r.mu.RUnlock()
+	if ap == nil {
+		return fmt.Errorf("%w: harness auth coordinator is not configured", contracts.ErrUnsupported)
+	}
+	if aap, ok := ap.(contracts.HarnessAccountAuthProvider); ok {
+		return aap.StartHarnessAccountAuth(ctx, providerID, accountID, methodID, emit)
+	}
+	return ap.StartHarnessAuth(ctx, providerID, methodID, emit)
+}
+
 // LogoutHarness 委托已挂载的认证协调器执行标准 logout 并排空该 provider_id 连接池。
 func (r *Registry) LogoutHarness(ctx context.Context, providerID string) (*corev1.LogoutHarnessResponse, error) {
+	return r.LogoutHarnessAccount(ctx, providerID, contracts.DefaultHarnessAccountID)
+}
+
+// LogoutHarnessAccount 委托支持多账号隔离的认证协调器退出目标账号登录态并精准驱逐该账号缓存（design/0068）。
+func (r *Registry) LogoutHarnessAccount(ctx context.Context, providerID, accountID string) (*corev1.LogoutHarnessResponse, error) {
 	if r == nil {
 		return nil, contracts.ErrUnsupported
 	}
@@ -511,6 +622,9 @@ func (r *Registry) LogoutHarness(ctx context.Context, providerID string) (*corev
 	r.mu.RUnlock()
 	if ap == nil {
 		return nil, fmt.Errorf("%w: harness auth coordinator is not configured", contracts.ErrUnsupported)
+	}
+	if aap, ok := ap.(contracts.HarnessAccountAuthProvider); ok {
+		return aap.LogoutHarnessAccount(ctx, providerID, accountID)
 	}
 	return ap.LogoutHarness(ctx, providerID)
 }
@@ -531,6 +645,11 @@ func (r *Registry) InstallHarness(ctx context.Context, req *corev1.InstallHarnes
 
 // UninstallHarness 委托已挂载的托管安装器安全卸载指定 provider_id 的受管副本。
 func (r *Registry) UninstallHarness(ctx context.Context, providerID string) (*corev1.UninstallHarnessResponse, error) {
+	return r.UninstallHarnessWithOptions(ctx, &corev1.UninstallHarnessRequest{ProviderId: providerID})
+}
+
+// UninstallHarnessWithOptions 委托支持配置迁移至本机版的托管安装器执行卸载或一键迁移（design/0068）。
+func (r *Registry) UninstallHarnessWithOptions(ctx context.Context, req *corev1.UninstallHarnessRequest) (*corev1.UninstallHarnessResponse, error) {
 	if r == nil {
 		return nil, contracts.ErrUnsupported
 	}
@@ -540,7 +659,10 @@ func (r *Registry) UninstallHarness(ctx context.Context, providerID string) (*co
 	if inst == nil {
 		return nil, fmt.Errorf("%w: harness managed installer is not configured", contracts.ErrUnsupported)
 	}
-	return inst.UninstallHarness(ctx, providerID)
+	if mig, ok := inst.(contracts.HarnessMigrationInstallerProvider); ok {
+		return mig.UninstallHarnessWithOptions(ctx, req)
+	}
+	return inst.UninstallHarness(ctx, req.GetProviderId())
 }
 
 // CheckHarnessCatalogUpdates 委托已挂载的托管安装器刷新/查询 24 款精选最新版本号。
@@ -578,12 +700,15 @@ func harnessDisplayKey(kind corev1.HarnessKind) string {
 // ==============================
 
 var (
-	_ contracts.HarnessProvider          = (*Registry)(nil)
-	_ contracts.HarnessProviderByID      = (*Registry)(nil)
-	_ contracts.HarnessWarmupProvider    = (*Registry)(nil)
-	_ contracts.HarnessPoolController    = (*Registry)(nil)
-	_ contracts.HarnessAuthProvider      = (*Registry)(nil)
-	_ contracts.HarnessInstallerProvider = (*Registry)(nil)
+	_ contracts.HarnessProvider                   = (*Registry)(nil)
+	_ contracts.HarnessProviderByID               = (*Registry)(nil)
+	_ contracts.HarnessAccountProviderByID        = (*Registry)(nil)
+	_ contracts.HarnessWarmupProvider             = (*Registry)(nil)
+	_ contracts.HarnessPoolController             = (*Registry)(nil)
+	_ contracts.HarnessAuthProvider               = (*Registry)(nil)
+	_ contracts.HarnessAccountAuthProvider        = (*Registry)(nil)
+	_ contracts.HarnessInstallerProvider          = (*Registry)(nil)
+	_ contracts.HarnessMigrationInstallerProvider = (*Registry)(nil)
 )
 
 func resolveDriverProviderID(d Driver) string {
@@ -635,6 +760,15 @@ func (r *Registry) resolveDriver(providerID string, kind corev1.HarnessKind) (Dr
 
 func (r *Registry) clearWarmupCacheLocked(pid string) {
 	prefix := pid + "|"
+	for k := range r.warmupCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.warmupCache, k)
+		}
+	}
+}
+
+func (r *Registry) clearWarmupCacheForAccountLocked(pid, aid string) {
+	prefix := pid + "|" + contracts.NormalizeAccountID(aid) + "|"
 	for k := range r.warmupCache {
 		if strings.HasPrefix(k, prefix) {
 			delete(r.warmupCache, k)
@@ -759,6 +893,18 @@ func (r *Registry) WarmupHarnessByProvider(
 	opts map[string]string,
 	forceRefresh bool,
 ) (*contracts.WarmupResult, error) {
+	return r.WarmupHarnessAccount(ctx, providerID, "", kind, opts, forceRefresh)
+}
+
+// WarmupHarnessAccount 按 (provider_id, account_id) 维度触发并发单飞、无副作用建会前预热探测（design/0068）。
+func (r *Registry) WarmupHarnessAccount(
+	ctx context.Context,
+	providerID string,
+	accountID string,
+	kind corev1.HarnessKind,
+	opts map[string]string,
+	forceRefresh bool,
+) (*contracts.WarmupResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -775,6 +921,7 @@ func (r *Registry) WarmupHarnessByProvider(
 		return &contracts.WarmupResult{
 			HarnessKind:  kind,
 			ProviderID:   pid,
+			AccountID:    contracts.NormalizeAccountID(accountID),
 			Ready:        false,
 			ErrorMessage: fmt.Sprintf("harness %s is not registered", pid),
 		}, nil
@@ -791,6 +938,7 @@ func (r *Registry) WarmupHarnessByProvider(
 		return &contracts.WarmupResult{
 			HarnessKind:  actualKind,
 			ProviderID:   actualPID,
+			AccountID:    contracts.NormalizeAccountID(accountID),
 			Ready:        false,
 			ErrorMessage: fmt.Sprintf("harness %s is disabled in daemon settings", actualPID),
 		}, nil
@@ -808,22 +956,50 @@ func (r *Registry) WarmupHarnessByProvider(
 		return &contracts.WarmupResult{
 			HarnessKind:  actualKind,
 			ProviderID:   actualPID,
+			AccountID:    contracts.NormalizeAccountID(accountID),
 			Ready:        false,
 			ErrorMessage: reason,
 		}, nil
 	}
 
+	deps := r.Deps()
+	resolvedAccountID := strings.TrimSpace(accountID)
+	var resolvedAcct *contracts.ResolvedHarnessAccount
+	if acctMgr, ok := deps.Config.(contracts.HarnessAccountConfigManager); ok && acctMgr != nil {
+		if resolvedAccountID == "" {
+			if defID, _, defErr := acctMgr.ListHarnessAccounts(ctx, actualPID); defErr == nil {
+				resolvedAccountID = defID
+			}
+		}
+		resolvedAccountID = contracts.NormalizeAccountID(resolvedAccountID)
+		rt, rerr := acctMgr.ResolveHarnessAccountRuntime(ctx, actualPID, resolvedAccountID)
+		if rerr != nil {
+			return &contracts.WarmupResult{
+				HarnessKind:  actualKind,
+				ProviderID:   actualPID,
+				AccountID:    resolvedAccountID,
+				Ready:        false,
+				ErrorMessage: rerr.Error(),
+			}, nil
+		}
+		resolvedAcct = rt
+	} else {
+		resolvedAccountID = contracts.NormalizeAccountID(resolvedAccountID)
+	}
+
+	acctWarmupDrv, supportsAcctWarmup := drv.(AccountWarmupDriver)
 	warmupDrv, supportsWarmup := drv.(WarmupDriver)
-	if !supportsWarmup {
+	if !supportsAcctWarmup && !supportsWarmup {
 		return &contracts.WarmupResult{
 			HarnessKind: actualKind,
 			ProviderID:  actualPID,
+			AccountID:   resolvedAccountID,
 			Ready:       true,
 		}, nil
 	}
 
 	isDynamicCoreCatalog := actualKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO
-	cacheKey := buildWarmupCacheKey(actualPID, cfgEntry, opts)
+	cacheKey := buildWarmupCacheKey(actualPID, resolvedAccountID, cfgEntry, opts)
 	now := time.Now()
 
 	r.mu.Lock()
@@ -865,11 +1041,20 @@ func (r *Registry) WarmupHarnessByProvider(
 	runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	go func() {
 		defer cancel()
-		res, runErr := warmupDrv.Warmup(runCtx, cloneHarnessConfig(cfgEntry), clonedOpts, r.Deps())
+		var (
+			res    *contracts.WarmupResult
+			runErr error
+		)
+		if supportsAcctWarmup {
+			res, runErr = acctWarmupDrv.WarmupAccount(runCtx, cloneHarnessConfig(cfgEntry), clonedOpts, resolvedAcct, deps)
+		} else {
+			res, runErr = warmupDrv.Warmup(runCtx, cloneHarnessConfig(cfgEntry), clonedOpts, deps)
+		}
 		if runErr == nil && res == nil {
 			res = &contracts.WarmupResult{
 				HarnessKind: actualKind,
 				ProviderID:  actualPID,
+				AccountID:   resolvedAccountID,
 				Ready:       true,
 			}
 		}
@@ -880,6 +1065,7 @@ func (r *Registry) WarmupHarnessByProvider(
 			if strings.TrimSpace(res.ProviderID) == "" {
 				res.ProviderID = actualPID
 			}
+			res.AccountID = resolvedAccountID
 		}
 
 		r.mu.Lock()
@@ -907,14 +1093,14 @@ func (r *Registry) WarmupHarnessByProvider(
 	}
 }
 
-func buildWarmupCacheKey(providerID string, cfg *contracts.HarnessConfigEntry, opts map[string]string) string {
+func buildWarmupCacheKey(providerID, accountID string, cfg *contracts.HarnessConfigEntry, opts map[string]string) string {
 	optsJSON := ""
 	if len(opts) > 0 {
 		if b, err := json.Marshal(opts); err == nil {
 			optsJSON = string(b)
 		}
 	}
-	return fmt.Sprintf("%s|%s|%s", providerID, fingerprintHarnessConfig(cfg), optsJSON)
+	return fmt.Sprintf("%s|%s|%s|%s", providerID, contracts.NormalizeAccountID(accountID), fingerprintHarnessConfig(cfg), optsJSON)
 }
 
 func cloneWarmupResult(res *contracts.WarmupResult) *contracts.WarmupResult {
@@ -933,6 +1119,7 @@ func cloneWarmupResult(res *contracts.WarmupResult) *contracts.WarmupResult {
 	return &contracts.WarmupResult{
 		HarnessKind:   res.HarnessKind,
 		ProviderID:    res.ProviderID,
+		AccountID:     res.AccountID,
 		Ready:         res.Ready,
 		AuthRequired:  res.AuthRequired,
 		ErrorMessage:  res.ErrorMessage,
@@ -986,6 +1173,8 @@ func (r *Registry) probeDriver(ctx context.Context, drv Driver, pid string, cfgE
 	if !info.Available && strings.TrimSpace(info.UnavailableReason) == "" {
 		info.UnavailableReason = "harness binary or runtime is unavailable"
 	}
+
+	r.enrichHarnessInfoAccounts(ctx, pid, info)
 
 	r.mu.Lock()
 	r.probeCache[pid] = cachedProbe{

@@ -18,9 +18,11 @@ import (
 // ==============================
 
 var (
-	_ harness.WarmupDriver = (*AntigravityDriver)(nil)
-	_ harness.WarmupDriver = (*ACPDriver)(nil)
-	_ harness.WarmupDriver = (*PiDriver)(nil)
+	_ harness.WarmupDriver        = (*AntigravityDriver)(nil)
+	_ harness.AccountWarmupDriver = (*AntigravityDriver)(nil)
+	_ harness.WarmupDriver        = (*ACPDriver)(nil)
+	_ harness.WarmupDriver        = (*PiDriver)(nil)
+	_ harness.AccountWarmupDriver = (*PiDriver)(nil)
 )
 
 const defaultDriverWarmupTimeout = 15 * time.Second
@@ -34,19 +36,37 @@ func (d *AntigravityDriver) Warmup(
 	opts map[string]string,
 	deps harness.DriverDeps,
 ) (*contracts.WarmupResult, error) {
+	return d.WarmupAccount(ctx, cfg, opts, nil, deps)
+}
+
+// WarmupAccount 按指定隔离账号无副作用预热 Antigravity 实时可用模型与 Effort 选项（design/0068）。
+func (d *AntigravityDriver) WarmupAccount(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+	account *contracts.ResolvedHarnessAccount,
+	deps harness.DriverDeps,
+) (*contracts.WarmupResult, error) {
+	accountID := effectiveAccountID("", account)
 	if cfg != nil && !cfg.Enabled {
-		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, fmt.Errorf("%w: antigravity harness is disabled in settings", contracts.ErrPreconditionFailed)), nil
+		res := classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, fmt.Errorf("%w: antigravity harness is disabled in settings", contracts.ErrPreconditionFailed))
+		res.AccountID = accountID
+		return res, nil
 	}
 	protoName := resolveAntigravityProtocol(cfg, opts)
 	switch protoName {
 	case antigravityProtocolStreamJSON:
 		return &contracts.WarmupResult{
 			HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			ProviderID:  "antigravity",
+			AccountID:   accountID,
 			Ready:       true,
 		}, nil
 	case antigravityProtocolACP:
 	default:
-		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, fmt.Errorf("%w: unsupported antigravity protocol %q", contracts.ErrInvalidArgument, protoName)), nil
+		res := classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, fmt.Errorf("%w: unsupported antigravity protocol %q", contracts.ErrInvalidArgument, protoName))
+		res.AccountID = accountID
+		return res, nil
 	}
 
 	warmupCtx, cancel := withDefaultTimeout(ctx, defaultDriverWarmupTimeout)
@@ -58,7 +78,9 @@ func (d *AntigravityDriver) Warmup(
 	}
 	resolved := resolveAntigravityLaunchTarget(cfg, opts, daemonDir, protoName)
 	if resolved.err != nil {
-		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, fmt.Errorf("%w: antigravity CLI (agy) not found: %v", contracts.ErrPreconditionFailed, resolved.err)), nil
+		res := classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, fmt.Errorf("%w: antigravity CLI (agy) not found: %v", contracts.ErrPreconditionFailed, resolved.err))
+		res.AccountID = accountID
+		return res, nil
 	}
 
 	tmpDir, err := os.MkdirTemp("", "verdor-warmup-antigravity-*")
@@ -75,14 +97,18 @@ func (d *AntigravityDriver) Warmup(
 			ProviderID:    "antigravity",
 			Command:       cmdPath,
 			Args:          wrappedArgs,
-			Env:           mergeProfileEnvSlice(buildProcessEnv(cfg, opts), m.Env),
+			Env:           applyAccountEnv(mergeProfileEnvSlice(buildProcessEnv(cfg, opts), m.Env), account),
 			SessionID:     "warmup-antigravity",
 			WorkspaceRoot: tmpDir,
 			EffectiveCWD:  tmpDir,
 			Label:         "antigravity-managed-warmup",
 			Protocol:      antigravityProtocolACP,
 		}
-		return warmupACPLaunchConfigWithAuth(warmupCtx, launchCfg, deps, nil)
+		res, wErr := warmupACPLaunchConfigWithAuth(warmupCtx, launchCfg, deps, nil)
+		if res != nil {
+			res.AccountID = accountID
+		}
+		return res, wErr
 	}
 
 	openOpts := contracts.OpenSessionOptions{
@@ -91,18 +117,26 @@ func (d *AntigravityDriver) Warmup(
 		EffectiveCWD:   tmpDir,
 		HarnessKind:    corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
 		ProviderID:     "antigravity",
+		AccountID:      accountID,
+		AccountRuntime: account,
 		HarnessOptions: writableWarmupOptions(opts),
 		IsolationMode:  opts["isolation_mode"],
 	}
 
 	plan, err := prepareAntigravityACPLaunchPlan(warmupCtx, resolved.binaryPath, openOpts, cfg, deps)
 	if err != nil {
-		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, err), nil
+		res := classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, err)
+		res.AccountID = accountID
+		return res, nil
 	}
 	// Antigravity 按项目/工作区隔离池化桶；Warmup 使用的一次性临时目录探完即删，
 	// 强制走短生命周期 1:1 探测并在返回前立即回收子进程，避免留下不可复用的孤儿热桶或污染真实项目工作区。
 	plan.forceDedicated = true
-	return warmupACPWithPool(warmupCtx, corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, d.muxPool(), plan, tmpDir, deps)
+	res, wErr := warmupACPWithPool(warmupCtx, corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, d.muxPool(), plan, tmpDir, deps)
+	if res != nil {
+		res.AccountID = accountID
+	}
+	return res, wErr
 }
 
 // Warmup 在隔离临时目录内无副作用预热通用 ACP 代理以拉取最新可用模型、思考深度与模式配置项。
@@ -147,6 +181,18 @@ func (d *PiDriver) Warmup(
 	opts map[string]string,
 	deps harness.DriverDeps,
 ) (*contracts.WarmupResult, error) {
+	return d.WarmupAccount(ctx, cfg, opts, nil, deps)
+}
+
+// WarmupAccount 按指定隔离账号无副作用预热 Pi 动态配置项（design/0068）。
+func (d *PiDriver) WarmupAccount(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+	account *contracts.ResolvedHarnessAccount,
+	deps harness.DriverDeps,
+) (*contracts.WarmupResult, error) {
+	accountID := effectiveAccountID("", account)
 	warmupCtx, cancel := withPiWarmupDeadline(ctx, cfg, opts)
 	defer cancel()
 
@@ -164,11 +210,16 @@ func (d *PiDriver) Warmup(
 		WorkspaceRoot:  tmpDir,
 		EffectiveCWD:   tmpDir,
 		HarnessKind:    corev1.HarnessKind_HARNESS_KIND_PI,
+		ProviderID:     "pi",
+		AccountID:      accountID,
+		AccountRuntime: account,
 		HarnessOptions: mergedOpts,
 		IsolationMode:  opts["isolation_mode"],
 	}, cfg, deps)
 	if err != nil {
-		return classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_PI, err), nil
+		res := classifyWarmupOpenError(corev1.HarnessKind_HARNESS_KIND_PI, err)
+		res.AccountID = accountID
+		return res, nil
 	}
 	defer func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -182,6 +233,8 @@ func (d *PiDriver) Warmup(
 	}
 	return &contracts.WarmupResult{
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_PI,
+		ProviderID:    "pi",
+		AccountID:     accountID,
 		Ready:         true,
 		ConfigOptions: configOpts,
 	}, nil

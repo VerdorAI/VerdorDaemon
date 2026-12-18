@@ -43,6 +43,11 @@ const (
 	ConfigService_DeleteCustomAcpProvider_FullMethodName       = "/verdor.core.v1.ConfigService/DeleteCustomAcpProvider"
 	ConfigService_TestCapabilityModel_FullMethodName           = "/verdor.core.v1.ConfigService/TestCapabilityModel"
 	ConfigService_GetPlatformAICapabilityStatus_FullMethodName = "/verdor.core.v1.ConfigService/GetPlatformAICapabilityStatus"
+	ConfigService_ListHarnessAccounts_FullMethodName           = "/verdor.core.v1.ConfigService/ListHarnessAccounts"
+	ConfigService_CreateHarnessAccount_FullMethodName          = "/verdor.core.v1.ConfigService/CreateHarnessAccount"
+	ConfigService_UpdateHarnessAccount_FullMethodName          = "/verdor.core.v1.ConfigService/UpdateHarnessAccount"
+	ConfigService_DeleteHarnessAccount_FullMethodName          = "/verdor.core.v1.ConfigService/DeleteHarnessAccount"
+	ConfigService_SetDefaultHarnessAccount_FullMethodName      = "/verdor.core.v1.ConfigService/SetDefaultHarnessAccount"
 )
 
 // ConfigServiceClient is the client API for ConfigService service.
@@ -75,6 +80,11 @@ type ConfigServiceClient interface {
 	DeleteCustomAcpProvider(ctx context.Context, in *DeleteCustomAcpProviderRequest, opts ...grpc.CallOption) (*DeleteCustomAcpProviderResponse, error)
 	TestCapabilityModel(ctx context.Context, in *TestCapabilityModelRequest, opts ...grpc.CallOption) (*TestCapabilityModelResponse, error)
 	GetPlatformAICapabilityStatus(ctx context.Context, in *GetPlatformAICapabilityStatusRequest, opts ...grpc.CallOption) (*GetPlatformAICapabilityStatusResponse, error)
+	ListHarnessAccounts(ctx context.Context, in *ListHarnessAccountsRequest, opts ...grpc.CallOption) (*ListHarnessAccountsResponse, error)
+	CreateHarnessAccount(ctx context.Context, in *CreateHarnessAccountRequest, opts ...grpc.CallOption) (*CreateHarnessAccountResponse, error)
+	UpdateHarnessAccount(ctx context.Context, in *UpdateHarnessAccountRequest, opts ...grpc.CallOption) (*UpdateHarnessAccountResponse, error)
+	DeleteHarnessAccount(ctx context.Context, in *DeleteHarnessAccountRequest, opts ...grpc.CallOption) (*DeleteHarnessAccountResponse, error)
+	SetDefaultHarnessAccount(ctx context.Context, in *SetDefaultHarnessAccountRequest, opts ...grpc.CallOption) (*SetDefaultHarnessAccountResponse, error)
 }
 
 type configServiceClient struct {
@@ -325,6 +335,56 @@ func (c *configServiceClient) GetPlatformAICapabilityStatus(ctx context.Context,
 	return out, nil
 }
 
+func (c *configServiceClient) ListHarnessAccounts(ctx context.Context, in *ListHarnessAccountsRequest, opts ...grpc.CallOption) (*ListHarnessAccountsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListHarnessAccountsResponse)
+	err := c.cc.Invoke(ctx, ConfigService_ListHarnessAccounts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) CreateHarnessAccount(ctx context.Context, in *CreateHarnessAccountRequest, opts ...grpc.CallOption) (*CreateHarnessAccountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CreateHarnessAccountResponse)
+	err := c.cc.Invoke(ctx, ConfigService_CreateHarnessAccount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) UpdateHarnessAccount(ctx context.Context, in *UpdateHarnessAccountRequest, opts ...grpc.CallOption) (*UpdateHarnessAccountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateHarnessAccountResponse)
+	err := c.cc.Invoke(ctx, ConfigService_UpdateHarnessAccount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) DeleteHarnessAccount(ctx context.Context, in *DeleteHarnessAccountRequest, opts ...grpc.CallOption) (*DeleteHarnessAccountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteHarnessAccountResponse)
+	err := c.cc.Invoke(ctx, ConfigService_DeleteHarnessAccount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) SetDefaultHarnessAccount(ctx context.Context, in *SetDefaultHarnessAccountRequest, opts ...grpc.CallOption) (*SetDefaultHarnessAccountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetDefaultHarnessAccountResponse)
+	err := c.cc.Invoke(ctx, ConfigService_SetDefaultHarnessAccount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ConfigServiceServer is the server API for ConfigService service.
 // All implementations must embed UnimplementedConfigServiceServer
 // for forward compatibility.
@@ -355,6 +415,11 @@ type ConfigServiceServer interface {
 	DeleteCustomAcpProvider(context.Context, *DeleteCustomAcpProviderRequest) (*DeleteCustomAcpProviderResponse, error)
 	TestCapabilityModel(context.Context, *TestCapabilityModelRequest) (*TestCapabilityModelResponse, error)
 	GetPlatformAICapabilityStatus(context.Context, *GetPlatformAICapabilityStatusRequest) (*GetPlatformAICapabilityStatusResponse, error)
+	ListHarnessAccounts(context.Context, *ListHarnessAccountsRequest) (*ListHarnessAccountsResponse, error)
+	CreateHarnessAccount(context.Context, *CreateHarnessAccountRequest) (*CreateHarnessAccountResponse, error)
+	UpdateHarnessAccount(context.Context, *UpdateHarnessAccountRequest) (*UpdateHarnessAccountResponse, error)
+	DeleteHarnessAccount(context.Context, *DeleteHarnessAccountRequest) (*DeleteHarnessAccountResponse, error)
+	SetDefaultHarnessAccount(context.Context, *SetDefaultHarnessAccountRequest) (*SetDefaultHarnessAccountResponse, error)
 	mustEmbedUnimplementedConfigServiceServer()
 }
 
@@ -436,6 +501,21 @@ func (UnimplementedConfigServiceServer) TestCapabilityModel(context.Context, *Te
 }
 func (UnimplementedConfigServiceServer) GetPlatformAICapabilityStatus(context.Context, *GetPlatformAICapabilityStatusRequest) (*GetPlatformAICapabilityStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetPlatformAICapabilityStatus not implemented")
+}
+func (UnimplementedConfigServiceServer) ListHarnessAccounts(context.Context, *ListHarnessAccountsRequest) (*ListHarnessAccountsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListHarnessAccounts not implemented")
+}
+func (UnimplementedConfigServiceServer) CreateHarnessAccount(context.Context, *CreateHarnessAccountRequest) (*CreateHarnessAccountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateHarnessAccount not implemented")
+}
+func (UnimplementedConfigServiceServer) UpdateHarnessAccount(context.Context, *UpdateHarnessAccountRequest) (*UpdateHarnessAccountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateHarnessAccount not implemented")
+}
+func (UnimplementedConfigServiceServer) DeleteHarnessAccount(context.Context, *DeleteHarnessAccountRequest) (*DeleteHarnessAccountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteHarnessAccount not implemented")
+}
+func (UnimplementedConfigServiceServer) SetDefaultHarnessAccount(context.Context, *SetDefaultHarnessAccountRequest) (*SetDefaultHarnessAccountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetDefaultHarnessAccount not implemented")
 }
 func (UnimplementedConfigServiceServer) mustEmbedUnimplementedConfigServiceServer() {}
 func (UnimplementedConfigServiceServer) testEmbeddedByValue()                       {}
@@ -890,6 +970,96 @@ func _ConfigService_GetPlatformAICapabilityStatus_Handler(srv interface{}, ctx c
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ConfigService_ListHarnessAccounts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListHarnessAccountsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).ListHarnessAccounts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_ListHarnessAccounts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).ListHarnessAccounts(ctx, req.(*ListHarnessAccountsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_CreateHarnessAccount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateHarnessAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).CreateHarnessAccount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_CreateHarnessAccount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).CreateHarnessAccount(ctx, req.(*CreateHarnessAccountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_UpdateHarnessAccount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateHarnessAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).UpdateHarnessAccount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_UpdateHarnessAccount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).UpdateHarnessAccount(ctx, req.(*UpdateHarnessAccountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_DeleteHarnessAccount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteHarnessAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).DeleteHarnessAccount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_DeleteHarnessAccount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).DeleteHarnessAccount(ctx, req.(*DeleteHarnessAccountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_SetDefaultHarnessAccount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetDefaultHarnessAccountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).SetDefaultHarnessAccount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_SetDefaultHarnessAccount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).SetDefaultHarnessAccount(ctx, req.(*SetDefaultHarnessAccountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ConfigService_ServiceDesc is the grpc.ServiceDesc for ConfigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -992,6 +1162,26 @@ var ConfigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetPlatformAICapabilityStatus",
 			Handler:    _ConfigService_GetPlatformAICapabilityStatus_Handler,
+		},
+		{
+			MethodName: "ListHarnessAccounts",
+			Handler:    _ConfigService_ListHarnessAccounts_Handler,
+		},
+		{
+			MethodName: "CreateHarnessAccount",
+			Handler:    _ConfigService_CreateHarnessAccount_Handler,
+		},
+		{
+			MethodName: "UpdateHarnessAccount",
+			Handler:    _ConfigService_UpdateHarnessAccount_Handler,
+		},
+		{
+			MethodName: "DeleteHarnessAccount",
+			Handler:    _ConfigService_DeleteHarnessAccount_Handler,
+		},
+		{
+			MethodName: "SetDefaultHarnessAccount",
+			Handler:    _ConfigService_SetDefaultHarnessAccount_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

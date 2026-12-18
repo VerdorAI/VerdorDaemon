@@ -88,6 +88,11 @@ type ConfigServiceHandler struct {
 	onProviderConfigMutated func(string)                                                   // 可选按 provider_id 精准通知 Registry 失效缓存与旧连接桶
 	onCustomACPChanged      func(providerID string, spec *contracts.CustomACPProviderSpec) // 可选自定义 ACP 增删热注册/热卸载回调（spec 为 nil 表示删除）
 
+	onAccountMutated             func(providerID, accountID string)                                                                                      // 可选账号配置变更/删除后的精准失效与通知回调（design/0068）
+	activeAccountTurnChecker     func(ctx context.Context, providerID, accountID string) (int, error)                                                    // 可选查询该账号正在运行的活跃会话回合数，拦截删除/停用
+	accountHistorySessionCounter func(ctx context.Context, providerID, accountID string) (uint32, error)                                                 // 可选查询该账号关联的历史会话数（仅作确认提示，不阻断删除）
+	liveAccountCatalogProvider   func(ctx context.Context, providerID string) (string, []*corev1.HarnessAccountSummary, error) // 可选融合实时认证态与默认账号标记的账号列表查询钩子
+
 	mcpHooksMu     sync.RWMutex
 	mcpRuntimeFn   func(context.Context) []contracts.McpServerRuntimeSnapshot
 	mcpReconnectFn func(context.Context, string) (contracts.McpServerRuntimeSnapshot, error)

@@ -192,6 +192,8 @@ type SessionRecord struct {
 	WorktreeBranch           string                        // 关联的 Git worktree 分支名（未绑定时为空）
 	HarnessKind              corev1.HarnessKind            // 该会话绑定的执行引擎类型
 	ProviderID               string                        // 该会话绑定的全局唯一逻辑助手标识（design/0046）
+	AccountID                string                        // 该会话绑定的账号 ID（design/0068，空读层归为 "default"）
+	AccountLabel             string                        // 会话展示用账号别名（由读层或运行时填充）
 	HarnessCapabilities      *corev1.HarnessCapabilities   // 执行引擎声明的能力集合快照
 	ConfigOptions            []*corev1.SessionConfigOption // 会话运行时动态配置项快照（如 model、thought_level、mode）
 	ExternalSessionID        string                        // 外部执行引擎维护的会话 ID（用于恢复续接）
@@ -236,6 +238,8 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		WorktreeBranch:           r.WorktreeBranch,
 		HarnessKind:              r.HarnessKind,
 		ProviderId:               ResolveEffectiveProviderID(r.ProviderID, r.HarnessKind),
+		AccountId:                NormalizeAccountID(r.AccountID),
+		AccountLabel:             r.AccountLabel,
 		HarnessCapabilities:      r.HarnessCapabilities,
 		ExternalSessionId:        r.ExternalSessionID,
 		InstructionMeta:          r.Instruction.Meta(),
@@ -295,6 +299,7 @@ type StoredMessage struct {
 	CreatedUnixMs      int64                  // 消息创建时的 Unix 毫秒时间戳
 	SegmentID          uint64                 // 所属运行段 ID（design/0050；存量未分段为 0）
 	SegmentProviderID  string                 // 该轮所属运行段的规范渠道 ID（design/0050）
+	SegmentAccountID   string                 // 该轮所属运行段的规范账号 ID（design/0068）
 	SegmentHarnessKind corev1.HarnessKind     // 该轮所属运行段的执行引擎枚举（design/0050）
 }
 
@@ -315,6 +320,7 @@ func (m *StoredMessage) ToProto() *corev1.StoredMessage {
 		CreatedUnixMs:      m.CreatedUnixMs,
 		SegmentId:          m.SegmentID,
 		SegmentProviderId:  m.SegmentProviderID,
+		SegmentAccountId:   m.SegmentAccountID,
 		SegmentHarnessKind: m.SegmentHarnessKind,
 	}
 }
@@ -429,6 +435,7 @@ type SessionStatusUpdate struct {
 	ExpectedSegmentID    *uint64                        // 非 nil 且会话已建段时，仅当当前活跃段匹配才允许更新外部句柄与记账（design/0050）
 	SegmentProviderID    *string                        // 非 nil 时显式指定本条用量归属的段渠道 ID
 	SegmentHarnessKind   *corev1.HarnessKind            // 非 nil 时显式指定本条用量归属的段引擎类型
+	SegmentAccountID     *string                        // 非 nil 时显式指定本条用量归属的账号 ID（design/0068）
 	UpdatedUnixMs        int64                          // 可选更新时间（为 0 时使用当前时间）
 }
 

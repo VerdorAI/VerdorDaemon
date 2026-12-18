@@ -290,10 +290,22 @@ func (i *ACPManagedInstaller) InstallHarness(
 // UninstallHarness 实现 [contracts.HarnessInstallerProvider.UninstallHarness]，
 // 严格校验精选白名单与托管根直属子目录边界后移除 ~/.verdor/daemon/acp-agents/<id>/，绝不触碰系统 PATH，并返回回退来源。
 func (i *ACPManagedInstaller) UninstallHarness(ctx context.Context, rawProviderID string) (*corev1.UninstallHarnessResponse, error) {
+	return i.UninstallHarnessWithOptions(ctx, &corev1.UninstallHarnessRequest{
+		ProviderId: rawProviderID,
+	})
+}
+
+// UninstallHarnessWithOptions 实现 [contracts.HarnessMigrationInstallerProvider.UninstallHarnessWithOptions]（design/0068）：
+// 当 req.MigrateConfigToSystem 为 true 时，保留该引擎的全部业务配置（启用态、隔离模式、引擎选项、多账号列表），
+// 清除 prefer_source=managed 与指向托管目录内的 binary_path，安全回收托管目录并回探本机版本状态。
+func (i *ACPManagedInstaller) UninstallHarnessWithOptions(ctx context.Context, req *corev1.UninstallHarnessRequest) (*corev1.UninstallHarnessResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	pid := contracts.NormalizeProviderID(rawProviderID)
+	if req == nil {
+		return nil, fmt.Errorf("%w: request is required", contracts.ErrInvalidArgument)
+	}
+	pid := contracts.NormalizeProviderID(req.GetProviderId())
 	if pid == "" {
 		return nil, fmt.Errorf("%w: provider_id is required", contracts.ErrInvalidArgument)
 	}
@@ -303,6 +315,7 @@ func (i *ACPManagedInstaller) UninstallHarness(ctx context.Context, rawProviderI
 		return nil, fmt.Errorf("%w: provider %q is not in curated ACP managed catalog", contracts.ErrInvalidArgument, pid)
 	}
 	safeID := profile.ProviderID
+	migrateToSystem := req.GetMigrateConfigToSystem()
 
 	if i.isTargetProviderBusy(safeID) {
 		return nil, fmt.Errorf("%w: active turn in progress; wait until turns for %s settle before uninstalling", contracts.ErrPreconditionFailed, safeID)
@@ -334,13 +347,39 @@ func (i *ACPManagedInstaller) UninstallHarness(ctx context.Context, rawProviderI
 		return nil, fmt.Errorf("%w: %v", contracts.ErrPreconditionFailed, err)
 	}
 
+	var (
+		configMigrated bool
+		migratedFields []string
+	)
+	if migrateToSystem {
+		// 迁移前确认本机确实存在系统版程序，避免误删唯一托管副本。
+		if !i.hasSystemInstallAvailable(ctx, safeID) {
+			return nil, fmt.Errorf("%w: no local system installation found for %s; cannot migrate from managed copy", contracts.ErrPreconditionFailed, safeID)
+		}
+		if acctMgr, ok := i.cfg.(contracts.HarnessAccountConfigManager); ok && acctMgr != nil {
+			fields, merr := acctMgr.MigrateManagedHarnessConfigToSystem(ctx, safeID, targetDir)
+			if merr != nil {
+				return nil, fmt.Errorf("migrate managed harness config for %s: %w", safeID, merr)
+			}
+			configMigrated = true
+			migratedFields = fields
+		}
+	}
+
 	if _, statErr := os.Stat(targetDir); errors.Is(statErr, os.ErrNotExist) {
+		i.invalidateAndEvictIdleProvider(ctx, safeID)
 		fallback := i.detectFallbackSource(ctx, safeID)
+		msg := "托管目录不存在，无需卸载"
+		if configMigrated {
+			msg = "已切换至本机版本，未发现残留托管目录"
+		}
 		return &corev1.UninstallHarnessResponse{
 			ProviderId:     safeID,
 			Uninstalled:    false,
 			FallbackSource: fallback,
-			Message:        "托管目录不存在，无需卸载",
+			Message:        msg,
+			ConfigMigrated: configMigrated,
+			MigratedFields: migratedFields,
 		}, nil
 	}
 
@@ -351,16 +390,51 @@ func (i *ACPManagedInstaller) UninstallHarness(ctx context.Context, rawProviderI
 	i.invalidateAndEvictIdleProvider(ctx, safeID)
 
 	fallback := i.detectFallbackSource(ctx, safeID)
+	requiresReauth := false
+	if migrateToSystem && i.reg != nil {
+		if infos, lerr := i.reg.ListHarnesses(ctx, true); lerr == nil {
+			for _, info := range infos {
+				if info != nil && contracts.NormalizeProviderID(info.GetId()) == safeID {
+					if info.GetAuthState() == corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED {
+						requiresReauth = true
+					}
+					break
+				}
+			}
+		}
+	}
+
 	msg := "已卸载托管版本"
-	if fallback == "system" {
+	if configMigrated && fallback == "system" {
+		msg = "已将全部配置切换至本机版本并移除旧的幽篁托管版"
+	} else if fallback == "system" {
 		msg = "已卸载托管版本，已自动回退到本机系统安装版本"
 	}
 	return &corev1.UninstallHarnessResponse{
-		ProviderId:     safeID,
-		Uninstalled:    true,
-		FallbackSource: fallback,
-		Message:        msg,
+		ProviderId:         safeID,
+		Uninstalled:        true,
+		FallbackSource:     fallback,
+		Message:            msg,
+		ConfigMigrated:     configMigrated,
+		MigratedFields:     migratedFields,
+		RequiresReauthHint: requiresReauth,
 	}, nil
+}
+
+func (i *ACPManagedInstaller) hasSystemInstallAvailable(ctx context.Context, safeID string) bool {
+	if i.detectFallbackSource(ctx, safeID) == "system" {
+		return true
+	}
+	if i.reg != nil {
+		if infos, err := i.reg.ListHarnesses(ctx, true); err == nil {
+			for _, info := range infos {
+				if info != nil && contracts.NormalizeProviderID(info.GetId()) == safeID && info.GetHasSystemBinary() {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // CheckHarnessCatalogUpdates 实现 [contracts.HarnessInstallerProvider.CheckHarnessCatalogUpdates]，
@@ -410,7 +484,10 @@ func (i *ACPManagedInstaller) CheckHarnessCatalogUpdates(ctx context.Context, fo
 // 私有 Registry 白名单结构与缓存读写
 // ==============================
 
-var _ contracts.HarnessInstallerProvider = (*ACPManagedInstaller)(nil)
+var (
+	_ contracts.HarnessInstallerProvider          = (*ACPManagedInstaller)(nil)
+	_ contracts.HarnessMigrationInstallerProvider = (*ACPManagedInstaller)(nil)
+)
 
 type installCodeError struct {
 	code string

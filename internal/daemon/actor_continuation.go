@@ -485,6 +485,7 @@ func (a *SessionActor) handleBeginContinuation(req continuationBeginReq) continu
 		a.session.SegmentCount = a.segmentCount
 		a.setSegmentAndProviderMirrors(
 			a.session.ProviderID,
+			a.session.AccountID,
 			a.session.HarnessKind,
 			a.session.ModelID,
 			a.activeSegmentID,
@@ -571,6 +572,7 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 	// 2. 刷新跨协程只读镜像与底层 Harness 绑定。
 	a.setSegmentAndProviderMirrors(
 		a.session.ProviderID,
+		a.session.AccountID,
 		a.session.HarnessKind,
 		a.session.ModelID,
 		a.activeSegmentID,

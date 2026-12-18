@@ -29,6 +29,7 @@ import (
 // 当会话启用 `MCPBridge` 时强制将 `MCPBridgeTokenHash` 纳入分桶键，
 // 保证不同会话各自独立的 `VERDOR_MCP_TOKEN` 环境变量绝不串号、亦不互相触发 401（design/0049 §二.1）。
 type CodexBucketKey struct {
+	AccountID             string
 	BinaryPath            string
 	BinaryModTimeUnixNano int64
 	BinarySize            int64
@@ -49,6 +50,7 @@ func (k CodexBucketKey) Hash() string {
 		_, _ = h.Write([]byte(v))
 		_, _ = h.Write([]byte{0})
 	}
+	writeField(contracts.NormalizeAccountID(k.AccountID))
 	writeField(k.BinaryPath)
 	writeField(fmt.Sprintf("%d", k.BinaryModTimeUnixNano))
 	writeField(fmt.Sprintf("%d", k.BinarySize))
@@ -64,6 +66,7 @@ func (k CodexBucketKey) Hash() string {
 }
 
 func buildCodexBucketKey(
+	accountID string,
 	binaryPath string,
 	isoMode string,
 	codexHome string,
@@ -95,6 +98,7 @@ func buildCodexBucketKey(
 		}
 	}
 	return CodexBucketKey{
+		AccountID:             contracts.NormalizeAccountID(accountID),
 		BinaryPath:            absBin,
 		BinaryModTimeUnixNano: modTime,
 		BinarySize:            size,
@@ -213,14 +217,63 @@ func (p *codexMuxPool) acquireConn(ctx context.Context, spec codexLaunchSpec) (*
 }
 
 func (p *codexMuxPool) anyLiveConn() *codexMuxConn {
+	return p.liveConnForAccount(contracts.DefaultHarnessAccountID, "")
+}
+
+// liveConnForAccount 仅返回严格匹配目标 accountID（及非空 codexHome）的健康复用连接，杜绝多账号串号（design/0068）。
+func (p *codexMuxPool) liveConnForAccount(accountID, codexHome string) *codexMuxConn {
+	normAccount := contracts.NormalizeAccountID(accountID)
+	wantHome := strings.TrimSpace(codexHome)
+	if wantHome != "" {
+		if a, err := filepath.Abs(wantHome); err == nil {
+			wantHome = a
+		} else {
+			wantHome = filepath.Clean(wantHome)
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, c := range p.buckets {
-		if c != nil && c.isHealthyForAttach() {
-			return c
+		if c == nil || !c.isHealthyForAttach() {
+			continue
 		}
+		if contracts.NormalizeAccountID(c.accountID) != normAccount {
+			continue
+		}
+		if wantHome != "" && c.codexHomeDir != "" && filepath.Clean(c.codexHomeDir) != filepath.Clean(wantHome) {
+			continue
+		}
+		return c
 	}
 	return nil
+}
+
+// InvalidateAccount 仅将归属 accountID 的 Codex 复用连接标记为 draining 并立刻回收空置连接，绝不波及同引擎其他账号。
+func (p *codexMuxPool) InvalidateAccount(accountID string) {
+	normAccount := contracts.NormalizeAccountID(accountID)
+	p.mu.Lock()
+	var toClose []*codexMuxConn
+	for hash, c := range p.buckets {
+		if c == nil {
+			delete(p.buckets, hash)
+			continue
+		}
+		if contracts.NormalizeAccountID(c.accountID) != normAccount {
+			continue
+		}
+		delete(p.buckets, hash)
+		c.markDraining()
+		if c.activeThreadCount() == 0 {
+			toClose = append(toClose, c)
+		} else {
+			p.draining[c] = struct{}{}
+		}
+	}
+	p.mu.Unlock()
+
+	for _, c := range toClose {
+		_ = c.close(context.Background())
+	}
 }
 
 func (p *codexMuxPool) evictBrokenConn(bHash string, dead *codexMuxConn) {
@@ -477,8 +530,10 @@ func (p *codexMuxPool) Close(ctx context.Context) error {
 }
 
 type codexMuxConn struct {
-	bucketHash string
-	pool       *codexMuxPool
+	bucketHash   string
+	accountID    string
+	codexHomeDir string
+	pool         *codexMuxPool
 	sup        *supervisor.ProcessSupervisor
 	mp         *supervisor.ManagedProcess
 	stdin      *os.File
@@ -564,6 +619,8 @@ func startAndInitializeCodexMuxConn(
 
 	conn := &codexMuxConn{
 		bucketHash:   bucketHash,
+		accountID:    contracts.NormalizeAccountID(spec.BucketKey.AccountID),
+		codexHomeDir: spec.BucketKey.CodexHomeDir,
 		sup:          sup,
 		mp:           mp,
 		stdin:        stdinW,

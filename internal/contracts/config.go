@@ -441,12 +441,14 @@ type HubConfig struct {
 
 // HarnessConfigEntry 保存 settings.json 中单个外部或内置执行引擎的配置项。
 type HarnessConfigEntry struct {
-	Enabled               bool              `json:"enabled"`                           // 标识该执行引擎是否允许调度使用
-	BinaryPath            string            `json:"binary_path,omitempty"`             // 可选的外部驱动二进制绝对路径覆盖项
-	DefaultPermissionMode string            `json:"default_permission_mode,omitempty"` // 该引擎的默认权限审批模式
-	InjectVerdorAPI       bool              `json:"inject_verdor_api,omitempty"`       // 是否向引擎注入 Verdor 托管模型与 API 配置
-	Options               map[string]string `json:"options,omitempty"`                 // 透传给具体执行引擎驱动的扩展键值对选项
-	IsolationMode         string            `json:"isolation_mode,omitempty"`          // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
+	Enabled               bool                   `json:"enabled"`                           // 标识该执行引擎是否允许调度使用
+	BinaryPath            string                 `json:"binary_path,omitempty"`             // 可选的外部驱动二进制绝对路径覆盖项
+	DefaultPermissionMode string                 `json:"default_permission_mode,omitempty"` // 该引擎的默认权限审批模式
+	InjectVerdorAPI       bool                   `json:"inject_verdor_api,omitempty"`       // 是否向引擎注入 Verdor 托管模型与 API 配置
+	Options               map[string]string      `json:"options,omitempty"`                 // 透传给具体执行引擎驱动的扩展键值对选项
+	IsolationMode         string                 `json:"isolation_mode,omitempty"`          // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
+	DefaultAccountID      string                 `json:"default_account_id,omitempty"`      // 新建会话默认选用的账号 ID（空回退 "default"）
+	Accounts              []HarnessAccountConfig `json:"accounts,omitempty"`                // 该引擎下配置的多账号清单（design/0068）
 }
 
 // CustomACPProviderSpec 描述 settings.json 中 custom_acp_providers.<slug> 声明的用户自定义具名外部 ACP 代理。
@@ -622,9 +624,10 @@ type ModelCostEntry struct {
 
 // AuthConfig 映射 ~/.verdor/daemon/auth.json 的按域分区凭据配置。
 type AuthConfig struct {
-	Relay          *RelayAuthConfig                   `json:"relay,omitempty"`           // VerdorHub 中继节点凭据分区
-	Direct         *DirectAuthConfig                  `json:"direct,omitempty"`          // 直连 TLS TCP 访问令牌分区
-	ModelsProvider map[string]ModelProviderAuthConfig `json:"models_provider,omitempty"` // 按 provider_id 分区存储的模型认证凭据
+	Relay           *RelayAuthConfig                               `json:"relay,omitempty"`            // VerdorHub 中继节点凭据分区
+	Direct          *DirectAuthConfig                              `json:"direct,omitempty"`           // 直连 TLS TCP 访问令牌分区
+	ModelsProvider  map[string]ModelProviderAuthConfig             `json:"models_provider,omitempty"`  // 按 provider_id 分区存储的模型认证凭据
+	HarnessAccounts map[string]map[string]HarnessAccountAuthConfig `json:"harness_accounts,omitempty"` // 按 provider_id -> account_id 分区存储的外部引擎 API 凭据（design/0068）
 }
 
 // RelayAuthConfig 存储用于连接 VerdorHub 中继的节点凭据。

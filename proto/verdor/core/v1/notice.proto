@@ -59,7 +59,8 @@ message ConfigChangedNotice {
 
 message HarnessCatalogChangedNotice {
   string provider_id = 1;
-  string action = 2; // "auth_updated" | "logged_out" | "installed" | "uninstalled" | "custom_acp_updated" | "config_updated"
+  string action = 2; // "auth_updated" | "logged_out" | "installed" | "uninstalled" | "custom_acp_updated" | "config_updated" | "account_updated"
+  string account_id = 3;
 }
 
 message RepoLibraryChangedNotice {
@@ -232,6 +233,8 @@ message QuotaThresholdNotice {
   double used_percent = 4;
   int64 resets_at_unix_ms = 5;
   string level = 6; // "warning" | "critical"
+  string account_id = 7;
+  string account_label = 8;
 }
 
 // BrowserControlStateNotice broadcasts privacy-minimized built-in browser control transitions.

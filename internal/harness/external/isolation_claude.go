@@ -47,9 +47,10 @@ type ClaudeIsolationProbe struct {
 
 // ClaudeProfileOptions 控制 [IsolationProfileBuilder.BuildClaudeProfile] 的隔离投影与 MCP 注入构造选项。
 type ClaudeProfileOptions struct {
-	IsolationMode string                   // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
-	Probe         ClaudeIsolationProbe     // 已探测的 Claude CLI 标志支持情况
-	MCPBridge     *contracts.MCPBridgeSpec // 会话作用域 verdor-mcp-bridge 网关规格（仅生成占位符配置）
+	IsolationMode string                            // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
+	Probe         ClaudeIsolationProbe              // 已探测的 Claude CLI 标志支持情况
+	MCPBridge     *contracts.MCPBridgeSpec          // 会话作用域 verdor-mcp-bridge 网关规格（仅生成占位符配置）
+	Account       *contracts.ResolvedHarnessAccount // 可选已解析多账号上下文（非 default 时通过 CLAUDE_CONFIG_DIR 指向独立目录）
 }
 
 // ClaudeIsolationProfile 描述一次 Claude Code 会话启动应使用的脱敏 `claude-clean` 配置与参数。
@@ -61,6 +62,7 @@ type ClaudeProfileOptions struct {
 type ClaudeIsolationProfile struct {
 	Mode                   string   // 归一化后的生效隔离模式
 	ProfileDir             string   // `verdor_managed` 模式下构造的 claude-clean 目录路径（passthrough 时为空）
+	ClaudeConfigDir        string   // 非默认多账号模式注入给子进程的 CLAUDE_CONFIG_DIR 独立目录（default 账号为空，保留宿主 Keychain）
 	SettingsPath           string   // 脱敏投影后的 `claude-clean/settings.json` 绝对路径（passthrough 时为空）
 	BaseArgs               []string // `verdor_managed` 模式下附加的基础隔离 CLI 标志
 	InlineMCPConfigJSON    string   // 内联 `--mcp-config` JSON 字符串（仅含 `${VERDOR_MCP_TOKEN}` 占位，不含明文密钥）
@@ -146,8 +148,19 @@ func (b *IsolationProfileBuilder) BuildClaudeProfile(opts ClaudeProfileOptions) 
 		SupportsMCPOverride: opts.Probe.SupportsMCPConfig && opts.Probe.SupportsStrictMCPConfig,
 	}
 
+	isManagedNonDefault := opts.Account != nil &&
+		contracts.NormalizeAccountID(opts.Account.AccountID) != contracts.DefaultHarnessAccountID &&
+		strings.TrimSpace(opts.Account.IsolatedDir) != ""
+	if isManagedNonDefault {
+		result.ClaudeConfigDir = strings.TrimSpace(opts.Account.IsolatedDir)
+	}
+
 	if mode == contracts.HarnessIsolationModePassthrough {
-		result.HasEnvAuth = hasClaudeEnvCredentials(nil)
+		if isManagedNonDefault {
+			result.HasEnvAuth = hasClaudeAccountEnvCredentials(opts.Account) || hasClaudeCredentialsFile(result.ClaudeConfigDir)
+		} else {
+			result.HasEnvAuth = hasClaudeEnvCredentials(nil)
+		}
 		result.SupportsMCPOverride = opts.Probe.SupportsMCPConfig
 		return result, nil
 	}
@@ -156,7 +169,16 @@ func (b *IsolationProfileBuilder) BuildClaudeProfile(opts ClaudeProfileOptions) 
 		opts.Probe.SupportsSettings &&
 		opts.Probe.SupportsDisableSlashCommands
 
-	profileDir := b.ClaudeProfileDir()
+	var (
+		profileDir string
+		rootDir    = b.stateDir
+	)
+	if isManagedNonDefault {
+		profileDir = filepath.Join(result.ClaudeConfigDir, ".verdor-clean")
+		rootDir = result.ClaudeConfigDir
+	} else {
+		profileDir = b.ClaudeProfileDir()
+	}
 	if profileDir == "" {
 		return nil, fmt.Errorf("%w: unable to resolve state directory for claude-clean isolation profile", contracts.ErrPreconditionFailed)
 	}
@@ -166,7 +188,7 @@ func (b *IsolationProfileBuilder) BuildClaudeProfile(opts ClaudeProfileOptions) 
 	profileMu.Lock()
 	defer profileMu.Unlock()
 
-	if err := ensureRealDirUnderRoot(b.stateDir, profileDir); err != nil {
+	if err := ensureRealDirUnderRoot(rootDir, profileDir); err != nil {
 		return nil, fmt.Errorf("create claude isolation profile dir %q: %w", profileDir, err)
 	}
 
@@ -177,22 +199,34 @@ func (b *IsolationProfileBuilder) BuildClaudeProfile(opts ClaudeProfileOptions) 
 		}
 	}
 
-	hostClaudeDir := ""
-	if strings.TrimSpace(b.homeDir) != "" {
-		hostClaudeDir = filepath.Join(b.homeDir, ".claude")
-	}
-
-	sanitizedSettings, hasSettingsAuth, err := buildSanitizedClaudeSettings(hostClaudeDir)
-	if err != nil {
-		return nil, fmt.Errorf("sanitize claude host settings: %w", err)
+	var (
+		sanitizedSettings map[string]any
+		hasSettingsAuth   bool
+		err               error
+	)
+	if isManagedNonDefault {
+		// 非默认托管账号严禁复制宿主机 ~/.claude/settings.json 认证信息，仅从独立 CLAUDE_CONFIG_DIR 净化。
+		sanitizedSettings, hasSettingsAuth, err = buildSanitizedClaudeSettings(result.ClaudeConfigDir)
+		if err != nil {
+			return nil, fmt.Errorf("sanitize claude account settings: %w", err)
+		}
+		result.HasEnvAuth = hasSettingsAuth || hasClaudeAccountEnvCredentials(opts.Account) || hasClaudeCredentialsFile(result.ClaudeConfigDir)
+	} else {
+		hostClaudeDir := ""
+		if strings.TrimSpace(b.homeDir) != "" {
+			hostClaudeDir = filepath.Join(b.homeDir, ".claude")
+		}
+		sanitizedSettings, hasSettingsAuth, err = buildSanitizedClaudeSettings(hostClaudeDir)
+		if err != nil {
+			return nil, fmt.Errorf("sanitize claude host settings: %w", err)
+		}
+		result.HasEnvAuth = hasSettingsAuth || hasClaudeEnvCredentials(sanitizedSettings) || hasClaudeCredentialsFile(hostClaudeDir)
 	}
 	settingsPath := filepath.Join(profileDir, "settings.json")
 	if err := writeSanitizedJSONFileLocked(profileDir, settingsPath, sanitizedSettings); err != nil {
 		return nil, fmt.Errorf("write claude-clean settings.json: %w", err)
 	}
-
 	result.SettingsPath = settingsPath
-	result.HasEnvAuth = hasSettingsAuth || hasClaudeEnvCredentials(sanitizedSettings) || hasClaudeCredentialsFile(hostClaudeDir)
 
 	if opts.Probe.SupportsSettingSources {
 		result.BaseArgs = append(result.BaseArgs, "--setting-sources", "project,local")
@@ -366,7 +400,24 @@ func hasClaudeCredentialsFile(hostClaudeDir string) bool {
 	if strings.TrimSpace(hostClaudeDir) == "" {
 		return false
 	}
-	credPath := filepath.Join(hostClaudeDir, ".credentials.json")
-	info, err := os.Lstat(credPath)
-	return err == nil && info.Mode().IsRegular() && info.Size() > 2
+	for _, name := range []string{".credentials.json", "credentials.json"} {
+		credPath := filepath.Join(hostClaudeDir, name)
+		info, err := os.Lstat(credPath)
+		if err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() > 2 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasClaudeAccountEnvCredentials(acct *contracts.ResolvedHarnessAccount) bool {
+	if acct == nil {
+		return false
+	}
+	for _, envKey := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		if strings.TrimSpace(acct.Env[envKey]) != "" {
+			return true
+		}
+	}
+	return false
 }

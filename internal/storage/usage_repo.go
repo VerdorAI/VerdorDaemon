@@ -16,7 +16,10 @@ import (
 // 导出用量回合台账与配额缓存仓储方法
 // ==============================
 
-var _ contracts.UsageStore = (*SQLiteStore)(nil)
+var (
+	_ contracts.UsageStore        = (*SQLiteStore)(nil)
+	_ contracts.AccountUsageStore = (*SQLiteStore)(nil)
+)
 
 const (
 	maxOverviewTopModels   = 12          // 全量总览返回的高消耗模型排行条数上限
@@ -314,9 +317,26 @@ func (s *SQLiteStore) QueryProviderUsageDetail(
 	sinceUnixMs int64,
 	tzOffsetMinutes int32,
 ) (*contracts.ProviderUsageDetailAggregation, error) {
+	return s.QueryProviderAccountUsageDetail(ctx, providerID, "", sinceUnixMs, tzOffsetMinutes)
+}
+
+// QueryProviderAccountUsageDetail 在单次只读事务内按逻辑助手与可选账号（accountID 为空聚合全助手）
+// 聚合本地消耗总览、模型分布、Top 5 高消耗会话与每日趋势桶（design/0068）。
+func (s *SQLiteStore) QueryProviderAccountUsageDetail(
+	ctx context.Context,
+	providerID string,
+	accountID string,
+	sinceUnixMs int64,
+	tzOffsetMinutes int32,
+) (*contracts.ProviderUsageDetailAggregation, error) {
 	normProvider := contracts.NormalizeProviderID(providerID)
 	if normProvider == "" {
 		return nil, fmt.Errorf("%w: provider_id is required", contracts.ErrInvalidArgument)
+	}
+	trimmedAccount := strings.TrimSpace(accountID)
+	normAccount := ""
+	if trimmedAccount != "" {
+		normAccount = contracts.NormalizeAccountID(trimmedAccount)
 	}
 
 	tx, err := s.sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -349,6 +369,15 @@ LEFT JOIN projects p
 	AND p.project_id = COALESCE(NULLIF(l.project_id, ''), COALESCE(s.project_id, ''))
 WHERE l.provider_id = ?`
 	args := []any{normProvider}
+	if normAccount != "" {
+		if normAccount == contracts.DefaultHarnessAccountID {
+			query += ` AND (l.account_id = ? OR l.account_id = '')`
+			args = append(args, contracts.DefaultHarnessAccountID)
+		} else {
+			query += ` AND l.account_id = ?`
+			args = append(args, normAccount)
+		}
+	}
 	if sinceUnixMs > 0 {
 		query += ` AND l.recorded_unix_ms >= ?`
 		args = append(args, sinceUnixMs)
@@ -548,7 +577,7 @@ WHERE l.provider_id = ?`
 	}, nil
 }
 
-// UpsertQuotaCache 原子写入单个智能体的脱敏只读配额快照缓存（严禁包含任何凭据原文）。
+// UpsertQuotaCache 原子写入单个智能体账号的脱敏只读配额快照缓存（严禁包含任何凭据原文）。
 // 当 provider_id 归一化为空或 snapshot_proto 为空时返回 [contracts.ErrInvalidArgument]。
 func (s *SQLiteStore) UpsertQuotaCache(ctx context.Context, entry contracts.UsageQuotaCacheEntry) error {
 	providerID := contracts.NormalizeProviderID(entry.ProviderID)
@@ -558,6 +587,7 @@ func (s *SQLiteStore) UpsertQuotaCache(ctx context.Context, entry contracts.Usag
 	if len(entry.SnapshotProto) == 0 {
 		return fmt.Errorf("%w: snapshot_proto is required", contracts.ErrInvalidArgument)
 	}
+	accountID := contracts.NormalizeAccountID(entry.AccountID)
 
 	updatedMs := entry.UpdatedUnixMs
 	if updatedMs <= 0 {
@@ -569,30 +599,31 @@ func (s *SQLiteStore) UpsertQuotaCache(ctx context.Context, entry contracts.Usag
 
 	if _, err := s.sqlDB.ExecContext(ctx, `
 INSERT INTO usage_quota_cache (
-	provider_id, snapshot_proto, fetched_at_unix_ms, cooldown_until_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(provider_id) DO UPDATE SET
+	provider_id, account_id, snapshot_proto, fetched_at_unix_ms, cooldown_until_unix_ms, updated_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(provider_id, account_id) DO UPDATE SET
 	snapshot_proto = excluded.snapshot_proto,
 	fetched_at_unix_ms = excluded.fetched_at_unix_ms,
 	cooldown_until_unix_ms = excluded.cooldown_until_unix_ms,
 	updated_unix_ms = excluded.updated_unix_ms`,
 		providerID,
+		accountID,
 		entry.SnapshotProto,
 		entry.FetchedAtUnixMs,
 		entry.CooldownUntilUnixMs,
 		updatedMs,
 	); err != nil {
-		return fmt.Errorf("upsert usage_quota_cache (%s): %w", providerID, err)
+		return fmt.Errorf("upsert usage_quota_cache (%s/%s): %w", providerID, accountID, err)
 	}
 	return nil
 }
 
-// ListQuotaCache 按 provider_id 升序读取全部已落盘的脱敏配额快照缓存。
+// ListQuotaCache 按 (provider_id, account_id) 升序读取全部已落盘的脱敏配额快照缓存。
 func (s *SQLiteStore) ListQuotaCache(ctx context.Context) ([]contracts.UsageQuotaCacheEntry, error) {
 	rows, err := s.sqlDB.QueryContext(ctx, `
-SELECT provider_id, snapshot_proto, fetched_at_unix_ms, cooldown_until_unix_ms, updated_unix_ms
+SELECT provider_id, account_id, snapshot_proto, fetched_at_unix_ms, cooldown_until_unix_ms, updated_unix_ms
 FROM usage_quota_cache
-ORDER BY provider_id ASC`)
+ORDER BY provider_id ASC, account_id ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("list usage_quota_cache: %w", err)
 	}
@@ -606,6 +637,7 @@ ORDER BY provider_id ASC`)
 		)
 		if scanErr := rows.Scan(
 			&entry.ProviderID,
+			&entry.AccountID,
 			&rawProto,
 			&entry.FetchedAtUnixMs,
 			&entry.CooldownUntilUnixMs,
@@ -613,6 +645,7 @@ ORDER BY provider_id ASC`)
 		); scanErr != nil {
 			return nil, fmt.Errorf("scan usage_quota_cache row: %w", scanErr)
 		}
+		entry.AccountID = contracts.NormalizeAccountID(entry.AccountID)
 		entry.SnapshotProto = append([]byte(nil), rawProto...)
 		out = append(out, entry)
 	}
@@ -620,6 +653,55 @@ ORDER BY provider_id ASC`)
 		return nil, fmt.Errorf("iterate usage_quota_cache rows: %w", err)
 	}
 	return out, nil
+}
+
+// DeleteQuotaCache 清理指定逻辑助手与账号对应的配额缓存行（删除账号时调用）。
+func (s *SQLiteStore) DeleteQuotaCache(ctx context.Context, providerID, accountID string) error {
+	pid := contracts.NormalizeProviderID(providerID)
+	if pid == "" {
+		return fmt.Errorf("%w: provider_id is required", contracts.ErrInvalidArgument)
+	}
+	aid := contracts.NormalizeAccountID(accountID)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if _, err := s.sqlDB.ExecContext(ctx, `
+DELETE FROM usage_quota_cache
+WHERE provider_id = ? AND account_id = ?`, pid, aid); err != nil {
+		return fmt.Errorf("delete usage_quota_cache (%s/%s): %w", pid, aid, err)
+	}
+	return nil
+}
+
+// CountSessionsByProviderAccount 统计历史绑定到指定引擎账号的会话总数，供账号删除前提醒用户。
+func (s *SQLiteStore) CountSessionsByProviderAccount(ctx context.Context, providerID, accountID string) (uint32, error) {
+	pid := contracts.NormalizeProviderID(providerID)
+	if pid == "" {
+		return 0, fmt.Errorf("%w: provider_id is required", contracts.ErrInvalidArgument)
+	}
+	aid := contracts.NormalizeAccountID(accountID)
+
+	var (
+		count int64
+		err   error
+	)
+	if aid == contracts.DefaultHarnessAccountID {
+		err = s.sqlDB.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM sessions
+WHERE provider_id = ? AND (account_id = ? OR account_id = '')`, pid, aid).Scan(&count)
+	} else {
+		err = s.sqlDB.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM sessions
+WHERE provider_id = ? AND account_id = ?`, pid, aid).Scan(&count)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("count sessions by provider/account (%s/%s): %w", pid, aid, err)
+	}
+	if count < 0 {
+		count = 0
+	}
+	return uint32(count), nil
 }
 
 // ==============================
@@ -631,14 +713,16 @@ ORDER BY provider_id ASC`)
 func upsertUsageTurnLedgerTx(ctx context.Context, tx *sql.Tx, rec contracts.UsageLedgerRecord) error {
 	costSource := normalizeCostSource(rec.CostSource, rec.CostUSD)
 	providerID := contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
+	accountID := contracts.NormalizeAccountID(rec.AccountID)
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO usage_turn_ledger (
-	session_id, turn_id, provider_id, harness_kind, model_provider, model_id, project_id,
+	session_id, turn_id, provider_id, account_id, harness_kind, model_provider, model_id, project_id,
 	input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, thought_tokens,
 	cost_usd, cost_source, recorded_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id, turn_id) DO UPDATE SET
 	provider_id = CASE WHEN excluded.provider_id != '' THEN excluded.provider_id ELSE usage_turn_ledger.provider_id END,
+	account_id = CASE WHEN excluded.account_id != '' THEN excluded.account_id ELSE usage_turn_ledger.account_id END,
 	harness_kind = CASE WHEN excluded.harness_kind != 0 THEN excluded.harness_kind ELSE usage_turn_ledger.harness_kind END,
 	model_provider = CASE WHEN excluded.model_provider != '' THEN excluded.model_provider ELSE usage_turn_ledger.model_provider END,
 	model_id = CASE WHEN excluded.model_id != '' THEN excluded.model_id ELSE usage_turn_ledger.model_id END,
@@ -661,6 +745,7 @@ ON CONFLICT(session_id, turn_id) DO UPDATE SET
 		rec.SessionID,
 		rec.TurnID,
 		providerID,
+		accountID,
 		int32(rec.HarnessKind),
 		strings.TrimSpace(rec.ModelProvider),
 		strings.TrimSpace(rec.ModelID),

@@ -27,9 +27,10 @@ type CodexIsolationProbe struct {
 
 // CodexProfileOptions 控制 [IsolationProfileBuilder.BuildCodexProfile] 的隔离目录构造与网关注入参数。
 type CodexProfileOptions struct {
-	IsolationMode string                   // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
-	CustomHomeDir string                   // 可选覆盖 CODEX_HOME（如 Warmup 临时隔离目录）
-	MCPBridge     *contracts.MCPBridgeSpec // 会话级 verdor-mcp-bridge 网关规格（通过 -c 注入，绝不落盘 config.toml）
+	IsolationMode string                            // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
+	CustomHomeDir string                            // 可选覆盖 CODEX_HOME（如 Warmup 临时隔离目录）
+	MCPBridge     *contracts.MCPBridgeSpec          // 会话级 verdor-mcp-bridge 网关规格（通过 -c 注入，绝不落盘 config.toml）
+	Account       *contracts.ResolvedHarnessAccount // 可选已解析多账号上下文（非 default 时以 <IsolatedDir> 为独立 CODEX_HOME，严禁软链宿主 auth.json）
 }
 
 // CodexIsolationProfile 描述一次 Codex `app-server` 启动所需的 `CODEX_HOME` 与 `-c` 网关覆盖参数。
@@ -108,14 +109,21 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 		SupportsMCPOverrid: true,
 	}
 
-	if mode == contracts.HarnessIsolationModePassthrough {
+	isManagedNonDefault := opts.Account != nil &&
+		contracts.NormalizeAccountID(opts.Account.AccountID) != contracts.DefaultHarnessAccountID &&
+		strings.TrimSpace(opts.Account.IsolatedDir) != ""
+
+	if mode == contracts.HarnessIsolationModePassthrough && !isManagedNonDefault {
 		result.HasEnvAuth = hasCodexEnvCredentials()
 		return result, nil
 	}
 
 	profileDir := strings.TrimSpace(opts.CustomHomeDir)
 	rootDir := b.stateDir
-	if profileDir == "" {
+	if isManagedNonDefault && profileDir == "" {
+		profileDir = strings.TrimSpace(opts.Account.IsolatedDir)
+		rootDir = filepath.Dir(profileDir)
+	} else if profileDir == "" {
 		profileDir = b.CodexProfileDir()
 	} else {
 		rootDir = filepath.Dir(profileDir)
@@ -138,6 +146,20 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 		if err := removeSubtreeInsideProfileNoFollow(profileDir, filepath.Join(profileDir, forbidden)); err != nil {
 			return nil, fmt.Errorf("clean forbidden codex-clean entry %q: %w", forbidden, err)
 		}
+	}
+
+	if isManagedNonDefault {
+		// 非默认托管账号严格独占自己的 CODEX_HOME/auth.json，绝不软链宿主机 ~/.codex/auth.json。
+		dstAuth := filepath.Join(profileDir, "auth.json")
+		if info, err := os.Lstat(dstAuth); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() > 0 {
+			result.LinkedAuth = true
+		}
+		if err := writeStaticCodexConfigTOMLLocked(profileDir, filepath.Join(profileDir, "config.toml")); err != nil {
+			return nil, fmt.Errorf("write codex account config.toml: %w", err)
+		}
+		result.ConfigPath = filepath.Join(profileDir, "config.toml")
+		result.HasEnvAuth = result.LinkedAuth || hasCodexAccountEnvCredentials(opts.Account)
+		return result, nil
 	}
 
 	hostCodexDir := ""
@@ -257,6 +279,18 @@ func writeStaticCodexConfigTOMLLocked(profileDir, targetPath string) error {
 func hasCodexEnvCredentials() bool {
 	for _, key := range []string{"OPENAI_API_KEY", "CODEX_API_KEY"} {
 		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCodexAccountEnvCredentials(acct *contracts.ResolvedHarnessAccount) bool {
+	if acct == nil {
+		return false
+	}
+	for _, key := range []string{"OPENAI_API_KEY", "CODEX_API_KEY"} {
+		if strings.TrimSpace(acct.Env[key]) != "" {
 			return true
 		}
 	}

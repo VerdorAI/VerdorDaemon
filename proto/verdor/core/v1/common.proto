@@ -123,6 +123,42 @@ message HarnessAuthMethod {
   string type = 4;
 }
 
+// HarnessMultiAccountSupport declares the verified multi-account isolation tier of a harness.
+enum HarnessMultiAccountSupport {
+  HARNESS_MULTI_ACCOUNT_SUPPORT_UNSPECIFIED = 0;
+  HARNESS_MULTI_ACCOUNT_SUPPORT_UNSUPPORTED = 1;
+  HARNESS_MULTI_ACCOUNT_SUPPORT_NATIVE_ISOLATED_DIR = 2;
+  HARNESS_MULTI_ACCOUNT_SUPPORT_ENV_OVERRIDE = 3;
+}
+
+// HarnessAccountKind distinguishes the implicit host default account from isolated managed accounts.
+enum HarnessAccountKind {
+  HARNESS_ACCOUNT_KIND_UNSPECIFIED = 0;
+  HARNESS_ACCOUNT_KIND_HOST_DEFAULT = 1;
+  HARNESS_ACCOUNT_KIND_MANAGED_ISOLATED = 2;
+  HARNESS_ACCOUNT_KIND_ENV_PROFILE = 3;
+}
+
+// HarnessAccountSummary exposes redacted non-secret metadata for one configured harness account.
+message HarnessAccountSummary {
+  string account_id = 1;
+  string provider_id = 2;
+  string label = 3;
+  HarnessAccountKind kind = 4;
+  string auth_mode = 5;
+  bool enabled = 6;
+  bool is_default = 7;
+  HarnessAuthState auth_state = 8;
+  string masked_identity = 9;
+  string plan_label = 10;
+  repeated HarnessAuthMethod auth_methods = 11;
+  bool supports_logout = 12;
+  repeated string env_keys = 13;
+  string auth_hint = 14;
+  int64 created_unix_ms = 15;
+  int64 last_used_unix_ms = 16;
+}
+
 // HarnessInfo describes an available or probed harness driver on this Daemon node.
 message HarnessInfo {
   HarnessKind kind = 1;
@@ -151,6 +187,9 @@ message HarnessInfo {
   string managed_version = 24;
   string latest_registry_version = 25;
   bool has_system_binary = 26;
+  HarnessMultiAccountSupport multi_account_support = 27;
+  string default_account_id = 28;
+  repeated HarnessAccountSummary accounts = 29;
 }
 
 // WorktreeMode specifies Git worktree isolation strategy for a session.

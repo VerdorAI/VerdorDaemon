@@ -50,7 +50,8 @@ type ACPAuthCoordinator struct {
 	sup          *supervisor.ProcessSupervisor
 	authTerminal contracts.AuthTerminalRunner
 
-	mu sync.Mutex
+	mu               sync.Mutex
+	accountAuthLocks sync.Map // map[string]*sync.Mutex 按 (provider_id, account_id) 单飞串行化认证与登出
 }
 
 // NewACPAuthCoordinator 构造 ACP 认证与注销协调器实例。

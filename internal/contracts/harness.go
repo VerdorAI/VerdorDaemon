@@ -60,9 +60,11 @@ type OpenSessionOptions struct {
 	ProjectID              string              // 关联的虚拟项目 ID（存量单仓会话为空）
 	WorkspaceRoot          string              // 规范化后的工作区根目录绝对路径
 	EffectiveCWD           string              // 执行引擎工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
-	HarnessKind            corev1.HarnessKind  // 请求开启的目标执行引擎类型（兼容字段与大类标签）
-	ProviderID             string              // 全局唯一逻辑助手标识（design/0046；非空时优先于 HarnessKind 精确路由）
-	ExternalSessionID      string              // 可选的外部引擎历史会话 ID，用于会话恢复续接
+	HarnessKind            corev1.HarnessKind      // 请求开启的目标执行引擎类型（兼容字段与大类标签）
+	ProviderID             string                  // 全局唯一逻辑助手标识（design/0046；非空时优先于 HarnessKind 精确路由）
+	AccountID              string                  // 会话绑定的账号 ID（design/0068；空或 "default" 归为宿主默认账号）
+	AccountRuntime         *ResolvedHarnessAccount // 已解析的内存态账号隔离目录与可选环境变量（含秘密，严禁落日志）
+	ExternalSessionID      string                  // 可选的外部引擎历史会话 ID，用于会话恢复续接
 	ModelProvider          string              // 会话指定的模型提供商 ID
 	ModelID                string              // 会话指定的模型 ID
 	Instruction            InstructionSnapshot // 会话冻结的全局指令快照
@@ -287,6 +289,7 @@ type ForkableSession interface {
 type WarmupResult struct {
 	HarnessKind   corev1.HarnessKind            // 目标执行引擎类型
 	ProviderID    string                        // 目标逻辑助手标识（design/0046）
+	AccountID     string                        // 目标账号标识（design/0068，归一化为 "default" 或 "acct_*"）
 	Ready         bool                          // 是否已就绪且完成探测
 	AuthRequired  bool                          // 是否因未登录或缺少凭据需要用户先完成授权
 	ErrorMessage  string                        // 探测失败或需授权时的可读诊断原因
@@ -319,6 +322,8 @@ func (m AuthMethodSpec) ToProto() *corev1.HarnessAuthMethod {
 type AuthRequiredError struct {
 	ProviderID   string                      // 触发认证的逻辑助手标识
 	ProviderName string                      // 面向用户的助手名称
+	AccountID    string                      // 触发认证的账号标识（design/0068）
+	AccountLabel string                      // 触发认证的账号展示别名
 	Reason       string                      // 可读诊断原因
 	AuthURL      string                      // 可选带外授权链接
 	AuthMethods  []*corev1.HarnessAuthMethod // 代理声明的可用认证方式列表

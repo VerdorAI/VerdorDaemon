@@ -188,6 +188,12 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		}
 	}
 	effectiveProviderID := contracts.ResolveEffectiveProviderID(reqProviderID, harnessKind)
+	resolvedAccountID := strings.TrimSpace(req.GetAccountId())
+	if resolvedAccountID == "" {
+		resolvedAccountID = p.resolveDefaultAccountID(ctx, effectiveProviderID)
+	} else {
+		resolvedAccountID = contracts.NormalizeAccountID(resolvedAccountID)
+	}
 
 	// P0 安全守卫：远端通道在 allow_remote_update=false 时拒绝任何影响宿主机执行命令/路径/环境变量的 harness_options。
 	if contracts.IsRemoteOrigin(ctx) {
@@ -407,6 +413,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			EffectiveCWD:           wsCtx.effectiveCWD,
 			HarnessKind:            harnessKind,
 			ProviderID:             effectiveProviderID,
+			AccountID:              resolvedAccountID,
 			ModelProvider:          modelProvider,
 			ModelID:                modelID,
 			Instruction:            instruction,
@@ -454,10 +461,22 @@ func (p *DaemonCorePool) createSessionWithObserver(
 						}
 						authMethods = append(authMethods, authErr.AuthMethods...)
 					}
+					authAccountID := resolvedAccountID
+					if authErr != nil && strings.TrimSpace(authErr.AccountID) != "" {
+						authAccountID = contracts.NormalizeAccountID(authErr.AccountID)
+					}
+					authAccountLabel := ""
+					if authErr != nil && strings.TrimSpace(authErr.AccountLabel) != "" {
+						authAccountLabel = strings.TrimSpace(authErr.AccountLabel)
+					} else {
+						authAccountLabel = p.resolveAccountLabel(ctx, providerID, authAccountID)
+					}
 					emitStep("acp_handshake", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, providerName, "", reason, 0)
 					observer.onAuthRequired(&corev1.BootstrapAuthRequiredEvent{
 						ProviderId:   providerID,
 						ProviderName: providerName,
+						AccountId:    authAccountID,
+						AccountLabel: authAccountLabel,
 						Reason:       reason,
 						AuthUrl:      authURL,
 						FailedPhase:  "acp_handshake",
@@ -574,6 +593,8 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		WorktreeBranch:      wsCtx.wtBranch,
 		HarnessKind:         harnessKind,
 		ProviderID:          effectiveProviderID,
+		AccountID:           resolvedAccountID,
+		AccountLabel:        p.resolveAccountLabel(ctx, effectiveProviderID, resolvedAccountID),
 		HarnessCapabilities: caps,
 		ConfigOptions:       configOpts,
 		ExternalSessionID:   extSessionID,
@@ -615,6 +636,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		NoticeBus:                     p.noticeBus,
 		CallbackBus:                   p.callbackBus,
 		QuotaObserver:                 p.quotaObserver,
+		OnResolveAccountLabel:         p.resolveAccountLabel,
 		Projects:                      pm,
 		Skills:                        p.SkillRegistry(),
 		ProjectionDir:                 wsCtx.projectionDir,
@@ -2880,6 +2902,10 @@ func (p *DaemonCorePool) buildSessionSummaryWithOpts(
 		return nil
 	}
 	summary := rec.ToSummary()
+	summary.AccountId = contracts.NormalizeAccountID(rec.AccountID)
+	if strings.TrimSpace(summary.AccountLabel) == "" {
+		summary.AccountLabel = p.resolveAccountLabel(ctx, summary.ProviderId, summary.AccountId)
+	}
 	if _, ok := p.store.(contracts.DeliveryStore); ok {
 		if summary.HarnessCapabilities == nil {
 			summary.HarnessCapabilities = &corev1.HarnessCapabilities{}

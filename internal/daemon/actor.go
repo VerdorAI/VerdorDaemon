@@ -59,6 +59,7 @@ type SessionActorConfig struct {
 	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                   // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
 	OnResolveMaxCheckpoints       func() int                                        // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
 	OnPurgeQueued                 func()                                            // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
+	OnResolveAccountLabel         func(ctx context.Context, providerID, accountID string) string // 可选账号展示别名解析回调（design/0068，用于水合实时事件与握手快照）
 	QuotaObserver                 contracts.QuotaObserver                           // 可选旁路订阅配额观测器（异步接收活跃会话捕获的限额快照）
 	DaemonEpoch                   string                                            // 当前守护进程启动纪元标识
 	HeartbeatInterval             time.Duration                                     // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
@@ -106,6 +107,7 @@ type SessionActor struct {
 	onIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool)
 	onResolveMaxCheckpoints       func() int
 	onPurgeQueued                 func()
+	onResolveAccountLabel         func(ctx context.Context, providerID, accountID string) string
 	quotaObserver                 contracts.QuotaObserver
 	workspaceCheckpointer         contracts.WorkspaceCheckpointer
 	rollbackFactory               contracts.RollbackCoordinatorFactory
@@ -158,6 +160,7 @@ type SessionActor struct {
 	metaMu                     sync.RWMutex                // 轻量保护跨协程只读/排队状态（harnessKindMirror、providerIDMirror、activeSegmentIDMirror、segmentCountMirror、continuationReadOnlyMirror、projectID、workspaceRoot、projectionDir、topoEpoch、activeTurnID、subSessionState、permissionModeMirror、titleMirror、capsMirror、lastHibernateDone、evictDone、latestSandboxPaths、pendingTopoUpdates）
 	harnessKindMirror          corev1.HarnessKind          // 当前生效执行引擎类型镜像（跨段切换后由主循环原子刷新，供池级并发安全读取）
 	providerIDMirror           string                      // 当前生效规范逻辑助手 ID 镜像（跨段切换后由主循环原子刷新，供池级并发安全读取）
+	accountIDMirror            string                      // 当前生效账号 ID 镜像（design/0068，跨段切换后由主循环原子刷新，供池级并发安全读取）
 	activeSegmentIDMirror      uint64                      // 当前活跃运行段编号镜像（供跨协程无锁读及回退事务段版本守卫读取）
 	segmentCountMirror         uint32                      // 当前累计运行段数量镜像
 	continuationReadOnlyMirror bool                        // 只读核对态镜像
@@ -348,6 +351,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onIssueAutonomousComputerTurn: cfg.OnIssueAutonomousComputerTurn,
 		onResolveMaxCheckpoints:       cfg.OnResolveMaxCheckpoints,
 		onPurgeQueued:                 cfg.OnPurgeQueued,
+		onResolveAccountLabel:         cfg.OnResolveAccountLabel,
 		quotaObserver:                 cfg.QuotaObserver,
 		workspaceCheckpointer:         cfg.WorkspaceCheckpointer,
 		rollbackFactory:               cfg.RollbackFactory,
@@ -368,6 +372,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		externalSubagents:             make(map[string]*corev1.ExternalSubagentSnapshot),
 		harnessKindMirror:             rec.HarnessKind,
 		providerIDMirror:              effectiveProviderID,
+		accountIDMirror:               contracts.NormalizeAccountID(rec.AccountID),
 		activeSegmentIDMirror:         rec.ActiveSegmentID,
 		segmentCountMirror:            rec.SegmentCount,
 		continuationReadOnlyMirror:    cfg.ContinuationReadOnly,
@@ -720,6 +725,27 @@ func (a *SessionActor) ProviderID() string {
 	return pid
 }
 
+// AccountID 线程安全地返回当前会话绑定的规范化账号 ID 镜像（design/0068）。
+func (a *SessionActor) AccountID() string {
+	a.metaMu.RLock()
+	aid := a.accountIDMirror
+	a.metaMu.RUnlock()
+	return contracts.NormalizeAccountID(aid)
+}
+
+func (a *SessionActor) resolveAccountLabel(ctx context.Context, providerID, accountID string) string {
+	aid := contracts.NormalizeAccountID(accountID)
+	if a != nil && a.onResolveAccountLabel != nil {
+		if lbl := strings.TrimSpace(a.onResolveAccountLabel(ctx, providerID, aid)); lbl != "" {
+			return lbl
+		}
+	}
+	if contracts.IsDefaultAccountID(aid) {
+		return contracts.DefaultHarnessAccountLabel
+	}
+	return aid
+}
+
 // ActiveSegmentID 线程安全地返回当前会话活跃运行段编号（未建段存量会话为 0）。
 func (a *SessionActor) ActiveSegmentID() uint64 {
 	a.metaMu.RLock()
@@ -744,9 +770,10 @@ func (a *SessionActor) IsContinuationReadOnly() bool {
 	return ro
 }
 
-func (a *SessionActor) setSegmentAndProviderMirrors(providerID string, kind corev1.HarnessKind, modelID string, activeSegID uint64, segCount uint32) {
+func (a *SessionActor) setSegmentAndProviderMirrors(providerID, accountID string, kind corev1.HarnessKind, modelID string, activeSegID uint64, segCount uint32) {
 	a.metaMu.Lock()
 	a.providerIDMirror = contracts.ResolveEffectiveProviderID(providerID, kind)
+	a.accountIDMirror = contracts.NormalizeAccountID(accountID)
 	a.harnessKindMirror = kind
 	a.modelIDMirror = modelID
 	a.activeSegmentIDMirror = activeSegID
@@ -1410,19 +1437,25 @@ func (a *SessionActor) persistAndFanout(
 ) (uint64, error) {
 	effectiveUpdate := statusUpdate
 	if statusUpdate != nil {
-		if a.activeSegmentID > 0 {
+		if a.activeSegmentID > 0 || statusUpdate.UsageDelta != nil {
 			updCopy := *statusUpdate
-			if updCopy.ExpectedSegmentID == nil {
-				segID := a.activeSegmentID
-				updCopy.ExpectedSegmentID = &segID
+			if a.activeSegmentID > 0 {
+				if updCopy.ExpectedSegmentID == nil {
+					segID := a.activeSegmentID
+					updCopy.ExpectedSegmentID = &segID
+				}
+				if updCopy.SegmentProviderID == nil {
+					provID := contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind)
+					updCopy.SegmentProviderID = &provID
+				}
+				if updCopy.SegmentHarnessKind == nil {
+					hk := a.session.HarnessKind
+					updCopy.SegmentHarnessKind = &hk
+				}
 			}
-			if updCopy.SegmentProviderID == nil {
-				provID := contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind)
-				updCopy.SegmentProviderID = &provID
-			}
-			if updCopy.SegmentHarnessKind == nil {
-				hk := a.session.HarnessKind
-				updCopy.SegmentHarnessKind = &hk
+			if updCopy.SegmentAccountID == nil {
+				acctID := contracts.NormalizeAccountID(a.session.AccountID)
+				updCopy.SegmentAccountID = &acctID
 			}
 			effectiveUpdate = &updCopy
 		}

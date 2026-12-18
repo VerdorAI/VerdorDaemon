@@ -29,6 +29,7 @@ type UsageLedgerRecord struct {
 	SessionID        string
 	TurnID           string
 	ProviderID       string
+	AccountID        string
 	HarnessKind      corev1.HarnessKind
 	ModelProvider    string
 	ModelID          string
@@ -46,6 +47,7 @@ type UsageLedgerRecord struct {
 // UsageQuotaCacheEntry 描述 usage_quota_cache 表中的脱敏只读配额缓存行（严禁包含任何凭据）。
 type UsageQuotaCacheEntry struct {
 	ProviderID          string
+	AccountID           string
 	SnapshotProto       []byte
 	FetchedAtUnixMs     int64
 	CooldownUntilUnixMs int64
@@ -92,11 +94,20 @@ type UsageStore interface {
 // QuotaThresholdEvent 描述某智能体窗口首次跨越 85%/95% 阈值时发往 NoticeBus 的轻量告警载荷。
 type QuotaThresholdEvent struct {
 	ProviderID     string
+	AccountID      string
+	AccountLabel   string
 	DisplayName    string
 	WindowID       string
 	UsedPercent    float64
 	ResetsAtUnixMs int64
 	Level          string // "warning" | "critical"
+}
+
+// AccountUsageStore 是可选扩展接口，供支持按 (provider_id, account_id) 细分聚合查询的存储层实现（design/0068）。
+type AccountUsageStore interface {
+	QueryProviderAccountUsageDetail(ctx context.Context, providerID, accountID string, sinceUnixMs int64, tzOffsetMinutes int32) (*ProviderUsageDetailAggregation, error)
+	DeleteQuotaCache(ctx context.Context, providerID, accountID string) error
+	CountSessionsByProviderAccount(ctx context.Context, providerID, accountID string) (uint32, error)
 }
 
 // QuotaObserver 定义接收活跃会话旁路捕获配额快照的回调接口（由 UsageQuotaManager 实现）。

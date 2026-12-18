@@ -729,6 +729,8 @@ type HarnessConfigSummary struct {
 	Options               map[string]string      `protobuf:"bytes,6,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	IsolationMode         HarnessIsolationMode   `protobuf:"varint,7,opt,name=isolation_mode,json=isolationMode,proto3,enum=verdor.core.v1.HarnessIsolationMode" json:"isolation_mode,omitempty"`
 	ProviderId            string                 `protobuf:"bytes,8,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	DefaultAccountId      string                 `protobuf:"bytes,9,opt,name=default_account_id,json=defaultAccountId,proto3" json:"default_account_id,omitempty"`
+	AccountCount          uint32                 `protobuf:"varint,10,opt,name=account_count,json=accountCount,proto3" json:"account_count,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -817,6 +819,20 @@ func (x *HarnessConfigSummary) GetProviderId() string {
 		return x.ProviderId
 	}
 	return ""
+}
+
+func (x *HarnessConfigSummary) GetDefaultAccountId() string {
+	if x != nil {
+		return x.DefaultAccountId
+	}
+	return ""
+}
+
+func (x *HarnessConfigSummary) GetAccountCount() uint32 {
+	if x != nil {
+		return x.AccountCount
+	}
+	return 0
 }
 
 // CustomAcpProviderSummary exposes non-secret metadata for a user-configured custom ACP provider.
@@ -4868,6 +4884,598 @@ func (x *GetPlatformAICapabilityStatusResponse) GetRecentActivities() []*Platfor
 	return nil
 }
 
+type ListHarnessAccountsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListHarnessAccountsRequest) Reset() {
+	*x = ListHarnessAccountsRequest{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListHarnessAccountsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListHarnessAccountsRequest) ProtoMessage() {}
+
+func (x *ListHarnessAccountsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListHarnessAccountsRequest.ProtoReflect.Descriptor instead.
+func (*ListHarnessAccountsRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *ListHarnessAccountsRequest) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+type ListHarnessAccountsResponse struct {
+	state            protoimpl.MessageState   `protogen:"open.v1"`
+	ProviderId       string                   `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	DefaultAccountId string                   `protobuf:"bytes,2,opt,name=default_account_id,json=defaultAccountId,proto3" json:"default_account_id,omitempty"`
+	Accounts         []*HarnessAccountSummary `protobuf:"bytes,3,rep,name=accounts,proto3" json:"accounts,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ListHarnessAccountsResponse) Reset() {
+	*x = ListHarnessAccountsResponse{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListHarnessAccountsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListHarnessAccountsResponse) ProtoMessage() {}
+
+func (x *ListHarnessAccountsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListHarnessAccountsResponse.ProtoReflect.Descriptor instead.
+func (*ListHarnessAccountsResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *ListHarnessAccountsResponse) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *ListHarnessAccountsResponse) GetDefaultAccountId() string {
+	if x != nil {
+		return x.DefaultAccountId
+	}
+	return ""
+}
+
+func (x *ListHarnessAccountsResponse) GetAccounts() []*HarnessAccountSummary {
+	if x != nil {
+		return x.Accounts
+	}
+	return nil
+}
+
+type CreateHarnessAccountRequest struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId         string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	Label              string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	Kind               HarnessAccountKind     `protobuf:"varint,3,opt,name=kind,proto3,enum=verdor.core.v1.HarnessAccountKind" json:"kind,omitempty"`
+	AuthMode           string                 `protobuf:"bytes,4,opt,name=auth_mode,json=authMode,proto3" json:"auth_mode,omitempty"`
+	Env                map[string]string      `protobuf:"bytes,5,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	CopyModelsTemplate bool                   `protobuf:"varint,6,opt,name=copy_models_template,json=copyModelsTemplate,proto3" json:"copy_models_template,omitempty"`
+	SetAsDefault       bool                   `protobuf:"varint,7,opt,name=set_as_default,json=setAsDefault,proto3" json:"set_as_default,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *CreateHarnessAccountRequest) Reset() {
+	*x = CreateHarnessAccountRequest{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateHarnessAccountRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateHarnessAccountRequest) ProtoMessage() {}
+
+func (x *CreateHarnessAccountRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateHarnessAccountRequest.ProtoReflect.Descriptor instead.
+func (*CreateHarnessAccountRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *CreateHarnessAccountRequest) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *CreateHarnessAccountRequest) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *CreateHarnessAccountRequest) GetKind() HarnessAccountKind {
+	if x != nil {
+		return x.Kind
+	}
+	return HarnessAccountKind_HARNESS_ACCOUNT_KIND_UNSPECIFIED
+}
+
+func (x *CreateHarnessAccountRequest) GetAuthMode() string {
+	if x != nil {
+		return x.AuthMode
+	}
+	return ""
+}
+
+func (x *CreateHarnessAccountRequest) GetEnv() map[string]string {
+	if x != nil {
+		return x.Env
+	}
+	return nil
+}
+
+func (x *CreateHarnessAccountRequest) GetCopyModelsTemplate() bool {
+	if x != nil {
+		return x.CopyModelsTemplate
+	}
+	return false
+}
+
+func (x *CreateHarnessAccountRequest) GetSetAsDefault() bool {
+	if x != nil {
+		return x.SetAsDefault
+	}
+	return false
+}
+
+type CreateHarnessAccountResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Account       *HarnessAccountSummary `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateHarnessAccountResponse) Reset() {
+	*x = CreateHarnessAccountResponse{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[69]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateHarnessAccountResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateHarnessAccountResponse) ProtoMessage() {}
+
+func (x *CreateHarnessAccountResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[69]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateHarnessAccountResponse.ProtoReflect.Descriptor instead.
+func (*CreateHarnessAccountResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{69}
+}
+
+func (x *CreateHarnessAccountResponse) GetAccount() *HarnessAccountSummary {
+	if x != nil {
+		return x.Account
+	}
+	return nil
+}
+
+type UpdateHarnessAccountRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Label         *string                `protobuf:"bytes,3,opt,name=label,proto3,oneof" json:"label,omitempty"`
+	Enabled       *bool                  `protobuf:"varint,4,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
+	Env           map[string]string      `protobuf:"bytes,5,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	UnsetEnvKeys  []string               `protobuf:"bytes,6,rep,name=unset_env_keys,json=unsetEnvKeys,proto3" json:"unset_env_keys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateHarnessAccountRequest) Reset() {
+	*x = UpdateHarnessAccountRequest{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[70]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateHarnessAccountRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateHarnessAccountRequest) ProtoMessage() {}
+
+func (x *UpdateHarnessAccountRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[70]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateHarnessAccountRequest.ProtoReflect.Descriptor instead.
+func (*UpdateHarnessAccountRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{70}
+}
+
+func (x *UpdateHarnessAccountRequest) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *UpdateHarnessAccountRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *UpdateHarnessAccountRequest) GetLabel() string {
+	if x != nil && x.Label != nil {
+		return *x.Label
+	}
+	return ""
+}
+
+func (x *UpdateHarnessAccountRequest) GetEnabled() bool {
+	if x != nil && x.Enabled != nil {
+		return *x.Enabled
+	}
+	return false
+}
+
+func (x *UpdateHarnessAccountRequest) GetEnv() map[string]string {
+	if x != nil {
+		return x.Env
+	}
+	return nil
+}
+
+func (x *UpdateHarnessAccountRequest) GetUnsetEnvKeys() []string {
+	if x != nil {
+		return x.UnsetEnvKeys
+	}
+	return nil
+}
+
+type UpdateHarnessAccountResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Account       *HarnessAccountSummary `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateHarnessAccountResponse) Reset() {
+	*x = UpdateHarnessAccountResponse{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[71]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateHarnessAccountResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateHarnessAccountResponse) ProtoMessage() {}
+
+func (x *UpdateHarnessAccountResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[71]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateHarnessAccountResponse.ProtoReflect.Descriptor instead.
+func (*UpdateHarnessAccountResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{71}
+}
+
+func (x *UpdateHarnessAccountResponse) GetAccount() *HarnessAccountSummary {
+	if x != nil {
+		return x.Account
+	}
+	return nil
+}
+
+type DeleteHarnessAccountRequest struct {
+	state                      protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId                 string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	AccountId                  string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	AcknowledgeHistorySessions bool                   `protobuf:"varint,3,opt,name=acknowledge_history_sessions,json=acknowledgeHistorySessions,proto3" json:"acknowledge_history_sessions,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
+}
+
+func (x *DeleteHarnessAccountRequest) Reset() {
+	*x = DeleteHarnessAccountRequest{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[72]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteHarnessAccountRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteHarnessAccountRequest) ProtoMessage() {}
+
+func (x *DeleteHarnessAccountRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[72]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteHarnessAccountRequest.ProtoReflect.Descriptor instead.
+func (*DeleteHarnessAccountRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{72}
+}
+
+func (x *DeleteHarnessAccountRequest) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *DeleteHarnessAccountRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *DeleteHarnessAccountRequest) GetAcknowledgeHistorySessions() bool {
+	if x != nil {
+		return x.AcknowledgeHistorySessions
+	}
+	return false
+}
+
+type DeleteHarnessAccountResponse struct {
+	state                       protoimpl.MessageState `protogen:"open.v1"`
+	Deleted                     bool                   `protobuf:"varint,1,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	FallbackDefaultAccountId    string                 `protobuf:"bytes,2,opt,name=fallback_default_account_id,json=fallbackDefaultAccountId,proto3" json:"fallback_default_account_id,omitempty"`
+	AffectedHistorySessionCount uint32                 `protobuf:"varint,3,opt,name=affected_history_session_count,json=affectedHistorySessionCount,proto3" json:"affected_history_session_count,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
+}
+
+func (x *DeleteHarnessAccountResponse) Reset() {
+	*x = DeleteHarnessAccountResponse{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[73]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteHarnessAccountResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteHarnessAccountResponse) ProtoMessage() {}
+
+func (x *DeleteHarnessAccountResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[73]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteHarnessAccountResponse.ProtoReflect.Descriptor instead.
+func (*DeleteHarnessAccountResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{73}
+}
+
+func (x *DeleteHarnessAccountResponse) GetDeleted() bool {
+	if x != nil {
+		return x.Deleted
+	}
+	return false
+}
+
+func (x *DeleteHarnessAccountResponse) GetFallbackDefaultAccountId() string {
+	if x != nil {
+		return x.FallbackDefaultAccountId
+	}
+	return ""
+}
+
+func (x *DeleteHarnessAccountResponse) GetAffectedHistorySessionCount() uint32 {
+	if x != nil {
+		return x.AffectedHistorySessionCount
+	}
+	return 0
+}
+
+type SetDefaultHarnessAccountRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetDefaultHarnessAccountRequest) Reset() {
+	*x = SetDefaultHarnessAccountRequest{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[74]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetDefaultHarnessAccountRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetDefaultHarnessAccountRequest) ProtoMessage() {}
+
+func (x *SetDefaultHarnessAccountRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[74]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetDefaultHarnessAccountRequest.ProtoReflect.Descriptor instead.
+func (*SetDefaultHarnessAccountRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{74}
+}
+
+func (x *SetDefaultHarnessAccountRequest) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *SetDefaultHarnessAccountRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+type SetDefaultHarnessAccountResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId       string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	DefaultAccountId string                 `protobuf:"bytes,2,opt,name=default_account_id,json=defaultAccountId,proto3" json:"default_account_id,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SetDefaultHarnessAccountResponse) Reset() {
+	*x = SetDefaultHarnessAccountResponse{}
+	mi := &file_verdor_core_v1_config_proto_msgTypes[75]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetDefaultHarnessAccountResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetDefaultHarnessAccountResponse) ProtoMessage() {}
+
+func (x *SetDefaultHarnessAccountResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_config_proto_msgTypes[75]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetDefaultHarnessAccountResponse.ProtoReflect.Descriptor instead.
+func (*SetDefaultHarnessAccountResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_config_proto_rawDescGZIP(), []int{75}
+}
+
+func (x *SetDefaultHarnessAccountResponse) GetProviderId() string {
+	if x != nil {
+		return x.ProviderId
+	}
+	return ""
+}
+
+func (x *SetDefaultHarnessAccountResponse) GetDefaultAccountId() string {
+	if x != nil {
+		return x.DefaultAccountId
+	}
+	return ""
+}
+
 var File_verdor_core_v1_config_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_config_proto_rawDesc = "" +
@@ -4945,7 +5553,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\bfeatures\x18\x05 \x03(\v26.verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntryR\bfeatures\x1a;\n" +
 	"\rFeaturesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"\xdd\x03\n" +
+	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"\xb0\x04\n" +
 	"\x14HarnessConfigSummary\x12/\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\x04kind\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\x12\x1f\n" +
@@ -4956,7 +5564,10 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\aoptions\x18\x06 \x03(\v21.verdor.core.v1.HarnessConfigSummary.OptionsEntryR\aoptions\x12K\n" +
 	"\x0eisolation_mode\x18\a \x01(\x0e2$.verdor.core.v1.HarnessIsolationModeR\risolationMode\x12\x1f\n" +
 	"\vprovider_id\x18\b \x01(\tR\n" +
-	"providerId\x1a:\n" +
+	"providerId\x12,\n" +
+	"\x12default_account_id\x18\t \x01(\tR\x10defaultAccountId\x12#\n" +
+	"\raccount_count\x18\n" +
+	" \x01(\rR\faccountCount\x1a:\n" +
 	"\fOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x84\x02\n" +
@@ -5361,7 +5972,65 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"providerId\x12\x19\n" +
 	"\bmodel_id\x18\x04 \x01(\tR\amodelId\x12-\n" +
 	"\x12supported_features\x18\x05 \x03(\tR\x11supportedFeatures\x12T\n" +
-	"\x11recent_activities\x18\x06 \x03(\v2'.verdor.core.v1.PlatformAIActivityEntryR\x10recentActivities2\xce\x14\n" +
+	"\x11recent_activities\x18\x06 \x03(\v2'.verdor.core.v1.PlatformAIActivityEntryR\x10recentActivities\"=\n" +
+	"\x1aListHarnessAccountsRequest\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\"\xaf\x01\n" +
+	"\x1bListHarnessAccountsResponse\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12,\n" +
+	"\x12default_account_id\x18\x02 \x01(\tR\x10defaultAccountId\x12A\n" +
+	"\baccounts\x18\x03 \x03(\v2%.verdor.core.v1.HarnessAccountSummaryR\baccounts\"\x81\x03\n" +
+	"\x1bCreateHarnessAccountRequest\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12\x14\n" +
+	"\x05label\x18\x02 \x01(\tR\x05label\x126\n" +
+	"\x04kind\x18\x03 \x01(\x0e2\".verdor.core.v1.HarnessAccountKindR\x04kind\x12\x1b\n" +
+	"\tauth_mode\x18\x04 \x01(\tR\bauthMode\x12F\n" +
+	"\x03env\x18\x05 \x03(\v24.verdor.core.v1.CreateHarnessAccountRequest.EnvEntryR\x03env\x120\n" +
+	"\x14copy_models_template\x18\x06 \x01(\bR\x12copyModelsTemplate\x12$\n" +
+	"\x0eset_as_default\x18\a \x01(\bR\fsetAsDefault\x1a6\n" +
+	"\bEnvEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"_\n" +
+	"\x1cCreateHarnessAccountResponse\x12?\n" +
+	"\aaccount\x18\x01 \x01(\v2%.verdor.core.v1.HarnessAccountSummaryR\aaccount\"\xd3\x02\n" +
+	"\x1bUpdateHarnessAccountRequest\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x19\n" +
+	"\x05label\x18\x03 \x01(\tH\x00R\x05label\x88\x01\x01\x12\x1d\n" +
+	"\aenabled\x18\x04 \x01(\bH\x01R\aenabled\x88\x01\x01\x12F\n" +
+	"\x03env\x18\x05 \x03(\v24.verdor.core.v1.UpdateHarnessAccountRequest.EnvEntryR\x03env\x12$\n" +
+	"\x0eunset_env_keys\x18\x06 \x03(\tR\funsetEnvKeys\x1a6\n" +
+	"\bEnvEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\b\n" +
+	"\x06_labelB\n" +
+	"\n" +
+	"\b_enabled\"_\n" +
+	"\x1cUpdateHarnessAccountResponse\x12?\n" +
+	"\aaccount\x18\x01 \x01(\v2%.verdor.core.v1.HarnessAccountSummaryR\aaccount\"\x9f\x01\n" +
+	"\x1bDeleteHarnessAccountRequest\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12@\n" +
+	"\x1cacknowledge_history_sessions\x18\x03 \x01(\bR\x1aacknowledgeHistorySessions\"\xbc\x01\n" +
+	"\x1cDeleteHarnessAccountResponse\x12\x18\n" +
+	"\adeleted\x18\x01 \x01(\bR\adeleted\x12=\n" +
+	"\x1bfallback_default_account_id\x18\x02 \x01(\tR\x18fallbackDefaultAccountId\x12C\n" +
+	"\x1eaffected_history_session_count\x18\x03 \x01(\rR\x1baffectedHistorySessionCount\"a\n" +
+	"\x1fSetDefaultHarnessAccountRequest\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\"q\n" +
+	" SetDefaultHarnessAccountResponse\x12\x1f\n" +
+	"\vprovider_id\x18\x01 \x01(\tR\n" +
+	"providerId\x12,\n" +
+	"\x12default_account_id\x18\x02 \x01(\tR\x10defaultAccountId2\x96\x19\n" +
 	"\rConfigService\x12e\n" +
 	"\x10GetConfigSummary\x12'.verdor.core.v1.GetConfigSummaryRequest\x1a(.verdor.core.v1.GetConfigSummaryResponse\x12_\n" +
 	"\x0eUpdateSettings\x12%.verdor.core.v1.UpdateSettingsRequest\x1a&.verdor.core.v1.UpdateSettingsResponse\x12n\n" +
@@ -5386,7 +6055,12 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x17UpsertCustomAcpProvider\x12..verdor.core.v1.UpsertCustomAcpProviderRequest\x1a/.verdor.core.v1.UpsertCustomAcpProviderResponse\x12z\n" +
 	"\x17DeleteCustomAcpProvider\x12..verdor.core.v1.DeleteCustomAcpProviderRequest\x1a/.verdor.core.v1.DeleteCustomAcpProviderResponse\x12n\n" +
 	"\x13TestCapabilityModel\x12*.verdor.core.v1.TestCapabilityModelRequest\x1a+.verdor.core.v1.TestCapabilityModelResponse\x12\x8c\x01\n" +
-	"\x1dGetPlatformAICapabilityStatus\x124.verdor.core.v1.GetPlatformAICapabilityStatusRequest\x1a5.verdor.core.v1.GetPlatformAICapabilityStatusResponseB\xb7\x01\n" +
+	"\x1dGetPlatformAICapabilityStatus\x124.verdor.core.v1.GetPlatformAICapabilityStatusRequest\x1a5.verdor.core.v1.GetPlatformAICapabilityStatusResponse\x12n\n" +
+	"\x13ListHarnessAccounts\x12*.verdor.core.v1.ListHarnessAccountsRequest\x1a+.verdor.core.v1.ListHarnessAccountsResponse\x12q\n" +
+	"\x14CreateHarnessAccount\x12+.verdor.core.v1.CreateHarnessAccountRequest\x1a,.verdor.core.v1.CreateHarnessAccountResponse\x12q\n" +
+	"\x14UpdateHarnessAccount\x12+.verdor.core.v1.UpdateHarnessAccountRequest\x1a,.verdor.core.v1.UpdateHarnessAccountResponse\x12q\n" +
+	"\x14DeleteHarnessAccount\x12+.verdor.core.v1.DeleteHarnessAccountRequest\x1a,.verdor.core.v1.DeleteHarnessAccountResponse\x12}\n" +
+	"\x18SetDefaultHarnessAccount\x12/.verdor.core.v1.SetDefaultHarnessAccountRequest\x1a0.verdor.core.v1.SetDefaultHarnessAccountResponseB\xb7\x01\n" +
 	"\x12com.verdor.core.v1B\vConfigProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -5401,7 +6075,7 @@ func file_verdor_core_v1_config_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_config_proto_rawDescData
 }
 
-var file_verdor_core_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 76)
+var file_verdor_core_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 88)
 var file_verdor_core_v1_config_proto_goTypes = []any{
 	(*ModelCostConfig)(nil),                       // 0: verdor.core.v1.ModelCostConfig
 	(*ModelDefinition)(nil),                       // 1: verdor.core.v1.ModelDefinition
@@ -5469,20 +6143,34 @@ var file_verdor_core_v1_config_proto_goTypes = []any{
 	(*PlatformAIActivityEntry)(nil),               // 63: verdor.core.v1.PlatformAIActivityEntry
 	(*GetPlatformAICapabilityStatusRequest)(nil),  // 64: verdor.core.v1.GetPlatformAICapabilityStatusRequest
 	(*GetPlatformAICapabilityStatusResponse)(nil), // 65: verdor.core.v1.GetPlatformAICapabilityStatusResponse
-	nil,                             // 66: verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntry
-	nil,                             // 67: verdor.core.v1.HarnessConfigSummary.OptionsEntry
-	nil,                             // 68: verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
-	nil,                             // 69: verdor.core.v1.OAuthAuthInput.ExtraEntry
-	nil,                             // 70: verdor.core.v1.TestProviderConnectionRequest.HeadersEntry
-	nil,                             // 71: verdor.core.v1.FetchProviderModelsRequest.HeadersEntry
-	nil,                             // 72: verdor.core.v1.UpsertMcpServerRequest.HeadersEntry
-	nil,                             // 73: verdor.core.v1.UpsertMcpServerRequest.EnvEntry
-	nil,                             // 74: verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
-	nil,                             // 75: verdor.core.v1.UpsertCustomAcpProviderRequest.EnvEntry
-	(HarnessKind)(0),                // 76: verdor.core.v1.HarnessKind
-	(HarnessIsolationMode)(0),       // 77: verdor.core.v1.HarnessIsolationMode
-	(*InstructionSnapshotMeta)(nil), // 78: verdor.core.v1.InstructionSnapshotMeta
-	(InstructionSource)(0),          // 79: verdor.core.v1.InstructionSource
+	(*ListHarnessAccountsRequest)(nil),            // 66: verdor.core.v1.ListHarnessAccountsRequest
+	(*ListHarnessAccountsResponse)(nil),           // 67: verdor.core.v1.ListHarnessAccountsResponse
+	(*CreateHarnessAccountRequest)(nil),           // 68: verdor.core.v1.CreateHarnessAccountRequest
+	(*CreateHarnessAccountResponse)(nil),          // 69: verdor.core.v1.CreateHarnessAccountResponse
+	(*UpdateHarnessAccountRequest)(nil),           // 70: verdor.core.v1.UpdateHarnessAccountRequest
+	(*UpdateHarnessAccountResponse)(nil),          // 71: verdor.core.v1.UpdateHarnessAccountResponse
+	(*DeleteHarnessAccountRequest)(nil),           // 72: verdor.core.v1.DeleteHarnessAccountRequest
+	(*DeleteHarnessAccountResponse)(nil),          // 73: verdor.core.v1.DeleteHarnessAccountResponse
+	(*SetDefaultHarnessAccountRequest)(nil),       // 74: verdor.core.v1.SetDefaultHarnessAccountRequest
+	(*SetDefaultHarnessAccountResponse)(nil),      // 75: verdor.core.v1.SetDefaultHarnessAccountResponse
+	nil,                                           // 76: verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntry
+	nil,                                           // 77: verdor.core.v1.HarnessConfigSummary.OptionsEntry
+	nil,                                           // 78: verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
+	nil,                                           // 79: verdor.core.v1.OAuthAuthInput.ExtraEntry
+	nil,                                           // 80: verdor.core.v1.TestProviderConnectionRequest.HeadersEntry
+	nil,                                           // 81: verdor.core.v1.FetchProviderModelsRequest.HeadersEntry
+	nil,                                           // 82: verdor.core.v1.UpsertMcpServerRequest.HeadersEntry
+	nil,                                           // 83: verdor.core.v1.UpsertMcpServerRequest.EnvEntry
+	nil,                                           // 84: verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
+	nil,                                           // 85: verdor.core.v1.UpsertCustomAcpProviderRequest.EnvEntry
+	nil,                                           // 86: verdor.core.v1.CreateHarnessAccountRequest.EnvEntry
+	nil,                                           // 87: verdor.core.v1.UpdateHarnessAccountRequest.EnvEntry
+	(HarnessKind)(0),                              // 88: verdor.core.v1.HarnessKind
+	(HarnessIsolationMode)(0),                     // 89: verdor.core.v1.HarnessIsolationMode
+	(*InstructionSnapshotMeta)(nil),               // 90: verdor.core.v1.InstructionSnapshotMeta
+	(InstructionSource)(0),                        // 91: verdor.core.v1.InstructionSource
+	(*HarnessAccountSummary)(nil),                 // 92: verdor.core.v1.HarnessAccountSummary
+	(HarnessAccountKind)(0),                       // 93: verdor.core.v1.HarnessAccountKind
 }
 var file_verdor_core_v1_config_proto_depIdxs = []int32{
 	0,  // 0: verdor.core.v1.ModelDefinition.cost:type_name -> verdor.core.v1.ModelCostConfig
@@ -5490,13 +6178,13 @@ var file_verdor_core_v1_config_proto_depIdxs = []int32{
 	2,  // 2: verdor.core.v1.ResolveModelMetadataRequest.queries:type_name -> verdor.core.v1.ModelMetadataQuery
 	3,  // 3: verdor.core.v1.ResolveModelMetadataResponse.results:type_name -> verdor.core.v1.ResolvedModelMetadata
 	1,  // 4: verdor.core.v1.ModelProviderSummary.models:type_name -> verdor.core.v1.ModelDefinition
-	66, // 5: verdor.core.v1.BambooCapabilitiesConfig.features:type_name -> verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntry
-	76, // 6: verdor.core.v1.HarnessConfigSummary.kind:type_name -> verdor.core.v1.HarnessKind
-	67, // 7: verdor.core.v1.HarnessConfigSummary.options:type_name -> verdor.core.v1.HarnessConfigSummary.OptionsEntry
-	77, // 8: verdor.core.v1.HarnessConfigSummary.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
+	76, // 5: verdor.core.v1.BambooCapabilitiesConfig.features:type_name -> verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntry
+	88, // 6: verdor.core.v1.HarnessConfigSummary.kind:type_name -> verdor.core.v1.HarnessKind
+	77, // 7: verdor.core.v1.HarnessConfigSummary.options:type_name -> verdor.core.v1.HarnessConfigSummary.OptionsEntry
+	89, // 8: verdor.core.v1.HarnessConfigSummary.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
 	6,  // 9: verdor.core.v1.GetConfigSummaryResponse.providers:type_name -> verdor.core.v1.ModelProviderSummary
 	8,  // 10: verdor.core.v1.GetConfigSummaryResponse.harnesses:type_name -> verdor.core.v1.HarnessConfigSummary
-	78, // 11: verdor.core.v1.GetConfigSummaryResponse.global_instruction:type_name -> verdor.core.v1.InstructionSnapshotMeta
+	90, // 11: verdor.core.v1.GetConfigSummaryResponse.global_instruction:type_name -> verdor.core.v1.InstructionSnapshotMeta
 	7,  // 12: verdor.core.v1.GetConfigSummaryResponse.bamboo_capabilities:type_name -> verdor.core.v1.BambooCapabilitiesConfig
 	9,  // 13: verdor.core.v1.GetConfigSummaryResponse.custom_acp_providers:type_name -> verdor.core.v1.CustomAcpProviderSummary
 	10, // 14: verdor.core.v1.GetConfigSummaryResponse.browser_use_allowed_domains:type_name -> verdor.core.v1.BrowserAllowedDomains
@@ -5505,88 +6193,104 @@ var file_verdor_core_v1_config_proto_depIdxs = []int32{
 	10, // 17: verdor.core.v1.UpdateSettingsRequest.browser_use_allowed_domains:type_name -> verdor.core.v1.BrowserAllowedDomains
 	11, // 18: verdor.core.v1.UpdateSettingsRequest.computer_use_allowed_apps:type_name -> verdor.core.v1.ComputerAllowedApps
 	13, // 19: verdor.core.v1.UpdateSettingsResponse.summary:type_name -> verdor.core.v1.GetConfigSummaryResponse
-	68, // 20: verdor.core.v1.UpsertModelProviderRequest.headers:type_name -> verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
+	78, // 20: verdor.core.v1.UpsertModelProviderRequest.headers:type_name -> verdor.core.v1.UpsertModelProviderRequest.HeadersEntry
 	1,  // 21: verdor.core.v1.UpsertModelProviderRequest.models:type_name -> verdor.core.v1.ModelDefinition
 	18, // 22: verdor.core.v1.UpsertModelProviderRequest.inline_api_key:type_name -> verdor.core.v1.ApiKeyAuthInput
 	6,  // 23: verdor.core.v1.UpsertModelProviderResponse.provider:type_name -> verdor.core.v1.ModelProviderSummary
-	69, // 24: verdor.core.v1.OAuthAuthInput.extra:type_name -> verdor.core.v1.OAuthAuthInput.ExtraEntry
+	79, // 24: verdor.core.v1.OAuthAuthInput.extra:type_name -> verdor.core.v1.OAuthAuthInput.ExtraEntry
 	18, // 25: verdor.core.v1.SetProviderAuthRequest.api_key:type_name -> verdor.core.v1.ApiKeyAuthInput
 	19, // 26: verdor.core.v1.SetProviderAuthRequest.oauth:type_name -> verdor.core.v1.OAuthAuthInput
-	70, // 27: verdor.core.v1.TestProviderConnectionRequest.headers:type_name -> verdor.core.v1.TestProviderConnectionRequest.HeadersEntry
-	71, // 28: verdor.core.v1.FetchProviderModelsRequest.headers:type_name -> verdor.core.v1.FetchProviderModelsRequest.HeadersEntry
+	80, // 27: verdor.core.v1.TestProviderConnectionRequest.headers:type_name -> verdor.core.v1.TestProviderConnectionRequest.HeadersEntry
+	81, // 28: verdor.core.v1.FetchProviderModelsRequest.headers:type_name -> verdor.core.v1.FetchProviderModelsRequest.HeadersEntry
 	1,  // 29: verdor.core.v1.FetchProviderModelsResponse.models:type_name -> verdor.core.v1.ModelDefinition
 	30, // 30: verdor.core.v1.ListProviderPresetsResponse.presets:type_name -> verdor.core.v1.ProviderPreset
 	33, // 31: verdor.core.v1.McpServerSummary.tools:type_name -> verdor.core.v1.McpToolSummary
 	34, // 32: verdor.core.v1.ListMcpServersResponse.servers:type_name -> verdor.core.v1.McpServerSummary
-	72, // 33: verdor.core.v1.UpsertMcpServerRequest.headers:type_name -> verdor.core.v1.UpsertMcpServerRequest.HeadersEntry
-	73, // 34: verdor.core.v1.UpsertMcpServerRequest.env:type_name -> verdor.core.v1.UpsertMcpServerRequest.EnvEntry
+	82, // 33: verdor.core.v1.UpsertMcpServerRequest.headers:type_name -> verdor.core.v1.UpsertMcpServerRequest.HeadersEntry
+	83, // 34: verdor.core.v1.UpsertMcpServerRequest.env:type_name -> verdor.core.v1.UpsertMcpServerRequest.EnvEntry
 	34, // 35: verdor.core.v1.UpsertMcpServerResponse.server:type_name -> verdor.core.v1.McpServerSummary
 	34, // 36: verdor.core.v1.SetMcpServerEnabledResponse.server:type_name -> verdor.core.v1.McpServerSummary
 	34, // 37: verdor.core.v1.ReconnectMcpServerResponse.server:type_name -> verdor.core.v1.McpServerSummary
-	76, // 38: verdor.core.v1.UpdateHarnessConfigRequest.kind:type_name -> verdor.core.v1.HarnessKind
-	74, // 39: verdor.core.v1.UpdateHarnessConfigRequest.options:type_name -> verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
-	77, // 40: verdor.core.v1.UpdateHarnessConfigRequest.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
+	88, // 38: verdor.core.v1.UpdateHarnessConfigRequest.kind:type_name -> verdor.core.v1.HarnessKind
+	84, // 39: verdor.core.v1.UpdateHarnessConfigRequest.options:type_name -> verdor.core.v1.UpdateHarnessConfigRequest.OptionsEntry
+	89, // 40: verdor.core.v1.UpdateHarnessConfigRequest.isolation_mode:type_name -> verdor.core.v1.HarnessIsolationMode
 	8,  // 41: verdor.core.v1.UpdateHarnessConfigResponse.harness:type_name -> verdor.core.v1.HarnessConfigSummary
-	75, // 42: verdor.core.v1.UpsertCustomAcpProviderRequest.env:type_name -> verdor.core.v1.UpsertCustomAcpProviderRequest.EnvEntry
+	85, // 42: verdor.core.v1.UpsertCustomAcpProviderRequest.env:type_name -> verdor.core.v1.UpsertCustomAcpProviderRequest.EnvEntry
 	9,  // 43: verdor.core.v1.UpsertCustomAcpProviderResponse.provider:type_name -> verdor.core.v1.CustomAcpProviderSummary
-	79, // 44: verdor.core.v1.GetDiagnosticsResponse.instruction_source:type_name -> verdor.core.v1.InstructionSource
+	91, // 44: verdor.core.v1.GetDiagnosticsResponse.instruction_source:type_name -> verdor.core.v1.InstructionSource
 	53, // 45: verdor.core.v1.GetDiagnosticsResponse.checks:type_name -> verdor.core.v1.DiagnosticCheck
 	60, // 46: verdor.core.v1.SetHubRelayConfigResponse.status:type_name -> verdor.core.v1.GetHubRelayStatusResponse
 	56, // 47: verdor.core.v1.GetHubRelayStatusResponse.hubs:type_name -> verdor.core.v1.HubRelayEndpointStatus
 	63, // 48: verdor.core.v1.GetPlatformAICapabilityStatusResponse.recent_activities:type_name -> verdor.core.v1.PlatformAIActivityEntry
-	12, // 49: verdor.core.v1.ConfigService.GetConfigSummary:input_type -> verdor.core.v1.GetConfigSummaryRequest
-	14, // 50: verdor.core.v1.ConfigService.UpdateSettings:input_type -> verdor.core.v1.UpdateSettingsRequest
-	16, // 51: verdor.core.v1.ConfigService.UpsertModelProvider:input_type -> verdor.core.v1.UpsertModelProviderRequest
-	20, // 52: verdor.core.v1.ConfigService.SetProviderAuth:input_type -> verdor.core.v1.SetProviderAuthRequest
-	22, // 53: verdor.core.v1.ConfigService.DeleteProviderAuth:input_type -> verdor.core.v1.DeleteProviderAuthRequest
-	26, // 54: verdor.core.v1.ConfigService.TestProviderConnection:input_type -> verdor.core.v1.TestProviderConnectionRequest
-	35, // 55: verdor.core.v1.ConfigService.ListMcpServers:input_type -> verdor.core.v1.ListMcpServersRequest
-	37, // 56: verdor.core.v1.ConfigService.UpsertMcpServer:input_type -> verdor.core.v1.UpsertMcpServerRequest
-	39, // 57: verdor.core.v1.ConfigService.DeleteMcpServer:input_type -> verdor.core.v1.DeleteMcpServerRequest
-	41, // 58: verdor.core.v1.ConfigService.SetMcpServerEnabled:input_type -> verdor.core.v1.SetMcpServerEnabledRequest
-	43, // 59: verdor.core.v1.ConfigService.ReconnectMcpServer:input_type -> verdor.core.v1.ReconnectMcpServerRequest
-	45, // 60: verdor.core.v1.ConfigService.UpdateHarnessConfig:input_type -> verdor.core.v1.UpdateHarnessConfigRequest
-	51, // 61: verdor.core.v1.ConfigService.GetIdentity:input_type -> verdor.core.v1.GetIdentityRequest
-	54, // 62: verdor.core.v1.ConfigService.GetDiagnostics:input_type -> verdor.core.v1.GetDiagnosticsRequest
-	4,  // 63: verdor.core.v1.ConfigService.ResolveModelMetadata:input_type -> verdor.core.v1.ResolveModelMetadataRequest
-	24, // 64: verdor.core.v1.ConfigService.DeleteModelProvider:input_type -> verdor.core.v1.DeleteModelProviderRequest
-	28, // 65: verdor.core.v1.ConfigService.FetchProviderModels:input_type -> verdor.core.v1.FetchProviderModelsRequest
-	31, // 66: verdor.core.v1.ConfigService.ListProviderPresets:input_type -> verdor.core.v1.ListProviderPresetsRequest
-	57, // 67: verdor.core.v1.ConfigService.SetHubRelayConfig:input_type -> verdor.core.v1.SetHubRelayConfigRequest
-	59, // 68: verdor.core.v1.ConfigService.GetHubRelayStatus:input_type -> verdor.core.v1.GetHubRelayStatusRequest
-	47, // 69: verdor.core.v1.ConfigService.UpsertCustomAcpProvider:input_type -> verdor.core.v1.UpsertCustomAcpProviderRequest
-	49, // 70: verdor.core.v1.ConfigService.DeleteCustomAcpProvider:input_type -> verdor.core.v1.DeleteCustomAcpProviderRequest
-	61, // 71: verdor.core.v1.ConfigService.TestCapabilityModel:input_type -> verdor.core.v1.TestCapabilityModelRequest
-	64, // 72: verdor.core.v1.ConfigService.GetPlatformAICapabilityStatus:input_type -> verdor.core.v1.GetPlatformAICapabilityStatusRequest
-	13, // 73: verdor.core.v1.ConfigService.GetConfigSummary:output_type -> verdor.core.v1.GetConfigSummaryResponse
-	15, // 74: verdor.core.v1.ConfigService.UpdateSettings:output_type -> verdor.core.v1.UpdateSettingsResponse
-	17, // 75: verdor.core.v1.ConfigService.UpsertModelProvider:output_type -> verdor.core.v1.UpsertModelProviderResponse
-	21, // 76: verdor.core.v1.ConfigService.SetProviderAuth:output_type -> verdor.core.v1.SetProviderAuthResponse
-	23, // 77: verdor.core.v1.ConfigService.DeleteProviderAuth:output_type -> verdor.core.v1.DeleteProviderAuthResponse
-	27, // 78: verdor.core.v1.ConfigService.TestProviderConnection:output_type -> verdor.core.v1.TestProviderConnectionResponse
-	36, // 79: verdor.core.v1.ConfigService.ListMcpServers:output_type -> verdor.core.v1.ListMcpServersResponse
-	38, // 80: verdor.core.v1.ConfigService.UpsertMcpServer:output_type -> verdor.core.v1.UpsertMcpServerResponse
-	40, // 81: verdor.core.v1.ConfigService.DeleteMcpServer:output_type -> verdor.core.v1.DeleteMcpServerResponse
-	42, // 82: verdor.core.v1.ConfigService.SetMcpServerEnabled:output_type -> verdor.core.v1.SetMcpServerEnabledResponse
-	44, // 83: verdor.core.v1.ConfigService.ReconnectMcpServer:output_type -> verdor.core.v1.ReconnectMcpServerResponse
-	46, // 84: verdor.core.v1.ConfigService.UpdateHarnessConfig:output_type -> verdor.core.v1.UpdateHarnessConfigResponse
-	52, // 85: verdor.core.v1.ConfigService.GetIdentity:output_type -> verdor.core.v1.GetIdentityResponse
-	55, // 86: verdor.core.v1.ConfigService.GetDiagnostics:output_type -> verdor.core.v1.GetDiagnosticsResponse
-	5,  // 87: verdor.core.v1.ConfigService.ResolveModelMetadata:output_type -> verdor.core.v1.ResolveModelMetadataResponse
-	25, // 88: verdor.core.v1.ConfigService.DeleteModelProvider:output_type -> verdor.core.v1.DeleteModelProviderResponse
-	29, // 89: verdor.core.v1.ConfigService.FetchProviderModels:output_type -> verdor.core.v1.FetchProviderModelsResponse
-	32, // 90: verdor.core.v1.ConfigService.ListProviderPresets:output_type -> verdor.core.v1.ListProviderPresetsResponse
-	58, // 91: verdor.core.v1.ConfigService.SetHubRelayConfig:output_type -> verdor.core.v1.SetHubRelayConfigResponse
-	60, // 92: verdor.core.v1.ConfigService.GetHubRelayStatus:output_type -> verdor.core.v1.GetHubRelayStatusResponse
-	48, // 93: verdor.core.v1.ConfigService.UpsertCustomAcpProvider:output_type -> verdor.core.v1.UpsertCustomAcpProviderResponse
-	50, // 94: verdor.core.v1.ConfigService.DeleteCustomAcpProvider:output_type -> verdor.core.v1.DeleteCustomAcpProviderResponse
-	62, // 95: verdor.core.v1.ConfigService.TestCapabilityModel:output_type -> verdor.core.v1.TestCapabilityModelResponse
-	65, // 96: verdor.core.v1.ConfigService.GetPlatformAICapabilityStatus:output_type -> verdor.core.v1.GetPlatformAICapabilityStatusResponse
-	73, // [73:97] is the sub-list for method output_type
-	49, // [49:73] is the sub-list for method input_type
-	49, // [49:49] is the sub-list for extension type_name
-	49, // [49:49] is the sub-list for extension extendee
-	0,  // [0:49] is the sub-list for field type_name
+	92, // 49: verdor.core.v1.ListHarnessAccountsResponse.accounts:type_name -> verdor.core.v1.HarnessAccountSummary
+	93, // 50: verdor.core.v1.CreateHarnessAccountRequest.kind:type_name -> verdor.core.v1.HarnessAccountKind
+	86, // 51: verdor.core.v1.CreateHarnessAccountRequest.env:type_name -> verdor.core.v1.CreateHarnessAccountRequest.EnvEntry
+	92, // 52: verdor.core.v1.CreateHarnessAccountResponse.account:type_name -> verdor.core.v1.HarnessAccountSummary
+	87, // 53: verdor.core.v1.UpdateHarnessAccountRequest.env:type_name -> verdor.core.v1.UpdateHarnessAccountRequest.EnvEntry
+	92, // 54: verdor.core.v1.UpdateHarnessAccountResponse.account:type_name -> verdor.core.v1.HarnessAccountSummary
+	12, // 55: verdor.core.v1.ConfigService.GetConfigSummary:input_type -> verdor.core.v1.GetConfigSummaryRequest
+	14, // 56: verdor.core.v1.ConfigService.UpdateSettings:input_type -> verdor.core.v1.UpdateSettingsRequest
+	16, // 57: verdor.core.v1.ConfigService.UpsertModelProvider:input_type -> verdor.core.v1.UpsertModelProviderRequest
+	20, // 58: verdor.core.v1.ConfigService.SetProviderAuth:input_type -> verdor.core.v1.SetProviderAuthRequest
+	22, // 59: verdor.core.v1.ConfigService.DeleteProviderAuth:input_type -> verdor.core.v1.DeleteProviderAuthRequest
+	26, // 60: verdor.core.v1.ConfigService.TestProviderConnection:input_type -> verdor.core.v1.TestProviderConnectionRequest
+	35, // 61: verdor.core.v1.ConfigService.ListMcpServers:input_type -> verdor.core.v1.ListMcpServersRequest
+	37, // 62: verdor.core.v1.ConfigService.UpsertMcpServer:input_type -> verdor.core.v1.UpsertMcpServerRequest
+	39, // 63: verdor.core.v1.ConfigService.DeleteMcpServer:input_type -> verdor.core.v1.DeleteMcpServerRequest
+	41, // 64: verdor.core.v1.ConfigService.SetMcpServerEnabled:input_type -> verdor.core.v1.SetMcpServerEnabledRequest
+	43, // 65: verdor.core.v1.ConfigService.ReconnectMcpServer:input_type -> verdor.core.v1.ReconnectMcpServerRequest
+	45, // 66: verdor.core.v1.ConfigService.UpdateHarnessConfig:input_type -> verdor.core.v1.UpdateHarnessConfigRequest
+	51, // 67: verdor.core.v1.ConfigService.GetIdentity:input_type -> verdor.core.v1.GetIdentityRequest
+	54, // 68: verdor.core.v1.ConfigService.GetDiagnostics:input_type -> verdor.core.v1.GetDiagnosticsRequest
+	4,  // 69: verdor.core.v1.ConfigService.ResolveModelMetadata:input_type -> verdor.core.v1.ResolveModelMetadataRequest
+	24, // 70: verdor.core.v1.ConfigService.DeleteModelProvider:input_type -> verdor.core.v1.DeleteModelProviderRequest
+	28, // 71: verdor.core.v1.ConfigService.FetchProviderModels:input_type -> verdor.core.v1.FetchProviderModelsRequest
+	31, // 72: verdor.core.v1.ConfigService.ListProviderPresets:input_type -> verdor.core.v1.ListProviderPresetsRequest
+	57, // 73: verdor.core.v1.ConfigService.SetHubRelayConfig:input_type -> verdor.core.v1.SetHubRelayConfigRequest
+	59, // 74: verdor.core.v1.ConfigService.GetHubRelayStatus:input_type -> verdor.core.v1.GetHubRelayStatusRequest
+	47, // 75: verdor.core.v1.ConfigService.UpsertCustomAcpProvider:input_type -> verdor.core.v1.UpsertCustomAcpProviderRequest
+	49, // 76: verdor.core.v1.ConfigService.DeleteCustomAcpProvider:input_type -> verdor.core.v1.DeleteCustomAcpProviderRequest
+	61, // 77: verdor.core.v1.ConfigService.TestCapabilityModel:input_type -> verdor.core.v1.TestCapabilityModelRequest
+	64, // 78: verdor.core.v1.ConfigService.GetPlatformAICapabilityStatus:input_type -> verdor.core.v1.GetPlatformAICapabilityStatusRequest
+	66, // 79: verdor.core.v1.ConfigService.ListHarnessAccounts:input_type -> verdor.core.v1.ListHarnessAccountsRequest
+	68, // 80: verdor.core.v1.ConfigService.CreateHarnessAccount:input_type -> verdor.core.v1.CreateHarnessAccountRequest
+	70, // 81: verdor.core.v1.ConfigService.UpdateHarnessAccount:input_type -> verdor.core.v1.UpdateHarnessAccountRequest
+	72, // 82: verdor.core.v1.ConfigService.DeleteHarnessAccount:input_type -> verdor.core.v1.DeleteHarnessAccountRequest
+	74, // 83: verdor.core.v1.ConfigService.SetDefaultHarnessAccount:input_type -> verdor.core.v1.SetDefaultHarnessAccountRequest
+	13, // 84: verdor.core.v1.ConfigService.GetConfigSummary:output_type -> verdor.core.v1.GetConfigSummaryResponse
+	15, // 85: verdor.core.v1.ConfigService.UpdateSettings:output_type -> verdor.core.v1.UpdateSettingsResponse
+	17, // 86: verdor.core.v1.ConfigService.UpsertModelProvider:output_type -> verdor.core.v1.UpsertModelProviderResponse
+	21, // 87: verdor.core.v1.ConfigService.SetProviderAuth:output_type -> verdor.core.v1.SetProviderAuthResponse
+	23, // 88: verdor.core.v1.ConfigService.DeleteProviderAuth:output_type -> verdor.core.v1.DeleteProviderAuthResponse
+	27, // 89: verdor.core.v1.ConfigService.TestProviderConnection:output_type -> verdor.core.v1.TestProviderConnectionResponse
+	36, // 90: verdor.core.v1.ConfigService.ListMcpServers:output_type -> verdor.core.v1.ListMcpServersResponse
+	38, // 91: verdor.core.v1.ConfigService.UpsertMcpServer:output_type -> verdor.core.v1.UpsertMcpServerResponse
+	40, // 92: verdor.core.v1.ConfigService.DeleteMcpServer:output_type -> verdor.core.v1.DeleteMcpServerResponse
+	42, // 93: verdor.core.v1.ConfigService.SetMcpServerEnabled:output_type -> verdor.core.v1.SetMcpServerEnabledResponse
+	44, // 94: verdor.core.v1.ConfigService.ReconnectMcpServer:output_type -> verdor.core.v1.ReconnectMcpServerResponse
+	46, // 95: verdor.core.v1.ConfigService.UpdateHarnessConfig:output_type -> verdor.core.v1.UpdateHarnessConfigResponse
+	52, // 96: verdor.core.v1.ConfigService.GetIdentity:output_type -> verdor.core.v1.GetIdentityResponse
+	55, // 97: verdor.core.v1.ConfigService.GetDiagnostics:output_type -> verdor.core.v1.GetDiagnosticsResponse
+	5,  // 98: verdor.core.v1.ConfigService.ResolveModelMetadata:output_type -> verdor.core.v1.ResolveModelMetadataResponse
+	25, // 99: verdor.core.v1.ConfigService.DeleteModelProvider:output_type -> verdor.core.v1.DeleteModelProviderResponse
+	29, // 100: verdor.core.v1.ConfigService.FetchProviderModels:output_type -> verdor.core.v1.FetchProviderModelsResponse
+	32, // 101: verdor.core.v1.ConfigService.ListProviderPresets:output_type -> verdor.core.v1.ListProviderPresetsResponse
+	58, // 102: verdor.core.v1.ConfigService.SetHubRelayConfig:output_type -> verdor.core.v1.SetHubRelayConfigResponse
+	60, // 103: verdor.core.v1.ConfigService.GetHubRelayStatus:output_type -> verdor.core.v1.GetHubRelayStatusResponse
+	48, // 104: verdor.core.v1.ConfigService.UpsertCustomAcpProvider:output_type -> verdor.core.v1.UpsertCustomAcpProviderResponse
+	50, // 105: verdor.core.v1.ConfigService.DeleteCustomAcpProvider:output_type -> verdor.core.v1.DeleteCustomAcpProviderResponse
+	62, // 106: verdor.core.v1.ConfigService.TestCapabilityModel:output_type -> verdor.core.v1.TestCapabilityModelResponse
+	65, // 107: verdor.core.v1.ConfigService.GetPlatformAICapabilityStatus:output_type -> verdor.core.v1.GetPlatformAICapabilityStatusResponse
+	67, // 108: verdor.core.v1.ConfigService.ListHarnessAccounts:output_type -> verdor.core.v1.ListHarnessAccountsResponse
+	69, // 109: verdor.core.v1.ConfigService.CreateHarnessAccount:output_type -> verdor.core.v1.CreateHarnessAccountResponse
+	71, // 110: verdor.core.v1.ConfigService.UpdateHarnessAccount:output_type -> verdor.core.v1.UpdateHarnessAccountResponse
+	73, // 111: verdor.core.v1.ConfigService.DeleteHarnessAccount:output_type -> verdor.core.v1.DeleteHarnessAccountResponse
+	75, // 112: verdor.core.v1.ConfigService.SetDefaultHarnessAccount:output_type -> verdor.core.v1.SetDefaultHarnessAccountResponse
+	84, // [84:113] is the sub-list for method output_type
+	55, // [55:84] is the sub-list for method input_type
+	55, // [55:55] is the sub-list for extension type_name
+	55, // [55:55] is the sub-list for extension extendee
+	0,  // [0:55] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_config_proto_init() }
@@ -5602,13 +6306,14 @@ func file_verdor_core_v1_config_proto_init() {
 		(*SetProviderAuthRequest_Oauth)(nil),
 	}
 	file_verdor_core_v1_config_proto_msgTypes[45].OneofWrappers = []any{}
+	file_verdor_core_v1_config_proto_msgTypes[70].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_config_proto_rawDesc), len(file_verdor_core_v1_config_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   76,
+			NumMessages:   88,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

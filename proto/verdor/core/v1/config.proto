@@ -32,6 +32,11 @@ service ConfigService {
   rpc DeleteCustomAcpProvider(DeleteCustomAcpProviderRequest) returns (DeleteCustomAcpProviderResponse);
   rpc TestCapabilityModel(TestCapabilityModelRequest) returns (TestCapabilityModelResponse);
   rpc GetPlatformAICapabilityStatus(GetPlatformAICapabilityStatusRequest) returns (GetPlatformAICapabilityStatusResponse);
+  rpc ListHarnessAccounts(ListHarnessAccountsRequest) returns (ListHarnessAccountsResponse);
+  rpc CreateHarnessAccount(CreateHarnessAccountRequest) returns (CreateHarnessAccountResponse);
+  rpc UpdateHarnessAccount(UpdateHarnessAccountRequest) returns (UpdateHarnessAccountResponse);
+  rpc DeleteHarnessAccount(DeleteHarnessAccountRequest) returns (DeleteHarnessAccountResponse);
+  rpc SetDefaultHarnessAccount(SetDefaultHarnessAccountRequest) returns (SetDefaultHarnessAccountResponse);
 }
 
 message ModelCostConfig {
@@ -120,6 +125,8 @@ message HarnessConfigSummary {
   map<string, string> options = 6;
   HarnessIsolationMode isolation_mode = 7;
   string provider_id = 8;
+  string default_account_id = 9;
+  uint32 account_count = 10;
 }
 
 // CustomAcpProviderSummary exposes non-secret metadata for a user-configured custom ACP provider.
@@ -538,4 +545,63 @@ message GetPlatformAICapabilityStatusResponse {
   string model_id = 4;
   repeated string supported_features = 5;
   repeated PlatformAIActivityEntry recent_activities = 6;
+}
+
+message ListHarnessAccountsRequest {
+  string provider_id = 1;
+}
+
+message ListHarnessAccountsResponse {
+  string provider_id = 1;
+  string default_account_id = 2;
+  repeated HarnessAccountSummary accounts = 3;
+}
+
+message CreateHarnessAccountRequest {
+  string provider_id = 1;
+  string label = 2;
+  HarnessAccountKind kind = 3;
+  string auth_mode = 4;
+  map<string, string> env = 5;
+  bool copy_models_template = 6;
+  bool set_as_default = 7;
+}
+
+message CreateHarnessAccountResponse {
+  HarnessAccountSummary account = 1;
+}
+
+message UpdateHarnessAccountRequest {
+  string provider_id = 1;
+  string account_id = 2;
+  optional string label = 3;
+  optional bool enabled = 4;
+  map<string, string> env = 5;
+  repeated string unset_env_keys = 6;
+}
+
+message UpdateHarnessAccountResponse {
+  HarnessAccountSummary account = 1;
+}
+
+message DeleteHarnessAccountRequest {
+  string provider_id = 1;
+  string account_id = 2;
+  bool acknowledge_history_sessions = 3;
+}
+
+message DeleteHarnessAccountResponse {
+  bool deleted = 1;
+  string fallback_default_account_id = 2;
+  uint32 affected_history_session_count = 3;
+}
+
+message SetDefaultHarnessAccountRequest {
+  string provider_id = 1;
+  string account_id = 2;
+}
+
+message SetDefaultHarnessAccountResponse {
+  string provider_id = 1;
+  string default_account_id = 2;
 }

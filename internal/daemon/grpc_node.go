@@ -24,6 +24,7 @@ var DefaultDaemonCapabilities = []string{
 	"multi_harness.v1",
 	"daemon_update.v1",
 	"session_continuation.v1",
+	contracts.CapabilityHarnessMultiAccountV1,
 }
 
 // InstallInfo 描述当前 VerdorDaemon 宿主安装形态、路径可写性与外部监督自省结果。
@@ -61,9 +62,10 @@ type NodeServerConfig struct {
 	InstallProbe       func() InstallInfo            // 可选动态宿主安装态探测函数
 	ActiveTurnCounter  func() uint32                 // 可选活跃 AI 对话回合数只读统计回调
 	RunningTaskCounter func() uint32                 // 可选运行中后台 PTY 任务数只读统计回调
-	RestartFunc        func(ctx context.Context) error // 可选安全自举重启回调（在 UpdateDaemon 替换完成后异步调用）
-	OnAuthChanged      func(ctx context.Context, providerID string) // 可选智能体登录/注销变更回调（用于即时清理配额身份缓存）
-	UpdateOps          DaemonUpdateOps               // 可选服务端构造期自更新运行选项
+	RestartFunc          func(ctx context.Context) error                            // 可选安全自举重启回调（在 UpdateDaemon 替换完成后异步调用）
+	OnAuthChanged        func(ctx context.Context, providerID string)               // 可选智能体登录/注销变更回调（用于即时清理配额身份缓存）
+	OnAccountAuthChanged func(ctx context.Context, providerID, accountID string)    // 可选账号级登录/注销变更回调（design/0068，精确清理单账号配额缓存）
+	UpdateOps            DaemonUpdateOps                                            // 可选服务端构造期自更新运行选项
 }
 
 // NodeServer 实现 [corev1.NodeServiceServer]，对外提供握手自省、Harness 探测及受控生命周期更新服务。
@@ -83,9 +85,10 @@ type NodeServer struct {
 	installProbe       func() InstallInfo
 	activeTurnCounter  func() uint32
 	runningTaskCounter func() uint32
-	restartFunc        func(ctx context.Context) error
-	onAuthChanged      func(ctx context.Context, providerID string)
-	updateOps          DaemonUpdateOps
+	restartFunc          func(ctx context.Context) error
+	onAuthChanged        func(ctx context.Context, providerID string)
+	onAccountAuthChanged func(ctx context.Context, providerID, accountID string)
+	updateOps            DaemonUpdateOps
 
 	updating atomic.Bool // 进程级更新互斥标志，确保同一时刻最多执行一次 UpdateDaemon
 }
@@ -122,9 +125,10 @@ func NewNodeServer(cfg NodeServerConfig) *NodeServer {
 		installProbe:       cfg.InstallProbe,
 		activeTurnCounter:  cfg.ActiveTurnCounter,
 		runningTaskCounter: cfg.RunningTaskCounter,
-		restartFunc:        cfg.RestartFunc,
-		onAuthChanged:      cfg.OnAuthChanged,
-		updateOps:          cfg.UpdateOps,
+		restartFunc:          cfg.RestartFunc,
+		onAuthChanged:        cfg.OnAuthChanged,
+		onAccountAuthChanged: cfg.OnAccountAuthChanged,
+		updateOps:            cfg.UpdateOps,
 	}
 }
 
@@ -227,10 +231,12 @@ func (s *NodeServer) WarmupHarness(ctx context.Context, req *corev1.WarmupHarnes
 	}
 	effectiveProviderID := contracts.ResolveEffectiveProviderID(reqProviderID, reqKind)
 
+	reqAccountID := strings.TrimSpace(req.GetAccountId())
 	if s.harnesses == nil {
 		return &corev1.WarmupHarnessResponse{
 			HarnessKind: reqKind,
 			ProviderId:  effectiveProviderID,
+			AccountId:   contracts.NormalizeAccountID(reqAccountID),
 			Ready:       false,
 		}, nil
 	}
@@ -238,7 +244,9 @@ func (s *NodeServer) WarmupHarness(ctx context.Context, req *corev1.WarmupHarnes
 		res *contracts.WarmupResult
 		err error
 	)
-	if byID, ok := s.harnesses.(contracts.HarnessProviderByID); ok && effectiveProviderID != "" {
+	if byAcct, ok := s.harnesses.(contracts.HarnessAccountProviderByID); ok && effectiveProviderID != "" {
+		res, err = byAcct.WarmupHarnessAccount(ctx, effectiveProviderID, reqAccountID, reqKind, req.GetHarnessOptions(), req.GetForceRefresh())
+	} else if byID, ok := s.harnesses.(contracts.HarnessProviderByID); ok && effectiveProviderID != "" {
 		res, err = byID.WarmupHarnessByProvider(ctx, effectiveProviderID, reqKind, req.GetHarnessOptions(), req.GetForceRefresh())
 	} else if warmupProvider, ok := s.harnesses.(contracts.HarnessWarmupProvider); ok {
 		res, err = warmupProvider.WarmupHarness(ctx, reqKind, req.GetHarnessOptions(), req.GetForceRefresh())
@@ -246,6 +254,7 @@ func (s *NodeServer) WarmupHarness(ctx context.Context, req *corev1.WarmupHarnes
 		return &corev1.WarmupHarnessResponse{
 			HarnessKind: reqKind,
 			ProviderId:  effectiveProviderID,
+			AccountId:   contracts.NormalizeAccountID(reqAccountID),
 			Ready:       true,
 		}, nil
 	}
@@ -256,6 +265,7 @@ func (s *NodeServer) WarmupHarness(ctx context.Context, req *corev1.WarmupHarnes
 		return &corev1.WarmupHarnessResponse{
 			HarnessKind: reqKind,
 			ProviderId:  effectiveProviderID,
+			AccountId:   contracts.NormalizeAccountID(reqAccountID),
 			Ready:       true,
 		}, nil
 	}
@@ -263,9 +273,14 @@ func (s *NodeServer) WarmupHarness(ctx context.Context, req *corev1.WarmupHarnes
 	if respProviderID == "" {
 		respProviderID = effectiveProviderID
 	}
+	respAccountID := strings.TrimSpace(res.AccountID)
+	if respAccountID == "" {
+		respAccountID = contracts.NormalizeAccountID(reqAccountID)
+	}
 	return &corev1.WarmupHarnessResponse{
 		HarnessKind:   res.HarnessKind,
 		ProviderId:    respProviderID,
+		AccountId:     respAccountID,
 		Ready:         res.Ready,
 		AuthRequired:  res.AuthRequired,
 		ErrorMessage:  res.ErrorMessage,

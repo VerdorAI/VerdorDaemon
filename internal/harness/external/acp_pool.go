@@ -30,6 +30,7 @@ import (
 type ACPBucketKey struct {
 	HarnessKind           corev1.HarnessKind // 目标执行引擎类型枚举
 	ProviderID            string             // 逻辑助手唯一标识（防止不同 ACP 代理共用 node/npx 时跨桶串连）
+	AccountID             string             // 规范账号 ID（design/0068，防止同引擎多账号共享同一底层 ACP 进程）
 	BinaryPath            string             // 规范化后的绝对可执行文件路径
 	BinaryModTimeUnixNano int64              // 可执行文件修改时间戳（纳秒），防版本升级错配
 	BinarySize            int64              // 可执行文件字节大小，防版本升级错配
@@ -53,6 +54,7 @@ func (k ACPBucketKey) Hash() string {
 	}
 	writeField(fmt.Sprintf("%d", int32(k.HarnessKind)))
 	writeField(k.ProviderID)
+	writeField(contracts.NormalizeAccountID(k.AccountID))
 	writeField(k.BinaryPath)
 	writeField(fmt.Sprintf("%d", k.BinaryModTimeUnixNano))
 	writeField(fmt.Sprintf("%d", k.BinarySize))
@@ -98,6 +100,7 @@ func (k ACPBucketKey) binaryProbeKey() binaryProbeKey {
 type acpBucketKeyInput struct {
 	Kind              corev1.HarnessKind
 	ProviderID        string
+	AccountID         string
 	BinaryPath        string
 	IsolationMode     string
 	ProfileDir        string
@@ -147,6 +150,7 @@ func buildACPBucketKey(in acpBucketKeyInput) ACPBucketKey {
 	return ACPBucketKey{
 		HarnessKind:           in.Kind,
 		ProviderID:            contracts.ResolveEffectiveProviderID(in.ProviderID, in.Kind),
+		AccountID:             contracts.NormalizeAccountID(in.AccountID),
 		BinaryPath:            absBin,
 		BinaryModTimeUnixNano: modTime,
 		BinarySize:            size,
@@ -1244,6 +1248,59 @@ func (p *acpMuxPool) EvictIdle(ctx context.Context, idleTTL time.Duration, force
 	}
 	wg.Wait()
 	return len(claimed)
+}
+
+// InvalidateAccount 仅将归属 accountID 的连接桶标记为 draining 并立刻回收已空置连接，绝不波及同引擎其他账号（design/0068）。
+func (p *acpMuxPool) InvalidateAccount(accountID string) {
+	normAccount := contracts.NormalizeAccountID(accountID)
+	var immediateClose []*acpMuxConnection
+
+	p.mu.Lock()
+	for key, bucket := range p.buckets {
+		if contracts.NormalizeAccountID(key.AccountID) != normAccount {
+			continue
+		}
+		if bucket.launching != nil {
+			bucket.launching.invalidated = true
+		}
+		for _, conn := range bucket.conns {
+			if conn == nil {
+				continue
+			}
+			conn.markDraining()
+			p.drainingConns[conn] = struct{}{}
+		}
+		bucket.conns = nil
+		if bucket.launching == nil {
+			delete(p.buckets, key)
+		}
+	}
+	for conn := range p.drainingConns {
+		if conn == nil {
+			delete(p.drainingConns, conn)
+			continue
+		}
+		if conn.tryClaimForEviction() {
+			delete(p.drainingConns, conn)
+			immediateClose = append(immediateClose, conn)
+		}
+	}
+	p.mu.Unlock()
+
+	if len(immediateClose) == 0 {
+		return
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), defaultDrainedConnCloseTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, conn := range immediateClose {
+		wg.Add(1)
+		go func(c *acpMuxConnection) {
+			defer wg.Done()
+			_ = c.Close(closeCtx)
+		}(conn)
+	}
+	wg.Wait()
 }
 
 // InvalidateAll 将当前池内所有连接标记为 draining 以停止接纳新会话，同时立即回收当下已空置的连接；

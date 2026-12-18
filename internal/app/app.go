@@ -525,6 +525,14 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			}
 			return nil, contracts.ErrQuotaUnsupported
 		},
+		ProbeAccount: func(c context.Context, providerID, accountID string) (*corev1.ProviderQuotaSnapshot, error) {
+			if prober, ok := r.deps.Harnesses.(interface {
+				ProbeAccountQuota(context.Context, string, string) (*corev1.ProviderQuotaSnapshot, error)
+			}); ok && prober != nil {
+				return prober.ProbeAccountQuota(c, providerID, accountID)
+			}
+			return nil, contracts.ErrQuotaUnsupported
+		},
 		IsBambooConfigured: func(c context.Context) bool {
 			if r.deps.Config == nil {
 				return false
@@ -703,6 +711,26 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 					r.noticeBus.PublishHarnessCatalogChanged(providerID, "config_updated")
 				}
 			})
+		}
+		handler.SetOnAccountMutated(func(providerID, accountID string) {
+			if byAcct, ok := r.deps.Harnesses.(interface{ InvalidateAccount(string, string) }); ok {
+				byAcct.InvalidateAccount(providerID, accountID)
+			} else if byProvider, ok := r.deps.Harnesses.(interface{ InvalidateProvider(string) }); ok {
+				byProvider.InvalidateProvider(providerID)
+			}
+			usageMgr.RemoveAccount(context.Background(), providerID, accountID)
+			publishConfigChanged("provider")
+			if r.noticeBus != nil {
+				r.noticeBus.PublishHarnessAccountCatalogChanged(providerID, accountID, "account_updated")
+			}
+		})
+		if r.corePool != nil {
+			handler.SetActiveAccountTurnChecker(func(_ context.Context, providerID, accountID string) (int, error) {
+				return r.corePool.ActiveTurnCountForProviderAccount(providerID, accountID), nil
+			})
+		}
+		if reg, ok := r.deps.Harnesses.(*harness.Registry); ok {
+			handler.SetLiveAccountCatalogProvider(reg.BuildLiveAccountSummaries)
 		}
 		if reg, ok := r.deps.Harnesses.(*harness.Registry); ok {
 			handler.WithOnCustomACPChanged(func(providerID string, spec *contracts.CustomACPProviderSpec) {
@@ -883,10 +911,11 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 
 	svcs := transport.Services{
 		Node: daemon.NewNodeServer(daemon.NodeServerConfig{
-			Config:             r.deps.Config,
-			Harnesses:          r.deps.Harnesses,
-			NoticeBus:          r.noticeBus,
-			OnAuthChanged:      usageMgr.InvalidateProvider,
+			Config:               r.deps.Config,
+			Harnesses:            r.deps.Harnesses,
+			NoticeBus:            r.noticeBus,
+			OnAuthChanged:        usageMgr.InvalidateProvider,
+			OnAccountAuthChanged: usageMgr.InvalidateAccount,
 			DaemonID:           r.daemonID,
 			DaemonEpoch:        r.daemonEpoch,
 			Hostname:           r.hostname,

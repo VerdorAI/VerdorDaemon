@@ -494,9 +494,12 @@ type ProviderQuotaSnapshot struct {
 	RangeTurnCount      uint32                 `protobuf:"varint,18,opt,name=range_turn_count,json=rangeTurnCount,proto3" json:"range_turn_count,omitempty"`
 	RangeSessionCount   uint32                 `protobuf:"varint,19,opt,name=range_session_count,json=rangeSessionCount,proto3" json:"range_session_count,omitempty"`
 	// Explicit completeness presence: absent=legacy daemon, true=authoritative full set, false=partial/degraded.
-	WindowsComplete *bool `protobuf:"varint,20,opt,name=windows_complete,json=windowsComplete,proto3,oneof" json:"windows_complete,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	WindowsComplete  *bool  `protobuf:"varint,20,opt,name=windows_complete,json=windowsComplete,proto3,oneof" json:"windows_complete,omitempty"`
+	AccountId        string `protobuf:"bytes,21,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	AccountLabel     string `protobuf:"bytes,22,opt,name=account_label,json=accountLabel,proto3" json:"account_label,omitempty"`
+	IsDefaultAccount bool   `protobuf:"varint,23,opt,name=is_default_account,json=isDefaultAccount,proto3" json:"is_default_account,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ProviderQuotaSnapshot) Reset() {
@@ -669,6 +672,27 @@ func (x *ProviderQuotaSnapshot) GetWindowsComplete() bool {
 	return false
 }
 
+func (x *ProviderQuotaSnapshot) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ProviderQuotaSnapshot) GetAccountLabel() string {
+	if x != nil {
+		return x.AccountLabel
+	}
+	return ""
+}
+
+func (x *ProviderQuotaSnapshot) GetIsDefaultAccount() bool {
+	if x != nil {
+		return x.IsDefaultAccount
+	}
+	return false
+}
+
 // UsageDailyBucket aggregates local token and estimated cost totals for one calendar day.
 type UsageDailyBucket struct {
 	state         protoimpl.MessageState   `protogen:"open.v1"`
@@ -748,6 +772,8 @@ type ModelUsageRow struct {
 	Usage               *UsageMetrics          `protobuf:"bytes,5,opt,name=usage,proto3" json:"usage,omitempty"`
 	TurnCount           uint32                 `protobuf:"varint,6,opt,name=turn_count,json=turnCount,proto3" json:"turn_count,omitempty"`
 	CostEstimated       bool                   `protobuf:"varint,7,opt,name=cost_estimated,json=costEstimated,proto3" json:"cost_estimated,omitempty"`
+	AccountId           string                 `protobuf:"bytes,8,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	AccountLabel        string                 `protobuf:"bytes,9,opt,name=account_label,json=accountLabel,proto3" json:"account_label,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -829,6 +855,20 @@ func (x *ModelUsageRow) GetCostEstimated() bool {
 		return x.CostEstimated
 	}
 	return false
+}
+
+func (x *ModelUsageRow) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ModelUsageRow) GetAccountLabel() string {
+	if x != nil {
+		return x.AccountLabel
+	}
+	return ""
 }
 
 // ProjectUsageRow aggregates local usage for one registered project (empty project_id denotes free chats).
@@ -1234,6 +1274,7 @@ type RefreshProviderQuotaRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
 	Force         bool                   `protobuf:"varint,2,opt,name=force,proto3" json:"force,omitempty"`
+	AccountId     string                 `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1280,6 +1321,13 @@ func (x *RefreshProviderQuotaRequest) GetForce() bool {
 		return x.Force
 	}
 	return false
+}
+
+func (x *RefreshProviderQuotaRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
 }
 
 type RefreshProviderQuotaResponse struct {
@@ -1347,6 +1395,7 @@ type GetProviderUsageDetailRequest struct {
 	ProviderId      string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
 	Range           UsageTimeRange         `protobuf:"varint,2,opt,name=range,proto3,enum=verdor.core.v1.UsageTimeRange" json:"range,omitempty"`
 	TzOffsetMinutes int32                  `protobuf:"varint,3,opt,name=tz_offset_minutes,json=tzOffsetMinutes,proto3" json:"tz_offset_minutes,omitempty"`
+	AccountId       string                 `protobuf:"bytes,4,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1400,6 +1449,13 @@ func (x *GetProviderUsageDetailRequest) GetTzOffsetMinutes() int32 {
 		return x.TzOffsetMinutes
 	}
 	return 0
+}
+
+func (x *GetProviderUsageDetailRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
 }
 
 type GetProviderUsageDetailResponse struct {
@@ -1501,7 +1557,7 @@ const file_verdor_core_v1_usage_proto_rawDesc = "" +
 	"usedAmount\x12!\n" +
 	"\flimit_amount\x18\x03 \x01(\x01R\vlimitAmount\x12\x1a\n" +
 	"\bcurrency\x18\x04 \x01(\tR\bcurrency\x12+\n" +
-	"\x11remaining_credits\x18\x05 \x01(\x01R\x10remainingCredits\"\xfb\a\n" +
+	"\x11remaining_credits\x18\x05 \x01(\x01R\x10remainingCredits\"\xed\b\n" +
 	"\x15ProviderQuotaSnapshot\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12>\n" +
@@ -1528,7 +1584,11 @@ const file_verdor_core_v1_usage_proto_rawDesc = "" +
 	"\x11range_local_usage\x18\x11 \x01(\v2\x1c.verdor.core.v1.UsageMetricsR\x0frangeLocalUsage\x12(\n" +
 	"\x10range_turn_count\x18\x12 \x01(\rR\x0erangeTurnCount\x12.\n" +
 	"\x13range_session_count\x18\x13 \x01(\rR\x11rangeSessionCount\x12.\n" +
-	"\x10windows_complete\x18\x14 \x01(\bH\x00R\x0fwindowsComplete\x88\x01\x01B\x13\n" +
+	"\x10windows_complete\x18\x14 \x01(\bH\x00R\x0fwindowsComplete\x88\x01\x01\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x15 \x01(\tR\taccountId\x12#\n" +
+	"\raccount_label\x18\x16 \x01(\tR\faccountLabel\x12,\n" +
+	"\x12is_default_account\x18\x17 \x01(\bR\x10isDefaultAccountB\x13\n" +
 	"\x11_windows_complete\"\xae\x02\n" +
 	"\x10UsageDailyBucket\x12\x17\n" +
 	"\aday_key\x18\x01 \x01(\tR\x06dayKey\x122\n" +
@@ -1539,7 +1599,7 @@ const file_verdor_core_v1_usage_proto_rawDesc = "" +
 	"byProvider\x1a[\n" +
 	"\x0fByProviderEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x122\n" +
-	"\x05value\x18\x02 \x01(\v2\x1c.verdor.core.v1.UsageMetricsR\x05value:\x028\x01\"\x94\x02\n" +
+	"\x05value\x18\x02 \x01(\v2\x1c.verdor.core.v1.UsageMetricsR\x05value:\x028\x01\"\xd8\x02\n" +
 	"\rModelUsageRow\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x122\n" +
@@ -1549,7 +1609,10 @@ const file_verdor_core_v1_usage_proto_rawDesc = "" +
 	"\x05usage\x18\x05 \x01(\v2\x1c.verdor.core.v1.UsageMetricsR\x05usage\x12\x1d\n" +
 	"\n" +
 	"turn_count\x18\x06 \x01(\rR\tturnCount\x12%\n" +
-	"\x0ecost_estimated\x18\a \x01(\bR\rcostEstimated\"\xcb\x01\n" +
+	"\x0ecost_estimated\x18\a \x01(\bR\rcostEstimated\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\b \x01(\tR\taccountId\x12#\n" +
+	"\raccount_label\x18\t \x01(\tR\faccountLabel\"\xcb\x01\n" +
 	"\x0fProjectUsageRow\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x12!\n" +
@@ -1586,20 +1649,24 @@ const file_verdor_core_v1_usage_proto_rawDesc = "" +
 	"\n" +
 	"top_models\x18\x05 \x03(\v2\x1d.verdor.core.v1.ModelUsageRowR\ttopModels\x12B\n" +
 	"\ftop_projects\x18\x06 \x03(\v2\x1f.verdor.core.v1.ProjectUsageRowR\vtopProjects\x12/\n" +
-	"\x14generated_at_unix_ms\x18\a \x01(\x03R\x11generatedAtUnixMs\"T\n" +
+	"\x14generated_at_unix_ms\x18\a \x01(\x03R\x11generatedAtUnixMs\"s\n" +
 	"\x1bRefreshProviderQuotaRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12\x14\n" +
-	"\x05force\x18\x02 \x01(\bR\x05force\"\xc2\x01\n" +
+	"\x05force\x18\x02 \x01(\bR\x05force\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x03 \x01(\tR\taccountId\"\xc2\x01\n" +
 	"\x1cRefreshProviderQuotaResponse\x12C\n" +
 	"\tproviders\x18\x01 \x03(\v2%.verdor.core.v1.ProviderQuotaSnapshotR\tproviders\x12'\n" +
 	"\x0frefreshed_count\x18\x02 \x01(\rR\x0erefreshedCount\x124\n" +
-	"\x16skipped_cooldown_count\x18\x03 \x01(\rR\x14skippedCooldownCount\"\xa2\x01\n" +
+	"\x16skipped_cooldown_count\x18\x03 \x01(\rR\x14skippedCooldownCount\"\xc1\x01\n" +
 	"\x1dGetProviderUsageDetailRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x124\n" +
 	"\x05range\x18\x02 \x01(\x0e2\x1e.verdor.core.v1.UsageTimeRangeR\x05range\x12*\n" +
-	"\x11tz_offset_minutes\x18\x03 \x01(\x05R\x0ftzOffsetMinutes\"\xa8\x02\n" +
+	"\x11tz_offset_minutes\x18\x03 \x01(\x05R\x0ftzOffsetMinutes\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x04 \x01(\tR\taccountId\"\xa8\x02\n" +
 	"\x1eGetProviderUsageDetailResponse\x12A\n" +
 	"\bsnapshot\x18\x01 \x01(\v2%.verdor.core.v1.ProviderQuotaSnapshotR\bsnapshot\x125\n" +
 	"\x06models\x18\x02 \x03(\v2\x1d.verdor.core.v1.ModelUsageRowR\x06models\x12E\n" +

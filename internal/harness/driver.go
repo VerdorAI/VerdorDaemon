@@ -54,6 +54,24 @@ type WarmupDriver interface {
 	Warmup(ctx context.Context, cfg *contracts.HarnessConfigEntry, opts map[string]string, deps DriverDeps) (*contracts.WarmupResult, error)
 }
 
+// AccountWarmupDriver 为支持按隔离账号维度建会前预热的 [Driver] 提供可选扩展接口（design/0068）。
+type AccountWarmupDriver interface {
+	// WarmupAccount 在目标账号隔离配置下轻量探测实时模型与配置项。
+	WarmupAccount(ctx context.Context, cfg *contracts.HarnessConfigEntry, opts map[string]string, account *contracts.ResolvedHarnessAccount, deps DriverDeps) (*contracts.WarmupResult, error)
+}
+
+// AccountPoolInvalidatableDriver 为支持按单个账号精准驱逐连接桶的 [Driver] 提供可选扩展接口（design/0068）。
+type AccountPoolInvalidatableDriver interface {
+	// InvalidateAccountPool 仅将归属 accountID 的连接桶标记为 draining 并回收空置连接，绝不波及同引擎其他账号。
+	InvalidateAccountPool(accountID string)
+}
+
+// AccountQuotaProbeDriver 为支持按 (provider_id, account_id) 独立探测订阅配额的 [Driver] 提供可选扩展接口（design/0068）。
+type AccountQuotaProbeDriver interface {
+	// ProbeAccountQuota 在目标账号隔离凭据上下文中只读探测订阅配额。
+	ProbeAccountQuota(ctx context.Context, cfg *contracts.HarnessConfigEntry, account *contracts.ResolvedHarnessAccount, deps DriverDeps) (*corev1.ProviderQuotaSnapshot, error)
+}
+
 // PoolInvalidatableDriver 为内部维护共享连接池（如 ACP 按桶复用池）的 [Driver]
 // 提供可选的池失效与停机优雅清理扩展接口，供 [Registry.InvalidateKind] 与 [Registry.Close] 联动调度。
 type PoolInvalidatableDriver interface {

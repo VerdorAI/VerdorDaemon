@@ -672,6 +672,71 @@ func (p *DaemonCorePool) HasActiveTurnForProvider(providerID string) bool {
 	return false
 }
 
+// ActiveTurnCountForProviderAccount 精确统计指定 (providerID, accountID) 当前正在执行的活跃回合数，
+// 供删除账号前安全门禁判断（design/0068 §2.7），避免阻塞同引擎其他空闲账号。
+func (p *DaemonCorePool) ActiveTurnCountForProviderAccount(providerID, accountID string) int {
+	if p == nil {
+		return 0
+	}
+	targetPID := contracts.NormalizeProviderID(providerID)
+	targetAID := contracts.NormalizeAccountID(accountID)
+	if targetPID == "" {
+		return 0
+	}
+	p.mu.RLock()
+	actors := make([]*SessionActor, 0, len(p.actors))
+	for _, a := range p.actors {
+		if a != nil {
+			actors = append(actors, a)
+		}
+	}
+	p.mu.RUnlock()
+
+	count := 0
+	for _, a := range actors {
+		if a.ActiveTurnID() != "" &&
+			contracts.NormalizeProviderID(a.ProviderID()) == targetPID &&
+			contracts.NormalizeAccountID(a.AccountID()) == targetAID {
+			count++
+		}
+	}
+	return count
+}
+
+func (p *DaemonCorePool) resolveDefaultAccountID(ctx context.Context, providerID string) string {
+	pid := contracts.NormalizeProviderID(providerID)
+	if p != nil && pid != "" {
+		if acctMgr, ok := p.config.(contracts.HarnessAccountConfigManager); ok && acctMgr != nil {
+			if defID, _, err := acctMgr.ListHarnessAccounts(ctx, pid); err == nil && strings.TrimSpace(defID) != "" {
+				return contracts.NormalizeAccountID(defID)
+			}
+		}
+	}
+	return contracts.DefaultHarnessAccountID
+}
+
+func (p *DaemonCorePool) resolveAccountLabel(ctx context.Context, providerID, accountID string) string {
+	pid := contracts.NormalizeProviderID(providerID)
+	aid := contracts.NormalizeAccountID(accountID)
+	if p != nil && pid != "" {
+		if acctMgr, ok := p.config.(contracts.HarnessAccountConfigManager); ok && acctMgr != nil {
+			if _, accounts, err := acctMgr.ListHarnessAccounts(ctx, pid); err == nil {
+				for _, acct := range accounts {
+					if contracts.NormalizeAccountID(acct.AccountID) == aid {
+						if lbl := strings.TrimSpace(acct.Label); lbl != "" {
+							return lbl
+						}
+					}
+				}
+			}
+		}
+	}
+	if contracts.IsDefaultAccountID(aid) {
+		return contracts.DefaultHarnessAccountLabel
+	}
+	return aid
+}
+
 // HasActiveWriteOnProject 实现 [contracts.ActiveWriteChecker]，检查绑定到指定虚拟项目
 // projectID 的所有活跃会话中是否存在正在执行的推理或写入回合（用于防回归 incidents/0003 安全卸载判断）。
 func (p *DaemonCorePool) HasActiveWriteOnProject(_ context.Context, projectID, _ string) (bool, string, error) {
@@ -1155,6 +1220,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		NoticeBus:                     p.noticeBus,
 		CallbackBus:                   p.callbackBus,
 		QuotaObserver:                 p.quotaObserver,
+		OnResolveAccountLabel:         p.resolveAccountLabel,
 		Projects:                      pm,
 		Skills:                        skills,
 		ProjectionDir:                 projectionDir,
@@ -1408,6 +1474,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		EffectiveCWD:           rec.EffectiveCWD,
 		HarnessKind:            rec.HarnessKind,
 		ProviderID:             effectiveProviderID,
+		AccountID:              contracts.NormalizeAccountID(rec.AccountID),
 		ExternalSessionID:      rec.ExternalSessionID,
 		ModelProvider:          rec.ModelProvider,
 		ModelID:                rec.ModelID,

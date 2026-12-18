@@ -461,6 +461,7 @@ func (p *DaemonCorePool) CommitContinuation(
 	// 5. 解析源段命名空间（用于首次切换懒回填 segment 1）。
 	sourceTarget, _ := p.resolveContinuationTarget(ctx, *curSessRec, &corev1.ContinuationTargetRef{
 		ProviderId:    curSessRec.ProviderID,
+		AccountId:     curSessRec.AccountID,
 		HarnessKind:   curSessRec.HarnessKind,
 		ModelProvider: curSessRec.ModelProvider,
 		ModelId:       curSessRec.ModelID,
@@ -862,6 +863,14 @@ func (p *DaemonCorePool) CommitContinuation(
 	if req.GetMode() == corev1.ContinuationMode_CONTINUATION_MODE_SUMMARY {
 		confirmedSummaryForMarker = strings.TrimSpace(req.GetConfirmedSummaryText())
 	}
+	srcProviderID := contracts.ResolveEffectiveProviderID(srcRec.ProviderID, srcRec.HarnessKind)
+	srcAccountID := contracts.NormalizeAccountID(srcRec.AccountID)
+	srcAccountLabel := p.resolveAccountLabel(ctx, srcProviderID, srcAccountID)
+	dstAccountID := contracts.NormalizeAccountID(preview.Target.AccountID)
+	dstAccountLabel := strings.TrimSpace(preview.Target.RecipientAccountAlias)
+	if dstAccountLabel == "" {
+		dstAccountLabel = p.resolveAccountLabel(ctx, preview.Target.ProviderID, dstAccountID)
+	}
 	markerRec := &contracts.ContinuationMarkerRecord{
 		SessionID:               sessionID,
 		OperationID:             opID,
@@ -870,11 +879,15 @@ func (p *DaemonCorePool) CommitContinuation(
 		TargetSegmentID:         targetSegID,
 		Reason:                  preview.Reason,
 		Mode:                    req.GetMode(),
-		SourceProviderID:        contracts.ResolveEffectiveProviderID(srcRec.ProviderID, srcRec.HarnessKind),
+		SourceProviderID:        srcProviderID,
+		SourceAccountID:         srcAccountID,
+		SourceAccountLabel:      srcAccountLabel,
 		SourceHarnessKind:       srcRec.HarnessKind,
 		SourceModelProvider:     srcRec.ModelProvider,
 		SourceModelID:           srcRec.ModelID,
 		TargetProviderID:        preview.Target.ProviderID,
+		TargetAccountID:         dstAccountID,
+		TargetAccountLabel:      dstAccountLabel,
 		TargetHarnessKind:       preview.Target.HarnessKind,
 		TargetModelProvider:     preview.Target.ModelProvider,
 		TargetModelID:           preview.Target.ModelID,
@@ -1350,6 +1363,7 @@ func (p *DaemonCorePool) recoverSingleOpenContinuation(
 		if recErr == nil && outcome.Status == contracts.ContinuationReconcileAccepted && targetSeg != nil {
 			// 核对确认目标已接纳：补齐原子换段提交，避免重复发送或状态分裂。
 			sourceSeg := p.findSessionSegmentByID(ctx, cs, op.SessionID, op.SourceSegmentID)
+			targetAccountID := contracts.NormalizeAccountID(targetSeg.AccountRef)
 			marker := &contracts.ContinuationMarkerRecord{
 				SessionID:            op.SessionID,
 				OperationID:          op.OperationID,
@@ -1359,6 +1373,8 @@ func (p *DaemonCorePool) recoverSingleOpenContinuation(
 				Reason:               corev1.ContinuationReason_CONTINUATION_REASON_CROSS_PROVIDER,
 				Mode:                 op.Mode,
 				TargetProviderID:     targetSeg.ProviderID,
+				TargetAccountID:      targetAccountID,
+				TargetAccountLabel:   p.resolveAccountLabel(ctx, targetSeg.ProviderID, targetAccountID),
 				TargetHarnessKind:    targetSeg.HarnessKind,
 				TargetModelProvider:  targetSeg.ModelProvider,
 				TargetModelID:        targetSeg.ModelID,
@@ -1367,10 +1383,16 @@ func (p *DaemonCorePool) recoverSingleOpenContinuation(
 				CreatedUnixMs:        nowMs,
 			}
 			if sourceSeg != nil {
+				sourceAccountID := contracts.NormalizeAccountID(sourceSeg.AccountRef)
 				marker.SourceProviderID = sourceSeg.ProviderID
+				marker.SourceAccountID = sourceAccountID
+				marker.SourceAccountLabel = p.resolveAccountLabel(ctx, sourceSeg.ProviderID, sourceAccountID)
 				marker.SourceHarnessKind = sourceSeg.HarnessKind
 				marker.SourceModelProvider = sourceSeg.ModelProvider
 				marker.SourceModelID = sourceSeg.ModelID
+				if strings.EqualFold(sourceSeg.ProviderID, targetSeg.ProviderID) && sourceAccountID != targetAccountID {
+					marker.Reason = corev1.ContinuationReason_CONTINUATION_REASON_RECIPIENT_CHANGED
+				}
 			}
 			committedFrame := &corev1.SessionServerFrame{
 				SessionId:       op.SessionID,
@@ -1725,6 +1747,7 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 		EffectiveCWD:           srcRec.EffectiveCWD,
 		HarnessKind:            target.HarnessKind,
 		ProviderID:             effectiveProviderID,
+		AccountID:              contracts.NormalizeAccountID(target.AccountID),
 		ExternalSessionID:      "",
 		ModelProvider:          target.ModelProvider,
 		ModelID:                target.ModelID,
@@ -1769,6 +1792,7 @@ func (p *DaemonCorePool) resolveContinuationTarget(
 	}
 	return resolver.ResolveContinuationTarget(ctx, contracts.ContinuationTargetSpec{
 		ProviderID:     strings.TrimSpace(targetRef.GetProviderId()),
+		AccountID:      strings.TrimSpace(targetRef.GetAccountId()),
 		HarnessKind:    targetRef.GetHarnessKind(),
 		ModelProvider:  strings.TrimSpace(targetRef.GetModelProvider()),
 		ModelID:        strings.TrimSpace(targetRef.GetModelId()),
@@ -1801,6 +1825,7 @@ func (p *DaemonCorePool) determineContinuationReason(
 	}
 	srcResolved, err := p.resolveContinuationTarget(ctx, src, &corev1.ContinuationTargetRef{
 		ProviderId:    srcProvider,
+		AccountId:     src.AccountID,
 		HarnessKind:   src.HarnessKind,
 		ModelProvider: src.ModelProvider,
 		ModelId:       src.ModelID,

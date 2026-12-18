@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -283,13 +284,17 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		}
 	}
 
+	effectiveProviderID := contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind)
+	effectiveAccountID := contracts.NormalizeAccountID(a.session.AccountID)
 	attached := &corev1.WatchAttachedEvent{
 		DeliveryQueue:       a.delivery.snapshot(),
 		DaemonEpoch:         a.daemonEpoch,
 		LatestSeq:           latestSeq,
 		ReplayFromSeq:       replayFrom,
 		HarnessKind:         a.session.HarnessKind,
-		ProviderId:          contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind),
+		ProviderId:          effectiveProviderID,
+		AccountId:           effectiveAccountID,
+		AccountLabel:        a.resolveAccountLabel(context.Background(), effectiveProviderID, effectiveAccountID),
 		HarnessCapabilities: a.capabilities(),
 		ActiveTurnId:        a.session.ActiveTurnID,
 		TurnStatus:          a.session.TurnStatus,

@@ -35,23 +35,32 @@ func (d *CodexDriver) ResolveContinuationTarget(
 ) (*contracts.ResolvedContinuationTarget, error) {
 	isoMode := resolveContinuationIsolationMode(cfg, spec.HarnessOptions)
 	hostRoot := resolveHostScope(deps)
+	accountID := contracts.NormalizeAccountID(spec.AccountID)
 	accountScope := strings.TrimSpace(os.Getenv("CODEX_HOME"))
 	if accountScope == "" {
 		accountScope = "default-codex-home"
+	}
+	if !contracts.IsDefaultAccountID(accountID) {
+		accountScope = "account:" + accountID
+	}
+	alias := strings.TrimSpace(spec.AccountLabel)
+	if alias == "" {
+		alias = "本机已登录账号"
 	}
 	nsKey := fmt.Sprintf("codex:%s:%s", shortDigest(hostRoot+"\x00"+isoMode), shortDigest(accountScope))
 	launchJSON := buildSanitizedContinuationLaunchJSON(spec.EffectiveCWD, spec.WorkspaceRoot, isoMode, "")
 
 	return &contracts.ResolvedContinuationTarget{
 		ProviderID:            "codex",
+		AccountID:             accountID,
 		HarnessKind:           corev1.HarnessKind_HARNESS_KIND_CODEX,
 		ModelProvider:         strings.TrimSpace(spec.ModelProvider),
 		ModelID:               strings.TrimSpace(spec.ModelID),
 		NamespaceKey:          nsKey,
-		AccountRef:            shortDigest(accountScope),
-		RecipientDisplayLabel: "Codex · 本机已登录账号",
+		AccountRef:            accountID,
+		RecipientDisplayLabel: fmt.Sprintf("Codex · %s", alias),
 		RecipientProvider:     "Codex",
-		RecipientAccountAlias: "本机已登录账号",
+		RecipientAccountAlias: alias,
 		RecipientFingerprint:  harness.ComputeRecipientFingerprint("codex", nsKey, spec.ModelProvider, accountScope),
 		ContextWindowTokens:   0, // 由运行期预检或模型目录元数据补充，绝不编造虚假定值
 		ReservedOutputTokens:  4096,
@@ -83,31 +92,44 @@ func (d *PiDriver) ResolveContinuationTarget(
 ) (*contracts.ResolvedContinuationTarget, error) {
 	isoMode := resolveContinuationIsolationMode(cfg, spec.HarnessOptions)
 	hostRoot := resolveHostScope(deps)
+	accountID := contracts.NormalizeAccountID(spec.AccountID)
 	modelProv := strings.TrimSpace(spec.ModelProvider)
 	accountScope := modelProv
 	if accountScope == "" {
 		accountScope = "default-pi-provider"
 	}
+	if !contracts.IsDefaultAccountID(accountID) {
+		accountScope = fmt.Sprintf("account:%s:%s", accountID, accountScope)
+	}
 	nsKey := fmt.Sprintf("pi:%s:%s", shortDigest(hostRoot+"\x00"+isoMode), shortDigest(accountScope))
 	launchJSON := buildSanitizedContinuationLaunchJSON(spec.EffectiveCWD, spec.WorkspaceRoot, isoMode, "")
 
+	alias := strings.TrimSpace(spec.AccountLabel)
+	if alias == "" {
+		alias = "本机配置"
+	}
 	providerLabel := "Pi"
-	displayLabel := "Pi · 本机配置"
+	displayLabel := fmt.Sprintf("Pi · %s", alias)
 	if modelProv != "" {
 		providerLabel = modelProv
-		displayLabel = fmt.Sprintf("Pi · %s", modelProv)
+		if !contracts.IsDefaultAccountID(accountID) {
+			displayLabel = fmt.Sprintf("Pi · %s (%s)", modelProv, alias)
+		} else {
+			displayLabel = fmt.Sprintf("Pi · %s", modelProv)
+		}
 	}
 
 	return &contracts.ResolvedContinuationTarget{
 		ProviderID:            "pi",
+		AccountID:             accountID,
 		HarnessKind:           corev1.HarnessKind_HARNESS_KIND_PI,
 		ModelProvider:         modelProv,
 		ModelID:               strings.TrimSpace(spec.ModelID),
 		NamespaceKey:          nsKey,
-		AccountRef:            shortDigest(accountScope),
+		AccountRef:            accountID,
 		RecipientDisplayLabel: displayLabel,
 		RecipientProvider:     providerLabel,
-		RecipientAccountAlias: "本机配置",
+		RecipientAccountAlias: alias,
 		RecipientFingerprint:  harness.ComputeRecipientFingerprint("pi", nsKey, modelProv, accountScope),
 		ContextWindowTokens:   0,
 		ReservedOutputTokens:  4096,
@@ -140,9 +162,18 @@ func (d *AntigravityDriver) ResolveContinuationTarget(
 	protoName := resolveAntigravityProtocol(cfg, spec.HarnessOptions)
 	isoMode := resolveContinuationIsolationMode(cfg, spec.HarnessOptions)
 	hostRoot := resolveHostScope(deps)
-	nsKey := fmt.Sprintf("antigravity:%s:%s", shortDigest(hostRoot+"\x00"+isoMode), shortDigest(protoName))
+	accountID := contracts.NormalizeAccountID(spec.AccountID)
+	accountScope := protoName
+	if !contracts.IsDefaultAccountID(accountID) {
+		accountScope = fmt.Sprintf("account:%s:%s", accountID, protoName)
+	}
+	nsKey := fmt.Sprintf("antigravity:%s:%s", shortDigest(hostRoot+"\x00"+isoMode), shortDigest(accountScope))
 	launchJSON := buildSanitizedContinuationLaunchJSON(spec.EffectiveCWD, spec.WorkspaceRoot, isoMode, protoName)
 
+	alias := strings.TrimSpace(spec.AccountLabel)
+	if alias == "" {
+		alias = "本机已登录账号"
+	}
 	isACP := protoName != antigravityProtocolStreamJSON
 	blocked := ""
 	if !isACP {
@@ -151,15 +182,16 @@ func (d *AntigravityDriver) ResolveContinuationTarget(
 
 	return &contracts.ResolvedContinuationTarget{
 		ProviderID:            "antigravity",
+		AccountID:             accountID,
 		HarnessKind:           corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
 		ModelProvider:         strings.TrimSpace(spec.ModelProvider),
 		ModelID:               strings.TrimSpace(spec.ModelID),
 		NamespaceKey:          nsKey,
-		AccountRef:            shortDigest(hostRoot + "\x00" + protoName),
-		RecipientDisplayLabel: "Antigravity · 本机已登录账号",
+		AccountRef:            accountID,
+		RecipientDisplayLabel: fmt.Sprintf("Antigravity · %s", alias),
 		RecipientProvider:     "Antigravity",
-		RecipientAccountAlias: "本机已登录账号",
-		RecipientFingerprint:  harness.ComputeRecipientFingerprint("antigravity", nsKey, spec.ModelProvider, protoName),
+		RecipientAccountAlias: alias,
+		RecipientFingerprint:  harness.ComputeRecipientFingerprint("antigravity", nsKey, spec.ModelProvider, accountScope),
 		ContextWindowTokens:   0,
 		ReservedOutputTokens:  4096,
 		SystemOverheadTokens:  2048,
@@ -191,9 +223,17 @@ func (d *ClaudeCodeDriver) ResolveContinuationTarget(
 ) (*contracts.ResolvedContinuationTarget, error) {
 	isoMode := resolveContinuationIsolationMode(cfg, spec.HarnessOptions)
 	hostRoot := resolveHostScope(deps)
+	accountID := contracts.NormalizeAccountID(spec.AccountID)
 	accountScope := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
 	if accountScope == "" {
 		accountScope = "default-claude-config"
+	}
+	if !contracts.IsDefaultAccountID(accountID) {
+		accountScope = "account:" + accountID
+	}
+	alias := strings.TrimSpace(spec.AccountLabel)
+	if alias == "" {
+		alias = "本机已登录账号"
 	}
 	nsKey := fmt.Sprintf("claude-code:%s:%s", shortDigest(hostRoot+"\x00"+isoMode), shortDigest(accountScope))
 	launchJSON := buildSanitizedContinuationLaunchJSON(spec.EffectiveCWD, spec.WorkspaceRoot, isoMode, "")
@@ -207,14 +247,15 @@ func (d *ClaudeCodeDriver) ResolveContinuationTarget(
 
 	return &contracts.ResolvedContinuationTarget{
 		ProviderID:            "claude-code",
+		AccountID:             accountID,
 		HarnessKind:           corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 		ModelProvider:         strings.TrimSpace(spec.ModelProvider),
 		ModelID:               strings.TrimSpace(spec.ModelID),
 		NamespaceKey:          nsKey,
-		AccountRef:            shortDigest(accountScope),
-		RecipientDisplayLabel: "Claude Code · 本机已登录账号",
+		AccountRef:            accountID,
+		RecipientDisplayLabel: fmt.Sprintf("Claude Code · %s", alias),
 		RecipientProvider:     "Claude Code",
-		RecipientAccountAlias: "本机已登录账号",
+		RecipientAccountAlias: alias,
 		RecipientFingerprint:  harness.ComputeRecipientFingerprint("claude-code", nsKey, spec.ModelProvider, accountScope),
 		ContextWindowTokens:   0,
 		ReservedOutputTokens:  4096,

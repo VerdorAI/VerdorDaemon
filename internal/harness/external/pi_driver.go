@@ -174,7 +174,7 @@ func (d *PiDriver) Open(
 
 	var isoProfile *PiIsolationProfile
 	hasFallbackMCP := false
-	if isoBuilder != nil && isoMode == contracts.HarnessIsolationModeVerdorManaged {
+	if isoBuilder != nil && (isoMode == contracts.HarnessIsolationModeVerdorManaged || isManagedNonDefaultAccount(opts.AccountRuntime)) {
 		useFallbackMCP := !bridgeAttempted && opts.MCPBridge != nil && strings.TrimSpace(opts.MCPBridge.EndpointURL) != ""
 		hasFallbackMCP = useFallbackMCP
 		isoProfile, err = isoBuilder.BuildPiProfile(PiProfileOptions{
@@ -184,6 +184,7 @@ func (d *PiDriver) Open(
 			AllowExtensionsRaw: piOptionString("allow_extensions", opts, cfg),
 			MCPBridge:          opts.MCPBridge,
 			UseFallbackMCPFile: useFallbackMCP,
+			Account:            opts.AccountRuntime,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("pi open: isolation profile: %w", err)
@@ -567,8 +568,10 @@ func buildPiEnv(
 	bridgeAttempted bool,
 ) ([]string, error) {
 	env := enrichedProcessEnv(nil, filepath.Dir(binaryPath))
-	if isoProfile != nil && isoProfile.Mode == contracts.HarnessIsolationModeVerdorManaged && isoProfile.ProfileDir != "" {
+	if isoProfile != nil && isoProfile.ProfileDir != "" && (isoProfile.Mode == contracts.HarnessIsolationModeVerdorManaged || isManagedNonDefaultAccount(opts.AccountRuntime)) {
 		env = setProcessEnvKey(env, "PI_CODING_AGENT_DIR", isoProfile.ProfileDir)
+	} else if isManagedNonDefaultAccount(opts.AccountRuntime) {
+		env = setProcessEnvKey(env, "PI_CODING_AGENT_DIR", strings.TrimSpace(opts.AccountRuntime.IsolatedDir))
 	} else if resolveIsolationMode(opts.IsolationMode, cfg) != contracts.HarnessIsolationModePassthrough && piOptionBool("isolate_agent_dir", opts, cfg) {
 		agentDir := filepath.Join(daemonDir, "harnesses", "pi", "agent")
 		if err := os.MkdirAll(agentDir, 0o700); err != nil {
@@ -576,6 +579,7 @@ func buildPiEnv(
 		}
 		env = setProcessEnvKey(env, "PI_CODING_AGENT_DIR", agentDir)
 	}
+	env = applyAccountEnv(env, opts.AccountRuntime)
 	if projectID := strings.TrimSpace(opts.ProjectID); projectID != "" {
 		env = setProcessEnvKey(env, "VERDOR_PROJECT_ID", projectID)
 	}

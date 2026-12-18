@@ -480,6 +480,7 @@ type WarmupHarnessRequest struct {
 	ForceRefresh   bool                   `protobuf:"varint,2,opt,name=force_refresh,json=forceRefresh,proto3" json:"force_refresh,omitempty"`
 	HarnessOptions map[string]string      `protobuf:"bytes,3,rep,name=harness_options,json=harnessOptions,proto3" json:"harness_options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	ProviderId     string                 `protobuf:"bytes,4,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	AccountId      string                 `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -542,6 +543,13 @@ func (x *WarmupHarnessRequest) GetProviderId() string {
 	return ""
 }
 
+func (x *WarmupHarnessRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
 type WarmupHarnessResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	HarnessKind   HarnessKind            `protobuf:"varint,1,opt,name=harness_kind,json=harnessKind,proto3,enum=verdor.core.v1.HarnessKind" json:"harness_kind,omitempty"`
@@ -552,6 +560,7 @@ type WarmupHarnessResponse struct {
 	FromCache     bool                   `protobuf:"varint,6,opt,name=from_cache,json=fromCache,proto3" json:"from_cache,omitempty"`
 	ProviderId    string                 `protobuf:"bytes,7,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
 	AuthMethods   []*HarnessAuthMethod   `protobuf:"bytes,8,rep,name=auth_methods,json=authMethods,proto3" json:"auth_methods,omitempty"`
+	AccountId     string                 `protobuf:"bytes,9,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -642,10 +651,18 @@ func (x *WarmupHarnessResponse) GetAuthMethods() []*HarnessAuthMethod {
 	return nil
 }
 
+func (x *WarmupHarnessResponse) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
 type StartHarnessAuthRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
 	MethodId      string                 `protobuf:"bytes,2,opt,name=method_id,json=methodId,proto3" json:"method_id,omitempty"`
+	AccountId     string                 `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -694,18 +711,29 @@ func (x *StartHarnessAuthRequest) GetMethodId() string {
 	return ""
 }
 
+func (x *StartHarnessAuthRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
 type StartHarnessAuthResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
-	Stage         HarnessAuthStage       `protobuf:"varint,2,opt,name=stage,proto3,enum=verdor.core.v1.HarnessAuthStage" json:"stage,omitempty"`
-	MethodType    string                 `protobuf:"bytes,3,opt,name=method_type,json=methodType,proto3" json:"method_type,omitempty"`
-	Completed     bool                   `protobuf:"varint,4,opt,name=completed,proto3" json:"completed,omitempty"`
-	AuthUrl       string                 `protobuf:"bytes,5,opt,name=auth_url,json=authUrl,proto3" json:"auth_url,omitempty"`
-	PtyTaskId     string                 `protobuf:"bytes,6,opt,name=pty_task_id,json=ptyTaskId,proto3" json:"pty_task_id,omitempty"`
-	Message       string                 `protobuf:"bytes,7,opt,name=message,proto3" json:"message,omitempty"`
-	ErrorCode     string                 `protobuf:"bytes,8,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId              string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	Stage                   HarnessAuthStage       `protobuf:"varint,2,opt,name=stage,proto3,enum=verdor.core.v1.HarnessAuthStage" json:"stage,omitempty"`
+	MethodType              string                 `protobuf:"bytes,3,opt,name=method_type,json=methodType,proto3" json:"method_type,omitempty"`
+	Completed               bool                   `protobuf:"varint,4,opt,name=completed,proto3" json:"completed,omitempty"`
+	AuthUrl                 string                 `protobuf:"bytes,5,opt,name=auth_url,json=authUrl,proto3" json:"auth_url,omitempty"`
+	PtyTaskId               string                 `protobuf:"bytes,6,opt,name=pty_task_id,json=ptyTaskId,proto3" json:"pty_task_id,omitempty"`
+	Message                 string                 `protobuf:"bytes,7,opt,name=message,proto3" json:"message,omitempty"`
+	ErrorCode               string                 `protobuf:"bytes,8,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	AccountId               string                 `protobuf:"bytes,9,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	MaskedIdentity          string                 `protobuf:"bytes,10,opt,name=masked_identity,json=maskedIdentity,proto3" json:"masked_identity,omitempty"`
+	PlanLabel               string                 `protobuf:"bytes,11,opt,name=plan_label,json=planLabel,proto3" json:"plan_label,omitempty"`
+	DuplicateOfAccountLabel string                 `protobuf:"bytes,12,opt,name=duplicate_of_account_label,json=duplicateOfAccountLabel,proto3" json:"duplicate_of_account_label,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *StartHarnessAuthResponse) Reset() {
@@ -794,9 +822,38 @@ func (x *StartHarnessAuthResponse) GetErrorCode() string {
 	return ""
 }
 
+func (x *StartHarnessAuthResponse) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *StartHarnessAuthResponse) GetMaskedIdentity() string {
+	if x != nil {
+		return x.MaskedIdentity
+	}
+	return ""
+}
+
+func (x *StartHarnessAuthResponse) GetPlanLabel() string {
+	if x != nil {
+		return x.PlanLabel
+	}
+	return ""
+}
+
+func (x *StartHarnessAuthResponse) GetDuplicateOfAccountLabel() string {
+	if x != nil {
+		return x.DuplicateOfAccountLabel
+	}
+	return ""
+}
+
 type LogoutHarnessRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -838,11 +895,19 @@ func (x *LogoutHarnessRequest) GetProviderId() string {
 	return ""
 }
 
+func (x *LogoutHarnessRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
 type LogoutHarnessResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
 	LoggedOut     bool                   `protobuf:"varint,2,opt,name=logged_out,json=loggedOut,proto3" json:"logged_out,omitempty"`
 	Message       string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	AccountId     string                 `protobuf:"bytes,4,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -894,6 +959,13 @@ func (x *LogoutHarnessResponse) GetLoggedOut() bool {
 func (x *LogoutHarnessResponse) GetMessage() string {
 	if x != nil {
 		return x.Message
+	}
+	return ""
+}
+
+func (x *LogoutHarnessResponse) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
 	}
 	return ""
 }
@@ -1059,10 +1131,11 @@ func (x *InstallHarnessResponse) GetErrorCode() string {
 }
 
 type UninstallHarnessRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId            string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	MigrateConfigToSystem bool                   `protobuf:"varint,2,opt,name=migrate_config_to_system,json=migrateConfigToSystem,proto3" json:"migrate_config_to_system,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *UninstallHarnessRequest) Reset() {
@@ -1102,14 +1175,24 @@ func (x *UninstallHarnessRequest) GetProviderId() string {
 	return ""
 }
 
+func (x *UninstallHarnessRequest) GetMigrateConfigToSystem() bool {
+	if x != nil {
+		return x.MigrateConfigToSystem
+	}
+	return false
+}
+
 type UninstallHarnessResponse struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ProviderId     string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
-	Uninstalled    bool                   `protobuf:"varint,2,opt,name=uninstalled,proto3" json:"uninstalled,omitempty"`
-	FallbackSource string                 `protobuf:"bytes,3,opt,name=fallback_source,json=fallbackSource,proto3" json:"fallback_source,omitempty"`
-	Message        string                 `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	ProviderId         string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
+	Uninstalled        bool                   `protobuf:"varint,2,opt,name=uninstalled,proto3" json:"uninstalled,omitempty"`
+	FallbackSource     string                 `protobuf:"bytes,3,opt,name=fallback_source,json=fallbackSource,proto3" json:"fallback_source,omitempty"`
+	Message            string                 `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	ConfigMigrated     bool                   `protobuf:"varint,5,opt,name=config_migrated,json=configMigrated,proto3" json:"config_migrated,omitempty"`
+	MigratedFields     []string               `protobuf:"bytes,6,rep,name=migrated_fields,json=migratedFields,proto3" json:"migrated_fields,omitempty"`
+	RequiresReauthHint bool                   `protobuf:"varint,7,opt,name=requires_reauth_hint,json=requiresReauthHint,proto3" json:"requires_reauth_hint,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *UninstallHarnessResponse) Reset() {
@@ -1168,6 +1251,27 @@ func (x *UninstallHarnessResponse) GetMessage() string {
 		return x.Message
 	}
 	return ""
+}
+
+func (x *UninstallHarnessResponse) GetConfigMigrated() bool {
+	if x != nil {
+		return x.ConfigMigrated
+	}
+	return false
+}
+
+func (x *UninstallHarnessResponse) GetMigratedFields() []string {
+	if x != nil {
+		return x.MigratedFields
+	}
+	return nil
+}
+
+func (x *UninstallHarnessResponse) GetRequiresReauthHint() bool {
+	if x != nil {
+		return x.RequiresReauthHint
+	}
+	return false
 }
 
 type CheckHarnessCatalogUpdatesRequest struct {
@@ -1777,16 +1881,18 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"forceProbe\x12>\n" +
 	"\x1bexclude_unavailable_catalog\x18\x02 \x01(\bR\x19excludeUnavailableCatalog\"R\n" +
 	"\x15ListHarnessesResponse\x129\n" +
-	"\tharnesses\x18\x01 \x03(\v2\x1b.verdor.core.v1.HarnessInfoR\tharnesses\"\xc2\x02\n" +
+	"\tharnesses\x18\x01 \x03(\v2\x1b.verdor.core.v1.HarnessInfoR\tharnesses\"\xe1\x02\n" +
 	"\x14WarmupHarnessRequest\x12>\n" +
 	"\fharness_kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\vharnessKind\x12#\n" +
 	"\rforce_refresh\x18\x02 \x01(\bR\fforceRefresh\x12a\n" +
 	"\x0fharness_options\x18\x03 \x03(\v28.verdor.core.v1.WarmupHarnessRequest.HarnessOptionsEntryR\x0eharnessOptions\x12\x1f\n" +
 	"\vprovider_id\x18\x04 \x01(\tR\n" +
-	"providerId\x1aA\n" +
+	"providerId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x05 \x01(\tR\taccountId\x1aA\n" +
 	"\x13HarnessOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x89\x03\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa8\x03\n" +
 	"\x15WarmupHarnessResponse\x12>\n" +
 	"\fharness_kind\x18\x01 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\vharnessKind\x12\x14\n" +
 	"\x05ready\x18\x02 \x01(\bR\x05ready\x12#\n" +
@@ -1797,11 +1903,15 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"from_cache\x18\x06 \x01(\bR\tfromCache\x12\x1f\n" +
 	"\vprovider_id\x18\a \x01(\tR\n" +
 	"providerId\x12D\n" +
-	"\fauth_methods\x18\b \x03(\v2!.verdor.core.v1.HarnessAuthMethodR\vauthMethods\"W\n" +
+	"\fauth_methods\x18\b \x03(\v2!.verdor.core.v1.HarnessAuthMethodR\vauthMethods\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\t \x01(\tR\taccountId\"v\n" +
 	"\x17StartHarnessAuthRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12\x1b\n" +
-	"\tmethod_id\x18\x02 \x01(\tR\bmethodId\"\xa6\x02\n" +
+	"\tmethod_id\x18\x02 \x01(\tR\bmethodId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x03 \x01(\tR\taccountId\"\xca\x03\n" +
 	"\x18StartHarnessAuthResponse\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x126\n" +
@@ -1813,16 +1923,27 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\vpty_task_id\x18\x06 \x01(\tR\tptyTaskId\x12\x18\n" +
 	"\amessage\x18\a \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\b \x01(\tR\terrorCode\"7\n" +
+	"error_code\x18\b \x01(\tR\terrorCode\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\t \x01(\tR\taccountId\x12'\n" +
+	"\x0fmasked_identity\x18\n" +
+	" \x01(\tR\x0emaskedIdentity\x12\x1d\n" +
+	"\n" +
+	"plan_label\x18\v \x01(\tR\tplanLabel\x12;\n" +
+	"\x1aduplicate_of_account_label\x18\f \x01(\tR\x17duplicateOfAccountLabel\"V\n" +
 	"\x14LogoutHarnessRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
-	"providerId\"q\n" +
+	"providerId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\"\x90\x01\n" +
 	"\x15LogoutHarnessResponse\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12\x1d\n" +
 	"\n" +
 	"logged_out\x18\x02 \x01(\bR\tloggedOut\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\x8c\x01\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x04 \x01(\tR\taccountId\"\x8c\x01\n" +
 	"\x15InstallHarnessRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12'\n" +
@@ -1839,16 +1960,20 @@ const file_verdor_core_v1_node_proto_rawDesc = "" +
 	"\x0etarget_version\x18\x06 \x01(\tR\rtargetVersion\x12\x18\n" +
 	"\amessage\x18\a \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\b \x01(\tR\terrorCode\":\n" +
+	"error_code\x18\b \x01(\tR\terrorCode\"s\n" +
 	"\x17UninstallHarnessRequest\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
-	"providerId\"\xa0\x01\n" +
+	"providerId\x127\n" +
+	"\x18migrate_config_to_system\x18\x02 \x01(\bR\x15migrateConfigToSystem\"\xa4\x02\n" +
 	"\x18UninstallHarnessResponse\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12 \n" +
 	"\vuninstalled\x18\x02 \x01(\bR\vuninstalled\x12'\n" +
 	"\x0ffallback_source\x18\x03 \x01(\tR\x0efallbackSource\x12\x18\n" +
-	"\amessage\x18\x04 \x01(\tR\amessage\"H\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\x12'\n" +
+	"\x0fconfig_migrated\x18\x05 \x01(\bR\x0econfigMigrated\x12'\n" +
+	"\x0fmigrated_fields\x18\x06 \x03(\tR\x0emigratedFields\x120\n" +
+	"\x14requires_reauth_hint\x18\a \x01(\bR\x12requiresReauthHint\"H\n" +
 	"!CheckHarnessCatalogUpdatesRequest\x12#\n" +
 	"\rforce_refresh\x18\x01 \x01(\bR\fforceRefresh\"\xfa\x01\n" +
 	"\x1aHarnessCatalogVersionEntry\x12\x1f\n" +

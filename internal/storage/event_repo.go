@@ -518,6 +518,7 @@ func (s *SQLiteStore) appendEventTxLocked(
 	var (
 		latestSeq           int64
 		sessionProviderID   string
+		sessionAccountID    string
 		sessionHarnessKind  int32
 		sessionModelProv    string
 		sessionModelID      string
@@ -525,10 +526,11 @@ func (s *SQLiteStore) appendEventTxLocked(
 		sessionActiveTurnID string
 	)
 	err = tx.QueryRowContext(ctx, `
-SELECT latest_seq, provider_id, harness_kind, model_provider, model_id, project_id, active_turn_id
+SELECT latest_seq, provider_id, account_id, harness_kind, model_provider, model_id, project_id, active_turn_id
 FROM sessions WHERE session_id = ?`, sessionID).Scan(
 		&latestSeq,
 		&sessionProviderID,
+		&sessionAccountID,
 		&sessionHarnessKind,
 		&sessionModelProv,
 		&sessionModelID,
@@ -751,6 +753,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			rawUsageProvider = strings.TrimSpace(*statusUpdate.SegmentProviderID)
 		}
 		effectiveProvider := contracts.ResolveEffectiveProviderID(rawUsageProvider, usageHarnessKind)
+		rawUsageAccount := sessionAccountID
+		if statusUpdate.SegmentAccountID != nil && strings.TrimSpace(*statusUpdate.SegmentAccountID) != "" {
+			rawUsageAccount = strings.TrimSpace(*statusUpdate.SegmentAccountID)
+		}
+		effectiveAccount := contracts.NormalizeAccountID(rawUsageAccount)
 		costUSD := statusUpdate.UsageDelta.CostUSD
 		if costUSD < 0 {
 			costUSD = 0
@@ -763,6 +770,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			SessionID:        sessionID,
 			TurnID:           turnID,
 			ProviderID:       effectiveProvider,
+			AccountID:        effectiveAccount,
 			HarnessKind:      usageHarnessKind,
 			ModelProvider:    modelProv,
 			ModelID:          modelID,

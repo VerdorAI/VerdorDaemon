@@ -44,6 +44,29 @@ func (r *Registry) ResolveContinuationTarget(
 	spec.HarnessKind = drv.Kind()
 	deps := r.Deps()
 
+	// 解析目标账号（design/0068）：空账号自动回落引擎默认账号；显式指定被禁用或不存在的账号直接阻断。
+	resolvedAccountID := strings.TrimSpace(spec.AccountID)
+	resolvedAccountLabel := strings.TrimSpace(spec.AccountLabel)
+	if acctMgr, ok := deps.Config.(contracts.HarnessAccountConfigManager); ok && acctMgr != nil {
+		if resolvedAccountID == "" {
+			if defID, _, defErr := acctMgr.ListHarnessAccounts(ctx, resolvedPID); defErr == nil {
+				resolvedAccountID = defID
+			}
+		}
+		resolvedAccountID = contracts.NormalizeAccountID(resolvedAccountID)
+		runtimeAcct, rErr := acctMgr.ResolveHarnessAccountRuntime(ctx, resolvedPID, resolvedAccountID)
+		if rErr != nil {
+			return nil, fmt.Errorf("resolve continuation target account %s/%s: %w", resolvedPID, resolvedAccountID, rErr)
+		}
+		if runtimeAcct != nil && strings.TrimSpace(runtimeAcct.Label) != "" {
+			resolvedAccountLabel = strings.TrimSpace(runtimeAcct.Label)
+		}
+	} else {
+		resolvedAccountID = contracts.NormalizeAccountID(resolvedAccountID)
+	}
+	spec.AccountID = resolvedAccountID
+	spec.AccountLabel = resolvedAccountLabel
+
 	if cd, ok := drv.(ContinuationDriver); ok {
 		resolved, err := cd.ResolveContinuationTarget(ctx, spec, cfgEntry, deps)
 		if err != nil {
@@ -52,6 +75,9 @@ func (r *Registry) ResolveContinuationTarget(
 		if resolved != nil {
 			if strings.TrimSpace(resolved.ProviderID) == "" {
 				resolved.ProviderID = resolvedPID
+			}
+			if strings.TrimSpace(resolved.AccountID) == "" {
+				resolved.AccountID = resolvedAccountID
 			}
 			if resolved.HarnessKind == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
 				resolved.HarnessKind = drv.Kind()
@@ -72,16 +98,19 @@ func (r *Registry) ResolveContinuationTarget(
 	}
 
 	// 未实现 ContinuationDriver 的驱动（含尚未验证的精选 ACP）：仅支持只读预览，拒绝跨渠道接续。
-	nsKey := DefaultNamespaceKey(resolvedPID, drv.Kind(), "", "")
+	nsKey := DefaultNamespaceKey(resolvedPID, drv.Kind(), resolvedAccountID, "")
 	return &contracts.ResolvedContinuationTarget{
 		ProviderID:            resolvedPID,
+		AccountID:             resolvedAccountID,
 		HarnessKind:           drv.Kind(),
 		ModelProvider:         strings.TrimSpace(spec.ModelProvider),
 		ModelID:               strings.TrimSpace(spec.ModelID),
 		NamespaceKey:          nsKey,
+		AccountRef:            resolvedAccountID,
 		RecipientDisplayLabel: resolvedPID,
 		RecipientProvider:     resolvedPID,
-		RecipientFingerprint:  ComputeRecipientFingerprint(resolvedPID, nsKey, spec.ModelProvider, ""),
+		RecipientAccountAlias: resolvedAccountLabel,
+		RecipientFingerprint:  ComputeRecipientFingerprint(resolvedPID, nsKey, spec.ModelProvider, resolvedAccountID),
 		SupportsContinuation:  false,
 		BlockedReason:         "该智能体尚未启用对话内跨渠道接续，请使用新建对话。",
 	}, nil

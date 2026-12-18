@@ -106,6 +106,7 @@ type TurnSegmentRecord struct {
 	TurnID        string
 	SegmentID     uint64
 	ProviderID    string
+	AccountID     string
 	HarnessKind   corev1.HarnessKind
 	ModelProvider string
 	ModelID       string
@@ -166,10 +167,14 @@ type ContinuationMarkerRecord struct {
 	Reason                  corev1.ContinuationReason
 	Mode                    corev1.ContinuationMode
 	SourceProviderID        string
+	SourceAccountID         string
+	SourceAccountLabel      string
 	SourceHarnessKind       corev1.HarnessKind
 	SourceModelProvider     string
 	SourceModelID           string
 	TargetProviderID        string
+	TargetAccountID         string
+	TargetAccountLabel      string
 	TargetHarnessKind       corev1.HarnessKind
 	TargetModelProvider     string
 	TargetModelID           string
@@ -199,10 +204,14 @@ func (m *ContinuationMarkerRecord) ToProto() *corev1.ContinuationMarker {
 		Reason:                  m.Reason,
 		Mode:                    m.Mode,
 		SourceProviderId:        m.SourceProviderID,
+		SourceAccountId:         m.SourceAccountID,
+		SourceAccountLabel:      m.SourceAccountLabel,
 		SourceHarnessKind:       m.SourceHarnessKind,
 		SourceModelProvider:     m.SourceModelProvider,
 		SourceModelId:           m.SourceModelID,
 		TargetProviderId:        m.TargetProviderID,
+		TargetAccountId:         m.TargetAccountID,
+		TargetAccountLabel:      m.TargetAccountLabel,
 		TargetHarnessKind:       m.TargetHarnessKind,
 		TargetModelProvider:     m.TargetModelProvider,
 		TargetModelId:           m.TargetModelID,
@@ -350,6 +359,8 @@ type ContinuationStore interface {
 // ContinuationTargetSpec 描述待解析的目标渠道、模型与会话上下文。
 type ContinuationTargetSpec struct {
 	ProviderID     string
+	AccountID      string // 可选目标账号 ID（design/0068，空串由 Registry 解析为该引擎默认账号）
+	AccountLabel   string // 可选目标账号展示别名（由 Registry 从配置水合）
 	HarnessKind    corev1.HarnessKind
 	ModelProvider  string
 	ModelID        string
@@ -361,6 +372,7 @@ type ContinuationTargetSpec struct {
 // ResolvedContinuationTarget 描述驱动解析后的目标接收方、稳定命名空间键与窗口预算。
 type ResolvedContinuationTarget struct {
 	ProviderID            string
+	AccountID             string // 规范化后的目标账号 ID（design/0068，默认账号为 "default"）
 	HarnessKind           corev1.HarnessKind
 	ModelProvider         string
 	ModelID               string

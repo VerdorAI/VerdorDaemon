@@ -96,6 +96,14 @@ func (d *CodexDriver) InvalidatePool() {
 	d.muxPool().InvalidateAll()
 }
 
+// InvalidateAccountPool 仅精准驱逐归属指定 accountID 的 Codex 复用连接桶，绝不波及同引擎其他账号（design/0068）。
+func (d *CodexDriver) InvalidateAccountPool(accountID string) {
+	if d == nil {
+		return
+	}
+	d.muxPool().InvalidateAccount(accountID)
+}
+
 // ClosePool 优雅关闭 Codex 共享连接池内的全部子进程。
 func (d *CodexDriver) ClosePool(ctx context.Context) error {
 	if d == nil {
@@ -217,6 +225,17 @@ func (d *CodexDriver) Warmup(
 	opts map[string]string,
 	deps harness.DriverDeps,
 ) (*contracts.WarmupResult, error) {
+	return d.WarmupAccount(ctx, cfg, opts, nil, deps)
+}
+
+// WarmupAccount 在指定账号隔离上下文中轻量预热 Codex 实时模型与认证态（design/0068）。
+func (d *CodexDriver) WarmupAccount(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+	account *contracts.ResolvedHarnessAccount,
+	deps harness.DriverDeps,
+) (*contracts.WarmupResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -225,6 +244,7 @@ func (d *CodexDriver) Warmup(
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_CODEX,
 			ProviderID:   "codex",
+			AccountID:    effectiveAccountID("", account),
 			Ready:        false,
 			ErrorMessage: err.Error(),
 		}, nil
@@ -239,7 +259,17 @@ func (d *CodexDriver) Warmup(
 	isoMode := resolveIsolationMode(optionValue(opts, "isolation_mode"), cfg)
 	isoBuilder := NewIsolationProfileBuilderFromConfig(deps.Config)
 	var isoProfile *CodexIsolationProfile
-	if isoBuilder != nil && isoMode == contracts.HarnessIsolationModeVerdorManaged {
+	if isManagedNonDefaultAccount(account) {
+		if isoBuilder != nil {
+			isoProfile, err = isoBuilder.BuildCodexProfile(CodexProfileOptions{
+				IsolationMode: isoMode,
+				Account:       account,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("codex warmup: build account isolation profile: %w", err)
+			}
+		}
+	} else if isoBuilder != nil && isoMode == contracts.HarnessIsolationModeVerdorManaged {
 		isoProfile, err = isoBuilder.BuildCodexProfile(CodexProfileOptions{
 			IsolationMode: isoMode,
 			CustomHomeDir: filepath.Join(warmupDir, "codex-home"),
@@ -250,7 +280,7 @@ func (d *CodexDriver) Warmup(
 	}
 
 	args := buildCodexAppServerArgs(isoProfile, cfg, opts)
-	env := buildCodexProcessEnv(binaryPath, isoProfile, cfg, opts, nil)
+	env := applyAccountEnv(buildCodexProcessEnv(binaryPath, isoProfile, cfg, opts, nil), account)
 
 	initCtx, cancel := context.WithTimeout(ctx, codexWarmupTimeout)
 	defer cancel()
@@ -267,6 +297,7 @@ func (d *CodexDriver) Warmup(
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_CODEX,
 			ProviderID:   "codex",
+			AccountID:    effectiveAccountID("", account),
 			Ready:        false,
 			ErrorMessage: err.Error(),
 		}, nil
@@ -278,6 +309,7 @@ func (d *CodexDriver) Warmup(
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_CODEX,
 			ProviderID:   "codex",
+			AccountID:    effectiveAccountID("", account),
 			Ready:        false,
 			ErrorMessage: fmt.Sprintf("codex model/list failed: %v", err),
 		}, nil
@@ -287,10 +319,15 @@ func (d *CodexDriver) Warmup(
 	if accRaw, accErr := conn.call(initCtx, "account/read", codexGetAccountParams{RefreshToken: false}); accErr == nil && len(accRaw) > 0 {
 		_ = json.Unmarshal(accRaw, &accResp)
 	}
-	if codexTokenUsageChangedAccountNeedsAuth(&accResp) && !hasCodexCredentialsInConfig(cfg, opts) {
+	hasAccountCreds := hasCodexAccountEnvCredentials(account)
+	if !isManagedNonDefaultAccount(account) {
+		hasAccountCreds = hasAccountCreds || hasCodexCredentialsInConfig(cfg, opts)
+	}
+	if codexTokenUsageChangedAccountNeedsAuth(&accResp) && !hasAccountCreds {
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_CODEX,
 			ProviderID:   "codex",
+			AccountID:    effectiveAccountID("", account),
 			Ready:        false,
 			AuthRequired: true,
 			ErrorMessage: codexAuthRequiredHint(),
@@ -305,6 +342,7 @@ func (d *CodexDriver) Warmup(
 	return &contracts.WarmupResult{
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CODEX,
 		ProviderID:    "codex",
+		AccountID:     effectiveAccountID("", account),
 		Ready:         true,
 		ConfigOptions: configOpts,
 	}, nil
@@ -344,6 +382,7 @@ func (d *CodexDriver) Open(
 		isoProfile, err = isoBuilder.BuildCodexProfile(CodexProfileOptions{
 			IsolationMode: isoMode,
 			MCPBridge:     opts.MCPBridge,
+			Account:       opts.AccountRuntime,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("codex open: isolation profile: %w", err)
@@ -367,12 +406,13 @@ func (d *CodexDriver) Open(
 	verdorMode, approvalPolicy, sandboxMode, _ := mapVerdorModeToCodex(initialMode, writableRoots)
 
 	args := buildCodexAppServerArgs(isoProfile, cfg, opts.HarnessOptions)
-	env := buildCodexProcessEnv(binaryPath, isoProfile, cfg, opts.HarnessOptions, opts.MCPBridge)
+	env := applyAccountEnv(buildCodexProcessEnv(binaryPath, isoProfile, cfg, opts.HarnessOptions, opts.MCPBridge), opts.AccountRuntime)
 	codexHome := ""
 	if isoProfile != nil {
 		codexHome = isoProfile.CodexHomeDir
 	}
-	bucketKey := buildCodexBucketKey(binaryPath, isoMode, codexHome, opts.MCPBridge, sandboxMode, args, env)
+	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
+	bucketKey := buildCodexBucketKey(accountID, binaryPath, isoMode, codexHome, opts.MCPBridge, sandboxMode, args, env)
 
 	sup := deps.Supervisor
 	if sup == nil {
@@ -488,6 +528,17 @@ func (d *CodexDriver) ProbeQuota(
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (*corev1.ProviderQuotaSnapshot, error) {
+	return d.ProbeAccountQuota(ctx, cfg, nil, deps)
+}
+
+// ProbeAccountQuota 实现 [harness.AccountQuotaProbeDriver]，在目标账号独立 CODEX_HOME 上下文中读取订阅配额，
+// 严格按 (accountID, codexHome) 匹配池内热连接，绝不跨账号串号（design/0068）。
+func (d *CodexDriver) ProbeAccountQuota(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	account *contracts.ResolvedHarnessAccount,
+	deps harness.DriverDeps,
+) (*corev1.ProviderQuotaSnapshot, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -496,35 +547,65 @@ func (d *CodexDriver) ProbeQuota(
 	}
 
 	now := time.Now().UnixMilli()
-	localMeta := inspectCodexLocalAuth(cfg, deps)
+	accountID := effectiveAccountID("", account)
+	managedNonDefault := isManagedNonDefaultAccount(account)
 
-	if !localMeta.hasChatGPTSession && (localMeta.hasAPIKey || hasCodexCredentialsInConfig(cfg, nil)) {
-		return &corev1.ProviderQuotaSnapshot{
-			ProviderId:      "codex",
-			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
-			DisplayName:     "Codex",
-			IconKey:         "codex",
-			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
-			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
-			PlanLabel:       "API Key",
-			MaskedAccount:   localMeta.maskedEmail,
-			DataSource:      "local",
-			FetchedAtUnixMs: now,
-			StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
-		}, nil
+	var (
+		localMeta codexLocalAuthMeta
+		codexHome string
+	)
+	if managedNonDefault {
+		codexHome = strings.TrimSpace(account.IsolatedDir)
+		localMeta = inspectCodexLocalAuthInDir(codexHome)
+		if account.AuthMode == contracts.HarnessAccountAuthModeEnvProfile || (!localMeta.hasChatGPTSession && hasCodexAccountEnvCredentials(account)) {
+			return &corev1.ProviderQuotaSnapshot{
+				ProviderId:      "codex",
+				AccountId:       accountID,
+				AccountLabel:    account.Label,
+				HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+				DisplayName:     "Codex",
+				IconKey:         "codex",
+				AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+				SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
+				FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+				PlanLabel:       "API Key",
+				MaskedAccount:   localMeta.maskedEmail,
+				DataSource:      "local",
+				FetchedAtUnixMs: now,
+				StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+			}, nil
+		}
+	} else {
+		localMeta = inspectCodexLocalAuth(cfg, deps)
+		if !localMeta.hasChatGPTSession && (localMeta.hasAPIKey || hasCodexCredentialsInConfig(cfg, nil)) {
+			return &corev1.ProviderQuotaSnapshot{
+				ProviderId:      "codex",
+				AccountId:       accountID,
+				HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+				DisplayName:     "Codex",
+				IconKey:         "codex",
+				AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+				SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
+				FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+				PlanLabel:       "API Key",
+				MaskedAccount:   localMeta.maskedEmail,
+				DataSource:      "local",
+				FetchedAtUnixMs: now,
+				StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+			}, nil
+		}
 	}
 
 	if d != nil {
-		if live := d.muxPool().anyLiveConn(); live != nil {
+		if live := d.muxPool().liveConnForAccount(accountID, codexHome); live != nil {
 			if snap := probeCodexRateLimitsFromConn(ctx, live, localMeta, now); snap != nil {
+				snap.AccountId = accountID
 				return snap, nil
 			}
 		}
-		// 无活跃热会话时，按 design/0066 短命拉起同认证环境 `codex app-server --stdio`，
-		// 仅执行 initialize → account/rateLimits/read 并立即优雅回收，绝不创建线程或回合。
 		if localMeta.hasChatGPTSession {
-			if snap, ok := d.probeCodexRateLimitsShortLived(ctx, cfg, deps, localMeta, now); ok && snap != nil {
+			if snap, ok := d.probeCodexRateLimitsShortLivedAccount(ctx, cfg, account, codexHome, deps, localMeta, now); ok && snap != nil {
+				snap.AccountId = accountID
 				return snap, nil
 			}
 		}
@@ -533,6 +614,7 @@ func (d *CodexDriver) ProbeQuota(
 	if localMeta.hasChatGPTSession {
 		return &corev1.ProviderQuotaSnapshot{
 			ProviderId:      "codex",
+			AccountId:       accountID,
 			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
 			DisplayName:     "Codex",
 			IconKey:         "codex",
@@ -550,6 +632,7 @@ func (d *CodexDriver) ProbeQuota(
 
 	return &corev1.ProviderQuotaSnapshot{
 		ProviderId:      "codex",
+		AccountId:       accountID,
 		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
 		DisplayName:     "Codex",
 		IconKey:         "codex",
@@ -657,6 +740,18 @@ func (d *CodexDriver) probeCodexRateLimitsShortLived(
 	localMeta codexLocalAuthMeta,
 	now int64,
 ) (*corev1.ProviderQuotaSnapshot, bool) {
+	return d.probeCodexRateLimitsShortLivedAccount(ctx, cfg, nil, "", deps, localMeta, now)
+}
+
+func (d *CodexDriver) probeCodexRateLimitsShortLivedAccount(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	account *contracts.ResolvedHarnessAccount,
+	codexHome string,
+	deps harness.DriverDeps,
+	localMeta codexLocalAuthMeta,
+	now int64,
+) (*corev1.ProviderQuotaSnapshot, bool) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, false
 	}
@@ -668,7 +763,11 @@ func (d *CodexDriver) probeCodexRateLimitsShortLived(
 	if workDir == "" {
 		workDir = os.TempDir()
 	}
-	env := buildCodexProcessEnv(binaryPath, nil, cfg, nil, nil)
+	var isoProfile *CodexIsolationProfile
+	if strings.TrimSpace(codexHome) != "" {
+		isoProfile = &CodexIsolationProfile{CodexHomeDir: strings.TrimSpace(codexHome)}
+	}
+	env := applyAccountEnv(buildCodexProcessEnv(binaryPath, isoProfile, cfg, nil, nil), account)
 	sup := deps.Supervisor
 	if sup == nil {
 		sup, err = supervisor.NewProcessSupervisor("", "codex-quota-probe")
@@ -783,12 +882,15 @@ var (
 	_ harness.CatalogOrderDriver      = (*CodexDriver)(nil)
 	_ harness.CatalogMetadataStrategy = (*CodexDriver)(nil)
 	_ harness.TransportStrategy       = (*CodexDriver)(nil)
-	_ harness.WarmupDriver            = (*CodexDriver)(nil)
-	_ harness.WarmupStrategy          = (*CodexDriver)(nil)
-	_ harness.PoolInvalidatableDriver = (*CodexDriver)(nil)
-	_ harness.PoolStatsDriver         = (*CodexDriver)(nil)
-	_ harness.PoolHealthDriver        = (*CodexDriver)(nil)
-	_ harness.QuotaProbeDriver        = (*CodexDriver)(nil)
+	_ harness.WarmupDriver                   = (*CodexDriver)(nil)
+	_ harness.AccountWarmupDriver            = (*CodexDriver)(nil)
+	_ harness.WarmupStrategy                 = (*CodexDriver)(nil)
+	_ harness.PoolInvalidatableDriver        = (*CodexDriver)(nil)
+	_ harness.AccountPoolInvalidatableDriver = (*CodexDriver)(nil)
+	_ harness.PoolStatsDriver                = (*CodexDriver)(nil)
+	_ harness.PoolHealthDriver               = (*CodexDriver)(nil)
+	_ harness.QuotaProbeDriver               = (*CodexDriver)(nil)
+	_ harness.AccountQuotaProbeDriver        = (*CodexDriver)(nil)
 	_ contracts.HarnessStoragePurger  = (*CodexDriver)(nil)
 )
 
@@ -930,7 +1032,11 @@ func inspectCodexLocalAuth(cfg *contracts.HarnessConfigEntry, deps harness.Drive
 			codexHome = filepath.Join(homeDir, ".codex")
 		}
 	}
-	if codexHome == "" {
+	return inspectCodexLocalAuthInDir(codexHome)
+}
+
+func inspectCodexLocalAuthInDir(codexHome string) codexLocalAuthMeta {
+	if strings.TrimSpace(codexHome) == "" {
 		return codexLocalAuthMeta{}
 	}
 	raw, err := readRegularFileNoSymlink(filepath.Join(codexHome, "auth.json"), quotaMaxLocalFileBytes)

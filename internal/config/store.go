@@ -499,6 +499,7 @@ func harnessEntryToProto(providerID string, kind corev1.HarnessKind, entry contr
 	if strings.TrimSpace(providerID) == "" {
 		providerID = contracts.ProviderIDForHarnessKind(kind)
 	}
+	accountCount := countEffectiveHarnessAccounts(entry.Accounts)
 	return &corev1.HarnessConfigSummary{
 		Kind:                  kind,
 		ProviderId:            providerID,
@@ -508,5 +509,7 @@ func harnessEntryToProto(providerID string, kind corev1.HarnessKind, entry contr
 		InjectVerdorApi:       entry.InjectVerdorAPI,
 		Options:               opts,
 		IsolationMode:         contracts.HarnessIsolationModeToProto(entry.IsolationMode),
+		DefaultAccountId:      contracts.NormalizeAccountID(entry.DefaultAccountID),
+		AccountCount:          accountCount,
 	}
 }

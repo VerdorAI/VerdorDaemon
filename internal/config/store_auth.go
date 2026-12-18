@@ -186,7 +186,8 @@ func (m *Manager) readAuthUnlocked() (*contracts.AuthConfig, map[string]json.Raw
 	if err := ValidateSensitiveFile(m.paths.AuthFile); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return &contracts.AuthConfig{
-				ModelsProvider: make(map[string]contracts.ModelProviderAuthConfig),
+				ModelsProvider:  make(map[string]contracts.ModelProviderAuthConfig),
+				HarnessAccounts: make(map[string]map[string]contracts.HarnessAccountAuthConfig),
 			}, make(map[string]json.RawMessage), nil
 		}
 		return nil, nil, err
@@ -217,9 +218,19 @@ func (m *Manager) readAuthUnlocked() (*contracts.AuthConfig, map[string]json.Raw
 	if cfg.ModelsProvider == nil {
 		cfg.ModelsProvider = make(map[string]contracts.ModelProviderAuthConfig)
 	}
+	if cfg.HarnessAccounts == nil {
+		cfg.HarnessAccounts = make(map[string]map[string]contracts.HarnessAccountAuthConfig)
+	}
 	for pid, rec := range cfg.ModelsProvider {
 		if err := validateProviderAuthRecord(pid, rec); err != nil {
 			return nil, nil, err
+		}
+	}
+	for pid, acctMap := range cfg.HarnessAccounts {
+		for aid, rec := range acctMap {
+			if err := validateHarnessAccountAuthRecord(pid, aid, rec); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	return &cfg, rawTop, nil
@@ -227,9 +238,9 @@ func (m *Manager) readAuthUnlocked() (*contracts.AuthConfig, map[string]json.Raw
 
 func (m *Manager) writeAuthUnlocked(cfg *contracts.AuthConfig, rawTop map[string]json.RawMessage) error {
 	m.assistanceRevision.Add(1)
-	envelope := make(map[string]any, len(rawTop)+3)
+	envelope := make(map[string]any, len(rawTop)+4)
 	for k, v := range rawTop {
-		if k == "relay" || k == "direct" || k == "models_provider" {
+		if k == "relay" || k == "direct" || k == "models_provider" || k == "harness_accounts" {
 			continue
 		}
 		var decoded any
@@ -245,6 +256,17 @@ func (m *Manager) writeAuthUnlocked(cfg *contracts.AuthConfig, rawTop map[string
 	}
 	if len(cfg.ModelsProvider) > 0 {
 		envelope["models_provider"] = cfg.ModelsProvider
+	}
+	if len(cfg.HarnessAccounts) > 0 {
+		nonEmpty := make(map[string]map[string]contracts.HarnessAccountAuthConfig, len(cfg.HarnessAccounts))
+		for pid, acctMap := range cfg.HarnessAccounts {
+			if len(acctMap) > 0 {
+				nonEmpty[pid] = acctMap
+			}
+		}
+		if len(nonEmpty) > 0 {
+			envelope["harness_accounts"] = nonEmpty
+		}
 	}
 
 	raw, err := json.MarshalIndent(envelope, "", "  ")
@@ -276,6 +298,22 @@ func validateProviderAuthRecord(providerID string, rec contracts.ModelProviderAu
 		}
 	default:
 		return fmt.Errorf("%w: provider %q unsupported auth type %q (expected api_key or oauth)", contracts.ErrConfigInvalid, providerID, rec.Type)
+	}
+	return nil
+}
+
+func validateHarnessAccountAuthRecord(providerID, accountID string, rec contracts.HarnessAccountAuthConfig) error {
+	for k, v := range rec.Env {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			return fmt.Errorf("%w: harness_accounts.%s.%s contains empty env key", contracts.ErrConfigInvalid, providerID, accountID)
+		}
+		if strings.ContainsAny(key, "=\x00\r\n") {
+			return fmt.Errorf("%w: harness_accounts.%s.%s env key %q contains illegal characters", contracts.ErrConfigInvalid, providerID, accountID, key)
+		}
+		if strings.HasPrefix(strings.TrimSpace(v), "!") {
+			return fmt.Errorf("%w: harness_accounts.%s.%s env %q shell command credentials (!command) are forbidden", contracts.ErrConfigInvalid, providerID, accountID, key)
+		}
 	}
 	return nil
 }

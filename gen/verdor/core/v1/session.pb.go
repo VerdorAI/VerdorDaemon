@@ -1697,6 +1697,7 @@ type StoredMessage struct {
 	SegmentId          uint64                 `protobuf:"varint,9,opt,name=segment_id,json=segmentId,proto3" json:"segment_id,omitempty"`
 	SegmentProviderId  string                 `protobuf:"bytes,10,opt,name=segment_provider_id,json=segmentProviderId,proto3" json:"segment_provider_id,omitempty"`
 	SegmentHarnessKind HarnessKind            `protobuf:"varint,11,opt,name=segment_harness_kind,json=segmentHarnessKind,proto3,enum=verdor.core.v1.HarnessKind" json:"segment_harness_kind,omitempty"`
+	SegmentAccountId   string                 `protobuf:"bytes,12,opt,name=segment_account_id,json=segmentAccountId,proto3" json:"segment_account_id,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1806,6 +1807,13 @@ func (x *StoredMessage) GetSegmentHarnessKind() HarnessKind {
 		return x.SegmentHarnessKind
 	}
 	return HarnessKind_HARNESS_KIND_UNSPECIFIED
+}
+
+func (x *StoredMessage) GetSegmentAccountId() string {
+	if x != nil {
+		return x.SegmentAccountId
+	}
+	return ""
 }
 
 type PendingApproval struct {
@@ -2081,6 +2089,8 @@ type SessionSummary struct {
 	SegmentCount             uint32                   `protobuf:"varint,41,opt,name=segment_count,json=segmentCount,proto3" json:"segment_count,omitempty"`
 	PendingContinuationId    string                   `protobuf:"bytes,42,opt,name=pending_continuation_id,json=pendingContinuationId,proto3" json:"pending_continuation_id,omitempty"`
 	ContinuationState        ContinuationPhase        `protobuf:"varint,43,opt,name=continuation_state,json=continuationState,proto3,enum=verdor.core.v1.ContinuationPhase" json:"continuation_state,omitempty"`
+	AccountId                string                   `protobuf:"bytes,44,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	AccountLabel             string                   `protobuf:"bytes,45,opt,name=account_label,json=accountLabel,proto3" json:"account_label,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -2416,6 +2426,20 @@ func (x *SessionSummary) GetContinuationState() ContinuationPhase {
 	return ContinuationPhase_CONTINUATION_PHASE_UNSPECIFIED
 }
 
+func (x *SessionSummary) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *SessionSummary) GetAccountLabel() string {
+	if x != nil {
+		return x.AccountLabel
+	}
+	return ""
+}
+
 type CreateSessionRequest struct {
 	state                        protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceRoot                string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
@@ -2435,6 +2459,7 @@ type CreateSessionRequest struct {
 	HandoverToUserAfterFirstTurn bool                   `protobuf:"varint,15,opt,name=handover_to_user_after_first_turn,json=handoverToUserAfterFirstTurn,proto3" json:"handover_to_user_after_first_turn,omitempty"`
 	ProviderId                   string                 `protobuf:"bytes,16,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
 	TitleIsPreview               bool                   `protobuf:"varint,17,opt,name=title_is_preview,json=titleIsPreview,proto3" json:"title_is_preview,omitempty"`
+	AccountId                    string                 `protobuf:"bytes,18,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields                protoimpl.UnknownFields
 	sizeCache                    protoimpl.SizeCache
 }
@@ -2588,6 +2613,13 @@ func (x *CreateSessionRequest) GetTitleIsPreview() bool {
 	return false
 }
 
+func (x *CreateSessionRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
 type CreateSessionResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Session       *SessionSummary        `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
@@ -2724,6 +2756,8 @@ type BootstrapAuthRequiredEvent struct {
 	AuthUrl       string                 `protobuf:"bytes,4,opt,name=auth_url,json=authUrl,proto3" json:"auth_url,omitempty"`
 	FailedPhase   string                 `protobuf:"bytes,5,opt,name=failed_phase,json=failedPhase,proto3" json:"failed_phase,omitempty"`
 	AuthMethods   []*HarnessAuthMethod   `protobuf:"bytes,6,rep,name=auth_methods,json=authMethods,proto3" json:"auth_methods,omitempty"`
+	AccountId     string                 `protobuf:"bytes,7,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	AccountLabel  string                 `protobuf:"bytes,8,opt,name=account_label,json=accountLabel,proto3" json:"account_label,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2798,6 +2832,20 @@ func (x *BootstrapAuthRequiredEvent) GetAuthMethods() []*HarnessAuthMethod {
 		return x.AuthMethods
 	}
 	return nil
+}
+
+func (x *BootstrapAuthRequiredEvent) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *BootstrapAuthRequiredEvent) GetAccountLabel() string {
+	if x != nil {
+		return x.AccountLabel
+	}
+	return ""
 }
 
 type BootstrapReadyEvent struct {
@@ -5088,6 +5136,8 @@ type WatchAttachedEvent struct {
 	DeliveryQueue       *QueueUpdatedEvent          `protobuf:"bytes,14,opt,name=delivery_queue,json=deliveryQueue,proto3" json:"delivery_queue,omitempty"`
 	Recovery            *StreamRecoveryInfo         `protobuf:"bytes,15,opt,name=recovery,proto3" json:"recovery,omitempty"`
 	RuntimeState        *SessionRuntimeState        `protobuf:"bytes,16,opt,name=runtime_state,json=runtimeState,proto3" json:"runtime_state,omitempty"`
+	AccountId           string                      `protobuf:"bytes,17,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	AccountLabel        string                      `protobuf:"bytes,18,opt,name=account_label,json=accountLabel,proto3" json:"account_label,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -5232,6 +5282,20 @@ func (x *WatchAttachedEvent) GetRuntimeState() *SessionRuntimeState {
 		return x.RuntimeState
 	}
 	return nil
+}
+
+func (x *WatchAttachedEvent) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *WatchAttachedEvent) GetAccountLabel() string {
+	if x != nil {
+		return x.AccountLabel
+	}
+	return ""
 }
 
 type SessionHeartbeatEvent struct {
@@ -11568,6 +11632,7 @@ type ContinuationTargetRef struct {
 	ModelProvider  string                 `protobuf:"bytes,3,opt,name=model_provider,json=modelProvider,proto3" json:"model_provider,omitempty"`
 	ModelId        string                 `protobuf:"bytes,4,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
 	HarnessOptions map[string]string      `protobuf:"bytes,5,rep,name=harness_options,json=harnessOptions,proto3" json:"harness_options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	AccountId      string                 `protobuf:"bytes,6,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -11635,6 +11700,13 @@ func (x *ContinuationTargetRef) GetHarnessOptions() map[string]string {
 		return x.HarnessOptions
 	}
 	return nil
+}
+
+func (x *ContinuationTargetRef) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
 }
 
 type ContinuationRecipient struct {
@@ -12855,6 +12927,10 @@ type ContinuationMarker struct {
 	OmittedAttachmentNames  []string               `protobuf:"bytes,22,rep,name=omitted_attachment_names,json=omittedAttachmentNames,proto3" json:"omitted_attachment_names,omitempty"`
 	ConfirmedSummaryText    string                 `protobuf:"bytes,23,opt,name=confirmed_summary_text,json=confirmedSummaryText,proto3" json:"confirmed_summary_text,omitempty"`
 	CreatedUnixMs           int64                  `protobuf:"varint,24,opt,name=created_unix_ms,json=createdUnixMs,proto3" json:"created_unix_ms,omitempty"`
+	SourceAccountId         string                 `protobuf:"bytes,25,opt,name=source_account_id,json=sourceAccountId,proto3" json:"source_account_id,omitempty"`
+	SourceAccountLabel      string                 `protobuf:"bytes,26,opt,name=source_account_label,json=sourceAccountLabel,proto3" json:"source_account_label,omitempty"`
+	TargetAccountId         string                 `protobuf:"bytes,27,opt,name=target_account_id,json=targetAccountId,proto3" json:"target_account_id,omitempty"`
+	TargetAccountLabel      string                 `protobuf:"bytes,28,opt,name=target_account_label,json=targetAccountLabel,proto3" json:"target_account_label,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -13055,6 +13131,34 @@ func (x *ContinuationMarker) GetCreatedUnixMs() int64 {
 		return x.CreatedUnixMs
 	}
 	return 0
+}
+
+func (x *ContinuationMarker) GetSourceAccountId() string {
+	if x != nil {
+		return x.SourceAccountId
+	}
+	return ""
+}
+
+func (x *ContinuationMarker) GetSourceAccountLabel() string {
+	if x != nil {
+		return x.SourceAccountLabel
+	}
+	return ""
+}
+
+func (x *ContinuationMarker) GetTargetAccountId() string {
+	if x != nil {
+		return x.TargetAccountId
+	}
+	return ""
+}
+
+func (x *ContinuationMarker) GetTargetAccountLabel() string {
+	if x != nil {
+		return x.TargetAccountLabel
+	}
+	return ""
 }
 
 type ContinuationOperation struct {
@@ -14315,7 +14419,7 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x05block\"R\n" +
 	"\x0eRequestedModel\x12%\n" +
 	"\x0emodel_provider\x18\x01 \x01(\tR\rmodelProvider\x12\x19\n" +
-	"\bmodel_id\x18\x02 \x01(\tR\amodelId\"\xee\x03\n" +
+	"\bmodel_id\x18\x02 \x01(\tR\amodelId\"\x9c\x04\n" +
 	"\rStoredMessage\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12\x1d\n" +
@@ -14331,7 +14435,8 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"segment_id\x18\t \x01(\x04R\tsegmentId\x12.\n" +
 	"\x13segment_provider_id\x18\n" +
 	" \x01(\tR\x11segmentProviderId\x12M\n" +
-	"\x14segment_harness_kind\x18\v \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\x12segmentHarnessKind\"\x97\a\n" +
+	"\x14segment_harness_kind\x18\v \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\x12segmentHarnessKind\x12,\n" +
+	"\x12segment_account_id\x18\f \x01(\tR\x10segmentAccountId\"\x97\a\n" +
 	"\x0fPendingApproval\x12\x1f\n" +
 	"\vapproval_id\x18\x01 \x01(\tR\n" +
 	"approvalId\x12\x1d\n" +
@@ -14362,7 +14467,7 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x13origin_harness_kind\x18\x15 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\x11originHarnessKind\x12&\n" +
 	"\x0forigin_model_id\x18\x16 \x01(\tR\roriginModelId\x12!\n" +
 	"\forigin_title\x18\x17 \x01(\tR\voriginTitle\x12)\n" +
-	"\x10decision_context\x18\x18 \x01(\tR\x0fdecisionContext\"\x91\x10\n" +
+	"\x10decision_context\x18\x18 \x01(\tR\x0fdecisionContext\"\xd5\x10\n" +
 	"\x0eSessionSummary\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x14\n" +
@@ -14414,7 +14519,10 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x11active_segment_id\x18( \x01(\x04R\x0factiveSegmentId\x12#\n" +
 	"\rsegment_count\x18) \x01(\rR\fsegmentCount\x126\n" +
 	"\x17pending_continuation_id\x18* \x01(\tR\x15pendingContinuationId\x12P\n" +
-	"\x12continuation_state\x18+ \x01(\x0e2!.verdor.core.v1.ContinuationPhaseR\x11continuationState\"\x8f\a\n" +
+	"\x12continuation_state\x18+ \x01(\x0e2!.verdor.core.v1.ContinuationPhaseR\x11continuationState\x12\x1d\n" +
+	"\n" +
+	"account_id\x18, \x01(\tR\taccountId\x12#\n" +
+	"\raccount_label\x18- \x01(\tR\faccountLabel\"\xae\a\n" +
 	"\x14CreateSessionRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12>\n" +
 	"\fharness_kind\x18\x02 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\vharnessKind\x12\x14\n" +
@@ -14435,7 +14543,9 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"!handover_to_user_after_first_turn\x18\x0f \x01(\bR\x1chandoverToUserAfterFirstTurn\x12\x1f\n" +
 	"\vprovider_id\x18\x10 \x01(\tR\n" +
 	"providerId\x12(\n" +
-	"\x10title_is_preview\x18\x11 \x01(\bR\x0etitleIsPreview\x1aA\n" +
+	"\x10title_is_preview\x18\x11 \x01(\bR\x0etitleIsPreview\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x12 \x01(\tR\taccountId\x1aA\n" +
 	"\x13HarnessOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"Q\n" +
@@ -14448,7 +14558,7 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x06detail\x18\x04 \x01(\tR\x06detail\x12\x1f\n" +
 	"\vduration_ms\x18\x05 \x01(\x04R\n" +
 	"durationMs\x12#\n" +
-	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\"\xfe\x01\n" +
+	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\"\xc2\x02\n" +
 	"\x1aBootstrapAuthRequiredEvent\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12#\n" +
@@ -14456,7 +14566,10 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x19\n" +
 	"\bauth_url\x18\x04 \x01(\tR\aauthUrl\x12!\n" +
 	"\ffailed_phase\x18\x05 \x01(\tR\vfailedPhase\x12D\n" +
-	"\fauth_methods\x18\x06 \x03(\v2!.verdor.core.v1.HarnessAuthMethodR\vauthMethods\"O\n" +
+	"\fauth_methods\x18\x06 \x03(\v2!.verdor.core.v1.HarnessAuthMethodR\vauthMethods\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\a \x01(\tR\taccountId\x12#\n" +
+	"\raccount_label\x18\b \x01(\tR\faccountLabel\"O\n" +
 	"\x13BootstrapReadyEvent\x128\n" +
 	"\asession\x18\x01 \x01(\v2\x1e.verdor.core.v1.SessionSummaryR\asession\"\xed\x01\n" +
 	"\x18CreateSessionStreamFrame\x128\n" +
@@ -14636,7 +14749,7 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\rprevious_mode\x18\x01 \x01(\x0e2\".verdor.core.v1.SessionControlModeR\fpreviousMode\x12E\n" +
 	"\fcurrent_mode\x18\x02 \x01(\x0e2\".verdor.core.v1.SessionControlModeR\vcurrentMode\x12/\n" +
 	"\x14changed_by_client_id\x18\x03 \x01(\tR\x11changedByClientId\x12)\n" +
-	"\x10handback_summary\x18\x04 \x01(\tR\x0fhandbackSummary\"\xf9\a\n" +
+	"\x10handback_summary\x18\x04 \x01(\tR\x0fhandbackSummary\"\xbd\b\n" +
 	"\x12WatchAttachedEvent\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\x12\x1d\n" +
 	"\n" +
@@ -14657,7 +14770,10 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"providerId\x12H\n" +
 	"\x0edelivery_queue\x18\x0e \x01(\v2!.verdor.core.v1.QueueUpdatedEventR\rdeliveryQueue\x12>\n" +
 	"\brecovery\x18\x0f \x01(\v2\".verdor.core.v1.StreamRecoveryInfoR\brecovery\x12H\n" +
-	"\rruntime_state\x18\x10 \x01(\v2#.verdor.core.v1.SessionRuntimeStateR\fruntimeState\"Y\n" +
+	"\rruntime_state\x18\x10 \x01(\v2#.verdor.core.v1.SessionRuntimeStateR\fruntimeState\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x11 \x01(\tR\taccountId\x12#\n" +
+	"\raccount_label\x18\x12 \x01(\tR\faccountLabel\"Y\n" +
 	"\x15SessionHeartbeatEvent\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\x12\x1d\n" +
 	"\n" +
@@ -15234,14 +15350,16 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x1fReclaimArchivedWorktreeResponse\x12\x1c\n" +
 	"\treclaimed\x18\x01 \x01(\bR\treclaimed\x120\n" +
 	"\x14freed_worktree_count\x18\x02 \x01(\x04R\x12freedWorktreeCount\x128\n" +
-	"\asession\x18\x03 \x01(\v2\x1e.verdor.core.v1.SessionSummaryR\asession\"\xe1\x02\n" +
+	"\asession\x18\x03 \x01(\v2\x1e.verdor.core.v1.SessionSummaryR\asession\"\x80\x03\n" +
 	"\x15ContinuationTargetRef\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12>\n" +
 	"\fharness_kind\x18\x02 \x01(\x0e2\x1b.verdor.core.v1.HarnessKindR\vharnessKind\x12%\n" +
 	"\x0emodel_provider\x18\x03 \x01(\tR\rmodelProvider\x12\x19\n" +
 	"\bmodel_id\x18\x04 \x01(\tR\amodelId\x12b\n" +
-	"\x0fharness_options\x18\x05 \x03(\v29.verdor.core.v1.ContinuationTargetRef.HarnessOptionsEntryR\x0eharnessOptions\x1aA\n" +
+	"\x0fharness_options\x18\x05 \x03(\v29.verdor.core.v1.ContinuationTargetRef.HarnessOptionsEntryR\x0eharnessOptions\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x06 \x01(\tR\taccountId\x1aA\n" +
 	"\x13HarnessOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbd\x01\n" +
@@ -15375,7 +15493,8 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	" \x01(\x04R\fdraftVersion\x12\x16\n" +
 	"\x06prompt\x18\v \x01(\tR\x06prompt\x12\x1a\n" +
 	"\bmentions\x18\f \x03(\tR\bmentions\x12@\n" +
-	"\vattachments\x18\r \x03(\v2\x1e.verdor.core.v1.TurnAttachmentR\vattachments\"\xc0\t\n" +
+	"\vattachments\x18\r \x03(\v2\x1e.verdor.core.v1.TurnAttachmentR\vattachments\"\xfc\n" +
+	"\n" +
 	"\x12ContinuationMarker\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\"\n" +
 	"\rfirst_turn_id\x18\x02 \x01(\tR\vfirstTurnId\x12\x1d\n" +
@@ -15402,7 +15521,11 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\x19included_attachment_names\x18\x15 \x03(\tR\x17includedAttachmentNames\x128\n" +
 	"\x18omitted_attachment_names\x18\x16 \x03(\tR\x16omittedAttachmentNames\x124\n" +
 	"\x16confirmed_summary_text\x18\x17 \x01(\tR\x14confirmedSummaryText\x12&\n" +
-	"\x0fcreated_unix_ms\x18\x18 \x01(\x03R\rcreatedUnixMs\"\x95\x04\n" +
+	"\x0fcreated_unix_ms\x18\x18 \x01(\x03R\rcreatedUnixMs\x12*\n" +
+	"\x11source_account_id\x18\x19 \x01(\tR\x0fsourceAccountId\x120\n" +
+	"\x14source_account_label\x18\x1a \x01(\tR\x12sourceAccountLabel\x12*\n" +
+	"\x11target_account_id\x18\x1b \x01(\tR\x0ftargetAccountId\x120\n" +
+	"\x14target_account_label\x18\x1c \x01(\tR\x12targetAccountLabel\"\x95\x04\n" +
 	"\x15ContinuationOperation\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12!\n" +

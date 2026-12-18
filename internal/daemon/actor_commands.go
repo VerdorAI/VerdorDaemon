@@ -408,6 +408,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 					TurnID:        turnID,
 					SegmentID:     a.activeSegmentID,
 					ProviderID:    contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind),
+					AccountID:     contracts.NormalizeAccountID(a.session.AccountID),
 					HarnessKind:   a.session.HarnessKind,
 					ModelProvider: modelProvider,
 					ModelID:       modelID,

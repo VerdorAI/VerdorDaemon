@@ -141,6 +141,7 @@ message StoredMessage {
   uint64 segment_id = 9;
   string segment_provider_id = 10;
   HarnessKind segment_harness_kind = 11;
+  string segment_account_id = 12;
 }
 
 message PendingApproval {
@@ -214,6 +215,8 @@ message SessionSummary {
   uint32 segment_count = 41;
   string pending_continuation_id = 42;
   ContinuationPhase continuation_state = 43;
+  string account_id = 44;
+  string account_label = 45;
 }
 
 message CreateSessionRequest {
@@ -234,6 +237,7 @@ message CreateSessionRequest {
   bool handover_to_user_after_first_turn = 15;
   string provider_id = 16;
   bool title_is_preview = 17;
+  string account_id = 18;
 }
 
 message CreateSessionResponse {
@@ -264,6 +268,8 @@ message BootstrapAuthRequiredEvent {
   string auth_url = 4;
   string failed_phase = 5;
   repeated HarnessAuthMethod auth_methods = 6;
+  string account_id = 7;
+  string account_label = 8;
 }
 
 message BootstrapReadyEvent {
@@ -512,6 +518,8 @@ message WatchAttachedEvent {
   QueueUpdatedEvent delivery_queue = 14;
   StreamRecoveryInfo recovery = 15;
   SessionRuntimeState runtime_state = 16;
+  string account_id = 17;
+  string account_label = 18;
 }
 
 message SessionHeartbeatEvent {
@@ -1306,6 +1314,7 @@ message ContinuationTargetRef {
   string model_provider = 3;
   string model_id = 4;
   map<string, string> harness_options = 5;
+  string account_id = 6;
 }
 
 message ContinuationRecipient {
@@ -1464,6 +1473,10 @@ message ContinuationMarker {
   repeated string omitted_attachment_names = 22;
   string confirmed_summary_text = 23;
   int64 created_unix_ms = 24;
+  string source_account_id = 25;
+  string source_account_label = 26;
+  string target_account_id = 27;
+  string target_account_label = 28;
 }
 
 message ContinuationOperation {

@@ -30,10 +30,11 @@ type AntigravityIsolationProbe struct {
 
 // AntigravityProfileOptions 控制 [IsolationProfileBuilder.BuildAntigravityProfile] 的构建行为。
 type AntigravityProfileOptions struct {
-	IsolationMode string                    // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
-	Protocol      string                    // 目标协议（"acp" 或 "stream-json"）
-	Probe         AntigravityIsolationProbe // 已探测的 CLI 标志支持情况
-	RequireAuth   bool                      // 当为 true 且未在宿主 ~/.gemini 发现白名单认证条目时返回清晰引导错误
+	IsolationMode string                            // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
+	Protocol      string                            // 目标协议（"acp" 或 "stream-json"）
+	Probe         AntigravityIsolationProbe         // 已探测的 CLI 标志支持情况
+	RequireAuth   bool                              // 当为 true 且未在宿主 ~/.gemini 发现白名单认证条目时返回清晰引导错误
+	Account       *contracts.ResolvedHarnessAccount // 可选已解析多账号上下文（非 default 时使用独立 <IsolatedDir>/.gemini，严禁软链宿主 ~/.gemini）
 }
 
 // AntigravityIsolationProfile 描述一次 Antigravity 会话启动应采用的隔离目录与附加 CLI 参数。
@@ -141,11 +142,20 @@ func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfil
 		result.SupportsSkillIsolation = opts.Probe.SupportsACPSkillIsolation
 	}
 
-	if mode == contracts.HarnessIsolationModePassthrough {
+	isManagedNonDefault := opts.Account != nil &&
+		contracts.NormalizeAccountID(opts.Account.AccountID) != contracts.DefaultHarnessAccountID &&
+		strings.TrimSpace(opts.Account.IsolatedDir) != ""
+
+	if mode == contracts.HarnessIsolationModePassthrough && !isManagedNonDefault {
 		return result, nil
 	}
 
-	profileDir := b.AntigravityProfileDir()
+	var profileDir string
+	if isManagedNonDefault {
+		profileDir = filepath.Join(strings.TrimSpace(opts.Account.IsolatedDir), ".gemini")
+	} else {
+		profileDir = b.AntigravityProfileDir()
+	}
 	if profileDir == "" {
 		return nil, fmt.Errorf("%w: unable to resolve state directory for agy-clean isolation profile", contracts.ErrPreconditionFailed)
 	}
@@ -179,28 +189,33 @@ func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfil
 		return nil, fmt.Errorf("prepare agy antigravity dir %q: %w", agDir, err)
 	}
 
-	// 单层清理残留的坏软链或非白名单软链，绝不触碰或删除任何源目标文件。
-	if err := pruneStaleSymlinksInDir(profileDir, agyTopLevelWhitelistSet); err != nil {
-		return nil, fmt.Errorf("prune stale top-level symlinks in %q: %w", profileDir, err)
-	}
-	if err := pruneStaleSymlinksInDir(cliDir, agyCLIWhitelistSet); err != nil {
-		return nil, fmt.Errorf("prune stale antigravity-cli symlinks in %q: %w", cliDir, err)
-	}
-	if err := pruneStaleSymlinksInDir(agDir, agyStateWhitelistSet); err != nil {
-		return nil, fmt.Errorf("prune stale antigravity symlinks in %q: %w", agDir, err)
-	}
+	var hostGeminiDir string
+	if isManagedNonDefault {
+		// 非默认托管账号严格独占自己的 .gemini 凭据目录，严禁软链宿主机 ~/.gemini/ 防止跨账号污染。
+		result.HasAuth = hasAntigravityAuthInDir(profileDir) || hasAntigravityAccountEnvCreds(opts.Account)
+	} else {
+		// 单层清理残留的坏软链或非白名单软链，绝不触碰或删除任何源目标文件。
+		if err := pruneStaleSymlinksInDir(profileDir, agyTopLevelWhitelistSet); err != nil {
+			return nil, fmt.Errorf("prune stale top-level symlinks in %q: %w", profileDir, err)
+		}
+		if err := pruneStaleSymlinksInDir(cliDir, agyCLIWhitelistSet); err != nil {
+			return nil, fmt.Errorf("prune stale antigravity-cli symlinks in %q: %w", cliDir, err)
+		}
+		if err := pruneStaleSymlinksInDir(agDir, agyStateWhitelistSet); err != nil {
+			return nil, fmt.Errorf("prune stale antigravity symlinks in %q: %w", agDir, err)
+		}
 
-	hostGeminiDir := ""
-	if strings.TrimSpace(b.homeDir) != "" {
-		hostGeminiDir = filepath.Join(b.homeDir, ".gemini")
-	}
+		if strings.TrimSpace(b.homeDir) != "" {
+			hostGeminiDir = filepath.Join(b.homeDir, ".gemini")
+		}
 
-	linked, hasAuth, err := syncAntigravityAuthSymlinks(hostGeminiDir, profileDir)
-	if err != nil {
-		return nil, err
+		linked, hasAuth, err := syncAntigravityAuthSymlinks(hostGeminiDir, profileDir)
+		if err != nil {
+			return nil, err
+		}
+		result.LinkedAuthEntries = linked
+		result.HasAuth = hasAuth
 	}
-	result.LinkedAuthEntries = linked
-	result.HasAuth = hasAuth
 
 	// 在受管隔离根目录写入最小非软链 settings.json，显式关闭外部 CLI 可能自带的后台 Shadow Git 检查点（design/0043），
 	// 避免与宿主统一文件检查点产生双倍磁盘 I/O（绝不触碰宿主 ~/.gemini/settings.json）。
@@ -209,31 +224,43 @@ func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfil
 		_ = os.WriteFile(managedSettingsPath, []byte("{\"checkpointing\":{\"enabled\":false}}\n"), 0o600)
 	}
 
-	if !hasAuth {
-		diag := fmt.Sprintf("Antigravity 尚未登录（未在 %s 检测到认证凭据），请先运行 `agy --login` 完成授权，或在设置中切换为 passthrough 模式", hostGeminiDir)
+	if !result.HasAuth {
+		var diag string
+		if isManagedNonDefault {
+			acctLabel := strings.TrimSpace(opts.Account.Label)
+			if acctLabel == "" {
+				acctLabel = opts.Account.AccountID
+			}
+			diag = fmt.Sprintf("Antigravity 账号「%s」尚未登录，请在设置 → 智能体引擎中完成该账号授权", acctLabel)
+		} else {
+			diag = fmt.Sprintf("Antigravity 尚未登录（未在 %s 检测到认证凭据），请先运行 `agy --login` 完成授权，或在设置中切换为 passthrough 模式", hostGeminiDir)
+		}
 		result.AuthDiagnostic = diag
 		if opts.RequireAuth {
 			return nil, fmt.Errorf("%w: antigravity auth required: %s", contracts.ErrPreconditionFailed, diag)
 		}
-		slog.Warn("antigravity isolation profile has no linked host auth credentials",
+		slog.Warn("antigravity isolation profile has no linked auth credentials",
 			"host_gemini_dir", hostGeminiDir,
 			"profile_dir", profileDir,
+			"managed_account", isManagedNonDefault,
 		)
 	}
 
 	if protocol == antigravityProtocolStreamJSON {
-		if opts.Probe.SupportsStreamDisableSlashCommands {
+		if mode != contracts.HarnessIsolationModePassthrough && opts.Probe.SupportsStreamDisableSlashCommands {
 			result.ExtraStreamArgs = append(result.ExtraStreamArgs, "--disable-slash-commands")
 		}
-		if opts.Probe.SupportsStreamGeminiDir {
+		if opts.Probe.SupportsStreamGeminiDir || isManagedNonDefault {
 			result.ExtraStreamArgs = append(result.ExtraStreamArgs, "--gemini-dir", profileDir)
 		}
 	} else {
 		if opts.Probe.SupportsACPSkillIsolation {
-			result.ExtraACPArgs = append(result.ExtraACPArgs,
-				"--include-default-customizations=false",
-				"--gemini-dir", profileDir,
-			)
+			if mode != contracts.HarnessIsolationModePassthrough {
+				result.ExtraACPArgs = append(result.ExtraACPArgs, "--include-default-customizations=false")
+			}
+			result.ExtraACPArgs = append(result.ExtraACPArgs, "--gemini-dir", profileDir)
+		} else if isManagedNonDefault {
+			result.ExtraACPArgs = append(result.ExtraACPArgs, "--gemini-dir", profileDir)
 		}
 	}
 
@@ -702,4 +729,33 @@ func isLikelyRealAgyBinary(binPath string) bool {
 		return false
 	}
 	return true
+}
+
+func hasAntigravityAuthInDir(geminiDir string) bool {
+	if strings.TrimSpace(geminiDir) == "" {
+		return false
+	}
+	for rel := range agyAuthIndicatorEntries {
+		p := filepath.Join(geminiDir, filepath.FromSlash(rel))
+		info, err := os.Lstat(p)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if info.IsDir() || info.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAntigravityAccountEnvCreds(acct *contracts.ResolvedHarnessAccount) bool {
+	if acct == nil {
+		return false
+	}
+	for _, k := range []string{"ANTIGRAVITY_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"} {
+		if strings.TrimSpace(acct.Env[k]) != "" {
+			return true
+		}
+	}
+	return false
 }

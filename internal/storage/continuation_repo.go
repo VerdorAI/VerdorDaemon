@@ -181,13 +181,14 @@ func (s *SQLiteStore) GetTurnSegment(ctx context.Context, sessionID, turnID stri
 		harnessKind int32
 	)
 	err := s.sqlDB.QueryRowContext(ctx, `
-SELECT session_id, turn_id, segment_id, provider_id, harness_kind, model_provider, model_id, created_unix_ms
+SELECT session_id, turn_id, segment_id, provider_id, account_id, harness_kind, model_provider, model_id, created_unix_ms
 FROM session_turn_segments
 WHERE session_id = ? AND turn_id = ?`, sid, tid).Scan(
 		&rec.SessionID,
 		&rec.TurnID,
 		&segID,
 		&rec.ProviderID,
+		&rec.AccountID,
 		&harnessKind,
 		&rec.ModelProvider,
 		&rec.ModelID,
@@ -202,6 +203,7 @@ WHERE session_id = ? AND turn_id = ?`, sid, tid).Scan(
 	rec.SegmentID = uint64(segID)
 	rec.HarnessKind = corev1.HarnessKind(harnessKind)
 	rec.ProviderID = contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
+	rec.AccountID = contracts.NormalizeAccountID(rec.AccountID)
 	return &rec, nil
 }
 
@@ -218,19 +220,21 @@ func (s *SQLiteStore) RecordTurnSegment(ctx context.Context, rec contracts.TurnS
 		created = time.Now().UnixMilli()
 	}
 	providerID := contracts.ResolveEffectiveProviderID(rec.ProviderID, rec.HarnessKind)
+	accountID := contracts.NormalizeAccountID(rec.AccountID)
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	if _, err := s.sqlDB.ExecContext(ctx, `
 INSERT INTO session_turn_segments (
-	session_id, turn_id, segment_id, provider_id, harness_kind, model_provider, model_id, created_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	session_id, turn_id, segment_id, provider_id, account_id, harness_kind, model_provider, model_id, created_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id, turn_id) DO NOTHING`,
 		sid,
 		tid,
 		int64(rec.SegmentID),
 		providerID,
+		accountID,
 		int32(rec.HarnessKind),
 		strings.TrimSpace(rec.ModelProvider),
 		strings.TrimSpace(rec.ModelID),
@@ -695,6 +699,14 @@ SELECT COUNT(*) FROM session_segments WHERE session_id = ? AND state = ?`,
 
 	targetProvider := contracts.ResolveEffectiveProviderID(targetSeg.ProviderID, targetSeg.HarnessKind)
 	sourceProvider := contracts.ResolveEffectiveProviderID(sourceSeg.ProviderID, sourceSeg.HarnessKind)
+	targetAccountID := contracts.NormalizeAccountID(targetSeg.AccountRef)
+	if params.Marker != nil && strings.TrimSpace(params.Marker.TargetAccountID) != "" {
+		targetAccountID = contracts.NormalizeAccountID(params.Marker.TargetAccountID)
+	}
+	sourceAccountID := contracts.NormalizeAccountID(sourceSeg.AccountRef)
+	if params.Marker != nil && strings.TrimSpace(params.Marker.SourceAccountID) != "" {
+		sourceAccountID = contracts.NormalizeAccountID(params.Marker.SourceAccountID)
+	}
 
 	if firstTurnID != "" {
 		turnModelProv := targetSeg.ModelProvider
@@ -709,13 +721,14 @@ SELECT COUNT(*) FROM session_segments WHERE session_id = ? AND state = ?`,
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO session_turn_segments (
-	session_id, turn_id, segment_id, provider_id, harness_kind, model_provider, model_id, created_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	session_id, turn_id, segment_id, provider_id, account_id, harness_kind, model_provider, model_id, created_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id, turn_id) DO NOTHING`,
 			sid,
 			firstTurnID,
 			int64(params.TargetSegmentID),
 			targetProvider,
+			targetAccountID,
 			int32(targetSeg.HarnessKind),
 			turnModelProv,
 			turnModelID,
@@ -778,6 +791,12 @@ ON CONFLICT(session_id, turn_id) DO NOTHING`,
 		if strings.TrimSpace(m.TargetRecipientLabel) == "" {
 			m.TargetRecipientLabel = targetSeg.RecipientLabel
 		}
+		if strings.TrimSpace(m.SourceAccountID) == "" {
+			m.SourceAccountID = sourceAccountID
+		}
+		if strings.TrimSpace(m.TargetAccountID) == "" {
+			m.TargetAccountID = targetAccountID
+		}
 		if m.CreatedUnixMs == 0 {
 			m.CreatedUnixMs = now
 		}
@@ -795,8 +814,9 @@ INSERT INTO session_continuation_markers (
 	target_provider_id, target_harness_kind, target_model_provider, target_model_id,
 	target_recipient_label, included_turn_count, through_turn_id,
 	first_source_message_id, last_source_message_id,
-	attachments_meta_json, confirmed_summary_text, superseded_by_seq, created_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+	attachments_meta_json, confirmed_summary_text, superseded_by_seq, created_unix_ms,
+	source_account_id, source_account_label, target_account_id, target_account_label
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
 			m.SessionID,
 			m.OperationID,
 			m.FirstTurnID,
@@ -821,6 +841,10 @@ INSERT INTO session_continuation_markers (
 			attachJSON,
 			m.ConfirmedSummaryText,
 			m.CreatedUnixMs,
+			m.SourceAccountID,
+			m.SourceAccountLabel,
+			m.TargetAccountID,
+			m.TargetAccountLabel,
 		); err != nil {
 			return nil, fmt.Errorf("insert continuation marker (%s/%s): %w", sid, opID, err)
 		}
@@ -878,6 +902,7 @@ WHERE session_id = ? AND operation_id = ? AND target_segment_id = ?
 
 	setClauses := []string{
 		"provider_id = ?",
+		"account_id = ?",
 		"harness_kind = ?",
 		"model_provider = ?",
 		"model_id = ?",
@@ -892,6 +917,7 @@ WHERE session_id = ? AND operation_id = ? AND target_segment_id = ?
 	}
 	updArgs := []any{
 		targetProvider,
+		targetAccountID,
 		int32(targetSeg.HarnessKind),
 		targetSeg.ModelProvider,
 		targetSeg.ModelID,
@@ -1244,7 +1270,8 @@ const selectContinuationMarkerColumns = `SELECT
 	target_provider_id, target_harness_kind, target_model_provider, target_model_id,
 	target_recipient_label, included_turn_count, through_turn_id,
 	first_source_message_id, last_source_message_id,
-	attachments_meta_json, confirmed_summary_text, superseded_by_seq, created_unix_ms`
+	attachments_meta_json, confirmed_summary_text, superseded_by_seq, created_unix_ms,
+	source_account_id, source_account_label, target_account_id, target_account_label`
 
 type continuationMarkerAttachmentMeta struct {
 	Name     string `json:"name"`
@@ -1533,6 +1560,10 @@ func scanContinuationMarker(s rowScanner) (*contracts.ContinuationMarkerRecord, 
 		&rec.ConfirmedSummaryText,
 		&supersededBySeq,
 		&rec.CreatedUnixMs,
+		&rec.SourceAccountID,
+		&rec.SourceAccountLabel,
+		&rec.TargetAccountID,
+		&rec.TargetAccountLabel,
 	); err != nil {
 		return nil, err
 	}
@@ -1706,7 +1737,7 @@ func hydrateMessagesTurnSegments(
 	}
 
 	rows, err := q.QueryContext(ctx, `
-SELECT turn_id, segment_id, provider_id, harness_kind
+SELECT turn_id, segment_id, provider_id, account_id, harness_kind
 FROM session_turn_segments
 WHERE session_id = ? AND turn_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
@@ -1717,6 +1748,7 @@ WHERE session_id = ? AND turn_id IN (`+strings.Join(placeholders, ",")+`)`, args
 	type turnOwner struct {
 		segmentID   uint64
 		providerID  string
+		accountID   string
 		harnessKind corev1.HarnessKind
 	}
 	owners := make(map[string]turnOwner, len(turnIDs))
@@ -1725,15 +1757,17 @@ WHERE session_id = ? AND turn_id IN (`+strings.Join(placeholders, ",")+`)`, args
 			tid         string
 			segID       int64
 			providerID  string
+			accountID   string
 			harnessKind int32
 		)
-		if scanErr := rows.Scan(&tid, &segID, &providerID, &harnessKind); scanErr != nil {
+		if scanErr := rows.Scan(&tid, &segID, &providerID, &accountID, &harnessKind); scanErr != nil {
 			return fmt.Errorf("scan turn segment owner: %w", scanErr)
 		}
 		hk := corev1.HarnessKind(harnessKind)
 		owners[tid] = turnOwner{
 			segmentID:   uint64(segID),
 			providerID:  contracts.ResolveEffectiveProviderID(providerID, hk),
+			accountID:   contracts.NormalizeAccountID(accountID),
 			harnessKind: hk,
 		}
 	}
@@ -1751,6 +1785,7 @@ WHERE session_id = ? AND turn_id IN (`+strings.Join(placeholders, ",")+`)`, args
 		if owner, ok := owners[strings.TrimSpace(m.TurnID)]; ok {
 			m.SegmentID = owner.segmentID
 			m.SegmentProviderID = owner.providerID
+			m.SegmentAccountID = owner.accountID
 			m.SegmentHarnessKind = owner.harnessKind
 		}
 	}
@@ -2010,6 +2045,7 @@ WHERE session_id = ? AND event_type = 'user_turn_committed' AND turn_id IN (`+st
 		}
 	}
 
+	seg1AccountID := contracts.NormalizeAccountID(sess.AccountID)
 	for _, tid := range order {
 		entry := byTurn[tid]
 		ts := entry.createdUnixMs
@@ -2018,12 +2054,13 @@ WHERE session_id = ? AND event_type = 'user_turn_committed' AND turn_id IN (`+st
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO session_turn_segments (
-	session_id, turn_id, segment_id, provider_id, harness_kind, model_provider, model_id, created_unix_ms
-) VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+	session_id, turn_id, segment_id, provider_id, account_id, harness_kind, model_provider, model_id, created_unix_ms
+) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id, turn_id) DO NOTHING`,
 			sess.SessionID,
 			entry.turnID,
 			seg1Provider,
+			seg1AccountID,
 			int32(sess.HarnessKind),
 			entry.modelProvider,
 			entry.modelID,

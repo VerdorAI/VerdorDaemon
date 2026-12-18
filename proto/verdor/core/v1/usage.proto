@@ -104,6 +104,9 @@ message ProviderQuotaSnapshot {
   uint32 range_session_count = 19;
   // Explicit completeness presence: absent=legacy daemon, true=authoritative full set, false=partial/degraded.
   optional bool windows_complete = 20;
+  string account_id = 21;
+  string account_label = 22;
+  bool is_default_account = 23;
 }
 
 // UsageDailyBucket aggregates local token and estimated cost totals for one calendar day.
@@ -123,6 +126,8 @@ message ModelUsageRow {
   UsageMetrics usage = 5;
   uint32 turn_count = 6;
   bool cost_estimated = 7;
+  string account_id = 8;
+  string account_label = 9;
 }
 
 // ProjectUsageRow aggregates local usage for one registered project (empty project_id denotes free chats).
@@ -173,6 +178,7 @@ message GetUsageOverviewResponse {
 message RefreshProviderQuotaRequest {
   string provider_id = 1;
   bool force = 2;
+  string account_id = 3;
 }
 
 message RefreshProviderQuotaResponse {
@@ -185,6 +191,7 @@ message GetProviderUsageDetailRequest {
   string provider_id = 1;
   UsageTimeRange range = 2;
   int32 tz_offset_minutes = 3;
+  string account_id = 4;
 }
 
 message GetProviderUsageDetailResponse {

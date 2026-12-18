@@ -100,8 +100,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			if ev.QuotaObserved.ProviderId != "" {
 				providerID = ev.QuotaObserved.ProviderId
 			}
+			accountID := contracts.NormalizeAccountID(a.session.AccountID)
+			if strings.TrimSpace(ev.QuotaObserved.GetAccountId()) != "" {
+				accountID = contracts.NormalizeAccountID(ev.QuotaObserved.GetAccountId())
+			}
 			snap, ok := proto.Clone(ev.QuotaObserved).(*corev1.ProviderQuotaSnapshot)
 			if ok && snap != nil {
+				snap.AccountId = accountID
+				if strings.TrimSpace(snap.AccountLabel) == "" {
+					snap.AccountLabel = a.resolveAccountLabel(context.Background(), providerID, accountID)
+				}
 				obs := a.quotaObserver
 				go obs.RecordObserved(context.Background(), providerID, snap)
 			}

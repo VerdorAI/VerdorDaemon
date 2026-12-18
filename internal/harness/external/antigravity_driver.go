@@ -64,6 +64,11 @@ func (d *AntigravityDriver) InvalidatePool() {
 	d.muxPool().InvalidateAll()
 }
 
+// InvalidateAccountPool 仅精准驱逐归属指定 accountID 的 Antigravity 连接桶，绝不波及同引擎其他账号（design/0068）。
+func (d *AntigravityDriver) InvalidateAccountPool(accountID string) {
+	d.muxPool().InvalidateAccount(accountID)
+}
+
 // ClosePool 优雅关闭当前驱动连接池中的全部连接并终止受管外部子进程。
 func (d *AntigravityDriver) ClosePool(ctx context.Context) error {
 	return d.muxPool().Close(ctx)
@@ -317,9 +322,12 @@ const (
 )
 
 var (
-	_ harness.Driver                  = (*AntigravityDriver)(nil)
-	_ harness.PoolInvalidatableDriver = (*AntigravityDriver)(nil)
-	_ harness.PoolStatsDriver         = (*AntigravityDriver)(nil)
+	_ harness.Driver                         = (*AntigravityDriver)(nil)
+	_ harness.PoolInvalidatableDriver        = (*AntigravityDriver)(nil)
+	_ harness.AccountPoolInvalidatableDriver = (*AntigravityDriver)(nil)
+	_ harness.AccountWarmupDriver            = (*AntigravityDriver)(nil)
+	_ harness.AccountQuotaProbeDriver        = (*AntigravityDriver)(nil)
+	_ harness.PoolStatsDriver                = (*AntigravityDriver)(nil)
 	_ harness.PoolHealthDriver        = (*AntigravityDriver)(nil)
 	_ contracts.HarnessStoragePurger  = (*AntigravityDriver)(nil)
 )
@@ -366,7 +374,12 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 		args = append(args, extraArgs...)
 	}
 	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(manifest.EntryCmd, args)
-	env := buildProcessEnv(cfg, opts.HarnessOptions)
+	env := applyAccountEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime)
+	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
+	if isManagedNonDefaultAccount(opts.AccountRuntime) {
+		gemDir := filepath.Join(strings.TrimSpace(opts.AccountRuntime.IsolatedDir), ".gemini")
+		env = setProcessEnvKey(env, "GEMINI_DIR", gemDir)
+	}
 	poolCfg := resolveHarnessPoolConfig(ctx, deps)
 	skipPermissions := shouldSkipPermissions(cfg, opts.HarnessOptions)
 	rawMode := utility.FirstNonBlank(
@@ -424,6 +437,7 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 	key := buildACPBucketKey(acpBucketKeyInput{
 		Kind:              corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
 		ProviderID:        "antigravity",
+		AccountID:         accountID,
 		BinaryPath:        cmdPath,
 		IsolationMode:     "managed",
 		AutoApprove:       skipPermissions,
@@ -456,6 +470,7 @@ func prepareAntigravityACPLaunchPlan(
 		Protocol:      antigravityProtocolACP,
 		Probe:         isoProbe,
 		RequireAuth:   shouldRequireAntigravityAuth(binPath, cfg, opts.HarnessOptions),
+		Account:       opts.AccountRuntime,
 	})
 	if err != nil {
 		return nil, err
@@ -527,7 +542,8 @@ func prepareAntigravityACPLaunchPlan(
 	mode := mapAgyMode(rawMode)
 	model := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
 	effort := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
-	env := buildProcessEnv(cfg, opts.HarnessOptions)
+	env := applyAccountEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime)
+	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
 
 	baseLaunchCfg := ACPLaunchConfig{
 		Kind:                   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
@@ -565,6 +581,7 @@ func prepareAntigravityACPLaunchPlan(
 	key := buildACPBucketKey(acpBucketKeyInput{
 		Kind:              corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
 		ProviderID:        "antigravity",
+		AccountID:         accountID,
 		BinaryPath:        binPath,
 		IsolationMode:     isoProfile.Mode,
 		ProfileDir:        isoProfile.ProfileDir,
@@ -652,6 +669,7 @@ func openAntigravityStreamJSON(
 		Protocol:      antigravityProtocolStreamJSON,
 		Probe:         isoProbe,
 		RequireAuth:   shouldRequireAntigravityAuth(binPath, cfg, opts.HarnessOptions),
+		Account:       opts.AccountRuntime,
 	})
 	if isoErr != nil {
 		_ = stdinR.Close()
@@ -670,7 +688,7 @@ func openAntigravityStreamJSON(
 		Name:      binPath,
 		Args:      args,
 		Dir:       effectiveCWD,
-		Env:       buildProcessEnv(cfg, opts.HarnessOptions),
+		Env:       applyAccountEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime),
 		Stdin:     stdinR,
 		Stdout:    stdoutW,
 		Stderr:    stderrBuf,

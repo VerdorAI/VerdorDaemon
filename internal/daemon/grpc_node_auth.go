@@ -24,26 +24,37 @@ func (s *NodeServer) StartHarnessAuth(req *corev1.StartHarnessAuthRequest, strea
 	if s.harnesses == nil {
 		return status.Error(codes.Unimplemented, "harness registry is not configured")
 	}
-	authProv, ok := s.harnesses.(contracts.HarnessAuthProvider)
-	if !ok {
-		return status.Error(codes.Unimplemented, "harness authentication coordinator is not configured")
-	}
-	return authProv.StartHarnessAuth(stream.Context(), req.GetProviderId(), req.GetMethodId(), func(frame *corev1.StartHarnessAuthResponse) error {
+	pid := contracts.NormalizeProviderID(req.GetProviderId())
+	aid := contracts.NormalizeAccountID(req.GetAccountId())
+	onFrame := func(frame *corev1.StartHarnessAuthResponse) error {
+		if frame != nil && frame.AccountId == "" {
+			frame.AccountId = aid
+		}
 		if err := stream.Send(frame); err != nil {
 			return err
 		}
 		if frame != nil &&
 			(frame.GetStage() == corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_COMPLETED || frame.GetCompleted()) {
-			pid := contracts.NormalizeProviderID(req.GetProviderId())
-			if s.onAuthChanged != nil {
+			notifyAID := contracts.NormalizeAccountID(frame.GetAccountId())
+			if s.onAccountAuthChanged != nil {
+				s.onAccountAuthChanged(stream.Context(), pid, notifyAID)
+			} else if s.onAuthChanged != nil {
 				s.onAuthChanged(stream.Context(), pid)
 			}
 			if s.noticeBus != nil {
-				s.noticeBus.PublishHarnessCatalogChanged(pid, "auth_updated")
+				s.noticeBus.PublishHarnessAccountCatalogChanged(pid, notifyAID, "auth_updated")
 			}
 		}
 		return nil
-	})
+	}
+	if acctAuth, ok := s.harnesses.(contracts.HarnessAccountAuthProvider); ok {
+		return acctAuth.StartHarnessAccountAuth(stream.Context(), pid, aid, req.GetMethodId(), onFrame)
+	}
+	authProv, ok := s.harnesses.(contracts.HarnessAuthProvider)
+	if !ok {
+		return status.Error(codes.Unimplemented, "harness authentication coordinator is not configured")
+	}
+	return authProv.StartHarnessAuth(stream.Context(), pid, req.GetMethodId(), onFrame)
 }
 
 // LogoutHarness 调用指定外部引擎的标准协议注销能力（若支持）并排空对应复用连接池。
@@ -54,20 +65,32 @@ func (s *NodeServer) LogoutHarness(ctx context.Context, req *corev1.LogoutHarnes
 	if s.harnesses == nil {
 		return nil, status.Error(codes.Unimplemented, "harness registry is not configured")
 	}
-	authProv, ok := s.harnesses.(contracts.HarnessAuthProvider)
-	if !ok {
+	pid := contracts.NormalizeProviderID(req.GetProviderId())
+	aid := contracts.NormalizeAccountID(req.GetAccountId())
+	var (
+		resp *corev1.LogoutHarnessResponse
+		err  error
+	)
+	if acctAuth, ok := s.harnesses.(contracts.HarnessAccountAuthProvider); ok {
+		resp, err = acctAuth.LogoutHarnessAccount(ctx, pid, aid)
+	} else if authProv, ok := s.harnesses.(contracts.HarnessAuthProvider); ok {
+		resp, err = authProv.LogoutHarness(ctx, pid)
+	} else {
 		return nil, status.Error(codes.Unimplemented, "harness authentication coordinator is not configured")
 	}
-	resp, err := authProv.LogoutHarness(ctx, req.GetProviderId())
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
-	pid := contracts.NormalizeProviderID(req.GetProviderId())
-	if s.onAuthChanged != nil {
+	if resp != nil && resp.AccountId == "" {
+		resp.AccountId = aid
+	}
+	if s.onAccountAuthChanged != nil {
+		s.onAccountAuthChanged(ctx, pid, aid)
+	} else if s.onAuthChanged != nil {
 		s.onAuthChanged(ctx, pid)
 	}
 	if s.noticeBus != nil {
-		s.noticeBus.PublishHarnessCatalogChanged(pid, "logged_out")
+		s.noticeBus.PublishHarnessAccountCatalogChanged(pid, aid, "logged_out")
 	}
 	return resp, nil
 }

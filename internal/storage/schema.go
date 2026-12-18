@@ -860,6 +860,69 @@ CREATE INDEX IF NOT EXISTS idx_session_right_sides_updated
 			return err
 		},
 	},
+	{
+		version: 27,
+		name:    "harness_multi_account",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			cols := []struct {
+				table string
+				col   string
+				ddl   string
+			}{
+				{"sessions", "account_id", `ALTER TABLE sessions ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default';`},
+				{"session_turn_segments", "account_id", `ALTER TABLE session_turn_segments ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default';`},
+				{"session_continuation_markers", "source_account_id", `ALTER TABLE session_continuation_markers ADD COLUMN source_account_id TEXT NOT NULL DEFAULT '';`},
+				{"session_continuation_markers", "source_account_label", `ALTER TABLE session_continuation_markers ADD COLUMN source_account_label TEXT NOT NULL DEFAULT '';`},
+				{"session_continuation_markers", "target_account_id", `ALTER TABLE session_continuation_markers ADD COLUMN target_account_id TEXT NOT NULL DEFAULT '';`},
+				{"session_continuation_markers", "target_account_label", `ALTER TABLE session_continuation_markers ADD COLUMN target_account_label TEXT NOT NULL DEFAULT '';`},
+				{"usage_turn_ledger", "account_id", `ALTER TABLE usage_turn_ledger ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default';`},
+			}
+			for _, c := range cols {
+				if err := ensureTableColumn(ctx, tx, c.table, c.col, c.ddl); err != nil {
+					return err
+				}
+			}
+
+			if _, err := tx.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_sessions_provider_account
+	ON sessions(provider_id, account_id);
+CREATE INDEX IF NOT EXISTS idx_usage_ledger_provider_account_recorded
+	ON usage_turn_ledger(provider_id, account_id, recorded_unix_ms DESC);`); err != nil {
+				return fmt.Errorf("create multi-account indexes: %w", err)
+			}
+
+			// 将 usage_quota_cache 升级为 (provider_id, account_id) 复合主键，存量行回填 account_id='default'。
+			hasAccountCol, err := tableHasColumn(ctx, tx, "usage_quota_cache", "account_id")
+			if err != nil {
+				return err
+			}
+			if !hasAccountCol {
+				if _, err := tx.ExecContext(ctx, `
+CREATE TABLE usage_quota_cache_v27 (
+	provider_id             TEXT NOT NULL,
+	account_id              TEXT NOT NULL DEFAULT 'default',
+	snapshot_proto          BLOB NOT NULL,
+	fetched_at_unix_ms      INTEGER NOT NULL,
+	cooldown_until_unix_ms  INTEGER NOT NULL DEFAULT 0,
+	updated_unix_ms         INTEGER NOT NULL,
+	PRIMARY KEY (provider_id, account_id)
+);
+
+INSERT INTO usage_quota_cache_v27 (
+	provider_id, account_id, snapshot_proto, fetched_at_unix_ms, cooldown_until_unix_ms, updated_unix_ms
+)
+SELECT
+	provider_id, 'default', snapshot_proto, fetched_at_unix_ms, cooldown_until_unix_ms, updated_unix_ms
+FROM usage_quota_cache;
+
+DROP TABLE usage_quota_cache;
+ALTER TABLE usage_quota_cache_v27 RENAME TO usage_quota_cache;`); err != nil {
+					return fmt.Errorf("rebuild usage_quota_cache_v27: %w", err)
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================
@@ -979,11 +1042,11 @@ INSERT OR IGNORE INTO usage_turn_ledger (
 	return nil
 }
 
-// ensureTableColumn 校验指定表是否已存在目标列，仅在缺失时执行 alterSQL 以保证迁移幂等。
-func ensureTableColumn(ctx context.Context, tx *sql.Tx, table, column, alterSQL string) error {
+// tableHasColumn 校验指定表是否已存在目标列。
+func tableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
 	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s);`, table))
 	if err != nil {
-		return fmt.Errorf("inspect table_info(%s): %w", table, err)
+		return false, fmt.Errorf("inspect table_info(%s): %w", table, err)
 	}
 	found := false
 	for rows.Next() {
@@ -997,7 +1060,7 @@ func ensureTableColumn(ctx context.Context, tx *sql.Tx, table, column, alterSQL 
 		)
 		if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); scanErr != nil {
 			_ = rows.Close()
-			return fmt.Errorf("scan table_info(%s): %w", table, scanErr)
+			return false, fmt.Errorf("scan table_info(%s): %w", table, scanErr)
 		}
 		if strings.EqualFold(strings.TrimSpace(name), column) {
 			found = true
@@ -1005,9 +1068,18 @@ func ensureTableColumn(ctx context.Context, tx *sql.Tx, table, column, alterSQL 
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return fmt.Errorf("iterate table_info(%s): %w", table, err)
+		return false, fmt.Errorf("iterate table_info(%s): %w", table, err)
 	}
 	_ = rows.Close()
+	return found, nil
+}
+
+// ensureTableColumn 校验指定表是否已存在目标列，仅在缺失时执行 alterSQL 以保证迁移幂等。
+func ensureTableColumn(ctx context.Context, tx *sql.Tx, table, column, alterSQL string) error {
+	found, err := tableHasColumn(ctx, tx, table, column)
+	if err != nil {
+		return err
+	}
 	if found {
 		return nil
 	}

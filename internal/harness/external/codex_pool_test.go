@@ -13,18 +13,18 @@ import (
 
 func TestCodexPool_BucketIsolatesByMCPBridgeTokenHash(t *testing.T) {
 	bin := writeMockCodexBinary(t)
-	k1 := buildCodexBucketKey(bin, "verdor_managed", "/tmp/c1", &contracts.MCPBridgeSpec{
+	k1 := buildCodexBucketKey("default", bin, "verdor_managed", "/tmp/c1", &contracts.MCPBridgeSpec{
 		ServerName:  "verdor",
 		EndpointURL: "http://127.0.0.1:9999/mcp",
 		Token:       "token-alpha",
 	}, "workspace-write", []string{"app-server", "--stdio"}, nil)
-	k2 := buildCodexBucketKey(bin, "verdor_managed", "/tmp/c1", &contracts.MCPBridgeSpec{
+	k2 := buildCodexBucketKey("default", bin, "verdor_managed", "/tmp/c1", &contracts.MCPBridgeSpec{
 		ServerName:  "verdor",
 		EndpointURL: "http://127.0.0.1:9999/mcp",
 		Token:       "token-beta",
 	}, "workspace-write", []string{"app-server", "--stdio"}, nil)
-	kNone1 := buildCodexBucketKey(bin, "verdor_managed", "/tmp/c1", nil, "workspace-write", []string{"app-server", "--stdio"}, nil)
-	kNone2 := buildCodexBucketKey(bin, "verdor_managed", "/tmp/c1", nil, "workspace-write", []string{"app-server", "--stdio"}, nil)
+	kNone1 := buildCodexBucketKey("default", bin, "verdor_managed", "/tmp/c1", nil, "workspace-write", []string{"app-server", "--stdio"}, nil)
+	kNone2 := buildCodexBucketKey("default", bin, "verdor_managed", "/tmp/c1", nil, "workspace-write", []string{"app-server", "--stdio"}, nil)
 
 	if k1.Hash() == k2.Hash() {
 		t.Fatal("sessions with distinct MCPBridge tokens must never share the same codexBucketKey hash")

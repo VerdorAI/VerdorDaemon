@@ -80,6 +80,16 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"computerUseEnabled":            {},
 	"computerUseImagesEnabled":      {},
 	"imagesEnabled":                 {},
+	"defaultAccountId":              {},
+	"defaultAccountID":              {},
+	"accountId":                     {},
+	"accountID":                     {},
+	"authMode":                      {},
+	"maskedIdentity":                {},
+	"planLabel":                     {},
+	"createdUnixMs":                 {},
+	"lastUsedUnixMs":                {},
+	"harnessAccounts":               {},
 }
 
 func isForbiddenCamelKey(key string) bool {
@@ -258,6 +268,20 @@ func validateAuthRawJSON(raw map[string]any) error {
 					if pobj, ok := pval.(map[string]any); ok {
 						if err := validateNoForbiddenCamelCase(pobj, "models_provider."+pid, map[string]bool{"extra": true}); err != nil {
 							return err
+						}
+					}
+				}
+			}
+		case "harness_accounts":
+			if pmap, ok := v.(map[string]any); ok {
+				for pid, pval := range pmap {
+					if amap, ok := pval.(map[string]any); ok {
+						for aid, aval := range amap {
+							if aobj, ok := aval.(map[string]any); ok {
+								if err := validateNoForbiddenCamelCase(aobj, "harness_accounts."+pid+"."+aid, map[string]bool{"env": true}); err != nil {
+									return err
+								}
+							}
 						}
 					}
 				}

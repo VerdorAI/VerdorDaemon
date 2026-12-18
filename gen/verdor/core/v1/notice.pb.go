@@ -578,7 +578,8 @@ func (x *ConfigChangedNotice) GetRevision() uint64 {
 type HarnessCatalogChangedNotice struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ProviderId    string                 `protobuf:"bytes,1,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
-	Action        string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"` // "auth_updated" | "logged_out" | "installed" | "uninstalled" | "custom_acp_updated" | "config_updated"
+	Action        string                 `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"` // "auth_updated" | "logged_out" | "installed" | "uninstalled" | "custom_acp_updated" | "config_updated" | "account_updated"
+	AccountId     string                 `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -623,6 +624,13 @@ func (x *HarnessCatalogChangedNotice) GetProviderId() string {
 func (x *HarnessCatalogChangedNotice) GetAction() string {
 	if x != nil {
 		return x.Action
+	}
+	return ""
+}
+
+func (x *HarnessCatalogChangedNotice) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
 	}
 	return ""
 }
@@ -2153,6 +2161,8 @@ type QuotaThresholdNotice struct {
 	UsedPercent    float64                `protobuf:"fixed64,4,opt,name=used_percent,json=usedPercent,proto3" json:"used_percent,omitempty"`
 	ResetsAtUnixMs int64                  `protobuf:"varint,5,opt,name=resets_at_unix_ms,json=resetsAtUnixMs,proto3" json:"resets_at_unix_ms,omitempty"`
 	Level          string                 `protobuf:"bytes,6,opt,name=level,proto3" json:"level,omitempty"` // "warning" | "critical"
+	AccountId      string                 `protobuf:"bytes,7,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	AccountLabel   string                 `protobuf:"bytes,8,opt,name=account_label,json=accountLabel,proto3" json:"account_label,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -2225,6 +2235,20 @@ func (x *QuotaThresholdNotice) GetResetsAtUnixMs() int64 {
 func (x *QuotaThresholdNotice) GetLevel() string {
 	if x != nil {
 		return x.Level
+	}
+	return ""
+}
+
+func (x *QuotaThresholdNotice) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *QuotaThresholdNotice) GetAccountLabel() string {
+	if x != nil {
+		return x.AccountLabel
 	}
 	return ""
 }
@@ -2463,11 +2487,13 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\apayload\"G\n" +
 	"\x13ConfigChangedNotice\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x1a\n" +
-	"\brevision\x18\x02 \x01(\x04R\brevision\"V\n" +
+	"\brevision\x18\x02 \x01(\x04R\brevision\"u\n" +
 	"\x1bHarnessCatalogChangedNotice\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12\x16\n" +
-	"\x06action\x18\x02 \x01(\tR\x06action\"K\n" +
+	"\x06action\x18\x02 \x01(\tR\x06action\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x03 \x01(\tR\taccountId\"K\n" +
 	"\x18RepoLibraryChangedNotice\x12\x17\n" +
 	"\arepo_id\x18\x01 \x01(\tR\x06repoId\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\"\x81\x02\n" +
@@ -2614,7 +2640,7 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x05stage\x18\x02 \x01(\x0e2!.verdor.core.v1.DaemonUpdateStageR\x05stage\x12%\n" +
 	"\x0etarget_version\x18\x03 \x01(\tR\rtargetVersion\x123\n" +
 	"\x16triggered_by_client_id\x18\x04 \x01(\tR\x13triggeredByClientId\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage\"\xdb\x01\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\"\x9f\x02\n" +
 	"\x14QuotaThresholdNotice\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12!\n" +
@@ -2622,7 +2648,10 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\twindow_id\x18\x03 \x01(\tR\bwindowId\x12!\n" +
 	"\fused_percent\x18\x04 \x01(\x01R\vusedPercent\x12)\n" +
 	"\x11resets_at_unix_ms\x18\x05 \x01(\x03R\x0eresetsAtUnixMs\x12\x14\n" +
-	"\x05level\x18\x06 \x01(\tR\x05level\"\xad\x02\n" +
+	"\x05level\x18\x06 \x01(\tR\x05level\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\a \x01(\tR\taccountId\x12#\n" +
+	"\raccount_label\x18\b \x01(\tR\faccountLabel\"\xad\x02\n" +
 	"\x19BrowserControlStateNotice\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x15\n" +

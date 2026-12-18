@@ -241,11 +241,17 @@ func (b *NoticeBus) PublishConfigChanged(scope string, revision uint64) {
 
 // PublishHarnessCatalogChanged 广播引擎鉴权、托管安装/卸载或自定义 ACP 配置变更通知（BUG 0112）。
 func (b *NoticeBus) PublishHarnessCatalogChanged(providerID, action string) {
+	b.PublishHarnessAccountCatalogChanged(providerID, "", action)
+}
+
+// PublishHarnessAccountCatalogChanged 广播带可选账号维度的引擎目录或认证变更通知（design/0068）。
+func (b *NoticeBus) PublishHarnessAccountCatalogChanged(providerID, accountID, action string) {
 	if b == nil {
 		return
 	}
 	b.Publish(&corev1.HarnessCatalogChangedNotice{
 		ProviderId: providerID,
+		AccountId:  accountID,
 		Action:     action,
 	})
 }

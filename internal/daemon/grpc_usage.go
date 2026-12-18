@@ -71,6 +71,8 @@ func (b *NoticeBus) PublishQuotaThreshold(ev contracts.QuotaThresholdEvent) {
 	}
 	b.Publish(&corev1.QuotaThresholdNotice{
 		ProviderId:     ev.ProviderID,
+		AccountId:      ev.AccountID,
+		AccountLabel:   ev.AccountLabel,
 		DisplayName:    ev.DisplayName,
 		WindowId:       ev.WindowID,
 		UsedPercent:    ev.UsedPercent,

@@ -39,12 +39,13 @@ type PiIsolationProbe struct {
 
 // PiProfileOptions 控制 [IsolationProfileBuilder.BuildPiProfile] 的隔离目录构造与安全校验选项。
 type PiProfileOptions struct {
-	IsolationMode      string                   // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
-	Probe              PiIsolationProbe         // 已探测的 Pi CLI 标志支持情况
-	RequireAuth        bool                     // 当为 true 且在托管模式下未检测到任何认证或环境变量密钥时返回引导错误
-	AllowExtensionsRaw string                   // 来自 settings.json 或请求选项 `allow_extensions` 的白名单原始配置
-	MCPBridge          *contracts.MCPBridgeSpec // 会话级 verdor-mcp-bridge 连接规格（仅用于自动降级写入 mcp.json）
-	UseFallbackMCPFile bool                     // 为 true 时在 pi-clean/mcp.json 原子写入仅含环境变量引用的 Streamable HTTP 配置
+	IsolationMode      string                            // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
+	Probe              PiIsolationProbe                  // 已探测的 Pi CLI 标志支持情况
+	RequireAuth        bool                              // 当为 true 且在托管模式下未检测到任何认证或环境变量密钥时返回引导错误
+	AllowExtensionsRaw string                            // 来自 settings.json 或请求选项 `allow_extensions` 的白名单原始配置
+	MCPBridge          *contracts.MCPBridgeSpec          // 会话级 verdor-mcp-bridge 连接规格（仅用于自动降级写入 mcp.json）
+	UseFallbackMCPFile bool                              // 为 true 时在 pi-clean/mcp.json 原子写入仅含环境变量引用的 Streamable HTTP 配置
+	Account            *contracts.ResolvedHarnessAccount // 可选已解析多账号上下文（非 default 时独占 <IsolatedDir>，严禁软链宿主 auth.json）
 }
 
 // PiIsolationProfile 描述一次 Pi 会话启动应使用的隔离配置目录、附加参数、白名单扩展与诊断信息。
@@ -155,7 +156,11 @@ func (b *IsolationProfileBuilder) BuildPiProfile(opts PiProfileOptions) (*PiIsol
 		Mode: mode,
 	}
 
-	if mode == contracts.HarnessIsolationModePassthrough {
+	isManagedNonDefault := opts.Account != nil &&
+		contracts.NormalizeAccountID(opts.Account.AccountID) != contracts.DefaultHarnessAccountID &&
+		strings.TrimSpace(opts.Account.IsolatedDir) != ""
+
+	if mode == contracts.HarnessIsolationModePassthrough && !isManagedNonDefault {
 		result.HasAuth = true
 		return result, nil
 	}
@@ -164,7 +169,16 @@ func (b *IsolationProfileBuilder) BuildPiProfile(opts PiProfileOptions) (*PiIsol
 		opts.Probe.SupportsSkillFlags &&
 		(opts.Probe.SupportsAgentDir || opts.Probe.Probed)
 
-	profileDir := b.PiProfileDir()
+	var (
+		profileDir string
+		rootDir    = b.stateDir
+	)
+	if isManagedNonDefault {
+		profileDir = strings.TrimSpace(opts.Account.IsolatedDir)
+		rootDir = filepath.Dir(profileDir)
+	} else {
+		profileDir = b.PiProfileDir()
+	}
 	if profileDir == "" {
 		return nil, fmt.Errorf("%w: unable to resolve state directory for pi-clean isolation profile", contracts.ErrPreconditionFailed)
 	}
@@ -180,7 +194,7 @@ func (b *IsolationProfileBuilder) BuildPiProfile(opts PiProfileOptions) (*PiIsol
 	profileMu.Lock()
 	defer profileMu.Unlock()
 
-	if err := ensureRealDirUnderRoot(b.stateDir, profileDir); err != nil {
+	if err := ensureRealDirUnderRoot(rootDir, profileDir); err != nil {
 		return nil, fmt.Errorf("create pi isolation profile dir %q: %w", profileDir, err)
 	}
 
@@ -190,16 +204,21 @@ func (b *IsolationProfileBuilder) BuildPiProfile(opts PiProfileOptions) (*PiIsol
 			return nil, fmt.Errorf("clean forbidden pi-clean entry %q: %w", forbidden, err)
 		}
 	}
-	if err := pruneStaleSymlinksInDir(profileDir, piWhitelistSet); err != nil {
-		return nil, fmt.Errorf("prune stale symlinks in %q: %w", profileDir, err)
-	}
 
-	linked, fileHasAuth, err := syncPiAuthSymlinks(hostPiAgentDir, profileDir)
-	if err != nil {
-		return nil, err
+	if isManagedNonDefault {
+		// 非默认托管账号严禁软链宿主机 ~/.pi/agent/auth.json，仅识别本账号目录内已有凭据与账号 Env。
+		result.HasAuth = hasPiLocalAuthInDir(profileDir) || (opts.Account != nil && len(opts.Account.Env) > 0)
+	} else {
+		if err := pruneStaleSymlinksInDir(profileDir, piWhitelistSet); err != nil {
+			return nil, fmt.Errorf("prune stale symlinks in %q: %w", profileDir, err)
+		}
+		linked, fileHasAuth, err := syncPiAuthSymlinks(hostPiAgentDir, profileDir)
+		if err != nil {
+			return nil, err
+		}
+		result.LinkedAuthEntries = linked
+		result.HasAuth = fileHasAuth || hasPiAuthEnvVar()
 	}
-	result.LinkedAuthEntries = linked
-	result.HasAuth = fileHasAuth || hasPiAuthEnvVar()
 
 	if opts.UseFallbackMCPFile {
 		if err := writePiFallbackMCPConfigLocked(profileDir, opts.MCPBridge); err != nil {
@@ -667,4 +686,18 @@ func isLikelyRealPiBinary(binPath string) bool {
 		return false
 	}
 	return true
+}
+
+func hasPiLocalAuthInDir(agentDir string) bool {
+	if strings.TrimSpace(agentDir) == "" {
+		return false
+	}
+	for _, name := range []string{"auth.json", "models.json", "models-store.json"} {
+		p := filepath.Join(agentDir, name)
+		info, err := os.Lstat(p)
+		if err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
 }

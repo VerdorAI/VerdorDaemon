@@ -655,7 +655,7 @@ func (s *claudeSession) spawnProcess() error {
 		}
 	}
 
-	env := buildClaudeProcessEnv(s.launchCfg.BinaryPath, s.launchCfg.Cfg, s.launchCfg.Opts, s.launchCfg.MCPBridge)
+	env := buildClaudeProcessEnvWithAccount(s.launchCfg.BinaryPath, s.launchCfg.IsoProfile, s.launchCfg.Account, s.launchCfg.Cfg, s.launchCfg.Opts, s.launchCfg.MCPBridge)
 
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {

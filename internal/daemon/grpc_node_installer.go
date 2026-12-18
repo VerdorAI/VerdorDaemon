@@ -67,16 +67,29 @@ func (s *NodeServer) UninstallHarness(ctx context.Context, req *corev1.Uninstall
 	if s.harnesses == nil {
 		return nil, status.Error(codes.Unimplemented, "harness registry is not configured")
 	}
-	inst, ok := s.harnesses.(contracts.HarnessInstallerProvider)
-	if !ok {
+	var (
+		resp *corev1.UninstallHarnessResponse
+		err  error
+	)
+	if migInst, ok := s.harnesses.(contracts.HarnessMigrationInstallerProvider); ok {
+		resp, err = migInst.UninstallHarnessWithOptions(ctx, req)
+	} else if inst, ok := s.harnesses.(contracts.HarnessInstallerProvider); ok {
+		if req.GetMigrateConfigToSystem() {
+			return nil, status.Error(codes.Unimplemented, "harness config migration to system is not supported by current installer")
+		}
+		resp, err = inst.UninstallHarness(ctx, req.GetProviderId())
+	} else {
 		return nil, status.Error(codes.Unimplemented, "harness managed installer is not configured")
 	}
-	resp, err := inst.UninstallHarness(ctx, req.GetProviderId())
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
 	if s.noticeBus != nil {
-		s.noticeBus.PublishHarnessCatalogChanged(contracts.NormalizeProviderID(req.GetProviderId()), "uninstalled")
+		action := "uninstalled"
+		if resp != nil && resp.GetConfigMigrated() {
+			action = "migrated_to_system"
+		}
+		s.noticeBus.PublishHarnessCatalogChanged(contracts.NormalizeProviderID(req.GetProviderId()), action)
 	}
 	return resp, nil
 }

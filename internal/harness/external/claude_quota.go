@@ -39,9 +39,22 @@ var (
 //   - 若仅配置 ANTHROPIC_API_KEY 且无 OAuth 订阅凭据，直接标明 QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO；
 //   - 否则在函数局部栈内读取 macOS Keychain `Claude Code-credentials`（darwin）或 `~/.claude/.credentials.json`（严格拒绝符号链接），
 //     发起受控只读 GET 请求获取订阅窗口配额，严格识别 429 Retry-After 与 401/403，且严禁在任何返回值或日志中泄漏明文令牌。
+var _ harness.AccountQuotaProbeDriver = (*ClaudeCodeDriver)(nil)
+
 func (d *ClaudeCodeDriver) ProbeQuota(
 	ctx context.Context,
 	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+) (*corev1.ProviderQuotaSnapshot, error) {
+	return d.ProbeAccountQuota(ctx, cfg, nil, deps)
+}
+
+// ProbeAccountQuota 实现 [harness.AccountQuotaProbeDriver]（design/0068）：
+// 非默认托管账号严格只读取自身隔离目录 .credentials.json 与账号级 env，绝不回退宿主机默认 Keychain 防止跨账号污染。
+func (d *ClaudeCodeDriver) ProbeAccountQuota(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	account *contracts.ResolvedHarnessAccount,
 	deps harness.DriverDeps,
 ) (*corev1.ProviderQuotaSnapshot, error) {
 	if ctx != nil && ctx.Err() != nil {
@@ -53,13 +66,42 @@ func (d *ClaudeCodeDriver) ProbeQuota(
 
 	now := time.Now()
 	nowMs := now.UnixMilli()
+	accountID := effectiveAccountID("", account)
+	managedNonDefault := isManagedNonDefaultAccount(account)
 
 	// 凭据仅存活于本函数局部变量栈内，使用完毕即丢弃，绝不落盘、不打日志、不透传。
-	accessToken, planLabel, symlinkRejected := loadClaudeOAuthCredentialLocal(ctx, cfg, deps)
-	if accessToken == "" {
-		if !symlinkRejected && hasClaudeAPIKeyOnly(cfg) {
+	var (
+		accessToken     string
+		planLabel       string
+		symlinkRejected bool
+	)
+	if managedNonDefault {
+		accessToken, planLabel, symlinkRejected = loadClaudeAccountOAuthCredentialLocal(account)
+		if accessToken == "" && !symlinkRejected && (account.AuthMode == contracts.HarnessAccountAuthModeEnvProfile || hasClaudeAccountAPIKeyOnly(account)) {
 			return &corev1.ProviderQuotaSnapshot{
 				ProviderId:      "claude-code",
+				AccountId:       accountID,
+				AccountLabel:    account.Label,
+				HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+				DisplayName:     "Claude Code",
+				IconKey:         "claude-code",
+				AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+				SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
+				FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+				PlanLabel:       "API Key",
+				DataSource:      "local",
+				FetchedAtUnixMs: nowMs,
+				StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+			}, nil
+		}
+	} else {
+		accessToken, planLabel, symlinkRejected = loadClaudeOAuthCredentialLocal(ctx, cfg, deps)
+	}
+	if accessToken == "" {
+		if !managedNonDefault && !symlinkRejected && hasClaudeAPIKeyOnly(cfg) {
+			return &corev1.ProviderQuotaSnapshot{
+				ProviderId:      "claude-code",
+				AccountId:       accountID,
 				HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 				DisplayName:     "Claude Code",
 				IconKey:         "claude-code",
@@ -80,6 +122,7 @@ func (d *ClaudeCodeDriver) ProbeQuota(
 		}
 		return &corev1.ProviderQuotaSnapshot{
 			ProviderId:      "claude-code",
+			AccountId:       accountID,
 			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 			DisplayName:     "Claude Code",
 			IconKey:         "claude-code",
@@ -372,4 +415,40 @@ func formatClaudePlanLabel(subscriptionType, rateLimitTier string) string {
 
 func hasClaudeAPIKeyOnly(cfg *contracts.HarnessConfigEntry) bool {
 	return lookupEnvOrConfigOption(cfg, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") != ""
+}
+
+func hasClaudeAccountAPIKeyOnly(account *contracts.ResolvedHarnessAccount) bool {
+	if account == nil {
+		return false
+	}
+	return strings.TrimSpace(account.Env["ANTHROPIC_API_KEY"]) != "" || strings.TrimSpace(account.Env["ANTHROPIC_AUTH_TOKEN"]) != ""
+}
+
+// loadClaudeAccountOAuthCredentialLocal 仅读取受管非默认账号自身隔离目录 .credentials.json 及账号级环境变量，
+// 严禁读取宿主机默认 macOS Keychain（Claude Code-credentials）以彻底杜绝跨账号凭据串号。
+func loadClaudeAccountOAuthCredentialLocal(account *contracts.ResolvedHarnessAccount) (accessToken string, planLabel string, symlinkRejected bool) {
+	if account == nil {
+		return "", "", false
+	}
+	if isoDir := strings.TrimSpace(account.IsolatedDir); isoDir != "" {
+		for _, name := range []string{".credentials.json", "credentials.json"} {
+			credPath := filepath.Join(isoDir, name)
+			raw, err := readRegularFileNoSymlink(credPath, quotaMaxLocalFileBytes)
+			if err != nil {
+				if errors.Is(err, errQuotaSymlinkRejected) {
+					symlinkRejected = true
+				}
+				continue
+			}
+			if len(raw) > 0 {
+				if tok, plan := parseClaudeOAuthCredentialJSON(raw); tok != "" {
+					return tok, plan, false
+				}
+			}
+		}
+	}
+	if envTok := strings.TrimSpace(account.Env["CLAUDE_CODE_OAUTH_TOKEN"]); envTok != "" {
+		return envTok, "", false
+	}
+	return "", "", symlinkRejected
 }

@@ -41,6 +41,18 @@ func (d *AntigravityDriver) ProbeQuota(
 	cfg *contracts.HarnessConfigEntry,
 	deps harness.DriverDeps,
 ) (*corev1.ProviderQuotaSnapshot, error) {
+	return d.ProbeAccountQuota(ctx, cfg, nil, deps)
+}
+
+// ProbeAccountQuota 实现 [harness.AccountQuotaProbeDriver]（design/0068）：
+// 非默认托管账号在短命 `agy usage --json` 与 `agy acp` 探针进程中隔离 HOME 与 GEMINI_DIR，
+// 绝不读取宿主机默认 ~/.gemini 凭据，也不会污染主进程或其他账号。
+func (d *AntigravityDriver) ProbeAccountQuota(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	account *contracts.ResolvedHarnessAccount,
+	deps harness.DriverDeps,
+) (*corev1.ProviderQuotaSnapshot, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -48,17 +60,36 @@ func (d *AntigravityDriver) ProbeQuota(
 		ctx = context.Background()
 	}
 	now := time.Now().UnixMilli()
-	homeDir := resolveQuotaProbeHomeDir(deps)
-	hasOAuth := hasAnyRegularFileNoSymlink(
-		filepath.Join(homeDir, ".gemini", "oauth_creds.json"),
-		filepath.Join(homeDir, ".antigravity", "auth.json"),
-		filepath.Join(homeDir, ".config", "antigravity", "auth.json"),
+	accountID := effectiveAccountID("", account)
+	managedNonDefault := isManagedNonDefaultAccount(account)
+
+	var (
+		geminiDir   string
+		hasOAuth    bool
+		hasAPIKey   bool
+		maskedIdent string
 	)
-	hasAPIKey := lookupEnvOrConfigOption(cfg, "ANTIGRAVITY_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY") != ""
+	if managedNonDefault {
+		geminiDir = filepath.Join(strings.TrimSpace(account.IsolatedDir), ".gemini")
+		hasOAuth = hasAntigravityAuthInDir(geminiDir)
+		hasAPIKey = account.AuthMode == contracts.HarnessAccountAuthModeEnvProfile || hasAntigravityAccountEnvCreds(account)
+		maskedIdent = inspectAntigravityObservedIdentity(geminiDir)
+	} else {
+		homeDir := resolveQuotaProbeHomeDir(deps)
+		geminiDir = filepath.Join(homeDir, ".gemini")
+		hasOAuth = hasAnyRegularFileNoSymlink(
+			filepath.Join(geminiDir, "oauth_creds.json"),
+			filepath.Join(homeDir, ".antigravity", "auth.json"),
+			filepath.Join(homeDir, ".config", "antigravity", "auth.json"),
+		)
+		hasAPIKey = lookupEnvOrConfigOption(cfg, "ANTIGRAVITY_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY") != ""
+		maskedIdent = inspectAntigravityObservedIdentity(geminiDir)
+	}
 
 	if hasAPIKey && !hasOAuth {
 		return &corev1.ProviderQuotaSnapshot{
 			ProviderId:      "antigravity",
+			AccountId:       accountID,
 			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
 			DisplayName:     "Google Antigravity",
 			IconKey:         "antigravity",
@@ -66,9 +97,27 @@ func (d *AntigravityDriver) ProbeQuota(
 			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
 			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
 			PlanLabel:       "API Key",
+			MaskedAccount:   maskedIdent,
 			DataSource:      "local",
 			FetchedAtUnixMs: now,
 			StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+		}, nil
+	}
+
+	if managedNonDefault && !hasOAuth {
+		return &corev1.ProviderQuotaSnapshot{
+			ProviderId:      "antigravity",
+			AccountId:       accountID,
+			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			DisplayName:     "Google Antigravity",
+			IconKey:         "antigravity",
+			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
+			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
+			DataSource:      "local",
+			FetchedAtUnixMs: now,
+			DiagnosticCode:  "AUTH_EXPIRED",
+			StatusMessage:   "该账号尚未完成授权登录，请先在引擎设置中完成登录",
 		}, nil
 	}
 
@@ -81,7 +130,11 @@ func (d *AntigravityDriver) ProbeQuota(
 	}
 	resolved := resolveAntigravityLaunchTarget(cfg, nil, daemonDir, antigravityProtocolACP)
 	if resolved.err == nil && resolved.source != "managed" && strings.TrimSpace(resolved.binaryPath) != "" {
-		if snap, handled := probeAntigravityUsageCLI(ctx, resolved.binaryPath, cfg, now); handled && snap != nil {
+		if snap, handled := probeAntigravityUsageCLIWithAccount(ctx, resolved.binaryPath, cfg, account, now); handled && snap != nil {
+			snap.AccountId = accountID
+			if strings.TrimSpace(snap.MaskedAccount) == "" && maskedIdent != "" {
+				snap.MaskedAccount = maskedIdent
+			}
 			return snap, nil
 		}
 	}
@@ -92,12 +145,14 @@ func (d *AntigravityDriver) ProbeQuota(
 	}
 	return &corev1.ProviderQuotaSnapshot{
 		ProviderId:      "antigravity",
+		AccountId:       accountID,
 		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
 		DisplayName:     "Google Antigravity",
 		IconKey:         "antigravity",
 		AuthState:       authState,
 		SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LOCAL_ONLY,
 		FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+		MaskedAccount:   maskedIdent,
 		DataSource:      "local",
 		FetchedAtUnixMs: now,
 		StatusMessage:   "当前展示幽篁本地消耗记录",
@@ -112,11 +167,21 @@ func probeAntigravityUsageCLI(
 	cfg *contracts.HarnessConfigEntry,
 	nowMs int64,
 ) (*corev1.ProviderQuotaSnapshot, bool) {
+	return probeAntigravityUsageCLIWithAccount(ctx, binaryPath, cfg, nil, nowMs)
+}
+
+func probeAntigravityUsageCLIWithAccount(
+	ctx context.Context,
+	binaryPath string,
+	cfg *contracts.HarnessConfigEntry,
+	account *contracts.ResolvedHarnessAccount,
+	nowMs int64,
+) (*corev1.ProviderQuotaSnapshot, bool) {
 	runCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, binaryPath, "usage", "--json")
-	cmd.Env = buildAntigravityUsageEnv(cfg)
+	cmd.Env = buildAntigravityShortLivedEnv(buildAntigravityUsageEnv(cfg), account)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &stdout, max: antigravityUsageMaxOutputBytes}
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: 64 * 1024}
@@ -124,7 +189,7 @@ func probeAntigravityUsageCLI(
 	err := cmd.Run()
 	if snap := parseAntigravityUsageJSON(stdout.Bytes(), nowMs); snap != nil {
 		if snap.PlanLabel == "" || snap.PlanLabel == "Google AI" {
-			if tierLabel := probeAntigravityTierLabel(ctx, binaryPath, cfg); tierLabel != "" {
+			if tierLabel := probeAntigravityTierLabelWithAccount(ctx, binaryPath, cfg, account); tierLabel != "" {
 				snap.PlanLabel = tierLabel
 			}
 		}
@@ -201,14 +266,22 @@ func buildAntigravityUsageEnv(_ *contracts.HarnessConfigEntry) []string {
 // probeAntigravityTierLabel 在 `agy usage --json` 确认已登录后，通过短命只读 `agy acp --stdio`
 // 执行 `initialize` + `authenticate(oauth-personal)` 获取真实订阅等级（如 `Google AI Ultra` / `Google AI Pro`）。
 func probeAntigravityTierLabel(ctx context.Context, binaryPath string, cfg *contracts.HarnessConfigEntry) string {
+	return probeAntigravityTierLabelWithAccount(ctx, binaryPath, cfg, nil)
+}
+
+func probeAntigravityTierLabelWithAccount(ctx context.Context, binaryPath string, cfg *contracts.HarnessConfigEntry, account *contracts.ResolvedHarnessAccount) string {
 	if strings.TrimSpace(binaryPath) == "" {
 		return ""
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, binaryPath, "acp", "--stdio")
-	cmd.Env = buildAntigravityUsageEnv(cfg)
+	args := []string{"acp", "--stdio"}
+	if isManagedNonDefaultAccount(account) {
+		args = append(args, "--gemini-dir", filepath.Join(strings.TrimSpace(account.IsolatedDir), ".gemini"))
+	}
+	cmd := exec.CommandContext(runCtx, binaryPath, args...)
+	cmd.Env = buildAntigravityShortLivedEnv(buildAntigravityUsageEnv(cfg), account)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return ""
