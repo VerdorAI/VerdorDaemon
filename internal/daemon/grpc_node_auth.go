@@ -32,9 +32,15 @@ func (s *NodeServer) StartHarnessAuth(req *corev1.StartHarnessAuthRequest, strea
 		if err := stream.Send(frame); err != nil {
 			return err
 		}
-		if s.noticeBus != nil && frame != nil &&
+		if frame != nil &&
 			(frame.GetStage() == corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_COMPLETED || frame.GetCompleted()) {
-			s.noticeBus.PublishHarnessCatalogChanged(contracts.NormalizeProviderID(req.GetProviderId()), "auth_updated")
+			pid := contracts.NormalizeProviderID(req.GetProviderId())
+			if s.onAuthChanged != nil {
+				s.onAuthChanged(stream.Context(), pid)
+			}
+			if s.noticeBus != nil {
+				s.noticeBus.PublishHarnessCatalogChanged(pid, "auth_updated")
+			}
 		}
 		return nil
 	})
@@ -56,8 +62,12 @@ func (s *NodeServer) LogoutHarness(ctx context.Context, req *corev1.LogoutHarnes
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
+	pid := contracts.NormalizeProviderID(req.GetProviderId())
+	if s.onAuthChanged != nil {
+		s.onAuthChanged(ctx, pid)
+	}
 	if s.noticeBus != nil {
-		s.noticeBus.PublishHarnessCatalogChanged(contracts.NormalizeProviderID(req.GetProviderId()), "logged_out")
+		s.noticeBus.PublishHarnessCatalogChanged(pid, "logged_out")
 	}
 	return resp, nil
 }

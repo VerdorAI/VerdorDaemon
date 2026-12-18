@@ -517,79 +517,15 @@ func (d *CodexDriver) ProbeQuota(
 
 	if d != nil {
 		if live := d.muxPool().anyLiveConn(); live != nil {
-			callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			rawLimits, rpcErr := live.call(callCtx, "account/rateLimits/read", map[string]any{})
-			var accEmail, accPlan, accAuthMode string
-			if rpcErr == nil && (localMeta.maskedEmail == "" || localMeta.planLabel == "") {
-				if accRaw, accErr := live.call(callCtx, "account/read", codexGetAccountParams{RefreshToken: false}); accErr == nil && len(accRaw) > 0 {
-					var accResp codexGetAccountResponse
-					if json.Unmarshal(accRaw, &accResp) == nil {
-						accEmail, accPlan, accAuthMode = extractCodexAccountMeta(accResp.Account)
-					}
-				}
+			if snap := probeCodexRateLimitsFromConn(ctx, live, localMeta, now); snap != nil {
+				return snap, nil
 			}
-			cancel()
-
-			if strings.EqualFold(accAuthMode, "apiKey") || strings.EqualFold(accAuthMode, "api_key") {
-				return &corev1.ProviderQuotaSnapshot{
-					ProviderId:      "codex",
-					HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
-					DisplayName:     "Codex",
-					IconKey:         "codex",
-					AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-					SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
-					FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
-					PlanLabel:       "API Key",
-					DataSource:      "rpc",
-					FetchedAtUnixMs: now,
-					StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
-				}, nil
-			}
-
-			if rpcErr == nil {
-				if snap := parseCodexRateLimitsSnapshot(rawLimits, accEmail, "rpc"); snap != nil {
-					if snap.MaskedAccount == "" {
-						snap.MaskedAccount = localMeta.maskedEmail
-					}
-					if snap.PlanLabel == "" {
-						snap.PlanLabel = utility.FirstNonBlank(formatCodexPlanLabel(accPlan), localMeta.planLabel)
-					}
-					return snap, nil
-				}
-			} else {
-				errLower := strings.ToLower(rpcErr.Error())
-				if strings.Contains(errLower, "unauth") || strings.Contains(errLower, "401") || strings.Contains(errLower, "login") {
-					return &corev1.ProviderQuotaSnapshot{
-						ProviderId:      "codex",
-						HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
-						DisplayName:     "Codex",
-						IconKey:         "codex",
-						AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
-						SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
-						FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
-						PlanLabel:       localMeta.planLabel,
-						MaskedAccount:   localMeta.maskedEmail,
-						DataSource:      "rpc",
-						FetchedAtUnixMs: now,
-						DiagnosticCode:  "AUTH_EXPIRED",
-						StatusMessage:   "Codex 登录凭据已失效，请重新登录后再试",
-					}, nil
-				}
-				return &corev1.ProviderQuotaSnapshot{
-					ProviderId:      "codex",
-					HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
-					DisplayName:     "Codex",
-					IconKey:         "codex",
-					AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
-					SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
-					FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
-					PlanLabel:       localMeta.planLabel,
-					MaskedAccount:   localMeta.maskedEmail,
-					DataSource:      "rpc",
-					FetchedAtUnixMs: now,
-					DiagnosticCode:  "RPC_UNAVAILABLE",
-					StatusMessage:   "暂时无法从活跃 Codex 连接读取订阅额度，请稍后重试",
-				}, nil
+		}
+		// 无活跃热会话时，按 design/0066 短命拉起同认证环境 `codex app-server --stdio`，
+		// 仅执行 initialize → account/rateLimits/read 并立即优雅回收，绝不创建线程或回合。
+		if localMeta.hasChatGPTSession {
+			if snap, ok := d.probeCodexRateLimitsShortLived(ctx, cfg, deps, localMeta, now); ok && snap != nil {
+				return snap, nil
 			}
 		}
 	}
@@ -625,6 +561,144 @@ func (d *CodexDriver) ProbeQuota(
 		DiagnosticCode:  "AUTH_EXPIRED",
 		StatusMessage:   "尚未检测到 Codex 登录凭据，请先完成登录",
 	}, nil
+}
+
+func probeCodexRateLimitsFromConn(
+	ctx context.Context,
+	conn *codexMuxConn,
+	localMeta codexLocalAuthMeta,
+	now int64,
+) *corev1.ProviderQuotaSnapshot {
+	if conn == nil {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	rawLimits, rpcErr := conn.call(callCtx, "account/rateLimits/read", map[string]any{})
+	var accEmail, accPlan, accAuthMode string
+	if rpcErr == nil && (localMeta.maskedEmail == "" || localMeta.planLabel == "") {
+		if accRaw, accErr := conn.call(callCtx, "account/read", codexGetAccountParams{RefreshToken: false}); accErr == nil && len(accRaw) > 0 {
+			var accResp codexGetAccountResponse
+			if json.Unmarshal(accRaw, &accResp) == nil {
+				accEmail, accPlan, accAuthMode = extractCodexAccountMeta(accResp.Account)
+			}
+		}
+	}
+
+	if strings.EqualFold(accAuthMode, "apiKey") || strings.EqualFold(accAuthMode, "api_key") {
+		return &corev1.ProviderQuotaSnapshot{
+			ProviderId:      "codex",
+			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+			DisplayName:     "Codex",
+			IconKey:         "codex",
+			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO,
+			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
+			PlanLabel:       "API Key",
+			DataSource:      "rpc",
+			FetchedAtUnixMs: now,
+			StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+		}
+	}
+
+	if rpcErr == nil {
+		if snap := parseCodexRateLimitsSnapshot(rawLimits, accEmail, "rpc"); snap != nil {
+			if snap.MaskedAccount == "" {
+				snap.MaskedAccount = localMeta.maskedEmail
+			}
+			if snap.PlanLabel == "" {
+				snap.PlanLabel = utility.FirstNonBlank(formatCodexPlanLabel(accPlan), localMeta.planLabel)
+			}
+			return snap
+		}
+		return nil
+	}
+
+	errLower := strings.ToLower(rpcErr.Error())
+	if strings.Contains(errLower, "unauth") || strings.Contains(errLower, "401") || strings.Contains(errLower, "login") {
+		return &corev1.ProviderQuotaSnapshot{
+			ProviderId:      "codex",
+			HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+			DisplayName:     "Codex",
+			IconKey:         "codex",
+			AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
+			SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
+			PlanLabel:       localMeta.planLabel,
+			MaskedAccount:   localMeta.maskedEmail,
+			DataSource:      "rpc",
+			FetchedAtUnixMs: now,
+			DiagnosticCode:  "AUTH_EXPIRED",
+			StatusMessage:   "Codex 登录凭据已失效，请重新登录后再试",
+		}
+	}
+	return &corev1.ProviderQuotaSnapshot{
+		ProviderId:      "codex",
+		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
+		DisplayName:     "Codex",
+		IconKey:         "codex",
+		AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+		SupportKind:     corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+		FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE,
+		PlanLabel:       localMeta.planLabel,
+		MaskedAccount:   localMeta.maskedEmail,
+		DataSource:      "rpc",
+		FetchedAtUnixMs: now,
+		DiagnosticCode:  "RPC_UNAVAILABLE",
+		StatusMessage:   "暂时无法从 Codex 读取订阅额度，请稍后重试",
+	}
+}
+
+func (d *CodexDriver) probeCodexRateLimitsShortLived(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+	localMeta codexLocalAuthMeta,
+	now int64,
+) (*corev1.ProviderQuotaSnapshot, bool) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, false
+	}
+	binaryPath, err := resolveCodexBinary(cfg)
+	if err != nil || strings.TrimSpace(binaryPath) == "" {
+		return nil, false
+	}
+	workDir := resolveQuotaProbeHomeDir(deps)
+	if workDir == "" {
+		workDir = os.TempDir()
+	}
+	env := buildCodexProcessEnv(binaryPath, nil, cfg, nil, nil)
+	sup := deps.Supervisor
+	if sup == nil {
+		sup, err = supervisor.NewProcessSupervisor("", "codex-quota-probe")
+		if err != nil {
+			return nil, false
+		}
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	conn, err := startAndInitializeCodexMuxConn(probeCtx, codexLaunchSpec{
+		BinaryPath: binaryPath,
+		WorkDir:    workDir,
+		Args:       []string{"app-server", "--stdio"},
+		Env:        env,
+		SessionID:  "codex-quota-probe",
+		Supervisor: sup,
+	}, "codex-quota-probe", nil)
+	if err != nil || conn == nil {
+		return nil, false
+	}
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer closeCancel()
+		_ = conn.close(closeCtx)
+	}()
+
+	snap := probeCodexRateLimitsFromConn(probeCtx, conn, localMeta, now)
+	return snap, snap != nil
 }
 
 // PurgeExternalSession 实现 [contracts.HarnessStoragePurger]，

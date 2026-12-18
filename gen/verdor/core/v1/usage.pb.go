@@ -256,8 +256,14 @@ type QuotaWindow struct {
 	UsedValue          float64                `protobuf:"fixed64,9,opt,name=used_value,json=usedValue,proto3" json:"used_value,omitempty"`
 	LimitValue         float64                `protobuf:"fixed64,10,opt,name=limit_value,json=limitValue,proto3" json:"limit_value,omitempty"`
 	Unit               string                 `protobuf:"bytes,11,opt,name=unit,proto3" json:"unit,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Stable model-group identifier; empty only for confirmed account-wide shared windows.
+	GroupId string `protobuf:"bytes,12,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
+	// Explicit model IDs or aliases governed by this window; empty when group mapping is unconfirmed.
+	ApplicableModelIds []string `protobuf:"bytes,13,rep,name=applicable_model_ids,json=applicableModelIds,proto3" json:"applicable_model_ids,omitempty"`
+	// Independent observation timestamp (Unix ms) so single-window patches never extend sibling windows.
+	ObservedAtUnixMs int64 `protobuf:"varint,14,opt,name=observed_at_unix_ms,json=observedAtUnixMs,proto3" json:"observed_at_unix_ms,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *QuotaWindow) Reset() {
@@ -367,6 +373,27 @@ func (x *QuotaWindow) GetUnit() string {
 	return ""
 }
 
+func (x *QuotaWindow) GetGroupId() string {
+	if x != nil {
+		return x.GroupId
+	}
+	return ""
+}
+
+func (x *QuotaWindow) GetApplicableModelIds() []string {
+	if x != nil {
+		return x.ApplicableModelIds
+	}
+	return nil
+}
+
+func (x *QuotaWindow) GetObservedAtUnixMs() int64 {
+	if x != nil {
+		return x.ObservedAtUnixMs
+	}
+	return 0
+}
+
 // ExtraUsageInfo captures optional overage spending or credit balance reported alongside plan windows.
 type ExtraUsageInfo struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -466,8 +493,10 @@ type ProviderQuotaSnapshot struct {
 	RangeLocalUsage     *UsageMetrics          `protobuf:"bytes,17,opt,name=range_local_usage,json=rangeLocalUsage,proto3" json:"range_local_usage,omitempty"`
 	RangeTurnCount      uint32                 `protobuf:"varint,18,opt,name=range_turn_count,json=rangeTurnCount,proto3" json:"range_turn_count,omitempty"`
 	RangeSessionCount   uint32                 `protobuf:"varint,19,opt,name=range_session_count,json=rangeSessionCount,proto3" json:"range_session_count,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Explicit completeness presence: absent=legacy daemon, true=authoritative full set, false=partial/degraded.
+	WindowsComplete *bool `protobuf:"varint,20,opt,name=windows_complete,json=windowsComplete,proto3,oneof" json:"windows_complete,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ProviderQuotaSnapshot) Reset() {
@@ -631,6 +660,13 @@ func (x *ProviderQuotaSnapshot) GetRangeSessionCount() uint32 {
 		return x.RangeSessionCount
 	}
 	return 0
+}
+
+func (x *ProviderQuotaSnapshot) GetWindowsComplete() bool {
+	if x != nil && x.WindowsComplete != nil {
+		return *x.WindowsComplete
+	}
+	return false
 }
 
 // UsageDailyBucket aggregates local token and estimated cost totals for one calendar day.
@@ -1438,7 +1474,7 @@ var File_verdor_core_v1_usage_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_usage_proto_rawDesc = "" +
 	"\n" +
-	"\x1averdor/core/v1/usage.proto\x12\x0everdor.core.v1\x1a\x1bverdor/core/v1/common.proto\"\x8e\x03\n" +
+	"\x1averdor/core/v1/usage.proto\x12\x0everdor.core.v1\x1a\x1bverdor/core/v1/common.proto\"\x8a\x04\n" +
 	"\vQuotaWindow\x12\x1b\n" +
 	"\twindow_id\x18\x01 \x01(\tR\bwindowId\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x1f\n" +
@@ -1455,14 +1491,17 @@ const file_verdor_core_v1_usage_proto_rawDesc = "" +
 	"\vlimit_value\x18\n" +
 	" \x01(\x01R\n" +
 	"limitValue\x12\x12\n" +
-	"\x04unit\x18\v \x01(\tR\x04unit\"\xb7\x01\n" +
+	"\x04unit\x18\v \x01(\tR\x04unit\x12\x19\n" +
+	"\bgroup_id\x18\f \x01(\tR\agroupId\x120\n" +
+	"\x14applicable_model_ids\x18\r \x03(\tR\x12applicableModelIds\x12-\n" +
+	"\x13observed_at_unix_ms\x18\x0e \x01(\x03R\x10observedAtUnixMs\"\xb7\x01\n" +
 	"\x0eExtraUsageInfo\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1f\n" +
 	"\vused_amount\x18\x02 \x01(\x01R\n" +
 	"usedAmount\x12!\n" +
 	"\flimit_amount\x18\x03 \x01(\x01R\vlimitAmount\x12\x1a\n" +
 	"\bcurrency\x18\x04 \x01(\tR\bcurrency\x12+\n" +
-	"\x11remaining_credits\x18\x05 \x01(\x01R\x10remainingCredits\"\xb6\a\n" +
+	"\x11remaining_credits\x18\x05 \x01(\x01R\x10remainingCredits\"\xfb\a\n" +
 	"\x15ProviderQuotaSnapshot\x12\x1f\n" +
 	"\vprovider_id\x18\x01 \x01(\tR\n" +
 	"providerId\x12>\n" +
@@ -1488,7 +1527,9 @@ const file_verdor_core_v1_usage_proto_rawDesc = "" +
 	"\x0fdiagnostic_code\x18\x10 \x01(\tR\x0ediagnosticCode\x12H\n" +
 	"\x11range_local_usage\x18\x11 \x01(\v2\x1c.verdor.core.v1.UsageMetricsR\x0frangeLocalUsage\x12(\n" +
 	"\x10range_turn_count\x18\x12 \x01(\rR\x0erangeTurnCount\x12.\n" +
-	"\x13range_session_count\x18\x13 \x01(\rR\x11rangeSessionCount\"\xae\x02\n" +
+	"\x13range_session_count\x18\x13 \x01(\rR\x11rangeSessionCount\x12.\n" +
+	"\x10windows_complete\x18\x14 \x01(\bH\x00R\x0fwindowsComplete\x88\x01\x01B\x13\n" +
+	"\x11_windows_complete\"\xae\x02\n" +
 	"\x10UsageDailyBucket\x12\x17\n" +
 	"\aday_key\x18\x01 \x01(\tR\x06dayKey\x122\n" +
 	"\x05total\x18\x02 \x01(\v2\x1c.verdor.core.v1.UsageMetricsR\x05total\x12\x1d\n" +
@@ -1679,6 +1720,7 @@ func file_verdor_core_v1_usage_proto_init() {
 		return
 	}
 	file_verdor_core_v1_common_proto_init()
+	file_verdor_core_v1_usage_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

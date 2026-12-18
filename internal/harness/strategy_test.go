@@ -306,3 +306,51 @@ func TestStrategyDriver_DelegatesMetadataAndNeverLeaksSnakeCaseClaudeID(t *testi
 		t.Fatalf("unknown strategy branch leaked or dropped metadata: %+v", unknown)
 	}
 }
+
+type quotaCapableStrategy struct {
+	fakeTransportStrategy
+	snap *corev1.ProviderQuotaSnapshot
+}
+
+func (q *quotaCapableStrategy) ProbeQuota(_ context.Context, _ *contracts.HarnessConfigEntry, _ harness.DriverDeps) (*corev1.ProviderQuotaSnapshot, error) {
+	return q.snap, nil
+}
+
+func TestStrategyDriver_ProbeQuotaForwarding(t *testing.T) {
+	quotaStrat := &quotaCapableStrategy{
+		fakeTransportStrategy: fakeTransportStrategy{name: "app-server", available: true},
+		snap: &corev1.ProviderQuotaSnapshot{
+			ProviderId: "codex",
+			PlanLabel:  "Plus",
+			DataSource: "rpc",
+		},
+	}
+	plainStrat := &fakeTransportStrategy{name: "legacy", available: true}
+
+	drv := harness.NewStrategyDriver(
+		corev1.HarnessKind_HARNESS_KIND_CODEX,
+		"app-server",
+		nil,
+		quotaStrat,
+		plainStrat,
+	)
+	reg := harness.NewRegistry(harness.DriverDeps{}, drv)
+	snap, err := reg.ProbeQuota(context.Background(), "codex")
+	if err != nil {
+		t.Fatalf("expected StrategyDriver to forward ProbeQuota, got err=%v", err)
+	}
+	if snap.GetProviderId() != "codex" || snap.GetPlanLabel() != "Plus" {
+		t.Fatalf("unexpected forwarded snapshot: %+v", snap)
+	}
+
+	plainOnly := harness.NewStrategyDriver(
+		corev1.HarnessKind_HARNESS_KIND_PI,
+		"legacy",
+		nil,
+		plainStrat,
+	)
+	regPlain := harness.NewRegistry(harness.DriverDeps{}, plainOnly)
+	if _, err := regPlain.ProbeQuota(context.Background(), "pi"); !errors.Is(err, contracts.ErrQuotaUnsupported) {
+		t.Fatalf("expected ErrQuotaUnsupported when no strategy implements QuotaProbeDriver, got %v", err)
+	}
+}

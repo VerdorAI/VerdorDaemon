@@ -64,6 +64,12 @@ message QuotaWindow {
   double used_value = 9;
   double limit_value = 10;
   string unit = 11;
+  // Stable model-group identifier; empty only for confirmed account-wide shared windows.
+  string group_id = 12;
+  // Explicit model IDs or aliases governed by this window; empty when group mapping is unconfirmed.
+  repeated string applicable_model_ids = 13;
+  // Independent observation timestamp (Unix ms) so single-window patches never extend sibling windows.
+  int64 observed_at_unix_ms = 14;
 }
 
 // ExtraUsageInfo captures optional overage spending or credit balance reported alongside plan windows.
@@ -96,6 +102,8 @@ message ProviderQuotaSnapshot {
   UsageMetrics range_local_usage = 17;
   uint32 range_turn_count = 18;
   uint32 range_session_count = 19;
+  // Explicit completeness presence: absent=legacy daemon, true=authoritative full set, false=partial/degraded.
+  optional bool windows_complete = 20;
 }
 
 // UsageDailyBucket aggregates local token and estimated cost totals for one calendar day.

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
@@ -598,18 +600,24 @@ func (w *codexRateLimitWindow) effectiveUsedPercent() (float64, bool) {
 	if w == nil {
 		return 0, false
 	}
-	if w.UsedPercent != nil {
-		return clampQuotaPercent(*w.UsedPercent), true
+	var raw float64
+	switch {
+	case w.UsedPercent != nil:
+		raw = *w.UsedPercent
+	case w.UsedPercentSnake != nil:
+		raw = *w.UsedPercentSnake
+	default:
+		return 0, false
 	}
-	if w.UsedPercentSnake != nil {
-		return clampQuotaPercent(*w.UsedPercentSnake), true
+	if math.IsNaN(raw) || math.IsInf(raw, 0) || raw < 0 || raw > 100 {
+		return 0, false
 	}
-	return 0, false
+	return raw, true
 }
 
-func (w *codexRateLimitWindow) effectiveDurationMins(defaultMins uint32) uint32 {
+func (w *codexRateLimitWindow) effectiveDurationMins() uint32 {
 	if w == nil {
-		return defaultMins
+		return 0
 	}
 	if w.WindowDurationMins != nil && *w.WindowDurationMins > 0 {
 		return *w.WindowDurationMins
@@ -617,7 +625,30 @@ func (w *codexRateLimitWindow) effectiveDurationMins(defaultMins uint32) uint32 
 	if w.WindowDurationSnake != nil && *w.WindowDurationSnake > 0 {
 		return *w.WindowDurationSnake
 	}
-	return defaultMins
+	return 0
+}
+
+func codexWindowIDAndLabel(durationMins uint32, fallbackSlot string) (string, string) {
+	switch durationMins {
+	case 300:
+		return "five_hour", "5 小时"
+	case 10080:
+		return "seven_day", "7 天"
+	case 0:
+		if fallbackSlot == "" {
+			return "quota_window", "额度窗口"
+		}
+		return "window_" + fallbackSlot, "额度窗口"
+	default:
+		wid := fmt.Sprintf("window_%dm", durationMins)
+		if durationMins >= 1440 && durationMins%1440 == 0 {
+			return wid, fmt.Sprintf("%d 天", durationMins/1440)
+		}
+		if durationMins >= 60 && durationMins%60 == 0 {
+			return wid, fmt.Sprintf("%d 小时", durationMins/60)
+		}
+		return wid, fmt.Sprintf("%d 分钟", durationMins)
+	}
 }
 
 func (w *codexRateLimitWindow) effectiveResetsAtUnixMs() int64 {
@@ -638,15 +669,17 @@ type codexCreditsSnapshot struct {
 }
 
 type codexRateLimitBucket struct {
-	LimitID        string                `json:"limitId"`
-	LimitIDSnake   string                `json:"limit_id"`
-	LimitName      string                `json:"limitName"`
-	LimitNameSnake string                `json:"limit_name"`
-	Primary        *codexRateLimitWindow `json:"primary"`
-	Secondary      *codexRateLimitWindow `json:"secondary"`
-	Credits        *codexCreditsSnapshot `json:"credits"`
-	PlanType       string                `json:"planType"`
-	PlanTypeSnake  string                `json:"plan_type"`
+	LimitID                   string                `json:"limitId"`
+	LimitIDSnake              string                `json:"limit_id"`
+	LimitName                 string                `json:"limitName"`
+	LimitNameSnake            string                `json:"limit_name"`
+	Primary                   *codexRateLimitWindow `json:"primary"`
+	Secondary                 *codexRateLimitWindow `json:"secondary"`
+	Credits                   *codexCreditsSnapshot `json:"credits"`
+	PlanType                  string                `json:"planType"`
+	PlanTypeSnake             string                `json:"plan_type"`
+	OrdinaryUsageAllowed      *bool                 `json:"ordinaryUsageAllowed"`
+	OrdinaryUsageAllowedSnake *bool                 `json:"ordinary_usage_allowed"`
 }
 
 func (b *codexRateLimitBucket) effectiveLimitID() string {
@@ -689,15 +722,33 @@ type codexRateLimitsEnvelope struct {
 	LimitIDSnake   string                `json:"limit_id"`
 	LimitName      string                `json:"limitName"`
 	LimitNameSnake string                `json:"limit_name"`
-	Primary        *codexRateLimitWindow `json:"primary"`
-	Secondary      *codexRateLimitWindow `json:"secondary"`
-	Credits        *codexCreditsSnapshot `json:"credits"`
-	PlanType       string                `json:"planType"`
-	PlanTypeSnake  string                `json:"plan_type"`
+	Primary                   *codexRateLimitWindow `json:"primary"`
+	Secondary                 *codexRateLimitWindow `json:"secondary"`
+	Credits                   *codexCreditsSnapshot `json:"credits"`
+	PlanType                  string                `json:"planType"`
+	PlanTypeSnake             string                `json:"plan_type"`
+	OrdinaryUsageAllowed      *bool                 `json:"ordinaryUsageAllowed"`
+	OrdinaryUsageAllowedSnake *bool                 `json:"ordinary_usage_allowed"`
+}
+
+func (b *codexRateLimitBucket) effectiveOrdinaryUsageAllowed() *bool {
+	if b == nil {
+		return nil
+	}
+	if b.OrdinaryUsageAllowed != nil {
+		return b.OrdinaryUsageAllowed
+	}
+	return b.OrdinaryUsageAllowedSnake
 }
 
 // parseCodexRateLimitsSnapshot 宽容解码 Codex `account/rateLimits/read` 响应与
 // `account/rateLimits/updated` 推送载荷为脱敏只读 [corev1.ProviderQuotaSnapshot]。
+//
+// 按 design/0066 契约：
+//   - `primary` / `secondary` 仅为位置槽位，窗口标识与展示名严格按真实 `windowDurationMins` 推导，
+//     避免仅有 7 天主窗口（10080 分钟）的账号被错标为 5 小时；
+//   - `rateLimitsByLimitId` 与 `rateLimits` 按 `limitId` 去重不重复计窗；
+//   - `live_stream`（`account/rateLimits/updated`）显式标记 `windows_complete=false` 按补丁合并。
 func parseCodexRateLimitsSnapshot(raw json.RawMessage, accountEmail string, dataSource string) *corev1.ProviderQuotaSnapshot {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
@@ -714,15 +765,17 @@ func parseCodexRateLimitsSnapshot(raw json.RawMessage, accountEmail string, data
 	}
 	if mainBucket == nil && (env.Primary != nil || env.Secondary != nil || env.Credits != nil || env.PlanType != "" || env.PlanTypeSnake != "") {
 		mainBucket = &codexRateLimitBucket{
-			LimitID:        env.LimitID,
-			LimitIDSnake:   env.LimitIDSnake,
-			LimitName:      env.LimitName,
-			LimitNameSnake: env.LimitNameSnake,
-			Primary:        env.Primary,
-			Secondary:      env.Secondary,
-			Credits:        env.Credits,
-			PlanType:       env.PlanType,
-			PlanTypeSnake:  env.PlanTypeSnake,
+			LimitID:                   env.LimitID,
+			LimitIDSnake:              env.LimitIDSnake,
+			LimitName:                 env.LimitName,
+			LimitNameSnake:            env.LimitNameSnake,
+			Primary:                   env.Primary,
+			Secondary:                 env.Secondary,
+			Credits:                   env.Credits,
+			PlanType:                  env.PlanType,
+			PlanTypeSnake:             env.PlanTypeSnake,
+			OrdinaryUsageAllowed:      env.OrdinaryUsageAllowed,
+			OrdinaryUsageAllowedSnake: env.OrdinaryUsageAllowedSnake,
 		}
 	}
 
@@ -757,42 +810,78 @@ func parseCodexRateLimitsSnapshot(raw json.RawMessage, accountEmail string, data
 		}
 	}
 
+	nowMs := time.Now().UnixMilli()
 	var windows []*corev1.QuotaWindow
 	var planType string
 	var credits *codexCreditsSnapshot
+	var ordinaryUsageDisallowed bool
+	hadInvalidWindow := false
 	mainLimitID := ""
+
+	appendBucketWindows := func(b *codexRateLimitBucket, isMain bool, bucketKey string) {
+		if b == nil {
+			return
+		}
+		if allowed := b.effectiveOrdinaryUsageAllowed(); allowed != nil && !*allowed {
+			ordinaryUsageDisallowed = true
+		}
+		scope := ""
+		groupID := ""
+		var applicableModels []string
+		slug := ""
+		if !isMain {
+			scope = b.effectiveLimitName()
+			if scope == "" {
+				scope = strings.TrimSpace(bucketKey)
+			}
+			slug = sanitizeQuotaWindowSlug(bucketKey)
+			groupID = slug
+			if lid := b.effectiveLimitID(); lid != "" && !strings.EqualFold(lid, "codex") {
+				applicableModels = []string{lid}
+			} else if strings.TrimSpace(bucketKey) != "" && !strings.EqualFold(bucketKey, "codex") {
+				applicableModels = []string{strings.TrimSpace(bucketKey)}
+			}
+		}
+
+		addWin := func(slot string, win *codexRateLimitWindow) {
+			if win == nil {
+				return
+			}
+			used, ok := win.effectiveUsedPercent()
+			if !ok {
+				hadInvalidWindow = true
+				return
+			}
+			dur := win.effectiveDurationMins()
+			wid, label := codexWindowIDAndLabel(dur, slot)
+			if !isMain {
+				wid = wid + "_" + slug
+				label = scope + " · " + label
+			}
+			windows = append(windows, &corev1.QuotaWindow{
+				WindowId:           wid,
+				Label:              label,
+				ScopeModel:         scope,
+				UsedPercent:        used,
+				WindowDurationMins: dur,
+				ResetsAtUnixMs:     win.effectiveResetsAtUnixMs(),
+				IsPrimary:          isMain,
+				Unit:               "percent",
+				GroupId:            groupID,
+				ApplicableModelIds: applicableModels,
+				ObservedAtUnixMs:   nowMs,
+			})
+		}
+
+		addWin("primary", b.Primary)
+		addWin("secondary", b.Secondary)
+	}
 
 	if mainBucket != nil {
 		mainLimitID = mainBucket.effectiveLimitID()
 		planType = mainBucket.effectivePlanType()
 		credits = mainBucket.Credits
-
-		if mainBucket.Primary != nil {
-			if used, ok := mainBucket.Primary.effectiveUsedPercent(); ok {
-				windows = append(windows, &corev1.QuotaWindow{
-					WindowId:           "five_hour",
-					Label:              "5 小时窗口",
-					UsedPercent:        used,
-					WindowDurationMins: mainBucket.Primary.effectiveDurationMins(300),
-					ResetsAtUnixMs:     mainBucket.Primary.effectiveResetsAtUnixMs(),
-					IsPrimary:          true,
-					Unit:               "percent",
-				})
-			}
-		}
-		if mainBucket.Secondary != nil {
-			if used, ok := mainBucket.Secondary.effectiveUsedPercent(); ok {
-				windows = append(windows, &corev1.QuotaWindow{
-					WindowId:           "seven_day",
-					Label:              "本周额度",
-					UsedPercent:        used,
-					WindowDurationMins: mainBucket.Secondary.effectiveDurationMins(10080),
-					ResetsAtUnixMs:     mainBucket.Secondary.effectiveResetsAtUnixMs(),
-					IsPrimary:          true,
-					Unit:               "percent",
-				})
-			}
-		}
+		appendBucketWindows(mainBucket, true, mainKey)
 	}
 
 	if len(byID) > 0 {
@@ -823,40 +912,7 @@ func parseCodexRateLimitsSnapshot(raw json.RawMessage, accountEmail string, data
 			if mainLimitID == "" && mainBucket != nil && strings.EqualFold(key, "codex") && len(windows) > 0 {
 				continue
 			}
-
-			scope := b.effectiveLimitName()
-			if scope == "" {
-				scope = strings.TrimSpace(key)
-			}
-			slug := sanitizeQuotaWindowSlug(key)
-			if b.Primary != nil {
-				if used, ok := b.Primary.effectiveUsedPercent(); ok {
-					windows = append(windows, &corev1.QuotaWindow{
-						WindowId:           "five_hour_" + slug,
-						Label:              scope + " · 5 小时窗口",
-						ScopeModel:         scope,
-						UsedPercent:        used,
-						WindowDurationMins: b.Primary.effectiveDurationMins(300),
-						ResetsAtUnixMs:     b.Primary.effectiveResetsAtUnixMs(),
-						IsPrimary:          false,
-						Unit:               "percent",
-					})
-				}
-			}
-			if b.Secondary != nil {
-				if used, ok := b.Secondary.effectiveUsedPercent(); ok {
-					windows = append(windows, &corev1.QuotaWindow{
-						WindowId:           "seven_day_" + slug,
-						Label:              scope + " · 本周额度",
-						ScopeModel:         scope,
-						UsedPercent:        used,
-						WindowDurationMins: b.Secondary.effectiveDurationMins(10080),
-						ResetsAtUnixMs:     b.Secondary.effectiveResetsAtUnixMs(),
-						IsPrimary:          false,
-						Unit:               "percent",
-					})
-				}
-			}
+			appendBucketWindows(b, false, key)
 		}
 	}
 
@@ -873,7 +929,7 @@ func parseCodexRateLimitsSnapshot(raw json.RawMessage, accountEmail string, data
 		}
 	}
 
-	if len(windows) == 0 && planType == "" && extraUsage == nil {
+	if len(windows) == 0 && planType == "" && extraUsage == nil && !ordinaryUsageDisallowed {
 		return nil
 	}
 
@@ -881,8 +937,10 @@ func parseCodexRateLimitsSnapshot(raw json.RawMessage, accountEmail string, data
 	if src == "" {
 		src = "rpc"
 	}
+	isPartial := strings.EqualFold(src, "live_stream")
+	complete := !isPartial && !hadInvalidWindow && len(windows) > 0
 
-	return &corev1.ProviderQuotaSnapshot{
+	snap := &corev1.ProviderQuotaSnapshot{
 		ProviderId:      "codex",
 		HarnessKind:     corev1.HarnessKind_HARNESS_KIND_CODEX,
 		DisplayName:     "Codex",
@@ -895,8 +953,14 @@ func parseCodexRateLimitsSnapshot(raw json.RawMessage, accountEmail string, data
 		Windows:         windows,
 		ExtraUsage:      extraUsage,
 		DataSource:      src,
-		FetchedAtUnixMs: time.Now().UnixMilli(),
+		FetchedAtUnixMs: nowMs,
+		WindowsComplete: proto.Bool(complete),
 	}
+	if ordinaryUsageDisallowed {
+		snap.DiagnosticCode = "ORDINARY_USAGE_DISALLOWED"
+		snap.StatusMessage = "当前账号常规额度已受限，请核对订阅状态"
+	}
+	return snap
 }
 
 func formatCodexPlanLabel(raw string) string {
@@ -907,6 +971,8 @@ func formatCodexPlanLabel(raw string) string {
 		return "Plus"
 	case "pro":
 		return "Pro"
+	case "prolite", "pro_lite", "pro-lite":
+		return "Pro Lite"
 	case "team":
 		return "Team"
 	case "business":

@@ -206,7 +206,11 @@ func TestCodexDriver_ProbeQuota_APIKeyAndLocalAuthNoSecretLeak(t *testing.T) {
 		t.Fatalf("write auth.json: %v", err)
 	}
 
-	snap2, err := drv.ProbeQuota(context.Background(), nil, deps)
+	// 隔离二进制路径以验证无可用可执行文件时的离线冷启动降级行为（不触达宿主机真实账号）。
+	snap2, err := drv.ProbeQuota(context.Background(), &contracts.HarnessConfigEntry{
+		Enabled:    true,
+		BinaryPath: filepath.Join(tmpHome, "nonexistent-codex-bin"),
+	}, deps)
 	if err != nil {
 		t.Fatalf("ProbeQuota cold chatgpt mode failed: %v", err)
 	}
@@ -498,7 +502,11 @@ func TestAntigravityGeminiCopilot_HonestProbeQuota(t *testing.T) {
 	}
 	assertNoSecretLeak(t, agyAPI, err, "AIza-SUPERSECRET")
 
-	agyLocal, err := agy.ProbeQuota(context.Background(), nil, deps)
+	// 隔离二进制路径以验证旧版或无 agy 可执行文件时的纯本地降级行为（不触达宿主机真实账号）。
+	agyLocal, err := agy.ProbeQuota(context.Background(), &contracts.HarnessConfigEntry{
+		Enabled:    true,
+		BinaryPath: filepath.Join(tmpHome, "nonexistent-agy-bin"),
+	}, deps)
 	if err != nil || agyLocal.SupportKind != corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LOCAL_ONLY || len(agyLocal.Windows) != 0 {
 		t.Fatalf("unexpected antigravity local snapshot: snap=%+v err=%v", agyLocal, err)
 	}

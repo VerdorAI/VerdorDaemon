@@ -62,6 +62,7 @@ type NodeServerConfig struct {
 	ActiveTurnCounter  func() uint32                 // 可选活跃 AI 对话回合数只读统计回调
 	RunningTaskCounter func() uint32                 // 可选运行中后台 PTY 任务数只读统计回调
 	RestartFunc        func(ctx context.Context) error // 可选安全自举重启回调（在 UpdateDaemon 替换完成后异步调用）
+	OnAuthChanged      func(ctx context.Context, providerID string) // 可选智能体登录/注销变更回调（用于即时清理配额身份缓存）
 	UpdateOps          DaemonUpdateOps               // 可选服务端构造期自更新运行选项
 }
 
@@ -83,6 +84,7 @@ type NodeServer struct {
 	activeTurnCounter  func() uint32
 	runningTaskCounter func() uint32
 	restartFunc        func(ctx context.Context) error
+	onAuthChanged      func(ctx context.Context, providerID string)
 	updateOps          DaemonUpdateOps
 
 	updating atomic.Bool // 进程级更新互斥标志，确保同一时刻最多执行一次 UpdateDaemon
@@ -121,6 +123,7 @@ func NewNodeServer(cfg NodeServerConfig) *NodeServer {
 		activeTurnCounter:  cfg.ActiveTurnCounter,
 		runningTaskCounter: cfg.RunningTaskCounter,
 		restartFunc:        cfg.RestartFunc,
+		onAuthChanged:      cfg.OnAuthChanged,
 		updateOps:          cfg.UpdateOps,
 	}
 }

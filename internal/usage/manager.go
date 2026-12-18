@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -95,12 +96,15 @@ func (e *AuthExpiredError) Error() string {
 // MinCooldownForProvider 返回指定智能体主动上游探测的硬性最小冷却间隔（design/0056 §二.3.1）。
 //
 //   - "codex"：30s（复用本机 app-server JSON-RPC）
+//   - "grok"：60s（短命只读 grok agent stdio _x.ai/billing）
 //   - "claude-code"：180s（严防 Anthropic OAuth Usage 429）
 //   - "antigravity" / "gemini" / "copilot" 及其他默认：120s
 func MinCooldownForProvider(providerID string) time.Duration {
 	switch normalizeProviderID(providerID) {
 	case "codex":
 		return 30 * time.Second
+	case "grok":
+		return 60 * time.Second
 	case "claude-code":
 		return 180 * time.Second
 	case "antigravity", "gemini", "copilot":
@@ -119,10 +123,11 @@ type QuotaManager struct {
 	deps       ManagerDeps
 	defaultTTL time.Duration
 
-	mu       sync.Mutex
-	cache    map[string]*cachedProviderState
-	inflight map[string]*inflightProbe
-	notified map[thresholdKey]bool
+	mu             sync.Mutex
+	cache          map[string]*cachedProviderState
+	inflight       map[string]*inflightProbe
+	notified       map[thresholdKey]bool
+	identityEpochs map[string]uint64
 }
 
 // NewQuotaManager 构造一个新的 [QuotaManager] 实例并应用默认值（Now 默认 [time.Now]，DefaultTTL 默认 5m）。
@@ -135,11 +140,44 @@ func NewQuotaManager(deps ManagerDeps) *QuotaManager {
 		ttl = defaultSnapshotTTL
 	}
 	return &QuotaManager{
-		deps:       deps,
-		defaultTTL: ttl,
-		cache:      make(map[string]*cachedProviderState),
-		inflight:   make(map[string]*inflightProbe),
-		notified:   make(map[thresholdKey]bool),
+		deps:           deps,
+		defaultTTL:     ttl,
+		cache:          make(map[string]*cachedProviderState),
+		inflight:       make(map[string]*inflightProbe),
+		notified:       make(map[thresholdKey]bool),
+		identityEpochs: make(map[string]uint64),
+	}
+}
+
+// InvalidateProvider 在账号退出、切换或认证上下文变更时立即清空指定助手的内存快照、
+// 在途单飞与历史阈值去重键，并推进身份代次使迟到回包无法回写（design/0066 §工作方式.3）。
+func (m *QuotaManager) InvalidateProvider(ctx context.Context, providerID string) {
+	if m == nil {
+		return
+	}
+	pid := normalizeProviderID(providerID)
+	if pid == "" {
+		return
+	}
+	nowMs := m.now().UnixMilli()
+
+	m.mu.Lock()
+	m.identityEpochs[pid]++
+	delete(m.cache, pid)
+	delete(m.inflight, pid)
+	m.clearNotifiedForProviderLocked(pid)
+	entry, hasEntry := buildCacheEntry(pid, &corev1.ProviderQuotaSnapshot{
+		ProviderId:      pid,
+		SupportKind:     defaultSupportKind(pid),
+		FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
+		AuthState:       corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
+		FetchedAtUnixMs: 0,
+		WindowsComplete: proto.Bool(false),
+	}, nowMs)
+	m.mu.Unlock()
+
+	if hasEntry {
+		m.persistCacheEntry(ctx, entry)
 	}
 }
 
@@ -179,11 +217,23 @@ func (m *QuotaManager) LoadCache(ctx context.Context) error {
 		if entry.CooldownUntilUnixMs > clean.CooldownUntilUnixMs {
 			clean.CooldownUntilUnixMs = entry.CooldownUntilUnixMs
 		}
+		// 丢弃无效窗口，并为无归属历史快照阻断错误展示（仅保留冷却时间戳，绝不展示无法验证账号归属的旧余量）。
+		if validWins, dropped := sanitizeValidWindows(clean.Windows, clean.FetchedAtUnixMs); true {
+			clean.Windows = validWins
+			if dropped {
+				clean.WindowsComplete = proto.Bool(false)
+			}
+		}
+		if clean.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED {
+			clean.Windows = nil
+			clean.ExtraUsage = nil
+		}
 		ApplyWindowPacing(clean, now)
 		m.cache[pid] = &cachedProviderState{
 			snapshot:            clean,
 			fetchedAtUnixMs:     clean.FetchedAtUnixMs,
 			cooldownUntilUnixMs: clean.CooldownUntilUnixMs,
+			identityEpoch:       m.identityEpochs[pid],
 		}
 	}
 	return nil
@@ -226,7 +276,12 @@ func (m *QuotaManager) RecordObserved(ctx context.Context, providerID string, sn
 	}
 	meta := defaultProviderMeta(pid)
 	applyMetaDefaults(clean, meta)
-	ApplyWindowPacing(clean, now)
+	validWins, hadInvalid := sanitizeValidWindows(clean.Windows, clean.FetchedAtUnixMs)
+	clean.Windows = validWins
+	isPartialPatch := clean.WindowsComplete != nil && !*clean.WindowsComplete
+	if hadInvalid {
+		clean.WindowsComplete = proto.Bool(false)
+	}
 
 	var (
 		entry  contracts.UsageQuotaCacheEntry
@@ -235,25 +290,44 @@ func (m *QuotaManager) RecordObserved(ctx context.Context, providerID string, sn
 	)
 
 	m.mu.Lock()
-	if prev := m.cache[pid]; prev != nil && prev.snapshot != nil {
+	prev := m.cache[pid]
+	accountChanged := prev != nil && prev.snapshot != nil && isAccountIdentityChanged(prev.snapshot, clean)
+	if accountChanged {
+		m.identityEpochs[pid]++
+		m.clearNotifiedForProviderLocked(pid)
+		prev = nil
+	}
+	epoch := m.identityEpochs[pid]
+
+	if prev != nil && prev.snapshot != nil {
 		mergePreservedMeta(clean, prev.snapshot)
+		if isPartialPatch {
+			clean.Windows = mergeQuotaWindows(prev.snapshot.Windows, clean.Windows)
+			if !hadInvalid && prev.snapshot.WindowsComplete != nil && *prev.snapshot.WindowsComplete {
+				clean.WindowsComplete = proto.Bool(true)
+			}
+		} else {
+			m.pruneNotifiedMissingWindowsLocked(pid, epoch, clean.Windows)
+		}
+		// 被动推送绝不延长既有主动探测硬冷却，也不缩短尚未过期的冷却窗口。
 		if prev.cooldownUntilUnixMs > clean.CooldownUntilUnixMs {
 			clean.CooldownUntilUnixMs = prev.cooldownUntilUnixMs
 		}
 	}
+	ApplyWindowPacing(clean, now)
+
 	state := &cachedProviderState{
 		snapshot:            cloneSnapshot(clean),
 		fetchedAtUnixMs:     clean.FetchedAtUnixMs,
 		cooldownUntilUnixMs: clean.CooldownUntilUnixMs,
 		consecutive429:      0,
+		identityEpoch:       epoch,
 	}
-	if clean.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_RATE_LIMITED {
-		if prev := m.cache[pid]; prev != nil {
-			state.consecutive429 = prev.consecutive429
-		}
+	if clean.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_RATE_LIMITED && prev != nil {
+		state.consecutive429 = prev.consecutive429
 	}
 	m.cache[pid] = state
-	events = m.collectThresholdEventsLocked(pid, clean)
+	events = m.collectThresholdEventsLocked(pid, epoch, clean)
 	entry, hasRow = buildCacheEntry(pid, clean, nowMs)
 	m.mu.Unlock()
 
@@ -291,6 +365,7 @@ func (m *QuotaManager) GetOverview(ctx context.Context, req *corev1.GetUsageOver
 	metaByID := make(map[string]providerMeta, len(harnesses)+4)
 	included := make(map[string]bool)
 	signedInMap := make(map[string]bool)
+	candidateOnly := make(map[string]bool)
 	var (
 		unsignedCount uint32
 		liveEligible  []string
@@ -309,14 +384,22 @@ func (m *QuotaManager) GetOverview(ctx context.Context, req *corev1.GetUsageOver
 
 		isBamboo := pid == "bamboo" || h.GetKind() == corev1.HarnessKind_HARNESS_KIND_BAMBOO
 		signedIn := h.GetAuthState() == corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED || (isBamboo && bambooConfigured)
+		// Codex / Claude Code / Antigravity 等原生 CLI 在冷启动尚未 Warmup 时，Probe() 仅校验二进制可用，
+		// AuthState 可能保持 UNSPECIFIED/UNKNOWN（如系统钥匙串或本地 ~/.codex/auth.json 登录态）；
+		// 只要 CLI 可用且未显式标记 AUTH_REQUIRED，纳入只读探测候选，由各自 ProbeQuota 权威判定是否已登录。
+		liveCandidate := !isBamboo && isLivePlanProvider(pid) && h.GetAvailable() &&
+			h.GetAuthState() != corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED
 		hasLocal := hasProviderLocalUsage(agg, pid)
 		signedInMap[pid] = signedIn
 
 		if signedIn || hasLocal {
 			included[pid] = true
-			if signedIn && !isBamboo && isLivePlanProvider(pid) {
+			if (signedIn || liveCandidate) && !isBamboo && isLivePlanProvider(pid) {
 				liveEligible = append(liveEligible, pid)
 			}
+		} else if liveCandidate {
+			candidateOnly[pid] = true
+			liveEligible = append(liveEligible, pid)
 		} else {
 			unsignedCount++
 			if req.GetIncludeUnsignedProviders() {
@@ -377,6 +460,25 @@ func (m *QuotaManager) GetOverview(ctx context.Context, req *corev1.GetUsageOver
 		if len(toRefresh) > 0 {
 			m.refreshProvidersBounded(ctx, toRefresh, metaByID, false)
 		}
+	}
+
+	// 依据探测后的权威缓存裁决 candidateOnly（已装 CLI 但 ListHarnesses 未上报 AuthState）：
+	// 确认已登录的助手展示在总览，确实未登录或探测无有效凭据的助手归入 unsignedCount，绝不刷出空卡片。
+	if len(candidateOnly) > 0 {
+		m.mu.Lock()
+		for pid := range candidateOnly {
+			st := m.cache[pid]
+			if st != nil && isCachedSnapshotAuthenticated(st.snapshot) {
+				included[pid] = true
+				signedInMap[pid] = true
+			} else {
+				unsignedCount++
+				if req.GetIncludeUnsignedProviders() {
+					included[pid] = true
+				}
+			}
+		}
+		m.mu.Unlock()
 	}
 
 	providers := make([]*corev1.ProviderQuotaSnapshot, 0, len(included))
@@ -455,7 +557,9 @@ func (m *QuotaManager) Refresh(ctx context.Context, req *corev1.RefreshProviderQ
 			if pid == "" || seen[pid] {
 				continue
 			}
-			if h.GetAuthState() == corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED && isLivePlanProvider(pid) {
+			if (h.GetAuthState() == corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED ||
+				(h.GetAvailable() && h.GetAuthState() != corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED)) &&
+				isLivePlanProvider(pid) {
 				seen[pid] = true
 				targets = append(targets, pid)
 			}
@@ -479,6 +583,10 @@ func (m *QuotaManager) Refresh(ctx context.Context, req *corev1.RefreshProviderQ
 	}
 	for _, res := range results {
 		if res.snapshot != nil {
+			// 全量刷新（targetID == ""）过滤掉未登录/探测失败且无有效窗口的快照，避免在总览页渲染失败态卡片。
+			if targetID == "" && !isCachedSnapshotAuthenticated(res.snapshot) {
+				continue
+			}
 			resp.Providers = append(resp.Providers, res.snapshot)
 		}
 		if res.refreshed {
@@ -521,6 +629,13 @@ func (m *QuotaManager) GetProviderDetail(ctx context.Context, req *corev1.GetPro
 	}
 	if pid == "bamboo" && m.isBambooConfigured(ctx) {
 		signedIn = true
+	}
+	if !signedIn {
+		m.mu.Lock()
+		if st := m.cache[pid]; st != nil && isCachedSnapshotAuthenticated(st.snapshot) {
+			signedIn = true
+		}
+		m.mu.Unlock()
 	}
 
 	meta := resolveMeta(pid, metaByID)
@@ -570,10 +685,12 @@ type cachedProviderState struct {
 	fetchedAtUnixMs     int64
 	cooldownUntilUnixMs int64
 	consecutive429      int
+	identityEpoch       uint64
 }
 
 type inflightProbe struct {
 	done            chan struct{}
+	identityEpoch   uint64
 	snapshot        *corev1.ProviderQuotaSnapshot
 	refreshed       bool
 	skippedCooldown bool
@@ -581,6 +698,8 @@ type inflightProbe struct {
 
 type thresholdKey struct {
 	providerID     string
+	identityEpoch  uint64
+	groupID        string
 	windowID       string
 	resetsAtUnixMs int64
 	level          string
@@ -623,16 +742,12 @@ func (m *QuotaManager) isBambooConfigured(ctx context.Context) bool {
 
 func (m *QuotaManager) needsAutoRefreshLocked(pid string, nowMs int64) bool {
 	state := m.cache[pid]
+	// 只要已有持久化/内存缓存且未点手动刷新，GetOverview 直接展示缓存（零等待、零闪烁）；
+	// 仅在首次冷启动完全无缓存时自动探测一次建立基线缓存。
 	if state == nil || state.snapshot == nil {
 		return true
 	}
-	if state.cooldownUntilUnixMs > nowMs {
-		return false
-	}
-	if state.fetchedAtUnixMs <= 0 {
-		return true
-	}
-	return nowMs-state.fetchedAtUnixMs >= m.defaultTTL.Milliseconds()
+	return false
 }
 
 func (m *QuotaManager) refreshProvidersBounded(
@@ -684,8 +799,9 @@ func (m *QuotaManager) refreshSingleProvider(
 	}
 
 	m.mu.Lock()
-	// 护栏 1：singleflight 并发合并，已有在途探测则直接复用结果。
-	if existing, ok := m.inflight[pid]; ok {
+	startEpoch := m.identityEpochs[pid]
+	// 护栏 1：singleflight 并发合并，已有同身份代次在途探测则直接复用结果。
+	if existing, ok := m.inflight[pid]; ok && existing.identityEpoch == startEpoch {
 		m.mu.Unlock()
 		select {
 		case <-existing.done:
@@ -705,7 +821,7 @@ func (m *QuotaManager) refreshSingleProvider(
 
 	// 护栏 2：分引擎硬冷却与 429 退避窗口检查（即使 force=true 亦严守硬冷却）。
 	state := m.cache[pid]
-	if state != nil && state.snapshot != nil {
+	if state != nil && state.snapshot != nil && state.identityEpoch == startEpoch {
 		if state.cooldownUntilUnixMs > nowMs {
 			snap := cloneSnapshot(state.snapshot)
 			if snap.CooldownUntilUnixMs < state.cooldownUntilUnixMs {
@@ -716,10 +832,12 @@ func (m *QuotaManager) refreshSingleProvider(
 			m.mu.Unlock()
 			return refreshOutcome{snapshot: snap, skippedCooldown: true}
 		}
-		// 非强制刷新下，若刚通过被动流获得新鲜快照且距今不足最小冷却期，也直接命中缓存。
+		// 非强制刷新下，只要已有有效缓存且尚无窗口跨过已知重置时间，直接返回缓存（仅点击刷新 force=true 才主动重拉）。
 		if !force && state.fetchedAtUnixMs > 0 &&
-			state.snapshot.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_OK &&
-			nowMs-state.fetchedAtUnixMs < MinCooldownForProvider(pid).Milliseconds() {
+			(len(state.snapshot.Windows) > 0 ||
+				state.snapshot.SupportKind == corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO ||
+				state.snapshot.SupportKind == corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LOCAL_ONLY) &&
+			!hasWindowPassedReset(state.snapshot, nowMs) {
 			snap := cloneSnapshot(state.snapshot)
 			applyMetaDefaults(snap, meta)
 			ApplyWindowPacing(snap, now)
@@ -734,7 +852,7 @@ func (m *QuotaManager) refreshSingleProvider(
 		return refreshOutcome{snapshot: snap}
 	}
 
-	call := &inflightProbe{done: make(chan struct{})}
+	call := &inflightProbe{done: make(chan struct{}), identityEpoch: startEpoch}
 	m.inflight[pid] = call
 	m.mu.Unlock()
 
@@ -764,6 +882,19 @@ func (m *QuotaManager) refreshSingleProvider(
 	)
 
 	m.mu.Lock()
+	// 身份代次漂移防串账号：探测期间发生退出或切号时，直接丢弃迟到回包。
+	if m.identityEpochs[pid] != startEpoch {
+		staleFallback := m.snapshotOrFallbackLocked(pid, meta, finishNow)
+		call.snapshot = cloneSnapshot(staleFallback)
+		if m.inflight[pid] == call {
+			delete(m.inflight, pid)
+		}
+		m.mu.Unlock()
+		completed = true
+		close(call.done)
+		return refreshOutcome{snapshot: staleFallback}
+	}
+
 	prev := m.cache[pid]
 	minCooldownMs := MinCooldownForProvider(pid).Milliseconds()
 
@@ -772,6 +903,14 @@ func (m *QuotaManager) refreshSingleProvider(
 		clean := SanitizeSnapshot(probed)
 		clean.ProviderId = pid
 		applyMetaDefaults(clean, meta)
+		accountChanged := prev != nil && prev.snapshot != nil && isAccountIdentityChanged(prev.snapshot, clean)
+		if accountChanged {
+			m.identityEpochs[pid]++
+			m.clearNotifiedForProviderLocked(pid)
+			prev = nil
+		}
+		epoch := m.identityEpochs[pid]
+
 		if prev != nil && prev.snapshot != nil {
 			mergePreservedMeta(clean, prev.snapshot)
 		}
@@ -789,6 +928,41 @@ func (m *QuotaManager) refreshSingleProvider(
 		if clean.FetchedAtUnixMs == 0 {
 			clean.FetchedAtUnixMs = finishMs
 		}
+		if clean.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED {
+			clean.Windows = nil
+			clean.ExtraUsage = nil
+			clean.WindowsComplete = proto.Bool(false)
+			m.clearNotifiedForProviderLocked(pid)
+		} else if (clean.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE ||
+			clean.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_RATE_LIMITED) &&
+			len(clean.Windows) == 0 && prev != nil && prev.snapshot != nil && len(prev.snapshot.Windows) > 0 {
+			// 瞬时探测失败或限流返回空窗口时，完整保留既有缓存窗口与上次同步时间，绝不清空导致卡片闪烁消失。
+			clean.Windows = cloneQuotaWindows(prev.snapshot.Windows)
+			if clean.ExtraUsage == nil && prev.snapshot.ExtraUsage != nil {
+				if clonedExtra, ok := proto.Clone(prev.snapshot.ExtraUsage).(*corev1.ExtraUsageInfo); ok {
+					clean.ExtraUsage = clonedExtra
+				}
+			}
+			clean.FetchedAtUnixMs = prev.snapshot.FetchedAtUnixMs
+			clean.WindowsComplete = prev.snapshot.WindowsComplete
+			if clean.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE {
+				clean.FetchStatus = corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_STALE
+			}
+		} else {
+			validWins, hadInvalid := sanitizeValidWindows(clean.Windows, clean.FetchedAtUnixMs)
+			if hadInvalid {
+				clean.WindowsComplete = proto.Bool(false)
+			} else if clean.WindowsComplete == nil && clean.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_OK {
+				clean.WindowsComplete = proto.Bool(true)
+			}
+			if prev != nil && prev.snapshot != nil && clean.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_OK {
+				validWins = reconcileFullSnapshotWindows(prev.snapshot.Windows, validWins, nowMs)
+			}
+			clean.Windows = validWins
+			if clean.WindowsComplete != nil && *clean.WindowsComplete {
+				m.pruneNotifiedMissingWindowsLocked(pid, epoch, clean.Windows)
+			}
+		}
 		cooldownUntil := finishMs + minCooldownMs
 		if clean.CooldownUntilUnixMs < cooldownUntil {
 			clean.CooldownUntilUnixMs = cooldownUntil
@@ -800,14 +974,15 @@ func (m *QuotaManager) refreshSingleProvider(
 			fetchedAtUnixMs:     clean.FetchedAtUnixMs,
 			cooldownUntilUnixMs: clean.CooldownUntilUnixMs,
 			consecutive429:      0,
+			identityEpoch:       epoch,
 		}
-		events = m.collectThresholdEventsLocked(pid, clean)
+		events = m.collectThresholdEventsLocked(pid, epoch, clean)
 		entry, hasEntry = buildCacheEntry(pid, clean, finishMs)
 		finalSnap = clean
 		refreshed = true
 
 	case err != nil:
-		finalSnap, entry, hasEntry = m.handleProbeErrorLocked(pid, meta, prev, err, finishNow, finishMs, minCooldownMs)
+		finalSnap, entry, hasEntry = m.handleProbeErrorLocked(pid, startEpoch, meta, prev, err, finishNow, finishMs, minCooldownMs)
 
 	default:
 		// ProbeProvider 返回 (nil, nil) 时保留既有缓存并施加最小冷却，避免空转。
@@ -821,6 +996,7 @@ func (m *QuotaManager) refreshSingleProvider(
 			snapshot:            cloneSnapshot(base),
 			fetchedAtUnixMs:     base.FetchedAtUnixMs,
 			cooldownUntilUnixMs: base.CooldownUntilUnixMs,
+			identityEpoch:       startEpoch,
 		}
 		entry, hasEntry = buildCacheEntry(pid, base, finishMs)
 		finalSnap = base
@@ -828,7 +1004,9 @@ func (m *QuotaManager) refreshSingleProvider(
 
 	call.snapshot = cloneSnapshot(finalSnap)
 	call.refreshed = refreshed
-	delete(m.inflight, pid)
+	if m.inflight[pid] == call {
+		delete(m.inflight, pid)
+	}
 	m.mu.Unlock()
 
 	// 锁外落盘脱敏缓存与派发阈值告警，再唤醒所有等待该单飞调用的 goroutine。
@@ -847,6 +1025,7 @@ func (m *QuotaManager) refreshSingleProvider(
 
 func (m *QuotaManager) handleProbeErrorLocked(
 	pid string,
+	identityEpoch uint64,
 	meta providerMeta,
 	prev *cachedProviderState,
 	err error,
@@ -890,15 +1069,26 @@ func (m *QuotaManager) handleProbeErrorLocked(
 			fetchedAtUnixMs:     snap.FetchedAtUnixMs,
 			cooldownUntilUnixMs: cooldownUntil,
 			consecutive429:      consecutive,
+			identityEpoch:       identityEpoch,
 		}
 		entry, ok := buildCacheEntry(pid, snap, nowMs)
 		return snap, entry, ok
 
 	case errors.As(err, &authErr):
 		cooldownUntil := nowMs + minCooldownMs
-		snap := cloneOrBaseSnapshot(pid, meta, prev, corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN)
-		snap.FetchStatus = corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED
-		snap.CooldownUntilUnixMs = cooldownUntil
+		// 登录失效立即撤下旧账号窗口、余额与告警，绝不保留过时数值（design/0066 §异常与兼容）。
+		m.clearNotifiedForProviderLocked(pid)
+		snap := &corev1.ProviderQuotaSnapshot{
+			ProviderId:          pid,
+			HarnessKind:         meta.HarnessKind,
+			DisplayName:         meta.DisplayName,
+			IconKey:             meta.IconKey,
+			AuthState:           corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED,
+			SupportKind:         corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+			FetchStatus:         corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED,
+			CooldownUntilUnixMs: cooldownUntil,
+			WindowsComplete:     proto.Bool(false),
+		}
 		code := SanitizeText(strings.TrimSpace(authErr.DiagnosticCode))
 		if code == "" {
 			code = "AUTH_EXPIRED"
@@ -910,12 +1100,12 @@ func (m *QuotaManager) handleProbeErrorLocked(
 		}
 		snap.StatusMessage = msg
 		snap = SanitizeSnapshot(snap)
-		ApplyWindowPacing(snap, now)
 
 		m.cache[pid] = &cachedProviderState{
 			snapshot:            cloneSnapshot(snap),
-			fetchedAtUnixMs:     snap.FetchedAtUnixMs,
+			fetchedAtUnixMs:     0,
 			cooldownUntilUnixMs: cooldownUntil,
+			identityEpoch:       identityEpoch,
 		}
 		entry, ok := buildCacheEntry(pid, snap, nowMs)
 		return snap, entry, ok
@@ -935,6 +1125,7 @@ func (m *QuotaManager) handleProbeErrorLocked(
 			snapshot:            cloneSnapshot(snap),
 			fetchedAtUnixMs:     nowMs,
 			cooldownUntilUnixMs: cooldownUntil,
+			identityEpoch:       identityEpoch,
 		}
 		entry, ok := buildCacheEntry(pid, snap, nowMs)
 		return snap, entry, ok
@@ -964,13 +1155,14 @@ func (m *QuotaManager) handleProbeErrorLocked(
 			fetchedAtUnixMs:     snap.FetchedAtUnixMs,
 			cooldownUntilUnixMs: cooldownUntil,
 			consecutive429:      consecutive,
+			identityEpoch:       identityEpoch,
 		}
 		entry, ok := buildCacheEntry(pid, snap, nowMs)
 		return snap, entry, ok
 	}
 }
 
-func (m *QuotaManager) collectThresholdEventsLocked(pid string, snap *corev1.ProviderQuotaSnapshot) []contracts.QuotaThresholdEvent {
+func (m *QuotaManager) collectThresholdEventsLocked(pid string, identityEpoch uint64, snap *corev1.ProviderQuotaSnapshot) []contracts.QuotaThresholdEvent {
 	if snap == nil || len(snap.Windows) == 0 {
 		return nil
 	}
@@ -991,11 +1183,12 @@ func (m *QuotaManager) collectThresholdEventsLocked(pid string, snap *corev1.Pro
 		if wid == "" {
 			continue
 		}
+		gid := strings.TrimSpace(w.GroupId)
 
 		// 当该窗口进入新重置周期时，清理旧周期的去重键以控制内存占用。
 		if w.ResetsAtUnixMs > 0 {
 			for k := range m.notified {
-				if k.providerID == pid && k.windowID == wid && k.resetsAtUnixMs != w.ResetsAtUnixMs {
+				if k.providerID == pid && k.identityEpoch == identityEpoch && k.groupID == gid && k.windowID == wid && k.resetsAtUnixMs != w.ResetsAtUnixMs {
 					delete(m.notified, k)
 				}
 			}
@@ -1005,6 +1198,8 @@ func (m *QuotaManager) collectThresholdEventsLocked(pid string, snap *corev1.Pro
 		case w.UsedPercent >= 95:
 			key := thresholdKey{
 				providerID:     pid,
+				identityEpoch:  identityEpoch,
+				groupID:        gid,
 				windowID:       wid,
 				resetsAtUnixMs: w.ResetsAtUnixMs,
 				level:          "critical",
@@ -1014,6 +1209,8 @@ func (m *QuotaManager) collectThresholdEventsLocked(pid string, snap *corev1.Pro
 				// 达到 critical 后同时标记同周期 warning，避免后续数值波动倒退补发低级告警。
 				m.notified[thresholdKey{
 					providerID:     pid,
+					identityEpoch:  identityEpoch,
+					groupID:        gid,
 					windowID:       wid,
 					resetsAtUnixMs: w.ResetsAtUnixMs,
 					level:          "warning",
@@ -1030,6 +1227,8 @@ func (m *QuotaManager) collectThresholdEventsLocked(pid string, snap *corev1.Pro
 		case w.UsedPercent >= 85:
 			key := thresholdKey{
 				providerID:     pid,
+				identityEpoch:  identityEpoch,
+				groupID:        gid,
 				windowID:       wid,
 				resetsAtUnixMs: w.ResetsAtUnixMs,
 				level:          "warning",
@@ -1048,6 +1247,222 @@ func (m *QuotaManager) collectThresholdEventsLocked(pid string, snap *corev1.Pro
 		}
 	}
 	return events
+}
+
+func (m *QuotaManager) clearNotifiedForProviderLocked(pid string) {
+	for k := range m.notified {
+		if k.providerID == pid {
+			delete(m.notified, k)
+		}
+	}
+}
+
+func (m *QuotaManager) pruneNotifiedMissingWindowsLocked(pid string, identityEpoch uint64, windows []*corev1.QuotaWindow) {
+	present := make(map[string]struct{}, len(windows))
+	for _, w := range windows {
+		if w == nil {
+			continue
+		}
+		wid := strings.TrimSpace(w.WindowId)
+		if wid == "" {
+			wid = strings.TrimSpace(w.Label)
+		}
+		if wid == "" {
+			continue
+		}
+		present[strings.ToLower(strings.TrimSpace(w.GroupId))+"|"+strings.ToLower(wid)] = struct{}{}
+	}
+	for k := range m.notified {
+		if k.providerID != pid || k.identityEpoch != identityEpoch {
+			continue
+		}
+		ck := strings.ToLower(k.groupID) + "|" + strings.ToLower(k.windowID)
+		if _, ok := present[ck]; !ok {
+			delete(m.notified, k)
+		}
+	}
+}
+
+func windowMergeKey(w *corev1.QuotaWindow) string {
+	if w == nil {
+		return ""
+	}
+	wid := strings.ToLower(strings.TrimSpace(w.WindowId))
+	if wid == "" {
+		wid = strings.ToLower(strings.TrimSpace(w.Label))
+	}
+	if wid == "" {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(w.GroupId)) + "|" + wid
+}
+
+func sanitizeValidWindows(windows []*corev1.QuotaWindow, defaultObservedMs int64) ([]*corev1.QuotaWindow, bool) {
+	if len(windows) == 0 {
+		return nil, false
+	}
+	out := make([]*corev1.QuotaWindow, 0, len(windows))
+	hadInvalid := false
+	for _, w := range windows {
+		if w == nil {
+			hadInvalid = true
+			continue
+		}
+		if math.IsNaN(w.UsedPercent) || math.IsInf(w.UsedPercent, 0) || w.UsedPercent < 0 || w.UsedPercent > 100 {
+			hadInvalid = true
+			continue
+		}
+		cloned, _ := proto.Clone(w).(*corev1.QuotaWindow)
+		if cloned == nil {
+			continue
+		}
+		if cloned.ObservedAtUnixMs <= 0 && defaultObservedMs > 0 {
+			cloned.ObservedAtUnixMs = defaultObservedMs
+		}
+		out = append(out, cloned)
+	}
+	return out, hadInvalid
+}
+
+func mergeQuotaWindows(prev []*corev1.QuotaWindow, patch []*corev1.QuotaWindow) []*corev1.QuotaWindow {
+	out := make([]*corev1.QuotaWindow, 0, len(prev)+len(patch))
+	indexByKey := make(map[string]int, len(prev))
+	for _, w := range prev {
+		if w == nil {
+			continue
+		}
+		cloned, _ := proto.Clone(w).(*corev1.QuotaWindow)
+		if cloned == nil {
+			continue
+		}
+		key := windowMergeKey(cloned)
+		if key != "" {
+			indexByKey[key] = len(out)
+		}
+		out = append(out, cloned)
+	}
+	for _, pw := range patch {
+		if pw == nil {
+			continue
+		}
+		cloned, _ := proto.Clone(pw).(*corev1.QuotaWindow)
+		if cloned == nil {
+			continue
+		}
+		key := windowMergeKey(cloned)
+		if key != "" {
+			if idx, ok := indexByKey[key]; ok {
+				existing := out[idx]
+				// 仅按补丁有效字段覆盖；未提供重置时间或组名时保留已有元数据，绝不回退更新的观测。
+				if existing.ObservedAtUnixMs > 0 && cloned.ObservedAtUnixMs > 0 && cloned.ObservedAtUnixMs < existing.ObservedAtUnixMs {
+					continue
+				}
+				if cloned.ResetsAtUnixMs == 0 && existing.ResetsAtUnixMs > 0 && cloned.WindowDurationMins == existing.WindowDurationMins {
+					cloned.ResetsAtUnixMs = existing.ResetsAtUnixMs
+				}
+				if cloned.ScopeModel == "" {
+					cloned.ScopeModel = existing.ScopeModel
+				}
+				if len(cloned.ApplicableModelIds) == 0 && len(existing.ApplicableModelIds) > 0 {
+					cloned.ApplicableModelIds = append([]string(nil), existing.ApplicableModelIds...)
+				}
+				out[idx] = cloned
+				continue
+			}
+			indexByKey[key] = len(out)
+		}
+		out = append(out, cloned)
+	}
+	return out
+}
+
+func reconcileFullSnapshotWindows(prev []*corev1.QuotaWindow, incoming []*corev1.QuotaWindow, probeStartedMs int64) []*corev1.QuotaWindow {
+	if len(prev) == 0 || len(incoming) == 0 {
+		return incoming
+	}
+	prevByKey := make(map[string]*corev1.QuotaWindow, len(prev))
+	for _, w := range prev {
+		if key := windowMergeKey(w); key != "" {
+			prevByKey[key] = w
+		}
+	}
+	out := make([]*corev1.QuotaWindow, len(incoming))
+	for i, w := range incoming {
+		out[i] = w
+		key := windowMergeKey(w)
+		if key == "" {
+			continue
+		}
+		if existing, ok := prevByKey[key]; ok && existing != nil {
+			if existing.ObservedAtUnixMs > probeStartedMs && existing.ObservedAtUnixMs > w.ObservedAtUnixMs {
+				if cloned, ok := proto.Clone(existing).(*corev1.QuotaWindow); ok && cloned != nil {
+					out[i] = cloned
+				}
+			}
+		}
+	}
+	return out
+}
+
+func hasExpiredOrResetWindow(snap *corev1.ProviderQuotaSnapshot, nowMs int64, defaultTTLMs int64) bool {
+	if snap == nil {
+		return true
+	}
+	if snap.WindowsComplete != nil && !*snap.WindowsComplete {
+		return true
+	}
+	for _, w := range snap.Windows {
+		if w == nil {
+			continue
+		}
+		if w.ResetsAtUnixMs > 0 && w.ResetsAtUnixMs <= nowMs {
+			return true
+		}
+		if w.ObservedAtUnixMs > 0 && defaultTTLMs > 0 && nowMs-w.ObservedAtUnixMs >= defaultTTLMs {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWindowPassedReset(snap *corev1.ProviderQuotaSnapshot, nowMs int64) bool {
+	if snap == nil {
+		return false
+	}
+	for _, w := range snap.Windows {
+		if w != nil && w.ResetsAtUnixMs > 0 && w.ResetsAtUnixMs <= nowMs {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneQuotaWindows(windows []*corev1.QuotaWindow) []*corev1.QuotaWindow {
+	if len(windows) == 0 {
+		return nil
+	}
+	out := make([]*corev1.QuotaWindow, 0, len(windows))
+	for _, w := range windows {
+		if w == nil {
+			continue
+		}
+		if cloned, ok := proto.Clone(w).(*corev1.QuotaWindow); ok && cloned != nil {
+			out = append(out, cloned)
+		}
+	}
+	return out
+}
+
+func isAccountIdentityChanged(prev *corev1.ProviderQuotaSnapshot, next *corev1.ProviderQuotaSnapshot) bool {
+	if prev == nil || next == nil {
+		return false
+	}
+	a := strings.TrimSpace(prev.MaskedAccount)
+	b := strings.TrimSpace(next.MaskedAccount)
+	if a == "" || b == "" {
+		return false
+	}
+	return !strings.EqualFold(a, b)
 }
 
 func (m *QuotaManager) dispatchThresholdEvents(events []contracts.QuotaThresholdEvent) {
@@ -1314,18 +1729,37 @@ func normalizeProviderID(id string) string {
 
 func isLivePlanProvider(pid string) bool {
 	switch normalizeProviderID(pid) {
-	case "codex", "claude-code", "antigravity", "gemini", "copilot":
+	case "codex", "claude-code", "antigravity", "grok", "gemini", "copilot":
 		return true
 	default:
 		return false
 	}
 }
 
+// isCachedSnapshotAuthenticated 判断缓存快照是否已由上游探测证实为有效登录态且具备可展示数据，
+// 用于冷启动与全量刷新时过滤“仅安装未登录”或“探测失败无窗口”的助手，不在总览页刷出失败卡片。
+func isCachedSnapshotAuthenticated(snap *corev1.ProviderQuotaSnapshot) bool {
+	if snap == nil {
+		return false
+	}
+	if snap.AuthState == corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED ||
+		snap.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_AUTH_EXPIRED {
+		return false
+	}
+	if snap.SupportKind == corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO {
+		return true
+	}
+	if snap.FetchStatus == corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNAVAILABLE && len(snap.Windows) == 0 {
+		return false
+	}
+	return len(snap.Windows) > 0
+}
+
 func defaultSupportKind(pid string) corev1.QuotaSupportKind {
 	switch normalizeProviderID(pid) {
 	case "bamboo":
 		return corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO
-	case "codex", "claude-code", "antigravity", "gemini", "copilot":
+	case "codex", "claude-code", "antigravity", "grok", "gemini", "copilot":
 		return corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN
 	default:
 		return corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LOCAL_ONLY
@@ -1355,6 +1789,13 @@ func defaultProviderMeta(pid string) providerMeta {
 			DisplayName: "Antigravity",
 			IconKey:     "antigravity",
 			HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		}
+	case "grok":
+		return providerMeta{
+			ProviderID:  "grok",
+			DisplayName: "Grok Build",
+			IconKey:     "grok",
+			HarnessKind: corev1.HarnessKind_HARNESS_KIND_ACP,
 		}
 	case "gemini":
 		return providerMeta{

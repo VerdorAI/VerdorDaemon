@@ -100,6 +100,10 @@ func SanitizeSnapshot(in *corev1.ProviderQuotaSnapshot) *corev1.ProviderQuotaSna
 		}
 		w.Label = SanitizeText(w.Label)
 		w.ScopeModel = SanitizeText(w.ScopeModel)
+		w.GroupId = SanitizeText(w.GroupId)
+		for i, modelID := range w.ApplicableModelIds {
+			w.ApplicableModelIds[i] = SanitizeText(modelID)
+		}
 	}
 	return out
 }

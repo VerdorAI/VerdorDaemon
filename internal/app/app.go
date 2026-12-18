@@ -875,6 +875,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			Config:             r.deps.Config,
 			Harnesses:          r.deps.Harnesses,
 			NoticeBus:          r.noticeBus,
+			OnAuthChanged:      usageMgr.InvalidateProvider,
 			DaemonID:           r.daemonID,
 			DaemonEpoch:        r.daemonEpoch,
 			Hostname:           r.hostname,

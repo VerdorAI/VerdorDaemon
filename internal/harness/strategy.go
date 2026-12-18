@@ -211,6 +211,38 @@ func (d *StrategyDriver) PurgeExternalSession(ctx context.Context, target contra
 	return contracts.ErrUnsupported
 }
 
+// ProbeQuota 实现 [QuotaProbeDriver]，优先委派当前生效策略（或默认/首个实现 [QuotaProbeDriver] 的子策略）
+// 读取上游订阅剩余额度（design/0056 §三.3、design/0066）；当所有子策略均未实现时返回 [contracts.ErrQuotaUnsupported]。
+func (d *StrategyDriver) ProbeQuota(
+	ctx context.Context,
+	cfg *contracts.HarnessConfigEntry,
+	deps DriverDeps,
+) (*corev1.ProviderQuotaSnapshot, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if d == nil {
+		return nil, contracts.ErrQuotaUnsupported
+	}
+	selectedKey := d.selectKey(nil, cfg)
+	if strat := d.strategies[selectedKey]; strat != nil {
+		if prober, ok := strat.(QuotaProbeDriver); ok {
+			return prober.ProbeQuota(ctx, cfg, deps)
+		}
+	}
+	if defStrat := d.strategies[d.defaultStrategy]; defStrat != nil {
+		if prober, ok := defStrat.(QuotaProbeDriver); ok {
+			return prober.ProbeQuota(ctx, cfg, deps)
+		}
+	}
+	for _, key := range d.strategyKeys {
+		if prober, ok := d.strategies[key].(QuotaProbeDriver); ok {
+			return prober.ProbeQuota(ctx, cfg, deps)
+		}
+	}
+	return nil, contracts.ErrQuotaUnsupported
+}
+
 // StrategyNames 返回当前驱动内部已注册的全部策略名称副本（按字典序升序排列）。
 func (d *StrategyDriver) StrategyNames() []string {
 	if d == nil || len(d.strategyKeys) == 0 {
@@ -528,6 +560,7 @@ var (
 	_ PoolInvalidatableDriver = (*StrategyDriver)(nil)
 	_ PoolStatsDriver         = (*StrategyDriver)(nil)
 	_ PoolHealthDriver        = (*StrategyDriver)(nil)
+	_ QuotaProbeDriver        = (*StrategyDriver)(nil)
 )
 
 func (d *StrategyDriver) canonicalID() string {
