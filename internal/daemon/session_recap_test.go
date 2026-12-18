@@ -23,6 +23,7 @@ type recapFixture struct {
 	cancel     context.CancelFunc
 	blocked    chan struct{}
 	disabled   bool
+	emptyRecap bool
 	calls      [][]platformai.VisibleTurn
 	notices    int
 	saved      *corev1.SessionRecap
@@ -47,6 +48,9 @@ func (f *recapFixture) GenerateSessionRecap(ctx context.Context, _ *platformai.R
 		case <-ctx.Done():
 		case <-f.blocked:
 		}
+	}
+	if f.emptyRecap {
+		return platformai.Recap{Done: []string{}, Next: []string{}, Blockers: []string{}}, nil
 	}
 	return platformai.Recap{Done: []string{"ok"}}, nil
 }
@@ -288,4 +292,25 @@ func TestSessionRecapCharacterBudget(t *testing.T) {
 	if previous == nil || !partial || len(turns) != 1 || turns[0].Assistant == "" || utf8.RuneCountInString(turns[0].User+turns[0].Assistant) != 7997 {
 		t.Fatal("invalid character budget")
 	}
+}
+
+func TestSessionRecapAutoEmptySkipsWithoutErrorBanner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newRecapFixture(t)
+		defer f.cancel()
+		var skippedCode string
+		f.scheduler.recordSkip = func(_, code, _ string) {
+			skippedCode = code
+		}
+		f.emptyRecap = true
+		f.enqueue(1)
+		recapAdvance(recapQuiet)
+		if skippedCode != "empty_recap" {
+			t.Fatalf("expected empty_recap skip record, got %q", skippedCode)
+		}
+		st := f.scheduler.Status("main", false)
+		if st.GetState() != corev1.SessionRecapState_SESSION_RECAP_STATE_IDLE {
+			t.Fatalf("expected auto empty recap to restore IDLE instead of FAILED, got %+v", st)
+		}
+	})
 }

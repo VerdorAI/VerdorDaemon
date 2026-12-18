@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -482,8 +483,23 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 		s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
 		return recapGenerateResult{disabled: true}
 	}
-	if err != nil || ctx.Err() != nil || len(result.Done)+len(result.Next)+len(result.Blockers) == 0 {
+	if err == nil && ctx.Err() == nil && len(result.Done)+len(result.Next)+len(result.Blockers) == 0 {
+		// 简短寒暄或尚无实质推进时模型可能合法返回三空数组；后台自动回顾优雅跳过而非弹出红色错误条。
+		slog.Info("session recap skipped empty output", "session_id", id, "trigger", "auto")
+		if s.recordSkip != nil {
+			s.recordSkip("auto", "empty_recap", "本轮对话暂无可提炼的进展要点")
+		}
+		s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
+		return recapGenerateResult{saved: true, recap: input.Previous, status: s.Status(id, input.Previous != nil)}
+	}
+	if err != nil || ctx.Err() != nil {
 		code, msg := classifyRecapError(err, ctx.Err())
+		slog.Warn("session recap generation failed",
+			"session_id", id,
+			"trigger", "auto",
+			"error_code", code,
+			"err", err,
+		)
 		failStatus := &corev1.SessionRecapStatus{
 			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED,
 			UpdatedUnixMs: time.Now().UnixMilli(),
@@ -647,7 +663,14 @@ func (s *recapScheduler) runManualRefresh(
 		Previous:   input.Previous,
 		Turns:      input.Turns,
 	})
-	result, err := grant.GenerateSessionRecap(runCtx, previous, turns)
+	var result platformai.Recap
+	if manualGrant, ok := grant.(interface {
+		GenerateSessionRecapWithTrigger(context.Context, *platformai.Recap, []platformai.VisibleTurn, string) (platformai.Recap, error)
+	}); ok {
+		result, err = manualGrant.GenerateSessionRecapWithTrigger(runCtx, previous, turns, "manual")
+	} else {
+		result, err = grant.GenerateSessionRecap(runCtx, previous, turns)
+	}
 	if s.ctx.Err() != nil {
 		return nil, nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
@@ -657,6 +680,18 @@ func (s *recapScheduler) runManualRefresh(
 	}
 	if err != nil || runCtx.Err() != nil || len(result.Done)+len(result.Next)+len(result.Blockers) == 0 {
 		code, msg := classifyRecapError(err, runCtx.Err())
+		emptyOutput := err == nil && runCtx.Err() == nil
+		if emptyOutput {
+			code = "empty_recap"
+			msg = "当前对话内容较简短，暂未提炼出回顾要点，可在继续对话后重试"
+		}
+		slog.Warn("session recap generation failed",
+			"session_id", id,
+			"trigger", "manual",
+			"error_code", code,
+			"empty_output", emptyOutput,
+			"err", err,
+		)
 		failStatus := &corev1.SessionRecapStatus{
 			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED,
 			UpdatedUnixMs: time.Now().UnixMilli(),
