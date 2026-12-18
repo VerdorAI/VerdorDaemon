@@ -23,13 +23,14 @@ import (
 // ==============================
 
 var (
-	_ contracts.HarnessSession              = (*acpSession)(nil)
-	_ contracts.ConfigOptionsSession        = (*acpSession)(nil)
-	_ contracts.WorkspaceSyncableSession    = (*acpSession)(nil)
-	_ contracts.PoolMetadataSession         = (*acpSession)(nil)
-	_ contracts.RemoteDeletableSession      = (*acpSession)(nil)
-	_ contracts.SlashCommandsSession        = (*acpSession)(nil)
-	_ contracts.SubagentControllableSession = (*acpSession)(nil)
+	_ contracts.HarnessSession                = (*acpSession)(nil)
+	_ contracts.ConfigOptionsSession          = (*acpSession)(nil)
+	_ contracts.WorkspaceSyncableSession      = (*acpSession)(nil)
+	_ contracts.PoolMetadataSession           = (*acpSession)(nil)
+	_ contracts.RemoteDeletableSession        = (*acpSession)(nil)
+	_ contracts.SlashCommandsSession          = (*acpSession)(nil)
+	_ contracts.SubagentControllableSession   = (*acpSession)(nil)
+	_ contracts.DecisionReplyPreflightSession = (*acpSession)(nil)
 )
 
 type trackedToolCall struct {
@@ -392,6 +393,12 @@ func (s *acpSession) Events() <-chan contracts.CanonicalEvent {
 	return s.events
 }
 
+// PreflightsDecisionReply 表明 ACP 驱动在提问等待态（ask_question）携带附件时，
+// 会先等待上游预检或两段解封接纳再放行落库，防止零输出前置拒单（如 -32602）造成幽灵消息（BUG 0159）。
+func (s *acpSession) PreflightsDecisionReply() bool {
+	return true
+}
+
 func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (contracts.TurnHandle, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return contracts.TurnHandle{}, ctx.Err()
@@ -446,7 +453,36 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 		blocks = append([]acp.ContentBlock{preamble}, blocks...)
 	}
 
+	awaitPreflight := input.WaitingForDecision && hasNonTextACPBlocks(blocks)
+	if awaitPreflight {
+		s.mu.Lock()
+		turn.preflightCh = make(chan error, 1)
+		s.mu.Unlock()
+	}
+
 	go s.runTurn(turnCtx, turn, acp.SessionId(extID), blocks)
+
+	if awaitPreflight {
+		timer := time.NewTimer(acpDecisionReplyPreflightTimeout)
+		defer timer.Stop()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		select {
+		case preErr := <-turn.preflightCh:
+			if preErr != nil {
+				<-turn.done
+				return contracts.TurnHandle{}, wrapACPPreflightError(preErr)
+			}
+		case <-s.closedCh:
+			turn.markPreflightAccepted()
+			return contracts.TurnHandle{}, fmt.Errorf("%w: ACP session closed during preflight", contracts.ErrPreconditionFailed)
+		case <-ctx.Done():
+			turn.markPreflightAccepted()
+		case <-timer.C:
+			turn.markPreflightAccepted()
+		}
+	}
 
 	return contracts.TurnHandle{
 		TurnID:            turnID,
@@ -469,9 +505,32 @@ func (s *acpSession) runTurn(
 	})
 
 	var (
+		preStageUsage *acp.Usage
+		preStageSteps int
+	)
+	// BUG 0159：当上游（如 agy ACP）在 ask_question 等待态以 -32602 拒收含媒体块的 Prompt 时，
+	// 自动拆分为「纯文本解封提问 -> 紧随送达原始媒体块」，在单回合内将文字与图片可靠送达上游模型。
+	if err != nil && !turn.interrupted && hasNonTextACPBlocks(blocks) && isACPPendingQuestionMediaError(err) {
+		resp, err, preStageUsage, preStageSteps = s.deliverPendingQuestionWithMedia(turnCtx, turn, sessionID, blocks)
+	}
+
+	// 若处于预检窗口且上游在产出任何事件之前即明确拒收，直接清理活跃槽位并同步返回错误，
+	// 不发射 TurnSettled，由 SessionActor 跳过落库并保留用户草稿与 waitingForDecision。
+	if err != nil && !turn.interrupted && turn.failPreflight(err) {
+		s.mu.Lock()
+		if s.activeTurn == turn {
+			s.activeTurn = nil
+			s.promptGroup = nil
+		}
+		s.mu.Unlock()
+		return
+	}
+	turn.markPreflightAccepted()
+
+	var (
 		usage        *contracts.UsageTotals
 		ctxWin       *contracts.ContextWindowSnapshot
-		handoffSteps int
+		handoffSteps = preStageSteps
 	)
 	s.mu.Lock()
 	if s.activeTurn != turn {
@@ -479,11 +538,16 @@ func (s *acpSession) runTurn(
 		return
 	}
 	if group := s.promptGroup; group != nil && group.agy != nil {
-		resp, err, handoffSteps = s.followAgyPromptsLocked(turn, group, resp, err)
+		var followSteps int
+		resp, err, followSteps = s.followAgyPromptsLocked(turn, group, resp, err)
+		handoffSteps += followSteps
 		if s.activeTurn != turn {
 			s.mu.Unlock()
 			return
 		}
+	}
+	if preStageUsage != nil {
+		resp.Usage = addACPUsage(preStageUsage, resp.Usage)
 	}
 	s.promptReturned = true
 	boundary := s.boundary
@@ -581,13 +645,26 @@ func (s *acpSession) runTurn(
 		status = corev1.TurnStatus_TURN_STATUS_ABORTED
 	}
 
-	s.settleTurn(turn, status, errMsg, usage, ctxWin)
+	preserveWaiting := status == corev1.TurnStatus_TURN_STATUS_FAILED && isACPPendingQuestionRejection(err)
+	s.settleTurnWithOptions(turn, status, errMsg, usage, ctxWin, preserveWaiting)
 }
 
 func (s *acpSession) settleTurn(turn *activeTurnState, status corev1.TurnStatus, errMsg string, usage *contracts.UsageTotals, ctxWin *contracts.ContextWindowSnapshot) {
+	s.settleTurnWithOptions(turn, status, errMsg, usage, ctxWin, false)
+}
+
+func (s *acpSession) settleTurnWithOptions(
+	turn *activeTurnState,
+	status corev1.TurnStatus,
+	errMsg string,
+	usage *contracts.UsageTotals,
+	ctxWin *contracts.ContextWindowSnapshot,
+	preserveWaiting bool,
+) {
 	if turn == nil {
 		return
 	}
+	turn.markPreflightAccepted()
 	turn.settledOnce.Do(func() {
 		// 宿主收到结算即可立即启动下一轮，不能等 runTurn 的 defer 再释放。
 		s.mu.Lock()
@@ -617,14 +694,15 @@ func (s *acpSession) settleTurn(turn *activeTurnState, status corev1.TurnStatus,
 		}
 		s.mu.Unlock()
 		s.emit(contracts.CanonicalEvent{
-			Kind:              contracts.CanonicalEventTurnSettled,
-			TurnID:            turn.id,
-			TurnStatus:        status,
-			ErrorMessage:      errMsg,
-			Usage:             usage,
-			ContextWindow:     ctxWin,
-			ExternalSessionID: s.ExternalSessionID(),
-			TimestampUnixMs:   time.Now().UnixMilli(),
+			Kind:                       contracts.CanonicalEventTurnSettled,
+			TurnID:                     turn.id,
+			TurnStatus:                 status,
+			ErrorMessage:               errMsg,
+			PreserveWaitingForDecision: preserveWaiting,
+			Usage:                      usage,
+			ContextWindow:              ctxWin,
+			ExternalSessionID:          s.ExternalSessionID(),
+			TimestampUnixMs:            time.Now().UnixMilli(),
 		})
 	})
 }
@@ -1342,6 +1420,9 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 		return
 	}
 	var consumedIDs []string
+	if s.activeTurn != nil && ev.Kind != contracts.CanonicalEventTurnSettled {
+		s.activeTurn.markPreflightAccepted()
+	}
 	if ev.TurnID == "" && s.activeTurn != nil {
 		ev.TurnID = s.activeTurn.id
 		if s.promptGroup != nil && ev.SubagentID == "" {

@@ -312,6 +312,12 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			prevWait := a.waitingForDecision
 			prevWaitTurn := a.waitingDecisionTurnID
 			if isAskQuestionToolName(ev.ToolName) {
+				if ev.ToolCallID != "" {
+					if a.activeTurnAskQuestionToolIDs == nil {
+						a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
+					}
+					a.activeTurnAskQuestionToolIDs[ev.ToolCallID] = struct{}{}
+				}
 				a.waitingForDecision = true
 				a.waitingDecisionTurnID = turnID
 			} else if a.waitingForDecision {
@@ -428,12 +434,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 			a.acc.finished[slot] = true
 		}
-		// BUG 0097: 识别非阻塞 ask_question / AskUserQuestion（即使立即 ToolCallCompleted 也保持决策等待态）；
-		// 若工具调用失败，或后续开始了新的非提问工具，说明不再处于该次问答决策等待。
+		// BUG 0097 & 0159: 区分「本回合新发起的非阻塞 ask_question 完成（仍待用户答复）」与
+		// 「跨回合已作答收尾的旧 ask_question 完成（或输出已含答案/报错，须清零等待态）」。
 		prevWaitDone := a.waitingForDecision
 		prevWaitTurnDone := a.waitingDecisionTurnID
 		if ev.SubagentID == "" && isAskQuestionToolName(ev.ToolName) {
-			if ev.IsError {
+			startedInCurrentTurn := true
+			if ev.ToolCallID != "" {
+				_, startedInCurrentTurn = a.activeTurnAskQuestionToolIDs[ev.ToolCallID]
+			}
+			if ev.IsError || !startedInCurrentTurn || isAskQuestionAnsweredOutput(ev.Output) {
 				a.waitingForDecision = false
 				a.waitingDecisionTurnID = ""
 			} else {
@@ -619,6 +629,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			},
 		}
 		seq, persistErr := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
+		// BUG 0159：若本轮因上游明确提示未决提问拒单而以 FAILED 结算，须立即恢复决策等待态并广播，
+		// 禁止过早清零 waitingForDecision 导致问答卡消失与后续队列抢跑盲跑。
+		restoredDecisionWait := false
+		if finalStatus == corev1.TurnStatus_TURN_STATUS_FAILED &&
+			a.activeTurnPrevWaitingForDecision &&
+			(ev.PreserveWaitingForDecision || isPendingQuestionRejectionErrorMessage(ev.ErrorMessage)) {
+			a.waitingForDecision = true
+			a.waitingDecisionTurnID = a.activeTurnPrevWaitingDecisionTurnID
+			restoredDecisionWait = true
+		}
 		canAdvance := persistErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && len(a.harnessApprovalIDs) == 0 && !a.isWaitingForDecision()
 		if persistErr == nil && a.store != nil && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
 			a.session.ParentSessionID == "" && a.session.SubSessionDepth == 0 &&
@@ -641,6 +661,14 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.toolStartUnixMs = make(map[string]int64)
 		a.boundApprovalToolCallIDs = make(map[string]string)
 		a.harnessApprovalIDs = make(map[string]struct{})
+		a.activeTurnAskQuestionToolIDs = nil
+		a.activeTurnPrevWaitingForDecision = false
+		a.activeTurnPrevWaitingDecisionTurnID = ""
+		if restoredDecisionWait {
+			a.publishRuntimeStateChanged()
+		} else {
+			a.buildRuntimeStateLocked()
+		}
 		// 父回合结算后同步收敛内存态孤儿 running/requires_action 子代理为 unknown，与冷 SQLite 水合保持严格一致。
 		for _, snap := range a.externalSubagents {
 			if snap != nil && (snap.State == "running" || snap.State == "requires_action") {

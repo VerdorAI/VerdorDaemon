@@ -89,13 +89,24 @@ type TurnAttachment struct {
 
 // TurnInput 表示向 [HarnessSession] 提交的单轮用户输入。
 type TurnInput struct {
-	TurnID           string                  // 守护进程分配的当前回合 ID
-	Prompt           string                  // 用户输入文本提示词
-	Mentions         []string                // 解析并随回合附带的工作区文件引用路径列表
-	Attachments      []TurnAttachment        // 随回合附带的多模态图片与外部文件链接列表
-	ModelProvider    string                  // 可选的本回合临时覆盖模型提供商 ID
-	ModelID          string                  // 可选的本回合临时覆盖模型 ID
-	ComputerTurnAuth *ComputerTurnCredential `json:"-"` // 仅限受控单轮顶层通道的一次性 Computer Use 凭据（C2）
+	TurnID             string                  // 守护进程分配的当前回合 ID
+	Prompt             string                  // 用户输入文本提示词
+	Mentions           []string                // 解析并随回合附带的工作区文件引用路径列表
+	Attachments        []TurnAttachment        // 随回合附带的多模态图片与外部文件链接列表
+	ModelProvider      string                  // 可选的本回合临时覆盖模型提供商 ID
+	ModelID            string                  // 可选的本回合临时覆盖模型 ID
+	WaitingForDecision bool                    // 标记提交本轮时会话正处于非阻塞 ask_question 决策等待态（BUG 0159）
+	ComputerTurnAuth   *ComputerTurnCredential `json:"-"` // 仅限受控单轮顶层通道的一次性 Computer Use 凭据（C2）
+}
+
+// DecisionReplyPreflightSession 由支持在非阻塞提问等待态（ask_question）携带附件时
+// 先执行上游预检/两段解封、再决定是否提交用户消息落库的 [HarnessSession] 实现（BUG 0159）。
+//
+// 当上游在零输出前即明确拒收（如 ACP JSON-RPC -32602）时，StartTurn 同步返回错误，
+// 使 SessionActor 跳过 CommitTurnTx、保留用户草稿与 waitingForDecision 状态，杜绝幽灵落库。
+type DecisionReplyPreflightSession interface {
+	// PreflightsDecisionReply 返回 true 表示在提问等待态携带附件时应先调用 StartTurn 预检再落库。
+	PreflightsDecisionReply() bool
 }
 
 // PreparedTurn 将可持久化的模型标识与仅供本轮使用的启动函数分离，不向消息层暴露凭据。
@@ -159,8 +170,9 @@ type CanonicalEvent struct {
 	QueuedFollowUp         []string                      // 引擎当前挂起的追问消息队列（用于 queue_updated）
 	Usage                  *UsageTotals                  // 本次增量上报的计费 Token 与费用统计（仅用于累计记账，非上下文水位）
 	ContextWindow          *ContextWindowSnapshot        // 当前单步或压缩校准后的真实上下文窗口占用快照（与累计用量解耦）
-	TurnStatus             corev1.TurnStatus             // 回合结算后的最终状态
-	ErrorMessage           string                        // 回合失败或系统异常时的错误消息
+	TurnStatus                 corev1.TurnStatus             // 回合结算后的最终状态
+	ErrorMessage               string                        // 回合失败或系统异常时的错误消息
+	PreserveWaitingForDecision bool                          // 用于 turn_settled(FAILED)：true 表示上游因未决提问拒单，Actor 须恢复并广播 waitingForDecision（BUG 0159）
 	UndoCount              uint32                        // 当前可回退检查点数量
 	NoticeLevel            string                        // 系统通知等级（如 info、warn、error）
 	NoticeCode             string                        // 系统通知机器可读代码

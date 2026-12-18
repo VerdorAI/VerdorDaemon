@@ -225,8 +225,31 @@ type activeTurnState struct {
 	sawCompactionUpdate    bool               // 标记本回合是否已收到结构化 compaction_update（避免旧 Notice 关键词二次触发）
 	turnEmittedStepUsage   bool               // 标记本回合是否已逐单步上报过用量与上下文水位，防止轮末 result 重复累加或覆盖
 	toolCallCount          int                // 本回合经历的工具调用次数，用于识别多步循环累计用量
+	preflightCh            chan error         // 可选的上游预检回执通道：nil 表示已接纳，非 nil 错误表示零输出前置拒收（BUG 0159）
+	preflightOnce          sync.Once          // 确保 preflightCh 仅被接纳或拒收结算一次
 	settledOnce            sync.Once          // 保证单个回合仅发出一份终态结算事件
 	done                   chan struct{}      // 回合异步执行协程完成清理后关闭的信号通道
+}
+
+func (t *activeTurnState) markPreflightAccepted() {
+	if t == nil || t.preflightCh == nil {
+		return
+	}
+	t.preflightOnce.Do(func() {
+		t.preflightCh <- nil
+	})
+}
+
+func (t *activeTurnState) failPreflight(err error) bool {
+	if t == nil || t.preflightCh == nil || err == nil {
+		return false
+	}
+	rejected := false
+	t.preflightOnce.Do(func() {
+		rejected = true
+		t.preflightCh <- err
+	})
+	return rejected
 }
 
 var cliVersionRE = regexp.MustCompile(`\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?\b`)

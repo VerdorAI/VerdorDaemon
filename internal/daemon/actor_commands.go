@@ -368,17 +368,93 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		userMsg.SegmentHarnessKind = a.session.HarnessKind
 	}
 
+	// 提前捕获当前是否处于非阻塞 ask_question 决策等待态（BUG 0159）：
+	// 若引擎支持提问回复预检（如 ACP）且本轮携带媒体/文件附件，先通过 StartTurn 预检/两段解封，
+	// 确认上游接纳后再写入 SQLite 与清零 waitingForDecision，杜绝零输出拒单造成幽灵落库。
+	prevWaitingForDecision := a.waitingForDecision
+	prevWaitingDecisionTurnID := a.waitingDecisionTurnID
+	usePreflightBeforeCommit := prevWaitingForDecision && len(turnAttachments) > 0 && preflightsDecisionReply(a.harness)
+
+	topoUpdates := a.peekTopologyUpdates()
+	skillNotice, commitSkills := a.prepareTurnSkillPreamble(ctx)
+	harnessPrompt := effectiveUserPrompt
+	var preambles []string
+	if len(topoUpdates) > 0 {
+		var b strings.Builder
+		b.WriteString("[Project Topology Update]\n")
+		for _, upd := range topoUpdates {
+			b.WriteString("- ")
+			b.WriteString(upd)
+			b.WriteByte('\n')
+		}
+		preambles = append(preambles, strings.TrimSpace(b.String()))
+	}
+	if skillNotice != "" {
+		preambles = append(preambles, skillNotice)
+	}
+	if computerAllocated {
+		preambles = append(preambles, "[Computer Use Authorized Turn]\nThis turn is bound to a single authorized desktop window. Use verdor_computer_* MCP tools rather than shell automation such as osascript. Call verdor_computer_observe first (pass {\"image\": true} when visual inspection is needed or when accessibility nodes are empty). Use verdor_computer_act with semantic ref actions (press/set_value) when nodes exist, or universal window-normalized actions (click/scroll with ratio_x, ratio_y in [0,1], type with value and optional ratio_x/ratio_y, or key) for any custom-rendered app. Call verdor_computer_release when done.")
+	} else {
+		a.resetComputerTurnState()
+	}
+	if len(preambles) > 0 {
+		harnessPrompt = strings.Join(preambles, "\n\n") + "\n\n" + harnessPrompt
+	}
+
+	mentions := append([]string(nil), cmd.GetMentions()...)
+	if a.projects != nil && a.session.ProjectID != "" && len(mentions) > 0 {
+		for i, m := range mentions {
+			if tr, trErr := a.projects.TranslateRealToVirtual(ctx, a.session.ProjectID, m); trErr == nil && tr.Matched && tr.TranslatedPath != "" {
+				mentions[i] = tr.TranslatedPath
+			}
+		}
+	}
+
+	turnInput := contracts.TurnInput{
+		TurnID:             turnID,
+		Prompt:             harnessPrompt,
+		Mentions:           mentions,
+		Attachments:        turnAttachments,
+		ModelProvider:      modelProvider,
+		ModelID:            modelID,
+		WaitingForDecision: prevWaitingForDecision,
+		ComputerTurnAuth:   computerCred,
+	}
+
 	// 模型预检和上下文准备可能耗时；出队事务前再次核对该批受理时的权限范围。
 	if len(deliveryIDs) > 0 && !a.deliveryScopeCurrent() {
+		if computerAllocated {
+			a.endComputerTurn(ctx, turnID, "delivery_scope_changed")
+		}
 		return nil, status.Error(codes.FailedPrecondition, "queued delivery context changed")
 	}
+
+	var (
+		handle contracts.TurnHandle
+		err    error
+	)
+	if usePreflightBeforeCommit {
+		startCtx, startCancel := withBoundedTimeout(ctx, defaultControlRPCTimeout)
+		handle, err = startTurn(startCtx, turnInput)
+		startCancel()
+		if err != nil {
+			if computerAllocated {
+				a.endComputerTurn(ctx, turnID, "preflight_rejected")
+			}
+			// 预检拒单：零落库、零清稿、原样保持 waitingForDecision 并广播权威运行态。
+			a.publishRuntimeStateChanged()
+			return nil, mapDomainError(err)
+		}
+		a.drainingTurnID = ""
+	}
+
 	// 若存在未消费的挂起回退分支，在 CommitTurnTx 原子清零 SQLite redo_stack_json 前先暂存快照供后续异步销毁（BUG 0124）。
 	a.stagePendingRedoStackBeforeCommit(ctx)
 	var seq uint64
 	if a.store != nil {
 		payloadBytes, _ := proto.Marshal(frame)
-		var err error
-		seq, err = a.store.CommitTurnTx(ctx, contracts.CommitTurnParams{
+		var commitErr error
+		seq, commitErr = a.store.CommitTurnTx(ctx, contracts.CommitTurnParams{
 			DeliveryIDs: deliveryIDs,
 			SessionID:   a.sessionID,
 			TurnID:      turnID,
@@ -395,11 +471,16 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			},
 			TimestampUnixMs: nowMs,
 		})
-		if err != nil {
+		if commitErr != nil {
+			if usePreflightBeforeCommit && a.harness != nil {
+				intCtx, intCancel := withBoundedTimeout(context.Background(), defaultInterruptRPCTimeout)
+				_ = a.harness.Interrupt(intCtx, turnID, "commit_turn_failed")
+				intCancel()
+			}
 			if computerAllocated {
 				a.endComputerTurn(ctx, turnID, "commit_turn_failed")
 			}
-			return nil, mapDomainError(err)
+			return nil, mapDomainError(commitErr)
 		}
 		if a.activeSegmentID > 0 {
 			if cs, ok := a.store.(contracts.ContinuationStore); ok && cs != nil {
@@ -414,6 +495,11 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 					ModelID:       modelID,
 					CreatedUnixMs: nowMs,
 				}); segErr != nil {
+					if usePreflightBeforeCommit && a.harness != nil {
+						intCtx, intCancel := withBoundedTimeout(context.Background(), defaultInterruptRPCTimeout)
+						_ = a.harness.Interrupt(intCtx, turnID, "record_segment_failed")
+						intCancel()
+					}
 					if computerAllocated {
 						a.endComputerTurn(ctx, turnID, "record_segment_failed")
 					}
@@ -447,11 +533,21 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.activeToolCalls = make(map[string]struct{})
 	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
-	// 新用户回合（包括问答决策回复或手动打字答复）启动后解除旧的任务决策等待态。
+	a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
+	a.activeTurnPrevWaitingForDecision = prevWaitingForDecision
+	a.activeTurnPrevWaitingDecisionTurnID = prevWaitingDecisionTurnID
+	// 新用户回合（包括问答决策回复或手动打字答复）启动后暂时解除决策等待态；
+	// 若上游因未决提问拒单结算失败，将在 TurnSettled 自动恢复并广播（BUG 0159）。
 	a.waitingForDecision = false
 	a.waitingDecisionTurnID = ""
+	a.consumeTopologyUpdates(len(topoUpdates))
 
 	a.recordAndFanout(frame)
+	if prevWaitingForDecision {
+		a.publishRuntimeStateChanged()
+	} else {
+		a.buildRuntimeStateLocked()
+	}
 	a.idemp.Put(cmdID, cmdAckRecord{
 		seq:            seq,
 		turnID:         turnID,
@@ -484,101 +580,60 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		}
 	}
 
-	harnessPrompt := effectiveUserPrompt
-	var preambles []string
-	if topoUpdates := a.drainTopologyUpdates(); len(topoUpdates) > 0 {
-		var b strings.Builder
-		b.WriteString("[Project Topology Update]\n")
-		for _, upd := range topoUpdates {
-			b.WriteString("- ")
-			b.WriteString(upd)
-			b.WriteByte('\n')
-		}
-		preambles = append(preambles, strings.TrimSpace(b.String()))
-	}
-	skillNotice, commitSkills := a.prepareTurnSkillPreamble(ctx)
-	if skillNotice != "" {
-		preambles = append(preambles, skillNotice)
-	}
-	if computerAllocated {
-		preambles = append(preambles, "[Computer Use Authorized Turn]\nThis turn is bound to a single authorized desktop window. Use verdor_computer_* MCP tools rather than shell automation such as osascript. Call verdor_computer_observe first (pass {\"image\": true} when visual inspection is needed or when accessibility nodes are empty). Use verdor_computer_act with semantic ref actions (press/set_value) when nodes exist, or universal window-normalized actions (click/scroll with ratio_x, ratio_y in [0,1], type with value and optional ratio_x/ratio_y, or key) for any custom-rendered app. Call verdor_computer_release when done.")
-	} else {
-		a.resetComputerTurnState()
-	}
-	if len(preambles) > 0 {
-		harnessPrompt = strings.Join(preambles, "\n\n") + "\n\n" + harnessPrompt
-	}
-
-	mentions := append([]string(nil), cmd.GetMentions()...)
-	if a.projects != nil && a.session.ProjectID != "" && len(mentions) > 0 {
-		for i, m := range mentions {
-			if tr, trErr := a.projects.TranslateRealToVirtual(ctx, a.session.ProjectID, m); trErr == nil && tr.Matched && tr.TranslatedPath != "" {
-				mentions[i] = tr.TranslatedPath
-			}
-		}
-	}
-
 	a.delivery.boundary.segment = ""
 	a.delivery.boundary.stopping = ""
 	a.delivery.boundary.provider, a.delivery.boundary.model = modelProvider, modelID
-	// 校验与提交之间可能有外部工作区更新；预打点/技能同步期间再次变化也不能送进驱动。
-	var handle contracts.TurnHandle
-	var err error
-	if len(deliveryIDs) > 0 && !a.deliveryScopeCurrent() {
-		err = fmt.Errorf("%w: delivery scope changed before start", contracts.ErrPreconditionFailed)
-	} else {
-		turnInput := contracts.TurnInput{
-			TurnID:           turnID,
-			Prompt:           harnessPrompt,
-			Mentions:         mentions,
-			Attachments:      turnAttachments,
-			ModelProvider:    modelProvider,
-			ModelID:          modelID,
-			ComputerTurnAuth: computerCred,
-		}
-		startCtx, startCancel := withBoundedTimeout(ctx, defaultControlRPCTimeout)
-		handle, err = startTurn(startCtx, turnInput)
-		startCancel()
-		// BUG 0098: 若上轮刚被 Interrupt 处于底层驱动毫秒级排空窗口，短窗等待并重试一次，
-		// 杜绝「停止当前任务并发送」触发的 turn is already active 误报失败。
-		if err != nil && errors.Is(err, contracts.ErrPreconditionFailed) && a.drainingTurnID != "" {
-			for range 8 {
-				select {
-				case <-ctx.Done():
-					err = ctx.Err()
-				case <-time.After(50 * time.Millisecond):
-					retryCtx, retryCancel := withBoundedTimeout(ctx, defaultControlRPCTimeout)
-					handle, err = startTurn(retryCtx, turnInput)
-					retryCancel()
-				}
-				if err == nil || !errors.Is(err, contracts.ErrPreconditionFailed) {
-					break
+	// 非预检路径：在落库后再启动底层回合（保持 BUG 0135 既有语义）。
+	if !usePreflightBeforeCommit {
+		// 校验与提交之间可能有外部工作区更新；预打点/技能同步期间再次变化也不能送进驱动。
+		if len(deliveryIDs) > 0 && !a.deliveryScopeCurrent() {
+			err = fmt.Errorf("%w: delivery scope changed before start", contracts.ErrPreconditionFailed)
+		} else {
+			startCtx, startCancel := withBoundedTimeout(ctx, defaultControlRPCTimeout)
+			handle, err = startTurn(startCtx, turnInput)
+			startCancel()
+			// BUG 0098: 若上轮刚被 Interrupt 处于底层驱动毫秒级排空窗口，短窗等待并重试一次，
+			// 杜绝「停止当前任务并发送」触发的 turn is already active 误报失败。
+			if err != nil && errors.Is(err, contracts.ErrPreconditionFailed) && a.drainingTurnID != "" {
+				for range 8 {
+					select {
+					case <-ctx.Done():
+						err = ctx.Err()
+					case <-time.After(50 * time.Millisecond):
+						retryCtx, retryCancel := withBoundedTimeout(ctx, defaultControlRPCTimeout)
+						handle, err = startTurn(retryCtx, turnInput)
+						retryCancel()
+					}
+					if err == nil || !errors.Is(err, contracts.ErrPreconditionFailed) {
+						break
+					}
 				}
 			}
+			if err == nil {
+				a.drainingTurnID = ""
+			}
 		}
-		if err == nil {
-			a.drainingTurnID = ""
+		if err != nil {
+			// 立即记录失败结算帧，防止前端持续停留在 RUNNING 状态；不消费待注入上下文变更，留待重试继续携带。
+			// 同步将幂等记录标记为 FAILED（保留已落库 seq 与 turnID），供客户端 GetSessionCommandResult 准确识别消息已入库（BUG 0135）。
+			a.idemp.Put(cmdID, cmdAckRecord{
+				seq:            seq,
+				turnID:         turnID,
+				message:        err.Error(),
+				disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STARTED,
+				operationState: corev1.CommandOperationState_COMMAND_OPERATION_STATE_FAILED,
+				stateRevision:  a.delivery.queueRevision,
+			})
+			a.handleHarnessEvent(contracts.CanonicalEvent{
+				Kind:                       contracts.CanonicalEventTurnSettled,
+				TurnID:                     turnID,
+				TurnStatus:                 corev1.TurnStatus_TURN_STATUS_FAILED,
+				ErrorMessage:               err.Error(),
+				PreserveWaitingForDecision: prevWaitingForDecision,
+				TimestampUnixMs:            time.Now().UnixMilli(),
+			})
+			return nil, mapDomainError(err)
 		}
-	}
-	if err != nil {
-		// 立即记录失败结算帧，防止前端持续停留在 RUNNING 状态；不消费待注入上下文变更，留待重试继续携带。
-		// 同步将幂等记录标记为 FAILED（保留已落库 seq 与 turnID），供客户端 GetSessionCommandResult 准确识别消息已入库（BUG 0135）。
-		a.idemp.Put(cmdID, cmdAckRecord{
-			seq:            seq,
-			turnID:         turnID,
-			message:        err.Error(),
-			disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STARTED,
-			operationState: corev1.CommandOperationState_COMMAND_OPERATION_STATE_FAILED,
-			stateRevision:  a.delivery.queueRevision,
-		})
-		a.handleHarnessEvent(contracts.CanonicalEvent{
-			Kind:            contracts.CanonicalEventTurnSettled,
-			TurnID:          turnID,
-			TurnStatus:      corev1.TurnStatus_TURN_STATUS_FAILED,
-			ErrorMessage:    err.Error(),
-			TimestampUnixMs: time.Now().UnixMilli(),
-		})
-		return nil, mapDomainError(err)
 	}
 	if hasPendingContextDeltas && a.store != nil {
 		_ = a.store.ConsumeContextDeltas(ctx, a.sessionID, turnID)

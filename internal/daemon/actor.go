@@ -138,8 +138,11 @@ type SessionActor struct {
 	approvalExecutions       map[string]*corev1.ApprovalExecution        // 审批副作用执行权威状态表（仅由 Actor 主循环独占读写，BUG 0107）
 	runtimeStateRev          uint64                                      // 权威 SessionRuntimeState 单调递增修订号（仅由 Actor 主循环独占读写，BUG 0112）
 	reopeningHarness         bool                                        // 标记是否正在后台异步重建 HarnessSession（仅由 Actor 主循环独占读写，BUG 0112）
-	waitingForDecision       bool                                        // 权威任务决策等待态（如非阻塞 ask_question / AskUserQuestion，BUG 0097）
-	waitingDecisionTurnID    string                                      // 触发决策等待的原始回合 ID
+	waitingForDecision                  bool                                        // 权威任务决策等待态（如非阻塞 ask_question / AskUserQuestion，BUG 0097）
+	waitingDecisionTurnID               string                                      // 触发决策等待的原始回合 ID
+	activeTurnPrevWaitingForDecision    bool                                        // 当前活跃回合启动前是否处于非阻塞决策等待态，供上游未决提问拒单时恢复（BUG 0159）
+	activeTurnPrevWaitingDecisionTurnID string                                      // 当前活跃回合启动前的决策等待回合 ID（BUG 0159）
+	activeTurnAskQuestionToolIDs        map[string]struct{}                         // 本回合新发起的 ask_question 工具调用 ID，用于区分新提问完成与旧提问已作答完成（BUG 0159）
 	drainingTurnID           string                                      // 用户中断后等待底层驱动释放 activeTurn 的排空轮次 ID（BUG 0098）
 	earlyCanceledApprovals map[string]earlyApprovalCancel                // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
 	externalSubagents      map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
@@ -510,6 +513,62 @@ func harnessProcessPID(h contracts.HarnessSession) int {
 
 func (a *SessionActor) isWaitingForDecision() bool {
 	return a != nil && a.waitingForDecision
+}
+
+func preflightsDecisionReply(h contracts.HarnessSession) bool {
+	if h == nil {
+		return false
+	}
+	if pf, ok := h.(contracts.DecisionReplyPreflightSession); ok {
+		return pf.PreflightsDecisionReply()
+	}
+	return false
+}
+
+func isPendingQuestionRejectionErrorMessage(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "media attachments can't answer") ||
+		strings.Contains(lower, "the running prompt is waiting for a permission or question answer") {
+		return true
+	}
+	if strings.Contains(lower, "pending question") &&
+		(strings.Contains(lower, "reply in text") ||
+			strings.Contains(lower, "media") ||
+			strings.Contains(lower, "attachment") ||
+			strings.Contains(lower, "image") ||
+			strings.Contains(lower, "-32602")) {
+		return true
+	}
+	return strings.Contains(msg, "当前提问仅支持纯文本回复") || strings.Contains(msg, "当前仍有待确认的提问")
+}
+
+func isAskQuestionAnsweredOutput(output string) bool {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, marker := range []string{
+		"user answered",
+		"selected_value",
+		"selectedvalue",
+		"用户已回答",
+		"已选择",
+		"用户回答",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	// 匹配 agy 等外部引擎将多题答复格式化为 "A1: ..." 或 "Answer: ..." 的输出。
+	if strings.HasPrefix(lower, "answer:") || strings.HasPrefix(lower, "answers:") ||
+		strings.HasPrefix(lower, "a1:") || strings.Contains(lower, "\na1:") {
+		return true
+	}
+	return false
 }
 
 func isAskQuestionToolName(name string) bool {
@@ -1195,6 +1254,28 @@ func (a *SessionActor) currentProjectionDir() string {
 	a.metaMu.RLock()
 	defer a.metaMu.RUnlock()
 	return a.projectionDir
+}
+
+func (a *SessionActor) peekTopologyUpdates() []string {
+	a.metaMu.RLock()
+	defer a.metaMu.RUnlock()
+	if len(a.pendingTopoUpdates) == 0 {
+		return nil
+	}
+	return append([]string(nil), a.pendingTopoUpdates...)
+}
+
+func (a *SessionActor) consumeTopologyUpdates(n int) {
+	if n <= 0 {
+		return
+	}
+	a.metaMu.Lock()
+	defer a.metaMu.Unlock()
+	if n >= len(a.pendingTopoUpdates) {
+		a.pendingTopoUpdates = nil
+		return
+	}
+	a.pendingTopoUpdates = append([]string(nil), a.pendingTopoUpdates[n:]...)
 }
 
 func (a *SessionActor) drainTopologyUpdates() []string {
