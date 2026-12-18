@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,7 +15,6 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const (
@@ -33,6 +33,48 @@ func (p *DaemonCorePool) archiveRoot() string {
 	return filepath.Join(dir, "archives")
 }
 
+func archiveMountLabel(m *contracts.ProjectMountRecord) string {
+	if m == nil {
+		return ""
+	}
+	if alias := strings.TrimSpace(m.MountAlias); alias != "" {
+		return alias
+	}
+	if base := strings.TrimSpace(filepath.Base(m.OriginRootPath)); base != "" && base != "." && base != string(filepath.Separator) {
+		return base
+	}
+	return strings.TrimSpace(m.MountID)
+}
+
+func mapArchiveSnapshotError(mountAlias string, err error) error {
+	meta := map[string]string{}
+	if mountAlias != "" {
+		meta["mount_alias"] = mountAlias
+	}
+	var snapErr *workspace.ArchiveSnapshotError
+	if errors.As(err, &snapErr) {
+		if snapErr.Path != "" {
+			meta["relative_path"] = snapErr.Path
+		}
+		switch snapErr.Kind {
+		case workspace.ArchiveErrNestedRepo:
+			return errorWithReason(codes.FailedPrecondition, "ARCHIVE_SNAPSHOT_NESTED_REPO", fmt.Sprintf("cannot snapshot %s: %v", mountAlias, err), meta)
+		case workspace.ArchiveErrUnsupportedFile:
+			return errorWithReason(codes.FailedPrecondition, "ARCHIVE_SNAPSHOT_UNSUPPORTED_FILE", fmt.Sprintf("cannot snapshot %s: %v", mountAlias, err), meta)
+		case workspace.ArchiveErrPatchTooLarge:
+			return errorWithReason(codes.FailedPrecondition, "ARCHIVE_SNAPSHOT_PATCH_TOO_LARGE", fmt.Sprintf("cannot snapshot %s: %v", mountAlias, err), meta)
+		case workspace.ArchiveErrTimeout:
+			return errorWithReason(codes.DeadlineExceeded, "ARCHIVE_SNAPSHOT_TIMEOUT", fmt.Sprintf("snapshot %s timed out: %v", mountAlias, err), meta)
+		case workspace.ArchiveErrMissingDir:
+			return errorWithReason(codes.FailedPrecondition, "ARCHIVE_SNAPSHOT_MISSING_DIR", fmt.Sprintf("cannot snapshot %s: %v", mountAlias, err), meta)
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errorWithReason(codes.DeadlineExceeded, "ARCHIVE_SNAPSHOT_TIMEOUT", fmt.Sprintf("snapshot %s timed out: %v", mountAlias, err), meta)
+	}
+	return errorWithReason(codes.FailedPrecondition, "ARCHIVE_SNAPSHOT_FAILED", fmt.Sprintf("cannot snapshot %s: %v", mountAlias, err), meta)
+}
+
 // captureArchive 只按数据库中的实际挂载取快照，永不接受客户端传入的工作区路径。
 func (p *DaemonCorePool) captureArchive(ctx context.Context, r *contracts.SessionRecord, snap *corev1.SessionArchiveSnapshot) error {
 	// 消息总数、轮次与末轮摘要由存储层在写事务中聚合，避免逐页解码附件。
@@ -43,13 +85,13 @@ func (p *DaemonCorePool) captureArchive(ctx context.Context, r *contracts.Sessio
 	for _, m := range mounts {
 		root := p.archiveRoot()
 		if root == "" {
-			return status.Error(codes.FailedPrecondition, "daemon archive directory unavailable")
+			return errorWithReason(codes.FailedPrecondition, "ARCHIVE_DIR_UNAVAILABLE", "daemon archive directory unavailable")
 		}
 		gitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		frozen, err := workspace.CaptureArchiveMount(gitCtx, root, r.SessionID, m.MountID, m.OriginRootPath, m.ActiveTargetPath)
 		cancel()
 		if err != nil {
-			return status.Errorf(codes.FailedPrecondition, "cannot snapshot %s: %v", m.MountAlias, err)
+			return mapArchiveSnapshotError(archiveMountLabel(m), err)
 		}
 		if frozen != nil {
 			frozen.RepoId = m.RepoID
@@ -138,43 +180,49 @@ func (p *DaemonCorePool) GetSessionArchiveSnapshot(ctx context.Context, req *cor
 		}
 		committed, dirty, err := workspace.ReadArchivePatches(p.archiveRoot(), req.SessionId, m)
 		if err != nil {
-			return nil, status.Errorf(codes.FailedPrecondition, "archive patch unavailable: %v", err)
+			return nil, errorWithReason(codes.FailedPrecondition, "ARCHIVE_PATCH_UNAVAILABLE", fmt.Sprintf("archive patch unavailable: %v", err))
 		}
 		size += len(committed) + len(dirty)
 		if size > 16<<20 {
-			return nil, status.Error(codes.ResourceExhausted, "request archive patches one mount at a time")
+			return nil, errorWithReason(codes.ResourceExhausted, "ARCHIVE_PATCH_TOO_LARGE", "request archive patches one mount at a time")
 		}
 		if !utf8.ValidString(committed) || !utf8.ValidString(dirty) {
-			return nil, status.Error(codes.FailedPrecondition, "archive contains a non-UTF-8 patch")
+			return nil, errorWithReason(codes.FailedPrecondition, "ARCHIVE_PATCH_INVALID_UTF8", "archive contains a non-UTF-8 patch")
 		}
 		resp.CommittedPatches[m.MountKey] = committed
 		resp.UncommittedPatches[m.MountKey] = dirty
 	}
 	if req.MountKey != "" && len(resp.CommittedPatches) == 0 {
-		return nil, status.Error(codes.NotFound, "unknown archive mount")
+		return nil, errorWithReason(codes.NotFound, "ARCHIVE_MOUNT_NOT_FOUND", "unknown archive mount")
 	}
 	return resp, nil
 }
 
 // ReclaimArchivedWorktree 只接受会话 ID，不提供按任意路径删除目录的能力。
-func (p *DaemonCorePool) ReclaimArchivedWorktree(ctx context.Context, req *corev1.ReclaimArchivedWorktreeRequest) (*corev1.ReclaimArchivedWorktreeResponse, error) {
-	store, err := p.archives(req.GetSessionId())
+func (p *DaemonCorePool) ReclaimArchivedWorktree(ctx context.Context, req *corev1.ReclaimArchivedWorktreeRequest) (resp *corev1.ReclaimArchivedWorktreeResponse, err error) {
+	id := req.GetSessionId()
+	defer func() {
+		if err != nil {
+			logArchiveFailure("reclaim_worktree", id, req.GetForceDiscardSkippedLargeFiles(), err)
+		}
+	}()
+	store, err := p.archives(id)
 	if err != nil {
 		return nil, err
 	}
-	leave, err := p.archiveGate.enter(req.SessionId, true)
+	leave, err := p.archiveGate.enter(id, true)
 	if err != nil {
 		return nil, err
 	}
 	defer leave()
-	rec, err := p.store.GetSession(ctx, req.SessionId)
+	rec, err := p.store.GetSession(ctx, id)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
 	if rec.ArchivedUnixMs == 0 || rec.ParentSessionID != "" {
-		return nil, status.Error(codes.FailedPrecondition, "only archived parent sessions can release worktrees")
+		return nil, errorWithReason(codes.FailedPrecondition, "ARCHIVE_PARENT_REQUIRED", "only archived parent sessions can release worktrees")
 	}
-	snap, err := store.GetSessionArchiveSnapshot(ctx, req.SessionId)
+	snap, err := store.GetSessionArchiveSnapshot(ctx, id)
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
@@ -183,7 +231,7 @@ func (p *DaemonCorePool) ReclaimArchivedWorktree(ctx context.Context, req *corev
 
 func (p *DaemonCorePool) reclaimArchive(ctx context.Context, store contracts.SessionArchiveStore, r *contracts.SessionRecord, snap *corev1.SessionArchiveSnapshot, discard bool) (*corev1.ReclaimArchivedWorktreeResponse, error) {
 	if p.workspace == nil || snap.ArchivedUnixMs != r.ArchivedUnixMs || snap.FrozenLatestSeq != r.LatestSeq || (r.Pinned && isAutoArchive(ctx)) {
-		return nil, status.Error(codes.FailedPrecondition, "archive not eligible for worktree release")
+		return nil, errorWithReason(codes.FailedPrecondition, "ARCHIVE_RECLAIM_NOT_ELIGIBLE", "archive not eligible for worktree release")
 	}
 	var candidates []*corev1.ArchiveGitMountSnapshot
 	for _, m := range snap.GitMounts {
@@ -199,7 +247,7 @@ func (p *DaemonCorePool) reclaimArchive(ctx context.Context, store contracts.Ses
 	for _, m := range candidates {
 		guard, ok := p.projectManager().(interface{ WithStableArchiveTopology(func() error) error })
 		if !ok {
-			return nil, status.Error(codes.FailedPrecondition, "worktree ownership guard unavailable")
+			return nil, errorWithReason(codes.FailedPrecondition, "ARCHIVE_RECLAIM_UNAVAILABLE", "worktree ownership guard unavailable")
 		}
 		err := guard.WithStableArchiveTopology(func() error {
 			if err := p.verifyRelease(ctx, r, m, discard); err != nil {
@@ -234,7 +282,7 @@ func (p *DaemonCorePool) verifyRelease(ctx context.Context, r *contracts.Session
 	root := filepath.Join(filepath.Dir(m.OriginRootPath), ".verdor-worktrees")
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil || !sameCleanPath(path, real) || !sameCleanPath(filepath.Dir(real), root) || sameCleanPath(real, m.OriginRootPath) {
-		return status.Error(codes.FailedPrecondition, "not a managed worktree")
+		return errorWithReason(codes.FailedPrecondition, "ARCHIVE_WORKTREE_UNMANAGED", "not a managed worktree")
 	}
 	mounts, err := p.archiveMounts(ctx, r)
 	if err != nil {
@@ -246,7 +294,7 @@ func (p *DaemonCorePool) verifyRelease(ctx context.Context, r *contracts.Session
 			continue
 		}
 		if current.MountID != m.MountKey || !current.IsWorktree || !sameCleanPath(current.OriginRootPath, m.OriginRootPath) {
-			return status.Error(codes.FailedPrecondition, "mount ownership changed")
+			return errorWithReason(codes.FailedPrecondition, "ARCHIVE_MOUNT_CHANGED", "mount ownership changed")
 		}
 		owned = true
 	}
@@ -259,26 +307,30 @@ func (p *DaemonCorePool) verifyRelease(ctx context.Context, r *contracts.Session
 			continue
 		}
 		if sameCleanPath(repo.OriginRootPath, path) || strings.HasPrefix(filepath.Clean(repo.OriginRootPath), path+string(filepath.Separator)) {
-			return status.Error(codes.FailedPrecondition, "worktree contains a registered repository")
+			return errorWithReason(codes.FailedPrecondition, "ARCHIVE_WORKTREE_CONTAINS_REPO", "worktree contains a registered repository")
 		}
 	}
 	candidate := *r
 	candidate.WorktreePath = path
 	if !owned || !p.canSafelyRemoveSessionWorktree(ctx, r.SessionID, &candidate) {
-		return status.Error(codes.FailedPrecondition, "worktree is shared or no longer owned")
+		return errorWithReason(codes.FailedPrecondition, "ARCHIVE_WORKTREE_SHARED", "worktree is shared or no longer owned")
 	}
 	if isAutoArchive(ctx) && (m.WasDirty || len(m.SkippedLargeFiles) != 0) {
-		return status.Error(codes.FailedPrecondition, "automatic release requires a clean worktree")
+		return errorWithReason(codes.FailedPrecondition, "ARCHIVE_WORKTREE_DIRTY", "automatic release requires a clean worktree")
 	}
 	if len(m.SkippedLargeFiles) > 0 && !discard {
-		return status.Errorf(codes.FailedPrecondition, "files not captured: %s", strings.Join(m.SkippedLargeFiles, ", "))
+		meta := map[string]string{"skipped_count": fmt.Sprintf("%d", len(m.SkippedLargeFiles))}
+		if alias := strings.TrimSpace(m.MountAlias); alias != "" {
+			meta["mount_alias"] = alias
+		}
+		return errorWithReason(codes.FailedPrecondition, "ARCHIVE_SKIPPED_FILES_BLOCK_RECLAIM", fmt.Sprintf("files not captured: %s", strings.Join(m.SkippedLargeFiles, ", ")), meta)
 	}
 	verify := workspace.VerifyArchiveMount
 	if discard && !isAutoArchive(ctx) {
 		verify = workspace.VerifyArchiveMountDiscardSkipped
 	}
 	if err := verify(ctx, p.archiveRoot(), r.SessionID, m); err != nil {
-		return status.Errorf(codes.FailedPrecondition, "worktree or archive changed: %v", err)
+		return errorWithReason(codes.FailedPrecondition, "ARCHIVE_VERIFY_FAILED", fmt.Sprintf("worktree or archive changed: %v", err))
 	}
 	return nil
 }

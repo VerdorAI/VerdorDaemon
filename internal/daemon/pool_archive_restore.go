@@ -33,8 +33,13 @@ func (p *DaemonCorePool) archiveOrphanProjection(ctx context.Context, id string)
 }
 
 // UnarchiveSession 恢复归档时的项目投影，不唤醒引擎或改写会话排序时间。
-func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.UnarchiveSessionRequest) (*corev1.UnarchiveSessionResponse, error) {
+func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.UnarchiveSessionRequest) (resp *corev1.UnarchiveSessionResponse, err error) {
 	id := req.GetSessionId()
+	defer func() {
+		if err != nil {
+			logArchiveFailure("unarchive", id, false, err)
+		}
+	}()
 	store, err := p.archives(id)
 	if err != nil {
 		return nil, err
@@ -48,13 +53,13 @@ func (p *DaemonCorePool) UnarchiveSession(ctx context.Context, req *corev1.Unarc
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
-	resp := &corev1.UnarchiveSessionResponse{AppliedRecoveryMode: corev1.ArchiveRecoveryMode_ARCHIVE_RECOVERY_MODE_KEEP_EXISTING}
+	resp = &corev1.UnarchiveSessionResponse{AppliedRecoveryMode: corev1.ArchiveRecoveryMode_ARCHIVE_RECOVERY_MODE_KEEP_EXISTING}
 	if rec.ArchivedUnixMs == 0 {
 		resp.Session = p.buildSessionSummary(ctx, rec, nil)
 		return resp, nil
 	}
 	if rec.ParentSessionID != "" {
-		return nil, status.Error(codes.FailedPrecondition, "restore the parent session instead")
+		return nil, errorWithReason(codes.FailedPrecondition, "ARCHIVE_PARENT_REQUIRED", "restore the parent session instead")
 	}
 	children, err := p.store.ListChildSessions(ctx, id)
 	if err != nil {

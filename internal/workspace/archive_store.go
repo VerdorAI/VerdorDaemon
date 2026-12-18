@@ -64,7 +64,7 @@ func (g archiveGit) patches(a archiveManifest) (archivePatches, error) {
 		}
 		left -= len(diff)
 		if left < 0 {
-			return p, errors.New("archive patches exceed 16 MiB")
+			return p, &ArchiveSnapshotError{Kind: ArchiveErrPatchTooLarge, Err: errors.New("archive patches exceed 16 MiB")}
 		}
 		p[i] = diff
 	}
@@ -315,6 +315,13 @@ func verifyArchiveMount(ctx context.Context, root, sessionID string, m *corev1.A
 	defer r.Close()
 	if !discardSkipped && len(a.State.Skipped) > 0 {
 		return errors.New("archive contains skipped files")
+	}
+	if discardSkipped {
+		for _, digest := range a.State.SkippedDigests {
+			if isNonDiscardableSkipDigest(digest) {
+				return errors.New("archive contains non-regular or nested repository entries")
+			}
+		}
 	}
 	if _, err = readArchivePatches(r, a); err != nil {
 		return err

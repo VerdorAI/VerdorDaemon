@@ -11,9 +11,34 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/google/uuid"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func logArchiveFailure(op, sessionID string, force bool, err error) {
+	if err == nil {
+		return
+	}
+	code := status.Code(err)
+	var reason string
+	if st, ok := status.FromError(err); ok {
+		for _, detail := range st.Details() {
+			if info, ok := detail.(*errdetails.ErrorInfo); ok && info.GetReason() != "" {
+				reason = info.GetReason()
+				break
+			}
+		}
+	}
+	slog.Warn("archive operation failed",
+		"op", op,
+		"session_id", sessionID,
+		"force", force,
+		"grpc_code", code.String(),
+		"reason", reason,
+		"error", err,
+	)
+}
 
 // sessionArchiveGate 只保留在途会话。正数是普通命令计数，-1 是生命周期独占操作。
 // 不在互斥锁中等待引擎或 Git，也不在 Actor 回调中等待另一个 RPC 释放租约。
@@ -68,7 +93,7 @@ func (p *DaemonCorePool) beginSessionWrite(ctx context.Context, id string) (func
 		}
 		if r.ArchivedUnixMs != 0 {
 			leave()
-			return nil, status.Error(codes.FailedPrecondition, "archived session is read-only")
+			return nil, errorWithReason(codes.FailedPrecondition, "SESSION_ARCHIVED_READ_ONLY", "archived session is read-only")
 		}
 	}
 	return leave, nil
@@ -86,8 +111,13 @@ func (p *DaemonCorePool) archives(id string) (contracts.SessionArchiveStore, err
 }
 
 // ArchiveSession 冻结主会话与直属子会话。先预检整个集合，再中止已确认的任务，最终由 SQLite 一次提交。
-func (p *DaemonCorePool) ArchiveSession(ctx context.Context, req *corev1.ArchiveSessionRequest) (*corev1.ArchiveSessionResponse, error) {
+func (p *DaemonCorePool) ArchiveSession(ctx context.Context, req *corev1.ArchiveSessionRequest) (resp *corev1.ArchiveSessionResponse, err error) {
 	id := req.GetSessionId()
+	defer func() {
+		if err != nil {
+			logArchiveFailure("archive", id, req.GetForce(), err)
+		}
+	}()
 	store, err := p.archives(id)
 	if err != nil {
 		return nil, err
@@ -107,7 +137,7 @@ func (p *DaemonCorePool) ArchiveSession(ctx context.Context, req *corev1.Archive
 		return nil, mapDomainError(err)
 	}
 	if rec.ParentSessionID != "" {
-		return nil, status.Error(codes.FailedPrecondition, "archive the parent session instead")
+		return nil, errorWithReason(codes.FailedPrecondition, "ARCHIVE_PARENT_REQUIRED", "archive the parent session instead")
 	}
 	if rec.ArchivedUnixMs != 0 {
 		snap, err := store.GetSessionArchiveSnapshot(ctx, id)
@@ -210,7 +240,7 @@ func (p *DaemonCorePool) ArchiveSession(ctx context.Context, req *corev1.Archive
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
-	resp := &corev1.ArchiveSessionResponse{Snapshot: snapshots[0], ArchivedSubsessionCount: snapshots[0].ArchivedSubsessionCount, Session: p.buildSessionSummary(ctx, rec, nil)}
+	resp = &corev1.ArchiveSessionResponse{Snapshot: snapshots[0], ArchivedSubsessionCount: snapshots[0].ArchivedSubsessionCount, Session: p.buildSessionSummary(ctx, rec, nil)}
 	if req.ReclaimWorktree {
 		// 快照已成功提交。释放失败不能把已归档误报为归档失败，用户可单独重试释放。
 		result, reclaimErr := p.reclaimArchive(ctx, store, rec, snapshots[0], false)
@@ -276,7 +306,7 @@ func (p *DaemonCorePool) stopArchiveTurn(ctx context.Context, r *contracts.Sessi
 		for a.ActiveTurnID() != "" {
 			select {
 			case <-wait.Done():
-				return status.Error(codes.FailedPrecondition, "turn did not stop; session kept active")
+				return errorWithReason(codes.FailedPrecondition, "ARCHIVE_TURN_STOP_TIMEOUT", "turn did not stop; session kept active")
 			case <-tick.C:
 			}
 		}

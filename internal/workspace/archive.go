@@ -18,7 +18,48 @@ import (
 const (
 	archiveFileLimit  = 2 << 20
 	archivePatchLimit = 16 << 20
+
+	skippedPrefixNestedRepo    = "nested-repo:"
+	skippedPrefixSymlinkParent = "symlink-parent:"
+	skippedPrefixNonRegular    = "non-regular:"
 )
+
+// ArchiveErrorKind 描述归档快照失败的受控分类，供上层映射为结构化 google.rpc.ErrorInfo（BUG 0162）。
+type ArchiveErrorKind string
+
+const (
+	ArchiveErrNestedRepo      ArchiveErrorKind = "nested_repo"
+	ArchiveErrUnsupportedFile ArchiveErrorKind = "unsupported_file"
+	ArchiveErrPatchTooLarge   ArchiveErrorKind = "patch_too_large"
+	ArchiveErrTimeout         ArchiveErrorKind = "timeout"
+	ArchiveErrMissingDir      ArchiveErrorKind = "missing_dir"
+	ArchiveErrFailed          ArchiveErrorKind = "failed"
+)
+
+// ArchiveSnapshotError 携带归档快照失败分类与相对路径，避免调用方依赖英文错误文案匹配。
+type ArchiveSnapshotError struct {
+	Kind ArchiveErrorKind
+	Path string
+	Err  error
+}
+
+func (e *ArchiveSnapshotError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if e.Path != "" {
+		return fmt.Sprintf("archive snapshot %s: %s", e.Kind, e.Path)
+	}
+	return fmt.Sprintf("archive snapshot %s", e.Kind)
+}
+
+func (e *ArchiveSnapshotError) Unwrap() error { return e.Err }
+
+func isNonDiscardableSkipDigest(digest string) bool {
+	return strings.HasPrefix(digest, skippedPrefixNestedRepo) ||
+		strings.HasPrefix(digest, skippedPrefixSymlinkParent) ||
+		strings.HasPrefix(digest, skippedPrefixNonRegular)
+}
 
 type archiveGit struct {
 	ctx        context.Context
@@ -33,7 +74,7 @@ type archiveOutput struct {
 func (b *archiveOutput) Write(p []byte) (int, error) {
 	if b.buf.Len()+len(p) > archivePatchLimit {
 		b.overflow = true
-		return 0, errors.New("archive git output exceeds 16 MiB")
+		return 0, &ArchiveSnapshotError{Kind: ArchiveErrPatchTooLarge, Err: errors.New("archive git output exceeds 16 MiB")}
 	}
 	return b.buf.Write(p)
 }
@@ -63,9 +104,12 @@ func (g archiveGit) run(input string, args ...string) (string, error) {
 	cmd.Stdin = strings.NewReader(input)
 	if err := cmd.Run(); err != nil {
 		if out.overflow {
-			return "", errors.New("archive git output exceeds 16 MiB")
+			return "", &ArchiveSnapshotError{Kind: ArchiveErrPatchTooLarge, Err: errors.New("archive git output exceeds 16 MiB")}
 		}
 		if g.ctx.Err() != nil {
+			if errors.Is(g.ctx.Err(), context.DeadlineExceeded) {
+				return "", &ArchiveSnapshotError{Kind: ArchiveErrTimeout, Err: g.ctx.Err()}
+			}
 			return "", g.ctx.Err()
 		}
 		return "", fmt.Errorf("archive git %s: %w", args[0], err)
@@ -166,11 +210,20 @@ func (g archiveGit) state(gitDir string) (archiveState, error) {
 		if name == "" {
 			continue
 		}
-		if !utf8.ValidString(name) || !filepath.IsLocal(name) || hasGitMetadataSegment(name) || strings.HasSuffix(name, "/") {
-			return s, errors.New("unsupported archive path or nested repository")
+		if !utf8.ValidString(name) || !filepath.IsLocal(name) || hasGitMetadataSegment(name) {
+			return s, &ArchiveSnapshotError{Kind: ArchiveErrUnsupportedFile, Path: name, Err: errors.New("unsupported archive path")}
+		}
+		// 未跟踪的嵌套 Git 仓库、含软链父目录路径与非常规文件不阻断会话归档（BUG 0162），
+		// 统一记入 Skipped / SkippedDigests 并以不可丢弃前缀阻止静默回收独占 Worktree。
+		if strings.HasSuffix(name, "/") {
+			s.Skipped = append(s.Skipped, name)
+			s.SkippedDigests = append(s.SkippedDigests, skippedPrefixNestedRepo+"dir")
+			continue
 		}
 		if err = validateNoSymlinkParents(root, name); err != nil {
-			return s, err
+			s.Skipped = append(s.Skipped, name)
+			s.SkippedDigests = append(s.SkippedDigests, skippedPrefixSymlinkParent+"symlink")
+			continue
 		}
 		info, statErr := root.Lstat(name)
 		switch {
@@ -178,7 +231,9 @@ func (g archiveGit) state(gitDir string) (archiveState, error) {
 		case statErr != nil:
 			return s, statErr
 		case !info.Mode().IsRegular():
-			return s, fmt.Errorf("unsupported archive file: %q", name)
+			s.Skipped = append(s.Skipped, name)
+			s.SkippedDigests = append(s.SkippedDigests, fmt.Sprintf("%s%o", skippedPrefixNonRegular, info.Mode()))
+			continue
 		case info.Size() > archiveFileLimit:
 			digest, err := skippedFingerprint(g.ctx, root, name, info)
 			if err != nil {
@@ -209,7 +264,7 @@ func CaptureArchiveMount(ctx context.Context, root, sessionID, mountKey, origin,
 		return nil, errors.New("expected absolute archive target")
 	}
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {
-		return nil, errors.New("missing archive target")
+		return nil, &ArchiveSnapshotError{Kind: ArchiveErrMissingDir, Err: errors.New("missing archive target")}
 	}
 	if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
 		if _, err = os.Lstat(filepath.Join(origin, ".git")); err == nil {
