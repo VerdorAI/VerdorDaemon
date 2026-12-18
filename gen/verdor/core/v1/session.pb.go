@@ -3822,6 +3822,8 @@ type SessionTagSuggestion struct {
 	Icon          string                 `protobuf:"bytes,3,opt,name=icon,proto3" json:"icon,omitempty"`
 	ColorToken    string                 `protobuf:"bytes,4,opt,name=color_token,json=colorToken,proto3" json:"color_token,omitempty"`
 	Reason        string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	// 建议动作：仅允许 "add"（绑定已有标签）或 "remove"（解除当前会话绑定）；空串按 "add" 兼容处理（BUG 0157）。
+	Action        string `protobuf:"bytes,6,opt,name=action,proto3" json:"action,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3887,6 +3889,13 @@ func (x *SessionTagSuggestion) GetColorToken() string {
 func (x *SessionTagSuggestion) GetReason() string {
 	if x != nil {
 		return x.Reason
+	}
+	return ""
+}
+
+func (x *SessionTagSuggestion) GetAction() string {
+	if x != nil {
+		return x.Action
 	}
 	return ""
 }
@@ -14647,14 +14656,15 @@ const file_verdor_core_v1_session_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\"I\n" +
 	"\x1eRegenerateSessionTitleResponse\x12'\n" +
-	"\x0fsuggested_title\x18\x01 \x01(\tR\x0esuggestedTitle\"\x9f\x01\n" +
+	"\x0fsuggested_title\x18\x01 \x01(\tR\x0esuggestedTitle\"\xb7\x01\n" +
 	"\x14SessionTagSuggestion\x12&\n" +
 	"\x0fexisting_tag_id\x18\x01 \x01(\tR\rexistingTagId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
 	"\x04icon\x18\x03 \x01(\tR\x04icon\x12\x1f\n" +
 	"\vcolor_token\x18\x04 \x01(\tR\n" +
 	"colorToken\x12\x16\n" +
-	"\x06reason\x18\x05 \x01(\tR\x06reason\":\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\x12\x16\n" +
+	"\x06action\x18\x06 \x01(\tR\x06action\":\n" +
 	"\x19SuggestSessionTagsRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\"d\n" +

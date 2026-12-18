@@ -256,9 +256,16 @@ func (s *autoTagScheduler) runAutoTag(sessionID string) {
 	if err != nil {
 		return
 	}
-	hints := buildExistingTagHints(defs)
+	hints := buildExistingTagHints(defs, nil)
+	// 全局已有标签库为空时直接跳过，绝不发起无效模型调用或静默新建标签（BUG 0157）。
+	if len(hints) == 0 {
+		if s.recordSkip != nil {
+			s.recordSkip("auto", "empty_tag_library", "全局标签库为空，已跳过自动打标")
+		}
+		return
+	}
 
-	// 3. 调用高阶能力生成最多 3 条候选，后台自动写入最多采纳 2 条。
+	// 3. 仅基于已有标签库生成最多 3 条候选，后台自动写入最多采纳 2 条已有标签的添加绑定。
 	suggestions, err := grant.SuggestSessionTags(ctx, rec.Title, visibleTurns, hints, "auto")
 	if err != nil || len(suggestions) == 0 || ctx.Err() != nil {
 		return
@@ -281,18 +288,20 @@ func (s *autoTagScheduler) runAutoTag(sessionID string) {
 	if s.resolveModelLabel != nil {
 		modelLabel = strings.TrimSpace(s.resolveModelLabel(ctx))
 	}
-	limit := min(len(suggestions), maxAutoTagAdopt)
-	bindings := make([]*contracts.SessionTagBindingRecord, 0, limit)
-	seenTagIDs := make(map[string]struct{}, limit)
-	createdNewDef := false
+	bindings := make([]*contracts.SessionTagBindingRecord, 0, maxAutoTagAdopt)
+	seenTagIDs := make(map[string]struct{}, maxAutoTagAdopt)
 
-	for _, sg := range suggestions[:limit] {
-		tagID, created := s.resolveOrCreateTagDefinition(ctx, sg)
-		if tagID == "" {
+	for _, sg := range suggestions {
+		if len(bindings) >= maxAutoTagAdopt {
+			break
+		}
+		action := strings.ToLower(strings.TrimSpace(sg.Action))
+		if action != "" && action != "add" {
 			continue
 		}
-		if created {
-			createdNewDef = true
+		tagID := s.resolveExistingTagDefinition(ctx, sg)
+		if tagID == "" {
+			continue
 		}
 		if _, dup := seenTagIDs[tagID]; dup {
 			continue
@@ -310,7 +319,7 @@ func (s *autoTagScheduler) runAutoTag(sessionID string) {
 		return
 	}
 
-	// 严格仅写入标签绑定表，绝不写入 session_context_deltas（防止 AI 自动打标触发下一轮自激提示，design/0027、design/0067）。
+	// 严格仅写入会话标签绑定表，绝不新建/修改/删除全局标签定义，也不写入 session_context_deltas（BUG 0157、design/0027）。
 	if _, err := s.store.AddSessionTags(ctx, sessionID, bindings); err != nil {
 		return
 	}
@@ -318,11 +327,6 @@ func (s *autoTagScheduler) runAutoTag(sessionID string) {
 		_ = enhStore.SetSessionAutoTagState(ctx, sessionID, 1)
 	}
 	if s.noticeBus != nil {
-		if createdNewDef {
-			s.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
-				Action: "tag_definition_upserted",
-			})
-		}
 		s.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 			SessionId:  sessionID,
 			Action:     "updated",
@@ -333,29 +337,19 @@ func (s *autoTagScheduler) runAutoTag(sessionID string) {
 	}
 }
 
-func (s *autoTagScheduler) resolveOrCreateTagDefinition(ctx context.Context, sg platformai.TagSuggestion) (tagID string, created bool) {
+// resolveExistingTagDefinition 严格仅解析全局标签库中已存在的标签定义，绝不创建、修改或删除标签（BUG 0157）。
+func (s *autoTagScheduler) resolveExistingTagDefinition(ctx context.Context, sg platformai.TagSuggestion) string {
 	if existingID := strings.TrimSpace(sg.ExistingTagID); existingID != "" {
 		if def, err := s.store.GetTagDefinition(ctx, existingID); err == nil && def != nil {
-			return def.TagID, false
+			return def.TagID
 		}
 	}
-	if def, err := s.store.GetTagDefinitionByName(ctx, sg.Name); err == nil && def != nil {
-		return def.TagID, false
-	}
-	saved, err := s.store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
-		Name:       sg.Name,
-		Icon:       sg.Icon,
-		ColorToken: sg.ColorToken,
-	})
-	if err == nil && saved != nil {
-		return saved.TagID, true
-	}
-	if errors.Is(err, contracts.ErrAlreadyExists) {
-		if def, lErr := s.store.GetTagDefinitionByName(ctx, sg.Name); lErr == nil && def != nil {
-			return def.TagID, false
+	if name := strings.TrimSpace(sg.Name); name != "" {
+		if def, err := s.store.GetTagDefinitionByName(ctx, name); err == nil && def != nil {
+			return def.TagID
 		}
 	}
-	return "", false
+	return ""
 }
 
 func (s *autoTagScheduler) suggestManual(ctx context.Context, rec *contracts.SessionRecord) (*corev1.SuggestSessionTagsResponse, error) {
@@ -385,7 +379,17 @@ func (s *autoTagScheduler) suggestManual(ctx context.Context, rec *contracts.Ses
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
-	hints := buildExistingTagHints(defs)
+	boundTags, err := s.store.GetSessionTags(ctx, rec.SessionID)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	hints := buildExistingTagHints(defs, boundTags)
+	if len(hints) == 0 {
+		if s.recordSkip != nil {
+			s.recordSkip("manual", "empty_tag_library", "当前还没有可用标签，请先手动新建标签")
+		}
+		return &corev1.SuggestSessionTagsResponse{Suggestions: nil}, nil
+	}
 
 	suggestions, err := grant.SuggestSessionTags(ctx, rec.Title, visibleTurns, hints, "manual")
 	if err != nil {
@@ -394,34 +398,61 @@ func (s *autoTagScheduler) suggestManual(ctx context.Context, rec *contracts.Ses
 		}
 		return nil, mapDomainError(err)
 	}
+	defByID := make(map[string]*contracts.TagDefinitionRecord, len(defs))
+	for _, d := range defs {
+		if d != nil && strings.TrimSpace(d.TagID) != "" {
+			defByID[strings.TrimSpace(d.TagID)] = d
+		}
+	}
 	out := make([]*corev1.SessionTagSuggestion, 0, len(suggestions))
 	for _, sg := range suggestions {
+		tagID := strings.TrimSpace(sg.ExistingTagID)
+		def := defByID[tagID]
+		if def == nil {
+			continue
+		}
+		action := strings.ToLower(strings.TrimSpace(sg.Action))
+		if action == "" {
+			action = "add"
+		}
+		if action != "add" && action != "remove" {
+			continue
+		}
 		out = append(out, &corev1.SessionTagSuggestion{
-			ExistingTagId: sg.ExistingTagID,
-			Name:          sg.Name,
-			Icon:          sg.Icon,
-			ColorToken:    sg.ColorToken,
+			ExistingTagId: def.TagID,
+			Name:          def.Name,
+			Icon:          def.Icon,
+			ColorToken:    def.ColorToken,
 			Reason:        sg.Reason,
+			Action:        action,
 		})
 	}
 	return &corev1.SuggestSessionTagsResponse{Suggestions: out}, nil
 }
 
-func buildExistingTagHints(defs []*contracts.TagDefinitionRecord) []platformai.ExistingTagHint {
+func buildExistingTagHints(defs []*contracts.TagDefinitionRecord, bound []*contracts.SessionTagBindingRecord) []platformai.ExistingTagHint {
 	if len(defs) == 0 {
 		return nil
+	}
+	boundIDs := make(map[string]struct{}, len(bound))
+	for _, b := range bound {
+		if b != nil && strings.TrimSpace(b.TagID) != "" {
+			boundIDs[strings.TrimSpace(b.TagID)] = struct{}{}
+		}
 	}
 	limit := min(len(defs), maxAutoTagExistingHints)
 	hints := make([]platformai.ExistingTagHint, 0, limit)
 	for _, d := range defs {
-		if d == nil || strings.TrimSpace(d.Name) == "" {
+		if d == nil || strings.TrimSpace(d.TagID) == "" || strings.TrimSpace(d.Name) == "" {
 			continue
 		}
+		_, isBound := boundIDs[strings.TrimSpace(d.TagID)]
 		hints = append(hints, platformai.ExistingTagHint{
-			TagID:      d.TagID,
-			Name:       d.Name,
-			Icon:       d.Icon,
-			ColorToken: d.ColorToken,
+			TagID:        strings.TrimSpace(d.TagID),
+			Name:         d.Name,
+			Icon:         d.Icon,
+			ColorToken:   d.ColorToken,
+			AlreadyBound: isBound,
 		})
 		if len(hints) >= limit {
 			break

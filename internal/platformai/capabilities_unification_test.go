@@ -149,21 +149,31 @@ func TestOpenAICompatibleRequestSanitizationAndFallbackRetry(t *testing.T) {
 
 func TestParseTagSuggestionsWhitelistAndReuse(t *testing.T) {
 	byLower := map[string]ExistingTagHint{
-		"排障": {TagID: "tag-debug", Name: "排障", Icon: "bug", ColorToken: "vermilion"},
+		"排障":   {TagID: "tag-debug", Name: "排障", Icon: "bug", ColorToken: "vermilion", AlreadyBound: false},
+		"旧主题": {TagID: "tag-old", Name: "旧主题", Icon: "bookmark", ColorToken: "amber", AlreadyBound: true},
 	}
-	raw := "```json\n{\"suggestions\":[{\"name\":\"排障\",\"icon\":\"invalid-icon\",\"color\":\"rainbow\",\"reason\":\"排查高阶能力断点\"},{\"name\":\"架构设计\",\"icon\":\"compass\",\"color\":\"lapis\",\"reason\":\"新增统一架构\"},{\"name\":\"第二个新标签\",\"icon\":\"tag\",\"color\":\"neutral\",\"reason\":\"应被限流拦截\"}]}\n```"
+	raw := "```json\n{\"suggestions\":[{\"action\":\"add\",\"name\":\"排障\",\"reason\":\"排查高阶能力断点\"},{\"action\":\"remove\",\"name\":\"旧主题\",\"reason\":\"已转向新问题\"},{\"action\":\"add\",\"name\":\"架构设计\",\"reason\":\"未知标签必须丢弃\"},{\"action\":\"create\",\"name\":\"排障\",\"reason\":\"非法动作必须丢弃\"},{\"action\":\"delete\",\"name\":\"旧主题\",\"reason\":\"严禁删除标签\"},{\"action\":\"add\",\"name\":\"旧主题\",\"reason\":\"已绑定标签不再建议添加\"},{\"action\":\"remove\",\"name\":\"排障\",\"reason\":\"未绑定标签不可建议移除\"}]}\n```"
 	got, err := parseTagSuggestions(raw, byLower)
 	if err != nil {
 		t.Fatalf("parseTagSuggestions failed: %v", err)
 	}
 	if len(got) != 2 {
-		t.Fatalf("expected 2 suggestions (1 existing + at most 1 new), got %d: %+v", len(got), got)
+		t.Fatalf("expected strictly 2 whitelist suggestions (1 add + 1 remove, 0 new), got %d: %+v", len(got), got)
 	}
-	if got[0].ExistingTagID != "tag-debug" || got[0].Icon != "bug" || got[0].ColorToken != "vermilion" {
-		t.Fatalf("existing tag metadata not preserved: %+v", got[0])
+	if got[0].Action != "add" || got[0].ExistingTagID != "tag-debug" || got[0].Icon != "bug" || got[0].ColorToken != "vermilion" {
+		t.Fatalf("existing add tag metadata not preserved: %+v", got[0])
 	}
-	if got[1].ExistingTagID != "" || got[1].Name != "架构设计" || got[1].Icon != "compass" || got[1].ColorToken != "lapis" {
-		t.Fatalf("new tag suggestion invalid: %+v", got[1])
+	if got[1].Action != "remove" || got[1].ExistingTagID != "tag-old" || got[1].Icon != "bookmark" || got[1].ColorToken != "amber" {
+		t.Fatalf("existing remove tag metadata not preserved: %+v", got[1])
+	}
+
+	// 模型全部返回未知标签时应安全返回空列表，绝不报错且绝不放行任何新建候选。
+	emptyGot, err := parseTagSuggestions(`{"suggestions":[{"action":"add","name":"AI自造标签","reason":"测试"}]}`, byLower)
+	if err != nil {
+		t.Fatalf("expected nil error when no whitelist tag matched, got %v", err)
+	}
+	if len(emptyGot) != 0 {
+		t.Fatalf("expected 0 suggestions for unknown tags, got %+v", emptyGot)
 	}
 }
 

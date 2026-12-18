@@ -32,17 +32,20 @@ func SupportedFeatures() []string {
 	}
 }
 
-// ExistingTagHint 为智能标签建议提供全局已有标签定义的只读线索，强优先复用以防标签爆炸。
+// ExistingTagHint 为智能标签建议提供全局已有标签定义的只读白名单线索，
+// 严禁 AI 自动新建、修改或删除全局标签（BUG 0157）。
 type ExistingTagHint struct {
-	TagID      string `json:"tag_id,omitempty"`
-	Name       string `json:"name"`
-	Icon       string `json:"icon,omitempty"`
-	ColorToken string `json:"color_token,omitempty"`
+	TagID        string `json:"tag_id,omitempty"`
+	Name         string `json:"name"`
+	Icon         string `json:"icon,omitempty"`
+	ColorToken   string `json:"color_token,omitempty"`
+	AlreadyBound bool   `json:"already_bound,omitempty"`
 }
 
-// TagSuggestion 表示单条经过严格白名单校验的标签建议候选。
+// TagSuggestion 表示单条经过严格已有标签白名单校验的会话绑定态建议候选（仅限 add / remove）。
 type TagSuggestion struct {
-	ExistingTagID string
+	Action        string // 仅允许 "add"（添加已有标签）或 "remove"（移除当前会话绑定）
+	ExistingTagID string // 必填：严格对应已有全局标签定义 ID，绝不为空或新建
 	Name          string
 	Icon          string
 	ColorToken    string
@@ -140,7 +143,10 @@ func (r *Runner) SuggestSessionTitleWithContext(ctx context.Context, turns []Vis
 	return clean, nil
 }
 
-// SuggestSessionTags 根据会话标题、最近可见问答与现有全局标签库生成最多 3 条标签建议。
+// SuggestSessionTags 根据会话标题、最近可见问答与现有全局标签白名单生成最多 3 条「添加 / 移除」建议（BUG 0157）。
+//
+// 硬红线：全局标签库为空时直接返回 nil, nil（不发起无效模型调用）；任何未命中已有标签库的输出一律丢弃，
+// 绝不新建、修改或删除全局标签定义。
 func (a *Assistance) SuggestSessionTags(ctx context.Context, title string, turns []VisibleTurn, existing []ExistingTagHint, trigger string) ([]TagSuggestion, error) {
 	if a == nil || a.runner == nil || a.feature != FeatureAutoTag {
 		return nil, contracts.ErrCapabilityDisabled
@@ -152,14 +158,25 @@ func (a *Assistance) SuggestSessionTags(ctx context.Context, title string, turns
 		existing = existing[:50]
 	}
 	existingNames := make([]string, 0, len(existing))
+	currentNames := make([]string, 0, len(existing))
 	byLowerName := make(map[string]ExistingTagHint, len(existing))
 	for _, h := range existing {
 		name := strings.TrimSpace(h.Name)
-		if name == "" {
+		tagID := strings.TrimSpace(h.TagID)
+		if name == "" || tagID == "" {
 			continue
 		}
+		h.TagID = tagID
+		h.Name = name
 		existingNames = append(existingNames, name)
+		if h.AlreadyBound {
+			currentNames = append(currentNames, name)
+		}
 		byLowerName[strings.ToLower(name)] = h
+	}
+	// 全局已有标签白名单为空时直接短路跳过，绝不诱导模型自造新标签。
+	if len(byLowerName) == 0 {
+		return nil, nil
 	}
 
 	// 截断至总计 3000 字符以内，严禁发送工具输出、思考块或附件。
@@ -185,15 +202,17 @@ func (a *Assistance) SuggestSessionTags(ctx context.Context, title string, turns
 	payload := struct {
 		Title        string        `json:"title"`
 		Turns        []VisibleTurn `json:"turns"`
-		ExistingTags []string      `json:"existing_tags,omitempty"`
+		ExistingTags []string      `json:"existing_tags"`
+		CurrentTags  []string      `json:"current_tags,omitempty"`
 	}{
 		Title:        truncateRunes(strings.TrimSpace(title), 80),
 		Turns:        trimmedTurns,
 		ExistingTags: existingNames,
+		CurrentTags:  currentNames,
 	}
 
 	raw, err := a.generateWithOptions(ctx, FeatureAutoTag, payload,
-		`根据对话主题推荐 1 至 3 个简短会话标签。强烈优先复用 existing_tags 中的原名，仅在明显无匹配时最多新建 1 个简短标签（2至12字）。只返回 JSON {"suggestions":[{"name":"...","icon":"tag","color":"neutral","reason":"不超过24字的理由"}]}，icon 仅限 tag/bug/wrench/layers/sparkles/file-text/rocket/compass/shield/flame/bookmark/cpu，color 仅限 neutral/bamboo/lapis/amber/vermilion/plum。`,
+		`你只能从 existing_tags 已有标签白名单中为当前对话推荐「添加（add）」或「移除（remove）」操作（最多 3 条）。严禁新建、改名、修改或删除任何全局标签定义！规则：1. action="add" 只能选择 existing_tags 中存在且不在 current_tags 中的原名；2. action="remove" 只能选择 current_tags 中明显不再符合对话主题的原名；3. 若没有合适标签可添加或移除，直接返回 {"suggestions":[]}，严禁凑数或自造新标签。只返回 JSON {"suggestions":[{"action":"add","name":"...","reason":"不超过24字的理由"}]}。`,
 		320, 15*time.Second, true, trigger)
 	if err != nil {
 		return nil, err
@@ -386,9 +405,8 @@ func parseTagSuggestions(raw string, byLowerName map[string]ExistingTagHint) ([]
 	}
 	var parsed struct {
 		Suggestions []struct {
+			Action string `json:"action"`
 			Name   string `json:"name"`
-			Icon   string `json:"icon"`
-			Color  string `json:"color"`
 			Reason string `json:"reason"`
 		} `json:"suggestions"`
 	}
@@ -402,13 +420,33 @@ func parseTagSuggestions(raw string, byLowerName map[string]ExistingTagHint) ([]
 
 	seen := make(map[string]struct{}, 3)
 	out := make([]TagSuggestion, 0, 3)
-	newCount := 0
 	for _, item := range parsed.Suggestions {
 		name := strings.TrimSpace(item.Name)
 		if !validLine(name, 16) || strings.ContainsAny(name, "/\\`<>|") {
 			continue
 		}
 		lower := strings.ToLower(name)
+		// 硬红线（BUG 0157）：严禁放行未命中已有全局标签白名单的候选，彻底杜绝 AI 自造标签。
+		existing, hit := byLowerName[lower]
+		if !hit || strings.TrimSpace(existing.TagID) == "" {
+			continue
+		}
+
+		// 严格收口到会话绑定级双态操作：仅允许 add / remove，拒绝 create/update/edit/rename/delete 等任何定义写动作。
+		action := strings.ToLower(strings.TrimSpace(item.Action))
+		if action == "" {
+			action = "add"
+		}
+		if action != "add" && action != "remove" {
+			continue
+		}
+		if action == "add" && existing.AlreadyBound {
+			continue
+		}
+		if action == "remove" && !existing.AlreadyBound {
+			continue
+		}
+
 		if _, dup := seen[lower]; dup {
 			continue
 		}
@@ -419,33 +457,21 @@ func parseTagSuggestions(raw string, byLowerName map[string]ExistingTagHint) ([]
 			reason = ""
 		}
 
-		if existing, hit := byLowerName[lower]; hit {
-			out = append(out, TagSuggestion{
-				ExistingTagID: existing.TagID,
-				Name:          existing.Name,
-				Icon:          normalizeAllowedTagIcon(existing.Icon),
-				ColorToken:    normalizeAllowedTagColor(existing.ColorToken),
-				Reason:        reason,
-			})
-		} else {
-			// 最多新建 1 个标签，防止后台打标造成标签泛滥。
-			if newCount >= 1 {
-				continue
-			}
-			newCount++
-			out = append(out, TagSuggestion{
-				Name:       name,
-				Icon:       normalizeAllowedTagIcon(item.Icon),
-				ColorToken: normalizeAllowedTagColor(item.Color),
-				Reason:     reason,
-			})
-		}
+		// 名称、图标与色盘始终以全局已有标签定义为唯一真源，AI 无权改写标签外观。
+		out = append(out, TagSuggestion{
+			Action:        action,
+			ExistingTagID: strings.TrimSpace(existing.TagID),
+			Name:          existing.Name,
+			Icon:          normalizeAllowedTagIcon(existing.Icon),
+			ColorToken:    normalizeAllowedTagColor(existing.ColorToken),
+			Reason:        reason,
+		})
 		if len(out) >= 3 {
 			break
 		}
 	}
 	if len(out) == 0 {
-		return nil, errGeneration
+		return nil, nil
 	}
 	return out, nil
 }

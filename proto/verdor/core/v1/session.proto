@@ -384,6 +384,8 @@ message SessionTagSuggestion {
   string icon = 3;
   string color_token = 4;
   string reason = 5;
+  // 建议动作：仅允许 "add"（绑定已有标签）或 "remove"（解除当前会话绑定）；空串按 "add" 兼容处理（BUG 0157）。
+  string action = 6;
 }
 
 message SuggestSessionTagsRequest {

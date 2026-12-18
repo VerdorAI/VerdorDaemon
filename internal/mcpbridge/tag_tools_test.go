@@ -36,14 +36,22 @@ func TestManageSessionTagsMCPToolLifecycleAndNoDeltaPollution(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 
-	// 预置一个全局标签定义，验证 AI 优先命中已有定义（大小写不敏感）。
+	// 预置两个全局标签定义，验证 AI 只能绑定全局标签库中已存在的标签（支持大小写不敏感名称与 tagId），严禁自建新标签（BUG 0157）。
 	preset, err := store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
 		Name:       "BugFix",
 		Icon:       "bug",
 		ColorToken: "vermilion",
 	})
 	if err != nil {
-		t.Fatalf("UpsertTagDefinition: %v", err)
+		t.Fatalf("UpsertTagDefinition(1): %v", err)
+	}
+	perfTag, err := store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
+		Name:       "性能排障",
+		Icon:       "flame",
+		ColorToken: "amber",
+	})
+	if err != nil {
+		t.Fatalf("UpsertTagDefinition(2): %v", err)
 	}
 
 	notifyCount := 0
@@ -83,11 +91,48 @@ func TestManageSessionTagsMCPToolLifecycleAndNoDeltaPollution(t *testing.T) {
 		t.Fatalf("expected %s in ListTools", mcpbridge.ToolNameManageSessionTags)
 	}
 
-	// 2. action="add"：命中已有 "bugfix" + 自动创建新标签 "性能排障"（icon=tag, color=neutral）。
+	// 2a. 硬红线（BUG 0157）：action="add" 传入不存在于全局标签库的新标签名必须整批报错拒绝，绝不静默新建！
+	unknownRes, err := router.CallTool(ctx, contracts.MCPToolCallRequest{
+		SessionID:     sessionID,
+		ToolName:      mcpbridge.ToolNameManageSessionTags,
+		ArgumentsJSON: `{"action":"add","tags":["bugfix","AI私自新建标签"],"reason":"测试拦截"}`,
+	})
+	if err != nil {
+		t.Fatalf("CallTool unknown add err: %v", err)
+	}
+	if !unknownRes.IsError {
+		t.Fatalf("expected IsError=true when adding unknown tag, got: %s", unknownRes.Content)
+	}
+	if allDefs, _ := store.ListTagDefinitions(ctx); len(allDefs) != 2 {
+		t.Fatalf("MCP add with unknown tag MUST NOT create global tag definitions, got %d", len(allDefs))
+	}
+	if boundAfterReject, _ := store.GetSessionTags(ctx, sessionID); len(boundAfterReject) != 0 {
+		t.Fatalf("rejected batch must remain atomic (0 bindings), got %+v", boundAfterReject)
+	}
+	if notifyCount != 0 {
+		t.Fatalf("expected 0 notify callbacks on rejected add, got %d", notifyCount)
+	}
+
+	// 2b. 硬红线（BUG 0157）：严禁 create / update / edit / rename / delete 等任何全局标签写动作！
+	for _, forbiddenAction := range []string{"create", "update", "edit", "rename", "delete"} {
+		forbRes, forbErr := router.CallTool(ctx, contracts.MCPToolCallRequest{
+			SessionID:     sessionID,
+			ToolName:      mcpbridge.ToolNameManageSessionTags,
+			ArgumentsJSON: `{"action":"` + forbiddenAction + `","tags":["BugFix"]}`,
+		})
+		if forbErr != nil {
+			t.Fatalf("CallTool %s err: %v", forbiddenAction, forbErr)
+		}
+		if !forbRes.IsError {
+			t.Fatalf("expected IsError=true for forbidden action %q, got: %s", forbiddenAction, forbRes.Content)
+		}
+	}
+
+	// 2c. action="add"：命中已有 "bugfix"（名称大小写不敏感）+ 命中已有 perfTag.TagID（tagId 精确匹配）。
 	res, err := router.CallTool(ctx, contracts.MCPToolCallRequest{
 		SessionID:     sessionID,
 		ToolName:      mcpbridge.ToolNameManageSessionTags,
-		ArgumentsJSON: `{"action":"add","tags":["bugfix","性能排障"],"reason":"排查渲染卡顿"}`,
+		ArgumentsJSON: `{"action":"add","tags":["bugfix","` + perfTag.TagID + `"],"reason":"排查渲染卡顿"}`,
 	})
 	if err != nil {
 		t.Fatalf("CallTool add err: %v", err)
@@ -117,20 +162,25 @@ func TestManageSessionTagsMCPToolLifecycleAndNoDeltaPollution(t *testing.T) {
 			if b.Icon != "bug" || b.ColorToken != "vermilion" {
 				t.Fatalf("expected reused preset icon/color, got %+v", b)
 			}
-		} else {
-			if b.Name != "性能排障" || b.Icon != "tag" || b.ColorToken != "neutral" {
-				t.Fatalf("expected auto-created tag defaults (tag/neutral), got %+v", b)
+		} else if b.TagID == perfTag.TagID {
+			if b.Name != "性能排障" || b.Icon != "flame" || b.ColorToken != "amber" {
+				t.Fatalf("expected reused perfTag metadata (flame/amber), got %+v", b)
 			}
+		} else {
+			t.Fatalf("unexpected unknown tag binding: %+v", b)
 		}
 	}
 
-	// 硬红线：AI 打标绝不写入 session_context_deltas！
+	// 硬红线：AI 打标绝不写入 session_context_deltas，且全局标签数仍严格为 2！
 	deltaCount, err := store.CountPendingContextDeltas(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("CountPendingContextDeltas: %v", err)
 	}
 	if deltaCount != 0 {
 		t.Fatalf("AI tag add MUST NOT write to session_context_deltas, got %d", deltaCount)
+	}
+	if allDefs, _ := store.ListTagDefinitions(ctx); len(allDefs) != 2 {
+		t.Fatalf("expected 2 global definitions unchanged, got %d", len(allDefs))
 	}
 
 	// 3. 单次上限 3 个校验。
@@ -191,7 +241,14 @@ func TestManageSessionTagsMCPToolLifecycleAndNoDeltaPollution(t *testing.T) {
 		t.Fatalf("AI tag remove MUST NOT write to session_context_deltas, got %d", deltaCount)
 	}
 
-	// 6. 单会话上限 8 个标签保护（当前已有 1 个，继续分批添加 7 个到 8 个后，第 9 个必须失败）。
+	// 6. 单会话上限 8 个标签保护（由用户预先建好全局标签 a1..a8，分批绑定 7 个到 8 个后，第 9 个必须失败）。
+	for _, name := range []string{"a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"} {
+		if _, err := store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
+			Name: name, Icon: "tag", ColorToken: "neutral",
+		}); err != nil {
+			t.Fatalf("UpsertTagDefinition(%s): %v", name, err)
+		}
+	}
 	for _, batch := range []string{
 		`{"action":"add","tags":["a1","a2","a3"]}`,
 		`{"action":"add","tags":["a4","a5","a6"]}`,

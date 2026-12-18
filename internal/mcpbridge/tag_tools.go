@@ -24,7 +24,7 @@ var (
 // ToolNameManageSessionTags 是 `verdor-core` 内建会话标签协同管理工具名称。
 const ToolNameManageSessionTags = "verdor_manage_session_tags"
 
-const manageSessionTagsInputSchema = `{"type":"object","properties":{"action":{"type":"string","enum":["list","add","remove"],"description":"Operation to perform on the current session's semantic tags."},"tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":16},"maxItems":5,"description":"Tag names to add (max 3 per call) or remove (tag name or tag_id)."},"reason":{"type":"string","maxLength":80,"description":"Optional brief reason why AI added these tags."}},"required":["action"],"additionalProperties":false}`
+const manageSessionTagsInputSchema = `{"type":"object","properties":{"action":{"type":"string","enum":["list","add","remove"],"description":"Session-binding-only operation: list available/bound tags, add (bind existing tags to this session), or remove (unbind tags from this session). Creating, modifying, renaming, or deleting global tag definitions is strictly forbidden."},"tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64},"maxItems":5,"description":"Existing tag names or tagIds returned by action=\"list\" to add (max 3 per call) or remove. Unknown tags are rejected and will NOT be created."},"reason":{"type":"string","maxLength":80,"description":"Optional brief reason why AI added these tags."}},"required":["action"],"additionalProperties":false}`
 
 // SessionTagModelResolver 按已鉴权的 sessionID 解析当前会话使用的模型标识（用于填充 tagged_by_model）。
 type SessionTagModelResolver func(ctx context.Context, sessionID string) (string, error)
@@ -41,7 +41,8 @@ type SessionTagsChangedHook func(ctx context.Context, sessionID string)
 // 安全与防环约束：
 //   - 严格以网关鉴权传入的 req.SessionID 作为目标会话，绝不信任模型入参自报；
 //   - 所有 AI 触发的标签增删固定记录 origin="ai"，且严禁写入 session_context_deltas，防止下轮反播造成死循环；
-//   - 单次 add 上限 3 个标签，单会话上限 8 个标签；remove 仅解除会话绑定，绝不删除全局标签定义。
+//   - 单次 add 上限 3 个标签，单会话上限 8 个标签；add 严格仅允许绑定全局标签库中已存在的标签，
+//     严禁自动创建、修改或删除全局标签定义（BUG 0157）；remove 仅解除会话绑定，绝不删除全局标签定义。
 type TagToolProvider struct {
 	store         contracts.Store
 	modelResolver SessionTagModelResolver
@@ -68,7 +69,7 @@ func NewTagToolProvider(
 func ManageSessionTagsToolDef() contracts.MCPToolDefinition {
 	return contracts.MCPToolDefinition{
 		Name:             ToolNameManageSessionTags,
-		Description:      "查询可用会话标签，或为当前对话添加/移除语义标签（来源自动标记为 AI）。",
+		Description:      "查询已有全局会话标签，或仅使用已存在的标签为当前对话执行添加/移除绑定（来源自动标记为 AI；严禁创建、修改或删除全局标签定义）。",
 		InputSchemaJSON:  manageSessionTagsInputSchema,
 		RequiresApproval: false,
 		Source:           "builtin",
@@ -122,7 +123,7 @@ func (p *TagToolProvider) CallTool(ctx context.Context, req contracts.MCPToolCal
 		return p.handleRemove(ctx, sessionID, args.Tags)
 	default:
 		return contracts.MCPToolCallResult{
-			Content: fmt.Sprintf("invalid action %q: must be one of list, add, remove", args.Action),
+			Content: fmt.Sprintf("invalid action %q: must be one of list, add, remove (session binding level only; creating, modifying, or deleting global tag definitions is forbidden)", args.Action),
 			IsError: true,
 		}, nil
 	}
@@ -191,13 +192,26 @@ func (p *TagToolProvider) handleList(ctx context.Context, sessionID string) (con
 }
 
 func (p *TagToolProvider) handleAdd(ctx context.Context, sessionID string, rawTags []string, reason string) (contracts.MCPToolCallResult, error) {
-	cleaned, err := normalizeUniqueTagNames(rawTags)
-	if err != nil {
-		return contracts.MCPToolCallResult{Content: err.Error(), IsError: true}, nil
+	cleaned := make([]string, 0, len(rawTags))
+	seenRaw := make(map[string]struct{}, len(rawTags))
+	for _, raw := range rawTags {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return contracts.MCPToolCallResult{
+				Content: "invalid arguments: tag name or id cannot be empty",
+				IsError: true,
+			}, nil
+		}
+		key := strings.ToLower(trimmed)
+		if _, dup := seenRaw[key]; dup {
+			continue
+		}
+		seenRaw[key] = struct{}{}
+		cleaned = append(cleaned, trimmed)
 	}
 	if len(cleaned) == 0 {
 		return contracts.MCPToolCallResult{
-			Content: "invalid arguments: tags must contain at least 1 tag name",
+			Content: "invalid arguments: tags must contain at least 1 existing tag name or tagId",
 			IsError: true,
 		}, nil
 	}
@@ -215,56 +229,53 @@ func (p *TagToolProvider) handleAdd(ctx context.Context, sessionID string, rawTa
 			IsError: true,
 		}, nil
 	}
-	existingByNorm := make(map[string]struct{}, len(existing))
+	existingByID := make(map[string]struct{}, len(existing))
 	for _, b := range existing {
-		existingByNorm[strings.ToLower(strings.TrimSpace(b.Name))] = struct{}{}
+		existingByID[b.TagID] = struct{}{}
 	}
 
 	trimmedReason := utility.RunePrefix(strings.TrimSpace(reason), contracts.MaxTagReasonRunes)
 	modelID := p.resolveModelID(ctx, sessionID)
 
 	var (
+		resolvedDefs []*contracts.TagDefinitionRecord
+		unknownTags  []string
+		seenResolved = make(map[string]struct{}, len(cleaned))
+	)
+	for _, candidate := range cleaned {
+		def, lookupErr := p.resolveExistingTag(ctx, candidate)
+		if lookupErr != nil {
+			if errors.Is(lookupErr, contracts.ErrNotFound) {
+				unknownTags = append(unknownTags, candidate)
+				continue
+			}
+			return contracts.MCPToolCallResult{
+				Content: fmt.Sprintf("lookup tag %q failed: %v", candidate, lookupErr),
+				IsError: true,
+			}, nil
+		}
+		if _, dup := seenResolved[def.TagID]; dup {
+			continue
+		}
+		seenResolved[def.TagID] = struct{}{}
+		resolvedDefs = append(resolvedDefs, def)
+	}
+	// 硬红线（BUG 0157）：严禁 AI 隐式创建不存在的全局标签定义；存在任意未知标签时整批拒绝并明确提示先调用 list。
+	if len(unknownTags) > 0 {
+		return contracts.MCPToolCallResult{
+			Content: fmt.Sprintf("unknown tag(s) %q: AI is not allowed to create global tag definitions; call action=\"list\" first and choose only from existing availableTags", strings.Join(unknownTags, ", ")),
+			IsError: true,
+		}, nil
+	}
+
+	var (
 		toBind     []*contracts.SessionTagBindingRecord
 		addedNames []string
 	)
-	for _, item := range cleaned {
-		if _, alreadyBound := existingByNorm[item.norm]; alreadyBound {
+	for _, def := range resolvedDefs {
+		if _, alreadyBound := existingByID[def.TagID]; alreadyBound {
 			continue
 		}
-		def, lookupErr := p.store.GetTagDefinitionByName(ctx, item.display)
-		if lookupErr != nil {
-			if !errors.Is(lookupErr, contracts.ErrNotFound) {
-				return contracts.MCPToolCallResult{
-					Content: fmt.Sprintf("lookup tag %q failed: %v", item.display, lookupErr),
-					IsError: true,
-				}, nil
-			}
-			// 尚不存在同名标签时自动以默认 icon="tag"、color_token="neutral" 创建全局定义。
-			createdDef, createErr := p.store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
-				Name:       item.display,
-				Icon:       contracts.DefaultTagIcon,
-				ColorToken: contracts.DefaultTagColorToken,
-			})
-			if createErr != nil {
-				if errors.Is(createErr, contracts.ErrAlreadyExists) {
-					def, lookupErr = p.store.GetTagDefinitionByName(ctx, item.display)
-					if lookupErr != nil {
-						return contracts.MCPToolCallResult{
-							Content: fmt.Sprintf("resolve tag %q failed: %v", item.display, lookupErr),
-							IsError: true,
-						}, nil
-					}
-				} else {
-					return contracts.MCPToolCallResult{
-						Content: fmt.Sprintf("create tag %q failed: %v", item.display, createErr),
-						IsError: true,
-					}, nil
-				}
-			} else {
-				def = createdDef
-			}
-		}
-
 		toBind = append(toBind, &contracts.SessionTagBindingRecord{
 			SessionID:     sessionID,
 			TagID:         def.TagID,
@@ -296,6 +307,27 @@ func (p *TagToolProvider) handleAdd(ctx context.Context, sessionID string, rawTa
 		return contracts.MCPToolCallResult{}, fmt.Errorf("marshal add tags result: %w", err)
 	}
 	return contracts.MCPToolCallResult{Content: string(raw)}, nil
+}
+
+// resolveExistingTag 严格只读查询全局标签定义（优先按 tagId，再按名称大小写不敏感匹配），绝不创建任何新标签。
+func (p *TagToolProvider) resolveExistingTag(ctx context.Context, raw string) (*contracts.TagDefinitionRecord, error) {
+	if def, err := p.store.GetTagDefinition(ctx, raw); err == nil && def != nil {
+		return def, nil
+	} else if err != nil && !errors.Is(err, contracts.ErrNotFound) {
+		return nil, err
+	}
+	display, _, normErr := contracts.NormalizeTagName(raw)
+	if normErr != nil {
+		return nil, contracts.ErrNotFound
+	}
+	def, err := p.store.GetTagDefinitionByName(ctx, display)
+	if err != nil {
+		return nil, err
+	}
+	if def == nil {
+		return nil, contracts.ErrNotFound
+	}
+	return def, nil
 }
 
 func (p *TagToolProvider) handleRemove(ctx context.Context, sessionID string, rawTags []string) (contracts.MCPToolCallResult, error) {
@@ -377,28 +409,6 @@ func (p *TagToolProvider) resolveModelID(ctx context.Context, sessionID string) 
 		return strings.TrimSpace(rec.ModelID)
 	}
 	return ""
-}
-
-type normalizedTagName struct {
-	display string
-	norm    string
-}
-
-func normalizeUniqueTagNames(rawTags []string) ([]normalizedTagName, error) {
-	seen := make(map[string]struct{}, len(rawTags))
-	out := make([]normalizedTagName, 0, len(rawTags))
-	for _, raw := range rawTags {
-		display, norm, err := contracts.NormalizeTagName(raw)
-		if err != nil {
-			return nil, err
-		}
-		if _, dup := seen[norm]; dup {
-			continue
-		}
-		seen[norm] = struct{}{}
-		out = append(out, normalizedTagName{display: display, norm: norm})
-	}
-	return out, nil
 }
 
 func toTagDefinitionPayloads(defs []*contracts.TagDefinitionRecord) []tagDefinitionPayload {

@@ -147,15 +147,27 @@ func TestSessionRecap_RefreshSingleFlightAndFailureStatus(t *testing.T) {
 
 func TestAutoTag_BackgroundSingleFlightDismissAndSuggestRPC(t *testing.T) {
 	var calls atomic.Int32
+	var returnRemove atomic.Bool
 	f := newPlatformAISessionFixture(t, map[string]bool{
 		string(platformai.FeatureAutoTag): true,
 	}, func(_ context.Context, _ []bamboo.BambooMessage, _ string, _ *bamboo.RequestConfig) (*bamboo.Response, error) {
 		calls.Add(1)
+		if returnRemove.Load() {
+			return &bamboo.Response{
+				Content: []bamboo.ContentBlock{bamboo.NewTextBlock(`{"suggestions":[
+					{"action":"remove","name":"架构重构","reason":"已转向接口发布"},
+					{"action":"add","name":"发布检查","reason":"当前讨论发布准备"},
+					{"action":"add","name":"AI违规新建标签","reason":"严禁放行"},
+					{"action":"delete","name":"架构重构","reason":"严禁删除全局定义"}
+				]}`)},
+				Usage: bamboo.Usage{InputTokens: 30, OutputTokens: 25},
+			}, nil
+		}
 		return &bamboo.Response{
 			Content: []bamboo.ContentBlock{bamboo.NewTextBlock(`{"suggestions":[
-				{"name":"架构重构","icon":"layers","color":"lapis","reason":"涉及后端架构整理"},
-				{"name":"性能优化","icon":"rocket","color":"bamboo","reason":"降低调用延迟"},
-				{"name":"多余标签","icon":"tag","color":"neutral","reason":"不应被后台写入"}
+				{"action":"add","name":"架构重构","reason":"涉及后端架构整理"},
+				{"action":"add","name":"性能优化","reason":"不存在于全局标签库，必须被丢弃"},
+				{"action":"add","name":"多余标签","reason":"不存在于全局标签库，必须被丢弃"}
 			]}`)},
 			Usage: bamboo.Usage{InputTokens: 30, OutputTokens: 25},
 		}, nil
@@ -163,11 +175,54 @@ func TestAutoTag_BackgroundSingleFlightDismissAndSuggestRPC(t *testing.T) {
 	f.pool.autoTagger.delay = 10 * time.Millisecond
 	ctx := withClient(context.Background(), "desktop", "desk-1")
 
+	// 0. 全局标签库为空时：后台自动打标与手动建议均直接短路跳过，零模型调用、零新建全局标签（BUG 0157）。
+	emptySess, err := f.server.CreateSession(ctx, &corev1.CreateSessionRequest{
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+		Title:         "空标签库测试",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(empty): %v", err)
+	}
+	emptyID := emptySess.GetSession().GetSessionId()
+	stEmpty, _ := watchAndAttach(t, ctx, f.pool, emptyID)
+	if _, err := f.server.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId: emptyID, ClientCmdId: "cmd-empty-tag-1",
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "空标签库测试"}},
+	}); err != nil {
+		t.Fatalf("SubmitTurn(empty): %v", err)
+	}
+	hEmpty := f.prov.sessions[0]
+	hEmpty.events <- contracts.CanonicalEvent{Kind: contracts.CanonicalEventTextDelta, TextDelta: "收到空标签库测试"}
+	hEmpty.events <- contracts.CanonicalEvent{Kind: contracts.CanonicalEventTurnSettled, TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED}
+	waitDaemonFrame(t, stEmpty.recvCh, func(fr *corev1.SessionServerFrame) bool { return fr.GetTurnSettled() != nil }, "empty turn settled")
+	time.Sleep(60 * time.Millisecond)
+	if calls.Load() != 0 {
+		t.Fatalf("empty tag library must short-circuit auto_tag without model call, got %d calls", calls.Load())
+	}
+	emptySug, err := f.server.SuggestSessionTags(ctx, &corev1.SuggestSessionTagsRequest{SessionId: emptyID})
+	if err != nil || len(emptySug.GetSuggestions()) != 0 {
+		t.Fatalf("expected empty suggestions with nil error when tag library is empty, got %+v err=%v", emptySug, err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("empty tag library manual suggest must not call model, got %d calls", calls.Load())
+	}
+	if defs, _ := f.store.ListTagDefinitions(ctx); len(defs) != 0 {
+		t.Fatalf("empty tag library must remain 0 definitions, got %+v", defs)
+	}
+
+	// 1. 预置 2 个用户已有标签；后台自动打标仅绑定命中的「架构重构」，严禁创建「性能优化」或「多余标签」。
 	existingDef, err := f.store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
 		Name: "架构重构", Icon: "layers", ColorToken: "lapis",
 	})
 	if err != nil {
-		t.Fatalf("UpsertTagDefinition: %v", err)
+		t.Fatalf("UpsertTagDefinition(1): %v", err)
+	}
+	releaseDef, err := f.store.UpsertTagDefinition(ctx, &contracts.TagDefinitionRecord{
+		Name: "发布检查", Icon: "rocket", ColorToken: "bamboo",
+	})
+	if err != nil {
+		t.Fatalf("UpsertTagDefinition(2): %v", err)
 	}
 
 	created, err := f.server.CreateSession(ctx, &corev1.CreateSessionRequest{
@@ -188,42 +243,41 @@ func TestAutoTag_BackgroundSingleFlightDismissAndSuggestRPC(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SubmitTurn(1): %v", err)
 	}
-	h := f.prov.sessions[0]
+	h := f.prov.sessions[1]
 	h.events <- contracts.CanonicalEvent{Kind: contracts.CanonicalEventTextDelta, TextDelta: "已梳理出分层重构与缓存优化方案"}
 	h.events <- contracts.CanonicalEvent{Kind: contracts.CanonicalEventTurnSettled, TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED}
 	waitDaemonFrame(t, st.recvCh, func(fr *corev1.SessionServerFrame) bool { return fr.GetTurnSettled() != nil }, "turn1 settled")
 
 	waitPlatformAICondition(t, 3*time.Second, "auto tag applied", func() bool {
 		rec, rErr := f.store.GetSession(ctx, sid)
-		return rErr == nil && rec.AutoTagState == 1 && len(rec.Tags) == 2
+		return rErr == nil && rec.AutoTagState == 1 && len(rec.Tags) == 1
 	})
 
 	bindings, err := f.store.GetSessionTags(ctx, sid)
-	if err != nil || len(bindings) != 2 {
-		t.Fatalf("expected 2 auto tags, got %+v err=%v", bindings, err)
+	if err != nil || len(bindings) != 1 || bindings[0].TagID != existingDef.TagID {
+		t.Fatalf("expected strictly 1 existing auto tag (%q), got %+v err=%v", existingDef.TagID, bindings, err)
 	}
-	reusedExisting := false
-	for _, b := range bindings {
-		if b.Origin != contracts.TagOriginAI || b.TaggedByModel != "openai-compat/deepseek-flash" || b.Reason == "" {
-			t.Fatalf("unexpected AI tag metadata: %+v", b)
-		}
-		if b.TagID == existingDef.TagID {
-			reusedExisting = true
-		}
+	if bindings[0].Origin != contracts.TagOriginAI || bindings[0].TaggedByModel != "openai-compat/deepseek-flash" || bindings[0].Reason == "" {
+		t.Fatalf("unexpected AI tag metadata: %+v", bindings[0])
 	}
-	if !reusedExisting {
-		t.Fatalf("expected existing tag %q to be reused, got %+v", existingDef.TagID, bindings)
+	// 硬红线：全局标签定义数量必须仍为 2，绝不新建也不广播 tag_definition_upserted！
+	if allDefs, _ := f.store.ListTagDefinitions(ctx); len(allDefs) != 2 {
+		t.Fatalf("auto_tag must NEVER create global tag definitions, got %d: %+v", len(allDefs), allDefs)
 	}
-	// 严格禁写 session_context_deltas，避免 AI 打标自激循环，同时确认广播了 updated 通知。
+	// 严格禁写 session_context_deltas，避免 AI 打标自激循环，同时确认广播了 updated 通知且未广播 tag_definition_upserted。
 	if deltas, dErr := f.store.ListPendingContextDeltas(ctx, sid); dErr != nil || len(deltas) != 0 {
 		t.Fatalf("auto tag must not write session_context_deltas, got %+v err=%v", deltas, dErr)
 	}
 	sawUpdatedNotice := false
 	f.bus.mu.RLock()
 	for _, n := range f.bus.history {
-		if sc := n.GetSessionChanged(); sc != nil && sc.GetSessionId() == sid && sc.GetAction() == "updated" {
-			sawUpdatedNotice = true
-			break
+		if sc := n.GetSessionChanged(); sc != nil {
+			if sc.GetAction() == "tag_definition_upserted" {
+				t.Fatalf("auto_tag must NEVER publish tag_definition_upserted notice")
+			}
+			if sc.GetSessionId() == sid && sc.GetAction() == "updated" {
+				sawUpdatedNotice = true
+			}
 		}
 	}
 	f.bus.mu.RUnlock()
@@ -231,7 +285,30 @@ func TestAutoTag_BackgroundSingleFlightDismissAndSuggestRPC(t *testing.T) {
 		t.Fatalf("expected SessionChangedNotice(action=updated) after auto tag")
 	}
 
-	// 用户手动移除 AI 标签 -> AutoTagState 置 2，后续回合不再自动回打。
+	// 2. 手动 SuggestSessionTags RPC：支持返回已有标签的 remove（已绑定）与 add（未绑定）双态建议，严禁放行未知或 delete。
+	returnRemove.Store(true)
+	sugResp, err := f.server.SuggestSessionTags(ctx, &corev1.SuggestSessionTagsRequest{SessionId: sid})
+	if err != nil {
+		t.Fatalf("SuggestSessionTags: %v", err)
+	}
+	if len(sugResp.GetSuggestions()) != 2 {
+		t.Fatalf("expected strictly 2 existing suggestions (1 remove + 1 add), got %+v", sugResp.GetSuggestions())
+	}
+	if sugResp.GetSuggestions()[0].GetAction() != "remove" || sugResp.GetSuggestions()[0].GetExistingTagId() != existingDef.TagID {
+		t.Fatalf("expected first suggestion to be remove(%q), got %+v", existingDef.TagID, sugResp.GetSuggestions()[0])
+	}
+	if sugResp.GetSuggestions()[1].GetAction() != "add" || sugResp.GetSuggestions()[1].GetExistingTagId() != releaseDef.TagID {
+		t.Fatalf("expected second suggestion to be add(%q), got %+v", releaseDef.TagID, sugResp.GetSuggestions()[1])
+	}
+	// 只读建议不修改绑定也不修改全局定义
+	if afterManual, _ := f.store.GetSessionTags(ctx, sid); len(afterManual) != 1 {
+		t.Fatalf("SuggestSessionTags must not mutate session tags, got %+v", afterManual)
+	}
+	if allDefs, _ := f.store.ListTagDefinitions(ctx); len(allDefs) != 2 {
+		t.Fatalf("SuggestSessionTags must not create/modify/delete global tag definitions, got %d", len(allDefs))
+	}
+
+	// 3. 用户手动移除 AI 标签 -> AutoTagState 置 2，后续回合不再自动回打。
 	if _, err := f.server.UpdateSessionMetadata(ctx, &corev1.UpdateSessionMetadataRequest{
 		SessionId:  sid,
 		UpdateTags: true,
@@ -257,22 +334,7 @@ func TestAutoTag_BackgroundSingleFlightDismissAndSuggestRPC(t *testing.T) {
 		t.Fatalf("dismissed session must not re-run auto tag")
 	}
 
-	// 手动 SuggestSessionTags RPC：返回候选列表且不写库；拒绝子会话。
-	sugResp, err := f.server.SuggestSessionTags(ctx, &corev1.SuggestSessionTagsRequest{SessionId: sid})
-	if err != nil {
-		t.Fatalf("SuggestSessionTags: %v", err)
-	}
-	if len(sugResp.GetSuggestions()) != 3 {
-		t.Fatalf("expected 3 tag suggestions (2 existing + 1 new), got %+v", sugResp.GetSuggestions())
-	}
-	if sugResp.GetSuggestions()[0].GetExistingTagId() != existingDef.TagID {
-		t.Fatalf("expected first suggestion to match existing tag id %q, got %+v", existingDef.TagID, sugResp.GetSuggestions()[0])
-	}
-	if afterManual, _ := f.store.GetSessionTags(ctx, sid); len(afterManual) != 0 {
-		t.Fatalf("SuggestSessionTags must not write session tags, got %+v", afterManual)
-	}
-
-	// 子会话不触发后台自动打标，且手动调用返回 FailedPrecondition。
+	// 4. 子会话不触发后台自动打标，且手动调用返回 FailedPrecondition。
 	subCreated, err := f.server.CreateSession(ctx, &corev1.CreateSessionRequest{
 		WorkspaceRoot:   t.TempDir(),
 		ParentSessionId: sid,
