@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -86,7 +87,7 @@ func NewStdioMCPClient(ctx context.Context, cfg contracts.McpServerConfig) (Exte
 
 	// 注意：子进程生命周期归属池化客户端而非单次调用 ctx，因此不传 exec.CommandContext，
 	// 统一由 Close(ctx) 优雅停止并回收，避免首轮请求取消误杀共享常驻进程。
-	cmd := exec.Command(command, cfg.Args...)
+	cmd := utility.NewHiddenCommand(command, cfg.Args...)
 	if cwd := strings.TrimSpace(cfg.Cwd); cwd != "" {
 		st, statErr := os.Stat(cwd)
 		if statErr != nil || !st.IsDir() {

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -75,14 +75,14 @@ func (d *PiDriver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry)
 
 	var stdout, stderr bytes.Buffer
 	probeEnv := enrichedProcessEnv(nil, filepath.Dir(binaryPath))
-	cmd := exec.CommandContext(probeCtx, binaryPath, "--no-extensions", "--offline", "--version")
+	cmd := utility.NewHiddenCommandContext(probeCtx, binaryPath, "--no-extensions", "--offline", "--version")
 	cmd.Env = probeEnv
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		stdout.Reset()
 		stderr.Reset()
-		fallbackCmd := exec.CommandContext(probeCtx, binaryPath, "--version")
+		fallbackCmd := utility.NewHiddenCommandContext(probeCtx, binaryPath, "--version")
 		fallbackCmd.Env = probeEnv
 		fallbackCmd.Stdout = &stdout
 		fallbackCmd.Stderr = &stderr

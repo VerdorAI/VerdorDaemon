@@ -15,6 +15,7 @@ import (
 	"time"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -83,7 +84,7 @@ func (s *GrpcSupervisor) startLocked(
 		}
 	}
 
-	cmd := exec.Command(entrypoint)
+	cmd := utility.NewHiddenCommand(entrypoint)
 	cmd.Dir = auth.DataDir
 	cmd.Env = append(os.Environ(),
 		fmt.Sprintf("%s=%s", pluginsdk.EnvMagicCookie, pluginsdk.DefaultMagicCookieValue),

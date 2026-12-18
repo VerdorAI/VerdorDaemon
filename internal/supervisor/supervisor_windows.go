@@ -9,6 +9,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"golang.org/x/sys/windows"
 )
 
@@ -29,8 +30,15 @@ func (j *windowsJobHandle) Close() error {
 	return windows.CloseHandle(h)
 }
 
-func configureCommand(cmd *exec.Cmd, _ bool) {
-	if cmd.SysProcAttr == nil {
+func configureCommand(cmd *exec.Cmd, withTTY bool) {
+	if cmd == nil {
+		return
+	}
+	if !withTTY {
+		// 非 PTY 常驻/工具子进程合并 HideWindow 与 CREATE_NO_WINDOW，防止无控制台父进程弹出终端窗口（BUG 0161）。
+		// PTY（ConPTY）任务严禁附加 CREATE_NO_WINDOW，以免破坏伪控制台握手。
+		utility.HideWindow(cmd)
+	} else if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP

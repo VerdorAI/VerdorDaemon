@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -1351,7 +1350,7 @@ func (m *CheckpointManager) runScopedGit(
 	if workTree != "" && gitDir == "" {
 		cmdArgs = append([]string{"-C", workTree}, args...)
 	}
-	cmd := exec.CommandContext(callCtx, "git", cmdArgs...)
+	cmd := utility.NewHiddenCommandContext(callCtx, "git", cmdArgs...)
 	if workTree != "" {
 		cmd.Dir = workTree
 	} else if gitDir != "" {

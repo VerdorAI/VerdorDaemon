@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 const (
@@ -46,7 +46,7 @@ func (g archiveGit) run(input string, args ...string) (string, error) {
 		"-c", "core.untrackedCache=false", "-c", "core.splitIndex=false",
 		"-c", "submodule.recurse=false", "-c", "diff.ignoreSubmodules=none",
 	}
-	cmd := exec.CommandContext(g.ctx, "git", append(options, args...)...)
+	cmd := utility.NewHiddenCommandContext(g.ctx, "git", append(options, args...)...)
 	cmd.WaitDelay = time.Second
 	cmd.Dir = g.dir
 	for _, env := range os.Environ() {

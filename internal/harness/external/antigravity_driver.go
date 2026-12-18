@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -799,7 +798,7 @@ func probeAgyVersion(ctx context.Context, binPath string) (string, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, defaultAgyProbeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(probeCtx, binPath, "--version")
+	cmd := utility.NewHiddenCommandContext(probeCtx, binPath, "--version")
 	cmd.Env = enrichedProcessEnv(nil, filepath.Dir(binPath))
 	out, err := cmd.CombinedOutput()
 	if err != nil {

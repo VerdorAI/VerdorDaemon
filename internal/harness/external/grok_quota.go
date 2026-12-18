@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -250,7 +250,7 @@ func queryGrokACPQuota(
 		subInfo  grokCheckSubscriptionPayload
 	)
 
-	cmd := exec.CommandContext(ctx, target.BinaryPath, target.Args...)
+	cmd := utility.NewHiddenCommandContext(ctx, target.BinaryPath, target.Args...)
 	var extraEnv []string
 	for k, v := range target.ExtraEnv {
 		if strings.TrimSpace(k) != "" {

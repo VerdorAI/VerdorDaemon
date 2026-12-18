@@ -11,7 +11,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -180,7 +180,7 @@ func probeAntigravityUsageCLIWithAccount(
 	runCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, binaryPath, "usage", "--json")
+	cmd := utility.NewHiddenCommandContext(runCtx, binaryPath, "usage", "--json")
 	cmd.Env = buildAntigravityShortLivedEnv(buildAntigravityUsageEnv(cfg), account)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &stdout, max: antigravityUsageMaxOutputBytes}
@@ -280,7 +280,7 @@ func probeAntigravityTierLabelWithAccount(ctx context.Context, binaryPath string
 	if isManagedNonDefaultAccount(account) {
 		args = append(args, "--gemini-dir", filepath.Join(strings.TrimSpace(account.IsolatedDir), ".gemini"))
 	}
-	cmd := exec.CommandContext(runCtx, binaryPath, args...)
+	cmd := utility.NewHiddenCommandContext(runCtx, binaryPath, args...)
 	cmd.Env = buildAntigravityShortLivedEnv(buildAntigravityUsageEnv(cfg), account)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

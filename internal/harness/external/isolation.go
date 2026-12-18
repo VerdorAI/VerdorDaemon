@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -404,7 +403,7 @@ func runHelpProbe(ctx context.Context, binPath string, args ...string) (string, 
 	probeCtx, cancel := context.WithTimeout(ctx, defaultIsolationProbeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(probeCtx, binPath, args...)
+	cmd := utility.NewHiddenCommandContext(probeCtx, binPath, args...)
 	cmd.Env = enrichedProcessEnv(nil, filepath.Dir(binPath))
 	out, err := cmd.CombinedOutput()
 	text := string(out)

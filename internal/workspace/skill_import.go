@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -653,7 +652,7 @@ func cloneSkillGitSource(ctx context.Context, uri, targetSlug string) (skillDir 
 	cloneCtx, cancel := context.WithTimeout(cloneCtx, defaultSkillGitCloneTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(cloneCtx, "git", "clone", "--depth", "1", "--single-branch", "--", uri, tmpDir)
+	cmd := utility.NewHiddenCommandContext(cloneCtx, "git", "clone", "--depth", "1", "--single-branch", "--", uri, tmpDir)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1")
 	out, runErr := cmd.CombinedOutput()
 	if runErr != nil {

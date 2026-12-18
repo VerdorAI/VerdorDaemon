@@ -820,7 +820,7 @@ func (i *ACPManagedInstaller) installNPMPrefix(
 	}
 
 	npmCmd, npmArgs := wrapWindowsCmdIfNeeded(npmPath, []string{"install", "--prefix", stagingDir, "--no-save", "--no-audit", "--no-fund", pkgSpec})
-	cmd := exec.CommandContext(ctx, npmCmd, npmArgs...)
+	cmd := utility.NewHiddenCommandContext(ctx, npmCmd, npmArgs...)
 	cmd.Dir = stagingDir
 	cmd.Env = enrichedProcessEnv(nil, filepath.Dir(npmPath))
 	out, runErr := cmd.CombinedOutput()
@@ -892,7 +892,7 @@ func (i *ACPManagedInstaller) installUVTool(
 		return nil, &installCodeError{code: InstallErrPackageInstall, msg: err.Error()}
 	}
 
-	cmd := exec.CommandContext(ctx, uvPath, "tool", "install", "--force", pkgSpec)
+	cmd := utility.NewHiddenCommandContext(ctx, uvPath, "tool", "install", "--force", pkgSpec)
 	cmd.Dir = stagingDir
 	cmd.Env = append(enrichedProcessEnv(nil, filepath.Dir(uvPath)), "UV_TOOL_DIR="+toolsDir, "UV_TOOL_BIN_DIR="+binDir)
 	out, runErr := cmd.CombinedOutput()

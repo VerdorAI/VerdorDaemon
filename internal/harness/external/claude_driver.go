@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -113,7 +112,7 @@ func (d *ClaudeCodeDriver) Probe(ctx context.Context, cfg *contracts.HarnessConf
 	var stdout, stderr bytes.Buffer
 	probeEnv := enrichedProcessEnv(nil, filepath.Dir(binaryPath))
 	cmdPath, cmdArgs := wrapWindowsCmdIfNeeded(binaryPath, []string{"--version"})
-	cmd := exec.CommandContext(probeCtx, cmdPath, cmdArgs...)
+	cmd := utility.NewHiddenCommandContext(probeCtx, cmdPath, cmdArgs...)
 	cmd.Env = probeEnv
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

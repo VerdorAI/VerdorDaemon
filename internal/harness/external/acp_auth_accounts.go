@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -12,6 +11,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -487,7 +487,7 @@ func (c *ACPAuthCoordinator) logoutAntigravityAccount(
 	// 优先调用隔离环境下的 `agy logout`（失败不阻断），并安全移除隔离目录内的非软链凭据文件。
 	if binPath, err := resolveAgyBinary(nil, nil); err == nil && binPath != "" {
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		cmd := exec.CommandContext(runCtx, binPath, "logout")
+		cmd := utility.NewHiddenCommandContext(runCtx, binPath, "logout")
 		cmd.Env = buildAntigravityShortLivedEnv(nil, account)
 		_ = cmd.Run()
 		cancel()
@@ -519,7 +519,7 @@ func (c *ACPAuthCoordinator) logoutCodexAccount(
 		isoDir := strings.TrimSpace(account.IsolatedDir)
 		if binPath, err := resolveCodexBinary(nil); err == nil && binPath != "" {
 			runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			cmd := exec.CommandContext(runCtx, binPath, "logout")
+			cmd := utility.NewHiddenCommandContext(runCtx, binPath, "logout")
 			cmd.Env = setProcessEnvKey(enrichedProcessEnv(nil, filepath.Dir(binPath)), "CODEX_HOME", isoDir)
 			_ = cmd.Run()
 			cancel()
@@ -535,7 +535,7 @@ func (c *ACPAuthCoordinator) logoutCodexAccount(
 	}
 	if binPath, err := resolveCodexBinary(nil); err == nil && binPath != "" {
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		cmd := exec.CommandContext(runCtx, binPath, "logout")
+		cmd := utility.NewHiddenCommandContext(runCtx, binPath, "logout")
 		cmd.Env = enrichedProcessEnv(nil, filepath.Dir(binPath))
 		_ = cmd.Run()
 		cancel()
@@ -561,7 +561,7 @@ func (c *ACPAuthCoordinator) logoutClaudeAccount(
 			env = setProcessEnvKey(env, "CLAUDE_CONFIG_DIR", strings.TrimSpace(account.IsolatedDir))
 		}
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		cmd := exec.CommandContext(runCtx, binPath, "auth", "logout")
+		cmd := utility.NewHiddenCommandContext(runCtx, binPath, "auth", "logout")
 		cmd.Env = env
 		_ = cmd.Run()
 		cancel()

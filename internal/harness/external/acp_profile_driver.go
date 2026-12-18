@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -832,7 +831,7 @@ func verifyBinaryFingerprint(ctx context.Context, binPath string, keywords []str
 	defer cancel()
 
 	cmdPath, args := wrapWindowsCmdIfNeeded(binPath, []string{"--help"})
-	cmd := exec.CommandContext(probeCtx, cmdPath, args...)
+	cmd := utility.NewHiddenCommandContext(probeCtx, cmdPath, args...)
 	cmd.Env = enrichedProcessEnv(nil, filepath.Dir(binPath))
 	out, _ := cmd.CombinedOutput()
 	lower := strings.ToLower(string(out))

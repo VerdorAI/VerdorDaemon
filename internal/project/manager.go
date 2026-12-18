@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -1618,7 +1617,7 @@ func runGitShort(ctx context.Context, dir string, args ...string) (string, bool)
 	defer cancel()
 
 	cmdArgs := append([]string{"-C", dir}, args...)
-	cmd := exec.CommandContext(runCtx, "git", cmdArgs...)
+	cmd := utility.NewHiddenCommandContext(runCtx, "git", cmdArgs...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -400,7 +399,7 @@ func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) error {
 		args = append(args, "--branch", ref)
 	}
 	args = append(args, "--", repoURL, destDir)
-	cmd := exec.CommandContext(cloneCtx, "git", args...)
+	cmd := utility.NewHiddenCommandContext(cloneCtx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -423,7 +422,7 @@ func gitCloneAndCheckoutSHA(ctx context.Context, repoURL, sha, destDir string) e
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--", repoURL, destDir)
+	cmd := utility.NewHiddenCommandContext(ctx, "git", "clone", "--depth", "1", "--", repoURL, destDir)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
@@ -435,11 +434,11 @@ func gitCheckoutSHA(ctx context.Context, dir, sha string) error {
 	if !isFullGitSHA(sha) {
 		return fmt.Errorf("非法 Git commit SHA %q", sha)
 	}
-	fetchCmd := exec.CommandContext(ctx, "git", "-C", dir, "fetch", "--depth", "1", "origin", sha)
+	fetchCmd := utility.NewHiddenCommandContext(ctx, "git", "-C", dir, "fetch", "--depth", "1", "origin", sha)
 	fetchCmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	_ = fetchCmd.Run()
 
-	chkCmd := exec.CommandContext(ctx, "git", "-C", dir, "checkout", "--detach", sha)
+	chkCmd := utility.NewHiddenCommandContext(ctx, "git", "-C", dir, "checkout", "--detach", sha)
 	chkCmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	return chkCmd.Run()
 }
@@ -447,7 +446,7 @@ func gitCheckoutSHA(ctx context.Context, dir, sha string) error {
 func readGitHeadRevision(ctx context.Context, dir string) string {
 	cmdCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cmdCtx, "git", "-C", dir, "rev-parse", "HEAD")
+	cmd := utility.NewHiddenCommandContext(cmdCtx, "git", "-C", dir, "rev-parse", "HEAD")
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {
