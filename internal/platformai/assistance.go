@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode"
@@ -212,6 +213,11 @@ func (r Recap) size() (int, bool) {
 
 // GenerateSessionRecap 要求调度端先截断并记录 partial；越界材料不会发送。
 func (a *Assistance) GenerateSessionRecap(ctx context.Context, previous *Recap, turns []VisibleTurn) (Recap, error) {
+	return a.GenerateSessionRecapWithTrigger(ctx, previous, turns, "auto")
+}
+
+// GenerateSessionRecapWithTrigger 执行带触发来源标记（"auto" | "manual"）的会话回顾生成。
+func (a *Assistance) GenerateSessionRecapWithTrigger(ctx context.Context, previous *Recap, turns []VisibleTurn, trigger string) (Recap, error) {
 	if len(turns) == 0 || len(turns) > 6 {
 		return Recap{}, contracts.ErrInvalidArgument
 	}
@@ -229,14 +235,25 @@ func (a *Assistance) GenerateSessionRecap(ctx context.Context, previous *Recap, 
 			return Recap{}, contracts.ErrInvalidArgument
 		}
 	}
-	raw, err := a.generate(ctx, FeatureSessionRecap, struct {
+	if strings.TrimSpace(trigger) == "" {
+		trigger = "auto"
+	}
+	raw, err := a.generateWithOptions(ctx, FeatureSessionRecap, struct {
 		Previous *Recap        `json:"previous,omitempty"`
 		Turns    []VisibleTurn `json:"turns"`
-	}{previous, turns}, `总结已完成、待处理和阻碍。计划不得视为完成。只返回 JSON {"done":[],"next":[],"blockers":[]}，各栏至多3条字符串，每条不超过100字，无证据用空数组。`, 512)
+	}{previous, turns}, `根据对话事实总结三栏：done 为已完成事项、已回答问题或已确认信息（计划不得视为完成）；next 为待处理的后续步骤或等待用户确认的方向；blockers 为明确存在的阻碍或风险。即使对话较简短或属于日常问答，也应基于已有问答尽量提炼至少 1 条简洁的 done 或 next 概览；确无对应项再填 []。只返回 JSON {"done":[],"next":[],"blockers":[]}，各栏至多3条字符串，每条不超过100字。`, 512, 20*time.Second, true, trigger)
 	if err != nil {
 		return Recap{}, err
 	}
-	return parseRecap(raw)
+	parsed, parseErr := parseRecap(raw)
+	if parseErr != nil {
+		slog.Warn("platformai session recap parse failed",
+			"trigger", trigger,
+			"raw_runes", utf8.RuneCountInString(raw),
+		)
+		return Recap{}, parseErr
+	}
+	return parsed, nil
 }
 
 // 按 token 校验，兼容外层 Markdown 围栏与缺失可选空栏，仍拒绝大小写别名、未知键、重复键与尾随 JSON。

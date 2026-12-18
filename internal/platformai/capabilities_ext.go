@@ -250,7 +250,7 @@ func (a *Assistance) SuggestCommitMessage(ctx context.Context, branch, mountAlia
 	}, nil
 }
 
-// TestCapabilityModel 向目标高阶能力模型发起一次 16-token 最小真实 Complete 调用，检验端到端连通性与请求参数兼容性。
+// TestCapabilityModel 向目标高阶能力模型发起一次最小真实流式调用（stream=true），检验端到端连通性与请求参数兼容性。
 func (r *Runner) TestCapabilityModel(ctx context.Context, overrideProviderID, overrideModelID string) *corev1.TestCapabilityModelResponse {
 	if r == nil || r.cfgMgr == nil {
 		return &corev1.TestCapabilityModelResponse{
@@ -306,23 +306,24 @@ func (r *Runner) TestCapabilityModel(ctx context.Context, overrideProviderID, ov
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
+	testMaxTokens := int64(16)
+	if target.Model != nil && target.Model.Reasoning {
+		testMaxTokens = 256
+	}
 	rc := &bamboo.RequestConfig{
 		Model:          target.ModelID,
-		MaxTokens:      16,
+		MaxTokens:      testMaxTokens,
 		ThinkingConfig: buildThinkingConfig(thinkingLevel, target.Model),
 	}
 	start := time.Now()
-	resp, err := client.Complete(runCtx, []bamboo.BambooMessage{
-		bamboo.NewUserMessage("ping"),
-	}, "Reply OK.", rc)
+	testMsgs := []bamboo.BambooMessage{bamboo.NewUserMessage("ping")}
+	resp, err := invokeStream(runCtx, client, testMsgs, "Reply OK.", rc)
 	if err != nil && isRetryableParamBadRequest(err) {
 		retryRC := &bamboo.RequestConfig{
 			Model:     target.ModelID,
-			MaxTokens: 16,
+			MaxTokens: testMaxTokens,
 		}
-		resp, err = client.Complete(runCtx, []bamboo.BambooMessage{
-			bamboo.NewUserMessage("ping"),
-		}, "Reply OK.", retryRC)
+		resp, err = invokeStream(runCtx, client, testMsgs, "Reply OK.", retryRC)
 	}
 	latency := time.Since(start).Milliseconds()
 
@@ -351,8 +352,8 @@ func (r *Runner) TestCapabilityModel(ctx context.Context, overrideProviderID, ov
 
 	var inTok, outTok uint64
 	if resp != nil {
-		inTok = uint64(max(resp.Usage.InputTokens, 0))
-		outTok = uint64(max(resp.Usage.OutputTokens, 0))
+		inTok = resp.inputTokens
+		outTok = resp.outputTokens
 	}
 	r.RecordActivity(ActivityRecord{
 		Feature:      FeatureKey("capability_test"),

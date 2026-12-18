@@ -139,6 +139,10 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 	if maxTokens <= 0 {
 		maxTokens = defaultInvokeMaxTokens
 	}
+	// 推理模型在部分网关会将思考与正文计入同一 max_output_tokens 预算，保留下限防止思考耗尽导致正文为空。
+	if target.Model != nil && target.Model.Reasoning && maxTokens < defaultInvokeMaxTokens {
+		maxTokens = defaultInvokeMaxTokens
+	}
 	if maxTokens > hardMaxInvokeTokens {
 		maxTokens = hardMaxInvokeTokens
 	}
@@ -159,7 +163,7 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 	}
 	start := time.Now()
 	messages := []bamboo.BambooMessage{bamboo.NewUserMessage(req.UserPrompt)}
-	resp, err := client.Complete(runCtx, messages, req.SystemPrompt, rc)
+	resp, err := invokeStream(runCtx, client, messages, req.SystemPrompt, rc)
 	// 当上游因可选扩展参数（response_format / reasoning_effort / temperature）报 400 时，剥离可选参数做至多一次兼容重试。
 	if err != nil && isRetryableParamBadRequest(err) && (rc.ResponseFormat != "" || rc.ThinkingConfig != nil || rc.Temperature != nil) {
 		if job == nil || job.Valid(runCtx) {
@@ -167,7 +171,7 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 				Model:     target.ModelID,
 				MaxTokens: maxTokens,
 			}
-			resp, err = client.Complete(runCtx, messages, req.SystemPrompt, fallbackRC)
+			resp, err = invokeStream(runCtx, client, messages, req.SystemPrompt, fallbackRC)
 		}
 	}
 	latency := time.Since(start).Milliseconds()
@@ -212,21 +216,12 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		return nil, fmt.Errorf("platformai invoke %s: %w", req.Feature, err)
 	}
 
-	var textBuf strings.Builder
-	for _, blk := range resp.Content {
-		if tb, ok := blk.(*bamboo.TextBlock); ok {
-			textBuf.WriteString(tb.Text)
-		} else if tbv, ok := blk.(bamboo.TextBlock); ok {
-			textBuf.WriteString(tbv.Text)
-		}
-	}
-
-	text := textBuf.String()
+	text := resp.text
 	if job == nil {
 		text = strings.TrimSpace(text)
 	}
-	inTok := uint64(max(resp.Usage.InputTokens, 0))
-	outTok := uint64(max(resp.Usage.OutputTokens, 0))
+	inTok := resp.inputTokens
+	outTok := resp.outputTokens
 	r.RecordActivity(ActivityRecord{
 		Feature:      req.Feature,
 		Status:       "ok",
@@ -285,6 +280,80 @@ func (r *Runner) SuggestSessionTitle(ctx context.Context, firstUserPrompt string
 // ==============================
 
 var _ Service = (*Runner)(nil)
+
+type streamedCompletion struct {
+	text         string
+	inputTokens  uint64
+	outputTokens uint64
+}
+
+// invokeStream 统一经由 [bamboo.BambooClient.Chat] 发起流式推理（stream=true），
+// 实时聚合文本增量与 Token 用量，避免非流式请求在网关代理或长推理模型下超时或丢内容。
+func invokeStream(
+	ctx context.Context,
+	client bamboo.BambooClient,
+	messages []bamboo.BambooMessage,
+	systemPrompt string,
+	rc *bamboo.RequestConfig,
+) (*streamedCompletion, error) {
+	ch, err := client.Chat(ctx, messages, systemPrompt, rc)
+	if err != nil {
+		return nil, err
+	}
+	if ch == nil {
+		return nil, fmt.Errorf("platformai: stream channel is nil")
+	}
+
+	var textBuf strings.Builder
+	var inTok, outTok int64
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case ev, ok := <-ch:
+			if !ok {
+				return &streamedCompletion{
+					text:         textBuf.String(),
+					inputTokens:  uint64(max(inTok, 0)),
+					outputTokens: uint64(max(outTok, 0)),
+				}, nil
+			}
+			if ev.Usage != nil {
+				if ev.Usage.InputTokens > inTok {
+					inTok = ev.Usage.InputTokens
+				}
+				if ev.Usage.OutputTokens > outTok {
+					outTok = ev.Usage.OutputTokens
+				}
+			}
+			switch ev.Type {
+			case bamboo.EventError:
+				if ev.Error != nil {
+					return nil, ev.Error
+				}
+				return nil, fmt.Errorf("platformai: upstream stream error")
+			case bamboo.EventContentBlockStart:
+				if tb, ok := ev.ContentBlock.(*bamboo.TextBlock); ok && tb != nil && tb.Text != "" {
+					textBuf.WriteString(tb.Text)
+				} else if tbv, ok := ev.ContentBlock.(bamboo.TextBlock); ok && tbv.Text != "" {
+					textBuf.WriteString(tbv.Text)
+				}
+			case bamboo.EventContentBlockDelta:
+				switch d := ev.Delta.(type) {
+				case *bamboo.StreamDelta:
+					if d != nil && d.Type == bamboo.DeltaTextDelta && d.Text != "" {
+						textBuf.WriteString(d.Text)
+					}
+				case bamboo.StreamDelta:
+					if d.Type == bamboo.DeltaTextDelta && d.Text != "" {
+						textBuf.WriteString(d.Text)
+					}
+				}
+			}
+		}
+	}
+}
 
 func (r *Runner) resolveEnabledTarget(ctx context.Context, feature FeatureKey) (*ResolvedModelTarget, error) {
 	t, _, err := r.resolveEnabledTargetWithThinking(ctx, feature)

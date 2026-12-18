@@ -21,13 +21,7 @@ type compactCaptureClient struct {
 	callIdx     int
 }
 
-func (c *compactCaptureClient) Chat(_ context.Context, _ []bamboo.BambooMessage, _ string, _ *bamboo.RequestConfig) (<-chan bamboo.StreamEvent, error) {
-	ch := make(chan bamboo.StreamEvent)
-	close(ch)
-	return ch, nil
-}
-
-func (c *compactCaptureClient) Complete(_ context.Context, messages []bamboo.BambooMessage, system string, _ *bamboo.RequestConfig) (*bamboo.Response, error) {
+func (c *compactCaptureClient) Chat(_ context.Context, messages []bamboo.BambooMessage, system string, _ *bamboo.RequestConfig) (<-chan bamboo.StreamEvent, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.systems = append(c.systems, system)
@@ -45,10 +39,17 @@ func (c *compactCaptureClient) Complete(_ context.Context, messages []bamboo.Bam
 		reply = c.replies[c.callIdx]
 	}
 	c.callIdx++
-	return &bamboo.Response{
-		Content: []bamboo.ContentBlock{bamboo.NewTextBlock(reply)},
-		Usage:   bamboo.Usage{InputTokens: 120, OutputTokens: 32},
-	}, nil
+	ch := make(chan bamboo.StreamEvent, 6)
+	ch <- bamboo.StreamEvent{Type: bamboo.EventMessageStart, Usage: &bamboo.Usage{InputTokens: 120}}
+	ch <- bamboo.StreamEvent{Type: bamboo.EventContentBlockDelta, Delta: &bamboo.StreamDelta{Type: bamboo.DeltaTextDelta, Text: reply}}
+	ch <- bamboo.StreamEvent{Type: bamboo.EventMessageDelta, Usage: &bamboo.Usage{InputTokens: 120, OutputTokens: 32}}
+	ch <- bamboo.StreamEvent{Type: bamboo.EventMessageStop}
+	close(ch)
+	return ch, nil
+}
+
+func (c *compactCaptureClient) Complete(_ context.Context, _ []bamboo.BambooMessage, _ string, _ *bamboo.RequestConfig) (*bamboo.Response, error) {
+	return nil, errors.New("unexpected non-streaming Complete call")
 }
 
 func setupCompactTestConfig(t *testing.T, contextSummaryEnabled bool) *config.Manager {

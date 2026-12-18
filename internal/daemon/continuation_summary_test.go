@@ -18,14 +18,37 @@ type mockSummaryBambooClient struct {
 	completeFn func(ctx context.Context, messages []bamboo.BambooMessage, system string, cfg *bamboo.RequestConfig) (*bamboo.Response, error)
 }
 
-func (m *mockSummaryBambooClient) Chat(_ context.Context, _ []bamboo.BambooMessage, _ string, _ *bamboo.RequestConfig) (<-chan bamboo.StreamEvent, error) {
-	ch := make(chan bamboo.StreamEvent)
+func (m *mockSummaryBambooClient) Chat(ctx context.Context, messages []bamboo.BambooMessage, system string, cfg *bamboo.RequestConfig) (<-chan bamboo.StreamEvent, error) {
+	resp, err := m.completeFn(ctx, messages, system, cfg)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan bamboo.StreamEvent, 8)
+	if resp != nil {
+		usage := resp.Usage
+		ch <- bamboo.StreamEvent{Type: bamboo.EventMessageStart, Usage: &bamboo.Usage{InputTokens: usage.InputTokens}}
+		for _, blk := range resp.Content {
+			if tb, ok := blk.(*bamboo.TextBlock); ok && tb != nil {
+				ch <- bamboo.StreamEvent{
+					Type:  bamboo.EventContentBlockDelta,
+					Delta: &bamboo.StreamDelta{Type: bamboo.DeltaTextDelta, Text: tb.Text},
+				}
+			} else if tbv, ok := blk.(bamboo.TextBlock); ok {
+				ch <- bamboo.StreamEvent{
+					Type:  bamboo.EventContentBlockDelta,
+					Delta: &bamboo.StreamDelta{Type: bamboo.DeltaTextDelta, Text: tbv.Text},
+				}
+			}
+		}
+		ch <- bamboo.StreamEvent{Type: bamboo.EventMessageDelta, Usage: &usage}
+		ch <- bamboo.StreamEvent{Type: bamboo.EventMessageStop}
+	}
 	close(ch)
 	return ch, nil
 }
 
-func (m *mockSummaryBambooClient) Complete(ctx context.Context, messages []bamboo.BambooMessage, system string, cfg *bamboo.RequestConfig) (*bamboo.Response, error) {
-	return m.completeFn(ctx, messages, system, cfg)
+func (m *mockSummaryBambooClient) Complete(_ context.Context, _ []bamboo.BambooMessage, _ string, _ *bamboo.RequestConfig) (*bamboo.Response, error) {
+	return nil, errors.New("unexpected non-streaming Complete call")
 }
 
 func setupDaemonSummaryRunner(t *testing.T, ctxWindow uint64) (*config.Manager, *platformai.Runner, *platformai.ContextSummaryRecipient) {

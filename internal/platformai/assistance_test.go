@@ -66,12 +66,19 @@ func TestAssistanceExplicitAuthorization(t *testing.T) {
 
 type recordingClient struct {
 	mockBambooClient
-	chat []string
+	chatModels []string
 }
 
-func (c *recordingClient) Chat(_ context.Context, _ []bamboo.BambooMessage, _ string, cfg *bamboo.RequestConfig) (<-chan bamboo.StreamEvent, error) {
-	c.chat = append(c.chat, cfg.Model)
-	return nil, nil
+func (c *recordingClient) Chat(ctx context.Context, messages []bamboo.BambooMessage, system string, cfg *bamboo.RequestConfig) (<-chan bamboo.StreamEvent, error) {
+	if cfg != nil {
+		c.chatModels = append(c.chatModels, cfg.Model)
+	}
+	if len(messages) == 0 && system == "" {
+		ch := make(chan bamboo.StreamEvent)
+		close(ch)
+		return ch, nil
+	}
+	return c.mockBambooClient.Chat(ctx, messages, system, cfg)
 }
 
 func TestAssistanceIsolatedComplete(t *testing.T) {
@@ -129,8 +136,8 @@ func TestAssistanceIsolatedComplete(t *testing.T) {
 	if _, err = recap.GenerateSessionRecap(ctx, nil, []VisibleTurn{{User: "问", Assistant: "答"}}); err != nil {
 		t.Fatal(err)
 	}
-	if len(c.chat) != 1 || c.chat[0] != "B" || len(limits) != 3 || limits[0] != 64 || limits[1] != 192 || limits[2] != 512 {
-		t.Fatal(c.chat, limits)
+	if len(c.chatModels) != 4 || c.chatModels[0] != "B" || c.chatModels[1] != "vendor/C" || c.chatModels[2] != "vendor/C" || c.chatModels[3] != "vendor/C" || len(limits) != 3 || limits[0] != 64 || limits[1] != 192 || limits[2] != 512 {
+		t.Fatal(c.chatModels, limits)
 	}
 }
 

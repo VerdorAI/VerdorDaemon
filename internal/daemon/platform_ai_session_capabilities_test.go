@@ -25,14 +25,37 @@ type fakePlatformAIClient struct {
 	fn func(ctx context.Context, messages []bamboo.BambooMessage, system string, cfg *bamboo.RequestConfig) (*bamboo.Response, error)
 }
 
-func (c *fakePlatformAIClient) Chat(_ context.Context, _ []bamboo.BambooMessage, _ string, _ *bamboo.RequestConfig) (<-chan bamboo.StreamEvent, error) {
-	ch := make(chan bamboo.StreamEvent)
+func (c *fakePlatformAIClient) Chat(ctx context.Context, messages []bamboo.BambooMessage, system string, cfg *bamboo.RequestConfig) (<-chan bamboo.StreamEvent, error) {
+	resp, err := c.fn(ctx, messages, system, cfg)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan bamboo.StreamEvent, 8)
+	if resp != nil {
+		usage := resp.Usage
+		ch <- bamboo.StreamEvent{Type: bamboo.EventMessageStart, Usage: &bamboo.Usage{InputTokens: usage.InputTokens}}
+		for _, blk := range resp.Content {
+			if tb, ok := blk.(*bamboo.TextBlock); ok && tb != nil {
+				ch <- bamboo.StreamEvent{
+					Type:  bamboo.EventContentBlockDelta,
+					Delta: &bamboo.StreamDelta{Type: bamboo.DeltaTextDelta, Text: tb.Text},
+				}
+			} else if tbv, ok := blk.(bamboo.TextBlock); ok {
+				ch <- bamboo.StreamEvent{
+					Type:  bamboo.EventContentBlockDelta,
+					Delta: &bamboo.StreamDelta{Type: bamboo.DeltaTextDelta, Text: tbv.Text},
+				}
+			}
+		}
+		ch <- bamboo.StreamEvent{Type: bamboo.EventMessageDelta, Usage: &usage}
+		ch <- bamboo.StreamEvent{Type: bamboo.EventMessageStop}
+	}
 	close(ch)
 	return ch, nil
 }
 
-func (c *fakePlatformAIClient) Complete(ctx context.Context, messages []bamboo.BambooMessage, system string, cfg *bamboo.RequestConfig) (*bamboo.Response, error) {
-	return c.fn(ctx, messages, system, cfg)
+func (c *fakePlatformAIClient) Complete(_ context.Context, _ []bamboo.BambooMessage, _ string, _ *bamboo.RequestConfig) (*bamboo.Response, error) {
+	return nil, status.Error(codes.Internal, "unexpected non-streaming Complete call")
 }
 
 type platformAISessionFixture struct {

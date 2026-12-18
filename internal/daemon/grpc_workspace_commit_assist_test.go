@@ -112,6 +112,7 @@ func newCommitAssistTestRunner(t *testing.T, enabled bool) (*platformai.Runner, 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Model    string `json:"model"`
+			Stream   bool   `json:"stream"`
 			Messages []struct {
 				Role    string `json:"role"`
 				Content string `json:"content"`
@@ -119,6 +120,10 @@ func newCommitAssistTestRunner(t *testing.T, enabled bool) (*platformai.Runner, 
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if !body.Stream {
+			http.Error(w, `{"error":{"message":"stream=true required"}}`, http.StatusBadRequest)
 			return
 		}
 		rec.mu.Lock()
@@ -130,17 +135,20 @@ func newCommitAssistTestRunner(t *testing.T, enabled bool) (*platformai.Runner, 
 		}
 		rec.mu.Unlock()
 
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunk, _ := json.Marshal(map[string]any{
 			"id":    "chatcmpl-commit-assist",
 			"model": body.Model,
 			"choices": []map[string]any{{
 				"index":         0,
+				"delta":         map[string]any{"role": "assistant", "content": `{"subject":"feat(app): update hello greeting","body":"- return v2 greeting string"}`},
 				"finish_reason": "stop",
-				"message":       map[string]any{"role": "assistant", "content": `{"subject":"feat(app): update hello greeting","body":"- return v2 greeting string"}`},
 			}},
 			"usage": map[string]any{"prompt_tokens": 32, "completion_tokens": 18},
 		})
+		_, _ = w.Write([]byte("data: "))
+		_, _ = w.Write(chunk)
+		_, _ = w.Write([]byte("\n\ndata: [DONE]\n\n"))
 	}))
 	t.Cleanup(srv.Close)
 
