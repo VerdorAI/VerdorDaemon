@@ -48,6 +48,8 @@ const (
 	ConfigService_UpdateHarnessAccount_FullMethodName          = "/verdor.core.v1.ConfigService/UpdateHarnessAccount"
 	ConfigService_DeleteHarnessAccount_FullMethodName          = "/verdor.core.v1.ConfigService/DeleteHarnessAccount"
 	ConfigService_SetDefaultHarnessAccount_FullMethodName      = "/verdor.core.v1.ConfigService/SetDefaultHarnessAccount"
+	ConfigService_GetHarnessThirdPartyModels_FullMethodName    = "/verdor.core.v1.ConfigService/GetHarnessThirdPartyModels"
+	ConfigService_SaveHarnessThirdPartyModels_FullMethodName   = "/verdor.core.v1.ConfigService/SaveHarnessThirdPartyModels"
 )
 
 // ConfigServiceClient is the client API for ConfigService service.
@@ -85,6 +87,8 @@ type ConfigServiceClient interface {
 	UpdateHarnessAccount(ctx context.Context, in *UpdateHarnessAccountRequest, opts ...grpc.CallOption) (*UpdateHarnessAccountResponse, error)
 	DeleteHarnessAccount(ctx context.Context, in *DeleteHarnessAccountRequest, opts ...grpc.CallOption) (*DeleteHarnessAccountResponse, error)
 	SetDefaultHarnessAccount(ctx context.Context, in *SetDefaultHarnessAccountRequest, opts ...grpc.CallOption) (*SetDefaultHarnessAccountResponse, error)
+	GetHarnessThirdPartyModels(ctx context.Context, in *GetHarnessThirdPartyModelsRequest, opts ...grpc.CallOption) (*GetHarnessThirdPartyModelsResponse, error)
+	SaveHarnessThirdPartyModels(ctx context.Context, in *SaveHarnessThirdPartyModelsRequest, opts ...grpc.CallOption) (*SaveHarnessThirdPartyModelsResponse, error)
 }
 
 type configServiceClient struct {
@@ -385,6 +389,26 @@ func (c *configServiceClient) SetDefaultHarnessAccount(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *configServiceClient) GetHarnessThirdPartyModels(ctx context.Context, in *GetHarnessThirdPartyModelsRequest, opts ...grpc.CallOption) (*GetHarnessThirdPartyModelsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetHarnessThirdPartyModelsResponse)
+	err := c.cc.Invoke(ctx, ConfigService_GetHarnessThirdPartyModels_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) SaveHarnessThirdPartyModels(ctx context.Context, in *SaveHarnessThirdPartyModelsRequest, opts ...grpc.CallOption) (*SaveHarnessThirdPartyModelsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SaveHarnessThirdPartyModelsResponse)
+	err := c.cc.Invoke(ctx, ConfigService_SaveHarnessThirdPartyModels_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ConfigServiceServer is the server API for ConfigService service.
 // All implementations must embed UnimplementedConfigServiceServer
 // for forward compatibility.
@@ -420,6 +444,8 @@ type ConfigServiceServer interface {
 	UpdateHarnessAccount(context.Context, *UpdateHarnessAccountRequest) (*UpdateHarnessAccountResponse, error)
 	DeleteHarnessAccount(context.Context, *DeleteHarnessAccountRequest) (*DeleteHarnessAccountResponse, error)
 	SetDefaultHarnessAccount(context.Context, *SetDefaultHarnessAccountRequest) (*SetDefaultHarnessAccountResponse, error)
+	GetHarnessThirdPartyModels(context.Context, *GetHarnessThirdPartyModelsRequest) (*GetHarnessThirdPartyModelsResponse, error)
+	SaveHarnessThirdPartyModels(context.Context, *SaveHarnessThirdPartyModelsRequest) (*SaveHarnessThirdPartyModelsResponse, error)
 	mustEmbedUnimplementedConfigServiceServer()
 }
 
@@ -516,6 +542,12 @@ func (UnimplementedConfigServiceServer) DeleteHarnessAccount(context.Context, *D
 }
 func (UnimplementedConfigServiceServer) SetDefaultHarnessAccount(context.Context, *SetDefaultHarnessAccountRequest) (*SetDefaultHarnessAccountResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetDefaultHarnessAccount not implemented")
+}
+func (UnimplementedConfigServiceServer) GetHarnessThirdPartyModels(context.Context, *GetHarnessThirdPartyModelsRequest) (*GetHarnessThirdPartyModelsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetHarnessThirdPartyModels not implemented")
+}
+func (UnimplementedConfigServiceServer) SaveHarnessThirdPartyModels(context.Context, *SaveHarnessThirdPartyModelsRequest) (*SaveHarnessThirdPartyModelsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveHarnessThirdPartyModels not implemented")
 }
 func (UnimplementedConfigServiceServer) mustEmbedUnimplementedConfigServiceServer() {}
 func (UnimplementedConfigServiceServer) testEmbeddedByValue()                       {}
@@ -1060,6 +1092,42 @@ func _ConfigService_SetDefaultHarnessAccount_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ConfigService_GetHarnessThirdPartyModels_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetHarnessThirdPartyModelsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).GetHarnessThirdPartyModels(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_GetHarnessThirdPartyModels_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).GetHarnessThirdPartyModels(ctx, req.(*GetHarnessThirdPartyModelsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_SaveHarnessThirdPartyModels_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveHarnessThirdPartyModelsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).SaveHarnessThirdPartyModels(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_SaveHarnessThirdPartyModels_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).SaveHarnessThirdPartyModels(ctx, req.(*SaveHarnessThirdPartyModelsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ConfigService_ServiceDesc is the grpc.ServiceDesc for ConfigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1182,6 +1250,14 @@ var ConfigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetDefaultHarnessAccount",
 			Handler:    _ConfigService_SetDefaultHarnessAccount_Handler,
+		},
+		{
+			MethodName: "GetHarnessThirdPartyModels",
+			Handler:    _ConfigService_GetHarnessThirdPartyModels_Handler,
+		},
+		{
+			MethodName: "SaveHarnessThirdPartyModels",
+			Handler:    _ConfigService_SaveHarnessThirdPartyModels_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

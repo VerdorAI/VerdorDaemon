@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
@@ -268,10 +269,14 @@ func (d *CodexDriver) WarmupAccount(
 				return nil, fmt.Errorf("codex warmup: build account isolation profile: %w", err)
 			}
 		}
-	} else if isoBuilder != nil && isoMode == contracts.HarnessIsolationModeVerdorManaged {
+	} else if isoBuilder != nil {
+		customHome := ""
+		if isoMode == contracts.HarnessIsolationModeVerdorManaged {
+			customHome = filepath.Join(warmupDir, "codex-home")
+		}
 		isoProfile, err = isoBuilder.BuildCodexProfile(CodexProfileOptions{
 			IsolationMode: isoMode,
-			CustomHomeDir: filepath.Join(warmupDir, "codex-home"),
+			CustomHomeDir: customHome,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("codex warmup: build isolation profile: %w", err)
@@ -318,7 +323,7 @@ func (d *CodexDriver) WarmupAccount(
 	if accRaw, accErr := conn.call(initCtx, "account/read", codexGetAccountParams{RefreshToken: false}); accErr == nil && len(accRaw) > 0 {
 		_ = json.Unmarshal(accRaw, &accResp)
 	}
-	hasAccountCreds := hasCodexAccountEnvCredentials(account)
+	hasAccountCreds := hasCodexAccountEnvCredentials(account) || hasCodexNativeThirdPartyAuth(isoProfile, account, cfg, opts)
 	if !isManagedNonDefaultAccount(account) {
 		hasAccountCreds = hasAccountCreds || hasCodexCredentialsInConfig(cfg, opts)
 	}
@@ -333,10 +338,20 @@ func (d *CodexDriver) WarmupAccount(
 		}, nil
 	}
 
+	var nativeCfg *config.CodexNativeModelConfig
+	if isoProfile != nil {
+		nativeCfg = isoProfile.NativeConfig
+	}
 	defaultModel := utility.FirstNonBlank(optionValue(opts, "model"), configOption(cfg, "model"))
+	if defaultModel == "" && nativeCfg != nil {
+		defaultModel = strings.TrimSpace(nativeCfg.DefaultModel)
+	}
 	defaultEffort := utility.FirstNonBlank(optionValue(opts, "thought_level"), configOption(cfg, "thought_level"))
+	if defaultEffort == "" && nativeCfg != nil {
+		defaultEffort = strings.TrimSpace(nativeCfg.ModelReasoningEffort)
+	}
 	defaultMode := utility.FirstNonBlank(optionValue(opts, "mode"), configPermissionMode(cfg), "default")
-	configOpts := buildCodexConfigOptions(models, defaultModel, defaultEffort, defaultMode)
+	configOpts := buildCodexConfigOptionsWithNative(models, nativeCfg, defaultModel, defaultEffort, defaultMode)
 
 	return &contracts.WarmupResult{
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CODEX,
@@ -438,7 +453,12 @@ func (d *CodexDriver) Open(
 	if accRaw, accErr := conn.call(initCtx, "account/read", codexGetAccountParams{RefreshToken: false}); accErr == nil && len(accRaw) > 0 {
 		_ = json.Unmarshal(accRaw, &accResp)
 	}
-	if codexTokenUsageChangedAccountNeedsAuth(&accResp) && !hasCodexCredentialsInConfig(cfg, opts.HarnessOptions) {
+	hasOpenCreds := hasCodexAccountEnvCredentials(opts.AccountRuntime) ||
+		hasCodexNativeThirdPartyAuth(isoProfile, opts.AccountRuntime, cfg, opts.HarnessOptions)
+	if !isManagedNonDefaultAccount(opts.AccountRuntime) {
+		hasOpenCreds = hasOpenCreds || hasCodexCredentialsInConfig(cfg, opts.HarnessOptions)
+	}
+	if codexTokenUsageChangedAccountNeedsAuth(&accResp) && !hasOpenCreds {
 		return nil, &contracts.AuthRequiredError{
 			ProviderID:   "codex",
 			ProviderName: "Codex",
@@ -448,8 +468,22 @@ func (d *CodexDriver) Open(
 
 	models, _ := conn.listModelsCached(initCtx)
 
+	var nativeCfg *config.CodexNativeModelConfig
+	if isoProfile != nil {
+		nativeCfg = isoProfile.NativeConfig
+	}
 	initialModel := utility.FirstNonBlank(opts.ModelID, optionValue(opts.HarnessOptions, "model"), configOption(cfg, "model"))
+	if initialModel == "" && nativeCfg != nil {
+		initialModel = strings.TrimSpace(nativeCfg.DefaultModel)
+	}
+	resolvedModelProvider := strings.TrimSpace(opts.ModelProvider)
+	if resolvedModelProvider == "" && nativeCfg != nil {
+		resolvedModelProvider = nativeCfg.ResolveModelProvider(initialModel)
+	}
 	initialThought := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "thought_level"), configOption(cfg, "thought_level"))
+	if initialThought == "" && nativeCfg != nil {
+		initialThought = strings.TrimSpace(nativeCfg.ModelReasoningEffort)
+	}
 	if initialThought != "" {
 		if norm := normalizeCodexThoughtLevel(initialThought); norm != "" {
 			initialThought = norm
@@ -463,7 +497,7 @@ func (d *CodexDriver) Open(
 			ThreadID:              extID,
 			CWD:                   effectiveCWD,
 			Model:                 initialModel,
-			ModelProvider:         strings.TrimSpace(opts.ModelProvider),
+			ModelProvider:         resolvedModelProvider,
 			ApprovalPolicy:        approvalPolicy,
 			Sandbox:               sandboxMode,
 			DeveloperInstructions: devInstr,
@@ -473,7 +507,7 @@ func (d *CodexDriver) Open(
 		threadRaw, err = conn.call(initCtx, "thread/start", codexThreadStartParams{
 			CWD:                   effectiveCWD,
 			Model:                 initialModel,
-			ModelProvider:         strings.TrimSpace(opts.ModelProvider),
+			ModelProvider:         resolvedModelProvider,
 			ApprovalPolicy:        approvalPolicy,
 			Sandbox:               sandboxMode,
 			DeveloperInstructions: devInstr,
@@ -495,6 +529,9 @@ func (d *CodexDriver) Open(
 	if initialModel == "" {
 		initialModel = utility.FirstNonBlank(threadEnv.Model, threadEnv.Thread.Model)
 	}
+	if resolvedModelProvider == "" {
+		resolvedModelProvider = utility.FirstNonBlank(threadEnv.ModelProvider, threadEnv.Thread.ModelProvider)
+	}
 	if initialThought == "" {
 		initialThought = utility.FirstNonBlank(threadEnv.ReasoningEffort, threadEnv.Thread.ReasoningEffort)
 	}
@@ -508,7 +545,9 @@ func (d *CodexDriver) Open(
 		BucketHash:      bucketKey.Hash(),
 		ThreadID:        threadID,
 		Models:          models,
+		NativeConfig:    nativeCfg,
 		CurrentModel:    initialModel,
+		CurrentProvider: resolvedModelProvider,
 		CurrentEffort:   initialThought,
 		CurrentMode:     verdorMode,
 		SkillIsolation:  isoMode == contracts.HarnessIsolationModeVerdorManaged,
@@ -1001,6 +1040,49 @@ func hasCodexCredentialsInConfig(cfg *contracts.HarnessConfigEntry, opts map[str
 		}
 	}
 	return false
+}
+
+func hasCodexNativeThirdPartyAuth(
+	isoProfile *CodexIsolationProfile,
+	account *contracts.ResolvedHarnessAccount,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+) bool {
+	if isoProfile == nil || isoProfile.NativeConfig == nil {
+		return false
+	}
+	lookup := func(key string) string {
+		k := strings.TrimSpace(key)
+		if k == "" {
+			return ""
+		}
+		if account != nil {
+			if v := strings.TrimSpace(account.Env[k]); v != "" {
+				return v
+			}
+		}
+		if opts != nil {
+			if v := strings.TrimSpace(opts["env."+k]); v != "" {
+				return v
+			}
+			if v := strings.TrimSpace(opts["env_"+k]); v != "" {
+				return v
+			}
+		}
+		if cfg != nil && cfg.Options != nil {
+			if v := strings.TrimSpace(cfg.Options["env."+k]); v != "" {
+				return v
+			}
+			if v := strings.TrimSpace(cfg.Options["env_"+k]); v != "" {
+				return v
+			}
+		}
+		if !isManagedNonDefaultAccount(account) {
+			return strings.TrimSpace(os.Getenv(k))
+		}
+		return ""
+	}
+	return isoProfile.NativeConfig.HasThirdPartyAuth(lookup)
 }
 
 func codexAuthRequiredHint() string {

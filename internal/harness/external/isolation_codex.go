@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
@@ -35,13 +36,14 @@ type CodexProfileOptions struct {
 
 // CodexIsolationProfile 描述一次 Codex `app-server` 启动所需的 `CODEX_HOME` 与 `-c` 网关覆盖参数。
 type CodexIsolationProfile struct {
-	Mode               string   // 归一化后的生效隔离模式
-	CodexHomeDir       string   // `verdor_managed` 模式下生效的 `CODEX_HOME` 路径（passthrough 时为空）
-	ConfigPath         string   // `codex-clean/config.toml` 静态受管配置路径
-	ConfigOverrideArgs []string // 动态 `-c mcp_servers.<name>.*` 参数切片（仅引用 `VERDOR_MCP_TOKEN` 环境变量）
-	LinkedAuth         bool     // 是否成功软链宿主 `~/.codex/auth.json`
-	HasEnvAuth         bool     // 是否存在 `OPENAI_API_KEY` / `CODEX_API_KEY` 或已链接 `auth.json`
-	SupportsMCPOverrid bool     // 是否具备动态 `-c mcp_servers.*` 覆盖能力
+	Mode               string                         // 归一化后的生效隔离模式
+	CodexHomeDir       string                         // `verdor_managed` 模式下生效的 `CODEX_HOME` 路径（passthrough 时为空）
+	ConfigPath         string                         // `codex-clean/config.toml` 受管投影配置路径
+	ConfigOverrideArgs []string                       // 动态 `-c mcp_servers.<name>.*` 参数切片（仅引用 `VERDOR_MCP_TOKEN` 环境变量）
+	LinkedAuth         bool                           // 是否成功软链宿主 `~/.codex/auth.json`
+	HasEnvAuth         bool                           // 是否存在 API Key、已链接 `auth.json` 或有效第三方提供商鉴权
+	SupportsMCPOverrid bool                           // 是否具备动态 `-c mcp_servers.*` 覆盖能力
+	NativeConfig       *config.CodexNativeModelConfig // 从源 `config.toml` 白名单提取的模型与第三方提供商配置（BUG 0160）
 }
 
 // CodexProfileDir 返回 Codex 隔离配置目录 `<stateDir>/harness-profiles/codex-clean` 的路径。
@@ -114,7 +116,17 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 		strings.TrimSpace(opts.Account.IsolatedDir) != ""
 
 	if mode == contracts.HarnessIsolationModePassthrough && !isManagedNonDefault {
-		result.HasEnvAuth = hasCodexEnvCredentials()
+		hostCodexDir := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+		if hostCodexDir == "" && strings.TrimSpace(b.homeDir) != "" {
+			hostCodexDir = filepath.Join(b.homeDir, ".codex")
+		}
+		if hostCodexDir != "" {
+			if nativeCfg, _, _, rerr := config.ReadCodexNativeModelConfig(filepath.Join(hostCodexDir, "config.toml")); rerr == nil {
+				result.NativeConfig = nativeCfg
+			}
+		}
+		result.HasEnvAuth = hasCodexEnvCredentials() ||
+			(result.NativeConfig != nil && result.NativeConfig.HasThirdPartyAuth(os.Getenv))
 		return result, nil
 	}
 
@@ -149,16 +161,35 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 	}
 
 	if isManagedNonDefault {
-		// 非默认托管账号严格独占自己的 CODEX_HOME/auth.json，绝不软链宿主机 ~/.codex/auth.json。
+		// 非默认托管账号严格独占自己的 CODEX_HOME/auth.json 与独立 config.toml，绝不软链或读取宿主机 ~/.codex/*。
 		dstAuth := filepath.Join(profileDir, "auth.json")
 		if info, err := os.Lstat(dstAuth); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() > 0 {
 			result.LinkedAuth = true
 		}
-		if err := writeStaticCodexConfigTOMLLocked(profileDir, filepath.Join(profileDir, "config.toml")); err != nil {
+		cfgPath := filepath.Join(profileDir, "config.toml")
+		sanitizedTOML, nativeCfg, sanErr := config.SanitizeCodexConfigTOML(cfgPath)
+		if sanErr != nil {
+			slog.Warn("ignore unreadable managed codex account config.toml during sanitization",
+				"path", cfgPath,
+				"error", sanErr,
+			)
+		}
+		result.NativeConfig = nativeCfg
+		if err := writeCodexConfigTOMLLocked(profileDir, cfgPath, sanitizedTOML); err != nil {
 			return nil, fmt.Errorf("write codex account config.toml: %w", err)
 		}
-		result.ConfigPath = filepath.Join(profileDir, "config.toml")
-		result.HasEnvAuth = result.LinkedAuth || hasCodexAccountEnvCredentials(opts.Account)
+		result.ConfigPath = cfgPath
+		envLookup := func(k string) string {
+			if opts.Account != nil {
+				if v := strings.TrimSpace(opts.Account.Env[k]); v != "" {
+					return v
+				}
+			}
+			return os.Getenv(k)
+		}
+		result.HasEnvAuth = result.LinkedAuth ||
+			hasCodexAccountEnvCredentials(opts.Account) ||
+			(nativeCfg != nil && nativeCfg.HasThirdPartyAuth(envLookup))
 		return result, nil
 	}
 
@@ -183,13 +214,32 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 		}
 	}
 
-	// 写入纯静态受管 config.toml（0600，绝不含动态会话 URL 或明文密钥，零跨进程覆写竞态）。
+	// 按安全白名单从宿主 ~/.codex/config.toml 投影模型与第三方提供商段至隔离 config.toml（BUG 0160），
+	// 彻底剥离 mcp_servers/hooks/skills/projects 等扩展面，保持 0600 原子写入。
+	var sanitizedTOML string
+	if hostCodexDir != "" {
+		hostCfgPath := filepath.Join(hostCodexDir, "config.toml")
+		var nativeCfg *config.CodexNativeModelConfig
+		var sanErr error
+		sanitizedTOML, nativeCfg, sanErr = config.SanitizeCodexConfigTOML(hostCfgPath)
+		if sanErr != nil {
+			slog.Warn("ignore unreadable host codex config.toml during sanitization",
+				"path", hostCfgPath,
+				"error", sanErr,
+			)
+		}
+		result.NativeConfig = nativeCfg
+	} else {
+		sanitizedTOML = config.RenderSanitizedCodexConfigTOML(nil)
+	}
 	cfgPath := filepath.Join(profileDir, "config.toml")
-	if err := writeStaticCodexConfigTOMLLocked(profileDir, cfgPath); err != nil {
+	if err := writeCodexConfigTOMLLocked(profileDir, cfgPath, sanitizedTOML); err != nil {
 		return nil, fmt.Errorf("write codex-clean config.toml: %w", err)
 	}
 	result.ConfigPath = cfgPath
-	result.HasEnvAuth = result.LinkedAuth || hasCodexEnvCredentials()
+	result.HasEnvAuth = result.LinkedAuth ||
+		hasCodexEnvCredentials() ||
+		(result.NativeConfig != nil && result.NativeConfig.HasThirdPartyAuth(os.Getenv))
 	return result, nil
 }
 
@@ -234,7 +284,7 @@ func sanitizeCodexTomlKey(raw string) string {
 	return b.String()
 }
 
-func writeStaticCodexConfigTOMLLocked(profileDir, targetPath string) error {
+func writeCodexConfigTOMLLocked(profileDir, targetPath, content string) error {
 	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, targetPath); err != nil {
 		return err
 	}
@@ -245,8 +295,9 @@ func writeStaticCodexConfigTOMLLocked(profileDir, targetPath string) error {
 			}
 		}
 	}
-	content := "# Managed by VerdorDaemon (design/0049): isolated CODEX_HOME baseline.\n" +
-		"check_for_update_on_startup = false\n"
+	if strings.TrimSpace(content) == "" {
+		content = config.RenderSanitizedCodexConfigTOML(nil)
+	}
 	tmpFile, err := os.CreateTemp(profileDir, ".config-*.toml.tmp")
 	if err != nil {
 		return err

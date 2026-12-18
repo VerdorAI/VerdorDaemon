@@ -193,7 +193,7 @@ func (s *claudeSession) SetConfigOption(
 		}
 		s.stateMu.Lock()
 		s.currentModel = val
-		s.configOptions = buildClaudeConfigOptions(s.initResult, s.currentModel, s.currentThought, s.currentMode)
+		s.configOptions = buildClaudeConfigOptionsWithConfigured(s.initResult, s.launchCfg.ConfiguredModels, s.launchCfg.ConfiguredDefaultModel, s.currentModel, s.currentThought, s.currentMode)
 		out := contracts.CloneSessionConfigOptions(s.configOptions)
 		s.stateMu.Unlock()
 		return out, nil
@@ -212,7 +212,7 @@ func (s *claudeSession) SetConfigOption(
 		verdorMode := mapClaudeModeToVerdor(mapped)
 		s.stateMu.Lock()
 		s.currentMode = verdorMode
-		s.configOptions = buildClaudeConfigOptions(s.initResult, s.currentModel, s.currentThought, s.currentMode)
+		s.configOptions = buildClaudeConfigOptionsWithConfigured(s.initResult, s.launchCfg.ConfiguredModels, s.launchCfg.ConfiguredDefaultModel, s.currentModel, s.currentThought, s.currentMode)
 		out := contracts.CloneSessionConfigOptions(s.configOptions)
 		s.stateMu.Unlock()
 		return out, nil
@@ -231,7 +231,7 @@ func (s *claudeSession) SetConfigOption(
 		}
 		s.stateMu.Lock()
 		s.currentThought = level
-		s.configOptions = buildClaudeConfigOptions(s.initResult, s.currentModel, s.currentThought, s.currentMode)
+		s.configOptions = buildClaudeConfigOptionsWithConfigured(s.initResult, s.launchCfg.ConfiguredModels, s.launchCfg.ConfiguredDefaultModel, s.currentModel, s.currentThought, s.currentMode)
 		out := contracts.CloneSessionConfigOptions(s.configOptions)
 		s.stateMu.Unlock()
 		return out, nil
@@ -595,7 +595,8 @@ func (s *claudeSession) startAndInitialize(ctx context.Context, skipInitialThoug
 		}
 	}
 
-	if !hasClaudeInitAuth(&initRes, s.launchCfg.IsoProfile, s.launchCfg.Cfg, s.launchCfg.Opts) {
+	if !hasClaudeInitAuth(&initRes, s.launchCfg.IsoProfile, s.launchCfg.Cfg, s.launchCfg.Opts) &&
+		!hasClaudeAccountEnvCredentials(s.launchCfg.Account) {
 		return &contracts.AuthRequiredError{
 			ProviderID:   "claude-code",
 			ProviderName: "Claude Code",
@@ -605,13 +606,16 @@ func (s *claudeSession) startAndInitialize(ctx context.Context, skipInitialThoug
 
 	s.stateMu.Lock()
 	s.initResult = &initRes
+	if s.currentModel == "" && strings.TrimSpace(s.launchCfg.ConfiguredDefaultModel) != "" {
+		s.currentModel = strings.TrimSpace(s.launchCfg.ConfiguredDefaultModel)
+	}
 	if s.currentModel == "" && len(initRes.Models) > 0 {
 		s.currentModel = strings.TrimSpace(initRes.Models[0].Value)
 	}
 	if s.currentMode == "" && strings.TrimSpace(initRes.CurrentPermissionMode) != "" {
 		s.currentMode = mapClaudeModeToVerdor(initRes.CurrentPermissionMode)
 	}
-	s.configOptions = buildClaudeConfigOptions(&initRes, s.currentModel, s.currentThought, s.currentMode)
+	s.configOptions = buildClaudeConfigOptionsWithConfigured(&initRes, s.launchCfg.ConfiguredModels, s.launchCfg.ConfiguredDefaultModel, s.currentModel, s.currentThought, s.currentMode)
 	s.slashCommands = buildClaudeSlashCommands(&initRes)
 	s.stateMu.Unlock()
 
@@ -623,7 +627,7 @@ func (s *claudeSession) startAndInitialize(ctx context.Context, skipInitialThoug
 			}); tErr == nil {
 				s.stateMu.Lock()
 				s.currentThought = level
-				s.configOptions = buildClaudeConfigOptions(&initRes, s.currentModel, s.currentThought, s.currentMode)
+				s.configOptions = buildClaudeConfigOptionsWithConfigured(&initRes, s.launchCfg.ConfiguredModels, s.launchCfg.ConfiguredDefaultModel, s.currentModel, s.currentThought, s.currentMode)
 				s.stateMu.Unlock()
 			}
 		}

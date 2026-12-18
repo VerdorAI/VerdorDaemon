@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
@@ -43,7 +44,9 @@ type codexSessionConfig struct {
 	BucketHash      string
 	ThreadID        string
 	Models          []codexModelItem
+	NativeConfig    *config.CodexNativeModelConfig
 	CurrentModel    string
+	CurrentProvider string
 	CurrentEffort   string
 	CurrentMode     string
 	SkillIsolation  bool
@@ -78,7 +81,9 @@ type codexSession struct {
 	closed              bool
 	threadID            string
 	models              []codexModelItem
+	nativeConfig        *config.CodexNativeModelConfig
 	currentModel        string
+	currentProvider     string
 	currentEffort       string
 	currentMode         string
 	writableRoots       []string
@@ -111,7 +116,9 @@ func newCodexSession(cfg codexSessionConfig) *codexSession {
 		emitter:          harness.NewEventEmitter(defaultEventBufSize),
 		threadID:         strings.TrimSpace(cfg.ThreadID),
 		models:           append([]codexModelItem(nil), cfg.Models...),
+		nativeConfig:     cfg.NativeConfig,
 		currentModel:     strings.TrimSpace(cfg.CurrentModel),
+		currentProvider:  strings.TrimSpace(cfg.CurrentProvider),
 		currentEffort:    strings.TrimSpace(cfg.CurrentEffort),
 		currentMode:      strings.TrimSpace(cfg.CurrentMode),
 		writableRoots:    append([]string(nil), cfg.WritableRoots...),
@@ -119,7 +126,7 @@ func newCodexSession(cfg codexSessionConfig) *codexSession {
 		toolStartTimes:   make(map[string]time.Time),
 		pendingApprovals: make(map[string]codexPendingServerReq),
 	}
-	s.configOptions = buildCodexConfigOptions(s.models, s.currentModel, s.currentEffort, s.currentMode)
+	s.configOptions = buildCodexConfigOptionsWithNative(s.models, s.nativeConfig, s.currentModel, s.currentEffort, s.currentMode)
 	s.emitter.SetExternalSessionID(s.threadID)
 	s.rollbackStrat = &codexRollbackStrategy{sess: s}
 	return s
@@ -192,7 +199,7 @@ func (s *codexSession) ConfigOptions() []*corev1.SessionConfigOption {
 }
 
 func (s *codexSession) SetConfigOption(
-	_ context.Context,
+	ctx context.Context,
 	optionID string,
 	value string,
 	_ bool,
@@ -204,15 +211,37 @@ func (s *codexSession) SetConfigOption(
 	optID := strings.ToLower(strings.TrimSpace(optionID))
 	val := strings.TrimSpace(value)
 
-	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
+	var (
+		needProviderResume bool
+		resumeThreadID     string
+		resumeProvider     string
+		resumeModel        string
+		resumeApproval     string
+		resumeSandbox      string
+	)
 
+	s.stateMu.Lock()
 	switch optID {
 	case "model":
 		if val == "" {
+			s.stateMu.Unlock()
 			return nil, fmt.Errorf("%w: model value is required", contracts.ErrInvalidArgument)
 		}
 		s.currentModel = val
+		// 同步解析目标模型关联的第三方 modelProvider，并在跨提供商切换时通过 thread/resume 对齐线程提供商（BUG 0160）。
+		if s.nativeConfig != nil {
+			nextProvider := s.nativeConfig.ResolveModelProvider(val)
+			if nextProvider != "" && !strings.EqualFold(nextProvider, s.currentProvider) {
+				s.currentProvider = nextProvider
+				if s.activeTurnID == "" && s.threadID != "" && s.conn != nil && !s.conn.isClosed() {
+					needProviderResume = true
+					resumeThreadID = s.threadID
+					resumeProvider = nextProvider
+					resumeModel = val
+					_, resumeApproval, resumeSandbox, _ = mapVerdorModeToCodex(s.currentMode, s.writableRoots)
+				}
+			}
+		}
 		// 切换模型后，若当前思考档位不在新模型支持清单中则对齐到默认档位。
 		for idx := range s.models {
 			if strings.EqualFold(s.models[idx].Model, val) || strings.EqualFold(s.models[idx].ID, val) {
@@ -234,21 +263,46 @@ func (s *codexSession) SetConfigOption(
 	case "thought_level", "effort", "thinking", "reasoning_effort":
 		norm := normalizeCodexThoughtLevel(val)
 		if norm == "" {
+			s.stateMu.Unlock()
 			return nil, fmt.Errorf("%w: invalid codex thought_level %q", contracts.ErrInvalidArgument, value)
 		}
 		s.currentEffort = norm
 	case "mode", "permission_mode", "permission-mode":
 		if !isValidCodexMode(val) {
+			s.stateMu.Unlock()
 			return nil, fmt.Errorf("%w: invalid codex permission mode %q", contracts.ErrInvalidArgument, value)
 		}
 		normMode, _, _, _ := mapVerdorModeToCodex(val, s.writableRoots)
 		s.currentMode = normMode
 	default:
+		s.stateMu.Unlock()
 		return nil, fmt.Errorf("%w: unsupported config option %q", contracts.ErrInvalidArgument, optionID)
 	}
 
-	s.configOptions = buildCodexConfigOptions(s.models, s.currentModel, s.currentEffort, s.currentMode)
-	return contracts.CloneSessionConfigOptions(s.configOptions), nil
+	s.configOptions = buildCodexConfigOptionsWithNative(s.models, s.nativeConfig, s.currentModel, s.currentEffort, s.currentMode)
+	cloned := contracts.CloneSessionConfigOptions(s.configOptions)
+	s.stateMu.Unlock()
+
+	if needProviderResume {
+		rCtx := ctx
+		if rCtx == nil {
+			rCtx = context.Background()
+		}
+		resumeCtx, cancel := context.WithTimeout(rCtx, 5*time.Second)
+		_, _ = s.conn.call(resumeCtx, "thread/resume", codexThreadResumeParams{
+			ThreadID:              resumeThreadID,
+			CWD:                   s.effectiveCWD,
+			Model:                 resumeModel,
+			ModelProvider:         resumeProvider,
+			ApprovalPolicy:        resumeApproval,
+			Sandbox:               resumeSandbox,
+			DeveloperInstructions: s.devInstructions,
+			ExcludeTurns:          true,
+		})
+		cancel()
+	}
+
+	return cloned, nil
 }
 
 func (s *codexSession) Compact(ctx context.Context, _ string) (*contracts.ContextWindowSnapshot, error) {

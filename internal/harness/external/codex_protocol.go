@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"google.golang.org/protobuf/proto"
@@ -462,10 +463,107 @@ func buildCodexConfigOptions(
 	currentEffort string,
 	currentMode string,
 ) []*corev1.SessionConfigOption {
+	return buildCodexConfigOptionsWithNative(models, nil, currentModel, currentEffort, currentMode)
+}
+
+func buildCodexConfigOptionsWithNative(
+	models []codexModelItem,
+	nativeCfg *config.CodexNativeModelConfig,
+	currentModel string,
+	currentEffort string,
+	currentMode string,
+) []*corev1.SessionConfigOption {
 	var opts []*corev1.SessionConfigOption
+
+	currentModel = strings.TrimSpace(currentModel)
+	configured := nativeCfg.ConfiguredModels()
+
+	// 先建立内置 model/list 索引，方便识别哪些第三方配置模型需要显式注入选择器。
+	builtinByID := make(map[string]*codexModelItem, len(models))
+	for idx := range models {
+		m := &models[idx]
+		if m.Hidden {
+			continue
+		}
+		if v := strings.TrimSpace(m.Model); v != "" {
+			builtinByID[strings.ToLower(v)] = m
+		}
+		if id := strings.TrimSpace(m.ID); id != "" {
+			if _, ok := builtinByID[strings.ToLower(id)]; !ok {
+				builtinByID[strings.ToLower(id)] = m
+			}
+		}
+	}
+
+	var customChoices []*corev1.SessionConfigChoice
+	var syntheticActive *codexModelItem
+	seenCustom := make(map[string]struct{}, len(configured))
+	configuredDefaultModel := ""
+
+	for _, cm := range configured {
+		mid := strings.TrimSpace(cm.ModelID)
+		if mid == "" {
+			continue
+		}
+		low := strings.ToLower(mid)
+		if cm.IsDefault && configuredDefaultModel == "" {
+			configuredDefaultModel = mid
+		}
+		if _, dup := seenCustom[low]; dup {
+			continue
+		}
+		seenCustom[low] = struct{}{}
+
+		// 即使同名存在于 builtinByID，只要绑定了第三方非 openai 提供商也归入自定义配置置顶展示。
+		isThirdParty := cm.ProviderID != "" && !strings.EqualFold(cm.ProviderID, "openai")
+		if _, inBuiltin := builtinByID[low]; inBuiltin && !isThirdParty {
+			continue
+		}
+
+		label := strings.TrimSpace(cm.DisplayName)
+		if label == "" {
+			label = mid
+		}
+		group := "自定义配置"
+		desc := "配置文件自定义模型"
+		if pn := strings.TrimSpace(cm.ProviderName); pn != "" {
+			group = "自定义 · " + pn
+			desc = "第三方配置 · " + pn
+		} else if pid := strings.TrimSpace(cm.ProviderID); pid != "" {
+			group = "自定义 · " + pid
+			desc = "第三方配置 · " + pid
+		}
+		customChoices = append(customChoices, &corev1.SessionConfigChoice{
+			Value:       mid,
+			Label:       label,
+			Description: desc,
+			Group:       group,
+		})
+		if syntheticActive == nil && (strings.EqualFold(mid, currentModel) || (currentModel == "" && cm.IsDefault)) {
+			syntheticActive = &codexModelItem{
+				ID:                     mid,
+				Model:                  mid,
+				DisplayName:            label,
+				Description:            desc,
+				DefaultReasoningEffort: cm.ReasoningEffort,
+				IsDefault:              cm.IsDefault,
+			}
+		}
+	}
+
+	if currentModel == "" && configuredDefaultModel != "" {
+		currentModel = configuredDefaultModel
+	}
 
 	var modelChoices []*corev1.SessionConfigChoice
 	var activeModel *codexModelItem
+	hasCustomChoices := len(customChoices) > 0
+	addedValues := make(map[string]struct{}, len(customChoices)+len(models))
+	for _, ch := range customChoices {
+		modelChoices = append(modelChoices, ch)
+		addedValues[strings.ToLower(ch.Value)] = struct{}{}
+	}
+
 	for idx := range models {
 		m := &models[idx]
 		if m.Hidden {
@@ -478,20 +576,32 @@ func buildCodexConfigOptions(
 		if val == "" {
 			continue
 		}
-		label := strings.TrimSpace(m.DisplayName)
-		if label == "" {
-			label = val
+		low := strings.ToLower(val)
+		if _, alreadyAdded := addedValues[low]; !alreadyAdded {
+			label := strings.TrimSpace(m.DisplayName)
+			if label == "" {
+				label = val
+			}
+			group := ""
+			if hasCustomChoices {
+				group = "OpenAI 内置"
+			}
+			modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
+				Value:       val,
+				Label:       label,
+				Description: strings.TrimSpace(m.Description),
+				Group:       group,
+			})
+			addedValues[low] = struct{}{}
 		}
-		modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
-			Value:       val,
-			Label:       label,
-			Description: strings.TrimSpace(m.Description),
-		})
 		if currentModel != "" && (strings.EqualFold(val, currentModel) || strings.EqualFold(m.ID, currentModel)) {
 			activeModel = m
-		} else if activeModel == nil && m.IsDefault {
+		} else if activeModel == nil && syntheticActive == nil && m.IsDefault {
 			activeModel = m
 		}
+	}
+	if activeModel == nil && syntheticActive != nil {
+		activeModel = syntheticActive
 	}
 	if activeModel == nil && len(models) > 0 {
 		for idx := range models {

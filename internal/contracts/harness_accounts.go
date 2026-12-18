@@ -209,6 +209,16 @@ type HarnessAccountAuthProvider interface {
 	LogoutHarnessAccount(ctx context.Context, providerID, accountID string) (*corev1.LogoutHarnessResponse, error)
 }
 
+// HarnessThirdPartyModelsManager 是可选扩展接口，供支持读写外部引擎原生第三方模型配置
+// （Codex `config.toml` / Claude Code `settings.json`）并双向同步的配置管理器实现（BUG 0160）。
+type HarnessThirdPartyModelsManager interface {
+	// GetHarnessThirdPartyModels 读取指定引擎与账号的原生第三方提供商及自定义模型配置（严格脱敏）。
+	GetHarnessThirdPartyModels(ctx context.Context, providerID, accountID string) (*corev1.HarnessThirdPartyModelsConfig, error)
+
+	// SaveHarnessThirdPartyModels 双向原位写回目标引擎与账号的原生配置文件并返回刷新后的脱敏视图。
+	SaveHarnessThirdPartyModels(ctx context.Context, req *corev1.SaveHarnessThirdPartyModelsRequest) (*corev1.HarnessThirdPartyModelsConfig, error)
+}
+
 // HarnessMigrationInstallerProvider 为支持 UninstallHarness 携带配置迁移标志的下载器提供可选扩展接口。
 type HarnessMigrationInstallerProvider interface {
 	// UninstallHarnessWithOptions 按需执行「迁移配置至本机版 + 安全删除托管版」或常规卸载。

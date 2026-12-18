@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
@@ -244,12 +245,16 @@ func (d *ClaudeCodeDriver) WarmupAccount(
 		}, nil
 	}
 
+	configuredDefault, configuredModels := extractClaudeConfiguredModelsForRun(isoProfile, account, cfg, opts)
 	defaultModel := strings.TrimSpace(optionValue(opts, "model"))
 	if defaultModel == "" {
 		defaultModel = strings.TrimSpace(configOption(cfg, "model"))
 	}
+	if defaultModel == "" {
+		defaultModel = configuredDefault
+	}
 	defaultMode := utility.FirstNonBlank(optionValue(opts, "mode"), configPermissionMode(cfg), initRes.CurrentPermissionMode)
-	configOpts := buildClaudeConfigOptions(initRes, defaultModel, optionValue(opts, "thought_level"), defaultMode)
+	configOpts := buildClaudeConfigOptionsWithConfigured(initRes, configuredModels, configuredDefault, defaultModel, optionValue(opts, "thought_level"), defaultMode)
 	return &contracts.WarmupResult{
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 		ProviderID:    "claude-code",
@@ -324,7 +329,8 @@ func (d *ClaudeCodeDriver) Open(
 		extSessionID = uuid.NewString()
 	}
 
-	initialModel := utility.FirstNonBlank(opts.ModelID, optionValue(opts.HarnessOptions, "model"), configOption(cfg, "model"))
+	configuredDefault, configuredModels := extractClaudeConfiguredModelsForRun(isoProfile, opts.AccountRuntime, cfg, opts.HarnessOptions)
+	initialModel := utility.FirstNonBlank(opts.ModelID, optionValue(opts.HarnessOptions, "model"), configOption(cfg, "model"), configuredDefault)
 	explicitMode, _ := contracts.ExtractPermissionModeFromHarnessOptions(opts.HarnessOptions)
 	initialMode := utility.FirstNonBlank(explicitMode, configPermissionMode(cfg), "default")
 	initialThought := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "thought_level"), configOption(cfg, "thought_level"), "medium")
@@ -338,25 +344,27 @@ func (d *ClaudeCodeDriver) Open(
 	}
 
 	launchCfg := claudeLaunchConfig{
-		BinaryPath:         binaryPath,
-		EffectiveCWD:       effectiveCWD,
-		WorkspaceRoot:      strings.TrimSpace(opts.WorkspaceRoot),
-		HomeDir:            homeDir,
-		SessionID:          opts.SessionID,
-		ExternalSessionID:  extSessionID,
-		ResumeExisting:     resumeMode,
-		IsoMode:            isoMode,
-		IsoProfile:         isoProfile,
-		IsoProbe:           isoProbe,
-		AddDirs:            addDirs,
-		AppendSystemPrompt: effectiveSysPrompt,
-		InitialModel:       initialModel,
-		InitialMode:        initialMode,
-		InitialThought:     initialThought,
-		MCPBridge:          opts.MCPBridge,
-		Account:            opts.AccountRuntime,
-		Cfg:                cfg,
-		Opts:               opts.HarnessOptions,
+		BinaryPath:             binaryPath,
+		EffectiveCWD:           effectiveCWD,
+		WorkspaceRoot:          strings.TrimSpace(opts.WorkspaceRoot),
+		HomeDir:                homeDir,
+		SessionID:              opts.SessionID,
+		ExternalSessionID:      extSessionID,
+		ResumeExisting:         resumeMode,
+		IsoMode:                isoMode,
+		IsoProfile:             isoProfile,
+		IsoProbe:               isoProbe,
+		AddDirs:                addDirs,
+		AppendSystemPrompt:     effectiveSysPrompt,
+		InitialModel:           initialModel,
+		InitialMode:            initialMode,
+		InitialThought:         initialThought,
+		ConfiguredModels:       configuredModels,
+		ConfiguredDefaultModel: configuredDefault,
+		MCPBridge:              opts.MCPBridge,
+		Account:                opts.AccountRuntime,
+		Cfg:                    cfg,
+		Opts:                   opts.HarnessOptions,
 	}
 
 	sess := newClaudeSession(sup, launchCfg)
@@ -536,10 +544,12 @@ type claudeLaunchConfig struct {
 	IsoProbe           ClaudeIsolationProbe
 	AddDirs            []string
 	AppendSystemPrompt string
-	InitialModel       string
-	InitialMode        string
-	InitialThought     string
-	MCPBridge          *contracts.MCPBridgeSpec
+	InitialModel           string
+	InitialMode            string
+	InitialThought         string
+	ConfiguredModels       []config.ClaudeConfiguredModel
+	ConfiguredDefaultModel string
+	MCPBridge              *contracts.MCPBridgeSpec
 	Account            *contracts.ResolvedHarnessAccount
 	Cfg                *contracts.HarnessConfigEntry
 	Opts               map[string]string
@@ -650,6 +660,45 @@ func buildClaudeProcessEnvWithAccount(
 		env = setProcessEnvKey(env, contracts.EnvMCPBridgeToken, strings.TrimSpace(mcpSpec.Token))
 	}
 	return env
+}
+
+func extractClaudeConfiguredModelsForRun(
+	isoProfile *ClaudeIsolationProfile,
+	account *contracts.ResolvedHarnessAccount,
+	cfg *contracts.HarnessConfigEntry,
+	opts map[string]string,
+) (string, []config.ClaudeConfiguredModel) {
+	var sanitized map[string]any
+	if isoProfile != nil {
+		sanitized = isoProfile.SanitizedSettings
+	}
+	envOverlay := make(map[string]string)
+	addEnvMap := func(m map[string]string) {
+		for k, v := range m {
+			trimmedV := strings.TrimSpace(v)
+			if trimmedV == "" {
+				continue
+			}
+			if strings.HasPrefix(k, "env.") {
+				envOverlay[strings.TrimPrefix(k, "env.")] = trimmedV
+			} else if strings.HasPrefix(k, "env_") {
+				envOverlay[strings.TrimPrefix(k, "env_")] = trimmedV
+			}
+		}
+	}
+	if cfg != nil {
+		addEnvMap(cfg.Options)
+	}
+	addEnvMap(opts)
+	if account != nil {
+		for k, v := range account.Env {
+			if trimmedV := strings.TrimSpace(v); trimmedV != "" {
+				envOverlay[strings.TrimSpace(k)] = trimmedV
+			}
+		}
+	}
+	includeProcessEnv := !isManagedNonDefaultAccount(account)
+	return config.ExtractClaudeConfiguredModels(sanitized, envOverlay, includeProcessEnv)
 }
 
 func stripStrictMCPFlag(args []string) []string {

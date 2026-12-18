@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -66,9 +67,10 @@ type ClaudeIsolationProfile struct {
 	SettingsPath           string   // 脱敏投影后的 `claude-clean/settings.json` 绝对路径（passthrough 时为空）
 	BaseArgs               []string // `verdor_managed` 模式下附加的基础隔离 CLI 标志
 	InlineMCPConfigJSON    string   // 内联 `--mcp-config` JSON 字符串（仅含 `${VERDOR_MCP_TOKEN}` 占位，不含明文密钥）
-	HasEnvAuth             bool     // 是否在脱敏 settings.json 或当前进程环境变量中检测到认证凭据
-	SupportsSkillIsolation bool     // 结合探针结果后是否具备 Skill/Hooks 隔离能力
-	SupportsMCPOverride    bool     // 结合探针结果后是否具备严格 MCP 覆盖能力
+	HasEnvAuth             bool           // 是否在脱敏 settings.json 或当前进程环境变量中检测到认证凭据
+	SupportsSkillIsolation bool           // 结合探针结果后是否具备 Skill/Hooks 隔离能力
+	SupportsMCPOverride    bool           // 结合探针结果后是否具备严格 MCP 覆盖能力
+	SanitizedSettings      map[string]any // 白名单净化后的 settings.json 副本（含 model/availableModels/env，供模型选择器合并，BUG 0160）
 }
 
 // ClaudeProfileDir 返回 Claude Code 隔离配置目录 `<stateDir>/harness-profiles/claude-clean` 的路径。
@@ -157,9 +159,17 @@ func (b *IsolationProfileBuilder) BuildClaudeProfile(opts ClaudeProfileOptions) 
 
 	if mode == contracts.HarnessIsolationModePassthrough {
 		if isManagedNonDefault {
-			result.HasEnvAuth = hasClaudeAccountEnvCredentials(opts.Account) || hasClaudeCredentialsFile(result.ClaudeConfigDir)
+			sanitizedSettings, hasSettingsAuth, _ := buildSanitizedClaudeSettings(result.ClaudeConfigDir)
+			result.SanitizedSettings = sanitizedSettings
+			result.HasEnvAuth = hasSettingsAuth || hasClaudeAccountEnvCredentials(opts.Account) || hasClaudeCredentialsFile(result.ClaudeConfigDir)
 		} else {
-			result.HasEnvAuth = hasClaudeEnvCredentials(nil)
+			hostClaudeDir := ""
+			if strings.TrimSpace(b.homeDir) != "" {
+				hostClaudeDir = filepath.Join(b.homeDir, ".claude")
+			}
+			sanitizedSettings, hasSettingsAuth, _ := buildSanitizedClaudeSettings(hostClaudeDir)
+			result.SanitizedSettings = sanitizedSettings
+			result.HasEnvAuth = hasSettingsAuth || hasClaudeEnvCredentials(sanitizedSettings) || hasClaudeCredentialsFile(hostClaudeDir)
 		}
 		result.SupportsMCPOverride = opts.Probe.SupportsMCPConfig
 		return result, nil
@@ -222,6 +232,7 @@ func (b *IsolationProfileBuilder) BuildClaudeProfile(opts ClaudeProfileOptions) 
 		}
 		result.HasEnvAuth = hasSettingsAuth || hasClaudeEnvCredentials(sanitizedSettings) || hasClaudeCredentialsFile(hostClaudeDir)
 	}
+	result.SanitizedSettings = sanitizedSettings
 	settingsPath := filepath.Join(profileDir, "settings.json")
 	if err := writeSanitizedJSONFileLocked(profileDir, settingsPath, sanitizedSettings); err != nil {
 		return nil, fmt.Errorf("write claude-clean settings.json: %w", err)
@@ -256,18 +267,9 @@ var (
 	claudeProbeCacheMu sync.RWMutex
 	claudeProbeCache   = make(map[string]ClaudeIsolationProbe)
 
-	// claudeSettingsWhitelistKeys 仅允许从宿主 ~/.claude/settings.json 投影到 claude-clean 的安全键集合（research/0032）。
+	// claudeSettingsWhitelistKeys 复用 config.ClaudeSettingsWhitelistKeys，仅允许投影安全键（含 availableModels，BUG 0160）。
 	// hooks / enabledPlugins / extraKnownMarketplaces / mcpServers / statusLine / permissions 一律剥离。
-	claudeSettingsWhitelistKeys = []string{
-		"env",
-		"apiKeyHelper",
-		"awsAuthRefresh",
-		"gcpAuthRefresh",
-		"model",
-		"forceLoginMethod",
-		"forceLoginOrgUUID",
-		"cleanupPeriodDays",
-	}
+	claudeSettingsWhitelistKeys = config.ClaudeSettingsWhitelistKeys
 )
 
 func buildClaudeInlineMCPConfigJSON(mcpSpec *contracts.MCPBridgeSpec) string {

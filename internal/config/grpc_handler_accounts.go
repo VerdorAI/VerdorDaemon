@@ -274,6 +274,51 @@ func (h *ConfigServiceHandler) SetDefaultHarnessAccount(ctx context.Context, req
 	}, nil
 }
 
+// GetHarnessThirdPartyModels 读取指定外部引擎与账号的原生第三方模型与提供商配置（严格脱敏）。
+func (h *ConfigServiceHandler) GetHarnessThirdPartyModels(ctx context.Context, req *corev1.GetHarnessThirdPartyModelsRequest) (*corev1.GetHarnessThirdPartyModelsResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetProviderId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
+	}
+	tpMgr, ok := h.manager.(contracts.HarnessThirdPartyModelsManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "harness third-party models manager not supported")
+	}
+	cfg, err := tpMgr.GetHarnessThirdPartyModels(ctx, req.GetProviderId(), req.GetAccountId())
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	return &corev1.GetHarnessThirdPartyModelsResponse{Config: cfg}, nil
+}
+
+// SaveHarnessThirdPartyModels 将用户编辑后的第三方提供商与自定义模型双向写回原生配置，
+// 并精准驱逐目标账号的预热缓存与连接桶，使模型选择器与后续会话立即生效。
+func (h *ConfigServiceHandler) SaveHarnessThirdPartyModels(ctx context.Context, req *corev1.SaveHarnessThirdPartyModelsRequest) (*corev1.SaveHarnessThirdPartyModelsResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetProviderId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
+	}
+	if err := h.checkRemoteHostMutationAllowed(ctx, "remote harness third-party model modification is disabled by host settings"); err != nil {
+		return nil, err
+	}
+	tpMgr, ok := h.manager.(contracts.HarnessThirdPartyModelsManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "harness third-party models manager not supported")
+	}
+	updated, err := tpMgr.SaveHarnessThirdPartyModels(ctx, req)
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	pid := normalizeThirdPartyModelsProviderID(req.GetProviderId())
+	aid := contracts.NormalizeAccountID(req.GetAccountId())
+	h.notifyAccountMutated(pid, aid)
+	return &corev1.SaveHarnessThirdPartyModelsResponse{Config: updated}, nil
+}
+
 // ==============================
 // 私有账号摘要构造与失效通知助手
 // ==============================

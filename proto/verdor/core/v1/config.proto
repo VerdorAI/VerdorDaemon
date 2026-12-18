@@ -37,6 +37,8 @@ service ConfigService {
   rpc UpdateHarnessAccount(UpdateHarnessAccountRequest) returns (UpdateHarnessAccountResponse);
   rpc DeleteHarnessAccount(DeleteHarnessAccountRequest) returns (DeleteHarnessAccountResponse);
   rpc SetDefaultHarnessAccount(SetDefaultHarnessAccountRequest) returns (SetDefaultHarnessAccountResponse);
+  rpc GetHarnessThirdPartyModels(GetHarnessThirdPartyModelsRequest) returns (GetHarnessThirdPartyModelsResponse);
+  rpc SaveHarnessThirdPartyModels(SaveHarnessThirdPartyModelsRequest) returns (SaveHarnessThirdPartyModelsResponse);
 }
 
 message ModelCostConfig {
@@ -604,4 +606,76 @@ message SetDefaultHarnessAccountRequest {
 message SetDefaultHarnessAccountResponse {
   string provider_id = 1;
   string default_account_id = 2;
+}
+
+message GetHarnessThirdPartyModelsRequest {
+  string provider_id = 1;
+  string account_id = 2;
+}
+
+message HarnessThirdPartyProviderEntry {
+  string id = 1;
+  string display_name = 2;
+  string base_url = 3;
+  string env_key = 4;
+  string wire_api = 5;
+  bool requires_openai_auth = 6;
+  bool has_inline_token = 7;
+  string inline_token_hint = 8;
+  string inline_token = 9;
+  bool clear_inline_token = 10;
+}
+
+message HarnessThirdPartyModelEntry {
+  string model_id = 1;
+  string display_name = 2;
+  string provider_id = 3;
+  string profile_name = 4;
+  bool is_default = 5;
+  string reasoning_effort = 6;
+  string description = 7;
+}
+
+message ClaudeModelSlotOverrides {
+  string sonnet_model = 1;
+  string opus_model = 2;
+  string haiku_model = 3;
+  string small_fast_model = 4;
+  string custom_model_option = 5;
+  string custom_model_option_name = 6;
+}
+
+message HarnessThirdPartyModelsConfig {
+  string provider_id = 1;
+  string account_id = 2;
+  bool supported = 3;
+  string config_path = 4;
+  bool config_exists = 5;
+  string active_provider_id = 6;
+  string default_model = 7;
+  repeated HarnessThirdPartyProviderEntry providers = 8;
+  repeated HarnessThirdPartyModelEntry models = 9;
+  ClaudeModelSlotOverrides claude_slots = 10;
+  string auth_token_env_key = 11;
+  bool read_only = 12;
+  string warning = 13;
+}
+
+message GetHarnessThirdPartyModelsResponse {
+  HarnessThirdPartyModelsConfig config = 1;
+}
+
+message SaveHarnessThirdPartyModelsRequest {
+  string provider_id = 1;
+  string account_id = 2;
+  string active_provider_id = 3;
+  string default_model = 4;
+  repeated HarnessThirdPartyProviderEntry providers = 5;
+  repeated HarnessThirdPartyModelEntry models = 6;
+  ClaudeModelSlotOverrides claude_slots = 7;
+  string auth_token_env_key = 8;
+}
+
+message SaveHarnessThirdPartyModelsResponse {
+  HarnessThirdPartyModelsConfig config = 1;
 }

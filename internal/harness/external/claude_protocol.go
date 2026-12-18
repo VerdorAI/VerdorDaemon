@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
 )
@@ -366,10 +367,79 @@ func buildClaudeConfigOptions(
 	currentThought string,
 	currentMode string,
 ) []*corev1.SessionConfigOption {
+	return buildClaudeConfigOptionsWithConfigured(initRes, nil, "", currentModel, currentThought, currentMode)
+}
+
+func buildClaudeConfigOptionsWithConfigured(
+	initRes *claudeInitializeResult,
+	configuredModels []config.ClaudeConfiguredModel,
+	configuredDefaultModel string,
+	currentModel string,
+	currentThought string,
+	currentMode string,
+) []*corev1.SessionConfigOption {
 	var opts []*corev1.SessionConfigOption
+
+	currentModel = strings.TrimSpace(currentModel)
+	configuredDefaultModel = strings.TrimSpace(configuredDefaultModel)
+
+	builtinValues := make(map[string]struct{})
+	if initRes != nil {
+		for idx := range initRes.Models {
+			m := &initRes.Models[idx]
+			if v := strings.TrimSpace(m.Value); v != "" {
+				builtinValues[strings.ToLower(v)] = struct{}{}
+			}
+			if r := strings.TrimSpace(m.ResolvedModel); r != "" {
+				builtinValues[strings.ToLower(r)] = struct{}{}
+			}
+		}
+	}
+
+	var customChoices []*corev1.SessionConfigChoice
+	seenCustom := make(map[string]struct{}, len(configuredModels))
+	for _, cm := range configuredModels {
+		mid := strings.TrimSpace(cm.ModelID)
+		if mid == "" {
+			continue
+		}
+		low := strings.ToLower(mid)
+		if _, dup := seenCustom[low]; dup {
+			continue
+		}
+		seenCustom[low] = struct{}{}
+		if _, inBuiltin := builtinValues[low]; inBuiltin {
+			continue
+		}
+		label := strings.TrimSpace(cm.DisplayName)
+		if label == "" {
+			label = mid
+		}
+		desc := strings.TrimSpace(cm.Description)
+		if desc == "" {
+			desc = "配置文件自定义模型"
+		}
+		customChoices = append(customChoices, &corev1.SessionConfigChoice{
+			Value:       mid,
+			Label:       label,
+			Description: desc,
+			Group:       "自定义配置",
+		})
+	}
+
+	if currentModel == "" && configuredDefaultModel != "" {
+		currentModel = configuredDefaultModel
+	}
 
 	var modelChoices []*corev1.SessionConfigChoice
 	var activeModelEntry *claudeModelCatalogEntry
+	hasCustom := len(customChoices) > 0
+	addedValues := make(map[string]struct{}, len(customChoices)+8)
+	for _, ch := range customChoices {
+		modelChoices = append(modelChoices, ch)
+		addedValues[strings.ToLower(ch.Value)] = struct{}{}
+	}
+
 	if initRes != nil {
 		for idx := range initRes.Models {
 			m := &initRes.Models[idx]
@@ -381,23 +451,26 @@ func buildClaudeConfigOptions(
 			if label == "" {
 				label = val
 			}
-			var efforts []string
-			for _, ef := range m.SupportedEffortLevels {
-				if t := strings.TrimSpace(ef); t != "" {
-					efforts = append(efforts, t)
+			low := strings.ToLower(val)
+			if _, exists := addedValues[low]; !exists {
+				group := ""
+				if hasCustom {
+					group = "Anthropic 内置"
 				}
+				modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
+					Value:       val,
+					Label:       label,
+					Description: strings.TrimSpace(m.Description),
+					Group:       group,
+				})
+				addedValues[low] = struct{}{}
 			}
-			modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
-				Value:       val,
-				Label:       label,
-				Description: strings.TrimSpace(m.Description),
-			})
 			if activeModelEntry == nil && currentModel != "" &&
 				(strings.EqualFold(val, currentModel) || strings.EqualFold(m.ResolvedModel, currentModel)) {
 				activeModelEntry = m
 			}
 		}
-		if activeModelEntry == nil && len(initRes.Models) > 0 {
+		if activeModelEntry == nil && currentModel == "" && len(initRes.Models) > 0 {
 			activeModelEntry = &initRes.Models[0]
 		}
 	}
