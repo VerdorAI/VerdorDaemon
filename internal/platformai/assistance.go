@@ -188,11 +188,12 @@ type VisibleTurn struct {
 	Assistant string `json:"assistant"`
 }
 
-// Recap 仅含模型可读写的三栏内容，不含业务定位、版本或时间戳。
+// Recap 仅含模型可读写的对话回顾内容（当前状况 done 与下一步 next），不含业务定位、版本或时间戳；
+// Blockers 字段保留为空切片以兼容既有 Proto/JSON 协议，不再向模型请求或展示阻塞栏。
 type Recap struct {
 	Done     []string `json:"done"`
 	Next     []string `json:"next"`
-	Blockers []string `json:"blockers"`
+	Blockers []string `json:"blockers,omitempty"`
 }
 
 func (r Recap) size() (int, bool) {
@@ -241,7 +242,7 @@ func (a *Assistance) GenerateSessionRecapWithTrigger(ctx context.Context, previo
 	raw, err := a.generateWithOptions(ctx, FeatureSessionRecap, struct {
 		Previous *Recap        `json:"previous,omitempty"`
 		Turns    []VisibleTurn `json:"turns"`
-	}{previous, turns}, `根据对话事实总结三栏：done 为已完成事项、已回答问题或已确认信息（计划不得视为完成）；next 为待处理的后续步骤或等待用户确认的方向；blockers 为明确存在的阻碍或风险。即使对话较简短或属于日常问答，也应基于已有问答尽量提炼至少 1 条简洁的 done 或 next 概览；确无对应项再填 []。只返回 JSON {"done":[],"next":[],"blockers":[]}，各栏至多3条字符串，每条不超过100字。`, 512, 20*time.Second, true, trigger)
+	}{previous, turns}, `根据对话事实总结两栏：done 为当前状况（已完成事项、当前进展或已确认结论，计划不得视为已完成）；next 为下一步（待处理的后续步骤或等待用户确认的方向）。不需要总结阻塞或风险。即使对话较简短或属于日常问答，也应基于已有问答尽量提炼至少 1 条简洁的 done 或 next 概览；确无对应项再填 []。只返回 JSON {"done":[],"next":[]}，各栏至多3条字符串，每条不超过100字。`, 512, 20*time.Second, true, trigger)
 	if err != nil {
 		return Recap{}, err
 	}
@@ -305,5 +306,7 @@ func parseRecap(raw string) (Recap, error) {
 	if _, ok := result.size(); !ok {
 		return Recap{}, errGeneration
 	}
+	// 对话回顾已收口为「当前状况（done）」与「下一步（next）」两栏，兼容解析可选旧键后统一清空 blockers。
+	result.Blockers = []string{}
 	return result, nil
 }

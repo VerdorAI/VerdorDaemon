@@ -483,8 +483,8 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 		s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
 		return recapGenerateResult{disabled: true}
 	}
-	if err == nil && ctx.Err() == nil && len(result.Done)+len(result.Next)+len(result.Blockers) == 0 {
-		// 简短寒暄或尚无实质推进时模型可能合法返回三空数组；后台自动回顾优雅跳过而非弹出红色错误条。
+	if err == nil && ctx.Err() == nil && len(result.Done)+len(result.Next) == 0 {
+		// 简短寒暄或尚无实质推进时模型可能合法返回两栏皆空；后台自动回顾优雅跳过而非弹出红色错误条。
 		slog.Info("session recap skipped empty output", "session_id", id, "trigger", "auto")
 		if s.recordSkip != nil {
 			s.recordSkip("auto", "empty_recap", "本轮对话暂无可提炼的进展要点")
@@ -517,7 +517,7 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 		Partial:         partial || dropped > input.Previous.GetThroughSeq(),
 		Done:            result.Done,
 		Next:            result.Next,
-		Blockers:        result.Blockers,
+		Blockers:        nil,
 	}
 	saved, saveErr := s.store.SaveSessionRecap(ctx, id, input.Generation, recap)
 	if saveErr == nil && saved {
@@ -678,7 +678,7 @@ func (s *recapScheduler) runManualRefresh(
 		s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
 		return nil, nil, status.Error(codes.FailedPrecondition, "session recap capability is disabled or model is not ready")
 	}
-	if err != nil || runCtx.Err() != nil || len(result.Done)+len(result.Next)+len(result.Blockers) == 0 {
+	if err != nil || runCtx.Err() != nil || len(result.Done)+len(result.Next) == 0 {
 		code, msg := classifyRecapError(err, runCtx.Err())
 		emptyOutput := err == nil && runCtx.Err() == nil
 		if emptyOutput {
@@ -711,7 +711,7 @@ func (s *recapScheduler) runManualRefresh(
 		Partial:         input.Partial || matPartial,
 		Done:            result.Done,
 		Next:            result.Next,
-		Blockers:        result.Blockers,
+		Blockers:        nil,
 	}
 	saved, saveErr := refreshStore.SaveManualSessionRecap(runCtx, id, input.Generation, recap)
 	if saveErr != nil {
@@ -846,8 +846,8 @@ func recapMaterial(input *contracts.SessionRecapInput) (*platformai.Recap, []pla
 	remaining := 8000
 	var previous *platformai.Recap
 	if p := input.Previous; p != nil {
-		previous = &platformai.Recap{Done: p.Done, Next: p.Next, Blockers: p.Blockers}
-		for _, list := range [][]string{p.Done, p.Next, p.Blockers} {
+		previous = &platformai.Recap{Done: p.Done, Next: p.Next}
+		for _, list := range [][]string{p.Done, p.Next} {
 			for _, item := range list {
 				remaining -= utf8.RuneCountInString(item)
 			}

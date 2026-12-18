@@ -219,8 +219,11 @@ func TestAssistanceValidation(t *testing.T) {
 			t.Fatal(bad)
 		}
 	}
-	// 验证 Markdown 代码围栏、缺省空键与 null 数组容错。
-	if got, err := parseRecap("```json\n{\"done\":[\"完成A\"],\"next\":null}\n```"); err != nil || len(got.Done) != 1 || got.Done[0] != "完成A" || got.Next == nil || got.Blockers == nil {
+	// 验证 Markdown 代码围栏、两栏输出、缺省空键、null 数组容错及旧 blockers 归零归一化。
+	if got, err := parseRecap("```json\n{\"done\":[\"完成A\"],\"next\":null}\n```"); err != nil || len(got.Done) != 1 || got.Done[0] != "完成A" || got.Next == nil || got.Blockers == nil || len(got.Blockers) != 0 {
 		t.Fatalf("expected fenced recap parsed cleanly, got %+v err=%v", got, err)
+	}
+	if got, err := parseRecap(`{"done":["当前进展"],"next":["继续排查"],"blockers":["旧阻塞条目"]}`); err != nil || len(got.Done) != 1 || len(got.Next) != 1 || len(got.Blockers) != 0 {
+		t.Fatalf("expected blockers normalized away, got %+v err=%v", got, err)
 	}
 }
