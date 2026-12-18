@@ -16,10 +16,16 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+type memRecapEntry struct {
+	generation uint64
+	recap      *corev1.SessionRecap
+}
+
 // memStore 为内部单测提供基于互斥锁的内存态 [contracts.Store] 替身，模拟原子序列号与审批仲裁。
 type memStore struct {
 	mu             sync.Mutex
 	sessions       map[string]*contracts.SessionRecord
+	recaps         map[string]*memRecapEntry
 	pendingPurges  []contracts.PendingExternalPurge
 	events         map[string][]*contracts.StoredEvent
 	messages       map[string][]*contracts.StoredMessage
@@ -36,6 +42,7 @@ type memStore struct {
 func newMemStore() *memStore {
 	return &memStore{
 		sessions:      make(map[string]*contracts.SessionRecord),
+		recaps:        make(map[string]*memRecapEntry),
 		events:        make(map[string][]*contracts.StoredEvent),
 		messages:      make(map[string][]*contracts.StoredMessage),
 		approvals:     make(map[string]*contracts.ApprovalRecord),
@@ -149,7 +156,13 @@ func (s *memStore) UpdateSessionMeta(_ context.Context, rec *contracts.SessionRe
 	defer s.mu.Unlock()
 	cp := *rec
 	if prev := s.sessions[rec.SessionID]; prev != nil {
-		cp.Title, cp.TitleSource, cp.UserRenamed = prev.Title, prev.TitleSource, prev.UserRenamed
+		cp.Title = prev.Title
+		cp.TitleSource = prev.TitleSource
+		cp.UserRenamed = prev.UserRenamed
+		cp.TitleIsPreview = prev.TitleIsPreview
+		cp.AutoTagState = prev.AutoTagState
+		cp.CompactedThroughSeq = prev.CompactedThroughSeq
+		cp.CompactionSummary = prev.CompactionSummary
 	}
 	s.sessions[rec.SessionID] = &cp
 	return nil
@@ -168,6 +181,7 @@ func (s *memStore) DeleteSessionWithPurges(_ context.Context, sessionID string, 
 	}
 	s.pendingPurges = append(s.pendingPurges, purges...)
 	delete(s.sessions, sessionID)
+	delete(s.recaps, sessionID)
 	delete(s.events, sessionID)
 	delete(s.messages, sessionID)
 	for id, a := range s.approvals {
@@ -327,7 +341,12 @@ func (s *memStore) GetSnapshotDataWindow(_ context.Context, sessionID string, re
 	}
 	hasActiveTurn := rec.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING && rec.ActiveTurnID != ""
 	extSubagents, availCmds := s.loadRuntimeSnapshotsLocked(sessionID, hasActiveTurn)
+	var recapCopy *corev1.SessionRecap
+	if entry := s.recaps[sessionID]; entry != nil && entry.recap != nil {
+		recapCopy = proto.Clone(entry.recap).(*corev1.SessionRecap)
+	}
 	return &contracts.SessionSnapshotData{
+		Recap:             recapCopy,
 		Session:           s.hydrateSessionLocked(rec),
 		LatestSeq:         rec.LatestSeq,
 		Messages:          msgs,
@@ -885,11 +904,22 @@ func (s *memStore) UpdateSessionBasicMetadata(_ context.Context, sessionID strin
 	}
 	if upd.Title != nil {
 		source := upd.EffectiveTitleSource()
-		if source.IsAutomatic() && (rec.UserRenamed || rec.TitleSource != contracts.SessionTitleSourceDefault || rec.Title != upd.ExpectedTitle) {
-			return contracts.ErrPreconditionFailed
+		if source.IsAutomatic() {
+			if source == contracts.SessionTitleSourceBamboo {
+				if rec.UserRenamed ||
+					(rec.TitleSource != contracts.SessionTitleSourceDefault && rec.TitleSource != contracts.SessionTitleSourceHarness) ||
+					(rec.Title != upd.ExpectedTitle && !rec.TitleIsPreview) {
+					return contracts.ErrPreconditionFailed
+				}
+			} else {
+				if rec.UserRenamed || rec.TitleSource != contracts.SessionTitleSourceDefault || rec.Title != upd.ExpectedTitle {
+					return contracts.ErrPreconditionFailed
+				}
+			}
 		}
 		rec.Title = strings.TrimSpace(*upd.Title)
 		rec.TitleSource = source
+		rec.TitleIsPreview = false
 	}
 	if upd.Pinned != nil {
 		rec.Pinned = *upd.Pinned
@@ -1296,5 +1326,169 @@ func (s *memStore) CompleteExternalPurge(_ context.Context, _ string) error {
 }
 
 func (s *memStore) RescheduleExternalPurge(_ context.Context, _ string, _ int, _ int64, _ string) error {
+	return nil
+}
+
+func (s *memStore) LoadLatestSessionRecapInput(_ context.Context, sessionID string, maxTurns int) (*contracts.SessionRecapManualInput, error) {
+	if maxTurns <= 0 || maxTurns > 6 {
+		maxTurns = 6
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok {
+		return nil, contracts.ErrNotFound
+	}
+	if rec.ParentSessionID != "" || rec.SubSessionDepth != 0 {
+		return nil, contracts.ErrPreconditionFailed
+	}
+	var gen uint64
+	var prev *corev1.SessionRecap
+	if entry := s.recaps[sessionID]; entry != nil {
+		gen = entry.generation
+		if entry.recap != nil {
+			prev = proto.Clone(entry.recap).(*corev1.SessionRecap)
+		}
+	}
+	msgs := s.messages[sessionID]
+	var assistants []*contracts.StoredMessage
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m != nil && m.Role == corev1.MessageRole_MESSAGE_ROLE_ASSISTANT && contracts.RecapText(m) != "" {
+			assistants = append(assistants, m)
+			if len(assistants) > maxTurns {
+				break
+			}
+		}
+	}
+	if len(assistants) == 0 {
+		return &contracts.SessionRecapManualInput{Generation: gen, Previous: prev}, nil
+	}
+	partial := false
+	if len(assistants) > maxTurns {
+		partial = true
+		assistants = assistants[:maxTurns]
+	}
+	for i, j := 0, len(assistants)-1; i < j; i, j = i+1, j-1 {
+		assistants[i], assistants[j] = assistants[j], assistants[i]
+	}
+	turns := make([]contracts.RecapTurn, 0, len(assistants))
+	for _, aMsg := range assistants {
+		userText := ""
+		for i := len(msgs) - 1; i >= 0; i-- {
+			uMsg := msgs[i]
+			if uMsg != nil && uMsg.Role == corev1.MessageRole_MESSAGE_ROLE_USER && uMsg.TurnID == aMsg.TurnID && uMsg.Seq < aMsg.Seq {
+				userText = contracts.RecapText(uMsg)
+				break
+			}
+		}
+		turns = append(turns, contracts.RecapTurn{
+			User:      userText,
+			Assistant: contracts.RecapText(aMsg),
+		})
+	}
+	last := assistants[len(assistants)-1]
+	return &contracts.SessionRecapManualInput{
+		Generation:   gen,
+		LatestTurnID: last.TurnID,
+		LatestSeq:    last.Seq,
+		Previous:     prev,
+		Turns:        turns,
+		Partial:      partial,
+	}, nil
+}
+
+func (s *memStore) SaveManualSessionRecap(_ context.Context, sessionID string, generation uint64, recap *corev1.SessionRecap) (bool, error) {
+	if recap.GetThroughSeq() == 0 || recap.GetThroughTurnId() == "" {
+		return false, contracts.ErrInvalidArgument
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok || rec.ParentSessionID != "" || rec.SubSessionDepth != 0 {
+		return false, nil
+	}
+	if s.recaps == nil {
+		s.recaps = make(map[string]*memRecapEntry)
+	}
+	entry := s.recaps[sessionID]
+	if entry == nil {
+		if generation != 0 {
+			return false, nil
+		}
+		entry = &memRecapEntry{}
+		s.recaps[sessionID] = entry
+	} else if entry.generation != generation {
+		return false, nil
+	}
+	entry.recap = proto.Clone(recap).(*corev1.SessionRecap)
+	return true, nil
+}
+
+func (s *memStore) LoadRecentVisibleTurns(_ context.Context, sessionID string, maxTurns int) ([]contracts.RecapTurn, error) {
+	if maxTurns <= 0 {
+		maxTurns = 3
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	msgs := s.messages[sessionID]
+	var turns []contracts.RecapTurn
+	turnIdx := make(map[string]int)
+	for _, m := range msgs {
+		if m == nil || (m.Role != corev1.MessageRole_MESSAGE_ROLE_USER && m.Role != corev1.MessageRole_MESSAGE_ROLE_ASSISTANT) {
+			continue
+		}
+		text := contracts.RecapText(m)
+		if text == "" {
+			continue
+		}
+		key := m.TurnID
+		if key == "" {
+			key = m.MessageID
+		}
+		idx, ok := turnIdx[key]
+		if !ok {
+			idx = len(turns)
+			turnIdx[key] = idx
+			turns = append(turns, contracts.RecapTurn{})
+		}
+		if m.Role == corev1.MessageRole_MESSAGE_ROLE_USER {
+			if turns[idx].User == "" {
+				turns[idx].User = text
+			}
+		} else {
+			if turns[idx].Assistant == "" {
+				turns[idx].Assistant = text
+			} else {
+				turns[idx].Assistant += "\n" + text
+			}
+		}
+	}
+	if len(turns) > maxTurns {
+		turns = turns[len(turns)-maxTurns:]
+	}
+	return turns, nil
+}
+
+func (s *memStore) UpdateSessionCompaction(_ context.Context, sessionID string, compactedThroughSeq uint64, summary string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok {
+		return contracts.ErrNotFound
+	}
+	rec.CompactedThroughSeq = compactedThroughSeq
+	rec.CompactionSummary = summary
+	return nil
+}
+
+func (s *memStore) SetSessionAutoTagState(_ context.Context, sessionID string, state int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok {
+		return contracts.ErrNotFound
+	}
+	rec.AutoTagState = state
 	return nil
 }

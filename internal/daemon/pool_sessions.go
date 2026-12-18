@@ -567,6 +567,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		SpawnedBySessionID:   spawnedByID,
 		HandoverToUser:       req.GetHandoverToUserAfterFirstTurn(),
 		Title:                title,
+		TitleIsPreview:       req.GetTitleIsPreview(),
 		WorkspaceRoot:       wsCtx.wsRoot,
 		EffectiveCWD:        wsCtx.effectiveCWD,
 		WorktreePath:        wsCtx.wtPath,
@@ -634,6 +635,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
 		InitialMCPToken:               initialMCPToken,
 		recaps:                        p.recaps,
+		autoTagger:                    p.autoTagger,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		OnComputerTurnEnded:           p.revokeComputerTurn,
 		OnIssueAutonomousComputerTurn: p.issueAutonomousComputerTurn,
@@ -887,9 +889,16 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		}
 	}
 
+	recapStatus := p.recaps.Status(req.GetSessionId(), snap.Recap != nil)
+	if recapStatus.GetState() == corev1.SessionRecapState_SESSION_RECAP_STATE_READY &&
+		recapStatus.GetUpdatedUnixMs() == 0 && snap.Recap != nil {
+		recapStatus.UpdatedUnixMs = snap.Recap.GetGeneratedUnixMs()
+	}
+
 	return &corev1.GetSessionSnapshotResponse{
 		DeliveryQueue:       p.deliverySnapshot(snap),
 		Recap:               snap.Recap,
+		RecapStatus:         recapStatus,
 		Session:             sessionSummary,
 		LatestSeq:           snap.LatestSeq,
 		Messages:            msgs,
@@ -1310,7 +1319,8 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		if err != nil {
 			return killedTasks, worktreeRemoved, mapDomainError(err)
 		}
-		p.recaps.cancelPending(sessionID, true)
+		p.recaps.deleteSession(sessionID)
+		p.autoTagger.cancel(sessionID)
 		if len(purges) != 0 {
 			p.finishSessionPurges(ctx, fast, live, purges, result)
 		}

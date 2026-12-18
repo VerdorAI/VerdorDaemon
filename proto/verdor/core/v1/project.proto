@@ -11,6 +11,7 @@ service ProjectService {
   rpc ListRegisteredRepos(ListRegisteredReposRequest) returns (ListRegisteredReposResponse);
   rpc UpdateRegisteredRepo(UpdateRegisteredRepoRequest) returns (UpdateRegisteredRepoResponse);
   rpc SuggestRepoName(SuggestRepoNameRequest) returns (SuggestRepoNameResponse);
+  rpc SuggestRepoDescription(SuggestRepoDescriptionRequest) returns (SuggestRepoDescriptionResponse);
   rpc ApplyRepoName(ApplyRepoNameRequest) returns (ApplyRepoNameResponse);
   rpc UnregisterRepo(UnregisterRepoRequest) returns (UnregisterRepoResponse);
 
@@ -284,4 +285,13 @@ message TranslatedPathEntry {
 
 message TranslateProjectPathsResponse {
   repeated TranslatedPathEntry entries = 1;
+}
+
+message SuggestRepoDescriptionRequest {
+  string repo_id = 1;
+}
+
+message SuggestRepoDescriptionResponse {
+  string suggested_description = 1;
+  uint64 revision = 2;
 }

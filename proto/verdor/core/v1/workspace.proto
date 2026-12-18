@@ -23,6 +23,7 @@ service WorkspaceService {
   rpc StageWorkspaceFiles(StageWorkspaceFilesRequest) returns (StageWorkspaceFilesResponse);
   rpc DiscardWorkspaceFiles(DiscardWorkspaceFilesRequest) returns (DiscardWorkspaceFilesResponse);
   rpc CommitWorkspaceChanges(CommitWorkspaceChangesRequest) returns (CommitWorkspaceChangesResponse);
+  rpc SuggestCommitMessage(SuggestCommitMessageRequest) returns (SuggestCommitMessageResponse);
   rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);
   rpc ReadWorkspaceFile(ReadWorkspaceFileRequest) returns (ReadWorkspaceFileResponse);
   rpc WriteWorkspaceFile(WriteWorkspaceFileRequest) returns (WriteWorkspaceFileResponse);
@@ -362,4 +363,21 @@ message WatchWorkspaceDirsResponse {
   bool truncated = 2;
   // Canonical root used by WorkspaceFsChangedNotice and workspace-scoped tasks.
   string workspace_root = 3;
+}
+
+message SuggestCommitMessageRequest {
+  string workspace_root = 1;
+  string project_id = 2;
+  string mount_id = 3;
+  string locale = 4;
+  string prefer_source = 5;
+}
+
+message SuggestCommitMessageResponse {
+  bool ok = 1;
+  string source = 2;
+  string provider_label = 3;
+  string subject = 4;
+  string body = 5;
+  string error_message = 6;
 }

@@ -838,6 +838,28 @@ CREATE INDEX IF NOT EXISTS idx_session_right_sides_updated
 				`ALTER TABLE sessions ADD COLUMN title_source INTEGER NOT NULL DEFAULT 0 CHECK (title_source IN (0, 1, 2, 3))`)
 		},
 	},
+	{
+		version: 26,
+		name:    "platform_ai_capabilities_unification",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			cols := []struct {
+				name string
+				ddl  string
+			}{
+				{"title_is_preview", `ALTER TABLE sessions ADD COLUMN title_is_preview INTEGER NOT NULL DEFAULT 0 CHECK (title_is_preview IN (0, 1))`},
+				{"compacted_through_seq", `ALTER TABLE sessions ADD COLUMN compacted_through_seq INTEGER NOT NULL DEFAULT 0`},
+				{"compaction_summary", `ALTER TABLE sessions ADD COLUMN compaction_summary TEXT NOT NULL DEFAULT ''`},
+				{"auto_tag_state", `ALTER TABLE sessions ADD COLUMN auto_tag_state INTEGER NOT NULL DEFAULT 0 CHECK (auto_tag_state IN (0, 1, 2))`},
+			}
+			for _, col := range cols {
+				if err := ensureTableColumn(ctx, tx, "sessions", col.name, col.ddl); err != nil {
+					return err
+				}
+			}
+			_, err := tx.ExecContext(ctx, sessionRecapTriggerAllHarnessesSQL)
+			return err
+		},
+	},
 }
 
 // ==============================

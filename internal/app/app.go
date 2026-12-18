@@ -495,6 +495,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	poolOpts = append(poolOpts,
 		daemon.WithTitleSuggester(platformRunner),
 		daemon.WithSessionRecap(platformRunner),
+		daemon.WithAutoTagger(platformRunner),
 		daemon.WithRepoRenameProposals(platformRunner),
 		daemon.WithContinuationSummarizer(platformRunner),
 	)
@@ -577,6 +578,11 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}, poolOpts...)
 	r.mcpToolAdapter = daemon.NewDaemonMCPToolAdapter(r.corePool)
 	if reg, ok := r.deps.Harnesses.(*harness.Registry); ok && reg != nil {
+		if drv, ok := reg.DriverByProviderID("bamboo"); ok {
+			if bDrv, ok := drv.(*bamboo.Driver); ok && bDrv != nil {
+				bDrv.WithHistoryStore(r.deps.Store).WithPlatformRunner(platformRunner)
+			}
+		}
 		reg.SetAuthTerminalRunner(bg)
 		reg.SetAuthProvider(external.NewACPAuthCoordinator(external.ACPAuthCoordinatorOptions{
 			Registry:     reg,
@@ -596,7 +602,8 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 
 	wsServer := r.deps.WorkspaceServer
 	if wsServer == nil {
-		wsServer = daemon.NewWorkspaceServer(r.deps.Workspace, r.corePool)
+		wsServer = daemon.NewWorkspaceServer(r.deps.Workspace, r.corePool).
+			WithCommitAssist(platformRunner)
 	}
 	modelCatalog := r.deps.ModelCatalog
 	if modelCatalog == nil {
@@ -655,7 +662,8 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	cfgServer := r.deps.ConfigServer
 	if cfgServer == nil {
 		handler := config.NewConfigServiceHandler(r.deps.Config, r.deps.Store).
-			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral)
+			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral).
+			WithPlatformAIHook(platformRunner)
 		var configNoticeRev atomic.Uint64
 		publishConfigChanged := func(scope string) {
 			if r.noticeBus != nil {
@@ -781,6 +789,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			})
 		}
 		r.corePool.SetPluginRuntime(broker)
+		if wsImpl, ok := wsServer.(*daemon.WorkspaceServer); ok && wsImpl != nil {
+			wsImpl.WithPluginCommitSuggester(broker.SuggestPluginCommitMessage)
+		}
 		previewSvc := preview.NewService(
 			preview.WithPluginResolver(broker),
 			preview.WithCookieProvider(browserMgr),
@@ -1013,6 +1024,26 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 		}
 		if r.mcpToolAdapter != nil {
 			r.mcpToolAdapter.SetTagToolRouter(tagProv)
+		}
+	}
+
+	if r.corePool != nil {
+		repoRenameProv, rrErr := mcpbridge.NewRepoRenameToolProvider(
+			r.corePool.CanProposeRepoRename,
+			r.corePool.ProposeRepoRename,
+		)
+		if rrErr != nil {
+			return nil, nil, rrErr
+		}
+		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
+			Name:     "repo_rename",
+			Provider: repoRenameProv,
+			Executor: repoRenameProv,
+		}); err != nil {
+			return nil, nil, err
+		}
+		if r.mcpToolAdapter != nil {
+			r.mcpToolAdapter.SetRepoRenameToolRouter(repoRenameProv)
 		}
 	}
 

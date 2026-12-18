@@ -13,55 +13,33 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 )
 
-// 每个任务独立持有投递时授权，不缓存 Runner 的调用结果或明文凭据。
-type repoJob interface {
-	Valid(context.Context) bool
-	SuggestProjectName(context.Context, string, []string, string) (string, error)
-	GenerateProjectDescription(context.Context, string, []string, string) (string, error)
-}
+// ==============================
+// 导出项目命名与简介辅助能力接口
+// ==============================
 
-type repoAssistance struct {
-	lifetime         context.Context
-	rename, describe func(context.Context) (repoJob, error)
-	publish          func(string, bool)
-}
+// 编译期契约一致性断言。
+var (
+	_ contracts.RepoNaming               = (*Manager)(nil)
+	_ contracts.RepoDescriptionSuggester = (*Manager)(nil)
+)
 
-// SetRepoAssistance 在启动阶段、开放 RPC 前注入 Bamboo 项目能力和守护进程生命周期。
+// SetRepoAssistance 在启动阶段、开放 RPC 前注入平台高阶项目能力执行器与守护进程生命周期。
+// 当 runner 或 ctx 为 nil 时禁用项目命名与简介辅助能力。
 func (m *Manager) SetRepoAssistance(ctx context.Context, runner *platformai.Runner, publish func(string, bool)) {
 	if runner == nil || ctx == nil {
 		m.assistance = nil
 		return
 	}
 	m.assistance = &repoAssistance{
-		lifetime: ctx, publish: publish,
+		lifetime: ctx,
+		publish:  publish,
 		rename:   func(c context.Context) (repoJob, error) { return runner.PrepareProjectRename(c) },
 		describe: func(c context.Context) (repoJob, error) { return runner.PrepareProjectDescription(c) },
+		record:   runner.RecordActivity,
 	}
 }
 
-func validRepoText(text string, limit int) bool {
-	clean := strings.TrimSpace(text)
-	if clean == "" || clean == "." || clean == ".." || !utf8.ValidString(text) || utf8.RuneCountInString(clean) > limit || strings.ContainsAny(text, "/\\`<>|") {
-		return false
-	}
-	if strings.Contains(strings.ToLower(text), "ignore previous") || strings.Contains(text, "忽略以上") {
-		return false
-	}
-	return !strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) })
-}
-
-// validManualRepoText 兼容旧表单的「前端 / 后端」分隔符，仍拒绝路径和多行输入。
-func validManualRepoText(text string, limit int) bool {
-	return validRepoText(strings.ReplaceAll(text, " / ", " · "), limit)
-}
-
-func validRepoDescription(text string) bool {
-	return strings.TrimSpace(text) == "" || validManualRepoText(text, 160)
-}
-
-var errRepoAssistanceDisabled = fmt.Errorf("%w: project assistance unavailable", contracts.ErrPreconditionFailed)
-
-// SuggestRepoName 只将已登记的展示元数据交给无工具模型；建议绑定读取时的版本。
+// SuggestRepoName 只将已登记的展示元数据交给无工具模型生成候选展示名，返回候选名与读取时的版本，不直接写库（design/0053）。
 func (m *Manager) SuggestRepoName(ctx context.Context, id string) (string, uint64, error) {
 	if strings.TrimSpace(id) == "" {
 		return "", 0, contracts.ErrInvalidArgument
@@ -87,7 +65,52 @@ func (m *Manager) SuggestRepoName(ctx context.Context, id string) (string, uint6
 	return strings.TrimSpace(name), rec.Revision, nil
 }
 
-// ApplyRepoName 按用户确认版本应用可编辑名称，不再次调用模型。
+// SuggestRepoDescription 按需读取已登记项目的脱敏 README 或根目录清单元数据并生成单行用途简介建议。
+//
+// 该方法严格只读，不直接写库，仅返回候选简介（不超过 160 字）与读取时的仓库版本供前端确认后保存；
+// 若未开启能力、未找到可用 README/清单元数据或模型输出不合规，返回包装了 [contracts.ErrPreconditionFailed]
+// 的错误，并在无可用材料时向调用台账记录脱敏跳过状态（design/0067 §3.7）。
+func (m *Manager) SuggestRepoDescription(ctx context.Context, id string) (string, uint64, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", 0, contracts.ErrInvalidArgument
+	}
+	a := m.assistance
+	if a == nil {
+		return "", 0, errRepoAssistanceDisabled
+	}
+	rec, err := m.store.GetRegisteredRepo(ctx, id)
+	if err != nil {
+		return "", 0, err
+	}
+	job, err := a.describe(ctx)
+	if err != nil || !job.Valid(ctx) {
+		return "", 0, errRepoAssistanceDisabled
+	}
+	readme := repoReadme(rec.OriginRootPath)
+	if readme == "" {
+		a.recordActivity(platformai.ActivityRecord{
+			Feature:   platformai.FeatureProjectDescription,
+			Status:    "skipped",
+			Trigger:   "manual",
+			ErrorCode: "material_empty",
+			Message:   "未找到可用于总结的 README 或项目说明",
+		})
+		return "", 0, fmt.Errorf("%w: 未找到可用于总结的 README 或项目说明，请手动填写", contracts.ErrPreconditionFailed)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, repoDescriptionTimeout)
+	defer cancel()
+	text, err := job.GenerateProjectDescription(runCtx, rec.DisplayName, rec.Tags, readme)
+	if ctx.Err() != nil {
+		return "", 0, ctx.Err()
+	}
+	if err != nil || !validRepoText(text, 160) || !job.Valid(ctx) {
+		return "", 0, fmt.Errorf("%w: description suggestion unavailable", contracts.ErrPreconditionFailed)
+	}
+	return strings.TrimSpace(text), rec.Revision, nil
+}
+
+// ApplyRepoName 按用户确认版本应用可编辑展示名称，不再次调用模型（design/0053）。
 func (m *Manager) ApplyRepoName(ctx context.Context, id string, revision uint64, name string) (*contracts.RegisteredRepoRecord, error) {
 	id = strings.TrimSpace(id)
 	if id == "" || revision == 0 || revision > math.MaxInt64 || !validRepoText(name, 48) {
@@ -104,6 +127,55 @@ func (m *Manager) ApplyRepoName(ctx context.Context, id string, revision uint64,
 	return store.RenameRegisteredRepo(ctx, id, revision, strings.TrimSpace(name), m.now().UnixMilli())
 }
 
+// ==============================
+// 私有异步简介回填与校验辅助
+// ==============================
+
+// repoDescriptionTimeout 定义后台自动生成与按需建议项目简介的超时上限（design/0067 §3.7）。
+const repoDescriptionTimeout = 20 * time.Second
+
+// 每个任务独立持有投递时授权，不缓存 Runner 的调用结果或明文凭据。
+type repoJob interface {
+	Valid(context.Context) bool
+	SuggestProjectName(context.Context, string, []string, string) (string, error)
+	GenerateProjectDescription(context.Context, string, []string, string) (string, error)
+}
+
+type repoAssistance struct {
+	lifetime         context.Context
+	rename, describe func(context.Context) (repoJob, error)
+	publish          func(string, bool)
+	record           func(platformai.ActivityRecord)
+}
+
+func (a *repoAssistance) recordActivity(rec platformai.ActivityRecord) {
+	if a != nil && a.record != nil {
+		a.record(rec)
+	}
+}
+
+func validRepoText(text string, limit int) bool {
+	clean := strings.TrimSpace(text)
+	if clean == "" || clean == "." || clean == ".." || !utf8.ValidString(text) || utf8.RuneCountInString(clean) > limit || strings.ContainsAny(text, "/\\`<>|") {
+		return false
+	}
+	if strings.Contains(strings.ToLower(text), "ignore previous") || strings.Contains(text, "忽略以上") {
+		return false
+	}
+	return !strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) })
+}
+
+// validManualRepoText 兼容旧表单的「前端 / 后端」分隔符，仍拒绝路径和多行输入。
+func validManualRepoText(text string, limit int) bool {
+	return validRepoText(strings.ReplaceAll(text, " / ", " · "), limit)
+}
+
+func validRepoDescription(text string) bool {
+	return strings.TrimSpace(text) == "" || validManualRepoText(text, 160)
+}
+
+var errRepoAssistanceDisabled = fmt.Errorf("%w: project assistance unavailable", contracts.ErrPreconditionFailed)
+
 func (m *Manager) startDescription(ctx context.Context, rec contracts.RegisteredRepoRecord) bool {
 	a := m.assistance
 	store, ok := m.store.(contracts.RepoAssistanceStore)
@@ -116,9 +188,9 @@ func (m *Manager) startDescription(ctx context.Context, rec contracts.Registered
 	}
 	rec.Tags = append([]string(nil), rec.Tags...)
 	go func() {
-		run, cancel := context.WithTimeout(a.lifetime, 10*time.Second)
+		run, cancel := context.WithTimeout(a.lifetime, repoDescriptionTimeout)
 		defer cancel()
-		updated := m.generateDescription(run, store, job, rec)
+		updated := m.generateDescription(run, a, store, job, rec)
 		if a.publish != nil {
 			a.publish(rec.RepoID, updated)
 		}
@@ -126,12 +198,19 @@ func (m *Manager) startDescription(ctx context.Context, rec contracts.Registered
 	return true
 }
 
-func (m *Manager) generateDescription(ctx context.Context, store contracts.RepoAssistanceStore, job repoJob, rec contracts.RegisteredRepoRecord) bool {
+func (m *Manager) generateDescription(ctx context.Context, a *repoAssistance, store contracts.RepoAssistanceStore, job repoJob, rec contracts.RegisteredRepoRecord) bool {
 	if !job.Valid(ctx) {
 		return false
 	}
 	readme := repoReadme(rec.OriginRootPath)
 	if readme == "" {
+		a.recordActivity(platformai.ActivityRecord{
+			Feature:   platformai.FeatureProjectDescription,
+			Status:    "skipped",
+			Trigger:   "auto",
+			ErrorCode: "material_empty",
+			Message:   "未找到可用于总结的 README 或项目说明",
+		})
 		return false
 	}
 	current, err := m.store.GetRegisteredRepo(ctx, rec.RepoID)

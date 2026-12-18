@@ -18,6 +18,9 @@ service SessionService {
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
   rpc GetSessionSnapshot(GetSessionSnapshotRequest) returns (GetSessionSnapshotResponse);
   rpc ClearSessionRecap(ClearSessionRecapRequest) returns (ClearSessionRecapResponse);
+  rpc RefreshSessionRecap(RefreshSessionRecapRequest) returns (RefreshSessionRecapResponse);
+  rpc RegenerateSessionTitle(RegenerateSessionTitleRequest) returns (RegenerateSessionTitleResponse);
+  rpc SuggestSessionTags(SuggestSessionTagsRequest) returns (SuggestSessionTagsResponse);
   rpc ListSessionMessages(ListSessionMessagesRequest) returns (ListSessionMessagesResponse);
   rpc ArchiveSession(ArchiveSessionRequest) returns (ArchiveSessionResponse);
   rpc UnarchiveSession(UnarchiveSessionRequest) returns (UnarchiveSessionResponse);
@@ -230,6 +233,7 @@ message CreateSessionRequest {
   string spawned_by_session_id = 14;
   bool handover_to_user_after_first_turn = 15;
   string provider_id = 16;
+  bool title_is_preview = 17;
 }
 
 message CreateSessionResponse {
@@ -315,6 +319,7 @@ message GetSessionSnapshotResponse {
   SessionRuntimeState runtime_state = 15;
   ComposerDraft composer_draft = 16;
   SessionRightSideState right_side_state = 17;
+  SessionRecapStatus recap_status = 18;
 }
 
 // Latest completed recap; never included in the conversation transcript.
@@ -333,6 +338,55 @@ message ClearSessionRecapRequest {
 }
 
 message ClearSessionRecapResponse {}
+
+enum SessionRecapState {
+  SESSION_RECAP_STATE_UNSPECIFIED = 0;
+  SESSION_RECAP_STATE_IDLE = 1;
+  SESSION_RECAP_STATE_SCHEDULED = 2;
+  SESSION_RECAP_STATE_GENERATING = 3;
+  SESSION_RECAP_STATE_READY = 4;
+  SESSION_RECAP_STATE_FAILED = 5;
+}
+
+message SessionRecapStatus {
+  SessionRecapState state = 1;
+  int64 updated_unix_ms = 2;
+  string error_code = 3;
+  string error_message = 4;
+}
+
+message RefreshSessionRecapRequest {
+  string session_id = 1;
+}
+
+message RefreshSessionRecapResponse {
+  SessionRecap recap = 1;
+  SessionRecapStatus status = 2;
+}
+
+message RegenerateSessionTitleRequest {
+  string session_id = 1;
+}
+
+message RegenerateSessionTitleResponse {
+  string suggested_title = 1;
+}
+
+message SessionTagSuggestion {
+  string existing_tag_id = 1;
+  string name = 2;
+  string icon = 3;
+  string color_token = 4;
+  string reason = 5;
+}
+
+message SuggestSessionTagsRequest {
+  string session_id = 1;
+}
+
+message SuggestSessionTagsResponse {
+  repeated SessionTagSuggestion suggestions = 1;
+}
 
 message ListSessionMessagesRequest {
   string session_id = 1;

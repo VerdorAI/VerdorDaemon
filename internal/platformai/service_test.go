@@ -88,14 +88,16 @@ func TestRunner_DisabledAndFeatureToggleFallback(t *testing.T) {
 		t.Fatal("expected FeatureAutoTag disabled")
 	}
 
-	// 3. 验证 SuggestSessionTitle 路由至轻量模型、强制 ToolChoice="none" 并清洗引号。
+	// 3. 验证 SuggestSessionTitle 路由至轻量模型、零工具时不传 ToolChoice 并清洗引号。
 	var gotProvider, gotModel, gotToolChoice string
+	var gotThinkingNil bool
 	runner.WithClientBuilder(func(target ResolvedModelTarget) (bamboo.BambooClient, error) {
 		gotProvider = target.ProviderID
 		gotModel = target.ModelID
 		return &mockBambooClient{
 			completeFn: func(_ context.Context, _ []bamboo.BambooMessage, _ string, cfg *bamboo.RequestConfig) (*bamboo.Response, error) {
 				gotToolChoice = cfg.ToolChoice
+				gotThinkingNil = cfg.ThinkingConfig == nil
 				return &bamboo.Response{
 					Content: []bamboo.ContentBlock{bamboo.NewTextBlock("「重构设置页与密钥管理」\n附加说明")},
 					Usage:   bamboo.Usage{InputTokens: 25, OutputTokens: 10},
@@ -111,7 +113,7 @@ func TestRunner_DisabledAndFeatureToggleFallback(t *testing.T) {
 	if title != "重构设置页与密钥管理" {
 		t.Fatalf("unexpected cleaned title: %q", title)
 	}
-	if gotProvider != "google" || gotModel != "gemini-2.5-flash" || gotToolChoice != "none" {
-		t.Fatalf("unexpected routing: provider=%q model=%q toolChoice=%q", gotProvider, gotModel, gotToolChoice)
+	if gotProvider != "google" || gotModel != "gemini-2.5-flash" || gotToolChoice != "" || !gotThinkingNil {
+		t.Fatalf("unexpected routing: provider=%q model=%q toolChoice=%q thinkingNil=%v", gotProvider, gotModel, gotToolChoice, gotThinkingNil)
 	}
 }

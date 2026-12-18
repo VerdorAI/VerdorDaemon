@@ -57,6 +57,12 @@ type ComputerSettingsHook interface {
 	OnComputerSettingsChanged(ctx context.Context)
 }
 
+// PlatformAIHook 定义配置层与平台内置高阶能力运行时之间的试测与诊断状态桥接契约（design/0067）。
+type PlatformAIHook interface {
+	TestCapabilityModel(ctx context.Context, overrideProviderID, overrideModelID string) *corev1.TestCapabilityModelResponse
+	CapabilityStatus(ctx context.Context) *corev1.GetPlatformAICapabilityStatusResponse
+}
+
 // PluginMcpEntry 描述由已启用插件托管并暴露给 MCP 网关的外部 MCP 服务器条目及其归属插件标识。
 type PluginMcpEntry struct {
 	Config   contracts.McpServerConfig // 插件声明的外部 MCP 服务器配置
@@ -76,6 +82,7 @@ type ConfigServiceHandler struct {
 	hubHook                 HubRelayRuntimeHook                                            // 可选运行时 HubConnector 热重载与状态查询桥接
 	browserHooks            []BrowserSettingsHook                                          // 可选浏览器设置变更广播回调列表（支持 Cookie Store 与 Browser Bridge 共同订阅）
 	computerHooks           []ComputerSettingsHook                                         // 可选 Computer Use 设置变更广播回调列表
+	platformAIHook          PlatformAIHook                                                 // 可选平台高阶能力试测与脱敏调用诊断钩子（design/0067）
 	onConfigMutated         func()                                                         // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
 	onHarnessConfigMutated  func(corev1.HarnessKind)                                       // 可选引擎配置写后钩子（兼容按 HarnessKind 通知）
 	onProviderConfigMutated func(string)                                                   // 可选按 provider_id 精准通知 Registry 失效缓存与旧连接桶
@@ -95,6 +102,33 @@ func (h *ConfigServiceHandler) WithHubRelayHook(hook HubRelayRuntimeHook, epheme
 	h.hubHook = hook
 	h.ephemeral = ephemeral
 	return h
+}
+
+// WithPlatformAIHook 挂载平台内置高阶能力试测与脱敏活动诊断钩子。
+func (h *ConfigServiceHandler) WithPlatformAIHook(hook PlatformAIHook) *ConfigServiceHandler {
+	h.platformAIHook = hook
+	return h
+}
+
+// TestCapabilityModel 对所选或已保存的高阶能力模型发起一次最小真实 Complete 探测，验证端到端参数与凭据兼容性。
+func (h *ConfigServiceHandler) TestCapabilityModel(ctx context.Context, req *corev1.TestCapabilityModelRequest) (*corev1.TestCapabilityModelResponse, error) {
+	if h.platformAIHook == nil {
+		return nil, status.Error(codes.FailedPrecondition, "platform ai capability runner unavailable")
+	}
+	var pid, mid string
+	if req != nil {
+		pid = strings.TrimSpace(req.GetProviderId())
+		mid = strings.TrimSpace(req.GetModelId())
+	}
+	return h.platformAIHook.TestCapabilityModel(ctx, pid, mid), nil
+}
+
+// GetPlatformAICapabilityStatus 返回当前平台高阶能力就绪状态及最近 20 条脱敏调用记录。
+func (h *ConfigServiceHandler) GetPlatformAICapabilityStatus(ctx context.Context, _ *corev1.GetPlatformAICapabilityStatusRequest) (*corev1.GetPlatformAICapabilityStatusResponse, error) {
+	if h.platformAIHook == nil {
+		return &corev1.GetPlatformAICapabilityStatusResponse{}, nil
+	}
+	return h.platformAIHook.CapabilityStatus(ctx), nil
 }
 
 // WithBrowserSettingsHook 挂载浏览器设置变更回调（多播追加，不覆写已有监听者）。

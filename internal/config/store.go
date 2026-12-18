@@ -281,6 +281,15 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 	computerUseAllowedApps := contracts.ResolveComputerUseAllowedApps(settingsCfg.ComputerUse)
 	resp := &corev1.GetConfigSummaryResponse{
 		BambooAssistanceSupported:   true,
+		SupportedPlatformCapabilities: []string{
+			"auto_title",
+			"session_recap",
+			"auto_tag",
+			"context_summary",
+			"commit_assist",
+			"project_rename",
+			"project_description",
+		},
 		DefaultProvider:             settingsCfg.DefaultProvider,
 		DefaultModel:                settingsCfg.DefaultModel,
 		DefaultThinkingLevel:        settingsCfg.DefaultThinkingLevel,

@@ -14,13 +14,143 @@ import (
 	"github.com/google/uuid"
 )
 
-// WithRepoRenameProposals 只向顶层 Bamboo 会话授予提案能力，不开放直接改名工具。
+// ==============================
+// 导出跨引擎项目改名提案配置与处理器（design/0067 §3.6）
+// ==============================
+
+// WithRepoRenameProposals 向顶层主会话授予项目改名提案能力，仅签发一次性人工确认卡，
+// 绝不向任何智能体开放直接修改项目名称或磁盘目录的写权限（依据 design/0053 与 design/0067 §3.6）。
 func WithRepoRenameProposals(r *platformai.Runner) PoolOption {
 	return func(p *DaemonCorePool) {
 		p.renames.runner = r
 		p.renames.pending = make(map[string]renameProposal)
 	}
 }
+
+// CanProposeRepoRename 判断已鉴权 sessionID 当前是否满足提交项目改名提案的全部前置条件：
+// `project_rename` 高阶能力已开启且模型就绪、属于未归档的顶层主会话且项目存在至少一个活跃挂载仓库。
+//
+// 本方法供 `verdor-core` 内建 MCP 工具 `verdor_propose_project_rename` 在 `ListTools` 与 `ResolveTool` 阶段做动态可见性裁剪（design/0067 §3.6）。
+func (p *DaemonCorePool) CanProposeRepoRename(ctx context.Context, sessionID string) bool {
+	if p == nil || p.store == nil || p.renames.runner == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !p.renames.runner.IsFeatureEnabled(ctx, platformai.FeatureProjectRename) {
+		return false
+	}
+	session, err := p.store.GetSession(ctx, sid)
+	if err != nil || session == nil || session.ParentSessionID != "" || session.SubSessionDepth != 0 ||
+		session.ProjectID == "" || session.ArchivedUnixMs != 0 {
+		return false
+	}
+	mounts, err := p.store.ListProjectMounts(ctx, session.ProjectID, false)
+	if err != nil {
+		return false
+	}
+	for _, m := range mounts {
+		if m != nil && m.RepoID != "" && m.Status == contracts.MountStatusActive && m.MountID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ProposeRepoRename 在已鉴权顶层主会话 sessionID 作用域内为活跃挂载仓库 repoID 签发一次性项目改名确认卡，
+// 由 Bamboo 私有工具 `propose_project_rename` 与跨引擎 MCP 工具 `verdor_propose_project_rename` 共用，
+// 保证所有引擎共享同一套 5 分钟过期、一次性消费与乐观锁版本核验安全底线（design/0067 §3.6）。
+//
+// 当 candidate 为空时，自动通过当前授权的平台高阶模型根据仓库元数据生成候选名称；
+// 本方法仅通过全局通知总线投递 [corev1.RepoRenameProposalNotice]，绝不直接修改仓库名称。
+func (p *DaemonCorePool) ProposeRepoRename(ctx context.Context, sessionID, repoID, candidate string) error {
+	if p == nil || p.store == nil || p.renames.runner == nil {
+		return contracts.ErrPreconditionFailed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	repoID = strings.TrimSpace(repoID)
+	candidate = strings.TrimSpace(candidate)
+	if sessionID == "" || repoID == "" {
+		return contracts.ErrPreconditionFailed
+	}
+
+	grant, err := p.renames.runner.PrepareProjectRename(ctx)
+	if err != nil {
+		return err
+	}
+	mountID, err := p.activeRenameMount(ctx, sessionID, repoID)
+	if err != nil {
+		return err
+	}
+	repo, err := p.store.GetRegisteredRepo(ctx, repoID)
+	if err != nil || repo == nil || repo.Revision == 0 {
+		return contracts.ErrPreconditionFailed
+	}
+	if candidate == "" {
+		candidate, err = grant.SuggestProjectName(ctx, repo.DisplayName, repo.Tags, repo.Description)
+		if err != nil {
+			return err
+		}
+		candidate = strings.TrimSpace(candidate)
+	}
+	if candidate == "" || utf8.RuneCountInString(candidate) > 48 || strings.ContainsAny(candidate, "/\\") || strings.ContainsFunc(candidate, unicode.IsControl) {
+		return contracts.ErrInvalidArgument
+	}
+	if current, err := p.activeRenameMount(ctx, sessionID, repoID); err != nil || current != mountID || !grant.Valid(ctx) {
+		return contracts.ErrPreconditionFailed
+	}
+
+	now := time.Now()
+	id := uuid.NewString()
+	expires := now.Add(5 * time.Minute)
+	p.renames.mu.Lock()
+	if p.renames.pending == nil {
+		p.renames.pending = make(map[string]renameProposal)
+	}
+	// 同一会话只保留最新提案；历史通知不能使旧提案重新生效。
+	for key, old := range p.renames.pending {
+		if old.sessionID == sessionID || !old.expires.After(now) {
+			delete(p.renames.pending, key)
+		}
+	}
+	p.renames.pending[id] = renameProposal{
+		sessionID: sessionID,
+		repoID:    repoID,
+		mountID:   mountID,
+		revision:  repo.Revision,
+		expires:   expires,
+		grant:     grant,
+	}
+	p.renames.mu.Unlock()
+
+	if p.noticeBus == nil || p.noticeBus.Publish(&corev1.RepoRenameProposalNotice{
+		SessionId:     sessionID,
+		RepoId:        repoID,
+		ProposalId:    id,
+		Revision:      repo.Revision,
+		CurrentName:   repo.DisplayName,
+		SuggestedName: candidate,
+		ExpiresUnixMs: expires.UnixMilli(),
+	}) == nil {
+		p.renames.mu.Lock()
+		delete(p.renames.pending, id)
+		p.renames.mu.Unlock()
+		return contracts.ErrPreconditionFailed
+	}
+	return nil
+}
+
+// ==============================
+// 私有改名提案状态管理与一次性凭证核销
+// ==============================
 
 type repoRenameProposals struct {
 	runner  *platformai.Runner
@@ -35,10 +165,15 @@ type renameProposal struct {
 	grant                      *platformai.Assistance
 }
 
+// activeRenameMount 校验 sessionID 为未归档的顶层主会话（不限引擎类型）且 repoID 为其项目当前活跃挂载。
 func (p *DaemonCorePool) activeRenameMount(ctx context.Context, sessionID, repoID string) (string, error) {
+	if p == nil || p.store == nil {
+		return "", contracts.ErrPreconditionFailed
+	}
 	session, err := p.store.GetSession(ctx, sessionID)
-	if err != nil || session == nil || session.HarnessKind != corev1.HarnessKind_HARNESS_KIND_BAMBOO ||
-		session.ParentSessionID != "" || session.SubSessionDepth != 0 || session.ProjectID == "" {
+	if err != nil || session == nil ||
+		session.ParentSessionID != "" || session.SubSessionDepth != 0 ||
+		session.ProjectID == "" || session.ArchivedUnixMs != 0 {
 		return "", contracts.ErrPreconditionFailed
 	}
 	mounts, err := p.store.ListProjectMounts(ctx, session.ProjectID, false)
@@ -53,51 +188,14 @@ func (p *DaemonCorePool) activeRenameMount(ctx context.Context, sessionID, repoI
 	return "", contracts.ErrPreconditionFailed
 }
 
+// repoRenameTool 为进程内 Bamboo 顶层主会话构造私有工具回调，内部统一复用 [DaemonCorePool.ProposeRepoRename]。
+// 外部引擎统一经 `verdor-core` MCP 工具 `verdor_propose_project_rename` 调用同一处理器。
 func (p *DaemonCorePool) repoRenameTool(sessionID, parentID string, kind corev1.HarnessKind) func(context.Context, string, string) error {
 	if kind != corev1.HarnessKind_HARNESS_KIND_BAMBOO || parentID != "" || p.renames.runner == nil || p.store == nil {
 		return nil
 	}
 	return func(ctx context.Context, repoID, candidate string) error {
-		grant, err := p.renames.runner.PrepareProjectRename(ctx)
-		if err != nil {
-			return err
-		}
-		mountID, err := p.activeRenameMount(ctx, sessionID, repoID)
-		if err != nil {
-			return err
-		}
-		repo, err := p.store.GetRegisteredRepo(ctx, repoID)
-		if err != nil || repo == nil || repo.Revision == 0 {
-			return contracts.ErrPreconditionFailed
-		}
-		if candidate == "" {
-			candidate, err = grant.SuggestProjectName(ctx, repo.DisplayName, repo.Tags, repo.Description)
-			if err != nil {
-				return err
-			}
-		}
-		if candidate == "" || utf8.RuneCountInString(candidate) > 48 || strings.ContainsAny(candidate, "/\\") || strings.ContainsFunc(candidate, unicode.IsControl) {
-			return contracts.ErrInvalidArgument
-		}
-		if current, err := p.activeRenameMount(ctx, sessionID, repoID); err != nil || current != mountID || !grant.Valid(ctx) {
-			return contracts.ErrPreconditionFailed
-		}
-		now := time.Now()
-		id := uuid.NewString()
-		expires := now.Add(5 * time.Minute)
-		p.renames.mu.Lock()
-		// 同一会话只保留最新提案；历史通知不能使旧提案重新生效。
-		for key, old := range p.renames.pending {
-			if old.sessionID == sessionID || !old.expires.After(now) {
-				delete(p.renames.pending, key)
-			}
-		}
-		p.renames.pending[id] = renameProposal{sessionID: sessionID, repoID: repoID, mountID: mountID, revision: repo.Revision, expires: expires, grant: grant}
-		p.renames.mu.Unlock()
-		if p.noticeBus.Publish(&corev1.RepoRenameProposalNotice{SessionId: sessionID, RepoId: repoID, ProposalId: id, Revision: repo.Revision, CurrentName: repo.DisplayName, SuggestedName: candidate, ExpiresUnixMs: expires.UnixMilli()}) == nil {
-			return contracts.ErrPreconditionFailed
-		}
-		return nil
+		return p.ProposeRepoRename(ctx, sessionID, repoID, candidate)
 	}
 }
 

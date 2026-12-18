@@ -194,8 +194,8 @@ func TestContinuationSummary_MultiChunk_Merge_UsageLedger_And_NoDraftLeak(t *tes
 		t.Fatalf("expected multi-chunk + merge calls (>=3), got %d", callNum)
 	}
 	for i, tc := range seenToolChoices {
-		if tc != "none" {
-			t.Fatalf("call %d did not enforce ToolChoice=none: %q", i, tc)
+		if tc != "" {
+			t.Fatalf("call %d must omit ToolChoice when no tools are provided (design/0067 §2.1): got %q", i, tc)
 		}
 	}
 	// 最后一次合并调用必须包含末轮核对原文。

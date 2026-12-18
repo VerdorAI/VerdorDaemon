@@ -37,18 +37,46 @@ func clearSubagentToolCallSlots(active map[string]struct{}, subagentID string) b
 
 // firstPromptPreview 与 Desktop WelcomeStage 的 slice(0, 36) 对齐，按 UTF-16 码元计数。
 func firstPromptPreview(cmd *corev1.SubmitTurnCommand) string {
+	return firstPromptPreviewWithLimit(cmd, 36, "…")
+}
+
+// firstPromptPreview48 与旧版 Desktop useComposerSubmit 的 slice(0, 48) 对齐，按 UTF-16 码元计数。
+func firstPromptPreview48(cmd *corev1.SubmitTurnCommand) string {
+	return firstPromptPreviewWithLimit(cmd, 48, "")
+}
+
+func firstPromptPreviewWithLimit(cmd *corev1.SubmitTurnCommand, maxUTF16Units int, ellipsis string) string {
+	if cmd == nil {
+		return ""
+	}
 	text := strings.TrimSpace(cmd.GetPrompt())
 	if text == "" && len(cmd.GetAttachments()) > 0 {
-		text = cmd.GetAttachments()[0].GetName()
+		text = strings.TrimSpace(cmd.GetAttachments()[0].GetName())
 	}
 	units := 0
 	for i, r := range text {
 		units += utf16.RuneLen(r)
-		if units > 36 {
-			return text[:i] + "…"
+		if units > maxUTF16Units {
+			return text[:i] + ellipsis
 		}
 	}
 	return text
+}
+
+// matchesFirstPromptPreview 判断当前会话标题是否与首条提问的截断预览一致，
+// 同时兼容新版 WelcomeStage（36 UTF-16 码元+省略号）与旧版 useComposerSubmit（48 UTF-16 码元直截，design/0067）。
+func matchesFirstPromptPreview(title string, cmd *corev1.SubmitTurnCommand) bool {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" || cmd == nil {
+		return false
+	}
+	if p36 := strings.TrimSpace(firstPromptPreview(cmd)); p36 != "" && trimmed == p36 {
+		return true
+	}
+	if p48 := strings.TrimSpace(firstPromptPreview48(cmd)); p48 != "" && trimmed == p48 {
+		return true
+	}
+	return false
 }
 
 func isDefaultPlaceholderTitle(title string) bool {
@@ -580,10 +608,15 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		seq, persistErr := a.persistAndFanout(ctx, "turn_settled", frame, assistantMsg, statusUpd)
 		canAdvance := persistErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && len(a.harnessApprovalIDs) == 0 && !a.isWaitingForDecision()
-		if persistErr == nil && a.store != nil && a.recaps != nil && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
-			a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO && a.session.ParentSessionID == "" && a.session.SubSessionDepth == 0 &&
+		if persistErr == nil && a.store != nil && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
+			a.session.ParentSessionID == "" && a.session.SubSessionDepth == 0 &&
 			turnID != "" && turnID == a.session.ActiveTurnID && assistantMsg != nil && assistantMsg.TurnID == turnID && contracts.RecapText(assistantMsg) != "" {
-			a.recaps.enqueue(a.sessionID, turnID, seq)
+			if a.recaps != nil {
+				a.recaps.enqueue(a.sessionID, turnID, seq)
+			}
+			if a.autoTagger != nil {
+				a.autoTagger.schedule(a.sessionID)
+			}
 		}
 		a.finalizeRollbackAfterTurn(ctx, turnID)
 		a.session.ActiveTurnID = ""
@@ -607,7 +640,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 				SessionId:  a.sessionID,
 				Action:     "turn_settled",
-				Title:      a.session.Title,
+				Title:      a.Title(),
 				TurnStatus: finalStatus,
 				LatestSeq:  seq,
 			})
@@ -817,10 +850,10 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	case contracts.CanonicalEventSessionInfoUpdated:
 		newTitle := strings.TrimSpace(ev.SessionTitle)
 		current := a.Title()
-		if ev.SubagentID != "" || newTitle == "" || a.IsUserRenamed() || a.session.TitleSource != contracts.SessionTitleSourceDefault {
+		if ev.SubagentID != "" || newTitle == "" || a.IsUserRenamed() || a.TitleSource() != contracts.SessionTitleSourceDefault {
 			return
 		}
-		if !isDefaultPlaceholderTitle(current) && current != a.firstPromptTitle {
+		if !isDefaultPlaceholderTitle(current) && !a.session.TitleIsPreview && current != a.firstPromptTitle {
 			return
 		}
 		if a.store != nil {
@@ -833,7 +866,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		a.session.Title = newTitle
 		a.session.TitleSource = contracts.SessionTitleSourceHarness
-		a.UpdateTitleMirror(newTitle)
+		a.session.TitleIsPreview = false
+		a.MarkAutoTitleUpdated(newTitle, contracts.SessionTitleSourceHarness)
 		if a.noticeBus != nil {
 			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
 				SessionId:  a.sessionID,

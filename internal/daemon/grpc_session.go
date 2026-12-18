@@ -2,9 +2,13 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -247,4 +251,97 @@ func (s *SessionServer) CancelContinuation(ctx context.Context, req *corev1.Canc
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
 	}
 	return s.pool.CancelContinuation(ctx, req)
+}
+
+// RegenerateSessionTitle 基于顶层主会话最近最多 3 轮可见问答按需重新生成建议标题（不直接写库，design/0067）。
+func (s *SessionServer) RegenerateSessionTitle(ctx context.Context, req *corev1.RegenerateSessionTitleRequest) (*corev1.RegenerateSessionTitleResponse, error) {
+	if s.pool == nil {
+		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
+	}
+	return s.pool.RegenerateSessionTitle(ctx, req)
+}
+
+// ==============================
+// 平台高阶能力标题重生成实现
+// ==============================
+
+type sessionTitleContextSuggester interface {
+	SuggestSessionTitleWithContext(ctx context.Context, turns []platformai.VisibleTurn, trigger string) (string, error)
+}
+
+type platformActivityRecorder interface {
+	RecordActivity(rec platformai.ActivityRecord)
+}
+
+// RegenerateSessionTitle 基于顶层主会话最近最多 3 轮可见问答调用平台内置高阶能力返回候选标题（不写库，design/0067）。
+//
+// 当 session_id 为空时返回 [codes.InvalidArgument]；子会话、已归档会话、无可见问答或未启用 auto_title 时返回 [codes.FailedPrecondition]。
+func (p *DaemonCorePool) RegenerateSessionTitle(ctx context.Context, req *corev1.RegenerateSessionTitleRequest) (*corev1.RegenerateSessionTitleResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+	}
+	if p.store == nil {
+		return nil, status.Error(codes.FailedPrecondition, "store unavailable")
+	}
+	if p.titleSuggester == nil {
+		return nil, status.Error(codes.FailedPrecondition, "session title generator unavailable")
+	}
+	sid := strings.TrimSpace(req.GetSessionId())
+	rec, err := p.store.GetSession(ctx, sid)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if rec.ParentSessionID != "" || rec.SubSessionDepth != 0 {
+		return nil, status.Error(codes.FailedPrecondition, "subsession title regeneration is not supported")
+	}
+	if rec.ArchivedUnixMs != 0 {
+		return nil, status.Error(codes.FailedPrecondition, "archived session is read-only")
+	}
+	refreshStore, ok := p.store.(contracts.SessionRecapRefreshStore)
+	if !ok {
+		return nil, status.Error(codes.FailedPrecondition, "session history reader unavailable")
+	}
+	rawTurns, err := refreshStore.LoadRecentVisibleTurns(ctx, sid, 3)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	visibleTurns := toPlatformVisibleTurns(rawTurns)
+	if len(visibleTurns) == 0 {
+		if recorder, ok := p.titleSuggester.(platformActivityRecorder); ok {
+			recorder.RecordActivity(platformai.ActivityRecord{
+				Feature:   platformai.FeatureAutoTitle,
+				Status:    "skipped",
+				Trigger:   "manual",
+				ErrorCode: "material_empty",
+				Message:   "当前对话尚无可见消息，无法生成标题",
+			})
+		}
+		return nil, status.Error(codes.FailedPrecondition, "session has no visible conversation turns")
+	}
+
+	var suggested string
+	if ctxSuggester, ok := p.titleSuggester.(sessionTitleContextSuggester); ok {
+		suggested, err = ctxSuggester.SuggestSessionTitleWithContext(ctx, visibleTurns, "manual")
+	} else {
+		fallbackPrompt := ""
+		for _, t := range visibleTurns {
+			if strings.TrimSpace(t.User) != "" {
+				fallbackPrompt = t.User
+				break
+			}
+		}
+		if fallbackPrompt == "" {
+			fallbackPrompt = visibleTurns[0].Assistant
+		}
+		suggested, err = p.titleSuggester.SuggestSessionTitle(ctx, fallbackPrompt)
+	}
+	if err != nil {
+		if errors.Is(err, contracts.ErrCapabilityDisabled) {
+			return nil, status.Error(codes.FailedPrecondition, "auto_title capability is disabled or model is not ready")
+		}
+		return nil, mapDomainError(err)
+	}
+	return &corev1.RegenerateSessionTitleResponse{
+		SuggestedTitle: strings.TrimSpace(suggested),
+	}, nil
 }

@@ -34,6 +34,7 @@ const (
 	WorkspaceService_StageWorkspaceFiles_FullMethodName    = "/verdor.core.v1.WorkspaceService/StageWorkspaceFiles"
 	WorkspaceService_DiscardWorkspaceFiles_FullMethodName  = "/verdor.core.v1.WorkspaceService/DiscardWorkspaceFiles"
 	WorkspaceService_CommitWorkspaceChanges_FullMethodName = "/verdor.core.v1.WorkspaceService/CommitWorkspaceChanges"
+	WorkspaceService_SuggestCommitMessage_FullMethodName   = "/verdor.core.v1.WorkspaceService/SuggestCommitMessage"
 	WorkspaceService_ListDirectory_FullMethodName          = "/verdor.core.v1.WorkspaceService/ListDirectory"
 	WorkspaceService_ReadWorkspaceFile_FullMethodName      = "/verdor.core.v1.WorkspaceService/ReadWorkspaceFile"
 	WorkspaceService_WriteWorkspaceFile_FullMethodName     = "/verdor.core.v1.WorkspaceService/WriteWorkspaceFile"
@@ -62,6 +63,7 @@ type WorkspaceServiceClient interface {
 	StageWorkspaceFiles(ctx context.Context, in *StageWorkspaceFilesRequest, opts ...grpc.CallOption) (*StageWorkspaceFilesResponse, error)
 	DiscardWorkspaceFiles(ctx context.Context, in *DiscardWorkspaceFilesRequest, opts ...grpc.CallOption) (*DiscardWorkspaceFilesResponse, error)
 	CommitWorkspaceChanges(ctx context.Context, in *CommitWorkspaceChangesRequest, opts ...grpc.CallOption) (*CommitWorkspaceChangesResponse, error)
+	SuggestCommitMessage(ctx context.Context, in *SuggestCommitMessageRequest, opts ...grpc.CallOption) (*SuggestCommitMessageResponse, error)
 	ListDirectory(ctx context.Context, in *ListDirectoryRequest, opts ...grpc.CallOption) (*ListDirectoryResponse, error)
 	ReadWorkspaceFile(ctx context.Context, in *ReadWorkspaceFileRequest, opts ...grpc.CallOption) (*ReadWorkspaceFileResponse, error)
 	WriteWorkspaceFile(ctx context.Context, in *WriteWorkspaceFileRequest, opts ...grpc.CallOption) (*WriteWorkspaceFileResponse, error)
@@ -227,6 +229,16 @@ func (c *workspaceServiceClient) CommitWorkspaceChanges(ctx context.Context, in 
 	return out, nil
 }
 
+func (c *workspaceServiceClient) SuggestCommitMessage(ctx context.Context, in *SuggestCommitMessageRequest, opts ...grpc.CallOption) (*SuggestCommitMessageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SuggestCommitMessageResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_SuggestCommitMessage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *workspaceServiceClient) ListDirectory(ctx context.Context, in *ListDirectoryRequest, opts ...grpc.CallOption) (*ListDirectoryResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListDirectoryResponse)
@@ -298,6 +310,7 @@ type WorkspaceServiceServer interface {
 	StageWorkspaceFiles(context.Context, *StageWorkspaceFilesRequest) (*StageWorkspaceFilesResponse, error)
 	DiscardWorkspaceFiles(context.Context, *DiscardWorkspaceFilesRequest) (*DiscardWorkspaceFilesResponse, error)
 	CommitWorkspaceChanges(context.Context, *CommitWorkspaceChangesRequest) (*CommitWorkspaceChangesResponse, error)
+	SuggestCommitMessage(context.Context, *SuggestCommitMessageRequest) (*SuggestCommitMessageResponse, error)
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
 	ReadWorkspaceFile(context.Context, *ReadWorkspaceFileRequest) (*ReadWorkspaceFileResponse, error)
 	WriteWorkspaceFile(context.Context, *WriteWorkspaceFileRequest) (*WriteWorkspaceFileResponse, error)
@@ -357,6 +370,9 @@ func (UnimplementedWorkspaceServiceServer) DiscardWorkspaceFiles(context.Context
 }
 func (UnimplementedWorkspaceServiceServer) CommitWorkspaceChanges(context.Context, *CommitWorkspaceChangesRequest) (*CommitWorkspaceChangesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CommitWorkspaceChanges not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) SuggestCommitMessage(context.Context, *SuggestCommitMessageRequest) (*SuggestCommitMessageResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SuggestCommitMessage not implemented")
 }
 func (UnimplementedWorkspaceServiceServer) ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListDirectory not implemented")
@@ -664,6 +680,24 @@ func _WorkspaceService_CommitWorkspaceChanges_Handler(srv interface{}, ctx conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkspaceService_SuggestCommitMessage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SuggestCommitMessageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).SuggestCommitMessage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_SuggestCommitMessage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).SuggestCommitMessage(ctx, req.(*SuggestCommitMessageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _WorkspaceService_ListDirectory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListDirectoryRequest)
 	if err := dec(in); err != nil {
@@ -820,6 +854,10 @@ var WorkspaceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CommitWorkspaceChanges",
 			Handler:    _WorkspaceService_CommitWorkspaceChanges_Handler,
+		},
+		{
+			MethodName: "SuggestCommitMessage",
+			Handler:    _WorkspaceService_SuggestCommitMessage_Handler,
 		},
 		{
 			MethodName: "ListDirectory",

@@ -177,7 +177,11 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 				return nil, mapDomainError(err)
 			}
 		}
+		removedAITag := false
 		for _, b := range removedTags {
+			if b != nil && strings.EqualFold(strings.TrimSpace(b.Origin), contracts.TagOriginAI) {
+				removedAITag = true
+			}
 			if err := p.store.RecordContextDelta(ctx, &contracts.ContextDeltaRecord{
 				SessionID:    sessionID,
 				Category:     contracts.ContextDeltaCategoryTag,
@@ -187,6 +191,15 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 			}); err != nil {
 				return nil, mapDomainError(err)
 			}
+		}
+		if removedAITag {
+			// 用户手动移除 AI 标签后静默该会话后续自动打标（design/0067）。
+			if enhStore, ok := p.store.(contracts.SessionPlatformEnhancementStore); ok {
+				if err := enhStore.SetSessionAutoTagState(ctx, sessionID, 2); err != nil {
+					return nil, mapDomainError(err)
+				}
+			}
+			p.autoTagger.cancel(sessionID)
 		}
 	}
 

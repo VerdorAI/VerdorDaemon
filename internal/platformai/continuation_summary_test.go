@@ -129,6 +129,9 @@ func TestContextSummary_SummarizeChunk_ZeroToolsAndDriftDetection(t *testing.T) 
 		gotModel = target.ModelID
 		return &mockBambooClient{
 			completeFn: func(_ context.Context, _ []bamboo.BambooMessage, _ string, cfg *bamboo.RequestConfig) (*bamboo.Response, error) {
+				if len(cfg.Tools) != 0 {
+					t.Fatalf("expected zero tools, got %d", len(cfg.Tools))
+				}
 				gotToolChoice = cfg.ToolChoice
 				return &bamboo.Response{
 					Content: []bamboo.ContentBlock{bamboo.NewTextBlock("  ## 当前目标\n完成测试  ")},
@@ -147,7 +150,7 @@ func TestContextSummary_SummarizeChunk_ZeroToolsAndDriftDetection(t *testing.T) 
 	if err != nil {
 		t.Fatalf("SummarizeContinuationChunk failed: %v", err)
 	}
-	if gotToolChoice != "none" || gotModel != "claude-haiku-4-5" {
+	if gotToolChoice != "" || gotModel != "claude-haiku-4-5" {
 		t.Fatalf("unexpected request routing: toolChoice=%q model=%q", gotToolChoice, gotModel)
 	}
 	if res.Text != "## 当前目标\n完成测试" {

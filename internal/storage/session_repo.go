@@ -73,6 +73,10 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 	if rec.UserRenamed {
 		userRenamedInt = 1
 	}
+	titleIsPreviewInt := 0
+	if rec.TitleIsPreview {
+		titleIsPreviewInt = 1
+	}
 
 	redoStackJSON := strings.TrimSpace(rec.RedoStackJSON)
 	if redoStackJSON == "" {
@@ -95,9 +99,9 @@ INSERT INTO sessions (
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count, redo_count, redo_stack_json,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
-	last_read_seq, pinned, user_renamed, title_source,
+	last_read_seq, pinned, user_renamed, title_source, title_is_preview, compacted_through_seq, compaction_summary, auto_tag_state,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), strings.TrimSpace(rec.ForkedFromSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
 		controlModeDB, rec.ControlUpdatedUnixMs, int64(rec.TakeoverStartSeq), strings.TrimSpace(rec.SpawnedBySessionID), handoverInt,
 		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
@@ -105,7 +109,7 @@ INSERT INTO sessions (
 		int32(rec.Instruction.Source), rec.Instruction.Path, rec.Instruction.Content, rec.Instruction.SHA256, int64(rec.Instruction.ByteSize),
 		rec.ModelProvider, rec.ModelID, int64(rec.LatestSeq), rec.ActiveTurnID, int32(rec.TurnStatus), int64(rec.UndoCount), int64(rec.RedoCount), redoStackJSON,
 		int64(rec.Usage.InputTokens), int64(rec.Usage.OutputTokens), int64(rec.Usage.CacheReadTokens), int64(rec.Usage.CacheWriteTokens), int64(rec.Usage.ThoughtTokens), rec.Usage.CostUSD,
-		int64(rec.LastReadSeq), pinnedInt, userRenamedInt, rec.TitleSource,
+		int64(rec.LastReadSeq), pinnedInt, userRenamedInt, rec.TitleSource, titleIsPreviewInt, int64(rec.CompactedThroughSeq), rec.CompactionSummary, rec.AutoTagState,
 		created, updated,
 	)
 	if err != nil {
@@ -248,7 +252,7 @@ func (s *SQLiteStore) UpdateSessionBasicMetadata(ctx context.Context, sessionID 
 	)
 	titleSource := upd.EffectiveTitleSource()
 	if upd.Title != nil {
-		sets = append(sets, `title = ?`, `title_source = ?`)
+		sets = append(sets, `title = ?`, `title_source = ?`, `title_is_preview = 0`)
 		args = append(args, strings.TrimSpace(*upd.Title), titleSource)
 		contentModified = true
 	}
@@ -317,7 +321,12 @@ func (s *SQLiteStore) UpdateSessionBasicMetadata(ctx context.Context, sessionID 
 	where := ` WHERE session_id = ?`
 	autoTitle := upd.Title != nil && titleSource.IsAutomatic()
 	if autoTitle {
-		where += ` AND user_renamed = 0 AND title_source = 0 AND title = ?`
+		if titleSource == contracts.SessionTitleSourceBamboo {
+			// 平台自动标题优先：允许在用户未手工改名时替换默认预览或外部引擎先到的标题。
+			where += ` AND user_renamed = 0 AND title_source IN (0, 1) AND (title = ? OR title_is_preview = 1)`
+		} else {
+			where += ` AND user_renamed = 0 AND title_source = 0 AND title = ?`
+		}
 		args = append(args, upd.ExpectedTitle)
 	}
 	res, err := s.sqlDB.ExecContext(ctx, `UPDATE sessions SET `+strings.Join(sets, ", ")+where, args...)
@@ -659,7 +668,7 @@ const selectSessionColumns = `SELECT
 	instruction_source, instruction_path, instruction_content, instruction_sha256, instruction_byte_size,
 	model_provider, model_id, latest_seq, active_turn_id, turn_status, undo_count, redo_count, redo_stack_json,
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
-	last_read_seq, pinned, user_renamed, title_source,
+	last_read_seq, pinned, user_renamed, title_source, title_is_preview, compacted_through_seq, compaction_summary, auto_tag_state,
 	created_unix_ms, updated_unix_ms, archived_unix_ms,
 	(SELECT worktree_state FROM session_archive_snapshots a WHERE a.session_id=sessions.session_id)`
 
@@ -719,9 +728,11 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		usageCacheRead   int64
 		usageCacheWrite  int64
 		usageThought     int64
-		lastReadSeq      int64
-		pinnedInt        int64
-		userRenamedInt   int64
+		lastReadSeq         int64
+		pinnedInt           int64
+		userRenamedInt      int64
+		titleIsPreviewInt   int64
+		compactedThroughSeq int64
 	)
 	err := s.Scan(
 		&rec.SessionID, &rec.ProjectID, &rec.ParentSessionID, &rec.ForkedFromSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
@@ -731,7 +742,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		&instSource, &rec.Instruction.Path, &rec.Instruction.Content, &rec.Instruction.SHA256, &instByteSize,
 		&rec.ModelProvider, &rec.ModelID, &latestSeq, &rec.ActiveTurnID, &turnStatus, &undoCount, &redoCount, &redoStackJSON,
 		&usageIn, &usageOut, &usageCacheRead, &usageCacheWrite, &usageThought, &rec.Usage.CostUSD,
-		&lastReadSeq, &pinnedInt, &userRenamedInt, &rec.TitleSource,
+		&lastReadSeq, &pinnedInt, &userRenamedInt, &rec.TitleSource, &titleIsPreviewInt, &compactedThroughSeq, &rec.CompactionSummary, &rec.AutoTagState,
 		&rec.CreatedUnixMs, &rec.UpdatedUnixMs, &rec.ArchivedUnixMs, &archiveState,
 	)
 	if err != nil {
@@ -766,6 +777,10 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 	}
 	rec.Pinned = pinnedInt != 0
 	rec.UserRenamed = userRenamedInt != 0
+	rec.TitleIsPreview = titleIsPreviewInt != 0
+	if compactedThroughSeq > 0 {
+		rec.CompactedThroughSeq = uint64(compactedThroughSeq)
+	}
 
 	caps, err := unmarshalCapabilities(capsJSON)
 	if err != nil {

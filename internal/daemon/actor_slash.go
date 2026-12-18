@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -134,8 +135,19 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 			cw, err := compactable.Compact(ctx, instructions)
 			if err != nil {
 				isErr = true
-				output = fmt.Sprintf("上下文压缩失败：%v", err)
+				output = fmt.Sprintf("上下文压缩失败：%s", formatCompactErrorForUser(err))
 			} else {
+				// 将 Bamboo 生成的精炼压缩摘要与当前最新事件序号水位落盘，供休眠/重启冷恢复续聊继承（design/0067 §3.5）。
+				if provider, ok := a.harness.(interface{ LastCompactionSummary() string }); ok {
+					if summary := strings.TrimSpace(provider.LastCompactionSummary()); summary != "" {
+						compactedSeq := a.session.LatestSeq
+						a.session.CompactedThroughSeq = compactedSeq
+						a.session.CompactionSummary = summary
+						if enhStore, ok := a.store.(contracts.SessionPlatformEnhancementStore); ok && enhStore != nil {
+							_ = enhStore.UpdateSessionCompaction(ctx, a.sessionID, compactedSeq, summary)
+						}
+					}
+				}
 				if cw == nil {
 					cw = &contracts.ContextWindowSnapshot{Compacted: true}
 				} else {
@@ -491,4 +503,22 @@ func formatSlashRedoOutput(resp *corev1.RedoSessionResponse) string {
 	default:
 		return fmt.Sprintf("已恢复 %d 轮对话（剩余可重做 %d 步）", resp.GetRedoneTurns(), redoCnt)
 	}
+}
+
+func formatCompactErrorForUser(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(err.Error())
+	for _, sentinel := range []error{contracts.ErrCapabilityDisabled, contracts.ErrPreconditionFailed, contracts.ErrInvalidArgument} {
+		if errors.Is(err, sentinel) {
+			prefix := sentinel.Error() + ":"
+			if strings.HasPrefix(msg, prefix) {
+				if trimmed := strings.TrimSpace(strings.TrimPrefix(msg, prefix)); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return msg
 }

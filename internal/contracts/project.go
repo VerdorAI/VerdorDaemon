@@ -215,6 +215,11 @@ type RepoNaming interface {
 	ApplyRepoName(ctx context.Context, repoID string, revision uint64, name string) (*RegisteredRepoRecord, error)
 }
 
+// RepoDescriptionSuggester 为已有项目提供按需简介建议，仅返回草稿不直接落库。
+type RepoDescriptionSuggester interface {
+	SuggestRepoDescription(ctx context.Context, repoID string) (string, uint64, error)
+}
+
 // RegisterRepoInput 封装向项目库登记合法本地仓库的请求参数。
 type RegisterRepoInput struct {
 	GenerateDescription bool     // 仅本次登记明确授权

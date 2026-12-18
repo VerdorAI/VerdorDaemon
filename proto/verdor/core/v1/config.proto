@@ -30,6 +30,8 @@ service ConfigService {
   rpc GetHubRelayStatus(GetHubRelayStatusRequest) returns (GetHubRelayStatusResponse);
   rpc UpsertCustomAcpProvider(UpsertCustomAcpProviderRequest) returns (UpsertCustomAcpProviderResponse);
   rpc DeleteCustomAcpProvider(DeleteCustomAcpProviderRequest) returns (DeleteCustomAcpProviderResponse);
+  rpc TestCapabilityModel(TestCapabilityModelRequest) returns (TestCapabilityModelResponse);
+  rpc GetPlatformAICapabilityStatus(GetPlatformAICapabilityStatusRequest) returns (GetPlatformAICapabilityStatusResponse);
 }
 
 message ModelCostConfig {
@@ -179,6 +181,8 @@ message GetConfigSummaryResponse {
   optional bool computer_use_enabled = 30;
   optional bool computer_use_images_enabled = 31;
   ComputerAllowedApps computer_use_allowed_apps = 32;
+  // Supported platform built-in capability feature keys wired on this daemon.
+  repeated string supported_platform_capabilities = 33;
 }
 
 message UpdateSettingsRequest {
@@ -493,4 +497,45 @@ message GetHubRelayStatusResponse {
   string last_reason = 4;
   string token_prefix = 5;
   repeated HubRelayEndpointStatus hubs = 6;
+}
+
+message TestCapabilityModelRequest {
+  string provider_id = 1;
+  string model_id = 2;
+}
+
+message TestCapabilityModelResponse {
+  bool ok = 1;
+  int64 latency_ms = 2;
+  string provider_id = 3;
+  string model_id = 4;
+  string error_code = 5;
+  string message = 6;
+  string detail = 7;
+}
+
+message PlatformAIActivityEntry {
+  string id = 1;
+  string feature = 2;
+  string status = 3;
+  string trigger = 4;
+  string provider_id = 5;
+  string model_id = 6;
+  int64 latency_ms = 7;
+  uint64 input_tokens = 8;
+  uint64 output_tokens = 9;
+  string error_code = 10;
+  string message = 11;
+  int64 timestamp_unix_ms = 12;
+}
+
+message GetPlatformAICapabilityStatusRequest {}
+
+message GetPlatformAICapabilityStatusResponse {
+  bool enabled = 1;
+  bool model_ready = 2;
+  string provider_id = 3;
+  string model_id = 4;
+  repeated string supported_features = 5;
+  repeated PlatformAIActivityEntry recent_activities = 6;
 }

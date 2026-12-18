@@ -19,25 +19,26 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ProjectService_RegisterRepo_FullMethodName          = "/verdor.core.v1.ProjectService/RegisterRepo"
-	ProjectService_ListRegisteredRepos_FullMethodName   = "/verdor.core.v1.ProjectService/ListRegisteredRepos"
-	ProjectService_UpdateRegisteredRepo_FullMethodName  = "/verdor.core.v1.ProjectService/UpdateRegisteredRepo"
-	ProjectService_SuggestRepoName_FullMethodName       = "/verdor.core.v1.ProjectService/SuggestRepoName"
-	ProjectService_ApplyRepoName_FullMethodName         = "/verdor.core.v1.ProjectService/ApplyRepoName"
-	ProjectService_UnregisterRepo_FullMethodName        = "/verdor.core.v1.ProjectService/UnregisterRepo"
-	ProjectService_ListWorkspacePresets_FullMethodName  = "/verdor.core.v1.ProjectService/ListWorkspacePresets"
-	ProjectService_SaveWorkspacePreset_FullMethodName   = "/verdor.core.v1.ProjectService/SaveWorkspacePreset"
-	ProjectService_DeleteWorkspacePreset_FullMethodName = "/verdor.core.v1.ProjectService/DeleteWorkspacePreset"
-	ProjectService_AddWorkspaceToSession_FullMethodName = "/verdor.core.v1.ProjectService/AddWorkspaceToSession"
-	ProjectService_CreateProject_FullMethodName         = "/verdor.core.v1.ProjectService/CreateProject"
-	ProjectService_ListProjects_FullMethodName          = "/verdor.core.v1.ProjectService/ListProjects"
-	ProjectService_GetProject_FullMethodName            = "/verdor.core.v1.ProjectService/GetProject"
-	ProjectService_DeleteProject_FullMethodName         = "/verdor.core.v1.ProjectService/DeleteProject"
-	ProjectService_UnarchiveProject_FullMethodName      = "/verdor.core.v1.ProjectService/UnarchiveProject"
-	ProjectService_AttachProjectMount_FullMethodName    = "/verdor.core.v1.ProjectService/AttachProjectMount"
-	ProjectService_DetachProjectMount_FullMethodName    = "/verdor.core.v1.ProjectService/DetachProjectMount"
-	ProjectService_SwitchMountWorktree_FullMethodName   = "/verdor.core.v1.ProjectService/SwitchMountWorktree"
-	ProjectService_TranslateProjectPaths_FullMethodName = "/verdor.core.v1.ProjectService/TranslateProjectPaths"
+	ProjectService_RegisterRepo_FullMethodName           = "/verdor.core.v1.ProjectService/RegisterRepo"
+	ProjectService_ListRegisteredRepos_FullMethodName    = "/verdor.core.v1.ProjectService/ListRegisteredRepos"
+	ProjectService_UpdateRegisteredRepo_FullMethodName   = "/verdor.core.v1.ProjectService/UpdateRegisteredRepo"
+	ProjectService_SuggestRepoName_FullMethodName        = "/verdor.core.v1.ProjectService/SuggestRepoName"
+	ProjectService_SuggestRepoDescription_FullMethodName = "/verdor.core.v1.ProjectService/SuggestRepoDescription"
+	ProjectService_ApplyRepoName_FullMethodName          = "/verdor.core.v1.ProjectService/ApplyRepoName"
+	ProjectService_UnregisterRepo_FullMethodName         = "/verdor.core.v1.ProjectService/UnregisterRepo"
+	ProjectService_ListWorkspacePresets_FullMethodName   = "/verdor.core.v1.ProjectService/ListWorkspacePresets"
+	ProjectService_SaveWorkspacePreset_FullMethodName    = "/verdor.core.v1.ProjectService/SaveWorkspacePreset"
+	ProjectService_DeleteWorkspacePreset_FullMethodName  = "/verdor.core.v1.ProjectService/DeleteWorkspacePreset"
+	ProjectService_AddWorkspaceToSession_FullMethodName  = "/verdor.core.v1.ProjectService/AddWorkspaceToSession"
+	ProjectService_CreateProject_FullMethodName          = "/verdor.core.v1.ProjectService/CreateProject"
+	ProjectService_ListProjects_FullMethodName           = "/verdor.core.v1.ProjectService/ListProjects"
+	ProjectService_GetProject_FullMethodName             = "/verdor.core.v1.ProjectService/GetProject"
+	ProjectService_DeleteProject_FullMethodName          = "/verdor.core.v1.ProjectService/DeleteProject"
+	ProjectService_UnarchiveProject_FullMethodName       = "/verdor.core.v1.ProjectService/UnarchiveProject"
+	ProjectService_AttachProjectMount_FullMethodName     = "/verdor.core.v1.ProjectService/AttachProjectMount"
+	ProjectService_DetachProjectMount_FullMethodName     = "/verdor.core.v1.ProjectService/DetachProjectMount"
+	ProjectService_SwitchMountWorktree_FullMethodName    = "/verdor.core.v1.ProjectService/SwitchMountWorktree"
+	ProjectService_TranslateProjectPaths_FullMethodName  = "/verdor.core.v1.ProjectService/TranslateProjectPaths"
 )
 
 // ProjectServiceClient is the client API for ProjectService service.
@@ -51,6 +52,7 @@ type ProjectServiceClient interface {
 	ListRegisteredRepos(ctx context.Context, in *ListRegisteredReposRequest, opts ...grpc.CallOption) (*ListRegisteredReposResponse, error)
 	UpdateRegisteredRepo(ctx context.Context, in *UpdateRegisteredRepoRequest, opts ...grpc.CallOption) (*UpdateRegisteredRepoResponse, error)
 	SuggestRepoName(ctx context.Context, in *SuggestRepoNameRequest, opts ...grpc.CallOption) (*SuggestRepoNameResponse, error)
+	SuggestRepoDescription(ctx context.Context, in *SuggestRepoDescriptionRequest, opts ...grpc.CallOption) (*SuggestRepoDescriptionResponse, error)
 	ApplyRepoName(ctx context.Context, in *ApplyRepoNameRequest, opts ...grpc.CallOption) (*ApplyRepoNameResponse, error)
 	UnregisterRepo(ctx context.Context, in *UnregisterRepoRequest, opts ...grpc.CallOption) (*UnregisterRepoResponse, error)
 	// 设备专属的项目清单；仅用户显式加入时改变已有会话的挂载。
@@ -113,6 +115,16 @@ func (c *projectServiceClient) SuggestRepoName(ctx context.Context, in *SuggestR
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SuggestRepoNameResponse)
 	err := c.cc.Invoke(ctx, ProjectService_SuggestRepoName_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) SuggestRepoDescription(ctx context.Context, in *SuggestRepoDescriptionRequest, opts ...grpc.CallOption) (*SuggestRepoDescriptionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SuggestRepoDescriptionResponse)
+	err := c.cc.Invoke(ctx, ProjectService_SuggestRepoDescription_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -280,6 +292,7 @@ type ProjectServiceServer interface {
 	ListRegisteredRepos(context.Context, *ListRegisteredReposRequest) (*ListRegisteredReposResponse, error)
 	UpdateRegisteredRepo(context.Context, *UpdateRegisteredRepoRequest) (*UpdateRegisteredRepoResponse, error)
 	SuggestRepoName(context.Context, *SuggestRepoNameRequest) (*SuggestRepoNameResponse, error)
+	SuggestRepoDescription(context.Context, *SuggestRepoDescriptionRequest) (*SuggestRepoDescriptionResponse, error)
 	ApplyRepoName(context.Context, *ApplyRepoNameRequest) (*ApplyRepoNameResponse, error)
 	UnregisterRepo(context.Context, *UnregisterRepoRequest) (*UnregisterRepoResponse, error)
 	// 设备专属的项目清单；仅用户显式加入时改变已有会话的挂载。
@@ -319,6 +332,9 @@ func (UnimplementedProjectServiceServer) UpdateRegisteredRepo(context.Context, *
 }
 func (UnimplementedProjectServiceServer) SuggestRepoName(context.Context, *SuggestRepoNameRequest) (*SuggestRepoNameResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SuggestRepoName not implemented")
+}
+func (UnimplementedProjectServiceServer) SuggestRepoDescription(context.Context, *SuggestRepoDescriptionRequest) (*SuggestRepoDescriptionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SuggestRepoDescription not implemented")
 }
 func (UnimplementedProjectServiceServer) ApplyRepoName(context.Context, *ApplyRepoNameRequest) (*ApplyRepoNameResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ApplyRepoName not implemented")
@@ -454,6 +470,24 @@ func _ProjectService_SuggestRepoName_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ProjectServiceServer).SuggestRepoName(ctx, req.(*SuggestRepoNameRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_SuggestRepoDescription_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SuggestRepoDescriptionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).SuggestRepoDescription(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_SuggestRepoDescription_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).SuggestRepoDescription(ctx, req.(*SuggestRepoDescriptionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -750,6 +784,10 @@ var ProjectService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SuggestRepoName",
 			Handler:    _ProjectService_SuggestRepoName_Handler,
+		},
+		{
+			MethodName: "SuggestRepoDescription",
+			Handler:    _ProjectService_SuggestRepoDescription_Handler,
 		},
 		{
 			MethodName: "ApplyRepoName",

@@ -42,7 +42,7 @@ func TestAssistanceExplicitAuthorization(t *testing.T) {
 	ctx := context.Background()
 	m := assistanceConfig(t)
 	r := NewRunner(m).WithClientBuilder(func(ResolvedModelTarget) (bamboo.BambooClient, error) { t.Fatal("unexpected client"); return nil, nil })
-	for _, f := range []FeatureKey{FeatureProjectRename, FeatureProjectDescription, FeatureSessionRecap} {
+	for _, f := range []FeatureKey{FeatureAutoTitle, FeatureAutoTag, FeatureCommitAssist, FeatureProjectRename, FeatureProjectDescription, FeatureSessionRecap, FeatureContextSummary} {
 		checkDisabled := func() {
 			if r.IsFeatureEnabled(ctx, f) {
 				t.Fatalf("unexpected grant: %s", f)
@@ -53,9 +53,6 @@ func TestAssistanceExplicitAuthorization(t *testing.T) {
 		}
 		setCapabilities(t, m, true, "vendor/C", nil)
 		checkDisabled()
-		if !r.IsFeatureEnabled(ctx, FeatureAutoTitle) {
-			t.Fatal("legacy default changed")
-		}
 		setCapabilities(t, m, false, "vendor/C", map[string]bool{string(f): true})
 		checkDisabled()
 		setCapabilities(t, m, true, "", nil)
@@ -84,10 +81,10 @@ func TestAssistanceIsolatedComplete(t *testing.T) {
 	c := &recordingClient{}
 	var limits []int64
 	c.completeFn = func(ctx context.Context, _ []bamboo.BambooMessage, _ string, cfg *bamboo.RequestConfig) (*bamboo.Response, error) {
-		if cfg.Model != "vendor/C" || cfg.ToolChoice != "none" {
-			t.Fatal("bad request")
+		if cfg.Model != "vendor/C" || cfg.ToolChoice != "" || len(cfg.Tools) != 0 {
+			t.Fatalf("bad request: model=%q toolChoice=%q tools=%d", cfg.Model, cfg.ToolChoice, len(cfg.Tools))
 		}
-		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 10*time.Second {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 21*time.Second {
 			t.Fatal("unbounded request")
 		}
 		limits = append(limits, cfg.MaxTokens)
@@ -210,9 +207,13 @@ func TestAssistanceValidation(t *testing.T) {
 			t.Fatal(bad)
 		}
 	}
-	for _, bad := range []string{`{}`, `{"done":[],"next":[],"blockers":[],"extra":[]}`, `{"done":[],"next":[],"blockers":null}`, `{"done":[],"next":[],"blockers":[],"done":[]}`, `{"done":["1","2","3","4"],"next":[],"blockers":[]}`, `{"done":[],"next":[],"blockers":[]} {}`} {
+	for _, bad := range []string{`{}`, `{"done":[],"next":[],"blockers":[],"extra":[]}`, `{"done":[],"next":[],"blockers":[],"done":[]}`, `{"done":["1","2","3","4"],"next":[],"blockers":[]}`, `{"done":[],"next":[],"blockers":[]} {}`} {
 		if _, err := parseRecap(bad); err == nil {
 			t.Fatal(bad)
 		}
+	}
+	// 验证 Markdown 代码围栏、缺省空键与 null 数组容错。
+	if got, err := parseRecap("```json\n{\"done\":[\"完成A\"],\"next\":null}\n```"); err != nil || len(got.Done) != 1 || got.Done[0] != "完成A" || got.Next == nil || got.Blockers == nil {
+		t.Fatalf("expected fenced recap parsed cleanly, got %+v err=%v", got, err)
 	}
 }

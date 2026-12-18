@@ -3151,6 +3151,166 @@ func (x *WatchWorkspaceDirsResponse) GetWorkspaceRoot() string {
 	return ""
 }
 
+type SuggestCommitMessageRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceRoot string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	ProjectId     string                 `protobuf:"bytes,2,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	MountId       string                 `protobuf:"bytes,3,opt,name=mount_id,json=mountId,proto3" json:"mount_id,omitempty"`
+	Locale        string                 `protobuf:"bytes,4,opt,name=locale,proto3" json:"locale,omitempty"`
+	PreferSource  string                 `protobuf:"bytes,5,opt,name=prefer_source,json=preferSource,proto3" json:"prefer_source,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SuggestCommitMessageRequest) Reset() {
+	*x = SuggestCommitMessageRequest{}
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuggestCommitMessageRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuggestCommitMessageRequest) ProtoMessage() {}
+
+func (x *SuggestCommitMessageRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuggestCommitMessageRequest.ProtoReflect.Descriptor instead.
+func (*SuggestCommitMessageRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *SuggestCommitMessageRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *SuggestCommitMessageRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *SuggestCommitMessageRequest) GetMountId() string {
+	if x != nil {
+		return x.MountId
+	}
+	return ""
+}
+
+func (x *SuggestCommitMessageRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
+	}
+	return ""
+}
+
+func (x *SuggestCommitMessageRequest) GetPreferSource() string {
+	if x != nil {
+		return x.PreferSource
+	}
+	return ""
+}
+
+type SuggestCommitMessageResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	Source        string                 `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	ProviderLabel string                 `protobuf:"bytes,3,opt,name=provider_label,json=providerLabel,proto3" json:"provider_label,omitempty"`
+	Subject       string                 `protobuf:"bytes,4,opt,name=subject,proto3" json:"subject,omitempty"`
+	Body          string                 `protobuf:"bytes,5,opt,name=body,proto3" json:"body,omitempty"`
+	ErrorMessage  string                 `protobuf:"bytes,6,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SuggestCommitMessageResponse) Reset() {
+	*x = SuggestCommitMessageResponse{}
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuggestCommitMessageResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuggestCommitMessageResponse) ProtoMessage() {}
+
+func (x *SuggestCommitMessageResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_workspace_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuggestCommitMessageResponse.ProtoReflect.Descriptor instead.
+func (*SuggestCommitMessageResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_workspace_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *SuggestCommitMessageResponse) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *SuggestCommitMessageResponse) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *SuggestCommitMessageResponse) GetProviderLabel() string {
+	if x != nil {
+		return x.ProviderLabel
+	}
+	return ""
+}
+
+func (x *SuggestCommitMessageResponse) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *SuggestCommitMessageResponse) GetBody() string {
+	if x != nil {
+		return x.Body
+	}
+	return ""
+}
+
+func (x *SuggestCommitMessageResponse) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
 var File_verdor_core_v1_workspace_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_workspace_proto_rawDesc = "" +
@@ -3411,7 +3571,21 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\x1aWatchWorkspaceDirsResponse\x12#\n" +
 	"\rwatched_count\x18\x01 \x01(\rR\fwatchedCount\x12\x1c\n" +
 	"\ttruncated\x18\x02 \x01(\bR\ttruncated\x12%\n" +
-	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot2\xf4\x0f\n" +
+	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot\"\xbb\x01\n" +
+	"\x1bSuggestCommitMessageRequest\x12%\n" +
+	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x02 \x01(\tR\tprojectId\x12\x19\n" +
+	"\bmount_id\x18\x03 \x01(\tR\amountId\x12\x16\n" +
+	"\x06locale\x18\x04 \x01(\tR\x06locale\x12#\n" +
+	"\rprefer_source\x18\x05 \x01(\tR\fpreferSource\"\xc0\x01\n" +
+	"\x1cSuggestCommitMessageResponse\x12\x0e\n" +
+	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\x12%\n" +
+	"\x0eprovider_label\x18\x03 \x01(\tR\rproviderLabel\x12\x18\n" +
+	"\asubject\x18\x04 \x01(\tR\asubject\x12\x12\n" +
+	"\x04body\x18\x05 \x01(\tR\x04body\x12#\n" +
+	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage2\xe7\x10\n" +
 	"\x10WorkspaceService\x12b\n" +
 	"\x0fCompleteMention\x12&.verdor.core.v1.CompleteMentionRequest\x1a'.verdor.core.v1.CompleteMentionResponse\x12Y\n" +
 	"\fGetGitStatus\x12#.verdor.core.v1.GetGitStatusRequest\x1a$.verdor.core.v1.GetGitStatusResponse\x12\\\n" +
@@ -3428,7 +3602,8 @@ const file_verdor_core_v1_workspace_proto_rawDesc = "" +
 	"\vGetFileDiff\x12\".verdor.core.v1.GetFileDiffRequest\x1a#.verdor.core.v1.GetFileDiffResponse\x12n\n" +
 	"\x13StageWorkspaceFiles\x12*.verdor.core.v1.StageWorkspaceFilesRequest\x1a+.verdor.core.v1.StageWorkspaceFilesResponse\x12t\n" +
 	"\x15DiscardWorkspaceFiles\x12,.verdor.core.v1.DiscardWorkspaceFilesRequest\x1a-.verdor.core.v1.DiscardWorkspaceFilesResponse\x12w\n" +
-	"\x16CommitWorkspaceChanges\x12-.verdor.core.v1.CommitWorkspaceChangesRequest\x1a..verdor.core.v1.CommitWorkspaceChangesResponse\x12\\\n" +
+	"\x16CommitWorkspaceChanges\x12-.verdor.core.v1.CommitWorkspaceChangesRequest\x1a..verdor.core.v1.CommitWorkspaceChangesResponse\x12q\n" +
+	"\x14SuggestCommitMessage\x12+.verdor.core.v1.SuggestCommitMessageRequest\x1a,.verdor.core.v1.SuggestCommitMessageResponse\x12\\\n" +
 	"\rListDirectory\x12$.verdor.core.v1.ListDirectoryRequest\x1a%.verdor.core.v1.ListDirectoryResponse\x12h\n" +
 	"\x11ReadWorkspaceFile\x12(.verdor.core.v1.ReadWorkspaceFileRequest\x1a).verdor.core.v1.ReadWorkspaceFileResponse\x12k\n" +
 	"\x12WriteWorkspaceFile\x12).verdor.core.v1.WriteWorkspaceFileRequest\x1a*.verdor.core.v1.WriteWorkspaceFileResponse\x12e\n" +
@@ -3448,7 +3623,7 @@ func file_verdor_core_v1_workspace_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_workspace_proto_rawDescData
 }
 
-var file_verdor_core_v1_workspace_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
+var file_verdor_core_v1_workspace_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
 var file_verdor_core_v1_workspace_proto_goTypes = []any{
 	(*MentionCandidate)(nil),               // 0: verdor.core.v1.MentionCandidate
 	(*CompleteMentionRequest)(nil),         // 1: verdor.core.v1.CompleteMentionRequest
@@ -3497,7 +3672,9 @@ var file_verdor_core_v1_workspace_proto_goTypes = []any{
 	(*ReadExternalFileResponse)(nil),       // 44: verdor.core.v1.ReadExternalFileResponse
 	(*WatchWorkspaceDirsRequest)(nil),      // 45: verdor.core.v1.WatchWorkspaceDirsRequest
 	(*WatchWorkspaceDirsResponse)(nil),     // 46: verdor.core.v1.WatchWorkspaceDirsResponse
-	(*SlashCommandInfo)(nil),               // 47: verdor.core.v1.SlashCommandInfo
+	(*SuggestCommitMessageRequest)(nil),    // 47: verdor.core.v1.SuggestCommitMessageRequest
+	(*SuggestCommitMessageResponse)(nil),   // 48: verdor.core.v1.SuggestCommitMessageResponse
+	(*SlashCommandInfo)(nil),               // 49: verdor.core.v1.SlashCommandInfo
 }
 var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	0,  // 0: verdor.core.v1.CompleteMentionResponse.candidates:type_name -> verdor.core.v1.MentionCandidate
@@ -3509,7 +3686,7 @@ var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	14, // 6: verdor.core.v1.UpdateSessionSkillsResponse.active_skills:type_name -> verdor.core.v1.SkillInfo
 	22, // 7: verdor.core.v1.ScanLocalSkillsResponse.candidates:type_name -> verdor.core.v1.LocalSkillCandidate
 	14, // 8: verdor.core.v1.ImportSkillResponse.skill:type_name -> verdor.core.v1.SkillInfo
-	47, // 9: verdor.core.v1.ListCommandsResponse.commands:type_name -> verdor.core.v1.SlashCommandInfo
+	49, // 9: verdor.core.v1.ListCommandsResponse.commands:type_name -> verdor.core.v1.SlashCommandInfo
 	6,  // 10: verdor.core.v1.StageWorkspaceFilesResponse.status:type_name -> verdor.core.v1.GetGitStatusResponse
 	6,  // 11: verdor.core.v1.DiscardWorkspaceFilesResponse.status:type_name -> verdor.core.v1.GetGitStatusResponse
 	6,  // 12: verdor.core.v1.CommitWorkspaceChangesResponse.status:type_name -> verdor.core.v1.GetGitStatusResponse
@@ -3529,33 +3706,35 @@ var file_verdor_core_v1_workspace_proto_depIdxs = []int32{
 	30, // 26: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:input_type -> verdor.core.v1.StageWorkspaceFilesRequest
 	32, // 27: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:input_type -> verdor.core.v1.DiscardWorkspaceFilesRequest
 	34, // 28: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:input_type -> verdor.core.v1.CommitWorkspaceChangesRequest
-	37, // 29: verdor.core.v1.WorkspaceService.ListDirectory:input_type -> verdor.core.v1.ListDirectoryRequest
-	39, // 30: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:input_type -> verdor.core.v1.ReadWorkspaceFileRequest
-	41, // 31: verdor.core.v1.WorkspaceService.WriteWorkspaceFile:input_type -> verdor.core.v1.WriteWorkspaceFileRequest
-	43, // 32: verdor.core.v1.WorkspaceService.ReadExternalFile:input_type -> verdor.core.v1.ReadExternalFileRequest
-	45, // 33: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:input_type -> verdor.core.v1.WatchWorkspaceDirsRequest
-	2,  // 34: verdor.core.v1.WorkspaceService.CompleteMention:output_type -> verdor.core.v1.CompleteMentionResponse
-	6,  // 35: verdor.core.v1.WorkspaceService.GetGitStatus:output_type -> verdor.core.v1.GetGitStatusResponse
-	9,  // 36: verdor.core.v1.WorkspaceService.ListWorktrees:output_type -> verdor.core.v1.ListWorktreesResponse
-	11, // 37: verdor.core.v1.WorkspaceService.CreateWorktree:output_type -> verdor.core.v1.CreateWorktreeResponse
-	13, // 38: verdor.core.v1.WorkspaceService.RemoveWorktree:output_type -> verdor.core.v1.RemoveWorktreeResponse
-	16, // 39: verdor.core.v1.WorkspaceService.ListSkills:output_type -> verdor.core.v1.ListSkillsResponse
-	18, // 40: verdor.core.v1.WorkspaceService.UpdateSessionSkills:output_type -> verdor.core.v1.UpdateSessionSkillsResponse
-	20, // 41: verdor.core.v1.WorkspaceService.ReadSkillContent:output_type -> verdor.core.v1.ReadSkillContentResponse
-	23, // 42: verdor.core.v1.WorkspaceService.ScanLocalSkills:output_type -> verdor.core.v1.ScanLocalSkillsResponse
-	25, // 43: verdor.core.v1.WorkspaceService.ImportSkill:output_type -> verdor.core.v1.ImportSkillResponse
-	27, // 44: verdor.core.v1.WorkspaceService.ListCommands:output_type -> verdor.core.v1.ListCommandsResponse
-	29, // 45: verdor.core.v1.WorkspaceService.GetFileDiff:output_type -> verdor.core.v1.GetFileDiffResponse
-	31, // 46: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:output_type -> verdor.core.v1.StageWorkspaceFilesResponse
-	33, // 47: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:output_type -> verdor.core.v1.DiscardWorkspaceFilesResponse
-	35, // 48: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:output_type -> verdor.core.v1.CommitWorkspaceChangesResponse
-	38, // 49: verdor.core.v1.WorkspaceService.ListDirectory:output_type -> verdor.core.v1.ListDirectoryResponse
-	40, // 50: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:output_type -> verdor.core.v1.ReadWorkspaceFileResponse
-	42, // 51: verdor.core.v1.WorkspaceService.WriteWorkspaceFile:output_type -> verdor.core.v1.WriteWorkspaceFileResponse
-	44, // 52: verdor.core.v1.WorkspaceService.ReadExternalFile:output_type -> verdor.core.v1.ReadExternalFileResponse
-	46, // 53: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:output_type -> verdor.core.v1.WatchWorkspaceDirsResponse
-	34, // [34:54] is the sub-list for method output_type
-	14, // [14:34] is the sub-list for method input_type
+	47, // 29: verdor.core.v1.WorkspaceService.SuggestCommitMessage:input_type -> verdor.core.v1.SuggestCommitMessageRequest
+	37, // 30: verdor.core.v1.WorkspaceService.ListDirectory:input_type -> verdor.core.v1.ListDirectoryRequest
+	39, // 31: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:input_type -> verdor.core.v1.ReadWorkspaceFileRequest
+	41, // 32: verdor.core.v1.WorkspaceService.WriteWorkspaceFile:input_type -> verdor.core.v1.WriteWorkspaceFileRequest
+	43, // 33: verdor.core.v1.WorkspaceService.ReadExternalFile:input_type -> verdor.core.v1.ReadExternalFileRequest
+	45, // 34: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:input_type -> verdor.core.v1.WatchWorkspaceDirsRequest
+	2,  // 35: verdor.core.v1.WorkspaceService.CompleteMention:output_type -> verdor.core.v1.CompleteMentionResponse
+	6,  // 36: verdor.core.v1.WorkspaceService.GetGitStatus:output_type -> verdor.core.v1.GetGitStatusResponse
+	9,  // 37: verdor.core.v1.WorkspaceService.ListWorktrees:output_type -> verdor.core.v1.ListWorktreesResponse
+	11, // 38: verdor.core.v1.WorkspaceService.CreateWorktree:output_type -> verdor.core.v1.CreateWorktreeResponse
+	13, // 39: verdor.core.v1.WorkspaceService.RemoveWorktree:output_type -> verdor.core.v1.RemoveWorktreeResponse
+	16, // 40: verdor.core.v1.WorkspaceService.ListSkills:output_type -> verdor.core.v1.ListSkillsResponse
+	18, // 41: verdor.core.v1.WorkspaceService.UpdateSessionSkills:output_type -> verdor.core.v1.UpdateSessionSkillsResponse
+	20, // 42: verdor.core.v1.WorkspaceService.ReadSkillContent:output_type -> verdor.core.v1.ReadSkillContentResponse
+	23, // 43: verdor.core.v1.WorkspaceService.ScanLocalSkills:output_type -> verdor.core.v1.ScanLocalSkillsResponse
+	25, // 44: verdor.core.v1.WorkspaceService.ImportSkill:output_type -> verdor.core.v1.ImportSkillResponse
+	27, // 45: verdor.core.v1.WorkspaceService.ListCommands:output_type -> verdor.core.v1.ListCommandsResponse
+	29, // 46: verdor.core.v1.WorkspaceService.GetFileDiff:output_type -> verdor.core.v1.GetFileDiffResponse
+	31, // 47: verdor.core.v1.WorkspaceService.StageWorkspaceFiles:output_type -> verdor.core.v1.StageWorkspaceFilesResponse
+	33, // 48: verdor.core.v1.WorkspaceService.DiscardWorkspaceFiles:output_type -> verdor.core.v1.DiscardWorkspaceFilesResponse
+	35, // 49: verdor.core.v1.WorkspaceService.CommitWorkspaceChanges:output_type -> verdor.core.v1.CommitWorkspaceChangesResponse
+	48, // 50: verdor.core.v1.WorkspaceService.SuggestCommitMessage:output_type -> verdor.core.v1.SuggestCommitMessageResponse
+	38, // 51: verdor.core.v1.WorkspaceService.ListDirectory:output_type -> verdor.core.v1.ListDirectoryResponse
+	40, // 52: verdor.core.v1.WorkspaceService.ReadWorkspaceFile:output_type -> verdor.core.v1.ReadWorkspaceFileResponse
+	42, // 53: verdor.core.v1.WorkspaceService.WriteWorkspaceFile:output_type -> verdor.core.v1.WriteWorkspaceFileResponse
+	44, // 54: verdor.core.v1.WorkspaceService.ReadExternalFile:output_type -> verdor.core.v1.ReadExternalFileResponse
+	46, // 55: verdor.core.v1.WorkspaceService.WatchWorkspaceDirs:output_type -> verdor.core.v1.WatchWorkspaceDirsResponse
+	35, // [35:56] is the sub-list for method output_type
+	14, // [14:35] is the sub-list for method input_type
 	14, // [14:14] is the sub-list for extension type_name
 	14, // [14:14] is the sub-list for extension extendee
 	0,  // [0:14] is the sub-list for field type_name
@@ -3573,7 +3752,7 @@ func file_verdor_core_v1_workspace_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_workspace_proto_rawDesc), len(file_verdor_core_v1_workspace_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   47,
+			NumMessages:   49,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

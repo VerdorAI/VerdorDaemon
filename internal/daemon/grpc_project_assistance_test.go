@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -13,6 +14,23 @@ import (
 type namingManager struct {
 	contracts.ProjectManager
 	applied int
+}
+
+type descriptionManager struct {
+	contracts.ProjectManager
+	desc    string
+	rev     uint64
+	err     error
+	lastID  string
+	applied int
+}
+
+func (m *descriptionManager) SuggestRepoDescription(_ context.Context, id string) (string, uint64, error) {
+	m.lastID = id
+	if m.err != nil {
+		return "", 0, m.err
+	}
+	return m.desc, m.rev, nil
 }
 
 func (m *namingManager) SuggestRepoName(context.Context, string) (string, uint64, error) {
@@ -49,5 +67,35 @@ func TestRepoDescriptionNotice(t *testing.T) {
 	n := bus.history[0].GetRepoDescription()
 	if n.GetRepoId() != "repo" || !n.GetUpdated() {
 		t.Fatalf("notice: %v", n)
+	}
+}
+
+func TestSuggestRepoDescriptionRPC(t *testing.T) {
+	// 1. 未实现 RepoDescriptionSuggester 时返回 Unimplemented。
+	unimpl := NewProjectServer(&namingManager{}, nil, nil)
+	if _, err := unimpl.SuggestRepoDescription(t.Context(), &corev1.SuggestRepoDescriptionRequest{RepoId: "repo-1"}); status.Code(err) != codes.Unimplemented {
+		t.Fatalf("expected Unimplemented, got %v", err)
+	}
+
+	// 2. 空请求或空 repo_id 返回 InvalidArgument。
+	dm := &descriptionManager{desc: "本地 AI 编排守护进程", rev: 5}
+	srv := NewProjectServer(dm, nil, nil)
+	if _, err := srv.SuggestRepoDescription(t.Context(), nil); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("expected InvalidArgument for nil req, got %v", err)
+	}
+	if _, err := srv.SuggestRepoDescription(t.Context(), &corev1.SuggestRepoDescriptionRequest{RepoId: "   "}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("expected InvalidArgument for blank repo_id, got %v", err)
+	}
+
+	// 3. 正常返回只读草稿与读取版本。
+	resp, err := srv.SuggestRepoDescription(t.Context(), &corev1.SuggestRepoDescriptionRequest{RepoId: " repo-1 "})
+	if err != nil || resp.GetSuggestedDescription() != "本地 AI 编排守护进程" || resp.GetRevision() != 5 || dm.lastID != "repo-1" || dm.applied != 0 {
+		t.Fatalf("SuggestRepoDescription: resp=%+v lastID=%q err=%v", resp, dm.lastID, err)
+	}
+
+	// 4. 前置条件错误正确映射为 FailedPrecondition。
+	dm.err = fmt.Errorf("%w: 未找到可用于总结的 README 或项目说明，请手动填写", contracts.ErrPreconditionFailed)
+	if _, err := srv.SuggestRepoDescription(t.Context(), &corev1.SuggestRepoDescriptionRequest{RepoId: "repo-1"}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition, got %v", err)
 	}
 }

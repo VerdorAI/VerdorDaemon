@@ -3,6 +3,7 @@ package bamboo
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -17,8 +18,10 @@ import (
 
 // Driver 实现 [harness.Driver] 与 [harness.WarmupDriver]，管理幽篁内生 Bamboo 智能体会话。
 type Driver struct {
-	cfgMgr        contracts.ConfigManager  // 可选配置管理器，供 Probe 实时检查已就绪服务商与凭据
-	clientBuilder platformai.ClientBuilder // 模型客户端工厂，默认使用 platformai.BuildBambooClient
+	cfgMgr         contracts.ConfigManager  // 可选配置管理器，供 Probe 实时检查已就绪服务商与凭据
+	clientBuilder  platformai.ClientBuilder // 模型客户端工厂，默认使用 platformai.BuildBambooClient
+	platformRunner *platformai.Runner       // 可选共享平台高阶能力执行器（供 /compact 记录统一调用台账）
+	historyStore   contracts.Store          // 可选会话持久化仓储（用于冷恢复注入压缩摘要与后续历史消息）
 }
 
 // NewDriver 创建由 cfgMgr 驱动的内置 [Driver] 实例。
@@ -33,6 +36,22 @@ func NewDriver(cfgMgr contracts.ConfigManager) *Driver {
 func (d *Driver) WithClientBuilder(fn platformai.ClientBuilder) *Driver {
 	if fn != nil {
 		d.clientBuilder = fn
+	}
+	return d
+}
+
+// WithPlatformRunner 注入共享的平台高阶能力执行器，使 `/compact` 调用自动归入全局诊断台账（design/0067 §3.5）。
+func (d *Driver) WithPlatformRunner(r *platformai.Runner) *Driver {
+	if r != nil {
+		d.platformRunner = r
+	}
+	return d
+}
+
+// WithHistoryStore 注入只读会话历史存储，使冷启动恢复 Bamboo 会话时自动加载持久化历史与压缩摘要锚点（design/0067 §3.5）。
+func (d *Driver) WithHistoryStore(store contracts.Store) *Driver {
+	if store != nil {
+		d.historyStore = store
 	}
 	return d
 }
@@ -200,6 +219,10 @@ func (d *Driver) Open(
 		thinkingLevel,
 		permMode,
 	)
+	sess.platformRunner = d.platformRunner
+	if opts.Restoring || strings.TrimSpace(opts.HarnessOptions[HarnessOptionCompactionSummary]) != "" {
+		d.hydrateRestoredHistory(ctx, sess, opts)
+	}
 	return sess, nil
 }
 
@@ -219,18 +242,57 @@ func (d *Driver) resolveConfigManager(deps harness.DriverDeps) contracts.ConfigM
 	return d.cfgMgr
 }
 
+func (d *Driver) hydrateRestoredHistory(ctx context.Context, sess *BambooSession, opts contracts.OpenSessionOptions) {
+	if sess == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	sessionID := strings.TrimSpace(opts.SessionID)
+	if opts.Restoring && d.historyStore != nil && sessionID != "" {
+		if rec, err := d.historyStore.GetSession(ctx, sessionID); err == nil && rec != nil {
+			messages := loadSessionHistoryForRestore(ctx, d.historyStore, sessionID, rec.CompactedThroughSeq)
+			if strings.TrimSpace(rec.CompactionSummary) != "" && rec.CompactedThroughSeq > 0 {
+				_ = sess.RestoreHistoryWithCompaction(ctx, messages, rec.CompactedThroughSeq, rec.CompactionSummary)
+				return
+			}
+			if len(messages) > 0 {
+				_ = sess.ReplaceHistoryMessages(ctx, messages)
+				return
+			}
+		}
+	}
+
+	if opts.HarnessOptions == nil {
+		return
+	}
+	summary := strings.TrimSpace(opts.HarnessOptions[HarnessOptionCompactionSummary])
+	if summary == "" {
+		return
+	}
+	var compactedSeq uint64
+	if rawSeq := strings.TrimSpace(opts.HarnessOptions[HarnessOptionCompactedThroughSeq]); rawSeq != "" {
+		if parsed, err := strconv.ParseUint(rawSeq, 10, 64); err == nil {
+			compactedSeq = parsed
+		}
+	}
+	_ = sess.RestoreHistoryWithCompaction(ctx, nil, compactedSeq, summary)
+}
+
 func bambooCapabilities() *corev1.HarnessCapabilities {
 	return &corev1.HarnessCapabilities{
 		// 插入和追问由宿主排队，不是驱动原生的同轮投递能力。
-		SupportsSteer:                false,
-		SupportsFollowUp:             false,
-		SupportsQueueControl:         true,
-		SupportsApprovalRewrite:      false,
-		SupportsCheckpointUndo:       false,
-		UsesCoreModelCatalog:         true,
-		SupportsSessionResume:        true,
-		SupportsStreaming:            true,
-		SupportsToolApproval:         true,
+		SupportsSteer:                     false,
+		SupportsFollowUp:                  false,
+		SupportsQueueControl:              true,
+		SupportsApprovalRewrite:           false,
+		SupportsCheckpointUndo:            false,
+		UsesCoreModelCatalog:              true,
+		SupportsSessionResume:             true,
+		SupportsStreaming:                 true,
+		SupportsToolApproval:              true,
 		SupportsSkillIsolation:            true,
 		SupportsMcpOverride:               true,
 		SupportsConversationRollback:      true,

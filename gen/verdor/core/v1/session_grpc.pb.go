@@ -24,6 +24,9 @@ const (
 	SessionService_ListSessions_FullMethodName                = "/verdor.core.v1.SessionService/ListSessions"
 	SessionService_GetSessionSnapshot_FullMethodName          = "/verdor.core.v1.SessionService/GetSessionSnapshot"
 	SessionService_ClearSessionRecap_FullMethodName           = "/verdor.core.v1.SessionService/ClearSessionRecap"
+	SessionService_RefreshSessionRecap_FullMethodName         = "/verdor.core.v1.SessionService/RefreshSessionRecap"
+	SessionService_RegenerateSessionTitle_FullMethodName      = "/verdor.core.v1.SessionService/RegenerateSessionTitle"
+	SessionService_SuggestSessionTags_FullMethodName          = "/verdor.core.v1.SessionService/SuggestSessionTags"
 	SessionService_ListSessionMessages_FullMethodName         = "/verdor.core.v1.SessionService/ListSessionMessages"
 	SessionService_ArchiveSession_FullMethodName              = "/verdor.core.v1.SessionService/ArchiveSession"
 	SessionService_UnarchiveSession_FullMethodName            = "/verdor.core.v1.SessionService/UnarchiveSession"
@@ -72,6 +75,9 @@ type SessionServiceClient interface {
 	ListSessions(ctx context.Context, in *ListSessionsRequest, opts ...grpc.CallOption) (*ListSessionsResponse, error)
 	GetSessionSnapshot(ctx context.Context, in *GetSessionSnapshotRequest, opts ...grpc.CallOption) (*GetSessionSnapshotResponse, error)
 	ClearSessionRecap(ctx context.Context, in *ClearSessionRecapRequest, opts ...grpc.CallOption) (*ClearSessionRecapResponse, error)
+	RefreshSessionRecap(ctx context.Context, in *RefreshSessionRecapRequest, opts ...grpc.CallOption) (*RefreshSessionRecapResponse, error)
+	RegenerateSessionTitle(ctx context.Context, in *RegenerateSessionTitleRequest, opts ...grpc.CallOption) (*RegenerateSessionTitleResponse, error)
+	SuggestSessionTags(ctx context.Context, in *SuggestSessionTagsRequest, opts ...grpc.CallOption) (*SuggestSessionTagsResponse, error)
 	ListSessionMessages(ctx context.Context, in *ListSessionMessagesRequest, opts ...grpc.CallOption) (*ListSessionMessagesResponse, error)
 	ArchiveSession(ctx context.Context, in *ArchiveSessionRequest, opts ...grpc.CallOption) (*ArchiveSessionResponse, error)
 	UnarchiveSession(ctx context.Context, in *UnarchiveSessionRequest, opts ...grpc.CallOption) (*UnarchiveSessionResponse, error)
@@ -168,6 +174,36 @@ func (c *sessionServiceClient) ClearSessionRecap(ctx context.Context, in *ClearS
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ClearSessionRecapResponse)
 	err := c.cc.Invoke(ctx, SessionService_ClearSessionRecap_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) RefreshSessionRecap(ctx context.Context, in *RefreshSessionRecapRequest, opts ...grpc.CallOption) (*RefreshSessionRecapResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RefreshSessionRecapResponse)
+	err := c.cc.Invoke(ctx, SessionService_RefreshSessionRecap_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) RegenerateSessionTitle(ctx context.Context, in *RegenerateSessionTitleRequest, opts ...grpc.CallOption) (*RegenerateSessionTitleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RegenerateSessionTitleResponse)
+	err := c.cc.Invoke(ctx, SessionService_RegenerateSessionTitle_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sessionServiceClient) SuggestSessionTags(ctx context.Context, in *SuggestSessionTagsRequest, opts ...grpc.CallOption) (*SuggestSessionTagsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SuggestSessionTagsResponse)
+	err := c.cc.Invoke(ctx, SessionService_SuggestSessionTags_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -517,6 +553,9 @@ type SessionServiceServer interface {
 	ListSessions(context.Context, *ListSessionsRequest) (*ListSessionsResponse, error)
 	GetSessionSnapshot(context.Context, *GetSessionSnapshotRequest) (*GetSessionSnapshotResponse, error)
 	ClearSessionRecap(context.Context, *ClearSessionRecapRequest) (*ClearSessionRecapResponse, error)
+	RefreshSessionRecap(context.Context, *RefreshSessionRecapRequest) (*RefreshSessionRecapResponse, error)
+	RegenerateSessionTitle(context.Context, *RegenerateSessionTitleRequest) (*RegenerateSessionTitleResponse, error)
+	SuggestSessionTags(context.Context, *SuggestSessionTagsRequest) (*SuggestSessionTagsResponse, error)
 	ListSessionMessages(context.Context, *ListSessionMessagesRequest) (*ListSessionMessagesResponse, error)
 	ArchiveSession(context.Context, *ArchiveSessionRequest) (*ArchiveSessionResponse, error)
 	UnarchiveSession(context.Context, *UnarchiveSessionRequest) (*UnarchiveSessionResponse, error)
@@ -574,6 +613,15 @@ func (UnimplementedSessionServiceServer) GetSessionSnapshot(context.Context, *Ge
 }
 func (UnimplementedSessionServiceServer) ClearSessionRecap(context.Context, *ClearSessionRecapRequest) (*ClearSessionRecapResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ClearSessionRecap not implemented")
+}
+func (UnimplementedSessionServiceServer) RefreshSessionRecap(context.Context, *RefreshSessionRecapRequest) (*RefreshSessionRecapResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RefreshSessionRecap not implemented")
+}
+func (UnimplementedSessionServiceServer) RegenerateSessionTitle(context.Context, *RegenerateSessionTitleRequest) (*RegenerateSessionTitleResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RegenerateSessionTitle not implemented")
+}
+func (UnimplementedSessionServiceServer) SuggestSessionTags(context.Context, *SuggestSessionTagsRequest) (*SuggestSessionTagsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SuggestSessionTags not implemented")
 }
 func (UnimplementedSessionServiceServer) ListSessionMessages(context.Context, *ListSessionMessagesRequest) (*ListSessionMessagesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListSessionMessages not implemented")
@@ -768,6 +816,60 @@ func _SessionService_ClearSessionRecap_Handler(srv interface{}, ctx context.Cont
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(SessionServiceServer).ClearSessionRecap(ctx, req.(*ClearSessionRecapRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_RefreshSessionRecap_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RefreshSessionRecapRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).RefreshSessionRecap(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_RefreshSessionRecap_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).RefreshSessionRecap(ctx, req.(*RefreshSessionRecapRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_RegenerateSessionTitle_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegenerateSessionTitleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).RegenerateSessionTitle(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_RegenerateSessionTitle_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).RegenerateSessionTitle(ctx, req.(*RegenerateSessionTitleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SessionService_SuggestSessionTags_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SuggestSessionTagsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SessionServiceServer).SuggestSessionTags(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SessionService_SuggestSessionTags_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SessionServiceServer).SuggestSessionTags(ctx, req.(*SuggestSessionTagsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1338,6 +1440,18 @@ var SessionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ClearSessionRecap",
 			Handler:    _SessionService_ClearSessionRecap_Handler,
+		},
+		{
+			MethodName: "RefreshSessionRecap",
+			Handler:    _SessionService_RefreshSessionRecap_Handler,
+		},
+		{
+			MethodName: "RegenerateSessionTitle",
+			Handler:    _SessionService_RegenerateSessionTitle_Handler,
+		},
+		{
+			MethodName: "SuggestSessionTags",
+			Handler:    _SessionService_SuggestSessionTags_Handler,
 		},
 		{
 			MethodName: "ListSessionMessages",

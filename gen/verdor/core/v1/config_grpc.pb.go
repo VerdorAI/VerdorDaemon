@@ -19,28 +19,30 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ConfigService_GetConfigSummary_FullMethodName        = "/verdor.core.v1.ConfigService/GetConfigSummary"
-	ConfigService_UpdateSettings_FullMethodName          = "/verdor.core.v1.ConfigService/UpdateSettings"
-	ConfigService_UpsertModelProvider_FullMethodName     = "/verdor.core.v1.ConfigService/UpsertModelProvider"
-	ConfigService_SetProviderAuth_FullMethodName         = "/verdor.core.v1.ConfigService/SetProviderAuth"
-	ConfigService_DeleteProviderAuth_FullMethodName      = "/verdor.core.v1.ConfigService/DeleteProviderAuth"
-	ConfigService_TestProviderConnection_FullMethodName  = "/verdor.core.v1.ConfigService/TestProviderConnection"
-	ConfigService_ListMcpServers_FullMethodName          = "/verdor.core.v1.ConfigService/ListMcpServers"
-	ConfigService_UpsertMcpServer_FullMethodName         = "/verdor.core.v1.ConfigService/UpsertMcpServer"
-	ConfigService_DeleteMcpServer_FullMethodName         = "/verdor.core.v1.ConfigService/DeleteMcpServer"
-	ConfigService_SetMcpServerEnabled_FullMethodName     = "/verdor.core.v1.ConfigService/SetMcpServerEnabled"
-	ConfigService_ReconnectMcpServer_FullMethodName      = "/verdor.core.v1.ConfigService/ReconnectMcpServer"
-	ConfigService_UpdateHarnessConfig_FullMethodName     = "/verdor.core.v1.ConfigService/UpdateHarnessConfig"
-	ConfigService_GetIdentity_FullMethodName             = "/verdor.core.v1.ConfigService/GetIdentity"
-	ConfigService_GetDiagnostics_FullMethodName          = "/verdor.core.v1.ConfigService/GetDiagnostics"
-	ConfigService_ResolveModelMetadata_FullMethodName    = "/verdor.core.v1.ConfigService/ResolveModelMetadata"
-	ConfigService_DeleteModelProvider_FullMethodName     = "/verdor.core.v1.ConfigService/DeleteModelProvider"
-	ConfigService_FetchProviderModels_FullMethodName     = "/verdor.core.v1.ConfigService/FetchProviderModels"
-	ConfigService_ListProviderPresets_FullMethodName     = "/verdor.core.v1.ConfigService/ListProviderPresets"
-	ConfigService_SetHubRelayConfig_FullMethodName       = "/verdor.core.v1.ConfigService/SetHubRelayConfig"
-	ConfigService_GetHubRelayStatus_FullMethodName       = "/verdor.core.v1.ConfigService/GetHubRelayStatus"
-	ConfigService_UpsertCustomAcpProvider_FullMethodName = "/verdor.core.v1.ConfigService/UpsertCustomAcpProvider"
-	ConfigService_DeleteCustomAcpProvider_FullMethodName = "/verdor.core.v1.ConfigService/DeleteCustomAcpProvider"
+	ConfigService_GetConfigSummary_FullMethodName              = "/verdor.core.v1.ConfigService/GetConfigSummary"
+	ConfigService_UpdateSettings_FullMethodName                = "/verdor.core.v1.ConfigService/UpdateSettings"
+	ConfigService_UpsertModelProvider_FullMethodName           = "/verdor.core.v1.ConfigService/UpsertModelProvider"
+	ConfigService_SetProviderAuth_FullMethodName               = "/verdor.core.v1.ConfigService/SetProviderAuth"
+	ConfigService_DeleteProviderAuth_FullMethodName            = "/verdor.core.v1.ConfigService/DeleteProviderAuth"
+	ConfigService_TestProviderConnection_FullMethodName        = "/verdor.core.v1.ConfigService/TestProviderConnection"
+	ConfigService_ListMcpServers_FullMethodName                = "/verdor.core.v1.ConfigService/ListMcpServers"
+	ConfigService_UpsertMcpServer_FullMethodName               = "/verdor.core.v1.ConfigService/UpsertMcpServer"
+	ConfigService_DeleteMcpServer_FullMethodName               = "/verdor.core.v1.ConfigService/DeleteMcpServer"
+	ConfigService_SetMcpServerEnabled_FullMethodName           = "/verdor.core.v1.ConfigService/SetMcpServerEnabled"
+	ConfigService_ReconnectMcpServer_FullMethodName            = "/verdor.core.v1.ConfigService/ReconnectMcpServer"
+	ConfigService_UpdateHarnessConfig_FullMethodName           = "/verdor.core.v1.ConfigService/UpdateHarnessConfig"
+	ConfigService_GetIdentity_FullMethodName                   = "/verdor.core.v1.ConfigService/GetIdentity"
+	ConfigService_GetDiagnostics_FullMethodName                = "/verdor.core.v1.ConfigService/GetDiagnostics"
+	ConfigService_ResolveModelMetadata_FullMethodName          = "/verdor.core.v1.ConfigService/ResolveModelMetadata"
+	ConfigService_DeleteModelProvider_FullMethodName           = "/verdor.core.v1.ConfigService/DeleteModelProvider"
+	ConfigService_FetchProviderModels_FullMethodName           = "/verdor.core.v1.ConfigService/FetchProviderModels"
+	ConfigService_ListProviderPresets_FullMethodName           = "/verdor.core.v1.ConfigService/ListProviderPresets"
+	ConfigService_SetHubRelayConfig_FullMethodName             = "/verdor.core.v1.ConfigService/SetHubRelayConfig"
+	ConfigService_GetHubRelayStatus_FullMethodName             = "/verdor.core.v1.ConfigService/GetHubRelayStatus"
+	ConfigService_UpsertCustomAcpProvider_FullMethodName       = "/verdor.core.v1.ConfigService/UpsertCustomAcpProvider"
+	ConfigService_DeleteCustomAcpProvider_FullMethodName       = "/verdor.core.v1.ConfigService/DeleteCustomAcpProvider"
+	ConfigService_TestCapabilityModel_FullMethodName           = "/verdor.core.v1.ConfigService/TestCapabilityModel"
+	ConfigService_GetPlatformAICapabilityStatus_FullMethodName = "/verdor.core.v1.ConfigService/GetPlatformAICapabilityStatus"
 )
 
 // ConfigServiceClient is the client API for ConfigService service.
@@ -71,6 +73,8 @@ type ConfigServiceClient interface {
 	GetHubRelayStatus(ctx context.Context, in *GetHubRelayStatusRequest, opts ...grpc.CallOption) (*GetHubRelayStatusResponse, error)
 	UpsertCustomAcpProvider(ctx context.Context, in *UpsertCustomAcpProviderRequest, opts ...grpc.CallOption) (*UpsertCustomAcpProviderResponse, error)
 	DeleteCustomAcpProvider(ctx context.Context, in *DeleteCustomAcpProviderRequest, opts ...grpc.CallOption) (*DeleteCustomAcpProviderResponse, error)
+	TestCapabilityModel(ctx context.Context, in *TestCapabilityModelRequest, opts ...grpc.CallOption) (*TestCapabilityModelResponse, error)
+	GetPlatformAICapabilityStatus(ctx context.Context, in *GetPlatformAICapabilityStatusRequest, opts ...grpc.CallOption) (*GetPlatformAICapabilityStatusResponse, error)
 }
 
 type configServiceClient struct {
@@ -301,6 +305,26 @@ func (c *configServiceClient) DeleteCustomAcpProvider(ctx context.Context, in *D
 	return out, nil
 }
 
+func (c *configServiceClient) TestCapabilityModel(ctx context.Context, in *TestCapabilityModelRequest, opts ...grpc.CallOption) (*TestCapabilityModelResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TestCapabilityModelResponse)
+	err := c.cc.Invoke(ctx, ConfigService_TestCapabilityModel_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) GetPlatformAICapabilityStatus(ctx context.Context, in *GetPlatformAICapabilityStatusRequest, opts ...grpc.CallOption) (*GetPlatformAICapabilityStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetPlatformAICapabilityStatusResponse)
+	err := c.cc.Invoke(ctx, ConfigService_GetPlatformAICapabilityStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ConfigServiceServer is the server API for ConfigService service.
 // All implementations must embed UnimplementedConfigServiceServer
 // for forward compatibility.
@@ -329,6 +353,8 @@ type ConfigServiceServer interface {
 	GetHubRelayStatus(context.Context, *GetHubRelayStatusRequest) (*GetHubRelayStatusResponse, error)
 	UpsertCustomAcpProvider(context.Context, *UpsertCustomAcpProviderRequest) (*UpsertCustomAcpProviderResponse, error)
 	DeleteCustomAcpProvider(context.Context, *DeleteCustomAcpProviderRequest) (*DeleteCustomAcpProviderResponse, error)
+	TestCapabilityModel(context.Context, *TestCapabilityModelRequest) (*TestCapabilityModelResponse, error)
+	GetPlatformAICapabilityStatus(context.Context, *GetPlatformAICapabilityStatusRequest) (*GetPlatformAICapabilityStatusResponse, error)
 	mustEmbedUnimplementedConfigServiceServer()
 }
 
@@ -404,6 +430,12 @@ func (UnimplementedConfigServiceServer) UpsertCustomAcpProvider(context.Context,
 }
 func (UnimplementedConfigServiceServer) DeleteCustomAcpProvider(context.Context, *DeleteCustomAcpProviderRequest) (*DeleteCustomAcpProviderResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteCustomAcpProvider not implemented")
+}
+func (UnimplementedConfigServiceServer) TestCapabilityModel(context.Context, *TestCapabilityModelRequest) (*TestCapabilityModelResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TestCapabilityModel not implemented")
+}
+func (UnimplementedConfigServiceServer) GetPlatformAICapabilityStatus(context.Context, *GetPlatformAICapabilityStatusRequest) (*GetPlatformAICapabilityStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetPlatformAICapabilityStatus not implemented")
 }
 func (UnimplementedConfigServiceServer) mustEmbedUnimplementedConfigServiceServer() {}
 func (UnimplementedConfigServiceServer) testEmbeddedByValue()                       {}
@@ -822,6 +854,42 @@ func _ConfigService_DeleteCustomAcpProvider_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ConfigService_TestCapabilityModel_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TestCapabilityModelRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).TestCapabilityModel(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_TestCapabilityModel_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).TestCapabilityModel(ctx, req.(*TestCapabilityModelRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_GetPlatformAICapabilityStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPlatformAICapabilityStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).GetPlatformAICapabilityStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_GetPlatformAICapabilityStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).GetPlatformAICapabilityStatus(ctx, req.(*GetPlatformAICapabilityStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ConfigService_ServiceDesc is the grpc.ServiceDesc for ConfigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -916,6 +984,14 @@ var ConfigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteCustomAcpProvider",
 			Handler:    _ConfigService_DeleteCustomAcpProvider_Handler,
+		},
+		{
+			MethodName: "TestCapabilityModel",
+			Handler:    _ConfigService_TestCapabilityModel_Handler,
+		},
+		{
+			MethodName: "GetPlatformAICapabilityStatus",
+			Handler:    _ConfigService_GetPlatformAICapabilityStatus_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

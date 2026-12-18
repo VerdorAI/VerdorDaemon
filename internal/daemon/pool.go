@@ -139,6 +139,7 @@ type DaemonCorePool struct {
 	workspaceCheckpointer   contracts.WorkspaceCheckpointer      // 跨层注入的宿主工作区文件检查点引擎
 	purgeWorker             contracts.ExternalPurgeRunner        // 后台消费 pending_external_purges 发件箱的无锁外部快照销毁工作器
 	recaps                    *recapScheduler
+	autoTagger                *autoTagScheduler
 	titleSuggester            SessionTitleSuggester     // 可选平台内置高阶能力：首轮自动生成会话标题（静默降级）
 	quotaObserver             contracts.QuotaObserver   // 可选旁路订阅配额观测器（异步接收活跃会话限额推送）
 	continuationPreviews      *continuationPreviewCache // 跨渠道接续有界短期预览与摘要幂等缓存（design/0050）
@@ -1177,6 +1178,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		ContinuationReadOnly:          contReadOnly,
 		InitialOpenContinuation:       openContOp,
 		recaps:                        p.recaps,
+		autoTagger:                    p.autoTagger,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		OnComputerTurnEnded:           p.revokeComputerTurn,
 		OnIssueAutonomousComputerTurn: p.issueAutonomousComputerTurn,
@@ -1463,14 +1465,13 @@ func (p *DaemonCorePool) revokeMCPBridgeTokenStringIfMatch(sessionID, token stri
 	}
 }
 
-// scheduleAutoSessionTitle 在平台内置高阶能力 auto_title 开启时，异步为仍保持默认占位标题的会话生成简洁标题。
+// scheduleAutoSessionTitle 在平台内置高阶能力 auto_title 开启时，异步为仍保持默认占位或首条预览标题的会话生成简洁标题（design/0067）。
 // 任何关闭、未配置或推理失败均静默降级，绝不阻塞主对话流程，也绝不覆盖用户手动修改后的标题。
-func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, firstPrompt string) {
+func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, firstPrompt string, titleIsPreview bool) {
 	if p == nil || p.titleSuggester == nil {
 		return
 	}
-	trimmedTitle := strings.TrimSpace(currentTitle)
-	if trimmedTitle != "" && trimmedTitle != "New Chat" && trimmedTitle != "新对话" {
+	if !isDefaultPlaceholderTitle(currentTitle) && !titleIsPreview {
 		return
 	}
 	prompt := strings.TrimSpace(firstPrompt)
@@ -1478,9 +1479,17 @@ func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, first
 		return
 	}
 
+	previewTitle := ""
+	if titleIsPreview {
+		previewTitle = strings.TrimSpace(currentTitle)
+	}
 	suggester := p.titleSuggester
+	baseCtx := p.reapCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		ctx, cancel := context.WithTimeout(baseCtx, 20*time.Second)
 		defer cancel()
 
 		suggested, err := suggester.SuggestSessionTitle(ctx, prompt)
@@ -1488,7 +1497,7 @@ func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, first
 			return
 		}
 
-		// 再次校验池未关闭且会话仍处于默认占位标题，避免覆盖用户期间手动重命名。
+		// 再次校验池未关闭且用户未在推理期间手工改名，避免覆盖用户手动重命名。
 		p.mu.RLock()
 		if p.closed {
 			p.mu.RUnlock()
@@ -1496,26 +1505,34 @@ func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, first
 		}
 		actor := p.actors[sessionID]
 		p.mu.RUnlock()
-		if actor != nil {
-			latest := strings.TrimSpace(actor.Title())
-			if latest != "" && latest != "New Chat" && latest != "新对话" {
-				return
-			}
+		if actor != nil && actor.IsUserRenamed() {
+			return
 		}
 
 		titleVal := strings.TrimSpace(suggested)
-		p.applyAutoSessionTitleIfDefault(ctx, sessionID, titleVal)
+		p.applyAutoSessionTitle(ctx, sessionID, titleVal, previewTitle)
 	}()
 }
 
-// applyAutoSessionTitleIfDefault 仅在会话未被用户手工重命名且仍为默认占位标题时写入自动标题，
+// applyAutoSessionTitleIfDefault 仅在会话未被用户手工重命名且仍允许自动命名时写入平台自动标题，
 // 保持 user_renamed = false，用户仍可随时改名。
 func (p *DaemonCorePool) applyAutoSessionTitleIfDefault(ctx context.Context, sessionID, titleVal string) {
+	p.applyAutoSessionTitle(ctx, sessionID, titleVal, "")
+}
+
+func (p *DaemonCorePool) applyAutoSessionTitle(ctx context.Context, sessionID, titleVal, previewTitle string) {
 	if p == nil || p.store == nil || titleVal == "" {
 		return
 	}
 	rec, err := p.store.GetSession(ctx, sessionID)
-	if err != nil || rec == nil || rec.UserRenamed || !isDefaultPlaceholderTitle(rec.Title) {
+	if err != nil || rec == nil || rec.UserRenamed {
+		return
+	}
+	eligible := isDefaultPlaceholderTitle(rec.Title) ||
+		rec.TitleIsPreview ||
+		rec.TitleSource == contracts.SessionTitleSourceHarness ||
+		(previewTitle != "" && rec.Title == previewTitle && rec.TitleSource == contracts.SessionTitleSourceDefault)
+	if !eligible {
 		return
 	}
 	if err := p.store.UpdateSessionBasicMetadata(ctx, sessionID, contracts.SessionBasicMetadataUpdate{
@@ -1527,7 +1544,7 @@ func (p *DaemonCorePool) applyAutoSessionTitleIfDefault(ctx context.Context, ses
 	actor := p.actors[sessionID]
 	p.mu.RUnlock()
 	if actor != nil {
-		actor.UpdateTitleMirror(titleVal)
+		actor.MarkAutoTitleUpdated(titleVal, contracts.SessionTitleSourceBamboo)
 	}
 	if p.noticeBus != nil {
 		p.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{

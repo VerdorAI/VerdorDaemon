@@ -2,10 +2,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -20,14 +24,34 @@ import (
 // 当底层 workspace 未注入时，除 ListCommands / 动态 Skill 方法外均返回 [codes.Unimplemented]。
 type WorkspaceServer struct {
 	corev1.UnimplementedWorkspaceServiceServer
-	workspace contracts.WorkspaceManager // 工作区文件检索、Git 与 Worktree 管理器
-	pool      *DaemonCorePool            // 核心会话运行时池（用于按会话查询斜杠命令、技能与热投射）
-	skills    contracts.SkillRegistry    // 可选显式注入的动态 Skill 注册表；为空时优先复用 pool.SkillRegistry()
+	workspace        contracts.WorkspaceManager // 工作区文件检索、Git 与 Worktree 管理器
+	pool             *DaemonCorePool            // 核心会话运行时池（用于按会话查询斜杠命令、技能与热投射）
+	skills           contracts.SkillRegistry    // 可选显式注入的动态 Skill 注册表；为空时优先复用 pool.SkillRegistry()
+	commitRunner     *platformai.Runner         // 可选平台内置高阶能力执行器，用于内置 commit_assist 提交说明建议
+	pluginCommitFunc func(ctx context.Context, req *corev1.SuggestPluginCommitMessageRequest) (*corev1.SuggestPluginCommitMessageResponse, error)
 }
 
 // NewWorkspaceServer 构造基于 ws 与 pool 的 [WorkspaceServer] 实例。
 func NewWorkspaceServer(ws contracts.WorkspaceManager, pool *DaemonCorePool) *WorkspaceServer {
 	return &WorkspaceServer{workspace: ws, pool: pool}
+}
+
+// WithCommitAssist 注入平台内置高阶能力执行器，使 [WorkspaceServer.SuggestCommitMessage] 支持内置 commit_assist（design/0067 §3.4）。
+func (s *WorkspaceServer) WithCommitAssist(runner *platformai.Runner) *WorkspaceServer {
+	if s == nil {
+		return nil
+	}
+	s.commitRunner = runner
+	return s
+}
+
+// WithPluginCommitSuggester 注入 `git.commit_message@v1` 插件提交说明建议回调，用于显式插件路由或内置未开启时的平滑回退（design/0067 §3.4）。
+func (s *WorkspaceServer) WithPluginCommitSuggester(fn func(ctx context.Context, req *corev1.SuggestPluginCommitMessageRequest) (*corev1.SuggestPluginCommitMessageResponse, error)) *WorkspaceServer {
+	if s == nil {
+		return nil
+	}
+	s.pluginCommitFunc = fn
+	return s
 }
 
 // SetSkillRegistry 显式挂载或替换用于 ListSkills / UpdateSessionSkills 的 [contracts.SkillRegistry]。
@@ -280,6 +304,141 @@ func (s *WorkspaceServer) CommitWorkspaceChanges(ctx context.Context, req *corev
 	return &corev1.CommitWorkspaceChangesResponse{CommitHash: hash, Status: result}, nil
 }
 
+// SuggestCommitMessage 基于当前仓库已暂存的非敏感变更统一路由生成 Git 提交说明草稿（design/0067 §3.4）。
+//
+// 该方法严格只读，绝不执行任何 Git 写操作；仅采集 staged == true 的变更，过滤敏感路径、锁文件与二进制文件，
+// 并将统一补丁按 UTF-8 字符边界截断至 12 KiB。按 prefer_source 决定来源：
+//
+//   - "builtin"：仅走内置 [platformai.FeatureCommitAssist]；
+//   - "plugin"：仅走已注入的插件提交说明回调；
+//   - "" 或 "auto"：内置已启用且模型就绪时优先走内置能力，否则回退插件回调；均不可用时返回友好引导文案。
+func (s *WorkspaceServer) SuggestCommitMessage(ctx context.Context, req *corev1.SuggestCommitMessageRequest) (*corev1.SuggestCommitMessageResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
+	prefer := strings.ToLower(strings.TrimSpace(req.GetPreferSource()))
+	switch prefer {
+	case "", "auto", "builtin", "plugin":
+	default:
+		return nil, status.Errorf(codes.InvalidArgument, "unsupported prefer_source %q", req.GetPreferSource())
+	}
+
+	targetRoot, mountAlias, err := s.resolveCommitWorkspaceRoot(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	gitStatus, err := s.workspace.GitStatus(ctx, targetRoot)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	if gitStatus == nil || !gitStatus.GetIsGitRepo() {
+		return &corev1.SuggestCommitMessageResponse{
+			Ok:           false,
+			ErrorMessage: "当前目录不是 Git 仓库",
+		}, nil
+	}
+
+	var staged []*corev1.GitFileChange
+	for _, ch := range gitStatus.GetChanges() {
+		if ch != nil && ch.GetStaged() {
+			staged = append(staged, ch)
+		}
+	}
+	if len(staged) == 0 {
+		if s.commitRunner != nil && prefer != "plugin" {
+			s.commitRunner.RecordActivity(platformai.ActivityRecord{
+				Feature:   platformai.FeatureCommitAssist,
+				Status:    "skipped",
+				Trigger:   "manual",
+				ErrorCode: "material_empty",
+				Message:   "无已暂存变更",
+			})
+		}
+		return &corev1.SuggestCommitMessageResponse{
+			Ok:           false,
+			ErrorMessage: errMsgCommitAssistNoStaged,
+		}, nil
+	}
+
+	locale := strings.TrimSpace(req.GetLocale())
+	if locale == "" {
+		locale = "zh-CN"
+	}
+
+	runBuiltin := func() (*corev1.SuggestCommitMessageResponse, bool, error) {
+		changedPaths, diffExcerpt := s.collectStagedCommitMaterial(ctx, targetRoot, staged)
+		if len(changedPaths) == 0 && strings.TrimSpace(diffExcerpt) == "" {
+			if s.commitRunner != nil {
+				s.commitRunner.RecordActivity(platformai.ActivityRecord{
+					Feature:   platformai.FeatureCommitAssist,
+					Status:    "skipped",
+					Trigger:   "manual",
+					ErrorCode: "material_empty",
+					Message:   "已暂存变更均属于敏感文件、锁文件或二进制文件",
+				})
+			}
+			return &corev1.SuggestCommitMessageResponse{
+				Ok:           false,
+				Source:       "builtin",
+				ErrorMessage: errMsgCommitAssistFilteredEmpty,
+			}, false, nil
+		}
+		return s.suggestCommitBuiltin(ctx, gitStatus.GetBranch(), mountAlias, locale, changedPaths, diffExcerpt)
+	}
+
+	switch prefer {
+	case "builtin":
+		if s.commitRunner == nil || !s.commitRunner.IsFeatureEnabled(ctx, platformai.FeatureCommitAssist) {
+			return &corev1.SuggestCommitMessageResponse{
+				Ok:           false,
+				ErrorMessage: errMsgCommitAssistNotConfigured,
+			}, nil
+		}
+		resp, disabled, callErr := runBuiltin()
+		if callErr != nil {
+			return nil, callErr
+		}
+		if disabled {
+			return &corev1.SuggestCommitMessageResponse{
+				Ok:           false,
+				ErrorMessage: errMsgCommitAssistNotConfigured,
+			}, nil
+		}
+		return resp, nil
+
+	case "plugin":
+		if !hasNonSensitiveStagedChange(staged) {
+			return &corev1.SuggestCommitMessageResponse{
+				Ok:           false,
+				Source:       "plugin",
+				ErrorMessage: errMsgCommitAssistFilteredEmpty,
+			}, nil
+		}
+		return s.suggestCommitPlugin(ctx, targetRoot, req, locale, false)
+
+	default: // "" || "auto"
+		if s.commitRunner != nil && s.commitRunner.IsFeatureEnabled(ctx, platformai.FeatureCommitAssist) {
+			resp, disabled, callErr := runBuiltin()
+			if callErr != nil {
+				return nil, callErr
+			}
+			if !disabled {
+				return resp, nil
+			}
+		}
+		if !hasNonSensitiveStagedChange(staged) {
+			return &corev1.SuggestCommitMessageResponse{
+				Ok:           false,
+				ErrorMessage: errMsgCommitAssistFilteredEmpty,
+			}, nil
+		}
+		return s.suggestCommitPlugin(ctx, targetRoot, req, locale, true)
+	}
+}
+
 // ListDirectory 列出工作区目录的单层条目。
 func (s *WorkspaceServer) ListDirectory(ctx context.Context, req *corev1.ListDirectoryRequest) (*corev1.ListDirectoryResponse, error) {
 	if s.workspace == nil {
@@ -410,4 +569,350 @@ func (s *WorkspaceServer) resolveAuthoritativeSkillScope(
 		return "", "", status.Errorf(codes.InvalidArgument, "workspace_root %q does not match session %q", workspaceRoot, sessionID)
 	}
 	return resolvedProj, resolvedWS, nil
+}
+
+const (
+	// maxCommitAssistDiffBytes 限制发送给提交说明高阶模型的已暂存统一差异字节上限（design/0067 §3.4）。
+	maxCommitAssistDiffBytes        = 12 * 1024
+	maxCommitAssistPaths            = 60
+	errMsgCommitAssistNoStaged      = "请先暂存变更后再生成提交说明"
+	errMsgCommitAssistNotConfigured = "请先在设置中开启「提交信息建议」并选择高阶能力模型"
+	errMsgCommitAssistFilteredEmpty = "已暂存变更仅包含受保护的敏感文件、锁文件或二进制文件，请手动填写提交说明"
+)
+
+func (s *WorkspaceServer) resolveCommitWorkspaceRoot(ctx context.Context, req *corev1.SuggestCommitMessageRequest) (string, string, error) {
+	wsRoot := strings.TrimSpace(req.GetWorkspaceRoot())
+	projectID := strings.TrimSpace(req.GetProjectId())
+	mountID := strings.TrimSpace(req.GetMountId())
+
+	if projectID != "" && s.pool != nil {
+		if pm := s.pool.projectManager(); pm != nil {
+			details, err := pm.GetProject(ctx, projectID)
+			if err != nil {
+				if mountID != "" || wsRoot == "" {
+					return "", "", mapDomainError(err)
+				}
+			} else if details != nil {
+				if mountID != "" {
+					for _, m := range details.Mounts {
+						if m == nil || m.MountID != mountID || m.Status == contracts.MountStatusDetached {
+							continue
+						}
+						candidate := strings.TrimSpace(m.ActiveTargetPath)
+						if candidate == "" {
+							candidate = strings.TrimSpace(m.OriginRootPath)
+						}
+						validated, vErr := s.workspace.ValidateRoot(ctx, candidate)
+						if vErr != nil {
+							return "", "", mapDomainError(vErr)
+						}
+						return validated, strings.TrimSpace(m.MountAlias), nil
+					}
+					return "", "", status.Errorf(codes.NotFound, "mount %q not found in project %q", mountID, projectID)
+				}
+				if wsRoot == "" {
+					var active []*contracts.ProjectMountRecord
+					for _, m := range details.Mounts {
+						if m != nil && m.Status != contracts.MountStatusDetached {
+							active = append(active, m)
+						}
+					}
+					if len(active) == 1 {
+						candidate := strings.TrimSpace(active[0].ActiveTargetPath)
+						if candidate == "" {
+							candidate = strings.TrimSpace(active[0].OriginRootPath)
+						}
+						validated, vErr := s.workspace.ValidateRoot(ctx, candidate)
+						if vErr != nil {
+							return "", "", mapDomainError(vErr)
+						}
+						return validated, strings.TrimSpace(active[0].MountAlias), nil
+					}
+					return "", "", status.Error(codes.InvalidArgument, "workspace_root or mount_id is required")
+				}
+				validated, vErr := s.workspace.ValidateRoot(ctx, wsRoot)
+				if vErr != nil {
+					return "", "", mapDomainError(vErr)
+				}
+				for _, m := range details.Mounts {
+					if m == nil || m.Status == contracts.MountStatusDetached {
+						continue
+					}
+					if (m.ActiveTargetPath != "" && utility.SameWorkspacePath(validated, m.ActiveTargetPath)) ||
+						(m.OriginRootPath != "" && utility.SameWorkspacePath(validated, m.OriginRootPath)) {
+						return validated, strings.TrimSpace(m.MountAlias), nil
+					}
+				}
+				return validated, fallbackWorkspaceAlias(validated), nil
+			}
+		}
+	}
+
+	if wsRoot == "" {
+		return "", "", status.Error(codes.InvalidArgument, "workspace_root is required")
+	}
+	validated, err := s.workspace.ValidateRoot(ctx, wsRoot)
+	if err != nil {
+		return "", "", mapDomainError(err)
+	}
+	return validated, fallbackWorkspaceAlias(validated), nil
+}
+
+func fallbackWorkspaceAlias(root string) string {
+	base := strings.TrimSpace(filepath.Base(root))
+	if base == "" || base == "." || base == "/" || base == string(filepath.Separator) {
+		return ""
+	}
+	return base
+}
+
+func (s *WorkspaceServer) collectStagedCommitMaterial(
+	ctx context.Context,
+	targetRoot string,
+	staged []*corev1.GitFileChange,
+) ([]string, string) {
+	seen := make(map[string]struct{}, len(staged))
+	changedPaths := make([]string, 0, min(len(staged), maxCommitAssistPaths))
+	var diffBuf strings.Builder
+
+	for _, ch := range staged {
+		if ch == nil {
+			continue
+		}
+		relPath := strings.TrimSpace(ch.GetPath())
+		if relPath == "" {
+			continue
+		}
+		if isCommitAssistBlockedPath(relPath) || isCommitAssistBlockedPath(ch.GetOldPath()) {
+			continue
+		}
+		if ch.GetStagedIsBinary() || ch.GetIsBinary() {
+			continue
+		}
+		if _, dup := seen[relPath]; dup {
+			continue
+		}
+		seen[relPath] = struct{}{}
+
+		if diffBuf.Len() < maxCommitAssistDiffBytes {
+			rem := uint32(maxCommitAssistDiffBytes - diffBuf.Len())
+			dResp, dErr := s.workspace.GetFileDiff(ctx, targetRoot, relPath, true, 2, rem)
+			if dErr == nil && dResp != nil {
+				if dResp.GetIsBinary() {
+					continue
+				}
+				if patch := strings.TrimSpace(dResp.GetUnifiedDiff()); patch != "" {
+					if diffBuf.Len() > 0 {
+						diffBuf.WriteByte('\n')
+					}
+					diffBuf.WriteString(patch)
+				}
+			}
+		}
+		if len(changedPaths) < maxCommitAssistPaths {
+			changedPaths = append(changedPaths, relPath)
+		}
+	}
+
+	excerpt := diffBuf.String()
+	if !utf8.ValidString(excerpt) {
+		excerpt = strings.ToValidUTF8(excerpt, "")
+	}
+	excerpt = truncateUTF8Bytes(excerpt, maxCommitAssistDiffBytes)
+	return changedPaths, excerpt
+}
+
+func hasNonSensitiveStagedChange(staged []*corev1.GitFileChange) bool {
+	for _, ch := range staged {
+		if ch == nil {
+			continue
+		}
+		relPath := strings.TrimSpace(ch.GetPath())
+		if relPath == "" || isCommitAssistBlockedPath(relPath) || isCommitAssistBlockedPath(ch.GetOldPath()) {
+			continue
+		}
+		if ch.GetStagedIsBinary() || ch.GetIsBinary() {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// isCommitAssistBlockedPath 拦截高风险凭据、私钥、环境配置及庞大锁文件，避免送往外部模型或插件（design/0067 §3.4）。
+func isCommitAssistBlockedPath(relPath string) bool {
+	cleaned := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(relPath, `\`, "/")))
+	if cleaned == "" {
+		return false
+	}
+	for _, seg := range strings.Split(cleaned, "/") {
+		if seg == "" {
+			continue
+		}
+		switch {
+		case seg == ".git",
+			strings.HasPrefix(seg, ".env"),
+			strings.Contains(seg, "secret"),
+			strings.Contains(seg, "credential"),
+			strings.Contains(seg, "id_rsa"),
+			strings.Contains(seg, "id_ed25519"),
+			seg == "auth.json",
+			seg == ".npmrc",
+			seg == ".netrc",
+			seg == ".aws",
+			seg == ".ssh",
+			strings.HasSuffix(seg, ".pem"),
+			strings.HasSuffix(seg, ".key"),
+			strings.HasSuffix(seg, ".p12"),
+			strings.HasSuffix(seg, ".pfx"),
+			strings.HasSuffix(seg, ".lock"),
+			seg == "pnpm-lock.yaml",
+			seg == "package-lock.json",
+			seg == "go.sum":
+			return true
+		}
+	}
+	return false
+}
+
+func (s *WorkspaceServer) suggestCommitBuiltin(
+	ctx context.Context,
+	branch, mountAlias, locale string,
+	changedPaths []string,
+	diffExcerpt string,
+) (*corev1.SuggestCommitMessageResponse, bool, error) {
+	grant, err := s.commitRunner.PrepareCommitAssist(ctx)
+	if err != nil {
+		return nil, true, nil
+	}
+	draft, err := grant.SuggestCommitMessage(ctx, branch, mountAlias, locale, changedPaths, diffExcerpt)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, mapDomainError(ctx.Err())
+		}
+		if errors.Is(err, contracts.ErrCapabilityDisabled) {
+			return nil, true, nil
+		}
+		return &corev1.SuggestCommitMessageResponse{
+			Ok:           false,
+			Source:       "builtin",
+			ErrorMessage: "生成提交说明失败，请检查高阶能力模型配置或稍后重试",
+		}, false, nil
+	}
+	return &corev1.SuggestCommitMessageResponse{
+		Ok:            true,
+		Source:        "builtin",
+		ProviderLabel: formatCommitProviderLabel(draft.ProviderID, draft.ModelID),
+		Subject:       draft.Subject,
+		Body:          draft.Body,
+	}, false, nil
+}
+
+func (s *WorkspaceServer) suggestCommitPlugin(
+	ctx context.Context,
+	targetRoot string,
+	req *corev1.SuggestCommitMessageRequest,
+	locale string,
+	fallbackAuto bool,
+) (*corev1.SuggestCommitMessageResponse, error) {
+	if s.pluginCommitFunc == nil {
+		if fallbackAuto {
+			return &corev1.SuggestCommitMessageResponse{
+				Ok:           false,
+				ErrorMessage: errMsgCommitAssistNotConfigured,
+			}, nil
+		}
+		return &corev1.SuggestCommitMessageResponse{
+			Ok:           false,
+			Source:       "plugin",
+			ErrorMessage: "未检测到可用的提交说明插件",
+		}, nil
+	}
+	pResp, err := s.pluginCommitFunc(ctx, &corev1.SuggestPluginCommitMessageRequest{
+		WorkspaceRoot: targetRoot,
+		ProjectId:     strings.TrimSpace(req.GetProjectId()),
+		MountId:       strings.TrimSpace(req.GetMountId()),
+		Locale:        locale,
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, mapDomainError(ctx.Err())
+		}
+		if isPluginUnavailableErr(err) {
+			if fallbackAuto {
+				return &corev1.SuggestCommitMessageResponse{
+					Ok:           false,
+					ErrorMessage: errMsgCommitAssistNotConfigured,
+				}, nil
+			}
+			return &corev1.SuggestCommitMessageResponse{
+				Ok:           false,
+				Source:       "plugin",
+				ErrorMessage: "未检测到可用的提交说明插件",
+			}, nil
+		}
+		return &corev1.SuggestCommitMessageResponse{
+			Ok:           false,
+			Source:       "plugin",
+			ErrorMessage: "提交说明插件执行失败，请稍后重试",
+		}, nil
+	}
+	if pResp == nil {
+		return &corev1.SuggestCommitMessageResponse{
+			Ok:           false,
+			Source:       "plugin",
+			ErrorMessage: "提交说明插件未返回有效结果",
+		}, nil
+	}
+	return &corev1.SuggestCommitMessageResponse{
+		Ok:            pResp.GetOk(),
+		Source:        "plugin",
+		ProviderLabel: strings.TrimSpace(pResp.GetPluginId()),
+		Subject:       pResp.GetSubject(),
+		Body:          pResp.GetBody(),
+		ErrorMessage:  pResp.GetErrorMessage(),
+	}, nil
+}
+
+func isPluginUnavailableErr(err error) bool {
+	if errors.Is(err, contracts.ErrNotFound) || errors.Is(err, contracts.ErrPreconditionFailed) || errors.Is(err, contracts.ErrUnsupported) {
+		return true
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	switch st.Code() {
+	case codes.NotFound, codes.FailedPrecondition, codes.Unimplemented:
+		return true
+	default:
+		return false
+	}
+}
+
+func formatCommitProviderLabel(providerID, modelID string) string {
+	p := strings.TrimSpace(providerID)
+	m := strings.TrimSpace(modelID)
+	switch {
+	case p != "" && m != "":
+		return p + " / " + m
+	case p != "":
+		return p
+	default:
+		return m
+	}
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

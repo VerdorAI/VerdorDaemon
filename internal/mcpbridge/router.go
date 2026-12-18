@@ -154,6 +154,22 @@ func (r *Router) RegisterTagTools(
 	})
 }
 
+// RegisterRepoRenameTools 在路由器中注册 `verdor-core` 内建跨引擎项目改名提案工具提供者（`verdor_propose_project_rename`，依据 design/0067 §3.6）。
+func (r *Router) RegisterRepoRenameTools(
+	isAvailable RepoRenameAvailabilityFunc,
+	propose RepoRenameProposeFunc,
+) error {
+	prov, err := NewRepoRenameToolProvider(isAvailable, propose)
+	if err != nil {
+		return err
+	}
+	return r.RegisterProvider(ToolProviderEntry{
+		Name:     "repo_rename",
+		Provider: prov,
+		Executor: prov,
+	})
+}
+
 // ListTools 汇总所有静态工具与动态提供者暴露的工具，按优先级防碰撞去重并按名称排序返回。
 func (r *Router) ListTools(ctx context.Context, sessionID string) ([]contracts.MCPToolDefinition, error) {
 	if err := ctx.Err(); err != nil {

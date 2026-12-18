@@ -50,8 +50,9 @@ type SessionActorConfig struct {
 	ContinuationReadOnly          bool                                                                                                                                                      // 启动恢复发现已建段会话缺失唯一 active 段时置为 true，仅允许只读核对
 	InitialOpenContinuation       *contracts.ContinuationOperationRecord                                                                                                                    // 启动恢复存在未终结接续（如 reconcile_required）时注入 Actor 锁定写操作
 	recaps                        *recapScheduler
+	autoTagger                    *autoTagScheduler
 	DeliverySettings              func() (mergeSteering, mergeFollowUp bool)
-	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
+	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
 	OnComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string) // 受控 Computer Use 回合结算、中断或脱离时同步撤销租约与逐轮凭据的回调
 	OnIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool) // 顶层 Bamboo 回合在总开关开启时按需签发自主 Computer Use 逐轮凭据的回调
 	RollbackFactory               contracts.RollbackCoordinatorFactory              // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
@@ -99,7 +100,8 @@ type SessionActor struct {
 	onHibernateBarrier            func(sessionID string, done chan struct{}) (release func())
 	onWaitHibernateDone           func(ctx context.Context, sessionID string) error
 	recaps                        *recapScheduler
-	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string)
+	autoTagger                    *autoTagScheduler
+	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool)
 	onComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string)
 	onIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool)
 	onResolveMaxCheckpoints       func() int
@@ -170,6 +172,7 @@ type SessionActor struct {
 	permissionModeMirror string                    // 当前会话权限模式镜像（如 bypassPermissions / yolo / default，供池级免阻塞判定 YOLO 状态）
 	modelIDMirror      string                      // 当前模型 ID 镜像（供池级无锁读取，禁止回调主循环 channel）
 	titleMirror        string                      // 会话标题镜像
+	titleSourceMirror  contracts.SessionTitleSource // 会话标题来源镜像（避免外部晚到标题误覆盖平台自动标题）
 	userRenamedMirror  bool                        // 标记用户是否曾手工修改过会话标题（为 true 时禁止自动/Agent 标题覆盖）
 	capsMirror          *corev1.HarnessCapabilities // 当前生效能力位图镜像（供跨协程无竞态查询）
 	approvalExecsMirror []*corev1.ApprovalExecution // 审批副作用执行状态只读镜像（供 GetSessionSnapshot 免阻塞读取，BUG 0107）
@@ -339,6 +342,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onHibernateBarrier:            cfg.OnHibernateBarrier,
 		onWaitHibernateDone:           cfg.OnWaitHibernateDone,
 		recaps:                        cfg.recaps,
+		autoTagger:                    cfg.autoTagger,
 		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
 		onComputerTurnEnded:           cfg.OnComputerTurnEnded,
 		onIssueAutonomousComputerTurn: cfg.OnIssueAutonomousComputerTurn,
@@ -376,6 +380,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		permissionModeMirror:          contracts.ExtractPermissionModeFromConfigOptions(rec.ConfigOptions),
 		modelIDMirror:                 rec.ModelID,
 		titleMirror:                   rec.Title,
+		titleSourceMirror:             rec.TitleSource,
 		userRenamedMirror:             rec.UserRenamed,
 		capsMirror:                    rec.HarnessCapabilities,
 		idemp:                         newIdempotencyTable(IdempotencyTableCapacity),
@@ -881,10 +886,29 @@ func (a *SessionActor) UpdateTitleMirror(title string) {
 	a.metaMu.Unlock()
 }
 
+// MarkAutoTitleUpdated 线程安全地刷新活跃 Actor 缓存的会话标题镜像并同步标题来源，
+// 防止外部执行引擎晚到的 SessionInfoUpdated 误覆盖已落盘的平台自动标题（design/0067）。
+func (a *SessionActor) MarkAutoTitleUpdated(title string, source contracts.SessionTitleSource) {
+	a.metaMu.Lock()
+	if !a.userRenamedMirror {
+		a.titleMirror = title
+		a.titleSourceMirror = source
+	}
+	a.metaMu.Unlock()
+}
+
+// TitleSource 返回当前会话标题来源的线程安全镜像。
+func (a *SessionActor) TitleSource() contracts.SessionTitleSource {
+	a.metaMu.RLock()
+	defer a.metaMu.RUnlock()
+	return a.titleSourceMirror
+}
+
 // MarkUserTitleUpdated 刷新活跃 Actor 缓存的会话标题镜像并置位用户手工改名保护标记。
 func (a *SessionActor) MarkUserTitleUpdated(title string) {
 	a.metaMu.Lock()
 	a.titleMirror = title
+	a.titleSourceMirror = contracts.SessionTitleSourceUser
 	a.userRenamedMirror = true
 	a.metaMu.Unlock()
 }

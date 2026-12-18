@@ -22,28 +22,31 @@ import (
 // 导出 BambooSession 实现
 // ==============================
 
-// BambooSession 实现 [contracts.HarnessSession] 与 [contracts.ConfigOptionsSession]，
+// BambooSession 实现 [contracts.HarnessSession]、[contracts.ConfigOptionsSession] 与 [contracts.CompactableSession]（依据 design/0067 §3.5），
 // 将进程内 `bamboo-agent` 流式 ReAct 循环桥接为 VerdorDaemon 规范化事件流。
 type BambooSession struct {
-	cfgMgr        contracts.ConfigManager
-	clientBuilder platformai.ClientBuilder
-	opts          contracts.OpenSessionOptions
-	sessionStore  *bambooagent.MemoryStore
-	storeKey      string
+	cfgMgr         contracts.ConfigManager
+	clientBuilder  platformai.ClientBuilder
+	platformRunner *platformai.Runner
+	opts           contracts.OpenSessionOptions
+	sessionStore   *bambooagent.MemoryStore
+	storeKey       string
 
 	events chan contracts.CanonicalEvent
 
-	mu               sync.Mutex
-	providerID       string
-	modelID          string
-	thoughtLevel     string
-	permMode         string
-	activeTurnID     string
-	activeCancel     context.CancelFunc
-	boundary         atomic.Pointer[boundarySteerHook]
-	pendingApprovals map[string]chan contracts.ApprovalDecision
-	closed           bool
-	wg               sync.WaitGroup
+	mu                sync.Mutex
+	providerID        string
+	modelID           string
+	thoughtLevel      string
+	permMode          string
+	activeTurnID      string
+	activeCancel      context.CancelFunc
+	compacting        bool
+	compactionSummary string
+	boundary          atomic.Pointer[boundarySteerHook]
+	pendingApprovals  map[string]chan contracts.ApprovalDecision
+	closed            bool
+	wg                sync.WaitGroup
 }
 
 func newBambooSession(
@@ -190,6 +193,10 @@ func (s *BambooSession) startTurn(ctx context.Context, input contracts.TurnInput
 		activeID := s.activeTurnID
 		s.mu.Unlock()
 		return contracts.TurnHandle{}, fmt.Errorf("%w: another turn %q is already running", contracts.ErrPreconditionFailed, activeID)
+	}
+	if s.compacting {
+		s.mu.Unlock()
+		return contracts.TurnHandle{}, fmt.Errorf("%w: bamboo session is compacting context", contracts.ErrPreconditionFailed)
 	}
 
 	turnID := strings.TrimSpace(input.TurnID)
@@ -382,7 +389,7 @@ func (s *BambooSession) runTurnLoop(
 		agentOpts = append(agentOpts, bambooagent.WithThinkingConfig(eff))
 	}
 	toolOpts := s.opts
-	if toolOpts.ProposeRepoRename != nil && !platformai.NewRunner(s.cfgMgr).IsFeatureEnabled(turnCtx, platformai.FeatureProjectRename) {
+	if toolOpts.ProposeRepoRename != nil && !s.resolvePlatformRunner().IsFeatureEnabled(turnCtx, platformai.FeatureProjectRename) {
 		toolOpts.ProposeRepoRename = nil
 	}
 	tools := buildSessionTools(toolOpts)
@@ -684,4 +691,5 @@ func buildUsageTotals(u *bamboo.Usage, mdl *contracts.ModelEntryConfig) *contrac
 var (
 	_ contracts.HarnessSession       = (*BambooSession)(nil)
 	_ contracts.ConfigOptionsSession = (*BambooSession)(nil)
+	_ contracts.CompactableSession   = (*BambooSession)(nil)
 )

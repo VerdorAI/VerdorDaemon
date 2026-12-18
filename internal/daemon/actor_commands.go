@@ -428,8 +428,11 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		a.delivery.pending = a.delivery.pending[len(deliveryIDs):]
 	}
 	frame.Seq = seq
-	if a.session.LatestSeq == 0 && a.parentSessionID == "" && a.session.Title == firstPromptPreview(cmd) {
-		a.firstPromptTitle = a.session.Title
+	currentTitle := a.Title()
+	isInitialTurn := a.session.LatestSeq == 0 || a.session.TurnStatus == corev1.TurnStatus_TURN_STATUS_UNSPECIFIED
+	titleIsPreview := !a.IsUserRenamed() && (a.session.TitleIsPreview || (isInitialTurn && matchesFirstPromptPreview(currentTitle, cmd)))
+	if isInitialTurn && a.parentSessionID == "" && titleIsPreview {
+		a.firstPromptTitle = currentTitle
 	}
 	a.session.LatestSeq = seq
 	// 在向底层引擎提交新回合前执行薄封装回退预打点（Turn 1 免备份短路、<= 50 滑动窗口裁剪、覆盖旧 redoStack）。
@@ -469,7 +472,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	if !a.firstUserPromptFired && a.parentSessionID == "" && strings.TrimSpace(cmd.GetPrompt()) != "" {
 		a.firstUserPromptFired = true
 		if a.onFirstUserPrompt != nil {
-			a.onFirstUserPrompt(a.sessionID, a.session.Title, strings.TrimSpace(cmd.GetPrompt()))
+			a.onFirstUserPrompt(a.sessionID, currentTitle, strings.TrimSpace(cmd.GetPrompt()), titleIsPreview)
 		}
 	}
 	if a.parentSessionID != "" && a.SubSessionState() != contracts.SubSessionStateRunning {

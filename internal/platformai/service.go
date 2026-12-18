@@ -36,6 +36,7 @@ const (
 type InvokeRequest struct {
 	job            *Assistance
 	Feature        FeatureKey    // 目标子能力标识
+	Trigger        string        // 触发来源（"auto" | "manual" | "test"）
 	SystemPrompt   string        // 系统指令
 	UserPrompt     string        // 用户/上下文输入文本
 	ResponseFormat string        // 可选响应格式（如 "json_object" 或 "text"）
@@ -73,6 +74,7 @@ type ClientBuilder func(target ResolvedModelTarget) (bamboo.BambooClient, error)
 type Runner struct {
 	cfgMgr        contracts.ConfigManager
 	clientBuilder ClientBuilder
+	activity      *activityLog
 }
 
 // NewRunner 创建平台内置高阶能力执行器；当 cfgMgr 为 nil 时所有调用均返回 [contracts.ErrCapabilityDisabled]。
@@ -80,6 +82,7 @@ func NewRunner(cfgMgr contracts.ConfigManager) *Runner {
 	return &Runner{
 		cfgMgr:        cfgMgr,
 		clientBuilder: BuildBambooClient,
+		activity:      newActivityLog(),
 	}
 }
 
@@ -145,9 +148,9 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		MaxTokens:      maxTokens,
 		Temperature:    req.Temperature,
 		ResponseFormat: strings.TrimSpace(req.ResponseFormat),
-		ToolChoice:     "none", // 平台高阶轻调用硬约束：默认零工具调用
+		// 零工具调用时绝不设置 ToolChoice="none"，避免 OpenAI 兼容网关报 400（design/0067）。
 	}
-	if tc := buildThinkingConfig(thinkingLevel); tc != nil {
+	if tc := buildThinkingConfig(thinkingLevel, target.Model); tc != nil {
 		rc.ThinkingConfig = tc
 	}
 
@@ -155,19 +158,57 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		return nil, contracts.ErrCapabilityDisabled
 	}
 	start := time.Now()
-	resp, err := client.Complete(runCtx, []bamboo.BambooMessage{
-		bamboo.NewUserMessage(req.UserPrompt),
-	}, req.SystemPrompt, rc)
+	messages := []bamboo.BambooMessage{bamboo.NewUserMessage(req.UserPrompt)}
+	resp, err := client.Complete(runCtx, messages, req.SystemPrompt, rc)
+	// 当上游因可选扩展参数（response_format / reasoning_effort / temperature）报 400 时，剥离可选参数做至多一次兼容重试。
+	if err != nil && isRetryableParamBadRequest(err) && (rc.ResponseFormat != "" || rc.ThinkingConfig != nil || rc.Temperature != nil) {
+		if job == nil || job.Valid(runCtx) {
+			fallbackRC := &bamboo.RequestConfig{
+				Model:     target.ModelID,
+				MaxTokens: maxTokens,
+			}
+			resp, err = client.Complete(runCtx, messages, req.SystemPrompt, fallbackRC)
+		}
+	}
 	latency := time.Since(start).Milliseconds()
+	trigger := strings.TrimSpace(req.Trigger)
+	if trigger == "" {
+		trigger = "auto"
+	}
 	if job != nil {
 		if !job.Valid(runCtx) {
 			return nil, contracts.ErrCapabilityDisabled
 		}
 		if err != nil || resp == nil {
+			code, msg := classifyInvokeError(err)
+			if err == nil {
+				code, msg = "invalid_output", "模型返回空结果"
+			}
+			r.RecordActivity(ActivityRecord{
+				Feature:    req.Feature,
+				Status:     "failed",
+				Trigger:    trigger,
+				ProviderID: target.ProviderID,
+				ModelID:    target.ModelID,
+				LatencyMs:  latency,
+				ErrorCode:  code,
+				Message:    msg,
+			})
 			return nil, errGeneration
 		}
 	}
 	if err != nil {
+		code, msg := classifyInvokeError(err)
+		r.RecordActivity(ActivityRecord{
+			Feature:    req.Feature,
+			Status:     "failed",
+			Trigger:    trigger,
+			ProviderID: target.ProviderID,
+			ModelID:    target.ModelID,
+			LatencyMs:  latency,
+			ErrorCode:  code,
+			Message:    msg,
+		})
 		return nil, fmt.Errorf("platformai invoke %s: %w", req.Feature, err)
 	}
 
@@ -184,12 +225,25 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 	if job == nil {
 		text = strings.TrimSpace(text)
 	}
+	inTok := uint64(max(resp.Usage.InputTokens, 0))
+	outTok := uint64(max(resp.Usage.OutputTokens, 0))
+	r.RecordActivity(ActivityRecord{
+		Feature:      req.Feature,
+		Status:       "ok",
+		Trigger:      trigger,
+		ProviderID:   target.ProviderID,
+		ModelID:      target.ModelID,
+		LatencyMs:    latency,
+		InputTokens:  inTok,
+		OutputTokens: outTok,
+		Message:      "调用成功",
+	})
 	return &InvokeResult{
 		Text:         text,
 		ProviderID:   target.ProviderID,
 		ModelID:      target.ModelID,
-		InputTokens:  uint64(max(resp.Usage.InputTokens, 0)),
-		OutputTokens: uint64(max(resp.Usage.OutputTokens, 0)),
+		InputTokens:  inTok,
+		OutputTokens: outTok,
 		LatencyMs:    latency,
 	}, nil
 }
@@ -208,11 +262,12 @@ func (r *Runner) SuggestSessionTitle(ctx context.Context, firstUserPrompt string
 	temp := 0.2
 	res, err := r.Invoke(ctx, InvokeRequest{
 		Feature: FeatureAutoTitle,
+		Trigger: "auto",
 		SystemPrompt: "你是对话标题生成助手。请根据用户首条提问，输出一个简短直观的会话标题（中文不超过18字，英文不超过6词），" +
 			"直接输出标题文本本身，禁止包含引号、标点装饰、前缀标签或多余解释。",
 		UserPrompt:  trimmed,
 		MaxTokens:   64,
-		Timeout:     10 * time.Second,
+		Timeout:     15 * time.Second,
 		Temperature: &temp,
 	})
 	if err != nil {
@@ -246,17 +301,19 @@ func (r *Runner) resolveEnabledTargetWithThinking(ctx context.Context, feature F
 	}
 
 	bc := settingsCfg.BambooCapabilities
-	if feature.requiresGrant() && (!bc.Features[string(feature)] || strings.TrimSpace(bc.ProviderID) == "" || strings.TrimSpace(bc.ModelID) == "") {
-		return nil, "", contracts.ErrCapabilityDisabled
-	}
-	if feature != "" && len(bc.Features) > 0 {
+	// 全部标准高阶子能力统一要求显式启用开关 + 显式配置高阶能力模型，消除前后端语义分裂（design/0067）。
+	if feature.requiresExplicitEnable() {
+		if !bc.Features[string(feature)] || strings.TrimSpace(bc.ProviderID) == "" || strings.TrimSpace(bc.ModelID) == "" {
+			return nil, "", contracts.ErrCapabilityDisabled
+		}
+	} else if feature != "" && len(bc.Features) > 0 {
 		if enabled, explicitlySet := bc.Features[string(feature)]; explicitlySet && !enabled {
 			return nil, "", fmt.Errorf("%w: feature %q disabled", contracts.ErrCapabilityDisabled, feature)
 		}
 	}
 
 	target, err := ResolveModelTarget(ctx, r.cfgMgr, bc.ProviderID, bc.ModelID)
-	if feature.requiresGrant() && (err != nil || target.Model == nil || (!target.Provider.AuthOptional && extractAuthSecret(target.Auth) == "")) {
+	if feature.requiresExplicitEnable() && (err != nil || target.Model == nil || (!target.Provider.AuthOptional && extractAuthSecret(target.Auth) == "")) {
 		return nil, "", contracts.ErrCapabilityDisabled
 	}
 	if err != nil {
@@ -265,19 +322,19 @@ func (r *Runner) resolveEnabledTargetWithThinking(ctx context.Context, feature F
 	return target, bc.ThinkingLevel, nil
 }
 
-func buildThinkingConfig(level string) *bamboo.ThinkingConfig {
+// buildThinkingConfig 按模型推理元数据安全构造思考参数；非推理模型与默认关闭态绝不下发 reasoning_effort="none"。
+func buildThinkingConfig(level string, model *contracts.ModelEntryConfig) *bamboo.ThinkingConfig {
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "low", "medium", "high":
+		if model != nil && !model.Reasoning {
+			return nil
+		}
 		return &provider.ThinkingConfig{
 			Effort:  strings.ToLower(strings.TrimSpace(level)),
 			Display: "summarized",
 		}
-	case "off", "none":
-		return &provider.ThinkingConfig{
-			Effort:  "none",
-			Display: "omitted",
-		}
 	default:
+		// "off" / "none" / "" 一律省略思考参数，彻底避免 OpenAI 兼容网关拒绝 reasoning_effort="none"。
 		return nil
 	}
 }

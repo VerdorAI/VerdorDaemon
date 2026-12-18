@@ -16,7 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// synctest.Wait 在检查结果前同步所有工作协程，不依赖真实的 30 秒定时器。
+// synctest.Wait 在检查结果前同步所有工作协程，不依赖真实的 6 秒定时器。
 type recapFixture struct {
 	*memStore
 	scheduler  *recapScheduler
@@ -88,13 +88,19 @@ func TestSessionRecapQuietAndSingleFlight(t *testing.T) {
 		f := newRecapFixture(t)
 		defer f.cancel()
 		f.enqueue(1)
-		recapAdvance(29 * time.Second)
+		if got := f.scheduler.Status("main", false).GetState(); got != corev1.SessionRecapState_SESSION_RECAP_STATE_SCHEDULED {
+			t.Fatalf("expected SCHEDULED after enqueue, got %v", got)
+		}
+		recapAdvance(recapQuiet - time.Second)
 		f.scheduler.pause("main")
+		if got := f.scheduler.Status("main", false).GetState(); got != corev1.SessionRecapState_SESSION_RECAP_STATE_IDLE {
+			t.Fatalf("expected IDLE after pause, got %v", got)
+		}
 		recapAdvance(time.Minute)
 		f.enqueue(2)
-		recapAdvance(29 * time.Second)
+		recapAdvance(recapQuiet - time.Second)
 		f.enqueue(3)
-		recapAdvance(29 * time.Second)
+		recapAdvance(recapQuiet - time.Second)
 		f.scheduler.mu.Lock()
 		premature := len(f.calls) != 0
 		f.blocked = make(chan struct{})
@@ -106,6 +112,9 @@ func TestSessionRecapQuietAndSingleFlight(t *testing.T) {
 		if len(f.calls) != 1 || len(f.calls[0]) != 3 {
 			t.Fatalf("first call: %+v", f.calls)
 		}
+		if got := f.scheduler.Status("main", false).GetState(); got != corev1.SessionRecapState_SESSION_RECAP_STATE_GENERATING {
+			t.Fatalf("expected GENERATING while blocked, got %v", got)
+		}
 		f.enqueue(4)
 		f.enqueue(5)
 		close(f.blocked)
@@ -116,14 +125,17 @@ func TestSessionRecapQuietAndSingleFlight(t *testing.T) {
 		if stale {
 			t.Fatal("stale write or concurrent call")
 		}
-		recapAdvance(30 * time.Second)
-		if len(f.calls) != 2 || f.saved.GetThroughSeq() != 5 || f.notices != 1 {
-			t.Fatal("expected only latest pending turn")
+		recapAdvance(recapQuiet)
+		if len(f.calls) != 2 || f.saved.GetThroughSeq() != 5 || f.notices == 0 {
+			t.Fatalf("expected only latest pending turn: calls=%d saved=%v notices=%d", len(f.calls), f.saved, f.notices)
+		}
+		if got := f.scheduler.Status("main", true).GetState(); got != corev1.SessionRecapState_SESSION_RECAP_STATE_READY {
+			t.Fatalf("expected READY after save, got %v", got)
 		}
 		for i := uint64(6); i < 13; i++ {
 			f.enqueue(i)
 		}
-		recapAdvance(30 * time.Second)
+		recapAdvance(recapQuiet)
 		if len(f.calls) != 3 || len(f.calls[2]) != 6 || f.calls[2][0].User != "7" || !f.saved.Partial {
 			t.Fatal("six-turn cap not applied")
 		}
@@ -145,9 +157,10 @@ func TestSessionRecapLateResults(t *testing.T) {
 				case "disabled":
 					f.disabled = true
 				case "timeout":
-					recapAdvance(10 * time.Second)
+					recapAdvance(recapGenerateTimeout)
 				case "clear":
 					_ = f.ClearSessionRecap(t.Context(), "main")
+					f.scheduler.markCleared("main")
 				case "shutdown":
 					f.cancel()
 				}
@@ -158,8 +171,19 @@ func TestSessionRecapLateResults(t *testing.T) {
 				if mode == "clear" {
 					want = 0
 				}
-				if len(f.calls) != 2 || f.notices != 1 || f.saved.GetThroughSeq() != want {
-					t.Fatal("late response written or retried")
+				if len(f.calls) != 2 || f.saved.GetThroughSeq() != want {
+					t.Fatalf("late response written or retried: calls=%d saved=%v", len(f.calls), f.saved)
+				}
+				if mode == "timeout" {
+					st := f.scheduler.Status("main", true)
+					if st.GetState() != corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED || st.GetErrorCode() != "timeout" {
+						t.Fatalf("expected FAILED(timeout) while preserving old recap, got %+v", st)
+					}
+				}
+				if mode == "clear" {
+					if st := f.scheduler.Status("main", false); st.GetState() != corev1.SessionRecapState_SESSION_RECAP_STATE_IDLE {
+						t.Fatalf("expected IDLE after clear, got %+v", st)
+					}
 				}
 			})
 		})
@@ -189,24 +213,31 @@ func TestSessionRecapActorAndRPC(t *testing.T) {
 		a.session.ParentSessionID = "parent"
 		settle("child", done)
 		a.session.ParentSessionID = ""
-		a.session.HarnessKind = corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED
-		settle("external", done)
-		a.session.HarnessKind = corev1.HarnessKind_HARNESS_KIND_BAMBOO
+		a.session.SubSessionDepth = 1
+		settle("nested", done)
+		a.session.SubSessionDepth = 0
 		a.sessionID = "not-persisted"
 		settle("missing", done)
 		a.sessionID = "main"
 		if len(f.calls) != 0 {
 			t.Fatal("ineligible turn triggered recap")
 		}
-		settle("visible", done)
+		// design/0067：外部主会话（非 Bamboo）同样触发自动回顾。
+		a.session.HarnessKind = corev1.HarnessKind_HARNESS_KIND_ACP
+		settle("external visible", done)
 		if len(f.calls) != 1 || f.saved.GetThroughTurnId() != "turn" {
+			t.Fatalf("non-bamboo top-level session did not generate recap: calls=%d saved=%v", len(f.calls), f.saved)
+		}
+		a.session.HarnessKind = corev1.HarnessKind_HARNESS_KIND_BAMBOO
+		settle("visible", done)
+		if len(f.calls) != 2 || f.saved.GetThroughTurnId() != "turn" {
 			t.Fatal("settlement without active subscribers did not generate")
 		}
 		bus := NewNoticeBus("recap", time.Minute)
 		defer bus.Close()
-		server := NewSessionServer(&DaemonCorePool{store: f, noticeBus: bus})
+		server := NewSessionServer(&DaemonCorePool{store: f, noticeBus: bus, recaps: f.scheduler})
 		snap, err := server.GetSessionSnapshot(t.Context(), &corev1.GetSessionSnapshotRequest{SessionId: "main"})
-		if err != nil || snap.GetRecap().GetThroughSeq() != f.latest {
+		if err != nil || snap.GetRecap().GetThroughSeq() != f.latest || snap.GetRecapStatus().GetState() != corev1.SessionRecapState_SESSION_RECAP_STATE_READY {
 			t.Fatalf("cold snapshot: %v %v", snap, err)
 		}
 		if _, err = server.ClearSessionRecap(t.Context(), nil); status.Code(err) != codes.InvalidArgument {
@@ -215,11 +246,15 @@ func TestSessionRecapActorAndRPC(t *testing.T) {
 		if _, err = server.ClearSessionRecap(t.Context(), &corev1.ClearSessionRecapRequest{SessionId: "main"}); err != nil || f.saved != nil {
 			t.Fatalf("clear: %v", err)
 		}
+		snapAfterClear, err := server.GetSessionSnapshot(t.Context(), &corev1.GetSessionSnapshotRequest{SessionId: "main"})
+		if err != nil || snapAfterClear.GetRecap() != nil || snapAfterClear.GetRecapStatus().GetState() != corev1.SessionRecapState_SESSION_RECAP_STATE_IDLE {
+			t.Fatalf("snapshot after clear: %v %v", snapAfterClear, err)
+		}
 		if len(bus.history) != 1 || bus.history[0].GetSessionChanged().GetAction() != "recap_updated" || bus.history[0].GetSessionChanged().GetSessionId() != "main" {
 			t.Fatal("missing clear notification")
 		}
 		recapAdvance(time.Minute)
-		if len(f.calls) != 1 {
+		if len(f.calls) != 2 {
 			t.Fatal("snapshot or clear replayed generation")
 		}
 	})

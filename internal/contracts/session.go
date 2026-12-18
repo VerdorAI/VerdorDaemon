@@ -185,6 +185,7 @@ type SessionRecord struct {
 	HandoverToUser           bool                          // 为 true 时在首轮 TurnSettled 后自动从 AI_MANAGED 转交为 USER_STANDARD
 	Title                    string                        // 会话展示标题
 	TitleSource              SessionTitleSource            // 当前标题来源
+	TitleIsPreview           bool                          // 标识初始标题为客户端首条消息截断预览，允许自动标题安全替换
 	WorkspaceRoot            string                        // 规范化后的工作区根目录绝对路径
 	EffectiveCWD             string                        // 实际执行命令时的工作目录（可为工作树目录）
 	WorktreePath             string                        // 关联的 Git worktree 路径（未绑定时为空）
@@ -209,6 +210,9 @@ type SessionRecord struct {
 	PendingContextDeltaCount uint32                        // 待随下一轮发言注入的未消费上下文变更数
 	Pinned                   bool                          // 是否置顶显示
 	UserRenamed              bool                          // 标识用户是否已手工重命名会话标题；为 true 时禁止自动标题与代理建议标题覆写
+	CompactedThroughSeq      uint64                        // 最近一次 Bamboo 上下文压缩覆盖到的事件序号
+	CompactionSummary        string                        // 最近一次 Bamboo 上下文压缩生成的摘要正文（休眠冷恢复续聊使用）
+	AutoTagState             int                           // 自动打标状态：0=未执行、1=已自动推荐、2=用户移除后不再自动回打
 	ActiveSegmentID          uint64                        // 当前活跃运行段编号（未切段存量会话为 0 或 1，design/0050）
 	SegmentCount             uint32                        // 当前会话累计运行段数量（未切段为 0 或 1，>1 表示发生过跨渠道接续）
 	PendingContinuationID    string                        // 当前未收敛接续操作 ID（空闲为空）

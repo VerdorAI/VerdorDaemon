@@ -28,8 +28,9 @@ import (
 //   - `request_project_mount` 直接复用既有 [DaemonCorePool.ExecuteProjectMountTool] 审批闭环；
 //   - 声明 `RequiresApproval == true` 的插件工具统一经 [ApprovalBroker] 挂起人工审批后再执行。
 type DaemonMCPToolAdapter struct {
-	pool     *DaemonCorePool
-	tagTools contracts.MCPToolRouter // 可选内建会话标签工具路由器（由装配层注入，跨层零反向依赖）
+	pool            *DaemonCorePool
+	tagTools        contracts.MCPToolRouter // 可选内建会话标签工具路由器（由装配层注入，跨层零反向依赖）
+	repoRenameTools contracts.MCPToolRouter // 可选内建项目改名提案工具路由器（由装配层注入，跨层零反向依赖）
 }
 
 var _ contracts.MCPToolProvider = (*DaemonMCPToolAdapter)(nil)
@@ -48,6 +49,15 @@ func (a *DaemonMCPToolAdapter) SetTagToolRouter(router contracts.MCPToolRouter) 
 		return
 	}
 	a.tagTools = router
+}
+
+// SetRepoRenameToolRouter 绑定内建跨引擎项目改名提案工具路由器（如 `mcpbridge.RepoRenameToolProvider`），
+// 使仅接入 [DaemonMCPToolAdapter] 的调用方亦可发现与执行 `verdor_propose_project_rename`（design/0067 §3.6）。
+func (a *DaemonMCPToolAdapter) SetRepoRenameToolRouter(router contracts.MCPToolRouter) {
+	if a == nil {
+		return
+	}
+	a.repoRenameTools = router
 }
 
 // ListTools 列举指定已鉴权 sessionID 可见的内置挂载工具与已授权插件 AI 工具。
@@ -93,6 +103,11 @@ func (a *DaemonMCPToolAdapter) ListTools(ctx context.Context, sessionID string) 
 	if a.tagTools != nil {
 		if tagDefs, tagErr := a.tagTools.ListTools(ctx, sessionID); tagErr == nil && len(tagDefs) > 0 {
 			defs = append(defs, tagDefs...)
+		}
+	}
+	if a.repoRenameTools != nil {
+		if renameDefs, renameErr := a.repoRenameTools.ListTools(ctx, sessionID); renameErr == nil && len(renameDefs) > 0 {
+			defs = append(defs, renameDefs...)
 		}
 	}
 
@@ -220,6 +235,10 @@ func (a *DaemonMCPToolAdapter) CallTool(ctx context.Context, req contracts.MCPTo
 	case "verdor_manage_session_tags":
 		if a.tagTools != nil {
 			return a.tagTools.CallTool(ctx, req)
+		}
+	case "verdor_propose_project_rename":
+		if a.repoRenameTools != nil {
+			return a.repoRenameTools.CallTool(ctx, req)
 		}
 	}
 

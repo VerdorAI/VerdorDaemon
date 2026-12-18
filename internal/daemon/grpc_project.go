@@ -73,6 +73,25 @@ func (s *ProjectServer) SuggestRepoName(ctx context.Context, req *corev1.Suggest
 	return &corev1.SuggestRepoNameResponse{SuggestedName: name, Revision: rev}, nil
 }
 
+// SuggestRepoDescription 按需读取已登记项目的脱敏 README 或清单元数据并返回单行简介建议与依据版本，不直接写项目库（design/0067 §3.7）。
+func (s *ProjectServer) SuggestRepoDescription(ctx context.Context, req *corev1.SuggestRepoDescriptionRequest) (*corev1.SuggestRepoDescriptionResponse, error) {
+	pm, ok := s.pm.(contracts.RepoDescriptionSuggester)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "project description suggestion unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GetRepoId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "repo_id is required")
+	}
+	desc, rev, err := pm.SuggestRepoDescription(ctx, strings.TrimSpace(req.GetRepoId()))
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return &corev1.SuggestRepoDescriptionResponse{
+		SuggestedDescription: desc,
+		Revision:             rev,
+	}, nil
+}
+
 // ApplyRepoName 仅接受项目库用户确认；会话提案不得降级走普通确认。
 func (s *ProjectServer) ApplyRepoName(ctx context.Context, req *corev1.ApplyRepoNameRequest) (*corev1.ApplyRepoNameResponse, error) {
 	if req.GetProposalId() != "" {

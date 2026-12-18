@@ -2580,6 +2580,102 @@ func (x *TranslateProjectPathsResponse) GetEntries() []*TranslatedPathEntry {
 	return nil
 }
 
+type SuggestRepoDescriptionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RepoId        string                 `protobuf:"bytes,1,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SuggestRepoDescriptionRequest) Reset() {
+	*x = SuggestRepoDescriptionRequest{}
+	mi := &file_verdor_core_v1_project_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuggestRepoDescriptionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuggestRepoDescriptionRequest) ProtoMessage() {}
+
+func (x *SuggestRepoDescriptionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_project_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuggestRepoDescriptionRequest.ProtoReflect.Descriptor instead.
+func (*SuggestRepoDescriptionRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *SuggestRepoDescriptionRequest) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+type SuggestRepoDescriptionResponse struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	SuggestedDescription string                 `protobuf:"bytes,1,opt,name=suggested_description,json=suggestedDescription,proto3" json:"suggested_description,omitempty"`
+	Revision             uint64                 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *SuggestRepoDescriptionResponse) Reset() {
+	*x = SuggestRepoDescriptionResponse{}
+	mi := &file_verdor_core_v1_project_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuggestRepoDescriptionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuggestRepoDescriptionResponse) ProtoMessage() {}
+
+func (x *SuggestRepoDescriptionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_project_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuggestRepoDescriptionResponse.ProtoReflect.Descriptor instead.
+func (*SuggestRepoDescriptionResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_project_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *SuggestRepoDescriptionResponse) GetSuggestedDescription() string {
+	if x != nil {
+		return x.SuggestedDescription
+	}
+	return ""
+}
+
+func (x *SuggestRepoDescriptionResponse) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
 var File_verdor_core_v1_project_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_project_proto_rawDesc = "" +
@@ -2766,16 +2862,22 @@ const file_verdor_core_v1_project_proto_rawDesc = "" +
 	"mountAlias\x12\x18\n" +
 	"\amatched\x18\x05 \x01(\bR\amatched\"^\n" +
 	"\x1dTranslateProjectPathsResponse\x12=\n" +
-	"\aentries\x18\x01 \x03(\v2#.verdor.core.v1.TranslatedPathEntryR\aentries*\x9e\x01\n" +
+	"\aentries\x18\x01 \x03(\v2#.verdor.core.v1.TranslatedPathEntryR\aentries\"8\n" +
+	"\x1dSuggestRepoDescriptionRequest\x12\x17\n" +
+	"\arepo_id\x18\x01 \x01(\tR\x06repoId\"q\n" +
+	"\x1eSuggestRepoDescriptionResponse\x123\n" +
+	"\x15suggested_description\x18\x01 \x01(\tR\x14suggestedDescription\x12\x1a\n" +
+	"\brevision\x18\x02 \x01(\x04R\brevision*\x9e\x01\n" +
 	"\x16PathTranslateDirection\x12(\n" +
 	"$PATH_TRANSLATE_DIRECTION_UNSPECIFIED\x10\x00\x12,\n" +
 	"(PATH_TRANSLATE_DIRECTION_VIRTUAL_TO_REAL\x10\x01\x12,\n" +
-	"(PATH_TRANSLATE_DIRECTION_REAL_TO_VIRTUAL\x10\x022\xd3\x0f\n" +
+	"(PATH_TRANSLATE_DIRECTION_REAL_TO_VIRTUAL\x10\x022\xcc\x10\n" +
 	"\x0eProjectService\x12Y\n" +
 	"\fRegisterRepo\x12#.verdor.core.v1.RegisterRepoRequest\x1a$.verdor.core.v1.RegisterRepoResponse\x12n\n" +
 	"\x13ListRegisteredRepos\x12*.verdor.core.v1.ListRegisteredReposRequest\x1a+.verdor.core.v1.ListRegisteredReposResponse\x12q\n" +
 	"\x14UpdateRegisteredRepo\x12+.verdor.core.v1.UpdateRegisteredRepoRequest\x1a,.verdor.core.v1.UpdateRegisteredRepoResponse\x12b\n" +
-	"\x0fSuggestRepoName\x12&.verdor.core.v1.SuggestRepoNameRequest\x1a'.verdor.core.v1.SuggestRepoNameResponse\x12\\\n" +
+	"\x0fSuggestRepoName\x12&.verdor.core.v1.SuggestRepoNameRequest\x1a'.verdor.core.v1.SuggestRepoNameResponse\x12w\n" +
+	"\x16SuggestRepoDescription\x12-.verdor.core.v1.SuggestRepoDescriptionRequest\x1a..verdor.core.v1.SuggestRepoDescriptionResponse\x12\\\n" +
 	"\rApplyRepoName\x12$.verdor.core.v1.ApplyRepoNameRequest\x1a%.verdor.core.v1.ApplyRepoNameResponse\x12_\n" +
 	"\x0eUnregisterRepo\x12%.verdor.core.v1.UnregisterRepoRequest\x1a&.verdor.core.v1.UnregisterRepoResponse\x12q\n" +
 	"\x14ListWorkspacePresets\x12+.verdor.core.v1.ListWorkspacePresetsRequest\x1a,.verdor.core.v1.ListWorkspacePresetsResponse\x12n\n" +
@@ -2807,52 +2909,54 @@ func file_verdor_core_v1_project_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_project_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_verdor_core_v1_project_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
+var file_verdor_core_v1_project_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
 var file_verdor_core_v1_project_proto_goTypes = []any{
-	(PathTranslateDirection)(0),           // 0: verdor.core.v1.PathTranslateDirection
-	(*WorkspacePreset)(nil),               // 1: verdor.core.v1.WorkspacePreset
-	(*ListWorkspacePresetsRequest)(nil),   // 2: verdor.core.v1.ListWorkspacePresetsRequest
-	(*ListWorkspacePresetsResponse)(nil),  // 3: verdor.core.v1.ListWorkspacePresetsResponse
-	(*SaveWorkspacePresetRequest)(nil),    // 4: verdor.core.v1.SaveWorkspacePresetRequest
-	(*SaveWorkspacePresetResponse)(nil),   // 5: verdor.core.v1.SaveWorkspacePresetResponse
-	(*DeleteWorkspacePresetRequest)(nil),  // 6: verdor.core.v1.DeleteWorkspacePresetRequest
-	(*DeleteWorkspacePresetResponse)(nil), // 7: verdor.core.v1.DeleteWorkspacePresetResponse
-	(*AddWorkspaceToSessionRequest)(nil),  // 8: verdor.core.v1.AddWorkspaceToSessionRequest
-	(*AddWorkspaceToSessionResponse)(nil), // 9: verdor.core.v1.AddWorkspaceToSessionResponse
-	(*RegisteredRepo)(nil),                // 10: verdor.core.v1.RegisteredRepo
-	(*ProjectMount)(nil),                  // 11: verdor.core.v1.ProjectMount
-	(*ProjectSummary)(nil),                // 12: verdor.core.v1.ProjectSummary
-	(*RegisterRepoRequest)(nil),           // 13: verdor.core.v1.RegisterRepoRequest
-	(*RegisterRepoResponse)(nil),          // 14: verdor.core.v1.RegisterRepoResponse
-	(*SuggestRepoNameRequest)(nil),        // 15: verdor.core.v1.SuggestRepoNameRequest
-	(*SuggestRepoNameResponse)(nil),       // 16: verdor.core.v1.SuggestRepoNameResponse
-	(*ApplyRepoNameRequest)(nil),          // 17: verdor.core.v1.ApplyRepoNameRequest
-	(*ApplyRepoNameResponse)(nil),         // 18: verdor.core.v1.ApplyRepoNameResponse
-	(*ListRegisteredReposRequest)(nil),    // 19: verdor.core.v1.ListRegisteredReposRequest
-	(*ListRegisteredReposResponse)(nil),   // 20: verdor.core.v1.ListRegisteredReposResponse
-	(*UpdateRegisteredRepoRequest)(nil),   // 21: verdor.core.v1.UpdateRegisteredRepoRequest
-	(*UpdateRegisteredRepoResponse)(nil),  // 22: verdor.core.v1.UpdateRegisteredRepoResponse
-	(*UnregisterRepoRequest)(nil),         // 23: verdor.core.v1.UnregisterRepoRequest
-	(*UnregisterRepoResponse)(nil),        // 24: verdor.core.v1.UnregisterRepoResponse
-	(*CreateProjectRequest)(nil),          // 25: verdor.core.v1.CreateProjectRequest
-	(*CreateProjectResponse)(nil),         // 26: verdor.core.v1.CreateProjectResponse
-	(*ListProjectsRequest)(nil),           // 27: verdor.core.v1.ListProjectsRequest
-	(*ListProjectsResponse)(nil),          // 28: verdor.core.v1.ListProjectsResponse
-	(*GetProjectRequest)(nil),             // 29: verdor.core.v1.GetProjectRequest
-	(*GetProjectResponse)(nil),            // 30: verdor.core.v1.GetProjectResponse
-	(*UnarchiveProjectRequest)(nil),       // 31: verdor.core.v1.UnarchiveProjectRequest
-	(*UnarchiveProjectResponse)(nil),      // 32: verdor.core.v1.UnarchiveProjectResponse
-	(*DeleteProjectRequest)(nil),          // 33: verdor.core.v1.DeleteProjectRequest
-	(*DeleteProjectResponse)(nil),         // 34: verdor.core.v1.DeleteProjectResponse
-	(*AttachProjectMountRequest)(nil),     // 35: verdor.core.v1.AttachProjectMountRequest
-	(*AttachProjectMountResponse)(nil),    // 36: verdor.core.v1.AttachProjectMountResponse
-	(*DetachProjectMountRequest)(nil),     // 37: verdor.core.v1.DetachProjectMountRequest
-	(*DetachProjectMountResponse)(nil),    // 38: verdor.core.v1.DetachProjectMountResponse
-	(*SwitchMountWorktreeRequest)(nil),    // 39: verdor.core.v1.SwitchMountWorktreeRequest
-	(*SwitchMountWorktreeResponse)(nil),   // 40: verdor.core.v1.SwitchMountWorktreeResponse
-	(*TranslateProjectPathsRequest)(nil),  // 41: verdor.core.v1.TranslateProjectPathsRequest
-	(*TranslatedPathEntry)(nil),           // 42: verdor.core.v1.TranslatedPathEntry
-	(*TranslateProjectPathsResponse)(nil), // 43: verdor.core.v1.TranslateProjectPathsResponse
+	(PathTranslateDirection)(0),            // 0: verdor.core.v1.PathTranslateDirection
+	(*WorkspacePreset)(nil),                // 1: verdor.core.v1.WorkspacePreset
+	(*ListWorkspacePresetsRequest)(nil),    // 2: verdor.core.v1.ListWorkspacePresetsRequest
+	(*ListWorkspacePresetsResponse)(nil),   // 3: verdor.core.v1.ListWorkspacePresetsResponse
+	(*SaveWorkspacePresetRequest)(nil),     // 4: verdor.core.v1.SaveWorkspacePresetRequest
+	(*SaveWorkspacePresetResponse)(nil),    // 5: verdor.core.v1.SaveWorkspacePresetResponse
+	(*DeleteWorkspacePresetRequest)(nil),   // 6: verdor.core.v1.DeleteWorkspacePresetRequest
+	(*DeleteWorkspacePresetResponse)(nil),  // 7: verdor.core.v1.DeleteWorkspacePresetResponse
+	(*AddWorkspaceToSessionRequest)(nil),   // 8: verdor.core.v1.AddWorkspaceToSessionRequest
+	(*AddWorkspaceToSessionResponse)(nil),  // 9: verdor.core.v1.AddWorkspaceToSessionResponse
+	(*RegisteredRepo)(nil),                 // 10: verdor.core.v1.RegisteredRepo
+	(*ProjectMount)(nil),                   // 11: verdor.core.v1.ProjectMount
+	(*ProjectSummary)(nil),                 // 12: verdor.core.v1.ProjectSummary
+	(*RegisterRepoRequest)(nil),            // 13: verdor.core.v1.RegisterRepoRequest
+	(*RegisterRepoResponse)(nil),           // 14: verdor.core.v1.RegisterRepoResponse
+	(*SuggestRepoNameRequest)(nil),         // 15: verdor.core.v1.SuggestRepoNameRequest
+	(*SuggestRepoNameResponse)(nil),        // 16: verdor.core.v1.SuggestRepoNameResponse
+	(*ApplyRepoNameRequest)(nil),           // 17: verdor.core.v1.ApplyRepoNameRequest
+	(*ApplyRepoNameResponse)(nil),          // 18: verdor.core.v1.ApplyRepoNameResponse
+	(*ListRegisteredReposRequest)(nil),     // 19: verdor.core.v1.ListRegisteredReposRequest
+	(*ListRegisteredReposResponse)(nil),    // 20: verdor.core.v1.ListRegisteredReposResponse
+	(*UpdateRegisteredRepoRequest)(nil),    // 21: verdor.core.v1.UpdateRegisteredRepoRequest
+	(*UpdateRegisteredRepoResponse)(nil),   // 22: verdor.core.v1.UpdateRegisteredRepoResponse
+	(*UnregisterRepoRequest)(nil),          // 23: verdor.core.v1.UnregisterRepoRequest
+	(*UnregisterRepoResponse)(nil),         // 24: verdor.core.v1.UnregisterRepoResponse
+	(*CreateProjectRequest)(nil),           // 25: verdor.core.v1.CreateProjectRequest
+	(*CreateProjectResponse)(nil),          // 26: verdor.core.v1.CreateProjectResponse
+	(*ListProjectsRequest)(nil),            // 27: verdor.core.v1.ListProjectsRequest
+	(*ListProjectsResponse)(nil),           // 28: verdor.core.v1.ListProjectsResponse
+	(*GetProjectRequest)(nil),              // 29: verdor.core.v1.GetProjectRequest
+	(*GetProjectResponse)(nil),             // 30: verdor.core.v1.GetProjectResponse
+	(*UnarchiveProjectRequest)(nil),        // 31: verdor.core.v1.UnarchiveProjectRequest
+	(*UnarchiveProjectResponse)(nil),       // 32: verdor.core.v1.UnarchiveProjectResponse
+	(*DeleteProjectRequest)(nil),           // 33: verdor.core.v1.DeleteProjectRequest
+	(*DeleteProjectResponse)(nil),          // 34: verdor.core.v1.DeleteProjectResponse
+	(*AttachProjectMountRequest)(nil),      // 35: verdor.core.v1.AttachProjectMountRequest
+	(*AttachProjectMountResponse)(nil),     // 36: verdor.core.v1.AttachProjectMountResponse
+	(*DetachProjectMountRequest)(nil),      // 37: verdor.core.v1.DetachProjectMountRequest
+	(*DetachProjectMountResponse)(nil),     // 38: verdor.core.v1.DetachProjectMountResponse
+	(*SwitchMountWorktreeRequest)(nil),     // 39: verdor.core.v1.SwitchMountWorktreeRequest
+	(*SwitchMountWorktreeResponse)(nil),    // 40: verdor.core.v1.SwitchMountWorktreeResponse
+	(*TranslateProjectPathsRequest)(nil),   // 41: verdor.core.v1.TranslateProjectPathsRequest
+	(*TranslatedPathEntry)(nil),            // 42: verdor.core.v1.TranslatedPathEntry
+	(*TranslateProjectPathsResponse)(nil),  // 43: verdor.core.v1.TranslateProjectPathsResponse
+	(*SuggestRepoDescriptionRequest)(nil),  // 44: verdor.core.v1.SuggestRepoDescriptionRequest
+	(*SuggestRepoDescriptionResponse)(nil), // 45: verdor.core.v1.SuggestRepoDescriptionResponse
 }
 var file_verdor_core_v1_project_proto_depIdxs = []int32{
 	1,  // 0: verdor.core.v1.ListWorkspacePresetsResponse.presets:type_name -> verdor.core.v1.WorkspacePreset
@@ -2878,42 +2982,44 @@ var file_verdor_core_v1_project_proto_depIdxs = []int32{
 	19, // 20: verdor.core.v1.ProjectService.ListRegisteredRepos:input_type -> verdor.core.v1.ListRegisteredReposRequest
 	21, // 21: verdor.core.v1.ProjectService.UpdateRegisteredRepo:input_type -> verdor.core.v1.UpdateRegisteredRepoRequest
 	15, // 22: verdor.core.v1.ProjectService.SuggestRepoName:input_type -> verdor.core.v1.SuggestRepoNameRequest
-	17, // 23: verdor.core.v1.ProjectService.ApplyRepoName:input_type -> verdor.core.v1.ApplyRepoNameRequest
-	23, // 24: verdor.core.v1.ProjectService.UnregisterRepo:input_type -> verdor.core.v1.UnregisterRepoRequest
-	2,  // 25: verdor.core.v1.ProjectService.ListWorkspacePresets:input_type -> verdor.core.v1.ListWorkspacePresetsRequest
-	4,  // 26: verdor.core.v1.ProjectService.SaveWorkspacePreset:input_type -> verdor.core.v1.SaveWorkspacePresetRequest
-	6,  // 27: verdor.core.v1.ProjectService.DeleteWorkspacePreset:input_type -> verdor.core.v1.DeleteWorkspacePresetRequest
-	8,  // 28: verdor.core.v1.ProjectService.AddWorkspaceToSession:input_type -> verdor.core.v1.AddWorkspaceToSessionRequest
-	25, // 29: verdor.core.v1.ProjectService.CreateProject:input_type -> verdor.core.v1.CreateProjectRequest
-	27, // 30: verdor.core.v1.ProjectService.ListProjects:input_type -> verdor.core.v1.ListProjectsRequest
-	29, // 31: verdor.core.v1.ProjectService.GetProject:input_type -> verdor.core.v1.GetProjectRequest
-	33, // 32: verdor.core.v1.ProjectService.DeleteProject:input_type -> verdor.core.v1.DeleteProjectRequest
-	31, // 33: verdor.core.v1.ProjectService.UnarchiveProject:input_type -> verdor.core.v1.UnarchiveProjectRequest
-	35, // 34: verdor.core.v1.ProjectService.AttachProjectMount:input_type -> verdor.core.v1.AttachProjectMountRequest
-	37, // 35: verdor.core.v1.ProjectService.DetachProjectMount:input_type -> verdor.core.v1.DetachProjectMountRequest
-	39, // 36: verdor.core.v1.ProjectService.SwitchMountWorktree:input_type -> verdor.core.v1.SwitchMountWorktreeRequest
-	41, // 37: verdor.core.v1.ProjectService.TranslateProjectPaths:input_type -> verdor.core.v1.TranslateProjectPathsRequest
-	14, // 38: verdor.core.v1.ProjectService.RegisterRepo:output_type -> verdor.core.v1.RegisterRepoResponse
-	20, // 39: verdor.core.v1.ProjectService.ListRegisteredRepos:output_type -> verdor.core.v1.ListRegisteredReposResponse
-	22, // 40: verdor.core.v1.ProjectService.UpdateRegisteredRepo:output_type -> verdor.core.v1.UpdateRegisteredRepoResponse
-	16, // 41: verdor.core.v1.ProjectService.SuggestRepoName:output_type -> verdor.core.v1.SuggestRepoNameResponse
-	18, // 42: verdor.core.v1.ProjectService.ApplyRepoName:output_type -> verdor.core.v1.ApplyRepoNameResponse
-	24, // 43: verdor.core.v1.ProjectService.UnregisterRepo:output_type -> verdor.core.v1.UnregisterRepoResponse
-	3,  // 44: verdor.core.v1.ProjectService.ListWorkspacePresets:output_type -> verdor.core.v1.ListWorkspacePresetsResponse
-	5,  // 45: verdor.core.v1.ProjectService.SaveWorkspacePreset:output_type -> verdor.core.v1.SaveWorkspacePresetResponse
-	7,  // 46: verdor.core.v1.ProjectService.DeleteWorkspacePreset:output_type -> verdor.core.v1.DeleteWorkspacePresetResponse
-	9,  // 47: verdor.core.v1.ProjectService.AddWorkspaceToSession:output_type -> verdor.core.v1.AddWorkspaceToSessionResponse
-	26, // 48: verdor.core.v1.ProjectService.CreateProject:output_type -> verdor.core.v1.CreateProjectResponse
-	28, // 49: verdor.core.v1.ProjectService.ListProjects:output_type -> verdor.core.v1.ListProjectsResponse
-	30, // 50: verdor.core.v1.ProjectService.GetProject:output_type -> verdor.core.v1.GetProjectResponse
-	34, // 51: verdor.core.v1.ProjectService.DeleteProject:output_type -> verdor.core.v1.DeleteProjectResponse
-	32, // 52: verdor.core.v1.ProjectService.UnarchiveProject:output_type -> verdor.core.v1.UnarchiveProjectResponse
-	36, // 53: verdor.core.v1.ProjectService.AttachProjectMount:output_type -> verdor.core.v1.AttachProjectMountResponse
-	38, // 54: verdor.core.v1.ProjectService.DetachProjectMount:output_type -> verdor.core.v1.DetachProjectMountResponse
-	40, // 55: verdor.core.v1.ProjectService.SwitchMountWorktree:output_type -> verdor.core.v1.SwitchMountWorktreeResponse
-	43, // 56: verdor.core.v1.ProjectService.TranslateProjectPaths:output_type -> verdor.core.v1.TranslateProjectPathsResponse
-	38, // [38:57] is the sub-list for method output_type
-	19, // [19:38] is the sub-list for method input_type
+	44, // 23: verdor.core.v1.ProjectService.SuggestRepoDescription:input_type -> verdor.core.v1.SuggestRepoDescriptionRequest
+	17, // 24: verdor.core.v1.ProjectService.ApplyRepoName:input_type -> verdor.core.v1.ApplyRepoNameRequest
+	23, // 25: verdor.core.v1.ProjectService.UnregisterRepo:input_type -> verdor.core.v1.UnregisterRepoRequest
+	2,  // 26: verdor.core.v1.ProjectService.ListWorkspacePresets:input_type -> verdor.core.v1.ListWorkspacePresetsRequest
+	4,  // 27: verdor.core.v1.ProjectService.SaveWorkspacePreset:input_type -> verdor.core.v1.SaveWorkspacePresetRequest
+	6,  // 28: verdor.core.v1.ProjectService.DeleteWorkspacePreset:input_type -> verdor.core.v1.DeleteWorkspacePresetRequest
+	8,  // 29: verdor.core.v1.ProjectService.AddWorkspaceToSession:input_type -> verdor.core.v1.AddWorkspaceToSessionRequest
+	25, // 30: verdor.core.v1.ProjectService.CreateProject:input_type -> verdor.core.v1.CreateProjectRequest
+	27, // 31: verdor.core.v1.ProjectService.ListProjects:input_type -> verdor.core.v1.ListProjectsRequest
+	29, // 32: verdor.core.v1.ProjectService.GetProject:input_type -> verdor.core.v1.GetProjectRequest
+	33, // 33: verdor.core.v1.ProjectService.DeleteProject:input_type -> verdor.core.v1.DeleteProjectRequest
+	31, // 34: verdor.core.v1.ProjectService.UnarchiveProject:input_type -> verdor.core.v1.UnarchiveProjectRequest
+	35, // 35: verdor.core.v1.ProjectService.AttachProjectMount:input_type -> verdor.core.v1.AttachProjectMountRequest
+	37, // 36: verdor.core.v1.ProjectService.DetachProjectMount:input_type -> verdor.core.v1.DetachProjectMountRequest
+	39, // 37: verdor.core.v1.ProjectService.SwitchMountWorktree:input_type -> verdor.core.v1.SwitchMountWorktreeRequest
+	41, // 38: verdor.core.v1.ProjectService.TranslateProjectPaths:input_type -> verdor.core.v1.TranslateProjectPathsRequest
+	14, // 39: verdor.core.v1.ProjectService.RegisterRepo:output_type -> verdor.core.v1.RegisterRepoResponse
+	20, // 40: verdor.core.v1.ProjectService.ListRegisteredRepos:output_type -> verdor.core.v1.ListRegisteredReposResponse
+	22, // 41: verdor.core.v1.ProjectService.UpdateRegisteredRepo:output_type -> verdor.core.v1.UpdateRegisteredRepoResponse
+	16, // 42: verdor.core.v1.ProjectService.SuggestRepoName:output_type -> verdor.core.v1.SuggestRepoNameResponse
+	45, // 43: verdor.core.v1.ProjectService.SuggestRepoDescription:output_type -> verdor.core.v1.SuggestRepoDescriptionResponse
+	18, // 44: verdor.core.v1.ProjectService.ApplyRepoName:output_type -> verdor.core.v1.ApplyRepoNameResponse
+	24, // 45: verdor.core.v1.ProjectService.UnregisterRepo:output_type -> verdor.core.v1.UnregisterRepoResponse
+	3,  // 46: verdor.core.v1.ProjectService.ListWorkspacePresets:output_type -> verdor.core.v1.ListWorkspacePresetsResponse
+	5,  // 47: verdor.core.v1.ProjectService.SaveWorkspacePreset:output_type -> verdor.core.v1.SaveWorkspacePresetResponse
+	7,  // 48: verdor.core.v1.ProjectService.DeleteWorkspacePreset:output_type -> verdor.core.v1.DeleteWorkspacePresetResponse
+	9,  // 49: verdor.core.v1.ProjectService.AddWorkspaceToSession:output_type -> verdor.core.v1.AddWorkspaceToSessionResponse
+	26, // 50: verdor.core.v1.ProjectService.CreateProject:output_type -> verdor.core.v1.CreateProjectResponse
+	28, // 51: verdor.core.v1.ProjectService.ListProjects:output_type -> verdor.core.v1.ListProjectsResponse
+	30, // 52: verdor.core.v1.ProjectService.GetProject:output_type -> verdor.core.v1.GetProjectResponse
+	34, // 53: verdor.core.v1.ProjectService.DeleteProject:output_type -> verdor.core.v1.DeleteProjectResponse
+	32, // 54: verdor.core.v1.ProjectService.UnarchiveProject:output_type -> verdor.core.v1.UnarchiveProjectResponse
+	36, // 55: verdor.core.v1.ProjectService.AttachProjectMount:output_type -> verdor.core.v1.AttachProjectMountResponse
+	38, // 56: verdor.core.v1.ProjectService.DetachProjectMount:output_type -> verdor.core.v1.DetachProjectMountResponse
+	40, // 57: verdor.core.v1.ProjectService.SwitchMountWorktree:output_type -> verdor.core.v1.SwitchMountWorktreeResponse
+	43, // 58: verdor.core.v1.ProjectService.TranslateProjectPaths:output_type -> verdor.core.v1.TranslateProjectPathsResponse
+	39, // [39:59] is the sub-list for method output_type
+	19, // [19:39] is the sub-list for method input_type
 	19, // [19:19] is the sub-list for extension type_name
 	19, // [19:19] is the sub-list for extension extendee
 	0,  // [0:19] is the sub-list for field type_name
@@ -2930,7 +3036,7 @@ func file_verdor_core_v1_project_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_project_proto_rawDesc), len(file_verdor_core_v1_project_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   43,
+			NumMessages:   45,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
