@@ -102,6 +102,7 @@ type acpSession struct {
 	supportsResume         bool                        // 代理是否在能力协商中声明支持 session/resume
 	supportsLoad           bool                        // 代理是否在能力协商中声明支持 session/load
 	supportsAdditionalDirs bool                        // 代理是否在能力协商中声明支持会话级 AdditionalDirectories
+	agyTurnUsage           bool                        // Antigravity ACP 是否声明 agentCapabilities._meta.antigravity.turnUsage
 	enableElicitation      bool                        // 本会话是否启用 ACP Elicitation 征询能力（默认 false，关闭时拒绝入站征询）
 	purgeProfileJSON       string                      // 脱敏隔离环境描述 JSON，供外部快照异步销毁发件箱使用
 	mcpServers             []acp.McpServer             // 建会期下发的 MCP Server 列表（回退/重做重绑时原样透传）
@@ -432,7 +433,7 @@ func (s *acpSession) StartTurn(ctx context.Context, input contracts.TurnInput) (
 	if s.caps != nil && s.caps.SupportsSteer {
 		s.promptGroup = &acpPromptGroup{}
 		if s.ReportsSteerConsumption() {
-			s.promptGroup.agy = &agyPromptChain{ctx: turnCtx, ready: make(chan struct{})}
+			s.promptGroup.agy = newAgyPromptChain(turnCtx)
 		}
 	}
 	fallbackSysPrompt := s.pendingSystemPrompt
@@ -468,8 +469,9 @@ func (s *acpSession) runTurn(
 	})
 
 	var (
-		usage  *contracts.UsageTotals
-		ctxWin *contracts.ContextWindowSnapshot
+		usage        *contracts.UsageTotals
+		ctxWin       *contracts.ContextWindowSnapshot
+		handoffSteps int
 	)
 	s.mu.Lock()
 	if s.activeTurn != turn {
@@ -477,7 +479,7 @@ func (s *acpSession) runTurn(
 		return
 	}
 	if group := s.promptGroup; group != nil && group.agy != nil {
-		resp, err = s.followAgyPromptsLocked(turn, group, resp, err)
+		resp, err, handoffSteps = s.followAgyPromptsLocked(turn, group, resp, err)
 		if s.activeTurn != turn {
 			s.mu.Unlock()
 			return
@@ -510,7 +512,7 @@ func (s *acpSession) runTurn(
 
 	if resp.Usage != nil {
 		usage = acpUsageToTotals(resp.Usage)
-		ctxWin = deriveACPContextWindow(usage, lastCW, sawRealtimeCW, toolSteps)
+		ctxWin = deriveACPContextWindow(usage, lastCW, sawRealtimeCW, toolSteps+handoffSteps)
 		if ctxWin != nil {
 			s.mu.Lock()
 			s.lastContextWindow = ctxWin.Clone()
@@ -1345,7 +1347,8 @@ func (s *acpSession) emit(ev contracts.CanonicalEvent) {
 		if s.promptGroup != nil && ev.SubagentID == "" {
 			switch ev.Kind {
 			case contracts.CanonicalEventTextDelta, contracts.CanonicalEventThinkingDelta,
-				contracts.CanonicalEventToolCallStarted, contracts.CanonicalEventApprovalRequested:
+				contracts.CanonicalEventToolCallStarted, contracts.CanonicalEventApprovalRequested,
+				contracts.CanonicalEventUsageUpdated:
 				if !s.promptGroup.ready && s.promptGroup.agy != nil {
 					close(s.promptGroup.agy.ready)
 				}

@@ -2,40 +2,188 @@ package external
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 )
 
-// supportsACPSteering 仅按实测过的协议与版本准入；同品牌的 stream-json 或其他 ACP 实现不继承此能力。
+// ==============================
+// 私有常量、契约断言与版本准入
+// ==============================
+
+const (
+	// agyACPServerName 是官方 Antigravity ACP 服务在 initialize.agentInfo.name 中宣告的固定标识。
+	agyACPServerName = "Antigravity ACP Server"
+	// agyMinSteerVersion 是 Antigravity ACP 实测支持同会话重入 Prompt 交接的最低版本（design/0054 §2.3）。
+	agyMinSteerVersion = "1.5.15"
+	// agyWaitingForAnswerText 是 agy 在待决权限/提问卡未应答时拒绝并发 Prompt 的特征错误片段。
+	agyWaitingForAnswerText = "the running prompt is waiting for a permission or question answer"
+	// agyWaitingForAnswerMaxRetries 用于吸收 ResolveApproval 刚写回管道后的短暂异步解锁窗口。
+	agyWaitingForAnswerMaxRetries = 3
+	// agyWaitingForAnswerRetryDelay 是上述解锁窗口内的单次重试间隔。
+	agyWaitingForAnswerRetryDelay = 50 * time.Millisecond
+)
+
+var (
+	_ delivery.TurnSteererWithID          = (*acpSession)(nil)
+	_ delivery.SteerConsumptionReporter   = (*acpSession)(nil)
+	_ delivery.SteerAfterApprovalResolver = (*acpSession)(nil)
+)
+
+// supportsACPSteering 按实测协议版本与服务端身份动态判定同轮插入准入（design/0054 §2.3）。
+//
+// Antigravity ACP 从 1.5.15 起支持在活跃 session/prompt 在途时向同一 sessionId 发送新 Prompt，
+// 服务端会令旧请求以 end_turn 交接并由新请求继续承接剩余输出与工具执行；同品牌的 stream-json
+// 或其他未验证 ACP 代理不继承此能力。
 func supportsACPSteering(kind corev1.HarnessKind, resp acp.InitializeResponse) bool {
 	h := inspectACPSteering("stdio", resp)
 	if kind != corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY {
 		return verifiedACPReentrantPrompts[h]
 	}
+	return h.protocol == 1 && h.name == agyACPServerName && agyVersionAtLeast(h.version, agyMinSteerVersion)
+}
+
+// hasAgyTurnUsageCapability 检查 Antigravity ACP 握手是否宣告按轮汇总的 turnUsage 能力（1.5.32+ / 1.6.0+）。
+func hasAgyTurnUsageCapability(resp acp.InitializeResponse) bool {
 	var meta struct {
 		TurnUsage bool `json:"turnUsage"`
 	}
-	return h.protocol == 1 && h.name == "Antigravity ACP Server" && h.version == "1.5.32" &&
-		resp.AgentCapabilities.Meta.Get("antigravity", &meta) == nil && meta.TurnUsage
+	return resp.AgentCapabilities.Meta.Get("antigravity", &meta) == nil && meta.TurnUsage
 }
 
-// agyPromptChain 由 acpSession.mu 保护。agy 收到后续 Prompt 时，旧请求先返回无 usage 的 end_turn，
-// 流式输出和最终 usage 转交给新请求。整个请求链仍然只对应一个宿主轮次。
+// agyVersionAtLeast 按 SemVer 2.0.0 三段主次修订号与预发布规则比较 actual >= minimum。
+// 允许可选的 "v" 前缀与 "+build" 构建元数据；无法解析为有效三段版本号时返回 false。
+func agyVersionAtLeast(actual, minimum string) bool {
+	a, okA := parseAgySemver(actual)
+	m, okM := parseAgySemver(minimum)
+	if !okA || !okM {
+		return false
+	}
+	if a.major != m.major {
+		return a.major > m.major
+	}
+	if a.minor != m.minor {
+		return a.minor > m.minor
+	}
+	if a.patch != m.patch {
+		return a.patch > m.patch
+	}
+	if a.prerelease != m.prerelease {
+		return !a.prerelease
+	}
+	return true
+}
+
+type agySemver struct {
+	major      int
+	minor      int
+	patch      int
+	prerelease bool
+}
+
+func parseAgySemver(raw string) (agySemver, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "v")
+	if s == "" {
+		return agySemver{}, false
+	}
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	prerelease := false
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		prerelease = idx+1 < len(s)
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return agySemver{}, false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	patch, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil || major < 0 || minor < 0 || patch < 0 {
+		return agySemver{}, false
+	}
+	return agySemver{major: major, minor: minor, patch: patch, prerelease: prerelease}, true
+}
+
+// isAgyWaitingForAnswerError 识别 agy 在当前回合等待权限审批或提问卡应答时明确拒收新 Prompt 的错误。
+func isAgyWaitingForAnswerError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), agyWaitingForAnswerText)
+}
+
+// isAgyDefinitePreHandoffRejection 判断在交接前收到的错误是否属于对端明确拒收（未接收、未消费）。
+// 仅当收到 JSON-RPC RequestError 或特征权限等待错误时返回 true；断连、超时等传输异常返回 false 以保留 unknown 语义。
+func isAgyDefinitePreHandoffRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isAgyWaitingForAnswerError(err) {
+		return true
+	}
+	var rpcErr *acp.RequestError
+	return errors.As(err, &rpcErr)
+}
+
+// ==============================
+// 私有 Antigravity PromptChain 交接状态与用量累加
+// ==============================
+
+// agyPromptChain 维护单轮 Antigravity ACP 的 Prompt 接力链，状态变更由 acpSession.mu 保护。
+//
+// gate 是容量为 1 的令牌通道，串行化连续同轮插入：每次新插入只与已被 agy 接纳的当前活跃 Prompt 竞速交接，
+// 避免并发发送多条尚未确认的 Prompt 导致乱序或误拒（design/0054 §2.3）。
 type agyPromptChain struct {
 	ctx   context.Context
 	ready chan struct{}
+	gate  chan struct{}
 	next  *agyHandoff
 }
 
+func newAgyPromptChain(ctx context.Context) *agyPromptChain {
+	gate := make(chan struct{}, 1)
+	gate <- struct{}{}
+	return &agyPromptChain{
+		ctx:   ctx,
+		ready: make(chan struct{}),
+		gate:  gate,
+	}
+}
+
+func (c *agyPromptChain) releaseGate() {
+	select {
+	case c.gate <- struct{}{}:
+	default:
+	}
+}
+
 type agyHandoff struct {
-	id     string
-	ack    chan error
-	result chan agyPromptResult
+	id          string
+	ack         chan error
+	result      chan agyPromptResult
+	releaseOnce sync.Once
+}
+
+func (h *agyHandoff) release(gate chan struct{}) {
+	h.releaseOnce.Do(func() {
+		select {
+		case gate <- struct{}{}:
+		default:
+		}
+	})
 }
 
 type agyPromptResult struct {
@@ -43,12 +191,22 @@ type agyPromptResult struct {
 	err  error
 }
 
-// ReportsSteerConsumption 表示只有经准入的 agy 会话才区分交接回执和消费确认。
+// ReportsSteerConsumption 表示经准入的 Antigravity ACP 会话区分交接回执与整轮消费确认（BUG 0147）。
 func (s *acpSession) ReportsSteerConsumption() bool {
 	return s.kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && s.caps.GetSupportsSteer()
 }
 
-// SteerTurnWithID 在已确认主请求开始后向同一会话追加一次 Prompt。调用方超时不能触发 SDK 的 session/cancel。
+// DefersSteerUntilApprovalResolved 表示 Antigravity ACP 在权限/提问卡未应答前会拒收并发 Prompt，
+// 宿主须先调用 ResolveApproval 解除底层阻塞，再在审批副作用完成后刷出暂存的同轮插入（design/0054 §2.3）。
+func (s *acpSession) DefersSteerUntilApprovalResolved() bool {
+	return s.ReportsSteerConsumption()
+}
+
+// SteerTurnWithID 在已确认主请求启动后向同一会话串行追加一条接力 Prompt（design/0054 §2.3）。
+//
+// 底层 Prompt 绑定回合生命周期 chain.ctx，确保调用方上下文超时或取消绝不触发 SDK 补发 session/cancel。
+// 若对端在交接前明确拒收（如等待权限/提问卡应答），会干净回滚槽位且不破坏原活跃回合；
+// 若拒收发生在审批刚解除后的极短解锁窗口内且本地已无未决审批，将按受控退避自动重试。
 func (s *acpSession) SteerTurnWithID(ctx context.Context, turnID, deliveryID, text string) error {
 	if !s.ReportsSteerConsumption() {
 		return s.steerReentrantPrompt(ctx, turnID, text)
@@ -64,8 +222,51 @@ func (s *acpSession) SteerTurnWithID(ctx context.Context, turnID, deliveryID, te
 	}
 	chain := group.agy
 	s.mu.Unlock()
+
 	select {
 	case <-chain.ready:
+	case <-chain.ctx.Done():
+		return contracts.ErrPreconditionFailed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	for attempt := 0; ; attempt++ {
+		err := s.steerAgyOnce(ctx, turn, group, chain, deliveryID, text)
+		if err == nil {
+			return nil
+		}
+		if !isAgyWaitingForAnswerError(err) || attempt >= agyWaitingForAnswerMaxRetries || s.hasPendingAgyInteractiveCard() {
+			return err
+		}
+		timer := time.NewTimer(agyWaitingForAnswerRetryDelay)
+		select {
+		case <-timer.C:
+		case <-chain.ctx.Done():
+			timer.Stop()
+			return contracts.ErrPreconditionFailed
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+}
+
+func (s *acpSession) hasPendingAgyInteractiveCard() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.pendingApprovals) > 0 || len(s.pendingElicitations) > 0
+}
+
+func (s *acpSession) steerAgyOnce(
+	ctx context.Context,
+	turn *activeTurnState,
+	group *acpPromptGroup,
+	chain *agyPromptChain,
+	deliveryID, text string,
+) error {
+	select {
+	case <-chain.gate:
 	case <-chain.ctx.Done():
 		return contracts.ErrPreconditionFailed
 	case <-ctx.Done():
@@ -75,28 +276,48 @@ func (s *acpSession) SteerTurnWithID(ctx context.Context, turnID, deliveryID, te
 	s.mu.Lock()
 	if s.activeTurn != turn || group.sealed || turn.interrupted || s.closing || s.closed || s.exited || chain.next != nil || ctx.Err() != nil {
 		s.mu.Unlock()
+		chain.releaseGate()
 		return contracts.ErrPreconditionFailed
 	}
-	next := &agyHandoff{id: deliveryID, ack: make(chan error, 1), result: make(chan agyPromptResult, 1)}
+	if len(s.pendingApprovals) > 0 || len(s.pendingElicitations) > 0 {
+		s.mu.Unlock()
+		chain.releaseGate()
+		return fmt.Errorf("%w: %s", contracts.ErrPreconditionFailed, agyWaitingForAnswerText)
+	}
+	next := &agyHandoff{
+		id:     deliveryID,
+		ack:    make(chan error, 1),
+		result: make(chan agyPromptResult, 1),
+	}
 	chain.next = next
 	sid := acp.SessionId(s.externalSessionID)
 	s.mu.Unlock()
 
 	go func() {
 		resp, err := s.conn.Prompt(chain.ctx, acp.PromptRequest{
-			SessionId: sid, Prompt: buildACPPromptBlocks(contracts.TurnInput{Prompt: text}),
+			SessionId: sid,
+			Prompt:    buildACPPromptBlocks(contracts.TurnInput{Prompt: text}),
 		})
-		// 新请求在交接前被拒绝：原请求仍在运行，不得终止它或把本次提交报成成功。
+		// 新请求在交接前被拒收或断连：原请求仍在运行，回滚槽位并归还串行令牌，绝不中断原回合。
 		if err != nil {
 			s.mu.Lock()
 			if chain.next == next {
 				chain.next = nil
-				next.ack <- err
+				s.mu.Unlock()
+				next.release(chain.gate)
+				ackErr := err
+				if isAgyDefinitePreHandoffRejection(err) {
+					ackErr = fmt.Errorf("%w: %v", contracts.ErrPreconditionFailed, err)
+				}
+				next.ack <- ackErr
+				next.result <- agyPromptResult{resp: resp, err: err}
+				return
 			}
 			s.mu.Unlock()
 		}
 		next.result <- agyPromptResult{resp: resp, err: err}
 	}()
+
 	select {
 	case err := <-next.ack:
 		return err
@@ -105,30 +326,59 @@ func (s *acpSession) SteerTurnWithID(ctx context.Context, turnID, deliveryID, te
 	}
 }
 
-// followAgyPromptsLocked 在持锁状态进出，等待协议回包时释放锁。交接只代表已接收，不提前提交用户消息。
-// 1.5.32 未提供逐条消费事件，保守等最后一条 Prompt 正常返回整轮 usage 再确认，取消或断线交由 Actor 核对。
-func (s *acpSession) followAgyPromptsLocked(turn *activeTurnState, group *acpPromptGroup, resp acp.PromptResponse, err error) (acp.PromptResponse, error) {
-	var ids []string
+// followAgyPromptsLocked 在持锁状态进出，等待协议回包时释放锁，返回合并全链用量后的终态响应及实际交接段数。
+//
+// 实测 agy 1.6.0 行为：
+//   - 若首段在首个模型步完成前被接棒（纯流式阶段插入），旧 Prompt 返回无 usage 的 end_turn，全量 usage 落在后续 Prompt；
+//   - 若首段已在工具调用前完成过模型步（工具执行阶段插入），旧 Prompt 返回该段已发生 usage，新 Prompt 重新累加后续步；
+//
+// 因此每段交接均只校验无错、StopReason==end_turn 且未中断，并将链上各段 usage 累加为整轮准确用量；
+// 消费确认保持保守策略：仅在末段正常以 end_turn 结束（且宣告 turnUsage 时末段自身携带 usage）后才批量发射
+// CanonicalEventSteerConsumed，中断或异常收敛交由 SessionActor 按 unknown 对账（BUG 0147）。
+func (s *acpSession) followAgyPromptsLocked(
+	turn *activeTurnState,
+	group *acpPromptGroup,
+	resp acp.PromptResponse,
+	err error,
+) (acp.PromptResponse, error, int) {
+	var (
+		ids        []string
+		totalUsage *acp.Usage
+		handoffs   int
+	)
 	for group.agy.next != nil {
 		next := group.agy.next
 		group.agy.next = nil
-		if err != nil || resp.StopReason != acp.StopReasonEndTurn || resp.Usage != nil || turn.interrupted {
+		totalUsage = addACPUsage(totalUsage, resp.Usage)
+		if err != nil || resp.StopReason != acp.StopReasonEndTurn || turn.interrupted {
 			group.sealed = true
+			next.release(group.agy.gate)
 			next.ack <- fmt.Errorf("antigravity: prompt handoff not confirmed")
 		} else {
 			ids = append(ids, next.id)
+			handoffs++
+			next.release(group.agy.gate)
 			next.ack <- nil
 		}
 		s.mu.Unlock()
 		result := <-next.result
 		s.mu.Lock()
 		if s.activeTurn != turn || group.sealed {
-			return resp, err
+			if totalUsage != nil {
+				resp.Usage = totalUsage
+			}
+			return resp, err, handoffs
 		}
 		resp, err = result.resp, result.err
 	}
 	group.sealed = true
-	if err == nil && resp.StopReason == acp.StopReasonEndTurn && resp.Usage != nil && !turn.interrupted && !s.closed && !s.exited {
+	finalHasUsage := resp.Usage != nil
+	totalUsage = addACPUsage(totalUsage, resp.Usage)
+	if totalUsage != nil {
+		resp.Usage = totalUsage
+	}
+	if err == nil && resp.StopReason == acp.StopReasonEndTurn && (!s.agyTurnUsage || finalHasUsage) &&
+		!turn.interrupted && !s.closed && !s.exited {
 		for _, id := range ids {
 			if id != "" {
 				s.mu.Unlock()
@@ -137,5 +387,47 @@ func (s *acpSession) followAgyPromptsLocked(turn *activeTurnState, group *acpPro
 			}
 		}
 	}
-	return resp, err
+	return resp, err, handoffs
+}
+
+// addACPUsage 合并两段 ACP PromptResponse.Usage，用于汇总 Antigravity PromptChain 全链 Token 用量。
+func addACPUsage(base, extra *acp.Usage) *acp.Usage {
+	if extra == nil {
+		return base
+	}
+	if base == nil {
+		cp := *extra
+		if extra.CachedReadTokens != nil {
+			v := *extra.CachedReadTokens
+			cp.CachedReadTokens = &v
+		}
+		if extra.CachedWriteTokens != nil {
+			v := *extra.CachedWriteTokens
+			cp.CachedWriteTokens = &v
+		}
+		if extra.ThoughtTokens != nil {
+			v := *extra.ThoughtTokens
+			cp.ThoughtTokens = &v
+		}
+		return &cp
+	}
+	base.InputTokens += extra.InputTokens
+	base.OutputTokens += extra.OutputTokens
+	base.TotalTokens += extra.TotalTokens
+	base.CachedReadTokens = addInt64Ptr(base.CachedReadTokens, extra.CachedReadTokens)
+	base.CachedWriteTokens = addInt64Ptr(base.CachedWriteTokens, extra.CachedWriteTokens)
+	base.ThoughtTokens = addInt64Ptr(base.ThoughtTokens, extra.ThoughtTokens)
+	return base
+}
+
+func addInt64Ptr(a, b *int64) *int64 {
+	if b == nil {
+		return a
+	}
+	if a == nil {
+		v := *b
+		return &v
+	}
+	v := *a + *b
+	return &v
 }

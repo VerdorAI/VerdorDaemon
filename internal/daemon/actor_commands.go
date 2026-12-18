@@ -1004,9 +1004,13 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 		var waitBeforeHarnessResolve <-chan struct{}
 		if targetSessionID == a.sessionID {
 			targetHarness = a.harness
-			// BUG 0147: 当本会话最后一个未决工具审批被裁决时，先将审批期间暂存的同轮插入送入驱动队列，
-			// 再由异步执行器放行 harness.ResolveApproval，消除审批解除后的微秒级小轮边界竞态。
-			if !a.hasPendingApprovalsInLoop() && !a.isWaitingForDecision() && a.session.ActiveTurnID != "" && len(a.delivery.steerDeferred) > 0 && !a.delivery.paused.Load() {
+			// BUG 0147 / design/0054 §2.3:
+			//   - Codex/Pi 等支持审批未决前入队的驱动，先将审批期暂存的同轮插入送入驱动，再放行 ResolveApproval，
+			//     消除审批解除后的微秒级小轮边界竞态；
+			//   - Antigravity ACP 等在权限/提问卡未应答前会拒收并发 Prompt 的驱动（SteerAfterApprovalResolver），
+			//     保留 steerDeferred 待审批副作用执行完毕后由 handleApprovalExecUpdate -> resumeDeliveriesAfterGateClear 刷出。
+			deferUntilApprovalResolved := defersSteerUntilApprovalResolved(targetHarness)
+			if !deferUntilApprovalResolved && !a.hasPendingApprovalsInLoop() && !a.isWaitingForDecision() && a.session.ActiveTurnID != "" && len(a.delivery.steerDeferred) > 0 && !a.delivery.paused.Load() {
 				waitBeforeHarnessResolve = a.flushDeferredSteersBeforeApprovalResolve(ctx)
 			}
 		}

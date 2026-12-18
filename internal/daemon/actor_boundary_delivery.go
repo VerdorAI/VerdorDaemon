@@ -27,6 +27,13 @@ func classifySteerCapability(h contracts.HarnessSession) corev1.SteerCapability 
 	return delivery.ClassifySteerCapability(h)
 }
 
+func defersSteerUntilApprovalResolved(h contracts.HarnessSession) bool {
+	if r, ok := h.(delivery.SteerAfterApprovalResolver); ok {
+		return r.DefersSteerUntilApprovalResolved()
+	}
+	return false
+}
+
 func (d *actorDelivery) hasPending() bool {
 	return len(d.pending) > 0 || len(d.boundary.items) > 0 || len(d.steerDeferred) > 0
 }

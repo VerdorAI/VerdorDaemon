@@ -28,6 +28,13 @@ type SteerConsumptionReporter interface {
 	ReportsSteerConsumption() bool
 }
 
+// SteerAfterApprovalResolver 由在底层权限或提问卡未应答前拒绝并发同轮插入的原生驱动实现
+// （如 Antigravity ACP，design/0054 §2.3）。返回 true 时，宿主须先通过 ResolveApproval
+// 将审批裁决写回底层驱动，待权限阻塞解除后再刷出审批期暂存的同轮插入。
+type SteerAfterApprovalResolver interface {
+	DefersSteerUntilApprovalResolved() bool
+}
+
 // ErrBoundaryPassed 表示原请求已经返回，驱动未发停止指令。
 // 宿主只能等待该段的真实终态，不能据此假定执行成功或允许续发。
 var ErrBoundaryPassed = errors.New("delivery: segment response already received")

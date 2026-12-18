@@ -196,6 +196,7 @@ func OpenACPSession(
 	sess.supportsResume = initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 	sess.supportsLoad = initResp.AgentCapabilities.LoadSession
 	sess.supportsAdditionalDirs = initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil
+	sess.agyTurnUsage = kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && hasAgyTurnUsageCapability(initResp)
 	sess.enableElicitation = cfg.EnableElicitation
 	sess.purgeProfileJSON = strings.TrimSpace(cfg.PurgeProfileJSON)
 

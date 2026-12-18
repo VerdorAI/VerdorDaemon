@@ -840,6 +840,7 @@ func (c *acpMuxConnection) openSession(
 		supportsResume:         c.supportsResume,
 		supportsLoad:           c.supportsLoad,
 		supportsAdditionalDirs: c.supportsAdditionalDirs,
+		agyTurnUsage:           kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && hasAgyTurnUsageCapability(c.initResp),
 		enableElicitation:      c.enableElicitation,
 		purgeProfileJSON:       strings.TrimSpace(cfg.PurgeProfileJSON),
 		mcpServers:             mcpServers,
