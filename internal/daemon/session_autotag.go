@@ -172,7 +172,7 @@ func (s *autoTagScheduler) cancel(sessionID string) {
 	}
 }
 
-// schedule 异步为指定顶层主会话预约单飞后台打标任务；绝不阻塞 Actor 事件循环。
+// schedule 仅保留作单测兼容；生产回合结算后的智能标签已统一收口至 recapScheduler 的单次合并请求（design/0067）。
 func (s *autoTagScheduler) schedule(sessionID string) {
 	if s == nil || s.ctx.Err() != nil {
 		return

@@ -284,6 +284,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		SupportedPlatformCapabilities: []string{
 			"auto_title",
 			"session_recap",
+			"next_action_suggestions",
 			"auto_tag",
 			"context_summary",
 			"commit_assist",

@@ -19,11 +19,13 @@ import (
 type FeatureKey string
 
 const (
-	FeatureAutoTitle        FeatureKey = "auto_title"        // 自动生成会话标题
-	FeatureAutoTag          FeatureKey = "auto_tag"          // AI 协同打标建议
-	FeatureContextSummary   FeatureKey = "context_summary"   // 长对话摘要与压缩辅助
-	FeatureCommitAssist     FeatureKey = "commit_assist"     // Git 提交信息建议
-	FeatureDiagnosticAssist FeatureKey = "diagnostic_assist" // 故障日志人话归因
+	FeatureAutoTitle             FeatureKey = "auto_title"              // 自动生成会话标题
+	FeatureAutoTag               FeatureKey = "auto_tag"                // AI 协同打标建议
+	FeatureNextActionSuggestions FeatureKey = "next_action_suggestions" // 对话结束后下一步推荐直发按钮
+	FeaturePostTurnBundle        FeatureKey = "post_turn_bundle"        // 回合后单次合并对话整理（内部调用标识）
+	FeatureContextSummary        FeatureKey = "context_summary"         // 长对话摘要与压缩辅助
+	FeatureCommitAssist          FeatureKey = "commit_assist"           // Git 提交信息建议
+	FeatureDiagnosticAssist      FeatureKey = "diagnostic_assist"       // 故障日志人话归因
 )
 
 const (
@@ -34,15 +36,17 @@ const (
 
 // InvokeRequest 描述一次无会话污染、零破坏性写工具的轻量平台 AI 调用参数。
 type InvokeRequest struct {
-	job            *Assistance
-	Feature        FeatureKey    // 目标子能力标识
-	Trigger        string        // 触发来源（"auto" | "manual" | "test"）
-	SystemPrompt   string        // 系统指令
-	UserPrompt     string        // 用户/上下文输入文本
-	ResponseFormat string        // 可选响应格式（如 "json_object" 或 "text"）
-	MaxTokens      int64         // 可选最大输出 Token（默认 1024，上限 4096）
-	Timeout        time.Duration // 可选超时（默认 15s）
-	Temperature    *float64      // 可选采样温度
+	job              *Assistance
+	bundleJob        *PostTurnGrant
+	Feature          FeatureKey    // 目标子能力标识
+	IncludedFeatures []FeatureKey  // 可选：合并整理调用中实际生效的子能力键名列表
+	Trigger          string        // 触发来源（"auto" | "manual" | "test"）
+	SystemPrompt     string        // 系统指令
+	UserPrompt       string        // 用户/上下文输入文本
+	ResponseFormat   string        // 可选响应格式（如 "json_object" 或 "text"）
+	MaxTokens        int64         // 可选最大输出 Token（默认 1024，上限 4096）
+	Timeout          time.Duration // 可选超时（默认 15s）
+	Temperature      *float64      // 可选采样温度
 }
 
 // InvokeResult 表示单次内置高阶能力调用的结构化结果与用量统计。
@@ -107,21 +111,48 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 	}
 
 	job := req.job
-	if req.Feature.requiresGrant() {
-		if job == nil || job.runner != r || job.feature != req.Feature || ctx.Err() != nil {
+	bundleJob := req.bundleJob
+	var (
+		target        *ResolvedModelTarget
+		thinkingLevel string
+		err           error
+	)
+	if bundleJob != nil {
+		if bundleJob.runner != r || ctx.Err() != nil {
 			return nil, contracts.ErrCapabilityDisabled
 		}
+		target, thinkingLevel, err = r.resolveEnabledBundleTargetWithThinking(ctx, bundleJob.mask)
+		if err != nil || !bundleJob.matches(target, thinkingLevel) {
+			return nil, contracts.ErrCapabilityDisabled
+		}
+	} else {
+		if req.Feature.requiresGrant() {
+			if job == nil || job.runner != r || job.feature != req.Feature || ctx.Err() != nil {
+				return nil, contracts.ErrCapabilityDisabled
+			}
+		}
+		target, thinkingLevel, err = r.resolveEnabledTargetWithThinking(ctx, req.Feature)
+		if job != nil && (err != nil || !job.matches(target, thinkingLevel)) {
+			return nil, contracts.ErrCapabilityDisabled
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	target, thinkingLevel, err := r.resolveEnabledTargetWithThinking(ctx, req.Feature)
-	if job != nil && (err != nil || !job.matches(target, thinkingLevel)) {
-		return nil, contracts.ErrCapabilityDisabled
-	}
-	if err != nil {
-		return nil, err
+
+	hasManagedGrant := job != nil || bundleJob != nil
+	grantStillValid := func(c context.Context) bool {
+		if bundleJob != nil {
+			return bundleJob.Valid(c)
+		}
+		if job != nil {
+			return job.Valid(c)
+		}
+		return true
 	}
 
 	client, err := r.clientBuilder(*target)
-	if job != nil && err != nil {
+	if hasManagedGrant && err != nil {
 		return nil, contracts.ErrCapabilityDisabled
 	}
 	if err != nil {
@@ -158,7 +189,7 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		rc.ThinkingConfig = tc
 	}
 
-	if job != nil && !job.Valid(runCtx) {
+	if hasManagedGrant && !grantStillValid(runCtx) {
 		return nil, contracts.ErrCapabilityDisabled
 	}
 	start := time.Now()
@@ -166,7 +197,7 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 	resp, err := invokeStream(runCtx, client, messages, req.SystemPrompt, rc)
 	// 当上游因可选扩展参数（response_format / reasoning_effort / temperature）报 400 时，剥离可选参数做至多一次兼容重试。
 	if err != nil && isRetryableParamBadRequest(err) && (rc.ResponseFormat != "" || rc.ThinkingConfig != nil || rc.Temperature != nil) {
-		if job == nil || job.Valid(runCtx) {
+		if grantStillValid(runCtx) {
 			fallbackRC := &bamboo.RequestConfig{
 				Model:     target.ModelID,
 				MaxTokens: maxTokens,
@@ -179,8 +210,14 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 	if trigger == "" {
 		trigger = "auto"
 	}
-	if job != nil {
-		if !job.Valid(runCtx) {
+	includedFeatureNames := make([]string, 0, len(req.IncludedFeatures))
+	for _, fk := range req.IncludedFeatures {
+		if s := strings.TrimSpace(string(fk)); s != "" {
+			includedFeatureNames = append(includedFeatureNames, s)
+		}
+	}
+	if hasManagedGrant {
+		if !grantStillValid(runCtx) {
 			return nil, contracts.ErrCapabilityDisabled
 		}
 		if err != nil || resp == nil {
@@ -189,14 +226,15 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 				code, msg = "invalid_output", "模型返回空结果"
 			}
 			r.RecordActivity(ActivityRecord{
-				Feature:    req.Feature,
-				Status:     "failed",
-				Trigger:    trigger,
-				ProviderID: target.ProviderID,
-				ModelID:    target.ModelID,
-				LatencyMs:  latency,
-				ErrorCode:  code,
-				Message:    msg,
+				Feature:          req.Feature,
+				IncludedFeatures: includedFeatureNames,
+				Status:           "failed",
+				Trigger:          trigger,
+				ProviderID:       target.ProviderID,
+				ModelID:          target.ModelID,
+				LatencyMs:        latency,
+				ErrorCode:        code,
+				Message:          msg,
 			})
 			return nil, errGeneration
 		}
@@ -204,34 +242,36 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 	if err != nil {
 		code, msg := classifyInvokeError(err)
 		r.RecordActivity(ActivityRecord{
-			Feature:    req.Feature,
-			Status:     "failed",
-			Trigger:    trigger,
-			ProviderID: target.ProviderID,
-			ModelID:    target.ModelID,
-			LatencyMs:  latency,
-			ErrorCode:  code,
-			Message:    msg,
+			Feature:          req.Feature,
+			IncludedFeatures: includedFeatureNames,
+			Status:           "failed",
+			Trigger:          trigger,
+			ProviderID:       target.ProviderID,
+			ModelID:          target.ModelID,
+			LatencyMs:        latency,
+			ErrorCode:        code,
+			Message:          msg,
 		})
 		return nil, fmt.Errorf("platformai invoke %s: %w", req.Feature, err)
 	}
 
 	text := resp.text
-	if job == nil {
+	if !hasManagedGrant {
 		text = strings.TrimSpace(text)
 	}
 	inTok := resp.inputTokens
 	outTok := resp.outputTokens
 	r.RecordActivity(ActivityRecord{
-		Feature:      req.Feature,
-		Status:       "ok",
-		Trigger:      trigger,
-		ProviderID:   target.ProviderID,
-		ModelID:      target.ModelID,
-		LatencyMs:    latency,
-		InputTokens:  inTok,
-		OutputTokens: outTok,
-		Message:      "调用成功",
+		Feature:          req.Feature,
+		IncludedFeatures: includedFeatureNames,
+		Status:           "ok",
+		Trigger:          trigger,
+		ProviderID:       target.ProviderID,
+		ModelID:          target.ModelID,
+		LatencyMs:        latency,
+		InputTokens:      inTok,
+		OutputTokens:     outTok,
+		Message:          "调用成功",
 	})
 	return &InvokeResult{
 		Text:         text,

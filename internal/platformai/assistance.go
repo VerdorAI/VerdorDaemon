@@ -24,7 +24,14 @@ const (
 var errGeneration = errors.New("platformai: generation failed or invalid output")
 
 func (f FeatureKey) requiresGrant() bool {
-	return f == FeatureProjectRename || f == FeatureProjectDescription || f == FeatureSessionRecap || f == FeatureContextSummary || f == FeatureAutoTag || f == FeatureCommitAssist
+	return f == FeatureProjectRename ||
+		f == FeatureProjectDescription ||
+		f == FeatureSessionRecap ||
+		f == FeatureNextActionSuggestions ||
+		f == FeaturePostTurnBundle ||
+		f == FeatureContextSummary ||
+		f == FeatureAutoTag ||
+		f == FeatureCommitAssist
 }
 
 func (f FeatureKey) requiresExplicitEnable() bool {

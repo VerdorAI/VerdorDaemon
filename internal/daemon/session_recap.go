@@ -21,7 +21,8 @@ import (
 // 导出会话回顾装配选项与 RPC 入口
 // ==============================
 
-// WithSessionRecap 注入仅限会话回顾的授权入口。未配置时仍可读取与清除已有回顾（design/0053、design/0067）。
+// WithSessionRecap 注入会话回顾与回合后统一合并整理（回顾 / 下一步推荐 / 智能标签）的授权入口。
+// 未配置时仍可读取与清除已有回顾（design/0053、design/0067）。
 func WithSessionRecap(r interface {
 	PrepareSessionRecap(context.Context) (*platformai.Assistance, error)
 }) PoolOption {
@@ -34,7 +35,7 @@ func WithSessionRecap(r interface {
 		if recorder, ok := r.(platformActivityRecorder); ok {
 			recordSkip = func(trigger, errorCode, message string) {
 				recorder.RecordActivity(platformai.ActivityRecord{
-					Feature:   platformai.FeatureSessionRecap,
+					Feature:   platformai.FeaturePostTurnBundle,
 					Status:    "skipped",
 					Trigger:   trigger,
 					ErrorCode: errorCode,
@@ -42,15 +43,24 @@ func WithSessionRecap(r interface {
 				})
 			}
 		}
+		var prepareBundle func(context.Context, bool) (*platformai.PostTurnGrant, error)
+		if bundler, ok := r.(interface {
+			PreparePostTurnBundle(context.Context, bool) (*platformai.PostTurnGrant, error)
+		}); ok {
+			prepareBundle = bundler.PreparePostTurnBundle
+		}
 		p.recaps = &recapScheduler{
-			ctx:        p.reapCtx,
-			store:      store,
-			notify:     p.notifyRecap,
-			recordSkip: recordSkip,
-			states:     make(map[string]*recapState),
-			statuses:   make(map[string]*corev1.SessionRecapStatus),
-			epochs:     make(map[string]uint64),
-			prepare:    func(ctx context.Context) (recapGrant, error) { return r.PrepareSessionRecap(ctx) },
+			ctx:             p.reapCtx,
+			store:           store,
+			fullStore:       p.store,
+			noticeBus:       p.noticeBus,
+			notify:          p.notifyRecap,
+			recordSkip:      recordSkip,
+			states:          make(map[string]*recapState),
+			statuses:        make(map[string]*corev1.SessionRecapStatus),
+			epochs:          make(map[string]uint64),
+			prepare:         func(ctx context.Context) (recapGrant, error) { return r.PrepareSessionRecap(ctx) },
+			prepareBundle:   prepareBundle,
 		}
 		context.AfterFunc(p.reapCtx, p.recaps.stop)
 	}
@@ -134,13 +144,16 @@ type recapGrant interface {
 }
 
 type recapScheduler struct {
-	ctx        context.Context
-	store      contracts.SessionRecapStore
-	prepare    func(context.Context) (recapGrant, error)
-	notify     func(string)
-	recordSkip func(trigger, errorCode, message string)
-	quiet      time.Duration // 测试可覆盖；<=0 时使用 recapQuiet
-	timeout    time.Duration // 测试可覆盖；<=0 时使用 recapGenerateTimeout
+	ctx           context.Context
+	store         contracts.SessionRecapStore
+	fullStore     contracts.Store
+	noticeBus     *NoticeBus
+	prepare       func(context.Context) (recapGrant, error)
+	prepareBundle func(context.Context, bool) (*platformai.PostTurnGrant, error)
+	notify        func(string)
+	recordSkip    func(trigger, errorCode, message string)
+	quiet         time.Duration // 测试可覆盖；<=0 时使用 recapQuiet
+	timeout       time.Duration // 测试可覆盖；<=0 时使用 recapGenerateTimeout
 
 	mu       sync.Mutex // 仅保护内存调度与状态镜像，绝不在锁内读配置、访问数据库或推理。
 	states   map[string]*recapState
@@ -164,10 +177,11 @@ type recapFlight struct {
 }
 
 type recapSource struct {
-	seq   uint64
-	turn  string
-	ready chan struct{}
-	grant recapGrant
+	seq         uint64
+	turn        string
+	ready       chan struct{}
+	grant       recapGrant
+	bundleGrant *platformai.PostTurnGrant
 }
 
 type recapGenerateResult struct {
@@ -357,11 +371,26 @@ func (s *recapScheduler) enqueue(id, turn string, seq uint64) {
 		defer close(src.ready)
 		ctx, cancel := context.WithTimeout(s.ctx, recapPrepareTimeout)
 		defer cancel()
-		grant, err := s.prepare(ctx)
-		if err != nil || grant == nil || ctx.Err() != nil {
+		authorized := false
+		showRecapProgress := true
+		if s.prepareBundle != nil {
+			bGrant, err := s.prepareBundle(ctx, true)
+			if err == nil && bGrant != nil && ctx.Err() == nil {
+				src.bundleGrant = bGrant
+				authorized = true
+				m := bGrant.Mask()
+				showRecapProgress = m.Recap || m.NextActions
+			}
+		} else if s.prepare != nil {
+			grant, err := s.prepare(ctx)
+			if err == nil && grant != nil && ctx.Err() == nil {
+				src.grant = grant
+				authorized = true
+			}
+		}
+		if !authorized || !showRecapProgress {
 			return
 		}
-		src.grant = grant
 
 		// 仅当授权通过且本锚点仍在等待防抖定时器时宣告 SCHEDULED，避免能力关闭时向前端广播虚假调度态。
 		notify := false
@@ -453,7 +482,13 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 			return recapGenerateResult{}
 		case <-src.ready:
 		}
-		if src.grant == nil || !src.grant.Valid(ctx) {
+		valid := false
+		if src.bundleGrant != nil {
+			valid = src.bundleGrant.Valid(ctx)
+		} else if src.grant != nil {
+			valid = src.grant.Valid(ctx)
+		}
+		if !valid {
 			seqs = seqs[:0]
 			dropped = 0
 			continue
@@ -466,6 +501,9 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 	input, err := s.store.LoadSessionRecapInput(ctx, id, seqs)
 	if err != nil || input == nil || len(input.Turns) == 0 {
 		return recapGenerateResult{}
+	}
+	if latest.bundleGrant != nil {
+		return s.generateBundled(ctx, id, latest, input, dropped, epoch)
 	}
 	if !s.setStatusIfEpoch(id, epoch, &corev1.SessionRecapStatus{
 		State:         corev1.SessionRecapState_SESSION_RECAP_STATE_GENERATING,
@@ -516,7 +554,7 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 		GeneratedUnixMs: time.Now().UnixMilli(),
 		Partial:         partial || dropped > input.Previous.GetThroughSeq(),
 		Done:            result.Done,
-		Next:            result.Next,
+		Next:            nil,
 		Blockers:        nil,
 	}
 	saved, saveErr := s.store.SaveSessionRecap(ctx, id, input.Generation, recap)
@@ -542,16 +580,329 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 	return recapGenerateResult{}
 }
 
+// generateBundled 在回合结束后通过单次合并请求按需执行对话回顾、下一步推荐与已有标签动态增删。
+func (s *recapScheduler) generateBundled(
+	ctx context.Context,
+	id string,
+	latest *recapSource,
+	input *contracts.SessionRecapInput,
+	dropped, epoch uint64,
+) recapGenerateResult {
+	grant := latest.bundleGrant
+	effectiveMask := grant.CurrentMask(ctx)
+	if !effectiveMask.Any() {
+		return recapGenerateResult{disabled: true}
+	}
+
+	var (
+		sessionTitle    string
+		tagHints        []platformai.ExistingTagHint
+		tagSkipReason   string
+		requestedTagRun = effectiveMask.AutoTag
+	)
+	if effectiveMask.AutoTag {
+		title, hints, eligible, skipReason := s.loadAutoTagContext(ctx, id)
+		if !eligible {
+			effectiveMask.AutoTag = false
+			tagSkipReason = skipReason
+		} else {
+			sessionTitle = title
+			tagHints = hints
+		}
+	}
+	if !effectiveMask.Any() {
+		// 例如仅开启了智能标签，但全局标签库为空或该会话已锁定禁止自动改标：零模型调用优雅跳过。
+		if requestedTagRun && tagSkipReason == "empty_tag_library" && s.recordSkip != nil {
+			s.recordSkip("auto", "empty_tag_library", "全局标签库为空，已跳过自动打标")
+		}
+		s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
+		return recapGenerateResult{saved: true, recap: input.Previous, status: s.Status(id, input.Previous != nil)}
+	}
+
+	showRecapProgress := effectiveMask.Recap || effectiveMask.NextActions
+	if showRecapProgress {
+		if !s.setStatusIfEpoch(id, epoch, &corev1.SessionRecapStatus{
+			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_GENERATING,
+			UpdatedUnixMs: time.Now().UnixMilli(),
+		}) {
+			return recapGenerateResult{}
+		}
+	}
+
+	previous, turns, partial := recapMaterial(input)
+	var previousDone []string
+	if effectiveMask.Recap && previous != nil {
+		previousDone = previous.Done
+	}
+	bundleRes, err := grant.Generate(ctx, effectiveMask, platformai.PostTurnBundleInput{
+		Title:        sessionTitle,
+		PreviousDone: previousDone,
+		Turns:        turns,
+		ExistingTags: tagHints,
+	}, "auto")
+	if s.ctx.Err() != nil {
+		return recapGenerateResult{}
+	}
+	finalMask := effectiveMask.Intersect(grant.CurrentMask(ctx))
+	if !finalMask.Any() || errors.Is(err, contracts.ErrCapabilityDisabled) {
+		if showRecapProgress {
+			s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
+		}
+		return recapGenerateResult{disabled: true}
+	}
+	if err != nil || ctx.Err() != nil {
+		code, msg := classifyRecapError(err, ctx.Err())
+		slog.Warn("post-turn capability bundle failed",
+			"session_id", id,
+			"trigger", "auto",
+			"error_code", code,
+			"err", err,
+		)
+		if !showRecapProgress {
+			// 仅开启智能标签而关闭回顾/推荐时，后台静默失败（调用记录与日志留痕），不污染回顾状态栏。
+			return recapGenerateResult{saved: true, recap: input.Previous, status: s.Status(id, input.Previous != nil)}
+		}
+		failStatus := &corev1.SessionRecapStatus{
+			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED,
+			UpdatedUnixMs: time.Now().UnixMilli(),
+			ErrorCode:     code,
+			ErrorMessage:  msg,
+		}
+		s.setStatusIfEpoch(id, epoch, failStatus)
+		return recapGenerateResult{recap: input.Previous, status: failStatus, err: err}
+	}
+
+	var doneItems []string
+	if finalMask.Recap {
+		doneItems = bundleRes.Done
+	}
+	var nextActions []string
+	if finalMask.NextActions {
+		nextActions = bundleRes.NextActions
+	}
+	var appliedTagChanges []*corev1.SessionRecapTagChange
+	if finalMask.AutoTag && len(bundleRes.TagSuggestions) > 0 {
+		appliedTagChanges = s.applyBundledTags(ctx, id, bundleRes)
+	}
+
+	if len(doneItems) == 0 && len(nextActions) == 0 && len(appliedTagChanges) == 0 {
+		slog.Info("post-turn bundle produced no updates", "session_id", id, "trigger", "auto")
+		if showRecapProgress && s.recordSkip != nil {
+			s.recordSkip("auto", "empty_recap", "本轮对话暂无可更新的整理内容")
+		}
+		if showRecapProgress {
+			s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
+		}
+		return recapGenerateResult{saved: true, recap: input.Previous, status: s.Status(id, input.Previous != nil)}
+	}
+
+	recap := &corev1.SessionRecap{
+		ThroughSeq:        latest.seq,
+		ThroughTurnId:     latest.turn,
+		GeneratedUnixMs:   time.Now().UnixMilli(),
+		Partial:           partial || dropped > input.Previous.GetThroughSeq(),
+		Done:              doneItems,
+		Next:              nil,
+		Blockers:          nil,
+		NextActions:       nextActions,
+		AppliedTagChanges: appliedTagChanges,
+	}
+	saved, saveErr := s.store.SaveSessionRecap(ctx, id, input.Generation, recap)
+	if saveErr == nil && saved {
+		readyStatus := &corev1.SessionRecapStatus{
+			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_READY,
+			UpdatedUnixMs: recap.GeneratedUnixMs,
+		}
+		s.setStatusIfEpoch(id, epoch, readyStatus)
+		return recapGenerateResult{saved: true, recap: recap, status: readyStatus}
+	}
+	if saveErr != nil {
+		failStatus := &corev1.SessionRecapStatus{
+			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED,
+			UpdatedUnixMs: time.Now().UnixMilli(),
+			ErrorCode:     "storage_error",
+			ErrorMessage:  "保存对话回顾失败，请稍后重试",
+		}
+		s.setStatusIfEpoch(id, epoch, failStatus)
+		return recapGenerateResult{recap: input.Previous, status: failStatus, err: saveErr}
+	}
+	return recapGenerateResult{}
+}
+
+func (s *recapScheduler) loadAutoTagContext(ctx context.Context, sessionID string) (string, []platformai.ExistingTagHint, bool, string) {
+	if s.fullStore == nil {
+		return "", nil, false, "store_unavailable"
+	}
+	rec, err := s.fullStore.GetSession(ctx, sessionID)
+	if err != nil || rec == nil || rec.ArchivedUnixMs != 0 || rec.ParentSessionID != "" || rec.SubSessionDepth != 0 {
+		return "", nil, false, "ineligible_session"
+	}
+	// 用户手动移除或撤回过 AI 标签后（AutoTagState == 2），停止该会话的后续自动打标与改标。
+	if rec.AutoTagState == 2 {
+		return "", nil, false, "auto_tag_opt_out"
+	}
+	defs, err := s.fullStore.ListTagDefinitions(ctx)
+	if err != nil || len(defs) == 0 {
+		return "", nil, false, "empty_tag_library"
+	}
+	bound, err := s.fullStore.GetSessionTags(ctx, sessionID)
+	if err != nil {
+		return "", nil, false, "load_tags_failed"
+	}
+	hints := buildExistingTagHints(defs, bound)
+	if len(hints) == 0 {
+		return "", nil, false, "empty_tag_library"
+	}
+	return rec.Title, hints, true, ""
+}
+
+// applyBundledTags 严格基于全局已有标签白名单执行会话绑定级 add / remove（BUG 0157），
+// 绝不创建/修改/删除全局标签定义，也绝不写入 session_context_deltas。
+func (s *recapScheduler) applyBundledTags(ctx context.Context, sessionID string, res platformai.PostTurnBundleResult) []*corev1.SessionRecapTagChange {
+	if s.fullStore == nil || len(res.TagSuggestions) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	latestRec, err := s.fullStore.GetSession(ctx, sessionID)
+	if err != nil || latestRec == nil || latestRec.ArchivedUnixMs != 0 || latestRec.ParentSessionID != "" || latestRec.SubSessionDepth != 0 || latestRec.AutoTagState == 2 {
+		return nil
+	}
+	defs, err := s.fullStore.ListTagDefinitions(ctx)
+	if err != nil || len(defs) == 0 {
+		return nil
+	}
+	defByID := make(map[string]*contracts.TagDefinitionRecord, len(defs))
+	for _, d := range defs {
+		if d != nil && strings.TrimSpace(d.TagID) != "" {
+			defByID[strings.TrimSpace(d.TagID)] = d
+		}
+	}
+	currentBindings, err := s.fullStore.GetSessionTags(ctx, sessionID)
+	if err != nil {
+		return nil
+	}
+	boundIDs := make(map[string]struct{}, len(currentBindings))
+	for _, b := range currentBindings {
+		if b != nil && strings.TrimSpace(b.TagID) != "" {
+			boundIDs[strings.TrimSpace(b.TagID)] = struct{}{}
+		}
+	}
+
+	modelLabel := ""
+	if strings.TrimSpace(res.ProviderID) != "" && strings.TrimSpace(res.ModelID) != "" {
+		modelLabel = strings.TrimSpace(res.ProviderID) + "/" + strings.TrimSpace(res.ModelID)
+	}
+
+	var (
+		addBindings   []*contracts.SessionTagBindingRecord
+		addChanges    []*corev1.SessionRecapTagChange
+		removeTagIDs  []string
+		removeChanges []*corev1.SessionRecapTagChange
+		seenTagIDs    = make(map[string]struct{}, len(res.TagSuggestions))
+	)
+	for _, sg := range res.TagSuggestions {
+		tagID := strings.TrimSpace(sg.ExistingTagID)
+		def := defByID[tagID]
+		if def == nil {
+			continue
+		}
+		if _, dup := seenTagIDs[tagID]; dup {
+			continue
+		}
+		seenTagIDs[tagID] = struct{}{}
+		_, isBound := boundIDs[tagID]
+		switch strings.ToLower(strings.TrimSpace(sg.Action)) {
+		case "add":
+			if isBound || len(addBindings) >= 2 {
+				continue
+			}
+			addBindings = append(addBindings, &contracts.SessionTagBindingRecord{
+				SessionID:     sessionID,
+				TagID:         def.TagID,
+				Origin:        contracts.TagOriginAI,
+				TaggedByModel: modelLabel,
+				Reason:        strings.TrimSpace(sg.Reason),
+			})
+			addChanges = append(addChanges, &corev1.SessionRecapTagChange{
+				TagId:      def.TagID,
+				Name:       def.Name,
+				Icon:       def.Icon,
+				ColorToken: def.ColorToken,
+				Action:     "add",
+				Reason:     strings.TrimSpace(sg.Reason),
+			})
+		case "remove":
+			if !isBound || len(removeTagIDs) >= 2 {
+				continue
+			}
+			removeTagIDs = append(removeTagIDs, def.TagID)
+			removeChanges = append(removeChanges, &corev1.SessionRecapTagChange{
+				TagId:      def.TagID,
+				Name:       def.Name,
+				Icon:       def.Icon,
+				ColorToken: def.ColorToken,
+				Action:     "remove",
+				Reason:     strings.TrimSpace(sg.Reason),
+			})
+		}
+	}
+
+	var applied []*corev1.SessionRecapTagChange
+	if len(addBindings) > 0 {
+		if _, err := s.fullStore.AddSessionTags(ctx, sessionID, addBindings); err == nil {
+			applied = append(applied, addChanges...)
+		}
+	}
+	if len(removeTagIDs) > 0 {
+		if _, err := s.fullStore.RemoveSessionTags(ctx, sessionID, removeTagIDs); err == nil {
+			applied = append(applied, removeChanges...)
+		}
+	}
+	if len(applied) == 0 {
+		return nil
+	}
+	if latestRec.AutoTagState == 0 {
+		if enhStore, ok := s.fullStore.(contracts.SessionPlatformEnhancementStore); ok {
+			_ = enhStore.SetSessionAutoTagState(ctx, sessionID, 1)
+		}
+	}
+	if s.noticeBus != nil {
+		s.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+			SessionId:  sessionID,
+			Action:     "updated",
+			Title:      latestRec.Title,
+			TurnStatus: latestRec.TurnStatus,
+			LatestSeq:  latestRec.LatestSeq,
+		})
+	}
+	return applied
+}
+
 func (s *recapScheduler) refresh(ctx context.Context, id string, refreshStore contracts.SessionRecapRefreshStore) (*corev1.RefreshSessionRecapResponse, error) {
 	if s == nil || s.ctx.Err() != nil {
 		return nil, status.Error(codes.Unavailable, "recap scheduler unavailable")
 	}
-	grant, err := s.prepare(ctx)
-	if err != nil || grant == nil {
-		if err == nil || errors.Is(err, contracts.ErrCapabilityDisabled) {
-			return nil, status.Error(codes.FailedPrecondition, "session recap capability is disabled or model is not ready")
+	var (
+		bundleGrant *platformai.PostTurnGrant
+		legacyGrant recapGrant
+		err         error
+	)
+	if s.prepareBundle != nil {
+		// 手动刷新默认按已勾选子项更新「对话回顾」与「下一步推荐」，不重复改动已稳定的标签。
+		bundleGrant, err = s.prepareBundle(ctx, false)
+		if err != nil || bundleGrant == nil {
+			if err == nil || errors.Is(err, contracts.ErrCapabilityDisabled) {
+				return nil, status.Error(codes.FailedPrecondition, "session recap capability is disabled or model is not ready")
+			}
+			return nil, mapDomainError(err)
 		}
-		return nil, mapDomainError(err)
+	} else {
+		legacyGrant, err = s.prepare(ctx)
+		if err != nil || legacyGrant == nil {
+			if err == nil || errors.Is(err, contracts.ErrCapabilityDisabled) {
+				return nil, status.Error(codes.FailedPrecondition, "session recap capability is disabled or model is not ready")
+			}
+			return nil, mapDomainError(err)
+		}
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
@@ -600,7 +951,16 @@ func (s *recapScheduler) refresh(ctx context.Context, id string, refreshStore co
 		s.mu.Unlock()
 
 		go func() {
-			recap, stProto, flightErr := s.runManualRefresh(id, grant, refreshStore, epoch)
+			var (
+				recap     *corev1.SessionRecap
+				stProto   *corev1.SessionRecapStatus
+				flightErr error
+			)
+			if bundleGrant != nil {
+				recap, stProto, flightErr = s.runManualRefreshBundled(id, bundleGrant, refreshStore, epoch)
+			} else {
+				recap, stProto, flightErr = s.runManualRefresh(id, legacyGrant, refreshStore, epoch)
+			}
 			s.mu.Lock()
 			st.running = false
 			st.inflight = nil
@@ -631,6 +991,136 @@ func (s *recapScheduler) refresh(ctx context.Context, id string, refreshStore co
 		}
 	}
 	return nil, status.Error(codes.Aborted, "recap refresh superseded; please retry")
+}
+
+func (s *recapScheduler) runManualRefreshBundled(
+	id string,
+	grant *platformai.PostTurnGrant,
+	refreshStore contracts.SessionRecapRefreshStore,
+	epoch uint64,
+) (*corev1.SessionRecap, *corev1.SessionRecapStatus, error) {
+	runCtx, cancel := context.WithTimeout(s.ctx, s.generateTimeout())
+	defer cancel()
+
+	input, err := refreshStore.LoadLatestSessionRecapInput(runCtx, id, 6)
+	if err != nil {
+		return nil, nil, mapDomainError(err)
+	}
+	if input == nil || len(input.Turns) == 0 {
+		if s.recordSkip != nil {
+			s.recordSkip("manual", "material_empty", "当前对话尚无已完成回合，无法生成回顾")
+		}
+		return nil, nil, status.Error(codes.FailedPrecondition, "session has no completed turns to recap")
+	}
+
+	effectiveMask := grant.CurrentMask(runCtx)
+	effectiveMask.AutoTag = false
+	if !effectiveMask.Any() {
+		return nil, nil, status.Error(codes.FailedPrecondition, "session recap capability is disabled or model is not ready")
+	}
+
+	s.setStatusIfEpoch(id, epoch, &corev1.SessionRecapStatus{
+		State:         corev1.SessionRecapState_SESSION_RECAP_STATE_GENERATING,
+		UpdatedUnixMs: time.Now().UnixMilli(),
+	})
+
+	previous, turns, matPartial := recapMaterial(&contracts.SessionRecapInput{
+		Generation: input.Generation,
+		Previous:   input.Previous,
+		Turns:      input.Turns,
+	})
+	var previousDone []string
+	if effectiveMask.Recap && previous != nil {
+		previousDone = previous.Done
+	}
+
+	bundleRes, err := grant.Generate(runCtx, effectiveMask, platformai.PostTurnBundleInput{
+		PreviousDone: previousDone,
+		Turns:        turns,
+	}, "manual")
+	if s.ctx.Err() != nil {
+		return nil, nil, status.Error(codes.Unavailable, "daemon shutting down")
+	}
+	finalMask := effectiveMask.Intersect(grant.CurrentMask(runCtx))
+	finalMask.AutoTag = false
+	if !finalMask.Any() || errors.Is(err, contracts.ErrCapabilityDisabled) {
+		s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
+		return nil, nil, status.Error(codes.FailedPrecondition, "session recap capability is disabled or model is not ready")
+	}
+
+	var doneItems []string
+	if finalMask.Recap {
+		doneItems = bundleRes.Done
+	}
+	var nextActions []string
+	if finalMask.NextActions {
+		nextActions = bundleRes.NextActions
+	}
+	if err != nil || runCtx.Err() != nil || (len(doneItems) == 0 && len(nextActions) == 0) {
+		code, msg := classifyRecapError(err, runCtx.Err())
+		emptyOutput := err == nil && runCtx.Err() == nil
+		if emptyOutput {
+			code = "empty_recap"
+			msg = "当前对话内容较简短，暂未提炼出回顾要点，可在继续对话后重试"
+		}
+		slog.Warn("session recap manual refresh failed",
+			"session_id", id,
+			"trigger", "manual",
+			"error_code", code,
+			"empty_output", emptyOutput,
+			"err", err,
+		)
+		failStatus := &corev1.SessionRecapStatus{
+			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED,
+			UpdatedUnixMs: time.Now().UnixMilli(),
+			ErrorCode:     code,
+			ErrorMessage:  msg,
+		}
+		if !s.setStatusIfEpoch(id, epoch, failStatus) {
+			return nil, s.Status(id, false), nil
+		}
+		return input.Previous, failStatus, nil
+	}
+
+	var preservedTagChanges []*corev1.SessionRecapTagChange
+	if input.Previous != nil && input.Previous.GetThroughTurnId() == input.LatestTurnID {
+		preservedTagChanges = input.Previous.GetAppliedTagChanges()
+	}
+
+	recap := &corev1.SessionRecap{
+		ThroughSeq:        input.LatestSeq,
+		ThroughTurnId:     input.LatestTurnID,
+		GeneratedUnixMs:   time.Now().UnixMilli(),
+		Partial:           input.Partial || matPartial,
+		Done:              doneItems,
+		Next:              nil,
+		Blockers:          nil,
+		NextActions:       nextActions,
+		AppliedTagChanges: preservedTagChanges,
+	}
+	saved, saveErr := refreshStore.SaveManualSessionRecap(runCtx, id, input.Generation, recap)
+	if saveErr != nil {
+		failStatus := &corev1.SessionRecapStatus{
+			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED,
+			UpdatedUnixMs: time.Now().UnixMilli(),
+			ErrorCode:     "storage_error",
+			ErrorMessage:  "保存对话回顾失败，请稍后重试",
+		}
+		if !s.setStatusIfEpoch(id, epoch, failStatus) {
+			return nil, s.Status(id, false), nil
+		}
+		return input.Previous, failStatus, nil
+	}
+	if !saved {
+		return nil, s.Status(id, false), nil
+	}
+
+	readyStatus := &corev1.SessionRecapStatus{
+		State:         corev1.SessionRecapState_SESSION_RECAP_STATE_READY,
+		UpdatedUnixMs: recap.GeneratedUnixMs,
+	}
+	s.setStatusIfEpoch(id, epoch, readyStatus)
+	return recap, readyStatus, nil
 }
 
 func (s *recapScheduler) runManualRefresh(
@@ -846,11 +1336,9 @@ func recapMaterial(input *contracts.SessionRecapInput) (*platformai.Recap, []pla
 	remaining := 8000
 	var previous *platformai.Recap
 	if p := input.Previous; p != nil {
-		previous = &platformai.Recap{Done: p.Done, Next: p.Next}
-		for _, list := range [][]string{p.Done, p.Next} {
-			for _, item := range list {
-				remaining -= utf8.RuneCountInString(item)
-			}
+		previous = &platformai.Recap{Done: p.Done}
+		for _, item := range p.Done {
+			remaining -= utf8.RuneCountInString(item)
 		}
 	}
 	turns := make([]platformai.VisibleTurn, len(input.Turns))

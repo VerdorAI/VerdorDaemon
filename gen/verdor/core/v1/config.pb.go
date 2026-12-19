@@ -4646,8 +4646,10 @@ type PlatformAIActivityEntry struct {
 	ErrorCode       string                 `protobuf:"bytes,10,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
 	Message         string                 `protobuf:"bytes,11,opt,name=message,proto3" json:"message,omitempty"`
 	TimestampUnixMs int64                  `protobuf:"varint,12,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// 单次对话整理调用实际涵盖的子能力键名列表（供设置页展示对应中文子能力微标）。
+	IncludedFeatures []string `protobuf:"bytes,13,rep,name=included_features,json=includedFeatures,proto3" json:"included_features,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *PlatformAIActivityEntry) Reset() {
@@ -4762,6 +4764,13 @@ func (x *PlatformAIActivityEntry) GetTimestampUnixMs() int64 {
 		return x.TimestampUnixMs
 	}
 	return 0
+}
+
+func (x *PlatformAIActivityEntry) GetIncludedFeatures() []string {
+	if x != nil {
+		return x.IncludedFeatures
+	}
+	return nil
 }
 
 type GetPlatformAICapabilityStatusRequest struct {
@@ -6617,7 +6626,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\n" +
 	"error_code\x18\x05 \x01(\tR\terrorCode\x12\x18\n" +
 	"\amessage\x18\x06 \x01(\tR\amessage\x12\x16\n" +
-	"\x06detail\x18\a \x01(\tR\x06detail\"\xfd\x02\n" +
+	"\x06detail\x18\a \x01(\tR\x06detail\"\xaa\x03\n" +
 	"\x17PlatformAIActivityEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\afeature\x18\x02 \x01(\tR\afeature\x12\x16\n" +
@@ -6634,7 +6643,8 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"error_code\x18\n" +
 	" \x01(\tR\terrorCode\x12\x18\n" +
 	"\amessage\x18\v \x01(\tR\amessage\x12*\n" +
-	"\x11timestamp_unix_ms\x18\f \x01(\x03R\x0ftimestampUnixMs\"&\n" +
+	"\x11timestamp_unix_ms\x18\f \x01(\x03R\x0ftimestampUnixMs\x12+\n" +
+	"\x11included_features\x18\r \x03(\tR\x10includedFeatures\"&\n" +
 	"$GetPlatformAICapabilityStatusRequest\"\xa3\x02\n" +
 	"%GetPlatformAICapabilityStatusResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1f\n" +

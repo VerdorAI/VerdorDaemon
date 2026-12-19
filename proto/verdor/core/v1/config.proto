@@ -536,6 +536,8 @@ message PlatformAIActivityEntry {
   string error_code = 10;
   string message = 11;
   int64 timestamp_unix_ms = 12;
+  // 单次对话整理调用实际涵盖的子能力键名列表（供设置页展示对应中文子能力微标）。
+  repeated string included_features = 13;
 }
 
 message GetPlatformAICapabilityStatusRequest {}

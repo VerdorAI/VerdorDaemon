@@ -42,7 +42,7 @@ func TestAssistanceExplicitAuthorization(t *testing.T) {
 	ctx := context.Background()
 	m := assistanceConfig(t)
 	r := NewRunner(m).WithClientBuilder(func(ResolvedModelTarget) (bamboo.BambooClient, error) { t.Fatal("unexpected client"); return nil, nil })
-	for _, f := range []FeatureKey{FeatureAutoTitle, FeatureAutoTag, FeatureCommitAssist, FeatureProjectRename, FeatureProjectDescription, FeatureSessionRecap, FeatureContextSummary} {
+	for _, f := range []FeatureKey{FeatureAutoTitle, FeatureAutoTag, FeatureCommitAssist, FeatureProjectRename, FeatureProjectDescription, FeatureSessionRecap, FeatureNextActionSuggestions, FeatureContextSummary} {
 		checkDisabled := func() {
 			if r.IsFeatureEnabled(ctx, f) {
 				t.Fatalf("unexpected grant: %s", f)

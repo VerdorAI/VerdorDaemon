@@ -19,11 +19,12 @@ import (
 // 导出全 7 项高阶能力扩展方法（标签、提交、重生成标题与实时试测）
 // ==============================
 
-// SupportedFeatures 返回当前服务端已全链路接线的全部 7 项平台内置高阶能力键名。
+// SupportedFeatures 返回当前服务端已全链路接线的全部 8 项平台内置高阶能力键名。
 func SupportedFeatures() []string {
 	return []string{
 		string(FeatureAutoTitle),
 		string(FeatureSessionRecap),
+		string(FeatureNextActionSuggestions),
 		string(FeatureAutoTag),
 		string(FeatureContextSummary),
 		string(FeatureCommitAssist),

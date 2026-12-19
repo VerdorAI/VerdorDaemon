@@ -643,11 +643,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		if persistErr == nil && a.store != nil && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
 			a.session.ParentSessionID == "" && a.session.SubSessionDepth == 0 &&
 			turnID != "" && turnID == a.session.ActiveTurnID && assistantMsg != nil && assistantMsg.TurnID == turnID && contracts.RecapText(assistantMsg) != "" {
+			// 回合结束后统一经由单一合并调度器按需执行对话回顾、下一步推荐与已有标签管理，避免多次重复调用模型。
 			if a.recaps != nil {
 				a.recaps.enqueue(a.sessionID, turnID, seq)
-			}
-			if a.autoTagger != nil {
-				a.autoTagger.schedule(a.sessionID)
 			}
 		}
 		a.finalizeRollbackAfterTurn(ctx, turnID)

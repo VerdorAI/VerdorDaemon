@@ -22,18 +22,19 @@ const maxActivityEntries = 20
 
 // ActivityRecord 表示单次平台高阶能力调用的脱敏诊断条目（严禁包含密钥、对话正文、Diff 或 README 原文）。
 type ActivityRecord struct {
-	ID              string
-	Feature         FeatureKey
-	Status          string // "ok" | "failed" | "skipped"
-	Trigger         string // "auto" | "manual" | "test"
-	ProviderID      string
-	ModelID         string
-	LatencyMs       int64
-	InputTokens     uint64
-	OutputTokens    uint64
-	ErrorCode       string
-	Message         string
-	TimestampUnixMs int64
+	ID               string
+	Feature          FeatureKey
+	IncludedFeatures []string // 可选：单次对话整理实际涵盖的子能力键名列表
+	Status           string   // "ok" | "failed" | "skipped"
+	Trigger          string   // "auto" | "manual" | "test"
+	ProviderID       string
+	ModelID          string
+	LatencyMs        int64
+	InputTokens      uint64
+	OutputTokens     uint64
+	ErrorCode        string
+	Message          string
+	TimestampUnixMs  int64
 }
 
 type activityLog struct {
@@ -106,18 +107,19 @@ func (l *activityLog) snapshotProto() []*corev1.PlatformAIActivityEntry {
 	for i := len(l.entries) - 1; i >= 0; i-- {
 		e := l.entries[i]
 		out = append(out, &corev1.PlatformAIActivityEntry{
-			Id:              e.ID,
-			Feature:         string(e.Feature),
-			Status:          e.Status,
-			Trigger:         e.Trigger,
-			ProviderId:      e.ProviderID,
-			ModelId:         e.ModelID,
-			LatencyMs:       e.LatencyMs,
-			InputTokens:     e.InputTokens,
-			OutputTokens:    e.OutputTokens,
-			ErrorCode:       e.ErrorCode,
-			Message:         e.Message,
-			TimestampUnixMs: e.TimestampUnixMs,
+			Id:               e.ID,
+			Feature:          string(e.Feature),
+			Status:           e.Status,
+			Trigger:          e.Trigger,
+			ProviderId:       e.ProviderID,
+			ModelId:          e.ModelID,
+			LatencyMs:        e.LatencyMs,
+			InputTokens:      e.InputTokens,
+			OutputTokens:     e.OutputTokens,
+			ErrorCode:        e.ErrorCode,
+			Message:          e.Message,
+			TimestampUnixMs:  e.TimestampUnixMs,
+			IncludedFeatures: append([]string(nil), e.IncludedFeatures...),
 		})
 	}
 	return out

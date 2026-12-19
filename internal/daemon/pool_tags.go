@@ -192,8 +192,27 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 				return nil, mapDomainError(err)
 			}
 		}
-		if removedAITag {
-			// 用户手动移除 AI 标签后静默该会话后续自动打标（design/0067）。
+		restoredAIRemovedTag := false
+		if !removedAITag && len(addedTags) > 0 {
+			if snap, sErr := p.store.GetSnapshotData(ctx, sessionID, 0); sErr == nil && snap != nil && snap.Recap != nil {
+				removedByAI := make(map[string]struct{})
+				for _, ch := range snap.Recap.GetAppliedTagChanges() {
+					if ch != nil && strings.EqualFold(strings.TrimSpace(ch.GetAction()), "remove") {
+						removedByAI[strings.TrimSpace(ch.GetTagId())] = struct{}{}
+					}
+				}
+				for _, b := range addedTags {
+					if b != nil {
+						if _, hit := removedByAI[strings.TrimSpace(b.TagID)]; hit {
+							restoredAIRemovedTag = true
+							break
+						}
+					}
+				}
+			}
+		}
+		if removedAITag || restoredAIRemovedTag {
+			// 用户手动移除 AI 标签或撤回 AI 移除操作后，静默该会话后续自动改标（design/0067）。
 			if enhStore, ok := p.store.(contracts.SessionPlatformEnhancementStore); ok {
 				if err := enhStore.SetSessionAutoTagState(ctx, sessionID, 2); err != nil {
 					return nil, mapDomainError(err)

@@ -164,7 +164,11 @@ func TestAutoTag_BackgroundSingleFlightDismissAndSuggestRPC(t *testing.T) {
 			}, nil
 		}
 		return &bamboo.Response{
-			Content: []bamboo.ContentBlock{bamboo.NewTextBlock(`{"suggestions":[
+			Content: []bamboo.ContentBlock{bamboo.NewTextBlock(`{"tags":{"add":[
+				{"name":"架构重构","reason":"涉及后端架构整理"},
+				{"name":"性能优化","reason":"不存在于全局标签库，必须被丢弃"},
+				{"name":"多余标签","reason":"不存在于全局标签库，必须被丢弃"}
+			]},"suggestions":[
 				{"action":"add","name":"架构重构","reason":"涉及后端架构整理"},
 				{"action":"add","name":"性能优化","reason":"不存在于全局标签库，必须被丢弃"},
 				{"action":"add","name":"多余标签","reason":"不存在于全局标签库，必须被丢弃"}
@@ -173,6 +177,7 @@ func TestAutoTag_BackgroundSingleFlightDismissAndSuggestRPC(t *testing.T) {
 		}, nil
 	})
 	f.pool.autoTagger.delay = 10 * time.Millisecond
+	f.pool.recaps.quiet = 10 * time.Millisecond
 	ctx := withClient(context.Background(), "desktop", "desk-1")
 
 	// 0. 全局标签库为空时：后台自动打标与手动建议均直接短路跳过，零模型调用、零新建全局标签（BUG 0157）。
