@@ -189,15 +189,10 @@ func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfil
 	}
 
 	var hostGeminiDir string
-	macOAuthUnsupported := isManagedNonDefault && isAntigravityOAuthIsolationUnsupported(opts.Account)
 	if isManagedNonDefault {
 		// 非默认托管账号严格独占自己的 .gemini 凭据目录，严禁软链宿主机 ~/.gemini/ 防止跨账号污染；
-		// macOS 下 `agy` 固定读写系统默认 Keychain（无视 --gemini-dir），非 API 密钥账号一律视为未隔离登录以阻断串号。
-		if macOAuthUnsupported {
-			result.HasAuth = false
-		} else {
-			result.HasAuth = hasAntigravityAuthInDir(profileDir) || hasAntigravityAccountEnvCreds(opts.Account)
-		}
+		// 运行期配合 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 读写隔离目录内的文件令牌，不触碰系统钥匙串。
+		result.HasAuth = hasAntigravityAuthInDir(profileDir) || hasAntigravityAccountEnvCreds(opts.Account)
 	} else {
 		// 单层清理残留的坏软链或非白名单软链，绝不触碰或删除任何源目标文件。
 		if err := pruneStaleSymlinksInDir(profileDir, agyTopLevelWhitelistSet); err != nil {
@@ -231,9 +226,7 @@ func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfil
 
 	if !result.HasAuth {
 		var diag string
-		if macOAuthUnsupported {
-			diag = "当前 macOS 上的 Google Antigravity CLI 将登录凭据统一保存在系统钥匙串，暂不支持同时隔离多个 Google 登录账号，请改用「本机默认账号」"
-		} else if isManagedNonDefault {
+		if isManagedNonDefault {
 			acctLabel := strings.TrimSpace(opts.Account.Label)
 			if acctLabel == "" {
 				acctLabel = opts.Account.AccountID
@@ -354,6 +347,9 @@ var (
 	agyCLIAuthAndRuntimeEntries = []string{
 		"installation_id", // 仅作非认证设备元数据，不计入 hasAuth
 		"jetski_state.pbtxt",
+		"antigravity-oauth-token",
+		"antigravity-oauth-token-unified",
+		"antigravity-oauth-token-unified-session",
 	}
 	agyStateEntries = []string{
 		"antigravity_state.pbtxt",
@@ -361,10 +357,12 @@ var (
 
 	// 认定“存在登录认证态”的严格认证凭据条目集合（严禁把 installation_id 或仅含引导/迁移标记的 pbtxt 误当已登录）。
 	agyAuthIndicatorEntries = map[string]struct{}{
-		"oauth_creds.json":     {},
-		"google_accounts.json": {},
-		"auth.json":            {},
-		"users":                {},
+		"oauth_creds.json":                                {},
+		"google_accounts.json":                            {},
+		"auth.json":                                       {},
+		"users":                                           {},
+		"antigravity-cli/antigravity-oauth-token":         {},
+		"antigravity-cli/antigravity-oauth-token-unified": {},
 	}
 
 	agyTopLevelWhitelistSet = toStringSet(agyTopLevelAuthEntries)

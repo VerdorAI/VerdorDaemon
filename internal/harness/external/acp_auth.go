@@ -712,12 +712,13 @@ func (c *ACPAuthCoordinator) resolveAuthLaunchTarget(ctx context.Context, pid st
 		if resolved.source == "managed" && resolved.managedManifest != nil {
 			m := resolved.managedManifest
 			return authLaunchTarget{
-				providerID:  pid,
-				binaryPath:  m.EntryCmd,
-				acpArgs:     append([]string(nil), m.Args...),
-				authBaseCmd: m.EntryCmd,
-				env:         mergeProfileEnvSlice(buildProcessEnv(cfgEntry, nil), m.Env),
-				workDir:     workDir,
+				providerID:     pid,
+				binaryPath:     m.EntryCmd,
+				acpArgs:        append([]string(nil), m.Args...),
+				authBaseCmd:    m.EntryCmd,
+				authPrefixArgs: deriveAntigravityAuthPrefixArgs(m.Args),
+				env:            mergeProfileEnvSlice(buildProcessEnv(cfgEntry, nil), m.Env),
+				workDir:        workDir,
 			}, nil, nil
 		}
 		agyEnv := buildProcessEnv(cfgEntry, nil)
@@ -779,6 +780,13 @@ func selectAuthMethodForProvider(providerID string, methods []contracts.AuthMeth
 		return methods[0], true
 	}
 	return contracts.AuthMethodSpec{}, false
+}
+
+func deriveAntigravityAuthPrefixArgs(args []string) []string {
+	if len(args) > 0 && strings.TrimSpace(args[0]) == "acp" {
+		return []string{"acp"}
+	}
+	return nil
 }
 
 func optionValueFromEnvSlice(env []string, key string) string {

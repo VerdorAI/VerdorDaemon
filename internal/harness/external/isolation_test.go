@@ -172,29 +172,45 @@ func TestIsolationProfileInstallationIDNotAuthConcurrentAndProbeRetry(t *testing
 		t.Fatalf("installation_id and state pbtxt files alone must NOT set HasAuth=true: %+v", prof)
 	}
 
-	// 非默认 OAuth 托管账号仅存在 jetski_state.pbtxt（甚至在 darwin 下即使有 oauth_creds.json）也不得判定 HasAuth=true。
+	// 非默认 OAuth 托管账号仅存在 jetski_state.pbtxt 时不得判定 HasAuth=true；
+	// 写入 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 生成的隔离文件令牌后必须准确判定 HasAuth=true。
 	acctDir := filepath.Join(stateDir, "harness-accounts", "antigravity", "acct_test01")
 	mustMkdirAll(t, filepath.Join(acctDir, ".gemini", "antigravity-cli"))
 	mustWriteFile(t, filepath.Join(acctDir, ".gemini", "antigravity-cli", "jetski_state.pbtxt"), "post_onboarding {}\n")
+	acct := &contracts.ResolvedHarnessAccount{
+		ProviderID:  "antigravity",
+		AccountID:   "acct_test01",
+		Label:       "副号",
+		Kind:        contracts.HarnessAccountKindManagedIsolated,
+		AuthMode:    contracts.HarnessAccountAuthModeOAuth,
+		IsolatedDir: acctDir,
+	}
 	acctProf, err := builder.BuildAntigravityProfile(external.AntigravityProfileOptions{
 		IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
 		Protocol:      "acp",
 		Probe:         external.AntigravityIsolationProbe{SupportsACPSkillIsolation: true, Probed: true},
 		RequireAuth:   false,
-		Account: &contracts.ResolvedHarnessAccount{
-			ProviderID:  "antigravity",
-			AccountID:   "acct_test01",
-			Label:       "副号",
-			Kind:        contracts.HarnessAccountKindManagedIsolated,
-			AuthMode:    contracts.HarnessAccountAuthModeOAuth,
-			IsolatedDir: acctDir,
-		},
+		Account:       acct,
 	})
 	if err != nil {
 		t.Fatalf("BuildAntigravityProfile(non-default) failed: %v", err)
 	}
 	if acctProf.HasAuth {
 		t.Fatalf("non-default account with only jetski_state.pbtxt must NOT set HasAuth=true: %+v", acctProf)
+	}
+	mustWriteFile(t, filepath.Join(acctDir, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"), `{"access_token":"tok"}`)
+	acctProfAuthed, err := builder.BuildAntigravityProfile(external.AntigravityProfileOptions{
+		IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
+		Protocol:      "acp",
+		Probe:         external.AntigravityIsolationProbe{SupportsACPSkillIsolation: true, Probed: true},
+		RequireAuth:   true,
+		Account:       acct,
+	})
+	if err != nil {
+		t.Fatalf("BuildAntigravityProfile(non-default authed) failed: %v", err)
+	}
+	if !acctProfAuthed.HasAuth {
+		t.Fatalf("non-default account with antigravity-oauth-token-unified MUST set HasAuth=true: %+v", acctProfAuthed)
 	}
 
 	// stream-json 缺少 SupportsStreamGeminiDir 时必须诚实申报 SupportsSkillIsolation=false。

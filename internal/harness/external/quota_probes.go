@@ -204,6 +204,8 @@ func probeAntigravityUsageCLIWithAccount(
 			return nil, false
 		}
 		if strings.Contains(combined, "not logged in") ||
+			strings.Contains(combined, "not signed in") ||
+			strings.Contains(combined, "please sign in") ||
 			strings.Contains(combined, "login required") ||
 			strings.Contains(combined, "unauthenticated") ||
 			strings.Contains(combined, "401") {

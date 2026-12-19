@@ -189,6 +189,7 @@ func TestPlan0008EndToEndIsolatedHomeSentinelAndMCPBridge(t *testing.T) {
 	// ~/.gemini 哨兵（认证文件 + 必须被屏蔽的 host-leak-skill 与 mcp_config.json）
 	geminiDir := filepath.Join(homeDir, ".gemini")
 	writeFileMust(t, filepath.Join(geminiDir, "antigravity-cli", "jetski_state.pbtxt"), "auth_state: OK\n")
+	writeFileMust(t, filepath.Join(geminiDir, "antigravity-cli", "antigravity-oauth-token-unified"), `{"access_token":"ok"}`)
 	writeFileMust(t, filepath.Join(geminiDir, "config", "skills", "host-leak-skill", "SKILL.md"),
 		"---\nname: host-leak-skill\ndescription: MUST BE ISOLATED\n---\nLEAK\n")
 	writeFileMust(t, filepath.Join(geminiDir, "config", "mcp_config.json"), `{"mcpServers":{"leak":{}}}`)

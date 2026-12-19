@@ -77,12 +77,15 @@ func (c *ACPAuthCoordinator) StartHarnessAccountAuth(
 		return sendFail(AuthErrAuthenticateError, "当前配置管理器不支持独立多账号隔离", "")
 	}
 
-	// 原生 CLI 交互认证路径：codex / claude-code / pi 走隔离终端 PTY 执行官方登录子命令。
+	// 原生 CLI 交互认证路径：codex / claude-code 走隔离终端 PTY 执行官方登录子命令；
+	// pi 直接读取本机模型与配置列表，不支持内置登录认证。
 	switch pid {
-	case "codex", "claude-code", "pi":
+	case "codex", "claude-code":
 		return c.runNativeCLIAccountAuth(ctx, pid, aid, resolvedAcct, send, sendFail)
 	case "antigravity":
 		return c.runAntigravityAccountAuth(ctx, pid, aid, methodID, resolvedAcct, send, sendFail)
+	case "pi":
+		return sendFail(AuthErrNoAuthMethods, "Pi 直接读取本机模型与配置列表，不支持内置登录认证", "")
 	default:
 		if aid != contracts.DefaultHarnessAccountID {
 			return sendFail(AuthErrAuthenticateError, fmt.Sprintf("引擎 %q 暂不支持多账号独立登录", pid), "")
@@ -161,10 +164,6 @@ func (c *ACPAuthCoordinator) runAntigravityAccountAuth(
 	send func(*corev1.StartHarnessAuthResponse) error,
 	sendFail func(code, msg, mtype string) error,
 ) error {
-	if isAntigravityOAuthIsolationUnsupported(account) {
-		return sendFail(AuthErrAuthenticateError, "当前 macOS 上的 Google Antigravity CLI 将登录凭据统一保存在系统钥匙串，暂不支持同时隔离多个 Google 登录账号；请使用「本机默认账号」登录。", "")
-	}
-
 	resolved, drv, err := c.resolveAuthLaunchTarget(ctx, pid)
 	if err != nil {
 		return sendFail(AuthErrNotInstalled, err.Error(), "")
@@ -319,19 +318,6 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 			env = setProcessEnvKey(env, "CLAUDE_CONFIG_DIR", checkDir)
 		} else if c.cfg != nil && strings.TrimSpace(c.cfg.Paths().HomeDir) != "" {
 			checkDir = filepath.Join(strings.TrimSpace(c.cfg.Paths().HomeDir), ".claude")
-		}
-	case "pi":
-		binPath, err = resolvePiBinary(cfgEntry)
-		if err != nil {
-			return sendFail(AuthErrNotInstalled, fmt.Sprintf("Pi Coding Agent 尚未安装：%v", err), "terminal")
-		}
-		cliArgs = []string{"auth", "login"}
-		if isManagedNonDefaultAccount(account) {
-			checkDir = strings.TrimSpace(account.IsolatedDir)
-			_ = os.MkdirAll(checkDir, 0o700)
-			env = setProcessEnvKey(env, "PI_CODING_AGENT_DIR", checkDir)
-		} else if c.cfg != nil && strings.TrimSpace(c.cfg.Paths().HomeDir) != "" {
-			checkDir = filepath.Join(strings.TrimSpace(c.cfg.Paths().HomeDir), ".pi", "agent")
 		}
 	}
 
@@ -511,6 +497,9 @@ func (c *ACPAuthCoordinator) logoutAntigravityAccount(
 		"oauth_creds.json",
 		"google_accounts.json",
 		"auth.json",
+		"antigravity-cli/antigravity-oauth-token",
+		"antigravity-cli/antigravity-oauth-token-unified",
+		"antigravity-cli/antigravity-oauth-token-unified-session",
 		"antigravity-cli/jetski_state.pbtxt",
 		"antigravity/antigravity_state.pbtxt",
 	} {
@@ -615,7 +604,7 @@ func (c *ACPAuthCoordinator) logoutPiAccount(
 		ProviderId: "pi",
 		AccountId:  aid,
 		LoggedOut:  false,
-		Message:    "本机默认 Pi 凭据请在本机终端执行 `pi auth logout` 清理，已刷新幽篁本地缓存",
+		Message:    "Pi 直接读取本机模型与配置列表，无需在幽篁内登录或退出",
 	}, nil
 }
 

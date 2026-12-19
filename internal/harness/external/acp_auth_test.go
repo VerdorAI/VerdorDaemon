@@ -296,6 +296,17 @@ func TestAntigravityAuthMethodSelectionAndLoginStatusParser(t *testing.T) {
 		t.Fatalf("expected explicit oauth-personal, got %+v ok=%v", explicit, ok)
 	}
 
+	// 验证托管清单 terminal 认证前缀提取（避免漏传 acp 子命令或误伤独立 ACP 入口）。
+	if got := deriveAntigravityAuthPrefixArgs([]string{"acp", "--stdio"}); len(got) != 1 || got[0] != "acp" {
+		t.Fatalf("expected [acp] prefix for agy acp args, got %v", got)
+	}
+	if got := deriveAntigravityAuthPrefixArgs([]string{"--stdio"}); len(got) != 0 {
+		t.Fatalf("expected nil prefix for standalone acp entry args, got %v", got)
+	}
+	if got := deriveAntigravityAuthPrefixArgs(nil); len(got) != 0 {
+		t.Fatalf("expected nil prefix for empty args, got %v", got)
+	}
+
 	// 验证 `agy login --status` 邮箱提取辅助函数。
 	if got := extractEmailFromAgyLoginStatus("Signed in as alice@example.com (Google OAuth)."); got != "alice@example.com" {
 		t.Fatalf("unexpected extracted email: %q", got)
@@ -305,45 +316,66 @@ func TestAntigravityAuthMethodSelectionAndLoginStatusParser(t *testing.T) {
 	}
 }
 
-func TestAntigravityAccountAuth_DarwinBlocksManagedOAuth(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("darwin-only keychain isolation guard")
+func TestAntigravityAccountEnv_ForceFileTokenStorageForIsolatedAccountOnly(t *testing.T) {
+	isoDir := t.TempDir()
+	baseEnv := []string{"HOME=/real/user/home", "PATH=/usr/bin"}
+	nonDefault := &contracts.ResolvedHarnessAccount{
+		ProviderID:  "antigravity",
+		AccountID:   "acct_secondary",
+		Label:       "我的副号",
+		Kind:        contracts.HarnessAccountKindManagedIsolated,
+		AuthMode:    contracts.HarnessAccountAuthModeOAuth,
+		IsolatedDir: isoDir,
 	}
+	defaultAcct := &contracts.ResolvedHarnessAccount{
+		ProviderID: "antigravity",
+		AccountID:  contracts.DefaultHarnessAccountID,
+		Label:      "本机默认账号",
+		Kind:       contracts.HarnessAccountKindHostDefault,
+		AuthMode:   contracts.HarnessAccountAuthModeOAuth,
+	}
+
+	// 工作期运行环境：非默认账号保持真实 HOME，同时强制开启文件令牌存储与隔离 GEMINI_DIR。
+	rtEnv := buildAntigravityAccountRuntimeEnv(baseEnv, nonDefault)
+	if got := optionValueFromEnvSlice(rtEnv, "HOME"); got != "/real/user/home" {
+		t.Fatalf("runtime env must preserve host HOME, got %q", got)
+	}
+	if got := optionValueFromEnvSlice(rtEnv, agyEnvForceFileTokenStorage); got != "1" {
+		t.Fatalf("runtime env must set %s=1 for isolated account, got %q", agyEnvForceFileTokenStorage, got)
+	}
+	if got := optionValueFromEnvSlice(rtEnv, "GEMINI_DIR"); got != filepath.Join(isoDir, ".gemini") {
+		t.Fatalf("runtime env GEMINI_DIR mismatch: got %q", got)
+	}
+
+	// 短命管理环境（agy login / usage / logout）：同时隔离 HOME、GEMINI_DIR 并启用文件令牌存储。
+	shortEnv := buildAntigravityShortLivedEnv(baseEnv, nonDefault)
+	if got := optionValueFromEnvSlice(shortEnv, "HOME"); got != isoDir {
+		t.Fatalf("short-lived env must isolate HOME to %q, got %q", isoDir, got)
+	}
+	if got := optionValueFromEnvSlice(shortEnv, agyEnvForceFileTokenStorage); got != "1" {
+		t.Fatalf("short-lived env must set %s=1 for isolated account, got %q", agyEnvForceFileTokenStorage, got)
+	}
+
+	// 本机默认账号绝不强制开启文件令牌存储，保持沿用系统钥匙串与宿主登录态。
+	defRtEnv := buildAntigravityAccountRuntimeEnv(baseEnv, defaultAcct)
+	if got := optionValueFromEnvSlice(defRtEnv, agyEnvForceFileTokenStorage); got != "" {
+		t.Fatalf("default account runtime env must not force file token storage, got %q", got)
+	}
+	defShortEnv := buildAntigravityShortLivedEnv(baseEnv, defaultAcct)
+	if got := optionValueFromEnvSlice(defShortEnv, agyEnvForceFileTokenStorage); got != "" {
+		t.Fatalf("default account short-lived env must not force file token storage, got %q", got)
+	}
+
+	// Pi 不支持内置登录认证，调用 StartHarnessAccountAuth 必须立即返回失败帧。
 	coord := NewACPAuthCoordinator(ACPAuthCoordinatorOptions{})
-	var frames []*corev1.StartHarnessAuthResponse
-	err := coord.runAntigravityAccountAuth(
-		context.Background(),
-		"antigravity",
-		"acct_secondary",
-		"",
-		&contracts.ResolvedHarnessAccount{
-			ProviderID:  "antigravity",
-			AccountID:   "acct_secondary",
-			Label:       "我的副号",
-			Kind:        contracts.HarnessAccountKindManagedIsolated,
-			AuthMode:    contracts.HarnessAccountAuthModeOAuth,
-			IsolatedDir: t.TempDir(),
-		},
-		func(f *corev1.StartHarnessAuthResponse) error {
-			frames = append(frames, f)
-			return nil
-		},
-		func(code, msg, mtype string) error {
-			frames = append(frames, &corev1.StartHarnessAuthResponse{
-				ProviderId: "antigravity",
-				AccountId:  "acct_secondary",
-				Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_FAILED,
-				MethodType: mtype,
-				ErrorCode:  code,
-				Message:    msg,
-			})
-			return nil
-		},
-	)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	var piFrames []*corev1.StartHarnessAuthResponse
+	if err := coord.StartHarnessAccountAuth(context.Background(), "pi", "default", "", func(f *corev1.StartHarnessAuthResponse) error {
+		piFrames = append(piFrames, f)
+		return nil
+	}); err != nil {
+		t.Fatalf("unexpected error for pi auth: %v", err)
 	}
-	if len(frames) != 1 || frames[0].GetStage() != corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_FAILED {
-		t.Fatalf("expected single FAILED frame on darwin managed oauth, got %+v", frames)
+	if len(piFrames) != 1 || piFrames[0].GetStage() != corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_FAILED || piFrames[0].GetErrorCode() != AuthErrNoAuthMethods {
+		t.Fatalf("expected single NO_AUTH_METHODS failed frame for pi, got %+v", piFrames)
 	}
 }

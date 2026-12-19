@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -27,14 +26,19 @@ func isManagedNonDefaultAccount(account *contracts.ResolvedHarnessAccount) bool 
 		strings.TrimSpace(account.IsolatedDir) != ""
 }
 
-// isAntigravityOAuthIsolationUnsupported 判断当前平台下目标账号是否因系统钥匙串全局共享而无法安全隔离 Google OAuth 登录态。
-// 经实机验证，macOS 上 `agy` v1.6.1 将 OAuth 令牌固定保存在用户默认 Keychain（`login.keychain-db` 的 `gemini/antigravity` 条目），
-// 无视 `--gemini-dir`、`GEMINI_DIR` 与 legacy JSON 文件，因此非默认 OAuth 账号绝不能在保留宿主真实 `$HOME` 时放行运行。
-func isAntigravityOAuthIsolationUnsupported(account *contracts.ResolvedHarnessAccount) bool {
-	return runtime.GOOS == "darwin" &&
-		isManagedNonDefaultAccount(account) &&
-		!strings.EqualFold(strings.TrimSpace(account.AuthMode), contracts.HarnessAccountAuthModeEnvProfile) &&
-		!hasAntigravityAccountEnvCreds(account)
+const agyEnvForceFileTokenStorage = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+
+// buildAntigravityAccountRuntimeEnv 为工作期 `agy` 进程（`agy acp --stdio` / `stream-json`）注入非默认账号隔离环境：
+// 保持宿主机真实 `$HOME` 不受污染（确保 git/ssh/gh 等用户工具正常），同时通过 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+// 与 `GEMINI_DIR` 配合 `--gemini-dir <IsolatedDir>/.gemini`，强制 `agy` 读写账号独立文件令牌而非系统钥匙串。
+func buildAntigravityAccountRuntimeEnv(base []string, account *contracts.ResolvedHarnessAccount) []string {
+	env := applyAccountEnv(base, account)
+	if isManagedNonDefaultAccount(account) {
+		gemDir := filepath.Join(strings.TrimSpace(account.IsolatedDir), ".gemini")
+		env = setProcessEnvKey(env, agyEnvForceFileTokenStorage, "1")
+		env = setProcessEnvKey(env, "GEMINI_DIR", gemDir)
+	}
+	return env
 }
 
 func effectiveAccountID(accountID string, account *contracts.ResolvedHarnessAccount) string {
@@ -66,8 +70,9 @@ func applyAccountEnv(env []string, account *contracts.ResolvedHarnessAccount) []
 }
 
 // buildAntigravityShortLivedEnv 为短命 `agy` 命令（如 `agy usage --json`、`agy login`/`logout`）构建隔离环境变量：
-// 非默认托管账号临时将 HOME 指向 <IsolatedDir>、GEMINI_DIR 指向 <IsolatedDir>/.gemini，确保凭据读写与宿主机完全隔离；
-// 绝不用于工作期 `agy acp --stdio` 进程（工作进程保持真实 $HOME 并通过 --gemini-dir 隔离）。
+// 非默认托管账号临时将 HOME 指向 <IsolatedDir>、GEMINI_DIR 指向 <IsolatedDir>/.gemini，并设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+// 强制走文件令牌存储（`<IsolatedDir>/.gemini/antigravity-cli/antigravity-oauth-token-unified`），彻底避开系统钥匙串串号；
+// 绝不用于工作期 `agy acp --stdio` 进程（工作进程保持真实 $HOME 并通过 --gemini-dir + AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 隔离）。
 func buildAntigravityShortLivedEnv(base []string, account *contracts.ResolvedHarnessAccount) []string {
 	env := base
 	if len(env) == 0 {
@@ -80,6 +85,7 @@ func buildAntigravityShortLivedEnv(base []string, account *contracts.ResolvedHar
 		gemDir := filepath.Join(isoDir, ".gemini")
 		env = setProcessEnvKey(env, "HOME", isoDir)
 		env = setProcessEnvKey(env, "GEMINI_DIR", gemDir)
+		env = setProcessEnvKey(env, agyEnvForceFileTokenStorage, "1")
 	}
 	return applyAccountEnv(env, account)
 }

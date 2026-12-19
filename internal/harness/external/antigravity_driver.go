@@ -382,12 +382,8 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 		args = append(args, extraArgs...)
 	}
 	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(manifest.EntryCmd, args)
-	env := applyAccountEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime)
+	env := buildAntigravityAccountRuntimeEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime)
 	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
-	if isManagedNonDefaultAccount(opts.AccountRuntime) {
-		gemDir := filepath.Join(strings.TrimSpace(opts.AccountRuntime.IsolatedDir), ".gemini")
-		env = setProcessEnvKey(env, "GEMINI_DIR", gemDir)
-	}
 	poolCfg := resolveHarnessPoolConfig(ctx, deps)
 	skipPermissions := shouldSkipPermissions(cfg, opts.HarnessOptions)
 	rawMode := utility.FirstNonBlank(
@@ -561,7 +557,7 @@ func prepareAntigravityACPLaunchPlan(
 	mode := mapAgyMode(rawMode)
 	model := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
 	effort := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
-	env := applyAccountEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime)
+	env := buildAntigravityAccountRuntimeEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime)
 	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
 
 	baseLaunchCfg := ACPLaunchConfig{
@@ -722,7 +718,7 @@ func openAntigravityStreamJSON(
 		Name:      binPath,
 		Args:      args,
 		Dir:       effectiveCWD,
-		Env:       applyAccountEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime),
+		Env:       buildAntigravityAccountRuntimeEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime),
 		Stdin:     stdinR,
 		Stdout:    stdoutW,
 		Stderr:    stderrBuf,
