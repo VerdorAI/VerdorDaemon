@@ -1,13 +1,20 @@
 package external
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -18,6 +25,16 @@ func isManagedNonDefaultAccount(account *contracts.ResolvedHarnessAccount) bool 
 	return account != nil &&
 		contracts.NormalizeAccountID(account.AccountID) != contracts.DefaultHarnessAccountID &&
 		strings.TrimSpace(account.IsolatedDir) != ""
+}
+
+// isAntigravityOAuthIsolationUnsupported 判断当前平台下目标账号是否因系统钥匙串全局共享而无法安全隔离 Google OAuth 登录态。
+// 经实机验证，macOS 上 `agy` v1.6.1 将 OAuth 令牌固定保存在用户默认 Keychain（`login.keychain-db` 的 `gemini/antigravity` 条目），
+// 无视 `--gemini-dir`、`GEMINI_DIR` 与 legacy JSON 文件，因此非默认 OAuth 账号绝不能在保留宿主真实 `$HOME` 时放行运行。
+func isAntigravityOAuthIsolationUnsupported(account *contracts.ResolvedHarnessAccount) bool {
+	return runtime.GOOS == "darwin" &&
+		isManagedNonDefaultAccount(account) &&
+		!strings.EqualFold(strings.TrimSpace(account.AuthMode), contracts.HarnessAccountAuthModeEnvProfile) &&
+		!hasAntigravityAccountEnvCreds(account)
 }
 
 func effectiveAccountID(accountID string, account *contracts.ResolvedHarnessAccount) string {
@@ -106,4 +123,114 @@ func inspectAntigravityObservedIdentity(geminiDir string) string {
 		}
 	}
 	return ""
+}
+
+const (
+	agyLoginStatusTimeout  = 3 * time.Second
+	agyHostStatusCacheTTL  = 15 * time.Second
+	agyLoginStatusMaxBytes = 16 * 1024
+)
+
+var (
+	agySignedInEmailRegexp = regexp.MustCompile(`(?i)signed\s+in\s+as\s+([^\s()]+)`)
+
+	agyHostLoginStatusMu    sync.RWMutex
+	agyHostLoginStatusCache = make(map[string]agyHostLoginStatusEntry)
+)
+
+type agyHostLoginStatusEntry struct {
+	loggedIn       bool
+	maskedIdentity string
+	expiresAt      time.Time
+}
+
+func clearAntigravityHostLoginStatusCache() {
+	agyHostLoginStatusMu.Lock()
+	clear(agyHostLoginStatusCache)
+	agyHostLoginStatusMu.Unlock()
+}
+
+// extractEmailFromAgyLoginStatus 从 `agy login --status` 输出中提取账号邮箱（仅限局部栈内即时脱敏）。
+func extractEmailFromAgyLoginStatus(output string) string {
+	m := agySignedInEmailRegexp.FindStringSubmatch(output)
+	if len(m) < 2 {
+		return ""
+	}
+	email := strings.TrimSpace(strings.Trim(m[1], `"'.,;:`))
+	if !strings.Contains(email, "@") {
+		return ""
+	}
+	return email
+}
+
+// inspectAntigravityLoginStatus 通过短命无副作用的 `agy login --status` 查询真实登录态与脱敏账号邮箱。
+// 仅在目标为真实 `agy` 可执行文件时触发子进程调用（避开测试桩脚本），并严守 3s 超时与输出字节上限。
+func inspectAntigravityLoginStatus(
+	ctx context.Context,
+	binaryPath string,
+	account *contracts.ResolvedHarnessAccount,
+) (loggedIn bool, maskedIdentity string, checked bool) {
+	trimmed := strings.TrimSpace(binaryPath)
+	if !isLikelyRealAgyBinary(trimmed) {
+		return false, "", false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, agyLoginStatusTimeout)
+	defer cancel()
+
+	cmd := utility.NewHiddenCommandContext(runCtx, trimmed, "login", "--status")
+	cmd.Env = buildAntigravityShortLivedEnv(nil, account)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &limitedBuffer{buf: &stdout, max: agyLoginStatusMaxBytes}
+	cmd.Stderr = &limitedBuffer{buf: &stderr, max: agyLoginStatusMaxBytes}
+
+	err := cmd.Run()
+	combined := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+	if err == nil {
+		if email := extractEmailFromAgyLoginStatus(combined); email != "" {
+			maskedIdentity = maskQuotaAccountIdentity(email)
+		}
+		return true, maskedIdentity, true
+	}
+	lower := strings.ToLower(combined)
+	if strings.Contains(lower, "not signed in") ||
+		strings.Contains(lower, "not logged in") ||
+		strings.Contains(lower, "login required") {
+		return false, "", true
+	}
+	return false, "", false
+}
+
+// cachedInspectAntigravityHostLoginStatus 带短 TTL 缓存查询宿主机默认 `agy` 登录态，避免高频 `ListHarnesses` 反复拉起子进程。
+func cachedInspectAntigravityHostLoginStatus(
+	ctx context.Context,
+	binaryPath string,
+) (loggedIn bool, maskedIdentity string, checked bool) {
+	trimmed := strings.TrimSpace(binaryPath)
+	if !isLikelyRealAgyBinary(trimmed) {
+		return false, "", false
+	}
+	homeDir, _ := os.UserHomeDir()
+	cacheKey := antigravityProbeCacheKey(trimmed) + "|" + strings.TrimSpace(homeDir)
+	now := time.Now()
+	agyHostLoginStatusMu.RLock()
+	entry, ok := agyHostLoginStatusCache[cacheKey]
+	agyHostLoginStatusMu.RUnlock()
+	if ok && now.Before(entry.expiresAt) {
+		return entry.loggedIn, entry.maskedIdentity, true
+	}
+
+	loggedIn, maskedIdentity, checked = inspectAntigravityLoginStatus(ctx, trimmed, nil)
+	if checked {
+		agyHostLoginStatusMu.Lock()
+		agyHostLoginStatusCache[cacheKey] = agyHostLoginStatusEntry{
+			loggedIn:       loggedIn,
+			maskedIdentity: maskedIdentity,
+			expiresAt:      now.Add(agyHostStatusCacheTTL),
+		}
+		agyHostLoginStatusMu.Unlock()
+	}
+	return loggedIn, maskedIdentity, checked
 }

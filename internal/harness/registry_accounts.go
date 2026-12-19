@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -15,9 +16,16 @@ import (
 // ==============================
 
 // MultiAccountSupportForProvider 返回指定逻辑助手当前是否具备官方独立目录多账号隔离能力。
+// macOS 上 `agy` v1.6.1 固定读写系统默认 Keychain（`login.keychain-db`），无法在不篡改工作进程 `$HOME` 的前提下隔离多个账号，
+// 因此 darwin 平台诚实返回 UNSUPPORTED。
 func MultiAccountSupportForProvider(providerID string) corev1.HarnessMultiAccountSupport {
 	switch contracts.NormalizeProviderID(providerID) {
-	case "antigravity", "codex", "claude-code", "pi":
+	case "codex", "claude-code", "pi":
+		return corev1.HarnessMultiAccountSupport_HARNESS_MULTI_ACCOUNT_SUPPORT_NATIVE_ISOLATED_DIR
+	case "antigravity":
+		if runtime.GOOS == "darwin" {
+			return corev1.HarnessMultiAccountSupport_HARNESS_MULTI_ACCOUNT_SUPPORT_UNSUPPORTED
+		}
 		return corev1.HarnessMultiAccountSupport_HARNESS_MULTI_ACCOUNT_SUPPORT_NATIVE_ISOLATED_DIR
 	default:
 		return corev1.HarnessMultiAccountSupport_HARNESS_MULTI_ACCOUNT_SUPPORT_UNSUPPORTED
@@ -120,7 +128,10 @@ func buildLiveAccountSummaries(
 				authState = corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED
 			}
 		default:
-			if stateDir != "" {
+			if pid == "antigravity" && runtime.GOOS == "darwin" {
+				// macOS 上 `agy` 仅读写用户默认 Keychain，绝不把隔离目录内残留状态误判为已登录。
+				authState = corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED
+			} else if stateDir != "" {
 				isolatedDir := filepath.Join(stateDir, "harness-accounts", pid, aid)
 				if hasIsolatedAccountCredentials(pid, isolatedDir) {
 					authState = corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED
@@ -159,8 +170,6 @@ func hasLocalHostCredentials(pid, homeDir string) bool {
 			filepath.Join(homeDir, ".gemini", "oauth_creds.json"),
 			filepath.Join(homeDir, ".gemini", "google_accounts.json"),
 			filepath.Join(homeDir, ".gemini", "auth.json"),
-			filepath.Join(homeDir, ".gemini", "antigravity-cli", "jetski_state.pbtxt"),
-			filepath.Join(homeDir, ".gemini", "antigravity", "antigravity_state.pbtxt"),
 		)
 	case "codex":
 		return hasRegularNonSymlinkEntry(filepath.Join(homeDir, ".codex", "auth.json")) ||
@@ -192,8 +201,6 @@ func hasIsolatedAccountCredentials(pid, isolatedDir string) bool {
 			filepath.Join(gem, "oauth_creds.json"),
 			filepath.Join(gem, "google_accounts.json"),
 			filepath.Join(gem, "auth.json"),
-			filepath.Join(gem, "antigravity-cli", "jetski_state.pbtxt"),
-			filepath.Join(gem, "antigravity", "antigravity_state.pbtxt"),
 		)
 	case "codex":
 		return hasRegularNonSymlinkEntry(filepath.Join(isolatedDir, "auth.json"))

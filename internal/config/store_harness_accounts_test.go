@@ -116,8 +116,19 @@ func TestDeleteHarnessAccountGuardsAndSymlinkSafeRemoval(t *testing.T) {
 	mgr := newTestManager(t)
 	handler := NewConfigServiceHandler(mgr, nil)
 
+	// macOS 下 antigravity（agy）共享系统默认 Keychain，诚实拒绝创建非默认隔离账号；其他平台支持原生目录隔离。
+	if runtime.GOOS == "darwin" {
+		if _, err := handler.CreateHarnessAccount(ctx, &corev1.CreateHarnessAccountRequest{
+			ProviderId: "antigravity",
+			Label:      "副号",
+			Kind:       corev1.HarnessAccountKind_HARNESS_ACCOUNT_KIND_MANAGED_ISOLATED,
+		}); status.Code(err) != codes.Unimplemented {
+			t.Fatalf("expected Unimplemented for antigravity managed account on darwin, got %v", err)
+		}
+	}
+
 	created, err := handler.CreateHarnessAccount(ctx, &corev1.CreateHarnessAccountRequest{
-		ProviderId:   "antigravity",
+		ProviderId:   "codex",
 		Label:        "工作号",
 		Kind:         corev1.HarnessAccountKind_HARNESS_ACCOUNT_KIND_MANAGED_ISOLATED,
 		SetAsDefault: true,
@@ -133,7 +144,7 @@ func TestDeleteHarnessAccountGuardsAndSymlinkSafeRemoval(t *testing.T) {
 		return activeTurns, nil
 	})
 	if _, err := handler.DeleteHarnessAccount(ctx, &corev1.DeleteHarnessAccountRequest{
-		ProviderId: "antigravity",
+		ProviderId: "codex",
 		AccountId:  workID,
 	}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("expected FailedPrecondition when active turn exists, got %v", err)
@@ -145,7 +156,7 @@ func TestDeleteHarnessAccountGuardsAndSymlinkSafeRemoval(t *testing.T) {
 		return 3, nil
 	})
 	if _, err := handler.DeleteHarnessAccount(ctx, &corev1.DeleteHarnessAccountRequest{
-		ProviderId: "antigravity",
+		ProviderId: "codex",
 		AccountId:  workID,
 	}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("expected FailedPrecondition when history sessions unacknowledged, got %v", err)
@@ -156,7 +167,7 @@ func TestDeleteHarnessAccountGuardsAndSymlinkSafeRemoval(t *testing.T) {
 	if err := os.WriteFile(outsideFile, []byte("keep-me"), 0o600); err != nil {
 		t.Fatalf("write outside file: %v", err)
 	}
-	workDir, _ := HarnessAccountDir(mgr.Paths().StateDir, "antigravity", workID)
+	workDir, _ := HarnessAccountDir(mgr.Paths().StateDir, "codex", workID)
 	if runtime.GOOS != "windows" {
 		if err := os.Symlink(outsideFile, filepath.Join(workDir, "escape-link")); err != nil {
 			t.Fatalf("create symlink: %v", err)
@@ -165,7 +176,7 @@ func TestDeleteHarnessAccountGuardsAndSymlinkSafeRemoval(t *testing.T) {
 
 	// 确认历史会话后删除成功，默认账号自动回退到 default，且外部文件完好无损。
 	delResp, err := handler.DeleteHarnessAccount(ctx, &corev1.DeleteHarnessAccountRequest{
-		ProviderId:                 "antigravity",
+		ProviderId:                 "codex",
 		AccountId:                  workID,
 		AcknowledgeHistorySessions: true,
 	})

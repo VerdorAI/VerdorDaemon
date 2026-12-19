@@ -152,8 +152,11 @@ func TestIsolationProfileInstallationIDNotAuthConcurrentAndProbeRetry(t *testing
 	stateDir := filepath.Join(homeDir, ".verdor", "daemon", "hosts", "h2", "state")
 	hostGemini := filepath.Join(homeDir, ".gemini")
 	mustMkdirAll(t, filepath.Join(hostGemini, "antigravity-cli"))
-	// 仅存在 installation_id，不含任何真实认证凭据：HasAuth 必须为 false！
+	// 仅存在 installation_id 与非凭据状态文件 jetski_state.pbtxt / antigravity_state.pbtxt：HasAuth 必须为 false！
+	mustMkdirAll(t, filepath.Join(hostGemini, "antigravity"))
 	mustWriteFile(t, filepath.Join(hostGemini, "antigravity-cli", "installation_id"), "inst-only")
+	mustWriteFile(t, filepath.Join(hostGemini, "antigravity-cli", "jetski_state.pbtxt"), "post_onboarding {}\n")
+	mustWriteFile(t, filepath.Join(hostGemini, "antigravity", "antigravity_state.pbtxt"), "product_skin: \"default\"\n")
 
 	builder := external.NewIsolationProfileBuilder(homeDir, stateDir)
 	prof, err := builder.BuildAntigravityProfile(external.AntigravityProfileOptions{
@@ -166,7 +169,32 @@ func TestIsolationProfileInstallationIDNotAuthConcurrentAndProbeRetry(t *testing
 		t.Fatalf("BuildAntigravityProfile failed: %v", err)
 	}
 	if prof.HasAuth {
-		t.Fatalf("installation_id alone must NOT set HasAuth=true: %+v", prof)
+		t.Fatalf("installation_id and state pbtxt files alone must NOT set HasAuth=true: %+v", prof)
+	}
+
+	// 非默认 OAuth 托管账号仅存在 jetski_state.pbtxt（甚至在 darwin 下即使有 oauth_creds.json）也不得判定 HasAuth=true。
+	acctDir := filepath.Join(stateDir, "harness-accounts", "antigravity", "acct_test01")
+	mustMkdirAll(t, filepath.Join(acctDir, ".gemini", "antigravity-cli"))
+	mustWriteFile(t, filepath.Join(acctDir, ".gemini", "antigravity-cli", "jetski_state.pbtxt"), "post_onboarding {}\n")
+	acctProf, err := builder.BuildAntigravityProfile(external.AntigravityProfileOptions{
+		IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
+		Protocol:      "acp",
+		Probe:         external.AntigravityIsolationProbe{SupportsACPSkillIsolation: true, Probed: true},
+		RequireAuth:   false,
+		Account: &contracts.ResolvedHarnessAccount{
+			ProviderID:  "antigravity",
+			AccountID:   "acct_test01",
+			Label:       "副号",
+			Kind:        contracts.HarnessAccountKindManagedIsolated,
+			AuthMode:    contracts.HarnessAccountAuthModeOAuth,
+			IsolatedDir: acctDir,
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildAntigravityProfile(non-default) failed: %v", err)
+	}
+	if acctProf.HasAuth {
+		t.Fatalf("non-default account with only jetski_state.pbtxt must NOT set HasAuth=true: %+v", acctProf)
 	}
 
 	// stream-json 缺少 SupportsStreamGeminiDir 时必须诚实申报 SupportsSkillIsolation=false。

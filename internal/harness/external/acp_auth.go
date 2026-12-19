@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -148,7 +149,7 @@ func (c *ACPAuthCoordinator) StartHarnessAuth(
 		return sendFail(AuthErrNoAuthMethods, "该代理未声明可用的 ACP 登录方式，请参考其官方文档在系统终端中完成认证", "")
 	}
 
-	selected, ok := selectAuthMethod(methods, methodID)
+	selected, ok := selectAuthMethodForProvider(pid, methods, methodID)
 	if !ok {
 		return sendFail(AuthErrMethodNotFound, fmt.Sprintf("未找到认证方式 %q", methodID), "")
 	}
@@ -719,13 +720,18 @@ func (c *ACPAuthCoordinator) resolveAuthLaunchTarget(ctx context.Context, pid st
 				workDir:     workDir,
 			}, nil, nil
 		}
+		agyEnv := buildProcessEnv(cfgEntry, nil)
+		if strings.TrimSpace(workDir) != "" && strings.TrimSpace(optionValueFromEnvSlice(agyEnv, "GEMINI_DIR")) == "" {
+			agyEnv = setProcessEnvKey(agyEnv, "GEMINI_DIR", filepath.Join(workDir, ".gemini"))
+		}
 		return authLaunchTarget{
-			providerID:  pid,
-			binaryPath:  resolved.binaryPath,
-			acpArgs:     []string{"acp", "--stdio"},
-			authBaseCmd: resolved.binaryPath,
-			env:         buildProcessEnv(cfgEntry, nil),
-			workDir:     workDir,
+			providerID:     pid,
+			binaryPath:     resolved.binaryPath,
+			acpArgs:        []string{"acp", "--stdio"},
+			authBaseCmd:    resolved.binaryPath,
+			authPrefixArgs: []string{"acp"},
+			env:            agyEnv,
+			workDir:        workDir,
 		}, nil, nil
 	}
 
@@ -741,6 +747,10 @@ func (c *ACPAuthCoordinator) invalidateProvider(pid string) {
 }
 
 func selectAuthMethod(methods []contracts.AuthMethodSpec, requestedID string) (contracts.AuthMethodSpec, bool) {
+	return selectAuthMethodForProvider("", methods, requestedID)
+}
+
+func selectAuthMethodForProvider(providerID string, methods []contracts.AuthMethodSpec, requestedID string) (contracts.AuthMethodSpec, bool) {
 	req := strings.TrimSpace(requestedID)
 	if req != "" {
 		for _, m := range methods {
@@ -749,6 +759,15 @@ func selectAuthMethod(methods []contracts.AuthMethodSpec, requestedID string) (c
 			}
 		}
 		return contracts.AuthMethodSpec{}, false
+	}
+	// Antigravity v1.6.1 的 oauth-personal 会拉起本地 127.0.0.1/onboarding 引导页且不回传 URL Elicitation；
+	// 优先选择 terminal（`agy acp --login`），直接输出真正的 Google OAuth 登录地址并支持粘贴授权码闭环。
+	if contracts.NormalizeProviderID(providerID) == "antigravity" {
+		for _, m := range methods {
+			if m.Type == "terminal" {
+				return m, true
+			}
+		}
 	}
 	// 默认优先 agent（原生浏览器 OAuth），其次 terminal。
 	for _, m := range methods {
@@ -760,4 +779,14 @@ func selectAuthMethod(methods []contracts.AuthMethodSpec, requestedID string) (c
 		return methods[0], true
 	}
 	return contracts.AuthMethodSpec{}, false
+}
+
+func optionValueFromEnvSlice(env []string, key string) string {
+	prefix := key + "="
+	for _, item := range env {
+		if strings.HasPrefix(item, prefix) {
+			return strings.TrimPrefix(item, prefix)
+		}
+	}
+	return ""
 }

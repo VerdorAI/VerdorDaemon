@@ -60,11 +60,13 @@ func (d *AntigravityDriver) CatalogOrder() int {
 // InvalidatePool 标记当前驱动连接池内所有存量连接为 draining，停止接纳新会话并回收当下已空置的连接，
 // 不强杀正在运行中的活跃逻辑会话。
 func (d *AntigravityDriver) InvalidatePool() {
+	clearAntigravityHostLoginStatusCache()
 	d.muxPool().InvalidateAll()
 }
 
 // InvalidateAccountPool 仅精准驱逐归属指定 accountID 的 Antigravity 连接桶，绝不波及同引擎其他账号（design/0068）。
 func (d *AntigravityDriver) InvalidateAccountPool(accountID string) {
+	clearAntigravityHostLoginStatusCache()
 	d.muxPool().InvalidateAccount(accountID)
 }
 
@@ -175,6 +177,13 @@ func (d *AntigravityDriver) Probe(ctx context.Context, cfg *contracts.HarnessCon
 	info.InstallState = corev1.HarnessInstallState_HARNESS_INSTALL_STATE_SYSTEM_INSTALLED
 	info.InstalledSource = resolved.source
 	info.ResolvedBinary = sysBin
+	if loggedIn, _, checked := cachedInspectAntigravityHostLoginStatus(ctx, sysBin); checked {
+		if loggedIn {
+			info.AuthState = corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED
+		} else {
+			info.AuthState = corev1.HarnessAuthState_HARNESS_AUTH_STATE_REQUIRED
+		}
+	}
 	return info
 }
 
@@ -464,15 +473,26 @@ func prepareAntigravityACPLaunchPlan(
 	isoProbe := ProbeAntigravityIsolation(ctx, binPath)
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
 	isoBuilder := NewIsolationProfileBuilderFromConfig(deps.Config)
+	wantAuth := shouldRequireAntigravityAuth(binPath, cfg, opts.HarnessOptions)
+	isNonDefault := isManagedNonDefaultAccount(opts.AccountRuntime)
 	isoProfile, err := isoBuilder.BuildAntigravityProfile(AntigravityProfileOptions{
 		IsolationMode: isoMode,
 		Protocol:      antigravityProtocolACP,
 		Probe:         isoProbe,
-		RequireAuth:   shouldRequireAntigravityAuth(binPath, cfg, opts.HarnessOptions),
+		RequireAuth:   wantAuth && isNonDefault,
 		Account:       opts.AccountRuntime,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if wantAuth && !isNonDefault && !isoProfile.HasAuth {
+		if loggedIn, _, checked := inspectAntigravityLoginStatus(ctx, binPath, nil); !checked || !loggedIn {
+			diag := isoProfile.AuthDiagnostic
+			if diag == "" {
+				diag = "Antigravity 尚未登录，请先运行 `agy login` 完成授权"
+			}
+			return nil, fmt.Errorf("%w: antigravity auth required: %s", contracts.ErrPreconditionFailed, diag)
+		}
 	}
 
 	// 仅传递经 `agy acp --help` 验证支持的标志：
@@ -663,11 +683,13 @@ func openAntigravityStreamJSON(
 	stderrBuf := newTailBuffer(defaultStderrTailBytes)
 	isoProbe := ProbeAntigravityIsolation(ctx, binPath)
 	isoMode := resolveIsolationMode(opts.IsolationMode, cfg)
+	wantAuth := shouldRequireAntigravityAuth(binPath, cfg, opts.HarnessOptions)
+	isNonDefault := isManagedNonDefaultAccount(opts.AccountRuntime)
 	isoProfile, isoErr := NewIsolationProfileBuilderFromConfig(deps.Config).BuildAntigravityProfile(AntigravityProfileOptions{
 		IsolationMode: isoMode,
 		Protocol:      antigravityProtocolStreamJSON,
 		Probe:         isoProbe,
-		RequireAuth:   shouldRequireAntigravityAuth(binPath, cfg, opts.HarnessOptions),
+		RequireAuth:   wantAuth && isNonDefault,
 		Account:       opts.AccountRuntime,
 	})
 	if isoErr != nil {
@@ -676,6 +698,19 @@ func openAntigravityStreamJSON(
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
 		return nil, isoErr
+	}
+	if wantAuth && !isNonDefault && !isoProfile.HasAuth {
+		if loggedIn, _, checked := inspectAntigravityLoginStatus(ctx, binPath, nil); !checked || !loggedIn {
+			_ = stdinR.Close()
+			_ = stdinW.Close()
+			_ = stdoutR.Close()
+			_ = stdoutW.Close()
+			diag := isoProfile.AuthDiagnostic
+			if diag == "" {
+				diag = "Antigravity 尚未登录，请先运行 `agy login` 完成授权"
+			}
+			return nil, fmt.Errorf("%w: antigravity auth required: %s", contracts.ErrPreconditionFailed, diag)
+		}
 	}
 
 	args := buildAgyStreamJSONArgs(opts, cfg)

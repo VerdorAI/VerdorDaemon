@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -30,9 +31,16 @@ const (
 var _ contracts.HarnessAccountConfigManager = (*Manager)(nil)
 
 // SupportedMultiAccountSupport 返回给定逻辑助手是否支持第一批官方隔离多账号能力（design/0068）。
+// macOS 上的 Google Antigravity CLI（`agy`）将 OAuth 令牌固定存于系统默认 Keychain（`login.keychain-db`），
+// 无视 `--gemini-dir` 与 `GEMINI_DIR`，因此 darwin 下诚实返回 UNSUPPORTED 以防跨账号静默串号。
 func SupportedMultiAccountSupport(providerID string) corev1.HarnessMultiAccountSupport {
 	switch contracts.NormalizeProviderID(providerID) {
-	case "antigravity", "codex", "claude-code", "pi":
+	case "codex", "claude-code", "pi":
+		return corev1.HarnessMultiAccountSupport_HARNESS_MULTI_ACCOUNT_SUPPORT_NATIVE_ISOLATED_DIR
+	case "antigravity":
+		if runtime.GOOS == "darwin" {
+			return corev1.HarnessMultiAccountSupport_HARNESS_MULTI_ACCOUNT_SUPPORT_UNSUPPORTED
+		}
 		return corev1.HarnessMultiAccountSupport_HARNESS_MULTI_ACCOUNT_SUPPORT_NATIVE_ISOLATED_DIR
 	default:
 		return corev1.HarnessMultiAccountSupport_HARNESS_MULTI_ACCOUNT_SUPPORT_UNSUPPORTED
@@ -121,6 +129,9 @@ func (m *Manager) CreateHarnessAccount(_ context.Context, spec contracts.CreateH
 		return nil, nil, "", err
 	}
 	if SupportedMultiAccountSupport(pid) != corev1.HarnessMultiAccountSupport_HARNESS_MULTI_ACCOUNT_SUPPORT_NATIVE_ISOLATED_DIR {
+		if pid == "antigravity" && runtime.GOOS == "darwin" {
+			return nil, nil, "", fmt.Errorf("%w: 当前 macOS 上的 Google Antigravity CLI 将登录凭据统一保存在系统钥匙串，暂不支持在同一系统用户下添加多个独立账号", contracts.ErrUnsupported)
+		}
 		return nil, nil, "", fmt.Errorf("%w: provider %q does not support managed multi-account isolation", contracts.ErrUnsupported, pid)
 	}
 

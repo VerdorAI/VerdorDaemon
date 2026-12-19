@@ -273,3 +273,77 @@ func TestACPAuthCoordinator_TerminalFlowAndVerify(t *testing.T) {
 		t.Fatalf("expected unsupported logout graceful response, resp=%+v err=%v", logoutResp, err)
 	}
 }
+
+func TestAntigravityAuthMethodSelectionAndLoginStatusParser(t *testing.T) {
+	methods := []contracts.AuthMethodSpec{
+		{ID: "oauth-personal", Type: "agent", Name: "Continue with Google"},
+		{ID: "terminal-login", Type: "terminal", Name: "Log in from the terminal", Args: []string{"--login"}},
+	}
+
+	// Antigravity 默认必须优先选 terminal-login，避免 oauth-personal 弹本地 127.0.0.1/onboarding。
+	selected, ok := selectAuthMethodForProvider("antigravity", methods, "")
+	if !ok || selected.ID != "terminal-login" || selected.Type != "terminal" {
+		t.Fatalf("expected antigravity default method terminal-login, got %+v ok=%v", selected, ok)
+	}
+	// 其他引擎保持 agent 优先。
+	other, ok := selectAuthMethodForProvider("custom:mock-oauth", methods, "")
+	if !ok || other.ID != "oauth-personal" || other.Type != "agent" {
+		t.Fatalf("expected non-antigravity default method oauth-personal, got %+v ok=%v", other, ok)
+	}
+	// 显式指定 methodID 时严格尊重调用方选择。
+	explicit, ok := selectAuthMethodForProvider("antigravity", methods, "oauth-personal")
+	if !ok || explicit.ID != "oauth-personal" {
+		t.Fatalf("expected explicit oauth-personal, got %+v ok=%v", explicit, ok)
+	}
+
+	// 验证 `agy login --status` 邮箱提取辅助函数。
+	if got := extractEmailFromAgyLoginStatus("Signed in as alice@example.com (Google OAuth)."); got != "alice@example.com" {
+		t.Fatalf("unexpected extracted email: %q", got)
+	}
+	if got := extractEmailFromAgyLoginStatus("Error: not signed in; run 'agy login' to sign in"); got != "" {
+		t.Fatalf("expected empty email for signed-out output, got %q", got)
+	}
+}
+
+func TestAntigravityAccountAuth_DarwinBlocksManagedOAuth(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin-only keychain isolation guard")
+	}
+	coord := NewACPAuthCoordinator(ACPAuthCoordinatorOptions{})
+	var frames []*corev1.StartHarnessAuthResponse
+	err := coord.runAntigravityAccountAuth(
+		context.Background(),
+		"antigravity",
+		"acct_secondary",
+		"",
+		&contracts.ResolvedHarnessAccount{
+			ProviderID:  "antigravity",
+			AccountID:   "acct_secondary",
+			Label:       "我的副号",
+			Kind:        contracts.HarnessAccountKindManagedIsolated,
+			AuthMode:    contracts.HarnessAccountAuthModeOAuth,
+			IsolatedDir: t.TempDir(),
+		},
+		func(f *corev1.StartHarnessAuthResponse) error {
+			frames = append(frames, f)
+			return nil
+		},
+		func(code, msg, mtype string) error {
+			frames = append(frames, &corev1.StartHarnessAuthResponse{
+				ProviderId: "antigravity",
+				AccountId:  "acct_secondary",
+				Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_FAILED,
+				MethodType: mtype,
+				ErrorCode:  code,
+				Message:    msg,
+			})
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(frames) != 1 || frames[0].GetStage() != corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_FAILED {
+		t.Fatalf("expected single FAILED frame on darwin managed oauth, got %+v", frames)
+	}
+}

@@ -161,6 +161,10 @@ func (c *ACPAuthCoordinator) runAntigravityAccountAuth(
 	send func(*corev1.StartHarnessAuthResponse) error,
 	sendFail func(code, msg, mtype string) error,
 ) error {
+	if isAntigravityOAuthIsolationUnsupported(account) {
+		return sendFail(AuthErrAuthenticateError, "当前 macOS 上的 Google Antigravity CLI 将登录凭据统一保存在系统钥匙串，暂不支持同时隔离多个 Google 登录账号；请使用「本机默认账号」登录。", "")
+	}
+
 	resolved, drv, err := c.resolveAuthLaunchTarget(ctx, pid)
 	if err != nil {
 		return sendFail(AuthErrNotInstalled, err.Error(), "")
@@ -174,6 +178,9 @@ func (c *ACPAuthCoordinator) runAntigravityAccountAuth(
 		_ = os.MkdirAll(geminiDir, 0o700)
 		resolved.env = buildAntigravityShortLivedEnv(resolved.env, account)
 		resolved.acpArgs = append(append([]string(nil), resolved.acpArgs...), "--gemini-dir", geminiDir)
+		if len(resolved.authPrefixArgs) > 0 {
+			resolved.authPrefixArgs = append(append([]string(nil), resolved.authPrefixArgs...), "--gemini-dir", geminiDir)
+		}
 	} else {
 		if c.cfg != nil && strings.TrimSpace(c.cfg.Paths().HomeDir) != "" {
 			geminiDir = filepath.Join(strings.TrimSpace(c.cfg.Paths().HomeDir), ".gemini")
@@ -201,7 +208,7 @@ func (c *ACPAuthCoordinator) runAntigravityAccountAuth(
 	canLogout := initResp.AgentCapabilities.Auth.Logout != nil
 	if len(methods) == 0 {
 		if verifyErr := c.verifySessionNew(ctx, conn, initResp, resolved.workDir); verifyErr == nil {
-			maskedID, planLabel, dupLabel := c.postAuthObserveAccount(ctx, pid, aid, geminiDir, "")
+			maskedID, planLabel, dupLabel := c.postAuthObserveAccount(ctx, pid, aid, geminiDir, "", account)
 			c.invalidateAccount(pid, aid)
 			return send(&corev1.StartHarnessAuthResponse{
 				ProviderId:              pid,
@@ -217,7 +224,7 @@ func (c *ACPAuthCoordinator) runAntigravityAccountAuth(
 		return sendFail(AuthErrNoAuthMethods, "Antigravity 未声明可用的登录方式，请确认 agy 版本是否为最新", "")
 	}
 
-	selected, ok := selectAuthMethod(methods, methodID)
+	selected, ok := selectAuthMethodForProvider(pid, methods, methodID)
 	if !ok {
 		return sendFail(AuthErrMethodNotFound, fmt.Sprintf("未找到认证方式 %q", methodID), "")
 	}
@@ -242,7 +249,7 @@ func (c *ACPAuthCoordinator) runAntigravityAccountAuth(
 		return flowErr
 	}
 	if completedFrame != nil {
-		maskedID, planLabel, dupLabel := c.postAuthObserveAccount(ctx, pid, aid, geminiDir, "")
+		maskedID, planLabel, dupLabel := c.postAuthObserveAccount(ctx, pid, aid, geminiDir, "", account)
 		completedFrame.AccountId = aid
 		completedFrame.MaskedIdentity = maskedID
 		completedFrame.PlanLabel = planLabel
@@ -403,7 +410,7 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 		return err
 	}
 
-	maskedID, planLabel, dupLabel := c.postAuthObserveAccount(ctx, pid, aid, checkDir, "")
+	maskedID, planLabel, dupLabel := c.postAuthObserveAccount(ctx, pid, aid, checkDir, "", account)
 	c.invalidateAccount(pid, aid)
 	return send(&corev1.StartHarnessAuthResponse{
 		ProviderId:              pid,
@@ -425,10 +432,18 @@ func (c *ACPAuthCoordinator) postAuthObserveAccount(
 	aid string,
 	checkDir string,
 	explicitPlan string,
+	account *contracts.ResolvedHarnessAccount,
 ) (maskedIdentity, planLabel, duplicateOfLabel string) {
 	switch pid {
 	case "antigravity":
 		maskedIdentity = inspectAntigravityObservedIdentity(checkDir)
+		if maskedIdentity == "" {
+			if target, _, err := c.resolveAuthLaunchTarget(ctx, pid); err == nil && target.binaryPath != "" {
+				if loggedIn, statusIdentity, checked := inspectAntigravityLoginStatus(ctx, target.binaryPath, account); checked && loggedIn {
+					maskedIdentity = statusIdentity
+				}
+			}
+		}
 	case "codex":
 		meta := inspectCodexLocalAuthInDir(checkDir)
 		maskedIdentity = meta.maskedEmail
