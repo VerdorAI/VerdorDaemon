@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -15,12 +16,17 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
-	archivePresent = corev1.ArchiveWorktreeState_ARCHIVE_WORKTREE_STATE_PRESENT
-	archiveMissing = corev1.ArchiveWorktreeState_ARCHIVE_WORKTREE_STATE_RECLAIMED
+	archivePresent            = corev1.ArchiveWorktreeState_ARCHIVE_WORKTREE_STATE_PRESENT
+	archiveMissing            = corev1.ArchiveWorktreeState_ARCHIVE_WORKTREE_STATE_RECLAIMED
+	archiveCaptureConcurrency = 4
+	archiveSingleRepoTimeout  = 15 * time.Second
 )
+
+var captureArchiveRepoFunc = workspace.CaptureArchiveRepo
 
 func (p *DaemonCorePool) archiveRoot() string {
 	if p.config == nil {
@@ -46,7 +52,15 @@ func archiveMountLabel(m *contracts.ProjectMountRecord) string {
 	return strings.TrimSpace(m.MountID)
 }
 
-func mapArchiveSnapshotError(mountAlias string, err error) error {
+func mapArchiveSnapshotError(parentCtx context.Context, mountAlias string, err error) error {
+	if parentCtx != nil {
+		if errors.Is(parentCtx.Err(), context.Canceled) {
+			return status.Error(codes.Canceled, "archive session canceled")
+		}
+		if errors.Is(parentCtx.Err(), context.DeadlineExceeded) {
+			return errorWithReason(codes.DeadlineExceeded, "ARCHIVE_BATCH_TIMEOUT", "archive session timed out before all workspace snapshots completed")
+		}
+	}
 	meta := map[string]string{}
 	if mountAlias != "" {
 		meta["mount_alias"] = mountAlias
@@ -75,30 +89,194 @@ func mapArchiveSnapshotError(mountAlias string, err error) error {
 	return errorWithReason(codes.FailedPrecondition, "ARCHIVE_SNAPSHOT_FAILED", fmt.Sprintf("cannot snapshot %s: %v", mountAlias, err), meta)
 }
 
-// captureArchive 只按数据库中的实际挂载取快照，永不接受客户端传入的工作区路径。
-func (p *DaemonCorePool) captureArchive(ctx context.Context, r *contracts.SessionRecord, snap *corev1.SessionArchiveSnapshot) error {
-	// 消息总数、轮次与末轮摘要由存储层在写事务中聚合，避免逐页解码附件。
-	mounts, err := p.archiveMounts(ctx, r)
-	if err != nil {
-		return err
-	}
-	for _, m := range mounts {
-		root := p.archiveRoot()
-		if root == "" {
-			return errorWithReason(codes.FailedPrecondition, "ARCHIVE_DIR_UNAVAILABLE", "daemon archive directory unavailable")
-		}
-		gitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		frozen, err := workspace.CaptureArchiveMount(gitCtx, root, r.SessionID, m.MountID, m.OriginRootPath, m.ActiveTargetPath)
-		cancel()
+type archiveCaptureKey struct {
+	origin string
+	target string
+}
+
+type archiveCaptureTask struct {
+	key        archiveCaptureKey
+	mountAlias string
+	captured   *workspace.CapturedArchiveRepo
+}
+
+type archiveStagedEntry struct {
+	sessionIdx int
+	staged     *workspace.StagedArchiveMount
+}
+
+// captureArchiveBatch 对单次归档批次中的全部父子会话挂载去重采集 Git 快照并按主仓合并钉扎 Ref。
+// 相同 (origin, active_target_path) 仅执行一次只读 Git 现场扫描与补丁压缩，跨不同主仓按有界并发推进，
+// 同主仓不同 Worktree 串行采集，且每个会话/挂载仍各自落盘独立目录与独立 Ref（BUG 0165）。
+func (p *DaemonCorePool) captureArchiveBatch(ctx context.Context, batch []*contracts.SessionRecord, snapshots []*corev1.SessionArchiveSnapshot) error {
+	mountsBySession := make([][]*contracts.ProjectMountRecord, len(batch))
+	totalMounts := 0
+	for i, r := range batch {
+		mounts, err := p.archiveMounts(ctx, r)
 		if err != nil {
-			return mapArchiveSnapshotError(archiveMountLabel(m), err)
+			return err
 		}
-		if frozen != nil {
-			frozen.RepoId = m.RepoID
-			frozen.MountAlias = m.MountAlias
-			snap.GitMounts = append(snap.GitMounts, frozen)
+		mountsBySession[i] = mounts
+		totalMounts += len(mounts)
+	}
+	if totalMounts == 0 {
+		return nil
+	}
+	root := p.archiveRoot()
+	if root == "" {
+		return errorWithReason(codes.FailedPrecondition, "ARCHIVE_DIR_UNAVAILABLE", "daemon archive directory unavailable")
+	}
+
+	// 1. 按精确 (origin, target) 去重采集任务，并按主仓根路径分组（同主仓串行、跨主仓并发）。
+	taskByKey := make(map[archiveCaptureKey]*archiveCaptureTask)
+	var originOrder []string
+	groupsByOrigin := make(map[string][]*archiveCaptureTask)
+	for _, mounts := range mountsBySession {
+		for _, m := range mounts {
+			key := archiveCaptureKey{origin: m.OriginRootPath, target: m.ActiveTargetPath}
+			if _, exists := taskByKey[key]; exists {
+				continue
+			}
+			task := &archiveCaptureTask{
+				key:        key,
+				mountAlias: archiveMountLabel(m),
+			}
+			taskByKey[key] = task
+			originKey := filepath.Clean(m.OriginRootPath)
+			if _, seen := groupsByOrigin[originKey]; !seen {
+				originOrder = append(originOrder, originKey)
+			}
+			groupsByOrigin[originKey] = append(groupsByOrigin[originKey], task)
 		}
 	}
+
+	batchCtx, cancelBatch := context.WithCancel(ctx)
+	defer cancelBatch()
+
+	var (
+		errMu         sync.Mutex
+		firstErr      error
+		firstErrAlias string
+	)
+	recordErr := func(alias string, err error) {
+		errMu.Lock()
+		defer errMu.Unlock()
+		if firstErr == nil {
+			firstErr = err
+			firstErrAlias = alias
+			cancelBatch()
+		}
+	}
+
+	workers := min(archiveCaptureConcurrency, len(originOrder))
+	jobs := make(chan []*archiveCaptureTask, len(originOrder))
+	for _, originKey := range originOrder {
+		jobs <- groupsByOrigin[originKey]
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for group := range jobs {
+				for _, task := range group {
+					if batchCtx.Err() != nil {
+						return
+					}
+					repoCtx, cancelRepo := context.WithTimeout(batchCtx, archiveSingleRepoTimeout)
+					captured, err := captureArchiveRepoFunc(repoCtx, task.key.origin, task.key.target)
+					cancelRepo()
+					if err != nil {
+						recordErr(task.mountAlias, err)
+						return
+					}
+					task.captured = captured
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		return mapArchiveSnapshotError(ctx, firstErrAlias, firstErr)
+	}
+	if ctx.Err() != nil {
+		return mapArchiveSnapshotError(ctx, "", ctx.Err())
+	}
+
+	// 2. 为每个会话与挂载物化独立归档文件，失败时原子回滚未钉扎与已钉扎资产。
+	var (
+		stagedEntries  []archiveStagedEntry
+		pinOrder       []string
+		pinByOrigin    = make(map[string][]*workspace.StagedArchiveMount)
+		pinAliasByOrig = make(map[string]string)
+		pinnedGroups   [][]*workspace.StagedArchiveMount
+		completed      = false
+	)
+	defer func() {
+		if completed {
+			return
+		}
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		for _, group := range pinnedGroups {
+			for _, st := range group {
+				if err := workspace.DeleteArchiveMount(cleanCtx, root, st.SessionID(), st.Snapshot); err != nil {
+					slog.Warn("archive cleanup incomplete", "session_id", st.SessionID(), "mount", st.Snapshot.GetMountKey(), "error", err)
+				}
+			}
+		}
+		for _, entry := range stagedEntries {
+			_ = entry.staged.CleanupFiles()
+		}
+	}()
+
+	for i, r := range batch {
+		for _, m := range mountsBySession[i] {
+			if ctx.Err() != nil {
+				return mapArchiveSnapshotError(ctx, archiveMountLabel(m), ctx.Err())
+			}
+			task := taskByKey[archiveCaptureKey{origin: m.OriginRootPath, target: m.ActiveTargetPath}]
+			if task == nil || task.captured == nil {
+				continue
+			}
+			st, err := task.captured.Stage(root, r.SessionID, m.MountID)
+			if err != nil {
+				return mapArchiveSnapshotError(ctx, archiveMountLabel(m), err)
+			}
+			st.Snapshot.RepoId = m.RepoID
+			st.Snapshot.MountAlias = m.MountAlias
+			stagedEntries = append(stagedEntries, archiveStagedEntry{sessionIdx: i, staged: st})
+			orig := st.OriginRootPath()
+			if _, seen := pinByOrigin[orig]; !seen {
+				pinOrder = append(pinOrder, orig)
+				pinAliasByOrig[orig] = archiveMountLabel(m)
+			}
+			pinByOrigin[orig] = append(pinByOrigin[orig], st)
+		}
+	}
+
+	// 3. 按主仓合并执行原子 git update-ref，大幅减少子进程启动次数。
+	for _, orig := range pinOrder {
+		if ctx.Err() != nil {
+			return mapArchiveSnapshotError(ctx, pinAliasByOrig[orig], ctx.Err())
+		}
+		group := pinByOrigin[orig]
+		pinCtx, cancelPin := context.WithTimeout(ctx, archiveSingleRepoTimeout)
+		err := workspace.PinStagedArchiveMounts(pinCtx, orig, group)
+		cancelPin()
+		if err != nil {
+			return mapArchiveSnapshotError(ctx, pinAliasByOrig[orig], err)
+		}
+		pinnedGroups = append(pinnedGroups, group)
+	}
+
+	for _, entry := range stagedEntries {
+		snapshots[entry.sessionIdx].GitMounts = append(snapshots[entry.sessionIdx].GitMounts, entry.staged.Snapshot)
+	}
+	completed = true
 	return nil
 }
 

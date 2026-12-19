@@ -219,9 +219,9 @@ func (p *DaemonCorePool) ArchiveSession(ctx context.Context, req *corev1.Archive
 			snap.ArchiveReason = "auto_idle"
 		}
 		snapshots = append(snapshots, snap)
-		if err := p.captureArchive(ctx, r, snap); err != nil {
-			return nil, err
-		}
+	}
+	if err := p.captureArchiveBatch(ctx, batch, snapshots); err != nil {
+		return nil, err
 	}
 	snapshots[0].ArchivedSubsessionCount = uint32(len(batch) - 1)
 	if err := store.ArchiveSessions(ctx, snapshots); err != nil {

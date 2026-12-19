@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	archiveFileLimit  = 2 << 20
-	archivePatchLimit = 16 << 20
+	archiveFileLimit      = 2 << 20
+	archivePatchLimit     = 16 << 20
+	archiveCaptureTimeout = 15 * time.Second
 
 	skippedPrefixNestedRepo    = "nested-repo:"
 	skippedPrefixSymlinkParent = "symlink-parent:"
@@ -255,10 +256,22 @@ func (g archiveGit) state(gitDir string) (archiveState, error) {
 	return s, err
 }
 
-// CaptureArchiveMount 按设计 0042 §2 生成独立代次。非 Git 目录返回 nil,nil；
-// 调用方持久化新快照后才能清理旧代次，事务失败则仅清理本次返回值。
-func CaptureArchiveMount(ctx context.Context, root, sessionID, mountKey, origin, path string) (*corev1.ArchiveGitMountSnapshot, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+// CapturedArchiveRepo 保存单次 Git 仓库现场采集的只读快照载荷与预压缩补丁。
+// 同批次多会话归档对相同 (origin, target) 路径可复用该结果，仅各自物化独立归档目录与 Ref，
+// 避免对同一仓库重复执行数十次 Git 扫描与压缩（BUG 0165）。
+type CapturedArchiveRepo struct {
+	manifest       archiveManifest
+	template       *corev1.ArchiveGitMountSnapshot
+	compressed     [3][]byte
+	bundleBytes    uint64
+	hasCommitted   bool
+	hasUncommitted bool
+}
+
+// CaptureArchiveRepo 采集指定仓库路径的只读 Git 现场、变更统计与预压缩补丁。
+// 非 Git 目录返回 (nil, nil)；不写入任何归档文件或 Ref。
+func CaptureArchiveRepo(ctx context.Context, origin, path string) (*CapturedArchiveRepo, error) {
+	ctx, cancel := context.WithTimeout(ctx, archiveCaptureTimeout)
 	defer cancel()
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("expected absolute archive target")
@@ -271,9 +284,6 @@ func CaptureArchiveMount(ctx context.Context, root, sessionID, mountKey, origin,
 			return nil, errors.New("missing worktree metadata")
 		}
 		return nil, nil
-	}
-	if err := archiveLocation(root, sessionID, mountKey); err != nil {
-		return nil, err
 	}
 	g := archiveGit{ctx: ctx, dir: path}
 	o := archiveGit{ctx: ctx, dir: origin}
@@ -289,7 +299,7 @@ func CaptureArchiveMount(ctx context.Context, root, sessionID, mountKey, origin,
 	if err != nil {
 		return nil, err
 	}
-	m := &corev1.ArchiveGitMountSnapshot{MountKey: mountKey, OriginRootPath: origin, CapturedTargetPath: path, IsWorktree: dir != common, HeadCommit: s.Head, WorktreeBranch: s.Branch, SkippedLargeFiles: s.Skipped}
+	m := &corev1.ArchiveGitMountSnapshot{OriginRootPath: origin, CapturedTargetPath: path, IsWorktree: dir != common, HeadCommit: s.Head, WorktreeBranch: s.Branch, SkippedLargeFiles: s.Skipped}
 	if m.IsWorktree {
 		m.CurrentWorktreeState = corev1.ArchiveWorktreeState_ARCHIVE_WORKTREE_STATE_PRESENT
 	}
@@ -334,10 +344,46 @@ func CaptureArchiveMount(ctx context.Context, root, sessionID, mountKey, origin,
 	if err = g.changedFiles(m, a); err != nil {
 		return nil, err
 	}
-	if err = saveArchive(g, root, sessionID, m, a, patches); err != nil {
+	digests, compressed, bundleBytes, err := compressArchivePatches(patches)
+	if err != nil {
 		return nil, err
 	}
-	return m, nil
+	a.Digests = digests
+	return &CapturedArchiveRepo{
+		manifest:       a,
+		template:       m,
+		compressed:     compressed,
+		bundleBytes:    bundleBytes,
+		hasCommitted:   patches[0] != "",
+		hasUncommitted: patches[1] != "" || patches[2] != "",
+	}, nil
+}
+
+// CaptureArchiveMount 按设计 0042 §2 生成独立代次。非 Git 目录返回 nil,nil；
+// 调用方持久化新快照后才能清理旧代次，事务失败则仅清理本次返回值。
+func CaptureArchiveMount(ctx context.Context, root, sessionID, mountKey, origin, path string) (*corev1.ArchiveGitMountSnapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, archiveCaptureTimeout)
+	defer cancel()
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("expected absolute archive target")
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		return nil, &ArchiveSnapshotError{Kind: ArchiveErrMissingDir, Err: errors.New("missing archive target")}
+	}
+	if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
+		if _, err = os.Lstat(filepath.Join(origin, ".git")); err == nil {
+			return nil, errors.New("missing worktree metadata")
+		}
+		return nil, nil
+	}
+	if err := archiveLocation(root, sessionID, mountKey); err != nil {
+		return nil, err
+	}
+	captured, err := CaptureArchiveRepo(ctx, origin, path)
+	if err != nil || captured == nil {
+		return nil, err
+	}
+	return captured.Materialize(ctx, root, sessionID, mountKey)
 }
 
 func (g archiveGit) changedFiles(m *corev1.ArchiveGitMountSnapshot, a archiveManifest) error {
