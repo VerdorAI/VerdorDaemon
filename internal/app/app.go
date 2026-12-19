@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/automation"
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/browser"
 	"github.com/VerdorAI/VerdorDaemon/internal/computer"
@@ -145,6 +146,9 @@ type Runtime struct {
 	browserMgr      *browser.Manager              // Daemon 统一内置浏览器与受控唯一 Cookie 管理器
 	browserHub      *browser.ClientBridgeHub      // 在线桌面端 Browser Use 双向控制枢纽（design/0061）
 	computerHub     *computer.BridgeHub           // 在线桌面端 Computer Use 本机控制中枢（design/0062）
+	automationSvc   *automation.Service           // 常驻自动化计划管理与调度业务服务（design/0065）
+	gitTrigger      *automation.GitTriggerWatcher // 常驻本地 Git 分支推进监听器（零 .git/hooks，仅非 --ephemeral 启用）
+	webhookCtrl     *transport.WebhookServerController // 可选独立通用 Webhook HTTP 监听控制器（默认关闭，仅非 --ephemeral 启用）
 	hubCtrl         *hubRelayController           // 可热重载的 VerdorHub 中继插件生命周期控制器
 
 	mu         sync.RWMutex  // 保护运行时可变状态（directAddr、socketPath、app、hostLock）
@@ -250,6 +254,19 @@ func (r *Runtime) Background() *background.BackgroundManager {
 // Supervisor 返回初始化完成后的进程监管器 [supervisor.ProcessSupervisor]；在 [Runtime.Run] 初始化前可能为 nil。
 func (r *Runtime) Supervisor() *supervisor.ProcessSupervisor {
 	return r.supervisor
+}
+
+// AutomationService 返回初始化完成后的自动化计划管理服务；未配置持久化仓储时可能为 nil。
+func (r *Runtime) AutomationService() *automation.Service {
+	return r.automationSvc
+}
+
+// AutomationWebhookAddr 返回独立通用 Webhook 监听器当前实际绑定地址；未开启或临时边车模式返回空串。
+func (r *Runtime) AutomationWebhookAddr() string {
+	if r == nil || r.webhookCtrl == nil {
+		return ""
+	}
+	return r.webhookCtrl.Addr()
 }
 
 // Shutdown 幂等触发底层应用的优雅停机并通知后台守卫协程退出。
@@ -661,6 +678,73 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		r.corePool.SetBrowserBackend(browserHub)
 		r.corePool.SetComputerBackend(computerHub)
 	}
+	if autoRepo, ok := r.deps.Store.(contracts.AutomationRepository); ok && autoRepo != nil {
+		autoCfgReader := func() *contracts.AutomationConfig {
+			cfg, sErr := r.deps.Config.Settings(context.Background())
+			if sErr != nil || cfg == nil {
+				return nil
+			}
+			return cfg.Automation
+		}
+		autoSvc, autoErr := automation.NewService(automation.ServiceOptions{
+			Repo:              autoRepo,
+			ConfigReader:      autoCfgReader,
+			SecretStore:       automation.NewSecretStore(paths.DaemonDir),
+			SessionHost:       &appAutomationSessionHost{pool: r.corePool},
+			ProjectAuthorizer: &appAutomationProjectAuthorizer{projects: projectMgr, workspace: r.deps.Workspace},
+			Publish: func(n *corev1.AutomationChangedNotice) {
+				if r.noticeBus != nil {
+					r.noticeBus.PublishAutomationChanged(n)
+				}
+			},
+		})
+		if autoErr != nil {
+			return fmt.Errorf("app: initialize automation service: %w", autoErr)
+		}
+		r.automationSvc = autoSvc
+		gitWatcher, gwErr := automation.NewGitTriggerWatcher(automation.GitTriggerWatcherOptions{
+			Repo:   autoRepo,
+			Wakeup: autoSvc.Wakeup(),
+			ResolveRepoPath: func(c context.Context, repoID string) (string, error) {
+				if r.deps.Store == nil {
+					return "", contracts.ErrNotFound
+				}
+				rec, gErr := r.deps.Store.GetRegisteredRepo(c, repoID)
+				if gErr != nil {
+					return "", gErr
+				}
+				if rec == nil || strings.TrimSpace(rec.OriginRootPath) == "" {
+					return "", contracts.ErrNotFound
+				}
+				return rec.OriginRootPath, nil
+			},
+			Publish: func(n *corev1.AutomationChangedNotice) {
+				if r.noticeBus != nil {
+					r.noticeBus.PublishAutomationChanged(n)
+				}
+			},
+		})
+		if gwErr != nil {
+			return fmt.Errorf("app: initialize automation git watcher: %w", gwErr)
+		}
+		autoSvc.SetGitBaselineResolver(gitWatcher.ResolveBaseline)
+		r.gitTrigger = gitWatcher
+
+		whHandler, whErr := automation.NewWebhookHandler(automation.WebhookHandlerOptions{
+			Repo:         autoRepo,
+			Secrets:      autoSvc.Secrets(),
+			ConfigReader: autoCfgReader,
+			Wakeup:       autoSvc.Wakeup(),
+		})
+		if whErr != nil {
+			return fmt.Errorf("app: initialize automation webhook handler: %w", whErr)
+		}
+		r.webhookCtrl = transport.NewWebhookServerController(whHandler)
+		if r.corePool != nil {
+			r.corePool.SetAutomationRepo(autoRepo)
+			r.corePool.SetAutomationObserver(autoSvc)
+		}
+	}
 	defer func() {
 		computerHub.RevokeAll(context.Background(), "daemon_shutdown")
 		browserHub.RevokeAll(context.Background(), "daemon_shutdown")
@@ -770,6 +854,13 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		SetComputerSettingsHook(config.ComputerSettingsHook)
 	}); ok {
 		setter.SetComputerSettingsHook(computerHub)
+	}
+	if r.automationSvc != nil {
+		if setter, ok := cfgServer.(interface {
+			SetAutomationSettingsHook(config.AutomationSettingsHook)
+		}); ok {
+			setter.SetAutomationSettingsHook(&appAutomationSettingsListener{rt: r})
+		}
 	}
 	projServer := r.deps.ProjectServer
 	if projServer == nil {
@@ -937,6 +1028,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		Project:    projServer,
 		Usage:      daemon.NewUsageServer(usageMgr),
 		Browser:    daemon.NewBrowserServer(browserHub),
+		Automation: daemon.NewAutomationServer(r.automationSvc),
 	}
 	r.hubCtrl.SetServices(svcs)
 
@@ -1131,6 +1223,40 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 			Prefix:   mcpbridge.ComputerToolPrefix,
 			Provider: computerProv,
 			Executor: computerProv,
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if r.automationSvc != nil {
+		autoProv, aErr := mcpbridge.NewAutomationToolProvider(mcpbridge.AutomationToolProviderOptions{
+			Service: r.automationSvc,
+			CanMutate: func(c context.Context, sessionID string) (bool, string) {
+				if r.corePool == nil {
+					return false, "session pool unavailable"
+				}
+				return r.corePool.IsTopLevelUserSession(c, sessionID)
+			},
+			ResolveScope: func(c context.Context, sessionID string) (string, string, bool) {
+				if r.corePool == nil {
+					return "", "", false
+				}
+				return r.corePool.ResolveSessionScopeForAutomation(c, sessionID)
+			},
+			Authorizer: func(c context.Context, sessionID, toolName, summary, argsJSON string) (bool, string, error) {
+				if r.corePool == nil {
+					return false, "approval broker unavailable (fail-closed)", nil
+				}
+				return r.corePool.AuthorizeAutomationTool(c, sessionID, toolName, summary, argsJSON)
+			},
+		})
+		if aErr != nil {
+			return nil, nil, aErr
+		}
+		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
+			Name:     "automation",
+			Provider: autoProv,
+			Executor: autoProv,
 		}); err != nil {
 			return nil, nil, err
 		}

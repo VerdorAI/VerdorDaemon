@@ -82,6 +82,7 @@ type SettingsConfig struct {
 	Rollback             *RollbackConfig                  `json:"rollback,omitempty"`               // 单会话零损对话回退检查点保留窗口配置（硬上限 50，见 design/0040）
 	Browser              *BrowserConfig                   `json:"browser,omitempty"`                // 内置浏览器共享 Cookie 复用开关配置（见 design/0013、design/0015）
 	ComputerUse          *ComputerUseConfig               `json:"computer_use,omitempty"`           // 本机单窗口桌面控制与单窗截图开关配置（见 design/0062，默认关闭）
+	Automation           *AutomationConfig                `json:"automation,omitempty"`             // 节点级周期核对与自动化运行总控配置（见 design/0065，Webhook 严格默认关闭）
 }
 
 // ==============================
@@ -673,6 +674,10 @@ type SettingsPatch struct {
 	EnableFullCDPAccess         *bool                     // 非 nil 时更新开发者模式高级浏览器调试开关（默认 false）
 	BrowserUseAllowedDomains    *[]string                 // 非 nil 时整体替换免审批信任主机列表（空切片表示显式清空）
 	ComputerUse                 *ComputerUseConfig        // 非 nil 时局部更新本机桌面窗口控制总开关与截图开关（均默认 false）
+	AutomationEnabled           *bool                     // 非 nil 时更新节点级自动化总控开关（默认 true）
+	AutomationWebhookEnabled    *bool                     // 非 nil 时更新独立通用 Webhook HTTP 接收端点开关（默认 false）
+	AutomationWebhookListenAddr *string                   // 非 nil 时更新独立 Webhook HTTP 监听器绑定地址
+	AutomationMaxConcurrentRuns *uint32                   // 非 nil 时更新节点全局活跃自动化运行数上限（1..16，默认 2）
 }
 
 // HarnessConfigPatch 对 settings.json 中指定执行引擎的配置条目执行选择性局部更新。

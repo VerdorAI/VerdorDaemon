@@ -638,6 +638,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		CallbackBus:                   p.callbackBus,
 		QuotaObserver:                 p.quotaObserver,
 		OnResolveAccountLabel:         p.resolveAccountLabel,
+		OnAutomationTurnSettled:       p.notifyAutomationTurnSettled,
 		Projects:                      pm,
 		Skills:                        p.SkillRegistry(),
 		ProjectionDir:                 wsCtx.projectionDir,

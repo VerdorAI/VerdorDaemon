@@ -1,0 +1,270 @@
+syntax = "proto3";
+
+package verdor.core.v1;
+
+import "verdor/core/v1/common.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
+
+// AutomationService manages durable daemon-side scheduled, manual, Git branch, and webhook automations.
+service AutomationService {
+  rpc ListAutomations(ListAutomationsRequest) returns (ListAutomationsResponse);
+  rpc GetAutomation(GetAutomationRequest) returns (GetAutomationResponse);
+  rpc CreateAutomation(CreateAutomationRequest) returns (CreateAutomationResponse);
+  rpc UpdateAutomation(UpdateAutomationRequest) returns (UpdateAutomationResponse);
+  rpc DeleteAutomation(DeleteAutomationRequest) returns (DeleteAutomationResponse);
+  rpc PreviewAutomationSchedule(PreviewAutomationScheduleRequest) returns (PreviewAutomationScheduleResponse);
+  rpc RunAutomation(RunAutomationRequest) returns (RunAutomationResponse);
+  rpc ListAutomationRuns(ListAutomationRunsRequest) returns (ListAutomationRunsResponse);
+  rpc GetAutomationRun(GetAutomationRunRequest) returns (GetAutomationRunResponse);
+  rpc RotateAutomationWebhookSecret(RotateAutomationWebhookSecretRequest) returns (RotateAutomationWebhookSecretResponse);
+}
+
+enum AutomationTriggerKind {
+  AUTOMATION_TRIGGER_KIND_UNSPECIFIED = 0;
+  AUTOMATION_TRIGGER_KIND_TIME = 1;
+  AUTOMATION_TRIGGER_KIND_MANUAL = 2;
+  AUTOMATION_TRIGGER_KIND_GIT = 3;
+  AUTOMATION_TRIGGER_KIND_WEBHOOK = 4;
+}
+
+enum AutomationTimeRuleKind {
+  AUTOMATION_TIME_RULE_KIND_UNSPECIFIED = 0;
+  AUTOMATION_TIME_RULE_KIND_AT = 1;
+  AUTOMATION_TIME_RULE_KIND_EVERY = 2;
+  AUTOMATION_TIME_RULE_KIND_CRON = 3;
+}
+
+enum AutomationSessionMode {
+  AUTOMATION_SESSION_MODE_UNSPECIFIED = 0;
+  AUTOMATION_SESSION_MODE_NEW_SESSION = 1;
+  AUTOMATION_SESSION_MODE_EXISTING_SESSION = 2;
+}
+
+enum AutomationRunState {
+  AUTOMATION_RUN_STATE_UNSPECIFIED = 0;
+  AUTOMATION_RUN_STATE_CLAIMED = 1;
+  AUTOMATION_RUN_STATE_DISPATCHING = 2;
+  AUTOMATION_RUN_STATE_RUNNING = 3;
+  AUTOMATION_RUN_STATE_RETRY_WAIT = 4;
+  AUTOMATION_RUN_STATE_UNKNOWN = 5;
+  AUTOMATION_RUN_STATE_SUCCEEDED = 6;
+  AUTOMATION_RUN_STATE_FAILED = 7;
+  AUTOMATION_RUN_STATE_CANCELLED = 8;
+  AUTOMATION_RUN_STATE_SKIPPED = 9;
+  AUTOMATION_RUN_STATE_MISSED = 10;
+}
+
+message AutomationTimeRuleConfig {
+  AutomationTimeRuleKind kind = 1;
+  int64 at_unix_ms = 2;
+  uint64 every_seconds = 3;
+  string cron_expr = 4;
+  string timezone = 5;
+}
+
+message AutomationGitTriggerConfig {
+  string repo_id = 1;
+  string branch = 2;
+  string last_seen_oid = 3;
+}
+
+message AutomationWebhookTriggerConfig {
+  bool secret_configured = 1;
+  string secret_hint = 2;
+  string endpoint_path = 3;
+  int64 secret_rotated_unix_ms = 4;
+}
+
+message AutomationScheduleInput {
+  string title = 1;
+  bool enabled = 2;
+  AutomationTriggerKind trigger_kind = 3;
+  AutomationTimeRuleConfig time_rule = 4;
+  AutomationGitTriggerConfig git_trigger = 5;
+  AutomationSessionMode session_mode = 6;
+  string target_session_id = 7;
+  string project_id = 8;
+  string workspace_root = 9;
+  HarnessKind harness_kind = 10;
+  string provider_id = 11;
+  string model_provider = 12;
+  string model_id = 13;
+  string instruction_text = 14;
+  uint32 max_retries = 15;
+  string busy_policy = 16;
+  string account_id = 17;
+}
+
+message AutomationRunSummary {
+  string run_id = 1;
+  string schedule_id = 2;
+  uint64 schedule_revision = 3;
+  AutomationTriggerKind source = 4;
+  string trigger_key = 5;
+  int64 scheduled_unix_ms = 6;
+  int64 triggered_unix_ms = 7;
+  AutomationRunState state = 8;
+  string reason_code = 9;
+  string reason_message = 10;
+  string session_id = 11;
+  string turn_id = 12;
+  uint32 attempt_no = 13;
+  uint32 max_retries = 14;
+  int64 retry_unix_ms = 15;
+  int64 started_unix_ms = 16;
+  int64 finished_unix_ms = 17;
+  int64 duration_ms = 18;
+}
+
+message AutomationAttemptRecord {
+  string run_id = 1;
+  uint32 attempt_no = 2;
+  string client_cmd_id = 3;
+  string turn_id = 4;
+  string state = 5;
+  string reason_code = 6;
+  string reason_message = 7;
+  int64 started_unix_ms = 8;
+  int64 finished_unix_ms = 9;
+  int64 duration_ms = 10;
+}
+
+message AutomationRunDetail {
+  AutomationRunSummary run = 1;
+  repeated AutomationAttemptRecord attempts = 2;
+}
+
+message AutomationSchedule {
+  string schedule_id = 1;
+  uint64 revision = 2;
+  bool enabled = 3;
+  string title = 4;
+  AutomationTriggerKind trigger_kind = 5;
+  AutomationTimeRuleConfig time_rule = 6;
+  AutomationGitTriggerConfig git_trigger = 7;
+  AutomationWebhookTriggerConfig webhook_trigger = 8;
+  int64 anchor_unix_ms = 9;
+  int64 next_unix_ms = 10;
+  AutomationSessionMode session_mode = 11;
+  string target_session_id = 12;
+  string project_id = 13;
+  string workspace_root = 14;
+  HarnessKind harness_kind = 15;
+  string provider_id = 16;
+  string model_provider = 17;
+  string model_id = 18;
+  string instruction_text = 19;
+  uint32 max_retries = 20;
+  string busy_policy = 21;
+  repeated int64 upcoming_unix_ms = 22;
+  int64 created_unix_ms = 23;
+  int64 updated_unix_ms = 24;
+  AutomationRunSummary latest_run = 25;
+  string account_id = 26;
+}
+
+message ListAutomationsRequest {
+  string project_id = 1;
+  AutomationTriggerKind trigger_kind = 2;
+}
+
+message ListAutomationsResponse {
+  repeated AutomationSchedule schedules = 1;
+  bool automation_enabled = 2;
+  bool webhook_enabled = 3;
+  string webhook_listen_addr = 4;
+  uint32 active_run_count = 5;
+  uint32 max_concurrent_runs = 6;
+}
+
+message GetAutomationRequest {
+  string schedule_id = 1;
+}
+
+message GetAutomationResponse {
+  AutomationSchedule schedule = 1;
+}
+
+message CreateAutomationRequest {
+  AutomationScheduleInput input = 1;
+}
+
+message CreateAutomationResponse {
+  AutomationSchedule schedule = 1;
+  // One-time plaintext webhook secret returned only at creation time for webhook-triggered schedules.
+  string webhook_secret = 2;
+}
+
+message UpdateAutomationRequest {
+  string schedule_id = 1;
+  uint64 expected_revision = 2;
+  AutomationScheduleInput input = 3;
+}
+
+message UpdateAutomationResponse {
+  AutomationSchedule schedule = 1;
+}
+
+message DeleteAutomationRequest {
+  string schedule_id = 1;
+  uint64 expected_revision = 2;
+}
+
+message DeleteAutomationResponse {
+  bool deleted = 1;
+  string schedule_id = 2;
+}
+
+message PreviewAutomationScheduleRequest {
+  AutomationTimeRuleConfig time_rule = 1;
+  uint32 count = 2;
+}
+
+message PreviewAutomationScheduleResponse {
+  bool valid = 1;
+  string error_message = 2;
+  repeated int64 upcoming_unix_ms = 3;
+  repeated string timezone_offsets = 4;
+}
+
+message RunAutomationRequest {
+  string schedule_id = 1;
+  string request_id = 2;
+  uint64 expected_revision = 3;
+}
+
+message RunAutomationResponse {
+  AutomationRunSummary run = 1;
+  bool deduplicated = 2;
+}
+
+message ListAutomationRunsRequest {
+  string schedule_id = 1;
+  uint32 limit = 2;
+  string cursor = 3;
+}
+
+message ListAutomationRunsResponse {
+  repeated AutomationRunSummary runs = 1;
+  string next_cursor = 2;
+}
+
+message GetAutomationRunRequest {
+  string run_id = 1;
+}
+
+message GetAutomationRunResponse {
+  AutomationRunDetail detail = 1;
+}
+
+message RotateAutomationWebhookSecretRequest {
+  string schedule_id = 1;
+  uint64 expected_revision = 2;
+}
+
+message RotateAutomationWebhookSecretResponse {
+  AutomationSchedule schedule = 1;
+  // One-time plaintext secret returned only on rotation; never echoed again.
+  string webhook_secret = 2;
+}

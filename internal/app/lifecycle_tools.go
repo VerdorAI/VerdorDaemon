@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"time"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/automation"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
@@ -105,6 +107,14 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 		}
 	}
 
+	// 周期核对自动化调度器：常驻后台服务与桌面端随应用启停的 --ephemeral 模式均注册单一 Worker
+	// 与唯一 scheduled_turn Component；严禁加入 publisherRequires，确保绝不阻塞本地就绪。
+	if r.automationSvc != nil {
+		if _, err := automation.RegisterWithApp(baseApp, r.automationSvc, []ctxkey.Key{pluginKeyRuntimeCore}); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := baseApp.RegisterTool(application.PluginInfo{
 		Key:      pluginKeyEndpointPublisher,
 		Name:     "VerdorEndpointPublisher",
@@ -158,6 +168,16 @@ func (t *runtimeCoreTool) Start(ctx context.Context) *apperr.Error {
 			}
 		}()
 	}
+	if t.rt.gitTrigger != nil {
+		if err := t.rt.gitTrigger.Start(context.Background()); err != nil {
+			slog.Warn("start automation git watcher failed; continuing without live git watch", "error", err)
+		}
+	}
+	if t.rt.webhookCtrl != nil {
+		if err := t.rt.reconcileWebhookServer(ctx); err != nil {
+			slog.Warn("start automation webhook listener failed; continuing without webhook server", "error", err)
+		}
+	}
 	return nil
 }
 
@@ -168,6 +188,14 @@ func (t *runtimeCoreTool) Stop(ctx context.Context) *apperr.Error {
 		t.reapStopCh = nil
 	}
 	var errs []error
+	if t.rt.webhookCtrl != nil {
+		if err := t.rt.webhookCtrl.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if t.rt.gitTrigger != nil {
+		t.rt.gitTrigger.Stop()
+	}
 	if t.rt.pluginBroker != nil {
 		if err := t.rt.pluginBroker.Close(); err != nil {
 			errs = append(errs, err)

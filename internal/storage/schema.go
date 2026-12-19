@@ -952,6 +952,124 @@ CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id
 			return nil
 		},
 	},
+	{
+		version: 29,
+		name:    "automation_schedules_and_runs",
+		sql: `
+-- 严禁从 sessions 或 schedule_runs 向 schedules 建立 ON DELETE CASCADE 外键，
+-- 确保逻辑删除计划仅停止未来触发，绝不级联删除既有用户会话或脱敏运行历史证据。
+CREATE TABLE IF NOT EXISTS schedules (
+	id                  TEXT PRIMARY KEY,
+	revision            INTEGER NOT NULL DEFAULT 1,
+	enabled             INTEGER NOT NULL DEFAULT 1,
+	title               TEXT NOT NULL DEFAULT '',
+	trigger_kind        TEXT NOT NULL,
+	trigger_config_json TEXT NOT NULL DEFAULT '{}',
+	rule_expr           TEXT NOT NULL DEFAULT '',
+	timezone            TEXT NOT NULL DEFAULT 'UTC',
+	anchor_unix_ms      INTEGER NOT NULL DEFAULT 0,
+	next_unix_ms        INTEGER NOT NULL DEFAULT 0,
+	session_mode        TEXT NOT NULL DEFAULT 'new_session',
+	target_session_id   TEXT NOT NULL DEFAULT '',
+	project_id          TEXT NOT NULL DEFAULT '',
+	workspace_root      TEXT NOT NULL DEFAULT '',
+	harness_kind        INTEGER NOT NULL DEFAULT 0,
+	provider_id         TEXT NOT NULL DEFAULT '',
+	account_id          TEXT NOT NULL DEFAULT '',
+	model_provider      TEXT NOT NULL DEFAULT '',
+	model_id            TEXT NOT NULL DEFAULT '',
+	instruction_text    TEXT NOT NULL DEFAULT '',
+	max_retries         INTEGER NOT NULL DEFAULT 2,
+	busy_policy         TEXT NOT NULL DEFAULT 'skip',
+	created_unix_ms     INTEGER NOT NULL,
+	updated_unix_ms     INTEGER NOT NULL,
+	deleted_unix_ms     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedules_due
+	ON schedules(enabled, deleted_unix_ms, next_unix_ms, id)
+	WHERE enabled = 1 AND deleted_unix_ms = 0 AND next_unix_ms > 0;
+
+CREATE INDEX IF NOT EXISTS idx_schedules_due_scan
+	ON schedules(enabled, next_unix_ms, id);
+
+CREATE TABLE IF NOT EXISTS automation_events (
+	event_id         TEXT PRIMARY KEY,
+	schedule_id      TEXT NOT NULL,
+	revision         INTEGER NOT NULL,
+	source           TEXT NOT NULL,
+	trigger_key      TEXT NOT NULL,
+	payload_summary  TEXT NOT NULL DEFAULT '',
+	state            TEXT NOT NULL DEFAULT 'pending',
+	received_unix_ms INTEGER NOT NULL,
+	consumed_unix_ms INTEGER NOT NULL DEFAULT 0,
+	expires_unix_ms  INTEGER NOT NULL DEFAULT 0,
+	UNIQUE(schedule_id, source, trigger_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_events_pending
+	ON automation_events(state, received_unix_ms, event_id);
+
+CREATE TABLE IF NOT EXISTS schedule_runs (
+	run_id            TEXT PRIMARY KEY,
+	schedule_id       TEXT NOT NULL,
+	schedule_revision INTEGER NOT NULL,
+	source            TEXT NOT NULL,
+	trigger_key       TEXT NOT NULL,
+	payload_summary   TEXT NOT NULL DEFAULT '',
+	scheduled_unix_ms INTEGER NOT NULL DEFAULT 0,
+	triggered_unix_ms INTEGER NOT NULL,
+	state             TEXT NOT NULL,
+	reason_code       TEXT NOT NULL DEFAULT '',
+	reason_message    TEXT NOT NULL DEFAULT '',
+	session_id        TEXT NOT NULL DEFAULT '',
+	turn_id           TEXT NOT NULL DEFAULT '',
+	attempt_no        INTEGER NOT NULL DEFAULT 1,
+	max_retries       INTEGER NOT NULL DEFAULT 2,
+	retry_unix_ms     INTEGER NOT NULL DEFAULT 0,
+	started_unix_ms   INTEGER NOT NULL,
+	finished_unix_ms  INTEGER NOT NULL DEFAULT 0,
+	UNIQUE(schedule_id, source, trigger_key)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_schedule_runs_active
+	ON schedule_runs(schedule_id)
+	WHERE state IN ('claimed', 'dispatching', 'running', 'retry_wait', 'unknown');
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_retry_due
+	ON schedule_runs(state, retry_unix_ms, run_id)
+	WHERE state = 'retry_wait';
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule_started
+	ON schedule_runs(schedule_id, started_unix_ms DESC, run_id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_session_turn
+	ON schedule_runs(session_id, turn_id)
+	WHERE session_id != '';
+
+CREATE TABLE IF NOT EXISTS automation_attempts (
+	run_id           TEXT NOT NULL REFERENCES schedule_runs(run_id) ON DELETE CASCADE,
+	attempt_no       INTEGER NOT NULL,
+	client_cmd_id    TEXT NOT NULL DEFAULT '',
+	turn_id          TEXT NOT NULL DEFAULT '',
+	state            TEXT NOT NULL,
+	reason_code      TEXT NOT NULL DEFAULT '',
+	reason_message   TEXT NOT NULL DEFAULT '',
+	started_unix_ms  INTEGER NOT NULL,
+	finished_unix_ms INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (run_id, attempt_no)
+);
+
+CREATE TABLE IF NOT EXISTS automation_run_sessions (
+	run_id          TEXT PRIMARY KEY,
+	session_id      TEXT NOT NULL UNIQUE,
+	created_unix_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_run_sessions_session
+	ON automation_run_sessions(session_id);
+`,
+	},
 }
 
 // ==============================

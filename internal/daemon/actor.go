@@ -60,6 +60,7 @@ type SessionActorConfig struct {
 	OnResolveMaxCheckpoints       func() int                                        // 动态解析当前会话生效的回退检查点上限（0..50，供配置热生效）
 	OnPurgeQueued                 func()                                            // 异步外部快照销毁发件箱写入新任务时的无锁唤醒回调
 	OnResolveAccountLabel         func(ctx context.Context, providerID, accountID string) string // 可选账号展示别名解析回调（design/0068，用于水合实时事件与握手快照）
+	OnAutomationTurnSettled       func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string) // 可选自动化回合结算回调（design/0065）
 	QuotaObserver                 contracts.QuotaObserver                           // 可选旁路订阅配额观测器（异步接收活跃会话捕获的限额快照）
 	DaemonEpoch                   string                                            // 当前守护进程启动纪元标识
 	HeartbeatInterval             time.Duration                                     // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
@@ -108,6 +109,7 @@ type SessionActor struct {
 	onResolveMaxCheckpoints       func() int
 	onPurgeQueued                 func()
 	onResolveAccountLabel         func(ctx context.Context, providerID, accountID string) string
+	onAutomationTurnSettled       func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)
 	quotaObserver                 contracts.QuotaObserver
 	workspaceCheckpointer         contracts.WorkspaceCheckpointer
 	rollbackFactory               contracts.RollbackCoordinatorFactory
@@ -355,6 +357,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onResolveMaxCheckpoints:       cfg.OnResolveMaxCheckpoints,
 		onPurgeQueued:                 cfg.OnPurgeQueued,
 		onResolveAccountLabel:         cfg.OnResolveAccountLabel,
+		onAutomationTurnSettled:       cfg.OnAutomationTurnSettled,
 		quotaObserver:                 cfg.QuotaObserver,
 		workspaceCheckpointer:         cfg.WorkspaceCheckpointer,
 		rollbackFactory:               cfg.RollbackFactory,

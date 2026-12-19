@@ -128,13 +128,22 @@ func (p *DaemonCorePool) MCPToolFilter() contracts.MCPToolFilterFunc {
 			return tools
 		}
 		parentID, depth, found := p.resolveSessionLineage(ctx, sessionID)
-		if found && depth == 0 && parentID == "" {
+		isTopLevel := found && depth == 0 && parentID == ""
+		isAutoOrigin := p.IsAutomationOriginatedSession(ctx, sessionID)
+		if isTopLevel && !isAutoOrigin {
 			return tools
 		}
 		filtered := make([]contracts.MCPToolDefinition, 0, len(tools))
 		for _, t := range tools {
-			if isSubSessionOrchestrationTool(t.Name) || isComputerToolName(t.Name) {
-				continue
+			if !isTopLevel {
+				if isSubSessionOrchestrationTool(t.Name) || isComputerToolName(t.Name) || isAutomationWriteOrRunToolName(t.Name) {
+					continue
+				}
+			}
+			if isAutoOrigin {
+				if isComputerToolName(t.Name) || isBrowserToolName(t.Name) || isAutomationWriteOrRunToolName(t.Name) {
+					continue
+				}
 			}
 			filtered = append(filtered, t)
 		}

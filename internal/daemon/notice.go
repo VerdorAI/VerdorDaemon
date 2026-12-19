@@ -140,6 +140,8 @@ func (b *NoticeBus) Publish(payload any) *corev1.NoticeFrame {
 		frame.Payload = &corev1.NoticeFrame_RepoLibraryChanged{RepoLibraryChanged: p}
 	case *corev1.SessionRightSideChangedNotice:
 		frame.Payload = &corev1.NoticeFrame_SessionRightSideChanged{SessionRightSideChanged: p}
+	case *corev1.AutomationChangedNotice:
+		frame.Payload = &corev1.NoticeFrame_AutomationChanged{AutomationChanged: p}
 	case *corev1.NoticeHeartbeat:
 		frame.Payload = &corev1.NoticeFrame_Heartbeat{Heartbeat: p}
 	default:
@@ -187,6 +189,13 @@ func (b *NoticeBus) PublishSessionChanged(n *corev1.SessionChangedNotice) {
 
 // PublishSessionRightSideChanged 广播会话 Right Side 状态变更通知；b 或 n 为 nil 时忽略。
 func (b *NoticeBus) PublishSessionRightSideChanged(n *corev1.SessionRightSideChangedNotice) {
+	if b != nil && n != nil {
+		b.Publish(n)
+	}
+}
+
+// PublishAutomationChanged 广播自动化计划或运行状态变更轻量通知；b 或 n 为 nil 时忽略。
+func (b *NoticeBus) PublishAutomationChanged(n *corev1.AutomationChangedNotice) {
 	if b != nil && n != nil {
 		b.Publish(n)
 	}

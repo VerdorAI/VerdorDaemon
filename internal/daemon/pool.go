@@ -131,6 +131,8 @@ type DaemonCorePool struct {
 	plugins                 contracts.PluginToolRuntime          // 插件 AI 工具发现与执行运行时（受 mu 保护）
 	browserBackend          contracts.BrowserBackend             // 在线内置浏览器控制后端（受 mu 保护，会话清理时释放受控绑定）
 	computerBackend         contracts.ComputerBackend            // 在线本机 Computer Use 控制仲裁后端（受 mu 保护，仅本机 UDS 可达）
+	automationObserver      contracts.AutomationSessionTurnObserver // 可选自动化运行回合终态观测器（受 mu 保护）
+	automationRepo          contracts.AutomationRepository          // 可选自动化仓储（受 mu 保护，用于识别自动化起源会话）
 	background              *background.BackgroundManager        // 后台 PTY 进程管理器
 	noticeBus               *NoticeBus                           // 守护进程全局通知总线
 	callbackBus             *CallbackBus                         // 守护进程纯内存瞬时回调总线
@@ -410,6 +412,9 @@ type StartComputerTurnResult struct {
 func (p *DaemonCorePool) AllowSessionScopedComputerTools(ctx context.Context, sessionID string) bool {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
+		return false
+	}
+	if p.IsAutomationOriginatedSession(ctx, sessionID) {
 		return false
 	}
 	p.mu.RLock()
@@ -1221,6 +1226,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		CallbackBus:                   p.callbackBus,
 		QuotaObserver:                 p.quotaObserver,
 		OnResolveAccountLabel:         p.resolveAccountLabel,
+		OnAutomationTurnSettled:       p.notifyAutomationTurnSettled,
 		Projects:                      pm,
 		Skills:                        skills,
 		ProjectionDir:                 projectionDir,

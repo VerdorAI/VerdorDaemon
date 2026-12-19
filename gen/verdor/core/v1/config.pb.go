@@ -1100,6 +1100,10 @@ type GetConfigSummaryResponse struct {
 	ComputerUseAllowedApps    *ComputerAllowedApps   `protobuf:"bytes,32,opt,name=computer_use_allowed_apps,json=computerUseAllowedApps,proto3" json:"computer_use_allowed_apps,omitempty"`
 	// Supported platform built-in capability feature keys wired on this daemon.
 	SupportedPlatformCapabilities []string `protobuf:"bytes,33,rep,name=supported_platform_capabilities,json=supportedPlatformCapabilities,proto3" json:"supported_platform_capabilities,omitempty"`
+	AutomationEnabled             *bool    `protobuf:"varint,34,opt,name=automation_enabled,json=automationEnabled,proto3,oneof" json:"automation_enabled,omitempty"`
+	AutomationWebhookEnabled      *bool    `protobuf:"varint,35,opt,name=automation_webhook_enabled,json=automationWebhookEnabled,proto3,oneof" json:"automation_webhook_enabled,omitempty"`
+	AutomationWebhookListenAddr   *string  `protobuf:"bytes,36,opt,name=automation_webhook_listen_addr,json=automationWebhookListenAddr,proto3,oneof" json:"automation_webhook_listen_addr,omitempty"`
+	AutomationMaxConcurrentRuns   *uint32  `protobuf:"varint,37,opt,name=automation_max_concurrent_runs,json=automationMaxConcurrentRuns,proto3,oneof" json:"automation_max_concurrent_runs,omitempty"`
 	unknownFields                 protoimpl.UnknownFields
 	sizeCache                     protoimpl.SizeCache
 }
@@ -1365,6 +1369,34 @@ func (x *GetConfigSummaryResponse) GetSupportedPlatformCapabilities() []string {
 	return nil
 }
 
+func (x *GetConfigSummaryResponse) GetAutomationEnabled() bool {
+	if x != nil && x.AutomationEnabled != nil {
+		return *x.AutomationEnabled
+	}
+	return false
+}
+
+func (x *GetConfigSummaryResponse) GetAutomationWebhookEnabled() bool {
+	if x != nil && x.AutomationWebhookEnabled != nil {
+		return *x.AutomationWebhookEnabled
+	}
+	return false
+}
+
+func (x *GetConfigSummaryResponse) GetAutomationWebhookListenAddr() string {
+	if x != nil && x.AutomationWebhookListenAddr != nil {
+		return *x.AutomationWebhookListenAddr
+	}
+	return ""
+}
+
+func (x *GetConfigSummaryResponse) GetAutomationMaxConcurrentRuns() uint32 {
+	if x != nil && x.AutomationMaxConcurrentRuns != nil {
+		return *x.AutomationMaxConcurrentRuns
+	}
+	return 0
+}
+
 type UpdateSettingsRequest struct {
 	state                       protoimpl.MessageState    `protogen:"open.v1"`
 	DefaultProvider             *string                   `protobuf:"bytes,1,opt,name=default_provider,json=defaultProvider,proto3,oneof" json:"default_provider,omitempty"`
@@ -1389,6 +1421,10 @@ type UpdateSettingsRequest struct {
 	ComputerUseEnabled          *bool                     `protobuf:"varint,20,opt,name=computer_use_enabled,json=computerUseEnabled,proto3,oneof" json:"computer_use_enabled,omitempty"`
 	ComputerUseImagesEnabled    *bool                     `protobuf:"varint,21,opt,name=computer_use_images_enabled,json=computerUseImagesEnabled,proto3,oneof" json:"computer_use_images_enabled,omitempty"`
 	ComputerUseAllowedApps      *ComputerAllowedApps      `protobuf:"bytes,22,opt,name=computer_use_allowed_apps,json=computerUseAllowedApps,proto3" json:"computer_use_allowed_apps,omitempty"`
+	AutomationEnabled           *bool                     `protobuf:"varint,23,opt,name=automation_enabled,json=automationEnabled,proto3,oneof" json:"automation_enabled,omitempty"`
+	AutomationWebhookEnabled    *bool                     `protobuf:"varint,24,opt,name=automation_webhook_enabled,json=automationWebhookEnabled,proto3,oneof" json:"automation_webhook_enabled,omitempty"`
+	AutomationWebhookListenAddr *string                   `protobuf:"bytes,25,opt,name=automation_webhook_listen_addr,json=automationWebhookListenAddr,proto3,oneof" json:"automation_webhook_listen_addr,omitempty"`
+	AutomationMaxConcurrentRuns *uint32                   `protobuf:"varint,26,opt,name=automation_max_concurrent_runs,json=automationMaxConcurrentRuns,proto3,oneof" json:"automation_max_concurrent_runs,omitempty"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -1575,6 +1611,34 @@ func (x *UpdateSettingsRequest) GetComputerUseAllowedApps() *ComputerAllowedApps
 		return x.ComputerUseAllowedApps
 	}
 	return nil
+}
+
+func (x *UpdateSettingsRequest) GetAutomationEnabled() bool {
+	if x != nil && x.AutomationEnabled != nil {
+		return *x.AutomationEnabled
+	}
+	return false
+}
+
+func (x *UpdateSettingsRequest) GetAutomationWebhookEnabled() bool {
+	if x != nil && x.AutomationWebhookEnabled != nil {
+		return *x.AutomationWebhookEnabled
+	}
+	return false
+}
+
+func (x *UpdateSettingsRequest) GetAutomationWebhookListenAddr() string {
+	if x != nil && x.AutomationWebhookListenAddr != nil {
+		return *x.AutomationWebhookListenAddr
+	}
+	return ""
+}
+
+func (x *UpdateSettingsRequest) GetAutomationMaxConcurrentRuns() uint32 {
+	if x != nil && x.AutomationMaxConcurrentRuns != nil {
+		return *x.AutomationMaxConcurrentRuns
+	}
+	return 0
 }
 
 type UpdateSettingsResponse struct {
@@ -6266,7 +6330,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x05hosts\x18\x01 \x03(\tR\x05hosts\".\n" +
 	"\x13ComputerAllowedApps\x12\x17\n" +
 	"\aapp_ids\x18\x01 \x03(\tR\x06appIds\"\x19\n" +
-	"\x17GetConfigSummaryRequest\"\x8b\x10\n" +
+	"\x17GetConfigSummaryRequest\"\x92\x13\n" +
 	"\x18GetConfigSummaryResponse\x12)\n" +
 	"\x10default_provider\x18\x01 \x01(\tR\x0fdefaultProvider\x12#\n" +
 	"\rdefault_model\x18\x02 \x01(\tR\fdefaultModel\x124\n" +
@@ -6302,11 +6366,19 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x14computer_use_enabled\x18\x1e \x01(\bH\x02R\x12computerUseEnabled\x88\x01\x01\x12B\n" +
 	"\x1bcomputer_use_images_enabled\x18\x1f \x01(\bH\x03R\x18computerUseImagesEnabled\x88\x01\x01\x12^\n" +
 	"\x19computer_use_allowed_apps\x18  \x01(\v2#.verdor.core.v1.ComputerAllowedAppsR\x16computerUseAllowedApps\x12F\n" +
-	"\x1fsupported_platform_capabilities\x18! \x03(\tR\x1dsupportedPlatformCapabilitiesB\x16\n" +
+	"\x1fsupported_platform_capabilities\x18! \x03(\tR\x1dsupportedPlatformCapabilities\x122\n" +
+	"\x12automation_enabled\x18\" \x01(\bH\x04R\x11automationEnabled\x88\x01\x01\x12A\n" +
+	"\x1aautomation_webhook_enabled\x18# \x01(\bH\x05R\x18automationWebhookEnabled\x88\x01\x01\x12H\n" +
+	"\x1eautomation_webhook_listen_addr\x18$ \x01(\tH\x06R\x1bautomationWebhookListenAddr\x88\x01\x01\x12H\n" +
+	"\x1eautomation_max_concurrent_runs\x18% \x01(\rH\aR\x1bautomationMaxConcurrentRuns\x88\x01\x01B\x16\n" +
 	"\x14_browser_use_enabledB\x19\n" +
 	"\x17_enable_full_cdp_accessB\x17\n" +
 	"\x15_computer_use_enabledB\x1e\n" +
-	"\x1c_computer_use_images_enabled\"\xff\r\n" +
+	"\x1c_computer_use_images_enabledB\x15\n" +
+	"\x13_automation_enabledB\x1d\n" +
+	"\x1b_automation_webhook_enabledB!\n" +
+	"\x1f_automation_webhook_listen_addrB!\n" +
+	"\x1f_automation_max_concurrent_runs\"\x86\x11\n" +
 	"\x15UpdateSettingsRequest\x12.\n" +
 	"\x10default_provider\x18\x01 \x01(\tH\x00R\x0fdefaultProvider\x88\x01\x01\x12(\n" +
 	"\rdefault_model\x18\x02 \x01(\tH\x01R\fdefaultModel\x88\x01\x01\x129\n" +
@@ -6332,7 +6404,11 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x1bbrowser_use_allowed_domains\x18\x13 \x01(\v2%.verdor.core.v1.BrowserAllowedDomainsR\x18browserUseAllowedDomains\x125\n" +
 	"\x14computer_use_enabled\x18\x14 \x01(\bH\x11R\x12computerUseEnabled\x88\x01\x01\x12B\n" +
 	"\x1bcomputer_use_images_enabled\x18\x15 \x01(\bH\x12R\x18computerUseImagesEnabled\x88\x01\x01\x12^\n" +
-	"\x19computer_use_allowed_apps\x18\x16 \x01(\v2#.verdor.core.v1.ComputerAllowedAppsR\x16computerUseAllowedAppsB\x13\n" +
+	"\x19computer_use_allowed_apps\x18\x16 \x01(\v2#.verdor.core.v1.ComputerAllowedAppsR\x16computerUseAllowedApps\x122\n" +
+	"\x12automation_enabled\x18\x17 \x01(\bH\x13R\x11automationEnabled\x88\x01\x01\x12A\n" +
+	"\x1aautomation_webhook_enabled\x18\x18 \x01(\bH\x14R\x18automationWebhookEnabled\x88\x01\x01\x12H\n" +
+	"\x1eautomation_webhook_listen_addr\x18\x19 \x01(\tH\x15R\x1bautomationWebhookListenAddr\x88\x01\x01\x12H\n" +
+	"\x1eautomation_max_concurrent_runs\x18\x1a \x01(\rH\x16R\x1bautomationMaxConcurrentRuns\x88\x01\x01B\x13\n" +
 	"\x11_default_providerB\x10\n" +
 	"\x0e_default_modelB\x19\n" +
 	"\x17_default_thinking_levelB\x15\n" +
@@ -6351,7 +6427,11 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x14_browser_use_enabledB\x19\n" +
 	"\x17_enable_full_cdp_accessB\x17\n" +
 	"\x15_computer_use_enabledB\x1e\n" +
-	"\x1c_computer_use_images_enabled\"\xbb\x01\n" +
+	"\x1c_computer_use_images_enabledB\x15\n" +
+	"\x13_automation_enabledB\x1d\n" +
+	"\x1b_automation_webhook_enabledB!\n" +
+	"\x1f_automation_webhook_listen_addrB!\n" +
+	"\x1f_automation_max_concurrent_runs\"\xbb\x01\n" +
 	"\x16UpdateSettingsResponse\x12B\n" +
 	"\asummary\x18\x01 \x01(\v2(.verdor.core.v1.GetConfigSummaryResponseR\asummary\x12\x18\n" +
 	"\aapplied\x18\x02 \x01(\bR\aapplied\x12\x1a\n" +

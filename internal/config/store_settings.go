@@ -296,6 +296,33 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 			cfg.ComputerUse.AllowedApps = &cleaned
 		}
 	}
+	if patch.AutomationEnabled != nil ||
+		patch.AutomationWebhookEnabled != nil ||
+		patch.AutomationWebhookListenAddr != nil ||
+		patch.AutomationMaxConcurrentRuns != nil {
+		if cfg.Automation == nil {
+			cfg.Automation = &contracts.AutomationConfig{}
+		}
+		if patch.AutomationEnabled != nil {
+			v := *patch.AutomationEnabled
+			cfg.Automation.Enabled = &v
+		}
+		if patch.AutomationWebhookEnabled != nil {
+			v := *patch.AutomationWebhookEnabled
+			cfg.Automation.WebhookEnabled = &v
+		}
+		if patch.AutomationWebhookListenAddr != nil {
+			cfg.Automation.WebhookListenAddr = strings.TrimSpace(*patch.AutomationWebhookListenAddr)
+		}
+		if patch.AutomationMaxConcurrentRuns != nil {
+			v := int(*patch.AutomationMaxConcurrentRuns)
+			if v < 1 || v > contracts.MaxAutomationConcurrentRunsLimit {
+				return nil, fmt.Errorf("%w: automation.max_concurrent_runs must be between 1 and %d (got %d)",
+					contracts.ErrConfigInvalid, contracts.MaxAutomationConcurrentRunsLimit, v)
+			}
+			cfg.Automation.MaxConcurrentRuns = &v
+		}
+	}
 
 	if err := validateSettingsStruct(cfg); err != nil {
 		return nil, err
@@ -1016,6 +1043,13 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 	}
 	if err := contracts.ValidateRollbackConfig(cfg.Rollback); err != nil {
 		return err
+	}
+	if cfg.Automation != nil && cfg.Automation.MaxConcurrentRuns != nil {
+		v := *cfg.Automation.MaxConcurrentRuns
+		if v < 1 || v > contracts.MaxAutomationConcurrentRunsLimit {
+			return fmt.Errorf("%w: automation.max_concurrent_runs must be between 1 and %d (got %d)",
+				contracts.ErrConfigInvalid, contracts.MaxAutomationConcurrentRunsLimit, v)
+		}
 	}
 	return nil
 }

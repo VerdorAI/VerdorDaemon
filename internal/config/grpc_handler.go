@@ -57,6 +57,12 @@ type ComputerSettingsHook interface {
 	OnComputerSettingsChanged(ctx context.Context)
 }
 
+// AutomationSettingsHook 定义配置层与自动化调度器/独立 Webhook 监听器之间的配置变更通知契约。
+type AutomationSettingsHook interface {
+	// OnAutomationSettingsChanged 在节点级自动化开关、并发上限或 Webhook 监听设置变更后通知下游热生效。
+	OnAutomationSettingsChanged(ctx context.Context)
+}
+
 // PlatformAIHook 定义配置层与平台内置高阶能力运行时之间的试测与诊断状态桥接契约（design/0067）。
 type PlatformAIHook interface {
 	TestCapabilityModel(ctx context.Context, overrideProviderID, overrideModelID string) *corev1.TestCapabilityModelResponse
@@ -82,6 +88,7 @@ type ConfigServiceHandler struct {
 	hubHook                 HubRelayRuntimeHook                                            // 可选运行时 HubConnector 热重载与状态查询桥接
 	browserHooks            []BrowserSettingsHook                                          // 可选浏览器设置变更广播回调列表（支持 Cookie Store 与 Browser Bridge 共同订阅）
 	computerHooks           []ComputerSettingsHook                                         // 可选 Computer Use 设置变更广播回调列表
+	automationHooks         []AutomationSettingsHook                                       // 可选自动化调度与 Webhook 设置变更广播回调列表
 	platformAIHook          PlatformAIHook                                                 // 可选平台高阶能力试测与脱敏调用诊断钩子（design/0067）
 	onConfigMutated         func()                                                         // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
 	onHarnessConfigMutated  func(corev1.HarnessKind)                                       // 可选引擎配置写后钩子（兼容按 HarnessKind 通知）
@@ -175,6 +182,21 @@ func (h *ConfigServiceHandler) AddComputerSettingsHook(hook ComputerSettingsHook
 	}
 	h.mcpHooksMu.Lock()
 	h.computerHooks = append(h.computerHooks, hook)
+	h.mcpHooksMu.Unlock()
+}
+
+// SetAutomationSettingsHook 在装配阶段挂载自动化设置变更回调（内部委托多播追加）。
+func (h *ConfigServiceHandler) SetAutomationSettingsHook(hook AutomationSettingsHook) {
+	h.AddAutomationSettingsHook(hook)
+}
+
+// AddAutomationSettingsHook 追加一个自动化设置变更监听者。
+func (h *ConfigServiceHandler) AddAutomationSettingsHook(hook AutomationSettingsHook) {
+	if h == nil || hook == nil {
+		return
+	}
+	h.mcpHooksMu.Lock()
+	h.automationHooks = append(h.automationHooks, hook)
 	h.mcpHooksMu.Unlock()
 }
 
@@ -382,6 +404,26 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		patch.ComputerUse = cuPatch
 		computerMutated = true
 	}
+	automationMutated := false
+	if req.AutomationEnabled != nil {
+		patch.AutomationEnabled = req.AutomationEnabled
+		automationMutated = true
+	}
+	if req.AutomationWebhookEnabled != nil {
+		patch.AutomationWebhookEnabled = req.AutomationWebhookEnabled
+		automationMutated = true
+	}
+	if req.AutomationWebhookListenAddr != nil {
+		patch.AutomationWebhookListenAddr = req.AutomationWebhookListenAddr
+		automationMutated = true
+	}
+	if req.AutomationMaxConcurrentRuns != nil {
+		if *req.AutomationMaxConcurrentRuns < 1 || *req.AutomationMaxConcurrentRuns > contracts.MaxAutomationConcurrentRunsLimit {
+			return nil, status.Errorf(codes.InvalidArgument, "automation_max_concurrent_runs must be between 1 and %d", contracts.MaxAutomationConcurrentRunsLimit)
+		}
+		patch.AutomationMaxConcurrentRuns = req.AutomationMaxConcurrentRuns
+		automationMutated = true
+	}
 
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
 		return nil, mapConfigError(err)
@@ -405,6 +447,16 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		for _, hook := range hooks {
 			if hook != nil {
 				hook.OnComputerSettingsChanged(ctx)
+			}
+		}
+	}
+	if automationMutated {
+		h.mcpHooksMu.RLock()
+		hooks := append([]AutomationSettingsHook(nil), h.automationHooks...)
+		h.mcpHooksMu.RUnlock()
+		for _, hook := range hooks {
+			if hook != nil {
+				hook.OnAutomationSettingsChanged(ctx)
 			}
 		}
 	}

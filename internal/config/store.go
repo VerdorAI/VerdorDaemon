@@ -279,6 +279,8 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 	computerUseEnabled := contracts.ResolveComputerUseEnabled(settingsCfg.ComputerUse)
 	computerUseImagesEnabled := contracts.ResolveComputerUseImagesEnabled(settingsCfg.ComputerUse)
 	computerUseAllowedApps := contracts.ResolveComputerUseAllowedApps(settingsCfg.ComputerUse)
+	automationEnabled, automationWebhookEnabled, automationWebhookListenAddr, automationMaxConcurrent := contracts.ResolveAutomationConfig(settingsCfg.Automation)
+	automationMaxConcurrentU32 := uint32(automationMaxConcurrent)
 	resp := &corev1.GetConfigSummaryResponse{
 		BambooAssistanceSupported:   true,
 		SupportedPlatformCapabilities: []string{
@@ -311,6 +313,10 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		ComputerUseEnabled:          &computerUseEnabled,
 		ComputerUseImagesEnabled:    &computerUseImagesEnabled,
 		ComputerUseAllowedApps:      &corev1.ComputerAllowedApps{AppIds: computerUseAllowedApps},
+		AutomationEnabled:           &automationEnabled,
+		AutomationWebhookEnabled:    &automationWebhookEnabled,
+		AutomationWebhookListenAddr: &automationWebhookListenAddr,
+		AutomationMaxConcurrentRuns: &automationMaxConcurrentU32,
 	}
 
 	if settingsCfg.Direct != nil {

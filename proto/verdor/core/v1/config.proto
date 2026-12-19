@@ -192,6 +192,10 @@ message GetConfigSummaryResponse {
   ComputerAllowedApps computer_use_allowed_apps = 32;
   // Supported platform built-in capability feature keys wired on this daemon.
   repeated string supported_platform_capabilities = 33;
+  optional bool automation_enabled = 34;
+  optional bool automation_webhook_enabled = 35;
+  optional string automation_webhook_listen_addr = 36;
+  optional uint32 automation_max_concurrent_runs = 37;
 }
 
 message UpdateSettingsRequest {
@@ -217,6 +221,10 @@ message UpdateSettingsRequest {
   optional bool computer_use_enabled = 20;
   optional bool computer_use_images_enabled = 21;
   ComputerAllowedApps computer_use_allowed_apps = 22;
+  optional bool automation_enabled = 23;
+  optional bool automation_webhook_enabled = 24;
+  optional string automation_webhook_listen_addr = 25;
+  optional uint32 automation_max_concurrent_runs = 26;
 }
 
 message UpdateSettingsResponse {

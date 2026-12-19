@@ -444,6 +444,9 @@ func (p *DaemonCorePool) AuthorizeBrowserTool(
 	if sessionID == "" || toolName == "" {
 		return false, "session_id and tool_name are required", nil
 	}
+	if p.IsAutomationOriginatedSession(ctx, sessionID) {
+		return false, "browser tools are disabled in automation sessions", nil
+	}
 	if strings.TrimSpace(summary) == "" {
 		summary = fmt.Sprintf("执行内置浏览器受控操作 %s", toolName)
 	}
