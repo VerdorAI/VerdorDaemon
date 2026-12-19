@@ -308,6 +308,51 @@ func (h *WorkspaceServiceHandler) GetFileDiff(ctx context.Context, req *corev1.G
 	return result, mapWorkspaceError(err)
 }
 
+// ListGitCommits 分页查询指定工作区 Git 仓库的提交历史与引用装饰信息。
+func (h *WorkspaceServiceHandler) ListGitCommits(ctx context.Context, req *corev1.ListGitCommitsRequest) (*corev1.ListGitCommitsResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetWorkspaceRoot()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "workspace_root is required")
+	}
+	result, err := h.manager.ListGitCommits(ctx, req)
+	if err != nil {
+		return nil, mapWorkspaceError(err)
+	}
+	return result, nil
+}
+
+// GetGitCommitDetail 返回指定提交的完整元数据、正文与变更文件列表。
+func (h *WorkspaceServiceHandler) GetGitCommitDetail(ctx context.Context, req *corev1.GetGitCommitDetailRequest) (*corev1.GetGitCommitDetailResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetWorkspaceRoot()) == "" || strings.TrimSpace(req.GetCommitHash()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "workspace_root and commit_hash are required")
+	}
+	result, err := h.manager.GetGitCommitDetail(ctx, req)
+	if err != nil {
+		return nil, mapWorkspaceError(err)
+	}
+	return result, nil
+}
+
+// GetGitCommitFileDiff 返回指定提交下单个文件相对指定父提交的统一补丁与行数统计。
+func (h *WorkspaceServiceHandler) GetGitCommitFileDiff(ctx context.Context, req *corev1.GetGitCommitFileDiffRequest) (*corev1.GetFileDiffResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "workspace manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetWorkspaceRoot()) == "" || strings.TrimSpace(req.GetCommitHash()) == "" || strings.TrimSpace(req.GetRelativePath()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "workspace_root, commit_hash, and relative_path are required")
+	}
+	result, err := h.manager.GetGitCommitFileDiff(ctx, req)
+	if err != nil {
+		return nil, mapWorkspaceError(err)
+	}
+	return result, nil
+}
+
 // StageWorkspaceFiles 暂存或取消暂存工作区文件。
 func (h *WorkspaceServiceHandler) StageWorkspaceFiles(ctx context.Context, req *corev1.StageWorkspaceFilesRequest) (*corev1.StageWorkspaceFilesResponse, error) {
 	if h.manager == nil {

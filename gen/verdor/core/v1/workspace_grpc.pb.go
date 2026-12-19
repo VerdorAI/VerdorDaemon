@@ -40,6 +40,9 @@ const (
 	WorkspaceService_WriteWorkspaceFile_FullMethodName     = "/verdor.core.v1.WorkspaceService/WriteWorkspaceFile"
 	WorkspaceService_ReadExternalFile_FullMethodName       = "/verdor.core.v1.WorkspaceService/ReadExternalFile"
 	WorkspaceService_WatchWorkspaceDirs_FullMethodName     = "/verdor.core.v1.WorkspaceService/WatchWorkspaceDirs"
+	WorkspaceService_ListGitCommits_FullMethodName         = "/verdor.core.v1.WorkspaceService/ListGitCommits"
+	WorkspaceService_GetGitCommitDetail_FullMethodName     = "/verdor.core.v1.WorkspaceService/GetGitCommitDetail"
+	WorkspaceService_GetGitCommitFileDiff_FullMethodName   = "/verdor.core.v1.WorkspaceService/GetGitCommitFileDiff"
 )
 
 // WorkspaceServiceClient is the client API for WorkspaceService service.
@@ -69,6 +72,9 @@ type WorkspaceServiceClient interface {
 	WriteWorkspaceFile(ctx context.Context, in *WriteWorkspaceFileRequest, opts ...grpc.CallOption) (*WriteWorkspaceFileResponse, error)
 	ReadExternalFile(ctx context.Context, in *ReadExternalFileRequest, opts ...grpc.CallOption) (*ReadExternalFileResponse, error)
 	WatchWorkspaceDirs(ctx context.Context, in *WatchWorkspaceDirsRequest, opts ...grpc.CallOption) (*WatchWorkspaceDirsResponse, error)
+	ListGitCommits(ctx context.Context, in *ListGitCommitsRequest, opts ...grpc.CallOption) (*ListGitCommitsResponse, error)
+	GetGitCommitDetail(ctx context.Context, in *GetGitCommitDetailRequest, opts ...grpc.CallOption) (*GetGitCommitDetailResponse, error)
+	GetGitCommitFileDiff(ctx context.Context, in *GetGitCommitFileDiffRequest, opts ...grpc.CallOption) (*GetFileDiffResponse, error)
 }
 
 type workspaceServiceClient struct {
@@ -289,6 +295,36 @@ func (c *workspaceServiceClient) WatchWorkspaceDirs(ctx context.Context, in *Wat
 	return out, nil
 }
 
+func (c *workspaceServiceClient) ListGitCommits(ctx context.Context, in *ListGitCommitsRequest, opts ...grpc.CallOption) (*ListGitCommitsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListGitCommitsResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_ListGitCommits_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) GetGitCommitDetail(ctx context.Context, in *GetGitCommitDetailRequest, opts ...grpc.CallOption) (*GetGitCommitDetailResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetGitCommitDetailResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_GetGitCommitDetail_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workspaceServiceClient) GetGitCommitFileDiff(ctx context.Context, in *GetGitCommitFileDiffRequest, opts ...grpc.CallOption) (*GetFileDiffResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetFileDiffResponse)
+	err := c.cc.Invoke(ctx, WorkspaceService_GetGitCommitFileDiff_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WorkspaceServiceServer is the server API for WorkspaceService service.
 // All implementations must embed UnimplementedWorkspaceServiceServer
 // for forward compatibility.
@@ -316,6 +352,9 @@ type WorkspaceServiceServer interface {
 	WriteWorkspaceFile(context.Context, *WriteWorkspaceFileRequest) (*WriteWorkspaceFileResponse, error)
 	ReadExternalFile(context.Context, *ReadExternalFileRequest) (*ReadExternalFileResponse, error)
 	WatchWorkspaceDirs(context.Context, *WatchWorkspaceDirsRequest) (*WatchWorkspaceDirsResponse, error)
+	ListGitCommits(context.Context, *ListGitCommitsRequest) (*ListGitCommitsResponse, error)
+	GetGitCommitDetail(context.Context, *GetGitCommitDetailRequest) (*GetGitCommitDetailResponse, error)
+	GetGitCommitFileDiff(context.Context, *GetGitCommitFileDiffRequest) (*GetFileDiffResponse, error)
 	mustEmbedUnimplementedWorkspaceServiceServer()
 }
 
@@ -388,6 +427,15 @@ func (UnimplementedWorkspaceServiceServer) ReadExternalFile(context.Context, *Re
 }
 func (UnimplementedWorkspaceServiceServer) WatchWorkspaceDirs(context.Context, *WatchWorkspaceDirsRequest) (*WatchWorkspaceDirsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method WatchWorkspaceDirs not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) ListGitCommits(context.Context, *ListGitCommitsRequest) (*ListGitCommitsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListGitCommits not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) GetGitCommitDetail(context.Context, *GetGitCommitDetailRequest) (*GetGitCommitDetailResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetGitCommitDetail not implemented")
+}
+func (UnimplementedWorkspaceServiceServer) GetGitCommitFileDiff(context.Context, *GetGitCommitFileDiffRequest) (*GetFileDiffResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetGitCommitFileDiff not implemented")
 }
 func (UnimplementedWorkspaceServiceServer) mustEmbedUnimplementedWorkspaceServiceServer() {}
 func (UnimplementedWorkspaceServiceServer) testEmbeddedByValue()                          {}
@@ -788,6 +836,60 @@ func _WorkspaceService_WatchWorkspaceDirs_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkspaceService_ListGitCommits_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListGitCommitsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).ListGitCommits(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_ListGitCommits_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).ListGitCommits(ctx, req.(*ListGitCommitsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkspaceService_GetGitCommitDetail_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetGitCommitDetailRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).GetGitCommitDetail(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_GetGitCommitDetail_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).GetGitCommitDetail(ctx, req.(*GetGitCommitDetailRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkspaceService_GetGitCommitFileDiff_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetGitCommitFileDiffRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkspaceServiceServer).GetGitCommitFileDiff(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkspaceService_GetGitCommitFileDiff_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkspaceServiceServer).GetGitCommitFileDiff(ctx, req.(*GetGitCommitFileDiffRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // WorkspaceService_ServiceDesc is the grpc.ServiceDesc for WorkspaceService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -878,6 +980,18 @@ var WorkspaceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "WatchWorkspaceDirs",
 			Handler:    _WorkspaceService_WatchWorkspaceDirs_Handler,
+		},
+		{
+			MethodName: "ListGitCommits",
+			Handler:    _WorkspaceService_ListGitCommits_Handler,
+		},
+		{
+			MethodName: "GetGitCommitDetail",
+			Handler:    _WorkspaceService_GetGitCommitDetail_Handler,
+		},
+		{
+			MethodName: "GetGitCommitFileDiff",
+			Handler:    _WorkspaceService_GetGitCommitFileDiff_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -268,6 +268,51 @@ func (s *WorkspaceServer) GetFileDiff(ctx context.Context, req *corev1.GetFileDi
 	return result, mapDomainError(err)
 }
 
+// ListGitCommits 分页查询指定工作区 Git 仓库的提交历史与引用装饰信息。
+func (s *WorkspaceServer) ListGitCommits(ctx context.Context, req *corev1.ListGitCommitsRequest) (*corev1.ListGitCommitsResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GetWorkspaceRoot()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "workspace_root is required")
+	}
+	result, err := s.workspace.ListGitCommits(ctx, req)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return result, nil
+}
+
+// GetGitCommitDetail 返回指定提交的完整元数据、正文与变更文件列表。
+func (s *WorkspaceServer) GetGitCommitDetail(ctx context.Context, req *corev1.GetGitCommitDetailRequest) (*corev1.GetGitCommitDetailResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GetWorkspaceRoot()) == "" || strings.TrimSpace(req.GetCommitHash()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "workspace_root and commit_hash are required")
+	}
+	result, err := s.workspace.GetGitCommitDetail(ctx, req)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return result, nil
+}
+
+// GetGitCommitFileDiff 返回指定提交下单个文件相对指定父提交的统一补丁与行数统计。
+func (s *WorkspaceServer) GetGitCommitFileDiff(ctx context.Context, req *corev1.GetGitCommitFileDiffRequest) (*corev1.GetFileDiffResponse, error) {
+	if s.workspace == nil {
+		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GetWorkspaceRoot()) == "" || strings.TrimSpace(req.GetCommitHash()) == "" || strings.TrimSpace(req.GetRelativePath()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "workspace_root, commit_hash, and relative_path are required")
+	}
+	result, err := s.workspace.GetGitCommitFileDiff(ctx, req)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	return result, nil
+}
+
 // StageWorkspaceFiles 暂存或取消暂存工作区文件。
 func (s *WorkspaceServer) StageWorkspaceFiles(ctx context.Context, req *corev1.StageWorkspaceFilesRequest) (*corev1.StageWorkspaceFilesResponse, error) {
 	if s.workspace == nil {

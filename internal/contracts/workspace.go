@@ -26,6 +26,15 @@ type WorkspaceManager interface {
 	// GetFileDiff 返回指定文件的统一补丁、统计信息与截断标记。
 	GetFileDiff(ctx context.Context, workspaceRoot, relativePath string, staged bool, contextLines, maxBytes uint32) (*corev1.GetFileDiffResponse, error)
 
+	// ListGitCommits 分页列出指定 Git 仓库的提交历史、拓扑父关系、引用装饰及可选分支引用清单。
+	ListGitCommits(ctx context.Context, req *corev1.ListGitCommitsRequest) (*corev1.ListGitCommitsResponse, error)
+
+	// GetGitCommitDetail 返回指定提交的完整元数据、提交说明正文与相对指定父提交的变更文件列表。
+	GetGitCommitDetail(ctx context.Context, req *corev1.GetGitCommitDetailRequest) (*corev1.GetGitCommitDetailResponse, error)
+
+	// GetGitCommitFileDiff 返回指定提交下单个文件相对指定父提交的统一补丁与行数统计。
+	GetGitCommitFileDiff(ctx context.Context, req *corev1.GetGitCommitFileDiffRequest) (*corev1.GetFileDiffResponse, error)
+
 	// StageWorkspaceFiles 暂存或取消暂存指定文件，空 paths 应用于整个工作区。
 	StageWorkspaceFiles(ctx context.Context, workspaceRoot string, paths []string, unstage bool) (*corev1.GetGitStatusResponse, error)
 

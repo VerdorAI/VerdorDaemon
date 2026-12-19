@@ -29,6 +29,9 @@ service WorkspaceService {
   rpc WriteWorkspaceFile(WriteWorkspaceFileRequest) returns (WriteWorkspaceFileResponse);
   rpc ReadExternalFile(ReadExternalFileRequest) returns (ReadExternalFileResponse);
   rpc WatchWorkspaceDirs(WatchWorkspaceDirsRequest) returns (WatchWorkspaceDirsResponse);
+  rpc ListGitCommits(ListGitCommitsRequest) returns (ListGitCommitsResponse);
+  rpc GetGitCommitDetail(GetGitCommitDetailRequest) returns (GetGitCommitDetailResponse);
+  rpc GetGitCommitFileDiff(GetGitCommitFileDiffRequest) returns (GetFileDiffResponse);
 }
 
 message MentionCandidate {
@@ -380,4 +383,89 @@ message SuggestCommitMessageResponse {
   string subject = 4;
   string body = 5;
   string error_message = 6;
+}
+
+// -----------------------------------------------------------------------------
+// Read-Only Git Commit History Graph (design/0070)
+// -----------------------------------------------------------------------------
+
+enum GitCommitSortOrder {
+  GIT_COMMIT_SORT_ORDER_UNSPECIFIED = 0;
+  GIT_COMMIT_SORT_ORDER_TOPO = 1;
+  GIT_COMMIT_SORT_ORDER_DATE = 2;
+}
+
+message GitRefDecoration {
+  string name = 1;
+  string full_ref = 2;
+  string kind = 3; // "head" | "branch" | "remote" | "tag"
+  bool is_current = 4;
+}
+
+message GitCommitSummary {
+  string hash = 1;
+  string short_hash = 2;
+  repeated string parent_hashes = 3;
+  string subject = 4;
+  string author_name = 5;
+  string author_email = 6;
+  int64 author_time_unix = 7;
+  repeated GitRefDecoration refs = 8;
+  bool is_head = 9;
+}
+
+message ListGitCommitsRequest {
+  string workspace_root = 1;
+  string ref_filter = 2;
+  string search_query = 3;
+  uint32 page_size = 4;
+  uint32 skip = 5;
+  GitCommitSortOrder sort_order = 6;
+}
+
+message ListGitCommitsResponse {
+  bool is_git_repo = 1;
+  string head_commit = 2;
+  string current_branch = 3;
+  repeated GitCommitSummary commits = 4;
+  bool has_more = 5;
+  uint32 next_skip = 6;
+  bool is_shallow = 7;
+  repeated GitRefDecoration available_refs = 8;
+}
+
+message GitCommitFileChange {
+  string path = 1;
+  string old_path = 2;
+  string status = 3; // "A" | "M" | "D" | "R" | "C" | "T"
+  uint32 additions = 4;
+  uint32 deletions = 5;
+  bool has_stats = 6;
+  bool is_binary = 7;
+}
+
+message GetGitCommitDetailRequest {
+  string workspace_root = 1;
+  string commit_hash = 2;
+  uint32 parent_index = 3;
+}
+
+message GetGitCommitDetailResponse {
+  GitCommitSummary commit = 1;
+  string body = 2;
+  string committer_name = 3;
+  string committer_email = 4;
+  int64 committer_time_unix = 5;
+  repeated GitCommitFileChange files = 6;
+  bool files_truncated = 7;
+}
+
+message GetGitCommitFileDiffRequest {
+  string workspace_root = 1;
+  string commit_hash = 2;
+  string relative_path = 3;
+  uint32 parent_index = 4;
+  uint32 context_lines = 5;
+  uint32 max_bytes = 6;
+  string old_relative_path = 7;
 }

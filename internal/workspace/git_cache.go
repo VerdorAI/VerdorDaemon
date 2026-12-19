@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"container/list"
 	"context"
 	"sync"
 	"time"
@@ -35,6 +36,12 @@ const (
 	gitCacheMaxEntries = 64
 	// gitCacheIdleEvictTTL 超过该空闲时长且无监听的缓存条目可被顺手淘汰。
 	gitCacheIdleEvictTTL = 10 * time.Minute
+	// gitCommitHomeCacheTTL 为无筛选 skip=0 提交历史首页的短 TTL 缓存窗口。
+	gitCommitHomeCacheTTL = 2500 * time.Millisecond
+	// gitCommitHomeComputeTimeout 限制单次脱离首调用者取消信号的首页提交历史计算最长耗时。
+	gitCommitHomeComputeTimeout = 12 * time.Second
+	// gitCommitImmutableMaxEntries 限制不可变提交详情与单文件 Diff LRU 缓存各自的条目上限。
+	gitCommitImmutableMaxEntries = 64
 )
 
 type gitStatusCacheEntry struct {
@@ -74,22 +81,133 @@ type gitWorktreesFlight struct {
 	err       error
 }
 
-// gitCache 为工作区 Git 状态、目录徽标快照、Worktree 列表与 Git 仓库归属提供
-// 每 root 串行单飞协调、展示层长缓存与强一致查询隔离、锁外深拷贝及后台异步预热能力。
+type gitCommitHomeKey struct {
+	topLevel  string
+	pageSize  uint32
+	sortOrder corev1.GitCommitSortOrder
+}
+
+type gitCommitHomeCacheEntry struct {
+	resp       *corev1.ListGitCommitsResponse
+	updatedAt  time.Time
+	lastAccess time.Time
+}
+
+type gitCommitHomeFlight struct {
+	done     chan struct{}
+	startGen uint64
+	resp     *corev1.ListGitCommitsResponse
+	err      error
+}
+
+type gitCommitDetailKey struct {
+	topLevel    string
+	commitHash  string
+	parentIndex uint32
+}
+
+type gitCommitFileDiffKey struct {
+	topLevel        string
+	commitHash      string
+	parentIndex     uint32
+	relativePath    string
+	oldRelativePath string
+	contextLines    uint32
+	maxBytesLimit   uint32
+}
+
+type protoLRUEntry[K comparable, V proto.Message] struct {
+	key K
+	val V
+}
+
+// boundedProtoLRU 为不可变 protobuf 响应提供固定容量 LRU 缓存，并在读写边界深拷贝防并发篡改。
+type boundedProtoLRU[K comparable, V proto.Message] struct {
+	maxEntries int
+	items      map[K]*list.Element
+	order      *list.List
+}
+
+func newBoundedProtoLRU[K comparable, V proto.Message](maxEntries int) *boundedProtoLRU[K, V] {
+	return &boundedProtoLRU[K, V]{
+		maxEntries: maxEntries,
+		items:      make(map[K]*list.Element),
+		order:      list.New(),
+	}
+}
+
+func (l *boundedProtoLRU[K, V]) get(key K) (V, bool) {
+	var zero V
+	if l == nil {
+		return zero, false
+	}
+	elem, ok := l.items[key]
+	if !ok {
+		return zero, false
+	}
+	l.order.MoveToFront(elem)
+	entry := elem.Value.(protoLRUEntry[K, V])
+	return cloneProtoMessage(entry.val), true
+}
+
+func (l *boundedProtoLRU[K, V]) put(key K, val V) {
+	if l == nil || l.maxEntries <= 0 {
+		return
+	}
+	cloned := cloneProtoMessage(val)
+	if elem, ok := l.items[key]; ok {
+		l.order.MoveToFront(elem)
+		elem.Value = protoLRUEntry[K, V]{key: key, val: cloned}
+		return
+	}
+	elem := l.order.PushFront(protoLRUEntry[K, V]{key: key, val: cloned})
+	l.items[key] = elem
+	for l.order.Len() > l.maxEntries {
+		tail := l.order.Back()
+		if tail == nil {
+			break
+		}
+		l.order.Remove(tail)
+		delete(l.items, tail.Value.(protoLRUEntry[K, V]).key)
+	}
+}
+
+func (l *boundedProtoLRU[K, V]) deleteMatching(match func(K) bool) {
+	if l == nil || match == nil {
+		return
+	}
+	for elem := l.order.Front(); elem != nil; {
+		next := elem.Next()
+		k := elem.Value.(protoLRUEntry[K, V]).key
+		if match(k) {
+			l.order.Remove(elem)
+			delete(l.items, k)
+		}
+		elem = next
+	}
+}
+
+// gitCache 为工作区 Git 状态、目录徽标快照、Worktree 列表、Git 仓库归属与提交历史提供
+// 每 root/topLevel 串行单飞协调、短/长 TTL 缓存、不可变 LRU 缓存、锁外深拷贝及后台异步预热能力。
 type gitCache struct {
-	mu              sync.Mutex
-	closed          bool
-	statusGen       map[string]uint64
-	worktreeGen     map[string]uint64
-	statusEntries   map[string]*gitStatusCacheEntry
-	worktreeEntries map[string]*gitWorktreesCacheEntry
-	repoChecks      map[string]*gitRepoCheckEntry
-	statusFlights   map[string]*gitStatusFlight
-	worktreeFlights map[string]*gitWorktreesFlight
-	rewarmRequested map[string]func(context.Context) (*corev1.GetGitStatusResponse, error)
-	warmCtx         context.Context
-	warmCancel      context.CancelFunc
-	warmWorkers     sync.WaitGroup
+	mu                sync.Mutex
+	closed            bool
+	statusGen         map[string]uint64
+	worktreeGen       map[string]uint64
+	commitHomeGen     map[string]uint64
+	statusEntries     map[string]*gitStatusCacheEntry
+	worktreeEntries   map[string]*gitWorktreesCacheEntry
+	commitHomeEntries map[gitCommitHomeKey]*gitCommitHomeCacheEntry
+	repoChecks        map[string]*gitRepoCheckEntry
+	statusFlights     map[string]*gitStatusFlight
+	worktreeFlights   map[string]*gitWorktreesFlight
+	commitHomeFlights map[gitCommitHomeKey]*gitCommitHomeFlight
+	commitDetailLRU   *boundedProtoLRU[gitCommitDetailKey, *corev1.GetGitCommitDetailResponse]
+	commitFileDiffLRU *boundedProtoLRU[gitCommitFileDiffKey, *corev1.GetFileDiffResponse]
+	rewarmRequested   map[string]func(context.Context) (*corev1.GetGitStatusResponse, error)
+	warmCtx           context.Context
+	warmCancel        context.CancelFunc
+	warmWorkers       sync.WaitGroup
 }
 
 func (c *gitCache) ensureWarmCtxLocked() context.Context {
@@ -346,6 +464,148 @@ func (c *gitCache) runWorktreesFlight(
 	c.mu.Unlock()
 }
 
+// getCommitHome 获取无筛选 skip=0 提交历史首页，使用短 TTL 缓存与按 key 串行单飞协调。
+func (c *gitCache) getCommitHome(
+	ctx context.Context,
+	key gitCommitHomeKey,
+	compute func(context.Context) (*corev1.ListGitCommitsResponse, error),
+) (*corev1.ListGitCommitsResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return nil, context.Canceled
+		}
+		curGen := c.commitHomeGen[key.topLevel]
+		if entry := c.commitHomeEntries[key]; entry != nil && time.Since(entry.updatedAt) <= gitCommitHomeCacheTTL {
+			entry.lastAccess = time.Now()
+			cached := entry.resp
+			c.mu.Unlock()
+			return cloneProtoMessage(cached), nil
+		}
+		if existing := c.commitHomeFlights[key]; existing != nil {
+			sameGen := existing.startGen == curGen
+			c.mu.Unlock()
+			resp, err := waitGitCommitHomeFlight(ctx, existing)
+			if sameGen {
+				return resp, err
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+
+		flight := &gitCommitHomeFlight{done: make(chan struct{}), startGen: curGen}
+		if c.commitHomeFlights == nil {
+			c.commitHomeFlights = make(map[gitCommitHomeKey]*gitCommitHomeFlight)
+		}
+		c.commitHomeFlights[key] = flight
+		baseCtx := c.ensureWarmCtxLocked()
+		c.warmWorkers.Add(1)
+		c.mu.Unlock()
+
+		go func(f *gitCommitHomeFlight) {
+			defer c.warmWorkers.Done()
+			c.runCommitHomeFlight(baseCtx, key, f, compute)
+		}(flight)
+
+		return waitGitCommitHomeFlight(ctx, flight)
+	}
+}
+
+func (c *gitCache) runCommitHomeFlight(
+	baseCtx context.Context,
+	key gitCommitHomeKey,
+	flight *gitCommitHomeFlight,
+	compute func(context.Context) (*corev1.ListGitCommitsResponse, error),
+) {
+	runCtx, cancel := context.WithTimeout(baseCtx, gitCommitHomeComputeTimeout)
+	resp, err := compute(runCtx)
+	cancel()
+
+	var stored *corev1.ListGitCommitsResponse
+	if err == nil && resp != nil {
+		stored = cloneProtoMessage(resp)
+	}
+
+	c.mu.Lock()
+	flight.resp = stored
+	flight.err = err
+	close(flight.done)
+	if c.commitHomeFlights[key] == flight {
+		delete(c.commitHomeFlights, key)
+	}
+	if err == nil && stored != nil && !c.closed && c.commitHomeGen[key.topLevel] == flight.startGen {
+		if c.commitHomeEntries == nil {
+			c.commitHomeEntries = make(map[gitCommitHomeKey]*gitCommitHomeCacheEntry)
+		}
+		now := time.Now()
+		c.commitHomeEntries[key] = &gitCommitHomeCacheEntry{
+			resp:       stored,
+			updatedAt:  now,
+			lastAccess: now,
+		}
+		c.pruneIdleEntriesLocked(now)
+	}
+	c.mu.Unlock()
+}
+
+// lookupCommitDetail 从不可变 LRU 缓存读取克隆后的提交详情响应。
+func (c *gitCache) lookupCommitDetail(key gitCommitDetailKey) (*corev1.GetGitCommitDetailResponse, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, false
+	}
+	return c.commitDetailLRU.get(key)
+}
+
+// storeCommitDetail 将不可变提交详情响应克隆写入有界 LRU 缓存。
+func (c *gitCache) storeCommitDetail(key gitCommitDetailKey, resp *corev1.GetGitCommitDetailResponse) {
+	if resp == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	if c.commitDetailLRU == nil {
+		c.commitDetailLRU = newBoundedProtoLRU[gitCommitDetailKey, *corev1.GetGitCommitDetailResponse](gitCommitImmutableMaxEntries)
+	}
+	c.commitDetailLRU.put(key, resp)
+}
+
+// lookupCommitFileDiff 从不可变 LRU 缓存读取克隆后的历史提交文件 Diff 响应。
+func (c *gitCache) lookupCommitFileDiff(key gitCommitFileDiffKey) (*corev1.GetFileDiffResponse, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, false
+	}
+	return c.commitFileDiffLRU.get(key)
+}
+
+// storeCommitFileDiff 将不可变历史提交文件 Diff 响应克隆写入有界 LRU 缓存。
+func (c *gitCache) storeCommitFileDiff(key gitCommitFileDiffKey, resp *corev1.GetFileDiffResponse) {
+	if resp == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	if c.commitFileDiffLRU == nil {
+		c.commitFileDiffLRU = newBoundedProtoLRU[gitCommitFileDiffKey, *corev1.GetFileDiffResponse](gitCommitImmutableMaxEntries)
+	}
+	c.commitFileDiffLRU.put(key, resp)
+}
+
 // lookupRepoCheck 读取 isGitRepo 正负缓存。
 func (c *gitCache) lookupRepoCheck(root string) (isGit bool, topLevel string, hit bool) {
 	if root == "" {
@@ -437,6 +697,24 @@ func (c *gitCache) invalidateStatusLocked(root string) {
 	if entry := c.statusEntries[root]; entry != nil {
 		entry.dirty = true
 	}
+	c.invalidateCommitHomeLocked(root)
+}
+
+func (c *gitCache) invalidateCommitHomeLocked(root string) {
+	if c.commitHomeGen == nil {
+		c.commitHomeGen = make(map[string]uint64)
+	}
+	c.commitHomeGen[root]++
+	topLevel := ""
+	if rc := c.repoChecks[root]; rc != nil && rc.topLevel != "" && rc.topLevel != root {
+		topLevel = rc.topLevel
+		c.commitHomeGen[topLevel]++
+	}
+	for k := range c.commitHomeEntries {
+		if k.topLevel == root || (topLevel != "" && k.topLevel == topLevel) {
+			delete(c.commitHomeEntries, k)
+		}
+	}
 }
 
 func (c *gitCache) invalidateWorktreeLocked(root string) {
@@ -460,6 +738,27 @@ func (c *gitCache) evictRoot(root string) {
 	delete(c.worktreeEntries, root)
 	delete(c.repoChecks, root)
 	delete(c.rewarmRequested, root)
+	for k := range c.commitHomeEntries {
+		if k.topLevel == root {
+			delete(c.commitHomeEntries, k)
+		}
+	}
+	hasCommitHomeFlight := false
+	for k := range c.commitHomeFlights {
+		if k.topLevel == root {
+			hasCommitHomeFlight = true
+			break
+		}
+	}
+	if !hasCommitHomeFlight {
+		delete(c.commitHomeGen, root)
+	}
+	c.commitDetailLRU.deleteMatching(func(k gitCommitDetailKey) bool {
+		return k.topLevel == root
+	})
+	c.commitFileDiffLRU.deleteMatching(func(k gitCommitFileDiffKey) bool {
+		return k.topLevel == root
+	})
 	if c.statusFlights[root] == nil {
 		delete(c.statusGen, root)
 	}
@@ -578,6 +877,13 @@ func (c *gitCache) pruneIdleEntriesLocked(now time.Time) {
 			}
 		}
 	}
+	if len(c.commitHomeEntries) > gitCacheMaxEntries {
+		for k, v := range c.commitHomeEntries {
+			if c.commitHomeFlights[k] == nil && (v == nil || now.Sub(v.updatedAt) > gitCommitHomeCacheTTL) {
+				delete(c.commitHomeEntries, k)
+			}
+		}
+	}
 }
 
 // close 取消全部后台异步预热协程并清空缓存条目。
@@ -588,6 +894,9 @@ func (c *gitCache) close() {
 	c.rewarmRequested = nil
 	c.statusEntries = nil
 	c.worktreeEntries = nil
+	c.commitHomeEntries = nil
+	c.commitDetailLRU = nil
+	c.commitFileDiffLRU = nil
 	c.repoChecks = nil
 	c.mu.Unlock()
 	if cancel != nil {
@@ -620,12 +929,32 @@ func waitGitWorktreesFlight(ctx context.Context, flight *gitWorktreesFlight) ([]
 	}
 }
 
-func cloneGitStatusResponse(resp *corev1.GetGitStatusResponse) *corev1.GetGitStatusResponse {
-	if resp == nil {
-		return nil
+func waitGitCommitHomeFlight(ctx context.Context, flight *gitCommitHomeFlight) (*corev1.ListGitCommitsResponse, error) {
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			return nil, flight.err
+		}
+		return cloneProtoMessage(flight.resp), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	cloned, _ := proto.Clone(resp).(*corev1.GetGitStatusResponse)
+}
+
+func cloneProtoMessage[T proto.Message](msg T) T {
+	var zero T
+	if any(msg) == nil {
+		return zero
+	}
+	cloned, ok := proto.Clone(msg).(T)
+	if !ok {
+		return zero
+	}
 	return cloned
+}
+
+func cloneGitStatusResponse(resp *corev1.GetGitStatusResponse) *corev1.GetGitStatusResponse {
+	return cloneProtoMessage(resp)
 }
 
 func cloneWorktreeInfos(items []*corev1.WorktreeInfo) []*corev1.WorktreeInfo {
