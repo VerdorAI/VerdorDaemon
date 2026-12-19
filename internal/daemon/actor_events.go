@@ -675,12 +675,22 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 
 		if a.noticeBus != nil {
+			var previewSummary string
+			var errorSummary string
+			switch finalStatus {
+			case corev1.TurnStatus_TURN_STATUS_COMPLETED:
+				previewSummary = buildTurnNotificationPreview(assistantMsg, turnNotificationSummaryMaxRunes)
+			case corev1.TurnStatus_TURN_STATUS_FAILED:
+				errorSummary = sanitizeTurnNotificationError(ev.ErrorMessage, turnNotificationSummaryMaxRunes)
+			}
 			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
-				SessionId:  a.sessionID,
-				Action:     "turn_settled",
-				Title:      a.Title(),
-				TurnStatus: finalStatus,
-				LatestSeq:  seq,
+				SessionId:      a.sessionID,
+				Action:         "turn_settled",
+				Title:          a.Title(),
+				TurnStatus:     finalStatus,
+				LatestSeq:      seq,
+				PreviewSummary: previewSummary,
+				ErrorSummary:   errorSummary,
 			})
 		}
 		if a.onAutomationTurnSettled != nil && turnID != "" {
