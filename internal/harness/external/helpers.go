@@ -277,12 +277,25 @@ func withDefaultTimeout(ctx context.Context, timeout time.Duration) (context.Con
 	return context.WithTimeout(ctx, timeout)
 }
 
-// setProcessEnvKey 返回新切片，在首个匹配位置替换并移除重复键。
+// ensureBaseProcessEnv 确保即将追加或覆写键值的子进程环境变量切片至少以当前进程环境打底，
+// 防止对 nil/空切片直接写入少量键后触发 Go os/exec 整表替换导致 PATH、HOME 等系统环境被清空。
+func ensureBaseProcessEnv(env []string) []string {
+	if len(env) == 0 {
+		return os.Environ()
+	}
+	out := make([]string, len(env))
+	copy(out, env)
+	return out
+}
+
+// setProcessEnvKey 返回新切片，在首个匹配位置替换并移除重复键；
+// 若入参切片为空，先以当前进程环境 os.Environ() 打底，避免子进程因仅含覆写键而丢失 PATH/HOME 等系统环境。
 func setProcessEnvKey(env []string, key, val string) []string {
-	out := make([]string, 0, len(env)+1)
+	base := ensureBaseProcessEnv(env)
+	out := make([]string, 0, len(base)+1)
 	prefix := key + "="
 	replaced := false
-	for _, kv := range env {
+	for _, kv := range base {
 		if !strings.HasPrefix(kv, prefix) {
 			out = append(out, kv)
 		} else if !replaced {
@@ -396,6 +409,10 @@ func commonUserBinDirs() []string {
 		"/opt/homebrew/bin",
 		"/opt/homebrew/sbin",
 		"/usr/local/bin",
+		"/usr/bin",
+		"/bin",
+		"/usr/sbin",
+		"/sbin",
 	)
 	return dirs
 }

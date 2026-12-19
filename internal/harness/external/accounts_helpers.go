@@ -34,6 +34,7 @@ const agyEnvForceFileTokenStorage = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
 func buildAntigravityAccountRuntimeEnv(base []string, account *contracts.ResolvedHarnessAccount) []string {
 	env := applyAccountEnv(base, account)
 	if isManagedNonDefaultAccount(account) {
+		env = ensureBaseProcessEnv(env)
 		gemDir := filepath.Join(strings.TrimSpace(account.IsolatedDir), ".gemini")
 		env = setProcessEnvKey(env, agyEnvForceFileTokenStorage, "1")
 		env = setProcessEnvKey(env, "GEMINI_DIR", gemDir)
@@ -58,7 +59,7 @@ func applyAccountEnv(env []string, account *contracts.ResolvedHarnessAccount) []
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	out := env
+	out := ensureBaseProcessEnv(env)
 	for _, k := range keys {
 		trimmedKey := strings.TrimSpace(k)
 		if trimmedKey == "" {
@@ -74,12 +75,7 @@ func applyAccountEnv(env []string, account *contracts.ResolvedHarnessAccount) []
 // 强制走文件令牌存储（`<IsolatedDir>/.gemini/antigravity-cli/antigravity-oauth-token-unified`），彻底避开系统钥匙串串号；
 // 绝不用于工作期 `agy acp --stdio` 进程（工作进程保持真实 $HOME 并通过 --gemini-dir + AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 隔离）。
 func buildAntigravityShortLivedEnv(base []string, account *contracts.ResolvedHarnessAccount) []string {
-	env := base
-	if len(env) == 0 {
-		env = os.Environ()
-	} else {
-		env = append([]string(nil), env...)
-	}
+	env := ensureBaseProcessEnv(base)
 	if isManagedNonDefaultAccount(account) {
 		isoDir := strings.TrimSpace(account.IsolatedDir)
 		gemDir := filepath.Join(isoDir, ".gemini")

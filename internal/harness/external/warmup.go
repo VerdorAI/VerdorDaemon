@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -97,7 +98,10 @@ func (d *AntigravityDriver) WarmupAccount(
 			ProviderID:    "antigravity",
 			Command:       cmdPath,
 			Args:          wrappedArgs,
-			Env:           applyAccountEnv(mergeProfileEnvSlice(buildProcessEnv(cfg, opts), m.Env), account),
+			Env: buildAntigravityAccountRuntimeEnv(
+				enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfg, opts), m.Env), filepath.Dir(m.EntryCmd)),
+				account,
+			),
 			SessionID:     "warmup-antigravity",
 			WorkspaceRoot: tmpDir,
 			EffectiveCWD:  tmpDir,

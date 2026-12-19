@@ -684,7 +684,7 @@ func (c *ACPAuthCoordinator) resolveAuthLaunchTarget(ctx context.Context, pid st
 			}
 			return authLaunchTarget{}, profDrv, fmt.Errorf("%s 尚未安装或不可用（%s）", profDrv.profile.DisplayName, reason)
 		}
-		env := mergeProfileEnvSlice(buildProcessEnv(cfgEntry, nil), resolved.ExtraEnv)
+		env := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfgEntry, nil), resolved.ExtraEnv), filepath.Dir(resolved.BinaryPath))
 		baseCmd := resolved.AuthBaseCmd
 		if baseCmd == "" {
 			baseCmd = resolved.BinaryPath
@@ -717,11 +717,11 @@ func (c *ACPAuthCoordinator) resolveAuthLaunchTarget(ctx context.Context, pid st
 				acpArgs:        append([]string(nil), m.Args...),
 				authBaseCmd:    m.EntryCmd,
 				authPrefixArgs: deriveAntigravityAuthPrefixArgs(m.Args),
-				env:            mergeProfileEnvSlice(buildProcessEnv(cfgEntry, nil), m.Env),
+				env:            enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfgEntry, nil), m.Env), filepath.Dir(m.EntryCmd)),
 				workDir:        workDir,
 			}, nil, nil
 		}
-		agyEnv := buildProcessEnv(cfgEntry, nil)
+		agyEnv := enrichedProcessEnv(buildProcessEnv(cfgEntry, nil), filepath.Dir(resolved.binaryPath))
 		if strings.TrimSpace(workDir) != "" && strings.TrimSpace(optionValueFromEnvSlice(agyEnv, "GEMINI_DIR")) == "" {
 			agyEnv = setProcessEnvKey(agyEnv, "GEMINI_DIR", filepath.Join(workDir, ".gemini"))
 		}

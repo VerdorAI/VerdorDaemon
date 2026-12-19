@@ -251,13 +251,16 @@ func queryGrokACPQuota(
 	)
 
 	cmd := utility.NewHiddenCommandContext(ctx, target.BinaryPath, target.Args...)
-	var extraEnv []string
+	var extraEnv map[string]string
 	for k, v := range target.ExtraEnv {
-		if strings.TrimSpace(k) != "" {
-			extraEnv = append(extraEnv, k+"="+v)
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			if extraEnv == nil {
+				extraEnv = make(map[string]string, len(target.ExtraEnv))
+			}
+			extraEnv[trimmed] = v
 		}
 	}
-	cmd.Env = enrichedProcessEnv(extraEnv, filepath.Dir(target.BinaryPath))
+	cmd.Env = enrichedProcessEnv(mergeProfileEnvSlice(nil, extraEnv), filepath.Dir(target.BinaryPath))
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

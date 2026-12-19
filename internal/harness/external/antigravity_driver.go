@@ -382,7 +382,8 @@ func (d *AntigravityDriver) openManagedAntigravityACP(
 		args = append(args, extraArgs...)
 	}
 	cmdPath, wrappedArgs := wrapWindowsCmdIfNeeded(manifest.EntryCmd, args)
-	env := buildAntigravityAccountRuntimeEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime)
+	baseEnv := enrichedProcessEnv(mergeProfileEnvSlice(buildProcessEnv(cfg, opts.HarnessOptions), manifest.Env), filepath.Dir(manifest.EntryCmd))
+	env := buildAntigravityAccountRuntimeEnv(baseEnv, opts.AccountRuntime)
 	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
 	poolCfg := resolveHarnessPoolConfig(ctx, deps)
 	skipPermissions := shouldSkipPermissions(cfg, opts.HarnessOptions)
@@ -557,7 +558,8 @@ func prepareAntigravityACPLaunchPlan(
 	mode := mapAgyMode(rawMode)
 	model := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "model"), opts.ModelID, configOption(cfg, "model"))
 	effort := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "effort"), configOption(cfg, "effort"))
-	env := buildAntigravityAccountRuntimeEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime)
+	baseEnv := enrichedProcessEnv(buildProcessEnv(cfg, opts.HarnessOptions), filepath.Dir(binPath))
+	env := buildAntigravityAccountRuntimeEnv(baseEnv, opts.AccountRuntime)
 	accountID := effectiveAccountID(opts.AccountID, opts.AccountRuntime)
 
 	baseLaunchCfg := ACPLaunchConfig{
@@ -714,11 +716,12 @@ func openAntigravityStreamJSON(
 		args = append(args, isoProfile.ExtraStreamArgs...)
 	}
 
+	streamBaseEnv := enrichedProcessEnv(buildProcessEnv(cfg, opts.HarnessOptions), filepath.Dir(binPath))
 	mp, err := sup.StartCommand(context.Background(), supervisor.ProcessSpec{
 		Name:      binPath,
 		Args:      args,
 		Dir:       effectiveCWD,
-		Env:       buildAntigravityAccountRuntimeEnv(buildProcessEnv(cfg, opts.HarnessOptions), opts.AccountRuntime),
+		Env:       buildAntigravityAccountRuntimeEnv(streamBaseEnv, opts.AccountRuntime),
 		Stdin:     stdinR,
 		Stdout:    stdoutW,
 		Stderr:    stderrBuf,

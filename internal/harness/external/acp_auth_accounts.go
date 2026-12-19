@@ -285,12 +285,12 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 	}
 
 	var (
-		binPath  string
-		cliArgs  []string
-		err      error
-		checkDir string
+		binPath    string
+		cliArgs    []string
+		err        error
+		checkDir   string
+		homeEnvKey string
 	)
-	env := buildProcessEnv(cfgEntry, nil)
 
 	switch pid {
 	case "codex":
@@ -302,7 +302,7 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 		if isManagedNonDefaultAccount(account) {
 			checkDir = strings.TrimSpace(account.IsolatedDir)
 			_ = os.MkdirAll(checkDir, 0o700)
-			env = setProcessEnvKey(env, "CODEX_HOME", checkDir)
+			homeEnvKey = "CODEX_HOME"
 		} else if c.cfg != nil && strings.TrimSpace(c.cfg.Paths().HomeDir) != "" {
 			checkDir = filepath.Join(strings.TrimSpace(c.cfg.Paths().HomeDir), ".codex")
 		}
@@ -315,13 +315,16 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 		if isManagedNonDefaultAccount(account) {
 			checkDir = strings.TrimSpace(account.IsolatedDir)
 			_ = os.MkdirAll(checkDir, 0o700)
-			env = setProcessEnvKey(env, "CLAUDE_CONFIG_DIR", checkDir)
+			homeEnvKey = "CLAUDE_CONFIG_DIR"
 		} else if c.cfg != nil && strings.TrimSpace(c.cfg.Paths().HomeDir) != "" {
 			checkDir = filepath.Join(strings.TrimSpace(c.cfg.Paths().HomeDir), ".claude")
 		}
 	}
 
-	env = enrichedProcessEnv(env, filepath.Dir(binPath))
+	env := enrichedProcessEnv(buildProcessEnv(cfgEntry, nil), filepath.Dir(binPath))
+	if homeEnvKey != "" {
+		env = setProcessEnvKey(env, homeEnvKey, checkDir)
+	}
 	env = applyAccountEnv(env, account)
 
 	workDir := ""
