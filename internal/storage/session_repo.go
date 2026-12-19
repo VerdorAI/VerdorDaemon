@@ -93,7 +93,7 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, rec *contracts.SessionR
 	accountID := contracts.NormalizeAccountID(rec.AccountID)
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO sessions (
-	session_id, project_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
+	session_id, project_id, workspace_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
 	control_mode, control_updated_unix_ms, takeover_start_seq, spawned_by_session_id, handover_to_user,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, provider_id, account_id, harness_capabilities_json, config_options_json, external_session_id,
@@ -102,8 +102,8 @@ INSERT INTO sessions (
 	usage_input_tokens, usage_output_tokens, usage_cache_read_tokens, usage_cache_write_tokens, usage_thought_tokens, usage_cost_usd,
 	last_read_seq, pinned, user_renamed, title_source, title_is_preview, compacted_through_seq, compaction_summary, auto_tag_state,
 	created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.ParentSessionID), strings.TrimSpace(rec.ForkedFromSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.SessionID, strings.TrimSpace(rec.ProjectID), strings.TrimSpace(rec.WorkspaceID), strings.TrimSpace(rec.ParentSessionID), strings.TrimSpace(rec.ForkedFromSessionID), int64(rec.SubSessionDepth), strings.TrimSpace(rec.SubSessionState), rec.SpawnPurpose,
 		controlModeDB, rec.ControlUpdatedUnixMs, int64(rec.TakeoverStartSeq), strings.TrimSpace(rec.SpawnedBySessionID), handoverInt,
 		rec.Title, rec.WorkspaceRoot, effectiveCWD, rec.WorktreePath, rec.WorktreeBranch,
 		int32(rec.HarnessKind), providerID, accountID, capsJSON, configOptsJSON, rec.ExternalSessionID,
@@ -662,7 +662,7 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error
 // ==============================
 
 const selectSessionColumns = `SELECT
-	session_id, project_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
+	session_id, project_id, workspace_id, parent_session_id, forked_from_session_id, subsession_depth, subsession_state, spawn_purpose,
 	control_mode, control_updated_unix_ms, takeover_start_seq, spawned_by_session_id, handover_to_user,
 	title, workspace_root, effective_cwd, worktree_path, worktree_branch,
 	harness_kind, provider_id, account_id, harness_capabilities_json, config_options_json, external_session_id,
@@ -737,7 +737,7 @@ func scanSessionRecord(s rowScanner) (*contracts.SessionRecord, error) {
 		compactedThroughSeq int64
 	)
 	err := s.Scan(
-		&rec.SessionID, &rec.ProjectID, &rec.ParentSessionID, &rec.ForkedFromSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
+		&rec.SessionID, &rec.ProjectID, &rec.WorkspaceID, &rec.ParentSessionID, &rec.ForkedFromSessionID, &subDepth, &rec.SubSessionState, &rec.SpawnPurpose,
 		&controlModeDB, &rec.ControlUpdatedUnixMs, &takeoverStartSeq, &rec.SpawnedBySessionID, &handoverInt,
 		&rec.Title, &rec.WorkspaceRoot, &rec.EffectiveCWD, &rec.WorktreePath, &rec.WorktreeBranch,
 		&harnessKind, &rec.ProviderID, &rec.AccountID, &capsJSON, &configOptsJSON, &rec.ExternalSessionID,

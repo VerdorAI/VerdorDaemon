@@ -34,7 +34,11 @@ func TestWorkspacePresetValidationAndSoftReferences(t *testing.T) {
 	ids := []string{" " + id + " "}
 	for _, in := range []contracts.SaveWorkspacePresetInput{
 		{Name: " ", RepoIDs: ids}, {Name: "x\ny", RepoIDs: ids}, {Name: strings.Repeat("界", 65), RepoIDs: ids},
-		{Name: "x"}, {Name: "x", RepoIDs: []string{" "}}, {Name: "x", RepoIDs: []string{id, " " + id}},
+		{Name: "x", Description: "line1\nline2", RepoIDs: ids},
+		{Name: "x", Description: "bad\tcontrol", RepoIDs: ids},
+		{Name: "x", Description: strings.Repeat("描", 201), RepoIDs: ids},
+		{Name: "x", Description: string([]byte{0xff, 0xfe}), RepoIDs: ids},
+		{Name: "x", RepoIDs: []string{" "}}, {Name: "x", RepoIDs: []string{id, " " + id}},
 		{Name: "x", RepoIDs: ids, ExpectedRevision: 1}, {Name: "x", RepoIDs: ids, WorkspaceID: "unknown"},
 	} {
 		if _, err := m.SaveWorkspacePreset(ctx, in); !errors.Is(err, contracts.ErrInvalidArgument) {
@@ -42,8 +46,9 @@ func TestWorkspacePresetValidationAndSoftReferences(t *testing.T) {
 		}
 	}
 	name := strings.Repeat("界", 63) + "Ä"
-	p, err := m.SaveWorkspacePreset(ctx, contracts.SaveWorkspacePresetInput{Name: " " + name + " ", RepoIDs: ids})
-	if err != nil || p.Name != name || p.WorkspaceID == "" || p.Revision != 1 || p.RepoIDs[0] != id {
+	desc := strings.Repeat("描", 200)
+	p, err := m.SaveWorkspacePreset(ctx, contracts.SaveWorkspacePresetInput{Name: " " + name + " ", Description: " " + desc + " ", Pinned: true, RepoIDs: ids})
+	if err != nil || p.Name != name || p.Description != desc || !p.Pinned || p.WorkspaceID == "" || p.Revision != 1 || p.RepoIDs[0] != id {
 		t.Fatalf("create: %+v %v", p, err)
 	}
 	if _, err = m.SaveWorkspacePreset(ctx, contracts.SaveWorkspacePresetInput{Name: strings.ToLower(name), RepoIDs: ids}); !errors.Is(err, contracts.ErrWorkspacePresetNameTaken) {
@@ -75,6 +80,18 @@ func TestWorkspacePresetValidationAndSoftReferences(t *testing.T) {
 	in.RepoIDs = []string{replacement}
 	if got, err := m.SaveWorkspacePreset(ctx, in); err != nil || got.Revision != 2 || got.RepoIDs[0] != replacement {
 		t.Fatalf("repair: %+v %v", got, err)
+	}
+	// 允许移除最后一个项目成为空草稿工作区，并独立创建 0 成员草稿。
+	if emptied, err := m.SaveWorkspacePreset(ctx, contracts.SaveWorkspacePresetInput{
+		WorkspaceID: p.WorkspaceID, ExpectedRevision: 2, Name: "repair", Description: "清空成员", Pinned: false, RepoIDs: nil,
+	}); err != nil || emptied.Revision != 3 || len(emptied.RepoIDs) != 0 || emptied.Description != "清空成员" || emptied.Pinned {
+		t.Fatalf("empty existing preset: %+v %v", emptied, err)
+	}
+	draft, err := m.SaveWorkspacePreset(ctx, contracts.SaveWorkspacePresetInput{
+		Name: "blank-draft", Description: "  草稿说明  ", Pinned: true,
+	})
+	if err != nil || draft.WorkspaceID == "" || draft.Revision != 1 || len(draft.RepoIDs) != 0 || draft.Description != "草稿说明" || !draft.Pinned {
+		t.Fatalf("create empty draft: %+v %v", draft, err)
 	}
 }
 

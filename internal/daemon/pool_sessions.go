@@ -577,6 +577,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	rec := &contracts.SessionRecord{
 		SessionID:            sessionID,
 		ProjectID:            wsCtx.projectID,
+		WorkspaceID:          strings.TrimSpace(req.GetWorkspaceId()),
 		ParentSessionID:      parentID,
 		SubSessionDepth:      subDepth,
 		SubSessionState:      subState,
@@ -1845,6 +1846,7 @@ func (p *DaemonCorePool) ForkSession(ctx context.Context, req *corev1.ForkSessio
 	newRec := &contracts.SessionRecord{
 		SessionID:           newSessionID,
 		ProjectID:           sourceRec.ProjectID,
+		WorkspaceID:         sourceRec.WorkspaceID,
 		ParentSessionID:     "",
 		ForkedFromSessionID: sourceID,
 		SubSessionDepth:     0,

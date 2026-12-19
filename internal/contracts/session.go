@@ -173,6 +173,7 @@ type SessionRecord struct {
 	ArchivedUnixMs           int64                         // 归档时间戳（毫秒），0 表示未归档
 	SessionID                string                        // 会话全局唯一标识符
 	ProjectID                string                        // 关联的虚拟项目 ID（存量单仓会话为空字符串）
+	WorkspaceID              string                        // 建会时记录的来源工作区 ID（空表示未通过工作区创建，删除工作区不级联清除）
 	ParentSessionID          string                        // 发起派生的顶层父会话 ID（顶层会话为空字符串）
 	ForkedFromSessionID      string                        // 原生分叉来源的源会话 ID（非分叉会话为空字符串）
 	SubSessionDepth          uint32                        // 会话派生深度（0=顶层会话，1=SubSession）
@@ -256,6 +257,7 @@ func (r *SessionRecord) ToSummary() *corev1.SessionSummary {
 		UndoCount:                r.UndoCount,
 		RedoCount:                r.RedoCount,
 		ProjectId:                r.ProjectID,
+		WorkspaceId:              r.WorkspaceID,
 		ParentSessionId:          r.ParentSessionID,
 		ForkedFromSessionId:      r.ForkedFromSessionID,
 		SubsessionDepth:          r.SubSessionDepth,

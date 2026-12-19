@@ -55,6 +55,9 @@ func (m *Manager) AddWorkspaceToSession(ctx context.Context, in contracts.AddWor
 		if err != nil {
 			return err
 		}
+		if len(preset.RepoIDs) == 0 {
+			return fmt.Errorf("%w: workspace preset %q has no projects", contracts.ErrPreconditionFailed, preset.WorkspaceID)
+		}
 		details, err := m.GetProject(ctx, rec.ProjectID)
 		if err != nil {
 			return err

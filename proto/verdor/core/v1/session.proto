@@ -217,6 +217,7 @@ message SessionSummary {
   ContinuationPhase continuation_state = 43;
   string account_id = 44;
   string account_label = 45;
+  string workspace_id = 46;
 }
 
 message CreateSessionRequest {
@@ -238,6 +239,7 @@ message CreateSessionRequest {
   string provider_id = 16;
   bool title_is_preview = 17;
   string account_id = 18;
+  string workspace_id = 19;
 }
 
 message CreateSessionResponse {
@@ -337,6 +339,20 @@ message SessionRecap {
   repeated string done = 5;
   repeated string next = 6;
   repeated string blockers = 7;
+  // 「下一步推荐」可直接作为用户消息发送的后续建议短句（最多 3 条）。
+  repeated string next_actions = 8;
+  // 本轮对话结束后实际生效的已有标签增删审计（用于前端轻反馈与撤回）。
+  repeated SessionRecapTagChange applied_tag_changes = 9;
+}
+
+message SessionRecapTagChange {
+  string tag_id = 1;
+  string name = 2;
+  string icon = 3;
+  string color_token = 4;
+  // 变更动作：仅允许 "add" 或 "remove"。
+  string action = 5;
+  string reason = 6;
 }
 
 message ClearSessionRecapRequest {

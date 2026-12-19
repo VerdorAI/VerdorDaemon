@@ -34,8 +34,12 @@ func (s *ProjectServer) SaveWorkspacePreset(ctx context.Context, req *corev1.Sav
 		return nil, status.Error(codes.Unimplemented, "workspace presets unavailable")
 	}
 	preset, err := pm.SaveWorkspacePreset(ctx, contracts.SaveWorkspacePresetInput{
-		WorkspaceID: req.GetWorkspaceId(), ExpectedRevision: req.GetExpectedRevision(),
-		Name: req.GetName(), RepoIDs: req.GetRepoIds(),
+		WorkspaceID:      req.GetWorkspaceId(),
+		ExpectedRevision: req.GetExpectedRevision(),
+		Name:             req.GetName(),
+		Description:      req.GetDescription(),
+		Pinned:           req.GetPinned(),
+		RepoIDs:          req.GetRepoIds(),
 	})
 	if err != nil {
 		return nil, mapDomainError(err)
@@ -89,7 +93,13 @@ func (s *ProjectServer) AddWorkspaceToSession(ctx context.Context, req *corev1.A
 
 func presetProto(p *contracts.WorkspacePresetRecord) *corev1.WorkspacePreset {
 	return &corev1.WorkspacePreset{
-		WorkspaceId: p.WorkspaceID, Name: p.Name, Revision: p.Revision,
-		RepoIds: append([]string(nil), p.RepoIDs...), CreatedUnixMs: p.CreatedUnixMs, UpdatedUnixMs: p.UpdatedUnixMs,
+		WorkspaceId:   p.WorkspaceID,
+		Name:          p.Name,
+		Description:   p.Description,
+		Pinned:        p.Pinned,
+		Revision:      p.Revision,
+		RepoIds:       append([]string(nil), p.RepoIDs...),
+		CreatedUnixMs: p.CreatedUnixMs,
+		UpdatedUnixMs: p.UpdatedUnixMs,
 	}
 }

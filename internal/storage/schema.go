@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS workspace_presets (
 	workspace_id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
 	name_key TEXT NOT NULL UNIQUE,
+	description TEXT NOT NULL DEFAULT '',
+	pinned INTEGER NOT NULL DEFAULT 0,
 	revision INTEGER NOT NULL,
 	created_unix_ms INTEGER NOT NULL,
 	updated_unix_ms INTEGER NOT NULL
@@ -919,6 +921,33 @@ DROP TABLE usage_quota_cache;
 ALTER TABLE usage_quota_cache_v27 RENAME TO usage_quota_cache;`); err != nil {
 					return fmt.Errorf("rebuild usage_quota_cache_v27: %w", err)
 				}
+			}
+			return nil
+		},
+	},
+	{
+		version: 28,
+		name:    "workspace_canvas_metadata_and_session_link",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			cols := []struct {
+				table string
+				col   string
+				ddl   string
+			}{
+				{"workspace_presets", "description", `ALTER TABLE workspace_presets ADD COLUMN description TEXT NOT NULL DEFAULT '';`},
+				{"workspace_presets", "pinned", `ALTER TABLE workspace_presets ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;`},
+				{"sessions", "workspace_id", `ALTER TABLE sessions ADD COLUMN workspace_id TEXT NOT NULL DEFAULT '';`},
+			}
+			for _, c := range cols {
+				if err := ensureTableColumn(ctx, tx, c.table, c.col, c.ddl); err != nil {
+					return err
+				}
+			}
+			// 严禁对外键约束 sessions.workspace_id -> workspace_presets，确保删除工作区绝不级联删除会话。
+			if _, err := tx.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id
+	ON sessions(workspace_id, updated_unix_ms DESC);`); err != nil {
+				return fmt.Errorf("create idx_sessions_workspace_id: %w", err)
 			}
 			return nil
 		},

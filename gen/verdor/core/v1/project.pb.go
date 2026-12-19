@@ -79,6 +79,8 @@ type WorkspacePreset struct {
 	Revision      uint64                 `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
 	CreatedUnixMs int64                  `protobuf:"varint,5,opt,name=created_unix_ms,json=createdUnixMs,proto3" json:"created_unix_ms,omitempty"`
 	UpdatedUnixMs int64                  `protobuf:"varint,6,opt,name=updated_unix_ms,json=updatedUnixMs,proto3" json:"updated_unix_ms,omitempty"`
+	Description   string                 `protobuf:"bytes,7,opt,name=description,proto3" json:"description,omitempty"`
+	Pinned        bool                   `protobuf:"varint,8,opt,name=pinned,proto3" json:"pinned,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -153,6 +155,20 @@ func (x *WorkspacePreset) GetUpdatedUnixMs() int64 {
 		return x.UpdatedUnixMs
 	}
 	return 0
+}
+
+func (x *WorkspacePreset) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *WorkspacePreset) GetPinned() bool {
+	if x != nil {
+		return x.Pinned
+	}
+	return false
 }
 
 type ListWorkspacePresetsRequest struct {
@@ -242,6 +258,8 @@ type SaveWorkspacePresetRequest struct {
 	ExpectedRevision uint64   `protobuf:"varint,2,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
 	Name             string   `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
 	RepoIds          []string `protobuf:"bytes,4,rep,name=repo_ids,json=repoIds,proto3" json:"repo_ids,omitempty"`
+	Description      string   `protobuf:"bytes,5,opt,name=description,proto3" json:"description,omitempty"`
+	Pinned           bool     `protobuf:"varint,6,opt,name=pinned,proto3" json:"pinned,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -302,6 +320,20 @@ func (x *SaveWorkspacePresetRequest) GetRepoIds() []string {
 		return x.RepoIds
 	}
 	return nil
+}
+
+func (x *SaveWorkspacePresetRequest) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *SaveWorkspacePresetRequest) GetPinned() bool {
+	if x != nil {
+		return x.Pinned
+	}
+	return false
 }
 
 type SaveWorkspacePresetResponse struct {
@@ -2680,22 +2712,26 @@ var File_verdor_core_v1_project_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_project_proto_rawDesc = "" +
 	"\n" +
-	"\x1cverdor/core/v1/project.proto\x12\x0everdor.core.v1\"\xcf\x01\n" +
+	"\x1cverdor/core/v1/project.proto\x12\x0everdor.core.v1\"\x89\x02\n" +
 	"\x0fWorkspacePreset\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x19\n" +
 	"\brepo_ids\x18\x03 \x03(\tR\arepoIds\x12\x1a\n" +
 	"\brevision\x18\x04 \x01(\x04R\brevision\x12&\n" +
 	"\x0fcreated_unix_ms\x18\x05 \x01(\x03R\rcreatedUnixMs\x12&\n" +
-	"\x0fupdated_unix_ms\x18\x06 \x01(\x03R\rupdatedUnixMs\"\x1d\n" +
+	"\x0fupdated_unix_ms\x18\x06 \x01(\x03R\rupdatedUnixMs\x12 \n" +
+	"\vdescription\x18\a \x01(\tR\vdescription\x12\x16\n" +
+	"\x06pinned\x18\b \x01(\bR\x06pinned\"\x1d\n" +
 	"\x1bListWorkspacePresetsRequest\"Y\n" +
 	"\x1cListWorkspacePresetsResponse\x129\n" +
-	"\apresets\x18\x01 \x03(\v2\x1f.verdor.core.v1.WorkspacePresetR\apresets\"\x9b\x01\n" +
+	"\apresets\x18\x01 \x03(\v2\x1f.verdor.core.v1.WorkspacePresetR\apresets\"\xd5\x01\n" +
 	"\x1aSaveWorkspacePresetRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12+\n" +
 	"\x11expected_revision\x18\x02 \x01(\x04R\x10expectedRevision\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x19\n" +
-	"\brepo_ids\x18\x04 \x03(\tR\arepoIds\"V\n" +
+	"\brepo_ids\x18\x04 \x03(\tR\arepoIds\x12 \n" +
+	"\vdescription\x18\x05 \x01(\tR\vdescription\x12\x16\n" +
+	"\x06pinned\x18\x06 \x01(\bR\x06pinned\"V\n" +
 	"\x1bSaveWorkspacePresetResponse\x127\n" +
 	"\x06preset\x18\x01 \x01(\v2\x1f.verdor.core.v1.WorkspacePresetR\x06preset\"n\n" +
 	"\x1cDeleteWorkspacePresetRequest\x12!\n" +

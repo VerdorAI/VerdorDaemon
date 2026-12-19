@@ -343,3 +343,21 @@ func TestAddWorkspaceToSessionCompensation(t *testing.T) {
 		})
 	}
 }
+
+func TestAddWorkspaceToSessionRejectsEmptyPreset(t *testing.T) {
+	env, _, in := setupWorkspaceAdd(t)
+	ctx := t.Context()
+	draft, err := env.mgr.SaveWorkspacePreset(ctx, contracts.SaveWorkspacePresetInput{
+		Name:        "empty-draft",
+		Description: "尚未挂载任何项目的草稿",
+		Pinned:      true,
+	})
+	if err != nil {
+		t.Fatalf("SaveWorkspacePreset empty draft failed: %v", err)
+	}
+	in.WorkspaceID = draft.WorkspaceID
+	in.ExpectedRevision = draft.Revision
+	if _, err := env.mgr.AddWorkspaceToSession(ctx, in); !errors.Is(err, contracts.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed for empty workspace preset, got %v", err)
+	}
+}

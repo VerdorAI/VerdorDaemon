@@ -66,11 +66,19 @@ func TestWorkspacePresetUpgradeRestartAndRollback(t *testing.T) {
 	if _, err = save("1", "ALPHA", 2, "b"); !errors.Is(err, contracts.ErrWorkspacePresetNameTaken) {
 		t.Fatal(err)
 	}
-	if _, err = save("1", "empty", 2); !errors.Is(err, contracts.ErrInvalidArgument) {
-		t.Fatal(err)
-	}
 	if _, err = save("1", "duplicate", 2, "a", "a"); !errors.Is(err, contracts.ErrInvalidArgument) {
 		t.Fatal(err)
+	}
+	// 验证空成员草稿工作区可持久化并被读取。
+	draft, err := save("3", "draft-empty", 0)
+	if err != nil || len(draft.RepoIDs) != 0 || draft.Revision != 1 {
+		t.Fatalf("empty draft save: %+v %v", draft, err)
+	}
+	if got, err := s.GetWorkspacePreset(ctx, "3"); err != nil || !reflect.DeepEqual(got, draft) {
+		t.Fatalf("empty draft get: %+v %v", got, err)
+	}
+	if ok, err := s.DeleteWorkspacePreset(ctx, "3", 1); err != nil || !ok {
+		t.Fatalf("empty draft delete: %v %v", ok, err)
 	}
 	exec(`CREATE TEMP TRIGGER interrupt_member BEFORE INSERT ON workspace_preset_members WHEN NEW.sort_order=1 BEGIN SELECT RAISE(ABORT,'interrupted'); END;`)
 	if _, err = save("1", "changed", 2, "a", "b"); err == nil {

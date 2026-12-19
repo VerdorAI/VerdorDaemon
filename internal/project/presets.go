@@ -29,7 +29,7 @@ func (m *Manager) ListWorkspacePresets(ctx context.Context) ([]*contracts.Worksp
 	return store.ListWorkspacePresets(ctx)
 }
 
-// SaveWorkspacePreset 新建或按期望版本替换预设；与注销登记、批量加入互斥。
+// SaveWorkspacePreset 新建或按期望版本替换预设（允许空成员草稿）；与注销登记、批量加入互斥。
 func (m *Manager) SaveWorkspacePreset(ctx context.Context, in contracts.SaveWorkspacePresetInput) (*contracts.WorkspacePresetRecord, error) {
 	store, err := m.workspacePresetStore()
 	if err != nil {
@@ -43,8 +43,9 @@ func (m *Manager) SaveWorkspacePreset(ctx context.Context, in contracts.SaveWork
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return nil, fmt.Errorf("%w: name must contain 1–64 Unicode characters without control characters", contracts.ErrInvalidArgument)
 	}
-	if len(in.RepoIDs) == 0 {
-		return nil, fmt.Errorf("%w: repo_ids is required", contracts.ErrInvalidArgument)
+	description := strings.TrimSpace(in.Description)
+	if !utf8.ValidString(description) || utf8.RuneCountInString(description) > 200 || strings.IndexFunc(description, unicode.IsControl) >= 0 {
+		return nil, fmt.Errorf("%w: description must contain at most 200 Unicode characters without control characters", contracts.ErrInvalidArgument)
 	}
 	ids := make([]string, len(in.RepoIDs))
 	seen := make(map[string]bool, len(ids))
@@ -61,7 +62,14 @@ func (m *Manager) SaveWorkspacePreset(ctx context.Context, in contracts.SaveWork
 	if id == "" {
 		id = m.newID()
 	}
-	return store.SaveWorkspacePreset(ctx, contracts.WorkspacePresetRecord{WorkspaceID: id, Name: name, RepoIDs: ids, UpdatedUnixMs: m.now().UnixMilli()}, in.ExpectedRevision)
+	return store.SaveWorkspacePreset(ctx, contracts.WorkspacePresetRecord{
+		WorkspaceID:   id,
+		Name:          name,
+		Description:   description,
+		Pinned:        in.Pinned,
+		RepoIDs:       ids,
+		UpdatedUnixMs: m.now().UnixMilli(),
+	}, in.ExpectedRevision)
 }
 
 // DeleteWorkspacePreset 仅删除匹配版本；已不存在时返回 false。

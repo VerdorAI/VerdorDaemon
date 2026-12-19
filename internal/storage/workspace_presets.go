@@ -31,8 +31,8 @@ func (s *SQLiteStore) GetWorkspacePreset(ctx context.Context, id string) (*contr
 }
 
 func (s *SQLiteStore) queryWorkspacePresets(ctx context.Context, id string) ([]*contracts.WorkspacePresetRecord, error) {
-	query := `SELECT p.workspace_id,p.name,p.revision,p.created_unix_ms,p.updated_unix_ms,m.repo_id
- FROM workspace_presets p JOIN workspace_preset_members m ON p.workspace_id=m.workspace_id`
+	query := `SELECT p.workspace_id,p.name,p.description,p.pinned,p.revision,p.created_unix_ms,p.updated_unix_ms,m.repo_id
+ FROM workspace_presets p LEFT JOIN workspace_preset_members m ON p.workspace_id=m.workspace_id`
 	var args []any
 	if id != "" {
 		query += " WHERE p.workspace_id=?"
@@ -47,23 +47,37 @@ func (s *SQLiteStore) queryWorkspacePresets(ctx context.Context, id string) ([]*
 	var current *contracts.WorkspacePresetRecord
 	for rows.Next() {
 		var rec contracts.WorkspacePresetRecord
-		var repoID string
-		if err := rows.Scan(&rec.WorkspaceID, &rec.Name, &rec.Revision, &rec.CreatedUnixMs, &rec.UpdatedUnixMs, &repoID); err != nil {
+		var pinnedInt int
+		var repoID sql.NullString
+		if err := rows.Scan(&rec.WorkspaceID, &rec.Name, &rec.Description, &pinnedInt, &rec.Revision, &rec.CreatedUnixMs, &rec.UpdatedUnixMs, &repoID); err != nil {
 			return nil, err
 		}
+		rec.Pinned = pinnedInt != 0
 		if current == nil || current.WorkspaceID != rec.WorkspaceID {
+			rec.RepoIDs = []string{}
 			current = &rec
 			records = append(records, current)
 		}
-		current.RepoIDs = append(current.RepoIDs, repoID)
+		if repoID.Valid {
+			current.RepoIDs = append(current.RepoIDs, repoID.String)
+		}
 	}
 	return records, rows.Err()
 }
 
-// SaveWorkspacePreset 在单写者事务内比较版本并原子替换名称与有序成员。
+// SaveWorkspacePreset 在单写者事务内比较版本并原子替换名称、描述、置顶态与有序成员（允许 0 成员空草稿）。
 func (s *SQLiteStore) SaveWorkspacePreset(ctx context.Context, rec contracts.WorkspacePresetRecord, expectedRevision uint64) (*contracts.WorkspacePresetRecord, error) {
-	if rec.WorkspaceID == "" || len(rec.RepoIDs) == 0 || rec.Name == "" {
+	if rec.WorkspaceID == "" || rec.Name == "" {
 		return nil, contracts.ErrInvalidArgument
+	}
+	if rec.RepoIDs == nil {
+		rec.RepoIDs = []string{}
+	} else {
+		rec.RepoIDs = append([]string{}, rec.RepoIDs...)
+	}
+	pinnedInt := 0
+	if rec.Pinned {
+		pinnedInt = 1
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -76,14 +90,14 @@ func (s *SQLiteStore) SaveWorkspacePreset(ctx context.Context, rec contracts.Wor
 	if expectedRevision == 0 {
 		rec.CreatedUnixMs = rec.UpdatedUnixMs
 		rec.Revision = 1
-		_, err = tx.ExecContext(ctx, `INSERT INTO workspace_presets(workspace_id,name,name_key,revision,created_unix_ms,updated_unix_ms)
- VALUES(?,?,?,1,?,?)`, rec.WorkspaceID, rec.Name, key, rec.CreatedUnixMs, rec.UpdatedUnixMs)
+		_, err = tx.ExecContext(ctx, `INSERT INTO workspace_presets(workspace_id,name,name_key,description,pinned,revision,created_unix_ms,updated_unix_ms)
+ VALUES(?,?,?,?,?,1,?,?)`, rec.WorkspaceID, rec.Name, key, rec.Description, pinnedInt, rec.CreatedUnixMs, rec.UpdatedUnixMs)
 	} else {
 		if err = checkPresetRevision(ctx, tx, rec.WorkspaceID, expectedRevision); err != nil {
 			return nil, err
 		}
-		err = tx.QueryRowContext(ctx, `UPDATE workspace_presets SET name=?,name_key=?,revision=revision+1,updated_unix_ms=?
- WHERE workspace_id=? RETURNING revision,created_unix_ms`, rec.Name, key, rec.UpdatedUnixMs, rec.WorkspaceID).Scan(&rec.Revision, &rec.CreatedUnixMs)
+		err = tx.QueryRowContext(ctx, `UPDATE workspace_presets SET name=?,name_key=?,description=?,pinned=?,revision=revision+1,updated_unix_ms=?
+ WHERE workspace_id=? RETURNING revision,created_unix_ms`, rec.Name, key, rec.Description, pinnedInt, rec.UpdatedUnixMs, rec.WorkspaceID).Scan(&rec.Revision, &rec.CreatedUnixMs)
 	}
 	if err != nil {
 		if isUniqueConstraintError(err) && strings.Contains(err.Error(), "workspace_presets.name_key") {

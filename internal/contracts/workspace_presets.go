@@ -16,6 +16,8 @@ var (
 type WorkspacePresetRecord struct {
 	WorkspaceID   string
 	Name          string
+	Description   string
+	Pinned        bool
 	RepoIDs       []string
 	Revision      uint64
 	CreatedUnixMs int64
@@ -26,6 +28,8 @@ type WorkspacePresetRecord struct {
 type SaveWorkspacePresetInput struct {
 	WorkspaceID      string
 	Name             string
+	Description      string
+	Pinned           bool
 	RepoIDs          []string
 	ExpectedRevision uint64
 }
