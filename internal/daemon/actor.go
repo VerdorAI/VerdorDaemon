@@ -12,6 +12,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -23,6 +24,10 @@ type SessionActorConfig struct {
 	Session                       *contracts.SessionRecord                                                                                                                                  // 会话初始元数据快照（构造时会拷贝一份由 Actor 独占维护）
 	Harness                       contracts.HarnessSession                                                                                                                                  // 关联的 Harness 执行会话；允许为 nil（此时 Turn/Steer/FollowUp 返回前置条件失败）
 	Store                         contracts.Store                                                                                                                                           // SQLite 持久化接口；为 nil 时仅更新内存状态与环形缓冲
+	Config                        contracts.ConfigManager                                                                                                                                   // 可选全局配置管理器，供运行时上下文校准读取最新 models.json（design/0069）
+	ModelCatalog                  *modelcatalog.Catalog                                                                                                                                     // 可选模型目录缓存，用于五级权威上下文上限校准（design/0069）
+	LookupNativeModelContext      modelcatalog.NativeContextLookupFunc                                                                                                                      // 可选原生模型上下文查询回调（Codex config.toml / Pi models.json）
+	OnUnmatchedModel              modelcatalog.UnmatchedQueryObserver                                                                                                                       // 可选未识别模型观察回调，记录近期未命中上下文查询
 	Approvals                     *ApprovalBroker                                                                                                                                           // 跨端审批仲裁器；为 nil 时 ResolveApproval 返回前置条件失败
 	NoticeBus                     *NoticeBus                                                                                                                                                // 全局通知总线；为 nil 时跳过全局会话及审批通知广播
 	CallbackBus                   *CallbackBus                                                                                                                                              // 纯内存瞬时回调总线；为 nil 时跳过 CallbackService 实时进度扇出
@@ -81,6 +86,10 @@ type SessionActor struct {
 	subscriberBufSize int           // 单订阅者缓冲队列容量
 
 	store                         contracts.Store                                                                                 // SQLite 持久化契约
+	config                        contracts.ConfigManager                                                                         // 全局配置管理器（用于读取最新 models.json 校准上下文上限）
+	modelCatalog                  *modelcatalog.Catalog                                                                           // 模型目录缓存（用于四引擎五级上下文上限校准）
+	lookupNativeModelContext      modelcatalog.NativeContextLookupFunc                                                            // 原生配置上下文查询回调（Codex config.toml / Pi models.json）
+	onUnmatchedModel              modelcatalog.UnmatchedQueryObserver                                                             // 未识别模型上下文观察回调
 	approvals                     *ApprovalBroker                                                                                 // 工具审批仲裁器
 	noticeBus                     *NoticeBus                                                                                      // 全局通知总线
 	callbackBus                   *CallbackBus                                                                                    // 纯内存瞬时回调总线（绝不落盘）
@@ -329,6 +338,10 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		heartbeatInterval:             hb,
 		subscriberBufSize:             subBuf,
 		store:                         cfg.Store,
+		config:                        cfg.Config,
+		modelCatalog:                  cfg.ModelCatalog,
+		lookupNativeModelContext:      cfg.LookupNativeModelContext,
+		onUnmatchedModel:              cfg.OnUnmatchedModel,
 		approvals:                     cfg.Approvals,
 		noticeBus:                     cfg.NoticeBus,
 		callbackBus:                   cfg.CallbackBus,

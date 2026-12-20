@@ -74,17 +74,31 @@ func (d *Driver) ResolveContinuationTarget(
 	}
 	displayLabel := fmt.Sprintf("%s · %s", providerLabel, accountAlias)
 
+	specRes := resolveEffectiveModelSpec(ctx, cfgMgr, d.modelCatalog, target.ProviderID, target.ModelID)
+
 	var ctxWindow uint64
 	var reservedOutput uint64 = 4096
 	supportsImage := false
+	if specRes.Matched && specRes.ContextWindow > 0 {
+		ctxWindow = specRes.ContextWindow
+	} else if target.Model != nil && target.Model.ContextWindow > 0 {
+		ctxWindow = target.Model.ContextWindow
+	}
+	if target.Model != nil && target.Model.MaxTokens > 0 {
+		reservedOutput = target.Model.MaxTokens
+	} else if specRes.Matched && specRes.MaxTokens > 0 {
+		reservedOutput = specRes.MaxTokens
+	}
 	if target.Model != nil {
-		if target.Model.ContextWindow > 0 {
-			ctxWindow = uint64(target.Model.ContextWindow)
-		}
-		if target.Model.MaxTokens > 0 {
-			reservedOutput = uint64(target.Model.MaxTokens)
-		}
 		for _, mod := range target.Model.Input {
+			if strings.EqualFold(strings.TrimSpace(mod), "image") {
+				supportsImage = true
+				break
+			}
+		}
+	}
+	if !supportsImage && specRes.Model != nil {
+		for _, mod := range specRes.Model.GetInput() {
 			if strings.EqualFold(strings.TrimSpace(mod), "image") {
 				supportsImage = true
 				break

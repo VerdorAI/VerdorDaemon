@@ -50,6 +50,10 @@ const (
 	ConfigService_SetDefaultHarnessAccount_FullMethodName      = "/verdor.core.v1.ConfigService/SetDefaultHarnessAccount"
 	ConfigService_GetHarnessThirdPartyModels_FullMethodName    = "/verdor.core.v1.ConfigService/GetHarnessThirdPartyModels"
 	ConfigService_SaveHarnessThirdPartyModels_FullMethodName   = "/verdor.core.v1.ConfigService/SaveHarnessThirdPartyModels"
+	ConfigService_SearchModelCatalog_FullMethodName            = "/verdor.core.v1.ConfigService/SearchModelCatalog"
+	ConfigService_ListModelRegistryOverview_FullMethodName     = "/verdor.core.v1.ConfigService/ListModelRegistryOverview"
+	ConfigService_UpsertModelCatalogBinding_FullMethodName     = "/verdor.core.v1.ConfigService/UpsertModelCatalogBinding"
+	ConfigService_DeleteModelCatalogBinding_FullMethodName     = "/verdor.core.v1.ConfigService/DeleteModelCatalogBinding"
 )
 
 // ConfigServiceClient is the client API for ConfigService service.
@@ -89,6 +93,10 @@ type ConfigServiceClient interface {
 	SetDefaultHarnessAccount(ctx context.Context, in *SetDefaultHarnessAccountRequest, opts ...grpc.CallOption) (*SetDefaultHarnessAccountResponse, error)
 	GetHarnessThirdPartyModels(ctx context.Context, in *GetHarnessThirdPartyModelsRequest, opts ...grpc.CallOption) (*GetHarnessThirdPartyModelsResponse, error)
 	SaveHarnessThirdPartyModels(ctx context.Context, in *SaveHarnessThirdPartyModelsRequest, opts ...grpc.CallOption) (*SaveHarnessThirdPartyModelsResponse, error)
+	SearchModelCatalog(ctx context.Context, in *SearchModelCatalogRequest, opts ...grpc.CallOption) (*SearchModelCatalogResponse, error)
+	ListModelRegistryOverview(ctx context.Context, in *ListModelRegistryOverviewRequest, opts ...grpc.CallOption) (*ListModelRegistryOverviewResponse, error)
+	UpsertModelCatalogBinding(ctx context.Context, in *UpsertModelCatalogBindingRequest, opts ...grpc.CallOption) (*UpsertModelCatalogBindingResponse, error)
+	DeleteModelCatalogBinding(ctx context.Context, in *DeleteModelCatalogBindingRequest, opts ...grpc.CallOption) (*DeleteModelCatalogBindingResponse, error)
 }
 
 type configServiceClient struct {
@@ -409,6 +417,46 @@ func (c *configServiceClient) SaveHarnessThirdPartyModels(ctx context.Context, i
 	return out, nil
 }
 
+func (c *configServiceClient) SearchModelCatalog(ctx context.Context, in *SearchModelCatalogRequest, opts ...grpc.CallOption) (*SearchModelCatalogResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SearchModelCatalogResponse)
+	err := c.cc.Invoke(ctx, ConfigService_SearchModelCatalog_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) ListModelRegistryOverview(ctx context.Context, in *ListModelRegistryOverviewRequest, opts ...grpc.CallOption) (*ListModelRegistryOverviewResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListModelRegistryOverviewResponse)
+	err := c.cc.Invoke(ctx, ConfigService_ListModelRegistryOverview_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) UpsertModelCatalogBinding(ctx context.Context, in *UpsertModelCatalogBindingRequest, opts ...grpc.CallOption) (*UpsertModelCatalogBindingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpsertModelCatalogBindingResponse)
+	err := c.cc.Invoke(ctx, ConfigService_UpsertModelCatalogBinding_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) DeleteModelCatalogBinding(ctx context.Context, in *DeleteModelCatalogBindingRequest, opts ...grpc.CallOption) (*DeleteModelCatalogBindingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteModelCatalogBindingResponse)
+	err := c.cc.Invoke(ctx, ConfigService_DeleteModelCatalogBinding_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ConfigServiceServer is the server API for ConfigService service.
 // All implementations must embed UnimplementedConfigServiceServer
 // for forward compatibility.
@@ -446,6 +494,10 @@ type ConfigServiceServer interface {
 	SetDefaultHarnessAccount(context.Context, *SetDefaultHarnessAccountRequest) (*SetDefaultHarnessAccountResponse, error)
 	GetHarnessThirdPartyModels(context.Context, *GetHarnessThirdPartyModelsRequest) (*GetHarnessThirdPartyModelsResponse, error)
 	SaveHarnessThirdPartyModels(context.Context, *SaveHarnessThirdPartyModelsRequest) (*SaveHarnessThirdPartyModelsResponse, error)
+	SearchModelCatalog(context.Context, *SearchModelCatalogRequest) (*SearchModelCatalogResponse, error)
+	ListModelRegistryOverview(context.Context, *ListModelRegistryOverviewRequest) (*ListModelRegistryOverviewResponse, error)
+	UpsertModelCatalogBinding(context.Context, *UpsertModelCatalogBindingRequest) (*UpsertModelCatalogBindingResponse, error)
+	DeleteModelCatalogBinding(context.Context, *DeleteModelCatalogBindingRequest) (*DeleteModelCatalogBindingResponse, error)
 	mustEmbedUnimplementedConfigServiceServer()
 }
 
@@ -548,6 +600,18 @@ func (UnimplementedConfigServiceServer) GetHarnessThirdPartyModels(context.Conte
 }
 func (UnimplementedConfigServiceServer) SaveHarnessThirdPartyModels(context.Context, *SaveHarnessThirdPartyModelsRequest) (*SaveHarnessThirdPartyModelsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SaveHarnessThirdPartyModels not implemented")
+}
+func (UnimplementedConfigServiceServer) SearchModelCatalog(context.Context, *SearchModelCatalogRequest) (*SearchModelCatalogResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SearchModelCatalog not implemented")
+}
+func (UnimplementedConfigServiceServer) ListModelRegistryOverview(context.Context, *ListModelRegistryOverviewRequest) (*ListModelRegistryOverviewResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListModelRegistryOverview not implemented")
+}
+func (UnimplementedConfigServiceServer) UpsertModelCatalogBinding(context.Context, *UpsertModelCatalogBindingRequest) (*UpsertModelCatalogBindingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpsertModelCatalogBinding not implemented")
+}
+func (UnimplementedConfigServiceServer) DeleteModelCatalogBinding(context.Context, *DeleteModelCatalogBindingRequest) (*DeleteModelCatalogBindingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteModelCatalogBinding not implemented")
 }
 func (UnimplementedConfigServiceServer) mustEmbedUnimplementedConfigServiceServer() {}
 func (UnimplementedConfigServiceServer) testEmbeddedByValue()                       {}
@@ -1128,6 +1192,78 @@ func _ConfigService_SaveHarnessThirdPartyModels_Handler(srv interface{}, ctx con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ConfigService_SearchModelCatalog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SearchModelCatalogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).SearchModelCatalog(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_SearchModelCatalog_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).SearchModelCatalog(ctx, req.(*SearchModelCatalogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_ListModelRegistryOverview_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListModelRegistryOverviewRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).ListModelRegistryOverview(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_ListModelRegistryOverview_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).ListModelRegistryOverview(ctx, req.(*ListModelRegistryOverviewRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_UpsertModelCatalogBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpsertModelCatalogBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).UpsertModelCatalogBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_UpsertModelCatalogBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).UpsertModelCatalogBinding(ctx, req.(*UpsertModelCatalogBindingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_DeleteModelCatalogBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteModelCatalogBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).DeleteModelCatalogBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_DeleteModelCatalogBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).DeleteModelCatalogBinding(ctx, req.(*DeleteModelCatalogBindingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ConfigService_ServiceDesc is the grpc.ServiceDesc for ConfigService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1258,6 +1394,22 @@ var ConfigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SaveHarnessThirdPartyModels",
 			Handler:    _ConfigService_SaveHarnessThirdPartyModels_Handler,
+		},
+		{
+			MethodName: "SearchModelCatalog",
+			Handler:    _ConfigService_SearchModelCatalog_Handler,
+		},
+		{
+			MethodName: "ListModelRegistryOverview",
+			Handler:    _ConfigService_ListModelRegistryOverview_Handler,
+		},
+		{
+			MethodName: "UpsertModelCatalogBinding",
+			Handler:    _ConfigService_UpsertModelCatalogBinding_Handler,
+		},
+		{
+			MethodName: "DeleteModelCatalogBinding",
+			Handler:    _ConfigService_DeleteModelCatalogBinding_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

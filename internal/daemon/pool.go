@@ -13,6 +13,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -87,9 +88,12 @@ func WithMaxSubSessionsPerParent(n int) PoolOption {
 
 // CorePoolConfig 定义构造 [DaemonCorePool] 所需的全部子系统依赖与运行参数。
 type CorePoolConfig struct {
-	Store                   contracts.Store                      // 持久化存储接口；为 nil 时仅保留内存态会话且禁用快照与重启恢复
-	Config                  contracts.ConfigManager              // 配置管理器，用于读取默认模型与全局指令快照
-	Workspace               contracts.WorkspaceManager           // 工作区管理器，用于校验根目录与管理 Git Worktree
+	Store                    contracts.Store                      // 持久化存储接口；为 nil 时仅保留内存态会话且禁用快照与重启恢复
+	Config                   contracts.ConfigManager              // 配置管理器，用于读取默认模型与全局指令快照
+	ModelCatalog             *modelcatalog.Catalog                // 可选模型目录缓存，用于四引擎运行时与跨渠道接续上下文上限校准（design/0069）
+	LookupNativeModelContext modelcatalog.NativeContextLookupFunc // 可选原生模型上下文查询回调（Codex config.toml / Pi models.json）
+	OnUnmatchedModel         modelcatalog.UnmatchedQueryObserver  // 可选未识别模型观察回调（驱动未识别概览观测集）
+	Workspace                contracts.WorkspaceManager           // 工作区管理器，用于校验根目录与管理 Git Worktree
 	Projects                contracts.ProjectManager             // 虚拟项目与项目库管理器；为 nil 时保持存量单仓会话行为
 	ScopeArbiter            contracts.ScopeArbiter               // 单层 SubSession 作用域仲裁与父子同步扩权执行器
 	MaxSubSessionsPerParent int                                  // 单父会话允许并发活跃的子会话上限；小于等于 0 时采用默认 8
@@ -118,9 +122,12 @@ type CorePoolConfig struct {
 type DaemonCorePool struct {
 	archiveGate             sessionArchiveGate // 归档/恢复、删除与常规写命令互斥，锁内不做 I/O
 	renames                 repoRenameProposals
-	store                   contracts.Store                      // SQLite 持久化存储契约
-	config                  contracts.ConfigManager              // 全局配置管理器
-	workspace               contracts.WorkspaceManager           // 工作区与 Git Worktree 管理器
+	store                    contracts.Store                      // SQLite 持久化存储契约
+	config                   contracts.ConfigManager              // 全局配置管理器
+	modelCatalog             *modelcatalog.Catalog                // 模型目录缓存（供会话 Actor 与跨渠道接续校准上下文上限）
+	lookupNativeModelContext modelcatalog.NativeContextLookupFunc // 原生模型上下文查询回调（Codex config.toml / Pi models.json）
+	onUnmatchedModel         modelcatalog.UnmatchedQueryObserver  // 未识别模型上下文观察回调
+	workspace                contracts.WorkspaceManager           // 工作区与 Git Worktree 管理器
 	projects                contracts.ProjectManager             // 虚拟项目与项目库管理器（受 mu 保护）
 	scopeArbiter            contracts.ScopeArbiter               // SubSession 作用域仲裁器（受 mu 保护）
 	maxSubSessionsPerParent int                                  // 单父活跃子会话并发上限（受 mu 保护）
@@ -222,9 +229,12 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	}
 	reapCtx, reapCancel := context.WithCancel(context.Background())
 	pool := &DaemonCorePool{
-		store:                   cfg.Store,
-		config:                  cfg.Config,
-		workspace:               cfg.Workspace,
+		store:                    cfg.Store,
+		config:                   cfg.Config,
+		modelCatalog:             cfg.ModelCatalog,
+		lookupNativeModelContext: cfg.LookupNativeModelContext,
+		onUnmatchedModel:         cfg.OnUnmatchedModel,
+		workspace:                cfg.Workspace,
 		projects:                cfg.Projects,
 		scopeArbiter:            cfg.ScopeArbiter,
 		maxSubSessionsPerParent: maxSubSessions,
@@ -1221,6 +1231,10 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		Session:                       rec,
 		Harness:                       nil,
 		Store:                         p.store,
+		Config:                        p.config,
+		ModelCatalog:                  p.modelCatalog,
+		LookupNativeModelContext:      p.lookupNativeModelContext,
+		OnUnmatchedModel:              p.onUnmatchedModel,
 		Approvals:                     p.approvals,
 		NoticeBus:                     p.noticeBus,
 		CallbackBus:                   p.callbackBus,

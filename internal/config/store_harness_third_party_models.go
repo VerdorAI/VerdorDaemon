@@ -16,8 +16,19 @@ import (
 
 var _ contracts.HarnessThirdPartyModelsManager = (*Manager)(nil)
 
-// SupportsNativeThirdPartyModelsConfig 判断给定外部引擎是否支持读写本机/账号原生第三方模型配置。
+// SupportsNativeThirdPartyModelsConfig 判断给定外部引擎是否支持读取本机/账号原生第三方模型配置
+// （Codex 与 Claude Code 支持读写同步，Pi 仅支持只读扫描 ~/.pi/agent/models.json）。
 func SupportsNativeThirdPartyModelsConfig(providerID string) bool {
+	switch normalizeThirdPartyModelsProviderID(providerID) {
+	case "codex", "claude-code", "pi":
+		return true
+	default:
+		return false
+	}
+}
+
+// SupportsNativeThirdPartyModelsEdit 判断给定外部引擎是否允许将自定义模型配置双向写回原生配置文件。
+func SupportsNativeThirdPartyModelsEdit(providerID string) bool {
 	switch normalizeThirdPartyModelsProviderID(providerID) {
 	case "codex", "claude-code":
 		return true
@@ -50,6 +61,32 @@ func (m *Manager) GetHarnessThirdPartyModels(_ context.Context, providerID, acco
 	}
 	defer unlock()
 
+	if pid == "pi" {
+		piCfg, rerr := ReadPiNativeModelConfig(m.paths.HomeDir)
+		if rerr != nil {
+			cfgPath := ""
+			exists := false
+			warn := rerr.Error()
+			if piCfg != nil {
+				cfgPath = piCfg.ConfigPath
+				exists = piCfg.Exists
+				if strings.TrimSpace(piCfg.Warning) != "" {
+					warn = piCfg.Warning
+				}
+			}
+			return &corev1.HarnessThirdPartyModelsConfig{
+				ProviderId:   "pi",
+				AccountId:    aid,
+				Supported:    true,
+				ConfigPath:   cfgPath,
+				ConfigExists: exists,
+				ReadOnly:     true,
+				Warning:      warn,
+			}, nil
+		}
+		return PiNativeConfigToProto(aid, piCfg), nil
+	}
+
 	targetPath, err := m.resolveNativeThirdPartyConfigPathUnlocked(pid, aid)
 	if err != nil {
 		return nil, err
@@ -73,7 +110,19 @@ func (m *Manager) GetHarnessThirdPartyModels(_ context.Context, providerID, acco
 		return CodexNativeConfigToProto(aid, targetPath, exists, warn, cfg), nil
 
 	case "claude-code":
-		resp, rerr := ReadClaudeNativeModelConfig(aid, targetPath)
+		var envOverlay map[string]string
+		if aid != contracts.DefaultHarnessAccountID {
+			settingsCfg, _ := m.readSettingsUnlocked()
+			authCfg, _, _ := m.readAuthUnlocked()
+			entry := lookupHarnessEntry(settingsCfg, "claude-code")
+			for _, acct := range entry.Accounts {
+				if contracts.NormalizeAccountID(acct.AccountID) == aid {
+					envOverlay = extractClaudeAccountModelEnvOverlay(acct, authCfg)
+					break
+				}
+			}
+		}
+		resp, rerr := ReadClaudeNativeModelConfigWithEnv(aid, targetPath, envOverlay, false)
 		if rerr != nil {
 			resp.ReadOnly = true
 			return resp, nil
@@ -103,7 +152,7 @@ func (m *Manager) SaveHarnessThirdPartyModels(_ context.Context, req *corev1.Sav
 	if err := ValidateProviderIDKey(pid); err != nil {
 		return nil, err
 	}
-	if !SupportsNativeThirdPartyModelsConfig(pid) {
+	if !SupportsNativeThirdPartyModelsEdit(pid) {
 		return nil, fmt.Errorf("%w: provider %q does not support native third-party model config editing", contracts.ErrUnsupported, pid)
 	}
 	aid := contracts.NormalizeAccountID(req.GetAccountId())
@@ -125,6 +174,14 @@ func (m *Manager) SaveHarnessThirdPartyModels(_ context.Context, req *corev1.Sav
 		if perr != nil {
 			return nil, perr
 		}
+		// Codex 原位写回 model_context_window > 0 后，自动清理 models.json 中同 (codex, accountID, modelID)
+		// 冲突的幽篁显式 context_window 绑定，确保单一真源且不被优先级 1b 遮蔽（design/0069）。
+		explicitModels := collectCodexModelsWithExplicitContext(req.GetModels(), updated)
+		if len(explicitModels) > 0 {
+			if cerr := m.clearExplicitModelBindingsUnlocked("codex", aid, explicitModels); cerr != nil {
+				return nil, cerr
+			}
+		}
 		return CodexNativeConfigToProto(aid, targetPath, true, "", updated), nil
 
 	case "claude-code":
@@ -145,6 +202,36 @@ func normalizeThirdPartyModelsProviderID(raw string) string {
 		return "claude-code"
 	}
 	return pid
+}
+
+func collectCodexModelsWithExplicitContext(reqModels []*corev1.HarnessThirdPartyModelEntry, updated *CodexNativeModelConfig) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(mid string) {
+		trimmed := strings.TrimSpace(mid)
+		if trimmed == "" {
+			return
+		}
+		low := strings.ToLower(trimmed)
+		if _, dup := seen[low]; dup {
+			return
+		}
+		seen[low] = struct{}{}
+		out = append(out, trimmed)
+	}
+	for _, rm := range reqModels {
+		if rm != nil && rm.GetContextWindow() > 0 {
+			add(rm.GetModelId())
+		}
+	}
+	if updated != nil {
+		for _, m := range updated.ConfiguredModels() {
+			if m.ModelContextWindow > 0 {
+				add(m.ModelID)
+			}
+		}
+	}
+	return out
 }
 
 func (m *Manager) resolveNativeThirdPartyConfigPathUnlocked(pid, aid string) (string, error) {

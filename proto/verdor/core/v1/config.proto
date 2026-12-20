@@ -39,6 +39,10 @@ service ConfigService {
   rpc SetDefaultHarnessAccount(SetDefaultHarnessAccountRequest) returns (SetDefaultHarnessAccountResponse);
   rpc GetHarnessThirdPartyModels(GetHarnessThirdPartyModelsRequest) returns (GetHarnessThirdPartyModelsResponse);
   rpc SaveHarnessThirdPartyModels(SaveHarnessThirdPartyModelsRequest) returns (SaveHarnessThirdPartyModelsResponse);
+  rpc SearchModelCatalog(SearchModelCatalogRequest) returns (SearchModelCatalogResponse);
+  rpc ListModelRegistryOverview(ListModelRegistryOverviewRequest) returns (ListModelRegistryOverviewResponse);
+  rpc UpsertModelCatalogBinding(UpsertModelCatalogBindingRequest) returns (UpsertModelCatalogBindingResponse);
+  rpc DeleteModelCatalogBinding(DeleteModelCatalogBindingRequest) returns (DeleteModelCatalogBindingResponse);
 }
 
 message ModelCostConfig {
@@ -66,11 +70,15 @@ message ModelDefinition {
   uint64 input_limit = 15;
   string status = 16;
   string canonical_id = 17;
+  string catalog_ref = 18;
+  string match_source = 19;
+  uint64 cached_context_window = 20;
 }
 
 message ModelMetadataQuery {
   string provider_id = 1;
   string model_id = 2;
+  string account_id = 3;
 }
 
 message ResolvedModelMetadata {
@@ -79,6 +87,9 @@ message ResolvedModelMetadata {
   bool matched = 3;
   string matched_provider = 4;
   ModelDefinition model = 5;
+  string match_source = 6;
+  string catalog_ref = 7;
+  repeated ModelCatalogCandidate candidates = 8;
 }
 
 message ResolveModelMetadataRequest {
@@ -644,6 +655,11 @@ message HarnessThirdPartyModelEntry {
   bool is_default = 5;
   string reasoning_effort = 6;
   string description = 7;
+  uint64 context_window = 8;
+  string catalog_ref = 9;
+  string match_source = 10;
+  uint64 effective_context_window = 11;
+  string cached_display_name = 12;
 }
 
 message ClaudeModelSlotOverrides {
@@ -688,4 +704,83 @@ message SaveHarnessThirdPartyModelsRequest {
 
 message SaveHarnessThirdPartyModelsResponse {
   HarnessThirdPartyModelsConfig config = 1;
+}
+
+message ModelCatalogCandidate {
+  string catalog_ref = 1;
+  string provider_id = 2;
+  string model_id = 3;
+  string display_name = 4;
+  uint64 context_window = 5;
+  uint64 max_tokens = 6;
+  bool reasoning = 7;
+  bool attachment = 8;
+  repeated string input = 9;
+  string canonical_id = 10;
+  string match_reason = 11;
+}
+
+message ModelCatalogBinding {
+  string binding_id = 1;
+  string scope_provider_id = 2;
+  string account_id = 3;
+  string model_id = 4;
+  string display_name = 5;
+  string catalog_ref = 6;
+  uint64 context_window = 7;
+  uint64 cached_context_window = 8;
+  uint64 cached_max_tokens = 9;
+  string cached_display_name = 10;
+  int64 updated_unix_ms = 11;
+  ModelDefinition resolved_preview = 12;
+}
+
+message UnregisteredModelEntry {
+  string model_id = 1;
+  string scope_provider_id = 2;
+  string account_id = 3;
+  repeated string source_labels = 4;
+  repeated ModelCatalogCandidate recommended = 5;
+  int64 last_seen_unix_ms = 6;
+}
+
+message ListModelRegistryOverviewRequest {}
+
+message ListModelRegistryOverviewResponse {
+  repeated UnregisteredModelEntry unregistered = 1;
+  repeated ModelCatalogBinding registered = 2;
+  uint32 total_catalog_models = 3;
+  int64 catalog_updated_unix_ms = 4;
+  bool catalog_ready = 5;
+}
+
+message SearchModelCatalogRequest {
+  string query = 1;
+  string hint_provider_id = 2;
+  string hint_model_id = 3;
+  uint32 limit = 4;
+}
+
+message SearchModelCatalogResponse {
+  repeated ModelCatalogCandidate recommended = 1;
+  repeated ModelCatalogCandidate items = 2;
+  uint32 total_catalog_models = 3;
+  int64 catalog_updated_unix_ms = 4;
+  bool catalog_ready = 5;
+}
+
+message UpsertModelCatalogBindingRequest {
+  ModelCatalogBinding binding = 1;
+}
+
+message UpsertModelCatalogBindingResponse {
+  ModelCatalogBinding binding = 1;
+}
+
+message DeleteModelCatalogBindingRequest {
+  string binding_id = 1;
+}
+
+message DeleteModelCatalogBindingResponse {
+  bool deleted = 1;
 }

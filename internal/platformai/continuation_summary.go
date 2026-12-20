@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -41,7 +42,13 @@ type ContextSummaryRecipient struct {
 // 若总开关未开启、FeatureContextSummary 未显式授权、模型未配置或凭据缺失，
 // 统一返回 [contracts.ErrCapabilityDisabled]。
 func (r *Runner) InspectContextSummary(ctx context.Context) (*ContextSummaryRecipient, error) {
-	_, recipient, err := r.prepareContextSummary(ctx)
+	return r.InspectContextSummaryWithCatalog(ctx, nil)
+}
+
+// InspectContextSummaryWithCatalog 在 [Runner.InspectContextSummary] 基础上结合可选模型目录 cat，
+// 通过 [modelcatalog.ResolveEffectiveSpec] 统一对齐摘要模型的上下文窗口上限与最大输出预算（design/0069）。
+func (r *Runner) InspectContextSummaryWithCatalog(ctx context.Context, cat *modelcatalog.Catalog) (*ContextSummaryRecipient, error) {
+	_, recipient, err := r.prepareContextSummary(ctx, cat)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +58,13 @@ func (r *Runner) InspectContextSummary(ctx context.Context) (*ContextSummaryReci
 // PrepareContextSummary 捕获当前摘要服务配置快照并签发绑定指纹锁的 [Assistance] 授权，
 // 同时返回供前端知情披露与后续防漂移核验使用的 [ContextSummaryRecipient]。
 func (r *Runner) PrepareContextSummary(ctx context.Context) (*Assistance, *ContextSummaryRecipient, error) {
-	return r.prepareContextSummary(ctx)
+	return r.PrepareContextSummaryWithCatalog(ctx, nil)
+}
+
+// PrepareContextSummaryWithCatalog 在 [Runner.PrepareContextSummary] 基础上结合可选模型目录 cat，
+// 经 [modelcatalog.ResolveEffectiveSpec] 解析摘要模型的有效上下文窗口上限与最大输出预算（design/0069）。
+func (r *Runner) PrepareContextSummaryWithCatalog(ctx context.Context, cat *modelcatalog.Catalog) (*Assistance, *ContextSummaryRecipient, error) {
+	return r.prepareContextSummary(ctx, cat)
 }
 
 // SummarizeContinuationChunk 使用已绑定的摘要服务授权执行单次零工具（ToolChoice="none"）分片或合并摘要调用。
@@ -106,7 +119,7 @@ func (a *Assistance) SummarizeContinuationChunk(
 // 私有摘要目标指纹与脱敏接收方构造
 // ==============================
 
-func (r *Runner) prepareContextSummary(ctx context.Context) (*Assistance, *ContextSummaryRecipient, error) {
+func (r *Runner) prepareContextSummary(ctx context.Context, cat *modelcatalog.Catalog) (*Assistance, *ContextSummaryRecipient, error) {
 	if r == nil || r.cfgMgr == nil || ctx.Err() != nil {
 		return nil, nil, contracts.ErrCapabilityDisabled
 	}
@@ -119,16 +132,23 @@ func (r *Runner) prepareContextSummary(ctx context.Context) (*Assistance, *Conte
 	if err != nil || rev != r.revision() || ctx.Err() != nil {
 		return nil, nil, contracts.ErrCapabilityDisabled
 	}
+	modelsCfg, _ := r.cfgMgr.Models(ctx)
 	a := &Assistance{
 		runner:      r,
 		feature:     FeatureContextSummary,
 		revision:    rev,
 		fingerprint: fp,
 	}
-	return a, buildContextSummaryRecipient(target, fp, rev), nil
+	return a, buildContextSummaryRecipient(modelsCfg, cat, target, fp, rev), nil
 }
 
-func buildContextSummaryRecipient(target *ResolvedModelTarget, fp [sha256.Size]byte, rev uint64) *ContextSummaryRecipient {
+func buildContextSummaryRecipient(
+	modelsCfg *contracts.ModelsConfig,
+	cat *modelcatalog.Catalog,
+	target *ResolvedModelTarget,
+	fp [sha256.Size]byte,
+	rev uint64,
+) *ContextSummaryRecipient {
 	providerLabel := utility.FirstNonBlank(target.Provider.DisplayName, target.ProviderID, "Bamboo")
 	accountAlias := summarizeAuthAccountAlias(target.Provider, target.Auth)
 	displayLabel := fmt.Sprintf("%s · %s", providerLabel, accountAlias)
@@ -137,6 +157,16 @@ func buildContextSummaryRecipient(target *ResolvedModelTarget, fp [sha256.Size]b
 	if target.Model != nil {
 		ctxWindow = target.Model.ContextWindow
 		maxOut = target.Model.MaxTokens
+	}
+	specRes := modelcatalog.ResolveEffectiveSpec(modelsCfg, cat, modelcatalog.EffectiveSpecInput{
+		ScopeProviderID: strings.TrimSpace(target.ProviderID),
+		ModelID:         strings.TrimSpace(target.ModelID),
+	})
+	if specRes.Matched && specRes.ContextWindow > 0 {
+		ctxWindow = specRes.ContextWindow
+	}
+	if maxOut == 0 && specRes.Matched && specRes.MaxTokens > 0 {
+		maxOut = specRes.MaxTokens
 	}
 
 	h := sha256.New()

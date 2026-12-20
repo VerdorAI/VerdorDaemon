@@ -277,12 +277,20 @@ func TestSessionActorYOLOModeSwitchAtToolBoundaryAndResume(t *testing.T) {
 		t.Fatalf("expected reopened harness options to enable yolo, got %+v", secondOpen.HarnessOptions)
 	}
 
-	secondSess.mu.Lock()
-	if len(secondSess.startedTurns) != 1 || secondSess.startedTurns[0].Prompt != contracts.DefaultModeSwitchResumePrompt {
+	var started []contracts.TurnInput
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		secondSess.mu.Lock()
+		started = append(started[:0], secondSess.startedTurns...)
 		secondSess.mu.Unlock()
-		t.Fatalf("expected reopened harness to receive continuation prompt, got %+v", secondSess.startedTurns)
+		if len(started) > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	secondSess.mu.Unlock()
+	if len(started) != 1 || started[0].Prompt != contracts.DefaultModeSwitchResumePrompt {
+		t.Fatalf("expected reopened harness to receive continuation prompt, got %+v", started)
+	}
 }
 
 func TestSessionActorYOLOModeSwitchWhenIdleDoesNotSendResumePrompt(t *testing.T) {

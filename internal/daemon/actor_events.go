@@ -11,6 +11,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -535,7 +536,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		var ctxWinProto *corev1.ContextWindowMetrics
 		if ev.ContextWindow != nil {
-			a.lastContextWindow = ev.ContextWindow.Clone()
+			a.lastContextWindow = a.calibrateContextWindow(ctx, ev.ContextWindow)
 			ctxWinProto = a.lastContextWindow.ToProto()
 		}
 		frame := &corev1.SessionServerFrame{
@@ -590,7 +591,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			}
 		}
 		if ev.ContextWindow != nil {
-			a.lastContextWindow = ev.ContextWindow.Clone()
+			a.lastContextWindow = a.calibrateContextWindow(ctx, ev.ContextWindow)
 		}
 		var ctxWinProto *corev1.ContextWindowMetrics
 		if a.lastContextWindow != nil {
@@ -1308,6 +1309,157 @@ func (a *SessionActor) backfillFinishedToolInput(toolCallID, toolName string, in
 		tu.InputJson = merged
 		*inputJSON = merged
 		return true
+	}
+	return false
+}
+
+// calibrateContextWindow 按四引擎统一键空间与 design/0069 五级优先级校准运行时上报的上下文窗口上限。
+//
+// 对 Claude Code 与 Codex 非官方原生第三方模型过滤外部 CLI 默认兜底的假 200000 上限，
+// 交由用户显式配置、标准目录绑定（含离线快照）、原生配置及高置信度自动匹配逐级判定；
+// 仍无法识别时诚实置零并通知未命中观察回调。
+func (a *SessionActor) calibrateContextWindow(
+	ctx context.Context,
+	cw *contracts.ContextWindowSnapshot,
+) *contracts.ContextWindowSnapshot {
+	if cw == nil {
+		return nil
+	}
+	calibrated := cw.Clone()
+
+	scopeProv, modelID := a.resolveContextWindowScopeAndModel()
+	if modelID == "" {
+		return calibrated
+	}
+
+	var modelsCfg *contracts.ModelsConfig
+	if a.config != nil {
+		if cfg, err := a.config.Models(ctx); err == nil {
+			modelsCfg = cfg
+		}
+	}
+
+	accountID := strings.TrimSpace(a.session.AccountID)
+	var nativeCtx uint64
+	var nativeSrc string
+	if a.lookupNativeModelContext != nil {
+		nativeCtx, nativeSrc = a.lookupNativeModelContext(scopeProv, accountID, modelID)
+	}
+
+	runtimeCtx := cw.MaxTokens
+	switch a.session.HarnessKind {
+	case corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE:
+		if !isNativeClaudeModel(modelID, a.session.ConfigOptions) {
+			runtimeCtx = 0
+		}
+	case corev1.HarnessKind_HARNESS_KIND_CODEX:
+		hasNativeCodex := nativeSrc == modelcatalog.MatchSourceNativeCodex && nativeCtx > 0
+		if !isNativeCodexModel(modelID) && !hasNativeCodex {
+			runtimeCtx = 0
+		}
+	}
+
+	res := modelcatalog.ResolveEffectiveSpec(modelsCfg, a.modelCatalog, modelcatalog.EffectiveSpecInput{
+		ScopeProviderID:      scopeProv,
+		AccountID:            accountID,
+		ModelID:              modelID,
+		NativeContextWindow:  nativeCtx,
+		NativeSource:         nativeSrc,
+		RuntimeContextWindow: runtimeCtx,
+		RuntimeSource:        modelcatalog.MatchSourceRuntime,
+	})
+	if res.Matched && res.ContextWindow > 0 {
+		calibrated.MaxTokens = res.ContextWindow
+	} else {
+		calibrated.MaxTokens = 0
+		if a.onUnmatchedModel != nil {
+			a.onUnmatchedModel(scopeProv, accountID, modelID)
+		}
+	}
+	return calibrated
+}
+
+func (a *SessionActor) resolveContextWindowScopeAndModel() (scopeProv, modelID string) {
+	modelID = strings.TrimSpace(a.session.ModelID)
+	if modelID == "" {
+		modelID = strings.TrimSpace(extractModelIDFromConfigOptions(a.session.ConfigOptions))
+	}
+
+	switch a.session.HarnessKind {
+	case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
+		scopeProv = strings.TrimSpace(a.session.ModelProvider)
+		if scopeProv == "" && strings.Contains(modelID, "::") {
+			if p, m, ok := strings.Cut(modelID, "::"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+				scopeProv = strings.TrimSpace(p)
+				modelID = strings.TrimSpace(m)
+			}
+		}
+	default:
+		scopeProv = contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind)
+		if a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
+			if subProv := strings.TrimSpace(a.session.ModelProvider); subProv != "" && modelID != "" && !strings.Contains(modelID, "/") {
+				modelID = subProv + "/" + modelID
+			}
+		}
+	}
+	return scopeProv, modelID
+}
+
+// isNativeClaudeModel 判断 modelID 是否属于 Claude Code 官方原生 Claude 家族或会话内置原生标识。
+func isNativeClaudeModel(modelID string, opts []*corev1.SessionConfigOption) bool {
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	if low == "" {
+		return false
+	}
+	if strings.HasPrefix(low, "claude-") || strings.HasPrefix(low, "anthropic/") {
+		return true
+	}
+	switch low {
+	case "claude", "default", "sonnet", "opus", "haiku", "opusplan":
+		return true
+	}
+	if strings.HasPrefix(low, "sonnet[") || strings.HasPrefix(low, "opus[") || strings.HasPrefix(low, "haiku[") {
+		return true
+	}
+	for _, opt := range opts {
+		if opt == nil || opt.GetKind() != "select" {
+			continue
+		}
+		if !strings.EqualFold(opt.GetCategory(), "model") && !strings.EqualFold(opt.GetId(), "model") {
+			continue
+		}
+		for _, ch := range opt.GetChoices() {
+			if ch == nil {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(ch.GetValue()), low) {
+				continue
+			}
+			if strings.TrimSpace(ch.GetGroup()) == "Anthropic 内置" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isNativeCodexModel 判断 modelID 是否属于 Codex / OpenAI 官方原生模型家族。
+func isNativeCodexModel(modelID string) bool {
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	if low == "" {
+		return false
+	}
+	if strings.HasPrefix(low, "openai/") ||
+		strings.HasPrefix(low, "gpt-") ||
+		strings.HasPrefix(low, "codex-") ||
+		strings.HasPrefix(low, "chatgpt-") ||
+		low == "codex" {
+		return true
+	}
+	for _, series := range []string{"o1", "o3", "o4"} {
+		if low == series || strings.HasPrefix(low, series+"-") || strings.HasPrefix(low, series+".") {
+			return true
+		}
 	}
 	return false
 }

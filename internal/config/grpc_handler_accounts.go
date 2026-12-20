@@ -6,6 +6,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -274,7 +275,8 @@ func (h *ConfigServiceHandler) SetDefaultHarnessAccount(ctx context.Context, req
 	}, nil
 }
 
-// GetHarnessThirdPartyModels 读取指定外部引擎与账号的原生第三方模型与提供商配置（严格脱敏）。
+// GetHarnessThirdPartyModels 读取指定外部引擎与账号的原生第三方模型与提供商配置（严格脱敏），
+// 支持 Codex / Claude Code / Pi（Pi 为只读模式），并对每条模型走 ResolveEffectiveSpec 富化上下文识别状态（design/0069）。
 func (h *ConfigServiceHandler) GetHarnessThirdPartyModels(ctx context.Context, req *corev1.GetHarnessThirdPartyModelsRequest) (*corev1.GetHarnessThirdPartyModelsResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -290,11 +292,12 @@ func (h *ConfigServiceHandler) GetHarnessThirdPartyModels(ctx context.Context, r
 	if err != nil {
 		return nil, mapConfigError(err)
 	}
+	h.enrichThirdPartyModelsConfig(ctx, cfg, true)
 	return &corev1.GetHarnessThirdPartyModelsResponse{Config: cfg}, nil
 }
 
 // SaveHarnessThirdPartyModels 将用户编辑后的第三方提供商与自定义模型双向写回原生配置，
-// 并精准驱逐目标账号的预热缓存与连接桶，使模型选择器与后续会话立即生效。
+// Codex 写回原生 model_context_window 时自动清理幽篁冲突显式覆写，并精准驱逐目标账号缓存与广播变更通知。
 func (h *ConfigServiceHandler) SaveHarnessThirdPartyModels(ctx context.Context, req *corev1.SaveHarnessThirdPartyModelsRequest) (*corev1.SaveHarnessThirdPartyModelsResponse, error) {
 	if h.manager == nil {
 		return nil, status.Error(codes.Internal, "config manager not configured")
@@ -313,6 +316,7 @@ func (h *ConfigServiceHandler) SaveHarnessThirdPartyModels(ctx context.Context, 
 	if err != nil {
 		return nil, mapConfigError(err)
 	}
+	h.enrichThirdPartyModelsConfig(ctx, updated, false)
 	pid := normalizeThirdPartyModelsProviderID(req.GetProviderId())
 	aid := contracts.NormalizeAccountID(req.GetAccountId())
 	h.notifyAccountMutated(pid, aid)
@@ -322,6 +326,88 @@ func (h *ConfigServiceHandler) SaveHarnessThirdPartyModels(ctx context.Context, 
 // ==============================
 // 私有账号摘要构造与失效通知助手
 // ==============================
+
+func (h *ConfigServiceHandler) enrichThirdPartyModelsConfig(
+	ctx context.Context,
+	cfg *corev1.HarnessThirdPartyModelsConfig,
+	mergeObserved bool,
+) {
+	if h == nil || cfg == nil || !cfg.GetSupported() {
+		return
+	}
+	var modelsCfg *contracts.ModelsConfig
+	if h.manager != nil {
+		modelsCfg, _ = h.manager.Models(ctx)
+	}
+	if h.modelCatalog != nil {
+		h.modelCatalog.EnsureFreshAsync(ctx)
+	}
+
+	scopePID := normalizeThirdPartyModelsProviderID(cfg.GetProviderId())
+	normAcct := normalizeBindingAccountID(cfg.GetAccountId())
+
+	if mergeObserved {
+		var piCfg *PiNativeModelConfig
+		if scopePID == "pi" && h.manager != nil {
+			if parsed, err := ReadPiNativeModelConfig(h.manager.Paths().HomeDir); err == nil && parsed != nil && parsed.Exists {
+				piCfg = parsed
+			}
+		}
+		observed := collectObservedEngineCustomModels(ctx, h.store, h.unmatchedRing, modelsCfg, h.modelCatalog, piCfg, scopePID, normAcct)
+		if len(observed) > 0 {
+			existing := make(map[string]struct{}, len(cfg.Models))
+			for _, m := range cfg.Models {
+				if m != nil && strings.TrimSpace(m.GetModelId()) != "" {
+					existing[strings.ToLower(strings.TrimSpace(m.GetModelId()))] = struct{}{}
+				}
+			}
+			for _, mid := range observed {
+				low := strings.ToLower(strings.TrimSpace(mid))
+				if _, dup := existing[low]; dup {
+					continue
+				}
+				existing[low] = struct{}{}
+				cfg.Models = append(cfg.Models, &corev1.HarnessThirdPartyModelEntry{
+					ModelId:     mid,
+					DisplayName: mid,
+					ProviderId:  scopePID,
+					Description: "近期会话观测",
+				})
+			}
+		}
+	}
+
+	for _, entry := range cfg.Models {
+		if entry == nil || strings.TrimSpace(entry.GetModelId()) == "" {
+			continue
+		}
+		var nativeCtx uint64
+		var nativeSrc string
+		if entry.GetContextWindow() > 0 && isValidContextWindowRange(entry.GetContextWindow()) {
+			switch scopePID {
+			case "codex":
+				nativeCtx = entry.GetContextWindow()
+				nativeSrc = modelcatalog.MatchSourceNativeCodex
+			case "pi":
+				nativeCtx = entry.GetContextWindow()
+				nativeSrc = modelcatalog.MatchSourceNativePi
+			}
+		}
+		res := modelcatalog.ResolveEffectiveSpec(modelsCfg, h.modelCatalog, modelcatalog.EffectiveSpecInput{
+			ScopeProviderID:     scopePID,
+			AccountID:           normAcct,
+			ModelID:             entry.GetModelId(),
+			NativeContextWindow: nativeCtx,
+			NativeSource:        nativeSrc,
+		})
+		entry.CatalogRef = res.CatalogRef
+		entry.MatchSource = res.MatchSource
+		entry.EffectiveContextWindow = res.ContextWindow
+		if res.Matched && strings.TrimSpace(res.DisplayName) != "" {
+			entry.CachedDisplayName = strings.TrimSpace(res.DisplayName)
+		}
+	}
+}
 
 func buildHarnessAccountSummaryProto(
 	providerID string,

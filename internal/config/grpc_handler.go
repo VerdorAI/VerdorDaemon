@@ -84,6 +84,7 @@ type ConfigServiceHandler struct {
 	store                   contracts.Store                                                // 可选 SQLite 存储句柄，供 GetDiagnostics 检查库完整性
 	tester                  ProviderConnectionTester                                       // 模型提供商连通性探测回调，默认走协议感知真实鉴权探测
 	modelCatalog            *modelcatalog.Catalog                                          // 可选 models.dev 模型元信息目录缓存
+	unmatchedRing           *unmatchedModelRing                                            // 并发安全的有界未识别模型环形观察集（容量 128，design/0069）
 	ephemeral               bool                                                           // 是否运行在 --ephemeral 临时边车模式（禁止绑定持久化中继）
 	hubHook                 HubRelayRuntimeHook                                            // 可选运行时 HubConnector 热重载与状态查询桥接
 	browserHooks            []BrowserSettingsHook                                          // 可选浏览器设置变更广播回调列表（支持 Cookie Store 与 Browser Bridge 共同订阅）
@@ -243,9 +244,10 @@ func (h *ConfigServiceHandler) SetMCPRefreshCallback(fn func(context.Context)) {
 // NewConfigServiceHandler 创建由 manager 与可选 store 驱动的 [ConfigServiceHandler] 实例。
 func NewConfigServiceHandler(manager contracts.ConfigManager, store contracts.Store) *ConfigServiceHandler {
 	return &ConfigServiceHandler{
-		manager: manager,
-		store:   store,
-		tester:  defaultProviderConnectionTester,
+		manager:       manager,
+		store:         store,
+		tester:        defaultProviderConnectionTester,
+		unmatchedRing: newUnmatchedModelRing(defaultUnmatchedRingCapacity),
 	}
 }
 
@@ -307,8 +309,9 @@ func (h *ConfigServiceHandler) GetConfigSummary(ctx context.Context, _ *corev1.G
 	}
 	if h.modelCatalog != nil {
 		h.modelCatalog.EnsureFreshAsync(ctx)
-		h.modelCatalog.EnrichConfigSummary(summary)
 	}
+	modelsCfg, _ := h.manager.Models(ctx)
+	h.modelCatalog.EnrichConfigSummaryWithModels(summary, modelsCfg)
 	return summary, nil
 }
 
@@ -472,8 +475,9 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	}
 	if h.modelCatalog != nil {
 		h.modelCatalog.EnsureFreshAsync(ctx)
-		h.modelCatalog.EnrichConfigSummary(summary)
 	}
+	modelsCfg, _ := h.manager.Models(ctx)
+	h.modelCatalog.EnrichConfigSummaryWithModels(summary, modelsCfg)
 	return &corev1.UpdateSettingsResponse{
 		Summary:  summary,
 		Applied:  true,
@@ -505,15 +509,32 @@ func (h *ConfigServiceHandler) UpsertModelProvider(ctx context.Context, req *cor
 		}
 	}
 	for _, mdl := range req.GetModels() {
+		ctxWindow := mdl.GetContextWindow()
+		switch strings.ToLower(strings.TrimSpace(mdl.GetMatchSource())) {
+		case modelcatalog.MatchSourceCatalogAuto,
+			modelcatalog.MatchSourceCatalogRef,
+			modelcatalog.MatchSourceCatalogRefCached:
+			// 防富化值误固化为 explicit：目录富化来源一律落盘 ContextWindow=0（design/0069）。
+			ctxWindow = 0
+		}
+		catalogRef := strings.TrimSpace(mdl.GetCatalogRef())
+		cachedCtx := mdl.GetCachedContextWindow()
+		if catalogRef != "" && cachedCtx == 0 && h.modelCatalog != nil {
+			if match, ok := h.modelCatalog.LookupByRef(catalogRef); ok && match.Model.ContextWindow > 0 {
+				cachedCtx = match.Model.ContextWindow
+			}
+		}
 		entry := contracts.ModelEntryConfig{
-			ID:            strings.TrimSpace(mdl.GetId()),
-			Name:          strings.TrimSpace(mdl.GetName()),
-			Reasoning:     mdl.GetReasoning(),
-			Input:         append([]string(nil), mdl.GetInput()...),
-			ContextWindow: mdl.GetContextWindow(),
-			MaxTokens:     mdl.GetMaxTokens(),
-			API:           strings.TrimSpace(mdl.GetApi()),
-			BaseURL:       strings.TrimSpace(mdl.GetBaseUrl()),
+			ID:                  strings.TrimSpace(mdl.GetId()),
+			Name:                strings.TrimSpace(mdl.GetName()),
+			Reasoning:           mdl.GetReasoning(),
+			Input:               append([]string(nil), mdl.GetInput()...),
+			ContextWindow:       ctxWindow,
+			MaxTokens:           mdl.GetMaxTokens(),
+			API:                 strings.TrimSpace(mdl.GetApi()),
+			BaseURL:             strings.TrimSpace(mdl.GetBaseUrl()),
+			CatalogRef:          catalogRef,
+			CachedContextWindow: cachedCtx,
 		}
 		if mdl.GetCost() != nil {
 			entry.Cost = &contracts.ModelCostEntry{
@@ -548,10 +569,11 @@ func (h *ConfigServiceHandler) UpsertModelProvider(ctx context.Context, req *cor
 	summary := buildProviderSummary(providerID, *updated, authCfg)
 	if h.modelCatalog != nil {
 		h.modelCatalog.EnsureFreshAsync(ctx)
-		h.modelCatalog.EnrichConfigSummary(&corev1.GetConfigSummaryResponse{
-			Providers: []*corev1.ModelProviderSummary{summary},
-		})
 	}
+	modelsCfg, _ := h.manager.Models(ctx)
+	h.modelCatalog.EnrichConfigSummaryWithModels(&corev1.GetConfigSummaryResponse{
+		Providers: []*corev1.ModelProviderSummary{summary},
+	}, modelsCfg)
 	return &corev1.UpsertModelProviderResponse{Provider: summary}, nil
 }
 
@@ -1159,7 +1181,8 @@ func (h *ConfigServiceHandler) GetDiagnostics(ctx context.Context, _ *corev1.Get
 	return diag, nil
 }
 
-// ResolveModelMetadata 结合本地 models.json 与远端目录缓存批量解析模型元信息。
+// ResolveModelMetadata 结合本地 models.json、原生配置与远端目录缓存批量解析模型元信息，
+// 并将未命中查询记录到进程内环形未命中观察集（design/0069）。
 func (h *ConfigServiceHandler) ResolveModelMetadata(ctx context.Context, req *corev1.ResolveModelMetadataRequest) (*corev1.ResolveModelMetadataResponse, error) {
 	var modelsCfg *contracts.ModelsConfig
 	if h.manager != nil {
@@ -1178,7 +1201,156 @@ func (h *ConfigServiceHandler) ResolveModelMetadata(ctx context.Context, req *co
 	if req != nil {
 		queries = req.GetQueries()
 	}
-	return modelcatalog.ResolveQueries(modelsCfg, h.modelCatalog, queries), nil
+	return modelcatalog.ResolveQueriesWithHooks(
+		modelsCfg,
+		h.modelCatalog,
+		queries,
+		h.LookupNativeModelContext,
+		h.RecordUnmatchedModel,
+	), nil
+}
+
+// SearchModelCatalog 在本地缓存的 models.dev 索引中按关键词检索标准模型，并针对 hint_model_id 返回置顶推荐候选（design/0069）。
+func (h *ConfigServiceHandler) SearchModelCatalog(ctx context.Context, req *corev1.SearchModelCatalogRequest) (*corev1.SearchModelCatalogResponse, error) {
+	if h.modelCatalog == nil {
+		return &corev1.SearchModelCatalogResponse{
+			Recommended: []*corev1.ModelCatalogCandidate{},
+			Items:       []*corev1.ModelCatalogCandidate{},
+		}, nil
+	}
+	h.modelCatalog.EnsureFreshAsync(ctx)
+	var query, hintProv, hintModel string
+	var limit int
+	if req != nil {
+		query = req.GetQuery()
+		hintProv = req.GetHintProviderId()
+		hintModel = req.GetHintModelId()
+		limit = int(req.GetLimit())
+	}
+	return h.modelCatalog.Search(query, hintProv, hintModel, limit), nil
+}
+
+// ListModelRegistryOverview 全源只读聚合 Bamboo、Codex、Claude Code、Pi、近期会话与环形观测集的未识别模型，
+// 并返回已登记的 model_catalog_bindings 及目录就绪状态（design/0069）。
+func (h *ConfigServiceHandler) ListModelRegistryOverview(ctx context.Context, _ *corev1.ListModelRegistryOverviewRequest) (*corev1.ListModelRegistryOverviewResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if h.modelCatalog != nil {
+		h.modelCatalog.EnsureFreshAsync(ctx)
+	}
+	resp, err := collectModelRegistryOverview(ctx, h.manager, h.store, h.modelCatalog, h.unmatchedRing)
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	return resp, nil
+}
+
+// UpsertModelCatalogBinding 新增或更新 models.json 顶层 model_catalog_bindings 条目（design/0069）。
+// 当绑定了 catalog_ref 且本地目录命中时自动写入只读离线快照（cached_context_window / cached_max_tokens / cached_display_name），
+// 落盘后广播配置变更通知。
+func (h *ConfigServiceHandler) UpsertModelCatalogBinding(ctx context.Context, req *corev1.UpsertModelCatalogBindingRequest) (*corev1.UpsertModelCatalogBindingResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil || req.GetBinding() == nil {
+		return nil, status.Error(codes.InvalidArgument, "binding is required")
+	}
+	bindingMgr, ok := h.manager.(contracts.ModelCatalogBindingManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "model catalog binding manager not supported")
+	}
+
+	in := req.GetBinding()
+	rec := contracts.ModelCatalogBinding{
+		BindingID:           strings.TrimSpace(in.GetBindingId()),
+		ScopeProviderID:     normalizeBindingScopeProviderID(in.GetScopeProviderId()),
+		AccountID:           normalizeBindingAccountID(in.GetAccountId()),
+		ModelID:             strings.TrimSpace(in.GetModelId()),
+		DisplayName:         strings.TrimSpace(in.GetDisplayName()),
+		CatalogRef:          strings.TrimSpace(in.GetCatalogRef()),
+		ContextWindow:       in.GetContextWindow(),
+		CachedContextWindow: in.GetCachedContextWindow(),
+		CachedMaxTokens:     in.GetCachedMaxTokens(),
+		CachedDisplayName:   strings.TrimSpace(in.GetCachedDisplayName()),
+	}
+	if rec.ModelID == "" {
+		return nil, status.Error(codes.InvalidArgument, "model_id is required")
+	}
+
+	if rec.CatalogRef != "" {
+		if h.modelCatalog != nil {
+			if match, found := h.modelCatalog.LookupByRef(rec.CatalogRef); found {
+				if match.Model.ContextWindow > 0 {
+					rec.CachedContextWindow = match.Model.ContextWindow
+				}
+				if match.Model.MaxTokens > 0 {
+					rec.CachedMaxTokens = match.Model.MaxTokens
+				}
+				if name := strings.TrimSpace(match.Model.Name); name != "" {
+					rec.CachedDisplayName = name
+				} else if id := strings.TrimSpace(match.Model.ID); id != "" {
+					rec.CachedDisplayName = id
+				}
+			}
+		}
+		// 离线更新同一 catalog_ref 且未传快照时，尝试继承既有落盘快照，避免意外清零离线兜底值。
+		if rec.CachedContextWindow == 0 {
+			if existingCfg, merr := h.manager.Models(ctx); merr == nil && existingCfg != nil {
+				for _, prev := range existingCfg.ModelCatalogBindings {
+					sameID := rec.BindingID != "" && strings.TrimSpace(prev.BindingID) == rec.BindingID
+					if (sameID || sameBindingTuple(prev, rec)) && strings.EqualFold(strings.TrimSpace(prev.CatalogRef), rec.CatalogRef) {
+						rec.CachedContextWindow = prev.CachedContextWindow
+						if rec.CachedMaxTokens == 0 {
+							rec.CachedMaxTokens = prev.CachedMaxTokens
+						}
+						if rec.CachedDisplayName == "" {
+							rec.CachedDisplayName = prev.CachedDisplayName
+						}
+						break
+					}
+				}
+			}
+		}
+	} else {
+		rec.CachedContextWindow = 0
+		rec.CachedMaxTokens = 0
+		rec.CachedDisplayName = ""
+	}
+
+	saved, err := bindingMgr.UpsertModelCatalogBinding(ctx, rec)
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	h.notifyConfigMutated()
+
+	modelsCfg, _ := h.manager.Models(ctx)
+	return &corev1.UpsertModelCatalogBindingResponse{
+		Binding: modelCatalogBindingToProto(*saved, modelsCfg, h.modelCatalog, h.LookupNativeModelContext),
+	}, nil
+}
+
+// DeleteModelCatalogBinding 按 binding_id 移除一条模型目录映射或显式上下文登记，并在实际删除后广播配置变更通知（design/0069）。
+func (h *ConfigServiceHandler) DeleteModelCatalogBinding(ctx context.Context, req *corev1.DeleteModelCatalogBindingRequest) (*corev1.DeleteModelCatalogBindingResponse, error) {
+	if h.manager == nil {
+		return nil, status.Error(codes.Internal, "config manager not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetBindingId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "binding_id is required")
+	}
+	bindingMgr, ok := h.manager.(contracts.ModelCatalogBindingManager)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "model catalog binding manager not supported")
+	}
+
+	deleted, err := bindingMgr.DeleteModelCatalogBinding(ctx, req.GetBindingId())
+	if err != nil {
+		return nil, mapConfigError(err)
+	}
+	if deleted {
+		h.notifyConfigMutated()
+	}
+	return &corev1.DeleteModelCatalogBindingResponse{Deleted: deleted}, nil
 }
 
 // ==============================

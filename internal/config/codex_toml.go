@@ -49,13 +49,14 @@ type CodexNativeProfile struct {
 
 // CodexConfiguredModel 描述从 Codex `config.toml` 提取出的一条可选模型条目（供模型选择器合并与路由）。
 type CodexConfiguredModel struct {
-	ModelID         string
-	DisplayName     string
-	ProviderID      string
-	ProviderName    string
-	ProfileName     string
-	ReasoningEffort string
-	IsDefault       bool
+	ModelID            string
+	DisplayName        string
+	ProviderID         string
+	ProviderName       string
+	ProfileName        string
+	ReasoningEffort    string
+	ModelContextWindow int64
+	IsDefault          bool
 }
 
 // CodexNativeModelConfig 汇总 Codex `config.toml` 的白名单模型与提供商配置。
@@ -107,6 +108,9 @@ func (c *CodexNativeModelConfig) ConfiguredModels() []CodexConfiguredModel {
 			if out[idx].ReasoningEffort == "" && entry.ReasoningEffort != "" {
 				out[idx].ReasoningEffort = entry.ReasoningEffort
 			}
+			if out[idx].ModelContextWindow == 0 && entry.ModelContextWindow > 0 {
+				out[idx].ModelContextWindow = entry.ModelContextWindow
+			}
 			if entry.IsDefault {
 				out[idx].IsDefault = true
 			}
@@ -119,12 +123,13 @@ func (c *CodexNativeModelConfig) ConfiguredModels() []CodexConfiguredModel {
 	if m := strings.TrimSpace(c.DefaultModel); m != "" {
 		pid := strings.TrimSpace(c.ActiveProviderID)
 		addEntry(CodexConfiguredModel{
-			ModelID:         m,
-			DisplayName:     m,
-			ProviderID:      pid,
-			ProviderName:    providerDisplay(pid),
-			ReasoningEffort: strings.TrimSpace(c.ModelReasoningEffort),
-			IsDefault:       true,
+			ModelID:            m,
+			DisplayName:        m,
+			ProviderID:         pid,
+			ProviderName:       providerDisplay(pid),
+			ReasoningEffort:    strings.TrimSpace(c.ModelReasoningEffort),
+			ModelContextWindow: c.ModelContextWindow,
+			IsDefault:          true,
 		})
 	}
 
@@ -138,13 +143,14 @@ func (c *CodexNativeModelConfig) ConfiguredModels() []CodexConfiguredModel {
 			pid = strings.TrimSpace(c.ActiveProviderID)
 		}
 		addEntry(CodexConfiguredModel{
-			ModelID:         strings.TrimSpace(prof.Model),
-			DisplayName:     strings.TrimSpace(prof.Model),
-			ProviderID:      pid,
-			ProviderName:    providerDisplay(pid),
-			ProfileName:     pname,
-			ReasoningEffort: strings.TrimSpace(prof.ModelReasoningEffort),
-			IsDefault:       strings.EqualFold(strings.TrimSpace(prof.Model), strings.TrimSpace(c.DefaultModel)) && strings.EqualFold(pid, strings.TrimSpace(c.ActiveProviderID)),
+			ModelID:            strings.TrimSpace(prof.Model),
+			DisplayName:        strings.TrimSpace(prof.Model),
+			ProviderID:         pid,
+			ProviderName:       providerDisplay(pid),
+			ProfileName:        pname,
+			ReasoningEffort:    strings.TrimSpace(prof.ModelReasoningEffort),
+			ModelContextWindow: prof.ModelContextWindow,
+			IsDefault:          strings.EqualFold(strings.TrimSpace(prof.Model), strings.TrimSpace(c.DefaultModel)) && strings.EqualFold(pid, strings.TrimSpace(c.ActiveProviderID)),
 		})
 	}
 
@@ -375,6 +381,10 @@ func CodexNativeConfigToProto(
 		if m.ProviderName != "" {
 			desc = m.ProviderName
 		}
+		var ctxWin uint64
+		if m.ModelContextWindow > 0 {
+			ctxWin = uint64(m.ModelContextWindow)
+		}
 		out.Models = append(out.Models, &corev1.HarnessThirdPartyModelEntry{
 			ModelId:         m.ModelID,
 			DisplayName:     m.DisplayName,
@@ -383,6 +393,7 @@ func CodexNativeConfigToProto(
 			IsDefault:       m.IsDefault,
 			ReasoningEffort: m.ReasoningEffort,
 			Description:     desc,
+			ContextWindow:   ctxWin,
 		})
 	}
 	return out
@@ -460,23 +471,26 @@ func PatchCodexNativeModelConfig(targetPath string, req *corev1.SaveHarnessThird
 		desiredProviderOrder = append(desiredProviderOrder, pid)
 	}
 
-	// 2. 规范化顶层默认模型 / 默认提供商与额外自定义模型 profiles
+	// 2. 规范化顶层默认模型 / 默认提供商与额外自定义模型 profiles（含原生 model_context_window 区间校验）
 	activeProvider := strings.TrimSpace(req.GetActiveProviderId())
 	defaultModel := strings.TrimSpace(req.GetDefaultModel())
 	defaultEffort := ""
+	var defaultContextWindow int64
+	hasDefaultModelEntry := false
 
 	type desiredProfileSpec struct {
-		name      string
-		modelID   string
-		provider  string
-		effort    string
-		preserved bool
+		name          string
+		modelID       string
+		provider      string
+		effort        string
+		contextWindow int64
+		preserved     bool
 	}
 	var desiredProfiles []desiredProfileSpec
 	usedProfileNames := make(map[string]struct{})
 	seenModelIDs := make(map[string]struct{})
 
-	// 第一遍：如果模型列表中有显式 is_default 且顶层 default_model 为空，以它作为默认模型
+	// 第一遍：校验各模型原生上下文窗口区间；如果模型列表中有显式 is_default 且顶层 default_model 为空，以它作为默认模型
 	for _, rm := range req.GetModels() {
 		if rm == nil {
 			continue
@@ -484,6 +498,10 @@ func PatchCodexNativeModelConfig(targetPath string, req *corev1.SaveHarnessThird
 		mid := strings.TrimSpace(rm.GetModelId())
 		if mid == "" {
 			continue
+		}
+		if cw := rm.GetContextWindow(); cw > 0 && !isValidContextWindowRange(cw) {
+			return nil, fmt.Errorf("%w: codex model %q context_window %d must be between %d and %d",
+				contracts.ErrInvalidArgument, mid, cw, MinModelContextWindow, MaxModelContextWindow)
 		}
 		if defaultModel == "" && rm.GetIsDefault() {
 			defaultModel = mid
@@ -513,8 +531,11 @@ func PatchCodexNativeModelConfig(targetPath string, req *corev1.SaveHarnessThird
 			mpid = activeProvider
 		}
 		effort := strings.TrimSpace(rm.GetReasoningEffort())
+		ctxWin := int64(rm.GetContextWindow())
 		isTopDefault := defaultModel != "" && strings.EqualFold(mid, defaultModel) && (mpid == "" || activeProvider == "" || strings.EqualFold(mpid, activeProvider))
 		if isTopDefault {
+			hasDefaultModelEntry = true
+			defaultContextWindow = ctxWin
 			if mpid != "" && activeProvider == "" {
 				activeProvider = mpid
 			}
@@ -526,18 +547,22 @@ func PatchCodexNativeModelConfig(targetPath string, req *corev1.SaveHarnessThird
 		pname := sanitizeCodexProfileName(strings.TrimSpace(rm.GetProfileName()), mid, usedProfileNames)
 		usedProfileNames[pname] = struct{}{}
 		desiredProfiles = append(desiredProfiles, desiredProfileSpec{
-			name:     pname,
-			modelID:  mid,
-			provider: mpid,
-			effort:   effort,
+			name:          pname,
+			modelID:       mid,
+			provider:      mpid,
+			effort:        effort,
+			contextWindow: ctxWin,
 		})
 	}
 
-	// 3. 更新顶层区（仅修改 model / model_provider / 可选 model_reasoning_effort，其余顶层行原样保留）
+	// 3. 更新顶层区（仅修改 model / model_provider / model_context_window / 可选 model_reasoning_effort，其余顶层行原样保留）
 	doc.topLines = patchTOMLSectionScalar(doc.topLines, "model_provider", activeProvider)
 	doc.topLines = patchTOMLSectionScalar(doc.topLines, "model", defaultModel)
 	if defaultEffort != "" {
 		doc.topLines = patchTOMLSectionScalar(doc.topLines, "model_reasoning_effort", defaultEffort)
+	}
+	if hasDefaultModelEntry || defaultModel == "" {
+		doc.topLines = patchTOMLSectionInt(doc.topLines, "model_context_window", defaultContextWindow)
 	}
 
 	// 4. 组装新的 Sections：
@@ -567,6 +592,7 @@ func PatchCodexNativeModelConfig(targetPath string, req *corev1.SaveHarnessThird
 				if dp.effort != "" {
 					updated = patchTOMLSectionScalar(updated, "model_reasoning_effort", dp.effort)
 				}
+				updated = patchTOMLSectionInt(updated, "model_context_window", dp.contextWindow)
 				keptSections = append(keptSections, tomlSectionBlock{
 					header: sec.header,
 					path:   sec.path,
@@ -581,6 +607,7 @@ func PatchCodexNativeModelConfig(targetPath string, req *corev1.SaveHarnessThird
 			}
 			cleaned := patchTOMLSectionScalar(append([]string(nil), sec.lines...), "model", "")
 			cleaned = patchTOMLSectionScalar(cleaned, "model_provider", "")
+			cleaned = patchTOMLSectionInt(cleaned, "model_context_window", 0)
 			keptSections = append(keptSections, tomlSectionBlock{
 				header: sec.header,
 				path:   sec.path,
@@ -634,6 +661,7 @@ func PatchCodexNativeModelConfig(targetPath string, req *corev1.SaveHarnessThird
 			Model:                dp.modelID,
 			ModelProvider:        dp.provider,
 			ModelReasoningEffort: dp.effort,
+			ModelContextWindow:   dp.contextWindow,
 		})
 	}
 
@@ -1097,6 +1125,34 @@ func patchTOMLSectionScalar(lines []string, key, value string) []string {
 	}
 	if trimmedVal != "" && !replaced {
 		out = append(out, key+" = "+formatTOMLString(trimmedVal))
+	}
+	return out
+}
+
+func patchTOMLSectionInt(lines []string, key string, value int64) []string {
+	var out []string
+	replaced := false
+	for _, line := range lines {
+		k, _, ok := splitTOMLKeyValue(line)
+		if ok && k == key {
+			if value <= 0 {
+				continue
+			}
+			if !replaced {
+				out = append(out, key+" = "+strconv.FormatInt(value, 10))
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, line)
+	}
+	if value > 0 && !replaced {
+		insertAt := len(out)
+		for insertAt > 0 && strings.TrimSpace(out[insertAt-1]) == "" {
+			insertAt--
+		}
+		entryLine := key + " = " + strconv.FormatInt(value, 10)
+		out = append(out[:insertAt], append([]string{entryLine}, out[insertAt:]...)...)
 	}
 	return out
 }

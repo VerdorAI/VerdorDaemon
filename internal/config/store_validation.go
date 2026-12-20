@@ -90,6 +90,16 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"createdUnixMs":                 {},
 	"lastUsedUnixMs":                {},
 	"harnessAccounts":               {},
+	"modelCatalogBindings":          {},
+	"bindingId":                     {},
+	"bindingID":                     {},
+	"scopeProviderId":               {},
+	"scopeProviderID":               {},
+	"catalogRef":                    {},
+	"cachedContextWindow":           {},
+	"cachedMaxTokens":               {},
+	"cachedDisplayName":             {},
+	"updatedUnixMs":                 {},
 }
 
 func isForbiddenCamelKey(key string) bool {
@@ -188,7 +198,8 @@ func validateModelsRawJSON(raw map[string]any) error {
 		if isForbiddenCamelKey(k) {
 			return fmt.Errorf("%w: models.json key %q must be snake_case", contracts.ErrConfigInvalid, k)
 		}
-		if k == "providers" {
+		switch k {
+		case "providers":
 			pmap, ok := v.(map[string]any)
 			if !ok {
 				if v == nil {
@@ -236,6 +247,23 @@ func validateModelsRawJSON(raw map[string]any) error {
 							}
 						}
 					}
+				}
+			}
+		case "model_catalog_bindings":
+			if v == nil {
+				continue
+			}
+			arr, ok := v.([]any)
+			if !ok {
+				return fmt.Errorf("%w: models.json model_catalog_bindings must be a JSON array", contracts.ErrConfigInvalid)
+			}
+			for idx, elem := range arr {
+				obj, ok := elem.(map[string]any)
+				if !ok {
+					return fmt.Errorf("%w: models.json model_catalog_bindings[%d] must be a JSON object", contracts.ErrConfigInvalid, idx)
+				}
+				if err := validateNoForbiddenCamelCase(obj, fmt.Sprintf("model_catalog_bindings[%d]", idx), nil); err != nil {
+					return err
 				}
 			}
 		}

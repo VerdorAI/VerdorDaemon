@@ -588,9 +588,36 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			}
 		},
 	})
+	modelCatalog := r.deps.ModelCatalog
+	if modelCatalog == nil {
+		modelCatalog = modelcatalog.New(modelcatalog.Options{
+			StateDir:         paths.StateDir,
+			DisableAutoFetch: r.deps.DisableModelCatalogFetch,
+		})
+		defer modelCatalog.Close()
+	}
+	if !r.deps.DisableModelCatalogFetch {
+		modelCatalog.EnsureFreshAsync(ctx)
+	}
+	var (
+		nativeModelCtxLookup atomic.Pointer[modelcatalog.NativeContextLookupFunc]
+		unmatchedModelObs    atomic.Pointer[modelcatalog.UnmatchedQueryObserver]
+	)
 	r.corePool = daemon.NewDaemonCorePool(daemon.CorePoolConfig{
-		Store:                 r.deps.Store,
-		Config:                r.deps.Config,
+		Store:        r.deps.Store,
+		Config:       r.deps.Config,
+		ModelCatalog: modelCatalog,
+		LookupNativeModelContext: func(scopeProviderID, accountID, modelID string) (uint64, string) {
+			if fn := nativeModelCtxLookup.Load(); fn != nil && *fn != nil {
+				return (*fn)(scopeProviderID, accountID, modelID)
+			}
+			return 0, ""
+		},
+		OnUnmatchedModel: func(scopeProviderID, accountID, modelID string) {
+			if fn := unmatchedModelObs.Load(); fn != nil && *fn != nil {
+				(*fn)(scopeProviderID, accountID, modelID)
+			}
+		},
 		Workspace:             r.deps.Workspace,
 		WorkspaceCheckpointer: wsCheckpointer,
 		Harnesses:             r.deps.Harnesses,
@@ -607,7 +634,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if reg, ok := r.deps.Harnesses.(*harness.Registry); ok && reg != nil {
 		if drv, ok := reg.DriverByProviderID("bamboo"); ok {
 			if bDrv, ok := drv.(*bamboo.Driver); ok && bDrv != nil {
-				bDrv.WithHistoryStore(r.deps.Store).WithPlatformRunner(platformRunner)
+				bDrv.WithHistoryStore(r.deps.Store).WithPlatformRunner(platformRunner).WithModelCatalog(modelCatalog)
 			}
 		}
 		reg.SetAuthTerminalRunner(bg)
@@ -631,17 +658,6 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if wsServer == nil {
 		wsServer = daemon.NewWorkspaceServer(r.deps.Workspace, r.corePool).
 			WithCommitAssist(platformRunner)
-	}
-	modelCatalog := r.deps.ModelCatalog
-	if modelCatalog == nil {
-		modelCatalog = modelcatalog.New(modelcatalog.Options{
-			StateDir:         paths.StateDir,
-			DisableAutoFetch: r.deps.DisableModelCatalogFetch,
-		})
-		defer modelCatalog.Close()
-	}
-	if !r.deps.DisableModelCatalogFetch {
-		modelCatalog.EnsureFreshAsync(ctx)
 	}
 	if r.hubCtrl == nil {
 		r.hubCtrl = newHubRelayController(r.deps.Config, r.deps.Ephemeral)
@@ -845,6 +861,18 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	}
 	if setter, ok := cfgServer.(interface{ SetModelCatalog(*modelcatalog.Catalog) }); ok {
 		setter.SetModelCatalog(modelCatalog)
+	}
+	if provider, ok := cfgServer.(interface {
+		LookupNativeModelContext(scopeProviderID, accountID, modelID string) (uint64, string)
+	}); ok {
+		var fn modelcatalog.NativeContextLookupFunc = provider.LookupNativeModelContext
+		nativeModelCtxLookup.Store(&fn)
+	}
+	if observer, ok := cfgServer.(interface {
+		RecordUnmatchedModel(scopeProviderID, accountID, modelID string)
+	}); ok {
+		var fn modelcatalog.UnmatchedQueryObserver = observer.RecordUnmatchedModel
+		unmatchedModelObs.Store(&fn)
 	}
 	if setter, ok := cfgServer.(interface {
 		SetBrowserSettingsHook(config.BrowserSettingsHook)

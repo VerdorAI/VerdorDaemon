@@ -9,6 +9,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 )
 
@@ -22,6 +23,7 @@ type Driver struct {
 	clientBuilder  platformai.ClientBuilder // 模型客户端工厂，默认使用 platformai.BuildBambooClient
 	platformRunner *platformai.Runner       // 可选共享平台高阶能力执行器（供 /compact 记录统一调用台账）
 	historyStore   contracts.Store          // 可选会话持久化仓储（用于冷恢复注入压缩摘要与后续历史消息）
+	modelCatalog   *modelcatalog.Catalog    // 可选模型目录缓存，用于统一解析推荐上下文窗口上限（design/0069）
 }
 
 // NewDriver 创建由 cfgMgr 驱动的内置 [Driver] 实例。
@@ -52,6 +54,14 @@ func (d *Driver) WithPlatformRunner(r *platformai.Runner) *Driver {
 func (d *Driver) WithHistoryStore(store contracts.Store) *Driver {
 	if store != nil {
 		d.historyStore = store
+	}
+	return d
+}
+
+// WithModelCatalog 注入模型目录缓存，使 Bamboo 会话用量上报、上下文压缩与跨渠道接续统一经 [modelcatalog.ResolveEffectiveSpec] 获取权威上下文上限（design/0069）。
+func (d *Driver) WithModelCatalog(cat *modelcatalog.Catalog) *Driver {
+	if cat != nil {
+		d.modelCatalog = cat
 	}
 	return d
 }
@@ -220,6 +230,7 @@ func (d *Driver) Open(
 		permMode,
 	)
 	sess.platformRunner = d.platformRunner
+	sess.modelCatalog = d.modelCatalog
 	if opts.Restoring || strings.TrimSpace(opts.HarnessOptions[HarnessOptionCompactionSummary]) != "" {
 		d.hydrateRestoredHistory(ctx, sess, opts)
 	}
@@ -240,6 +251,27 @@ func (d *Driver) resolveConfigManager(deps harness.DriverDeps) contracts.ConfigM
 		return deps.Config
 	}
 	return d.cfgMgr
+}
+
+func resolveEffectiveModelSpec(
+	ctx context.Context,
+	cfgMgr contracts.ConfigManager,
+	cat *modelcatalog.Catalog,
+	providerID, modelID string,
+) modelcatalog.EffectiveSpecResult {
+	if ctx == nil || ctx.Err() != nil {
+		ctx = context.Background()
+	}
+	var modelsCfg *contracts.ModelsConfig
+	if cfgMgr != nil {
+		if cfg, err := cfgMgr.Models(ctx); err == nil {
+			modelsCfg = cfg
+		}
+	}
+	return modelcatalog.ResolveEffectiveSpec(modelsCfg, cat, modelcatalog.EffectiveSpecInput{
+		ScopeProviderID: strings.TrimSpace(providerID),
+		ModelID:         strings.TrimSpace(modelID),
+	})
 }
 
 func (d *Driver) hydrateRestoredHistory(ctx context.Context, sess *BambooSession, opts contracts.OpenSessionOptions) {

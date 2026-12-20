@@ -12,6 +12,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	bambooagent "github.com/bamboo-services/bamboo-agent/agent"
 	"github.com/bamboo-services/bamboo-messages/bamboo"
@@ -28,6 +29,7 @@ type BambooSession struct {
 	cfgMgr         contracts.ConfigManager
 	clientBuilder  platformai.ClientBuilder
 	platformRunner *platformai.Runner
+	modelCatalog   *modelcatalog.Catalog
 	opts           contracts.OpenSessionOptions
 	sessionStore   *bambooagent.MemoryStore
 	storeKey       string
@@ -476,8 +478,12 @@ func (s *BambooSession) runTurnLoop(
 			if ev.Usage != nil {
 				usage := buildUsageTotals(ev.Usage, target.Model)
 				cw := contracts.SingleStepContextWindow(*usage)
-				if cw != nil && target.Model != nil && target.Model.ContextWindow > 0 {
-					cw.MaxTokens = target.Model.ContextWindow
+				if cw != nil {
+					if maxTokens := s.resolveCurrentModelContextWindow(turnCtx, target.ProviderID, target.ModelID); maxTokens > 0 {
+						cw.MaxTokens = maxTokens
+					} else if target.Model != nil && target.Model.ContextWindow > 0 {
+						cw.MaxTokens = target.Model.ContextWindow
+					}
 				}
 				s.emitEvent(contracts.CanonicalEvent{
 					Kind:            contracts.CanonicalEventUsageUpdated,

@@ -473,14 +473,16 @@ func buildProviderSummary(providerID string, prov contracts.ModelProviderConfig,
 
 	for _, mdl := range prov.Models {
 		def := &corev1.ModelDefinition{
-			Id:            mdl.ID,
-			Name:          mdl.Name,
-			Reasoning:     mdl.Reasoning,
-			Input:         append([]string(nil), mdl.Input...),
-			ContextWindow: mdl.ContextWindow,
-			MaxTokens:     mdl.MaxTokens,
-			Api:           mdl.API,
-			BaseUrl:       mdl.BaseURL,
+			Id:                  mdl.ID,
+			Name:                mdl.Name,
+			Reasoning:           mdl.Reasoning,
+			Input:               append([]string(nil), mdl.Input...),
+			ContextWindow:       mdl.ContextWindow,
+			MaxTokens:           mdl.MaxTokens,
+			Api:                 mdl.API,
+			BaseUrl:             mdl.BaseURL,
+			CatalogRef:          mdl.CatalogRef,
+			CachedContextWindow: mdl.CachedContextWindow,
 		}
 		if mdl.Cost != nil {
 			def.Cost = &corev1.ModelCostConfig{

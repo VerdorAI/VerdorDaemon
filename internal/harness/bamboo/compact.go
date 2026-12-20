@@ -103,7 +103,7 @@ func (s *BambooSession) Compact(ctx context.Context, instructions string) (*cont
 	beforeTokens := estimateMessagesTokens(messages)
 
 	runner := s.resolvePlatformRunner()
-	grant, recipient, err := runner.PrepareContextSummary(ctx)
+	grant, recipient, err := runner.PrepareContextSummaryWithCatalog(ctx, s.modelCatalog)
 	if err != nil {
 		return nil, fmt.Errorf("%w: 请先在设置中开启『对话摘要与压缩辅助』并选择高阶能力模型", contracts.ErrCapabilityDisabled)
 	}
@@ -263,14 +263,23 @@ func (s *BambooSession) resolvePlatformRunner() *platformai.Runner {
 }
 
 func (s *BambooSession) resolveCurrentModelContextWindow(ctx context.Context, providerID, modelID string) uint64 {
-	if s.cfgMgr == nil {
+	if s == nil || s.cfgMgr == nil {
 		return 0
+	}
+	if ctx == nil || ctx.Err() != nil {
+		ctx = context.Background()
 	}
 	target, err := resolveTarget(ctx, s.cfgMgr, providerID, modelID)
-	if err != nil || target == nil || target.Model == nil {
+	if err != nil || target == nil {
 		return 0
 	}
-	return target.Model.ContextWindow
+	if res := resolveEffectiveModelSpec(ctx, s.cfgMgr, s.modelCatalog, target.ProviderID, target.ModelID); res.Matched && res.ContextWindow > 0 {
+		return res.ContextWindow
+	}
+	if target.Model != nil && target.Model.ContextWindow > 0 {
+		return target.Model.ContextWindow
+	}
+	return 0
 }
 
 func loadSessionHistoryForRestore(

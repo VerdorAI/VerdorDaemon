@@ -15,6 +15,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/google/uuid"
@@ -165,7 +166,17 @@ func (p *DaemonCorePool) PrepareContinuation(
 		summaryAvailable = false
 		summaryBlocked = "尚未设置摘要模型"
 	} else {
-		sr, sErr := p.continuationSummarizer.InspectContextSummary(ctx)
+		var (
+			sr   *platformai.ContextSummaryRecipient
+			sErr error
+		)
+		if withCat, ok := p.continuationSummarizer.(interface {
+			InspectContextSummaryWithCatalog(ctx context.Context, cat *modelcatalog.Catalog) (*platformai.ContextSummaryRecipient, error)
+		}); ok && p.modelCatalog != nil {
+			sr, sErr = withCat.InspectContextSummaryWithCatalog(ctx, p.modelCatalog)
+		} else {
+			sr, sErr = p.continuationSummarizer.InspectContextSummary(ctx)
+		}
 		if sErr != nil || sr == nil {
 			summaryAvailable = false
 			summaryBlocked = "尚未设置摘要模型"
@@ -1791,7 +1802,7 @@ func (p *DaemonCorePool) resolveContinuationTarget(
 			BlockedReason:        "当前运行环境尚未启用跨渠道对话接续能力。",
 		}, nil
 	}
-	return resolver.ResolveContinuationTarget(ctx, contracts.ContinuationTargetSpec{
+	resolved, err := resolver.ResolveContinuationTarget(ctx, contracts.ContinuationTargetSpec{
 		ProviderID:     strings.TrimSpace(targetRef.GetProviderId()),
 		AccountID:      strings.TrimSpace(targetRef.GetAccountId()),
 		HarnessKind:    targetRef.GetHarnessKind(),
@@ -1801,6 +1812,73 @@ func (p *DaemonCorePool) resolveContinuationTarget(
 		EffectiveCWD:   curRec.EffectiveCWD,
 		HarnessOptions: maps.Clone(targetRef.GetHarnessOptions()),
 	})
+	if err != nil || resolved == nil {
+		return resolved, err
+	}
+	p.calibrateContinuationTargetContextWindow(ctx, resolved)
+	return resolved, nil
+}
+
+// calibrateContinuationTargetContextWindow 对跨渠道接续解析出的目标上下文窗口执行统一五级校准（design/0069）。
+// 若存在用户显式绑定、原生配置上限或驱动未返回有效上限（ContextWindowTokens == 0），统一经
+// [modelcatalog.ResolveEffectiveSpec] 补齐或按高优先级覆写，绝不篡改 target.ModelID。
+func (p *DaemonCorePool) calibrateContinuationTargetContextWindow(
+	ctx context.Context,
+	target *contracts.ResolvedContinuationTarget,
+) {
+	if p == nil || target == nil {
+		return
+	}
+	modelID := strings.TrimSpace(target.ModelID)
+	if modelID == "" {
+		return
+	}
+
+	var scopeProv string
+	switch target.HarnessKind {
+	case corev1.HarnessKind_HARNESS_KIND_BAMBOO:
+		scopeProv = strings.TrimSpace(target.ModelProvider)
+		if scopeProv == "" && strings.Contains(modelID, "::") {
+			if left, right, ok := strings.Cut(modelID, "::"); ok && strings.TrimSpace(left) != "" && strings.TrimSpace(right) != "" {
+				scopeProv = strings.TrimSpace(left)
+				modelID = strings.TrimSpace(right)
+			}
+		}
+	default:
+		scopeProv = contracts.ResolveEffectiveProviderID(target.ProviderID, target.HarnessKind)
+		if target.HarnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
+			if subProv := strings.TrimSpace(target.ModelProvider); subProv != "" && !strings.Contains(modelID, "/") {
+				modelID = subProv + "/" + modelID
+			}
+		}
+	}
+
+	var modelsCfg *contracts.ModelsConfig
+	if p.config != nil {
+		if cfg, err := p.config.Models(ctx); err == nil {
+			modelsCfg = cfg
+		}
+	}
+
+	accountID := strings.TrimSpace(target.AccountID)
+	var nativeCtx uint64
+	var nativeSrc string
+	if p.lookupNativeModelContext != nil {
+		nativeCtx, nativeSrc = p.lookupNativeModelContext(scopeProv, accountID, modelID)
+	}
+
+	res := modelcatalog.ResolveEffectiveSpec(modelsCfg, p.modelCatalog, modelcatalog.EffectiveSpecInput{
+		ScopeProviderID:      scopeProv,
+		AccountID:            accountID,
+		ModelID:              modelID,
+		NativeContextWindow:  nativeCtx,
+		NativeSource:         nativeSrc,
+		RuntimeContextWindow: target.ContextWindowTokens,
+		RuntimeSource:        modelcatalog.MatchSourceRuntime,
+	})
+	if res.Matched && res.ContextWindow > 0 {
+		target.ContextWindowTokens = res.ContextWindow
+	}
 }
 
 func (p *DaemonCorePool) reconcileContinuationTurn(

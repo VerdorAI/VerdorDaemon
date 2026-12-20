@@ -586,9 +586,33 @@ type MarketSourceManager interface {
 	RemoveMarketSource(ctx context.Context, id string) (bool, error)
 }
 
+// ModelCatalogBindingManager 是可选扩展接口，供支持读写 models.json 顶层 model_catalog_bindings 的 ConfigManager 实现（design/0069）。
+type ModelCatalogBindingManager interface {
+	// UpsertModelCatalogBinding 新增或更新一条模型上下文/清单映射登记，原子落盘至 models.json 顶层 model_catalog_bindings。
+	UpsertModelCatalogBinding(ctx context.Context, binding ModelCatalogBinding) (*ModelCatalogBinding, error)
+	// DeleteModelCatalogBinding 按 binding_id 移除一条模型上下文/清单映射登记；无匹配时返回 false。
+	DeleteModelCatalogBinding(ctx context.Context, bindingID string) (bool, error)
+}
+
+// ModelCatalogBinding 定义保存在 ~/.verdor/daemon/models.json 顶层 model_catalog_bindings 中的跨引擎模型映射与上下文配置（design/0069）。
+type ModelCatalogBinding struct {
+	BindingID           string `json:"binding_id"`                      // Daemon 生成的稳定主键（如 bnd_<hex>）
+	ScopeProviderID     string `json:"scope_provider_id,omitempty"`     // 空串表示全引擎通用；非空为引擎 ID（codex/claude-code/pi）或 Bamboo 服务商 ID
+	AccountID           string `json:"account_id,omitempty"`            // 空串表示该引擎全账号通用；非空限定 design/0068 指定账号
+	ModelID             string `json:"model_id"`                        // 真实模型 ID（原样发送至上游接口，绝不篡改）
+	DisplayName         string `json:"display_name,omitempty"`          // 可选用户自定义可读显示名称
+	CatalogRef          string `json:"catalog_ref,omitempty"`           // 映射的标准目录模型引用（格式 <provider>/<model_id>）
+	ContextWindow       uint64 `json:"context_window,omitempty"`        // 用户显式填写的上下文上限 Token 数（>0 时优先于 catalog_ref）
+	CachedContextWindow uint64 `json:"cached_context_window,omitempty"` // 绑定 catalog_ref 时同步写入的只读离线兜底上下文快照
+	CachedMaxTokens     uint64 `json:"cached_max_tokens,omitempty"`     // 绑定 catalog_ref 时同步写入的只读离线兜底最大输出快照
+	CachedDisplayName   string `json:"cached_display_name,omitempty"`   // 绑定 catalog_ref 时同步写入的只读离线兜底展示名快照
+	UpdatedUnixMs       int64  `json:"updated_unix_ms,omitempty"`       // 最近一次写入时间（Unix 毫秒）
+}
+
 // ModelsConfig 映射 ~/.verdor/daemon/models.json 的模型提供商目录配置（采用 snake_case 键名）。
 type ModelsConfig struct {
-	Providers map[string]ModelProviderConfig `json:"providers"` // 按 provider_id 索引的模型提供商配置映射
+	Providers            map[string]ModelProviderConfig `json:"providers"`                        // 按 provider_id 索引的模型提供商配置映射
+	ModelCatalogBindings []ModelCatalogBinding          `json:"model_catalog_bindings,omitempty"` // 跨引擎模型目录映射与手动上下文配置台账（design/0069）
 }
 
 // ModelProviderConfig 定义单个模型提供商及其下属模型列表，并保留未知扩展字段以支持无损往返写回。
@@ -608,16 +632,18 @@ type ModelProviderConfig struct {
 
 // ModelEntryConfig 定义单个模型提供商目录中的具体模型元数据与成本配置。
 type ModelEntryConfig struct {
-	ID            string            `json:"id"`                       // 模型在提供商内的唯一标识符
-	Name          string            `json:"name,omitempty"`           // 面向界面的模型可读显示名称
-	Reasoning     bool              `json:"reasoning,omitempty"`      // 标识该模型是否支持推理思考输出
-	Input         []string          `json:"input,omitempty"`          // 模型支持的输入模态列表（如 text、image）
-	ContextWindow uint64            `json:"context_window,omitempty"` // 模型最大上下文窗口 Token 数
-	MaxTokens     uint64            `json:"max_tokens,omitempty"`     // 单次响应允许生成的最大输出 Token 数
-	Cost          *ModelCostEntry   `json:"cost,omitempty"`           // 按百万 Token 计费的单价配置
-	API           string            `json:"api,omitempty"`            // 模型级别覆盖的协议方言标识
-	BaseURL       string            `json:"base_url,omitempty"`       // 模型级别覆盖的 API 请求地址
-	Headers       map[string]string `json:"headers,omitempty"`        // 模型级别覆盖的自定义 HTTP 请求头
+	ID                  string            `json:"id"`                                // 模型在提供商内的唯一标识符
+	Name                string            `json:"name,omitempty"`                    // 面向界面的模型可读显示名称
+	Reasoning           bool              `json:"reasoning,omitempty"`               // 标识该模型是否支持推理思考输出
+	Input               []string          `json:"input,omitempty"`                   // 模型支持的输入模态列表（如 text、image）
+	ContextWindow       uint64            `json:"context_window,omitempty"`          // 模型最大上下文窗口 Token 数
+	MaxTokens           uint64            `json:"max_tokens,omitempty"`              // 单次响应允许生成的最大输出 Token 数
+	Cost                *ModelCostEntry   `json:"cost,omitempty"`                    // 按百万 Token 计费的单价配置
+	API                 string            `json:"api,omitempty"`                     // 模型级别覆盖的协议方言标识
+	BaseURL             string            `json:"base_url,omitempty"`                // 模型级别覆盖的 API 请求地址
+	Headers             map[string]string `json:"headers,omitempty"`                 // 模型级别覆盖的自定义 HTTP 请求头
+	CatalogRef          string            `json:"catalog_ref,omitempty"`             // 绑定的标准目录模型引用（design/0069）
+	CachedContextWindow uint64            `json:"cached_context_window,omitempty"`   // 绑定 catalog_ref 时写入的只读离线兜底上下文快照（design/0069）
 }
 
 // ModelCostEntry 表示每百万 Token 的美元计费单价。

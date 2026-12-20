@@ -306,12 +306,12 @@ func parseModelsListResponse(api string, body []byte) ([]*corev1.ModelDefinition
 	case APIGoogleGenerativeAI:
 		var payload struct {
 			Models []struct {
-				Name                       string   `json:"name"`
-				BaseModelID                string   `json:"baseModelId"`
-				DisplayName                string   `json:"displayName"`
-				InputTokenLimit            uint64   `json:"inputTokenLimit"`
-				OutputTokenLimit           uint64   `json:"outputTokenLimit"`
-				SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+				Name                       string          `json:"name"`
+				BaseModelID                string          `json:"baseModelId"`
+				DisplayName                string          `json:"displayName"`
+				InputTokenLimit            json.RawMessage `json:"inputTokenLimit"`
+				OutputTokenLimit           json.RawMessage `json:"outputTokenLimit"`
+				SupportedGenerationMethods []string        `json:"supportedGenerationMethods"`
 			} `json:"models"`
 		}
 		if err := json.Unmarshal(body, &payload); err != nil {
@@ -338,35 +338,49 @@ func parseModelsListResponse(api string, body []byte) ([]*corev1.ModelDefinition
 			if name == "" {
 				name = id
 			}
-			out = append(out, &corev1.ModelDefinition{
+			ctxWin := parseFirstValidContextWindow(item.InputTokenLimit)
+			maxTok := parseFirstBoundedUint64(1, MaxModelContextWindow, item.OutputTokenLimit)
+			def := &corev1.ModelDefinition{
 				Id:            id,
 				Name:          name,
-				ContextWindow: item.InputTokenLimit,
-				MaxTokens:     item.OutputTokenLimit,
+				ContextWindow: ctxWin,
+				MaxTokens:     maxTok,
 				Input:         []string{"text"},
-			})
+			}
+			if ctxWin > 0 {
+				def.MatchSource = modelcatalog.MatchSourceUpstream
+			}
+			out = append(out, def)
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Id < out[j].Id })
 		return out, nil
 
 	default:
+		type rawOpenAIModelItem struct {
+			ID                  string          `json:"id"`
+			DisplayName         string          `json:"display_name"`
+			Name                string          `json:"name"`
+			ContextLength       json.RawMessage `json:"context_length"`
+			ContextWindow       json.RawMessage `json:"context_window"`
+			MaxContextLength    json.RawMessage `json:"max_context_length"`
+			MaxModelLen         json.RawMessage `json:"max_model_len"`
+			InputTokenLimit     json.RawMessage `json:"input_token_limit"`
+			MaxOutputTokens     json.RawMessage `json:"max_output_tokens"`
+			MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
+		}
 		var payload struct {
-			Data []struct {
-				ID          string `json:"id"`
-				DisplayName string `json:"display_name"`
-				Name        string `json:"name"`
-			} `json:"data"`
+			Data []rawOpenAIModelItem `json:"data"`
 		}
 		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, err
+			// 兜底兼容直接返回 JSON 数组的网关实现（当顶层为数组时，解码至 struct 会报错）。
+			var direct []rawOpenAIModelItem
+			if derr := json.Unmarshal(body, &direct); derr != nil {
+				return nil, err
+			}
+			payload.Data = direct
 		}
 		if payload.Data == nil {
-			// 兜底兼容直接返回 JSON 数组的网关实现。
-			var direct []struct {
-				ID          string `json:"id"`
-				DisplayName string `json:"display_name"`
-				Name        string `json:"name"`
-			}
+			var direct []rawOpenAIModelItem
 			if err := json.Unmarshal(body, &direct); err != nil {
 				return nil, fmt.Errorf("missing data array")
 			}
@@ -384,11 +398,30 @@ func parseModelsListResponse(api string, body []byte) ([]*corev1.ModelDefinition
 			}
 			seen[id] = struct{}{}
 			name := utility.FirstNonBlank(item.DisplayName, item.Name, id)
-			out = append(out, &corev1.ModelDefinition{
-				Id:    id,
-				Name:  name,
-				Input: []string{"text"},
-			})
+			ctxWin := parseFirstValidContextWindow(
+				item.ContextLength,
+				item.ContextWindow,
+				item.MaxContextLength,
+				item.MaxModelLen,
+				item.InputTokenLimit,
+			)
+			maxTok := parseFirstBoundedUint64(
+				1,
+				MaxModelContextWindow,
+				item.MaxOutputTokens,
+				item.MaxCompletionTokens,
+			)
+			def := &corev1.ModelDefinition{
+				Id:            id,
+				Name:          name,
+				ContextWindow: ctxWin,
+				MaxTokens:     maxTok,
+				Input:         []string{"text"},
+			}
+			if ctxWin > 0 {
+				def.MatchSource = modelcatalog.MatchSourceUpstream
+			}
+			out = append(out, def)
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Id < out[j].Id })
 		return out, nil

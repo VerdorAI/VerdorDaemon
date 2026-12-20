@@ -3,11 +3,15 @@ package platformai
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/bamboo-services/bamboo-messages/bamboo"
 )
 
@@ -204,5 +208,96 @@ func TestContextSummary_SummarizeChunk_ZeroToolsAndDriftDetection(t *testing.T) 
 	})
 	if res2, err := grant2.SummarizeContinuationChunk(ctx, "sys", "secret-body", 512); !errors.Is(err, contracts.ErrCapabilityDisabled) || res2 != nil {
 		t.Fatalf("expected mid-flight revocation to fail with ErrCapabilityDisabled, got res=%v err=%v", res2, err)
+	}
+}
+
+// TestContextSummary_ResolvesContextWindowViaModelCatalog 验证摘要模型在未显式填写 ContextWindow 时，
+// 统一经 ResolveEffectiveSpec 对齐离线 catalog_ref 快照与在线目录推荐上下文上限（design/0069）。
+func TestContextSummary_ResolvesContextWindowViaModelCatalog(t *testing.T) {
+	ctx := context.Background()
+	m := newTestConfigManager(t)
+	if err := m.SetProviderAuth(ctx, "relay", contracts.ModelProviderAuthConfig{
+		Type: "api_key",
+		Key:  "sk-relay-summary-catalog-test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpsertModelProvider(ctx, "relay", contracts.ModelProviderConfig{
+		DisplayName: "中转服务",
+		API:         config.APIOpenAICompletions,
+		BaseURL:     "https://relay.example.com/v1",
+		Models: []contracts.ModelEntryConfig{
+			{
+				ID:                  "grok-DeepSeekflash",
+				Name:                "复合别名摘要模型",
+				ContextWindow:       0,
+				CatalogRef:          "xai/grok-4-fast",
+				CachedContextWindow: 2000000,
+			},
+			{
+				ID:            "deepseek-chat",
+				Name:          "DeepSeek Chat",
+				ContextWindow: 0,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpdateSettings(ctx, contracts.SettingsPatch{
+		BambooCapabilities: &contracts.BambooCapabilitiesConfig{
+			Enabled:       true,
+			ProviderID:    "relay",
+			ModelID:       "grok-DeepSeekflash",
+			ThinkingLevel: "off",
+			Features:      map[string]bool{string(FeatureContextSummary): true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(m)
+	// 1. 兼容调用 InspectContextSummary（无目录实例）仍命中离线 CachedContextWindow 快照。
+	offlineRecipient, err := r.InspectContextSummary(ctx)
+	if err != nil {
+		t.Fatalf("InspectContextSummary(offline) failed: %v", err)
+	}
+	if offlineRecipient.ContextWindowTokens != 2000000 || offlineRecipient.ModelID != "grok-DeepSeekflash" {
+		t.Fatalf("unexpected offline catalog_ref recipient: %+v", offlineRecipient)
+	}
+
+	// 2. 切换至无显式上限的 deepseek-chat 并传入模型目录，命中 catalog_auto 返回 131072 / 8192。
+	if _, err := m.UpdateSettings(ctx, contracts.SettingsPatch{
+		BambooCapabilities: &contracts.BambooCapabilitiesConfig{
+			Enabled:       true,
+			ProviderID:    "relay",
+			ModelID:       "deepseek-chat",
+			ThinkingLevel: "off",
+			Features:      map[string]bool{string(FeatureContextSummary): true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"deepseek":{"id":"deepseek","models":{"deepseek-chat":{"id":"deepseek-chat","canonical_model_id":"deepseek/deepseek-chat","name":"DeepSeek Chat","limit":{"context":131072,"output":8192}}}}}`))
+	}))
+	defer srv.Close()
+
+	cat := modelcatalog.New(modelcatalog.Options{
+		StateDir:         filepath.Join(t.TempDir(), "state"),
+		EndpointURL:      srv.URL,
+		DisableAutoFetch: true,
+	})
+	defer cat.Close()
+	if err := cat.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh catalog: %v", err)
+	}
+
+	_, onlineRecipient, err := r.PrepareContextSummaryWithCatalog(ctx, cat)
+	if err != nil {
+		t.Fatalf("PrepareContextSummaryWithCatalog failed: %v", err)
+	}
+	if onlineRecipient.ContextWindowTokens != 131072 || onlineRecipient.MaxOutputTokens != 8192 || onlineRecipient.ModelID != "deepseek-chat" {
+		t.Fatalf("unexpected catalog_auto recipient: %+v", onlineRecipient)
 	}
 }

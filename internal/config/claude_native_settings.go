@@ -196,6 +196,16 @@ func ExtractClaudeConfiguredModels(
 
 // ReadClaudeNativeModelConfig 只读读取目标路径的 Claude Code `settings.json` 并构造严格脱敏的 Proto 视图。
 func ReadClaudeNativeModelConfig(accountID, path string) (*corev1.HarnessThirdPartyModelsConfig, error) {
+	return ReadClaudeNativeModelConfigWithEnv(accountID, path, nil, false)
+}
+
+// ReadClaudeNativeModelConfigWithEnv 只读读取目标路径的 Claude Code `settings.json`，
+// 并可选叠加多账号 env_profile 的非敏感模型环境变量覆盖（绝不读取或回传密钥明文）。
+func ReadClaudeNativeModelConfigWithEnv(
+	accountID, path string,
+	envOverlay map[string]string,
+	includeProcessEnv bool,
+) (*corev1.HarnessThirdPartyModelsConfig, error) {
 	out := &corev1.HarnessThirdPartyModelsConfig{
 		ProviderId:      "claude-code",
 		AccountId:       contracts.NormalizeAccountID(accountID),
@@ -215,6 +225,8 @@ func ReadClaudeNativeModelConfig(accountID, path string) (*corev1.HarnessThirdPa
 	if err != nil {
 		return out, err
 	}
+
+	var doc map[string]any
 	if !exists || len(bytes.TrimSpace(raw)) == 0 {
 		out.Providers = []*corev1.HarnessThirdPartyProviderEntry{
 			{
@@ -223,64 +235,71 @@ func ReadClaudeNativeModelConfig(accountID, path string) (*corev1.HarnessThirdPa
 				EnvKey:      "ANTHROPIC_AUTH_TOKEN",
 			},
 		}
-		return out, nil
-	}
+	} else {
+		if uerr := json.Unmarshal(raw, &doc); uerr != nil {
+			out.Warning = "本机 Claude Code 配置文件 JSON 格式异常，请修复后再保存"
+			return out, nil
+		}
 
-	var doc map[string]any
-	if uerr := json.Unmarshal(raw, &doc); uerr != nil {
-		out.Warning = "本机 Claude Code 配置文件 JSON 格式异常，请修复后再保存"
-		return out, nil
+		envMap := extractStringMap(doc["env"])
+		baseURL := strings.TrimSpace(envMap["ANTHROPIC_BASE_URL"])
+
+		tokenKey := "ANTHROPIC_AUTH_TOKEN"
+		tokenVal := ""
+		if v := strings.TrimSpace(envMap["ANTHROPIC_AUTH_TOKEN"]); v != "" {
+			tokenKey = "ANTHROPIC_AUTH_TOKEN"
+			tokenVal = v
+		} else if v := strings.TrimSpace(envMap["ANTHROPIC_API_KEY"]); v != "" {
+			tokenKey = "ANTHROPIC_API_KEY"
+			tokenVal = v
+		}
+		out.AuthTokenEnvKey = tokenKey
+
+		tokenHint := ""
+		if tokenVal != "" {
+			tokenHint = FormatAPIKeyHint(tokenVal)
+		}
+		out.Providers = []*corev1.HarnessThirdPartyProviderEntry{
+			{
+				Id:              "anthropic",
+				DisplayName:     "Anthropic 兼容接口",
+				BaseUrl:         baseURL,
+				EnvKey:          tokenKey,
+				HasInlineToken:  tokenVal != "",
+				InlineTokenHint: tokenHint,
+			},
+		}
 	}
 
 	envMap := extractStringMap(doc["env"])
-	baseURL := strings.TrimSpace(envMap["ANTHROPIC_BASE_URL"])
-
-	tokenKey := "ANTHROPIC_AUTH_TOKEN"
-	tokenVal := ""
-	if v := strings.TrimSpace(envMap["ANTHROPIC_AUTH_TOKEN"]); v != "" {
-		tokenKey = "ANTHROPIC_AUTH_TOKEN"
-		tokenVal = v
-	} else if v := strings.TrimSpace(envMap["ANTHROPIC_API_KEY"]); v != "" {
-		tokenKey = "ANTHROPIC_API_KEY"
-		tokenVal = v
+	slotVal := func(key string) string {
+		if v := strings.TrimSpace(envOverlay[key]); v != "" {
+			return v
+		}
+		return strings.TrimSpace(envMap[key])
 	}
-	out.AuthTokenEnvKey = tokenKey
-
-	tokenHint := ""
-	if tokenVal != "" {
-		tokenHint = FormatAPIKeyHint(tokenVal)
-	}
-	out.Providers = []*corev1.HarnessThirdPartyProviderEntry{
-		{
-			Id:              "anthropic",
-			DisplayName:     "Anthropic 兼容接口",
-			BaseUrl:         baseURL,
-			EnvKey:          tokenKey,
-			HasInlineToken:  tokenVal != "",
-			InlineTokenHint: tokenHint,
-		},
-	}
-
 	out.ClaudeSlots = &corev1.ClaudeModelSlotOverrides{
-		SonnetModel:           strings.TrimSpace(envMap["ANTHROPIC_DEFAULT_SONNET_MODEL"]),
-		OpusModel:             strings.TrimSpace(envMap["ANTHROPIC_DEFAULT_OPUS_MODEL"]),
-		HaikuModel:            strings.TrimSpace(envMap["ANTHROPIC_DEFAULT_HAIKU_MODEL"]),
-		SmallFastModel:        strings.TrimSpace(envMap["ANTHROPIC_SMALL_FAST_MODEL"]),
-		CustomModelOption:     strings.TrimSpace(envMap["ANTHROPIC_CUSTOM_MODEL_OPTION"]),
-		CustomModelOptionName: strings.TrimSpace(envMap["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"]),
+		SonnetModel:           slotVal("ANTHROPIC_DEFAULT_SONNET_MODEL"),
+		OpusModel:             slotVal("ANTHROPIC_DEFAULT_OPUS_MODEL"),
+		HaikuModel:            slotVal("ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+		SmallFastModel:        slotVal("ANTHROPIC_SMALL_FAST_MODEL"),
+		CustomModelOption:     slotVal("ANTHROPIC_CUSTOM_MODEL_OPTION"),
+		CustomModelOptionName: slotVal("ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"),
 	}
 
-	defModel, models := ExtractClaudeConfiguredModels(doc, nil, false)
-	out.DefaultModel = defModel
-	for _, m := range models {
-		out.Models = append(out.Models, &corev1.HarnessThirdPartyModelEntry{
-			ModelId:     m.ModelID,
-			DisplayName: m.DisplayName,
-			ProviderId:  "anthropic",
-			ProfileName: m.Slot,
-			IsDefault:   m.IsDefault,
-			Description: m.Description,
-		})
+	if doc != nil || len(envOverlay) > 0 || includeProcessEnv {
+		defModel, models := ExtractClaudeConfiguredModels(doc, envOverlay, includeProcessEnv)
+		out.DefaultModel = defModel
+		for _, m := range models {
+			out.Models = append(out.Models, &corev1.HarnessThirdPartyModelEntry{
+				ModelId:     m.ModelID,
+				DisplayName: m.DisplayName,
+				ProviderId:  "anthropic",
+				ProfileName: m.Slot,
+				IsDefault:   m.IsDefault,
+				Description: m.Description,
+			})
+		}
 	}
 	return out, nil
 }

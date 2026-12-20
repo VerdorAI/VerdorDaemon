@@ -1307,7 +1307,8 @@ func (a *SessionActor) persistConfigOptionsIfChanged(
 			a.session.ModelID = modelID
 			statusUpd.ModelProvider = &provider
 			statusUpd.ModelID = &modelID
-		} else if p, m, ok := strings.Cut(modelVal, "/"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+		} else if p, m, ok := strings.Cut(modelVal, "/"); a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_PI && ok && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+			// 仅 Pi 采用 provider/modelID 复合选择值；Codex / Claude Code 等外部引擎允许含 `/` 的第三方模型 ID 原样保留（design/0069）。
 			provider, modelID := normalizeSessionModelPair(a.session.HarnessKind, p, m)
 			a.session.ModelProvider = provider
 			a.session.ModelID = modelID

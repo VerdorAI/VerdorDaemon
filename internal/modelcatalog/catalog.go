@@ -79,11 +79,57 @@ type DiskCache struct {
 	Providers       map[string][]CompactModelSpec `json:"providers"`
 }
 
+// 上下文上限解析来源常量（对齐 design/0069 §1 五级优先级）。
+const (
+	MatchSourceExplicit         = "explicit"
+	MatchSourceNativeCodex      = "native_codex"
+	MatchSourceCatalogRef       = "catalog_ref"
+	MatchSourceCatalogRefCached = "catalog_ref_cached"
+	MatchSourceRuntime          = "runtime"
+	MatchSourceUpstream         = "upstream"
+	MatchSourceNativePi         = "native_pi"
+	MatchSourceCatalogAuto      = "catalog_auto"
+)
+
 // MatchResult 描述模型目录查询命中结果及其归属的目录提供商键。
 type MatchResult struct {
 	MatchedProvider string
+	CatalogRef      string
 	Model           CompactModelSpec
 }
+
+// EffectiveSpecInput 定义跨四引擎统一五级上下文解析函数 [ResolveEffectiveSpec] 的输入参数。
+type EffectiveSpecInput struct {
+	ScopeProviderID      string // 统一键空间：Bamboo 取具体服务商 ID，外部引擎取 codex / claude-code / pi / acpID
+	AccountID            string // 可选多账号 ID（空串表示默认/全账号）
+	ModelID              string // 原始模型 ID（兼容 Pi `<subProvider>/<bare>` 与 `provider::model`）
+	NativeContextWindow  uint64 // 可选：Codex config.toml 原生 model_context_window 或 Pi models.json 原生 contextWindow
+	NativeSource         string // 可选：[MatchSourceNativeCodex]（优先级 1）或 [MatchSourceNativePi]（优先级 3）
+	RuntimeContextWindow uint64 // 可选：已过滤非原生假 200k 后的上游权威运行时/接口上限
+	RuntimeSource        string // 可选：[MatchSourceRuntime] 或 [MatchSourceUpstream]
+	IncludeCandidates    bool   // 未命中时是否同时产出 Top 推荐候选
+	CandidateLimit       int    // 推荐候选条数上限（默认 5）
+}
+
+// EffectiveSpecResult 描述 [ResolveEffectiveSpec] 的最终权威解析结果。
+type EffectiveSpecResult struct {
+	Matched             bool
+	MatchedProvider     string
+	MatchSource         string
+	CatalogRef          string
+	ContextWindow       uint64
+	MaxTokens           uint64
+	DisplayName         string
+	CachedContextWindow uint64
+	Model               *corev1.ModelDefinition
+	Candidates          []*corev1.ModelCatalogCandidate
+}
+
+// NativeContextLookupFunc 供调用方按 (scopeProviderID, accountID, modelID) 提供原生配置上限（如 Codex config.toml / Pi models.json）。
+type NativeContextLookupFunc func(scopeProviderID, accountID, modelID string) (contextWindow uint64, source string)
+
+// UnmatchedQueryObserver 供调用方记录近期未命中的查询（驱动未识别概览观测集）。
+type UnmatchedQueryObserver func(scopeProviderID, accountID, modelID string)
 
 // Catalog 管理 models.dev 模型元信息目录的内存索引、本地安全缓存与异步刷新。
 type Catalog struct {
@@ -170,6 +216,17 @@ func (c *Catalog) Lookup(providerID, modelID string) (*MatchResult, bool) {
 	idx := c.index
 	c.mu.RUnlock()
 	return idx.lookup(providerID, modelID)
+}
+
+// LookupByRef 按稳定绑定键 `<provider>/<model_id>` 查找基准模型；下架改名时回退 canonical_id 与归一化匹配。
+func (c *Catalog) LookupByRef(catalogRef string) (*MatchResult, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.RLock()
+	idx := c.index
+	c.mu.RUnlock()
+	return idx.lookupByRef(catalogRef)
 }
 
 // Close 取消在途后台刷新并等待其退出，避免守护进程或测试结束后的孤儿协程写盘。
@@ -320,31 +377,88 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 }
 
 // EnrichConfigSummary 按非破坏性补全原则，为 GetConfigSummaryResponse 中缺省的模型元信息回填目录数据。
-// 用户在 models.json 中已显式配置的字段始终保持更高优先级。
+// 用户在 models.json 中已显式配置的字段始终保持更高优先级，并精确打标 match_source 防止保存回写误固化。
 func (c *Catalog) EnrichConfigSummary(resp *corev1.GetConfigSummaryResponse) {
-	if c == nil || resp == nil {
+	c.EnrichConfigSummaryWithModels(resp, nil)
+}
+
+// EnrichConfigSummaryWithModels 结合 models.json（含 model_catalog_bindings）与目录缓存，为 GetConfigSummaryResponse 精确富化并标注 match_source。
+func (c *Catalog) EnrichConfigSummaryWithModels(resp *corev1.GetConfigSummaryResponse, modelsCfg *contracts.ModelsConfig) {
+	if resp == nil {
 		return
 	}
 	for _, prov := range resp.GetProviders() {
 		if prov == nil {
 			continue
 		}
+		pid := strings.TrimSpace(prov.GetProviderId())
 		for _, mdl := range prov.GetModels() {
-			c.EnrichModelDefinition(prov.GetProviderId(), mdl)
+			c.enrichModelDefWithModels(pid, mdl, modelsCfg)
 		}
 	}
 }
 
-// EnrichModelDefinition 使用目录匹配结果非破坏性地补全单条 [corev1.ModelDefinition] 的缺省字段。
+// EnrichModelDefinition 使用目录匹配结果非破坏性地补全单条 [corev1.ModelDefinition] 的缺省字段并打标 match_source。
 func (c *Catalog) EnrichModelDefinition(providerID string, def *corev1.ModelDefinition) {
-	if c == nil || def == nil || strings.TrimSpace(def.GetId()) == "" {
+	c.enrichModelDefWithModels(providerID, def, nil)
+}
+
+func (c *Catalog) enrichModelDefWithModels(providerID string, def *corev1.ModelDefinition, modelsCfg *contracts.ModelsConfig) {
+	if def == nil || strings.TrimSpace(def.GetId()) == "" {
 		return
 	}
-	match, ok := c.Lookup(providerID, def.GetId())
-	if !ok {
+	// 1. 若模型本身已有显式 ContextWindow（来自 models.json 原始配置），锁定 explicit 来源并仅补全其余缺失能力字段。
+	if def.GetContextWindow() > 0 {
+		if strings.TrimSpace(def.GetMatchSource()) == "" {
+			def.MatchSource = MatchSourceExplicit
+		}
+		if c != nil {
+			if ref := strings.TrimSpace(def.GetCatalogRef()); ref != "" {
+				if match, ok := c.LookupByRef(ref); ok {
+					applySpecToModelDef(def, match.Model, false)
+				}
+			} else if match, ok := c.Lookup(providerID, def.GetId()); ok {
+				applySpecToModelDef(def, match.Model, false)
+			}
+		}
 		return
 	}
-	applySpecToModelDef(def, match.Model, false)
+
+	// 2. 检查条目自身 catalog_ref 或顶层 model_catalog_bindings。
+	specRes := ResolveEffectiveSpec(modelsCfg, c, EffectiveSpecInput{
+		ScopeProviderID: providerID,
+		ModelID:         def.GetId(),
+	})
+	if ref := strings.TrimSpace(def.GetCatalogRef()); ref != "" && !specRes.Matched {
+		if c != nil {
+			if match, ok := c.LookupByRef(ref); ok {
+				applySpecToModelDef(def, match.Model, false)
+				def.MatchSource = MatchSourceCatalogRef
+				if def.CachedContextWindow == 0 {
+					def.CachedContextWindow = match.Model.ContextWindow
+				}
+				return
+			}
+		}
+		if def.GetCachedContextWindow() > 0 {
+			def.ContextWindow = def.GetCachedContextWindow()
+			def.MatchSource = MatchSourceCatalogRefCached
+			return
+		}
+	}
+	if specRes.Matched && specRes.Model != nil {
+		applyProtoModelDefFallback(def, specRes.Model)
+		if specRes.ContextWindow > 0 {
+			def.ContextWindow = specRes.ContextWindow
+		}
+		def.MatchSource = specRes.MatchSource
+		if specRes.CatalogRef != "" {
+			def.CatalogRef = specRes.CatalogRef
+		}
+		if specRes.CachedContextWindow > 0 && def.CachedContextWindow == 0 {
+			def.CachedContextWindow = specRes.CachedContextWindow
+		}
+	}
 }
 
 // ToProtoModelDef 将命中条目转换为完整的 [corev1.ModelDefinition] 消息。
@@ -359,12 +473,312 @@ func ToProtoModelDef(queryModelID string, spec CompactModelSpec) *corev1.ModelDe
 	return def
 }
 
-// ResolveQueries 结合本地 models.json 显式配置与远端目录缓存，批量解析并补全模型元信息。
-// 本地 models.json 显式配置的字段始终优先于目录匹配结果。
+// ResolveEffectiveSpec 按 design/0069 §1 五级权威优先级跨四引擎解析单个模型的有效上下文上限与能力规格。
+// 优先级：1 用户显式上限（Bamboo/Binding/Codex原生）> 2 catalog_ref（含离线快照兜底）> 3 原生配置/上游权威实报 > 4 catalog_auto > 5 未识别(0)。
+func ResolveEffectiveSpec(modelsCfg *contracts.ModelsConfig, cat *Catalog, in EffectiveSpecInput) EffectiveSpecResult {
+	scopeProv := normalizeScopeProviderID(in.ScopeProviderID)
+	accountID := normalizeAccountScope(in.AccountID)
+	rawModel := strings.TrimSpace(in.ModelID)
+	if rawModel == "" {
+		return EffectiveSpecResult{}
+	}
+
+	// 提取兼容模型标识：同时支持 `provider::model` 与 Pi `<subProvider>/<bareModel>` 形态。
+	if sep := strings.Index(rawModel, "::"); sep > 0 && sep < len(rawModel)-2 {
+		if scopeProv == "" {
+			scopeProv = normalizeScopeProviderID(rawModel[:sep])
+		}
+		rawModel = strings.TrimSpace(rawModel[sep+2:])
+	}
+	barePiModel := ""
+	if scopeProv == "pi" {
+		if slash := strings.IndexByte(rawModel, '/'); slash > 0 && slash < len(rawModel)-1 {
+			barePiModel = strings.TrimSpace(rawModel[slash+1:])
+		}
+	}
+
+	// 查找本地 Bamboo 模型条目与顶层 model_catalog_bindings。
+	localProv, localEntry, hasLocalEntry := lookupLocalModelEntryStrict(modelsCfg, scopeProv, rawModel)
+	binding, hasBinding := lookupCatalogBinding(modelsCfg, scopeProv, accountID, rawModel, barePiModel)
+
+	// --- 优先级 1：用户显式填写的上下文上限 ---
+	// 1a. Bamboo providers.<pid>.models[] 显式 ContextWindow
+	if hasLocalEntry && localEntry.ContextWindow > 0 {
+		def := modelEntryToProto(localEntry)
+		def.MatchSource = MatchSourceExplicit
+		if cat != nil {
+			if ref := strings.TrimSpace(localEntry.CatalogRef); ref != "" {
+				if m, ok := cat.LookupByRef(ref); ok {
+					applySpecToModelDef(def, m.Model, false)
+				}
+			} else if m, ok := cat.Lookup(localProv, localEntry.ID); ok {
+				applySpecToModelDef(def, m.Model, false)
+			}
+		}
+		return EffectiveSpecResult{
+			Matched:             true,
+			MatchedProvider:     localProv,
+			MatchSource:         MatchSourceExplicit,
+			CatalogRef:          strings.TrimSpace(localEntry.CatalogRef),
+			ContextWindow:       def.GetContextWindow(),
+			MaxTokens:           def.GetMaxTokens(),
+			DisplayName:         firstNonEmpty(def.GetName(), localEntry.ID),
+			CachedContextWindow: localEntry.CachedContextWindow,
+			Model:               def,
+		}
+	}
+	// 1b. models.json 顶层 model_catalog_bindings 显式 ContextWindow
+	if hasBinding && binding.ContextWindow > 0 {
+		def := &corev1.ModelDefinition{
+			Id:                  rawModel,
+			Name:                firstNonEmpty(binding.DisplayName, rawModel),
+			ContextWindow:       binding.ContextWindow,
+			MaxTokens:           binding.CachedMaxTokens,
+			CatalogRef:          strings.TrimSpace(binding.CatalogRef),
+			MatchSource:         MatchSourceExplicit,
+			CachedContextWindow: binding.CachedContextWindow,
+		}
+		if cat != nil && strings.TrimSpace(binding.CatalogRef) != "" {
+			if m, ok := cat.LookupByRef(binding.CatalogRef); ok {
+				applySpecToModelDef(def, m.Model, false)
+			}
+		}
+		return EffectiveSpecResult{
+			Matched:             true,
+			MatchedProvider:     firstNonEmpty(binding.ScopeProviderID, scopeProv),
+			MatchSource:         MatchSourceExplicit,
+			CatalogRef:          strings.TrimSpace(binding.CatalogRef),
+			ContextWindow:       def.GetContextWindow(),
+			MaxTokens:           def.GetMaxTokens(),
+			DisplayName:         def.GetName(),
+			CachedContextWindow: binding.CachedContextWindow,
+			Model:               def,
+		}
+	}
+	// 1c. Codex config.toml 原生显式 model_context_window
+	if in.NativeSource == MatchSourceNativeCodex && in.NativeContextWindow > 0 {
+		def := &corev1.ModelDefinition{
+			Id:            rawModel,
+			Name:          rawModel,
+			ContextWindow: in.NativeContextWindow,
+			MatchSource:   MatchSourceNativeCodex,
+		}
+		if cat != nil {
+			if m, ok := cat.Lookup(scopeProv, rawModel); ok {
+				applySpecToModelDef(def, m.Model, false)
+			}
+		}
+		return EffectiveSpecResult{
+			Matched:         true,
+			MatchedProvider: firstNonEmpty(scopeProv, "codex"),
+			MatchSource:     MatchSourceNativeCodex,
+			ContextWindow:   in.NativeContextWindow,
+			MaxTokens:       def.GetMaxTokens(),
+			DisplayName:     firstNonEmpty(def.GetName(), rawModel),
+			Model:           def,
+		}
+	}
+
+	// --- 优先级 2：用户选择的标准清单映射 catalog_ref（含离线只读快照兜底） ---
+	if hasLocalEntry && strings.TrimSpace(localEntry.CatalogRef) != "" {
+		if res, ok := resolveCatalogRefWithSnapshot(cat, rawModel, localProv, localEntry.Name, localEntry.CatalogRef, localEntry.CachedContextWindow, localEntry.MaxTokens, ""); ok {
+			if localEntry.Reasoning {
+				res.Model.Reasoning = true
+			}
+			if len(localEntry.Input) > 0 && len(res.Model.Input) == 0 {
+				res.Model.Input = append([]string(nil), localEntry.Input...)
+			}
+			return res
+		}
+	}
+	if hasBinding && strings.TrimSpace(binding.CatalogRef) != "" {
+		if res, ok := resolveCatalogRefWithSnapshot(cat, rawModel, firstNonEmpty(binding.ScopeProviderID, scopeProv), binding.DisplayName, binding.CatalogRef, binding.CachedContextWindow, binding.CachedMaxTokens, binding.CachedDisplayName); ok {
+			return res
+		}
+	}
+
+	// --- 优先级 3：原生配置（Pi models.json）或上游运行时权威实报 ---
+	if in.NativeSource == MatchSourceNativePi && in.NativeContextWindow > 0 {
+		def := &corev1.ModelDefinition{
+			Id:            rawModel,
+			Name:          rawModel,
+			ContextWindow: in.NativeContextWindow,
+			MatchSource:   MatchSourceNativePi,
+		}
+		if cat != nil {
+			if m, ok := lookupWithPiFallback(cat, scopeProv, rawModel, barePiModel); ok {
+				applySpecToModelDef(def, m.Model, false)
+			}
+		}
+		return EffectiveSpecResult{
+			Matched:         true,
+			MatchedProvider: firstNonEmpty(scopeProv, "pi"),
+			MatchSource:     MatchSourceNativePi,
+			ContextWindow:   in.NativeContextWindow,
+			MaxTokens:       def.GetMaxTokens(),
+			DisplayName:     firstNonEmpty(def.GetName(), rawModel),
+			Model:           def,
+		}
+	}
+	if in.RuntimeContextWindow > 0 {
+		src := strings.TrimSpace(in.RuntimeSource)
+		if src == "" {
+			src = MatchSourceRuntime
+		}
+		def := &corev1.ModelDefinition{
+			Id:            rawModel,
+			Name:          rawModel,
+			ContextWindow: in.RuntimeContextWindow,
+			MatchSource:   src,
+		}
+		if cat != nil {
+			if m, ok := lookupWithPiFallback(cat, scopeProv, rawModel, barePiModel); ok {
+				applySpecToModelDef(def, m.Model, false)
+			}
+		}
+		return EffectiveSpecResult{
+			Matched:         true,
+			MatchedProvider: scopeProv,
+			MatchSource:     src,
+			ContextWindow:   in.RuntimeContextWindow,
+			MaxTokens:       def.GetMaxTokens(),
+			DisplayName:     firstNonEmpty(def.GetName(), rawModel),
+			Model:           def,
+		}
+	}
+
+	// --- 优先级 4：modelcatalog 高置信度自动匹配 ---
+	if cat != nil {
+		if m, ok := lookupWithPiFallback(cat, scopeProv, rawModel, barePiModel); ok && m.Model.ContextWindow > 0 {
+			def := ToProtoModelDef(rawModel, m.Model)
+			if hasLocalEntry && strings.TrimSpace(localEntry.Name) != "" {
+				def.Name = localEntry.Name
+			}
+			def.MatchSource = MatchSourceCatalogAuto
+			return EffectiveSpecResult{
+				Matched:         true,
+				MatchedProvider: m.MatchedProvider,
+				MatchSource:     MatchSourceCatalogAuto,
+				CatalogRef:      m.CatalogRef,
+				ContextWindow:   def.GetContextWindow(),
+				MaxTokens:       def.GetMaxTokens(),
+				DisplayName:     firstNonEmpty(def.GetName(), rawModel),
+				Model:           def,
+			}
+		}
+	}
+
+	// --- 优先级 5：未识别上限（严禁伪造 200k） ---
+	out := EffectiveSpecResult{
+		Matched:       false,
+		ContextWindow: 0,
+		MatchSource:   "",
+		DisplayName:   rawModel,
+	}
+	if hasLocalEntry {
+		out.Model = modelEntryToProto(localEntry)
+		out.DisplayName = firstNonEmpty(localEntry.Name, rawModel)
+	}
+	if in.IncludeCandidates && cat != nil {
+		candLimit := in.CandidateLimit
+		if candLimit <= 0 {
+			candLimit = 5
+		}
+		hint := rawModel
+		if barePiModel != "" {
+			hint = barePiModel
+		}
+		out.Candidates = cat.RecommendCandidates(scopeProv, hint, candLimit)
+	}
+	return out
+}
+
+func resolveCatalogRefWithSnapshot(
+	cat *Catalog,
+	rawModel, matchedProv, customName, catalogRef string,
+	cachedCtx, cachedMax uint64,
+	cachedName string,
+) (EffectiveSpecResult, bool) {
+	ref := strings.TrimSpace(catalogRef)
+	if ref == "" {
+		return EffectiveSpecResult{}, false
+	}
+	if cat != nil {
+		if m, ok := cat.LookupByRef(ref); ok && m.Model.ContextWindow > 0 {
+			def := ToProtoModelDef(rawModel, m.Model)
+			if strings.TrimSpace(customName) != "" {
+				def.Name = strings.TrimSpace(customName)
+			}
+			def.CatalogRef = ref
+			def.MatchSource = MatchSourceCatalogRef
+			def.CachedContextWindow = firstNonZeroUint64(cachedCtx, m.Model.ContextWindow)
+			return EffectiveSpecResult{
+				Matched:             true,
+				MatchedProvider:     firstNonEmpty(m.MatchedProvider, matchedProv),
+				MatchSource:         MatchSourceCatalogRef,
+				CatalogRef:          ref,
+				ContextWindow:       m.Model.ContextWindow,
+				MaxTokens:           m.Model.MaxTokens,
+				DisplayName:         firstNonEmpty(customName, m.Model.Name, rawModel),
+				CachedContextWindow: def.CachedContextWindow,
+				Model:               def,
+			}, true
+		}
+	}
+	if cachedCtx > 0 {
+		displayName := firstNonEmpty(customName, cachedName, rawModel)
+		def := &corev1.ModelDefinition{
+			Id:                  rawModel,
+			Name:                displayName,
+			ContextWindow:       cachedCtx,
+			MaxTokens:           cachedMax,
+			CatalogRef:          ref,
+			MatchSource:         MatchSourceCatalogRefCached,
+			CachedContextWindow: cachedCtx,
+		}
+		return EffectiveSpecResult{
+			Matched:             true,
+			MatchedProvider:     matchedProv,
+			MatchSource:         MatchSourceCatalogRefCached,
+			CatalogRef:          ref,
+			ContextWindow:       cachedCtx,
+			MaxTokens:           cachedMax,
+			DisplayName:         displayName,
+			CachedContextWindow: cachedCtx,
+			Model:               def,
+		}, true
+	}
+	return EffectiveSpecResult{}, false
+}
+
+func lookupWithPiFallback(cat *Catalog, scopeProv, rawModel, barePiModel string) (*MatchResult, bool) {
+	if m, ok := cat.Lookup(scopeProv, rawModel); ok {
+		return m, true
+	}
+	if barePiModel != "" && !strings.EqualFold(barePiModel, rawModel) {
+		if m, ok := cat.Lookup("", barePiModel); ok {
+			return m, true
+		}
+	}
+	return nil, false
+}
+
+// ResolveQueries 结合本地 models.json 显式配置、绑定表与远端目录缓存，批量解析并补全模型元信息。
 func ResolveQueries(
 	modelsCfg *contracts.ModelsConfig,
 	cat *Catalog,
 	queries []*corev1.ModelMetadataQuery,
+) *corev1.ResolveModelMetadataResponse {
+	return ResolveQueriesWithHooks(modelsCfg, cat, queries, nil, nil)
+}
+
+// ResolveQueriesWithHooks 在 [ResolveQueries] 基础上支持原生配置上限查询与未命中观察回调。
+func ResolveQueriesWithHooks(
+	modelsCfg *contracts.ModelsConfig,
+	cat *Catalog,
+	queries []*corev1.ModelMetadataQuery,
+	nativeLookup NativeContextLookupFunc,
+	onUnmatched UnmatchedQueryObserver,
 ) *corev1.ResolveModelMetadataResponse {
 	resp := &corev1.ResolveModelMetadataResponse{
 		Results: make([]*corev1.ResolvedModelMetadata, 0, len(queries)),
@@ -384,6 +798,7 @@ func ResolveQueries(
 		}
 		qProv := strings.TrimSpace(q.GetProviderId())
 		qModel := strings.TrimSpace(q.GetModelId())
+		qAccount := strings.TrimSpace(q.GetAccountId())
 		item := &corev1.ResolvedModelMetadata{
 			QueryProviderId: qProv,
 			QueryModelId:    qModel,
@@ -393,56 +808,122 @@ func ResolveQueries(
 			continue
 		}
 
-		// 1. 优先查找用户 models.json 中的显式配置。
-		if localProv, localEntry, found := lookupLocalModelEntry(modelsCfg, qProv, qModel); found {
-			def := modelEntryToProto(localEntry)
-			if cat != nil {
-				cat.EnrichModelDefinition(localProv, def)
-			}
-			item.Matched = true
-			item.MatchedProvider = localProv
-			item.Model = def
-			resp.Results = append(resp.Results, item)
-			continue
+		var nativeCtx uint64
+		var nativeSrc string
+		if nativeLookup != nil {
+			nativeCtx, nativeSrc = nativeLookup(qProv, qAccount, qModel)
 		}
 
-		// 2. 回落至 models.dev 缓存索引匹配（兼容外部执行引擎模型与未配置在 models.json 的模型）。
-		if cat != nil {
-			if res, ok := cat.Lookup(qProv, qModel); ok {
-				item.Matched = true
-				item.MatchedProvider = res.MatchedProvider
-				item.Model = ToProtoModelDef(qModel, res.Model)
-				resp.Results = append(resp.Results, item)
-				continue
-			}
+		res := ResolveEffectiveSpec(modelsCfg, cat, EffectiveSpecInput{
+			ScopeProviderID:     qProv,
+			AccountID:           qAccount,
+			ModelID:             qModel,
+			NativeContextWindow: nativeCtx,
+			NativeSource:        nativeSrc,
+			IncludeCandidates:   true,
+			CandidateLimit:      5,
+		})
+		item.Matched = res.Matched
+		item.MatchedProvider = res.MatchedProvider
+		item.MatchSource = res.MatchSource
+		item.CatalogRef = res.CatalogRef
+		item.Model = res.Model
+		item.Candidates = res.Candidates
+		if !res.Matched && onUnmatched != nil {
+			onUnmatched(qProv, qAccount, qModel)
 		}
-
 		resp.Results = append(resp.Results, item)
 	}
 	return resp
 }
 
-func lookupLocalModelEntry(cfg *contracts.ModelsConfig, providerID, modelID string) (string, contracts.ModelEntryConfig, bool) {
-	if cfg == nil || len(cfg.Providers) == 0 {
-		return "", contracts.ModelEntryConfig{}, false
+func normalizeScopeProviderID(raw string) string {
+	clean := strings.ToLower(strings.TrimSpace(raw))
+	if clean == "claude_code" {
+		return "claude-code"
 	}
-	cleanProv, cleanModel := splitProviderAndModel(providerID, modelID)
-	if cleanModel == "" {
-		return "", contracts.ModelEntryConfig{}, false
+	return clean
+}
+
+func normalizeAccountScope(raw string) string {
+	clean := strings.TrimSpace(raw)
+	if strings.EqualFold(clean, "default") {
+		return ""
+	}
+	return clean
+}
+
+func lookupCatalogBinding(
+	cfg *contracts.ModelsConfig,
+	scopeProv, accountID, rawModel, barePiModel string,
+) (contracts.ModelCatalogBinding, bool) {
+	if cfg == nil || len(cfg.ModelCatalogBindings) == 0 {
+		return contracts.ModelCatalogBinding{}, false
+	}
+	modelCandidates := utility.UniqueTrimmed(rawModel, barePiModel)
+
+	matchModel := func(bModel string) bool {
+		bm := strings.TrimSpace(bModel)
+		for _, cand := range modelCandidates {
+			if strings.EqualFold(bm, cand) {
+				return true
+			}
+		}
+		return false
 	}
 
-	if cleanProv != "" {
-		if prov, ok := cfg.Providers[cleanProv]; ok {
-			for _, m := range prov.Models {
-				if strings.EqualFold(strings.TrimSpace(m.ID), cleanModel) {
-					return cleanProv, m, true
-				}
+	// 1. 精确命中 (scope_provider_id, account_id, model_id)
+	if scopeProv != "" && accountID != "" {
+		for _, b := range cfg.ModelCatalogBindings {
+			if normalizeScopeProviderID(b.ScopeProviderID) == scopeProv &&
+				normalizeAccountScope(b.AccountID) == accountID &&
+				matchModel(b.ModelID) {
+				return b, true
 			}
 		}
 	}
+	// 2. 引擎/服务商级命中 (scope_provider_id, "", model_id)
+	if scopeProv != "" {
+		for _, b := range cfg.ModelCatalogBindings {
+			if normalizeScopeProviderID(b.ScopeProviderID) == scopeProv &&
+				normalizeAccountScope(b.AccountID) == "" &&
+				matchModel(b.ModelID) {
+				return b, true
+			}
+		}
+	}
+	// 3. 全局兜底命中 ("", "", model_id)
+	for _, b := range cfg.ModelCatalogBindings {
+		if normalizeScopeProviderID(b.ScopeProviderID) == "" &&
+			normalizeAccountScope(b.AccountID) == "" &&
+			matchModel(b.ModelID) {
+			return b, true
+		}
+	}
+	return contracts.ModelCatalogBinding{}, false
+}
+
+func lookupLocalModelEntryStrict(cfg *contracts.ModelsConfig, scopeProv, rawModel string) (string, contracts.ModelEntryConfig, bool) {
+	if cfg == nil || len(cfg.Providers) == 0 {
+		return "", contracts.ModelEntryConfig{}, false
+	}
+	// 仅在显式指向具体 Bamboo 服务商或空提供商时查询 models.json providers，避免外部引擎（codex/claude-code/pi）误混用 Bamboo 服务商同名模型。
+	if scopeProv == "codex" || scopeProv == "claude-code" || scopeProv == "pi" || scopeProv == "antigravity" {
+		return "", contracts.ModelEntryConfig{}, false
+	}
+	if scopeProv != "" && scopeProv != "bamboo" {
+		if prov, ok := cfg.Providers[scopeProv]; ok {
+			for _, m := range prov.Models {
+				if strings.EqualFold(strings.TrimSpace(m.ID), rawModel) {
+					return scopeProv, m, true
+				}
+			}
+		}
+		return "", contracts.ModelEntryConfig{}, false
+	}
 	for pid, prov := range cfg.Providers {
 		for _, m := range prov.Models {
-			if strings.EqualFold(strings.TrimSpace(m.ID), cleanModel) {
+			if strings.EqualFold(strings.TrimSpace(m.ID), rawModel) {
 				return pid, m, true
 			}
 		}
@@ -452,14 +933,16 @@ func lookupLocalModelEntry(cfg *contracts.ModelsConfig, providerID, modelID stri
 
 func modelEntryToProto(mdl contracts.ModelEntryConfig) *corev1.ModelDefinition {
 	def := &corev1.ModelDefinition{
-		Id:            mdl.ID,
-		Name:          mdl.Name,
-		Reasoning:     mdl.Reasoning,
-		Input:         append([]string(nil), mdl.Input...),
-		ContextWindow: mdl.ContextWindow,
-		MaxTokens:     mdl.MaxTokens,
-		Api:           mdl.API,
-		BaseUrl:       mdl.BaseURL,
+		Id:                  mdl.ID,
+		Name:                mdl.Name,
+		Reasoning:           mdl.Reasoning,
+		Input:               append([]string(nil), mdl.Input...),
+		ContextWindow:       mdl.ContextWindow,
+		MaxTokens:           mdl.MaxTokens,
+		Api:                 mdl.API,
+		BaseUrl:             mdl.BaseURL,
+		CatalogRef:          mdl.CatalogRef,
+		CachedContextWindow: mdl.CachedContextWindow,
 	}
 	if mdl.Cost != nil {
 		def.Cost = &corev1.ModelCostConfig{
@@ -470,6 +953,72 @@ func modelEntryToProto(mdl contracts.ModelEntryConfig) *corev1.ModelDefinition {
 		}
 	}
 	return def
+}
+
+func applyProtoModelDefFallback(dst, src *corev1.ModelDefinition) {
+	if dst == nil || src == nil {
+		return
+	}
+	if strings.TrimSpace(dst.Name) == "" && src.Name != "" {
+		dst.Name = src.Name
+	}
+	if dst.ContextWindow == 0 && src.ContextWindow > 0 {
+		dst.ContextWindow = src.ContextWindow
+	}
+	if dst.MaxTokens == 0 && src.MaxTokens > 0 {
+		dst.MaxTokens = src.MaxTokens
+	}
+	if len(dst.Input) == 0 && len(src.Input) > 0 {
+		dst.Input = append([]string(nil), src.Input...)
+	}
+	if len(dst.Output) == 0 && len(src.Output) > 0 {
+		dst.Output = append([]string(nil), src.Output...)
+	}
+	if !dst.Reasoning && src.Reasoning {
+		dst.Reasoning = true
+	}
+	if !dst.Attachment && src.Attachment {
+		dst.Attachment = true
+	}
+	if !dst.ToolCall && src.ToolCall {
+		dst.ToolCall = true
+	}
+	if !dst.StructuredOutput && src.StructuredOutput {
+		dst.StructuredOutput = true
+	}
+	if len(dst.ReasoningEfforts) == 0 && len(src.ReasoningEfforts) > 0 {
+		dst.ReasoningEfforts = append([]string(nil), src.ReasoningEfforts...)
+	}
+	if dst.InputLimit == 0 && src.InputLimit > 0 {
+		dst.InputLimit = src.InputLimit
+	}
+	if dst.Status == "" && src.Status != "" {
+		dst.Status = src.Status
+	}
+	if dst.CanonicalId == "" && src.CanonicalId != "" {
+		dst.CanonicalId = src.CanonicalId
+	}
+	if dst.Cost == nil && src.Cost != nil {
+		dst.Cost = src.Cost
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func firstNonZeroUint64(vals ...uint64) uint64 {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 func applySpecToModelDef(def *corev1.ModelDefinition, spec CompactModelSpec, overwriteCore bool) {
