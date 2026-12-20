@@ -30,6 +30,7 @@ type PluginSkillDirProvider func(ctx context.Context) ([]PluginSkillSource, erro
 // Options 配置 [NewRegistry] 创建技能注册表所需的目录与外部提供者依赖。
 type Options struct {
 	DaemonDir      string                 // ~/.verdor/daemon 根目录（用于扫描 <daemonDir>/skills）
+	HomeDir        string                 // 可选：用户主目录（非空时同步兼容扫描 ~/.agents/skills，与 ImportSkill 全局落盘路径闭环）
 	MountProvider  MountProvider          // 可选：提供虚拟项目挂载源
 	PluginProvider PluginSkillDirProvider // 可选：提供已启用插件的 skills/ 目录
 }

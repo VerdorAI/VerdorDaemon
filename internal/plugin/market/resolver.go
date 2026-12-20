@@ -17,6 +17,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -28,12 +29,14 @@ import (
 
 type installedMarketIndex struct {
 	bySourceListing map[string]installedMarketEntry // key: sourceID + "\x00" + listingID
+	byExternalKey   map[string]installedMarketEntry // key: external_key（如 "engineering-design@ai-marketplace"）
 	byPluginID      map[string]*MarketOriginFile    // key: pluginID
 	existingDirs    map[string]bool                 // key: pluginID（包含手工/外部导入插件）
 }
 
 type installedMarketEntry struct {
 	PluginID string
+	Version  string
 	Origin   *MarketOriginFile
 }
 
@@ -82,6 +85,15 @@ func (s *Service) Search(ctx context.Context, req *corev1.SearchMarketRequest) (
 	var warnings []string
 
 	for _, src := range active {
+		// 按双市场分区短路无关协议源，避免逛 Verdor 市场时拉取外部 Git，或逛 Agent 市场时拉取不相关源。
+		if filterSourceID == "" {
+			if (filter.section == "plugins" || filter.section == "verdor_plugins" || filter.section == "mcp_skills") && IsAgentMarketplaceKind(src.Kind) {
+				continue
+			}
+			if filter.section == agentMarketplaceSection && !IsAgentMarketplaceKind(src.Kind) {
+				continue
+			}
+		}
 		items, advisories, srcErr := s.fetchListingsForSearch(ctx, src, req)
 		if srcErr != nil {
 			s.recordSourceError(src.ID, srcErr)
@@ -166,6 +178,15 @@ var (
 )
 
 func (s *Service) probeSourceStatus(ctx context.Context, src contracts.MarketSourceConfig) {
+	if IsAgentMarketplaceKind(src.Kind) {
+		snap, err := s.fetchAgentMarketplaceSnapshot(ctx, src, true)
+		if err != nil {
+			s.recordSourceError(src.ID, err)
+			return
+		}
+		s.recordSourceSuccess(src.ID, uint32(len(snap.Items)))
+		return
+	}
 	switch src.Kind {
 	case SourceKindStaticIndex:
 		snap, err := s.fetchStaticSnapshot(ctx, src, src.URL, true)
@@ -199,6 +220,13 @@ func (s *Service) fetchListingsForSearch(
 	src contracts.MarketSourceConfig,
 	req *corev1.SearchMarketRequest,
 ) ([]ListingWire, []AdvisoryWire, error) {
+	if IsAgentMarketplaceKind(src.Kind) {
+		snap, err := s.fetchAgentMarketplaceSnapshot(ctx, src, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		return snap.Items, snap.Advisories, nil
+	}
 	if src.Kind == SourceKindStaticIndex {
 		snap, err := s.fetchStaticSnapshot(ctx, src, src.URL, false)
 		if err != nil {
@@ -232,6 +260,19 @@ func (s *Service) fetchListingDetail(
 	src contracts.MarketSourceConfig,
 	listingID string,
 ) (*ListingWire, []AdvisoryWire, error) {
+	if IsAgentMarketplaceKind(src.Kind) {
+		snap, err := s.fetchAgentMarketplaceSnapshot(ctx, src, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range snap.Items {
+			if snap.Items[i].ID == listingID || snap.Items[i].AgentSelector == listingID {
+				cp := snap.Items[i]
+				return &cp, snap.Advisories, nil
+			}
+		}
+		return nil, nil, errListingNotFound
+	}
 	if src.Kind == SourceKindStaticIndex {
 		snap, err := s.fetchStaticSnapshot(ctx, src, src.URL, false)
 		if err != nil {
@@ -464,8 +505,14 @@ func matchesSearchFilter(summary *corev1.MarketListingSummary, item *ListingWire
 	if strings.EqualFold(item.Status, "unlisted") {
 		return false
 	}
-	if f.section != "" && f.section != "all" && !strings.EqualFold(summary.GetSection(), f.section) {
-		return false
+	if f.section != "" && f.section != "all" {
+		wantSection := f.section
+		if wantSection == "verdor_plugins" {
+			wantSection = "plugins"
+		}
+		if !strings.EqualFold(summary.GetSection(), wantSection) {
+			return false
+		}
 	}
 	if f.kind != "" && !strings.EqualFold(summary.GetKind(), f.kind) {
 		return false
@@ -564,6 +611,7 @@ func parseCursorOffset(cursor string) int {
 func (s *Service) scanInstalledPlugins() installedMarketIndex {
 	idx := installedMarketIndex{
 		bySourceListing: make(map[string]installedMarketEntry),
+		byExternalKey:   make(map[string]installedMarketEntry),
 		byPluginID:      make(map[string]*MarketOriginFile),
 		existingDirs:    make(map[string]bool),
 	}
@@ -580,15 +628,21 @@ func (s *Service) scanInstalledPlugins() installedMarketIndex {
 			continue
 		}
 		id := ent.Name()
+		dir := filepath.Join(pluginsDir, id)
 		idx.existingDirs[id] = true
-		origin, oErr := LoadMarketOrigin(filepath.Join(pluginsDir, id))
-		if oErr != nil || origin == nil {
-			continue
+		if origin, oErr := LoadMarketOrigin(dir); oErr == nil && origin != nil {
+			idx.byPluginID[id] = origin
+			idx.bySourceListing[origin.SourceID+"\x00"+origin.ListingID] = installedMarketEntry{
+				PluginID: id,
+				Version:  origin.InstalledVersion,
+				Origin:   origin,
+			}
 		}
-		idx.byPluginID[id] = origin
-		idx.bySourceListing[origin.SourceID+"\x00"+origin.ListingID] = installedMarketEntry{
-			PluginID: id,
-			Origin:   origin,
+		if impOrigin, iErr := importer.LoadImportOrigin(dir); iErr == nil && impOrigin != nil && strings.TrimSpace(impOrigin.ExternalKey) != "" {
+			idx.byExternalKey[impOrigin.ExternalKey] = installedMarketEntry{
+				PluginID: id,
+				Version:  impOrigin.Source.Version,
+			}
 		}
 	}
 	return idx
@@ -636,6 +690,15 @@ func (s *Service) buildListingSummary(
 		yanked = true
 	}
 
+	eco := strings.TrimSpace(item.Ecosystem)
+	if eco == "" {
+		eco = inferSourceEcosystem(src)
+	}
+	mktName := strings.TrimSpace(item.MarketplaceName)
+	if mktName == "" {
+		mktName = utility.FirstNonBlank(src.Name, src.ID)
+	}
+
 	out := &corev1.MarketListingSummary{
 		SourceId:          src.ID,
 		ListingId:         item.ID,
@@ -654,6 +717,13 @@ func (s *Service) buildListingSummary(
 		CompatOk:          compatOK,
 		CompatNote:        compatNote,
 		UpdatedAt:         updatedAt,
+		Ecosystem:         eco,
+		MarketplaceName:   mktName,
+		SkillCount:        item.SkillCount,
+		McpCount:          item.McpCount,
+		CommandCount:      item.CommandCount,
+		AgentCount:        item.AgentCount,
+		HookCount:         item.HookCount,
 	}
 
 	if inst, ok := installed.bySourceListing[src.ID+"\x00"+item.ID]; ok && inst.Origin != nil {
@@ -665,6 +735,13 @@ func (s *Service) buildListingSummary(
 		}
 		if adv := findMatchingAdvisory(item, inst.Origin.InstalledVersion, advisories); adv != nil && adv.Yanked {
 			out.Yanked = true
+		}
+	} else if inst, ok := installed.byExternalKey[item.ID]; ok {
+		out.Installed = true
+		out.InstalledPluginId = inst.PluginID
+		out.InstalledVersion = inst.Version
+		if latestVersion != "" && inst.Version != "" && compareVersions(latestVersion, inst.Version) > 0 {
+			out.UpdateAvailable = true
 		}
 	}
 
@@ -767,6 +844,17 @@ func (s *Service) buildListingDetail(
 		Homepage:         item.Homepage,
 		Repository:       item.Repository,
 		Permissions:      append([]string(nil), item.Permissions...),
+		Ecosystem:        summary.GetEcosystem(),
+		MarketplaceName:  summary.GetMarketplaceName(),
+	}
+	for _, c := range item.BundleComponents {
+		detail.BundleComponents = append(detail.BundleComponents, &corev1.PluginBundleComponent{
+			Kind:        c.Kind,
+			Name:        c.Name,
+			Description: c.Description,
+			RelPath:     c.RelPath,
+			SupportMode: c.SupportMode,
+		})
 	}
 	if item.Abilities != nil {
 		detail.AbilitiesProvides = append([]string(nil), item.Abilities.Provides...)
@@ -854,12 +942,16 @@ func mcpWireToProto(m McpServerWire) *corev1.ExternalMcpServerPreview {
 
 func normalizeSection(section, kind string) string {
 	switch strings.ToLower(strings.TrimSpace(section)) {
-	case "plugins":
+	case "plugins", "verdor_plugins":
 		return "plugins"
+	case agentMarketplaceSection:
+		return agentMarketplaceSection
 	case "mcp_skills":
 		return "mcp_skills"
 	}
 	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case agentPluginKind:
+		return agentMarketplaceSection
 	case "mcp_server", "skill":
 		return "mcp_skills"
 	default:

@@ -31,8 +31,11 @@ const (
 	DefaultOfficialSourceName = "Verdor 官方市场"               // 官方内置市场源默认展示名
 	DefaultOfficialSourceURL  = "https://plugins.verdor.dev" // 官方内置市场源默认地址
 
-	SourceKindHTTPAPI     = "http_api"     // 动态 HTTP API 市场源协议形态
-	SourceKindStaticIndex = "static_index" // 纯静态 JSON 索引市场源协议形态
+	SourceKindHTTPAPI               = "http_api"                // 动态 HTTP API 市场源协议形态
+	SourceKindStaticIndex           = "static_index"            // 纯静态 JSON 索引市场源协议形态
+	SourceKindAgentMarketplaceGit   = "agent_marketplace_git"   // Claude Code / Codex 插件市场 Git 仓库源
+	SourceKindAgentMarketplaceURL   = "agent_marketplace_url"   // Claude Code / Codex 插件市场 marketplace.json URL 源
+	SourceKindAgentMarketplaceLocal = "agent_marketplace_local" // Claude Code / Codex 插件市场本地目录源
 
 	TrustTierT0 = "T0" // 纯声明文档（无 scripts / 无 MCP）
 	TrustTierT1 = "T1" // 远程受控连接（纯 HTTP/SSE MCP）
@@ -198,6 +201,36 @@ type ListingWire struct {
 	EnvRequirements   []EnvRequirementWire `json:"envRequirements,omitempty"`
 	Versions          []VersionWire        `json:"versions,omitempty"`
 	Advisory          *AdvisoryWire        `json:"advisory,omitempty"`
+	Ecosystem         string               `json:"ecosystem,omitempty"`       // 可选生态标识："verdor" | "claude_code" | "codex"
+	MarketplaceName   string               `json:"marketplaceName,omitempty"` // 所属市场名（如 "ai-marketplace"）
+	SkillCount        uint32               `json:"skillCount,omitempty"`
+	McpCount          uint32               `json:"mcpCount,omitempty"`
+	CommandCount      uint32               `json:"commandCount,omitempty"`
+	AgentCount        uint32               `json:"agentCount,omitempty"`
+	HookCount         uint32               `json:"hookCount,omitempty"`
+	BundleComponents  []BundleComponentWire `json:"bundleComponents,omitempty"`
+	AgentPluginSource string               `json:"-"` // 内部暂存：本地/克隆仓内已物化的插件目录路径
+	AgentSelector     string               `json:"-"` // 内部暂存：marketplace 内对应 plugin selector
+	AgentRevision     string               `json:"-"` // 内部暂存：Git HEAD / 缓存版本修订号
+}
+
+// BundleComponentWire 描述完整插件包内的单个能力模块，用于向客户端透传插件构成清单。
+type BundleComponentWire struct {
+	Kind        string `json:"kind"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	RelPath     string `json:"relPath,omitempty"`
+	SupportMode string `json:"supportMode"`
+}
+
+// IsAgentMarketplaceKind 报告 kind 是否属于 Claude Code / Codex Agent 插件市场源协议形态。
+func IsAgentMarketplaceKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case SourceKindAgentMarketplaceGit, SourceKindAgentMarketplaceURL, SourceKindAgentMarketplaceLocal:
+		return true
+	default:
+		return false
+	}
 }
 
 // CompatWire 描述市场条目声明的最低宿主版本与协议版本约束。
@@ -326,6 +359,7 @@ type InstallResult struct {
 // ServiceConfig 配置 [Service] 的外部持久化源管理器、目录布局、HTTP 客户端与宿主校验钩子。
 type ServiceConfig struct {
 	Sources        contracts.MarketSourceManager                        // 可选：持久化 settings.json 中 market_sources[] 的管理器（为 nil 时使用内置内存表）
+	HomeDir        string                                               // 可选：用户主目录，用于只读自动发现本机 ~/.claude 与 ~/.codex 插件市场源
 	PluginsDir     string                                               // 全局插件安装根目录（~/.verdor/daemon/plugins）
 	PluginDataDir  string                                               // 插件隔离数据根目录（~/.verdor/daemon/plugin-data），同时承载 _market_auth/secrets.json
 	StateDir       string                                               // 守护进程宿主状态目录（用于 <stateDir>/market-staging/<rand>/）

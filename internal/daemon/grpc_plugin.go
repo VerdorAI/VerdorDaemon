@@ -29,6 +29,11 @@ type PluginInteractiveServer interface {
 	SuggestPluginCommitMessage(ctx context.Context, req *corev1.SuggestPluginCommitMessageRequest) (*corev1.SuggestPluginCommitMessageResponse, error)
 }
 
+// PluginBundleFileServer 抽象已安装插件包内文档只读预览向 [PluginServer] 暴露的可选 RPC。
+type PluginBundleFileServer interface {
+	ReadPluginBundleFile(ctx context.Context, req *corev1.ReadPluginBundleFileRequest) (*corev1.ReadPluginBundleFileResponse, error)
+}
+
 // PluginMarketServer 抽象插件多源市场引擎向 [PluginServer] 暴露的 8 个市场 RPC（design/0037）。
 type PluginMarketServer interface {
 	// ListMarketSources 返回已配置的市场源列表及运行态同步摘要。
@@ -134,6 +139,18 @@ func (s *PluginServer) ReadPluginAsset(ctx context.Context, req *corev1.ReadPlug
 		return nil, status.Error(codes.Unimplemented, "plugin runtime unavailable")
 	}
 	return s.runtime.ReadPluginAsset(ctx, req)
+}
+
+// ReadPluginBundleFile 安全只读预览插件包内文档文件；当运行时未实现该接口时返回 [codes.Unimplemented]。
+func (s *PluginServer) ReadPluginBundleFile(ctx context.Context, req *corev1.ReadPluginBundleFileRequest) (*corev1.ReadPluginBundleFileResponse, error) {
+	if s.runtime == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin runtime unavailable")
+	}
+	bfs, ok := s.runtime.(PluginBundleFileServer)
+	if !ok || bfs == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin bundle file preview unavailable")
+	}
+	return bfs.ReadPluginBundleFile(ctx, req)
 }
 
 // GetPluginView 获取插件 UI 视图声明；当插件运行时未配置时返回 [codes.Unimplemented]。

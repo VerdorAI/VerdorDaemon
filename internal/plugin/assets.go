@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
@@ -79,6 +80,110 @@ func ReadSandboxedAsset(pluginDir, manifestHash, assetPath, ifNoneMatch string) 
 		Etag:        etag,
 		Content:     data,
 	}, nil
+}
+
+// maxPluginBundleFileBytes 限制单次只读预览插件包内文本文档的体积上限（256 KiB）。
+const maxPluginBundleFileBytes = 256 * 1024
+
+// ReadSandboxedBundleFile 基于 os.OpenRoot 安全读取已安装插件目录内的只读 UTF-8 文档
+// （如 README.md、skills/*/SKILL.md、commands/*.md、agents/*.md、hooks/hooks.json）。
+//
+// 严格拒绝路径穿越、符号链接、非常规文件、隐藏凭据文件（secrets* / .env*）与二进制内容；
+// 当 relPath 为空时自动按 README.md -> readme.md -> OVERVIEW.md 顺序定位。
+func ReadSandboxedBundleFile(pluginDir, relPath string) (*corev1.ReadPluginBundleFileResponse, error) {
+	if strings.TrimSpace(pluginDir) == "" {
+		return nil, errors.New("plugin directory unavailable")
+	}
+	root, err := os.OpenRoot(pluginDir)
+	if err != nil {
+		return nil, fmt.Errorf("open plugin root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	trimmed := strings.TrimSpace(relPath)
+	var targetRel string
+	if trimmed == "" {
+		for _, candidate := range []string{"README.md", "readme.md", "OVERVIEW.md", "overview.md"} {
+			if st, sErr := root.Lstat(candidate); sErr == nil && st.Mode()&os.ModeSymlink == 0 && st.Mode().IsRegular() {
+				targetRel = candidate
+				break
+			}
+		}
+		if targetRel == "" {
+			return nil, os.ErrNotExist
+		}
+	} else {
+		cleanRel, cErr := sanitizeBundleFileRelPath(trimmed)
+		if cErr != nil {
+			return nil, cErr
+		}
+		targetRel = cleanRel
+	}
+
+	info, err := root.Lstat(targetRel)
+	if err != nil {
+		return nil, fmt.Errorf("stat plugin bundle file %q: %w", targetRel, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("symlinks inside plugin bundle are forbidden")
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("plugin bundle file %q is not a regular file", targetRel)
+	}
+
+	f, err := root.Open(targetRel)
+	if err != nil {
+		return nil, fmt.Errorf("open plugin bundle file %q: %w", targetRel, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	data, truncated, err := utility.ReadLimited(f, maxPluginBundleFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read plugin bundle file %q: %w", targetRel, err)
+	}
+	if truncated {
+		// 避免截断多字节 UTF-8 字符末尾。
+		for len(data) > 0 && !utf8.Valid(data) {
+			data = data[:len(data)-1]
+		}
+	}
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("plugin bundle file %q is not valid UTF-8 text", targetRel)
+	}
+	return &corev1.ReadPluginBundleFileResponse{
+		RelPath:   targetRel,
+		Content:   string(data),
+		Truncated: truncated,
+	}, nil
+}
+
+func sanitizeBundleFileRelPath(raw string) (string, error) {
+	if strings.ContainsRune(raw, '\x00') || strings.Contains(raw, "\\") {
+		return "", errors.New("invalid characters in bundle file path")
+	}
+	if idx := strings.IndexAny(raw, "?#"); idx >= 0 {
+		raw = raw[:idx]
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == ".." {
+			return "", errors.New("path traversal ('..') is forbidden in bundle file path")
+		}
+	}
+	cleaned := strings.TrimPrefix(path.Clean("/"+raw), "/")
+	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") {
+		return "", errors.New("invalid bundle file path")
+	}
+	base := strings.ToLower(path.Base(cleaned))
+	if strings.Contains(base, "secret") || strings.HasPrefix(base, ".env") {
+		return "", fmt.Errorf("access to sensitive file %q is forbidden", cleaned)
+	}
+	ext := strings.ToLower(path.Ext(cleaned))
+	switch ext {
+	case ".md", ".markdown", ".txt", ".json", ".toml", ".yaml", ".yml":
+		return cleaned, nil
+	default:
+		return "", fmt.Errorf("unsupported bundle preview file type %q", ext)
+	}
 }
 
 // ==============================

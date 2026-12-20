@@ -24,6 +24,10 @@ service PluginService {
   // using os.Root confinement, <= 5 MiB cap, and manifest_hash ETag negotiation.
   rpc ReadPluginAsset(ReadPluginAssetRequest) returns (ReadPluginAssetResponse);
 
+  // ReadPluginBundleFile safely serves a read-only UTF-8 text document (README.md,
+  // skills/*/SKILL.md, commands/*.md, agents/*.md, etc.) inside an installed plugin bundle.
+  rpc ReadPluginBundleFile(ReadPluginBundleFileRequest) returns (ReadPluginBundleFileResponse);
+
   // GetPluginView retrieves a plugin's SDUI ViewDocument with (layout_hash, data_rev)
   // caching negotiation to avoid redundant re-renders on reconnect.
   rpc GetPluginView(GetPluginViewRequest) returns (GetPluginViewResponse);
@@ -251,6 +255,14 @@ message PluginLinkRuleInfo {
   string icon = 3;
 }
 
+message PluginBundleComponent {
+  string kind = 1; // "skill" | "command" | "agent" | "mcp" | "hook" | "lsp" | "app"
+  string name = 2;
+  string description = 3;
+  string rel_path = 4;
+  string support_mode = 5; // "native" | "bridged" | "native_only" | "unsupported"
+}
+
 message PluginInfo {
   string plugin_id = 1;
   string display_name = 2;
@@ -280,6 +292,8 @@ message PluginInfo {
   repeated PluginSlashCommandDescriptor slash_commands = 26;
   bool supports_mention = 27;
   bool supports_commit_message = 28;
+  repeated PluginBundleComponent bundle_components = 29;
+  string readme_rel_path = 30;
 }
 
 message ListPluginsRequest {
@@ -321,6 +335,18 @@ message ReadPluginAssetResponse {
   string content_type = 2;
   string etag = 3;
   bytes content = 4;
+}
+
+message ReadPluginBundleFileRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  string rel_path = 3;
+}
+
+message ReadPluginBundleFileResponse {
+  string rel_path = 1;
+  string content = 2;
+  bool truncated = 3;
 }
 
 // -----------------------------------------------------------------------------
@@ -556,6 +582,8 @@ message ExternalPluginInspection {
   bool requires_execution_approval = 14;
   string approval_summary = 15;
   repeated ExternalPluginCandidate marketplace_entries = 16;
+  repeated PluginBundleComponent bundle_components = 17;
+  string readme_markdown = 18;
 }
 
 message ScanLocalExternalPluginsRequest {
@@ -656,7 +684,7 @@ message MarketPluginOrigin {
 message MarketSourceInfo {
   string id = 1;
   string name = 2;
-  string kind = 3; // "http_api" | "static_index"
+  string kind = 3; // "http_api" | "static_index" | "agent_marketplace_git" | "agent_marketplace_url" | "agent_marketplace_local"
   string url = 4;
   bool enabled = 5;
   bool builtin = 6;
@@ -665,7 +693,9 @@ message MarketSourceInfo {
   uint32 item_count = 9;
   int64 last_synced_unix_ms = 10;
   string last_error = 11;
-  string scope = 12; // "verdor_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
+  string scope = 12; // "verdor_plugin" | "agent_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
+  string ecosystem = 13; // "verdor" | "claude_code" | "codex" | "mixed"
+  bool auto_discovered = 14;
 }
 
 message ListMarketSourcesRequest {
@@ -679,13 +709,13 @@ message ListMarketSourcesResponse {
 message UpsertMarketSourceRequest {
   string id = 1;
   string name = 2;
-  string kind = 3; // "http_api" | "static_index"
+  string kind = 3; // "http_api" | "static_index" | "agent_marketplace_git" | "agent_marketplace_url" | "agent_marketplace_local"
   string url = 4;
   bool enabled = 5;
   repeated string pinned_pubkeys = 6;
   string auth_token = 7; // Write-only optional token for private sources
   bool clear_auth = 8;
-  string scope = 9; // "verdor_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
+  string scope = 9; // "verdor_plugin" | "agent_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
 }
 
 message UpsertMarketSourceResponse {
@@ -725,6 +755,13 @@ message MarketListingSummary {
   string updated_at = 21;
   bool quick_installable = 22;
   string provides_summary = 23;
+  string ecosystem = 24;
+  string marketplace_name = 25;
+  uint32 skill_count = 26;
+  uint32 mcp_count = 27;
+  uint32 command_count = 28;
+  uint32 agent_count = 29;
+  uint32 hook_count = 30;
 }
 
 message MarketArtifactSpec {
@@ -760,6 +797,9 @@ message MarketListingDetail {
   repeated ImportEnvRequirement env_requirements = 11;
   string advisory_severity = 12;
   string advisory_reason = 13;
+  repeated PluginBundleComponent bundle_components = 14;
+  string ecosystem = 15;
+  string marketplace_name = 16;
 }
 
 message SearchMarketRequest {
@@ -810,6 +850,8 @@ message MarketInspection {
   repeated string compat_warnings = 16;
   bool id_conflict = 17;
   string existing_plugin_id = 18;
+  repeated PluginBundleComponent bundle_components = 19;
+  string ecosystem = 20;
 }
 
 message InspectMarketItemRequest {

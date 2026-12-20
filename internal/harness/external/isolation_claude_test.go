@@ -126,3 +126,64 @@ func TestBuildClaudeProfile_RejectsSymlinkedHostSettings(t *testing.T) {
 	}
 	_ = context.Background()
 }
+
+func TestBuildClaudeProfile_MountsOnlyTrustedClaudePlugins(t *testing.T) {
+	homeDir := t.TempDir()
+	stateDir := t.TempDir()
+
+	claudeBundle := filepath.Join(t.TempDir(), "superpowers")
+	if err := os.MkdirAll(filepath.Join(claudeBundle, ".claude-plugin"), 0o700); err != nil {
+		t.Fatalf("mkdir claude bundle: %v", err)
+	}
+	codexBundle := filepath.Join(t.TempDir(), "codex-only")
+	if err := os.MkdirAll(filepath.Join(codexBundle, ".codex-plugin"), 0o700); err != nil {
+		t.Fatalf("mkdir codex bundle: %v", err)
+	}
+	symlinkBundle := filepath.Join(t.TempDir(), "symlink-evil")
+	if err := os.Symlink(claudeBundle, symlinkBundle); err != nil {
+		t.Fatalf("symlink evil bundle: %v", err)
+	}
+
+	builder := NewIsolationProfileBuilder(homeDir, stateDir)
+	prof, err := builder.BuildClaudeProfile(ClaudeProfileOptions{
+		IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
+		Probe: ClaudeIsolationProbe{
+			Probed:                 true,
+			SupportsSettingSources: true,
+			SupportsSettings:       true,
+			SupportsPluginDir:      true,
+		},
+		NativeExternalPlugins: []contracts.NativeExternalPlugin{
+			{PluginID: "superpowers", Ecosystem: "claude_code", Dir: claudeBundle, Version: "2.0.0"},
+			{PluginID: "codex-only", Ecosystem: "codex", Dir: codexBundle, Version: "1.0.0"},
+			{PluginID: "symlink-evil", Ecosystem: "claude_code", Dir: symlinkBundle, Version: "1.0.0"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildClaudeProfile failed: %v", err)
+	}
+
+	managedDir := filepath.Join(prof.ProfileDir, "managed-plugins")
+	// 仅合法非符号链接的 claude_code 插件被单层软链挂载。
+	if st, err := os.Lstat(filepath.Join(managedDir, "superpowers")); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected managed-plugins/superpowers symlink, err=%v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(managedDir, "codex-only")); !os.IsNotExist(err) {
+		t.Fatalf("codex plugin must not be mounted into claude managed-plugins")
+	}
+	if _, err := os.Lstat(filepath.Join(managedDir, "symlink-evil")); !os.IsNotExist(err) {
+		t.Fatalf("symlinked plugin source must be rejected")
+	}
+
+	// BaseArgs 应携带 `--plugin-dir <managedDir>`。
+	foundPluginDirFlag := false
+	for i := 0; i+1 < len(prof.BaseArgs); i++ {
+		if prof.BaseArgs[i] == "--plugin-dir" && prof.BaseArgs[i+1] == managedDir {
+			foundPluginDirFlag = true
+			break
+		}
+	}
+	if !foundPluginDirFlag {
+		t.Fatalf("expected --plugin-dir %s in BaseArgs, got %v", managedDir, prof.BaseArgs)
+	}
+}

@@ -128,11 +128,21 @@ func TestScanLocalExternalPluginsAndConvert(t *testing.T) {
 	if !strings.Contains(string(mRaw), "${SECRET:CTX_API_KEY}") {
 		t.Fatalf("manifest.json should reference ${SECRET:CTX_API_KEY}, got:\n%s", string(mRaw))
 	}
-	if _, err := os.Stat(filepath.Join(finalDir, "mapped-commands", ins.SuggestedPluginID+"-cmd-audit", "SKILL.md")); err != nil {
-		t.Fatalf("expected degraded command skill, err=%v", err)
+	// 整包保留：原生 .claude-plugin/plugin.json、commands/、hooks/ 完整保留，不再降级生成 mapped-commands 污染技能列表。
+	if _, err := os.Stat(filepath.Join(finalDir, ".claude-plugin", "plugin.json")); err != nil {
+		t.Fatalf("expected preserved .claude-plugin/plugin.json, err=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(finalDir, "mapped-commands", ins.SuggestedPluginID+"-cmd-_conventions", "SKILL.md")); err == nil {
-		t.Fatalf("_conventions.md should not be mapped as command skill")
+	if _, err := os.Stat(filepath.Join(finalDir, "commands", "audit.md")); err != nil {
+		t.Fatalf("expected preserved commands/audit.md, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(finalDir, "hooks", "hooks.json")); err != nil {
+		t.Fatalf("expected preserved hooks/hooks.json, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(finalDir, "mapped-commands")); err == nil {
+		t.Fatalf("mapped-commands must no longer be generated")
+	}
+	if len(ins.BundleComponents) < 4 {
+		t.Fatalf("expected bundle components for skill/command/agent/mcp/hook, got %+v", ins.BundleComponents)
 	}
 }
 

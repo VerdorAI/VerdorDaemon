@@ -453,13 +453,31 @@ func (m *Manager) CompleteMention(ctx context.Context, workspaceRoot, query stri
 func (m *Manager) ListSkills(ctx context.Context, workspaceRoot string) ([]*corev1.SkillInfo, error) {
 	var skills []*corev1.SkillInfo
 
+	seenUser := make(map[string]struct{})
 	if m.daemonDir != "" {
 		userSkillsDir := filepath.Join(m.daemonDir, "skills")
 		userSkills, err := scanSkillsDir(ctx, userSkillsDir, "user")
 		if err != nil {
 			return nil, err
 		}
-		skills = append(skills, userSkills...)
+		for _, sk := range userSkills {
+			seenUser[sk.GetName()] = struct{}{}
+			skills = append(skills, sk)
+		}
+	}
+	if m.homeDir != "" {
+		agentsSkillsDir := filepath.Join(m.homeDir, ".agents", "skills")
+		agentsSkills, err := scanSkillsDir(ctx, agentsSkillsDir, "user")
+		if err != nil {
+			return nil, err
+		}
+		for _, sk := range agentsSkills {
+			if _, dup := seenUser[sk.GetName()]; dup {
+				continue
+			}
+			seenUser[sk.GetName()] = struct{}{}
+			skills = append(skills, sk)
+		}
 	}
 
 	if strings.TrimSpace(workspaceRoot) != "" {

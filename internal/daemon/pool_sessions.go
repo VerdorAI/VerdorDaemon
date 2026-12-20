@@ -422,6 +422,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			HarnessOptions:         effectiveHarnessOpts,
 			PluginTools:            pluginTools,
 			PluginRuntime:          pluginRT,
+			NativeExternalPlugins:  p.resolveNativeExternalPlugins(ctx),
 			IsolationMode:          isolationMode,
 			MCPBridge:              mcpSpec,
 		})

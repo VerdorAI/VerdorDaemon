@@ -112,7 +112,8 @@ func TestBrokerExternalImportLifecycleAndSecrets(t *testing.T) {
 		t.Fatalf("untrusted plugin must not expose mcps, got %+v", mcps)
 	}
 
-	// 3. 覆盖安装并传入秘钥与批准权限 -> 暴露 2 个 Skill 目录（skills + mapped-commands）与 1 个解析好秘钥的 MCP
+	// 3. 覆盖安装并传入秘钥与批准权限 -> 整包保留（仅暴露真实原生 skills/ 与解析好秘钥的 MCP，不再生成 mapped-commands），
+	//    同时在 ListEnabledNativeExternalPlugins 与 BundleComponents 中暴露完整插件元数据。
 	instTrusted, err := broker.InstallExternalPlugin(ctx, &corev1.InstallExternalPluginRequest{
 		SourceKind:        corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_LOCAL_PATH,
 		Location:          mktDir,
@@ -130,8 +131,20 @@ func TestBrokerExternalImportLifecycleAndSecrets(t *testing.T) {
 	if !instTrusted.GetPlugin().GetTrusted() || !instTrusted.GetPlugin().GetEnabled() {
 		t.Fatalf("expected trusted & enabled plugin")
 	}
-	if dirs := broker.ListEnabledSkillDirs(ctx); len(dirs) != 2 {
-		t.Fatalf("expected 2 skill dirs (skills + mapped-commands), got %+v", dirs)
+	if dirs := broker.ListEnabledSkillDirs(ctx); len(dirs) != 1 {
+		t.Fatalf("expected 1 native skill dir (no mapped-commands), got %+v", dirs)
+	}
+	if nativePlugs := broker.ListEnabledNativeExternalPlugins(ctx); len(nativePlugs) != 1 || nativePlugs[0].Ecosystem != "codex" {
+		t.Fatalf("expected 1 native codex external plugin, got %+v", nativePlugs)
+	}
+	if len(instTrusted.GetPlugin().GetBundleComponents()) < 3 {
+		t.Fatalf("expected bundle components (skill+command+mcp), got %+v", instTrusted.GetPlugin().GetBundleComponents())
+	}
+	if cmdDoc, rErr := broker.ReadPluginBundleFile(ctx, &corev1.ReadPluginBundleFileRequest{
+		PluginId: "demo-ext",
+		RelPath:  "commands/run.md",
+	}); rErr != nil || !strings.Contains(cmdDoc.GetContent(), "Execute $ARGUMENTS") {
+		t.Fatalf("ReadPluginBundleFile(commands/run.md) failed: (%+v, %v)", cmdDoc, rErr)
 	}
 	mcps := broker.ListEnabledMcpServers(ctx)
 	if len(mcps) != 1 || mcps[0].Env["API_TOKEN"] != "tok-xyz" || !strings.HasSuffix(mcps[0].Cwd, "demo-ext") {

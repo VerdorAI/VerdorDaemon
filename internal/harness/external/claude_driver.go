@@ -298,10 +298,11 @@ func (d *ClaudeCodeDriver) Open(
 	var isoProfile *ClaudeIsolationProfile
 	if isoBuilder != nil {
 		isoProfile, err = isoBuilder.BuildClaudeProfile(ClaudeProfileOptions{
-			IsolationMode: isoMode,
-			Probe:         isoProbe,
-			MCPBridge:     opts.MCPBridge,
-			Account:       opts.AccountRuntime,
+			IsolationMode:         isoMode,
+			Probe:                 isoProbe,
+			MCPBridge:             opts.MCPBridge,
+			Account:               opts.AccountRuntime,
+			NativeExternalPlugins: opts.NativeExternalPlugins,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("claude open: isolation profile: %w", err)

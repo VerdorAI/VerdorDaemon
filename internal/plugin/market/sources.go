@@ -89,8 +89,10 @@ func (s *Service) UpsertSource(ctx context.Context, req *corev1.UpsertMarketSour
 	if kind == "" && isBuiltin {
 		kind = SourceKindHTTPAPI
 	}
-	if kind != SourceKindHTTPAPI && kind != SourceKindStaticIndex {
-		return nil, status.Errorf(codes.InvalidArgument, "unsupported market source kind %q (expected %q or %q)", kind, SourceKindHTTPAPI, SourceKindStaticIndex)
+	switch kind {
+	case SourceKindHTTPAPI, SourceKindStaticIndex, SourceKindAgentMarketplaceGit, SourceKindAgentMarketplaceURL, SourceKindAgentMarketplaceLocal:
+	default:
+		return nil, status.Errorf(codes.InvalidArgument, "unsupported market source kind %q", kind)
 	}
 
 	rawURL := strings.TrimSpace(req.GetUrl())
@@ -100,9 +102,11 @@ func (s *Service) UpsertSource(ctx context.Context, req *corev1.UpsertMarketSour
 	if rawURL == "" && isBuiltin {
 		rawURL = DefaultOfficialSourceURL
 	}
-	if err := validateSourceURL(rawURL); err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
+	normURL, uErr := validateAndNormalizeSourceLocation(kind, rawURL)
+	if uErr != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "%v", uErr)
 	}
+	rawURL = normURL
 
 	name := strings.TrimSpace(req.GetName())
 	if name == "" && existing != nil {
@@ -153,15 +157,27 @@ func (s *Service) UpsertSource(ctx context.Context, req *corev1.UpsertMarketSour
 	if scope == "" && existing != nil {
 		scope = existing.Scope
 	}
+	if scope == "" && IsAgentMarketplaceKind(kind) {
+		scope = contracts.MarketSourceScopeAgentPlugin
+	}
 	scope = contracts.NormalizeMarketSourceScope(scope)
 
+	urlToSave := rawURL
+	if kind != SourceKindAgentMarketplaceLocal {
+		urlToSave = strings.TrimRight(rawURL, "/")
+	}
+	eco := ""
+	if existing != nil {
+		eco = existing.Ecosystem
+	}
 	cfg := contracts.MarketSourceConfig{
 		ID:            id,
 		Name:          name,
 		Kind:          kind,
-		URL:           strings.TrimRight(rawURL, "/"),
+		URL:           urlToSave,
 		Enabled:       req.GetEnabled(),
 		Builtin:       isBuiltin,
+		Ecosystem:     eco,
 		PinnedPubkeys: pinned,
 		AuthSecretRef: authRef,
 		Scope:         scope,
@@ -242,17 +258,46 @@ func (s *Service) loadConfiguredSources(ctx context.Context) ([]contracts.Market
 	}
 
 	hasOfficial := false
-	out := make([]contracts.MarketSourceConfig, 0, len(raw)+1)
+	out := make([]contracts.MarketSourceConfig, 0, len(raw)+4)
+	configuredIDs := make(map[string]int, len(raw)+1)
+	configuredURLs := make(map[string]bool, len(raw)+1)
 	for _, src := range raw {
 		if strings.EqualFold(src.ID, DefaultOfficialSourceID) {
 			hasOfficial = true
 			src.Builtin = true
 		}
 		src.Scope = contracts.NormalizeMarketSourceScope(src.Scope)
+		configuredIDs[strings.ToLower(strings.TrimSpace(src.ID))] = len(out)
+		if u := strings.TrimSpace(src.URL); u != "" {
+			configuredURLs[u] = true
+		}
 		out = append(out, src)
 	}
 	if !hasOfficial {
 		out = append([]contracts.MarketSourceConfig{DefaultOfficialSource()}, out...)
+		// 重新建立索引，保持 O(N) 准确覆盖。
+		configuredIDs = make(map[string]int, len(out))
+		for i, src := range out {
+			configuredIDs[strings.ToLower(strings.TrimSpace(src.ID))] = i
+		}
+	}
+
+	// 自动发现宿主机 ~/.claude/plugins 与 ~/.codex/plugins/cache 中已配置的 Claude/Codex 市场源（只读，不修改宿主配置）。
+	if discovered := discoverLocalAgentMarketSources(s.cfg.HomeDir); len(discovered) > 0 {
+		for _, autoSrc := range discovered {
+			if idx, exists := configuredIDs[autoSrc.ID]; exists {
+				// 用户已在 settings.json 中覆写该自动发现源（例如调整启停状态），保留用户状态并补齐生态标注。
+				out[idx].AutoDiscovered = true
+				if out[idx].Ecosystem == "" {
+					out[idx].Ecosystem = autoSrc.Ecosystem
+				}
+				continue
+			}
+			if configuredURLs[autoSrc.URL] {
+				continue
+			}
+			out = append(out, autoSrc)
+		}
 	}
 	return out, nil
 }
@@ -387,6 +432,8 @@ func (s *Service) sourceConfigToProto(src contracts.MarketSourceConfig, tokens m
 		LastSyncedUnixMs: lastSynced,
 		LastError:        lastErr,
 		Scope:            contracts.NormalizeMarketSourceScope(src.Scope),
+		Ecosystem:        inferSourceEcosystem(src),
+		AutoDiscovered:   src.AutoDiscovered,
 	}
 }
 
@@ -467,6 +514,59 @@ func (s *Service) writeAuthTokens(tokens map[string]string) error {
 
 func defaultAuthRef(sourceID string) string {
 	return "market_" + sourceID
+}
+
+func validateAndNormalizeSourceLocation(kind, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	switch kind {
+	case SourceKindAgentMarketplaceLocal:
+		if trimmed == "" || !filepath.IsAbs(trimmed) || strings.ContainsRune(trimmed, '\x00') {
+			return "", fmt.Errorf("local agent marketplace path %q must be an absolute path", raw)
+		}
+		return filepath.Clean(trimmed), nil
+	case SourceKindAgentMarketplaceGit:
+		if trimmed == "" || strings.HasPrefix(trimmed, "-") || strings.ContainsAny(trimmed, " \t\r\n\x00") {
+			return "", fmt.Errorf("invalid git marketplace url %q", raw)
+		}
+		if strings.HasPrefix(strings.ToLower(trimmed), "github:") {
+			repo := strings.TrimPrefix(trimmed[7:], "/")
+			if !strings.Contains(repo, "/") || strings.Contains(repo, "..") {
+				return "", fmt.Errorf("invalid github repo shorthand %q", raw)
+			}
+			if !strings.HasSuffix(repo, ".git") {
+				repo += ".git"
+			}
+			return "https://github.com/" + repo, nil
+		}
+		if !strings.Contains(trimmed, "://") && !strings.HasPrefix(trimmed, "git@") {
+			parts := strings.Split(trimmed, "/")
+			if len(parts) == 2 && parts[0] != "" && parts[1] != "" && !strings.Contains(trimmed, "..") {
+				repo := strings.TrimSuffix(parts[1], ".git") + ".git"
+				return "https://github.com/" + parts[0] + "/" + repo, nil
+			}
+			return "", fmt.Errorf("git marketplace url %q must be https://, ssh://, git@ or owner/repo", raw)
+		}
+		if strings.HasPrefix(trimmed, "git@") {
+			if !strings.Contains(trimmed, ":") {
+				return "", fmt.Errorf("invalid scp-style git url %q", raw)
+			}
+			return trimmed, nil
+		}
+		u, err := url.Parse(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("invalid git marketplace url %q: %w", raw, err)
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if (scheme != "https" && scheme != "http" && scheme != "ssh") || strings.TrimSpace(u.Host) == "" {
+			return "", fmt.Errorf("git marketplace url %q must use https, http, or ssh scheme", raw)
+		}
+		return trimmed, nil
+	default:
+		if err := validateSourceURL(trimmed); err != nil {
+			return "", err
+		}
+		return trimmed, nil
+	}
 }
 
 func validateSourceURL(raw string) error {

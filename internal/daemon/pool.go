@@ -1472,6 +1472,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 	}
 
 	pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm, rec.SubSessionDepth)
+	nativePlugins := p.resolveNativeExternalPlugins(ctx)
 	hSess, err := p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
 		Restoring:              true,
 		SessionID:              rec.SessionID,
@@ -1491,6 +1492,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		SandboxAllowedPaths:    sandboxPaths,
 		PluginTools:            pluginTools,
 		PluginRuntime:          pluginRT,
+		NativeExternalPlugins:  nativePlugins,
 		IsolationMode:          isolationMode,
 		MCPBridge:              mcpSpec,
 	})
@@ -1503,6 +1505,20 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		mcpToken = mcpSpec.Token
 	}
 	return hSess, mcpToken, nil
+}
+
+func (p *DaemonCorePool) resolveNativeExternalPlugins(ctx context.Context) []contracts.NativeExternalPlugin {
+	if p == nil {
+		return nil
+	}
+	rt := p.pluginRuntime()
+	if rt == nil {
+		return nil
+	}
+	if prov, ok := rt.(contracts.NativeExternalPluginProvider); ok && prov != nil {
+		return prov.ListEnabledNativeExternalPlugins(ctx)
+	}
+	return nil
 }
 
 func (p *DaemonCorePool) revokeMCPBridgeTokenIfMatch(sessionID string, spec *contracts.MCPBridgeSpec) {

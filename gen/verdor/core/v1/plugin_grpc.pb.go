@@ -23,6 +23,7 @@ const (
 	PluginService_ListPlugins_FullMethodName                = "/verdor.core.v1.PluginService/ListPlugins"
 	PluginService_SetPluginTrust_FullMethodName             = "/verdor.core.v1.PluginService/SetPluginTrust"
 	PluginService_ReadPluginAsset_FullMethodName            = "/verdor.core.v1.PluginService/ReadPluginAsset"
+	PluginService_ReadPluginBundleFile_FullMethodName       = "/verdor.core.v1.PluginService/ReadPluginBundleFile"
 	PluginService_GetPluginView_FullMethodName              = "/verdor.core.v1.PluginService/GetPluginView"
 	PluginService_InvokePluginAction_FullMethodName         = "/verdor.core.v1.PluginService/InvokePluginAction"
 	PluginService_RenderPluginTui_FullMethodName            = "/verdor.core.v1.PluginService/RenderPluginTui"
@@ -70,6 +71,9 @@ type PluginServiceClient interface {
 	// ReadPluginAsset safely serves a static asset under a plugin's ui/ directory
 	// using os.Root confinement, <= 5 MiB cap, and manifest_hash ETag negotiation.
 	ReadPluginAsset(ctx context.Context, in *ReadPluginAssetRequest, opts ...grpc.CallOption) (*ReadPluginAssetResponse, error)
+	// ReadPluginBundleFile safely serves a read-only UTF-8 text document (README.md,
+	// skills/*/SKILL.md, commands/*.md, agents/*.md, etc.) inside an installed plugin bundle.
+	ReadPluginBundleFile(ctx context.Context, in *ReadPluginBundleFileRequest, opts ...grpc.CallOption) (*ReadPluginBundleFileResponse, error)
 	// GetPluginView retrieves a plugin's SDUI ViewDocument with (layout_hash, data_rev)
 	// caching negotiation to avoid redundant re-renders on reconnect.
 	GetPluginView(ctx context.Context, in *GetPluginViewRequest, opts ...grpc.CallOption) (*GetPluginViewResponse, error)
@@ -170,6 +174,16 @@ func (c *pluginServiceClient) ReadPluginAsset(ctx context.Context, in *ReadPlugi
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ReadPluginAssetResponse)
 	err := c.cc.Invoke(ctx, PluginService_ReadPluginAsset_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) ReadPluginBundleFile(ctx context.Context, in *ReadPluginBundleFileRequest, opts ...grpc.CallOption) (*ReadPluginBundleFileResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadPluginBundleFileResponse)
+	err := c.cc.Invoke(ctx, PluginService_ReadPluginBundleFile_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -446,6 +460,9 @@ type PluginServiceServer interface {
 	// ReadPluginAsset safely serves a static asset under a plugin's ui/ directory
 	// using os.Root confinement, <= 5 MiB cap, and manifest_hash ETag negotiation.
 	ReadPluginAsset(context.Context, *ReadPluginAssetRequest) (*ReadPluginAssetResponse, error)
+	// ReadPluginBundleFile safely serves a read-only UTF-8 text document (README.md,
+	// skills/*/SKILL.md, commands/*.md, agents/*.md, etc.) inside an installed plugin bundle.
+	ReadPluginBundleFile(context.Context, *ReadPluginBundleFileRequest) (*ReadPluginBundleFileResponse, error)
 	// GetPluginView retrieves a plugin's SDUI ViewDocument with (layout_hash, data_rev)
 	// caching negotiation to avoid redundant re-renders on reconnect.
 	GetPluginView(context.Context, *GetPluginViewRequest) (*GetPluginViewResponse, error)
@@ -523,6 +540,9 @@ func (UnimplementedPluginServiceServer) SetPluginTrust(context.Context, *SetPlug
 }
 func (UnimplementedPluginServiceServer) ReadPluginAsset(context.Context, *ReadPluginAssetRequest) (*ReadPluginAssetResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReadPluginAsset not implemented")
+}
+func (UnimplementedPluginServiceServer) ReadPluginBundleFile(context.Context, *ReadPluginBundleFileRequest) (*ReadPluginBundleFileResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadPluginBundleFile not implemented")
 }
 func (UnimplementedPluginServiceServer) GetPluginView(context.Context, *GetPluginViewRequest) (*GetPluginViewResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetPluginView not implemented")
@@ -688,6 +708,24 @@ func _PluginService_ReadPluginAsset_Handler(srv interface{}, ctx context.Context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PluginServiceServer).ReadPluginAsset(ctx, req.(*ReadPluginAssetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_ReadPluginBundleFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadPluginBundleFileRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).ReadPluginBundleFile(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_ReadPluginBundleFile_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).ReadPluginBundleFile(ctx, req.(*ReadPluginBundleFileRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1164,6 +1202,10 @@ var PluginService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReadPluginAsset",
 			Handler:    _PluginService_ReadPluginAsset_Handler,
+		},
+		{
+			MethodName: "ReadPluginBundleFile",
+			Handler:    _PluginService_ReadPluginBundleFile_Handler,
 		},
 		{
 			MethodName: "GetPluginView",

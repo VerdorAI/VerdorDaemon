@@ -1440,6 +1440,82 @@ func (x *PluginLinkRuleInfo) GetIcon() string {
 	return ""
 }
 
+type PluginBundleComponent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"` // "skill" | "command" | "agent" | "mcp" | "hook" | "lsp" | "app"
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	RelPath       string                 `protobuf:"bytes,4,opt,name=rel_path,json=relPath,proto3" json:"rel_path,omitempty"`
+	SupportMode   string                 `protobuf:"bytes,5,opt,name=support_mode,json=supportMode,proto3" json:"support_mode,omitempty"` // "native" | "bridged" | "native_only" | "unsupported"
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PluginBundleComponent) Reset() {
+	*x = PluginBundleComponent{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginBundleComponent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginBundleComponent) ProtoMessage() {}
+
+func (x *PluginBundleComponent) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginBundleComponent.ProtoReflect.Descriptor instead.
+func (*PluginBundleComponent) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *PluginBundleComponent) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *PluginBundleComponent) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PluginBundleComponent) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *PluginBundleComponent) GetRelPath() string {
+	if x != nil {
+		return x.RelPath
+	}
+	return ""
+}
+
+func (x *PluginBundleComponent) GetSupportMode() string {
+	if x != nil {
+		return x.SupportMode
+	}
+	return ""
+}
+
 type PluginInfo struct {
 	state                       protoimpl.MessageState          `protogen:"open.v1"`
 	PluginId                    string                          `protobuf:"bytes,1,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
@@ -1470,13 +1546,15 @@ type PluginInfo struct {
 	SlashCommands               []*PluginSlashCommandDescriptor `protobuf:"bytes,26,rep,name=slash_commands,json=slashCommands,proto3" json:"slash_commands,omitempty"`
 	SupportsMention             bool                            `protobuf:"varint,27,opt,name=supports_mention,json=supportsMention,proto3" json:"supports_mention,omitempty"`
 	SupportsCommitMessage       bool                            `protobuf:"varint,28,opt,name=supports_commit_message,json=supportsCommitMessage,proto3" json:"supports_commit_message,omitempty"`
+	BundleComponents            []*PluginBundleComponent        `protobuf:"bytes,29,rep,name=bundle_components,json=bundleComponents,proto3" json:"bundle_components,omitempty"`
+	ReadmeRelPath               string                          `protobuf:"bytes,30,opt,name=readme_rel_path,json=readmeRelPath,proto3" json:"readme_rel_path,omitempty"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *PluginInfo) Reset() {
 	*x = PluginInfo{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1488,7 +1566,7 @@ func (x *PluginInfo) String() string {
 func (*PluginInfo) ProtoMessage() {}
 
 func (x *PluginInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1501,7 +1579,7 @@ func (x *PluginInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginInfo.ProtoReflect.Descriptor instead.
 func (*PluginInfo) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{11}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *PluginInfo) GetPluginId() string {
@@ -1700,6 +1778,20 @@ func (x *PluginInfo) GetSupportsCommitMessage() bool {
 	return false
 }
 
+func (x *PluginInfo) GetBundleComponents() []*PluginBundleComponent {
+	if x != nil {
+		return x.BundleComponents
+	}
+	return nil
+}
+
+func (x *PluginInfo) GetReadmeRelPath() string {
+	if x != nil {
+		return x.ReadmeRelPath
+	}
+	return ""
+}
+
 type ListPluginsRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceRoot   string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
@@ -1710,7 +1802,7 @@ type ListPluginsRequest struct {
 
 func (x *ListPluginsRequest) Reset() {
 	*x = ListPluginsRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[12]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1722,7 +1814,7 @@ func (x *ListPluginsRequest) String() string {
 func (*ListPluginsRequest) ProtoMessage() {}
 
 func (x *ListPluginsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[12]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1735,7 +1827,7 @@ func (x *ListPluginsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPluginsRequest.ProtoReflect.Descriptor instead.
 func (*ListPluginsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{12}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListPluginsRequest) GetWorkspaceRoot() string {
@@ -1762,7 +1854,7 @@ type ListPluginsResponse struct {
 
 func (x *ListPluginsResponse) Reset() {
 	*x = ListPluginsResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1774,7 +1866,7 @@ func (x *ListPluginsResponse) String() string {
 func (*ListPluginsResponse) ProtoMessage() {}
 
 func (x *ListPluginsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1787,7 +1879,7 @@ func (x *ListPluginsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPluginsResponse.ProtoReflect.Descriptor instead.
 func (*ListPluginsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{13}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ListPluginsResponse) GetPlugins() []*PluginInfo {
@@ -1818,7 +1910,7 @@ type SetPluginTrustRequest struct {
 
 func (x *SetPluginTrustRequest) Reset() {
 	*x = SetPluginTrustRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1830,7 +1922,7 @@ func (x *SetPluginTrustRequest) String() string {
 func (*SetPluginTrustRequest) ProtoMessage() {}
 
 func (x *SetPluginTrustRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1843,7 +1935,7 @@ func (x *SetPluginTrustRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetPluginTrustRequest.ProtoReflect.Descriptor instead.
 func (*SetPluginTrustRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{14}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *SetPluginTrustRequest) GetPluginId() string {
@@ -1897,7 +1989,7 @@ type SetPluginTrustResponse struct {
 
 func (x *SetPluginTrustResponse) Reset() {
 	*x = SetPluginTrustResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[15]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1909,7 +2001,7 @@ func (x *SetPluginTrustResponse) String() string {
 func (*SetPluginTrustResponse) ProtoMessage() {}
 
 func (x *SetPluginTrustResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[15]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1922,7 +2014,7 @@ func (x *SetPluginTrustResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetPluginTrustResponse.ProtoReflect.Descriptor instead.
 func (*SetPluginTrustResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{15}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SetPluginTrustResponse) GetPlugin() *PluginInfo {
@@ -1944,7 +2036,7 @@ type ReadPluginAssetRequest struct {
 
 func (x *ReadPluginAssetRequest) Reset() {
 	*x = ReadPluginAssetRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[16]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1956,7 +2048,7 @@ func (x *ReadPluginAssetRequest) String() string {
 func (*ReadPluginAssetRequest) ProtoMessage() {}
 
 func (x *ReadPluginAssetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[16]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1969,7 +2061,7 @@ func (x *ReadPluginAssetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadPluginAssetRequest.ProtoReflect.Descriptor instead.
 func (*ReadPluginAssetRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{16}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ReadPluginAssetRequest) GetPluginId() string {
@@ -2012,7 +2104,7 @@ type ReadPluginAssetResponse struct {
 
 func (x *ReadPluginAssetResponse) Reset() {
 	*x = ReadPluginAssetResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[17]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2024,7 +2116,7 @@ func (x *ReadPluginAssetResponse) String() string {
 func (*ReadPluginAssetResponse) ProtoMessage() {}
 
 func (x *ReadPluginAssetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[17]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2037,7 +2129,7 @@ func (x *ReadPluginAssetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadPluginAssetResponse.ProtoReflect.Descriptor instead.
 func (*ReadPluginAssetResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{17}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ReadPluginAssetResponse) GetNotModified() bool {
@@ -2068,6 +2160,126 @@ func (x *ReadPluginAssetResponse) GetContent() []byte {
 	return nil
 }
 
+type ReadPluginBundleFileRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PluginId      string                 `protobuf:"bytes,1,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,2,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	RelPath       string                 `protobuf:"bytes,3,opt,name=rel_path,json=relPath,proto3" json:"rel_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadPluginBundleFileRequest) Reset() {
+	*x = ReadPluginBundleFileRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadPluginBundleFileRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadPluginBundleFileRequest) ProtoMessage() {}
+
+func (x *ReadPluginBundleFileRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadPluginBundleFileRequest.ProtoReflect.Descriptor instead.
+func (*ReadPluginBundleFileRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ReadPluginBundleFileRequest) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
+func (x *ReadPluginBundleFileRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *ReadPluginBundleFileRequest) GetRelPath() string {
+	if x != nil {
+		return x.RelPath
+	}
+	return ""
+}
+
+type ReadPluginBundleFileResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RelPath       string                 `protobuf:"bytes,1,opt,name=rel_path,json=relPath,proto3" json:"rel_path,omitempty"`
+	Content       string                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
+	Truncated     bool                   `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadPluginBundleFileResponse) Reset() {
+	*x = ReadPluginBundleFileResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadPluginBundleFileResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadPluginBundleFileResponse) ProtoMessage() {}
+
+func (x *ReadPluginBundleFileResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadPluginBundleFileResponse.ProtoReflect.Descriptor instead.
+func (*ReadPluginBundleFileResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ReadPluginBundleFileResponse) GetRelPath() string {
+	if x != nil {
+		return x.RelPath
+	}
+	return ""
+}
+
+func (x *ReadPluginBundleFileResponse) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+func (x *ReadPluginBundleFileResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 type PluginViewNode struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Id                string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -2090,7 +2302,7 @@ type PluginViewNode struct {
 
 func (x *PluginViewNode) Reset() {
 	*x = PluginViewNode{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[18]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2102,7 +2314,7 @@ func (x *PluginViewNode) String() string {
 func (*PluginViewNode) ProtoMessage() {}
 
 func (x *PluginViewNode) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[18]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2115,7 +2327,7 @@ func (x *PluginViewNode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginViewNode.ProtoReflect.Descriptor instead.
 func (*PluginViewNode) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{18}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *PluginViewNode) GetId() string {
@@ -2232,7 +2444,7 @@ type PluginViewDocument struct {
 
 func (x *PluginViewDocument) Reset() {
 	*x = PluginViewDocument{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[19]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2244,7 +2456,7 @@ func (x *PluginViewDocument) String() string {
 func (*PluginViewDocument) ProtoMessage() {}
 
 func (x *PluginViewDocument) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[19]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2257,7 +2469,7 @@ func (x *PluginViewDocument) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginViewDocument.ProtoReflect.Descriptor instead.
 func (*PluginViewDocument) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{19}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *PluginViewDocument) GetViewId() string {
@@ -2331,7 +2543,7 @@ type PluginViewPatch struct {
 
 func (x *PluginViewPatch) Reset() {
 	*x = PluginViewPatch{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[20]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2343,7 +2555,7 @@ func (x *PluginViewPatch) String() string {
 func (*PluginViewPatch) ProtoMessage() {}
 
 func (x *PluginViewPatch) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[20]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2356,7 +2568,7 @@ func (x *PluginViewPatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginViewPatch.ProtoReflect.Descriptor instead.
 func (*PluginViewPatch) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{20}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *PluginViewPatch) GetDataRev() uint64 {
@@ -2425,7 +2637,7 @@ type GetPluginViewRequest struct {
 
 func (x *GetPluginViewRequest) Reset() {
 	*x = GetPluginViewRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[21]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2437,7 +2649,7 @@ func (x *GetPluginViewRequest) String() string {
 func (*GetPluginViewRequest) ProtoMessage() {}
 
 func (x *GetPluginViewRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[21]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2450,7 +2662,7 @@ func (x *GetPluginViewRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPluginViewRequest.ProtoReflect.Descriptor instead.
 func (*GetPluginViewRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{21}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *GetPluginViewRequest) GetPluginId() string {
@@ -2528,7 +2740,7 @@ type GetPluginViewResponse struct {
 
 func (x *GetPluginViewResponse) Reset() {
 	*x = GetPluginViewResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[22]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2540,7 +2752,7 @@ func (x *GetPluginViewResponse) String() string {
 func (*GetPluginViewResponse) ProtoMessage() {}
 
 func (x *GetPluginViewResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[22]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2553,7 +2765,7 @@ func (x *GetPluginViewResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPluginViewResponse.ProtoReflect.Descriptor instead.
 func (*GetPluginViewResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{22}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *GetPluginViewResponse) GetNotModified() bool {
@@ -2601,7 +2813,7 @@ type InvokePluginActionRequest struct {
 
 func (x *InvokePluginActionRequest) Reset() {
 	*x = InvokePluginActionRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[23]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2613,7 +2825,7 @@ func (x *InvokePluginActionRequest) String() string {
 func (*InvokePluginActionRequest) ProtoMessage() {}
 
 func (x *InvokePluginActionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[23]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2626,7 +2838,7 @@ func (x *InvokePluginActionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokePluginActionRequest.ProtoReflect.Descriptor instead.
 func (*InvokePluginActionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{23}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *InvokePluginActionRequest) GetPluginId() string {
@@ -2709,7 +2921,7 @@ type InvokePluginActionResponse struct {
 
 func (x *InvokePluginActionResponse) Reset() {
 	*x = InvokePluginActionResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[24]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2721,7 +2933,7 @@ func (x *InvokePluginActionResponse) String() string {
 func (*InvokePluginActionResponse) ProtoMessage() {}
 
 func (x *InvokePluginActionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[24]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2734,7 +2946,7 @@ func (x *InvokePluginActionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokePluginActionResponse.ProtoReflect.Descriptor instead.
 func (*InvokePluginActionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{24}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *InvokePluginActionResponse) GetOk() bool {
@@ -2816,7 +3028,7 @@ type RenderPluginTuiRequest struct {
 
 func (x *RenderPluginTuiRequest) Reset() {
 	*x = RenderPluginTuiRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[25]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2828,7 +3040,7 @@ func (x *RenderPluginTuiRequest) String() string {
 func (*RenderPluginTuiRequest) ProtoMessage() {}
 
 func (x *RenderPluginTuiRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[25]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2841,7 +3053,7 @@ func (x *RenderPluginTuiRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenderPluginTuiRequest.ProtoReflect.Descriptor instead.
 func (*RenderPluginTuiRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{25}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *RenderPluginTuiRequest) GetPluginId() string {
@@ -2910,7 +3122,7 @@ type PluginTuiDirtyRow struct {
 
 func (x *PluginTuiDirtyRow) Reset() {
 	*x = PluginTuiDirtyRow{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[26]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2922,7 +3134,7 @@ func (x *PluginTuiDirtyRow) String() string {
 func (*PluginTuiDirtyRow) ProtoMessage() {}
 
 func (x *PluginTuiDirtyRow) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[26]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2935,7 +3147,7 @@ func (x *PluginTuiDirtyRow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginTuiDirtyRow.ProtoReflect.Descriptor instead.
 func (*PluginTuiDirtyRow) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{26}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *PluginTuiDirtyRow) GetRow() uint32 {
@@ -2965,7 +3177,7 @@ type RenderPluginTuiResponse struct {
 
 func (x *RenderPluginTuiResponse) Reset() {
 	*x = RenderPluginTuiResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[27]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2977,7 +3189,7 @@ func (x *RenderPluginTuiResponse) String() string {
 func (*RenderPluginTuiResponse) ProtoMessage() {}
 
 func (x *RenderPluginTuiResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[27]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2990,7 +3202,7 @@ func (x *RenderPluginTuiResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenderPluginTuiResponse.ProtoReflect.Descriptor instead.
 func (*RenderPluginTuiResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{27}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *RenderPluginTuiResponse) GetFrameRev() uint64 {
@@ -3043,7 +3255,7 @@ type PluginBoardStatusItem struct {
 
 func (x *PluginBoardStatusItem) Reset() {
 	*x = PluginBoardStatusItem{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[28]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3055,7 +3267,7 @@ func (x *PluginBoardStatusItem) String() string {
 func (*PluginBoardStatusItem) ProtoMessage() {}
 
 func (x *PluginBoardStatusItem) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[28]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3068,7 +3280,7 @@ func (x *PluginBoardStatusItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginBoardStatusItem.ProtoReflect.Descriptor instead.
 func (*PluginBoardStatusItem) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{28}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *PluginBoardStatusItem) GetPluginId() string {
@@ -3129,7 +3341,7 @@ type ListPluginBoardStatusRequest struct {
 
 func (x *ListPluginBoardStatusRequest) Reset() {
 	*x = ListPluginBoardStatusRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[29]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3141,7 +3353,7 @@ func (x *ListPluginBoardStatusRequest) String() string {
 func (*ListPluginBoardStatusRequest) ProtoMessage() {}
 
 func (x *ListPluginBoardStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[29]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3154,7 +3366,7 @@ func (x *ListPluginBoardStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPluginBoardStatusRequest.ProtoReflect.Descriptor instead.
 func (*ListPluginBoardStatusRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{29}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ListPluginBoardStatusRequest) GetWorkspaceRoot() string {
@@ -3173,7 +3385,7 @@ type ListPluginBoardStatusResponse struct {
 
 func (x *ListPluginBoardStatusResponse) Reset() {
 	*x = ListPluginBoardStatusResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[30]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3185,7 +3397,7 @@ func (x *ListPluginBoardStatusResponse) String() string {
 func (*ListPluginBoardStatusResponse) ProtoMessage() {}
 
 func (x *ListPluginBoardStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[30]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3198,7 +3410,7 @@ func (x *ListPluginBoardStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPluginBoardStatusResponse.ProtoReflect.Descriptor instead.
 func (*ListPluginBoardStatusResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{30}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ListPluginBoardStatusResponse) GetItems() []*PluginBoardStatusItem {
@@ -3224,7 +3436,7 @@ type ImportedPluginOrigin struct {
 
 func (x *ImportedPluginOrigin) Reset() {
 	*x = ImportedPluginOrigin{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[31]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3236,7 +3448,7 @@ func (x *ImportedPluginOrigin) String() string {
 func (*ImportedPluginOrigin) ProtoMessage() {}
 
 func (x *ImportedPluginOrigin) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[31]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3249,7 +3461,7 @@ func (x *ImportedPluginOrigin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportedPluginOrigin.ProtoReflect.Descriptor instead.
 func (*ImportedPluginOrigin) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{31}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ImportedPluginOrigin) GetEcosystem() ExternalPluginEcosystem {
@@ -3321,7 +3533,7 @@ type ImportCompatibilityItem struct {
 
 func (x *ImportCompatibilityItem) Reset() {
 	*x = ImportCompatibilityItem{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[32]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3333,7 +3545,7 @@ func (x *ImportCompatibilityItem) String() string {
 func (*ImportCompatibilityItem) ProtoMessage() {}
 
 func (x *ImportCompatibilityItem) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[32]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3346,7 +3558,7 @@ func (x *ImportCompatibilityItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportCompatibilityItem.ProtoReflect.Descriptor instead.
 func (*ImportCompatibilityItem) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{32}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *ImportCompatibilityItem) GetAssetKind() string {
@@ -3397,7 +3609,7 @@ type ImportEnvRequirement struct {
 
 func (x *ImportEnvRequirement) Reset() {
 	*x = ImportEnvRequirement{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[33]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3409,7 +3621,7 @@ func (x *ImportEnvRequirement) String() string {
 func (*ImportEnvRequirement) ProtoMessage() {}
 
 func (x *ImportEnvRequirement) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[33]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3422,7 +3634,7 @@ func (x *ImportEnvRequirement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportEnvRequirement.ProtoReflect.Descriptor instead.
 func (*ImportEnvRequirement) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{33}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ImportEnvRequirement) GetName() string {
@@ -3475,7 +3687,7 @@ type ExternalMcpServerPreview struct {
 
 func (x *ExternalMcpServerPreview) Reset() {
 	*x = ExternalMcpServerPreview{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3487,7 +3699,7 @@ func (x *ExternalMcpServerPreview) String() string {
 func (*ExternalMcpServerPreview) ProtoMessage() {}
 
 func (x *ExternalMcpServerPreview) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[34]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3500,7 +3712,7 @@ func (x *ExternalMcpServerPreview) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExternalMcpServerPreview.ProtoReflect.Descriptor instead.
 func (*ExternalMcpServerPreview) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{34}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ExternalMcpServerPreview) GetId() string {
@@ -3573,7 +3785,7 @@ type ExternalPluginCandidate struct {
 
 func (x *ExternalPluginCandidate) Reset() {
 	*x = ExternalPluginCandidate{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3585,7 +3797,7 @@ func (x *ExternalPluginCandidate) String() string {
 func (*ExternalPluginCandidate) ProtoMessage() {}
 
 func (x *ExternalPluginCandidate) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[35]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3598,7 +3810,7 @@ func (x *ExternalPluginCandidate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExternalPluginCandidate.ProtoReflect.Descriptor instead.
 func (*ExternalPluginCandidate) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{35}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ExternalPluginCandidate) GetEcosystem() ExternalPluginEcosystem {
@@ -3710,13 +3922,15 @@ type ExternalPluginInspection struct {
 	RequiresExecutionApproval bool                        `protobuf:"varint,14,opt,name=requires_execution_approval,json=requiresExecutionApproval,proto3" json:"requires_execution_approval,omitempty"`
 	ApprovalSummary           string                      `protobuf:"bytes,15,opt,name=approval_summary,json=approvalSummary,proto3" json:"approval_summary,omitempty"`
 	MarketplaceEntries        []*ExternalPluginCandidate  `protobuf:"bytes,16,rep,name=marketplace_entries,json=marketplaceEntries,proto3" json:"marketplace_entries,omitempty"`
+	BundleComponents          []*PluginBundleComponent    `protobuf:"bytes,17,rep,name=bundle_components,json=bundleComponents,proto3" json:"bundle_components,omitempty"`
+	ReadmeMarkdown            string                      `protobuf:"bytes,18,opt,name=readme_markdown,json=readmeMarkdown,proto3" json:"readme_markdown,omitempty"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *ExternalPluginInspection) Reset() {
 	*x = ExternalPluginInspection{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[36]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3728,7 +3942,7 @@ func (x *ExternalPluginInspection) String() string {
 func (*ExternalPluginInspection) ProtoMessage() {}
 
 func (x *ExternalPluginInspection) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[36]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3741,7 +3955,7 @@ func (x *ExternalPluginInspection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExternalPluginInspection.ProtoReflect.Descriptor instead.
 func (*ExternalPluginInspection) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{36}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ExternalPluginInspection) GetEcosystem() ExternalPluginEcosystem {
@@ -3856,6 +4070,20 @@ func (x *ExternalPluginInspection) GetMarketplaceEntries() []*ExternalPluginCand
 	return nil
 }
 
+func (x *ExternalPluginInspection) GetBundleComponents() []*PluginBundleComponent {
+	if x != nil {
+		return x.BundleComponents
+	}
+	return nil
+}
+
+func (x *ExternalPluginInspection) GetReadmeMarkdown() string {
+	if x != nil {
+		return x.ReadmeMarkdown
+	}
+	return ""
+}
+
 type ScanLocalExternalPluginsRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	IncludeDisabled bool                   `protobuf:"varint,1,opt,name=include_disabled,json=includeDisabled,proto3" json:"include_disabled,omitempty"`
@@ -3865,7 +4093,7 @@ type ScanLocalExternalPluginsRequest struct {
 
 func (x *ScanLocalExternalPluginsRequest) Reset() {
 	*x = ScanLocalExternalPluginsRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[37]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3877,7 +4105,7 @@ func (x *ScanLocalExternalPluginsRequest) String() string {
 func (*ScanLocalExternalPluginsRequest) ProtoMessage() {}
 
 func (x *ScanLocalExternalPluginsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[37]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3890,7 +4118,7 @@ func (x *ScanLocalExternalPluginsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScanLocalExternalPluginsRequest.ProtoReflect.Descriptor instead.
 func (*ScanLocalExternalPluginsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{37}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ScanLocalExternalPluginsRequest) GetIncludeDisabled() bool {
@@ -3910,7 +4138,7 @@ type ScanLocalExternalPluginsResponse struct {
 
 func (x *ScanLocalExternalPluginsResponse) Reset() {
 	*x = ScanLocalExternalPluginsResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[38]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3922,7 +4150,7 @@ func (x *ScanLocalExternalPluginsResponse) String() string {
 func (*ScanLocalExternalPluginsResponse) ProtoMessage() {}
 
 func (x *ScanLocalExternalPluginsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[38]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3935,7 +4163,7 @@ func (x *ScanLocalExternalPluginsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScanLocalExternalPluginsResponse.ProtoReflect.Descriptor instead.
 func (*ScanLocalExternalPluginsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{38}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ScanLocalExternalPluginsResponse) GetCandidates() []*ExternalPluginCandidate {
@@ -3963,7 +4191,7 @@ type InspectExternalPluginRequest struct {
 
 func (x *InspectExternalPluginRequest) Reset() {
 	*x = InspectExternalPluginRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[39]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3975,7 +4203,7 @@ func (x *InspectExternalPluginRequest) String() string {
 func (*InspectExternalPluginRequest) ProtoMessage() {}
 
 func (x *InspectExternalPluginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[39]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3988,7 +4216,7 @@ func (x *InspectExternalPluginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectExternalPluginRequest.ProtoReflect.Descriptor instead.
 func (*InspectExternalPluginRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{39}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *InspectExternalPluginRequest) GetSourceKind() ExternalPluginSourceKind {
@@ -4021,7 +4249,7 @@ type InspectExternalPluginResponse struct {
 
 func (x *InspectExternalPluginResponse) Reset() {
 	*x = InspectExternalPluginResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[40]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4033,7 +4261,7 @@ func (x *InspectExternalPluginResponse) String() string {
 func (*InspectExternalPluginResponse) ProtoMessage() {}
 
 func (x *InspectExternalPluginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[40]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4046,7 +4274,7 @@ func (x *InspectExternalPluginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectExternalPluginResponse.ProtoReflect.Descriptor instead.
 func (*InspectExternalPluginResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{40}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *InspectExternalPluginResponse) GetInspection() *ExternalPluginInspection {
@@ -4071,7 +4299,7 @@ type InstallExternalPluginRequest struct {
 
 func (x *InstallExternalPluginRequest) Reset() {
 	*x = InstallExternalPluginRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[41]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4083,7 +4311,7 @@ func (x *InstallExternalPluginRequest) String() string {
 func (*InstallExternalPluginRequest) ProtoMessage() {}
 
 func (x *InstallExternalPluginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[41]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4096,7 +4324,7 @@ func (x *InstallExternalPluginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstallExternalPluginRequest.ProtoReflect.Descriptor instead.
 func (*InstallExternalPluginRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{41}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *InstallExternalPluginRequest) GetSourceKind() ExternalPluginSourceKind {
@@ -4158,7 +4386,7 @@ type InstallExternalPluginResponse struct {
 
 func (x *InstallExternalPluginResponse) Reset() {
 	*x = InstallExternalPluginResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[42]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4170,7 +4398,7 @@ func (x *InstallExternalPluginResponse) String() string {
 func (*InstallExternalPluginResponse) ProtoMessage() {}
 
 func (x *InstallExternalPluginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[42]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4183,7 +4411,7 @@ func (x *InstallExternalPluginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstallExternalPluginResponse.ProtoReflect.Descriptor instead.
 func (*InstallExternalPluginResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{42}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *InstallExternalPluginResponse) GetPlugin() *PluginInfo {
@@ -4212,7 +4440,7 @@ type UpdateImportedPluginRequest struct {
 
 func (x *UpdateImportedPluginRequest) Reset() {
 	*x = UpdateImportedPluginRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[43]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4224,7 +4452,7 @@ func (x *UpdateImportedPluginRequest) String() string {
 func (*UpdateImportedPluginRequest) ProtoMessage() {}
 
 func (x *UpdateImportedPluginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[43]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4237,7 +4465,7 @@ func (x *UpdateImportedPluginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateImportedPluginRequest.ProtoReflect.Descriptor instead.
 func (*UpdateImportedPluginRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{43}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *UpdateImportedPluginRequest) GetPluginId() string {
@@ -4280,7 +4508,7 @@ type UpdateImportedPluginResponse struct {
 
 func (x *UpdateImportedPluginResponse) Reset() {
 	*x = UpdateImportedPluginResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[44]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4292,7 +4520,7 @@ func (x *UpdateImportedPluginResponse) String() string {
 func (*UpdateImportedPluginResponse) ProtoMessage() {}
 
 func (x *UpdateImportedPluginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[44]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4305,7 +4533,7 @@ func (x *UpdateImportedPluginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateImportedPluginResponse.ProtoReflect.Descriptor instead.
 func (*UpdateImportedPluginResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{44}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *UpdateImportedPluginResponse) GetUpdateAvailable() bool {
@@ -4346,7 +4574,7 @@ type UninstallPluginRequest struct {
 
 func (x *UninstallPluginRequest) Reset() {
 	*x = UninstallPluginRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[45]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4358,7 +4586,7 @@ func (x *UninstallPluginRequest) String() string {
 func (*UninstallPluginRequest) ProtoMessage() {}
 
 func (x *UninstallPluginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[45]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4371,7 +4599,7 @@ func (x *UninstallPluginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UninstallPluginRequest.ProtoReflect.Descriptor instead.
 func (*UninstallPluginRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{45}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *UninstallPluginRequest) GetPluginId() string {
@@ -4398,7 +4626,7 @@ type UninstallPluginResponse struct {
 
 func (x *UninstallPluginResponse) Reset() {
 	*x = UninstallPluginResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[46]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4410,7 +4638,7 @@ func (x *UninstallPluginResponse) String() string {
 func (*UninstallPluginResponse) ProtoMessage() {}
 
 func (x *UninstallPluginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[46]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4423,7 +4651,7 @@ func (x *UninstallPluginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UninstallPluginResponse.ProtoReflect.Descriptor instead.
 func (*UninstallPluginResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{46}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *UninstallPluginResponse) GetRemoved() bool {
@@ -4456,7 +4684,7 @@ type BrowserCookieEntry struct {
 
 func (x *BrowserCookieEntry) Reset() {
 	*x = BrowserCookieEntry{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[47]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4468,7 +4696,7 @@ func (x *BrowserCookieEntry) String() string {
 func (*BrowserCookieEntry) ProtoMessage() {}
 
 func (x *BrowserCookieEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[47]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4481,7 +4709,7 @@ func (x *BrowserCookieEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BrowserCookieEntry.ProtoReflect.Descriptor instead.
 func (*BrowserCookieEntry) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{47}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *BrowserCookieEntry) GetName() string {
@@ -4550,7 +4778,7 @@ type BrowserImportCookiesRequest struct {
 
 func (x *BrowserImportCookiesRequest) Reset() {
 	*x = BrowserImportCookiesRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[48]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4562,7 +4790,7 @@ func (x *BrowserImportCookiesRequest) String() string {
 func (*BrowserImportCookiesRequest) ProtoMessage() {}
 
 func (x *BrowserImportCookiesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[48]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4575,7 +4803,7 @@ func (x *BrowserImportCookiesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BrowserImportCookiesRequest.ProtoReflect.Descriptor instead.
 func (*BrowserImportCookiesRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{48}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *BrowserImportCookiesRequest) GetCookies() []*BrowserCookieEntry {
@@ -4602,7 +4830,7 @@ type BrowserImportCookiesResponse struct {
 
 func (x *BrowserImportCookiesResponse) Reset() {
 	*x = BrowserImportCookiesResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[49]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4614,7 +4842,7 @@ func (x *BrowserImportCookiesResponse) String() string {
 func (*BrowserImportCookiesResponse) ProtoMessage() {}
 
 func (x *BrowserImportCookiesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[49]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4627,7 +4855,7 @@ func (x *BrowserImportCookiesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BrowserImportCookiesResponse.ProtoReflect.Descriptor instead.
 func (*BrowserImportCookiesResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{49}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *BrowserImportCookiesResponse) GetImportedCount() uint32 {
@@ -4661,7 +4889,7 @@ type MarketPluginOrigin struct {
 
 func (x *MarketPluginOrigin) Reset() {
 	*x = MarketPluginOrigin{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[50]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4673,7 +4901,7 @@ func (x *MarketPluginOrigin) String() string {
 func (*MarketPluginOrigin) ProtoMessage() {}
 
 func (x *MarketPluginOrigin) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[50]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4686,7 +4914,7 @@ func (x *MarketPluginOrigin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarketPluginOrigin.ProtoReflect.Descriptor instead.
 func (*MarketPluginOrigin) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{50}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *MarketPluginOrigin) GetSourceId() string {
@@ -4756,7 +4984,7 @@ type MarketSourceInfo struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Name             string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Kind             string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"` // "http_api" | "static_index"
+	Kind             string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"` // "http_api" | "static_index" | "agent_marketplace_git" | "agent_marketplace_url" | "agent_marketplace_local"
 	Url              string                 `protobuf:"bytes,4,opt,name=url,proto3" json:"url,omitempty"`
 	Enabled          bool                   `protobuf:"varint,5,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	Builtin          bool                   `protobuf:"varint,6,opt,name=builtin,proto3" json:"builtin,omitempty"`
@@ -4765,14 +4993,16 @@ type MarketSourceInfo struct {
 	ItemCount        uint32                 `protobuf:"varint,9,opt,name=item_count,json=itemCount,proto3" json:"item_count,omitempty"`
 	LastSyncedUnixMs int64                  `protobuf:"varint,10,opt,name=last_synced_unix_ms,json=lastSyncedUnixMs,proto3" json:"last_synced_unix_ms,omitempty"`
 	LastError        string                 `protobuf:"bytes,11,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
-	Scope            string                 `protobuf:"bytes,12,opt,name=scope,proto3" json:"scope,omitempty"` // "verdor_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
+	Scope            string                 `protobuf:"bytes,12,opt,name=scope,proto3" json:"scope,omitempty"`         // "verdor_plugin" | "agent_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
+	Ecosystem        string                 `protobuf:"bytes,13,opt,name=ecosystem,proto3" json:"ecosystem,omitempty"` // "verdor" | "claude_code" | "codex" | "mixed"
+	AutoDiscovered   bool                   `protobuf:"varint,14,opt,name=auto_discovered,json=autoDiscovered,proto3" json:"auto_discovered,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
 
 func (x *MarketSourceInfo) Reset() {
 	*x = MarketSourceInfo{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[51]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4784,7 +5014,7 @@ func (x *MarketSourceInfo) String() string {
 func (*MarketSourceInfo) ProtoMessage() {}
 
 func (x *MarketSourceInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[51]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4797,7 +5027,7 @@ func (x *MarketSourceInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarketSourceInfo.ProtoReflect.Descriptor instead.
 func (*MarketSourceInfo) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{51}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *MarketSourceInfo) GetId() string {
@@ -4884,6 +5114,20 @@ func (x *MarketSourceInfo) GetScope() string {
 	return ""
 }
 
+func (x *MarketSourceInfo) GetEcosystem() string {
+	if x != nil {
+		return x.Ecosystem
+	}
+	return ""
+}
+
+func (x *MarketSourceInfo) GetAutoDiscovered() bool {
+	if x != nil {
+		return x.AutoDiscovered
+	}
+	return false
+}
+
 type ListMarketSourcesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Refresh       bool                   `protobuf:"varint,1,opt,name=refresh,proto3" json:"refresh,omitempty"`
@@ -4893,7 +5137,7 @@ type ListMarketSourcesRequest struct {
 
 func (x *ListMarketSourcesRequest) Reset() {
 	*x = ListMarketSourcesRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[52]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4905,7 +5149,7 @@ func (x *ListMarketSourcesRequest) String() string {
 func (*ListMarketSourcesRequest) ProtoMessage() {}
 
 func (x *ListMarketSourcesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[52]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4918,7 +5162,7 @@ func (x *ListMarketSourcesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMarketSourcesRequest.ProtoReflect.Descriptor instead.
 func (*ListMarketSourcesRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{52}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *ListMarketSourcesRequest) GetRefresh() bool {
@@ -4937,7 +5181,7 @@ type ListMarketSourcesResponse struct {
 
 func (x *ListMarketSourcesResponse) Reset() {
 	*x = ListMarketSourcesResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[53]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4949,7 +5193,7 @@ func (x *ListMarketSourcesResponse) String() string {
 func (*ListMarketSourcesResponse) ProtoMessage() {}
 
 func (x *ListMarketSourcesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[53]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4962,7 +5206,7 @@ func (x *ListMarketSourcesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMarketSourcesResponse.ProtoReflect.Descriptor instead.
 func (*ListMarketSourcesResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{53}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ListMarketSourcesResponse) GetSources() []*MarketSourceInfo {
@@ -4976,20 +5220,20 @@ type UpsertMarketSourceRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Kind          string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"` // "http_api" | "static_index"
+	Kind          string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"` // "http_api" | "static_index" | "agent_marketplace_git" | "agent_marketplace_url" | "agent_marketplace_local"
 	Url           string                 `protobuf:"bytes,4,opt,name=url,proto3" json:"url,omitempty"`
 	Enabled       bool                   `protobuf:"varint,5,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	PinnedPubkeys []string               `protobuf:"bytes,6,rep,name=pinned_pubkeys,json=pinnedPubkeys,proto3" json:"pinned_pubkeys,omitempty"`
 	AuthToken     string                 `protobuf:"bytes,7,opt,name=auth_token,json=authToken,proto3" json:"auth_token,omitempty"` // Write-only optional token for private sources
 	ClearAuth     bool                   `protobuf:"varint,8,opt,name=clear_auth,json=clearAuth,proto3" json:"clear_auth,omitempty"`
-	Scope         string                 `protobuf:"bytes,9,opt,name=scope,proto3" json:"scope,omitempty"` // "verdor_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
+	Scope         string                 `protobuf:"bytes,9,opt,name=scope,proto3" json:"scope,omitempty"` // "verdor_plugin" | "agent_plugin" | "agent_hub" | "hybrid" (empty treated as "hybrid")
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpsertMarketSourceRequest) Reset() {
 	*x = UpsertMarketSourceRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[54]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5001,7 +5245,7 @@ func (x *UpsertMarketSourceRequest) String() string {
 func (*UpsertMarketSourceRequest) ProtoMessage() {}
 
 func (x *UpsertMarketSourceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[54]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5014,7 +5258,7 @@ func (x *UpsertMarketSourceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertMarketSourceRequest.ProtoReflect.Descriptor instead.
 func (*UpsertMarketSourceRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{54}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *UpsertMarketSourceRequest) GetId() string {
@@ -5089,7 +5333,7 @@ type UpsertMarketSourceResponse struct {
 
 func (x *UpsertMarketSourceResponse) Reset() {
 	*x = UpsertMarketSourceResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[55]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5101,7 +5345,7 @@ func (x *UpsertMarketSourceResponse) String() string {
 func (*UpsertMarketSourceResponse) ProtoMessage() {}
 
 func (x *UpsertMarketSourceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[55]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5114,7 +5358,7 @@ func (x *UpsertMarketSourceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertMarketSourceResponse.ProtoReflect.Descriptor instead.
 func (*UpsertMarketSourceResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{55}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *UpsertMarketSourceResponse) GetSource() *MarketSourceInfo {
@@ -5133,7 +5377,7 @@ type RemoveMarketSourceRequest struct {
 
 func (x *RemoveMarketSourceRequest) Reset() {
 	*x = RemoveMarketSourceRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[56]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5145,7 +5389,7 @@ func (x *RemoveMarketSourceRequest) String() string {
 func (*RemoveMarketSourceRequest) ProtoMessage() {}
 
 func (x *RemoveMarketSourceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[56]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5158,7 +5402,7 @@ func (x *RemoveMarketSourceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveMarketSourceRequest.ProtoReflect.Descriptor instead.
 func (*RemoveMarketSourceRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{56}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *RemoveMarketSourceRequest) GetId() string {
@@ -5178,7 +5422,7 @@ type RemoveMarketSourceResponse struct {
 
 func (x *RemoveMarketSourceResponse) Reset() {
 	*x = RemoveMarketSourceResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[57]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5190,7 +5434,7 @@ func (x *RemoveMarketSourceResponse) String() string {
 func (*RemoveMarketSourceResponse) ProtoMessage() {}
 
 func (x *RemoveMarketSourceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[57]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5203,7 +5447,7 @@ func (x *RemoveMarketSourceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveMarketSourceResponse.ProtoReflect.Descriptor instead.
 func (*RemoveMarketSourceResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{57}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *RemoveMarketSourceResponse) GetRemoved() bool {
@@ -5245,13 +5489,20 @@ type MarketListingSummary struct {
 	UpdatedAt         string                 `protobuf:"bytes,21,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	QuickInstallable  bool                   `protobuf:"varint,22,opt,name=quick_installable,json=quickInstallable,proto3" json:"quick_installable,omitempty"`
 	ProvidesSummary   string                 `protobuf:"bytes,23,opt,name=provides_summary,json=providesSummary,proto3" json:"provides_summary,omitempty"`
+	Ecosystem         string                 `protobuf:"bytes,24,opt,name=ecosystem,proto3" json:"ecosystem,omitempty"`
+	MarketplaceName   string                 `protobuf:"bytes,25,opt,name=marketplace_name,json=marketplaceName,proto3" json:"marketplace_name,omitempty"`
+	SkillCount        uint32                 `protobuf:"varint,26,opt,name=skill_count,json=skillCount,proto3" json:"skill_count,omitempty"`
+	McpCount          uint32                 `protobuf:"varint,27,opt,name=mcp_count,json=mcpCount,proto3" json:"mcp_count,omitempty"`
+	CommandCount      uint32                 `protobuf:"varint,28,opt,name=command_count,json=commandCount,proto3" json:"command_count,omitempty"`
+	AgentCount        uint32                 `protobuf:"varint,29,opt,name=agent_count,json=agentCount,proto3" json:"agent_count,omitempty"`
+	HookCount         uint32                 `protobuf:"varint,30,opt,name=hook_count,json=hookCount,proto3" json:"hook_count,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
 
 func (x *MarketListingSummary) Reset() {
 	*x = MarketListingSummary{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[58]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5263,7 +5514,7 @@ func (x *MarketListingSummary) String() string {
 func (*MarketListingSummary) ProtoMessage() {}
 
 func (x *MarketListingSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[58]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5276,7 +5527,7 @@ func (x *MarketListingSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarketListingSummary.ProtoReflect.Descriptor instead.
 func (*MarketListingSummary) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{58}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *MarketListingSummary) GetSourceId() string {
@@ -5440,6 +5691,55 @@ func (x *MarketListingSummary) GetProvidesSummary() string {
 	return ""
 }
 
+func (x *MarketListingSummary) GetEcosystem() string {
+	if x != nil {
+		return x.Ecosystem
+	}
+	return ""
+}
+
+func (x *MarketListingSummary) GetMarketplaceName() string {
+	if x != nil {
+		return x.MarketplaceName
+	}
+	return ""
+}
+
+func (x *MarketListingSummary) GetSkillCount() uint32 {
+	if x != nil {
+		return x.SkillCount
+	}
+	return 0
+}
+
+func (x *MarketListingSummary) GetMcpCount() uint32 {
+	if x != nil {
+		return x.McpCount
+	}
+	return 0
+}
+
+func (x *MarketListingSummary) GetCommandCount() uint32 {
+	if x != nil {
+		return x.CommandCount
+	}
+	return 0
+}
+
+func (x *MarketListingSummary) GetAgentCount() uint32 {
+	if x != nil {
+		return x.AgentCount
+	}
+	return 0
+}
+
+func (x *MarketListingSummary) GetHookCount() uint32 {
+	if x != nil {
+		return x.HookCount
+	}
+	return 0
+}
+
 type MarketArtifactSpec struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Target        string                 `protobuf:"bytes,1,opt,name=target,proto3" json:"target,omitempty"` // "any" | "darwin-arm64" | ...
@@ -5454,7 +5754,7 @@ type MarketArtifactSpec struct {
 
 func (x *MarketArtifactSpec) Reset() {
 	*x = MarketArtifactSpec{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[59]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5466,7 +5766,7 @@ func (x *MarketArtifactSpec) String() string {
 func (*MarketArtifactSpec) ProtoMessage() {}
 
 func (x *MarketArtifactSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[59]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5479,7 +5779,7 @@ func (x *MarketArtifactSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarketArtifactSpec.ProtoReflect.Descriptor instead.
 func (*MarketArtifactSpec) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{59}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *MarketArtifactSpec) GetTarget() string {
@@ -5539,7 +5839,7 @@ type MarketVersionSpec struct {
 
 func (x *MarketVersionSpec) Reset() {
 	*x = MarketVersionSpec{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[60]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5551,7 +5851,7 @@ func (x *MarketVersionSpec) String() string {
 func (*MarketVersionSpec) ProtoMessage() {}
 
 func (x *MarketVersionSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[60]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5564,7 +5864,7 @@ func (x *MarketVersionSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarketVersionSpec.ProtoReflect.Descriptor instead.
 func (*MarketVersionSpec) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{60}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *MarketVersionSpec) GetVersion() string {
@@ -5631,13 +5931,16 @@ type MarketListingDetail struct {
 	EnvRequirements   []*ImportEnvRequirement     `protobuf:"bytes,11,rep,name=env_requirements,json=envRequirements,proto3" json:"env_requirements,omitempty"`
 	AdvisorySeverity  string                      `protobuf:"bytes,12,opt,name=advisory_severity,json=advisorySeverity,proto3" json:"advisory_severity,omitempty"`
 	AdvisoryReason    string                      `protobuf:"bytes,13,opt,name=advisory_reason,json=advisoryReason,proto3" json:"advisory_reason,omitempty"`
+	BundleComponents  []*PluginBundleComponent    `protobuf:"bytes,14,rep,name=bundle_components,json=bundleComponents,proto3" json:"bundle_components,omitempty"`
+	Ecosystem         string                      `protobuf:"bytes,15,opt,name=ecosystem,proto3" json:"ecosystem,omitempty"`
+	MarketplaceName   string                      `protobuf:"bytes,16,opt,name=marketplace_name,json=marketplaceName,proto3" json:"marketplace_name,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
 
 func (x *MarketListingDetail) Reset() {
 	*x = MarketListingDetail{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[61]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5649,7 +5952,7 @@ func (x *MarketListingDetail) String() string {
 func (*MarketListingDetail) ProtoMessage() {}
 
 func (x *MarketListingDetail) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[61]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5662,7 +5965,7 @@ func (x *MarketListingDetail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarketListingDetail.ProtoReflect.Descriptor instead.
 func (*MarketListingDetail) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{61}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *MarketListingDetail) GetSummary() *MarketListingSummary {
@@ -5756,6 +6059,27 @@ func (x *MarketListingDetail) GetAdvisoryReason() string {
 	return ""
 }
 
+func (x *MarketListingDetail) GetBundleComponents() []*PluginBundleComponent {
+	if x != nil {
+		return x.BundleComponents
+	}
+	return nil
+}
+
+func (x *MarketListingDetail) GetEcosystem() string {
+	if x != nil {
+		return x.Ecosystem
+	}
+	return ""
+}
+
+func (x *MarketListingDetail) GetMarketplaceName() string {
+	if x != nil {
+		return x.MarketplaceName
+	}
+	return ""
+}
+
 type SearchMarketRequest struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	SourceId          string                 `protobuf:"bytes,1,opt,name=source_id,json=sourceId,proto3" json:"source_id,omitempty"`    // Empty = search all enabled sources
@@ -5774,7 +6098,7 @@ type SearchMarketRequest struct {
 
 func (x *SearchMarketRequest) Reset() {
 	*x = SearchMarketRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[62]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5786,7 +6110,7 @@ func (x *SearchMarketRequest) String() string {
 func (*SearchMarketRequest) ProtoMessage() {}
 
 func (x *SearchMarketRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[62]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5799,7 +6123,7 @@ func (x *SearchMarketRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchMarketRequest.ProtoReflect.Descriptor instead.
 func (*SearchMarketRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{62}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *SearchMarketRequest) GetSourceId() string {
@@ -5884,7 +6208,7 @@ type SearchMarketResponse struct {
 
 func (x *SearchMarketResponse) Reset() {
 	*x = SearchMarketResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[63]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5896,7 +6220,7 @@ func (x *SearchMarketResponse) String() string {
 func (*SearchMarketResponse) ProtoMessage() {}
 
 func (x *SearchMarketResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[63]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5909,7 +6233,7 @@ func (x *SearchMarketResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchMarketResponse.ProtoReflect.Descriptor instead.
 func (*SearchMarketResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{63}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *SearchMarketResponse) GetItems() []*MarketListingSummary {
@@ -5950,7 +6274,7 @@ type GetMarketItemRequest struct {
 
 func (x *GetMarketItemRequest) Reset() {
 	*x = GetMarketItemRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[64]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5962,7 +6286,7 @@ func (x *GetMarketItemRequest) String() string {
 func (*GetMarketItemRequest) ProtoMessage() {}
 
 func (x *GetMarketItemRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[64]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5975,7 +6299,7 @@ func (x *GetMarketItemRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMarketItemRequest.ProtoReflect.Descriptor instead.
 func (*GetMarketItemRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{64}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *GetMarketItemRequest) GetSourceId() string {
@@ -6001,7 +6325,7 @@ type GetMarketItemResponse struct {
 
 func (x *GetMarketItemResponse) Reset() {
 	*x = GetMarketItemResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[65]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6013,7 +6337,7 @@ func (x *GetMarketItemResponse) String() string {
 func (*GetMarketItemResponse) ProtoMessage() {}
 
 func (x *GetMarketItemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[65]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6026,7 +6350,7 @@ func (x *GetMarketItemResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMarketItemResponse.ProtoReflect.Descriptor instead.
 func (*GetMarketItemResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{65}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *GetMarketItemResponse) GetItem() *MarketListingDetail {
@@ -6056,13 +6380,15 @@ type MarketInspection struct {
 	CompatWarnings            []string                    `protobuf:"bytes,16,rep,name=compat_warnings,json=compatWarnings,proto3" json:"compat_warnings,omitempty"`
 	IdConflict                bool                        `protobuf:"varint,17,opt,name=id_conflict,json=idConflict,proto3" json:"id_conflict,omitempty"`
 	ExistingPluginId          string                      `protobuf:"bytes,18,opt,name=existing_plugin_id,json=existingPluginId,proto3" json:"existing_plugin_id,omitempty"`
+	BundleComponents          []*PluginBundleComponent    `protobuf:"bytes,19,rep,name=bundle_components,json=bundleComponents,proto3" json:"bundle_components,omitempty"`
+	Ecosystem                 string                      `protobuf:"bytes,20,opt,name=ecosystem,proto3" json:"ecosystem,omitempty"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *MarketInspection) Reset() {
 	*x = MarketInspection{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[66]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6074,7 +6400,7 @@ func (x *MarketInspection) String() string {
 func (*MarketInspection) ProtoMessage() {}
 
 func (x *MarketInspection) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[66]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6087,7 +6413,7 @@ func (x *MarketInspection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarketInspection.ProtoReflect.Descriptor instead.
 func (*MarketInspection) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{66}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *MarketInspection) GetSourceId() string {
@@ -6216,6 +6542,20 @@ func (x *MarketInspection) GetExistingPluginId() string {
 	return ""
 }
 
+func (x *MarketInspection) GetBundleComponents() []*PluginBundleComponent {
+	if x != nil {
+		return x.BundleComponents
+	}
+	return nil
+}
+
+func (x *MarketInspection) GetEcosystem() string {
+	if x != nil {
+		return x.Ecosystem
+	}
+	return ""
+}
+
 type InspectMarketItemRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SourceId      string                 `protobuf:"bytes,1,opt,name=source_id,json=sourceId,proto3" json:"source_id,omitempty"`
@@ -6227,7 +6567,7 @@ type InspectMarketItemRequest struct {
 
 func (x *InspectMarketItemRequest) Reset() {
 	*x = InspectMarketItemRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[67]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6239,7 +6579,7 @@ func (x *InspectMarketItemRequest) String() string {
 func (*InspectMarketItemRequest) ProtoMessage() {}
 
 func (x *InspectMarketItemRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[67]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6252,7 +6592,7 @@ func (x *InspectMarketItemRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectMarketItemRequest.ProtoReflect.Descriptor instead.
 func (*InspectMarketItemRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{67}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *InspectMarketItemRequest) GetSourceId() string {
@@ -6285,7 +6625,7 @@ type InspectMarketItemResponse struct {
 
 func (x *InspectMarketItemResponse) Reset() {
 	*x = InspectMarketItemResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[68]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6297,7 +6637,7 @@ func (x *InspectMarketItemResponse) String() string {
 func (*InspectMarketItemResponse) ProtoMessage() {}
 
 func (x *InspectMarketItemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[68]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6310,7 +6650,7 @@ func (x *InspectMarketItemResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectMarketItemResponse.ProtoReflect.Descriptor instead.
 func (*InspectMarketItemResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{68}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *InspectMarketItemResponse) GetInspection() *MarketInspection {
@@ -6337,7 +6677,7 @@ type InstallMarketItemRequest struct {
 
 func (x *InstallMarketItemRequest) Reset() {
 	*x = InstallMarketItemRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[69]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6349,7 +6689,7 @@ func (x *InstallMarketItemRequest) String() string {
 func (*InstallMarketItemRequest) ProtoMessage() {}
 
 func (x *InstallMarketItemRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[69]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6362,7 +6702,7 @@ func (x *InstallMarketItemRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstallMarketItemRequest.ProtoReflect.Descriptor instead.
 func (*InstallMarketItemRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{69}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *InstallMarketItemRequest) GetSourceId() string {
@@ -6438,7 +6778,7 @@ type InstallMarketItemResponse struct {
 
 func (x *InstallMarketItemResponse) Reset() {
 	*x = InstallMarketItemResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[70]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6450,7 +6790,7 @@ func (x *InstallMarketItemResponse) String() string {
 func (*InstallMarketItemResponse) ProtoMessage() {}
 
 func (x *InstallMarketItemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[70]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6463,7 +6803,7 @@ func (x *InstallMarketItemResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstallMarketItemResponse.ProtoReflect.Descriptor instead.
 func (*InstallMarketItemResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{70}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *InstallMarketItemResponse) GetPlugin() *PluginInfo {
@@ -6497,7 +6837,7 @@ type MarketUpdateEntry struct {
 
 func (x *MarketUpdateEntry) Reset() {
 	*x = MarketUpdateEntry{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[71]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6509,7 +6849,7 @@ func (x *MarketUpdateEntry) String() string {
 func (*MarketUpdateEntry) ProtoMessage() {}
 
 func (x *MarketUpdateEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[71]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6522,7 +6862,7 @@ func (x *MarketUpdateEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarketUpdateEntry.ProtoReflect.Descriptor instead.
 func (*MarketUpdateEntry) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{71}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *MarketUpdateEntry) GetPluginId() string {
@@ -6597,7 +6937,7 @@ type CheckMarketUpdatesRequest struct {
 
 func (x *CheckMarketUpdatesRequest) Reset() {
 	*x = CheckMarketUpdatesRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[72]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6609,7 +6949,7 @@ func (x *CheckMarketUpdatesRequest) String() string {
 func (*CheckMarketUpdatesRequest) ProtoMessage() {}
 
 func (x *CheckMarketUpdatesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[72]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6622,7 +6962,7 @@ func (x *CheckMarketUpdatesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckMarketUpdatesRequest.ProtoReflect.Descriptor instead.
 func (*CheckMarketUpdatesRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{72}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *CheckMarketUpdatesRequest) GetPluginIds() []string {
@@ -6642,7 +6982,7 @@ type CheckMarketUpdatesResponse struct {
 
 func (x *CheckMarketUpdatesResponse) Reset() {
 	*x = CheckMarketUpdatesResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[73]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6654,7 +6994,7 @@ func (x *CheckMarketUpdatesResponse) String() string {
 func (*CheckMarketUpdatesResponse) ProtoMessage() {}
 
 func (x *CheckMarketUpdatesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[73]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6667,7 +7007,7 @@ func (x *CheckMarketUpdatesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckMarketUpdatesResponse.ProtoReflect.Descriptor instead.
 func (*CheckMarketUpdatesResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{73}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *CheckMarketUpdatesResponse) GetUpdates() []*MarketUpdateEntry {
@@ -6707,7 +7047,7 @@ type PluginActionApprovalInfo struct {
 
 func (x *PluginActionApprovalInfo) Reset() {
 	*x = PluginActionApprovalInfo{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[74]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6719,7 +7059,7 @@ func (x *PluginActionApprovalInfo) String() string {
 func (*PluginActionApprovalInfo) ProtoMessage() {}
 
 func (x *PluginActionApprovalInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[74]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6732,7 +7072,7 @@ func (x *PluginActionApprovalInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginActionApprovalInfo.ProtoReflect.Descriptor instead.
 func (*PluginActionApprovalInfo) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{74}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *PluginActionApprovalInfo) GetApprovalId() string {
@@ -6850,7 +7190,7 @@ type ListPendingPluginApprovalsRequest struct {
 
 func (x *ListPendingPluginApprovalsRequest) Reset() {
 	*x = ListPendingPluginApprovalsRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[75]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6862,7 +7202,7 @@ func (x *ListPendingPluginApprovalsRequest) String() string {
 func (*ListPendingPluginApprovalsRequest) ProtoMessage() {}
 
 func (x *ListPendingPluginApprovalsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[75]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6875,7 +7215,7 @@ func (x *ListPendingPluginApprovalsRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use ListPendingPluginApprovalsRequest.ProtoReflect.Descriptor instead.
 func (*ListPendingPluginApprovalsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{75}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *ListPendingPluginApprovalsRequest) GetProjectId() string {
@@ -6901,7 +7241,7 @@ type ListPendingPluginApprovalsResponse struct {
 
 func (x *ListPendingPluginApprovalsResponse) Reset() {
 	*x = ListPendingPluginApprovalsResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[76]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6913,7 +7253,7 @@ func (x *ListPendingPluginApprovalsResponse) String() string {
 func (*ListPendingPluginApprovalsResponse) ProtoMessage() {}
 
 func (x *ListPendingPluginApprovalsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[76]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6926,7 +7266,7 @@ func (x *ListPendingPluginApprovalsResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use ListPendingPluginApprovalsResponse.ProtoReflect.Descriptor instead.
 func (*ListPendingPluginApprovalsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{76}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *ListPendingPluginApprovalsResponse) GetApprovals() []*PluginActionApprovalInfo {
@@ -6947,7 +7287,7 @@ type ResolvePluginApprovalRequest struct {
 
 func (x *ResolvePluginApprovalRequest) Reset() {
 	*x = ResolvePluginApprovalRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[77]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6959,7 +7299,7 @@ func (x *ResolvePluginApprovalRequest) String() string {
 func (*ResolvePluginApprovalRequest) ProtoMessage() {}
 
 func (x *ResolvePluginApprovalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[77]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6972,7 +7312,7 @@ func (x *ResolvePluginApprovalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolvePluginApprovalRequest.ProtoReflect.Descriptor instead.
 func (*ResolvePluginApprovalRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{77}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *ResolvePluginApprovalRequest) GetApprovalId() string {
@@ -7005,7 +7345,7 @@ type ResolvePluginApprovalResponse struct {
 
 func (x *ResolvePluginApprovalResponse) Reset() {
 	*x = ResolvePluginApprovalResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[78]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7017,7 +7357,7 @@ func (x *ResolvePluginApprovalResponse) String() string {
 func (*ResolvePluginApprovalResponse) ProtoMessage() {}
 
 func (x *ResolvePluginApprovalResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[78]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7030,7 +7370,7 @@ func (x *ResolvePluginApprovalResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolvePluginApprovalResponse.ProtoReflect.Descriptor instead.
 func (*ResolvePluginApprovalResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{78}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *ResolvePluginApprovalResponse) GetApproval() *PluginActionApprovalInfo {
@@ -7054,7 +7394,7 @@ type PluginSlashCommandDescriptor struct {
 
 func (x *PluginSlashCommandDescriptor) Reset() {
 	*x = PluginSlashCommandDescriptor{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[79]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7066,7 +7406,7 @@ func (x *PluginSlashCommandDescriptor) String() string {
 func (*PluginSlashCommandDescriptor) ProtoMessage() {}
 
 func (x *PluginSlashCommandDescriptor) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[79]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7079,7 +7419,7 @@ func (x *PluginSlashCommandDescriptor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginSlashCommandDescriptor.ProtoReflect.Descriptor instead.
 func (*PluginSlashCommandDescriptor) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{79}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *PluginSlashCommandDescriptor) GetPluginId() string {
@@ -7135,7 +7475,7 @@ type ListPluginSlashCommandsRequest struct {
 
 func (x *ListPluginSlashCommandsRequest) Reset() {
 	*x = ListPluginSlashCommandsRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[80]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7147,7 +7487,7 @@ func (x *ListPluginSlashCommandsRequest) String() string {
 func (*ListPluginSlashCommandsRequest) ProtoMessage() {}
 
 func (x *ListPluginSlashCommandsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[80]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7160,7 +7500,7 @@ func (x *ListPluginSlashCommandsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPluginSlashCommandsRequest.ProtoReflect.Descriptor instead.
 func (*ListPluginSlashCommandsRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{80}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *ListPluginSlashCommandsRequest) GetWorkspaceRoot() string {
@@ -7193,7 +7533,7 @@ type ListPluginSlashCommandsResponse struct {
 
 func (x *ListPluginSlashCommandsResponse) Reset() {
 	*x = ListPluginSlashCommandsResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[81]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7205,7 +7545,7 @@ func (x *ListPluginSlashCommandsResponse) String() string {
 func (*ListPluginSlashCommandsResponse) ProtoMessage() {}
 
 func (x *ListPluginSlashCommandsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[81]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7218,7 +7558,7 @@ func (x *ListPluginSlashCommandsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPluginSlashCommandsResponse.ProtoReflect.Descriptor instead.
 func (*ListPluginSlashCommandsResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{81}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *ListPluginSlashCommandsResponse) GetCommands() []*PluginSlashCommandDescriptor {
@@ -7242,7 +7582,7 @@ type InvokePluginSlashCommandRequest struct {
 
 func (x *InvokePluginSlashCommandRequest) Reset() {
 	*x = InvokePluginSlashCommandRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[82]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7254,7 +7594,7 @@ func (x *InvokePluginSlashCommandRequest) String() string {
 func (*InvokePluginSlashCommandRequest) ProtoMessage() {}
 
 func (x *InvokePluginSlashCommandRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[82]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7267,7 +7607,7 @@ func (x *InvokePluginSlashCommandRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokePluginSlashCommandRequest.ProtoReflect.Descriptor instead.
 func (*InvokePluginSlashCommandRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{82}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *InvokePluginSlashCommandRequest) GetPluginId() string {
@@ -7324,7 +7664,7 @@ type InvokePluginSlashCommandResponse struct {
 
 func (x *InvokePluginSlashCommandResponse) Reset() {
 	*x = InvokePluginSlashCommandResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[83]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7336,7 +7676,7 @@ func (x *InvokePluginSlashCommandResponse) String() string {
 func (*InvokePluginSlashCommandResponse) ProtoMessage() {}
 
 func (x *InvokePluginSlashCommandResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[83]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7349,7 +7689,7 @@ func (x *InvokePluginSlashCommandResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokePluginSlashCommandResponse.ProtoReflect.Descriptor instead.
 func (*InvokePluginSlashCommandResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{83}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *InvokePluginSlashCommandResponse) GetOk() bool {
@@ -7395,7 +7735,7 @@ type PluginMentionCandidateItem struct {
 
 func (x *PluginMentionCandidateItem) Reset() {
 	*x = PluginMentionCandidateItem{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[84]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7407,7 +7747,7 @@ func (x *PluginMentionCandidateItem) String() string {
 func (*PluginMentionCandidateItem) ProtoMessage() {}
 
 func (x *PluginMentionCandidateItem) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[84]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7420,7 +7760,7 @@ func (x *PluginMentionCandidateItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginMentionCandidateItem.ProtoReflect.Descriptor instead.
 func (*PluginMentionCandidateItem) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{84}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *PluginMentionCandidateItem) GetPluginId() string {
@@ -7485,7 +7825,7 @@ type CompletePluginMentionRequest struct {
 
 func (x *CompletePluginMentionRequest) Reset() {
 	*x = CompletePluginMentionRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[85]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7497,7 +7837,7 @@ func (x *CompletePluginMentionRequest) String() string {
 func (*CompletePluginMentionRequest) ProtoMessage() {}
 
 func (x *CompletePluginMentionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[85]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7510,7 +7850,7 @@ func (x *CompletePluginMentionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompletePluginMentionRequest.ProtoReflect.Descriptor instead.
 func (*CompletePluginMentionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{85}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *CompletePluginMentionRequest) GetWorkspaceRoot() string {
@@ -7557,7 +7897,7 @@ type CompletePluginMentionResponse struct {
 
 func (x *CompletePluginMentionResponse) Reset() {
 	*x = CompletePluginMentionResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[86]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7569,7 +7909,7 @@ func (x *CompletePluginMentionResponse) String() string {
 func (*CompletePluginMentionResponse) ProtoMessage() {}
 
 func (x *CompletePluginMentionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[86]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7582,7 +7922,7 @@ func (x *CompletePluginMentionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompletePluginMentionResponse.ProtoReflect.Descriptor instead.
 func (*CompletePluginMentionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{86}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *CompletePluginMentionResponse) GetCandidates() []*PluginMentionCandidateItem {
@@ -7606,7 +7946,7 @@ type ResolvePluginMentionRequest struct {
 
 func (x *ResolvePluginMentionRequest) Reset() {
 	*x = ResolvePluginMentionRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[87]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7618,7 +7958,7 @@ func (x *ResolvePluginMentionRequest) String() string {
 func (*ResolvePluginMentionRequest) ProtoMessage() {}
 
 func (x *ResolvePluginMentionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[87]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7631,7 +7971,7 @@ func (x *ResolvePluginMentionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolvePluginMentionRequest.ProtoReflect.Descriptor instead.
 func (*ResolvePluginMentionRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{87}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *ResolvePluginMentionRequest) GetPluginId() string {
@@ -7689,7 +8029,7 @@ type ResolvePluginMentionResponse struct {
 
 func (x *ResolvePluginMentionResponse) Reset() {
 	*x = ResolvePluginMentionResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[88]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7701,7 +8041,7 @@ func (x *ResolvePluginMentionResponse) String() string {
 func (*ResolvePluginMentionResponse) ProtoMessage() {}
 
 func (x *ResolvePluginMentionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[88]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7714,7 +8054,7 @@ func (x *ResolvePluginMentionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolvePluginMentionResponse.ProtoReflect.Descriptor instead.
 func (*ResolvePluginMentionResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{88}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *ResolvePluginMentionResponse) GetOk() bool {
@@ -7765,7 +8105,7 @@ type SuggestPluginCommitMessageRequest struct {
 
 func (x *SuggestPluginCommitMessageRequest) Reset() {
 	*x = SuggestPluginCommitMessageRequest{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[89]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7777,7 +8117,7 @@ func (x *SuggestPluginCommitMessageRequest) String() string {
 func (*SuggestPluginCommitMessageRequest) ProtoMessage() {}
 
 func (x *SuggestPluginCommitMessageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[89]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7790,7 +8130,7 @@ func (x *SuggestPluginCommitMessageRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use SuggestPluginCommitMessageRequest.ProtoReflect.Descriptor instead.
 func (*SuggestPluginCommitMessageRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{89}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *SuggestPluginCommitMessageRequest) GetPluginId() string {
@@ -7841,7 +8181,7 @@ type SuggestPluginCommitMessageResponse struct {
 
 func (x *SuggestPluginCommitMessageResponse) Reset() {
 	*x = SuggestPluginCommitMessageResponse{}
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[90]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7853,7 +8193,7 @@ func (x *SuggestPluginCommitMessageResponse) String() string {
 func (*SuggestPluginCommitMessageResponse) ProtoMessage() {}
 
 func (x *SuggestPluginCommitMessageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_plugin_proto_msgTypes[90]
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7866,7 +8206,7 @@ func (x *SuggestPluginCommitMessageResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use SuggestPluginCommitMessageResponse.ProtoReflect.Descriptor instead.
 func (*SuggestPluginCommitMessageResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{90}
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *SuggestPluginCommitMessageResponse) GetOk() bool {
@@ -7985,8 +8325,13 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x12PluginLinkRuleInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
 	"\bpatterns\x18\x02 \x03(\tR\bpatterns\x12\x12\n" +
-	"\x04icon\x18\x03 \x01(\tR\x04icon\"\xd0\n" +
-	"\n" +
+	"\x04icon\x18\x03 \x01(\tR\x04icon\"\x9f\x01\n" +
+	"\x15PluginBundleComponent\x12\x12\n" +
+	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\x12\x19\n" +
+	"\brel_path\x18\x04 \x01(\tR\arelPath\x12!\n" +
+	"\fsupport_mode\x18\x05 \x01(\tR\vsupportMode\"\xcc\v\n" +
 	"\n" +
 	"PluginInfo\x12\x1b\n" +
 	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12!\n" +
@@ -8019,7 +8364,9 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x1arequires_permission_review\x18\x19 \x01(\bR\x18requiresPermissionReview\x12S\n" +
 	"\x0eslash_commands\x18\x1a \x03(\v2,.verdor.core.v1.PluginSlashCommandDescriptorR\rslashCommands\x12)\n" +
 	"\x10supports_mention\x18\x1b \x01(\bR\x0fsupportsMention\x126\n" +
-	"\x17supports_commit_message\x18\x1c \x01(\bR\x15supportsCommitMessage\"f\n" +
+	"\x17supports_commit_message\x18\x1c \x01(\bR\x15supportsCommitMessage\x12R\n" +
+	"\x11bundle_components\x18\x1d \x03(\v2%.verdor.core.v1.PluginBundleComponentR\x10bundleComponents\x12&\n" +
+	"\x0freadme_rel_path\x18\x1e \x01(\tR\rreadmeRelPath\"f\n" +
 	"\x12ListPluginsRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12)\n" +
 	"\x10include_disabled\x18\x02 \x01(\bR\x0fincludeDisabled\"t\n" +
@@ -8045,7 +8392,15 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\fnot_modified\x18\x01 \x01(\bR\vnotModified\x12!\n" +
 	"\fcontent_type\x18\x02 \x01(\tR\vcontentType\x12\x12\n" +
 	"\x04etag\x18\x03 \x01(\tR\x04etag\x12\x18\n" +
-	"\acontent\x18\x04 \x01(\fR\acontent\"\xba\x03\n" +
+	"\acontent\x18\x04 \x01(\fR\acontent\"|\n" +
+	"\x1bReadPluginBundleFileRequest\x12\x1b\n" +
+	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12%\n" +
+	"\x0eworkspace_root\x18\x02 \x01(\tR\rworkspaceRoot\x12\x19\n" +
+	"\brel_path\x18\x03 \x01(\tR\arelPath\"q\n" +
+	"\x1cReadPluginBundleFileResponse\x12\x19\n" +
+	"\brel_path\x18\x01 \x01(\tR\arelPath\x12\x18\n" +
+	"\acontent\x18\x02 \x01(\tR\acontent\x12\x1c\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"\xba\x03\n" +
 	"\x0ePluginViewNode\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x14\n" +
@@ -8204,7 +8559,7 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	" \x01(\tR\x0esourceRevision\x12*\n" +
 	"\x11enabled_in_origin\x18\v \x01(\bR\x0fenabledInOrigin\x12.\n" +
 	"\x13installed_plugin_id\x18\f \x01(\tR\x11installedPluginId\x12%\n" +
-	"\x0einstall_status\x18\r \x01(\tR\rinstallStatus\"\x8b\a\n" +
+	"\x0einstall_status\x18\r \x01(\tR\rinstallStatus\"\x88\b\n" +
 	"\x18ExternalPluginInspection\x12E\n" +
 	"\tecosystem\x18\x01 \x01(\x0e2'.verdor.core.v1.ExternalPluginEcosystemR\tecosystem\x12I\n" +
 	"\vsource_kind\x18\x02 \x01(\x0e2(.verdor.core.v1.ExternalPluginSourceKindR\n" +
@@ -8224,7 +8579,9 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"mcpServers\x12>\n" +
 	"\x1brequires_execution_approval\x18\x0e \x01(\bR\x19requiresExecutionApproval\x12)\n" +
 	"\x10approval_summary\x18\x0f \x01(\tR\x0fapprovalSummary\x12X\n" +
-	"\x13marketplace_entries\x18\x10 \x03(\v2'.verdor.core.v1.ExternalPluginCandidateR\x12marketplaceEntries\"L\n" +
+	"\x13marketplace_entries\x18\x10 \x03(\v2'.verdor.core.v1.ExternalPluginCandidateR\x12marketplaceEntries\x12R\n" +
+	"\x11bundle_components\x18\x11 \x03(\v2%.verdor.core.v1.PluginBundleComponentR\x10bundleComponents\x12'\n" +
+	"\x0freadme_markdown\x18\x12 \x01(\tR\x0ereadmeMarkdown\"L\n" +
 	"\x1fScanLocalExternalPluginsRequest\x12)\n" +
 	"\x10include_disabled\x18\x01 \x01(\bR\x0fincludeDisabled\"\x87\x01\n" +
 	" ScanLocalExternalPluginsResponse\x12G\n" +
@@ -8309,7 +8666,7 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x0fartifact_sha256\x18\a \x01(\tR\x0eartifactSha256\x12\x1d\n" +
 	"\n" +
 	"trust_tier\x18\b \x01(\tR\ttrustTier\x12!\n" +
-	"\finstalled_at\x18\t \x01(\tR\vinstalledAt\"\xe3\x02\n" +
+	"\finstalled_at\x18\t \x01(\tR\vinstalledAt\"\xaa\x03\n" +
 	"\x10MarketSourceInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
@@ -8325,7 +8682,9 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	" \x01(\x03R\x10lastSyncedUnixMs\x12\x1d\n" +
 	"\n" +
 	"last_error\x18\v \x01(\tR\tlastError\x12\x14\n" +
-	"\x05scope\x18\f \x01(\tR\x05scope\"4\n" +
+	"\x05scope\x18\f \x01(\tR\x05scope\x12\x1c\n" +
+	"\tecosystem\x18\r \x01(\tR\tecosystem\x12'\n" +
+	"\x0fauto_discovered\x18\x0e \x01(\bR\x0eautoDiscovered\"4\n" +
 	"\x18ListMarketSourcesRequest\x12\x18\n" +
 	"\arefresh\x18\x01 \x01(\bR\arefresh\"W\n" +
 	"\x19ListMarketSourcesResponse\x12:\n" +
@@ -8348,7 +8707,7 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"F\n" +
 	"\x1aRemoveMarketSourceResponse\x12\x18\n" +
 	"\aremoved\x18\x01 \x01(\bR\aremoved\x12\x0e\n" +
-	"\x02id\x18\x02 \x01(\tR\x02id\"\x8c\x06\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\"\xf8\a\n" +
 	"\x14MarketListingSummary\x12\x1b\n" +
 	"\tsource_id\x18\x01 \x01(\tR\bsourceId\x12\x1d\n" +
 	"\n" +
@@ -8379,7 +8738,17 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\x15 \x01(\tR\tupdatedAt\x12+\n" +
 	"\x11quick_installable\x18\x16 \x01(\bR\x10quickInstallable\x12)\n" +
-	"\x10provides_summary\x18\x17 \x01(\tR\x0fprovidesSummary\"\xac\x01\n" +
+	"\x10provides_summary\x18\x17 \x01(\tR\x0fprovidesSummary\x12\x1c\n" +
+	"\tecosystem\x18\x18 \x01(\tR\tecosystem\x12)\n" +
+	"\x10marketplace_name\x18\x19 \x01(\tR\x0fmarketplaceName\x12\x1f\n" +
+	"\vskill_count\x18\x1a \x01(\rR\n" +
+	"skillCount\x12\x1b\n" +
+	"\tmcp_count\x18\x1b \x01(\rR\bmcpCount\x12#\n" +
+	"\rcommand_count\x18\x1c \x01(\rR\fcommandCount\x12\x1f\n" +
+	"\vagent_count\x18\x1d \x01(\rR\n" +
+	"agentCount\x12\x1d\n" +
+	"\n" +
+	"hook_count\x18\x1e \x01(\rR\thookCount\"\xac\x01\n" +
 	"\x12MarketArtifactSpec\x12\x16\n" +
 	"\x06target\x18\x01 \x01(\tR\x06target\x12\x16\n" +
 	"\x06format\x18\x02 \x01(\tR\x06format\x12\x10\n" +
@@ -8396,7 +8765,7 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x06status\x18\x04 \x01(\tR\x06status\x12,\n" +
 	"\x12min_daemon_version\x18\x05 \x01(\tR\x10minDaemonVersion\x12.\n" +
 	"\x13min_plugin_protocol\x18\x06 \x01(\rR\x11minPluginProtocol\x12@\n" +
-	"\tartifacts\x18\a \x03(\v2\".verdor.core.v1.MarketArtifactSpecR\tartifacts\"\x81\x05\n" +
+	"\tartifacts\x18\a \x03(\v2\".verdor.core.v1.MarketArtifactSpecR\tartifacts\"\x9e\x06\n" +
 	"\x13MarketListingDetail\x12>\n" +
 	"\asummary\x18\x01 \x01(\v2$.verdor.core.v1.MarketListingSummaryR\asummary\x12+\n" +
 	"\x11overview_markdown\x18\x02 \x01(\tR\x10overviewMarkdown\x12\x18\n" +
@@ -8414,7 +8783,10 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"mcpServers\x12O\n" +
 	"\x10env_requirements\x18\v \x03(\v2$.verdor.core.v1.ImportEnvRequirementR\x0fenvRequirements\x12+\n" +
 	"\x11advisory_severity\x18\f \x01(\tR\x10advisorySeverity\x12'\n" +
-	"\x0fadvisory_reason\x18\r \x01(\tR\x0eadvisoryReason\"\xa2\x02\n" +
+	"\x0fadvisory_reason\x18\r \x01(\tR\x0eadvisoryReason\x12R\n" +
+	"\x11bundle_components\x18\x0e \x03(\v2%.verdor.core.v1.PluginBundleComponentR\x10bundleComponents\x12\x1c\n" +
+	"\tecosystem\x18\x0f \x01(\tR\tecosystem\x12)\n" +
+	"\x10marketplace_name\x18\x10 \x01(\tR\x0fmarketplaceName\"\xa2\x02\n" +
 	"\x13SearchMarketRequest\x12\x1b\n" +
 	"\tsource_id\x18\x01 \x01(\tR\bsourceId\x12\x18\n" +
 	"\asection\x18\x02 \x01(\tR\asection\x12\x12\n" +
@@ -8439,7 +8811,7 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\n" +
 	"listing_id\x18\x02 \x01(\tR\tlistingId\"P\n" +
 	"\x15GetMarketItemResponse\x127\n" +
-	"\x04item\x18\x01 \x01(\v2#.verdor.core.v1.MarketListingDetailR\x04item\"\xad\x06\n" +
+	"\x04item\x18\x01 \x01(\v2#.verdor.core.v1.MarketListingDetailR\x04item\"\x9f\a\n" +
 	"\x10MarketInspection\x12\x1b\n" +
 	"\tsource_id\x18\x01 \x01(\tR\bsourceId\x12\x1d\n" +
 	"\n" +
@@ -8463,7 +8835,9 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x0fcompat_warnings\x18\x10 \x03(\tR\x0ecompatWarnings\x12\x1f\n" +
 	"\vid_conflict\x18\x11 \x01(\bR\n" +
 	"idConflict\x12,\n" +
-	"\x12existing_plugin_id\x18\x12 \x01(\tR\x10existingPluginId\"p\n" +
+	"\x12existing_plugin_id\x18\x12 \x01(\tR\x10existingPluginId\x12R\n" +
+	"\x11bundle_components\x18\x13 \x03(\v2%.verdor.core.v1.PluginBundleComponentR\x10bundleComponents\x12\x1c\n" +
+	"\tecosystem\x18\x14 \x01(\tR\tecosystem\"p\n" +
 	"\x18InspectMarketItemRequest\x12\x1b\n" +
 	"\tsource_id\x18\x01 \x01(\tR\bsourceId\x12\x1d\n" +
 	"\n" +
@@ -8684,12 +9058,13 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"%PLUGIN_ACTION_APPROVAL_STATE_APPROVED\x10\x02\x12'\n" +
 	"#PLUGIN_ACTION_APPROVAL_STATE_DENIED\x10\x03\x12(\n" +
 	"$PLUGIN_ACTION_APPROVAL_STATE_EXPIRED\x10\x04\x12(\n" +
-	"$PLUGIN_ACTION_APPROVAL_STATE_REVOKED\x10\x052\x82\x19\n" +
+	"$PLUGIN_ACTION_APPROVAL_STATE_REVOKED\x10\x052\xf5\x19\n" +
 	"\rPluginService\x12V\n" +
 	"\vPreviewLink\x12\".verdor.core.v1.PreviewLinkRequest\x1a#.verdor.core.v1.PreviewLinkResponse\x12V\n" +
 	"\vListPlugins\x12\".verdor.core.v1.ListPluginsRequest\x1a#.verdor.core.v1.ListPluginsResponse\x12_\n" +
 	"\x0eSetPluginTrust\x12%.verdor.core.v1.SetPluginTrustRequest\x1a&.verdor.core.v1.SetPluginTrustResponse\x12b\n" +
-	"\x0fReadPluginAsset\x12&.verdor.core.v1.ReadPluginAssetRequest\x1a'.verdor.core.v1.ReadPluginAssetResponse\x12\\\n" +
+	"\x0fReadPluginAsset\x12&.verdor.core.v1.ReadPluginAssetRequest\x1a'.verdor.core.v1.ReadPluginAssetResponse\x12q\n" +
+	"\x14ReadPluginBundleFile\x12+.verdor.core.v1.ReadPluginBundleFileRequest\x1a,.verdor.core.v1.ReadPluginBundleFileResponse\x12\\\n" +
 	"\rGetPluginView\x12$.verdor.core.v1.GetPluginViewRequest\x1a%.verdor.core.v1.GetPluginViewResponse\x12k\n" +
 	"\x12InvokePluginAction\x12).verdor.core.v1.InvokePluginActionRequest\x1a*.verdor.core.v1.InvokePluginActionResponse\x12b\n" +
 	"\x0fRenderPluginTui\x12&.verdor.core.v1.RenderPluginTuiRequest\x1a'.verdor.core.v1.RenderPluginTuiResponse\x12t\n" +
@@ -8730,7 +9105,7 @@ func file_verdor_core_v1_plugin_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
-var file_verdor_core_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 94)
+var file_verdor_core_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 97)
 var file_verdor_core_v1_plugin_proto_goTypes = []any{
 	(PreviewLinkSource)(0),                     // 0: verdor.core.v1.PreviewLinkSource
 	(LinkCardTemplate)(0),                      // 1: verdor.core.v1.LinkCardTemplate
@@ -8753,89 +9128,92 @@ var file_verdor_core_v1_plugin_proto_goTypes = []any{
 	(*PluginRightSideInfo)(nil),                // 18: verdor.core.v1.PluginRightSideInfo
 	(*PluginToolInfo)(nil),                     // 19: verdor.core.v1.PluginToolInfo
 	(*PluginLinkRuleInfo)(nil),                 // 20: verdor.core.v1.PluginLinkRuleInfo
-	(*PluginInfo)(nil),                         // 21: verdor.core.v1.PluginInfo
-	(*ListPluginsRequest)(nil),                 // 22: verdor.core.v1.ListPluginsRequest
-	(*ListPluginsResponse)(nil),                // 23: verdor.core.v1.ListPluginsResponse
-	(*SetPluginTrustRequest)(nil),              // 24: verdor.core.v1.SetPluginTrustRequest
-	(*SetPluginTrustResponse)(nil),             // 25: verdor.core.v1.SetPluginTrustResponse
-	(*ReadPluginAssetRequest)(nil),             // 26: verdor.core.v1.ReadPluginAssetRequest
-	(*ReadPluginAssetResponse)(nil),            // 27: verdor.core.v1.ReadPluginAssetResponse
-	(*PluginViewNode)(nil),                     // 28: verdor.core.v1.PluginViewNode
-	(*PluginViewDocument)(nil),                 // 29: verdor.core.v1.PluginViewDocument
-	(*PluginViewPatch)(nil),                    // 30: verdor.core.v1.PluginViewPatch
-	(*GetPluginViewRequest)(nil),               // 31: verdor.core.v1.GetPluginViewRequest
-	(*GetPluginViewResponse)(nil),              // 32: verdor.core.v1.GetPluginViewResponse
-	(*InvokePluginActionRequest)(nil),          // 33: verdor.core.v1.InvokePluginActionRequest
-	(*InvokePluginActionResponse)(nil),         // 34: verdor.core.v1.InvokePluginActionResponse
-	(*RenderPluginTuiRequest)(nil),             // 35: verdor.core.v1.RenderPluginTuiRequest
-	(*PluginTuiDirtyRow)(nil),                  // 36: verdor.core.v1.PluginTuiDirtyRow
-	(*RenderPluginTuiResponse)(nil),            // 37: verdor.core.v1.RenderPluginTuiResponse
-	(*PluginBoardStatusItem)(nil),              // 38: verdor.core.v1.PluginBoardStatusItem
-	(*ListPluginBoardStatusRequest)(nil),       // 39: verdor.core.v1.ListPluginBoardStatusRequest
-	(*ListPluginBoardStatusResponse)(nil),      // 40: verdor.core.v1.ListPluginBoardStatusResponse
-	(*ImportedPluginOrigin)(nil),               // 41: verdor.core.v1.ImportedPluginOrigin
-	(*ImportCompatibilityItem)(nil),            // 42: verdor.core.v1.ImportCompatibilityItem
-	(*ImportEnvRequirement)(nil),               // 43: verdor.core.v1.ImportEnvRequirement
-	(*ExternalMcpServerPreview)(nil),           // 44: verdor.core.v1.ExternalMcpServerPreview
-	(*ExternalPluginCandidate)(nil),            // 45: verdor.core.v1.ExternalPluginCandidate
-	(*ExternalPluginInspection)(nil),           // 46: verdor.core.v1.ExternalPluginInspection
-	(*ScanLocalExternalPluginsRequest)(nil),    // 47: verdor.core.v1.ScanLocalExternalPluginsRequest
-	(*ScanLocalExternalPluginsResponse)(nil),   // 48: verdor.core.v1.ScanLocalExternalPluginsResponse
-	(*InspectExternalPluginRequest)(nil),       // 49: verdor.core.v1.InspectExternalPluginRequest
-	(*InspectExternalPluginResponse)(nil),      // 50: verdor.core.v1.InspectExternalPluginResponse
-	(*InstallExternalPluginRequest)(nil),       // 51: verdor.core.v1.InstallExternalPluginRequest
-	(*InstallExternalPluginResponse)(nil),      // 52: verdor.core.v1.InstallExternalPluginResponse
-	(*UpdateImportedPluginRequest)(nil),        // 53: verdor.core.v1.UpdateImportedPluginRequest
-	(*UpdateImportedPluginResponse)(nil),       // 54: verdor.core.v1.UpdateImportedPluginResponse
-	(*UninstallPluginRequest)(nil),             // 55: verdor.core.v1.UninstallPluginRequest
-	(*UninstallPluginResponse)(nil),            // 56: verdor.core.v1.UninstallPluginResponse
-	(*BrowserCookieEntry)(nil),                 // 57: verdor.core.v1.BrowserCookieEntry
-	(*BrowserImportCookiesRequest)(nil),        // 58: verdor.core.v1.BrowserImportCookiesRequest
-	(*BrowserImportCookiesResponse)(nil),       // 59: verdor.core.v1.BrowserImportCookiesResponse
-	(*MarketPluginOrigin)(nil),                 // 60: verdor.core.v1.MarketPluginOrigin
-	(*MarketSourceInfo)(nil),                   // 61: verdor.core.v1.MarketSourceInfo
-	(*ListMarketSourcesRequest)(nil),           // 62: verdor.core.v1.ListMarketSourcesRequest
-	(*ListMarketSourcesResponse)(nil),          // 63: verdor.core.v1.ListMarketSourcesResponse
-	(*UpsertMarketSourceRequest)(nil),          // 64: verdor.core.v1.UpsertMarketSourceRequest
-	(*UpsertMarketSourceResponse)(nil),         // 65: verdor.core.v1.UpsertMarketSourceResponse
-	(*RemoveMarketSourceRequest)(nil),          // 66: verdor.core.v1.RemoveMarketSourceRequest
-	(*RemoveMarketSourceResponse)(nil),         // 67: verdor.core.v1.RemoveMarketSourceResponse
-	(*MarketListingSummary)(nil),               // 68: verdor.core.v1.MarketListingSummary
-	(*MarketArtifactSpec)(nil),                 // 69: verdor.core.v1.MarketArtifactSpec
-	(*MarketVersionSpec)(nil),                  // 70: verdor.core.v1.MarketVersionSpec
-	(*MarketListingDetail)(nil),                // 71: verdor.core.v1.MarketListingDetail
-	(*SearchMarketRequest)(nil),                // 72: verdor.core.v1.SearchMarketRequest
-	(*SearchMarketResponse)(nil),               // 73: verdor.core.v1.SearchMarketResponse
-	(*GetMarketItemRequest)(nil),               // 74: verdor.core.v1.GetMarketItemRequest
-	(*GetMarketItemResponse)(nil),              // 75: verdor.core.v1.GetMarketItemResponse
-	(*MarketInspection)(nil),                   // 76: verdor.core.v1.MarketInspection
-	(*InspectMarketItemRequest)(nil),           // 77: verdor.core.v1.InspectMarketItemRequest
-	(*InspectMarketItemResponse)(nil),          // 78: verdor.core.v1.InspectMarketItemResponse
-	(*InstallMarketItemRequest)(nil),           // 79: verdor.core.v1.InstallMarketItemRequest
-	(*InstallMarketItemResponse)(nil),          // 80: verdor.core.v1.InstallMarketItemResponse
-	(*MarketUpdateEntry)(nil),                  // 81: verdor.core.v1.MarketUpdateEntry
-	(*CheckMarketUpdatesRequest)(nil),          // 82: verdor.core.v1.CheckMarketUpdatesRequest
-	(*CheckMarketUpdatesResponse)(nil),         // 83: verdor.core.v1.CheckMarketUpdatesResponse
-	(*PluginActionApprovalInfo)(nil),           // 84: verdor.core.v1.PluginActionApprovalInfo
-	(*ListPendingPluginApprovalsRequest)(nil),  // 85: verdor.core.v1.ListPendingPluginApprovalsRequest
-	(*ListPendingPluginApprovalsResponse)(nil), // 86: verdor.core.v1.ListPendingPluginApprovalsResponse
-	(*ResolvePluginApprovalRequest)(nil),       // 87: verdor.core.v1.ResolvePluginApprovalRequest
-	(*ResolvePluginApprovalResponse)(nil),      // 88: verdor.core.v1.ResolvePluginApprovalResponse
-	(*PluginSlashCommandDescriptor)(nil),       // 89: verdor.core.v1.PluginSlashCommandDescriptor
-	(*ListPluginSlashCommandsRequest)(nil),     // 90: verdor.core.v1.ListPluginSlashCommandsRequest
-	(*ListPluginSlashCommandsResponse)(nil),    // 91: verdor.core.v1.ListPluginSlashCommandsResponse
-	(*InvokePluginSlashCommandRequest)(nil),    // 92: verdor.core.v1.InvokePluginSlashCommandRequest
-	(*InvokePluginSlashCommandResponse)(nil),   // 93: verdor.core.v1.InvokePluginSlashCommandResponse
-	(*PluginMentionCandidateItem)(nil),         // 94: verdor.core.v1.PluginMentionCandidateItem
-	(*CompletePluginMentionRequest)(nil),       // 95: verdor.core.v1.CompletePluginMentionRequest
-	(*CompletePluginMentionResponse)(nil),      // 96: verdor.core.v1.CompletePluginMentionResponse
-	(*ResolvePluginMentionRequest)(nil),        // 97: verdor.core.v1.ResolvePluginMentionRequest
-	(*ResolvePluginMentionResponse)(nil),       // 98: verdor.core.v1.ResolvePluginMentionResponse
-	(*SuggestPluginCommitMessageRequest)(nil),  // 99: verdor.core.v1.SuggestPluginCommitMessageRequest
-	(*SuggestPluginCommitMessageResponse)(nil), // 100: verdor.core.v1.SuggestPluginCommitMessageResponse
-	nil, // 101: verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
-	nil, // 102: verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
-	nil, // 103: verdor.core.v1.InstallMarketItemRequest.EnvValuesEntry
+	(*PluginBundleComponent)(nil),              // 21: verdor.core.v1.PluginBundleComponent
+	(*PluginInfo)(nil),                         // 22: verdor.core.v1.PluginInfo
+	(*ListPluginsRequest)(nil),                 // 23: verdor.core.v1.ListPluginsRequest
+	(*ListPluginsResponse)(nil),                // 24: verdor.core.v1.ListPluginsResponse
+	(*SetPluginTrustRequest)(nil),              // 25: verdor.core.v1.SetPluginTrustRequest
+	(*SetPluginTrustResponse)(nil),             // 26: verdor.core.v1.SetPluginTrustResponse
+	(*ReadPluginAssetRequest)(nil),             // 27: verdor.core.v1.ReadPluginAssetRequest
+	(*ReadPluginAssetResponse)(nil),            // 28: verdor.core.v1.ReadPluginAssetResponse
+	(*ReadPluginBundleFileRequest)(nil),        // 29: verdor.core.v1.ReadPluginBundleFileRequest
+	(*ReadPluginBundleFileResponse)(nil),       // 30: verdor.core.v1.ReadPluginBundleFileResponse
+	(*PluginViewNode)(nil),                     // 31: verdor.core.v1.PluginViewNode
+	(*PluginViewDocument)(nil),                 // 32: verdor.core.v1.PluginViewDocument
+	(*PluginViewPatch)(nil),                    // 33: verdor.core.v1.PluginViewPatch
+	(*GetPluginViewRequest)(nil),               // 34: verdor.core.v1.GetPluginViewRequest
+	(*GetPluginViewResponse)(nil),              // 35: verdor.core.v1.GetPluginViewResponse
+	(*InvokePluginActionRequest)(nil),          // 36: verdor.core.v1.InvokePluginActionRequest
+	(*InvokePluginActionResponse)(nil),         // 37: verdor.core.v1.InvokePluginActionResponse
+	(*RenderPluginTuiRequest)(nil),             // 38: verdor.core.v1.RenderPluginTuiRequest
+	(*PluginTuiDirtyRow)(nil),                  // 39: verdor.core.v1.PluginTuiDirtyRow
+	(*RenderPluginTuiResponse)(nil),            // 40: verdor.core.v1.RenderPluginTuiResponse
+	(*PluginBoardStatusItem)(nil),              // 41: verdor.core.v1.PluginBoardStatusItem
+	(*ListPluginBoardStatusRequest)(nil),       // 42: verdor.core.v1.ListPluginBoardStatusRequest
+	(*ListPluginBoardStatusResponse)(nil),      // 43: verdor.core.v1.ListPluginBoardStatusResponse
+	(*ImportedPluginOrigin)(nil),               // 44: verdor.core.v1.ImportedPluginOrigin
+	(*ImportCompatibilityItem)(nil),            // 45: verdor.core.v1.ImportCompatibilityItem
+	(*ImportEnvRequirement)(nil),               // 46: verdor.core.v1.ImportEnvRequirement
+	(*ExternalMcpServerPreview)(nil),           // 47: verdor.core.v1.ExternalMcpServerPreview
+	(*ExternalPluginCandidate)(nil),            // 48: verdor.core.v1.ExternalPluginCandidate
+	(*ExternalPluginInspection)(nil),           // 49: verdor.core.v1.ExternalPluginInspection
+	(*ScanLocalExternalPluginsRequest)(nil),    // 50: verdor.core.v1.ScanLocalExternalPluginsRequest
+	(*ScanLocalExternalPluginsResponse)(nil),   // 51: verdor.core.v1.ScanLocalExternalPluginsResponse
+	(*InspectExternalPluginRequest)(nil),       // 52: verdor.core.v1.InspectExternalPluginRequest
+	(*InspectExternalPluginResponse)(nil),      // 53: verdor.core.v1.InspectExternalPluginResponse
+	(*InstallExternalPluginRequest)(nil),       // 54: verdor.core.v1.InstallExternalPluginRequest
+	(*InstallExternalPluginResponse)(nil),      // 55: verdor.core.v1.InstallExternalPluginResponse
+	(*UpdateImportedPluginRequest)(nil),        // 56: verdor.core.v1.UpdateImportedPluginRequest
+	(*UpdateImportedPluginResponse)(nil),       // 57: verdor.core.v1.UpdateImportedPluginResponse
+	(*UninstallPluginRequest)(nil),             // 58: verdor.core.v1.UninstallPluginRequest
+	(*UninstallPluginResponse)(nil),            // 59: verdor.core.v1.UninstallPluginResponse
+	(*BrowserCookieEntry)(nil),                 // 60: verdor.core.v1.BrowserCookieEntry
+	(*BrowserImportCookiesRequest)(nil),        // 61: verdor.core.v1.BrowserImportCookiesRequest
+	(*BrowserImportCookiesResponse)(nil),       // 62: verdor.core.v1.BrowserImportCookiesResponse
+	(*MarketPluginOrigin)(nil),                 // 63: verdor.core.v1.MarketPluginOrigin
+	(*MarketSourceInfo)(nil),                   // 64: verdor.core.v1.MarketSourceInfo
+	(*ListMarketSourcesRequest)(nil),           // 65: verdor.core.v1.ListMarketSourcesRequest
+	(*ListMarketSourcesResponse)(nil),          // 66: verdor.core.v1.ListMarketSourcesResponse
+	(*UpsertMarketSourceRequest)(nil),          // 67: verdor.core.v1.UpsertMarketSourceRequest
+	(*UpsertMarketSourceResponse)(nil),         // 68: verdor.core.v1.UpsertMarketSourceResponse
+	(*RemoveMarketSourceRequest)(nil),          // 69: verdor.core.v1.RemoveMarketSourceRequest
+	(*RemoveMarketSourceResponse)(nil),         // 70: verdor.core.v1.RemoveMarketSourceResponse
+	(*MarketListingSummary)(nil),               // 71: verdor.core.v1.MarketListingSummary
+	(*MarketArtifactSpec)(nil),                 // 72: verdor.core.v1.MarketArtifactSpec
+	(*MarketVersionSpec)(nil),                  // 73: verdor.core.v1.MarketVersionSpec
+	(*MarketListingDetail)(nil),                // 74: verdor.core.v1.MarketListingDetail
+	(*SearchMarketRequest)(nil),                // 75: verdor.core.v1.SearchMarketRequest
+	(*SearchMarketResponse)(nil),               // 76: verdor.core.v1.SearchMarketResponse
+	(*GetMarketItemRequest)(nil),               // 77: verdor.core.v1.GetMarketItemRequest
+	(*GetMarketItemResponse)(nil),              // 78: verdor.core.v1.GetMarketItemResponse
+	(*MarketInspection)(nil),                   // 79: verdor.core.v1.MarketInspection
+	(*InspectMarketItemRequest)(nil),           // 80: verdor.core.v1.InspectMarketItemRequest
+	(*InspectMarketItemResponse)(nil),          // 81: verdor.core.v1.InspectMarketItemResponse
+	(*InstallMarketItemRequest)(nil),           // 82: verdor.core.v1.InstallMarketItemRequest
+	(*InstallMarketItemResponse)(nil),          // 83: verdor.core.v1.InstallMarketItemResponse
+	(*MarketUpdateEntry)(nil),                  // 84: verdor.core.v1.MarketUpdateEntry
+	(*CheckMarketUpdatesRequest)(nil),          // 85: verdor.core.v1.CheckMarketUpdatesRequest
+	(*CheckMarketUpdatesResponse)(nil),         // 86: verdor.core.v1.CheckMarketUpdatesResponse
+	(*PluginActionApprovalInfo)(nil),           // 87: verdor.core.v1.PluginActionApprovalInfo
+	(*ListPendingPluginApprovalsRequest)(nil),  // 88: verdor.core.v1.ListPendingPluginApprovalsRequest
+	(*ListPendingPluginApprovalsResponse)(nil), // 89: verdor.core.v1.ListPendingPluginApprovalsResponse
+	(*ResolvePluginApprovalRequest)(nil),       // 90: verdor.core.v1.ResolvePluginApprovalRequest
+	(*ResolvePluginApprovalResponse)(nil),      // 91: verdor.core.v1.ResolvePluginApprovalResponse
+	(*PluginSlashCommandDescriptor)(nil),       // 92: verdor.core.v1.PluginSlashCommandDescriptor
+	(*ListPluginSlashCommandsRequest)(nil),     // 93: verdor.core.v1.ListPluginSlashCommandsRequest
+	(*ListPluginSlashCommandsResponse)(nil),    // 94: verdor.core.v1.ListPluginSlashCommandsResponse
+	(*InvokePluginSlashCommandRequest)(nil),    // 95: verdor.core.v1.InvokePluginSlashCommandRequest
+	(*InvokePluginSlashCommandResponse)(nil),   // 96: verdor.core.v1.InvokePluginSlashCommandResponse
+	(*PluginMentionCandidateItem)(nil),         // 97: verdor.core.v1.PluginMentionCandidateItem
+	(*CompletePluginMentionRequest)(nil),       // 98: verdor.core.v1.CompletePluginMentionRequest
+	(*CompletePluginMentionResponse)(nil),      // 99: verdor.core.v1.CompletePluginMentionResponse
+	(*ResolvePluginMentionRequest)(nil),        // 100: verdor.core.v1.ResolvePluginMentionRequest
+	(*ResolvePluginMentionResponse)(nil),       // 101: verdor.core.v1.ResolvePluginMentionResponse
+	(*SuggestPluginCommitMessageRequest)(nil),  // 102: verdor.core.v1.SuggestPluginCommitMessageRequest
+	(*SuggestPluginCommitMessageResponse)(nil), // 103: verdor.core.v1.SuggestPluginCommitMessageResponse
+	nil, // 104: verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
+	nil, // 105: verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
+	nil, // 106: verdor.core.v1.InstallMarketItemRequest.EnvValuesEntry
 }
 var file_verdor_core_v1_plugin_proto_depIdxs = []int32{
 	2,   // 0: verdor.core.v1.LinkCardBadge.tone:type_name -> verdor.core.v1.LinkCardTone
@@ -8853,128 +9231,134 @@ var file_verdor_core_v1_plugin_proto_depIdxs = []int32{
 	18,  // 12: verdor.core.v1.PluginInfo.right_side:type_name -> verdor.core.v1.PluginRightSideInfo
 	19,  // 13: verdor.core.v1.PluginInfo.tools:type_name -> verdor.core.v1.PluginToolInfo
 	20,  // 14: verdor.core.v1.PluginInfo.links:type_name -> verdor.core.v1.PluginLinkRuleInfo
-	41,  // 15: verdor.core.v1.PluginInfo.origin:type_name -> verdor.core.v1.ImportedPluginOrigin
-	60,  // 16: verdor.core.v1.PluginInfo.market_origin:type_name -> verdor.core.v1.MarketPluginOrigin
-	89,  // 17: verdor.core.v1.PluginInfo.slash_commands:type_name -> verdor.core.v1.PluginSlashCommandDescriptor
-	21,  // 18: verdor.core.v1.ListPluginsResponse.plugins:type_name -> verdor.core.v1.PluginInfo
-	21,  // 19: verdor.core.v1.SetPluginTrustResponse.plugin:type_name -> verdor.core.v1.PluginInfo
-	28,  // 20: verdor.core.v1.PluginViewNode.children:type_name -> verdor.core.v1.PluginViewNode
-	28,  // 21: verdor.core.v1.PluginViewDocument.root:type_name -> verdor.core.v1.PluginViewNode
-	28,  // 22: verdor.core.v1.PluginViewDocument.footer_actions:type_name -> verdor.core.v1.PluginViewNode
-	28,  // 23: verdor.core.v1.PluginViewPatch.replacement_node:type_name -> verdor.core.v1.PluginViewNode
-	29,  // 24: verdor.core.v1.GetPluginViewResponse.document:type_name -> verdor.core.v1.PluginViewDocument
-	30,  // 25: verdor.core.v1.GetPluginViewResponse.patches:type_name -> verdor.core.v1.PluginViewPatch
-	30,  // 26: verdor.core.v1.InvokePluginActionResponse.patches:type_name -> verdor.core.v1.PluginViewPatch
-	29,  // 27: verdor.core.v1.InvokePluginActionResponse.updated_document:type_name -> verdor.core.v1.PluginViewDocument
-	36,  // 28: verdor.core.v1.RenderPluginTuiResponse.dirty_rows:type_name -> verdor.core.v1.PluginTuiDirtyRow
-	38,  // 29: verdor.core.v1.ListPluginBoardStatusResponse.items:type_name -> verdor.core.v1.PluginBoardStatusItem
-	6,   // 30: verdor.core.v1.ImportedPluginOrigin.ecosystem:type_name -> verdor.core.v1.ExternalPluginEcosystem
-	7,   // 31: verdor.core.v1.ImportedPluginOrigin.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
-	8,   // 32: verdor.core.v1.ImportCompatibilityItem.status:type_name -> verdor.core.v1.ImportCompatibilityStatus
-	6,   // 33: verdor.core.v1.ExternalPluginCandidate.ecosystem:type_name -> verdor.core.v1.ExternalPluginEcosystem
-	7,   // 34: verdor.core.v1.ExternalPluginCandidate.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
-	6,   // 35: verdor.core.v1.ExternalPluginInspection.ecosystem:type_name -> verdor.core.v1.ExternalPluginEcosystem
-	7,   // 36: verdor.core.v1.ExternalPluginInspection.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
-	42,  // 37: verdor.core.v1.ExternalPluginInspection.compatibility:type_name -> verdor.core.v1.ImportCompatibilityItem
-	43,  // 38: verdor.core.v1.ExternalPluginInspection.env_requirements:type_name -> verdor.core.v1.ImportEnvRequirement
-	44,  // 39: verdor.core.v1.ExternalPluginInspection.mcp_servers:type_name -> verdor.core.v1.ExternalMcpServerPreview
-	45,  // 40: verdor.core.v1.ExternalPluginInspection.marketplace_entries:type_name -> verdor.core.v1.ExternalPluginCandidate
-	45,  // 41: verdor.core.v1.ScanLocalExternalPluginsResponse.candidates:type_name -> verdor.core.v1.ExternalPluginCandidate
-	7,   // 42: verdor.core.v1.InspectExternalPluginRequest.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
-	46,  // 43: verdor.core.v1.InspectExternalPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
-	7,   // 44: verdor.core.v1.InstallExternalPluginRequest.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
-	101, // 45: verdor.core.v1.InstallExternalPluginRequest.env_values:type_name -> verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
-	21,  // 46: verdor.core.v1.InstallExternalPluginResponse.plugin:type_name -> verdor.core.v1.PluginInfo
-	46,  // 47: verdor.core.v1.InstallExternalPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
-	102, // 48: verdor.core.v1.UpdateImportedPluginRequest.env_values:type_name -> verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
-	21,  // 49: verdor.core.v1.UpdateImportedPluginResponse.plugin:type_name -> verdor.core.v1.PluginInfo
-	46,  // 50: verdor.core.v1.UpdateImportedPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
-	57,  // 51: verdor.core.v1.BrowserImportCookiesRequest.cookies:type_name -> verdor.core.v1.BrowserCookieEntry
-	61,  // 52: verdor.core.v1.ListMarketSourcesResponse.sources:type_name -> verdor.core.v1.MarketSourceInfo
-	61,  // 53: verdor.core.v1.UpsertMarketSourceResponse.source:type_name -> verdor.core.v1.MarketSourceInfo
-	69,  // 54: verdor.core.v1.MarketVersionSpec.artifacts:type_name -> verdor.core.v1.MarketArtifactSpec
-	68,  // 55: verdor.core.v1.MarketListingDetail.summary:type_name -> verdor.core.v1.MarketListingSummary
-	70,  // 56: verdor.core.v1.MarketListingDetail.versions:type_name -> verdor.core.v1.MarketVersionSpec
-	44,  // 57: verdor.core.v1.MarketListingDetail.mcp_servers:type_name -> verdor.core.v1.ExternalMcpServerPreview
-	43,  // 58: verdor.core.v1.MarketListingDetail.env_requirements:type_name -> verdor.core.v1.ImportEnvRequirement
-	68,  // 59: verdor.core.v1.SearchMarketResponse.items:type_name -> verdor.core.v1.MarketListingSummary
-	71,  // 60: verdor.core.v1.GetMarketItemResponse.item:type_name -> verdor.core.v1.MarketListingDetail
-	69,  // 61: verdor.core.v1.MarketInspection.selected_artifact:type_name -> verdor.core.v1.MarketArtifactSpec
-	43,  // 62: verdor.core.v1.MarketInspection.env_requirements:type_name -> verdor.core.v1.ImportEnvRequirement
-	44,  // 63: verdor.core.v1.MarketInspection.mcp_servers:type_name -> verdor.core.v1.ExternalMcpServerPreview
-	76,  // 64: verdor.core.v1.InspectMarketItemResponse.inspection:type_name -> verdor.core.v1.MarketInspection
-	103, // 65: verdor.core.v1.InstallMarketItemRequest.env_values:type_name -> verdor.core.v1.InstallMarketItemRequest.EnvValuesEntry
-	21,  // 66: verdor.core.v1.InstallMarketItemResponse.plugin:type_name -> verdor.core.v1.PluginInfo
-	76,  // 67: verdor.core.v1.InstallMarketItemResponse.inspection:type_name -> verdor.core.v1.MarketInspection
-	81,  // 68: verdor.core.v1.CheckMarketUpdatesResponse.updates:type_name -> verdor.core.v1.MarketUpdateEntry
-	9,   // 69: verdor.core.v1.PluginActionApprovalInfo.state:type_name -> verdor.core.v1.PluginActionApprovalState
-	84,  // 70: verdor.core.v1.ListPendingPluginApprovalsResponse.approvals:type_name -> verdor.core.v1.PluginActionApprovalInfo
-	84,  // 71: verdor.core.v1.ResolvePluginApprovalResponse.approval:type_name -> verdor.core.v1.PluginActionApprovalInfo
-	89,  // 72: verdor.core.v1.ListPluginSlashCommandsResponse.commands:type_name -> verdor.core.v1.PluginSlashCommandDescriptor
-	94,  // 73: verdor.core.v1.CompletePluginMentionResponse.candidates:type_name -> verdor.core.v1.PluginMentionCandidateItem
-	10,  // 74: verdor.core.v1.PluginService.PreviewLink:input_type -> verdor.core.v1.PreviewLinkRequest
-	22,  // 75: verdor.core.v1.PluginService.ListPlugins:input_type -> verdor.core.v1.ListPluginsRequest
-	24,  // 76: verdor.core.v1.PluginService.SetPluginTrust:input_type -> verdor.core.v1.SetPluginTrustRequest
-	26,  // 77: verdor.core.v1.PluginService.ReadPluginAsset:input_type -> verdor.core.v1.ReadPluginAssetRequest
-	31,  // 78: verdor.core.v1.PluginService.GetPluginView:input_type -> verdor.core.v1.GetPluginViewRequest
-	33,  // 79: verdor.core.v1.PluginService.InvokePluginAction:input_type -> verdor.core.v1.InvokePluginActionRequest
-	35,  // 80: verdor.core.v1.PluginService.RenderPluginTui:input_type -> verdor.core.v1.RenderPluginTuiRequest
-	39,  // 81: verdor.core.v1.PluginService.ListPluginBoardStatus:input_type -> verdor.core.v1.ListPluginBoardStatusRequest
-	47,  // 82: verdor.core.v1.PluginService.ScanLocalExternalPlugins:input_type -> verdor.core.v1.ScanLocalExternalPluginsRequest
-	49,  // 83: verdor.core.v1.PluginService.InspectExternalPlugin:input_type -> verdor.core.v1.InspectExternalPluginRequest
-	51,  // 84: verdor.core.v1.PluginService.InstallExternalPlugin:input_type -> verdor.core.v1.InstallExternalPluginRequest
-	53,  // 85: verdor.core.v1.PluginService.UpdateImportedPlugin:input_type -> verdor.core.v1.UpdateImportedPluginRequest
-	55,  // 86: verdor.core.v1.PluginService.UninstallPlugin:input_type -> verdor.core.v1.UninstallPluginRequest
-	58,  // 87: verdor.core.v1.PluginService.BrowserImportCookies:input_type -> verdor.core.v1.BrowserImportCookiesRequest
-	62,  // 88: verdor.core.v1.PluginService.ListMarketSources:input_type -> verdor.core.v1.ListMarketSourcesRequest
-	64,  // 89: verdor.core.v1.PluginService.UpsertMarketSource:input_type -> verdor.core.v1.UpsertMarketSourceRequest
-	66,  // 90: verdor.core.v1.PluginService.RemoveMarketSource:input_type -> verdor.core.v1.RemoveMarketSourceRequest
-	72,  // 91: verdor.core.v1.PluginService.SearchMarket:input_type -> verdor.core.v1.SearchMarketRequest
-	74,  // 92: verdor.core.v1.PluginService.GetMarketItem:input_type -> verdor.core.v1.GetMarketItemRequest
-	77,  // 93: verdor.core.v1.PluginService.InspectMarketItem:input_type -> verdor.core.v1.InspectMarketItemRequest
-	79,  // 94: verdor.core.v1.PluginService.InstallMarketItem:input_type -> verdor.core.v1.InstallMarketItemRequest
-	82,  // 95: verdor.core.v1.PluginService.CheckMarketUpdates:input_type -> verdor.core.v1.CheckMarketUpdatesRequest
-	85,  // 96: verdor.core.v1.PluginService.ListPendingPluginApprovals:input_type -> verdor.core.v1.ListPendingPluginApprovalsRequest
-	87,  // 97: verdor.core.v1.PluginService.ResolvePluginApproval:input_type -> verdor.core.v1.ResolvePluginApprovalRequest
-	90,  // 98: verdor.core.v1.PluginService.ListPluginSlashCommands:input_type -> verdor.core.v1.ListPluginSlashCommandsRequest
-	92,  // 99: verdor.core.v1.PluginService.InvokePluginSlashCommand:input_type -> verdor.core.v1.InvokePluginSlashCommandRequest
-	95,  // 100: verdor.core.v1.PluginService.CompletePluginMention:input_type -> verdor.core.v1.CompletePluginMentionRequest
-	97,  // 101: verdor.core.v1.PluginService.ResolvePluginMention:input_type -> verdor.core.v1.ResolvePluginMentionRequest
-	99,  // 102: verdor.core.v1.PluginService.SuggestPluginCommitMessage:input_type -> verdor.core.v1.SuggestPluginCommitMessageRequest
-	17,  // 103: verdor.core.v1.PluginService.PreviewLink:output_type -> verdor.core.v1.PreviewLinkResponse
-	23,  // 104: verdor.core.v1.PluginService.ListPlugins:output_type -> verdor.core.v1.ListPluginsResponse
-	25,  // 105: verdor.core.v1.PluginService.SetPluginTrust:output_type -> verdor.core.v1.SetPluginTrustResponse
-	27,  // 106: verdor.core.v1.PluginService.ReadPluginAsset:output_type -> verdor.core.v1.ReadPluginAssetResponse
-	32,  // 107: verdor.core.v1.PluginService.GetPluginView:output_type -> verdor.core.v1.GetPluginViewResponse
-	34,  // 108: verdor.core.v1.PluginService.InvokePluginAction:output_type -> verdor.core.v1.InvokePluginActionResponse
-	37,  // 109: verdor.core.v1.PluginService.RenderPluginTui:output_type -> verdor.core.v1.RenderPluginTuiResponse
-	40,  // 110: verdor.core.v1.PluginService.ListPluginBoardStatus:output_type -> verdor.core.v1.ListPluginBoardStatusResponse
-	48,  // 111: verdor.core.v1.PluginService.ScanLocalExternalPlugins:output_type -> verdor.core.v1.ScanLocalExternalPluginsResponse
-	50,  // 112: verdor.core.v1.PluginService.InspectExternalPlugin:output_type -> verdor.core.v1.InspectExternalPluginResponse
-	52,  // 113: verdor.core.v1.PluginService.InstallExternalPlugin:output_type -> verdor.core.v1.InstallExternalPluginResponse
-	54,  // 114: verdor.core.v1.PluginService.UpdateImportedPlugin:output_type -> verdor.core.v1.UpdateImportedPluginResponse
-	56,  // 115: verdor.core.v1.PluginService.UninstallPlugin:output_type -> verdor.core.v1.UninstallPluginResponse
-	59,  // 116: verdor.core.v1.PluginService.BrowserImportCookies:output_type -> verdor.core.v1.BrowserImportCookiesResponse
-	63,  // 117: verdor.core.v1.PluginService.ListMarketSources:output_type -> verdor.core.v1.ListMarketSourcesResponse
-	65,  // 118: verdor.core.v1.PluginService.UpsertMarketSource:output_type -> verdor.core.v1.UpsertMarketSourceResponse
-	67,  // 119: verdor.core.v1.PluginService.RemoveMarketSource:output_type -> verdor.core.v1.RemoveMarketSourceResponse
-	73,  // 120: verdor.core.v1.PluginService.SearchMarket:output_type -> verdor.core.v1.SearchMarketResponse
-	75,  // 121: verdor.core.v1.PluginService.GetMarketItem:output_type -> verdor.core.v1.GetMarketItemResponse
-	78,  // 122: verdor.core.v1.PluginService.InspectMarketItem:output_type -> verdor.core.v1.InspectMarketItemResponse
-	80,  // 123: verdor.core.v1.PluginService.InstallMarketItem:output_type -> verdor.core.v1.InstallMarketItemResponse
-	83,  // 124: verdor.core.v1.PluginService.CheckMarketUpdates:output_type -> verdor.core.v1.CheckMarketUpdatesResponse
-	86,  // 125: verdor.core.v1.PluginService.ListPendingPluginApprovals:output_type -> verdor.core.v1.ListPendingPluginApprovalsResponse
-	88,  // 126: verdor.core.v1.PluginService.ResolvePluginApproval:output_type -> verdor.core.v1.ResolvePluginApprovalResponse
-	91,  // 127: verdor.core.v1.PluginService.ListPluginSlashCommands:output_type -> verdor.core.v1.ListPluginSlashCommandsResponse
-	93,  // 128: verdor.core.v1.PluginService.InvokePluginSlashCommand:output_type -> verdor.core.v1.InvokePluginSlashCommandResponse
-	96,  // 129: verdor.core.v1.PluginService.CompletePluginMention:output_type -> verdor.core.v1.CompletePluginMentionResponse
-	98,  // 130: verdor.core.v1.PluginService.ResolvePluginMention:output_type -> verdor.core.v1.ResolvePluginMentionResponse
-	100, // 131: verdor.core.v1.PluginService.SuggestPluginCommitMessage:output_type -> verdor.core.v1.SuggestPluginCommitMessageResponse
-	103, // [103:132] is the sub-list for method output_type
-	74,  // [74:103] is the sub-list for method input_type
-	74,  // [74:74] is the sub-list for extension type_name
-	74,  // [74:74] is the sub-list for extension extendee
-	0,   // [0:74] is the sub-list for field type_name
+	44,  // 15: verdor.core.v1.PluginInfo.origin:type_name -> verdor.core.v1.ImportedPluginOrigin
+	63,  // 16: verdor.core.v1.PluginInfo.market_origin:type_name -> verdor.core.v1.MarketPluginOrigin
+	92,  // 17: verdor.core.v1.PluginInfo.slash_commands:type_name -> verdor.core.v1.PluginSlashCommandDescriptor
+	21,  // 18: verdor.core.v1.PluginInfo.bundle_components:type_name -> verdor.core.v1.PluginBundleComponent
+	22,  // 19: verdor.core.v1.ListPluginsResponse.plugins:type_name -> verdor.core.v1.PluginInfo
+	22,  // 20: verdor.core.v1.SetPluginTrustResponse.plugin:type_name -> verdor.core.v1.PluginInfo
+	31,  // 21: verdor.core.v1.PluginViewNode.children:type_name -> verdor.core.v1.PluginViewNode
+	31,  // 22: verdor.core.v1.PluginViewDocument.root:type_name -> verdor.core.v1.PluginViewNode
+	31,  // 23: verdor.core.v1.PluginViewDocument.footer_actions:type_name -> verdor.core.v1.PluginViewNode
+	31,  // 24: verdor.core.v1.PluginViewPatch.replacement_node:type_name -> verdor.core.v1.PluginViewNode
+	32,  // 25: verdor.core.v1.GetPluginViewResponse.document:type_name -> verdor.core.v1.PluginViewDocument
+	33,  // 26: verdor.core.v1.GetPluginViewResponse.patches:type_name -> verdor.core.v1.PluginViewPatch
+	33,  // 27: verdor.core.v1.InvokePluginActionResponse.patches:type_name -> verdor.core.v1.PluginViewPatch
+	32,  // 28: verdor.core.v1.InvokePluginActionResponse.updated_document:type_name -> verdor.core.v1.PluginViewDocument
+	39,  // 29: verdor.core.v1.RenderPluginTuiResponse.dirty_rows:type_name -> verdor.core.v1.PluginTuiDirtyRow
+	41,  // 30: verdor.core.v1.ListPluginBoardStatusResponse.items:type_name -> verdor.core.v1.PluginBoardStatusItem
+	6,   // 31: verdor.core.v1.ImportedPluginOrigin.ecosystem:type_name -> verdor.core.v1.ExternalPluginEcosystem
+	7,   // 32: verdor.core.v1.ImportedPluginOrigin.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
+	8,   // 33: verdor.core.v1.ImportCompatibilityItem.status:type_name -> verdor.core.v1.ImportCompatibilityStatus
+	6,   // 34: verdor.core.v1.ExternalPluginCandidate.ecosystem:type_name -> verdor.core.v1.ExternalPluginEcosystem
+	7,   // 35: verdor.core.v1.ExternalPluginCandidate.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
+	6,   // 36: verdor.core.v1.ExternalPluginInspection.ecosystem:type_name -> verdor.core.v1.ExternalPluginEcosystem
+	7,   // 37: verdor.core.v1.ExternalPluginInspection.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
+	45,  // 38: verdor.core.v1.ExternalPluginInspection.compatibility:type_name -> verdor.core.v1.ImportCompatibilityItem
+	46,  // 39: verdor.core.v1.ExternalPluginInspection.env_requirements:type_name -> verdor.core.v1.ImportEnvRequirement
+	47,  // 40: verdor.core.v1.ExternalPluginInspection.mcp_servers:type_name -> verdor.core.v1.ExternalMcpServerPreview
+	48,  // 41: verdor.core.v1.ExternalPluginInspection.marketplace_entries:type_name -> verdor.core.v1.ExternalPluginCandidate
+	21,  // 42: verdor.core.v1.ExternalPluginInspection.bundle_components:type_name -> verdor.core.v1.PluginBundleComponent
+	48,  // 43: verdor.core.v1.ScanLocalExternalPluginsResponse.candidates:type_name -> verdor.core.v1.ExternalPluginCandidate
+	7,   // 44: verdor.core.v1.InspectExternalPluginRequest.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
+	49,  // 45: verdor.core.v1.InspectExternalPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
+	7,   // 46: verdor.core.v1.InstallExternalPluginRequest.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
+	104, // 47: verdor.core.v1.InstallExternalPluginRequest.env_values:type_name -> verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
+	22,  // 48: verdor.core.v1.InstallExternalPluginResponse.plugin:type_name -> verdor.core.v1.PluginInfo
+	49,  // 49: verdor.core.v1.InstallExternalPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
+	105, // 50: verdor.core.v1.UpdateImportedPluginRequest.env_values:type_name -> verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
+	22,  // 51: verdor.core.v1.UpdateImportedPluginResponse.plugin:type_name -> verdor.core.v1.PluginInfo
+	49,  // 52: verdor.core.v1.UpdateImportedPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
+	60,  // 53: verdor.core.v1.BrowserImportCookiesRequest.cookies:type_name -> verdor.core.v1.BrowserCookieEntry
+	64,  // 54: verdor.core.v1.ListMarketSourcesResponse.sources:type_name -> verdor.core.v1.MarketSourceInfo
+	64,  // 55: verdor.core.v1.UpsertMarketSourceResponse.source:type_name -> verdor.core.v1.MarketSourceInfo
+	72,  // 56: verdor.core.v1.MarketVersionSpec.artifacts:type_name -> verdor.core.v1.MarketArtifactSpec
+	71,  // 57: verdor.core.v1.MarketListingDetail.summary:type_name -> verdor.core.v1.MarketListingSummary
+	73,  // 58: verdor.core.v1.MarketListingDetail.versions:type_name -> verdor.core.v1.MarketVersionSpec
+	47,  // 59: verdor.core.v1.MarketListingDetail.mcp_servers:type_name -> verdor.core.v1.ExternalMcpServerPreview
+	46,  // 60: verdor.core.v1.MarketListingDetail.env_requirements:type_name -> verdor.core.v1.ImportEnvRequirement
+	21,  // 61: verdor.core.v1.MarketListingDetail.bundle_components:type_name -> verdor.core.v1.PluginBundleComponent
+	71,  // 62: verdor.core.v1.SearchMarketResponse.items:type_name -> verdor.core.v1.MarketListingSummary
+	74,  // 63: verdor.core.v1.GetMarketItemResponse.item:type_name -> verdor.core.v1.MarketListingDetail
+	72,  // 64: verdor.core.v1.MarketInspection.selected_artifact:type_name -> verdor.core.v1.MarketArtifactSpec
+	46,  // 65: verdor.core.v1.MarketInspection.env_requirements:type_name -> verdor.core.v1.ImportEnvRequirement
+	47,  // 66: verdor.core.v1.MarketInspection.mcp_servers:type_name -> verdor.core.v1.ExternalMcpServerPreview
+	21,  // 67: verdor.core.v1.MarketInspection.bundle_components:type_name -> verdor.core.v1.PluginBundleComponent
+	79,  // 68: verdor.core.v1.InspectMarketItemResponse.inspection:type_name -> verdor.core.v1.MarketInspection
+	106, // 69: verdor.core.v1.InstallMarketItemRequest.env_values:type_name -> verdor.core.v1.InstallMarketItemRequest.EnvValuesEntry
+	22,  // 70: verdor.core.v1.InstallMarketItemResponse.plugin:type_name -> verdor.core.v1.PluginInfo
+	79,  // 71: verdor.core.v1.InstallMarketItemResponse.inspection:type_name -> verdor.core.v1.MarketInspection
+	84,  // 72: verdor.core.v1.CheckMarketUpdatesResponse.updates:type_name -> verdor.core.v1.MarketUpdateEntry
+	9,   // 73: verdor.core.v1.PluginActionApprovalInfo.state:type_name -> verdor.core.v1.PluginActionApprovalState
+	87,  // 74: verdor.core.v1.ListPendingPluginApprovalsResponse.approvals:type_name -> verdor.core.v1.PluginActionApprovalInfo
+	87,  // 75: verdor.core.v1.ResolvePluginApprovalResponse.approval:type_name -> verdor.core.v1.PluginActionApprovalInfo
+	92,  // 76: verdor.core.v1.ListPluginSlashCommandsResponse.commands:type_name -> verdor.core.v1.PluginSlashCommandDescriptor
+	97,  // 77: verdor.core.v1.CompletePluginMentionResponse.candidates:type_name -> verdor.core.v1.PluginMentionCandidateItem
+	10,  // 78: verdor.core.v1.PluginService.PreviewLink:input_type -> verdor.core.v1.PreviewLinkRequest
+	23,  // 79: verdor.core.v1.PluginService.ListPlugins:input_type -> verdor.core.v1.ListPluginsRequest
+	25,  // 80: verdor.core.v1.PluginService.SetPluginTrust:input_type -> verdor.core.v1.SetPluginTrustRequest
+	27,  // 81: verdor.core.v1.PluginService.ReadPluginAsset:input_type -> verdor.core.v1.ReadPluginAssetRequest
+	29,  // 82: verdor.core.v1.PluginService.ReadPluginBundleFile:input_type -> verdor.core.v1.ReadPluginBundleFileRequest
+	34,  // 83: verdor.core.v1.PluginService.GetPluginView:input_type -> verdor.core.v1.GetPluginViewRequest
+	36,  // 84: verdor.core.v1.PluginService.InvokePluginAction:input_type -> verdor.core.v1.InvokePluginActionRequest
+	38,  // 85: verdor.core.v1.PluginService.RenderPluginTui:input_type -> verdor.core.v1.RenderPluginTuiRequest
+	42,  // 86: verdor.core.v1.PluginService.ListPluginBoardStatus:input_type -> verdor.core.v1.ListPluginBoardStatusRequest
+	50,  // 87: verdor.core.v1.PluginService.ScanLocalExternalPlugins:input_type -> verdor.core.v1.ScanLocalExternalPluginsRequest
+	52,  // 88: verdor.core.v1.PluginService.InspectExternalPlugin:input_type -> verdor.core.v1.InspectExternalPluginRequest
+	54,  // 89: verdor.core.v1.PluginService.InstallExternalPlugin:input_type -> verdor.core.v1.InstallExternalPluginRequest
+	56,  // 90: verdor.core.v1.PluginService.UpdateImportedPlugin:input_type -> verdor.core.v1.UpdateImportedPluginRequest
+	58,  // 91: verdor.core.v1.PluginService.UninstallPlugin:input_type -> verdor.core.v1.UninstallPluginRequest
+	61,  // 92: verdor.core.v1.PluginService.BrowserImportCookies:input_type -> verdor.core.v1.BrowserImportCookiesRequest
+	65,  // 93: verdor.core.v1.PluginService.ListMarketSources:input_type -> verdor.core.v1.ListMarketSourcesRequest
+	67,  // 94: verdor.core.v1.PluginService.UpsertMarketSource:input_type -> verdor.core.v1.UpsertMarketSourceRequest
+	69,  // 95: verdor.core.v1.PluginService.RemoveMarketSource:input_type -> verdor.core.v1.RemoveMarketSourceRequest
+	75,  // 96: verdor.core.v1.PluginService.SearchMarket:input_type -> verdor.core.v1.SearchMarketRequest
+	77,  // 97: verdor.core.v1.PluginService.GetMarketItem:input_type -> verdor.core.v1.GetMarketItemRequest
+	80,  // 98: verdor.core.v1.PluginService.InspectMarketItem:input_type -> verdor.core.v1.InspectMarketItemRequest
+	82,  // 99: verdor.core.v1.PluginService.InstallMarketItem:input_type -> verdor.core.v1.InstallMarketItemRequest
+	85,  // 100: verdor.core.v1.PluginService.CheckMarketUpdates:input_type -> verdor.core.v1.CheckMarketUpdatesRequest
+	88,  // 101: verdor.core.v1.PluginService.ListPendingPluginApprovals:input_type -> verdor.core.v1.ListPendingPluginApprovalsRequest
+	90,  // 102: verdor.core.v1.PluginService.ResolvePluginApproval:input_type -> verdor.core.v1.ResolvePluginApprovalRequest
+	93,  // 103: verdor.core.v1.PluginService.ListPluginSlashCommands:input_type -> verdor.core.v1.ListPluginSlashCommandsRequest
+	95,  // 104: verdor.core.v1.PluginService.InvokePluginSlashCommand:input_type -> verdor.core.v1.InvokePluginSlashCommandRequest
+	98,  // 105: verdor.core.v1.PluginService.CompletePluginMention:input_type -> verdor.core.v1.CompletePluginMentionRequest
+	100, // 106: verdor.core.v1.PluginService.ResolvePluginMention:input_type -> verdor.core.v1.ResolvePluginMentionRequest
+	102, // 107: verdor.core.v1.PluginService.SuggestPluginCommitMessage:input_type -> verdor.core.v1.SuggestPluginCommitMessageRequest
+	17,  // 108: verdor.core.v1.PluginService.PreviewLink:output_type -> verdor.core.v1.PreviewLinkResponse
+	24,  // 109: verdor.core.v1.PluginService.ListPlugins:output_type -> verdor.core.v1.ListPluginsResponse
+	26,  // 110: verdor.core.v1.PluginService.SetPluginTrust:output_type -> verdor.core.v1.SetPluginTrustResponse
+	28,  // 111: verdor.core.v1.PluginService.ReadPluginAsset:output_type -> verdor.core.v1.ReadPluginAssetResponse
+	30,  // 112: verdor.core.v1.PluginService.ReadPluginBundleFile:output_type -> verdor.core.v1.ReadPluginBundleFileResponse
+	35,  // 113: verdor.core.v1.PluginService.GetPluginView:output_type -> verdor.core.v1.GetPluginViewResponse
+	37,  // 114: verdor.core.v1.PluginService.InvokePluginAction:output_type -> verdor.core.v1.InvokePluginActionResponse
+	40,  // 115: verdor.core.v1.PluginService.RenderPluginTui:output_type -> verdor.core.v1.RenderPluginTuiResponse
+	43,  // 116: verdor.core.v1.PluginService.ListPluginBoardStatus:output_type -> verdor.core.v1.ListPluginBoardStatusResponse
+	51,  // 117: verdor.core.v1.PluginService.ScanLocalExternalPlugins:output_type -> verdor.core.v1.ScanLocalExternalPluginsResponse
+	53,  // 118: verdor.core.v1.PluginService.InspectExternalPlugin:output_type -> verdor.core.v1.InspectExternalPluginResponse
+	55,  // 119: verdor.core.v1.PluginService.InstallExternalPlugin:output_type -> verdor.core.v1.InstallExternalPluginResponse
+	57,  // 120: verdor.core.v1.PluginService.UpdateImportedPlugin:output_type -> verdor.core.v1.UpdateImportedPluginResponse
+	59,  // 121: verdor.core.v1.PluginService.UninstallPlugin:output_type -> verdor.core.v1.UninstallPluginResponse
+	62,  // 122: verdor.core.v1.PluginService.BrowserImportCookies:output_type -> verdor.core.v1.BrowserImportCookiesResponse
+	66,  // 123: verdor.core.v1.PluginService.ListMarketSources:output_type -> verdor.core.v1.ListMarketSourcesResponse
+	68,  // 124: verdor.core.v1.PluginService.UpsertMarketSource:output_type -> verdor.core.v1.UpsertMarketSourceResponse
+	70,  // 125: verdor.core.v1.PluginService.RemoveMarketSource:output_type -> verdor.core.v1.RemoveMarketSourceResponse
+	76,  // 126: verdor.core.v1.PluginService.SearchMarket:output_type -> verdor.core.v1.SearchMarketResponse
+	78,  // 127: verdor.core.v1.PluginService.GetMarketItem:output_type -> verdor.core.v1.GetMarketItemResponse
+	81,  // 128: verdor.core.v1.PluginService.InspectMarketItem:output_type -> verdor.core.v1.InspectMarketItemResponse
+	83,  // 129: verdor.core.v1.PluginService.InstallMarketItem:output_type -> verdor.core.v1.InstallMarketItemResponse
+	86,  // 130: verdor.core.v1.PluginService.CheckMarketUpdates:output_type -> verdor.core.v1.CheckMarketUpdatesResponse
+	89,  // 131: verdor.core.v1.PluginService.ListPendingPluginApprovals:output_type -> verdor.core.v1.ListPendingPluginApprovalsResponse
+	91,  // 132: verdor.core.v1.PluginService.ResolvePluginApproval:output_type -> verdor.core.v1.ResolvePluginApprovalResponse
+	94,  // 133: verdor.core.v1.PluginService.ListPluginSlashCommands:output_type -> verdor.core.v1.ListPluginSlashCommandsResponse
+	96,  // 134: verdor.core.v1.PluginService.InvokePluginSlashCommand:output_type -> verdor.core.v1.InvokePluginSlashCommandResponse
+	99,  // 135: verdor.core.v1.PluginService.CompletePluginMention:output_type -> verdor.core.v1.CompletePluginMentionResponse
+	101, // 136: verdor.core.v1.PluginService.ResolvePluginMention:output_type -> verdor.core.v1.ResolvePluginMentionResponse
+	103, // 137: verdor.core.v1.PluginService.SuggestPluginCommitMessage:output_type -> verdor.core.v1.SuggestPluginCommitMessageResponse
+	108, // [108:138] is the sub-list for method output_type
+	78,  // [78:108] is the sub-list for method input_type
+	78,  // [78:78] is the sub-list for extension type_name
+	78,  // [78:78] is the sub-list for extension extendee
+	0,   // [0:78] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_plugin_proto_init() }
@@ -8989,7 +9373,7 @@ func file_verdor_core_v1_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_plugin_proto_rawDesc), len(file_verdor_core_v1_plugin_proto_rawDesc)),
 			NumEnums:      10,
-			NumMessages:   94,
+			NumMessages:   97,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

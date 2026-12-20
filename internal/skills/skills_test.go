@@ -788,3 +788,51 @@ func TestReadDiscoveredSkillTruncationUTF8AndSymlinkEscape(t *testing.T) {
 		t.Fatalf("expected ErrPreconditionFailed when trusted skills root is replaced with symlink, got %v", err)
 	}
 }
+
+func TestRegistryDiscover_ScansHomeAgentsSkillsWithDaemonPriority(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	daemonDir := filepath.Join(tmp, "daemon")
+	homeDir := filepath.Join(tmp, "home")
+
+	// daemonDir/skills 放一个同名技能（应优先）
+	helperWriteSkill(t, filepath.Join(daemonDir, "skills"), "shared-skill",
+		"---\nname: shared-skill\ndescription: From daemon dir\n---\n# Daemon\n", nil)
+	// homeDir/.agents/skills 放一个同名技能（应被去重覆盖）与一个全局导入技能（应被发现）
+	helperWriteSkill(t, filepath.Join(homeDir, ".agents", "skills"), "shared-skill",
+		"---\nname: shared-skill\ndescription: From home agents dir\n---\n# Home\n", nil)
+	helperWriteSkill(t, filepath.Join(homeDir, ".agents", "skills"), "imported-global",
+		"---\nname: imported-global\ndescription: Imported globally\n---\n# Global\n", nil)
+
+	reg := NewRegistry(Options{
+		DaemonDir: daemonDir,
+		HomeDir:   homeDir,
+	})
+	list, err := reg.Discover(ctx, "", "")
+	if err != nil {
+		t.Fatalf("Discover failed: %v", err)
+	}
+
+	byName := make(map[string]contracts.SkillRecord, len(list))
+	for _, s := range list {
+		byName[s.Name] = s
+	}
+	if got, ok := byName["imported-global"]; !ok {
+		t.Fatalf("expected ~/.agents/skills/imported-global to be discovered, got %+v", list)
+	} else if got.Scope != contracts.SkillScopeUser {
+		t.Fatalf("expected user scope for imported-global, got %q", got.Scope)
+	}
+	if got, ok := byName["shared-skill"]; !ok || got.Description != "From daemon dir" {
+		t.Fatalf("expected daemonDir skill to take precedence over ~/.agents/skills, got %+v", got)
+	}
+
+	// 不设 HomeDir 时应仅扫描 daemonDir，保持单测与宿主环境完全隔离。
+	isolatedReg := NewRegistry(Options{DaemonDir: daemonDir})
+	isoList, err := isolatedReg.Discover(ctx, "", "")
+	if err != nil {
+		t.Fatalf("isolated Discover failed: %v", err)
+	}
+	if len(isoList) != 1 || isoList[0].Name != "shared-skill" {
+		t.Fatalf("expected only daemonDir skill when HomeDir is empty, got %+v", isoList)
+	}
+}

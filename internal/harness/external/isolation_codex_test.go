@@ -75,3 +75,49 @@ func TestBuildCodexProfile_SymlinksOnlyAuthAndUsesStaticConfig(t *testing.T) {
 		t.Fatalf("unexpected -c MCP override args: %v", prof.ConfigOverrideArgs)
 	}
 }
+
+func TestBuildCodexProfile_MountsOnlyTrustedCodexPlugins(t *testing.T) {
+	homeDir := t.TempDir()
+	stateDir := t.TempDir()
+
+	codexBundle := filepath.Join(t.TempDir(), "codex-toolkit")
+	if err := os.MkdirAll(filepath.Join(codexBundle, ".codex-plugin"), 0o700); err != nil {
+		t.Fatalf("mkdir codex bundle: %v", err)
+	}
+	claudeBundle := filepath.Join(t.TempDir(), "claude-only")
+	if err := os.MkdirAll(filepath.Join(claudeBundle, ".claude-plugin"), 0o700); err != nil {
+		t.Fatalf("mkdir claude bundle: %v", err)
+	}
+
+	builder := NewIsolationProfileBuilder(homeDir, stateDir)
+	prof, err := builder.BuildCodexProfile(CodexProfileOptions{
+		IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
+		NativeExternalPlugins: []contracts.NativeExternalPlugin{
+			{PluginID: "codex-toolkit", Ecosystem: "codex", Dir: codexBundle, Version: "1.4.2"},
+			{PluginID: "claude-only", Ecosystem: "claude_code", Dir: claudeBundle, Version: "1.0.0"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildCodexProfile failed: %v", err)
+	}
+
+	mountedPath := filepath.Join(prof.CodexHomeDir, "plugins", "cache", "verdor-managed", "codex-toolkit", "1.4.2")
+	if st, err := os.Lstat(mountedPath); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected codex managed plugin symlink at %s, err=%v", mountedPath, err)
+	}
+	if _, err := os.Lstat(filepath.Join(prof.CodexHomeDir, "plugins", "cache", "verdor-managed", "claude-only")); !os.IsNotExist(err) {
+		t.Fatalf("claude plugin must not be mounted into codex managed cache")
+	}
+
+	cfgBytes, err := os.ReadFile(prof.ConfigPath)
+	if err != nil {
+		t.Fatalf("read config.toml: %v", err)
+	}
+	cfg := string(cfgBytes)
+	if !strings.Contains(cfg, `[plugins."codex-toolkit@verdor-managed"]`) || !strings.Contains(cfg, "enabled = true") {
+		t.Fatalf("expected enabled managed plugin block in config.toml, got:\n%s", cfg)
+	}
+	if strings.Contains(cfg, "claude-only") {
+		t.Fatalf("claude plugin must not appear in codex config.toml:\n%s", cfg)
+	}
+}

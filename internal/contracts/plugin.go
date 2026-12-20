@@ -48,3 +48,17 @@ type PluginToolRuntime interface {
 	// ExecuteAITool 将限定名称（plugin__<id>__<tool>）的工具调用路由至对应插件运行时执行并返回结果文本或 JSON。
 	ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qualifiedName, inputJSON string) (string, error)
 }
+
+// NativeExternalPlugin 描述一个已被 Verdor 信任并启用的完整 Claude Code / Codex 外部插件目录，
+// 供原生支持的执行引擎优先完整挂载（同时其余引擎仍可通过 SkillRegistry + ExternalMCPPool 桥接）。
+type NativeExternalPlugin struct {
+	PluginID  string // Verdor 托管插件 ID
+	Version   string // 插件版本号
+	Ecosystem string // 生态标识："claude_code" | "codex"
+	Dir       string // 完整插件实体目录绝对路径（含 .claude-plugin/ 或 .codex-plugin/）
+}
+
+// NativeExternalPluginProvider 是可选扩展接口，供执行引擎会话打开前拉取已授权的原生外部插件目录。
+type NativeExternalPluginProvider interface {
+	ListEnabledNativeExternalPlugins(ctx context.Context) []NativeExternalPlugin
+}

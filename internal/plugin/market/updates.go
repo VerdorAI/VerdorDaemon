@@ -146,6 +146,13 @@ func (s *Service) checkUpdatesForSource(
 	src contracts.MarketSourceConfig,
 	items []UpdatesCheckItemWire,
 ) (map[string]UpdatesCheckResultWire, error) {
+	if IsAgentMarketplaceKind(src.Kind) {
+		snap, err := s.fetchAgentMarketplaceSnapshot(ctx, src, true)
+		if err != nil {
+			return nil, err
+		}
+		return compareAgainstSnapshot(snap, items), nil
+	}
 	if src.Kind == SourceKindHTTPAPI {
 		results, err := s.postUpdatesCheckAPI(ctx, src, items)
 		if err == nil {

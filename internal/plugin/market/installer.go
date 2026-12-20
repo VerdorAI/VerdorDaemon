@@ -45,6 +45,10 @@ func (s *Service) InstallItem(ctx context.Context, req *corev1.InstallMarketItem
 		return nil, status.Errorf(codes.Internal, "prepare plugins directory: %v", err)
 	}
 
+	if src, findErr := s.findSource(ctx, req.GetSourceId()); findErr == nil && src != nil && IsAgentMarketplaceKind(src.Kind) {
+		return s.installAgentMarketItem(ctx, *src, req)
+	}
+
 	res, err := s.inspectResolved(ctx, req.GetSourceId(), strings.TrimSpace(req.GetListingId()), strings.TrimSpace(req.GetVersion()))
 	if err != nil {
 		return nil, err

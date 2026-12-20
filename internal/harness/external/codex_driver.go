@@ -394,9 +394,10 @@ func (d *CodexDriver) Open(
 	var isoProfile *CodexIsolationProfile
 	if isoBuilder != nil {
 		isoProfile, err = isoBuilder.BuildCodexProfile(CodexProfileOptions{
-			IsolationMode: isoMode,
-			MCPBridge:     opts.MCPBridge,
-			Account:       opts.AccountRuntime,
+			IsolationMode:         isoMode,
+			MCPBridge:             opts.MCPBridge,
+			Account:               opts.AccountRuntime,
+			NativeExternalPlugins: opts.NativeExternalPlugins,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("codex open: isolation profile: %w", err)

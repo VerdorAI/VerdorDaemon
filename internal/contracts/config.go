@@ -544,22 +544,25 @@ type McpConfigManager interface {
 
 // MarketSourceConfig 描述 ~/.verdor/daemon/settings.json 中持久化的一条市场源订阅配置（design/0037）。
 type MarketSourceConfig struct {
-	ID            string   `json:"id"`                        // 唯一源标识（官方内置源固定为 "official"）
-	Name          string   `json:"name"`                      // 面向界面的友好源名称
-	Kind          string   `json:"kind"`                      // 源协议形态："http_api" | "static_index"
-	URL           string   `json:"url"`                       // API 根地址或静态 verdor-market.index.json 地址
-	Enabled       bool     `json:"enabled"`                   // 是否参与聚合搜索与更新检查
-	Builtin       bool     `json:"builtin,omitempty"`         // 是否为官方内置源（不可删除）
-	PinnedPubkeys []string `json:"pinned_pubkeys,omitempty"`  // 可选：钉扎的 Ed25519 公钥列表
-	AuthSecretRef string   `json:"auth_secret_ref,omitempty"` // 可选：私有源凭据隔离引用键（绝不写明文令牌）
-	Scope         string   `json:"scope,omitempty"`           // 所属能力体系："verdor_plugin" | "agent_hub" | "hybrid"（缺省按 "hybrid" 处理）
+	ID             string   `json:"id"`                        // 唯一源标识（官方内置源固定为 "official"）
+	Name           string   `json:"name"`                      // 面向界面的友好源名称
+	Kind           string   `json:"kind"`                      // 源协议形态："http_api" | "static_index" | "agent_marketplace_git" | "agent_marketplace_url" | "agent_marketplace_local"
+	URL            string   `json:"url"`                       // API 根地址、静态索引地址、Git 仓库或本地目录路径
+	Enabled        bool     `json:"enabled"`                   // 是否参与聚合搜索与更新检查
+	Builtin        bool     `json:"builtin,omitempty"`         // 是否为官方内置源（不可删除）
+	AutoDiscovered bool     `json:"-"`                         // 仅内存标识：自动从本机 ~/.claude / ~/.codex 发现的只读市场源
+	Ecosystem      string   `json:"ecosystem,omitempty"`       // 可选生态提示："verdor" | "claude_code" | "codex" | "mixed"
+	PinnedPubkeys  []string `json:"pinned_pubkeys,omitempty"`  // 可选：钉扎的 Ed25519 公钥列表
+	AuthSecretRef  string   `json:"auth_secret_ref,omitempty"` // 可选：私有源凭据隔离引用键（绝不写明文令牌）
+	Scope          string   `json:"scope,omitempty"`           // 所属能力体系："verdor_plugin" | "agent_plugin" | "agent_hub" | "hybrid"（缺省按 "hybrid" 处理）
 }
 
-// 市场源能力体系枚举常量（design/0037 v2）。
+// 市场源能力体系枚举常量（design/0037 v2/v3 双市场架构）。
 const (
-	MarketSourceScopeVerdorPlugin = "verdor_plugin" // Verdor 插件体系源
-	MarketSourceScopeAgentHub     = "agent_hub"     // Agent MCP & 技能生态源
-	MarketSourceScopeHybrid       = "hybrid"        // 双区聚合源（插件 + MCP/Skill）
+	MarketSourceScopeVerdorPlugin = "verdor_plugin" // Verdor 插件市场源
+	MarketSourceScopeAgentPlugin  = "agent_plugin"  // Claude Code / Codex Agent 插件市场源
+	MarketSourceScopeAgentHub     = "agent_hub"     // 兼容旧值：Agent MCP & 技能生态源
+	MarketSourceScopeHybrid       = "hybrid"        // 双区聚合源
 )
 
 // NormalizeMarketSourceScope 归一化市场源能力体系标识，缺省或未知值回退为 [MarketSourceScopeHybrid]。
@@ -567,6 +570,8 @@ func NormalizeMarketSourceScope(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case MarketSourceScopeVerdorPlugin, "plugins", "plugin":
 		return MarketSourceScopeVerdorPlugin
+	case MarketSourceScopeAgentPlugin, "agent_plugins", "claude_codex", "claude", "codex":
+		return MarketSourceScopeAgentPlugin
 	case MarketSourceScopeAgentHub, "mcp_skills", "agent", "mcp":
 		return MarketSourceScopeAgentHub
 	default:

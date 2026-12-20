@@ -15,6 +15,28 @@ type ImportOriginFile struct {
 	ImportedMs    int64                `json:"imported_unix_ms"`
 	Compatibility ImportOriginCompat   `json:"compatibility"`
 	Agents        []PreservedAgentMeta `json:"agents,omitempty"`
+	Components    []BundleComponent    `json:"components,omitempty"`
+	ReadmeRelPath string               `json:"readme_rel_path,omitempty"`
+}
+
+// BundleComponent 描述完整外部插件包内包含的单个能力模块（Skill / Command / Agent / MCP / Hook / LSP / App）。
+type BundleComponent struct {
+	Kind        string `json:"kind"`                  // "skill" | "command" | "agent" | "mcp" | "hook" | "lsp" | "app"
+	Name        string `json:"name"`                  // 组件短名
+	Description string `json:"description,omitempty"` // 面向用户的简洁说明
+	RelPath     string `json:"rel_path,omitempty"`    // 相对插件根目录的安全路径，供只读文档预览
+	SupportMode string `json:"support_mode"`          // "native" | "bridged" | "native_only" | "unsupported"
+}
+
+// ToProto 将 [BundleComponent] 转换为 gRPC 消息 [*corev1.PluginBundleComponent]。
+func (c BundleComponent) ToProto() *corev1.PluginBundleComponent {
+	return &corev1.PluginBundleComponent{
+		Kind:        c.Kind,
+		Name:        c.Name,
+		Description: c.Description,
+		RelPath:     c.RelPath,
+		SupportMode: c.SupportMode,
+	}
 }
 
 // ImportOriginSource 记录外部插件的原始来源位置与版本指纹。
@@ -111,14 +133,19 @@ type Inspection struct {
 	RequiresExecutionApproval bool
 	ApprovalSummary           string
 	MarketplaceEntries        []Candidate
+	BundleComponents          []BundleComponent
+	ReadmeRelPath             string
+	ReadmeMarkdown            string
 
 	// 内部用于物化转换的源目录解析快照
 	resolvedDir     string
 	iconRelSrc      string
+	skillRelDirs    []string
 	skillSources    []skillDirSource
 	commandMappings []commandSkillMapping
 	agentFiles      []preservedAgentFile
 	rawMcpServers   []parsedMcpServer
+	hasHooks        bool
 }
 
 // CompatEntryWithStatus 携带状态枚举的兼容明细。
@@ -217,6 +244,10 @@ func (ins *Inspection) ToProto() *corev1.ExternalPluginInspection {
 	for _, entry := range ins.MarketplaceEntries {
 		out.MarketplaceEntries = append(out.MarketplaceEntries, entry.ToProto())
 	}
+	for _, comp := range ins.BundleComponents {
+		out.BundleComponents = append(out.BundleComponents, comp.ToProto())
+	}
+	out.ReadmeMarkdown = ins.ReadmeMarkdown
 	return out
 }
 

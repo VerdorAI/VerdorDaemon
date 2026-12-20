@@ -71,10 +71,11 @@ type OpenSessionOptions struct {
 	RegisteredReposSummary string              // 注入会话系统提示词的轻量已登记项目库摘要（不含未挂载仓文件内容）
 	SandboxAllowedPaths    []string            // 外部驱动与 OS 沙盒放行的路径白名单（含活跃挂载目标路径与去重 GitCommonDir）
 	HarnessOptions         map[string]string   // 来自配置与请求合并后的引擎特定扩展选项
-	PluginTools            []PluginToolSpec    // 当前工作区下对 AI 暴露的已授权插件工具清单
-	PluginRuntime          PluginToolRuntime   // 用于执行插件工具回调的运行时接口（未启用或无插件时可为 nil）
-	IsolationMode          string              // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
-	MCPBridge              *MCPBridgeSpec      // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
+	PluginTools            []PluginToolSpec       // 当前工作区下对 AI 暴露的已授权插件工具清单
+	PluginRuntime          PluginToolRuntime      // 用于执行插件工具回调的运行时接口（未启用或无插件时可为 nil）
+	NativeExternalPlugins  []NativeExternalPlugin // 已信任启用的完整 Claude Code / Codex 插件包目录，供原生引擎优先挂载
+	IsolationMode          string                 // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
+	MCPBridge              *MCPBridgeSpec         // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
 }
 
 // TurnAttachment 表示随单轮用户输入附带的外部多模态图片、本地文件路径链接或受限暂存文件。

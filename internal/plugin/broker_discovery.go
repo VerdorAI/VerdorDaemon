@@ -345,9 +345,24 @@ func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1
 		SupportsCommitMessage:       m.HasProvidedAbility(pluginsdk.AbilityGitCommitMessage),
 	}
 	if dp.dir != "" && dp.source != "builtin" {
+		var comps []importer.BundleComponent
+		var readmeRel string
 		if origin, oErr := importer.LoadImportOrigin(dp.dir); oErr == nil && origin != nil {
 			info.Origin = origin.ToProtoOrigin()
+			comps = origin.Components
+			readmeRel = origin.ReadmeRelPath
 		}
+		if len(comps) == 0 {
+			scannedComps, scannedReadme := importer.InspectBundleDir(dp.dir)
+			comps = scannedComps
+			if readmeRel == "" {
+				readmeRel = scannedReadme
+			}
+		}
+		for _, c := range comps {
+			info.BundleComponents = append(info.BundleComponents, c.ToProto())
+		}
+		info.ReadmeRelPath = readmeRel
 		if mOrigin, mErr := market.LoadMarketOrigin(dp.dir); mErr == nil && mOrigin != nil {
 			info.MarketOrigin = mOrigin.ToProto()
 		}

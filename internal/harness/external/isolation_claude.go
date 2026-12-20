@@ -42,16 +42,18 @@ type ClaudeIsolationProbe struct {
 	SupportsAppendSystemPrompt    bool  // 支持 `--append-system-prompt`
 	SupportsAppendSystemPromptFil bool  // 支持 `--append-system-prompt-file`
 	SupportsAddDir                bool  // 支持 `--add-dir`
+	SupportsPluginDir             bool  // 支持 `--plugin-dir`（挂载 Verdor 受管完整插件包目录）
 	Probed                        bool  // 标识本次探测是否成功完成帮助输出解析
 	Err                           error // 探测执行失败时的诊断错误
 }
 
 // ClaudeProfileOptions 控制 [IsolationProfileBuilder.BuildClaudeProfile] 的隔离投影与 MCP 注入构造选项。
 type ClaudeProfileOptions struct {
-	IsolationMode string                            // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
-	Probe         ClaudeIsolationProbe              // 已探测的 Claude CLI 标志支持情况
-	MCPBridge     *contracts.MCPBridgeSpec          // 会话作用域 verdor-mcp-bridge 网关规格（仅生成占位符配置）
-	Account       *contracts.ResolvedHarnessAccount // 可选已解析多账号上下文（非 default 时通过 CLAUDE_CONFIG_DIR 指向独立目录）
+	IsolationMode         string                            // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
+	Probe                 ClaudeIsolationProbe              // 已探测的 Claude CLI 标志支持情况
+	MCPBridge             *contracts.MCPBridgeSpec          // 会话作用域 verdor-mcp-bridge 网关规格（仅生成占位符配置）
+	Account               *contracts.ResolvedHarnessAccount // 可选已解析多账号上下文（非 default 时通过 CLAUDE_CONFIG_DIR 指向独立目录）
+	NativeExternalPlugins []contracts.NativeExternalPlugin  // 已信任启用的受管完整 Claude 插件列表（仅经单层软链挂载受管项）
 }
 
 // ClaudeIsolationProfile 描述一次 Claude Code 会话启动应使用的脱敏 `claude-clean` 配置与参数。
@@ -134,6 +136,7 @@ func ProbeClaudeIsolation(ctx context.Context, binPath string) ClaudeIsolationPr
 	res.SupportsAppendSystemPrompt = hasCLIFlag(out, "--append-system-prompt")
 	res.SupportsAppendSystemPromptFil = hasCLIFlag(out, "--append-system-prompt-file")
 	res.SupportsAddDir = hasCLIFlag(out, "--add-dir")
+	res.SupportsPluginDir = hasCLIFlag(out, "--plugin-dir")
 
 	claudeProbeCacheMu.Lock()
 	claudeProbeCache[cacheKey] = res
@@ -253,6 +256,19 @@ func (b *IsolationProfileBuilder) BuildClaudeProfile(opts ClaudeProfileOptions) 
 	}
 	if opts.Probe.SupportsStrictMCPConfig {
 		result.BaseArgs = append(result.BaseArgs, "--strict-mcp-config")
+	}
+
+	// 将 Verdor 已信任且启用的受管 Claude 完整插件目录单层软链投影到 <profileDir>/managed-plugins/，
+	// 若 CLI 支持 --plugin-dir 则优先原生挂载（严禁透传宿主未受管 ~/.claude/plugins）。
+	managedPluginsDir := filepath.Join(profileDir, "managed-plugins")
+	mountedCount, mountErr := syncClaudeManagedPluginsLocked(profileDir, managedPluginsDir, opts.NativeExternalPlugins)
+	if mountErr != nil {
+		slog.Warn("sync claude managed plugins failed; continuing without native plugin mount",
+			"profile_dir", profileDir,
+			"error", mountErr,
+		)
+	} else if mountedCount > 0 && opts.Probe.SupportsPluginDir {
+		result.BaseArgs = append(result.BaseArgs, "--plugin-dir", managedPluginsDir)
 	}
 	return result, nil
 }
@@ -422,4 +438,44 @@ func hasClaudeAccountEnvCredentials(acct *contracts.ResolvedHarnessAccount) bool
 		}
 	}
 	return false
+}
+
+// syncClaudeManagedPluginsLocked 维护 `<profileDir>/managed-plugins/<plugin-id>` 单层软链，
+// 仅投影经 Verdor 信任且启用的完整 Claude Code 插件目录；无插件时安全清理目录。
+func syncClaudeManagedPluginsLocked(profileDir, managedDir string, plugins []contracts.NativeExternalPlugin) (int, error) {
+	if err := removeSubtreeInsideProfileNoFollow(profileDir, managedDir); err != nil {
+		return 0, err
+	}
+	var claudePlugins []contracts.NativeExternalPlugin
+	for _, p := range plugins {
+		if p.Ecosystem != "claude_code" || strings.TrimSpace(p.PluginID) == "" || strings.TrimSpace(p.Dir) == "" {
+			continue
+		}
+		if st, err := os.Lstat(p.Dir); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			continue
+		}
+		claudePlugins = append(claudePlugins, p)
+	}
+	if len(claudePlugins) == 0 {
+		return 0, nil
+	}
+	if err := ensureRealDirUnderRoot(profileDir, managedDir); err != nil {
+		return 0, err
+	}
+	mounted := 0
+	for _, p := range claudePlugins {
+		safeID := filepath.Base(strings.TrimSpace(p.PluginID))
+		if safeID == "" || safeID == "." || safeID == ".." || strings.ContainsAny(safeID, `/\`) {
+			continue
+		}
+		dst := filepath.Join(managedDir, safeID)
+		if err := verifyPathInsideProfileNoSymlinkParents(profileDir, dst); err != nil {
+			return mounted, err
+		}
+		if err := ensureSingleLayerSymlink(p.Dir, dst); err != nil {
+			return mounted, err
+		}
+		mounted++
+	}
+	return mounted, nil
 }

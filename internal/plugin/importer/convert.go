@@ -103,25 +103,35 @@ func InspectResolvedSource(
 		resolvedDir:       pkg.RootDir,
 	}
 
-	// 1. 图标资源（可选）
+	// 1. 图标资源与 README 文档（可选）
 	if pkg.IconRelPath != "" {
 		if absIcon, rErr := resolveSafeSubfile(pkg.RootDir, pkg.IconRelPath); rErr == nil {
 			_ = absIcon
 			ins.iconRelSrc = filepath.ToSlash(filepath.Clean(pkg.IconRelPath))
 		}
 	}
+	if readmeRel, readmeBody := detectPackageReadme(pkg.RootDir); readmeRel != "" {
+		ins.ReadmeRelPath = readmeRel
+		ins.ReadmeMarkdown = readmeBody
+	}
 
-	// 2. Skills 扫描
+	// 2. Skills 扫描（保留插件原始相对技能目录与组件描述）
 	seenSkills := make(map[string]struct{})
+	seenSkillDirs := make(map[string]struct{})
 	for _, rel := range pkg.SkillRelPaths {
 		dir, rErr := resolveSafeSubdir(pkg.RootDir, rel)
 		if rErr != nil {
 			continue
 		}
+		cleanRelDir := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "./")
+		if cleanRelDir == "" || cleanRelDir == "." {
+			cleanRelDir = "skills"
+		}
 		entries, dErr := os.ReadDir(dir)
 		if dErr != nil {
 			continue
 		}
+		dirHasSkill := false
 		for _, ent := range entries {
 			if strings.HasPrefix(ent.Name(), ".") {
 				continue
@@ -138,25 +148,48 @@ func InspectResolvedSource(
 				continue
 			}
 			seenSkills[ent.Name()] = struct{}{}
+			dirHasSkill = true
+			skillDesc := ""
+			if rawDoc, readErr := os.ReadFile(skillDoc); readErr == nil && len(rawDoc) <= maxMappedCommandBytes {
+				skillDesc = extractFrontmatterOrSummary(string(rawDoc))
+			}
+			relDoc := filepath.ToSlash(filepath.Join(cleanRelDir, ent.Name(), "SKILL.md"))
 			ins.skillSources = append(ins.skillSources, skillDirSource{
 				SkillName: ent.Name(),
 				SrcDir:    skillDir,
 			})
+			ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
+				Kind:        "skill",
+				Name:        ent.Name(),
+				Description: skillDesc,
+				RelPath:     relDoc,
+				SupportMode: "native",
+			})
 			ins.Compatibility = append(ins.Compatibility, CompatEntryWithStatus{
 				AssetKind: "skill",
 				Name:      ent.Name(),
-				Target:    "skills/" + ent.Name(),
+				Target:    relDoc,
 				Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SUPPORTED,
-				Note:      "原生接入 SkillRegistry",
+				Note:      "完整保留并接入技能注册表",
 			})
+		}
+		if dirHasSkill {
+			if _, dup := seenSkillDirs[cleanRelDir]; !dup {
+				seenSkillDirs[cleanRelDir] = struct{}{}
+				ins.skillRelDirs = append(ins.skillRelDirs, cleanRelDir)
+			}
 		}
 	}
 
-	// 3. Commands 降级映射为只读 Skill
+	// 3. Commands 整包原生保留（不再降级改写为 mapped-commands 零散技能，避免污染技能列表）
 	for _, rel := range pkg.CommandRelPaths {
 		dir, rErr := resolveSafeSubdir(pkg.RootDir, rel)
 		if rErr != nil {
 			continue
+		}
+		cleanRelDir := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "./")
+		if cleanRelDir == "" || cleanRelDir == "." {
+			cleanRelDir = "commands"
 		}
 		entries, dErr := os.ReadDir(dir)
 		if dErr != nil {
@@ -176,29 +209,34 @@ func InspectResolvedSource(
 				continue
 			}
 			cmdBase := strings.TrimSuffix(name, filepath.Ext(name))
-			skillSlug := sanitizeSlug(suggestedID + "-cmd-" + cmdBase)
-			desc, rendered := convertCommandToSkillMarkdown(pkg.Name, cmdBase, skillSlug, string(raw))
-			ins.commandMappings = append(ins.commandMappings, commandSkillMapping{
-				CommandName: cmdBase,
-				SkillName:   skillSlug,
+			desc := extractFrontmatterOrSummary(string(raw))
+			relCmd := filepath.ToSlash(filepath.Join(cleanRelDir, name))
+			ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
+				Kind:        "command",
+				Name:        cmdBase,
 				Description: desc,
-				Content:     rendered,
+				RelPath:     relCmd,
+				SupportMode: "native_only",
 			})
 			ins.Compatibility = append(ins.Compatibility, CompatEntryWithStatus{
 				AssetKind: "command",
 				Name:      cmdBase,
-				Target:    "mapped-commands/" + skillSlug,
-				Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_DEGRADED,
-				Note:      "Slash 命令已降级映射为只读 Skill",
+				Target:    relCmd,
+				Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
+				Note:      "完整保留原生斜杠命令，供原生引擎直接加载",
 			})
 		}
 	}
 
-	// 4. Agents 元信息保留
+	// 4. Agents 整包原生保留与元信息记录
 	for _, rel := range pkg.AgentRelPaths {
 		dir, rErr := resolveSafeSubdir(pkg.RootDir, rel)
 		if rErr != nil {
 			continue
+		}
+		cleanRelDir := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "./")
+		if cleanRelDir == "" || cleanRelDir == "." {
+			cleanRelDir = "agents"
 		}
 		entries, dErr := os.ReadDir(dir)
 		if dErr != nil {
@@ -215,19 +253,27 @@ func InspectResolvedSource(
 			}
 			raw, _ := os.ReadFile(agentPath)
 			agentName := strings.TrimSuffix(name, filepath.Ext(name))
-			desc := extractMarkdownSummary(string(raw))
+			desc := extractFrontmatterOrSummary(string(raw))
+			relAgent := filepath.ToSlash(filepath.Join(cleanRelDir, name))
 			ins.agentFiles = append(ins.agentFiles, preservedAgentFile{
 				Name:        agentName,
-				RelFile:     "agents/" + name,
+				RelFile:     relAgent,
 				SrcPath:     agentPath,
 				Description: desc,
+			})
+			ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
+				Kind:        "agent",
+				Name:        agentName,
+				Description: desc,
+				RelPath:     relAgent,
+				SupportMode: "native_only",
 			})
 			ins.Compatibility = append(ins.Compatibility, CompatEntryWithStatus{
 				AssetKind: "agent",
 				Name:      agentName,
-				Target:    "agents/" + name,
+				Target:    relAgent,
 				Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
-				Note:      "已归档元信息（暂未绑定 SubSession 预设）",
+				Note:      "完整保留子智能体定义，供原生引擎直接加载",
 			})
 		}
 	}
@@ -262,12 +308,23 @@ func InspectResolvedSource(
 				HasStdioCommand:       srv.Transport == "stdio",
 			}
 			ins.McpServers = append(ins.McpServers, preview)
+			mcpDesc := srv.URL
+			if srv.Transport == "stdio" {
+				mcpDesc = strings.TrimSpace(srv.Command + " " + strings.Join(srv.Args, " "))
+			}
+			ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
+				Kind:        "mcp",
+				Name:        srv.OrigName,
+				Description: mcpDesc,
+				RelPath:     ".mcp.json",
+				SupportMode: "bridged",
+			})
 			ins.Compatibility = append(ins.Compatibility, CompatEntryWithStatus{
 				AssetKind: "mcp",
 				Name:      srv.OrigName,
 				Target:    "mcpServers." + srvID,
 				Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SUPPORTED,
-				Note:      "接入宿主 ExternalMCPPool（" + srv.Transport + "）",
+				Note:      "接入宿主统一 MCP 网关（" + srv.Transport + "）",
 			})
 			collectEnvRequirementsFromMcp(srv, existingSecrets, envIndex)
 		}
@@ -281,29 +338,60 @@ func InspectResolvedSource(
 		}
 	}
 
-	// 6. 明确跳过的不兼容资产
+	// 6. 整包保留的原生扩展面（Hooks / LSP / Apps / UserConfig / Workflows）
 	if pkg.HasInlineHooks || isRegularFileNoSymlink(filepath.Join(pkg.RootDir, "hooks", "hooks.json")) || isDirExists(filepath.Join(pkg.RootDir, "hooks")) {
+		ins.hasHooks = true
+		hookNames := discoverHookNames(pkg.RootDir)
+		if len(hookNames) == 0 {
+			hookNames = []string{"hooks"}
+		}
+		for _, hn := range hookNames {
+			ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
+				Kind:        "hook",
+				Name:        hn,
+				Description: "生命周期钩子（原生引擎挂载时生效）",
+				RelPath:     "hooks/hooks.json",
+				SupportMode: "native_only",
+			})
+		}
 		ins.Compatibility = append(ins.Compatibility, CompatEntryWithStatus{
 			AssetKind: "hooks",
 			Name:      "hooks",
-			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SKIPPED,
-			Note:      "Verdor 暂不支持外部生命周期 Hook 脚本",
+			Target:    "hooks/",
+			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
+			Note:      "完整保留钩子文件，仅在原生引擎挂载且经授权后执行",
 		})
 	}
 	if pkg.HasLspInline || isRegularFileNoSymlink(filepath.Join(pkg.RootDir, ".lsp.json")) {
+		ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
+			Kind:        "lsp",
+			Name:        "lspServers",
+			Description: "语言服务配置（原生引擎挂载时可用）",
+			RelPath:     ".lsp.json",
+			SupportMode: "native_only",
+		})
 		ins.Compatibility = append(ins.Compatibility, CompatEntryWithStatus{
 			AssetKind: "lsp",
 			Name:      "lspServers",
-			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SKIPPED,
-			Note:      "Verdor 暂不支持插件级 LSP 服务托管",
+			Target:    ".lsp.json",
+			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
+			Note:      "完整保留 LSP 配置，原生引擎挂载时可用",
 		})
 	}
 	if pkg.HasAppsField || isRegularFileNoSymlink(filepath.Join(pkg.RootDir, ".app.json")) {
+		ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
+			Kind:        "app",
+			Name:        ".app.json",
+			Description: "云端连接器声明（需对应原生引擎账号授权）",
+			RelPath:     ".app.json",
+			SupportMode: "native_only",
+		})
 		ins.Compatibility = append(ins.Compatibility, CompatEntryWithStatus{
 			AssetKind: "apps",
 			Name:      ".app.json",
-			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SKIPPED,
-			Note:      "OpenAI 云端连接器协议强绑定 ChatGPT 服务端，暂不可跨宿主运行",
+			Target:    ".app.json",
+			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
+			Note:      "完整保留云端连接器声明，需对应原生引擎支持",
 		})
 	}
 	if pkg.HasUserConfig {
@@ -311,15 +399,15 @@ func InspectResolvedSource(
 			AssetKind: "user_config",
 			Name:      "userConfig",
 			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SKIPPED,
-			Note:      "Verdor 暂不支持 Claude userConfig 交互配置表单",
+			Note:      "Verdor 暂不支持交互式 userConfig 表单",
 		})
 	}
 	if pkg.HasWorkflows || isDirExists(filepath.Join(pkg.RootDir, "workflows")) {
 		ins.Compatibility = append(ins.Compatibility, CompatEntryWithStatus{
 			AssetKind: "workflows",
 			Name:      "workflows",
-			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SKIPPED,
-			Note:      "Verdor 暂不支持外部 JS 工作流脚本运行时",
+			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
+			Note:      "完整保留 workflows 目录文件",
 		})
 	}
 
@@ -329,6 +417,9 @@ func InspectResolvedSource(
 		if m.HasStdioCommand {
 			reasons = append(reasons, fmt.Sprintf("包含本地 stdio MCP 命令（%s: %s）", m.Name, m.Command))
 		}
+	}
+	if ins.hasHooks {
+		reasons = append(reasons, "包含生命周期 hooks 扩展，启用后可随原生引擎触发")
 	}
 	if isDirExists(filepath.Join(pkg.RootDir, "scripts")) {
 		reasons = append(reasons, "插件目录内包含 scripts/ 可执行辅助脚本")
@@ -741,4 +832,100 @@ func cloneNonEmptyMap(src map[string]string) map[string]string {
 		return nil
 	}
 	return maps.Clone(src)
+}
+
+// InspectBundleDir 对磁盘上的已安装或本地插件目录执行轻量只读探测，返回包内全部组件清单与可选 README 相对路径。
+func InspectBundleDir(pluginDir string) ([]BundleComponent, string) {
+	pkg, err := DetectPackage(pluginDir, nil)
+	if err != nil || pkg == nil {
+		readmeRel, _ := detectPackageReadme(pluginDir)
+		return nil, readmeRel
+	}
+	ins, err := InspectResolvedSource(&ResolvedSource{
+		SourceKind: corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_LOCAL_PATH,
+		Location:   pluginDir,
+		PluginDir:  pluginDir,
+	}, "", nil)
+	if err != nil || ins == nil {
+		readmeRel, _ := detectPackageReadme(pluginDir)
+		return nil, readmeRel
+	}
+	return ins.BundleComponents, ins.ReadmeRelPath
+}
+
+func detectPackageReadme(rootDir string) (string, string) {
+	for _, name := range []string{"README.md", "readme.md", "OVERVIEW.md", "overview.md"} {
+		full := filepath.Join(rootDir, name)
+		if !isRegularFileNoSymlink(full) {
+			continue
+		}
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		if len(raw) > maxMappedCommandBytes {
+			raw = raw[:maxMappedCommandBytes]
+		}
+		return name, string(raw)
+	}
+	return "", ""
+}
+
+func extractFrontmatterOrSummary(raw string) string {
+	norm := strings.ReplaceAll(strings.TrimPrefix(raw, "\uFEFF"), "\r\n", "\n")
+	if strings.HasPrefix(strings.TrimSpace(norm), "---") {
+		lines := strings.Split(norm, "\n")
+		for i := 1; i < len(lines); i++ {
+			t := strings.TrimSpace(lines[i])
+			if t == "---" || t == "..." {
+				for _, fl := range lines[1:i] {
+					if idx := strings.IndexByte(fl, ':'); idx > 0 {
+						k := strings.ToLower(strings.TrimSpace(fl[:idx]))
+						if k == "description" {
+							desc := strings.Trim(strings.TrimSpace(fl[idx+1:]), `"'`)
+							if desc != "" {
+								return truncateRunes(desc, 200)
+							}
+						}
+					}
+				}
+				break
+			}
+		}
+	}
+	return truncateRunes(extractMarkdownSummary(norm), 200)
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	cleaned := strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	return string(runes[:maxRunes-1]) + "…"
+}
+
+func discoverHookNames(rootDir string) []string {
+	hooksFile := filepath.Join(rootDir, "hooks", "hooks.json")
+	if !isRegularFileNoSymlink(hooksFile) {
+		return nil
+	}
+	raw, err := os.ReadFile(hooksFile)
+	if err != nil || len(raw) > maxMappedCommandBytes {
+		return nil
+	}
+	var doc struct {
+		Hooks map[string]json.RawMessage `json:"hooks"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Hooks) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(doc.Hooks))
+	for k := range doc.Hooks {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			names = append(names, trimmed)
+		}
+	}
+	sort.Strings(names)
+	return names
 }

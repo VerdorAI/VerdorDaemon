@@ -185,6 +185,28 @@ func (b *Broker) ReadPluginAsset(ctx context.Context, req *corev1.ReadPluginAsse
 	return resp, nil
 }
 
+// ReadPluginBundleFile 安全只读预览已安装插件包内的文档文件（README.md、SKILL.md、commands/*.md、agents/*.md 等）。
+func (b *Broker) ReadPluginBundleFile(ctx context.Context, req *corev1.ReadPluginBundleFileRequest) (*corev1.ReadPluginBundleFileResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
+	}
+	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
+	if err != nil {
+		return nil, err
+	}
+	if dp.dir == "" {
+		return nil, status.Errorf(codes.NotFound, "plugin %q has no readable bundle directory", dp.manifest.ID)
+	}
+	resp, err := ReadSandboxedBundleFile(dp.dir, req.GetRelPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, status.Errorf(codes.NotFound, "%v", err)
+		}
+		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+	return resp, nil
+}
+
 // GetPluginView 拉取声明式 SDUI 视图文档，并结合 `(known_layout_hash, known_data_rev)` 协商增量与 NotModified。
 //
 // 强制单次调用超时为 10 秒、默认每页 30 条（上限 50 条）；即使插件未自行填充 LayoutHash，

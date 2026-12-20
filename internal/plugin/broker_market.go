@@ -146,6 +146,7 @@ func (b *Broker) marketService() *market.Service {
 
 	b.marketSvc = market.NewService(market.ServiceConfig{
 		Sources:        srcMgr,
+		HomeDir:        b.resolveHomeDir(),
 		PluginsDir:     b.primaryGlobalPluginDir(),
 		PluginDataDir:  b.resolveDataDirRoot(),
 		StateDir:       b.resolveMarketStateDir(),

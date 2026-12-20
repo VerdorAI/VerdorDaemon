@@ -203,6 +203,9 @@ func (s *Service) inspectResolved(ctx context.Context, sourceID, listingID, requ
 	if err != nil {
 		return nil, err
 	}
+	if IsAgentMarketplaceKind(src.Kind) {
+		return s.inspectAgentMarketItem(ctx, *src, listingID)
+	}
 	listing, advisories, err := s.fetchListingDetail(ctx, *src, listingID)
 	if err != nil {
 		if errors.Is(err, errListingNotFound) {

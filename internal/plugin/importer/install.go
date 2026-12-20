@@ -103,70 +103,31 @@ func MaterializeAndInstall(opts InstallOptions) (finalDir string, err error) {
 		}
 	}()
 
-	// 1. 拷贝可选 scripts/ 目录（若存在）供 Skill 或本地 stdio 命令引用。
-	if scriptsSrc := filepath.Join(ins.resolvedDir, "scripts"); isDirExists(scriptsSrc) {
-		if cErr := copyTreeNoEscape(ins.resolvedDir, scriptsSrc, filepath.Join(stagingDir, "scripts")); cErr != nil {
-			return "", fmt.Errorf("copy scripts: %w", cErr)
-		}
+	// 1. 整包无损安全拷贝（保留 .claude-plugin/.codex-plugin、skills/、commands/、agents/、hooks/、.mcp.json、scripts/、assets/、README.md 等全部原生结构），
+	//    全程拒绝指向包根目录外的符号链接与目录软链，跳过 .git/.in_use/.DS_Store 及宿主托管元文件。
+	if cErr := copyWholePackageNoEscape(ins.resolvedDir, stagingDir); cErr != nil {
+		return "", fmt.Errorf("copy external plugin package: %w", cErr)
 	}
 
-	// 2. 拷贝可选图标文件。
+	// 2. 图标资源路径锚定（已随整包拷贝至 stagingDir）。
 	iconTargetRel := ""
 	if ins.iconRelSrc != "" {
-		srcIcon, rErr := resolveSafeSubfile(ins.resolvedDir, ins.iconRelSrc)
-		if rErr == nil {
-			ext := filepath.Ext(srcIcon)
-			iconTargetRel = "assets/icon" + ext
-			if cErr := copySingleFile(srcIcon, filepath.Join(stagingDir, iconTargetRel), 0o600); cErr != nil {
-				iconTargetRel = ""
-			}
+		if _, rErr := resolveSafeSubfile(stagingDir, ins.iconRelSrc); rErr == nil {
+			iconTargetRel = ins.iconRelSrc
 		}
 	}
 
-	// 3. 拷贝原生 skills/ 实体目录（拒绝越界软链）。
-	var skillDirs []string
-	if len(ins.skillSources) > 0 {
-		skillsRoot := filepath.Join(stagingDir, "skills")
-		for _, sk := range ins.skillSources {
-			if cErr := copyTreeNoEscape(ins.resolvedDir, sk.SrcDir, filepath.Join(skillsRoot, sk.SkillName)); cErr != nil {
-				return "", fmt.Errorf("copy skill %q: %w", sk.SkillName, cErr)
-			}
-		}
-		skillDirs = append(skillDirs, "skills")
-	}
+	// 3. 记录包内真实存在的原生 skills 目录（不再生成降级 mapped-commands 污染技能列表）。
+	skillDirs := append([]string(nil), ins.skillRelDirs...)
 
-	// 4. 写入降级映射的 mapped-commands/*/SKILL.md 与只读 commands/ 归档。
-	if len(ins.commandMappings) > 0 {
-		for _, cm := range ins.commandMappings {
-			cmdSkillDir := filepath.Join(stagingDir, "mapped-commands", cm.SkillName)
-			if mErr := os.MkdirAll(cmdSkillDir, 0o700); mErr != nil {
-				return "", fmt.Errorf("create mapped command dir: %w", mErr)
-			}
-			if wErr := os.WriteFile(filepath.Join(cmdSkillDir, "SKILL.md"), []byte(cm.Content), 0o600); wErr != nil {
-				return "", fmt.Errorf("write mapped command skill: %w", wErr)
-			}
-		}
-		skillDirs = append(skillDirs, "mapped-commands")
-	}
-
-	// 5. 归档 agents/*.md 只读元信息。
+	// 4. 提取原包归档的 agents 元信息（文件本身已随整包保留于原相对路径）。
 	var agentMetas []PreservedAgentMeta
-	if len(ins.agentFiles) > 0 {
-		agentsDst := filepath.Join(stagingDir, "agents")
-		if mErr := os.MkdirAll(agentsDst, 0o700); mErr != nil {
-			return "", fmt.Errorf("create agents dir: %w", mErr)
-		}
-		for _, ag := range ins.agentFiles {
-			dstPath := filepath.Join(stagingDir, ag.RelFile)
-			if cErr := copySingleFile(ag.SrcPath, dstPath, 0o600); cErr != nil {
-				return "", fmt.Errorf("archive agent %q: %w", ag.Name, cErr)
-			}
-			agentMetas = append(agentMetas, PreservedAgentMeta{
-				Name:        ag.Name,
-				File:        ag.RelFile,
-				Description: ag.Description,
-			})
-		}
+	for _, ag := range ins.agentFiles {
+		agentMetas = append(agentMetas, PreservedAgentMeta{
+			Name:        ag.Name,
+			File:        ag.RelFile,
+			Description: ag.Description,
+		})
 	}
 
 	// 6. 隔离敏感环境变量并转换 MCP 服务器配置。
@@ -387,7 +348,104 @@ func buildOriginFile(ins *Inspection, agents []PreservedAgentMeta) ImportOriginF
 		ImportedMs:    time.Now().UnixMilli(),
 		Compatibility: compat,
 		Agents:        agents,
+		Components:    append([]BundleComponent(nil), ins.BundleComponents...),
+		ReadmeRelPath: ins.ReadmeRelPath,
 	}
+}
+
+const (
+	maxWholePackageBytes int64 = 256 * 1024 * 1024 // 单外部插件整包拷贝体积安全上限（256 MiB）
+	maxWholePackageFiles       = 8192              // 单外部插件整包拷贝文件数安全上限
+)
+
+// copyWholePackageNoEscape 将外部插件根目录完整安全拷贝至 dstDir，保留原始生态目录与清单，
+// 跳过版本控制与宿主托管元文件，并严格拦截包外符号链接与目录软链。
+func copyWholePackageNoEscape(pkgRoot, dstDir string) error {
+	cleanRoot, err := filepath.Abs(pkgRoot)
+	if err != nil {
+		return err
+	}
+	if realRoot, rErr := filepath.EvalSymlinks(cleanRoot); rErr == nil {
+		cleanRoot = realRoot
+	}
+
+	var totalBytes int64
+	var totalFiles int
+
+	return filepath.WalkDir(pkgRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relFromSrc, err := filepath.Rel(pkgRoot, path)
+		if err != nil {
+			return err
+		}
+		if relFromSrc == "." {
+			return nil
+		}
+		if strings.HasPrefix(relFromSrc, "..") {
+			return fmt.Errorf("path %q escapes source tree %q", path, pkgRoot)
+		}
+
+		base := filepath.Base(relFromSrc)
+		slashRel := filepath.ToSlash(relFromSrc)
+
+		// 跳过版本控制缓存、操作系统元数据与 Verdor 宿主独占元文件。
+		if base == ".git" || base == ".in_use" || base == ".DS_Store" || strings.HasPrefix(base, ".staging-") || strings.HasPrefix(base, ".backup-") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if slashRel == "manifest.json" || slashRel == ".verdor-import.json" || slashRel == ".verdor-market.json" {
+			return nil
+		}
+
+		info, lErr := os.Lstat(path)
+		if lErr != nil {
+			return lErr
+		}
+		srcToRead := path
+		if info.Mode()&os.ModeSymlink != 0 {
+			resolved, rErr := filepath.EvalSymlinks(path)
+			if rErr != nil {
+				return fmt.Errorf("symlink %q cannot be resolved: %w", path, rErr)
+			}
+			rel, relErr := filepath.Rel(cleanRoot, resolved)
+			if relErr != nil || strings.HasPrefix(rel, "..") {
+				return fmt.Errorf("symlink %q escapes plugin package root %q", path, cleanRoot)
+			}
+			if st, sErr := os.Stat(resolved); sErr == nil && st.IsDir() {
+				return fmt.Errorf("directory symlink %q is forbidden", path)
+			}
+			srcToRead = resolved
+			info, lErr = os.Stat(resolved)
+			if lErr != nil {
+				return lErr
+			}
+		}
+
+		dstPath := filepath.Join(dstDir, relFromSrc)
+		if info.IsDir() {
+			return os.MkdirAll(dstPath, 0o700)
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		totalFiles++
+		if totalFiles > maxWholePackageFiles {
+			return fmt.Errorf("plugin package exceeds %d files safety limit", maxWholePackageFiles)
+		}
+		totalBytes += info.Size()
+		if totalBytes > maxWholePackageBytes {
+			return fmt.Errorf("plugin package exceeds %d bytes safety limit", maxWholePackageBytes)
+		}
+		perm := os.FileMode(0o600)
+		if info.Mode().Perm()&0o100 != 0 {
+			perm = 0o700
+		}
+		return copySingleFile(srcToRead, dstPath, perm)
+	})
 }
 
 // copyTreeNoEscape 递归拷贝 srcDir 到 dstDir，发现任何符号链接立即检查或拒绝包外逃逸。

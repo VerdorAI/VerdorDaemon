@@ -436,8 +436,10 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 
 	r.skills = r.deps.Skills
 	if r.skills == nil {
+		userHome, _ := os.UserHomeDir()
 		r.skills = skills.NewRegistry(skills.Options{
 			DaemonDir: paths.DaemonDir,
+			HomeDir:   userHome,
 			MountProvider: func(c context.Context, projectID string) ([]skills.MountSource, error) {
 				if projectMgr == nil || projectID == "" {
 					return nil, nil

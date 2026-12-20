@@ -839,11 +839,24 @@ func (m *Manager) UpsertMarketSource(_ context.Context, src contracts.MarketSour
 			cfg.MarketSources = append([]contracts.MarketSourceConfig{updated}, cfg.MarketSources...)
 		}
 	} else {
-		if rawKind != "http_api" && rawKind != "static_index" {
-			return nil, fmt.Errorf("%w: invalid market source kind %q (expected http_api|static_index)", contracts.ErrInvalidArgument, src.Kind)
-		}
-		if err := validateHTTPOrHTTPSURL(rawURL, "market source url"); err != nil {
-			return nil, err
+		switch rawKind {
+		case "http_api", "static_index", "agent_marketplace_url":
+			if err := validateHTTPOrHTTPSURL(rawURL, "market source url"); err != nil {
+				return nil, err
+			}
+		case "agent_marketplace_git":
+			normGitURL, gErr := normalizeAndValidateGitMarketURL(rawURL)
+			if gErr != nil {
+				return nil, gErr
+			}
+			rawURL = normGitURL
+		case "agent_marketplace_local":
+			if rawURL == "" || !filepath.IsAbs(rawURL) || strings.ContainsRune(rawURL, '\x00') {
+				return nil, fmt.Errorf("%w: agent_marketplace_local requires an absolute local path (got %q)", contracts.ErrInvalidArgument, src.URL)
+			}
+			rawURL = filepath.Clean(rawURL)
+		default:
+			return nil, fmt.Errorf("%w: invalid market source kind %q (expected http_api|static_index|agent_marketplace_git|agent_marketplace_url|agent_marketplace_local)", contracts.ErrInvalidArgument, src.Kind)
 		}
 		name := rawName
 		if name == "" {
@@ -853,6 +866,9 @@ func (m *Manager) UpsertMarketSource(_ context.Context, src contracts.MarketSour
 		if scope == "" && existingIdx >= 0 {
 			scope = strings.TrimSpace(existing.Scope)
 		}
+		if scope == "" && strings.HasPrefix(rawKind, "agent_marketplace_") {
+			scope = contracts.MarketSourceScopeAgentPlugin
+		}
 		scope = contracts.NormalizeMarketSourceScope(scope)
 		updated = contracts.MarketSourceConfig{
 			ID:            id,
@@ -861,6 +877,7 @@ func (m *Manager) UpsertMarketSource(_ context.Context, src contracts.MarketSour
 			URL:           rawURL,
 			Enabled:       src.Enabled,
 			Builtin:       false,
+			Ecosystem:     strings.TrimSpace(src.Ecosystem),
 			PinnedPubkeys: cloneTrimmedSlice(src.PinnedPubkeys),
 			AuthSecretRef: strings.TrimSpace(src.AuthSecretRef),
 			Scope:         scope,
@@ -1080,6 +1097,47 @@ func validateHTTPOrHTTPSURL(raw, fieldName string) error {
 		return fmt.Errorf("%w: %s must be an http or https URL with non-empty host (got %q)", contracts.ErrInvalidArgument, fieldName, raw)
 	}
 	return nil
+}
+
+func normalizeAndValidateGitMarketURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(trimmed, "-") || strings.ContainsAny(trimmed, " \t\r\n\x00") {
+		return "", fmt.Errorf("%w: invalid git marketplace url %q", contracts.ErrInvalidArgument, raw)
+	}
+	// 支持 github:owner/repo 或 owner/repo 简写，自动展开为标准 https://github.com/owner/repo.git。
+	if strings.HasPrefix(strings.ToLower(trimmed), "github:") {
+		repo := strings.TrimPrefix(trimmed[7:], "/")
+		if !strings.Contains(repo, "/") || strings.Contains(repo, "..") {
+			return "", fmt.Errorf("%w: invalid github repo shorthand %q", contracts.ErrInvalidArgument, raw)
+		}
+		if !strings.HasSuffix(repo, ".git") {
+			repo += ".git"
+		}
+		return "https://github.com/" + repo, nil
+	}
+	if !strings.Contains(trimmed, "://") && !strings.HasPrefix(trimmed, "git@") {
+		parts := strings.Split(trimmed, "/")
+		if len(parts) == 2 && parts[0] != "" && parts[1] != "" && !strings.Contains(trimmed, "..") {
+			repo := strings.TrimSuffix(parts[1], ".git") + ".git"
+			return "https://github.com/" + parts[0] + "/" + repo, nil
+		}
+		return "", fmt.Errorf("%w: git marketplace url must be https://, ssh://, git@ or owner/repo (got %q)", contracts.ErrInvalidArgument, raw)
+	}
+	if strings.HasPrefix(trimmed, "git@") {
+		if !strings.Contains(trimmed, ":") {
+			return "", fmt.Errorf("%w: invalid scp-style git url %q", contracts.ErrInvalidArgument, raw)
+		}
+		return trimmed, nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid git marketplace url %q: %v", contracts.ErrInvalidArgument, raw, err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if (scheme != "http" && scheme != "https" && scheme != "ssh") || strings.TrimSpace(parsed.Host) == "" {
+		return "", fmt.Errorf("%w: unsupported git marketplace url scheme %q", contracts.ErrInvalidArgument, parsed.Scheme)
+	}
+	return trimmed, nil
 }
 
 func mergeStringMapWithUnset(existing, patch map[string]string, unsetKeys []string) map[string]string {

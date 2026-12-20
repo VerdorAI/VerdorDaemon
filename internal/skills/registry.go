@@ -29,6 +29,7 @@ var (
 // 会话级启停开关、通道 A 跨平台软链投射、通道 B 差集追踪与基于 os.OpenRoot 的安全读取。
 type Registry struct {
 	daemonDir      string
+	homeDir        string
 	mountProvider  MountProvider
 	pluginProvider PluginSkillDirProvider
 
@@ -55,6 +56,7 @@ type sessionSkillEntry struct {
 func NewRegistry(opts Options) *Registry {
 	return &Registry{
 		daemonDir:      strings.TrimSpace(opts.DaemonDir),
+		homeDir:        strings.TrimSpace(opts.HomeDir),
 		mountProvider:  opts.MountProvider,
 		pluginProvider: opts.PluginProvider,
 		projectCache:   make(map[string][]contracts.SkillRecord),
@@ -93,7 +95,7 @@ func (r *Registry) Discover(ctx context.Context, workspaceRoot, projectID string
 	}
 	appendUnique(projectSkills)
 
-	// 优先级 ③：用户全局 Skill（<daemonDir>/skills/*/SKILL.md）。
+	// 优先级 ③：用户全局 Skill（优先 <daemonDir>/skills/*/SKILL.md，其次兼容 ~/.agents/skills/*/SKILL.md 与 ImportSkill 全局导入闭环）。
 	if r.daemonDir != "" {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -103,6 +105,16 @@ func (r *Registry) Discover(ctx context.Context, workspaceRoot, projectID string
 			return nil, userErr
 		}
 		appendUnique(userSkills)
+	}
+	if r.homeDir != "" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		agentsSkills, agentsErr := scanSkillDirEntries(filepath.Join(r.homeDir, ".agents", "skills"), contracts.SkillScopeUser, "")
+		if agentsErr != nil {
+			return nil, agentsErr
+		}
+		appendUnique(agentsSkills)
 	}
 
 	// 优先级 ④：已启用插件自带 Skill。

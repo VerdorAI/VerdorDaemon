@@ -28,10 +28,11 @@ type CodexIsolationProbe struct {
 
 // CodexProfileOptions 控制 [IsolationProfileBuilder.BuildCodexProfile] 的隔离目录构造与网关注入参数。
 type CodexProfileOptions struct {
-	IsolationMode string                            // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
-	CustomHomeDir string                            // 可选覆盖 CODEX_HOME（如 Warmup 临时隔离目录）
-	MCPBridge     *contracts.MCPBridgeSpec          // 会话级 verdor-mcp-bridge 网关规格（通过 -c 注入，绝不落盘 config.toml）
-	Account       *contracts.ResolvedHarnessAccount // 可选已解析多账号上下文（非 default 时以 <IsolatedDir> 为独立 CODEX_HOME，严禁软链宿主 auth.json）
+	IsolationMode         string                            // 目标隔离模式（"verdor_managed" 默认或 "passthrough"）
+	CustomHomeDir         string                            // 可选覆盖 CODEX_HOME（如 Warmup 临时隔离目录）
+	MCPBridge             *contracts.MCPBridgeSpec          // 会话级 verdor-mcp-bridge 网关规格（通过 -c 注入，绝不落盘 config.toml）
+	Account               *contracts.ResolvedHarnessAccount // 可选已解析多账号上下文（非 default 时以 <IsolatedDir> 为独立 CODEX_HOME，严禁软链宿主 auth.json）
+	NativeExternalPlugins []contracts.NativeExternalPlugin  // 已信任启用的受管完整 Codex 插件列表（仅经单层软链投影到隔离 CODEX_HOME）
 }
 
 // CodexIsolationProfile 描述一次 Codex `app-server` 启动所需的 `CODEX_HOME` 与 `-c` 网关覆盖参数。
@@ -175,6 +176,9 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 			)
 		}
 		result.NativeConfig = nativeCfg
+		if pluginTOML := syncCodexManagedPluginsLocked(profileDir, opts.NativeExternalPlugins); pluginTOML != "" {
+			sanitizedTOML = strings.TrimRight(sanitizedTOML, "\n") + "\n\n" + pluginTOML
+		}
 		if err := writeCodexConfigTOMLLocked(profileDir, cfgPath, sanitizedTOML); err != nil {
 			return nil, fmt.Errorf("write codex account config.toml: %w", err)
 		}
@@ -233,6 +237,9 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 		sanitizedTOML = config.RenderSanitizedCodexConfigTOML(nil)
 	}
 	cfgPath := filepath.Join(profileDir, "config.toml")
+	if pluginTOML := syncCodexManagedPluginsLocked(profileDir, opts.NativeExternalPlugins); pluginTOML != "" {
+		sanitizedTOML = strings.TrimRight(sanitizedTOML, "\n") + "\n\n" + pluginTOML
+	}
 	if err := writeCodexConfigTOMLLocked(profileDir, cfgPath, sanitizedTOML); err != nil {
 		return nil, fmt.Errorf("write codex-clean config.toml: %w", err)
 	}
@@ -346,4 +353,51 @@ func hasCodexAccountEnvCredentials(acct *contracts.ResolvedHarnessAccount) bool 
 		}
 	}
 	return false
+}
+
+// syncCodexManagedPluginsLocked 在隔离 CODEX_HOME 下仅投影经 Verdor 信任启用的完整 Codex 插件包，
+// 并返回对应追加到隔离 config.toml 的 `[plugins."<id>@verdor-managed"]` 启用片段；严禁透传宿主未受管插件。
+func syncCodexManagedPluginsLocked(profileDir string, plugins []contracts.NativeExternalPlugin) string {
+	var codexPlugins []contracts.NativeExternalPlugin
+	for _, p := range plugins {
+		if p.Ecosystem != "codex" || strings.TrimSpace(p.PluginID) == "" || strings.TrimSpace(p.Dir) == "" {
+			continue
+		}
+		if st, err := os.Lstat(p.Dir); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			continue
+		}
+		codexPlugins = append(codexPlugins, p)
+	}
+	if len(codexPlugins) == 0 {
+		return ""
+	}
+	mktCacheRoot := filepath.Join(profileDir, "plugins", "cache", "verdor-managed")
+	if err := ensureRealDirUnderRoot(profileDir, mktCacheRoot); err != nil {
+		slog.Warn("create codex managed plugins cache root failed", "profile_dir", profileDir, "error", err)
+		return ""
+	}
+	var tomlBuf strings.Builder
+	for _, p := range codexPlugins {
+		safeID := filepath.Base(strings.TrimSpace(p.PluginID))
+		if safeID == "" || safeID == "." || safeID == ".." || strings.ContainsAny(safeID, `/\"'`) {
+			continue
+		}
+		ver := strings.TrimSpace(p.Version)
+		if ver == "" || strings.ContainsAny(ver, `/\"'`) || ver == "." || ver == ".." {
+			ver = "0.1.0"
+		}
+		plugParent := filepath.Join(mktCacheRoot, safeID)
+		if err := ensureRealDirUnderRoot(profileDir, plugParent); err != nil {
+			continue
+		}
+		dst := filepath.Join(plugParent, ver)
+		if err := verifyPathInsideProfileNoSymlinkParents(profileDir, dst); err != nil {
+			continue
+		}
+		if err := ensureSingleLayerSymlink(p.Dir, dst); err != nil {
+			continue
+		}
+		fmt.Fprintf(&tomlBuf, "[plugins.%q]\nenabled = true\n\n", safeID+"@verdor-managed")
+	}
+	return tomlBuf.String()
 }

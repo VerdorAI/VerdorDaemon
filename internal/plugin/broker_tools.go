@@ -64,6 +64,48 @@ func (b *Broker) ListEnabledSkillDirs(ctx context.Context) []PluginSkillDir {
 	return out
 }
 
+// ListEnabledNativeExternalPlugins 返回所有全局可信且启用、且目录内保留了原生 `.claude-plugin/plugin.json`
+// 或 `.codex-plugin/plugin.json` 的外部生态完整插件，供原生支持插件目录的外部引擎优先完整挂载。
+func (b *Broker) ListEnabledNativeExternalPlugins(ctx context.Context) []contracts.NativeExternalPlugin {
+	pluginsEnabled, all := b.discover(ctx, "")
+	if !pluginsEnabled {
+		return nil
+	}
+	var out []contracts.NativeExternalPlugin
+	for _, dp := range all {
+		if dp == nil || dp.manifest == nil || dp.dir == "" || dp.loadErr != "" || dp.source == "builtin" {
+			continue
+		}
+		if !dp.trust.Trusted || !dp.trust.Enabled {
+			continue
+		}
+		if tripped, _ := b.grpcSup.IsTripped(dp.workspaceRoot, dp.manifest.ID); tripped {
+			continue
+		}
+		eco := detectNativeExternalBundleEcosystem(dp.dir)
+		if eco == "" {
+			continue
+		}
+		out = append(out, contracts.NativeExternalPlugin{
+			PluginID:  dp.manifest.ID,
+			Version:   utility.FirstNonBlank(dp.manifest.Version, "0.1.0"),
+			Ecosystem: eco,
+			Dir:       dp.dir,
+		})
+	}
+	return out
+}
+
+func detectNativeExternalBundleEcosystem(pluginDir string) string {
+	if regular, _ := utility.IsRegularFileNoSymlink(filepath.Join(pluginDir, ".claude-plugin", "plugin.json")); regular {
+		return "claude_code"
+	}
+	if regular, _ := utility.IsRegularFileNoSymlink(filepath.Join(pluginDir, ".codex-plugin", "plugin.json")); regular {
+		return "codex"
+	}
+	return ""
+}
+
 // PluginMcpServerEntry 描述单个已启用插件托管并暴露的 MCP 服务器配置及其归属插件标识。
 type PluginMcpServerEntry struct {
 	PluginID string                    // 来源插件唯一标识
