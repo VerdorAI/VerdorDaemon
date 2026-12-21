@@ -33,6 +33,7 @@ const (
 	ConfigService_UpdateHarnessConfig_FullMethodName           = "/verdor.core.v1.ConfigService/UpdateHarnessConfig"
 	ConfigService_GetIdentity_FullMethodName                   = "/verdor.core.v1.ConfigService/GetIdentity"
 	ConfigService_GetDiagnostics_FullMethodName                = "/verdor.core.v1.ConfigService/GetDiagnostics"
+	ConfigService_ExportDiagnosticLogs_FullMethodName          = "/verdor.core.v1.ConfigService/ExportDiagnosticLogs"
 	ConfigService_ResolveModelMetadata_FullMethodName          = "/verdor.core.v1.ConfigService/ResolveModelMetadata"
 	ConfigService_DeleteModelProvider_FullMethodName           = "/verdor.core.v1.ConfigService/DeleteModelProvider"
 	ConfigService_FetchProviderModels_FullMethodName           = "/verdor.core.v1.ConfigService/FetchProviderModels"
@@ -76,6 +77,7 @@ type ConfigServiceClient interface {
 	UpdateHarnessConfig(ctx context.Context, in *UpdateHarnessConfigRequest, opts ...grpc.CallOption) (*UpdateHarnessConfigResponse, error)
 	GetIdentity(ctx context.Context, in *GetIdentityRequest, opts ...grpc.CallOption) (*GetIdentityResponse, error)
 	GetDiagnostics(ctx context.Context, in *GetDiagnosticsRequest, opts ...grpc.CallOption) (*GetDiagnosticsResponse, error)
+	ExportDiagnosticLogs(ctx context.Context, in *ExportDiagnosticLogsRequest, opts ...grpc.CallOption) (*ExportDiagnosticLogsResponse, error)
 	ResolveModelMetadata(ctx context.Context, in *ResolveModelMetadataRequest, opts ...grpc.CallOption) (*ResolveModelMetadataResponse, error)
 	DeleteModelProvider(ctx context.Context, in *DeleteModelProviderRequest, opts ...grpc.CallOption) (*DeleteModelProviderResponse, error)
 	FetchProviderModels(ctx context.Context, in *FetchProviderModelsRequest, opts ...grpc.CallOption) (*FetchProviderModelsResponse, error)
@@ -241,6 +243,16 @@ func (c *configServiceClient) GetDiagnostics(ctx context.Context, in *GetDiagnos
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetDiagnosticsResponse)
 	err := c.cc.Invoke(ctx, ConfigService_GetDiagnostics_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *configServiceClient) ExportDiagnosticLogs(ctx context.Context, in *ExportDiagnosticLogsRequest, opts ...grpc.CallOption) (*ExportDiagnosticLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExportDiagnosticLogsResponse)
+	err := c.cc.Invoke(ctx, ConfigService_ExportDiagnosticLogs_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -477,6 +489,7 @@ type ConfigServiceServer interface {
 	UpdateHarnessConfig(context.Context, *UpdateHarnessConfigRequest) (*UpdateHarnessConfigResponse, error)
 	GetIdentity(context.Context, *GetIdentityRequest) (*GetIdentityResponse, error)
 	GetDiagnostics(context.Context, *GetDiagnosticsRequest) (*GetDiagnosticsResponse, error)
+	ExportDiagnosticLogs(context.Context, *ExportDiagnosticLogsRequest) (*ExportDiagnosticLogsResponse, error)
 	ResolveModelMetadata(context.Context, *ResolveModelMetadataRequest) (*ResolveModelMetadataResponse, error)
 	DeleteModelProvider(context.Context, *DeleteModelProviderRequest) (*DeleteModelProviderResponse, error)
 	FetchProviderModels(context.Context, *FetchProviderModelsRequest) (*FetchProviderModelsResponse, error)
@@ -549,6 +562,9 @@ func (UnimplementedConfigServiceServer) GetIdentity(context.Context, *GetIdentit
 }
 func (UnimplementedConfigServiceServer) GetDiagnostics(context.Context, *GetDiagnosticsRequest) (*GetDiagnosticsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetDiagnostics not implemented")
+}
+func (UnimplementedConfigServiceServer) ExportDiagnosticLogs(context.Context, *ExportDiagnosticLogsRequest) (*ExportDiagnosticLogsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ExportDiagnosticLogs not implemented")
 }
 func (UnimplementedConfigServiceServer) ResolveModelMetadata(context.Context, *ResolveModelMetadataRequest) (*ResolveModelMetadataResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveModelMetadata not implemented")
@@ -882,6 +898,24 @@ func _ConfigService_GetDiagnostics_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ConfigServiceServer).GetDiagnostics(ctx, req.(*GetDiagnosticsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ConfigService_ExportDiagnosticLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExportDiagnosticLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ConfigServiceServer).ExportDiagnosticLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ConfigService_ExportDiagnosticLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ConfigServiceServer).ExportDiagnosticLogs(ctx, req.(*ExportDiagnosticLogsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1326,6 +1360,10 @@ var ConfigService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetDiagnostics",
 			Handler:    _ConfigService_GetDiagnostics_Handler,
+		},
+		{
+			MethodName: "ExportDiagnosticLogs",
+			Handler:    _ConfigService_ExportDiagnosticLogs_Handler,
 		},
 		{
 			MethodName: "ResolveModelMetadata",

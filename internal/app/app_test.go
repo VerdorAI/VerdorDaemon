@@ -450,3 +450,38 @@ func TestSetupDaemonFileLoggerSecurityAndRotation(t *testing.T) {
 		t.Fatalf("symlink target was modified: %q", string(afterSym))
 	}
 }
+
+func TestSetupDaemonFileLoggerRuntimeRotationAndRedaction(t *testing.T) {
+	t.Setenv("VERDOR_DETACHED_FILE_LOG_ONLY", "1")
+	logsDir := t.TempDir()
+
+	// 使用较小滚动阈值（512 字节）验证常驻运行期实时滚动与写入脱敏。
+	cleanup := setupDaemonFileLoggerWithLimit(logsDir, nil, 512)
+	if cleanup == nil {
+		t.Fatal("expected non-nil cleanup from setupDaemonFileLoggerWithLimit")
+	}
+	for i := 0; i < 12; i++ {
+		slog.Info("runtime-rotation-entry",
+			"seq", i,
+			"token", "Bearer sk-ant-LIVE_RUNTIME_SECRET",
+			"payload", strings.Repeat("x", 48),
+		)
+	}
+	cleanup()
+
+	activeBytes, err := os.ReadFile(filepath.Join(logsDir, "daemon.log"))
+	if err != nil {
+		t.Fatalf("read active daemon.log: %v", err)
+	}
+	bakBytes, err := os.ReadFile(filepath.Join(logsDir, "daemon.log.1"))
+	if err != nil {
+		t.Fatalf("expected runtime-rotated daemon.log.1: %v", err)
+	}
+	combined := string(activeBytes) + "\n" + string(bakBytes)
+	if strings.Contains(combined, "LIVE_RUNTIME_SECRET") {
+		t.Fatalf("runtime log file leaked secret:\n%s", combined)
+	}
+	if !strings.Contains(combined, "[REDACTED]") {
+		t.Fatalf("expected redacted marker in runtime logs:\n%s", combined)
+	}
+}

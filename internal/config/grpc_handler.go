@@ -91,6 +91,8 @@ type ConfigServiceHandler struct {
 	computerHooks           []ComputerSettingsHook                                         // 可选 Computer Use 设置变更广播回调列表
 	automationHooks         []AutomationSettingsHook                                       // 可选自动化调度与 Webhook 设置变更广播回调列表
 	platformAIHook          PlatformAIHook                                                 // 可选平台高阶能力试测与脱敏调用诊断钩子（design/0067）
+	pluginLogsFn            PluginLogsProvider                                             // 可选插件近期结构化日志只读提供者（design/0077）
+	runtimeMeta             RuntimeLogMetadata                                             // 当前守护进程版本与启动代际元数据（design/0077）
 	onConfigMutated         func()                                                         // 可选写后钩子（在释放配置锁后回调，如失效 Bamboo 探测缓存）
 	onHarnessConfigMutated  func(corev1.HarnessKind)                                       // 可选引擎配置写后钩子（兼容按 HarnessKind 通知）
 	onProviderConfigMutated func(string)                                                   // 可选按 provider_id 精准通知 Registry 失效缓存与旧连接桶

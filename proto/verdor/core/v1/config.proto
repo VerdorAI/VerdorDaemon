@@ -22,6 +22,7 @@ service ConfigService {
   rpc UpdateHarnessConfig(UpdateHarnessConfigRequest) returns (UpdateHarnessConfigResponse);
   rpc GetIdentity(GetIdentityRequest) returns (GetIdentityResponse);
   rpc GetDiagnostics(GetDiagnosticsRequest) returns (GetDiagnosticsResponse);
+  rpc ExportDiagnosticLogs(ExportDiagnosticLogsRequest) returns (ExportDiagnosticLogsResponse);
   rpc ResolveModelMetadata(ResolveModelMetadataRequest) returns (ResolveModelMetadataResponse);
   rpc DeleteModelProvider(DeleteModelProviderRequest) returns (DeleteModelProviderResponse);
   rpc FetchProviderModels(FetchProviderModelsRequest) returns (FetchProviderModelsResponse);
@@ -495,6 +496,36 @@ message GetDiagnosticsResponse {
   string instruction_path = 6;
   string instruction_error = 7;
   repeated DiagnosticCheck checks = 8;
+}
+
+message ExportDiagnosticLogsRequest {
+  int64 since_unix_ms = 1;
+  uint32 max_total_bytes = 2;
+  bool include_plugin_logs = 3;
+  bool include_diagnostics = 4;
+  bool mask_home_dir = 5;
+}
+
+message DiagnosticLogFile {
+  string name = 1;
+  string content = 2;
+  uint64 original_bytes = 3;
+  bool truncated = 4;
+  uint32 redaction_count = 5;
+  int64 modified_unix_ms = 6;
+}
+
+message ExportDiagnosticLogsResponse {
+  int64 generated_at_unix_ms = 1;
+  string daemon_id = 2;
+  string daemon_version = 3;
+  string daemon_epoch = 4;
+  string goos = 5;
+  string goarch = 6;
+  repeated DiagnosticLogFile files = 7;
+  GetDiagnosticsResponse diagnostics = 8;
+  repeated string warnings = 9;
+  uint32 total_redaction_count = 10;
 }
 
 message HubRelayEndpointStatus {

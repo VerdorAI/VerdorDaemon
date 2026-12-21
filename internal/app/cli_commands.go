@@ -15,12 +15,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/mcpbridge"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/VerdorAI/VerdorDaemon/internal/updater"
@@ -131,40 +133,136 @@ func runDaemonCmd(ctx context.Context, args []string, factory DependencyFactory)
 
 const daemonLogMaxBytes int64 = 5 * 1024 * 1024
 
-// setupDaemonFileLogger 将守护进程结构化日志同时输出到 stderr 与宿主机 LogsDir 下的 daemon.log（0600 权限并拒绝符号链接）。
-func setupDaemonFileLogger(logsDir string, stderrW io.Writer) func() {
+// rotatingLogWriter 维护并发安全的运行期按容量滚动日志文件写入器（design/0077），
+// 每次写入前均执行脱敏与容量检查，严格保持 0600 权限并拒绝符号链接目标。
+type rotatingLogWriter struct {
+	mu       sync.Mutex
+	logsDir  string
+	logPath  string
+	bakPath  string
+	maxBytes int64
+	file     *os.File
+	curSize  int64
+}
+
+func newRotatingLogWriter(logsDir string, maxBytes int64) (*rotatingLogWriter, error) {
 	trimmed := strings.TrimSpace(logsDir)
 	if trimmed == "" {
-		return nil
+		return nil, errors.New("empty logsDir")
+	}
+	if maxBytes <= 0 {
+		maxBytes = daemonLogMaxBytes
 	}
 	if err := os.MkdirAll(trimmed, 0o700); err != nil {
-		return nil
+		return nil, err
 	}
-	logPath := filepath.Join(trimmed, "daemon.log")
-	if info, err := os.Lstat(logPath); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil
+	w := &rotatingLogWriter{
+		logsDir:  trimmed,
+		logPath:  filepath.Join(trimmed, "daemon.log"),
+		bakPath:  filepath.Join(trimmed, "daemon.log.1"),
+		maxBytes: maxBytes,
+	}
+	if err := w.openOrRotateLocked(); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+func (w *rotatingLogWriter) openOrRotateLocked() error {
+	if info, err := os.Lstat(w.logPath); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing non-regular or symlink log file: %s", w.logPath)
 		}
-		if info.Size() >= daemonLogMaxBytes {
-			backupPath := filepath.Join(trimmed, "daemon.log.1")
-			if bInfo, bErr := os.Lstat(backupPath); bErr != nil || bInfo.Mode()&os.ModeSymlink == 0 {
-				_ = os.Rename(logPath, backupPath)
+		if info.Size() >= w.maxBytes {
+			if bInfo, bErr := os.Lstat(w.bakPath); bErr == nil {
+				if bInfo.Mode()&os.ModeSymlink != 0 || !bInfo.Mode().IsRegular() {
+					return fmt.Errorf("refusing non-regular or symlink backup log file: %s", w.bakPath)
+				}
+			}
+			_ = os.Rename(w.logPath, w.bakPath)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	f, err := os.OpenFile(w.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
+	w.file = f
+	w.curSize = info.Size()
+	return nil
+}
+
+func (w *rotatingLogWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	cleaned := []byte(redact.SanitizeText(string(p)))
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.file == nil {
+		if err := w.openOrRotateLocked(); err != nil {
+			return 0, err
+		}
+	}
+	if w.curSize+int64(len(cleaned)) >= w.maxBytes && w.curSize > 0 {
+		_ = w.file.Close()
+		w.file = nil
+		if info, err := os.Lstat(w.logPath); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+			if bInfo, bErr := os.Lstat(w.bakPath); bErr != nil || (bInfo.Mode()&os.ModeSymlink == 0 && bInfo.Mode().IsRegular()) {
+				_ = os.Rename(w.logPath, w.bakPath)
 			}
 		}
+		if err := w.openOrRotateLocked(); err != nil {
+			return 0, err
+		}
 	}
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	n, err := w.file.Write(cleaned)
+	w.curSize += int64(n)
+	if err != nil {
+		return n, err
+	}
+	return len(p), nil
+}
+
+func (w *rotatingLogWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	return err
+}
+
+// setupDaemonFileLogger 将守护进程结构化日志同时输出到 stderr 与宿主机 LogsDir 下的 daemon.log（0600 权限、运行期滚动并拒绝符号链接）。
+func setupDaemonFileLogger(logsDir string, stderrW io.Writer) func() {
+	return setupDaemonFileLoggerWithLimit(logsDir, stderrW, daemonLogMaxBytes)
+}
+
+func setupDaemonFileLoggerWithLimit(logsDir string, stderrW io.Writer, maxBytes int64) func() {
+	rw, err := newRotatingLogWriter(logsDir, maxBytes)
 	if err != nil {
 		return nil
 	}
-	var out io.Writer = f
+	var out io.Writer = rw
 	if stderrW != nil && strings.TrimSpace(os.Getenv("VERDOR_DETACHED_FILE_LOG_ONLY")) != "1" {
-		out = io.MultiWriter(stderrW, f)
+		out = io.MultiWriter(stderrW, rw)
 	}
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	return func() {
 		slog.SetDefault(prev)
-		_ = f.Close()
+		_ = rw.Close()
 	}
 }
 

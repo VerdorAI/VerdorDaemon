@@ -775,7 +775,32 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if cfgServer == nil {
 		handler := config.NewConfigServiceHandler(r.deps.Config, r.deps.Store).
 			WithHubRelayHook(r.hubCtrl, r.deps.Ephemeral).
-			WithPlatformAIHook(platformRunner)
+			WithPlatformAIHook(platformRunner).
+			WithRuntimeMetadata(config.RuntimeLogMetadata{
+				DaemonID:      r.daemonID,
+				DaemonVersion: r.deps.DaemonVersion,
+				DaemonEpoch:   r.daemonEpoch,
+			}).
+			WithPluginLogsProvider(func(limit int) []config.DiagnosticPluginLog {
+				r.mu.RLock()
+				broker := r.pluginBroker
+				r.mu.RUnlock()
+				if broker == nil || broker.CallbackHub() == nil {
+					return nil
+				}
+				raw := broker.CallbackHub().RecentPluginLogs("", limit)
+				out := make([]config.DiagnosticPluginLog, 0, len(raw))
+				for _, item := range raw {
+					out = append(out, config.DiagnosticPluginLog{
+						PluginID:    item.PluginID,
+						Level:       item.Level,
+						Message:     item.Message,
+						Fields:      item.Fields,
+						TimestampMs: item.TimestampMs,
+					})
+				}
+				return out
+			})
 		var configNoticeRev atomic.Uint64
 		publishConfigChanged := func(scope string) {
 			if r.noticeBus != nil {
