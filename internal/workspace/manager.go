@@ -12,10 +12,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
+	"github.com/git-pkgs/gitignore"
 )
 
 var _ contracts.WorkspaceManager = (*Manager)(nil)
@@ -350,12 +352,17 @@ func (m *Manager) isProjectionDirPath(cleanedPath string) bool {
 	return false
 }
 
-// CompleteMention 在深度与条目数限制内遍历工作区可见文件，返回按匹配度排序的 @mention 候选路径。
+// CompleteMention 在深度与非忽略条目预算内以广度优先（BFS）遍历工作区可见文件，返回按匹配度排序的 @mention 候选路径。
 //
-// 当 limit 为 0 时默认返回 50 条，上限为 500 条；扫描过程中跳过常见依赖与构建产物目录，
-// 并忽略单个不可读条目以免中断整体补全。若 ctx 被取消则提前返回 ctx.Err()。
+// 当 limit 为 0 时默认返回 50 条，上限为 500 条；遍历通过 Go 1.26 os.OpenRoot 守住工作区物理边界，
+// 复用 .gitignore / .git/info/exclude 与内置噪声目录规则提前剪枝，对仓内合法软链目录保持与
+// [Manager.ListDirectory] 一致的可见性（同时阻断仓外逃逸与循环软链），并忽略单个不可读条目。
+// 若 ctx 被取消则提前返回 ctx.Err()。
 func (m *Manager) CompleteMention(ctx context.Context, workspaceRoot, query string, limit uint32) ([]*corev1.MentionCandidate, error) {
-	root, err := m.ValidateRoot(ctx, workspaceRoot)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rootPath, err := m.ValidateRoot(ctx, workspaceRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -366,75 +373,34 @@ func (m *Manager) CompleteMention(ctx context.Context, workspaceRoot, query stri
 		limit = maxMentionLimit
 	}
 
-	normQuery := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(query), "@"))
-	var (
-		candidates []*corev1.MentionCandidate
-		scanned    int
-	)
+	rootFS, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, workspacePathError(err)
+	}
+	defer rootFS.Close()
 
-	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	rootMatcher, err := m.directoryIgnoreMatcherCached(rootFS, ".")
+	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
-		if err != nil {
-			// 跳过单个不可读条目，避免阻塞其余工作区文件补全。
-			return nil
-		}
-		if path == root {
-			return nil
-		}
+		rootMatcher = gitignore.New("")
+	}
 
-		rel, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			return nil
-		}
-		slashRel := filepath.ToSlash(rel)
-		depth := strings.Count(slashRel, "/") + 1
-
-		name := d.Name()
-		if d.IsDir() {
-			if _, skip := skippedDirs[name]; skip {
-				return filepath.SkipDir
-			}
-			if depth > maxWalkDepth {
-				return filepath.SkipDir
-			}
-		} else if depth > maxWalkDepth {
-			return nil
-		}
-
-		scanned++
-		if scanned > maxWalkEntries {
-			return fs.SkipAll
-		}
-
-		score, matched := scoreMentionPath(slashRel, name, normQuery, d.IsDir())
-		if !matched {
-			return nil
-		}
-
-		kind := "file"
-		if d.IsDir() {
-			kind = "dir"
-		}
-		candidates = append(candidates, &corev1.MentionCandidate{
-			Path:  slashRel,
-			Kind:  kind,
-			Label: name,
-			Score: score,
-		})
-		return nil
-	})
-	if walkErr != nil && !errors.Is(walkErr, fs.SkipAll) {
-		return nil, walkErr
+	normQuery := normalizeMentionText(strings.TrimPrefix(strings.TrimSpace(query), "@"))
+	candidates, err := m.walkMentionBFS(ctx, rootFS, rootPath, rootMatcher, normQuery, maxWalkEntries)
+	if err != nil {
+		return nil, err
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].Score != candidates[j].Score {
 			return candidates[i].Score > candidates[j].Score
 		}
-		if len(candidates[i].Path) != len(candidates[j].Path) {
-			return len(candidates[i].Path) < len(candidates[j].Path)
+		ri := utf8.RuneCountInString(candidates[i].Path)
+		rj := utf8.RuneCountInString(candidates[j].Path)
+		if ri != rj {
+			return ri < rj
 		}
 		return candidates[i].Path < candidates[j].Path
 	})
@@ -443,6 +409,184 @@ func (m *Manager) CompleteMention(ctx context.Context, workspaceRoot, query stri
 		candidates = candidates[:limit]
 	}
 	return candidates, nil
+}
+
+type mentionBFSNode struct {
+	relDir           string
+	canonicalDir     string
+	depth            int
+	matcher          *gitignore.Matcher
+	symlinkAncestors []string
+}
+
+func (m *Manager) walkMentionBFS(
+	ctx context.Context,
+	rootFS *os.Root,
+	rootPath string,
+	rootMatcher *gitignore.Matcher,
+	normQuery string,
+	entryBudget int,
+) ([]*corev1.MentionCandidate, error) {
+	queue := []mentionBFSNode{{
+		relDir:       ".",
+		canonicalDir: rootPath,
+		depth:        0,
+		matcher:      rootMatcher,
+	}}
+	visitedSymlinkTargets := make(map[string]struct{})
+	var (
+		candidates []*corev1.MentionCandidate
+		scanned    int
+	)
+
+	for len(queue) > 0 && scanned < entryBudget {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		node := queue[0]
+		queue = queue[1:]
+
+		entries, err := readWorkspaceDirectory(rootFS, node.relDir)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			// 跳过单个不可读目录，避免阻塞其余工作区文件补全。
+			continue
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i].Name() < entries[j].Name()
+		})
+
+		entryDepth := node.depth + 1
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			name := entry.Name()
+			if !utf8.ValidString(name) {
+				continue
+			}
+
+			childRel := name
+			if node.relDir != "." {
+				childRel = node.relDir + "/" + name
+			}
+
+			info, lstatErr := rootFS.Lstat(childRel)
+			if lstatErr != nil {
+				continue
+			}
+
+			isSymlink := info.Mode()&os.ModeSymlink != 0
+			isDir := info.IsDir()
+			var childCanonical string
+			if isSymlink {
+				// 通过 os.Root.Stat 校验软链目标严格位于授权工作区根内，自动过滤悬空或越界逃逸软链（incidents/0001）。
+				targetInfo, statErr := rootFS.Stat(childRel)
+				if statErr != nil {
+					continue
+				}
+				isDir = targetInfo.IsDir()
+				if isDir {
+					realTarget, evalErr := filepath.EvalSymlinks(filepath.Join(node.canonicalDir, name))
+					if evalErr != nil || !utility.IsPathWithinBase(realTarget, rootPath) {
+						continue
+					}
+					childCanonical = realTarget
+				}
+			} else if isDir {
+				childCanonical = filepath.Join(node.canonicalDir, name)
+			}
+
+			if isMentionEntryIgnored(node.matcher, childRel, name, isDir) {
+				continue
+			}
+
+			scanned++
+			if scanned > entryBudget {
+				return candidates, nil
+			}
+
+			if score, matched := scoreMentionPath(childRel, name, normQuery, isDir); matched {
+				kind := "file"
+				if isDir {
+					kind = "dir"
+				}
+				candidates = append(candidates, &corev1.MentionCandidate{
+					Path:  childRel,
+					Kind:  kind,
+					Label: name,
+					Score: score,
+				})
+			}
+
+			if !isDir || entryDepth >= maxWalkDepth {
+				continue
+			}
+
+			nextAncestors := node.symlinkAncestors
+			if isSymlink {
+				if isSymlinkCycle(childCanonical, rootPath, node.canonicalDir, node.symlinkAncestors) {
+					continue
+				}
+				if _, seen := visitedSymlinkTargets[childCanonical]; seen {
+					continue
+				}
+				visitedSymlinkTargets[childCanonical] = struct{}{}
+				nextAncestors = append(append([]string(nil), node.symlinkAncestors...), node.canonicalDir, childCanonical)
+			}
+
+			childMatcher := node.matcher
+			if hasRegularGitignore(rootFS, childRel) {
+				if loaded, loadErr := m.directoryIgnoreMatcherCached(rootFS, childRel); loadErr == nil {
+					childMatcher = loaded
+				}
+			}
+
+			queue = append(queue, mentionBFSNode{
+				relDir:           childRel,
+				canonicalDir:     childCanonical,
+				depth:            entryDepth,
+				matcher:          childMatcher,
+				symlinkAncestors: nextAncestors,
+			})
+		}
+	}
+	return candidates, nil
+}
+
+func isMentionEntryIgnored(matcher *gitignore.Matcher, slashRel, name string, isDir bool) bool {
+	if name == ".git" {
+		return true
+	}
+	if isDir {
+		if _, skip := skippedDirs[name]; skip {
+			return true
+		}
+	}
+	return matcher != nil && matcher.MatchPath(slashRel, isDir)
+}
+
+func hasRegularGitignore(rootFS *os.Root, relDir string) bool {
+	giRel := path.Join(relDir, ".gitignore")
+	info, err := rootFS.Lstat(giRel)
+	return err == nil && info.Mode().IsRegular() && info.Size() <= maxIgnoreFileBytes
+}
+
+func isSymlinkCycle(targetReal, rootPath, currentCanonical string, symlinkAncestors []string) bool {
+	if targetReal == "" || targetReal == rootPath {
+		return true
+	}
+	if utility.IsPathWithinBase(currentCanonical, targetReal) {
+		return true
+	}
+	for _, anc := range symlinkAncestors {
+		if utility.IsPathWithinBase(anc, targetReal) || targetReal == anc {
+			return true
+		}
+	}
+	return false
 }
 
 // ListSkills 扫描用户级（~/.verdor/daemon/skills/）与项目级（<workspace>/.verdor/skills/）
@@ -513,10 +657,10 @@ func (m *Manager) ListSkills(ctx context.Context, workspaceRoot string) ([]*core
 
 // 路径遍历与 @mention 补全的资源上限常量。
 const (
-	defaultMentionLimit = 50    // 未显式指定 limit 时的默认返回候选数
-	maxMentionLimit     = 500   // 单次 @mention 补全允许返回的最大候选数
-	maxWalkDepth        = 12    // 工作区目录树的最大遍历深度
-	maxWalkEntries      = 20000 // 单次遍历允许扫描的最大文件系统条目数
+	defaultMentionLimit = 50     // 未显式指定 limit 时的默认返回候选数
+	maxMentionLimit     = 500    // 单次 @mention 补全允许返回的最大候选数
+	maxWalkDepth        = 12     // 工作区目录树的最大遍历深度
+	maxWalkEntries      = 100000 // 单次广度优先遍历允许扫描的最大非忽略条目数（BUG 0173）
 )
 
 // skippedDirs 列出在 @mention 遍历时直接剪枝的高噪声依赖与构建输出目录。
@@ -538,6 +682,10 @@ var skippedDirs = map[string]struct{}{
 	".cache":       {},
 }
 
+func normalizeMentionText(s string) string {
+	return strings.ToLower(strings.ReplaceAll(s, "\\", "/"))
+}
+
 func scoreMentionPath(slashRel, baseName, normQuery string, isDir bool) (float64, bool) {
 	if normQuery == "" {
 		depth := strings.Count(slashRel, "/")
@@ -551,20 +699,23 @@ func scoreMentionPath(slashRel, baseName, normQuery string, isDir bool) (float64
 		return score, true
 	}
 
-	lowRel := strings.ToLower(slashRel)
-	lowBase := strings.ToLower(baseName)
+	lowRel := normalizeMentionText(slashRel)
+	lowBase := normalizeMentionText(baseName)
+	queryRunes := utf8.RuneCountInString(normQuery)
 
 	switch {
 	case lowBase == normQuery || lowRel == normQuery:
 		return 100.0, true
 	case strings.HasPrefix(lowBase, normQuery):
-		return 90.0 - float64(len(lowBase)-len(normQuery))*0.05, true
+		return 90.0 - float64(utf8.RuneCountInString(lowBase)-queryRunes)*0.05, true
 	case strings.HasPrefix(lowRel, normQuery):
-		return 82.0 - float64(len(lowRel)-len(normQuery))*0.02, true
+		return 82.0 - float64(utf8.RuneCountInString(lowRel)-queryRunes)*0.02, true
 	case strings.Contains(lowBase, normQuery):
-		return 72.0 - float64(strings.Index(lowBase, normQuery))*0.1, true
+		idx := utf8.RuneCountInString(lowBase[:strings.Index(lowBase, normQuery)])
+		return 72.0 - float64(idx)*0.1, true
 	case strings.Contains(lowRel, normQuery):
-		return 60.0 - float64(strings.Index(lowRel, normQuery))*0.05, true
+		idx := utf8.RuneCountInString(lowRel[:strings.Index(lowRel, normQuery)])
+		return 60.0 - float64(idx)*0.05, true
 	default:
 		if s, ok := fuzzySubsequenceScore(lowRel, normQuery); ok {
 			return s, true
@@ -574,14 +725,19 @@ func scoreMentionPath(slashRel, baseName, normQuery string, isDir bool) (float64
 }
 
 func fuzzySubsequenceScore(text, pattern string) (float64, bool) {
+	textRunes := []rune(text)
+	patternRunes := []rune(pattern)
+	if len(patternRunes) == 0 {
+		return 35.0, true
+	}
 	ti := 0
 	consecutive := 0
 	maxConsecutive := 0
 	firstMatch := -1
-	for pi := 0; pi < len(pattern); pi++ {
+	for pi := 0; pi < len(patternRunes); pi++ {
 		found := false
-		for ti < len(text) {
-			if text[ti] == pattern[pi] {
+		for ti < len(textRunes) {
+			if textRunes[ti] == patternRunes[pi] {
 				if firstMatch == -1 {
 					firstMatch = ti
 				}
@@ -600,7 +756,7 @@ func fuzzySubsequenceScore(text, pattern string) (float64, bool) {
 			return 0, false
 		}
 	}
-	score := 35.0 + float64(maxConsecutive)*2.5 - float64(firstMatch)*0.1 - float64(len(text)-len(pattern))*0.05
+	score := 35.0 + float64(maxConsecutive)*2.5 - float64(firstMatch)*0.1 - float64(len(textRunes)-len(patternRunes))*0.05
 	if score < 5.0 {
 		score = 5.0
 	}
