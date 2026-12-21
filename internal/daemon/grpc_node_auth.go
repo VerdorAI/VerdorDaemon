@@ -31,7 +31,7 @@ func (s *NodeServer) StartHarnessAuth(req *corev1.StartHarnessAuthRequest, strea
 			frame.AccountId = aid
 		}
 		if err := stream.Send(frame); err != nil {
-			return err
+			return normalizeStreamError(stream.Context(), err)
 		}
 		if frame != nil &&
 			(frame.GetStage() == corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_COMPLETED || frame.GetCompleted()) {
@@ -48,13 +48,13 @@ func (s *NodeServer) StartHarnessAuth(req *corev1.StartHarnessAuthRequest, strea
 		return nil
 	}
 	if acctAuth, ok := s.harnesses.(contracts.HarnessAccountAuthProvider); ok {
-		return acctAuth.StartHarnessAccountAuth(stream.Context(), pid, aid, req.GetMethodId(), onFrame)
+		return normalizeStreamError(stream.Context(), acctAuth.StartHarnessAccountAuth(stream.Context(), pid, aid, req.GetMethodId(), onFrame))
 	}
 	authProv, ok := s.harnesses.(contracts.HarnessAuthProvider)
 	if !ok {
 		return status.Error(codes.Unimplemented, "harness authentication coordinator is not configured")
 	}
-	return authProv.StartHarnessAuth(stream.Context(), pid, req.GetMethodId(), onFrame)
+	return normalizeStreamError(stream.Context(), authProv.StartHarnessAuth(stream.Context(), pid, req.GetMethodId(), onFrame))
 }
 
 // LogoutHarness 调用指定外部引擎的标准协议注销能力（若支持）并排空对应复用连接池。

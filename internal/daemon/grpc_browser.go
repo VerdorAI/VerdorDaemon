@@ -32,7 +32,7 @@ func (s *BrowserServer) AttachBrowserClient(stream corev1.BrowserService_AttachB
 		return status.Error(codes.Unavailable, "browser bridge hub unavailable")
 	}
 	if err := s.hub.AttachStream(stream); err != nil {
-		return mapBrowserGRPCError(err)
+		return mapBrowserGRPCError(normalizeStreamError(stream.Context(), err))
 	}
 	return nil
 }

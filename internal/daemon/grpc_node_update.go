@@ -176,7 +176,7 @@ func (s *NodeServer) UpdateDaemon(req *corev1.UpdateDaemonRequest, stream corev1
 		CurrentVersion:  s.daemonVersion,
 		Message:         fmt.Sprintf("checking updates on %s channel", channel),
 	}); err != nil {
-		return err
+		return normalizeStreamError(ctx, err)
 	}
 
 	checked, err := updater.CheckUpdate(ctx, updater.Options{
@@ -242,7 +242,7 @@ func (s *NodeServer) UpdateDaemon(req *corev1.UpdateDaemonRequest, stream corev1
 		TargetVersion:   targetVersion,
 		Message:         fmt.Sprintf("downloading daemon %s", targetVersion),
 	}); err != nil {
-		return err
+		return normalizeStreamError(ctx, err)
 	}
 	s.publishUpdateNotice(
 		corev1.DaemonUpdateStage_DAEMON_UPDATE_STAGE_DOWNLOADING,
@@ -296,18 +296,21 @@ func (s *NodeServer) UpdateDaemon(req *corev1.UpdateDaemonRequest, stream corev1
 		},
 	)
 	if streamSendErr != nil {
-		return streamSendErr
+		return normalizeStreamError(ctx, streamSendErr)
 	}
 	if dlErr != nil {
+		if ctx.Err() != nil {
+			return mapDomainError(ctx.Err())
+		}
 		failMsg := fmt.Sprintf("download daemon binary failed: %v", dlErr)
 		publishTerminalNotice(corev1.DaemonUpdateStage_DAEMON_UPDATE_STAGE_FAILED, failMsg)
-		return stream.Send(&corev1.UpdateDaemonResponse{
+		return normalizeStreamError(ctx, stream.Send(&corev1.UpdateDaemonResponse{
 			Stage:          corev1.DaemonUpdateStage_DAEMON_UPDATE_STAGE_FAILED,
 			CurrentVersion: s.daemonVersion,
 			TargetVersion:  targetVersion,
 			ErrorCode:      UpdateErrDownloadFailed,
 			Message:        failMsg,
-		})
+		}))
 	}
 
 	// 8. VERIFYING：强制校验 SHA-256 与内置 Ed25519 公钥签名，严禁静默跳过。
@@ -318,7 +321,7 @@ func (s *NodeServer) UpdateDaemon(req *corev1.UpdateDaemonRequest, stream corev1
 		TargetVersion:   targetVersion,
 		Message:         fmt.Sprintf("verifying SHA-256 and Ed25519 signature for %s", targetVersion),
 	}); err != nil {
-		return err
+		return normalizeStreamError(ctx, err)
 	}
 
 	pubKey, pubErr := updater.ResolvePublicKey(s.updateOps.PublicKeyBase64)
@@ -371,7 +374,7 @@ func (s *NodeServer) UpdateDaemon(req *corev1.UpdateDaemonRequest, stream corev1
 		TargetVersion:   targetVersion,
 		Message:         fmt.Sprintf("staging verified binary for %s", targetVersion),
 	}); err != nil {
-		return err
+		return normalizeStreamError(ctx, err)
 	}
 
 	targetBinary, err := s.resolveTargetBinary(install)
@@ -436,7 +439,7 @@ func (s *NodeServer) UpdateDaemon(req *corev1.UpdateDaemonRequest, stream corev1
 		RestartScheduled: true,
 		Message:          restartMsg,
 	}); err != nil {
-		return err
+		return normalizeStreamError(ctx, err)
 	}
 	publishTerminalNotice(corev1.DaemonUpdateStage_DAEMON_UPDATE_STAGE_RESTARTING, restartMsg)
 

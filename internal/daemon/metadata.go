@@ -138,6 +138,9 @@ func isCanceledRPCError(err error) bool {
 
 // normalizeStreamError 将流式 RPC 退出或发送阶段的上下文取消/超时错误规范为标准 gRPC 状态错误，
 // 避免裸 context.Canceled / context.DeadlineExceeded 被 gRPC 误编为 codes.Unknown。
+//
+// 判定顺序不可调换：先保留已实现 gRPC Status 的框架级真实错误（如 codes.Internal 序列化错误），
+// 仅在底层返回非 Status 传输错误且流上下文已取消/超时时才归一为对应上下文状态码。
 func normalizeStreamError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil

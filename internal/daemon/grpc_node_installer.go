@@ -43,16 +43,16 @@ func (s *NodeServer) InstallHarness(req *corev1.InstallHarnessRequest, stream co
 	if !ok {
 		return status.Error(codes.Unimplemented, "harness managed installer is not configured")
 	}
-	return inst.InstallHarness(ctx, req, func(frame *corev1.InstallHarnessResponse) error {
+	return normalizeStreamError(ctx, inst.InstallHarness(ctx, req, func(frame *corev1.InstallHarnessResponse) error {
 		if err := stream.Send(frame); err != nil {
-			return err
+			return normalizeStreamError(ctx, err)
 		}
 		if s.noticeBus != nil && frame != nil &&
 			frame.GetStage() == corev1.HarnessInstallStage_HARNESS_INSTALL_STAGE_READY {
 			s.noticeBus.PublishHarnessCatalogChanged(pid, "installed")
 		}
 		return nil
-	})
+	}))
 }
 
 // UninstallHarness 校验远程访问守卫后卸载指定助手的幽篁托管目录（绝不触碰系统 PATH）。

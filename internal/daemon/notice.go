@@ -462,7 +462,7 @@ func (b *NoticeBus) WatchNotices(req *corev1.WatchNoticesRequest, stream corev1.
 			},
 		},
 	}); err != nil {
-		return err
+		return normalizeStreamError(stream.Context(), err)
 	}
 
 	// BUG 0109: 当历史缓冲截断或 daemon_epoch 变化时显式下发 NoticeGapEvent 触发客户端全量域刷新。
