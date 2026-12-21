@@ -120,7 +120,7 @@ func (s *SessionServer) SendSessionCommand(ctx context.Context, req *corev1.Send
 			"session_id", req.GetSessionId(),
 			"command", sessionCommandKindName(req),
 			"code", status.Code(err).String(),
-			"error", err,
+			"error", sanitizeLogError(err),
 		)
 	}
 	return resp, err

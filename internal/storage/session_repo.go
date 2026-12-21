@@ -238,12 +238,13 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 	return out, uint32(total), nil
 }
 
-// ListSessionsWithActiveTurn 精准检索库内仍残留非空 active_turn_id 的会话记录（含子会话与已归档会话），
-// 供守护进程启动阶段立即收敛上次退出遗留的陈旧运行态（BUG 0181）。
+// ListSessionsWithActiveTurn 精准检索库内未归档且仍残留非空 active_turn_id 的会话记录（含子会话），
+// 供持有排他锁的常驻守护进程启动阶段立即收敛上次退出遗留的陈旧运行态（BUG 0181）；
+// 严格排除 archived_unix_ms > 0 的已归档会话，避免推高 latest_seq 破坏归档快照 FrozenLatestSeq 校验。
 func (s *SQLiteStore) ListSessionsWithActiveTurn(ctx context.Context) ([]*contracts.SessionRecord, error) {
 	rows, err := s.sqlDB.QueryContext(
 		ctx,
-		selectSessionColumns+` FROM sessions WHERE active_turn_id != '' ORDER BY updated_unix_ms DESC, session_id ASC`,
+		selectSessionColumns+` FROM sessions WHERE active_turn_id != '' AND archived_unix_ms = 0 ORDER BY updated_unix_ms DESC, session_id ASC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions with active turn: %w", err)

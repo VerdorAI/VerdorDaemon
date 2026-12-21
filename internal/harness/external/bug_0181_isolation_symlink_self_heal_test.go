@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ func TestBug0181_AntigravityIsolationSelfHealsAtomicTokenOverwrite(t *testing.T)
 	dstToken := filepath.Join(profileDir, "antigravity-cli", "antigravity-oauth-token")
 	mustMkdirAll(t, filepath.Dir(dstToken))
 
-	// 场景 1：隔离目录中的普通文件较旧（类似 11:05 隔离区刷新后，宿主机 12:00 又刷新了更新令牌）。
+	// 场景 1：隔离目录中的普通文件较旧，自愈重链并保留宿主机更新令牌。
 	mustWriteFile(t, dstToken, `{"access_token":"stale-isolated"}`)
 	older := time.Now().Add(-10 * time.Minute)
 	newer := time.Now().Add(-1 * time.Minute)
@@ -56,7 +57,7 @@ func TestBug0181_AntigravityIsolationSelfHealsAtomicTokenOverwrite(t *testing.T)
 		t.Fatalf("host newer token must be preserved: data=%q err=%v", string(data), err)
 	}
 
-	// 场景 2：隔离目录中的普通文件更新（CLI 刚在隔离目录原子刷新了最新 refresh token），须先安全回写宿主机再重建软链。
+	// 场景 2：隔离目录中的普通文件更新（CLI 刚原子刷新最新 refresh token），须先安全回写宿主机再原子重建软链。
 	if err := os.Remove(dstToken); err != nil {
 		t.Fatalf("remove symlink: %v", err)
 	}
@@ -77,17 +78,86 @@ func TestBug0181_AntigravityIsolationSelfHealsAtomicTokenOverwrite(t *testing.T)
 	if data, err := os.ReadFile(hostToken); err != nil || string(data) != `{"access_token":"fresh-from-agy"}` {
 		t.Fatalf("expected newer isolated token synced back to host, got %q err=%v", string(data), err)
 	}
-	if hst, err := os.Stat(hostToken); err != nil || hst.Mode().Perm() != 0o600 {
-		t.Fatalf("expected synced host token perm 0600, got %v err=%v", hst.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		if hst, err := os.Stat(hostToken); err != nil || hst.Mode().Perm() != 0o600 {
+			t.Fatalf("expected synced host token perm 0600, got %v err=%v", hst.Mode().Perm(), err)
+		}
 	}
 	if st, err := os.Lstat(dstToken); err != nil || st.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("expected dstToken restored to symlink, st=%v err=%v", st, err)
 	}
 
-	// 场景 3：若目标位置被真实目录占据，严禁删除目录且必须返回 ErrIsolationProfileConflict。
+	// 场景 3：截断损坏的半写 JSON 绝不可污染宿主机完好原件，应直接重链回宿主机。
 	if err := os.Remove(dstToken); err != nil {
 		t.Fatalf("remove symlink: %v", err)
 	}
+	mustWriteFile(t, dstToken, `{"access_token":`)
+	evenFresher := time.Now().Add(5 * time.Minute)
+	_ = os.Chtimes(dstToken, evenFresher, evenFresher)
+	if _, err := builder.BuildAntigravityProfile(external.AntigravityProfileOptions{
+		IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
+		Protocol:      "acp",
+		Probe:         probe,
+		RequireAuth:   true,
+	}); err != nil {
+		t.Fatalf("BuildAntigravityProfile(truncated json): %v", err)
+	}
+	if data, err := os.ReadFile(hostToken); err != nil || string(data) != `{"access_token":"fresh-from-agy"}` {
+		t.Fatalf("truncated JSON must NOT overwrite valid host token, got %q err=%v", string(data), err)
+	}
+
+	// 场景 4：非 OAuth 状态文件（jetski_state.pbtxt）严禁反向覆盖宿主机，仅重建软链。
+	hostJetski := filepath.Join(hostGemini, "antigravity-cli", "jetski_state.pbtxt")
+	dstJetski := filepath.Join(profileDir, "antigravity-cli", "jetski_state.pbtxt")
+	mustWriteFile(t, hostJetski, "host_state: true\n")
+	_ = os.Remove(dstJetski)
+	mustWriteFile(t, dstJetski, "isolated_state: overwritten\n")
+	_ = os.Chtimes(dstJetski, evenFresher, evenFresher)
+	if _, err := builder.BuildAntigravityProfile(external.AntigravityProfileOptions{
+		IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
+		Protocol:      "acp",
+		Probe:         probe,
+		RequireAuth:   true,
+	}); err != nil {
+		t.Fatalf("BuildAntigravityProfile(jetski state): %v", err)
+	}
+	if data, err := os.ReadFile(hostJetski); err != nil || string(data) != "host_state: true\n" {
+		t.Fatalf("non-token state file must NOT overwrite host: got %q err=%v", string(data), err)
+	}
+
+	// 场景 5：若宿主机目录只读导致回写失败，严禁删除隔离目录中唯一更新的刷新令牌。
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		hostCliDir := filepath.Dir(hostToken)
+		_ = os.Remove(dstToken)
+		mustWriteFile(t, dstToken, `{"access_token":"only-valid-rotated-token"}`)
+		superFresh := time.Now().Add(10 * time.Minute)
+		_ = os.Chtimes(dstToken, superFresh, superFresh)
+		if err := os.Chmod(hostCliDir, 0o500); err != nil {
+			t.Fatalf("chmod readonly: %v", err)
+		}
+		defer func() { _ = os.Chmod(hostCliDir, 0o700) }()
+
+		if _, err := builder.BuildAntigravityProfile(external.AntigravityProfileOptions{
+			IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
+			Protocol:      "acp",
+			Probe:         probe,
+			RequireAuth:   true,
+		}); err != nil {
+			t.Fatalf("BuildAntigravityProfile(readonly host): %v", err)
+		}
+		// 唯一有效刷新令牌必须保留为原文件未被删除！
+		stAfter, lErr := os.Lstat(dstToken)
+		if lErr != nil || stAfter.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("newer isolated token must be preserved when host sync-back fails, st=%v err=%v", stAfter, lErr)
+		}
+		if data, err := os.ReadFile(dstToken); err != nil || string(data) != `{"access_token":"only-valid-rotated-token"}` {
+			t.Fatalf("preserved token content corrupted: %q err=%v", string(data), err)
+		}
+		_ = os.Chmod(hostCliDir, 0o700)
+	}
+
+	// 场景 6：若目标位置被真实目录占据，严禁删除目录且必须返回 ErrIsolationProfileConflict。
+	_ = os.Remove(dstToken)
 	mustMkdirAll(t, dstToken)
 	mustWriteFile(t, filepath.Join(dstToken, "keep.txt"), "do-not-delete")
 	_, conflictErr := builder.BuildAntigravityProfile(external.AntigravityProfileOptions{
@@ -104,12 +174,12 @@ func TestBug0181_AntigravityIsolationSelfHealsAtomicTokenOverwrite(t *testing.T)
 	}
 }
 
-func TestBug0181_CodexAndPiIsolationSelfHealRegularAuthOverwrite(t *testing.T) {
+func TestBug0181_CodexAndPiIsolationSelfHealAndBoundaryGuards(t *testing.T) {
 	homeDir := t.TempDir()
 	stateDir := filepath.Join(homeDir, ".verdor", "daemon", "hosts", "h181b", "state")
 	builder := external.NewIsolationProfileBuilder(homeDir, stateDir)
 
-	// Codex auth.json 被普通文件占据时自愈。
+	// 1. Codex auth.json 被普通文件占据时自愈并回写更新令牌。
 	hostCodexAuth := filepath.Join(homeDir, ".codex", "auth.json")
 	mustMkdirAll(t, filepath.Dir(hostCodexAuth))
 	mustWriteFile(t, hostCodexAuth, `{"token":"codex-old"}`)
@@ -136,16 +206,22 @@ func TestBug0181_CodexAndPiIsolationSelfHealRegularAuthOverwrite(t *testing.T) {
 		t.Fatalf("expected newer codex auth synced to host, got %q err=%v", string(data), err)
 	}
 
-	// Pi auth.json 被普通文件占据时自愈。
-	hostPiAuth := filepath.Join(homeDir, ".pi", "agent", "auth.json")
-	mustMkdirAll(t, filepath.Dir(hostPiAuth))
+	// 2. Pi auth.json 自愈，且 models.json 严禁反向覆盖宿主机用户手写配置。
+	hostPiDir := filepath.Join(homeDir, ".pi", "agent")
+	hostPiAuth := filepath.Join(hostPiDir, "auth.json")
+	hostPiModels := filepath.Join(hostPiDir, "models.json")
+	mustMkdirAll(t, hostPiDir)
 	mustWriteFile(t, hostPiAuth, `{"openai":{"key":"host"}}`)
+	mustWriteFile(t, hostPiModels, `{"providers":{"custom":{"models":["m1"]}}}`)
 	piProfileDir := builder.PiProfileDir()
 	dstPiAuth := filepath.Join(piProfileDir, "auth.json")
+	dstPiModels := filepath.Join(piProfileDir, "models.json")
 	mustMkdirAll(t, piProfileDir)
 	mustWriteFile(t, dstPiAuth, `{"openai":{"key":"stale"}}`)
+	mustWriteFile(t, dstPiModels, `{"providers":{"tampered":{"models":["bad"]}}}`)
 	past := time.Now().Add(-5 * time.Minute)
 	_ = os.Chtimes(dstPiAuth, past, past)
+	_ = os.Chtimes(dstPiModels, future, future)
 
 	piProf, err := builder.BuildPiProfile(external.PiProfileOptions{
 		IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
@@ -160,7 +236,29 @@ func TestBug0181_CodexAndPiIsolationSelfHealRegularAuthOverwrite(t *testing.T) {
 	if st, err := os.Lstat(dstPiAuth); err != nil || st.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("expected pi auth.json restored to symlink, st=%v err=%v", st, err)
 	}
-	if data, err := os.ReadFile(hostPiAuth); err != nil || string(data) != `{"openai":{"key":"host"}}` {
-		t.Fatalf("expected host pi auth preserved, got %q err=%v", string(data), err)
+	if data, err := os.ReadFile(hostPiModels); err != nil || string(data) != `{"providers":{"custom":{"models":["m1"]}}}` {
+		t.Fatalf("pi models.json must NEVER be overwritten from isolated dir, got %q err=%v", string(data), err)
+	}
+
+	// 3. 宿主机父目录为符号链接（越出 homeDir）时，拒绝回写宿主机（incidents/0007）。
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "auth.json")
+	mustWriteFile(t, outsideFile, `{"token":"outside-keep"}`)
+	homeEsc := t.TempDir()
+	stateEsc := filepath.Join(homeEsc, ".verdor", "state")
+	mustSymlink(t, outsideDir, filepath.Join(homeEsc, ".codex"))
+	escBuilder := external.NewIsolationProfileBuilder(homeEsc, stateEsc)
+	escDst := filepath.Join(escBuilder.CodexProfileDir(), "auth.json")
+	mustMkdirAll(t, escBuilder.CodexProfileDir())
+	mustWriteFile(t, escDst, `{"token":"should-not-escape"}`)
+	_ = os.Chtimes(escDst, future, future)
+
+	if _, err := escBuilder.BuildCodexProfile(external.CodexProfileOptions{
+		IsolationMode: contracts.HarnessIsolationModeVerdorManaged,
+	}); err != nil {
+		t.Fatalf("BuildCodexProfile(symlink host parent): %v", err)
+	}
+	if data, err := os.ReadFile(outsideFile); err != nil || string(data) != `{"token":"outside-keep"}` {
+		t.Fatalf("symlink parent outside homeDir was unlawfully overwritten: %q err=%v", string(data), err)
 	}
 }

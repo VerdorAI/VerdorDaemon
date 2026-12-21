@@ -2,6 +2,7 @@ package external
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -310,6 +311,14 @@ func warmupACPWithPool(
 
 func classifyWarmupOpenError(kind corev1.HarnessKind, err error) *contracts.WarmupResult {
 	msg := strings.TrimSpace(err.Error())
+	if errors.Is(err, contracts.ErrIsolationProfileConflict) {
+		return &contracts.WarmupResult{
+			HarnessKind:  kind,
+			Ready:        false,
+			AuthRequired: false,
+			ErrorMessage: msg,
+		}
+	}
 	lower := strings.ToLower(msg)
 	authRequired := strings.Contains(lower, "auth") ||
 		strings.Contains(lower, "login") ||

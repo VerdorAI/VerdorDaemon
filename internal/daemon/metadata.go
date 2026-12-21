@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"regexp"
+	"strings"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -155,4 +157,28 @@ func normalizeStreamError(ctx context.Context, err error) error {
 		return mapDomainError(ctx.Err())
 	}
 	return err
+}
+
+var (
+	logBearerSecretRe = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	logKeyValueSecretRe = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization)\s*[=:]\s*["']?)[^\s"',;&]+`)
+	logPrefixSecretRe = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{12,}|vhub_[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{16,})`)
+)
+
+// sanitizeLogError 对写入守护进程日志的错误摘要执行凭据掩码与长度截断，防止底层 CLI 回显泄露敏感令牌。
+func sanitizeLogError(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := err.Error()
+	s = logBearerSecretRe.ReplaceAllString(s, "${1}[REDACTED]")
+	s = logKeyValueSecretRe.ReplaceAllString(s, "${1}[REDACTED]")
+	s = logPrefixSecretRe.ReplaceAllString(s, "[REDACTED]")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	const maxLogErrBytes = 512
+	if len(s) > maxLogErrBytes {
+		s = s[:maxLogErrBytes] + "...(truncated)"
+	}
+	return s
 }

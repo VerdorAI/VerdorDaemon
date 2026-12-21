@@ -212,7 +212,7 @@ func (b *IsolationProfileBuilder) BuildPiProfile(opts PiProfileOptions) (*PiIsol
 		if err := pruneStaleSymlinksInDir(profileDir, piWhitelistSet); err != nil {
 			return nil, fmt.Errorf("prune stale symlinks in %q: %w", profileDir, err)
 		}
-		linked, fileHasAuth, err := syncPiAuthSymlinks(hostPiAgentDir, profileDir)
+		linked, fileHasAuth, err := syncPiAuthSymlinks(b.homeDir, hostPiAgentDir, profileDir)
 		if err != nil {
 			return nil, err
 		}
@@ -395,7 +395,7 @@ func isFlagRightBoundary(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ',' || b == '=' || b == ']' || b == ')'
 }
 
-func syncPiAuthSymlinks(hostPiAgentDir, profileDir string) (linked []string, hasAuth bool, err error) {
+func syncPiAuthSymlinks(hostHomeDir, hostPiAgentDir, profileDir string) (linked []string, hasAuth bool, err error) {
 	if strings.TrimSpace(hostPiAgentDir) == "" {
 		return nil, false, nil
 	}
@@ -418,8 +418,15 @@ func syncPiAuthSymlinks(hostPiAgentDir, profileDir string) (linked []string, has
 			return nil, false, serr
 		}
 		var linkErr error
-		if srcInfo.Mode()&os.ModeSymlink == 0 && srcInfo.Mode().IsRegular() {
-			linkErr = ensureAuthFileSymlinkWithSelfHeal(profileDir, src, dst)
+		if !srcInfo.IsDir() {
+			// 仅 auth.json 允许回写宿主机；用户手写的 models.json / models-store.json 严禁反向覆盖宿主机（BUG 0181）。
+			linkErr = ensureAuthFileSymlinkWithSelfHeal(authSymlinkHealOptions{
+				profileDir:        profileDir,
+				hostRootDir:       hostHomeDir,
+				src:               src,
+				dst:               dst,
+				allowHostSyncBack: name == "auth.json",
+			})
 		} else {
 			linkErr = ensureSingleLayerSymlink(src, dst)
 		}

@@ -113,6 +113,7 @@ type CorePoolConfig struct {
 	HeartbeatInterval       time.Duration                        // 会话流与通知流心跳间隔；小于等于 0 时采用各组件默认值
 	SubscriberBufSize       int                                  // 会话订阅者有界发送队列容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
 	ReapInterval            time.Duration                        // 后台闲置休眠与冷 Actor 巡检周期；小于等于 0 时采用默认 30s
+	SkipStartupRecovery     bool                                 // 为 true 时跳过启动期全库崩溃收敛（专供未持 daemon.lock 的 --ephemeral 边车节点，避免误杀常驻守护进程活回合）
 }
 
 // DaemonCorePool 是 VerdorDaemon 多会话运行时的核心总控池。
@@ -286,10 +287,12 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if pool.purgeWorker != nil {
 		pool.purgeWorker.Start(reapCtx)
 	}
-	// 启动时扫描并按四大崩溃点规则收敛遗留的未终结跨渠道接续操作（design/0050 §4.1），
-	// 随后立即巡检收敛上次非正常退出残留的陈旧 ActiveTurnID，避免延迟到后续切会话时突兀误报（BUG 0181）。
-	pool.recoverOpenContinuationsOnStartup(reapCtx)
-	pool.reconcileStaleActiveTurnsOnStartup(reapCtx)
+	// 仅持有宿主机排他 daemon.lock 的常驻实例才执行全库启动期崩溃收敛，
+	// 严禁 --ephemeral 共享库边车节点误杀常驻 Daemon 正在运行的活回合与在途接续（BUG 0181）。
+	if !cfg.SkipStartupRecovery {
+		pool.recoverOpenContinuationsOnStartup(reapCtx)
+		pool.reconcileStaleActiveTurnsOnStartup(reapCtx)
+	}
 	pool.archiveDoneCh = make(chan struct{})
 	go pool.archiveMaintenanceLoop(reapCtx)
 	go pool.reapIdleLoop()
@@ -1151,14 +1154,14 @@ func (p *DaemonCorePool) reconcileStaleActiveTurnsOnStartup(ctx context.Context)
 	} else {
 		list, _, err := p.store.ListSessionsFiltered(recCtx, contracts.ListSessionsFilter{
 			IncludeSubsessions: true,
-			ArchiveFilter:      corev1.SessionArchiveFilter_SESSION_ARCHIVE_FILTER_INCLUDE,
+			ArchiveFilter:      corev1.SessionArchiveFilter_SESSION_ARCHIVE_FILTER_EXCLUDE,
 		})
 		if err != nil {
-			slog.Warn("startup active turn reconciliation fallback list failed", "error", err)
+			slog.Warn("startup active turn reconciliation fallback list failed", "error", sanitizeLogError(err))
 			return
 		}
 		for _, rec := range list {
-			if rec != nil && strings.TrimSpace(rec.ActiveTurnID) != "" {
+			if rec != nil && rec.ArchivedUnixMs == 0 && strings.TrimSpace(rec.ActiveTurnID) != "" {
 				stale = append(stale, rec)
 			}
 		}
@@ -1169,14 +1172,14 @@ func (p *DaemonCorePool) reconcileStaleActiveTurnsOnStartup(ctx context.Context)
 
 	settled := 0
 	for _, rec := range stale {
-		if rec == nil || strings.TrimSpace(rec.ActiveTurnID) == "" {
+		if rec == nil || rec.ArchivedUnixMs != 0 || strings.TrimSpace(rec.ActiveTurnID) == "" {
 			continue
 		}
 		contReadOnly, _, contErr := p.inspectAndRecoverSessionContinuation(recCtx, rec.SessionID)
 		if contErr != nil {
 			slog.Warn("skip startup active turn reconciliation due to continuation check error",
 				"session_id", rec.SessionID,
-				"error", contErr,
+				"error", sanitizeLogError(contErr),
 			)
 			continue
 		}
@@ -1186,7 +1189,7 @@ func (p *DaemonCorePool) reconcileStaleActiveTurnsOnStartup(ctx context.Context)
 		if err := p.settleInterruptedActiveTurn(recCtx, rec, "daemon_restarted_interrupted"); err != nil {
 			slog.Warn("failed to reconcile stale active turn on daemon startup",
 				"session_id", rec.SessionID,
-				"error", err,
+				"error", sanitizeLogError(err),
 			)
 			continue
 		}
@@ -1197,7 +1200,8 @@ func (p *DaemonCorePool) reconcileStaleActiveTurnsOnStartup(ctx context.Context)
 	}
 }
 
-// settleInterruptedActiveTurn 将残留的非空 ActiveTurnID 原子落盘结算为 TURN_STATUS_FAILED 并同步更新 rec 内存字段。
+// settleInterruptedActiveTurn 将残留的非空 ActiveTurnID 原子落盘结算为 TURN_STATUS_FAILED，
+// 同步收敛子会话运行态与悬挂待审批单并更新 rec 内存字段。
 func (p *DaemonCorePool) settleInterruptedActiveTurn(ctx context.Context, rec *contracts.SessionRecord, reason string) error {
 	if p == nil || p.store == nil || rec == nil || strings.TrimSpace(rec.ActiveTurnID) == "" {
 		return nil
@@ -1239,6 +1243,29 @@ func (p *DaemonCorePool) settleInterruptedActiveTurn(ctx context.Context, rec *c
 	rec.ActiveTurnID = ""
 	rec.TurnStatus = failedStatus
 	rec.UpdatedUnixMs = nowMs
+
+	if (rec.ParentSessionID != "" || rec.SubSessionDepth > 0) &&
+		(rec.SubSessionState == contracts.SubSessionStateRunning || rec.SubSessionState == contracts.SubSessionStateWaitingApproval) {
+		_ = p.store.UpdateSessionSubSessionState(ctx, rec.SessionID, contracts.SubSessionStateFailed)
+		rec.SubSessionState = contracts.SubSessionStateFailed
+	}
+	if pending, pErr := p.store.ListPendingApprovals(ctx, rec.SessionID); pErr == nil {
+		for _, ap := range pending {
+			if ap == nil {
+				continue
+			}
+			_, _, _ = p.store.ResolveApproval(
+				ctx,
+				ap.ApprovalID,
+				contracts.ApprovalDecision{
+					Kind:   corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_DENY,
+					Reason: "daemon_recovery",
+				},
+				"daemon_recovery",
+				nowMs,
+			)
+		}
+	}
 	return nil
 }
 
@@ -1261,8 +1288,8 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		return nil, mapDomainError(err)
 	}
 
-	// 若上次 Daemon 强杀遗留了非空 ActiveTurnID，在进入休眠态前先将库内与内存状态安全收敛为 FAILED（只读核对态禁写）。
-	if !contReadOnly && strings.TrimSpace(rec.ActiveTurnID) != "" {
+	// 若上次 Daemon 强杀遗留了非空 ActiveTurnID，在进入休眠态前先将库内与内存状态安全收敛为 FAILED（只读核对态与已归档会话禁写）。
+	if !contReadOnly && rec.ArchivedUnixMs == 0 && strings.TrimSpace(rec.ActiveTurnID) != "" {
 		if appErr := p.settleInterruptedActiveTurn(ctx, rec, "daemon_restarted_interrupted"); appErr != nil {
 			return nil, mapDomainError(appErr)
 		}

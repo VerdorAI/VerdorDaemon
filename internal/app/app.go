@@ -628,6 +628,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		CallbackBus:           r.callbackBus,
 		DaemonEpoch:           r.daemonEpoch,
 		HeartbeatInterval:     r.deps.HeartbeatInterval,
+		SkipStartupRecovery:   r.deps.Ephemeral,
 		SubscriberBufSize:     r.deps.SubscriberBufSize,
 	}, poolOpts...)
 	r.mcpToolAdapter = daemon.NewDaemonMCPToolAdapter(r.corePool)

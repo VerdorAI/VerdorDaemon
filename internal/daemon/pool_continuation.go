@@ -697,7 +697,7 @@ func (p *DaemonCorePool) CommitContinuation(
 			"target_provider", preview.Target.ProviderID,
 			"target_account", preview.Target.AccountID,
 			"error_code", errCode.String(),
-			"error", openErr,
+			"error", sanitizeLogError(openErr),
 		)
 		return failAndRelease(
 			corev1.ContinuationPhase_CONTINUATION_PHASE_FAILED,
@@ -796,7 +796,7 @@ func (p *DaemonCorePool) CommitContinuation(
 				"target_provider", preview.Target.ProviderID,
 				"target_account", preview.Target.AccountID,
 				"error_code", errCode.String(),
-				"error", awaitRes.startErr,
+				"error", sanitizeLogError(awaitRes.startErr),
 			)
 			return failAndRelease(
 				corev1.ContinuationPhase_CONTINUATION_PHASE_FAILED,
@@ -2154,6 +2154,9 @@ func classifyContinuationOpenError(err error) (corev1.ContinuationErrorCode, str
 	}
 	if isBootstrapAuthRequiredError(err) {
 		return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_AUTH_REQUIRED, "目标渠道尚未登录或凭据已过期，请先完成授权。"
+	}
+	if errors.Is(err, contracts.ErrIsolationProfileConflict) {
+		return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED, "目标引擎隔离目录存在冲突文件，请检查本机配置目录或重启服务后重试。"
 	}
 	if errors.Is(err, contracts.ErrNotFound) || errors.Is(err, contracts.ErrUnsupported) {
 		return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_MODEL_UNAVAILABLE, "目标模型或渠道当前不可用，请重新选择。"

@@ -1,11 +1,16 @@
 package external
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -209,7 +214,7 @@ func (b *IsolationProfileBuilder) BuildAntigravityProfile(opts AntigravityProfil
 			hostGeminiDir = filepath.Join(b.homeDir, ".gemini")
 		}
 
-		linked, hasAuth, err := syncAntigravityAuthSymlinks(hostGeminiDir, profileDir)
+		linked, hasAuth, err := syncAntigravityAuthSymlinks(b.homeDir, hostGeminiDir, profileDir)
 		if err != nil {
 			return nil, err
 		}
@@ -363,6 +368,15 @@ var (
 		"users":                                           {},
 		"antigravity-cli/antigravity-oauth-token":         {},
 		"antigravity-cli/antigravity-oauth-token-unified": {},
+	}
+
+	// 仅允许外部 CLI 原子刷新的纯 OAuth 令牌文件回写宿主机；非令牌状态/账号元信息文件严禁反向覆盖宿主机（BUG 0181）。
+	agySyncBackAuthEntries = map[string]struct{}{
+		"oauth_creds.json":                                        {},
+		"auth.json":                                               {},
+		"antigravity-cli/antigravity-oauth-token":                 {},
+		"antigravity-cli/antigravity-oauth-token-unified":         {},
+		"antigravity-cli/antigravity-oauth-token-unified-session": {},
 	}
 
 	agyTopLevelWhitelistSet = toStringSet(agyTopLevelAuthEntries)
@@ -617,7 +631,7 @@ func pruneStaleSymlinksInDir(dir string, whitelist map[string]struct{}) error {
 	return nil
 }
 
-func syncAntigravityAuthSymlinks(hostGeminiDir, profileDir string) (linked []string, hasAuth bool, err error) {
+func syncAntigravityAuthSymlinks(hostHomeDir, hostGeminiDir, profileDir string) (linked []string, hasAuth bool, err error) {
 	if strings.TrimSpace(hostGeminiDir) == "" {
 		return nil, false, nil
 	}
@@ -648,8 +662,15 @@ func syncAntigravityAuthSymlinks(hostGeminiDir, profileDir string) (linked []str
 				return serr
 			}
 			var linkErr error
-			if srcInfo.Mode()&os.ModeSymlink == 0 && srcInfo.Mode().IsRegular() {
-				linkErr = ensureAuthFileSymlinkWithSelfHeal(profileDir, src, dst)
+			if !srcInfo.IsDir() {
+				_, allowSyncBack := agySyncBackAuthEntries[rel]
+				linkErr = ensureAuthFileSymlinkWithSelfHeal(authSymlinkHealOptions{
+					profileDir:        profileDir,
+					hostRootDir:       hostHomeDir,
+					src:               src,
+					dst:               dst,
+					allowHostSyncBack: allowSyncBack,
+				})
 			} else {
 				linkErr = ensureSingleLayerSymlink(src, dst)
 			}
@@ -688,6 +709,14 @@ func removeWhitelistedSymlinks(profileDir, subDir string, names []string) error 
 
 const maxSelfHealAuthFileBytes int64 = 4 * 1024 * 1024
 
+type authSymlinkHealOptions struct {
+	profileDir        string // 受管隔离目录根路径（禁止越界与软链父目录）
+	hostRootDir       string // 宿主机安全边界根路径（通常为 homeDir），仅校验通过后允许回写宿主机
+	src               string // 宿主机目标文件路径
+	dst               string // 隔离目录内待建软链路径
+	allowHostSyncBack bool   // 仅纯 OAuth 刷新令牌文件允许回写宿主机，状态/用户配置文件一律为 false
+}
+
 func ensureSingleLayerSymlink(src, dst string) error {
 	if st, err := os.Lstat(dst); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
@@ -707,66 +736,163 @@ func ensureSingleLayerSymlink(src, dst string) error {
 	return os.Symlink(src, dst)
 }
 
-// ensureAuthFileSymlinkWithSelfHeal 为受管隔离目录内的白名单认证/状态常规文件建立指向宿主 src 的单层软链；
+// ensureAuthFileSymlinkWithSelfHeal 为受管隔离目录内的白名单认证/状态文件建立指向宿主 src 的单层软链；
 // 若外部 CLI 在运行期刷新 OAuth 令牌时采用 POSIX 原子 rename 覆盖了既有软链（使 dst 变成普通文件），
-// 在严格验证路径位于 profileDir 内且无符号链接父目录后自动安全自愈：
-// 若隔离文件比宿主机非软链原文件更新且未超 4 MiB，则先按 0600 原子回写宿主机以避免丢弃最新刷新令牌，
-// 再移除隔离目录内的普通文件并重建单层软链；若 dst 为目录等非常规类型，绝不删除并返回 ErrIsolationProfileConflict（BUG 0181）。
-func ensureAuthFileSymlinkWithSelfHeal(profileDir, src, dst string) error {
-	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, dst); err != nil {
+// 在严格验证隔离目录路径不越界且无软链父目录后安全自愈（BUG 0181）：
+//   - 仅当 allowHostSyncBack 为 true 且宿主机路径位于 hostRootDir 内且全程无软链父目录时，
+//     对非空、未超 4 MiB、且不早于宿主原文件的合法令牌执行 0600 原子回写；
+//   - JSON 凭据回写前强制校验 json.Valid，防止半写损坏文件污染宿主机完好原件；
+//   - 若宿主机回写失败，严禁删除 dst（保留隔离目录内唯一有效的新刷新令牌并返回 nil，避免双端登录态损毁）；
+//   - 软链替换采用同目录临时软链 + os.Rename 原子覆盖，消除 ENOENT 空窗与并发 EEXIST；
+//   - 若 dst 为目录等非常规类型，绝不删除并返回 ErrIsolationProfileConflict。
+func ensureAuthFileSymlinkWithSelfHeal(opts authSymlinkHealOptions) error {
+	if err := verifyPathInsideProfileNoSymlinkParents(opts.profileDir, opts.dst); err != nil {
 		return err
 	}
-	st, err := os.Lstat(dst)
+	st, err := os.Lstat(opts.dst)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return os.Symlink(src, dst)
+			return os.Symlink(opts.src, opts.dst)
 		}
 		return err
 	}
 	if st.Mode()&os.ModeSymlink != 0 {
-		if existing, rerr := os.Readlink(dst); rerr == nil && existing == src {
+		if existing, rerr := os.Readlink(opts.dst); rerr == nil && existing == opts.src {
 			return nil
 		}
-		if rmErr := os.Remove(dst); rmErr != nil {
-			return rmErr
-		}
-		return os.Symlink(src, dst)
+		return replaceSymlinkAtomic(opts.src, opts.dst)
 	}
 	if !st.Mode().IsRegular() {
-		return fmt.Errorf("%w: isolation profile path %q already exists and is not a symlink or regular file", contracts.ErrIsolationProfileConflict, dst)
+		return fmt.Errorf("%w: isolation profile path %q already exists and is not a symlink or regular file", contracts.ErrIsolationProfileConflict, opts.dst)
 	}
 
-	srcSt, srcErr := os.Lstat(src)
-	if srcErr != nil || srcSt.Mode()&os.ModeSymlink != 0 || !srcSt.Mode().IsRegular() {
-		return fmt.Errorf("%w: isolation profile path %q already exists and host source %q is not a regular file", contracts.ErrIsolationProfileConflict, dst, src)
+	srcSt, srcErr := os.Lstat(opts.src)
+	if srcErr != nil {
+		return fmt.Errorf("%w: isolation profile path %q already exists and host source %q is unavailable: %v", contracts.ErrIsolationProfileConflict, opts.dst, opts.src, srcErr)
+	}
+	if srcSt.IsDir() {
+		return fmt.Errorf("%w: isolation profile path %q already exists and host source %q is a directory", contracts.ErrIsolationProfileConflict, opts.dst, opts.src)
 	}
 
+	// 宿主机源为 dotfiles 软链时：绝不回写宿主机，仅安全原子重建单层软链恢复联动。
+	srcIsRegularNoLink := srcSt.Mode()&os.ModeSymlink == 0 && srcSt.Mode().IsRegular()
 	syncedNewerToHost := false
-	if st.Size() > 0 && st.Size() <= maxSelfHealAuthFileBytes && st.ModTime().After(srcSt.ModTime()) {
-		if data, readErr := os.ReadFile(dst); readErr == nil && len(data) > 0 {
-			if writeErr := writeFileAtomic0600NoFollow(src, data); writeErr != nil {
-				slog.Warn("failed to sync newer refreshed auth file back to host before symlink self-heal",
-					"profile_dir", profileDir,
-					"entry", filepath.Base(dst),
-					"error", writeErr,
+	if opts.allowHostSyncBack && srcIsRegularNoLink && st.Size() > 0 && st.Size() <= maxSelfHealAuthFileBytes && !st.ModTime().Before(srcSt.ModTime()) {
+		if hostPathErr := verifyPathInsideHostNoSymlinkParents(opts.hostRootDir, opts.src); hostPathErr != nil {
+			slog.Warn("skipping host auth sync-back due to symlink parent or boundary check",
+				"profile_dir", opts.profileDir,
+				"entry", filepath.Base(opts.dst),
+				"error", hostPathErr,
+			)
+		} else {
+			dstData, readErr := os.ReadFile(opts.dst)
+			if readErr != nil {
+				// 无法读取可能包含最新刷新令牌的隔离文件时，严禁直接删除 dst。
+				slog.Warn("preserving overwritten isolation auth file because reading it for host sync-back failed",
+					"profile_dir", opts.profileDir,
+					"entry", filepath.Base(opts.dst),
+					"error", readErr,
 				)
-			} else {
-				syncedNewerToHost = true
+				return nil
+			}
+			hostData, hostReadErr := os.ReadFile(opts.src)
+			sameContent := hostReadErr == nil && bytes.Equal(dstData, hostData)
+			if len(dstData) > 0 && !sameContent {
+				mustBeValidJSON := strings.EqualFold(filepath.Ext(opts.dst), ".json") || (hostReadErr == nil && len(bytes.TrimSpace(hostData)) > 0 && json.Valid(hostData))
+				if mustBeValidJSON && !json.Valid(dstData) {
+					slog.Warn("discarding truncated or invalid JSON isolation auth file instead of syncing to host",
+						"profile_dir", opts.profileDir,
+						"entry", filepath.Base(opts.dst),
+					)
+				} else if writeErr := writeFileAtomic0600NoFollow(opts.src, dstData); writeErr != nil {
+					// 回写宿主机失败时必须保留隔离目录内唯一有效的新刷新令牌，绝不执行删除覆盖！
+					slog.Warn("preserving newer isolation auth file because syncing back to host failed",
+						"profile_dir", opts.profileDir,
+						"entry", filepath.Base(opts.dst),
+						"error", writeErr,
+					)
+					return nil
+				} else {
+					syncedNewerToHost = true
+				}
 			}
 		}
 	}
 
-	if rmErr := os.Remove(dst); rmErr != nil {
-		return rmErr
-	}
-	if linkErr := os.Symlink(src, dst); linkErr != nil {
+	if linkErr := replaceSymlinkAtomic(opts.src, opts.dst); linkErr != nil {
 		return linkErr
 	}
 	slog.Info("self-healed isolation auth symlink overwritten by regular file",
-		"profile_dir", profileDir,
-		"entry", filepath.Base(dst),
+		"profile_dir", opts.profileDir,
+		"entry", filepath.Base(opts.dst),
 		"synced_newer_to_host", syncedNewerToHost,
 	)
+	return nil
+}
+
+// verifyPathInsideHostNoSymlinkParents 严格验证宿主机回写目标位于 hostRootDir 内，
+// 且从 hostRootDir 到 target 自身的每一级路径均不是符号链接（incidents/0007）。
+func verifyPathInsideHostNoSymlinkParents(hostRootDir, target string) error {
+	cleanRoot := filepath.Clean(strings.TrimSpace(hostRootDir))
+	cleanTarget := filepath.Clean(strings.TrimSpace(target))
+	if cleanRoot == "" || cleanTarget == "" {
+		return fmt.Errorf("%w: host root directory is required for auth sync-back", contracts.ErrPreconditionFailed)
+	}
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("%w: host auth path %q is outside home root %q", contracts.ErrPreconditionFailed, cleanTarget, cleanRoot)
+	}
+	cur := cleanRoot
+	if st, lerr := os.Lstat(cur); lerr != nil {
+		return lerr
+	} else if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return fmt.Errorf("%w: host root %q is not a real directory", contracts.ErrPreconditionFailed, cur)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
+		cur = filepath.Join(cur, part)
+		st, lerr := os.Lstat(cur)
+		if lerr != nil {
+			return lerr
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: host auth path component %q is a symlink", contracts.ErrPreconditionFailed, cur)
+		}
+		isLeaf := i == len(parts)-1
+		if !isLeaf && !st.IsDir() {
+			return fmt.Errorf("%w: host auth parent %q is not a directory", contracts.ErrPreconditionFailed, cur)
+		}
+		if isLeaf && !st.Mode().IsRegular() {
+			return fmt.Errorf("%w: host auth target %q is not a regular file", contracts.ErrPreconditionFailed, cur)
+		}
+	}
+	return nil
+}
+
+// replaceSymlinkAtomic 通过同目录临时软链 + os.Rename 原子替换目标路径，消除 ENOENT 空窗与并发 EEXIST。
+func replaceSymlinkAtomic(src, dst string) error {
+	dir := filepath.Dir(dst)
+	var suffix [8]byte
+	_, _ = rand.Read(suffix[:])
+	tmpLink := filepath.Join(dir, ".verdor-link-"+hex.EncodeToString(suffix[:]))
+	if err := os.Symlink(src, tmpLink); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpLink, dst); err != nil {
+		if runtime.GOOS == "windows" {
+			// Windows 上 os.Rename 覆盖既有路径可能失败，先单层移除旧路径再重命名。
+			if rmErr := os.Remove(dst); rmErr == nil || os.IsNotExist(rmErr) {
+				if retryErr := os.Rename(tmpLink, dst); retryErr == nil {
+					return nil
+				} else {
+					_ = os.Remove(tmpLink)
+					return retryErr
+				}
+			}
+		}
+		_ = os.Remove(tmpLink)
+		return err
+	}
 	return nil
 }
 
@@ -804,6 +930,14 @@ func writeFileAtomic0600NoFollow(target string, data []byte) error {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
+		return err
+	}
+	// 落盘 rename 前再次复核目标仍未变为符号链接，缩小 TOCTOU 窗口。
+	if st, err := os.Lstat(target); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return fmt.Errorf("refusing to overwrite non-regular target %q", target)
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if err := os.Rename(tmpPath, target); err != nil {

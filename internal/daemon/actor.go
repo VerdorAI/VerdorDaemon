@@ -731,8 +731,9 @@ func (a *SessionActor) Close(ctx context.Context) error {
 	return nil
 }
 
-// CloseForShutdown 在守护进程优雅关闭时停止 Actor 主循环，将尚未结算的运行中回合原子落盘为中断终态
-// （daemon_shutdown_interrupted）后再关闭底层 HarnessSession，避免下次启动残留虚假的 RUNNING 状态（BUG 0181）。
+// CloseForShutdown 在守护进程优雅关闭时停止 Actor 主循环，将尚未结算的运行中回合（连同已累积的半截助手回复、
+// 子会话状态与悬挂审批）原子落盘为中断终态（daemon_shutdown_interrupted）后再关闭底层 HarnessSession，
+// 避免下次启动残留虚假的 RUNNING 状态或丢失关机前已产出的工具与文本进度（BUG 0181）。
 func (a *SessionActor) CloseForShutdown(ctx context.Context) error {
 	a.stopOnce.Do(func() {
 		close(a.stopCh)
@@ -742,6 +743,14 @@ func (a *SessionActor) CloseForShutdown(ctx context.Context) error {
 	case <-a.doneCh:
 		loopExited = true
 	case <-ctx.Done():
+		// 外层停机 ctx 可能已被前序组件耗尽，额外给予短保底等待让主循环响应 stopCh 退出并安全落盘。
+		fallback := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-a.doneCh:
+			loopExited = true
+		case <-fallback.C:
+		}
+		fallback.Stop()
 	}
 	if loopExited {
 		a.settleActiveTurnOnShutdown()
@@ -763,6 +772,12 @@ func (a *SessionActor) settleActiveTurnOnShutdown() {
 	nowMs := time.Now().UnixMilli()
 	emptyTurn := ""
 	failedStatus := corev1.TurnStatus_TURN_STATUS_FAILED
+	assistantMsg := a.acc.finalize(a.sessionID, a.session.LatestSeq+1, nowMs)
+	if assistantMsg != nil && a.activeSegmentID > 0 {
+		assistantMsg.SegmentID = a.activeSegmentID
+		assistantMsg.SegmentProviderID = contracts.ResolveEffectiveProviderID(a.session.ProviderID, a.session.HarnessKind)
+		assistantMsg.SegmentHarnessKind = a.session.HarnessKind
+	}
 	frame := &corev1.SessionServerFrame{
 		SessionId:       a.sessionID,
 		TimestampUnixMs: nowMs,
@@ -788,12 +803,12 @@ func (a *SessionActor) settleActiveTurnOnShutdown() {
 		EventType:       "turn_settled",
 		TimestampUnixMs: nowMs,
 		Frame:           frame,
-	}, nil, statusUpd)
+	}, assistantMsg, statusUpd)
 	if err != nil {
 		slog.Warn("failed to settle active turn during graceful daemon shutdown",
 			"session_id", a.sessionID,
 			"turn_id", interruptedTurnID,
-			"error", err,
+			"error", sanitizeLogError(err),
 		)
 		return
 	}
@@ -804,6 +819,31 @@ func (a *SessionActor) settleActiveTurnOnShutdown() {
 	a.setActiveTurnID("")
 	a.session.TurnStatus = failedStatus
 	a.session.UpdatedUnixMs = nowMs
+
+	// 同步收敛子会话运行态与悬挂待审批单，防止重启后产生僵尸 running 子会话或幽灵审批卡。
+	if (a.parentSessionID != "" || a.session.SubSessionDepth > 0) &&
+		(a.SubSessionState() == contracts.SubSessionStateRunning || a.SubSessionState() == contracts.SubSessionStateWaitingApproval) {
+		_ = a.store.UpdateSessionSubSessionState(settleCtx, a.sessionID, contracts.SubSessionStateFailed)
+		a.session.SubSessionState = contracts.SubSessionStateFailed
+		a.SetSubSessionState(contracts.SubSessionStateFailed)
+	}
+	if pending, pErr := a.store.ListPendingApprovals(settleCtx, a.sessionID); pErr == nil {
+		for _, ap := range pending {
+			if ap == nil {
+				continue
+			}
+			_, _, _ = a.store.ResolveApproval(
+				settleCtx,
+				ap.ApprovalID,
+				contracts.ApprovalDecision{
+					Kind:   corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_DENY,
+					Reason: "daemon_shutdown",
+				},
+				"daemon_shutdown",
+				nowMs,
+			)
+		}
+	}
 }
 
 // SendCommand 将控制指令投递到 Actor 串行邮箱并同步等待处理结果。
