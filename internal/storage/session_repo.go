@@ -238,6 +238,32 @@ func (s *SQLiteStore) ListSessionsFiltered(ctx context.Context, filter contracts
 	return out, uint32(total), nil
 }
 
+// ListSessionsWithActiveTurn 精准检索库内仍残留非空 active_turn_id 的会话记录（含子会话与已归档会话），
+// 供守护进程启动阶段立即收敛上次退出遗留的陈旧运行态（BUG 0181）。
+func (s *SQLiteStore) ListSessionsWithActiveTurn(ctx context.Context) ([]*contracts.SessionRecord, error) {
+	rows, err := s.sqlDB.QueryContext(
+		ctx,
+		selectSessionColumns+` FROM sessions WHERE active_turn_id != '' ORDER BY updated_unix_ms DESC, session_id ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions with active turn: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []*contracts.SessionRecord
+	for rows.Next() {
+		rec, err := scanSessionRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate sessions with active turn: %w", err)
+	}
+	return out, nil
+}
+
 // UpdateSessionBasicMetadata 按局部补丁更新会话的 title、pinned、last_read_seq 或项目绑定字段；
 // 会话 ID 为空返回 [contracts.ErrInvalidArgument]，目标不存在返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) UpdateSessionBasicMetadata(ctx context.Context, sessionID string, upd contracts.SessionBasicMetadataUpdate) error {

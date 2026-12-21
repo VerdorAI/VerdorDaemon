@@ -242,6 +242,7 @@ func (b *CallbackBus) SubscribeCallbacks(
 		b.mu.Unlock()
 	}()
 
+	ctx := stream.Context()
 	// 首帧立即下发心跳确认回调通道就绪。
 	if err := stream.Send(&corev1.CallbackFrame{
 		CallbackId:      0,
@@ -251,22 +252,21 @@ func (b *CallbackBus) SubscribeCallbacks(
 			Heartbeat: &corev1.CallbackHeartbeat{DaemonEpoch: b.daemonEpoch},
 		},
 	}); err != nil {
-		return err
+		return normalizeStreamError(ctx, err)
 	}
 
 	ticker := time.NewTicker(b.heartbeatInterval)
 	defer ticker.Stop()
 
-	ctx := stream.Context()
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return mapDomainError(ctx.Err())
 		case <-b.closeCh:
 			return nil
 		case frame := <-sub.ch:
 			if err := stream.Send(frame); err != nil {
-				return err
+				return normalizeStreamError(ctx, err)
 			}
 		case <-ticker.C:
 			if err := stream.Send(&corev1.CallbackFrame{
@@ -277,7 +277,7 @@ func (b *CallbackBus) SubscribeCallbacks(
 					Heartbeat: &corev1.CallbackHeartbeat{DaemonEpoch: b.daemonEpoch},
 				},
 			}); err != nil {
-				return err
+				return normalizeStreamError(ctx, err)
 			}
 		}
 	}

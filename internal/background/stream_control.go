@@ -53,6 +53,8 @@ func (m *BackgroundManager) WatchBackground(req *corev1.WatchBackgroundRequest, 
 		task.mu.Unlock()
 	}()
 
+	ctx := stream.Context()
+
 	// 按 32 KiB 分片重放 after_offset 之后的历史字节。
 	replayData, replayEndOffset, _ := task.ring.ReadSince(req.GetAfterOffset())
 	if len(replayData) > 0 {
@@ -70,7 +72,7 @@ func (m *BackgroundManager) WatchBackground(req *corev1.WatchBackgroundRequest, 
 					PtyOutput: &corev1.PtyOutputEvent{Data: chunk},
 				},
 			}); err != nil {
-				return err
+				return normalizeBackgroundStreamError(ctx, err)
 			}
 		}
 	}
@@ -89,13 +91,13 @@ func (m *BackgroundManager) WatchBackground(req *corev1.WatchBackgroundRequest, 
 				},
 			},
 		}); err != nil {
-			return err
+			return normalizeBackgroundStreamError(ctx, err)
 		}
 	}
 
 	// 若附着前任务已退出，直接下发终态事件并干净关闭流。
 	if summary.Status != corev1.TaskStatus_TASK_STATUS_RUNNING {
-		return stream.Send(&corev1.BackgroundServerFrame{
+		return normalizeBackgroundStreamError(ctx, stream.Send(&corev1.BackgroundServerFrame{
 			TaskId:          task.id,
 			Offset:          replayEndOffset,
 			TimestampUnixMs: time.Now().UnixMilli(),
@@ -106,24 +108,23 @@ func (m *BackgroundManager) WatchBackground(req *corev1.WatchBackgroundRequest, 
 					Message:  "task completed",
 				},
 			},
-		})
+		}))
 	}
 
 	ticker := time.NewTicker(m.heartbeatInterval)
 	defer ticker.Stop()
 
-	ctx := stream.Context()
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return status.FromContextError(ctx.Err()).Err()
 		case frame := <-sub.ch:
 			// 对重放结束偏移量之前已发送过的实时帧去重。
 			if frame.GetPtyOutput() != nil && frame.GetOffset() <= replayEndOffset {
 				continue
 			}
 			if err := stream.Send(frame); err != nil {
-				return err
+				return normalizeBackgroundStreamError(ctx, err)
 			}
 			if frame.GetTaskStateChanged() != nil {
 				st := frame.GetTaskStateChanged().GetStatus()
@@ -143,7 +144,7 @@ func (m *BackgroundManager) WatchBackground(req *corev1.WatchBackgroundRequest, 
 					},
 				},
 			}); err != nil {
-				return err
+				return normalizeBackgroundStreamError(ctx, err)
 			}
 		case <-task.done:
 			// 任务已结束后排空通道内残留帧（含最终状态变更帧）再退出。
@@ -154,7 +155,7 @@ func (m *BackgroundManager) WatchBackground(req *corev1.WatchBackgroundRequest, 
 						continue
 					}
 					if err := stream.Send(frame); err != nil {
-						return err
+						return normalizeBackgroundStreamError(ctx, err)
 					}
 				default:
 					return nil
@@ -356,6 +357,23 @@ func (m *BackgroundManager) ControlBackground(ctx context.Context, req *corev1.C
 // ==============================
 // 平台与进程等待辅助函数
 // ==============================
+
+// normalizeBackgroundStreamError 将后台任务流式推送中因上下文取消/超时产生的裸错误转为标准 gRPC 状态错误。
+func normalizeBackgroundStreamError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return status.FromContextError(err).Err()
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return status.FromContextError(ctx.Err()).Err()
+	}
+	return err
+}
 
 func defaultShell() string {
 	if runtime.GOOS == "windows" {

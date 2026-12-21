@@ -118,6 +118,8 @@ func mapDomainError(err error) error {
 		return errorWithReason(codes.FailedPrecondition, "WORKSPACE_EXTERNAL_DRIFT", err.Error())
 	case errors.Is(err, contracts.ErrInstructionLoad):
 		return errorWithReason(codes.FailedPrecondition, "INSTRUCTION_LOAD_FAILED", err.Error())
+	case errors.Is(err, contracts.ErrIsolationProfileConflict):
+		return errorWithReason(codes.FailedPrecondition, "HARNESS_ISOLATION_PROFILE_CONFLICT", err.Error())
 	case errors.Is(err, contracts.ErrPreconditionFailed):
 		return errorWithReason(codes.FailedPrecondition, "PRECONDITION_FAILED", err.Error())
 	case errors.Is(err, context.Canceled):
@@ -127,4 +129,27 @@ func mapDomainError(err error) error {
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
+}
+
+// isCanceledRPCError 统一判定错误是否属于客户端主动取消（兼容标准 gRPC codes.Canceled 与裸 context.Canceled）。
+func isCanceledRPCError(err error) bool {
+	return errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled
+}
+
+// normalizeStreamError 将流式 RPC 退出或发送阶段的上下文取消/超时错误规范为标准 gRPC 状态错误，
+// 避免裸 context.Canceled / context.DeadlineExceeded 被 gRPC 误编为 codes.Unknown。
+func normalizeStreamError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return mapDomainError(err)
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return mapDomainError(ctx.Err())
+	}
+	return err
 }

@@ -564,3 +564,10 @@ type Store interface {
 	// Close 关闭底层数据库连接并释放持有资源。
 	Close() error
 }
+
+// ActiveTurnSessionStore 是 [Store] 的可选轻量扩展接口，用于在守护进程启动阶段精准检索残留非空 ActiveTurnID 的会话，
+// 避免全量加载全部历史会话的指令正文与元数据。
+type ActiveTurnSessionStore interface {
+	// ListSessionsWithActiveTurn 返回当前持久化表内 active_turn_id 非空的全部会话（含顶层与子会话、活跃与已归档）。
+	ListSessionsWithActiveTurn(ctx context.Context) ([]*SessionRecord, error)
+}

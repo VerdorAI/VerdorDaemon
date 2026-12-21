@@ -677,7 +677,7 @@ func (a *SessionActor) ForkSession(ctx context.Context, entryID string) (*contra
 		}
 		return nil, fmt.Errorf("%w: session actor closed", contracts.ErrPreconditionFailed)
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, mapDomainError(ctx.Err())
 	}
 	select {
 	case out := <-req.respCh:
@@ -688,7 +688,7 @@ func (a *SessionActor) ForkSession(ctx context.Context, entryID string) (*contra
 		}
 		return nil, fmt.Errorf("%w: session actor closed", contracts.ErrPreconditionFailed)
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, mapDomainError(ctx.Err())
 	}
 }
 
@@ -729,6 +729,81 @@ func (a *SessionActor) Close(ctx context.Context) error {
 		return h.Close(ctx)
 	}
 	return nil
+}
+
+// CloseForShutdown 在守护进程优雅关闭时停止 Actor 主循环，将尚未结算的运行中回合原子落盘为中断终态
+// （daemon_shutdown_interrupted）后再关闭底层 HarnessSession，避免下次启动残留虚假的 RUNNING 状态（BUG 0181）。
+func (a *SessionActor) CloseForShutdown(ctx context.Context) error {
+	a.stopOnce.Do(func() {
+		close(a.stopCh)
+	})
+	loopExited := false
+	select {
+	case <-a.doneCh:
+		loopExited = true
+	case <-ctx.Done():
+	}
+	if loopExited {
+		a.settleActiveTurnOnShutdown()
+	}
+	if h := a.currentHarness(); h != nil {
+		return h.Close(ctx)
+	}
+	return nil
+}
+
+func (a *SessionActor) settleActiveTurnOnShutdown() {
+	if a.store == nil || a.continuationReadOnly {
+		return
+	}
+	interruptedTurnID := strings.TrimSpace(a.session.ActiveTurnID)
+	if interruptedTurnID == "" {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	emptyTurn := ""
+	failedStatus := corev1.TurnStatus_TURN_STATUS_FAILED
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          interruptedTurnID,
+		Event: &corev1.SessionServerFrame_TurnSettled{
+			TurnSettled: &corev1.TurnSettledEvent{
+				Status:       failedStatus,
+				ErrorMessage: "daemon_shutdown_interrupted",
+				UndoCount:    a.session.UndoCount,
+			},
+		},
+	}
+	statusUpd := &contracts.SessionStatusUpdate{
+		ActiveTurnID:  &emptyTurn,
+		TurnStatus:    &failedStatus,
+		UpdatedUnixMs: nowMs,
+	}
+	settleCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	seq, err := a.store.AppendEventTx(settleCtx, a.sessionID, &contracts.StoredEvent{
+		SessionID:       a.sessionID,
+		TurnID:          interruptedTurnID,
+		EventType:       "turn_settled",
+		TimestampUnixMs: nowMs,
+		Frame:           frame,
+	}, nil, statusUpd)
+	if err != nil {
+		slog.Warn("failed to settle active turn during graceful daemon shutdown",
+			"session_id", a.sessionID,
+			"turn_id", interruptedTurnID,
+			"error", err,
+		)
+		return
+	}
+	if seq > 0 {
+		a.session.LatestSeq = seq
+	}
+	a.session.ActiveTurnID = ""
+	a.setActiveTurnID("")
+	a.session.TurnStatus = failedStatus
+	a.session.UpdatedUnixMs = nowMs
 }
 
 // SendCommand 将控制指令投递到 Actor 串行邮箱并同步等待处理结果。

@@ -691,6 +691,14 @@ func (p *DaemonCorePool) CommitContinuation(
 			)
 		}
 		errCode, errMsg := classifyContinuationOpenError(openErr)
+		slog.Warn("continuation target open failed",
+			"session_id", sessionID,
+			"operation_id", opID,
+			"target_provider", preview.Target.ProviderID,
+			"target_account", preview.Target.AccountID,
+			"error_code", errCode.String(),
+			"error", openErr,
+		)
 		return failAndRelease(
 			corev1.ContinuationPhase_CONTINUATION_PHASE_FAILED,
 			errCode,
@@ -782,6 +790,14 @@ func (p *DaemonCorePool) CommitContinuation(
 	if !awaitRes.accepted {
 		if !awaitRes.outcomeUnknown && awaitRes.startErr != nil {
 			errCode, errMsg := classifyContinuationOpenError(awaitRes.startErr)
+			slog.Warn("continuation candidate first turn dispatch failed",
+				"session_id", sessionID,
+				"operation_id", opID,
+				"target_provider", preview.Target.ProviderID,
+				"target_account", preview.Target.AccountID,
+				"error_code", errCode.String(),
+				"error", awaitRes.startErr,
+			)
 			return failAndRelease(
 				corev1.ContinuationPhase_CONTINUATION_PHASE_FAILED,
 				errCode,

@@ -209,7 +209,7 @@ func (b *IsolationProfileBuilder) BuildCodexProfile(opts CodexProfileOptions) (*
 			if err := verifyPathInsideProfileNoSymlinkParents(profileDir, dstAuth); err != nil {
 				return nil, err
 			}
-			if err := ensureSingleLayerSymlink(hostAuth, dstAuth); err != nil {
+			if err := ensureAuthFileSymlinkWithSelfHeal(profileDir, hostAuth, dstAuth); err != nil {
 				return nil, fmt.Errorf("symlink codex auth.json: %w", err)
 			}
 			result.LinkedAuth = true

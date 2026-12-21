@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"strings"
@@ -285,8 +286,10 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if pool.purgeWorker != nil {
 		pool.purgeWorker.Start(reapCtx)
 	}
-	// 启动时扫描并按四大崩溃点规则收敛遗留的未终结跨渠道接续操作（design/0050 §4.1）。
+	// 启动时扫描并按四大崩溃点规则收敛遗留的未终结跨渠道接续操作（design/0050 §4.1），
+	// 随后立即巡检收敛上次非正常退出残留的陈旧 ActiveTurnID，避免延迟到后续切会话时突兀误报（BUG 0181）。
 	pool.recoverOpenContinuationsOnStartup(reapCtx)
+	pool.reconcileStaleActiveTurnsOnStartup(reapCtx)
 	pool.archiveDoneCh = make(chan struct{})
 	go pool.archiveMaintenanceLoop(reapCtx)
 	go pool.reapIdleLoop()
@@ -929,7 +932,7 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 
 	var errs []error
 	for _, a := range actors {
-		if err := a.Close(ctx); err != nil {
+		if err := a.CloseForShutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 		if bridge != nil {
@@ -1125,6 +1128,120 @@ func (p *DaemonCorePool) getOrRestoreDormantActor(ctx context.Context, sessionID
 	}
 }
 
+// reconcileStaleActiveTurnsOnStartup 在守护进程启动阶段精准扫描持久化库中仍残留非空 ActiveTurnID 的会话，
+// 立即将其收敛为 FAILED（daemon_restarted_interrupted），避免直到用户数十分钟后切入会话才惰性触发误报（BUG 0181）。
+func (p *DaemonCorePool) reconcileStaleActiveTurnsOnStartup(ctx context.Context) {
+	if p == nil || p.store == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	recCtx, cancel := context.WithTimeout(ctx, defaultContinuationStartupTimeout)
+	defer cancel()
+
+	var stale []*contracts.SessionRecord
+	if activeStore, ok := p.store.(contracts.ActiveTurnSessionStore); ok && activeStore != nil {
+		list, err := activeStore.ListSessionsWithActiveTurn(recCtx)
+		if err != nil {
+			slog.Warn("startup active turn reconciliation query failed", "error", err)
+			return
+		}
+		stale = list
+	} else {
+		list, _, err := p.store.ListSessionsFiltered(recCtx, contracts.ListSessionsFilter{
+			IncludeSubsessions: true,
+			ArchiveFilter:      corev1.SessionArchiveFilter_SESSION_ARCHIVE_FILTER_INCLUDE,
+		})
+		if err != nil {
+			slog.Warn("startup active turn reconciliation fallback list failed", "error", err)
+			return
+		}
+		for _, rec := range list {
+			if rec != nil && strings.TrimSpace(rec.ActiveTurnID) != "" {
+				stale = append(stale, rec)
+			}
+		}
+	}
+	if len(stale) == 0 {
+		return
+	}
+
+	settled := 0
+	for _, rec := range stale {
+		if rec == nil || strings.TrimSpace(rec.ActiveTurnID) == "" {
+			continue
+		}
+		contReadOnly, _, contErr := p.inspectAndRecoverSessionContinuation(recCtx, rec.SessionID)
+		if contErr != nil {
+			slog.Warn("skip startup active turn reconciliation due to continuation check error",
+				"session_id", rec.SessionID,
+				"error", contErr,
+			)
+			continue
+		}
+		if contReadOnly {
+			continue
+		}
+		if err := p.settleInterruptedActiveTurn(recCtx, rec, "daemon_restarted_interrupted"); err != nil {
+			slog.Warn("failed to reconcile stale active turn on daemon startup",
+				"session_id", rec.SessionID,
+				"error", err,
+			)
+			continue
+		}
+		settled++
+	}
+	if settled > 0 {
+		slog.Info("reconciled stale active turns on daemon startup", "settled_count", settled)
+	}
+}
+
+// settleInterruptedActiveTurn 将残留的非空 ActiveTurnID 原子落盘结算为 TURN_STATUS_FAILED 并同步更新 rec 内存字段。
+func (p *DaemonCorePool) settleInterruptedActiveTurn(ctx context.Context, rec *contracts.SessionRecord, reason string) error {
+	if p == nil || p.store == nil || rec == nil || strings.TrimSpace(rec.ActiveTurnID) == "" {
+		return nil
+	}
+	nowMs := currentUnixMs()
+	interruptedTurnID := rec.ActiveTurnID
+	emptyTurn := ""
+	failedStatus := corev1.TurnStatus_TURN_STATUS_FAILED
+	frame := &corev1.SessionServerFrame{
+		SessionId:       rec.SessionID,
+		TimestampUnixMs: nowMs,
+		TurnId:          interruptedTurnID,
+		Event: &corev1.SessionServerFrame_TurnSettled{
+			TurnSettled: &corev1.TurnSettledEvent{
+				Status:       failedStatus,
+				ErrorMessage: reason,
+				UndoCount:    rec.UndoCount,
+			},
+		},
+	}
+	statusUpd := &contracts.SessionStatusUpdate{
+		ActiveTurnID:  &emptyTurn,
+		TurnStatus:    &failedStatus,
+		UpdatedUnixMs: nowMs,
+	}
+	seq, appErr := p.store.AppendEventTx(ctx, rec.SessionID, &contracts.StoredEvent{
+		SessionID:       rec.SessionID,
+		TurnID:          interruptedTurnID,
+		EventType:       "turn_settled",
+		TimestampUnixMs: nowMs,
+		Frame:           frame,
+	}, nil, statusUpd)
+	if appErr != nil {
+		return appErr
+	}
+	if seq > 0 {
+		rec.LatestSeq = seq
+	}
+	rec.ActiveTurnID = ""
+	rec.TurnStatus = failedStatus
+	rec.UpdatedUnixMs = nowMs
+	return nil
+}
+
 // restoreDormantActorSingleflight 仅从持久化存储构造轻量休眠态 SessionActor（Harness == nil），
 // 严禁拉起外部引擎子进程、投射 Skill 或签发 verdor-mcp-bridge Token；
 // 若数据库异常残留非空 ActiveTurnID（上次 Daemon 非正常退出），则先安全校准为 FAILED 后再进入休眠态。
@@ -1146,43 +1263,9 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 
 	// 若上次 Daemon 强杀遗留了非空 ActiveTurnID，在进入休眠态前先将库内与内存状态安全收敛为 FAILED（只读核对态禁写）。
 	if !contReadOnly && strings.TrimSpace(rec.ActiveTurnID) != "" {
-		nowMs := currentUnixMs()
-		interruptedTurnID := rec.ActiveTurnID
-		emptyTurn := ""
-		failedStatus := corev1.TurnStatus_TURN_STATUS_FAILED
-		frame := &corev1.SessionServerFrame{
-			SessionId:       rec.SessionID,
-			TimestampUnixMs: nowMs,
-			TurnId:          interruptedTurnID,
-			Event: &corev1.SessionServerFrame_TurnSettled{
-				TurnSettled: &corev1.TurnSettledEvent{
-					Status:       failedStatus,
-					ErrorMessage: "daemon_restarted_interrupted",
-					UndoCount:    rec.UndoCount,
-				},
-			},
-		}
-		statusUpd := &contracts.SessionStatusUpdate{
-			ActiveTurnID:  &emptyTurn,
-			TurnStatus:    &failedStatus,
-			UpdatedUnixMs: nowMs,
-		}
-		seq, appErr := p.store.AppendEventTx(ctx, rec.SessionID, &contracts.StoredEvent{
-			SessionID:       rec.SessionID,
-			TurnID:          interruptedTurnID,
-			EventType:       "turn_settled",
-			TimestampUnixMs: nowMs,
-			Frame:           frame,
-		}, nil, statusUpd)
-		if appErr != nil {
+		if appErr := p.settleInterruptedActiveTurn(ctx, rec, "daemon_restarted_interrupted"); appErr != nil {
 			return nil, mapDomainError(appErr)
 		}
-		if seq > 0 {
-			rec.LatestSeq = seq
-		}
-		rec.ActiveTurnID = ""
-		rec.TurnStatus = failedStatus
-		rec.UpdatedUnixMs = nowMs
 	}
 
 	pm := p.projectManager()
@@ -1365,7 +1448,7 @@ func (p *DaemonCorePool) waitSessionHibernateDone(ctx context.Context, sessionID
 		select {
 		case <-ch:
 		case <-ctx.Done():
-			return ctx.Err()
+			return mapDomainError(ctx.Err())
 		}
 	}
 }

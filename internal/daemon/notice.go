@@ -481,25 +481,25 @@ func (b *NoticeBus) WatchNotices(req *corev1.WatchNoticesRequest, stream corev1.
 				},
 			},
 		}); err != nil {
-			return err
+			return normalizeStreamError(stream.Context(), err)
 		}
 	}
 
+	ctx := stream.Context()
 	for _, f := range replay {
 		if err := stream.Send(f); err != nil {
-			return err
+			return normalizeStreamError(ctx, err)
 		}
 	}
 
 	ticker := time.NewTicker(b.heartbeatInterval)
 	defer ticker.Stop()
 
-	ctx := stream.Context()
 	for {
 		// 优先响应队列溢出与流取消信号，避免积压帧延后断路处理。
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return mapDomainError(ctx.Err())
 		case <-b.closeCh:
 			return nil
 		case <-sub.overflowed:
@@ -509,7 +509,7 @@ func (b *NoticeBus) WatchNotices(req *corev1.WatchNoticesRequest, stream corev1.
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return mapDomainError(ctx.Err())
 		case <-b.closeCh:
 			return nil
 		case <-sub.overflowed:
@@ -519,7 +519,7 @@ func (b *NoticeBus) WatchNotices(req *corev1.WatchNoticesRequest, stream corev1.
 				continue
 			}
 			if err := stream.Send(frame); err != nil {
-				return err
+				return normalizeStreamError(ctx, err)
 			}
 		case <-ticker.C:
 			if err := stream.Send(&corev1.NoticeFrame{
@@ -529,7 +529,7 @@ func (b *NoticeBus) WatchNotices(req *corev1.WatchNoticesRequest, stream corev1.
 					Heartbeat: &corev1.NoticeHeartbeat{DaemonEpoch: b.daemonEpoch},
 				},
 			}); err != nil {
-				return err
+				return normalizeStreamError(ctx, err)
 			}
 		}
 	}

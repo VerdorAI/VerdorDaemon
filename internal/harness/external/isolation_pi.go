@@ -407,7 +407,8 @@ func syncPiAuthSymlinks(hostPiAgentDir, profileDir string) (linked []string, has
 	for _, name := range piWhitelistEntries {
 		src := filepath.Join(hostPiAgentDir, name)
 		dst := filepath.Join(profileDir, name)
-		if _, serr := os.Lstat(src); serr != nil {
+		srcInfo, serr := os.Lstat(src)
+		if serr != nil {
 			if os.IsNotExist(serr) {
 				if rmErr := removeSymlinkIfPresent(dst); rmErr != nil {
 					return nil, false, rmErr
@@ -416,7 +417,13 @@ func syncPiAuthSymlinks(hostPiAgentDir, profileDir string) (linked []string, has
 			}
 			return nil, false, serr
 		}
-		if linkErr := ensureSingleLayerSymlink(src, dst); linkErr != nil {
+		var linkErr error
+		if srcInfo.Mode()&os.ModeSymlink == 0 && srcInfo.Mode().IsRegular() {
+			linkErr = ensureAuthFileSymlinkWithSelfHeal(profileDir, src, dst)
+		} else {
+			linkErr = ensureSingleLayerSymlink(src, dst)
+		}
+		if linkErr != nil {
 			return nil, false, linkErr
 		}
 		linked = append(linked, name)

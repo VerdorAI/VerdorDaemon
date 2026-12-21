@@ -28,7 +28,7 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 		}
 		return status.Error(codes.Unavailable, "session actor closed")
 	case <-ctx.Done():
-		return ctx.Err()
+		return mapDomainError(ctx.Err())
 	}
 
 	var res attachResult
@@ -40,7 +40,7 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 		}
 		return status.Error(codes.Unavailable, "session actor closed")
 	case <-ctx.Done():
-		return ctx.Err()
+		return mapDomainError(ctx.Err())
 	}
 	if res.err != nil {
 		return res.err
@@ -64,7 +64,7 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 			WatchAttached: res.attached,
 		},
 	}); err != nil {
-		return err
+		return normalizeStreamError(ctx, err)
 	}
 
 	// 2. BUG 0108: 若环形缓冲未命中需要从 SQLite 补全历史帧，在当前 WatchSession 流协程内执行查询，
@@ -133,7 +133,7 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 			watermark = f.GetSeq()
 		}
 		if err := stream.Send(f); err != nil {
-			return err
+			return normalizeStreamError(ctx, err)
 		}
 	}
 
@@ -145,7 +145,7 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 		// 优先检查慢消费者缺口断路器与流退出信号，再消费通道内的普通帧。
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return mapDomainError(ctx.Err())
 		case <-a.doneCh:
 			return status.Error(codes.Unavailable, "session closed")
 		case gap := <-sub.gapCh:
@@ -163,7 +163,7 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return mapDomainError(ctx.Err())
 		case <-a.doneCh:
 			return status.Error(codes.Unavailable, "session closed")
 		case gap := <-sub.gapCh:
@@ -184,7 +184,7 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 				watermark = frame.GetSeq()
 			}
 			if err := stream.Send(frame); err != nil {
-				return err
+				return normalizeStreamError(ctx, err)
 			}
 		case <-ticker.C:
 			if err := stream.Send(&corev1.SessionServerFrame{
@@ -198,7 +198,7 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 					},
 				},
 			}); err != nil {
-				return err
+				return normalizeStreamError(ctx, err)
 			}
 		}
 	}

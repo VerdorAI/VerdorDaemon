@@ -21,6 +21,7 @@ var (
 	ErrAuthRequired              = errors.New("authentication required by external harness")              // 外部执行引擎明确要求先完成账号认证（如 ACP -32000）。
 	ErrRemoteForbidden           = errors.New("operation is forbidden over remote connections")           // 当前宿主机未开启远程管理授权，禁止经由 Direct TLS / Hub Relay 执行安装或命令注册。
 	ErrPermissionDenied          = errors.New("permission denied")                                        // 调用方无权执行目标操作或用户拒绝授权。
+	ErrIsolationProfileConflict  = errors.New("harness isolation profile path conflict")                  // 外部引擎托管隔离目录中的白名单条目被非常规类型文件或目录占据，无法建立单层软链。
 )
 
 // 标准 gRPC 入站元数据键名，遵循设计规范中的客户端鉴权与身份透传约定。

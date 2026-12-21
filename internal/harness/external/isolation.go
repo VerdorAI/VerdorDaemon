@@ -637,7 +637,8 @@ func syncAntigravityAuthSymlinks(hostGeminiDir, profileDir string) (linked []str
 			}
 			src := filepath.Join(hostGeminiDir, subDir, name)
 			dst := filepath.Join(profileDir, subDir, name)
-			if _, serr := os.Lstat(src); serr != nil {
+			srcInfo, serr := os.Lstat(src)
+			if serr != nil {
 				if os.IsNotExist(serr) {
 					if rmErr := removeSymlinkIfPresent(dst); rmErr != nil {
 						return rmErr
@@ -646,7 +647,13 @@ func syncAntigravityAuthSymlinks(hostGeminiDir, profileDir string) (linked []str
 				}
 				return serr
 			}
-			if linkErr := ensureSingleLayerSymlink(src, dst); linkErr != nil {
+			var linkErr error
+			if srcInfo.Mode()&os.ModeSymlink == 0 && srcInfo.Mode().IsRegular() {
+				linkErr = ensureAuthFileSymlinkWithSelfHeal(profileDir, src, dst)
+			} else {
+				linkErr = ensureSingleLayerSymlink(src, dst)
+			}
+			if linkErr != nil {
 				return linkErr
 			}
 			linked = append(linked, rel)
@@ -679,6 +686,8 @@ func removeWhitelistedSymlinks(profileDir, subDir string, names []string) error 
 	return nil
 }
 
+const maxSelfHealAuthFileBytes int64 = 4 * 1024 * 1024
+
 func ensureSingleLayerSymlink(src, dst string) error {
 	if st, err := os.Lstat(dst); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
@@ -689,13 +698,119 @@ func ensureSingleLayerSymlink(src, dst string) error {
 				return rmErr
 			}
 		} else {
-			// 目标已被普通文件/目录占据时不暴力删除，避免误伤人工放入的文件。
-			return fmt.Errorf("isolation profile path %q already exists and is not a symlink", dst)
+			// 目标已被普通文件/目录占据时不暴力删除，避免误伤人工放入的文件或真实目录。
+			return fmt.Errorf("%w: isolation profile path %q already exists and is not a symlink", contracts.ErrIsolationProfileConflict, dst)
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
 	return os.Symlink(src, dst)
+}
+
+// ensureAuthFileSymlinkWithSelfHeal 为受管隔离目录内的白名单认证/状态常规文件建立指向宿主 src 的单层软链；
+// 若外部 CLI 在运行期刷新 OAuth 令牌时采用 POSIX 原子 rename 覆盖了既有软链（使 dst 变成普通文件），
+// 在严格验证路径位于 profileDir 内且无符号链接父目录后自动安全自愈：
+// 若隔离文件比宿主机非软链原文件更新且未超 4 MiB，则先按 0600 原子回写宿主机以避免丢弃最新刷新令牌，
+// 再移除隔离目录内的普通文件并重建单层软链；若 dst 为目录等非常规类型，绝不删除并返回 ErrIsolationProfileConflict（BUG 0181）。
+func ensureAuthFileSymlinkWithSelfHeal(profileDir, src, dst string) error {
+	if err := verifyPathInsideProfileNoSymlinkParents(profileDir, dst); err != nil {
+		return err
+	}
+	st, err := os.Lstat(dst)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return os.Symlink(src, dst)
+		}
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		if existing, rerr := os.Readlink(dst); rerr == nil && existing == src {
+			return nil
+		}
+		if rmErr := os.Remove(dst); rmErr != nil {
+			return rmErr
+		}
+		return os.Symlink(src, dst)
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%w: isolation profile path %q already exists and is not a symlink or regular file", contracts.ErrIsolationProfileConflict, dst)
+	}
+
+	srcSt, srcErr := os.Lstat(src)
+	if srcErr != nil || srcSt.Mode()&os.ModeSymlink != 0 || !srcSt.Mode().IsRegular() {
+		return fmt.Errorf("%w: isolation profile path %q already exists and host source %q is not a regular file", contracts.ErrIsolationProfileConflict, dst, src)
+	}
+
+	syncedNewerToHost := false
+	if st.Size() > 0 && st.Size() <= maxSelfHealAuthFileBytes && st.ModTime().After(srcSt.ModTime()) {
+		if data, readErr := os.ReadFile(dst); readErr == nil && len(data) > 0 {
+			if writeErr := writeFileAtomic0600NoFollow(src, data); writeErr != nil {
+				slog.Warn("failed to sync newer refreshed auth file back to host before symlink self-heal",
+					"profile_dir", profileDir,
+					"entry", filepath.Base(dst),
+					"error", writeErr,
+				)
+			} else {
+				syncedNewerToHost = true
+			}
+		}
+	}
+
+	if rmErr := os.Remove(dst); rmErr != nil {
+		return rmErr
+	}
+	if linkErr := os.Symlink(src, dst); linkErr != nil {
+		return linkErr
+	}
+	slog.Info("self-healed isolation auth symlink overwritten by regular file",
+		"profile_dir", profileDir,
+		"entry", filepath.Base(dst),
+		"synced_newer_to_host", syncedNewerToHost,
+	)
+	return nil
+}
+
+// writeFileAtomic0600NoFollow 以 0600 权限经同目录临时文件原子覆盖非软链常规文件，拒绝跟随符号链接目标。
+func writeFileAtomic0600NoFollow(target string, data []byte) error {
+	if st, err := os.Lstat(target); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return fmt.Errorf("refusing to overwrite non-regular target %q", target)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, ".verdor-auth-sync-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func resolveIsolationMode(optMode string, cfg *contracts.HarnessConfigEntry) string {

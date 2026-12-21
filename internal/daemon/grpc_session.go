@@ -57,7 +57,7 @@ func (s *SessionServer) GetSessionSnapshot(ctx context.Context, req *corev1.GetS
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
 	}
 	resp, err := s.pool.GetSessionSnapshot(ctx, req)
-	if err != nil && status.Code(err) != codes.Canceled {
+	if err != nil && !isCanceledRPCError(err) {
 		slog.Warn("GetSessionSnapshot failed",
 			"session_id", req.GetSessionId(),
 			"code", status.Code(err).String(),
@@ -73,7 +73,7 @@ func (s *SessionServer) ListSessionMessages(ctx context.Context, req *corev1.Lis
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
 	}
 	resp, err := s.pool.ListSessionMessages(ctx, req)
-	if err != nil && status.Code(err) != codes.Canceled {
+	if err != nil && !isCanceledRPCError(err) {
 		slog.Warn("ListSessionMessages failed",
 			"session_id", req.GetSessionId(),
 			"before_seq", req.GetBeforeSeq(),
@@ -98,7 +98,7 @@ func (s *SessionServer) WatchSession(req *corev1.WatchSessionRequest, stream cor
 		return status.Error(codes.Unavailable, "daemon core pool unavailable")
 	}
 	err := s.pool.WatchSession(req, stream)
-	if err != nil && status.Code(err) != codes.Canceled {
+	if err != nil && !isCanceledRPCError(err) {
 		slog.Warn("WatchSession stream ended with error",
 			"session_id", req.GetSessionId(),
 			"after_seq", req.GetAfterSeq(),
@@ -114,7 +114,16 @@ func (s *SessionServer) SendSessionCommand(ctx context.Context, req *corev1.Send
 	if s.pool == nil {
 		return nil, status.Error(codes.Unavailable, "daemon core pool unavailable")
 	}
-	return s.pool.SendSessionCommand(ctx, req)
+	resp, err := s.pool.SendSessionCommand(ctx, req)
+	if err != nil && !isCanceledRPCError(err) {
+		slog.Warn("SendSessionCommand failed",
+			"session_id", req.GetSessionId(),
+			"command", sessionCommandKindName(req),
+			"code", status.Code(err).String(),
+			"error", err,
+		)
+	}
+	return resp, err
 }
 
 // GetSessionCommandResult 按 client_cmd_id 查询权威命令受理与执行状态，委托给 [DaemonCorePool.GetSessionCommandResult]。
@@ -344,4 +353,41 @@ func (p *DaemonCorePool) RegenerateSessionTitle(ctx context.Context, req *corev1
 	return &corev1.RegenerateSessionTitleResponse{
 		SuggestedTitle: strings.TrimSpace(suggested),
 	}, nil
+}
+
+// sessionCommandKindName 返回仅包含指令枚举名的脱敏标识，用于错误日志排障且严禁泄露提示词或凭据内容。
+func sessionCommandKindName(req *corev1.SendSessionCommandRequest) string {
+	if req == nil {
+		return "nil"
+	}
+	switch req.Command.(type) {
+	case *corev1.SendSessionCommandRequest_SubmitTurn:
+		return "submit_turn"
+	case *corev1.SendSessionCommandRequest_DeliverTurn:
+		return "deliver_turn"
+	case *corev1.SendSessionCommandRequest_ManageDelivery:
+		return "manage_delivery"
+	case *corev1.SendSessionCommandRequest_Steer:
+		return "steer"
+	case *corev1.SendSessionCommandRequest_FollowUp:
+		return "follow_up"
+	case *corev1.SendSessionCommandRequest_ClearQueue:
+		return "clear_queue"
+	case *corev1.SendSessionCommandRequest_Interrupt:
+		return "interrupt"
+	case *corev1.SendSessionCommandRequest_ResolveApproval:
+		return "resolve_approval"
+	case *corev1.SendSessionCommandRequest_SlashCommand:
+		return "slash_command"
+	case *corev1.SendSessionCommandRequest_SetConfigOption:
+		return "set_config_option"
+	case *corev1.SendSessionCommandRequest_CancelSubagent:
+		return "cancel_subagent"
+	case *corev1.SendSessionCommandRequest_TakeoverSession:
+		return "takeover_session"
+	case *corev1.SendSessionCommandRequest_ReleaseSessionControl:
+		return "release_session_control"
+	default:
+		return "unspecified"
+	}
 }
