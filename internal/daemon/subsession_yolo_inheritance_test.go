@@ -387,7 +387,12 @@ func TestSubSessionYOLOInheritance_SpawnAndCreateAndHibernateWake(t *testing.T) 
 	if _, err := pool.ExecuteMessageSubSessionTool(ctx, parentID, fmt.Sprintf(`{"subsession_id":%q,"message":"wake up and run"}`, fastRes.SubSessionID)); err != nil {
 		t.Fatalf("wake subsession failed: %v", err)
 	}
+	wakeDeadline := time.Now().Add(3 * time.Second)
 	opensAfterWake := harnesses.OpensFor(fastRes.SubSessionID)
+	for time.Now().Before(wakeDeadline) && len(opensAfterWake) < 2 {
+		time.Sleep(15 * time.Millisecond)
+		opensAfterWake = harnesses.OpensFor(fastRes.SubSessionID)
+	}
 	if len(opensAfterWake) < 2 {
 		t.Fatalf("expected second OpenSession on wake, got %d opens", len(opensAfterWake))
 	}

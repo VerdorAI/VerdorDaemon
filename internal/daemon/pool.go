@@ -175,6 +175,7 @@ type DaemonCorePool struct {
 	openingSessions       map[string]openingSessionContext           // 建会握手期只读上下文表（供 ACP session/new 回调查询）
 	restoring             map[string]*restoreActorCall               // 按 sessionID 单飞协调历史会话恢复，避免并发重复签发/吊销 Token
 	sessionLaunchOpts     map[string]map[string]string               // 按 sessionID 保留建会期会话级启动隔离选项（如 force_dedicated_process/sandbox/agent/env）
+	deferredOpenSessions  map[string]struct{}                        // 记录 defer_harness_open 尚未执行过首次 OpenSession 的会话 ID
 	hibernatingDone       map[string]chan struct{}                   // 跨 Actor 代次保留的后台休眠收尾完成屏障表
 	closed                bool                                       // 标记池是否已进入关闭状态
 	externalApprovals     *externalApprovalRegistry                  // 统一管理 request_project_mount / spawn_subsession / plugin__* / 外部 MCP 工具待审批调用表
@@ -266,6 +267,7 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		openingSessions:         make(map[string]openingSessionContext),
 		restoring:               make(map[string]*restoreActorCall),
 		sessionLaunchOpts:       make(map[string]map[string]string),
+		deferredOpenSessions:    make(map[string]struct{}),
 		hibernatingDone:         make(map[string]chan struct{}),
 		externalApprovals:       newExternalApprovalRegistry(),
 		subSessionSummaries:     make(map[string]subSessionOutcomeSummary),
@@ -1595,10 +1597,21 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		}
 	}
 
+	// 首次延迟激活建会尚未打开过引擎时按新建语义打开（Restoring=false），
+	// 确保驱动执行默认模型补全且不重复加载刚乐观落库的活跃首轮。
+	p.mu.RLock()
+	_, isDeferredInitialOpen := p.deferredOpenSessions[rec.SessionID]
+	p.mu.RUnlock()
+	isRestoring := !isDeferredInitialOpen &&
+		(strings.TrimSpace(rec.ExternalSessionID) != "" ||
+			rec.LatestSeq > 1 ||
+			(rec.LatestSeq == 1 && strings.TrimSpace(rec.ActiveTurnID) == "") ||
+			strings.TrimSpace(rec.ModelID) != "")
+
 	pluginTools, pluginRT := p.composeSessionTools(ctx, rec.WorkspaceRoot, pm, rec.SubSessionDepth)
 	nativePlugins := p.resolveNativeExternalPlugins(ctx)
 	hSess, err := p.harnesses.OpenSession(ctx, contracts.OpenSessionOptions{
-		Restoring:              true,
+		Restoring:              isRestoring,
 		SessionID:              rec.SessionID,
 		ProjectID:              rec.ProjectID,
 		WorkspaceRoot:          rec.WorkspaceRoot,
@@ -1623,6 +1636,11 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 	if err != nil {
 		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)
 		return nil, "", err
+	}
+	if isDeferredInitialOpen {
+		p.mu.Lock()
+		delete(p.deferredOpenSessions, rec.SessionID)
+		p.mu.Unlock()
 	}
 	mcpToken := ""
 	if mcpSpec != nil {

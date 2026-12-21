@@ -496,7 +496,8 @@ func TestSessionActorYOLOModeSwitchWhenIdleIsAsyncAndCoalescesSubmitTurn(t *test
 		t.Fatal("timeout waiting for async reopen goroutine to start")
 	}
 
-	// 在后台重启尚未完成时发起 SubmitTurn，EnsureHarness 应等待异步重启收敛而非重复拉起第 3 个进程。
+	// 在后台重启尚未完成时发起 SubmitTurn：应毫秒级乐观落库返回 ACCEPTED，
+	// 并在后台等待既有异步重启收敛后直接派发，绝不重复拉起第 3 个进程。
 	submitErrCh := make(chan error, 1)
 	go func() {
 		_, sErr := pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
@@ -509,16 +510,32 @@ func TestSessionActorYOLOModeSwitchWhenIdleIsAsyncAndCoalescesSubmitTurn(t *test
 		submitErrCh <- sErr
 	}()
 
-	time.Sleep(50 * time.Millisecond)
-	close(reopenGate)
-
 	select {
 	case sErr := <-submitErrCh:
 		if sErr != nil {
-			t.Fatalf("SubmitTurn after async reopen failed: %v", sErr)
+			t.Fatalf("SubmitTurn during async reopen failed: %v", sErr)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting for SubmitTurn to resume after async reopen")
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected SubmitTurn during async reopen to commit immediately without blocking")
+	}
+
+	close(reopenGate)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		ready := len(sessions) == 2
+		var started int
+		if ready {
+			sessions[1].mu.Lock()
+			started = len(sessions[1].startedTurns)
+			sessions[1].mu.Unlock()
+		}
+		mu.Unlock()
+		if ready && started >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 
 	mu.Lock()

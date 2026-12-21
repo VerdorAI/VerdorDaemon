@@ -137,7 +137,7 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 
 	switch cmd := req.Command.(type) {
 	case *corev1.SendSessionCommandRequest_SubmitTurn:
-		if a.session.ActiveTurnID != "" && (a.delivery.store != nil || len(a.delivery.steering) > 0) {
+		if a.pendingWakeTurn != nil || (a.session.ActiveTurnID != "" && (a.delivery.store != nil || len(a.delivery.steering) > 0)) {
 			return nil, errorWithReason(codes.FailedPrecondition, "SESSION_RUNNING", "turn already running; use steer or follow_up")
 		}
 		return a.handleSubmitTurn(ctx, cmdID, client, cmd.SubmitTurn)
@@ -206,20 +206,188 @@ func (a *SessionActor) handleCancelSubagent(ctx context.Context, cmdID string, c
 	}, nil
 }
 
+type pendingWakeTurn struct {
+	turnID                  string
+	cmdID                   string
+	seq                     uint64
+	turnInput               contracts.TurnInput
+	modelProvider           string
+	modelID                 string
+	hasPendingContextDeltas bool
+	commitSkills            func()
+	prevWaitingForDecision  bool
+	deliveryIDs             []string
+	cancel                  context.CancelFunc
+}
+
+type wakeTurnDispatchResult struct {
+	turnID  string
+	cmdID   string
+	seq     uint64
+	wakeErr error
+}
+
+func (a *SessionActor) startAsyncWakeForPendingTurn(pending *pendingWakeTurn) {
+	if pending == nil {
+		return
+	}
+	wakeCtx, wakeCancel := a.contextWithStopNoTimeout()
+	pending.cancel = wakeCancel
+	turnID := pending.turnID
+	cmdID := pending.cmdID
+	seq := pending.seq
+	go func() {
+		err := a.EnsureHarness(wakeCtx)
+		select {
+		case a.wakeDispatchCh <- wakeTurnDispatchResult{
+			turnID:  turnID,
+			cmdID:   cmdID,
+			seq:     seq,
+			wakeErr: err,
+		}:
+		case <-a.doneCh:
+		}
+	}()
+}
+
+func (a *SessionActor) handleWakeTurnDispatchResult(res wakeTurnDispatchResult) {
+	pending := a.pendingWakeTurn
+	if pending == nil || pending.turnID != res.turnID || a.session.ActiveTurnID != res.turnID {
+		return
+	}
+	a.pendingWakeTurn = nil
+	if pending.cancel != nil {
+		pending.cancel()
+	}
+
+	failPendingTurn := func(err error) {
+		errMsg := "harness session is not initialized"
+		if err != nil {
+			errMsg = err.Error()
+		}
+		a.idemp.Put(pending.cmdID, cmdAckRecord{
+			seq:            pending.seq,
+			turnID:         pending.turnID,
+			message:        errMsg,
+			disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STARTED,
+			operationState: corev1.CommandOperationState_COMMAND_OPERATION_STATE_FAILED,
+			stateRevision:  a.delivery.queueRevision,
+		})
+		a.publishRuntimeStateChanged()
+		a.handleHarnessEvent(contracts.CanonicalEvent{
+			Kind:                       contracts.CanonicalEventTurnSettled,
+			TurnID:                     pending.turnID,
+			TurnStatus:                 corev1.TurnStatus_TURN_STATUS_FAILED,
+			ErrorMessage:               errMsg,
+			PreserveWaitingForDecision: pending.prevWaitingForDecision,
+			TimestampUnixMs:            time.Now().UnixMilli(),
+		})
+	}
+
+	if res.wakeErr != nil || a.harness == nil {
+		failPendingTurn(res.wakeErr)
+		return
+	}
+
+	// 唤醒完成，广播权威运行态从 WAKING 切至 ACTIVE。
+	a.publishRuntimeStateChanged()
+
+	ctx, cancel := a.contextWithStop(defaultControlRPCTimeout)
+	defer cancel()
+
+	turnInput := pending.turnInput
+	modelProvider := pending.modelProvider
+	modelID := pending.modelID
+	startTurn := a.harness.StartTurn
+	if preparer, ok := a.harness.(contracts.TurnPreparer); ok {
+		if modelProvider == "" && modelID == "" {
+			modelProvider, modelID = a.session.ModelProvider, a.session.ModelID
+		}
+		prepared, err := preparer.PrepareTurn(ctx, modelProvider, modelID)
+		if err != nil {
+			failPendingTurn(err)
+			return
+		}
+		modelProvider, modelID, startTurn = prepared.ModelProvider, prepared.ModelID, prepared.Start
+		turnInput.ModelProvider = modelProvider
+		turnInput.ModelID = modelID
+	} else {
+		if modelProvider == "" {
+			modelProvider = a.session.ModelProvider
+		}
+		if modelID == "" {
+			modelID = a.session.ModelID
+		}
+		modelProvider, modelID = normalizeSessionModelPair(a.session.HarnessKind, modelProvider, modelID)
+		turnInput.ModelProvider = modelProvider
+		turnInput.ModelID = modelID
+	}
+
+	a.delivery.boundary.provider, a.delivery.boundary.model = modelProvider, modelID
+
+	var (
+		handle contracts.TurnHandle
+		err    error
+	)
+	if len(pending.deliveryIDs) > 0 && !a.deliveryScopeCurrent() {
+		err = fmt.Errorf("%w: delivery scope changed before start", contracts.ErrPreconditionFailed)
+	} else {
+		handle, err = startTurn(ctx, turnInput)
+		if err != nil && errors.Is(err, contracts.ErrPreconditionFailed) && a.drainingTurnID != "" {
+			for range 8 {
+				select {
+				case <-ctx.Done():
+					err = ctx.Err()
+				case <-time.After(50 * time.Millisecond):
+					retryCtx, retryCancel := a.contextWithStop(defaultControlRPCTimeout)
+					handle, err = startTurn(retryCtx, turnInput)
+					retryCancel()
+				}
+				if err == nil || !errors.Is(err, contracts.ErrPreconditionFailed) {
+					break
+				}
+			}
+		}
+		if err == nil {
+			a.drainingTurnID = ""
+		}
+	}
+	if err != nil {
+		failPendingTurn(err)
+		return
+	}
+
+	if pending.hasPendingContextDeltas && a.store != nil {
+		_ = a.store.ConsumeContextDeltas(ctx, a.sessionID, pending.turnID)
+	}
+	if pending.commitSkills != nil {
+		pending.commitSkills()
+	}
+	if handle.ExternalSessionID != "" {
+		a.session.ExternalSessionID = handle.ExternalSessionID
+	}
+}
+
 func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.SubmitTurnCommand, deliveryIDs ...string) (*corev1.SendSessionCommandResponse, error) {
 	if cmd == nil || (strings.TrimSpace(cmd.GetPrompt()) == "" && len(cmd.GetAttachments()) == 0) {
 		return nil, status.Error(codes.InvalidArgument, "prompt or attachments is required")
 	}
+	deferWakeAfterCommit := false
 	if a.harness == nil {
-		if a.onEnsureHarness != nil {
+		if a.onEnsureHarness == nil {
+			return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
+		}
+		// 受控 Computer Use 回合或带附件的非阻塞 ask_question 预检回复（BUG 0159）保持同步唤醒后再提交；
+		// 常规对话发消息直接先落库并立即向前端返回 ACCEPTED，再在后台异步单飞激活 Harness 后继续派发。
+		if computerTurnSubmissionFromContext(ctx) != nil || (a.waitingForDecision && len(cmd.GetAttachments()) > 0) {
 			return nil, errHarnessDormant
 		}
-		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
+		deferWakeAfterCommit = true
 	}
 
 	// BUG 0098: 若底层 Harness 因边界停止超时/强杀进入不可复用态（IsUnusable），
 	// 自动安全关闭并换代重建新一代干净实例，杜绝整条会话永久报废。
-	if isHarnessUnusable(a.harness) && a.onReopenHarness != nil {
+	if a.harness != nil && isHarnessUnusable(a.harness) && a.onReopenHarness != nil {
 		a.pauseDeliveries()
 		if _, reopenErr := a.reopenHarnessInPlace(ctx, ""); reopenErr != nil {
 			return nil, mapDomainError(reopenErr)
@@ -236,22 +404,33 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 		}
 	}
 
-	if a.usesHostTurnQueue() && a.session.ActiveTurnID != "" {
+	if a.pendingWakeTurn != nil || (a.usesHostTurnQueue() && a.session.ActiveTurnID != "") {
 		return nil, status.Error(codes.FailedPrecondition, "another turn is running; enqueue the message instead")
 	}
 	modelProvider, modelID := normalizeSessionModelPair(a.session.HarnessKind, cmd.GetModelProvider(), cmd.GetModelId())
-	startTurn := a.harness.StartTurn
+	var startTurn func(context.Context, contracts.TurnInput) (contracts.TurnHandle, error)
 	var requested *corev1.RequestedModel
-	if preparer, ok := a.harness.(contracts.TurnPreparer); ok {
-		if modelProvider == "" && modelID == "" {
-			modelProvider, modelID = a.session.ModelProvider, a.session.ModelID
+	if a.harness != nil {
+		startTurn = a.harness.StartTurn
+		if preparer, ok := a.harness.(contracts.TurnPreparer); ok {
+			if modelProvider == "" && modelID == "" {
+				modelProvider, modelID = a.session.ModelProvider, a.session.ModelID
+			}
+			prepared, err := preparer.PrepareTurn(ctx, modelProvider, modelID)
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			modelProvider, modelID, startTurn = prepared.ModelProvider, prepared.ModelID, prepared.Start
+			requested = &corev1.RequestedModel{ModelProvider: modelProvider, ModelId: modelID}
+		} else {
+			if modelProvider == "" {
+				modelProvider = a.session.ModelProvider
+			}
+			if modelID == "" {
+				modelID = a.session.ModelID
+			}
+			modelProvider, modelID = normalizeSessionModelPair(a.session.HarnessKind, modelProvider, modelID)
 		}
-		prepared, err := preparer.PrepareTurn(ctx, modelProvider, modelID)
-		if err != nil {
-			return nil, mapDomainError(err)
-		}
-		modelProvider, modelID, startTurn = prepared.ModelProvider, prepared.ModelID, prepared.Start
-		requested = &corev1.RequestedModel{ModelProvider: modelProvider, ModelId: modelID}
 	} else {
 		if modelProvider == "" {
 			modelProvider = a.session.ModelProvider
@@ -260,6 +439,9 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			modelID = a.session.ModelID
 		}
 		modelProvider, modelID = normalizeSessionModelPair(a.session.HarnessKind, modelProvider, modelID)
+		if a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO && (modelProvider != "" || modelID != "") {
+			requested = &corev1.RequestedModel{ModelProvider: modelProvider, ModelId: modelID}
+		}
 	}
 
 	turnAttachments, storedAttachmentBlocks, attErr := prepareTurnAttachments(
@@ -373,7 +555,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	// 确认上游接纳后再写入 SQLite 与清零 waitingForDecision，杜绝零输出拒单造成幽灵落库。
 	prevWaitingForDecision := a.waitingForDecision
 	prevWaitingDecisionTurnID := a.waitingDecisionTurnID
-	usePreflightBeforeCommit := prevWaitingForDecision && len(turnAttachments) > 0 && preflightsDecisionReply(a.harness)
+	usePreflightBeforeCommit := !deferWakeAfterCommit && prevWaitingForDecision && len(turnAttachments) > 0 && preflightsDecisionReply(a.harness)
 
 	topoUpdates := a.peekTopologyUpdates()
 	skillNotice, commitSkills := a.prepareTurnSkillPreamble(ctx)
@@ -583,6 +765,35 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.delivery.boundary.segment = ""
 	a.delivery.boundary.stopping = ""
 	a.delivery.boundary.provider, a.delivery.boundary.model = modelProvider, modelID
+	// 休眠/延迟激活态：已完成落库与实时扇出，立即挂载异步唤醒派发并返回 ACCEPTED，
+	// 让前端毫秒级落位 Timeline 并在已发送轮次下方展示唤醒等待态，激活完成后自动继续派发。
+	if deferWakeAfterCommit {
+		pending := &pendingWakeTurn{
+			turnID:                  turnID,
+			cmdID:                   cmdID,
+			seq:                     seq,
+			turnInput:               turnInput,
+			modelProvider:           modelProvider,
+			modelID:                 modelID,
+			hasPendingContextDeltas: hasPendingContextDeltas,
+			commitSkills:            commitSkills,
+			prevWaitingForDecision:  prevWaitingForDecision,
+			deliveryIDs:             append([]string(nil), deliveryIDs...),
+		}
+		a.pendingWakeTurn = pending
+		a.publishRuntimeStateChanged()
+		a.startAsyncWakeForPendingTurn(pending)
+		return &corev1.SendSessionCommandResponse{
+			Status:         corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+			Seq:            seq,
+			TurnId:         turnID,
+			Message:        "turn accepted",
+			Disposition:    corev1.DeliveryDisposition_DELIVERY_DISPOSITION_STARTED,
+			OperationState: corev1.CommandOperationState_COMMAND_OPERATION_STATE_RUNNING,
+			StateRevision:  a.delivery.queueRevision,
+			ClientCmdId:    cmdID,
+		}, nil
+	}
 	// 非预检路径：在落库后再启动底层回合（保持 BUG 0135 既有语义）。
 	if !usePreflightBeforeCommit {
 		// 校验与提交之间可能有外部工作区更新；预打点/技能同步期间再次变化也不能送进驱动。
@@ -669,6 +880,12 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 
 	if turnID != a.session.ActiveTurnID {
 		return nil, errorWithReason(codes.FailedPrecondition, "TURN_CHANGED", "interrupt target changed")
+	}
+	if a.pendingWakeTurn != nil && (turnID == "" || a.pendingWakeTurn.turnID == turnID) {
+		if a.pendingWakeTurn.cancel != nil {
+			a.pendingWakeTurn.cancel()
+		}
+		a.pendingWakeTurn = nil
 	}
 	a.pauseDeliveries()
 	a.endComputerTurn(ctx, turnID, "turn_interrupted")

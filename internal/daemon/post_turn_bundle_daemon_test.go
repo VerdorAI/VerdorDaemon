@@ -302,3 +302,170 @@ func TestPostTurnBundle_OnlyNextActionsIgnoresRogueDoneAndTags(t *testing.T) {
 		t.Fatalf("disabled auto_tag must not write session tags, got %+v", tags)
 	}
 }
+
+func TestPostTurnBundle_AskQuestionIntermediateStateSkipsBundleAndPropagatesWaitingForDecision(t *testing.T) {
+	var llmCalls atomic.Int32
+	f := newPlatformAISessionFixture(t, map[string]bool{
+		string(platformai.FeatureSessionRecap):          true,
+		string(platformai.FeatureNextActionSuggestions): true,
+		string(platformai.FeatureAutoTag):               true,
+	}, func(_ context.Context, _ []bamboo.BambooMessage, _ string, _ *bamboo.RequestConfig) (*bamboo.Response, error) {
+		llmCalls.Add(1)
+		return &bamboo.Response{
+			Content: []bamboo.ContentBlock{bamboo.NewTextBlock(`{
+				"done": ["已按用户选定方案 B 完成部署准备"],
+				"next_actions": ["执行上线前检查"],
+				"tags": {"add": [], "remove": []}
+			}`)},
+		}, nil
+	})
+	f.pool.recaps.quiet = 25 * time.Millisecond
+
+	ctx := withClient(context.Background(), "desktop", "desk-ask-intermediate")
+	created, err := f.server.CreateSession(ctx, &corev1.CreateSessionRequest{
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ACP,
+		Title:         "问答中间态与高阶总结隔离测试",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sid := created.GetSession().GetSessionId()
+
+	// 订阅全局 NoticeBus，验证侧栏所需的 SessionChangedNotice 准确透传 WaitingForDecision。
+	noticeCh := make(chan *corev1.NoticeFrame, 64)
+	f.pool.NoticeBus().SetPublishHook(func(fr *corev1.NoticeFrame) {
+		select {
+		case noticeCh <- fr:
+		default:
+		}
+	})
+	defer f.pool.NoticeBus().SetPublishHook(nil)
+
+	st, _ := watchAndAttach(t, ctx, f.pool, sid)
+	if _, err := f.server.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   sid,
+		ClientCmdId: "cmd-ask-turn-1",
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "请帮我决定部署方案"},
+		},
+	}); err != nil {
+		t.Fatalf("SubmitTurn(1): %v", err)
+	}
+
+	h := f.prov.sessions[0]
+	h.events <- contracts.CanonicalEvent{
+		Kind:      contracts.CanonicalEventTextDelta,
+		TextDelta: "在继续之前需要确认一下你的偏好。",
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventToolCallStarted,
+		ToolCallID: "tc-ask-1",
+		ToolName:   "ask_question",
+		InputJSON:  `{"questions":[{"question":"请选择部署方案","options":["方案 A","方案 B"]}]}`,
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventToolCallCompleted,
+		ToolCallID: "tc-ask-1",
+		ToolName:   "ask_question",
+		Output:     "",
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventTurnSettled,
+		TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED,
+	}
+	waitDaemonFrame(t, st.recvCh, func(fr *corev1.SessionServerFrame) bool {
+		return fr.GetTurnSettled() != nil
+	}, "ask_question turn settled")
+
+	// 1. 核验全局通知中的 turn_settled 携带 WaitingForDecision=true。
+	var sawWaitingSettledNotice bool
+	deadline := time.After(2 * time.Second)
+	for !sawWaitingSettledNotice {
+		select {
+		case fr := <-noticeCh:
+			sc := fr.GetSessionChanged()
+			if sc != nil && sc.GetSessionId() == sid && sc.GetAction() == "turn_settled" {
+				if !sc.GetWaitingForDecision() {
+					t.Fatalf("expected turn_settled notice to carry WaitingForDecision=true, got %+v", sc)
+				}
+				sawWaitingSettledNotice = true
+			}
+		case <-deadline:
+			t.Fatal("timeout waiting for turn_settled SessionChangedNotice with WaitingForDecision=true")
+		}
+	}
+
+	// 2. 核验 ListSessions 与 GetSessionSnapshot 均暴露 WaitingForDecision=true。
+	listResp, err := f.server.ListSessions(ctx, &corev1.ListSessionsRequest{})
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	var foundWaiting bool
+	for _, s := range listResp.GetSessions() {
+		if s.GetSessionId() == sid {
+			foundWaiting = s.GetWaitingForDecision()
+		}
+	}
+	if !foundWaiting {
+		t.Fatalf("expected ListSessions summary to report WaitingForDecision=true during ask_question")
+	}
+	snapAsk, err := f.server.GetSessionSnapshot(ctx, &corev1.GetSessionSnapshotRequest{SessionId: sid})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot(ask): %v", err)
+	}
+	if !snapAsk.GetSession().GetWaitingForDecision() || !snapAsk.GetRuntimeState().GetWaitingForDecision() {
+		t.Fatalf("expected snapshot summary & runtimeState WaitingForDecision=true, got summary=%v rt=%v",
+			snapAsk.GetSession().GetWaitingForDecision(), snapAsk.GetRuntimeState().GetWaitingForDecision())
+	}
+
+	// 3. 等待远超防抖窗口（25ms -> 150ms），确认不会把 ask_question 中间态误当已完成而触发高阶总结。
+	time.Sleep(150 * time.Millisecond)
+	if got := llmCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 post-turn bundle LLM calls during ask_question intermediate state, got %d", got)
+	}
+	snapAfterWait, _ := f.server.GetSessionSnapshot(ctx, &corev1.GetSessionSnapshotRequest{SessionId: sid})
+	if snapAfterWait.GetRecap() != nil {
+		t.Fatalf("expected no recap saved during ask_question intermediate state, got %+v", snapAfterWait.GetRecap())
+	}
+
+	// 4. 用户直接打字发送文字回答（保留直发即回答能力），确认等待态清零且最终真正完成后恢复触发高阶总结。
+	ack2, err := f.server.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   sid,
+		ClientCmdId: "cmd-ask-turn-2-direct-text",
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "直接打字回答：我选方案 B"},
+		},
+	})
+	if err != nil || ack2.GetStatus() != corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED {
+		t.Fatalf("direct typed reply during ask_question must succeed, ack=%+v err=%v", ack2, err)
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:      contracts.CanonicalEventTextDelta,
+		TextDelta: "好的，已按方案 B 完成部署准备。",
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:       contracts.CanonicalEventTurnSettled,
+		TurnStatus: corev1.TurnStatus_TURN_STATUS_COMPLETED,
+	}
+	waitDaemonFrame(t, st.recvCh, func(fr *corev1.SessionServerFrame) bool {
+		return fr.GetTurnSettled() != nil && fr.GetTurnId() == ack2.GetTurnId()
+	}, "final answered turn settled")
+
+	waitPlatformAICondition(t, 3*time.Second, "post-turn bundle runs after real completion", func() bool {
+		snap, sErr := f.server.GetSessionSnapshot(ctx, &corev1.GetSessionSnapshotRequest{SessionId: sid})
+		return sErr == nil && snap.GetRecap() != nil && len(snap.GetRecap().GetDone()) == 1
+	})
+	if got := llmCalls.Load(); got != 1 {
+		t.Fatalf("expected strictly 1 post-turn bundle call after final completion, got %d", got)
+	}
+	listAfter, err := f.server.ListSessions(ctx, &corev1.ListSessionsRequest{})
+	if err != nil {
+		t.Fatalf("ListSessions(after): %v", err)
+	}
+	for _, s := range listAfter.GetSessions() {
+		if s.GetSessionId() == sid && s.GetWaitingForDecision() {
+			t.Fatalf("expected WaitingForDecision=false after answering and completing turn")
+		}
+	}
+}

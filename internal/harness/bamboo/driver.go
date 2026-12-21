@@ -286,6 +286,17 @@ func (d *Driver) hydrateRestoredHistory(ctx context.Context, sess *BambooSession
 	if opts.Restoring && d.historyStore != nil && sessionID != "" {
 		if rec, err := d.historyStore.GetSession(ctx, sessionID); err == nil && rec != nil {
 			messages := loadSessionHistoryForRestore(ctx, d.historyStore, sessionID, rec.CompactedThroughSeq)
+			// 排除尚未送达引擎的当前活跃待发轮（乐观落库后异步唤醒场景），避免 StartTurn 重复拼入同一条用户消息。
+			if activeTurnID := strings.TrimSpace(rec.ActiveTurnID); activeTurnID != "" && len(messages) > 0 {
+				filtered := make([]*contracts.StoredMessage, 0, len(messages))
+				for _, m := range messages {
+					if m != nil && strings.TrimSpace(m.TurnID) == activeTurnID {
+						continue
+					}
+					filtered = append(filtered, m)
+				}
+				messages = filtered
+			}
 			if strings.TrimSpace(rec.CompactionSummary) != "" && rec.CompactedThroughSeq > 0 {
 				_ = sess.RestoreHistoryWithCompaction(ctx, messages, rec.CompactedThroughSeq, rec.CompactionSummary)
 				return

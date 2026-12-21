@@ -17,7 +17,13 @@ import (
 )
 
 const calibrationSampleModelsDevJSON = `{
-  "anthropic":{"id":"anthropic","models":{"claude-sonnet-4-5":{"id":"claude-sonnet-4-5","canonical_model_id":"anthropic/claude-sonnet-4-5","name":"Claude Sonnet 4.5","limit":{"context":200000,"output":16384}}}},
+  "anthropic":{"id":"anthropic","models":{
+    "claude-sonnet-4-5":{"id":"claude-sonnet-4-5","canonical_model_id":"anthropic/claude-sonnet-4-5","name":"Claude Sonnet 4.5","limit":{"context":200000,"output":16384}},
+    "claude-sonnet-4-6":{"id":"claude-sonnet-4-6","canonical_model_id":"anthropic/claude-sonnet-4-6","name":"Claude Sonnet 4.6","limit":{"context":1000000,"output":64000}}
+  }},
+  "google":{"id":"google","models":{
+    "gemini-4-neon":{"id":"gemini-4-neon","canonical_model_id":"google/gemini-4-neon","name":"Gemini 4 Neon","limit":{"context":1048576,"output":65536}}
+  }},
   "deepseek":{"id":"deepseek","models":{
     "deepseek-chat":{"id":"deepseek-chat","canonical_model_id":"deepseek/deepseek-chat","name":"DeepSeek Chat","limit":{"context":131072,"output":8192}},
     "deepseek-v3":{"id":"deepseek-v3","canonical_model_id":"deepseek/deepseek-v3","name":"DeepSeek V3","limit":{"context":131072,"output":8192}}
@@ -188,6 +194,30 @@ func TestSessionActor_CalibrateContextWindowMatrix(t *testing.T) {
 			modelID:       "gpt-5",
 			reportedMax:   400000,
 			wantMaxTokens: 400000,
+		},
+		{
+			name:          "Antigravity下Google模型gemini-4-neon实报1M约束为512K",
+			kind:          corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			providerID:    "antigravity",
+			modelID:       "gemini-4-neon",
+			reportedMax:   1048576,
+			wantMaxTokens: modelcatalog.AntigravityGoogleMaxContextWindow,
+		},
+		{
+			name:          "Antigravity下Google模型gemini-4-neon未报上限走目录也约束为512K",
+			kind:          corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			providerID:    "antigravity",
+			modelID:       "gemini-4-neon",
+			reportedMax:   0,
+			wantMaxTokens: modelcatalog.AntigravityGoogleMaxContextWindow,
+		},
+		{
+			name:          "Antigravity下Claude模型不受512K约束保留1M",
+			kind:          corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			providerID:    "antigravity",
+			modelID:       "claude-sonnet-4-6",
+			reportedMax:   1000000,
+			wantMaxTokens: 1000000,
 		},
 	}
 
@@ -386,5 +416,31 @@ func TestPoolContinuation_ResolveTargetCalibratesContextWindow(t *testing.T) {
 	}
 	if resolved.ContextWindowTokens != 2000000 || resolved.ModelID != "grok-DeepSeekflash" {
 		t.Fatalf("unexpected calibrated target: %+v", resolved)
+	}
+
+	// 验证跨渠道切换到 Antigravity Google 模型时，目标上下文预算按 512K (524,288) 校准而非 1M。
+	agyProvider := &stubContinuationResolverProvider{
+		mockConfigHarnessProvider: &mockConfigHarnessProvider{},
+		target: &contracts.ResolvedContinuationTarget{
+			ProviderID: "antigravity", HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+			ModelID: "gemini-4-neon", ContextWindowTokens: 1048576, SupportsContinuation: true,
+		},
+	}
+	agyPool := NewDaemonCorePool(CorePoolConfig{
+		Store: newMemStore(), Config: &stubCalibrationConfigMgr{}, ModelCatalog: cat, Harnesses: agyProvider,
+		DaemonEpoch: "epoch-cont-agy", HeartbeatInterval: 30 * time.Second,
+	})
+	defer func() { _ = agyPool.Close(context.Background()) }()
+
+	agyResolved, err := agyPool.resolveContinuationTarget(context.Background(), contracts.SessionRecord{
+		WorkspaceRoot: t.TempDir(), EffectiveCWD: t.TempDir(),
+	}, &corev1.ContinuationTargetRef{
+		ProviderId: "antigravity", HarnessKind: corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY, ModelId: "gemini-4-neon",
+	})
+	if err != nil {
+		t.Fatalf("resolveContinuationTarget(antigravity): %v", err)
+	}
+	if agyResolved.ContextWindowTokens != modelcatalog.AntigravityGoogleMaxContextWindow {
+		t.Fatalf("expected antigravity gemini-4-neon continuation budget %d, got %+v", modelcatalog.AntigravityGoogleMaxContextWindow, agyResolved)
 	}
 }

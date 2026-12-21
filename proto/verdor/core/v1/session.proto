@@ -218,6 +218,7 @@ message SessionSummary {
   string account_id = 44;
   string account_label = 45;
   string workspace_id = 46;
+  bool waiting_for_decision = 47;
 }
 
 message CreateSessionRequest {
@@ -240,6 +241,7 @@ message CreateSessionRequest {
   bool title_is_preview = 17;
   string account_id = 18;
   string workspace_id = 19;
+  bool defer_harness_open = 20;
 }
 
 message CreateSessionResponse {

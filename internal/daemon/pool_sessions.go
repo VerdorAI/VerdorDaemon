@@ -16,6 +16,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelid"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/google/uuid"
@@ -341,8 +342,9 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		p.mu.Unlock()
 	}()
 
+	deferHarnessOpen := req.GetDeferHarnessOpen() && parentID == ""
 	var mcpSpec *contracts.MCPBridgeSpec
-	if p.SkillRegistry() != nil || p.MCPBridge() != nil {
+	if !deferHarnessOpen && (p.SkillRegistry() != nil || p.MCPBridge() != nil) {
 		skillStart := time.Now()
 		emitStep("skill_mcp_prepare", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, "", "", "", 0)
 		skillCount, _ := p.prepareSessionSkillsWithCount(ctx, sessionID, wsCtx.projectID, wsCtx.wsRoot, wsCtx.projectionDir)
@@ -386,7 +388,17 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	var caps *corev1.HarnessCapabilities
 	var configOpts []*corev1.SessionConfigOption
 	var extSessionID string
-	if p.harnesses != nil {
+	if deferHarnessOpen {
+		// 延迟激活建会快路径：跳过同步 OpenSession 阻塞，立刻落库建好休眠 Actor 并返回 SessionSummary，
+		// 首条消息落库后由 SessionActor 在后台单飞激活底层 Harness 并同步刷出真实能力与配置项。
+		_, hasDeliveryStore := p.store.(contracts.DeliveryStore)
+		caps = applyAuthoritativeDeliveryCapabilities(
+			&corev1.HarnessCapabilities{SupportsStreaming: true},
+			nil,
+			harnessKind,
+			hasDeliveryStore,
+		)
+	} else if p.harnesses != nil {
 		p.enforceMaxLiveProcessesForNewOpen(ctx, harnessKind, sessionID)
 
 		providerID := effectiveProviderID
@@ -701,6 +713,12 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		return nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
 	p.actors[sessionID] = actor
+	if deferHarnessOpen {
+		if p.deferredOpenSessions == nil {
+			p.deferredOpenSessions = make(map[string]struct{})
+		}
+		p.deferredOpenSessions[sessionID] = struct{}{}
+	}
 	if len(effectiveHarnessOpts) > 0 {
 		if p.sessionLaunchOpts == nil {
 			p.sessionLaunchOpts = make(map[string]map[string]string)
@@ -884,11 +902,45 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	if snap.Session.SubSessionDepth == 0 && snap.Session.ParentSessionID == "" {
 		approvals = p.appendDirectChildPendingApprovals(ctx, snap.Session.SessionID, approvals, seenApprovalIDs)
 	}
+	snapshotScopeProv := contracts.ResolveEffectiveProviderID(snap.Session.ProviderID, snap.Session.HarnessKind)
+	snapshotModelID := strings.TrimSpace(snap.Session.ModelID)
+	if snapshotModelID == "" {
+		snapshotModelID = strings.TrimSpace(extractModelIDFromConfigOptions(snap.Session.ConfigOptions))
+	}
+	var snapshotHasExplicitCtx bool
+	if snapshotScopeProv == "antigravity" && snapshotModelID != "" && p.config != nil {
+		if modelsCfg, mErr := p.config.Models(ctx); mErr == nil {
+			spec := modelcatalog.ResolveEffectiveSpec(modelsCfg, p.modelCatalog, modelcatalog.EffectiveSpecInput{
+				ScopeProviderID: snapshotScopeProv,
+				AccountID:       strings.TrimSpace(snap.Session.AccountID),
+				ModelID:         snapshotModelID,
+			})
+			snapshotHasExplicitCtx = spec.MatchSource == modelcatalog.MatchSourceExplicit
+		}
+	}
+	clampSnapshotCW := func(cw *corev1.ContextWindowMetrics) {
+		if cw == nil || cw.MaxTokens == 0 || snapshotHasExplicitCtx {
+			return
+		}
+		cw.MaxTokens = modelcatalog.ClampContextWindowForProvider(
+			snapshotScopeProv,
+			snapshotModelID,
+			"",
+			cw.MaxTokens,
+		)
+	}
+
 	recent := make([]*corev1.SessionServerFrame, 0, len(snap.RecentEvents))
 	for _, ev := range snap.RecentEvents {
 		if f := storedEventToFrame(ev); f != nil {
 			if pm != nil && snap.Session.ProjectID != "" {
 				f = translateSessionFrameForClient(ctx, pm, snap.Session.ProjectID, projectionDir, f)
+			}
+			if uu := f.GetUsageUpdated(); uu != nil {
+				clampSnapshotCW(uu.GetContextWindow())
+			}
+			if ts := f.GetTurnSettled(); ts != nil {
+				clampSnapshotCW(ts.GetContextWindow())
 			}
 			recent = append(recent, f)
 		}
@@ -1234,6 +1286,7 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 	actor := p.actors[sessionID]
 	delete(p.actors, sessionID)
 	delete(p.sessionLaunchOpts, sessionID)
+	delete(p.deferredOpenSessions, sessionID)
 	delete(p.hibernatingDone, sessionID)
 	p.mu.Unlock()
 
@@ -1448,7 +1501,7 @@ func (p *DaemonCorePool) sendSessionCommandAs(ctx context.Context, req *corev1.S
 		return nil, err
 	}
 	defer leave()
-	needsWake := commandRequiresHarnessWakeup(req)
+	needsWake := commandRequiresHarnessWakeup(req) || computerTurnSubmissionFromContext(ctx) != nil
 
 	for attempt := 0; attempt < 5; attempt++ {
 		actor, err := p.getOrRestoreActorWithMode(ctx, req.GetSessionId(), restoreDormant)
@@ -2914,10 +2967,13 @@ func (p *DaemonCorePool) buildSessionSummaryWithOpts(
 	if strings.TrimSpace(summary.AccountLabel) == "" {
 		summary.AccountLabel = p.resolveAccountLabel(ctx, summary.ProviderId, summary.AccountId)
 	}
+	p.mu.RLock()
+	actor := p.actors[rec.SessionID]
+	p.mu.RUnlock()
+	if actor != nil {
+		summary.WaitingForDecision = actor.SnapshotRuntimeState().GetWaitingForDecision()
+	}
 	if _, ok := p.store.(contracts.DeliveryStore); ok {
-		p.mu.RLock()
-		actor := p.actors[rec.SessionID]
-		p.mu.RUnlock()
 		var liveHarness contracts.HarnessSession
 		if actor != nil {
 			liveHarness = actor.currentHarness()

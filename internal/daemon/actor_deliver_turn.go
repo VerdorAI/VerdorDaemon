@@ -262,26 +262,30 @@ func (a *SessionActor) handleDeliverTurn(ctx context.Context, req *corev1.SendSe
 	isRunning := a.session.ActiveTurnID != "" || a.delivery.hasActiveSteer()
 	hasGate := a.hasPendingApprovalsInLoop() || a.isWaitingForDecision()
 
-	// 休眠态下若 ENQUEUE 只需写入 SQLite 持久队列（已有排队项或待审批门控），免唤醒外部引擎直接落库（BUG 0135）。
+	// 休眠/延迟激活态下，常规发送（AUTO / ENQUEUE / REPLY / SEND_NOW / 非运行中 INSERT）无需阻塞等待外部引擎唤醒：
+	// 直接由下方路由执行即时落库 + 后台异步单飞唤醒，或写入 SQLite 持久队列。
 	if a.harness == nil {
-		if intent == corev1.DeliveryIntent_DELIVERY_INTENT_ENQUEUE &&
-			a.delivery.store != nil &&
-			(hasGate || a.delivery.hasPending()) {
-			return a.acceptDeliveryWithParams(ctx, cmdID, client, deliveryAcceptParams{
-				intent:          delivery.FollowUp,
-				text:            content.GetPrompt(),
-				targetTurnID:    expectedTurnID,
-				mentions:        append([]string(nil), content.GetMentions()...),
-				modelProvider:   strings.TrimSpace(content.GetModelProvider()),
-				modelID:         strings.TrimSpace(content.GetModelId()),
-				attachments:     content.GetAttachments(),
-				isDecisionReply: content.GetIsDecisionReply(),
-			})
+		if a.onEnsureHarness == nil {
+			if intent == corev1.DeliveryIntent_DELIVERY_INTENT_ENQUEUE &&
+				a.delivery.store != nil &&
+				(hasGate || a.delivery.hasPending()) {
+				return a.acceptDeliveryWithParams(ctx, cmdID, client, deliveryAcceptParams{
+					intent:          delivery.FollowUp,
+					text:            content.GetPrompt(),
+					targetTurnID:    expectedTurnID,
+					mentions:        append([]string(nil), content.GetMentions()...),
+					modelProvider:   strings.TrimSpace(content.GetModelProvider()),
+					modelID:         strings.TrimSpace(content.GetModelId()),
+					attachments:     content.GetAttachments(),
+					isDecisionReply: content.GetIsDecisionReply(),
+				})
+			}
+			return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 		}
-		if a.onEnsureHarness != nil {
+		// 仅运行中同轮 INSERT（需探测驱动 Steer 能力）或带附件的非阻塞问答预检回退同步唤醒。
+		if intent == corev1.DeliveryIntent_DELIVERY_INTENT_INSERT && isRunning {
 			return nil, errHarnessDormant
 		}
-		return nil, status.Error(codes.FailedPrecondition, "harness session is not initialized")
 	}
 
 	switch intent {

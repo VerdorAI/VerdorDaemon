@@ -273,7 +273,7 @@ func TestQuotaManager_SingleflightCoalescing(t *testing.T) {
 	}
 }
 
-func TestQuotaManager_ClaudeMinCooldown180s(t *testing.T) {
+func TestQuotaManager_MinCooldown60s(t *testing.T) {
 	t.Parallel()
 
 	clock := newFakeClock(time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
@@ -306,8 +306,8 @@ func TestQuotaManager_ClaudeMinCooldown180s(t *testing.T) {
 		t.Fatalf("unexpected first refresh counts: refreshed=%d skipped=%d", r1.RefreshedCount, r1.SkippedCooldownCount)
 	}
 
-	// 120s 后再次刷新（即便 Force=true 仍须受 180s 硬冷却拦截）
-	clock.Advance(120 * time.Second)
+	// 45s 后再次刷新（仍在 60s 硬冷却内，即便 Force=true 仍须拦截）
+	clock.Advance(45 * time.Second)
 	r2, err := mgr.Refresh(context.Background(), &corev1.RefreshProviderQuotaRequest{
 		ProviderId: "claude-code",
 		Force:      true,
@@ -322,8 +322,8 @@ func TestQuotaManager_ClaudeMinCooldown180s(t *testing.T) {
 		t.Fatalf("expected probe count to stay 1 during cooldown, got %d", probeCalls.Load())
 	}
 
-	// 超过 180s 后再次刷新应放行
-	clock.Advance(61 * time.Second)
+	// 超过 60s 后再次手动刷新（Force=true）应立即放行
+	clock.Advance(16 * time.Second)
 	r3, err := mgr.Refresh(context.Background(), &corev1.RefreshProviderQuotaRequest{
 		ProviderId: "claude-code",
 		Force:      true,
@@ -332,7 +332,7 @@ func TestQuotaManager_ClaudeMinCooldown180s(t *testing.T) {
 		t.Fatalf("third refresh failed: %v", err)
 	}
 	if r3.RefreshedCount != 1 || r3.SkippedCooldownCount != 0 || probeCalls.Load() != 2 {
-		t.Fatalf("expected refresh after 180s cooldown, got refreshed=%d skipped=%d calls=%d", r3.RefreshedCount, r3.SkippedCooldownCount, probeCalls.Load())
+		t.Fatalf("expected refresh after 60s cooldown, got refreshed=%d skipped=%d calls=%d", r3.RefreshedCount, r3.SkippedCooldownCount, probeCalls.Load())
 	}
 }
 
@@ -785,5 +785,88 @@ func TestQuotaManager_LoadCacheRestoresCooldownAndSanitizes(t *testing.T) {
 	}
 	if resp.Providers[0].MaskedAccount != "a***@company.com" {
 		t.Fatalf("expected LoadCache to sanitize masked account, got %q", resp.Providers[0].MaskedAccount)
+	}
+}
+
+func TestQuotaManager_AutoRefreshAfter5MinTTLAndPeriodicPoll(t *testing.T) {
+	t.Parallel()
+
+	clock := newFakeClock(time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC))
+	var probeCalls atomic.Int32
+
+	mgr := NewQuotaManager(ManagerDeps{
+		Now: clock.Now,
+		ListHarnesses: func(context.Context) []*corev1.HarnessInfo {
+			return []*corev1.HarnessInfo{
+				{
+					Id:          "antigravity",
+					Kind:        corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+					DisplayName: "Antigravity",
+					Available:   true,
+					AuthState:   corev1.HarnessAuthState_HARNESS_AUTH_STATE_AUTHENTICATED,
+				},
+			}
+		},
+		ProbeProvider: func(_ context.Context, providerID string) (*corev1.ProviderQuotaSnapshot, error) {
+			n := probeCalls.Add(1)
+			return &corev1.ProviderQuotaSnapshot{
+				ProviderId:  providerID,
+				SupportKind: corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LIVE_PLAN,
+				FetchStatus: corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_OK,
+				Windows: []*corev1.QuotaWindow{
+					{WindowId: "five_hour", UsedPercent: float64(15 * n), WindowDurationMins: 300, ResetsAtUnixMs: clock.Now().Add(4 * time.Hour).UnixMilli()},
+				},
+			}, nil
+		},
+	})
+
+	// 1. 首次打开用量总览触发冷启动拉取
+	if _, err := mgr.GetOverview(context.Background(), &corev1.GetUsageOverviewRequest{}); err != nil {
+		t.Fatalf("initial GetOverview failed: %v", err)
+	}
+	if probeCalls.Load() != 1 {
+		t.Fatalf("expected 1 initial probe, got %d", probeCalls.Load())
+	}
+
+	// 2. 3 分钟后再次打开总览或非强制刷新：未超 5 分钟 TTL，直接命中缓存零上游请求
+	clock.Advance(3 * time.Minute)
+	if _, err := mgr.GetOverview(context.Background(), &corev1.GetUsageOverviewRequest{}); err != nil {
+		t.Fatalf("fresh GetOverview failed: %v", err)
+	}
+	if resp, err := mgr.Refresh(context.Background(), &corev1.RefreshProviderQuotaRequest{ProviderId: "antigravity", Force: false}); err != nil || resp.SkippedCooldownCount != 1 {
+		t.Fatalf("expected non-force Refresh within 5m TTL to reuse cache, err=%v resp=%+v", err, resp)
+	}
+	if probeCalls.Load() != 1 {
+		t.Fatalf("expected probe count to stay 1 within 5m TTL, got %d", probeCalls.Load())
+	}
+
+	// 3. 满 5 分钟后再打开总览：自动刷新
+	clock.Advance(2*time.Minute + time.Second)
+	if _, err := mgr.GetOverview(context.Background(), &corev1.GetUsageOverviewRequest{}); err != nil {
+		t.Fatalf("stale GetOverview failed: %v", err)
+	}
+	if probeCalls.Load() != 2 {
+		t.Fatalf("expected GetOverview after 5m TTL to auto-refresh, got %d", probeCalls.Load())
+	}
+
+	// 4. 再过 5 分钟调用 GetProviderDetail 与非强制 Refresh：同样自动刷新
+	clock.Advance(5*time.Minute + time.Second)
+	if _, err := mgr.GetProviderDetail(context.Background(), &corev1.GetProviderUsageDetailRequest{ProviderId: "antigravity"}); err != nil {
+		t.Fatalf("stale GetProviderDetail failed: %v", err)
+	}
+	if probeCalls.Load() != 3 {
+		t.Fatalf("expected GetProviderDetail after 5m TTL to auto-refresh, got %d", probeCalls.Load())
+	}
+
+	// 5. 推进 30 分钟启动周期性自动刷新协程，确认自动触发后台拉取且可干净停止
+	clock.Advance(30 * time.Minute)
+	stop := mgr.StartAutoRefresh(context.Background(), 15*time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && probeCalls.Load() < 4 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	if probeCalls.Load() < 4 {
+		t.Fatalf("expected StartAutoRefresh to trigger background refresh, got %d", probeCalls.Load())
 	}
 }

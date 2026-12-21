@@ -17,7 +17,7 @@ func (a *SessionActor) resolveHarnessRuntimeState() corev1.HarnessRuntimeState {
 	if a.reopeningHarness {
 		return corev1.HarnessRuntimeState_HARNESS_RUNTIME_STATE_REOPENING
 	}
-	if a.waking.Load() {
+	if a.waking.Load() || a.pendingWakeTurn != nil {
 		return corev1.HarnessRuntimeState_HARNESS_RUNTIME_STATE_WAKING
 	}
 	if a.harness != nil {

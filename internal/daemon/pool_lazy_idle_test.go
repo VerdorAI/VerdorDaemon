@@ -489,7 +489,8 @@ func TestPoolLazyWakeupSingleflightNonBlockingAndCancelCleanup(t *testing.T) {
 	})
 	defer func() { _ = pool.Close(ctx) }()
 
-	// A. 多个并发业务请求命中同一休眠 Actor，严格单飞唤醒 1 次，且阻塞期不卡死 WatchSession 与 Interrupt。
+	// A. 多个并发业务请求命中同一休眠 Actor，严格单飞唤醒 1 次（含立即落库+异步唤醒的 SubmitTurn 与同步等待唤醒的 SetConfigOption），
+	// 且阻塞期不卡死 WatchSession 与 Interrupt。
 	var wg sync.WaitGroup
 	errs := make([]error, 3)
 	wg.Add(3)
@@ -497,7 +498,7 @@ func TestPoolLazyWakeupSingleflightNonBlockingAndCancelCleanup(t *testing.T) {
 		defer wg.Done()
 		_, errs[0] = pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
 			SessionId:   "sess-wake-sf",
-			ClientCmdId: "cmd-sf-opt",
+			ClientCmdId: "cmd-sf-opt-1",
 			Command: &corev1.SendSessionCommandRequest_SetConfigOption{
 				SetConfigOption: &corev1.SetSessionConfigOptionCommand{OptionId: "model", Value: "m2"},
 			},
@@ -507,9 +508,9 @@ func TestPoolLazyWakeupSingleflightNonBlockingAndCancelCleanup(t *testing.T) {
 		defer wg.Done()
 		_, errs[1] = pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
 			SessionId:   "sess-wake-sf",
-			ClientCmdId: "cmd-sf-turn-1",
-			Command: &corev1.SendSessionCommandRequest_SubmitTurn{
-				SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "hello 1"},
+			ClientCmdId: "cmd-sf-opt-2",
+			Command: &corev1.SendSessionCommandRequest_SetConfigOption{
+				SetConfigOption: &corev1.SetSessionConfigOptionCommand{OptionId: "model", Value: "m2"},
 			},
 		})
 	}()
@@ -517,9 +518,9 @@ func TestPoolLazyWakeupSingleflightNonBlockingAndCancelCleanup(t *testing.T) {
 		defer wg.Done()
 		_, errs[2] = pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
 			SessionId:   "sess-wake-sf",
-			ClientCmdId: "cmd-sf-turn-2",
+			ClientCmdId: "cmd-sf-turn-1",
 			Command: &corev1.SendSessionCommandRequest_SubmitTurn{
-				SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "hello 2"},
+				SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "hello 1"},
 			},
 		})
 	}()
@@ -586,8 +587,8 @@ func TestPoolLazyWakeupSingleflightNonBlockingAndCancelCleanup(t *testing.T) {
 		_, err := pool.SendSessionCommand(cCtx, &corev1.SendSessionCommandRequest{
 			SessionId:   "sess-wake-cancel",
 			ClientCmdId: "cmd-cancel-wake",
-			Command: &corev1.SendSessionCommandRequest_SubmitTurn{
-				SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "will cancel"},
+			Command: &corev1.SendSessionCommandRequest_SetConfigOption{
+				SetConfigOption: &corev1.SetSessionConfigOptionCommand{OptionId: "model", Value: "m2"},
 			},
 		})
 		cancelErrCh <- err
@@ -1139,13 +1140,17 @@ func TestPoolSharedSessionDetachedAndWorkspaceSyncReopen(t *testing.T) {
 	wCancel()
 	<-wDone
 
-	// 再次发言自动无缝唤醒。
+	// 再次发言立即落库受理并在后台自动无缝唤醒。
 	if _, err := pool.SendSessionCommand(ctx, &corev1.SendSessionCommandRequest{
 		SessionId:   sid,
 		ClientCmdId: "turn-after-detach",
 		Command:     &corev1.SendSessionCommandRequest_SubmitTurn{SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "recover"}},
 	}); err != nil {
 		t.Fatalf("SubmitTurn after silent detach failed: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && prov.openCnt.Load() < 4 {
+		time.Sleep(15 * time.Millisecond)
 	}
 	if prov.openCnt.Load() != 4 {
 		t.Fatalf("expected 4th OpenSession on wake after silent detach, got %d", prov.openCnt.Load())

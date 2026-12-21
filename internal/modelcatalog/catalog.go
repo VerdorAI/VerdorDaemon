@@ -89,6 +89,10 @@ const (
 	MatchSourceUpstream         = "upstream"
 	MatchSourceNativePi         = "native_pi"
 	MatchSourceCatalogAuto      = "catalog_auto"
+
+	// AntigravityGoogleMaxContextWindow 是 Google Antigravity 渠道对 Google/Gemini 系模型施加的实际上下文上限（512K = 524,288 Token）。
+	// 底层 Gemini 模型原生支持 1M（1,048,576），但通过 Antigravity 渠道调用时受平台约束上限为 512K（Claude 等非 Google 模型不受此限制）。
+	AntigravityGoogleMaxContextWindow uint64 = 512 * 1024
 )
 
 // MatchResult 描述模型目录查询命中结果及其归属的目录提供商键。
@@ -588,12 +592,12 @@ func ResolveEffectiveSpec(modelsCfg *contracts.ModelsConfig, cat *Catalog, in Ef
 			if len(localEntry.Input) > 0 && len(res.Model.Input) == 0 {
 				res.Model.Input = append([]string(nil), localEntry.Input...)
 			}
-			return res
+			return applyAntigravityGoogleContextCap(scopeProv, rawModel, res)
 		}
 	}
 	if hasBinding && strings.TrimSpace(binding.CatalogRef) != "" {
 		if res, ok := resolveCatalogRefWithSnapshot(cat, rawModel, firstNonEmpty(binding.ScopeProviderID, scopeProv), binding.DisplayName, binding.CatalogRef, binding.CachedContextWindow, binding.CachedMaxTokens, binding.CachedDisplayName); ok {
-			return res
+			return applyAntigravityGoogleContextCap(scopeProv, rawModel, res)
 		}
 	}
 
@@ -610,7 +614,7 @@ func ResolveEffectiveSpec(modelsCfg *contracts.ModelsConfig, cat *Catalog, in Ef
 				applySpecToModelDef(def, m.Model, false)
 			}
 		}
-		return EffectiveSpecResult{
+		return applyAntigravityGoogleContextCap(scopeProv, rawModel, EffectiveSpecResult{
 			Matched:         true,
 			MatchedProvider: firstNonEmpty(scopeProv, "pi"),
 			MatchSource:     MatchSourceNativePi,
@@ -618,7 +622,7 @@ func ResolveEffectiveSpec(modelsCfg *contracts.ModelsConfig, cat *Catalog, in Ef
 			MaxTokens:       def.GetMaxTokens(),
 			DisplayName:     firstNonEmpty(def.GetName(), rawModel),
 			Model:           def,
-		}
+		})
 	}
 	if in.RuntimeContextWindow > 0 {
 		src := strings.TrimSpace(in.RuntimeSource)
@@ -631,20 +635,24 @@ func ResolveEffectiveSpec(modelsCfg *contracts.ModelsConfig, cat *Catalog, in Ef
 			ContextWindow: in.RuntimeContextWindow,
 			MatchSource:   src,
 		}
+		matchedProv := scopeProv
 		if cat != nil {
 			if m, ok := lookupWithPiFallback(cat, scopeProv, rawModel, barePiModel); ok {
 				applySpecToModelDef(def, m.Model, false)
+				if m.MatchedProvider != "" {
+					matchedProv = m.MatchedProvider
+				}
 			}
 		}
-		return EffectiveSpecResult{
+		return applyAntigravityGoogleContextCap(scopeProv, rawModel, EffectiveSpecResult{
 			Matched:         true,
-			MatchedProvider: scopeProv,
+			MatchedProvider: matchedProv,
 			MatchSource:     src,
 			ContextWindow:   in.RuntimeContextWindow,
 			MaxTokens:       def.GetMaxTokens(),
 			DisplayName:     firstNonEmpty(def.GetName(), rawModel),
 			Model:           def,
-		}
+		})
 	}
 
 	// --- 优先级 4：modelcatalog 高置信度自动匹配 ---
@@ -655,7 +663,7 @@ func ResolveEffectiveSpec(modelsCfg *contracts.ModelsConfig, cat *Catalog, in Ef
 				def.Name = localEntry.Name
 			}
 			def.MatchSource = MatchSourceCatalogAuto
-			return EffectiveSpecResult{
+			return applyAntigravityGoogleContextCap(scopeProv, rawModel, EffectiveSpecResult{
 				Matched:         true,
 				MatchedProvider: m.MatchedProvider,
 				MatchSource:     MatchSourceCatalogAuto,
@@ -664,7 +672,7 @@ func ResolveEffectiveSpec(modelsCfg *contracts.ModelsConfig, cat *Catalog, in Ef
 				MaxTokens:       def.GetMaxTokens(),
 				DisplayName:     firstNonEmpty(def.GetName(), rawModel),
 				Model:           def,
-			}
+			})
 		}
 	}
 
@@ -843,6 +851,108 @@ func normalizeScopeProviderID(raw string) string {
 		return "claude-code"
 	}
 	return clean
+}
+
+// IsAntigravityGoogleModel 判断指定 (scopeProviderID, modelID, matchedProvider) 是否属于
+// Antigravity 渠道下的 Google 模型（显式排除 Claude / Anthropic 及其他非 Google 家族模型）。
+func IsAntigravityGoogleModel(scopeProviderID, modelID, matchedProvider string) bool {
+	if normalizeScopeProviderID(scopeProviderID) != "antigravity" {
+		return false
+	}
+	raw := strings.TrimSpace(modelID)
+	if raw == "" {
+		return false
+	}
+	if sep := strings.Index(raw, "::"); sep > 0 && sep < len(raw)-2 {
+		raw = strings.TrimSpace(raw[sep+2:])
+	}
+	low := strings.ToLower(raw)
+
+	var vendorPrefix string
+	modelPart := low
+	if slash := strings.IndexByte(low, '/'); slash > 0 && slash < len(low)-1 {
+		vendorPrefix = strings.TrimSpace(low[:slash])
+		modelPart = strings.TrimSpace(low[slash+1:])
+	}
+
+	// 1. 优先排除非 Google 显式厂商前缀（尤其是 anthropic / claude / openai 等）。
+	switch vendorPrefix {
+	case "", "google", "google-vertex", "google-ai", "google_ai", "vertex", "antigravity", "gemini":
+	default:
+		return false
+	}
+
+	// 2. 基于词元检查排除 Claude 及其他互斥非 Google 模型家族，并识别 Google / Gemini / Antigravity 自研代号。
+	tokens := splitIdentifierTokens(modelPart)
+	hasGoogleToken := false
+	for _, tok := range tokens {
+		switch tok {
+		case "claude", "anthropic", "sonnet", "opus", "haiku", "fable":
+			return false
+		}
+		if fam, ok := exclusiveFamilyTokens[tok]; ok && fam != "google" {
+			return false
+		}
+		switch tok {
+		case "gemini", "gemma", "google", "orchestrator", "neon", "carbon", "helium", "hydrogen", "argon":
+			hasGoogleToken = true
+		}
+	}
+	if hasGoogleToken {
+		return true
+	}
+
+	switch vendorPrefix {
+	case "google", "google-vertex", "google-ai", "google_ai", "vertex", "gemini":
+		return true
+	}
+	switch normalizeScopeProviderID(matchedProvider) {
+	case "google", "google-vertex":
+		return true
+	}
+	return false
+}
+
+// ClampContextWindowForProvider 按渠道级平台约束收敛上下文窗口上限（目前用于 Antigravity Google 模型 512K 上限）。
+func ClampContextWindowForProvider(scopeProviderID, modelID, matchedProvider string, contextWindow uint64) uint64 {
+	if contextWindow > AntigravityGoogleMaxContextWindow &&
+		IsAntigravityGoogleModel(scopeProviderID, modelID, matchedProvider) {
+		return AntigravityGoogleMaxContextWindow
+	}
+	return contextWindow
+}
+
+func applyAntigravityGoogleContextCap(scopeProv, rawModel string, res EffectiveSpecResult) EffectiveSpecResult {
+	if !res.Matched || res.MatchSource == MatchSourceExplicit {
+		return res
+	}
+	if !IsAntigravityGoogleModel(scopeProv, rawModel, res.MatchedProvider) {
+		return res
+	}
+	if res.ContextWindow > AntigravityGoogleMaxContextWindow {
+		res.ContextWindow = AntigravityGoogleMaxContextWindow
+	}
+	if res.CachedContextWindow > AntigravityGoogleMaxContextWindow {
+		res.CachedContextWindow = AntigravityGoogleMaxContextWindow
+	}
+	if res.Model != nil {
+		if res.Model.ContextWindow > AntigravityGoogleMaxContextWindow {
+			res.Model.ContextWindow = AntigravityGoogleMaxContextWindow
+		}
+		if res.Model.InputLimit > AntigravityGoogleMaxContextWindow {
+			res.Model.InputLimit = AntigravityGoogleMaxContextWindow
+		}
+		if res.Model.CachedContextWindow > AntigravityGoogleMaxContextWindow {
+			res.Model.CachedContextWindow = AntigravityGoogleMaxContextWindow
+		}
+	}
+	return res
+}
+
+func splitIdentifierTokens(raw string) []string {
+	return strings.FieldsFunc(raw, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	})
 }
 
 func normalizeAccountScope(raw string) string {

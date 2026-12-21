@@ -135,7 +135,7 @@ func (a *SessionActor) EnsureHarness(ctx context.Context) error {
 			a.wakeMu.Unlock()
 			return status.Error(codes.FailedPrecondition, "harness session is not initialized")
 		}
-		wakeCtx, wakeCancel := context.WithCancel(context.Background())
+		wakeCtx, wakeCancel := a.contextWithStopNoTimeout()
 		call = &wakeHarnessCall{
 			done:    make(chan struct{}),
 			cancel:  wakeCancel,
@@ -581,7 +581,11 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 		}
 	}
 
+	prevGen := a.harnessGen
 	a.harnessGen++
+	if a.pendingWakeTurn != nil && !a.delivery.paused.Load() && a.delivery.generation == prevGen && a.delivery.topology == a.deliveryTopology() {
+		a.delivery.generation = a.harnessGen
+	}
 	a.setHarness(req.harness)
 	a.activeMCPToken = req.mcpToken
 	a.touchActivity()
@@ -616,6 +620,33 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 		}
 	}
 
+	if modelVal := extractModelIDFromConfigOptions(liveOpts); modelVal != "" {
+		cfgProvider, cfgModelID := normalizeSessionModelPair(a.session.HarnessKind, a.session.ModelProvider, modelVal)
+		if a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_BAMBOO {
+			nextProvider, nextModel := normalizeSessionModelPair(a.session.HarnessKind, "", modelVal)
+			if nextModel != "" && (a.session.ModelProvider != nextProvider || a.session.ModelID != nextModel) {
+				a.session.ModelProvider = nextProvider
+				a.session.ModelID = nextModel
+				a.setModelIDMirror(nextModel)
+				metaDirty = true
+			}
+		} else if a.session.HarnessKind == corev1.HarnessKind_HARNESS_KIND_PI {
+			if cfgProvider != "" && cfgModelID != "" && (a.session.ModelProvider != cfgProvider || a.session.ModelID != cfgModelID) {
+				a.session.ModelProvider = cfgProvider
+				a.session.ModelID = cfgModelID
+				a.setModelIDMirror(cfgModelID)
+				metaDirty = true
+			}
+		} else if a.session.ModelID == "" && cfgModelID != "" {
+			if a.session.ModelProvider == "" && cfgProvider != "" {
+				a.session.ModelProvider = cfgProvider
+			}
+			a.session.ModelID = cfgModelID
+			a.setModelIDMirror(cfgModelID)
+			metaDirty = true
+		}
+	}
+
 	ctx := context.Background()
 	optsChanged := false
 	if len(liveOpts) > 0 {
@@ -632,8 +663,10 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 	}
 
 	a.startHarnessEventPump(req.harness.Events())
-	if capsChanged {
+	if capsChanged || metaDirty {
 		a.notifyCapabilitiesUpdated()
+	} else {
+		a.publishRuntimeStateChanged()
 	}
 	req.respCh <- nil
 }
@@ -660,7 +693,7 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 		return false
 	}
 	// 严格验证 4 项安全不变式，任一不满足立即拒绝休眠。
-	if a.evicting || a.harness == nil || a.waking.Load() {
+	if a.evicting || a.harness == nil || a.waking.Load() || a.pendingWakeTurn != nil {
 		return false
 	}
 	if a.session.ActiveTurnID != "" || a.activeComputerTurnID != "" {
@@ -743,7 +776,7 @@ func (a *SessionActor) tryMarkEvicting(ctx context.Context, idleActorTTL time.Du
 }
 
 func (a *SessionActor) handleTryMarkEvicting(req evictActorReq) bool {
-	if a.evicting || a.harness != nil || a.waking.Load() {
+	if a.evicting || a.harness != nil || a.waking.Load() || a.pendingWakeTurn != nil {
 		return false
 	}
 	if prevDone := a.currentHibernateDone(); prevDone != nil {

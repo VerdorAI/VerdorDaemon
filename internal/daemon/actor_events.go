@@ -309,6 +309,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				}
 			}
 		}
+		var waitingDecisionChanged bool
 		if ev.SubagentID == "" {
 			prevWait := a.waitingForDecision
 			prevWaitTurn := a.waitingDecisionTurnID
@@ -321,11 +322,15 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				}
 				a.waitingForDecision = true
 				a.waitingDecisionTurnID = turnID
+				if a.recaps != nil {
+					a.recaps.pause(a.sessionID)
+				}
 			} else if a.waitingForDecision {
 				a.waitingForDecision = false
 				a.waitingDecisionTurnID = ""
 			}
-			if a.waitingForDecision != prevWait || a.waitingDecisionTurnID != prevWaitTurn {
+			waitingDecisionChanged = a.waitingForDecision != prevWait
+			if waitingDecisionChanged || a.waitingDecisionTurnID != prevWaitTurn {
 				a.publishRuntimeStateChanged()
 			}
 		}
@@ -345,7 +350,17 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				},
 			},
 		}
-		_, _ = a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
+		seq, _ := a.persistAndFanout(ctx, "tool_call_started", frame, nil, nil)
+		if waitingDecisionChanged && a.noticeBus != nil {
+			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+				SessionId:          a.sessionID,
+				Action:             "updated",
+				Title:              a.Title(),
+				TurnStatus:         a.session.TurnStatus,
+				LatestSeq:          seq,
+				WaitingForDecision: a.waitingForDecision,
+			})
+		}
 
 	case contracts.CanonicalEventToolCallDelta:
 		slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
@@ -421,7 +436,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				},
 			},
 		}
-		_, toolErr := a.persistAndFanout(ctx, "tool_call_completed", frame, nil, nil)
+		seqDone, toolErr := a.persistAndFanout(ctx, "tool_call_completed", frame, nil, nil)
 		_, tracked := a.activeToolCalls[contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)]
 		if toolErr != nil {
 			a.pauseDeliveries()
@@ -450,6 +465,9 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			} else {
 				a.waitingForDecision = true
 				a.waitingDecisionTurnID = turnID
+				if a.recaps != nil {
+					a.recaps.pause(a.sessionID)
+				}
 			}
 		} else if ev.SubagentID == "" && a.waitingForDecision && !isAskQuestionToolName(ev.ToolName) {
 			a.waitingForDecision = false
@@ -457,6 +475,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		if a.waitingForDecision != prevWaitDone || a.waitingDecisionTurnID != prevWaitTurnDone {
 			a.publishRuntimeStateChanged()
+			if a.waitingForDecision != prevWaitDone && a.noticeBus != nil {
+				a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+					SessionId:          a.sessionID,
+					Action:             "updated",
+					Title:              a.Title(),
+					TurnStatus:         a.session.TurnStatus,
+					LatestSeq:          seqDone,
+					WaitingForDecision: a.waitingForDecision,
+				})
+			}
 		}
 		// 黄金安全边界：当所有在途工具调用落盘完成后、准备发起下一次模型请求前，
 		// 优先执行权限模式切桶重启（天然携带最新挂载目录）；否则若有待同步的虚拟项目挂载变更，执行同桶无感重连并续跑。
@@ -640,8 +668,16 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			a.waitingDecisionTurnID = a.activeTurnPrevWaitingDecisionTurnID
 			restoredDecisionWait = true
 		}
-		canAdvance := persistErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && len(a.harnessApprovalIDs) == 0 && !a.isWaitingForDecision()
-		if persistErr == nil && a.store != nil && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
+		waitingDecision := a.isWaitingForDecision()
+		hasPendingApprovals := len(a.harnessApprovalIDs) > 0 || a.hasPendingApprovalsInLoop()
+		canAdvance := persistErr == nil && turnID != "" && turnID == a.session.ActiveTurnID && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED && a.pendingModeSwitch == nil && a.pendingWorkspaceSync == nil && !hasPendingApprovals && !waitingDecision
+		if waitingDecision || hasPendingApprovals {
+			// 等待用户答复（如非阻塞 ask_question）或待审批属于中间态而非完整收尾：
+			// 禁止触发回合后高阶合并总结（对话回顾 / 下一步推荐 / 自动打标），并取消残余防抖排期。
+			if a.recaps != nil {
+				a.recaps.pause(a.sessionID)
+			}
+		} else if persistErr == nil && a.store != nil && finalStatus == corev1.TurnStatus_TURN_STATUS_COMPLETED &&
 			a.session.ParentSessionID == "" && a.session.SubSessionDepth == 0 &&
 			turnID != "" && turnID == a.session.ActiveTurnID && assistantMsg != nil && assistantMsg.TurnID == turnID && contracts.RecapText(assistantMsg) != "" {
 			// 回合结束后统一经由单一合并调度器按需执行对话回顾、下一步推荐与已有标签管理，避免多次重复调用模型。
@@ -685,13 +721,14 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				errorSummary = sanitizeTurnNotificationError(ev.ErrorMessage, turnNotificationSummaryMaxRunes)
 			}
 			a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
-				SessionId:      a.sessionID,
-				Action:         "turn_settled",
-				Title:          a.Title(),
-				TurnStatus:     finalStatus,
-				LatestSeq:      seq,
-				PreviewSummary: previewSummary,
-				ErrorSummary:   errorSummary,
+				SessionId:          a.sessionID,
+				Action:             "turn_settled",
+				Title:              a.Title(),
+				TurnStatus:         finalStatus,
+				LatestSeq:          seq,
+				PreviewSummary:     previewSummary,
+				ErrorSummary:       errorSummary,
+				WaitingForDecision: waitingDecision,
 			})
 		}
 		if a.onAutomationTurnSettled != nil && turnID != "" {

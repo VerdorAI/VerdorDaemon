@@ -917,11 +917,17 @@ func (a *pluginHostAdapter) ResolveModelMetadata(_ context.Context, providerID, 
 		return nil, false, nil
 	}
 	supportsVision := slices.Contains(match.Model.InputModalities, "image")
+	effectiveCtx := modelcatalog.ClampContextWindowForProvider(
+		providerID,
+		modelID,
+		match.MatchedProvider,
+		match.Model.ContextWindow,
+	)
 	return &pluginv1.PluginModelMetadata{
 		ProviderId:        match.MatchedProvider,
 		ModelId:           match.Model.ID,
 		DisplayName:       match.Model.Name,
-		ContextWindow:     match.Model.ContextWindow,
+		ContextWindow:     effectiveCtx,
 		MaxOutputTokens:   match.Model.MaxTokens,
 		SupportsVision:    supportsVision,
 		SupportsTools:     match.Model.ToolCall,

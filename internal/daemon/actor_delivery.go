@@ -448,7 +448,8 @@ func (a *SessionActor) acceptDeliveryWithParams(ctx context.Context, cmdID strin
 	if intent == delivery.Steer {
 		scopeOK = a.deliveryScopeAllowsInsert()
 	}
-	if a.harness == nil || (!isDecisionReply && !p.allowWhilePaused && !scopeOK) {
+	canQueueWhileWaking := a.harness == nil && a.pendingWakeTurn != nil && intent != delivery.Steer
+	if (a.harness == nil && !canQueueWhileWaking) || (!isDecisionReply && !p.allowWhilePaused && !scopeOK) {
 		return nil, status.Error(codes.FailedPrecondition, "delivery unavailable; recover paused messages first")
 	}
 	// 限制单次快照及事件大小，不能挤掉早先已受理的消息。

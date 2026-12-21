@@ -285,3 +285,134 @@ func TestResolveEffectiveSpecFiveTierPriorityAndOfflineFallback(t *testing.T) {
 		t.Fatalf("expected catalog_auto 131072, got %+v", ms[2])
 	}
 }
+
+func TestAntigravityGoogleContextWindowCap(t *testing.T) {
+	const agyPayload = `{
+		"google": {
+			"id": "google",
+			"models": {
+				"gemini-4-neon": {
+					"id": "gemini-4-neon",
+					"canonical_model_id": "google/gemini-4-neon",
+					"name": "Gemini 4 Neon",
+					"reasoning": true,
+					"limit": {"context": 1048576, "output": 65536}
+				},
+				"gemma-4-26b-a4b-it": {
+					"id": "gemma-4-26b-a4b-it",
+					"canonical_model_id": "google/gemma-4-26b-a4b-it",
+					"name": "Gemma 4 26B",
+					"limit": {"context": 262144, "output": 8192}
+				}
+			}
+		},
+		"anthropic": {
+			"id": "anthropic",
+			"models": {
+				"claude-sonnet-4-6": {
+					"id": "claude-sonnet-4-6",
+					"canonical_model_id": "anthropic/claude-sonnet-4-6",
+					"name": "Claude Sonnet 4.6",
+					"reasoning": true,
+					"limit": {"context": 1000000, "output": 64000}
+				}
+			}
+		}
+	}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(agyPayload))
+	}))
+	defer srv.Close()
+
+	cat := New(Options{
+		StateDir:         filepath.Join(t.TempDir(), "state"),
+		EndpointURL:      srv.URL,
+		DisableAutoFetch: true,
+	})
+	if err := cat.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	// 1. Antigravity 下的 Google 1M 模型（无论 catalog_auto 还是 runtime 上报 1M）均约束为 512K (524,288)
+	autoRes := ResolveEffectiveSpec(nil, cat, EffectiveSpecInput{
+		ScopeProviderID: "antigravity",
+		ModelID:         "gemini-4-neon",
+	})
+	if !autoRes.Matched || autoRes.ContextWindow != AntigravityGoogleMaxContextWindow || autoRes.Model.GetContextWindow() != AntigravityGoogleMaxContextWindow {
+		t.Fatalf("expected antigravity gemini-4-neon auto capped to %d, got %+v", AntigravityGoogleMaxContextWindow, autoRes)
+	}
+
+	runtimeRes := ResolveEffectiveSpec(nil, cat, EffectiveSpecInput{
+		ScopeProviderID:      "antigravity",
+		ModelID:              "gemini-4-neon",
+		RuntimeContextWindow: 1048576,
+		RuntimeSource:        MatchSourceRuntime,
+	})
+	if !runtimeRes.Matched || runtimeRes.ContextWindow != AntigravityGoogleMaxContextWindow {
+		t.Fatalf("expected antigravity gemini-4-neon runtime 1M capped to %d, got %+v", AntigravityGoogleMaxContextWindow, runtimeRes)
+	}
+
+	orchRes := ResolveEffectiveSpec(nil, cat, EffectiveSpecInput{
+		ScopeProviderID:      "antigravity",
+		ModelID:              "Orchestrator (Neon)",
+		RuntimeContextWindow: 1048576,
+		RuntimeSource:        MatchSourceRuntime,
+	})
+	if !orchRes.Matched || orchRes.ContextWindow != AntigravityGoogleMaxContextWindow {
+		t.Fatalf("expected antigravity Orchestrator (Neon) capped to %d, got %+v", AntigravityGoogleMaxContextWindow, orchRes)
+	}
+
+	// 2. Antigravity 下原本低于 512K 的 Google 模型保持原值，绝不虚高放大
+	gemmaRes := ResolveEffectiveSpec(nil, cat, EffectiveSpecInput{
+		ScopeProviderID: "antigravity",
+		ModelID:         "gemma-4-26b-a4b-it",
+	})
+	if !gemmaRes.Matched || gemmaRes.ContextWindow != 262144 {
+		t.Fatalf("expected antigravity gemma 262144 preserved, got %+v", gemmaRes)
+	}
+
+	// 3. Antigravity 下的 Claude 模型不受 512K 约束，保留 1M
+	claudeRes := ResolveEffectiveSpec(nil, cat, EffectiveSpecInput{
+		ScopeProviderID:      "antigravity",
+		ModelID:              "claude-sonnet-4-6",
+		RuntimeContextWindow: 1000000,
+		RuntimeSource:        MatchSourceRuntime,
+	})
+	if !claudeRes.Matched || claudeRes.ContextWindow != 1000000 {
+		t.Fatalf("expected antigravity claude-sonnet-4-6 to remain 1000000, got %+v", claudeRes)
+	}
+	claudeAutoRes := ResolveEffectiveSpec(nil, cat, EffectiveSpecInput{
+		ScopeProviderID: "antigravity",
+		ModelID:         "claude-sonnet-4-6",
+	})
+	if !claudeAutoRes.Matched || claudeAutoRes.ContextWindow != 1000000 {
+		t.Fatalf("expected antigravity claude-sonnet-4-6 catalog_auto to remain 1000000, got %+v", claudeAutoRes)
+	}
+
+	// 4. 非 Antigravity 渠道（如直连 google）下的 Gemini 依然保持 1M (1,048,576)
+	googleDirectRes := ResolveEffectiveSpec(nil, cat, EffectiveSpecInput{
+		ScopeProviderID: "google",
+		ModelID:         "gemini-4-neon",
+	})
+	if !googleDirectRes.Matched || googleDirectRes.ContextWindow != 1048576 {
+		t.Fatalf("expected direct google gemini-4-neon to remain 1048576, got %+v", googleDirectRes)
+	}
+
+	// 5. 用户显式填写的 explicit 上限优先保留
+	explicitCfg := &contracts.ModelsConfig{
+		ModelCatalogBindings: []contracts.ModelCatalogBinding{{
+			BindingID:       "bnd_agy_explicit",
+			ScopeProviderID: "antigravity",
+			ModelID:         "gemini-4-neon",
+			ContextWindow:   800000,
+		}},
+	}
+	explicitRes := ResolveEffectiveSpec(explicitCfg, cat, EffectiveSpecInput{
+		ScopeProviderID: "antigravity",
+		ModelID:         "gemini-4-neon",
+	})
+	if !explicitRes.Matched || explicitRes.MatchSource != MatchSourceExplicit || explicitRes.ContextWindow != 800000 {
+		t.Fatalf("expected explicit 800000 respected, got %+v", explicitRes)
+	}
+}

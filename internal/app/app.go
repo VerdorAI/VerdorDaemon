@@ -1112,6 +1112,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		go r.watchEphemeralParent()
 	}
 
+	stopQuotaAutoRefresh := usageMgr.StartAutoRefresh(ctx, usage.DefaultAutoRefreshInterval)
+	defer stopQuotaAutoRefresh()
+
 	appErr := baseApp.Run()
 	r.guardOnce.Do(func() { close(r.stopGuard) })
 	if appErr != nil {

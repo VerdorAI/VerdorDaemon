@@ -99,24 +99,21 @@ func (e *AuthExpiredError) Error() string {
 	return "provider authentication expired"
 }
 
-// MinCooldownForProvider 返回指定智能体主动上游探测的硬性最小冷却间隔（design/0056 §二.3.1）。
-//
+// DefaultAutoRefreshInterval 定义守护进程后台周期性自动刷新已登录智能体订阅额度的默认间隔（30 分钟）。
+const DefaultAutoRefreshInterval = 30 * time.Minute
+
+// MinCooldownForProvider 返回指定智能体主动上游探测的硬性最小冷却间隔：
 //   - "codex"：30s（复用本机 app-server JSON-RPC）
-//   - "grok"：60s（短命只读 grok agent stdio _x.ai/billing）
-//   - "claude-code"：180s（严防 Anthropic OAuth Usage 429）
-//   - "antigravity" / "gemini" / "copilot" 及其他默认：120s
+//   - 其余实时订阅引擎（"claude-code" / "antigravity" / "gemini" / "copilot" / "grok" 等）：60s
+//     （确保超过 1 分钟后支持用户手动点击刷新，遇上游 HTTP 429 时仍强制启用 5m → 15m → 30m 指数退避）。
 func MinCooldownForProvider(providerID string) time.Duration {
 	switch normalizeProviderID(providerID) {
 	case "codex":
 		return 30 * time.Second
-	case "grok":
+	case "grok", "claude-code", "antigravity", "gemini", "copilot":
 		return 60 * time.Second
-	case "claude-code":
-		return 180 * time.Second
-	case "antigravity", "gemini", "copilot":
-		return 120 * time.Second
 	default:
-		return 120 * time.Second
+		return 60 * time.Second
 	}
 }
 
@@ -154,6 +151,45 @@ func NewQuotaManager(deps ManagerDeps) *QuotaManager {
 		notified:             make(map[thresholdKey]bool),
 		identityEpochs:       make(map[string]uint64),
 		providerBackoffUntil: make(map[string]int64),
+	}
+}
+
+// StartAutoRefresh 启动守护进程后台周期性配额自动刷新协程（默认每 30 分钟一次），
+// 返回幂等停止函数；当 ctx 取消或调用停止函数时立即终止当前探测并等待协程干净退出。
+// 每轮刷新使用 Force=false，自动遵守单飞合并、同引擎错峰抖动、DefaultTTL（5 分钟）与 429 退避保护。
+func (m *QuotaManager) StartAutoRefresh(ctx context.Context, interval time.Duration) func() {
+	if m == nil {
+		return func() {}
+	}
+	if interval <= 0 {
+		interval = DefaultAutoRefreshInterval
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	loopCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				tickCtx, tickCancel := context.WithTimeout(loopCtx, 60*time.Second)
+				_, _ = m.Refresh(tickCtx, &corev1.RefreshProviderQuotaRequest{Force: false})
+				tickCancel()
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
 	}
 }
 
@@ -798,6 +834,17 @@ func (m *QuotaManager) GetProviderDetail(ctx context.Context, req *corev1.GetPro
 			}
 		}
 	}
+	if (m.deps.ProbeAccount != nil || m.deps.ProbeProvider != nil) &&
+		target.signedIn && target.providerID != "bamboo" && isLivePlanProvider(target.providerID) {
+		m.mu.Lock()
+		needsRefresh := m.needsAutoRefreshLocked(scopeKey, now.UnixMilli())
+		m.mu.Unlock()
+		if needsRefresh {
+			m.refreshSingleAccount(ctx, target, false, false)
+			now = m.now()
+		}
+	}
+
 	snap := m.buildOverviewSnapshotForAccount(target, now)
 
 	var (
@@ -910,13 +957,24 @@ func (m *QuotaManager) isBambooConfigured(ctx context.Context) bool {
 }
 
 func (m *QuotaManager) needsAutoRefreshLocked(scopeKey string, nowMs int64) bool {
+	pid, _ := splitAccountScopeKey(scopeKey)
+	if m.providerBackoffUntil[pid] > nowMs {
+		return false
+	}
 	state := m.cache[scopeKey]
-	// 只要已有持久化/内存缓存且未点手动刷新，GetOverview 直接展示缓存（零等待、零闪烁）；
-	// 仅在首次冷启动完全无缓存时自动探测一次建立基线缓存。
 	if state == nil || state.snapshot == nil {
 		return true
 	}
-	return false
+	if state.cooldownUntilUnixMs > nowMs {
+		return false
+	}
+	if hasWindowPassedReset(state.snapshot, nowMs) {
+		return true
+	}
+	if state.fetchedAtUnixMs <= 0 {
+		return true
+	}
+	return nowMs-state.fetchedAtUnixMs >= m.defaultTTL.Milliseconds()
 }
 
 // refreshAccountsStaggered 实现「跨引擎并发度 <= 4、同引擎并发度 <= 1 + 同引擎多账号错峰延迟抖动 + 429 同引擎联动退避」（design/0068 §2.3）：
@@ -1051,8 +1109,10 @@ func (m *QuotaManager) refreshSingleAccount(
 			m.mu.Unlock()
 			return refreshOutcome{snapshot: snap, skippedCooldown: true}
 		}
-		// 非强制刷新下，只要已有有效缓存且尚无窗口跨过已知重置时间，直接返回缓存（仅点击刷新 force=true 才主动重拉）。
-		if !force && state.fetchedAtUnixMs > 0 &&
+		// 非强制自动刷新下，缓存仍在 DefaultTTL（默认 5 分钟）有效期内且无窗口跨过已知重置时间时直接返回缓存；
+		// 超过 5 分钟或跨过重置点时自动放行重拉；用户手动点击刷新（force=true）仅受 1 分钟最小冷却与 429 退避约束。
+		isFreshWithinTTL := state.fetchedAtUnixMs > 0 && nowMs-state.fetchedAtUnixMs < m.defaultTTL.Milliseconds()
+		if !force && isFreshWithinTTL &&
 			(len(state.snapshot.Windows) > 0 ||
 				state.snapshot.SupportKind == corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_PAY_AS_YOU_GO ||
 				state.snapshot.SupportKind == corev1.QuotaSupportKind_QUOTA_SUPPORT_KIND_LOCAL_ONLY) &&

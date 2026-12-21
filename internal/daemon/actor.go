@@ -149,6 +149,7 @@ type SessionActor struct {
 	approvalExecutions       map[string]*corev1.ApprovalExecution        // 审批副作用执行权威状态表（仅由 Actor 主循环独占读写，BUG 0107）
 	runtimeStateRev          uint64                                      // 权威 SessionRuntimeState 单调递增修订号（仅由 Actor 主循环独占读写，BUG 0112）
 	reopeningHarness         bool                                        // 标记是否正在后台异步重建 HarnessSession（仅由 Actor 主循环独占读写，BUG 0112）
+	pendingWakeTurn          *pendingWakeTurn                            // 休眠/延迟激活态下已乐观落库、等待后台 Harness 唤醒后自动派发的活跃回合（仅由 Actor 主循环独占读写）
 	waitingForDecision                  bool                                        // 权威任务决策等待态（如非阻塞 ask_question / AskUserQuestion，BUG 0097）
 	waitingDecisionTurnID               string                                      // 触发决策等待的原始回合 ID
 	activeTurnPrevWaitingForDecision    bool                                        // 当前活跃回合启动前是否处于非阻塞决策等待态，供上游未决提问拒单时恢复（BUG 0159）
@@ -216,6 +217,7 @@ type SessionActor struct {
 	approvalExecUpdateCh   chan approvalExecUpdate          // 审批副作用执行状态回投通道（BUG 0107）
 	approvalExecWorkerOnce sync.Once                        // 确保审批副作用受控 Worker 至多启动一次（BUG 0107）
 	reopenResultCh         chan reopenHarnessResult         // 后台异步重建 HarnessSession 结果回投通道（BUG 0108）
+	wakeDispatchCh         chan wakeTurnDispatchResult      // 乐观落库回合的后台异步唤醒完成回投通道
 	extApprovalCh          chan externalApprovalRequest     // 内置受控工具（如 request_project_mount）向 Actor 登记待审批帧的通道
 	extApprovalResolvedCh chan externalApprovalResolvedReq // 外部工具审批断线取消后向 Actor 写回结束帧的通道
 	sysNoticeCh           chan systemNoticeReq             // 轻量系统提示投递通道（如子会话完成摘要，不中断当前运行 Turn）
@@ -415,6 +417,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		approvalExecTaskCh:            make(chan approvalExecTask, approvalExecQueueCapacity),
 		approvalExecUpdateCh:          make(chan approvalExecUpdate, approvalExecQueueCapacity),
 		reopenResultCh:                make(chan reopenHarnessResult, 4),
+		wakeDispatchCh:                make(chan wakeTurnDispatchResult, 4),
 		extApprovalCh:                 make(chan externalApprovalRequest, 32),
 		extApprovalResolvedCh:         make(chan externalApprovalResolvedReq, 32),
 		sysNoticeCh:                   make(chan systemNoticeReq, 32),
@@ -1456,6 +1459,10 @@ func (a *SessionActor) pumpHarnessEvents(segRef *atomic.Uint64, gen uint64, src 
 
 func (a *SessionActor) loop() {
 	defer func() {
+		if a.pendingWakeTurn != nil {
+			a.pendingWakeTurn.cancel()
+			a.pendingWakeTurn = nil
+		}
 		a.endComputerTurn(context.Background(), a.activeComputerTurnID, "actor_closed")
 		a.stopWorkspaceSyncTimer()
 		a.finishReopenWaiter()
@@ -1496,6 +1503,8 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 			a.handleApprovalExecUpdate(upd)
 		case res := <-a.reopenResultCh:
 			a.handleReopenHarnessResult(res)
+		case res := <-a.wakeDispatchCh:
+			a.handleWakeTurnDispatchResult(res)
 		case env := <-a.cmdCh:
 			resp, err := a.handleCommand(env.ctx, env.req, env.client)
 			env.respCh <- commandResult{resp: resp, err: err}

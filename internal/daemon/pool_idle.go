@@ -522,20 +522,20 @@ func isAutoHibernatableHarness(h contracts.HarnessSession) bool {
 	return true
 }
 
-// commandRequiresHarnessWakeup 判定一条控制指令在投递至 SessionActor 之前是否必须先唤醒底层执行引擎。
+// commandRequiresHarnessWakeup 判定一条控制指令在投递至 SessionActor 之前是否必须先阻塞唤醒底层执行引擎。
 //
-// 仅真正依赖底层执行引擎推理或远端会话操作的命令触发唤醒：
-//   - SubmitTurn、SetConfigOption、Steer、FollowUp、ClearQueue；
-//   - 非 Verdor 内置斜杠命令及 /compact（其余 /help、/status、/cost、/clear、/undo、/redo 免唤醒）；
-//   - Interrupt 与 ResolveApproval 绝不反向拉起已休眠的外部进程。
+// SubmitTurn 与 DeliverTurn 由 SessionActor 内部按需走「先即时落库并返回 ACCEPTED、再后台单飞唤醒派发」，
+// 不在调用方 RPC 前阻塞等待外部进程启动；仅真正需要同步读取/操控活跃引擎的命令（SetConfigOption、Steer、
+// FollowUp、ManageDelivery 立即派发、非内置斜杠命令等）执行前置唤醒。
 func commandRequiresHarnessWakeup(req *corev1.SendSessionCommandRequest) bool {
 	if req == nil {
 		return false
 	}
 	switch cmd := req.Command.(type) {
 	case *corev1.SendSessionCommandRequest_SubmitTurn,
-		*corev1.SendSessionCommandRequest_DeliverTurn,
-		*corev1.SendSessionCommandRequest_Steer,
+		*corev1.SendSessionCommandRequest_DeliverTurn:
+		return false
+	case *corev1.SendSessionCommandRequest_Steer,
 		*corev1.SendSessionCommandRequest_FollowUp:
 		return true
 	case *corev1.SendSessionCommandRequest_SetConfigOption:

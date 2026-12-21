@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -307,5 +308,83 @@ func TestBambooCompactMultiChunkMergeAndSecondCompaction(t *testing.T) {
 	}
 	if txt, _ := extractTextBlock(afterSecond[3].Content[0]); txt != "轮次5问：最新提问5" {
 		t.Fatalf("expected turn 5 kept as second recent turn, got %q", txt)
+	}
+}
+
+func TestBambooRestoreExcludesActiveOptimisticTurn(t *testing.T) {
+	ctx := context.Background()
+	mgr := setupCompactTestConfig(t, false)
+	store, err := storage.Open(filepath.Join(t.TempDir(), "bamboo-opt.sqlite3"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const sid = "sess-bamboo-opt-restore"
+	now := time.Now().UnixMilli()
+	if err := store.CreateSession(ctx, &contracts.SessionRecord{
+		SessionID:     sid,
+		Title:         "Bamboo Optimistic Restore",
+		WorkspaceRoot: t.TempDir(),
+		EffectiveCWD:  t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		ModelProvider: "openai",
+		ModelID:       "gpt-4.1",
+		ActiveTurnID:  "turn-2-optimistic",
+		TurnStatus:    corev1.TurnStatus_TURN_STATUS_RUNNING,
+		CreatedUnixMs: now,
+		UpdatedUnixMs: now,
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	appendMsg := func(turnID string, role corev1.MessageRole, text string) {
+		t.Helper()
+		if _, err := store.AppendEventTx(ctx, sid, &contracts.StoredEvent{
+			SessionID:    sid,
+			TurnID:       turnID,
+			EventType:    "turn_message",
+			PayloadBytes: []byte{},
+		}, &contracts.StoredMessage{
+			MessageID: "msg-" + turnID + "-" + role.String(),
+			SessionID: sid,
+			TurnID:    turnID,
+			Role:      role,
+			Blocks: []*corev1.ContentBlock{{
+				Block: &corev1.ContentBlock_Text{Text: &corev1.TextContentBlock{Text: text}},
+			}},
+		}, nil); err != nil {
+			t.Fatalf("AppendEventTx: %v", err)
+		}
+	}
+	appendMsg("turn-1", corev1.MessageRole_MESSAGE_ROLE_USER, "第一轮问题")
+	appendMsg("turn-1", corev1.MessageRole_MESSAGE_ROLE_ASSISTANT, "第一轮回答")
+	appendMsg("turn-2-optimistic", corev1.MessageRole_MESSAGE_ROLE_USER, "刚乐观落库的第二轮问题")
+
+	drv := NewDriver(mgr).WithHistoryStore(store)
+	restoredRaw, err := drv.Open(ctx, contracts.OpenSessionOptions{
+		Restoring:     true,
+		SessionID:     sid,
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_BAMBOO,
+		ModelProvider: "openai",
+		ModelID:       "gpt-4.1",
+	}, nil, harness.DriverDeps{Config: mgr})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	sess := restoredRaw.(*BambooSession)
+	defer func() { _ = sess.Close(ctx) }()
+
+	msgs, err := sess.sessionStore.Load(ctx, sess.storeKey)
+	if err != nil {
+		t.Fatalf("sessionStore.Load: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected only completed turn-1 (2 messages) restored, excluding active optimistic turn-2, got %d", len(msgs))
+	}
+	if txt, _ := extractTextBlock(msgs[0].Content[0]); txt != "第一轮问题" {
+		t.Fatalf("unexpected msg[0]: %q", txt)
+	}
+	if txt, _ := extractTextBlock(msgs[1].Content[0]); txt != "第一轮回答" {
+		t.Fatalf("unexpected msg[1]: %q", txt)
 	}
 }

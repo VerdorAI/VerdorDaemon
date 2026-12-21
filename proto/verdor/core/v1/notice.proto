@@ -108,6 +108,7 @@ message SessionChangedNotice {
   string spawned_by_session_id = 6;
   string preview_summary = 7;
   string error_summary = 8;
+  bool waiting_for_decision = 9;
 }
 
 message SessionRightSideChangedNotice {
