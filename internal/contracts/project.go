@@ -32,18 +32,61 @@ const (
 // 领域持久化记录与视图结构体
 // ==============================
 
-// RegisteredRepoRecord 表示用户通过「设置 → 项目库」显式登记的受管本地目录白名单条目。
+// RepoGitMeta 描述已登记项目目录的本地 .git 与远端托管平台探测元数据。
+type RepoGitMeta struct {
+	IsGitRepo     bool   `json:"is_git_repo,omitempty"`
+	HostKind      string `json:"host_kind,omitempty"`      // "github" | "gitlab" | "gitea" | "bitbucket" | "local" | "none"
+	RemoteOwner   string `json:"remote_owner,omitempty"`   // 托管平台所有者/组织名
+	RemoteRepo    string `json:"remote_repo,omitempty"`    // 仓库名
+	RemoteWebURL  string `json:"remote_web_url,omitempty"` // 规范化网页浏览地址
+	CurrentBranch string `json:"current_branch,omitempty"` // 当前活跃分支名
+}
+
+// ToProto 将 RepoGitMeta 转换为线协议结构 *corev1.RepoGitMeta。
+func (g *RepoGitMeta) ToProto() *corev1.RepoGitMeta {
+	if g == nil {
+		return nil
+	}
+	return &corev1.RepoGitMeta{
+		IsGitRepo:     g.IsGitRepo,
+		HostKind:      g.HostKind,
+		RemoteOwner:   g.RemoteOwner,
+		RemoteRepo:    g.RemoteRepo,
+		RemoteWebUrl:  g.RemoteWebURL,
+		CurrentBranch: g.CurrentBranch,
+	}
+}
+
+// RepoContextFile 描述项目根目录中发现的协作规则或说明文件（如 AGENTS.md / CLAUDE.md / README.md）。
+type RepoContextFile struct {
+	Name      string
+	Path      string
+	SizeBytes int64
+}
+
+// RegisteredRepoInspection 封装单项目详情实时探测快照（对应 InspectRegisteredRepo）。
+type RegisteredRepoInspection struct {
+	Repo          *RegisteredRepoRecord
+	PathExists    bool
+	RuleFiles     []RepoContextFile
+	ProjectSkills []string
+}
+
+// RegisteredRepoRecord 表示用户通过「项目」板块显式登记的受管本地目录白名单条目。
 type RegisteredRepoRecord struct {
-	Revision           uint64   // 登记时为 1，每次写入递增
-	DescriptionPending bool     // 仅登记响应使用，不持久化
-	RepoID             string   // 项目库唯一 ID
-	DisplayName        string   // 面向界面的展示名称
-	OriginRootPath     string   // 原始物理目录绝对路径（保留大小写用于展示）
-	NormalizedPathKey  string   // 跨平台规范化比对键（EvalSymlinks + 斜杠/大小写归一化）
-	Description        string   // 仓库用途简述（供 AI 感知可用项目库）
-	Tags               []string // 语义标签列表（SQLite 以 tags_json 存储）
-	CreatedUnixMs      int64    // 登记创建 Unix 毫秒时间戳
-	UpdatedUnixMs      int64    // 最近更新 Unix 毫秒时间戳
+	Revision           uint64       // 登记时为 1，每次写入递增
+	DescriptionPending bool         // 仅登记响应使用，不持久化
+	RepoID             string       // 项目库唯一 ID
+	DisplayName        string       // 面向界面的展示名称
+	OriginRootPath     string       // 原始物理目录绝对路径（登记后锁定不可修改）
+	NormalizedPathKey  string       // 跨平台规范化比对键（EvalSymlinks + 斜杠/大小写归一化）
+	Description        string       // 仓库用途简述（供 AI 感知可用项目库）
+	Tags               []string     // 语义标签列表（SQLite 以 tags_json 存储）
+	CreatedUnixMs      int64        // 登记创建 Unix 毫秒时间戳
+	UpdatedUnixMs      int64        // 最近更新 Unix 毫秒时间戳
+	GitMeta            *RepoGitMeta // 可选：.git 与托管平台探测缓存元数据
+	IconDataURL        string       // 可选：本地缓存图标 Data URL（不入库 SQLite，由本地缓存文件按需填充）
+	IconSource         string       // 可选：图标来源（"" | "github"）
 }
 
 // ToProto 将 RegisteredRepoRecord 转换为线协议结构 *corev1.RegisteredRepo。
@@ -60,6 +103,9 @@ func (r *RegisteredRepoRecord) ToProto() *corev1.RegisteredRepo {
 		Tags:           append([]string(nil), r.Tags...),
 		CreatedUnixMs:  r.CreatedUnixMs,
 		UpdatedUnixMs:  r.UpdatedUnixMs,
+		GitMeta:        r.GitMeta.ToProto(),
+		IconDataUrl:    r.IconDataURL,
+		IconSource:     r.IconSource,
 	}
 }
 
@@ -346,6 +392,16 @@ type ProjectStore interface {
 
 	// ListSessionsByProject 按 updated_unix_ms 倒序分页列举绑定指定 projectID 的受管会话及总行数。
 	ListSessionsByProject(ctx context.Context, projectID string, limit, offset uint32) ([]*SessionRecord, uint32, error)
+}
+
+// RepoMetadataStore 定义只更新项目 .git 与图标元数据而不递增用户编辑 revision 的可选存储扩展契约。
+type RepoMetadataStore interface {
+	UpdateRegisteredRepoMetadata(ctx context.Context, repoID string, gitMeta *RepoGitMeta, iconSource string) error
+}
+
+// RepoInspector 定义单项目详情页实时探测 .git、规则文件与项目级技能的可选扩展契约。
+type RepoInspector interface {
+	InspectRegisteredRepo(ctx context.Context, repoID string, refreshIcon bool) (*RegisteredRepoInspection, error)
 }
 
 // ProjectManager 冻结虚拟项目空间（p/<hash>/）、项目库白名单与双向 PathTranslator 的核心业务契约。

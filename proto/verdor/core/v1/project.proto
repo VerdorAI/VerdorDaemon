@@ -6,10 +6,11 @@ option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1"
 
 // ProjectService 管理用户授权的项目库（registered_repos）、虚拟项目投影（p/<hash>/）及动态软链挂载。
 service ProjectService {
-  // 设置 → 项目库（唯一授权源）
+  // 项目库（唯一授权源）
   rpc RegisterRepo(RegisterRepoRequest) returns (RegisterRepoResponse);
   rpc ListRegisteredRepos(ListRegisteredReposRequest) returns (ListRegisteredReposResponse);
   rpc UpdateRegisteredRepo(UpdateRegisteredRepoRequest) returns (UpdateRegisteredRepoResponse);
+  rpc InspectRegisteredRepo(InspectRegisteredRepoRequest) returns (InspectRegisteredRepoResponse);
   rpc SuggestRepoName(SuggestRepoNameRequest) returns (SuggestRepoNameResponse);
   rpc SuggestRepoDescription(SuggestRepoDescriptionRequest) returns (SuggestRepoDescriptionResponse);
   rpc ApplyRepoName(ApplyRepoNameRequest) returns (ApplyRepoNameResponse);
@@ -85,6 +86,21 @@ message AddWorkspaceToSessionResponse {
   repeated string existing_repo_ids = 3;
 }
 
+message RepoGitMeta {
+  bool is_git_repo = 1;
+  string host_kind = 2;      // "github" | "gitlab" | "gitea" | "bitbucket" | "local" | "none"
+  string remote_owner = 3;
+  string remote_repo = 4;
+  string remote_web_url = 5;
+  string current_branch = 6;
+}
+
+message RepoContextFile {
+  string name = 1;
+  string path = 2;
+  int64 size_bytes = 3;
+}
+
 message RegisteredRepo {
   string repo_id = 1;
   string display_name = 2;
@@ -94,6 +110,21 @@ message RegisteredRepo {
   int64 created_unix_ms = 6;
   int64 updated_unix_ms = 7;
   uint64 revision = 8;
+  RepoGitMeta git_meta = 9;
+  string icon_data_url = 10;
+  string icon_source = 11;
+}
+
+message InspectRegisteredRepoRequest {
+  string repo_id = 1;
+  bool refresh_icon = 2;
+}
+
+message InspectRegisteredRepoResponse {
+  RegisteredRepo repo = 1;
+  bool path_exists = 2;
+  repeated RepoContextFile rule_files = 3;
+  repeated string project_skills = 4;
 }
 
 message ProjectMount {
@@ -164,7 +195,7 @@ message ListRegisteredReposResponse {
 message UpdateRegisteredRepoRequest {
   string repo_id = 1;
   string display_name = 2;
-  string origin_root_path = 3; // 支持目录迁移后重定位路径
+  string origin_root_path = 3; // 登记后不可修改；仅保留向后兼容，传入不同路径将返回 INVALID_ARGUMENT
   string description = 4;
   repeated string tags = 5;
   bool update_tags = 6; // 区分未传与清空 tags

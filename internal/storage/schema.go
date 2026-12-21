@@ -1070,6 +1070,26 @@ CREATE INDEX IF NOT EXISTS idx_automation_run_sessions_session
 	ON automation_run_sessions(session_id);
 `,
 	},
+	{
+		version: 30,
+		name:    "registered_repo_git_meta_and_icon",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			cols := []struct {
+				table string
+				col   string
+				ddl   string
+			}{
+				{"registered_repos", "git_meta_json", `ALTER TABLE registered_repos ADD COLUMN git_meta_json TEXT NOT NULL DEFAULT '';`},
+				{"registered_repos", "icon_source", `ALTER TABLE registered_repos ADD COLUMN icon_source TEXT NOT NULL DEFAULT '';`},
+			}
+			for _, c := range cols {
+				if err := ensureTableColumn(ctx, tx, c.table, c.col, c.ddl); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================

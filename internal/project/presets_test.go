@@ -61,7 +61,11 @@ func TestWorkspacePresetValidationAndSoftReferences(t *testing.T) {
 			t.Fatalf("list: %+v %v", got, err)
 		}
 	}
-	if _, err = m.UpdateRegisteredRepo(ctx, contracts.UpdateRegisteredRepoInput{RepoID: id, OriginRootPath: moved}); err != nil {
+	// 依据 design/0076，物理路径登记后不可修改；仅允许更新名称/简介/标签且不影响工作区引用。
+	if _, err = m.UpdateRegisteredRepo(ctx, contracts.UpdateRegisteredRepoInput{RepoID: id, OriginRootPath: moved}); !errors.Is(err, contracts.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument when mutating origin_root_path, got %v", err)
+	}
+	if _, err = m.UpdateRegisteredRepo(ctx, contracts.UpdateRegisteredRepoInput{RepoID: id, DisplayName: "renamed"}); err != nil {
 		t.Fatal(err)
 	}
 	assertUnchanged()

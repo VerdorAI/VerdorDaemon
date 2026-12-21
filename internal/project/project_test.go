@@ -631,19 +631,26 @@ func TestRegisteredRepoRelocationSummaryAndLegacyWrapper(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 重定位至 repo2 并验证 NormalizedPathKey 同步刷新。
-	updated, err := env.mgr.UpdateRegisteredRepo(ctx, contracts.UpdateRegisteredRepoInput{
+	// 依据 design/0076，登记后禁止修改物理绝对路径；修改元数据保持原路径不变。
+	if _, err := env.mgr.UpdateRegisteredRepo(ctx, contracts.UpdateRegisteredRepoInput{
 		RepoID:         reg.RepoID,
 		OriginRootPath: repo2,
 		Description:    "Moved go daemon kernel",
-		Tags:           []string{"go", "v2"},
-		UpdateTags:     true,
+	}); !errors.Is(err, contracts.ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument when changing path, got: %v", err)
+	}
+
+	updated, err := env.mgr.UpdateRegisteredRepo(ctx, contracts.UpdateRegisteredRepoInput{
+		RepoID:      reg.RepoID,
+		Description: "Updated go daemon kernel",
+		Tags:        []string{"go", "v2"},
+		UpdateTags:  true,
 	})
 	if err != nil {
 		t.Fatalf("UpdateRegisteredRepo failed: %v", err)
 	}
-	if updated.NormalizedPathKey != NormalizePathKey(repo2) {
-		t.Fatalf("NormalizedPathKey = %q, want %q", updated.NormalizedPathKey, NormalizePathKey(repo2))
+	if updated.NormalizedPathKey != NormalizePathKey(repo1) {
+		t.Fatalf("NormalizedPathKey = %q, want %q", updated.NormalizedPathKey, NormalizePathKey(repo1))
 	}
 
 	// 验证 BuildRegisteredReposSummary 仅含轻量元信息且无文件内容泄露。
@@ -651,7 +658,7 @@ func TestRegisteredRepoRelocationSummaryAndLegacyWrapper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRegisteredReposSummary failed: %v", err)
 	}
-	for _, want := range []string{reg.RepoID, "CoreDaemon", "Moved go daemon kernel", "go", "v2"} {
+	for _, want := range []string{reg.RepoID, "CoreDaemon", "Updated go daemon kernel", "go", "v2"} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)
 		}
@@ -660,15 +667,15 @@ func TestRegisteredRepoRelocationSummaryAndLegacyWrapper(t *testing.T) {
 		t.Fatalf("summary leaked unmounted repo file contents:\n%s", summary)
 	}
 
-	// EnsureLegacyWorkspaceProject：命中已登记 repo2 时自动复用 repo_id，再次调用复用同一虚拟项目。
-	legacy1, err := env.mgr.EnsureLegacyWorkspaceProject(ctx, repo2, "", "")
+	// EnsureLegacyWorkspaceProject：命中已登记 repo1 时自动复用 repo_id，再次调用复用同一虚拟项目。
+	legacy1, err := env.mgr.EnsureLegacyWorkspaceProject(ctx, repo1, "", "")
 	if err != nil {
 		t.Fatalf("EnsureLegacyWorkspaceProject(registered) failed: %v", err)
 	}
 	if len(legacy1.Mounts) != 1 || legacy1.Mounts[0].RepoID != reg.RepoID {
 		t.Fatalf("expected reused repo_id %q, got %+v", reg.RepoID, legacy1.Mounts)
 	}
-	legacy1Again, err := env.mgr.EnsureLegacyWorkspaceProject(ctx, repo2, "", "")
+	legacy1Again, err := env.mgr.EnsureLegacyWorkspaceProject(ctx, repo1, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

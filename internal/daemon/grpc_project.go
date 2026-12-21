@@ -60,6 +60,38 @@ func (s *ProjectServer) RegisterRepo(ctx context.Context, req *corev1.RegisterRe
 	return &corev1.RegisterRepoResponse{Repo: rec.ToProto(), DescriptionPending: rec.DescriptionPending}, nil
 }
 
+// InspectRegisteredRepo 实时探测单项目的 .git 元数据、路径可达性、规则文件与项目自带技能，并按需刷新 GitHub 图标缓存。
+func (s *ProjectServer) InspectRegisteredRepo(
+	ctx context.Context,
+	req *corev1.InspectRegisteredRepoRequest,
+) (*corev1.InspectRegisteredRepoResponse, error) {
+	inspector, ok := s.pm.(contracts.RepoInspector)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "project inspection unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GetRepoId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "repo_id is required")
+	}
+	res, err := inspector.InspectRegisteredRepo(ctx, strings.TrimSpace(req.GetRepoId()), req.GetRefreshIcon())
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+	ruleFiles := make([]*corev1.RepoContextFile, 0, len(res.RuleFiles))
+	for _, f := range res.RuleFiles {
+		ruleFiles = append(ruleFiles, &corev1.RepoContextFile{
+			Name:      f.Name,
+			Path:      f.Path,
+			SizeBytes: f.SizeBytes,
+		})
+	}
+	return &corev1.InspectRegisteredRepoResponse{
+		Repo:          res.Repo.ToProto(),
+		PathExists:    res.PathExists,
+		RuleFiles:     ruleFiles,
+		ProjectSkills: append([]string(nil), res.ProjectSkills...),
+	}, nil
+}
+
 // SuggestRepoName 仅返回候选及依据版本，不写项目库。
 func (s *ProjectServer) SuggestRepoName(ctx context.Context, req *corev1.SuggestRepoNameRequest) (*corev1.SuggestRepoNameResponse, error) {
 	pm, ok := s.pm.(contracts.RepoNaming)

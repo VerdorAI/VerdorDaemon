@@ -124,7 +124,14 @@ func (m *Manager) ApplyRepoName(ctx context.Context, id string, revision uint64,
 	if err != nil || !job.Valid(ctx) {
 		return nil, errRepoAssistanceDisabled
 	}
-	return store.RenameRegisteredRepo(ctx, id, revision, strings.TrimSpace(name), m.now().UnixMilli())
+	rec, err := store.RenameRegisteredRepo(ctx, id, revision, strings.TrimSpace(name), m.now().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	if rec != nil {
+		rec.IconDataURL = readCachedRepoIconDataURL(m.repoIconCacheDir(), rec.RepoID)
+	}
+	return rec, nil
 }
 
 // ==============================

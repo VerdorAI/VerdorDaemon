@@ -102,7 +102,7 @@ func TestRepoNameRequiresConfirmation(t *testing.T) {
 }
 
 func TestRepoDescriptionConditionalCompletion(t *testing.T) {
-	for _, scenario := range []string{"success", "edit-clear", "relocate", "delete-recreate", "rename", "revoke"} {
+	for _, scenario := range []string{"success", "edit-clear", "edit-tags", "delete-recreate", "rename", "revoke"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			env, job, done, _, _ := setupRepoJob(t)
@@ -133,8 +133,9 @@ func TestRepoDescriptionConditionalCompletion(t *testing.T) {
 				}
 				patch.Description = ""
 				_, err = env.mgr.UpdateRegisteredRepo(ctx, patch)
-			case "relocate":
-				patch.OriginRootPath = t.TempDir()
+			case "edit-tags":
+				patch.Tags = []string{"updated"}
+				patch.UpdateTags = true
 				_, err = env.mgr.UpdateRegisteredRepo(ctx, patch)
 			case "delete-recreate":
 				if err = env.store.DeleteRegisteredRepo(ctx, rec.RepoID); err != nil {

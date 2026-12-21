@@ -32,6 +32,10 @@ func (s *SQLiteStore) CreateRegisteredRepo(ctx context.Context, rec *contracts.R
 	if err != nil {
 		return err
 	}
+	gitMetaJSON, err := marshalRepoGitMeta(rec.GitMeta)
+	if err != nil {
+		return err
+	}
 
 	now := time.Now().UnixMilli()
 	created := rec.CreatedUnixMs
@@ -49,8 +53,9 @@ func (s *SQLiteStore) CreateRegisteredRepo(ctx context.Context, rec *contracts.R
 	_, err = s.sqlDB.ExecContext(ctx, `
 INSERT INTO registered_repos (
 	repo_id, display_name, origin_root_path, normalized_path_key,
-	description, tags_json, created_unix_ms, updated_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	description, tags_json, created_unix_ms, updated_unix_ms,
+	git_meta_json, icon_source
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		strings.TrimSpace(rec.RepoID),
 		strings.TrimSpace(rec.DisplayName),
 		rec.OriginRootPath,
@@ -59,6 +64,8 @@ INSERT INTO registered_repos (
 		tagsJSON,
 		created,
 		updated,
+		gitMetaJSON,
+		strings.TrimSpace(rec.IconSource),
 	)
 	if err != nil {
 		if isUniqueConstraintError(err) {
@@ -233,6 +240,42 @@ WHERE repo_id=? AND revision=? AND trim(description)=''`, description, nowMs, id
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// UpdateRegisteredRepoMetadata 仅刷新项目探测到的 .git 元数据与图标来源，不递增用户编辑 revision。
+func (s *SQLiteStore) UpdateRegisteredRepoMetadata(
+	ctx context.Context,
+	repoID string,
+	gitMeta *contracts.RepoGitMeta,
+	iconSource string,
+) error {
+	repoID = strings.TrimSpace(repoID)
+	if repoID == "" {
+		return fmt.Errorf("%w: repo_id is required", contracts.ErrInvalidArgument)
+	}
+	gitMetaJSON, err := marshalRepoGitMeta(gitMeta)
+	if err != nil {
+		return err
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.sqlDB.ExecContext(ctx, `
+UPDATE registered_repos
+SET git_meta_json = ?, icon_source = ?
+WHERE repo_id = ?`,
+		gitMetaJSON,
+		strings.TrimSpace(iconSource),
+		repoID,
+	)
+	if err != nil {
+		return fmt.Errorf("update registered_repo metadata %q: %w", repoID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: registered repo %q", contracts.ErrNotFound, repoID)
+	}
+	return nil
 }
 
 // DeleteRegisteredRepo 从项目库移除指定记录；不级联修改历史 project_mounts，保障历史路径回放完整。
@@ -849,7 +892,8 @@ LIMIT 1`,
 const selectRegisteredRepoColumns = `SELECT ` + registeredRepoColumns
 const registeredRepoColumns = `
 	repo_id, display_name, origin_root_path, normalized_path_key,
-	description, tags_json, created_unix_ms, updated_unix_ms, revision`
+	description, tags_json, created_unix_ms, updated_unix_ms, revision,
+	git_meta_json, icon_source`
 
 const selectProjectColumns = `SELECT
 	project_id, project_hash, display_name, layout_mode, projection_dir,
@@ -866,8 +910,9 @@ const selectMountRevisionColumns = `SELECT
 
 func scanRegisteredRepoRecord(s rowScanner) (*contracts.RegisteredRepoRecord, error) {
 	var (
-		rec      contracts.RegisteredRepoRecord
-		tagsJSON string
+		rec         contracts.RegisteredRepoRecord
+		tagsJSON    string
+		gitMetaJSON string
 	)
 	if err := s.Scan(
 		&rec.RepoID,
@@ -879,6 +924,8 @@ func scanRegisteredRepoRecord(s rowScanner) (*contracts.RegisteredRepoRecord, er
 		&rec.CreatedUnixMs,
 		&rec.UpdatedUnixMs,
 		&rec.Revision,
+		&gitMetaJSON,
+		&rec.IconSource,
 	); err != nil {
 		return nil, err
 	}
@@ -887,7 +934,24 @@ func scanRegisteredRepoRecord(s rowScanner) (*contracts.RegisteredRepoRecord, er
 			return nil, fmt.Errorf("unmarshal tags_json: %w", err)
 		}
 	}
+	if trimmed := strings.TrimSpace(gitMetaJSON); trimmed != "" && trimmed != "null" {
+		var meta contracts.RepoGitMeta
+		if err := json.Unmarshal([]byte(trimmed), &meta); err == nil {
+			rec.GitMeta = &meta
+		}
+	}
 	return &rec, nil
+}
+
+func marshalRepoGitMeta(meta *contracts.RepoGitMeta) (string, error) {
+	if meta == nil {
+		return "", nil
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return "", fmt.Errorf("marshal git_meta_json: %w", err)
+	}
+	return string(raw), nil
 }
 
 func scanProjectRecord(s rowScanner) (*contracts.ProjectRecord, error) {

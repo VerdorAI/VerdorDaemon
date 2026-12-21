@@ -51,6 +51,15 @@ func WithIDGenerator(fn func() string) Option {
 	}
 }
 
+// WithGitHubIconBaseURL 覆写 GitHub 组织图标拉取根地址（仅用于单元测试注入本地 httptest 服务）。
+func WithGitHubIconBaseURL(baseURL string) Option {
+	return func(m *Manager) {
+		if trimmed := strings.TrimSpace(baseURL); trimmed != "" {
+			m.iconBaseURL = trimmed
+		}
+	}
+}
+
 // Manager 实现 [contracts.ProjectManager] 契约，负责项目库白名单管理、
 // 虚拟项目投影目录（p/<hash>/）维护、跨平台子挂载原子操作与双向路径转义。
 type Manager struct {
@@ -58,12 +67,21 @@ type Manager struct {
 	paths contracts.Paths            // 守护进程路径布局（含 RootDir、ProjectsDir）
 	ws    contracts.WorkspaceManager // 可选工作区管理器（用于按需新建 Git Worktree）
 
-	now   func() time.Time // 当前时钟源
-	newID func() string    // 唯一 ID 生成器
+	now         func() time.Time // 当前时钟源
+	newID       func() string    // 唯一 ID 生成器
+	iconBaseURL string           // GitHub 图标拉取基址（默认 https://github.com）
 
 	topoMu sync.Mutex // 串行化虚拟项目拓扑与快照写操作，防止重名消重竞态
 
+	iconMu       sync.Mutex                  // 保护 GitHub 图标单飞去重表与失败冷却表
+	iconInFlight map[string]*iconFetchFlight // 按 repoID 合并并发抓取请求
+	iconFailedAt map[string]time.Time        // 按 repoID 记录最近失败时间以实施低频冷却
+
 	assistance *repoAssistance // 启动时注入，未配置时禁用
+
+	notifierMu                sync.RWMutex               // 保护生命周期与项目库变更广播回调
+	lifetimeCtx               context.Context            // 守护进程生命周期 Context
+	publishRepoLibraryChanged func(repoID, action string) // 项目库变更通知广播函数
 
 	checkerMu          sync.RWMutex                 // 保护 activeWriteChecker 读写
 	activeWriteChecker contracts.ActiveWriteChecker // 可选的活跃 Turn 写锁检查回调
@@ -77,11 +95,15 @@ var _ contracts.ProjectManager = (*Manager)(nil)
 // ws 为可选工作区管理器，当 SwitchMountWorktree 需要自动创建新分支 Worktree 时使用。
 func NewManager(store contracts.Store, paths contracts.Paths, ws contracts.WorkspaceManager, opts ...Option) *Manager {
 	m := &Manager{
-		store: store,
-		paths: paths,
-		ws:    ws,
-		now:   time.Now,
-		newID: uuid.NewString,
+		store:        store,
+		paths:        paths,
+		ws:           ws,
+		now:          time.Now,
+		newID:        uuid.NewString,
+		iconBaseURL:  defaultGitHubIconBaseURL,
+		iconInFlight: make(map[string]*iconFetchFlight),
+		iconFailedAt: make(map[string]time.Time),
+		lifetimeCtx:  context.Background(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -89,6 +111,17 @@ func NewManager(store contracts.Store, paths contracts.Paths, ws contracts.Works
 		}
 	}
 	return m
+}
+
+// SetRepoLibraryNotifier 注入守护进程生命周期 Context 与项目库变更广播回调，
+// 供后台异步图标补拉完成后通知在线客户端刷新头像。
+func (m *Manager) SetRepoLibraryNotifier(ctx context.Context, publish func(repoID, action string)) {
+	m.notifierMu.Lock()
+	if ctx != nil {
+		m.lifetimeCtx = ctx
+	}
+	m.publishRepoLibraryChanged = publish
+	m.notifierMu.Unlock()
 }
 
 // SetActiveWriteChecker 注入来自 DaemonCorePool 的活跃 Turn 写锁检查回调。
@@ -123,6 +156,7 @@ func (m *Manager) RegisterRepo(ctx context.Context, req contracts.RegisterRepoIn
 		return nil, contracts.ErrInvalidArgument
 	}
 	nowMs := m.now().UnixMilli()
+	gitMeta := m.detectRepoGitMeta(originPath)
 	rec := &contracts.RegisteredRepoRecord{
 		Revision:          1,
 		RepoID:            m.newID(),
@@ -133,9 +167,13 @@ func (m *Manager) RegisterRepo(ctx context.Context, req contracts.RegisterRepoIn
 		Tags:              sanitizeTags(req.Tags),
 		CreatedUnixMs:     nowMs,
 		UpdatedUnixMs:     nowMs,
+		GitMeta:           gitMeta,
 	}
 	if err := m.store.CreateRegisteredRepo(ctx, rec); err != nil {
 		return nil, err
+	}
+	if gitMeta != nil && gitMeta.HostKind == "github" && gitMeta.RemoteOwner != "" {
+		m.triggerAsyncGitHubIconFetch(rec.RepoID, gitMeta.RemoteOwner)
 	}
 	if req.GenerateDescription && rec.Description == "" {
 		rec.DescriptionPending = m.startDescription(ctx, *rec)
@@ -143,13 +181,18 @@ func (m *Manager) RegisterRepo(ctx context.Context, req contracts.RegisterRepoIn
 	return rec, nil
 }
 
-// ListRegisteredRepos 按可选关键字过滤列举已登记项目库白名单条目。
+// ListRegisteredRepos 按可选关键字过滤列举已登记项目库白名单条目，并回填本地缓存图标与 .git 元数据。
 func (m *Manager) ListRegisteredRepos(ctx context.Context, query string) ([]*contracts.RegisteredRepoRecord, error) {
-	return m.store.ListRegisteredRepos(ctx, query)
+	repos, err := m.store.ListRegisteredRepos(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	m.attachCachedIconsToRepos(ctx, repos)
+	return repos, nil
 }
 
-// UpdateRegisteredRepo 更新已登记项目库的展示名、描述、标签或重定位物理目录路径。
-// 若 req.OriginRootPath 非空，则重新校验目录合法性与防自环约束并同步刷新 NormalizedPathKey。
+// UpdateRegisteredRepo 更新已登记项目库的展示名、描述或标签。
+// 依据 design/0076，物理绝对路径登记后不可修改；若传入不同于现值的 OriginRootPath 将返回 [contracts.ErrInvalidArgument]。
 func (m *Manager) UpdateRegisteredRepo(ctx context.Context, req contracts.UpdateRegisteredRepoInput) (*contracts.RegisteredRepoRecord, error) {
 	repoID := strings.TrimSpace(req.RepoID)
 	if repoID == "" {
@@ -169,16 +212,24 @@ func (m *Manager) UpdateRegisteredRepo(ctx context.Context, req contracts.Update
 	if !validRepoDescription(req.Description) || (req.DisplayName != "" && !validManualRepoText(req.DisplayName, 48)) {
 		return nil, contracts.ErrInvalidArgument
 	}
+	if rawPath := strings.TrimSpace(req.OriginRootPath); rawPath != "" {
+		cleaned := filepath.Clean(rawPath)
+		existingClean := filepath.Clean(existing.OriginRootPath)
+		samePath := cleaned == existingClean
+		if !samePath {
+			if _, normKey, pErr := m.validateManagedRepoPath(rawPath); pErr == nil && normKey == existing.NormalizedPathKey {
+				samePath = true
+			}
+		}
+		if !samePath {
+			return nil, fmt.Errorf(
+				"%w: origin_root_path is immutable after registration; unregister and re-register instead",
+				contracts.ErrInvalidArgument,
+			)
+		}
+	}
 	if name := strings.TrimSpace(req.DisplayName); name != "" {
 		existing.DisplayName = name
-	}
-	if strings.TrimSpace(req.OriginRootPath) != "" {
-		originPath, normKey, err := m.validateManagedRepoPath(req.OriginRootPath)
-		if err != nil {
-			return nil, err
-		}
-		existing.OriginRootPath = originPath
-		existing.NormalizedPathKey = normKey
 	}
 	existing.Description = strings.TrimSpace(req.Description)
 	if req.UpdateTags {
@@ -189,6 +240,7 @@ func (m *Manager) UpdateRegisteredRepo(ctx context.Context, req contracts.Update
 	if err := m.store.UpdateRegisteredRepo(ctx, existing); err != nil {
 		return nil, err
 	}
+	existing.IconDataURL = readCachedRepoIconDataURL(m.repoIconCacheDir(), existing.RepoID)
 	return existing, nil
 }
 
@@ -245,6 +297,8 @@ func (m *Manager) UnregisterRepo(ctx context.Context, repoID string) (bool, erro
 		}
 		return false, err
 	}
+	m.clearRepoIconState(repoID)
+	removeCachedRepoIcon(m.repoIconCacheDir(), repoID)
 	return true, nil
 }
 

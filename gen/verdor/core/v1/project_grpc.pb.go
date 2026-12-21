@@ -22,6 +22,7 @@ const (
 	ProjectService_RegisterRepo_FullMethodName           = "/verdor.core.v1.ProjectService/RegisterRepo"
 	ProjectService_ListRegisteredRepos_FullMethodName    = "/verdor.core.v1.ProjectService/ListRegisteredRepos"
 	ProjectService_UpdateRegisteredRepo_FullMethodName   = "/verdor.core.v1.ProjectService/UpdateRegisteredRepo"
+	ProjectService_InspectRegisteredRepo_FullMethodName  = "/verdor.core.v1.ProjectService/InspectRegisteredRepo"
 	ProjectService_SuggestRepoName_FullMethodName        = "/verdor.core.v1.ProjectService/SuggestRepoName"
 	ProjectService_SuggestRepoDescription_FullMethodName = "/verdor.core.v1.ProjectService/SuggestRepoDescription"
 	ProjectService_ApplyRepoName_FullMethodName          = "/verdor.core.v1.ProjectService/ApplyRepoName"
@@ -47,10 +48,11 @@ const (
 //
 // ProjectService 管理用户授权的项目库（registered_repos）、虚拟项目投影（p/<hash>/）及动态软链挂载。
 type ProjectServiceClient interface {
-	// 设置 → 项目库（唯一授权源）
+	// 项目库（唯一授权源）
 	RegisterRepo(ctx context.Context, in *RegisterRepoRequest, opts ...grpc.CallOption) (*RegisterRepoResponse, error)
 	ListRegisteredRepos(ctx context.Context, in *ListRegisteredReposRequest, opts ...grpc.CallOption) (*ListRegisteredReposResponse, error)
 	UpdateRegisteredRepo(ctx context.Context, in *UpdateRegisteredRepoRequest, opts ...grpc.CallOption) (*UpdateRegisteredRepoResponse, error)
+	InspectRegisteredRepo(ctx context.Context, in *InspectRegisteredRepoRequest, opts ...grpc.CallOption) (*InspectRegisteredRepoResponse, error)
 	SuggestRepoName(ctx context.Context, in *SuggestRepoNameRequest, opts ...grpc.CallOption) (*SuggestRepoNameResponse, error)
 	SuggestRepoDescription(ctx context.Context, in *SuggestRepoDescriptionRequest, opts ...grpc.CallOption) (*SuggestRepoDescriptionResponse, error)
 	ApplyRepoName(ctx context.Context, in *ApplyRepoNameRequest, opts ...grpc.CallOption) (*ApplyRepoNameResponse, error)
@@ -105,6 +107,16 @@ func (c *projectServiceClient) UpdateRegisteredRepo(ctx context.Context, in *Upd
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UpdateRegisteredRepoResponse)
 	err := c.cc.Invoke(ctx, ProjectService_UpdateRegisteredRepo_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *projectServiceClient) InspectRegisteredRepo(ctx context.Context, in *InspectRegisteredRepoRequest, opts ...grpc.CallOption) (*InspectRegisteredRepoResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InspectRegisteredRepoResponse)
+	err := c.cc.Invoke(ctx, ProjectService_InspectRegisteredRepo_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -287,10 +299,11 @@ func (c *projectServiceClient) TranslateProjectPaths(ctx context.Context, in *Tr
 //
 // ProjectService 管理用户授权的项目库（registered_repos）、虚拟项目投影（p/<hash>/）及动态软链挂载。
 type ProjectServiceServer interface {
-	// 设置 → 项目库（唯一授权源）
+	// 项目库（唯一授权源）
 	RegisterRepo(context.Context, *RegisterRepoRequest) (*RegisterRepoResponse, error)
 	ListRegisteredRepos(context.Context, *ListRegisteredReposRequest) (*ListRegisteredReposResponse, error)
 	UpdateRegisteredRepo(context.Context, *UpdateRegisteredRepoRequest) (*UpdateRegisteredRepoResponse, error)
+	InspectRegisteredRepo(context.Context, *InspectRegisteredRepoRequest) (*InspectRegisteredRepoResponse, error)
 	SuggestRepoName(context.Context, *SuggestRepoNameRequest) (*SuggestRepoNameResponse, error)
 	SuggestRepoDescription(context.Context, *SuggestRepoDescriptionRequest) (*SuggestRepoDescriptionResponse, error)
 	ApplyRepoName(context.Context, *ApplyRepoNameRequest) (*ApplyRepoNameResponse, error)
@@ -329,6 +342,9 @@ func (UnimplementedProjectServiceServer) ListRegisteredRepos(context.Context, *L
 }
 func (UnimplementedProjectServiceServer) UpdateRegisteredRepo(context.Context, *UpdateRegisteredRepoRequest) (*UpdateRegisteredRepoResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateRegisteredRepo not implemented")
+}
+func (UnimplementedProjectServiceServer) InspectRegisteredRepo(context.Context, *InspectRegisteredRepoRequest) (*InspectRegisteredRepoResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InspectRegisteredRepo not implemented")
 }
 func (UnimplementedProjectServiceServer) SuggestRepoName(context.Context, *SuggestRepoNameRequest) (*SuggestRepoNameResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SuggestRepoName not implemented")
@@ -452,6 +468,24 @@ func _ProjectService_UpdateRegisteredRepo_Handler(srv interface{}, ctx context.C
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ProjectServiceServer).UpdateRegisteredRepo(ctx, req.(*UpdateRegisteredRepoRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ProjectService_InspectRegisteredRepo_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InspectRegisteredRepoRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProjectServiceServer).InspectRegisteredRepo(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProjectService_InspectRegisteredRepo_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProjectServiceServer).InspectRegisteredRepo(ctx, req.(*InspectRegisteredRepoRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -780,6 +814,10 @@ var ProjectService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateRegisteredRepo",
 			Handler:    _ProjectService_UpdateRegisteredRepo_Handler,
+		},
+		{
+			MethodName: "InspectRegisteredRepo",
+			Handler:    _ProjectService_InspectRegisteredRepo_Handler,
 		},
 		{
 			MethodName: "SuggestRepoName",

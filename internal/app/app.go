@@ -510,6 +510,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	platformRunner := platformai.NewRunner(r.deps.Config)
 	if mgr, ok := projectMgr.(*project.Manager); ok {
 		mgr.SetRepoAssistance(ctx, platformRunner, r.noticeBus.PublishRepoDescription)
+		mgr.SetRepoLibraryNotifier(ctx, r.noticeBus.PublishRepoLibraryChanged)
 	}
 	poolOpts = append(poolOpts,
 		daemon.WithTitleSuggester(platformRunner),
