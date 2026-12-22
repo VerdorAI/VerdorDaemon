@@ -3,6 +3,7 @@ package pluginsdk
 import (
 	"bytes"
 	"context"
+	"sync"
 	"testing"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
@@ -111,5 +112,44 @@ func TestServerViewCachingNegotiation(t *testing.T) {
 	}
 	if third.NotModified || !third.LayoutUnchanged || third.GetDocument().GetRoot() != nil {
 		t.Fatalf("expected layout_unchanged with stripped root, got %+v", third)
+	}
+}
+
+type stubTokenCaptureTool struct{}
+
+func (s *stubTokenCaptureTool) Tools() []*pluginv1.ToolDefinition { return nil }
+
+func (s *stubTokenCaptureTool) CallTool(_ context.Context, host *HostClient, _ *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
+	if host == nil {
+		return &pluginv1.CallToolResponse{Ok: false, ErrorMessage: "nil host"}, nil
+	}
+	return &pluginv1.CallToolResponse{Ok: true, OutputText: host.token}, nil
+}
+
+func TestWithCallHostClientConcurrentIsolation(t *testing.T) {
+	srv := NewServer(ServeConfig{
+		PluginID: "demo-concurrent",
+		Tools:    &stubTokenCaptureTool{},
+	})
+
+	const workers = 16
+	var wg sync.WaitGroup
+	errCh := make(chan string, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			tok := "tok-" + string(rune('a'+idx))
+			hc := NewHostClient(nil, tok)
+			resp, err := srv.CallTool(WithCallHostClient(context.Background(), hc), &pluginv1.CallToolRequest{ToolName: "echo"})
+			if err != nil || resp == nil || !resp.GetOk() || resp.GetOutputText() != tok {
+				errCh <- tok
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for failed := range errCh {
+		t.Fatalf("concurrent CallTool lost per-call HostClient for %s", failed)
 	}
 }

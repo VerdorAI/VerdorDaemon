@@ -49,6 +49,8 @@ const (
 	PluginService_CompletePluginMention_FullMethodName      = "/verdor.core.v1.PluginService/CompletePluginMention"
 	PluginService_ResolvePluginMention_FullMethodName       = "/verdor.core.v1.PluginService/ResolvePluginMention"
 	PluginService_SuggestPluginCommitMessage_FullMethodName = "/verdor.core.v1.PluginService/SuggestPluginCommitMessage"
+	PluginService_GetPluginSecretStatus_FullMethodName      = "/verdor.core.v1.PluginService/GetPluginSecretStatus"
+	PluginService_SetPluginSecrets_FullMethodName           = "/verdor.core.v1.PluginService/SetPluginSecrets"
 )
 
 // PluginServiceClient is the client API for PluginService service.
@@ -130,6 +132,12 @@ type PluginServiceClient interface {
 	ResolvePluginMention(ctx context.Context, in *ResolvePluginMentionRequest, opts ...grpc.CallOption) (*ResolvePluginMentionResponse, error)
 	// SuggestPluginCommitMessage requests a commit message draft from an enabled git.commit_message@v1 plugin.
 	SuggestPluginCommitMessage(ctx context.Context, in *SuggestPluginCommitMessageRequest, opts ...grpc.CallOption) (*SuggestPluginCommitMessageResponse, error)
+	// GetPluginSecretStatus returns whether each secret:<key> declared in the plugin
+	// manifest is currently configured (never returns plaintext secret values).
+	GetPluginSecretStatus(ctx context.Context, in *GetPluginSecretStatusRequest, opts ...grpc.CallOption) (*GetPluginSecretStatusResponse, error)
+	// SetPluginSecrets atomically updates or deletes declared secret:<key> entries
+	// in ~/.verdor/daemon/plugin-data/<plugin-id>/secrets.json (0600, no symlinks).
+	SetPluginSecrets(ctx context.Context, in *SetPluginSecretsRequest, opts ...grpc.CallOption) (*SetPluginSecretsResponse, error)
 }
 
 type pluginServiceClient struct {
@@ -440,6 +448,26 @@ func (c *pluginServiceClient) SuggestPluginCommitMessage(ctx context.Context, in
 	return out, nil
 }
 
+func (c *pluginServiceClient) GetPluginSecretStatus(ctx context.Context, in *GetPluginSecretStatusRequest, opts ...grpc.CallOption) (*GetPluginSecretStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetPluginSecretStatusResponse)
+	err := c.cc.Invoke(ctx, PluginService_GetPluginSecretStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginServiceClient) SetPluginSecrets(ctx context.Context, in *SetPluginSecretsRequest, opts ...grpc.CallOption) (*SetPluginSecretsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetPluginSecretsResponse)
+	err := c.cc.Invoke(ctx, PluginService_SetPluginSecrets_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PluginServiceServer is the server API for PluginService service.
 // All implementations must embed UnimplementedPluginServiceServer
 // for forward compatibility.
@@ -519,6 +547,12 @@ type PluginServiceServer interface {
 	ResolvePluginMention(context.Context, *ResolvePluginMentionRequest) (*ResolvePluginMentionResponse, error)
 	// SuggestPluginCommitMessage requests a commit message draft from an enabled git.commit_message@v1 plugin.
 	SuggestPluginCommitMessage(context.Context, *SuggestPluginCommitMessageRequest) (*SuggestPluginCommitMessageResponse, error)
+	// GetPluginSecretStatus returns whether each secret:<key> declared in the plugin
+	// manifest is currently configured (never returns plaintext secret values).
+	GetPluginSecretStatus(context.Context, *GetPluginSecretStatusRequest) (*GetPluginSecretStatusResponse, error)
+	// SetPluginSecrets atomically updates or deletes declared secret:<key> entries
+	// in ~/.verdor/daemon/plugin-data/<plugin-id>/secrets.json (0600, no symlinks).
+	SetPluginSecrets(context.Context, *SetPluginSecretsRequest) (*SetPluginSecretsResponse, error)
 	mustEmbedUnimplementedPluginServiceServer()
 }
 
@@ -618,6 +652,12 @@ func (UnimplementedPluginServiceServer) ResolvePluginMention(context.Context, *R
 }
 func (UnimplementedPluginServiceServer) SuggestPluginCommitMessage(context.Context, *SuggestPluginCommitMessageRequest) (*SuggestPluginCommitMessageResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SuggestPluginCommitMessage not implemented")
+}
+func (UnimplementedPluginServiceServer) GetPluginSecretStatus(context.Context, *GetPluginSecretStatusRequest) (*GetPluginSecretStatusResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetPluginSecretStatus not implemented")
+}
+func (UnimplementedPluginServiceServer) SetPluginSecrets(context.Context, *SetPluginSecretsRequest) (*SetPluginSecretsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetPluginSecrets not implemented")
 }
 func (UnimplementedPluginServiceServer) mustEmbedUnimplementedPluginServiceServer() {}
 func (UnimplementedPluginServiceServer) testEmbeddedByValue()                       {}
@@ -1180,6 +1220,42 @@ func _PluginService_SuggestPluginCommitMessage_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PluginService_GetPluginSecretStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPluginSecretStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).GetPluginSecretStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_GetPluginSecretStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).GetPluginSecretStatus(ctx, req.(*GetPluginSecretStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginService_SetPluginSecrets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetPluginSecretsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginServiceServer).SetPluginSecrets(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginService_SetPluginSecrets_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginServiceServer).SetPluginSecrets(ctx, req.(*SetPluginSecretsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PluginService_ServiceDesc is the grpc.ServiceDesc for PluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1306,6 +1382,14 @@ var PluginService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SuggestPluginCommitMessage",
 			Handler:    _PluginService_SuggestPluginCommitMessage_Handler,
+		},
+		{
+			MethodName: "GetPluginSecretStatus",
+			Handler:    _PluginService_GetPluginSecretStatus_Handler,
+		},
+		{
+			MethodName: "SetPluginSecrets",
+			Handler:    _PluginService_SetPluginSecrets_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

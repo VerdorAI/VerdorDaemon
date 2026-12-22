@@ -172,6 +172,10 @@ message PluginGitSummary {
   bool is_worktree = 9;
   repeated PluginGitChangedFile changed_files = 10;
   repeated PluginGitUnpushedCommit unpushed_commits = 11;
+  // Normalized remote host (e.g. "github.com") with credentials and local paths stripped.
+  string remote_host = 12;
+  // Normalized logical repository slug (e.g. "owner/repo") with ".git" suffix stripped.
+  string remote_slug = 13;
 }
 
 message GetGitSummaryResponse {

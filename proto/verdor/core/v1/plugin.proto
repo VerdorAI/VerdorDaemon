@@ -108,6 +108,14 @@ service PluginService {
 
   // SuggestPluginCommitMessage requests a commit message draft from an enabled git.commit_message@v1 plugin.
   rpc SuggestPluginCommitMessage(SuggestPluginCommitMessageRequest) returns (SuggestPluginCommitMessageResponse);
+
+  // GetPluginSecretStatus returns whether each secret:<key> declared in the plugin
+  // manifest is currently configured (never returns plaintext secret values).
+  rpc GetPluginSecretStatus(GetPluginSecretStatusRequest) returns (GetPluginSecretStatusResponse);
+
+  // SetPluginSecrets atomically updates or deletes declared secret:<key> entries
+  // in ~/.verdor/daemon/plugin-data/<plugin-id>/secrets.json (0600, no symlinks).
+  rpc SetPluginSecrets(SetPluginSecretsRequest) returns (SetPluginSecretsResponse);
 }
 
 message PreviewLinkRequest {
@@ -210,6 +218,7 @@ enum PluginRuntimeKind {
   PLUGIN_RUNTIME_KIND_WASM = 2;
   PLUGIN_RUNTIME_KIND_MCP = 3;
   PLUGIN_RUNTIME_KIND_ASSETS = 4;
+  PLUGIN_RUNTIME_KIND_BUILTIN = 5;
 }
 
 enum PluginSourceKind {
@@ -1040,4 +1049,30 @@ message SuggestPluginCommitMessageResponse {
   string subject = 3;
   string body = 4;
   string error_message = 5;
+}
+
+message GetPluginSecretStatusRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+}
+
+message PluginSecretKeyStatus {
+  string key = 1;
+  bool configured = 2;
+  int64 updated_unix_ms = 3;
+}
+
+message GetPluginSecretStatusResponse {
+  repeated PluginSecretKeyStatus keys = 1;
+}
+
+message SetPluginSecretsRequest {
+  string plugin_id = 1;
+  string workspace_root = 2;
+  map<string, string> set_values = 3;
+  repeated string delete_keys = 4;
+}
+
+message SetPluginSecretsResponse {
+  repeated PluginSecretKeyStatus keys = 1;
 }

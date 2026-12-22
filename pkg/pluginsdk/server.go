@@ -43,6 +43,15 @@ func (s *Server) Host() *HostClient {
 	return s.host
 }
 
+// hostForContext 优先返回按次调用通过 [WithCallHostClient] 注入到 ctx 的宿主客户端，
+// 否则回退至 [Server.Handshake] 建立的长连接客户端，确保单实例并发调用下作用域零串台。
+func (s *Server) hostForContext(ctx context.Context) *HostClient {
+	if hc := HostClientFromContext(ctx); hc != nil {
+		return hc
+	}
+	return s.Host()
+}
+
 // Close 关闭当前持有的宿主回调客户端连接并清空引用，重复调用幂等安全。
 func (s *Server) Close() error {
 	s.mu.Lock()
@@ -128,7 +137,7 @@ func (s *Server) CallTool(ctx context.Context, req *pluginv1.CallToolRequest) (*
 	if s.cfg.Tools == nil {
 		return nil, status.Error(codes.Unimplemented, "plugin does not provide ai.tools@v1")
 	}
-	return s.cfg.Tools.CallTool(ctx, s.Host(), req)
+	return s.cfg.Tools.CallTool(ctx, s.hostForContext(ctx), req)
 }
 
 // GetView 将 SDUI 视图构建委派给已注册的 [ViewProvider]，并自动执行布局哈希与缓存协商。
@@ -142,7 +151,7 @@ func (s *Server) GetView(ctx context.Context, req *pluginv1.GetViewRequest) (*pl
 	if s.cfg.Views == nil {
 		return nil, status.Error(codes.Unimplemented, "plugin does not provide ui.sdui@v1")
 	}
-	resp, err := s.cfg.Views.GetView(ctx, s.Host(), req)
+	resp, err := s.cfg.Views.GetView(ctx, s.hostForContext(ctx), req)
 	if err != nil || resp == nil {
 		return resp, err
 	}
@@ -171,7 +180,7 @@ func (s *Server) InvokeAction(ctx context.Context, req *pluginv1.InvokeActionReq
 	if s.cfg.Views == nil {
 		return nil, status.Error(codes.Unimplemented, "plugin does not provide ui.sdui@v1")
 	}
-	resp, err := s.cfg.Views.InvokeAction(ctx, s.Host(), req)
+	resp, err := s.cfg.Views.InvokeAction(ctx, s.hostForContext(ctx), req)
 	if err != nil || resp == nil {
 		return resp, err
 	}
@@ -187,7 +196,7 @@ func (s *Server) RenderTui(ctx context.Context, req *pluginv1.RenderTuiRequest) 
 	if s.cfg.TuiCanvas == nil {
 		return nil, status.Error(codes.Unimplemented, "plugin does not provide ui.tui_canvas@v1")
 	}
-	return s.cfg.TuiCanvas.RenderTui(ctx, s.Host(), req)
+	return s.cfg.TuiCanvas.RenderTui(ctx, s.hostForContext(ctx), req)
 }
 
 // ResolveLinkCard 将 URL 悬停卡片解析委派给已注册的 [LinkCardProvider]。
@@ -196,7 +205,7 @@ func (s *Server) ResolveLinkCard(ctx context.Context, req *pluginv1.ResolveLinkC
 	if s.cfg.LinkCards == nil {
 		return &pluginv1.ResolveLinkCardResponse{Matched: false}, nil
 	}
-	return s.cfg.LinkCards.ResolveLinkCard(ctx, s.Host(), req)
+	return s.cfg.LinkCards.ResolveLinkCard(ctx, s.hostForContext(ctx), req)
 }
 
 // GetBoardStatus 将实况看板状态行查询委派给已注册的 [BoardStatusProvider]。
@@ -205,7 +214,7 @@ func (s *Server) GetBoardStatus(ctx context.Context, req *pluginv1.GetBoardStatu
 	if s.cfg.BoardStatus == nil {
 		return &pluginv1.GetBoardStatusResponse{}, nil
 	}
-	return s.cfg.BoardStatus.GetBoardStatus(ctx, s.Host(), req)
+	return s.cfg.BoardStatus.GetBoardStatus(ctx, s.hostForContext(ctx), req)
 }
 
 // OnEvent 将宿主事件路由器推送的脱敏事件批次委派给已注册的 [EventProvider]。
@@ -219,7 +228,7 @@ func (s *Server) OnEvent(ctx context.Context, req *pluginv1.OnEventRequest) (*pl
 		}
 		return &pluginv1.OnEventResponse{Ok: true, AckCursor: last}, nil
 	}
-	return s.cfg.Events.OnEvent(ctx, s.Host(), req)
+	return s.cfg.Events.OnEvent(ctx, s.hostForContext(ctx), req)
 }
 
 // ListSlashCommands 将斜杠命令发现委派给已注册的 [SlashCommandProvider]。
@@ -227,7 +236,7 @@ func (s *Server) ListSlashCommands(ctx context.Context, req *pluginv1.ListSlashC
 	if s.cfg.SlashCommands == nil {
 		return &pluginv1.ListSlashCommandsResponse{}, nil
 	}
-	return s.cfg.SlashCommands.ListSlashCommands(ctx, s.Host(), req)
+	return s.cfg.SlashCommands.ListSlashCommands(ctx, s.hostForContext(ctx), req)
 }
 
 // InvokeSlashCommand 将斜杠命令执行委派给已注册的 [SlashCommandProvider]。
@@ -235,7 +244,7 @@ func (s *Server) InvokeSlashCommand(ctx context.Context, req *pluginv1.InvokeSla
 	if s.cfg.SlashCommands == nil {
 		return nil, status.Error(codes.Unimplemented, "plugin does not provide command.slash@v1")
 	}
-	return s.cfg.SlashCommands.InvokeSlashCommand(ctx, s.Host(), req)
+	return s.cfg.SlashCommands.InvokeSlashCommand(ctx, s.hostForContext(ctx), req)
 }
 
 // CompletePluginMention 将外部资源 @-Mention 补全委派给已注册的 [MentionProvider]。
@@ -243,7 +252,7 @@ func (s *Server) CompletePluginMention(ctx context.Context, req *pluginv1.Comple
 	if s.cfg.Mentions == nil {
 		return &pluginv1.CompletePluginMentionResponse{}, nil
 	}
-	return s.cfg.Mentions.CompletePluginMention(ctx, s.Host(), req)
+	return s.cfg.Mentions.CompletePluginMention(ctx, s.hostForContext(ctx), req)
 }
 
 // ResolvePluginMention 将选中的 @-Mention 展开预览委派给已注册的 [MentionProvider]。
@@ -251,7 +260,7 @@ func (s *Server) ResolvePluginMention(ctx context.Context, req *pluginv1.Resolve
 	if s.cfg.Mentions == nil {
 		return nil, status.Error(codes.Unimplemented, "plugin does not provide context.mention@v1")
 	}
-	return s.cfg.Mentions.ResolvePluginMention(ctx, s.Host(), req)
+	return s.cfg.Mentions.ResolvePluginMention(ctx, s.hostForContext(ctx), req)
 }
 
 // SuggestCommitMessage 将提交说明草稿生成委派给已注册的 [CommitMessageProvider]。
@@ -259,7 +268,7 @@ func (s *Server) SuggestCommitMessage(ctx context.Context, req *pluginv1.Suggest
 	if s.cfg.CommitMessage == nil {
 		return nil, status.Error(codes.Unimplemented, "plugin does not provide git.commit_message@v1")
 	}
-	return s.cfg.CommitMessage.SuggestCommitMessage(ctx, s.Host(), req)
+	return s.cfg.CommitMessage.SuggestCommitMessage(ctx, s.hostForContext(ctx), req)
 }
 
 // ==============================

@@ -200,6 +200,7 @@ const (
 	PluginRuntimeKind_PLUGIN_RUNTIME_KIND_WASM        PluginRuntimeKind = 2
 	PluginRuntimeKind_PLUGIN_RUNTIME_KIND_MCP         PluginRuntimeKind = 3
 	PluginRuntimeKind_PLUGIN_RUNTIME_KIND_ASSETS      PluginRuntimeKind = 4
+	PluginRuntimeKind_PLUGIN_RUNTIME_KIND_BUILTIN     PluginRuntimeKind = 5
 )
 
 // Enum value maps for PluginRuntimeKind.
@@ -210,6 +211,7 @@ var (
 		2: "PLUGIN_RUNTIME_KIND_WASM",
 		3: "PLUGIN_RUNTIME_KIND_MCP",
 		4: "PLUGIN_RUNTIME_KIND_ASSETS",
+		5: "PLUGIN_RUNTIME_KIND_BUILTIN",
 	}
 	PluginRuntimeKind_value = map[string]int32{
 		"PLUGIN_RUNTIME_KIND_UNSPECIFIED": 0,
@@ -217,6 +219,7 @@ var (
 		"PLUGIN_RUNTIME_KIND_WASM":        2,
 		"PLUGIN_RUNTIME_KIND_MCP":         3,
 		"PLUGIN_RUNTIME_KIND_ASSETS":      4,
+		"PLUGIN_RUNTIME_KIND_BUILTIN":     5,
 	}
 )
 
@@ -8244,6 +8247,274 @@ func (x *SuggestPluginCommitMessageResponse) GetErrorMessage() string {
 	return ""
 }
 
+type GetPluginSecretStatusRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PluginId      string                 `protobuf:"bytes,1,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,2,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPluginSecretStatusRequest) Reset() {
+	*x = GetPluginSecretStatusRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[94]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPluginSecretStatusRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPluginSecretStatusRequest) ProtoMessage() {}
+
+func (x *GetPluginSecretStatusRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[94]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPluginSecretStatusRequest.ProtoReflect.Descriptor instead.
+func (*GetPluginSecretStatusRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{94}
+}
+
+func (x *GetPluginSecretStatusRequest) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
+func (x *GetPluginSecretStatusRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+type PluginSecretKeyStatus struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	Configured    bool                   `protobuf:"varint,2,opt,name=configured,proto3" json:"configured,omitempty"`
+	UpdatedUnixMs int64                  `protobuf:"varint,3,opt,name=updated_unix_ms,json=updatedUnixMs,proto3" json:"updated_unix_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PluginSecretKeyStatus) Reset() {
+	*x = PluginSecretKeyStatus{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[95]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PluginSecretKeyStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PluginSecretKeyStatus) ProtoMessage() {}
+
+func (x *PluginSecretKeyStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[95]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PluginSecretKeyStatus.ProtoReflect.Descriptor instead.
+func (*PluginSecretKeyStatus) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{95}
+}
+
+func (x *PluginSecretKeyStatus) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *PluginSecretKeyStatus) GetConfigured() bool {
+	if x != nil {
+		return x.Configured
+	}
+	return false
+}
+
+func (x *PluginSecretKeyStatus) GetUpdatedUnixMs() int64 {
+	if x != nil {
+		return x.UpdatedUnixMs
+	}
+	return 0
+}
+
+type GetPluginSecretStatusResponse struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	Keys          []*PluginSecretKeyStatus `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPluginSecretStatusResponse) Reset() {
+	*x = GetPluginSecretStatusResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[96]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPluginSecretStatusResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPluginSecretStatusResponse) ProtoMessage() {}
+
+func (x *GetPluginSecretStatusResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[96]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPluginSecretStatusResponse.ProtoReflect.Descriptor instead.
+func (*GetPluginSecretStatusResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{96}
+}
+
+func (x *GetPluginSecretStatusResponse) GetKeys() []*PluginSecretKeyStatus {
+	if x != nil {
+		return x.Keys
+	}
+	return nil
+}
+
+type SetPluginSecretsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PluginId      string                 `protobuf:"bytes,1,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	WorkspaceRoot string                 `protobuf:"bytes,2,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	SetValues     map[string]string      `protobuf:"bytes,3,rep,name=set_values,json=setValues,proto3" json:"set_values,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	DeleteKeys    []string               `protobuf:"bytes,4,rep,name=delete_keys,json=deleteKeys,proto3" json:"delete_keys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPluginSecretsRequest) Reset() {
+	*x = SetPluginSecretsRequest{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[97]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPluginSecretsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPluginSecretsRequest) ProtoMessage() {}
+
+func (x *SetPluginSecretsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[97]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPluginSecretsRequest.ProtoReflect.Descriptor instead.
+func (*SetPluginSecretsRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{97}
+}
+
+func (x *SetPluginSecretsRequest) GetPluginId() string {
+	if x != nil {
+		return x.PluginId
+	}
+	return ""
+}
+
+func (x *SetPluginSecretsRequest) GetWorkspaceRoot() string {
+	if x != nil {
+		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *SetPluginSecretsRequest) GetSetValues() map[string]string {
+	if x != nil {
+		return x.SetValues
+	}
+	return nil
+}
+
+func (x *SetPluginSecretsRequest) GetDeleteKeys() []string {
+	if x != nil {
+		return x.DeleteKeys
+	}
+	return nil
+}
+
+type SetPluginSecretsResponse struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	Keys          []*PluginSecretKeyStatus `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPluginSecretsResponse) Reset() {
+	*x = SetPluginSecretsResponse{}
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[98]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPluginSecretsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPluginSecretsResponse) ProtoMessage() {}
+
+func (x *SetPluginSecretsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_plugin_proto_msgTypes[98]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPluginSecretsResponse.ProtoReflect.Descriptor instead.
+func (*SetPluginSecretsResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_plugin_proto_rawDescGZIP(), []int{98}
+}
+
+func (x *SetPluginSecretsResponse) GetKeys() []*PluginSecretKeyStatus {
+	if x != nil {
+		return x.Keys
+	}
+	return nil
+}
+
 var File_verdor_core_v1_plugin_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_plugin_proto_rawDesc = "" +
@@ -8995,7 +9266,30 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\tplugin_id\x18\x02 \x01(\tR\bpluginId\x12\x18\n" +
 	"\asubject\x18\x03 \x01(\tR\asubject\x12\x12\n" +
 	"\x04body\x18\x04 \x01(\tR\x04body\x12#\n" +
-	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage*\x99\x01\n" +
+	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"b\n" +
+	"\x1cGetPluginSecretStatusRequest\x12\x1b\n" +
+	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12%\n" +
+	"\x0eworkspace_root\x18\x02 \x01(\tR\rworkspaceRoot\"q\n" +
+	"\x15PluginSecretKeyStatus\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x1e\n" +
+	"\n" +
+	"configured\x18\x02 \x01(\bR\n" +
+	"configured\x12&\n" +
+	"\x0fupdated_unix_ms\x18\x03 \x01(\x03R\rupdatedUnixMs\"Z\n" +
+	"\x1dGetPluginSecretStatusResponse\x129\n" +
+	"\x04keys\x18\x01 \x03(\v2%.verdor.core.v1.PluginSecretKeyStatusR\x04keys\"\x93\x02\n" +
+	"\x17SetPluginSecretsRequest\x12\x1b\n" +
+	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12%\n" +
+	"\x0eworkspace_root\x18\x02 \x01(\tR\rworkspaceRoot\x12U\n" +
+	"\n" +
+	"set_values\x18\x03 \x03(\v26.verdor.core.v1.SetPluginSecretsRequest.SetValuesEntryR\tsetValues\x12\x1f\n" +
+	"\vdelete_keys\x18\x04 \x03(\tR\n" +
+	"deleteKeys\x1a<\n" +
+	"\x0eSetValuesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"U\n" +
+	"\x18SetPluginSecretsResponse\x129\n" +
+	"\x04keys\x18\x01 \x03(\v2%.verdor.core.v1.PluginSecretKeyStatusR\x04keys*\x99\x01\n" +
 	"\x11PreviewLinkSource\x12#\n" +
 	"\x1fPREVIEW_LINK_SOURCE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aPREVIEW_LINK_SOURCE_PLUGIN\x10\x01\x12\x1f\n" +
@@ -9015,13 +9309,14 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x16LINK_CARD_TONE_PRIMARY\x10\x02\x12\x18\n" +
 	"\x14LINK_CARD_TONE_MUTED\x10\x03\x12\x1e\n" +
 	"\x1aLINK_CARD_TONE_DESTRUCTIVE\x10\x04\x12\x18\n" +
-	"\x14LINK_CARD_TONE_AMBER\x10\x05*\xb1\x01\n" +
+	"\x14LINK_CARD_TONE_AMBER\x10\x05*\xd2\x01\n" +
 	"\x11PluginRuntimeKind\x12#\n" +
 	"\x1fPLUGIN_RUNTIME_KIND_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18PLUGIN_RUNTIME_KIND_GRPC\x10\x01\x12\x1c\n" +
 	"\x18PLUGIN_RUNTIME_KIND_WASM\x10\x02\x12\x1b\n" +
 	"\x17PLUGIN_RUNTIME_KIND_MCP\x10\x03\x12\x1e\n" +
-	"\x1aPLUGIN_RUNTIME_KIND_ASSETS\x10\x04*\x97\x01\n" +
+	"\x1aPLUGIN_RUNTIME_KIND_ASSETS\x10\x04\x12\x1f\n" +
+	"\x1bPLUGIN_RUNTIME_KIND_BUILTIN\x10\x05*\x97\x01\n" +
 	"\x10PluginSourceKind\x12\"\n" +
 	"\x1ePLUGIN_SOURCE_KIND_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19PLUGIN_SOURCE_KIND_GLOBAL\x10\x01\x12 \n" +
@@ -9058,7 +9353,7 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"%PLUGIN_ACTION_APPROVAL_STATE_APPROVED\x10\x02\x12'\n" +
 	"#PLUGIN_ACTION_APPROVAL_STATE_DENIED\x10\x03\x12(\n" +
 	"$PLUGIN_ACTION_APPROVAL_STATE_EXPIRED\x10\x04\x12(\n" +
-	"$PLUGIN_ACTION_APPROVAL_STATE_REVOKED\x10\x052\xf5\x19\n" +
+	"$PLUGIN_ACTION_APPROVAL_STATE_REVOKED\x10\x052\xd2\x1b\n" +
 	"\rPluginService\x12V\n" +
 	"\vPreviewLink\x12\".verdor.core.v1.PreviewLinkRequest\x1a#.verdor.core.v1.PreviewLinkResponse\x12V\n" +
 	"\vListPlugins\x12\".verdor.core.v1.ListPluginsRequest\x1a#.verdor.core.v1.ListPluginsResponse\x12_\n" +
@@ -9089,7 +9384,9 @@ const file_verdor_core_v1_plugin_proto_rawDesc = "" +
 	"\x18InvokePluginSlashCommand\x12/.verdor.core.v1.InvokePluginSlashCommandRequest\x1a0.verdor.core.v1.InvokePluginSlashCommandResponse\x12t\n" +
 	"\x15CompletePluginMention\x12,.verdor.core.v1.CompletePluginMentionRequest\x1a-.verdor.core.v1.CompletePluginMentionResponse\x12q\n" +
 	"\x14ResolvePluginMention\x12+.verdor.core.v1.ResolvePluginMentionRequest\x1a,.verdor.core.v1.ResolvePluginMentionResponse\x12\x83\x01\n" +
-	"\x1aSuggestPluginCommitMessage\x121.verdor.core.v1.SuggestPluginCommitMessageRequest\x1a2.verdor.core.v1.SuggestPluginCommitMessageResponseB\xb7\x01\n" +
+	"\x1aSuggestPluginCommitMessage\x121.verdor.core.v1.SuggestPluginCommitMessageRequest\x1a2.verdor.core.v1.SuggestPluginCommitMessageResponse\x12t\n" +
+	"\x15GetPluginSecretStatus\x12,.verdor.core.v1.GetPluginSecretStatusRequest\x1a-.verdor.core.v1.GetPluginSecretStatusResponse\x12e\n" +
+	"\x10SetPluginSecrets\x12'.verdor.core.v1.SetPluginSecretsRequest\x1a(.verdor.core.v1.SetPluginSecretsResponseB\xb7\x01\n" +
 	"\x12com.verdor.core.v1B\vPluginProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -9105,7 +9402,7 @@ func file_verdor_core_v1_plugin_proto_rawDescGZIP() []byte {
 }
 
 var file_verdor_core_v1_plugin_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
-var file_verdor_core_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 97)
+var file_verdor_core_v1_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 103)
 var file_verdor_core_v1_plugin_proto_goTypes = []any{
 	(PreviewLinkSource)(0),                     // 0: verdor.core.v1.PreviewLinkSource
 	(LinkCardTemplate)(0),                      // 1: verdor.core.v1.LinkCardTemplate
@@ -9211,9 +9508,15 @@ var file_verdor_core_v1_plugin_proto_goTypes = []any{
 	(*ResolvePluginMentionResponse)(nil),       // 101: verdor.core.v1.ResolvePluginMentionResponse
 	(*SuggestPluginCommitMessageRequest)(nil),  // 102: verdor.core.v1.SuggestPluginCommitMessageRequest
 	(*SuggestPluginCommitMessageResponse)(nil), // 103: verdor.core.v1.SuggestPluginCommitMessageResponse
-	nil, // 104: verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
-	nil, // 105: verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
-	nil, // 106: verdor.core.v1.InstallMarketItemRequest.EnvValuesEntry
+	(*GetPluginSecretStatusRequest)(nil),       // 104: verdor.core.v1.GetPluginSecretStatusRequest
+	(*PluginSecretKeyStatus)(nil),              // 105: verdor.core.v1.PluginSecretKeyStatus
+	(*GetPluginSecretStatusResponse)(nil),      // 106: verdor.core.v1.GetPluginSecretStatusResponse
+	(*SetPluginSecretsRequest)(nil),            // 107: verdor.core.v1.SetPluginSecretsRequest
+	(*SetPluginSecretsResponse)(nil),           // 108: verdor.core.v1.SetPluginSecretsResponse
+	nil,                                        // 109: verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
+	nil,                                        // 110: verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
+	nil,                                        // 111: verdor.core.v1.InstallMarketItemRequest.EnvValuesEntry
+	nil,                                        // 112: verdor.core.v1.SetPluginSecretsRequest.SetValuesEntry
 }
 var file_verdor_core_v1_plugin_proto_depIdxs = []int32{
 	2,   // 0: verdor.core.v1.LinkCardBadge.tone:type_name -> verdor.core.v1.LinkCardTone
@@ -9263,10 +9566,10 @@ var file_verdor_core_v1_plugin_proto_depIdxs = []int32{
 	7,   // 44: verdor.core.v1.InspectExternalPluginRequest.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
 	49,  // 45: verdor.core.v1.InspectExternalPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
 	7,   // 46: verdor.core.v1.InstallExternalPluginRequest.source_kind:type_name -> verdor.core.v1.ExternalPluginSourceKind
-	104, // 47: verdor.core.v1.InstallExternalPluginRequest.env_values:type_name -> verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
+	109, // 47: verdor.core.v1.InstallExternalPluginRequest.env_values:type_name -> verdor.core.v1.InstallExternalPluginRequest.EnvValuesEntry
 	22,  // 48: verdor.core.v1.InstallExternalPluginResponse.plugin:type_name -> verdor.core.v1.PluginInfo
 	49,  // 49: verdor.core.v1.InstallExternalPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
-	105, // 50: verdor.core.v1.UpdateImportedPluginRequest.env_values:type_name -> verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
+	110, // 50: verdor.core.v1.UpdateImportedPluginRequest.env_values:type_name -> verdor.core.v1.UpdateImportedPluginRequest.EnvValuesEntry
 	22,  // 51: verdor.core.v1.UpdateImportedPluginResponse.plugin:type_name -> verdor.core.v1.PluginInfo
 	49,  // 52: verdor.core.v1.UpdateImportedPluginResponse.inspection:type_name -> verdor.core.v1.ExternalPluginInspection
 	60,  // 53: verdor.core.v1.BrowserImportCookiesRequest.cookies:type_name -> verdor.core.v1.BrowserCookieEntry
@@ -9285,7 +9588,7 @@ var file_verdor_core_v1_plugin_proto_depIdxs = []int32{
 	47,  // 66: verdor.core.v1.MarketInspection.mcp_servers:type_name -> verdor.core.v1.ExternalMcpServerPreview
 	21,  // 67: verdor.core.v1.MarketInspection.bundle_components:type_name -> verdor.core.v1.PluginBundleComponent
 	79,  // 68: verdor.core.v1.InspectMarketItemResponse.inspection:type_name -> verdor.core.v1.MarketInspection
-	106, // 69: verdor.core.v1.InstallMarketItemRequest.env_values:type_name -> verdor.core.v1.InstallMarketItemRequest.EnvValuesEntry
+	111, // 69: verdor.core.v1.InstallMarketItemRequest.env_values:type_name -> verdor.core.v1.InstallMarketItemRequest.EnvValuesEntry
 	22,  // 70: verdor.core.v1.InstallMarketItemResponse.plugin:type_name -> verdor.core.v1.PluginInfo
 	79,  // 71: verdor.core.v1.InstallMarketItemResponse.inspection:type_name -> verdor.core.v1.MarketInspection
 	84,  // 72: verdor.core.v1.CheckMarketUpdatesResponse.updates:type_name -> verdor.core.v1.MarketUpdateEntry
@@ -9294,71 +9597,78 @@ var file_verdor_core_v1_plugin_proto_depIdxs = []int32{
 	87,  // 75: verdor.core.v1.ResolvePluginApprovalResponse.approval:type_name -> verdor.core.v1.PluginActionApprovalInfo
 	92,  // 76: verdor.core.v1.ListPluginSlashCommandsResponse.commands:type_name -> verdor.core.v1.PluginSlashCommandDescriptor
 	97,  // 77: verdor.core.v1.CompletePluginMentionResponse.candidates:type_name -> verdor.core.v1.PluginMentionCandidateItem
-	10,  // 78: verdor.core.v1.PluginService.PreviewLink:input_type -> verdor.core.v1.PreviewLinkRequest
-	23,  // 79: verdor.core.v1.PluginService.ListPlugins:input_type -> verdor.core.v1.ListPluginsRequest
-	25,  // 80: verdor.core.v1.PluginService.SetPluginTrust:input_type -> verdor.core.v1.SetPluginTrustRequest
-	27,  // 81: verdor.core.v1.PluginService.ReadPluginAsset:input_type -> verdor.core.v1.ReadPluginAssetRequest
-	29,  // 82: verdor.core.v1.PluginService.ReadPluginBundleFile:input_type -> verdor.core.v1.ReadPluginBundleFileRequest
-	34,  // 83: verdor.core.v1.PluginService.GetPluginView:input_type -> verdor.core.v1.GetPluginViewRequest
-	36,  // 84: verdor.core.v1.PluginService.InvokePluginAction:input_type -> verdor.core.v1.InvokePluginActionRequest
-	38,  // 85: verdor.core.v1.PluginService.RenderPluginTui:input_type -> verdor.core.v1.RenderPluginTuiRequest
-	42,  // 86: verdor.core.v1.PluginService.ListPluginBoardStatus:input_type -> verdor.core.v1.ListPluginBoardStatusRequest
-	50,  // 87: verdor.core.v1.PluginService.ScanLocalExternalPlugins:input_type -> verdor.core.v1.ScanLocalExternalPluginsRequest
-	52,  // 88: verdor.core.v1.PluginService.InspectExternalPlugin:input_type -> verdor.core.v1.InspectExternalPluginRequest
-	54,  // 89: verdor.core.v1.PluginService.InstallExternalPlugin:input_type -> verdor.core.v1.InstallExternalPluginRequest
-	56,  // 90: verdor.core.v1.PluginService.UpdateImportedPlugin:input_type -> verdor.core.v1.UpdateImportedPluginRequest
-	58,  // 91: verdor.core.v1.PluginService.UninstallPlugin:input_type -> verdor.core.v1.UninstallPluginRequest
-	61,  // 92: verdor.core.v1.PluginService.BrowserImportCookies:input_type -> verdor.core.v1.BrowserImportCookiesRequest
-	65,  // 93: verdor.core.v1.PluginService.ListMarketSources:input_type -> verdor.core.v1.ListMarketSourcesRequest
-	67,  // 94: verdor.core.v1.PluginService.UpsertMarketSource:input_type -> verdor.core.v1.UpsertMarketSourceRequest
-	69,  // 95: verdor.core.v1.PluginService.RemoveMarketSource:input_type -> verdor.core.v1.RemoveMarketSourceRequest
-	75,  // 96: verdor.core.v1.PluginService.SearchMarket:input_type -> verdor.core.v1.SearchMarketRequest
-	77,  // 97: verdor.core.v1.PluginService.GetMarketItem:input_type -> verdor.core.v1.GetMarketItemRequest
-	80,  // 98: verdor.core.v1.PluginService.InspectMarketItem:input_type -> verdor.core.v1.InspectMarketItemRequest
-	82,  // 99: verdor.core.v1.PluginService.InstallMarketItem:input_type -> verdor.core.v1.InstallMarketItemRequest
-	85,  // 100: verdor.core.v1.PluginService.CheckMarketUpdates:input_type -> verdor.core.v1.CheckMarketUpdatesRequest
-	88,  // 101: verdor.core.v1.PluginService.ListPendingPluginApprovals:input_type -> verdor.core.v1.ListPendingPluginApprovalsRequest
-	90,  // 102: verdor.core.v1.PluginService.ResolvePluginApproval:input_type -> verdor.core.v1.ResolvePluginApprovalRequest
-	93,  // 103: verdor.core.v1.PluginService.ListPluginSlashCommands:input_type -> verdor.core.v1.ListPluginSlashCommandsRequest
-	95,  // 104: verdor.core.v1.PluginService.InvokePluginSlashCommand:input_type -> verdor.core.v1.InvokePluginSlashCommandRequest
-	98,  // 105: verdor.core.v1.PluginService.CompletePluginMention:input_type -> verdor.core.v1.CompletePluginMentionRequest
-	100, // 106: verdor.core.v1.PluginService.ResolvePluginMention:input_type -> verdor.core.v1.ResolvePluginMentionRequest
-	102, // 107: verdor.core.v1.PluginService.SuggestPluginCommitMessage:input_type -> verdor.core.v1.SuggestPluginCommitMessageRequest
-	17,  // 108: verdor.core.v1.PluginService.PreviewLink:output_type -> verdor.core.v1.PreviewLinkResponse
-	24,  // 109: verdor.core.v1.PluginService.ListPlugins:output_type -> verdor.core.v1.ListPluginsResponse
-	26,  // 110: verdor.core.v1.PluginService.SetPluginTrust:output_type -> verdor.core.v1.SetPluginTrustResponse
-	28,  // 111: verdor.core.v1.PluginService.ReadPluginAsset:output_type -> verdor.core.v1.ReadPluginAssetResponse
-	30,  // 112: verdor.core.v1.PluginService.ReadPluginBundleFile:output_type -> verdor.core.v1.ReadPluginBundleFileResponse
-	35,  // 113: verdor.core.v1.PluginService.GetPluginView:output_type -> verdor.core.v1.GetPluginViewResponse
-	37,  // 114: verdor.core.v1.PluginService.InvokePluginAction:output_type -> verdor.core.v1.InvokePluginActionResponse
-	40,  // 115: verdor.core.v1.PluginService.RenderPluginTui:output_type -> verdor.core.v1.RenderPluginTuiResponse
-	43,  // 116: verdor.core.v1.PluginService.ListPluginBoardStatus:output_type -> verdor.core.v1.ListPluginBoardStatusResponse
-	51,  // 117: verdor.core.v1.PluginService.ScanLocalExternalPlugins:output_type -> verdor.core.v1.ScanLocalExternalPluginsResponse
-	53,  // 118: verdor.core.v1.PluginService.InspectExternalPlugin:output_type -> verdor.core.v1.InspectExternalPluginResponse
-	55,  // 119: verdor.core.v1.PluginService.InstallExternalPlugin:output_type -> verdor.core.v1.InstallExternalPluginResponse
-	57,  // 120: verdor.core.v1.PluginService.UpdateImportedPlugin:output_type -> verdor.core.v1.UpdateImportedPluginResponse
-	59,  // 121: verdor.core.v1.PluginService.UninstallPlugin:output_type -> verdor.core.v1.UninstallPluginResponse
-	62,  // 122: verdor.core.v1.PluginService.BrowserImportCookies:output_type -> verdor.core.v1.BrowserImportCookiesResponse
-	66,  // 123: verdor.core.v1.PluginService.ListMarketSources:output_type -> verdor.core.v1.ListMarketSourcesResponse
-	68,  // 124: verdor.core.v1.PluginService.UpsertMarketSource:output_type -> verdor.core.v1.UpsertMarketSourceResponse
-	70,  // 125: verdor.core.v1.PluginService.RemoveMarketSource:output_type -> verdor.core.v1.RemoveMarketSourceResponse
-	76,  // 126: verdor.core.v1.PluginService.SearchMarket:output_type -> verdor.core.v1.SearchMarketResponse
-	78,  // 127: verdor.core.v1.PluginService.GetMarketItem:output_type -> verdor.core.v1.GetMarketItemResponse
-	81,  // 128: verdor.core.v1.PluginService.InspectMarketItem:output_type -> verdor.core.v1.InspectMarketItemResponse
-	83,  // 129: verdor.core.v1.PluginService.InstallMarketItem:output_type -> verdor.core.v1.InstallMarketItemResponse
-	86,  // 130: verdor.core.v1.PluginService.CheckMarketUpdates:output_type -> verdor.core.v1.CheckMarketUpdatesResponse
-	89,  // 131: verdor.core.v1.PluginService.ListPendingPluginApprovals:output_type -> verdor.core.v1.ListPendingPluginApprovalsResponse
-	91,  // 132: verdor.core.v1.PluginService.ResolvePluginApproval:output_type -> verdor.core.v1.ResolvePluginApprovalResponse
-	94,  // 133: verdor.core.v1.PluginService.ListPluginSlashCommands:output_type -> verdor.core.v1.ListPluginSlashCommandsResponse
-	96,  // 134: verdor.core.v1.PluginService.InvokePluginSlashCommand:output_type -> verdor.core.v1.InvokePluginSlashCommandResponse
-	99,  // 135: verdor.core.v1.PluginService.CompletePluginMention:output_type -> verdor.core.v1.CompletePluginMentionResponse
-	101, // 136: verdor.core.v1.PluginService.ResolvePluginMention:output_type -> verdor.core.v1.ResolvePluginMentionResponse
-	103, // 137: verdor.core.v1.PluginService.SuggestPluginCommitMessage:output_type -> verdor.core.v1.SuggestPluginCommitMessageResponse
-	108, // [108:138] is the sub-list for method output_type
-	78,  // [78:108] is the sub-list for method input_type
-	78,  // [78:78] is the sub-list for extension type_name
-	78,  // [78:78] is the sub-list for extension extendee
-	0,   // [0:78] is the sub-list for field type_name
+	105, // 78: verdor.core.v1.GetPluginSecretStatusResponse.keys:type_name -> verdor.core.v1.PluginSecretKeyStatus
+	112, // 79: verdor.core.v1.SetPluginSecretsRequest.set_values:type_name -> verdor.core.v1.SetPluginSecretsRequest.SetValuesEntry
+	105, // 80: verdor.core.v1.SetPluginSecretsResponse.keys:type_name -> verdor.core.v1.PluginSecretKeyStatus
+	10,  // 81: verdor.core.v1.PluginService.PreviewLink:input_type -> verdor.core.v1.PreviewLinkRequest
+	23,  // 82: verdor.core.v1.PluginService.ListPlugins:input_type -> verdor.core.v1.ListPluginsRequest
+	25,  // 83: verdor.core.v1.PluginService.SetPluginTrust:input_type -> verdor.core.v1.SetPluginTrustRequest
+	27,  // 84: verdor.core.v1.PluginService.ReadPluginAsset:input_type -> verdor.core.v1.ReadPluginAssetRequest
+	29,  // 85: verdor.core.v1.PluginService.ReadPluginBundleFile:input_type -> verdor.core.v1.ReadPluginBundleFileRequest
+	34,  // 86: verdor.core.v1.PluginService.GetPluginView:input_type -> verdor.core.v1.GetPluginViewRequest
+	36,  // 87: verdor.core.v1.PluginService.InvokePluginAction:input_type -> verdor.core.v1.InvokePluginActionRequest
+	38,  // 88: verdor.core.v1.PluginService.RenderPluginTui:input_type -> verdor.core.v1.RenderPluginTuiRequest
+	42,  // 89: verdor.core.v1.PluginService.ListPluginBoardStatus:input_type -> verdor.core.v1.ListPluginBoardStatusRequest
+	50,  // 90: verdor.core.v1.PluginService.ScanLocalExternalPlugins:input_type -> verdor.core.v1.ScanLocalExternalPluginsRequest
+	52,  // 91: verdor.core.v1.PluginService.InspectExternalPlugin:input_type -> verdor.core.v1.InspectExternalPluginRequest
+	54,  // 92: verdor.core.v1.PluginService.InstallExternalPlugin:input_type -> verdor.core.v1.InstallExternalPluginRequest
+	56,  // 93: verdor.core.v1.PluginService.UpdateImportedPlugin:input_type -> verdor.core.v1.UpdateImportedPluginRequest
+	58,  // 94: verdor.core.v1.PluginService.UninstallPlugin:input_type -> verdor.core.v1.UninstallPluginRequest
+	61,  // 95: verdor.core.v1.PluginService.BrowserImportCookies:input_type -> verdor.core.v1.BrowserImportCookiesRequest
+	65,  // 96: verdor.core.v1.PluginService.ListMarketSources:input_type -> verdor.core.v1.ListMarketSourcesRequest
+	67,  // 97: verdor.core.v1.PluginService.UpsertMarketSource:input_type -> verdor.core.v1.UpsertMarketSourceRequest
+	69,  // 98: verdor.core.v1.PluginService.RemoveMarketSource:input_type -> verdor.core.v1.RemoveMarketSourceRequest
+	75,  // 99: verdor.core.v1.PluginService.SearchMarket:input_type -> verdor.core.v1.SearchMarketRequest
+	77,  // 100: verdor.core.v1.PluginService.GetMarketItem:input_type -> verdor.core.v1.GetMarketItemRequest
+	80,  // 101: verdor.core.v1.PluginService.InspectMarketItem:input_type -> verdor.core.v1.InspectMarketItemRequest
+	82,  // 102: verdor.core.v1.PluginService.InstallMarketItem:input_type -> verdor.core.v1.InstallMarketItemRequest
+	85,  // 103: verdor.core.v1.PluginService.CheckMarketUpdates:input_type -> verdor.core.v1.CheckMarketUpdatesRequest
+	88,  // 104: verdor.core.v1.PluginService.ListPendingPluginApprovals:input_type -> verdor.core.v1.ListPendingPluginApprovalsRequest
+	90,  // 105: verdor.core.v1.PluginService.ResolvePluginApproval:input_type -> verdor.core.v1.ResolvePluginApprovalRequest
+	93,  // 106: verdor.core.v1.PluginService.ListPluginSlashCommands:input_type -> verdor.core.v1.ListPluginSlashCommandsRequest
+	95,  // 107: verdor.core.v1.PluginService.InvokePluginSlashCommand:input_type -> verdor.core.v1.InvokePluginSlashCommandRequest
+	98,  // 108: verdor.core.v1.PluginService.CompletePluginMention:input_type -> verdor.core.v1.CompletePluginMentionRequest
+	100, // 109: verdor.core.v1.PluginService.ResolvePluginMention:input_type -> verdor.core.v1.ResolvePluginMentionRequest
+	102, // 110: verdor.core.v1.PluginService.SuggestPluginCommitMessage:input_type -> verdor.core.v1.SuggestPluginCommitMessageRequest
+	104, // 111: verdor.core.v1.PluginService.GetPluginSecretStatus:input_type -> verdor.core.v1.GetPluginSecretStatusRequest
+	107, // 112: verdor.core.v1.PluginService.SetPluginSecrets:input_type -> verdor.core.v1.SetPluginSecretsRequest
+	17,  // 113: verdor.core.v1.PluginService.PreviewLink:output_type -> verdor.core.v1.PreviewLinkResponse
+	24,  // 114: verdor.core.v1.PluginService.ListPlugins:output_type -> verdor.core.v1.ListPluginsResponse
+	26,  // 115: verdor.core.v1.PluginService.SetPluginTrust:output_type -> verdor.core.v1.SetPluginTrustResponse
+	28,  // 116: verdor.core.v1.PluginService.ReadPluginAsset:output_type -> verdor.core.v1.ReadPluginAssetResponse
+	30,  // 117: verdor.core.v1.PluginService.ReadPluginBundleFile:output_type -> verdor.core.v1.ReadPluginBundleFileResponse
+	35,  // 118: verdor.core.v1.PluginService.GetPluginView:output_type -> verdor.core.v1.GetPluginViewResponse
+	37,  // 119: verdor.core.v1.PluginService.InvokePluginAction:output_type -> verdor.core.v1.InvokePluginActionResponse
+	40,  // 120: verdor.core.v1.PluginService.RenderPluginTui:output_type -> verdor.core.v1.RenderPluginTuiResponse
+	43,  // 121: verdor.core.v1.PluginService.ListPluginBoardStatus:output_type -> verdor.core.v1.ListPluginBoardStatusResponse
+	51,  // 122: verdor.core.v1.PluginService.ScanLocalExternalPlugins:output_type -> verdor.core.v1.ScanLocalExternalPluginsResponse
+	53,  // 123: verdor.core.v1.PluginService.InspectExternalPlugin:output_type -> verdor.core.v1.InspectExternalPluginResponse
+	55,  // 124: verdor.core.v1.PluginService.InstallExternalPlugin:output_type -> verdor.core.v1.InstallExternalPluginResponse
+	57,  // 125: verdor.core.v1.PluginService.UpdateImportedPlugin:output_type -> verdor.core.v1.UpdateImportedPluginResponse
+	59,  // 126: verdor.core.v1.PluginService.UninstallPlugin:output_type -> verdor.core.v1.UninstallPluginResponse
+	62,  // 127: verdor.core.v1.PluginService.BrowserImportCookies:output_type -> verdor.core.v1.BrowserImportCookiesResponse
+	66,  // 128: verdor.core.v1.PluginService.ListMarketSources:output_type -> verdor.core.v1.ListMarketSourcesResponse
+	68,  // 129: verdor.core.v1.PluginService.UpsertMarketSource:output_type -> verdor.core.v1.UpsertMarketSourceResponse
+	70,  // 130: verdor.core.v1.PluginService.RemoveMarketSource:output_type -> verdor.core.v1.RemoveMarketSourceResponse
+	76,  // 131: verdor.core.v1.PluginService.SearchMarket:output_type -> verdor.core.v1.SearchMarketResponse
+	78,  // 132: verdor.core.v1.PluginService.GetMarketItem:output_type -> verdor.core.v1.GetMarketItemResponse
+	81,  // 133: verdor.core.v1.PluginService.InspectMarketItem:output_type -> verdor.core.v1.InspectMarketItemResponse
+	83,  // 134: verdor.core.v1.PluginService.InstallMarketItem:output_type -> verdor.core.v1.InstallMarketItemResponse
+	86,  // 135: verdor.core.v1.PluginService.CheckMarketUpdates:output_type -> verdor.core.v1.CheckMarketUpdatesResponse
+	89,  // 136: verdor.core.v1.PluginService.ListPendingPluginApprovals:output_type -> verdor.core.v1.ListPendingPluginApprovalsResponse
+	91,  // 137: verdor.core.v1.PluginService.ResolvePluginApproval:output_type -> verdor.core.v1.ResolvePluginApprovalResponse
+	94,  // 138: verdor.core.v1.PluginService.ListPluginSlashCommands:output_type -> verdor.core.v1.ListPluginSlashCommandsResponse
+	96,  // 139: verdor.core.v1.PluginService.InvokePluginSlashCommand:output_type -> verdor.core.v1.InvokePluginSlashCommandResponse
+	99,  // 140: verdor.core.v1.PluginService.CompletePluginMention:output_type -> verdor.core.v1.CompletePluginMentionResponse
+	101, // 141: verdor.core.v1.PluginService.ResolvePluginMention:output_type -> verdor.core.v1.ResolvePluginMentionResponse
+	103, // 142: verdor.core.v1.PluginService.SuggestPluginCommitMessage:output_type -> verdor.core.v1.SuggestPluginCommitMessageResponse
+	106, // 143: verdor.core.v1.PluginService.GetPluginSecretStatus:output_type -> verdor.core.v1.GetPluginSecretStatusResponse
+	108, // 144: verdor.core.v1.PluginService.SetPluginSecrets:output_type -> verdor.core.v1.SetPluginSecretsResponse
+	113, // [113:145] is the sub-list for method output_type
+	81,  // [81:113] is the sub-list for method input_type
+	81,  // [81:81] is the sub-list for extension type_name
+	81,  // [81:81] is the sub-list for extension extendee
+	0,   // [0:81] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_plugin_proto_init() }
@@ -9373,7 +9683,7 @@ func file_verdor_core_v1_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_plugin_proto_rawDesc), len(file_verdor_core_v1_plugin_proto_rawDesc)),
 			NumEnums:      10,
-			NumMessages:   97,
+			NumMessages:   103,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

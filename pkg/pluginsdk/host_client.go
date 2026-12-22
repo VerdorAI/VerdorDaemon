@@ -80,9 +80,32 @@ func DialHostCallback(endpoint, token string) (*HostClient, error) {
 }
 
 // NewHostClient 包装既有的 [pluginv1.HostCallbackServiceClient] 与鉴权令牌。
-// 返回实例不持有外部连接，主要供单元测试注入桩或 Mock 客户端时使用。
+// 返回实例不持有外部连接，主要供单元测试注入桩或进程内内置插件直通宿主回调时使用。
 func NewHostClient(client pluginv1.HostCallbackServiceClient, token string) *HostClient {
 	return &HostClient{client: client, token: token}
+}
+
+type callHostClientContextKey struct{}
+
+// WithCallHostClient 将本次调用专属的受控 [HostClient] 绑定到 ctx 中。
+// 进程内内置插件及高并发单元测试可借此在单实例 [Server] 上按次隔离不同会话与项目的调用作用域。
+func WithCallHostClient(ctx context.Context, host *HostClient) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if host == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, callHostClientContextKey{}, host)
+}
+
+// HostClientFromContext 提取通过 [WithCallHostClient] 绑定在 ctx 中的 [HostClient]；未绑定时返回 nil。
+func HostClientFromContext(ctx context.Context) *HostClient {
+	if ctx == nil {
+		return nil
+	}
+	hc, _ := ctx.Value(callHostClientContextKey{}).(*HostClient)
+	return hc
 }
 
 // Close 关闭由 [DialHostCallback] 建立并归属于本客户端的底层 gRPC 连接。

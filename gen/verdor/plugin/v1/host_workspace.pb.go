@@ -1421,8 +1421,12 @@ type PluginGitSummary struct {
 	IsWorktree      bool                       `protobuf:"varint,9,opt,name=is_worktree,json=isWorktree,proto3" json:"is_worktree,omitempty"`
 	ChangedFiles    []*PluginGitChangedFile    `protobuf:"bytes,10,rep,name=changed_files,json=changedFiles,proto3" json:"changed_files,omitempty"`
 	UnpushedCommits []*PluginGitUnpushedCommit `protobuf:"bytes,11,rep,name=unpushed_commits,json=unpushedCommits,proto3" json:"unpushed_commits,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Normalized remote host (e.g. "github.com") with credentials and local paths stripped.
+	RemoteHost string `protobuf:"bytes,12,opt,name=remote_host,json=remoteHost,proto3" json:"remote_host,omitempty"`
+	// Normalized logical repository slug (e.g. "owner/repo") with ".git" suffix stripped.
+	RemoteSlug    string `protobuf:"bytes,13,opt,name=remote_slug,json=remoteSlug,proto3" json:"remote_slug,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PluginGitSummary) Reset() {
@@ -1530,6 +1534,20 @@ func (x *PluginGitSummary) GetUnpushedCommits() []*PluginGitUnpushedCommit {
 		return x.UnpushedCommits
 	}
 	return nil
+}
+
+func (x *PluginGitSummary) GetRemoteHost() string {
+	if x != nil {
+		return x.RemoteHost
+	}
+	return ""
+}
+
+func (x *PluginGitSummary) GetRemoteSlug() string {
+	if x != nil {
+		return x.RemoteSlug
+	}
+	return ""
 }
 
 type GetGitSummaryResponse struct {
@@ -2279,7 +2297,7 @@ const file_verdor_plugin_v1_host_workspace_proto_rawDesc = "" +
 	"\x17PluginGitUnpushedCommit\x12\x1b\n" +
 	"\tshort_sha\x18\x01 \x01(\tR\bshortSha\x12\x18\n" +
 	"\asubject\x18\x02 \x01(\tR\asubject\x12*\n" +
-	"\x11committed_unix_ms\x18\x03 \x01(\x03R\x0fcommittedUnixMs\"\xa9\x03\n" +
+	"\x11committed_unix_ms\x18\x03 \x01(\x03R\x0fcommittedUnixMs\"\xeb\x03\n" +
 	"\x10PluginGitSummary\x12\x19\n" +
 	"\bmount_id\x18\x01 \x01(\tR\amountId\x12\x1f\n" +
 	"\vmount_alias\x18\x02 \x01(\tR\n" +
@@ -2294,7 +2312,11 @@ const file_verdor_plugin_v1_host_workspace_proto_rawDesc = "" +
 	"isWorktree\x12K\n" +
 	"\rchanged_files\x18\n" +
 	" \x03(\v2&.verdor.plugin.v1.PluginGitChangedFileR\fchangedFiles\x12T\n" +
-	"\x10unpushed_commits\x18\v \x03(\v2).verdor.plugin.v1.PluginGitUnpushedCommitR\x0funpushedCommits\"\x8e\x01\n" +
+	"\x10unpushed_commits\x18\v \x03(\v2).verdor.plugin.v1.PluginGitUnpushedCommitR\x0funpushedCommits\x12\x1f\n" +
+	"\vremote_host\x18\f \x01(\tR\n" +
+	"remoteHost\x12\x1f\n" +
+	"\vremote_slug\x18\r \x01(\tR\n" +
+	"remoteSlug\"\x8e\x01\n" +
 	"\x15GetGitSummaryResponse\x12<\n" +
 	"\asummary\x18\x01 \x01(\v2\".verdor.plugin.v1.PluginGitSummaryR\asummary\x127\n" +
 	"\x05error\x18\x02 \x01(\v2!.verdor.plugin.v1.PluginErrorInfoR\x05error\"\xb7\x01\n" +
