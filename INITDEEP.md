@@ -17,6 +17,7 @@ VerdorDaemon/
 ├── proto/                         # Protobuf 唯一契约源（buf.yaml + buf.gen.yaml + core/v1 + plugin/v1）
 ├── gen/                           # buf generate 自动生成产物（.pb.go 与 _grpc.pb.go，勿手改）
 ├── pkg/pluginsdk/                 # 外部 go-grpc-plugins 自包含 SDK 与黄金测试夹具（fixtures/）
+├── plugins/                       # 随单二进制内置的官方插件仓（零 internal/* 公开边界，首置 verdor-github 与 23 项开放 Ability 合规测试）
 ├── examples/plugins/              # 参考插件示例（demo-grpc-plugin / demo-wasm-plugin）
 └── internal/
     ├── contracts/                 # 纯领域模型、哨兵错误、Origin/权限/标签契约与跨模块接口
@@ -62,6 +63,7 @@ VerdorDaemon/
 | 修改自更新检查、Ed25519 验签或源回退 | `internal/updater/` | 纯标准库，仅信任官方基址与固化验签公钥 |
 | 调整工作区、Git 缓存或外部文件读取 | [`internal/workspace/INITDEEP.md`](./internal/workspace/INITDEEP.md) | `@mention`、`gitCache`、`ReadExternalFile`、Darwin 规范路径 |
 | 开发外部 gRPC 插件 | `pkg/pluginsdk/` + `examples/plugins/` | 实现 Provider + `pluginsdk.Serve`，独立于内部包 |
+| 增改官方内置插件或开放 API 合规测试 | `plugins/` + `plugins/github/` | 严禁导入 `internal/*`，默认关闭按需开启，`embed.FS` 随单二进制打包 |
 | 变更 gRPC 契约或容器发版配置 | `proto/` (`buf.gen.yaml`) / `Dockerfile` / `.github/workflows/` | 修改 `.proto` 后重新生成 `gen/` 并同步 CLI/Desktop |
 
 ## 代码地图

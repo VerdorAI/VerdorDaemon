@@ -1,0 +1,227 @@
+{
+  "schemaVersion": 1,
+  "id": "verdor-github",
+  "displayName": "GitHub",
+  "version": "0.1.0",
+  "description": "连接 GitHub 仓库的 Pull Request、Issue 与 CI 检查状态，提供右侧面板、链接识别转义与悬浮卡片、斜杠指令、# 扩展引用、提交说明草稿与受审批 AI 工具。",
+  "runtime": {
+    "kind": "builtin",
+    "minHostProtocol": 1
+  },
+  "abilities": {
+    "provides": [
+      "ai.tools@v1",
+      "ui.right_side@v1",
+      "ui.sdui@v1",
+      "link.card@v1",
+      "board.status@v1",
+      "command.slash@v1",
+      "context.mention@v1",
+      "git.commit_message@v1"
+    ],
+    "uses": [
+      "host.http@v1",
+      "host.secret@v1",
+      "host.storage@v1",
+      "host.git@v1",
+      "host.project@v1",
+      "host.workspace@v1",
+      "host.session_read@v1",
+      "host.ui_effect@v1",
+      "host.events@v1"
+    ]
+  },
+  "permissions": [
+    "network:api.github.com",
+    "secret:github_token",
+    "storage:own",
+    "git:status",
+    "git:diff",
+    "git:worktrees",
+    "project:read",
+    "workspace:read",
+    "session:context",
+    "session:state",
+    "ui:open_tab",
+    "events:workspace",
+    "events:project"
+  ],
+  "links": [
+    {
+      "id": "verdor-github-pr",
+      "patterns": [
+        "https://github.com/{owner}/{repo}/pull/{number}",
+        "https://github.com/{owner}/{repo}/pull/{number}/*",
+        "http://github.com/{owner}/{repo}/pull/{number}",
+        "http://github.com/{owner}/{repo}/pull/{number}/*"
+      ],
+      "icon": "git-pull-request"
+    },
+    {
+      "id": "verdor-github-issue",
+      "patterns": [
+        "https://github.com/{owner}/{repo}/issues/{number}",
+        "https://github.com/{owner}/{repo}/issues/{number}/*",
+        "http://github.com/{owner}/{repo}/issues/{number}",
+        "http://github.com/{owner}/{repo}/issues/{number}/*"
+      ],
+      "icon": "circle-dot"
+    },
+    {
+      "id": "verdor-github-commit",
+      "patterns": [
+        "https://github.com/{owner}/{repo}/commit/{sha}",
+        "https://github.com/{owner}/{repo}/commit/{sha}/*",
+        "http://github.com/{owner}/{repo}/commit/{sha}",
+        "http://github.com/{owner}/{repo}/commit/{sha}/*"
+      ],
+      "icon": "git-commit-horizontal"
+    }
+  ],
+  "rightSide": {
+    "register": true,
+    "title": "GitHub",
+    "icon": "GitPullRequest",
+    "uiMode": "declarative",
+    "sheet": {
+      "enabled": true,
+      "policy": "sheet-on-select",
+      "defaultWidthRatio": 0.70
+    },
+    "mobileFallback": "declarative",
+    "tuiFallback": "declarative"
+  },
+  "tools": [
+    {
+      "name": "get_pull_request",
+      "description": "获取指定或当前关联 GitHub 仓库 Pull Request 的标题、状态、评审与合并信息",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string", "description": "仓库所有者（省略时尝试从当前项目自动识别）" },
+          "repo": { "type": "string", "description": "仓库名称（省略时尝试从当前项目自动识别）" },
+          "number": { "type": "integer", "description": "Pull Request 编号" }
+        },
+        "required": ["number"]
+      }
+    },
+    {
+      "name": "list_pull_requests",
+      "description": "列出指定或当前关联 GitHub 仓库的 Pull Request 列表（支持 state 与分页）",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "state": { "type": "string", "enum": ["open", "closed", "all"] },
+          "limit": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "name": "get_issue",
+      "description": "获取指定或当前关联 GitHub 仓库 Issue 的标题、正文摘要、标签与状态",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "number": { "type": "integer" }
+        },
+        "required": ["number"]
+      }
+    },
+    {
+      "name": "list_issues",
+      "description": "列出指定或当前关联 GitHub 仓库的 Issue 列表（自动排除 Pull Request）",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "state": { "type": "string", "enum": ["open", "closed", "all"] },
+          "limit": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "name": "get_pr_checks",
+      "description": "查询指定 Pull Request 或分支/提交 SHA 的 GitHub Actions / Check Runs 检查结果",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "number": { "type": "integer", "description": "Pull Request 编号（与 ref 二选一）" },
+          "ref": { "type": "string", "description": "分支名或提交 SHA（省略时默认取当前分支 HEAD）" }
+        }
+      }
+    },
+    {
+      "name": "inspect_repo_git",
+      "description": "结合当前授权仓库的 Git 状态与远端 GitHub 标识，汇总分支、变更文件、未推送提交与 Worktree 信息",
+      "requiresApproval": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mountId": { "type": "string", "description": "可选：虚拟项目挂载 ID" },
+          "filePath": { "type": "string", "description": "可选：需要附带 Diff 统计的相对文件路径" }
+        }
+      }
+    },
+    {
+      "name": "comment_issue_or_pr",
+      "description": "向指定 GitHub Issue 或 Pull Request 发表评论（须人工审批）",
+      "requiresApproval": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "number": { "type": "integer" },
+          "body": { "type": "string" }
+        },
+        "required": ["number", "body"]
+      }
+    },
+    {
+      "name": "create_issue",
+      "description": "在指定或当前关联 GitHub 仓库创建新的 Issue（须人工审批）",
+      "requiresApproval": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "labels": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["title"]
+      }
+    },
+    {
+      "name": "create_pull_request",
+      "description": "基于当前或指定分支在 GitHub 仓库创建 Pull Request（须人工审批）",
+      "requiresApproval": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": { "type": "string" },
+          "repo": { "type": "string" },
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "head": { "type": "string", "description": "源分支（省略时尝试使用当前分支）" },
+          "base": { "type": "string", "description": "目标分支（默认 main）" },
+          "draft": { "type": "boolean" }
+        },
+        "required": ["title"]
+      }
+    }
+  ]
+}

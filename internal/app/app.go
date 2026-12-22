@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/transport"
 	"github.com/VerdorAI/VerdorDaemon/internal/usage"
 	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
+	builtinplugins "github.com/VerdorAI/VerdorDaemon/plugins"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
 	"github.com/google/uuid"
 )
@@ -956,6 +958,24 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 				}
 			},
 		})
+		for _, spec := range builtinplugins.BuiltinSpecs() {
+			var parsedManifest plugin.Manifest
+			if err := json.Unmarshal(spec.ManifestRaw, &parsedManifest); err != nil {
+				return fmt.Errorf("app: parse builtin plugin %q manifest: %w", spec.ID, err)
+			}
+			if err := broker.RegisterBuiltin(plugin.BuiltinPluginEntry{
+				Manifest:        &parsedManifest,
+				ManifestRaw:     spec.ManifestRaw,
+				AssetsFS:        spec.AssetsFS,
+				Server:          spec.Server,
+				DefaultDisabled: !spec.DefaultEnabled,
+				OnActivate:      spec.OnActivate,
+				OnDeactivate:    spec.OnDeactivate,
+			}); err != nil {
+				return fmt.Errorf("app: register builtin plugin %q: %w", spec.ID, err)
+			}
+		}
+		broker.ActivateEnabledBuiltins(ctx)
 		r.mu.Lock()
 		r.pluginBroker = broker
 		r.mu.Unlock()

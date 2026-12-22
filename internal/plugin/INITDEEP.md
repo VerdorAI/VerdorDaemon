@@ -11,10 +11,11 @@
 ```text
 internal/plugin/
 ├── doc.go                        # 包级契约：三类运行时、保留前缀与信任边界
-├── broker.go / broker_*.go       # Broker：发现、注册、信任拦截、AI 工具/视图/卡片与导入/卸载调度
-├── manifest.go                   # LoadManifest / ValidateManifest（拒软链、schemaVersion==1）
-├── grants.go                     # GrantManager：Default-Deny 与清单哈希锁定评估
-├── secrets.go                    # SavePluginSecrets / LoadPluginSecrets（<pluginDataDir>/secrets.json 0600 拒软链）
+├── broker.go / broker_*.go       # Broker：发现、注册、信任拦截、内置插件直通与启停、凭据 RPC、AI 工具/视图/卡片与导入/卸载调度
+├── inprocess_callback.go         # inProcessHostCallbackClient：内置插件 35 RPC 零网络直通 HostCallbackHub.*ForAuth（编译期守卫）
+├── manifest.go                   # LoadManifest / ValidateManifest（拒软链、schemaVersion==1、保留 runtime.kind="builtin"）
+├── grants.go                     # GrantManager：Default-Deny、清单哈希锁定与内置 DefaultDisabled 评估
+├── secrets.go                    # SavePluginSecrets / LoadPluginSecrets（双格式兼容 0600 拒软链）与凭据状态治理
 ├── host_callback.go / *_handlers.go # HostCallbackHub：本地 UDS 反向代理与 *ForAuth 校验
 ├── supervisor_grpc.go / *_process.go # GrpcSupervisor：子进程拉起、握手与 60s 内 3 次熔断
 ├── wasm_runtime.go               # WasmRuntime：零 CGO 沙盒、编译缓存与超时硬中断
