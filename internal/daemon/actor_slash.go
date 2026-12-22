@@ -44,16 +44,16 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 	if cmd == nil {
 		return nil, status.Error(codes.InvalidArgument, "slash_command is required")
 	}
-	name := strings.ToLower(strings.TrimSpace(cmd.GetName()))
-	if name == "" && cmd.GetRawInput() != "" {
+	// 仅在命令匹配时忽略大小写，回显与错误文案严格保留用户原始大小写并确保单前导 `/`（BUG 0182）。
+	displayName := strings.TrimSpace(cmd.GetName())
+	if displayName == "" && cmd.GetRawInput() != "" {
 		fields := strings.Fields(cmd.GetRawInput())
 		if len(fields) > 0 {
-			name = strings.ToLower(fields[0])
+			displayName = fields[0]
 		}
 	}
-	if !strings.HasPrefix(name, "/") {
-		name = "/" + name
-	}
+	displayName = "/" + strings.TrimLeft(displayName, "/")
+	name := strings.ToLower(displayName)
 
 	caps := a.capabilities()
 	var output string
@@ -62,7 +62,7 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 	switch name {
 	case "/undo":
 		if !caps.GetSupportsConversationRollback() && !caps.GetSupportsCheckpointUndo() {
-			return nil, status.Errorf(codes.Unimplemented, "harness %s does not support %s", a.session.HarnessKind.String(), name)
+			return nil, status.Errorf(codes.Unimplemented, "harness %s does not support %s", a.session.HarnessKind.String(), displayName)
 		}
 		steps, mode, force, parseErr := parseSlashUndoInvocation(cmd, caps)
 		if parseErr != nil {
@@ -85,7 +85,7 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 		output = formatSlashUndoOutput(mode, rbResp)
 	case "/redo":
 		if !caps.GetSupportsConversationRollback() && !caps.GetSupportsCheckpointUndo() {
-			return nil, status.Errorf(codes.Unimplemented, "harness %s does not support %s", a.session.HarnessKind.String(), name)
+			return nil, status.Errorf(codes.Unimplemented, "harness %s does not support %s", a.session.HarnessKind.String(), displayName)
 		}
 		steps := parseSlashRollbackSteps(cmd)
 		redoResp, err := a.handleRedoSession(ctx, &corev1.RedoSessionRequest{
@@ -198,9 +198,9 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 		if slashSess, ok := a.harness.(contracts.SlashCommandsSession); ok && slashSess != nil {
 			rawInput := strings.TrimSpace(cmd.GetRawInput())
 			if rawInput == "" {
-				rawInput = name
+				rawInput = displayName
 				if len(cmd.GetArgs()) > 0 {
-					rawInput = name + " " + strings.Join(cmd.GetArgs(), " ")
+					rawInput = displayName + " " + strings.Join(cmd.GetArgs(), " ")
 				}
 			}
 			handled, resOut, sErr := slashSess.ExecuteSlashCommand(ctx, rawInput)
@@ -210,7 +210,7 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 			} else if handled {
 				output = strings.TrimSpace(resOut)
 				if output == "" {
-					output = fmt.Sprintf("已执行命令 %s", name)
+					output = fmt.Sprintf("已执行命令 %s", displayName)
 				}
 			} else if resOut != "" && a.session.ActiveTurnID == "" {
 				// 底层引擎以空闲态启动了新回合（如 /skill:* 或 Prompt 模板），立即提交 UserTurnCommitted 保持流状态严格一致。
@@ -220,7 +220,7 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 			}
 		} else {
 			isErr = true
-			output = fmt.Sprintf("unknown slash command: %s", name)
+			output = fmt.Sprintf("unknown slash command: %s", displayName)
 		}
 	}
 
@@ -231,7 +231,7 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 		TurnId:          a.session.ActiveTurnID,
 		Event: &corev1.SessionServerFrame_SlashCommandOutput{
 			SlashCommandOutput: &corev1.SlashCommandOutputEvent{
-				Command:   name,
+				Command:   displayName,
 				Output:    output,
 				IsError:   isErr,
 				UndoCount: a.session.UndoCount,

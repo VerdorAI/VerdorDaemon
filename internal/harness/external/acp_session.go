@@ -796,21 +796,22 @@ func (s *acpSession) ListSlashCommands(_ context.Context) ([]*corev1.SlashComman
 
 // ExecuteSlashCommand 将命中 ACP 代理已公布斜杠命令列表的指令作为标准 Prompt 回合提交，
 // 严格遵循 actor_slash.go 握手契约：空闲时启动新回合并返回 (false, turnID, nil)；活跃回合中返回 ErrPreconditionFailed。
+// 匹配时忽略大小写，未命中报错严格保留用户原始大小写（BUG 0182）。
 func (s *acpSession) ExecuteSlashCommand(ctx context.Context, rawInput string) (bool, string, error) {
 	trimmed := strings.TrimSpace(rawInput)
 	if trimmed == "" {
 		return false, "", nil
 	}
 	fields := strings.Fields(trimmed)
-	cmdName := strings.TrimPrefix(strings.ToLower(fields[0]), "/")
-	if cmdName == "" {
+	rawCmdName := strings.TrimLeft(fields[0], "/")
+	if rawCmdName == "" {
 		return false, "", nil
 	}
 
 	s.mu.Lock()
 	matched := false
 	for _, cmd := range s.availableCommands {
-		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(cmd.Name), "/"), cmdName) {
+		if strings.EqualFold(strings.TrimLeft(strings.TrimSpace(cmd.Name), "/"), rawCmdName) {
 			matched = true
 			break
 		}
@@ -819,7 +820,7 @@ func (s *acpSession) ExecuteSlashCommand(ctx context.Context, rawInput string) (
 	s.mu.Unlock()
 
 	if !matched {
-		return false, "", fmt.Errorf("%w: unknown slash command /%s", contracts.ErrNotFound, cmdName)
+		return false, "", fmt.Errorf("%w: unknown slash command /%s", contracts.ErrNotFound, rawCmdName)
 	}
 	if busy {
 		return false, "", fmt.Errorf("%w: active turn in progress", contracts.ErrPreconditionFailed)
