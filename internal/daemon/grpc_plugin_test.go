@@ -59,15 +59,15 @@ func TestPluginServerPreviewLinkEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected session preview response: %+v", sessResp)
 	}
 
-	// 2. 内置 GitHub PR 引用链接解析。
-	ghResp, err := client.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
-		Url: "https://github.com/verdor-dev/verdor/pull/101",
+	// 2. 内置 Artifact 协议引用解析（外部 GitHub URL 已迁由 verdor-github 插件承接，不再硬编码于 BuiltinProvider）。
+	artResp, err := client.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
+		Url: "verdor://artifact/art-101",
 	})
 	if err != nil {
-		t.Fatalf("PreviewLink(github): %v", err)
+		t.Fatalf("PreviewLink(artifact): %v", err)
 	}
-	if !ghResp.GetOk() || ghResp.GetCard().GetTemplate() != corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_REFERENCE || ghResp.GetCard().GetEnd() != "#101" {
-		t.Fatalf("unexpected github preview response: %+v", ghResp)
+	if !artResp.GetOk() || artResp.GetSource() != corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_BUILTIN || artResp.GetCard().GetEnd() != "art-101" {
+		t.Fatalf("unexpected artifact preview response: %+v", artResp)
 	}
 
 	// 3. SSRF 拦截本机回环地址时应返回 ok=false 与失败原因，而不产生 gRPC 传输错误。
@@ -94,6 +94,10 @@ func TestPluginServerPreviewLinkEndToEnd(t *testing.T) {
 	checkUnimplemented("UpsertMarketSource", err)
 	_, err = client.RemoveMarketSource(context.Background(), &corev1.RemoveMarketSourceRequest{})
 	checkUnimplemented("RemoveMarketSource", err)
+	_, err = client.GetPluginSecretStatus(context.Background(), &corev1.GetPluginSecretStatusRequest{PluginId: "verdor-github"})
+	checkUnimplemented("GetPluginSecretStatus", err)
+	_, err = client.SetPluginSecrets(context.Background(), &corev1.SetPluginSecretsRequest{PluginId: "verdor-github"})
+	checkUnimplemented("SetPluginSecrets", err)
 	_, err = client.SearchMarket(context.Background(), &corev1.SearchMarketRequest{})
 	checkUnimplemented("SearchMarket", err)
 	_, err = client.GetMarketItem(context.Background(), &corev1.GetMarketItemRequest{})

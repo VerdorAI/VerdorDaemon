@@ -215,28 +215,15 @@ func TestWebPreviewConcurrencyLimit(t *testing.T) {
 }
 
 func TestBuiltinProviderAndPluginHook(t *testing.T) {
-	// 1. 离线内置 GitHub PR/Issue 与内部 verdor:// 引用解析。
+	// 1. 内部 verdor:// 引用解析；外部 GitHub URL 不再硬编码由 BuiltinProvider 拦截（design/0078）。
 	svc := NewService(WithBuiltinWebEnrichment(false))
 
-	prResp, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
-		Url: "https://github.com/verdor-dev/verdor/pull/142",
-	})
-	if err != nil || !prResp.GetOk() || prResp.GetSource() != corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_BUILTIN {
-		t.Fatalf("unexpected GitHub PR resp: %+v err=%v", prResp, err)
+	bp := NewBuiltinProvider(nil)
+	if _, matched := bp.Resolve(context.Background(), "https://github.com/verdor-dev/verdor/pull/142"); matched {
+		t.Fatal("expected GitHub PR URL not to be hard-coded in BuiltinProvider")
 	}
-	if prResp.GetCard().GetTemplate() != corev1.LinkCardTemplate_LINK_CARD_TEMPLATE_REFERENCE ||
-		prResp.GetCard().GetLabel() != "verdor-dev/verdor" ||
-		prResp.GetCard().GetEnd() != "#142" ||
-		len(prResp.GetCard().GetBadges()) == 0 ||
-		prResp.GetCard().GetBadges()[0].GetText() != "Pull Request" {
-		t.Fatalf("unexpected GitHub PR card: %+v", prResp.GetCard())
-	}
-
-	issueResp, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
-		Url: "https://github.com/verdor-dev/verdor/issues/77",
-	})
-	if err != nil || !issueResp.GetOk() || issueResp.GetCard().GetBadges()[0].GetText() != "Issue" {
-		t.Fatalf("unexpected GitHub Issue resp: %+v err=%v", issueResp, err)
+	if _, matched := bp.Resolve(context.Background(), "https://github.com/verdor-dev/verdor/issues/77"); matched {
+		t.Fatal("expected GitHub Issue URL not to be hard-coded in BuiltinProvider")
 	}
 
 	for _, raw := range []string{
@@ -249,7 +236,7 @@ func TestBuiltinProviderAndPluginHook(t *testing.T) {
 		}
 	}
 
-	// 2. 通过模拟 WebPreviewService 触发 GitHub PR 补充，并验证失败时保留回退卡片。
+	// 2. 插件未启用时，GitHub 链接作为普通公网链接交由 WebPreviewService 处理。
 	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte(`<html><head>
@@ -259,17 +246,12 @@ func TestBuiltinProviderAndPluginHook(t *testing.T) {
 	}))
 	defer ghSrv.Close()
 	ghRes, ghDial, _ := newTestPublicRouter(ghSrv, "github.com")
-	enrichedSvc := NewService(WithWebPreviewService(NewWebPreviewService(withWebNetHooks(ghRes, ghDial))))
-	enrichedPR, err := enrichedSvc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
+	webSvc := NewService(WithWebPreviewService(NewWebPreviewService(withWebNetHooks(ghRes, ghDial))))
+	ghWebResp, err := webSvc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
 		Url: "http://github.com/verdor-dev/verdor/pull/142",
 	})
-	if err != nil || !enrichedPR.GetOk() {
-		t.Fatalf("expected enriched PR ok, got %+v err=%v", enrichedPR, err)
-	}
-	// BuiltinProvider 会将地址规范化为 https://github.com/...；针对明文 HTTP 测试桩的 TLS 握手会失败，
-	// 从而验证网页补充失败时仍能保留完整的内置结构化卡片。
-	if enrichedPR.GetCard().GetLabel() != "verdor-dev/verdor" || enrichedPR.GetCard().GetEnd() != "#142" {
-		t.Fatalf("expected graceful fallback PR card, got %+v", enrichedPR.GetCard())
+	if err != nil || !ghWebResp.GetOk() || ghWebResp.GetSource() != corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_WEB_OG {
+		t.Fatalf("expected GitHub URL without plugin to fall back to web OG, got %+v err=%v", ghWebResp, err)
 	}
 
 	// 3. 插件解析优先级、超时控制与结果安全清洗。
@@ -468,38 +450,22 @@ func TestAllowWebPreviewSwitchAndAuthorDiffStats(t *testing.T) {
 		t.Fatalf("expected valid PNG data URL to be accepted")
 	}
 
-	offlinePR, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
-		Url:             "https://github.com/verdor-dev/verdor/pull/88",
+	offlineInternal, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
+		Url:             "verdor://session/sess-offline-check",
 		AllowWebPreview: &disabled,
 	})
-	if err != nil || !offlinePR.GetOk() || offlinePR.GetSource() != corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_BUILTIN || enrichCalled.Load() != 0 {
-		t.Fatalf("expected offline builtin PR card without web enrich when AllowWebPreview=false, got %+v enrich=%d err=%v", offlinePR, enrichCalled.Load(), err)
+	if err != nil || !offlineInternal.GetOk() || offlineInternal.GetSource() != corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_BUILTIN || enrichCalled.Load() != 0 {
+		t.Fatalf("expected offline builtin internal ref ok when AllowWebPreview=false, got %+v enrich=%d err=%v", offlineInternal, enrichCalled.Load(), err)
 	}
 
-	// 2. AllowWebPreview 未传（nil）默认视为 true，启用公网 OG 抓取与 Builtin Author 头像转码 + DiffStats 透传。
+	// 2. AllowWebPreview 未传（nil）默认视为 true，启用公网 OG 抓取。
 	webDefaultResp, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
 		Url: "http://public.example.com/article",
 	})
 	if err != nil || !webDefaultResp.GetOk() || webDefaultResp.GetCard().GetTitle() != "Public Web Article" {
 		t.Fatalf("expected default nil AllowWebPreview to fetch web OG, got %+v err=%v", webDefaultResp, err)
 	}
-
-	enrichedPR, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
-		Url: "https://github.com/verdor-dev/verdor/pull/88",
-	})
-	if err != nil || !enrichedPR.GetOk() {
-		t.Fatalf("expected enriched PR ok, got %+v err=%v", enrichedPR, err)
-	}
-	author := enrichedPR.GetCard().GetAuthor()
-	if author == nil || utf8.RuneCountInString(author.GetName()) != 60 {
-		t.Fatalf("expected author name truncated to 60 runes, got %+v", author)
-	}
-	if !strings.HasPrefix(author.GetAvatarDataUrl(), "data:image/png;base64,") {
-		t.Fatalf("expected proxied PNG data URL for author avatar, got %q", author.GetAvatarDataUrl())
-	}
-	if stats := enrichedPR.GetCard().GetDiffStats(); stats == nil || stats.GetAdditions() != 128 || stats.GetDeletions() != 17 {
-		t.Fatalf("expected diff stats 128/17, got %+v", stats)
-	}
+	_ = utf8.RuneCountInString("ok")
 }
 
 func TestCustomCanvasSanitizationAndDegradation(t *testing.T) {

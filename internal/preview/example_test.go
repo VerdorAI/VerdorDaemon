@@ -56,7 +56,7 @@ func ExampleSanitizeLinkCard() {
 func ExampleService_PreviewLink() {
 	svc := preview.NewService(preview.WithBuiltinWebEnrichment(false))
 	resp, err := svc.PreviewLink(context.Background(), &corev1.PreviewLinkRequest{
-		Url: "https://github.com/verdor-dev/verdor/pull/142",
+		Url: "verdor://session/sess-0123456789abcdef",
 	})
 	if err != nil {
 		fmt.Println("err:", err)
@@ -65,5 +65,5 @@ func ExampleService_PreviewLink() {
 	fmt.Printf("ok=%v source=%s title=%s\n", resp.GetOk(), resp.GetSource(), resp.GetCard().GetTitle())
 
 	// Output:
-	// ok=true source=PREVIEW_LINK_SOURCE_BUILTIN title=Pull Request #142
+	// ok=true source=PREVIEW_LINK_SOURCE_BUILTIN title=Session sess-0123456
 }
