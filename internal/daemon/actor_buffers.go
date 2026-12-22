@@ -31,9 +31,10 @@ type cmdAckRecord struct {
 	turnID             string   // 该命令关联的回合 ID
 	message            string   // 确认响应中的描述信息
 	resolvedByClientID string   // 审批裁决类命令记录的胜出客户端标识
-	clearedSteering    []string // ClearQueue 清除并返还的引导队列原文
-	clearedFollowUp    []string // ClearQueue 清除并返还的追问队列原文
-	operationID        string
+	clearedSteering     []string                 // ClearQueue 清除并返还的引导队列原文
+	clearedFollowUp     []string                 // ClearQueue 清除并返还的追问队列原文
+	restoredAttachments []*corev1.TurnAttachment // 撤回单条或清空队列时返还的原始附件载荷
+	operationID         string
 	deliveryID         string
 	disposition        corev1.DeliveryDisposition
 	operationState     corev1.CommandOperationState

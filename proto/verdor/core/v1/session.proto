@@ -927,6 +927,9 @@ message SendSessionCommandResponse {
   uint64 state_revision = 12;
   string client_cmd_id = 13;
   ApprovalExecution approval_execution = 14;
+  // 撤回单条待发消息或清空待发队列时随响应一并返还的原始附件载荷（如图片），
+  // 确保跨会话切换、刷新重载或多端编辑时附件无损回填至输入框。
+  repeated TurnAttachment restored_attachments = 15;
 }
 
 message GetSessionCommandResultRequest {

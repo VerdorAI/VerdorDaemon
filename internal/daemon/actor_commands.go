@@ -130,8 +130,9 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 			Disposition:        prev.disposition,
 			OperationState:     prev.operationState,
 			StateRevision:      prev.stateRevision,
-			ClientCmdId:        cmdID,
-			ApprovalExecution:  cloneApprovalExecution(prev.approvalExecution),
+			ClientCmdId:         cmdID,
+			ApprovalExecution:   cloneApprovalExecution(prev.approvalExecution),
+			RestoredAttachments: cloneTurnAttachments(prev.restoredAttachments),
 		}, nil
 	}
 
@@ -994,6 +995,7 @@ func (a *SessionActor) handleClearQueue(ctx context.Context, cmdID string, cmd *
 	}
 	var seq uint64
 	var clearedSteer, clearedFollow []string
+	var restoredAttachments []*corev1.TurnAttachment
 	var err error
 	if a.delivery.store == nil && a.usesHostTurnQueue() {
 		clearedSteer, clearedFollow = queueTexts(a.queuedTurns)
@@ -1002,7 +1004,7 @@ func (a *SessionActor) handleClearQueue(ctx context.Context, cmdID string, cmd *
 			return nil, mapDomainError(err)
 		}
 	} else {
-		seq, clearedSteer, clearedFollow, err = a.clearDeliveries(ctx)
+		seq, clearedSteer, clearedFollow, restoredAttachments, err = a.clearDeliveries(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -1011,19 +1013,21 @@ func (a *SessionActor) handleClearQueue(ctx context.Context, cmdID string, cmd *
 	a.queuedTurnCount.Store(0)
 
 	a.idemp.Put(cmdID, cmdAckRecord{
-		seq:             seq,
-		turnID:          a.session.ActiveTurnID,
-		message:         "queue cleared",
-		clearedSteering: append([]string(nil), clearedSteer...),
-		clearedFollowUp: append([]string(nil), clearedFollow...),
+		seq:                 seq,
+		turnID:              a.session.ActiveTurnID,
+		message:             "queue cleared",
+		clearedSteering:     append([]string(nil), clearedSteer...),
+		clearedFollowUp:     append([]string(nil), clearedFollow...),
+		restoredAttachments: cloneTurnAttachments(restoredAttachments),
 	})
 	return &corev1.SendSessionCommandResponse{
-		Status:          corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
-		Seq:             seq,
-		TurnId:          a.session.ActiveTurnID,
-		Message:         "queue cleared",
-		ClearedSteering: clearedSteer,
-		ClearedFollowUp: clearedFollow,
+		Status:              corev1.CommandAckStatus_COMMAND_ACK_STATUS_ACCEPTED,
+		Seq:                 seq,
+		TurnId:              a.session.ActiveTurnID,
+		Message:             "queue cleared",
+		ClearedSteering:     clearedSteer,
+		ClearedFollowUp:     clearedFollow,
+		RestoredAttachments: restoredAttachments,
 	}, nil
 }
 

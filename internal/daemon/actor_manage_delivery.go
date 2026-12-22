@@ -16,6 +16,31 @@ func deliveryIssue(r contracts.DeliveryRecord) *corev1.DeliveryIssue {
 	return &corev1.DeliveryIssue{DeliveryId: r.ClientCmdID, Text: r.Text, State: r.State}
 }
 
+func cloneTurnAttachments(in []*corev1.TurnAttachment) []*corev1.TurnAttachment {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]*corev1.TurnAttachment, 0, len(in))
+	for _, att := range in {
+		if att == nil {
+			continue
+		}
+		out = append(out, &corev1.TurnAttachment{
+			Name:          att.GetName(),
+			MimeType:      att.GetMimeType(),
+			Kind:          att.GetKind(),
+			Data:          slices.Clone(att.GetData()),
+			LocalPath:     att.GetLocalPath(),
+			SizeBytes:     att.GetSizeBytes(),
+			ThumbnailData: slices.Clone(att.GetThumbnailData()),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // manageDelivery 只操作当前会话中匹配 ID 的一条记录或队列权威控制，绝不调用引擎的 clear_queue。
 // 排队撤回、置顶、重排、暂停/恢复与立即发送由同一 Actor 串行裁决；持久化失败不改变内存。
 func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client ClientIdentity, cmd *corev1.ManageDeliveryCommand) (*corev1.SendSessionCommandResponse, error) {
@@ -537,16 +562,17 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 			return nil, status.Error(codes.AlreadyExists, "delivery management command id already used")
 		}
 		return &corev1.SendSessionCommandResponse{
-			Status:          corev1.CommandAckStatus_COMMAND_ACK_STATUS_DUPLICATE,
-			Seq:             prev.seq,
-			TurnId:          prev.turnID,
-			Message:         state,
-			ClearedSteering: slices.Clone(prev.clearedSteering),
-			ClearedFollowUp: slices.Clone(prev.clearedFollowUp),
-			DeliveryId:      id,
-			OperationState:  corev1.CommandOperationState_COMMAND_OPERATION_STATE_COMPLETED,
-			StateRevision:   d.queueRevision,
-			ClientCmdId:     cmdID,
+			Status:              corev1.CommandAckStatus_COMMAND_ACK_STATUS_DUPLICATE,
+			Seq:                 prev.seq,
+			TurnId:              prev.turnID,
+			Message:             state,
+			ClearedSteering:     slices.Clone(prev.clearedSteering),
+			ClearedFollowUp:     slices.Clone(prev.clearedFollowUp),
+			DeliveryId:          id,
+			OperationState:      corev1.CommandOperationState_COMMAND_OPERATION_STATE_COMPLETED,
+			StateRevision:       d.queueRevision,
+			ClientCmdId:         cmdID,
+			RestoredAttachments: cloneTurnAttachments(prev.restoredAttachments),
 		}, nil
 	}
 	if old, err := d.store.GetDelivery(ctx, a.sessionID, cmdID); err != nil {
@@ -582,12 +608,14 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 		source = &d.boundary.items
 		idx = slices.IndexFunc(*source, matches)
 		resp.ClearedSteering = []string{(*source)[idx].Text}
+		resp.RestoredAttachments = cloneTurnAttachments((*source)[idx].Attachments)
 		q.Steering = slices.Delete(q.Steering, idx, idx+1)
 		q.SteeringIds = slices.Delete(q.SteeringIds, idx, idx+1)
 	case slices.ContainsFunc(d.steerDeferred, matches):
 		source = &d.steerDeferred
 		idx = slices.IndexFunc(*source, matches)
 		resp.ClearedSteering = []string{(*source)[idx].Text}
+		resp.RestoredAttachments = cloneTurnAttachments((*source)[idx].Attachments)
 		snapIdx := len(d.boundary.items) + idx
 		q.Steering = slices.Delete(q.Steering, snapIdx, snapIdx+1)
 		q.SteeringIds = slices.Delete(q.SteeringIds, snapIdx, snapIdx+1)
@@ -598,6 +626,7 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 			return nil, status.Error(codes.FailedPrecondition, "delivery already started or no longer pending")
 		}
 		resp.ClearedFollowUp = []string{(*source)[idx].Text}
+		resp.RestoredAttachments = cloneTurnAttachments((*source)[idx].Attachments)
 		q.FollowUp = slices.Delete(q.FollowUp, idx, idx+1)
 		q.FollowUpIds = slices.Delete(q.FollowUpIds, idx, idx+1)
 	}
@@ -619,16 +648,17 @@ func (a *SessionActor) manageDelivery(ctx context.Context, cmdID string, client 
 	resp.Seq = seq
 	resp.StateRevision = d.queueRevision
 	a.idemp.Put(cmdID, cmdAckRecord{
-		seq:             seq,
-		turnID:          resp.TurnId,
-		message:         state,
-		manageID:        id,
-		manageClient:    client,
-		clearedSteering: slices.Clone(resp.ClearedSteering),
-		clearedFollowUp: slices.Clone(resp.ClearedFollowUp),
-		deliveryID:      id,
-		operationState:  corev1.CommandOperationState_COMMAND_OPERATION_STATE_COMPLETED,
-		stateRevision:   d.queueRevision,
+		seq:                 seq,
+		turnID:              resp.TurnId,
+		message:             state,
+		manageID:            id,
+		manageClient:        client,
+		clearedSteering:     slices.Clone(resp.ClearedSteering),
+		clearedFollowUp:     slices.Clone(resp.ClearedFollowUp),
+		restoredAttachments: cloneTurnAttachments(resp.RestoredAttachments),
+		deliveryID:          id,
+		operationState:      corev1.CommandOperationState_COMMAND_OPERATION_STATE_COMPLETED,
+		stateRevision:       d.queueRevision,
 	})
 	return resp, nil
 }

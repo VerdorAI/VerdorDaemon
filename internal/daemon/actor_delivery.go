@@ -1149,22 +1149,23 @@ func (a *SessionActor) onDeliveryBoundary(completed bool) bool {
 	return err == nil
 }
 
-func (a *SessionActor) clearDeliveries(ctx context.Context) (uint64, []string, []string, error) {
+func (a *SessionActor) clearDeliveries(ctx context.Context) (uint64, []string, []string, []*corev1.TurnAttachment, error) {
 	d := &a.delivery
 	var steer, follow []string
+	var restoredAttachments []*corev1.TurnAttachment
 	var err error
 	if len(d.steering) > 0 || d.boundary.stopping != "" {
-		return 0, nil, nil, status.Error(codes.FailedPrecondition, "steer still in flight")
+		return 0, nil, nil, nil, status.Error(codes.FailedPrecondition, "steer still in flight")
 	}
 	clearedEngineQueue := false
 	if qc, ok := a.harness.(contracts.QueueControlSession); ok {
 		steer, follow, err = qc.ClearQueue(ctx)
 		if err != nil {
-			return 0, nil, nil, mapDomainError(err)
+			return 0, nil, nil, nil, mapDomainError(err)
 		}
 		clearedEngineQueue = true
 	} else if d.store == nil {
-		return 0, nil, nil, status.Error(codes.Unimplemented, "queue control unavailable")
+		return 0, nil, nil, nil, status.Error(codes.Unimplemented, "queue control unavailable")
 	}
 	q := &corev1.QueueUpdatedEvent{DeliveryState: "cleared", IssuesComplete: d.restoreErr == nil, Issues: d.snapshot().Issues}
 	if !clearedEngineQueue {
@@ -1180,21 +1181,33 @@ func (a *SessionActor) clearDeliveries(ctx context.Context) (uint64, []string, [
 	for _, r := range d.boundary.items {
 		ids = append(ids, r.ClientCmdID)
 		steer = append(steer, r.Text)
+		if len(r.Attachments) > 0 {
+			restoredAttachments = append(restoredAttachments, cloneTurnAttachments(r.Attachments)...)
+		}
 	}
 	for _, r := range d.steerDeferred {
 		ids = append(ids, r.ClientCmdID)
 		steer = append(steer, r.Text)
+		if len(r.Attachments) > 0 {
+			restoredAttachments = append(restoredAttachments, cloneTurnAttachments(r.Attachments)...)
+		}
 	}
 	if clearedEngineQueue {
 		for _, b := range d.steerQueued {
 			for _, r := range b.items {
 				ids = append(ids, r.ClientCmdID)
+				if len(r.Attachments) > 0 {
+					restoredAttachments = append(restoredAttachments, cloneTurnAttachments(r.Attachments)...)
+				}
 			}
 		}
 	}
 	for _, r := range d.pending {
 		ids = append(ids, r.ClientCmdID)
 		follow = append(follow, r.Text)
+		if len(r.Attachments) > 0 {
+			restoredAttachments = append(restoredAttachments, cloneTurnAttachments(r.Attachments)...)
+		}
 	}
 	if len(ids) > 0 {
 		seq, err = a.commitDelivery(ctx, q, nil, ids...)
@@ -1202,7 +1215,7 @@ func (a *SessionActor) clearDeliveries(ctx context.Context) (uint64, []string, [
 		seq, err = a.persistAndFanout(ctx, "queue_updated", a.queueFrame(q), nil, nil)
 	}
 	if err != nil {
-		return 0, nil, nil, mapDomainError(err)
+		return 0, nil, nil, nil, mapDomainError(err)
 	}
 	a.armBoundaryGate(false)
 	d.boundary.items = nil
@@ -1214,5 +1227,5 @@ func (a *SessionActor) clearDeliveries(ctx context.Context) (uint64, []string, [
 	d.engineSteer = nil
 	d.engineFollow = nil
 	d.paused.Store(false)
-	return seq, steer, follow, nil
+	return seq, steer, follow, restoredAttachments, nil
 }
