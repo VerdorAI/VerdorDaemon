@@ -410,8 +410,9 @@ func decodeSelectWindowArgs(raw string) (string, error) {
 
 func decodeOpenAppArgs(raw string) (string, error) {
 	var args struct {
-		AppName string `json:"app_name"`
-		AppID   string `json:"app_id"`
+		AppName         string `json:"app_name"`
+		AppID           string `json:"app_id"`
+		ElevationNotice bool   `json:"elevation_notice_ack"`
 	}
 	if err := decodeStrictObject(raw, &args); err != nil {
 		return "", err
@@ -425,11 +426,13 @@ func decodeOpenAppArgs(raw string) (string, error) {
 		return "", fmt.Errorf("app_name/app_id exceeds 200 characters limit")
 	}
 	b, err := json.Marshal(struct {
-		AppName string `json:"app_name,omitempty"`
-		AppID   string `json:"app_id,omitempty"`
+		AppName         string `json:"app_name,omitempty"`
+		AppID           string `json:"app_id,omitempty"`
+		ElevationNotice bool   `json:"elevation_notice_ack,omitempty"`
 	}{
-		AppName: appName,
-		AppID:   appID,
+		AppName:         appName,
+		AppID:           appID,
+		ElevationNotice: args.ElevationNotice,
 	})
 	return string(b), err
 }
@@ -664,8 +667,8 @@ var computerToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:             "verdor_computer_open_app",
-		Description:      "Launch an installed desktop application (or focus/bind it if already running) by app_name or app_id, then bind its window for Computer Use. The first time an app is launched/controlled, the user is prompted once to approve that app and the grant is remembered.",
-		InputSchemaJSON:  `{"type":"object","properties":{"app_name":{"type":"string"},"app_id":{"type":"string"}},"additionalProperties":false}`,
+		Description:      "Launch an installed desktop application (or focus/bind it if already running) by app_name or app_id, then bind its window for Computer Use. The first time an app is launched/controlled, the user is prompted once to approve that app and the grant is remembered. Windows shortcuts may require administrator approval. On awaiting_elevation, wait for local confirmation or cancellation, then check status/list_windows. Never retry the launch automatically or interact with the prompt. elevated_target windows cannot be controlled.",
+		InputSchemaJSON:  `{"type":"object","properties":{"app_name":{"type":"string"},"app_id":{"type":"string"},"elevation_notice_ack":{"type":"boolean","description":"Only after a requires_elevation preview and informing the user. Does not grant permission or answer Windows prompts."}},"additionalProperties":false}`,
 		Source:           "builtin",
 		RequiresApproval: false,
 	},

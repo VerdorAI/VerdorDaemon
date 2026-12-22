@@ -1103,6 +1103,24 @@ func (h *BridgeHub) ExecuteOperation(ctx context.Context, params contracts.Compu
 		return contracts.ComputerToolCallOutcome{}, contracts.ErrComputerCallerUnauthorized
 	}
 
+	if params.Operation == "status" || params.Operation == "select_window" || params.Operation == "open_app" {
+		// Windows 安全桌面是瞬时状态，不能从租约或首次握手推断。切窗前也要先探测，
+		// 避免在安全桌面等待时提前撤销原窗口租约。
+		h.mu.Lock()
+		windows := h.activeClient != nil && h.activeClient.capabilities.GetPlatform() == "win32"
+		h.mu.Unlock()
+		if windows {
+			if _, err := h.executeListWindows(ctx, params.Auth); err != nil {
+				// status 查询仅对 UAC 等待或锁屏/接管短路；RDP session_unavailable 等其他错误继续落入
+				// executeAutonomousStatus 以保留完整结构化诊断（含 missing_requirements）。
+				if params.Operation != "status" ||
+					errors.Is(err, contracts.ErrComputerAwaitingElevation) ||
+					errors.Is(err, contracts.ErrComputerPaused) {
+					return contracts.ComputerToolCallOutcome{}, err
+				}
+			}
+		}
+	}
 	switch params.Operation {
 	case "status":
 		return h.executeAutonomousStatus(ctx, params.Auth)
@@ -2733,6 +2751,10 @@ func mapComputerErrorCode(code, message string) error {
 		return contracts.ErrComputerTargetLost
 	case "stale_snapshot":
 		return contracts.ErrComputerStaleSnapshot
+	case "awaiting_elevation", "uac_elevation_prompt":
+		return contracts.ErrComputerAwaitingElevation
+	case "elevated_target":
+		return contracts.ErrComputerElevatedTarget
 	case "paused_by_human", "paused", "screen_locked":
 		return contracts.ErrComputerPaused
 	case "denied", "user_denied":
@@ -2763,6 +2785,10 @@ func errorCodeFromErr(err error) string {
 		return "target_lost"
 	case errors.Is(err, contracts.ErrComputerStaleSnapshot):
 		return "stale_snapshot"
+	case errors.Is(err, contracts.ErrComputerAwaitingElevation):
+		return "awaiting_elevation"
+	case errors.Is(err, contracts.ErrComputerElevatedTarget):
+		return "elevated_target"
 	case errors.Is(err, contracts.ErrComputerPaused):
 		return "paused_by_human"
 	case errors.Is(err, contracts.ErrComputerDenied):

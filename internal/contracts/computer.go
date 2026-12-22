@@ -21,6 +21,10 @@ var (
 	ErrComputerTargetLost = errors.New("authorized target window is no longer available")
 	// ErrComputerStaleSnapshot 表示快照或控件引用已失效，或新轮次尚未执行首次观察。
 	ErrComputerStaleSnapshot = errors.New("computer use snapshot or control reference is stale; observe again")
+	// ErrComputerAwaitingElevation 仅阻止本次请求，不终止租约或本轮凭据。
+	ErrComputerAwaitingElevation = errors.New("awaiting_elevation: Windows 正在请求管理员权限（UAC），请在本机确认或取消后重新查看窗口。不要重复启动或代替用户确认；管理员窗口无法自动操作")
+	// ErrComputerElevatedTarget 表示目标权限过高，不得自动操作。
+	ErrComputerElevatedTarget = errors.New("elevated_target: 目标窗口以管理员权限运行或受系统保护，无法自动操作，请手动操作或选择普通权限窗口")
 	// ErrComputerPaused 表示本轮桌面控制已因人工接管或目标失焦而暂停撤销。
 	ErrComputerPaused = errors.New("computer use lease paused by human takeover")
 	// ErrComputerDenied 表示用户在本机明确拒绝了本次写入、确认或发送图片请求。
