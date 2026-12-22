@@ -3,7 +3,6 @@ package plugin
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -11,7 +10,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -154,20 +152,15 @@ func (h *HostCallbackHub) GetSecretForAuth(_ context.Context, auth *PluginSessio
 	if strings.TrimSpace(auth.DataDir) == "" {
 		return &pluginv1.GetSecretResponse{Found: false}, nil
 	}
-	secretsPath := filepath.Join(auth.DataDir, "secrets.json")
-	raw, err := readRegularFileNoSymlink(secretsPath)
+	m, err := LoadPluginSecrets(auth.DataDir)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &pluginv1.GetSecretResponse{Found: false}, nil
-		}
 		return nil, status.Errorf(codes.Internal, "read plugin secrets: %v", err)
 	}
-	var m map[string]string
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, status.Errorf(codes.Internal, "parse plugin secrets: %v", err)
-	}
 	val, ok := m[key]
-	return &pluginv1.GetSecretResponse{Found: ok, Value: val}, nil
+	if !ok || strings.TrimSpace(val) == "" {
+		return &pluginv1.GetSecretResponse{Found: false}, nil
+	}
+	return &pluginv1.GetSecretResponse{Found: true, Value: val}, nil
 }
 
 // GetSettingForAuth 从插件隔离目录 `<plugin-data>/<plugin-id>/settings.json` 读取非敏感 JSON 配置项，

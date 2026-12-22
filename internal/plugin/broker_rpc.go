@@ -96,7 +96,10 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 		return nil, status.Errorf(codes.Internal, "save plugin trust: %v", err)
 	}
 
-	if !rec.Trusted || !rec.Enabled {
+	if target.source == "builtin" {
+		// 无论停用还是权限变更重激活，先执行 deactivateBuiltin 清理内置插件内存态，再按需重新激活。
+		b.deactivateBuiltin(ctx, target.manifest.ID)
+	} else if !rec.Trusted || !rec.Enabled {
 		b.grpcSup.StopPlugin(target.workspaceRoot, target.manifest.ID)
 	} else {
 		// 授权变更后停止旧子进程以便下次调用使用新 GrantRevision 与新权限集合重新握手签发令牌。
@@ -114,6 +117,9 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 		GrantedPermissions:          rec.GrantedPermissions,
 		PendingSensitivePermissions: pendingSensitive,
 		RequiresPermissionReview:    !rec.Trusted && len(pendingSensitive) > 0,
+	}
+	if target.source == "builtin" && rec.Trusted && rec.Enabled {
+		b.activateBuiltin(ctx, target)
 	}
 	info := b.toPluginInfo(target, pluginsEnabled)
 
@@ -175,7 +181,12 @@ func (b *Broker) ReadPluginAsset(ctx context.Context, req *corev1.ReadPluginAsse
 	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityUIIframe) {
 		return nil, status.Errorf(codes.PermissionDenied, "plugin %q does not declare ui.iframe@v1", dp.manifest.ID)
 	}
-	resp, err := ReadSandboxedAsset(dp.dir, dp.manifestHash, req.GetAssetPath(), req.GetIfNoneMatch())
+	var resp *corev1.ReadPluginAssetResponse
+	if dp.assetsFS != nil {
+		resp, err = ReadSandboxedAssetFS(dp.assetsFS, dp.manifestHash, req.GetAssetPath(), req.GetIfNoneMatch())
+	} else {
+		resp, err = ReadSandboxedAsset(dp.dir, dp.manifestHash, req.GetAssetPath(), req.GetIfNoneMatch())
+	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, status.Errorf(codes.NotFound, "%v", err)
@@ -185,7 +196,7 @@ func (b *Broker) ReadPluginAsset(ctx context.Context, req *corev1.ReadPluginAsse
 	return resp, nil
 }
 
-// ReadPluginBundleFile 安全只读预览已安装插件包内的文档文件（README.md、SKILL.md、commands/*.md、agents/*.md 等）。
+// ReadPluginBundleFile 安全只读预览已安装或内置插件包内的文档文件（README.md、skills/*/SKILL.md、commands/*.md 等）。
 func (b *Broker) ReadPluginBundleFile(ctx context.Context, req *corev1.ReadPluginBundleFileRequest) (*corev1.ReadPluginBundleFileResponse, error) {
 	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
@@ -194,10 +205,15 @@ func (b *Broker) ReadPluginBundleFile(ctx context.Context, req *corev1.ReadPlugi
 	if err != nil {
 		return nil, err
 	}
-	if dp.dir == "" {
-		return nil, status.Errorf(codes.NotFound, "plugin %q has no readable bundle directory", dp.manifest.ID)
+	var resp *corev1.ReadPluginBundleFileResponse
+	if dp.assetsFS != nil {
+		resp, err = ReadSandboxedBundleFileFS(dp.assetsFS, req.GetRelPath())
+	} else {
+		if dp.dir == "" {
+			return nil, status.Errorf(codes.NotFound, "plugin %q has no readable bundle directory", dp.manifest.ID)
+		}
+		resp, err = ReadSandboxedBundleFile(dp.dir, req.GetRelPath())
 	}
-	resp, err := ReadSandboxedBundleFile(dp.dir, req.GetRelPath())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, status.Errorf(codes.NotFound, "%v", err)
@@ -205,6 +221,114 @@ func (b *Broker) ReadPluginBundleFile(ctx context.Context, req *corev1.ReadPlugi
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
 	return resp, nil
+}
+
+// GetPluginSecretStatus 查询指定插件清单中声明的各个 `secret:<key>` 凭据的配置状态（永不返回明文）。
+func (b *Broker) GetPluginSecretStatus(ctx context.Context, req *corev1.GetPluginSecretStatusRequest) (*corev1.GetPluginSecretStatusResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
+	}
+	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
+	if err != nil {
+		return nil, err
+	}
+	return &corev1.GetPluginSecretStatusResponse{
+		Keys: b.buildPluginSecretKeyStatuses(dp),
+	}, nil
+}
+
+// SetPluginSecrets 校验键名白名单后原子更新或删除插件隔离目录中的 `<pluginDataDir>/secrets.json`（0600 拒软链），
+// 仅返回各声明键的最新配置状态（永不返回明文）。
+func (b *Broker) SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecretsRequest) (*corev1.SetPluginSecretsResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
+	}
+	dp, err := b.findPlugin(ctx, req.GetWorkspaceRoot(), req.GetPluginId())
+	if err != nil {
+		return nil, err
+	}
+	declared := dp.manifest.DeclaredSecretKeys()
+	allowed := make(map[string]struct{}, len(declared))
+	for _, k := range declared {
+		allowed[k] = struct{}{}
+	}
+
+	for rawKey := range req.GetSetValues() {
+		k := strings.TrimSpace(rawKey)
+		if _, ok := allowed[k]; !ok {
+			return nil, status.Errorf(codes.PermissionDenied, "secret key %q is not declared in plugin %q manifest permissions", k, dp.manifest.ID)
+		}
+	}
+	for _, rawKey := range req.GetDeleteKeys() {
+		k := strings.TrimSpace(rawKey)
+		if _, ok := allowed[k]; !ok {
+			return nil, status.Errorf(codes.PermissionDenied, "secret key %q is not declared in plugin %q manifest permissions", k, dp.manifest.ID)
+		}
+	}
+
+	b.secretsMu.Lock()
+	current, err := LoadPluginSecrets(dp.dataDir)
+	if err != nil {
+		b.secretsMu.Unlock()
+		return nil, status.Errorf(codes.Internal, "load plugin secrets: %v", err)
+	}
+	if current == nil {
+		current = make(map[string]string)
+	}
+	for _, rawKey := range req.GetDeleteKeys() {
+		delete(current, strings.TrimSpace(rawKey))
+	}
+	for rawKey, val := range req.GetSetValues() {
+		k := strings.TrimSpace(rawKey)
+		if strings.TrimSpace(val) == "" {
+			delete(current, k)
+			continue
+		}
+		current[k] = val
+	}
+	saveErr := SavePluginSecrets(dp.dataDir, current)
+	statuses := b.buildPluginSecretKeyStatuses(dp)
+	b.secretsMu.Unlock()
+	if saveErr != nil {
+		return nil, status.Errorf(codes.Internal, "save plugin secrets: %v", saveErr)
+	}
+
+	if b.cfg.Notices != nil {
+		b.cfg.Notices.PublishPluginUiEffect(&corev1.PluginUiEffectNotice{
+			PluginId:      dp.manifest.ID,
+			WorkspaceRoot: dp.workspaceRoot,
+			ViewId:        "main",
+			RefreshView:   true,
+		})
+	}
+	b.notifyPluginsChanged()
+
+	return &corev1.SetPluginSecretsResponse{
+		Keys: statuses,
+	}, nil
+}
+
+func (b *Broker) buildPluginSecretKeyStatuses(dp *discoveredPlugin) []*corev1.PluginSecretKeyStatus {
+	declared := dp.manifest.DeclaredSecretKeys()
+	if len(declared) == 0 {
+		return nil
+	}
+	vals, modMs, _ := LoadPluginSecretsWithMeta(dp.dataDir)
+	out := make([]*corev1.PluginSecretKeyStatus, 0, len(declared))
+	for _, key := range declared {
+		v, ok := vals[key]
+		configured := ok && strings.TrimSpace(v) != ""
+		updated := int64(0)
+		if configured {
+			updated = modMs
+		}
+		out = append(out, &corev1.PluginSecretKeyStatus{
+			Key:           key,
+			Configured:    configured,
+			UpdatedUnixMs: updated,
+		})
+	}
+	return out
 }
 
 // GetPluginView 拉取声明式 SDUI 视图文档，并结合 `(known_layout_hash, known_data_rev)` 协商增量与 NotModified。

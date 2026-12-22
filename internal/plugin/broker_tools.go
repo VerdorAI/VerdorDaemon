@@ -365,10 +365,10 @@ func (b *Broker) resolveAuthForCall(ctx context.Context, dp *discoveredPlugin, w
 }
 
 func (b *Broker) dispatchCallTool(ctx context.Context, dp *discoveredPlugin, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
-	if dp.builtinServer != nil {
-		return dp.builtinServer.CallTool(ctx, req)
-	}
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	if dp.builtinServer != nil {
+		return dp.builtinServer.CallTool(b.withBuiltinHost(ctx, auth), req)
+	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
 		client, _, err := b.grpcSup.EnsureClient(ctx, auth, dp.entrypoint)
@@ -390,10 +390,10 @@ func (b *Broker) dispatchCallTool(ctx context.Context, dp *discoveredPlugin, req
 }
 
 func (b *Broker) dispatchGetView(ctx context.Context, dp *discoveredPlugin, req *pluginv1.GetViewRequest) (*pluginv1.GetViewResponse, error) {
-	if dp.builtinServer != nil {
-		return dp.builtinServer.GetView(ctx, req)
-	}
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	if dp.builtinServer != nil {
+		return dp.builtinServer.GetView(b.withBuiltinHost(ctx, auth), req)
+	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
 		client, _, err := b.grpcSup.EnsureClient(ctx, auth, dp.entrypoint)
@@ -413,10 +413,10 @@ func (b *Broker) dispatchGetView(ctx context.Context, dp *discoveredPlugin, req 
 }
 
 func (b *Broker) dispatchInvokeAction(ctx context.Context, dp *discoveredPlugin, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
-	if dp.builtinServer != nil {
-		return dp.builtinServer.InvokeAction(ctx, req)
-	}
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	if dp.builtinServer != nil {
+		return dp.builtinServer.InvokeAction(b.withBuiltinHost(ctx, auth), req)
+	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
 		client, _, err := b.grpcSup.EnsureClient(ctx, auth, dp.entrypoint)
@@ -436,19 +436,20 @@ func (b *Broker) dispatchInvokeAction(ctx context.Context, dp *discoveredPlugin,
 }
 
 func (b *Broker) dispatchRenderTui(ctx context.Context, dp *discoveredPlugin, req *pluginv1.RenderTuiRequest) (*pluginv1.RenderTuiResponse, error) {
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), "")
 	if dp.builtinServer != nil {
-		return dp.builtinServer.RenderTui(ctx, req)
+		return dp.builtinServer.RenderTui(b.withBuiltinHost(ctx, auth), req)
 	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
-		client, _, err := b.grpcSup.EnsureClient(ctx, dp.sessionAuth(), dp.entrypoint)
+		client, _, err := b.grpcSup.EnsureClient(ctx, auth, dp.entrypoint)
 		if err != nil {
 			return nil, err
 		}
 		return client.RenderTui(ctx, req)
 	case "wasm":
 		var resp pluginv1.RenderTuiResponse
-		if err := b.wasmRT.Invoke(ctx, dp.sessionAuth(), dp.entrypoint, wasmFnRenderTui, req, &resp); err != nil {
+		if err := b.wasmRT.Invoke(ctx, auth, dp.entrypoint, wasmFnRenderTui, req, &resp); err != nil {
 			return nil, err
 		}
 		return &resp, nil
@@ -458,19 +459,20 @@ func (b *Broker) dispatchRenderTui(ctx context.Context, dp *discoveredPlugin, re
 }
 
 func (b *Broker) dispatchResolveLinkCard(ctx context.Context, dp *discoveredPlugin, req *pluginv1.ResolveLinkCardRequest) (*pluginv1.ResolveLinkCardResponse, error) {
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), "")
 	if dp.builtinServer != nil {
-		return dp.builtinServer.ResolveLinkCard(ctx, req)
+		return dp.builtinServer.ResolveLinkCard(b.withBuiltinHost(ctx, auth), req)
 	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
-		client, _, err := b.grpcSup.EnsureClient(ctx, dp.sessionAuth(), dp.entrypoint)
+		client, _, err := b.grpcSup.EnsureClient(ctx, auth, dp.entrypoint)
 		if err != nil {
 			return nil, err
 		}
 		return client.ResolveLinkCard(ctx, req)
 	case "wasm":
 		var resp pluginv1.ResolveLinkCardResponse
-		if err := b.wasmRT.Invoke(ctx, dp.sessionAuth(), dp.entrypoint, wasmFnResolveLinkCard, req, &resp); err != nil {
+		if err := b.wasmRT.Invoke(ctx, auth, dp.entrypoint, wasmFnResolveLinkCard, req, &resp); err != nil {
 			return nil, err
 		}
 		return &resp, nil
@@ -480,19 +482,20 @@ func (b *Broker) dispatchResolveLinkCard(ctx context.Context, dp *discoveredPlug
 }
 
 func (b *Broker) dispatchBoardStatus(ctx context.Context, dp *discoveredPlugin, req *pluginv1.GetBoardStatusRequest) (*pluginv1.GetBoardStatusResponse, error) {
+	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), "")
 	if dp.builtinServer != nil {
-		return dp.builtinServer.GetBoardStatus(ctx, req)
+		return dp.builtinServer.GetBoardStatus(b.withBuiltinHost(ctx, auth), req)
 	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
-		client, _, err := b.grpcSup.EnsureClient(ctx, dp.sessionAuth(), dp.entrypoint)
+		client, _, err := b.grpcSup.EnsureClient(ctx, auth, dp.entrypoint)
 		if err != nil {
 			return nil, err
 		}
 		return client.GetBoardStatus(ctx, req)
 	case "wasm":
 		var resp pluginv1.GetBoardStatusResponse
-		if err := b.wasmRT.Invoke(ctx, dp.sessionAuth(), dp.entrypoint, wasmFnGetBoardStatus, req, &resp); err != nil {
+		if err := b.wasmRT.Invoke(ctx, auth, dp.entrypoint, wasmFnGetBoardStatus, req, &resp); err != nil {
 			return nil, err
 		}
 		return &resp, nil

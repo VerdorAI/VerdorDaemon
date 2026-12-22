@@ -344,12 +344,28 @@ func (b *Broker) resolveAuthWithHint(ctx context.Context, dp *discoveredPlugin, 
 	if strings.TrimSpace(projectID) != "" && auth.Scope.ProjectID == "" {
 		auth.Scope.ProjectID = strings.TrimSpace(projectID)
 	}
+	// 当调用方仅传入 projectID（无 sessionID / workspaceRoot，如 events:project 或无会话态补全）时，
+	// 经既有 ProjectReader 补齐当前项目全部非 detached 挂载 ID，避免后续目录监听与 Git/Workspace 查询作用域断链。
+	if auth.Scope.ProjectID != "" && len(auth.Scope.AllowedMountIDs) == 0 {
+		if projReader := b.callback.domainProviders().ProjectReader; projReader != nil {
+			if top, err := projReader.GetProjectTopology(ctx, auth.Scope.ProjectID); err == nil && top != nil {
+				for _, mt := range top.GetMounts() {
+					if mt == nil || strings.EqualFold(mt.GetStatus(), "detached") {
+						continue
+					}
+					if mid := strings.TrimSpace(mt.GetMountId()); mid != "" {
+						auth.Scope.AllowedMountIDs = append(auth.Scope.AllowedMountIDs, mid)
+					}
+				}
+			}
+		}
+	}
 	return auth
 }
 
 func (b *Broker) dispatchListSlashCommands(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.ListSlashCommandsRequest) (*pluginv1.ListSlashCommandsResponse, error) {
 	if dp.builtinServer != nil {
-		return dp.builtinServer.ListSlashCommands(ctx, req)
+		return dp.builtinServer.ListSlashCommands(b.withBuiltinHost(ctx, auth), req)
 	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
@@ -371,7 +387,7 @@ func (b *Broker) dispatchListSlashCommands(ctx context.Context, dp *discoveredPl
 
 func (b *Broker) dispatchInvokeSlashCommand(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.InvokeSlashCommandRequest) (*pluginv1.InvokeSlashCommandResponse, error) {
 	if dp.builtinServer != nil {
-		return dp.builtinServer.InvokeSlashCommand(ctx, req)
+		return dp.builtinServer.InvokeSlashCommand(b.withBuiltinHost(ctx, auth), req)
 	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
@@ -393,7 +409,7 @@ func (b *Broker) dispatchInvokeSlashCommand(ctx context.Context, dp *discoveredP
 
 func (b *Broker) dispatchCompleteMention(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.CompletePluginMentionRequest) (*pluginv1.CompletePluginMentionResponse, error) {
 	if dp.builtinServer != nil {
-		return dp.builtinServer.CompletePluginMention(ctx, req)
+		return dp.builtinServer.CompletePluginMention(b.withBuiltinHost(ctx, auth), req)
 	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
@@ -415,7 +431,7 @@ func (b *Broker) dispatchCompleteMention(ctx context.Context, dp *discoveredPlug
 
 func (b *Broker) dispatchResolveMention(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.ResolvePluginMentionRequest) (*pluginv1.ResolvePluginMentionResponse, error) {
 	if dp.builtinServer != nil {
-		return dp.builtinServer.ResolvePluginMention(ctx, req)
+		return dp.builtinServer.ResolvePluginMention(b.withBuiltinHost(ctx, auth), req)
 	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":
@@ -437,7 +453,7 @@ func (b *Broker) dispatchResolveMention(ctx context.Context, dp *discoveredPlugi
 
 func (b *Broker) dispatchSuggestCommitMessage(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.SuggestCommitMessageRequest) (*pluginv1.SuggestCommitMessageResponse, error) {
 	if dp.builtinServer != nil {
-		return dp.builtinServer.SuggestCommitMessage(ctx, req)
+		return dp.builtinServer.SuggestCommitMessage(b.withBuiltinHost(ctx, auth), req)
 	}
 	switch dp.manifest.Runtime.Kind {
 	case "grpc":

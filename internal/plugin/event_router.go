@@ -106,7 +106,16 @@ func (r *PluginEventRouter) UpdateSubscription(
 		return nil, pluginErr(pluginv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNAVAILABLE,
 			fmt.Sprintf("workspace event watch setup failed: %v", err))
 	}
-	recovery := mb.setSubscription(auth, cleanDomains, req.GetResumeAfterCursor())
+	// 内置单实例插件全进程共享同一邮箱：仅更新权限与 GrantRevision，绝不用单次调用的瞬态
+	// ProjectID / BoundSessionID / AllowedMountIDs 锁死全局事件邮箱过滤（防止跨项目/跨会话静默丢事件）。
+	mailboxAuth := auth
+	if auth.WorkspaceRoot == "" && auth.Manifest != nil && auth.Manifest.Runtime.Kind == "builtin" {
+		cp := *auth
+		cp.GrantedPermissions = append([]string(nil), auth.GrantedPermissions...)
+		cp.Scope = InvocationScope{GrantRevision: auth.Scope.GrantRevision}
+		mailboxAuth = &cp
+	}
+	recovery := mb.setSubscription(mailboxAuth, cleanDomains, req.GetResumeAfterCursor())
 
 	return &pluginv1.UpdateEventSubscriptionResponse{
 		Ok:            true,
@@ -192,8 +201,8 @@ func (r *PluginEventRouter) RevokePlugin(workspaceRoot, pluginID string) {
 		if ws != "" && mb.workspaceRoot != ws {
 			continue
 		}
-		if subID := mb.clearAndRevoke(); subID != "" {
-			subIDs = append(subIDs, subID)
+		if removedIDs := mb.clearAndRevoke(); len(removedIDs) > 0 {
+			subIDs = append(subIDs, removedIDs...)
 		}
 	}
 	r.mu.RUnlock()
@@ -224,10 +233,12 @@ func (r *PluginEventRouter) Close() error {
 
 	var errs []error
 	for _, mb := range all {
-		subID := mb.close()
-		if watcher != nil && subID != "" {
-			if err := watcher.UnregisterPluginWorkspaceWatch(context.Background(), subID); err != nil {
-				errs = append(errs, err)
+		subIDs := mb.close()
+		if watcher != nil {
+			for _, subID := range subIDs {
+				if err := watcher.UnregisterPluginWorkspaceWatch(context.Background(), subID); err != nil {
+					errs = append(errs, err)
+				}
 			}
 		}
 	}
@@ -299,24 +310,38 @@ func (r *PluginEventRouter) syncWorkspaceWatch(ctx context.Context, mb *pluginEv
 		return nil
 	}
 
-	mb.mu.Lock()
-	existingSubID := mb.watchSubID
-	mb.mu.Unlock()
-
 	if !wantsWorkspace {
-		if existingSubID != "" {
-			if err := watcher.UnregisterPluginWorkspaceWatch(ctx, existingSubID); err != nil {
-				r.recordWatchCleanupError(existingSubID, err)
-				return err
+		mb.mu.Lock()
+		existing := make([]string, 0, len(mb.watchSubIDs))
+		for _, id := range mb.watchSubIDs {
+			if id != "" {
+				existing = append(existing, id)
 			}
-			mb.mu.Lock()
-			mb.watchSubID = ""
-			mb.mu.Unlock()
 		}
+		mb.mu.Unlock()
+
+		var errs []error
+		for _, subID := range existing {
+			if err := watcher.UnregisterPluginWorkspaceWatch(ctx, subID); err != nil {
+				r.recordWatchCleanupError(subID, err)
+				errs = append(errs, err)
+			}
+		}
+		if len(errs) > 0 {
+			return errors.Join(errs...)
+		}
+		mb.mu.Lock()
+		mb.watchSubIDs = make(map[string]string)
+		mb.mu.Unlock()
 		return nil
 	}
 
-	subID := existingSubID
+	// 按 projectID 维度独立维护多项目目录监听，防止跨项目切换时后一个项目覆盖前一个项目的 watchSubID。
+	watchKey := strings.TrimSpace(auth.Scope.ProjectID)
+	mb.mu.Lock()
+	subID := mb.watchSubIDs[watchKey]
+	mb.mu.Unlock()
+
 	created := false
 	if subID == "" {
 		subID = generateOpaquePluginWatchSubID(auth.PluginID)
@@ -327,7 +352,7 @@ func (r *PluginEventRouter) syncWorkspaceWatch(ctx context.Context, mb *pluginEv
 	}
 	if created {
 		mb.mu.Lock()
-		mb.watchSubID = subID
+		mb.watchSubIDs[watchKey] = subID
 		mb.mu.Unlock()
 	}
 	return nil

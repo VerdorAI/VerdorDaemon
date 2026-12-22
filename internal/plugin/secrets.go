@@ -93,35 +93,75 @@ func SavePluginSecrets(pluginDataDir string, values map[string]string) error {
 }
 
 // LoadPluginSecrets 读取 `<pluginDataDir>/secrets.json` 中的插件凭据映射；文件不存在时返回空映射。
+// 同时兼容新版带 `schema_version` + `values` 的信封格式与早期扁平 JSON 键值对格式。
 func LoadPluginSecrets(pluginDataDir string) (map[string]string, error) {
+	vals, _, err := LoadPluginSecretsWithMeta(pluginDataDir)
+	return vals, err
+}
+
+// LoadPluginSecretsWithMeta 读取 `<pluginDataDir>/secrets.json` 中的插件凭据映射与文件最近修改毫秒时间戳。
+// 文件不存在时返回空映射与 0 时间戳；严格拒绝符号链接与非常规文件。
+func LoadPluginSecretsWithMeta(pluginDataDir string) (map[string]string, int64, error) {
 	dir := strings.TrimSpace(pluginDataDir)
 	if dir == "" {
-		return nil, nil
+		return map[string]string{}, 0, nil
 	}
 	target := filepath.Join(dir, secretsFileName)
 	info, err := os.Lstat(target)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return map[string]string{}, nil
+			return map[string]string{}, 0, nil
 		}
-		return nil, fmt.Errorf("stat secrets file %q: %w", target, err)
+		return nil, 0, fmt.Errorf("stat secrets file %q: %w", target, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("secrets file %q must be a regular file (symlinks forbidden)", target)
+		return nil, 0, fmt.Errorf("secrets file %q must be a regular file (symlinks forbidden)", target)
 	}
 
 	raw, err := os.ReadFile(target)
 	if err != nil {
-		return nil, fmt.Errorf("read secrets file %q: %w", target, err)
+		return nil, 0, fmt.Errorf("read secrets file %q: %w", target, err)
 	}
-	var parsed pluginSecretsFile
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, fmt.Errorf("parse secrets file %q: %w", target, err)
+	vals, err := parsePluginSecretsPayload(raw)
+	if err != nil {
+		return nil, 0, fmt.Errorf("parse secrets file %q: %w", target, err)
 	}
-	if parsed.Values == nil {
+	return vals, info.ModTime().UnixMilli(), nil
+}
+
+func parsePluginSecretsPayload(raw []byte) (map[string]string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
 		return map[string]string{}, nil
 	}
-	return parsed.Values, nil
+
+	// 优先检测同时包含 schema_version 与 values 的新版信封格式。
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return nil, err
+	}
+	if _, hasVer := probe["schema_version"]; hasVer {
+		if _, hasVals := probe["values"]; hasVals {
+			var env pluginSecretsFile
+			if err := json.Unmarshal(raw, &env); err != nil {
+				return nil, err
+			}
+			if env.Values == nil {
+				return map[string]string{}, nil
+			}
+			return env.Values, nil
+		}
+	}
+
+	// 向后兼容历史扁平 map[string]string 格式。
+	var flat map[string]string
+	if err := json.Unmarshal(raw, &flat); err != nil {
+		return nil, err
+	}
+	if flat == nil {
+		return map[string]string{}, nil
+	}
+	return flat, nil
 }
 
 // ResolveSecretPlaceholders 将输入字符串中的 `${SECRET:KEY}` 占位符替换为 secrets 对应值，

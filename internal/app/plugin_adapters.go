@@ -20,6 +20,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/daemon"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
+	"github.com/VerdorAI/VerdorDaemon/internal/project"
 	"github.com/VerdorAI/VerdorDaemon/internal/usage"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 )
@@ -621,6 +622,7 @@ func (a *pluginHostAdapter) GetGitSummary(ctx context.Context, projectID, mountI
 	if st.GetBehind() > 0 {
 		behind = uint32(st.GetBehind())
 	}
+	remoteHost, remoteSlug := project.DetectGitRemoteIdentity(targetRoot)
 	return &pluginv1.PluginGitSummary{
 		MountId:         mountID,
 		MountAlias:      alias,
@@ -633,6 +635,8 @@ func (a *pluginHostAdapter) GetGitSummary(ctx context.Context, projectID, mountI
 		IsWorktree:      isWorktree,
 		ChangedFiles:    files,
 		UnpushedCommits: unpushed,
+		RemoteHost:      remoteHost,
+		RemoteSlug:      remoteSlug,
 	}, nil
 }
 

@@ -3,6 +3,7 @@ package plugin
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"mime"
 	"net/http"
 	"os"
@@ -82,6 +83,57 @@ func ReadSandboxedAsset(pluginDir, manifestHash, assetPath, ifNoneMatch string) 
 	}, nil
 }
 
+// ReadSandboxedAssetFS 从只读嵌入式文件系统 assetsFS 中安全读取 `ui/<assetPath>` 静态资源，
+// 强制执行与 [ReadSandboxedAsset] 等价的路径清洗、5 MiB 体积上限与 ETag 协商。
+func ReadSandboxedAssetFS(assetsFS fs.FS, manifestHash, assetPath, ifNoneMatch string) (*corev1.ReadPluginAssetResponse, error) {
+	if assetsFS == nil {
+		return nil, os.ErrNotExist
+	}
+	etag := formatAssetETag(manifestHash)
+	if etag != "" && matchesETag(ifNoneMatch, etag) {
+		return &corev1.ReadPluginAssetResponse{
+			NotModified: true,
+			Etag:        etag,
+		}, nil
+	}
+
+	relPath, err := sanitizeAssetRelPath(assetPath)
+	if err != nil {
+		return nil, err
+	}
+	fullRel := path.Join("ui", relPath)
+	info, err := fs.Stat(assetsFS, fullRel)
+	if err != nil {
+		return nil, fmt.Errorf("stat embedded plugin asset %q: %w", relPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("embedded plugin asset %q is not a regular file", relPath)
+	}
+	if info.Size() > MaxPluginAssetBytes {
+		return nil, fmt.Errorf("embedded plugin asset %q exceeds %d byte limit (%d bytes)", relPath, MaxPluginAssetBytes, info.Size())
+	}
+
+	f, err := assetsFS.Open(fullRel)
+	if err != nil {
+		return nil, fmt.Errorf("open embedded plugin asset %q: %w", relPath, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	data, exceeded, err := utility.ReadLimited(f, MaxPluginAssetBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read embedded plugin asset %q: %w", relPath, err)
+	}
+	if exceeded {
+		return nil, fmt.Errorf("embedded plugin asset %q exceeds %d byte limit", relPath, MaxPluginAssetBytes)
+	}
+	return &corev1.ReadPluginAssetResponse{
+		NotModified: false,
+		ContentType: detectAssetContentType(relPath, data),
+		Etag:        etag,
+		Content:     data,
+	}, nil
+}
+
 // maxPluginBundleFileBytes 限制单次只读预览插件包内文本文档的体积上限（256 KiB）。
 const maxPluginBundleFileBytes = 256 * 1024
 
@@ -155,6 +207,78 @@ func ReadSandboxedBundleFile(pluginDir, relPath string) (*corev1.ReadPluginBundl
 		Content:   string(data),
 		Truncated: truncated,
 	}, nil
+}
+
+// ReadSandboxedBundleFileFS 从只读嵌入式文件系统 assetsFS 中安全读取内置插件包内的 UTF-8 文档，
+// 遵循与 [ReadSandboxedBundleFile] 一致的默认定位顺序、敏感文件名黑名单、扩展名白名单与 256 KiB 体积上限。
+func ReadSandboxedBundleFileFS(assetsFS fs.FS, relPath string) (*corev1.ReadPluginBundleFileResponse, error) {
+	if assetsFS == nil {
+		return nil, os.ErrNotExist
+	}
+	trimmed := strings.TrimSpace(relPath)
+	var targetRel string
+	if trimmed == "" {
+		for _, candidate := range []string{"README.md", "readme.md", "OVERVIEW.md", "overview.md"} {
+			if st, err := fs.Stat(assetsFS, candidate); err == nil && st.Mode().IsRegular() {
+				targetRel = candidate
+				break
+			}
+		}
+		if targetRel == "" {
+			return nil, os.ErrNotExist
+		}
+	} else {
+		cleanRel, err := sanitizeBundleFileRelPath(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		targetRel = cleanRel
+	}
+
+	info, err := fs.Stat(assetsFS, targetRel)
+	if err != nil {
+		return nil, fmt.Errorf("stat embedded bundle file %q: %w", targetRel, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("embedded bundle file %q is not a regular file", targetRel)
+	}
+
+	f, err := assetsFS.Open(targetRel)
+	if err != nil {
+		return nil, fmt.Errorf("open embedded bundle file %q: %w", targetRel, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	data, truncated, err := utility.ReadLimited(f, maxPluginBundleFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read embedded bundle file %q: %w", targetRel, err)
+	}
+	if truncated {
+		for len(data) > 0 && !utf8.Valid(data) {
+			data = data[:len(data)-1]
+		}
+	}
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("embedded bundle file %q is not valid UTF-8 text", targetRel)
+	}
+	return &corev1.ReadPluginBundleFileResponse{
+		RelPath:   targetRel,
+		Content:   string(data),
+		Truncated: truncated,
+	}, nil
+}
+
+// findEmbeddedReadmeRelPath 在嵌入式文件系统根目录按标准顺序探测内置插件说明文档路径。
+func findEmbeddedReadmeRelPath(assetsFS fs.FS) string {
+	if assetsFS == nil {
+		return ""
+	}
+	for _, candidate := range []string{"README.md", "readme.md", "OVERVIEW.md", "overview.md"} {
+		if st, err := fs.Stat(assetsFS, candidate); err == nil && st.Mode().IsRegular() {
+			return candidate
+		}
+	}
+	return ""
 }
 
 func sanitizeBundleFileRelPath(raw string) (string, error) {

@@ -183,16 +183,8 @@ func (g *GrantManager) Delete(ctx context.Context, workspaceRoot, pluginID strin
 	return nil
 }
 
-// Evaluate 依据 spec/0005 §6 与 design/0014 §7.1 的敏感权限 Default-Deny 与哈希锁定规则判定插件授权状态：
-//
-//   - 内置插件（"builtin"）：除非在 settings.json 中被禁用或显式撤销信任，否则默认信任并启用；
-//   - 全局插件（"global"）：
-//     - 彻底废止「无 grant 记录静默授予敏感权限」与「空 GrantedPermissions 静默全授」；
-//     - 无 grant 记录时仅放行非敏感基础权限，所有敏感业务权限保持 Default-Deny 并标记 PendingSensitivePermissions；
-//     - 已有 grant 记录时严格以 GrantedPermissions 与当前清单交集为准，升级新增的敏感权限绝不自动放行；
-//   - 工作区插件（"workspace"）：默认严格不可信（Default-Deny），必须存在与
-//     (workspaceRoot, pluginID, currentHash) 精确匹配的授权记录；若清单或入口变更哪怕 1 字节，
-//     将自动写回撤销授权、递增 grant_revision 并在结果中标记 HashMismatch=true。
+// Evaluate 依据 spec/0005 §6 与 design/0014 §7.1 的敏感权限 Default-Deny 与哈希锁定规则判定插件授权状态。
+// 内置插件无显式 grant 记录时默认按 defaultEnabled=true 评估；如需支持默认关闭的内置插件，请调用 [GrantManager.EvaluateWithOptions]。
 func (g *GrantManager) Evaluate(
 	ctx context.Context,
 	source string,
@@ -200,6 +192,25 @@ func (g *GrantManager) Evaluate(
 	manifest *Manifest,
 	currentHash string,
 	globallyDisabled []string,
+) TrustEvaluation {
+	return g.EvaluateWithOptions(ctx, source, workspaceRoot, manifest, currentHash, globallyDisabled, true)
+}
+
+// EvaluateWithOptions 依据 spec/0005 §6、design/0014 §7.1 与 design/0078 规则判定插件授权状态，
+// 其中 defaultEnabled 仅作用于尚无显式 grant 记录的官方内置（"builtin"）插件：
+//
+//   - 内置插件（"builtin"）：官方随包可信；无显式 grant 时返回 Trusted=true、Enabled=defaultEnabled，
+//     并预设清单权限（确保一键启用即完整可用，未启用时由 requireExecutable 拦截一切执行；详情页可随时收缩权限）；
+//   - 全局插件（"global"）：严格执行敏感权限 Default-Deny 与升级增量审阅；
+//   - 工作区插件（"workspace"）：默认严格不可信（Default-Deny）与哈希锁定。
+func (g *GrantManager) EvaluateWithOptions(
+	ctx context.Context,
+	source string,
+	workspaceRoot string,
+	manifest *Manifest,
+	currentHash string,
+	globallyDisabled []string,
+	defaultEnabled bool,
 ) TrustEvaluation {
 	if manifest == nil {
 		return TrustEvaluation{Trusted: false, Enabled: false, Reason: "missing manifest"}
@@ -277,7 +288,8 @@ func (g *GrantManager) Evaluate(
 		}
 	}
 
-	// 内置官方通道（verdor-*）：若无显式撤权记录，默认信任并放行。
+	// 内置官方通道（verdor-*）：无显式 grant 记录时始终可信，启用态由 defaultEnabled 决定，
+	// 并预设清单声明权限（未启用前由 requireExecutable 拦截，用户一键拨开开关即完整可用）。
 	if source == "builtin" {
 		if hasGrant {
 			if !grant.Trusted {
@@ -288,18 +300,25 @@ func (g *GrantManager) Evaluate(
 					Reason:        "plugin trust revoked by user",
 				}
 			}
+			granted := filterDeclaredPermissions(manifest.Permissions, grant.GrantedPermissions)
 			return TrustEvaluation{
-				Trusted:            true,
-				Enabled:            grant.Enabled,
-				GrantRevision:      grant.GrantRevision,
-				GrantedPermissions: filterDeclaredPermissions(manifest.Permissions, grant.GrantedPermissions),
+				Trusted:                     true,
+				Enabled:                     grant.Enabled,
+				GrantRevision:               grant.GrantRevision,
+				GrantedPermissions:          granted,
+				PendingSensitivePermissions: missingSensitivePermissions(manifest.Permissions, granted),
 			}
+		}
+		reason := ""
+		if !defaultEnabled {
+			reason = "built-in plugin is disabled by default; enable it in Market to activate"
 		}
 		return TrustEvaluation{
 			Trusted:            true,
-			Enabled:            true,
+			Enabled:            defaultEnabled,
 			GrantRevision:      maxUint64(g.CurrentRevision(ctx, "", manifest.ID), 1),
 			GrantedPermissions: append([]string(nil), manifest.Permissions...),
+			Reason:             reason,
 		}
 	}
 

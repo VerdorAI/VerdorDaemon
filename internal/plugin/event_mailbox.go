@@ -20,20 +20,20 @@ const (
 type pluginEventMailbox struct {
 	mu sync.Mutex
 
-	pluginID       string
-	workspaceRoot  string
-	auth           *PluginSessionAuth
-	domains        map[string]struct{}
-	watchSubID     string // 订阅 events:workspace 时宿主生成的 plugin-runtime:* 订阅 ID
-	nextCursor     uint64 // 该插件专属单调游标（与全局 notice_id 严格隔离）
-	lastDelivered  uint64
-	droppedCount   uint64
-	gapDetected    bool
-	gapReason      string
-	pending        []*pluginv1.PluginEventEnvelope
-	history        []*pluginv1.PluginEventEnvelope
-	notifyCh       chan struct{} // 长度 1 的唤醒通道，驱动非重入异步派发协程
-	closed         bool
+	pluginID      string
+	workspaceRoot string
+	auth          *PluginSessionAuth
+	domains       map[string]struct{}
+	watchSubIDs   map[string]string // projectID -> 订阅 events:workspace 时宿主生成的 plugin-runtime:* 订阅 ID
+	nextCursor    uint64            // 该插件专属单调游标（与全局 notice_id 严格隔离）
+	lastDelivered uint64
+	droppedCount  uint64
+	gapDetected   bool
+	gapReason     string
+	pending       []*pluginv1.PluginEventEnvelope
+	history       []*pluginv1.PluginEventEnvelope
+	notifyCh      chan struct{} // 长度 1 的唤醒通道，驱动非重入异步派发协程
+	closed        bool
 }
 
 func newPluginEventMailbox(pluginID, workspaceRoot string) *pluginEventMailbox {
@@ -41,6 +41,7 @@ func newPluginEventMailbox(pluginID, workspaceRoot string) *pluginEventMailbox {
 		pluginID:      pluginID,
 		workspaceRoot: workspaceRoot,
 		domains:       make(map[string]struct{}),
+		watchSubIDs:   make(map[string]string),
 		notifyCh:      make(chan struct{}, 1),
 	}
 }
@@ -184,31 +185,39 @@ func (m *pluginEventMailbox) stateSnapshot() (domains []string, lastDelivered ui
 	return domains, m.lastDelivered, uint32(len(m.pending)), m.recoveryLocked()
 }
 
-func (m *pluginEventMailbox) clearAndRevoke() (prevWatchSubID string) {
+func (m *pluginEventMailbox) clearAndRevoke() (prevWatchSubIDs []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	prevWatchSubID = m.watchSubID
-	m.watchSubID = ""
+	for _, id := range m.watchSubIDs {
+		if id != "" {
+			prevWatchSubIDs = append(prevWatchSubIDs, id)
+		}
+	}
+	m.watchSubIDs = make(map[string]string)
 	m.domains = make(map[string]struct{})
 	m.pending = nil
 	m.history = nil
 	m.gapDetected = false
 	m.gapReason = ""
-	return prevWatchSubID
+	return prevWatchSubIDs
 }
 
-func (m *pluginEventMailbox) close() (prevWatchSubID string) {
+func (m *pluginEventMailbox) close() (prevWatchSubIDs []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	m.closed = true
-	prevWatchSubID = m.watchSubID
-	m.watchSubID = ""
+	for _, id := range m.watchSubIDs {
+		if id != "" {
+			prevWatchSubIDs = append(prevWatchSubIDs, id)
+		}
+	}
+	m.watchSubIDs = make(map[string]string)
 	m.domains = make(map[string]struct{})
 	m.pending = nil
 	m.history = nil
-	return prevWatchSubID
+	return prevWatchSubIDs
 }
 
 func (m *pluginEventMailbox) earliestHistoryCursorLocked() uint64 {

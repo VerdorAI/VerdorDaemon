@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +25,7 @@ type discoveredPlugin struct {
 	manifest      *Manifest                          // 解析后的插件清单（校验失败时包含基础占位信息）
 	manifestHash  string                             // 清单与入口文件联合计算的 SHA-256 哈希
 	dir           string                             // 插件根目录路径（含 manifest.json 与 ui/）
+	assetsFS      fs.FS                              // 内置插件单二进制嵌入式资产文件系统（优先于 dir）
 	entrypoint    string                             // 已解析且受限在 dir 内的入口二进制/WASM 绝对路径
 	dataDir       string                             // 分配给该插件的数据持久化目录
 	source        string                             // 插件来源："global"、"workspace" 或 "builtin"
@@ -31,6 +33,7 @@ type discoveredPlugin struct {
 	trust         TrustEvaluation                    // 当前计算得到的信任、启用与授权权限评估结果
 	loadErr       string                             // 清单加载或入口校验失败时的错误说明
 	builtinServer pluginv1.VerdorPluginServiceServer // 内置插件直接绑定的内存服务实现
+	builtinEntry  *BuiltinPluginEntry                // 内置插件原始注册规格（用于启停钩子与默认启用策略）
 }
 
 func (b *Broker) pluginsSettings(ctx context.Context) (enabled bool, disabledIDs []string) {
@@ -81,16 +84,18 @@ func (b *Broker) discover(ctx context.Context, workspaceRoot string) (bool, []*d
 	// 1. 官方内部内置插件（verdor-* 保留通道）。
 	b.mu.RLock()
 	for id, entry := range b.builtins {
-		hash := "builtin:" + entry.Manifest.Version
-		trust := b.grants.Evaluate(ctx, "builtin", "", entry.Manifest, hash, disabledIDs)
+		hash := ComputeBuiltinManifestHash(entry.ManifestRaw, entry.Manifest.Version)
+		trust := b.grants.EvaluateWithOptions(ctx, "builtin", "", entry.Manifest, hash, disabledIDs, !entry.DefaultDisabled)
 		byKey["builtin:"+id] = &discoveredPlugin{
 			manifest:      entry.Manifest,
 			manifestHash:  hash,
 			dir:           entry.UIDir,
+			assetsFS:      entry.AssetsFS,
 			dataDir:       b.resolveDataDir(id),
 			source:        "builtin",
 			trust:         trust,
 			builtinServer: entry.Server,
+			builtinEntry:  entry,
 		}
 	}
 	b.mu.RUnlock()
@@ -318,6 +323,8 @@ func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1
 		rtKind = corev1.PluginRuntimeKind_PLUGIN_RUNTIME_KIND_MCP
 	case "assets":
 		rtKind = corev1.PluginRuntimeKind_PLUGIN_RUNTIME_KIND_ASSETS
+	case "builtin":
+		rtKind = corev1.PluginRuntimeKind_PLUGIN_RUNTIME_KIND_BUILTIN
 	}
 
 	info := &corev1.PluginInfo{
@@ -344,7 +351,9 @@ func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1
 		SupportsMention:             m.HasProvidedAbility(pluginsdk.AbilityContextMention),
 		SupportsCommitMessage:       m.HasProvidedAbility(pluginsdk.AbilityGitCommitMessage),
 	}
-	if dp.dir != "" && dp.source != "builtin" {
+	if dp.source == "builtin" && dp.assetsFS != nil {
+		info.ReadmeRelPath = findEmbeddedReadmeRelPath(dp.assetsFS)
+	} else if dp.dir != "" && dp.source != "builtin" {
 		var comps []importer.BundleComponent
 		var readmeRel string
 		if origin, oErr := importer.LoadImportOrigin(dp.dir); oErr == nil && origin != nil {

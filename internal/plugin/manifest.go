@@ -354,6 +354,39 @@ func (m *Manifest) HasPermission(perm string) bool {
 	return m != nil && slices.Contains(m.Permissions, perm)
 }
 
+// DeclaredSecretKeys 从 manifest.permissions 中提取全部已声明的 `secret:<key>` 键名（去重保序）。
+func (m *Manifest) DeclaredSecretKeys() []string {
+	if m == nil || len(m.Permissions) == 0 {
+		return nil
+	}
+	const prefix = "secret:"
+	out := make([]string, 0)
+	for _, perm := range m.Permissions {
+		trimmed := strings.TrimSpace(perm)
+		if !strings.HasPrefix(trimmed, prefix) {
+			continue
+		}
+		key := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+		if key == "" || slices.Contains(out, key) {
+			continue
+		}
+		out = append(out, key)
+	}
+	return out
+}
+
+// ComputeBuiltinManifestHash 基于内置插件嵌入的 manifest.json 原始字节与版本号计算稳定 SHA-256 哈希。
+func ComputeBuiltinManifestHash(manifestRaw []byte, version string) string {
+	if len(manifestRaw) == 0 {
+		return "builtin:" + strings.TrimSpace(version)
+	}
+	h := sha256.New()
+	h.Write(manifestRaw)
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(version)))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // LoadManifest 读取、解析、校验并计算 pluginDir 下 manifest.json 的防篡改摘要哈希。
 //
 // 严格禁止 manifest.json 为符号链接或非常规文件；allowReserved 为 true 时允许官方内置前缀。
@@ -421,8 +454,12 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 		}
 	case "assets":
 		// 纯静态 Skill / 提示词资产包（可选附带内联 mcpServers），无需 entrypoint 或 settings.json 单一绑定。
+	case "builtin":
+		if !allowReserved {
+			return errors.New("runtime.kind=\"builtin\" is reserved for official built-in plugins")
+		}
 	default:
-		return fmt.Errorf("unsupported runtime.kind %q (expected grpc, wasm, mcp, or assets)", m.Runtime.Kind)
+		return fmt.Errorf("unsupported runtime.kind %q (expected grpc, wasm, mcp, assets, or builtin)", m.Runtime.Kind)
 	}
 
 	if icon := strings.TrimSpace(m.Icon); icon != "" {

@@ -34,6 +34,12 @@ type PluginBundleFileServer interface {
 	ReadPluginBundleFile(ctx context.Context, req *corev1.ReadPluginBundleFileRequest) (*corev1.ReadPluginBundleFileResponse, error)
 }
 
+// PluginSecretsServer 抽象通用插件隔离凭据状态查询与写入向 [PluginServer] 暴露的可选 RPC（design/0078）。
+type PluginSecretsServer interface {
+	GetPluginSecretStatus(ctx context.Context, req *corev1.GetPluginSecretStatusRequest) (*corev1.GetPluginSecretStatusResponse, error)
+	SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecretsRequest) (*corev1.SetPluginSecretsResponse, error)
+}
+
 // PluginMarketServer 抽象插件多源市场引擎向 [PluginServer] 暴露的 8 个市场 RPC（design/0037）。
 type PluginMarketServer interface {
 	// ListMarketSources 返回已配置的市场源列表及运行态同步摘要。
@@ -370,4 +376,20 @@ func (s *PluginServer) SuggestPluginCommitMessage(ctx context.Context, req *core
 		return iv.SuggestPluginCommitMessage(ctx, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "plugin commit message service unavailable")
+}
+
+// GetPluginSecretStatus 返回指定插件声明的 secret:<key> 配置状态（永不返回明文）。
+func (s *PluginServer) GetPluginSecretStatus(ctx context.Context, req *corev1.GetPluginSecretStatusRequest) (*corev1.GetPluginSecretStatusResponse, error) {
+	if ss, ok := s.runtime.(PluginSecretsServer); ok && ss != nil {
+		return ss.GetPluginSecretStatus(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin secrets service unavailable")
+}
+
+// SetPluginSecrets 校验白名单后原子更新或删除插件隔离凭据，返回最新配置状态（永不返回明文）。
+func (s *PluginServer) SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecretsRequest) (*corev1.SetPluginSecretsResponse, error) {
+	if ss, ok := s.runtime.(PluginSecretsServer); ok && ss != nil {
+		return ss.SetPluginSecrets(ctx, req)
+	}
+	return nil, status.Error(codes.Unimplemented, "plugin secrets service unavailable")
 }

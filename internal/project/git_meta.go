@@ -275,6 +275,132 @@ func readRegularFileLimited(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
+// DetectGitRemoteIdentity 以零子进程开销读取本地仓库目录（兼容普通目录与 Worktree `.git` 文件）的
+// 主远端（优先 `origin`，回退首个 remote），返回脱敏规范化后的 `(remoteHost, remoteSlug)`（如 `"github.com"`, `"owner/repo"`）。
+// 严格剥离任何 URL 凭据（userinfo）、端口号、`.git` 后缀与本地 `file://`/文件系统路径。
+func DetectGitRemoteIdentity(rootDir string) (remoteHost, remoteSlug string) {
+	gitDir, commonDir, ok := resolveLocalGitDirsRaw(rootDir)
+	if !ok {
+		return "", ""
+	}
+	remoteURL := readGitPrimaryRemoteURL(commonDir)
+	if remoteURL == "" && commonDir != gitDir {
+		remoteURL = readGitPrimaryRemoteURL(gitDir)
+	}
+	return parseGitRemoteHostAndSlug(remoteURL)
+}
+
+func resolveLocalGitDirsRaw(rootDir string) (gitDir, commonDir string, ok bool) {
+	dotGit := filepath.Join(strings.TrimSpace(rootDir), ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return "", "", false
+	}
+	if info.IsDir() {
+		return dotGit, dotGit, true
+	}
+	if !info.Mode().IsRegular() {
+		return "", "", false
+	}
+	raw, err := readRegularFileLimited(dotGit, gitMetaMaxFileBytes)
+	if err != nil {
+		return "", "", false
+	}
+	line := strings.TrimSpace(string(raw))
+	const prefix = "gitdir:"
+	if !strings.HasPrefix(strings.ToLower(line), prefix) {
+		return "", "", false
+	}
+	target := strings.TrimSpace(line[len(prefix):])
+	if target == "" {
+		return "", "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Clean(filepath.Join(rootDir, target))
+	} else {
+		target = filepath.Clean(target)
+	}
+	st, sErr := os.Lstat(target)
+	if sErr != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return "", "", false
+	}
+	if resolvedTarget, rErr := filepath.EvalSymlinks(target); rErr != nil || filepath.Clean(resolvedTarget) != target {
+		// 仅允许规范路径与真实路径一致（排除祖先软链跳板），在 macOS /var -> /private/var 等系统符号链接下先对齐 rootDir 规范前缀再核验。
+		resolvedRoot, rootErr := filepath.EvalSymlinks(strings.TrimSpace(rootDir))
+		if rErr != nil || rootErr != nil || !strings.HasPrefix(filepath.Clean(resolvedTarget), filepath.Clean(resolvedRoot)) {
+			return "", "", false
+		}
+		target = filepath.Clean(resolvedTarget)
+	}
+	common := target
+	if commBytes, cErr := readRegularFileLimited(filepath.Join(target, "commondir"), gitMetaMaxFileBytes); cErr == nil {
+		if rel := strings.TrimSpace(string(commBytes)); rel != "" {
+			var cand string
+			if filepath.IsAbs(rel) {
+				cand = filepath.Clean(rel)
+			} else {
+				cand = filepath.Clean(filepath.Join(target, rel))
+			}
+			if cst, csErr := os.Lstat(cand); csErr == nil && cst.Mode()&os.ModeSymlink == 0 && cst.IsDir() {
+				if resolvedCand, rcErr := filepath.EvalSymlinks(cand); rcErr == nil {
+					common = filepath.Clean(resolvedCand)
+				}
+			}
+		}
+	}
+	return target, common, true
+}
+
+func parseGitRemoteHostAndSlug(raw string) (remoteHost, remoteSlug string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n?#\"'<>") {
+		return "", ""
+	}
+	var host, pathPart string
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", ""
+		}
+		scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+		if scheme != "http" && scheme != "https" && scheme != "ssh" && scheme != "git" {
+			return "", ""
+		}
+		host = strings.ToLower(strings.TrimSpace(u.Hostname()))
+		pathPart = strings.TrimPrefix(u.Path, "/")
+	} else if atIdx := strings.Index(raw, "@"); atIdx > 0 {
+		user := raw[:atIdx]
+		if strings.ContainsAny(user, `/\:`) {
+			return "", ""
+		}
+		rest := raw[atIdx+1:]
+		h, p, ok := strings.Cut(rest, ":")
+		if !ok {
+			return "", ""
+		}
+		host = strings.ToLower(strings.TrimSpace(h))
+		pathPart = strings.TrimPrefix(strings.TrimSpace(p), "/")
+	} else {
+		return "", ""
+	}
+	if host == "" || !gitHostSafePattern.MatchString(host) || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return "", ""
+	}
+	pathPart = strings.TrimSuffix(strings.TrimSuffix(pathPart, "/"), ".git")
+	segments := strings.Split(pathPart, "/")
+	if len(segments) < 2 {
+		return "", ""
+	}
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." || !gitSegmentSafePattern.MatchString(seg) {
+			return "", ""
+		}
+	}
+	owner := segments[0]
+	repo := segments[len(segments)-1]
+	return host, owner + "/" + repo
+}
+
 // detectRepoGitMeta 解析本地目录的 .git（兼容普通目录与 Worktree .git 文件），
 // 读取 HEAD 分支与 remote.origin.url（若无 origin 则回退首个 remote），零子进程开销。
 func (m *Manager) detectRepoGitMeta(rootDir string) *contracts.RepoGitMeta {
