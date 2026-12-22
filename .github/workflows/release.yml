@@ -312,6 +312,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: read
+      pull-requests: read
     steps:
       - name: Checkout full history for Kataribe
         uses: actions/checkout@v4
@@ -383,7 +385,7 @@ jobs:
           echo "Verified ${bin_count} release binaries with .sha256, .sig, and checksums.txt."
 
       - name: Publish Release with Kataribe
-        uses: bamboo-services/kataribe-action@v0.1.0-rc.3
+        uses: bamboo-services/kataribe-action@v0.1.0-rc.4
         with:
           llm_api_key: ${{ secrets.BAMBOO_LLM_API_KEY }}
           llm_base_url: ${{ vars.BAMBOO_LLM_BASE_URL }}
