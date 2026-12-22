@@ -11,6 +11,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/project"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -614,12 +615,26 @@ func (p *DaemonCorePool) DetachProjectMountWithCascade(
 	}
 
 	var targetMount *contracts.ProjectMountRecord
+	sameRepoActiveCount := 0
 	if prev, err := pm.GetProject(ctx, projectID); err == nil && prev != nil {
 		for _, m := range prev.Mounts {
 			if m != nil && m.MountID == mountID {
 				cp := *m
 				targetMount = &cp
 				break
+			}
+		}
+		if targetMount != nil {
+			targetRepoID := strings.TrimSpace(targetMount.RepoID)
+			targetOriginKey := project.NormalizePathKey(targetMount.OriginRootPath)
+			for _, m := range prev.Mounts {
+				if m == nil || m.Status == contracts.MountStatusDetached {
+					continue
+				}
+				if (targetRepoID != "" && strings.TrimSpace(m.RepoID) == targetRepoID) ||
+					(targetOriginKey != "" && project.NormalizePathKey(m.OriginRootPath) == targetOriginKey) {
+					sameRepoActiveCount++
+				}
 			}
 		}
 	}
@@ -629,8 +644,10 @@ func (p *DaemonCorePool) DetachProjectMountWithCascade(
 
 	// 解析目标仓库身份：若旧单仓父挂载 RepoID == ""，按规范化 OriginRootPath 从项目库补齐 RepoID，
 	// 未命中白名单时退化传 OriginRootPath，确保旧单仓父卸载 100% 触发级联撤权。
+	// 若父项目同时挂载了该仓库的多个工作树/主目录（sameRepoActiveCount > 1），卸载单个 mountID 后父项目仍持有该仓库授权，
+	// 仅精确摘除目标 mountID，避免误删同仓其他挂载及子会话授权。
 	cascadeRepoKey := ""
-	if targetMount != nil {
+	if targetMount != nil && sameRepoActiveCount <= 1 {
 		cascadeRepoKey = strings.TrimSpace(targetMount.RepoID)
 		if cascadeRepoKey == "" && strings.TrimSpace(targetMount.OriginRootPath) != "" {
 			if resolvedID := p.resolveRepoIDByOriginPath(ctx, pm, targetMount.OriginRootPath); resolvedID != "" {

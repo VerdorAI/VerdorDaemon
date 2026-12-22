@@ -880,6 +880,20 @@ func (w *testGitWorkspace) CreateWorktree(ctx context.Context, workspaceRoot, br
 	}, nil
 }
 
+func (w *testGitWorkspace) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePath string, force bool) error {
+	args := []string{"-C", workspaceRoot, "worktree", "remove"}
+	if force {
+		args = append(args, "--force")
+	}
+	args = append(args, worktreePath)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git worktree remove failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 

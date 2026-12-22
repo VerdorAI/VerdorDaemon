@@ -34,17 +34,38 @@ type ListRegisteredReposToolRequest struct {
 	Query string `json:"query,omitempty"` // 可选关键字过滤（按名称、描述或标签筛选）
 }
 
+// ProjectMountBatchItem 描述批量挂载请求中的单条仓库与可选工作树配置。
+type ProjectMountBatchItem struct {
+	RepoID             string `json:"repo_id"`                        // 必命中已登记项目库 registered_repos（或唯一 display_name）
+	MountAlias         string `json:"mount_alias,omitempty"`          // 可选挂载别名（<= 32 字符）
+	TargetWorktreePath string `json:"target_worktree_path,omitempty"` // 可选直接挂载已有 Worktree 的路径
+	CreateBranch       string `json:"create_branch,omitempty"`        // 可选：新建隔离 Git Worktree 并直接作为并行挂载加入
+	BaseRef            string `json:"base_ref,omitempty"`             // 可选：新建 Worktree 的基线引用
+
+	// 以下非白名单路径字段仅用于安全拦截：严禁借子项绕过 registered_repos 白名单。
+	ForbiddenPath          string `json:"path,omitempty"`
+	ForbiddenOriginPath    string `json:"origin_root_path,omitempty"`
+	ForbiddenWorkspaceRoot string `json:"workspace_root,omitempty"`
+	ForbiddenDirectory     string `json:"directory,omitempty"`
+}
+
 // ProjectMountToolRequest 描述 AI 调用 request_project_mount 时提交的结构化 JSON 入参。
 type ProjectMountToolRequest struct {
-	Action             string `json:"action"`                         // "attach" | "detach" | "switch_worktree"
-	RepoID             string `json:"repo_id,omitempty"`              // attach 时必填，必须命中已登记项目库 registered_repos
-	MountID            string `json:"mount_id,omitempty"`             // detach / switch_worktree 时必填
-	MountAlias         string `json:"mount_alias,omitempty"`          // 可选挂载别名（<= 32 字符）
-	TargetWorktreePath string `json:"target_worktree_path,omitempty"` // switch_worktree 切换至已有 Worktree 的路径
-	CreateBranch       string `json:"create_branch,omitempty"`        // switch_worktree 新建 Worktree 的分支名
-	BaseRef            string `json:"base_ref,omitempty"`             // switch_worktree 新建 Worktree 的基线引用
-	ResetToOrigin      bool   `json:"reset_to_origin,omitempty"`      // switch_worktree 是否回切至主仓 origin_root_path
-	Reason             string `json:"reason"`                         // AI 发起本次拓扑变更的原因说明（面向审批卡展示）
+	Action             string                  `json:"action"`                         // "attach" | "batch_attach" | "attach_workspace" | "detach" | "batch_detach" | "detach_workspace" | "switch_worktree"
+	RepoID             string                  `json:"repo_id,omitempty"`              // attach（或单挂载 detach）目标仓库 ID
+	MountID            string                  `json:"mount_id,omitempty"`             // detach / switch_worktree 目标挂载 ID
+	MountAlias         string                  `json:"mount_alias,omitempty"`          // 可选挂载别名（<= 32 字符）
+	TargetWorktreePath string                  `json:"target_worktree_path,omitempty"` // attach / switch_worktree 已有 Worktree 路径
+	CreateBranch       string                  `json:"create_branch,omitempty"`        // attach / batch_attach / attach_workspace / switch_worktree 新建 Worktree 分支名
+	BaseRef            string                  `json:"base_ref,omitempty"`             // 新建 Worktree 的基线引用
+	ResetToOrigin      bool                    `json:"reset_to_origin,omitempty"`      // switch_worktree 是否回切至主仓 origin_root_path
+	Items              []ProjectMountBatchItem `json:"items,omitempty"`                // batch_attach 详细条目列表（支持同仓主目录与多个并行工作树共存）
+	RepoIDs            []string                `json:"repo_ids,omitempty"`             // batch_attach / batch_detach 仓库 ID 简写列表
+	MountIDs           []string                `json:"mount_ids,omitempty"`            // batch_detach 精确挂载 ID 列表
+	WorkspaceID        string                  `json:"workspace_id,omitempty"`         // attach_workspace / detach_workspace 虚拟工作区预设 ID
+	WorkspaceName      string                  `json:"workspace_name,omitempty"`       // attach_workspace / detach_workspace 虚拟工作区名称（唯一消歧）
+	ClearAll           bool                    `json:"clear_all,omitempty"`            // detach_workspace 为 true 时清空当前虚拟项目全部挂载
+	Reason             string                  `json:"reason"`                         // AI 发起本次拓扑变更的原因说明（面向审批卡展示）
 
 	// 以下非白名单路径字段仅用于安全拦截：严禁 AI 通过原始磁盘路径绕过 registered_repos 白名单。
 	ForbiddenPath          string `json:"path,omitempty"`
@@ -66,7 +87,7 @@ func BuiltinProjectMountToolSpec() contracts.PluginToolSpec {
 		PluginID:         "verdor_builtin",
 		ToolName:         ToolNameRequestProjectMount,
 		QualifiedName:    ToolNameRequestProjectMount,
-		Description:      "Request user approval to attach a registered repository, detach an existing mount, or switch a mounted repository's Git worktree for the current virtual project. Call verdor_list_registered_repos first to discover valid repo_id values.",
+		Description:      "Request user approval to attach/batch_attach repositories (including creating parallel Git worktrees alongside main), attach_workspace by saved virtual workspace preset, detach/batch_detach mounts, detach_workspace (preset members or clear_all), or switch_worktree in the current virtual project. Call verdor_list_registered_repos first to discover repo_id, workspace_id, and current mount_id values.",
 		RequiresApproval: true,
 		InputSchemaJSON:  requestProjectMountSchemaJSON,
 	}
@@ -78,7 +99,7 @@ func BuiltinListRegisteredReposToolSpec() contracts.PluginToolSpec {
 		PluginID:         "verdor_builtin",
 		ToolName:         ToolNameListRegisteredRepos,
 		QualifiedName:    ToolNameListRegisteredRepos,
-		Description:      "List registered repositories in the Verdor project library (metadata only: repo_id, display_name, description, tags, and whether mounted in the current virtual project). Use the returned repo_id when calling request_project_mount.",
+		Description:      "List registered repositories, saved virtual workspace presets, and active mounts (with mount_id/worktree metadata) for the current virtual project without exposing host filesystem paths. Use returned repo_id, workspace_id, and mount_id values with request_project_mount.",
 		RequiresApproval: false,
 		InputSchemaJSON:  listRegisteredReposSchemaJSON,
 	}
@@ -113,20 +134,61 @@ func (p *DaemonCorePool) ExecuteListRegisteredReposTool(
 		}
 	}
 
+	type activeMountMeta struct {
+		MountID        string `json:"mount_id"`
+		RepoID         string `json:"repo_id,omitempty"`
+		MountAlias     string `json:"mount_alias"`
+		IsWorktree     bool   `json:"is_worktree"`
+		WorktreeBranch string `json:"worktree_branch,omitempty"`
+		Status         string `json:"status"`
+	}
+
 	mountedByRepoID := make(map[string]string)
+	mountsByRepoID := make(map[string][]activeMountMeta)
+	currentMounts := make([]activeMountMeta, 0)
 	if sessionRec, _, err := p.resolveSessionMountContext(ctx, sessionID); err == nil && sessionRec != nil && sessionRec.ProjectID != "" {
 		if proj, pErr := pm.GetProject(ctx, sessionRec.ProjectID); pErr == nil && proj != nil {
 			for _, m := range proj.Mounts {
-				if m != nil && m.Status != contracts.MountStatusDetached && m.RepoID != "" {
-					mountedByRepoID[m.RepoID] = m.MountAlias
+				if m == nil || m.Status == contracts.MountStatusDetached {
+					continue
+				}
+				meta := activeMountMeta{
+					MountID:        m.MountID,
+					RepoID:         m.RepoID,
+					MountAlias:     m.MountAlias,
+					IsWorktree:     m.IsWorktree,
+					WorktreeBranch: m.ActiveWorktreeBranch,
+					Status:         m.Status,
+				}
+				currentMounts = append(currentMounts, meta)
+				if m.RepoID != "" {
+					if _, exists := mountedByRepoID[m.RepoID]; !exists {
+						mountedByRepoID[m.RepoID] = m.MountAlias
+					}
+					mountsByRepoID[m.RepoID] = append(mountsByRepoID[m.RepoID], meta)
 				}
 			}
 		}
 	}
 
-	repos, err := pm.ListRegisteredRepos(ctx, strings.TrimSpace(req.Query))
+	allRepos, err := pm.ListRegisteredRepos(ctx, "")
 	if err != nil {
 		return "", mapDomainError(err)
+	}
+	registeredSet := make(map[string]bool, len(allRepos))
+	for _, r := range allRepos {
+		if r != nil {
+			registeredSet[r.RepoID] = true
+		}
+	}
+
+	query := strings.TrimSpace(req.Query)
+	repos := allRepos
+	if query != "" {
+		repos, err = pm.ListRegisteredRepos(ctx, query)
+		if err != nil {
+			return "", mapDomainError(err)
+		}
 	}
 	sorted := make([]*contracts.RegisteredRepoRecord, 0, len(repos))
 	for _, r := range repos {
@@ -142,22 +204,27 @@ func (p *DaemonCorePool) ExecuteListRegisteredReposTool(
 	})
 
 	type repoMetaItem struct {
-		RepoID      string   `json:"repo_id"`
-		DisplayName string   `json:"display_name"`
-		Description string   `json:"description,omitempty"`
-		Tags        []string `json:"tags,omitempty"`
-		Mounted     bool     `json:"mounted"`
-		MountAlias  string   `json:"mount_alias,omitempty"`
+		RepoID      string            `json:"repo_id"`
+		DisplayName string            `json:"display_name"`
+		Description string            `json:"description,omitempty"`
+		Tags        []string          `json:"tags,omitempty"`
+		Mounted     bool              `json:"mounted"`
+		MountAlias  string            `json:"mount_alias,omitempty"`
+		MountCount  int               `json:"mount_count,omitempty"`
+		Mounts      []activeMountMeta `json:"mounts,omitempty"`
 	}
 	items := make([]repoMetaItem, 0, len(sorted))
 	for _, r := range sorted {
 		alias, mounted := mountedByRepoID[r.RepoID]
+		repoMounts := mountsByRepoID[r.RepoID]
 		item := repoMetaItem{
 			RepoID:      r.RepoID,
 			DisplayName: r.DisplayName,
 			Description: strings.TrimSpace(r.Description),
 			Mounted:     mounted,
 			MountAlias:  alias,
+			MountCount:  len(repoMounts),
+			Mounts:      repoMounts,
 		}
 		if len(r.Tags) > 0 {
 			item.Tags = append([]string(nil), r.Tags...)
@@ -165,12 +232,66 @@ func (p *DaemonCorePool) ExecuteListRegisteredReposTool(
 		items = append(items, item)
 	}
 
+	type workspacePresetMeta struct {
+		WorkspaceID  string   `json:"workspace_id"`
+		Name         string   `json:"name"`
+		Description  string   `json:"description,omitempty"`
+		Revision     uint64   `json:"revision"`
+		RepoIDs      []string `json:"repo_ids"`
+		MemberCount  int      `json:"member_count"`
+		MountedCount int      `json:"mounted_count"`
+		MissingCount int      `json:"missing_count"`
+		AllMounted   bool     `json:"all_mounted"`
+	}
+	workspaces := make([]workspacePresetMeta, 0)
+	if presetMgr, ok := pm.(contracts.WorkspacePresetManager); ok {
+		if presets, wErr := presetMgr.ListWorkspacePresets(ctx); wErr == nil {
+			qLower := strings.ToLower(query)
+			for _, preset := range presets {
+				if preset == nil {
+					continue
+				}
+				if qLower != "" &&
+					!strings.Contains(strings.ToLower(preset.Name), qLower) &&
+					!strings.Contains(strings.ToLower(preset.Description), qLower) {
+					continue
+				}
+				mountedCnt := 0
+				missingCnt := 0
+				for _, rid := range preset.RepoIDs {
+					if !registeredSet[rid] {
+						missingCnt++
+						continue
+					}
+					if _, isMounted := mountedByRepoID[rid]; isMounted {
+						mountedCnt++
+					}
+				}
+				workspaces = append(workspaces, workspacePresetMeta{
+					WorkspaceID:  preset.WorkspaceID,
+					Name:         preset.Name,
+					Description:  strings.TrimSpace(preset.Description),
+					Revision:     preset.Revision,
+					RepoIDs:      append([]string(nil), preset.RepoIDs...),
+					MemberCount:  len(preset.RepoIDs),
+					MountedCount: mountedCnt,
+					MissingCount: missingCnt,
+					AllMounted:   len(preset.RepoIDs) > 0 && missingCnt == 0 && mountedCnt == len(preset.RepoIDs),
+				})
+			}
+		}
+	}
+
 	payload := struct {
-		Repos []repoMetaItem `json:"repos"`
-		Total int            `json:"total"`
+		Repos         []repoMetaItem        `json:"repos"`
+		Total         int                   `json:"total"`
+		CurrentMounts []activeMountMeta     `json:"current_mounts"`
+		Workspaces    []workspacePresetMeta `json:"workspaces"`
 	}{
-		Repos: items,
-		Total: len(items),
+		Repos:         items,
+		Total:         len(items),
+		CurrentMounts: currentMounts,
+		Workspaces:    workspaces,
 	}
 	outBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -216,7 +337,7 @@ func (p *DaemonCorePool) SubmitProjectMountApproval(
 		return nil, nil, status.Error(codes.FailedPrecondition, "session is not bound to a virtual project")
 	}
 
-	parsed, repo, targetMount, err := validateProjectMountToolInput(ctx, pm, projectID, inputJSON)
+	parsed, repo, targetMount, plan, err := validateProjectMountToolPlan(ctx, pm, projectID, inputJSON)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -238,36 +359,87 @@ func (p *DaemonCorePool) SubmitProjectMountApproval(
 		}
 		parentProjectID = parentRec.ProjectID
 		if arbiter := p.ScopeArbiter(); arbiter != nil {
-			evalDecision, evalErr := arbiter.EvaluateSubSessionMount(ctx, contracts.SubSessionMountEvalRequest{
-				ParentSessionID:     parentRec.SessionID,
-				ParentProjectID:     parentRec.ProjectID,
-				ParentWorkspaceRoot: parentRec.WorkspaceRoot,
-				SubSessionID:        sessionID,
-				SubProjectID:        projectID,
-				Action:              parsed.Action,
-				RepoID:              parsed.RepoID,
-				MountID:             parsed.MountID,
-				TargetWorktreePath:  parsed.TargetWorktreePath,
-				CreateBranch:        parsed.CreateBranch,
-				BaseRef:             parsed.BaseRef,
-				ResetToOrigin:       parsed.ResetToOrigin,
-			})
-			if evalErr != nil {
-				return nil, nil, mapDomainError(evalErr)
-			}
-			if evalDecision != nil {
-				if evalDecision.Kind == contracts.ScopeDecisionDenied {
-					reason := strings.TrimSpace(evalDecision.Reason)
-					if reason == "" {
-						reason = "mount request denied by scope arbiter"
+			switch parsed.Action {
+			case contracts.MountRevisionActionBatchAttach, contracts.MountRevisionActionAttachWorkspace:
+				for _, op := range plan.AttachOps {
+					evalDecision, evalErr := arbiter.EvaluateSubSessionMount(ctx, contracts.SubSessionMountEvalRequest{
+						ParentSessionID:     parentRec.SessionID,
+						ParentProjectID:     parentRec.ProjectID,
+						ParentWorkspaceRoot: parentRec.WorkspaceRoot,
+						SubSessionID:        sessionID,
+						SubProjectID:        projectID,
+						Action:              contracts.MountRevisionActionAttach,
+						RepoID:              op.Repo.RepoID,
+						TargetWorktreePath:  op.TargetWorktreePath,
+						CreateBranch:        op.CreateBranch,
+						BaseRef:             op.BaseRef,
+					})
+					if evalErr != nil {
+						return nil, nil, mapDomainError(evalErr)
 					}
-					return nil, nil, status.Errorf(codes.PermissionDenied, "%v: %s", os.ErrPermission, reason)
+					if evalDecision != nil && evalDecision.Kind == contracts.ScopeDecisionDenied {
+						reason := strings.TrimSpace(evalDecision.Reason)
+						if reason == "" {
+							reason = "mount request denied by scope arbiter"
+						}
+						return nil, nil, status.Errorf(codes.PermissionDenied, "%v: %s", os.ErrPermission, reason)
+					}
+					if evalDecision != nil && (evalDecision.ExpandsParentScope || evalDecision.Kind == contracts.ScopeDecisionNeedsApproval) {
+						expandsParentScope = true
+					}
 				}
-				expandsParentScope = evalDecision.ExpandsParentScope || evalDecision.Kind == contracts.ScopeDecisionNeedsApproval
-				syncProjectIDs = append([]string(nil), evalDecision.SyncProjectIDs...)
-				resolvedWorktreeBranch = strings.TrimSpace(evalDecision.ResolvedWorktreeBranch)
+			case contracts.MountRevisionActionBatchDetach, contracts.MountRevisionActionDetachWorkspace:
+				for _, m := range plan.DetachMounts {
+					evalDecision, evalErr := arbiter.EvaluateSubSessionMount(ctx, contracts.SubSessionMountEvalRequest{
+						ParentSessionID:     parentRec.SessionID,
+						ParentProjectID:     parentRec.ProjectID,
+						ParentWorkspaceRoot: parentRec.WorkspaceRoot,
+						SubSessionID:        sessionID,
+						SubProjectID:        projectID,
+						Action:              contracts.MountRevisionActionDetach,
+						MountID:             m.MountID,
+					})
+					if evalErr != nil {
+						return nil, nil, mapDomainError(evalErr)
+					}
+					if evalDecision != nil && evalDecision.Kind == contracts.ScopeDecisionDenied {
+						return nil, nil, status.Errorf(codes.PermissionDenied, "%v: %s", os.ErrPermission, strings.TrimSpace(evalDecision.Reason))
+					}
+				}
+			default:
+				evalDecision, evalErr := arbiter.EvaluateSubSessionMount(ctx, contracts.SubSessionMountEvalRequest{
+					ParentSessionID:     parentRec.SessionID,
+					ParentProjectID:     parentRec.ProjectID,
+					ParentWorkspaceRoot: parentRec.WorkspaceRoot,
+					SubSessionID:        sessionID,
+					SubProjectID:        projectID,
+					Action:              parsed.Action,
+					RepoID:              parsed.RepoID,
+					MountID:             parsed.MountID,
+					TargetWorktreePath:  parsed.TargetWorktreePath,
+					CreateBranch:        parsed.CreateBranch,
+					BaseRef:             parsed.BaseRef,
+					ResetToOrigin:       parsed.ResetToOrigin,
+				})
+				if evalErr != nil {
+					return nil, nil, mapDomainError(evalErr)
+				}
+				if evalDecision != nil {
+					if evalDecision.Kind == contracts.ScopeDecisionDenied {
+						reason := strings.TrimSpace(evalDecision.Reason)
+						if reason == "" {
+							reason = "mount request denied by scope arbiter"
+						}
+						return nil, nil, status.Errorf(codes.PermissionDenied, "%v: %s", os.ErrPermission, reason)
+					}
+					expandsParentScope = evalDecision.ExpandsParentScope || evalDecision.Kind == contracts.ScopeDecisionNeedsApproval
+					syncProjectIDs = append([]string(nil), evalDecision.SyncProjectIDs...)
+					resolvedWorktreeBranch = strings.TrimSpace(evalDecision.ResolvedWorktreeBranch)
+				}
 			}
-		} else if parsed.Action == contracts.MountRevisionActionAttach {
+		} else if parsed.Action == contracts.MountRevisionActionAttach ||
+			parsed.Action == contracts.MountRevisionActionBatchAttach ||
+			parsed.Action == contracts.MountRevisionActionAttachWorkspace {
 			expandsParentScope = true
 		}
 		if expandsParentScope && len(syncProjectIDs) == 0 {
@@ -286,6 +458,7 @@ func (p *DaemonCorePool) SubmitProjectMountApproval(
 		parsed,
 		repo,
 		targetMount,
+		plan,
 		isSubSession,
 		parentSessionID,
 		parentProjectID,
@@ -303,6 +476,7 @@ func (p *DaemonCorePool) registerProjectMountApproval(
 	parsed ProjectMountToolRequest,
 	repo *contracts.RegisteredRepoRecord,
 	targetMount *contracts.ProjectMountRecord,
+	plan *resolvedProjectMountPlan,
 	isSubSession bool,
 	parentSessionID string,
 	parentProjectID string,
@@ -318,8 +492,8 @@ func (p *DaemonCorePool) registerProjectMountApproval(
 	approvalID := "apr_" + uuid.NewString()
 	nowMs := time.Now().UnixMilli()
 
-	displayInputJSON := buildMountApprovalDisplayJSON(parsed, repo, targetMount)
-	summaryReason := buildMountApprovalSummary(parsed, repo, targetMount)
+	displayInputJSON := buildMountApprovalDisplayJSONWithPlan(parsed, repo, targetMount, plan)
+	summaryReason := buildMountApprovalSummaryWithPlan(parsed, repo, targetMount, plan)
 	if expandsParentScope {
 		summaryReason += " (approving will sync-attach this repository to both parent and subsession)"
 	}
@@ -361,6 +535,7 @@ func (p *DaemonCorePool) registerProjectMountApproval(
 		req:                    parsed,
 		repo:                   repo,
 		mount:                  targetMount,
+		plan:                   plan,
 		resultCh:               make(chan ProjectMountToolResult, 1),
 	}
 
@@ -472,9 +647,16 @@ func (p *DaemonCorePool) ExecuteProjectMountTool(
 
 	// SubSession 接入 ScopeArbiter 三段确定性策略（Denied / AutoAllow / NeedsApproval）。
 	if (sessionRec.ParentSessionID != "" || sessionRec.SubSessionDepth >= contracts.MaxSubSessionDepth) && p.ScopeArbiter() != nil {
-		parsed, repo, targetMount, valErr := validateProjectMountToolInput(ctx, pm, projectID, inputJSON)
+		parsed, repo, targetMount, plan, valErr := validateProjectMountToolPlan(ctx, pm, projectID, inputJSON)
 		if valErr != nil {
 			return "", valErr
+		}
+		if isBatchOrWorkspaceMountAction(parsed.Action) {
+			rec, resCh, regErr := p.SubmitProjectMountApproval(ctx, sessionID, toolCallID, inputJSON)
+			if regErr != nil {
+				return "", regErr
+			}
+			return p.waitProjectMountApprovalResult(ctx, sessionID, sessionRec.ParentSessionID, sessionRec.Title, true, rec.ApprovalID, resCh)
 		}
 		parentRec, pErr := p.getSessionRecord(ctx, sessionRec.ParentSessionID)
 		if pErr != nil {
@@ -532,6 +714,7 @@ func (p *DaemonCorePool) ExecuteProjectMountTool(
 					parsed,
 					repo,
 					targetMount,
+					plan,
 					true,
 					parentRec.SessionID,
 					parentRec.ProjectID,
@@ -562,6 +745,7 @@ func (p *DaemonCorePool) ExecuteProjectMountTool(
 				parsed,
 				repo,
 				targetMount,
+				plan,
 				true,
 				parentRec.SessionID,
 				parentRec.ProjectID,
@@ -634,9 +818,9 @@ func (p *DaemonCorePool) executeSubSessionAutoAllowMount(
 
 	switch parsed.Action {
 	case contracts.MountRevisionActionAttach:
-		// 遵守 incidents/0002 与父作用域并发一致性：优先经由 ScopeArbiter.AttachSubSessionMountInScope
+		// 遵守 incidents/0002 与父作用域并发一致性：无自定义工作树参数时优先经由 ScopeArbiter.AttachSubSessionMountInScope
 		// 在父作用域互斥锁临界区内原子复核并提交子挂载，彻底消除与父卸载竞态导致 Sub ⊄ Parent 的窗口。
-		if hasAtomicExec {
+		if hasAtomicExec && parsed.CreateBranch == "" && parsed.TargetWorktreePath == "" {
 			parentSessionID := ""
 			parentProjectID := ""
 			parentWSRoot := ""
@@ -671,14 +855,17 @@ func (p *DaemonCorePool) executeSubSessionAutoAllowMount(
 			break
 		}
 		attachIn := contracts.AttachProjectMountInput{
-			ProjectID:  projectID,
-			RepoID:     parsed.RepoID,
-			MountAlias: parsed.MountAlias,
+			ProjectID:    projectID,
+			RepoID:       parsed.RepoID,
+			MountAlias:   parsed.MountAlias,
+			WorktreePath: parsed.TargetWorktreePath,
+			CreateBranch: parsed.CreateBranch,
+			BaseRef:      parsed.BaseRef,
 		}
 		if attachIn.MountAlias == "" && decision != nil && decision.MountAlias != "" {
 			attachIn.MountAlias = decision.MountAlias
 		}
-		if parentRec != nil && parentRec.ProjectID != "" {
+		if attachIn.WorktreePath == "" && attachIn.CreateBranch == "" && parentRec != nil && parentRec.ProjectID != "" {
 			if pmMount, ok := p.activeMountsByRepo(ctx, pm, parentRec.ProjectID)[parsed.RepoID]; ok && pmMount != nil && pmMount.IsWorktree && pmMount.ActiveTargetPath != "" {
 				attachIn.WorktreePath = pmMount.ActiveTargetPath
 				attachIn.WorktreeBranch = pmMount.ActiveWorktreeBranch
@@ -820,14 +1007,47 @@ const requestProjectMountSchemaJSON = `{
   "type": "object",
   "required": ["action", "reason"],
   "properties": {
-    "action": { "type": "string", "enum": ["attach", "detach", "switch_worktree"] },
-    "repo_id": { "type": "string", "description": "Registered repository ID from the project library (required for attach; call verdor_list_registered_repos to discover available IDs)." },
-    "mount_id": { "type": "string", "description": "Target mount ID in the current virtual project (required for detach/switch_worktree)." },
+    "action": {
+      "type": "string",
+      "enum": ["attach", "batch_attach", "attach_workspace", "detach", "batch_detach", "detach_workspace", "switch_worktree"],
+      "description": "Mount operation. Use batch_attach / attach_workspace to mount multiple repos or parallel worktrees at once; use detach / batch_detach / detach_workspace to unmount mounts or clear the virtual workspace."
+    },
+    "repo_id": { "type": "string", "description": "Registered repository ID (or unique display_name) for single attach or uniquely-mounted detach." },
+    "mount_id": { "type": "string", "description": "Target mount ID in the current virtual project (for detach or switch_worktree; discover via verdor_list_registered_repos current_mounts)." },
     "mount_alias": { "type": "string", "description": "Optional mount alias (<= 32 chars)." },
-    "target_worktree_path": { "type": "string", "description": "Existing Git worktree path for switch_worktree." },
-    "create_branch": { "type": "string", "description": "New branch name to create worktree for switch_worktree." },
+    "target_worktree_path": { "type": "string", "description": "Existing Git worktree path belonging to the registered repo (for attach, batch_attach items, or switch_worktree)." },
+    "create_branch": { "type": "string", "description": "New branch name to create an isolated Git worktree and mount it directly alongside any existing main mount (for attach, batch_attach, attach_workspace, or switch_worktree)." },
     "base_ref": { "type": "string", "description": "Optional base ref when creating a new worktree." },
-    "reset_to_origin": { "type": "boolean", "description": "Switch mount back to origin_root_path." },
+    "reset_to_origin": { "type": "boolean", "description": "Switch mount back to origin_root_path (switch_worktree only)." },
+    "items": {
+      "type": "array",
+      "description": "Batch mount items for batch_attach. Supports mounting the main repo and multiple parallel worktrees of the same repo in one virtual project.",
+      "items": {
+        "type": "object",
+        "required": ["repo_id"],
+        "properties": {
+          "repo_id": { "type": "string" },
+          "mount_alias": { "type": "string" },
+          "target_worktree_path": { "type": "string" },
+          "create_branch": { "type": "string" },
+          "base_ref": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "repo_ids": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Shorthand list of registered repository IDs for batch_attach (optionally paired with top-level create_branch/base_ref) or batch_detach."
+    },
+    "mount_ids": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Explicit active mount_id list for batch_detach."
+    },
+    "workspace_id": { "type": "string", "description": "Saved virtual workspace preset ID for attach_workspace or detach_workspace." },
+    "workspace_name": { "type": "string", "description": "Optional saved virtual workspace preset name (disambiguated when unique) for attach_workspace or detach_workspace." },
+    "clear_all": { "type": "boolean", "description": "For detach_workspace: set true (without workspace_id/workspace_name) to detach all active mounts from the current virtual project." },
     "reason": { "type": "string", "description": "Clear reason shown to the user on the approval card." }
   },
   "additionalProperties": false
@@ -847,6 +1067,7 @@ type pendingProjectMountApproval struct {
 	req                    ProjectMountToolRequest
 	repo                   *contracts.RegisteredRepoRecord
 	mount                  *contracts.ProjectMountRecord
+	plan                   *resolvedProjectMountPlan
 	resultCh               chan ProjectMountToolResult
 }
 
@@ -897,133 +1118,6 @@ func (p *DaemonCorePool) restoreSubSessionRunningState(sessionID, parentSessionI
 	}
 }
 
-func validateProjectMountToolInput(
-	ctx context.Context,
-	pm contracts.ProjectManager,
-	projectID string,
-	inputJSON string,
-) (ProjectMountToolRequest, *contracts.RegisteredRepoRecord, *contracts.ProjectMountRecord, error) {
-	var req ProjectMountToolRequest
-	if err := json.Unmarshal([]byte(inputJSON), &req); err != nil {
-		return req, nil, nil, status.Errorf(codes.InvalidArgument, "invalid request_project_mount JSON: %v", err)
-	}
-
-	req.Action = strings.ToLower(strings.TrimSpace(req.Action))
-	req.RepoID = strings.TrimSpace(req.RepoID)
-	req.MountID = strings.TrimSpace(req.MountID)
-	req.MountAlias = strings.TrimSpace(req.MountAlias)
-	req.TargetWorktreePath = strings.TrimSpace(req.TargetWorktreePath)
-	req.CreateBranch = strings.TrimSpace(req.CreateBranch)
-	req.BaseRef = strings.TrimSpace(req.BaseRef)
-	req.Reason = strings.TrimSpace(req.Reason)
-
-	// 严格阻断 AI 传入未登记磁盘路径企图绕过项目库白名单。
-	if strings.TrimSpace(req.ForbiddenPath) != "" ||
-		strings.TrimSpace(req.ForbiddenOriginPath) != "" ||
-		strings.TrimSpace(req.ForbiddenWorkspaceRoot) != "" ||
-		strings.TrimSpace(req.ForbiddenDirectory) != "" {
-		return req, nil, nil, status.Errorf(codes.PermissionDenied, "%v: arbitrary unregistered filesystem paths are forbidden; use a registered repo_id", os.ErrPermission)
-	}
-
-	switch req.Action {
-	case contracts.MountRevisionActionAttach:
-		if req.RepoID == "" {
-			return req, nil, nil, status.Errorf(codes.PermissionDenied, "%v: repo_id is required and must exist in registered_repos; call %s to discover available repo_id values", os.ErrPermission, ToolNameListRegisteredRepos)
-		}
-		repos, err := pm.ListRegisteredRepos(ctx, "")
-		if err != nil {
-			return req, nil, nil, mapDomainError(err)
-		}
-		if len(repos) == 0 {
-			return req, nil, nil, status.Errorf(codes.PermissionDenied, "%v: repo_id %q is not in registered_repos (project library is currently empty; ask the user to register a repository first)", os.ErrPermission, req.RepoID)
-		}
-		var matched *contracts.RegisteredRepoRecord
-		var nameMatches []*contracts.RegisteredRepoRecord
-		for _, r := range repos {
-			if r == nil {
-				continue
-			}
-			if r.RepoID == req.RepoID {
-				cp := *r
-				matched = &cp
-				break
-			}
-			if strings.EqualFold(strings.TrimSpace(r.DisplayName), req.RepoID) {
-				cp := *r
-				nameMatches = append(nameMatches, &cp)
-			}
-		}
-		if matched == nil && len(nameMatches) == 1 {
-			// 仅当展示名在已登记项目库中严格唯一命中时消歧映射为规范 repo_id，仍严格遵守白名单与人工审批门禁。
-			matched = nameMatches[0]
-			req.RepoID = matched.RepoID
-		} else if matched == nil && len(nameMatches) > 1 {
-			ids := make([]string, 0, len(nameMatches))
-			for _, m := range nameMatches {
-				ids = append(ids, m.RepoID)
-			}
-			sort.Strings(ids)
-			return req, nil, nil, status.Errorf(
-				codes.PermissionDenied,
-				"%v: repo_id %q is not in registered_repos and matches multiple repositories by display_name (%s); call %s and specify an exact repo_id",
-				os.ErrPermission,
-				req.RepoID,
-				strings.Join(ids, ", "),
-				ToolNameListRegisteredRepos,
-			)
-		}
-		if matched == nil {
-			return req, nil, nil, status.Errorf(
-				codes.PermissionDenied,
-				"%v: repo_id %q is not in registered_repos; call %s to list available registered repositories",
-				os.ErrPermission,
-				req.RepoID,
-				ToolNameListRegisteredRepos,
-			)
-		}
-		return req, matched, nil, nil
-
-	case contracts.MountRevisionActionDetach:
-		if req.MountID == "" {
-			return req, nil, nil, status.Error(codes.InvalidArgument, "mount_id is required for detach")
-		}
-		mount, err := findActiveProjectMount(ctx, pm, projectID, req.MountID)
-		if err != nil {
-			return req, nil, nil, err
-		}
-		return req, nil, mount, nil
-
-	case contracts.MountRevisionActionSwitchWorktree:
-		if req.MountID == "" {
-			return req, nil, nil, status.Error(codes.InvalidArgument, "mount_id is required for switch_worktree")
-		}
-		modeCount := 0
-		if req.ResetToOrigin {
-			modeCount++
-		}
-		if req.TargetWorktreePath != "" {
-			modeCount++
-		}
-		if req.CreateBranch != "" {
-			modeCount++
-		}
-		if modeCount == 0 {
-			return req, nil, nil, status.Error(codes.InvalidArgument, "switch_worktree requires target_worktree_path, create_branch, or reset_to_origin=true")
-		}
-		if modeCount > 1 {
-			return req, nil, nil, status.Error(codes.InvalidArgument, "switch_worktree target_worktree_path, create_branch, and reset_to_origin are mutually exclusive")
-		}
-		mount, err := findActiveProjectMount(ctx, pm, projectID, req.MountID)
-		if err != nil {
-			return req, nil, nil, err
-		}
-		return req, nil, mount, nil
-
-	default:
-		return req, nil, nil, status.Errorf(codes.InvalidArgument, "unsupported request_project_mount action %q", req.Action)
-	}
-}
-
 func findActiveProjectMount(
 	ctx context.Context,
 	pm contracts.ProjectManager,
@@ -1043,96 +1137,6 @@ func findActiveProjectMount(
 		}
 	}
 	return nil, status.Errorf(codes.PermissionDenied, "%v: mount_id %q is not an active mount of project %q", os.ErrPermission, mountID, projectID)
-}
-
-func buildMountApprovalDisplayJSON(
-	req ProjectMountToolRequest,
-	repo *contracts.RegisteredRepoRecord,
-	mount *contracts.ProjectMountRecord,
-) string {
-	payload := map[string]any{
-		"action": req.Action,
-		"reason": req.Reason,
-	}
-	if req.RepoID != "" {
-		payload["repo_id"] = req.RepoID
-	}
-	if req.MountID != "" {
-		payload["mount_id"] = req.MountID
-	}
-	if req.MountAlias != "" {
-		payload["mount_alias"] = req.MountAlias
-	}
-	if req.TargetWorktreePath != "" {
-		payload["target_worktree_path"] = req.TargetWorktreePath
-	}
-	if req.CreateBranch != "" {
-		payload["create_branch"] = req.CreateBranch
-	}
-	if req.BaseRef != "" {
-		payload["base_ref"] = req.BaseRef
-	}
-	if req.ResetToOrigin {
-		payload["reset_to_origin"] = true
-	}
-	if repo != nil {
-		payload["display_name"] = repo.DisplayName
-		payload["origin_root_path"] = repo.OriginRootPath
-	}
-	if mount != nil {
-		payload["mount_alias"] = mount.MountAlias
-		payload["origin_root_path"] = mount.OriginRootPath
-		payload["active_target_path"] = mount.ActiveTargetPath
-		if mount.ActiveWorktreeBranch != "" {
-			payload["active_worktree_branch"] = mount.ActiveWorktreeBranch
-		}
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return "{}"
-	}
-	return string(raw)
-}
-
-func buildMountApprovalSummary(
-	req ProjectMountToolRequest,
-	repo *contracts.RegisteredRepoRecord,
-	mount *contracts.ProjectMountRecord,
-) string {
-	var base string
-	switch req.Action {
-	case contracts.MountRevisionActionAttach:
-		if repo != nil {
-			base = fmt.Sprintf("Attach repository %q (%s)", repo.DisplayName, repo.OriginRootPath)
-		} else {
-			base = fmt.Sprintf("Attach repository %q", req.RepoID)
-		}
-	case contracts.MountRevisionActionDetach:
-		if mount != nil {
-			base = fmt.Sprintf("Detach repository %q (%s)", mount.MountAlias, mount.OriginRootPath)
-		} else {
-			base = fmt.Sprintf("Detach mount %q", req.MountID)
-		}
-	case contracts.MountRevisionActionSwitchWorktree:
-		label := req.MountID
-		if mount != nil && mount.MountAlias != "" {
-			label = mount.MountAlias
-		}
-		switch {
-		case req.ResetToOrigin:
-			base = fmt.Sprintf("Switch mount %q back to main repository", label)
-		case req.CreateBranch != "":
-			base = fmt.Sprintf("Switch mount %q to new worktree branch %q", label, req.CreateBranch)
-		default:
-			base = fmt.Sprintf("Switch mount %q to worktree %q", label, req.TargetWorktreePath)
-		}
-	default:
-		base = fmt.Sprintf("Project mount action %q", req.Action)
-	}
-	if req.Reason != "" {
-		return base + ": " + req.Reason
-	}
-	return base
 }
 
 func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
@@ -1295,19 +1299,36 @@ func (p *DaemonCorePool) resolveProjectMountApprovalEntry(
 		return nil
 	}
 
+	if isBatchOrWorkspaceMountAction(pending.req.Action) {
+		outJSON, batchErr := p.executeApprovedBatchOrWorkspacePlan(ctx, pm, pending)
+		if pending.isSubSession && pending.parentSessionID != "" {
+			p.restoreSubSessionRunningState(pending.sessionID, pending.parentSessionID, pending.subTitle)
+		}
+		if batchErr != nil {
+			mapped := mapDomainError(batchErr)
+			pending.resultCh <- ProjectMountToolResult{Approved: true, Err: mapped}
+			return mapped
+		}
+		pending.resultCh <- ProjectMountToolResult{Approved: true, Output: outJSON}
+		return nil
+	}
+
 	var (
-		details *contracts.ProjectDetails
-		mount   *contracts.ProjectMountRecord
-		execErr error
+		details          *contracts.ProjectDetails
+		mount            *contracts.ProjectMountRecord
+		execErr          error
 		alreadyBroadcast bool
 	)
 	switch pending.req.Action {
 	case contracts.MountRevisionActionAttach:
-		// attach 动作严格只挂载经用户审批确认的已登记仓库主目录，禁止借 TargetWorktreePath 偷换目录。
+		// 支持挂入已登记主仓、经归属核验的已有 Worktree 或新建受控隔离 Worktree（可与同仓主目录并存）。
 		details, mount, execErr = pm.AttachProjectMount(ctx, contracts.AttachProjectMountInput{
-			ProjectID:  pending.projectID,
-			RepoID:     pending.req.RepoID,
-			MountAlias: pending.req.MountAlias,
+			ProjectID:    pending.projectID,
+			RepoID:       pending.req.RepoID,
+			MountAlias:   pending.req.MountAlias,
+			WorktreePath: pending.req.TargetWorktreePath,
+			CreateBranch: pending.req.CreateBranch,
+			BaseRef:      pending.req.BaseRef,
 		})
 	case contracts.MountRevisionActionDetach:
 		if !pending.isSubSession {

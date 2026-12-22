@@ -20,9 +20,13 @@ const (
 	MountStatusMissing  = "missing"  // 原始物理目录缺失（悬空告警）
 	MountStatusDetached = "detached" // 已从虚拟项目卸载（仅保留历史审计）
 
-	MountRevisionActionAttach         = "attach"          // 挂载仓库
-	MountRevisionActionSwitchWorktree = "switch_worktree" // 原子热切 Worktree 或回切主仓
-	MountRevisionActionDetach         = "detach"          // 卸载挂载
+	MountRevisionActionAttach          = "attach"           // 挂载仓库（主仓、已有 Worktree 或直接新建 Worktree）
+	MountRevisionActionBatchAttach     = "batch_attach"     // 批量挂载仓库或批量创建 Worktree 并直接挂入
+	MountRevisionActionAttachWorkspace = "attach_workspace" // 按虚拟工作区预设整组挂入（支持可选统一分支 Worktree）
+	MountRevisionActionSwitchWorktree  = "switch_worktree"  // 原子热切 Worktree 或回切主仓
+	MountRevisionActionDetach          = "detach"           // 卸载单个挂载
+	MountRevisionActionBatchDetach     = "batch_detach"     // 批量卸载指定挂载或仓库
+	MountRevisionActionDetachWorkspace = "detach_workspace" // 按虚拟工作区预设卸载成员挂载或清空当前虚拟项目全部挂载
 
 	MaxMountAliasRunes = 32 // 投影子目录挂载别名最大字符数
 	ProjectHashLength  = 16 // 虚拟项目短哈希长度（对应 p/<hash>/）
@@ -291,8 +295,10 @@ type AttachProjectMountInput struct {
 	ProjectID      string // 目标虚拟项目 ID
 	RepoID         string // 来源项目库 ID（必命中 registered_repos）
 	MountAlias     string // 可选挂载别名（<= 32 字符，为空时自动生成并消重）
-	WorktreePath   string // 可选直接挂载的 Git Worktree 路径
-	WorktreeBranch string // 可选 Worktree 分支名
+	WorktreePath   string // 可选直接挂载的已有 Git Worktree 路径（与 CreateBranch 互斥）
+	WorktreeBranch string // 可选已有 Worktree 分支名
+	CreateBranch   string // 可选：非空时先基于 BaseRef 创建受控隔离 Git Worktree 再直接作为并行挂载加入（与 WorktreePath 互斥）
+	BaseRef        string // 可选：创建新 Worktree 时的基线引用
 }
 
 // SwitchMountWorktreeInput 封装对已挂载仓库执行原子 Worktree 热切换的请求参数。
