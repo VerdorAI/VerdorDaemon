@@ -234,3 +234,34 @@ func extractBundleTestMessageText(msgs []bamboo.BambooMessage) string {
 	}
 	return b.String()
 }
+
+func TestPostTurnBundle_NextActionsPromptEnforcesIndependentChoicesAndCleansLabels(t *testing.T) {
+	zhPrompt := buildPostTurnSystemPromptForLocale("zh-CN", PostTurnMask{NextActions: true})
+	for _, want := range []string{"独立快捷指令", "严禁把同一线性流程拆成", "第 1 条为当前语境下最推荐的主线下一步", "发散可选项"} {
+		if !strings.Contains(zhPrompt, want) {
+			t.Fatalf("zh next_actions prompt missing %q: %s", want, zhPrompt)
+		}
+	}
+
+	enPrompt := buildPostTurnSystemPromptForLocale("en-US", PostTurnMask{NextActions: true})
+	for _, want := range []string{"independent, clickable English prompts", "Never split a single linear workflow", "top recommended next step", "exploratory alternatives"} {
+		if !strings.Contains(enPrompt, want) {
+			t.Fatalf("en next_actions prompt missing %q: %s", want, enPrompt)
+		}
+	}
+
+	raw := `{"next_actions":["1. 推荐：先跑一轮全量单测验证改动","【推荐】检查接口异常边界处理","Recommended: 补充变更说明到文档"]}`
+	res, err := parsePostTurnBundle(raw, PostTurnMask{NextActions: true}, nil)
+	if err != nil {
+		t.Fatalf("parsePostTurnBundle failed: %v", err)
+	}
+	want := []string{"先跑一轮全量单测验证改动", "检查接口异常边界处理", "补充变更说明到文档"}
+	if len(res.NextActions) != len(want) {
+		t.Fatalf("unexpected next_actions length: got %v want %v", res.NextActions, want)
+	}
+	for i := range want {
+		if res.NextActions[i] != want[i] {
+			t.Fatalf("next_actions[%d] = %q, want %q", i, res.NextActions[i], want[i])
+		}
+	}
+}

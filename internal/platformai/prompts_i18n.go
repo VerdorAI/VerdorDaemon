@@ -198,7 +198,7 @@ func buildPostTurnSystemPromptForLocale(locale string, mask PostTurnMask) string
 		}
 		if mask.NextActions {
 			rules = append(rules,
-				"2. next_actions（下一步推荐）：站在用户视角使用简体中文生成 2 至 3 条可直接点击发送给助手的简短自然指令（如继续验证、补测试、细化某一步等），每条不超过 32 字，禁止编号前缀或引号；确无自然后续可填 []。")
+				"2. next_actions（下一步快捷选项）：站在用户视角使用简体中文生成 3 条（确无足够方向时 2 条）供用户单选其一、点击即可直接发送给助手的独立快捷指令，严禁把同一线性流程拆成有先后顺序的串联步骤或分段句子。其中：第 1 条为当前语境下最推荐的主线下一步；第 2、3 条为与当前任务强关联、但分别指向不同方向的发散可选项（如排查隐患/边界、补充验证或文档、探索替代方案、处理关联收尾等），三条必须彼此独立、互不依赖。每条不超过 32 字，禁止编号、引号或「推荐：」等前缀标签；确无自然后续再填 []。")
 			schemaFields = append(schemaFields, `"next_actions":[]`)
 		}
 		if mask.AutoTag {
@@ -226,7 +226,7 @@ func buildPostTurnSystemPromptForLocale(locale string, mask PostTurnMask) string
 	}
 	if mask.NextActions {
 		rules = append(rules,
-			`2. next_actions (suggested follow-ups): From the user's perspective, write 2 to 3 concise, natural English prompts that the user can click to send directly to the assistant (e.g., verify changes, add tests, refine a step). Keep each under 72 characters (hard limit 96) with no numbering prefixes or quotes; use [] if there is no natural follow-up.`)
+			`2. next_actions (quick follow-up choices): From the user's perspective, write 3 (or 2 if fewer apply) independent, clickable English prompts that the user can pick one from to send directly to the assistant. Never split a single linear workflow into sequential steps or chained sentences. Structure them as: item 1 is the top recommended next step on the main track; items 2 and 3 are distinct, related exploratory alternatives branching in different directions (e.g., checking edge cases/risks, adding tests or docs, exploring an alternative approach, or handling a related follow-up), each self-contained and mutually independent. Keep each under 72 characters (hard limit 96) with no numbering, quotes, or prefix labels like "Recommended:"; use [] only if there is no natural follow-up.`)
 		schemaFields = append(schemaFields, `"next_actions":[]`)
 	}
 	if mask.AutoTag {

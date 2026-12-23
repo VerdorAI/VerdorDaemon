@@ -501,6 +501,18 @@ func cleanSuggestedActionText(raw string) string {
 			break
 		}
 	}
+	s = strings.TrimSpace(strings.Trim(s, `"'「」『』`))
+	// 去除模型偶发附带的「推荐：」/「Recommended:」等标签前缀，确保点击即发送自然指令。
+	lower := strings.ToLower(s)
+	for _, labelPrefix := range []string{
+		"推荐：", "推荐:", "首选：", "首选:", "【推荐】", "[推荐]", "可选：", "可选:",
+		"recommended:", "recommended：", "[recommended]", "optional:", "optional：",
+	} {
+		if strings.HasPrefix(lower, labelPrefix) {
+			s = strings.TrimSpace(s[len(labelPrefix):])
+			break
+		}
+	}
 	s = strings.Trim(s, `"'「」『』`)
 	return strings.TrimSpace(s)
 }
