@@ -119,6 +119,20 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 		return
 	}
+	// 后台异步任务与只读日志/时间线事件严格置于 TurnID / boundary.segment 过滤守卫之前，
+	// 确保跨回合到达的后台输出与终态绝不被迟到回合守卫丢弃（design/0081）。
+	if ev.Kind == contracts.CanonicalEventBackgroundTaskUpdated {
+		a.handleObservedBackgroundTaskUpdated(ev)
+		return
+	}
+	if ev.Kind == contracts.CanonicalEventBackgroundTaskLogChunk {
+		a.handleObservedBackgroundTaskLogChunk(ev)
+		return
+	}
+	if ev.Kind == contracts.CanonicalEventBackgroundTaskEvent {
+		a.handleObservedBackgroundTaskEvent(ev)
+		return
+	}
 	a.touchActivity()
 
 	ctx, cancel := a.contextWithStop(defaultControlRPCTimeout)

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
@@ -54,6 +55,19 @@ func (a *SessionActor) WatchSession(afterSeq uint64, stream corev1.SessionServic
 		case <-a.doneCh:
 		}
 	}()
+
+	// 0.5 BUG 0108: 在 WatchSession 协程（loop() 之外）水合 session_tasks，
+	// 严禁在 SessionActor.loop() 内做同步 SQLite / Automation 查询。
+	if a.bgSink != nil && res.attached != nil {
+		if tasks, listErr := a.bgSink.ListSessionTasks(ctx, a.sessionID, true, true); listErr == nil {
+			res.attached.SessionTasks = calibrateSessionTasks(tasks, res.sessionWritable)
+		} else {
+			slog.Warn("hydrate session_tasks in WatchSession failed",
+				"session_id", a.sessionID,
+				"error", listErr,
+			)
+		}
+	}
 
 	// 1. 附着后始终首先下发 WatchAttachedEvent 握手事件。
 	if err := stream.Send(&corev1.SessionServerFrame{
@@ -321,5 +335,6 @@ func (a *SessionActor) handleAttach(req attachRequest) attachResult {
 		storeReplayAfterSeq:  req.afterSeq,
 		storeReplayLatestSeq: latestSeq,
 		storeReplayEarliest:  earliestInRing,
+		sessionWritable:      a.isSessionWritableForAgentStop(),
 	}
 }

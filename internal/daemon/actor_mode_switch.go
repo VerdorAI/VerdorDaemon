@@ -256,6 +256,9 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 	oldToken := a.activeMCPToken
 	a.setHarness(nil)
 	a.activeMCPToken = ""
+	if oldHarness != nil {
+		a.scheduleReconcileHarnessClosed("harness_closed", true)
+	}
 	a.closeHarnessAsync(oldHarness, oldToken)
 
 	recSnapshot := a.session
@@ -285,6 +288,9 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 
 	a.setHarness(newHarness)
 	a.activeMCPToken = newToken
+	if newToken != "" {
+		registerSinkSessionSecret(a.bgSink, a.sessionID, newToken)
+	}
 	a.drainingTurnID = ""
 	a.touchActivity()
 	slog.Info("harness reopened in place",

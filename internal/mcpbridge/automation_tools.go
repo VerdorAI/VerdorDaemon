@@ -301,7 +301,10 @@ func (p *AutomationToolProvider) handleCreateAutomation(ctx context.Context, ses
 		return denied, authErr
 	}
 
-	resp, err := p.svc.CreateAutomation(ctx, &corev1.CreateAutomationRequest{Input: input})
+	resp, err := p.svc.CreateAutomation(
+		contracts.WithAutomationCreatorSessionID(ctx, sessionID),
+		&corev1.CreateAutomationRequest{Input: input},
+	)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}

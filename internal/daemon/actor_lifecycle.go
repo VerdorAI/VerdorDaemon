@@ -588,6 +588,9 @@ func (a *SessionActor) handleAttachHarness(req attachHarnessReq) {
 	}
 	a.setHarness(req.harness)
 	a.activeMCPToken = req.mcpToken
+	if req.mcpToken != "" {
+		registerSinkSessionSecret(a.bgSink, a.sessionID, req.mcpToken)
+	}
 	a.touchActivity()
 
 	metaDirty := false
@@ -706,6 +709,9 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 		return false
 	}
 	if !req.forceLRU {
+		if a.hasLiveExternalTasks() {
+			return false
+		}
 		if req.idleTTL <= 0 {
 			return false
 		}
@@ -720,6 +726,7 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 	a.harnessGen++
 	a.activeMCPToken = ""
 	a.pauseDeliveries()
+	a.scheduleReconcileHarnessClosed("harness_closed", true)
 
 	done := make(chan struct{})
 	var releasePoolBarrier func()
@@ -742,6 +749,8 @@ func (a *SessionActor) handleHibernateIfIdle(req hibernateReq) bool {
 		cancel()
 		if a.onHibernateCleanup != nil && tok != "" {
 			a.onHibernateCleanup(a.sessionID, tok)
+		} else if tok != "" {
+			unregisterSinkSessionSecret(a.bgSink, a.sessionID, tok)
 		}
 	}(oldHarness, oldToken, done, releasePoolBarrier)
 
@@ -796,6 +805,9 @@ func (a *SessionActor) handleTryMarkEvicting(req evictActorReq) bool {
 	if a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.workspaceSyncTimer != nil || a.continuationOp != nil {
 		return false
 	}
+	if a.hasLiveExternalTasks() {
+		return false
+	}
 	if req.idleActorTTL > 0 {
 		idleMs := time.Now().UnixMilli() - a.lastActivityUnixMs.Load()
 		if idleMs < req.idleActorTTL.Milliseconds() {
@@ -823,8 +835,11 @@ func (a *SessionActor) handleSessionDetached() {
 	a.harnessGen++
 	a.setHarness(nil)
 	a.activeMCPToken = ""
+	a.scheduleReconcileHarnessClosed("harness_closed", true)
 	if a.onHibernateCleanup != nil && oldToken != "" {
 		go a.onHibernateCleanup(a.sessionID, oldToken)
+	} else if oldToken != "" {
+		unregisterSinkSessionSecret(a.bgSink, a.sessionID, oldToken)
 	}
 }
 

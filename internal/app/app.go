@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -320,6 +321,19 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 				return fmt.Errorf("app: recover interrupted deliveries: %w", err)
 			}
 		}
+		// 同样严格限制在持有常驻排他 HostLock 且非 --ephemeral 时收敛上代遗留活跃后台任务（design/0081）。
+		if bgRepo, ok := r.deps.Store.(contracts.BackgroundTaskRepository); ok && bgRepo != nil {
+			reconciled, recErr := bgRepo.ReconcileStaleTasksOnStartup(ctx, r.daemonEpoch)
+			if recErr != nil {
+				return fmt.Errorf("app: reconcile stale background tasks: %w", recErr)
+			}
+			if reconciled > 0 {
+				slog.Info("reconciled stale background tasks on startup",
+					"daemon_epoch", r.daemonEpoch,
+					"reconciled_count", reconciled,
+				)
+			}
+		}
 	}
 
 	ident, err := r.deps.Config.Identity(ctx)
@@ -627,6 +641,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		RollbackFactory:       harness.NewRollbackCoordinatorFactory(),
 		ExternalPurgeWorker:   purgeWorker,
 		Background:            bg,
+		BackgroundSink:        bg,
 		NoticeBus:             r.noticeBus,
 		CallbackBus:           r.callbackBus,
 		DaemonEpoch:           r.daemonEpoch,
@@ -642,6 +657,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			}
 		}
 		reg.SetAuthTerminalRunner(bg)
+		reg.SetManagedTerminalRunner(bg)
 		reg.SetAuthProvider(external.NewACPAuthCoordinator(external.ACPAuthCoordinatorOptions{
 			Registry:     reg,
 			Config:       r.deps.Config,
@@ -767,6 +783,60 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			r.corePool.SetAutomationObserver(autoSvc)
 		}
 	}
+
+	// 2.5 装配 BackgroundManager 运行时持久化、滚存日志库、路径还原脱敏器、自动化投影与全局通知总线（design/0081）。
+	// 统一经 SetRuntimeDeps 一次性注入，彻底补齐 cli_commands.go 预建 bg 缺失 NoticePublisher 等依赖的问题。
+	var taskLogStore *background.TaskLogStore
+	if r.deps.Ephemeral {
+		tmpLogBase, tmpErr := os.MkdirTemp("", "verdor-ephemeral-tasklogs-*")
+		if tmpErr != nil {
+			slog.Warn("app: create ephemeral task log dir failed", "error", tmpErr)
+		} else {
+			_ = os.Chmod(tmpLogBase, 0o700)
+			defer func() { _ = os.RemoveAll(tmpLogBase) }()
+			if ls, lsErr := background.NewTaskLogStore(background.TaskLogStoreOptions{BaseDir: tmpLogBase}); lsErr != nil {
+				slog.Warn("app: init ephemeral task log store failed", "error", lsErr)
+			} else {
+				taskLogStore = ls
+			}
+		}
+	} else {
+		logBaseDir := strings.TrimSpace(paths.HostDir)
+		if logBaseDir == "" {
+			logBaseDir = strings.TrimSpace(paths.StateDir)
+		}
+		if logBaseDir != "" {
+			if ls, lsErr := background.NewTaskLogStore(background.TaskLogStoreOptions{BaseDir: logBaseDir}); lsErr != nil {
+				slog.Warn("app: init task log store failed", "base_dir", logBaseDir, "error", lsErr)
+			} else {
+				taskLogStore = ls
+			}
+		}
+	}
+	var bgRepo contracts.BackgroundTaskRepository
+	if repo, ok := r.deps.Store.(contracts.BackgroundTaskRepository); ok && repo != nil {
+		bgRepo = repo
+	}
+	var autoProjector contracts.SessionAutomationProjector
+	if r.automationSvc != nil {
+		autoProjector = r.automationSvc.SessionProjector()
+	} else if autoRepo, ok := r.deps.Store.(contracts.AutomationRepository); ok && autoRepo != nil {
+		autoProjector = automation.NewSessionProjector(autoRepo)
+	}
+	r.background.SetRuntimeDeps(background.RuntimeDeps{
+		Repo:     bgRepo,
+		LogStore: taskLogStore,
+		Sanitizer: func(sessionID, raw string) string {
+			if r.corePool == nil || raw == "" {
+				return raw
+			}
+			return r.corePool.SanitizeSessionLogText(sessionID, raw)
+		},
+		AutoProjector:   autoProjector,
+		NoticePublisher: r.noticeBus,
+		DaemonEpoch:     r.daemonEpoch,
+	})
+
 	defer func() {
 		computerHub.RevokeAll(context.Background(), "daemon_shutdown")
 		browserHub.RevokeAll(context.Background(), "daemon_shutdown")
@@ -1469,11 +1539,18 @@ func NewDefaultHarnessProvider(
 	if cfg != nil {
 		daemonDir = cfg.Paths().DaemonDir
 	}
+	var authTerm contracts.AuthTerminalRunner
+	var managedTerm contracts.ManagedTerminalRunner
+	if bg != nil {
+		authTerm = bg
+		managedTerm = bg
+	}
 	reg := harness.NewRegistry(
 		harness.DriverDeps{
-			Config:       cfg,
-			Supervisor:   sup,
-			AuthTerminal: bg,
+			Config:          cfg,
+			Supervisor:      sup,
+			AuthTerminal:    authTerm,
+			ManagedTerminal: managedTerm,
 		},
 		bamboo.NewDriver(cfg),
 		external.NewAntigravityDriverWithDir(daemonDir),
@@ -1496,7 +1573,7 @@ func NewDefaultHarnessProvider(
 		Registry:     reg,
 		Config:       cfg,
 		Supervisor:   sup,
-		AuthTerminal: bg,
+		AuthTerminal: authTerm,
 	}))
 	reg.SetInstallerProvider(external.NewACPManagedInstaller(external.ACPManagedInstallerOptions{
 		Registry:  reg,

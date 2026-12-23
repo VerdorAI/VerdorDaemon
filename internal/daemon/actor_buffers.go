@@ -205,6 +205,7 @@ type attachResult struct {
 	storeReplayAfterSeq  uint64                       // 需从 SQLite 重放的起始序号（不含）
 	storeReplayLatestSeq uint64                       // 附着瞬间会话最新序号快照
 	storeReplayEarliest  uint64                       // 内存环形缓冲最早序号快照（兜底 gap 提示）
+	sessionWritable      bool                         // 附着瞬间会话是否可写（用于 WatchSession 协程校准 session_tasks.CanRequestAgentStop）
 	err                  error                        // 重放查询过程中的非预期错误
 }
 

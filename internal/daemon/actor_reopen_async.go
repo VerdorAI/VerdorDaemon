@@ -76,6 +76,8 @@ func (a *SessionActor) closeHarnessAsync(old contracts.HarnessSession, oldToken 
 		}
 		if a.onHibernateCleanup != nil && oldToken != "" {
 			a.onHibernateCleanup(a.sessionID, oldToken)
+		} else if oldToken != "" {
+			unregisterSinkSessionSecret(a.bgSink, a.sessionID, oldToken)
 		}
 	}()
 }
@@ -125,6 +127,9 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 	oldToken := a.activeMCPToken
 	a.setHarness(nil)
 	a.activeMCPToken = ""
+	if oldHarness != nil {
+		a.scheduleReconcileHarnessClosed("harness_closed", true)
+	}
 	a.publishRuntimeStateChanged()
 
 	recSnapshot := a.session
@@ -155,6 +160,8 @@ func (a *SessionActor) startAsyncReopen(spec reopenHarnessSpec) {
 		}
 		if a.onHibernateCleanup != nil && oldToken != "" {
 			a.onHibernateCleanup(a.sessionID, oldToken)
+		} else if oldToken != "" {
+			unregisterSinkSessionSecret(a.bgSink, a.sessionID, oldToken)
 		}
 
 		reopenCtx, reopenCancel := a.contextWithStop(defaultReopenHarnessTimeout)
@@ -222,6 +229,9 @@ func (a *SessionActor) handleReopenHarnessResult(res reopenHarnessResult) {
 
 	a.setHarness(res.harness)
 	a.activeMCPToken = res.mcpToken
+	if res.mcpToken != "" {
+		registerSinkSessionSecret(a.bgSink, a.sessionID, res.mcpToken)
+	}
 	a.drainingTurnID = ""
 	a.reopeningHarness = false
 	a.finishReopenWaiter()

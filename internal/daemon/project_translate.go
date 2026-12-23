@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strings"
+	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
@@ -14,6 +15,58 @@ import (
 // ==============================
 // 虚拟项目挂载投影与路径还原辅助
 // ==============================
+
+// SanitizeSessionLogText 将会话后台任务日志中可能出现的虚拟项目投影路径还原为逻辑/真实物理路径。
+// 全程容错防 panic 且绝不进入 SessionActor.loop()，供 internal/app 注入为 contracts.LogTextSanitizer（design/0081）。
+func (p *DaemonCorePool) SanitizeSessionLogText(sessionID, raw string) (out string) {
+	out = raw
+	if p == nil || raw == "" {
+		return raw
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			out = raw
+		}
+	}()
+
+	pm := p.projectManager()
+	if pm == nil {
+		return raw
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return raw
+	}
+
+	var projectID, projectionDir string
+	p.mu.RLock()
+	actor := p.actors[sid]
+	opening, isOpening := p.openingSessions[sid]
+	p.mu.RUnlock()
+
+	if actor != nil {
+		projectID = actor.ProjectID()
+		projectionDir = actor.currentProjectionDir()
+	} else if isOpening {
+		projectID = opening.projectID
+		projectionDir = opening.projectionDir
+	} else if p.store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		rec, err := p.store.GetSession(ctx, sid)
+		if err == nil && rec != nil && rec.ProjectID != "" {
+			projectID = rec.ProjectID
+			_, projectionDir = p.resolveSessionProjectionContext(ctx, pm, rec)
+		}
+		cancel()
+	}
+
+	if projectID == "" || projectionDir == "" {
+		return raw
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	return translateFreeTextVirtualPaths(ctx, pm, projectID, projectionDir, raw, time.Now().UnixMilli())
+}
 
 // TranslateVirtualToReal 借助 pm 将单条虚拟投影路径按当前态或 atUnixMs 历史时间窗还原为原始物理路径。
 // 当 pm 为 nil、projectID 为空或未命中合法挂载时原样返回 inputPath。

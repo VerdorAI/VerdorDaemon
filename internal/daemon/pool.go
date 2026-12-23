@@ -78,6 +78,13 @@ func WithQuotaObserver(observer contracts.QuotaObserver) PoolOption {
 	}
 }
 
+// WithBackgroundSink 注入后台异步任务与只读日志观测接收器（design/0081）。
+func WithBackgroundSink(sink contracts.SessionBackgroundSink) PoolOption {
+	return func(p *DaemonCorePool) {
+		p.bgSink = sink
+	}
+}
+
 // WithMaxSubSessionsPerParent 覆盖单个顶层父会话允许并发活跃（running/waiting_approval）的子会话数量上限。
 // 传入小于等于 0 的值时保持默认值 [contracts.DefaultMaxSubSessionsPerParent]。
 func WithMaxSubSessionsPerParent(n int) PoolOption {
@@ -108,6 +115,7 @@ type CorePoolConfig struct {
 	ExternalPurgeWorker     contracts.ExternalPurgeRunner        // 可选后台外部快照发件箱清理器（由 internal/app 注入）
 	Plugins                 contracts.PluginToolRuntime          // 插件 AI 工具运行时，可于构造后通过 SetPluginRuntime 注入
 	Background              *background.BackgroundManager        // 后台 PTY 任务管理器，在会话删除及池关闭时负责级联终止任务
+	BackgroundSink          contracts.SessionBackgroundSink      // 可选后台异步任务与只读日志观测接收器（为空时默认复用 Background）
 	NoticeBus               *NoticeBus                           // 全局通知总线；为 nil 时构造内部默认实例
 	CallbackBus             *CallbackBus                         // 纯内存瞬时回调总线；为 nil 时构造内部默认实例
 	DaemonEpoch             string                               // 当前守护进程启动纪元标识
@@ -144,6 +152,7 @@ type DaemonCorePool struct {
 	automationObserver      contracts.AutomationSessionTurnObserver // 可选自动化运行回合终态观测器（受 mu 保护）
 	automationRepo          contracts.AutomationRepository          // 可选自动化仓储（受 mu 保护，用于识别自动化起源会话）
 	background              *background.BackgroundManager        // 后台 PTY 进程管理器
+	bgSink                  contracts.SessionBackgroundSink      // 后台异步任务与只读日志观测接收器（受 mu 保护）
 	noticeBus               *NoticeBus                           // 守护进程全局通知总线
 	callbackBus             *CallbackBus                         // 守护进程纯内存瞬时回调总线
 	approvals               *ApprovalBroker                      // 跨端工具审批 First-Decision-Wins 仲裁器
@@ -231,6 +240,10 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 	if maxSubSessions <= 0 {
 		maxSubSessions = contracts.DefaultMaxSubSessionsPerParent
 	}
+	bgSink := cfg.BackgroundSink
+	if bgSink == nil && cfg.Background != nil {
+		bgSink = cfg.Background
+	}
 	reapCtx, reapCancel := context.WithCancel(context.Background())
 	pool := &DaemonCorePool{
 		store:                    cfg.Store,
@@ -251,6 +264,7 @@ func NewDaemonCorePool(cfg CorePoolConfig, opts ...PoolOption) *DaemonCorePool {
 		purgeWorker:             cfg.ExternalPurgeWorker,
 		plugins:                 cfg.Plugins,
 		background:              cfg.Background,
+		bgSink:                  bgSink,
 		noticeBus:               noticeBus,
 		callbackBus:             callbackBus,
 		approvals:               NewApprovalBroker(cfg.Store),
@@ -944,6 +958,7 @@ func (p *DaemonCorePool) Close(ctx context.Context) error {
 		if bridge != nil {
 			bridge.RevokeSession(a.sessionID)
 		}
+		p.unregisterBackgroundSessionSecret(a.sessionID, "")
 		if skills != nil {
 			projDir := ""
 			if pd := a.currentProjectionDir(); pd != "" {
@@ -988,6 +1003,37 @@ func (p *DaemonCorePool) projectManager() contracts.ProjectManager {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.projects
+}
+
+func (p *DaemonCorePool) backgroundSink() contracts.SessionBackgroundSink {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	sink := p.bgSink
+	bg := p.background
+	p.mu.RUnlock()
+	if sink != nil {
+		return sink
+	}
+	if bg != nil {
+		return bg
+	}
+	return nil
+}
+
+func (p *DaemonCorePool) registerBackgroundSessionSecret(sessionID, token string) {
+	if p == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(token) == "" {
+		return
+	}
+	registerSinkSessionSecret(p.backgroundSink(), sessionID, token)
+}
+
+func (p *DaemonCorePool) unregisterBackgroundSessionSecret(sessionID, token string) {
+	if p == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	unregisterSinkSessionSecret(p.backgroundSink(), sessionID, token)
 }
 
 func (p *DaemonCorePool) refreshStoredSessionsForProject(ctx context.Context, projectID string, latest *contracts.ProjectDetails) {
@@ -1357,6 +1403,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		NoticeBus:                     p.noticeBus,
 		CallbackBus:                   p.callbackBus,
 		QuotaObserver:                 p.quotaObserver,
+		BackgroundSink:                p.backgroundSink(),
 		OnResolveAccountLabel:         p.resolveAccountLabel,
 		OnAutomationTurnSettled:       p.notifyAutomationTurnSettled,
 		Projects:                      pm,
@@ -1683,6 +1730,7 @@ func (p *DaemonCorePool) revokeMCPBridgeTokenStringIfMatch(sessionID, token stri
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(token) == "" {
 		return
 	}
+	p.unregisterBackgroundSessionSecret(sessionID, token)
 	b := p.MCPBridge()
 	if b == nil {
 		return

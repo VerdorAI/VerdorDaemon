@@ -583,6 +583,12 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 	a.setActiveTurnID(a.session.ActiveTurnID)
 	a.setPermissionModeMirror(a.session.ConfigOptions)
 	a.activeMCPToken = req.candMCPToken
+	if req.candMCPToken != "" {
+		registerSinkSessionSecret(a.bgSink, a.sessionID, req.candMCPToken)
+	}
+	if oldHarness != nil {
+		a.scheduleReconcileHarnessClosed("harness_closed", true)
+	}
 
 	a.metaMu.Lock()
 	a.harness = req.candHarness
@@ -656,6 +662,8 @@ func (a *SessionActor) handleCommitContinuationSwitch(req continuationCommitReq)
 			}
 			if a.onHibernateCleanup != nil && tok != "" {
 				a.onHibernateCleanup(a.sessionID, tok)
+			} else if tok != "" {
+				unregisterSinkSessionSecret(a.bgSink, a.sessionID, tok)
 			}
 		}(oldHarness, oldMCPToken)
 	}

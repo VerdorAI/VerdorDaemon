@@ -68,6 +68,7 @@ type SessionActorConfig struct {
 	OnResolveAccountLabel         func(ctx context.Context, providerID, accountID string) string // 可选账号展示别名解析回调（design/0068，用于水合实时事件与握手快照）
 	OnAutomationTurnSettled       func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string) // 可选自动化回合结算回调（design/0065）
 	QuotaObserver                 contracts.QuotaObserver                           // 可选旁路订阅配额观测器（异步接收活跃会话捕获的限额快照）
+	BackgroundSink                contracts.SessionBackgroundSink                   // 可选后台异步任务与只读日志观测接收器（design/0081）
 	DaemonEpoch                   string                                            // 当前守护进程启动纪元标识
 	HeartbeatInterval             time.Duration                                     // WatchSession 流心跳周期；小于等于 0 时采用 [DefaultSessionHeartbeatInterval]
 	SubscriberBufSize             int                                               // 单个订阅者的帧缓冲容量；小于等于 0 时采用 [SessionSubscriberQueueSize]
@@ -121,6 +122,13 @@ type SessionActor struct {
 	onResolveAccountLabel         func(ctx context.Context, providerID, accountID string) string
 	onAutomationTurnSettled       func(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)
 	quotaObserver                 contracts.QuotaObserver
+	bgSink                        contracts.SessionBackgroundSink // 后台异步任务与只读日志观测接收器（design/0081）
+	bgTaskCh                      chan bgTaskOp                   // 每会话有界保序后台任务投递通道（仅由主循环写入与关闭）
+	bgWorkerStarted               bool                            // 标记单消费者后台协程是否已按需启动（仅由主循环读写）
+	bgWorkerDone                  chan struct{}                   // 后台消费者协程排空退出信号（经 metaMu 发布供 Close 等待）
+	bgReconcileOnExit             atomic.Bool                     // 标记主循环退出时需在排空后触发 ReconcileSessionHarnessClosed
+	bgPendingUpdates              atomic.Int32                    // 队列中尚未落盘的 Updated 操作数（用于消除休眠判定微竞态）
+	liveObservedTaskIDs           map[string]struct{}             // 仅由主循环维护的已观测活跃外部任务 ID 集
 	workspaceCheckpointer         contracts.WorkspaceCheckpointer
 	rollbackFactory               contracts.RollbackCoordinatorFactory
 	rollback                      contracts.SessionRollbackCoordinator
@@ -377,6 +385,8 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onResolveAccountLabel:         cfg.OnResolveAccountLabel,
 		onAutomationTurnSettled:       cfg.OnAutomationTurnSettled,
 		quotaObserver:                 cfg.QuotaObserver,
+		bgSink:                        cfg.BackgroundSink,
+		liveObservedTaskIDs:           make(map[string]struct{}),
 		workspaceCheckpointer:         cfg.WorkspaceCheckpointer,
 		rollbackFactory:               cfg.RollbackFactory,
 		harness:                       cfg.Harness,
@@ -490,6 +500,9 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		actor.session.HarnessCapabilities = proto.Clone(actor.capsMirror).(*corev1.HarnessCapabilities)
 	}
 
+	if cfg.InitialMCPToken != "" {
+		registerSinkSessionSecret(cfg.BackgroundSink, rec.SessionID, cfg.InitialMCPToken)
+	}
 	actor.delivery.init(cfg.Store, cfg.DeliverySettings)
 	if cfg.Harness != nil {
 		actor.startHarnessEventPump(cfg.Harness.Events())
@@ -733,8 +746,11 @@ func (a *SessionActor) Close(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 	if h := a.currentHarness(); h != nil {
-		return h.Close(ctx)
+		err := h.Close(ctx)
+		a.waitBgWorker(ctx)
+		return err
 	}
+	a.waitBgWorker(ctx)
 	return nil
 }
 
@@ -763,8 +779,11 @@ func (a *SessionActor) CloseForShutdown(ctx context.Context) error {
 		a.settleActiveTurnOnShutdown()
 	}
 	if h := a.currentHarness(); h != nil {
-		return h.Close(ctx)
+		err := h.Close(ctx)
+		a.waitBgWorker(ctx)
+		return err
 	}
+	a.waitBgWorker(ctx)
 	return nil
 }
 
@@ -1477,6 +1496,7 @@ func (a *SessionActor) loop() {
 		a.endComputerTurn(context.Background(), a.activeComputerTurnID, "actor_closed")
 		a.stopWorkspaceSyncTimer()
 		a.finishReopenWaiter()
+		a.shutdownBgQueueInLoop()
 		close(a.doneCh)
 	}()
 

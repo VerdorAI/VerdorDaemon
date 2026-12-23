@@ -114,3 +114,34 @@ func TestAutomationToolProviderAntiLoopAndApprovalGates(t *testing.T) {
 		t.Fatalf("webhook plaintext secret must never leak to LLM MCP response: %s", resCreated.Content)
 	}
 }
+
+func TestAutomationToolProviderCreatePropagatesCreatorSessionID(t *testing.T) {
+	ctx := context.Background()
+	const creatorSID = "sess_creator_42"
+
+	prov, svc := openTestAutomationProvider(
+		t,
+		func(_ context.Context, _ string) (bool, string) { return true, "" },
+		func(_ context.Context, _, _, _, _ string) (bool, string, error) { return true, "", nil },
+	)
+
+	res, err := prov.CallTool(ctx, contracts.MCPToolCallRequest{
+		SessionID:     creatorSID,
+		ToolName:      ToolNameCreateAutomation,
+		ArgumentsJSON: `{"title":"Chat Created Schedule","trigger_kind":"manual","session_mode":"new_session","instruction_text":"summarize repo"}`,
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("create_automation failed: isError=%v err=%v content=%s", res.IsError, err, res.Content)
+	}
+
+	linked, err := svc.Repository().ListSessionLinkedAutomationSchedules(ctx, creatorSID)
+	if err != nil {
+		t.Fatalf("ListSessionLinkedAutomationSchedules: %v", err)
+	}
+	if len(linked) != 1 {
+		t.Fatalf("expected 1 schedule linked by created_by_session_id=%q, got %d", creatorSID, len(linked))
+	}
+	if linked[0].CreatedBySessionID != creatorSID {
+		t.Fatalf("expected CreatedBySessionID=%q, got %q", creatorSID, linked[0].CreatedBySessionID)
+	}
+}

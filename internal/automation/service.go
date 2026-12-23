@@ -150,6 +150,14 @@ func (s *Service) Repository() contracts.AutomationRepository { return s.repo }
 // Secrets 返回独立 0600 Webhook 密钥存储器。
 func (s *Service) Secrets() *SecretStore { return s.secrets }
 
+// SessionProjector 返回基于当前自动化仓储的会话关联只读任务投影器（design/0081）。
+func (s *Service) SessionProjector() *SessionProjector {
+	if s == nil {
+		return nil
+	}
+	return NewSessionProjector(s.repo)
+}
+
 // SetGitBaselineResolver 动态挂载 Git 分支基线解析器（供 Wave 4B 装配期注入）。
 func (s *Service) SetGitBaselineResolver(fn GitBaselineResolver) {
 	if s != nil {
@@ -235,6 +243,9 @@ func (s *Service) CreateAutomation(ctx context.Context, req *corev1.CreateAutoma
 	sched, err := s.buildScheduleFromInput(ctx, schedID, req.GetInput(), nil, now)
 	if err != nil {
 		return nil, err
+	}
+	if creatorSID := contracts.AutomationCreatorSessionIDFromContext(ctx); creatorSID != "" {
+		sched.CreatedBySessionID = creatorSID
 	}
 
 	var oneTimeSecret string
@@ -631,6 +642,7 @@ func (s *Service) buildScheduleFromInput(
 	if existing != nil {
 		sched.CreatedUnixMs = existing.CreatedUnixMs
 		sched.AnchorUnixMs = existing.AnchorUnixMs
+		sched.CreatedBySessionID = existing.CreatedBySessionID
 	}
 
 	switch triggerKind {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -689,6 +690,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		NoticeBus:                     p.noticeBus,
 		CallbackBus:                   p.callbackBus,
 		QuotaObserver:                 p.quotaObserver,
+		BackgroundSink:                p.backgroundSink(),
 		OnResolveAccountLabel:         p.resolveAccountLabel,
 		OnAutomationTurnSettled:       p.notifyAutomationTurnSettled,
 		Projects:                      pm,
@@ -1012,6 +1014,19 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		recapStatus.UpdatedUnixMs = snap.Recap.GetGeneratedUnixMs()
 	}
 
+	var sessionTasks []*corev1.BackgroundTaskSummary
+	if bgSink := p.backgroundSink(); bgSink != nil {
+		if tasks, listErr := bgSink.ListSessionTasks(ctx, req.GetSessionId(), true, true); listErr == nil {
+			writable := isSnapshotSessionWritableForAgentStop(snap.Session, snap.ActiveContinuation, activeActor)
+			sessionTasks = calibrateSessionTasks(tasks, writable)
+		} else {
+			slog.Warn("hydrate session_tasks in GetSessionSnapshot failed",
+				"session_id", req.GetSessionId(),
+				"error", listErr,
+			)
+		}
+	}
+
 	return &corev1.GetSessionSnapshotResponse{
 		DeliveryQueue:       p.deliverySnapshot(snap),
 		Recap:               snap.Recap,
@@ -1031,6 +1046,7 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 		RuntimeState:        runtimeState,
 		ComposerDraft:       snap.ComposerDraft,
 		RightSideState:      snap.RightSideState,
+		SessionTasks:        sessionTasks,
 	}, nil
 }
 
@@ -1347,6 +1363,7 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 			defer actor.Close(ctx)
 			select {
 			case <-actor.doneCh:
+				actor.waitBgWorker(ctx)
 				live = actor.currentHarness()
 			case <-ctx.Done():
 				return 0, false, mapDomainError(ctx.Err())
@@ -1401,7 +1418,7 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 	p.continuationPreviews.DeleteBySession(sessionID)
 	p.cleanupSessionRuntime(ctx, sessionID, projectID, projectionDir)
 
-	// 2. 级联终止 TASK_SCOPE_SESSION 后台任务组（-pgid / Job Object），保留 TASK_SCOPE_WORKSPACE 用户终端。
+	// 2. 级联终止 TASK_SCOPE_SESSION 后台任务组（-pgid / Job Object），并清理会话后台任务记录与滚存日志目录，保留 TASK_SCOPE_WORKSPACE 用户终端。
 	var killedTasks uint32
 	if p.background != nil {
 		n, err := p.background.KillBySession(sessionID)
@@ -1409,6 +1426,11 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 			return 0, false, status.Errorf(codes.Internal, "kill session background tasks: %v", err)
 		}
 		killedTasks = n
+	}
+	if bgSink := p.backgroundSink(); bgSink != nil {
+		if err := bgSink.DeleteSessionTasksAndLogs(ctx, sessionID); err != nil {
+			return killedTasks, false, status.Errorf(codes.Internal, "delete session background tasks and logs: %v", err)
+		}
 	}
 
 	// 3. 如请求清理则二次核验 Worktree 确属本会话独占且未被父或任意其他活跃会话/挂载共享后再移除物理目录。
@@ -2766,6 +2788,7 @@ func (p *DaemonCorePool) cleanupSessionRuntime(ctx context.Context, sessionID, p
 	if bridge := p.MCPBridge(); bridge != nil {
 		bridge.RevokeSession(sessionID)
 	}
+	p.unregisterBackgroundSessionSecret(sessionID, "")
 	if browserBackend := p.BrowserBackend(); browserBackend != nil {
 		browserBackend.ReleaseSession(ctx, sessionID)
 	}
@@ -2864,6 +2887,7 @@ func (p *DaemonCorePool) issueMCPBridgeForSession(sessionID string) (*contracts.
 	}
 	if spec.Token != "" {
 		spec.ShimEnv[contracts.EnvMCPBridgeToken] = spec.Token
+		p.registerBackgroundSessionSecret(sessionID, spec.Token)
 	}
 	spec.ShimEnv[contracts.EnvMCPBridgeSessionID] = sessionID
 	return &spec, nil
