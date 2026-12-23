@@ -505,6 +505,9 @@ func TestManagedTerminalRunnerPromotionTruncationOwnershipAndRelease(t *testing.
 		Supervisor:  sup,
 		DaemonEpoch: "ep-acp",
 	})
+	if got := mgr.getPromoteDelay(); got != 10*time.Second {
+		t.Fatalf("default promote delay = %v, want 10s", got)
+	}
 	mgr.SetRuntimeDeps(RuntimeDeps{Repo: repo, LogStore: logStore})
 	mgr.SetPromoteDelayForTests(120 * time.Millisecond)
 	defer func() { _ = mgr.KillAll() }()
@@ -610,8 +613,35 @@ func TestManagedTerminalRunnerPromotionTruncationOwnershipAndRelease(t *testing.
 		t.Fatalf("expected pre-promote output preserved in history log, got %q", string(hist.GetLogChunk()))
 	}
 
-	// 3. 本地端口输出立即触发零延迟晋升（即便 promoteDelay 设为 10 秒）。
+	// 3. 本地端口输出不再提前绕过晋升门禁：短命令即便输出 localhost URL 也必须静默丢弃；
+	//    长命令在达到 promoteDelay 后晋升，同时完整携带预检测到的归一化本地 URL。
 	mgr.SetPromoteDelayForTests(10 * time.Second)
+	shortURLID, err := mgr.StartManagedCommand(ctx, contracts.ManagedCommandSpec{
+		SessionID:     "sess_acp_1",
+		WorkspaceRoot: t.TempDir(),
+		CWD:           t.TempDir(),
+		Command:       "/bin/sh",
+		Args:          []string{"-c", "echo 'Local: http://0.0.0.0:5173/app'"},
+		SourceEngine:  "acp",
+		Title:         "Short URL Print",
+	})
+	if err != nil {
+		t.Fatalf("StartManagedCommand short url: %v", err)
+	}
+	if _, _, err := mgr.WaitManagedExit(ctx, "sess_acp_1", shortURLID); err != nil {
+		t.Fatalf("WaitManagedExit short url: %v", err)
+	}
+	listedAfterShortURL, _ := mgr.ListBackgroundTasks(ctx, &corev1.ListBackgroundTasksRequest{SessionId: "sess_acp_1", IncludeHistorical: true})
+	for _, item := range listedAfterShortURL.GetTasks() {
+		if item.GetTaskId() == shortURLID {
+			t.Fatalf("expected short ACP command with local URL NOT promoted before delay, got %+v", item)
+		}
+	}
+	if err := mgr.ReleaseManagedCommand(ctx, "sess_acp_1", shortURLID); err != nil {
+		t.Fatalf("ReleaseManagedCommand short url: %v", err)
+	}
+
+	mgr.SetPromoteDelayForTests(150 * time.Millisecond)
 	urlID, err := mgr.StartManagedCommand(ctx, contracts.ManagedCommandSpec{
 		SessionID:     "sess_acp_1",
 		WorkspaceRoot: t.TempDir(),
@@ -625,6 +655,15 @@ func TestManagedTerminalRunnerPromotionTruncationOwnershipAndRelease(t *testing.
 		t.Fatalf("StartManagedCommand url: %v", err)
 	}
 	defer func() { _ = mgr.ReleaseManagedCommand(ctx, "sess_acp_1", urlID) }()
+
+	// 在未达晋升窗口（30ms）内不得因 URL 提前曝光。
+	time.Sleep(30 * time.Millisecond)
+	earlyList, _ := mgr.ListBackgroundTasks(ctx, &corev1.ListBackgroundTasksRequest{SessionId: "sess_acp_1"})
+	for _, item := range earlyList.GetTasks() {
+		if item.GetTaskId() == urlID {
+			t.Fatalf("expected ACP command with local URL NOT promoted before promoteDelay, got %+v", item)
+		}
+	}
 
 	urlDeadline := time.Now().Add(2 * time.Second)
 	var detectedURL string
@@ -641,7 +680,7 @@ func TestManagedTerminalRunnerPromotionTruncationOwnershipAndRelease(t *testing.
 		time.Sleep(20 * time.Millisecond)
 	}
 	if detectedURL != "http://localhost:5173/app" {
-		t.Fatalf("expected instant promotion with normalized local URL http://localhost:5173/app, got %q", detectedURL)
+		t.Fatalf("expected promotion after promoteDelay with normalized local URL http://localhost:5173/app, got %q", detectedURL)
 	}
 }
 
@@ -1109,5 +1148,160 @@ func TestSessionBackgroundSinkReconcileCountAndDelete(t *testing.T) {
 	remaining, err := mgr.ListSessionTasks(ctx, "sess_life", true, false)
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("expected 0 tasks after DeleteSessionTasksAndLogs, got len=%d err=%v", len(remaining), err)
+	}
+}
+
+func TestDirectStopObservedClaudeAndUserStoppedPreservation(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemTaskRepo()
+	logStore, err := NewTaskLogStore(TaskLogStoreOptions{BaseDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewTaskLogStore: %v", err)
+	}
+
+	var (
+		stoppedSession string
+		stoppedEngine  string
+		stoppedExtID   string
+		hookEvents     []contracts.TaskUserStoppedEvent
+	)
+
+	mgr := NewBackgroundManager(ManagerConfig{DaemonEpoch: "ep-direct-stop"})
+	mgr.SetRuntimeDeps(RuntimeDeps{
+		Repo:     repo,
+		LogStore: logStore,
+		ExternalStopper: func(_ context.Context, sessionID, sourceEngine, externalTaskID string) error {
+			stoppedSession = sessionID
+			stoppedEngine = sourceEngine
+			stoppedExtID = externalTaskID
+			return nil
+		},
+		OnUserStopped: func(_ context.Context, ev contracts.TaskUserStoppedEvent) {
+			hookEvents = append(hookEvents, ev)
+		},
+	})
+	defer func() { _ = mgr.KillAll() }()
+
+	// 1. 登记一条带 external_task_id 的 Claude Code 后台命令 -> 权威能力应开放直停且关闭对话引导停。
+	claudeTask, err := mgr.RecordObservedTask(ctx, &corev1.BackgroundTaskSummary{
+		TaskId:         "ext_claude_stop_1",
+		SessionId:      "sess_stop_1",
+		Category:       corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
+		Status:         corev1.TaskStatus_TASK_STATUS_RUNNING,
+		Title:          "Claude Dev Server",
+		SourceEngine:   "claude-code",
+		ExternalTaskId: "bg_claude_42",
+		ToolCallId:     "tc_claude_42",
+	})
+	if err != nil {
+		t.Fatalf("RecordObservedTask claude: %v", err)
+	}
+	if !claudeTask.GetCapabilities().GetCanStopDirectly() || claudeTask.GetCapabilities().GetCanRequestAgentStop() {
+		t.Fatalf("expected claude task direct-stoppable, got %+v", claudeTask.GetCapabilities())
+	}
+
+	// 2. 同类 Codex 外部任务不具备协议原生单任务直停能力，继续保持 CanStopDirectly=false 并拒绝 KillTask。
+	codexTask, err := mgr.RecordObservedTask(ctx, &corev1.BackgroundTaskSummary{
+		TaskId:         "ext_codex_stop_1",
+		SessionId:      "sess_stop_1",
+		Category:       corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
+		Status:         corev1.TaskStatus_TASK_STATUS_RUNNING,
+		Title:          "Codex Runner",
+		SourceEngine:   "codex",
+		ExternalTaskId: "proc_99",
+		ToolCallId:     "tc_codex_99",
+	})
+	if err != nil {
+		t.Fatalf("RecordObservedTask codex: %v", err)
+	}
+	if codexTask.GetCapabilities().GetCanStopDirectly() || !codexTask.GetCapabilities().GetCanRequestAgentStop() {
+		t.Fatalf("expected codex task non-directly-stoppable, got %+v", codexTask.GetCapabilities())
+	}
+	if _, err := mgr.ControlBackground(ctx, &corev1.ControlBackgroundRequest{
+		TaskId: "ext_codex_stop_1",
+		Action: &corev1.ControlBackgroundRequest_KillTask{KillTask: &corev1.KillTaskAction{}},
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition for codex direct kill, got %v", err)
+	}
+
+	// 3. 对 Claude 任务执行 KillTask -> 路由到 ExternalStopper，收敛为 CANCELLED + stopped_by_user 并触发 OnUserStopped。
+	ctrlResp, err := mgr.ControlBackground(ctx, &corev1.ControlBackgroundRequest{
+		TaskId: "ext_claude_stop_1",
+		Action: &corev1.ControlBackgroundRequest_KillTask{KillTask: &corev1.KillTaskAction{}},
+	})
+	if err != nil || !ctrlResp.GetOk() {
+		t.Fatalf("ControlBackground KillTask claude: resp=%+v err=%v", ctrlResp, err)
+	}
+	if stoppedSession != "sess_stop_1" || stoppedEngine != "claude-code" || stoppedExtID != "bg_claude_42" {
+		t.Fatalf("unexpected ExternalStopper call: session=%q engine=%q ext=%q", stoppedSession, stoppedEngine, stoppedExtID)
+	}
+	if ctrlResp.GetTask().GetStatus() != corev1.TaskStatus_TASK_STATUS_CANCELLED || ctrlResp.GetTask().GetStatusReason() != "stopped_by_user" {
+		t.Fatalf("unexpected stopped task summary: %+v", ctrlResp.GetTask())
+	}
+	if !mgr.IsToolCallUserStopped("sess_stop_1", "tc_claude_42") {
+		t.Fatal("expected IsToolCallUserStopped=true after user direct stop")
+	}
+	if len(hookEvents) != 1 || hookEvents[0].Summary.GetToolCallId() != "tc_claude_42" {
+		t.Fatalf("expected OnUserStopped hook fired once for tc_claude_42, got %+v", hookEvents)
+	}
+
+	// 4. 晚到的外部 task_notification(FAILED) 不得覆盖 stopped_by_user 或改坏状态。
+	lateSummary, err := mgr.RecordObservedTask(ctx, &corev1.BackgroundTaskSummary{
+		TaskId:         "ext_claude_stop_1",
+		SessionId:      "sess_stop_1",
+		Category:       corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
+		Status:         corev1.TaskStatus_TASK_STATUS_FAILED,
+		StatusReason:   "exit_137",
+		SourceEngine:   "claude-code",
+		ExternalTaskId: "bg_claude_42",
+		ToolCallId:     "tc_claude_42",
+	})
+	if err != nil {
+		t.Fatalf("late RecordObservedTask: %v", err)
+	}
+	if lateSummary.GetStatus() != corev1.TaskStatus_TASK_STATUS_CANCELLED || lateSummary.GetStatusReason() != "stopped_by_user" {
+		t.Fatalf("late external update must preserve CANCELLED + stopped_by_user, got %+v", lateSummary)
+	}
+
+	// 5. ACP 托管终端直停也应产出 stopped_by_user 并触发 OnUserStopped 钩子。
+	sup, err := supervisor.NewProcessSupervisor(t.TempDir(), "ep-acp-stop")
+	if err != nil {
+		t.Fatalf("NewProcessSupervisor: %v", err)
+	}
+	sup.SetGracePeriod(150 * time.Millisecond)
+	mgr.supervisor = sup
+	mgr.SetPromoteDelayForTests(10 * time.Second)
+
+	termID, err := mgr.StartManagedCommand(ctx, contracts.ManagedCommandSpec{
+		SessionID:     "sess_stop_1",
+		WorkspaceRoot: t.TempDir(),
+		CWD:           t.TempDir(),
+		Command:       "/bin/sh",
+		Args:          []string{"-c", "sleep 30"},
+		SourceEngine:  "acp",
+		ToolCallID:    "tc_acp_7",
+		Title:         "ACP Sleep",
+	})
+	if err != nil {
+		t.Fatalf("StartManagedCommand: %v", err)
+	}
+	if err := mgr.PromoteManagedTerminal("sess_stop_1", termID); err != nil {
+		t.Fatalf("PromoteManagedTerminal: %v", err)
+	}
+	acpResp, err := mgr.ControlBackground(ctx, &corev1.ControlBackgroundRequest{
+		TaskId: termID,
+		Action: &corev1.ControlBackgroundRequest_KillTask{KillTask: &corev1.KillTaskAction{}},
+	})
+	if err != nil || !acpResp.GetOk() {
+		t.Fatalf("ControlBackground KillTask acp: resp=%+v err=%v", acpResp, err)
+	}
+	if acpResp.GetTask().GetStatusReason() != "stopped_by_user" {
+		t.Fatalf("expected ACP direct stop status_reason=stopped_by_user, got %q", acpResp.GetTask().GetStatusReason())
+	}
+	if !mgr.IsToolCallUserStopped("sess_stop_1", "tc_acp_7") {
+		t.Fatal("expected ACP tc_acp_7 marked user stopped")
+	}
+	if len(hookEvents) != 2 || hookEvents[1].Summary.GetToolCallId() != "tc_acp_7" {
+		t.Fatalf("expected second OnUserStopped hook for tc_acp_7, got %+v", hookEvents)
 	}
 }

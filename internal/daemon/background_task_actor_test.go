@@ -624,3 +624,179 @@ func TestDeleteSessionCascadesTasksAndLogsWhileRollbackPreservesHistory(t *testi
 		t.Fatalf("expected session log dir %q removed on DeleteSession, got err=%v", sessionLogDir, err)
 	}
 }
+
+type stoppableMockHarnessSession struct {
+	*mockHarnessSession
+	stopCalls chan string
+}
+
+func (s *stoppableMockHarnessSession) StopBackgroundTask(_ context.Context, externalTaskID string) error {
+	s.stopCalls <- externalTaskID
+	return nil
+}
+
+func TestSessionActorDirectStopAndToolCallCompletedNonErrorConvergence(t *testing.T) {
+	ctx := context.Background()
+	store, bgMgr, _ := openTestBgManagerAndStore(t, "ep-user-stop")
+
+	nowMs := time.Now().UnixMilli()
+	ws := t.TempDir()
+	rec := &contracts.SessionRecord{
+		SessionID:     "sess_user_stop_1",
+		Title:         "Direct Stop Convergence",
+		WorkspaceRoot: ws,
+		EffectiveCWD:  ws,
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+		ProviderID:    "claude-code",
+		ActiveTurnID:  "turn-stop-1",
+		TurnStatus:    corev1.TurnStatus_TURN_STATUS_RUNNING,
+		CreatedUnixMs: nowMs,
+		UpdatedUnixMs: nowMs,
+	}
+	if err := store.CreateSession(ctx, rec); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	sh := &stoppableMockHarnessSession{
+		mockHarnessSession: newMockHarnessSession(corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE, &corev1.HarnessCapabilities{
+			SupportsStreaming:     true,
+			SupportsSessionResume: true,
+		}),
+		stopCalls: make(chan string, 4),
+	}
+	actor := NewSessionActor(SessionActorConfig{
+		Session:        rec,
+		Harness:        sh,
+		Store:          store,
+		BackgroundSink: bgMgr,
+		DaemonEpoch:    "ep-user-stop",
+	})
+	t.Cleanup(func() { _ = actor.Close(context.Background()) })
+
+	// 注入与 app.go 一致的直停与用户手动终止通知桥接。
+	bgMgr.SetRuntimeDeps(background.RuntimeDeps{
+		Repo:            store,
+		ExternalStopper: func(ctx context.Context, _ string, _ string, extID string) error {
+			return actor.StopExternalBackgroundTask(ctx, extID)
+		},
+		OnUserStopped: func(ctx context.Context, ev contracts.TaskUserStoppedEvent) {
+			actor.NotifyUserStoppedBackgroundTask(ctx, ev)
+		},
+		DaemonEpoch: "ep-user-stop",
+	})
+
+	watchCtx, cancelWatch := context.WithCancel(withClient(ctx, "desktop", "cli-stop"))
+	defer cancelWatch()
+	stream := newFakeSessionStream(watchCtx, false)
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- actor.WatchSession(0, stream)
+	}()
+
+	select {
+	case f := <-stream.recvCh:
+		if f.GetWatchAttached() == nil {
+			t.Fatalf("expected WatchAttached first, got %+v", f)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WatchAttached")
+	}
+
+	// 1. 发射工具开始 + Claude 后台任务运行中。
+	sh.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventToolCallStarted,
+		TurnID:          "turn-stop-1",
+		ToolCallID:      "tc-bg-1",
+		ToolName:        "Bash",
+		InputJSON:       `{"command":"npm run dev"}`,
+		TimestampUnixMs: nowMs + 10,
+	}
+	sh.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventBackgroundTaskUpdated,
+		TurnID:          "turn-stop-1",
+		TimestampUnixMs: nowMs + 20,
+		BackgroundTask: &corev1.BackgroundTaskSummary{
+			TaskId:         "ext_claude_bg_1",
+			Category:       corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
+			Status:         corev1.TaskStatus_TASK_STATUS_RUNNING,
+			Title:          "npm run dev",
+			SourceEngine:   "claude-code",
+			ExternalTaskId: "bg_999",
+			ToolCallId:     "tc-bg-1",
+		},
+	}
+
+	waitBgCondition(t, 2*time.Second, "observed claude task recorded", func() bool {
+		resp, err := bgMgr.ListBackgroundTasks(ctx, &corev1.ListBackgroundTasksRequest{
+			SessionId:         "sess_user_stop_1",
+			IncludeHistorical: true,
+		})
+		return err == nil && len(resp.GetTasks()) == 1 && resp.GetTasks()[0].GetCapabilities().GetCanStopDirectly()
+	})
+
+	// 2. 前端发起直停 KillTask -> 穿透到 Harness.StopBackgroundTask("bg_999") 并直推 seq=0 stopped_by_user。
+	ctrlResp, err := bgMgr.ControlBackground(ctx, &corev1.ControlBackgroundRequest{
+		TaskId: "ext_claude_bg_1",
+		Action: &corev1.ControlBackgroundRequest_KillTask{KillTask: &corev1.KillTaskAction{}},
+	})
+	if err != nil || !ctrlResp.GetOk() {
+		t.Fatalf("ControlBackground KillTask: resp=%+v err=%v", ctrlResp, err)
+	}
+	select {
+	case gotExt := <-sh.stopCalls:
+		if gotExt != "bg_999" {
+			t.Fatalf("expected StopBackgroundTask(bg_999), got %q", gotExt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for StopBackgroundTask call")
+	}
+
+	// 3. 紧随其后上游吐出带 IsError=true 的 ToolCallCompleted：Actor 必须权威改写为 IsError=false，
+	// 且绝不自动伪造 TurnSettled。
+	sh.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventToolCallCompleted,
+		TurnID:          "turn-stop-1",
+		ToolCallID:      "tc-bg-1",
+		ToolName:        "Bash",
+		Output:          "terminated",
+		IsError:         true,
+		TimestampUnixMs: nowMs + 50,
+	}
+
+	var (
+		sawStoppedFrame   bool
+		sawToolCompleted  bool
+		toolCompletedErr  bool
+		sawTurnSettled    bool
+	)
+	deadline := time.After(2 * time.Second)
+	for !(sawStoppedFrame && sawToolCompleted) {
+		select {
+		case f := <-stream.recvCh:
+			if bt := f.GetBackgroundTaskUpdated(); bt != nil && bt.GetTaskId() == "ext_claude_bg_1" && bt.GetStatusReason() == "stopped_by_user" {
+				if f.GetSeq() != 0 {
+					t.Fatalf("expected stopped_by_user live frame seq=0, got %d", f.GetSeq())
+				}
+				sawStoppedFrame = true
+			}
+			if tc := f.GetToolCallCompleted(); tc != nil && tc.GetToolCallId() == "tc-bg-1" {
+				sawToolCompleted = true
+				toolCompletedErr = tc.GetIsError()
+			}
+			if f.GetTurnSettled() != nil {
+				sawTurnSettled = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for live frames (sawStopped=%v sawToolCompleted=%v)", sawStoppedFrame, sawToolCompleted)
+		}
+	}
+	if toolCompletedErr {
+		t.Fatal("expected ToolCallCompleted.IsError forced to false for user-stopped toolCallID")
+	}
+	if sawTurnSettled {
+		t.Fatal("direct stop must NOT auto-fake TurnSettled")
+	}
+
+	cancelWatch()
+	<-watchDone
+}

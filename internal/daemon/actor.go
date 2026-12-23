@@ -211,8 +211,10 @@ type SessionActor struct {
 	evictDone          chan struct{}               // 冷淘汰从池映射表摘除完毕后关闭的完成信号通道
 	evictDoneOnce      sync.Once                   // 确保 evictDone 仅关闭一次
 	latestSandboxPaths []string                    // 最近一次同步的沙盒/挂载放行路径快照（供挂载重建判重与唤醒收紧）
-	pendingTopoUpdates []string                    // 待在下一次 SubmitTurn 发送前注入给 Harness 的拓扑变更声明队列
-	lastClientLocale   string                      // 最近一次用户发言/建会请求显式携带的客户端语言标识（由 metaMu 保护，供异步回顾/自动标题透传）
+	pendingTopoUpdates   []string            // 待在下一次 SubmitTurn 发送前注入给 Harness 的拓扑变更声明队列
+	lastClientLocale     string              // 最近一次用户发言/建会请求显式携带的客户端语言标识（由 metaMu 保护，供异步回顾/自动标题透传）
+	userStoppedToolCalls map[string]struct{} // 已由用户在前端主动直停的后台任务关联 toolCallID 集合（由 metaMu 保护，防晚到 ToolCallCompleted 误标失败）
+	userStoppedTaskIDs   map[string]struct{} // 已由用户在前端主动直停的后台任务 taskID 集合（由 metaMu 保护，防晚到外部通知覆写 stopped_by_user）
 
 	wakeMu             sync.Mutex       // 保护主循环外 EnsureHarness 单飞状态
 	wakeCall           *wakeHarnessCall // 当前正在进行中的单飞唤醒调用；空闲时为 nil
@@ -1560,6 +1562,9 @@ func (a *SessionActor) runLoopStep() (keepRunning bool) {
 				req.respCh <- false
 			}
 		case frame := <-a.liveFrameCh:
+			if bg := frame.GetBackgroundTaskUpdated(); bg != nil {
+				a.trackObservedTaskLiveness(bg)
+			}
 			a.fanoutLiveFrame(frame)
 		case env := <-a.harnessEvents:
 			if env.segmentID == a.activeSegmentID && env.gen == a.harnessGen {

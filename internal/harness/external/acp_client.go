@@ -486,7 +486,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 		sess.mu.Unlock()
 
-		// 若本更新关联了 ACP 受管终端，立即按 SourceACPManaged 压制同 toolCallID 工具旁路并停止挂起的 3s 定时器。
+		// 若本更新关联了 ACP 受管终端，立即按 SourceACPManaged 压制同 toolCallID 工具旁路并停止挂起的 10s 定时器。
 		if len(newTerminalIDs) > 0 {
 			sess.linkACPManagedTerminals(tcID, newTerminalIDs)
 		}
@@ -1198,7 +1198,7 @@ func (s *acpSession) promoteStillRunningManagedTerminals(terminalIDs []string) {
 		if !s.hasManagedTerminal(tid) {
 			continue
 		}
-		// 仅在进程仍存活时显式晋升，避免将 3s 内已正常退出的短同步命令误推入看板。
+		// 仅在进程仍存活时显式晋升，避免将 10s 内已正常退出的短同步命令误推入看板。
 		_, _, exitCode, sig, err := s.managedTerminal.ReadManagedOutput(context.Background(), verdorSessionID, tid)
 		if err == nil && exitCode == nil && strings.TrimSpace(sig) == "" {
 			_ = promoter.PromoteManagedTerminal(verdorSessionID, tid)

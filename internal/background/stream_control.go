@@ -499,13 +499,31 @@ func (m *BackgroundManager) ControlBackground(ctx context.Context, req *corev1.C
 				nil,
 			))
 		}
-		if err := m.killTask(task); err != nil {
-			return nil, status.Errorf(codes.Internal, "kill task: %v", err)
+		var (
+			summary *corev1.BackgroundTaskSummary
+			err     error
+		)
+		if task.isObserved {
+			summary, err = m.stopObservedExternalTask(ctx, task)
+			if err != nil {
+				return nil, rpcerr.ToStatus(ctx, err)
+			}
+		} else {
+			if err := m.killTaskWithReason(task, "stopped_by_user"); err != nil {
+				return nil, status.Errorf(codes.Internal, "kill task: %v", err)
+			}
+			summary = task.summary()
+		}
+		if onStopped := m.getOnUserStopped(); onStopped != nil && summary != nil && strings.TrimSpace(summary.GetSessionId()) != "" {
+			onStopped(ctx, contracts.TaskUserStoppedEvent{
+				SessionID: summary.GetSessionId(),
+				Summary:   summary,
+			})
 		}
 		return &corev1.ControlBackgroundResponse{
 			Ok:      true,
-			Message: "task killed",
-			Task:    task.summary(),
+			Message: "task stopped",
+			Task:    summary,
 		}, nil
 
 	default:
@@ -542,7 +560,13 @@ func (m *BackgroundManager) GetBackgroundTaskHistory(ctx context.Context, req *c
 			return nil, rpcerr.ToStatus(ctx, err)
 		}
 		if summary != nil {
-			summary.Capabilities = ComputeTaskCapabilities(summary.GetCategory(), summary.GetStatus(), summary.GetScheduleMeta())
+			summary.Capabilities = ComputeTaskCapabilitiesForTask(
+				summary.GetCategory(),
+				summary.GetStatus(),
+				summary.GetScheduleMeta(),
+				summary.GetSourceEngine(),
+				summary.GetExternalTaskId(),
+			)
 		}
 		return &corev1.GetBackgroundTaskHistoryResponse{
 			Task:   summary,
@@ -589,7 +613,13 @@ func (m *BackgroundManager) GetBackgroundTaskHistory(ctx context.Context, req *c
 		earliestHint = task.getLogEarliestOffset()
 	} else {
 		summary = dbRec
-		summary.Capabilities = ComputeTaskCapabilities(summary.GetCategory(), summary.GetStatus(), summary.GetScheduleMeta())
+		summary.Capabilities = ComputeTaskCapabilitiesForTask(
+			summary.GetCategory(),
+			summary.GetStatus(),
+			summary.GetScheduleMeta(),
+			summary.GetSourceEngine(),
+			summary.GetExternalTaskId(),
+		)
 		logRelPath = dbRelPath
 	}
 

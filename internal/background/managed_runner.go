@@ -68,7 +68,7 @@ func (b *acpOutputBuffer) Snapshot() (string, bool) {
 
 // StartManagedCommand 实现 [contracts.ManagedTerminalRunner.StartManagedCommand]：
 // 通过非交互 os/exec + 合并 stdout/stderr 管道（绝不分配可写 PTY）派生命令，
-// 启用独立进程组以便级联回收，并挂接 3 秒短命令防刷屏晋升门禁。
+// 启用独立进程组以便级联回收，并挂接 10 秒短命令防刷屏晋升门禁。
 func (m *BackgroundManager) StartManagedCommand(_ context.Context, spec contracts.ManagedCommandSpec) (string, error) {
 	if m == nil {
 		return "", fmt.Errorf("%w: background manager is nil", contracts.ErrInvalidArgument)
@@ -430,7 +430,11 @@ func (m *BackgroundManager) pumpManagedCommand(task *managedTask, pr *os.File) {
 	task.mu.Lock()
 	if task.status == corev1.TaskStatus_TASK_STATUS_KILLED {
 		finalStatus = corev1.TaskStatus_TASK_STATUS_KILLED
-		msg = "process killed"
+		if existingReason := strings.TrimSpace(task.statusReason); existingReason != "" && existingReason != "killed" {
+			msg = existingReason
+		} else {
+			msg = "process killed"
+		}
 	} else {
 		task.status = finalStatus
 	}
@@ -465,7 +469,7 @@ func (m *BackgroundManager) pumpManagedCommand(task *managedTask, pr *os.File) {
 }
 
 func (m *BackgroundManager) handleManagedCommandChunk(task *managedTask, raw []byte) {
-	shouldPromoteNow := false
+	var urlUpdatedSummary *corev1.BackgroundTaskSummary
 
 	task.ioMu.Lock()
 	sanitized := raw
@@ -474,26 +478,30 @@ func (m *BackgroundManager) handleManagedCommandChunk(task *managedTask, raw []b
 	}
 	if len(sanitized) > 0 {
 		detected := detectLocalURL(sanitized)
+		urlChanged := false
 		if detected != "" {
 			task.mu.Lock()
 			if task.detectedLocalURL == "" {
 				task.detectedLocalURL = detected
+				urlChanged = true
 			}
 			task.mu.Unlock()
 		}
 		if task.isPromoted() {
 			m.ingestSanitizedOutputLocked(task, sanitized)
-		} else {
-			task.prePromoteBuf = appendBoundedPrePromote(task.prePromoteBuf, sanitized)
-			if detected != "" {
-				shouldPromoteNow = true
+			if urlChanged {
+				urlUpdatedSummary = task.summary()
 			}
+		} else {
+			// 本地 URL 命中不再提前绕过 10s 晋升门禁，仅记录元数据并暂存首段缓冲待满阈值后一并刷出。
+			task.prePromoteBuf = appendBoundedPrePromote(task.prePromoteBuf, sanitized)
 		}
 	}
 	task.ioMu.Unlock()
 
-	if shouldPromoteNow {
-		m.promoteTaskIfRunning(task)
+	if urlUpdatedSummary != nil {
+		m.persistTaskMeta(context.Background(), task)
+		m.publishNotice(urlUpdatedSummary)
 	}
 }
 
@@ -698,9 +706,19 @@ func (m *BackgroundManager) RecordObservedTask(ctx context.Context, task *corev1
 	if existing != nil {
 		slot.mu.Lock()
 		wasActive := IsTaskStatusActive(slot.status)
-		slot.status = status
-		if r := strings.TrimSpace(task.GetStatusReason()); r != "" {
-			slot.statusReason = r
+		alreadyUserStopped := !wasActive && strings.EqualFold(strings.TrimSpace(slot.statusReason), "stopped_by_user")
+		if alreadyUserStopped && !IsTaskStatusActive(status) {
+			// 用户已手动终止该任务：保持原终止状态与 stopped_by_user 原因码，防止晚到外部终态覆写为 failed/exited。
+			slot.statusReason = "stopped_by_user"
+		} else if slot.userStopping && !IsTaskStatusActive(status) {
+			// 在协议原生 stop_task 往返窗口内若上游抢先下发终态通知，归口为 CANCELLED + stopped_by_user。
+			slot.status = corev1.TaskStatus_TASK_STATUS_CANCELLED
+			slot.statusReason = "stopped_by_user"
+		} else {
+			slot.status = status
+			if r := strings.TrimSpace(task.GetStatusReason()); r != "" {
+				slot.statusReason = r
+			}
 		}
 		if cleanTitle != "" {
 			slot.title = cleanTitle
@@ -1141,4 +1159,123 @@ func (m *BackgroundManager) CountLiveExternalTasks(sessionID string) int {
 		}
 	}
 	return count
+}
+
+// IsToolCallUserStopped 报告指定会话与 toolCallID 关联的后台任务是否正处于用户手动直停流程
+// 或已由用户手动直停收敛（status_reason == "stopped_by_user"）。
+//
+// 供 SessionActor 在接收紧随其后的 ToolCallCompleted(is_error=true) 时做无竞态识别，
+// 防止手动终止被错误持久化为失败的工具调用。
+func (m *BackgroundManager) IsToolCallUserStopped(sessionID, toolCallID string) bool {
+	if m == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	tcid := strings.TrimSpace(toolCallID)
+	if sid == "" || tcid == "" {
+		return false
+	}
+
+	m.mu.RLock()
+	candidates := make([]*managedTask, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		if t != nil && t.sessionID == sid {
+			candidates = append(candidates, t)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, t := range candidates {
+		t.mu.RLock()
+		match := t.toolCallID == tcid && (t.userStopping || strings.EqualFold(strings.TrimSpace(t.statusReason), "stopped_by_user"))
+		t.mu.RUnlock()
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+// stopObservedExternalTask 通过注入的协议原生单任务直停回调终止外部异步后台任务（如 Claude Code stop_task），
+// 仅停止目标后台子任务而不中断当前活跃对话回合；成功后收敛任务状态为 CANCELLED（status_reason="stopped_by_user"）。
+func (m *BackgroundManager) stopObservedExternalTask(ctx context.Context, task *managedTask) (*corev1.BackgroundTaskSummary, error) {
+	if m == nil || task == nil {
+		return nil, fmt.Errorf("%w: background task is nil", contracts.ErrInvalidArgument)
+	}
+	stopper := m.getExternalStopper()
+	if stopper == nil {
+		return nil, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonTaskNotDirectlyStoppable,
+			"external background task direct stop is not configured",
+			nil,
+		)
+	}
+
+	task.mu.Lock()
+	if !IsTaskStatusActive(task.status) {
+		summary := task.summaryLocked()
+		task.mu.Unlock()
+		return summary, nil
+	}
+	sessionID := task.sessionID
+	sourceEngine := task.sourceEngine
+	externalTaskID := strings.TrimSpace(task.externalTaskID)
+	if !SupportsNativeExternalStop(task.category, sourceEngine, externalTaskID) {
+		task.mu.Unlock()
+		return nil, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonTaskNotDirectlyStoppable,
+			"background task does not support protocol-native direct stop",
+			nil,
+		)
+	}
+	task.userStopping = true
+	task.mu.Unlock()
+
+	if err := stopper(ctx, sessionID, sourceEngine, externalTaskID); err != nil {
+		task.mu.Lock()
+		task.userStopping = false
+		task.mu.Unlock()
+		return nil, err
+	}
+
+	m.flushAndCloseTaskOutput(task)
+
+	nowMs := time.Now().UnixMilli()
+	task.mu.Lock()
+	wasActive := IsTaskStatusActive(task.status)
+	task.status = corev1.TaskStatus_TASK_STATUS_CANCELLED
+	task.statusReason = "stopped_by_user"
+	task.userStopping = false
+	task.updatedUnixMs = nowMs
+	if task.finishedUnixMs == 0 {
+		task.finishedUnixMs = nowMs
+	}
+	summary := task.summaryLocked()
+	task.mu.Unlock()
+
+	m.persistTaskMeta(ctx, task)
+	m.pruneExcessTasks(ctx, task.sessionID, task.workspaceRoot)
+
+	if wasActive {
+		offset := uint64(0)
+		if task.ring != nil {
+			offset = task.ring.LatestOffset()
+		}
+		task.broadcast(&corev1.BackgroundServerFrame{
+			TaskId:          task.id,
+			Offset:          offset,
+			TimestampUnixMs: nowMs,
+			Event: &corev1.BackgroundServerFrame_TaskStateChanged{
+				TaskStateChanged: &corev1.TaskStateChangedEvent{
+					Status:  corev1.TaskStatus_TASK_STATUS_CANCELLED,
+					Message: "stopped_by_user",
+				},
+			},
+		})
+		task.closeDone()
+	}
+	m.publishNotice(summary)
+	return summary, nil
 }

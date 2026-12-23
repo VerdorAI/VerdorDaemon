@@ -66,7 +66,7 @@ func newTestTracker(clk *bgtrack.FakeClock, rec *eventRecorder, roots ...string)
 	})
 }
 
-func TestTracker_ShortCommandUnder3s_ZeroEventsAndNoPendingTimer(t *testing.T) {
+func TestTracker_ShortCommandUnder10s_ZeroEventsAndNoPendingTimer(t *testing.T) {
 	clk := bgtrack.NewFakeClock(1_700_000_000_000)
 	rec := &eventRecorder{}
 	tr := newTestTracker(clk, rec)
@@ -84,12 +84,12 @@ func TestTracker_ShortCommandUnder3s_ZeroEventsAndNoPendingTimer(t *testing.T) {
 		t.Fatalf("expected 1 pending timer, got %d", got)
 	}
 
-	clk.Advance(1500 * time.Millisecond)
+	clk.Advance(5 * time.Second)
 	tr.AppendOutput("tc-short", []byte("On branch main\nnothing to commit\n"))
 
-	clk.Advance(1499 * time.Millisecond) // 累计 2999ms，尚未触发晋升
+	clk.Advance(4999 * time.Millisecond) // 累计 9999ms，尚未触发晋升
 	if len(rec.snapshot()) != 0 {
-		t.Fatalf("expected 0 events before 3s threshold, got %d", len(rec.snapshot()))
+		t.Fatalf("expected 0 events before 10s threshold, got %d", len(rec.snapshot()))
 	}
 
 	exitZero := int32(0)
@@ -99,7 +99,7 @@ func TestTracker_ShortCommandUnder3s_ZeroEventsAndNoPendingTimer(t *testing.T) {
 		t.Fatalf("expected 0 pending timers after short command finished, got %d", got)
 	}
 	// 继续推进时间后绝不可误触发晋升。
-	clk.Advance(10 * time.Second)
+	clk.Advance(20 * time.Second)
 	if len(rec.snapshot()) != 0 {
 		t.Fatalf("expected 0 events for short command, got %+v", rec.snapshot())
 	}
@@ -108,7 +108,7 @@ func TestTracker_ShortCommandUnder3s_ZeroEventsAndNoPendingTimer(t *testing.T) {
 	}
 }
 
-func TestTracker_SilentBlockingCommand_PromotesAt3s(t *testing.T) {
+func TestTracker_SilentBlockingCommand_PromotesAt10s(t *testing.T) {
 	clk := bgtrack.NewFakeClock(1_700_000_000_000)
 	rec := &eventRecorder{}
 	tr := newTestTracker(clk, rec)
@@ -123,12 +123,12 @@ func TestTracker_SilentBlockingCommand_PromotesAt3s(t *testing.T) {
 		t.Fatalf("expected 1 pending timer, got %d", got)
 	}
 
-	clk.Advance(2999 * time.Millisecond)
+	clk.Advance(9999 * time.Millisecond)
 	if len(rec.snapshot()) != 0 {
-		t.Fatalf("expected 0 events at 2999ms, got %d", len(rec.snapshot()))
+		t.Fatalf("expected 0 events at 9999ms, got %d", len(rec.snapshot()))
 	}
 
-	clk.Advance(1 * time.Millisecond) // 精准抵达 3000ms
+	clk.Advance(1 * time.Millisecond) // 精准抵达 10000ms
 	if got := clk.PendingTimers(); got != 0 {
 		t.Fatalf("expected 0 pending timers after promotion, got %d", got)
 	}
@@ -163,8 +163,8 @@ func TestTracker_SilentBlockingCommand_PromotesAt3s(t *testing.T) {
 	if caps.GetCanWriteInput() || caps.GetCanResizeViewport() || caps.GetCanStopDirectly() || !caps.GetCanRequestAgentStop() {
 		t.Fatalf("unexpected capabilities for active external task: %+v", caps)
 	}
-	if summary.UpdatedUnixMs != 1_700_000_003_000 {
-		t.Fatalf("expected UpdatedUnixMs at exact 3s mark, got %d", summary.UpdatedUnixMs)
+	if summary.UpdatedUnixMs != 1_700_000_010_000 {
+		t.Fatalf("expected UpdatedUnixMs at exact 10s mark, got %d", summary.UpdatedUnixMs)
 	}
 
 	// 终态后必须清零全部能力位并记录退出码。
@@ -179,7 +179,7 @@ func TestTracker_SilentBlockingCommand_PromotesAt3s(t *testing.T) {
 	if final.Status != corev1.TaskStatus_TASK_STATUS_EXITED || !final.HasExitCode || final.ExitCode != 2 {
 		t.Fatalf("unexpected final status/exitCode: %+v", final)
 	}
-	if final.FinishedUnixMs != 1_700_000_003_500 || final.StatusReason != "exit_nonzero" {
+	if final.FinishedUnixMs != 1_700_000_010_500 || final.StatusReason != "exit_nonzero" {
 		t.Fatalf("unexpected finish metadata: %+v", final)
 	}
 	fc := final.GetCapabilities()
@@ -203,11 +203,12 @@ func TestTracker_PrePromoteOutputFlushedAtomicallyOnPromotion(t *testing.T) {
 	tr.AppendOutput("tc-buf", []byte("Compiling a v0.1.0\n"))
 	clk.Advance(1000 * time.Millisecond)
 	tr.AppendOutput("tc-buf", []byte("Compiling b v0.2.0\n"))
+	clk.Advance(8499 * time.Millisecond) // 累计 9999ms
 	if len(rec.snapshot()) != 0 {
-		t.Fatalf("expected 0 events before 3s, got %d", len(rec.snapshot()))
+		t.Fatalf("expected 0 events before 10s, got %d", len(rec.snapshot()))
 	}
 
-	clk.Advance(1500 * time.Millisecond) // 抵达 3000ms
+	clk.Advance(1 * time.Millisecond) // 抵达 10000ms
 	events := rec.snapshot()
 	if len(events) != 2 {
 		t.Fatalf("expected 2 events (task_updated then log_chunk), got %d: %+v", len(events), events)
@@ -244,7 +245,7 @@ func TestTracker_PrePromoteBufferBounded64KiB(t *testing.T) {
 	tr.AppendOutput("tc-big", bytes.Repeat([]byte("A"), 100))
 	tr.AppendOutput("tc-big", bytes.Repeat([]byte("B"), 80))
 
-	clk.Advance(3 * time.Second)
+	clk.Advance(10 * time.Second)
 	events := rec.snapshot()
 	if len(events) != 2 {
 		t.Fatalf("expected 2 events, got %d", len(events))
@@ -261,12 +262,32 @@ func TestTracker_PrePromoteBufferBounded64KiB(t *testing.T) {
 	}
 }
 
-func TestTracker_LocalPortEarlyPromotionAt100ms(t *testing.T) {
+func TestTracker_LocalPortDoesNotPromoteBefore10s_PreservesURLOnPromotion(t *testing.T) {
 	clk := bgtrack.NewFakeClock(1_700_000_000_000)
 	rec := &eventRecorder{}
 	tr := newTestTracker(clk, rec)
 	defer tr.Close()
 
+	// 1. 短命令偶发输出包含本地端口（如 rg/cat/curl），未满 10s 结束必须静默丢弃零事件。
+	tr.StartPendingCommand(bgtrack.CommandStartSpec{
+		ToolCallID:    "tc-short-url",
+		Command:       "rg localhost:5173",
+		InitialOutput: []byte("vite.config.ts: http://localhost:5173/\n"),
+	})
+	if got := clk.PendingTimers(); got != 1 {
+		t.Fatalf("expected pending timer kept despite local URL in InitialOutput, got %d", got)
+	}
+	if len(rec.snapshot()) != 0 {
+		t.Fatalf("expected 0 events before 10s despite URL in InitialOutput, got %+v", rec.snapshot())
+	}
+	clk.Advance(200 * time.Millisecond)
+	exitZero := int32(0)
+	tr.FinishCommand("tc-short-url", corev1.TaskStatus_TASK_STATUS_EXITED, &exitZero, "completed", true)
+	if len(rec.snapshot()) != 0 || clk.PendingTimers() != 0 {
+		t.Fatalf("expected short URL command dropped cleanly, events=%d timers=%d", len(rec.snapshot()), clk.PendingTimers())
+	}
+
+	// 2. 长时服务在 100ms 输出本地端口：未满 10s 前不提前晋升，满 10s 晋升时完整携带 DetectedLocalUrl 与首段日志。
 	taskID := tr.StartPendingCommand(bgtrack.CommandStartSpec{
 		ToolCallID: "tc-vite",
 		Command:    "pnpm dev",
@@ -277,12 +298,25 @@ func TestTracker_LocalPortEarlyPromotionAt100ms(t *testing.T) {
 	clk.Advance(50 * time.Millisecond) // 累计 100ms
 	tr.AppendOutput("tc-vite", []byte("\x1b[32m  ➜  Local:   \x1b[36mhttp://localhost:5173/\x1b[0m\n"))
 
+	if got := clk.PendingTimers(); got != 1 {
+		t.Fatalf("expected promotion timer still armed at 100ms, got %d", got)
+	}
+	if len(rec.snapshot()) != 0 {
+		t.Fatalf("expected 0 events before 10s threshold on URL detection, got %+v", rec.snapshot())
+	}
+
+	clk.Advance(9899 * time.Millisecond) // 累计 9999ms
+	if len(rec.snapshot()) != 0 {
+		t.Fatalf("expected 0 events at 9999ms, got %+v", rec.snapshot())
+	}
+
+	clk.Advance(1 * time.Millisecond) // 抵达 10000ms
 	if got := clk.PendingTimers(); got != 0 {
-		t.Fatalf("expected promotion timer stopped immediately on port detection, got %d", got)
+		t.Fatalf("expected promotion timer cleared at 10s, got %d", got)
 	}
 	events := rec.snapshot()
 	if len(events) != 2 {
-		t.Fatalf("expected task_updated + buffered log_chunk at 100ms, got %d: %+v", len(events), events)
+		t.Fatalf("expected task_updated + buffered log_chunk at 10s, got %d: %+v", len(events), events)
 	}
 	if events[0].kind != "task" || events[0].task.TaskId != taskID {
 		t.Fatalf("unexpected first event: %+v", events[0])
@@ -375,7 +409,7 @@ func TestTracker_SourceTierHighWaterMark_SuppressesDuplicates(t *testing.T) {
 	if clk.PendingTimers() != 0 {
 		t.Fatalf("expected pending timer cancelled on ACP takeover, got %d", clk.PendingTimers())
 	}
-	clk.Advance(5 * time.Second)
+	clk.Advance(15 * time.Second)
 	if len(rec.snapshot()) != 0 {
 		t.Fatalf("expected 0 events after ACP takeover, got %+v", rec.snapshot())
 	}
@@ -582,7 +616,7 @@ func TestTracker_CloseStopsAllPendingTimersAndBlocksFutureCallbacks(t *testing.T
 	}
 }
 
-func TestTracker_TailExternalLogFileAutoPromotesAndCapsOffset(t *testing.T) {
+func TestTracker_TailExternalLogFileDoesNotAutoPromoteAndCapsOffset(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "claude-task.output")
 	if err := os.WriteFile(logPath, []byte("step 1\n"), 0o600); err != nil {
@@ -594,13 +628,23 @@ func TestTracker_TailExternalLogFileAutoPromotesAndCapsOffset(t *testing.T) {
 	tr := newTestTracker(clk, rec, dir)
 	defer tr.Close()
 
+	// 未晋升槽调用 TailExternalLogFile 仅暂存至预晋升缓冲，绝不提前绕过 10s 门禁。
 	tr.StartPendingCommand(bgtrack.CommandStartSpec{ToolCallID: "tc-tail", Command: "long job"})
 	n, err := tr.TailExternalLogFile("tc-tail", logPath)
 	if err != nil || n != len("step 1\n") {
 		t.Fatalf("first tail got (%d, %v), want (%d, nil)", n, err, len("step 1\n"))
 	}
+	if clk.PendingTimers() != 1 {
+		t.Fatalf("expected pending timer kept when tailing unpromoted slot, got %d", clk.PendingTimers())
+	}
+	if len(rec.snapshot()) != 0 {
+		t.Fatalf("expected 0 events before 10s threshold after tailing unpromoted slot, got %+v", rec.snapshot())
+	}
+
+	// 满 10s 后晋升并原子刷出之前暂存的外部日志内容。
+	clk.Advance(10 * time.Second)
 	if clk.PendingTimers() != 0 {
-		t.Fatalf("expected auto-promotion to cancel pending timer, got %d", clk.PendingTimers())
+		t.Fatalf("expected timer cleared after 10s promotion, got %d", clk.PendingTimers())
 	}
 
 	// 追加日志并二次增量读取，仅注入新增部分。
@@ -620,9 +664,62 @@ func TestTracker_TailExternalLogFileAutoPromotesAndCapsOffset(t *testing.T) {
 	if !ok || snap.DetectedLocalUrl != "http://127.0.0.1:8787" {
 		t.Fatalf("expected detected URL updated from external log, got %+v", snap)
 	}
+
+	var combined strings.Builder
+	for _, ev := range rec.snapshot() {
+		if ev.kind == "log" && ev.taskID == snap.TaskId {
+			combined.Write(ev.logChunk)
+		}
+	}
+	if combined.String() != "step 1\nstep 2 http://127.0.0.1:8787\n" {
+		t.Fatalf("unexpected combined tailed log: %q", combined.String())
+	}
+}
+
+func TestTracker_PrePromoteTimelineEventsBufferedAndFlushedOn10s(t *testing.T) {
+	clk := bgtrack.NewFakeClock(1_700_000_000_000)
+	rec := &eventRecorder{}
+	tr := newTestTracker(clk, rec)
+	defer tr.Close()
+
+	// 1. 短命令在 10s 内记录的时间线事件须随槽位静默丢弃。
+	tr.StartPendingCommand(bgtrack.CommandStartSpec{ToolCallID: "tc-short-ev", Command: "quick"})
+	clk.Advance(2 * time.Second)
+	tr.AppendTimelineEvent("tc-short-ev", &corev1.TaskTimelineEvent{Kind: "interaction", Summary: "ignored"})
+	if len(rec.snapshot()) != 0 {
+		t.Fatalf("expected 0 events before promotion, got %+v", rec.snapshot())
+	}
+	tr.FinishCommand("tc-short-ev", corev1.TaskStatus_TASK_STATUS_EXITED, nil, "completed", true)
+	if len(rec.snapshot()) != 0 {
+		t.Fatalf("expected short command timeline event discarded, got %+v", rec.snapshot())
+	}
+
+	// 2. 长命令在 10s 前记录的时间线事件须在满 10s 晋升时按原始时间戳与顺序补发。
+	tr.StartPendingCommand(bgtrack.CommandStartSpec{ToolCallID: "tc-long-ev", Command: "long"})
+	clk.Advance(3 * time.Second)
+	tr.AppendOutput("tc-long-ev", []byte("booting\n"))
+	tr.AppendTimelineEvent("tc-long-ev", &corev1.TaskTimelineEvent{Kind: "interaction", Summary: "sent status"})
+	if len(rec.snapshot()) != 0 {
+		t.Fatalf("expected 0 events before 10s, got %+v", rec.snapshot())
+	}
+
+	clk.Advance(7 * time.Second)
+	events := rec.snapshot()
+	if len(events) != 3 {
+		t.Fatalf("expected 3 events (task, log, timeline), got %d: %+v", len(events), events)
+	}
+	if events[0].kind != "task" || events[1].kind != "log" || events[2].kind != "timeline" {
+		t.Fatalf("unexpected event order: %+v", events)
+	}
+	if events[2].event.GetKind() != "interaction" || events[2].event.GetTimestampUnixMs() != 1_700_000_005_000 {
+		t.Fatalf("expected buffered timeline event preserving original timestamp, got %+v", events[2].event)
+	}
 }
 
 func TestParsePromoteAfterAndMakeTaskID(t *testing.T) {
+	if bgtrack.DefaultPromoteAfter != 10*time.Second {
+		t.Fatalf("DefaultPromoteAfter = %v, want 10s", bgtrack.DefaultPromoteAfter)
+	}
 	if got := bgtrack.ParsePromoteAfter(nil); got != bgtrack.DefaultPromoteAfter {
 		t.Fatalf("nil opts = %v, want %v", got, bgtrack.DefaultPromoteAfter)
 	}
@@ -669,7 +766,7 @@ func TestTracker_CallbacksInvokedOutsideLock_NoDeadlockOnReentry(t *testing.T) {
 	defer tr.Close()
 
 	tr.StartPendingCommand(bgtrack.CommandStartSpec{ToolCallID: "tc-reentry", Command: "build"})
-	clk.Advance(3 * time.Second)
+	clk.Advance(10 * time.Second)
 	if !reentered {
 		t.Fatal("expected callback to execute and reenter Tracker without deadlock")
 	}

@@ -14,6 +14,21 @@ import (
 // 由 internal/app 装配并注入 internal/background，避免 internal/background 反向依赖 internal/daemon。
 type LogTextSanitizer func(sessionID, raw string) string
 
+// ExternalTaskStopper 抽象向活跃会话底层执行引擎发送协议原生单任务直停指令的能力
+// （如 Claude Code stream-json `control_request{subtype:"stop_task"}`），
+// 由 internal/app 桥接 DaemonCorePool 注入 internal/background，严守分层依赖边界。
+type ExternalTaskStopper func(ctx context.Context, sessionID, sourceEngine, externalTaskID string) error
+
+// TaskUserStoppedEvent 封装用户通过前端主动直停单个后台命令后需要同步到会话时间线的原位收敛摘要。
+type TaskUserStoppedEvent struct {
+	SessionID string                        // 所属会话 ID
+	Summary   *corev1.BackgroundTaskSummary // 已标记 status_reason="stopped_by_user" 的终态任务摘要
+}
+
+// TaskUserStoppedHook 在用户通过 ControlBackground(KillTask) 主动直停会话级后台任务后触发，
+// 供 DaemonCorePool 路由至对应 SessionActor，按 ToolCallId 原位收敛原始时间线段落而不新建失败条目。
+type TaskUserStoppedHook func(ctx context.Context, ev TaskUserStoppedEvent)
+
 // ManagedCommandSpec 描述 ACP terminal/create 委托宿主运行的强只读受管命令规格。
 type ManagedCommandSpec struct {
 	SessionID       string   // 归属会话 ID

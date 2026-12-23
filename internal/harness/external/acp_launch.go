@@ -56,7 +56,7 @@ type ACPLaunchConfig struct {
 	RestartOnModeSwitch    bool                     // 切入/切出 YOLO 或受限权限模式时是否要求通过安全边界重启同会话生效
 	EnableElicitation      bool                     // 是否在 ACP initialize 握手时向代理声明 Elicitation 结构化征询能力（默认 false）
 	EnableTerminalHost     bool                     // 是否在 ACP initialize 握手时向代理声明客户端终端代管能力（terminal/*）
-	PromoteAfter           time.Duration            // 可选：后台任务 3s 晋升阈值覆写；<=0 采用 bgtrack.DefaultPromoteAfter
+	PromoteAfter           time.Duration            // 可选：后台任务 10s 晋升阈值覆写；<=0 采用 bgtrack.DefaultPromoteAfter
 	PurgeProfileJSON       string                   // 可选脱敏隔离环境描述 JSON（如 binary_path/gemini_dir），供异步发件箱安全销毁外部快照
 	ClientName             string                   // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
 	ClientVersion          string                   // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`

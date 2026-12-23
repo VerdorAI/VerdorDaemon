@@ -291,6 +291,13 @@ type QueueControlSession interface {
 	ClearQueue(ctx context.Context) (steering []string, followUp []string, err error)
 }
 
+// BackgroundTaskStopper 为支持不中断当前对话轮次、按外部任务 ID 协议原生单独终止单个后台任务的
+// [HarnessSession] 提供可选扩展接口（如 Claude Code stream-json `control_request{subtype:"stop_task"}`）。
+type BackgroundTaskStopper interface {
+	// StopBackgroundTask 向底层执行引擎发送单任务停止指令，不发送整轮 interrupt 且不向对话流注入新消息。
+	StopBackgroundTask(ctx context.Context, externalTaskID string) error
+}
+
 // ForkSessionResult 封装底层执行引擎完成会话分叉后的关联外部会话 ID、提示词预填文本与历史消息快照。
 type ForkSessionResult struct {
 	NewExternalSessionID string           // 分叉生成的新外部会话标识或会话文件路径

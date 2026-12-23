@@ -745,7 +745,7 @@ func TestACPTerminal_ToolCallEmbeddedTerminalSuppressesDuplicateBypass(t *testin
 	}
 	termID := string(termResp.TerminalId)
 
-	// 2. 代理先上报普通 bash 工具调用（触发 SourceToolObserved 3s 待晋升定时器）。
+	// 2. 代理先上报普通 bash 工具调用（触发 SourceToolObserved 10s 待晋升定时器）。
 	bashName := "bash"
 	if err := handler.SessionUpdate(context.Background(), acp.SessionNotification{
 		SessionId: "acp-ext-dedup",

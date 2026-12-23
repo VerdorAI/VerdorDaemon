@@ -26,7 +26,7 @@ const (
 	defaultCols              = 120              // 未显式指定时的默认终端列数
 	defaultRows              = 36               // 未显式指定时的默认终端行数
 	defaultHeartbeatInterval = 25 * time.Second // WatchBackground 流默认心跳周期
-	defaultPromoteDelay      = 3 * time.Second  // 普通同步 ACP 受管命令的默认 3s 晋升门禁
+	defaultPromoteDelay      = 10 * time.Second // 普通同步 ACP 受管命令的默认 10s 晋升门禁
 	subscriberQueueSize      = 256              // 单个订阅者的有界输出帧队列长度
 	replayChunkBytes         = 32 * 1024        // 历史字节重放时的单帧最大分片大小（32 KiB）
 )
@@ -59,6 +59,8 @@ type RuntimeDeps struct {
 	Sanitizer       contracts.LogTextSanitizer           // 可选虚拟路径还原与附加文本脱敏钩子
 	AutoProjector   contracts.SessionAutomationProjector // 会话关联自动化只读投影器
 	NoticePublisher NoticePublisher                      // 全局后台任务状态变更通知发布器
+	ExternalStopper contracts.ExternalTaskStopper        // 可选外部引擎协议原生单任务直停路由器（如 Claude stop_task）
+	OnUserStopped   contracts.TaskUserStoppedHook        // 可选用户主动直停后的会话时间线原位收敛钩子
 	DaemonEpoch     string                               // 可选覆盖当前守护进程代际标识
 }
 
@@ -100,8 +102,10 @@ type BackgroundManager struct {
 	sanitizer       contracts.LogTextSanitizer           // 可选虚拟路径还原脱敏钩子
 	autoProjector   contracts.SessionAutomationProjector // 可选自动化只读投影器
 	noticePublisher NoticePublisher                      // 全局状态通知发布器
+	externalStopper contracts.ExternalTaskStopper        // 可选外部引擎协议原生单任务直停回调
+	onUserStopped   contracts.TaskUserStoppedHook        // 可选用户主动直停会话原位收敛钩子
 	daemonEpoch     string                               // 守护进程启动纪元标识
-	promoteDelay    time.Duration                        // ACP 短命令 3s 晋升门禁延迟
+	promoteDelay    time.Duration                        // ACP 短命令 10s 晋升门禁延迟
 	tasks           map[string]*managedTask              // 以 taskID 为键的受管与观测任务表
 	acpHandles      map[string]*managedTask              // 尚未被代理 Release 的 ACP 终端句柄索引
 }
@@ -159,6 +163,12 @@ func (m *BackgroundManager) SetRuntimeDeps(deps RuntimeDeps) {
 	if deps.NoticePublisher != nil {
 		m.noticePublisher = deps.NoticePublisher
 	}
+	if deps.ExternalStopper != nil {
+		m.externalStopper = deps.ExternalStopper
+	}
+	if deps.OnUserStopped != nil {
+		m.onUserStopped = deps.OnUserStopped
+	}
 	if epoch := strings.TrimSpace(deps.DaemonEpoch); epoch != "" {
 		m.daemonEpoch = epoch
 	}
@@ -181,7 +191,7 @@ func (m *BackgroundManager) SetRuntimeDeps(deps RuntimeDeps) {
 	}
 }
 
-// SetPromoteDelayForTests 覆盖 ACP 短命令晋升门禁时长（供确定性单元测试注入短窗口，生产默认 3 秒）。
+// SetPromoteDelayForTests 覆盖 ACP 短命令晋升门禁时长（供确定性单元测试注入短窗口，生产默认 10 秒）。
 func (m *BackgroundManager) SetPromoteDelayForTests(d time.Duration) {
 	if m == nil || d <= 0 {
 		return
@@ -523,7 +533,7 @@ func (m *BackgroundManager) ListBackgroundTasks(ctx context.Context, req *corev1
 			if _, exists := byID[dt.GetTaskId()]; exists {
 				continue
 			}
-			dt.Capabilities = ComputeTaskCapabilities(dt.GetCategory(), dt.GetStatus(), dt.GetScheduleMeta())
+			dt.Capabilities = ComputeTaskCapabilitiesForTask(dt.GetCategory(), dt.GetStatus(), dt.GetScheduleMeta(), dt.GetSourceEngine(), dt.GetExternalTaskId())
 			byID[dt.GetTaskId()] = dt
 		}
 	}
@@ -541,7 +551,7 @@ func (m *BackgroundManager) ListBackgroundTasks(ctx context.Context, req *corev1
 			if _, exists := byID[at.GetTaskId()]; exists {
 				continue
 			}
-			at.Capabilities = ComputeTaskCapabilities(at.GetCategory(), at.GetStatus(), at.GetScheduleMeta())
+			at.Capabilities = ComputeTaskCapabilitiesForTask(at.GetCategory(), at.GetStatus(), at.GetScheduleMeta(), at.GetSourceEngine(), at.GetExternalTaskId())
 			byID[at.GetTaskId()] = at
 		}
 	}
@@ -680,6 +690,18 @@ func (m *BackgroundManager) getAutoProjector() contracts.SessionAutomationProjec
 	return m.autoProjector
 }
 
+func (m *BackgroundManager) getExternalStopper() contracts.ExternalTaskStopper {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.externalStopper
+}
+
+func (m *BackgroundManager) getOnUserStopped() contracts.TaskUserStoppedHook {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.onUserStopped
+}
+
 func (m *BackgroundManager) getDaemonEpoch() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -790,7 +812,7 @@ func (m *BackgroundManager) markTaskLogEvicted(taskID string) {
 		return
 	}
 	rec.StatusReason = "log_evicted"
-	rec.Capabilities = ComputeTaskCapabilities(rec.GetCategory(), rec.GetStatus(), rec.GetScheduleMeta())
+	rec.Capabilities = ComputeTaskCapabilitiesForTask(rec.GetCategory(), rec.GetStatus(), rec.GetScheduleMeta(), rec.GetSourceEngine(), rec.GetExternalTaskId())
 	_ = repo.UpsertBackgroundTask(ctx, rec, relPath, m.getDaemonEpoch())
 }
 

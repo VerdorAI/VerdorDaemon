@@ -20,7 +20,7 @@ import (
 // AgyAdapter 将 Antigravity（`agy` ACP 与 `stream-json` 双轨）的工具生命周期事件归约至 [Tracker]（design/0081）。
 //
 // 负责识别并串联三类后台与调度原语：
-//   - `run_command`：`IsDaemon=true` 0 延迟晋升、同步命令沿用 3 秒晋升门禁、输出转入后台时提取真实 `TaskId` 并保持 `RUNNING`；
+//   - `run_command`：`IsDaemon=true` 0 延迟晋升、同步命令沿用 10 秒晋升门禁、输出转入后台时提取真实 `TaskId` 并保持 `RUNNING`；
 //   - `manage_task`：`status` 后缀去重追加日志与终态自动收敛、`send_input` 记录只读 `[智能体输入]` 轨迹、`kill` 收敛 `CANCELLED`、`list` 对账缺失活跃命令；
 //   - `schedule`：一次性延时计时器（`DurationSeconds`）与周期调度（`CronExpression`）归入 `STRUCTURED_TIMELINE` 与时间线事件流。
 //
@@ -376,8 +376,8 @@ func (a *AgyAdapter) handleRunCommandEnd(tcID string, st *agyToolCallState, outp
 		return
 	}
 
-	// 普通同步结束：若已晋升（如超过 3s 或之前已检测到端口），先补齐未落入的最终输出快照，再收敛终态；
-	// 若未晋升，直接调用 FinishCommand 停止 3s 定时器并静默销毁，零噪音。
+	// 普通同步结束：若已晋升（运行满 10s），先补齐未落入的最终输出快照，再收敛终态；
+	// 若未晋升，直接调用 FinishCommand 停止 10s 定时器并静默销毁，零噪音。
 	if output != "" {
 		if _, promoted := a.tracker.GetTask(tcID); promoted {
 			logBody := parsed.initialLog

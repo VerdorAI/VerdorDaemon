@@ -17,6 +17,41 @@ func IsTaskStatusActive(st corev1.TaskStatus) bool {
 	return st == corev1.TaskStatus_TASK_STATUS_RUNNING || st == corev1.TaskStatus_TASK_STATUS_SCHEDULED
 }
 
+// SupportsNativeExternalStop 判断指定的外部异步任务是否支持不中断对话的协议原生单任务直停
+// （当前为 Claude Code `stream-json` 原生 `control_request{subtype:"stop_task"}`，须具备非空 externalTaskID）。
+func SupportsNativeExternalStop(category corev1.TaskCategory, sourceEngine, externalTaskID string) bool {
+	if category != corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND {
+		return false
+	}
+	if strings.TrimSpace(externalTaskID) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(sourceEngine)) {
+	case "claude-code", "claude_code", "claude":
+		return true
+	default:
+		return false
+	}
+}
+
+// ComputeTaskCapabilitiesForTask 依据任务分类、状态、调度元数据、来源引擎与外部任务 ID
+// 计算服务端权威能力位图；在保持强只读（禁止写入与调尺）的同时，对支持协议原生单任务直停的
+// 外部异步任务（如 Claude Code `stop_task`）开放 `CanStopDirectly=true` 且关闭对话引导停。
+func ComputeTaskCapabilitiesForTask(
+	category corev1.TaskCategory,
+	status corev1.TaskStatus,
+	scheduleMeta *corev1.TaskScheduleMeta,
+	sourceEngine string,
+	externalTaskID string,
+) *corev1.TaskCapabilities {
+	caps := ComputeTaskCapabilities(category, status, scheduleMeta)
+	if status == corev1.TaskStatus_TASK_STATUS_RUNNING && SupportsNativeExternalStop(category, sourceEngine, externalTaskID) {
+		caps.CanStopDirectly = true
+		caps.CanRequestAgentStop = false
+	}
+	return caps
+}
+
 // ComputeTaskCapabilities 严格依据任务物理归属类别、运行态与调度元数据计算服务端权威能力位图（design/0081 §2）。
 //
 // 任何非活跃态任务一律返回全 false；外部异步命令、ACP 代管终端与定时/自动化任务

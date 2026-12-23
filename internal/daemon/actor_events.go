@@ -407,6 +407,10 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 	case contracts.CanonicalEventToolCallCompleted:
 		slot := contracts.ToolCallSlotKey(ev.SubagentID, ev.ToolCallID)
 		canonTool, isComputer := a.resolveComputerToolCall(turnID, slot, ev.ToolName)
+		if ev.ToolCallID != "" && a.isToolCallUserStopped(ev.ToolCallID) {
+			// 用户在前端手动直停关联后台任务后，紧随而来的工具收尾不应被持久化或呈现为失败。
+			ev.IsError = false
+		}
 		durationMs := ev.DurationMs
 		if ev.ToolCallID != "" {
 			if startMs, ok := a.toolStartUnixMs[slot]; ok && startMs > 0 && nowMs >= startMs {

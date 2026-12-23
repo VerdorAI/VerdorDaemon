@@ -45,11 +45,11 @@ func TestPiBgTrack_ProtocolLinesEndToEndAndIsolationFromBashExecutionUpdate(t *t
 	// 1. 用户 !cmd 的 bash_execution_update（使用 env.ID）绝不可混入 PiAdapter！
 	sess.handleStdoutLine([]byte(`{"type":"bash_execution_update","id":"user-bang-99","delta":"manual shell output\n"}`))
 
-	// 2. 智能体 bash 工具按 ToolCallID 归并、3s 晋升、接收 partialResult 快照并在结束时归档 fullOutputPath。
+	// 2. 智能体 bash 工具按 ToolCallID 归并、10s 晋升、接收 partialResult 快照并在结束时归档 fullOutputPath。
 	sess.handleStdoutLine([]byte(`{"type":"tool_execution_start","toolCallId":"tc-pi-1","toolName":"bash","args":{"command":"make test"}}`))
 	sess.handleStdoutLine([]byte(`{"type":"tool_execution_update","toolCallId":"tc-pi-1","toolName":"bash","partialResult":{"content":[{"type":"text","text":"step 1\n"}]}}`))
 	sess.handleStdoutLine([]byte(`{"type":"tool_execution_update","toolCallId":"tc-pi-1","toolName":"bash","partialResult":{"content":[{"type":"text","text":"step 1\nstep 2\n"}]}}`))
-	clk.Advance(3 * time.Second)
+	clk.Advance(10 * time.Second)
 
 	endFrame, _ := json.Marshal(map[string]any{
 		"type":       "tool_execution_end",

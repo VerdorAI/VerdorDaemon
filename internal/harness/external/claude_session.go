@@ -35,6 +35,7 @@ var (
 	_ contracts.ForkableSession        = (*claudeSession)(nil)
 	_ contracts.RollbackCapableSession = (*claudeSession)(nil)
 	_ contracts.PoolMetadataSession    = (*claudeSession)(nil)
+	_ contracts.BackgroundTaskStopper  = (*claudeSession)(nil)
 )
 
 type claudePendingApproval struct {
@@ -143,6 +144,33 @@ func (s *claudeSession) Capabilities() *corev1.HarnessCapabilities {
 	skillIso := s.launchCfg.IsoProfile != nil && s.launchCfg.IsoProfile.SupportsSkillIsolation
 	mcpOv := s.launchCfg.IsoProfile != nil && s.launchCfg.IsoProfile.SupportsMCPOverride
 	return claudeCapabilities(skillIso, mcpOv)
+}
+
+// StopBackgroundTask 实现 [contracts.BackgroundTaskStopper]，通过 Claude Code 原生双向 stream-json
+// `control_request{subtype:"stop_task", task_id}` 精准终止单个后台任务，绝不中断当前对话轮次。
+func (s *claudeSession) StopBackgroundTask(ctx context.Context, externalTaskID string) error {
+	if s == nil {
+		return fmt.Errorf("%w: claude session is nil", contracts.ErrPreconditionFailed)
+	}
+	tid := strings.TrimSpace(externalTaskID)
+	if tid == "" {
+		return fmt.Errorf("%w: external_task_id is required", contracts.ErrInvalidArgument)
+	}
+	if s.isClosed() {
+		return fmt.Errorf("%w: claude session is closed", contracts.ErrPreconditionFailed)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctrlCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := s.sendControlRequest(ctrlCtx, map[string]any{
+		"subtype": "stop_task",
+		"task_id": tid,
+	}); err != nil {
+		return fmt.Errorf("claude stop_task %q: %w", tid, err)
+	}
+	return nil
 }
 
 func (s *claudeSession) ExternalSessionID() string {

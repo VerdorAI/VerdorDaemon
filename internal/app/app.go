@@ -832,6 +832,23 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			}
 			return r.corePool.SanitizeSessionLogText(sessionID, raw)
 		},
+		ExternalStopper: func(ctx context.Context, sessionID, sourceEngine, externalTaskID string) error {
+			if r.corePool == nil {
+				return contracts.NewCodedError(
+					contracts.ErrPreconditionFailed,
+					contracts.ReasonTaskNotDirectlyStoppable,
+					"core pool is not initialized",
+					nil,
+				)
+			}
+			return r.corePool.StopExternalBackgroundTask(ctx, sessionID, sourceEngine, externalTaskID)
+		},
+		OnUserStopped: func(ctx context.Context, ev contracts.TaskUserStoppedEvent) {
+			if r.corePool == nil {
+				return
+			}
+			r.corePool.NotifyUserStoppedBackgroundTask(ctx, ev)
+		},
 		AutoProjector:   autoProjector,
 		NoticePublisher: r.noticeBus,
 		DaemonEpoch:     r.daemonEpoch,

@@ -32,7 +32,24 @@ func TestCodexBgTrack_ProtocolNotificationsEndToEnd(t *testing.T) {
 	sess.bgAdapter = bgtrack.NewCodexAdapter(sess.bgTracker)
 	defer func() { _ = sess.Close(context.Background()) }()
 
-	// 1. unifiedExecStartup + outputDelta + item/completed(exitCode=null) -> 保持 RUNNING。
+	// 0. 短耗时 unifiedExecStartup（< 10s 退出，即便含本地 URL）完全静默不进入后台任务。
+	sess.handleServerNotification("item/started", json.RawMessage(`{
+		"threadId":"thr-1","turnId":"turn-1",
+		"item":{"id":"cmd-short","type":"commandExecution","processId":"proc-short","source":"unifiedExecStartup","command":"rg localhost:4173","cwd":"/workspace/codex-e2e"}
+	}`))
+	sess.handleServerNotification("item/commandExecution/outputDelta", json.RawMessage(`{
+		"threadId":"thr-1","turnId":"turn-1","itemId":"cmd-short","delta":"url=http://127.0.0.1:4173\n"
+	}`))
+	clk.Advance(2 * time.Second)
+	sess.handleServerNotification("item/completed", json.RawMessage(`{
+		"threadId":"thr-1","turnId":"turn-1",
+		"item":{"id":"cmd-short","type":"commandExecution","processId":"proc-short","source":"unifiedExecStartup","status":"completed","exitCode":0,"aggregatedOutput":"url=http://127.0.0.1:4173\n"}
+	}`))
+	if _, ok := sess.bgTracker.GetTask("codex:proc:proc-short"); ok {
+		t.Fatal("expected <10s unifiedExecStartup silently dropped")
+	}
+
+	// 1. unifiedExecStartup + outputDelta + item/completed(exitCode=null) -> 未满 10s 暂存，满 10s 晋升并保持 RUNNING。
 	sess.handleServerNotification("item/started", json.RawMessage(`{
 		"threadId":"thr-1","turnId":"turn-1",
 		"item":{"id":"cmd-1","type":"commandExecution","processId":"proc-77","source":"unifiedExecStartup","command":"npm run dev","cwd":"/workspace/codex-e2e"}
@@ -45,9 +62,13 @@ func TestCodexBgTrack_ProtocolNotificationsEndToEnd(t *testing.T) {
 		"item":{"id":"cmd-1","type":"commandExecution","processId":"proc-77","source":"unifiedExecStartup","status":"completed","aggregatedOutput":"ready on http://127.0.0.1:4173\n"}
 	}`))
 
+	if _, ok := sess.bgTracker.GetTask("codex:proc:proc-77"); ok {
+		t.Fatal("expected unifiedExec NOT promoted before 10s threshold")
+	}
+	clk.Advance(10 * time.Second)
 	cur, ok := sess.bgTracker.GetTask("codex:proc:proc-77")
 	if !ok || cur.Status != corev1.TaskStatus_TASK_STATUS_RUNNING {
-		t.Fatalf("expected unifiedExec still RUNNING when exitCode is null, got ok=%v task=%+v", ok, cur)
+		t.Fatalf("expected unifiedExec promoted and still RUNNING at 10s when exitCode is null, got ok=%v task=%+v", ok, cur)
 	}
 
 	// 2. terminalInteraction + unifiedExecInteraction 聚类同槽 + 最终 exitCode=0 收敛。
@@ -63,7 +84,7 @@ func TestCodexBgTrack_ProtocolNotificationsEndToEnd(t *testing.T) {
 		"item":{"id":"cmd-2","type":"commandExecution","processId":"proc-77","source":"unifiedExecInteraction","status":"completed","exitCode":0,"aggregatedOutput":"exited cleanly\n"}
 	}`))
 
-	// 3. sleep 延时等待项 -> SCHEDULE_OR_TIMER -> EXITED。
+	// 3. sleep 延时等待项 -> SCHEDULE_OR_TIMER -> EXITED（0 延迟保持立即显示）。
 	sess.handleServerNotification("item/started", json.RawMessage(`{
 		"threadId":"thr-1","turnId":"turn-1",
 		"item":{"id":"slp-1","type":"sleep","durationMs":5000}
@@ -73,12 +94,12 @@ func TestCodexBgTrack_ProtocolNotificationsEndToEnd(t *testing.T) {
 		"item":{"id":"slp-1","type":"sleep","status":"completed"}
 	}`))
 
-	// 4. 普通 agent 命令满 3s 晋升。
+	// 4. 普通 agent 命令满 10s 晋升。
 	sess.handleServerNotification("item/started", json.RawMessage(`{
 		"threadId":"thr-1","turnId":"turn-1",
 		"item":{"id":"cmd-sync","type":"commandExecution","source":"agent","command":"go test ./..."}
 	}`))
-	clk.Advance(3 * time.Second)
+	clk.Advance(10 * time.Second)
 	sess.handleServerNotification("item/completed", json.RawMessage(`{
 		"threadId":"thr-1","turnId":"turn-1",
 		"item":{"id":"cmd-sync","type":"commandExecution","source":"agent","status":"completed","exitCode":0}
@@ -101,6 +122,8 @@ func TestCodexBgTrack_ProtocolNotificationsEndToEnd(t *testing.T) {
 				continue
 			}
 			switch ev.BackgroundTask.ExternalTaskId {
+			case "proc-short":
+				t.Fatalf("short unifiedExec proc-short must never emit BackgroundTaskUpdated: %+v", ev.BackgroundTask)
 			case "proc-77":
 				procTaskIDs[ev.BackgroundTask.TaskId] = struct{}{}
 				if ev.BackgroundTask.Status == corev1.TaskStatus_TASK_STATUS_EXITED &&
@@ -139,7 +162,7 @@ func TestCodexBgTrack_ProtocolNotificationsEndToEnd(t *testing.T) {
 		t.Fatalf("expected terminalInteraction marker & event, event=%v log=%q", sawInterEv, logBuf.String())
 	}
 	if !sawSyncExit {
-		t.Fatal("expected 3s agent command promoted and EXITED")
+		t.Fatal("expected 10s agent command promoted and EXITED")
 	}
 }
 

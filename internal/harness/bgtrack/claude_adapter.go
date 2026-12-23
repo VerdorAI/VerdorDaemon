@@ -357,8 +357,9 @@ func (a *ClaudeAdapter) OnToolUseWithSubagent(toolUseID, toolName string, inputJ
 // OnToolResult 消费 Claude `user` 帧中的 `tool_result` 块及顶层结构化 `tool_use_result` 载荷（design/0081）。
 //
 // 支持识别：
-//   - `Bash`：若携带 `backgroundTaskId`/`outputFile` 或由 `run_in_background` 启动，绑定外部 ID、
-//     增量采集外部日志并保持 `RUNNING`；普通同步短命令按 `FinishCommand` 处理（未满 3s 静默销毁）；
+//   - `Bash`：若显式由 `run_in_background` 启动或携带 `backgroundTaskId`/后台状态，绑定外部 ID、
+//     增量采集外部日志并保持 `RUNNING`；普通同步短命令（即便因大输出溢出至 `outputFile`）
+//     统一按 `FinishCommand` 处理（未满 10s 静默销毁，满 10s 再归档外部日志并收敛）；
 //   - `Monitor`：绑定返回任务 ID，非错且非终态时保持运行；
 //   - `TaskStop`：收敛目标后台任务为 `TASK_STATUS_CANCELLED`；
 //   - `CronCreate`：优先从 `rawToolUseResult` 提取 8 位 `id` 与调度元数据，建档为 `TASK_STATUS_SCHEDULED` 并记录时间线事件；
@@ -542,7 +543,7 @@ func (a *ClaudeAdapter) handleBashToolResult(tuid, outputText string, isError bo
 		bgTaskID = extractClaudeBgTaskIDFromText(outputText)
 	}
 
-	isBackground := wasBg || bgTaskID != "" || outFile != "" ||
+	isBackground := wasBg || bgTaskID != "" ||
 		(hasMeta && (meta.IsAsync || meta.Backgrounded || resStatus == "running" || resStatus == "background" || resStatus == "async_launched"))
 
 	key := tuid
@@ -551,13 +552,12 @@ func (a *ClaudeAdapter) handleBashToolResult(tuid, outputText string, isError bo
 		key = bgTaskID
 	}
 
-	if outFile != "" {
-		a.mu.Lock()
-		a.taskOutputFiles[key] = outFile
-		a.mu.Unlock()
-	}
-
 	if isBackground {
+		if outFile != "" {
+			a.mu.Lock()
+			a.taskOutputFiles[key] = outFile
+			a.mu.Unlock()
+		}
 		if !isError && !isClaudeTerminalStatus(resStatus) {
 			a.tracker.PromoteNow(key)
 			tailed := 0
@@ -576,6 +576,10 @@ func (a *ClaudeAdapter) handleBashToolResult(tuid, outputText string, isError bo
 		if outFile != "" {
 			_, _ = a.tracker.TailExternalLogFile(key, outFile)
 		}
+		a.mu.Lock()
+		delete(a.taskOutputFiles, tuid)
+		delete(a.taskOutputFiles, key)
+		a.mu.Unlock()
 		finalStatus := corev1.TaskStatus_TASK_STATUS_FAILED
 		if !isError && resStatus != "" {
 			finalStatus = mapClaudeTaskStatus(resStatus, exitCode)
@@ -587,11 +591,21 @@ func (a *ClaudeAdapter) handleBashToolResult(tuid, outputText string, isError bo
 		return
 	}
 
-	// 普通同步 Bash 命令：若已满足 3s/URL 晋升条件则补充最终输出并收敛，否则静默销毁。
+	a.mu.Lock()
+	delete(a.taskOutputFiles, tuid)
+	a.mu.Unlock()
+
+	// 普通同步 Bash 命令：仅在已满 10s 晋升门禁时补全外部日志文件或最终输出并收敛，否则静默销毁。
 	if _, promoted := a.tracker.GetTask(key); promoted {
-		finalOut := firstNonEmpty(combineStdoutStderr(meta.Stdout, meta.Stderr), outputText)
-		if finalOut != "" {
-			a.tracker.AppendDeduplicatedLogSnapshot(key, finalOut)
+		tailed := 0
+		if outFile != "" {
+			tailed, _ = a.tracker.TailExternalLogFile(key, outFile)
+		}
+		if tailed == 0 {
+			finalOut := firstNonEmpty(combineStdoutStderr(meta.Stdout, meta.Stderr), outputText)
+			if finalOut != "" {
+				a.tracker.AppendDeduplicatedLogSnapshot(key, finalOut)
+			}
 		}
 	}
 	finalStatus := corev1.TaskStatus_TASK_STATUS_EXITED

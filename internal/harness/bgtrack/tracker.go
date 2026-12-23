@@ -20,8 +20,8 @@ import (
 // ==============================
 
 const (
-	// DefaultPromoteAfter 定义普通同步命令默认的 3 秒晋升阈值（design/0081）。
-	DefaultPromoteAfter = 3 * time.Second
+	// DefaultPromoteAfter 定义普通同步命令及 Codex unifiedExec 命令默认的 10 秒晋升阈值（design/0081）。
+	DefaultPromoteAfter = 10 * time.Second
 
 	// MinPromoteAfter 定义允许配置的最小晋升阈值（1 秒，design/0081）。
 	MinPromoteAfter = 1 * time.Second
@@ -59,7 +59,7 @@ type TrackerOptions struct {
 	SessionID             string                                            // 归属会话 ID
 	WorkspaceRoot         string                                            // 归属工作区根目录绝对路径
 	SourceEngine          string                                            // 默认来源引擎标识（如 "antigravity"、"claude-code"、"codex"、"pi"、"acp"）
-	PromoteAfter          time.Duration                                     // 普通同步命令晋升等待时长；<=0 采用默认 3s，否则钳位至 [1s, 30s]
+	PromoteAfter          time.Duration                                     // 普通命令晋升等待时长；<=0 采用默认 10s，否则钳位至 [1s, 30s]
 	PrePromoteBufferBytes int                                               // 晋升前单任务首段输出有界缓冲上限；<=0 采用默认 64 KiB
 	MaxExternalTailBytes  int64                                             // 单任务外部日志增量归档总上限；<=0 采用默认 4 MiB
 	Clock                 Clock                                             // 时钟与单次定时器实现；nil 时默认使用 [RealClock]
@@ -80,8 +80,8 @@ type CommandStartSpec struct {
 	Command        string     // 启动命令行文本
 	SourceEngine   string     // 可选覆盖来源引擎标识；为空时采用 [TrackerOptions.SourceEngine]
 	SourceTier     SourceTier // 来源权威优先级；零值默认 [SourceToolObserved]
-	Immediate      bool       // 为 true 时跳过 3s 门禁并立即晋升广播（适用于 IsDaemon/run_in_background/Monitor/unifiedExecStartup）
-	InitialOutput  []byte     // 可选初始输出字节；若其中包含本地服务 URL 亦自动触发 0 延迟晋升
+	Immediate      bool       // 为 true 时跳过 10s 门禁并立即晋升广播（仅适用于显式后台/守护，如 IsDaemon/run_in_background/Monitor）
+	InitialOutput  []byte     // 可选初始输出字节（含本地 URL 时仅记录元数据与缓冲，不提前晋升）
 }
 
 // ImmediateTaskSpec 描述一条已确认的异步后台命令或定时/周期/等待任务规格，供 [Tracker.UpsertImmediate] 使用。
@@ -106,7 +106,7 @@ type ImmediateTaskSpec struct {
 }
 
 // ParsePromoteAfter 从引擎扩展选项映射 opts 中解析 `bgtrack_promote_after_ms` 毫秒阈值（design/0081）。
-// 当键缺失、解析失败或值非正时返回 [DefaultPromoteAfter]（3s）；有效正值统一钳位至 [MinPromoteAfter] 到 [MaxPromoteAfter]。
+// 当键缺失、解析失败或值非正时返回 [DefaultPromoteAfter]（10s）；有效正值统一钳位至 [MinPromoteAfter] 到 [MaxPromoteAfter]。
 func ParsePromoteAfter(opts map[string]string) time.Duration {
 	if len(opts) == 0 {
 		return DefaultPromoteAfter
@@ -242,10 +242,10 @@ func (t *Tracker) MakeTaskID(sourceEngine, externalKey string) string {
 	return makeScopedTaskID(t.sessionID, eng, externalKey)
 }
 
-// StartPendingCommand 登记一条外部命令并启动按需 3 秒晋升门禁，返回稳定任务 ID。
+// StartPendingCommand 登记一条外部命令并启动按需 10 秒晋升门禁，返回稳定任务 ID。
 //
-// 当 `req.Immediate == true` 或 `req.InitialOutput` 中已探测到本地服务 URL 时，
-// 跳过等待立即 0 延迟晋升并触发任务摘要与首段日志回调；
+// 仅当 `req.Immediate == true`（显式后台/守护进程）时跳过等待立即 0 延迟晋升并触发任务摘要与首段日志回调；
+// 若 `req.InitialOutput` 中探测到本地服务 URL，仅记录 `DetectedLocalUrl` 元数据并暂存缓冲而不提前晋升。
 // 若对应键已被更高 [SourceTier]（如 [SourceACPManaged]）接管，则不产生重复任务或定时器。
 func (t *Tracker) StartPendingCommand(req CommandStartSpec) string {
 	if t == nil {
@@ -268,6 +268,7 @@ func (t *Tracker) StartPendingCommand(req CommandStartSpec) string {
 		emitSummary *corev1.BackgroundTaskSummary
 		emitLogID   string
 		emitLog     []byte
+		emitEvents  []*corev1.TaskTimelineEvent
 		taskID      string
 	)
 
@@ -300,25 +301,31 @@ func (t *Tracker) StartPendingCommand(req CommandStartSpec) string {
 		// 同级或更高优先级重入已有槽位。
 		existing.tier = tier
 		applyCommandSpecLocked(existing, req, engine, t.clock.NowUnixMs())
+		urlUpdated := false
 		if len(req.InitialOutput) > 0 {
 			detected := t.detectURLWithCarryLocked(existing, req.InitialOutput)
 			if detected != "" && existing.summary.DetectedLocalUrl == "" {
 				existing.summary.DetectedLocalUrl = detected
+				urlUpdated = true
 			}
 		}
-		if req.Immediate || existing.summary.DetectedLocalUrl != "" {
-			emitSummary, emitLogID, emitLog = t.promoteSlotLocked(existing, req.InitialOutput)
-		} else if len(req.InitialOutput) > 0 {
-			if existing.promoted {
+		if req.Immediate {
+			emitSummary, emitLogID, emitLog, emitEvents = t.promoteSlotLocked(existing, req.InitialOutput)
+		} else if existing.promoted {
+			if len(req.InitialOutput) > 0 {
 				emitLogID = existing.taskID
 				emitLog = bytes.Clone(req.InitialOutput)
 				existing.summary.LogSizeBytes += uint64(len(emitLog))
-			} else {
-				appendPrePromoteBufferLocked(existing, req.InitialOutput, t.prePromoteBufferBytes)
 			}
+			if urlUpdated {
+				emitSummary = cloneSummary(existing.summary)
+			}
+		} else if len(req.InitialOutput) > 0 {
+			appendPrePromoteBufferLocked(existing, req.InitialOutput, t.prePromoteBufferBytes)
 		}
 		t.mu.Unlock()
 		t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
+		t.dispatchEvents(emitLogID, emitEvents)
 		return taskID
 	}
 
@@ -353,7 +360,7 @@ func (t *Tracker) StartPendingCommand(req CommandStartSpec) string {
 			UpdatedUnixMs:  now,
 			Category:       corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
 			LogFormat:      corev1.TaskLogFormat_TASK_LOG_FORMAT_ANSI_STREAM,
-			Capabilities:   buildExternalCapabilities(corev1.TaskStatus_TASK_STATUS_RUNNING),
+			Capabilities:   buildExternalCapabilities(corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND, corev1.TaskStatus_TASK_STATUS_RUNNING, engine, externalID),
 			SourceEngine:   engine,
 			ExternalTaskId: externalID,
 			ToolCallId:     toolCallID,
@@ -367,16 +374,14 @@ func (t *Tracker) StartPendingCommand(req CommandStartSpec) string {
 	t.indexAliasLocked(slot, toolCallID)
 	t.indexAliasLocked(slot, externalID)
 
-	detectedURL := ""
 	if len(req.InitialOutput) > 0 {
-		detectedURL = t.detectURLWithCarryLocked(slot, req.InitialOutput)
-		if detectedURL != "" {
+		if detectedURL := t.detectURLWithCarryLocked(slot, req.InitialOutput); detectedURL != "" {
 			slot.summary.DetectedLocalUrl = detectedURL
 		}
 	}
 
-	if req.Immediate || detectedURL != "" {
-		emitSummary, emitLogID, emitLog = t.promoteSlotLocked(slot, req.InitialOutput)
+	if req.Immediate {
+		emitSummary, emitLogID, emitLog, emitEvents = t.promoteSlotLocked(slot, req.InitialOutput)
 	} else {
 		if len(req.InitialOutput) > 0 {
 			appendPrePromoteBufferLocked(slot, req.InitialOutput, t.prePromoteBufferBytes)
@@ -390,6 +395,7 @@ func (t *Tracker) StartPendingCommand(req CommandStartSpec) string {
 
 	t.mu.Unlock()
 	t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
+	t.dispatchEvents(emitLogID, emitEvents)
 	return taskID
 }
 
@@ -419,6 +425,7 @@ func (t *Tracker) UpsertImmediate(spec ImmediateTaskSpec) string {
 		emitSummary *corev1.BackgroundTaskSummary
 		emitLogID   string
 		emitLog     []byte
+		emitEvents  []*corev1.TaskTimelineEvent
 		taskID      string
 	)
 
@@ -456,7 +463,7 @@ func (t *Tracker) UpsertImmediate(spec ImmediateTaskSpec) string {
 		existing.tier = tier
 		applyImmediateSpecLocked(existing, spec, engine, now)
 		if !existing.promoted {
-			emitSummary, emitLogID, emitLog = t.promoteSlotLocked(existing, nil)
+			emitSummary, emitLogID, emitLog, emitEvents = t.promoteSlotLocked(existing, nil)
 		} else {
 			if existing.promoteTimer != nil {
 				existing.promoteTimer.Stop()
@@ -466,6 +473,7 @@ func (t *Tracker) UpsertImmediate(spec ImmediateTaskSpec) string {
 		}
 		t.mu.Unlock()
 		t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
+		t.dispatchEvents(emitLogID, emitEvents)
 		return taskID
 	}
 
@@ -509,7 +517,7 @@ func (t *Tracker) UpsertImmediate(spec ImmediateTaskSpec) string {
 		UpdatedUnixMs:    now,
 		Category:         category,
 		LogFormat:        logFormat,
-		Capabilities:     buildExternalCapabilities(status),
+		Capabilities:     buildExternalCapabilities(category, status, engine, externalID),
 		SourceEngine:     engine,
 		ExternalTaskId:   externalID,
 		ToolCallId:       toolCallID,
@@ -549,9 +557,9 @@ func (t *Tracker) UpsertImmediate(spec ImmediateTaskSpec) string {
 
 // AppendOutput 向 key 对应的后台任务追加原始只读日志字节增量。
 //
-// 若任务尚未晋升，字节暂存于单任务 64 KiB 有界首段缓冲；一旦在输出中探测到本地监听 URL，
-// 立即 0 延迟原子晋升并按序发出任务摘要与完整已暂存首段日志。
-// 若任务已晋升，则同步检测本地 URL 并在释放锁后触发 [TrackerOptions.OnLogChunk]。
+// 若任务尚未晋升，字节暂存于单任务 64 KiB 有界首段缓冲，探测到本地监听 URL 时仅记录
+// `DetectedLocalUrl` 元数据供后续满 10 秒晋升时携带，绝不提前绕过晋升门禁；
+// 若任务已晋升，则同步更新本地 URL 并在释放锁后触发 [TrackerOptions.OnLogChunk]。
 func (t *Tracker) AppendOutput(key string, chunk []byte) {
 	if t == nil || len(chunk) == 0 {
 		return
@@ -580,14 +588,11 @@ func (t *Tracker) AppendOutput(key string, chunk []byte) {
 
 	detected := t.detectURLWithCarryLocked(slot, chunk)
 	if !slot.promoted {
-		if detected != "" {
+		if detected != "" && slot.summary.DetectedLocalUrl == "" {
 			slot.summary.DetectedLocalUrl = detected
-			emitSummary, emitLogID, emitLog = t.promoteSlotLocked(slot, chunk)
-		} else {
-			appendPrePromoteBufferLocked(slot, chunk, t.prePromoteBufferBytes)
 		}
+		appendPrePromoteBufferLocked(slot, chunk, t.prePromoteBufferBytes)
 		t.mu.Unlock()
-		t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
 		return
 	}
 
@@ -651,8 +656,11 @@ func (t *Tracker) AppendAgentInputMarker(key string, input string) {
 	t.AppendOutput(key, []byte(marker))
 }
 
-// AppendTimelineEvent 为已晋升任务记录一条结构化时间线事件，自动补齐 EventId 与 TimestampUnixMs，
-// 并在释放锁后触发 [TrackerOptions.OnTimelineEvent]。若任务未找到、被外部代管或尚未晋升则静默忽略。
+// AppendTimelineEvent 为任务记录一条结构化时间线事件，自动补齐 EventId 与 TimestampUnixMs。
+//
+// 若任务已晋升，则在释放锁后立即触发 [TrackerOptions.OnTimelineEvent]；
+// 若任务尚未晋升，则在内存有界队列中暂存，待满足 10 秒晋升后按序补发（若未满阈值即结束则随槽位静默丢弃）；
+// 若任务未找到或被外部代管则静默忽略。
 func (t *Tracker) AppendTimelineEvent(key string, ev *corev1.TaskTimelineEvent) {
 	if t == nil || ev == nil {
 		return
@@ -668,7 +676,7 @@ func (t *Tracker) AppendTimelineEvent(key string, ev *corev1.TaskTimelineEvent) 
 		return
 	}
 	slot := t.keyIndex[trimmedKey]
-	if slot == nil || slot.managedExternally || !slot.promoted {
+	if slot == nil || slot.managedExternally {
 		t.mu.Unlock()
 		return
 	}
@@ -679,6 +687,11 @@ func (t *Tracker) AppendTimelineEvent(key string, ev *corev1.TaskTimelineEvent) 
 	}
 	if cloned.TimestampUnixMs == 0 {
 		cloned.TimestampUnixMs = t.clock.NowUnixMs()
+	}
+	if !slot.promoted {
+		appendPrePromoteEventLocked(slot, cloned)
+		t.mu.Unlock()
+		return
 	}
 	taskID := slot.taskID
 	t.mu.Unlock()
@@ -732,7 +745,7 @@ func (t *Tracker) FinishCommand(key string, status corev1.TaskStatus, exitCode *
 	slot.summary.StatusReason = strings.TrimSpace(reason)
 	slot.summary.UpdatedUnixMs = now
 	slot.summary.FinishedUnixMs = now
-	slot.summary.Capabilities = buildExternalCapabilities(finalStatus)
+	slot.summary.Capabilities = buildExternalCapabilities(slot.summary.Category, finalStatus, slot.summary.SourceEngine, slot.summary.ExternalTaskId)
 	if exitCode != nil {
 		slot.summary.ExitCode = *exitCode
 		slot.summary.HasExitCode = true
@@ -768,10 +781,11 @@ func (t *Tracker) PromoteNow(key string) bool {
 		t.mu.Unlock()
 		return false
 	}
-	emitSummary, emitLogID, emitLog := t.promoteSlotLocked(slot, nil)
+	emitSummary, emitLogID, emitLog, emitEvents := t.promoteSlotLocked(slot, nil)
 	t.mu.Unlock()
 
 	t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
+	t.dispatchEvents(emitLogID, emitEvents)
 	return true
 }
 
@@ -794,6 +808,8 @@ func (t *Tracker) BindExternalID(existingKey, externalID string) bool {
 		emitSummary *corev1.BackgroundTaskSummary
 		emitLogID   string
 		emitLog     []byte
+		emitEventID string
+		emitEvents  []*corev1.TaskTimelineEvent
 	)
 
 	t.mu.Lock()
@@ -824,6 +840,12 @@ func (t *Tracker) BindExternalID(existingKey, externalID string) bool {
 			if keeper.summary.ExternalTaskId == "" {
 				keeper.summary.ExternalTaskId = extID
 			}
+			keeper.summary.Capabilities = buildExternalCapabilities(
+				keeper.summary.Category,
+				keeper.summary.Status,
+				keeper.summary.SourceEngine,
+				keeper.summary.ExternalTaskId,
+			)
 			if keeper.summary.DetectedLocalUrl == "" && dropped.summary != nil && dropped.summary.DetectedLocalUrl != "" {
 				keeper.summary.DetectedLocalUrl = dropped.summary.DetectedLocalUrl
 			}
@@ -839,6 +861,17 @@ func (t *Tracker) BindExternalID(existingKey, externalID string) bool {
 					appendPrePromoteBufferLocked(keeper, dropped.preBuf, t.prePromoteBufferBytes)
 				}
 			}
+			if len(dropped.preEvents) > 0 {
+				if keeper.promoted {
+					emitEventID = keeper.taskID
+					emitEvents = append(emitEvents, dropped.preEvents...)
+				} else {
+					for _, pev := range dropped.preEvents {
+						appendPrePromoteEventLocked(keeper, pev)
+					}
+				}
+				dropped.preEvents = nil
+			}
 			if keeper.promoted {
 				keeper.summary.UpdatedUnixMs = t.clock.NowUnixMs()
 				emitSummary = cloneSummary(keeper.summary)
@@ -850,12 +883,19 @@ func (t *Tracker) BindExternalID(existingKey, externalID string) bool {
 		delete(t.slots, dropped.taskID)
 		t.mu.Unlock()
 		t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
+		t.dispatchEvents(emitEventID, emitEvents)
 		return true
 	}
 
 	t.indexAliasLocked(srcSlot, extID)
 	if !srcSlot.managedExternally && srcSlot.summary != nil && srcSlot.summary.ExternalTaskId != extID {
 		srcSlot.summary.ExternalTaskId = extID
+		srcSlot.summary.Capabilities = buildExternalCapabilities(
+			srcSlot.summary.Category,
+			srcSlot.summary.Status,
+			srcSlot.summary.SourceEngine,
+			srcSlot.summary.ExternalTaskId,
+		)
 		if srcSlot.promoted {
 			srcSlot.summary.UpdatedUnixMs = t.clock.NowUnixMs()
 			emitSummary = cloneSummary(srcSlot.summary)
@@ -870,7 +910,8 @@ func (t *Tracker) BindExternalID(existingKey, externalID string) bool {
 // TailExternalLogFile 通过内部 [SafeFileTailer] 从授权目录内的外部常规日志文件增量读取数据并注入对应任务。
 //
 // 每次调用在单任务总封顶预算（默认 4 MiB）内按 512 KiB 步长读取新增字节，读取期间不持有状态锁；
-// 若读到新字节而任务尚未晋升，将自动立即晋升并刷出全部日志。
+// 若任务尚未晋升，读取到的字节仅暂存至预晋升缓冲并记录本地 URL，绝不提前绕过 10 秒晋升门禁；
+// 若任务已晋升，则实时派发至 [TrackerOptions.OnLogChunk]。
 // 文件不存在或被提前删除时平滑返回 `(0, nil)`；违反路径安全规则时返回包装了 [ErrUnsafeLogPath] 的错误。
 func (t *Tracker) TailExternalLogFile(key, filePath string) (int, error) {
 	if t == nil {
@@ -950,7 +991,7 @@ func (t *Tracker) TailExternalLogFile(key, filePath string) (int, error) {
 		}
 
 		if !currSlot.promoted {
-			emitSummary, emitLogID, emitLog = t.promoteSlotLocked(currSlot, data)
+			appendPrePromoteBufferLocked(currSlot, data, t.prePromoteBufferBytes)
 		} else {
 			emitLogID = currSlot.taskID
 			emitLog = bytes.Clone(data)
@@ -1001,6 +1042,7 @@ func (t *Tracker) MarkACPManaged(toolCallID, terminalTaskID string) {
 		existing.tier = SourceACPManaged
 		existing.managedExternally = true
 		existing.preBuf = nil
+		existing.preEvents = nil
 		t.indexAliasLocked(existing, tcID)
 		t.indexAliasLocked(existing, termID)
 		return
@@ -1070,7 +1112,7 @@ func (t *Tracker) ReconcileMissingByCategory(category corev1.TaskCategory, activ
 		slot.summary.StatusReason = trimmedReason
 		slot.summary.UpdatedUnixMs = now
 		slot.summary.FinishedUnixMs = now
-		slot.summary.Capabilities = buildExternalCapabilities(targetStatus)
+		slot.summary.Capabilities = buildExternalCapabilities(slot.summary.Category, targetStatus, slot.summary.SourceEngine, slot.summary.ExternalTaskId)
 		updates = append(updates, cloneSummary(slot.summary))
 	}
 	t.mu.Unlock()
@@ -1145,6 +1187,7 @@ func (t *Tracker) Close() {
 			slot.promoteTimer = nil
 		}
 		slot.preBuf = nil
+		slot.preEvents = nil
 	}
 	clear(t.slots)
 	clear(t.keyIndex)
@@ -1207,6 +1250,7 @@ const (
 	urlCarryCapBytes        = 256
 	snapshotHistoryCapBytes = 64 << 10
 	maxTaskTitleRunes       = 120
+	maxPrePromoteEvents     = 64
 )
 
 type taskSlot struct {
@@ -1215,8 +1259,9 @@ type taskSlot struct {
 	managedExternally bool                          // 为 true 表示由 ACP 客户端终端直接托管，本状态机仅占位防双影
 	promoted          bool                          // 是否已晋升并对外广播
 	finished          bool                          // 是否已进入终态
-	promoteTimer      Timer                         // 挂起的按需 3 秒晋升定时器句柄
+	promoteTimer      Timer                         // 挂起的按需 10 秒晋升定时器句柄
 	preBuf            []byte                        // 晋升前有界首段日志缓冲（默认 <= 64 KiB）
+	preEvents         []*corev1.TaskTimelineEvent   // 晋升前有界时间线事件缓冲（<= 64 条）
 	urlCarry          string                        // 跨分片本地 URL 探测尾部窗口（<= 256 B）
 	lastSnapshot      string                        // 最近一次快照去重窗口（<= 64 KiB）
 	tailOffsets       map[string]int64              // 外部日志文件路径 -> 已读取字节偏移
@@ -1230,6 +1275,7 @@ func (t *Tracker) onPromoteTimerFired(slot *taskSlot, timerRef Timer) {
 		emitSummary *corev1.BackgroundTaskSummary
 		emitLogID   string
 		emitLog     []byte
+		emitEvents  []*corev1.TaskTimelineEvent
 	)
 
 	t.mu.Lock()
@@ -1242,13 +1288,14 @@ func (t *Tracker) onPromoteTimerFired(slot *taskSlot, timerRef Timer) {
 		return
 	}
 	slot.promoteTimer = nil
-	emitSummary, emitLogID, emitLog = t.promoteSlotLocked(slot, nil)
+	emitSummary, emitLogID, emitLog, emitEvents = t.promoteSlotLocked(slot, nil)
 	t.mu.Unlock()
 
 	t.dispatch(emitSummary, emitLogID, emitLog, "", nil)
+	t.dispatchEvents(emitLogID, emitEvents)
 }
 
-func (t *Tracker) promoteSlotLocked(slot *taskSlot, extraChunk []byte) (*corev1.BackgroundTaskSummary, string, []byte) {
+func (t *Tracker) promoteSlotLocked(slot *taskSlot, extraChunk []byte) (*corev1.BackgroundTaskSummary, string, []byte, []*corev1.TaskTimelineEvent) {
 	if slot.promoteTimer != nil {
 		slot.promoteTimer.Stop()
 		slot.promoteTimer = nil
@@ -1258,14 +1305,19 @@ func (t *Tracker) promoteSlotLocked(slot *taskSlot, extraChunk []byte) (*corev1.
 			out := bytes.Clone(extraChunk)
 			slot.summary.LogSizeBytes += uint64(len(out))
 			slot.summary.UpdatedUnixMs = t.clock.NowUnixMs()
-			return cloneSummary(slot.summary), slot.taskID, out
+			return cloneSummary(slot.summary), slot.taskID, out, nil
 		}
 		appendPrePromoteBufferLocked(slot, extraChunk, t.prePromoteBufferBytes)
 	}
 	slot.promoted = true
 	now := t.clock.NowUnixMs()
 	slot.summary.UpdatedUnixMs = now
-	slot.summary.Capabilities = buildExternalCapabilities(slot.summary.Status)
+	slot.summary.Capabilities = buildExternalCapabilities(
+		slot.summary.Category,
+		slot.summary.Status,
+		slot.summary.SourceEngine,
+		slot.summary.ExternalTaskId,
+	)
 
 	var buffered []byte
 	if len(slot.preBuf) > 0 {
@@ -1273,7 +1325,12 @@ func (t *Tracker) promoteSlotLocked(slot *taskSlot, extraChunk []byte) (*corev1.
 		slot.preBuf = nil
 		slot.summary.LogSizeBytes += uint64(len(buffered))
 	}
-	return cloneSummary(slot.summary), slot.taskID, buffered
+	var bufferedEvents []*corev1.TaskTimelineEvent
+	if len(slot.preEvents) > 0 {
+		bufferedEvents = slot.preEvents
+		slot.preEvents = nil
+	}
+	return cloneSummary(slot.summary), slot.taskID, buffered, bufferedEvents
 }
 
 func (t *Tracker) dispatch(
@@ -1292,6 +1349,29 @@ func (t *Tracker) dispatch(
 	if eventTaskID != "" && timelineEvent != nil && t.onTimelineEvent != nil {
 		t.onTimelineEvent(eventTaskID, timelineEvent)
 	}
+}
+
+func (t *Tracker) dispatchEvents(taskID string, events []*corev1.TaskTimelineEvent) {
+	if taskID == "" || len(events) == 0 || t.onTimelineEvent == nil {
+		return
+	}
+	for _, ev := range events {
+		if ev != nil {
+			t.onTimelineEvent(taskID, ev)
+		}
+	}
+}
+
+func appendPrePromoteEventLocked(slot *taskSlot, ev *corev1.TaskTimelineEvent) {
+	if slot == nil || ev == nil {
+		return
+	}
+	if len(slot.preEvents) >= maxPrePromoteEvents {
+		copy(slot.preEvents, slot.preEvents[1:])
+		slot.preEvents[len(slot.preEvents)-1] = ev
+		return
+	}
+	slot.preEvents = append(slot.preEvents, ev)
 }
 
 func (t *Tracker) findSlotLocked(keys ...string) *taskSlot {
@@ -1326,6 +1406,7 @@ func (t *Tracker) deleteSlotLocked(slot *taskSlot) {
 		}
 	}
 	slot.preBuf = nil
+	slot.preEvents = nil
 }
 
 func (t *Tracker) repointAliasesLocked(from, to *taskSlot) {
@@ -1411,6 +1492,12 @@ func mergeSupplementalCommandLocked(slot *taskSlot, req CommandStartSpec, now in
 		}
 	}
 	if changed {
+		slot.summary.Capabilities = buildExternalCapabilities(
+			slot.summary.Category,
+			slot.summary.Status,
+			slot.summary.SourceEngine,
+			slot.summary.ExternalTaskId,
+		)
 		slot.summary.UpdatedUnixMs = now
 	}
 	return changed
@@ -1441,6 +1528,12 @@ func applyCommandSpecLocked(slot *taskSlot, req CommandStartSpec, engine string,
 	if v := strings.TrimSpace(req.Title); v != "" {
 		slot.summary.Title = normalizeTaskTitle(v, slot.summary.Command, slot.summary.ExternalTaskId, slot.summary.Kind)
 	}
+	slot.summary.Capabilities = buildExternalCapabilities(
+		slot.summary.Category,
+		slot.summary.Status,
+		slot.summary.SourceEngine,
+		slot.summary.ExternalTaskId,
+	)
 	slot.summary.UpdatedUnixMs = now
 }
 
@@ -1478,6 +1571,12 @@ func mergeSupplementalImmediateLocked(slot *taskSlot, spec ImmediateTaskSpec, no
 		changed = true
 	}
 	if changed {
+		slot.summary.Capabilities = buildExternalCapabilities(
+			slot.summary.Category,
+			slot.summary.Status,
+			slot.summary.SourceEngine,
+			slot.summary.ExternalTaskId,
+		)
 		slot.summary.UpdatedUnixMs = now
 	}
 	return changed
@@ -1535,7 +1634,12 @@ func applyImmediateSpecLocked(slot *taskSlot, spec ImmediateTaskSpec, engine str
 		slot.summary.HasExitCode = true
 	}
 	slot.summary.Scope = corev1.TaskScope_TASK_SCOPE_SESSION
-	slot.summary.Capabilities = buildExternalCapabilities(slot.summary.Status)
+	slot.summary.Capabilities = buildExternalCapabilities(
+		slot.summary.Category,
+		slot.summary.Status,
+		slot.summary.SourceEngine,
+		slot.summary.ExternalTaskId,
+	)
 	slot.summary.UpdatedUnixMs = now
 	if !IsActiveStatus(slot.summary.Status) {
 		slot.finished = true
@@ -1548,12 +1652,43 @@ func applyImmediateSpecLocked(slot *taskSlot, spec ImmediateTaskSpec, engine str
 	}
 }
 
-func buildExternalCapabilities(status corev1.TaskStatus) *corev1.TaskCapabilities {
+func supportsProtocolNativeDirectStop(category corev1.TaskCategory, sourceEngine, externalTaskID string) bool {
+	if category != corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND {
+		return false
+	}
+	if strings.TrimSpace(externalTaskID) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(sourceEngine)) {
+	case "claude-code", "claude_code", "claude":
+		return true
+	default:
+		return false
+	}
+}
+
+func buildExternalCapabilities(
+	category corev1.TaskCategory,
+	status corev1.TaskStatus,
+	sourceEngine string,
+	externalTaskID string,
+) *corev1.TaskCapabilities {
+	if !IsActiveStatus(status) {
+		return &corev1.TaskCapabilities{}
+	}
+	if status == corev1.TaskStatus_TASK_STATUS_RUNNING && supportsProtocolNativeDirectStop(category, sourceEngine, externalTaskID) {
+		return &corev1.TaskCapabilities{
+			CanWriteInput:       false,
+			CanResizeViewport:   false,
+			CanStopDirectly:     true,
+			CanRequestAgentStop: false,
+		}
+	}
 	return &corev1.TaskCapabilities{
 		CanWriteInput:       false,
 		CanResizeViewport:   false,
 		CanStopDirectly:     false,
-		CanRequestAgentStop: IsActiveStatus(status),
+		CanRequestAgentStop: true,
 	}
 }
 

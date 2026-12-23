@@ -24,41 +24,41 @@ func newAgyTestHarness(startMs int64) (*bgtrack.FakeClock, *eventRecorder, *bgtr
 	return clk, rec, tr, bgtrack.NewAgyAdapter(tr)
 }
 
-func TestAgyAdapter_RunCommandSyncUnder3sSilent(t *testing.T) {
+func TestAgyAdapter_RunCommandSyncUnder10sSilent(t *testing.T) {
 	clk, rec, tr, agy := newAgyTestHarness(1_700_000_000_000)
 	defer tr.Close()
 
-	agy.OnToolStart("tc-short", "default_api:run_command", `{"CommandLine":"git status","toolSummary":"Git status check","WaitMsBeforeAsync":5000}`, "")
+	agy.OnToolStart("tc-short", "default_api:run_command", `{"CommandLine":"git status","toolSummary":"Git status check","WaitMsBeforeAsync":10000}`, "")
 	if got := clk.PendingTimers(); got != 1 {
 		t.Fatalf("expected 1 pending promote timer, got %d", got)
 	}
 
-	clk.Advance(1500 * time.Millisecond)
-	agy.OnToolDelta("tc-short", "default_api:run_command", "On branch main\n", false)
+	clk.Advance(5 * time.Second)
+	agy.OnToolDelta("tc-short", "default_api:run_command", "On branch main (http://localhost:5173)\n", false)
 	agy.OnToolEnd("tc-short", "default_api:run_command", "Command exited with code 0\nOn branch main\n", false)
 
 	if got := clk.PendingTimers(); got != 0 {
 		t.Fatalf("expected 0 pending timers after short run_command finished, got %d", got)
 	}
-	clk.Advance(10 * time.Second)
+	clk.Advance(20 * time.Second)
 	if len(rec.snapshot()) != 0 {
-		t.Fatalf("expected 0 events for <3s sync run_command, got %+v", rec.snapshot())
+		t.Fatalf("expected 0 events for <10s sync run_command, got %+v", rec.snapshot())
 	}
 	if _, ok := tr.GetTask("tc-short"); ok {
-		t.Fatal("expected <3s sync run_command not to remain in tracker")
+		t.Fatal("expected <10s sync run_command not to remain in tracker")
 	}
 }
 
-func TestAgyAdapter_RunCommandSyncOver3sPromotesAndFinishes(t *testing.T) {
+func TestAgyAdapter_RunCommandSyncOver10sPromotesAndFinishes(t *testing.T) {
 	clk, rec, tr, agy := newAgyTestHarness(1_700_000_000_000)
 	defer tr.Close()
 
 	agy.OnToolStart("tc-long", "run_command", `{"CommandLine":"go test ./...","toolSummary":"Unit test execution"}`, "")
 	agy.OnToolDelta("tc-long", "run_command", "running pkg A...\n", false)
 
-	clk.Advance(2999 * time.Millisecond)
+	clk.Advance(9999 * time.Millisecond)
 	if len(rec.snapshot()) != 0 {
-		t.Fatalf("expected 0 events before 3s threshold, got %d", len(rec.snapshot()))
+		t.Fatalf("expected 0 events before 10s threshold, got %d", len(rec.snapshot()))
 	}
 
 	clk.Advance(1 * time.Millisecond)

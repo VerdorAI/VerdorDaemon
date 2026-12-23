@@ -23,7 +23,7 @@ import (
 // ==============================
 
 const (
-	maxPrePromoteBytes        = 64 << 10        // 3s 晋升门禁前的单任务首段脱敏输出暂存上限（64 KiB）
+	maxPrePromoteBytes        = 64 << 10        // 10s 晋升门禁前的单任务首段脱敏输出暂存上限（64 KiB）
 	maxInMemoryTimelineEvents = 500             // 无 SQLite 仓储时的内存时间线事件保留上限
 	logPersistThrottle        = 5 * time.Second // 运行中任务 log_size_bytes 回写 SQLite 的节流间隔
 	sessionTaskRetentionCap   = 200             // 单会话保留的终态任务历史上限
@@ -254,6 +254,7 @@ type managedTask struct {
 	subagentID            string                           // 关联外部子代理 ID
 	status                corev1.TaskStatus                // 当前任务运行状态
 	statusReason          string                           // 状态收敛或日志淘汰原因码
+	userStopping          bool                             // 标记用户已发起协议原生直停且尚未完全收敛（防止晚到终态误标失败）
 	exitCode              int32                            // 子进程退出码
 	hasExitCode           bool                             // 是否存在有效退出码
 	exitSignal            string                           // 子进程终止信号（如 "killed" / "terminated"）
@@ -267,8 +268,8 @@ type managedTask struct {
 	logEarliestOffset     uint64                           // 滚存文件当前保留的最早逻辑偏移
 	updatedUnixMs         int64                            // 最近一次状态或尺寸变更时间戳（Unix 毫秒）
 	finishedUnixMs        int64                            // 进入终态时间戳（活跃态为 0）
-	promoted              bool                             // 是否已通过 3s 晋升门禁对外暴露
-	promoteTimer          *time.Timer                      // 待触发的 3s 晋升定时器
+	promoted              bool                             // 是否已通过 10s 晋升门禁对外暴露
+	promoteTimer          *time.Timer                      // 待触发的 10s 晋升定时器
 	events                []*corev1.TaskTimelineEvent      // 无持久化层时的内存时间线事件兜底缓冲
 	subs                  map[uint64]*backgroundSubscriber // 活跃订阅者集合
 	done                  chan struct{}                    // 任务终态广播完成后的关闭信号通道
@@ -317,7 +318,7 @@ func (t *managedTask) summaryLocked() *corev1.BackgroundTaskSummary {
 			schedClone = c
 		}
 	}
-	caps := ComputeTaskCapabilities(t.category, t.status, schedClone)
+	caps := ComputeTaskCapabilitiesForTask(t.category, t.status, schedClone, t.sourceEngine, t.externalTaskID)
 	logSizeBytes := t.logSizeBytes
 	if t.ring != nil {
 		if latest := t.ring.LatestOffset(); latest > logSizeBytes {
@@ -718,7 +719,11 @@ func (m *BackgroundManager) pumpTask(task *managedTask) {
 	task.mu.Lock()
 	if task.status == corev1.TaskStatus_TASK_STATUS_KILLED {
 		finalStatus = corev1.TaskStatus_TASK_STATUS_KILLED
-		msg = "process killed"
+		if existingReason := strings.TrimSpace(task.statusReason); existingReason != "" && existingReason != "killed" {
+			msg = existingReason
+		} else {
+			msg = "process killed"
+		}
 	} else {
 		task.status = finalStatus
 	}
@@ -753,17 +758,26 @@ func (m *BackgroundManager) pumpTask(task *managedTask) {
 }
 
 func (m *BackgroundManager) killTask(task *managedTask) error {
+	return m.killTaskWithReason(task, "killed")
+}
+
+func (m *BackgroundManager) killTaskWithReason(task *managedTask, reason string) error {
 	if task == nil {
 		return nil
 	}
 	task.stopPromoteTimer()
+
+	r := strings.TrimSpace(reason)
+	if r == "" {
+		r = "killed"
+	}
 
 	task.mu.Lock()
 	alreadyDone := task.status != corev1.TaskStatus_TASK_STATUS_RUNNING
 	if !alreadyDone {
 		nowMs := time.Now().UnixMilli()
 		task.status = corev1.TaskStatus_TASK_STATUS_KILLED
-		task.statusReason = "killed"
+		task.statusReason = r
 		task.updatedUnixMs = nowMs
 		task.finishedUnixMs = nowMs
 	}

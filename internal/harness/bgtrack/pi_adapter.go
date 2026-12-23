@@ -17,8 +17,9 @@ import (
 //
 // 严格以 `toolCallId` 归并智能体发起的 `bash`/`powershell`/`shell` 执行，
 // 绝不混入对应用户 `!cmd`、采用独立 `env.ID` 键空间的 `bash_execution_update`；
-// 普通命令遵循 3 秒按需晋升门禁，而在结果中返回 `details.fullOutputPath` 时通过
-// [Tracker.TailExternalLogFile] 自动归档全量日志并触发晋升。
+// 普通命令遵循 10 秒按需晋升门禁，未满 10 秒结束的短命令即使返回 `details.fullOutputPath`
+// 亦按短执行静默丢弃；仅在已晋升（运行满 10 秒）后才经 [Tracker.TailExternalLogFile]
+// 安全归档完整外部日志文件。
 type PiAdapter struct {
 	tracker *Tracker
 }
@@ -31,7 +32,7 @@ func NewPiAdapter(tracker *Tracker) *PiAdapter {
 
 // OnToolExecutionStart 消费 Pi `tool_execution_start` 事件。
 // 仅追踪非子代理的终端命令工具（`bash`、`powershell`、`shell`），以 `toolCallID`
-// 为唯一主键进入 3 秒按需晋升门禁。
+// 为唯一主键进入 10 秒按需晋升门禁。
 func (a *PiAdapter) OnToolExecutionStart(toolCallID, toolName string, argsRaw json.RawMessage) {
 	if a == nil || a.tracker == nil {
 		return
@@ -92,9 +93,9 @@ func (a *PiAdapter) OnToolExecutionDelta(toolCallID, toolName, delta string) {
 
 // OnToolExecutionEnd 消费 Pi `tool_execution_end` 事件。
 //
-// 若 `detailsRaw` 中包含非空 `fullOutputPath`（或 `full_output_path`），先经 [Tracker.TailExternalLogFile]
-// 在白名单根守卫下安全归档全量日志并触发晋升，随后提取可选 `exitCode` 调用 [Tracker.FinishCommand] 收敛终态；
-// 若无外部全量日志文件且命令未满 3 秒晋升门禁，则静默销毁槽位。
+// 仅当任务已通过 10 秒晋升门禁时，才经 [Tracker.TailExternalLogFile] 在白名单根守卫下安全归档
+// `details.fullOutputPath` 指向的全量日志（或补齐结果尾部）并收敛终态；
+// 若命令未满 10 秒晋升门禁，则即使存在 `fullOutputPath` 亦不读取外部文件，直接静默销毁槽位。
 func (a *PiAdapter) OnToolExecutionEnd(toolCallID, toolName, resultText string, detailsRaw json.RawMessage, isError bool) {
 	if a == nil || a.tracker == nil {
 		return
@@ -105,17 +106,13 @@ func (a *PiAdapter) OnToolExecutionEnd(toolCallID, toolName, resultText string, 
 	}
 
 	fullOutputPath, exitCode := parsePiToolDetails(detailsRaw)
-	if fullOutputPath != "" {
-		n, err := a.tracker.TailExternalLogFile(tcID, fullOutputPath)
-		if err == nil && n == 0 {
-			// 若外部文件存在且合法但为空，仍按 design/0081 §3.1 对返回 fullOutputPath 的任务保持静默或依赖结果文本；
-			// 若任务已晋升且 resultText 非空，再补充去重尾部。
-			if _, promoted := a.tracker.GetTask(tcID); promoted && resultText != "" {
+	if _, promoted := a.tracker.GetTask(tcID); promoted {
+		if fullOutputPath != "" {
+			n, err := a.tracker.TailExternalLogFile(tcID, fullOutputPath)
+			if err == nil && n == 0 && resultText != "" {
 				a.tracker.AppendDeduplicatedLogSnapshot(tcID, resultText)
 			}
-		}
-	} else if resultText != "" {
-		if _, promoted := a.tracker.GetTask(tcID); promoted {
+		} else if resultText != "" {
 			a.tracker.AppendDeduplicatedLogSnapshot(tcID, resultText)
 		}
 	}

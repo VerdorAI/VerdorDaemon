@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -362,6 +363,13 @@ func (a *SessionActor) handleObservedBackgroundTaskUpdated(ev contracts.Canonica
 		cloned.UpdatedUnixMs = nowMs
 	}
 
+	if a.isUserStoppedTask(cloned.GetTaskId()) && !background.IsTaskStatusActive(cloned.GetStatus()) {
+		if cloned.Status == corev1.TaskStatus_TASK_STATUS_FAILED {
+			cloned.Status = corev1.TaskStatus_TASK_STATUS_CANCELLED
+		}
+		cloned.StatusReason = "stopped_by_user"
+	}
+
 	calibrated := calibrateTaskCapabilitiesForSession(cloned, a.isSessionWritableForAgentStop())
 	if calibrated == nil {
 		return
@@ -481,7 +489,13 @@ func calibrateTaskCapabilitiesForSession(task *corev1.BackgroundTaskSummary, ses
 	if !ok || cloned == nil {
 		return nil
 	}
-	caps := background.ComputeTaskCapabilities(cloned.GetCategory(), cloned.GetStatus(), cloned.GetScheduleMeta())
+	caps := background.ComputeTaskCapabilitiesForTask(
+		cloned.GetCategory(),
+		cloned.GetStatus(),
+		cloned.GetScheduleMeta(),
+		cloned.GetSourceEngine(),
+		cloned.GetExternalTaskId(),
+	)
 	if !sessionWritable {
 		caps.CanRequestAgentStop = false
 	}
@@ -500,4 +514,169 @@ func calibrateSessionTasks(tasks []*corev1.BackgroundTaskSummary, sessionWritabl
 		}
 	}
 	return out
+}
+
+type toolCallUserStopLookup interface {
+	IsToolCallUserStopped(sessionID, toolCallID string) bool
+}
+
+// StopExternalBackgroundTask 向本会话当前活跃底层 Harness 派发协议原生单任务直停指令（如 Claude Code stop_task），
+// 仅停止目标后台子任务而不中断当前活跃回合；本方法经 metaMu 无阻塞读取 Harness，不进入 Actor.loop()。
+func (a *SessionActor) StopExternalBackgroundTask(ctx context.Context, externalTaskID string) error {
+	if a == nil {
+		return contracts.ErrNotFound
+	}
+	a.metaMu.RLock()
+	h := a.harness
+	a.metaMu.RUnlock()
+	if h == nil {
+		return contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonTaskNotDirectlyStoppable,
+			"session harness is not active",
+			nil,
+		)
+	}
+	stopper, ok := h.(contracts.BackgroundTaskStopper)
+	if !ok || stopper == nil {
+		return contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonTaskNotDirectlyStoppable,
+			"harness does not support protocol-native direct background task stop",
+			nil,
+		)
+	}
+	return stopper.StopBackgroundTask(ctx, externalTaskID)
+}
+
+// NotifyUserStoppedBackgroundTask 在用户于前端手动直停后台任务成功后登记止损标记并向活流直推
+// seq=0 的 BackgroundTaskUpdated 帧，使客户端按 tool_call_id 原位收敛原始 Timeline 段落而不新建失败条目。
+func (a *SessionActor) NotifyUserStoppedBackgroundTask(ctx context.Context, ev contracts.TaskUserStoppedEvent) {
+	if a == nil || ev.Summary == nil {
+		return
+	}
+	tid := strings.TrimSpace(ev.Summary.GetTaskId())
+	tcid := strings.TrimSpace(ev.Summary.GetToolCallId())
+
+	a.metaMu.Lock()
+	if tid != "" {
+		if a.userStoppedTaskIDs == nil {
+			a.userStoppedTaskIDs = make(map[string]struct{})
+		}
+		a.userStoppedTaskIDs[tid] = struct{}{}
+	}
+	if tcid != "" {
+		if a.userStoppedToolCalls == nil {
+			a.userStoppedToolCalls = make(map[string]struct{})
+		}
+		a.userStoppedToolCalls[tcid] = struct{}{}
+	}
+	a.metaMu.Unlock()
+
+	calibrated := calibrateTaskCapabilitiesForSession(ev.Summary, false)
+	if calibrated == nil {
+		return
+	}
+	calibrated.SessionId = a.sessionID
+	calibrated.StatusReason = "stopped_by_user"
+	nowMs := calibrated.GetUpdatedUnixMs()
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	frame := &corev1.SessionServerFrame{
+		SessionId:       a.sessionID,
+		Seq:             0,
+		TimestampUnixMs: nowMs,
+		Event: &corev1.SessionServerFrame_BackgroundTaskUpdated{
+			BackgroundTaskUpdated: calibrated,
+		},
+	}
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	select {
+	case a.liveFrameCh <- frame:
+	case <-a.stopCh:
+	case <-a.doneCh:
+	case <-ctxDone:
+	default:
+	}
+}
+
+func (a *SessionActor) isUserStoppedTask(taskID string) bool {
+	tid := strings.TrimSpace(taskID)
+	if a == nil || tid == "" {
+		return false
+	}
+	a.metaMu.RLock()
+	_, ok := a.userStoppedTaskIDs[tid]
+	a.metaMu.RUnlock()
+	return ok
+}
+
+func (a *SessionActor) isToolCallUserStopped(toolCallID string) bool {
+	tcid := strings.TrimSpace(toolCallID)
+	if a == nil || tcid == "" {
+		return false
+	}
+	a.metaMu.RLock()
+	_, ok := a.userStoppedToolCalls[tcid]
+	a.metaMu.RUnlock()
+	if ok {
+		return true
+	}
+	if lookup, ok := a.bgSink.(toolCallUserStopLookup); ok && lookup != nil {
+		return lookup.IsToolCallUserStopped(a.sessionID, tcid)
+	}
+	return false
+}
+
+// ==============================
+// 池级后台任务直停与手动终止通知桥接（供 internal/app 注入 BackgroundManager）
+// ==============================
+
+// StopExternalBackgroundTask 将来自 BackgroundManager 的协议原生外部任务直停请求路由至目标会话 Actor。
+func (p *DaemonCorePool) StopExternalBackgroundTask(ctx context.Context, sessionID, sourceEngine, externalTaskID string) error {
+	if p == nil {
+		return contracts.ErrNotFound
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+	p.mu.RLock()
+	actor := p.actors[sid]
+	p.mu.RUnlock()
+	if actor == nil {
+		return contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonTaskNotDirectlyStoppable,
+			"target session is not active",
+			nil,
+		)
+	}
+	return actor.StopExternalBackgroundTask(ctx, externalTaskID)
+}
+
+// NotifyUserStoppedBackgroundTask 将用户手动直停结果桥接至对应会话 Actor，
+// 以记录 tool_call_id 止损标记并向订阅活流广播 seq=0 更新帧。
+func (p *DaemonCorePool) NotifyUserStoppedBackgroundTask(ctx context.Context, ev contracts.TaskUserStoppedEvent) {
+	if p == nil || ev.Summary == nil {
+		return
+	}
+	sid := strings.TrimSpace(ev.SessionID)
+	if sid == "" {
+		sid = strings.TrimSpace(ev.Summary.GetSessionId())
+	}
+	if sid == "" {
+		return
+	}
+	p.mu.RLock()
+	actor := p.actors[sid]
+	p.mu.RUnlock()
+	if actor == nil {
+		return
+	}
+	actor.NotifyUserStoppedBackgroundTask(ctx, ev)
 }

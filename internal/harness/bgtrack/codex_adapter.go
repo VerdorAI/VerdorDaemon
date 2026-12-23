@@ -20,10 +20,11 @@ import (
 //
 //   - 凡 `source` 为 `unifiedExecStartup` / `unifiedExecInteraction` 或归属同一持久 `processId`
 //     的连续命令交互均聚类至同一主键 `codex:proc:<processId>`，绝不产生重复卡片；
+//   - 所有命令执行（包括 `unifiedExecStartup` / `unifiedExecInteraction`、`source="agent"` 与 `"userShell"`）
+//     统一受 10 秒按需晋升门禁约束，未满 10 秒结束的命令按短执行静默回收，绝不因 Codex 默认走 unifiedExec 而刷屏；
 //   - `unifiedExec` 槽位收到 `item/completed` 时若 `exitCode == nil` 且 `status` 非 `"failed"` / `"declined"`，
-//     说明底层持久 PTY 进程仍在后台运行，强制保持 [corev1.TaskStatus_TASK_STATUS_RUNNING]；
-//     仅当收到非空 `exitCode` 或失败/拒绝终态时才收敛为终态；
-//   - 普通 `source="agent"` / `"userShell"` 同步命令沿用 3 秒按需晋升门禁；
+//     说明底层持久 PTY 进程仍在后台运行，必须保持存活（未晋升则继续等待 10 秒计时器到期后晋升，
+//     已晋升则保持 [corev1.TaskStatus_TASK_STATUS_RUNNING]）；仅当收到非空 `exitCode` 或失败/拒绝终态时才收敛为终态；
 //   - `sleep` 延时项以 0 延迟映射为 [corev1.TaskCategory_TASK_CATEGORY_SCHEDULE_OR_TIMER]。
 type CodexAdapter struct {
 	tracker *Tracker
@@ -47,9 +48,9 @@ func NewCodexAdapter(tracker *Tracker) *CodexAdapter {
 
 // OnCommandStarted 消费 Codex `item/started(type="commandExecution")` 通知。
 //
-// 当 `source` 为 `unifiedExecStartup`/`unifiedExecInteraction` 或 `processID` 已存在聚类槽时，
-// 以 `codex:proc:<processId>` 0 延迟建档或复用原槽并绑定 `itemID` 别名；
-// 普通 `source="agent"` / `"userShell"` / 空来源命令进入 3 秒晋升门禁。
+// 无论 `source` 为 `unifiedExecStartup` / `unifiedExecInteraction` 还是普通 `agent` / `userShell`，
+// 均按 `codex:proc:<processId>`（或回退 `itemID`）聚类并统一进入 10 秒按需晋升门禁；
+// 对已有槽位的后续交互会自动复用原槽并绑定 `itemID` 别名，保留首次启动命令与原始晋升计时。
 func (a *CodexAdapter) OnCommandStarted(itemID, processID, source, command, _ string) {
 	if a == nil || a.tracker == nil {
 		return
@@ -77,22 +78,9 @@ func (a *CodexAdapter) OnCommandStarted(itemID, processID, source, command, _ st
 	}
 	a.mu.Unlock()
 
+	kind := codexCommandKind(src)
 	if isUnified {
-		// 统一使用 processID（存在时）作为 ExternalTaskID，保留首次启动命令与标题不被后续空交互覆写。
-		a.tracker.UpsertImmediate(ImmediateTaskSpec{
-			Key:            slotKey,
-			ExternalTaskID: firstNonEmpty(pid, iid),
-			ToolCallID:     iid,
-			Category:       corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
-			LogFormat:      corev1.TaskLogFormat_TASK_LOG_FORMAT_ANSI_STREAM,
-			Status:         corev1.TaskStatus_TASK_STATUS_RUNNING,
-			Title:          cmd,
-			Kind:           "unified_exec",
-			Command:        cmd,
-			SourceEngine:   codexSourceEngine,
-			SourceTier:     SourceProtocolNative,
-		})
-		return
+		kind = "unified_exec"
 	}
 
 	a.tracker.StartPendingCommand(CommandStartSpec{
@@ -100,7 +88,7 @@ func (a *CodexAdapter) OnCommandStarted(itemID, processID, source, command, _ st
 		ExternalTaskID: firstNonEmpty(pid, iid),
 		ToolCallID:     iid,
 		Title:          cmd,
-		Kind:           codexCommandKind(src),
+		Kind:           kind,
 		Command:        cmd,
 		SourceEngine:   codexSourceEngine,
 		SourceTier:     SourceProtocolNative,
@@ -130,8 +118,9 @@ func (a *CodexAdapter) OnCommandOutputDelta(itemID, processID, delta string) {
 }
 
 // OnTerminalInteraction 消费 Codex `item/commandExecution/terminalInteraction` 通知。
-// 若对应 `processId` 槽位尚未建立，自动以 0 延迟建槽并标记为 unifiedExec 聚类槽；
-// 随后向只读日志写入 `[智能体输入] <stdin>` 分隔记录并追加 `"interaction"` 时间线事件。
+// 始终遵循 10 秒晋升门禁而不提前晋升：若对应 `processId` 槽位尚未建立则先进入待晋升态，
+// 已建立则复用原槽并绑定 `itemId` 别名；随后向只读日志写入 `[智能体输入] <stdin>` 分隔记录
+// 并追加 `"interaction"` 时间线事件（未满 10 秒时暂存于预晋升缓冲，满 10 秒后原子补发）。
 func (a *CodexAdapter) OnTerminalInteraction(itemID, processID, stdin string) {
 	if a == nil || a.tracker == nil {
 		return
@@ -151,29 +140,16 @@ func (a *CodexAdapter) OnTerminalInteraction(itemID, processID, stdin string) {
 	a.unifiedExecSlots[slotKey] = true
 	a.mu.Unlock()
 
-	if _, exists := a.tracker.GetTask(slotKey); !exists {
-		a.tracker.UpsertImmediate(ImmediateTaskSpec{
-			Key:            slotKey,
-			ExternalTaskID: firstNonEmpty(pid, iid),
-			ToolCallID:     iid,
-			Category:       corev1.TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND,
-			LogFormat:      corev1.TaskLogFormat_TASK_LOG_FORMAT_ANSI_STREAM,
-			Status:         corev1.TaskStatus_TASK_STATUS_RUNNING,
-			Kind:           "unified_exec",
-			SourceEngine:   codexSourceEngine,
-			SourceTier:     SourceProtocolNative,
-		})
-	} else if iid != "" {
-		// 确保后续仅带 itemId 的输出增量也能命中同一 processId 聚类槽。
-		a.tracker.UpsertImmediate(ImmediateTaskSpec{
-			Key:            slotKey,
-			ExternalTaskID: firstNonEmpty(pid, iid),
-			ToolCallID:     iid,
-			Status:         corev1.TaskStatus_TASK_STATUS_RUNNING,
-			SourceEngine:   codexSourceEngine,
-			SourceTier:     SourceProtocolNative,
-		})
-	}
+	// 确保槽位存在且绑定 itemId 别名，但不破坏既有命令标题或绕过 10s 晋升门禁。
+	a.tracker.StartPendingCommand(CommandStartSpec{
+		Key:            slotKey,
+		ExternalTaskID: firstNonEmpty(pid, iid),
+		ToolCallID:     iid,
+		Kind:           "unified_exec",
+		SourceEngine:   codexSourceEngine,
+		SourceTier:     SourceProtocolNative,
+		Immediate:      false,
+	})
 
 	if stdin != "" {
 		a.tracker.AppendAgentInputMarker(slotKey, stdin)
@@ -191,12 +167,13 @@ func (a *CodexAdapter) OnTerminalInteraction(itemID, processID, stdin string) {
 
 // OnCommandCompleted 消费 Codex `item/completed(type="commandExecution")` 通知。
 //
-// 严格执行 design/0081 精确终态判据：
+// 严格执行 design/0081 精确终态判据与 10 秒短执行过滤：
 //   - 若槽位归属 `unifiedExec` 且 `exitCode == nil` 且 `status` 不为 `"failed"` / `"declined"`，
-//     仅补写尚未输出过的尾部日志，强制保持 `TASK_STATUS_RUNNING`；
-//   - 当 `exitCode != nil` 或 `status` 为 `"failed"` / `"declined"` 时，收敛为终态（`"failed"` -> `FAILED`，
-//     `"declined"` -> `CANCELLED`，其余 -> `EXITED` 并附带真实 `exitCode`）；
-//   - 普通同步命令由 [Tracker.FinishCommand] 收敛（未满 3s 自动静默回收）。
+//     说明底层持久进程仍在后台存活：补写尚未输出过的尾部日志（未满 10s 暂存缓冲、已晋升实时直发），
+//     保留槽位继续运行（不提前结束亦不提前晋升）；
+//   - 当 `exitCode != nil` 或 `status` 为 `"failed"` / `"declined"` 时，交由 [Tracker.FinishCommand] 收敛
+//     （未满 10s 自动静默回收零噪音；已晋升则收敛终态：`"failed"` -> `FAILED`，`"declined"` -> `CANCELLED`，
+//     其余 -> `EXITED` 并附带真实 `exitCode`）。
 func (a *CodexAdapter) OnCommandCompleted(itemID, processID, source, status string, exitCode *int32, aggregatedOutput string) {
 	if a == nil || a.tracker == nil {
 		return
@@ -220,15 +197,16 @@ func (a *CodexAdapter) OnCommandCompleted(itemID, processID, source, status stri
 	delete(a.itemEmittedTail, iid)
 	a.mu.Unlock()
 
+	stillRunningUnified := isUnified && exitCode == nil && normStatus != "failed" && normStatus != "declined"
 	_, promoted := a.tracker.GetTask(slotKey)
-	if aggregatedOutput != "" && (promoted || isUnified) {
+	if aggregatedOutput != "" && (promoted || stillRunningUnified) {
 		if tail := computeSnapshotDelta(emitted, aggregatedOutput); tail != "" {
 			a.tracker.AppendOutput(slotKey, []byte(tail))
 		}
 	}
 
 	// unifiedExec 持久进程仍在后台存活：仅在 exitCode 非空或明确失败/拒绝时才结束任务。
-	if isUnified && exitCode == nil && normStatus != "failed" && normStatus != "declined" {
+	if stillRunningUnified {
 		return
 	}
 

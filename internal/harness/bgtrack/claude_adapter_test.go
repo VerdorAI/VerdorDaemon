@@ -53,8 +53,8 @@ func TestClaudeAdapter_SystemTaskLifecycleAndSafeLogTail(t *testing.T) {
 		task.ToolCallId != "tu-1" {
 		t.Fatalf("unexpected task summary after task_started: %+v", task)
 	}
-	if task.Capabilities.CanWriteInput || task.Capabilities.CanResizeViewport || task.Capabilities.CanStopDirectly || !task.Capabilities.CanRequestAgentStop {
-		t.Fatalf("unexpected active capabilities: %+v", task.Capabilities)
+	if task.Capabilities.CanWriteInput || task.Capabilities.CanResizeViewport || !task.Capabilities.CanStopDirectly || task.Capabilities.CanRequestAgentStop {
+		t.Fatalf("unexpected active capabilities for claude task with external_task_id: %+v", task.Capabilities)
 	}
 
 	// 2. 追加日志 + task_progress 仅增量读取新字节，并追加进度事件。
@@ -90,7 +90,7 @@ func TestClaudeAdapter_SystemTaskLifecycleAndSafeLogTail(t *testing.T) {
 	if task.Status != corev1.TaskStatus_TASK_STATUS_EXITED || !task.HasExitCode || task.ExitCode != 0 {
 		t.Fatalf("unexpected completed status: status=%v hasExit=%v code=%d", task.Status, task.HasExitCode, task.ExitCode)
 	}
-	if task.Capabilities.CanRequestAgentStop {
+	if task.Capabilities.CanStopDirectly || task.Capabilities.CanRequestAgentStop {
 		t.Fatalf("expected all capabilities cleared on terminal status: %+v", task.Capabilities)
 	}
 
@@ -174,24 +174,35 @@ func TestClaudeAdapter_BashBackgroundAndSyncThreshold(t *testing.T) {
 		t.Fatalf("expected RUNNING task with ExternalTaskId=bg_8821, got %+v", merged)
 	}
 
-	// 2. 普通同步短命令（< 3s）结束时静默销毁，不产生任何事件。
+	// 2. 普通同步短命令（< 10s，即便因大输出溢出产出 outputFile）结束时静默销毁，不产生任何事件。
 	beforeShort := len(rec.snapshot())
 	ad.OnToolUse("tu-short", "Bash", json.RawMessage(`{"command":"git status"}`))
-	clk.Advance(500 * time.Millisecond)
+	clk.Advance(5 * time.Second)
 	ad.OnToolResult("tu-short", "Bash", "clean", false, nil)
+
+	ad.OnToolUse("tu-short-spill", "Bash", json.RawMessage(`{"command":"git log -n 500"}`))
+	clk.Advance(1 * time.Second)
+	ad.OnToolResult("tu-short-spill", "Bash", "truncated", false, json.RawMessage(`{
+		"outputFile": "`+filepath.ToSlash(outFile)+`",
+		"exitCode": 0
+	}`))
 	if len(rec.snapshot()) != beforeShort {
-		t.Fatalf("expected 0 new events for short sync Bash, got %d", len(rec.snapshot())-beforeShort)
+		t.Fatalf("expected 0 new events for short sync Bash (with or without outputFile), got %d", len(rec.snapshot())-beforeShort)
 	}
 	if clk.PendingTimers() != 0 {
 		t.Fatalf("expected 0 pending timers, got %d", clk.PendingTimers())
 	}
 
-	// 3. 普通同步长命令满 3s 晋升并在 OnToolResult 收敛终态。
+	// 3. 普通同步长命令满 10s 晋升并在 OnToolResult 归档输出并收敛终态。
 	ad.OnToolUse("tu-long", "Bash", json.RawMessage(`{"command":"go test ./..."}`))
-	clk.Advance(3 * time.Second)
+	clk.Advance(9999 * time.Millisecond)
+	if _, ok := tr.GetTask("tu-long"); ok {
+		t.Fatal("expected long sync Bash NOT promoted before 10s")
+	}
+	clk.Advance(1 * time.Millisecond)
 	longTask, ok := tr.GetTask("tu-long")
 	if !ok || longTask.Status != corev1.TaskStatus_TASK_STATUS_RUNNING {
-		t.Fatalf("expected long sync Bash promoted at 3s, got ok=%v task=%+v", ok, longTask)
+		t.Fatalf("expected long sync Bash promoted at 10s, got ok=%v task=%+v", ok, longTask)
 	}
 	ad.OnToolResult("tu-long", "Bash", "PASS\n", false, nil)
 	longTask, _ = tr.GetTask("tu-long")

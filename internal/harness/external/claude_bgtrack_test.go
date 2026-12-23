@@ -1,6 +1,7 @@
 package external
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"os"
@@ -117,9 +118,9 @@ func TestClaudeBgTrack_ProtocolFramesEndToEnd(t *testing.T) {
 	sess.handleInboundLine([]byte(`{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"tu-cron-1","name":"CronCreate","input":{"cron":"*/10 * * * *","prompt":"ping health","recurring":true,"durable":false}}]}}`))
 	sess.handleInboundLine([]byte(`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-cron-1","content":"Scheduled"}]},"tool_use_result":{"id":"deadbeef","cron":"*/10 * * * *","humanSchedule":"Every 10 minutes","recurring":true,"durable":false}}`))
 
-	// 5. 普通同步长命令满 3s 晋升。
+	// 5. 普通同步长命令满 10s 晋升。
 	sess.handleInboundLine([]byte(`{"type":"assistant","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"tu-sync-1","name":"Bash","input":{"command":"go build ./..."}}]}}`))
-	clk.Advance(3 * time.Second)
+	clk.Advance(10 * time.Second)
 	sess.handleInboundLine([]byte(`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-sync-1","content":"ok"}]}}`))
 
 	events := drainSessionEvents(sess.Events())
@@ -171,7 +172,7 @@ func TestClaudeBgTrack_ProtocolFramesEndToEnd(t *testing.T) {
 		t.Fatalf("expected cron deadbeef scheduled summary & event, got sched=%v event=%v", sawCronSched, sawCronEvent)
 	}
 	if !sawSyncExited {
-		t.Fatal("expected 3s sync Bash tu-sync-1 promoted and EXITED")
+		t.Fatal("expected 10s sync Bash tu-sync-1 promoted and EXITED")
 	}
 	if !strings.Contains(bgLog.String(), "vite ready at http://localhost:5173") || !strings.Contains(bgLog.String(), "shutdown complete") {
 		t.Fatalf("expected archived output_file chunks, got %q", bgLog.String())
@@ -212,5 +213,88 @@ func TestClaudeBgTrack_SubagentNestedBashAndPlainTextFallbackEndToEnd(t *testing
 	}
 	if snap.SubagentId != "claude-task:tu-parent-sub" || snap.ExternalTaskId != "bg_sub_42" || snap.ToolCallId != "tu-inner-bg" {
 		t.Fatalf("unexpected subagent background task summary: %+v", snap)
+	}
+	if !snap.Capabilities.GetCanStopDirectly() || snap.Capabilities.GetCanRequestAgentStop() {
+		t.Fatalf("expected claude task with external_task_id upgraded to direct stop capability: %+v", snap.Capabilities)
+	}
+}
+
+func TestClaudeBgTrack_StopBackgroundTaskControlFrameWithoutInterruptingTurn(t *testing.T) {
+	dir := t.TempDir()
+	sess := newClaudeSession(nil, claudeLaunchConfig{
+		SessionID:     "sess-claude-stop-task",
+		WorkspaceRoot: dir,
+		AddDirs:       []string{dir},
+		HomeDir:       dir,
+	})
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer func() { _ = stdinR.Close() }()
+	defer func() { _ = stdinW.Close() }()
+
+	sess.stateMu.Lock()
+	sess.stdin = stdinW
+	sess.activeTurnID = "turn-active-1"
+	sess.stateMu.Unlock()
+
+	type capturedReq struct {
+		Type      string         `json:"type"`
+		RequestID string         `json:"request_id"`
+		Request   map[string]any `json:"request"`
+	}
+	gotCh := make(chan capturedReq, 1)
+	go func() {
+		reader := bufio.NewReader(stdinR)
+		line, rErr := reader.ReadBytes('\n')
+		if rErr != nil {
+			return
+		}
+		var req capturedReq
+		if err := json.Unmarshal(line, &req); err != nil {
+			return
+		}
+		gotCh <- req
+		resp, _ := json.Marshal(map[string]any{
+			"type": "control_response",
+			"response": map[string]any{
+				"subtype":    "success",
+				"request_id": req.RequestID,
+				"response":   map[string]any{"stopped": true},
+			},
+		})
+		sess.handleInboundLine(resp)
+	}()
+
+	if err := sess.StopBackgroundTask(context.Background(), "bg_001"); err != nil {
+		t.Fatalf("StopBackgroundTask failed: %v", err)
+	}
+
+	select {
+	case req := <-gotCh:
+		if req.Type != "control_request" {
+			t.Fatalf("expected type=control_request, got %q", req.Type)
+		}
+		if req.Request["subtype"] != "stop_task" || req.Request["task_id"] != "bg_001" {
+			t.Fatalf("unexpected stop_task payload: %+v", req.Request)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for outbound stop_task control_request")
+	}
+
+	// 验证活跃对话回合未被中断，且未产生 TurnSettled 事件。
+	sess.stateMu.Lock()
+	activeTurn := sess.activeTurnID
+	sess.stateMu.Unlock()
+	if activeTurn != "turn-active-1" {
+		t.Fatalf("StopBackgroundTask must not clear activeTurnID, got %q", activeTurn)
+	}
+	for _, ev := range drainSessionEvents(sess.Events()) {
+		if ev.Kind == contracts.CanonicalEventTurnSettled {
+			t.Fatalf("StopBackgroundTask must not emit TurnSettled, got %+v", ev)
+		}
 	}
 }
