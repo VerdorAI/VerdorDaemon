@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -149,11 +150,32 @@ func (m *Manager) RegisterRepo(ctx context.Context, req contracts.RegisterRepoIn
 
 	displayName := strings.TrimSpace(req.DisplayName)
 	if displayName == "" {
+		if req.DisplayName != "" {
+			return nil, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonProjectDisplayNameRequired,
+				"display_name is required",
+				nil,
+			).WithViolations(contracts.NewFieldViolation("display_name", contracts.ReasonProjectDisplayNameRequired, nil))
+		}
 		displayName = fallbackRepoDisplayName(originPath)
 	}
 
-	if !validManualRepoText(displayName, 48) || !validRepoDescription(req.Description) {
-		return nil, contracts.ErrInvalidArgument
+	if !validManualRepoText(displayName, 48) {
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"invalid display_name",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("display_name", contracts.ReasonInvalidArgument, nil))
+	}
+	if !validRepoDescription(req.Description) {
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"invalid description",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("description", contracts.ReasonInvalidArgument, nil))
 	}
 	nowMs := m.now().UnixMilli()
 	gitMeta := m.detectRepoGitMeta(originPath)
@@ -170,6 +192,16 @@ func (m *Manager) RegisterRepo(ctx context.Context, req contracts.RegisterRepoIn
 		GitMeta:           gitMeta,
 	}
 	if err := m.store.CreateRegisteredRepo(ctx, rec); err != nil {
+		if errors.Is(err, contracts.ErrAlreadyExists) {
+			meta := map[string]string{"repo_name": displayName}
+			return nil, contracts.WrapCodedError(
+				contracts.ErrAlreadyExists,
+				contracts.ReasonProjectRepoAlreadyExists,
+				err,
+				fmt.Sprintf("project %q is already registered", displayName),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("origin_root_path", contracts.ReasonProjectRepoAlreadyExists, meta))
+		}
 		return nil, err
 	}
 	if gitMeta != nil && gitMeta.HostKind == "github" && gitMeta.RemoteOwner != "" {
@@ -196,21 +228,58 @@ func (m *Manager) ListRegisteredRepos(ctx context.Context, query string) ([]*con
 func (m *Manager) UpdateRegisteredRepo(ctx context.Context, req contracts.UpdateRegisteredRepoInput) (*contracts.RegisteredRepoRecord, error) {
 	repoID := strings.TrimSpace(req.RepoID)
 	if repoID == "" {
-		return nil, fmt.Errorf("%w: repo_id is required", contracts.ErrInvalidArgument)
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"repo_id is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("repo_id", contracts.ReasonInvalidArgument, nil))
 	}
 
 	m.topoMu.Lock()
 	defer m.topoMu.Unlock()
 	existing, err := m.store.GetRegisteredRepo(ctx, repoID)
 	if err != nil {
+		if errors.Is(err, contracts.ErrNotFound) {
+			return nil, contracts.WrapCodedError(
+				contracts.ErrNotFound,
+				contracts.ReasonProjectRepoNotFound,
+				err,
+				fmt.Sprintf("registered repo %q not found", repoID),
+				map[string]string{"repo_name": repoID},
+			)
+		}
 		return nil, err
 	}
 
 	if req.ExpectedRevision != 0 && req.ExpectedRevision != existing.Revision {
 		return nil, fmt.Errorf("%w: registered repo revision changed", contracts.ErrPreconditionFailed)
 	}
-	if !validRepoDescription(req.Description) || (req.DisplayName != "" && !validManualRepoText(req.DisplayName, 48)) {
-		return nil, contracts.ErrInvalidArgument
+	if req.DisplayName != "" {
+		if strings.TrimSpace(req.DisplayName) == "" {
+			return nil, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonProjectDisplayNameRequired,
+				"display_name is required",
+				nil,
+			).WithViolations(contracts.NewFieldViolation("display_name", contracts.ReasonProjectDisplayNameRequired, nil))
+		}
+		if !validManualRepoText(req.DisplayName, 48) {
+			return nil, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonInvalidArgument,
+				"invalid display_name",
+				nil,
+			).WithViolations(contracts.NewFieldViolation("display_name", contracts.ReasonInvalidArgument, nil))
+		}
+	}
+	if !validRepoDescription(req.Description) {
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"invalid description",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("description", contracts.ReasonInvalidArgument, nil))
 	}
 	if rawPath := strings.TrimSpace(req.OriginRootPath); rawPath != "" {
 		cleaned := filepath.Clean(rawPath)
@@ -222,10 +291,14 @@ func (m *Manager) UpdateRegisteredRepo(ctx context.Context, req contracts.Update
 			}
 		}
 		if !samePath {
-			return nil, fmt.Errorf(
-				"%w: origin_root_path is immutable after registration; unregister and re-register instead",
+			repoName := repoDisplayLabel(existing)
+			meta := map[string]string{"repo_name": repoName}
+			return nil, contracts.NewCodedError(
 				contracts.ErrInvalidArgument,
-			)
+				contracts.ReasonProjectPathImmutable,
+				"origin_root_path is immutable after registration; unregister and re-register instead",
+				meta,
+			).WithViolations(contracts.NewFieldViolation("origin_root_path", contracts.ReasonProjectPathImmutable, meta))
 		}
 	}
 	if name := strings.TrimSpace(req.DisplayName); name != "" {
@@ -250,7 +323,12 @@ func (m *Manager) UpdateRegisteredRepo(ctx context.Context, req contracts.Update
 func (m *Manager) UnregisterRepo(ctx context.Context, repoID string) (bool, error) {
 	repoID = strings.TrimSpace(repoID)
 	if repoID == "" {
-		return false, fmt.Errorf("%w: repo_id is required", contracts.ErrInvalidArgument)
+		return false, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"repo_id is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("repo_id", contracts.ReasonInvalidArgument, nil))
 	}
 
 	m.topoMu.Lock()
@@ -269,6 +347,8 @@ func (m *Manager) UnregisterRepo(ctx context.Context, repoID string) (bool, erro
 		return false, err
 	}
 	originNormKey := normalizeRepoOriginKey(repo)
+	inUseProjects := make(map[string]struct{})
+	var firstMountID, firstProjectID string
 	for _, mt := range activeMounts {
 		if mt == nil || mt.Status != contracts.MountStatusActive {
 			continue
@@ -284,11 +364,24 @@ func (m *Manager) UnregisterRepo(ctx context.Context, repoID string) (bool, erro
 			return false, pErr
 		}
 		if proj != nil && proj.ArchivedUnixMs == 0 {
-			return false, fmt.Errorf(
-				"%w: repo %q still has active mount %q in project %q; detach active mounts before unregistering",
-				contracts.ErrPreconditionFailed, repoID, mt.MountID, mt.ProjectID,
-			)
+			if firstMountID == "" {
+				firstMountID = mt.MountID
+				firstProjectID = mt.ProjectID
+			}
+			inUseProjects[proj.ProjectID] = struct{}{}
 		}
+	}
+	if len(inUseProjects) > 0 {
+		repoName := repoDisplayLabel(repo)
+		return false, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonProjectRepoInUse,
+			fmt.Sprintf("repo %q still has active mount %q in project %q; detach active mounts before unregistering", repoID, firstMountID, firstProjectID),
+			map[string]string{
+				"repo_name":     repoName,
+				"project_count": strconv.Itoa(len(inUseProjects)),
+			},
+		)
 	}
 
 	if err := m.store.DeleteRegisteredRepo(ctx, repoID); err != nil {
@@ -320,10 +413,24 @@ func (m *Manager) CreateProject(ctx context.Context, displayName string, initial
 	for _, rawID := range initialRepoIDs {
 		repoID := strings.TrimSpace(rawID)
 		if repoID == "" {
-			return nil, fmt.Errorf("%w: initial_repo_ids contains empty repo_id", contracts.ErrInvalidArgument)
+			return nil, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonInvalidArgument,
+				"initial_repo_ids contains empty repo_id",
+				nil,
+			).WithViolations(contracts.NewFieldViolation("initial_repo_ids", contracts.ReasonInvalidArgument, nil))
 		}
 		repo, err := m.store.GetRegisteredRepo(ctx, repoID)
 		if err != nil {
+			if errors.Is(err, contracts.ErrNotFound) {
+				return nil, contracts.WrapCodedError(
+					contracts.ErrNotFound,
+					contracts.ReasonProjectRepoNotFound,
+					err,
+					fmt.Sprintf("registered repo %q not found", repoID),
+					map[string]string{"repo_name": repoID},
+				).WithViolations(contracts.NewFieldViolation("initial_repo_ids", contracts.ReasonProjectRepoNotFound, map[string]string{"repo_name": repoID}))
+			}
 			return nil, err
 		}
 		repos = append(repos, repo)
@@ -463,6 +570,15 @@ func (m *Manager) AttachProjectMount(ctx context.Context, req contracts.AttachPr
 
 	repo, err := m.store.GetRegisteredRepo(ctx, repoID)
 	if err != nil {
+		if errors.Is(err, contracts.ErrNotFound) {
+			return nil, nil, contracts.WrapCodedError(
+				contracts.ErrNotFound,
+				contracts.ReasonProjectRepoNotFound,
+				err,
+				fmt.Sprintf("registered repo %q not found", repoID),
+				map[string]string{"repo_name": repoID},
+			).WithViolations(contracts.NewFieldViolation("repo_id", contracts.ReasonProjectRepoNotFound, map[string]string{"repo_name": repoID}))
+		}
 		return nil, nil, err
 	}
 	proj, err := m.store.GetProject(ctx, projectID)
@@ -1047,15 +1163,30 @@ func (m *Manager) enforceNoActiveWrite(ctx context.Context, projectID, mountID s
 func (m *Manager) validateManagedRepoPath(rawPath string) (string, string, error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
-		return "", "", fmt.Errorf("%w: directory path is required", contracts.ErrInvalidArgument)
+		return "", "", contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"directory path is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("origin_root_path", contracts.ReasonInvalidArgument, nil))
 	}
 	if strings.ContainsRune(trimmed, 0) {
-		return "", "", fmt.Errorf("%w: directory path contains NUL byte", contracts.ErrInvalidArgument)
+		return "", "", contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"directory path contains NUL byte",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("origin_root_path", contracts.ReasonInvalidArgument, nil))
 	}
 
 	stripped := StripWindowsExtendedPrefix(trimmed)
 	if !filepath.IsAbs(stripped) {
-		return "", "", fmt.Errorf("%w: path %q must be absolute", contracts.ErrInvalidArgument, rawPath)
+		return "", "", contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"directory path must be absolute",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("origin_root_path", contracts.ReasonInvalidArgument, nil))
 	}
 
 	displayPath := filepath.Clean(stripped)
@@ -1080,6 +1211,30 @@ func (m *Manager) rejectSelfLoopPath(displayPath, candidateKey string) error {
 		{label: "verdor projects dir", path: m.paths.ProjectsDir},
 	}
 
+	targetName := safePathBasename(displayPath)
+	makeInsideErr := func(label string) error {
+		meta := map[string]string{"target_name": targetName}
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonProjectPathInsideVerdorRoot,
+			fmt.Sprintf("path %q resides inside protected %s", targetName, label),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("origin_root_path", contracts.ReasonProjectPathInsideVerdorRoot, meta))
+	}
+	makeContainsErr := func(label, runtimePath string) error {
+		runtimeDirName := safePathBasename(runtimePath)
+		meta := map[string]string{
+			"target_name":      targetName,
+			"runtime_dir_name": runtimeDirName,
+		}
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonProjectPathContainsVerdorRoot,
+			fmt.Sprintf("path %q contains protected %s (%s) and would create a projection self-loop", targetName, label, runtimeDirName),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("origin_root_path", contracts.ReasonProjectPathContainsVerdorRoot, meta))
+	}
+
 	for _, item := range protectedDirs {
 		if strings.TrimSpace(item.path) == "" {
 			continue
@@ -1090,27 +1245,36 @@ func (m *Manager) rejectSelfLoopPath(displayPath, candidateKey string) error {
 		}
 		// 拦截 1：候选目录位于 ~/.verdor/（含 daemon/ 与 p/）内部或与之重合。
 		if isPathEqualOrInside(candidateKey, protectedKey) {
-			return fmt.Errorf("%w: path %q resides inside protected %s (%s)",
-				contracts.ErrInvalidArgument, displayPath, item.label, item.path)
+			return makeInsideErr(item.label)
 		}
 		// 拦截 2：候选目录是 ~/.verdor/ 或 p/ 的祖先目录（如 $HOME 或 /），会造成投影目录包含自身形成死循环。
 		if isPathEqualOrInside(protectedKey, candidateKey) {
-			return fmt.Errorf("%w: path %q contains protected %s (%s) and would create a projection self-loop",
-				contracts.ErrInvalidArgument, displayPath, item.label, item.path)
+			return makeContainsErr(item.label, item.path)
 		}
 		// 拦截 3：在大小写不敏感文件系统（如 macOS APFS）上通过 os.SameFile 校验 inode 身份，阻断大小写绕过。
 		if protectedInfo, pErr := os.Stat(item.path); pErr == nil {
 			if pathOrAncestorSameFile(displayPath, protectedInfo) {
-				return fmt.Errorf("%w: path %q resides inside protected %s (%s)",
-					contracts.ErrInvalidArgument, displayPath, item.label, item.path)
+				return makeInsideErr(item.label)
 			}
 			if candInfo, cErr := os.Stat(displayPath); cErr == nil && pathOrAncestorSameFile(item.path, candInfo) {
-				return fmt.Errorf("%w: path %q contains protected %s (%s) and would create a projection self-loop",
-					contracts.ErrInvalidArgument, displayPath, item.label, item.path)
+				return makeContainsErr(item.label, item.path)
 			}
 		}
 	}
 	return nil
+}
+
+func repoDisplayLabel(repo *contracts.RegisteredRepoRecord) string {
+	if repo == nil {
+		return ""
+	}
+	if name := strings.TrimSpace(repo.DisplayName); name != "" {
+		return name
+	}
+	if base := safePathBasename(repo.OriginRootPath); base != "" {
+		return base
+	}
+	return strings.TrimSpace(repo.RepoID)
 }
 
 // pathOrAncestorSameFile 检查 targetPath 或其任意祖先目录与 targetInfo 是否指向同一文件系统对象（防大小写绕过）。

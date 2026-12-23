@@ -81,10 +81,22 @@ func wrapACPPreflightError(err error) error {
 		return nil
 	}
 	if isACPPendingQuestionMediaError(err) {
-		return fmt.Errorf("%w: 当前提问仅支持纯文本回复，请先回答提问后再发送图片或附件", contracts.ErrPreconditionFailed)
+		return contracts.WrapCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonSessionPendingQuestionTextOnly,
+			err,
+			"当前提问仅支持纯文本回复，请先回答提问后再发送图片或附件",
+			nil,
+		)
 	}
 	if isACPPendingQuestionRejection(err) {
-		return fmt.Errorf("%w: 当前仍有待确认的提问，请先完成回答后再继续", contracts.ErrPreconditionFailed)
+		return contracts.WrapCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonSessionPendingQuestionTextOnly,
+			err,
+			"当前仍有待确认的提问，请先完成回答后再继续",
+			nil,
+		)
 	}
 	if errors.Is(err, contracts.ErrPreconditionFailed) {
 		return err

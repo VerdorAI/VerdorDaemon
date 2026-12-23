@@ -2,12 +2,11 @@ package workspace
 
 import (
 	"context"
-	"errors"
-	"os"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -68,7 +67,7 @@ func (h *WorkspaceServiceHandler) CompleteMention(ctx context.Context, req *core
 	}
 	candidates, err := h.manager.CompleteMention(ctx, req.GetWorkspaceRoot(), req.GetQuery(), req.GetLimit())
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return &corev1.CompleteMentionResponse{Candidates: candidates}, nil
 }
@@ -83,7 +82,7 @@ func (h *WorkspaceServiceHandler) GetGitStatus(ctx context.Context, req *corev1.
 	}
 	resp, err := h.manager.GitStatus(ctx, req.GetWorkspaceRoot())
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return resp, nil
 }
@@ -98,7 +97,7 @@ func (h *WorkspaceServiceHandler) ListWorktrees(ctx context.Context, req *corev1
 	}
 	wts, err := h.manager.ListWorktrees(ctx, req.GetWorkspaceRoot())
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return &corev1.ListWorktreesResponse{Worktrees: wts}, nil
 }
@@ -113,7 +112,7 @@ func (h *WorkspaceServiceHandler) CreateWorktree(ctx context.Context, req *corev
 	}
 	wt, err := h.manager.CreateWorktree(ctx, req.GetWorkspaceRoot(), req.GetBranch(), req.GetBaseRef(), req.GetPath())
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return &corev1.CreateWorktreeResponse{Worktree: wt}, nil
 }
@@ -127,7 +126,7 @@ func (h *WorkspaceServiceHandler) RemoveWorktree(ctx context.Context, req *corev
 		return nil, status.Error(codes.InvalidArgument, "workspace_root and worktree_path are required")
 	}
 	if err := h.manager.RemoveWorktree(ctx, req.GetWorkspaceRoot(), req.GetWorktreePath(), req.GetForce()); err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return &corev1.RemoveWorktreeResponse{Removed: true}, nil
 }
@@ -147,7 +146,7 @@ func (h *WorkspaceServiceHandler) ListSkills(ctx context.Context, req *corev1.Li
 			if h.sessionResolver != nil {
 				resolvedProj, resolvedWS, resolvedProjDir, err := h.sessionResolver(ctx, sessionID)
 				if err != nil {
-					return nil, mapWorkspaceError(err)
+					return nil, mapWorkspaceError(ctx, err)
 				}
 				if projectID != "" && projectID != resolvedProj {
 					return nil, status.Errorf(codes.InvalidArgument, "project_id %q does not match session %q", projectID, sessionID)
@@ -162,14 +161,14 @@ func (h *WorkspaceServiceHandler) ListSkills(ctx context.Context, req *corev1.Li
 			}
 			records, err := h.skills.ResolveSessionSkills(ctx, sessionID, projectID, workspaceRoot)
 			if err != nil {
-				return nil, mapWorkspaceError(err)
+				return nil, mapWorkspaceError(ctx, err)
 			}
 			return &corev1.ListSkillsResponse{Skills: contracts.SkillRecordsToProto(records)}, nil
 		}
 
 		records, err := h.skills.Discover(ctx, workspaceRoot, projectID)
 		if err != nil {
-			return nil, mapWorkspaceError(err)
+			return nil, mapWorkspaceError(ctx, err)
 		}
 		return &corev1.ListSkillsResponse{Skills: contracts.SkillRecordsToProto(records)}, nil
 	}
@@ -179,7 +178,7 @@ func (h *WorkspaceServiceHandler) ListSkills(ctx context.Context, req *corev1.Li
 	}
 	skills, err := h.manager.ListSkills(ctx, workspaceRoot)
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return &corev1.ListSkillsResponse{Skills: skills}, nil
 }
@@ -198,7 +197,7 @@ func (h *WorkspaceServiceHandler) UpdateSessionSkills(ctx context.Context, req *
 		var err error
 		projectID, workspaceRoot, projectionDir, err = h.sessionResolver(ctx, sessionID)
 		if err != nil {
-			return nil, mapWorkspaceError(err)
+			return nil, mapWorkspaceError(ctx, err)
 		}
 	}
 
@@ -225,14 +224,14 @@ func (h *WorkspaceServiceHandler) UpdateSessionSkills(ctx context.Context, req *
 		req.GetDisabledSkillNames(),
 	)
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	if projectID != "" && projectionDir != "" {
 		if _, projErr := h.skills.ProjectSessionSkills(ctx, sessionID, projectID, projectionDir); projErr != nil {
 			if snapshotter != nil {
 				snapshotter.RestoreSessionSkillState(sessionID, prevSnap, prevExisted)
 			}
-			return nil, mapWorkspaceError(projErr)
+			return nil, mapWorkspaceError(ctx, projErr)
 		}
 	}
 	return &corev1.UpdateSessionSkillsResponse{
@@ -247,7 +246,7 @@ func (h *WorkspaceServiceHandler) ScanLocalSkills(ctx context.Context, req *core
 	}
 	candidates, err := h.manager.ScanLocalSkills(ctx, req.GetWorkspaceRoot())
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return &corev1.ScanLocalSkillsResponse{Candidates: candidates}, nil
 }
@@ -259,7 +258,7 @@ func (h *WorkspaceServiceHandler) ImportSkill(ctx context.Context, req *corev1.I
 	}
 	resp, err := h.manager.ImportSkill(ctx, req)
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	if h.skills != nil {
 		h.skills.InvalidateProject("")
@@ -274,7 +273,7 @@ func (h *WorkspaceServiceHandler) ListCommands(ctx context.Context, req *corev1.
 	if req != nil && strings.TrimSpace(req.GetSessionId()) != "" && h.capResolver != nil {
 		resolved, err := h.capResolver(ctx, strings.TrimSpace(req.GetSessionId()))
 		if err != nil {
-			return nil, mapWorkspaceError(err)
+			return nil, mapWorkspaceError(ctx, err)
 		}
 		caps = resolved
 	}
@@ -305,7 +304,7 @@ func (h *WorkspaceServiceHandler) GetFileDiff(ctx context.Context, req *corev1.G
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
 	}
 	result, err := h.manager.GetFileDiff(ctx, req.GetWorkspaceRoot(), req.GetRelativePath(), req.GetStaged(), req.GetContextLines(), req.GetMaxBytes())
-	return result, mapWorkspaceError(err)
+	return result, mapWorkspaceError(ctx, err)
 }
 
 // ListGitCommits 分页查询指定工作区 Git 仓库的提交历史与引用装饰信息。
@@ -318,7 +317,7 @@ func (h *WorkspaceServiceHandler) ListGitCommits(ctx context.Context, req *corev
 	}
 	result, err := h.manager.ListGitCommits(ctx, req)
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return result, nil
 }
@@ -333,7 +332,7 @@ func (h *WorkspaceServiceHandler) GetGitCommitDetail(ctx context.Context, req *c
 	}
 	result, err := h.manager.GetGitCommitDetail(ctx, req)
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return result, nil
 }
@@ -348,7 +347,7 @@ func (h *WorkspaceServiceHandler) GetGitCommitFileDiff(ctx context.Context, req 
 	}
 	result, err := h.manager.GetGitCommitFileDiff(ctx, req)
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return result, nil
 }
@@ -360,7 +359,7 @@ func (h *WorkspaceServiceHandler) StageWorkspaceFiles(ctx context.Context, req *
 	}
 	result, err := h.manager.StageWorkspaceFiles(ctx, req.GetWorkspaceRoot(), req.GetPaths(), req.GetUnstage())
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return &corev1.StageWorkspaceFilesResponse{Status: result}, nil
 }
@@ -372,7 +371,7 @@ func (h *WorkspaceServiceHandler) DiscardWorkspaceFiles(ctx context.Context, req
 	}
 	result, err := h.manager.DiscardWorkspaceFiles(ctx, req.GetWorkspaceRoot(), req.GetPaths())
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return &corev1.DiscardWorkspaceFilesResponse{Status: result}, nil
 }
@@ -384,7 +383,7 @@ func (h *WorkspaceServiceHandler) CommitWorkspaceChanges(ctx context.Context, re
 	}
 	hash, result, err := h.manager.CommitWorkspaceChanges(ctx, req.GetWorkspaceRoot(), req.GetMessage(), req.GetAmend())
 	if err != nil {
-		return nil, mapWorkspaceError(err)
+		return nil, mapWorkspaceError(ctx, err)
 	}
 	return &corev1.CommitWorkspaceChangesResponse{CommitHash: hash, Status: result}, nil
 }
@@ -395,7 +394,7 @@ func (h *WorkspaceServiceHandler) ListDirectory(ctx context.Context, req *corev1
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
 	}
 	result, err := h.manager.ListDirectory(ctx, req.GetWorkspaceRoot(), req.GetRelativeDir(), req.GetIncludeIgnored())
-	return result, mapWorkspaceError(err)
+	return result, mapWorkspaceError(ctx, err)
 }
 
 // ReadWorkspaceFile 读取工作区文件预览及元数据。
@@ -404,7 +403,7 @@ func (h *WorkspaceServiceHandler) ReadWorkspaceFile(ctx context.Context, req *co
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
 	}
 	result, err := h.manager.ReadWorkspaceFile(ctx, req.GetWorkspaceRoot(), req.GetRelativePath(), req.GetOffsetBytes(), req.GetMaxBytes(), req.GetAllowBinaryImage())
-	return result, mapWorkspaceError(err)
+	return result, mapWorkspaceError(ctx, err)
 }
 
 // WriteWorkspaceFile 在工作区边界内安全原子写回文本文件。
@@ -423,7 +422,7 @@ func (h *WorkspaceServiceHandler) WriteWorkspaceFile(ctx context.Context, req *c
 			ForceOverwrite:  req.GetForceOverwrite(),
 		},
 	)
-	return result, mapWorkspaceError(err)
+	return result, mapWorkspaceError(ctx, err)
 }
 
 // ReadExternalFile 读取工作区之外常规外部文件的受控只读预览及元数据。
@@ -432,7 +431,7 @@ func (h *WorkspaceServiceHandler) ReadExternalFile(ctx context.Context, req *cor
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
 	}
 	result, err := h.manager.ReadExternalFile(ctx, req.GetPath(), req.GetOffsetBytes(), req.GetMaxBytes(), req.GetAllowBinaryImage())
-	return result, mapWorkspaceError(err)
+	return result, mapWorkspaceError(ctx, err)
 }
 
 // WatchWorkspaceDirs 更新工作区的活跃目录监听集合。
@@ -441,7 +440,7 @@ func (h *WorkspaceServiceHandler) WatchWorkspaceDirs(ctx context.Context, req *c
 		return nil, status.Error(codes.Internal, "workspace manager not configured")
 	}
 	result, err := h.manager.WatchWorkspaceDirs(ctx, req.GetWorkspaceRoot(), req.GetRelativeDirs(), req.GetIncludeGitDir())
-	return result, mapWorkspaceError(err)
+	return result, mapWorkspaceError(ctx, err)
 }
 
 // ==============================
@@ -468,26 +467,6 @@ var builtinSlashCommands = []slashCommandSpec{
 	{name: "/help", description: "List available slash commands", usage: "/help"},
 }
 
-func mapWorkspaceError(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, contracts.ErrInvalidArgument):
-		return status.Error(codes.InvalidArgument, err.Error())
-	case errors.Is(err, os.ErrPermission):
-		return status.Error(codes.PermissionDenied, err.Error())
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return status.FromContextError(err).Err()
-	case errors.Is(err, contracts.ErrNotFound):
-		return status.Error(codes.NotFound, err.Error())
-	case errors.Is(err, contracts.ErrAlreadyExists):
-		return status.Error(codes.AlreadyExists, err.Error())
-	case errors.Is(err, contracts.ErrDirtyWorktree),
-		errors.Is(err, contracts.ErrPreconditionFailed):
-		return status.Error(codes.FailedPrecondition, err.Error())
-	case errors.Is(err, contracts.ErrUnsupported):
-		return status.Error(codes.Unimplemented, err.Error())
-	default:
-		return status.Error(codes.Internal, err.Error())
-	}
+func mapWorkspaceError(ctx context.Context, err error) error {
+	return rpcerr.ToStatus(ctx, err)
 }

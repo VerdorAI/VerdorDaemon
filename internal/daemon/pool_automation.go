@@ -8,6 +8,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/google/uuid"
 )
 
@@ -268,7 +269,7 @@ func (p *DaemonCorePool) AuthorizeAutomationTool(
 		return false, denyReason, nil
 	}
 	if strings.TrimSpace(summary) == "" {
-		summary = fmt.Sprintf("确认执行自动化操作 %s", toolName)
+		summary = i18n.T(i18n.LocaleFromContext(ctx), "approval.automation_action", map[string]string{"tool": toolName})
 	}
 
 	toolCallID := "tc_auto_" + uuid.NewString()

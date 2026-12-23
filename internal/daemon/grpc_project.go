@@ -7,6 +7,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -42,7 +43,7 @@ func (s *ProjectServer) RegisterRepo(ctx context.Context, req *corev1.RegisterRe
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is required", nil))
 	}
 	rec, err := s.pm.RegisterRepo(ctx, contracts.RegisterRepoInput{
 		GenerateDescription: req.GetGenerateDescription(),
@@ -52,7 +53,7 @@ func (s *ProjectServer) RegisterRepo(ctx context.Context, req *corev1.RegisterRe
 		Tags:                append([]string(nil), req.GetTags()...),
 	})
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	if s.noticeBus != nil && rec != nil {
 		s.noticeBus.PublishRepoLibraryChanged(rec.RepoID, "registered")
@@ -70,11 +71,12 @@ func (s *ProjectServer) InspectRegisteredRepo(
 		return nil, status.Error(codes.Unimplemented, "project inspection unavailable")
 	}
 	if req == nil || strings.TrimSpace(req.GetRepoId()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "repo_id is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "repo_id is required", nil).
+			WithViolations(contracts.NewFieldViolation("repo_id", contracts.ReasonInvalidArgument, nil)))
 	}
 	res, err := inspector.InspectRegisteredRepo(ctx, strings.TrimSpace(req.GetRepoId()), req.GetRefreshIcon())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	ruleFiles := make([]*corev1.RepoContextFile, 0, len(res.RuleFiles))
 	for _, f := range res.RuleFiles {
@@ -100,7 +102,7 @@ func (s *ProjectServer) SuggestRepoName(ctx context.Context, req *corev1.Suggest
 	}
 	name, rev, err := pm.SuggestRepoName(ctx, req.GetRepoId())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.SuggestRepoNameResponse{SuggestedName: name, Revision: rev}, nil
 }
@@ -112,11 +114,12 @@ func (s *ProjectServer) SuggestRepoDescription(ctx context.Context, req *corev1.
 		return nil, status.Error(codes.Unimplemented, "project description suggestion unavailable")
 	}
 	if req == nil || strings.TrimSpace(req.GetRepoId()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "repo_id is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "repo_id is required", nil).
+			WithViolations(contracts.NewFieldViolation("repo_id", contracts.ReasonInvalidArgument, nil)))
 	}
 	desc, rev, err := pm.SuggestRepoDescription(ctx, strings.TrimSpace(req.GetRepoId()))
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.SuggestRepoDescriptionResponse{
 		SuggestedDescription: desc,
@@ -128,7 +131,7 @@ func (s *ProjectServer) SuggestRepoDescription(ctx context.Context, req *corev1.
 func (s *ProjectServer) ApplyRepoName(ctx context.Context, req *corev1.ApplyRepoNameRequest) (*corev1.ApplyRepoNameResponse, error) {
 	if req.GetProposalId() != "" {
 		if err := s.pool.consumeRenameProposal(ctx, req); err != nil {
-			return nil, mapDomainError(err)
+			return nil, rpcerr.ToStatus(ctx, err)
 		}
 	}
 	pm, ok := s.pm.(contracts.RepoNaming)
@@ -137,7 +140,7 @@ func (s *ProjectServer) ApplyRepoName(ctx context.Context, req *corev1.ApplyRepo
 	}
 	rec, err := pm.ApplyRepoName(ctx, req.GetRepoId(), req.GetExpectedRevision(), req.GetDisplayName())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	if s.noticeBus != nil && rec != nil {
 		s.noticeBus.PublishRepoLibraryChanged(rec.RepoID, "renamed")
@@ -156,7 +159,7 @@ func (s *ProjectServer) ListRegisteredRepos(ctx context.Context, req *corev1.Lis
 	}
 	recs, err := s.pm.ListRegisteredRepos(ctx, query)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	repos := make([]*corev1.RegisteredRepo, 0, len(recs))
 	for _, r := range recs {
@@ -173,7 +176,7 @@ func (s *ProjectServer) UpdateRegisteredRepo(ctx context.Context, req *corev1.Up
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is required", nil))
 	}
 	rec, err := s.pm.UpdateRegisteredRepo(ctx, contracts.UpdateRegisteredRepoInput{
 		ExpectedRevision: req.GetExpectedRevision(),
@@ -185,7 +188,7 @@ func (s *ProjectServer) UpdateRegisteredRepo(ctx context.Context, req *corev1.Up
 		UpdateTags:       req.GetUpdateTags(),
 	})
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	if s.noticeBus != nil && rec != nil {
 		s.noticeBus.PublishRepoLibraryChanged(rec.RepoID, "updated")
@@ -199,11 +202,11 @@ func (s *ProjectServer) UnregisterRepo(ctx context.Context, req *corev1.Unregist
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is required", nil))
 	}
 	removed, err := s.pm.UnregisterRepo(ctx, req.GetRepoId())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	if removed && s.noticeBus != nil {
 		s.noticeBus.PublishRepoLibraryChanged(req.GetRepoId(), "unregistered")
@@ -217,11 +220,11 @@ func (s *ProjectServer) CreateProject(ctx context.Context, req *corev1.CreatePro
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is required", nil))
 	}
 	details, err := s.pm.CreateProject(ctx, req.GetDisplayName(), append([]string(nil), req.GetInitialRepoIds()...))
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.CreateProjectResponse{Project: details.ToProto()}, nil
 }
@@ -240,7 +243,7 @@ func (s *ProjectServer) ListProjects(ctx context.Context, req *corev1.ListProjec
 	}
 	list, total, err := s.pm.ListProjects(ctx, includeArchived, limit, offset)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	out := make([]*corev1.ProjectSummary, 0, len(list))
 	for _, d := range list {
@@ -260,11 +263,12 @@ func (s *ProjectServer) GetProject(ctx context.Context, req *corev1.GetProjectRe
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
 	}
 	if req == nil || strings.TrimSpace(req.GetProjectId()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "project_id is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "project_id is required", nil).
+			WithViolations(contracts.NewFieldViolation("project_id", contracts.ReasonInvalidArgument, nil)))
 	}
 	details, err := s.pm.GetProject(ctx, strings.TrimSpace(req.GetProjectId()))
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.GetProjectResponse{Project: details.ToProto()}, nil
 }
@@ -275,7 +279,8 @@ func (s *ProjectServer) DeleteProject(ctx context.Context, req *corev1.DeletePro
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
 	}
 	if req == nil || strings.TrimSpace(req.GetProjectId()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "project_id is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "project_id is required", nil).
+			WithViolations(contracts.NewFieldViolation("project_id", contracts.ReasonInvalidArgument, nil)))
 	}
 	projectID := strings.TrimSpace(req.GetProjectId())
 	// 若存在归属该父项目的顶层父会话名下的活跃子会话，严禁直接删除或归档父项目，防止留下孤儿授权。
@@ -291,7 +296,7 @@ func (s *ProjectServer) DeleteProject(ctx context.Context, req *corev1.DeletePro
 	}
 	deleted, err := s.pm.DeleteProject(ctx, projectID, req.GetArchiveOnly())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	if deleted {
 		if s.noticeBus != nil {
@@ -316,18 +321,19 @@ func (s *ProjectServer) DeleteProject(ctx context.Context, req *corev1.DeletePro
 func (s *ProjectServer) UnarchiveProject(ctx context.Context, req *corev1.UnarchiveProjectRequest) (*corev1.UnarchiveProjectResponse, error) {
 	id := strings.TrimSpace(req.GetProjectId())
 	if id == "" {
-		return nil, status.Error(codes.InvalidArgument, "project_id is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "project_id is required", nil).
+			WithViolations(contracts.NewFieldViolation("project_id", contracts.ReasonInvalidArgument, nil)))
 	}
 	pm, ok := s.pm.(contracts.ProjectProjectionManager)
 	if !ok {
 		return nil, status.Error(codes.Unimplemented, "project restore unavailable")
 	}
 	if err := pm.RestoreProjectProjection(ctx, id, nil); err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	details, err := s.pm.GetProject(ctx, id)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	s.broadcastTopologyChange("unarchived", details, nil, "")
 	return &corev1.UnarchiveProjectResponse{Project: details.ToProto()}, nil
@@ -339,7 +345,7 @@ func (s *ProjectServer) AttachProjectMount(ctx context.Context, req *corev1.Atta
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is required", nil))
 	}
 	projectID := strings.TrimSpace(req.GetProjectId())
 	repoID := strings.TrimSpace(req.GetRepoId())
@@ -364,7 +370,7 @@ func (s *ProjectServer) AttachProjectMount(ctx context.Context, req *corev1.Atta
 		WorktreeBranch: wtBranch,
 	})
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	s.broadcastTopologyChange(contracts.MountRevisionActionAttach, details, mount, "")
 	return &corev1.AttachProjectMountResponse{
@@ -401,7 +407,7 @@ func (s *ProjectServer) attachSubSessionProjectMount(
 		RepoID:              repoID,
 	})
 	if evalErr != nil {
-		return nil, mapDomainError(evalErr)
+		return nil, rpcerr.ToStatus(ctx, evalErr)
 	}
 	if decision == nil || decision.Kind == contracts.ScopeDecisionDenied {
 		reason := "subsession mount denied by scope arbiter"
@@ -425,7 +431,7 @@ func (s *ProjectServer) attachSubSessionProjectMount(
 				WorktreeBranch:      wtBranch,
 			})
 			if attachErr != nil {
-				return nil, mapDomainError(attachErr)
+				return nil, rpcerr.ToStatus(ctx, attachErr)
 			}
 			if latestDecision == nil || latestDecision.Kind == contracts.ScopeDecisionAutoAllow {
 				s.broadcastTopologyChange(contracts.MountRevisionActionAttach, details, mount, "")
@@ -448,7 +454,7 @@ func (s *ProjectServer) attachSubSessionProjectMount(
 				WorktreeBranch: wtBranch,
 			})
 			if attachErr != nil {
-				return nil, mapDomainError(attachErr)
+				return nil, rpcerr.ToStatus(ctx, attachErr)
 			}
 			s.broadcastTopologyChange(contracts.MountRevisionActionAttach, details, mount, "")
 			return &corev1.AttachProjectMountResponse{
@@ -476,7 +482,7 @@ func (s *ProjectServer) attachSubSessionProjectMount(
 		MountAlias:      mountAlias,
 	})
 	if syncErr != nil {
-		return nil, mapDomainError(syncErr)
+		return nil, rpcerr.ToStatus(ctx, syncErr)
 	}
 	s.pool.broadcastSyncExpandTopology(parentProjectID, subProjectID, syncRes)
 	return &corev1.AttachProjectMountResponse{
@@ -493,7 +499,7 @@ func (s *ProjectServer) DetachProjectMount(ctx context.Context, req *corev1.Deta
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is required", nil))
 	}
 	projectID := strings.TrimSpace(req.GetProjectId())
 	mountID := strings.TrimSpace(req.GetMountId())
@@ -501,7 +507,7 @@ func (s *ProjectServer) DetachProjectMount(ctx context.Context, req *corev1.Deta
 	if s.pool != nil {
 		details, _, _, err := s.pool.DetachProjectMountWithCascade(ctx, projectID, mountID, "", req.GetForce())
 		if err != nil {
-			return nil, mapDomainError(err)
+			return nil, rpcerr.ToStatus(ctx, err)
 		}
 		return &corev1.DetachProjectMountResponse{
 			Project: details.ToProto(),
@@ -522,7 +528,7 @@ func (s *ProjectServer) DetachProjectMount(ctx context.Context, req *corev1.Deta
 
 	details, err := s.pm.DetachProjectMount(ctx, projectID, mountID, req.GetForce())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	s.broadcastTopologyChange(contracts.MountRevisionActionDetach, details, detachedMount, mountID)
 	return &corev1.DetachProjectMountResponse{
@@ -536,7 +542,7 @@ func (s *ProjectServer) SwitchMountWorktree(ctx context.Context, req *corev1.Swi
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is required", nil))
 	}
 	details, mount, err := s.pm.SwitchMountWorktree(ctx, contracts.SwitchMountWorktreeInput{
 		ProjectID:          strings.TrimSpace(req.GetProjectId()),
@@ -548,7 +554,7 @@ func (s *ProjectServer) SwitchMountWorktree(ctx context.Context, req *corev1.Swi
 		Force:              req.GetForce(),
 	})
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	s.broadcastTopologyChange(contracts.MountRevisionActionSwitchWorktree, details, mount, "")
 	return &corev1.SwitchMountWorktreeResponse{
@@ -563,7 +569,8 @@ func (s *ProjectServer) TranslateProjectPaths(ctx context.Context, req *corev1.T
 		return nil, status.Error(codes.Unimplemented, "project service unavailable")
 	}
 	if req == nil || strings.TrimSpace(req.GetProjectId()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "project_id is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "project_id is required", nil).
+			WithViolations(contracts.NewFieldViolation("project_id", contracts.ReasonInvalidArgument, nil)))
 	}
 	results, err := s.pm.TranslateProjectPaths(
 		ctx,
@@ -573,7 +580,7 @@ func (s *ProjectServer) TranslateProjectPaths(ctx context.Context, req *corev1.T
 		req.GetAtUnixMs(),
 	)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	entries := make([]*corev1.TranslatedPathEntry, 0, len(results))
 	for _, r := range results {

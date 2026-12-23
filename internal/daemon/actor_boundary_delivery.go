@@ -89,7 +89,7 @@ func (a *SessionActor) requestBoundaryStop(ctx context.Context) {
 			return
 		}
 		a.pauseDeliveries()
-		a.emitModeSwitchNotice(ctx, "warning", "steer_boundary_failed", "无法确认引擎已停止，插队消息已暂停，可取回。")
+		a.emitModeSwitchNotice(ctx, "warning", "steer_boundary_failed", boundarySteerText(continuationLocaleFromContext(ctx), "boundary_failed"))
 		return
 	}
 	// 写出停止请求并不代表引擎已释放，必须等同一执行段的结束事件。
@@ -156,7 +156,7 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 		prepared, err := preparer.PrepareTurn(ctx, provider, model)
 		if err != nil || prepared.Start == nil {
 			a.pauseDeliveries()
-			a.emitModeSwitchNotice(ctx, "warning", "steer_model_unavailable", "插队消息未发送：模型不可用，请取回消息并检查配置。")
+			a.emitModeSwitchNotice(ctx, "warning", "steer_model_unavailable", boundarySteerText(continuationLocaleFromContext(ctx), "model_unavailable"))
 			return false
 		}
 		provider, model, start = prepared.ModelProvider, prepared.ModelID, prepared.Start
@@ -164,7 +164,7 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 	turnAttachments, _, attErr := prepareTurnAttachments(ctx, a.sessionID, a.session.ProjectID, a.projects, mergedAttachments)
 	if attErr != nil {
 		a.pauseDeliveries()
-		a.emitModeSwitchNotice(ctx, "warning", "steer_attachment_unavailable", "插队消息未发送：附件准备失败，请取回消息重试。")
+		a.emitModeSwitchNotice(ctx, "warning", "steer_attachment_unavailable", boundarySteerText(continuationLocaleFromContext(ctx), "attachment_unavailable"))
 		return false
 	}
 	if !a.deliveryScopeCurrent() {
@@ -190,7 +190,7 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 	segment := "segment_" + uuid.NewString()
 	prompt := strings.Join(parts, "\n\n")
 	if requested {
-		prompt = "请按以下补充要求继续当前未完成的任务：\n\n" + prompt
+		prompt = boundarySteerText(continuationLocaleFromContext(ctx), "continue_prefix") + prompt
 	}
 
 	// BUG 0096: 边界续跑段补齐 ContextDeltas、拓扑更新、Skill 前言与虚拟路径 Mentions 翻译。
@@ -256,7 +256,7 @@ func (a *SessionActor) continueAtBoundary(ctx context.Context, ev *contracts.Can
 		a.pauseDeliveries()
 		ev.TurnStatus = corev1.TurnStatus_TURN_STATUS_FAILED
 		ev.Usage = nil
-		ev.ErrorMessage = "插队续发失败，请核对当前任务状态。"
+		ev.ErrorMessage = boundarySteerText(continuationLocaleFromContext(ctx), "continue_failed")
 		return false
 	}
 	if hasPendingContextDeltas && a.store != nil {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/bamboo-services/bamboo-messages/bamboo"
 )
@@ -51,7 +52,7 @@ func setupContextSummaryConfig(t *testing.T, enabled bool, modelID string, featu
 }
 
 func TestContextSummary_InspectAndPrepare_AuthorizationAndRedaction(t *testing.T) {
-	ctx := context.Background()
+	ctx := i18n.WithLocale(context.Background(), i18n.LocaleZhCN)
 
 	// 1. 总开关开启但 context_summary 未显式授权时必须拒绝。
 	m := setupContextSummaryConfig(t, true, "claude-haiku-4-5", map[string]bool{

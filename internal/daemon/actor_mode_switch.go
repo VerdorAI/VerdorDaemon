@@ -13,6 +13,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 )
 
 // ==============================
@@ -328,8 +329,12 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 	return seq, nil
 }
 
-func (a *SessionActor) emitModeSwitchNotice(ctx context.Context, level, code, message string) {
+func (a *SessionActor) emitModeSwitchNotice(ctx context.Context, level, code, message string, params ...map[string]string) {
 	nowMs := time.Now().UnixMilli()
+	var safeParams map[string]string
+	if len(params) > 0 && len(params[0]) > 0 {
+		safeParams = redact.SanitizeErrorMetadata(params[0])
+	}
 	frame := &corev1.SessionServerFrame{
 		SessionId:       a.sessionID,
 		TimestampUnixMs: nowMs,
@@ -339,6 +344,7 @@ func (a *SessionActor) emitModeSwitchNotice(ctx context.Context, level, code, me
 				Level:   level,
 				Code:    code,
 				Message: message,
+				Params:  safeParams,
 			},
 		},
 	}

@@ -93,7 +93,7 @@ type pendingWorkspaceSyncTask struct {
 func (a *SessionActor) EnsureHarness(ctx context.Context) error {
 	// 已归档的 Actor 只用于历史回放；解封会先关闭该代，再按需载入新一代。
 	if a.session.ArchivedUnixMs != 0 {
-		return status.Error(codes.FailedPrecondition, "archived session is read-only")
+		return archivedSessionReadOnlyError(ctx, "archived session is read-only")
 	}
 	if ctx == nil {
 		ctx = context.Background()

@@ -14,6 +14,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 )
 
 // ==============================
@@ -378,6 +379,19 @@ func buildClaudeConfigOptionsWithConfigured(
 	currentThought string,
 	currentMode string,
 ) []*corev1.SessionConfigOption {
+	return buildClaudeConfigOptionsWithConfiguredLocalized(initRes, configuredModels, configuredDefaultModel, currentModel, currentThought, currentMode, i18n.LocaleZhCN)
+}
+
+func buildClaudeConfigOptionsWithConfiguredLocalized(
+	initRes *claudeInitializeResult,
+	configuredModels []config.ClaudeConfiguredModel,
+	configuredDefaultModel string,
+	currentModel string,
+	currentThought string,
+	currentMode string,
+	locale string,
+) []*corev1.SessionConfigOption {
+	loc := i18n.ResolveLocale(locale)
 	var opts []*corev1.SessionConfigOption
 
 	currentModel = strings.TrimSpace(currentModel)
@@ -417,13 +431,13 @@ func buildClaudeConfigOptionsWithConfigured(
 		}
 		desc := strings.TrimSpace(cm.Description)
 		if desc == "" {
-			desc = "配置文件自定义模型"
+			desc = i18n.T(loc, "config_options.custom_config_model", nil)
 		}
 		customChoices = append(customChoices, &corev1.SessionConfigChoice{
 			Value:       mid,
 			Label:       label,
 			Description: desc,
-			Group:       "自定义配置",
+			Group:       i18n.T(loc, "config_options.custom_config", nil),
 		})
 	}
 
@@ -455,7 +469,7 @@ func buildClaudeConfigOptionsWithConfigured(
 			if _, exists := addedValues[low]; !exists {
 				group := ""
 				if hasCustom {
-					group = "Anthropic 内置"
+					group = i18n.T(loc, "config_options.anthropic_builtin", nil)
 				}
 				modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
 					Value:       val,
@@ -480,7 +494,7 @@ func buildClaudeConfigOptionsWithConfigured(
 	if len(modelChoices) > 0 || currentModel != "" {
 		opts = append(opts, &corev1.SessionConfigOption{
 			Id:           "model",
-			Name:         "模型",
+			Name:         i18n.T(loc, "config_options.model", nil),
 			Category:     "model",
 			Kind:         "select",
 			CurrentValue: currentModel,
@@ -506,7 +520,7 @@ func buildClaudeConfigOptionsWithConfigured(
 		seenEff[norm] = struct{}{}
 		effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
 			Value: norm,
-			Label: claudeEffortDisplayLabel(norm),
+			Label: claudeEffortDisplayLabelLocalized(norm, loc),
 		})
 	}
 	if currentThought == "" {
@@ -514,7 +528,7 @@ func buildClaudeConfigOptionsWithConfigured(
 	}
 	opts = append(opts, &corev1.SessionConfigOption{
 		Id:           "thought_level",
-		Name:         "思考深度",
+		Name:         i18n.T(loc, "config_options.thought_level", nil),
 		Category:     "thought_level",
 		Kind:         "select",
 		CurrentValue: currentThought,
@@ -527,16 +541,16 @@ func buildClaudeConfigOptionsWithConfigured(
 	}
 	opts = append(opts, &corev1.SessionConfigOption{
 		Id:           "mode",
-		Name:         "权限模式",
+		Name:         i18n.T(loc, "config_options.permission_mode", nil),
 		Category:     "mode",
 		Kind:         "select",
 		CurrentValue: modeVal,
 		Choices: []*corev1.SessionConfigChoice{
-			{Value: "default", Label: "默认询问", Description: "危险操作与写变更需人工确认"},
-			{Value: "accept-edits", Label: "自动放行编辑", Description: "自动允许文件编辑，命令仍需确认"},
-			{Value: "plan", Label: "只读规划", Description: "仅分析与规划，禁止写入或命令执行"},
-			{Value: "dont-ask", Label: "静默拒绝未授权", Description: "未预授权操作自动拒绝，不弹窗阻塞"},
-			{Value: "yolo", Label: "完全自动放行", Description: "跳过全部工具权限审批确认"},
+			{Value: "default", Label: i18n.T(loc, "config_options.claude_mode_default", nil), Description: i18n.T(loc, "config_options.claude_mode_default_desc", nil)},
+			{Value: "accept-edits", Label: i18n.T(loc, "config_options.claude_mode_accept_edits", nil), Description: i18n.T(loc, "config_options.claude_mode_accept_edits_desc", nil)},
+			{Value: "plan", Label: i18n.T(loc, "config_options.claude_mode_plan", nil), Description: i18n.T(loc, "config_options.claude_mode_plan_desc", nil)},
+			{Value: "dont-ask", Label: i18n.T(loc, "config_options.claude_mode_dont_ask", nil), Description: i18n.T(loc, "config_options.claude_mode_dont_ask_desc", nil)},
+			{Value: "yolo", Label: i18n.T(loc, "config_options.claude_mode_yolo", nil), Description: i18n.T(loc, "config_options.claude_mode_yolo_desc", nil)},
 		},
 	})
 
@@ -544,21 +558,26 @@ func buildClaudeConfigOptionsWithConfigured(
 }
 
 func claudeEffortDisplayLabel(level string) string {
+	return claudeEffortDisplayLabelLocalized(level, i18n.LocaleZhCN)
+}
+
+func claudeEffortDisplayLabelLocalized(level, locale string) string {
+	loc := i18n.ResolveLocale(locale)
 	switch level {
 	case "off":
-		return "关闭"
+		return i18n.T(loc, "config_options.effort_off", nil)
 	case "minimal":
-		return "极简"
+		return i18n.T(loc, "config_options.effort_minimal", nil)
 	case "low":
-		return "低"
+		return i18n.T(loc, "config_options.effort_low", nil)
 	case "medium":
-		return "中"
+		return i18n.T(loc, "config_options.effort_medium", nil)
 	case "high":
-		return "高"
+		return i18n.T(loc, "config_options.effort_high", nil)
 	case "xhigh":
-		return "极高"
+		return i18n.T(loc, "config_options.effort_xhigh", nil)
 	case "max":
-		return "最大"
+		return i18n.T(loc, "config_options.effort_max", nil)
 	default:
 		return level
 	}

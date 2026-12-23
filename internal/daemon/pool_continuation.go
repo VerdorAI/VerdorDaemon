@@ -86,6 +86,7 @@ func (p *DaemonCorePool) PrepareContinuation(
 
 	sessionID := strings.TrimSpace(req.GetSessionId())
 	client := ExtractClientIdentity(ctx)
+	locale := p.continuationLocale(ctx)
 
 	// 1. 先检查会话存在性与顶层/非归档硬边界，免去无谓 Actor 恢复。
 	rec, err := p.store.GetSession(ctx, sessionID)
@@ -100,7 +101,7 @@ func (p *DaemonCorePool) PrepareContinuation(
 	}
 	controlMode := contracts.NormalizeSessionControlMode(rec.ControlMode, rec.SubSessionDepth, rec.ParentSessionID)
 	if rec.SubSessionDepth != 0 || rec.ParentSessionID != "" || controlMode != corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_STANDARD {
-		return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_CONTROL_MODE_BLOCKED, "仅支持在顶层用户主导对话中切换渠道")
+		return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_CONTROL_MODE_BLOCKED, continuationText(locale, "control_mode_blocked"))
 	}
 
 	// 2. 通过 Actor 串行校验空闲态、无待审批、无未收敛投递队列、无在途换段或核对态、expected_segment_id 一致。
@@ -127,10 +128,10 @@ func (p *DaemonCorePool) PrepareContinuation(
 	// 3. 解析并校验目标驱动接续准入资格与接收方指纹。
 	target, err := p.resolveContinuationTarget(ctx, curRec, req.GetTarget())
 	if err != nil {
-		return nil, mapContinuationTargetError(err)
+		return nil, mapContinuationTargetErrorForLocale(locale, err)
 	}
 	if target == nil || !target.SupportsContinuation {
-		blocked := "该智能体尚未启用对话内跨渠道接续，请使用新建对话。"
+		blocked := continuationText(locale, "unsupported_driver_default")
 		if target != nil && strings.TrimSpace(target.BlockedReason) != "" {
 			blocked = strings.TrimSpace(target.BlockedReason)
 		}
@@ -145,8 +146,9 @@ func (p *DaemonCorePool) PrepareContinuation(
 	if err != nil {
 		return nil, mapDomainError(err)
 	}
-	purified := purifyContinuationHistory(extracted, target, req.GetSelectedHistoryAttachmentKeys())
-	budget, fullAvailable, fullBlockedReason := evaluateContinuationBudget(
+	purified := purifyContinuationHistoryWithLocale(locale, extracted, target, req.GetSelectedHistoryAttachmentKeys())
+	budget, fullAvailable, fullBlockedReason := evaluateContinuationBudgetWithLocale(
+		locale,
 		purified,
 		target,
 		req.GetDraftCharCount(),
@@ -164,7 +166,7 @@ func (p *DaemonCorePool) PrepareContinuation(
 	)
 	if p.continuationSummarizer == nil {
 		summaryAvailable = false
-		summaryBlocked = "尚未设置摘要模型"
+		summaryBlocked = continuationText(locale, "summary_unconfigured")
 	} else {
 		var (
 			sr   *platformai.ContextSummaryRecipient
@@ -179,7 +181,7 @@ func (p *DaemonCorePool) PrepareContinuation(
 		}
 		if sErr != nil || sr == nil {
 			summaryAvailable = false
-			summaryBlocked = "尚未设置摘要模型"
+			summaryBlocked = continuationText(locale, "summary_unconfigured")
 		} else {
 			summaryAvailable = true
 			summaryRecipient = sr
@@ -204,6 +206,7 @@ func (p *DaemonCorePool) PrepareContinuation(
 		PreviewID:                   previewID,
 		ClientID:                    client.ID,
 		SessionID:                   sessionID,
+		Locale:                      locale,
 		SourceSegmentID:             purified.SourceSegmentID,
 		HistoryVersion:              purified.HistoryVersion,
 		PurifiedSHA256:              purified.PurifiedContentSHA256,
@@ -245,7 +248,7 @@ func (p *DaemonCorePool) PrepareContinuation(
 		SummarySameAsTarget:         summarySameTarget,
 		Exclusions:                  purified.Exclusions,
 		HistoryAttachments:          purified.HistoryAttachments,
-		EmptyDraftSuggestion:        defaultContinuationEmptyDraftSuggestion,
+		EmptyDraftSuggestion:        continuationEmptyDraftSuggestion(locale),
 	}, nil
 }
 
@@ -261,15 +264,16 @@ func (p *DaemonCorePool) ReadContinuationPreview(
 		return nil, status.Error(codes.InvalidArgument, "preview_id is required")
 	}
 	client := ExtractClientIdentity(ctx)
+	locale := p.continuationLocale(ctx)
 	previewID := strings.TrimSpace(req.GetPreviewId())
 
 	if _, ok := p.continuationPreviews.Get(previewID, "", client.ID); !ok {
-		return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_PREVIEW_EXPIRED, "预览已失效或无权访问，请重新核对。")
+		return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_PREVIEW_EXPIRED, continuationText(locale, "preview_expired_or_denied"))
 	}
 	resp, err := p.continuationPreviews.PaginateForClient(previewID, "", client.ID, req.GetCursor(), req.GetPageSize())
 	if err != nil {
 		if errors.Is(err, contracts.ErrNotFound) {
-			return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_PREVIEW_EXPIRED, "预览已失效，请重新核对。")
+			return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_PREVIEW_EXPIRED, continuationText(locale, "preview_expired"))
 		}
 		return nil, mapDomainError(err)
 	}
@@ -293,6 +297,7 @@ func (p *DaemonCorePool) GenerateContinuationSummary(
 
 	ctx := stream.Context()
 	client := ExtractClientIdentity(ctx)
+	locale := p.continuationLocale(ctx)
 	previewID := strings.TrimSpace(req.GetPreviewId())
 	summaryReqID := strings.TrimSpace(req.GetSummaryRequestId())
 	if summaryReqID == "" {
@@ -305,7 +310,7 @@ func (p *DaemonCorePool) GenerateContinuationSummary(
 			SummaryRequestId: summaryReqID,
 			Done:             true,
 			ErrorCode:        corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_PREVIEW_EXPIRED,
-			ErrorMessage:     "预览已失效，请重新核对。",
+			ErrorMessage:     continuationText(locale, "preview_expired"),
 		}); sendErr != nil {
 			return sendErr
 		}
@@ -380,6 +385,7 @@ func (p *DaemonCorePool) CommitContinuation(
 	opID := strings.TrimSpace(req.GetOperationId())
 	previewID := strings.TrimSpace(req.GetPreviewId())
 	client := ExtractClientIdentity(ctx)
+	locale := p.continuationLocale(ctx)
 	reqDigest := computeCommitContinuationDigest(req)
 
 	// 0. 归档/删除互斥门禁。
@@ -392,7 +398,7 @@ func (p *DaemonCorePool) CommitContinuation(
 	// 1. 优先幂等查询（避免首次提交成功清空 preview 缓存后重试误报 PREVIEW_EXPIRED）。
 	if existing, err := cs.GetContinuationOperation(ctx, sessionID, opID); err == nil && existing != nil {
 		if existing.RequestDigestSHA256 != reqDigest {
-			return nil, continuationStatusError(codes.AlreadyExists, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_IDEMPOTENCY_CONFLICT, "同一操作编号对应的接续参数不一致")
+			return nil, continuationStatusError(codes.AlreadyExists, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_IDEMPOTENCY_CONFLICT, continuationText(locale, "idempotency_conflict"))
 		}
 		return &corev1.CommitContinuationResponse{
 			Operation: p.enrichOperationProtoWithMarker(ctx, cs, existing),
@@ -408,15 +414,20 @@ func (p *DaemonCorePool) CommitContinuation(
 	// 2. 校验 preview_id 绑定与客户端确认指纹。
 	preview, ok := p.continuationPreviews.Get(previewID, sessionID, client.ID)
 	if !ok || preview == nil || preview.Snapshot == nil || preview.Target == nil {
-		return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_PREVIEW_EXPIRED, "预览已失效，请重新核对。")
+		return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_PREVIEW_EXPIRED, continuationText(locale, "preview_expired"))
 	}
 	if strings.TrimSpace(req.GetConfirmedHistoryVersion()) != preview.HistoryVersion ||
 		strings.TrimSpace(req.GetConfirmedPurifiedContentSha256()) != preview.PurifiedSHA256 ||
 		strings.TrimSpace(req.GetConfirmedTargetRecipientFingerprint()) != preview.TargetRecipientFingerprint {
-		return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_HISTORY_DRIFT, "对话或目标配置已更新，请重新核对后再发送。")
+		return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_HISTORY_DRIFT, continuationText(locale, "history_or_target_drift"))
 	}
 	if !selectedAttachmentKeysMatch(preview.Snapshot.SelectedAttachments, req.GetSelectedHistoryAttachmentKeys()) {
-		return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_HISTORY_DRIFT, "历史附件选择已变更，请重新核对后再发送。")
+		return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_HISTORY_DRIFT, continuationText(locale, "attachments_selection_drift"))
+	}
+
+	payloadLocale := preview.Locale
+	if payloadLocale == "" {
+		payloadLocale = locale
 	}
 
 	// 3. 复核目标预算（严禁静默截断）。
@@ -424,14 +435,14 @@ func (p *DaemonCorePool) CommitContinuation(
 	newAttachBytes := sumTurnAttachmentBytes(req.GetAttachments())
 	switch req.GetMode() {
 	case corev1.ContinuationMode_CONTINUATION_MODE_FULL_TRANSCRIPT:
-		_, fits, blocked := evaluateContinuationBudget(preview.Snapshot, preview.Target, promptRunes, newAttachBytes)
+		_, fits, blocked := evaluateContinuationBudgetWithLocale(locale, preview.Snapshot, preview.Target, promptRunes, newAttachBytes)
 		if !fits {
 			return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_BUDGET_EXCEEDED, blocked)
 		}
 	case corev1.ContinuationMode_CONTINUATION_MODE_SUMMARY:
-		_, fits := evaluateSummaryTargetBudget(req.GetConfirmedSummaryText(), preview.Target, promptRunes, newAttachBytes)
+		_, fits := evaluateSummaryTargetBudgetWithLocale(payloadLocale, req.GetConfirmedSummaryText(), preview.Target, promptRunes, newAttachBytes)
 		if !fits {
-			return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_BUDGET_EXCEEDED, "摘要内容与新消息合计超出目标模型上下文上限，请精简摘要后再发送。")
+			return nil, continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_BUDGET_EXCEEDED, continuationText(locale, "summary_budget_exceeded"))
 		}
 	}
 
@@ -445,7 +456,7 @@ func (p *DaemonCorePool) CommitContinuation(
 	if attErr != nil {
 		return nil, attErr
 	}
-	histTurnAtts, histAttErr := loadSelectedHistoryTurnAttachments(preview.Snapshot.SelectedAttachments)
+	histTurnAtts, histAttErr := loadSelectedHistoryTurnAttachmentsWithLocale(locale, preview.Snapshot.SelectedAttachments)
 	if histAttErr != nil {
 		return nil, histAttErr
 	}
@@ -456,9 +467,10 @@ func (p *DaemonCorePool) CommitContinuation(
 	userVisiblePrompt := req.GetPrompt()
 	promptForTarget := strings.TrimSpace(userVisiblePrompt)
 	if promptForTarget == "" {
-		promptForTarget = defaultContinuationEmptyDraftSuggestion
+		promptForTarget = continuationEmptyDraftSuggestion(payloadLocale)
 	}
-	firstTurnPrompt, err := buildContinuationFirstTurnPrompt(
+	firstTurnPrompt, err := buildContinuationFirstTurnPromptWithLocale(
+		payloadLocale,
 		req.GetMode(),
 		preview.Snapshot,
 		req.GetConfirmedSummaryText(),
@@ -555,14 +567,14 @@ func (p *DaemonCorePool) CommitContinuation(
 			verifyDriftFn: func(vCtx context.Context, latestRec contracts.SessionRecord, topoEpoch uint64) error {
 				curProjRev := p.computeSessionProjectRevision(vCtx, &latestRec, topoEpoch)
 				if curProjRev != preview.ProjectRevision {
-					return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_HISTORY_DRIFT, "对话或关联项目已更新，请重新核对后再发送。")
+					return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_HISTORY_DRIFT, continuationText(locale, "history_or_project_drift"))
 				}
 				curExtracted, eErr := extractContinuationHistory(vCtx, p.store, &latestRec)
 				if eErr != nil {
 					return mapDomainError(eErr)
 				}
 				if curExtracted.HistoryVersion != preview.HistoryVersion {
-					return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_HISTORY_DRIFT, "对话或关联项目已更新，请重新核对后再发送。")
+					return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_HISTORY_DRIFT, continuationText(locale, "history_or_project_drift"))
 				}
 				return nil
 			},
@@ -674,7 +686,7 @@ func (p *DaemonCorePool) CommitContinuation(
 		return failAndRelease(
 			corev1.ContinuationPhase_CONTINUATION_PHASE_CANCELLED,
 			corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED,
-			"已取消渠道切换",
+			continuationText(locale, "switch_cancelled"),
 			nil, "", "", "", false,
 		)
 	}
@@ -686,11 +698,11 @@ func (p *DaemonCorePool) CommitContinuation(
 			return failAndRelease(
 				corev1.ContinuationPhase_CONTINUATION_PHASE_CANCELLED,
 				corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED,
-				"已取消渠道切换",
+				continuationText(locale, "switch_cancelled"),
 				nil, "", "", "", false,
 			)
 		}
-		errCode, errMsg := classifyContinuationOpenError(openErr)
+		errCode, errMsg := classifyContinuationOpenErrorForLocale(locale, openErr)
 		slog.Warn("continuation target open failed",
 			"session_id", sessionID,
 			"operation_id", opID,
@@ -715,7 +727,7 @@ func (p *DaemonCorePool) CommitContinuation(
 		return failAndRelease(
 			corev1.ContinuationPhase_CONTINUATION_PHASE_CANCELLED,
 			corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED,
-			"已取消渠道切换",
+			continuationText(locale, "switch_cancelled"),
 			candHarness, candMCPToken, candExtID, candExtPath, true,
 		)
 	}
@@ -738,7 +750,7 @@ func (p *DaemonCorePool) CommitContinuation(
 		return failAndRelease(
 			corev1.ContinuationPhase_CONTINUATION_PHASE_FAILED,
 			corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED,
-			"无法记录投递状态，已保留原渠道。",
+			continuationText(locale, "dispatch_record_failed"),
 			candHarness, candMCPToken, candExtID, candExtPath, true,
 		)
 	}
@@ -789,7 +801,7 @@ func (p *DaemonCorePool) CommitContinuation(
 	// 11. 根据接纳/失败/未知状态分支收敛（未知状态绝不自动重投，先调用 ReconcileContinuationTurn 核对）。
 	if !awaitRes.accepted {
 		if !awaitRes.outcomeUnknown && awaitRes.startErr != nil {
-			errCode, errMsg := classifyContinuationOpenError(awaitRes.startErr)
+			errCode, errMsg := classifyContinuationOpenErrorForLocale(locale, awaitRes.startErr)
 			slog.Warn("continuation candidate first turn dispatch failed",
 				"session_id", sessionID,
 				"operation_id", opID,
@@ -825,7 +837,7 @@ func (p *DaemonCorePool) CommitContinuation(
 			return failAndRelease(
 				corev1.ContinuationPhase_CONTINUATION_PHASE_FAILED,
 				corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED,
-				"目标渠道未收到本次消息，已保留原渠道。",
+				continuationText(locale, "target_not_received"),
 				candHarness, candMCPToken, candExtID, candExtPath, true,
 			)
 		}
@@ -837,7 +849,7 @@ func (p *DaemonCorePool) CommitContinuation(
 			return failAndRelease(
 				corev1.ContinuationPhase_CONTINUATION_PHASE_RECONCILE_REQUIRED,
 				corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_RECONCILE_PENDING,
-				"正在确认目标是否已收到消息，暂勿重复发送",
+				continuationText(locale, "reconciling_do_not_resend"),
 				candHarness, candMCPToken, candExtID, candExtPath, false,
 			)
 		}
@@ -994,7 +1006,7 @@ func (p *DaemonCorePool) CommitContinuation(
 		return failAndRelease(
 			corev1.ContinuationPhase_CONTINUATION_PHASE_RECONCILE_REQUIRED,
 			corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_RECONCILE_PENDING,
-			"目标已接纳消息但本地提交异常，请核对后继续。",
+			continuationText(locale, "local_commit_failed"),
 			candHarness, candMCPToken, candExtID, candExtPath, false,
 		)
 	}
@@ -1171,6 +1183,7 @@ func (p *DaemonCorePool) CancelContinuation(
 		return nil, mapDomainError(err)
 	}
 
+	locale := p.continuationLocale(ctx)
 	switch opRec.Phase {
 	case corev1.ContinuationPhase_CONTINUATION_PHASE_RECONCILE_REQUIRED:
 		if !req.GetAbandonReconcile() {
@@ -1187,7 +1200,7 @@ func (p *DaemonCorePool) CancelContinuation(
 			opRec.TargetSegmentID,
 			corev1.ContinuationPhase_CONTINUATION_PHASE_CANCELLED,
 			corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED,
-			"已结束核对并保留原渠道",
+			continuationText(locale, "reconcile_abandoned"),
 			nil,
 			nowMs,
 		); err != nil {
@@ -1214,7 +1227,7 @@ func (p *DaemonCorePool) CancelContinuation(
 			opRec.TargetSegmentID,
 			corev1.ContinuationPhase_CONTINUATION_PHASE_CANCELLED,
 			corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED,
-			"已取消渠道切换",
+			continuationText(locale, "switch_cancelled"),
 			nil,
 			nowMs,
 		); err != nil {
@@ -1321,6 +1334,7 @@ func (p *DaemonCorePool) recoverSingleOpenContinuation(
 	if op == nil {
 		return
 	}
+	locale := p.continuationLocale(ctx)
 	switch op.Phase {
 	case corev1.ContinuationPhase_CONTINUATION_PHASE_PREPARING,
 		corev1.ContinuationPhase_CONTINUATION_PHASE_OPENING_TARGET:
@@ -1334,7 +1348,7 @@ func (p *DaemonCorePool) recoverSingleOpenContinuation(
 			op.TargetSegmentID,
 			corev1.ContinuationPhase_CONTINUATION_PHASE_FAILED,
 			corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED,
-			"守护进程重启，已清理未发出的渠道切换草稿。",
+			continuationText(locale, "startup_cleaned_draft"),
 			purge,
 			nowMs,
 		); err != nil {
@@ -1378,7 +1392,7 @@ func (p *DaemonCorePool) recoverSingleOpenContinuation(
 				op.TargetSegmentID,
 				corev1.ContinuationPhase_CONTINUATION_PHASE_FAILED,
 				corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED,
-				"恢复核对确认目标未收到消息，已保留原渠道。",
+				continuationText(locale, "recovery_not_received"),
 				purge,
 				nowMs,
 			); err == nil && purge != nil {
@@ -1460,7 +1474,7 @@ func (p *DaemonCorePool) recoverSingleOpenContinuation(
 			op.TargetSegmentID,
 			corev1.ContinuationPhase_CONTINUATION_PHASE_RECONCILE_REQUIRED,
 			corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_RECONCILE_PENDING,
-			"正在确认目标是否已收到消息，暂勿重复发送",
+			continuationText(locale, "reconciling_do_not_resend"),
 			nil,
 			nowMs,
 		); err != nil {
@@ -1815,7 +1829,7 @@ func (p *DaemonCorePool) resolveContinuationTarget(
 			ModelProvider:        strings.TrimSpace(targetRef.GetModelProvider()),
 			ModelID:              strings.TrimSpace(targetRef.GetModelId()),
 			SupportsContinuation: false,
-			BlockedReason:        "当前运行环境尚未启用跨渠道对话接续能力。",
+			BlockedReason:        continuationText(p.continuationLocale(ctx), "runtime_continuation_disabled"),
 		}, nil
 	}
 	resolved, err := resolver.ResolveContinuationTarget(ctx, contracts.ContinuationTargetSpec{
@@ -2096,14 +2110,18 @@ func sumTurnAttachmentBytes(atts []*corev1.TurnAttachment) uint64 {
 }
 
 func loadSelectedHistoryTurnAttachments(selected []PurifiedSelectedAttachment) ([]contracts.TurnAttachment, error) {
+	return loadSelectedHistoryTurnAttachmentsWithLocale(continuationLocaleFromContext(context.Background()), selected)
+}
+
+func loadSelectedHistoryTurnAttachmentsWithLocale(locale string, selected []PurifiedSelectedAttachment) ([]contracts.TurnAttachment, error) {
 	if len(selected) == 0 {
 		return nil, nil
 	}
 	out := make([]contracts.TurnAttachment, 0, len(selected))
 	for _, att := range selected {
-		ok, actualSize, reason := verifyLocalAttachmentReadableNoSymlinkEscape(att.LocalPath, att.Kind)
+		ok, actualSize, reason := verifyLocalAttachmentReadableNoSymlinkEscapeWithLocale(locale, att.LocalPath, att.Kind)
 		if !ok {
-			return nil, status.Errorf(codes.FailedPrecondition, "历史附件 %q 不可用：%s", att.Name, reason)
+			return nil, status.Error(codes.FailedPrecondition, continuationHistoryAttachmentUnavailable(locale, att.Name, reason))
 		}
 		item := contracts.TurnAttachment{
 			Name:      att.Name,
@@ -2115,7 +2133,7 @@ func loadSelectedHistoryTurnAttachments(selected []PurifiedSelectedAttachment) (
 		if att.Kind == corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE || att.Kind == corev1.AttachmentKind_ATTACHMENT_KIND_INLINE_FILE {
 			data, err := os.ReadFile(att.LocalPath)
 			if err != nil {
-				return nil, status.Errorf(codes.FailedPrecondition, "读取历史附件 %q 失败", att.Name)
+				return nil, status.Error(codes.FailedPrecondition, continuationHistoryAttachmentReadFailed(locale, att.Name))
 			}
 			item.Data = data
 			item.SizeBytes = uint64(len(data))
@@ -2136,32 +2154,40 @@ func extractCandidateExternalPath(h contracts.HarnessSession) string {
 }
 
 func mapContinuationTargetError(err error) error {
+	return mapContinuationTargetErrorForLocale(continuationLocaleFromContext(context.Background()), err)
+}
+
+func mapContinuationTargetErrorForLocale(locale string, err error) error {
 	if err == nil {
 		return nil
 	}
 	if isBootstrapAuthRequiredError(err) {
-		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_AUTH_REQUIRED, "目标渠道尚未登录或凭据已过期，请先完成授权。")
+		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_AUTH_REQUIRED, continuationText(locale, "auth_required"))
 	}
 	if errors.Is(err, contracts.ErrNotFound) || errors.Is(err, contracts.ErrUnsupported) {
-		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSUPPORTED_DRIVER, "目标渠道不可用或尚未支持跨渠道接续。")
+		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSUPPORTED_DRIVER, continuationText(locale, "target_unsupported"))
 	}
 	return mapDomainError(err)
 }
 
 func classifyContinuationOpenError(err error) (corev1.ContinuationErrorCode, string) {
+	return classifyContinuationOpenErrorForLocale(continuationLocaleFromContext(context.Background()), err)
+}
+
+func classifyContinuationOpenErrorForLocale(locale string, err error) (corev1.ContinuationErrorCode, string) {
 	if err == nil {
 		return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED, ""
 	}
 	if isBootstrapAuthRequiredError(err) {
-		return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_AUTH_REQUIRED, "目标渠道尚未登录或凭据已过期，请先完成授权。"
+		return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_AUTH_REQUIRED, continuationText(locale, "auth_required")
 	}
 	if errors.Is(err, contracts.ErrIsolationProfileConflict) {
-		return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED, "目标引擎隔离目录存在冲突文件，请检查本机配置目录或重启服务后重试。"
+		return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED, continuationText(locale, "isolation_conflict")
 	}
 	if errors.Is(err, contracts.ErrNotFound) || errors.Is(err, contracts.ErrUnsupported) {
-		return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_MODEL_UNAVAILABLE, "目标模型或渠道当前不可用，请重新选择。"
+		return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_MODEL_UNAVAILABLE, continuationText(locale, "model_unavailable")
 	}
-	return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED, "连接目标渠道失败，已保留原渠道，请稍后重试。"
+	return corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED, continuationText(locale, "connect_target_failed")
 }
 
 func buildSegmentPurgeDedupKey(namespaceKey, providerID, extID, extPath string) string {

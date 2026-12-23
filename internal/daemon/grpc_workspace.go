@@ -9,7 +9,9 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -66,7 +68,7 @@ func (s *WorkspaceServer) CompleteMention(ctx context.Context, req *corev1.Compl
 	}
 	candidates, err := s.workspace.CompleteMention(ctx, req.GetWorkspaceRoot(), req.GetQuery(), req.GetLimit())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.CompleteMentionResponse{Candidates: candidates}, nil
 }
@@ -78,7 +80,7 @@ func (s *WorkspaceServer) GetGitStatus(ctx context.Context, req *corev1.GetGitSt
 	}
 	resp, err := s.workspace.GitStatus(ctx, req.GetWorkspaceRoot())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return resp, nil
 }
@@ -90,7 +92,7 @@ func (s *WorkspaceServer) ListWorktrees(ctx context.Context, req *corev1.ListWor
 	}
 	wts, err := s.workspace.ListWorktrees(ctx, req.GetWorkspaceRoot())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.ListWorktreesResponse{Worktrees: wts}, nil
 }
@@ -102,7 +104,7 @@ func (s *WorkspaceServer) CreateWorktree(ctx context.Context, req *corev1.Create
 	}
 	wt, err := s.workspace.CreateWorktree(ctx, req.GetWorkspaceRoot(), req.GetBranch(), req.GetBaseRef(), req.GetPath())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.CreateWorktreeResponse{Worktree: wt}, nil
 }
@@ -113,7 +115,7 @@ func (s *WorkspaceServer) RemoveWorktree(ctx context.Context, req *corev1.Remove
 		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
 	}
 	if err := s.workspace.RemoveWorktree(ctx, req.GetWorkspaceRoot(), req.GetWorktreePath(), req.GetForce()); err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.RemoveWorktreeResponse{Removed: true}, nil
 }
@@ -136,14 +138,14 @@ func (s *WorkspaceServer) ListSkills(ctx context.Context, req *corev1.ListSkills
 			}
 			records, err := reg.ResolveSessionSkills(ctx, sessionID, projectID, workspaceRoot)
 			if err != nil {
-				return nil, mapDomainError(err)
+				return nil, rpcerr.ToStatus(ctx, err)
 			}
 			return &corev1.ListSkillsResponse{Skills: contracts.SkillRecordsToProto(records)}, nil
 		}
 
 		records, err := reg.Discover(ctx, workspaceRoot, projectID)
 		if err != nil {
-			return nil, mapDomainError(err)
+			return nil, rpcerr.ToStatus(ctx, err)
 		}
 		return &corev1.ListSkillsResponse{Skills: contracts.SkillRecordsToProto(records)}, nil
 	}
@@ -153,7 +155,7 @@ func (s *WorkspaceServer) ListSkills(ctx context.Context, req *corev1.ListSkills
 	}
 	skills, err := s.workspace.ListSkills(ctx, workspaceRoot)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.ListSkillsResponse{Skills: skills}, nil
 }
@@ -179,7 +181,7 @@ func (s *WorkspaceServer) UpdateSessionSkills(ctx context.Context, req *corev1.U
 		req.GetDisabledSkillNames(),
 	)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.UpdateSessionSkillsResponse{
 		ActiveSkills: contracts.SkillRecordsToProto(active),
@@ -217,7 +219,7 @@ func (s *WorkspaceServer) ReadSkillContent(ctx context.Context, req *corev1.Read
 
 	res, rec, err := reader.ReadDiscoveredSkill(ctx, workspaceRoot, projectID, sessionID, name, scope, resourcePath)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 
 	return &corev1.ReadSkillContentResponse{
@@ -239,7 +241,7 @@ func (s *WorkspaceServer) ScanLocalSkills(ctx context.Context, req *corev1.ScanL
 	}
 	candidates, err := s.workspace.ScanLocalSkills(ctx, req.GetWorkspaceRoot())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.ScanLocalSkillsResponse{Candidates: candidates}, nil
 }
@@ -251,7 +253,7 @@ func (s *WorkspaceServer) ImportSkill(ctx context.Context, req *corev1.ImportSki
 	}
 	resp, err := s.workspace.ImportSkill(ctx, req)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	if reg := s.resolveSkillRegistry(); reg != nil {
 		reg.InvalidateProject("")
@@ -265,7 +267,7 @@ func (s *WorkspaceServer) GetFileDiff(ctx context.Context, req *corev1.GetFileDi
 		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
 	}
 	result, err := s.workspace.GetFileDiff(ctx, req.GetWorkspaceRoot(), req.GetRelativePath(), req.GetStaged(), req.GetContextLines(), req.GetMaxBytes())
-	return result, mapDomainError(err)
+	return result, rpcerr.ToStatus(ctx, err)
 }
 
 // ListGitCommits 分页查询指定工作区 Git 仓库的提交历史与引用装饰信息。
@@ -278,7 +280,7 @@ func (s *WorkspaceServer) ListGitCommits(ctx context.Context, req *corev1.ListGi
 	}
 	result, err := s.workspace.ListGitCommits(ctx, req)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return result, nil
 }
@@ -293,7 +295,7 @@ func (s *WorkspaceServer) GetGitCommitDetail(ctx context.Context, req *corev1.Ge
 	}
 	result, err := s.workspace.GetGitCommitDetail(ctx, req)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return result, nil
 }
@@ -308,7 +310,7 @@ func (s *WorkspaceServer) GetGitCommitFileDiff(ctx context.Context, req *corev1.
 	}
 	result, err := s.workspace.GetGitCommitFileDiff(ctx, req)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return result, nil
 }
@@ -320,7 +322,7 @@ func (s *WorkspaceServer) StageWorkspaceFiles(ctx context.Context, req *corev1.S
 	}
 	result, err := s.workspace.StageWorkspaceFiles(ctx, req.GetWorkspaceRoot(), req.GetPaths(), req.GetUnstage())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.StageWorkspaceFilesResponse{Status: result}, nil
 }
@@ -332,7 +334,7 @@ func (s *WorkspaceServer) DiscardWorkspaceFiles(ctx context.Context, req *corev1
 	}
 	result, err := s.workspace.DiscardWorkspaceFiles(ctx, req.GetWorkspaceRoot(), req.GetPaths())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.DiscardWorkspaceFilesResponse{Status: result}, nil
 }
@@ -344,7 +346,7 @@ func (s *WorkspaceServer) CommitWorkspaceChanges(ctx context.Context, req *corev
 	}
 	hash, result, err := s.workspace.CommitWorkspaceChanges(ctx, req.GetWorkspaceRoot(), req.GetMessage(), req.GetAmend())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.CommitWorkspaceChangesResponse{CommitHash: hash, Status: result}, nil
 }
@@ -377,12 +379,13 @@ func (s *WorkspaceServer) SuggestCommitMessage(ctx context.Context, req *corev1.
 	}
 	gitStatus, err := s.workspace.GitStatus(ctx, targetRoot)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
+	uiLocale := i18n.LocaleFromContext(ctx)
 	if gitStatus == nil || !gitStatus.GetIsGitRepo() {
 		return &corev1.SuggestCommitMessageResponse{
 			Ok:           false,
-			ErrorMessage: "当前目录不是 Git 仓库",
+			ErrorMessage: i18n.T(uiLocale, "workspace.commit_not_git_repo", nil),
 		}, nil
 	}
 
@@ -399,18 +402,23 @@ func (s *WorkspaceServer) SuggestCommitMessage(ctx context.Context, req *corev1.
 				Status:    "skipped",
 				Trigger:   "manual",
 				ErrorCode: "material_empty",
-				Message:   "无已暂存变更",
+				Message:   i18n.T(uiLocale, "workspace.commit_activity_no_staged", nil),
 			})
 		}
 		return &corev1.SuggestCommitMessageResponse{
 			Ok:           false,
-			ErrorMessage: errMsgCommitAssistNoStaged,
+			ErrorMessage: i18n.T(uiLocale, "workspace.commit_no_staged", nil),
 		}, nil
 	}
 
 	locale := strings.TrimSpace(req.GetLocale())
 	if locale == "" {
-		locale = "zh-CN"
+		if s.commitRunner != nil {
+			locale = strings.TrimSpace(s.commitRunner.ResolveOutputLocale(ctx))
+		}
+		if locale == "" {
+			locale = uiLocale
+		}
 	}
 
 	runBuiltin := func() (*corev1.SuggestCommitMessageResponse, bool, error) {
@@ -422,16 +430,16 @@ func (s *WorkspaceServer) SuggestCommitMessage(ctx context.Context, req *corev1.
 					Status:    "skipped",
 					Trigger:   "manual",
 					ErrorCode: "material_empty",
-					Message:   "已暂存变更均属于敏感文件、锁文件或二进制文件",
+					Message:   i18n.T(uiLocale, "workspace.commit_activity_filtered_empty", nil),
 				})
 			}
 			return &corev1.SuggestCommitMessageResponse{
 				Ok:           false,
 				Source:       "builtin",
-				ErrorMessage: errMsgCommitAssistFilteredEmpty,
+				ErrorMessage: i18n.T(uiLocale, "workspace.commit_filtered_empty", nil),
 			}, false, nil
 		}
-		return s.suggestCommitBuiltin(ctx, gitStatus.GetBranch(), mountAlias, locale, changedPaths, diffExcerpt)
+		return s.suggestCommitBuiltin(ctx, uiLocale, gitStatus.GetBranch(), mountAlias, locale, changedPaths, diffExcerpt)
 	}
 
 	switch prefer {
@@ -439,7 +447,7 @@ func (s *WorkspaceServer) SuggestCommitMessage(ctx context.Context, req *corev1.
 		if s.commitRunner == nil || !s.commitRunner.IsFeatureEnabled(ctx, platformai.FeatureCommitAssist) {
 			return &corev1.SuggestCommitMessageResponse{
 				Ok:           false,
-				ErrorMessage: errMsgCommitAssistNotConfigured,
+				ErrorMessage: i18n.T(uiLocale, "workspace.commit_not_configured", nil),
 			}, nil
 		}
 		resp, disabled, callErr := runBuiltin()
@@ -449,7 +457,7 @@ func (s *WorkspaceServer) SuggestCommitMessage(ctx context.Context, req *corev1.
 		if disabled {
 			return &corev1.SuggestCommitMessageResponse{
 				Ok:           false,
-				ErrorMessage: errMsgCommitAssistNotConfigured,
+				ErrorMessage: i18n.T(uiLocale, "workspace.commit_not_configured", nil),
 			}, nil
 		}
 		return resp, nil
@@ -459,10 +467,10 @@ func (s *WorkspaceServer) SuggestCommitMessage(ctx context.Context, req *corev1.
 			return &corev1.SuggestCommitMessageResponse{
 				Ok:           false,
 				Source:       "plugin",
-				ErrorMessage: errMsgCommitAssistFilteredEmpty,
+				ErrorMessage: i18n.T(uiLocale, "workspace.commit_filtered_empty", nil),
 			}, nil
 		}
-		return s.suggestCommitPlugin(ctx, targetRoot, req, locale, false)
+		return s.suggestCommitPlugin(ctx, uiLocale, targetRoot, req, locale, false)
 
 	default: // "" || "auto"
 		if s.commitRunner != nil && s.commitRunner.IsFeatureEnabled(ctx, platformai.FeatureCommitAssist) {
@@ -477,10 +485,10 @@ func (s *WorkspaceServer) SuggestCommitMessage(ctx context.Context, req *corev1.
 		if !hasNonSensitiveStagedChange(staged) {
 			return &corev1.SuggestCommitMessageResponse{
 				Ok:           false,
-				ErrorMessage: errMsgCommitAssistFilteredEmpty,
+				ErrorMessage: i18n.T(uiLocale, "workspace.commit_filtered_empty", nil),
 			}, nil
 		}
-		return s.suggestCommitPlugin(ctx, targetRoot, req, locale, true)
+		return s.suggestCommitPlugin(ctx, uiLocale, targetRoot, req, locale, true)
 	}
 }
 
@@ -490,7 +498,7 @@ func (s *WorkspaceServer) ListDirectory(ctx context.Context, req *corev1.ListDir
 		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
 	}
 	result, err := s.workspace.ListDirectory(ctx, req.GetWorkspaceRoot(), req.GetRelativeDir(), req.GetIncludeIgnored())
-	return result, mapDomainError(err)
+	return result, rpcerr.ToStatus(ctx, err)
 }
 
 // ReadWorkspaceFile 读取工作区文件预览及元数据。
@@ -499,7 +507,7 @@ func (s *WorkspaceServer) ReadWorkspaceFile(ctx context.Context, req *corev1.Rea
 		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
 	}
 	result, err := s.workspace.ReadWorkspaceFile(ctx, req.GetWorkspaceRoot(), req.GetRelativePath(), req.GetOffsetBytes(), req.GetMaxBytes(), req.GetAllowBinaryImage())
-	return result, mapDomainError(err)
+	return result, rpcerr.ToStatus(ctx, err)
 }
 
 // WriteWorkspaceFile 在工作区边界内将 UTF-8 文本原子写回常规文件。
@@ -518,7 +526,7 @@ func (s *WorkspaceServer) WriteWorkspaceFile(ctx context.Context, req *corev1.Wr
 			ForceOverwrite:  req.GetForceOverwrite(),
 		},
 	)
-	return result, mapDomainError(err)
+	return result, rpcerr.ToStatus(ctx, err)
 }
 
 // ReadExternalFile 读取工作区之外常规外部文件的受控只读预览及元数据。
@@ -527,7 +535,7 @@ func (s *WorkspaceServer) ReadExternalFile(ctx context.Context, req *corev1.Read
 		return nil, status.Error(codes.Unimplemented, "workspace manager unavailable")
 	}
 	result, err := s.workspace.ReadExternalFile(ctx, req.GetPath(), req.GetOffsetBytes(), req.GetMaxBytes(), req.GetAllowBinaryImage())
-	return result, mapDomainError(err)
+	return result, rpcerr.ToStatus(ctx, err)
 }
 
 // WatchWorkspaceDirs 更新工作区的活跃目录监听集合（支持按 client_instance_id + subscription_id 多端隔离，BUG 0113）。
@@ -560,10 +568,10 @@ func (s *WorkspaceServer) WatchWorkspaceDirs(ctx context.Context, req *corev1.Wa
 			req.GetSubscriptionId(),
 			req.GetSubscriptionRevision(),
 		)
-		return result, mapDomainError(err)
+		return result, rpcerr.ToStatus(ctx, err)
 	}
 	result, err := s.workspace.WatchWorkspaceDirs(ctx, req.GetWorkspaceRoot(), req.GetRelativeDirs(), req.GetIncludeGitDir())
-	return result, mapDomainError(err)
+	return result, rpcerr.ToStatus(ctx, err)
 }
 
 // ListCommands 返回指定会话当前可用的内置斜杠命令集合。
@@ -618,11 +626,8 @@ func (s *WorkspaceServer) resolveAuthoritativeSkillScope(
 
 const (
 	// maxCommitAssistDiffBytes 限制发送给提交说明高阶模型的已暂存统一差异字节上限（design/0067 §3.4）。
-	maxCommitAssistDiffBytes        = 12 * 1024
-	maxCommitAssistPaths            = 60
-	errMsgCommitAssistNoStaged      = "请先暂存变更后再生成提交说明"
-	errMsgCommitAssistNotConfigured = "请先在设置中开启「提交信息建议」并选择高阶能力模型"
-	errMsgCommitAssistFilteredEmpty = "已暂存变更仅包含受保护的敏感文件、锁文件或二进制文件，请手动填写提交说明"
+	maxCommitAssistDiffBytes = 12 * 1024
+	maxCommitAssistPaths     = 60
 )
 
 func (s *WorkspaceServer) resolveCommitWorkspaceRoot(ctx context.Context, req *corev1.SuggestCommitMessageRequest) (string, string, error) {
@@ -635,7 +640,7 @@ func (s *WorkspaceServer) resolveCommitWorkspaceRoot(ctx context.Context, req *c
 			details, err := pm.GetProject(ctx, projectID)
 			if err != nil {
 				if mountID != "" || wsRoot == "" {
-					return "", "", mapDomainError(err)
+					return "", "", rpcerr.ToStatus(ctx, err)
 				}
 			} else if details != nil {
 				if mountID != "" {
@@ -649,7 +654,7 @@ func (s *WorkspaceServer) resolveCommitWorkspaceRoot(ctx context.Context, req *c
 						}
 						validated, vErr := s.workspace.ValidateRoot(ctx, candidate)
 						if vErr != nil {
-							return "", "", mapDomainError(vErr)
+							return "", "", rpcerr.ToStatus(ctx, vErr)
 						}
 						return validated, strings.TrimSpace(m.MountAlias), nil
 					}
@@ -669,7 +674,7 @@ func (s *WorkspaceServer) resolveCommitWorkspaceRoot(ctx context.Context, req *c
 						}
 						validated, vErr := s.workspace.ValidateRoot(ctx, candidate)
 						if vErr != nil {
-							return "", "", mapDomainError(vErr)
+							return "", "", rpcerr.ToStatus(ctx, vErr)
 						}
 						return validated, strings.TrimSpace(active[0].MountAlias), nil
 					}
@@ -677,7 +682,7 @@ func (s *WorkspaceServer) resolveCommitWorkspaceRoot(ctx context.Context, req *c
 				}
 				validated, vErr := s.workspace.ValidateRoot(ctx, wsRoot)
 				if vErr != nil {
-					return "", "", mapDomainError(vErr)
+					return "", "", rpcerr.ToStatus(ctx, vErr)
 				}
 				for _, m := range details.Mounts {
 					if m == nil || m.Status == contracts.MountStatusDetached {
@@ -698,7 +703,7 @@ func (s *WorkspaceServer) resolveCommitWorkspaceRoot(ctx context.Context, req *c
 	}
 	validated, err := s.workspace.ValidateRoot(ctx, wsRoot)
 	if err != nil {
-		return "", "", mapDomainError(err)
+		return "", "", rpcerr.ToStatus(ctx, err)
 	}
 	return validated, fallbackWorkspaceAlias(validated), nil
 }
@@ -822,6 +827,7 @@ func isCommitAssistBlockedPath(relPath string) bool {
 
 func (s *WorkspaceServer) suggestCommitBuiltin(
 	ctx context.Context,
+	uiLocale string,
 	branch, mountAlias, locale string,
 	changedPaths []string,
 	diffExcerpt string,
@@ -841,7 +847,7 @@ func (s *WorkspaceServer) suggestCommitBuiltin(
 		return &corev1.SuggestCommitMessageResponse{
 			Ok:           false,
 			Source:       "builtin",
-			ErrorMessage: "生成提交说明失败，请检查高阶能力模型配置或稍后重试",
+			ErrorMessage: i18n.T(uiLocale, "workspace.commit_builtin_failed", nil),
 		}, false, nil
 	}
 	return &corev1.SuggestCommitMessageResponse{
@@ -855,6 +861,7 @@ func (s *WorkspaceServer) suggestCommitBuiltin(
 
 func (s *WorkspaceServer) suggestCommitPlugin(
 	ctx context.Context,
+	uiLocale string,
 	targetRoot string,
 	req *corev1.SuggestCommitMessageRequest,
 	locale string,
@@ -864,13 +871,13 @@ func (s *WorkspaceServer) suggestCommitPlugin(
 		if fallbackAuto {
 			return &corev1.SuggestCommitMessageResponse{
 				Ok:           false,
-				ErrorMessage: errMsgCommitAssistNotConfigured,
+				ErrorMessage: i18n.T(uiLocale, "workspace.commit_not_configured", nil),
 			}, nil
 		}
 		return &corev1.SuggestCommitMessageResponse{
 			Ok:           false,
 			Source:       "plugin",
-			ErrorMessage: "未检测到可用的提交说明插件",
+			ErrorMessage: i18n.T(uiLocale, "workspace.commit_plugin_unavailable", nil),
 		}, nil
 	}
 	pResp, err := s.pluginCommitFunc(ctx, &corev1.SuggestPluginCommitMessageRequest{
@@ -887,26 +894,26 @@ func (s *WorkspaceServer) suggestCommitPlugin(
 			if fallbackAuto {
 				return &corev1.SuggestCommitMessageResponse{
 					Ok:           false,
-					ErrorMessage: errMsgCommitAssistNotConfigured,
+					ErrorMessage: i18n.T(uiLocale, "workspace.commit_not_configured", nil),
 				}, nil
 			}
 			return &corev1.SuggestCommitMessageResponse{
 				Ok:           false,
 				Source:       "plugin",
-				ErrorMessage: "未检测到可用的提交说明插件",
+				ErrorMessage: i18n.T(uiLocale, "workspace.commit_plugin_unavailable", nil),
 			}, nil
 		}
 		return &corev1.SuggestCommitMessageResponse{
 			Ok:           false,
 			Source:       "plugin",
-			ErrorMessage: "提交说明插件执行失败，请稍后重试",
+			ErrorMessage: i18n.T(uiLocale, "workspace.commit_plugin_failed", nil),
 		}, nil
 	}
 	if pResp == nil {
 		return &corev1.SuggestCommitMessageResponse{
 			Ok:           false,
 			Source:       "plugin",
-			ErrorMessage: "提交说明插件未返回有效结果",
+			ErrorMessage: i18n.T(uiLocale, "workspace.commit_plugin_empty", nil),
 		}, nil
 	}
 	return &corev1.SuggestCommitMessageResponse{

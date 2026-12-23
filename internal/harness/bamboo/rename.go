@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	bambootool "github.com/bamboo-services/bamboo-agent/tool"
 )
 
@@ -34,11 +35,12 @@ func (t *proposeRepoRenameTool) Execute(ctx context.Context, input json.RawMessa
 		RepoID      string `json:"repo_id"`
 		DisplayName string `json:"display_name"`
 	}
+	loc := i18n.LocaleFromContext(ctx)
 	if err := json.Unmarshal(input, &args); err != nil || strings.TrimSpace(args.RepoID) == "" {
-		return &bambootool.ToolResult{Content: "请选择一个已挂载的项目。", IsError: true}, nil
+		return &bambootool.ToolResult{Content: i18n.T(loc, "bamboo.rename_need_project", nil), IsError: true}, nil
 	}
 	if err := t.propose(ctx, strings.TrimSpace(args.RepoID), strings.TrimSpace(args.DisplayName)); err != nil {
-		return &bambootool.ToolResult{Content: "未提出改名建议，请检查项目挂载、名称及 Bamboo 改名设置。", IsError: true}, nil
+		return &bambootool.ToolResult{Content: i18n.T(loc, "bamboo.rename_failed", nil), IsError: true}, nil
 	}
-	return &bambootool.ToolResult{Content: "已提出名称建议，等待用户确认。项目名称尚未更改。"}, nil
+	return &bambootool.ToolResult{Content: i18n.T(loc, "bamboo.rename_proposed", nil)}, nil
 }

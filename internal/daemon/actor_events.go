@@ -11,7 +11,9 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/internal/runtimesnapshot"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -643,6 +645,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		}
 
 		assistantMsg := a.acc.finalize(a.sessionID, a.session.LatestSeq+1, nowMs)
+		settledReason, settledMeta := classifyTurnSettledError(finalStatus, ev.ErrorReason, ev.ErrorMetadata, ev.ErrorMessage)
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
@@ -651,6 +654,8 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 				TurnSettled: &corev1.TurnSettledEvent{
 					Status:        finalStatus,
 					ErrorMessage:  ev.ErrorMessage,
+					ErrorReason:   settledReason,
+					ErrorMetadata: settledMeta,
 					TurnUsage:     turnUsageProto,
 					UndoCount:     a.session.UndoCount,
 					ContextWindow: ctxWinProto,
@@ -682,7 +687,11 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			turnID != "" && turnID == a.session.ActiveTurnID && assistantMsg != nil && assistantMsg.TurnID == turnID && contracts.RecapText(assistantMsg) != "" {
 			// 回合结束后统一经由单一合并调度器按需执行对话回顾、下一步推荐与已有标签管理，避免多次重复调用模型。
 			if a.recaps != nil {
-				a.recaps.enqueue(a.sessionID, turnID, seq)
+				recapCtx := ctx
+				if loc := a.lastRecordedClientLocale(); loc != "" {
+					recapCtx = i18n.WithLocale(ctx, loc)
+				}
+				a.recaps.enqueueWithContext(recapCtx, a.sessionID, turnID, seq)
 			}
 		}
 		a.finalizeRollbackAfterTurn(ctx, turnID)
@@ -816,6 +825,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 					Level:   ev.NoticeLevel,
 					Code:    ev.NoticeCode,
 					Message: ev.NoticeMessage,
+					Params:  redact.SanitizeErrorMetadata(ev.NoticeParams),
 				},
 			},
 		}
@@ -911,16 +921,19 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		if summary != "" && a.projects != nil && a.session.ProjectID != "" {
 			summary = translateFreeTextVirtualPaths(ctx, a.projects, a.session.ProjectID, a.currentProjectionDir(), summary, nowMs)
 		}
+		compReason, compMeta := classifyCompactionError(ev.CompactionStatus, ev.ErrorReason, ev.ErrorMetadata, ev.ErrorMessage)
 		frame := &corev1.SessionServerFrame{
 			SessionId:       a.sessionID,
 			TimestampUnixMs: nowMs,
 			TurnId:          turnID,
 			Event: &corev1.SessionServerFrame_CompactionUpdated{
 				CompactionUpdated: &corev1.CompactionUpdatedEvent{
-					CompactionId: ev.CompactionID,
-					Status:       ev.CompactionStatus,
-					Summary:      summary,
-					ErrorMessage: ev.ErrorMessage,
+					CompactionId:  ev.CompactionID,
+					Status:        ev.CompactionStatus,
+					Summary:       summary,
+					ErrorMessage:  ev.ErrorMessage,
+					ErrorReason:   compReason,
+					ErrorMetadata: compMeta,
 				},
 			},
 		}
@@ -1188,11 +1201,70 @@ func (a *SessionActor) handleDeliverSystemNotice(req systemNoticeReq) error {
 				Level:   level,
 				Code:    req.code,
 				Message: req.message,
+				Params:  redact.SanitizeErrorMetadata(req.params),
 			},
 		},
 	}
 	_, err := a.persistAndFanout(req.ctx, "system_notice", frame, nil, nil)
 	return err
+}
+
+func classifyTurnSettledError(
+	status corev1.TurnStatus,
+	explicitReason contracts.ErrorReason,
+	explicitMeta map[string]string,
+	errMsg string,
+) (string, map[string]string) {
+	safeMeta := redact.SanitizeErrorMetadata(explicitMeta)
+	if r := strings.TrimSpace(string(explicitReason)); r != "" {
+		return r, safeMeta
+	}
+	if status == corev1.TurnStatus_TURN_STATUS_COMPLETED {
+		return "", nil
+	}
+	if isPendingQuestionRejectionErrorMessage(errMsg) {
+		return string(contracts.ReasonSessionPendingQuestionTextOnly), safeMeta
+	}
+	lower := strings.ToLower(strings.TrimSpace(errMsg))
+	switch {
+	case strings.Contains(lower, "authentication required") || strings.Contains(lower, "auth required") || strings.Contains(lower, "login required") || strings.Contains(lower, "unauthorized"):
+		return string(contracts.ReasonSessionAuthRequired), safeMeta
+	case status == corev1.TurnStatus_TURN_STATUS_ABORTED || strings.Contains(lower, "canceled") || strings.Contains(lower, "cancelled") || strings.Contains(lower, "interrupted"):
+		return string(contracts.ReasonCanceled), safeMeta
+	case strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout"):
+		return string(contracts.ReasonDeadlineExceeded), safeMeta
+	case status == corev1.TurnStatus_TURN_STATUS_FAILED && lower != "":
+		return string(contracts.ReasonInternal), safeMeta
+	default:
+		return "", safeMeta
+	}
+}
+
+func classifyCompactionError(
+	compactionStatus string,
+	explicitReason contracts.ErrorReason,
+	explicitMeta map[string]string,
+	errMsg string,
+) (string, map[string]string) {
+	safeMeta := redact.SanitizeErrorMetadata(explicitMeta)
+	if r := strings.TrimSpace(string(explicitReason)); r != "" {
+		return r, safeMeta
+	}
+	st := strings.ToLower(strings.TrimSpace(compactionStatus))
+	lower := strings.ToLower(strings.TrimSpace(errMsg))
+	if st != "failed" && st != "cancelled" && st != "canceled" && lower == "" {
+		return "", nil
+	}
+	switch {
+	case st == "cancelled" || st == "canceled" || strings.Contains(lower, "canceled") || strings.Contains(lower, "cancelled"):
+		return string(contracts.ReasonCanceled), safeMeta
+	case strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout"):
+		return string(contracts.ReasonDeadlineExceeded), safeMeta
+	case strings.Contains(lower, "authentication required") || strings.Contains(lower, "unauthorized"):
+		return string(contracts.ReasonSessionAuthRequired), safeMeta
+	default:
+		return string(contracts.ReasonInternal), safeMeta
+	}
 }
 
 func extractSubSessionOutcomeSummary(msg *contracts.StoredMessage, errMsg string) string {
@@ -1472,7 +1544,7 @@ func isNativeClaudeModel(modelID string, opts []*corev1.SessionConfigOption) boo
 			if !strings.EqualFold(strings.TrimSpace(ch.GetValue()), low) {
 				continue
 			}
-			if strings.TrimSpace(ch.GetGroup()) == "Anthropic 内置" {
+			if grp := strings.TrimSpace(ch.GetGroup()); grp == "Anthropic 内置" || grp == "Anthropic Built-in" {
 				return true
 			}
 		}

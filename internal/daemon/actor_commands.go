@@ -155,6 +155,7 @@ func (a *SessionActor) handleCommand(ctx context.Context, req *corev1.SendSessio
 		if target != "" && target != a.session.ActiveTurnID {
 			return nil, errorWithReason(codes.FailedPrecondition, "TURN_CHANGED", "delivery target is no longer active")
 		}
+		a.recordClientLocale(ctx)
 		return a.enqueueTurn(ctx, queuedTurn{commandID: cmdID, client: client, text: text, priority: priority})
 	case *corev1.SendSessionCommandRequest_ClearQueue:
 		return a.handleClearQueue(ctx, cmdID, cmd.ClearQueue)
@@ -373,6 +374,7 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	if cmd == nil || (strings.TrimSpace(cmd.GetPrompt()) == "" && len(cmd.GetAttachments()) == 0) {
 		return nil, status.Error(codes.InvalidArgument, "prompt or attachments is required")
 	}
+	a.recordClientLocale(ctx)
 	deferWakeAfterCommit := false
 	if a.harness == nil {
 		if a.onEnsureHarness == nil {
@@ -626,6 +628,16 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 			}
 			// 预检拒单：零落库、零清稿、原样保持 waitingForDecision 并广播权威运行态。
 			a.publishRuntimeStateChanged()
+			var ce *contracts.CodedError
+			if !errors.As(err, &ce) && isPendingQuestionRejectionErrorMessage(err.Error()) {
+				return nil, mapDomainError(contracts.WrapCodedError(
+					contracts.ErrPreconditionFailed,
+					contracts.ReasonSessionPendingQuestionTextOnly,
+					err,
+					err.Error(),
+					nil,
+				))
+			}
 			return nil, mapDomainError(err)
 		}
 		a.drainingTurnID = ""
@@ -752,7 +764,11 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	if !a.firstUserPromptFired && a.parentSessionID == "" && strings.TrimSpace(cmd.GetPrompt()) != "" {
 		a.firstUserPromptFired = true
 		if a.onFirstUserPrompt != nil {
-			a.onFirstUserPrompt(a.sessionID, currentTitle, strings.TrimSpace(cmd.GetPrompt()), titleIsPreview)
+			reqLocale, _ := cachedOrHeaderLocale(ctx)
+			if reqLocale == "" {
+				reqLocale = a.lastRecordedClientLocale()
+			}
+			a.onFirstUserPrompt(a.sessionID, currentTitle, strings.TrimSpace(cmd.GetPrompt()), titleIsPreview, reqLocale)
 		}
 	}
 	if a.parentSessionID != "" && a.SubSessionState() != contracts.SubSessionStateRunning {

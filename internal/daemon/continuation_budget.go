@@ -7,6 +7,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -61,9 +62,19 @@ func evaluateContinuationBudget(
 	draftChars uint64,
 	newAttachBytes uint64,
 ) (budget *corev1.ContinuationBudget, fullAvailable bool, blockedReason string) {
+	return evaluateContinuationBudgetWithLocale(i18n.LocaleZhCN, purified, target, draftChars, newAttachBytes)
+}
+
+func evaluateContinuationBudgetWithLocale(
+	locale string,
+	purified *PurifiedContinuationSnapshot,
+	target *contracts.ResolvedContinuationTarget,
+	draftChars uint64,
+	newAttachBytes uint64,
+) (budget *corev1.ContinuationBudget, fullAvailable bool, blockedReason string) {
 	wrapperOverhead := estimateContinuationTokens(
 		"<verdor_continuation_context mode=\"transcript\" readonly=\"true\">\n" +
-			continuationTranscriptReadonlyNotice + "\n</verdor_continuation_context>\n\n以下是用户本轮新指令，请基于上述背景继续作答：",
+			continuationTranscriptReadonlyNoticeText(locale) + "\n</verdor_continuation_context>\n\n" + continuationTranscriptLeadIn(locale),
 	)
 
 	var bodyTokens uint64
@@ -74,7 +85,7 @@ func evaluateContinuationBudget(
 	}
 
 	estimatedFullTokens := bodyTokens + wrapperOverhead + selectedAttachTokens
-	estimatedDraftTokens := estimateDraftAndNewAttachmentTokens(draftChars, newAttachBytes)
+	estimatedDraftTokens := estimateDraftAndNewAttachmentTokensWithLocale(locale, draftChars, newAttachBytes)
 	totalRequired := estimatedFullTokens + estimatedDraftTokens
 
 	if target == nil || target.ContextWindowTokens == 0 {
@@ -106,12 +117,8 @@ func evaluateContinuationBudget(
 
 	budget.FitsFullTranscript = false
 	budget.OverflowTokens = totalRequired - available
-	targetName := utility.FirstNonBlank(target.RecipientProvider, target.ProviderID, "目标渠道")
-	blockedReason = fmt.Sprintf(
-		"全部对话超出%s当前上下文上限（约超出 %d 词元），请改用摘要接续或新开对话。",
-		targetName,
-		budget.OverflowTokens,
-	)
+	targetName := utility.FirstNonBlank(target.RecipientProvider, target.ProviderID)
+	blockedReason = continuationBudgetBlockedReason(locale, targetName, budget.OverflowTokens)
 	return budget, false, blockedReason
 }
 
@@ -122,16 +129,26 @@ func evaluateSummaryTargetBudget(
 	draftChars uint64,
 	newAttachBytes uint64,
 ) (estimatedSummaryTokens uint64, fits bool) {
+	return evaluateSummaryTargetBudgetWithLocale(i18n.LocaleZhCN, summaryText, target, draftChars, newAttachBytes)
+}
+
+func evaluateSummaryTargetBudgetWithLocale(
+	locale string,
+	summaryText string,
+	target *contracts.ResolvedContinuationTarget,
+	draftChars uint64,
+	newAttachBytes uint64,
+) (estimatedSummaryTokens uint64, fits bool) {
 	wrapperOverhead := estimateContinuationTokens(
 		"<verdor_continuation_context mode=\"summary\" through_turn=\"0\" readonly=\"true\">\n" +
-			continuationSummaryReadonlyNotice + "\n</verdor_continuation_context>\n\n以下是用户本轮新指令，请基于上述摘要继续作答：",
+			continuationSummaryReadonlyNoticeText(locale) + "\n</verdor_continuation_context>\n\n" + continuationSummaryLeadIn(locale),
 	)
 	estimatedSummaryTokens = estimateContinuationTokens(summaryText) + wrapperOverhead
 	if target == nil || target.ContextWindowTokens == 0 {
 		return estimatedSummaryTokens, true
 	}
 	available := computeAvailableInputTokens(target)
-	draftTokens := estimateDraftAndNewAttachmentTokens(draftChars, newAttachBytes)
+	draftTokens := estimateDraftAndNewAttachmentTokensWithLocale(locale, draftChars, newAttachBytes)
 	return estimatedSummaryTokens, estimatedSummaryTokens+draftTokens <= available
 }
 
@@ -140,6 +157,17 @@ func evaluateSummaryTargetBudget(
 //   - 全文模式：仅嵌入 purified.FullTranscriptBody 与只读声明，随后单列用户本轮新指令；
 //   - 摘要模式：仅嵌入用户最终确认的 confirmedSummary，绝不附带原文，随后单列用户本轮新指令。
 func buildContinuationFirstTurnPrompt(
+	mode corev1.ContinuationMode,
+	purified *PurifiedContinuationSnapshot,
+	confirmedSummary string,
+	userPrompt string,
+	targetProviderName string,
+) (string, error) {
+	return buildContinuationFirstTurnPromptWithLocale(i18n.LocaleZhCN, mode, purified, confirmedSummary, userPrompt, targetProviderName)
+}
+
+func buildContinuationFirstTurnPromptWithLocale(
+	locale string,
 	mode corev1.ContinuationMode,
 	purified *PurifiedContinuationSnapshot,
 	confirmedSummary string,
@@ -160,12 +188,14 @@ func buildContinuationFirstTurnPrompt(
 		escapedBody := escapeContinuationDelimiters(strings.TrimSpace(purified.FullTranscriptBody))
 		var b strings.Builder
 		b.WriteString("<verdor_continuation_context mode=\"transcript\" readonly=\"true\">\n")
-		b.WriteString(continuationTranscriptReadonlyNotice)
+		b.WriteString(continuationTranscriptReadonlyNoticeText(locale))
 		if escapedBody != "" {
 			b.WriteString("\n\n")
 			b.WriteString(escapedBody)
 		}
-		b.WriteString("\n</verdor_continuation_context>\n\n以下是用户本轮新指令，请基于上述背景继续作答：\n")
+		b.WriteString("\n</verdor_continuation_context>\n\n")
+		b.WriteString(continuationTranscriptLeadIn(locale))
+		b.WriteByte('\n')
 		b.WriteString(prompt)
 		return b.String(), nil
 
@@ -181,10 +211,12 @@ func buildContinuationFirstTurnPrompt(
 		escapedSummary := escapeContinuationDelimiters(summary)
 		var b strings.Builder
 		fmt.Fprintf(&b, "<verdor_continuation_context mode=\"summary\" through_turn=\"%d\" readonly=\"true\">\n", throughTurn)
-		b.WriteString(continuationSummaryReadonlyNotice)
+		b.WriteString(continuationSummaryReadonlyNoticeText(locale))
 		b.WriteString("\n\n")
 		b.WriteString(escapedSummary)
-		b.WriteString("\n</verdor_continuation_context>\n\n以下是用户本轮新指令，请基于上述摘要继续作答：\n")
+		b.WriteString("\n</verdor_continuation_context>\n\n")
+		b.WriteString(continuationSummaryLeadIn(locale))
+		b.WriteByte('\n')
 		b.WriteString(prompt)
 		return b.String(), nil
 
@@ -228,9 +260,13 @@ func estimateSelectedAttachmentsTokens(selected []PurifiedSelectedAttachment) ui
 }
 
 func estimateDraftAndNewAttachmentTokens(draftChars uint64, newAttachBytes uint64) uint64 {
+	return estimateDraftAndNewAttachmentTokensWithLocale(i18n.LocaleZhCN, draftChars, newAttachBytes)
+}
+
+func estimateDraftAndNewAttachmentTokensWithLocale(locale string, draftChars uint64, newAttachBytes uint64) uint64 {
 	var tokens uint64
 	if draftChars == 0 {
-		tokens = estimateContinuationTokens(defaultContinuationEmptyDraftSuggestion)
+		tokens = estimateContinuationTokens(continuationEmptyDraftSuggestion(locale))
 	} else {
 		// 按保守混合字符比例估算未发草稿词元数（约 1 词元 / 1.33 字符）。
 		tokens = (draftChars*3 + 3) / 4

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/bamboo-services/bamboo-messages/bamboo"
 	"github.com/bamboo-services/bamboo-messages/provider"
 )
@@ -104,6 +105,17 @@ func (r *Runner) IsFeatureEnabled(ctx context.Context, feature FeatureKey) bool 
 	return err == nil
 }
 
+// ResolveOutputLocale 基于当前请求上下文与节点配置解析平台内置高阶能力的目标输出语言（"zh-CN" 或 "en-US"）。
+func (r *Runner) ResolveOutputLocale(ctx context.Context) string {
+	var settingsCfg *contracts.SettingsConfig
+	if r != nil && r.cfgMgr != nil {
+		if cfg, err := r.cfgMgr.Settings(ctx); err == nil {
+			settingsCfg = cfg
+		}
+	}
+	return ResolveOutputLocale(ctx, settingsCfg)
+}
+
 // Invoke 执行单次无工具、有界超时与有界输出的平台高阶能力推理调用。
 func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, error) {
 	if strings.TrimSpace(req.UserPrompt) == "" {
@@ -115,14 +127,16 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 	var (
 		target        *ResolvedModelTarget
 		thinkingLevel string
+		outputLocale  string
+		uiLocale      string
 		err           error
 	)
 	if bundleJob != nil {
 		if bundleJob.runner != r || ctx.Err() != nil {
 			return nil, contracts.ErrCapabilityDisabled
 		}
-		target, thinkingLevel, err = r.resolveEnabledBundleTargetWithThinking(ctx, bundleJob.mask)
-		if err != nil || !bundleJob.matches(target, thinkingLevel) {
+		target, thinkingLevel, outputLocale, uiLocale, err = r.resolveEnabledBundleTargetState(ctx, bundleJob.mask)
+		if err != nil || !bundleJob.matches(target, thinkingLevel, outputLocale) {
 			return nil, contracts.ErrCapabilityDisabled
 		}
 	} else {
@@ -131,13 +145,16 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 				return nil, contracts.ErrCapabilityDisabled
 			}
 		}
-		target, thinkingLevel, err = r.resolveEnabledTargetWithThinking(ctx, req.Feature)
-		if job != nil && (err != nil || !job.matches(target, thinkingLevel)) {
+		target, thinkingLevel, outputLocale, uiLocale, err = r.resolveEnabledTargetState(ctx, req.Feature)
+		if job != nil && (err != nil || !job.matches(target, thinkingLevel, outputLocale)) {
 			return nil, contracts.ErrCapabilityDisabled
 		}
 		if err != nil {
 			return nil, err
 		}
+	}
+	if uiLocale == "" {
+		uiLocale = i18n.LocaleFromContext(ctx)
 	}
 
 	hasManagedGrant := job != nil || bundleJob != nil
@@ -221,9 +238,9 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 			return nil, contracts.ErrCapabilityDisabled
 		}
 		if err != nil || resp == nil {
-			code, msg := classifyInvokeError(err)
+			code, msg := classifyInvokeErrorForLocale(uiLocale, err)
 			if err == nil {
-				code, msg = "invalid_output", "模型返回空结果"
+				code, msg = "invalid_output", activityEmptyOutputMessage(uiLocale)
 			}
 			r.RecordActivity(ActivityRecord{
 				Feature:          req.Feature,
@@ -240,7 +257,7 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		}
 	}
 	if err != nil {
-		code, msg := classifyInvokeError(err)
+		code, msg := classifyInvokeErrorForLocale(uiLocale, err)
 		r.RecordActivity(ActivityRecord{
 			Feature:          req.Feature,
 			IncludedFeatures: includedFeatureNames,
@@ -271,7 +288,7 @@ func (r *Runner) Invoke(ctx context.Context, req InvokeRequest) (*InvokeResult, 
 		LatencyMs:        latency,
 		InputTokens:      inTok,
 		OutputTokens:     outTok,
-		Message:          "调用成功",
+		Message:          activityOKMessage(uiLocale),
 	})
 	return &InvokeResult{
 		Text:         text,
@@ -294,21 +311,25 @@ func (r *Runner) SuggestSessionTitle(ctx context.Context, firstUserPrompt string
 		trimmed = string(runes[:600])
 	}
 
+	outputLocale := r.ResolveOutputLocale(ctx)
+	maxTok := int64(64)
+	if !isZhLocale(outputLocale) {
+		maxTok = 96
+	}
 	temp := 0.2
 	res, err := r.Invoke(ctx, InvokeRequest{
-		Feature: FeatureAutoTitle,
-		Trigger: "auto",
-		SystemPrompt: "你是对话标题生成助手。请根据用户首条提问，输出一个简短直观的会话标题（中文不超过18字，英文不超过6词），" +
-			"直接输出标题文本本身，禁止包含引号、标点装饰、前缀标签或多余解释。",
-		UserPrompt:  trimmed,
-		MaxTokens:   64,
-		Timeout:     15 * time.Second,
-		Temperature: &temp,
+		Feature:      FeatureAutoTitle,
+		Trigger:      "auto",
+		SystemPrompt: sessionTitleSystemPrompt(outputLocale),
+		UserPrompt:   trimmed,
+		MaxTokens:    maxTok,
+		Timeout:      15 * time.Second,
+		Temperature:  &temp,
 	})
 	if err != nil {
 		return "", err
 	}
-	clean := cleanGeneratedTitle(res.Text)
+	clean := cleanGeneratedTitleForLocale(res.Text, outputLocale)
 	if clean == "" {
 		return "", fmt.Errorf("platformai: empty generated title")
 	}
@@ -396,39 +417,44 @@ func invokeStream(
 }
 
 func (r *Runner) resolveEnabledTarget(ctx context.Context, feature FeatureKey) (*ResolvedModelTarget, error) {
-	t, _, err := r.resolveEnabledTargetWithThinking(ctx, feature)
+	t, _, _, _, err := r.resolveEnabledTargetState(ctx, feature)
 	return t, err
 }
 
 func (r *Runner) resolveEnabledTargetWithThinking(ctx context.Context, feature FeatureKey) (*ResolvedModelTarget, string, error) {
+	t, thinking, _, _, err := r.resolveEnabledTargetState(ctx, feature)
+	return t, thinking, err
+}
+
+func (r *Runner) resolveEnabledTargetState(ctx context.Context, feature FeatureKey) (*ResolvedModelTarget, string, string, string, error) {
 	if r == nil || r.cfgMgr == nil {
-		return nil, "", fmt.Errorf("%w: config manager unavailable", contracts.ErrCapabilityDisabled)
+		return nil, "", "", "", fmt.Errorf("%w: config manager unavailable", contracts.ErrCapabilityDisabled)
 	}
 	settingsCfg, err := r.cfgMgr.Settings(ctx)
 	if err != nil || settingsCfg == nil || settingsCfg.BambooCapabilities == nil || !settingsCfg.BambooCapabilities.Enabled {
-		return nil, "", fmt.Errorf("%w: bamboo_capabilities disabled", contracts.ErrCapabilityDisabled)
+		return nil, "", "", "", fmt.Errorf("%w: bamboo_capabilities disabled", contracts.ErrCapabilityDisabled)
 	}
 
 	bc := settingsCfg.BambooCapabilities
 	// 全部标准高阶子能力统一要求显式启用开关 + 显式配置高阶能力模型，消除前后端语义分裂（design/0067）。
 	if feature.requiresExplicitEnable() {
 		if !bc.Features[string(feature)] || strings.TrimSpace(bc.ProviderID) == "" || strings.TrimSpace(bc.ModelID) == "" {
-			return nil, "", contracts.ErrCapabilityDisabled
+			return nil, "", "", "", contracts.ErrCapabilityDisabled
 		}
 	} else if feature != "" && len(bc.Features) > 0 {
 		if enabled, explicitlySet := bc.Features[string(feature)]; explicitlySet && !enabled {
-			return nil, "", fmt.Errorf("%w: feature %q disabled", contracts.ErrCapabilityDisabled, feature)
+			return nil, "", "", "", fmt.Errorf("%w: feature %q disabled", contracts.ErrCapabilityDisabled, feature)
 		}
 	}
 
 	target, err := ResolveModelTarget(ctx, r.cfgMgr, bc.ProviderID, bc.ModelID)
 	if feature.requiresExplicitEnable() && (err != nil || target.Model == nil || (!target.Provider.AuthOptional && extractAuthSecret(target.Auth) == "")) {
-		return nil, "", contracts.ErrCapabilityDisabled
+		return nil, "", "", "", contracts.ErrCapabilityDisabled
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", contracts.ErrCapabilityDisabled, err)
+		return nil, "", "", "", fmt.Errorf("%w: %v", contracts.ErrCapabilityDisabled, err)
 	}
-	return target, bc.ThinkingLevel, nil
+	return target, bc.ThinkingLevel, ResolveOutputLocale(ctx, settingsCfg), resolveUILocale(ctx, settingsCfg), nil
 }
 
 // buildThinkingConfig 按模型推理元数据安全构造思考参数；非推理模型与默认关闭态绝不下发 reasoning_effort="none"。
@@ -449,15 +475,20 @@ func buildThinkingConfig(level string, model *contracts.ModelEntryConfig) *bambo
 }
 
 func cleanGeneratedTitle(raw string) string {
+	return cleanGeneratedTitleForLocale(raw, i18n.LocaleZhCN)
+}
+
+func cleanGeneratedTitleForLocale(raw, locale string) string {
 	line := strings.TrimSpace(raw)
 	if idx := strings.IndexAny(line, "\r\n"); idx >= 0 {
 		line = strings.TrimSpace(line[:idx])
 	}
 	line = strings.Trim(line, `"'「」『』《》*#`+"`")
 	line = strings.TrimSpace(line)
+	limit := SessionTitleRuneLimit(locale)
 	runes := []rune(line)
-	if len(runes) > 36 {
-		line = strings.TrimSpace(string(runes[:36]))
+	if len(runes) > limit {
+		line = strings.TrimSpace(string(runes[:limit]))
 	}
 	return line
 }

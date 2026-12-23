@@ -52,12 +52,13 @@ type SessionActorConfig struct {
 	InitialMCPToken               string                                                                                                                                                    // 随初始 Harness 签发的一次性 MCP Bridge Token（供首次休眠精确吊销）
 	InitialExternalSubagents      []*corev1.ExternalSubagentSnapshot                                                                                                                        // 休眠/冷启动恢复时从事件表水合的外部子代理快照
 	InitialAvailableCommands      []*corev1.SlashCommandInfo                                                                                                                                // 休眠/冷启动恢复时从事件表水合的引擎动态斜杠命令快照
+	InitialClientLocale           string                                                                                                                                                    // 可选：建会或唤醒时入站上下文显式携带的客户端语言标识（供异步高阶能力兜底继承）
 	ContinuationReadOnly          bool                                                                                                                                                      // 启动恢复发现已建段会话缺失唯一 active 段时置为 true，仅允许只读核对
 	InitialOpenContinuation       *contracts.ContinuationOperationRecord                                                                                                                    // 启动恢复存在未终结接续（如 reconcile_required）时注入 Actor 锁定写操作
 	recaps                        *recapScheduler
 	autoTagger                    *autoTagScheduler
 	DeliverySettings              func() (mergeSteering, mergeFollowUp bool)
-	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
+	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
 	OnComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string) // 受控 Computer Use 回合结算、中断或脱离时同步撤销租约与逐轮凭据的回调
 	OnIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool) // 顶层 Bamboo 回合在总开关开启时按需签发自主 Computer Use 逐轮凭据的回调
 	RollbackFactory               contracts.RollbackCoordinatorFactory              // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
@@ -112,7 +113,7 @@ type SessionActor struct {
 	onWaitHibernateDone           func(ctx context.Context, sessionID string) error
 	recaps                        *recapScheduler
 	autoTagger                    *autoTagScheduler
-	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool)
+	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string)
 	onComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string)
 	onIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool)
 	onResolveMaxCheckpoints       func() int
@@ -201,6 +202,7 @@ type SessionActor struct {
 	evictDoneOnce      sync.Once                   // 确保 evictDone 仅关闭一次
 	latestSandboxPaths []string                    // 最近一次同步的沙盒/挂载放行路径快照（供挂载重建判重与唤醒收紧）
 	pendingTopoUpdates []string                    // 待在下一次 SubmitTurn 发送前注入给 Harness 的拓扑变更声明队列
+	lastClientLocale   string                      // 最近一次用户发言/建会请求显式携带的客户端语言标识（由 metaMu 保护，供异步回顾/自动标题透传）
 
 	wakeMu             sync.Mutex       // 保护主循环外 EnsureHarness 单飞状态
 	wakeCall           *wakeHarnessCall // 当前正在进行中的单飞唤醒调用；空闲时为 nil
@@ -270,6 +272,7 @@ type systemNoticeReq struct {
 	level   string
 	code    string
 	message string
+	params  map[string]string
 	respCh  chan error
 }
 
@@ -409,6 +412,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		titleSourceMirror:             rec.TitleSource,
 		userRenamedMirror:             rec.UserRenamed,
 		capsMirror:                    rec.HarnessCapabilities,
+		lastClientLocale:              strings.TrimSpace(cfg.InitialClientLocale),
 		idemp:                         newIdempotencyTable(IdempotencyTableCapacity),
 		ring:                          newFrameRing(FrameRingCapacity),
 		subs:                          make(map[uint64]*sessionSubscriber),
@@ -789,6 +793,7 @@ func (a *SessionActor) settleActiveTurnOnShutdown() {
 			TurnSettled: &corev1.TurnSettledEvent{
 				Status:       failedStatus,
 				ErrorMessage: "daemon_shutdown_interrupted",
+				ErrorReason:  string(contracts.ReasonCanceled),
 				UndoCount:    a.session.UndoCount,
 			},
 		},
@@ -1216,6 +1221,11 @@ func (a *SessionActor) SyncProjectState(projectID string, latest *contracts.Proj
 
 // DeliverSystemNotice 向会话流投递一条轻量 SystemNoticeEvent（如子会话完成摘要），绝不中断当前运行中 Turn。
 func (a *SessionActor) DeliverSystemNotice(ctx context.Context, level, code, message string) error {
+	return a.DeliverSystemNoticeWithParams(ctx, level, code, message, nil)
+}
+
+// DeliverSystemNoticeWithParams 向会话流投递携带白名单脱敏插值参数（SystemNoticeEvent.Params）的系统通知帧。
+func (a *SessionActor) DeliverSystemNoticeWithParams(ctx context.Context, level, code, message string, params map[string]string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1225,6 +1235,7 @@ func (a *SessionActor) DeliverSystemNotice(ctx context.Context, level, code, mes
 		level:   level,
 		code:    code,
 		message: message,
+		params:  params,
 		respCh:  respCh,
 	}
 	select {
@@ -1727,4 +1738,35 @@ func (a *SessionActor) recordAndFanout(frame *corev1.SessionServerFrame) {
 
 func currentUnixMs() int64 {
 	return time.Now().UnixMilli()
+}
+
+func explicitClientLocaleFromContext(ctx context.Context) string {
+	loc, ok := cachedOrHeaderLocale(ctx)
+	if !ok {
+		return ""
+	}
+	return loc
+}
+
+func (a *SessionActor) recordClientLocale(ctx context.Context) {
+	if a == nil || ctx == nil {
+		return
+	}
+	loc, ok := cachedOrHeaderLocale(ctx)
+	if !ok || loc == "" {
+		return
+	}
+	a.metaMu.Lock()
+	a.lastClientLocale = loc
+	a.metaMu.Unlock()
+}
+
+func (a *SessionActor) lastRecordedClientLocale() string {
+	if a == nil {
+		return ""
+	}
+	a.metaMu.RLock()
+	loc := a.lastClientLocale
+	a.metaMu.RUnlock()
+	return loc
 }

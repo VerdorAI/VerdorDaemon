@@ -19,6 +19,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/protobuf/proto"
 )
@@ -100,7 +101,7 @@ func (d *AntigravityDriver) ProbeAccountQuota(
 			MaskedAccount:   maskedIdent,
 			DataSource:      "local",
 			FetchedAtUnixMs: now,
-			StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+			StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_pay_as_you_go", nil),
 		}, nil
 	}
 
@@ -117,7 +118,7 @@ func (d *AntigravityDriver) ProbeAccountQuota(
 			DataSource:      "local",
 			FetchedAtUnixMs: now,
 			DiagnosticCode:  "AUTH_EXPIRED",
-			StatusMessage:   "该账号尚未完成授权登录，请先在引擎设置中完成登录",
+			StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_account_not_logged_in", nil),
 		}, nil
 	}
 
@@ -155,7 +156,7 @@ func (d *AntigravityDriver) ProbeAccountQuota(
 		MaskedAccount:   maskedIdent,
 		DataSource:      "local",
 		FetchedAtUnixMs: now,
-		StatusMessage:   "当前展示幽篁本地消耗记录",
+		StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_local_only", nil),
 	}, nil
 }
 
@@ -187,7 +188,8 @@ func probeAntigravityUsageCLIWithAccount(
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: 64 * 1024}
 
 	err := cmd.Run()
-	if snap := parseAntigravityUsageJSON(stdout.Bytes(), nowMs); snap != nil {
+	loc := i18n.LocaleFromContext(ctx)
+	if snap := parseAntigravityUsageJSONLocalized(loc, stdout.Bytes(), nowMs); snap != nil {
 		if snap.PlanLabel == "" || snap.PlanLabel == "Google AI" {
 			if tierLabel := probeAntigravityTierLabelWithAccount(ctx, binaryPath, cfg, account); tierLabel != "" {
 				snap.PlanLabel = tierLabel
@@ -220,7 +222,7 @@ func probeAntigravityUsageCLIWithAccount(
 				DataSource:      "cli_usage",
 				FetchedAtUnixMs: nowMs,
 				DiagnosticCode:  "AUTH_EXPIRED",
-				StatusMessage:   "Antigravity 登录已失效，请重新登录后查看额度",
+				StatusMessage:   i18n.T(loc, "harness.quota_antigravity_expired", nil),
 				WindowsComplete: proto.Bool(false),
 			}, true
 		}
@@ -236,7 +238,7 @@ func probeAntigravityUsageCLIWithAccount(
 				DataSource:      "cli_usage",
 				FetchedAtUnixMs: nowMs,
 				DiagnosticCode:  "UPSTREAM_429",
-				StatusMessage:   "Antigravity 额度查询受限，请稍后重试",
+				StatusMessage:   i18n.T(loc, "harness.quota_antigravity_rate_limited", nil),
 				WindowsComplete: proto.Bool(false),
 			}, true
 		}
@@ -443,6 +445,11 @@ type antigravityUsageCLIResponse struct {
 
 // parseAntigravityUsageJSON 解析 `agy usage --json` 输出为脱敏分组配额快照（design/0066 §数据与接口.2）。
 func parseAntigravityUsageJSON(raw []byte, nowMs int64) *corev1.ProviderQuotaSnapshot {
+	return parseAntigravityUsageJSONLocalized(i18n.LocaleZhCN, raw, nowMs)
+}
+
+func parseAntigravityUsageJSONLocalized(locale string, raw []byte, nowMs int64) *corev1.ProviderQuotaSnapshot {
+	loc := i18n.ResolveLocale(locale)
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil
@@ -502,7 +509,7 @@ func parseAntigravityUsageJSON(raw []byte, nowMs int64) *corev1.ProviderQuotaSna
 			} else if usedPct > 100 {
 				usedPct = 100
 			}
-			durMins, durLabel := parseAntigravityWindowSpec(bucket.Window, bucket.Name)
+			durMins, durLabel := parseAntigravityWindowSpecLocalized(loc, bucket.Window, bucket.Name)
 			bucketSlug := sanitizeQuotaWindowSlug(firstNonEmptyQuotaStr(bucket.ID, bucket.Window, bucket.Name, fmt.Sprintf("b%d", bi+1)))
 			winID := groupID + ":" + bucketSlug
 			if cnt := seenIDs[winID]; cnt > 0 {
@@ -515,7 +522,7 @@ func parseAntigravityUsageJSON(raw []byte, nowMs int64) *corev1.ProviderQuotaSna
 				label = strings.TrimSpace(bucket.Name)
 			}
 			if label == "" {
-				label = "额度窗口"
+				label = i18n.T(loc, "harness.quota_window_fallback", nil)
 			}
 
 			windows = append(windows, &corev1.QuotaWindow{
@@ -563,23 +570,28 @@ func parseAntigravityUsageJSON(raw []byte, nowMs int64) *corev1.ProviderQuotaSna
 }
 
 func parseAntigravityWindowSpec(rawWindow string, rawName string) (uint32, string) {
+	return parseAntigravityWindowSpecLocalized(i18n.LocaleZhCN, rawWindow, rawName)
+}
+
+func parseAntigravityWindowSpecLocalized(locale, rawWindow, rawName string) (uint32, string) {
+	loc := i18n.ResolveLocale(locale)
 	w := strings.ToLower(strings.TrimSpace(rawWindow))
 	switch w {
 	case "5h", "five_hour", "5_hour":
-		return 300, "5 小时"
+		return 300, i18n.T(loc, "harness.quota_window_5h", nil)
 	case "weekly", "7d", "seven_day", "7_day":
-		return 10080, "7 天"
+		return 10080, i18n.T(loc, "harness.quota_window_7d", nil)
 	case "daily", "24h", "1d":
-		return 1440, "24 小时"
+		return 1440, i18n.T(loc, "harness.quota_window_24h", nil)
 	}
 	if strings.HasSuffix(w, "h") {
 		if hrs, err := strconv.Atoi(strings.TrimSuffix(w, "h")); err == nil && hrs > 0 {
-			return uint32(hrs * 60), fmt.Sprintf("%d 小时", hrs)
+			return uint32(hrs * 60), i18n.T(loc, "harness.quota_window_hours", map[string]string{"hours": strconv.Itoa(hrs)})
 		}
 	}
 	if strings.HasSuffix(w, "d") {
 		if days, err := strconv.Atoi(strings.TrimSuffix(w, "d")); err == nil && days > 0 {
-			return uint32(days * 1440), fmt.Sprintf("%d 天", days)
+			return uint32(days * 1440), i18n.T(loc, "harness.quota_window_days", map[string]string{"days": strconv.Itoa(days)})
 		}
 	}
 	return 0, strings.TrimSpace(rawName)
@@ -657,7 +669,7 @@ func (d *ACPProfileDriver) ProbeQuota(
 				PlanLabel:       "API Key",
 				DataSource:      "local",
 				FetchedAtUnixMs: now,
-				StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+				StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_pay_as_you_go", nil),
 			}, nil
 		}
 		authState := observedAuth
@@ -674,7 +686,7 @@ func (d *ACPProfileDriver) ProbeQuota(
 			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
 			DataSource:      "local",
 			FetchedAtUnixMs: now,
-			StatusMessage:   "当前展示幽篁本地消耗记录",
+			StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_local_only", nil),
 		}, nil
 
 	case "copilot":
@@ -697,7 +709,7 @@ func (d *ACPProfileDriver) ProbeQuota(
 			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
 			DataSource:      "local",
 			FetchedAtUnixMs: now,
-			StatusMessage:   "当前展示幽篁本地消耗记录",
+			StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_local_only", nil),
 		}, nil
 
 	default:

@@ -14,6 +14,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -1212,6 +1213,10 @@ func (p *DaemonCorePool) settleInterruptedActiveTurn(ctx context.Context, rec *c
 	interruptedTurnID := rec.ActiveTurnID
 	emptyTurn := ""
 	failedStatus := corev1.TurnStatus_TURN_STATUS_FAILED
+	settledReason := ""
+	if strings.TrimSpace(reason) != "" {
+		settledReason = string(contracts.ReasonCanceled)
+	}
 	frame := &corev1.SessionServerFrame{
 		SessionId:       rec.SessionID,
 		TimestampUnixMs: nowMs,
@@ -1220,6 +1225,7 @@ func (p *DaemonCorePool) settleInterruptedActiveTurn(ctx context.Context, rec *c
 			TurnSettled: &corev1.TurnSettledEvent{
 				Status:       failedStatus,
 				ErrorMessage: reason,
+				ErrorReason:  settledReason,
 				UndoCount:    rec.UndoCount,
 			},
 		},
@@ -1373,6 +1379,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
 		InitialExternalSubagents:      initSubagents,
 		InitialAvailableCommands:      initCommands,
+		InitialClientLocale:           explicitClientLocaleFromContext(ctx),
 		ContinuationReadOnly:          contReadOnly,
 		InitialOpenContinuation:       openContOp,
 		recaps:                        p.recaps,
@@ -1698,7 +1705,7 @@ func (p *DaemonCorePool) revokeMCPBridgeTokenStringIfMatch(sessionID, token stri
 
 // scheduleAutoSessionTitle 在平台内置高阶能力 auto_title 开启时，异步为仍保持默认占位或首条预览标题的会话生成简洁标题（design/0067）。
 // 任何关闭、未配置或推理失败均静默降级，绝不阻塞主对话流程，也绝不覆盖用户手动修改后的标题。
-func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, firstPrompt string, titleIsPreview bool) {
+func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string) {
 	if p == nil || p.titleSuggester == nil {
 		return
 	}
@@ -1718,6 +1725,9 @@ func (p *DaemonCorePool) scheduleAutoSessionTitle(sessionID, currentTitle, first
 	baseCtx := p.reapCtx
 	if baseCtx == nil {
 		baseCtx = context.Background()
+	}
+	if trimmedLocale := strings.TrimSpace(reqLocale); trimmedLocale != "" {
+		baseCtx = i18n.WithLocale(baseCtx, trimmedLocale)
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(baseCtx, 20*time.Second)

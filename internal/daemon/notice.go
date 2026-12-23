@@ -7,6 +7,9 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -224,14 +227,34 @@ func (b *NoticeBus) PublishBackgroundTask(n *corev1.BackgroundTaskNotice) {
 
 // PublishDaemonStatus 广播守护进程运行状态与诊断级别通知；b 为 nil 时忽略。
 func (b *NoticeBus) PublishDaemonStatus(level, msg string) {
+	b.PublishDaemonStatusWithReason(level, msg, "", nil)
+}
+
+// PublishDaemonStatusWithReason 广播携带结构化错误原因码与白名单元数据的守护进程状态通知；b 为 nil 时忽略。
+func (b *NoticeBus) PublishDaemonStatusWithReason(level, msg string, reason contracts.ErrorReason, meta map[string]string) {
 	if b == nil {
 		return
 	}
 	b.Publish(&corev1.DaemonStatusNotice{
-		DaemonEpoch: b.daemonEpoch,
-		Level:       level,
-		Message:     msg,
+		DaemonEpoch:   b.daemonEpoch,
+		Level:         level,
+		Message:       msg,
+		ErrorReason:   strings.TrimSpace(string(reason)),
+		ErrorMetadata: redact.SanitizeErrorMetadata(meta),
 	})
+}
+
+// PublishDaemonStatusError 从错误对象自动提取结构化原因码与脱敏元数据并广播守护进程状态通知。
+func (b *NoticeBus) PublishDaemonStatusError(level, fallbackMsg string, err error) {
+	if b == nil {
+		return
+	}
+	reason, meta := rpcerr.ExtractErrorReason(err)
+	msg := strings.TrimSpace(fallbackMsg)
+	if msg == "" && err != nil {
+		msg = redact.SanitizeFallbackDetail(err.Error())
+	}
+	b.PublishDaemonStatusWithReason(level, msg, reason, meta)
 }
 
 // PublishConfigChanged 广播配置、模型提供商或 MCP 等全局配置变更通知（BUG 0112）。

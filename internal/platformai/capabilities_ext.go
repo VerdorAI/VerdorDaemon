@@ -12,6 +12,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/bamboo-services/bamboo-messages/bamboo"
 )
 
@@ -88,6 +89,7 @@ func (r *Runner) PrepareCommitAssist(ctx context.Context) (*Assistance, error) {
 
 // SuggestSessionTitleWithContext 基于首轮及最近可见问答生成简短清晰的会话标题（支持手动重生成）。
 func (r *Runner) SuggestSessionTitleWithContext(ctx context.Context, turns []VisibleTurn, trigger string) (string, error) {
+	outputLocale := r.ResolveOutputLocale(ctx)
 	var parts []string
 	totalRunes := 0
 	for _, t := range turns {
@@ -96,16 +98,7 @@ func (r *Runner) SuggestSessionTitleWithContext(ctx context.Context, turns []Vis
 		if u == "" && a == "" {
 			continue
 		}
-		block := ""
-		if u != "" {
-			block += "用户：" + u
-		}
-		if a != "" {
-			if block != "" {
-				block += "\n"
-			}
-			block += "助手：" + a
-		}
+		block := formatVisibleTurnBlock(outputLocale, u, a)
 		runes := []rune(block)
 		if totalRunes+len(runes) > 2400 {
 			remain := 2400 - totalRunes
@@ -123,21 +116,24 @@ func (r *Runner) SuggestSessionTitleWithContext(ctx context.Context, turns []Vis
 	if joined == "" {
 		return "", fmt.Errorf("%w: conversation turns are empty", contracts.ErrInvalidArgument)
 	}
+	maxTok := int64(64)
+	if !isZhLocale(outputLocale) {
+		maxTok = 96
+	}
 	temp := 0.2
 	res, err := r.Invoke(ctx, InvokeRequest{
-		Feature: FeatureAutoTitle,
-		Trigger: trigger,
-		SystemPrompt: "你是对话标题生成助手。请根据对话内容输出一个简短直观的会话标题（中文不超过18字，英文不超过6词），" +
-			"直接输出标题文本本身，禁止包含引号、标点装饰、前缀标签或多余解释。",
-		UserPrompt:  joined,
-		MaxTokens:   64,
-		Timeout:     15 * time.Second,
-		Temperature: &temp,
+		Feature:      FeatureAutoTitle,
+		Trigger:      trigger,
+		SystemPrompt: sessionTitleContextSystemPrompt(outputLocale),
+		UserPrompt:   joined,
+		MaxTokens:    maxTok,
+		Timeout:      15 * time.Second,
+		Temperature:  &temp,
 	})
 	if err != nil {
 		return "", err
 	}
-	clean := cleanGeneratedTitle(res.Text)
+	clean := cleanGeneratedTitleForLocale(res.Text, outputLocale)
 	if clean == "" {
 		return "", errGeneration
 	}
@@ -212,13 +208,14 @@ func (a *Assistance) SuggestSessionTags(ctx context.Context, title string, turns
 		CurrentTags:  currentNames,
 	}
 
+	outLoc := a.effectiveOutputLocale(ctx)
 	raw, err := a.generateWithOptions(ctx, FeatureAutoTag, payload,
-		`你只能从 existing_tags 已有标签白名单中为当前对话推荐「添加（add）」或「移除（remove）」操作（最多 3 条）。严禁新建、改名、修改或删除任何全局标签定义！规则：1. action="add" 只能选择 existing_tags 中存在且不在 current_tags 中的原名；2. action="remove" 只能选择 current_tags 中明显不再符合对话主题的原名；3. 若没有合适标签可添加或移除，直接返回 {"suggestions":[]}，严禁凑数或自造新标签。只返回 JSON {"suggestions":[{"action":"add","name":"...","reason":"不超过24字的理由"}]}。`,
+		autoTagInstruction(outLoc),
 		320, 15*time.Second, true, trigger)
 	if err != nil {
 		return nil, err
 	}
-	return parseTagSuggestions(raw, byLowerName)
+	return parseTagSuggestionsWithLimits(raw, byLowerName, TagNameRuneLimit(outLoc), TagReasonRuneLimit(outLoc))
 }
 
 // SuggestCommitMessage 基于脱敏后的已暂存 Git 变更生成规范的提交说明草稿（只读建议，绝不写 Git）。
@@ -229,8 +226,11 @@ func (a *Assistance) SuggestCommitMessage(ctx context.Context, branch, mountAlia
 	if len(changedPaths) == 0 && strings.TrimSpace(diffExcerpt) == "" {
 		return nil, contracts.ErrInvalidArgument
 	}
-	if strings.TrimSpace(locale) == "" {
-		locale = "zh-CN"
+	resolvedLocale := strings.TrimSpace(locale)
+	if resolvedLocale == "" {
+		resolvedLocale = a.effectiveOutputLocale(ctx)
+	} else {
+		resolvedLocale = i18n.ResolveLocale(resolvedLocale)
 	}
 	if len(changedPaths) > 60 {
 		changedPaths = changedPaths[:60]
@@ -247,18 +247,18 @@ func (a *Assistance) SuggestCommitMessage(ctx context.Context, branch, mountAlia
 	}{
 		Branch:       strings.TrimSpace(branch),
 		Repo:         strings.TrimSpace(mountAlias),
-		Locale:       strings.TrimSpace(locale),
+		Locale:       resolvedLocale,
 		ChangedPaths: changedPaths,
 		DiffExcerpt:  diffExcerpt,
 	}
 
 	raw, targetProvider, targetModel, err := a.generateDetailed(ctx, FeatureCommitAssist, payload,
-		`根据已暂存代码变更草拟简洁规范的 Git 提交说明（Conventional Commits 风格，如 feat/fix/refactor/docs/chore，语言遵循 locale）。只返回 JSON {"subject":"单行主题不超过72字符","body":"可选简洁要点，不需要则为空字符串"}。`,
+		commitAssistInstruction(resolvedLocale),
 		256, 15*time.Second, true, "manual")
 	if err != nil {
 		return nil, err
 	}
-	subject, body, err := parseCommitDraft(raw)
+	subject, body, err := parseCommitDraftWithLimits(raw, CommitSubjectRuneLimit(resolvedLocale), CommitBodyRuneLimit(resolvedLocale))
 	if err != nil {
 		return nil, err
 	}
@@ -272,31 +272,35 @@ func (a *Assistance) SuggestCommitMessage(ctx context.Context, branch, mountAlia
 
 // TestCapabilityModel 向目标高阶能力模型发起一次最小真实流式调用（stream=true），检验端到端连通性与请求参数兼容性。
 func (r *Runner) TestCapabilityModel(ctx context.Context, overrideProviderID, overrideModelID string) *corev1.TestCapabilityModelResponse {
+	uiLocale := i18n.LocaleFromContext(ctx)
 	if r == nil || r.cfgMgr == nil {
 		return &corev1.TestCapabilityModelResponse{
 			Ok:        false,
 			ErrorCode: "disabled",
-			Message:   "配置管理器不可用",
+			Message:   testCapabilityMsg(uiLocale, "cfg_unavailable"),
 		}
 	}
 	pid := strings.TrimSpace(overrideProviderID)
 	mid := strings.TrimSpace(overrideModelID)
 	var thinkingLevel string
-	if settingsCfg, err := r.cfgMgr.Settings(ctx); err == nil && settingsCfg != nil && settingsCfg.BambooCapabilities != nil {
-		bc := settingsCfg.BambooCapabilities
-		if pid == "" {
-			pid = strings.TrimSpace(bc.ProviderID)
+	if settingsCfg, err := r.cfgMgr.Settings(ctx); err == nil && settingsCfg != nil {
+		uiLocale = resolveUILocale(ctx, settingsCfg)
+		if settingsCfg.BambooCapabilities != nil {
+			bc := settingsCfg.BambooCapabilities
+			if pid == "" {
+				pid = strings.TrimSpace(bc.ProviderID)
+			}
+			if mid == "" {
+				mid = strings.TrimSpace(bc.ModelID)
+			}
+			thinkingLevel = bc.ThinkingLevel
 		}
-		if mid == "" {
-			mid = strings.TrimSpace(bc.ModelID)
-		}
-		thinkingLevel = bc.ThinkingLevel
 	}
 	if pid == "" || mid == "" {
 		return &corev1.TestCapabilityModelResponse{
 			Ok:        false,
 			ErrorCode: "disabled",
-			Message:   "请先选择高阶能力模型",
+			Message:   testCapabilityMsg(uiLocale, "model_unselected"),
 		}
 	}
 
@@ -307,13 +311,13 @@ func (r *Runner) TestCapabilityModel(ctx context.Context, overrideProviderID, ov
 			ProviderId: pid,
 			ModelId:    mid,
 			ErrorCode:  "disabled",
-			Message:    "所选高阶能力模型未配置密钥或已不存在，请重新选择",
+			Message:    testCapabilityMsg(uiLocale, "model_not_ready"),
 		}
 	}
 
 	client, err := r.clientBuilder(*target)
 	if err != nil {
-		code, msg := classifyInvokeError(err)
+		code, msg := classifyInvokeErrorForLocale(uiLocale, err)
 		return &corev1.TestCapabilityModelResponse{
 			Ok:         false,
 			ProviderId: target.ProviderID,
@@ -348,7 +352,7 @@ func (r *Runner) TestCapabilityModel(ctx context.Context, overrideProviderID, ov
 	latency := time.Since(start).Milliseconds()
 
 	if err != nil {
-		code, msg := classifyInvokeError(err)
+		code, msg := classifyInvokeErrorForLocale(uiLocale, err)
 		r.RecordActivity(ActivityRecord{
 			Feature:    FeatureKey("capability_test"),
 			Status:     "failed",
@@ -384,14 +388,14 @@ func (r *Runner) TestCapabilityModel(ctx context.Context, overrideProviderID, ov
 		LatencyMs:    latency,
 		InputTokens:  inTok,
 		OutputTokens: outTok,
-		Message:      "测试调用通过",
+		Message:      testCapabilityMsg(uiLocale, "test_activity_ok"),
 	})
 	return &corev1.TestCapabilityModelResponse{
 		Ok:         true,
 		LatencyMs:  latency,
 		ProviderId: target.ProviderID,
 		ModelId:    target.ModelID,
-		Message:    "调用正常",
+		Message:    testCapabilityMsg(uiLocale, "test_ok"),
 	}
 }
 
@@ -400,6 +404,10 @@ func (r *Runner) TestCapabilityModel(ctx context.Context, overrideProviderID, ov
 // ==============================
 
 func parseTagSuggestions(raw string, byLowerName map[string]ExistingTagHint) ([]TagSuggestion, error) {
+	return parseTagSuggestionsWithLimits(raw, byLowerName, TagNameRuneLimit(i18n.LocaleZhCN), TagReasonRuneLimit(i18n.LocaleZhCN))
+}
+
+func parseTagSuggestionsWithLimits(raw string, byLowerName map[string]ExistingTagHint, nameLimit, reasonLimit int) ([]TagSuggestion, error) {
 	extracted, ok := extractJSONObject(raw)
 	if !ok {
 		return nil, errGeneration
@@ -423,7 +431,7 @@ func parseTagSuggestions(raw string, byLowerName map[string]ExistingTagHint) ([]
 	out := make([]TagSuggestion, 0, 3)
 	for _, item := range parsed.Suggestions {
 		name := strings.TrimSpace(item.Name)
-		if !validLine(name, 16) || strings.ContainsAny(name, "/\\`<>|") {
+		if !validLine(name, nameLimit) || strings.ContainsAny(name, "/\\`<>|") {
 			continue
 		}
 		lower := strings.ToLower(name)
@@ -453,8 +461,8 @@ func parseTagSuggestions(raw string, byLowerName map[string]ExistingTagHint) ([]
 		}
 		seen[lower] = struct{}{}
 
-		reason := truncateRunes(strings.TrimSpace(item.Reason), 48)
-		if !validLine(reason, 48) {
+		reason := truncateRunes(strings.TrimSpace(item.Reason), reasonLimit)
+		if !validLine(reason, reasonLimit) {
 			reason = ""
 		}
 
@@ -478,6 +486,10 @@ func parseTagSuggestions(raw string, byLowerName map[string]ExistingTagHint) ([]
 }
 
 func parseCommitDraft(raw string) (string, string, error) {
+	return parseCommitDraftWithLimits(raw, CommitSubjectRuneLimit(i18n.LocaleZhCN), CommitBodyRuneLimit(i18n.LocaleZhCN))
+}
+
+func parseCommitDraftWithLimits(raw string, subjectLimit, bodyLimit int) (string, string, error) {
 	extracted, ok := extractJSONObject(raw)
 	if !ok {
 		return "", "", errGeneration
@@ -498,12 +510,12 @@ func parseCommitDraft(raw string) (string, string, error) {
 		subject = strings.TrimSpace(subject[:idx])
 	}
 	subject = strings.Trim(subject, `"'`+"`")
-	if !validLine(subject, 100) {
+	if !validLine(subject, subjectLimit) {
 		return "", "", errGeneration
 	}
 	body := strings.TrimSpace(parsed.Body)
-	if utf8.RuneCountInString(body) > 600 {
-		body = truncateRunes(body, 600)
+	if utf8.RuneCountInString(body) > bodyLimit {
+		body = truncateRunes(body, bodyLimit)
 	}
 	return subject, body, nil
 }

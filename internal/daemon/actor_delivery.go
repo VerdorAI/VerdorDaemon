@@ -342,6 +342,7 @@ func (a *SessionActor) commitDelivery(ctx context.Context, q *corev1.QueueUpdate
 }
 
 func (a *SessionActor) acceptDelivery(ctx context.Context, req *corev1.SendSessionCommandRequest, client ClientIdentity) (*corev1.SendSessionCommandResponse, error) {
+	a.recordClientLocale(ctx)
 	var params deliveryAcceptParams
 	params.intent = delivery.FollowUp
 	params.text = req.GetFollowUp().GetText()

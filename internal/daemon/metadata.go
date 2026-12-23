@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -15,7 +16,7 @@ import (
 )
 
 // ErrorDomainVerdor 是 VerdorDaemon 挂载在 google.rpc.ErrorInfo 上的统一结构化错误域标识（BUG 0112）。
-const ErrorDomainVerdor = "verdor.core.v1"
+const ErrorDomainVerdor = contracts.ErrorDomainVerdor
 
 // errorWithReason 构造携带标准 google.rpc.ErrorInfo 的 gRPC 状态错误，供多端（Desktop/Mobile/CLI）
 // 按机器可读 reason 分流，无需正则匹配报错文案（BUG 0112）。
@@ -71,13 +72,17 @@ func ExtractClientIdentity(ctx context.Context) ClientIdentity {
 // 私有领域错误码映射
 // ==============================
 
-// mapDomainError 将 internal/contracts 中的领域哨兵错误及上下文取消错误映射为标准 gRPC 状态错误。
+// mapDomainError 将 internal/contracts 中的结构化错误、领域哨兵错误及上下文取消错误映射为标准 gRPC 状态错误。
 func mapDomainError(err error) error {
 	if err == nil {
 		return nil
 	}
 	if _, ok := status.FromError(err); ok {
 		return err
+	}
+	var ce *contracts.CodedError
+	if errors.As(err, &ce) {
+		return rpcerr.ToStatusWithoutLocale(err)
 	}
 	switch {
 	case errors.Is(err, contracts.ErrMountOutcomeUnknown):
@@ -102,12 +107,17 @@ func mapDomainError(err error) error {
 		errors.Is(err, contracts.ErrComputerTargetLost),
 		errors.Is(err, contracts.ErrComputerUnavailable):
 		return errorWithReason(codes.Unavailable, "COMPUTER_USE_UNAVAILABLE", err.Error())
-	case errors.Is(err, os.ErrPermission):
+	case errors.Is(err, contracts.ErrRemoteForbidden):
+		return errorWithReason(codes.PermissionDenied, string(contracts.ReasonConfigRemoteUpdateForbidden), err.Error())
+	case errors.Is(err, contracts.ErrPermissionDenied),
+		errors.Is(err, os.ErrPermission):
 		return errorWithReason(codes.PermissionDenied, "PERMISSION_DENIED", err.Error())
 	case errors.Is(err, contracts.ErrNotFound):
 		return errorWithReason(codes.NotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, contracts.ErrAlreadyExists):
 		return errorWithReason(codes.AlreadyExists, "ALREADY_EXISTS", err.Error())
+	case errors.Is(err, contracts.ErrSocketPathTooLong):
+		return errorWithReason(codes.InvalidArgument, string(contracts.ReasonConfigSocketPathTooLong), err.Error())
 	case errors.Is(err, contracts.ErrConfigInvalid):
 		return errorWithReason(codes.InvalidArgument, "CONFIG_INVALID", err.Error())
 	case errors.Is(err, contracts.ErrInvalidArgument):
@@ -122,6 +132,14 @@ func mapDomainError(err error) error {
 		return errorWithReason(codes.FailedPrecondition, "INSTRUCTION_LOAD_FAILED", err.Error())
 	case errors.Is(err, contracts.ErrIsolationProfileConflict):
 		return errorWithReason(codes.FailedPrecondition, "HARNESS_ISOLATION_PROFILE_CONFLICT", err.Error())
+	case errors.Is(err, contracts.ErrDaemonLocked):
+		return errorWithReason(codes.FailedPrecondition, string(contracts.ReasonConfigDaemonLocked), err.Error())
+	case errors.Is(err, contracts.ErrCapabilityDisabled):
+		return errorWithReason(codes.FailedPrecondition, string(contracts.ReasonConfigCapabilityDisabled), err.Error())
+	case errors.Is(err, contracts.ErrModeSwitchRequiresRestart):
+		return errorWithReason(codes.FailedPrecondition, string(contracts.ReasonSessionModeSwitchRequiresRestart), err.Error())
+	case errors.Is(err, contracts.ErrAuthRequired):
+		return errorWithReason(codes.FailedPrecondition, string(contracts.ReasonSessionAuthRequired), err.Error())
 	case errors.Is(err, contracts.ErrPreconditionFailed):
 		return errorWithReason(codes.FailedPrecondition, "PRECONDITION_FAILED", err.Error())
 	case errors.Is(err, context.Canceled):
@@ -131,6 +149,40 @@ func mapDomainError(err error) error {
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
+}
+
+// mapSessionLookupError 将会话查询返回的 ErrNotFound 提升为带 SESSION_NOT_FOUND 原因码的结构化状态错误。
+func mapSessionLookupError(ctx context.Context, sessionID string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, contracts.ErrNotFound) {
+		var ce *contracts.CodedError
+		if !errors.As(err, &ce) {
+			sid := strings.TrimSpace(sessionID)
+			return rpcerr.ToStatus(ctx, contracts.WrapCodedError(
+				contracts.ErrNotFound,
+				contracts.ReasonSessionNotFound,
+				err,
+				"session not found",
+				map[string]string{"session_id": sid},
+			))
+		}
+	}
+	return rpcerr.ToStatus(ctx, err)
+}
+
+// archivedSessionReadOnlyError 构造已归档会话只读拒绝的结构化 gRPC 状态错误。
+func archivedSessionReadOnlyError(ctx context.Context, fallback string) error {
+	if strings.TrimSpace(fallback) == "" {
+		fallback = "archived session is read-only"
+	}
+	return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+		contracts.ErrPreconditionFailed,
+		contracts.ReasonSessionArchivedReadOnly,
+		fallback,
+		nil,
+	))
 }
 
 // isCanceledRPCError 统一判定错误是否属于客户端主动取消（兼容标准 gRPC codes.Canceled 与裸 context.Canceled）。

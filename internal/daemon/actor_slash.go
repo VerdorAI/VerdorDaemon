@@ -10,6 +10,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -21,19 +22,34 @@ import (
 // /help、/status、/cost 与 /clear 始终可用；/undo 与 /redo
 // 在 caps 声明支持零损对话回退（SupportsConversationRollback）或检查点回退（SupportsCheckpointUndo）时可用。
 func ListSlashCommandsForCapabilities(caps *corev1.HarnessCapabilities) []*corev1.SlashCommandInfo {
+	return ListSlashCommandsForCapabilitiesLocalized(caps, i18n.LocaleEnUS)
+}
+
+// ListSlashCommandsForCapabilitiesLocalized 按目标 locale 返回内置斜杠命令清单（中英完全对应）。
+func ListSlashCommandsForCapabilitiesLocalized(caps *corev1.HarnessCapabilities, locale string) []*corev1.SlashCommandInfo {
 	supportsUndo := caps != nil && (caps.GetSupportsConversationRollback() || caps.GetSupportsCheckpointUndo())
 	undoReason := ""
 	if !supportsUndo {
-		undoReason = "not supported by active harness"
+		undoReason = i18n.T(locale, "slash.undo_unsupported_reason", nil)
 	}
 	return []*corev1.SlashCommandInfo{
-		{Name: "/help", Description: "Show available commands", Usage: "/help", Available: true, Source: "verdor"},
-		{Name: "/status", Description: "Show session status", Usage: "/status", Available: true, Source: "verdor"},
-		{Name: "/cost", Description: "Show cumulative token usage and cost", Usage: "/cost", Available: true, Source: "verdor"},
-		{Name: "/clear", Description: "Clear active view", Usage: "/clear", Available: true, Source: "verdor"},
-		{Name: "/undo", Description: "Revert recent turn conversation and/or workspace files", Usage: "/undo [steps] [--chat|--files|--all] [--force]", Available: supportsUndo, UnavailableReason: undoReason, Source: "verdor"},
-		{Name: "/redo", Description: "Restore reverted turn conversation and/or workspace files", Usage: "/redo [steps]", Available: supportsUndo, UnavailableReason: undoReason, Source: "verdor"},
+		{Name: "/help", Description: i18n.T(locale, "slash.help_desc", nil), Usage: "/help", Available: true, Source: "verdor"},
+		{Name: "/status", Description: i18n.T(locale, "slash.status_desc", nil), Usage: "/status", Available: true, Source: "verdor"},
+		{Name: "/cost", Description: i18n.T(locale, "slash.cost_desc", nil), Usage: "/cost", Available: true, Source: "verdor"},
+		{Name: "/clear", Description: i18n.T(locale, "slash.clear_desc", nil), Usage: "/clear", Available: true, Source: "verdor"},
+		{Name: "/undo", Description: i18n.T(locale, "slash.undo_desc", nil), Usage: "/undo [steps] [--chat|--files|--all] [--force]", Available: supportsUndo, UnavailableReason: undoReason, Source: "verdor"},
+		{Name: "/redo", Description: i18n.T(locale, "slash.redo_desc", nil), Usage: "/redo [steps]", Available: supportsUndo, UnavailableReason: undoReason, Source: "verdor"},
 	}
+}
+
+func slashLocaleOrLegacyZh(ctx context.Context) string {
+	if loc, ok := i18n.CachedLocaleFromContext(ctx); ok {
+		return loc
+	}
+	if loc, ok := i18n.HeaderLocaleFromContext(ctx); ok {
+		return loc
+	}
+	return i18n.LocaleZhCN
 }
 
 // ==============================
@@ -56,6 +72,7 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 	name := strings.ToLower(displayName)
 
 	caps := a.capabilities()
+	loc := slashLocaleOrLegacyZh(ctx)
 	var output string
 	isErr := false
 
@@ -64,7 +81,7 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 		if !caps.GetSupportsConversationRollback() && !caps.GetSupportsCheckpointUndo() {
 			return nil, status.Errorf(codes.Unimplemented, "harness %s does not support %s", a.session.HarnessKind.String(), displayName)
 		}
-		steps, mode, force, parseErr := parseSlashUndoInvocation(cmd, caps)
+		steps, mode, force, parseErr := parseSlashUndoInvocation(loc, cmd, caps)
 		if parseErr != nil {
 			return nil, status.Error(codes.InvalidArgument, parseErr.Error())
 		}
@@ -77,12 +94,12 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 		if err != nil {
 			if strings.Contains(err.Error(), contracts.ErrWorkspaceExternalDrift.Error()) {
 				isErr = true
-				output = "检测到对话结束后存在外部手动修改的文件；确认还原请执行 /undo --force（当前修改将自动存入重做栈，可通过 /redo 恢复）"
+				output = i18n.T(loc, "slash.external_drift_warning", nil)
 				break
 			}
 			return nil, err
 		}
-		output = formatSlashUndoOutput(mode, rbResp)
+		output = formatSlashUndoOutput(loc, mode, rbResp)
 	case "/redo":
 		if !caps.GetSupportsConversationRollback() && !caps.GetSupportsCheckpointUndo() {
 			return nil, status.Errorf(codes.Unimplemented, "harness %s does not support %s", a.session.HarnessKind.String(), displayName)
@@ -95,15 +112,15 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 		if err != nil {
 			return nil, err
 		}
-		output = formatSlashRedoOutput(redoResp)
+		output = formatSlashRedoOutput(loc, redoResp)
 	case "/help":
 		var cmds []string
-		for _, info := range ListSlashCommandsForCapabilities(caps) {
+		for _, info := range ListSlashCommandsForCapabilitiesLocalized(caps, loc) {
 			if info.Available {
 				cmds = append(cmds, fmt.Sprintf("%s - %s", info.Name, info.Description))
 			}
 		}
-		output = "Available commands:\n" + strings.Join(cmds, "\n")
+		output = i18n.T(loc, "slash.help_header", map[string]string{"commands": strings.Join(cmds, "\n")})
 	case "/status":
 		output = fmt.Sprintf(
 			"session=%s harness=%s status=%s latest_seq=%d model=%s/%s cwd=%s",
@@ -122,7 +139,7 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 			u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CostUSD,
 		)
 	case "/clear":
-		output = "conversation view cleared"
+		output = i18n.T(loc, "slash.clear_output", nil)
 	case "/compact":
 		instructions := strings.TrimSpace(strings.Join(cmd.GetArgs(), " "))
 		if instructions == "" {
@@ -135,7 +152,7 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 			cw, err := compactable.Compact(ctx, instructions)
 			if err != nil {
 				isErr = true
-				output = fmt.Sprintf("上下文压缩失败：%s", formatCompactErrorForUser(err))
+				output = i18n.T(loc, "slash.compact_failed", map[string]string{"error": formatCompactErrorForUser(err)})
 			} else {
 				// 将 Bamboo 生成的精炼压缩摘要与当前最新事件序号水位落盘，供休眠/重启冷恢复续聊继承（design/0067 §3.5）。
 				if provider, ok := a.harness.(interface{ LastCompactionSummary() string }); ok {
@@ -171,7 +188,7 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 					},
 				}
 				_, _ = a.persistAndFanout(ctx, "usage_updated", usageFrame, nil, nil)
-				output = "已完成上下文压缩并校准当前上下文窗口占用。"
+				output = i18n.T(loc, "slash.compact_done", nil)
 			}
 		} else if a.harness != nil && a.session.ActiveTurnID == "" {
 			prompt := "/compact"
@@ -184,12 +201,12 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 			})
 		} else if a.session.ActiveTurnID != "" {
 			isErr = true
-			output = "当前轮次正在运行，请等待结束后再执行 /compact。"
+			output = i18n.T(loc, "slash.compact_busy", nil)
 		} else if a.harness == nil && a.onEnsureHarness != nil {
 			return nil, errHarnessDormant
 		} else {
 			isErr = true
-			output = fmt.Sprintf("harness %s does not support /compact", a.session.HarnessKind.String())
+			output = i18n.T(loc, "slash.compact_unsupported", map[string]string{"harness": a.session.HarnessKind.String()})
 		}
 	default:
 		if a.harness == nil && a.onEnsureHarness != nil {
@@ -210,17 +227,17 @@ func (a *SessionActor) handleSlashCommand(ctx context.Context, cmdID string, cli
 			} else if handled {
 				output = strings.TrimSpace(resOut)
 				if output == "" {
-					output = fmt.Sprintf("已执行命令 %s", displayName)
+					output = i18n.T(loc, "slash.command_executed", map[string]string{"command": displayName})
 				}
 			} else if resOut != "" && a.session.ActiveTurnID == "" {
 				// 底层引擎以空闲态启动了新回合（如 /skill:* 或 Prompt 模板），立即提交 UserTurnCommitted 保持流状态严格一致。
 				return a.commitStartedSlashTurn(ctx, cmdID, client, rawInput, resOut)
 			} else {
-				output = "已将命令加入队列"
+				output = i18n.T(loc, "slash.command_queued", nil)
 			}
 		} else {
 			isErr = true
-			output = fmt.Sprintf("unknown slash command: %s", displayName)
+			output = i18n.T(loc, "slash.unknown_command", map[string]string{"command": displayName})
 		}
 	}
 
@@ -404,6 +421,7 @@ func parseSlashRollbackSteps(cmd *corev1.SlashCommand) uint32 {
 }
 
 func parseSlashUndoInvocation(
+	locale string,
 	cmd *corev1.SlashCommand,
 	caps *corev1.HarnessCapabilities,
 ) (steps uint32, mode corev1.RollbackMode, force bool, err error) {
@@ -420,7 +438,7 @@ func parseSlashUndoInvocation(
 		case "both", "all":
 			explicitMode = corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_AND_FILES
 		default:
-			return fmt.Errorf("未知的 /undo 模式 %q（支持 chat、files 或 both）", raw)
+			return errors.New(i18n.T(locale, "slash.undo_unknown_mode", map[string]string{"mode": strconv.Quote(raw)}))
 		}
 		return nil
 	}
@@ -443,7 +461,7 @@ func parseSlashUndoInvocation(
 			}
 		case low == "--mode" || low == "-m":
 			if i+1 >= len(tokens) {
-				return 0, 0, false, fmt.Errorf("--mode 需要指定参数（chat、files 或 both）")
+				return 0, 0, false, errors.New(i18n.T(locale, "slash.undo_mode_missing_arg", nil))
 			}
 			i++
 			if mErr := applyModeName(tokens[i]); mErr != nil {
@@ -475,33 +493,43 @@ func parseSlashUndoInvocation(
 	return steps, mode, force, nil
 }
 
-func formatSlashUndoOutput(mode corev1.RollbackMode, resp *corev1.RollbackSessionResponse) string {
+func formatSlashUndoOutput(locale string, mode corev1.RollbackMode, resp *corev1.RollbackSessionResponse) string {
 	redoCnt := uint32(0)
 	if resp.GetSession() != nil {
 		redoCnt = resp.GetSession().GetRedoCount()
+	}
+	params := map[string]string{
+		"turns": strconv.FormatUint(uint64(resp.GetRolledBackTurns()), 10),
+		"files": strconv.FormatUint(uint64(resp.GetRestoredFilesCount()), 10),
+		"redo":  strconv.FormatUint(uint64(redoCnt), 10),
 	}
 	switch mode {
 	case corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY:
-		return fmt.Sprintf("已还原 %d 个工作区文件（对话记录已保留 · 可重做 %d 步）", resp.GetRestoredFilesCount(), redoCnt)
+		return i18n.T(locale, "slash.undo_files_only", params)
 	case corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_AND_FILES:
-		return fmt.Sprintf("已回退 %d 轮对话并还原 %d 个文件（可重做 %d 步）", resp.GetRolledBackTurns(), resp.GetRestoredFilesCount(), redoCnt)
+		return i18n.T(locale, "slash.undo_both", params)
 	default:
-		return fmt.Sprintf("已回退 %d 轮对话（可重做 %d 步）", resp.GetRolledBackTurns(), redoCnt)
+		return i18n.T(locale, "slash.undo_conv_only", params)
 	}
 }
 
-func formatSlashRedoOutput(resp *corev1.RedoSessionResponse) string {
+func formatSlashRedoOutput(locale string, resp *corev1.RedoSessionResponse) string {
 	redoCnt := uint32(0)
 	if resp.GetSession() != nil {
 		redoCnt = resp.GetSession().GetRedoCount()
 	}
+	params := map[string]string{
+		"turns": strconv.FormatUint(uint64(resp.GetRedoneTurns()), 10),
+		"files": strconv.FormatUint(uint64(resp.GetRestoredFilesCount()), 10),
+		"redo":  strconv.FormatUint(uint64(redoCnt), 10),
+	}
 	switch resp.GetRedoneMode() {
 	case corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY:
-		return fmt.Sprintf("已重做恢复 %d 个工作区文件（剩余可重做 %d 步）", resp.GetRestoredFilesCount(), redoCnt)
+		return i18n.T(locale, "slash.redo_files_only", params)
 	case corev1.RollbackMode_ROLLBACK_MODE_CONVERSATION_AND_FILES:
-		return fmt.Sprintf("已恢复 %d 轮对话与 %d 个文件（剩余可重做 %d 步）", resp.GetRedoneTurns(), resp.GetRestoredFilesCount(), redoCnt)
+		return i18n.T(locale, "slash.redo_both", params)
 	default:
-		return fmt.Sprintf("已恢复 %d 轮对话（剩余可重做 %d 步）", resp.GetRedoneTurns(), redoCnt)
+		return i18n.T(locale, "slash.redo_conv_only", params)
 	}
 }
 

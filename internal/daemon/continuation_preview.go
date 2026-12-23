@@ -31,6 +31,7 @@ type continuationPreviewEntry struct {
 	PreviewID                   string
 	ClientID                    string
 	SessionID                   string
+	Locale                      string
 	SourceSegmentID             uint64
 	HistoryVersion              string
 	PurifiedSHA256              string

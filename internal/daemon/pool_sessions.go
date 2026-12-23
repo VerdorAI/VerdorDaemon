@@ -10,14 +10,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelid"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -57,7 +61,8 @@ func (p *DaemonCorePool) CreateSessionStream(req *corev1.CreateSessionRequest, s
 }
 
 type createSessionObserver interface {
-	onStep(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64)
+	onStep(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64, errOpt ...error)
+	onStepStructured(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64, reason contracts.ErrorReason, meta map[string]string)
 	onAuthRequired(ev *corev1.BootstrapAuthRequiredEvent)
 	onReady(summary *corev1.SessionSummary)
 	sendErr() error
@@ -91,17 +96,33 @@ func (o *streamBootstrapObserver) send(frame *corev1.CreateSessionStreamFrame) {
 	}
 }
 
-func (o *streamBootstrapObserver) onStep(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64) {
+func (o *streamBootstrapObserver) onStep(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64, errOpt ...error) {
+	var reason contracts.ErrorReason
+	var meta map[string]string
+	if stepStatus == corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED && len(errOpt) > 0 && errOpt[0] != nil {
+		reason, meta = rpcerr.ExtractErrorReason(errOpt[0])
+	}
+	o.onStepStructured(phase, stepStatus, target, detail, errMsg, durationMs, reason, meta)
+}
+
+func (o *streamBootstrapObserver) onStepStructured(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64, reason contracts.ErrorReason, meta map[string]string) {
+	ev := &corev1.BootstrapStepEvent{
+		Phase:        phase,
+		Status:       stepStatus,
+		Target:       target,
+		Detail:       detail,
+		DurationMs:   durationMs,
+		ErrorMessage: errMsg,
+	}
+	if reason != "" {
+		ev.ErrorReason = string(reason)
+	}
+	if safeMeta := redact.SanitizeErrorMetadata(meta); len(safeMeta) > 0 {
+		ev.ErrorMetadata = safeMeta
+	}
 	o.send(&corev1.CreateSessionStreamFrame{
 		Event: &corev1.CreateSessionStreamFrame_Step{
-			Step: &corev1.BootstrapStepEvent{
-				Phase:        phase,
-				Status:       stepStatus,
-				Target:       target,
-				Detail:       detail,
-				DurationMs:   durationMs,
-				ErrorMessage: errMsg,
-			},
+			Step: ev,
 		},
 	})
 }
@@ -165,11 +186,11 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	}
 
 	bootstrapStart := time.Now()
-	emitStep := func(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64) {
+	emitStep := func(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64, errOpt ...error) {
 		if observer == nil {
 			return
 		}
-		observer.onStep(phase, stepStatus, target, detail, errMsg, durationMs)
+		observer.onStep(phase, stepStatus, target, detail, errMsg, durationMs, errOpt...)
 	}
 
 	reqProviderID := contracts.NormalizeProviderID(req.GetProviderId())
@@ -312,10 +333,11 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		case wsCtx.wsRoot != "":
 			title = filepath.Base(wsCtx.wsRoot)
 		case pm != nil:
+			loc := sessionLocaleOrLegacyZh(ctx)
 			if parentID != "" {
-				title = "SubSession"
+				title = i18n.T(loc, "session.subsession", nil)
 			} else {
-				title = "New Chat"
+				title = i18n.T(loc, "session.new_chat", nil)
 			}
 		default:
 			title = filepath.Base(wsCtx.effectiveCWD)
@@ -363,13 +385,14 @@ func (p *DaemonCorePool) createSessionWithObserver(
 				"",
 				sanitizeBootstrapText(bridgeErr.Error(), sensitiveBootstrapPaths(wsCtx.projectionDir, wsCtx.wsRoot)...),
 				uint64(time.Since(skillStart).Milliseconds()),
+				bridgeErr,
 			)
 			return nil, mapDomainError(bridgeErr)
 		}
 		emitStep(
 			"skill_mcp_prepare",
 			corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED,
-			formatSkillMCPTarget(skillCount, mcpSpec != nil),
+			formatSkillMCPTarget(sessionLocaleOrLegacyZh(ctx), skillCount, mcpSpec != nil),
 			"",
 			"",
 			uint64(time.Since(skillStart).Milliseconds()),
@@ -452,7 +475,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 					if isExternal {
 						failedPhase = "harness_launch"
 					}
-					emitStep(failedPhase, corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, providerName, "", sanitizeBootstrapText(ctxErr.Error(), sensitive...), elapsed)
+					emitStep(failedPhase, corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, providerName, "", sanitizeBootstrapText(ctxErr.Error(), sensitive...), elapsed, ctxErr)
 					return nil, mapDomainError(ctxErr)
 				}
 				if isBootstrapAuthRequiredError(err) {
@@ -460,7 +483,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 						emitStep("harness_launch", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, providerName, "", "", elapsed)
 						emitStep("acp_handshake", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, providerName, "", "", 0)
 					}
-					reason := sanitizeBootstrapAuthReason(err.Error(), sensitive...)
+					reason := sanitizeBootstrapAuthReason(sessionLocaleOrLegacyZh(ctx), err.Error(), sensitive...)
 					authURL := extractHTTPSURL(err.Error())
 					var authMethods []*corev1.HarnessAuthMethod
 					var authErr *contracts.AuthRequiredError
@@ -483,7 +506,19 @@ func (p *DaemonCorePool) createSessionWithObserver(
 					} else {
 						authAccountLabel = p.resolveAccountLabel(ctx, providerID, authAccountID)
 					}
-					emitStep("acp_handshake", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, providerName, "", reason, 0)
+					observer.onStepStructured(
+						"acp_handshake",
+						corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED,
+						providerName,
+						"",
+						reason,
+						0,
+						contracts.ReasonSessionAuthRequired,
+						map[string]string{
+							"provider_id": providerID,
+							"account_id":  authAccountID,
+						},
+					)
 					observer.onAuthRequired(&corev1.BootstrapAuthRequiredEvent{
 						ProviderId:   providerID,
 						ProviderName: providerName,
@@ -500,7 +535,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 				if isExternal {
 					failedPhase = "harness_launch"
 				}
-				emitStep(failedPhase, corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, providerName, "", sanitizeBootstrapText(err.Error(), sensitive...), elapsed)
+				emitStep(failedPhase, corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, providerName, "", sanitizeBootstrapText(err.Error(), sensitive...), elapsed, err)
 			}
 			return nil, mapDomainError(err)
 		}
@@ -541,7 +576,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		}
 
 		elapsed := uint64(time.Since(launchStart).Milliseconds())
-		detail := formatHandshakeDetail(configOpts)
+		detail := formatHandshakeDetail(sessionLocaleOrLegacyZh(ctx), configOpts)
 		if isExternal {
 			emitStep("harness_launch", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_COMPLETED, providerName, "", "", elapsed)
 			hsStart := time.Now()
@@ -574,7 +609,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	}
 
 	if resolvedPermMode != "" {
-		configOpts = contracts.EnsureYOLOPermissionModeOption(configOpts, resolvedPermMode)
+		configOpts = contracts.EnsureYOLOPermissionModeOptionLocalized(configOpts, resolvedPermMode, sessionLocaleOrLegacyZh(ctx))
 	}
 
 	nowMs := currentUnixMs()
@@ -629,7 +664,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
 			cancel()
 			cleanupOwnedSubProj()
-			emitStep("ready", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), wsCtx.projectionDir, wsCtx.wsRoot), uint64(time.Since(bootstrapStart).Milliseconds()))
+			emitStep("ready", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), wsCtx.projectionDir, wsCtx.wsRoot), uint64(time.Since(bootstrapStart).Milliseconds()), err)
 			return nil, mapDomainError(err)
 		}
 	}
@@ -675,6 +710,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnHibernateBarrier:            p.registerSessionHibernateBarrier,
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
 		InitialMCPToken:               initialMCPToken,
+		InitialClientLocale:           explicitClientLocaleFromContext(ctx),
 		recaps:                        p.recaps,
 		autoTagger:                    p.autoTagger,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
@@ -709,7 +745,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		p.cleanupSessionRuntime(cCtx, sessionID, wsCtx.projectID, wsCtx.projectionDir)
 		cancel()
 		cleanupOwnedSubProj()
-		emitStep("ready", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", "daemon shutting down", uint64(time.Since(bootstrapStart).Milliseconds()))
+		emitStep("ready", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", "daemon shutting down", uint64(time.Since(bootstrapStart).Milliseconds()), context.Canceled)
 		return nil, status.Error(codes.Unavailable, "daemon shutting down")
 	}
 	p.actors[sessionID] = actor
@@ -873,10 +909,10 @@ func (p *DaemonCorePool) GetSessionSnapshot(ctx context.Context, req *corev1.Get
 	}
 	snap, err := p.store.GetSnapshotDataWindow(ctx, req.GetSessionId(), req.GetRecentMessageLimit(), req.GetRecentEventLimit())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, mapSessionLookupError(ctx, req.GetSessionId(), err)
 	}
 	if snap == nil || snap.Session == nil {
-		return nil, status.Errorf(codes.NotFound, "session %q not found", req.GetSessionId())
+		return nil, mapSessionLookupError(ctx, req.GetSessionId(), contracts.ErrNotFound)
 	}
 
 	pm := p.projectManager()
@@ -1097,7 +1133,7 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 		var err error
 		rec, err = p.store.GetSession(ctx, sessionID)
 		if err != nil {
-			return nil, mapDomainError(err)
+			return nil, mapSessionLookupError(ctx, sessionID, err)
 		}
 	}
 
@@ -1106,10 +1142,16 @@ func (p *DaemonCorePool) DeleteSession(ctx context.Context, req *corev1.DeleteSe
 	if canRemoveWT && p.workspace != nil {
 		dirty, err := p.workspace.IsDirty(ctx, rec.WorktreePath)
 		if err != nil {
-			return nil, mapDomainError(err)
+			return nil, rpcerr.ToStatus(ctx, err)
 		}
 		if dirty && !req.GetForceDirtyWorktree() {
-			return nil, status.Errorf(codes.FailedPrecondition, "worktree %q has uncommitted changes; pass force_dirty_worktree=true to force removal", rec.WorktreePath)
+			alias := filepath.Base(rec.WorktreePath)
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrDirtyWorktree,
+				contracts.ReasonWorktreeDirty,
+				fmt.Sprintf("worktree %q has uncommitted changes; pass force_dirty_worktree=true to force removal", alias),
+				map[string]string{"mount_alias": alias},
+			))
 		}
 	}
 
@@ -1319,10 +1361,10 @@ func (p *DaemonCorePool) deleteSingleSessionFull(
 		var err error
 		rec, err = p.store.GetSession(ctx, sessionID)
 		if err != nil {
-			return 0, false, mapDomainError(err)
+			return 0, false, mapSessionLookupError(ctx, sessionID, err)
 		}
 		if rec == nil {
-			return 0, false, status.Error(codes.NotFound, "session not found")
+			return 0, false, mapSessionLookupError(ctx, sessionID, contracts.ErrNotFound)
 		}
 		if p.rollbackFactory != nil {
 			purges, err = p.rollbackFactory.CollectAllPurges(ctx, p.store, rec, activeRollbackStrat)
@@ -1628,11 +1670,11 @@ func (p *DaemonCorePool) ListCommandsForSession(ctx context.Context, sessionID s
 	} else if p.store != nil {
 		rec, err := p.store.GetSession(ctx, sessionID)
 		if err != nil {
-			return nil, mapDomainError(err)
+			return nil, mapSessionLookupError(ctx, sessionID, err)
 		}
 		caps = rec.HarnessCapabilities
 	} else {
-		return nil, status.Errorf(codes.NotFound, "session %q not found", sessionID)
+		return nil, mapSessionLookupError(ctx, sessionID, contracts.ErrNotFound)
 	}
 
 	builtIns := ListSlashCommandsForCapabilities(caps)
@@ -1892,11 +1934,12 @@ func (p *DaemonCorePool) ForkSession(ctx context.Context, req *corev1.ForkSessio
 
 	title := strings.TrimSpace(req.GetTitle())
 	if title == "" {
+		loc := sessionLocaleOrLegacyZh(ctx)
 		baseTitle := strings.TrimSpace(sourceRec.Title)
 		if baseTitle == "" {
-			title = "分叉对话"
+			title = i18n.T(loc, "session.forked_chat", nil)
 		} else {
-			title = baseTitle + " (分叉)"
+			title = baseTitle + i18n.T(loc, "session.forked_suffix", nil)
 		}
 	}
 
@@ -2016,11 +2059,11 @@ func (p *DaemonCorePool) ResolveSessionSkillContext(ctx context.Context, session
 	}
 
 	if p.store == nil {
-		return "", "", "", status.Errorf(codes.NotFound, "session %q not found", sessionID)
+		return "", "", "", mapSessionLookupError(ctx, sessionID, contracts.ErrNotFound)
 	}
 	rec, err := p.store.GetSession(ctx, sessionID)
 	if err != nil {
-		return "", "", "", mapDomainError(err)
+		return "", "", "", mapSessionLookupError(ctx, sessionID, err)
 	}
 	projectID = rec.ProjectID
 	workspaceRoot = rec.WorkspaceRoot
@@ -2093,7 +2136,7 @@ func (p *DaemonCorePool) UpdateSessionSkills(ctx context.Context, req *corev1.Up
 // 私有会话创建、隔离、网关与摘要富化辅助
 // ==============================
 
-type bootstrapStepEmitter func(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64)
+type bootstrapStepEmitter func(phase string, stepStatus corev1.BootstrapStepStatus, target, detail, errMsg string, durationMs uint64, errOpt ...error)
 
 func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 	ctx context.Context,
@@ -2117,7 +2160,7 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 		if parentID != "" {
 			details, err := p.createSubSessionProject(ctx, pm, parentRec, sessionID, strings.TrimSpace(req.GetTitle()), reqRepoIDs)
 			if err != nil {
-				emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error()), uint64(time.Since(projStart).Milliseconds()))
+				emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error()), uint64(time.Since(projStart).Milliseconds()), err)
 				return out, err
 			}
 			out.projDetails = details
@@ -2131,8 +2174,8 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 			case reqProjectID != "":
 				details, err := pm.GetProject(ctx, reqProjectID)
 				if err != nil {
-					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error()), uint64(time.Since(projStart).Milliseconds()))
-					return out, mapDomainError(err)
+					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error()), uint64(time.Since(projStart).Milliseconds()), err)
+					return out, rpcerr.ToStatus(ctx, err)
 				}
 				out.projDetails = details
 				projTarget := formatProjectProjectionTarget(ctx, pm, out.projDetails, "")
@@ -2142,8 +2185,8 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 				// 三者全空时创建 0 挂载空沙盒（layout_mode = 'empty'），绝不退回 os.Getwd()。
 				details, err := pm.CreateProject(ctx, strings.TrimSpace(req.GetTitle()), append([]string(nil), reqRepoIDs...))
 				if err != nil {
-					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error()), uint64(time.Since(projStart).Milliseconds()))
-					return out, mapDomainError(err)
+					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error()), uint64(time.Since(projStart).Milliseconds()), err)
+					return out, rpcerr.ToStatus(ctx, err)
 				}
 				out.projDetails = details
 				if details != nil && details.Project != nil {
@@ -2156,7 +2199,7 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 				// 旧客户端仅传 workspace_root：先按原规则校验根与 Worktree，再兼容包装为单挂载虚拟项目。
 				resolvedRoot, err := p.resolveLegacyWorkspaceRoot(ctx, reqWSRoot)
 				if err != nil {
-					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), reqWSRoot), uint64(time.Since(projStart).Milliseconds()))
+					emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), reqWSRoot), uint64(time.Since(projStart).Milliseconds()), err)
 					return out, err
 				}
 				if p.shouldResolveLegacyWorktree(req) {
@@ -2166,7 +2209,7 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 					emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, reqBranchTarget, "", "", 0)
 					wtPath, wtBranch, _, wtErr := p.resolveLegacyWorktree(ctx, resolvedRoot, req)
 					if wtErr != nil {
-						emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, reqBranchTarget, "", sanitizeBootstrapText(wtErr.Error(), resolvedRoot), uint64(time.Since(wtStart).Milliseconds()))
+						emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, reqBranchTarget, "", sanitizeBootstrapText(wtErr.Error(), resolvedRoot), uint64(time.Since(wtStart).Milliseconds()), wtErr)
 						return out, wtErr
 					}
 					out.wtPath = wtPath
@@ -2177,14 +2220,14 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 
 					details, projErr := pm.EnsureLegacyWorkspaceProject(ctx, resolvedRoot, wtPath, wtBranch)
 					if projErr != nil {
-						return out, mapDomainError(projErr)
+						return out, rpcerr.ToStatus(ctx, projErr)
 					}
 					out.projDetails = details
 				} else {
 					details, projErr := pm.EnsureLegacyWorkspaceProject(ctx, resolvedRoot, "", "")
 					if projErr != nil {
-						emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, sanitizeBaseNameTarget(resolvedRoot), "", sanitizeBootstrapText(projErr.Error(), resolvedRoot), uint64(time.Since(projStart).Milliseconds()))
-						return out, mapDomainError(projErr)
+						emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, sanitizeBaseNameTarget(resolvedRoot), "", sanitizeBootstrapText(projErr.Error(), resolvedRoot), uint64(time.Since(projStart).Milliseconds()), projErr)
+						return out, rpcerr.ToStatus(ctx, projErr)
 					}
 					out.projDetails = details
 					projTarget := formatProjectProjectionTarget(ctx, pm, out.projDetails, resolvedRoot)
@@ -2226,7 +2269,7 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 	}
 	resolvedRoot, err := p.resolveLegacyWorkspaceRoot(ctx, rawWS)
 	if err != nil {
-		emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), rawWS), uint64(time.Since(projStart).Milliseconds()))
+		emitStep("project_projection", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, "", "", sanitizeBootstrapText(err.Error(), rawWS), uint64(time.Since(projStart).Milliseconds()), err)
 		return out, err
 	}
 	out.wsRoot = resolvedRoot
@@ -2239,7 +2282,7 @@ func (p *DaemonCorePool) resolveSessionProjectAndWorktree(
 		emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_RUNNING, reqBranchTarget, "", "", 0)
 		wtPath, wtBranch, wtCWD, wtErr := p.resolveLegacyWorktree(ctx, out.wsRoot, req)
 		if wtErr != nil {
-			emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, reqBranchTarget, "", sanitizeBootstrapText(wtErr.Error(), out.wsRoot), uint64(time.Since(wtStart).Milliseconds()))
+			emitStep("worktree_create", corev1.BootstrapStepStatus_BOOTSTRAP_STEP_STATUS_FAILED, reqBranchTarget, "", sanitizeBootstrapText(wtErr.Error(), out.wsRoot), uint64(time.Since(wtStart).Milliseconds()), wtErr)
 			return out, wtErr
 		}
 		out.wtPath = wtPath
@@ -2384,12 +2427,22 @@ func sanitizeBootstrapText(raw string, sensitivePaths ...string) string {
 	return strings.TrimSpace(s)
 }
 
-func formatSkillMCPTarget(skillCount int, hasMCP bool) string {
+func sessionLocaleOrLegacyZh(ctx context.Context) string {
+	if loc, ok := i18n.CachedLocaleFromContext(ctx); ok {
+		return loc
+	}
+	if loc, ok := i18n.HeaderLocaleFromContext(ctx); ok {
+		return loc
+	}
+	return i18n.LocaleZhCN
+}
+
+func formatSkillMCPTarget(locale string, skillCount int, hasMCP bool) string {
 	switch {
 	case skillCount > 0 && hasMCP:
-		return fmt.Sprintf("%d 项技能 · MCP", skillCount)
+		return i18n.T(locale, "session.skill_mcp_target", map[string]string{"count": strconv.Itoa(skillCount)})
 	case skillCount > 0:
-		return fmt.Sprintf("%d 项技能", skillCount)
+		return i18n.T(locale, "session.skill_target", map[string]string{"count": strconv.Itoa(skillCount)})
 	case hasMCP:
 		return "MCP"
 	default:
@@ -2397,9 +2450,9 @@ func formatSkillMCPTarget(skillCount int, hasMCP bool) string {
 	}
 }
 
-func formatHandshakeDetail(configOpts []*corev1.SessionConfigOption) string {
+func formatHandshakeDetail(locale string, configOpts []*corev1.SessionConfigOption) string {
 	if len(configOpts) > 0 {
-		return "已同步运行选项"
+		return i18n.T(locale, "session.handshake_synced", nil)
 	}
 	return ""
 }
@@ -2654,7 +2707,7 @@ func extractHTTPSURL(raw string) string {
 	return strings.TrimRight(m, `.,;:'")]}`)
 }
 
-func sanitizeBootstrapAuthReason(raw string, sensitivePaths ...string) string {
+func sanitizeBootstrapAuthReason(locale, raw string, sensitivePaths ...string) string {
 	s := sanitizeBootstrapText(raw, sensitivePaths...)
 	s = reBootstrapHarnessPrefix.ReplaceAllString(s, "")
 	s = reBootstrapAuthCode.ReplaceAllString(s, "")
@@ -2670,7 +2723,7 @@ func sanitizeBootstrapAuthReason(raw string, sensitivePaths ...string) string {
 	}
 	s = strings.TrimSpace(strings.Trim(s, ":：，,。 "))
 	if s == "" {
-		return "当前智能体登录状态已过期，请完成授权后继续"
+		return i18n.T(locale, "session.auth_expired_fallback", nil)
 	}
 	return s
 }

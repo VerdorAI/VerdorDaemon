@@ -2,7 +2,6 @@ package platformai
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -11,7 +10,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
-	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 )
 
 // ==============================
@@ -169,38 +168,7 @@ func (r *Runner) CapabilityStatus(ctx context.Context) *corev1.GetPlatformAICapa
 
 // classifyInvokeError 将上游错误归类为稳定脱敏错误码与人话说明，绝不透传密钥或输入正文。
 func classifyInvokeError(err error) (code, message string) {
-	if err == nil {
-		return "", ""
-	}
-	if errors.Is(err, contracts.ErrCapabilityDisabled) {
-		return "disabled", "高阶能力未开启或所选模型不可用"
-	}
-	if errors.Is(err, errGeneration) {
-		return "invalid_output", "模型返回格式不符合预期，已忽略本次结果"
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "timeout", "高阶能力模型响应超时"
-	}
-	if errors.Is(err, context.Canceled) {
-		return "canceled", "调用已取消"
-	}
-	lower := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(lower, "401") || strings.Contains(lower, "403") || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "invalid api key") || strings.Contains(lower, "authentication"):
-		return "auth_failed", "密钥校验未通过或无访问权限"
-	case strings.Contains(lower, "429") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "too many requests"):
-		return "rate_limited", "触发模型服务商频率限制，请稍后重试"
-	case strings.Contains(lower, "400") || strings.Contains(lower, "bad request") || strings.Contains(lower, "invalid_request") || strings.Contains(lower, "unsupported parameter") || strings.Contains(lower, "tool_choice") || strings.Contains(lower, "reasoning_effort"):
-		return "bad_request", "模型接口拒绝了请求参数，请检查所选模型与接口协议"
-	case strings.Contains(lower, "404") || strings.Contains(lower, "model_not_found") || strings.Contains(lower, "does not exist"):
-		return "model_not_found", "服务端未找到所选模型，请核对模型 ID"
-	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded"):
-		return "timeout", "高阶能力模型响应超时"
-	case strings.Contains(lower, "connection refused") || strings.Contains(lower, "no such host") || strings.Contains(lower, "eof") || strings.Contains(lower, "tls"):
-		return "network", "无法连接到模型服务商地址，请检查网络或端点配置"
-	default:
-		return "failed", "模型调用失败，请检查模型配置或稍后重试"
-	}
+	return classifyInvokeErrorForLocale(i18n.LocaleZhCN, err)
 }
 
 // isRetryableParamBadRequest 判断错误是否指向可选请求扩展参数不被上游接受（仅触发单次剥离重试）。

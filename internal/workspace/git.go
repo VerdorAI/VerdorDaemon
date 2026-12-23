@@ -154,7 +154,7 @@ func (m *Manager) IsDirty(ctx context.Context, dir string) (bool, error) {
 	}
 	ok, _ := isGitRepo(ctx, resolved)
 	if !ok {
-		return false, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, resolved)
+		return false, newNotGitRepoError(resolved)
 	}
 	stdout, stderr, err := runGit(ctx, resolved, "--no-optional-locks", "status", "--porcelain=v1")
 	if err != nil {
@@ -186,7 +186,7 @@ func (m *Manager) listWorktreesFresh(ctx context.Context, root string) ([]*corev
 func (m *Manager) computeListWorktrees(ctx context.Context, root string) ([]*corev1.WorktreeInfo, error) {
 	ok, _ := m.isGitRepoCached(ctx, root)
 	if !ok {
-		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, root)
+		return nil, newNotGitRepoError(root)
 	}
 
 	stdout, stderr, err := runGit(ctx, root, "--no-optional-locks", "worktree", "list", "--porcelain")
@@ -253,15 +253,27 @@ func (m *Manager) CreateWorktree(ctx context.Context, workspaceRoot, branch, bas
 	}
 	ok, topLevel := isGitRepo(ctx, root)
 	if !ok {
-		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, root)
+		return nil, newNotGitRepoError(root)
 	}
 
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
-		return nil, fmt.Errorf("%w: branch is required", contracts.ErrInvalidArgument)
+		meta := map[string]string{"branch": ""}
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonGitBranchInvalidName,
+			"branch is required",
+			meta,
+		).WithViolations(contracts.NewFieldViolation("branch", contracts.ReasonGitBranchInvalidName, meta))
 	}
 	if strings.Contains(branch, "..") || strings.HasPrefix(branch, "-") {
-		return nil, fmt.Errorf("%w: invalid branch name %q", contracts.ErrInvalidArgument, branch)
+		meta := map[string]string{"branch": branch}
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonGitBranchInvalidName,
+			fmt.Sprintf("invalid branch name %q", branch),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("branch", contracts.ReasonGitBranchInvalidName, meta))
 	}
 
 	dest := strings.TrimSpace(targetPath)
@@ -275,12 +287,23 @@ func (m *Manager) CreateWorktree(ctx context.Context, workspaceRoot, branch, bas
 	dest = filepath.Clean(dest)
 
 	if info, statErr := os.Stat(dest); statErr == nil {
+		meta := map[string]string{"branch": branch}
 		if !info.IsDir() {
-			return nil, fmt.Errorf("%w: target path %s already exists", contracts.ErrAlreadyExists, dest)
+			return nil, contracts.NewCodedError(
+				contracts.ErrAlreadyExists,
+				contracts.ReasonGitBranchAlreadyExists,
+				fmt.Sprintf("target path %s already exists", filepath.Base(dest)),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("branch", contracts.ReasonGitBranchAlreadyExists, meta))
 		}
 		entries, readErr := os.ReadDir(dest)
 		if readErr == nil && len(entries) > 0 {
-			return nil, fmt.Errorf("%w: target directory %s is not empty", contracts.ErrAlreadyExists, dest)
+			return nil, contracts.NewCodedError(
+				contracts.ErrAlreadyExists,
+				contracts.ReasonGitBranchAlreadyExists,
+				fmt.Sprintf("target directory %s is not empty", filepath.Base(dest)),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("branch", contracts.ReasonGitBranchAlreadyExists, meta))
 		}
 	}
 
@@ -301,7 +324,7 @@ func (m *Manager) CreateWorktree(ctx context.Context, workspaceRoot, branch, bas
 	}
 
 	if _, stderr, err := runGit(ctx, topLevel, args...); err != nil {
-		return nil, fmt.Errorf("git worktree add failed: %w (%s)", err, strings.TrimSpace(stderr))
+		return nil, classifyGitWorktreeAddError(err, stderr, branch, strings.TrimSpace(baseRef))
 	}
 
 	resolvedDest := dest
@@ -344,7 +367,7 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 	}
 	ok, topLevel := isGitRepo(ctx, root)
 	if !ok {
-		return fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, root)
+		return newNotGitRepoError(root)
 	}
 
 	wtPath := strings.TrimSpace(worktreePath)
@@ -385,7 +408,13 @@ func (m *Manager) RemoveWorktree(ctx context.Context, workspaceRoot, worktreePat
 			return derr
 		}
 		if dirty {
-			return fmt.Errorf("%w: %s", contracts.ErrDirtyWorktree, wtPath)
+			alias := filepath.Base(wtPath)
+			return contracts.NewCodedError(
+				contracts.ErrDirtyWorktree,
+				contracts.ReasonWorktreeDirty,
+				fmt.Sprintf("git worktree %q has uncommitted changes", alias),
+				map[string]string{"mount_alias": alias},
+			)
 		}
 	}
 
@@ -420,7 +449,7 @@ func (m *Manager) GetFileDiff(ctx context.Context, workspaceRoot, relativePath s
 		return nil, err
 	}
 	if !status.GetIsGitRepo() {
-		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, workspaceRoot)
+		return nil, newNotGitRepoError(workspaceRoot)
 	}
 	paths, err := validateGitFiles(root, []string{resolvedRel})
 	if err != nil {
@@ -495,7 +524,7 @@ func (m *Manager) StageWorkspaceFiles(ctx context.Context, workspaceRoot string,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, workspaceRoot)
+		return nil, newNotGitRepoError(workspaceRoot)
 	}
 	files, err := validateGitFiles(root, adjustedPaths)
 	if err != nil {
@@ -556,7 +585,7 @@ func (m *Manager) DiscardWorkspaceFiles(ctx context.Context, workspaceRoot strin
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, workspaceRoot)
+		return nil, newNotGitRepoError(workspaceRoot)
 	}
 	files, err := validateGitFiles(root, adjustedPaths)
 	if err != nil {
@@ -864,7 +893,7 @@ func (m *Manager) openGitWorkspace(ctx context.Context, workspaceRoot string) (*
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
-		return nil, "", fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, workspaceRoot)
+		return nil, "", newNotGitRepoError(workspaceRoot)
 	}
 	return root, topLevel, nil
 }
@@ -940,7 +969,101 @@ func runGitWrite(ctx context.Context, root string, args, paths []string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return fmt.Errorf("%w: git %s failed: %w (%s)", contracts.ErrPreconditionFailed, args[0], err, strings.TrimSpace(stderr))
+	return classifyGitWriteError(args[0], stderr, err)
+}
+
+func newNotGitRepoError(dir string) error {
+	targetName := strings.TrimSpace(filepath.Base(filepath.Clean(dir)))
+	if targetName == "" || targetName == "." || targetName == string(filepath.Separator) {
+		targetName = "workspace"
+	}
+	return contracts.NewCodedError(
+		contracts.ErrPreconditionFailed,
+		contracts.ReasonProjectNotGitRepo,
+		fmt.Sprintf("%s is not a git repository", targetName),
+		map[string]string{"target_name": targetName},
+	)
+}
+
+func classifyGitWorktreeAddError(cause error, stderr, branch, baseRef string) error {
+	msg := strings.TrimSpace(stderr)
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "already exists") || strings.Contains(lower, "already checked out") || strings.Contains(lower, "already used by worktree"):
+		meta := map[string]string{"branch": branch}
+		return contracts.WrapCodedError(
+			contracts.ErrAlreadyExists,
+			contracts.ReasonGitBranchAlreadyExists,
+			cause,
+			fmt.Sprintf("git worktree add failed: branch %q already exists or is checked out", branch),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("branch", contracts.ReasonGitBranchAlreadyExists, meta))
+	case strings.Contains(lower, "is not a valid branch name") || strings.Contains(lower, "not a valid branch name"):
+		meta := map[string]string{"branch": branch}
+		return contracts.WrapCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonGitBranchInvalidName,
+			cause,
+			fmt.Sprintf("git worktree add failed: invalid branch name %q", branch),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("branch", contracts.ReasonGitBranchInvalidName, meta))
+	case strings.Contains(lower, "invalid reference") || strings.Contains(lower, "not a valid object name") || strings.Contains(lower, "unknown revision"):
+		refName := baseRef
+		if refName == "" {
+			refName = branch
+		}
+		meta := map[string]string{"branch": refName}
+		return contracts.WrapCodedError(
+			contracts.ErrNotFound,
+			contracts.ReasonGitBranchNotFound,
+			cause,
+			fmt.Sprintf("git worktree add failed: branch or ref %q not found", refName),
+			meta,
+		)
+	case strings.Contains(lower, "conflict") || strings.Contains(lower, "unmerged"):
+		return contracts.WrapCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonGitConflict,
+			cause,
+			"git worktree add failed due to conflict",
+			nil,
+		)
+	case strings.Contains(lower, "could not read from remote") || strings.Contains(lower, "failed to connect") || strings.Contains(lower, "authentication failed"):
+		return contracts.WrapCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonGitRemoteFailed,
+			cause,
+			"git worktree add failed communicating with remote",
+			nil,
+		)
+	default:
+		return fmt.Errorf("git worktree add failed: %w (%s)", cause, msg)
+	}
+}
+
+func classifyGitWriteError(subcmd, stderr string, cause error) error {
+	msg := strings.TrimSpace(stderr)
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "conflict") || strings.Contains(lower, "unmerged") || strings.Contains(lower, "unresolved conflict") || strings.Contains(lower, "merge_head"):
+		return contracts.WrapCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonGitConflict,
+			cause,
+			fmt.Sprintf("git %s failed due to conflict", subcmd),
+			nil,
+		)
+	case strings.Contains(lower, "could not read from remote") || strings.Contains(lower, "unable to access") || strings.Contains(lower, "failed to connect") || strings.Contains(lower, "authentication failed") || strings.Contains(lower, "rejected"):
+		return contracts.WrapCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonGitRemoteFailed,
+			cause,
+			fmt.Sprintf("git %s failed communicating with remote", subcmd),
+			nil,
+		)
+	default:
+		return fmt.Errorf("%w: git %s failed: %w (%s)", contracts.ErrPreconditionFailed, subcmd, cause, msg)
+	}
 }
 
 func isUnmergedStatus(code string) bool {

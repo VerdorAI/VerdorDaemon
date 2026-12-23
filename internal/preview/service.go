@@ -9,6 +9,8 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -144,6 +146,16 @@ func (s *Service) PreviewLink(ctx context.Context, req *corev1.PreviewLinkReques
 				}
 				if pluginResp != nil {
 					resp.PluginId = pluginResp.GetPluginId()
+					resp.ErrorReason = pluginResp.GetErrorReason()
+					resp.ErrorMetadata = pluginResp.GetErrorMetadata()
+				}
+				if resp.ErrorReason == "" {
+					if reason, meta := rpcerr.ExtractErrorReason(err); reason != "" {
+						resp.ErrorReason = string(reason)
+						if len(resp.ErrorMetadata) == 0 && len(meta) > 0 {
+							resp.ErrorMetadata = meta
+						}
+					}
 				}
 				SanitizeResponse(resp)
 				return resp, nil
@@ -209,6 +221,10 @@ func SanitizeResponse(resp *corev1.PreviewLinkResponse) {
 	}
 	resp.PluginId = utility.RunePrefix(strings.TrimSpace(resp.PluginId), maxPluginIDRunes)
 	resp.FailureReason = utility.RunePrefix(strings.TrimSpace(resp.FailureReason), maxFailureReasonRunes)
+	resp.ErrorReason = strings.TrimSpace(resp.ErrorReason)
+	if len(resp.ErrorMetadata) > 0 {
+		resp.ErrorMetadata = redact.SanitizeErrorMetadata(resp.ErrorMetadata)
+	}
 	if resp.Card != nil {
 		SanitizeLinkCard(resp.Card)
 	}

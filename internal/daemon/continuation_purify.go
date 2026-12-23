@@ -12,6 +12,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -91,6 +92,15 @@ var (
 // purifyContinuationHistory 对一致性提取的历史轮次执行统一净化、密钥脱敏、历史附件安全核查，
 // 并生成确定性的 purified_content_sha256 与 FullTranscriptBody（预览、摘要与提交单一真源）。
 func purifyContinuationHistory(
+	extracted *extractedContinuationHistory,
+	target *contracts.ResolvedContinuationTarget,
+	selectedAttachmentKeys []string,
+) *PurifiedContinuationSnapshot {
+	return purifyContinuationHistoryWithLocale(i18n.LocaleZhCN, extracted, target, selectedAttachmentKeys)
+}
+
+func purifyContinuationHistoryWithLocale(
+	locale string,
 	extracted *extractedContinuationHistory,
 	target *contracts.ResolvedContinuationTarget,
 	selectedAttachmentKeys []string,
@@ -175,7 +185,7 @@ func purifyContinuationHistory(
 					if b.ToolResult == nil {
 						continue
 					}
-					summary, secretCount := formatPurifiedToolResult(b.ToolResult)
+					summary, secretCount := formatPurifiedToolResultWithLocale(locale, b.ToolResult)
 					exclusions.RedactedSecretCount += secretCount
 					if summary != "" {
 						toolSummaries = append(toolSummaries, summary)
@@ -186,7 +196,8 @@ func purifyContinuationHistory(
 						continue
 					}
 					attKey := fmt.Sprintf("%s:%d", msg.MessageID, blockIdx)
-					candidate, resolvedPath := inspectContinuationAttachmentCandidate(
+					candidate, resolvedPath := inspectContinuationAttachmentCandidateWithLocale(
+						locale,
 						attKey,
 						msg.MessageID,
 						turn.TurnNumber,
@@ -209,7 +220,7 @@ func purifyContinuationHistory(
 						})
 						snap.IncludedAttachmentNames = append(snap.IncludedAttachmentNames, candidate.Name)
 					} else {
-						omittedAtts = append(omittedAtts, fmt.Sprintf("%s（历史附件未携带）", candidate.Name))
+						omittedAtts = append(omittedAtts, continuationOmittedAttachmentLabel(locale, candidate.Name))
 						snap.OmittedAttachmentNames = append(snap.OmittedAttachmentNames, candidate.Name)
 						exclusions.OmittedAttachmentCount++
 					}
@@ -230,7 +241,7 @@ func purifyContinuationHistory(
 				TurnNumber:         turn.TurnNumber,
 				MessageId:          msg.MessageID,
 				Role:               msg.Role,
-				AuthorLabel:        formatContinuationAuthorLabel(msg),
+				AuthorLabel:        formatContinuationAuthorLabelWithLocale(locale, msg),
 				PurifiedText:       purifiedText,
 				Interrupted:        interruptedRecord,
 				ToolSummaries:      toolSummaries,
@@ -244,8 +255,8 @@ func purifyContinuationHistory(
 			rec := &corev1.ContinuationPreviewRecord{
 				TurnNumber:   turn.TurnNumber,
 				Role:         corev1.MessageRole_MESSAGE_ROLE_ASSISTANT,
-				AuthorLabel:  "助手",
-				PurifiedText: "[本轮回答已中断]",
+				AuthorLabel:  continuationText(locale, "author_assistant"),
+				PurifiedText: continuationInterruptedMarker(locale),
 				Interrupted:  true,
 			}
 			pTurn.Records = append(pTurn.Records, rec)
@@ -258,7 +269,7 @@ func purifyContinuationHistory(
 	}
 
 	snap.IncludedTurnCount = uint32(len(snap.Turns))
-	snap.FullTranscriptBody = renderPurifiedTranscript(snap.Turns)
+	snap.FullTranscriptBody = renderPurifiedTranscriptWithLocale(locale, snap.Turns)
 	snap.PurifiedContentSHA256 = computePurifiedContentSHA256(snap)
 	return snap
 }
@@ -299,9 +310,25 @@ func summaryRecipientMatchesTarget(
 		strings.EqualFold(strings.TrimSpace(summary.ProviderLabel), strings.TrimSpace(target.RecipientProvider))
 	sameAccount := strings.TrimSpace(summary.AccountAlias) == "" ||
 		strings.TrimSpace(target.RecipientAccountAlias) == "" ||
-		strings.EqualFold(strings.TrimSpace(summary.AccountAlias), strings.TrimSpace(target.RecipientAccountAlias))
+		normalizeRecipientAccountAliasForMatch(summary.AccountAlias) == normalizeRecipientAccountAliasForMatch(target.RecipientAccountAlias)
 
 	return (sameModelProvider || sameProviderLabel) && sameAccount
+}
+
+func normalizeRecipientAccountAliasForMatch(alias string) string {
+	v := strings.ToLower(strings.TrimSpace(alias))
+	switch v {
+	case "api 密钥", "api key":
+		return "api_key"
+	case "已登录账号", "本机已登录账号", "signed-in account", "local signed-in account":
+		return "oauth"
+	case "免鉴权本地服务", "local endpoint (no auth)":
+		return "local_no_auth"
+	case "默认配置", "default configuration":
+		return "default"
+	default:
+		return v
+	}
 }
 
 // ==============================
@@ -324,23 +351,27 @@ func stripInternalPromptsAndApprovals(text string) (string, uint32) {
 }
 
 func formatPurifiedToolResult(tr *corev1.ToolResultContentBlock) (string, uint32) {
+	return formatPurifiedToolResultWithLocale(i18n.LocaleZhCN, tr)
+}
+
+func formatPurifiedToolResultWithLocale(locale string, tr *corev1.ToolResultContentBlock) (string, uint32) {
 	toolName := strings.TrimSpace(tr.GetToolName())
 	if toolName == "" {
-		toolName = "工具"
+		toolName = continuationText(locale, "tool_default_name")
 	}
-	statusLabel := "成功"
+	statusLabel := continuationText(locale, "tool_ok")
 	if tr.GetIsError() {
-		statusLabel = "失败"
+		statusLabel = continuationText(locale, "tool_err")
 	}
 
 	rawOutput := strings.TrimSpace(tr.GetOutput())
 	redacted, secretCount := redactContinuationSecrets(rawOutput)
 	collapsed := collapseCompactWhitespace(redacted)
 	if collapsed == "" {
-		return fmt.Sprintf("工具 %s（%s）", toolName, statusLabel), secretCount
+		return continuationToolSummary(locale, toolName, statusLabel, ""), secretCount
 	}
 	excerpt := truncateRunesWithEllipsis(collapsed, maxToolResultSummaryRunes)
-	return fmt.Sprintf("工具 %s（%s）：%s", toolName, statusLabel, excerpt), secretCount
+	return continuationToolSummary(locale, toolName, statusLabel, excerpt), secretCount
 }
 
 func collapseCompactWhitespace(s string) string {
@@ -360,14 +391,18 @@ func truncateRunesWithEllipsis(s string, maxRunes int) string {
 }
 
 func formatContinuationAuthorLabel(msg *contracts.StoredMessage) string {
+	return formatContinuationAuthorLabelWithLocale(i18n.LocaleZhCN, msg)
+}
+
+func formatContinuationAuthorLabelWithLocale(locale string, msg *contracts.StoredMessage) string {
 	if msg == nil {
 		return ""
 	}
 	switch msg.Role {
 	case corev1.MessageRole_MESSAGE_ROLE_USER:
-		return "用户"
+		return continuationText(locale, "author_user")
 	case corev1.MessageRole_MESSAGE_ROLE_TOOL:
-		return "工具结果"
+		return continuationText(locale, "author_tool")
 	case corev1.MessageRole_MESSAGE_ROLE_ASSISTANT:
 		prov := strings.TrimSpace(msg.SegmentProviderID)
 		modelProv := strings.TrimSpace(msg.RequestedModel.GetModelProvider())
@@ -382,14 +417,25 @@ func formatContinuationAuthorLabel(msg *contracts.StoredMessage) string {
 		case prov != "":
 			return prov
 		default:
-			return "助手"
+			return continuationText(locale, "author_assistant")
 		}
 	default:
-		return "消息"
+		return continuationText(locale, "author_message")
 	}
 }
 
 func inspectContinuationAttachmentCandidate(
+	attKey string,
+	messageID string,
+	turnNumber uint32,
+	att *corev1.AttachmentContentBlock,
+	target *contracts.ResolvedContinuationTarget,
+) (*corev1.ContinuationAttachmentCandidate, string) {
+	return inspectContinuationAttachmentCandidateWithLocale(i18n.LocaleZhCN, attKey, messageID, turnNumber, att, target)
+}
+
+func inspectContinuationAttachmentCandidateWithLocale(
+	locale string,
 	attKey string,
 	messageID string,
 	turnNumber uint32,
@@ -419,7 +465,7 @@ func inspectContinuationAttachmentCandidate(
 		}
 	}
 
-	available, actualSize, localReason := verifyLocalAttachmentReadableNoSymlinkEscape(localPath, kind)
+	available, actualSize, localReason := verifyLocalAttachmentReadableNoSymlinkEscapeWithLocale(locale, localPath, kind)
 	if available && actualSize > 0 {
 		sizeBytes = actualSize
 	}
@@ -430,9 +476,9 @@ func inspectContinuationAttachmentCandidate(
 		unavailableReason = localReason
 	case !supported:
 		if kind == corev1.AttachmentKind_ATTACHMENT_KIND_IMAGE {
-			unavailableReason = "目标模型不支持图片附件"
+			unavailableReason = continuationText(locale, "att_image_unsupported")
 		} else {
-			unavailableReason = "目标渠道不支持文件附件"
+			unavailableReason = continuationText(locale, "att_file_unsupported")
 		}
 	}
 
@@ -452,30 +498,34 @@ func inspectContinuationAttachmentCandidate(
 
 // verifyLocalAttachmentReadableNoSymlinkEscape 校验历史附件本机路径可读、非符号链接（含目录逃逸）且在大小上限内。
 func verifyLocalAttachmentReadableNoSymlinkEscape(localPath string, kind corev1.AttachmentKind) (bool, uint64, string) {
+	return verifyLocalAttachmentReadableNoSymlinkEscapeWithLocale(i18n.LocaleZhCN, localPath, kind)
+}
+
+func verifyLocalAttachmentReadableNoSymlinkEscapeWithLocale(locale, localPath string, kind corev1.AttachmentKind) (bool, uint64, string) {
 	if localPath == "" || !filepath.IsAbs(localPath) {
-		return false, 0, "原文件已不在本机路径"
+		return false, 0, continuationText(locale, "att_not_local")
 	}
 	cleanPath := filepath.Clean(localPath)
 
 	info, err := os.Lstat(cleanPath)
 	if err != nil {
-		return false, 0, "原文件不存在或无法访问"
+		return false, 0, continuationText(locale, "att_missing")
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return false, 0, "已拒绝符号链接或非常规文件"
+		return false, 0, continuationText(locale, "att_symlink_rejected")
 	}
 
 	// 检查父目录是否存在符号链接逃逸（兼容 macOS /var -> /private/var 与 /tmp -> /private/tmp 系统前缀）。
 	dir := filepath.Dir(cleanPath)
 	if dirInfo, dErr := os.Lstat(dir); dErr != nil || dirInfo.Mode()&os.ModeSymlink != 0 {
-		return false, 0, "已拒绝符号链接目录中的历史附件"
+		return false, 0, continuationText(locale, "att_symlink_dir_rejected")
 	}
 	evalPath, err := filepath.EvalSymlinks(cleanPath)
 	if err != nil {
-		return false, 0, "无法解析历史附件真实路径"
+		return false, 0, continuationText(locale, "att_eval_failed")
 	}
 	if !pathsMatchAllowingDarwinPrivatePrefix(cleanPath, evalPath) {
-		return false, 0, "已拒绝经过符号链接逃逸的历史附件路径"
+		return false, 0, continuationText(locale, "att_symlink_escape")
 	}
 
 	maxLimit := uint64(maxInlineFileBytes)
@@ -483,17 +533,17 @@ func verifyLocalAttachmentReadableNoSymlinkEscape(localPath string, kind corev1.
 		maxLimit = uint64(maxInlineImageBytes)
 	}
 	if info.Size() < 0 || uint64(info.Size()) > maxLimit {
-		return false, uint64(max(info.Size(), 0)), "历史附件体积超出单文件上限"
+		return false, uint64(max(info.Size(), 0)), continuationText(locale, "att_too_large")
 	}
 
 	f, err := os.Open(cleanPath)
 	if err != nil {
-		return false, 0, "历史附件当前不可读"
+		return false, 0, continuationText(locale, "att_unreadable")
 	}
 	defer f.Close()
 	stat, err := f.Stat()
 	if err != nil || !os.SameFile(info, stat) {
-		return false, 0, "历史附件在核查期间发生变更"
+		return false, 0, continuationText(locale, "att_changed")
 	}
 
 	return true, uint64(stat.Size()), ""
@@ -511,19 +561,27 @@ func pathsMatchAllowingDarwinPrivatePrefix(cleanPath, evalPath string) bool {
 }
 
 func renderPurifiedTranscript(turns []PurifiedContinuationTurn) string {
+	return renderPurifiedTranscriptWithLocale(i18n.LocaleZhCN, turns)
+}
+
+func renderPurifiedTranscriptWithLocale(locale string, turns []PurifiedContinuationTurn) string {
 	if len(turns) == 0 {
 		return ""
 	}
 	parts := make([]string, 0, len(turns))
 	for _, turn := range turns {
-		parts = append(parts, renderPurifiedTurn(turn))
+		parts = append(parts, renderPurifiedTurnWithLocale(locale, turn))
 	}
 	return strings.Join(parts, "\n\n")
 }
 
 func renderPurifiedTurn(turn PurifiedContinuationTurn) string {
+	return renderPurifiedTurnWithLocale(i18n.LocaleZhCN, turn)
+}
+
+func renderPurifiedTurnWithLocale(locale string, turn PurifiedContinuationTurn) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "### 第 %d 轮", turn.TurnNumber)
+	b.WriteString(continuationTurnHeading(locale, turn.TurnNumber))
 	for _, rec := range turn.Records {
 		if rec == nil {
 			continue
@@ -531,7 +589,7 @@ func renderPurifiedTurn(turn PurifiedContinuationTurn) string {
 		b.WriteString("\n[")
 		label := strings.TrimSpace(rec.GetAuthorLabel())
 		if label == "" {
-			label = "消息"
+			label = continuationText(locale, "author_message")
 		}
 		b.WriteString(label)
 		b.WriteString("]\n")
@@ -559,11 +617,11 @@ func renderPurifiedTurn(turn PurifiedContinuationTurn) string {
 			b.WriteString(omitted)
 			b.WriteString("]")
 		}
-		if rec.GetInterrupted() && !strings.Contains(rec.GetPurifiedText(), "[本轮回答已中断]") {
+		if rec.GetInterrupted() && !containsInterruptedMarker(rec.GetPurifiedText()) {
 			if !strings.HasSuffix(b.String(), "\n") {
 				b.WriteByte('\n')
 			}
-			b.WriteString("[本轮回答已中断]")
+			b.WriteString(continuationInterruptedMarker(locale))
 		}
 	}
 	return strings.TrimSpace(b.String())

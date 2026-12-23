@@ -15,6 +15,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/protobuf/proto"
 )
@@ -177,10 +178,11 @@ func probeGrokQuota(
 			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
 			DataSource:      "local",
 			FetchedAtUnixMs: now,
-			StatusMessage:   "当前展示幽篁本地消耗记录",
+			StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_local_only", nil),
 		}, nil
 	}
 
+	loc := i18n.LocaleFromContext(ctx)
 	probeCtx := ctx
 	if probeCtx == nil {
 		probeCtx = context.Background()
@@ -204,12 +206,12 @@ func probeGrokQuota(
 			DataSource:      "rpc",
 			FetchedAtUnixMs: now,
 			DiagnosticCode:  "RPC_UNAVAILABLE",
-			StatusMessage:   "暂时无法从 Grok Build 读取订阅额度，请稍后重试",
+			StatusMessage:   i18n.T(loc, "harness.quota_grok_unavailable", nil),
 		}, nil
 	}
 
 	if billingErr != nil {
-		return classifyGrokBillingError(billingErr, authInfo, hasAPIKey, displayName, iconKey, now), nil
+		return classifyGrokBillingErrorLocalized(loc, billingErr, authInfo, hasAPIKey, displayName, iconKey, now), nil
 	}
 
 	snap := parseGrokBillingSnapshot(billingRaw, authInfo, subInfo, displayName, iconKey, now)
@@ -233,7 +235,7 @@ func probeGrokQuota(
 		FetchedAtUnixMs: now,
 		WindowsComplete: proto.Bool(false),
 		DiagnosticCode:  "NO_VALID_WINDOWS",
-		StatusMessage:   "暂未获取到有效的 Grok 订阅配额窗口",
+		StatusMessage:   i18n.T(loc, "harness.quota_grok_empty", nil),
 	}, nil
 }
 
@@ -376,6 +378,19 @@ func classifyGrokBillingError(
 	iconKey string,
 	nowMs int64,
 ) *corev1.ProviderQuotaSnapshot {
+	return classifyGrokBillingErrorLocalized(i18n.LocaleZhCN, rpcErr, authInfo, hasAPIKey, displayName, iconKey, nowMs)
+}
+
+func classifyGrokBillingErrorLocalized(
+	locale string,
+	rpcErr *grokRPCError,
+	authInfo grokAuthInfoPayload,
+	hasAPIKey bool,
+	displayName string,
+	iconKey string,
+	nowMs int64,
+) *corev1.ProviderQuotaSnapshot {
+	loc := i18n.ResolveLocale(locale)
 	detail := strings.ToLower(strings.TrimSpace(rpcErr.Message + " " + string(rpcErr.Data)))
 
 	// 旧版 grok CLI 未实现 _x.ai/billing 扩展方法 -> 平稳回落 LOCAL_ONLY。
@@ -393,7 +408,7 @@ func classifyGrokBillingError(
 			FetchStatus:     corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_UNSUPPORTED,
 			DataSource:      "local",
 			FetchedAtUnixMs: nowMs,
-			StatusMessage:   "当前 Grok CLI 版本暂不支持订阅额度查询，展示幽篁本地消耗记录",
+			StatusMessage:   i18n.T(loc, "harness.quota_grok_cli_unsupported", nil),
 		}
 	}
 
@@ -411,7 +426,7 @@ func classifyGrokBillingError(
 			DataSource:      "rpc",
 			FetchedAtUnixMs: nowMs,
 			DiagnosticCode:  "UPSTREAM_429",
-			StatusMessage:   "查询过于频繁，请稍后再试",
+			StatusMessage:   i18n.T(loc, "harness.quota_grok_rate_limited", nil),
 		}
 	}
 
@@ -432,7 +447,7 @@ func classifyGrokBillingError(
 			FetchedAtUnixMs: nowMs,
 			WindowsComplete: proto.Bool(false),
 			DiagnosticCode:  "AUTH_EXPIRED",
-			StatusMessage:   "Grok 订阅额度需通过 grok.com 登录，请运行 grok login 后再试",
+			StatusMessage:   i18n.T(loc, "harness.quota_grok_login_required", nil),
 		}
 	}
 
@@ -448,7 +463,7 @@ func classifyGrokBillingError(
 		DataSource:      "rpc",
 		FetchedAtUnixMs: nowMs,
 		DiagnosticCode:  "RPC_UNAVAILABLE",
-		StatusMessage:   "暂时无法从 Grok Build 读取订阅额度，请稍后重试",
+		StatusMessage:   i18n.T(loc, "harness.quota_grok_unavailable", nil),
 	}
 }
 

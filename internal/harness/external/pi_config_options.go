@@ -9,6 +9,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -369,6 +370,15 @@ func (s *piSession) applySelectedModelResponse(respData json.RawMessage, fallbac
 }
 
 func (s *piSession) buildConfigOptionsLocked() []*corev1.SessionConfigOption {
+	loc := s.locale
+	if strings.TrimSpace(loc) == "" {
+		loc = i18n.LocaleZhCN
+	}
+	return s.buildConfigOptionsLockedForLocale(loc)
+}
+
+func (s *piSession) buildConfigOptionsLockedForLocale(locale string) []*corev1.SessionConfigOption {
+	loc := i18n.ResolveLocale(locale)
 	var out []*corev1.SessionConfigOption
 
 	// 1. model
@@ -421,7 +431,7 @@ func (s *piSession) buildConfigOptionsLocked() []*corev1.SessionConfigOption {
 		}
 		out = append(out, &corev1.SessionConfigOption{
 			Id:           "model",
-			Name:         "模型",
+			Name:         i18n.T(loc, "config_options.model", nil),
 			Category:     "model",
 			Kind:         "select",
 			CurrentValue: currentModel,
@@ -448,7 +458,7 @@ func (s *piSession) buildConfigOptionsLocked() []*corev1.SessionConfigOption {
 			seenLvls[lvl] = struct{}{}
 			effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
 				Value: lvl,
-				Label: formatPiThinkingLevelLabel(lvl),
+				Label: formatPiThinkingLevelLabelLocalized(lvl, loc),
 			})
 		}
 		curLevel := normalizePiThinkingLevel(s.thinkingLevel)
@@ -456,7 +466,7 @@ func (s *piSession) buildConfigOptionsLocked() []*corev1.SessionConfigOption {
 			if _, dup := seenLvls[curLevel]; !dup {
 				effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
 					Value: curLevel,
-					Label: formatPiThinkingLevelLabel(curLevel),
+					Label: formatPiThinkingLevelLabelLocalized(curLevel, loc),
 				})
 			}
 		} else if len(effortChoices) > 0 {
@@ -465,7 +475,7 @@ func (s *piSession) buildConfigOptionsLocked() []*corev1.SessionConfigOption {
 		if len(effortChoices) > 0 {
 			out = append(out, &corev1.SessionConfigOption{
 				Id:           "thought_level",
-				Name:         "思考深度",
+				Name:         i18n.T(loc, "config_options.thought_level", nil),
 				Category:     "thought_level",
 				Kind:         "select",
 				CurrentValue: curLevel,
@@ -482,24 +492,24 @@ func (s *piSession) buildConfigOptionsLocked() []*corev1.SessionConfigOption {
 	var modeChoices []*corev1.SessionConfigChoice
 	if s.bridgeReady {
 		modeChoices = []*corev1.SessionConfigChoice{
-			{Value: "plan", Label: "只读计划 (Plan)", Description: "仅允许只读检查工具，禁止修改文件或执行命令"},
-			{Value: "default", Label: "默认（按需确认）", Description: "修改文件或执行命令前请求确认"},
-			{Value: "accept-edits", Label: "自动编辑", Description: "自动放行文件编辑与写入，命令执行仍需确认"},
-			{Value: "yolo", Label: "完全权限", Description: "跳过工具审批，全程自动执行编辑与命令"},
+			{Value: "plan", Label: i18n.T(loc, "config_options.pi_mode_plan", nil), Description: i18n.T(loc, "config_options.pi_mode_plan_desc", nil)},
+			{Value: "default", Label: i18n.T(loc, "config_options.pi_mode_default", nil), Description: i18n.T(loc, "config_options.pi_mode_default_desc", nil)},
+			{Value: "accept-edits", Label: i18n.T(loc, "config_options.pi_mode_accept_edits", nil), Description: i18n.T(loc, "config_options.pi_mode_accept_edits_desc", nil)},
+			{Value: "yolo", Label: i18n.T(loc, "config_options.pi_mode_yolo", nil), Description: i18n.T(loc, "config_options.pi_mode_yolo_desc", nil)},
 		}
 	} else {
 		if curMode != "plan" {
 			curMode = "yolo"
 		}
 		modeChoices = []*corev1.SessionConfigChoice{
-			{Value: "plan", Label: "只读计划 (Plan)", Description: "仅启用只读检查工具，切换模式需重启会话"},
-			{Value: "yolo", Label: "完全权限", Description: "开放全量内置工具执行，切换模式需重启会话"},
+			{Value: "plan", Label: i18n.T(loc, "config_options.pi_mode_plan", nil), Description: i18n.T(loc, "config_options.pi_mode_plan_restart_desc", nil)},
+			{Value: "yolo", Label: i18n.T(loc, "config_options.pi_mode_yolo", nil), Description: i18n.T(loc, "config_options.pi_mode_yolo_restart_desc", nil)},
 		}
 	}
 	out = append(out, &corev1.SessionConfigOption{
 		Id:           "mode",
-		Name:         "权限模式",
-		Description:  "控制 Pi 工具调用的拦截与审批策略",
+		Name:         i18n.T(loc, "config_options.permission_mode", nil),
+		Description:  i18n.T(loc, "config_options.pi_mode_desc", nil),
 		Category:     "mode",
 		Kind:         "select",
 		CurrentValue: curMode,
@@ -554,21 +564,26 @@ func normalizePiThinkingLevel(raw string) string {
 }
 
 func formatPiThinkingLevelLabel(level string) string {
+	return formatPiThinkingLevelLabelLocalized(level, i18n.LocaleZhCN)
+}
+
+func formatPiThinkingLevelLabelLocalized(level, locale string) string {
+	loc := i18n.ResolveLocale(locale)
 	switch level {
 	case "off":
-		return "关闭 (Off)"
+		return i18n.T(loc, "config_options.pi_thought_off", nil)
 	case "minimal":
-		return "极简 (Minimal)"
+		return i18n.T(loc, "config_options.pi_thought_minimal", nil)
 	case "low":
-		return "低 (Low)"
+		return i18n.T(loc, "config_options.pi_thought_low", nil)
 	case "medium":
-		return "中 (Medium)"
+		return i18n.T(loc, "config_options.pi_thought_medium", nil)
 	case "high":
-		return "高 (High)"
+		return i18n.T(loc, "config_options.pi_thought_high", nil)
 	case "xhigh":
-		return "极高 (XHigh)"
+		return i18n.T(loc, "config_options.pi_thought_xhigh", nil)
 	case "max":
-		return "最大 (Max)"
+		return i18n.T(loc, "config_options.pi_thought_max", nil)
 	default:
 		if level == "" {
 			return ""

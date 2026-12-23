@@ -75,6 +75,7 @@ type piSession struct {
 	steerMu                 sync.Mutex                   // 串行化策略同步与 steer，不占用 Actor
 	steerMerge              atomic.Bool                  // 宿主策略，零值逐条
 	stateMu                 sync.Mutex                   // 保护会话运行态、用量累计与审批表
+	locale                  string                       // 会话请求语言偏好（缺省回落默认语言）
 	externalSessionID       string                       // Pi 返回的外部会话 ID 或会话文件路径
 	sessionFile             string                       // Pi 外部会话持久化 JSONL 文件路径
 	modelProvider           string                       // 当前激活的模型提供商 ID

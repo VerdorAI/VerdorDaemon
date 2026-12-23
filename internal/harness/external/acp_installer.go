@@ -26,6 +26,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -180,10 +181,11 @@ func (i *ACPManagedInstaller) InstallHarness(
 	}
 	defer i.inflight.Delete(pid)
 
+	loc := i18n.LocaleFromContext(ctx)
 	if err := send(&corev1.InstallHarnessResponse{
 		ProviderId: pid,
 		Stage:      corev1.HarnessInstallStage_HARNESS_INSTALL_STAGE_RESOLVING,
-		Message:    fmt.Sprintf("正在解析 %s 安装清单", profile.DisplayName),
+		Message:    i18n.T(loc, "harness.install_resolving", map[string]string{"name": profile.DisplayName}),
 	}); err != nil {
 		return err
 	}
@@ -214,7 +216,7 @@ func (i *ACPManagedInstaller) InstallHarness(
 					Stage:           corev1.HarnessInstallStage_HARNESS_INSTALL_STAGE_READY,
 					ProgressPercent: 100,
 					TargetVersion:   existing.Version,
-					Message:         fmt.Sprintf("%s %s 已就绪", profile.DisplayName, existing.Version),
+					Message:         i18n.T(loc, "harness.install_already_ready", map[string]string{"name": profile.DisplayName, "version": existing.Version}),
 				})
 			}
 		}
@@ -283,7 +285,7 @@ func (i *ACPManagedInstaller) InstallHarness(
 		Stage:           corev1.HarnessInstallStage_HARNESS_INSTALL_STAGE_READY,
 		ProgressPercent: 100,
 		TargetVersion:   manifest.Version,
-		Message:         fmt.Sprintf("%s %s 安装完成", profile.DisplayName, manifest.Version),
+		Message:         i18n.T(loc, "harness.install_completed", map[string]string{"name": profile.DisplayName, "version": manifest.Version}),
 	})
 }
 
@@ -366,12 +368,13 @@ func (i *ACPManagedInstaller) UninstallHarnessWithOptions(ctx context.Context, r
 		}
 	}
 
+	loc := i18n.LocaleFromContext(ctx)
 	if _, statErr := os.Stat(targetDir); errors.Is(statErr, os.ErrNotExist) {
 		i.invalidateAndEvictIdleProvider(ctx, safeID)
 		fallback := i.detectFallbackSource(ctx, safeID)
-		msg := "托管目录不存在，无需卸载"
+		msg := i18n.T(loc, "harness.uninstall_missing", nil)
 		if configMigrated {
-			msg = "已切换至本机版本，未发现残留托管目录"
+			msg = i18n.T(loc, "harness.uninstall_migrated_missing", nil)
 		}
 		return &corev1.UninstallHarnessResponse{
 			ProviderId:     safeID,
@@ -404,11 +407,11 @@ func (i *ACPManagedInstaller) UninstallHarnessWithOptions(ctx context.Context, r
 		}
 	}
 
-	msg := "已卸载托管版本"
+	msg := i18n.T(loc, "harness.uninstall_done", nil)
 	if configMigrated && fallback == "system" {
-		msg = "已将全部配置切换至本机版本并移除旧的幽篁托管版"
+		msg = i18n.T(loc, "harness.uninstall_migrated_system", nil)
 	} else if fallback == "system" {
-		msg = "已卸载托管版本，已自动回退到本机系统安装版本"
+		msg = i18n.T(loc, "harness.uninstall_fallback_system", nil)
 	}
 	return &corev1.UninstallHarnessResponse{
 		ProviderId:         safeID,
@@ -682,11 +685,12 @@ func (i *ACPManagedInstaller) installBinary(
 		return nil, &installCodeError{code: InstallErrDownloadFailed, msg: err.Error()}
 	}
 
+	loc := i18n.LocaleFromContext(ctx)
 	expectedSHA := strings.ToLower(strings.TrimSpace(binTarget.SHA256))
 	if expectedSHA == "" && !allowUnverified {
 		return nil, &installCodeError{
 			code: InstallErrUnverified,
-			msg:  fmt.Sprintf("%s (%s) 未提供官方 SHA-256 校验值，需确认后继续安装（来源：%s）", profile.DisplayName, entry.Version, archiveURL),
+			msg:  i18n.T(loc, "harness.install_unverified_sha", map[string]string{"name": profile.DisplayName, "version": entry.Version, "url": archiveURL}),
 		}
 	}
 
@@ -701,14 +705,14 @@ func (i *ACPManagedInstaller) installBinary(
 		Stage:           corev1.HarnessInstallStage_HARNESS_INSTALL_STAGE_VERIFYING,
 		ProgressPercent: 75,
 		TargetVersion:   entry.Version,
-		Message:         "正在校验安装包完整性",
+		Message:         i18n.T(loc, "harness.install_verifying", nil),
 	}); err != nil {
 		return nil, err
 	}
 	if expectedSHA != "" && !strings.EqualFold(gotSHA, expectedSHA) {
 		return nil, &installCodeError{
 			code: InstallErrChecksumMismatch,
-			msg:  fmt.Sprintf("SHA-256 校验不匹配（期望 %s，实际 %s）", expectedSHA, gotSHA),
+			msg:  i18n.T(loc, "harness.install_sha_mismatch", map[string]string{"expected": expectedSHA, "actual": gotSHA}),
 		}
 	}
 
@@ -716,7 +720,7 @@ func (i *ACPManagedInstaller) installBinary(
 		Stage:           corev1.HarnessInstallStage_HARNESS_INSTALL_STAGE_EXTRACTING,
 		ProgressPercent: 85,
 		TargetVersion:   entry.Version,
-		Message:         "正在安全解压安装包",
+		Message:         i18n.T(loc, "harness.install_extracting", nil),
 	}); err != nil {
 		return nil, err
 	}
@@ -801,11 +805,12 @@ func (i *ACPManagedInstaller) installNPMPrefix(
 	if entry.Distribution.NPX == nil || strings.TrimSpace(entry.Distribution.NPX.Package) == "" {
 		return nil, &installCodeError{code: InstallErrUnsupportedOS, msg: fmt.Sprintf("%s has no npm package metadata", profile.DisplayName)}
 	}
+	loc := i18n.LocaleFromContext(ctx)
 	npmPath, err := findCommandWithFallback("npm")
 	if err != nil {
 		return nil, &installCodeError{
 			code: InstallErrMissingRuntime,
-			msg:  "未检测到系统 Node.js / npm 运行时，请先安装 Node.js 18+ 后重试",
+			msg:  i18n.T(loc, "harness.install_missing_npm", nil),
 		}
 	}
 
@@ -814,7 +819,7 @@ func (i *ACPManagedInstaller) installNPMPrefix(
 		Stage:           corev1.HarnessInstallStage_HARNESS_INSTALL_STAGE_INSTALLING_PACKAGES,
 		ProgressPercent: 35,
 		TargetVersion:   entry.Version,
-		Message:         fmt.Sprintf("正在独立目录安装 npm 依赖 %s", pkgSpec),
+		Message:         i18n.T(loc, "harness.install_npm_running", map[string]string{"pkg": pkgSpec}),
 	}); err != nil {
 		return nil, err
 	}
@@ -827,7 +832,7 @@ func (i *ACPManagedInstaller) installNPMPrefix(
 	if runErr != nil {
 		return nil, &installCodeError{
 			code: InstallErrPackageInstall,
-			msg:  fmt.Sprintf("npm install 失败: %v (%s)", runErr, truncateOutput(string(out), 400)),
+			msg:  i18n.T(loc, "harness.install_npm_failed", map[string]string{"error": runErr.Error(), "output": truncateOutput(string(out), 400)}),
 		}
 	}
 

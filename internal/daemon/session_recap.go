@@ -11,6 +11,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -177,11 +178,13 @@ type recapFlight struct {
 }
 
 type recapSource struct {
-	seq         uint64
-	turn        string
-	ready       chan struct{}
-	grant       recapGrant
-	bundleGrant *platformai.PostTurnGrant
+	seq          uint64
+	turn         string
+	ready        chan struct{}
+	grant        recapGrant
+	bundleGrant  *platformai.PostTurnGrant
+	outputLocale string
+	uiLocale     string
 }
 
 type recapGenerateResult struct {
@@ -332,10 +335,18 @@ func (s *recapScheduler) cancelPendingLocked(id string, discard bool) bool {
 
 // enqueue 由 Actor 在落库后调用。仅保留本进程实际投递的最近六个锚点，不持有消息正文。
 func (s *recapScheduler) enqueue(id, turn string, seq uint64) {
+	s.enqueueWithContext(s.ctx, id, turn, seq)
+}
+
+// enqueueWithContext 在投递后台防抖整理任务时捕获并固化入站/当前有效输出 locale，
+// 防止脱离 RPC 上下文并在防抖期后执行时丢失目标语言偏好（design/0080）。
+func (s *recapScheduler) enqueueWithContext(reqCtx context.Context, id, turn string, seq uint64) {
 	if s == nil || s.ctx.Err() != nil {
 		return
 	}
-	src := &recapSource{seq: seq, turn: turn, ready: make(chan struct{})}
+	reqLocale, hasReqLocale := cachedOrHeaderLocale(reqCtx)
+	uiLocale := i18n.LocaleFromContext(reqCtx)
+	src := &recapSource{seq: seq, turn: turn, ready: make(chan struct{}), uiLocale: uiLocale}
 	s.mu.Lock()
 	if s.states == nil {
 		s.states = make(map[string]*recapState)
@@ -369,7 +380,11 @@ func (s *recapScheduler) enqueue(id, turn string, seq uint64) {
 
 	go func() {
 		defer close(src.ready)
-		ctx, cancel := context.WithTimeout(s.ctx, recapPrepareTimeout)
+		baseCtx := s.ctx
+		if hasReqLocale {
+			baseCtx = i18n.WithLocale(baseCtx, reqLocale)
+		}
+		ctx, cancel := context.WithTimeout(baseCtx, recapPrepareTimeout)
 		defer cancel()
 		authorized := false
 		showRecapProgress := true
@@ -377,6 +392,7 @@ func (s *recapScheduler) enqueue(id, turn string, seq uint64) {
 			bGrant, err := s.prepareBundle(ctx, true)
 			if err == nil && bGrant != nil && ctx.Err() == nil {
 				src.bundleGrant = bGrant
+				src.outputLocale = bGrant.OutputLocale()
 				authorized = true
 				m := bGrant.Mask()
 				showRecapProgress = m.Recap || m.NextActions
@@ -385,8 +401,14 @@ func (s *recapScheduler) enqueue(id, turn string, seq uint64) {
 			grant, err := s.prepare(ctx)
 			if err == nil && grant != nil && ctx.Err() == nil {
 				src.grant = grant
+				if lp, ok := grant.(interface{ OutputLocale() string }); ok {
+					src.outputLocale = lp.OutputLocale()
+				}
 				authorized = true
 			}
+		}
+		if src.outputLocale == "" && hasReqLocale {
+			src.outputLocale = reqLocale
 		}
 		if !authorized || !showRecapProgress {
 			return
@@ -482,11 +504,15 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 			return recapGenerateResult{}
 		case <-src.ready:
 		}
+		checkCtx := ctx
+		if src.outputLocale != "" {
+			checkCtx = i18n.WithLocale(ctx, src.outputLocale)
+		}
 		valid := false
 		if src.bundleGrant != nil {
-			valid = src.bundleGrant.Valid(ctx)
+			valid = src.bundleGrant.Valid(checkCtx)
 		} else if src.grant != nil {
-			valid = src.grant.Valid(ctx)
+			valid = src.grant.Valid(checkCtx)
 		}
 		if !valid {
 			seqs = seqs[:0]
@@ -498,12 +524,19 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 	if len(seqs) == 0 {
 		return recapGenerateResult{disabled: true}
 	}
+	if latest.outputLocale != "" {
+		ctx = i18n.WithLocale(ctx, latest.outputLocale)
+	}
+	uiLocale := latest.uiLocale
+	if uiLocale == "" {
+		uiLocale = i18n.LocaleFromContext(ctx)
+	}
 	input, err := s.store.LoadSessionRecapInput(ctx, id, seqs)
 	if err != nil || input == nil || len(input.Turns) == 0 {
 		return recapGenerateResult{}
 	}
 	if latest.bundleGrant != nil {
-		return s.generateBundled(ctx, id, latest, input, dropped, epoch)
+		return s.generateBundled(ctx, uiLocale, id, latest, input, dropped, epoch)
 	}
 	if !s.setStatusIfEpoch(id, epoch, &corev1.SessionRecapStatus{
 		State:         corev1.SessionRecapState_SESSION_RECAP_STATE_GENERATING,
@@ -525,13 +558,13 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 		// 简短寒暄或尚无实质推进时模型可能合法返回两栏皆空；后台自动回顾优雅跳过而非弹出红色错误条。
 		slog.Info("session recap skipped empty output", "session_id", id, "trigger", "auto")
 		if s.recordSkip != nil {
-			s.recordSkip("auto", "empty_recap", "本轮对话暂无可提炼的进展要点")
+			s.recordSkip("auto", "empty_recap", recapText(uiLocale, "empty_recap_auto"))
 		}
 		s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
 		return recapGenerateResult{saved: true, recap: input.Previous, status: s.Status(id, input.Previous != nil)}
 	}
 	if err != nil || ctx.Err() != nil {
-		code, msg := classifyRecapError(err, ctx.Err())
+		code, msg := classifyRecapErrorForLocale(uiLocale, err, ctx.Err())
 		slog.Warn("session recap generation failed",
 			"session_id", id,
 			"trigger", "auto",
@@ -571,7 +604,7 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED,
 			UpdatedUnixMs: time.Now().UnixMilli(),
 			ErrorCode:     "storage_error",
-			ErrorMessage:  "保存对话回顾失败，请稍后重试",
+			ErrorMessage:  recapText(uiLocale, "storage_error"),
 		}
 		s.setStatusIfEpoch(id, epoch, failStatus)
 		return recapGenerateResult{recap: input.Previous, status: failStatus, err: saveErr}
@@ -583,6 +616,7 @@ func (s *recapScheduler) generate(id string, window []*recapSource, dropped, epo
 // generateBundled 在回合结束后通过单次合并请求按需执行对话回顾、下一步推荐与已有标签动态增删。
 func (s *recapScheduler) generateBundled(
 	ctx context.Context,
+	uiLocale string,
 	id string,
 	latest *recapSource,
 	input *contracts.SessionRecapInput,
@@ -613,7 +647,7 @@ func (s *recapScheduler) generateBundled(
 	if !effectiveMask.Any() {
 		// 例如仅开启了智能标签，但全局标签库为空或该会话已锁定禁止自动改标：零模型调用优雅跳过。
 		if requestedTagRun && tagSkipReason == "empty_tag_library" && s.recordSkip != nil {
-			s.recordSkip("auto", "empty_tag_library", "全局标签库为空，已跳过自动打标")
+			s.recordSkip("auto", "empty_tag_library", recapText(uiLocale, "empty_tag_library"))
 		}
 		s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
 		return recapGenerateResult{saved: true, recap: input.Previous, status: s.Status(id, input.Previous != nil)}
@@ -651,7 +685,7 @@ func (s *recapScheduler) generateBundled(
 		return recapGenerateResult{disabled: true}
 	}
 	if err != nil || ctx.Err() != nil {
-		code, msg := classifyRecapError(err, ctx.Err())
+		code, msg := classifyRecapErrorForLocale(uiLocale, err, ctx.Err())
 		slog.Warn("post-turn capability bundle failed",
 			"session_id", id,
 			"trigger", "auto",
@@ -688,7 +722,7 @@ func (s *recapScheduler) generateBundled(
 	if len(doneItems) == 0 && len(nextActions) == 0 && len(appliedTagChanges) == 0 {
 		slog.Info("post-turn bundle produced no updates", "session_id", id, "trigger", "auto")
 		if showRecapProgress && s.recordSkip != nil {
-			s.recordSkip("auto", "empty_recap", "本轮对话暂无可更新的整理内容")
+			s.recordSkip("auto", "empty_recap", recapText(uiLocale, "empty_bundle_auto"))
 		}
 		if showRecapProgress {
 			s.restoreNonGeneratingStatusIfEpoch(id, epoch, input.Previous)
@@ -721,7 +755,7 @@ func (s *recapScheduler) generateBundled(
 			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED,
 			UpdatedUnixMs: time.Now().UnixMilli(),
 			ErrorCode:     "storage_error",
-			ErrorMessage:  "保存对话回顾失败，请稍后重试",
+			ErrorMessage:  recapText(uiLocale, "storage_error"),
 		}
 		s.setStatusIfEpoch(id, epoch, failStatus)
 		return recapGenerateResult{recap: input.Previous, status: failStatus, err: saveErr}
@@ -905,6 +939,17 @@ func (s *recapScheduler) refresh(ctx context.Context, id string, refreshStore co
 		}
 	}
 
+	uiLocale := i18n.LocaleFromContext(ctx)
+	outputLocale := ""
+	if bundleGrant != nil {
+		outputLocale = bundleGrant.OutputLocale()
+	} else if lp, ok := legacyGrant.(interface{ OutputLocale() string }); ok {
+		outputLocale = lp.OutputLocale()
+	}
+	if outputLocale == "" {
+		outputLocale = uiLocale
+	}
+
 	for attempt := 0; attempt < 2; attempt++ {
 		s.mu.Lock()
 		if s.states == nil {
@@ -957,9 +1002,9 @@ func (s *recapScheduler) refresh(ctx context.Context, id string, refreshStore co
 				flightErr error
 			)
 			if bundleGrant != nil {
-				recap, stProto, flightErr = s.runManualRefreshBundled(id, bundleGrant, refreshStore, epoch)
+				recap, stProto, flightErr = s.runManualRefreshBundled(id, bundleGrant, refreshStore, epoch, outputLocale, uiLocale)
 			} else {
-				recap, stProto, flightErr = s.runManualRefresh(id, legacyGrant, refreshStore, epoch)
+				recap, stProto, flightErr = s.runManualRefresh(id, legacyGrant, refreshStore, epoch, outputLocale, uiLocale)
 			}
 			s.mu.Lock()
 			st.running = false
@@ -998,8 +1043,13 @@ func (s *recapScheduler) runManualRefreshBundled(
 	grant *platformai.PostTurnGrant,
 	refreshStore contracts.SessionRecapRefreshStore,
 	epoch uint64,
+	outputLocale, uiLocale string,
 ) (*corev1.SessionRecap, *corev1.SessionRecapStatus, error) {
-	runCtx, cancel := context.WithTimeout(s.ctx, s.generateTimeout())
+	baseCtx := s.ctx
+	if outputLocale != "" {
+		baseCtx = i18n.WithLocale(baseCtx, outputLocale)
+	}
+	runCtx, cancel := context.WithTimeout(baseCtx, s.generateTimeout())
 	defer cancel()
 
 	input, err := refreshStore.LoadLatestSessionRecapInput(runCtx, id, 6)
@@ -1008,7 +1058,7 @@ func (s *recapScheduler) runManualRefreshBundled(
 	}
 	if input == nil || len(input.Turns) == 0 {
 		if s.recordSkip != nil {
-			s.recordSkip("manual", "material_empty", "当前对话尚无已完成回合，无法生成回顾")
+			s.recordSkip("manual", "material_empty", recapText(uiLocale, "material_empty_manual"))
 		}
 		return nil, nil, status.Error(codes.FailedPrecondition, "session has no completed turns to recap")
 	}
@@ -1057,11 +1107,11 @@ func (s *recapScheduler) runManualRefreshBundled(
 		nextActions = bundleRes.NextActions
 	}
 	if err != nil || runCtx.Err() != nil || (len(doneItems) == 0 && len(nextActions) == 0) {
-		code, msg := classifyRecapError(err, runCtx.Err())
+		code, msg := classifyRecapErrorForLocale(uiLocale, err, runCtx.Err())
 		emptyOutput := err == nil && runCtx.Err() == nil
 		if emptyOutput {
 			code = "empty_recap"
-			msg = "当前对话内容较简短，暂未提炼出回顾要点，可在继续对话后重试"
+			msg = recapText(uiLocale, "empty_recap_manual")
 		}
 		slog.Warn("session recap manual refresh failed",
 			"session_id", id,
@@ -1104,7 +1154,7 @@ func (s *recapScheduler) runManualRefreshBundled(
 			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED,
 			UpdatedUnixMs: time.Now().UnixMilli(),
 			ErrorCode:     "storage_error",
-			ErrorMessage:  "保存对话回顾失败，请稍后重试",
+			ErrorMessage:  recapText(uiLocale, "storage_error"),
 		}
 		if !s.setStatusIfEpoch(id, epoch, failStatus) {
 			return nil, s.Status(id, false), nil
@@ -1128,8 +1178,13 @@ func (s *recapScheduler) runManualRefresh(
 	grant recapGrant,
 	refreshStore contracts.SessionRecapRefreshStore,
 	epoch uint64,
+	outputLocale, uiLocale string,
 ) (*corev1.SessionRecap, *corev1.SessionRecapStatus, error) {
-	runCtx, cancel := context.WithTimeout(s.ctx, s.generateTimeout())
+	baseCtx := s.ctx
+	if outputLocale != "" {
+		baseCtx = i18n.WithLocale(baseCtx, outputLocale)
+	}
+	runCtx, cancel := context.WithTimeout(baseCtx, s.generateTimeout())
 	defer cancel()
 
 	input, err := refreshStore.LoadLatestSessionRecapInput(runCtx, id, 6)
@@ -1138,7 +1193,7 @@ func (s *recapScheduler) runManualRefresh(
 	}
 	if input == nil || len(input.Turns) == 0 {
 		if s.recordSkip != nil {
-			s.recordSkip("manual", "material_empty", "当前对话尚无已完成回合，无法生成回顾")
+			s.recordSkip("manual", "material_empty", recapText(uiLocale, "material_empty_manual"))
 		}
 		return nil, nil, status.Error(codes.FailedPrecondition, "session has no completed turns to recap")
 	}
@@ -1169,11 +1224,11 @@ func (s *recapScheduler) runManualRefresh(
 		return nil, nil, status.Error(codes.FailedPrecondition, "session recap capability is disabled or model is not ready")
 	}
 	if err != nil || runCtx.Err() != nil || len(result.Done)+len(result.Next) == 0 {
-		code, msg := classifyRecapError(err, runCtx.Err())
+		code, msg := classifyRecapErrorForLocale(uiLocale, err, runCtx.Err())
 		emptyOutput := err == nil && runCtx.Err() == nil
 		if emptyOutput {
 			code = "empty_recap"
-			msg = "当前对话内容较简短，暂未提炼出回顾要点，可在继续对话后重试"
+			msg = recapText(uiLocale, "empty_recap_manual")
 		}
 		slog.Warn("session recap generation failed",
 			"session_id", id,
@@ -1209,7 +1264,7 @@ func (s *recapScheduler) runManualRefresh(
 			State:         corev1.SessionRecapState_SESSION_RECAP_STATE_FAILED,
 			UpdatedUnixMs: time.Now().UnixMilli(),
 			ErrorCode:     "storage_error",
-			ErrorMessage:  "保存对话回顾失败，请稍后重试",
+			ErrorMessage:  recapText(uiLocale, "storage_error"),
 		}
 		if !s.setStatusIfEpoch(id, epoch, failStatus) {
 			return nil, s.Status(id, false), nil
@@ -1277,29 +1332,40 @@ func cloneSessionRecap(recap *corev1.SessionRecap) *corev1.SessionRecap {
 	return proto.Clone(recap).(*corev1.SessionRecap)
 }
 
+func cachedOrHeaderLocale(ctx context.Context) (string, bool) {
+	if loc, ok := i18n.CachedLocaleFromContext(ctx); ok {
+		return loc, true
+	}
+	return i18n.HeaderLocaleFromContext(ctx)
+}
+
 func classifyRecapError(err, ctxErr error) (code, message string) {
+	return classifyRecapErrorForLocale(i18n.LocaleZhCN, err, ctxErr)
+}
+
+func classifyRecapErrorForLocale(locale string, err, ctxErr error) (code, message string) {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctxErr, context.DeadlineExceeded) {
-		return "timeout", "对话回顾生成超时，请稍后重试"
+		return "timeout", recapText(locale, "err_timeout")
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(ctxErr, context.Canceled) {
-		return "canceled", "对话回顾生成已取消"
+		return "canceled", recapText(locale, "err_canceled")
 	}
 	if errors.Is(err, contracts.ErrCapabilityDisabled) {
-		return "disabled", "自动回顾未开启或所选模型不可用"
+		return "disabled", recapText(locale, "err_disabled")
 	}
 	if err == nil {
-		return "invalid_output", "模型未返回有效回顾内容，请稍后重试"
+		return "invalid_output", recapText(locale, "err_empty_nil")
 	}
 	lower := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(lower, "401") || strings.Contains(lower, "403") || strings.Contains(lower, "unauthorized"):
-		return "auth_failed", "高阶能力模型鉴权失败，请检查密钥配置"
+		return "auth_failed", recapText(locale, "err_auth_failed")
 	case strings.Contains(lower, "429") || strings.Contains(lower, "rate limit"):
-		return "rate_limited", "模型服务商触发频率限制，请稍后重试"
+		return "rate_limited", recapText(locale, "err_rate_limited")
 	case strings.Contains(lower, "generation failed") || strings.Contains(lower, "invalid output"):
-		return "invalid_output", "模型返回格式不符合预期，请检查模型配置或稍后重试"
+		return "invalid_output", recapText(locale, "err_invalid_output")
 	default:
-		return "failed", "对话回顾生成失败，请稍后重试"
+		return "failed", recapText(locale, "err_failed")
 	}
 }
 

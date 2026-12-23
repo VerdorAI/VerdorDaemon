@@ -177,6 +177,7 @@ func (a *SessionActor) handleDeliverTurn(ctx context.Context, req *corev1.SendSe
 	if strings.TrimSpace(content.GetPrompt()) == "" && len(content.GetAttachments()) == 0 && len(content.GetMentions()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "delivery prompt or attachments are required")
 	}
+	a.recordClientLocale(ctx)
 
 	intent := cmd.GetIntent()
 	if intent == corev1.DeliveryIntent_DELIVERY_INTENT_UNSPECIFIED {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -124,25 +125,27 @@ func (r *Runner) prepareContextSummary(ctx context.Context, cat *modelcatalog.Ca
 		return nil, nil, contracts.ErrCapabilityDisabled
 	}
 	rev := r.revision()
-	target, level, err := r.resolveEnabledTargetWithThinking(ctx, FeatureContextSummary)
+	target, level, outputLocale, uiLocale, err := r.resolveEnabledTargetState(ctx, FeatureContextSummary)
 	if err != nil {
 		return nil, nil, contracts.ErrCapabilityDisabled
 	}
-	fp, err := r.targetFingerprint(target, level)
+	fp, err := r.targetFingerprint(target, level, outputLocale)
 	if err != nil || rev != r.revision() || ctx.Err() != nil {
 		return nil, nil, contracts.ErrCapabilityDisabled
 	}
 	modelsCfg, _ := r.cfgMgr.Models(ctx)
 	a := &Assistance{
-		runner:      r,
-		feature:     FeatureContextSummary,
-		revision:    rev,
-		fingerprint: fp,
+		runner:       r,
+		feature:      FeatureContextSummary,
+		outputLocale: outputLocale,
+		revision:     rev,
+		fingerprint:  fp,
 	}
-	return a, buildContextSummaryRecipient(modelsCfg, cat, target, fp, rev), nil
+	return a, buildContextSummaryRecipient(uiLocale, modelsCfg, cat, target, fp, rev), nil
 }
 
 func buildContextSummaryRecipient(
+	uiLocale string,
 	modelsCfg *contracts.ModelsConfig,
 	cat *modelcatalog.Catalog,
 	target *ResolvedModelTarget,
@@ -150,7 +153,7 @@ func buildContextSummaryRecipient(
 	rev uint64,
 ) *ContextSummaryRecipient {
 	providerLabel := utility.FirstNonBlank(target.Provider.DisplayName, target.ProviderID, "Bamboo")
-	accountAlias := summarizeAuthAccountAlias(target.Provider, target.Auth)
+	accountAlias := summarizeAuthAccountAliasForLocale(uiLocale, target.Provider, target.Auth)
 	displayLabel := fmt.Sprintf("%s · %s", providerLabel, accountAlias)
 
 	var ctxWindow, maxOut uint64
@@ -187,18 +190,5 @@ func buildContextSummaryRecipient(
 }
 
 func summarizeAuthAccountAlias(prov contracts.ModelProviderConfig, auth *contracts.ModelProviderAuthConfig) string {
-	if auth != nil {
-		switch strings.ToLower(strings.TrimSpace(auth.Type)) {
-		case "oauth":
-			return "已登录账号"
-		default:
-			if strings.TrimSpace(auth.Key) != "" {
-				return "API 密钥"
-			}
-		}
-	}
-	if prov.AuthOptional {
-		return "免鉴权本地服务"
-	}
-	return "默认配置"
+	return summarizeAuthAccountAliasForLocale(i18n.LocaleZhCN, prov, auth)
 }

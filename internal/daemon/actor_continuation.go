@@ -334,6 +334,7 @@ func (a *SessionActor) hasUnsettledDeliveriesInLoop(ctx context.Context) bool {
 }
 
 func (a *SessionActor) validateContinuationEligibilityInLoop(ctx context.Context, expectedSegmentID uint64) error {
+	locale := continuationLocaleFromContext(ctx)
 	if a.evicting {
 		return errActorEvicting
 	}
@@ -341,28 +342,28 @@ func (a *SessionActor) validateContinuationEligibilityInLoop(ctx context.Context
 		return status.Error(codes.FailedPrecondition, "session continuation state requires read-only reconciliation")
 	}
 	if a.session.ArchivedUnixMs != 0 {
-		return status.Error(codes.FailedPrecondition, "archived session cannot switch channels")
+		return archivedSessionReadOnlyError(ctx, "archived session cannot switch channels")
 	}
 	if a.subSessionDepth != 0 || a.parentSessionID != "" || a.currentControlMode() != corev1.SessionControlMode_SESSION_CONTROL_MODE_USER_STANDARD {
-		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_CONTROL_MODE_BLOCKED, "仅支持在顶层用户主导对话中切换渠道")
+		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_CONTROL_MODE_BLOCKED, continuationText(locale, "control_mode_blocked"))
 	}
 	if a.continuationOp != nil {
 		if a.continuationOp.reconcileRequired {
-			return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_RECONCILE_PENDING, "正在等待核对上一次切换投递状态，请先完成核对或结束核对")
+			return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_RECONCILE_PENDING, continuationText(locale, "reconcile_pending_wait"))
 		}
-		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SESSION_BUSY, "当前对话正在切换渠道，请稍候")
+		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SESSION_BUSY, continuationText(locale, "session_switching"))
 	}
 	if a.session.ActiveTurnID != "" || a.session.TurnStatus == corev1.TurnStatus_TURN_STATUS_RUNNING {
-		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SESSION_BUSY, "请等待当前回复完成后再切换渠道")
+		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SESSION_BUSY, continuationText(locale, "turn_running"))
 	}
 	if len(a.activeToolCalls) > 0 || a.pendingModeSwitch != nil || a.pendingWorkspaceSync != nil || a.hasPendingApprovalsInLoop() {
-		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SESSION_BUSY, "当前存在进行中的工具或待处理审批，请先完成后再切换渠道")
+		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SESSION_BUSY, continuationText(locale, "tools_or_approvals_pending"))
 	}
 	if a.hasUnsettledDeliveriesInLoop(ctx) {
-		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_QUEUE_NON_EMPTY, "请先清空待发送队列或等待队列完成后再切换渠道")
+		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_QUEUE_NON_EMPTY, continuationText(locale, "queue_non_empty"))
 	}
 	if expectedSegmentID > 0 && a.activeSegmentID > 0 && expectedSegmentID != a.activeSegmentID {
-		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_HISTORY_DRIFT, "对话或关联项目已更新，请重新核对后再发送。")
+		return continuationStatusError(codes.FailedPrecondition, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_HISTORY_DRIFT, continuationText(locale, "history_or_project_drift"))
 	}
 	return nil
 }
@@ -396,6 +397,7 @@ func (a *SessionActor) handleBeginContinuation(req continuationBeginReq) continu
 	}
 
 	// 1. 幂等校验：优先查数据库账本与在途状态。
+	locale := continuationLocaleFromContext(req.ctx)
 	if existing, err := cs.GetContinuationOperation(req.ctx, a.sessionID, req.operationID); err == nil && existing != nil {
 		if existing.RequestDigestSHA256 == req.requestDigestSHA256 {
 			return continuationBeginResp{
@@ -406,7 +408,7 @@ func (a *SessionActor) handleBeginContinuation(req continuationBeginReq) continu
 			}
 		}
 		return continuationBeginResp{
-			err: continuationStatusError(codes.AlreadyExists, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_IDEMPOTENCY_CONFLICT, "同一操作编号对应的接续参数不一致"),
+			err: continuationStatusError(codes.AlreadyExists, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_IDEMPOTENCY_CONFLICT, continuationText(locale, "idempotency_conflict")),
 		}
 	} else if err != nil && !errors.Is(err, contracts.ErrNotFound) {
 		return continuationBeginResp{err: mapDomainError(err)}
@@ -415,7 +417,7 @@ func (a *SessionActor) handleBeginContinuation(req continuationBeginReq) continu
 	if a.continuationOp != nil && a.continuationOp.operationID == req.operationID {
 		if a.continuationOp.requestDigestSHA256 != req.requestDigestSHA256 {
 			return continuationBeginResp{
-				err: continuationStatusError(codes.AlreadyExists, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_IDEMPOTENCY_CONFLICT, "同一操作编号对应的接续参数不一致"),
+				err: continuationStatusError(codes.AlreadyExists, corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_IDEMPOTENCY_CONFLICT, continuationText(locale, "idempotency_conflict")),
 			}
 		}
 		return continuationBeginResp{
@@ -738,6 +740,7 @@ func (a *SessionActor) handleCancelContinuationInLoop(req continuationCancelReq)
 			}
 		}
 		nowMs := time.Now().UnixMilli()
+		abandonedMsg := continuationText(continuationLocaleFromContext(req.ctx), "reconcile_abandoned")
 		// 仅将候选段置为 isolated 并释放发送权，绝不销毁未知远端句柄、不覆盖源段。
 		if err := cs.FailOrIsolateContinuationTx(
 			req.ctx,
@@ -746,7 +749,7 @@ func (a *SessionActor) handleCancelContinuationInLoop(req continuationCancelReq)
 			op.targetSegmentID,
 			corev1.ContinuationPhase_CONTINUATION_PHASE_CANCELLED,
 			corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_UNSPECIFIED,
-			"已结束核对并保留原渠道",
+			abandonedMsg,
 			nil,
 			nowMs,
 		); err != nil {
@@ -765,7 +768,7 @@ func (a *SessionActor) handleCancelContinuationInLoop(req continuationCancelReq)
 			Mode:            op.mode,
 			Phase:           corev1.ContinuationPhase_CONTINUATION_PHASE_CANCELLED,
 			TargetTurnId:    op.targetTurnID,
-			ErrorMessage:    "已结束核对并保留原渠道",
+			ErrorMessage:    abandonedMsg,
 			UpdatedUnixMs:   nowMs,
 		}
 		a.broadcastContinuationUpdated(opProto)

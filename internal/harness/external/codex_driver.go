@@ -17,6 +17,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -351,7 +352,7 @@ func (d *CodexDriver) WarmupAccount(
 		defaultEffort = strings.TrimSpace(nativeCfg.ModelReasoningEffort)
 	}
 	defaultMode := utility.FirstNonBlank(optionValue(opts, "mode"), configPermissionMode(cfg), "default")
-	configOpts := buildCodexConfigOptionsWithNative(models, nativeCfg, defaultModel, defaultEffort, defaultMode)
+	configOpts := buildCodexConfigOptionsWithNativeLocalized(models, nativeCfg, defaultModel, defaultEffort, defaultMode, i18n.LocaleFromContext(ctx))
 
 	return &contracts.WarmupResult{
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CODEX,

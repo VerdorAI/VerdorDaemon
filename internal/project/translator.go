@@ -713,17 +713,54 @@ func isPathEqualOrInside(candidateKey, ancestorKey string) bool {
 	return strings.HasPrefix(candidateKey, prefix)
 }
 
-// ensurePathDirExists 验证物理目录存在且为目录；不存在返回 ErrNotFound，非目录返回 ErrInvalidArgument。
+// safePathBasename 提取用于结构化错误元数据的安全目录/文件基名，绝不暴露宿主机绝对路径前缀。
+func safePathBasename(raw string) string {
+	cleaned := strings.TrimSpace(StripWindowsExtendedPrefix(raw))
+	if cleaned == "" {
+		return ""
+	}
+	base := strings.TrimSpace(filepath.Base(filepath.Clean(cleaned)))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return cleaned
+	}
+	return base
+}
+
+// ensurePathDirExists 验证物理目录存在、非直接符号链接且为真实目录：
+// 不存在返回 PROJECT_PATH_NOT_FOUND（ErrNotFound），直接符号链接返回 PROJECT_PATH_SYMLINK_FORBIDDEN（ErrInvalidArgument），
+// 非目录返回 PROJECT_PATH_NOT_DIRECTORY（ErrInvalidArgument）。
 func ensurePathDirExists(absPath string) error {
-	info, err := os.Stat(absPath)
+	targetName := safePathBasename(absPath)
+	meta := map[string]string{"target_name": targetName}
+
+	linfo, err := os.Lstat(absPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: directory %q does not exist", contracts.ErrNotFound, absPath)
+			return contracts.WrapCodedError(
+				contracts.ErrNotFound,
+				contracts.ReasonProjectPathNotFound,
+				err,
+				fmt.Sprintf("directory %q does not exist", targetName),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("origin_root_path", contracts.ReasonProjectPathNotFound, meta))
 		}
 		return fmt.Errorf("stat directory %q: %w", absPath, err)
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%w: path %q is not a directory", contracts.ErrInvalidArgument, absPath)
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonProjectPathSymlinkForbidden,
+			fmt.Sprintf("symbolic link %q cannot be registered directly", targetName),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("origin_root_path", contracts.ReasonProjectPathSymlinkForbidden, meta))
+	}
+	if !linfo.IsDir() {
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonProjectPathNotDirectory,
+			fmt.Sprintf("path %q is not a directory", targetName),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("origin_root_path", contracts.ReasonProjectPathNotDirectory, meta))
 	}
 	return nil
 }

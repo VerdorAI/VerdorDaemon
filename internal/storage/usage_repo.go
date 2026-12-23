@@ -10,6 +10,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 )
 
 // ==============================
@@ -206,7 +207,7 @@ LEFT JOIN projects p ON l.project_id != '' AND p.project_id = l.project_id`
 		mk := modelKey{providerID: providerID, modelID: strings.TrimSpace(modelID)}
 		mRow, ok := modelMap[mk]
 		if !ok {
-			dispName, iconKey := fallbackProviderDisplay(providerID)
+			dispName, iconKey := fallbackProviderDisplay(usageLocaleOrLegacyZh(ctx), providerID)
 			mRow = &corev1.ModelUsageRow{
 				ProviderId:          providerID,
 				ProviderDisplayName: dispName,
@@ -226,7 +227,7 @@ LEFT JOIN projects p ON l.project_id != '' AND p.project_id = l.project_id`
 		pid := strings.TrimSpace(projectID)
 		projAcc, ok := projectMap[pid]
 		if !ok {
-			dispName := resolveProjectDisplayName(pid, projectName)
+			dispName := resolveProjectDisplayName(usageLocaleOrLegacyZh(ctx), pid, projectName)
 			projAcc = &projectAcc{
 				row: &corev1.ProjectUsageRow{
 					ProjectId:   pid,
@@ -390,7 +391,7 @@ WHERE l.provider_id = ?`
 	defer func() { _ = rows.Close() }()
 
 	loc := fixedZoneFromOffsetMinutes(tzOffsetMinutes)
-	dispName, iconKey := fallbackProviderDisplay(normProvider)
+	dispName, iconKey := fallbackProviderDisplay(usageLocaleOrLegacyZh(ctx), normProvider)
 
 	rangeTotals := &contracts.UsageProviderRangeTotals{
 		ProviderID: normProvider,
@@ -490,7 +491,7 @@ WHERE l.provider_id = ?`
 				row: &corev1.TopUsageSessionRow{
 					SessionId:     sessionID,
 					Title:         sessionTitle,
-					ProjectName:   resolveProjectDisplayName(strings.TrimSpace(effectiveProjID), projectName),
+					ProjectName:   resolveProjectDisplayName(usageLocaleOrLegacyZh(ctx), strings.TrimSpace(effectiveProjID), projectName),
 					ModelId:       trimmedSessModel,
 					Usage:         &corev1.UsageMetrics{},
 					UpdatedUnixMs: sessionUpdatedMs,
@@ -900,8 +901,21 @@ func sortModelUsageRows(rows []*corev1.ModelUsageRow) {
 	})
 }
 
-func resolveProjectDisplayName(projectID, displayName string) string {
+func usageLocaleOrLegacyZh(ctx context.Context) string {
+	if loc, ok := i18n.CachedLocaleFromContext(ctx); ok {
+		return loc
+	}
+	if loc, ok := i18n.HeaderLocaleFromContext(ctx); ok {
+		return loc
+	}
+	return i18n.LocaleZhCN
+}
+
+func resolveProjectDisplayName(locale, projectID, displayName string) string {
 	if projectID == "" {
+		if label := i18n.T(locale, "session.free_chat", nil); label != "" {
+			return label
+		}
 		return freeChatProjectLabel
 	}
 	if trimmed := strings.TrimSpace(displayName); trimmed != "" {
@@ -910,7 +924,7 @@ func resolveProjectDisplayName(projectID, displayName string) string {
 	return projectID
 }
 
-func fallbackProviderDisplay(providerID string) (displayName, iconKey string) {
+func fallbackProviderDisplay(locale, providerID string) (displayName, iconKey string) {
 	switch contracts.NormalizeProviderID(providerID) {
 	case "claude-code":
 		return "Claude Code", "claude"
@@ -935,7 +949,7 @@ func fallbackProviderDisplay(providerID string) (displayName, iconKey string) {
 	case "custom:legacy-acp":
 		return "ACP", "acp"
 	case "":
-		return "未知助手", ""
+		return i18n.T(locale, "session.unknown_assistant", nil), ""
 	default:
 		norm := contracts.NormalizeProviderID(providerID)
 		return norm, norm

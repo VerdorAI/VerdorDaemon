@@ -17,6 +17,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"github.com/VerdorAI/VerdorDaemon/internal/workspace"
 	"google.golang.org/grpc/codes"
@@ -256,7 +257,7 @@ func TestSuggestCommitMessageBuiltinPriorityFilteringAndZeroGitWrites(t *testing
 }
 
 func TestSuggestCommitMessageUnstagedAndSensitiveOnly(t *testing.T) {
-	ctx := t.Context()
+	ctx := i18n.WithLocale(t.Context(), i18n.LocaleZhCN)
 	repoDir := initCommitTestRepo(t)
 	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"unstaged\" }\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -298,7 +299,7 @@ func TestSuggestCommitMessageUnstagedAndSensitiveOnly(t *testing.T) {
 }
 
 func TestSuggestCommitMessageFallbackAndRouting(t *testing.T) {
-	ctx := t.Context()
+	ctx := i18n.WithLocale(t.Context(), i18n.LocaleZhCN)
 	repoDir := initCommitTestRepo(t)
 	if err := os.WriteFile(filepath.Join(repoDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"v3\" }\n"), 0o600); err != nil {
 		t.Fatal(err)

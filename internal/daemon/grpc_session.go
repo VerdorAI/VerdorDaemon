@@ -9,6 +9,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -287,24 +288,34 @@ type platformActivityRecorder interface {
 // 当 session_id 为空时返回 [codes.InvalidArgument]；子会话、已归档会话、无可见问答或未启用 auto_title 时返回 [codes.FailedPrecondition]。
 func (p *DaemonCorePool) RegenerateSessionTitle(ctx context.Context, req *corev1.RegenerateSessionTitleRequest) (*corev1.RegenerateSessionTitleResponse, error) {
 	if req == nil || strings.TrimSpace(req.GetSessionId()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "session_id is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"session_id is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("session_id", contracts.ReasonInvalidArgument, nil)))
 	}
 	if p.store == nil {
 		return nil, status.Error(codes.FailedPrecondition, "store unavailable")
 	}
 	if p.titleSuggester == nil {
-		return nil, status.Error(codes.FailedPrecondition, "session title generator unavailable")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrCapabilityDisabled,
+			contracts.ReasonConfigCapabilityDisabled,
+			"session title generator unavailable",
+			nil,
+		))
 	}
 	sid := strings.TrimSpace(req.GetSessionId())
 	rec, err := p.store.GetSession(ctx, sid)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, mapSessionLookupError(ctx, sid, err)
 	}
 	if rec.ParentSessionID != "" || rec.SubSessionDepth != 0 {
 		return nil, status.Error(codes.FailedPrecondition, "subsession title regeneration is not supported")
 	}
 	if rec.ArchivedUnixMs != 0 {
-		return nil, status.Error(codes.FailedPrecondition, "archived session is read-only")
+		return nil, archivedSessionReadOnlyError(ctx, "archived session is read-only")
 	}
 	refreshStore, ok := p.store.(contracts.SessionRecapRefreshStore)
 	if !ok {
@@ -346,9 +357,15 @@ func (p *DaemonCorePool) RegenerateSessionTitle(ctx context.Context, req *corev1
 	}
 	if err != nil {
 		if errors.Is(err, contracts.ErrCapabilityDisabled) {
-			return nil, status.Error(codes.FailedPrecondition, "auto_title capability is disabled or model is not ready")
+			return nil, rpcerr.ToStatus(ctx, contracts.WrapCodedError(
+				contracts.ErrCapabilityDisabled,
+				contracts.ReasonConfigCapabilityDisabled,
+				err,
+				"auto_title capability is disabled or model is not ready",
+				nil,
+			))
 		}
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.RegenerateSessionTitleResponse{
 		SuggestedTitle: strings.TrimSpace(suggested),

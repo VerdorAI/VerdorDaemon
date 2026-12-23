@@ -36,10 +36,20 @@ func (m *Manager) AddWorkspaceToSession(ctx context.Context, in contracts.AddWor
 			return err
 		}
 		if rec.SubSessionDepth != 0 || rec.ParentSessionID != "" {
-			return contracts.ErrSubSessionPreset
+			return contracts.NewCodedError(
+				contracts.ErrSubSessionPreset,
+				contracts.ReasonSubSessionPresetForbidden,
+				"subsession cannot apply workspace presets directly",
+				nil,
+			)
 		}
 		if rec.ArchivedUnixMs != 0 {
-			return fmt.Errorf("%w: archived session is read-only", contracts.ErrPreconditionFailed)
+			return contracts.NewCodedError(
+				contracts.ErrPreconditionFailed,
+				contracts.ReasonSessionArchivedReadOnly,
+				"archived session is read-only",
+				nil,
+			)
 		}
 		if rec.ProjectID != in.ExpectedProjectID {
 			return fmt.Errorf("%w: session project changed", contracts.ErrPreconditionFailed)
@@ -78,7 +88,12 @@ func (m *Manager) appendPresetLocked(ctx context.Context, details *contracts.Pro
 	for _, id := range ids {
 		repo, err := m.store.GetRegisteredRepo(ctx, id)
 		if errors.Is(err, contracts.ErrNotFound) {
-			return nil, fmt.Errorf("%w: unregistered repo %q", contracts.ErrPreconditionFailed, id)
+			return nil, contracts.NewCodedError(
+				contracts.ErrPreconditionFailed,
+				contracts.ReasonProjectRepoNotFound,
+				fmt.Sprintf("unregistered repo %q", id),
+				map[string]string{"repo_name": id},
+			)
 		}
 		if err != nil {
 			return nil, err

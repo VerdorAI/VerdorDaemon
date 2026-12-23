@@ -15,6 +15,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
 
@@ -115,10 +116,11 @@ func (c *ACPAuthCoordinator) StartHarnessAuth(
 		return sendFail(AuthErrNotInstalled, err.Error(), "")
 	}
 
+	loc := i18n.LocaleFromContext(ctx)
 	if err := send(&corev1.StartHarnessAuthResponse{
 		ProviderId: pid,
 		Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_STARTING,
-		Message:    "正在启动认证握手",
+		Message:    i18n.T(loc, "harness.auth_starting", nil),
 	}); err != nil {
 		return err
 	}
@@ -126,7 +128,7 @@ func (c *ACPAuthCoordinator) StartHarnessAuth(
 	// 1. 启动临时 ACP 进程执行 initialize，采集真实 AuthMethods 与代理能力。
 	proc, conn, handler, initResp, err := c.startAuthACPProcess(ctx, pid, resolved, send)
 	if err != nil {
-		return sendFail(AuthErrAuthenticateError, fmt.Sprintf("初始化认证连接失败: %v", err), "")
+		return sendFail(AuthErrAuthenticateError, i18n.T(loc, "harness.auth_init_failed", map[string]string{"error": err.Error()}), "")
 	}
 	defer proc.close()
 
@@ -143,15 +145,15 @@ func (c *ACPAuthCoordinator) StartHarnessAuth(
 				ProviderId: pid,
 				Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_COMPLETED,
 				Completed:  true,
-				Message:    "当前代理已处于就绪状态",
+				Message:    i18n.T(loc, "harness.auth_ready", nil),
 			})
 		}
-		return sendFail(AuthErrNoAuthMethods, "该代理未声明可用的 ACP 登录方式，请参考其官方文档在系统终端中完成认证", "")
+		return sendFail(AuthErrNoAuthMethods, i18n.T(loc, "harness.auth_no_methods", nil), "")
 	}
 
 	selected, ok := selectAuthMethodForProvider(pid, methods, methodID)
 	if !ok {
-		return sendFail(AuthErrMethodNotFound, fmt.Sprintf("未找到认证方式 %q", methodID), "")
+		return sendFail(AuthErrMethodNotFound, i18n.T(loc, "harness.auth_method_not_found", map[string]string{"method": methodID}), "")
 	}
 
 	switch selected.Type {
@@ -174,13 +176,14 @@ func (c *ACPAuthCoordinator) LogoutHarness(ctx context.Context, rawProviderID st
 		return nil, fmt.Errorf("%w: provider_id is required", contracts.ErrInvalidArgument)
 	}
 
+	loc := i18n.LocaleFromContext(ctx)
 	resolved, drv, err := c.resolveAuthLaunchTarget(ctx, pid)
 	if err != nil {
 		c.invalidateProvider(pid)
 		return &corev1.LogoutHarnessResponse{
 			ProviderId: pid,
 			LoggedOut:  false,
-			Message:    fmt.Sprintf("助手尚未安装或未就绪：%v", err),
+			Message:    i18n.T(loc, "harness.auth_not_installed", map[string]string{"error": err.Error()}),
 		}, nil
 	}
 
@@ -190,7 +193,7 @@ func (c *ACPAuthCoordinator) LogoutHarness(ctx context.Context, rawProviderID st
 		return &corev1.LogoutHarnessResponse{
 			ProviderId: pid,
 			LoggedOut:  false,
-			Message:    fmt.Sprintf("连接代理执行注销失败：%v", err),
+			Message:    i18n.T(loc, "harness.auth_logout_connect_failed", map[string]string{"error": err.Error()}),
 		}, nil
 	}
 	defer proc.close()
@@ -201,7 +204,7 @@ func (c *ACPAuthCoordinator) LogoutHarness(ctx context.Context, rawProviderID st
 		return &corev1.LogoutHarnessResponse{
 			ProviderId: pid,
 			LoggedOut:  false,
-			Message:    "当前代理暂不支持标准协议注销，已清理幽篁本地会话缓存；如需切换账号请在对应终端或网页端退出后重新登录",
+			Message:    i18n.T(loc, "harness.auth_logout_unsupported", nil),
 		}, nil
 	}
 
@@ -209,7 +212,7 @@ func (c *ACPAuthCoordinator) LogoutHarness(ctx context.Context, rawProviderID st
 		return &corev1.LogoutHarnessResponse{
 			ProviderId: pid,
 			LoggedOut:  false,
-			Message:    fmt.Sprintf("代理注销失败：%v", err),
+			Message:    i18n.T(loc, "harness.auth_logout_failed", map[string]string{"error": err.Error()}),
 		}, nil
 	}
 	if drv != nil {
@@ -219,7 +222,7 @@ func (c *ACPAuthCoordinator) LogoutHarness(ctx context.Context, rawProviderID st
 	return &corev1.LogoutHarnessResponse{
 		ProviderId: pid,
 		LoggedOut:  true,
-		Message:    "已退出登录并清理本地缓存",
+		Message:    i18n.T(loc, "harness.auth_logout_done", nil),
 	}, nil
 }
 
@@ -252,6 +255,7 @@ func (c *ACPAuthCoordinator) runAgentAuthFlow(
 	canLogout bool,
 	send func(*corev1.StartHarnessAuthResponse) error,
 ) error {
+	loc := i18n.LocaleFromContext(ctx)
 	_ = handler
 	if _, err := conn.Authenticate(ctx, acp.AuthenticateRequest{
 		MethodId: acp.AuthMethodId(selected.ID),
@@ -261,7 +265,7 @@ func (c *ACPAuthCoordinator) runAgentAuthFlow(
 			Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_FAILED,
 			MethodType: "agent",
 			Completed:  false,
-			Message:    fmt.Sprintf("认证未完成: %v", err),
+			Message:    i18n.T(loc, "harness.auth_incomplete", map[string]string{"error": err.Error()}),
 			ErrorCode:  AuthErrAuthenticateError,
 		})
 	}
@@ -270,7 +274,7 @@ func (c *ACPAuthCoordinator) runAgentAuthFlow(
 		ProviderId: pid,
 		Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_VERIFYING,
 		MethodType: "agent",
-		Message:    "正在校验认证结果",
+		Message:    i18n.T(loc, "harness.auth_verifying", nil),
 	}); err != nil {
 		return err
 	}
@@ -281,7 +285,7 @@ func (c *ACPAuthCoordinator) runAgentAuthFlow(
 			Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_FAILED,
 			MethodType: "agent",
 			Completed:  false,
-			Message:    fmt.Sprintf("认证复核未通过: %v", err),
+			Message:    i18n.T(loc, "harness.auth_verify_failed", map[string]string{"error": err.Error()}),
 			ErrorCode:  AuthErrVerifyFailed,
 		})
 	}
@@ -295,7 +299,7 @@ func (c *ACPAuthCoordinator) runAgentAuthFlow(
 		Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_COMPLETED,
 		MethodType: "agent",
 		Completed:  true,
-		Message:    "登录已完成",
+		Message:    i18n.T(loc, "harness.auth_completed", nil),
 	})
 }
 
@@ -309,6 +313,7 @@ func (c *ACPAuthCoordinator) runTerminalAuthFlow(
 	canLogout bool,
 	send func(*corev1.StartHarnessAuthResponse) error,
 ) error {
+	loc := i18n.LocaleFromContext(ctx)
 	c.mu.Lock()
 	runner := c.authTerminal
 	c.mu.Unlock()
@@ -318,7 +323,7 @@ func (c *ACPAuthCoordinator) runTerminalAuthFlow(
 			Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_FAILED,
 			MethodType: "terminal",
 			Completed:  false,
-			Message:    "当前守护进程未启用交互认证终端运行器",
+			Message:    i18n.T(loc, "harness.auth_terminal_disabled", nil),
 			ErrorCode:  AuthErrTerminalMissing,
 		})
 	}

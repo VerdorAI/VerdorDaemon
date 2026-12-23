@@ -12,6 +12,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	bambooagent "github.com/bamboo-services/bamboo-agent/agent"
@@ -37,6 +38,7 @@ type BambooSession struct {
 	events chan contracts.CanonicalEvent
 
 	mu                sync.Mutex
+	locale            string
 	providerID        string
 	modelID           string
 	thoughtLevel      string
@@ -101,7 +103,7 @@ func (s *BambooSession) Events() <-chan contracts.CanonicalEvent {
 // ConfigOptions 返回当前会话实时动态配置项列表（模型、思考深度、执行权限模式）。
 func (s *BambooSession) ConfigOptions() []*corev1.SessionConfigOption {
 	s.mu.Lock()
-	prov, mdl, thought, perm := s.providerID, s.modelID, s.thoughtLevel, s.permMode
+	loc, prov, mdl, thought, perm := s.locale, s.providerID, s.modelID, s.thoughtLevel, s.permMode
 	s.mu.Unlock()
 
 	if s.cfgMgr == nil {
@@ -111,7 +113,7 @@ func (s *BambooSession) ConfigOptions() []*corev1.SessionConfigOption {
 	if err != nil {
 		return nil
 	}
-	return buildConfigOptionsFromSummary(summary, prov, mdl, thought, perm)
+	return buildConfigOptionsFromSummary(loc, summary, prov, mdl, thought, perm)
 }
 
 // SetConfigOption 热切当前 Bamboo 会话的模型、思考深度或执行权限模式，无需重启会话。
@@ -548,13 +550,21 @@ func (s *BambooSession) makePermissionHandler(turnID, permMode string) bambooage
 		s.pendingApprovals[approvalID] = ch
 		s.mu.Unlock()
 
+		s.mu.Lock()
+		loc := s.locale
+		s.mu.Unlock()
+		if cached, ok := i18n.CachedLocaleFromContext(ctx); ok {
+			loc = cached
+		} else if hdr, ok := i18n.HeaderLocaleFromContext(ctx); ok {
+			loc = hdr
+		}
 		s.emitEvent(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventApprovalRequested,
 			TurnID:          turnID,
 			ApprovalID:      approvalID,
 			ToolName:        toolName,
 			InputJSON:       string(input),
-			ApprovalReason:  fmt.Sprintf("Bamboo 请求调用工具 %s", toolName),
+			ApprovalReason:  i18n.T(loc, "approval.bamboo_tool", map[string]string{"tool": toolName}),
 			TimestampUnixMs: time.Now().UnixMilli(),
 		})
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"github.com/bamboo-services/bamboo-messages/bamboo"
 )
@@ -89,7 +90,7 @@ func setupCompactTestConfig(t *testing.T, contextSummaryEnabled bool) *config.Ma
 }
 
 func TestBambooCompactRejectsShortHistoryAndActiveTurn(t *testing.T) {
-	ctx := context.Background()
+	ctx := i18n.WithLocale(context.Background(), i18n.LocaleZhCN)
 	mgr := setupCompactTestConfig(t, true)
 	client := &compactCaptureClient{}
 	sess := newBambooSession(
@@ -142,7 +143,7 @@ func TestBambooCompactRejectsShortHistoryAndActiveTurn(t *testing.T) {
 }
 
 func TestBambooCompactRequiresContextSummaryEnabled(t *testing.T) {
-	ctx := context.Background()
+	ctx := i18n.WithLocale(context.Background(), i18n.LocaleZhCN)
 	mgr := setupCompactTestConfig(t, false)
 	client := &compactCaptureClient{}
 	sess := newBambooSession(

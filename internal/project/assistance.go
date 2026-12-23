@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 )
 
@@ -42,7 +43,12 @@ func (m *Manager) SetRepoAssistance(ctx context.Context, runner *platformai.Runn
 // SuggestRepoName 只将已登记的展示元数据交给无工具模型生成候选展示名，返回候选名与读取时的版本，不直接写库（design/0053）。
 func (m *Manager) SuggestRepoName(ctx context.Context, id string) (string, uint64, error) {
 	if strings.TrimSpace(id) == "" {
-		return "", 0, contracts.ErrInvalidArgument
+		return "", 0, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"repo_id is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("repo_id", contracts.ReasonInvalidArgument, nil))
 	}
 	if m.assistance == nil {
 		return "", 0, errRepoAssistanceDisabled
@@ -55,11 +61,12 @@ func (m *Manager) SuggestRepoName(ctx context.Context, id string) (string, uint6
 	if err != nil || !job.Valid(ctx) {
 		return "", 0, errRepoAssistanceDisabled
 	}
+	outputLocale := resolveRepoOutputLocale(ctx, job)
 	name, err := job.SuggestProjectName(ctx, rec.DisplayName, rec.Tags, rec.Description)
 	if ctx.Err() != nil {
 		return "", 0, ctx.Err()
 	}
-	if err != nil || !validRepoText(name, 48) || !job.Valid(ctx) {
+	if err != nil || !validRepoText(name, platformai.ProjectNameRuneLimit(outputLocale)) || !job.Valid(ctx) {
 		return "", 0, fmt.Errorf("%w: name suggestion unavailable", contracts.ErrPreconditionFailed)
 	}
 	return strings.TrimSpace(name), rec.Revision, nil
@@ -73,7 +80,12 @@ func (m *Manager) SuggestRepoName(ctx context.Context, id string) (string, uint6
 func (m *Manager) SuggestRepoDescription(ctx context.Context, id string) (string, uint64, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return "", 0, contracts.ErrInvalidArgument
+		return "", 0, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"repo_id is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("repo_id", contracts.ReasonInvalidArgument, nil))
 	}
 	a := m.assistance
 	if a == nil {
@@ -87,6 +99,8 @@ func (m *Manager) SuggestRepoDescription(ctx context.Context, id string) (string
 	if err != nil || !job.Valid(ctx) {
 		return "", 0, errRepoAssistanceDisabled
 	}
+	uiLocale := i18n.LocaleFromContext(ctx)
+	outputLocale := resolveRepoOutputLocale(ctx, job)
 	readme := repoReadme(rec.OriginRootPath)
 	if readme == "" {
 		a.recordActivity(platformai.ActivityRecord{
@@ -94,9 +108,9 @@ func (m *Manager) SuggestRepoDescription(ctx context.Context, id string) (string
 			Status:    "skipped",
 			Trigger:   "manual",
 			ErrorCode: "material_empty",
-			Message:   "未找到可用于总结的 README 或项目说明",
+			Message:   repoMaterialEmptyActivityMessage(uiLocale),
 		})
-		return "", 0, fmt.Errorf("%w: 未找到可用于总结的 README 或项目说明，请手动填写", contracts.ErrPreconditionFailed)
+		return "", 0, fmt.Errorf("%w: %s", contracts.ErrPreconditionFailed, repoMaterialEmptyErrorMessage(uiLocale))
 	}
 	runCtx, cancel := context.WithTimeout(ctx, repoDescriptionTimeout)
 	defer cancel()
@@ -104,7 +118,7 @@ func (m *Manager) SuggestRepoDescription(ctx context.Context, id string) (string
 	if ctx.Err() != nil {
 		return "", 0, ctx.Err()
 	}
-	if err != nil || !validRepoText(text, 160) || !job.Valid(ctx) {
+	if err != nil || !validRepoText(text, platformai.ProjectDescriptionRuneLimit(outputLocale)) || !job.Valid(ctx) {
 		return "", 0, fmt.Errorf("%w: description suggestion unavailable", contracts.ErrPreconditionFailed)
 	}
 	return strings.TrimSpace(text), rec.Revision, nil
@@ -113,8 +127,29 @@ func (m *Manager) SuggestRepoDescription(ctx context.Context, id string) (string
 // ApplyRepoName 按用户确认版本应用可编辑展示名称，不再次调用模型（design/0053）。
 func (m *Manager) ApplyRepoName(ctx context.Context, id string, revision uint64, name string) (*contracts.RegisteredRepoRecord, error) {
 	id = strings.TrimSpace(id)
-	if id == "" || revision == 0 || revision > math.MaxInt64 || !validRepoText(name, 48) {
-		return nil, contracts.ErrInvalidArgument
+	if id == "" {
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"repo_id is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("repo_id", contracts.ReasonInvalidArgument, nil))
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonProjectDisplayNameRequired,
+			"display_name is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("display_name", contracts.ReasonProjectDisplayNameRequired, nil))
+	}
+	if revision == 0 || revision > math.MaxInt64 || !validRepoText(name, repoNameLimitForText(name)) {
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"invalid display_name or revision",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("display_name", contracts.ReasonInvalidArgument, nil))
 	}
 	store, ok := m.store.(contracts.RepoAssistanceStore)
 	if !ok || m.assistance == nil {
@@ -178,10 +213,70 @@ func validManualRepoText(text string, limit int) bool {
 }
 
 func validRepoDescription(text string) bool {
-	return strings.TrimSpace(text) == "" || validManualRepoText(text, 160)
+	return strings.TrimSpace(text) == "" || validManualRepoText(text, repoDescriptionLimitForText(text))
 }
 
-var errRepoAssistanceDisabled = fmt.Errorf("%w: project assistance unavailable", contracts.ErrPreconditionFailed)
+func containsHan(text string) bool {
+	for _, r := range text {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func repoNameLimitForText(text string) int {
+	if containsHan(text) {
+		return platformai.ProjectNameRuneLimit(i18n.LocaleZhCN)
+	}
+	return platformai.ProjectNameRuneLimit(i18n.LocaleEnUS)
+}
+
+func repoDescriptionLimitForText(text string) int {
+	if containsHan(text) {
+		return platformai.ProjectDescriptionRuneLimit(i18n.LocaleZhCN)
+	}
+	return platformai.ProjectDescriptionRuneLimit(i18n.LocaleEnUS)
+}
+
+func resolveRepoOutputLocale(ctx context.Context, job repoJob) string {
+	if job != nil {
+		if provider, ok := job.(interface{ OutputLocale() string }); ok {
+			if loc := strings.TrimSpace(provider.OutputLocale()); loc != "" {
+				return i18n.ResolveLocale(loc)
+			}
+		}
+	}
+	return i18n.LocaleFromContext(ctx)
+}
+
+func repoMaterialEmptyActivityMessage(locale string) string {
+	if i18n.ResolveLocale(locale) == i18n.LocaleZhCN {
+		return "未找到可用于总结的 README 或项目说明"
+	}
+	return "No README or project manifest found to summarize"
+}
+
+func repoMaterialEmptyErrorMessage(locale string) string {
+	if i18n.ResolveLocale(locale) == i18n.LocaleZhCN {
+		return "未找到可用于总结的 README 或项目说明，请手动填写"
+	}
+	return "No README or project manifest found to summarize; please enter a description manually"
+}
+
+var errRepoAssistanceDisabled = contracts.NewCodedError(
+	contracts.ErrPreconditionFailed,
+	contracts.ReasonConfigCapabilityDisabled,
+	"project assistance unavailable",
+	nil,
+)
+
+type repoDescriptionTask struct {
+	rec          contracts.RegisteredRepoRecord
+	job          repoJob
+	outputLocale string
+	uiLocale     string
+}
 
 func (m *Manager) startDescription(ctx context.Context, rec contracts.RegisteredRepoRecord) bool {
 	a := m.assistance
@@ -194,18 +289,28 @@ func (m *Manager) startDescription(ctx context.Context, rec contracts.Registered
 		return false
 	}
 	rec.Tags = append([]string(nil), rec.Tags...)
-	go func() {
-		run, cancel := context.WithTimeout(a.lifetime, repoDescriptionTimeout)
+	// 固化入站 RPC 的目标输出语言与界面语言，避免脱离 RPC 改从 a.lifetime 派生后丢失 x-verdor-locale（design/0080）。
+	task := repoDescriptionTask{
+		rec:          rec,
+		job:          job,
+		outputLocale: resolveRepoOutputLocale(ctx, job),
+		uiLocale:     i18n.LocaleFromContext(ctx),
+	}
+	go func(t repoDescriptionTask) {
+		bgCtx := i18n.WithLocale(a.lifetime, t.outputLocale)
+		run, cancel := context.WithTimeout(bgCtx, repoDescriptionTimeout)
 		defer cancel()
-		updated := m.generateDescription(run, a, store, job, rec)
+		updated := m.generateDescription(run, a, store, t)
 		if a.publish != nil {
-			a.publish(rec.RepoID, updated)
+			a.publish(t.rec.RepoID, updated)
 		}
-	}()
+	}(task)
 	return true
 }
 
-func (m *Manager) generateDescription(ctx context.Context, a *repoAssistance, store contracts.RepoAssistanceStore, job repoJob, rec contracts.RegisteredRepoRecord) bool {
+func (m *Manager) generateDescription(ctx context.Context, a *repoAssistance, store contracts.RepoAssistanceStore, task repoDescriptionTask) bool {
+	job := task.job
+	rec := task.rec
 	if !job.Valid(ctx) {
 		return false
 	}
@@ -216,7 +321,7 @@ func (m *Manager) generateDescription(ctx context.Context, a *repoAssistance, st
 			Status:    "skipped",
 			Trigger:   "auto",
 			ErrorCode: "material_empty",
-			Message:   "未找到可用于总结的 README 或项目说明",
+			Message:   repoMaterialEmptyActivityMessage(task.uiLocale),
 		})
 		return false
 	}
@@ -225,7 +330,7 @@ func (m *Manager) generateDescription(ctx context.Context, a *repoAssistance, st
 		return false
 	}
 	text, err := job.GenerateProjectDescription(ctx, rec.DisplayName, rec.Tags, readme)
-	if err != nil || !validRepoText(text, 160) || !job.Valid(ctx) {
+	if err != nil || !validRepoText(text, platformai.ProjectDescriptionRuneLimit(task.outputLocale)) || !job.Valid(ctx) {
 		return false
 	}
 	updated, err := store.FillRepoDescription(ctx, rec.RepoID, rec.Revision, strings.TrimSpace(text), m.now().UnixMilli())

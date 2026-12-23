@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode"
@@ -37,22 +38,42 @@ func (m *Manager) SaveWorkspacePreset(ctx context.Context, in contracts.SaveWork
 	}
 	id := strings.TrimSpace(in.WorkspaceID)
 	if (id == "") != (in.ExpectedRevision == 0) || (id == "" && in.WorkspaceID != "") {
-		return nil, fmt.Errorf("%w: workspace_id and expected_revision must be supplied together", contracts.ErrInvalidArgument)
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"workspace_id and expected_revision must be supplied together",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("workspace_id", contracts.ReasonInvalidArgument, nil))
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-		return nil, fmt.Errorf("%w: name must contain 1–64 Unicode characters without control characters", contracts.ErrInvalidArgument)
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"name must contain 1–64 Unicode characters without control characters",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("name", contracts.ReasonInvalidArgument, nil))
 	}
 	description := strings.TrimSpace(in.Description)
 	if !utf8.ValidString(description) || utf8.RuneCountInString(description) > 200 || strings.IndexFunc(description, unicode.IsControl) >= 0 {
-		return nil, fmt.Errorf("%w: description must contain at most 200 Unicode characters without control characters", contracts.ErrInvalidArgument)
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"description must contain at most 200 Unicode characters without control characters",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("description", contracts.ReasonInvalidArgument, nil))
 	}
 	ids := make([]string, len(in.RepoIDs))
 	seen := make(map[string]bool, len(ids))
 	for i, raw := range in.RepoIDs {
 		repoID := strings.TrimSpace(raw)
 		if repoID == "" || seen[repoID] {
-			return nil, fmt.Errorf("%w: empty or duplicate repo_ids[%d]: %q", contracts.ErrInvalidArgument, i, repoID)
+			return nil, contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonInvalidArgument,
+				fmt.Sprintf("empty or duplicate repo_ids[%d]: %q", i, repoID),
+				nil,
+			).WithViolations(contracts.NewFieldViolation("repo_ids", contracts.ReasonInvalidArgument, nil))
 		}
 		ids[i] = repoID
 		seen[repoID] = true
@@ -62,7 +83,7 @@ func (m *Manager) SaveWorkspacePreset(ctx context.Context, in contracts.SaveWork
 	if id == "" {
 		id = m.newID()
 	}
-	return store.SaveWorkspacePreset(ctx, contracts.WorkspacePresetRecord{
+	rec, err := store.SaveWorkspacePreset(ctx, contracts.WorkspacePresetRecord{
 		WorkspaceID:   id,
 		Name:          name,
 		Description:   description,
@@ -70,6 +91,30 @@ func (m *Manager) SaveWorkspacePreset(ctx context.Context, in contracts.SaveWork
 		RepoIDs:       ids,
 		UpdatedUnixMs: m.now().UnixMilli(),
 	}, in.ExpectedRevision)
+	if err != nil {
+		meta := map[string]string{"workspace_name": name}
+		switch {
+		case errors.Is(err, contracts.ErrWorkspacePresetNameTaken):
+			return nil, contracts.WrapCodedError(
+				contracts.ErrWorkspacePresetNameTaken,
+				contracts.ReasonPresetNameTaken,
+				err,
+				fmt.Sprintf("workspace preset name %q already exists", name),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("name", contracts.ReasonPresetNameTaken, meta))
+		case errors.Is(err, contracts.ErrWorkspacePresetConflict):
+			return nil, contracts.WrapCodedError(
+				contracts.ErrWorkspacePresetConflict,
+				contracts.ReasonPresetRevisionMismatch,
+				err,
+				fmt.Sprintf("workspace preset %q revision mismatch", name),
+				meta,
+			)
+		default:
+			return nil, err
+		}
+	}
+	return rec, nil
 }
 
 // DeleteWorkspacePreset 仅删除匹配版本；已不存在时返回 false。
@@ -80,11 +125,30 @@ func (m *Manager) DeleteWorkspacePreset(ctx context.Context, workspaceID string,
 	}
 	id := strings.TrimSpace(workspaceID)
 	if id == "" || expectedRevision == 0 {
-		return false, fmt.Errorf("%w: workspace_id and expected_revision are required", contracts.ErrInvalidArgument)
+		return false, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"workspace_id and expected_revision are required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("workspace_id", contracts.ReasonInvalidArgument, nil))
 	}
 	m.topoMu.Lock()
 	defer m.topoMu.Unlock()
-	return store.DeleteWorkspacePreset(ctx, id, expectedRevision)
+	deleted, err := store.DeleteWorkspacePreset(ctx, id, expectedRevision)
+	if err != nil && errors.Is(err, contracts.ErrWorkspacePresetConflict) {
+		wsName := id
+		if cur, gErr := store.GetWorkspacePreset(ctx, id); gErr == nil && cur != nil && strings.TrimSpace(cur.Name) != "" {
+			wsName = strings.TrimSpace(cur.Name)
+		}
+		return false, contracts.WrapCodedError(
+			contracts.ErrWorkspacePresetConflict,
+			contracts.ReasonPresetRevisionMismatch,
+			err,
+			fmt.Sprintf("workspace preset %q revision mismatch", wsName),
+			map[string]string{"workspace_name": wsName},
+		)
+	}
+	return deleted, err
 }
 
 // getWorkspacePresetLocked 由持有 topoMu 的批量加入路径调用，禁止静默采用更新后的成员。
@@ -95,14 +159,28 @@ func (m *Manager) getWorkspacePresetLocked(ctx context.Context, id string, expec
 	}
 	id = strings.TrimSpace(id)
 	if id == "" || expectedRevision == 0 {
-		return nil, fmt.Errorf("%w: workspace_id and expected_revision are required", contracts.ErrInvalidArgument)
+		return nil, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"workspace_id and expected_revision are required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("workspace_id", contracts.ReasonInvalidArgument, nil))
 	}
 	rec, err := store.GetWorkspacePreset(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if rec.Revision != expectedRevision {
-		return nil, contracts.ErrWorkspacePresetConflict
+		wsName := strings.TrimSpace(rec.Name)
+		if wsName == "" {
+			wsName = id
+		}
+		return nil, contracts.NewCodedError(
+			contracts.ErrWorkspacePresetConflict,
+			contracts.ReasonPresetRevisionMismatch,
+			fmt.Sprintf("workspace preset %q revision mismatch", wsName),
+			map[string]string{"workspace_name": wsName},
+		)
 	}
 	return rec, nil
 }

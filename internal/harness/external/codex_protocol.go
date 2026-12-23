@@ -13,6 +13,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -473,6 +474,18 @@ func buildCodexConfigOptionsWithNative(
 	currentEffort string,
 	currentMode string,
 ) []*corev1.SessionConfigOption {
+	return buildCodexConfigOptionsWithNativeLocalized(models, nativeCfg, currentModel, currentEffort, currentMode, i18n.LocaleZhCN)
+}
+
+func buildCodexConfigOptionsWithNativeLocalized(
+	models []codexModelItem,
+	nativeCfg *config.CodexNativeModelConfig,
+	currentModel string,
+	currentEffort string,
+	currentMode string,
+	locale string,
+) []*corev1.SessionConfigOption {
+	loc := i18n.ResolveLocale(locale)
 	var opts []*corev1.SessionConfigOption
 
 	currentModel = strings.TrimSpace(currentModel)
@@ -524,14 +537,14 @@ func buildCodexConfigOptionsWithNative(
 		if label == "" {
 			label = mid
 		}
-		group := "自定义配置"
-		desc := "配置文件自定义模型"
+		group := i18n.T(loc, "config_options.custom_config", nil)
+		desc := i18n.T(loc, "config_options.custom_config_model", nil)
 		if pn := strings.TrimSpace(cm.ProviderName); pn != "" {
-			group = "自定义 · " + pn
-			desc = "第三方配置 · " + pn
+			group = i18n.T(loc, "config_options.custom_provider_group", map[string]string{"provider": pn})
+			desc = i18n.T(loc, "config_options.third_party_provider_desc", map[string]string{"provider": pn})
 		} else if pid := strings.TrimSpace(cm.ProviderID); pid != "" {
-			group = "自定义 · " + pid
-			desc = "第三方配置 · " + pid
+			group = i18n.T(loc, "config_options.custom_provider_group", map[string]string{"provider": pid})
+			desc = i18n.T(loc, "config_options.third_party_provider_desc", map[string]string{"provider": pid})
 		}
 		customChoices = append(customChoices, &corev1.SessionConfigChoice{
 			Value:       mid,
@@ -584,7 +597,7 @@ func buildCodexConfigOptionsWithNative(
 			}
 			group := ""
 			if hasCustomChoices {
-				group = "OpenAI 内置"
+				group = i18n.T(loc, "config_options.openai_builtin", nil)
 			}
 			modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
 				Value:       val,
@@ -620,7 +633,7 @@ func buildCodexConfigOptionsWithNative(
 	if len(modelChoices) > 0 || currentModel != "" {
 		opts = append(opts, &corev1.SessionConfigOption{
 			Id:           "model",
-			Name:         "模型",
+			Name:         i18n.T(loc, "config_options.model", nil),
 			Category:     "model",
 			Kind:         "select",
 			CurrentValue: currentModel,
@@ -637,7 +650,7 @@ func buildCodexConfigOptionsWithNative(
 			}
 			effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
 				Value:       val,
-				Label:       claudeEffortDisplayLabel(strings.ToLower(val)),
+				Label:       claudeEffortDisplayLabelLocalized(strings.ToLower(val), loc),
 				Description: strings.TrimSpace(ef.Description),
 			})
 		}
@@ -646,7 +659,7 @@ func buildCodexConfigOptionsWithNative(
 		for _, val := range []string{"low", "medium", "high", "xhigh"} {
 			effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
 				Value: val,
-				Label: claudeEffortDisplayLabel(val),
+				Label: claudeEffortDisplayLabelLocalized(val, loc),
 			})
 		}
 	}
@@ -659,7 +672,7 @@ func buildCodexConfigOptionsWithNative(
 	}
 	opts = append(opts, &corev1.SessionConfigOption{
 		Id:           "thought_level",
-		Name:         "思考深度",
+		Name:         i18n.T(loc, "config_options.thought_level", nil),
 		Category:     "thought_level",
 		Kind:         "select",
 		CurrentValue: effVal,
@@ -669,15 +682,15 @@ func buildCodexConfigOptionsWithNative(
 	normMode, _, _, _ := mapVerdorModeToCodex(currentMode, nil)
 	opts = append(opts, &corev1.SessionConfigOption{
 		Id:           "mode",
-		Name:         "权限模式",
+		Name:         i18n.T(loc, "config_options.permission_mode", nil),
 		Category:     "mode",
 		Kind:         "select",
 		CurrentValue: normMode,
 		Choices: []*corev1.SessionConfigChoice{
-			{Value: "default", Label: "默认询问", Description: "工作区可写，敏感命令与越界操作需确认"},
-			{Value: "accept-edits", Label: "自动放行编辑", Description: "会话级自动批准编辑，高危命令仍需确认"},
-			{Value: "plan", Label: "只读规划", Description: "只读沙箱分析与规划，禁止修改本地文件"},
-			{Value: "yolo", Label: "完全自动放行", Description: "完全自动化模式，跳过审批与沙箱拦截"},
+			{Value: "default", Label: i18n.T(loc, "config_options.claude_mode_default", nil), Description: i18n.T(loc, "config_options.codex_mode_default_desc", nil)},
+			{Value: "accept-edits", Label: i18n.T(loc, "config_options.claude_mode_accept_edits", nil), Description: i18n.T(loc, "config_options.codex_mode_accept_edits_desc", nil)},
+			{Value: "plan", Label: i18n.T(loc, "config_options.claude_mode_plan", nil), Description: i18n.T(loc, "config_options.codex_mode_plan_desc", nil)},
+			{Value: "yolo", Label: i18n.T(loc, "config_options.claude_mode_yolo", nil), Description: i18n.T(loc, "config_options.codex_mode_yolo_desc", nil)},
 		},
 	})
 

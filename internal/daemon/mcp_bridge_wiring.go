@@ -10,6 +10,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -448,7 +449,7 @@ func (p *DaemonCorePool) AuthorizeBrowserTool(
 		return false, "browser tools are disabled in automation sessions", nil
 	}
 	if strings.TrimSpace(summary) == "" {
-		summary = fmt.Sprintf("执行内置浏览器受控操作 %s", toolName)
+		summary = i18n.T(i18n.LocaleFromContext(ctx), "approval.browser_action", map[string]string{"tool": toolName})
 	}
 
 	toolCallID := "tc_browser_" + uuid.NewString()

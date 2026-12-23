@@ -10,6 +10,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 	"github.com/bamboo-services/bamboo-messages/bamboo"
 )
@@ -112,9 +113,13 @@ func extractPromptText(messages []bamboo.BambooMessage) string {
 }
 
 func TestContinuationSummary_MultiChunk_Merge_UsageLedger_And_NoDraftLeak(t *testing.T) {
-	ctx := context.Background()
+	ctx := i18n.WithLocale(context.Background(), i18n.LocaleZhCN)
 	// 设置小上下文窗口（3200）以强制触发多轮分片 + 合并末轮核对调用。
-	_, runner, recipient := setupDaemonSummaryRunner(t, 3200)
+	_, runner, _ := setupDaemonSummaryRunner(t, 3200)
+	recipient, err := runner.InspectContextSummary(ctx)
+	if err != nil {
+		t.Fatalf("InspectContextSummary(zh-CN) failed: %v", err)
+	}
 
 	var seenPrompts []string
 	var seenToolChoices []string

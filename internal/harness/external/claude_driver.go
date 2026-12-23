@@ -18,6 +18,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -254,7 +255,7 @@ func (d *ClaudeCodeDriver) WarmupAccount(
 		defaultModel = configuredDefault
 	}
 	defaultMode := utility.FirstNonBlank(optionValue(opts, "mode"), configPermissionMode(cfg), initRes.CurrentPermissionMode)
-	configOpts := buildClaudeConfigOptionsWithConfigured(initRes, configuredModels, configuredDefault, defaultModel, optionValue(opts, "thought_level"), defaultMode)
+	configOpts := buildClaudeConfigOptionsWithConfiguredLocalized(initRes, configuredModels, configuredDefault, defaultModel, optionValue(opts, "thought_level"), defaultMode, i18n.LocaleFromContext(ctx))
 	return &contracts.WarmupResult{
 		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
 		ProviderID:    "claude-code",

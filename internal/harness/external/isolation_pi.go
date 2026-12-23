@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -522,9 +523,10 @@ func resolvePiAllowExtensions(homeDir, hostPiAgentDir, raw string) (resolved []s
 	}
 	seen := make(map[string]struct{}, len(items))
 
+	loc := i18n.LocaleZhCN
 	for _, entry := range items {
 		if strings.ContainsRune(entry, '\x00') || utility.HasParentSegment(entry) {
-			warnings = append(warnings, fmt.Sprintf("已跳过不安全的扩展白名单路径（禁止上级目录穿越）：%s", entry))
+			warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_traversal", map[string]string{"path": entry}))
 			continue
 		}
 
@@ -532,26 +534,26 @@ func resolvePiAllowExtensions(homeDir, hostPiAgentDir, raw string) (resolved []s
 		isRelativeToExtBase := false
 		if candidate == "~" || strings.HasPrefix(candidate, "~/") || strings.HasPrefix(candidate, "~\\") {
 			if strings.TrimSpace(homeDir) == "" {
-				warnings = append(warnings, fmt.Sprintf("无法解析用户主目录，已跳过扩展白名单条目：%s", entry))
+				warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_no_home", map[string]string{"path": entry}))
 				continue
 			}
 			if candidate == "~" {
-				warnings = append(warnings, fmt.Sprintf("扩展白名单路径不能指向主目录本身：%s", entry))
+				warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_home_self", map[string]string{"path": entry}))
 				continue
 			}
 			candidate = filepath.Join(homeDir, candidate[2:])
 		} else if strings.HasPrefix(candidate, "~") {
-			warnings = append(warnings, fmt.Sprintf("不支持跨用户波浪号扩展路径，已跳过：%s", entry))
+			warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_tilde_user", map[string]string{"path": entry}))
 			continue
 		} else if !filepath.IsAbs(candidate) {
 			if extBaseDir == "" {
-				warnings = append(warnings, fmt.Sprintf("无法解析宿主扩展目录，已跳过相对扩展路径：%s", entry))
+				warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_no_host_dir", map[string]string{"path": entry}))
 				continue
 			}
 			joined := filepath.Clean(filepath.Join(extBaseDir, candidate))
 			rel, relErr := filepath.Rel(extBaseDir, joined)
 			if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-				warnings = append(warnings, fmt.Sprintf("已跳过越界扩展白名单条目：%s", entry))
+				warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_out_of_bounds", map[string]string{"path": entry}))
 				continue
 			}
 			candidate = joined
@@ -560,32 +562,38 @@ func resolvePiAllowExtensions(homeDir, hostPiAgentDir, raw string) (resolved []s
 
 		absPath, absErr := filepath.Abs(filepath.Clean(candidate))
 		if absErr != nil {
-			warnings = append(warnings, fmt.Sprintf("扩展白名单路径无效（%s）：%v", entry, absErr))
+			warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_invalid", map[string]string{"path": entry, "error": absErr.Error()}))
 			continue
 		}
 		if cleanHome := filepath.Clean(strings.TrimSpace(homeDir)); cleanHome != "" && absPath == cleanHome {
-			warnings = append(warnings, fmt.Sprintf("扩展白名单路径不能指向主目录本身：%s", entry))
+			warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_home_self", map[string]string{"path": entry}))
 			continue
 		}
 		st, err := os.Stat(absPath)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("扩展白名单路径不存在或不可读（%s）：%v", entry, err))
+			warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_unreadable", map[string]string{"path": entry, "error": err.Error()}))
 			continue
 		}
 		if !st.Mode().IsRegular() && !st.IsDir() {
-			warnings = append(warnings, fmt.Sprintf("扩展白名单条目必须指向常规文件或目录：%s", entry))
+			warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_not_regular", map[string]string{"path": entry}))
 			continue
 		}
 		if isRelativeToExtBase {
 			realBase, baseErr := filepath.EvalSymlinks(extBaseDir)
 			realTarget, targetErr := filepath.EvalSymlinks(absPath)
 			if baseErr != nil || targetErr != nil {
-				warnings = append(warnings, fmt.Sprintf("扩展白名单符号链接解析失败（%s）：%v", entry, targetErr))
+				errText := ""
+				if baseErr != nil {
+					errText = baseErr.Error()
+				} else {
+					errText = targetErr.Error()
+				}
+				warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_symlink_err", map[string]string{"path": entry, "error": errText}))
 				continue
 			}
 			rel, relErr := filepath.Rel(realBase, realTarget)
 			if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-				warnings = append(warnings, fmt.Sprintf("已跳过指向宿主扩展目录之外的符号链接条目：%s", entry))
+				warnings = append(warnings, i18n.T(loc, "harness.pi_ext_skip_symlink_escape", map[string]string{"path": entry}))
 				continue
 			}
 		}

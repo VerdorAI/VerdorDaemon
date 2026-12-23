@@ -9,6 +9,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 )
 
@@ -80,6 +81,7 @@ func runContinuationSummaryCached(
 	emitFrame continuationSummaryFrameEmitter,
 	onUsage continuationSummaryUsageCallback,
 ) (*continuationSummaryCacheEntry, error) {
+	uiLocale := continuationLocaleFromContext(ctx)
 	if cache != nil && preview != nil && strings.TrimSpace(summaryReqID) != "" {
 		if cached, ok := cache.GetSummary(preview.PreviewID, summaryReqID); ok {
 			if emitFrame != nil {
@@ -87,7 +89,7 @@ func runContinuationSummaryCached(
 					SummaryRequestId:       summaryReqID,
 					CompletedChunks:        cached.TotalChunks,
 					TotalChunks:            cached.TotalChunks,
-					StageLabel:             "摘要已生成",
+					StageLabel:             continuationText(uiLocale, "summary_ready"),
 					Done:                   true,
 					FinalSummaryText:       cached.FinalSummaryText,
 					EstimatedSummaryTokens: cached.EstimatedSummaryTokens,
@@ -124,6 +126,7 @@ func runContinuationSummary(
 	emitFrame continuationSummaryFrameEmitter,
 	onUsage continuationSummaryUsageCallback,
 ) (*continuationSummaryCacheEntry, error) {
+	uiLocale := continuationLocaleFromContext(ctx)
 	fail := func(code corev1.ContinuationErrorCode, msg string) (*continuationSummaryCacheEntry, error) {
 		if emitFrame != nil {
 			_ = emitFrame(&corev1.ContinuationSummaryFrame{
@@ -137,42 +140,47 @@ func runContinuationSummary(
 	}
 
 	if preview == nil || preview.Snapshot == nil {
-		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_PREVIEW_EXPIRED, "预览已失效，请重新核对。")
+		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_PREVIEW_EXPIRED, continuationText(uiLocale, "preview_expired"))
 	}
 	if runner == nil {
-		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_UNCONFIGURED, "尚未设置摘要模型")
+		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_UNCONFIGURED, continuationText(uiLocale, "summary_unconfigured"))
 	}
 	if err := ctx.Err(); err != nil {
-		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, "已取消生成摘要。")
+		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, continuationText(uiLocale, "summary_cancelled"))
 	}
 
 	grant, recipient, err := runner.PrepareContextSummary(ctx)
 	if err != nil || grant == nil || recipient == nil {
 		if errors.Is(err, contracts.ErrCapabilityDisabled) {
 			if strings.TrimSpace(confirmedRecipientFP) != "" || strings.TrimSpace(preview.SummaryRecipientFingerprint) != "" {
-				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, "摘要模型设置已变更，请重新确认")
+				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, continuationText(uiLocale, "summary_drift"))
 			}
-			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_UNCONFIGURED, "尚未设置摘要模型")
+			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_UNCONFIGURED, continuationText(uiLocale, "summary_unconfigured"))
 		}
-		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, "摘要服务暂时不可用，请稍后重试。")
+		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, continuationText(uiLocale, "summary_unavailable"))
+	}
+
+	outputLocale := strings.TrimSpace(grant.OutputLocale())
+	if outputLocale == "" {
+		outputLocale = uiLocale
 	}
 
 	confirmedFP := strings.TrimSpace(confirmedRecipientFP)
 	if confirmedFP == "" || recipient.RecipientFingerprint != confirmedFP {
-		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, "摘要模型设置已变更，请重新确认")
+		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, continuationText(uiLocale, "summary_drift"))
 	}
 	if preview.SummaryRecipientFingerprint != "" && recipient.RecipientFingerprint != preview.SummaryRecipientFingerprint {
-		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, "摘要模型设置已变更，请重新确认")
+		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, continuationText(uiLocale, "summary_drift"))
 	}
 
 	if len(preview.Snapshot.Turns) == 0 {
-		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, "当前没有可供总结的对话内容。")
+		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, continuationText(uiLocale, "summary_no_content"))
 	}
 
 	chunkBudget := computeSummaryChunkBudget(recipient)
-	chunks := buildSummaryChunks(preview.Snapshot.Turns, chunkBudget)
+	chunks := buildSummaryChunksWithLocale(outputLocale, preview.Snapshot.Turns, chunkBudget)
 	if len(chunks) == 0 {
-		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, "当前没有可供总结的对话内容。")
+		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, continuationText(uiLocale, "summary_no_content"))
 	}
 
 	totalSteps := uint32(len(chunks))
@@ -212,14 +220,14 @@ func runContinuationSummary(
 	if len(chunks) == 1 {
 		chunk := chunks[0]
 		if !grant.Valid(ctx) {
-			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, "摘要模型设置已变更，请重新确认")
+			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, continuationText(uiLocale, "summary_drift"))
 		}
 		if emitFrame != nil {
 			if err := emitFrame(&corev1.ContinuationSummaryFrame{
 				SummaryRequestId: summaryReqID,
 				CompletedChunks:  0,
 				TotalChunks:      totalSteps,
-				StageLabel:       formatSummaryChunkStageLabel(chunk),
+				StageLabel:       formatSummaryChunkStageLabelForLocale(uiLocale, chunk),
 			}); err != nil {
 				return nil, err
 			}
@@ -227,15 +235,15 @@ func runContinuationSummary(
 
 		res, callErr := grant.SummarizeContinuationChunk(
 			ctx,
-			continuationSummarySingleSystemPrompt,
+			continuationSummarySingleSystemPromptForLocale(outputLocale),
 			chunk.Text,
 			summaryFinalOutputTokens,
 		)
 		if callErr != nil {
 			if errors.Is(callErr, contracts.ErrCapabilityDisabled) || !grant.Valid(ctx) {
-				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, "摘要模型设置已变更，请重新确认")
+				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, continuationText(uiLocale, "summary_drift"))
 			}
-			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, "摘要生成失败，请重试或改用全文接续。")
+			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, continuationText(uiLocale, "summary_failed"))
 		}
 		totalInputTokens += res.InputTokens
 		totalOutputTokens += res.OutputTokens
@@ -244,17 +252,17 @@ func runContinuationSummary(
 		stageSummaries := make([]string, 0, len(chunks))
 		for idx, chunk := range chunks {
 			if err := ctx.Err(); err != nil {
-				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, "已取消生成摘要。")
+				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, continuationText(uiLocale, "summary_cancelled"))
 			}
 			if !grant.Valid(ctx) {
-				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, "摘要模型设置已变更，请重新确认")
+				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, continuationText(uiLocale, "summary_drift"))
 			}
 			if emitFrame != nil {
 				if err := emitFrame(&corev1.ContinuationSummaryFrame{
 					SummaryRequestId: summaryReqID,
 					CompletedChunks:  uint32(idx),
 					TotalChunks:      totalSteps,
-					StageLabel:       formatSummaryChunkStageLabel(chunk),
+					StageLabel:       formatSummaryChunkStageLabelForLocale(uiLocale, chunk),
 				}); err != nil {
 					return nil, err
 				}
@@ -262,26 +270,26 @@ func runContinuationSummary(
 
 			res, callErr := grant.SummarizeContinuationChunk(
 				ctx,
-				continuationSummaryChunkSystemPrompt,
+				continuationSummaryChunkSystemPromptForLocale(outputLocale),
 				chunk.Text,
 				summaryChunkOutputTokens,
 			)
 			if callErr != nil {
 				if errors.Is(callErr, contracts.ErrCapabilityDisabled) || !grant.Valid(ctx) {
-					return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, "摘要模型设置已变更，请重新确认")
+					return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, continuationText(uiLocale, "summary_drift"))
 				}
-				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, "摘要生成失败，请重试或改用全文接续。")
+				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, continuationText(uiLocale, "summary_failed"))
 			}
 			totalInputTokens += res.InputTokens
 			totalOutputTokens += res.OutputTokens
-			stageSummaries = append(stageSummaries, fmt.Sprintf("【阶段 %d（%s）】\n%s", idx+1, formatChunkRangeTitle(chunk), strings.TrimSpace(res.Text)))
+			stageSummaries = append(stageSummaries, fmt.Sprintf("%s\n%s", continuationStageSummaryHeading(outputLocale, idx+1, formatChunkRangeTitleForLocale(outputLocale, chunk)), strings.TrimSpace(res.Text)))
 
 			if emitFrame != nil {
 				if err := emitFrame(&corev1.ContinuationSummaryFrame{
 					SummaryRequestId: summaryReqID,
 					CompletedChunks:  uint32(idx + 1),
 					TotalChunks:      totalSteps,
-					StageLabel:       formatSummaryChunkStageLabel(chunk),
+					StageLabel:       formatSummaryChunkStageLabelForLocale(uiLocale, chunk),
 				}); err != nil {
 					return nil, err
 				}
@@ -290,35 +298,35 @@ func runContinuationSummary(
 
 		// 合并阶段摘要并对照最新一轮核对事实。
 		if err := ctx.Err(); err != nil {
-			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, "已取消生成摘要。")
+			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, continuationText(uiLocale, "summary_cancelled"))
 		}
 		if !grant.Valid(ctx) {
-			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, "摘要模型设置已变更，请重新确认")
+			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, continuationText(uiLocale, "summary_drift"))
 		}
 		if emitFrame != nil {
 			if err := emitFrame(&corev1.ContinuationSummaryFrame{
 				SummaryRequestId: summaryReqID,
 				CompletedChunks:  uint32(len(chunks)),
 				TotalChunks:      totalSteps,
-				StageLabel:       "正在合并摘要并核对最新轮次…",
+				StageLabel:       continuationText(uiLocale, "summary_merging"),
 			}); err != nil {
 				return nil, err
 			}
 		}
 
 		lastTurn := preview.Snapshot.Turns[len(preview.Snapshot.Turns)-1]
-		mergeInput := buildSummaryMergeInput(stageSummaries, lastTurn, chunkBudget)
+		mergeInput := buildSummaryMergeInputWithLocale(outputLocale, stageSummaries, lastTurn, chunkBudget)
 		res, callErr := grant.SummarizeContinuationChunk(
 			ctx,
-			continuationSummaryMergeSystemPrompt,
+			continuationSummaryMergeSystemPromptForLocale(outputLocale),
 			mergeInput,
 			summaryFinalOutputTokens,
 		)
 		if callErr != nil {
 			if errors.Is(callErr, contracts.ErrCapabilityDisabled) || !grant.Valid(ctx) {
-				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, "摘要模型设置已变更，请重新确认")
+				return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, continuationText(uiLocale, "summary_drift"))
 			}
-			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, "摘要合并失败，请重试或改用全文接续。")
+			return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, continuationText(uiLocale, "summary_merge_failed"))
 		}
 		totalInputTokens += res.InputTokens
 		totalOutputTokens += res.OutputTokens
@@ -326,13 +334,14 @@ func runContinuationSummary(
 	}
 
 	if !grant.Valid(ctx) {
-		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, "摘要模型设置已变更，请重新确认")
+		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_DRIFT, continuationText(uiLocale, "summary_drift"))
 	}
 	if finalSummary == "" {
-		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, "摘要服务返回空内容，请重试。")
+		return fail(corev1.ContinuationErrorCode_CONTINUATION_ERROR_CODE_SUMMARY_FAILED, continuationText(uiLocale, "summary_empty"))
 	}
 
-	estSummaryTokens, fitsTarget := evaluateSummaryTargetBudget(
+	estSummaryTokens, fitsTarget := evaluateSummaryTargetBudgetWithLocale(
+		outputLocale,
 		finalSummary,
 		preview.Target,
 		preview.DraftCharCount,
@@ -344,7 +353,7 @@ func runContinuationSummary(
 			SummaryRequestId:       summaryReqID,
 			CompletedChunks:        totalSteps,
 			TotalChunks:            totalSteps,
-			StageLabel:             "摘要已生成",
+			StageLabel:             continuationText(uiLocale, "summary_ready"),
 			Done:                   true,
 			FinalSummaryText:       finalSummary,
 			EstimatedSummaryTokens: estSummaryTokens,
@@ -393,6 +402,10 @@ func computeSummaryChunkBudget(recipient *platformai.ContextSummaryRecipient) ui
 
 // buildSummaryChunks 优先按完整轮次分片；若单轮超过分片词元上限，则按内容块与段落切分并保留片段序号。
 func buildSummaryChunks(turns []PurifiedContinuationTurn, chunkTokenBudget uint64) []summaryChunk {
+	return buildSummaryChunksWithLocale(i18n.LocaleZhCN, turns, chunkTokenBudget)
+}
+
+func buildSummaryChunksWithLocale(locale string, turns []PurifiedContinuationTurn, chunkTokenBudget uint64) []summaryChunk {
 	if len(turns) == 0 {
 		return nil
 	}
@@ -425,7 +438,7 @@ func buildSummaryChunks(turns []PurifiedContinuationTurn, chunkTokenBudget uint6
 	}
 
 	for _, turn := range turns {
-		rendered := renderPurifiedTurn(turn)
+		rendered := renderPurifiedTurnWithLocale(locale, turn)
 		if strings.TrimSpace(rendered) == "" {
 			continue
 		}
@@ -445,10 +458,10 @@ func buildSummaryChunks(turns []PurifiedContinuationTurn, chunkTokenBudget uint6
 
 		// 单轮超预算：先刷出前面累积的完整轮次，再按内容块切分该轮并标记片段序号。
 		flush()
-		pieces := splitOversizedTurnIntoPieces(turn, chunkTokenBudget)
+		pieces := splitOversizedTurnIntoPiecesWithLocale(locale, turn, chunkTokenBudget)
 		totalPieces := len(pieces)
 		for pIdx, piece := range pieces {
-			header := fmt.Sprintf("### 第 %d 轮（片段 %d/%d）\n%s", turn.TurnNumber, pIdx+1, totalPieces, piece)
+			header := fmt.Sprintf("%s\n%s", continuationTurnPartHeading(locale, turn.TurnNumber, pIdx+1, totalPieces), piece)
 			chunks = append(chunks, summaryChunk{
 				Index:     len(chunks) + 1,
 				StartTurn: turn.TurnNumber,
@@ -464,6 +477,10 @@ func buildSummaryChunks(turns []PurifiedContinuationTurn, chunkTokenBudget uint6
 }
 
 func splitOversizedTurnIntoPieces(turn PurifiedContinuationTurn, budget uint64) []string {
+	return splitOversizedTurnIntoPiecesWithLocale(i18n.LocaleZhCN, turn, budget)
+}
+
+func splitOversizedTurnIntoPiecesWithLocale(locale string, turn PurifiedContinuationTurn, budget uint64) []string {
 	// 预留片段头开销。
 	pieceBudget := budget
 	if pieceBudget > 64 {
@@ -477,7 +494,7 @@ func splitOversizedTurnIntoPieces(turn PurifiedContinuationTurn, budget uint64) 
 		}
 		label := strings.TrimSpace(rec.GetAuthorLabel())
 		if label == "" {
-			label = "消息"
+			label = continuationText(locale, "author_message")
 		}
 		prefix := "[" + label + "]\n"
 		body := strings.TrimSpace(rec.GetPurifiedText())
@@ -506,12 +523,12 @@ func splitOversizedTurnIntoPieces(turn PurifiedContinuationTurn, budget uint64) 
 			}
 		}
 		if rec.GetInterrupted() {
-			atomicUnits = append(atomicUnits, "[本轮回答已中断]")
+			atomicUnits = append(atomicUnits, continuationInterruptedMarker(locale))
 		}
 	}
 
 	if len(atomicUnits) == 0 {
-		return []string{renderPurifiedTurn(turn)}
+		return []string{renderPurifiedTurnWithLocale(locale, turn)}
 	}
 
 	var (
@@ -557,37 +574,39 @@ func splitTextByTokenBudget(text string, budget uint64) []string {
 }
 
 func formatSummaryChunkStageLabel(chunk summaryChunk) string {
-	if chunk.PartTotal > 1 {
-		return fmt.Sprintf("正在总结第 %d 轮（第 %d/%d 段）…", chunk.StartTurn, chunk.PartIndex, chunk.PartTotal)
-	}
-	if chunk.StartTurn == chunk.EndTurn {
-		return fmt.Sprintf("正在总结第 %d 轮…", chunk.StartTurn)
-	}
-	return fmt.Sprintf("正在总结第 %d–%d 轮…", chunk.StartTurn, chunk.EndTurn)
+	return formatSummaryChunkStageLabelForLocale(i18n.LocaleZhCN, chunk)
 }
 
 func formatChunkRangeTitle(chunk summaryChunk) string {
-	if chunk.PartTotal > 1 {
-		return fmt.Sprintf("第 %d 轮 片段 %d/%d", chunk.StartTurn, chunk.PartIndex, chunk.PartTotal)
-	}
-	if chunk.StartTurn == chunk.EndTurn {
-		return fmt.Sprintf("第 %d 轮", chunk.StartTurn)
-	}
-	return fmt.Sprintf("第 %d–%d 轮", chunk.StartTurn, chunk.EndTurn)
+	return formatChunkRangeTitleForLocale(i18n.LocaleZhCN, chunk)
 }
 
 func buildSummaryMergeInput(stageSummaries []string, lastTurn PurifiedContinuationTurn, chunkBudget uint64) string {
+	return buildSummaryMergeInputWithLocale(i18n.LocaleZhCN, stageSummaries, lastTurn, chunkBudget)
+}
+
+func buildSummaryMergeInputWithLocale(locale string, stageSummaries []string, lastTurn PurifiedContinuationTurn, chunkBudget uint64) string {
 	var b strings.Builder
-	b.WriteString("以下是按时间顺序生成的各阶段摘要：\n\n")
-	b.WriteString(strings.Join(stageSummaries, "\n\n"))
-	b.WriteString("\n\n---\n以下是最新一轮的原始净化对话（用于核对最终诉求、结论与未完成项）：\n\n")
+	if isDaemonZh(locale) {
+		b.WriteString("以下是按时间顺序生成的各阶段摘要：\n\n")
+		b.WriteString(strings.Join(stageSummaries, "\n\n"))
+		b.WriteString("\n\n---\n以下是最新一轮的原始净化对话（用于核对最终诉求、结论与未完成项）：\n\n")
+	} else {
+		b.WriteString("Below are the chronological stage summaries:\n\n")
+		b.WriteString(strings.Join(stageSummaries, "\n\n"))
+		b.WriteString("\n\n---\nBelow is the purified transcript of the latest turn (use it to verify final requests, conclusions, and open items):\n\n")
+	}
 	halfBudget := max(minSummaryChunkTokenBudget, chunkBudget/2)
-	b.WriteString(renderLastTurnForMergeVerification(lastTurn, halfBudget))
+	b.WriteString(renderLastTurnForMergeVerificationWithLocale(locale, lastTurn, halfBudget))
 	return b.String()
 }
 
 func renderLastTurnForMergeVerification(turn PurifiedContinuationTurn, maxTokens uint64) string {
-	full := renderPurifiedTurn(turn)
+	return renderLastTurnForMergeVerificationWithLocale(i18n.LocaleZhCN, turn, maxTokens)
+}
+
+func renderLastTurnForMergeVerificationWithLocale(locale string, turn PurifiedContinuationTurn, maxTokens uint64) string {
+	full := renderPurifiedTurnWithLocale(locale, turn)
 	if estimateContinuationTokens(full) <= maxTokens || len(turn.Records) == 0 {
 		return full
 	}
@@ -595,14 +614,14 @@ func renderLastTurnForMergeVerification(turn PurifiedContinuationTurn, maxTokens
 	perRecRunes := max(64, maxRunes/len(turn.Records))
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "### 第 %d 轮", turn.TurnNumber)
+	b.WriteString(continuationTurnHeading(locale, turn.TurnNumber))
 	for _, rec := range turn.Records {
 		if rec == nil {
 			continue
 		}
 		label := strings.TrimSpace(rec.GetAuthorLabel())
 		if label == "" {
-			label = "消息"
+			label = continuationText(locale, "author_message")
 		}
 		fmt.Fprintf(&b, "\n[%s]\n", label)
 		txt := strings.TrimSpace(rec.GetPurifiedText())
@@ -613,8 +632,9 @@ func renderLastTurnForMergeVerification(turn PurifiedContinuationTurn, maxTokens
 			txt = strings.TrimSpace(string(runes[:headLen])) + "\n…\n" + strings.TrimSpace(string(runes[len(runes)-tailLen:]))
 		}
 		b.WriteString(txt)
-		if rec.GetInterrupted() && !strings.Contains(txt, "[本轮回答已中断]") {
-			b.WriteString("\n[本轮回答已中断]")
+		if rec.GetInterrupted() && !containsInterruptedMarker(txt) {
+			b.WriteByte('\n')
+			b.WriteString(continuationInterruptedMarker(locale))
 		}
 	}
 	return strings.TrimSpace(b.String())

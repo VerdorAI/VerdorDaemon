@@ -103,10 +103,10 @@ func (p *DaemonCorePool) UpdateSessionMetadata(ctx context.Context, req *corev1.
 	defer leave()
 	rec, err := p.store.GetSession(ctx, sessionID)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, mapSessionLookupError(ctx, sessionID, err)
 	}
 	if rec.ArchivedUnixMs != 0 {
-		return nil, status.Error(codes.FailedPrecondition, "archived session is read-only")
+		return nil, archivedSessionReadOnlyError(ctx, "archived session is read-only")
 	}
 
 	var basicUpd contracts.SessionBasicMetadataUpdate

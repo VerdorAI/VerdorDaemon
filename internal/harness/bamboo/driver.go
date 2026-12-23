@@ -9,6 +9,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/platformai"
 )
@@ -90,27 +91,28 @@ func (d *Driver) Probe(ctx context.Context, cfg *contracts.HarnessConfigEntry) *
 		Capabilities:    bambooCapabilities(),
 	}
 
+	loc := i18n.LocaleFromContext(ctx)
 	if cfg != nil && !cfg.Enabled {
 		info.Available = false
-		info.UnavailableReason = "已在设置中关闭 Bamboo 对话智能体"
+		info.UnavailableReason = i18n.T(loc, "bamboo.disabled", nil)
 		return info
 	}
 
 	if d.cfgMgr == nil {
 		info.Available = false
-		info.UnavailableReason = "配置管理器尚未就绪"
+		info.UnavailableReason = i18n.T(loc, "bamboo.config_not_ready", nil)
 		return info
 	}
 
 	readyProviders, err := collectReadyProviders(ctx, d.cfgMgr)
 	if err != nil {
 		info.Available = false
-		info.UnavailableReason = fmt.Sprintf("读取模型配置失败: %v", err)
+		info.UnavailableReason = i18n.T(loc, "bamboo.read_config_failed", map[string]string{"error": err.Error()})
 		return info
 	}
 	if len(readyProviders) == 0 {
 		info.Available = false
-		info.UnavailableReason = "尚未配置可用的模型服务商与密钥，请先在「设置 → 智能体与模型」中添加"
+		info.UnavailableReason = i18n.T(loc, "bamboo.no_provider_settings", nil)
 		return info
 	}
 
@@ -125,11 +127,12 @@ func (d *Driver) Warmup(
 	_ map[string]string,
 	deps harness.DriverDeps,
 ) (*contracts.WarmupResult, error) {
+	loc := i18n.LocaleFromContext(ctx)
 	if cfg != nil && !cfg.Enabled {
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_BAMBOO,
 			Ready:        false,
-			ErrorMessage: "已在设置中关闭 Bamboo 对话智能体",
+			ErrorMessage: i18n.T(loc, "bamboo.disabled", nil),
 		}, nil
 	}
 
@@ -138,7 +141,7 @@ func (d *Driver) Warmup(
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_BAMBOO,
 			Ready:        false,
-			ErrorMessage: "配置管理器尚未就绪",
+			ErrorMessage: i18n.T(loc, "bamboo.config_not_ready", nil),
 		}, nil
 	}
 
@@ -151,13 +154,13 @@ func (d *Driver) Warmup(
 		}, nil
 	}
 
-	opts := buildConfigOptionsFromSummary(summary, summary.GetDefaultProvider(), summary.GetDefaultModel(), "", defaultPermissionMode(cfg))
+	opts := buildConfigOptionsFromSummary(loc, summary, summary.GetDefaultProvider(), summary.GetDefaultModel(), "", defaultPermissionMode(cfg))
 	if len(opts) == 0 {
 		return &contracts.WarmupResult{
 			HarnessKind:  corev1.HarnessKind_HARNESS_KIND_BAMBOO,
 			Ready:        false,
 			AuthRequired: true,
-			ErrorMessage: "尚未配置可用的模型服务商与密钥，请先在设置中配置",
+			ErrorMessage: i18n.T(loc, "bamboo.no_provider_short", nil),
 		}, nil
 	}
 
@@ -231,6 +234,7 @@ func (d *Driver) Open(
 	)
 	sess.platformRunner = d.platformRunner
 	sess.modelCatalog = d.modelCatalog
+	sess.locale = i18n.LocaleFromContext(ctx)
 	if opts.Restoring || strings.TrimSpace(opts.HarnessOptions[HarnessOptionCompactionSummary]) != "" {
 		d.hydrateRestoredHistory(ctx, sess, opts)
 	}
@@ -366,6 +370,7 @@ func collectReadyProviders(ctx context.Context, mgr contracts.ConfigManager) ([]
 }
 
 func buildConfigOptionsFromSummary(
+	locale string,
 	summary *corev1.GetConfigSummaryResponse,
 	selectedProvider string,
 	selectedModel string,
@@ -423,10 +428,11 @@ func buildConfigOptionsFromSummary(
 
 	permVal := normalizePermMode(selectedPermMode)
 
+	loc := i18n.ResolveLocale(locale)
 	return []*corev1.SessionConfigOption{
 		{
 			Id:           "model",
-			Name:         "主模型",
+			Name:         i18n.T(loc, "config_options.main_model", nil),
 			Category:     "model",
 			Kind:         "select",
 			CurrentValue: curModelVal,
@@ -434,28 +440,28 @@ func buildConfigOptionsFromSummary(
 		},
 		{
 			Id:           "thought_level",
-			Name:         "思考深度",
+			Name:         i18n.T(loc, "config_options.thought_level", nil),
 			Category:     "thought_level",
 			Kind:         "select",
 			CurrentValue: thoughtVal,
 			Choices: []*corev1.SessionConfigChoice{
-				{Value: "off", Label: "关"},
-				{Value: "low", Label: "轻"},
-				{Value: "medium", Label: "均衡"},
-				{Value: "high", Label: "深度"},
+				{Value: "off", Label: i18n.T(loc, "config_options.bamboo_thought_off", nil)},
+				{Value: "low", Label: i18n.T(loc, "config_options.bamboo_thought_low", nil)},
+				{Value: "medium", Label: i18n.T(loc, "config_options.bamboo_thought_medium", nil)},
+				{Value: "high", Label: i18n.T(loc, "config_options.bamboo_thought_high", nil)},
 			},
 		},
 		{
 			Id:           "mode",
-			Name:         "执行权限模式",
+			Name:         i18n.T(loc, "config_options.exec_permission_mode", nil),
 			Category:     "mode",
 			Kind:         "select",
 			CurrentValue: permVal,
 			Choices: []*corev1.SessionConfigChoice{
-				{Value: "ask", Label: "仅询问"},
-				{Value: "plan", Label: "仅规划"},
-				{Value: "accept-edits", Label: "接受编辑"},
-				{Value: "yolo", Label: "全自动执行"},
+				{Value: "ask", Label: i18n.T(loc, "config_options.bamboo_mode_ask", nil)},
+				{Value: "plan", Label: i18n.T(loc, "config_options.bamboo_mode_plan", nil)},
+				{Value: "accept-edits", Label: i18n.T(loc, "config_options.bamboo_mode_accept_edits", nil)},
+				{Value: "yolo", Label: i18n.T(loc, "config_options.bamboo_mode_yolo", nil)},
 			},
 		},
 	}

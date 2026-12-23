@@ -456,8 +456,10 @@ func stripContinuationWrapperAndDelta(text string) (string, uint32) {
 
 func trimContinuationUserLeadIn(s string) string {
 	for _, lead := range []string{
-		"以下是用户本轮新指令，请基于上述背景继续作答：",
-		"以下是用户本轮新指令，请基于上述摘要继续作答：",
+		continuationLeadInTranscriptZh,
+		continuationLeadInSummaryZh,
+		continuationLeadInTranscriptEn,
+		continuationLeadInSummaryEn,
 	} {
 		if strings.HasPrefix(s, lead) {
 			return strings.TrimSpace(strings.TrimPrefix(s, lead))

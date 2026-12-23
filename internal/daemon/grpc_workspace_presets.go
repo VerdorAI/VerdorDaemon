@@ -6,6 +6,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -18,7 +19,7 @@ func (s *ProjectServer) ListWorkspacePresets(ctx context.Context, _ *corev1.List
 	}
 	presets, err := pm.ListWorkspacePresets(ctx)
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	out := &corev1.ListWorkspacePresetsResponse{}
 	for _, preset := range presets {
@@ -42,7 +43,7 @@ func (s *ProjectServer) SaveWorkspacePreset(ctx context.Context, req *corev1.Sav
 		RepoIDs:          req.GetRepoIds(),
 	})
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.SaveWorkspacePresetResponse{Preset: presetProto(preset)}, nil
 }
@@ -55,7 +56,7 @@ func (s *ProjectServer) DeleteWorkspacePreset(ctx context.Context, req *corev1.D
 	}
 	deleted, err := pm.DeleteWorkspacePreset(ctx, req.GetWorkspaceId(), req.GetExpectedRevision())
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return &corev1.DeleteWorkspacePresetResponse{Deleted: deleted}, nil
 }
@@ -86,7 +87,7 @@ func (s *ProjectServer) AddWorkspaceToSession(ctx context.Context, req *corev1.A
 		}
 	}
 	if err != nil {
-		return nil, mapDomainError(err)
+		return nil, rpcerr.ToStatus(ctx, err)
 	}
 	return out, nil
 }

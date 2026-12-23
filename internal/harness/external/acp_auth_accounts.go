@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -65,16 +67,17 @@ func (c *ACPAuthCoordinator) StartHarnessAccountAuth(
 		return sendFail(AuthErrInvalidProvider, "provider_id is required", "")
 	}
 
+	loc := i18n.LocaleFromContext(ctx)
 	// 解析目标账号运行时信息（若为非默认账号，必须已在 settings.json 注册且拥有受管隔离目录）。
 	var resolvedAcct *contracts.ResolvedHarnessAccount
 	if acctMgr, ok := c.cfg.(contracts.HarnessAccountConfigManager); ok && acctMgr != nil {
 		rt, rerr := acctMgr.ResolveHarnessAccountRuntime(ctx, pid, aid)
 		if rerr != nil {
-			return sendFail(AuthErrAuthenticateError, fmt.Sprintf("解析账号运行环境失败：%v", rerr), "")
+			return sendFail(AuthErrAuthenticateError, i18n.T(loc, "harness.auth_account_env_failed", map[string]string{"error": rerr.Error()}), "")
 		}
 		resolvedAcct = rt
 	} else if aid != contracts.DefaultHarnessAccountID {
-		return sendFail(AuthErrAuthenticateError, "当前配置管理器不支持独立多账号隔离", "")
+		return sendFail(AuthErrAuthenticateError, i18n.T(loc, "harness.auth_multi_account_unsupported", nil), "")
 	}
 
 	// 原生 CLI 交互认证路径：codex / claude-code 走隔离终端 PTY 执行官方登录子命令；
@@ -85,10 +88,10 @@ func (c *ACPAuthCoordinator) StartHarnessAccountAuth(
 	case "antigravity":
 		return c.runAntigravityAccountAuth(ctx, pid, aid, methodID, resolvedAcct, send, sendFail)
 	case "pi":
-		return sendFail(AuthErrNoAuthMethods, "Pi 直接读取本机模型与配置列表，不支持内置登录认证", "")
+		return sendFail(AuthErrNoAuthMethods, i18n.T(loc, "harness.auth_pi_unsupported", nil), "")
 	default:
 		if aid != contracts.DefaultHarnessAccountID {
-			return sendFail(AuthErrAuthenticateError, fmt.Sprintf("引擎 %q 暂不支持多账号独立登录", pid), "")
+			return sendFail(AuthErrAuthenticateError, i18n.T(loc, "harness.auth_engine_multi_unsupported", map[string]string{"provider": pid}), "")
 		}
 		return c.StartHarnessAuth(ctx, pid, methodID, send)
 	}
@@ -188,18 +191,19 @@ func (c *ACPAuthCoordinator) runAntigravityAccountAuth(
 		}
 	}
 
+	loc := i18n.LocaleFromContext(ctx)
 	if err := send(&corev1.StartHarnessAuthResponse{
 		ProviderId: pid,
 		AccountId:  aid,
 		Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_STARTING,
-		Message:    "正在启动账号认证握手",
+		Message:    i18n.T(loc, "harness.auth_account_starting", nil),
 	}); err != nil {
 		return err
 	}
 
 	proc, conn, handler, initResp, err := c.startAuthACPProcess(ctx, pid, resolved, send)
 	if err != nil {
-		return sendFail(AuthErrAuthenticateError, fmt.Sprintf("初始化认证连接失败: %v", err), "")
+		return sendFail(AuthErrAuthenticateError, i18n.T(loc, "harness.auth_init_failed", map[string]string{"error": err.Error()}), "")
 	}
 	defer proc.close()
 
@@ -214,18 +218,18 @@ func (c *ACPAuthCoordinator) runAntigravityAccountAuth(
 				AccountId:               aid,
 				Stage:                   corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_COMPLETED,
 				Completed:               true,
-				Message:                 "当前账号已处于就绪状态",
+				Message:                 i18n.T(loc, "harness.auth_account_ready", nil),
 				MaskedIdentity:          maskedID,
 				PlanLabel:               planLabel,
 				DuplicateOfAccountLabel: dupLabel,
 			})
 		}
-		return sendFail(AuthErrNoAuthMethods, "Antigravity 未声明可用的登录方式，请确认 agy 版本是否为最新", "")
+		return sendFail(AuthErrNoAuthMethods, i18n.T(loc, "harness.auth_antigravity_no_methods", nil), "")
 	}
 
 	selected, ok := selectAuthMethodForProvider(pid, methods, methodID)
 	if !ok {
-		return sendFail(AuthErrMethodNotFound, fmt.Sprintf("未找到认证方式 %q", methodID), "")
+		return sendFail(AuthErrMethodNotFound, i18n.T(loc, "harness.auth_method_not_found", map[string]string{"method": methodID}), "")
 	}
 
 	var completedFrame *corev1.StartHarnessAuthResponse
@@ -267,11 +271,12 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 	send func(*corev1.StartHarnessAuthResponse) error,
 	sendFail func(code, msg, mtype string) error,
 ) error {
+	loc := i18n.LocaleFromContext(ctx)
 	c.mu.Lock()
 	runner := c.authTerminal
 	c.mu.Unlock()
 	if runner == nil {
-		return sendFail(AuthErrTerminalMissing, "当前守护进程未启用交互认证终端运行器", "terminal")
+		return sendFail(AuthErrTerminalMissing, i18n.T(loc, "harness.auth_terminal_disabled", nil), "terminal")
 	}
 
 	var cfgEntry *contracts.HarnessConfigEntry
@@ -296,7 +301,7 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 	case "codex":
 		binPath, err = resolveCodexBinary(cfgEntry)
 		if err != nil {
-			return sendFail(AuthErrNotInstalled, fmt.Sprintf("OpenAI Codex 尚未安装：%v", err), "terminal")
+			return sendFail(AuthErrNotInstalled, i18n.T(loc, "harness.auth_codex_not_installed", map[string]string{"error": err.Error()}), "terminal")
 		}
 		cliArgs = []string{"login"}
 		if isManagedNonDefaultAccount(account) {
@@ -309,7 +314,7 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 	case "claude-code":
 		binPath, err = resolveClaudeBinary(cfgEntry)
 		if err != nil {
-			return sendFail(AuthErrNotInstalled, fmt.Sprintf("Claude Code 尚未安装：%v", err), "terminal")
+			return sendFail(AuthErrNotInstalled, i18n.T(loc, "harness.auth_claude_not_installed", map[string]string{"error": err.Error()}), "terminal")
 		}
 		cliArgs = []string{"auth", "login"}
 		if isManagedNonDefaultAccount(account) {
@@ -340,7 +345,7 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 		AccountId:  aid,
 		Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_STARTING,
 		MethodType: "terminal",
-		Message:    "正在启动隔离交互认证终端",
+		Message:    i18n.T(loc, "harness.auth_terminal_starting", nil),
 	}); err != nil {
 		return err
 	}
@@ -356,7 +361,7 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 		Rows:       30,
 	})
 	if err != nil {
-		return sendFail(AuthErrTerminalFailed, fmt.Sprintf("启动交互认证终端失败: %v", err), "terminal")
+		return sendFail(AuthErrTerminalFailed, i18n.T(loc, "harness.auth_terminal_start_failed", map[string]string{"error": err.Error()}), "terminal")
 	}
 
 	if err := send(&corev1.StartHarnessAuthResponse{
@@ -365,7 +370,7 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 		Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_TERMINAL_REQUIRED,
 		MethodType: "terminal",
 		PtyTaskId:  taskID,
-		Message:    "请在认证终端中完成登录操作",
+		Message:    i18n.T(loc, "harness.auth_terminal_prompt", nil),
 	}); err != nil {
 		return err
 	}
@@ -376,16 +381,16 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 		return ctx.Err()
 	case res, ok := <-doneCh:
 		if !ok {
-			return sendFail(AuthErrTerminalFailed, "认证终端意外关闭", "terminal")
+			return sendFail(AuthErrTerminalFailed, i18n.T(loc, "harness.auth_terminal_closed", nil), "terminal")
 		}
 		exitRes = res
 	}
 	if exitRes.Err != nil || exitRes.ExitCode != 0 {
-		detail := fmt.Sprintf("退出码 %d", exitRes.ExitCode)
+		detail := i18n.T(loc, "harness.auth_terminal_exit_code", map[string]string{"code": strconv.Itoa(exitRes.ExitCode)})
 		if exitRes.Err != nil {
 			detail = exitRes.Err.Error()
 		}
-		return sendFail(AuthErrTerminalFailed, fmt.Sprintf("终端登录未完成（%s）", detail), "terminal")
+		return sendFail(AuthErrTerminalFailed, i18n.T(loc, "harness.auth_terminal_incomplete", map[string]string{"detail": detail}), "terminal")
 	}
 
 	if err := send(&corev1.StartHarnessAuthResponse{
@@ -394,7 +399,7 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 		Stage:      corev1.HarnessAuthStage_HARNESS_AUTH_STAGE_VERIFYING,
 		MethodType: "terminal",
 		PtyTaskId:  taskID,
-		Message:    "正在核验账号凭据",
+		Message:    i18n.T(loc, "harness.auth_account_verifying", nil),
 	}); err != nil {
 		return err
 	}
@@ -408,7 +413,7 @@ func (c *ACPAuthCoordinator) runNativeCLIAccountAuth(
 		MethodType:              "terminal",
 		PtyTaskId:               taskID,
 		Completed:               true,
-		Message:                 "账号登录已完成",
+		Message:                 i18n.T(loc, "harness.auth_account_completed", nil),
 		MaskedIdentity:          maskedID,
 		PlanLabel:               planLabel,
 		DuplicateOfAccountLabel: dupLabel,

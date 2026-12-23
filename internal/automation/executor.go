@@ -11,6 +11,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -140,21 +141,22 @@ func (e *Executor) ExecuteFire(ctx context.Context, fire contracts.AutomationFir
 	if err != nil {
 		return err
 	}
+	loc := i18n.LocaleFromContext(ctx)
 	if sched == nil || sched.DeletedUnixMs > 0 {
-		e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateCancelled, "schedule_deleted", "自动化计划已删除")
+		e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateCancelled, "schedule_deleted", i18n.T(loc, "automation.schedule_deleted", nil))
 		return nil
 	}
 	if fire.Source != contracts.AutomationTriggerManual && !sched.Enabled {
-		e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateCancelled, "schedule_paused", "自动化计划已暂停")
+		e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateCancelled, "schedule_paused", i18n.T(loc, "automation.schedule_paused", nil))
 		return nil
 	}
 	if sched.Revision != fire.Revision {
-		e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateCancelled, "schedule_revision_changed", "自动化计划在执行前已被修改")
+		e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateCancelled, "schedule_revision_changed", i18n.T(loc, "automation.schedule_revision_changed", nil))
 		return nil
 	}
 
 	if e.host == nil {
-		e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "session_host_unavailable", "会话执行宿主不可用")
+		e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "session_host_unavailable", i18n.T(loc, "automation.session_host_unavailable", nil))
 		return nil
 	}
 
@@ -167,26 +169,26 @@ func (e *Executor) ExecuteFire(ctx context.Context, fire contracts.AutomationFir
 		probe, probeErr := e.host.ProbeSession(ctx, sched.TargetSessionID)
 		if probeErr != nil {
 			if isNotFoundError(probeErr) {
-				e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "target_session_not_found", "目标会话不存在或已被删除")
+				e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "target_session_not_found", i18n.T(loc, "automation.target_session_not_found", nil))
 				return nil
 			}
 			e.handleTransientOrTerminal(ctx, run, fire.AttemptNo, "probe_session_failed", probeErr)
 			return nil
 		}
 		if probe == nil || !probe.Exists {
-			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "target_session_not_found", "目标会话不存在或已被删除")
+			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "target_session_not_found", i18n.T(loc, "automation.target_session_not_found", nil))
 			return nil
 		}
 		if probe.Archived {
-			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "target_session_archived", "目标会话已归档，无法自动投递")
+			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "target_session_archived", i18n.T(loc, "automation.target_session_archived", nil))
 			return nil
 		}
 		if probe.IsSubSession {
-			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "target_session_subsession", "不支持向子会话自动投递")
+			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "target_session_subsession", i18n.T(loc, "automation.target_session_subsession", nil))
 			return nil
 		}
 		if probe.ReadOnly {
-			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "target_session_readonly", "目标会话当前处于只读核对状态")
+			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "target_session_readonly", i18n.T(loc, "automation.target_session_readonly", nil))
 			return nil
 		}
 		if e.authorizer != nil {
@@ -205,13 +207,13 @@ func (e *Executor) ExecuteFire(ctx context.Context, fire contracts.AutomationFir
 		}
 		// 首版冻结策略：目标会话忙碌即跳过（busy_policy="skip"），绝不打断或插队。
 		if probe.Busy {
-			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateSkipped, "session_busy", "目标会话正在进行中，本次已跳过")
+			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateSkipped, "session_busy", i18n.T(loc, "automation.session_busy", nil))
 			return nil
 		}
 		// 单轮模型覆盖检查：绝不静默篡改用户既有会话的默认模型。
 		if sched.ModelID != "" && (sched.ModelID != probe.ModelID || (sched.ModelProvider != "" && sched.ModelProvider != probe.ModelProvider)) {
 			if !probe.SupportsPerTurnModelOverride {
-				e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "model_override_unsupported", "目标会话所属引擎不支持无副作用单轮模型覆盖")
+				e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "model_override_unsupported", i18n.T(loc, "automation.model_override_unsupported", nil))
 				return nil
 			}
 			submitModelProvider = sched.ModelProvider
@@ -261,7 +263,7 @@ func (e *Executor) ExecuteFire(ctx context.Context, fire contracts.AutomationFir
 	// new_session 模式下：若尚未绑定会话，新建独立顶层会话并立刻先落盘 automation_run_sessions 关联表。
 	if sched.SessionMode != contracts.AutomationSessionModeExisting && targetSessionID == "" {
 		createReq := &corev1.CreateSessionRequest{
-			Title:         buildAutomationSessionTitle(sched.Title),
+			Title:         buildAutomationSessionTitle(loc, sched.Title),
 			ProjectId:     sched.ProjectID,
 			WorkspaceRoot: sched.WorkspaceRoot,
 			HarnessKind:   sched.HarnessKind,
@@ -277,7 +279,7 @@ func (e *Executor) ExecuteFire(ctx context.Context, fire contracts.AutomationFir
 			return nil
 		}
 		if created == nil || created.GetSession() == nil || strings.TrimSpace(created.GetSession().GetSessionId()) == "" {
-			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "create_session_empty", "创建自动化会话返回空标识")
+			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateFailed, "create_session_empty", i18n.T(loc, "automation.create_session_empty", nil))
 			return nil
 		}
 		targetSessionID = strings.TrimSpace(created.GetSession().GetSessionId())
@@ -302,7 +304,7 @@ func (e *Executor) ExecuteFire(ctx context.Context, fire contracts.AutomationFir
 	if submitErr != nil {
 		// 目标会话在并发窗口内恰好变成忙碌态时按 skip 处理。
 		if sched.SessionMode == contracts.AutomationSessionModeExisting && isSessionBusyError(submitErr) {
-			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateSkipped, "session_busy", "目标会话正在进行中，本次已跳过")
+			e.finishTerminal(ctx, run, fire.AttemptNo, contracts.AutomationRunStateSkipped, "session_busy", i18n.T(loc, "automation.session_busy", nil))
 			return nil
 		}
 		e.handleTransientOrTerminal(ctx, run, fire.AttemptNo, "submit_turn_failed", submitErr)
@@ -352,7 +354,7 @@ func (e *Executor) OnSessionTurnSettled(ctx context.Context, sessionID, turnID s
 	default:
 		reasonMsg := strings.TrimSpace(errMsg)
 		if reasonMsg == "" {
-			reasonMsg = "会话回合执行失败"
+			reasonMsg = i18n.T(i18n.LocaleFromContext(ctx), "automation.turn_failed", nil)
 		}
 		if run.AttemptNo <= run.MaxRetries && isRetryableFailureMessage(reasonMsg) {
 			backoff := e.computeRetryBackoff(run.AttemptNo, reasonMsg)
@@ -394,15 +396,16 @@ func (e *Executor) ReconcileInFlightRuns(ctx context.Context) error {
 			continue
 
 		case contracts.AutomationRunStateClaimed:
+			loc := i18n.LocaleFromContext(ctx)
 			if run.Source == contracts.AutomationTriggerTime && run.ScheduledUnixMs > 0 {
 				delay := now.Sub(time.UnixMilli(run.ScheduledUnixMs).UTC())
 				if delay > e.lateGrace {
-					_, _ = e.repo.MarkAutomationRunTerminal(ctx, run.RunID, run.AttemptNo, contracts.AutomationRunStateMissed, "daemon_restarted_late", "服务重启恢复时已超出迟到宽限窗口", nowMs)
+					_, _ = e.repo.MarkAutomationRunTerminal(ctx, run.RunID, run.AttemptNo, contracts.AutomationRunStateMissed, "daemon_restarted_late", i18n.T(loc, "automation.restarted_late", nil), nowMs)
 					e.publishRunChanged(ctx, run.ScheduleID, run.RunID, run.ScheduleRevision, contracts.AutomationRunStateMissed, "", run.SessionID)
 					continue
 				}
 			}
-			_ = e.repo.MarkAutomationRunRetryWait(ctx, run.RunID, run.AttemptNo, "rearmed_after_restart", "服务重启后重新入队执行", nowMs, nowMs)
+			_ = e.repo.MarkAutomationRunRetryWait(ctx, run.RunID, run.AttemptNo, "rearmed_after_restart", i18n.T(loc, "automation.rearmed_after_restart", nil), nowMs, nowMs)
 			e.publishRunChanged(ctx, run.ScheduleID, run.RunID, run.ScheduleRevision, contracts.AutomationRunStateRetryWait, "", run.SessionID)
 
 		case contracts.AutomationRunStateDispatching:
@@ -444,7 +447,7 @@ func (e *Executor) reconcileDispatchingRun(ctx context.Context, run contracts.Au
 			}
 		}
 	}
-	_ = e.repo.MarkAutomationRunUnknown(ctx, run.RunID, run.AttemptNo, "daemon_restarted_while_dispatching", "任务在提交途中服务重启，结果待人工确认", nowMs)
+	_ = e.repo.MarkAutomationRunUnknown(ctx, run.RunID, run.AttemptNo, "daemon_restarted_while_dispatching", i18n.T(i18n.LocaleFromContext(ctx), "automation.restarted_while_dispatching", nil), nowMs)
 	e.publishRunChanged(ctx, run.ScheduleID, run.RunID, run.ScheduleRevision, contracts.AutomationRunStateUnknown, "", run.SessionID)
 }
 
@@ -455,7 +458,7 @@ func (e *Executor) reconcileRunningRun(ctx context.Context, run contracts.Automa
 			return
 		}
 	}
-	_ = e.repo.MarkAutomationRunUnknown(ctx, run.RunID, run.AttemptNo, "daemon_restarted_while_running", "任务运行期间服务重启，结果待人工确认", nowMs)
+	_ = e.repo.MarkAutomationRunUnknown(ctx, run.RunID, run.AttemptNo, "daemon_restarted_while_running", i18n.T(i18n.LocaleFromContext(ctx), "automation.restarted_while_running", nil), nowMs)
 	e.publishRunChanged(ctx, run.ScheduleID, run.RunID, run.ScheduleRevision, contracts.AutomationRunStateUnknown, "", run.SessionID)
 }
 
@@ -564,10 +567,10 @@ func (e *Executor) triggerWakeup() {
 	}
 }
 
-func buildAutomationSessionTitle(title string) string {
+func buildAutomationSessionTitle(locale, title string) string {
 	trimmed := strings.TrimSpace(title)
 	if trimmed == "" {
-		return "自动化任务"
+		return i18n.T(locale, "automation.default_title", nil)
 	}
 	return trimmed
 }

@@ -2,11 +2,16 @@ package daemon
 
 import (
 	"context"
+	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // BrowserCookieSyncServer 抽象 Daemon 共享 Cookie Store 向 [PluginServer] 暴露的同步 RPC。
@@ -120,7 +125,19 @@ func (s *PluginServer) PreviewLink(ctx context.Context, req *corev1.PreviewLinkR
 	if s.handler == nil {
 		return nil, status.Error(codes.Unavailable, "plugin preview service unavailable")
 	}
-	return s.handler.PreviewLink(ctx, req)
+	if req != nil && strings.TrimSpace(req.GetLocale()) == "" {
+		cloned := proto.Clone(req).(*corev1.PreviewLinkRequest)
+		cloned.Locale = i18n.LocaleFromContext(ctx)
+		req = cloned
+	}
+	resp, err := s.handler.PreviewLink(ctx, req)
+	if err == nil && resp != nil && !resp.GetOk() && strings.TrimSpace(resp.GetErrorReason()) == "" {
+		if reason, meta := classifyPluginFailureFallback(resp.GetPluginId(), resp.GetFailureReason()); reason != "" {
+			resp.ErrorReason = reason
+			resp.ErrorMetadata = meta
+		}
+	}
+	return resp, err
 }
 
 // ListPlugins 返回插件清单；当插件运行时未配置时返回 PluginsEnabled=false 的空列表。
@@ -172,7 +189,14 @@ func (s *PluginServer) InvokePluginAction(ctx context.Context, req *corev1.Invok
 	if s.runtime == nil {
 		return nil, status.Error(codes.Unimplemented, "plugin runtime unavailable")
 	}
-	return s.runtime.InvokePluginAction(ctx, req)
+	resp, err := s.runtime.InvokePluginAction(ctx, req)
+	if err == nil && resp != nil && !resp.GetOk() && strings.TrimSpace(resp.GetErrorReason()) == "" {
+		if reason, meta := classifyPluginFailureFallback(req.GetPluginId(), resp.GetErrorMessage()); reason != "" {
+			resp.ErrorReason = reason
+			resp.ErrorMetadata = meta
+		}
+	}
+	return resp, err
 }
 
 // RenderPluginTui 渲染插件 TUI 面板；当插件运行时未配置时返回 [codes.Unimplemented]。
@@ -349,7 +373,14 @@ func (s *PluginServer) ListPluginSlashCommands(ctx context.Context, req *corev1.
 // InvokePluginSlashCommand 执行已启用插件的命名空间斜杠命令。
 func (s *PluginServer) InvokePluginSlashCommand(ctx context.Context, req *corev1.InvokePluginSlashCommandRequest) (*corev1.InvokePluginSlashCommandResponse, error) {
 	if iv, ok := s.runtime.(PluginInteractiveServer); ok && iv != nil {
-		return iv.InvokePluginSlashCommand(ctx, req)
+		resp, err := iv.InvokePluginSlashCommand(ctx, req)
+		if err == nil && resp != nil && !resp.GetOk() && strings.TrimSpace(resp.GetErrorReason()) == "" {
+			if reason, meta := classifyPluginFailureFallback(req.GetPluginId(), resp.GetErrorMessage()); reason != "" {
+				resp.ErrorReason = reason
+				resp.ErrorMetadata = meta
+			}
+		}
+		return resp, err
 	}
 	return nil, status.Error(codes.Unimplemented, "plugin slash command service unavailable")
 }
@@ -373,6 +404,11 @@ func (s *PluginServer) ResolvePluginMention(ctx context.Context, req *corev1.Res
 // SuggestPluginCommitMessage 调用 git.commit_message@v1 插件生成提交说明草稿。
 func (s *PluginServer) SuggestPluginCommitMessage(ctx context.Context, req *corev1.SuggestPluginCommitMessageRequest) (*corev1.SuggestPluginCommitMessageResponse, error) {
 	if iv, ok := s.runtime.(PluginInteractiveServer); ok && iv != nil {
+		if req != nil && strings.TrimSpace(req.GetLocale()) == "" {
+			cloned := proto.Clone(req).(*corev1.SuggestPluginCommitMessageRequest)
+			cloned.Locale = i18n.LocaleFromContext(ctx)
+			req = cloned
+		}
 		return iv.SuggestPluginCommitMessage(ctx, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "plugin commit message service unavailable")
@@ -392,4 +428,36 @@ func (s *PluginServer) SetPluginSecrets(ctx context.Context, req *corev1.SetPlug
 		return ss.SetPluginSecrets(ctx, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "plugin secrets service unavailable")
+}
+
+func classifyPluginFailureFallback(pluginID, errMsg string) (string, map[string]string) {
+	trimmed := strings.TrimSpace(errMsg)
+	if trimmed == "" {
+		return "", nil
+	}
+	lower := strings.ToLower(trimmed)
+	pid := strings.TrimSpace(pluginID)
+	name := pid
+	if pid == "verdor-github" {
+		name = "GitHub"
+	}
+	meta := redact.SanitizeErrorMetadata(map[string]string{
+		"plugin_name": name,
+		"plugin_id":   pid,
+	})
+	switch {
+	case strings.Contains(trimmed, "访问令牌") ||
+		strings.Contains(lower, "plugin_secret_required") ||
+		strings.Contains(lower, "access token") ||
+		strings.Contains(lower, "secret required") ||
+		strings.Contains(lower, "token required"):
+		return string(contracts.ReasonPluginSecretRequired), meta
+	case strings.Contains(lower, "plugin_permission_denied") ||
+		strings.Contains(lower, "lacks permission") ||
+		strings.Contains(lower, "permission denied") ||
+		strings.Contains(trimmed, "缺少所需权限"):
+		return string(contracts.ReasonPluginPermissionDenied), meta
+	default:
+		return "", nil
+	}
 }

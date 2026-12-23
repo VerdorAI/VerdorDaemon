@@ -139,7 +139,7 @@ func (m *Manager) GetGitCommitDetail(ctx context.Context, req *corev1.GetGitComm
 		return nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, root)
+		return nil, newNotGitRepoError(root)
 	}
 	if topLevel == "" {
 		topLevel = root
@@ -199,7 +199,7 @@ func (m *Manager) GetGitCommitFileDiff(ctx context.Context, req *corev1.GetGitCo
 		return nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("%w: %s is not a git repository", contracts.ErrPreconditionFailed, root)
+		return nil, newNotGitRepoError(root)
 	}
 	if topLevel == "" {
 		topLevel = root
@@ -1058,7 +1058,13 @@ func mapGitHistoryLogError(err error, stderr, refFilter string) error {
 	msg := strings.TrimSpace(stderr)
 	lower := strings.ToLower(msg)
 	if refFilter != "" && (strings.Contains(lower, "unknown revision") || strings.Contains(lower, "ambiguous argument") || strings.Contains(lower, "bad revision")) {
-		return fmt.Errorf("%w: ref %q not found (%s)", contracts.ErrNotFound, refFilter, msg)
+		return contracts.WrapCodedError(
+			contracts.ErrNotFound,
+			contracts.ReasonGitBranchNotFound,
+			err,
+			fmt.Sprintf("ref %q not found (%s)", refFilter, msg),
+			map[string]string{"branch": refFilter},
+		)
 	}
 	return fmt.Errorf("git log failed: %w (%s)", err, msg)
 }

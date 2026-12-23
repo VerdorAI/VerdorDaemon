@@ -14,6 +14,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 )
 
 // ==============================
@@ -91,12 +92,13 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 				PlanLabel:       "API Key",
 				DataSource:      "local",
 				FetchedAtUnixMs: nowMs,
-				StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+				StatusMessage:   i18n.T(i18n.LocaleFromContext(ctx), "harness.quota_pay_as_you_go", nil),
 			}, nil
 		}
 	} else {
 		accessToken, planLabel, symlinkRejected = loadClaudeOAuthCredentialLocal(ctx, cfg, deps)
 	}
+	loc := i18n.LocaleFromContext(ctx)
 	if accessToken == "" {
 		if !managedNonDefault && !symlinkRejected && hasClaudeAPIKeyOnly(cfg) {
 			return &corev1.ProviderQuotaSnapshot{
@@ -111,14 +113,14 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 				PlanLabel:       "API Key",
 				DataSource:      "local",
 				FetchedAtUnixMs: nowMs,
-				StatusMessage:   "当前使用 API 密钥按量计费，无订阅配额窗口",
+				StatusMessage:   i18n.T(loc, "harness.quota_pay_as_you_go", nil),
 			}, nil
 		}
 		diag := "AUTH_EXPIRED"
-		msg := "尚未检测到 Claude Code 订阅登录凭据，请重新登录后再试"
+		msg := i18n.T(loc, "harness.quota_claude_missing_cred", nil)
 		if symlinkRejected {
 			diag = "CREDENTIALS_SYMLINK_REJECTED"
-			msg = "出于安全策略已拒绝读取符号链接形式的本地凭据文件"
+			msg = i18n.T(loc, "harness.quota_claude_symlink_rejected", nil)
 		}
 		return &corev1.ProviderQuotaSnapshot{
 			ProviderId:      "claude-code",
@@ -153,7 +155,7 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 			DataSource:      "oauth_api",
 			FetchedAtUnixMs: nowMs,
 			DiagnosticCode:  "REQUEST_BUILD_FAILED",
-			StatusMessage:   "暂时无法发起 Claude Code 订阅额度查询，请稍后重试",
+			StatusMessage:   i18n.T(loc, "harness.quota_claude_req_failed", nil),
 		}, nil
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
@@ -182,7 +184,7 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 			DataSource:      "oauth_api",
 			FetchedAtUnixMs: nowMs,
 			DiagnosticCode:  "UPSTREAM_UNREACHABLE",
-			StatusMessage:   "暂时无法连接 Claude Code 订阅额度服务，请稍后重试",
+			StatusMessage:   i18n.T(loc, "harness.quota_claude_unreachable", nil),
 		}, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -203,7 +205,7 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 				DataSource:      "oauth_api",
 				FetchedAtUnixMs: nowMs,
 				DiagnosticCode:  "UPSTREAM_READ_FAILED",
-				StatusMessage:   "读取 Claude Code 订阅额度响应失败，请稍后重试",
+				StatusMessage:   i18n.T(loc, "harness.quota_claude_read_failed", nil),
 			}, nil
 		}
 		snap := parseClaudeQuotaPayload(body, "oauth_api", planLabel)
@@ -220,7 +222,7 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 				DataSource:      "oauth_api",
 				FetchedAtUnixMs: nowMs,
 				DiagnosticCode:  "PARSE_ERROR",
-				StatusMessage:   "暂未能解析 Claude Code 订阅额度响应，请稍后重试",
+				StatusMessage:   i18n.T(loc, "harness.quota_claude_parse_failed", nil),
 			}, nil
 		}
 		snap.FetchStatus = corev1.QuotaFetchStatus_QUOTA_FETCH_STATUS_OK
@@ -246,7 +248,7 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 			FetchedAtUnixMs:     nowMs,
 			CooldownUntilUnixMs: cooldownUntil,
 			DiagnosticCode:      "UPSTREAM_429",
-			StatusMessage:       "订阅额度查询触发上游频控，已暂缓刷新",
+			StatusMessage:       i18n.T(loc, "harness.quota_claude_rate_limited", nil),
 		}, nil
 
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
@@ -263,7 +265,7 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 			DataSource:      "oauth_api",
 			FetchedAtUnixMs: nowMs,
 			DiagnosticCode:  "AUTH_EXPIRED",
-			StatusMessage:   "Claude Code 登录凭据已失效或未授权，请重新登录",
+			StatusMessage:   i18n.T(loc, "harness.quota_claude_expired", nil),
 		}, nil
 
 	default:
@@ -280,7 +282,7 @@ func (d *ClaudeCodeDriver) ProbeAccountQuota(
 			DataSource:      "oauth_api",
 			FetchedAtUnixMs: nowMs,
 			DiagnosticCode:  fmt.Sprintf("UPSTREAM_HTTP_%d", resp.StatusCode),
-			StatusMessage:   "暂时无法获取 Claude Code 订阅额度，请稍后重试",
+			StatusMessage:   i18n.T(loc, "harness.quota_claude_unavailable", nil),
 		}, nil
 	}
 }
