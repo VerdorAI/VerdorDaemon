@@ -27,7 +27,12 @@ var (
 	_ harness.AccountWarmupDriver = (*PiDriver)(nil)
 )
 
-const defaultDriverWarmupTimeout = 15 * time.Second
+const (
+	defaultDriverWarmupTimeout     = 15 * time.Second
+	maxWarmupModelEffortProbeCount = 24
+	perModelEffortProbeTimeout     = 1500 * time.Millisecond
+	totalModelEffortProbeBudget    = 6 * time.Second
+)
 
 // Warmup 在隔离临时目录内无副作用预热 Antigravity（ACP 协议）以拉取最新可用模型与 Effort 配置项。
 // 优先通过 [acpMuxPool.WarmupViaPool] 借用同桶健康活连接执行轻量 `session/new` + `session/close`（零新开进程），
@@ -232,6 +237,10 @@ func (d *PiDriver) WarmupAccount(
 		_ = sess.Close(closeCtx)
 	}()
 
+	if piSess, ok := sess.(*piSession); ok {
+		piSess.probePerModelThinkingLevels(warmupCtx, opts["model"])
+	}
+
 	var configOpts []*corev1.SessionConfigOption
 	if cfgSess, ok := sess.(contracts.ConfigOptionsSession); ok {
 		configOpts = cfgSess.ConfigOptions()
@@ -301,6 +310,9 @@ func warmupACPWithPool(
 	var configOpts []*corev1.SessionConfigOption
 	if cfgSess, ok := sess.(contracts.ConfigOptionsSession); ok {
 		configOpts = cfgSess.ConfigOptions()
+		configOpts = probeACPPerModelEffortsViaSetter(ctx, configOpts, func(probeCtx context.Context, modelOptionID, modelValue string) ([]*corev1.SessionConfigOption, error) {
+			return cfgSess.SetConfigOption(probeCtx, modelOptionID, modelValue, false, false)
+		})
 	}
 	return &contracts.WarmupResult{
 		HarnessKind:   kind,
@@ -344,4 +356,143 @@ func writableWarmupOptions(opts map[string]string) map[string]string {
 	out := make(map[string]string, len(opts))
 	maps.Copy(out, opts)
 	return out
+}
+
+func isEffortConfigOption(opt *corev1.SessionConfigOption) bool {
+	if opt == nil {
+		return false
+	}
+	cat := strings.ToLower(strings.TrimSpace(opt.GetCategory()))
+	if cat == "thought_level" || cat == "reasoning_effort" || cat == "effort" || cat == "thinking" {
+		return true
+	}
+	id := strings.ToLower(strings.TrimSpace(opt.GetId()))
+	return id == "thought_level" || id == "reasoning_effort" || id == "effort" || id == "thinking"
+}
+
+func findModelAndEffortOptions(opts []*corev1.SessionConfigOption) (modelOpt *corev1.SessionConfigOption, effortOpt *corev1.SessionConfigOption) {
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		if modelOpt == nil {
+			cat := strings.ToLower(strings.TrimSpace(opt.GetCategory()))
+			id := strings.ToLower(strings.TrimSpace(opt.GetId()))
+			if cat == "model" || id == "model" {
+				modelOpt = opt
+				continue
+			}
+		}
+		if effortOpt == nil && isEffortConfigOption(opt) {
+			effortOpt = opt
+		}
+	}
+	return modelOpt, effortOpt
+}
+
+func cloneLeafEffortChoices(choices []*corev1.SessionConfigChoice) []*corev1.SessionConfigChoice {
+	if len(choices) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SessionConfigChoice, 0, len(choices))
+	for _, c := range choices {
+		if c == nil || strings.TrimSpace(c.GetValue()) == "" {
+			continue
+		}
+		out = append(out, &corev1.SessionConfigChoice{
+			Value:       c.GetValue(),
+			Label:       c.GetLabel(),
+			Description: c.GetDescription(),
+			Group:       c.GetGroup(),
+		})
+	}
+	return out
+}
+
+func applyModelEffortToChoice(choice *corev1.SessionConfigChoice, effortOpt *corev1.SessionConfigOption) {
+	if choice == nil {
+		return
+	}
+	choice.EffortProbed = true
+	if effortOpt == nil || len(effortOpt.GetChoices()) == 0 {
+		choice.EffortChoices = nil
+		choice.DefaultEffort = ""
+		return
+	}
+	choice.EffortChoices = cloneLeafEffortChoices(effortOpt.GetChoices())
+	choice.DefaultEffort = strings.TrimSpace(effortOpt.GetCurrentValue())
+}
+
+// probeACPPerModelEffortsViaSetter 在预热期对 ACP 会话的每个候选模型执行轻量切模探测，
+// 收集真实模型级思考深度档位（含显式不支持思考深度的空列表模型）并回填至各模型 choice。
+// 返回克隆后的配置项列表，严格保持初始激活模型与初始思考深度不变。
+func probeACPPerModelEffortsViaSetter(
+	ctx context.Context,
+	initialOpts []*corev1.SessionConfigOption,
+	setModel func(probeCtx context.Context, modelOptionID, modelValue string) ([]*corev1.SessionConfigOption, error),
+) []*corev1.SessionConfigOption {
+	cloned := contracts.CloneSessionConfigOptions(initialOpts)
+	modelOpt, initialEffortOpt := findModelAndEffortOptions(cloned)
+	if modelOpt == nil || len(modelOpt.Choices) == 0 {
+		return cloned
+	}
+
+	initialModel := strings.TrimSpace(modelOpt.GetCurrentValue())
+	if initialModel != "" {
+		for _, ch := range modelOpt.Choices {
+			if ch != nil && strings.EqualFold(strings.TrimSpace(ch.GetValue()), initialModel) {
+				applyModelEffortToChoice(ch, initialEffortOpt)
+				break
+			}
+		}
+	}
+
+	if setModel == nil {
+		return cloned
+	}
+	modelOptionID := strings.TrimSpace(modelOpt.GetId())
+	if modelOptionID == "" {
+		modelOptionID = "model"
+	}
+
+	deadline := time.Now().Add(totalModelEffortProbeBudget)
+	probed := 0
+	for _, ch := range modelOpt.Choices {
+		if ch == nil || ch.GetEffortProbed() {
+			continue
+		}
+		val := strings.TrimSpace(ch.GetValue())
+		if val == "" {
+			continue
+		}
+		if probed >= maxWarmupModelEffortProbeCount {
+			break
+		}
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		callTimeout := perModelEffortProbeTimeout
+		if remaining < callTimeout {
+			callTimeout = remaining
+		}
+		parentCtx := ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		probeCtx, cancel := context.WithTimeout(parentCtx, callTimeout)
+		nextOpts, err := setModel(probeCtx, modelOptionID, val)
+		cancel()
+		probed++
+		if err != nil || len(nextOpts) == 0 {
+			continue
+		}
+		_, effOpt := findModelAndEffortOptions(nextOpts)
+		applyModelEffortToChoice(ch, effOpt)
+	}
+
+	return cloned
 }

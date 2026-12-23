@@ -392,6 +392,47 @@ func TestPiStartupCompositeModelSkipsRedundantSetModelAndAllowsSwitch(t *testing
 	}
 }
 
+func TestPiWarmupProbesPerModelThinkingLevels(t *testing.T) {
+	deps, _ := newPiTestDeps(t)
+	traceFile := filepath.Join(t.TempDir(), "trace.json")
+	wrapper := writePiMockWrapper(t, "compaction_off", traceFile)
+
+	drv := NewPiDriver()
+	res, err := drv.Warmup(context.Background(), &contracts.HarnessConfigEntry{
+		Enabled:    true,
+		BinaryPath: wrapper,
+	}, nil, deps)
+	if err != nil {
+		t.Fatalf("PiDriver.Warmup failed: %v", err)
+	}
+	if !res.Ready {
+		t.Fatalf("expected Ready=true, got err=%q", res.ErrorMessage)
+	}
+
+	byID := indexConfigOptionsByID(res.ConfigOptions)
+	modelOpt := byID["model"]
+	if modelOpt == nil {
+		t.Fatalf("expected model option in warmup result")
+	}
+	if modelOpt.GetCurrentValue() != "anthropic/claude-sonnet-4-5" {
+		t.Fatalf("expected initial active model restored to anthropic/claude-sonnet-4-5, got %q", modelOpt.GetCurrentValue())
+	}
+
+	choiceByVal := make(map[string]*corev1.SessionConfigChoice, len(modelOpt.GetChoices()))
+	for _, c := range modelOpt.GetChoices() {
+		choiceByVal[c.GetValue()] = c
+	}
+
+	sonnet := choiceByVal["anthropic/claude-sonnet-4-5"]
+	if sonnet == nil || !sonnet.GetEffortProbed() || len(sonnet.GetEffortChoices()) != 7 {
+		t.Fatalf("expected sonnet probed with 7 thinking levels, got %+v", sonnet)
+	}
+	nano := choiceByVal["openai/gpt-5-nano"]
+	if nano == nil || !nano.GetEffortProbed() || len(nano.GetEffortChoices()) != 3 {
+		t.Fatalf("expected gpt-5-nano probed with 3 thinking levels, got %+v", nano)
+	}
+}
+
 func indexConfigOptionsByID(opts []*corev1.SessionConfigOption) map[string]*corev1.SessionConfigOption {
 	m := make(map[string]*corev1.SessionConfigOption, len(opts))
 	for _, o := range opts {

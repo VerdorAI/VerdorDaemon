@@ -205,7 +205,7 @@ type claudeModelCatalogEntry struct {
 	ResolvedModel            string   `json:"resolvedModel"`
 	DisplayName              string   `json:"displayName"`
 	Description              string   `json:"description"`
-	SupportsEffort           bool     `json:"supportsEffort"`
+	SupportsEffort           *bool    `json:"supportsEffort,omitempty"`
 	SupportedEffortLevels    []string `json:"supportedEffortLevels"`
 	SupportsAdaptiveThinking bool     `json:"supportsAdaptiveThinking"`
 	SupportsFastMode         bool     `json:"supportsFastMode"`
@@ -482,12 +482,19 @@ func buildClaudeConfigOptionsWithConfiguredLocalized(
 				if hasCustom {
 					group = i18n.T(loc, "config_options.anthropic_builtin", nil)
 				}
-				modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
+				choice := &corev1.SessionConfigChoice{
 					Value:       val,
 					Label:       label,
 					Description: strings.TrimSpace(m.Description),
 					Group:       group,
-				})
+				}
+				if len(m.SupportedEffortLevels) > 0 {
+					choice.EffortChoices = buildClaudeEffortChoices(m.SupportedEffortLevels, loc)
+					choice.EffortProbed = true
+				} else if m.SupportsEffort != nil && !*m.SupportsEffort {
+					choice.EffortProbed = true
+				}
+				modelChoices = append(modelChoices, choice)
 				addedValues[low] = struct{}{}
 			}
 			if activeModelEntry == nil && currentModel != "" &&
@@ -513,38 +520,29 @@ func buildClaudeConfigOptionsWithConfiguredLocalized(
 		})
 	}
 
-	// 思考深度档位：优先消费当前模型上报的 supportedEffortLevels，缺省提供标准四档。
-	effortLevels := []string{"off", "low", "medium", "high", "max"}
-	if activeModelEntry != nil && len(activeModelEntry.SupportedEffortLevels) > 0 {
-		effortLevels = append([]string{"off"}, activeModelEntry.SupportedEffortLevels...)
-	}
-	effortChoices := make([]*corev1.SessionConfigChoice, 0, len(effortLevels))
-	seenEff := make(map[string]struct{}, len(effortLevels))
-	for _, lv := range effortLevels {
-		norm := strings.ToLower(strings.TrimSpace(lv))
-		if norm == "" {
-			continue
+	// 思考深度档位：优先消费当前模型上报的 supportedEffortLevels；若显式声明不支持则诚实省略。
+	activeExplicitNoEffort := activeModelEntry != nil &&
+		activeModelEntry.SupportsEffort != nil &&
+		!*activeModelEntry.SupportsEffort &&
+		len(activeModelEntry.SupportedEffortLevels) == 0
+	if !activeExplicitNoEffort {
+		effortLevels := []string{"low", "medium", "high", "max"}
+		if activeModelEntry != nil && len(activeModelEntry.SupportedEffortLevels) > 0 {
+			effortLevels = activeModelEntry.SupportedEffortLevels
 		}
-		if _, dup := seenEff[norm]; dup {
-			continue
+		effortChoices := buildClaudeEffortChoices(effortLevels, loc)
+		if currentThought == "" {
+			currentThought = "medium"
 		}
-		seenEff[norm] = struct{}{}
-		effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
-			Value: norm,
-			Label: claudeEffortDisplayLabelLocalized(norm, loc),
+		opts = append(opts, &corev1.SessionConfigOption{
+			Id:           "thought_level",
+			Name:         i18n.T(loc, "config_options.thought_level", nil),
+			Category:     "thought_level",
+			Kind:         "select",
+			CurrentValue: currentThought,
+			Choices:      effortChoices,
 		})
 	}
-	if currentThought == "" {
-		currentThought = "medium"
-	}
-	opts = append(opts, &corev1.SessionConfigOption{
-		Id:           "thought_level",
-		Name:         i18n.T(loc, "config_options.thought_level", nil),
-		Category:     "thought_level",
-		Kind:         "select",
-		CurrentValue: currentThought,
-		Choices:      effortChoices,
-	})
 
 	modeVal := mapClaudeModeToVerdor(mapVerdorModeToClaude(currentMode))
 	if currentMode == "" && initRes != nil && strings.TrimSpace(initRes.CurrentPermissionMode) != "" {
@@ -566,6 +564,29 @@ func buildClaudeConfigOptionsWithConfiguredLocalized(
 	})
 
 	return opts
+}
+
+func buildClaudeEffortChoices(levels []string, locale string) []*corev1.SessionConfigChoice {
+	withOff := make([]string, 0, len(levels)+1)
+	withOff = append(withOff, "off")
+	withOff = append(withOff, levels...)
+	effortChoices := make([]*corev1.SessionConfigChoice, 0, len(withOff))
+	seenEff := make(map[string]struct{}, len(withOff))
+	for _, lv := range withOff {
+		norm := strings.ToLower(strings.TrimSpace(lv))
+		if norm == "" {
+			continue
+		}
+		if _, dup := seenEff[norm]; dup {
+			continue
+		}
+		seenEff[norm] = struct{}{}
+		effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
+			Value: norm,
+			Label: claudeEffortDisplayLabelLocalized(norm, locale),
+		})
+	}
+	return effortChoices
 }
 
 func claudeEffortDisplayLabel(level string) string {

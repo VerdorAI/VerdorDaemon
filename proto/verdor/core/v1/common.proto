@@ -286,6 +286,13 @@ message SessionConfigChoice {
   string label = 2;
   string description = 3;
   string group = 4;
+  // Optional model-scoped effort/thinking choices reported by the harness for this model choice.
+  repeated SessionConfigChoice effort_choices = 5;
+  // Optional default effort value for this model choice when effort_choices is populated.
+  string default_effort = 6;
+  // Distinguishes "harness explicitly reported effort capability (empty effort_choices means unsupported)"
+  // from "not probed/unknown".
+  bool effort_probed = 7;
 }
 
 // SessionConfigOption describes a runtime-hydrated session configuration item (e.g., model, thought_level, speed, mode).

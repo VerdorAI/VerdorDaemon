@@ -559,10 +559,11 @@ func buildCodexConfigOptionsWithNativeLocalized(
 			desc = i18n.T(loc, "config_options.third_party_provider_desc", map[string]string{"provider": pid})
 		}
 		customChoices = append(customChoices, &corev1.SessionConfigChoice{
-			Value:       mid,
-			Label:       label,
-			Description: desc,
-			Group:       group,
+			Value:         mid,
+			Label:         label,
+			Description:   desc,
+			Group:         group,
+			DefaultEffort: strings.TrimSpace(cm.ReasoningEffort),
 		})
 		if syntheticActive == nil && (strings.EqualFold(mid, currentModel) || (currentModel == "" && cm.IsDefault)) {
 			syntheticActive = &codexModelItem{
@@ -611,12 +612,18 @@ func buildCodexConfigOptionsWithNativeLocalized(
 			if hasCustomChoices {
 				group = i18n.T(loc, "config_options.openai_builtin", nil)
 			}
-			modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
-				Value:       val,
-				Label:       label,
-				Description: strings.TrimSpace(m.Description),
-				Group:       group,
-			})
+			choice := &corev1.SessionConfigChoice{
+				Value:         val,
+				Label:         label,
+				Description:   strings.TrimSpace(m.Description),
+				Group:         group,
+				DefaultEffort: strings.TrimSpace(m.DefaultReasoningEffort),
+			}
+			if perModelEfforts := buildCodexEffortChoicesForModel(m, loc); len(perModelEfforts) > 0 {
+				choice.EffortChoices = perModelEfforts
+				choice.EffortProbed = true
+			}
+			modelChoices = append(modelChoices, choice)
 			addedValues[low] = struct{}{}
 		}
 		if currentModel != "" && (strings.EqualFold(val, currentModel) || strings.EqualFold(m.ID, currentModel)) {
@@ -653,20 +660,7 @@ func buildCodexConfigOptionsWithNativeLocalized(
 		})
 	}
 
-	var effortChoices []*corev1.SessionConfigChoice
-	if activeModel != nil && len(activeModel.SupportedReasoningEffort) > 0 {
-		for _, ef := range activeModel.SupportedReasoningEffort {
-			val := strings.TrimSpace(ef.ReasoningEffort)
-			if val == "" {
-				continue
-			}
-			effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
-				Value:       val,
-				Label:       claudeEffortDisplayLabelLocalized(strings.ToLower(val), loc),
-				Description: strings.TrimSpace(ef.Description),
-			})
-		}
-	}
+	effortChoices := buildCodexEffortChoicesForModel(activeModel, loc)
 	if len(effortChoices) == 0 {
 		for _, val := range []string{"low", "medium", "high", "xhigh"} {
 			effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
@@ -707,6 +701,25 @@ func buildCodexConfigOptionsWithNativeLocalized(
 	})
 
 	return opts
+}
+
+func buildCodexEffortChoicesForModel(m *codexModelItem, locale string) []*corev1.SessionConfigChoice {
+	if m == nil || len(m.SupportedReasoningEffort) == 0 {
+		return nil
+	}
+	out := make([]*corev1.SessionConfigChoice, 0, len(m.SupportedReasoningEffort))
+	for _, ef := range m.SupportedReasoningEffort {
+		val := strings.TrimSpace(ef.ReasoningEffort)
+		if val == "" {
+			continue
+		}
+		out = append(out, &corev1.SessionConfigChoice{
+			Value:       val,
+			Label:       claudeEffortDisplayLabelLocalized(strings.ToLower(val), locale),
+			Description: strings.TrimSpace(ef.Description),
+		})
+	}
+	return out
 }
 
 func codexTokenUsageChangedAccountNeedsAuth(accResp *codexGetAccountResponse) bool {

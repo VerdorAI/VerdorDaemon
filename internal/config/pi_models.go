@@ -25,11 +25,13 @@ import (
 
 // PiConfiguredModel 描述从宿主机 ~/.pi/agent/models.json 中只读解析出的单个自定义模型条目。
 type PiConfiguredModel struct {
-	ProviderID    string // Pi models.json 中的子服务商键名
-	ModelID       string // 原始模型 ID（原样透传给上游接口，绝不篡改）
-	DisplayName   string // 展示名称（缺省回退 ModelID）
-	ContextWindow uint64 // 原生声明的有效上下文窗口 Token 数（超出合法区间或未填为 0）
-	MaxTokens     uint64 // 原生声明的有效最大输出 Token 数
+	ProviderID       string             // Pi models.json 中的子服务商键名
+	ModelID          string             // 原始模型 ID（原样透传给上游接口，绝不篡改）
+	DisplayName      string             // 展示名称（缺省回退 ModelID）
+	ContextWindow    uint64             // 原生声明的有效上下文窗口 Token 数（超出合法区间或未填为 0）
+	MaxTokens        uint64             // 原生声明的有效最大输出 Token 数
+	Reasoning        bool               // 原生声明是否启用思考/推理能力
+	ThinkingLevelMap map[string]*string // 原生声明的思考深度映射表（值为 nil 表示该档位显式禁用）
 }
 
 // PiNativeProvider 描述宿主机 ~/.pi/agent/models.json 中单个脱敏后的服务商配置摘要。
@@ -188,13 +190,16 @@ func ReadPiNativeModelConfigLocalized(homeDir, locale string) (*PiNativeModelCon
 			ctxWin := parseFirstValidContextWindow(rm.ContextWindow, rm.ContextWindowSnake)
 			maxTok := parseFirstBoundedUint64(1, MaxModelContextWindow, rm.MaxTokens, rm.MaxTokensSnake)
 			displayName := utility.FirstNonBlank(rm.Name, mid)
+			thinkingMap := cloneThinkingLevelMap(rm.ThinkingLevelMap, rm.ThinkingLevelMapSnake)
 
 			entry := PiConfiguredModel{
-				ProviderID:    pid,
-				ModelID:       mid,
-				DisplayName:   displayName,
-				ContextWindow: ctxWin,
-				MaxTokens:     maxTok,
+				ProviderID:       pid,
+				ModelID:          mid,
+				DisplayName:      displayName,
+				ContextWindow:    ctxWin,
+				MaxTokens:        maxTok,
+				Reasoning:        rm.Reasoning,
+				ThinkingLevelMap: thinkingMap,
 			}
 			prov.Models = append(prov.Models, entry)
 			out.Models = append(out.Models, entry)
@@ -269,12 +274,42 @@ type rawPiProvider struct {
 }
 
 type rawPiModel struct {
-	ID                 string          `json:"id"`
-	Name               string          `json:"name"`
-	ContextWindow      json.RawMessage `json:"contextWindow"`
-	ContextWindowSnake json.RawMessage `json:"context_window"`
-	MaxTokens          json.RawMessage `json:"maxTokens"`
-	MaxTokensSnake     json.RawMessage `json:"max_tokens"`
+	ID                    string             `json:"id"`
+	Name                  string             `json:"name"`
+	ContextWindow         json.RawMessage    `json:"contextWindow"`
+	ContextWindowSnake    json.RawMessage    `json:"context_window"`
+	MaxTokens             json.RawMessage    `json:"maxTokens"`
+	MaxTokensSnake        json.RawMessage    `json:"max_tokens"`
+	Reasoning             bool               `json:"reasoning"`
+	ThinkingLevelMap      map[string]*string `json:"thinkingLevelMap"`
+	ThinkingLevelMapSnake map[string]*string `json:"thinking_level_map"`
+}
+
+func cloneThinkingLevelMap(primary, fallback map[string]*string) map[string]*string {
+	src := primary
+	if len(src) == 0 {
+		src = fallback
+	}
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]*string, len(src))
+	for k, v := range src {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		if v == nil {
+			out[key] = nil
+			continue
+		}
+		cp := strings.TrimSpace(*v)
+		out[key] = &cp
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // readPiModelsFileNoSymlink 遵循 incidents/0007，经 os.OpenRoot(homeDir) 对 .pi、.pi/agent

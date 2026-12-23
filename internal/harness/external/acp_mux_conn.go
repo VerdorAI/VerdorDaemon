@@ -1213,6 +1213,24 @@ func (c *acpMuxConnection) warmupSessionConfigOptions(
 	}
 
 	opts := convertACPConfigOptions(newResp.ConfigOptions, autoApprove)
+	if newResp.SessionId != "" && !c.isDead() {
+		opts = probeACPPerModelEffortsViaSetter(ctx, opts, func(probeCtx context.Context, modelOptionID, modelValue string) ([]*corev1.SessionConfigOption, error) {
+			resp, setErr := c.conn.SetSessionConfigOption(probeCtx, acp.SetSessionConfigOptionRequest{
+				ValueId: &acp.SetSessionConfigOptionValueId{
+					SessionId: newResp.SessionId,
+					ConfigId:  acp.SessionConfigId(modelOptionID),
+					Value:     acp.SessionConfigValueId(modelValue),
+				},
+			})
+			if setErr != nil {
+				return nil, setErr
+			}
+			if len(resp.ConfigOptions) == 0 {
+				return nil, nil
+			}
+			return convertACPConfigOptions(resp.ConfigOptions, autoApprove), nil
+		})
+	}
 
 	if c.supportsClose && newResp.SessionId != "" && !c.isDead() {
 		doneCh := make(chan struct{})

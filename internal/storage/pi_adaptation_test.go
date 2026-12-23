@@ -153,3 +153,70 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		t.Fatalf("approval structured UI fields mismatch after roundtrip: %+v", gotApp)
 	}
 }
+
+func TestSessionConfigOptionsPerModelEffortRoundTrip(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "effort_roundtrip.sqlite3")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	ctx := context.Background()
+	now := time.Now().UnixMilli()
+	rec := &contracts.SessionRecord{
+		SessionID:     "sess-effort-rt",
+		Title:         "Effort Roundtrip",
+		WorkspaceRoot: "/tmp/ws",
+		EffectiveCWD:  "/tmp/ws",
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		ConfigOptions: []*corev1.SessionConfigOption{
+			{
+				Id:           "model",
+				Name:         "模型",
+				Category:     "model",
+				Kind:         "select",
+				CurrentValue: "gemini-4-neon",
+				Choices: []*corev1.SessionConfigChoice{
+					{
+						Value:         "gemini-4-neon",
+						Label:         "Gemini Neon",
+						DefaultEffort: "high",
+						EffortProbed:  true,
+						EffortChoices: []*corev1.SessionConfigChoice{
+							{Value: "low", Label: "Low"},
+							{Value: "medium", Label: "Medium"},
+							{Value: "high", Label: "High"},
+							{Value: "xhigh", Label: "Extra"},
+						},
+					},
+					{
+						Value:        "gemini-pro-orchestrator-neon",
+						Label:        "Orchestrator (Neon)",
+						EffortProbed: true,
+					},
+				},
+			},
+		},
+		CreatedUnixMs: now,
+		UpdatedUnixMs: now,
+	}
+	if err := store.CreateSession(ctx, rec); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	got, err := store.GetSession(ctx, rec.SessionID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if len(got.ConfigOptions) != 1 || len(got.ConfigOptions[0].GetChoices()) != 2 {
+		t.Fatalf("unexpected roundtripped config options: %+v", got.ConfigOptions)
+	}
+	neon := got.ConfigOptions[0].GetChoices()[0]
+	if !neon.GetEffortProbed() || neon.GetDefaultEffort() != "high" || len(neon.GetEffortChoices()) != 4 || neon.GetEffortChoices()[3].GetLabel() != "Extra" {
+		t.Fatalf("unexpected neon choice after roundtrip: %+v", neon)
+	}
+	orch := got.ConfigOptions[0].GetChoices()[1]
+	if !orch.GetEffortProbed() || len(orch.GetEffortChoices()) != 0 {
+		t.Fatalf("unexpected orchestrator choice after roundtrip: %+v", orch)
+	}
+}

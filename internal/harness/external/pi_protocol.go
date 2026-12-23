@@ -176,12 +176,13 @@ type piEventEnvelope struct {
 }
 
 type piModelEntry struct {
-	Provider      string `json:"provider"`      // 模型提供商 ID
-	ID            string `json:"id"`            // 模型 ID
-	Name          string `json:"name"`          // 展示名称
-	Reasoning     bool   `json:"reasoning"`     // 是否支持思考链
-	ContextWindow uint64 `json:"contextWindow"` // 上下文窗口上限
-	MaxTokens     uint64 `json:"maxTokens"`     // 单轮最大输出 Token
+	Provider         string             `json:"provider"`                   // 模型提供商 ID
+	ID               string             `json:"id"`                         // 模型 ID
+	Name             string             `json:"name"`                       // 展示名称
+	Reasoning        bool               `json:"reasoning"`                  // 是否支持思考链
+	ThinkingLevelMap map[string]*string `json:"thinkingLevelMap,omitempty"` // Pi 运行时或 models.json 声明的每档思考映射（显式 null 表示该档禁用）
+	ContextWindow    uint64             `json:"contextWindow"`              // 上下文窗口上限
+	MaxTokens        uint64             `json:"maxTokens"`                  // 单轮最大输出 Token
 }
 
 type piStateResponseData struct {

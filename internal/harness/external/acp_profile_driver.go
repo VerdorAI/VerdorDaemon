@@ -1089,6 +1089,26 @@ func warmupACPLaunchConfigWithAuth(
 		}, nil
 	}
 
+	initialOpts := convertACPConfigOptions(newResp.ConfigOptions, cfg.AutoApprovePermissions)
+	if newResp.SessionId != "" {
+		initialOpts = probeACPPerModelEffortsViaSetter(ctx, initialOpts, func(probeCtx context.Context, modelOptionID, modelValue string) ([]*corev1.SessionConfigOption, error) {
+			resp, setErr := conn.SetSessionConfigOption(probeCtx, acp.SetSessionConfigOptionRequest{
+				ValueId: &acp.SetSessionConfigOptionValueId{
+					SessionId: newResp.SessionId,
+					ConfigId:  acp.SessionConfigId(modelOptionID),
+					Value:     acp.SessionConfigValueId(modelValue),
+				},
+			})
+			if setErr != nil {
+				return nil, setErr
+			}
+			if len(resp.ConfigOptions) == 0 {
+				return nil, nil
+			}
+			return convertACPConfigOptions(resp.ConfigOptions, cfg.AutoApprovePermissions), nil
+		})
+	}
+
 	if initResp.AgentCapabilities.SessionCapabilities.Close != nil && newResp.SessionId != "" {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		_, _ = conn.CloseSession(closeCtx, acp.CloseSessionRequest{SessionId: newResp.SessionId})
@@ -1101,7 +1121,7 @@ func warmupACPLaunchConfigWithAuth(
 		HarnessKind:   cfg.Kind,
 		ProviderID:    cfg.ProviderID,
 		Ready:         true,
-		ConfigOptions: convertACPConfigOptions(newResp.ConfigOptions, cfg.AutoApprovePermissions),
+		ConfigOptions: initialOpts,
 		AuthMethods:   protoMethods,
 	}, nil
 }

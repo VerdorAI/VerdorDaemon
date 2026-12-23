@@ -892,10 +892,52 @@ func unmarshalCapabilities(raw string) (*corev1.HarnessCapabilities, error) {
 }
 
 type configChoiceJSON struct {
-	Value       string `json:"value"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
-	Group       string `json:"group,omitempty"`
+	Value         string             `json:"value"`
+	Label         string             `json:"label"`
+	Description   string             `json:"description,omitempty"`
+	Group         string             `json:"group,omitempty"`
+	EffortChoices []configChoiceJSON `json:"effort_choices,omitempty"`
+	DefaultEffort string             `json:"default_effort,omitempty"`
+	EffortProbed  bool               `json:"effort_probed,omitempty"`
+}
+
+func configChoiceToJSON(ch *corev1.SessionConfigChoice, depth int) configChoiceJSON {
+	dto := configChoiceJSON{
+		Value:         ch.GetValue(),
+		Label:         ch.GetLabel(),
+		Description:   ch.GetDescription(),
+		Group:         ch.GetGroup(),
+		DefaultEffort: ch.GetDefaultEffort(),
+		EffortProbed:  ch.GetEffortProbed(),
+	}
+	if depth < 1 && len(ch.GetEffortChoices()) > 0 {
+		dto.EffortChoices = make([]configChoiceJSON, 0, len(ch.GetEffortChoices()))
+		for _, ec := range ch.GetEffortChoices() {
+			if ec == nil {
+				continue
+			}
+			dto.EffortChoices = append(dto.EffortChoices, configChoiceToJSON(ec, depth+1))
+		}
+	}
+	return dto
+}
+
+func configChoiceFromJSON(ch configChoiceJSON, depth int) *corev1.SessionConfigChoice {
+	out := &corev1.SessionConfigChoice{
+		Value:         ch.Value,
+		Label:         ch.Label,
+		Description:   ch.Description,
+		Group:         ch.Group,
+		DefaultEffort: ch.DefaultEffort,
+		EffortProbed:  ch.EffortProbed,
+	}
+	if depth < 1 && len(ch.EffortChoices) > 0 {
+		out.EffortChoices = make([]*corev1.SessionConfigChoice, 0, len(ch.EffortChoices))
+		for _, ec := range ch.EffortChoices {
+			out.EffortChoices = append(out.EffortChoices, configChoiceFromJSON(ec, depth+1))
+		}
+	}
+	return out
 }
 
 type configOptionJSON struct {
@@ -933,12 +975,7 @@ func marshalConfigOptions(opts []*corev1.SessionConfigOption) (string, error) {
 				if ch == nil {
 					continue
 				}
-				dto.Choices = append(dto.Choices, configChoiceJSON{
-					Value:       ch.GetValue(),
-					Label:       ch.GetLabel(),
-					Description: ch.GetDescription(),
-					Group:       ch.GetGroup(),
-				})
+				dto.Choices = append(dto.Choices, configChoiceToJSON(ch, 0))
 			}
 		}
 		items = append(items, dto)
@@ -973,12 +1010,7 @@ func unmarshalConfigOptions(raw string) ([]*corev1.SessionConfigOption, error) {
 		if len(item.Choices) > 0 {
 			opt.Choices = make([]*corev1.SessionConfigChoice, 0, len(item.Choices))
 			for _, ch := range item.Choices {
-				opt.Choices = append(opt.Choices, &corev1.SessionConfigChoice{
-					Value:       ch.Value,
-					Label:       ch.Label,
-					Description: ch.Description,
-					Group:       ch.Group,
-				})
+				opt.Choices = append(opt.Choices, configChoiceFromJSON(ch, 0))
 			}
 		}
 		out = append(out, opt)

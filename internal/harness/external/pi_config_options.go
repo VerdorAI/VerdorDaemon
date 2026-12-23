@@ -195,9 +195,10 @@ func (s *piSession) hydrateRuntimeState(ctx context.Context) {
 	// 2. 拉取当前模型支持思考深度与统计窗口。
 	tCtx, tCancel := probeSubCtx(ctx, 3*time.Second)
 	if lvlResp, err := s.sendCommand(tCtx, piRPCRequest{Type: "get_available_thinking_levels"}); err == nil && lvlResp.Success && len(lvlResp.Data) > 0 {
-		if lvls := parsePiThinkingLevels(lvlResp.Data); len(lvls) > 0 {
+		if lvls, ok := parsePiThinkingLevelsWithPresence(lvlResp.Data); ok {
 			s.stateMu.Lock()
 			s.availableThinkingLevels = lvls
+			s.recordActiveModelThinkingLevelsLocked(lvls)
 			s.stateMu.Unlock()
 		}
 	}
@@ -278,13 +279,181 @@ func (s *piSession) refreshThinkingAndState(ctx context.Context) error {
 		return err
 	}
 	if lvlResp, err := s.sendCommand(ctx, piRPCRequest{Type: "get_available_thinking_levels"}); err == nil && lvlResp.Success && len(lvlResp.Data) > 0 {
-		if lvls := parsePiThinkingLevels(lvlResp.Data); len(lvls) > 0 {
+		if lvls, ok := parsePiThinkingLevelsWithPresence(lvlResp.Data); ok {
 			s.stateMu.Lock()
 			s.availableThinkingLevels = lvls
+			s.recordActiveModelThinkingLevelsLocked(lvls)
 			s.stateMu.Unlock()
 		}
 	}
 	return nil
+}
+
+func piModelCacheKey(provider, modelID string) string {
+	return strings.ToLower(strings.TrimSpace(formatPiCompositeModel(provider, modelID)))
+}
+
+func (s *piSession) recordActiveModelThinkingLevelsLocked(levels []string) {
+	key := piModelCacheKey(s.modelProvider, s.modelID)
+	if key == "" {
+		return
+	}
+	if s.modelThinkingLevels == nil {
+		s.modelThinkingLevels = make(map[string][]string)
+	}
+	copied := make([]string, len(levels))
+	copy(copied, levels)
+	s.modelThinkingLevels[key] = copied
+}
+
+// derivePiModelThinkingLevels 根据 Pi `get_available_models` 返回的原生 `thinkingLevelMap`
+// 静态推导模型支持的思考深度档位；仅当模型显式声明 `thinkingLevelMap` 时返回 ok=true，
+// 其余模型留交运行时 `get_available_thinking_levels` 探测。
+func derivePiModelThinkingLevels(entry piModelEntry) ([]string, bool) {
+	if len(entry.ThinkingLevelMap) == 0 {
+		return nil, false
+	}
+	normMap := make(map[string]*string, len(entry.ThinkingLevelMap))
+	for rawKey, mapped := range entry.ThinkingLevelMap {
+		if norm := normalizePiThinkingLevel(rawKey); norm != "" {
+			normMap[norm] = mapped
+		}
+	}
+	if len(normMap) == 0 {
+		return nil, false
+	}
+	levels := make([]string, 0, len(piAllThinkingLevels))
+	for _, lvl := range piAllThinkingLevels {
+		if mapped, declared := normMap[lvl]; declared {
+			if mapped == nil || strings.TrimSpace(*mapped) == "" {
+				continue
+			}
+		}
+		levels = append(levels, lvl)
+	}
+	return levels, true
+}
+
+// probePerModelThinkingLevels 在 Pi 预热阶段探测未自带 thinkingLevelMap 的候选模型真实支持档位，
+// 完成后恢复初始激活模型快照，确保预热结果既准确又不改变默认选中模型。
+func (s *piSession) probePerModelThinkingLevels(ctx context.Context, priorityModel string) {
+	s.stateMu.Lock()
+	origProvider := s.modelProvider
+	origModelID := s.modelID
+	origThinkingLevel := s.thinkingLevel
+	origAvailableLevels := append([]string(nil), s.availableThinkingLevels...)
+	origContextWindow := s.contextWindowMax
+	models := append([]piModelEntry(nil), s.availableModels...)
+	existingProbed := make(map[string]struct{}, len(s.modelThinkingLevels))
+	for k := range s.modelThinkingLevels {
+		existingProbed[k] = struct{}{}
+	}
+	s.stateMu.Unlock()
+
+	if len(models) == 0 {
+		return
+	}
+
+	activeKey := piModelCacheKey(origProvider, origModelID)
+	priorityKey := strings.ToLower(strings.TrimSpace(priorityModel))
+	candidates := make([]piModelEntry, 0, len(models))
+	var prioritized []piModelEntry
+	for _, entry := range models {
+		key := piModelCacheKey(entry.Provider, entry.ID)
+		if key == "" || key == activeKey {
+			continue
+		}
+		if _, already := existingProbed[key]; already {
+			continue
+		}
+		isPriority := priorityKey != "" && (key == priorityKey || strings.EqualFold(strings.TrimSpace(entry.ID), priorityKey))
+		if !isPriority {
+			if _, ok := derivePiModelThinkingLevels(entry); ok {
+				continue
+			}
+		}
+		if isPriority {
+			prioritized = append(prioritized, entry)
+		} else {
+			candidates = append(candidates, entry)
+		}
+	}
+	if len(prioritized) > 0 {
+		candidates = append(prioritized, candidates...)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	parentCtx := ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	probed := 0
+	for _, entry := range candidates {
+		if probed >= maxWarmupModelEffortProbeCount || parentCtx.Err() != nil {
+			break
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		callTimeout := 1200 * time.Millisecond
+		if remaining < callTimeout {
+			callTimeout = remaining
+		}
+		prov := strings.TrimSpace(entry.Provider)
+		mid := strings.TrimSpace(entry.ID)
+		if prov == "" || mid == "" {
+			continue
+		}
+
+		setCtx, setCancel := context.WithTimeout(parentCtx, callTimeout)
+		setResp, err := s.sendCommand(setCtx, piRPCRequest{
+			Type:     "set_model",
+			Provider: prov,
+			ModelID:  mid,
+		})
+		setCancel()
+		probed++
+		if err != nil || !setResp.Success {
+			continue
+		}
+
+		rem := time.Until(deadline)
+		if rem <= 0 || parentCtx.Err() != nil {
+			break
+		}
+		lvlTimeout := 1200 * time.Millisecond
+		if rem < lvlTimeout {
+			lvlTimeout = rem
+		}
+		lvlCtx, lvlCancel := context.WithTimeout(parentCtx, lvlTimeout)
+		lvlResp, lvlErr := s.sendCommand(lvlCtx, piRPCRequest{Type: "get_available_thinking_levels"})
+		lvlCancel()
+		if lvlErr == nil && lvlResp.Success && len(lvlResp.Data) > 0 {
+			if lvls, ok := parsePiThinkingLevelsWithPresence(lvlResp.Data); ok {
+				key := piModelCacheKey(prov, mid)
+				copied := make([]string, len(lvls))
+				copy(copied, lvls)
+				s.stateMu.Lock()
+				if s.modelThinkingLevels == nil {
+					s.modelThinkingLevels = make(map[string][]string)
+				}
+				s.modelThinkingLevels[key] = copied
+				s.stateMu.Unlock()
+			}
+		}
+	}
+
+	s.stateMu.Lock()
+	s.modelProvider = origProvider
+	s.modelID = origModelID
+	s.thinkingLevel = origThinkingLevel
+	s.availableThinkingLevels = origAvailableLevels
+	s.contextWindowMax = origContextWindow
+	s.stateMu.Unlock()
 }
 
 // resolveTargetModel 将调用方传入的 (provider, modelID) 归一化为 Pi RPC 认可的单一 (provider, bareModelID)，
@@ -398,11 +567,23 @@ func (s *piSession) buildConfigOptionsLockedForLocale(locale string) []*corev1.S
 		if label == "" {
 			label = strings.TrimSpace(entry.ID)
 		}
-		modelChoices = append(modelChoices, &corev1.SessionConfigChoice{
+		choice := &corev1.SessionConfigChoice{
 			Value: val,
 			Label: label,
 			Group: strings.TrimSpace(entry.Provider),
-		})
+		}
+		key := strings.ToLower(val)
+		if probedLvls, ok := s.modelThinkingLevels[key]; ok {
+			choice.EffortChoices = buildPiThinkingChoices(probedLvls, loc)
+			choice.EffortProbed = true
+		} else if currentModel != "" && strings.EqualFold(val, currentModel) && len(s.availableThinkingLevels) > 0 {
+			choice.EffortChoices = buildPiThinkingChoices(s.availableThinkingLevels, loc)
+			choice.EffortProbed = true
+		} else if derivedLvls, ok := derivePiModelThinkingLevels(entry); ok {
+			choice.EffortChoices = buildPiThinkingChoices(derivedLvls, loc)
+			choice.EffortProbed = true
+		}
+		modelChoices = append(modelChoices, choice)
 	}
 	if currentModel != "" {
 		found := false
@@ -418,11 +599,19 @@ func (s *piSession) buildConfigOptionsLockedForLocale(locale string) []*corev1.S
 			if label == "" {
 				label = currentModel
 			}
-			modelChoices = append([]*corev1.SessionConfigChoice{{
+			choice := &corev1.SessionConfigChoice{
 				Value: currentModel,
 				Label: label,
 				Group: strings.TrimSpace(s.modelProvider),
-			}}, modelChoices...)
+			}
+			if probedLvls, ok := s.modelThinkingLevels[strings.ToLower(currentModel)]; ok {
+				choice.EffortChoices = buildPiThinkingChoices(probedLvls, loc)
+				choice.EffortProbed = true
+			} else if len(s.availableThinkingLevels) > 0 {
+				choice.EffortChoices = buildPiThinkingChoices(s.availableThinkingLevels, loc)
+				choice.EffortProbed = true
+			}
+			modelChoices = append([]*corev1.SessionConfigChoice{choice}, modelChoices...)
 		}
 	}
 	if len(modelChoices) > 0 {
@@ -439,31 +628,29 @@ func (s *piSession) buildConfigOptionsLockedForLocale(locale string) []*corev1.S
 		})
 	}
 
-	// 2. thought_level（完整保留真实 7 档，不做折叠）
+	// 2. thought_level（完整保留真实 7 档，不做折叠；若当前模型显式探测无档位则诚实省略）
+	activeProbedEmpty := false
+	if currentModel != "" {
+		if probedLvls, ok := s.modelThinkingLevels[strings.ToLower(currentModel)]; ok && len(probedLvls) == 0 {
+			activeProbedEmpty = true
+		}
+	}
 	levels := s.availableThinkingLevels
-	if len(levels) == 0 && s.thinkingLevel != "" {
+	if len(levels) == 0 && !activeProbedEmpty && s.thinkingLevel != "" {
 		levels = piAllThinkingLevels
 	}
-	if len(levels) > 0 || s.thinkingLevel != "" {
-		seenLvls := make(map[string]struct{}, len(levels)+1)
-		effortChoices := make([]*corev1.SessionConfigChoice, 0, len(levels)+1)
-		for _, rawLvl := range levels {
-			lvl := normalizePiThinkingLevel(rawLvl)
-			if lvl == "" {
-				continue
-			}
-			if _, dup := seenLvls[lvl]; dup {
-				continue
-			}
-			seenLvls[lvl] = struct{}{}
-			effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
-				Value: lvl,
-				Label: formatPiThinkingLevelLabelLocalized(lvl, loc),
-			})
-		}
+	if !activeProbedEmpty && (len(levels) > 0 || s.thinkingLevel != "") {
+		effortChoices := buildPiThinkingChoices(levels, loc)
 		curLevel := normalizePiThinkingLevel(s.thinkingLevel)
 		if curLevel != "" {
-			if _, dup := seenLvls[curLevel]; !dup {
+			hasCur := false
+			for _, c := range effortChoices {
+				if c.GetValue() == curLevel {
+					hasCur = true
+					break
+				}
+			}
+			if !hasCur {
 				effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
 					Value: curLevel,
 					Label: formatPiThinkingLevelLabelLocalized(curLevel, loc),
@@ -537,18 +724,49 @@ func parsePiModelEntries(raw json.RawMessage) []piModelEntry {
 	return nil
 }
 
+func buildPiThinkingChoices(levels []string, locale string) []*corev1.SessionConfigChoice {
+	if len(levels) == 0 {
+		return nil
+	}
+	seenLvls := make(map[string]struct{}, len(levels))
+	effortChoices := make([]*corev1.SessionConfigChoice, 0, len(levels))
+	for _, rawLvl := range levels {
+		lvl := normalizePiThinkingLevel(rawLvl)
+		if lvl == "" {
+			continue
+		}
+		if _, dup := seenLvls[lvl]; dup {
+			continue
+		}
+		seenLvls[lvl] = struct{}{}
+		effortChoices = append(effortChoices, &corev1.SessionConfigChoice{
+			Value: lvl,
+			Label: formatPiThinkingLevelLabelLocalized(lvl, locale),
+		})
+	}
+	return effortChoices
+}
+
 func parsePiThinkingLevels(raw json.RawMessage) []string {
+	lvls, _ := parsePiThinkingLevelsWithPresence(raw)
+	if len(lvls) == 0 {
+		return nil
+	}
+	return lvls
+}
+
+func parsePiThinkingLevelsWithPresence(raw json.RawMessage) ([]string, bool) {
 	var wrapper struct {
 		Levels []string `json:"levels"`
 	}
-	if err := json.Unmarshal(raw, &wrapper); err == nil && len(wrapper.Levels) > 0 {
-		return wrapper.Levels
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Levels != nil {
+		return wrapper.Levels, true
 	}
 	var direct []string
-	if err := json.Unmarshal(raw, &direct); err == nil && len(direct) > 0 {
-		return direct
+	if err := json.Unmarshal(raw, &direct); err == nil && direct != nil {
+		return direct, true
 	}
-	return nil
+	return nil, false
 }
 
 func normalizePiThinkingLevel(raw string) string {

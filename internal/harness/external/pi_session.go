@@ -87,6 +87,7 @@ type piSession struct {
 	contextWindowMax        uint64                       // 当前模型上下文窗口上限（Tokens）
 	thinkingLevel           string                       // 当前激活思考深度（off..max）
 	availableThinkingLevels []string                     // 当前模型真实支持的思考深度档位列表
+	modelThinkingLevels     map[string][]string          // 已探测的按模型粒度思考深度缓存（key 为小写 provider/modelID）
 	configReady             bool                         // 初始模型与思考档位探测完成后，才允许推送配置快照
 	availableModels         []piModelEntry               // 当前会话可用模型目录快照
 	steeringMode            string                       // 当前引导排队策略（one-at-a-time / all）
