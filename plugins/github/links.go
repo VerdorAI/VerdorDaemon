@@ -25,6 +25,7 @@ var (
 // ResolveLinkCard 匹配 `github.com/{owner}/{repo}/(pull|issues)/{number}` 与 `commit/{sha}`，
 // 优先经 `host.http@v1` 拉取实时标题、状态、作者与变更统计；超时、限流或私有仓无令牌时优雅降级为结构化卡片。
 func (p *Plugin) ResolveLinkCard(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.ResolveLinkCardRequest) (*pluginv1.ResolveLinkCardResponse, error) {
+	ctx, loc := withRequestLocale(ctx, req.GetLocale())
 	rawURL := strings.TrimSpace(req.GetUrl())
 	u, err := url.Parse(rawURL)
 	if err != nil || u.User != nil {
@@ -59,7 +60,7 @@ func (p *Plugin) ResolveLinkCard(ctx context.Context, host *pluginsdk.HostClient
 		}
 		num, _ := strconv.Atoi(ref)
 		canonical := fmt.Sprintf("https://github.com/%s/%s/pull/%d", owner, repo, num)
-		return p.buildPRLinkCard(ctx, host, owner, repo, repoFull, num, canonical), nil
+		return p.buildPRLinkCard(ctx, host, loc, owner, repo, repoFull, num, canonical), nil
 
 	case "issues":
 		if !ghDigitsRe.MatchString(ref) {
@@ -67,21 +68,21 @@ func (p *Plugin) ResolveLinkCard(ctx context.Context, host *pluginsdk.HostClient
 		}
 		num, _ := strconv.Atoi(ref)
 		canonical := fmt.Sprintf("https://github.com/%s/%s/issues/%d", owner, repo, num)
-		return p.buildIssueLinkCard(ctx, host, owner, repo, repoFull, num, canonical), nil
+		return p.buildIssueLinkCard(ctx, host, loc, owner, repo, repoFull, num, canonical), nil
 
 	case "commit":
 		if !ghCommitSHARe.MatchString(ref) {
 			return &pluginv1.ResolveLinkCardResponse{Matched: false}, nil
 		}
 		canonical := fmt.Sprintf("https://github.com/%s/%s/commit/%s", owner, repo, ref)
-		return p.buildCommitLinkCard(ctx, host, owner, repo, repoFull, ref, canonical), nil
+		return p.buildCommitLinkCard(ctx, host, loc, owner, repo, repoFull, ref, canonical), nil
 
 	default:
 		return &pluginv1.ResolveLinkCardResponse{Matched: false}, nil
 	}
 }
 
-func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient, owner, repo, repoFull string, num int, canonical string) *pluginv1.ResolveLinkCardResponse {
+func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, owner, repo, repoFull string, num int, canonical string) *pluginv1.ResolveLinkCardResponse {
 	card := &pluginv1.LinkCard{
 		Template:     "reference",
 		Label:        repoFull,
@@ -89,7 +90,7 @@ func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient
 		Title:        fmt.Sprintf("Pull Request #%d", num),
 		Subtitle:     repoFull,
 		Badges:       []*pluginv1.LinkCardBadge{{Text: "PR", Tone: "primary", Icon: "git-pull-request"}},
-		Fields:       []*pluginv1.LinkCardField{{Label: "仓库", Value: repoFull, Mono: true}, {Label: "编号", Value: fmt.Sprintf("#%d", num), Mono: true}},
+		Fields:       []*pluginv1.LinkCardField{{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true}, {Label: t(loc, "links.field_number", nil), Value: fmt.Sprintf("#%d", num), Mono: true}},
 		FooterText:   "GitHub",
 		CanonicalUrl: canonical,
 	}
@@ -104,12 +105,12 @@ func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient
 			{Text: stateLabel, Tone: stateTone, Icon: "git-pull-request"},
 		}
 		card.Fields = []*pluginv1.LinkCardField{
-			{Label: "分支", Value: fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref), Mono: true},
-			{Label: "作者", Value: pr.User.Login},
+			{Label: t(loc, "links.field_branch", nil), Value: fmt.Sprintf("%s → %s", pr.Head.Ref, pr.Base.Ref), Mono: true},
+			{Label: t(loc, "links.field_author", nil), Value: pr.User.Login},
 		}
 		if pr.Additions > 0 || pr.Deletions > 0 {
 			card.Fields = append(card.Fields, &pluginv1.LinkCardField{
-				Label: "变更",
+				Label: t(loc, "links.field_changes", nil),
 				Value: fmt.Sprintf("+%d / -%d", pr.Additions, pr.Deletions),
 				Mono:  true,
 			})
@@ -123,7 +124,7 @@ func (p *Plugin) buildPRLinkCard(ctx context.Context, host *pluginsdk.HostClient
 	}
 }
 
-func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostClient, owner, repo, repoFull string, num int, canonical string) *pluginv1.ResolveLinkCardResponse {
+func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, owner, repo, repoFull string, num int, canonical string) *pluginv1.ResolveLinkCardResponse {
 	card := &pluginv1.LinkCard{
 		Template:     "reference",
 		Label:        repoFull,
@@ -131,7 +132,7 @@ func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostCli
 		Title:        fmt.Sprintf("Issue #%d", num),
 		Subtitle:     repoFull,
 		Badges:       []*pluginv1.LinkCardBadge{{Text: "Issue", Tone: "amber", Icon: "circle-dot"}},
-		Fields:       []*pluginv1.LinkCardField{{Label: "仓库", Value: repoFull, Mono: true}, {Label: "编号", Value: fmt.Sprintf("#%d", num), Mono: true}},
+		Fields:       []*pluginv1.LinkCardField{{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true}, {Label: t(loc, "links.field_number", nil), Value: fmt.Sprintf("#%d", num), Mono: true}},
 		FooterText:   "GitHub",
 		CanonicalUrl: canonical,
 	}
@@ -151,8 +152,8 @@ func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostCli
 			{Text: stateLabel, Tone: stateTone, Icon: "circle-dot"},
 		}
 		card.Fields = []*pluginv1.LinkCardField{
-			{Label: "仓库", Value: repoFull, Mono: true},
-			{Label: "作者", Value: issue.User.Login},
+			{Label: t(loc, "links.field_repo", nil), Value: repoFull, Mono: true},
+			{Label: t(loc, "links.field_author", nil), Value: issue.User.Login},
 		}
 	}
 
@@ -163,7 +164,7 @@ func (p *Plugin) buildIssueLinkCard(ctx context.Context, host *pluginsdk.HostCli
 	}
 }
 
-func (p *Plugin) buildCommitLinkCard(ctx context.Context, host *pluginsdk.HostClient, owner, repo, repoFull, sha, canonical string) *pluginv1.ResolveLinkCardResponse {
+func (p *Plugin) buildCommitLinkCard(ctx context.Context, host *pluginsdk.HostClient, loc, owner, repo, repoFull, sha, canonical string) *pluginv1.ResolveLinkCardResponse {
 	shortSHA := sha
 	if len(shortSHA) > 7 {
 		shortSHA = shortSHA[:7]
@@ -190,11 +191,11 @@ func (p *Plugin) buildCommitLinkCard(ctx context.Context, host *pluginsdk.HostCl
 			authorName = c.Commit.Author.Name
 		}
 		if authorName != "" {
-			card.Fields = append(card.Fields, &pluginv1.LinkCardField{Label: "作者", Value: authorName})
+			card.Fields = append(card.Fields, &pluginv1.LinkCardField{Label: t(loc, "links.field_author", nil), Value: authorName})
 		}
 		if c.Stats.Additions > 0 || c.Stats.Deletions > 0 {
 			card.Fields = append(card.Fields, &pluginv1.LinkCardField{
-				Label: "变更",
+				Label: t(loc, "links.field_changes", nil),
 				Value: fmt.Sprintf("+%d / -%d", c.Stats.Additions, c.Stats.Deletions),
 				Mono:  true,
 			})

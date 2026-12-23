@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,7 +16,9 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc/codes"
@@ -58,7 +61,7 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 	host := strings.ToLower(parsed.Hostname())
 	perm := "network:" + host
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostHTTP, perm) {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks permission %q (host.http@v1)", auth.PluginID, perm)
+		return nil, pluginPermissionDeniedError(ctx, auth, perm, fmt.Sprintf("plugin %q lacks permission %q (host.http@v1)", auth.PluginID, perm))
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(req.GetMethod()))
@@ -137,7 +140,7 @@ func (h *HostCallbackHub) HttpFetchForAuth(ctx context.Context, auth *PluginSess
 // GetSecretForAuth 校验 `host.secret@v1` 与 `secret:<key>` 权限后，
 // 严格从插件隔离目录 `<plugin-data>/<plugin-id>/secrets.json` 读取非符号链接常规文件中的密钥，
 // 绝不读取守护进程全局 auth.json。
-func (h *HostCallbackHub) GetSecretForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.GetSecretRequest) (*pluginv1.GetSecretResponse, error) {
+func (h *HostCallbackHub) GetSecretForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.GetSecretRequest) (*pluginv1.GetSecretResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
@@ -147,7 +150,7 @@ func (h *HostCallbackHub) GetSecretForAuth(_ context.Context, auth *PluginSessio
 	}
 	perm := "secret:" + key
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSecret, perm) {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks permission %q (host.secret@v1)", auth.PluginID, perm)
+		return nil, pluginPermissionDeniedError(ctx, auth, perm, fmt.Sprintf("plugin %q lacks permission %q (host.secret@v1)", auth.PluginID, perm))
 	}
 	if strings.TrimSpace(auth.DataDir) == "" {
 		return &pluginv1.GetSecretResponse{Found: false}, nil
@@ -191,7 +194,7 @@ func (h *HostCallbackHub) GetSettingForAuth(_ context.Context, auth *PluginSessi
 
 // EmitUiEffectForAuth 校验 `host.ui_effect@v1`、`ui:open_tab` 与 `rightSide.sheet.enabled` 约束后，
 // 向通知总线广播 [corev1.PluginUiEffectNotice] 及可选的 [corev1.PluginViewPatchedNotice]。
-func (h *HostCallbackHub) EmitUiEffectForAuth(_ context.Context, auth *PluginSessionAuth, req *pluginv1.EmitUiEffectRequest) (*pluginv1.EmitUiEffectResponse, error) {
+func (h *HostCallbackHub) EmitUiEffectForAuth(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.EmitUiEffectRequest) (*pluginv1.EmitUiEffectResponse, error) {
 	if err := h.checkAuthActive(auth); err != nil {
 		return nil, err
 	}
@@ -199,15 +202,15 @@ func (h *HostCallbackHub) EmitUiEffectForAuth(_ context.Context, auth *PluginSes
 		return nil, status.Error(codes.InvalidArgument, "ui effect request is required")
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostUiEffect, "") {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q did not declare host.ui_effect@v1", auth.PluginID)
+		return nil, pluginPermissionDeniedError(ctx, auth, pluginsdk.AbilityHostUiEffect, fmt.Sprintf("plugin %q did not declare host.ui_effect@v1", auth.PluginID))
 	}
 	if req.GetOpenTab() && !auth.hasAbilityAndPermission(pluginsdk.AbilityHostUiEffect, "ui:open_tab") {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks ui:open_tab permission", auth.PluginID)
+		return nil, pluginPermissionDeniedError(ctx, auth, "ui:open_tab", fmt.Sprintf("plugin %q lacks ui:open_tab permission", auth.PluginID))
 	}
 	if req.GetOpenSheet() {
 		sheetEnabled, _, _ := auth.Manifest.EffectiveSheetConfig()
 		if !sheetEnabled {
-			return nil, status.Errorf(codes.PermissionDenied, "plugin %q is locked-compact and cannot open_sheet", auth.PluginID)
+			return nil, pluginPermissionDeniedError(ctx, auth, "ui:open_sheet", fmt.Sprintf("plugin %q is locked-compact and cannot open_sheet", auth.PluginID))
 		}
 	}
 
@@ -250,7 +253,11 @@ func (h *HostCallbackHub) SendSessionPromptForAuth(ctx context.Context, auth *Pl
 		requiredPerm = "session:send"
 	}
 	if !auth.hasAbilityAndPermission(pluginsdk.AbilityHostSession, requiredPerm) {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q lacks host.session@v1 / %q permission", auth.PluginID, requiredPerm)
+		perm := requiredPerm
+		if perm == "" {
+			perm = pluginsdk.AbilityHostSession
+		}
+		return nil, pluginPermissionDeniedError(ctx, auth, perm, fmt.Sprintf("plugin %q lacks host.session@v1 / %q permission", auth.PluginID, requiredPerm))
 	}
 	sessionID, scopeErr := auth.resolveSessionID(req.GetSessionId())
 	if scopeErr != nil {
@@ -354,4 +361,26 @@ func buildSafeCallbackHTTPClient(allowPrivate bool) *http.Client {
 			return nil
 		},
 	}
+}
+
+func pluginPermissionDeniedError(ctx context.Context, auth *PluginSessionAuth, permission, fallback string) error {
+	pluginID := ""
+	pluginName := ""
+	if auth != nil {
+		pluginID = strings.TrimSpace(auth.PluginID)
+		pluginName = pluginID
+		if auth.Manifest != nil && strings.TrimSpace(auth.Manifest.DisplayName) != "" {
+			pluginName = strings.TrimSpace(auth.Manifest.DisplayName)
+		}
+	}
+	return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+		contracts.ErrPermissionDenied,
+		contracts.ReasonPluginPermissionDenied,
+		fallback,
+		map[string]string{
+			"plugin_name": pluginName,
+			"plugin_id":   pluginID,
+			"permission":  strings.TrimSpace(permission),
+		},
+	))
 }

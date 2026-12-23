@@ -10,6 +10,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -21,13 +22,13 @@ import (
 
 // ScanLocalExternalPlugins 只读扫描宿主机 `~/.claude/plugins/` 与 `~/.codex/` 缓存目录，
 // 返回可导入外部插件列表及与本地已安装插件的匹配状态。
-func (b *Broker) ScanLocalExternalPlugins(_ context.Context, req *corev1.ScanLocalExternalPluginsRequest) (*corev1.ScanLocalExternalPluginsResponse, error) {
+func (b *Broker) ScanLocalExternalPlugins(ctx context.Context, req *corev1.ScanLocalExternalPluginsRequest) (*corev1.ScanLocalExternalPluginsResponse, error) {
 	includeDisabled := true
 	if req != nil {
 		includeDisabled = req.GetIncludeDisabled()
 	}
 	pluginsDir := b.primaryGlobalPluginDir()
-	candidates, warnings, err := importer.ScanLocalExternalPlugins(b.resolveHomeDir(), pluginsDir, includeDisabled)
+	candidates, warnings, err := importer.ScanLocalExternalPluginsLocalized(b.resolveHomeDir(), pluginsDir, includeDisabled, i18n.LocaleFromContext(ctx))
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "scan local external plugins: %v", err)
 	}
@@ -53,7 +54,7 @@ func (b *Broker) InspectExternalPlugin(ctx context.Context, req *corev1.InspectE
 		defer resolved.Cleanup()
 	}
 
-	ins, err := importer.InspectResolvedSource(resolved, b.primaryGlobalPluginDir(), b.loadSecretsByPluginID)
+	ins, err := importer.InspectResolvedSourceLocalized(resolved, b.primaryGlobalPluginDir(), b.loadSecretsByPluginID, i18n.LocaleFromContext(ctx))
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
@@ -81,7 +82,7 @@ func (b *Broker) InstallExternalPlugin(ctx context.Context, req *corev1.InstallE
 		defer resolved.Cleanup()
 	}
 
-	ins, err := importer.InspectResolvedSource(resolved, pluginsDir, b.loadSecretsByPluginID)
+	ins, err := importer.InspectResolvedSourceLocalized(resolved, pluginsDir, b.loadSecretsByPluginID, i18n.LocaleFromContext(ctx))
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
@@ -165,7 +166,7 @@ func (b *Broker) InstallExternalPlugin(ctx context.Context, req *corev1.InstallE
 	var info *corev1.PluginInfo
 	if findErr == nil && dp != nil {
 		pluginsEnabled, _ := b.pluginsSettings(ctx)
-		info = b.toPluginInfo(dp, pluginsEnabled)
+		info = b.toPluginInfo(ctx, dp, pluginsEnabled)
 	}
 	if b.cfg.Notices != nil && info != nil {
 		b.cfg.Notices.PublishPluginStateChanged(&corev1.PluginStateChangedNotice{
@@ -210,7 +211,7 @@ func (b *Broker) UpdateImportedPlugin(ctx context.Context, req *corev1.UpdateImp
 		defer resolved.Cleanup()
 	}
 
-	ins, err := importer.InspectResolvedSource(resolved, pluginsDir, b.loadSecretsByPluginID)
+	ins, err := importer.InspectResolvedSourceLocalized(resolved, pluginsDir, b.loadSecretsByPluginID, i18n.LocaleFromContext(ctx))
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
@@ -223,7 +224,7 @@ func (b *Broker) UpdateImportedPlugin(ctx context.Context, req *corev1.UpdateImp
 		var info *corev1.PluginInfo
 		if dp != nil {
 			pluginsEnabled, _ := b.pluginsSettings(ctx)
-			info = b.toPluginInfo(dp, pluginsEnabled)
+			info = b.toPluginInfo(ctx, dp, pluginsEnabled)
 		}
 		return &corev1.UpdateImportedPluginResponse{
 			UpdateAvailable: updateAvailable,

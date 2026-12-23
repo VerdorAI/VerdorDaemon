@@ -189,6 +189,7 @@ type Manifest struct {
 	DisplayName   string                  `json:"displayName"`           // 展示给用户的插件名称（空时自动回退为 ID）
 	Version       string                  `json:"version"`               // 插件语义化版本号（空时默认 "0.1.0"）
 	Description   string                  `json:"description,omitempty"` // 插件功能简介
+	I18n          map[string]ManifestI18n `json:"i18n,omitempty"`        // 可选：按 BCP-47 locale 覆盖插件简介、标题与工具描述
 	Icon          string                  `json:"icon,omitempty"`        // 可选：相对插件根目录的图标资源路径（如 assets/logo.png）
 	Runtime       RuntimeConfig           `json:"runtime"`               // 运行时启动与通信模式配置
 	SkillDirs     []string                `json:"skillDirs,omitempty"`   // 可选：相对插件根目录的只读 Skill 扫描路径列表（空时默认 ["skills"]）
@@ -198,6 +199,80 @@ type Manifest struct {
 	Links         []LinkRuleConfig        `json:"links,omitempty"`       // 声明用于 link.card@v1 匹配的 URL 规则列表
 	RightSide     *RightSideConfig        `json:"rightSide,omitempty"`   // 可选的右侧栏页签与视图宿主配置
 	Tools         []ToolConfig            `json:"tools,omitempty"`       // 声明暴露给模型调用的静态 AI 工具描述列表
+}
+
+// ManifestI18n 描述插件清单按 BCP-47 语言标签提供的可选本地化展示文本覆盖（保持老格式 100% 兼容）。
+type ManifestI18n struct {
+	DisplayName    string            `json:"displayName,omitempty"`    // 可选：本地化展示名
+	Description    string            `json:"description,omitempty"`    // 可选：本地化功能简介
+	RightSideTitle string            `json:"rightSideTitle,omitempty"` // 可选：本地化右侧栏页签标题
+	Tools          map[string]string `json:"tools,omitempty"`          // 可选：按工具名映射的本地化工具描述
+}
+
+// lookupI18n 按归一化 BCP-47 语言标签在 manifest.i18n 中查找匹配的本地化覆写块。
+func (m *Manifest) lookupI18n(locale string) (ManifestI18n, bool) {
+	if m == nil || len(m.I18n) == 0 {
+		return ManifestI18n{}, false
+	}
+	norm := pluginsdk.NormalizeLocale(locale)
+	if entry, ok := m.I18n[norm]; ok {
+		return entry, true
+	}
+	for k, entry := range m.I18n {
+		if pluginsdk.NormalizeLocale(k) == norm {
+			return entry, true
+		}
+	}
+	return ManifestI18n{}, false
+}
+
+// LocalizedDisplayName 返回按 locale 投影后的插件展示名（未声明覆盖时回落 manifest.DisplayName）。
+func (m *Manifest) LocalizedDisplayName(locale string) string {
+	if m == nil {
+		return ""
+	}
+	if entry, ok := m.lookupI18n(locale); ok && strings.TrimSpace(entry.DisplayName) != "" {
+		return strings.TrimSpace(entry.DisplayName)
+	}
+	return m.DisplayName
+}
+
+// LocalizedDescription 返回按 locale 投影后的插件简介（未声明覆盖时回落 manifest.Description）。
+func (m *Manifest) LocalizedDescription(locale string) string {
+	if m == nil {
+		return ""
+	}
+	if entry, ok := m.lookupI18n(locale); ok && strings.TrimSpace(entry.Description) != "" {
+		return strings.TrimSpace(entry.Description)
+	}
+	return m.Description
+}
+
+// LocalizedRightSideTitle 返回按 locale 投影后的右侧栏页签标题（未声明覆盖时回落 RightSide.Title / DisplayName）。
+func (m *Manifest) LocalizedRightSideTitle(locale string) string {
+	if m == nil {
+		return ""
+	}
+	if entry, ok := m.lookupI18n(locale); ok && strings.TrimSpace(entry.RightSideTitle) != "" {
+		return strings.TrimSpace(entry.RightSideTitle)
+	}
+	if m.RightSide != nil && strings.TrimSpace(m.RightSide.Title) != "" {
+		return m.RightSide.Title
+	}
+	return m.LocalizedDisplayName(locale)
+}
+
+// LocalizedToolDescription 返回按 locale 投影后的静态工具描述（未声明覆盖时回落 fallback）。
+func (m *Manifest) LocalizedToolDescription(locale, toolName, fallback string) string {
+	if m == nil {
+		return fallback
+	}
+	if entry, ok := m.lookupI18n(locale); ok && len(entry.Tools) > 0 {
+		if desc := strings.TrimSpace(entry.Tools[toolName]); desc != "" {
+			return desc
+		}
+	}
+	return fallback
 }
 
 // PluginMcpServerConfig 描述随插件绑定并交由宿主 ExternalMCPPool 托管的外部 MCP 服务器条目。

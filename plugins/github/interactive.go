@@ -19,7 +19,8 @@ import (
 var branchIssueNumRe = regexp.MustCompile(`(?i)(?:^|[/\-_#])(\d{1,6})(?:$|[/\-_])`)
 
 // GetBoardStatus 向实况看板「状态」卡推送当前关联 GitHub 仓库的紧凑状态摘要行。
-func (p *Plugin) GetBoardStatus(ctx context.Context, host *pluginsdk.HostClient, _ *pluginv1.GetBoardStatusRequest) (*pluginv1.GetBoardStatusResponse, error) {
+func (p *Plugin) GetBoardStatus(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.GetBoardStatusRequest) (*pluginv1.GetBoardStatusResponse, error) {
+	ctx, loc := withRequestLocale(ctx, req.GetLocale())
 	_, hasToken := p.readToken(ctx, host)
 	target, err := p.resolveTargetRepo(ctx, host, "", "", "")
 	if err != nil {
@@ -28,9 +29,9 @@ func (p *Plugin) GetBoardStatus(ctx context.Context, host *pluginsdk.HostClient,
 				{
 					Id:     "verdor-github-unbound",
 					Label:  "GitHub",
-					Value:  "未绑定仓库",
+					Value:  t(loc, "board.unbound_value", nil),
 					Tone:   "muted",
-					Detail: "在 GitHub 面板中绑定仓库或打开 GitHub 项目",
+					Detail: t(loc, "board.unbound_detail", nil),
 				},
 			},
 		}, nil
@@ -41,7 +42,7 @@ func (p *Plugin) GetBoardStatus(ctx context.Context, host *pluginsdk.HostClient,
 		items = append(items, &pluginv1.BoardStatusItem{
 			Id:       "verdor-github-prs",
 			Label:    "GitHub PR",
-			Value:    fmt.Sprintf("%d Open", len(prs)),
+			Value:    t(loc, "board.prs_open_value", map[string]string{"count": strconv.Itoa(len(prs))}),
 			Tone:     "primary",
 			Detail:   target.Slug(),
 			ActionId: "refresh",
@@ -50,7 +51,7 @@ func (p *Plugin) GetBoardStatus(ctx context.Context, host *pluginsdk.HostClient,
 		items = append(items, &pluginv1.BoardStatusItem{
 			Id:     "verdor-github-prs-err",
 			Label:  "GitHub",
-			Value:  "状态受限",
+			Value:  t(loc, "board.status_limited", nil),
 			Tone:   "amber",
 			Detail: prErr.Error(),
 		})
@@ -59,28 +60,30 @@ func (p *Plugin) GetBoardStatus(ctx context.Context, host *pluginsdk.HostClient,
 	if !hasToken {
 		items = append(items, &pluginv1.BoardStatusItem{
 			Id:     "verdor-github-token",
-			Label:  "GitHub 令牌",
-			Value:  "公开只读",
+			Label:  t(loc, "board.token_label", nil),
+			Value:  t(loc, "view.public_readonly", nil),
 			Tone:   "amber",
-			Detail: "配置访问令牌以解锁私有仓库与写操作",
+			Detail: t(loc, "board.token_detail", nil),
 		})
 	}
 	return &pluginv1.GetBoardStatusResponse{Items: items}, nil
 }
 
 // ListSlashCommands 注册 `/verdor-github:pr`、`/verdor-github:issue` 与 `/verdor-github:checks` 命令。
-func (p *Plugin) ListSlashCommands(_ context.Context, _ *pluginsdk.HostClient, _ *pluginv1.ListSlashCommandsRequest) (*pluginv1.ListSlashCommandsResponse, error) {
+func (p *Plugin) ListSlashCommands(ctx context.Context, _ *pluginsdk.HostClient, req *pluginv1.ListSlashCommandsRequest) (*pluginv1.ListSlashCommandsResponse, error) {
+	loc := resolveRequestLocale(ctx, req.GetLocale())
 	return &pluginv1.ListSlashCommandsResponse{
 		Commands: []*pluginv1.PluginSlashCommand{
-			{Name: "pr", Description: "查看指定编号 PR 详情或列出当前仓库 Open PR", ArgumentHint: "[编号]"},
-			{Name: "issue", Description: "查看指定编号 Issue 详情或列出当前仓库 Open Issue", ArgumentHint: "[编号]"},
-			{Name: "checks", Description: "查看指定 PR 或当前分支的 GitHub CI 检查结果", ArgumentHint: "[PR编号或分支]"},
+			{Name: "pr", Description: t(loc, "slash.pr_desc", nil), ArgumentHint: t(loc, "slash.pr_hint", nil)},
+			{Name: "issue", Description: t(loc, "slash.issue_desc", nil), ArgumentHint: t(loc, "slash.issue_hint", nil)},
+			{Name: "checks", Description: t(loc, "slash.checks_desc", nil), ArgumentHint: t(loc, "slash.checks_hint", nil)},
 		},
 	}, nil
 }
 
 // InvokeSlashCommand 执行命名空间斜杠命令并返回 Markdown 摘要与一键引用内容。
 func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.InvokeSlashCommandRequest) (*pluginv1.InvokeSlashCommandResponse, error) {
+	ctx, loc := withRequestLocale(ctx, req.GetLocale())
 	cmd := strings.ToLower(strings.TrimSpace(req.GetCommand()))
 	arg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.GetArguments()), "#"))
 
@@ -96,12 +99,25 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 			if pErr != nil {
 				return &pluginv1.InvokeSlashCommandResponse{Ok: false, ErrorMessage: pErr.Error()}, nil
 			}
-			md := fmt.Sprintf("### %s #%d · %s\n- 状态：`%s` · 分支：`%s → %s` · 变更：`+%d / -%d`\n- 链接：%s",
-				target.Slug(), pr.Number, pr.Title, prDisplayState(pr), pr.Head.Ref, pr.Base.Ref, pr.Additions, pr.Deletions, pr.HTMLURL)
+			md := t(loc, "slash.pr_detail_md", map[string]string{
+				"repo":      target.Slug(),
+				"number":    strconv.Itoa(pr.Number),
+				"title":     pr.Title,
+				"state":     prDisplayState(pr),
+				"head":      pr.Head.Ref,
+				"base":      pr.Base.Ref,
+				"additions": strconv.Itoa(pr.Additions),
+				"deletions": strconv.Itoa(pr.Deletions),
+				"url":       pr.HTMLURL,
+			})
 			return &pluginv1.InvokeSlashCommandResponse{
 				Ok:             true,
 				OutputMarkdown: md,
-				ComposeQuote:   fmt.Sprintf("请审查 GitHub PR %s#%d（%s）。", target.Slug(), pr.Number, pr.Title),
+				ComposeQuote: t(loc, "slash.pr_quote", map[string]string{
+					"repo":   target.Slug(),
+					"number": strconv.Itoa(pr.Number),
+					"title":  pr.Title,
+				}),
 			}, nil
 		}
 		prs, pErr := p.fetchPullRequests(ctx, host, target.Owner, target.Repo, "open", 10)
@@ -109,9 +125,12 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 			return &pluginv1.InvokeSlashCommandResponse{Ok: false, ErrorMessage: pErr.Error()}, nil
 		}
 		var sb strings.Builder
-		fmt.Fprintf(&sb, "### %s Open Pull Requests（%d）\n", target.Slug(), len(prs))
+		sb.WriteString(t(loc, "slash.pr_list_header", map[string]string{
+			"repo":  target.Slug(),
+			"count": strconv.Itoa(len(prs)),
+		}))
 		for _, pr := range prs {
-			fmt.Fprintf(&sb, "- **#%d** %s（`%s` · @%s）\n", pr.Number, pr.Title, prDisplayState(&pr), pr.User.Login)
+			fmt.Fprintf(&sb, "- **#%d** %s (`%s` · @%s)\n", pr.Number, pr.Title, prDisplayState(&pr), pr.User.Login)
 		}
 		return &pluginv1.InvokeSlashCommandResponse{Ok: true, OutputMarkdown: sb.String()}, nil
 
@@ -121,12 +140,22 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 			if iErr != nil {
 				return &pluginv1.InvokeSlashCommandResponse{Ok: false, ErrorMessage: iErr.Error()}, nil
 			}
-			md := fmt.Sprintf("### %s #%d · %s\n- 状态：`%s` · 作者：`@%s`\n- 链接：%s",
-				target.Slug(), issue.Number, issue.Title, issue.State, issue.User.Login, issue.HTMLURL)
+			md := t(loc, "slash.issue_detail_md", map[string]string{
+				"repo":   target.Slug(),
+				"number": strconv.Itoa(issue.Number),
+				"title":  issue.Title,
+				"state":  issue.State,
+				"author": issue.User.Login,
+				"url":    issue.HTMLURL,
+			})
 			return &pluginv1.InvokeSlashCommandResponse{
 				Ok:             true,
 				OutputMarkdown: md,
-				ComposeQuote:   fmt.Sprintf("请结合 GitHub Issue %s#%d（%s）排查。", target.Slug(), issue.Number, issue.Title),
+				ComposeQuote: t(loc, "slash.issue_quote", map[string]string{
+					"repo":   target.Slug(),
+					"number": strconv.Itoa(issue.Number),
+					"title":  issue.Title,
+				}),
 			}, nil
 		}
 		issues, iErr := p.fetchIssues(ctx, host, target.Owner, target.Repo, "open", 10)
@@ -134,9 +163,12 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 			return &pluginv1.InvokeSlashCommandResponse{Ok: false, ErrorMessage: iErr.Error()}, nil
 		}
 		var sb strings.Builder
-		fmt.Fprintf(&sb, "### %s Open Issues（%d）\n", target.Slug(), len(issues))
+		sb.WriteString(t(loc, "slash.issue_list_header", map[string]string{
+			"repo":  target.Slug(),
+			"count": strconv.Itoa(len(issues)),
+		}))
 		for _, it := range issues {
-			fmt.Fprintf(&sb, "- **#%d** %s（@%s）\n", it.Number, it.Title, it.User.Login)
+			fmt.Fprintf(&sb, "- **#%d** %s (@%s)\n", it.Number, it.Title, it.User.Login)
 		}
 		return &pluginv1.InvokeSlashCommandResponse{Ok: true, OutputMarkdown: sb.String()}, nil
 
@@ -156,15 +188,19 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 			}
 		}
 		if ref == "" {
-			return &pluginv1.InvokeSlashCommandResponse{Ok: false, ErrorMessage: "请传入 PR 编号或分支名"}, nil
+			return &pluginv1.InvokeSlashCommandResponse{Ok: false, ErrorMessage: t(loc, "slash.checks_need_ref", nil)}, nil
 		}
 		runs, cErr := p.fetchCheckRuns(ctx, host, target.Owner, target.Repo, ref)
 		if cErr != nil {
 			return &pluginv1.InvokeSlashCommandResponse{Ok: false, ErrorMessage: cErr.Error()}, nil
 		}
-		cs := summarizeCheckRuns(runs.CheckRuns)
+		cs := summarizeCheckRuns(runs.CheckRuns, loc)
 		var sb strings.Builder
-		fmt.Fprintf(&sb, "### %s CI 检查（%s）\n- 汇总：%s\n", target.Slug(), ref, cs.Text)
+		sb.WriteString(t(loc, "slash.checks_header", map[string]string{
+			"repo":    target.Slug(),
+			"ref":     ref,
+			"summary": cs.Text,
+		}))
 		for _, r := range runs.CheckRuns {
 			state := r.Conclusion
 			if state == "" {
@@ -175,12 +211,13 @@ func (p *Plugin) InvokeSlashCommand(ctx context.Context, host *pluginsdk.HostCli
 		return &pluginv1.InvokeSlashCommandResponse{Ok: true, OutputMarkdown: sb.String()}, nil
 
 	default:
-		return &pluginv1.InvokeSlashCommandResponse{Ok: false, ErrorMessage: "未知命令：" + cmd}, nil
+		return &pluginv1.InvokeSlashCommandResponse{Ok: false, ErrorMessage: t(loc, "slash.unknown_cmd", map[string]string{"command": cmd})}, nil
 	}
 }
 
 // CompletePluginMention 为输入框 `#` 扩展引用浮层提供当前关联 GitHub 仓库的 Open PR 与 Issue 候选。
 func (p *Plugin) CompletePluginMention(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.CompletePluginMentionRequest) (*pluginv1.CompletePluginMentionResponse, error) {
+	ctx, _ = withRequestLocale(ctx, req.GetLocale())
 	target, err := p.resolveTargetRepo(ctx, host, "", "", "")
 	if err != nil {
 		return &pluginv1.CompletePluginMentionResponse{}, nil
@@ -235,15 +272,16 @@ func (p *Plugin) CompletePluginMention(ctx context.Context, host *pluginsdk.Host
 
 // ResolvePluginMention 展开用户在 `#` 浮层选中的 PR / Issue 候选，返回插入前的可见预览与结构化上下文。
 func (p *Plugin) ResolvePluginMention(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.ResolvePluginMentionRequest) (*pluginv1.ResolvePluginMentionResponse, error) {
+	ctx, loc := withRequestLocale(ctx, req.GetLocale())
 	parts := strings.SplitN(strings.TrimSpace(req.GetMentionId()), ":", 3)
 	if len(parts) != 3 {
-		return &pluginv1.ResolvePluginMentionResponse{Ok: false, ErrorMessage: "无效的 GitHub 引用标识"}, nil
+		return &pluginv1.ResolvePluginMentionResponse{Ok: false, ErrorMessage: t(loc, "mention.err_invalid_id", nil)}, nil
 	}
 	kind, slug, numStr := parts[0], parts[1], parts[2]
 	owner, repo, ok := splitRepoSlug(slug)
 	num, convErr := strconv.Atoi(numStr)
 	if !ok || convErr != nil || num <= 0 {
-		return &pluginv1.ResolvePluginMentionResponse{Ok: false, ErrorMessage: "无效的仓库或编号"}, nil
+		return &pluginv1.ResolvePluginMentionResponse{Ok: false, ErrorMessage: t(loc, "mention.err_invalid_repo_or_num", nil)}, nil
 	}
 
 	switch kind {
@@ -253,8 +291,15 @@ func (p *Plugin) ResolvePluginMention(ctx context.Context, host *pluginsdk.HostC
 			return &pluginv1.ResolvePluginMentionResponse{Ok: false, ErrorMessage: err.Error()}, nil
 		}
 		title := fmt.Sprintf("%s #%d · %s", slug, pr.Number, pr.Title)
-		preview := fmt.Sprintf("**%s**\n状态：`%s` · 分支：`%s → %s` · 变更：`+%d / -%d`\n\n%s",
-			title, prDisplayState(pr), pr.Head.Ref, pr.Base.Ref, pr.Additions, pr.Deletions, truncateText(pr.Body, 400))
+		preview := t(loc, "mention.pr_preview", map[string]string{
+			"title":     title,
+			"state":     prDisplayState(pr),
+			"head":      pr.Head.Ref,
+			"base":      pr.Base.Ref,
+			"additions": strconv.Itoa(pr.Additions),
+			"deletions": strconv.Itoa(pr.Deletions),
+			"body":      truncateText(pr.Body, 400),
+		})
 		ctxText := fmt.Sprintf("GitHub Pull Request %s#%d\nTitle: %s\nState: %s\nBranch: %s -> %s\nURL: %s\nBody:\n%s",
 			slug, pr.Number, pr.Title, prDisplayState(pr), pr.Head.Ref, pr.Base.Ref, pr.HTMLURL, truncateText(pr.Body, 2000))
 		return &pluginv1.ResolvePluginMentionResponse{
@@ -270,8 +315,12 @@ func (p *Plugin) ResolvePluginMention(ctx context.Context, host *pluginsdk.HostC
 			return &pluginv1.ResolvePluginMentionResponse{Ok: false, ErrorMessage: err.Error()}, nil
 		}
 		title := fmt.Sprintf("%s #%d · %s", slug, issue.Number, issue.Title)
-		preview := fmt.Sprintf("**%s**\n状态：`%s` · 作者：`@%s`\n\n%s",
-			title, issue.State, issue.User.Login, truncateText(issue.Body, 400))
+		preview := t(loc, "mention.issue_preview", map[string]string{
+			"title":  title,
+			"state":  issue.State,
+			"author": issue.User.Login,
+			"body":   truncateText(issue.Body, 400),
+		})
 		ctxText := fmt.Sprintf("GitHub Issue %s#%d\nTitle: %s\nState: %s\nAuthor: %s\nURL: %s\nBody:\n%s",
 			slug, issue.Number, issue.Title, issue.State, issue.User.Login, issue.HTMLURL, truncateText(issue.Body, 2000))
 		return &pluginv1.ResolvePluginMentionResponse{
@@ -282,12 +331,13 @@ func (p *Plugin) ResolvePluginMention(ctx context.Context, host *pluginsdk.HostC
 		}, nil
 
 	default:
-		return &pluginv1.ResolvePluginMentionResponse{Ok: false, ErrorMessage: "不支持的引用类型：" + kind}, nil
+		return &pluginv1.ResolvePluginMentionResponse{Ok: false, ErrorMessage: t(loc, "mention.err_unsupported_kind", map[string]string{"kind": kind})}, nil
 	}
 }
 
 // SuggestCommitMessage 基于宿主脱敏 Diff 与分支名约定生成 Conventional Commits 提交说明草稿（绝不直接执行提交）。
-func (p *Plugin) SuggestCommitMessage(_ context.Context, _ *pluginsdk.HostClient, req *pluginv1.SuggestCommitMessageRequest) (*pluginv1.SuggestCommitMessageResponse, error) {
+func (p *Plugin) SuggestCommitMessage(ctx context.Context, _ *pluginsdk.HostClient, req *pluginv1.SuggestCommitMessageRequest) (*pluginv1.SuggestCommitMessageResponse, error) {
+	loc := resolveRequestLocale(ctx, req.GetLocale())
 	branch := strings.TrimSpace(req.GetBranch())
 	scope := strings.TrimSpace(req.GetMountAlias())
 	if scope == "" {
@@ -301,21 +351,24 @@ func (p *Plugin) SuggestCommitMessage(_ context.Context, _ *pluginsdk.HostClient
 	}
 
 	paths := req.GetChangedPaths()
-	subjectDetail := "update workspace files"
+	subjectDetail := t(loc, "commit.subject_default", nil)
 	if len(paths) == 1 {
-		subjectDetail = "update " + paths[0]
+		subjectDetail = t(loc, "commit.subject_single", map[string]string{"path": paths[0]})
 	} else if len(paths) > 1 {
-		subjectDetail = fmt.Sprintf("update %s and %d more file(s)", paths[0], len(paths)-1)
+		subjectDetail = t(loc, "commit.subject_multi", map[string]string{
+			"path": paths[0],
+			"more": strconv.Itoa(len(paths) - 1),
+		})
 	}
 
 	subject := fmt.Sprintf("%s(%s): %s%s", commitType, scope, subjectDetail, issueSuffix)
 	var bodyLines []string
 	if branch != "" {
-		bodyLines = append(bodyLines, "Branch: "+branch)
+		bodyLines = append(bodyLines, t(loc, "commit.body_branch", map[string]string{"branch": branch}))
 	}
 	for i, fp := range paths {
 		if i >= 8 {
-			bodyLines = append(bodyLines, fmt.Sprintf("- ... and %d more files", len(paths)-8))
+			bodyLines = append(bodyLines, t(loc, "commit.body_more", map[string]string{"more": strconv.Itoa(len(paths) - 8)}))
 			break
 		}
 		bodyLines = append(bodyLines, "- "+fp)

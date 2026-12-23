@@ -12,8 +12,10 @@ import (
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
+	"google.golang.org/grpc/metadata"
 )
 
 // ==============================
@@ -223,6 +225,7 @@ func (b *Broker) ListAITools(ctx context.Context, workspaceRoot string) ([]contr
 	if !pluginsEnabled {
 		return nil, nil
 	}
+	locale := i18n.LocaleFromContext(ctx)
 	var out []contracts.PluginToolSpec
 	for _, dp := range all {
 		if b.requireExecutable(dp) != nil || !dp.manifest.HasProvidedAbility(pluginsdk.AbilityAITools) {
@@ -233,7 +236,7 @@ func (b *Broker) ListAITools(ctx context.Context, workspaceRoot string) ([]contr
 				PluginID:         dp.manifest.ID,
 				ToolName:         t.Name,
 				QualifiedName:    QualifiedToolName(dp.manifest.ID, t.Name),
-				Description:      t.Description,
+				Description:      dp.manifest.LocalizedToolDescription(locale, t.Name, t.Description),
 				RequiresApproval: t.RequiresApproval,
 				InputSchemaJSON:  string(t.InputSchema),
 			})
@@ -268,6 +271,7 @@ func (b *Broker) ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qu
 		InputJson:     inputJSON,
 		SessionId:     sessionID,
 		WorkspaceRoot: workspaceRoot,
+		Locale:        resolvePluginLocale(ctx, ""),
 	})
 	if err != nil {
 		return "", err
@@ -364,7 +368,29 @@ func (b *Broker) resolveAuthForCall(ctx context.Context, dp *discoveredPlugin, w
 	return auth
 }
 
+func resolvePluginLocale(ctx context.Context, explicit string) string {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		return i18n.ResolveLocale(trimmed)
+	}
+	return i18n.LocaleFromContext(ctx)
+}
+
+func withOutgoingPluginLocale(ctx context.Context, locale string) context.Context {
+	loc := i18n.ResolveLocale(locale)
+	var md metadata.MD
+	if existing, ok := metadata.FromOutgoingContext(ctx); ok {
+		md = existing.Copy()
+	} else {
+		md = metadata.New(nil)
+	}
+	md.Set(contracts.MetadataClientLocale, loc)
+	return metadata.NewOutgoingContext(ctx, md)
+}
+
 func (b *Broker) dispatchCallTool(ctx context.Context, dp *discoveredPlugin, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
 	if dp.builtinServer != nil {
 		return dp.builtinServer.CallTool(b.withBuiltinHost(ctx, auth), req)
@@ -390,6 +416,9 @@ func (b *Broker) dispatchCallTool(ctx context.Context, dp *discoveredPlugin, req
 }
 
 func (b *Broker) dispatchGetView(ctx context.Context, dp *discoveredPlugin, req *pluginv1.GetViewRequest) (*pluginv1.GetViewResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
 	if dp.builtinServer != nil {
 		return dp.builtinServer.GetView(b.withBuiltinHost(ctx, auth), req)
@@ -413,6 +442,9 @@ func (b *Broker) dispatchGetView(ctx context.Context, dp *discoveredPlugin, req 
 }
 
 func (b *Broker) dispatchInvokeAction(ctx context.Context, dp *discoveredPlugin, req *pluginv1.InvokeActionRequest) (*pluginv1.InvokeActionResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
 	if dp.builtinServer != nil {
 		return dp.builtinServer.InvokeAction(b.withBuiltinHost(ctx, auth), req)
@@ -436,6 +468,9 @@ func (b *Broker) dispatchInvokeAction(ctx context.Context, dp *discoveredPlugin,
 }
 
 func (b *Broker) dispatchRenderTui(ctx context.Context, dp *discoveredPlugin, req *pluginv1.RenderTuiRequest) (*pluginv1.RenderTuiResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), "")
 	if dp.builtinServer != nil {
 		return dp.builtinServer.RenderTui(b.withBuiltinHost(ctx, auth), req)
@@ -459,6 +494,9 @@ func (b *Broker) dispatchRenderTui(ctx context.Context, dp *discoveredPlugin, re
 }
 
 func (b *Broker) dispatchResolveLinkCard(ctx context.Context, dp *discoveredPlugin, req *pluginv1.ResolveLinkCardRequest) (*pluginv1.ResolveLinkCardResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), "")
 	if dp.builtinServer != nil {
 		return dp.builtinServer.ResolveLinkCard(b.withBuiltinHost(ctx, auth), req)
@@ -482,6 +520,9 @@ func (b *Broker) dispatchResolveLinkCard(ctx context.Context, dp *discoveredPlug
 }
 
 func (b *Broker) dispatchBoardStatus(ctx context.Context, dp *discoveredPlugin, req *pluginv1.GetBoardStatusRequest) (*pluginv1.GetBoardStatusResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), "")
 	if dp.builtinServer != nil {
 		return dp.builtinServer.GetBoardStatus(b.withBuiltinHost(ctx, auth), req)

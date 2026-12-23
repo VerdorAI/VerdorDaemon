@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,11 +11,13 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/market"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // ==============================
@@ -219,12 +222,60 @@ func (b *Broker) loadDirPlugin(
 	}
 }
 
+func pluginDisplayName(dp *discoveredPlugin, fallbackID string) string {
+	if dp != nil && dp.manifest != nil {
+		if name := strings.TrimSpace(dp.manifest.DisplayName); name != "" {
+			return name
+		}
+		if id := strings.TrimSpace(dp.manifest.ID); id != "" {
+			return id
+		}
+	}
+	return strings.TrimSpace(fallbackID)
+}
+
+func classifyPluginResponseFailure(dp *discoveredPlugin, fallbackID, errMsg string) (string, map[string]string) {
+	trimmed := strings.TrimSpace(errMsg)
+	if trimmed == "" {
+		return "", nil
+	}
+	lower := strings.ToLower(trimmed)
+	pluginID := strings.TrimSpace(fallbackID)
+	if dp != nil && dp.manifest != nil && strings.TrimSpace(dp.manifest.ID) != "" {
+		pluginID = strings.TrimSpace(dp.manifest.ID)
+	}
+	meta := redact.SanitizeErrorMetadata(map[string]string{
+		"plugin_name": pluginDisplayName(dp, pluginID),
+		"plugin_id":   pluginID,
+	})
+	switch {
+	case strings.Contains(trimmed, "访问令牌") ||
+		strings.Contains(lower, "plugin_secret_required") ||
+		strings.Contains(lower, "access token") ||
+		strings.Contains(lower, "secret required") ||
+		strings.Contains(lower, "token required"):
+		return string(contracts.ReasonPluginSecretRequired), meta
+	case strings.Contains(lower, "plugin_permission_denied") ||
+		strings.Contains(lower, "lacks permission") ||
+		strings.Contains(lower, "permission denied") ||
+		strings.Contains(trimmed, "缺少所需权限"):
+		return string(contracts.ReasonPluginPermissionDenied), meta
+	default:
+		return "", nil
+	}
+}
+
 func (b *Broker) findPlugin(ctx context.Context, workspaceRoot, pluginID string) (*discoveredPlugin, error) {
 	pluginsEnabled, all := b.discover(ctx, workspaceRoot)
-	if !pluginsEnabled {
-		return nil, status.Error(codes.FailedPrecondition, "plugins are globally disabled in settings.json")
-	}
 	id := strings.TrimSpace(pluginID)
+	if !pluginsEnabled {
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonPluginDisabled,
+			"plugins are globally disabled in settings.json",
+			map[string]string{"plugin_name": id, "plugin_id": id},
+		))
+	}
 	var fallback *discoveredPlugin
 	for _, dp := range all {
 		if dp.manifest.ID != id {
@@ -238,26 +289,64 @@ func (b *Broker) findPlugin(ctx context.Context, workspaceRoot, pluginID string)
 		}
 	}
 	if fallback == nil {
-		return nil, status.Errorf(codes.NotFound, "plugin %q not found", id)
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrNotFound,
+			contracts.ReasonPluginNotFound,
+			fmt.Sprintf("plugin %q not found", id),
+			map[string]string{"plugin_name": id, "plugin_id": id},
+		))
 	}
 	return fallback, nil
 }
 
 func (b *Broker) requireExecutable(dp *discoveredPlugin) error {
+	return b.requireExecutableCtx(context.Background(), dp)
+}
+
+func (b *Broker) requireExecutableCtx(ctx context.Context, dp *discoveredPlugin) error {
 	if dp == nil {
-		return status.Error(codes.NotFound, "plugin not found")
+		return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrNotFound,
+			contracts.ReasonPluginNotFound,
+			"plugin not found",
+			nil,
+		))
+	}
+	meta := map[string]string{
+		"plugin_name": pluginDisplayName(dp, dp.manifest.ID),
+		"plugin_id":   dp.manifest.ID,
 	}
 	if dp.loadErr != "" {
-		return status.Errorf(codes.FailedPrecondition, "plugin %q failed validation: %s", dp.manifest.ID, dp.loadErr)
+		return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonPluginDisabled,
+			fmt.Sprintf("plugin %q failed validation: %s", dp.manifest.ID, dp.loadErr),
+			meta,
+		))
 	}
 	if !dp.trust.Trusted {
-		return status.Errorf(codes.PermissionDenied, "plugin %q is untrusted: %s", dp.manifest.ID, dp.trust.Reason)
+		return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPermissionDenied,
+			contracts.ReasonPluginUntrusted,
+			fmt.Sprintf("plugin %q is untrusted: %s", dp.manifest.ID, dp.trust.Reason),
+			meta,
+		))
 	}
 	if !dp.trust.Enabled {
-		return status.Errorf(codes.FailedPrecondition, "plugin %q is disabled: %s", dp.manifest.ID, dp.trust.Reason)
+		return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonPluginDisabled,
+			fmt.Sprintf("plugin %q is disabled: %s", dp.manifest.ID, dp.trust.Reason),
+			meta,
+		))
 	}
 	if tripped, cause := b.grpcSup.IsTripped(dp.workspaceRoot, dp.manifest.ID); tripped {
-		return status.Errorf(codes.FailedPrecondition, "plugin %q disabled by circuit breaker: %s", dp.manifest.ID, cause)
+		return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonPluginDisabled,
+			fmt.Sprintf("plugin %q disabled by circuit breaker: %s", dp.manifest.ID, cause),
+			meta,
+		))
 	}
 	return nil
 }
@@ -280,8 +369,9 @@ func (dp *discoveredPlugin) sessionAuthWithScope(scope InvocationScope) *PluginS
 	return auth.WithInvocationScope(scope)
 }
 
-func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1.PluginInfo {
+func (b *Broker) toPluginInfo(ctx context.Context, dp *discoveredPlugin, pluginsEnabled bool) *corev1.PluginInfo {
 	m := dp.manifest
+	locale := i18n.LocaleFromContext(ctx)
 	state := corev1.PluginLifecycleState_PLUGIN_LIFECYCLE_STATE_READY
 	lastErr := dp.loadErr
 
@@ -329,9 +419,9 @@ func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1
 
 	info := &corev1.PluginInfo{
 		PluginId:                    m.ID,
-		DisplayName:                 m.DisplayName,
+		DisplayName:                 m.LocalizedDisplayName(locale),
 		Version:                     m.Version,
-		Description:                 m.Description,
+		Description:                 m.LocalizedDescription(locale),
 		Source:                      srcKind,
 		WorkspaceRoot:               dp.workspaceRoot,
 		RuntimeKind:                 rtKind,
@@ -379,9 +469,9 @@ func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1
 
 	if m.RightSide != nil && m.HasProvidedAbility(pluginsdk.AbilityUIRightSide) {
 		sheetEnabled, sheetPolicy, ratio := m.EffectiveSheetConfig()
-		title := m.RightSide.Title
+		title := m.LocalizedRightSideTitle(locale)
 		if title == "" {
-			title = m.DisplayName
+			title = m.LocalizedDisplayName(locale)
 		}
 		uiMode := m.RightSide.UIMode
 		if uiMode == "" {
@@ -405,7 +495,7 @@ func (b *Broker) toPluginInfo(dp *discoveredPlugin, pluginsEnabled bool) *corev1
 		info.Tools = append(info.Tools, &corev1.PluginToolInfo{
 			Name:             t.Name,
 			QualifiedName:    QualifiedToolName(m.ID, t.Name),
-			Description:      t.Description,
+			Description:      m.LocalizedToolDescription(locale, t.Name, t.Description),
 			RequiresApproval: t.RequiresApproval,
 			InputSchemaJson:  string(t.InputSchema),
 		})

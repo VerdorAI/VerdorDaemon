@@ -102,7 +102,7 @@ func (b *Broker) InstallMarketItem(ctx context.Context, req *corev1.InstallMarke
 	var info *corev1.PluginInfo
 	if findErr == nil && dp != nil {
 		pluginsEnabled, _ := b.pluginsSettings(ctx)
-		info = b.toPluginInfo(dp, pluginsEnabled)
+		info = b.toPluginInfo(ctx, dp, pluginsEnabled)
 	}
 	if b.cfg.Notices != nil && info != nil {
 		b.cfg.Notices.PublishPluginStateChanged(&corev1.PluginStateChangedNotice{

@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -32,7 +34,7 @@ func (b *Broker) ListPlugins(ctx context.Context, req *corev1.ListPluginsRequest
 		PluginsEnabled: pluginsEnabled,
 	}
 	for _, dp := range all {
-		info := b.toPluginInfo(dp, pluginsEnabled)
+		info := b.toPluginInfo(ctx, dp, pluginsEnabled)
 		if !includeDisabled && !info.GetEnabled() && info.GetState() != corev1.PluginLifecycleState_PLUGIN_LIFECYCLE_STATE_UNTRUSTED {
 			continue
 		}
@@ -45,13 +47,19 @@ func (b *Broker) ListPlugins(ctx context.Context, req *corev1.ListPluginsRequest
 // 并广播 [corev1.PluginStateChangedNotice]。
 func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustRequest) (*corev1.SetPluginTrustResponse, error) {
 	if req == nil || strings.TrimSpace(req.GetPluginId()) == "" {
-		return nil, status.Error(codes.InvalidArgument, "plugin_id is required")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonInvalidArgument,
+			"plugin_id is required",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("plugin_id", contracts.ReasonInvalidArgument, nil)))
 	}
 
 	pluginsEnabled, all := b.discover(ctx, req.GetWorkspaceRoot())
+	reqPluginID := strings.TrimSpace(req.GetPluginId())
 	var target *discoveredPlugin
 	for _, dp := range all {
-		if dp.manifest.ID != strings.TrimSpace(req.GetPluginId()) {
+		if dp.manifest.ID != reqPluginID {
 			continue
 		}
 		if req.GetWorkspaceRoot() != "" && dp.source == "workspace" {
@@ -63,13 +71,28 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 		}
 	}
 	if target == nil {
-		return nil, status.Errorf(codes.NotFound, "plugin %q not found", req.GetPluginId())
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrNotFound,
+			contracts.ReasonPluginNotFound,
+			fmt.Sprintf("plugin %q not found", reqPluginID),
+			map[string]string{"plugin_name": reqPluginID, "plugin_id": reqPluginID},
+		))
 	}
 	if target.loadErr != "" {
-		return nil, status.Errorf(codes.FailedPrecondition, "cannot trust invalid plugin %q: %s", target.manifest.ID, target.loadErr)
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonPluginDisabled,
+			fmt.Sprintf("cannot trust invalid plugin %q: %s", target.manifest.ID, target.loadErr),
+			map[string]string{"plugin_name": pluginDisplayName(target, target.manifest.ID), "plugin_id": target.manifest.ID},
+		))
 	}
 	if req.GetTrusted() && req.GetManifestHash() != "" && req.GetManifestHash() != target.manifestHash {
-		return nil, status.Errorf(codes.FailedPrecondition, "manifest_hash mismatch (client=%s current=%s); refresh and review changes", req.GetManifestHash(), target.manifestHash)
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPreconditionFailed,
+			contracts.ReasonPluginManifestHashMismatch,
+			fmt.Sprintf("manifest_hash mismatch (client=%s current=%s); refresh and review changes", req.GetManifestHash(), target.manifestHash),
+			map[string]string{"plugin_name": pluginDisplayName(target, target.manifest.ID), "plugin_id": target.manifest.ID},
+		))
 	}
 
 	grantScope := ""
@@ -121,7 +144,7 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 	if target.source == "builtin" && rec.Trusted && rec.Enabled {
 		b.activateBuiltin(ctx, target)
 	}
-	info := b.toPluginInfo(target, pluginsEnabled)
+	info := b.toPluginInfo(ctx, target, pluginsEnabled)
 
 	if b.cfg.Notices != nil {
 		b.cfg.Notices.PublishPluginStateChanged(&corev1.PluginStateChangedNotice{
@@ -175,11 +198,20 @@ func (b *Broker) ReadPluginAsset(ctx context.Context, req *corev1.ReadPluginAsse
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireExecutable(dp); err != nil {
+	if err := b.requireExecutableCtx(ctx, dp); err != nil {
 		return nil, err
 	}
 	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityUIIframe) {
-		return nil, status.Errorf(codes.PermissionDenied, "plugin %q does not declare ui.iframe@v1", dp.manifest.ID)
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPermissionDenied,
+			contracts.ReasonPluginPermissionDenied,
+			fmt.Sprintf("plugin %q does not declare ui.iframe@v1", dp.manifest.ID),
+			map[string]string{
+				"plugin_name": pluginDisplayName(dp, dp.manifest.ID),
+				"plugin_id":   dp.manifest.ID,
+				"permission":  pluginsdk.AbilityUIIframe,
+			},
+		))
 	}
 	var resp *corev1.ReadPluginAssetResponse
 	if dp.assetsFS != nil {
@@ -256,13 +288,31 @@ func (b *Broker) SetPluginSecrets(ctx context.Context, req *corev1.SetPluginSecr
 	for rawKey := range req.GetSetValues() {
 		k := strings.TrimSpace(rawKey)
 		if _, ok := allowed[k]; !ok {
-			return nil, status.Errorf(codes.PermissionDenied, "secret key %q is not declared in plugin %q manifest permissions", k, dp.manifest.ID)
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrPermissionDenied,
+				contracts.ReasonPluginPermissionDenied,
+				fmt.Sprintf("secret key %q is not declared in plugin %q manifest permissions", k, dp.manifest.ID),
+				map[string]string{
+					"plugin_name": pluginDisplayName(dp, dp.manifest.ID),
+					"plugin_id":   dp.manifest.ID,
+					"permission":  "secret:" + k,
+				},
+			))
 		}
 	}
 	for _, rawKey := range req.GetDeleteKeys() {
 		k := strings.TrimSpace(rawKey)
 		if _, ok := allowed[k]; !ok {
-			return nil, status.Errorf(codes.PermissionDenied, "secret key %q is not declared in plugin %q manifest permissions", k, dp.manifest.ID)
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrPermissionDenied,
+				contracts.ReasonPluginPermissionDenied,
+				fmt.Sprintf("secret key %q is not declared in plugin %q manifest permissions", k, dp.manifest.ID),
+				map[string]string{
+					"plugin_name": pluginDisplayName(dp, dp.manifest.ID),
+					"plugin_id":   dp.manifest.ID,
+					"permission":  "secret:" + k,
+				},
+			))
 		}
 	}
 
@@ -343,7 +393,7 @@ func (b *Broker) GetPluginView(ctx context.Context, req *corev1.GetPluginViewReq
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireExecutable(dp); err != nil {
+	if err := b.requireExecutableCtx(ctx, dp); err != nil {
 		return nil, err
 	}
 	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityUISDUI) {
@@ -371,6 +421,7 @@ func (b *Broker) GetPluginView(ctx context.Context, req *corev1.GetPluginViewReq
 		SessionId:       req.GetSessionId(),
 		Cursor:          req.GetCursor(),
 		PageSize:        pageSize,
+		Locale:          resolvePluginLocale(ctx, ""),
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, viewFetchTimeout)
@@ -412,7 +463,7 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireExecutable(dp); err != nil {
+	if err := b.requireExecutableCtx(ctx, dp); err != nil {
 		return nil, err
 	}
 
@@ -425,6 +476,7 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 		WorkspaceRoot: req.GetWorkspaceRoot(),
 		Cursor:        req.GetCursor(),
 		PageSize:      req.GetPageSize(),
+		Locale:        resolvePluginLocale(ctx, ""),
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, actionInvokeTimeout)
@@ -443,7 +495,7 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 		}
 	}
 
-	return &corev1.InvokePluginActionResponse{
+	resp := &corev1.InvokePluginActionResponse{
 		Ok:              pResp.GetOk(),
 		ResultJson:      pResp.GetResultJson(),
 		ErrorMessage:    pResp.GetErrorMessage(),
@@ -453,7 +505,14 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 		OpenSheet:       openSheet,
 		CloseSheet:      pResp.GetCloseSheet(),
 		FocusItemId:     pResp.GetFocusItemId(),
-	}, nil
+	}
+	if !resp.Ok {
+		if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, resp.ErrorMessage); reason != "" {
+			resp.ErrorReason = reason
+			resp.ErrorMetadata = meta
+		}
+	}
+	return resp, nil
 }
 
 // RenderPluginTui 调用提供 `ui.tui_canvas@v1` 的插件生成终端画布帧，通过 [SanitizeAnsiFrame]
@@ -466,7 +525,7 @@ func (b *Broker) RenderPluginTui(ctx context.Context, req *corev1.RenderPluginTu
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireExecutable(dp); err != nil {
+	if err := b.requireExecutableCtx(ctx, dp); err != nil {
 		return nil, err
 	}
 	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityUITuiCanvas) {
@@ -481,6 +540,7 @@ func (b *Broker) RenderPluginTui(ctx context.Context, req *corev1.RenderPluginTu
 		StateJson:     req.GetStateJson(),
 		LastFrameRev:  req.GetLastFrameRev(),
 		WorkspaceRoot: req.GetWorkspaceRoot(),
+		Locale:        resolvePluginLocale(ctx, ""),
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, tuiRenderTimeout)
@@ -529,6 +589,7 @@ func (b *Broker) ListPluginBoardStatus(ctx context.Context, req *corev1.ListPlug
 		callCtx, cancel := context.WithTimeout(ctx, boardStatusTimeout)
 		bsResp, err := b.dispatchBoardStatus(callCtx, dp, &pluginv1.GetBoardStatusRequest{
 			WorkspaceRoot: wsRoot,
+			Locale:        resolvePluginLocale(ctx, ""),
 		})
 		cancel()
 		if err != nil || bsResp == nil {
@@ -576,27 +637,43 @@ func (b *Broker) ResolveLinkCard(ctx context.Context, req *corev1.PreviewLinkReq
 		pResp, err := b.dispatchResolveLinkCard(callCtx, dp, &pluginv1.ResolveLinkCardRequest{
 			Url:           rawURL,
 			WorkspaceRoot: req.GetWorkspaceId(),
-			Locale:        req.GetLocale(),
+			Locale:        resolvePluginLocale(ctx, req.GetLocale()),
 		})
 		cancel()
 		if err != nil {
+			reason, meta := rpcerr.ExtractErrorReason(err)
+			if reason == "" {
+				if cReason, cMeta := classifyPluginResponseFailure(dp, dp.manifest.ID, err.Error()); cReason != "" {
+					reason = contracts.ErrorReason(cReason)
+					meta = cMeta
+				}
+			}
 			return &corev1.PreviewLinkResponse{
 				Ok:            false,
 				Source:        corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_PLUGIN,
 				PluginId:      dp.manifest.ID,
 				FailureReason: err.Error(),
+				ErrorReason:   string(reason),
+				ErrorMetadata: meta,
 			}, true, err
 		}
 		if pResp == nil || !pResp.GetMatched() {
 			continue
 		}
-		return &corev1.PreviewLinkResponse{
+		out := &corev1.PreviewLinkResponse{
 			Ok:            pResp.GetOk(),
 			Source:        corev1.PreviewLinkSource_PREVIEW_LINK_SOURCE_PLUGIN,
 			PluginId:      dp.manifest.ID,
 			Card:          pluginLinkCardToCore(pResp.GetCard()),
 			FailureReason: pResp.GetFailureReason(),
-		}, true, nil
+		}
+		if !out.Ok {
+			if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, out.FailureReason); reason != "" {
+				out.ErrorReason = reason
+				out.ErrorMetadata = meta
+			}
+		}
+		return out, true, nil
 	}
 	return nil, false, nil
 }

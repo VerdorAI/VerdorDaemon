@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
@@ -638,24 +640,28 @@ func inspectionToListingWire(
 }
 
 func buildBundleCountSummary(skills, cmds, mcps, agents, hooks uint32) string {
+	return buildBundleCountSummaryLocalized(i18n.LocaleZhCN, skills, cmds, mcps, agents, hooks)
+}
+
+func buildBundleCountSummaryLocalized(locale string, skills, cmds, mcps, agents, hooks uint32) string {
 	var parts []string
 	if skills > 0 {
-		parts = append(parts, fmt.Sprintf("%d 个技能", skills))
+		parts = append(parts, i18n.T(locale, "plugin.market_bundle_skills", map[string]string{"count": strconv.FormatUint(uint64(skills), 10)}))
 	}
 	if cmds > 0 {
-		parts = append(parts, fmt.Sprintf("%d 个命令", cmds))
+		parts = append(parts, i18n.T(locale, "plugin.market_bundle_commands", map[string]string{"count": strconv.FormatUint(uint64(cmds), 10)}))
 	}
 	if mcps > 0 {
-		parts = append(parts, fmt.Sprintf("%d 个 MCP", mcps))
+		parts = append(parts, i18n.T(locale, "plugin.market_bundle_mcps", map[string]string{"count": strconv.FormatUint(uint64(mcps), 10)}))
 	}
 	if agents > 0 {
-		parts = append(parts, fmt.Sprintf("%d 个子代理", agents))
+		parts = append(parts, i18n.T(locale, "plugin.market_bundle_agents", map[string]string{"count": strconv.FormatUint(uint64(agents), 10)}))
 	}
 	if hooks > 0 {
-		parts = append(parts, fmt.Sprintf("%d 个钩子", hooks))
+		parts = append(parts, i18n.T(locale, "plugin.market_bundle_hooks", map[string]string{"count": strconv.FormatUint(uint64(hooks), 10)}))
 	}
 	if len(parts) == 0 {
-		return "完整插件包"
+		return i18n.T(locale, "plugin.market_bundle_full", nil)
 	}
 	return strings.Join(parts, " · ")
 }

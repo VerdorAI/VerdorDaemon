@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 )
 
 // ==============================
@@ -15,8 +16,14 @@ import (
 // ==============================
 
 // ScanLocalExternalPlugins 只读扫描宿主机 `~/.claude/plugins/` 与 `~/.codex/`，
-// 结合 `pluginsDir` 中已导入的 `.verdor-import.json` 汇总候选列表与安装状态。
+// 结合 `pluginsDir` 中已导入的 `.verdor-import.json` 汇总候选列表与安装状态（默认中文兼容）。
 func ScanLocalExternalPlugins(homeDir, pluginsDir string, includeDisabled bool) ([]Candidate, []string, error) {
+	return ScanLocalExternalPluginsLocalized(homeDir, pluginsDir, includeDisabled, i18n.LocaleZhCN)
+}
+
+// ScanLocalExternalPluginsLocalized 按目标 locale 扫描宿主机外部插件缓存并返回本地化告警。
+func ScanLocalExternalPluginsLocalized(homeDir, pluginsDir string, includeDisabled bool, locale string) ([]Candidate, []string, error) {
+	loc := i18n.ResolveLocale(locale)
 	home := strings.TrimSpace(homeDir)
 	if home == "" {
 		var err error
@@ -30,11 +37,11 @@ func ScanLocalExternalPlugins(homeDir, pluginsDir string, includeDisabled bool) 
 	var out []Candidate
 	var warnings []string
 
-	claudeCandidates, claudeWarns := scanClaudeInstalledPlugins(home, includeDisabled, installedByKey)
+	claudeCandidates, claudeWarns := scanClaudeInstalledPlugins(loc, home, includeDisabled, installedByKey)
 	out = append(out, claudeCandidates...)
 	warnings = append(warnings, claudeWarns...)
 
-	codexCandidates, codexWarns := scanCodexCachedPlugins(home, includeDisabled, installedByKey)
+	codexCandidates, codexWarns := scanCodexCachedPlugins(loc, home, includeDisabled, installedByKey)
 	out = append(out, codexCandidates...)
 	warnings = append(warnings, codexWarns...)
 
@@ -117,7 +124,7 @@ func resolveInstallStatus(index map[string]installedImportRef, eco corev1.Extern
 	return ref.PluginID, "installed_same"
 }
 
-func scanClaudeInstalledPlugins(home string, includeDisabled bool, installed map[string]installedImportRef) ([]Candidate, []string) {
+func scanClaudeInstalledPlugins(locale, home string, includeDisabled bool, installed map[string]installedImportRef) ([]Candidate, []string) {
 	claudeRoot := filepath.Join(home, ".claude")
 	installedFile := filepath.Join(claudeRoot, "plugins", "installed_plugins.json")
 	if !isRegularFileNoSymlink(installedFile) {
@@ -125,7 +132,7 @@ func scanClaudeInstalledPlugins(home string, includeDisabled bool, installed map
 	}
 	raw, err := os.ReadFile(installedFile)
 	if err != nil {
-		return nil, []string{"读取 Claude Code installed_plugins.json 失败: " + err.Error()}
+		return nil, []string{i18n.T(locale, "plugin.importer_warn_claude_read", map[string]string{"error": err.Error()})}
 	}
 	var doc struct {
 		Version int `json:"version"`
@@ -137,7 +144,7 @@ func scanClaudeInstalledPlugins(home string, includeDisabled bool, installed map
 		} `json:"plugins"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, []string{"解析 Claude Code installed_plugins.json 失败: " + err.Error()}
+		return nil, []string{i18n.T(locale, "plugin.importer_warn_claude_parse", map[string]string{"error": err.Error()})}
 	}
 
 	enabledMap := loadClaudeEnabledPlugins(filepath.Join(claudeRoot, "settings.json"))
@@ -155,7 +162,7 @@ func scanClaudeInstalledPlugins(home string, includeDisabled bool, installed map
 		name, mkt := splitPluginSelector(extKey)
 		installPath := strings.TrimSpace(entry.InstallPath)
 		if installPath == "" || !isDirExists(installPath) {
-			warnings = append(warnings, "Claude 插件缓存目录缺失: "+extKey)
+			warnings = append(warnings, i18n.T(locale, "plugin.importer_warn_claude_cache_missing", map[string]string{"key": extKey}))
 			continue
 		}
 		pkg, pErr := DetectPackage(installPath, nil)
@@ -212,7 +219,7 @@ func loadClaudeEnabledPlugins(settingsPath string) map[string]bool {
 	return out
 }
 
-func scanCodexCachedPlugins(home string, includeDisabled bool, installed map[string]installedImportRef) ([]Candidate, []string) {
+func scanCodexCachedPlugins(locale, home string, includeDisabled bool, installed map[string]installedImportRef) ([]Candidate, []string) {
 	codexRoot := filepath.Join(home, ".codex")
 	cacheDir := filepath.Join(codexRoot, "plugins", "cache")
 	if !isDirExists(cacheDir) {
@@ -222,7 +229,7 @@ func scanCodexCachedPlugins(home string, includeDisabled bool, installed map[str
 
 	mktDirs, err := os.ReadDir(cacheDir)
 	if err != nil {
-		return nil, []string{"读取 Codex 插件缓存失败: " + err.Error()}
+		return nil, []string{i18n.T(locale, "plugin.importer_warn_codex_read", map[string]string{"error": err.Error()})}
 	}
 
 	var out []Candidate

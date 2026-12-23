@@ -10,9 +10,11 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -27,12 +29,23 @@ var (
 	reservedPrefixes = []string{"verdor-", "core-", "builtin-", "system-"}
 )
 
-// InspectResolvedSource 将已解析的插件源（或市场目录）转换为只读 [Inspection] 报告。
+// InspectResolvedSource 将已解析的插件源（或市场目录）转换为只读 [Inspection] 报告（默认中文兼容）。
 func InspectResolvedSource(
 	res *ResolvedSource,
 	existingPluginsDir string,
 	loadSecretsFn func(pluginID string) (map[string]string, error),
 ) (*Inspection, error) {
+	return InspectResolvedSourceLocalized(res, existingPluginsDir, loadSecretsFn, i18n.LocaleZhCN)
+}
+
+// InspectResolvedSourceLocalized 按目标 locale 将已解析的插件源转换为只读 [Inspection] 报告。
+func InspectResolvedSourceLocalized(
+	res *ResolvedSource,
+	existingPluginsDir string,
+	loadSecretsFn func(pluginID string) (map[string]string, error),
+	locale string,
+) (*Inspection, error) {
+	loc := i18n.ResolveLocale(locale)
 	if res == nil {
 		return nil, fmt.Errorf("resolved source is nil")
 	}
@@ -170,7 +183,7 @@ func InspectResolvedSource(
 				Name:      ent.Name(),
 				Target:    relDoc,
 				Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SUPPORTED,
-				Note:      "完整保留并接入技能注册表",
+				Note:      i18n.T(loc, "plugin.importer_compat_skill", nil),
 			})
 		}
 		if dirHasSkill {
@@ -223,7 +236,7 @@ func InspectResolvedSource(
 				Name:      cmdBase,
 				Target:    relCmd,
 				Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
-				Note:      "完整保留原生斜杠命令，供原生引擎直接加载",
+				Note:      i18n.T(loc, "plugin.importer_compat_command", nil),
 			})
 		}
 	}
@@ -273,7 +286,7 @@ func InspectResolvedSource(
 				Name:      agentName,
 				Target:    relAgent,
 				Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
-				Note:      "完整保留子智能体定义，供原生引擎直接加载",
+				Note:      i18n.T(loc, "plugin.importer_compat_agent", nil),
 			})
 		}
 	}
@@ -285,7 +298,7 @@ func InspectResolvedSource(
 			AssetKind: "mcp",
 			Name:      ".mcp.json",
 			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SKIPPED,
-			Note:      "解析失败: " + mcpErr.Error(),
+			Note:      i18n.T(loc, "plugin.importer_compat_mcp_parse_err", map[string]string{"error": mcpErr.Error()}),
 		})
 	} else {
 		ins.rawMcpServers = mcpServers
@@ -324,7 +337,7 @@ func InspectResolvedSource(
 				Name:      srv.OrigName,
 				Target:    "mcpServers." + srvID,
 				Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SUPPORTED,
-				Note:      "接入宿主统一 MCP 网关（" + srv.Transport + "）",
+				Note:      i18n.T(loc, "plugin.importer_compat_mcp_bridged", map[string]string{"transport": srv.Transport}),
 			})
 			collectEnvRequirementsFromMcp(srv, existingSecrets, envIndex)
 		}
@@ -349,7 +362,7 @@ func InspectResolvedSource(
 			ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
 				Kind:        "hook",
 				Name:        hn,
-				Description: "生命周期钩子（原生引擎挂载时生效）",
+				Description: i18n.T(loc, "plugin.importer_desc_hooks", nil),
 				RelPath:     "hooks/hooks.json",
 				SupportMode: "native_only",
 			})
@@ -359,14 +372,14 @@ func InspectResolvedSource(
 			Name:      "hooks",
 			Target:    "hooks/",
 			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
-			Note:      "完整保留钩子文件，仅在原生引擎挂载且经授权后执行",
+			Note:      i18n.T(loc, "plugin.importer_compat_hooks", nil),
 		})
 	}
 	if pkg.HasLspInline || isRegularFileNoSymlink(filepath.Join(pkg.RootDir, ".lsp.json")) {
 		ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
 			Kind:        "lsp",
 			Name:        "lspServers",
-			Description: "语言服务配置（原生引擎挂载时可用）",
+			Description: i18n.T(loc, "plugin.importer_desc_lsp", nil),
 			RelPath:     ".lsp.json",
 			SupportMode: "native_only",
 		})
@@ -375,14 +388,14 @@ func InspectResolvedSource(
 			Name:      "lspServers",
 			Target:    ".lsp.json",
 			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
-			Note:      "完整保留 LSP 配置，原生引擎挂载时可用",
+			Note:      i18n.T(loc, "plugin.importer_compat_lsp", nil),
 		})
 	}
 	if pkg.HasAppsField || isRegularFileNoSymlink(filepath.Join(pkg.RootDir, ".app.json")) {
 		ins.BundleComponents = append(ins.BundleComponents, BundleComponent{
 			Kind:        "app",
 			Name:        ".app.json",
-			Description: "云端连接器声明（需对应原生引擎账号授权）",
+			Description: i18n.T(loc, "plugin.importer_desc_apps", nil),
 			RelPath:     ".app.json",
 			SupportMode: "native_only",
 		})
@@ -391,7 +404,7 @@ func InspectResolvedSource(
 			Name:      ".app.json",
 			Target:    ".app.json",
 			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
-			Note:      "完整保留云端连接器声明，需对应原生引擎支持",
+			Note:      i18n.T(loc, "plugin.importer_compat_apps", nil),
 		})
 	}
 	if pkg.HasUserConfig {
@@ -399,7 +412,7 @@ func InspectResolvedSource(
 			AssetKind: "user_config",
 			Name:      "userConfig",
 			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_SKIPPED,
-			Note:      "Verdor 暂不支持交互式 userConfig 表单",
+			Note:      i18n.T(loc, "plugin.importer_compat_user_config", nil),
 		})
 	}
 	if pkg.HasWorkflows || isDirExists(filepath.Join(pkg.RootDir, "workflows")) {
@@ -407,7 +420,7 @@ func InspectResolvedSource(
 			AssetKind: "workflows",
 			Name:      "workflows",
 			Status:    corev1.ImportCompatibilityStatus_IMPORT_COMPATIBILITY_STATUS_PRESERVED,
-			Note:      "完整保留 workflows 目录文件",
+			Note:      i18n.T(loc, "plugin.importer_compat_workflows", nil),
 		})
 	}
 
@@ -415,21 +428,21 @@ func InspectResolvedSource(
 	var reasons []string
 	for _, m := range ins.McpServers {
 		if m.HasStdioCommand {
-			reasons = append(reasons, fmt.Sprintf("包含本地 stdio MCP 命令（%s: %s）", m.Name, m.Command))
+			reasons = append(reasons, i18n.T(loc, "plugin.importer_approval_stdio_mcp", map[string]string{"name": m.Name, "command": m.Command}))
 		}
 	}
 	if ins.hasHooks {
-		reasons = append(reasons, "包含生命周期 hooks 扩展，启用后可随原生引擎触发")
+		reasons = append(reasons, i18n.T(loc, "plugin.importer_approval_hooks", nil))
 	}
 	if isDirExists(filepath.Join(pkg.RootDir, "scripts")) {
-		reasons = append(reasons, "插件目录内包含 scripts/ 可执行辅助脚本")
+		reasons = append(reasons, i18n.T(loc, "plugin.importer_approval_scripts", nil))
 	}
 	if len(ins.EnvRequirements) > 0 {
-		reasons = append(reasons, fmt.Sprintf("引用 %d 项外部环境变量", len(ins.EnvRequirements)))
+		reasons = append(reasons, i18n.T(loc, "plugin.importer_approval_env", map[string]string{"count": strconv.Itoa(len(ins.EnvRequirements))}))
 	}
 	if len(reasons) > 0 {
 		ins.RequiresExecutionApproval = true
-		ins.ApprovalSummary = strings.Join(reasons, "；")
+		ins.ApprovalSummary = strings.Join(reasons, i18n.T(loc, "plugin.importer_approval_sep", nil))
 	}
 	return ins, nil
 }

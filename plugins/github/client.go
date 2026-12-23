@@ -27,6 +27,7 @@ const (
 	httpCacheSoftTTL  = 30 * time.Second
 	maxCachedEntries  = 128
 	settingDefaultKey = "default_repo"
+	settingFilterKey  = "filter_state"
 )
 
 type ghUser struct {
@@ -106,6 +107,7 @@ type ghCommitDetail struct {
 }
 
 type githubAPIError struct {
+	Locale     string
 	StatusCode int
 	Message    string
 	RateLimit  string
@@ -113,22 +115,28 @@ type githubAPIError struct {
 }
 
 func (e *githubAPIError) Error() string {
+	loc := pluginsdk.NormalizeLocale(e.Locale)
 	if e.StatusCode == http.StatusUnauthorized {
-		return "GitHub 访问令牌无效或已过期，请在插件详情中重新配置访问令牌"
+		return t(loc, "client.err_unauthorized", nil)
 	}
 	if e.StatusCode == http.StatusForbidden && e.RateLimit == "0" {
-		return "GitHub API 请求速率已达上限；配置访问令牌可显著提升配额"
+		return t(loc, "client.err_rate_limit", nil)
 	}
 	if e.StatusCode == http.StatusTooManyRequests {
-		return "GitHub API 触发限流，请稍后再试"
+		return t(loc, "client.err_too_many_requests", nil)
 	}
 	if e.StatusCode == http.StatusNotFound {
-		return "未找到目标 GitHub 资源（如为私有仓库，请先配置访问令牌）"
+		return t(loc, "client.err_not_found", nil)
 	}
 	if strings.TrimSpace(e.Message) != "" {
-		return fmt.Sprintf("GitHub API 返回 HTTP %d：%s", e.StatusCode, e.Message)
+		return t(loc, "client.err_http_with_msg", map[string]string{
+			"status":  strconv.Itoa(e.StatusCode),
+			"message": e.Message,
+		})
 	}
-	return fmt.Sprintf("GitHub API 返回 HTTP %d", e.StatusCode)
+	return t(loc, "client.err_http", map[string]string{
+		"status": strconv.Itoa(e.StatusCode),
+	})
 }
 
 func (p *Plugin) readToken(ctx context.Context, host *pluginsdk.HostClient) (string, bool) {
@@ -155,8 +163,9 @@ func tokenCacheFingerprint(tok string, hasToken bool) string {
 }
 
 func (p *Plugin) githubGetJSON(ctx context.Context, host *pluginsdk.HostClient, endpoint string, out any) error {
+	loc := pluginsdk.LocaleFromContext(ctx)
 	if host == nil {
-		return errors.New("宿主回调通道不可用")
+		return errors.New(t(loc, "client.err_host_unavailable", nil))
 	}
 
 	// 先读取当前调用的凭据状态并隔离缓存键，杜绝撤权或更换/清除令牌后命中旧私有仓缓存。
@@ -198,7 +207,7 @@ func (p *Plugin) githubGetJSON(ctx context.Context, host *pluginsdk.HostClient, 
 		TimeoutMs: 8000,
 	})
 	if err != nil {
-		return fmt.Errorf("调用 GitHub 接口失败: %w", err)
+		return errors.New(t(loc, "client.err_call_failed", map[string]string{"error": err.Error()}))
 	}
 	if resp.GetErrorMessage() != "" && resp.GetStatusCode() == 0 {
 		return errors.New(resp.GetErrorMessage())
@@ -210,7 +219,7 @@ func (p *Plugin) githubGetJSON(ctx context.Context, host *pluginsdk.HostClient, 
 		return json.Unmarshal(cached.body, out)
 	}
 	if code >= 400 {
-		apiErr := parseGitHubError(code, resp.GetHeaders(), resp.GetBody())
+		apiErr := parseGitHubError(loc, code, resp.GetHeaders(), resp.GetBody())
 		if code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusTooManyRequests {
 			p.emitDiagnosticLog(ctx, host, pluginv1.PluginLogLevel_PLUGIN_LOG_LEVEL_WARN,
 				apiErr.Error(), map[string]string{
@@ -228,12 +237,13 @@ func (p *Plugin) githubGetJSON(ctx context.Context, host *pluginsdk.HostClient, 
 }
 
 func (p *Plugin) githubPostJSON(ctx context.Context, host *pluginsdk.HostClient, endpoint string, payload any, out any) error {
+	loc := pluginsdk.LocaleFromContext(ctx)
 	if host == nil {
-		return errors.New("宿主回调通道不可用")
+		return errors.New(t(loc, "client.err_host_unavailable", nil))
 	}
 	tok, ok := p.readToken(ctx, host)
 	if !ok {
-		return errors.New("执行 GitHub 写操作前，请先在插件详情的凭据配置中填写 GitHub 访问令牌")
+		return errors.New(t(loc, "client.err_write_requires_token", nil))
 	}
 	rawBody, err := json.Marshal(payload)
 	if err != nil {
@@ -254,14 +264,14 @@ func (p *Plugin) githubPostJSON(ctx context.Context, host *pluginsdk.HostClient,
 		TimeoutMs: 12000,
 	})
 	if err != nil {
-		return fmt.Errorf("调用 GitHub 写接口失败: %w", err)
+		return errors.New(t(loc, "client.err_write_call_failed", map[string]string{"error": err.Error()}))
 	}
 	if resp.GetErrorMessage() != "" && resp.GetStatusCode() == 0 {
 		return errors.New(resp.GetErrorMessage())
 	}
 	code := int(resp.GetStatusCode())
 	if code >= 400 {
-		return parseGitHubError(code, resp.GetHeaders(), resp.GetBody())
+		return parseGitHubError(loc, code, resp.GetHeaders(), resp.GetBody())
 	}
 	if out != nil && len(resp.GetBody()) > 0 {
 		return json.Unmarshal(resp.GetBody(), out)
@@ -288,12 +298,13 @@ func (p *Plugin) invalidateHTTPCache() {
 	p.mu.Unlock()
 }
 
-func parseGitHubError(code int, headers map[string]string, body []byte) *githubAPIError {
+func parseGitHubError(locale string, code int, headers map[string]string, body []byte) *githubAPIError {
 	var parsed struct {
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(body, &parsed)
 	return &githubAPIError{
+		Locale:     locale,
 		StatusCode: code,
 		Message:    strings.TrimSpace(parsed.Message),
 		RateLimit:  strings.TrimSpace(headers["x-ratelimit-remaining"]),
@@ -353,22 +364,32 @@ func (p *Plugin) fetchIssues(ctx context.Context, host *pluginsdk.HostClient, ow
 	if limit <= 0 || limit > 30 {
 		limit = 15
 	}
+	fetchLimit := limit * 2
+	if fetchLimit < 20 {
+		fetchLimit = 20
+	}
+	if fetchLimit > 50 {
+		fetchLimit = 50
+	}
 	q := url.Values{}
 	q.Set("state", state)
-	q.Set("per_page", strconv.Itoa(limit))
+	q.Set("per_page", strconv.Itoa(fetchLimit))
 	q.Set("sort", "updated")
 	q.Set("direction", "desc")
 	var raw []ghIssue
 	if err := p.githubGetJSON(ctx, host, buildRepoEndpoint(owner, repo, "/issues", q), &raw); err != nil {
 		return nil, err
 	}
-	// GitHub Issues 接口会混入 Pull Request，此处自动过滤保留纯 Issue。
-	out := make([]ghIssue, 0, len(raw))
+	// GitHub Issues 接口会混入 Pull Request，此处自动过滤保留纯 Issue 并按上限截断。
+	out := make([]ghIssue, 0, min(len(raw), limit))
 	for _, it := range raw {
 		if it.PullRequest != nil {
 			continue
 		}
 		out = append(out, it)
+		if len(out) >= limit {
+			break
+		}
 	}
 	return out, nil
 }

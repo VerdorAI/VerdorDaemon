@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
@@ -76,6 +77,7 @@ func (p *Plugin) Tools() []*pluginv1.ToolDefinition {
 
 // CallTool 分发并执行指定的 GitHub AI 工具，所有外部请求与宿主读取均经由 host 回调完成。
 func (p *Plugin) CallTool(ctx context.Context, host *pluginsdk.HostClient, req *pluginv1.CallToolRequest) (*pluginv1.CallToolResponse, error) {
+	ctx, loc := withRequestLocale(ctx, req.GetLocale())
 	switch req.GetToolName() {
 	case "get_pull_request":
 		return p.toolGetPullRequest(ctx, host, req.GetInputJson())
@@ -96,7 +98,7 @@ func (p *Plugin) CallTool(ctx context.Context, host *pluginsdk.HostClient, req *
 	case "create_pull_request":
 		return p.toolCreatePullRequest(ctx, host, req.GetInputJson())
 	default:
-		return toolErr("未知的 GitHub 工具：" + req.GetToolName()), nil
+		return toolErr(t(loc, "tools.err_unknown", map[string]string{"tool": req.GetToolName()})), nil
 	}
 }
 
@@ -107,7 +109,7 @@ func (p *Plugin) toolGetPullRequest(ctx context.Context, host *pluginsdk.HostCli
 		Number int    `json:"number"`
 	}
 	if err := json.Unmarshal([]byte(inputJSON), &in); err != nil || in.Number <= 0 {
-		return toolErr("请提供有效的 Pull Request 编号（number > 0）"), nil
+		return toolErr(t(pluginsdk.LocaleFromContext(ctx), "tools.err_invalid_pr_number", nil)), nil
 	}
 	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
 	if err != nil {
@@ -178,7 +180,7 @@ func (p *Plugin) toolGetIssue(ctx context.Context, host *pluginsdk.HostClient, i
 		Number int    `json:"number"`
 	}
 	if err := json.Unmarshal([]byte(inputJSON), &in); err != nil || in.Number <= 0 {
-		return toolErr("请提供有效的 Issue 编号（number > 0）"), nil
+		return toolErr(t(pluginsdk.LocaleFromContext(ctx), "tools.err_invalid_issue_number", nil)), nil
 	}
 	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
 	if err != nil {
@@ -270,15 +272,16 @@ func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient
 			ref = strings.TrimSpace(target.Branch)
 		}
 	}
+	loc := pluginsdk.LocaleFromContext(ctx)
 	if ref == "" {
-		return toolErr("请指定 Pull Request 编号或分支/提交 SHA（ref）"), nil
+		return toolErr(t(loc, "tools.err_missing_ref", nil)), nil
 	}
 
 	runs, err := p.fetchCheckRuns(ctx, host, target.Owner, target.Repo, ref)
 	if err != nil {
 		return toolErr(err.Error()), nil
 	}
-	summary := summarizeCheckRuns(runs.CheckRuns)
+	summary := summarizeCheckRuns(runs.CheckRuns, loc)
 	return toolJSON(map[string]any{
 		"repo":        target.Slug(),
 		"ref":         ref,
@@ -291,7 +294,7 @@ func (p *Plugin) toolGetPRChecks(ctx context.Context, host *pluginsdk.HostClient
 
 func (p *Plugin) toolInspectRepoGit(ctx context.Context, host *pluginsdk.HostClient, inputJSON string) (*pluginv1.CallToolResponse, error) {
 	if host == nil {
-		return toolErr("宿主回调通道不可用"), nil
+		return toolErr(t(pluginsdk.LocaleFromContext(ctx), "client.err_host_unavailable", nil)), nil
 	}
 	var in struct {
 		MountID  string `json:"mountId"`
@@ -346,8 +349,9 @@ func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostC
 		Number int    `json:"number"`
 		Body   string `json:"body"`
 	}
+	loc := pluginsdk.LocaleFromContext(ctx)
 	if err := json.Unmarshal([]byte(inputJSON), &in); err != nil || in.Number <= 0 || strings.TrimSpace(in.Body) == "" {
-		return toolErr("请提供有效的编号（number > 0）与非空评论正文（body）"), nil
+		return toolErr(t(loc, "tools.err_invalid_comment", nil)), nil
 	}
 	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
 	if err != nil {
@@ -362,7 +366,10 @@ func (p *Plugin) toolCommentIssueOrPR(ctx context.Context, host *pluginsdk.HostC
 		return toolErr(err.Error()), nil
 	}
 	p.invalidateHTTPCache()
-	p.notifyViewRefresh(ctx, host, fmt.Sprintf("已在 %s #%d 发表评论", target.Slug(), in.Number))
+	p.notifyViewRefresh(ctx, host, t(loc, "tools.toast_commented", map[string]string{
+		"repo":   target.Slug(),
+		"number": strconv.Itoa(in.Number),
+	}))
 	return toolJSON(map[string]any{
 		"repo":       target.Slug(),
 		"number":     in.Number,
@@ -379,8 +386,9 @@ func (p *Plugin) toolCreateIssue(ctx context.Context, host *pluginsdk.HostClient
 		Body   string   `json:"body"`
 		Labels []string `json:"labels"`
 	}
+	loc := pluginsdk.LocaleFromContext(ctx)
 	if err := json.Unmarshal([]byte(inputJSON), &in); err != nil || strings.TrimSpace(in.Title) == "" {
-		return toolErr("请提供非空 Issue 标题（title）"), nil
+		return toolErr(t(loc, "tools.err_invalid_issue_title", nil)), nil
 	}
 	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
 	if err != nil {
@@ -398,7 +406,9 @@ func (p *Plugin) toolCreateIssue(ctx context.Context, host *pluginsdk.HostClient
 		return toolErr(err.Error()), nil
 	}
 	p.invalidateHTTPCache()
-	p.notifyViewRefresh(ctx, host, fmt.Sprintf("已创建 Issue #%d", created.Number))
+	p.notifyViewRefresh(ctx, host, t(loc, "tools.toast_issue_created", map[string]string{
+		"number": strconv.Itoa(created.Number),
+	}))
 	return toolJSON(map[string]any{
 		"repo":   target.Slug(),
 		"number": created.Number,
@@ -417,8 +427,9 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 		Base  string `json:"base"`
 		Draft bool   `json:"draft"`
 	}
+	loc := pluginsdk.LocaleFromContext(ctx)
 	if err := json.Unmarshal([]byte(inputJSON), &in); err != nil || strings.TrimSpace(in.Title) == "" {
-		return toolErr("请提供非空 Pull Request 标题（title）"), nil
+		return toolErr(t(loc, "tools.err_invalid_pr_title", nil)), nil
 	}
 	target, err := p.resolveTargetRepo(ctx, host, in.Owner, in.Repo, "")
 	if err != nil {
@@ -429,7 +440,7 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 		head = strings.TrimSpace(target.Branch)
 	}
 	if head == "" {
-		return toolErr("未能自动识别当前分支，请显式传入 head 分支名"), nil
+		return toolErr(t(loc, "tools.err_missing_head_branch", nil)), nil
 	}
 	base := strings.TrimSpace(in.Base)
 	if base == "" {
@@ -459,7 +470,9 @@ func (p *Plugin) toolCreatePullRequest(ctx context.Context, host *pluginsdk.Host
 		return toolErr(err.Error()), nil
 	}
 	p.invalidateHTTPCache()
-	p.notifyViewRefresh(ctx, host, fmt.Sprintf("已创建 Pull Request #%d", created.Number))
+	p.notifyViewRefresh(ctx, host, t(loc, "tools.toast_pr_created", map[string]string{
+		"number": strconv.Itoa(created.Number),
+	}))
 	return toolJSON(map[string]any{
 		"repo":   target.Slug(),
 		"number": created.Number,
@@ -479,9 +492,9 @@ type checkSummary struct {
 	Tone string
 }
 
-func summarizeCheckRuns(runs []ghCheckRun) checkSummary {
+func summarizeCheckRuns(runs []ghCheckRun, locale string) checkSummary {
 	if len(runs) == 0 {
-		return checkSummary{Text: "无检查记录", Tone: "muted"}
+		return checkSummary{Text: t(locale, "checks.none", nil), Tone: "muted"}
 	}
 	var passed, failed, pending int
 	for _, r := range runs {
@@ -498,11 +511,19 @@ func summarizeCheckRuns(runs []ghCheckRun) checkSummary {
 	}
 	switch {
 	case failed > 0:
-		return checkSummary{Text: fmt.Sprintf("%d 项失败 / %d 项通过", failed, passed), Tone: "destructive"}
+		return checkSummary{Text: t(locale, "checks.failed", map[string]string{
+			"failed": strconv.Itoa(failed),
+			"passed": strconv.Itoa(passed),
+		}), Tone: "destructive"}
 	case pending > 0:
-		return checkSummary{Text: fmt.Sprintf("%d 项进行中 / %d 项通过", pending, passed), Tone: "amber"}
+		return checkSummary{Text: t(locale, "checks.pending", map[string]string{
+			"pending": strconv.Itoa(pending),
+			"passed":  strconv.Itoa(passed),
+		}), Tone: "amber"}
 	default:
-		return checkSummary{Text: fmt.Sprintf("全部通过（%d）", passed), Tone: "primary"}
+		return checkSummary{Text: t(locale, "checks.all_passed", map[string]string{
+			"passed": strconv.Itoa(passed),
+		}), Tone: "primary"}
 	}
 }
 

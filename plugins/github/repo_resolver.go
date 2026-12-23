@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
@@ -66,7 +67,15 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 			if projectID == "" {
 				projectID = strings.TrimSpace(topResp.GetProject().GetProjectId())
 			}
-			for _, mt := range topResp.GetProject().GetMounts() {
+			mounts := append([]*pluginv1.PluginProjectMount(nil), topResp.GetProject().GetMounts()...)
+			sort.SliceStable(mounts, func(i, j int) bool {
+				if mounts[i].GetSortOrder() != mounts[j].GetSortOrder() {
+					return mounts[i].GetSortOrder() < mounts[j].GetSortOrder()
+				}
+				return strings.ToLower(mounts[i].GetMountAlias()) < strings.ToLower(mounts[j].GetMountAlias())
+			})
+			seenSlug := make(map[string]bool)
+			for _, mt := range mounts {
 				if mt == nil || mt.GetMountId() == "" || strings.EqualFold(mt.GetStatus(), "detached") {
 					continue
 				}
@@ -82,13 +91,17 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 				if !ok {
 					continue
 				}
-				cand := repoCandidate{
-					Slug:       o + "/" + r,
-					MountID:    mt.GetMountId(),
-					MountAlias: mt.GetMountAlias(),
-					Branch:     sum.GetBranch(),
+				slug := o + "/" + r
+				slugLower := strings.ToLower(slug)
+				if !seenSlug[slugLower] {
+					seenSlug[slugLower] = true
+					candidates = append(candidates, repoCandidate{
+						Slug:       slug,
+						MountID:    mt.GetMountId(),
+						MountAlias: mt.GetMountAlias(),
+						Branch:     sum.GetBranch(),
+					})
 				}
-				candidates = append(candidates, cand)
 				if primary.Owner == "" || (mountHint != "" && mt.GetMountId() == mountHint) {
 					primary = resolvedRepo{
 						Owner:      o,
@@ -166,7 +179,7 @@ func (p *Plugin) resolveTargetRepo(ctx context.Context, host *pluginsdk.HostClie
 		return primary, nil
 	}
 	return resolvedRepo{ProjectID: projectID, Candidates: candidates},
-		errors.New("未识别到关联的 GitHub 仓库：请在参数中指定 owner/repo，或在 GitHub 右侧面板绑定默认仓库")
+		errors.New(t(pluginsdk.LocaleFromContext(ctx), "repo.err_not_found", nil))
 }
 
 func defaultRepoSettingKey(projectID string) string {
@@ -175,6 +188,53 @@ func defaultRepoSettingKey(projectID string) string {
 		return settingDefaultKey + ":" + pid
 	}
 	return settingDefaultKey
+}
+
+func filterStateSettingKey(projectID string) string {
+	pid := strings.TrimSpace(projectID)
+	if pid != "" {
+		return settingFilterKey + ":" + pid
+	}
+	return settingFilterKey
+}
+
+func normalizeFilterState(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "closed":
+		return "closed"
+	case "all":
+		return "all"
+	default:
+		return "open"
+	}
+}
+
+func (p *Plugin) readFilterState(ctx context.Context, host *pluginsdk.HostClient, projectID string) string {
+	if host == nil {
+		return "open"
+	}
+	raw, found, err := host.Storage().GetSetting(ctx, filterStateSettingKey(projectID))
+	if err != nil || !found {
+		return "open"
+	}
+	var val string
+	if json.Unmarshal([]byte(raw), &val) != nil {
+		return "open"
+	}
+	return normalizeFilterState(val)
+}
+
+func (p *Plugin) saveFilterState(ctx context.Context, host *pluginsdk.HostClient, projectID, state string) error {
+	if host == nil {
+		return errors.New(t(pluginsdk.LocaleFromContext(ctx), "client.err_host_unavailable", nil))
+	}
+	norm := normalizeFilterState(state)
+	raw, _ := json.Marshal(norm)
+	_, err := host.Storage().SetSetting(ctx, &pluginv1.SetSettingRequest{
+		Key:       filterStateSettingKey(projectID),
+		ValueJson: string(raw),
+	})
+	return err
 }
 
 func (p *Plugin) currentProjectID(ctx context.Context, host *pluginsdk.HostClient) string {
@@ -193,12 +253,13 @@ func (p *Plugin) currentProjectID(ctx context.Context, host *pluginsdk.HostClien
 }
 
 func (p *Plugin) saveDefaultRepo(ctx context.Context, host *pluginsdk.HostClient, projectID, slug string) error {
+	loc := pluginsdk.LocaleFromContext(ctx)
 	if host == nil {
-		return errors.New("宿主回调通道不可用")
+		return errors.New(t(loc, "client.err_host_unavailable", nil))
 	}
 	o, r, ok := splitRepoSlug(slug)
 	if !ok {
-		return errors.New("仓库格式应为 owner/repo（例如 VerdorAI/VerdorDaemon）")
+		return errors.New(t(loc, "repo.err_invalid_slug", nil))
 	}
 	raw, _ := json.Marshal(o + "/" + r)
 	_, err := host.Storage().SetSetting(ctx, &pluginv1.SetSettingRequest{
@@ -210,7 +271,7 @@ func (p *Plugin) saveDefaultRepo(ctx context.Context, host *pluginsdk.HostClient
 
 func (p *Plugin) clearDefaultRepo(ctx context.Context, host *pluginsdk.HostClient, projectID string) error {
 	if host == nil {
-		return errors.New("宿主回调通道不可用")
+		return errors.New(t(pluginsdk.LocaleFromContext(ctx), "client.err_host_unavailable", nil))
 	}
 	_, err := host.Storage().DeleteSetting(ctx, &pluginv1.DeleteSettingRequest{
 		Key: defaultRepoSettingKey(projectID),

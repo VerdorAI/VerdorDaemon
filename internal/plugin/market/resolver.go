@@ -17,6 +17,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/importer"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 	"google.golang.org/grpc/codes"
@@ -101,8 +102,9 @@ func (s *Service) Search(ctx context.Context, req *corev1.SearchMarketRequest) (
 			continue
 		}
 		s.recordSourceSuccess(src.ID, uint32(len(items)))
+		loc := marketLocaleOrLegacyZh(ctx)
 		for _, item := range items {
-			summary := s.buildListingSummary(src, &item, advisories, installed)
+			summary := s.buildListingSummary(loc, src, &item, advisories, installed)
 			if !matchesSearchFilter(summary, &item, filter) {
 				continue
 			}
@@ -164,7 +166,7 @@ func (s *Service) GetItem(ctx context.Context, req *corev1.GetMarketItemRequest)
 	s.recordSourceSuccess(src.ID, 0)
 
 	installed := s.scanInstalledPlugins()
-	detail := s.buildListingDetail(*src, listing, advisories, installed)
+	detail := s.buildListingDetail(marketLocaleOrLegacyZh(ctx), *src, listing, advisories, installed)
 	return &corev1.GetMarketItemResponse{Item: detail}, nil
 }
 
@@ -649,6 +651,7 @@ func (s *Service) scanInstalledPlugins() installedMarketIndex {
 }
 
 func (s *Service) buildListingSummary(
+	locale string,
 	src contracts.MarketSourceConfig,
 	item *ListingWire,
 	advisories []AdvisoryWire,
@@ -746,7 +749,7 @@ func (s *Service) buildListingSummary(
 	}
 
 	out.QuickInstallable = computeQuickInstallable(out.Yanked, compatOK, trustTier, item, ver)
-	out.ProvidesSummary = buildProvidesSummary(item, ver, trustTier)
+	out.ProvidesSummary = buildProvidesSummary(locale, item, ver, trustTier)
 	return out
 }
 
@@ -786,9 +789,24 @@ func hasRequiredEnvVars(item *ListingWire, ver *VersionWire) bool {
 	return false
 }
 
-// buildProvidesSummary 生成面向用户的纯中文能力摘要（严禁暴露 T0–T3 或 stdio 等工程术语，见 spec/0007）。
-func buildProvidesSummary(item *ListingWire, ver *VersionWire, trustTier string) string {
+func marketLocaleOrLegacyZh(ctx context.Context) string {
+	if loc, ok := i18n.CachedLocaleFromContext(ctx); ok {
+		return loc
+	}
+	if loc, ok := i18n.HeaderLocaleFromContext(ctx); ok {
+		return loc
+	}
+	return i18n.LocaleZhCN
+}
+
+// buildProvidesSummary 按目标 locale 生成面向用户的能力摘要（严禁暴露 T0–T3 或 stdio 等工程术语，见 spec/0007）。
+func buildProvidesSummary(locale string, item *ListingWire, ver *VersionWire, trustTier string) string {
 	if item != nil {
+		if strings.EqualFold(strings.TrimSpace(item.Kind), agentPluginKind) &&
+			(item.ProvidesSummary == "" || item.ProvidesSummary == i18n.T(i18n.LocaleZhCN, "plugin.market_bundle_full", nil) ||
+				item.SkillCount > 0 || item.CommandCount > 0 || item.McpCount > 0 || item.AgentCount > 0 || item.HookCount > 0) {
+			return buildBundleCountSummaryLocalized(locale, item.SkillCount, item.CommandCount, item.McpCount, item.AgentCount, item.HookCount)
+		}
 		if custom := strings.TrimSpace(item.ProvidesSummary); custom != "" {
 			return custom
 		}
@@ -808,35 +826,36 @@ func buildProvidesSummary(item *ListingWire, ver *VersionWire, trustTier string)
 	switch kind {
 	case "skill":
 		if hasScripts || trustTier == TrustTierT3 {
-			return "规则与本地脚本"
+			return i18n.T(locale, "plugin.market_provides_skill_scripts", nil)
 		}
-		return "纯规则文档"
+		return i18n.T(locale, "plugin.market_provides_skill_docs", nil)
 	case "mcp_server":
 		if trustTier == TrustTierT1 {
-			return "联网工具服务"
+			return i18n.T(locale, "plugin.market_provides_mcp_remote", nil)
 		}
-		return "工具连接器"
+		return i18n.T(locale, "plugin.market_provides_mcp_local", nil)
 	case "wasm_plugin":
-		return "沙箱扩展插件"
+		return i18n.T(locale, "plugin.market_provides_wasm", nil)
 	case "grpc_plugin":
-		return "本机运行插件"
+		return i18n.T(locale, "plugin.market_provides_grpc", nil)
 	case "bundle_plugin":
-		return "复合工作流套装"
+		return i18n.T(locale, "plugin.market_provides_bundle", nil)
 	default:
 		if section == "mcp_skills" {
-			return "扩展能力工具"
+			return i18n.T(locale, "plugin.market_provides_ext_tool", nil)
 		}
-		return "工作台扩展插件"
+		return i18n.T(locale, "plugin.market_provides_workbench", nil)
 	}
 }
 
 func (s *Service) buildListingDetail(
+	locale string,
 	src contracts.MarketSourceConfig,
 	item *ListingWire,
 	advisories []AdvisoryWire,
 	installed installedMarketIndex,
 ) *corev1.MarketListingDetail {
-	summary := s.buildListingSummary(src, item, advisories, installed)
+	summary := s.buildListingSummary(locale, src, item, advisories, installed)
 	detail := &corev1.MarketListingDetail{
 		Summary:          summary,
 		OverviewMarkdown: item.OverviewMarkdown,

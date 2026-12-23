@@ -4,6 +4,22 @@
   "displayName": "GitHub",
   "version": "0.1.0",
   "description": "连接 GitHub 仓库的 Pull Request、Issue 与 CI 检查状态，提供右侧面板、链接识别转义与悬浮卡片、斜杠指令、# 扩展引用、提交说明草稿与受审批 AI 工具。",
+  "i18n": {
+    "en-US": {
+      "description": "Connect GitHub Pull Requests, Issues, and CI checks with a native side panel, rich link cards, slash commands, # context mentions, commit message drafts, and approval-gated AI tools.",
+      "tools": {
+        "get_pull_request": "Fetch title, status, review, and merge details for a GitHub Pull Request",
+        "list_pull_requests": "List Pull Requests for the target or linked GitHub repository (supports state filter and pagination)",
+        "get_issue": "Fetch title, body summary, labels, and status for a GitHub Issue",
+        "list_issues": "List Issues for the target or linked GitHub repository (automatically excludes Pull Requests)",
+        "get_pr_checks": "Query GitHub Actions / Check Runs results for a Pull Request, branch, or commit SHA",
+        "inspect_repo_git": "Combine authorized repository Git status with GitHub remote metadata, branches, changed files, unpushed commits, and worktrees",
+        "comment_issue_or_pr": "Post a comment to a GitHub Issue or Pull Request (requires approval)",
+        "create_issue": "Create a new Issue in the target or linked GitHub repository (requires approval)",
+        "create_pull_request": "Create a Pull Request from the current or specified branch in a GitHub repository (requires approval)"
+      }
+    }
+  },
   "runtime": {
     "kind": "builtin",
     "minHostProtocol": 1

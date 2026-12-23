@@ -10,6 +10,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin/market"
 	"github.com/VerdorAI/VerdorDaemon/internal/preview"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
@@ -185,6 +186,7 @@ func (b *Broker) revokePluginRuntime(workspaceRoot, pluginID string) {
 }
 
 func (b *Broker) withBuiltinHost(ctx context.Context, auth *PluginSessionAuth) context.Context {
+	ctx = pluginsdk.WithLocale(ctx, i18n.LocaleFromContext(ctx))
 	hc := newInProcessHostClient(b.callback, auth)
 	if hc == nil {
 		return ctx
@@ -262,7 +264,7 @@ func (b *Broker) dispatchPluginEvent(ctx context.Context, auth *PluginSessionAut
 		if err != nil {
 			return nil, err
 		}
-		return client.OnEvent(ctx, req)
+		return client.OnEvent(withOutgoingPluginLocale(ctx, i18n.LocaleFromContext(ctx)), req)
 	case "wasm":
 		var resp pluginv1.OnEventResponse
 		if err := b.wasmRT.Invoke(ctx, auth, dp.entrypoint, wasmFnOnEvent, req, &resp); err != nil {

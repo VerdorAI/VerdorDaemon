@@ -9,7 +9,7 @@ import (
 // 嵌入式只读资产与清单导出
 // ==============================
 
-//go:embed manifest.json README.md
+//go:embed manifest.json README.md locales/*.json
 var embeddedFS embed.FS
 
 //go:embed manifest.json

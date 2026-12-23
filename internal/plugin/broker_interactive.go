@@ -8,6 +8,9 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -18,7 +21,7 @@ import (
 // ==============================
 
 const (
-	slashListTimeout       = 2 * time.Second
+	slashListTimeout       = 5 * time.Second
 	slashInvokeTimeout     = 15 * time.Second
 	mentionCompleteTimeout = 2 * time.Second
 	mentionResolveTimeout  = 5 * time.Second
@@ -71,6 +74,7 @@ func (b *Broker) ListPluginSlashCommands(ctx context.Context, req *corev1.ListPl
 		pResp, err := b.dispatchListSlashCommands(callCtx, dp, auth, &pluginv1.ListSlashCommandsRequest{
 			SessionId: sessionID,
 			ProjectId: auth.Scope.ProjectID,
+			Locale:    resolvePluginLocale(ctx, ""),
 		})
 		cancel()
 		if err != nil || pResp == nil {
@@ -106,14 +110,23 @@ func (b *Broker) InvokePluginSlashCommand(ctx context.Context, req *corev1.Invok
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireExecutable(dp); err != nil {
+	if err := b.requireExecutableCtx(ctx, dp); err != nil {
 		return nil, err
 	}
 	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityCommandSlash) {
 		return nil, status.Errorf(codes.Unimplemented, "plugin %q does not provide command.slash@v1", dp.manifest.ID)
 	}
 	if _, ok := qualifyPluginSlashCommand(dp.manifest.ID, req.GetCommand()); !ok {
-		return nil, status.Errorf(codes.PermissionDenied, "command %q conflicts with reserved host command", req.GetCommand())
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrPermissionDenied,
+			contracts.ReasonPluginPermissionDenied,
+			fmt.Sprintf("command %q conflicts with reserved host command", req.GetCommand()),
+			map[string]string{
+				"plugin_name": pluginDisplayName(dp, dp.manifest.ID),
+				"plugin_id":   dp.manifest.ID,
+				"permission":  pluginsdk.AbilityCommandSlash,
+			},
+		))
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, slashInvokeTimeout)
@@ -124,16 +137,24 @@ func (b *Broker) InvokePluginSlashCommand(ctx context.Context, req *corev1.Invok
 		Arguments: req.GetArguments(),
 		SessionId: auth.Scope.BoundSessionID,
 		ProjectId: auth.Scope.ProjectID,
+		Locale:    resolvePluginLocale(ctx, ""),
 	})
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "plugin %q InvokeSlashCommand failed: %v", dp.manifest.ID, err)
 	}
-	return &corev1.InvokePluginSlashCommandResponse{
+	out := &corev1.InvokePluginSlashCommandResponse{
 		Ok:             pResp.GetOk(),
 		OutputMarkdown: pResp.GetOutputMarkdown(),
 		ComposeQuote:   pResp.GetComposeQuote(),
 		ErrorMessage:   pResp.GetErrorMessage(),
-	}, nil
+	}
+	if !out.Ok {
+		if reason, meta := classifyPluginResponseFailure(dp, dp.manifest.ID, out.ErrorMessage); reason != "" {
+			out.ErrorReason = reason
+			out.ErrorMetadata = meta
+		}
+	}
+	return out, nil
 }
 
 // CompletePluginMention 聚合所有已启用 `context.mention@v1` 插件贡献的外部资源 @-Mention 候选项（单插件超时 2s）。
@@ -166,6 +187,7 @@ func (b *Broker) CompletePluginMention(ctx context.Context, req *corev1.Complete
 			SessionId: auth.Scope.BoundSessionID,
 			ProjectId: auth.Scope.ProjectID,
 			Limit:     limit,
+			Locale:    resolvePluginLocale(ctx, ""),
 		})
 		cancel()
 		if err != nil || pResp == nil {
@@ -201,7 +223,7 @@ func (b *Broker) ResolvePluginMention(ctx context.Context, req *corev1.ResolvePl
 	if err != nil {
 		return nil, err
 	}
-	if err := b.requireExecutable(dp); err != nil {
+	if err := b.requireExecutableCtx(ctx, dp); err != nil {
 		return nil, err
 	}
 	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityContextMention) {
@@ -216,6 +238,7 @@ func (b *Broker) ResolvePluginMention(ctx context.Context, req *corev1.ResolvePl
 		InsertToken: req.GetInsertToken(),
 		SessionId:   auth.Scope.BoundSessionID,
 		ProjectId:   auth.Scope.ProjectID,
+		Locale:      resolvePluginLocale(ctx, ""),
 	})
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "plugin %q ResolvePluginMention failed: %v", dp.manifest.ID, err)
@@ -243,7 +266,7 @@ func (b *Broker) SuggestPluginCommitMessage(ctx context.Context, req *corev1.Sug
 		if err != nil {
 			return nil, err
 		}
-		if err := b.requireExecutable(target); err != nil {
+		if err := b.requireExecutableCtx(ctx, target); err != nil {
 			return nil, err
 		}
 		if !target.manifest.HasProvidedAbility(pluginsdk.AbilityGitCommitMessage) {
@@ -276,7 +299,7 @@ func (b *Broker) SuggestPluginCommitMessage(ctx context.Context, req *corev1.Sug
 
 	pReq := &pluginv1.SuggestCommitMessageRequest{
 		MountId: mountID,
-		Locale:  req.GetLocale(),
+		Locale:  resolvePluginLocale(ctx, req.GetLocale()),
 	}
 	// 由宿主侧安全采集非敏感文件的限长 Diff 摘要喂给插件。
 	if gitReader := b.callback.domainProviders().GitReader; gitReader != nil && mountID != "" {
@@ -364,6 +387,9 @@ func (b *Broker) resolveAuthWithHint(ctx context.Context, dp *discoveredPlugin, 
 }
 
 func (b *Broker) dispatchListSlashCommands(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.ListSlashCommandsRequest) (*pluginv1.ListSlashCommandsResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	if dp.builtinServer != nil {
 		return dp.builtinServer.ListSlashCommands(b.withBuiltinHost(ctx, auth), req)
 	}
@@ -386,6 +412,9 @@ func (b *Broker) dispatchListSlashCommands(ctx context.Context, dp *discoveredPl
 }
 
 func (b *Broker) dispatchInvokeSlashCommand(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.InvokeSlashCommandRequest) (*pluginv1.InvokeSlashCommandResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	if dp.builtinServer != nil {
 		return dp.builtinServer.InvokeSlashCommand(b.withBuiltinHost(ctx, auth), req)
 	}
@@ -408,6 +437,9 @@ func (b *Broker) dispatchInvokeSlashCommand(ctx context.Context, dp *discoveredP
 }
 
 func (b *Broker) dispatchCompleteMention(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.CompletePluginMentionRequest) (*pluginv1.CompletePluginMentionResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	if dp.builtinServer != nil {
 		return dp.builtinServer.CompletePluginMention(b.withBuiltinHost(ctx, auth), req)
 	}
@@ -430,6 +462,9 @@ func (b *Broker) dispatchCompleteMention(ctx context.Context, dp *discoveredPlug
 }
 
 func (b *Broker) dispatchResolveMention(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.ResolvePluginMentionRequest) (*pluginv1.ResolvePluginMentionResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	if dp.builtinServer != nil {
 		return dp.builtinServer.ResolvePluginMention(b.withBuiltinHost(ctx, auth), req)
 	}
@@ -452,6 +487,9 @@ func (b *Broker) dispatchResolveMention(ctx context.Context, dp *discoveredPlugi
 }
 
 func (b *Broker) dispatchSuggestCommitMessage(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, req *pluginv1.SuggestCommitMessageRequest) (*pluginv1.SuggestCommitMessageResponse, error) {
+	loc := resolvePluginLocale(ctx, req.GetLocale())
+	req.Locale = loc
+	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	if dp.builtinServer != nil {
 		return dp.builtinServer.SuggestCommitMessage(b.withBuiltinHost(ctx, auth), req)
 	}

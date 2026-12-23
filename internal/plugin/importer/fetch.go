@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -49,9 +50,10 @@ func ResolveSource(
 	pluginSelector string,
 	stagingRoot string,
 ) (*ResolvedSource, error) {
+	locale := i18n.LocaleFromContext(ctx)
 	loc := strings.TrimSpace(location)
 	if loc == "" {
-		return nil, errors.New("外部插件来源地址不能为空")
+		return nil, errors.New(i18n.T(locale, "plugin.importer_err_empty_location", nil))
 	}
 	selector := strings.TrimSpace(pluginSelector)
 	if sourceKind == corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_UNSPECIFIED {
@@ -71,10 +73,10 @@ func ResolveSource(
 		corev1.ExternalPluginSourceKind_EXTERNAL_PLUGIN_SOURCE_KIND_CODEX_CACHE:
 		absLoc, err := filepath.Abs(loc)
 		if err != nil {
-			return nil, fmt.Errorf("解析本地路径失败: %w", err)
+			return nil, errors.New(i18n.T(locale, "plugin.importer_err_resolve_local", map[string]string{"error": err.Error()}))
 		}
 		if !isDirExists(absLoc) {
-			return nil, fmt.Errorf("本地目录不存在: %s", absLoc)
+			return nil, errors.New(i18n.T(locale, "plugin.importer_err_local_missing", map[string]string{"path": absLoc}))
 		}
 		rev := readGitHeadRevision(ctx, absLoc)
 		return resolveFromDir(ctx, sourceKind, absLoc, loc, selector, rev, stagingRoot, cleanup)
@@ -119,7 +121,7 @@ func ResolveSource(
 		}
 		entry, ok := findMarketplaceEntry(cat, selector)
 		if !ok {
-			return nil, fmt.Errorf("市场 %q 中未找到插件 %q", cat.Name, selector)
+			return nil, errors.New(i18n.T(locale, "plugin.importer_err_not_found_in_market", map[string]string{"market": cat.Name, "plugin": selector}))
 		}
 		var errFetch error
 		tempDir, errFetch = createStagingDir(stagingRoot)
@@ -145,7 +147,7 @@ func ResolveSource(
 		}, nil
 
 	default:
-		return nil, fmt.Errorf("不支持的外部来源类型: %v", sourceKind)
+		return nil, errors.New(i18n.T(locale, "plugin.importer_err_unsupported_source_kind", map[string]string{"kind": sourceKind.String()}))
 	}
 }
 
@@ -183,7 +185,7 @@ func resolveFromDir(
 		entry, ok := findMarketplaceEntry(cat, selector)
 		if !ok {
 			parentCleanup()
-			return nil, fmt.Errorf("市场 %q 中未找到插件 %q", cat.Name, selector)
+			return nil, errors.New(i18n.T(i18n.LocaleFromContext(ctx), "plugin.importer_err_not_found_in_market", map[string]string{"market": cat.Name, "plugin": selector}))
 		}
 		subTemp, sErr := createStagingDir(stagingRoot)
 		if sErr != nil {
@@ -232,16 +234,17 @@ func materializeMarketplaceSource(
 	sourceRaw json.RawMessage,
 	tempDir string,
 ) (pluginDir string, revision string, err error) {
+	locale := i18n.LocaleFromContext(ctx)
 	trimmed := strings.TrimSpace(string(sourceRaw))
 	if trimmed == "" || trimmed == "null" {
-		return "", "", errors.New("市场条目缺少 source 字段")
+		return "", "", errors.New(i18n.T(locale, "plugin.importer_err_missing_source", nil))
 	}
 
 	// 情况 1：相对路径字符串（"./plugins/foo"）
 	var relPath string
 	if json.Unmarshal(sourceRaw, &relPath) == nil && strings.TrimSpace(relPath) != "" {
 		if marketplaceRoot == "" {
-			return "", "", fmt.Errorf("远端 URL 市场暂不支持相对路径条目 %q，请改用 Git 仓库导入", relPath)
+			return "", "", errors.New(i18n.T(locale, "plugin.importer_err_url_rel_unsupported", map[string]string{"path": relPath}))
 		}
 		resolved, rErr := resolveSafeSubdir(marketplaceRoot, relPath)
 		if rErr != nil {
@@ -260,13 +263,13 @@ func materializeMarketplaceSource(
 		SHA    string `json:"sha"`
 	}
 	if uErr := json.Unmarshal(sourceRaw, &obj); uErr != nil {
-		return "", "", fmt.Errorf("解析市场条目 source 失败: %w", uErr)
+		return "", "", errors.New(i18n.T(locale, "plugin.importer_err_parse_source", map[string]string{"error": uErr.Error()}))
 	}
 
 	switch strings.ToLower(strings.TrimSpace(obj.Source)) {
 	case "local":
 		if marketplaceRoot == "" {
-			return "", "", errors.New("非本地市场不允许引用 local 路径")
+			return "", "", errors.New(i18n.T(locale, "plugin.importer_err_local_disallowed", nil))
 		}
 		resolved, rErr := resolveSafeSubdir(marketplaceRoot, obj.Path)
 		if rErr != nil {
@@ -277,7 +280,7 @@ func materializeMarketplaceSource(
 	case "github":
 		repo := strings.TrimSpace(obj.Repo)
 		if repo == "" || strings.Contains(repo, "..") || !strings.Contains(repo, "/") {
-			return "", "", fmt.Errorf("无效 github 仓库标识: %q", repo)
+			return "", "", errors.New(i18n.T(locale, "plugin.importer_err_invalid_github_repo", map[string]string{"repo": repo}))
 		}
 		repoURL := "https://github.com/" + strings.TrimPrefix(repo, "/") + ".git"
 		ref := utility.FirstNonBlank(obj.SHA, obj.Ref)
@@ -311,7 +314,7 @@ func materializeMarketplaceSource(
 		return resolved, readGitHeadRevision(ctx, tempDir), nil
 
 	default:
-		return "", "", fmt.Errorf("不支持的市场来源类型 %q", obj.Source)
+		return "", "", errors.New(i18n.T(locale, "plugin.importer_err_unsupported_market_source", map[string]string{"source": obj.Source}))
 	}
 }
 
