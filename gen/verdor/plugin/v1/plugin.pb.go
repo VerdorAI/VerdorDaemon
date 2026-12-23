@@ -375,6 +375,7 @@ type CallToolRequest struct {
 	InputJson     string                 `protobuf:"bytes,2,opt,name=input_json,json=inputJson,proto3" json:"input_json,omitempty"`
 	SessionId     string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	WorkspaceRoot string                 `protobuf:"bytes,4,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	Locale        string                 `protobuf:"bytes,5,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -433,6 +434,13 @@ func (x *CallToolRequest) GetSessionId() string {
 func (x *CallToolRequest) GetWorkspaceRoot() string {
 	if x != nil {
 		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *CallToolRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
 	}
 	return ""
 }
@@ -857,6 +865,7 @@ type GetViewRequest struct {
 	SessionId       string                 `protobuf:"bytes,6,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	Cursor          string                 `protobuf:"bytes,7,opt,name=cursor,proto3" json:"cursor,omitempty"`
 	PageSize        uint32                 `protobuf:"varint,8,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	Locale          string                 `protobuf:"bytes,9,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -947,6 +956,13 @@ func (x *GetViewRequest) GetPageSize() uint32 {
 	return 0
 }
 
+func (x *GetViewRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
+	}
+	return ""
+}
+
 type GetViewResponse struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	NotModified     bool                   `protobuf:"varint,1,opt,name=not_modified,json=notModified,proto3" json:"not_modified,omitempty"`
@@ -1025,6 +1041,7 @@ type InvokeActionRequest struct {
 	WorkspaceRoot string                 `protobuf:"bytes,6,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
 	Cursor        string                 `protobuf:"bytes,7,opt,name=cursor,proto3" json:"cursor,omitempty"`
 	PageSize      uint32                 `protobuf:"varint,8,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	Locale        string                 `protobuf:"bytes,9,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1113,6 +1130,13 @@ func (x *InvokeActionRequest) GetPageSize() uint32 {
 		return x.PageSize
 	}
 	return 0
+}
+
+func (x *InvokeActionRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
+	}
+	return ""
 }
 
 type InvokeActionResponse struct {
@@ -1232,6 +1256,7 @@ type RenderTuiRequest struct {
 	StateJson     string                 `protobuf:"bytes,5,opt,name=state_json,json=stateJson,proto3" json:"state_json,omitempty"`
 	LastFrameRev  uint64                 `protobuf:"varint,6,opt,name=last_frame_rev,json=lastFrameRev,proto3" json:"last_frame_rev,omitempty"`
 	WorkspaceRoot string                 `protobuf:"bytes,7,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	Locale        string                 `protobuf:"bytes,8,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1311,6 +1336,13 @@ func (x *RenderTuiRequest) GetLastFrameRev() uint64 {
 func (x *RenderTuiRequest) GetWorkspaceRoot() string {
 	if x != nil {
 		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *RenderTuiRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
 	}
 	return ""
 }
@@ -1926,6 +1958,7 @@ func (x *BoardStatusItem) GetActionId() string {
 type GetBoardStatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceRoot string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	Locale        string                 `protobuf:"bytes,2,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1963,6 +1996,13 @@ func (*GetBoardStatusRequest) Descriptor() ([]byte, []int) {
 func (x *GetBoardStatusRequest) GetWorkspaceRoot() string {
 	if x != nil {
 		return x.WorkspaceRoot
+	}
+	return ""
+}
+
+func (x *GetBoardStatusRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
 	}
 	return ""
 }
@@ -2659,14 +2699,15 @@ const file_verdor_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12+\n" +
 	"\x11requires_approval\x18\x03 \x01(\bR\x10requiresApproval\x12*\n" +
-	"\x11input_schema_json\x18\x04 \x01(\tR\x0finputSchemaJson\"\x93\x01\n" +
+	"\x11input_schema_json\x18\x04 \x01(\tR\x0finputSchemaJson\"\xab\x01\n" +
 	"\x0fCallToolRequest\x12\x1b\n" +
 	"\ttool_name\x18\x01 \x01(\tR\btoolName\x12\x1d\n" +
 	"\n" +
 	"input_json\x18\x02 \x01(\tR\tinputJson\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x03 \x01(\tR\tsessionId\x12%\n" +
-	"\x0eworkspace_root\x18\x04 \x01(\tR\rworkspaceRoot\"\x89\x01\n" +
+	"\x0eworkspace_root\x18\x04 \x01(\tR\rworkspaceRoot\x12\x16\n" +
+	"\x06locale\x18\x05 \x01(\tR\x06locale\"\x89\x01\n" +
 	"\x10CallToolResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x1f\n" +
 	"\voutput_json\x18\x02 \x01(\tR\n" +
@@ -2711,7 +2752,7 @@ const file_verdor_plugin_v1_plugin_proto_rawDesc = "" +
 	"\fpayload_json\x18\x05 \x01(\tR\vpayloadJson\x12\x1f\n" +
 	"\vnext_cursor\x18\x06 \x01(\tR\n" +
 	"nextCursor\x12E\n" +
-	"\x10replacement_node\x18\a \x01(\v2\x1a.verdor.plugin.v1.ViewNodeR\x0freplacementNode\"\x8a\x02\n" +
+	"\x10replacement_node\x18\a \x01(\v2\x1a.verdor.plugin.v1.ViewNodeR\x0freplacementNode\"\xa2\x02\n" +
 	"\x0eGetViewRequest\x12\x17\n" +
 	"\aview_id\x18\x01 \x01(\tR\x06viewId\x12*\n" +
 	"\x11known_layout_hash\x18\x02 \x01(\tR\x0fknownLayoutHash\x12$\n" +
@@ -2721,12 +2762,13 @@ const file_verdor_plugin_v1_plugin_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x06 \x01(\tR\tsessionId\x12\x16\n" +
 	"\x06cursor\x18\a \x01(\tR\x06cursor\x12\x1b\n" +
-	"\tpage_size\x18\b \x01(\rR\bpageSize\"\xd2\x01\n" +
+	"\tpage_size\x18\b \x01(\rR\bpageSize\x12\x16\n" +
+	"\x06locale\x18\t \x01(\tR\x06locale\"\xd2\x01\n" +
 	"\x0fGetViewResponse\x12!\n" +
 	"\fnot_modified\x18\x01 \x01(\bR\vnotModified\x12)\n" +
 	"\x10layout_unchanged\x18\x02 \x01(\bR\x0flayoutUnchanged\x12:\n" +
 	"\bdocument\x18\x03 \x01(\v2\x1e.verdor.plugin.v1.ViewDocumentR\bdocument\x125\n" +
-	"\apatches\x18\x04 \x03(\v2\x1b.verdor.plugin.v1.ViewPatchR\apatches\"\x88\x02\n" +
+	"\apatches\x18\x04 \x03(\v2\x1b.verdor.plugin.v1.ViewPatchR\apatches\"\xa0\x02\n" +
 	"\x13InvokeActionRequest\x12\x17\n" +
 	"\aview_id\x18\x01 \x01(\tR\x06viewId\x12\x1b\n" +
 	"\taction_id\x18\x02 \x01(\tR\bactionId\x12!\n" +
@@ -2737,7 +2779,8 @@ const file_verdor_plugin_v1_plugin_proto_rawDesc = "" +
 	"session_id\x18\x05 \x01(\tR\tsessionId\x12%\n" +
 	"\x0eworkspace_root\x18\x06 \x01(\tR\rworkspaceRoot\x12\x16\n" +
 	"\x06cursor\x18\a \x01(\tR\x06cursor\x12\x1b\n" +
-	"\tpage_size\x18\b \x01(\rR\bpageSize\"\xf7\x02\n" +
+	"\tpage_size\x18\b \x01(\rR\bpageSize\x12\x16\n" +
+	"\x06locale\x18\t \x01(\tR\x06locale\"\xf7\x02\n" +
 	"\x14InvokeActionResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x1f\n" +
 	"\vresult_json\x18\x02 \x01(\tR\n" +
@@ -2750,7 +2793,7 @@ const file_verdor_plugin_v1_plugin_proto_rawDesc = "" +
 	"open_sheet\x18\a \x01(\bR\topenSheet\x12\x1f\n" +
 	"\vclose_sheet\x18\b \x01(\bR\n" +
 	"closeSheet\x12\"\n" +
-	"\rfocus_item_id\x18\t \x01(\tR\vfocusItemId\"\xdc\x01\n" +
+	"\rfocus_item_id\x18\t \x01(\tR\vfocusItemId\"\xf4\x01\n" +
 	"\x10RenderTuiRequest\x12\x17\n" +
 	"\aview_id\x18\x01 \x01(\tR\x06viewId\x12\x12\n" +
 	"\x04cols\x18\x02 \x01(\rR\x04cols\x12\x12\n" +
@@ -2759,7 +2802,8 @@ const file_verdor_plugin_v1_plugin_proto_rawDesc = "" +
 	"\n" +
 	"state_json\x18\x05 \x01(\tR\tstateJson\x12$\n" +
 	"\x0elast_frame_rev\x18\x06 \x01(\x04R\flastFrameRev\x12%\n" +
-	"\x0eworkspace_root\x18\a \x01(\tR\rworkspaceRoot\"<\n" +
+	"\x0eworkspace_root\x18\a \x01(\tR\rworkspaceRoot\x12\x16\n" +
+	"\x06locale\x18\b \x01(\tR\x06locale\"<\n" +
 	"\vTuiDirtyRow\x12\x10\n" +
 	"\x03row\x18\x01 \x01(\rR\x03row\x12\x1b\n" +
 	"\tansi_line\x18\x02 \x01(\tR\bansiLine\"\xdb\x01\n" +
@@ -2812,9 +2856,10 @@ const file_verdor_plugin_v1_plugin_proto_rawDesc = "" +
 	"\x05value\x18\x03 \x01(\tR\x05value\x12\x12\n" +
 	"\x04tone\x18\x04 \x01(\tR\x04tone\x12\x16\n" +
 	"\x06detail\x18\x05 \x01(\tR\x06detail\x12\x1b\n" +
-	"\taction_id\x18\x06 \x01(\tR\bactionId\">\n" +
+	"\taction_id\x18\x06 \x01(\tR\bactionId\"V\n" +
 	"\x15GetBoardStatusRequest\x12%\n" +
-	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\"Q\n" +
+	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12\x16\n" +
+	"\x06locale\x18\x02 \x01(\tR\x06locale\"Q\n" +
 	"\x16GetBoardStatusResponse\x127\n" +
 	"\x05items\x18\x01 \x03(\v2!.verdor.plugin.v1.BoardStatusItemR\x05items\"\xf6\x01\n" +
 	"\x10HttpFetchRequest\x12\x16\n" +

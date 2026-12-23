@@ -1473,6 +1473,8 @@ type DaemonStatusNotice struct {
 	DaemonEpoch   string                 `protobuf:"bytes,1,opt,name=daemon_epoch,json=daemonEpoch,proto3" json:"daemon_epoch,omitempty"`
 	Level         string                 `protobuf:"bytes,2,opt,name=level,proto3" json:"level,omitempty"`
 	Message       string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	ErrorReason   string                 `protobuf:"bytes,4,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
+	ErrorMetadata map[string]string      `protobuf:"bytes,5,rep,name=error_metadata,json=errorMetadata,proto3" json:"error_metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1526,6 +1528,20 @@ func (x *DaemonStatusNotice) GetMessage() string {
 		return x.Message
 	}
 	return ""
+}
+
+func (x *DaemonStatusNotice) GetErrorReason() string {
+	if x != nil {
+		return x.ErrorReason
+	}
+	return ""
+}
+
+func (x *DaemonStatusNotice) GetErrorMetadata() map[string]string {
+	if x != nil {
+		return x.ErrorMetadata
+	}
+	return nil
 }
 
 type PluginStateChangedNotice struct {
@@ -2708,11 +2724,16 @@ const file_verdor_core_v1_notice_proto_rawDesc = "" +
 	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot\x12/\n" +
 	"\x05scope\x18\x04 \x01(\x0e2\x19.verdor.core.v1.TaskScopeR\x05scope\x122\n" +
 	"\x06status\x18\x05 \x01(\x0e2\x1a.verdor.core.v1.TaskStatusR\x06status\x12\x14\n" +
-	"\x05title\x18\x06 \x01(\tR\x05title\"g\n" +
+	"\x05title\x18\x06 \x01(\tR\x05title\"\xaa\x02\n" +
 	"\x12DaemonStatusNotice\x12!\n" +
 	"\fdaemon_epoch\x18\x01 \x01(\tR\vdaemonEpoch\x12\x14\n" +
 	"\x05level\x18\x02 \x01(\tR\x05level\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\xb2\x02\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x12!\n" +
+	"\ferror_reason\x18\x04 \x01(\tR\verrorReason\x12\\\n" +
+	"\x0eerror_metadata\x18\x05 \x03(\v25.verdor.core.v1.DaemonStatusNotice.ErrorMetadataEntryR\rerrorMetadata\x1a@\n" +
+	"\x12ErrorMetadataEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb2\x02\n" +
 	"\x18PluginStateChangedNotice\x12\x1b\n" +
 	"\tplugin_id\x18\x01 \x01(\tR\bpluginId\x12%\n" +
 	"\x0eworkspace_root\x18\x02 \x01(\tR\rworkspaceRoot\x12:\n" +
@@ -2834,7 +2855,7 @@ func file_verdor_core_v1_notice_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_notice_proto_rawDescData
 }
 
-var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
+var file_verdor_core_v1_notice_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*WatchNoticesRequest)(nil),           // 0: verdor.core.v1.WatchNoticesRequest
 	(*NoticeFrame)(nil),                   // 1: verdor.core.v1.NoticeFrame
@@ -2863,19 +2884,20 @@ var file_verdor_core_v1_notice_proto_goTypes = []any{
 	(*BrowserControlStateNotice)(nil),     // 24: verdor.core.v1.BrowserControlStateNotice
 	(*ComputerControlStateNotice)(nil),    // 25: verdor.core.v1.ComputerControlStateNotice
 	(*AutomationChangedNotice)(nil),       // 26: verdor.core.v1.AutomationChangedNotice
-	(*StreamRecoveryInfo)(nil),            // 27: verdor.core.v1.StreamRecoveryInfo
-	(TurnStatus)(0),                       // 28: verdor.core.v1.TurnStatus
-	(HarnessKind)(0),                      // 29: verdor.core.v1.HarnessKind
-	(ApprovalDecisionKind)(0),             // 30: verdor.core.v1.ApprovalDecisionKind
-	(TaskScope)(0),                        // 31: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                       // 32: verdor.core.v1.TaskStatus
-	(PluginLifecycleState)(0),             // 33: verdor.core.v1.PluginLifecycleState
-	(*PluginActionApprovalInfo)(nil),      // 34: verdor.core.v1.PluginActionApprovalInfo
-	(*PluginViewPatch)(nil),               // 35: verdor.core.v1.PluginViewPatch
-	(SessionControlMode)(0),               // 36: verdor.core.v1.SessionControlMode
-	(DaemonUpdateStage)(0),                // 37: verdor.core.v1.DaemonUpdateStage
-	(BrowserControlState)(0),              // 38: verdor.core.v1.BrowserControlState
-	(ComputerControlState)(0),             // 39: verdor.core.v1.ComputerControlState
+	nil,                                   // 27: verdor.core.v1.DaemonStatusNotice.ErrorMetadataEntry
+	(*StreamRecoveryInfo)(nil),            // 28: verdor.core.v1.StreamRecoveryInfo
+	(TurnStatus)(0),                       // 29: verdor.core.v1.TurnStatus
+	(HarnessKind)(0),                      // 30: verdor.core.v1.HarnessKind
+	(ApprovalDecisionKind)(0),             // 31: verdor.core.v1.ApprovalDecisionKind
+	(TaskScope)(0),                        // 32: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                       // 33: verdor.core.v1.TaskStatus
+	(PluginLifecycleState)(0),             // 34: verdor.core.v1.PluginLifecycleState
+	(*PluginActionApprovalInfo)(nil),      // 35: verdor.core.v1.PluginActionApprovalInfo
+	(*PluginViewPatch)(nil),               // 36: verdor.core.v1.PluginViewPatch
+	(SessionControlMode)(0),               // 37: verdor.core.v1.SessionControlMode
+	(DaemonUpdateStage)(0),                // 38: verdor.core.v1.DaemonUpdateStage
+	(BrowserControlState)(0),              // 39: verdor.core.v1.BrowserControlState
+	(ComputerControlState)(0),             // 40: verdor.core.v1.ComputerControlState
 }
 var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	7,  // 0: verdor.core.v1.NoticeFrame.heartbeat:type_name -> verdor.core.v1.NoticeHeartbeat
@@ -2903,28 +2925,29 @@ var file_verdor_core_v1_notice_proto_depIdxs = []int32{
 	25, // 22: verdor.core.v1.NoticeFrame.computer_control_state:type_name -> verdor.core.v1.ComputerControlStateNotice
 	10, // 23: verdor.core.v1.NoticeFrame.session_right_side_changed:type_name -> verdor.core.v1.SessionRightSideChangedNotice
 	26, // 24: verdor.core.v1.NoticeFrame.automation_changed:type_name -> verdor.core.v1.AutomationChangedNotice
-	27, // 25: verdor.core.v1.NoticeHeartbeat.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
-	27, // 26: verdor.core.v1.NoticeGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
-	28, // 27: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
-	29, // 28: verdor.core.v1.ApprovalPendingNotice.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
-	30, // 29: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
-	31, // 30: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
-	32, // 31: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
-	33, // 32: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
-	34, // 33: verdor.core.v1.PluginActionApprovalNotice.approval:type_name -> verdor.core.v1.PluginActionApprovalInfo
-	35, // 34: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
-	36, // 35: verdor.core.v1.SubSessionChangedNotice.control_mode:type_name -> verdor.core.v1.SessionControlMode
-	29, // 36: verdor.core.v1.SubSessionChangedNotice.harness_kind:type_name -> verdor.core.v1.HarnessKind
-	37, // 37: verdor.core.v1.DaemonUpdateNotice.stage:type_name -> verdor.core.v1.DaemonUpdateStage
-	38, // 38: verdor.core.v1.BrowserControlStateNotice.control_state:type_name -> verdor.core.v1.BrowserControlState
-	39, // 39: verdor.core.v1.ComputerControlStateNotice.state:type_name -> verdor.core.v1.ComputerControlState
-	0,  // 40: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
-	1,  // 41: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
-	41, // [41:42] is the sub-list for method output_type
-	40, // [40:41] is the sub-list for method input_type
-	40, // [40:40] is the sub-list for extension type_name
-	40, // [40:40] is the sub-list for extension extendee
-	0,  // [0:40] is the sub-list for field type_name
+	28, // 25: verdor.core.v1.NoticeHeartbeat.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
+	28, // 26: verdor.core.v1.NoticeGapEvent.recovery:type_name -> verdor.core.v1.StreamRecoveryInfo
+	29, // 27: verdor.core.v1.SessionChangedNotice.turn_status:type_name -> verdor.core.v1.TurnStatus
+	30, // 28: verdor.core.v1.ApprovalPendingNotice.origin_harness_kind:type_name -> verdor.core.v1.HarnessKind
+	31, // 29: verdor.core.v1.ApprovalResolvedNotice.decision:type_name -> verdor.core.v1.ApprovalDecisionKind
+	32, // 30: verdor.core.v1.BackgroundTaskNotice.scope:type_name -> verdor.core.v1.TaskScope
+	33, // 31: verdor.core.v1.BackgroundTaskNotice.status:type_name -> verdor.core.v1.TaskStatus
+	27, // 32: verdor.core.v1.DaemonStatusNotice.error_metadata:type_name -> verdor.core.v1.DaemonStatusNotice.ErrorMetadataEntry
+	34, // 33: verdor.core.v1.PluginStateChangedNotice.state:type_name -> verdor.core.v1.PluginLifecycleState
+	35, // 34: verdor.core.v1.PluginActionApprovalNotice.approval:type_name -> verdor.core.v1.PluginActionApprovalInfo
+	36, // 35: verdor.core.v1.PluginViewPatchedNotice.patches:type_name -> verdor.core.v1.PluginViewPatch
+	37, // 36: verdor.core.v1.SubSessionChangedNotice.control_mode:type_name -> verdor.core.v1.SessionControlMode
+	30, // 37: verdor.core.v1.SubSessionChangedNotice.harness_kind:type_name -> verdor.core.v1.HarnessKind
+	38, // 38: verdor.core.v1.DaemonUpdateNotice.stage:type_name -> verdor.core.v1.DaemonUpdateStage
+	39, // 39: verdor.core.v1.BrowserControlStateNotice.control_state:type_name -> verdor.core.v1.BrowserControlState
+	40, // 40: verdor.core.v1.ComputerControlStateNotice.state:type_name -> verdor.core.v1.ComputerControlState
+	0,  // 41: verdor.core.v1.NoticeService.WatchNotices:input_type -> verdor.core.v1.WatchNoticesRequest
+	1,  // 42: verdor.core.v1.NoticeService.WatchNotices:output_type -> verdor.core.v1.NoticeFrame
+	42, // [42:43] is the sub-list for method output_type
+	41, // [41:42] is the sub-list for method input_type
+	41, // [41:41] is the sub-list for extension type_name
+	41, // [41:41] is the sub-list for extension extendee
+	0,  // [0:41] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_notice_proto_init() }
@@ -2970,7 +2993,7 @@ func file_verdor_core_v1_notice_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_notice_proto_rawDesc), len(file_verdor_core_v1_notice_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   27,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -617,6 +617,7 @@ type ListSlashCommandsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	ProjectId     string                 `protobuf:"bytes,2,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Locale        string                 `protobuf:"bytes,3,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -661,6 +662,13 @@ func (x *ListSlashCommandsRequest) GetSessionId() string {
 func (x *ListSlashCommandsRequest) GetProjectId() string {
 	if x != nil {
 		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *ListSlashCommandsRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
 	}
 	return ""
 }
@@ -723,6 +731,7 @@ type InvokeSlashCommandRequest struct {
 	Arguments     string                 `protobuf:"bytes,2,opt,name=arguments,proto3" json:"arguments,omitempty"`
 	SessionId     string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	ProjectId     string                 `protobuf:"bytes,4,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Locale        string                 `protobuf:"bytes,5,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -781,6 +790,13 @@ func (x *InvokeSlashCommandRequest) GetSessionId() string {
 func (x *InvokeSlashCommandRequest) GetProjectId() string {
 	if x != nil {
 		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *InvokeSlashCommandRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
 	}
 	return ""
 }
@@ -943,6 +959,7 @@ type CompletePluginMentionRequest struct {
 	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	ProjectId     string                 `protobuf:"bytes,3,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
 	Limit         uint32                 `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
+	Locale        string                 `protobuf:"bytes,5,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1005,6 +1022,13 @@ func (x *CompletePluginMentionRequest) GetLimit() uint32 {
 	return 0
 }
 
+func (x *CompletePluginMentionRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
+	}
+	return ""
+}
+
 type CompletePluginMentionResponse struct {
 	state         protoimpl.MessageState    `protogen:"open.v1"`
 	Candidates    []*PluginMentionCandidate `protobuf:"bytes,1,rep,name=candidates,proto3" json:"candidates,omitempty"`
@@ -1063,6 +1087,7 @@ type ResolvePluginMentionRequest struct {
 	InsertToken   string                 `protobuf:"bytes,2,opt,name=insert_token,json=insertToken,proto3" json:"insert_token,omitempty"`
 	SessionId     string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	ProjectId     string                 `protobuf:"bytes,4,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Locale        string                 `protobuf:"bytes,5,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1121,6 +1146,13 @@ func (x *ResolvePluginMentionRequest) GetSessionId() string {
 func (x *ResolvePluginMentionRequest) GetProjectId() string {
 	if x != nil {
 		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *ResolvePluginMentionRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
 	}
 	return ""
 }
@@ -1419,22 +1451,24 @@ const file_verdor_plugin_v1_events_proto_rawDesc = "" +
 	"\x12PluginSlashCommand\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12#\n" +
-	"\rargument_hint\x18\x03 \x01(\tR\fargumentHint\"X\n" +
+	"\rargument_hint\x18\x03 \x01(\tR\fargumentHint\"p\n" +
 	"\x18ListSlashCommandsRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
 	"\n" +
-	"project_id\x18\x02 \x01(\tR\tprojectId\"\x96\x01\n" +
+	"project_id\x18\x02 \x01(\tR\tprojectId\x12\x16\n" +
+	"\x06locale\x18\x03 \x01(\tR\x06locale\"\x96\x01\n" +
 	"\x19ListSlashCommandsResponse\x12@\n" +
 	"\bcommands\x18\x01 \x03(\v2$.verdor.plugin.v1.PluginSlashCommandR\bcommands\x127\n" +
-	"\x05error\x18\x02 \x01(\v2!.verdor.plugin.v1.PluginErrorInfoR\x05error\"\x91\x01\n" +
+	"\x05error\x18\x02 \x01(\v2!.verdor.plugin.v1.PluginErrorInfoR\x05error\"\xa9\x01\n" +
 	"\x19InvokeSlashCommandRequest\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\tR\acommand\x12\x1c\n" +
 	"\targuments\x18\x02 \x01(\tR\targuments\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x03 \x01(\tR\tsessionId\x12\x1d\n" +
 	"\n" +
-	"project_id\x18\x04 \x01(\tR\tprojectId\"\xd8\x01\n" +
+	"project_id\x18\x04 \x01(\tR\tprojectId\x12\x16\n" +
+	"\x06locale\x18\x05 \x01(\tR\x06locale\"\xd8\x01\n" +
 	"\x1aInvokeSlashCommandResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12'\n" +
 	"\x0foutput_markdown\x18\x02 \x01(\tR\x0eoutputMarkdown\x12#\n" +
@@ -1446,19 +1480,20 @@ const file_verdor_plugin_v1_events_proto_rawDesc = "" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x1a\n" +
 	"\bsubtitle\x18\x03 \x01(\tR\bsubtitle\x12!\n" +
 	"\finsert_token\x18\x04 \x01(\tR\vinsertToken\x12\x12\n" +
-	"\x04icon\x18\x05 \x01(\tR\x04icon\"\x88\x01\n" +
+	"\x04icon\x18\x05 \x01(\tR\x04icon\"\xa0\x01\n" +
 	"\x1cCompletePluginMentionRequest\x12\x14\n" +
 	"\x05query\x18\x01 \x01(\tR\x05query\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x03 \x01(\tR\tprojectId\x12\x14\n" +
-	"\x05limit\x18\x04 \x01(\rR\x05limit\"\xa2\x01\n" +
+	"\x05limit\x18\x04 \x01(\rR\x05limit\x12\x16\n" +
+	"\x06locale\x18\x05 \x01(\tR\x06locale\"\xa2\x01\n" +
 	"\x1dCompletePluginMentionResponse\x12H\n" +
 	"\n" +
 	"candidates\x18\x01 \x03(\v2(.verdor.plugin.v1.PluginMentionCandidateR\n" +
 	"candidates\x127\n" +
-	"\x05error\x18\x02 \x01(\v2!.verdor.plugin.v1.PluginErrorInfoR\x05error\"\x9d\x01\n" +
+	"\x05error\x18\x02 \x01(\v2!.verdor.plugin.v1.PluginErrorInfoR\x05error\"\xb5\x01\n" +
 	"\x1bResolvePluginMentionRequest\x12\x1d\n" +
 	"\n" +
 	"mention_id\x18\x01 \x01(\tR\tmentionId\x12!\n" +
@@ -1466,7 +1501,8 @@ const file_verdor_plugin_v1_events_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x03 \x01(\tR\tsessionId\x12\x1d\n" +
 	"\n" +
-	"project_id\x18\x04 \x01(\tR\tprojectId\"\xf8\x01\n" +
+	"project_id\x18\x04 \x01(\tR\tprojectId\x12\x16\n" +
+	"\x06locale\x18\x05 \x01(\tR\x06locale\"\xf8\x01\n" +
 	"\x1cResolvePluginMentionResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12)\n" +

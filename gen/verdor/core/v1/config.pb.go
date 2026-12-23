@@ -706,6 +706,7 @@ type BambooCapabilitiesConfig struct {
 	ModelId       string                 `protobuf:"bytes,3,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
 	ThinkingLevel string                 `protobuf:"bytes,4,opt,name=thinking_level,json=thinkingLevel,proto3" json:"thinking_level,omitempty"`
 	Features      map[string]bool        `protobuf:"bytes,5,rep,name=features,proto3" json:"features,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	OutputLocale  string                 `protobuf:"bytes,6,opt,name=output_locale,json=outputLocale,proto3" json:"output_locale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -773,6 +774,13 @@ func (x *BambooCapabilitiesConfig) GetFeatures() map[string]bool {
 		return x.Features
 	}
 	return nil
+}
+
+func (x *BambooCapabilitiesConfig) GetOutputLocale() string {
+	if x != nil {
+		return x.OutputLocale
+	}
+	return ""
 }
 
 type HarnessConfigSummary struct {
@@ -1160,6 +1168,7 @@ type GetConfigSummaryResponse struct {
 	AutomationWebhookEnabled      *bool    `protobuf:"varint,35,opt,name=automation_webhook_enabled,json=automationWebhookEnabled,proto3,oneof" json:"automation_webhook_enabled,omitempty"`
 	AutomationWebhookListenAddr   *string  `protobuf:"bytes,36,opt,name=automation_webhook_listen_addr,json=automationWebhookListenAddr,proto3,oneof" json:"automation_webhook_listen_addr,omitempty"`
 	AutomationMaxConcurrentRuns   *uint32  `protobuf:"varint,37,opt,name=automation_max_concurrent_runs,json=automationMaxConcurrentRuns,proto3,oneof" json:"automation_max_concurrent_runs,omitempty"`
+	Locale                        string   `protobuf:"bytes,38,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields                 protoimpl.UnknownFields
 	sizeCache                     protoimpl.SizeCache
 }
@@ -1453,6 +1462,13 @@ func (x *GetConfigSummaryResponse) GetAutomationMaxConcurrentRuns() uint32 {
 	return 0
 }
 
+func (x *GetConfigSummaryResponse) GetLocale() string {
+	if x != nil {
+		return x.Locale
+	}
+	return ""
+}
+
 type UpdateSettingsRequest struct {
 	state                       protoimpl.MessageState    `protogen:"open.v1"`
 	DefaultProvider             *string                   `protobuf:"bytes,1,opt,name=default_provider,json=defaultProvider,proto3,oneof" json:"default_provider,omitempty"`
@@ -1481,6 +1497,7 @@ type UpdateSettingsRequest struct {
 	AutomationWebhookEnabled    *bool                     `protobuf:"varint,24,opt,name=automation_webhook_enabled,json=automationWebhookEnabled,proto3,oneof" json:"automation_webhook_enabled,omitempty"`
 	AutomationWebhookListenAddr *string                   `protobuf:"bytes,25,opt,name=automation_webhook_listen_addr,json=automationWebhookListenAddr,proto3,oneof" json:"automation_webhook_listen_addr,omitempty"`
 	AutomationMaxConcurrentRuns *uint32                   `protobuf:"varint,26,opt,name=automation_max_concurrent_runs,json=automationMaxConcurrentRuns,proto3,oneof" json:"automation_max_concurrent_runs,omitempty"`
+	Locale                      *string                   `protobuf:"bytes,27,opt,name=locale,proto3,oneof" json:"locale,omitempty"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -1695,6 +1712,13 @@ func (x *UpdateSettingsRequest) GetAutomationMaxConcurrentRuns() uint32 {
 		return *x.AutomationMaxConcurrentRuns
 	}
 	return 0
+}
+
+func (x *UpdateSettingsRequest) GetLocale() string {
+	if x != nil && x.Locale != nil {
+		return *x.Locale
+	}
+	return ""
 }
 
 type UpdateSettingsResponse struct {
@@ -7444,14 +7468,15 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\rauth_optional\x18\n" +
 	" \x01(\bR\fauthOptional\x12\x1b\n" +
 	"\tauth_hint\x18\v \x01(\tR\bauthHint\x12,\n" +
-	"\x12custom_header_keys\x18\f \x03(\tR\x10customHeaderKeys\"\xa8\x02\n" +
+	"\x12custom_header_keys\x18\f \x03(\tR\x10customHeaderKeys\"\xcd\x02\n" +
 	"\x18BambooCapabilitiesConfig\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1f\n" +
 	"\vprovider_id\x18\x02 \x01(\tR\n" +
 	"providerId\x12\x19\n" +
 	"\bmodel_id\x18\x03 \x01(\tR\amodelId\x12%\n" +
 	"\x0ethinking_level\x18\x04 \x01(\tR\rthinkingLevel\x12R\n" +
-	"\bfeatures\x18\x05 \x03(\v26.verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntryR\bfeatures\x1a;\n" +
+	"\bfeatures\x18\x05 \x03(\v26.verdor.core.v1.BambooCapabilitiesConfig.FeaturesEntryR\bfeatures\x12#\n" +
+	"\routput_locale\x18\x06 \x01(\tR\foutputLocale\x1a;\n" +
 	"\rFeaturesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"\xb0\x04\n" +
@@ -7486,7 +7511,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x05hosts\x18\x01 \x03(\tR\x05hosts\".\n" +
 	"\x13ComputerAllowedApps\x12\x17\n" +
 	"\aapp_ids\x18\x01 \x03(\tR\x06appIds\"\x19\n" +
-	"\x17GetConfigSummaryRequest\"\x92\x13\n" +
+	"\x17GetConfigSummaryRequest\"\xaa\x13\n" +
 	"\x18GetConfigSummaryResponse\x12)\n" +
 	"\x10default_provider\x18\x01 \x01(\tR\x0fdefaultProvider\x12#\n" +
 	"\rdefault_model\x18\x02 \x01(\tR\fdefaultModel\x124\n" +
@@ -7526,7 +7551,8 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x12automation_enabled\x18\" \x01(\bH\x04R\x11automationEnabled\x88\x01\x01\x12A\n" +
 	"\x1aautomation_webhook_enabled\x18# \x01(\bH\x05R\x18automationWebhookEnabled\x88\x01\x01\x12H\n" +
 	"\x1eautomation_webhook_listen_addr\x18$ \x01(\tH\x06R\x1bautomationWebhookListenAddr\x88\x01\x01\x12H\n" +
-	"\x1eautomation_max_concurrent_runs\x18% \x01(\rH\aR\x1bautomationMaxConcurrentRuns\x88\x01\x01B\x16\n" +
+	"\x1eautomation_max_concurrent_runs\x18% \x01(\rH\aR\x1bautomationMaxConcurrentRuns\x88\x01\x01\x12\x16\n" +
+	"\x06locale\x18& \x01(\tR\x06localeB\x16\n" +
 	"\x14_browser_use_enabledB\x19\n" +
 	"\x17_enable_full_cdp_accessB\x17\n" +
 	"\x15_computer_use_enabledB\x1e\n" +
@@ -7534,7 +7560,7 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x13_automation_enabledB\x1d\n" +
 	"\x1b_automation_webhook_enabledB!\n" +
 	"\x1f_automation_webhook_listen_addrB!\n" +
-	"\x1f_automation_max_concurrent_runs\"\x86\x11\n" +
+	"\x1f_automation_max_concurrent_runs\"\xae\x11\n" +
 	"\x15UpdateSettingsRequest\x12.\n" +
 	"\x10default_provider\x18\x01 \x01(\tH\x00R\x0fdefaultProvider\x88\x01\x01\x12(\n" +
 	"\rdefault_model\x18\x02 \x01(\tH\x01R\fdefaultModel\x88\x01\x01\x129\n" +
@@ -7564,7 +7590,8 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x12automation_enabled\x18\x17 \x01(\bH\x13R\x11automationEnabled\x88\x01\x01\x12A\n" +
 	"\x1aautomation_webhook_enabled\x18\x18 \x01(\bH\x14R\x18automationWebhookEnabled\x88\x01\x01\x12H\n" +
 	"\x1eautomation_webhook_listen_addr\x18\x19 \x01(\tH\x15R\x1bautomationWebhookListenAddr\x88\x01\x01\x12H\n" +
-	"\x1eautomation_max_concurrent_runs\x18\x1a \x01(\rH\x16R\x1bautomationMaxConcurrentRuns\x88\x01\x01B\x13\n" +
+	"\x1eautomation_max_concurrent_runs\x18\x1a \x01(\rH\x16R\x1bautomationMaxConcurrentRuns\x88\x01\x01\x12\x1b\n" +
+	"\x06locale\x18\x1b \x01(\tH\x17R\x06locale\x88\x01\x01B\x13\n" +
 	"\x11_default_providerB\x10\n" +
 	"\x0e_default_modelB\x19\n" +
 	"\x17_default_thinking_levelB\x15\n" +
@@ -7587,7 +7614,8 @@ const file_verdor_core_v1_config_proto_rawDesc = "" +
 	"\x13_automation_enabledB\x1d\n" +
 	"\x1b_automation_webhook_enabledB!\n" +
 	"\x1f_automation_webhook_listen_addrB!\n" +
-	"\x1f_automation_max_concurrent_runs\"\xbb\x01\n" +
+	"\x1f_automation_max_concurrent_runsB\t\n" +
+	"\a_locale\"\xbb\x01\n" +
 	"\x16UpdateSettingsResponse\x12B\n" +
 	"\asummary\x18\x01 \x01(\v2(.verdor.core.v1.GetConfigSummaryResponseR\asummary\x12\x18\n" +
 	"\aapplied\x18\x02 \x01(\bR\aapplied\x12\x1a\n" +

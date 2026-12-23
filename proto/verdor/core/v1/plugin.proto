@@ -206,6 +206,8 @@ message PreviewLinkResponse {
   string plugin_id = 3;
   LinkCard card = 4;
   string failure_reason = 5;
+  string error_reason = 6;
+  map<string, string> error_metadata = 7;
 }
 
 // -----------------------------------------------------------------------------
@@ -441,6 +443,8 @@ message InvokePluginActionResponse {
   bool open_sheet = 7;
   bool close_sheet = 8;
   string focus_item_id = 9;
+  string error_reason = 10;
+  map<string, string> error_metadata = 11;
 }
 
 // -----------------------------------------------------------------------------
@@ -994,6 +998,8 @@ message InvokePluginSlashCommandResponse {
   string output_markdown = 2;
   string compose_quote = 3;
   string error_message = 4;
+  string error_reason = 5;
+  map<string, string> error_metadata = 6;
 }
 
 message PluginMentionCandidateItem {

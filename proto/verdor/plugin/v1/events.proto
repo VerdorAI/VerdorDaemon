@@ -84,6 +84,7 @@ message PluginSlashCommand {
 message ListSlashCommandsRequest {
   string session_id = 1;
   string project_id = 2;
+  string locale = 3;
 }
 
 message ListSlashCommandsResponse {
@@ -96,6 +97,7 @@ message InvokeSlashCommandRequest {
   string arguments = 2;
   string session_id = 3;
   string project_id = 4;
+  string locale = 5;
 }
 
 message InvokeSlashCommandResponse {
@@ -119,6 +121,7 @@ message CompletePluginMentionRequest {
   string session_id = 2;
   string project_id = 3;
   uint32 limit = 4;
+  string locale = 5;
 }
 
 message CompletePluginMentionResponse {
@@ -131,6 +134,7 @@ message ResolvePluginMentionRequest {
   string insert_token = 2;
   string session_id = 3;
   string project_id = 4;
+  string locale = 5;
 }
 
 message ResolvePluginMentionResponse {

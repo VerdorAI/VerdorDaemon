@@ -263,6 +263,8 @@ message BootstrapStepEvent {
   string detail = 4;
   uint64 duration_ms = 5;
   string error_message = 6;
+  string error_reason = 7;
+  map<string, string> error_metadata = 8;
 }
 
 message BootstrapAuthRequiredEvent {
@@ -688,6 +690,8 @@ message TurnSettledEvent {
   UsageMetrics turn_usage = 3;
   uint32 undo_count = 4;
   ContextWindowMetrics context_window = 5;
+  string error_reason = 6;
+  map<string, string> error_metadata = 7;
 }
 
 message SlashCommandOutputEvent {
@@ -701,6 +705,7 @@ message SystemNoticeEvent {
   string level = 1;
   string code = 2;
   string message = 3;
+  map<string, string> params = 4;
 }
 
 message ConfigOptionsUpdatedEvent {
@@ -760,6 +765,8 @@ message CompactionUpdatedEvent {
   string status = 2;
   string summary = 3;
   string error_message = 4;
+  string error_reason = 5;
+  map<string, string> error_metadata = 6;
 }
 
 message AvailableCommandsUpdatedEvent {

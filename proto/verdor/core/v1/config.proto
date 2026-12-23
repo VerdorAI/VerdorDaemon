@@ -128,6 +128,7 @@ message BambooCapabilitiesConfig {
   string model_id = 3;
   string thinking_level = 4;
   map<string, bool> features = 5;
+  string output_locale = 6;
 }
 
 message HarnessConfigSummary {
@@ -208,6 +209,7 @@ message GetConfigSummaryResponse {
   optional bool automation_webhook_enabled = 35;
   optional string automation_webhook_listen_addr = 36;
   optional uint32 automation_max_concurrent_runs = 37;
+  string locale = 38;
 }
 
 message UpdateSettingsRequest {
@@ -237,6 +239,7 @@ message UpdateSettingsRequest {
   optional bool automation_webhook_enabled = 24;
   optional string automation_webhook_listen_addr = 25;
   optional uint32 automation_max_concurrent_runs = 26;
+  optional string locale = 27;
 }
 
 message UpdateSettingsResponse {

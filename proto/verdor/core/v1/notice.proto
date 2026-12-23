@@ -156,6 +156,8 @@ message DaemonStatusNotice {
   string daemon_epoch = 1;
   string level = 2;
   string message = 3;
+  string error_reason = 4;
+  map<string, string> error_metadata = 5;
 }
 
 message PluginStateChangedNotice {

@@ -136,6 +136,7 @@ message CallToolRequest {
   string input_json = 2;
   string session_id = 3;
   string workspace_root = 4;
+  string locale = 5;
 }
 
 message CallToolResponse {
@@ -194,6 +195,7 @@ message GetViewRequest {
   string session_id = 6;
   string cursor = 7;
   uint32 page_size = 8;
+  string locale = 9;
 }
 
 message GetViewResponse {
@@ -212,6 +214,7 @@ message InvokeActionRequest {
   string workspace_root = 6;
   string cursor = 7;
   uint32 page_size = 8;
+  string locale = 9;
 }
 
 message InvokeActionResponse {
@@ -234,6 +237,7 @@ message RenderTuiRequest {
   string state_json = 5;
   uint64 last_frame_rev = 6;
   string workspace_root = 7;
+  string locale = 8;
 }
 
 message TuiDirtyRow {
@@ -302,6 +306,7 @@ message BoardStatusItem {
 
 message GetBoardStatusRequest {
   string workspace_root = 1;
+  string locale = 2;
 }
 
 message GetBoardStatusResponse {
