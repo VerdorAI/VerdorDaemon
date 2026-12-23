@@ -3,7 +3,8 @@
 // 1. 向Pi内置MCP客户端注册verdor-core聚合网关；
 // 2. 在tool_call生命周期执行plan/default/accept-edits/yolo四档权限门控与入参原地改写；
 // 3. 提供/verdor-set-mode内部扩展指令实现零重启权限热切换；
-// 4. 在session_start向VerdorDaemon发射verdor-bridge-ready确定性握手信号。
+// 4. 在session_start向VerdorDaemon发射verdor-bridge-ready确定性握手信号；
+// 5. 预留verdor-bg-task轻量透传状态槽，供第三方Pi扩展按统一JSON上报后台/定时任务状态（design/0081）。
 
 const APPROVAL_PREFIX = "__VERDOR_APPROVAL_V1__:";
 const VALID_MODES = new Set(["plan", "default", "accept-edits", "yolo"]);
@@ -136,6 +137,8 @@ export default function verdorBridge(pi) {
     }
   }
 
+  let latestUIContext = null;
+
   function emitBridgeState(ctx, activeToolCount) {
     if (!ctx || !ctx.ui || typeof ctx.ui.setStatus !== "function") {
       return;
@@ -149,8 +152,38 @@ export default function verdorBridge(pi) {
     );
   }
 
+  // 预留轻量后台/定时任务状态槽透传辅助（design/0081）：
+  // 第三方 Pi 扩展可通过 pi.events.emit("verdor:bg-task", payload) 或直接调用
+  // ctx.ui.setStatus("verdor-bg-task", JSON.stringify({ id, title, command, status, category, output, schedule }))
+  // 向 VerdorDaemon 上报异步后台或定时任务摘要。
+  function emitBackgroundTaskStatus(ctx, payload) {
+    const uiCtx = ctx || latestUIContext;
+    if (!uiCtx || !uiCtx.ui || typeof uiCtx.ui.setStatus !== "function") {
+      return;
+    }
+    if (!payload || typeof payload !== "object") {
+      return;
+    }
+    try {
+      uiCtx.ui.setStatus("verdor-bg-task", JSON.stringify(payload));
+    } catch {
+      // 忽略序列化异常，绝不中断原有扩展桥接流程
+    }
+  }
+
+  if (pi && pi.events && typeof pi.events.on === "function") {
+    try {
+      pi.events.on("verdor:bg-task", (payload) => {
+        emitBackgroundTaskStatus(latestUIContext, payload);
+      });
+    } catch {
+      // 宿主未启用事件总线时静默跳过
+    }
+  }
+
   // 2. 会话启动就绪握手。
   pi.on("session_start", async (_event, ctx) => {
+    latestUIContext = ctx || latestUIContext;
     if (currentMode === "plan") {
       applyModeTools();
     }

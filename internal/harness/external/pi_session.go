@@ -1,21 +1,25 @@
 package external
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
@@ -124,6 +128,10 @@ type piSession struct {
 	queuedFollowUp          []string                     // 最近一次 queue_update 返回的待投递 followUp 列表
 	pendingSteers           []piPendingSteer             // 已发往 Pi 且尚未收到小轮边界 user 消息消费确认的插入记录（BUG 0147）
 	cachedCommands          []*corev1.SlashCommandInfo   // 最近一次 get_commands 拉取并过滤后的命令缓存
+	bgPromoteAfter          time.Duration                // 普通同步命令晋升阈值（解析自 bgtrack_promote_after_ms）
+	bgClock                 bgtrack.Clock                // 可选时钟注入（仅单测使用；生产为 nil 回退 RealClock）
+	bgTracker               *bgtrack.Tracker             // 外部长耗时终端与扩展后台任务追踪状态机（按需懒初始化，Close 时释放）
+	bgAdapter               *bgtrack.PiAdapter           // Pi 工具与 verdor-bg-task 状态槽适配器
 
 	exitMu      sync.Mutex    // 保护 exitErr 写入与读取的互斥锁
 	exitErr     error         // mp.Wait() 返回的子进程退出状态错误
@@ -592,7 +600,11 @@ func (s *piSession) Close(ctx context.Context) error {
 		s.closing = true
 		promptFile = s.appendSystemPromptFile
 		s.appendSystemPromptFile = ""
+		tracker := s.bgTracker
 		s.stateMu.Unlock()
+		if tracker != nil {
+			tracker.Close()
+		}
 		s.signalBridgeReady()
 
 		// 关闭 stdin 触发 Pi 的有序关机逻辑。
@@ -681,4 +693,113 @@ func (s *piSession) resetTurnStreamStateLocked() {
 	if s.toolArgTracker != nil {
 		s.toolArgTracker.Reset()
 	}
+}
+
+func (s *piSession) ensureBgAdapter() *bgtrack.PiAdapter {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.closing {
+		return nil
+	}
+	if s.bgAdapter != nil {
+		return s.bgAdapter
+	}
+	if s.bgTracker == nil {
+		sessionID, workspaceRoot, allowedRoots := s.collectPiBgTrackContextLocked()
+		s.bgTracker = bgtrack.NewTracker(bgtrack.TrackerOptions{
+			SessionID:       sessionID,
+			WorkspaceRoot:   workspaceRoot,
+			SourceEngine:    "pi",
+			PromoteAfter:    s.bgPromoteAfter,
+			Clock:           s.bgClock,
+			AllowedLogRoots: allowedRoots,
+			OnTaskUpdated:   s.emitBackgroundTaskUpdated,
+			OnLogChunk:      s.emitBackgroundTaskLogChunk,
+			OnTimelineEvent: s.emitBackgroundTaskEvent,
+		})
+	}
+	s.bgAdapter = bgtrack.NewPiAdapter(s.bgTracker)
+	return s.bgAdapter
+}
+
+func (s *piSession) collectPiBgTrackContextLocked() (sessionID, workspaceRoot string, allowedRoots []string) {
+	seen := make(map[string]struct{})
+	addRoot := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" || !filepath.IsAbs(p) {
+			return
+		}
+		clean := filepath.Clean(p)
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		allowedRoots = append(allowedRoots, clean)
+	}
+
+	addRoot(os.TempDir())
+	if s.proc != nil {
+		sessionID = strings.TrimSpace(s.proc.Record.SessionID)
+		if s.proc.Cmd != nil {
+			workspaceRoot = strings.TrimSpace(s.proc.Cmd.Dir)
+			addRoot(workspaceRoot)
+			for _, kv := range s.proc.Cmd.Env {
+				key, val, ok := strings.Cut(kv, "=")
+				if !ok {
+					continue
+				}
+				switch key {
+				case "VERDOR_SANDBOX_ALLOWED_PATHS":
+					for _, seg := range filepath.SplitList(val) {
+						addRoot(seg)
+					}
+				case "PI_CODING_AGENT_DIR":
+					addRoot(val)
+				}
+			}
+		}
+	}
+	return sessionID, workspaceRoot, allowedRoots
+}
+
+func (s *piSession) emitBackgroundTaskUpdated(task *corev1.BackgroundTaskSummary) {
+	if task == nil {
+		return
+	}
+	cloned, ok := proto.Clone(task).(*corev1.BackgroundTaskSummary)
+	if !ok || cloned == nil {
+		return
+	}
+	s.emit(contracts.CanonicalEvent{
+		Kind:           contracts.CanonicalEventBackgroundTaskUpdated,
+		BackgroundTask: cloned,
+	})
+}
+
+func (s *piSession) emitBackgroundTaskLogChunk(taskID string, chunk []byte) {
+	trimmedID := strings.TrimSpace(taskID)
+	if trimmedID == "" || len(chunk) == 0 {
+		return
+	}
+	s.emit(contracts.CanonicalEvent{
+		Kind:                   contracts.CanonicalEventBackgroundTaskLogChunk,
+		BackgroundTaskID:       trimmedID,
+		BackgroundTaskLogChunk: bytes.Clone(chunk),
+	})
+}
+
+func (s *piSession) emitBackgroundTaskEvent(taskID string, ev *corev1.TaskTimelineEvent) {
+	trimmedID := strings.TrimSpace(taskID)
+	if trimmedID == "" || ev == nil {
+		return
+	}
+	cloned, ok := proto.Clone(ev).(*corev1.TaskTimelineEvent)
+	if !ok || cloned == nil {
+		return
+	}
+	s.emit(contracts.CanonicalEvent{
+		Kind:                contracts.CanonicalEventBackgroundTaskEvent,
+		BackgroundTaskID:    trimmedID,
+		BackgroundTaskEvent: cloned,
+	})
 }

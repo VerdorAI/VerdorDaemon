@@ -1,12 +1,14 @@
 package harness
 
 import (
+	"bytes"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
@@ -219,6 +221,54 @@ func (e *EventEmitter) EmitSettled(status corev1.TurnStatus, errMsg string) {
 	}, false)
 }
 
+// EmitBackgroundTaskUpdated 发射外部后台任务或定时调度摘要更新事件（design/0081）。
+// 当接收器或 task 为 nil 时静默忽略；发射前对 task 执行深拷贝，避免调用方后续复写产生数据竞争。
+func (e *EventEmitter) EmitBackgroundTaskUpdated(task *corev1.BackgroundTaskSummary) {
+	if e == nil || task == nil {
+		return
+	}
+	cloned, ok := proto.Clone(task).(*corev1.BackgroundTaskSummary)
+	if !ok || cloned == nil {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:           contracts.CanonicalEventBackgroundTaskUpdated,
+		BackgroundTask: cloned,
+	}, false)
+}
+
+// EmitBackgroundTaskLogChunk 发射外部后台任务的只读日志增量字节分片事件（design/0081）。
+// 当接收器为 nil、taskID 为空白或 chunk 为空切片时静默忽略；发射前深拷贝 chunk 防止调用方复写底层数组。
+func (e *EventEmitter) EmitBackgroundTaskLogChunk(taskID string, chunk []byte) {
+	trimmedID := strings.TrimSpace(taskID)
+	if e == nil || trimmedID == "" || len(chunk) == 0 {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:                   contracts.CanonicalEventBackgroundTaskLogChunk,
+		BackgroundTaskID:       trimmedID,
+		BackgroundTaskLogChunk: bytes.Clone(chunk),
+	}, false)
+}
+
+// EmitBackgroundTaskEvent 发射外部后台或定时任务的结构化时间线事件（design/0081）。
+// 当接收器为 nil、taskID 为空白或 ev 为 nil 时静默忽略；发射前对 ev 执行深拷贝。
+func (e *EventEmitter) EmitBackgroundTaskEvent(taskID string, ev *corev1.TaskTimelineEvent) {
+	trimmedID := strings.TrimSpace(taskID)
+	if e == nil || trimmedID == "" || ev == nil {
+		return
+	}
+	cloned, ok := proto.Clone(ev).(*corev1.TaskTimelineEvent)
+	if !ok || cloned == nil {
+		return
+	}
+	e.emitScoped("", contracts.CanonicalEvent{
+		Kind:                contracts.CanonicalEventBackgroundTaskEvent,
+		BackgroundTaskID:    trimmedID,
+		BackgroundTaskEvent: cloned,
+	}, false)
+}
+
 // WithScope 返回绑定至指定逻辑流作用域键（scopeKey）的轻量视图 [ScopedEmitter]。
 //
 // 该视图拥有独立于主对话流（""）的流式文本防重槽位，并在每次发射前依次调用可选修饰钩子 decorate，
@@ -295,8 +345,8 @@ func (e *EventEmitter) ClosedChan() <-chan struct{} {
 
 // ScopedEmitter 是绑定了特定逻辑流作用域与事件修饰钩子的 [EventEmitter] 轻量值视图。
 type ScopedEmitter struct {
-	emitter  *EventEmitter                    // 底层共享事件发射器
-	scopeKey string                           // 当前作用域专属防重键
+	emitter  *EventEmitter                     // 底层共享事件发射器
+	scopeKey string                            // 当前作用域专属防重键
 	decorate []func(*contracts.CanonicalEvent) // 发射前按序执行的事件修饰钩子
 }
 
@@ -397,6 +447,60 @@ func (s ScopedEmitter) EmitToolEnd(toolCallID, toolName, output string, isError 
 	}
 	s.applyDecorators(&ev)
 	s.emitter.emitScoped(s.scopeKey, ev, false)
+}
+
+// EmitBackgroundTaskUpdated 在当前作用域发射外部后台任务或定时调度摘要更新事件（design/0081）。
+// 当底层发射器或 task 为 nil 时静默忽略；发射前深拷贝 task 避免调用方复写。
+func (s ScopedEmitter) EmitBackgroundTaskUpdated(task *corev1.BackgroundTaskSummary) {
+	if s.emitter == nil || task == nil {
+		return
+	}
+	cloned, ok := proto.Clone(task).(*corev1.BackgroundTaskSummary)
+	if !ok || cloned == nil {
+		return
+	}
+	ev := contracts.CanonicalEvent{
+		Kind:           contracts.CanonicalEventBackgroundTaskUpdated,
+		BackgroundTask: cloned,
+	}
+	s.applyDecorators(&ev)
+	s.emitter.emitScoped(s.scopeKey, ev, false)
+}
+
+// EmitBackgroundTaskLogChunk 在当前作用域发射外部后台任务只读日志增量分片事件（design/0081）。
+// 当底层发射器为 nil、taskID 为空白或 chunk 为空时静默忽略；发射前深拷贝 chunk 防止复写底层数组。
+func (s ScopedEmitter) EmitBackgroundTaskLogChunk(taskID string, chunk []byte) {
+	trimmedID := strings.TrimSpace(taskID)
+	if s.emitter == nil || trimmedID == "" || len(chunk) == 0 {
+		return
+	}
+	ev := contracts.CanonicalEvent{
+		Kind:                   contracts.CanonicalEventBackgroundTaskLogChunk,
+		BackgroundTaskID:       trimmedID,
+		BackgroundTaskLogChunk: bytes.Clone(chunk),
+	}
+	s.applyDecorators(&ev)
+	s.emitter.emitScoped(s.scopeKey, ev, false)
+}
+
+// EmitBackgroundTaskEvent 在当前作用域发射外部后台或定时任务结构化时间线事件（design/0081）。
+// 当底层发射器为 nil、taskID 为空白或 ev 为 nil 时静默忽略；发射前深拷贝 ev。
+func (s ScopedEmitter) EmitBackgroundTaskEvent(taskID string, ev *corev1.TaskTimelineEvent) {
+	trimmedID := strings.TrimSpace(taskID)
+	if s.emitter == nil || trimmedID == "" || ev == nil {
+		return
+	}
+	cloned, ok := proto.Clone(ev).(*corev1.TaskTimelineEvent)
+	if !ok || cloned == nil {
+		return
+	}
+	canonical := contracts.CanonicalEvent{
+		Kind:                contracts.CanonicalEventBackgroundTaskEvent,
+		BackgroundTaskID:    trimmedID,
+		BackgroundTaskEvent: cloned,
+	}
+	s.applyDecorators(&canonical)
+	s.emitter.emitScoped(s.scopeKey, canonical, false)
 }
 
 // ==============================

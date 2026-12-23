@@ -56,6 +56,8 @@ func (s *piSession) handleStdoutLine(raw []byte) {
 	case "tool_execution_end":
 		s.handleToolExecutionEnd(env)
 	case "bash_execution_update":
+		// 注意：bash_execution_update 对应用户交互式 !cmd 流且使用独立 env.ID 键空间，
+		// 严禁混入以 ToolCallID 归并智能体 bash/powershell 工具的 PiAdapter（design/0081 & research/0045）。
 		if env.Delta != "" {
 			s.emit(contracts.CanonicalEvent{
 				Kind:        contracts.CanonicalEventToolCallDelta,

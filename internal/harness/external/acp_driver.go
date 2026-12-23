@@ -199,6 +199,7 @@ func prepareACPLaunchPlan(
 	agent := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
 
 	poolCfg := resolveHarnessPoolConfig(ctx, deps)
+	enableTerminalHost := shouldEnableACPTerminalHost(opts, cfg, deps)
 	forceDedicated := !poolCfg.ACPMultiplexingEnabled ||
 		hasProcessPerSessionFlag(args, cfg, opts.HarnessOptions) ||
 		hasCLIAddDirFlag(args)
@@ -226,22 +227,25 @@ func prepareACPLaunchPlan(
 		AutoApprovePermissions: autoApprove,
 		RestartOnModeSwitch:    true,
 		EnableElicitation:      poolCfg.EnableACPElicitation,
+		EnableTerminalHost:     enableTerminalHost,
+		PromoteAfter:           resolveBGTrackPromoteAfter(opts, cfg),
 	}
 
 	pooledCfg := baseCfg
 	pooledCfg.Args = stripSessionSpecificArgs(args)
 
 	key := buildACPBucketKey(acpBucketKeyInput{
-		Kind:              corev1.HarnessKind_HARNESS_KIND_ACP,
-		BinaryPath:        binPath,
-		IsolationMode:     isoMode,
-		ProfileDir:        "",
-		AutoApprove:       autoApprove,
-		Sandbox:           sandbox,
-		Agent:             agent,
-		EnableElicitation: poolCfg.EnableACPElicitation,
-		Args:              pooledCfg.Args,
-		Env:               env,
+		Kind:               corev1.HarnessKind_HARNESS_KIND_ACP,
+		BinaryPath:         binPath,
+		IsolationMode:      isoMode,
+		ProfileDir:         "",
+		AutoApprove:        autoApprove,
+		Sandbox:            sandbox,
+		Agent:              agent,
+		EnableElicitation:  poolCfg.EnableACPElicitation,
+		EnableTerminalHost: enableTerminalHost,
+		Args:               pooledCfg.Args,
+		Env:                env,
 	})
 
 	return &acpDriverLaunchPlan{

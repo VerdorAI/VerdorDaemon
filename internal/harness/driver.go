@@ -15,9 +15,10 @@ import (
 
 // DriverDeps 向所有执行引擎驱动注入共享的宿主机运行时基础设施。
 type DriverDeps struct {
-	Config       contracts.ConfigManager       // 全局配置管理器；为 nil 时驱动与注册表按默认空配置处理
-	Supervisor   *supervisor.ProcessSupervisor // 受管子进程监管器，负责进程组隔离与清理；为 nil 时由具体外部驱动按需回退至纯内存监管器
-	AuthTerminal contracts.AuthTerminalRunner  // 可选交互认证终端运行器（由 internal/background 实现、经 contracts 反转注入）
+	Config          contracts.ConfigManager         // 全局配置管理器；为 nil 时驱动与注册表按默认空配置处理
+	Supervisor      *supervisor.ProcessSupervisor   // 受管子进程监管器，负责进程组隔离与清理；为 nil 时由具体外部驱动按需回退至纯内存监管器
+	AuthTerminal    contracts.AuthTerminalRunner    // 可选交互认证终端运行器（由 internal/background 实现、经 contracts 反转注入）
+	ManagedTerminal contracts.ManagedTerminalRunner // 可选 ACP 客户端只读终端代管器（由 internal/background 实现、经 contracts 反转注入）
 }
 
 // ProviderIDDriver 为具备独立逻辑助手标识（design/0046）的 [Driver] 提供可选扩展接口。

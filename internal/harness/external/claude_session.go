@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
@@ -49,6 +51,8 @@ type claudeSession struct {
 	supervisor *supervisor.ProcessSupervisor
 	launchCfg  claudeLaunchConfig
 	emitter    *harness.EventEmitter
+	bgTracker  *bgtrack.Tracker
+	bgAdapter  *bgtrack.ClaudeAdapter
 
 	writeMu sync.Mutex
 
@@ -110,6 +114,21 @@ func newClaudeSession(sup *supervisor.ProcessSupervisor, cfg claudeLaunchConfig)
 	if s.externalSessionID != "" {
 		s.emitter.SetExternalSessionID(s.externalSessionID)
 	}
+	wsRoot := strings.TrimSpace(cfg.WorkspaceRoot)
+	if wsRoot == "" {
+		wsRoot = strings.TrimSpace(cfg.EffectiveCWD)
+	}
+	s.bgTracker = bgtrack.NewTracker(bgtrack.TrackerOptions{
+		SessionID:       cfg.SessionID,
+		WorkspaceRoot:   wsRoot,
+		SourceEngine:    "claude-code",
+		PromoteAfter:    bgtrack.ParsePromoteAfter(cfg.Opts),
+		AllowedLogRoots: buildClaudeAllowedLogRoots(cfg),
+		OnTaskUpdated:   s.emitter.EmitBackgroundTaskUpdated,
+		OnLogChunk:      s.emitter.EmitBackgroundTaskLogChunk,
+		OnTimelineEvent: s.emitter.EmitBackgroundTaskEvent,
+	})
+	s.bgAdapter = bgtrack.NewClaudeAdapter(s.bgTracker)
 	s.rollbackStrat = &claudeRollbackStrategy{sess: s}
 	return s
 }
@@ -562,6 +581,9 @@ func (s *claudeSession) Close(ctx context.Context) error {
 		s.stateMu.Unlock()
 		if promptFile != "" {
 			_ = os.Remove(promptFile)
+		}
+		if s.bgTracker != nil {
+			s.bgTracker.Close()
 		}
 		s.emitter.Close()
 	})
@@ -1058,6 +1080,17 @@ func (s *claudeSession) handleSystemFrame(frame claudeInboundFrame) {
 				Compacted: true,
 			},
 		})
+		return
+	}
+	if s.bgAdapter != nil {
+		switch frame.Subtype {
+		case "task_started":
+			s.bgAdapter.OnSystemTaskStarted(frame.TaskID, frame.ToolUseID, frame.TaskType, frame.Description, frame.OutputFile)
+		case "task_progress":
+			s.bgAdapter.OnSystemTaskProgress(frame.TaskID, frame.Description, frame.Summary, frame.OutputFile)
+		case "task_notification":
+			s.bgAdapter.OnSystemTaskNotification(frame.TaskID, frame.TaskType, frame.Status, frame.Summary, frame.OutputFile, frame.ExitCode)
+		}
 	}
 }
 
@@ -1171,6 +1204,14 @@ func (s *claudeSession) handleAssistantFrame(frame claudeInboundFrame) {
 			s.stateMu.Unlock()
 			emit.EmitToolStart(block.ID, block.Name, inJSON)
 
+			if s.bgAdapter != nil {
+				subID := ""
+				if parentTU != "" {
+					subID = "claude-task:" + parentTU
+				}
+				s.bgAdapter.OnToolUseWithSubagent(block.ID, block.Name, block.Input, subID)
+			}
+
 			if parentTU == "" && isClaudeSubagentSpawnerTool(block.Name) {
 				subID := "claude-task:" + block.ID
 				s.emitter.Emit(contracts.CanonicalEvent{
@@ -1217,6 +1258,10 @@ func (s *claudeSession) handleUserFrame(frame claudeInboundFrame) {
 		}
 		outStr := extractClaudeToolResultText(block.Content)
 		emit.EmitToolEnd(block.ToolUseID, toolName, outStr, block.IsError, durMs)
+
+		if s.bgAdapter != nil {
+			s.bgAdapter.OnToolResult(block.ToolUseID, toolName, outStr, block.IsError, frame.ToolUseResult)
+		}
 
 		if parentTU == "" && isClaudeSubagentSpawnerTool(toolName) {
 			idleReason := "end_turn"
@@ -1558,4 +1603,42 @@ func extractClaudeSessionEntryMetadata(line []byte) (uuidVal, role, text string,
 	isUser = strings.EqualFold(role, "user") || strings.EqualFold(rec.Type, "user")
 	text = extractClaudeToolResultText(rec.Message.Content)
 	return uuidVal, role, text, isUser
+}
+
+func buildClaudeAllowedLogRoots(cfg claudeLaunchConfig) []string {
+	seen := make(map[string]struct{})
+	var roots []string
+	addRoot := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" || !filepath.IsAbs(p) {
+			return
+		}
+		clean := filepath.Clean(p)
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		roots = append(roots, clean)
+	}
+
+	addRoot(cfg.WorkspaceRoot)
+	addRoot(cfg.EffectiveCWD)
+	for _, d := range cfg.AddDirs {
+		addRoot(d)
+	}
+	if cfg.Account != nil {
+		addRoot(cfg.Account.IsolatedDir)
+	}
+	if cfg.IsoProfile != nil {
+		addRoot(cfg.IsoProfile.ProfileDir)
+		addRoot(cfg.IsoProfile.ClaudeConfigDir)
+	}
+	homeDir := strings.TrimSpace(cfg.HomeDir)
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
+	if homeDir != "" {
+		addRoot(filepath.Join(homeDir, ".claude"))
+	}
+	return roots
 }

@@ -48,6 +48,10 @@ func (s *piSession) handleToolExecutionStart(env piEventEnvelope) {
 		InputJSON:       inputJSON,
 		RecognitionTier: recTier,
 	})
+
+	if adapter := s.ensureBgAdapter(); adapter != nil {
+		adapter.OnToolExecutionStart(env.ToolCallID, env.ToolName, env.Args)
+	}
 }
 
 func (s *piSession) handleToolExecutionUpdate(env piEventEnvelope) {
@@ -81,6 +85,14 @@ func (s *piSession) handleToolExecutionUpdate(env piEventEnvelope) {
 		ToolName:    env.ToolName,
 		OutputDelta: delta,
 	})
+
+	if adapter := s.ensureBgAdapter(); adapter != nil {
+		if env.Delta != "" {
+			adapter.OnToolExecutionDelta(env.ToolCallID, env.ToolName, env.Delta)
+		} else {
+			adapter.OnToolExecutionUpdate(env.ToolCallID, env.ToolName, text)
+		}
+	}
 }
 
 func (s *piSession) handleToolExecutionEnd(env piEventEnvelope) {
@@ -109,6 +121,10 @@ func (s *piSession) handleToolExecutionEnd(env piEventEnvelope) {
 		IsError:    env.IsError,
 		DurationMs: durationMs,
 	})
+
+	if adapter := s.ensureBgAdapter(); adapter != nil {
+		adapter.OnToolExecutionEnd(env.ToolCallID, env.ToolName, output, extractPiToolDetails(env.Result), env.IsError)
+	}
 }
 
 func (s *piSession) handleExtensionUIRequest(env piEventEnvelope) {
@@ -257,7 +273,30 @@ func (s *piSession) handleBridgeStatusUpdate(statusKey, statusText string) {
 			default:
 			}
 		}
+
+	case "verdor-bg-task":
+		if adapter := s.ensureBgAdapter(); adapter != nil {
+			adapter.OnExtensionBgTaskStatus(statusText)
+		}
 	}
+}
+
+// extractPiToolDetails 从 Pi tool_execution_end.result 中提取 details 原始 JSON 载荷；
+// 若 result 为扁平对象则原样返回以兼容扩展直接平铺 fullOutputPath / exitCode 的写法（design/0081）。
+func extractPiToolDetails(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '{' {
+		return nil
+	}
+	var env struct {
+		Details json.RawMessage `json:"details"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err == nil {
+		if det := bytes.TrimSpace(env.Details); len(det) >= 2 && det[0] == '{' {
+			return det
+		}
+	}
+	return trimmed
 }
 
 func (s *piSession) handleBridgeApprovalRequest(reqID string, env piEventEnvelope) bool {

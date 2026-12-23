@@ -14,6 +14,7 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/config"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -51,6 +52,8 @@ type codexSessionConfig struct {
 	CurrentMode     string
 	SkillIsolation  bool
 	MCPOverride     bool
+	PromoteAfter    time.Duration
+	BGClock         bgtrack.Clock
 }
 
 type codexPendingServerReq struct {
@@ -76,6 +79,8 @@ type codexSession struct {
 	skillIsolation  bool
 	mcpOverride     bool
 	emitter         *harness.EventEmitter
+	bgTracker       *bgtrack.Tracker
+	bgAdapter       *bgtrack.CodexAdapter
 
 	stateMu             sync.Mutex
 	closed              bool
@@ -128,6 +133,17 @@ func newCodexSession(cfg codexSessionConfig) *codexSession {
 	}
 	s.configOptions = buildCodexConfigOptionsWithNative(s.models, s.nativeConfig, s.currentModel, s.currentEffort, s.currentMode)
 	s.emitter.SetExternalSessionID(s.threadID)
+	s.bgTracker = bgtrack.NewTracker(bgtrack.TrackerOptions{
+		SessionID:       cfg.SessionID,
+		WorkspaceRoot:   cfg.EffectiveCWD,
+		SourceEngine:    "codex",
+		PromoteAfter:    cfg.PromoteAfter,
+		Clock:           cfg.BGClock,
+		OnTaskUpdated:   s.emitter.EmitBackgroundTaskUpdated,
+		OnLogChunk:      s.emitter.EmitBackgroundTaskLogChunk,
+		OnTimelineEvent: s.emitter.EmitBackgroundTaskEvent,
+	})
+	s.bgAdapter = bgtrack.NewCodexAdapter(s.bgTracker)
 	s.rollbackStrat = &codexRollbackStrategy{sess: s}
 	return s
 }
@@ -599,6 +615,9 @@ func (s *codexSession) Close(_ context.Context) error {
 		if s.conn != nil && tid != "" {
 			s.conn.detachThread(tid, s)
 		}
+		if s.bgTracker != nil {
+			s.bgTracker.Close()
+		}
 		s.emitter.Close()
 	})
 	return nil
@@ -804,6 +823,15 @@ func (s *codexSession) handleServerNotification(method string, rawParams json.Ra
 				toolName = "bash"
 			}
 			s.emitter.EmitToolDelta(p.ItemID, toolName, p.Delta, false)
+			if s.bgAdapter != nil {
+				s.bgAdapter.OnCommandOutputDelta(p.ItemID, p.ProcessID, p.Delta)
+			}
+		}
+
+	case "item/commandExecution/terminalInteraction":
+		var p codexTerminalInteractionParams
+		if json.Unmarshal(rawParams, &p) == nil && s.bgAdapter != nil {
+			s.bgAdapter.OnTerminalInteraction(p.ItemID, p.ProcessID, p.Stdin)
 		}
 
 	case "item/started":
@@ -855,6 +883,17 @@ func (s *codexSession) handleItemStarted(item codexItemEntry) {
 	case "commandExecution":
 		inBytes, _ := json.Marshal(map[string]any{"command": item.Command, "cwd": item.CWD})
 		s.recordToolStart(item.ID, "bash", string(inBytes))
+		if s.bgAdapter != nil {
+			s.bgAdapter.OnCommandStarted(item.ID, item.ProcessID, item.Source, item.Command, item.CWD)
+		}
+	case "sleep":
+		if s.bgAdapter != nil {
+			var durMs int64
+			if item.DurationMs != nil {
+				durMs = *item.DurationMs
+			}
+			s.bgAdapter.OnSleepStarted(item.ID, durMs)
+		}
 	case "fileChange":
 		inBytes, _ := json.Marshal(map[string]any{"changes": item.Changes})
 		s.recordToolStart(item.ID, "file_change", string(inBytes))
@@ -919,6 +958,18 @@ func (s *codexSession) handleItemCompleted(item codexItemEntry) {
 	case "commandExecution":
 		isErr := item.Status == "failed" || (item.ExitCode != nil && *item.ExitCode != 0)
 		s.recordToolEnd(item.ID, "bash", item.AggregatedOut, isErr, item.DurationMs)
+		if s.bgAdapter != nil {
+			var exitCode *int32
+			if item.ExitCode != nil {
+				ec := int32(*item.ExitCode)
+				exitCode = &ec
+			}
+			s.bgAdapter.OnCommandCompleted(item.ID, item.ProcessID, item.Source, item.Status, exitCode, item.AggregatedOut)
+		}
+	case "sleep":
+		if s.bgAdapter != nil {
+			s.bgAdapter.OnSleepCompleted(item.ID, item.Status)
+		}
 	case "fileChange":
 		isErr := item.Status == "failed" || item.Status == "declined"
 		outBytes, _ := json.Marshal(item.Changes)

@@ -79,6 +79,17 @@ type claudeInboundFrame struct {
 	IsReplay        bool                       `json:"isReplay,omitempty"`
 	Model           string                     `json:"model,omitempty"`
 	PermissionMode  string                     `json:"permissionMode,omitempty"`
+	// system/task_started | task_progress | task_notification 原生后台任务字段（design/0081）
+	TaskID        string          `json:"task_id,omitempty"`
+	ToolUseID     string          `json:"tool_use_id,omitempty"`
+	Description   string          `json:"description,omitempty"`
+	TaskType      string          `json:"task_type,omitempty"`
+	Status        string          `json:"status,omitempty"`
+	OutputFile    string          `json:"output_file,omitempty"`
+	Summary       string          `json:"summary,omitempty"`
+	ExitCode      *int32          `json:"exit_code,omitempty"`
+	// user 帧顶层结构化工具回执（含 CronCreate 8 位 id、CronList 列表与 Bash 后台任务信息，design/0081）
+	ToolUseResult json.RawMessage `json:"tool_use_result,omitempty"`
 	Event           *claudeStreamEventPayload  `json:"event,omitempty"`
 	Message         *claudeMessagePayload      `json:"message,omitempty"`
 	CompactMetadata *claudeCompactMetadata     `json:"compact_metadata,omitempty"`

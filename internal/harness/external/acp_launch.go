@@ -18,7 +18,9 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -53,6 +55,8 @@ type ACPLaunchConfig struct {
 	AutoApprovePermissions bool                     // 是否以 YOLO 全自动免审批策略启动（命中 ACP RequestPermission 时即时自动放行）
 	RestartOnModeSwitch    bool                     // 切入/切出 YOLO 或受限权限模式时是否要求通过安全边界重启同会话生效
 	EnableElicitation      bool                     // 是否在 ACP initialize 握手时向代理声明 Elicitation 结构化征询能力（默认 false）
+	EnableTerminalHost     bool                     // 是否在 ACP initialize 握手时向代理声明客户端终端代管能力（terminal/*）
+	PromoteAfter           time.Duration            // 可选：后台任务 3s 晋升阈值覆写；<=0 采用 bgtrack.DefaultPromoteAfter
 	PurgeProfileJSON       string                   // 可选脱敏隔离环境描述 JSON（如 binary_path/gemini_dir），供异步发件箱安全销毁外部快照
 	ClientName             string                   // ACP initialize 请求声明的客户端名称；为空时默认 `"verdor-daemon"`
 	ClientVersion          string                   // ACP initialize 请求声明的客户端版本；为空时默认 `"0.1.0"`
@@ -137,7 +141,10 @@ func OpenACPSession(
 		cfg.SandboxAllowedPaths,
 	)
 
+	enableTerminalHost := cfg.EnableTerminalHost && deps.ManagedTerminal != nil
+
 	sess := &acpSession{
+		sessionID:              strings.TrimSpace(cfg.SessionID),
 		kind:                   kind,
 		providerID:             contracts.ResolveEffectiveProviderID(cfg.ProviderID, kind),
 		projectID:              strings.TrimSpace(cfg.ProjectID),
@@ -148,6 +155,8 @@ func OpenACPSession(
 		caps:                   defaultACPCapabilities(false),
 		autoApprovePermissions: cfg.AutoApprovePermissions,
 		restartOnModeSwitch:    cfg.RestartOnModeSwitch,
+		managedTerminal:        deps.ManagedTerminal,
+		enableTerminalHost:     enableTerminalHost,
 		proc:                   mp,
 		stdinW:                 stdinW,
 		stdoutR:                stdoutR,
@@ -155,11 +164,14 @@ func OpenACPSession(
 		events:                 make(chan contracts.CanonicalEvent, defaultEventBufSize),
 		toolCalls:              make(map[string]*trackedToolCall),
 		pendingApprovals:       make(map[string]*pendingApproval),
+		managedTerminals:       make(map[string]struct{}),
+		terminalSessionOwners:  make(map[string]string),
 		closedCh:               make(chan struct{}),
 		eventsClosed:           make(chan struct{}),
 		procWaitDone:           make(chan struct{}),
 		watchDone:              make(chan struct{}),
 	}
+	sess.initBGTracker(cfg.PromoteAfter, nil)
 
 	clientHandler := &acpClientHandler{sess: sess}
 	conn := acp.NewClientSideConnection(clientHandler, stdinW, stdoutR)
@@ -178,7 +190,9 @@ func OpenACPSession(
 		return nil, cause
 	}
 
-	initResp, err := initACPConnection(ctx, conn, cfg)
+	initCfg := cfg
+	initCfg.EnableTerminalHost = enableTerminalHost
+	initResp, err := initACPConnection(ctx, conn, initCfg)
 	if err != nil {
 		return cleanupOnErr(fmt.Errorf("acp initialize failed: %w", err))
 	}
@@ -330,6 +344,33 @@ func resolveACPSupervisor(deps harness.DriverDeps) (*supervisor.ProcessSuperviso
 	return sup, nil
 }
 
+// shouldEnableACPTerminalHost 判定当前 ACP 会话是否应向代理声明 ClientCapabilities.Terminal 能力：
+// 仅当宿主机注入了 ManagedTerminalRunner 且会话与引擎配置均未设置 disable_acp_terminal_host=true/1 时启用。
+func shouldEnableACPTerminalHost(
+	opts contracts.OpenSessionOptions,
+	cfg *contracts.HarnessConfigEntry,
+	deps harness.DriverDeps,
+) bool {
+	if deps.ManagedTerminal == nil {
+		return false
+	}
+	raw := utility.FirstNonBlank(
+		optionValue(opts.HarnessOptions, "disable_acp_terminal_host"),
+		configOption(cfg, "disable_acp_terminal_host"),
+	)
+	return !isTruthyOption(raw)
+}
+
+func resolveBGTrackPromoteAfter(opts contracts.OpenSessionOptions, cfg *contracts.HarnessConfigEntry) time.Duration {
+	if optionValue(opts.HarnessOptions, bgtrack.PromoteAfterOptionKey) != "" {
+		return bgtrack.ParsePromoteAfter(opts.HarnessOptions)
+	}
+	if cfg != nil && len(cfg.Options) > 0 {
+		return bgtrack.ParsePromoteAfter(cfg.Options)
+	}
+	return bgtrack.DefaultPromoteAfter
+}
+
 func initACPConnection(ctx context.Context, conn *acp.ClientSideConnection, cfg ACPLaunchConfig) (acp.InitializeResponse, error) {
 	clientName := cfg.ClientName
 	if clientName == "" {
@@ -368,7 +409,7 @@ func initACPConnection(ctx context.Context, conn *acp.ClientSideConnection, cfg 
 				Notices:    &acp.NoticeCapabilities{},
 				Compaction: &acp.CompactionCapabilities{},
 			},
-			Terminal: false,
+			Terminal: cfg.EnableTerminalHost,
 		},
 		ClientInfo: &acp.Implementation{
 			Name:    clientName,

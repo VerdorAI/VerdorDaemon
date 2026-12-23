@@ -656,6 +656,7 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 	agent := utility.FirstNonBlank(optionValue(opts.HarnessOptions, "agent"), configOption(cfg, "agent"))
 
 	poolCfg := resolveHarnessPoolConfig(ctx, deps)
+	enableTerminalHost := shouldEnableACPTerminalHost(opts, cfg, deps)
 	forceDedicated := !poolCfg.ACPMultiplexingEnabled ||
 		d.profile.MultiplexingPolicy == ACPMultiplexDedicatedOnly ||
 		d.dedicatedFallback.Load() ||
@@ -687,23 +688,26 @@ func (d *ACPProfileDriver) prepareLaunchPlan(
 		AutoApprovePermissions: autoApprove,
 		RestartOnModeSwitch:    true,
 		EnableElicitation:      poolCfg.EnableACPElicitation,
+		EnableTerminalHost:     enableTerminalHost,
+		PromoteAfter:           resolveBGTrackPromoteAfter(opts, cfg),
 	}
 
 	pooledCfg := baseCfg
 	pooledCfg.Args = stripSessionSpecificArgs(target.Args)
 
 	key := buildACPBucketKey(acpBucketKeyInput{
-		Kind:              corev1.HarnessKind_HARNESS_KIND_ACP,
-		ProviderID:        d.profile.ProviderID,
-		BinaryPath:        target.BinaryPath,
-		IsolationMode:     isoMode,
-		ProfileDir:        "",
-		AutoApprove:       autoApprove,
-		Sandbox:           sandbox,
-		Agent:             agent,
-		EnableElicitation: poolCfg.EnableACPElicitation,
-		Args:              pooledCfg.Args,
-		Env:               env,
+		Kind:               corev1.HarnessKind_HARNESS_KIND_ACP,
+		ProviderID:         d.profile.ProviderID,
+		BinaryPath:         target.BinaryPath,
+		IsolationMode:      isoMode,
+		ProfileDir:         "",
+		AutoApprove:        autoApprove,
+		Sandbox:            sandbox,
+		Agent:              agent,
+		EnableElicitation:  poolCfg.EnableACPElicitation,
+		EnableTerminalHost: enableTerminalHost,
+		Args:               pooledCfg.Args,
+		Env:                env,
 	})
 
 	return &acpDriverLaunchPlan{
@@ -1039,7 +1043,9 @@ func warmupACPLaunchConfigWithAuth(
 		events:        make(chan contracts.CanonicalEvent, 8),
 	}
 	conn := acp.NewClientSideConnection(&acpClientHandler{sess: dummySess}, stdinW, stdoutR)
-	initResp, err := initACPConnection(ctx, conn, cfg)
+	warmupCfg := cfg
+	warmupCfg.EnableTerminalHost = false
+	initResp, err := initACPConnection(ctx, conn, warmupCfg)
 	if err != nil {
 		return &contracts.WarmupResult{
 			HarnessKind:  cfg.Kind,

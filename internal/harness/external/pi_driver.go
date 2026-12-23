@@ -316,6 +316,7 @@ func (d *PiDriver) Open(
 		registeredReposSummary: effectiveSystemPrompt,
 		systemPromptInjected:   appendSystemPromptFile != "",
 		appendSystemPromptFile: appendSystemPromptFile,
+		bgPromoteAfter:         resolveBGTrackPromoteAfter(opts, cfg),
 	}
 
 	sess.startBackgroundLoops(mp)

@@ -14,6 +14,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -180,6 +181,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 					}
 				}
 			}
+			if effectiveSubID == "" && sess.agyAdapter != nil {
+				sess.agyAdapter.OnScheduleNotificationText(text)
+			}
 			sess.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventTextDelta,
 				ItemID:           itemID,
@@ -232,6 +236,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 		inputJSON := buildACPToolInputJSON(tc.RawInput, tc.Locations)
 		linkedSubID := extractLinkedSubagentID(tc.Content)
+		terminalIDs := extractEmbeddedTerminalIDs(tc.Content)
 		cc := extractClaudeCodeMeta(params.Meta, tc.Meta)
 
 		effectiveSubID := routedSubID
@@ -263,16 +268,24 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 
 		slotKey := contracts.ToolCallSlotKey(effectiveSubID, tcID)
 		sess.toolCalls[slotKey] = &trackedToolCall{
-			Name:             toolName,
-			InputJSON:        inputJSON,
-			StartedAt:        time.Now(),
-			LinkedSubagentID: linkedSubID,
-			IsMetaSubagent:   isMetaStart,
+			Name:              toolName,
+			Kind:              tc.Kind,
+			InputJSON:         inputJSON,
+			StartedAt:         time.Now(),
+			LinkedSubagentID:  linkedSubID,
+			LinkedTerminalIDs: terminalIDs,
+			IsMetaSubagent:    isMetaStart,
 		}
 		if sess.activeTurn != nil {
 			sess.activeTurn.toolCallCount++
 		}
 		sess.mu.Unlock()
+
+		// 先按 SourceACPManaged 压制同 toolCallID 的低优先级工具旁路，防看板双影。
+		if len(terminalIDs) > 0 {
+			sess.linkACPManagedTerminals(tcID, terminalIDs)
+		}
+		sess.observeBGTrackToolStart(tcID, toolName, inputJSON, effectiveSubID, tc.Kind)
 
 		var (
 			linkedBinding *acpSubagentBinding
@@ -316,6 +329,10 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			delete(sess.toolCalls, slotKey)
 			sess.mu.Unlock()
 			out := extractToolCallOutput(tc.Content, tc.RawOutput)
+			sess.observeBGTrackToolEnd(tcID, toolName, "", out, tc.Status == acp.ToolCallStatusFailed)
+			if len(terminalIDs) > 0 {
+				sess.promoteStillRunningManagedTerminals(terminalIDs)
+			}
 			sess.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventToolCallCompleted,
 				ToolCallID:       tcID,
@@ -351,6 +368,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		locs, hasLocs := upd.Locations.Value()
 		content, _ := upd.Content.Value()
 		linkedSubID := extractLinkedSubagentID(content)
+		newTerminalIDs := extractEmbeddedTerminalIDs(content)
 		cc := extractClaudeCodeMetaFromPatch(params.Meta, upd.Meta)
 
 		effectiveSubID := routedSubID
@@ -376,14 +394,20 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		slotKey := contracts.ToolCallSlotKey(effectiveSubID, tcID)
 		tracked := sess.toolCalls[slotKey]
 		toolName := ""
+		toolKind := acp.ToolKind("")
 		prevInput := ""
+		prevOutput := ""
 		isMetaStart := false
 		var staleMetaIDToClose string
 		var startedAt time.Time
+		var allTerminalIDs []string
 		if tracked != nil {
 			toolName = tracked.Name
+			toolKind = tracked.Kind
 			prevInput = tracked.InputJSON
+			prevOutput = tracked.LastOutput
 			startedAt = tracked.StartedAt
+			allTerminalIDs = append(allTerminalIDs, tracked.LinkedTerminalIDs...)
 			if linkedSubID == "" {
 				linkedSubID = tracked.LinkedSubagentID
 			} else if tracked.IsMetaSubagent && !strings.HasPrefix(linkedSubID, "meta:") {
@@ -392,6 +416,12 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				tracked.IsMetaSubagent = false
 			}
 			isMetaStart = tracked.IsMetaSubagent
+		}
+		if k, ok := upd.Kind.Value(); ok && k != "" {
+			toolKind = k
+		}
+		if len(newTerminalIDs) > 0 {
+			allTerminalIDs = mergeUniqueStrings(allTerminalIDs, newTerminalIDs)
 		}
 		if n, ok := upd.Name.Value(); ok && strings.TrimSpace(n) != "" {
 			toolName = strings.TrimSpace(n)
@@ -412,11 +442,13 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		}
 		if tracked == nil {
 			tracked = &trackedToolCall{
-				Name:             toolName,
-				InputJSON:        utility.FirstNonBlank(enrichedInput, prevInput),
-				StartedAt:        time.Now(),
-				LinkedSubagentID: linkedSubID,
-				IsMetaSubagent:   isMetaStart,
+				Name:              toolName,
+				Kind:              toolKind,
+				InputJSON:         utility.FirstNonBlank(enrichedInput, prevInput),
+				StartedAt:         time.Now(),
+				LinkedSubagentID:  linkedSubID,
+				LinkedTerminalIDs: allTerminalIDs,
+				IsMetaSubagent:    isMetaStart,
 			}
 			sess.toolCalls[slotKey] = tracked
 			startedAt = tracked.StartedAt
@@ -424,17 +456,31 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			if toolName != "" {
 				tracked.Name = toolName
 			}
+			if toolKind != "" {
+				tracked.Kind = toolKind
+			}
 			if enrichedInput != "" {
 				tracked.InputJSON = enrichedInput
 			}
 			if linkedSubID != "" {
 				tracked.LinkedSubagentID = linkedSubID
 			}
+			if len(allTerminalIDs) > 0 {
+				tracked.LinkedTerminalIDs = allTerminalIDs
+			}
 			if isMetaStart {
 				tracked.IsMetaSubagent = true
 			}
 		}
 		sess.mu.Unlock()
+
+		// 若本更新关联了 ACP 受管终端，立即按 SourceACPManaged 压制同 toolCallID 工具旁路并停止挂起的 3s 定时器。
+		if len(newTerminalIDs) > 0 {
+			sess.linkACPManagedTerminals(tcID, newTerminalIDs)
+		}
+		if enrichedInput != "" {
+			sess.observeBGTrackToolStart(tcID, toolName, utility.FirstNonBlank(enrichedInput, prevInput), effectiveSubID, toolKind)
+		}
 
 		var (
 			linkedBinding *acpSubagentBinding
@@ -500,6 +546,11 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			delete(sess.toolCalls, slotKey)
 			sess.mu.Unlock()
 
+			sess.observeBGTrackToolEnd(tcID, toolName, prevOutput, outText, status == acp.ToolCallStatusFailed)
+			if len(allTerminalIDs) > 0 {
+				sess.promoteStillRunningManagedTerminals(allTerminalIDs)
+			}
+
 			sess.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventToolCallCompleted,
 				ToolCallID:       tcID,
@@ -542,6 +593,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			}
 			sess.mu.Unlock()
 			if outputDelta != "" {
+				sess.observeBGTrackToolDelta(tcID, toolName, outputDelta)
 				sess.emit(contracts.CanonicalEvent{
 					Kind:            contracts.CanonicalEventToolCallDelta,
 					ToolCallID:      tcID,
@@ -849,6 +901,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				})
 			}
 		}
+		if sess.agyAdapter != nil && strings.TrimSpace(msg) != "" {
+			sess.agyAdapter.OnScheduleNotificationText(msg)
+		}
 		sess.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventSystemNotice,
 			NoticeLevel:     string(u.Notice.Severity),
@@ -1049,4 +1104,217 @@ func acpUsageToTotals(u *acp.Usage) *contracts.UsageTotals {
 		totals.ThoughtTokens = uint64(*u.ThoughtTokens)
 	}
 	return totals
+}
+
+type managedTerminalToolCallLinker interface {
+	LinkManagedTerminalToolCall(sessionID, terminalID, toolCallID string) error
+}
+
+type managedTerminalPromoter interface {
+	PromoteManagedTerminal(sessionID, terminalID string) error
+}
+
+func extractEmbeddedTerminalIDs(content []acp.ToolCallContent) []string {
+	var ids []string
+	for _, item := range content {
+		if item.Terminal == nil {
+			continue
+		}
+		if tid := strings.TrimSpace(string(item.Terminal.TerminalId)); tid != "" {
+			ids = append(ids, tid)
+		}
+	}
+	return ids
+}
+
+func mergeUniqueStrings(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, s := range base {
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	for _, s := range extra {
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (s *acpSession) linkACPManagedTerminals(toolCallID string, terminalIDs []string) {
+	if s == nil || len(terminalIDs) == 0 {
+		return
+	}
+	verdorSessionID := s.effectiveManagedSessionID()
+	linker, hasLinker := s.managedTerminal.(managedTerminalToolCallLinker)
+	for _, tid := range terminalIDs {
+		if s.bgTracker != nil {
+			s.bgTracker.MarkACPManaged(toolCallID, tid)
+		}
+		if hasLinker && verdorSessionID != "" {
+			_ = linker.LinkManagedTerminalToolCall(verdorSessionID, tid, toolCallID)
+		}
+	}
+}
+
+func (s *acpSession) promoteStillRunningManagedTerminals(terminalIDs []string) {
+	if s == nil || s.managedTerminal == nil || len(terminalIDs) == 0 {
+		return
+	}
+	promoter, ok := s.managedTerminal.(managedTerminalPromoter)
+	if !ok {
+		return
+	}
+	verdorSessionID := s.effectiveManagedSessionID()
+	if verdorSessionID == "" {
+		return
+	}
+	for _, tid := range terminalIDs {
+		if !s.hasManagedTerminal(tid) {
+			continue
+		}
+		// 仅在进程仍存活时显式晋升，避免将 3s 内已正常退出的短同步命令误推入看板。
+		_, _, exitCode, sig, err := s.managedTerminal.ReadManagedOutput(context.Background(), verdorSessionID, tid)
+		if err == nil && exitCode == nil && strings.TrimSpace(sig) == "" {
+			_ = promoter.PromoteManagedTerminal(verdorSessionID, tid)
+		}
+	}
+}
+
+func (s *acpSession) observeBGTrackToolStart(toolCallID, toolName, inputJSON, subagentID string, kind acp.ToolKind) {
+	if s == nil || strings.TrimSpace(toolCallID) == "" {
+		return
+	}
+	if s.agyAdapter != nil {
+		s.agyAdapter.OnToolStart(toolCallID, toolName, inputJSON, subagentID)
+		return
+	}
+	if s.bgTracker == nil || bgtrack.IsSubagentToolName(toolName) {
+		return
+	}
+	if !isGenericACPCommandTool(toolName, kind) {
+		return
+	}
+	cmd, title := extractGenericACPCommandSpec(inputJSON, toolName)
+	s.bgTracker.StartPendingCommand(bgtrack.CommandStartSpec{
+		ToolCallID: toolCallID,
+		SubagentID: subagentID,
+		Title:      title,
+		Kind:       "command",
+		Command:    cmd,
+		SourceTier: bgtrack.SourceToolObserved,
+	})
+}
+
+func (s *acpSession) observeBGTrackToolDelta(toolCallID, toolName, outputDelta string) {
+	if s == nil || outputDelta == "" || strings.TrimSpace(toolCallID) == "" {
+		return
+	}
+	if s.agyAdapter != nil {
+		s.agyAdapter.OnToolDelta(toolCallID, toolName, outputDelta, false)
+		return
+	}
+	if s.bgTracker != nil {
+		s.bgTracker.AppendOutput(toolCallID, []byte(outputDelta))
+	}
+}
+
+func (s *acpSession) observeBGTrackToolEnd(toolCallID, toolName, prevOutput, fullOutput string, isError bool) {
+	if s == nil || strings.TrimSpace(toolCallID) == "" {
+		return
+	}
+	if s.agyAdapter != nil {
+		s.agyAdapter.OnToolEnd(toolCallID, toolName, fullOutput, isError)
+		return
+	}
+	if s.bgTracker == nil {
+		return
+	}
+	if fullOutput != "" {
+		if _, promoted := s.bgTracker.GetTask(toolCallID); promoted {
+			tail := fullOutput
+			if prevOutput != "" && strings.HasPrefix(fullOutput, prevOutput) {
+				tail = fullOutput[len(prevOutput):]
+			} else if fullOutput == prevOutput {
+				tail = ""
+			}
+			if tail != "" {
+				s.bgTracker.AppendOutput(toolCallID, []byte(tail))
+			}
+		}
+	}
+	status := corev1.TaskStatus_TASK_STATUS_EXITED
+	reason := "completed"
+	if isError {
+		status = corev1.TaskStatus_TASK_STATUS_FAILED
+		reason = "tool_error"
+	}
+	s.bgTracker.FinishCommand(toolCallID, status, nil, reason, true)
+}
+
+func isGenericACPCommandTool(toolName string, kind acp.ToolKind) bool {
+	if kind == acp.ToolKindExecute {
+		return true
+	}
+	norm := normalizeHeuristicToolName(toolName)
+	switch norm {
+	case "run_command",
+		"bash",
+		"shell",
+		"execute_command",
+		"exec_command",
+		"run_shell_command",
+		"run_terminal_command",
+		"terminal",
+		"powershell",
+		"cmd",
+		"sh",
+		"zsh",
+		"exec":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractGenericACPCommandSpec(inputJSON, toolName string) (command string, title string) {
+	trimmed := strings.TrimSpace(inputJSON)
+	if len(trimmed) >= 2 && trimmed[0] == '{' {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &obj); err == nil {
+			for k, v := range obj {
+				s, ok := v.(string)
+				if !ok || strings.TrimSpace(s) == "" {
+					continue
+				}
+				switch strings.ToLower(strings.ReplaceAll(strings.TrimSpace(k), "_", "")) {
+				case "commandline", "command", "cmd", "script":
+					if command == "" {
+						command = strings.TrimSpace(s)
+					}
+				case "toolsummary", "summary", "title", "description":
+					if title == "" {
+						title = strings.TrimSpace(s)
+					}
+				}
+			}
+		}
+	}
+	if command == "" {
+		command = strings.TrimSpace(toolName)
+	}
+	return command, title
 }

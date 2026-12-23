@@ -59,14 +59,17 @@ type acpMuxConnection struct {
 	supportsAdditionalDirs bool                       // 代理是否声明支持会话级 AdditionalDirectories
 	supportsResume         bool                       // 代理是否声明支持 session/resume
 	supportsLoad           bool                       // 代理是否声明支持 session/load
-	enableElicitation      bool                       // 本连接是否启用 ACP Elicitation（默认 false，关闭时拒绝入站征询）
+	enableElicitation      bool                            // 本连接是否启用 ACP Elicitation（默认 false，关闭时拒绝入站征询）
+	enableTerminalHost     bool                            // 本连接是否启用 ACP terminal/* 客户端只读终端代管能力
+	managedTerminal        contracts.ManagedTerminalRunner // 反转注入的 ACP 受管终端代管器（严禁直接依赖 internal/background）
 
-	mu                sync.RWMutex                    // 保护下方连接级状态、路由表、首探单飞与槽位计数
-	httpMCPVerified   bool                            // 标记本连接是否已通过显式声明或实测回连确认支持 HTTP MCP
-	probeInFlight     chan struct{}                   // 非空时表示已有单飞协程正在锁外执行首次 HTTP MCP 回连探针
+	mu                sync.RWMutex                               // 保护下方连接级状态、路由表、首探单飞与槽位计数
+	httpMCPVerified   bool                                       // 标记本连接是否已通过显式声明或实测回连确认支持 HTTP MCP
+	probeInFlight     chan struct{}                              // 非空时表示已有单飞协程正在锁外执行首次 HTTP MCP 回连探针
 	openedSessions    int                                        // 累计在本连接上发起的新建/恢复/预热会话次数（含 Warmup）
 	sessions          map[acp.SessionId]*acpSession              // 按对端 SessionId 索引的活跃逻辑会话路由表
 	childSessions     map[acp.SessionId]*acpSubagentBinding      // 按子代理 SessionId 索引的受限外部子会话路由表
+	terminalOwners    map[string]string                          // 全局多租户受管终端归属表（terminalID -> acpSessionID）
 	earlyChildUpdates map[acp.SessionId][]acp.SessionNotification // 先于 subagent_update/SessionReference 到达的子代理前置事件缓冲
 	earlyChildOrder   []acp.SessionId                            // 前置事件缓冲的子会话插入顺序，用于超限 FIFO 淘汰
 	closingSessionIDs map[acp.SessionId]chan struct{}            // 正在执行 session/close 的外部会话屏障表，防止同 ID 并发 resume/load 冲突
@@ -140,24 +143,76 @@ func (h *acpMuxClientHandler) WriteTextFile(_ context.Context, req acp.WriteText
 	return handleACPWriteTextFile(sess, sub, req)
 }
 
-func (h *acpMuxClientHandler) CreateTerminal(_ context.Context, _ acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
-	return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
+func (h *acpMuxClientHandler) CreateTerminal(ctx context.Context, req acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
+	if h == nil || h.conn == nil || !h.conn.enableTerminalHost || h.conn.managedTerminal == nil {
+		return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
+	}
+	if strings.TrimSpace(string(req.SessionId)) == "" {
+		return acp.CreateTerminalResponse{}, acp.NewInvalidParams(map[string]any{"error": "missing ACP sessionId"})
+	}
+	sess, sub := h.conn.lookupRoute(req.SessionId)
+	if sess == nil {
+		return acp.CreateTerminalResponse{}, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown ACP sessionId %q", req.SessionId)})
+	}
+	return handleACPCreateTerminal(ctx, sess, sub, h.conn, req)
 }
 
-func (h *acpMuxClientHandler) KillTerminal(_ context.Context, _ acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
-	return acp.KillTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalKill)
+func (h *acpMuxClientHandler) KillTerminal(ctx context.Context, req acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
+	if h == nil || h.conn == nil {
+		return acp.KillTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalKill)
+	}
+	verdorSessionID, runner, err := h.conn.verifyTerminalOwner(req.SessionId, req.TerminalId, acp.ClientMethodTerminalKill, false)
+	if err != nil {
+		return acp.KillTerminalResponse{}, err
+	}
+	if err := runner.KillManagedCommand(ctx, verdorSessionID, string(req.TerminalId)); err != nil {
+		return acp.KillTerminalResponse{}, err
+	}
+	return acp.KillTerminalResponse{}, nil
 }
 
-func (h *acpMuxClientHandler) ReleaseTerminal(_ context.Context, _ acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
-	return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalRelease)
+func (h *acpMuxClientHandler) ReleaseTerminal(ctx context.Context, req acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
+	if h == nil || h.conn == nil {
+		return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalRelease)
+	}
+	verdorSessionID, runner, err := h.conn.verifyTerminalOwner(req.SessionId, req.TerminalId, acp.ClientMethodTerminalRelease, true)
+	if err != nil {
+		return acp.ReleaseTerminalResponse{}, err
+	}
+	if err := runner.ReleaseManagedCommand(ctx, verdorSessionID, string(req.TerminalId)); err != nil {
+		return acp.ReleaseTerminalResponse{}, err
+	}
+	return acp.ReleaseTerminalResponse{}, nil
 }
 
-func (h *acpMuxClientHandler) TerminalOutput(_ context.Context, _ acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
-	return acp.TerminalOutputResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalOutput)
+func (h *acpMuxClientHandler) TerminalOutput(ctx context.Context, req acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
+	if h == nil || h.conn == nil {
+		return acp.TerminalOutputResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalOutput)
+	}
+	verdorSessionID, runner, err := h.conn.verifyTerminalOwner(req.SessionId, req.TerminalId, acp.ClientMethodTerminalOutput, false)
+	if err != nil {
+		return acp.TerminalOutputResponse{}, err
+	}
+	output, truncated, exitCode, signal, err := runner.ReadManagedOutput(ctx, verdorSessionID, string(req.TerminalId))
+	if err != nil {
+		return acp.TerminalOutputResponse{}, err
+	}
+	return buildACPTerminalOutputResponse(output, truncated, exitCode, signal), nil
 }
 
-func (h *acpMuxClientHandler) WaitForTerminalExit(_ context.Context, _ acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
-	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
+func (h *acpMuxClientHandler) WaitForTerminalExit(ctx context.Context, req acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
+	if h == nil || h.conn == nil {
+		return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
+	}
+	verdorSessionID, runner, err := h.conn.verifyTerminalOwner(req.SessionId, req.TerminalId, acp.ClientMethodTerminalWaitForExit, false)
+	if err != nil {
+		return acp.WaitForTerminalExitResponse{}, err
+	}
+	exitCode, signal, err := runner.WaitManagedExit(ctx, verdorSessionID, string(req.TerminalId))
+	if err != nil {
+		return acp.WaitForTerminalExitResponse{}, err
+	}
+	return buildACPWaitForTerminalExitResponse(exitCode, signal), nil
 }
 
 func (h *acpMuxClientHandler) CreateElicitation(ctx context.Context, req acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
@@ -286,25 +341,30 @@ func newACPMuxConnection(
 		return nil, fmt.Errorf("start pooled ACP process %q: %w", cfg.Command, err)
 	}
 
+	enableTerminalHost := cfg.EnableTerminalHost && deps.ManagedTerminal != nil
+
 	mc := &acpMuxConnection{
-		key:               key,
-		bucketHash:        bucketHash,
-		poolWorkDir:       poolWorkDir,
-		createdAt:         time.Now(),
-		proc:              mp,
-		stdinW:            stdinW,
-		stdoutR:           stdoutR,
-		stderrBuf:         stderrBuf,
-		enableElicitation: cfg.EnableElicitation,
-		sessions:          make(map[acp.SessionId]*acpSession),
-		childSessions:     make(map[acp.SessionId]*acpSubagentBinding),
-		closingSessionIDs: make(map[acp.SessionId]chan struct{}),
-		emptySince:        time.Now(),
-		procWaitDone:      make(chan struct{}),
-		watchDone:         make(chan struct{}),
-		onProcessExit:     onExit,
-		onDrainedEmpty:    onDrainedEmpty,
-		onCloseUncertain:  onCloseUncertain,
+		key:                key,
+		bucketHash:         bucketHash,
+		poolWorkDir:        poolWorkDir,
+		createdAt:          time.Now(),
+		proc:               mp,
+		stdinW:             stdinW,
+		stdoutR:            stdoutR,
+		stderrBuf:          stderrBuf,
+		enableElicitation:  cfg.EnableElicitation,
+		enableTerminalHost: enableTerminalHost,
+		managedTerminal:    deps.ManagedTerminal,
+		sessions:           make(map[acp.SessionId]*acpSession),
+		childSessions:      make(map[acp.SessionId]*acpSubagentBinding),
+		terminalOwners:     make(map[string]string),
+		closingSessionIDs:  make(map[acp.SessionId]chan struct{}),
+		emptySince:         time.Now(),
+		procWaitDone:       make(chan struct{}),
+		watchDone:          make(chan struct{}),
+		onProcessExit:      onExit,
+		onDrainedEmpty:     onDrainedEmpty,
+		onCloseUncertain:   onCloseUncertain,
 	}
 
 	handler := &acpMuxClientHandler{conn: mc}
@@ -314,7 +374,9 @@ func newACPMuxConnection(
 
 	go mc.watchProcess()
 
-	initResp, err := initACPConnection(ctx, conn, cfg)
+	initCfg := cfg
+	initCfg.EnableTerminalHost = enableTerminalHost
+	initResp, err := initACPConnection(ctx, conn, initCfg)
 	if err != nil {
 		_ = mc.Close(context.Background())
 		tail := strings.TrimSpace(stderrBuf.String())
@@ -693,6 +755,82 @@ func (c *acpMuxConnection) waitSessionClosing(ctx context.Context, sid acp.Sessi
 	}
 }
 
+func (c *acpMuxConnection) unregisterTerminals(termIDs []string) {
+	if c == nil || len(termIDs) == 0 {
+		return
+	}
+	c.mu.Lock()
+	for _, tid := range termIDs {
+		delete(c.terminalOwners, tid)
+	}
+	c.mu.Unlock()
+}
+
+// verifyTerminalOwner 强校验 terminalID 归属 reqSessionID，按严格锁序 acpMuxConnection.mu -> acpSession.mu
+// 读取真源会话 ID（并在 remove=true 时移除登记），返回前释放全部锁，保证后续阻塞或进程操作在锁外执行。
+func (c *acpMuxConnection) verifyTerminalOwner(
+	reqSessionID acp.SessionId,
+	terminalID acp.TerminalId,
+	method string,
+	remove bool,
+) (verdorSessionID string, runner contracts.ManagedTerminalRunner, err error) {
+	if c == nil || !c.enableTerminalHost || c.managedTerminal == nil {
+		return "", nil, acp.NewMethodNotFound(method)
+	}
+	sid := strings.TrimSpace(string(reqSessionID))
+	if sid == "" {
+		return "", nil, acp.NewInvalidParams(map[string]any{"error": "missing ACP sessionId"})
+	}
+	tid := strings.TrimSpace(string(terminalID))
+	if tid == "" {
+		return "", nil, acp.NewInvalidParams(map[string]any{"error": "terminalId is required"})
+	}
+
+	c.mu.Lock()
+	owner, exists := c.terminalOwners[tid]
+	if !exists {
+		c.mu.Unlock()
+		return "", nil, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown terminalId %q", tid)})
+	}
+	if owner != sid {
+		c.mu.Unlock()
+		return "", nil, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("terminal %q does not belong to session %q", tid, sid)})
+	}
+	var sess *acpSession
+	if s := c.sessions[acp.SessionId(sid)]; s != nil {
+		sess = s
+	} else if sub := c.childSessions[acp.SessionId(sid)]; sub != nil && sub.Parent != nil {
+		sess = sub.Parent
+	}
+	if sess == nil {
+		if remove {
+			delete(c.terminalOwners, tid)
+		}
+		c.mu.Unlock()
+		return "", nil, acp.NewInvalidParams(map[string]any{"error": fmt.Sprintf("unknown ACP sessionId %q", sid)})
+	}
+	if remove {
+		delete(c.terminalOwners, tid)
+	}
+	sess.mu.Lock()
+	if remove {
+		delete(sess.managedTerminals, tid)
+		delete(sess.terminalSessionOwners, tid)
+	}
+	verdorSessionID = sess.effectiveManagedSessionIDLocked()
+	runner = c.managedTerminal
+	if runner == nil {
+		runner = sess.managedTerminal
+	}
+	sess.mu.Unlock()
+	c.mu.Unlock()
+
+	if runner == nil {
+		return "", nil, acp.NewMethodNotFound(method)
+	}
+	return verdorSessionID, runner, nil
+}
+
 func (c *acpMuxConnection) closeLogicalSession(sid acp.SessionId, sess *acpSession, supportsClose bool) {
 	var doneCh chan struct{}
 	needRPC := false
@@ -702,10 +840,20 @@ func (c *acpMuxConnection) closeLogicalSession(sid acp.SessionId, sess *acpSessi
 	if sid != "" && c.sessions[sid] == sess {
 		delete(c.sessions, sid)
 	}
+	removedOwners := make(map[string]struct{})
+	if sid != "" {
+		removedOwners[string(sid)] = struct{}{}
+	}
 	// 级联清除该父逻辑会话名下的全部外部子代理路由，杜绝连接池复用期内存泄漏。
 	for childID, binding := range c.childSessions {
 		if binding == nil || binding.Parent == sess {
 			delete(c.childSessions, childID)
+			removedOwners[string(childID)] = struct{}{}
+		}
+	}
+	for termID, owner := range c.terminalOwners {
+		if _, match := removedOwners[owner]; match {
+			delete(c.terminalOwners, termID)
 		}
 	}
 	if !c.exited && !c.closed && supportsClose && sid != "" && c.conn != nil {
@@ -826,6 +974,7 @@ func (c *acpMuxConnection) openSession(
 	sysPrompt, fallbackSysPrompt := prepareACPSystemPrompt(cfg.SystemPrompt, c.initResp.AgentCapabilities.SessionCapabilities.SystemPrompt != nil)
 
 	sess = &acpSession{
+		sessionID:              strings.TrimSpace(cfg.SessionID),
 		kind:                   kind,
 		providerID:             contracts.ResolveEffectiveProviderID(cfg.ProviderID, kind),
 		projectID:              strings.TrimSpace(cfg.ProjectID),
@@ -842,6 +991,8 @@ func (c *acpMuxConnection) openSession(
 		supportsAdditionalDirs: c.supportsAdditionalDirs,
 		agyTurnUsage:           kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY && hasAgyTurnUsageCapability(c.initResp),
 		enableElicitation:      c.enableElicitation,
+		enableTerminalHost:     c.enableTerminalHost,
+		managedTerminal:        c.managedTerminal,
 		purgeProfileJSON:       strings.TrimSpace(cfg.PurgeProfileJSON),
 		mcpServers:             mcpServers,
 		addDirs:                addDirs,
@@ -859,10 +1010,13 @@ func (c *acpMuxConnection) openSession(
 		pendingSystemPrompt:    fallbackSysPrompt,
 		toolCalls:              make(map[string]*trackedToolCall),
 		pendingApprovals:       make(map[string]*pendingApproval),
+		managedTerminals:       make(map[string]struct{}),
+		terminalSessionOwners:  make(map[string]string),
 		closedCh:               make(chan struct{}),
 		eventsClosed:           make(chan struct{}),
 		procWaitDone:           c.procWaitDone,
 	}
+	sess.initBGTracker(cfg.PromoteAfter, nil)
 
 	var (
 		acpSessID     acp.SessionId
@@ -1150,6 +1304,7 @@ func (c *acpMuxConnection) watchProcess() {
 	}
 	c.sessions = make(map[acp.SessionId]*acpSession)
 	c.childSessions = make(map[acp.SessionId]*acpSubagentBinding)
+	c.terminalOwners = make(map[string]string)
 	c.earlyChildUpdates = nil
 	c.earlyChildOrder = nil
 	c.mu.Unlock()

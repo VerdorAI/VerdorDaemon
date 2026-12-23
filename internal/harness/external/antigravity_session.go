@@ -20,6 +20,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/harness/delivery"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 )
@@ -34,12 +35,15 @@ var (
 )
 
 type antigravityStreamSession struct {
+	sessionID              string                      // 守护进程受管会话 ID
 	workspaceRoot          string                      // 会话工作区根目录绝对路径
 	effectiveCWD           string                      // 子进程运行目录绝对路径
 	externalSessionID      string                      // 外部对话 ID（由启动参数或协议帧更新）
 	registeredReposSummary string                      // 温和注入首轮上下文的轻量项目库摘要
 	summaryInjected        bool                        // 标记项目库摘要是否已随首轮提示注入
 	caps                   *corev1.HarnessCapabilities // stream-json 模式能力位图
+	bgTracker              *bgtrack.Tracker            // 后台异步命令与定时调度归约状态机
+	agyAdapter             *bgtrack.AgyAdapter         // Antigravity 工具调用后台任务适配器
 
 	proc      *supervisor.ManagedProcess // 受管 `agy` 子进程组句柄
 	stdinW    *os.File                   // 写入 NDJSON 请求的标准输入管道
@@ -56,6 +60,7 @@ type antigravityStreamSession struct {
 	metaSubagents     map[string]struct{}              // 已宣告过的 stream-json L2 虚拟子代理 ID（"meta:<parentToolUseId>"）集合
 	toolArgTracker    *harness.ToolArgStreamTracker    // 工具参数流式追踪器（首字节占位、路径补全与长编辑进度节流）
 	toolStartTimes    map[string]time.Time             // 工具调用真实起始时间表（保留自参数流首个分片开始的耗时）
+	toolCallNames     map[string]string                // 工具调用 ID 到工具名的映射表（供省略 tool_name 的 tool_result 归因）
 	closing           bool                             // 标记会话正在执行 Close
 	closed            bool                             // 标记会话已停止并关闭事件发送
 	exited            bool                             // 标记底层子进程已结束运行
@@ -350,6 +355,7 @@ func (s *antigravityStreamSession) Close(ctx context.Context) error {
 		}
 		s.mu.Unlock()
 
+		s.closeBGTracker()
 		close(s.closedCh)
 
 		if s.stdinW != nil {
@@ -446,6 +452,8 @@ func (s *antigravityStreamSession) watchProcess() {
 		}
 	}
 
+	s.closeBGTracker()
+
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
@@ -517,4 +525,96 @@ func (s *antigravityStreamSession) updateExternalSessionID(id string) {
 	s.mu.Lock()
 	s.externalSessionID = trimmed
 	s.mu.Unlock()
+}
+
+func (s *antigravityStreamSession) initBGTracker(promoteAfter time.Duration, clock bgtrack.Clock) {
+	if s == nil {
+		return
+	}
+	tr := bgtrack.NewTracker(bgtrack.TrackerOptions{
+		SessionID:     s.sessionID,
+		WorkspaceRoot: s.workspaceRoot,
+		SourceEngine:  "antigravity",
+		PromoteAfter:  promoteAfter,
+		Clock:         clock,
+		OnTaskUpdated: func(task *corev1.BackgroundTaskSummary) {
+			if task == nil {
+				return
+			}
+			cloned, ok := proto.Clone(task).(*corev1.BackgroundTaskSummary)
+			if !ok || cloned == nil {
+				return
+			}
+			s.emit(contracts.CanonicalEvent{
+				Kind:           contracts.CanonicalEventBackgroundTaskUpdated,
+				BackgroundTask: cloned,
+			})
+		},
+		OnLogChunk: func(taskID string, chunk []byte) {
+			trimmedID := strings.TrimSpace(taskID)
+			if trimmedID == "" || len(chunk) == 0 {
+				return
+			}
+			s.emit(contracts.CanonicalEvent{
+				Kind:                   contracts.CanonicalEventBackgroundTaskLogChunk,
+				BackgroundTaskID:       trimmedID,
+				BackgroundTaskLogChunk: bytes.Clone(chunk),
+			})
+		},
+		OnTimelineEvent: func(taskID string, ev *corev1.TaskTimelineEvent) {
+			trimmedID := strings.TrimSpace(taskID)
+			if trimmedID == "" || ev == nil {
+				return
+			}
+			cloned, ok := proto.Clone(ev).(*corev1.TaskTimelineEvent)
+			if !ok || cloned == nil {
+				return
+			}
+			s.emit(contracts.CanonicalEvent{
+				Kind:                contracts.CanonicalEventBackgroundTaskEvent,
+				BackgroundTaskID:    trimmedID,
+				BackgroundTaskEvent: cloned,
+			})
+		},
+	})
+	s.bgTracker = tr
+	s.agyAdapter = bgtrack.NewAgyAdapter(tr)
+}
+
+func (s *antigravityStreamSession) closeBGTracker() {
+	if s == nil {
+		return
+	}
+	if s.agyAdapter != nil {
+		s.agyAdapter.Close()
+	}
+	if s.bgTracker != nil {
+		s.bgTracker.Close()
+	}
+}
+
+func (s *antigravityStreamSession) rememberToolName(toolCallID, toolName string) {
+	tcID := strings.TrimSpace(toolCallID)
+	name := strings.TrimSpace(toolName)
+	if s == nil || tcID == "" || name == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.toolCallNames == nil {
+		s.toolCallNames = make(map[string]string)
+	}
+	s.toolCallNames[tcID] = name
+	s.mu.Unlock()
+}
+
+func (s *antigravityStreamSession) consumeToolName(toolCallID string) string {
+	tcID := strings.TrimSpace(toolCallID)
+	if s == nil || tcID == "" {
+		return ""
+	}
+	s.mu.Lock()
+	name := s.toolCallNames[tcID]
+	delete(s.toolCallNames, tcID)
+	s.mu.Unlock()
+	return name
 }

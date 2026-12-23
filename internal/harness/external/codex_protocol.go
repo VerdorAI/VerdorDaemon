@@ -206,6 +206,8 @@ type codexItemEntry struct {
 	Content         json.RawMessage          `json:"content,omitempty"`
 	Command         string                   `json:"command,omitempty"`
 	CWD             string                   `json:"cwd,omitempty"`
+	ProcessID       string                   `json:"processId,omitempty"`
+	Source          string                   `json:"source,omitempty"`
 	ExitCode        *int                     `json:"exitCode,omitempty"`
 	DurationMs      *int64                   `json:"durationMs,omitempty"`
 	AggregatedOut   string                   `json:"aggregatedOutput,omitempty"`
@@ -247,10 +249,20 @@ type codexItemNotification struct {
 }
 
 type codexDeltaNotification struct {
-	ThreadID string `json:"threadId"`
-	TurnID   string `json:"turnId"`
-	ItemID   string `json:"itemId"`
-	Delta    string `json:"delta"`
+	ThreadID  string `json:"threadId"`
+	TurnID    string `json:"turnId"`
+	ItemID    string `json:"itemId"`
+	ProcessID string `json:"processId,omitempty"`
+	Delta     string `json:"delta"`
+}
+
+// codexTerminalInteractionParams 对应 Codex `item/commandExecution/terminalInteraction` 通知载荷（design/0081）。
+type codexTerminalInteractionParams struct {
+	ThreadID  string `json:"threadId"`
+	TurnID    string `json:"turnId"`
+	ItemID    string `json:"itemId"`
+	ProcessID string `json:"processId"`
+	Stdin     string `json:"stdin"`
 }
 
 type codexTurnNotification struct {

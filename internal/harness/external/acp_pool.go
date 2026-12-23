@@ -40,6 +40,7 @@ type ACPBucketKey struct {
 	Sandbox               bool               // 是否启用进程级 --sandbox 开关
 	Agent                 string             // 自定义 --agent 入口名称
 	EnableElicitation     bool               // 是否在 ACP initialize 握手时声明 Elicitation 能力（默认 false，隔离不同能力桶）
+	EnableTerminalHost    bool               // 是否在 ACP initialize 握手时声明客户端终端代管能力（terminal/*，开关不同严禁混桶）
 	WorkspaceScope        string             // 可选的项目/工作区隔离域（如 Antigravity 按 project:<id> 或 ws:<abs_path> 分桶，防全局 Active Workspaces 跨项目串扰）
 	ArgsFingerprint       string             // 剔除 --add-dir/-add-dir 与 --log-file 及其值后的规范启动参数签名
 	EnvHash               string             // 排序后的进程环境变量 SHA-256 十六进制摘要
@@ -64,6 +65,7 @@ func (k ACPBucketKey) Hash() string {
 	writeField(fmt.Sprintf("%t", k.Sandbox))
 	writeField(k.Agent)
 	writeField(fmt.Sprintf("%t", k.EnableElicitation))
+	writeField(fmt.Sprintf("%t", k.EnableTerminalHost))
 	writeField(k.WorkspaceScope)
 	writeField(k.ArgsFingerprint)
 	writeField(k.EnvHash)
@@ -107,8 +109,9 @@ type acpBucketKeyInput struct {
 	AutoApprove       bool
 	Sandbox           bool
 	Agent             string
-	EnableElicitation bool
-	WorkspaceScope    string
+	EnableElicitation  bool
+	EnableTerminalHost bool
+	WorkspaceScope     string
 	Args              []string
 	Env               []string
 }
@@ -160,6 +163,7 @@ func buildACPBucketKey(in acpBucketKeyInput) ACPBucketKey {
 		Sandbox:               in.Sandbox,
 		Agent:                 strings.TrimSpace(in.Agent),
 		EnableElicitation:     in.EnableElicitation,
+		EnableTerminalHost:    in.EnableTerminalHost,
 		WorkspaceScope:        strings.TrimSpace(in.WorkspaceScope),
 		ArgsFingerprint:       fingerprintACPArgs(in.Args),
 		EnvHash:               hashProcessEnv(in.Env),

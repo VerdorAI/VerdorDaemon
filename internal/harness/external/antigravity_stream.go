@@ -148,6 +148,9 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 				TimestampUnixMs: nowMs,
 			})
 		}
+		if s.agyAdapter != nil && strings.TrimSpace(msg) != "" {
+			s.agyAdapter.OnScheduleNotificationText(msg)
+		}
 		s.emit(contracts.CanonicalEvent{
 			Kind:              contracts.CanonicalEventSystemNotice,
 			NoticeLevel:       "info",
@@ -156,6 +159,12 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 			ExternalSessionID: s.ExternalSessionID(),
 			TimestampUnixMs:   nowMs,
 		})
+
+	case "notice", "notification":
+		msg := utility.FirstNonBlank(env.Text, env.Result, extractStringFromRaw(env.Content), env.Subtype)
+		if s.agyAdapter != nil && strings.TrimSpace(msg) != "" {
+			s.agyAdapter.OnScheduleNotificationText(msg)
+		}
 
 	case "stream_event":
 		s.handleStreamEventPayload(env.Event, subID, parentTCID, nowMs)
@@ -172,6 +181,9 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 	case "text", "text_delta":
 		text := utility.FirstNonBlank(env.Text, extractStringFromRaw(env.Delta))
 		if text != "" {
+			if subID == "" && s.agyAdapter != nil {
+				s.agyAdapter.OnScheduleNotificationText(text)
+			}
 			s.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventTextDelta,
 				TextDelta:        text,
@@ -199,7 +211,9 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 	case "tool_use", "tool_call":
 		toolName := utility.FirstNonBlank(env.ToolName, env.Name)
 		toolCallID := utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID)
+		inputJSON := rawJSONToString(env.Input)
 		s.recordToolStart(toolCallID)
+		s.rememberToolName(toolCallID, toolName)
 		recTier := ""
 		if subID != "" {
 			recTier = "meta_transcript"
@@ -210,27 +224,34 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 			Kind:             contracts.CanonicalEventToolCallStarted,
 			ToolCallID:       toolCallID,
 			ToolName:         toolName,
-			InputJSON:        rawJSONToString(env.Input),
+			InputJSON:        inputJSON,
 			SubagentID:       subID,
 			ParentToolCallID: parentTCID,
 			RecognitionTier:  recTier,
 			TimestampUnixMs:  nowMs,
 		})
+		if s.agyAdapter != nil {
+			s.agyAdapter.OnToolStart(toolCallID, toolName, inputJSON, subID)
+		}
 
 	case "tool_result":
 		output := utility.FirstNonBlank(extractStringFromRaw(env.Output), extractStringFromRaw(env.Content), env.Result)
 		toolCallID := utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID)
+		toolName := utility.FirstNonBlank(env.ToolName, env.Name, s.consumeToolName(toolCallID))
 		durMs := s.consumeToolDurationMs(toolCallID)
 		s.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventToolCallCompleted,
 			ToolCallID:      toolCallID,
-			ToolName:        utility.FirstNonBlank(env.ToolName, env.Name),
+			ToolName:        toolName,
 			Output:          output,
 			IsError:         env.IsError,
 			DurationMs:      durMs,
 			SubagentID:      subID,
 			TimestampUnixMs: nowMs,
 		})
+		if s.agyAdapter != nil {
+			s.agyAdapter.OnToolEnd(toolCallID, toolName, output, env.IsError)
+		}
 
 	case "result":
 		sub := strings.ToLower(utility.FirstNonBlank(env.Subtype, env.Status))
@@ -402,6 +423,12 @@ func (s *antigravityStreamSession) handleContentBlockStart(index int, raw json.R
 			ev.RecognitionTier = "meta_transcript"
 		}
 		s.emit(ev)
+		if ev.Kind == contracts.CanonicalEventToolCallStarted && ev.ToolCallID != "" {
+			s.rememberToolName(ev.ToolCallID, ev.ToolName)
+			if s.agyAdapter != nil {
+				s.agyAdapter.OnToolStart(ev.ToolCallID, ev.ToolName, ev.InputJSON, ev.SubagentID)
+			}
+		}
 	}
 }
 
@@ -417,6 +444,12 @@ func (s *antigravityStreamSession) handleContentBlockStop(index int, subID strin
 			ev.RecognitionTier = "meta_transcript"
 		}
 		s.emit(ev)
+		if ev.Kind == contracts.CanonicalEventToolCallStarted && ev.ToolCallID != "" {
+			s.rememberToolName(ev.ToolCallID, ev.ToolName)
+			if s.agyAdapter != nil {
+				s.agyAdapter.OnToolStart(ev.ToolCallID, ev.ToolName, ev.InputJSON, ev.SubagentID)
+			}
+		}
 	}
 }
 
@@ -495,6 +528,9 @@ func (s *antigravityStreamSession) handleDeltaPayload(index int, raw json.RawMes
 
 func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope, subID, parentTCID string, nowMs int64) {
 	if env.Text != "" {
+		if subID == "" && s.agyAdapter != nil {
+			s.agyAdapter.OnScheduleNotificationText(env.Text)
+		}
 		s.emit(contracts.CanonicalEvent{
 			Kind:             contracts.CanonicalEventTextDelta,
 			TextDelta:        env.Text,
@@ -524,6 +560,9 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 		switch blk.Type {
 		case "text":
 			if blk.Text != "" {
+				if subID == "" && s.agyAdapter != nil {
+					s.agyAdapter.OnScheduleNotificationText(blk.Text)
+				}
 				s.emit(contracts.CanonicalEvent{
 					Kind:             contracts.CanonicalEventTextDelta,
 					TextDelta:        blk.Text,
@@ -543,7 +582,9 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 				})
 			}
 		case "tool_use":
+			inputJSON := rawJSONToString(blk.Input)
 			s.recordToolStart(blk.ID)
+			s.rememberToolName(blk.ID, blk.Name)
 			recTier := ""
 			if subID != "" {
 				recTier = "meta_transcript"
@@ -554,12 +595,15 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 				Kind:             contracts.CanonicalEventToolCallStarted,
 				ToolCallID:       blk.ID,
 				ToolName:         blk.Name,
-				InputJSON:        rawJSONToString(blk.Input),
+				InputJSON:        inputJSON,
 				SubagentID:       subID,
 				ParentToolCallID: parentTCID,
 				RecognitionTier:  recTier,
 				TimestampUnixMs:  nowMs,
 			})
+			if s.agyAdapter != nil {
+				s.agyAdapter.OnToolStart(blk.ID, blk.Name, inputJSON, subID)
+			}
 		}
 	}
 	if msg.Usage != nil {

@@ -1,6 +1,7 @@
 package external
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -15,7 +16,9 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/harness/bgtrack"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
+	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
 // ==============================
@@ -34,12 +37,14 @@ var (
 )
 
 type trackedToolCall struct {
-	Name             string    // 工具显示名或内部工具标识
-	InputJSON        string    // 已上报的工具入参 JSON（含由 Locations 补齐的路径信息）
-	LastOutput       string    // 最近一次上报的工具输出文本，用于累计型 ToolCallUpdate 计算增量
-	StartedAt        time.Time // 工具调用开始时间，用于补齐完成耗时
-	LinkedSubagentID string    // L1 SessionReference 指向的子代理会话 ID
-	IsMetaSubagent   bool      // 是否为 L2 _meta.claudeCode.subagent 发起的虚拟子代理父工具
+	Name              string       // 工具显示名或内部工具标识
+	Kind              acp.ToolKind // ACP 工具语义分类（如 execute/read/edit）
+	InputJSON         string       // 已上报的工具入参 JSON（含由 Locations 补齐的路径信息）
+	LastOutput        string       // 最近一次上报的工具输出文本，用于累计型 ToolCallUpdate 计算增量
+	StartedAt         time.Time    // 工具调用开始时间，用于补齐完成耗时
+	LinkedSubagentID  string       // L1 SessionReference 指向的子代理会话 ID
+	LinkedTerminalIDs []string     // 工具内容中内嵌的 ACP terminal/* 受管终端 ID 列表
+	IsMetaSubagent    bool         // 是否为 L2 _meta.claudeCode.subagent 发起的虚拟子代理父工具
 }
 
 type subagentMessageRoute struct {
@@ -88,24 +93,29 @@ func (p *pendingApproval) signalComplete() {
 }
 
 type acpSession struct {
-	kind                   corev1.HarnessKind          // 所属执行引擎类型（ACP 或复用的 Antigravity）
-	providerID             string                      // 逻辑助手唯一标识（design/0046）
-	projectID              string                      // 所属虚拟项目 ID；非空时沙盒白名单严格以投影与挂载为准，绝不自动放行 workspaceRoot
-	workspaceRoot          string                      // 规范化后的工作区沙箱根目录绝对路径
-	effectiveCWD           string                      // 会话工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
-	staticAddDirs          []string                    // 建会期通过配置或选项显式声明的静态附加目录列表
-	allowedPaths           []string                    // 文件读写沙盒放行根路径集合（含 effectiveCWD、活跃挂载目标与 GitCommonDir）
-	externalSessionID      string                      // 代理侧返回的会话 ID（受 mu 保护）
-	caps                   *corev1.HarnessCapabilities // 协议握手后确认的能力位图
-	supportsClose          bool                        // 代理是否在能力协商中声明支持 session/close
-	supportsDelete         bool                        // 代理是否在能力协商中声明支持 session/delete
-	supportsFork           bool                        // 代理是否在能力协商中声明支持 session/fork
-	supportsResume         bool                        // 代理是否在能力协商中声明支持 session/resume
-	supportsLoad           bool                        // 代理是否在能力协商中声明支持 session/load
-	supportsAdditionalDirs bool                        // 代理是否在能力协商中声明支持会话级 AdditionalDirectories
-	agyTurnUsage           bool                        // Antigravity ACP 是否声明 agentCapabilities._meta.antigravity.turnUsage
-	enableElicitation      bool                        // 本会话是否启用 ACP Elicitation 征询能力（默认 false，关闭时拒绝入站征询）
-	purgeProfileJSON       string                      // 脱敏隔离环境描述 JSON，供外部快照异步销毁发件箱使用
+	sessionID              string                          // 守护进程受管会话 ID（用于受管终端归属与后台任务投影）
+	kind                   corev1.HarnessKind              // 所属执行引擎类型（ACP 或复用的 Antigravity）
+	providerID             string                          // 逻辑助手唯一标识（design/0046）
+	projectID              string                          // 所属虚拟项目 ID；非空时沙盒白名单严格以投影与挂载为准，绝不自动放行 workspaceRoot
+	workspaceRoot          string                          // 规范化后的工作区沙箱根目录绝对路径
+	effectiveCWD           string                          // 会话工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
+	staticAddDirs          []string                        // 建会期通过配置或选项显式声明的静态附加目录列表
+	allowedPaths           []string                        // 文件读写沙盒放行根路径集合（含 effectiveCWD、活跃挂载目标与 GitCommonDir）
+	externalSessionID      string                          // 代理侧返回的会话 ID（受 mu 保护）
+	caps                   *corev1.HarnessCapabilities     // 协议握手后确认的能力位图
+	supportsClose          bool                            // 代理是否在能力协商中声明支持 session/close
+	supportsDelete         bool                            // 代理是否在能力协商中声明支持 session/delete
+	supportsFork           bool                            // 代理是否在能力协商中声明支持 session/fork
+	supportsResume         bool                            // 代理是否在能力协商中声明支持 session/resume
+	supportsLoad           bool                            // 代理是否在能力协商中声明支持 session/load
+	supportsAdditionalDirs bool                            // 代理是否在能力协商中声明支持会话级 AdditionalDirectories
+	agyTurnUsage           bool                            // Antigravity ACP 是否声明 agentCapabilities._meta.antigravity.turnUsage
+	enableElicitation      bool                            // 本会话是否启用 ACP Elicitation 征询能力（默认 false，关闭时拒绝入站征询）
+	enableTerminalHost     bool                            // 本会话是否启用 ACP terminal/* 客户端只读终端代管能力
+	managedTerminal        contracts.ManagedTerminalRunner // 反转注入的 ACP 受管终端代管器（严禁直接依赖 internal/background）
+	bgTracker              *bgtrack.Tracker                // 本会话外部异步后台命令与定时调度归约状态机
+	agyAdapter             *bgtrack.AgyAdapter             // Antigravity 工具调用后台任务适配器（仅 Antigravity 会话启用）
+	purgeProfileJSON       string                          // 脱敏隔离环境描述 JSON，供外部快照异步销毁发件箱使用
 	mcpServers             []acp.McpServer             // 建会期下发的 MCP Server 列表（回退/重做重绑时原样透传）
 	addDirs                []string                    // 建会期下发的附加目录列表（回退/重做重绑时原样透传）
 	sysPrompt              *acp.SystemPrompt           // 建会期下发的系统提示词配置（回退/重做重绑时原样透传）
@@ -149,6 +159,8 @@ type acpSession struct {
 	metaSubagents         map[string]struct{}                         // 已宣告过的 L2 虚拟子代理 ID（"meta:<tcID>"）集合
 	compactions           map[string]*acpCompactionState              // 按 compactionId 追踪中的结构化上下文压缩状态与摘要缓冲
 	availableCommands     []acp.AvailableCommand                      // 代理经 available_commands_update 上报的动态斜杠命令列表
+	managedTerminals      map[string]struct{}                         // 本逻辑会话当前存活的 ACP terminal/* 受管终端 ID 集合
+	terminalSessionOwners map[string]string                           // 本逻辑会话内 terminalID -> 归属 ACP SessionId 映射（支持父会话与子代理间强隔离）
 	closing               bool                                        // 标记 Close 已被调用并进入收尾阶段
 	closed                bool                                        // 标记会话已完全关闭且不再接受发送事件
 	exitErr               error                                       // 子进程 Wait 返回的退出错误
@@ -1152,8 +1164,11 @@ func (s *acpSession) Close(ctx context.Context) error {
 			turn.interrupted = true
 			close(turn.cancelCh)
 		}
+		residualTerminals, verdorSessionID := s.drainManagedTerminalsLocked()
 		s.mu.Unlock()
 
+		s.closeBGTracker()
+		s.releaseManagedTerminals(residualTerminals, verdorSessionID)
 		s.signalClosed()
 		s.cancelAllPendingApprovals()
 
@@ -1277,8 +1292,11 @@ func (s *acpSession) handleSharedProcessExit(waitErr error, stderrTail string, p
 	sessClosing := s.closing
 	turn := s.activeTurn
 	turnInterrupted := turn != nil && turn.interrupted
+	residualTerminals, verdorSessionID := s.drainManagedTerminalsLocked()
 	s.mu.Unlock()
 
+	s.closeBGTracker()
+	s.releaseManagedTerminals(residualTerminals, verdorSessionID)
 	s.signalClosed()
 	s.cancelAllPendingApprovals()
 
@@ -1330,9 +1348,12 @@ func (s *acpSession) watchProcess() {
 	closing := s.closing
 	turn := s.activeTurn
 	turnInterrupted := turn != nil && turn.interrupted
+	residualTerminals, verdorSessionID := s.drainManagedTerminalsLocked()
 	s.mu.Unlock()
 	close(s.procWaitDone)
 
+	s.closeBGTracker()
+	s.releaseManagedTerminals(residualTerminals, verdorSessionID)
 	s.signalClosed()
 	s.cancelAllPendingApprovals()
 
@@ -1578,4 +1599,134 @@ func clampContextTokens(used, maxTokens uint64) uint64 {
 		return maxTokens
 	}
 	return used
+}
+
+// initBGTracker 初始化本会话的后台异步任务归约状态机（Antigravity 会话同步挂载 AgyAdapter），
+// 将晋升、只读日志增量与时间线事件回调接入规范事件流。
+func (s *acpSession) initBGTracker(promoteAfter time.Duration, clock bgtrack.Clock) {
+	if s == nil {
+		return
+	}
+	sourceEngine := utility.FirstNonBlank(s.providerID, contracts.ProviderIDForHarnessKind(s.kind), "acp")
+	tr := bgtrack.NewTracker(bgtrack.TrackerOptions{
+		SessionID:     s.sessionID,
+		WorkspaceRoot: s.workspaceRoot,
+		SourceEngine:  sourceEngine,
+		PromoteAfter:  promoteAfter,
+		Clock:         clock,
+		OnTaskUpdated: func(task *corev1.BackgroundTaskSummary) {
+			if task == nil {
+				return
+			}
+			cloned, ok := proto.Clone(task).(*corev1.BackgroundTaskSummary)
+			if !ok || cloned == nil {
+				return
+			}
+			s.emit(contracts.CanonicalEvent{
+				Kind:           contracts.CanonicalEventBackgroundTaskUpdated,
+				BackgroundTask: cloned,
+			})
+		},
+		OnLogChunk: func(taskID string, chunk []byte) {
+			trimmedID := strings.TrimSpace(taskID)
+			if trimmedID == "" || len(chunk) == 0 {
+				return
+			}
+			s.emit(contracts.CanonicalEvent{
+				Kind:                   contracts.CanonicalEventBackgroundTaskLogChunk,
+				BackgroundTaskID:       trimmedID,
+				BackgroundTaskLogChunk: bytes.Clone(chunk),
+			})
+		},
+		OnTimelineEvent: func(taskID string, ev *corev1.TaskTimelineEvent) {
+			trimmedID := strings.TrimSpace(taskID)
+			if trimmedID == "" || ev == nil {
+				return
+			}
+			cloned, ok := proto.Clone(ev).(*corev1.TaskTimelineEvent)
+			if !ok || cloned == nil {
+				return
+			}
+			s.emit(contracts.CanonicalEvent{
+				Kind:                contracts.CanonicalEventBackgroundTaskEvent,
+				BackgroundTaskID:    trimmedID,
+				BackgroundTaskEvent: cloned,
+			})
+		},
+	})
+	s.bgTracker = tr
+	if s.kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY || contracts.NormalizeProviderID(s.providerID) == "antigravity" {
+		s.agyAdapter = bgtrack.NewAgyAdapter(tr)
+	}
+}
+
+func (s *acpSession) closeBGTracker() {
+	if s == nil {
+		return
+	}
+	if s.agyAdapter != nil {
+		s.agyAdapter.Close()
+	}
+	if s.bgTracker != nil {
+		s.bgTracker.Close()
+	}
+}
+
+func (s *acpSession) effectiveManagedSessionIDLocked() string {
+	return utility.FirstNonBlank(s.sessionID, s.externalSessionID)
+}
+
+func (s *acpSession) effectiveManagedSessionID() string {
+	if s == nil {
+		return ""
+	}
+	if trimmed := strings.TrimSpace(s.sessionID); trimmed != "" {
+		return trimmed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.TrimSpace(s.externalSessionID)
+}
+
+func (s *acpSession) hasManagedTerminal(terminalID string) bool {
+	tid := strings.TrimSpace(terminalID)
+	if s == nil || tid == "" {
+		return false
+	}
+	s.mu.Lock()
+	_, ok := s.managedTerminals[tid]
+	s.mu.Unlock()
+	return ok
+}
+
+// drainManagedTerminalsLocked 在持有 s.mu 的前提下复制并清空本会话残留受管终端列表，
+// 随后由调用方在完全释放 s.mu 后逐一注销并清理，避免持锁 I/O 或违背锁序。
+func (s *acpSession) drainManagedTerminalsLocked() ([]string, string) {
+	if len(s.managedTerminals) == 0 {
+		clear(s.terminalSessionOwners)
+		return nil, s.effectiveManagedSessionIDLocked()
+	}
+	ids := make([]string, 0, len(s.managedTerminals))
+	for id := range s.managedTerminals {
+		ids = append(ids, id)
+	}
+	clear(s.managedTerminals)
+	clear(s.terminalSessionOwners)
+	return ids, s.effectiveManagedSessionIDLocked()
+}
+
+// releaseManagedTerminals 严格在释放 s.mu 与 conn.mu 后清理残留受管终端，防孤儿进程与锁序死锁。
+func (s *acpSession) releaseManagedTerminals(termIDs []string, verdorSessionID string) {
+	if s == nil || len(termIDs) == 0 {
+		return
+	}
+	if s.sharedConn != nil {
+		s.sharedConn.unregisterTerminals(termIDs)
+	}
+	if s.managedTerminal == nil {
+		return
+	}
+	for _, termID := range termIDs {
+		_ = s.managedTerminal.ReleaseManagedCommand(context.Background(), verdorSessionID, termID)
+	}
 }

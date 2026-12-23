@@ -554,6 +554,7 @@ func (d *CodexDriver) Open(
 		CurrentMode:     verdorMode,
 		SkillIsolation:  isoMode == contracts.HarnessIsolationModeVerdorManaged,
 		MCPOverride:     isoProfile != nil && isoProfile.SupportsMCPOverrid,
+		PromoteAfter:    resolveBGTrackPromoteAfter(opts, cfg),
 	})
 	conn.attachThread(threadID, sess)
 	return sess, nil

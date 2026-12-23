@@ -73,6 +73,16 @@ func (r *Registry) SetAuthTerminalRunner(runner contracts.AuthTerminalRunner) {
 	r.mu.Unlock()
 }
 
+// SetManagedTerminalRunner 在装配阶段注入 [contracts.ManagedTerminalRunner]（严守 ARCHITECTURE.md 依赖方向）。
+func (r *Registry) SetManagedTerminalRunner(runner contracts.ManagedTerminalRunner) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.deps.ManagedTerminal = runner
+	r.mu.Unlock()
+}
+
 // SetAuthProvider 挂载 ACP 流式认证与登出协调器。
 func (r *Registry) SetAuthProvider(p contracts.HarnessAuthProvider) {
 	if r == nil {
