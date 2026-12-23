@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -104,6 +105,11 @@ func TestConfigValidationStructuredErrors_BilingualAndFieldViolations(t *testing
 
 			// 4. Socket 路径超长：CONFIG_SOCKET_PATH_TOO_LONG + socket_path FieldViolation + 无敏感绝对路径泄漏。
 			longSock := "/Users/alice/" + strings.Repeat("verdor-very-long-segment/", 6) + "daemon.sock"
+			leakNeedle := "/Users/alice"
+			if runtime.GOOS == "windows" {
+				longSock = `\\.\pipe\alice-` + strings.Repeat("verdor-very-long-segment-", 12) + "daemon"
+				leakNeedle = "alice-"
+			}
 			_, err = handler.UpdateSettings(ctx, &corev1.UpdateSettingsRequest{
 				SocketPath: &longSock,
 			})
@@ -114,7 +120,7 @@ func TestConfigValidationStructuredErrors_BilingualAndFieldViolations(t *testing
 			if lm == nil || lm.GetLocale() != loc.wantLocale || br == nil || br.GetFieldViolations()[0].GetField() != "socket_path" {
 				t.Fatalf("socket path too long lm/br: lm=%+v br=%+v", lm, br)
 			}
-			if strings.Contains(msg, "/Users/alice") || strings.Contains(lm.GetMessage(), "/Users/alice") {
+			if strings.Contains(msg, leakNeedle) || strings.Contains(lm.GetMessage(), leakNeedle) {
 				t.Fatalf("socket path error leaked host user path: msg=%q lm=%q", msg, lm.GetMessage())
 			}
 

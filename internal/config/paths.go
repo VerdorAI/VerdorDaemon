@@ -316,24 +316,58 @@ func IsWindowsNamedPipe(addr string) bool {
 func ValidateNamedPipePath(pipePath string) error {
 	trimmed := strings.TrimSpace(pipePath)
 	if trimmed == "" {
-		return fmt.Errorf("%w: named pipe path cannot be empty", contracts.ErrInvalidArgument)
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonConfigInvalid,
+			"named pipe path cannot be empty",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigInvalid, nil))
 	}
 	if !strings.HasPrefix(trimmed, windowsNamedPipePrefix) {
-		return fmt.Errorf("%w: named pipe path %q must start with %s", contracts.ErrInvalidArgument, trimmed, windowsNamedPipePrefix)
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonConfigInvalid,
+			fmt.Sprintf("named pipe path must start with %s", windowsNamedPipePrefix),
+			nil,
+		).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigInvalid, nil))
 	}
 	if len(trimmed) > MaxNamedPipePathChars {
-		return fmt.Errorf("%w: named pipe path length %d > %d (%s)", contracts.ErrSocketPathTooLong, len(trimmed), MaxNamedPipePathChars, trimmed)
+		meta := map[string]string{
+			"limit":  strconv.Itoa(MaxNamedPipePathChars),
+			"actual": strconv.Itoa(len(trimmed)),
+		}
+		return contracts.NewCodedError(
+			contracts.ErrSocketPathTooLong,
+			contracts.ReasonConfigSocketPathTooLong,
+			fmt.Sprintf("named pipe path length %d > %d", len(trimmed), MaxNamedPipePathChars),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigSocketPathTooLong, meta))
 	}
 	name := strings.TrimPrefix(trimmed, windowsNamedPipePrefix)
 	if name == "" {
-		return fmt.Errorf("%w: named pipe name cannot be empty (%q)", contracts.ErrInvalidArgument, trimmed)
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonConfigInvalid,
+			"named pipe name cannot be empty",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigInvalid, nil))
 	}
 	if strings.Contains(name, `\`) || strings.Contains(name, "/") || strings.Contains(name, "..") {
-		return fmt.Errorf("%w: named pipe name %q contains illegal path separator or traversal", contracts.ErrInvalidArgument, trimmed)
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonConfigInvalid,
+			"named pipe name contains illegal path separator or traversal",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigInvalid, nil))
 	}
 	for _, r := range name {
 		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("%w: named pipe path %q contains control character", contracts.ErrInvalidArgument, trimmed)
+			return contracts.NewCodedError(
+				contracts.ErrInvalidArgument,
+				contracts.ReasonConfigInvalid,
+				"named pipe path contains control character",
+				nil,
+			).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigInvalid, nil))
 		}
 	}
 	return nil
