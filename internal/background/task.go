@@ -1,10 +1,12 @@
 package background
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,11 +15,20 @@ import (
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"github.com/charmbracelet/x/xpty"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 )
 
 // ==============================
-// 私有任务模型与进程组生命周期
+// 私有任务模型、异步日志写盘器与 PTY 生命周期
 // ==============================
+
+const (
+	maxPrePromoteBytes        = 64 << 10        // 3s 晋升门禁前的单任务首段脱敏输出暂存上限（64 KiB）
+	maxInMemoryTimelineEvents = 500             // 无 SQLite 仓储时的内存时间线事件保留上限
+	logPersistThrottle        = 5 * time.Second // 运行中任务 log_size_bytes 回写 SQLite 的节流间隔
+	sessionTaskRetentionCap   = 200             // 单会话保留的终态任务历史上限
+	workspaceTaskRetentionCap = 50              // 单工作区保留的终态用户终端历史上限
+)
 
 type backgroundSubscriber struct {
 	id       uint64                             // 订阅者唯一递增标识
@@ -27,51 +38,292 @@ type backgroundSubscriber struct {
 }
 
 type spawnSpec struct {
-	scope         corev1.TaskScope // 任务作用域（工作区级或会话级）
-	sessionID     string           // 所属会话 ID（仅会话级任务非空）
-	workspaceRoot string           // 子进程启动工作目录
-	command       string           // 待启动可执行命令或 Shell 路径
-	args          []string         // 命令参数列表
-	env           []string         // 子进程环境变量列表
-	cols          uint32           // 初始终端列数
-	rows          uint32           // 初始终端行数
-	title         string           // 任务展示标题
-	kind          string           // 任务类型标识（如 user_pty / agent_pty）
-	initialOwner  string           // 初始视口所有者客户端 ID
+	scope         corev1.TaskScope    // 任务作用域（工作区级或会话级）
+	category      corev1.TaskCategory // 任务物理类别（USER_PTY / AGENT_PTY）
+	sourceEngine  string              // 来源引擎标识（如 "local"）
+	sessionID     string              // 所属会话 ID（仅会话级任务非空）
+	workspaceRoot string              // 子进程启动工作目录
+	command       string              // 待启动可执行命令或 Shell 路径
+	args          []string            // 命令参数列表
+	env           []string            // 子进程环境变量列表
+	cols          uint32              // 初始终端列数
+	rows          uint32              // 初始终端行数
+	title         string              // 任务展示标题
+	kind          string              // 任务类型标识（如 user_pty / agent_pty / harness_auth_pty）
+	initialOwner  string              // 初始视口所有者客户端 ID
 }
 
-// managedTask 封装单个受管 PTY 任务的句柄、环形输出缓冲、订阅列表与可变运行态。
-// 跨协程读写 status、exitCode、cols、rows、viewportOwnerClientID 与 subs 时必须持有 mu；
-// done 在 pumpTask 完成尾部输出排空并广播终态帧后关闭。
-type managedTask struct {
-	id            string           // 任务全局唯一标识（bg_<uuid>）
-	sessionID     string           // 归属会话 ID
-	workspaceRoot string           // 任务工作目录
-	scope         corev1.TaskScope // 任务生命周期作用域
-	kind          string           // 任务类型标识
-	command       string           // 启动命令
-	title         string           // 任务标题
-	createdUnixMs int64            // 创建时间戳（Unix 毫秒）
+// taskLogWriter 为单个任务提供非阻塞合批的异步滚存落盘队列，
+// 保证落盘字节与内存 ByteRingBuffer 严格 1:1 对齐且关闭/查询时可确定性排空。
+type taskLogWriter struct {
+	store     *TaskLogStore
+	relPath   string
+	onAppended func(res LogAppendResult, forcePersist bool)
 
-	pty  xpty.Pty        // 底层跨平台伪终端句柄
-	cmd  *exec.Cmd       // 启动的子进程命令实例
-	pid  int             // 子进程 PID
-	pgid int             // 子进程所属进程组 PGID
-	ring *ByteRingBuffer // 累计字节偏移量环形输出缓冲区
+	mu         sync.Mutex
+	pending    [][]byte
+	flushWait  []chan struct{}
+	closed     bool
+	notify     chan struct{}
+	done       chan struct{}
+}
+
+func newTaskLogWriter(store *TaskLogStore, relPath string, onAppended func(res LogAppendResult, forcePersist bool)) *taskLogWriter {
+	w := &taskLogWriter{
+		store:      store,
+		relPath:    relPath,
+		onAppended: onAppended,
+		notify:     make(chan struct{}, 1),
+		done:       make(chan struct{}),
+	}
+	go w.loop()
+	return w
+}
+
+func (w *taskLogWriter) enqueue(chunk []byte) {
+	if w == nil || len(chunk) == 0 {
+		return
+	}
+	cp := make([]byte, len(chunk))
+	copy(cp, chunk)
+
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.pending = append(w.pending, cp)
+	w.mu.Unlock()
+
+	select {
+	case w.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (w *taskLogWriter) flush(ctx context.Context) {
+	if w == nil {
+		return
+	}
+	waitCh := make(chan struct{})
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		select {
+		case <-w.done:
+		case <-ctx.Done():
+		}
+		return
+	}
+	w.flushWait = append(w.flushWait, waitCh)
+	w.mu.Unlock()
+
+	select {
+	case w.notify <- struct{}{}:
+	default:
+	}
+
+	select {
+	case <-waitCh:
+	case <-w.done:
+	case <-ctx.Done():
+	}
+}
+
+func (w *taskLogWriter) closeAndWait() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	already := w.closed
+	w.closed = true
+	w.mu.Unlock()
+
+	if !already {
+		select {
+		case w.notify <- struct{}{}:
+		default:
+		}
+	}
+	<-w.done
+}
+
+func (w *taskLogWriter) loop() {
+	defer close(w.done)
+
+	var (
+		lastPersist        time.Time
+		persistedTruncated bool
+		lastEarliestOffset uint64
+	)
+	for {
+		w.mu.Lock()
+		batch := w.pending
+		w.pending = nil
+		waiters := w.flushWait
+		w.flushWait = nil
+		closed := w.closed
+		w.mu.Unlock()
+
+		if len(batch) > 0 {
+			combined := joinByteChunks(batch)
+			if res, err := w.store.Append(w.relPath, combined); err == nil && w.onAppended != nil {
+				now := time.Now()
+				// 发生头部滚动截断（首次截断或后续再次滚动推进 earliestOffset）时立即刷盘 SQLite，
+				// 消除 5 秒节流窗口内崩溃导致 log_size_bytes 与 is_log_truncated 失准的风险。
+				rolledNow := res.Truncated && (!persistedTruncated || res.EarliestOffset > lastEarliestOffset)
+				shouldPersist := closed || rolledNow || lastPersist.IsZero() || now.Sub(lastPersist) >= logPersistThrottle
+				if shouldPersist {
+					lastPersist = now
+					if res.Truncated {
+						persistedTruncated = true
+						lastEarliestOffset = res.EarliestOffset
+					}
+				}
+				w.onAppended(res, shouldPersist)
+			}
+		}
+
+		for _, ch := range waiters {
+			close(ch)
+		}
+
+		if closed {
+			// 再次检查确保无残留批次后退出。
+			w.mu.Lock()
+			empty := len(w.pending) == 0 && len(w.flushWait) == 0
+			w.mu.Unlock()
+			if empty {
+				return
+			}
+			continue
+		}
+
+		<-w.notify
+	}
+}
+
+func joinByteChunks(chunks [][]byte) []byte {
+	if len(chunks) == 1 {
+		return chunks[0]
+	}
+	total := 0
+	for _, c := range chunks {
+		total += len(c)
+	}
+	out := make([]byte, 0, total)
+	for _, c := range chunks {
+		out = append(out, c...)
+	}
+	return out
+}
+
+// managedTask 封装单个受管 PTY、ACP 代管只读终端或外部观测任务的句柄、环形输出缓冲、
+// 流式脱敏器、订阅列表与可变运行态。
+// 锁序红线：task.ioMu -> m.mu -> task.mu（绝不允许反向加锁）。
+type managedTask struct {
+	id             string               // 任务全局唯一标识
+	sessionID      string               // 归属会话 ID
+	workspaceRoot  string               // 任务工作目录
+	scope          corev1.TaskScope     // 任务生命周期作用域
+	category       corev1.TaskCategory  // 任务物理归属分类
+	logFormat      corev1.TaskLogFormat // 日志承载格式（ANSI 字节流或结构化时间线）
+	kind           string               // 任务类型标签
+	command        string               // 启动命令摘要
+	createdUnixMs  int64                // 创建时间戳（Unix 毫秒）
+	isObserved     bool                 // 是否为外部引擎观测任务（无宿主子进程句柄）
+
+	pty       xpty.Pty         // 底层跨平台伪终端句柄（仅 USER_PTY / AGENT_PTY 非空）
+	cmd       *exec.Cmd        // 启动的子进程命令实例（托管进程非空）
+	pid       int              // 子进程 PID
+	pgid      int              // 子进程所属进程组 PGID
+	ring      *ByteRingBuffer  // 累计字节偏移量环形输出缓冲区
+	sanitizer *StreamSanitizer // 每任务独立流式 UTF-8 脱敏器
+	acpOut    *acpOutputBuffer // 仅 ACP 代管终端使用：独立 OutputByteLimit UTF-8 头部截断缓冲
+
+	ioMu          sync.Mutex     // 串行化输出脱敏、环形缓冲写入与落盘入队
+	logRelPath    string         // 滚存日志相对路径（写入前固定或晋升时生成）
+	logWriter     *taskLogWriter // 懒启动的有界异步滚存写盘器
+	prePromoteBuf []byte         // 未晋升前的 <=64 KiB 首段脱敏输出缓冲
 
 	mu                    sync.RWMutex                     // 保护以下运行态字段与订阅表的读写锁
+	title                 string                           // 任务展示标题
+	sourceEngine          string                           // 来源引擎标识
+	externalTaskID        string                           // 外部引擎任务或进程聚类 ID
+	toolCallID            string                           // 关联工具调用 ID
+	subagentID            string                           // 关联外部子代理 ID
 	status                corev1.TaskStatus                // 当前任务运行状态
+	statusReason          string                           // 状态收敛或日志淘汰原因码
 	exitCode              int32                            // 子进程退出码
+	hasExitCode           bool                             // 是否存在有效退出码
+	exitSignal            string                           // 子进程终止信号（如 "killed" / "terminated"）
 	cols                  uint32                           // 当前 PTY 列数
 	rows                  uint32                           // 当前 PTY 行数
 	viewportOwnerClientID string                           // 当前拥有终端视口调整权（resize）的客户端 ID
+	detectedLocalURL      string                           // 自动探测到的本地预览地址
+	scheduleMeta          *corev1.TaskScheduleMeta         // 可选定时/调度元数据
+	logTruncated          bool                             // 滚存日志是否发生过截断
+	logSizeBytes          uint64                           // 累计脱敏写入总字节偏移
+	logEarliestOffset     uint64                           // 滚存文件当前保留的最早逻辑偏移
 	updatedUnixMs         int64                            // 最近一次状态或尺寸变更时间戳（Unix 毫秒）
+	finishedUnixMs        int64                            // 进入终态时间戳（活跃态为 0）
+	promoted              bool                             // 是否已通过 3s 晋升门禁对外暴露
+	promoteTimer          *time.Timer                      // 待触发的 3s 晋升定时器
+	events                []*corev1.TaskTimelineEvent      // 无持久化层时的内存时间线事件兜底缓冲
 	subs                  map[uint64]*backgroundSubscriber // 活跃订阅者集合
 	done                  chan struct{}                    // 任务终态广播完成后的关闭信号通道
+	doneOnce              sync.Once                        // 保证 done 仅关闭一次
 	closeOnce             sync.Once                        // 保证 PTY 句柄仅关闭一次
 }
 
+func (t *managedTask) closeDone() {
+	t.doneOnce.Do(func() {
+		close(t.done)
+	})
+}
+
+func (t *managedTask) isPromoted() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.promoted
+}
+
+func (t *managedTask) currentStatus() corev1.TaskStatus {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.status
+}
+
+func (t *managedTask) stopPromoteTimer() {
+	t.mu.Lock()
+	timer := t.promoteTimer
+	t.promoteTimer = nil
+	t.mu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+}
+
+func (t *managedTask) getLogEarliestOffset() uint64 {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.logEarliestOffset
+}
+
 func (t *managedTask) summaryLocked() *corev1.BackgroundTaskSummary {
+	var schedClone *corev1.TaskScheduleMeta
+	if t.scheduleMeta != nil {
+		if c, ok := proto.Clone(t.scheduleMeta).(*corev1.TaskScheduleMeta); ok {
+			schedClone = c
+		}
+	}
+	caps := ComputeTaskCapabilities(t.category, t.status, schedClone)
+	logSizeBytes := t.logSizeBytes
+	if t.ring != nil {
+		if latest := t.ring.LatestOffset(); latest > logSizeBytes {
+			logSizeBytes = latest
+		}
+	}
 	return &corev1.BackgroundTaskSummary{
 		TaskId:                t.id,
 		SessionId:             t.sessionID,
@@ -87,6 +339,20 @@ func (t *managedTask) summaryLocked() *corev1.BackgroundTaskSummary {
 		ViewportOwnerClientId: t.viewportOwnerClientID,
 		CreatedUnixMs:         t.createdUnixMs,
 		UpdatedUnixMs:         t.updatedUnixMs,
+		Category:              t.category,
+		LogFormat:             t.logFormat,
+		Capabilities:          caps,
+		SourceEngine:          t.sourceEngine,
+		ExternalTaskId:        t.externalTaskID,
+		ToolCallId:            t.toolCallID,
+		SubagentId:            t.subagentID,
+		DetectedLocalUrl:      t.detectedLocalURL,
+		ScheduleMeta:          schedClone,
+		HasExitCode:           t.hasExitCode,
+		LogTruncated:          t.logTruncated,
+		LogSizeBytes:          logSizeBytes,
+		FinishedUnixMs:        t.finishedUnixMs,
+		StatusReason:          t.statusReason,
 	}
 }
 
@@ -111,8 +377,157 @@ func (t *managedTask) broadcast(frame *corev1.BackgroundServerFrame) {
 		select {
 		case sub.ch <- frame:
 		default:
-			// 慢消费者队列已满时直接丢弃该帧，防止阻塞 PTY 读取协程或其他健康订阅者。
+			// 慢消费者队列已满时直接丢弃该帧，防止阻塞读取协程或其他健康订阅者。
 		}
+	}
+}
+
+func (t *managedTask) appendInMemoryEvent(ev *corev1.TaskTimelineEvent) {
+	if ev == nil {
+		return
+	}
+	cloned, ok := proto.Clone(ev).(*corev1.TaskTimelineEvent)
+	if !ok || cloned == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.events = append(t.events, cloned)
+	if len(t.events) > maxInMemoryTimelineEvents {
+		t.events = append([]*corev1.TaskTimelineEvent(nil), t.events[len(t.events)-maxInMemoryTimelineEvents:]...)
+	}
+}
+
+func (t *managedTask) listInMemoryEvents(limit int) []*corev1.TaskTimelineEvent {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if len(t.events) == 0 {
+		return nil
+	}
+	src := t.events
+	if limit > 0 && len(src) > limit {
+		src = src[len(src)-limit:]
+	}
+	out := make([]*corev1.TaskTimelineEvent, 0, len(src))
+	for _, ev := range src {
+		if c, ok := proto.Clone(ev).(*corev1.TaskTimelineEvent); ok && c != nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// ensureLogWriterLocked 必须在持有 task.ioMu 时调用。
+func (m *BackgroundManager) ensureLogWriterLocked(task *managedTask) *taskLogWriter {
+	if task.logWriter != nil {
+		return task.logWriter
+	}
+	logStore := m.getLogStore()
+	if logStore == nil || task.kind == authPtyTaskKind {
+		return nil
+	}
+	if task.logRelPath == "" {
+		rel, err := RelPathForTask(task.sessionID, task.workspaceRoot, task.id)
+		if err != nil {
+			return nil
+		}
+		task.logRelPath = rel
+	}
+	task.logWriter = newTaskLogWriter(logStore, task.logRelPath, func(res LogAppendResult, forcePersist bool) {
+		task.mu.Lock()
+		if res.TotalOffset > task.logSizeBytes {
+			task.logSizeBytes = res.TotalOffset
+		}
+		task.logEarliestOffset = res.EarliestOffset
+		if res.Truncated {
+			task.logTruncated = true
+		}
+		task.mu.Unlock()
+
+		if forcePersist {
+			m.persistTaskMeta(context.Background(), task)
+		}
+	})
+	return task.logWriter
+}
+
+func (m *BackgroundManager) flushTaskLogWriter(ctx context.Context, task *managedTask) {
+	if task == nil {
+		return
+	}
+	task.ioMu.Lock()
+	w := task.logWriter
+	task.ioMu.Unlock()
+	if w != nil {
+		w.flush(ctx)
+	}
+}
+
+// ingestSanitizedOutputLocked 将已完成流式脱敏的同一份字节同步写入内存环形缓冲、异步磁盘落盘队列并广播，
+// 保证内存环与磁盘文件累计 offset 1:1 严格对齐。调用前必须持有 task.ioMu。
+func (m *BackgroundManager) ingestSanitizedOutputLocked(task *managedTask, sanitized []byte) {
+	if len(sanitized) == 0 {
+		return
+	}
+	offset := task.ring.Write(sanitized)
+	detected := detectLocalURL(sanitized)
+	nowMs := time.Now().UnixMilli()
+
+	task.mu.Lock()
+	task.logSizeBytes = offset
+	task.updatedUnixMs = nowMs
+	if detected != "" && task.detectedLocalURL == "" {
+		task.detectedLocalURL = detected
+	}
+	task.mu.Unlock()
+
+	if w := m.ensureLogWriterLocked(task); w != nil {
+		w.enqueue(sanitized)
+	}
+
+	frameData := make([]byte, len(sanitized))
+	copy(frameData, sanitized)
+	task.broadcast(&corev1.BackgroundServerFrame{
+		TaskId:          task.id,
+		Offset:          offset,
+		TimestampUnixMs: nowMs,
+		Event: &corev1.BackgroundServerFrame_PtyOutput{
+			PtyOutput: &corev1.PtyOutputEvent{Data: frameData},
+		},
+	})
+}
+
+// ingestTaskOutput 对原始输出执行流式脱敏后同步写入内存环与磁盘滚存队列。
+func (m *BackgroundManager) ingestTaskOutput(task *managedTask, raw []byte) {
+	if task == nil || len(raw) == 0 {
+		return
+	}
+	task.ioMu.Lock()
+	defer task.ioMu.Unlock()
+
+	sanitized := raw
+	if task.sanitizer != nil {
+		sanitized = task.sanitizer.Write(raw)
+	}
+	m.ingestSanitizedOutputLocked(task, sanitized)
+}
+
+// flushAndCloseTaskOutput 冲刷流式脱敏器残片并同步等待异步滚存写盘器排空关闭。
+func (m *BackgroundManager) flushAndCloseTaskOutput(task *managedTask) {
+	if task == nil {
+		return
+	}
+	task.ioMu.Lock()
+	if task.sanitizer != nil && task.isPromoted() {
+		if tail := task.sanitizer.Flush(); len(tail) > 0 {
+			m.ingestSanitizedOutputLocked(task, tail)
+		}
+	}
+	w := task.logWriter
+	task.ioMu.Unlock()
+
+	if w != nil {
+		w.closeAndWait()
 	}
 }
 
@@ -157,16 +572,41 @@ func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
 		}
 	}
 
+	category := spec.category
+	if category == corev1.TaskCategory_TASK_CATEGORY_UNSPECIFIED {
+		if spec.scope == corev1.TaskScope_TASK_SCOPE_SESSION {
+			category = corev1.TaskCategory_TASK_CATEGORY_AGENT_PTY
+		} else {
+			category = corev1.TaskCategory_TASK_CATEGORY_USER_PTY
+		}
+	}
+
 	nowMs := time.Now().UnixMilli()
 	taskID := "bg_" + uuid.NewString()
+	var (
+		sanitizer  *StreamSanitizer
+		logRelPath string
+	)
+	if spec.kind != authPtyTaskKind {
+		sanitizer = m.newStreamSanitizer(spec.sessionID)
+		if m.getLogStore() != nil {
+			if rel, relErr := RelPathForTask(spec.sessionID, spec.workspaceRoot, taskID); relErr == nil {
+				logRelPath = rel
+			}
+		}
+	}
+
 	task := &managedTask{
 		id:                    taskID,
 		sessionID:             spec.sessionID,
 		workspaceRoot:         spec.workspaceRoot,
 		scope:                 spec.scope,
+		category:              category,
+		logFormat:             corev1.TaskLogFormat_TASK_LOG_FORMAT_ANSI_STREAM,
 		kind:                  spec.kind,
 		command:               spec.command,
 		title:                 spec.title,
+		sourceEngine:          spec.sourceEngine,
 		createdUnixMs:         nowMs,
 		updatedUnixMs:         nowMs,
 		pty:                   pt,
@@ -174,10 +614,13 @@ func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
 		pid:                   pid,
 		pgid:                  pgid,
 		ring:                  NewByteRingBuffer(m.ringBufferBytes),
+		sanitizer:             sanitizer,
+		logRelPath:            logRelPath,
 		status:                corev1.TaskStatus_TASK_STATUS_RUNNING,
 		cols:                  spec.cols,
 		rows:                  spec.rows,
 		viewportOwnerClientID: spec.initialOwner,
+		promoted:              true,
 		subs:                  make(map[uint64]*backgroundSubscriber),
 		done:                  make(chan struct{}),
 	}
@@ -186,6 +629,9 @@ func (m *BackgroundManager) spawnPtyTask(spec spawnSpec) (*managedTask, error) {
 	m.tasks[taskID] = task
 	m.mu.Unlock()
 
+	if spec.kind != authPtyTaskKind {
+		m.persistTaskMeta(context.Background(), task)
+	}
 	m.publishNotice(task.summary())
 	go m.pumpTask(task)
 	return task, nil
@@ -201,15 +647,19 @@ func (m *BackgroundManager) pumpTask(task *managedTask) {
 			if n > 0 {
 				chunk := make([]byte, n)
 				copy(chunk, buf[:n])
-				offset := task.ring.Write(chunk)
-				task.broadcast(&corev1.BackgroundServerFrame{
-					TaskId:          task.id,
-					Offset:          offset,
-					TimestampUnixMs: time.Now().UnixMilli(),
-					Event: &corev1.BackgroundServerFrame_PtyOutput{
-						PtyOutput: &corev1.PtyOutputEvent{Data: chunk},
-					},
-				})
+				if task.kind == authPtyTaskKind {
+					offset := task.ring.Write(chunk)
+					task.broadcast(&corev1.BackgroundServerFrame{
+						TaskId:          task.id,
+						Offset:          offset,
+						TimestampUnixMs: time.Now().UnixMilli(),
+						Event: &corev1.BackgroundServerFrame_PtyOutput{
+							PtyOutput: &corev1.PtyOutputEvent{Data: chunk},
+						},
+					})
+				} else {
+					m.ingestTaskOutput(task, chunk)
+				}
 			}
 			if err != nil {
 				return
@@ -226,28 +676,45 @@ func (m *BackgroundManager) pumpTask(task *managedTask) {
 	select {
 	case <-readDone:
 	case <-time.After(150 * time.Millisecond):
-		task.closeOnce.Do(func() { _ = task.pty.Close() })
+		task.closeOnce.Do(func() {
+			if task.pty != nil {
+				_ = task.pty.Close()
+			}
+		})
 		<-readDone
 	}
-	task.closeOnce.Do(func() { _ = task.pty.Close() })
+	task.closeOnce.Do(func() {
+		if task.pty != nil {
+			_ = task.pty.Close()
+		}
+	})
+
+	// 退出前排空流式脱敏残片并确保全部字节落盘。
+	if task.kind != authPtyTaskKind {
+		m.flushAndCloseTaskOutput(task)
+	}
 
 	exitCode := int32(0)
+	hasExitCode := true
 	finalStatus := corev1.TaskStatus_TASK_STATUS_EXITED
 	msg := "process exited"
+	sig := extractProcessSignal(waitErr)
 	if waitErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {
 			exitCode = int32(exitErr.ExitCode())
-			if exitCode < 0 {
+			if exitCode < 0 || sig != "" {
 				finalStatus = corev1.TaskStatus_TASK_STATUS_KILLED
 				msg = "process killed"
 			}
 		} else {
+			hasExitCode = false
 			finalStatus = corev1.TaskStatus_TASK_STATUS_FAILED
 			msg = waitErr.Error()
 		}
 	}
 
+	nowMs := time.Now().UnixMilli()
 	task.mu.Lock()
 	if task.status == corev1.TaskStatus_TASK_STATUS_KILLED {
 		finalStatus = corev1.TaskStatus_TASK_STATUS_KILLED
@@ -256,14 +723,23 @@ func (m *BackgroundManager) pumpTask(task *managedTask) {
 		task.status = finalStatus
 	}
 	task.exitCode = exitCode
-	task.updatedUnixMs = time.Now().UnixMilli()
+	task.hasExitCode = hasExitCode
+	task.exitSignal = sig
+	task.statusReason = msg
+	task.updatedUnixMs = nowMs
+	task.finishedUnixMs = nowMs
 	summary := task.summaryLocked()
 	task.mu.Unlock()
+
+	if task.kind != authPtyTaskKind {
+		m.persistTaskMeta(context.Background(), task)
+		m.pruneExcessTasks(context.Background(), task.sessionID, task.workspaceRoot)
+	}
 
 	task.broadcast(&corev1.BackgroundServerFrame{
 		TaskId:          task.id,
 		Offset:          task.ring.LatestOffset(),
-		TimestampUnixMs: time.Now().UnixMilli(),
+		TimestampUnixMs: nowMs,
 		Event: &corev1.BackgroundServerFrame_TaskStateChanged{
 			TaskStateChanged: &corev1.TaskStateChangedEvent{
 				Status:   summary.Status,
@@ -273,15 +749,23 @@ func (m *BackgroundManager) pumpTask(task *managedTask) {
 		},
 	})
 	m.publishNotice(summary)
-	close(task.done)
+	task.closeDone()
 }
 
 func (m *BackgroundManager) killTask(task *managedTask) error {
+	if task == nil {
+		return nil
+	}
+	task.stopPromoteTimer()
+
 	task.mu.Lock()
 	alreadyDone := task.status != corev1.TaskStatus_TASK_STATUS_RUNNING
 	if !alreadyDone {
+		nowMs := time.Now().UnixMilli()
 		task.status = corev1.TaskStatus_TASK_STATUS_KILLED
-		task.updatedUnixMs = time.Now().UnixMilli()
+		task.statusReason = "killed"
+		task.updatedUnixMs = nowMs
+		task.finishedUnixMs = nowMs
 	}
 	task.mu.Unlock()
 
@@ -293,7 +777,9 @@ func (m *BackgroundManager) killTask(task *managedTask) error {
 	}
 
 	task.closeOnce.Do(func() {
-		_ = task.pty.Close()
+		if task.pty != nil {
+			_ = task.pty.Close()
+		}
 	})
 
 	select {
@@ -301,4 +787,19 @@ func (m *BackgroundManager) killTask(task *managedTask) error {
 	case <-time.After(3 * time.Second):
 	}
 	return killErr
+}
+
+func formatCommandSummary(command string, args []string) string {
+	parts := make([]string, 0, 1+len(args))
+	if cmd := strings.TrimSpace(command); cmd != "" {
+		parts = append(parts, cmd)
+	}
+	for _, a := range args {
+		parts = append(parts, a)
+	}
+	joined := strings.TrimSpace(strings.Join(parts, " "))
+	if len(joined) > 160 {
+		return joined[:157] + "..."
+	}
+	return joined
 }

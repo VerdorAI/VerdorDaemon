@@ -1090,6 +1090,76 @@ CREATE INDEX IF NOT EXISTS idx_automation_run_sessions_session
 			return nil
 		},
 	},
+	{
+		version: 31,
+		name:    "background_tasks_and_schedule_origin",
+		sql: `
+CREATE TABLE IF NOT EXISTS session_background_tasks (
+	task_id           TEXT PRIMARY KEY,
+	session_id        TEXT NOT NULL DEFAULT '',
+	workspace_root    TEXT NOT NULL DEFAULT '',
+	scope             INTEGER NOT NULL DEFAULT 1,
+	category          INTEGER NOT NULL DEFAULT 0,
+	log_format        INTEGER NOT NULL DEFAULT 1,
+	source_engine     TEXT NOT NULL DEFAULT '',
+	external_task_id  TEXT NOT NULL DEFAULT '',
+	tool_call_id      TEXT NOT NULL DEFAULT '',
+	subagent_id       TEXT NOT NULL DEFAULT '',
+	status            INTEGER NOT NULL DEFAULT 0,
+	status_reason     TEXT NOT NULL DEFAULT '',
+	title             TEXT NOT NULL DEFAULT '',
+	command           TEXT NOT NULL DEFAULT '',
+	exit_code         INTEGER NOT NULL DEFAULT 0,
+	has_exit_code     INTEGER NOT NULL DEFAULT 0,
+	capabilities_json TEXT NOT NULL DEFAULT '{}',
+	schedule_json     TEXT NOT NULL DEFAULT '{}',
+	detected_url      TEXT NOT NULL DEFAULT '',
+	log_rel_path      TEXT NOT NULL DEFAULT '',
+	log_size_bytes    INTEGER NOT NULL DEFAULT 0,
+	is_log_truncated  INTEGER NOT NULL DEFAULT 0,
+	daemon_epoch      TEXT NOT NULL DEFAULT '',
+	created_unix_ms   INTEGER NOT NULL,
+	updated_unix_ms   INTEGER NOT NULL,
+	finished_unix_ms  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_bg_tasks_session_updated
+	ON session_background_tasks(session_id, updated_unix_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_session_bg_tasks_workspace_updated
+	ON session_background_tasks(workspace_root, updated_unix_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_session_bg_tasks_external_lookup
+	ON session_background_tasks(session_id, source_engine, external_task_id);
+
+CREATE TABLE IF NOT EXISTS session_task_timeline_events (
+	event_id          TEXT PRIMARY KEY,
+	task_id           TEXT NOT NULL REFERENCES session_background_tasks(task_id) ON DELETE CASCADE,
+	kind              TEXT NOT NULL,
+	summary           TEXT NOT NULL DEFAULT '',
+	detail            TEXT NOT NULL DEFAULT '',
+	linked_session_id TEXT NOT NULL DEFAULT '',
+	timestamp_unix_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_task_events_task_ts
+	ON session_task_timeline_events(task_id, timestamp_unix_ms ASC);
+`,
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			if err := ensureTableColumn(
+				ctx, tx, "schedules", "created_by_session_id",
+				`ALTER TABLE schedules ADD COLUMN created_by_session_id TEXT NOT NULL DEFAULT '';`,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+CREATE INDEX IF NOT EXISTS idx_schedules_created_by_session
+	ON schedules(created_by_session_id) WHERE created_by_session_id != '';`); err != nil {
+				return fmt.Errorf("create idx_schedules_created_by_session: %w", err)
+			}
+			return nil
+		},
+	},
 }
 
 // ==============================

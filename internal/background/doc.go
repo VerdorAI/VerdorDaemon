@@ -1,13 +1,21 @@
-// Package background 托管工作区级用户交互 PTY 与会话级 Agent 后台 PTY 任务。
+// Package background 托管工作区级用户交互 PTY、会话级 Agent 后台 PTY、ACP 强只读受管终端、
+// 外部引擎观测异步任务/定时调度与有界滚存历史日志库。
 //
-// 本包依据 spec/0002、spec/0010、design/0001、design/0003 与 research/0003 面向内部运行时装配层（如 internal/app）
-// 及 gRPC 服务层提供 [corev1.BackgroundServiceServer] 的完整实现，
-// 依托 xpty 抽象伪终端并在底层借助 [supervisor.ProcessSupervisor] 完成进程组（PGID / Job Object）隔离追踪与级联回收。
+// 本包依据 spec/0002、spec/0010、design/0001、design/0003、design/0081 与 research/0003/0045 面向内部运行时装配层
+// （如 internal/app）及 gRPC 服务层提供 [corev1.BackgroundServiceServer]、[contracts.AuthTerminalRunner]、
+// [contracts.ManagedTerminalRunner] 与 [contracts.SessionBackgroundSink] 的完整实现，
+// 依托 xpty 抽象伪终端与 [supervisor.ProcessSupervisor] 进程组（PGID / Job Object）隔离追踪，
+// 并严守不反向导入 internal/daemon、internal/storage 或 internal/automation 的分层红线。
 //
 // # 核心类型与协作路径
 //
-//   - [BackgroundManager]：后台 PTY 任务核心管理器，实现 [corev1.BackgroundServiceServer]，
-//     维护任务注册表并负责用户交互终端创建、会话后台进程派生、查询、控制与终止。
+//   - [BackgroundManager]：后台任务与只读历史核心管理器，通过 [BackgroundManager.SetRuntimeDeps] 接入
+//     持久化仓储、[TaskLogStore]、虚拟路径脱敏钩子、自动化投影器与全局通知总线；
+//     通过 [ComputeTaskCapabilities] 对五类任务形态执行服务端权威能力计算，
+//     并在 ControlBackground 中对越权写入、视口抢占/调尺与不可直停请求返回结构化 CodedError 硬拒。
+//   - [TaskLogStore] 与 [StreamSanitizer]：基于 os.OpenRoot 与 0700/0600 权限的独立有界滚存日志库
+//     （单任务 4 MiB 上限 / 3 MiB UTF-8 安全尾部截断、单会话 24 MiB / 全节点 256 MiB LRU 淘汰），
+//     配合流式 UTF-8 跨块安全脱敏器保障内存 [ByteRingBuffer] 与磁盘文件 offset 1:1 严格对齐。
 //   - [ManagerConfig] 与 [NewBackgroundManager]：配置并构造管理器实例，
 //     注入进程组监控器、[contracts.WorkspaceManager]、通知发布器及心跳/缓冲参数。
 //   - [StartSessionPtySpec] 与 [BackgroundManager.StartSessionPty]：

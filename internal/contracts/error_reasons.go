@@ -108,6 +108,12 @@ const (
 	ReasonConfigAutomationLimitOutOfRange   ErrorReason = "CONFIG_AUTOMATION_LIMIT_OUT_OF_RANGE"
 	ReasonConfigCapabilityDisabled          ErrorReason = "CONFIG_CAPABILITY_DISABLED"
 	ReasonConfigDaemonLocked                ErrorReason = "CONFIG_DAEMON_LOCKED"
+
+	// Task / Background 域（design/0081 只读安全硬门禁与历史清理）。
+	ReasonTaskReadOnlyNotInteractive ErrorReason = "TASK_READ_ONLY_NOT_INTERACTIVE"
+	ReasonTaskViewportNotResizable   ErrorReason = "TASK_VIEWPORT_NOT_RESIZABLE"
+	ReasonTaskNotDirectlyStoppable   ErrorReason = "TASK_NOT_DIRECTLY_STOPPABLE"
+	ReasonTaskStillActiveCannotDelete ErrorReason = "TASK_STILL_ACTIVE_CANNOT_DELETE"
 )
 
 // AllErrorReasons 返回本仓统一登记的全部结构化错误原因码副本，供 CI 与 i18n 词典对称性测试对账。
@@ -205,4 +211,8 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonConfigAutomationLimitOutOfRange,
 	ReasonConfigCapabilityDisabled,
 	ReasonConfigDaemonLocked,
+	ReasonTaskReadOnlyNotInteractive,
+	ReasonTaskViewportNotResizable,
+	ReasonTaskNotDirectlyStoppable,
+	ReasonTaskStillActiveCannotDelete,
 }

@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package verdor.core.v1;
 
+import "verdor/core/v1/background.proto";
 import "verdor/core/v1/common.proto";
 import "verdor/core/v1/project.proto";
 
@@ -332,6 +333,8 @@ message GetSessionSnapshotResponse {
   ComposerDraft composer_draft = 16;
   SessionRightSideState right_side_state = 17;
   SessionRecapStatus recap_status = 18;
+  // Field 19 reserved for design/0075 session plans.
+  repeated BackgroundTaskSummary session_tasks = 20;
 }
 
 // Latest completed recap; never included in the conversation transcript.
@@ -486,6 +489,8 @@ message SessionServerFrame {
     ContinuationCommittedEvent continuation_committed = 38;
     ApprovalExecutionChangedEvent approval_execution_changed = 39;
     RuntimeStateChangedEvent runtime_state_changed = 40;
+    // Field 41 reserved for design/0075 plan_updated.
+    BackgroundTaskSummary background_task_updated = 42;
   }
 }
 
@@ -542,6 +547,8 @@ message WatchAttachedEvent {
   SessionRuntimeState runtime_state = 16;
   string account_id = 17;
   string account_label = 18;
+  // Field 19 reserved for design/0075 session plans.
+  repeated BackgroundTaskSummary session_tasks = 20;
 }
 
 message SessionHeartbeatEvent {

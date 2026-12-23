@@ -98,7 +98,11 @@
     "CONFIG_ROLLBACK_LIMIT_OUT_OF_RANGE": "Rollback checkpoint limit is out of range. Enter a value between 0 and {limit}.",
     "CONFIG_AUTOMATION_LIMIT_OUT_OF_RANGE": "Maximum concurrent automation runs is out of range. Enter a value between 1 and {limit}.",
     "CONFIG_CAPABILITY_DISABLED": "Built-in platform AI capabilities are disabled or missing model credentials.",
-    "CONFIG_DAEMON_LOCKED": "Another background service instance is already running and holds the host lock."
+    "CONFIG_DAEMON_LOCKED": "Another background service instance is already running and holds the host lock.",
+    "TASK_READ_ONLY_NOT_INTERACTIVE": "This task is read-only. You can view, search, and quote logs, but interactive input is disabled.",
+    "TASK_VIEWPORT_NOT_RESIZABLE": "This task is a read-only log view and does not support resizing or claiming terminal viewport control.",
+    "TASK_NOT_DIRECTLY_STOPPABLE": "This task is managed internally by the agent engine and cannot be stopped directly. Ask the agent to stop it in chat.",
+    "TASK_STILL_ACTIVE_CANNOT_DELETE": "Running or scheduled tasks cannot be cleared until they finish."
   },
   "session": {
     "new_chat": "New Chat",

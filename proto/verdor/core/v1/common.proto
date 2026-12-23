@@ -248,6 +248,9 @@ enum TaskStatus {
   TASK_STATUS_EXITED = 2;
   TASK_STATUS_KILLED = 3;
   TASK_STATUS_FAILED = 4;
+  TASK_STATUS_SCHEDULED = 5;
+  TASK_STATUS_CANCELLED = 6;
+  TASK_STATUS_UNKNOWN = 7;
 }
 
 // InstructionSource identifies which user-level global instruction file was selected.

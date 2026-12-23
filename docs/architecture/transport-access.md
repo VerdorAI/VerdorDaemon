@@ -6,7 +6,7 @@
 
 ## 依赖与数据流
 
-- 允许依赖方向：`internal/config`、`internal/transport` → `internal/contracts`、`gen/verdor/core/v1`；`internal/supervisor` 仅依赖 Go 标准库；`internal/background` → `internal/contracts`、`internal/supervisor`、`gen/verdor/core/v1`。
+- 允许依赖方向：`internal/config`、`internal/transport` → `internal/contracts`、`gen/verdor/core/v1`；`internal/supervisor` 仅依赖 Go 标准库；`internal/background` → `internal/contracts`、`internal/supervisor`、`internal/rpcerr`、`internal/redact`、`gen/verdor/core/v1`（严禁依赖 `internal/daemon`、`internal/storage`、`internal/automation`）。
 - 禁止反向依赖：上述四包均不得引入 `internal/app` 或 `internal/daemon`。
 - 数据流：外部客户端请求 → `transport`（UDS 原子监听器或 TLS 1.3 + `BearerUnaryInterceptor`/`BearerStreamInterceptor`）→ `Services`（`internal/daemon`、`config`、`workspace`、`background`、`preview` 实现）→ 受管子进程统一落入 `supervisor.ProcessSupervisor` 进程组追踪。
 

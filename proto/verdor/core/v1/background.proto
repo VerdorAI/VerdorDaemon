@@ -6,13 +6,60 @@ import "verdor/core/v1/common.proto";
 
 option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
 
-// BackgroundService manages workspace user interactive PTYs and session-scoped background tasks.
+// BackgroundService manages workspace user interactive PTYs, session-scoped background tasks,
+// ACP hosted read-only terminals, external observed async tasks/schedules, and historical logs.
 service BackgroundService {
   rpc CreateUserTerminal(CreateUserTerminalRequest) returns (CreateUserTerminalResponse);
   rpc ListBackgroundTasks(ListBackgroundTasksRequest) returns (ListBackgroundTasksResponse);
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   rpc WatchBackground(WatchBackgroundRequest) returns (stream BackgroundServerFrame);
   rpc ControlBackground(ControlBackgroundRequest) returns (ControlBackgroundResponse);
+  rpc GetBackgroundTaskHistory(GetBackgroundTaskHistoryRequest) returns (GetBackgroundTaskHistoryResponse);
+  rpc DeleteBackgroundTaskHistory(DeleteBackgroundTaskHistoryRequest) returns (DeleteBackgroundTaskHistoryResponse);
+}
+
+enum TaskCategory {
+  TASK_CATEGORY_UNSPECIFIED = 0;
+  TASK_CATEGORY_USER_PTY = 1;
+  TASK_CATEGORY_AGENT_PTY = 2;
+  TASK_CATEGORY_ACP_HOSTED_TERMINAL = 3;
+  TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND = 4;
+  TASK_CATEGORY_SCHEDULE_OR_TIMER = 5;
+}
+
+enum TaskLogFormat {
+  TASK_LOG_FORMAT_UNSPECIFIED = 0;
+  TASK_LOG_FORMAT_ANSI_STREAM = 1;
+  TASK_LOG_FORMAT_STRUCTURED_TIMELINE = 2;
+}
+
+message TaskCapabilities {
+  bool can_write_input = 1;
+  bool can_resize_viewport = 2;
+  bool can_stop_directly = 3;
+  bool can_request_agent_stop = 4;
+}
+
+message TaskScheduleMeta {
+  string kind = 1;
+  string expression = 2;
+  string timezone = 3;
+  string prompt_summary = 4;
+  bool recurring = 5;
+  bool durable = 6;
+  int64 next_fire_unix_ms = 7;
+  uint32 fire_count = 8;
+  uint32 max_iterations = 9;
+  string automation_id = 10;
+}
+
+message TaskTimelineEvent {
+  string event_id = 1;
+  string kind = 2;
+  string summary = 3;
+  string detail = 4;
+  string linked_session_id = 5;
+  int64 timestamp_unix_ms = 6;
 }
 
 message BackgroundTaskSummary {
@@ -30,6 +77,20 @@ message BackgroundTaskSummary {
   string viewport_owner_client_id = 12;
   int64 created_unix_ms = 13;
   int64 updated_unix_ms = 14;
+  TaskCategory category = 15;
+  TaskLogFormat log_format = 16;
+  TaskCapabilities capabilities = 17;
+  string source_engine = 18;
+  string external_task_id = 19;
+  string tool_call_id = 20;
+  string subagent_id = 21;
+  string detected_local_url = 22;
+  TaskScheduleMeta schedule_meta = 23;
+  bool has_exit_code = 24;
+  bool log_truncated = 25;
+  uint64 log_size_bytes = 26;
+  int64 finished_unix_ms = 27;
+  string status_reason = 28;
 }
 
 message CreateUserTerminalRequest {
@@ -48,6 +109,8 @@ message ListBackgroundTasksRequest {
   string session_id = 1;
   string workspace_root = 2;
   TaskScope scope = 3;
+  bool include_historical = 4;
+  bool include_automations = 5;
 }
 
 message ListBackgroundTasksResponse {
@@ -69,6 +132,7 @@ message BackgroundServerFrame {
     TaskStateChangedEvent task_state_changed = 12;
     ViewportOwnerChangedEvent viewport_owner_changed = 13;
     BackgroundHeartbeatEvent heartbeat = 14;
+    TaskTimelineEvent task_timeline_event = 15;
   }
 }
 
@@ -131,4 +195,31 @@ message ControlBackgroundResponse {
   bool ok = 1;
   string message = 2;
   BackgroundTaskSummary task = 3;
+}
+
+message GetBackgroundTaskHistoryRequest {
+  string task_id = 1;
+  uint64 tail_bytes = 2;
+  uint64 before_offset = 3;
+  uint64 after_offset = 4;
+  uint32 event_limit = 5;
+}
+
+message GetBackgroundTaskHistoryResponse {
+  BackgroundTaskSummary task = 1;
+  bytes log_chunk = 2;
+  uint64 start_offset = 3;
+  uint64 end_offset = 4;
+  uint64 earliest_available_offset = 5;
+  bool has_more_before = 6;
+  repeated TaskTimelineEvent events = 7;
+}
+
+message DeleteBackgroundTaskHistoryRequest {
+  string task_id = 1;
+}
+
+message DeleteBackgroundTaskHistoryResponse {
+  bool deleted = 1;
+  string task_id = 2;
 }

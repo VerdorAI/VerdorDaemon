@@ -72,3 +72,35 @@ func TestSanitizeTextWithOptions_SecretsAndIdempotency(t *testing.T) {
 		t.Fatalf("expected 0 hits on second pass, got %d", secondHits)
 	}
 }
+
+func TestSanitizeSecretsWithoutEmail_MasksMCPTokenAndPreservesEmail(t *testing.T) {
+	t.Parallel()
+
+	raw := strings.Join([]string{
+		"Author: Alice <author@example.com>",
+		"export VERDOR_MCP_TOKEN=mcp_secret_token_998877",
+		"mcp_token=inner_secret_4455",
+		"Authorization: Bearer top_secret_bearer_123",
+	}, "\n")
+
+	cleaned, hits := SanitizeSecretsWithoutEmail(raw)
+	if hits < 3 {
+		t.Fatalf("expected at least 3 redaction hits, got %d in:\n%s", hits, cleaned)
+	}
+	if !strings.Contains(cleaned, "author@example.com") {
+		t.Fatalf("expected email to be preserved verbatim, got:\n%s", cleaned)
+	}
+	for _, secret := range []string{"mcp_secret_token_998877", "inner_secret_4455", "top_secret_bearer_123"} {
+		if strings.Contains(cleaned, secret) {
+			t.Fatalf("SanitizeSecretsWithoutEmail leaked %q in:\n%s", secret, cleaned)
+		}
+	}
+	if !strings.Contains(cleaned, "VERDOR_MCP_TOKEN=[REDACTED]") || !strings.Contains(cleaned, "mcp_token=[REDACTED]") {
+		t.Fatalf("expected KV secret placeholders in:\n%s", cleaned)
+	}
+
+	again, secondHits := SanitizeSecretsWithoutEmail(cleaned)
+	if again != cleaned || secondHits != 0 {
+		t.Fatalf("expected idempotent second pass (hits=0), got hits=%d out=%q", secondHits, again)
+	}
+}

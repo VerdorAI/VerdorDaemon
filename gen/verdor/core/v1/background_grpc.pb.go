@@ -19,23 +19,28 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	BackgroundService_CreateUserTerminal_FullMethodName  = "/verdor.core.v1.BackgroundService/CreateUserTerminal"
-	BackgroundService_ListBackgroundTasks_FullMethodName = "/verdor.core.v1.BackgroundService/ListBackgroundTasks"
-	BackgroundService_WatchBackground_FullMethodName     = "/verdor.core.v1.BackgroundService/WatchBackground"
-	BackgroundService_ControlBackground_FullMethodName   = "/verdor.core.v1.BackgroundService/ControlBackground"
+	BackgroundService_CreateUserTerminal_FullMethodName          = "/verdor.core.v1.BackgroundService/CreateUserTerminal"
+	BackgroundService_ListBackgroundTasks_FullMethodName         = "/verdor.core.v1.BackgroundService/ListBackgroundTasks"
+	BackgroundService_WatchBackground_FullMethodName             = "/verdor.core.v1.BackgroundService/WatchBackground"
+	BackgroundService_ControlBackground_FullMethodName           = "/verdor.core.v1.BackgroundService/ControlBackground"
+	BackgroundService_GetBackgroundTaskHistory_FullMethodName    = "/verdor.core.v1.BackgroundService/GetBackgroundTaskHistory"
+	BackgroundService_DeleteBackgroundTaskHistory_FullMethodName = "/verdor.core.v1.BackgroundService/DeleteBackgroundTaskHistory"
 )
 
 // BackgroundServiceClient is the client API for BackgroundService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// BackgroundService manages workspace user interactive PTYs and session-scoped background tasks.
+// BackgroundService manages workspace user interactive PTYs, session-scoped background tasks,
+// ACP hosted read-only terminals, external observed async tasks/schedules, and historical logs.
 type BackgroundServiceClient interface {
 	CreateUserTerminal(ctx context.Context, in *CreateUserTerminalRequest, opts ...grpc.CallOption) (*CreateUserTerminalResponse, error)
 	ListBackgroundTasks(ctx context.Context, in *ListBackgroundTasksRequest, opts ...grpc.CallOption) (*ListBackgroundTasksResponse, error)
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchBackground(ctx context.Context, in *WatchBackgroundRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BackgroundServerFrame], error)
 	ControlBackground(ctx context.Context, in *ControlBackgroundRequest, opts ...grpc.CallOption) (*ControlBackgroundResponse, error)
+	GetBackgroundTaskHistory(ctx context.Context, in *GetBackgroundTaskHistoryRequest, opts ...grpc.CallOption) (*GetBackgroundTaskHistoryResponse, error)
+	DeleteBackgroundTaskHistory(ctx context.Context, in *DeleteBackgroundTaskHistoryRequest, opts ...grpc.CallOption) (*DeleteBackgroundTaskHistoryResponse, error)
 }
 
 type backgroundServiceClient struct {
@@ -95,17 +100,40 @@ func (c *backgroundServiceClient) ControlBackground(ctx context.Context, in *Con
 	return out, nil
 }
 
+func (c *backgroundServiceClient) GetBackgroundTaskHistory(ctx context.Context, in *GetBackgroundTaskHistoryRequest, opts ...grpc.CallOption) (*GetBackgroundTaskHistoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetBackgroundTaskHistoryResponse)
+	err := c.cc.Invoke(ctx, BackgroundService_GetBackgroundTaskHistory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *backgroundServiceClient) DeleteBackgroundTaskHistory(ctx context.Context, in *DeleteBackgroundTaskHistoryRequest, opts ...grpc.CallOption) (*DeleteBackgroundTaskHistoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteBackgroundTaskHistoryResponse)
+	err := c.cc.Invoke(ctx, BackgroundService_DeleteBackgroundTaskHistory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // BackgroundServiceServer is the server API for BackgroundService service.
 // All implementations must embed UnimplementedBackgroundServiceServer
 // for forward compatibility.
 //
-// BackgroundService manages workspace user interactive PTYs and session-scoped background tasks.
+// BackgroundService manages workspace user interactive PTYs, session-scoped background tasks,
+// ACP hosted read-only terminals, external observed async tasks/schedules, and historical logs.
 type BackgroundServiceServer interface {
 	CreateUserTerminal(context.Context, *CreateUserTerminalRequest) (*CreateUserTerminalResponse, error)
 	ListBackgroundTasks(context.Context, *ListBackgroundTasksRequest) (*ListBackgroundTasksResponse, error)
 	// buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
 	WatchBackground(*WatchBackgroundRequest, grpc.ServerStreamingServer[BackgroundServerFrame]) error
 	ControlBackground(context.Context, *ControlBackgroundRequest) (*ControlBackgroundResponse, error)
+	GetBackgroundTaskHistory(context.Context, *GetBackgroundTaskHistoryRequest) (*GetBackgroundTaskHistoryResponse, error)
+	DeleteBackgroundTaskHistory(context.Context, *DeleteBackgroundTaskHistoryRequest) (*DeleteBackgroundTaskHistoryResponse, error)
 	mustEmbedUnimplementedBackgroundServiceServer()
 }
 
@@ -127,6 +155,12 @@ func (UnimplementedBackgroundServiceServer) WatchBackground(*WatchBackgroundRequ
 }
 func (UnimplementedBackgroundServiceServer) ControlBackground(context.Context, *ControlBackgroundRequest) (*ControlBackgroundResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ControlBackground not implemented")
+}
+func (UnimplementedBackgroundServiceServer) GetBackgroundTaskHistory(context.Context, *GetBackgroundTaskHistoryRequest) (*GetBackgroundTaskHistoryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetBackgroundTaskHistory not implemented")
+}
+func (UnimplementedBackgroundServiceServer) DeleteBackgroundTaskHistory(context.Context, *DeleteBackgroundTaskHistoryRequest) (*DeleteBackgroundTaskHistoryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteBackgroundTaskHistory not implemented")
 }
 func (UnimplementedBackgroundServiceServer) mustEmbedUnimplementedBackgroundServiceServer() {}
 func (UnimplementedBackgroundServiceServer) testEmbeddedByValue()                           {}
@@ -214,6 +248,42 @@ func _BackgroundService_ControlBackground_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _BackgroundService_GetBackgroundTaskHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetBackgroundTaskHistoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackgroundServiceServer).GetBackgroundTaskHistory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BackgroundService_GetBackgroundTaskHistory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackgroundServiceServer).GetBackgroundTaskHistory(ctx, req.(*GetBackgroundTaskHistoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BackgroundService_DeleteBackgroundTaskHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteBackgroundTaskHistoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BackgroundServiceServer).DeleteBackgroundTaskHistory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BackgroundService_DeleteBackgroundTaskHistory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BackgroundServiceServer).DeleteBackgroundTaskHistory(ctx, req.(*DeleteBackgroundTaskHistoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // BackgroundService_ServiceDesc is the grpc.ServiceDesc for BackgroundService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -232,6 +302,14 @@ var BackgroundService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ControlBackground",
 			Handler:    _BackgroundService_ControlBackground_Handler,
+		},
+		{
+			MethodName: "GetBackgroundTaskHistory",
+			Handler:    _BackgroundService_GetBackgroundTaskHistory_Handler,
+		},
+		{
+			MethodName: "DeleteBackgroundTaskHistory",
+			Handler:    _BackgroundService_DeleteBackgroundTaskHistory_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

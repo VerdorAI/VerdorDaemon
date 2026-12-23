@@ -38,6 +38,9 @@ const (
 	CanonicalEventTurnAccepted             CanonicalEventKind = "turn_accepted"              // 内部生命周期事件：驱动已收到目标对首轮输入的明确接纳回执（不落盘 events 表，供跨渠道接续原子换段）。
 	CanonicalEventToolEditProgress         CanonicalEventKind = "tool_edit_progress"         // 纯内存瞬时编辑进度事件：由 SessionActor 经 CallbackService 推送，绝不落盘 SQLite 或占用 WatchSession 序。
 	CanonicalEventSteerConsumed            CanonicalEventKind = "steer_consumed"             // 内部生命周期事件：原生支持同轮插入的驱动已于 ReAct 小轮完整结束后、下一次模型调用前实际消费了插入消息（BUG 0147）。
+	CanonicalEventBackgroundTaskUpdated    CanonicalEventKind = "background_task_updated"    // 外部引擎观测到的异步后台任务或定时调度摘要更新事件（design/0081）。
+	CanonicalEventBackgroundTaskLogChunk   CanonicalEventKind = "background_task_log_chunk"  // 外部引擎观测到的后台任务只读日志增量字节分片事件（design/0081）。
+	CanonicalEventBackgroundTaskEvent      CanonicalEventKind = "background_task_event"      // 外部引擎观测到的后台或定时任务结构化时间线事件（design/0081）。
 )
 
 // ToolEditProgressSnapshot 描述长耗时文件写入/编辑类工具在参数流式生成期间的节流进度快照。
@@ -55,27 +58,27 @@ type ToolEditProgressSnapshot struct {
 type OpenSessionOptions struct {
 	// ProposeRepoRename 仅由 Bamboo 主会话使用；只发出确认提案，不具备写权限。
 	ProposeRepoRename      func(ctx context.Context, repoID, candidate string) error
-	Restoring              bool                // 恢复已有会话时不得重新应用新建默认模型
-	SessionID              string              // 守护进程内部受管会话 ID
-	ProjectID              string              // 关联的虚拟项目 ID（存量单仓会话为空）
-	WorkspaceRoot          string              // 规范化后的工作区根目录绝对路径
-	EffectiveCWD           string              // 执行引擎工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
+	Restoring              bool                    // 恢复已有会话时不得重新应用新建默认模型
+	SessionID              string                  // 守护进程内部受管会话 ID
+	ProjectID              string                  // 关联的虚拟项目 ID（存量单仓会话为空）
+	WorkspaceRoot          string                  // 规范化后的工作区根目录绝对路径
+	EffectiveCWD           string                  // 执行引擎工作目录绝对路径（虚拟项目下固定为 p/<hash>/）
 	HarnessKind            corev1.HarnessKind      // 请求开启的目标执行引擎类型（兼容字段与大类标签）
 	ProviderID             string                  // 全局唯一逻辑助手标识（design/0046；非空时优先于 HarnessKind 精确路由）
 	AccountID              string                  // 会话绑定的账号 ID（design/0068；空或 "default" 归为宿主默认账号）
 	AccountRuntime         *ResolvedHarnessAccount // 已解析的内存态账号隔离目录与可选环境变量（含秘密，严禁落日志）
 	ExternalSessionID      string                  // 可选的外部引擎历史会话 ID，用于会话恢复续接
-	ModelProvider          string              // 会话指定的模型提供商 ID
-	ModelID                string              // 会话指定的模型 ID
-	Instruction            InstructionSnapshot // 会话冻结的全局指令快照
-	RegisteredReposSummary string              // 注入会话系统提示词的轻量已登记项目库摘要（不含未挂载仓文件内容）
-	SandboxAllowedPaths    []string            // 外部驱动与 OS 沙盒放行的路径白名单（含活跃挂载目标路径与去重 GitCommonDir）
-	HarnessOptions         map[string]string   // 来自配置与请求合并后的引擎特定扩展选项
-	PluginTools            []PluginToolSpec       // 当前工作区下对 AI 暴露的已授权插件工具清单
-	PluginRuntime          PluginToolRuntime      // 用于执行插件工具回调的运行时接口（未启用或无插件时可为 nil）
-	NativeExternalPlugins  []NativeExternalPlugin // 已信任启用的完整 Claude Code / Codex 插件包目录，供原生引擎优先挂载
-	IsolationMode          string                 // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
-	MCPBridge              *MCPBridgeSpec         // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
+	ModelProvider          string                  // 会话指定的模型提供商 ID
+	ModelID                string                  // 会话指定的模型 ID
+	Instruction            InstructionSnapshot     // 会话冻结的全局指令快照
+	RegisteredReposSummary string                  // 注入会话系统提示词的轻量已登记项目库摘要（不含未挂载仓文件内容）
+	SandboxAllowedPaths    []string                // 外部驱动与 OS 沙盒放行的路径白名单（含活跃挂载目标路径与去重 GitCommonDir）
+	HarnessOptions         map[string]string       // 来自配置与请求合并后的引擎特定扩展选项
+	PluginTools            []PluginToolSpec        // 当前工作区下对 AI 暴露的已授权插件工具清单
+	PluginRuntime          PluginToolRuntime       // 用于执行插件工具回调的运行时接口（未启用或无插件时可为 nil）
+	NativeExternalPlugins  []NativeExternalPlugin  // 已信任启用的完整 Claude Code / Codex 插件包目录，供原生引擎优先挂载
+	IsolationMode          string                  // 外部引擎隔离模式（"verdor_managed" 默认或 "passthrough"）
+	MCPBridge              *MCPBridgeSpec          // 会话作用域 verdor-mcp-bridge 聚合网关连接规格（未启用时可为 nil）
 }
 
 // TurnAttachment 表示随单轮用户输入附带的外部多模态图片、本地文件路径链接或受限暂存文件。
@@ -147,30 +150,30 @@ func ToolCallSlotKey(subagentID, toolCallID string) string {
 // CanonicalEvent 是所有 [HarnessSession] 驱动发出的统一规范事件载荷，
 // 由 SessionActor 负责投影并持久化为 [corev1.SessionServerFrame]。
 type CanonicalEvent struct {
-	Kind                   CanonicalEventKind            // 规范化事件类型标识
-	TurnID                 string                        // 关联回合 ID
-	ItemID                 string                        // 消息或内容块条目 ID
-	TextDelta              string                        // 文本增量片段（用于 text_delta）
-	ThinkingDelta          string                        // 思考链增量片段（用于 thinking_delta）
-	ToolCallID             string                        // 工具调用唯一标识
-	ToolName               string                        // 工具名称
-	InputJSON              string                        // 工具调用输入参数 JSON
-	OutputDelta            string                        // 工具流式输出增量文本
-	Output                 string                        // 工具执行结束时的完整输出文本
-	IsStderr               bool                          // 标识当前工具流式增量是否来自标准错误输出
-	IsError                bool                          // 标识工具调用是否以失败告终
-	DurationMs             int64                         // 工具调用执行耗时（毫秒）
-	ApprovalID             string                        // 触发审批时的审批记录 ID
-	ApprovalReason         string                        // 触发人工审批的原因说明
-	SupportsRewrite        bool                          // 标识审批裁决是否支持改写工具参数
-	InteractionKind        string                        // 非二元交互形态（""/"approval" | "confirm" | "select" | "input" | "editor"）
-	InteractionOptions     []string                      // select 交互提示提供的候选项列表
-	InteractionPlaceholder string                        // input/editor 交互提示的占位文本
-	InteractionPrefill     string                        // input/editor 交互提示的预填文本
-	QueuedSteering         []string                      // 引擎当前挂起的引导消息队列（用于 queue_updated）
-	QueuedFollowUp         []string                      // 引擎当前挂起的追问消息队列（用于 queue_updated）
-	Usage                  *UsageTotals                  // 本次增量上报的计费 Token 与费用统计（仅用于累计记账，非上下文水位）
-	ContextWindow          *ContextWindowSnapshot        // 当前单步或压缩校准后的真实上下文窗口占用快照（与累计用量解耦）
+	Kind                       CanonicalEventKind            // 规范化事件类型标识
+	TurnID                     string                        // 关联回合 ID
+	ItemID                     string                        // 消息或内容块条目 ID
+	TextDelta                  string                        // 文本增量片段（用于 text_delta）
+	ThinkingDelta              string                        // 思考链增量片段（用于 thinking_delta）
+	ToolCallID                 string                        // 工具调用唯一标识
+	ToolName                   string                        // 工具名称
+	InputJSON                  string                        // 工具调用输入参数 JSON
+	OutputDelta                string                        // 工具流式输出增量文本
+	Output                     string                        // 工具执行结束时的完整输出文本
+	IsStderr                   bool                          // 标识当前工具流式增量是否来自标准错误输出
+	IsError                    bool                          // 标识工具调用是否以失败告终
+	DurationMs                 int64                         // 工具调用执行耗时（毫秒）
+	ApprovalID                 string                        // 触发审批时的审批记录 ID
+	ApprovalReason             string                        // 触发人工审批的原因说明
+	SupportsRewrite            bool                          // 标识审批裁决是否支持改写工具参数
+	InteractionKind            string                        // 非二元交互形态（""/"approval" | "confirm" | "select" | "input" | "editor"）
+	InteractionOptions         []string                      // select 交互提示提供的候选项列表
+	InteractionPlaceholder     string                        // input/editor 交互提示的占位文本
+	InteractionPrefill         string                        // input/editor 交互提示的预填文本
+	QueuedSteering             []string                      // 引擎当前挂起的引导消息队列（用于 queue_updated）
+	QueuedFollowUp             []string                      // 引擎当前挂起的追问消息队列（用于 queue_updated）
+	Usage                      *UsageTotals                  // 本次增量上报的计费 Token 与费用统计（仅用于累计记账，非上下文水位）
+	ContextWindow              *ContextWindowSnapshot        // 当前单步或压缩校准后的真实上下文窗口占用快照（与累计用量解耦）
 	TurnStatus                 corev1.TurnStatus             // 回合结算后的最终状态
 	ErrorMessage               string                        // 回合失败或系统异常时的错误消息
 	ErrorReason                ErrorReason                   // 可选结构化机器可读错误原因码（design/0079）
@@ -181,33 +184,37 @@ type CanonicalEvent struct {
 	NoticeCode                 string                        // 系统通知机器可读代码
 	NoticeMessage              string                        // 系统通知面向用户展示的消息内容
 	NoticeParams               map[string]string             // 可选系统通知白名单插值参数（design/0079）
-	ExternalSessionID      string                        // 外部执行引擎更新或回传的会话 ID
-	ConfigOptions          []*corev1.SessionConfigOption // 更新后的全量动态配置项列表（用于 config_options_updated）
-	SubagentID             string                        // 非空表示该事件产生于指定外部子代理（L1 childSessionID 或 L2 "meta:<tcID>"），SessionActor 严禁将其混入父正文
-	ParentSubagentID       string                        // 嵌套子代理的直接父子代理 ID（直接归属顶层父会话时为空）
-	ParentToolCallID       string                        // L2 嵌套事件的父 toolCallId，或 L1 工具卡与子代理的关联锚点
-	LinkedSubagentID       string                        // 用于父 ToolCall：该工具卡通过 SessionReference 指向的子代理 ID
-	RecognitionTier        string                        // 识别来源分层："acp_native" | "meta_transcript" | "heuristic"
-	SubagentTitle          string                        // 子代理展示标题
-	SubagentDescription    string                        // 子代理职责描述
-	SubagentState          string                        // 子代理状态："running" | "idle" | "requires_action" | "unknown" | ""
-	SubagentIdleReason     string                        // 子代理进入 idle 状态时的细分结束原因（end_turn / cancelled / error 等）
-	SubagentCanCancel      bool                          // 客户端是否被授权独立取消该子代理
-	SubagentCWD            string                        // 子代理有效工作目录（经父沙箱交集裁剪后）
-	SenderSubagentID       string                        // 跨会话消息发送方标识（"" 表示顶层父会话）
-	RecipientSubagentID    string                        // 跨会话消息接收方标识（"" 表示顶层父会话）
-	IsMessageChunk         bool                          // true 表示按 ItemID 追加分片，false 表示整条消息 upsert
-	CompactionID           string                        // 上下文压缩唯一 ID
-	CompactionStatus       string                        // 上下文压缩状态："in_progress" | "completed" | "failed" | "cancelled"
-	CompactionSummary      string                        // 压缩保留摘要（增量或完整文本）
-	AvailableCommands      []*corev1.SlashCommandInfo    // 更新后的可用斜杠命令列表
-	SessionTitle           string                        // Agent 建议的新会话标题
-	ElicitationID          string                        // ACP Elicitation 关联 ID
-	ElicitationURL         string                        // URL Mode Elicitation 跳转链接
-	AutoAllowed            bool                          // 用于 approval_canceled：true 表示代理侧已完成带外授权（ALLOW），false 表示取消（DENY）
-	QuotaObserved          *corev1.ProviderQuotaSnapshot // 用于 quota_observed：驱动在活跃对话中被动捕获到的已脱敏上游配额快照
-	ToolEditProgress       *ToolEditProgressSnapshot     // 用于 tool_edit_progress：长耗时文件编辑参数流式生成期的节流进度快照（仅走 CallbackService，不落盘）
-	TimestampUnixMs        int64                         // 事件产生时的 Unix 毫秒时间戳
+	ExternalSessionID          string                        // 外部执行引擎更新或回传的会话 ID
+	ConfigOptions              []*corev1.SessionConfigOption // 更新后的全量动态配置项列表（用于 config_options_updated）
+	SubagentID                 string                        // 非空表示该事件产生于指定外部子代理（L1 childSessionID 或 L2 "meta:<tcID>"），SessionActor 严禁将其混入父正文
+	ParentSubagentID           string                        // 嵌套子代理的直接父子代理 ID（直接归属顶层父会话时为空）
+	ParentToolCallID           string                        // L2 嵌套事件的父 toolCallId，或 L1 工具卡与子代理的关联锚点
+	LinkedSubagentID           string                        // 用于父 ToolCall：该工具卡通过 SessionReference 指向的子代理 ID
+	RecognitionTier            string                        // 识别来源分层："acp_native" | "meta_transcript" | "heuristic"
+	SubagentTitle              string                        // 子代理展示标题
+	SubagentDescription        string                        // 子代理职责描述
+	SubagentState              string                        // 子代理状态："running" | "idle" | "requires_action" | "unknown" | ""
+	SubagentIdleReason         string                        // 子代理进入 idle 状态时的细分结束原因（end_turn / cancelled / error 等）
+	SubagentCanCancel          bool                          // 客户端是否被授权独立取消该子代理
+	SubagentCWD                string                        // 子代理有效工作目录（经父沙箱交集裁剪后）
+	SenderSubagentID           string                        // 跨会话消息发送方标识（"" 表示顶层父会话）
+	RecipientSubagentID        string                        // 跨会话消息接收方标识（"" 表示顶层父会话）
+	IsMessageChunk             bool                          // true 表示按 ItemID 追加分片，false 表示整条消息 upsert
+	CompactionID               string                        // 上下文压缩唯一 ID
+	CompactionStatus           string                        // 上下文压缩状态："in_progress" | "completed" | "failed" | "cancelled"
+	CompactionSummary          string                        // 压缩保留摘要（增量或完整文本）
+	AvailableCommands          []*corev1.SlashCommandInfo    // 更新后的可用斜杠命令列表
+	SessionTitle               string                        // Agent 建议的新会话标题
+	ElicitationID              string                        // ACP Elicitation 关联 ID
+	ElicitationURL             string                        // URL Mode Elicitation 跳转链接
+	AutoAllowed                bool                          // 用于 approval_canceled：true 表示代理侧已完成带外授权（ALLOW），false 表示取消（DENY）
+	QuotaObserved              *corev1.ProviderQuotaSnapshot // 用于 quota_observed：驱动在活跃对话中被动捕获到的已脱敏上游配额快照
+	ToolEditProgress           *ToolEditProgressSnapshot     // 用于 tool_edit_progress：长耗时文件编辑参数流式生成期的节流进度快照（仅走 CallbackService，不落盘）
+	BackgroundTask             *corev1.BackgroundTaskSummary // 用于 background_task_updated：外部引擎观测到的异步任务或定时调度摘要快照（design/0081）
+	BackgroundTaskID           string                        // 用于 background_task_log_chunk / background_task_event：关联的后台任务 ID（design/0081）
+	BackgroundTaskLogChunk     []byte                        // 用于 background_task_log_chunk：外部后台任务只读日志增量字节分片（design/0081）
+	BackgroundTaskEvent        *corev1.TaskTimelineEvent     // 用于 background_task_event：外部后台或定时任务结构化时间线事件（design/0081）
+	TimestampUnixMs            int64                         // 事件产生时的 Unix 毫秒时间戳
 }
 
 // HarnessSession 表示绑定到单个 SessionActor 的活跃执行引擎会话实例。

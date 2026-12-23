@@ -68,6 +68,17 @@ func SanitizeText(raw string) string {
 	return cleaned
 }
 
+// SanitizeSecretsWithoutEmail 清洗文本中的敏感凭据与密钥片段，但不对邮箱地址执行脱敏。
+//
+// 专为终端与后台任务只读日志流设计，避免将 git log 作者邮箱、测试断言或包维护者邮箱误打码；
+// 对已脱敏文本严格幂等。
+func SanitizeSecretsWithoutEmail(raw string) (string, int) {
+	if raw == "" {
+		return "", 0
+	}
+	return sanitizeSecretsOnly(raw)
+}
+
 // SanitizeTextWithOptions 清洗文本中的敏感凭据、邮箱地址以及可选的宿主用户目录段，
 // 返回清洗后的文本与实际发生改写的脱敏命中次数。对已脱敏文本严格幂等。
 func SanitizeTextWithOptions(raw string, opts Options) (string, int) {
@@ -108,8 +119,8 @@ var (
 	reVerdorPairParam = regexp.MustCompile(`(?i)(verdor://hub/pair[^\s"'<>]*?[?&](?:code|token|pairing_code)=)([^&\s"'<>]+)`)
 	// 通用 URL 查询串敏感参数（仅替换参数值部分，保留键名并显式匹配 [REDACTED] 保障幂等性）。
 	reURLQuerySecret = regexp.MustCompile(`(?i)([?&](?:token|access_token|api_key|apikey|key|auth|secret)=)(\[REDACTED\]|[^&\s"'<>#)\]}]+)`)
-	// JSON / slog / QueryString 中的敏感键值对（显式整体匹配已脱敏的 [REDACTED] 以保障幂等性）。
-	reKVSecret = regexp.MustCompile(`(?i)\b(access_token|refresh_token|id_token|api_key|apikey|client_secret|session_token|oauth_token|password|passwd|secret|webhook_secret|pairing_code|pairingCode|auth_code|authCode|code_verifier|codeVerifier|ticket|private_key|x-verdor-token)("?\s*[:=]\s*"?)(\[REDACTED\]|[^\s"',;&}\]]+)`)
+	// JSON / slog / QueryString / 环境变量中的敏感键值对（显式整体匹配已脱敏的 [REDACTED] 以保障幂等性）。
+	reKVSecret = regexp.MustCompile(`(?i)\b(access_token|refresh_token|id_token|api_key|apikey|client_secret|session_token|oauth_token|verdor_mcp_token|mcp_token|password|passwd|secret|webhook_secret|pairing_code|pairingCode|auth_code|authCode|code_verifier|codeVerifier|ticket|private_key|x-verdor-token)("?\s*[:=]\s*"?)(\[REDACTED\]|[^\s"',;&}\]]+)`)
 	// 常见云厂商、Hub 与智能体前缀密钥及 JWT。
 	reTokenPrefix = regexp.MustCompile(`\bvhub[a-z]?_[A-Za-z0-9._-]{6,}|sk-(?:ant|proj|live|test|svcacct)-[A-Za-z0-9._-]+|\bsk-[A-Za-z0-9._-]{4,}|(?:gh[opusr]_|github_pat_)[A-Za-z0-9_]+|ya29\.[A-Za-z0-9._-]+|AIza[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
 	// 完整邮箱地址（本地部分不含 '*'，跳过已脱敏的 "a***@domain"）。

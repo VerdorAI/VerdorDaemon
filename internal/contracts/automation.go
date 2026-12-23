@@ -196,9 +196,10 @@ type AutomationSchedule struct {
 	Timezone          string                  `json:"timezone"`
 	AnchorUnixMs      int64                   `json:"anchor_unix_ms"`
 	NextUnixMs        int64                   `json:"next_unix_ms"` // 0 表示无下次时间触发（手动/事件/一次性已完成）
-	SessionMode       string                  `json:"session_mode"`
-	TargetSessionID   string                  `json:"target_session_id"`
-	ProjectID         string                  `json:"project_id"`
+	SessionMode        string                  `json:"session_mode"`
+	TargetSessionID    string                  `json:"target_session_id"`
+	CreatedBySessionID string                  `json:"created_by_session_id,omitempty"`
+	ProjectID          string                  `json:"project_id"`
 	WorkspaceRoot     string                  `json:"workspace_root"`
 	HarnessKind       corev1.HarnessKind      `json:"harness_kind"`
 	ProviderID        string                  `json:"provider_id"`
@@ -310,6 +311,7 @@ type AutomationRunOrigin struct {
 // AutomationRepository 抽象 SQLite 持久化自动化计划、收件箱事件、运行与尝试记录的事务性访问。
 type AutomationRepository interface {
 	ListAutomationSchedules(ctx context.Context, filter AutomationScheduleFilter) ([]AutomationSchedule, error)
+	ListSessionLinkedAutomationSchedules(ctx context.Context, sessionID string) ([]AutomationSchedule, error)
 	GetAutomationSchedule(ctx context.Context, scheduleID string, includeDeleted bool) (*AutomationSchedule, error)
 	CreateAutomationSchedule(ctx context.Context, sched AutomationSchedule) (*AutomationSchedule, error)
 	UpdateAutomationSchedule(ctx context.Context, sched AutomationSchedule, expectedRevision uint64) (*AutomationSchedule, error)
@@ -377,4 +379,28 @@ type AutomationService interface {
 // AutomationSessionTurnObserver 供 SessionActor 在回合进入终态或触发审批时反向驱动自动化运行状态落定。
 type AutomationSessionTurnObserver interface {
 	OnSessionTurnSettled(ctx context.Context, sessionID, turnID string, status corev1.TurnStatus, errMsg string)
+}
+
+type automationCreatorSessionIDKey struct{}
+
+// WithAutomationCreatorSessionID 将发起创建自动化计划的聊天会话 ID 绑定到上下文，
+// 供 AutomationService.CreateAutomation 持久化写入 schedules.created_by_session_id（design/0081）。
+func WithAutomationCreatorSessionID(ctx context.Context, sessionID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, automationCreatorSessionIDKey{}, sid)
+}
+
+// AutomationCreatorSessionIDFromContext 从上下文提取发起创建自动化计划的聊天会话 ID；未绑定时返回空串。
+func AutomationCreatorSessionIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(automationCreatorSessionIDKey{}).(string)
+	return strings.TrimSpace(v)
 }

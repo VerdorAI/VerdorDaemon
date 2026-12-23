@@ -21,6 +21,381 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type TaskCategory int32
+
+const (
+	TaskCategory_TASK_CATEGORY_UNSPECIFIED            TaskCategory = 0
+	TaskCategory_TASK_CATEGORY_USER_PTY               TaskCategory = 1
+	TaskCategory_TASK_CATEGORY_AGENT_PTY              TaskCategory = 2
+	TaskCategory_TASK_CATEGORY_ACP_HOSTED_TERMINAL    TaskCategory = 3
+	TaskCategory_TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND TaskCategory = 4
+	TaskCategory_TASK_CATEGORY_SCHEDULE_OR_TIMER      TaskCategory = 5
+)
+
+// Enum value maps for TaskCategory.
+var (
+	TaskCategory_name = map[int32]string{
+		0: "TASK_CATEGORY_UNSPECIFIED",
+		1: "TASK_CATEGORY_USER_PTY",
+		2: "TASK_CATEGORY_AGENT_PTY",
+		3: "TASK_CATEGORY_ACP_HOSTED_TERMINAL",
+		4: "TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND",
+		5: "TASK_CATEGORY_SCHEDULE_OR_TIMER",
+	}
+	TaskCategory_value = map[string]int32{
+		"TASK_CATEGORY_UNSPECIFIED":            0,
+		"TASK_CATEGORY_USER_PTY":               1,
+		"TASK_CATEGORY_AGENT_PTY":              2,
+		"TASK_CATEGORY_ACP_HOSTED_TERMINAL":    3,
+		"TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND": 4,
+		"TASK_CATEGORY_SCHEDULE_OR_TIMER":      5,
+	}
+)
+
+func (x TaskCategory) Enum() *TaskCategory {
+	p := new(TaskCategory)
+	*p = x
+	return p
+}
+
+func (x TaskCategory) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TaskCategory) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_background_proto_enumTypes[0].Descriptor()
+}
+
+func (TaskCategory) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_background_proto_enumTypes[0]
+}
+
+func (x TaskCategory) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TaskCategory.Descriptor instead.
+func (TaskCategory) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{0}
+}
+
+type TaskLogFormat int32
+
+const (
+	TaskLogFormat_TASK_LOG_FORMAT_UNSPECIFIED         TaskLogFormat = 0
+	TaskLogFormat_TASK_LOG_FORMAT_ANSI_STREAM         TaskLogFormat = 1
+	TaskLogFormat_TASK_LOG_FORMAT_STRUCTURED_TIMELINE TaskLogFormat = 2
+)
+
+// Enum value maps for TaskLogFormat.
+var (
+	TaskLogFormat_name = map[int32]string{
+		0: "TASK_LOG_FORMAT_UNSPECIFIED",
+		1: "TASK_LOG_FORMAT_ANSI_STREAM",
+		2: "TASK_LOG_FORMAT_STRUCTURED_TIMELINE",
+	}
+	TaskLogFormat_value = map[string]int32{
+		"TASK_LOG_FORMAT_UNSPECIFIED":         0,
+		"TASK_LOG_FORMAT_ANSI_STREAM":         1,
+		"TASK_LOG_FORMAT_STRUCTURED_TIMELINE": 2,
+	}
+)
+
+func (x TaskLogFormat) Enum() *TaskLogFormat {
+	p := new(TaskLogFormat)
+	*p = x
+	return p
+}
+
+func (x TaskLogFormat) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TaskLogFormat) Descriptor() protoreflect.EnumDescriptor {
+	return file_verdor_core_v1_background_proto_enumTypes[1].Descriptor()
+}
+
+func (TaskLogFormat) Type() protoreflect.EnumType {
+	return &file_verdor_core_v1_background_proto_enumTypes[1]
+}
+
+func (x TaskLogFormat) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TaskLogFormat.Descriptor instead.
+func (TaskLogFormat) EnumDescriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{1}
+}
+
+type TaskCapabilities struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	CanWriteInput       bool                   `protobuf:"varint,1,opt,name=can_write_input,json=canWriteInput,proto3" json:"can_write_input,omitempty"`
+	CanResizeViewport   bool                   `protobuf:"varint,2,opt,name=can_resize_viewport,json=canResizeViewport,proto3" json:"can_resize_viewport,omitempty"`
+	CanStopDirectly     bool                   `protobuf:"varint,3,opt,name=can_stop_directly,json=canStopDirectly,proto3" json:"can_stop_directly,omitempty"`
+	CanRequestAgentStop bool                   `protobuf:"varint,4,opt,name=can_request_agent_stop,json=canRequestAgentStop,proto3" json:"can_request_agent_stop,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *TaskCapabilities) Reset() {
+	*x = TaskCapabilities{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TaskCapabilities) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TaskCapabilities) ProtoMessage() {}
+
+func (x *TaskCapabilities) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TaskCapabilities.ProtoReflect.Descriptor instead.
+func (*TaskCapabilities) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *TaskCapabilities) GetCanWriteInput() bool {
+	if x != nil {
+		return x.CanWriteInput
+	}
+	return false
+}
+
+func (x *TaskCapabilities) GetCanResizeViewport() bool {
+	if x != nil {
+		return x.CanResizeViewport
+	}
+	return false
+}
+
+func (x *TaskCapabilities) GetCanStopDirectly() bool {
+	if x != nil {
+		return x.CanStopDirectly
+	}
+	return false
+}
+
+func (x *TaskCapabilities) GetCanRequestAgentStop() bool {
+	if x != nil {
+		return x.CanRequestAgentStop
+	}
+	return false
+}
+
+type TaskScheduleMeta struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Kind           string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
+	Expression     string                 `protobuf:"bytes,2,opt,name=expression,proto3" json:"expression,omitempty"`
+	Timezone       string                 `protobuf:"bytes,3,opt,name=timezone,proto3" json:"timezone,omitempty"`
+	PromptSummary  string                 `protobuf:"bytes,4,opt,name=prompt_summary,json=promptSummary,proto3" json:"prompt_summary,omitempty"`
+	Recurring      bool                   `protobuf:"varint,5,opt,name=recurring,proto3" json:"recurring,omitempty"`
+	Durable        bool                   `protobuf:"varint,6,opt,name=durable,proto3" json:"durable,omitempty"`
+	NextFireUnixMs int64                  `protobuf:"varint,7,opt,name=next_fire_unix_ms,json=nextFireUnixMs,proto3" json:"next_fire_unix_ms,omitempty"`
+	FireCount      uint32                 `protobuf:"varint,8,opt,name=fire_count,json=fireCount,proto3" json:"fire_count,omitempty"`
+	MaxIterations  uint32                 `protobuf:"varint,9,opt,name=max_iterations,json=maxIterations,proto3" json:"max_iterations,omitempty"`
+	AutomationId   string                 `protobuf:"bytes,10,opt,name=automation_id,json=automationId,proto3" json:"automation_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *TaskScheduleMeta) Reset() {
+	*x = TaskScheduleMeta{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TaskScheduleMeta) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TaskScheduleMeta) ProtoMessage() {}
+
+func (x *TaskScheduleMeta) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TaskScheduleMeta.ProtoReflect.Descriptor instead.
+func (*TaskScheduleMeta) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *TaskScheduleMeta) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *TaskScheduleMeta) GetExpression() string {
+	if x != nil {
+		return x.Expression
+	}
+	return ""
+}
+
+func (x *TaskScheduleMeta) GetTimezone() string {
+	if x != nil {
+		return x.Timezone
+	}
+	return ""
+}
+
+func (x *TaskScheduleMeta) GetPromptSummary() string {
+	if x != nil {
+		return x.PromptSummary
+	}
+	return ""
+}
+
+func (x *TaskScheduleMeta) GetRecurring() bool {
+	if x != nil {
+		return x.Recurring
+	}
+	return false
+}
+
+func (x *TaskScheduleMeta) GetDurable() bool {
+	if x != nil {
+		return x.Durable
+	}
+	return false
+}
+
+func (x *TaskScheduleMeta) GetNextFireUnixMs() int64 {
+	if x != nil {
+		return x.NextFireUnixMs
+	}
+	return 0
+}
+
+func (x *TaskScheduleMeta) GetFireCount() uint32 {
+	if x != nil {
+		return x.FireCount
+	}
+	return 0
+}
+
+func (x *TaskScheduleMeta) GetMaxIterations() uint32 {
+	if x != nil {
+		return x.MaxIterations
+	}
+	return 0
+}
+
+func (x *TaskScheduleMeta) GetAutomationId() string {
+	if x != nil {
+		return x.AutomationId
+	}
+	return ""
+}
+
+type TaskTimelineEvent struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	EventId         string                 `protobuf:"bytes,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	Kind            string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	Summary         string                 `protobuf:"bytes,3,opt,name=summary,proto3" json:"summary,omitempty"`
+	Detail          string                 `protobuf:"bytes,4,opt,name=detail,proto3" json:"detail,omitempty"`
+	LinkedSessionId string                 `protobuf:"bytes,5,opt,name=linked_session_id,json=linkedSessionId,proto3" json:"linked_session_id,omitempty"`
+	TimestampUnixMs int64                  `protobuf:"varint,6,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *TaskTimelineEvent) Reset() {
+	*x = TaskTimelineEvent{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TaskTimelineEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TaskTimelineEvent) ProtoMessage() {}
+
+func (x *TaskTimelineEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TaskTimelineEvent.ProtoReflect.Descriptor instead.
+func (*TaskTimelineEvent) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *TaskTimelineEvent) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
+func (x *TaskTimelineEvent) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *TaskTimelineEvent) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
+func (x *TaskTimelineEvent) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+func (x *TaskTimelineEvent) GetLinkedSessionId() string {
+	if x != nil {
+		return x.LinkedSessionId
+	}
+	return ""
+}
+
+func (x *TaskTimelineEvent) GetTimestampUnixMs() int64 {
+	if x != nil {
+		return x.TimestampUnixMs
+	}
+	return 0
+}
+
 type BackgroundTaskSummary struct {
 	state                 protoimpl.MessageState `protogen:"open.v1"`
 	TaskId                string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -37,13 +412,27 @@ type BackgroundTaskSummary struct {
 	ViewportOwnerClientId string                 `protobuf:"bytes,12,opt,name=viewport_owner_client_id,json=viewportOwnerClientId,proto3" json:"viewport_owner_client_id,omitempty"`
 	CreatedUnixMs         int64                  `protobuf:"varint,13,opt,name=created_unix_ms,json=createdUnixMs,proto3" json:"created_unix_ms,omitempty"`
 	UpdatedUnixMs         int64                  `protobuf:"varint,14,opt,name=updated_unix_ms,json=updatedUnixMs,proto3" json:"updated_unix_ms,omitempty"`
+	Category              TaskCategory           `protobuf:"varint,15,opt,name=category,proto3,enum=verdor.core.v1.TaskCategory" json:"category,omitempty"`
+	LogFormat             TaskLogFormat          `protobuf:"varint,16,opt,name=log_format,json=logFormat,proto3,enum=verdor.core.v1.TaskLogFormat" json:"log_format,omitempty"`
+	Capabilities          *TaskCapabilities      `protobuf:"bytes,17,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	SourceEngine          string                 `protobuf:"bytes,18,opt,name=source_engine,json=sourceEngine,proto3" json:"source_engine,omitempty"`
+	ExternalTaskId        string                 `protobuf:"bytes,19,opt,name=external_task_id,json=externalTaskId,proto3" json:"external_task_id,omitempty"`
+	ToolCallId            string                 `protobuf:"bytes,20,opt,name=tool_call_id,json=toolCallId,proto3" json:"tool_call_id,omitempty"`
+	SubagentId            string                 `protobuf:"bytes,21,opt,name=subagent_id,json=subagentId,proto3" json:"subagent_id,omitempty"`
+	DetectedLocalUrl      string                 `protobuf:"bytes,22,opt,name=detected_local_url,json=detectedLocalUrl,proto3" json:"detected_local_url,omitempty"`
+	ScheduleMeta          *TaskScheduleMeta      `protobuf:"bytes,23,opt,name=schedule_meta,json=scheduleMeta,proto3" json:"schedule_meta,omitempty"`
+	HasExitCode           bool                   `protobuf:"varint,24,opt,name=has_exit_code,json=hasExitCode,proto3" json:"has_exit_code,omitempty"`
+	LogTruncated          bool                   `protobuf:"varint,25,opt,name=log_truncated,json=logTruncated,proto3" json:"log_truncated,omitempty"`
+	LogSizeBytes          uint64                 `protobuf:"varint,26,opt,name=log_size_bytes,json=logSizeBytes,proto3" json:"log_size_bytes,omitempty"`
+	FinishedUnixMs        int64                  `protobuf:"varint,27,opt,name=finished_unix_ms,json=finishedUnixMs,proto3" json:"finished_unix_ms,omitempty"`
+	StatusReason          string                 `protobuf:"bytes,28,opt,name=status_reason,json=statusReason,proto3" json:"status_reason,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
 
 func (x *BackgroundTaskSummary) Reset() {
 	*x = BackgroundTaskSummary{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[0]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55,7 +444,7 @@ func (x *BackgroundTaskSummary) String() string {
 func (*BackgroundTaskSummary) ProtoMessage() {}
 
 func (x *BackgroundTaskSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[0]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -68,7 +457,7 @@ func (x *BackgroundTaskSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackgroundTaskSummary.ProtoReflect.Descriptor instead.
 func (*BackgroundTaskSummary) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{0}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *BackgroundTaskSummary) GetTaskId() string {
@@ -169,6 +558,104 @@ func (x *BackgroundTaskSummary) GetUpdatedUnixMs() int64 {
 	return 0
 }
 
+func (x *BackgroundTaskSummary) GetCategory() TaskCategory {
+	if x != nil {
+		return x.Category
+	}
+	return TaskCategory_TASK_CATEGORY_UNSPECIFIED
+}
+
+func (x *BackgroundTaskSummary) GetLogFormat() TaskLogFormat {
+	if x != nil {
+		return x.LogFormat
+	}
+	return TaskLogFormat_TASK_LOG_FORMAT_UNSPECIFIED
+}
+
+func (x *BackgroundTaskSummary) GetCapabilities() *TaskCapabilities {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
+func (x *BackgroundTaskSummary) GetSourceEngine() string {
+	if x != nil {
+		return x.SourceEngine
+	}
+	return ""
+}
+
+func (x *BackgroundTaskSummary) GetExternalTaskId() string {
+	if x != nil {
+		return x.ExternalTaskId
+	}
+	return ""
+}
+
+func (x *BackgroundTaskSummary) GetToolCallId() string {
+	if x != nil {
+		return x.ToolCallId
+	}
+	return ""
+}
+
+func (x *BackgroundTaskSummary) GetSubagentId() string {
+	if x != nil {
+		return x.SubagentId
+	}
+	return ""
+}
+
+func (x *BackgroundTaskSummary) GetDetectedLocalUrl() string {
+	if x != nil {
+		return x.DetectedLocalUrl
+	}
+	return ""
+}
+
+func (x *BackgroundTaskSummary) GetScheduleMeta() *TaskScheduleMeta {
+	if x != nil {
+		return x.ScheduleMeta
+	}
+	return nil
+}
+
+func (x *BackgroundTaskSummary) GetHasExitCode() bool {
+	if x != nil {
+		return x.HasExitCode
+	}
+	return false
+}
+
+func (x *BackgroundTaskSummary) GetLogTruncated() bool {
+	if x != nil {
+		return x.LogTruncated
+	}
+	return false
+}
+
+func (x *BackgroundTaskSummary) GetLogSizeBytes() uint64 {
+	if x != nil {
+		return x.LogSizeBytes
+	}
+	return 0
+}
+
+func (x *BackgroundTaskSummary) GetFinishedUnixMs() int64 {
+	if x != nil {
+		return x.FinishedUnixMs
+	}
+	return 0
+}
+
+func (x *BackgroundTaskSummary) GetStatusReason() string {
+	if x != nil {
+		return x.StatusReason
+	}
+	return ""
+}
+
 type CreateUserTerminalRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkspaceRoot string                 `protobuf:"bytes,1,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
@@ -182,7 +669,7 @@ type CreateUserTerminalRequest struct {
 
 func (x *CreateUserTerminalRequest) Reset() {
 	*x = CreateUserTerminalRequest{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[1]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -194,7 +681,7 @@ func (x *CreateUserTerminalRequest) String() string {
 func (*CreateUserTerminalRequest) ProtoMessage() {}
 
 func (x *CreateUserTerminalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[1]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -207,7 +694,7 @@ func (x *CreateUserTerminalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateUserTerminalRequest.ProtoReflect.Descriptor instead.
 func (*CreateUserTerminalRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{1}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *CreateUserTerminalRequest) GetWorkspaceRoot() string {
@@ -254,7 +741,7 @@ type CreateUserTerminalResponse struct {
 
 func (x *CreateUserTerminalResponse) Reset() {
 	*x = CreateUserTerminalResponse{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[2]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -266,7 +753,7 @@ func (x *CreateUserTerminalResponse) String() string {
 func (*CreateUserTerminalResponse) ProtoMessage() {}
 
 func (x *CreateUserTerminalResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[2]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -279,7 +766,7 @@ func (x *CreateUserTerminalResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateUserTerminalResponse.ProtoReflect.Descriptor instead.
 func (*CreateUserTerminalResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{2}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *CreateUserTerminalResponse) GetTask() *BackgroundTaskSummary {
@@ -290,17 +777,19 @@ func (x *CreateUserTerminalResponse) GetTask() *BackgroundTaskSummary {
 }
 
 type ListBackgroundTasksRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	WorkspaceRoot string                 `protobuf:"bytes,2,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
-	Scope         TaskScope              `protobuf:"varint,3,opt,name=scope,proto3,enum=verdor.core.v1.TaskScope" json:"scope,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	SessionId          string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	WorkspaceRoot      string                 `protobuf:"bytes,2,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
+	Scope              TaskScope              `protobuf:"varint,3,opt,name=scope,proto3,enum=verdor.core.v1.TaskScope" json:"scope,omitempty"`
+	IncludeHistorical  bool                   `protobuf:"varint,4,opt,name=include_historical,json=includeHistorical,proto3" json:"include_historical,omitempty"`
+	IncludeAutomations bool                   `protobuf:"varint,5,opt,name=include_automations,json=includeAutomations,proto3" json:"include_automations,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ListBackgroundTasksRequest) Reset() {
 	*x = ListBackgroundTasksRequest{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[3]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -312,7 +801,7 @@ func (x *ListBackgroundTasksRequest) String() string {
 func (*ListBackgroundTasksRequest) ProtoMessage() {}
 
 func (x *ListBackgroundTasksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[3]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -325,7 +814,7 @@ func (x *ListBackgroundTasksRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBackgroundTasksRequest.ProtoReflect.Descriptor instead.
 func (*ListBackgroundTasksRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{3}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ListBackgroundTasksRequest) GetSessionId() string {
@@ -349,6 +838,20 @@ func (x *ListBackgroundTasksRequest) GetScope() TaskScope {
 	return TaskScope_TASK_SCOPE_UNSPECIFIED
 }
 
+func (x *ListBackgroundTasksRequest) GetIncludeHistorical() bool {
+	if x != nil {
+		return x.IncludeHistorical
+	}
+	return false
+}
+
+func (x *ListBackgroundTasksRequest) GetIncludeAutomations() bool {
+	if x != nil {
+		return x.IncludeAutomations
+	}
+	return false
+}
+
 type ListBackgroundTasksResponse struct {
 	state         protoimpl.MessageState   `protogen:"open.v1"`
 	Tasks         []*BackgroundTaskSummary `protobuf:"bytes,1,rep,name=tasks,proto3" json:"tasks,omitempty"`
@@ -358,7 +861,7 @@ type ListBackgroundTasksResponse struct {
 
 func (x *ListBackgroundTasksResponse) Reset() {
 	*x = ListBackgroundTasksResponse{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[4]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -370,7 +873,7 @@ func (x *ListBackgroundTasksResponse) String() string {
 func (*ListBackgroundTasksResponse) ProtoMessage() {}
 
 func (x *ListBackgroundTasksResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[4]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -383,7 +886,7 @@ func (x *ListBackgroundTasksResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBackgroundTasksResponse.ProtoReflect.Descriptor instead.
 func (*ListBackgroundTasksResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{4}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ListBackgroundTasksResponse) GetTasks() []*BackgroundTaskSummary {
@@ -403,7 +906,7 @@ type WatchBackgroundRequest struct {
 
 func (x *WatchBackgroundRequest) Reset() {
 	*x = WatchBackgroundRequest{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[5]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -415,7 +918,7 @@ func (x *WatchBackgroundRequest) String() string {
 func (*WatchBackgroundRequest) ProtoMessage() {}
 
 func (x *WatchBackgroundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[5]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -428,7 +931,7 @@ func (x *WatchBackgroundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchBackgroundRequest.ProtoReflect.Descriptor instead.
 func (*WatchBackgroundRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{5}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *WatchBackgroundRequest) GetTaskId() string {
@@ -457,6 +960,7 @@ type BackgroundServerFrame struct {
 	//	*BackgroundServerFrame_TaskStateChanged
 	//	*BackgroundServerFrame_ViewportOwnerChanged
 	//	*BackgroundServerFrame_Heartbeat
+	//	*BackgroundServerFrame_TaskTimelineEvent
 	Event         isBackgroundServerFrame_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -464,7 +968,7 @@ type BackgroundServerFrame struct {
 
 func (x *BackgroundServerFrame) Reset() {
 	*x = BackgroundServerFrame{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[6]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -476,7 +980,7 @@ func (x *BackgroundServerFrame) String() string {
 func (*BackgroundServerFrame) ProtoMessage() {}
 
 func (x *BackgroundServerFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[6]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -489,7 +993,7 @@ func (x *BackgroundServerFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackgroundServerFrame.ProtoReflect.Descriptor instead.
 func (*BackgroundServerFrame) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{6}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *BackgroundServerFrame) GetTaskId() string {
@@ -565,6 +1069,15 @@ func (x *BackgroundServerFrame) GetHeartbeat() *BackgroundHeartbeatEvent {
 	return nil
 }
 
+func (x *BackgroundServerFrame) GetTaskTimelineEvent() *TaskTimelineEvent {
+	if x != nil {
+		if x, ok := x.Event.(*BackgroundServerFrame_TaskTimelineEvent); ok {
+			return x.TaskTimelineEvent
+		}
+	}
+	return nil
+}
+
 type isBackgroundServerFrame_Event interface {
 	isBackgroundServerFrame_Event()
 }
@@ -589,6 +1102,10 @@ type BackgroundServerFrame_Heartbeat struct {
 	Heartbeat *BackgroundHeartbeatEvent `protobuf:"bytes,14,opt,name=heartbeat,proto3,oneof"`
 }
 
+type BackgroundServerFrame_TaskTimelineEvent struct {
+	TaskTimelineEvent *TaskTimelineEvent `protobuf:"bytes,15,opt,name=task_timeline_event,json=taskTimelineEvent,proto3,oneof"`
+}
+
 func (*BackgroundServerFrame_PtyOutput) isBackgroundServerFrame_Event() {}
 
 func (*BackgroundServerFrame_PtyResized) isBackgroundServerFrame_Event() {}
@@ -599,6 +1116,8 @@ func (*BackgroundServerFrame_ViewportOwnerChanged) isBackgroundServerFrame_Event
 
 func (*BackgroundServerFrame_Heartbeat) isBackgroundServerFrame_Event() {}
 
+func (*BackgroundServerFrame_TaskTimelineEvent) isBackgroundServerFrame_Event() {}
+
 type PtyOutputEvent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
@@ -608,7 +1127,7 @@ type PtyOutputEvent struct {
 
 func (x *PtyOutputEvent) Reset() {
 	*x = PtyOutputEvent{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[7]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -620,7 +1139,7 @@ func (x *PtyOutputEvent) String() string {
 func (*PtyOutputEvent) ProtoMessage() {}
 
 func (x *PtyOutputEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[7]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -633,7 +1152,7 @@ func (x *PtyOutputEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PtyOutputEvent.ProtoReflect.Descriptor instead.
 func (*PtyOutputEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{7}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *PtyOutputEvent) GetData() []byte {
@@ -654,7 +1173,7 @@ type PtyResizedEvent struct {
 
 func (x *PtyResizedEvent) Reset() {
 	*x = PtyResizedEvent{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[8]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -666,7 +1185,7 @@ func (x *PtyResizedEvent) String() string {
 func (*PtyResizedEvent) ProtoMessage() {}
 
 func (x *PtyResizedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[8]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -679,7 +1198,7 @@ func (x *PtyResizedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PtyResizedEvent.ProtoReflect.Descriptor instead.
 func (*PtyResizedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{8}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PtyResizedEvent) GetCols() uint32 {
@@ -714,7 +1233,7 @@ type TaskStateChangedEvent struct {
 
 func (x *TaskStateChangedEvent) Reset() {
 	*x = TaskStateChangedEvent{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -726,7 +1245,7 @@ func (x *TaskStateChangedEvent) String() string {
 func (*TaskStateChangedEvent) ProtoMessage() {}
 
 func (x *TaskStateChangedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[9]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -739,7 +1258,7 @@ func (x *TaskStateChangedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskStateChangedEvent.ProtoReflect.Descriptor instead.
 func (*TaskStateChangedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{9}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *TaskStateChangedEvent) GetStatus() TaskStatus {
@@ -774,7 +1293,7 @@ type ViewportOwnerChangedEvent struct {
 
 func (x *ViewportOwnerChangedEvent) Reset() {
 	*x = ViewportOwnerChangedEvent{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -786,7 +1305,7 @@ func (x *ViewportOwnerChangedEvent) String() string {
 func (*ViewportOwnerChangedEvent) ProtoMessage() {}
 
 func (x *ViewportOwnerChangedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[10]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -799,7 +1318,7 @@ func (x *ViewportOwnerChangedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ViewportOwnerChangedEvent.ProtoReflect.Descriptor instead.
 func (*ViewportOwnerChangedEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{10}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ViewportOwnerChangedEvent) GetOwnerClientId() string {
@@ -833,7 +1352,7 @@ type BackgroundHeartbeatEvent struct {
 
 func (x *BackgroundHeartbeatEvent) Reset() {
 	*x = BackgroundHeartbeatEvent{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -845,7 +1364,7 @@ func (x *BackgroundHeartbeatEvent) String() string {
 func (*BackgroundHeartbeatEvent) ProtoMessage() {}
 
 func (x *BackgroundHeartbeatEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[11]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -858,7 +1377,7 @@ func (x *BackgroundHeartbeatEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackgroundHeartbeatEvent.ProtoReflect.Descriptor instead.
 func (*BackgroundHeartbeatEvent) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{11}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *BackgroundHeartbeatEvent) GetDaemonEpoch() string {
@@ -891,7 +1410,7 @@ type ControlBackgroundRequest struct {
 
 func (x *ControlBackgroundRequest) Reset() {
 	*x = ControlBackgroundRequest{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[12]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -903,7 +1422,7 @@ func (x *ControlBackgroundRequest) String() string {
 func (*ControlBackgroundRequest) ProtoMessage() {}
 
 func (x *ControlBackgroundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[12]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -916,7 +1435,7 @@ func (x *ControlBackgroundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControlBackgroundRequest.ProtoReflect.Descriptor instead.
 func (*ControlBackgroundRequest) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{12}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ControlBackgroundRequest) GetTaskId() string {
@@ -1006,7 +1525,7 @@ type WritePtyInputAction struct {
 
 func (x *WritePtyInputAction) Reset() {
 	*x = WritePtyInputAction{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1018,7 +1537,7 @@ func (x *WritePtyInputAction) String() string {
 func (*WritePtyInputAction) ProtoMessage() {}
 
 func (x *WritePtyInputAction) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[13]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1031,7 +1550,7 @@ func (x *WritePtyInputAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WritePtyInputAction.ProtoReflect.Descriptor instead.
 func (*WritePtyInputAction) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{13}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *WritePtyInputAction) GetData() []byte {
@@ -1051,7 +1570,7 @@ type ResizePtyAction struct {
 
 func (x *ResizePtyAction) Reset() {
 	*x = ResizePtyAction{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1063,7 +1582,7 @@ func (x *ResizePtyAction) String() string {
 func (*ResizePtyAction) ProtoMessage() {}
 
 func (x *ResizePtyAction) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[14]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1076,7 +1595,7 @@ func (x *ResizePtyAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResizePtyAction.ProtoReflect.Descriptor instead.
 func (*ResizePtyAction) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{14}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ResizePtyAction) GetCols() uint32 {
@@ -1103,7 +1622,7 @@ type ClaimViewportAction struct {
 
 func (x *ClaimViewportAction) Reset() {
 	*x = ClaimViewportAction{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[15]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1115,7 +1634,7 @@ func (x *ClaimViewportAction) String() string {
 func (*ClaimViewportAction) ProtoMessage() {}
 
 func (x *ClaimViewportAction) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[15]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1128,7 +1647,7 @@ func (x *ClaimViewportAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimViewportAction.ProtoReflect.Descriptor instead.
 func (*ClaimViewportAction) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{15}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ClaimViewportAction) GetCols() uint32 {
@@ -1154,7 +1673,7 @@ type KillTaskAction struct {
 
 func (x *KillTaskAction) Reset() {
 	*x = KillTaskAction{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[16]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1166,7 +1685,7 @@ func (x *KillTaskAction) String() string {
 func (*KillTaskAction) ProtoMessage() {}
 
 func (x *KillTaskAction) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[16]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1179,7 +1698,7 @@ func (x *KillTaskAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KillTaskAction.ProtoReflect.Descriptor instead.
 func (*KillTaskAction) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{16}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *KillTaskAction) GetForce() bool {
@@ -1200,7 +1719,7 @@ type ControlBackgroundResponse struct {
 
 func (x *ControlBackgroundResponse) Reset() {
 	*x = ControlBackgroundResponse{}
-	mi := &file_verdor_core_v1_background_proto_msgTypes[17]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1212,7 +1731,7 @@ func (x *ControlBackgroundResponse) String() string {
 func (*ControlBackgroundResponse) ProtoMessage() {}
 
 func (x *ControlBackgroundResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_verdor_core_v1_background_proto_msgTypes[17]
+	mi := &file_verdor_core_v1_background_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1225,7 +1744,7 @@ func (x *ControlBackgroundResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControlBackgroundResponse.ProtoReflect.Descriptor instead.
 func (*ControlBackgroundResponse) Descriptor() ([]byte, []int) {
-	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{17}
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ControlBackgroundResponse) GetOk() bool {
@@ -1249,11 +1768,302 @@ func (x *ControlBackgroundResponse) GetTask() *BackgroundTaskSummary {
 	return nil
 }
 
+type GetBackgroundTaskHistoryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	TailBytes     uint64                 `protobuf:"varint,2,opt,name=tail_bytes,json=tailBytes,proto3" json:"tail_bytes,omitempty"`
+	BeforeOffset  uint64                 `protobuf:"varint,3,opt,name=before_offset,json=beforeOffset,proto3" json:"before_offset,omitempty"`
+	AfterOffset   uint64                 `protobuf:"varint,4,opt,name=after_offset,json=afterOffset,proto3" json:"after_offset,omitempty"`
+	EventLimit    uint32                 `protobuf:"varint,5,opt,name=event_limit,json=eventLimit,proto3" json:"event_limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBackgroundTaskHistoryRequest) Reset() {
+	*x = GetBackgroundTaskHistoryRequest{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBackgroundTaskHistoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBackgroundTaskHistoryRequest) ProtoMessage() {}
+
+func (x *GetBackgroundTaskHistoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBackgroundTaskHistoryRequest.ProtoReflect.Descriptor instead.
+func (*GetBackgroundTaskHistoryRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *GetBackgroundTaskHistoryRequest) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *GetBackgroundTaskHistoryRequest) GetTailBytes() uint64 {
+	if x != nil {
+		return x.TailBytes
+	}
+	return 0
+}
+
+func (x *GetBackgroundTaskHistoryRequest) GetBeforeOffset() uint64 {
+	if x != nil {
+		return x.BeforeOffset
+	}
+	return 0
+}
+
+func (x *GetBackgroundTaskHistoryRequest) GetAfterOffset() uint64 {
+	if x != nil {
+		return x.AfterOffset
+	}
+	return 0
+}
+
+func (x *GetBackgroundTaskHistoryRequest) GetEventLimit() uint32 {
+	if x != nil {
+		return x.EventLimit
+	}
+	return 0
+}
+
+type GetBackgroundTaskHistoryResponse struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	Task                    *BackgroundTaskSummary `protobuf:"bytes,1,opt,name=task,proto3" json:"task,omitempty"`
+	LogChunk                []byte                 `protobuf:"bytes,2,opt,name=log_chunk,json=logChunk,proto3" json:"log_chunk,omitempty"`
+	StartOffset             uint64                 `protobuf:"varint,3,opt,name=start_offset,json=startOffset,proto3" json:"start_offset,omitempty"`
+	EndOffset               uint64                 `protobuf:"varint,4,opt,name=end_offset,json=endOffset,proto3" json:"end_offset,omitempty"`
+	EarliestAvailableOffset uint64                 `protobuf:"varint,5,opt,name=earliest_available_offset,json=earliestAvailableOffset,proto3" json:"earliest_available_offset,omitempty"`
+	HasMoreBefore           bool                   `protobuf:"varint,6,opt,name=has_more_before,json=hasMoreBefore,proto3" json:"has_more_before,omitempty"`
+	Events                  []*TaskTimelineEvent   `protobuf:"bytes,7,rep,name=events,proto3" json:"events,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *GetBackgroundTaskHistoryResponse) Reset() {
+	*x = GetBackgroundTaskHistoryResponse{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBackgroundTaskHistoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBackgroundTaskHistoryResponse) ProtoMessage() {}
+
+func (x *GetBackgroundTaskHistoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBackgroundTaskHistoryResponse.ProtoReflect.Descriptor instead.
+func (*GetBackgroundTaskHistoryResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *GetBackgroundTaskHistoryResponse) GetTask() *BackgroundTaskSummary {
+	if x != nil {
+		return x.Task
+	}
+	return nil
+}
+
+func (x *GetBackgroundTaskHistoryResponse) GetLogChunk() []byte {
+	if x != nil {
+		return x.LogChunk
+	}
+	return nil
+}
+
+func (x *GetBackgroundTaskHistoryResponse) GetStartOffset() uint64 {
+	if x != nil {
+		return x.StartOffset
+	}
+	return 0
+}
+
+func (x *GetBackgroundTaskHistoryResponse) GetEndOffset() uint64 {
+	if x != nil {
+		return x.EndOffset
+	}
+	return 0
+}
+
+func (x *GetBackgroundTaskHistoryResponse) GetEarliestAvailableOffset() uint64 {
+	if x != nil {
+		return x.EarliestAvailableOffset
+	}
+	return 0
+}
+
+func (x *GetBackgroundTaskHistoryResponse) GetHasMoreBefore() bool {
+	if x != nil {
+		return x.HasMoreBefore
+	}
+	return false
+}
+
+func (x *GetBackgroundTaskHistoryResponse) GetEvents() []*TaskTimelineEvent {
+	if x != nil {
+		return x.Events
+	}
+	return nil
+}
+
+type DeleteBackgroundTaskHistoryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteBackgroundTaskHistoryRequest) Reset() {
+	*x = DeleteBackgroundTaskHistoryRequest{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteBackgroundTaskHistoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteBackgroundTaskHistoryRequest) ProtoMessage() {}
+
+func (x *DeleteBackgroundTaskHistoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteBackgroundTaskHistoryRequest.ProtoReflect.Descriptor instead.
+func (*DeleteBackgroundTaskHistoryRequest) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *DeleteBackgroundTaskHistoryRequest) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+type DeleteBackgroundTaskHistoryResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Deleted       bool                   `protobuf:"varint,1,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	TaskId        string                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteBackgroundTaskHistoryResponse) Reset() {
+	*x = DeleteBackgroundTaskHistoryResponse{}
+	mi := &file_verdor_core_v1_background_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteBackgroundTaskHistoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteBackgroundTaskHistoryResponse) ProtoMessage() {}
+
+func (x *DeleteBackgroundTaskHistoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_verdor_core_v1_background_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteBackgroundTaskHistoryResponse.ProtoReflect.Descriptor instead.
+func (*DeleteBackgroundTaskHistoryResponse) Descriptor() ([]byte, []int) {
+	return file_verdor_core_v1_background_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *DeleteBackgroundTaskHistoryResponse) GetDeleted() bool {
+	if x != nil {
+		return x.Deleted
+	}
+	return false
+}
+
+func (x *DeleteBackgroundTaskHistoryResponse) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
 var File_verdor_core_v1_background_proto protoreflect.FileDescriptor
 
 const file_verdor_core_v1_background_proto_rawDesc = "" +
 	"\n" +
-	"\x1fverdor/core/v1/background.proto\x12\x0everdor.core.v1\x1a\x1bverdor/core/v1/common.proto\"\xed\x03\n" +
+	"\x1fverdor/core/v1/background.proto\x12\x0everdor.core.v1\x1a\x1bverdor/core/v1/common.proto\"\xcb\x01\n" +
+	"\x10TaskCapabilities\x12&\n" +
+	"\x0fcan_write_input\x18\x01 \x01(\bR\rcanWriteInput\x12.\n" +
+	"\x13can_resize_viewport\x18\x02 \x01(\bR\x11canResizeViewport\x12*\n" +
+	"\x11can_stop_directly\x18\x03 \x01(\bR\x0fcanStopDirectly\x123\n" +
+	"\x16can_request_agent_stop\x18\x04 \x01(\bR\x13canRequestAgentStop\"\xd7\x02\n" +
+	"\x10TaskScheduleMeta\x12\x12\n" +
+	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1e\n" +
+	"\n" +
+	"expression\x18\x02 \x01(\tR\n" +
+	"expression\x12\x1a\n" +
+	"\btimezone\x18\x03 \x01(\tR\btimezone\x12%\n" +
+	"\x0eprompt_summary\x18\x04 \x01(\tR\rpromptSummary\x12\x1c\n" +
+	"\trecurring\x18\x05 \x01(\bR\trecurring\x12\x18\n" +
+	"\adurable\x18\x06 \x01(\bR\adurable\x12)\n" +
+	"\x11next_fire_unix_ms\x18\a \x01(\x03R\x0enextFireUnixMs\x12\x1d\n" +
+	"\n" +
+	"fire_count\x18\b \x01(\rR\tfireCount\x12%\n" +
+	"\x0emax_iterations\x18\t \x01(\rR\rmaxIterations\x12#\n" +
+	"\rautomation_id\x18\n" +
+	" \x01(\tR\fautomationId\"\xcc\x01\n" +
+	"\x11TaskTimelineEvent\x12\x19\n" +
+	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x18\n" +
+	"\asummary\x18\x03 \x01(\tR\asummary\x12\x16\n" +
+	"\x06detail\x18\x04 \x01(\tR\x06detail\x12*\n" +
+	"\x11linked_session_id\x18\x05 \x01(\tR\x0flinkedSessionId\x12*\n" +
+	"\x11timestamp_unix_ms\x18\x06 \x01(\x03R\x0ftimestampUnixMs\"\xf0\b\n" +
 	"\x15BackgroundTaskSummary\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1d\n" +
 	"\n" +
@@ -1270,7 +2080,24 @@ const file_verdor_core_v1_background_proto_rawDesc = "" +
 	"\texit_code\x18\v \x01(\x05R\bexitCode\x127\n" +
 	"\x18viewport_owner_client_id\x18\f \x01(\tR\x15viewportOwnerClientId\x12&\n" +
 	"\x0fcreated_unix_ms\x18\r \x01(\x03R\rcreatedUnixMs\x12&\n" +
-	"\x0fupdated_unix_ms\x18\x0e \x01(\x03R\rupdatedUnixMs\"\x96\x01\n" +
+	"\x0fupdated_unix_ms\x18\x0e \x01(\x03R\rupdatedUnixMs\x128\n" +
+	"\bcategory\x18\x0f \x01(\x0e2\x1c.verdor.core.v1.TaskCategoryR\bcategory\x12<\n" +
+	"\n" +
+	"log_format\x18\x10 \x01(\x0e2\x1d.verdor.core.v1.TaskLogFormatR\tlogFormat\x12D\n" +
+	"\fcapabilities\x18\x11 \x01(\v2 .verdor.core.v1.TaskCapabilitiesR\fcapabilities\x12#\n" +
+	"\rsource_engine\x18\x12 \x01(\tR\fsourceEngine\x12(\n" +
+	"\x10external_task_id\x18\x13 \x01(\tR\x0eexternalTaskId\x12 \n" +
+	"\ftool_call_id\x18\x14 \x01(\tR\n" +
+	"toolCallId\x12\x1f\n" +
+	"\vsubagent_id\x18\x15 \x01(\tR\n" +
+	"subagentId\x12,\n" +
+	"\x12detected_local_url\x18\x16 \x01(\tR\x10detectedLocalUrl\x12E\n" +
+	"\rschedule_meta\x18\x17 \x01(\v2 .verdor.core.v1.TaskScheduleMetaR\fscheduleMeta\x12\"\n" +
+	"\rhas_exit_code\x18\x18 \x01(\bR\vhasExitCode\x12#\n" +
+	"\rlog_truncated\x18\x19 \x01(\bR\flogTruncated\x12$\n" +
+	"\x0elog_size_bytes\x18\x1a \x01(\x04R\flogSizeBytes\x12(\n" +
+	"\x10finished_unix_ms\x18\x1b \x01(\x03R\x0efinishedUnixMs\x12#\n" +
+	"\rstatus_reason\x18\x1c \x01(\tR\fstatusReason\"\x96\x01\n" +
 	"\x19CreateUserTerminalRequest\x12%\n" +
 	"\x0eworkspace_root\x18\x01 \x01(\tR\rworkspaceRoot\x12\x14\n" +
 	"\x05shell\x18\x02 \x01(\tR\x05shell\x12\x12\n" +
@@ -1278,17 +2105,19 @@ const file_verdor_core_v1_background_proto_rawDesc = "" +
 	"\x04rows\x18\x04 \x01(\rR\x04rows\x12\x14\n" +
 	"\x05title\x18\x05 \x01(\tR\x05title\"W\n" +
 	"\x1aCreateUserTerminalResponse\x129\n" +
-	"\x04task\x18\x01 \x01(\v2%.verdor.core.v1.BackgroundTaskSummaryR\x04task\"\x93\x01\n" +
+	"\x04task\x18\x01 \x01(\v2%.verdor.core.v1.BackgroundTaskSummaryR\x04task\"\xf3\x01\n" +
 	"\x1aListBackgroundTasksRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12%\n" +
 	"\x0eworkspace_root\x18\x02 \x01(\tR\rworkspaceRoot\x12/\n" +
-	"\x05scope\x18\x03 \x01(\x0e2\x19.verdor.core.v1.TaskScopeR\x05scope\"Z\n" +
+	"\x05scope\x18\x03 \x01(\x0e2\x19.verdor.core.v1.TaskScopeR\x05scope\x12-\n" +
+	"\x12include_historical\x18\x04 \x01(\bR\x11includeHistorical\x12/\n" +
+	"\x13include_automations\x18\x05 \x01(\bR\x12includeAutomations\"Z\n" +
 	"\x1bListBackgroundTasksResponse\x12;\n" +
 	"\x05tasks\x18\x01 \x03(\v2%.verdor.core.v1.BackgroundTaskSummaryR\x05tasks\"T\n" +
 	"\x16WatchBackgroundRequest\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12!\n" +
-	"\fafter_offset\x18\x02 \x01(\x04R\vafterOffset\"\x86\x04\n" +
+	"\fafter_offset\x18\x02 \x01(\x04R\vafterOffset\"\xdb\x04\n" +
 	"\x15BackgroundServerFrame\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x16\n" +
 	"\x06offset\x18\x02 \x01(\x04R\x06offset\x12*\n" +
@@ -1300,7 +2129,8 @@ const file_verdor_core_v1_background_proto_rawDesc = "" +
 	"ptyResized\x12U\n" +
 	"\x12task_state_changed\x18\f \x01(\v2%.verdor.core.v1.TaskStateChangedEventH\x00R\x10taskStateChanged\x12a\n" +
 	"\x16viewport_owner_changed\x18\r \x01(\v2).verdor.core.v1.ViewportOwnerChangedEventH\x00R\x14viewportOwnerChanged\x12H\n" +
-	"\theartbeat\x18\x0e \x01(\v2(.verdor.core.v1.BackgroundHeartbeatEventH\x00R\theartbeatB\a\n" +
+	"\theartbeat\x18\x0e \x01(\v2(.verdor.core.v1.BackgroundHeartbeatEventH\x00R\theartbeat\x12S\n" +
+	"\x13task_timeline_event\x18\x0f \x01(\v2!.verdor.core.v1.TaskTimelineEventH\x00R\x11taskTimelineEventB\a\n" +
 	"\x05event\"$\n" +
 	"\x0ePtyOutputEvent\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data\"a\n" +
@@ -1341,12 +2171,47 @@ const file_verdor_core_v1_background_proto_rawDesc = "" +
 	"\x19ControlBackgroundResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x129\n" +
-	"\x04task\x18\x03 \x01(\v2%.verdor.core.v1.BackgroundTaskSummaryR\x04task2\xbe\x03\n" +
+	"\x04task\x18\x03 \x01(\v2%.verdor.core.v1.BackgroundTaskSummaryR\x04task\"\xc2\x01\n" +
+	"\x1fGetBackgroundTaskHistoryRequest\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1d\n" +
+	"\n" +
+	"tail_bytes\x18\x02 \x01(\x04R\ttailBytes\x12#\n" +
+	"\rbefore_offset\x18\x03 \x01(\x04R\fbeforeOffset\x12!\n" +
+	"\fafter_offset\x18\x04 \x01(\x04R\vafterOffset\x12\x1f\n" +
+	"\vevent_limit\x18\x05 \x01(\rR\n" +
+	"eventLimit\"\xdb\x02\n" +
+	" GetBackgroundTaskHistoryResponse\x129\n" +
+	"\x04task\x18\x01 \x01(\v2%.verdor.core.v1.BackgroundTaskSummaryR\x04task\x12\x1b\n" +
+	"\tlog_chunk\x18\x02 \x01(\fR\blogChunk\x12!\n" +
+	"\fstart_offset\x18\x03 \x01(\x04R\vstartOffset\x12\x1d\n" +
+	"\n" +
+	"end_offset\x18\x04 \x01(\x04R\tendOffset\x12:\n" +
+	"\x19earliest_available_offset\x18\x05 \x01(\x04R\x17earliestAvailableOffset\x12&\n" +
+	"\x0fhas_more_before\x18\x06 \x01(\bR\rhasMoreBefore\x129\n" +
+	"\x06events\x18\a \x03(\v2!.verdor.core.v1.TaskTimelineEventR\x06events\"=\n" +
+	"\"DeleteBackgroundTaskHistoryRequest\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\"X\n" +
+	"#DeleteBackgroundTaskHistoryResponse\x12\x18\n" +
+	"\adeleted\x18\x01 \x01(\bR\adeleted\x12\x17\n" +
+	"\atask_id\x18\x02 \x01(\tR\x06taskId*\xdc\x01\n" +
+	"\fTaskCategory\x12\x1d\n" +
+	"\x19TASK_CATEGORY_UNSPECIFIED\x10\x00\x12\x1a\n" +
+	"\x16TASK_CATEGORY_USER_PTY\x10\x01\x12\x1b\n" +
+	"\x17TASK_CATEGORY_AGENT_PTY\x10\x02\x12%\n" +
+	"!TASK_CATEGORY_ACP_HOSTED_TERMINAL\x10\x03\x12(\n" +
+	"$TASK_CATEGORY_EXTERNAL_ASYNC_COMMAND\x10\x04\x12#\n" +
+	"\x1fTASK_CATEGORY_SCHEDULE_OR_TIMER\x10\x05*z\n" +
+	"\rTaskLogFormat\x12\x1f\n" +
+	"\x1bTASK_LOG_FORMAT_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bTASK_LOG_FORMAT_ANSI_STREAM\x10\x01\x12'\n" +
+	"#TASK_LOG_FORMAT_STRUCTURED_TIMELINE\x10\x022\xc6\x05\n" +
 	"\x11BackgroundService\x12k\n" +
 	"\x12CreateUserTerminal\x12).verdor.core.v1.CreateUserTerminalRequest\x1a*.verdor.core.v1.CreateUserTerminalResponse\x12n\n" +
 	"\x13ListBackgroundTasks\x12*.verdor.core.v1.ListBackgroundTasksRequest\x1a+.verdor.core.v1.ListBackgroundTasksResponse\x12b\n" +
 	"\x0fWatchBackground\x12&.verdor.core.v1.WatchBackgroundRequest\x1a%.verdor.core.v1.BackgroundServerFrame0\x01\x12h\n" +
-	"\x11ControlBackground\x12(.verdor.core.v1.ControlBackgroundRequest\x1a).verdor.core.v1.ControlBackgroundResponseB\xbb\x01\n" +
+	"\x11ControlBackground\x12(.verdor.core.v1.ControlBackgroundRequest\x1a).verdor.core.v1.ControlBackgroundResponse\x12}\n" +
+	"\x18GetBackgroundTaskHistory\x12/.verdor.core.v1.GetBackgroundTaskHistoryRequest\x1a0.verdor.core.v1.GetBackgroundTaskHistoryResponse\x12\x86\x01\n" +
+	"\x1bDeleteBackgroundTaskHistory\x122.verdor.core.v1.DeleteBackgroundTaskHistoryRequest\x1a3.verdor.core.v1.DeleteBackgroundTaskHistoryResponseB\xbb\x01\n" +
 	"\x12com.verdor.core.v1B\x0fBackgroundProtoP\x01Z:github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1\xa2\x02\x03VCX\xaa\x02\x0eVerdor.Core.V1\xca\x02\x0eVerdor\\Core\\V1\xe2\x02\x1aVerdor\\Core\\V1\\GPBMetadata\xea\x02\x10Verdor::Core::V1b\x06proto3"
 
 var (
@@ -1361,59 +2226,80 @@ func file_verdor_core_v1_background_proto_rawDescGZIP() []byte {
 	return file_verdor_core_v1_background_proto_rawDescData
 }
 
-var file_verdor_core_v1_background_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_verdor_core_v1_background_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_verdor_core_v1_background_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_verdor_core_v1_background_proto_goTypes = []any{
-	(*BackgroundTaskSummary)(nil),       // 0: verdor.core.v1.BackgroundTaskSummary
-	(*CreateUserTerminalRequest)(nil),   // 1: verdor.core.v1.CreateUserTerminalRequest
-	(*CreateUserTerminalResponse)(nil),  // 2: verdor.core.v1.CreateUserTerminalResponse
-	(*ListBackgroundTasksRequest)(nil),  // 3: verdor.core.v1.ListBackgroundTasksRequest
-	(*ListBackgroundTasksResponse)(nil), // 4: verdor.core.v1.ListBackgroundTasksResponse
-	(*WatchBackgroundRequest)(nil),      // 5: verdor.core.v1.WatchBackgroundRequest
-	(*BackgroundServerFrame)(nil),       // 6: verdor.core.v1.BackgroundServerFrame
-	(*PtyOutputEvent)(nil),              // 7: verdor.core.v1.PtyOutputEvent
-	(*PtyResizedEvent)(nil),             // 8: verdor.core.v1.PtyResizedEvent
-	(*TaskStateChangedEvent)(nil),       // 9: verdor.core.v1.TaskStateChangedEvent
-	(*ViewportOwnerChangedEvent)(nil),   // 10: verdor.core.v1.ViewportOwnerChangedEvent
-	(*BackgroundHeartbeatEvent)(nil),    // 11: verdor.core.v1.BackgroundHeartbeatEvent
-	(*ControlBackgroundRequest)(nil),    // 12: verdor.core.v1.ControlBackgroundRequest
-	(*WritePtyInputAction)(nil),         // 13: verdor.core.v1.WritePtyInputAction
-	(*ResizePtyAction)(nil),             // 14: verdor.core.v1.ResizePtyAction
-	(*ClaimViewportAction)(nil),         // 15: verdor.core.v1.ClaimViewportAction
-	(*KillTaskAction)(nil),              // 16: verdor.core.v1.KillTaskAction
-	(*ControlBackgroundResponse)(nil),   // 17: verdor.core.v1.ControlBackgroundResponse
-	(TaskScope)(0),                      // 18: verdor.core.v1.TaskScope
-	(TaskStatus)(0),                     // 19: verdor.core.v1.TaskStatus
+	(TaskCategory)(0),                           // 0: verdor.core.v1.TaskCategory
+	(TaskLogFormat)(0),                          // 1: verdor.core.v1.TaskLogFormat
+	(*TaskCapabilities)(nil),                    // 2: verdor.core.v1.TaskCapabilities
+	(*TaskScheduleMeta)(nil),                    // 3: verdor.core.v1.TaskScheduleMeta
+	(*TaskTimelineEvent)(nil),                   // 4: verdor.core.v1.TaskTimelineEvent
+	(*BackgroundTaskSummary)(nil),               // 5: verdor.core.v1.BackgroundTaskSummary
+	(*CreateUserTerminalRequest)(nil),           // 6: verdor.core.v1.CreateUserTerminalRequest
+	(*CreateUserTerminalResponse)(nil),          // 7: verdor.core.v1.CreateUserTerminalResponse
+	(*ListBackgroundTasksRequest)(nil),          // 8: verdor.core.v1.ListBackgroundTasksRequest
+	(*ListBackgroundTasksResponse)(nil),         // 9: verdor.core.v1.ListBackgroundTasksResponse
+	(*WatchBackgroundRequest)(nil),              // 10: verdor.core.v1.WatchBackgroundRequest
+	(*BackgroundServerFrame)(nil),               // 11: verdor.core.v1.BackgroundServerFrame
+	(*PtyOutputEvent)(nil),                      // 12: verdor.core.v1.PtyOutputEvent
+	(*PtyResizedEvent)(nil),                     // 13: verdor.core.v1.PtyResizedEvent
+	(*TaskStateChangedEvent)(nil),               // 14: verdor.core.v1.TaskStateChangedEvent
+	(*ViewportOwnerChangedEvent)(nil),           // 15: verdor.core.v1.ViewportOwnerChangedEvent
+	(*BackgroundHeartbeatEvent)(nil),            // 16: verdor.core.v1.BackgroundHeartbeatEvent
+	(*ControlBackgroundRequest)(nil),            // 17: verdor.core.v1.ControlBackgroundRequest
+	(*WritePtyInputAction)(nil),                 // 18: verdor.core.v1.WritePtyInputAction
+	(*ResizePtyAction)(nil),                     // 19: verdor.core.v1.ResizePtyAction
+	(*ClaimViewportAction)(nil),                 // 20: verdor.core.v1.ClaimViewportAction
+	(*KillTaskAction)(nil),                      // 21: verdor.core.v1.KillTaskAction
+	(*ControlBackgroundResponse)(nil),           // 22: verdor.core.v1.ControlBackgroundResponse
+	(*GetBackgroundTaskHistoryRequest)(nil),     // 23: verdor.core.v1.GetBackgroundTaskHistoryRequest
+	(*GetBackgroundTaskHistoryResponse)(nil),    // 24: verdor.core.v1.GetBackgroundTaskHistoryResponse
+	(*DeleteBackgroundTaskHistoryRequest)(nil),  // 25: verdor.core.v1.DeleteBackgroundTaskHistoryRequest
+	(*DeleteBackgroundTaskHistoryResponse)(nil), // 26: verdor.core.v1.DeleteBackgroundTaskHistoryResponse
+	(TaskScope)(0),                              // 27: verdor.core.v1.TaskScope
+	(TaskStatus)(0),                             // 28: verdor.core.v1.TaskStatus
 }
 var file_verdor_core_v1_background_proto_depIdxs = []int32{
-	18, // 0: verdor.core.v1.BackgroundTaskSummary.scope:type_name -> verdor.core.v1.TaskScope
-	19, // 1: verdor.core.v1.BackgroundTaskSummary.status:type_name -> verdor.core.v1.TaskStatus
-	0,  // 2: verdor.core.v1.CreateUserTerminalResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
-	18, // 3: verdor.core.v1.ListBackgroundTasksRequest.scope:type_name -> verdor.core.v1.TaskScope
-	0,  // 4: verdor.core.v1.ListBackgroundTasksResponse.tasks:type_name -> verdor.core.v1.BackgroundTaskSummary
-	7,  // 5: verdor.core.v1.BackgroundServerFrame.pty_output:type_name -> verdor.core.v1.PtyOutputEvent
-	8,  // 6: verdor.core.v1.BackgroundServerFrame.pty_resized:type_name -> verdor.core.v1.PtyResizedEvent
-	9,  // 7: verdor.core.v1.BackgroundServerFrame.task_state_changed:type_name -> verdor.core.v1.TaskStateChangedEvent
-	10, // 8: verdor.core.v1.BackgroundServerFrame.viewport_owner_changed:type_name -> verdor.core.v1.ViewportOwnerChangedEvent
-	11, // 9: verdor.core.v1.BackgroundServerFrame.heartbeat:type_name -> verdor.core.v1.BackgroundHeartbeatEvent
-	19, // 10: verdor.core.v1.TaskStateChangedEvent.status:type_name -> verdor.core.v1.TaskStatus
-	13, // 11: verdor.core.v1.ControlBackgroundRequest.write_pty_input:type_name -> verdor.core.v1.WritePtyInputAction
-	14, // 12: verdor.core.v1.ControlBackgroundRequest.resize_pty:type_name -> verdor.core.v1.ResizePtyAction
-	15, // 13: verdor.core.v1.ControlBackgroundRequest.claim_viewport:type_name -> verdor.core.v1.ClaimViewportAction
-	16, // 14: verdor.core.v1.ControlBackgroundRequest.kill_task:type_name -> verdor.core.v1.KillTaskAction
-	0,  // 15: verdor.core.v1.ControlBackgroundResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
-	1,  // 16: verdor.core.v1.BackgroundService.CreateUserTerminal:input_type -> verdor.core.v1.CreateUserTerminalRequest
-	3,  // 17: verdor.core.v1.BackgroundService.ListBackgroundTasks:input_type -> verdor.core.v1.ListBackgroundTasksRequest
-	5,  // 18: verdor.core.v1.BackgroundService.WatchBackground:input_type -> verdor.core.v1.WatchBackgroundRequest
-	12, // 19: verdor.core.v1.BackgroundService.ControlBackground:input_type -> verdor.core.v1.ControlBackgroundRequest
-	2,  // 20: verdor.core.v1.BackgroundService.CreateUserTerminal:output_type -> verdor.core.v1.CreateUserTerminalResponse
-	4,  // 21: verdor.core.v1.BackgroundService.ListBackgroundTasks:output_type -> verdor.core.v1.ListBackgroundTasksResponse
-	6,  // 22: verdor.core.v1.BackgroundService.WatchBackground:output_type -> verdor.core.v1.BackgroundServerFrame
-	17, // 23: verdor.core.v1.BackgroundService.ControlBackground:output_type -> verdor.core.v1.ControlBackgroundResponse
-	20, // [20:24] is the sub-list for method output_type
-	16, // [16:20] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	27, // 0: verdor.core.v1.BackgroundTaskSummary.scope:type_name -> verdor.core.v1.TaskScope
+	28, // 1: verdor.core.v1.BackgroundTaskSummary.status:type_name -> verdor.core.v1.TaskStatus
+	0,  // 2: verdor.core.v1.BackgroundTaskSummary.category:type_name -> verdor.core.v1.TaskCategory
+	1,  // 3: verdor.core.v1.BackgroundTaskSummary.log_format:type_name -> verdor.core.v1.TaskLogFormat
+	2,  // 4: verdor.core.v1.BackgroundTaskSummary.capabilities:type_name -> verdor.core.v1.TaskCapabilities
+	3,  // 5: verdor.core.v1.BackgroundTaskSummary.schedule_meta:type_name -> verdor.core.v1.TaskScheduleMeta
+	5,  // 6: verdor.core.v1.CreateUserTerminalResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
+	27, // 7: verdor.core.v1.ListBackgroundTasksRequest.scope:type_name -> verdor.core.v1.TaskScope
+	5,  // 8: verdor.core.v1.ListBackgroundTasksResponse.tasks:type_name -> verdor.core.v1.BackgroundTaskSummary
+	12, // 9: verdor.core.v1.BackgroundServerFrame.pty_output:type_name -> verdor.core.v1.PtyOutputEvent
+	13, // 10: verdor.core.v1.BackgroundServerFrame.pty_resized:type_name -> verdor.core.v1.PtyResizedEvent
+	14, // 11: verdor.core.v1.BackgroundServerFrame.task_state_changed:type_name -> verdor.core.v1.TaskStateChangedEvent
+	15, // 12: verdor.core.v1.BackgroundServerFrame.viewport_owner_changed:type_name -> verdor.core.v1.ViewportOwnerChangedEvent
+	16, // 13: verdor.core.v1.BackgroundServerFrame.heartbeat:type_name -> verdor.core.v1.BackgroundHeartbeatEvent
+	4,  // 14: verdor.core.v1.BackgroundServerFrame.task_timeline_event:type_name -> verdor.core.v1.TaskTimelineEvent
+	28, // 15: verdor.core.v1.TaskStateChangedEvent.status:type_name -> verdor.core.v1.TaskStatus
+	18, // 16: verdor.core.v1.ControlBackgroundRequest.write_pty_input:type_name -> verdor.core.v1.WritePtyInputAction
+	19, // 17: verdor.core.v1.ControlBackgroundRequest.resize_pty:type_name -> verdor.core.v1.ResizePtyAction
+	20, // 18: verdor.core.v1.ControlBackgroundRequest.claim_viewport:type_name -> verdor.core.v1.ClaimViewportAction
+	21, // 19: verdor.core.v1.ControlBackgroundRequest.kill_task:type_name -> verdor.core.v1.KillTaskAction
+	5,  // 20: verdor.core.v1.ControlBackgroundResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
+	5,  // 21: verdor.core.v1.GetBackgroundTaskHistoryResponse.task:type_name -> verdor.core.v1.BackgroundTaskSummary
+	4,  // 22: verdor.core.v1.GetBackgroundTaskHistoryResponse.events:type_name -> verdor.core.v1.TaskTimelineEvent
+	6,  // 23: verdor.core.v1.BackgroundService.CreateUserTerminal:input_type -> verdor.core.v1.CreateUserTerminalRequest
+	8,  // 24: verdor.core.v1.BackgroundService.ListBackgroundTasks:input_type -> verdor.core.v1.ListBackgroundTasksRequest
+	10, // 25: verdor.core.v1.BackgroundService.WatchBackground:input_type -> verdor.core.v1.WatchBackgroundRequest
+	17, // 26: verdor.core.v1.BackgroundService.ControlBackground:input_type -> verdor.core.v1.ControlBackgroundRequest
+	23, // 27: verdor.core.v1.BackgroundService.GetBackgroundTaskHistory:input_type -> verdor.core.v1.GetBackgroundTaskHistoryRequest
+	25, // 28: verdor.core.v1.BackgroundService.DeleteBackgroundTaskHistory:input_type -> verdor.core.v1.DeleteBackgroundTaskHistoryRequest
+	7,  // 29: verdor.core.v1.BackgroundService.CreateUserTerminal:output_type -> verdor.core.v1.CreateUserTerminalResponse
+	9,  // 30: verdor.core.v1.BackgroundService.ListBackgroundTasks:output_type -> verdor.core.v1.ListBackgroundTasksResponse
+	11, // 31: verdor.core.v1.BackgroundService.WatchBackground:output_type -> verdor.core.v1.BackgroundServerFrame
+	22, // 32: verdor.core.v1.BackgroundService.ControlBackground:output_type -> verdor.core.v1.ControlBackgroundResponse
+	24, // 33: verdor.core.v1.BackgroundService.GetBackgroundTaskHistory:output_type -> verdor.core.v1.GetBackgroundTaskHistoryResponse
+	26, // 34: verdor.core.v1.BackgroundService.DeleteBackgroundTaskHistory:output_type -> verdor.core.v1.DeleteBackgroundTaskHistoryResponse
+	29, // [29:35] is the sub-list for method output_type
+	23, // [23:29] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_verdor_core_v1_background_proto_init() }
@@ -1422,14 +2308,15 @@ func file_verdor_core_v1_background_proto_init() {
 		return
 	}
 	file_verdor_core_v1_common_proto_init()
-	file_verdor_core_v1_background_proto_msgTypes[6].OneofWrappers = []any{
+	file_verdor_core_v1_background_proto_msgTypes[9].OneofWrappers = []any{
 		(*BackgroundServerFrame_PtyOutput)(nil),
 		(*BackgroundServerFrame_PtyResized)(nil),
 		(*BackgroundServerFrame_TaskStateChanged)(nil),
 		(*BackgroundServerFrame_ViewportOwnerChanged)(nil),
 		(*BackgroundServerFrame_Heartbeat)(nil),
+		(*BackgroundServerFrame_TaskTimelineEvent)(nil),
 	}
-	file_verdor_core_v1_background_proto_msgTypes[12].OneofWrappers = []any{
+	file_verdor_core_v1_background_proto_msgTypes[15].OneofWrappers = []any{
 		(*ControlBackgroundRequest_WritePtyInput)(nil),
 		(*ControlBackgroundRequest_ResizePty)(nil),
 		(*ControlBackgroundRequest_ClaimViewport)(nil),
@@ -1440,13 +2327,14 @@ func file_verdor_core_v1_background_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_verdor_core_v1_background_proto_rawDesc), len(file_verdor_core_v1_background_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   18,
+			NumEnums:      2,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_verdor_core_v1_background_proto_goTypes,
 		DependencyIndexes: file_verdor_core_v1_background_proto_depIdxs,
+		EnumInfos:         file_verdor_core_v1_background_proto_enumTypes,
 		MessageInfos:      file_verdor_core_v1_background_proto_msgTypes,
 	}.Build()
 	File_verdor_core_v1_background_proto = out.File

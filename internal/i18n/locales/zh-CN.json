@@ -98,7 +98,11 @@
     "CONFIG_ROLLBACK_LIMIT_OUT_OF_RANGE": "回退检查点保留数量超出允许范围，请输入 0 到 {limit} 之间的整数",
     "CONFIG_AUTOMATION_LIMIT_OUT_OF_RANGE": "自动化最大并发运行数超出允许范围，请输入 1 到 {limit} 之间的整数",
     "CONFIG_CAPABILITY_DISABLED": "平台内置高阶能力未启用或缺少可用模型凭据，请先在设置中配置",
-    "CONFIG_DAEMON_LOCKED": "已有另一个后台服务实例正在运行并持有锁文件"
+    "CONFIG_DAEMON_LOCKED": "已有另一个后台服务实例正在运行并持有锁文件",
+    "TASK_READ_ONLY_NOT_INTERACTIVE": "当前任务为只读状态，仅支持查看、搜索与引用日志，不支持输入",
+    "TASK_VIEWPORT_NOT_RESIZABLE": "当前任务为只读日志视图，不支持调整或接管终端窗口尺寸",
+    "TASK_NOT_DIRECTLY_STOPPABLE": "该任务由执行引擎内部托管，无法直接终止，请在对话中引导智能体停止",
+    "TASK_STILL_ACTIVE_CANNOT_DELETE": "正在运行或计划中的任务无法清除记录，请等待结束后再清理"
   },
   "session": {
     "new_chat": "新对话",

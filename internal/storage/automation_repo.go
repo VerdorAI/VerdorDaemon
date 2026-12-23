@@ -66,6 +66,48 @@ func (s *SQLiteStore) ListAutomationSchedules(ctx context.Context, filter contra
 	return out, nil
 }
 
+// ListSessionLinkedAutomationSchedules 按三路并集返回与指定会话关联的未删除自动化计划：
+// 目标投递会话（target_session_id）、聊天发起创建会话（created_by_session_id）或任一运行/运行会话绑定记录。
+func (s *SQLiteStore) ListSessionLinkedAutomationSchedules(ctx context.Context, sessionID string) ([]contracts.AutomationSchedule, error) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return []contracts.AutomationSchedule{}, nil
+	}
+
+	query := selectAutomationScheduleColumns + ` FROM schedules
+WHERE deleted_unix_ms = 0 AND (
+	target_session_id = ?
+	OR created_by_session_id = ?
+	OR EXISTS (
+		SELECT 1
+		FROM schedule_runs sr
+		LEFT JOIN automation_run_sessions ars ON ars.run_id = sr.run_id
+		WHERE sr.schedule_id = schedules.id
+		  AND (sr.session_id = ? OR ars.session_id = ?)
+	)
+)
+ORDER BY created_unix_ms DESC, id ASC`
+
+	rows, err := s.sqlDB.QueryContext(ctx, query, sid, sid, sid, sid)
+	if err != nil {
+		return nil, fmt.Errorf("list session linked automation schedules: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]contracts.AutomationSchedule, 0)
+	for rows.Next() {
+		item, scanErr := scanAutomationSchedule(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate session linked automation schedules: %w", err)
+	}
+	return out, nil
+}
+
 // GetAutomationSchedule 按主键读取单条自动化计划；不存在（或已逻辑删除且未放开 includeDeleted）返回 [contracts.ErrNotFound]。
 func (s *SQLiteStore) GetAutomationSchedule(ctx context.Context, scheduleID string, includeDeleted bool) (*contracts.AutomationSchedule, error) {
 	id := strings.TrimSpace(scheduleID)
@@ -99,11 +141,11 @@ func (s *SQLiteStore) CreateAutomationSchedule(ctx context.Context, sched contra
 INSERT INTO schedules (
 	id, revision, enabled, title, trigger_kind, trigger_config_json,
 	rule_expr, timezone, anchor_unix_ms, next_unix_ms,
-	session_mode, target_session_id, project_id, workspace_root,
+	session_mode, target_session_id, created_by_session_id, project_id, workspace_root,
 	harness_kind, provider_id, account_id, model_provider, model_id,
 	instruction_text, max_retries, busy_policy,
 	created_unix_ms, updated_unix_ms, deleted_unix_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
 		sched.ScheduleID,
 		sched.Revision,
 		boolToSQLiteInt(sched.Enabled),
@@ -116,6 +158,7 @@ INSERT INTO schedules (
 		sched.NextUnixMs,
 		sched.SessionMode,
 		sched.TargetSessionID,
+		strings.TrimSpace(sched.CreatedBySessionID),
 		sched.ProjectID,
 		sched.WorkspaceRoot,
 		int32(sched.HarnessKind),
@@ -1465,7 +1508,7 @@ const selectAutomationScheduleColumns = `
 SELECT
 	id, revision, enabled, title, trigger_kind, trigger_config_json,
 	rule_expr, timezone, anchor_unix_ms, next_unix_ms,
-	session_mode, target_session_id, project_id, workspace_root,
+	session_mode, target_session_id, created_by_session_id, project_id, workspace_root,
 	harness_kind, provider_id, account_id, model_provider, model_id,
 	instruction_text, max_retries, busy_policy,
 	created_unix_ms, updated_unix_ms, deleted_unix_ms`
@@ -1551,6 +1594,7 @@ func scanAutomationSchedule(scanner rowScanner) (contracts.AutomationSchedule, e
 		&s.NextUnixMs,
 		&s.SessionMode,
 		&s.TargetSessionID,
+		&s.CreatedBySessionID,
 		&s.ProjectID,
 		&s.WorkspaceRoot,
 		&harnessKind,

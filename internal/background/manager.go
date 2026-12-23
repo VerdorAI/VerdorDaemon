@@ -14,6 +14,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/redact"
 	"github.com/VerdorAI/VerdorDaemon/internal/supervisor"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -25,6 +26,7 @@ const (
 	defaultCols              = 120              // 未显式指定时的默认终端列数
 	defaultRows              = 36               // 未显式指定时的默认终端行数
 	defaultHeartbeatInterval = 25 * time.Second // WatchBackground 流默认心跳周期
+	defaultPromoteDelay      = 3 * time.Second  // 普通同步 ACP 受管命令的默认 3s 晋升门禁
 	subscriberQueueSize      = 256              // 单个订阅者的有界输出帧队列长度
 	replayChunkBytes         = 32 * 1024        // 历史字节重放时的单帧最大分片大小（32 KiB）
 )
@@ -44,9 +46,20 @@ type ManagerConfig struct {
 	Supervisor        *supervisor.ProcessSupervisor // 进程组监控器，用于登记与级联终止后台 PTY 进程树；为 nil 时退化为单进程管理
 	Workspace         contracts.WorkspaceManager    // 工作区管理器，用于校验并解析用户终端的 workspace_root；为 nil 时跳过校验
 	NoticePublisher   NoticePublisher               // 任务状态变更通知发布器；为 nil 时不发布全局通知
-	DaemonEpoch       string                        // 当前守护进程启动纪元标识，写入订阅心跳帧中
+	DaemonEpoch       string                        // 当前守护进程启动纪元标识，写入订阅心跳帧与持久化任务记录中
 	HeartbeatInterval time.Duration                 // 流订阅心跳发送间隔；小于等于 0 时回退为 25 秒
 	RingBufferBytes   int                           // 单个任务输出环形缓冲区容量；小于等于 0 时采用 [DefaultRingBufferBytes]，否则钳位在最小与最大值之间
+}
+
+// RuntimeDeps 封装由装配层（internal/app）在启动期注入的持久化、滚存日志、脱敏与自动化投影依赖，
+// 严守 internal/background 不反向导入 internal/daemon、internal/storage 或 internal/automation 的分层红线。
+type RuntimeDeps struct {
+	Repo            contracts.BackgroundTaskRepository   // SQLite 任务元数据与时间线事件仓储
+	LogStore        *TaskLogStore                        // 受 0700/0600 保护的有界滚存日志库
+	Sanitizer       contracts.LogTextSanitizer           // 可选虚拟路径还原与附加文本脱敏钩子
+	AutoProjector   contracts.SessionAutomationProjector // 会话关联自动化只读投影器
+	NoticePublisher NoticePublisher                      // 全局后台任务状态变更通知发布器
+	DaemonEpoch     string                               // 可选覆盖当前守护进程代际标识
 }
 
 // StartSessionPtySpec 描述待派生的会话级 Agent 后台 PTY 启动规格。
@@ -62,24 +75,35 @@ type StartSessionPtySpec struct {
 	Kind          string   // 任务类型标签；为空时默认使用 "agent_pty"
 }
 
-// BackgroundManager 实现 [corev1.BackgroundServiceServer] 与 [contracts.AuthTerminalRunner]，
-// 统一托管工作区级用户交互 PTY、会话级 Agent 后台 PTY 与隔离的外部引擎认证 PTY。
+// BackgroundManager 实现 [corev1.BackgroundServiceServer]、[contracts.AuthTerminalRunner]、
+// [contracts.ManagedTerminalRunner] 与 [contracts.SessionBackgroundSink]，
+// 统一托管工作区级用户交互 PTY、会话级 Agent 后台 PTY、ACP 强只读受管终端、外部观测异步任务及隔离认证 PTY。
 //
-// 该类型可安全被多个 gRPC 服务协程及会话管理协程并发访问；内部任务表与各任务运行态均由互斥锁保护，
-// 并结合 [supervisor.ProcessSupervisor] 确保进程组级的可靠隔离与清理。
+// 该类型可安全被多个 gRPC 服务协程及会话管理协程并发访问；严禁在构造函数或本包内调用
+// ReconcileStaleTasksOnStartup，该重启收敛必须由装配层在持有常驻排他 HostLock 后显式执行。
 type BackgroundManager struct {
 	corev1.UnimplementedBackgroundServiceServer
 
 	supervisor        *supervisor.ProcessSupervisor // 进程组追踪与级联查杀器
 	workspace         contracts.WorkspaceManager    // 工作区根目录合法性校验器
-	noticePublisher   NoticePublisher               // 全局状态通知发布器
-	daemonEpoch       string                        // 守护进程启动纪元标识
 	heartbeatInterval time.Duration                 // 订阅流心跳周期
 	ringBufferBytes   int                           // 单任务字节环形缓冲区容量
 
-	nextSubID atomic.Uint64           // 递增分配订阅者 ID 的原子计数器
-	mu        sync.RWMutex            // 保护 tasks 注册表的读写锁
-	tasks     map[string]*managedTask // 以 taskID 为键的受管任务映射表
+	nextSubID atomic.Uint64 // 递增分配订阅者 ID 的原子计数器
+
+	secretMu       sync.RWMutex      // 保护会话级精确敏感令牌映射
+	sessionSecrets map[string]string // sessionID -> 注册的会话 MCP Bearer Token
+
+	mu              sync.RWMutex                         // 保护 tasks、acpHandles 及运行时注入依赖
+	repo            contracts.BackgroundTaskRepository   // 可选持久化任务仓储
+	logStore        *TaskLogStore                        // 可选有界滚存日志库
+	sanitizer       contracts.LogTextSanitizer           // 可选虚拟路径还原脱敏钩子
+	autoProjector   contracts.SessionAutomationProjector // 可选自动化只读投影器
+	noticePublisher NoticePublisher                      // 全局状态通知发布器
+	daemonEpoch     string                               // 守护进程启动纪元标识
+	promoteDelay    time.Duration                        // ACP 短命令 3s 晋升门禁延迟
+	tasks           map[string]*managedTask              // 以 taskID 为键的受管与观测任务表
+	acpHandles      map[string]*managedTask              // 尚未被代理 Release 的 ACP 终端句柄索引
 }
 
 // NewBackgroundManager 根据 cfg 创建并初始化一个 [BackgroundManager] 实例。
@@ -106,8 +130,113 @@ func NewBackgroundManager(cfg ManagerConfig) *BackgroundManager {
 		daemonEpoch:       cfg.DaemonEpoch,
 		heartbeatInterval: hb,
 		ringBufferBytes:   ringBytes,
+		promoteDelay:      defaultPromoteDelay,
+		sessionSecrets:    make(map[string]string),
 		tasks:             make(map[string]*managedTask),
+		acpHandles:        make(map[string]*managedTask),
 	}
+}
+
+// SetRuntimeDeps 并发安全地注入仓储、滚存日志库、脱敏函数、自动化投影器与通知发布器。
+// 若注入了 LogStore，会自动挂接活跃任务判定与 LRU 淘汰时标记 status_reason="log_evicted" 的默认回调。
+func (m *BackgroundManager) SetRuntimeDeps(deps RuntimeDeps) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if deps.Repo != nil {
+		m.repo = deps.Repo
+	}
+	if deps.LogStore != nil {
+		m.logStore = deps.LogStore
+	}
+	if deps.Sanitizer != nil {
+		m.sanitizer = deps.Sanitizer
+	}
+	if deps.AutoProjector != nil {
+		m.autoProjector = deps.AutoProjector
+	}
+	if deps.NoticePublisher != nil {
+		m.noticePublisher = deps.NoticePublisher
+	}
+	if epoch := strings.TrimSpace(deps.DaemonEpoch); epoch != "" {
+		m.daemonEpoch = epoch
+	}
+	logStore := m.logStore
+	m.mu.Unlock()
+
+	if logStore != nil {
+		logStore.SetCallbacks(
+			func(taskID string) bool {
+				t := m.getTask(taskID)
+				if t == nil {
+					return false
+				}
+				return IsTaskStatusActive(t.currentStatus())
+			},
+			func(taskID, _ string) {
+				m.markTaskLogEvicted(taskID)
+			},
+		)
+	}
+}
+
+// SetPromoteDelayForTests 覆盖 ACP 短命令晋升门禁时长（供确定性单元测试注入短窗口，生产默认 3 秒）。
+func (m *BackgroundManager) SetPromoteDelayForTests(d time.Duration) {
+	if m == nil || d <= 0 {
+		return
+	}
+	m.mu.Lock()
+	m.promoteDelay = d
+	m.mu.Unlock()
+}
+
+// RegisterSessionSecret 注册指定会话的精确敏感令牌（如 MCP Bearer Token），
+// 使该会话内所有任务日志流在脱敏阶段优先将其精确替换为 [redact.Placeholder]。
+func (m *BackgroundManager) RegisterSessionSecret(sessionID, token string) {
+	if m == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	tok := strings.TrimSpace(token)
+	if sid == "" || tok == "" {
+		return
+	}
+	m.secretMu.Lock()
+	m.sessionSecrets[sid] = tok
+	m.secretMu.Unlock()
+}
+
+// UnregisterSessionSecret 注销指定会话已登记的精确敏感令牌。
+func (m *BackgroundManager) UnregisterSessionSecret(sessionID string) {
+	if m == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	m.secretMu.Lock()
+	delete(m.sessionSecrets, sid)
+	m.secretMu.Unlock()
+}
+
+// UnregisterSessionSecretIfMatch 仅当当前登记的会话精确令牌与 token 完全一致时才注销，
+// 防止旧休眠收尾协程误删并发刚签发的新会话 MCP Bearer Token。
+func (m *BackgroundManager) UnregisterSessionSecretIfMatch(sessionID, token string) {
+	if m == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	tok := strings.TrimSpace(token)
+	if sid == "" || tok == "" {
+		return
+	}
+	m.secretMu.Lock()
+	if m.sessionSecrets[sid] == tok {
+		delete(m.sessionSecrets, sid)
+	}
+	m.secretMu.Unlock()
 }
 
 // CreateUserTerminal 创建一个作用域为 TASK_SCOPE_WORKSPACE 的用户交互式 PTY 终端。
@@ -151,6 +280,8 @@ func (m *BackgroundManager) CreateUserTerminal(ctx context.Context, req *corev1.
 	clientID := extractClientID(ctx)
 	task, err := m.spawnPtyTask(spawnSpec{
 		scope:         corev1.TaskScope_TASK_SCOPE_WORKSPACE,
+		category:      corev1.TaskCategory_TASK_CATEGORY_USER_PTY,
+		sourceEngine:  "local",
 		workspaceRoot: wsRoot,
 		command:       shellPath,
 		cols:          cols,
@@ -203,6 +334,8 @@ func (m *BackgroundManager) StartSessionPty(ctx context.Context, spec StartSessi
 
 	task, err := m.spawnPtyTask(spawnSpec{
 		scope:         corev1.TaskScope_TASK_SCOPE_SESSION,
+		category:      corev1.TaskCategory_TASK_CATEGORY_AGENT_PTY,
+		sourceEngine:  "local",
 		sessionID:     spec.SessionID,
 		workspaceRoot: wsRoot,
 		command:       cmdName,
@@ -222,8 +355,7 @@ func (m *BackgroundManager) StartSessionPty(ctx context.Context, spec StartSessi
 // StartAuthPty 实现 [contracts.AuthTerminalRunner]，启动一个与工作台右侧用户终端完全隔离的认证 PTY 任务。
 //
 // 该任务使用 kind="harness_auth_pty"，不会出现在 [BackgroundManager.ListBackgroundTasks] 结果中，
-// 也不会计入普通后台运行任务统计；前端与 CLI 仍可通过返回的 taskID 调用 WatchBackground / WriteTaskInput /
-// ResizeTask / ClaimViewport 完成完整终端交互。当 ctx 提前取消时，将自动终止对应认证进程树。
+// 也不会写入 SQLite/TaskLogStore 或计入普通后台运行任务统计；前端与 CLI 仍可通过返回的 taskID 完成交互认证。
 func (m *BackgroundManager) StartAuthPty(ctx context.Context, spec contracts.AuthPtySpec) (string, <-chan contracts.AuthPtyExit, error) {
 	if m == nil {
 		return "", nil, fmt.Errorf("background: manager is nil")
@@ -256,6 +388,8 @@ func (m *BackgroundManager) StartAuthPty(ctx context.Context, spec contracts.Aut
 
 	task, err := m.spawnPtyTask(spawnSpec{
 		scope:         corev1.TaskScope_TASK_SCOPE_SESSION,
+		category:      corev1.TaskCategory_TASK_CATEGORY_AGENT_PTY,
+		sourceEngine:  providerID,
 		sessionID:     "auth_" + providerID,
 		workspaceRoot: wsRoot,
 		command:       cmdName,
@@ -310,52 +444,122 @@ func (m *BackgroundManager) StartAuthPty(ctx context.Context, spec contracts.Aut
 	return task.id, exitCh, nil
 }
 
-// ListBackgroundTasks 按请求中的会话 ID、工作区根目录与作用域条件过滤并返回后台任务摘要列表。
+// ListBackgroundTasks 按请求中的会话 ID、工作区根目录、作用域、历史与自动化投影开关返回任务摘要列表。
 //
-// 结果按任务创建时间（CreatedUnixMs）升序排列；req 为 nil 时返回所有已知用户与会话任务（自动过滤隔离认证 PTY）。
-func (m *BackgroundManager) ListBackgroundTasks(_ context.Context, req *corev1.ListBackgroundTasksRequest) (*corev1.ListBackgroundTasksResponse, error) {
-	var sessionFilter, workspaceFilter string
-	var scopeFilter corev1.TaskScope
+// 关键防全表扫红线：当 session_id 与 workspace_root 均为空时，严禁扫描 SQLite 历史表，
+// 仅返回内存中处于活跃态且已通过晋升门禁的受管任务（自动过滤隔离认证 PTY 与未晋升短命 ACP 槽）。
+func (m *BackgroundManager) ListBackgroundTasks(ctx context.Context, req *corev1.ListBackgroundTasksRequest) (*corev1.ListBackgroundTasksResponse, error) {
+	var (
+		sessionFilter      string
+		workspaceFilter    string
+		scopeFilter        corev1.TaskScope
+		includeHistorical  bool
+		includeAutomations bool
+	)
 	if req != nil {
-		sessionFilter = req.GetSessionId()
-		workspaceFilter = strings.TrimSpace(req.GetWorkspaceRoot())
-		if workspaceFilter != "" {
-			if resolved, err := filepath.EvalSymlinks(workspaceFilter); err == nil {
-				workspaceFilter = resolved
-			} else {
-				workspaceFilter = filepath.Clean(workspaceFilter)
-			}
-		}
+		sessionFilter = strings.TrimSpace(req.GetSessionId())
+		workspaceFilter = normalizeWorkspaceFilter(req.GetWorkspaceRoot())
 		scopeFilter = req.GetScope()
+		includeHistorical = req.GetIncludeHistorical()
+		includeAutomations = req.GetIncludeAutomations()
 	}
 
+	unscoped := sessionFilter == "" && workspaceFilter == ""
+
 	m.mu.RLock()
-	list := make([]*corev1.BackgroundTaskSummary, 0, len(m.tasks))
+	repo := m.repo
+	autoProjector := m.autoProjector
+	memTasks := make([]*managedTask, 0, len(m.tasks))
 	for _, t := range m.tasks {
-		if t.kind == authPtyTaskKind {
-			continue
-		}
-		s := t.summary()
-		if sessionFilter != "" && s.SessionId != sessionFilter {
-			continue
-		}
-		if workspaceFilter != "" && s.WorkspaceRoot != workspaceFilter {
-			continue
-		}
-		if scopeFilter != corev1.TaskScope_TASK_SCOPE_UNSPECIFIED && s.Scope != scopeFilter {
-			continue
-		}
-		list = append(list, s)
+		memTasks = append(memTasks, t)
 	}
 	m.mu.RUnlock()
 
+	byID := make(map[string]*corev1.BackgroundTaskSummary, len(memTasks))
+	for _, t := range memTasks {
+		if t == nil || t.kind == authPtyTaskKind || !t.isPromoted() {
+			continue
+		}
+		s := t.summary()
+		if unscoped {
+			if !IsTaskStatusActive(s.GetStatus()) {
+				continue
+			}
+			if scopeFilter != corev1.TaskScope_TASK_SCOPE_UNSPECIFIED && s.GetScope() != scopeFilter {
+				continue
+			}
+			byID[s.GetTaskId()] = s
+			continue
+		}
+		if sessionFilter != "" && s.GetSessionId() != sessionFilter {
+			continue
+		}
+		if workspaceFilter != "" && normalizeWorkspaceFilter(s.GetWorkspaceRoot()) != workspaceFilter {
+			continue
+		}
+		if scopeFilter != corev1.TaskScope_TASK_SCOPE_UNSPECIFIED && s.GetScope() != scopeFilter {
+			continue
+		}
+		if !includeHistorical && !IsTaskStatusActive(s.GetStatus()) {
+			continue
+		}
+		byID[s.GetTaskId()] = s
+	}
+
+	// 仅在显式限定 session_id 或 workspace_root 且 include_historical=true 时合并 SQLite 历史任务（内存态优先）。
+	if !unscoped && includeHistorical && repo != nil {
+		limit := workspaceTaskRetentionCap
+		if sessionFilter != "" {
+			limit = sessionTaskRetentionCap
+		}
+		dbTasks, err := repo.ListBackgroundTasks(ctx, sessionFilter, workspaceFilter, scopeFilter, true, limit)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "list persisted background tasks: %v", err)
+		}
+		for _, dt := range dbTasks {
+			if dt == nil || dt.GetTaskId() == "" {
+				continue
+			}
+			if _, exists := byID[dt.GetTaskId()]; exists {
+				continue
+			}
+			dt.Capabilities = ComputeTaskCapabilities(dt.GetCategory(), dt.GetStatus(), dt.GetScheduleMeta())
+			byID[dt.GetTaskId()] = dt
+		}
+	}
+
+	// 仅在指定 session_id 且 include_automations=true 时并入会话关联自动化只读投影。
+	if sessionFilter != "" && includeAutomations && autoProjector != nil {
+		autoTasks, err := autoProjector.ListSessionAutomationTasks(ctx, sessionFilter)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "list session automation tasks: %v", err)
+		}
+		for _, at := range autoTasks {
+			if at == nil || at.GetTaskId() == "" {
+				continue
+			}
+			if _, exists := byID[at.GetTaskId()]; exists {
+				continue
+			}
+			at.Capabilities = ComputeTaskCapabilities(at.GetCategory(), at.GetStatus(), at.GetScheduleMeta())
+			byID[at.GetTaskId()] = at
+		}
+	}
+
+	list := make([]*corev1.BackgroundTaskSummary, 0, len(byID))
+	for _, s := range byID {
+		list = append(list, s)
+	}
 	sort.Slice(list, func(i, j int) bool {
-		return list[i].CreatedUnixMs < list[j].CreatedUnixMs
+		if list[i].CreatedUnixMs != list[j].CreatedUnixMs {
+			return list[i].CreatedUnixMs < list[j].CreatedUnixMs
+		}
+		return list[i].TaskId < list[j].TaskId
 	})
 	return &corev1.ListBackgroundTasksResponse{Tasks: list}, nil
 }
 
-// RunningTaskCount 返回当前处于运行态（TASK_STATUS_RUNNING）的后台 PTY 任务总数（并发安全的轻量只读统计）。
+// RunningTaskCount 返回当前处于运行态（TASK_STATUS_RUNNING）且已晋升的受管后台任务总数（并发安全轻量统计）。
 func (m *BackgroundManager) RunningTaskCount() uint32 {
 	if m == nil {
 		return 0
@@ -372,7 +576,7 @@ func (m *BackgroundManager) RunningTaskCount() uint32 {
 	var count uint32
 	for _, t := range tasks {
 		t.mu.RLock()
-		running := t.status == corev1.TaskStatus_TASK_STATUS_RUNNING
+		running := t.promoted && t.status == corev1.TaskStatus_TASK_STATUS_RUNNING
 		t.mu.RUnlock()
 		if running {
 			count++
@@ -381,10 +585,9 @@ func (m *BackgroundManager) RunningTaskCount() uint32 {
 	return count
 }
 
-// KillBySession 级联终止归属于 sessionID 的所有 TASK_SCOPE_SESSION 后台任务。
+// KillBySession 级联终止归属于 sessionID 的所有宿主受管会话级进程任务（AGENT_PTY / ACP_HOSTED_TERMINAL）。
 //
-// 返回成功发出终止信号的任务数量与汇总错误；TASK_SCOPE_WORKSPACE 作用域的用户交互终端不会受此操作影响。
-// 当 sessionID 为空时直接返回 (0, nil)。
+// 返回成功发出终止信号的任务数量与汇总错误；TASK_SCOPE_WORKSPACE 作用域的用户交互终端不受影响。
 func (m *BackgroundManager) KillBySession(sessionID string) (uint32, error) {
 	if sessionID == "" {
 		return 0, nil
@@ -392,7 +595,7 @@ func (m *BackgroundManager) KillBySession(sessionID string) (uint32, error) {
 	m.mu.RLock()
 	var targets []*managedTask
 	for _, t := range m.tasks {
-		if t.scope == corev1.TaskScope_TASK_SCOPE_SESSION && t.sessionID == sessionID {
+		if t != nil && !t.isObserved && t.scope == corev1.TaskScope_TASK_SCOPE_SESSION && t.sessionID == sessionID {
 			targets = append(targets, t)
 		}
 	}
@@ -410,17 +613,24 @@ func (m *BackgroundManager) KillBySession(sessionID string) (uint32, error) {
 	return killed, errors.Join(errs...)
 }
 
-// KillAll 终止全部受管后台任务（同时包含工作区作用域与会话作用域），通常在守护进程优雅关闭时调用。
+// KillAll 终止全部宿主受管后台任务（工作区与会话作用域）并排空观测任务的异步日志写盘器，通常在优雅关闭时调用。
 func (m *BackgroundManager) KillAll() error {
 	m.mu.RLock()
 	targets := make([]*managedTask, 0, len(m.tasks))
 	for _, t := range m.tasks {
-		targets = append(targets, t)
+		if t != nil {
+			targets = append(targets, t)
+		}
 	}
 	m.mu.RUnlock()
 
 	var errs []error
 	for _, t := range targets {
+		t.stopPromoteTimer()
+		if t.isObserved {
+			m.flushAndCloseTaskOutput(t)
+			continue
+		}
 		if err := m.killTask(t); err != nil {
 			errs = append(errs, err)
 		}
@@ -429,12 +639,16 @@ func (m *BackgroundManager) KillAll() error {
 }
 
 // ==============================
-// 私有辅助方法
+// 私有辅助方法与依赖访问器
 // ==============================
 
 const authPtyTaskKind = "harness_auth_pty"
 
-var _ contracts.AuthTerminalRunner = (*BackgroundManager)(nil)
+var (
+	_ contracts.AuthTerminalRunner    = (*BackgroundManager)(nil)
+	_ contracts.ManagedTerminalRunner = (*BackgroundManager)(nil)
+	_ contracts.SessionBackgroundSink = (*BackgroundManager)(nil)
+)
 
 func (m *BackgroundManager) getTask(taskID string) *managedTask {
 	m.mu.RLock()
@@ -442,11 +656,152 @@ func (m *BackgroundManager) getTask(taskID string) *managedTask {
 	return m.tasks[taskID]
 }
 
-func (m *BackgroundManager) publishNotice(summary *corev1.BackgroundTaskSummary) {
-	if m.noticePublisher == nil || summary == nil || summary.Kind == authPtyTaskKind {
+func (m *BackgroundManager) getRepo() contracts.BackgroundTaskRepository {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.repo
+}
+
+func (m *BackgroundManager) getLogStore() *TaskLogStore {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.logStore
+}
+
+func (m *BackgroundManager) getSanitizer() contracts.LogTextSanitizer {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.sanitizer
+}
+
+func (m *BackgroundManager) getAutoProjector() contracts.SessionAutomationProjector {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.autoProjector
+}
+
+func (m *BackgroundManager) getDaemonEpoch() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.daemonEpoch
+}
+
+func (m *BackgroundManager) getPromoteDelay() time.Duration {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.promoteDelay <= 0 {
+		return defaultPromoteDelay
+	}
+	return m.promoteDelay
+}
+
+func (m *BackgroundManager) lookupSessionSecrets(sessionID string) []string {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return nil
+	}
+	m.secretMu.RLock()
+	tok := m.sessionSecrets[sid]
+	m.secretMu.RUnlock()
+	if tok == "" {
+		return nil
+	}
+	return []string{tok}
+}
+
+func (m *BackgroundManager) newStreamSanitizer(sessionID string) *StreamSanitizer {
+	return NewStreamSanitizer(sessionID, m.lookupSessionSecrets, m.getSanitizer())
+}
+
+func (m *BackgroundManager) sanitizePlainText(sessionID, raw string) string {
+	if raw == "" {
+		return ""
+	}
+	out := raw
+	for _, tok := range m.lookupSessionSecrets(sessionID) {
+		if strings.Contains(out, tok) {
+			out = strings.ReplaceAll(out, tok, redact.Placeholder)
+		}
+	}
+	out, _ = redact.SanitizeSecretsWithoutEmail(out)
+	if hook := m.getSanitizer(); hook != nil {
+		out = hook(sessionID, out)
+	}
+	return out
+}
+
+func (m *BackgroundManager) persistTaskMeta(ctx context.Context, task *managedTask) {
+	if task == nil || task.kind == authPtyTaskKind {
 		return
 	}
-	m.noticePublisher.PublishBackgroundTask(&corev1.BackgroundTaskNotice{
+	repo := m.getRepo()
+	if repo == nil {
+		return
+	}
+	summary := task.summary()
+	task.ioMu.Lock()
+	relPath := task.logRelPath
+	task.ioMu.Unlock()
+	_ = repo.UpsertBackgroundTask(ctx, summary, relPath, m.getDaemonEpoch())
+}
+
+func (m *BackgroundManager) pruneExcessTasks(ctx context.Context, sessionID, workspaceRoot string) {
+	repo := m.getRepo()
+	if repo == nil {
+		return
+	}
+	var (
+		pruned []string
+		err    error
+	)
+	if strings.TrimSpace(sessionID) != "" {
+		pruned, err = repo.PruneExcessBackgroundTasks(ctx, sessionID, "", sessionTaskRetentionCap)
+	} else if strings.TrimSpace(workspaceRoot) != "" {
+		pruned, err = repo.PruneExcessBackgroundTasks(ctx, "", workspaceRoot, workspaceTaskRetentionCap)
+	}
+	if err != nil || len(pruned) == 0 {
+		return
+	}
+	if logStore := m.getLogStore(); logStore != nil {
+		for _, p := range pruned {
+			_ = logStore.DeleteLog(p)
+		}
+	}
+}
+
+func (m *BackgroundManager) markTaskLogEvicted(taskID string) {
+	if strings.TrimSpace(taskID) == "" {
+		return
+	}
+	if t := m.getTask(taskID); t != nil {
+		t.mu.Lock()
+		if !IsTaskStatusActive(t.status) {
+			t.statusReason = "log_evicted"
+		}
+		t.mu.Unlock()
+	}
+	repo := m.getRepo()
+	if repo == nil {
+		return
+	}
+	ctx := context.Background()
+	rec, relPath, err := repo.GetBackgroundTask(ctx, taskID)
+	if err != nil || rec == nil || IsTaskStatusActive(rec.GetStatus()) {
+		return
+	}
+	rec.StatusReason = "log_evicted"
+	rec.Capabilities = ComputeTaskCapabilities(rec.GetCategory(), rec.GetStatus(), rec.GetScheduleMeta())
+	_ = repo.UpsertBackgroundTask(ctx, rec, relPath, m.getDaemonEpoch())
+}
+
+func (m *BackgroundManager) publishNotice(summary *corev1.BackgroundTaskSummary) {
+	m.mu.RLock()
+	pub := m.noticePublisher
+	m.mu.RUnlock()
+	if pub == nil || summary == nil || summary.Kind == authPtyTaskKind {
+		return
+	}
+	pub.PublishBackgroundTask(&corev1.BackgroundTaskNotice{
 		TaskId:        summary.TaskId,
 		SessionId:     summary.SessionId,
 		WorkspaceRoot: summary.WorkspaceRoot,
@@ -454,6 +809,17 @@ func (m *BackgroundManager) publishNotice(summary *corev1.BackgroundTaskSummary)
 		Status:        summary.Status,
 		Title:         summary.Title,
 	})
+}
+
+func normalizeWorkspaceFilter(ws string) string {
+	trimmed := strings.TrimSpace(ws)
+	if trimmed == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(trimmed); err == nil {
+		return resolved
+	}
+	return filepath.Clean(trimmed)
 }
 
 func extractClientID(ctx context.Context) string {

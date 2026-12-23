@@ -973,6 +973,9 @@ const (
 	TaskStatus_TASK_STATUS_EXITED      TaskStatus = 2
 	TaskStatus_TASK_STATUS_KILLED      TaskStatus = 3
 	TaskStatus_TASK_STATUS_FAILED      TaskStatus = 4
+	TaskStatus_TASK_STATUS_SCHEDULED   TaskStatus = 5
+	TaskStatus_TASK_STATUS_CANCELLED   TaskStatus = 6
+	TaskStatus_TASK_STATUS_UNKNOWN     TaskStatus = 7
 )
 
 // Enum value maps for TaskStatus.
@@ -983,6 +986,9 @@ var (
 		2: "TASK_STATUS_EXITED",
 		3: "TASK_STATUS_KILLED",
 		4: "TASK_STATUS_FAILED",
+		5: "TASK_STATUS_SCHEDULED",
+		6: "TASK_STATUS_CANCELLED",
+		7: "TASK_STATUS_UNKNOWN",
 	}
 	TaskStatus_value = map[string]int32{
 		"TASK_STATUS_UNSPECIFIED": 0,
@@ -990,6 +996,9 @@ var (
 		"TASK_STATUS_EXITED":      2,
 		"TASK_STATUS_KILLED":      3,
 		"TASK_STATUS_FAILED":      4,
+		"TASK_STATUS_SCHEDULED":   5,
+		"TASK_STATUS_CANCELLED":   6,
+		"TASK_STATUS_UNKNOWN":     7,
 	}
 )
 
@@ -2474,14 +2483,17 @@ const file_verdor_core_v1_common_proto_rawDesc = "" +
 	"\tTaskScope\x12\x1a\n" +
 	"\x16TASK_SCOPE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12TASK_SCOPE_SESSION\x10\x01\x12\x18\n" +
-	"\x14TASK_SCOPE_WORKSPACE\x10\x02*\x8a\x01\n" +
+	"\x14TASK_SCOPE_WORKSPACE\x10\x02*\xd9\x01\n" +
 	"\n" +
 	"TaskStatus\x12\x1b\n" +
 	"\x17TASK_STATUS_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13TASK_STATUS_RUNNING\x10\x01\x12\x16\n" +
 	"\x12TASK_STATUS_EXITED\x10\x02\x12\x16\n" +
 	"\x12TASK_STATUS_KILLED\x10\x03\x12\x16\n" +
-	"\x12TASK_STATUS_FAILED\x10\x04*\xb1\x01\n" +
+	"\x12TASK_STATUS_FAILED\x10\x04\x12\x19\n" +
+	"\x15TASK_STATUS_SCHEDULED\x10\x05\x12\x19\n" +
+	"\x15TASK_STATUS_CANCELLED\x10\x06\x12\x17\n" +
+	"\x13TASK_STATUS_UNKNOWN\x10\a*\xb1\x01\n" +
 	"\x11InstructionSource\x12\"\n" +
 	"\x1eINSTRUCTION_SOURCE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19INSTRUCTION_SOURCE_VERDOR\x10\x01\x12\x1d\n" +
