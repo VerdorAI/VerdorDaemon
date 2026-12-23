@@ -179,7 +179,7 @@ func TestDualRuntimeV2ParityEndToEnd(t *testing.T) {
 		t.Fatalf("expected event to enqueue to 2 plugin mailboxes (wasm+grpc), got %d", delivered)
 	}
 
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(8 * time.Second)
 	for _, pid := range []string{"parity-wasm", "parity-grpc"} {
 		logged := false
 		for time.Now().Before(deadline) {

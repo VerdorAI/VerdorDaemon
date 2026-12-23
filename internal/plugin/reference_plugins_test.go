@@ -53,7 +53,7 @@ func TestReferenceDualModePluginsEndToEnd(t *testing.T) {
 
 	buildWasm := exec.Command("go", "build", "-buildmode=c-shared", "-ldflags=-s -w", "-o", filepath.Join(wasmDest, "wasm", "plugin.wasm"), "./examples/plugins/demo-wasm-plugin")
 	buildWasm.Dir = repoRoot
-	buildWasm.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
+	buildWasm.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm", "CGO_ENABLED=0")
 	if out, err := buildWasm.CombinedOutput(); err != nil {
 		t.Fatalf("build demo-wasm-plugin failed: %v\n%s", err, string(out))
 	}

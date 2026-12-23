@@ -76,3 +76,33 @@ func TestBug0107_WasmInitRespectsTimeoutAndCancellableLock(t *testing.T) {
 		t.Fatalf("hung _initialize bypassed context timeout: elapsed=%v err=%v", firstElapsed, err1)
 	}
 }
+
+func TestWasmPrecompileRejectsSymlinkAndClosesRaceFree(t *testing.T) {
+	dir := t.TempDir()
+	realPath := filepath.Join(dir, "real.wasm")
+	if err := os.WriteFile(realPath, minimalInfiniteInitWasm(), 0o600); err != nil {
+		t.Fatalf("write wasm: %v", err)
+	}
+	linkPath := filepath.Join(dir, "link.wasm")
+	if err := os.Symlink(realPath, linkPath); err != nil {
+		t.Fatalf("symlink wasm: %v", err)
+	}
+
+	rt := NewWasmRuntime(nil)
+	if err := rt.Precompile(context.Background(), linkPath); err == nil {
+		t.Fatalf("expected Precompile to reject symlink wasm module")
+	}
+
+	// 验证 PrecompileAsync 与 Close 并发调用零数据竞争且不阻塞关闭。
+	rt.PrecompileAsync(realPath)
+	if err := rt.Close(); err != nil {
+		t.Fatalf("WasmRuntime.Close returned error: %v", err)
+	}
+	// 重复 Close 幂等且关闭后 Precompile 立刻返回取消错误。
+	if err := rt.Close(); err != nil {
+		t.Fatalf("second WasmRuntime.Close returned error: %v", err)
+	}
+	if err := rt.Precompile(context.Background(), realPath); err == nil {
+		t.Fatalf("expected Precompile on closed runtime to fail")
+	}
+}
