@@ -218,6 +218,7 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 		a.session.TurnStatus = completedStatus
 		a.session.UpdatedUnixMs = nowMs
 		a.endComputerTurn(ctx, oldTurnID, "turn_cutover")
+		a.standbyBrowserTurn(ctx, "turn_cutover")
 	}
 
 	// 2. BUG 0108: 将旧句柄中断、关闭与 onReopenHarness + 自动续跑迁出 Actor 主循环，杜绝冻结会话控制面。

@@ -319,3 +319,99 @@ func TestClientBridgeHub_MultiClientArbitrationAndSettingsRevoke(t *testing.T) {
 		t.Fatalf("expected tabs cleared after RevokeAll")
 	}
 }
+
+func TestClientBridgeHub_StandbyOnTurnEndAndAutoResumeOnNextCommand(t *testing.T) {
+	cfg := newStubBrowserConfigMgr(true, false)
+	var notices []*corev1.BrowserControlStateNotice
+	var noticeMu sync.Mutex
+	hub := NewClientBridgeHub(BridgeHubOptions{
+		ConfigManager: cfg,
+		PublishNotice: func(payload any) {
+			if n, ok := payload.(*corev1.BrowserControlStateNotice); ok {
+				noticeMu.Lock()
+				notices = append(notices, n)
+				noticeMu.Unlock()
+			}
+		},
+	})
+
+	stream, cleanup := attachTestClient(t, hub, "desk-standby", 7, "sess-turn")
+	defer cleanup()
+
+	stream.recvCh <- &corev1.BrowserClientFrame{
+		Payload: &corev1.BrowserClientFrame_TabStateChanged{
+			TabStateChanged: &corev1.BrowserTabBinding{
+				TabId:          "tab-s1",
+				OwnerSessionId: "sess-turn",
+				ControlState:   corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_CONTROLLED,
+				ControlEpoch:   1,
+				DisplayHost:    "localhost:5173",
+				Title:          "Vite App",
+			},
+		},
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(hub.Status(context.Background(), "sess-turn").SessionTabs) == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// 回合结束：StandbySession 将活跃受控标签降级为灰色待命锁定态，且不递增 ControlEpoch。
+	hub.StandbySession(context.Background(), "sess-turn", "turn_settled_TURN_STATUS_COMPLETED")
+
+	standbyDirective := <-stream.sendCh
+	if standbyDirective.GetControlDirective().GetAction() != "standby" ||
+		standbyDirective.GetControlDirective().GetTabId() != "tab-s1" {
+		t.Fatalf("expected standby directive for tab-s1, got %+v", standbyDirective)
+	}
+	st := hub.Status(context.Background(), "sess-turn")
+	if len(st.SessionTabs) != 1 ||
+		st.SessionTabs[0].ControlState != contracts.BrowserControlStateAgentStandby ||
+		st.SessionTabs[0].ControlEpoch != 1 {
+		t.Fatalf("expected agent_standby with epoch=1, got %+v", st.SessionTabs)
+	}
+
+	// 下一轮对话省略 tab_id 调用 snapshot：应无缝命中唯一待命标签并自动重新点亮为 agent_controlled。
+	go func() {
+		f := <-stream.sendCh
+		req := f.GetCommandRequest()
+		stream.recvCh <- &corev1.BrowserClientFrame{
+			Payload: &corev1.BrowserClientFrame_CommandResponse{
+				CommandResponse: &corev1.BrowserCommandResponse{
+					RequestId:  req.GetRequestId(),
+					Ok:         true,
+					ResultJson: `{"snapshot_epoch":2}`,
+				},
+			},
+		}
+	}()
+	resp, err := hub.ExecuteCommand(context.Background(), contracts.BrowserCommandRequest{
+		SessionID: "sess-turn",
+		Action:    "snapshot",
+	})
+	if err != nil || !resp.OK {
+		t.Fatalf("expected standby tab to accept next-turn command, got resp=%+v err=%v", resp, err)
+	}
+	stAfter := hub.Status(context.Background(), "sess-turn")
+	if len(stAfter.SessionTabs) != 1 ||
+		stAfter.SessionTabs[0].ControlState != contracts.BrowserControlStateAgentControlled {
+		t.Fatalf("expected tab awakened back to agent_controlled, got %+v", stAfter.SessionTabs)
+	}
+
+	noticeMu.Lock()
+	var sawStandby, sawReawakened bool
+	for _, n := range notices {
+		if n.GetControlState() == corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_STANDBY {
+			sawStandby = true
+		}
+		if sawStandby && n.GetControlState() == corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_CONTROLLED {
+			sawReawakened = true
+		}
+	}
+	noticeMu.Unlock()
+	if !sawStandby || !sawReawakened {
+		t.Fatalf("expected standby and re-awakened notices, sawStandby=%v sawReawakened=%v", sawStandby, sawReawakened)
+	}
+}

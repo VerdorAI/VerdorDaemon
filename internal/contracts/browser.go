@@ -32,6 +32,7 @@ type BrowserControlState string
 const (
 	BrowserControlStateIdle            BrowserControlState = "idle"
 	BrowserControlStateAgentControlled BrowserControlState = "agent_controlled"
+	BrowserControlStateAgentStandby    BrowserControlState = "agent_standby"
 	BrowserControlStatePausedByHuman   BrowserControlState = "paused_by_human"
 	BrowserControlStatePausedByDevTool BrowserControlState = "paused_by_devtools"
 )
@@ -90,6 +91,8 @@ type BrowserBackend interface {
 	Status(ctx context.Context, sessionID string) BrowserControlStatusSummary
 	// UpdateTabControl 处理用户发起的移交、暂停、恢复或收回控制权动作。
 	UpdateTabControl(ctx context.Context, sessionID, tabID, action string) (BrowserTabBinding, error)
+	// StandbySession 在单轮对话结束或中断时将该会话名下活跃受控标签页置为灰色待命锁定态（保留归属与输入锁定）。
+	StandbySession(ctx context.Context, sessionID, reason string)
 	// ReleaseSession 在会话删除/归档时释放该会话名下全部受控绑定。
 	ReleaseSession(ctx context.Context, sessionID string)
 	// RevokeAll 在全局开关关闭时中止在途动作并撤销全部受控绑定。

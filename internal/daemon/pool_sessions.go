@@ -717,6 +717,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		autoTagger:                    p.autoTagger,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		OnComputerTurnEnded:           p.revokeComputerTurn,
+		OnBrowserTurnEnded:            p.standbyBrowserSession,
 		OnIssueAutonomousComputerTurn: p.issueAutonomousComputerTurn,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,

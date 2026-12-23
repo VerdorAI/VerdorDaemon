@@ -831,6 +831,7 @@ func (a *SessionActor) handleSessionDetached() {
 		return
 	}
 	a.endComputerTurn(context.Background(), a.activeComputerTurnID, "session_detached")
+	a.standbyBrowserTurn(context.Background(), "session_detached")
 	oldToken := a.activeMCPToken
 	a.harnessGen++
 	a.setHarness(nil)
@@ -1001,6 +1002,7 @@ func (a *SessionActor) executeMidTurnWorkspaceSyncCutover(ctx context.Context) e
 		a.session.TurnStatus = completedStatus
 		a.session.UpdatedUnixMs = nowMs
 		a.endComputerTurn(ctx, oldTurnID, "turn_cutover")
+		a.standbyBrowserTurn(ctx, "turn_cutover")
 	}
 
 	// BUG 0108: 将旧句柄中断、关闭、重建与自动续跑全部移出 Actor 主循环异步执行。

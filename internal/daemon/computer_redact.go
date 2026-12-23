@@ -68,6 +68,17 @@ func (a *SessionActor) endComputerTurn(ctx context.Context, turnID, reason strin
 	}
 }
 
+func (a *SessionActor) standbyBrowserTurn(ctx context.Context, reason string) {
+	if a == nil || a.onBrowserTurnEnded == nil {
+		return
+	}
+	endCtx := ctx
+	if endCtx == nil {
+		endCtx = context.Background()
+	}
+	a.onBrowserTurnEnded(endCtx, a.sessionID, reason)
+}
+
 // ==============================
 // Computer Use 持久化与历史广播强制脱敏助手（C5 红线）
 // ==============================

@@ -576,6 +576,12 @@ func (p *DaemonCorePool) revokeComputerTurn(ctx context.Context, sessionID, turn
 	}
 }
 
+func (p *DaemonCorePool) standbyBrowserSession(ctx context.Context, sessionID, reason string) {
+	if bb := p.BrowserBackend(); bb != nil {
+		bb.StandbySession(ctx, sessionID, reason)
+	}
+}
+
 // SetProjectManager 动态挂载或替换虚拟项目管理器，并自动向其注册活跃写锁检查回调。
 func (p *DaemonCorePool) SetProjectManager(pm contracts.ProjectManager) {
 	p.mu.Lock()
@@ -1433,6 +1439,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		autoTagger:                    p.autoTagger,
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		OnComputerTurnEnded:           p.revokeComputerTurn,
+		OnBrowserTurnEnded:            p.standbyBrowserSession,
 		OnIssueAutonomousComputerTurn: p.issueAutonomousComputerTurn,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,

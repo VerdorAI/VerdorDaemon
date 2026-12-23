@@ -74,6 +74,8 @@ func bindingToProto(tb contracts.BrowserTabBinding) *corev1.BrowserTabBinding {
 	switch tb.ControlState {
 	case contracts.BrowserControlStateAgentControlled:
 		st = corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_CONTROLLED
+	case contracts.BrowserControlStateAgentStandby:
+		st = corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_STANDBY
 	case contracts.BrowserControlStatePausedByHuman:
 		st = corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_HUMAN
 	case contracts.BrowserControlStatePausedByDevTool:

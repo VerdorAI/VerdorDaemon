@@ -38,7 +38,8 @@ func (b *stubBrowserBackend) UpdateTabControl(_ context.Context, _, _, _ string)
 	return contracts.BrowserTabBinding{}, nil
 }
 
-func (b *stubBrowserBackend) ReleaseSession(_ context.Context, _ string) {}
+func (b *stubBrowserBackend) StandbySession(_ context.Context, _, _ string) {}
+func (b *stubBrowserBackend) ReleaseSession(_ context.Context, _ string)    {}
 func (b *stubBrowserBackend) RevokeAll(_ context.Context, _ string)      {}
 
 type stubBrowserCfg struct {
@@ -99,6 +100,12 @@ func TestBrowserToolProvider_ToggleVisibilityAndSchemeGuard(t *testing.T) {
 	for _, d := range defs {
 		if d.Name == "verdor_browser_cdp_command" {
 			t.Fatalf("cdp_command must not be exposed when enable_full_cdp_access=false")
+		}
+		if d.Name == "verdor_browser_open" && !strings.Contains(d.InputSchemaJSON, `"control"`) {
+			t.Fatalf("verdor_browser_open schema must expose control parameter: %s", d.InputSchemaJSON)
+		}
+		if d.Name == "verdor_browser_close_tab" && !strings.Contains(d.InputSchemaJSON, `"keep_open"`) {
+			t.Fatalf("verdor_browser_close_tab schema must expose keep_open parameter: %s", d.InputSchemaJSON)
 		}
 	}
 

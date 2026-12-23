@@ -428,8 +428,8 @@ var baseBrowserToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:            "verdor_browser_open",
-		Description:     "Open an http/https URL in a dedicated isolated session-bound built-in browser tab on VerdorDesktop.",
-		InputSchemaJSON: `{"type":"object","properties":{"url":{"type":"string"},"viewport":{"type":"string","enum":["fill","mobile_390"]}},"required":["url"]}`,
+		Description:     "Open an http/https URL in VerdorDesktop's built-in browser. Defaults to control=true (isolated AI-controlled tab); set control=false to only open a normal preview tab without locking or controlling it.",
+		InputSchemaJSON: `{"type":"object","properties":{"url":{"type":"string"},"viewport":{"type":"string","enum":["fill","mobile_390"]},"control":{"type":"boolean","description":"Whether to attach AI control immediately (default true). Set false to only open the URL in the built-in browser for user preview without locking or controlling it."}},"required":["url"]}`,
 		Source:          "builtin",
 	},
 	{
@@ -494,8 +494,8 @@ var baseBrowserToolDefs = []contracts.MCPToolDefinition{
 	},
 	{
 		Name:            "verdor_browser_close_tab",
-		Description:     "Close a dedicated session-bound tab (or release control without closing if handed off by the user).",
-		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string"}},"required":["tab_id"]}`,
+		Description:     "Close a session-bound browser tab, or pass keep_open=true to cancel/release AI control while leaving the tab open for the user (user handed-off tabs are always kept open).",
+		InputSchemaJSON: `{"type":"object","properties":{"tab_id":{"type":"string","description":"Target controlled tab_id (optional when only one tab is bound to this session)."},"keep_open":{"type":"boolean","description":"If true, only cancel/release AI control and leave the browser tab open for the user instead of closing it."}}}`,
 		Source:          "builtin",
 	},
 	{

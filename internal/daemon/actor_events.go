@@ -604,6 +604,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		// BUG 0098 & 0106: 收到已中断旧轮次的迟到驱动结算事件时，清空排空标记；若存在待排空续发的 SEND_NOW 队首则立即续发。
 		if a.drainingTurnID != "" && ev.TurnID != "" && ev.TurnID == a.drainingTurnID {
 			a.endComputerTurn(ctx, turnID, "turn_drained")
+			a.standbyBrowserTurn(ctx, "turn_drained")
 			a.drainingTurnID = ""
 			if a.session.ActiveTurnID == "" {
 				a.maybeResumeDeferredSendNow(ctx)
@@ -714,6 +715,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.session.TurnStatus = finalStatus
 		a.session.UpdatedUnixMs = nowMs
 		a.endComputerTurn(ctx, turnID, "turn_settled_"+finalStatus.String())
+		a.standbyBrowserTurn(ctx, "turn_settled_"+finalStatus.String())
 		a.turnUsageEmitted = false
 		a.activeToolCalls = make(map[string]struct{})
 		a.toolStartUnixMs = make(map[string]int64)

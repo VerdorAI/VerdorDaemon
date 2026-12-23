@@ -60,6 +60,7 @@ type SessionActorConfig struct {
 	DeliverySettings              func() (mergeSteering, mergeFollowUp bool)
 	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
 	OnComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string) // 受控 Computer Use 回合结算、中断或脱离时同步撤销租约与逐轮凭据的回调
+	OnBrowserTurnEnded            func(ctx context.Context, sessionID, reason string)         // 受控 Browser Use 回合结算、中断或脱离时将活跃受控标签切换为灰色待命锁定态的回调
 	OnIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool) // 顶层 Bamboo 回合在总开关开启时按需签发自主 Computer Use 逐轮凭据的回调
 	RollbackFactory               contracts.RollbackCoordinatorFactory              // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
 	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                   // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
@@ -116,6 +117,7 @@ type SessionActor struct {
 	autoTagger                    *autoTagScheduler
 	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string)
 	onComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string)
+	onBrowserTurnEnded            func(ctx context.Context, sessionID, reason string)
 	onIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool)
 	onResolveMaxCheckpoints       func() int
 	onPurgeQueued                 func()
@@ -379,6 +381,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		autoTagger:                    cfg.autoTagger,
 		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
 		onComputerTurnEnded:           cfg.OnComputerTurnEnded,
+		onBrowserTurnEnded:            cfg.OnBrowserTurnEnded,
 		onIssueAutonomousComputerTurn: cfg.OnIssueAutonomousComputerTurn,
 		onResolveMaxCheckpoints:       cfg.OnResolveMaxCheckpoints,
 		onPurgeQueued:                 cfg.OnPurgeQueued,
@@ -1494,6 +1497,7 @@ func (a *SessionActor) loop() {
 			a.pendingWakeTurn = nil
 		}
 		a.endComputerTurn(context.Background(), a.activeComputerTurnID, "actor_closed")
+		a.standbyBrowserTurn(context.Background(), "actor_closed")
 		a.stopWorkspaceSyncTimer()
 		a.finishReopenWaiter()
 		a.shutdownBgQueueInLoop()

@@ -906,6 +906,7 @@ func (a *SessionActor) handleInterrupt(ctx context.Context, cmdID string, client
 	}
 	a.pauseDeliveries()
 	a.endComputerTurn(ctx, turnID, "turn_interrupted")
+	a.standbyBrowserTurn(ctx, "turn_interrupted")
 	driverTurn := a.driverTurnID(turnID)
 	// BUG 0098 / BUG 0108: 为底层驱动 Interrupt 注入硬超时（2s）；超时即强拆挂起句柄并清理排空门控，
 	// 确保紧急停止永远不会冻结 SessionActor.loop()，并立即收敛悬挂的原生 SteerTurn。

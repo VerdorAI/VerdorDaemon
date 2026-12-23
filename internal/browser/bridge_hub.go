@@ -233,9 +233,23 @@ func (h *ClientBridgeHub) ExecuteCommand(ctx context.Context, req contracts.Brow
 		respCh:               make(chan contracts.BrowserCommandResponse, 1),
 	}
 
+	var awakenedBinding *contracts.BrowserTabBinding
 	h.mu.Lock()
 	h.pending[req.RequestID] = pending
+	if action != "open" && action != "close_tab" && strings.TrimSpace(req.TabID) != "" {
+		if rec, ok := h.tabs[strings.TrimSpace(req.TabID)]; ok &&
+			rec.binding.OwnerSessionID == sessionID &&
+			rec.binding.ControlState == contracts.BrowserControlStateAgentStandby {
+			rec.binding.ControlState = contracts.BrowserControlStateAgentControlled
+			rec.binding.PauseReason = ""
+			cp := rec.binding
+			awakenedBinding = &cp
+		}
+	}
 	h.mu.Unlock()
+	if awakenedBinding != nil {
+		h.emitTabNotice(*awakenedBinding)
+	}
 	defer func() {
 		h.mu.Lock()
 		delete(h.pending, req.RequestID)
@@ -320,7 +334,7 @@ func (h *ClientBridgeHub) UpdateTabControl(ctx context.Context, sessionID, tabID
 		return contracts.BrowserTabBinding{}, fmt.Errorf("%w: session_id and tab_id are required", contracts.ErrInvalidArgument)
 	}
 	switch action {
-	case "pause", "resume", "reclaim":
+	case "pause", "resume", "reclaim", "standby":
 	case "handoff":
 		return contracts.BrowserTabBinding{}, fmt.Errorf("%w: manual tab handoff must be initiated locally on the desktop window", contracts.ErrPermissionDenied)
 	default:
@@ -349,6 +363,11 @@ func (h *ClientBridgeHub) UpdateTabControl(ctx context.Context, sessionID, tabID
 		rec.binding.ControlState = contracts.BrowserControlStateAgentControlled
 		rec.binding.ControlEpoch++
 		rec.binding.PauseReason = ""
+	case "standby":
+		if rec.binding.ControlState == contracts.BrowserControlStateAgentControlled {
+			rec.binding.ControlState = contracts.BrowserControlStateAgentStandby
+			rec.binding.PauseReason = "turn_settled"
+		}
 	case "reclaim":
 		rec.binding.ControlState = contracts.BrowserControlStateIdle
 		rec.binding.ControlEpoch++
@@ -400,6 +419,71 @@ func (h *ClientBridgeHub) UpdateTabControl(ctx context.Context, sessionID, tabID
 	}
 	h.emitTabNotice(updated)
 	return updated, nil
+}
+
+// StandbySession 在单轮对话结束或中断时，将该会话名下无在途指令且处于活跃受控态（agent_controlled）的标签页
+// 降级为灰色待命锁定态（agent_standby），保留会话归属与页面输入屏蔽。
+func (h *ClientBridgeHub) StandbySession(_ context.Context, sessionID, reason string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "turn_settled"
+	}
+	type standbyItem struct {
+		client  *attachedBrowserClient
+		binding contracts.BrowserTabBinding
+	}
+	var items []standbyItem
+
+	h.mu.Lock()
+	busyTabs := make(map[string]bool)
+	sessionHasWildcardPending := false
+	for _, p := range h.pending {
+		if p.sessionID == sessionID {
+			if p.tabID == "" {
+				sessionHasWildcardPending = true
+			} else {
+				busyTabs[p.tabID] = true
+			}
+		}
+	}
+	if !sessionHasWildcardPending {
+		for tabID, rec := range h.tabs {
+			if rec.binding.OwnerSessionID != sessionID {
+				continue
+			}
+			if rec.binding.ControlState != contracts.BrowserControlStateAgentControlled {
+				continue
+			}
+			if busyTabs[tabID] {
+				continue
+			}
+			c := h.clients[rec.clientID]
+			if c == nil || c.connectionGeneration != rec.connectionGeneration {
+				continue
+			}
+			rec.binding.ControlState = contracts.BrowserControlStateAgentStandby
+			rec.binding.PauseReason = reason
+			items = append(items, standbyItem{client: c, binding: rec.binding})
+		}
+	}
+	h.mu.Unlock()
+
+	for _, it := range items {
+		_ = it.client.enqueue(&corev1.BrowserDaemonFrame{
+			Payload: &corev1.BrowserDaemonFrame_ControlDirective{
+				ControlDirective: &corev1.UpdateBrowserTabControlRequest{
+					SessionId: sessionID,
+					TabId:     it.binding.TabID,
+					Action:    "standby",
+				},
+			},
+		})
+		h.emitTabNotice(it.binding)
+	}
 }
 
 // ReleaseSession 在会话删除或归档时释放该会话名下的全部受控标签页并通知桌面端解除附着。
@@ -559,7 +643,7 @@ func (h *ClientBridgeHub) ResolveBindingForSession(sessionID, tabID string) (con
 		if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
 			return contracts.BrowserTabBinding{}, contracts.ErrBrowserDevToolsAttached
 		}
-		if rec.binding.ControlState != contracts.BrowserControlStateAgentControlled {
+		if !isAgentOwnedState(rec.binding.ControlState) {
 			return contracts.BrowserTabBinding{}, contracts.ErrBrowserTabNotFound
 		}
 		return rec.binding, nil
@@ -570,7 +654,7 @@ func (h *ClientBridgeHub) ResolveBindingForSession(sessionID, tabID string) (con
 		if rec.binding.OwnerSessionID != sessionID {
 			continue
 		}
-		if rec.binding.ControlState == contracts.BrowserControlStateAgentControlled {
+		if isAgentOwnedState(rec.binding.ControlState) {
 			if c := h.clients[rec.clientID]; c != nil && c.connectionGeneration == rec.connectionGeneration {
 				matched = append(matched, rec.binding)
 			}
@@ -605,7 +689,7 @@ func (h *ClientBridgeHub) VerifyBindingSnapshot(sessionID, tabID string, expecte
 	if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
 		return contracts.ErrBrowserDevToolsAttached
 	}
-	if rec.binding.ControlState != contracts.BrowserControlStateAgentControlled {
+	if !isAgentOwnedState(rec.binding.ControlState) {
 		return contracts.ErrBrowserTabNotFound
 	}
 	if expectedEpoch > 0 && rec.binding.ControlEpoch != expectedEpoch {
@@ -804,6 +888,9 @@ func (h *ClientBridgeHub) resolveTargetClient(sessionID, tabID, action string) (
 		if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
 			return nil, "", 0, contracts.ErrBrowserDevToolsAttached
 		}
+		if !isAgentOwnedState(rec.binding.ControlState) {
+			return nil, "", 0, contracts.ErrBrowserTabNotFound
+		}
 		client := h.clients[rec.clientID]
 		if client == nil || client.connectionGeneration != rec.connectionGeneration {
 			return nil, "", 0, contracts.ErrBrowserClientUnavailable
@@ -834,7 +921,7 @@ func (h *ClientBridgeHub) resolveTargetClient(sessionID, tabID, action string) (
 			if rec.binding.ControlState == contracts.BrowserControlStatePausedByDevTool {
 				return nil, "", 0, contracts.ErrBrowserDevToolsAttached
 			}
-			if rec.binding.ControlState != contracts.BrowserControlStateAgentControlled {
+			if !isAgentOwnedState(rec.binding.ControlState) {
 				return nil, "", 0, contracts.ErrBrowserTabNotFound
 			}
 			return matchedClients[0], rec.binding.TabID, rec.binding.ControlEpoch, nil
@@ -943,10 +1030,17 @@ func protoToBinding(tb *corev1.BrowserTabBinding) contracts.BrowserTabBinding {
 	}
 }
 
+func isAgentOwnedState(st contracts.BrowserControlState) bool {
+	return st == contracts.BrowserControlStateAgentControlled ||
+		st == contracts.BrowserControlStateAgentStandby
+}
+
 func protoStateToBinding(st corev1.BrowserControlState) contracts.BrowserControlState {
 	switch st {
 	case corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_CONTROLLED:
 		return contracts.BrowserControlStateAgentControlled
+	case corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_STANDBY:
+		return contracts.BrowserControlStateAgentStandby
 	case corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_HUMAN:
 		return contracts.BrowserControlStatePausedByHuman
 	case corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_DEVTOOLS:
@@ -960,6 +1054,8 @@ func bindingStateToProto(st contracts.BrowserControlState) corev1.BrowserControl
 	switch st {
 	case contracts.BrowserControlStateAgentControlled:
 		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_CONTROLLED
+	case contracts.BrowserControlStateAgentStandby:
+		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_AGENT_STANDBY
 	case contracts.BrowserControlStatePausedByHuman:
 		return corev1.BrowserControlState_BROWSER_CONTROL_STATE_PAUSED_BY_HUMAN
 	case contracts.BrowserControlStatePausedByDevTool:
