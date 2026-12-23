@@ -728,6 +728,14 @@ func (a *SessionActor) handleSubmitTurn(ctx context.Context, cmdID string, clien
 	a.activeToolCalls = make(map[string]struct{})
 	a.boundApprovalToolCallIDs = make(map[string]string)
 	a.harnessApprovalIDs = make(map[string]struct{})
+	if len(a.activeTurnAskQuestionToolIDs) > 0 {
+		if a.priorAskQuestionToolIDs == nil {
+			a.priorAskQuestionToolIDs = make(map[string]struct{}, len(a.activeTurnAskQuestionToolIDs))
+		}
+		for id := range a.activeTurnAskQuestionToolIDs {
+			a.priorAskQuestionToolIDs[id] = struct{}{}
+		}
+	}
 	a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
 	a.activeTurnPrevWaitingForDecision = prevWaitingForDecision
 	a.activeTurnPrevWaitingDecisionTurnID = prevWaitingDecisionTurnID
@@ -1247,6 +1255,37 @@ func (a *SessionActor) handleResolveApproval(ctx context.Context, cmdID string, 
 	targetSessionID := a.sessionID
 	if resolvedRec != nil && resolvedRec.SessionID != "" {
 		targetSessionID = resolvedRec.SessionID
+	}
+
+	// 阻塞式提问审批（如 Claude Code AskUserQuestion / Codex request_user_input）完成裁决时，
+	// 立即将该 toolCallID 迁入历史已决集合并清零本会话决策等待态，避免阻塞同轮 Steer 插队或结算后永久残留「需处理」。
+	if targetSessionID == a.sessionID {
+		cleanToolCallID := strings.TrimSpace(toolCallID)
+		_, wasActiveQuestion := a.activeTurnAskQuestionToolIDs[cleanToolCallID]
+		if isAskQuestionToolName(toolName) || wasActiveQuestion {
+			if cleanToolCallID != "" {
+				delete(a.activeTurnAskQuestionToolIDs, cleanToolCallID)
+				if a.priorAskQuestionToolIDs == nil {
+					a.priorAskQuestionToolIDs = make(map[string]struct{}, 1)
+				}
+				a.priorAskQuestionToolIDs[cleanToolCallID] = struct{}{}
+			}
+			if a.waitingForDecision && !a.hasPendingApprovalsInLoop() {
+				a.waitingForDecision = false
+				a.waitingDecisionTurnID = ""
+				a.publishRuntimeStateChanged()
+				if a.noticeBus != nil {
+					a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
+						SessionId:          a.sessionID,
+						Action:             "updated",
+						Title:              a.Title(),
+						TurnStatus:         a.session.TurnStatus,
+						LatestSeq:          seq,
+						WaitingForDecision: false,
+					})
+				}
+			}
+		}
 	}
 
 	// BUG 0107：审批裁决与副作用执行解耦，Actor 内仅完成归属/First-Decision-Wins 落库与任务登记，

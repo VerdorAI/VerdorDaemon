@@ -52,6 +52,9 @@ type SessionActorConfig struct {
 	InitialMCPToken               string                                                                                                                                                    // 随初始 Harness 签发的一次性 MCP Bridge Token（供首次休眠精确吊销）
 	InitialExternalSubagents      []*corev1.ExternalSubagentSnapshot                                                                                                                        // 休眠/冷启动恢复时从事件表水合的外部子代理快照
 	InitialAvailableCommands      []*corev1.SlashCommandInfo                                                                                                                                // 休眠/冷启动恢复时从事件表水合的引擎动态斜杠命令快照
+	InitialPriorAskQuestionToolIDs []string                                                                                                                                                 // 休眠/冷启动恢复时从主线活跃消息水合的历史提问工具 ID，防止后续回答轮重放旧工具帧误置等待态
+	InitialWaitingForDecision     bool                                                                                                                                                      // 休眠/冷启动恢复时从主线末轮水合的决策等待态
+	InitialWaitingDecisionTurnID  string                                                                                                                                                    // 休眠/冷启动恢复时对应的未决提问回合 ID
 	InitialClientLocale           string                                                                                                                                                    // 可选：建会或唤醒时入站上下文显式携带的客户端语言标识（供异步高阶能力兜底继承）
 	ContinuationReadOnly          bool                                                                                                                                                      // 启动恢复发现已建段会话缺失唯一 active 段时置为 true，仅允许只读核对
 	InitialOpenContinuation       *contracts.ContinuationOperationRecord                                                                                                                    // 启动恢复存在未终结接续（如 reconcile_required）时注入 Actor 锁定写操作
@@ -166,6 +169,7 @@ type SessionActor struct {
 	activeTurnPrevWaitingForDecision    bool                                        // 当前活跃回合启动前是否处于非阻塞决策等待态，供上游未决提问拒单时恢复（BUG 0159）
 	activeTurnPrevWaitingDecisionTurnID string                                      // 当前活跃回合启动前的决策等待回合 ID（BUG 0159）
 	activeTurnAskQuestionToolIDs        map[string]struct{}                         // 本回合新发起的 ask_question 工具调用 ID，用于区分新提问完成与旧提问已作答完成（BUG 0159）
+	priorAskQuestionToolIDs             map[string]struct{}                         // 已结束历史回合中发起过的 ask_question 工具调用 ID，防止上游在后续回答轮补发旧 tool_call_update(in_progress) 误重新置 waitingForDecision=true
 	drainingTurnID           string                                      // 用户中断后等待底层驱动释放 activeTurn 的排空轮次 ID（BUG 0098）
 	earlyCanceledApprovals map[string]earlyApprovalCancel                // 暂存先于 ApprovalRequested 到达的底层取消事件，消除异步竞态导致的永久 pending 僵尸卡
 	externalSubagents      map[string]*corev1.ExternalSubagentSnapshot // 当前会话已宣告的外部只读子代理内存快照表（仅由 Actor 主循环读写）
@@ -505,10 +509,23 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		actor.session.HarnessCapabilities = proto.Clone(actor.capsMirror).(*corev1.HarnessCapabilities)
 	}
 
+	if len(cfg.InitialPriorAskQuestionToolIDs) > 0 {
+		actor.priorAskQuestionToolIDs = make(map[string]struct{}, len(cfg.InitialPriorAskQuestionToolIDs))
+		for _, id := range cfg.InitialPriorAskQuestionToolIDs {
+			if cleanID := strings.TrimSpace(id); cleanID != "" {
+				actor.priorAskQuestionToolIDs[cleanID] = struct{}{}
+			}
+		}
+	}
+	if cfg.InitialWaitingForDecision {
+		actor.waitingForDecision = true
+		actor.waitingDecisionTurnID = strings.TrimSpace(cfg.InitialWaitingDecisionTurnID)
+	}
 	if cfg.InitialMCPToken != "" {
 		registerSinkSessionSecret(cfg.BackgroundSink, rec.SessionID, cfg.InitialMCPToken)
 	}
 	actor.delivery.init(cfg.Store, cfg.DeliverySettings)
+	actor.buildRuntimeStateLocked()
 	if cfg.Harness != nil {
 		actor.startHarnessEventPump(cfg.Harness.Events())
 	}
@@ -594,6 +611,7 @@ func isAskQuestionAnsweredOutput(output string) bool {
 	lower := strings.ToLower(trimmed)
 	for _, marker := range []string{
 		"user answered",
+		"user has answered",
 		"selected_value",
 		"selectedvalue",
 		"用户已回答",
@@ -629,6 +647,108 @@ func isAskQuestionToolName(name string) bool {
 	default:
 		return false
 	}
+}
+
+// deriveAskQuestionStateFromMessages 从按 seq 升序排列的主线活跃消息中提取历史提问工具 ID 及末轮决策等待态，
+// 供冷启动/休眠唤醒水合与回退/重做后精准重建 Actor 决策状态。
+func deriveAskQuestionStateFromMessages(msgs []*contracts.StoredMessage) (priorToolIDs []string, waitingForDecision bool, waitingTurnID string) {
+	if len(msgs) == 0 {
+		return nil, false, ""
+	}
+	seenPrior := make(map[string]struct{})
+	lastTurnID := ""
+	for _, msg := range msgs {
+		if msg == nil {
+			continue
+		}
+		if tid := strings.TrimSpace(msg.TurnID); tid != "" {
+			lastTurnID = tid
+		}
+		for _, blk := range msg.Blocks {
+			tu := blk.GetToolUse()
+			if tu == nil || !isAskQuestionToolName(tu.GetToolName()) {
+				continue
+			}
+			if id := strings.TrimSpace(tu.GetToolCallId()); id != "" {
+				if _, exists := seenPrior[id]; !exists {
+					seenPrior[id] = struct{}{}
+					priorToolIDs = append(priorToolIDs, id)
+				}
+			}
+		}
+	}
+	if lastTurnID == "" {
+		return priorToolIDs, false, ""
+	}
+	resultsByID := make(map[string]*corev1.ToolResultContentBlock)
+	var lastTurnBlocks []*corev1.ContentBlock
+	for _, msg := range msgs {
+		if msg == nil || strings.TrimSpace(msg.TurnID) != lastTurnID {
+			continue
+		}
+		if msg.Role != corev1.MessageRole_MESSAGE_ROLE_ASSISTANT {
+			continue
+		}
+		for _, blk := range msg.Blocks {
+			if tr := blk.GetToolResult(); tr != nil {
+				if id := strings.TrimSpace(tr.GetToolCallId()); id != "" {
+					resultsByID[id] = tr
+				}
+			}
+			lastTurnBlocks = append(lastTurnBlocks, blk)
+		}
+	}
+	sawSubsequentNonQuestionTool := false
+	for i := len(lastTurnBlocks) - 1; i >= 0; i-- {
+		tu := lastTurnBlocks[i].GetToolUse()
+		if tu == nil {
+			continue
+		}
+		if !isAskQuestionToolName(tu.GetToolName()) {
+			sawSubsequentNonQuestionTool = true
+			continue
+		}
+		if sawSubsequentNonQuestionTool {
+			continue
+		}
+		if tr := resultsByID[strings.TrimSpace(tu.GetToolCallId())]; tr != nil {
+			if tr.GetIsError() || isAskQuestionAnsweredOutput(tr.GetOutput()) {
+				continue
+			}
+		}
+		return priorToolIDs, true, lastTurnID
+	}
+	return priorToolIDs, false, ""
+}
+
+// rebuildAskQuestionStateFromStore 在对话回退/重做后基于持久化主线消息重建决策等待态与历史提问 ID 集。
+func (a *SessionActor) rebuildAskQuestionStateFromStore(ctx context.Context) {
+	a.activeTurnAskQuestionToolIDs = nil
+	a.activeTurnPrevWaitingForDecision = false
+	a.activeTurnPrevWaitingDecisionTurnID = ""
+	if a.store == nil {
+		a.priorAskQuestionToolIDs = nil
+		a.waitingForDecision = false
+		a.waitingDecisionTurnID = ""
+		return
+	}
+	activeMsgs, err := a.store.ListAllActiveMessages(ctx, a.sessionID)
+	if err != nil {
+		a.waitingForDecision = false
+		a.waitingDecisionTurnID = ""
+		return
+	}
+	priorIDs, waiting, turnID := deriveAskQuestionStateFromMessages(activeMsgs)
+	if len(priorIDs) > 0 {
+		a.priorAskQuestionToolIDs = make(map[string]struct{}, len(priorIDs))
+		for _, id := range priorIDs {
+			a.priorAskQuestionToolIDs[id] = struct{}{}
+		}
+	} else {
+		a.priorAskQuestionToolIDs = nil
+	}
+	a.waitingForDecision = waiting
+	a.waitingDecisionTurnID = turnID
 }
 
 func (a *SessionActor) currentHarness() contracts.HarnessSession {

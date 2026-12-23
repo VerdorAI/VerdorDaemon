@@ -1271,10 +1271,15 @@ func buildCodexUserInputAnswers(questions []codexUserInputQuestion, decision con
 	for _, q := range questions {
 		var ansList []string
 		if parsedAnswers != nil {
+			trimmedQuestion := strings.TrimSpace(q.Question)
 			if rawAns, ok := parsedAnswers[q.ID]; ok && strings.TrimSpace(rawAns) != "" {
 				ansList = []string{strings.TrimSpace(rawAns)}
 			} else if rawAns, ok := parsedAnswers[q.Question]; ok && strings.TrimSpace(rawAns) != "" {
 				ansList = []string{strings.TrimSpace(rawAns)}
+			} else if trimmedQuestion != "" && trimmedQuestion != q.Question {
+				if rawAns, ok := parsedAnswers[trimmedQuestion]; ok && strings.TrimSpace(rawAns) != "" {
+					ansList = []string{strings.TrimSpace(rawAns)}
+				}
 			}
 		}
 		if len(ansList) == 0 && strings.TrimSpace(decision.SelectedValue) != "" {

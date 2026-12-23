@@ -1367,13 +1367,19 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 	}
 
 	var (
-		initSubagents []*corev1.ExternalSubagentSnapshot
-		initCommands  []*corev1.SlashCommandInfo
+		initSubagents          []*corev1.ExternalSubagentSnapshot
+		initCommands           []*corev1.SlashCommandInfo
+		initPriorAskToolIDs    []string
+		initWaitingForDecision bool
+		initWaitingTurnID      string
 	)
 	if p.store != nil {
 		if subs, cmds, snapErr := p.store.LoadSessionRuntimeSnapshots(ctx, sessionID, rec.ActiveTurnID != ""); snapErr == nil {
 			initSubagents = subs
 			initCommands = cmds
+		}
+		if activeMsgs, msgErr := p.store.ListAllActiveMessages(ctx, sessionID); msgErr == nil {
+			initPriorAskToolIDs, initWaitingForDecision, initWaitingTurnID = deriveAskQuestionStateFromMessages(activeMsgs)
 		}
 	}
 
@@ -1430,9 +1436,12 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnHibernateCleanup:            p.revokeMCPBridgeTokenStringIfMatch,
 		OnHibernateBarrier:            p.registerSessionHibernateBarrier,
 		OnWaitHibernateDone:           p.waitSessionHibernateDone,
-		InitialExternalSubagents:      initSubagents,
-		InitialAvailableCommands:      initCommands,
-		InitialClientLocale:           explicitClientLocaleFromContext(ctx),
+		InitialExternalSubagents:       initSubagents,
+		InitialAvailableCommands:       initCommands,
+		InitialPriorAskQuestionToolIDs: initPriorAskToolIDs,
+		InitialWaitingForDecision:      initWaitingForDecision,
+		InitialWaitingDecisionTurnID:   initWaitingTurnID,
+		InitialClientLocale:            explicitClientLocaleFromContext(ctx),
 		ContinuationReadOnly:          contReadOnly,
 		InitialOpenContinuation:       openContOp,
 		recaps:                        p.recaps,

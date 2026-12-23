@@ -402,6 +402,8 @@ func (a *SessionActor) handleRollbackSession(ctx context.Context, req *corev1.Ro
 	if out.Mode != corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY {
 		a.recaps.cancelPending(a.sessionID, true)
 		a.externalSubagents = make(map[string]*corev1.ExternalSubagentSnapshot)
+		a.rebuildAskQuestionStateFromStore(ctx)
+		a.publishRuntimeStateChanged()
 	}
 
 	if out.EventFrame != nil {
@@ -461,6 +463,8 @@ func (a *SessionActor) handleRedoSession(ctx context.Context, req *corev1.RedoSe
 	}
 	if out.LastMode != corev1.RollbackMode_ROLLBACK_MODE_FILES_ONLY {
 		a.recaps.cancelPending(a.sessionID, true)
+		a.rebuildAskQuestionStateFromStore(ctx)
+		a.publishRuntimeStateChanged()
 	}
 	a.pauseDeliveries()
 	a.publishSessionRollbackNotice("session_redone")
@@ -481,11 +485,12 @@ func (a *SessionActor) publishSessionRollbackNotice(action string) {
 		return
 	}
 	a.noticeBus.PublishSessionChanged(&corev1.SessionChangedNotice{
-		SessionId:  a.sessionID,
-		Action:     action,
-		Title:      a.session.Title,
-		TurnStatus: a.session.TurnStatus,
-		LatestSeq:  a.session.LatestSeq,
+		SessionId:          a.sessionID,
+		Action:             action,
+		Title:              a.session.Title,
+		TurnStatus:         a.session.TurnStatus,
+		LatestSeq:          a.session.LatestSeq,
+		WaitingForDecision: a.waitingForDecision,
 	})
 }
 

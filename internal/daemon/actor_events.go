@@ -330,16 +330,22 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 			prevWait := a.waitingForDecision
 			prevWaitTurn := a.waitingDecisionTurnID
 			if isAskQuestionToolName(ev.ToolName) {
+				isPriorTurnAsk := false
 				if ev.ToolCallID != "" {
-					if a.activeTurnAskQuestionToolIDs == nil {
-						a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
-					}
-					a.activeTurnAskQuestionToolIDs[ev.ToolCallID] = struct{}{}
+					_, isPriorTurnAsk = a.priorAskQuestionToolIDs[ev.ToolCallID]
 				}
-				a.waitingForDecision = true
-				a.waitingDecisionTurnID = turnID
-				if a.recaps != nil {
-					a.recaps.pause(a.sessionID)
+				if !isPriorTurnAsk {
+					if ev.ToolCallID != "" {
+						if a.activeTurnAskQuestionToolIDs == nil {
+							a.activeTurnAskQuestionToolIDs = make(map[string]struct{})
+						}
+						a.activeTurnAskQuestionToolIDs[ev.ToolCallID] = struct{}{}
+					}
+					a.waitingForDecision = true
+					a.waitingDecisionTurnID = turnID
+					if a.recaps != nil {
+						a.recaps.pause(a.sessionID)
+					}
 				}
 			} else if a.waitingForDecision {
 				a.waitingForDecision = false
@@ -685,12 +691,18 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		// BUG 0159：若本轮因上游明确提示未决提问拒单而以 FAILED 结算，须立即恢复决策等待态并广播，
 		// 禁止过早清零 waitingForDecision 导致问答卡消失与后续队列抢跑盲跑。
 		restoredDecisionWait := false
+		clearedDecisionWaitOnAbnormalSettle := false
 		if finalStatus == corev1.TurnStatus_TURN_STATUS_FAILED &&
 			a.activeTurnPrevWaitingForDecision &&
 			(ev.PreserveWaitingForDecision || isPendingQuestionRejectionErrorMessage(ev.ErrorMessage)) {
 			a.waitingForDecision = true
 			a.waitingDecisionTurnID = a.activeTurnPrevWaitingDecisionTurnID
 			restoredDecisionWait = true
+		} else if finalStatus != corev1.TurnStatus_TURN_STATUS_COMPLETED && !restoredDecisionWait && a.waitingForDecision {
+			// 提问轮自身以 FAILED / 驱动 ABORTED 异常结束（非上一轮拒单恢复）时，同步清零未决决策等待态避免侧栏卡死。
+			a.waitingForDecision = false
+			a.waitingDecisionTurnID = ""
+			clearedDecisionWaitOnAbnormalSettle = true
 		}
 		waitingDecision := a.isWaitingForDecision()
 		hasPendingApprovals := len(a.harnessApprovalIDs) > 0 || a.hasPendingApprovalsInLoop()
@@ -725,10 +737,18 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.toolStartUnixMs = make(map[string]int64)
 		a.boundApprovalToolCallIDs = make(map[string]string)
 		a.harnessApprovalIDs = make(map[string]struct{})
+		if len(a.activeTurnAskQuestionToolIDs) > 0 {
+			if a.priorAskQuestionToolIDs == nil {
+				a.priorAskQuestionToolIDs = make(map[string]struct{}, len(a.activeTurnAskQuestionToolIDs))
+			}
+			for id := range a.activeTurnAskQuestionToolIDs {
+				a.priorAskQuestionToolIDs[id] = struct{}{}
+			}
+		}
 		a.activeTurnAskQuestionToolIDs = nil
 		a.activeTurnPrevWaitingForDecision = false
 		a.activeTurnPrevWaitingDecisionTurnID = ""
-		if restoredDecisionWait {
+		if restoredDecisionWait || clearedDecisionWaitOnAbnormalSettle {
 			a.publishRuntimeStateChanged()
 		} else {
 			a.buildRuntimeStateLocked()

@@ -414,3 +414,251 @@ drain:
 		t.Fatal("expected RuntimeStateChanged broadcast restoring waitingForDecision=true after FAILED settlement")
 	}
 }
+
+func TestAskQuestion_PriorTurnToolCallStartedInReplyTurnDoesNotReactivateWaiting(t *testing.T) {
+	ctx := context.Background()
+	store, err := storage.Open(filepath.Join(t.TempDir(), "ask_prior_replay.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	rec := &contracts.SessionRecord{
+		SessionID:     "sess-ask-prior-replay",
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY,
+		CreatedUnixMs: 1000,
+		UpdatedUnixMs: 1000,
+	}
+	if err := store.CreateSession(ctx, rec); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	h := newMockHarnessSession(rec.HarnessKind, &corev1.HarnessCapabilities{SupportsSteer: true})
+	a := NewSessionActor(SessionActorConfig{Session: rec, Store: store, Harness: h})
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	// Turn 1：发起非阻塞 ask_question 并结算进入 waitingForDecision=true
+	ack1, err := a.SendCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   rec.SessionID,
+		ClientCmdId: "cmd-prior-turn1",
+		Command: &corev1.SendSessionCommandRequest_DeliverTurn{
+			DeliverTurn: &corev1.DeliverTurnCommand{
+				Content: &corev1.SubmitTurnCommand{Prompt: "请帮我排查问题"},
+				Intent:  corev1.DeliveryIntent_DELIVERY_INTENT_AUTO,
+			},
+		},
+	}, ClientIdentity{Kind: "desktop", ID: "alice"})
+	if err != nil {
+		t.Fatalf("turn 1 failed: %v", err)
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventToolCallStarted,
+		TurnID:          ack1.GetTurnId(),
+		ToolCallID:      "tc-ask-prior-1",
+		ToolName:        "ask_question",
+		InputJSON:       `{"questions":[{"question":"优先查哪一处？"}]}`,
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventTurnSettled,
+		TurnID:          ack1.GetTurnId(),
+		TurnStatus:      corev1.TurnStatus_TURN_STATUS_COMPLETED,
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	waitActorIdle(t, a)
+	if rt := a.SnapshotRuntimeState(); !rt.GetWaitingForDecision() {
+		t.Fatalf("expected waitingForDecision=true after turn 1, got %+v", rt)
+	}
+
+	// Turn 2：用户直接在输入框回复，模拟上游在回答轮中先补发旧 tc-ask-prior-1 的 ToolCallStarted 再发 ToolCallCompleted
+	ack2, err := a.SendCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   rec.SessionID,
+		ClientCmdId: "cmd-prior-turn2",
+		Command: &corev1.SendSessionCommandRequest_DeliverTurn{
+			DeliverTurn: &corev1.DeliverTurnCommand{
+				Intent: corev1.DeliveryIntent_DELIVERY_INTENT_REPLY,
+				Content: &corev1.SubmitTurnCommand{
+					Prompt:          "直接查 Timeline 部分",
+					IsDecisionReply: true,
+				},
+			},
+		},
+	}, ClientIdentity{Kind: "desktop", ID: "alice"})
+	if err != nil {
+		t.Fatalf("turn 2 failed: %v", err)
+	}
+	if rt := a.SnapshotRuntimeState(); rt.GetWaitingForDecision() {
+		t.Fatalf("expected waitingForDecision=false right after turn 2 accepted, got %+v", rt)
+	}
+
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventToolCallStarted,
+		TurnID:          ack2.GetTurnId(),
+		ToolCallID:      "tc-ask-prior-1",
+		ToolName:        "ask_question",
+		InputJSON:       `{"questions":[{"question":"优先查哪一处？"}],"updated":true}`,
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventToolCallCompleted,
+		TurnID:          ack2.GetTurnId(),
+		ToolCallID:      "tc-ask-prior-1",
+		ToolName:        "ask_question",
+		Output:          "直接查 Timeline 部分",
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventTextDelta,
+		TurnID:          ack2.GetTurnId(),
+		ItemID:          "reply-2",
+		TextDelta:       "收到，开始排查 Timeline 部分。",
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventTurnSettled,
+		TurnID:          ack2.GetTurnId(),
+		TurnStatus:      corev1.TurnStatus_TURN_STATUS_COMPLETED,
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	waitActorIdle(t, a)
+
+	if rt := a.SnapshotRuntimeState(); rt.GetWaitingForDecision() {
+		t.Fatalf("expected waitingForDecision=false after prior ask_question replay in turn 2, got %+v", rt)
+	}
+}
+
+func TestAskQuestion_ResolveApprovalClearsWaitingForDecisionAndMatchesClaudeOutput(t *testing.T) {
+	if !isAskQuestionAnsweredOutput(`User has answered your questions: "优先模块？"="Timeline". You can now continue.`) {
+		t.Fatalf("expected Claude Code 'User has answered' output to be recognized as answered")
+	}
+
+	// 验证 deriveAskQuestionStateFromMessages：历史未回答末轮保持等待态，已作答末轮归零，历史工具 ID 完整收集。
+	unansweredMsgs := []*contracts.StoredMessage{
+		{
+			TurnID: "turn-1",
+			Role:   corev1.MessageRole_MESSAGE_ROLE_ASSISTANT,
+			Blocks: []*corev1.ContentBlock{
+				{Block: &corev1.ContentBlock_ToolUse{ToolUse: &corev1.ToolUseContentBlock{
+					ToolCallId: "tc-ask-1",
+					ToolName:   "AskUserQuestion",
+				}}},
+			},
+		},
+	}
+	priorIDs, waiting, waitTurn := deriveAskQuestionStateFromMessages(unansweredMsgs)
+	if len(priorIDs) != 1 || priorIDs[0] != "tc-ask-1" || !waiting || waitTurn != "turn-1" {
+		t.Fatalf("unexpected unanswered derivation: prior=%v waiting=%v turn=%q", priorIDs, waiting, waitTurn)
+	}
+
+	answeredMsgs := []*contracts.StoredMessage{
+		{
+			TurnID: "turn-1",
+			Role:   corev1.MessageRole_MESSAGE_ROLE_ASSISTANT,
+			Blocks: []*corev1.ContentBlock{
+				{Block: &corev1.ContentBlock_ToolUse{ToolUse: &corev1.ToolUseContentBlock{
+					ToolCallId: "tc-ask-1",
+					ToolName:   "AskUserQuestion",
+				}}},
+				{Block: &corev1.ContentBlock_ToolResult{ToolResult: &corev1.ToolResultContentBlock{
+					ToolCallId: "tc-ask-1",
+					Output:     `User has answered your questions: "优先模块？"="Timeline".`,
+				}}},
+			},
+		},
+	}
+	priorIDs2, waiting2, waitTurn2 := deriveAskQuestionStateFromMessages(answeredMsgs)
+	if len(priorIDs2) != 1 || priorIDs2[0] != "tc-ask-1" || waiting2 || waitTurn2 != "" {
+		t.Fatalf("unexpected answered derivation: prior=%v waiting=%v turn=%q", priorIDs2, waiting2, waitTurn2)
+	}
+
+	// 端到端验证：阻塞式 AskUserQuestion 审批经 ResolveApproval 后，立即清除 waitingForDecision
+	ctx := context.Background()
+	store, err := storage.Open(filepath.Join(t.TempDir(), "ask_resolve_clear.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	rec := &contracts.SessionRecord{
+		SessionID:     "sess-ask-resolve-clear",
+		WorkspaceRoot: t.TempDir(),
+		HarnessKind:   corev1.HarnessKind_HARNESS_KIND_CLAUDE_CODE,
+		CreatedUnixMs: 1000,
+		UpdatedUnixMs: 1000,
+	}
+	if err := store.CreateSession(ctx, rec); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	h := newMockHarnessSession(rec.HarnessKind, &corev1.HarnessCapabilities{SupportsSteer: true})
+	broker := NewApprovalBroker(store)
+	a := NewSessionActor(SessionActorConfig{
+		Session:   rec,
+		Harness:   h,
+		Store:     store,
+		Approvals: broker,
+	})
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	ack1, err := a.SendCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   rec.SessionID,
+		ClientCmdId: "cmd-block-ask-1",
+		Command: &corev1.SendSessionCommandRequest_SubmitTurn{
+			SubmitTurn: &corev1.SubmitTurnCommand{Prompt: "开始排查"},
+		},
+	}, ClientIdentity{Kind: "desktop", ID: "alice"})
+	if err != nil {
+		t.Fatalf("submit turn 1: %v", err)
+	}
+
+	// Claude Code 先发 ToolCallStarted(AskUserQuestion)，再发 ApprovalRequested
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventToolCallStarted,
+		TurnID:          ack1.GetTurnId(),
+		ToolCallID:      "toolu_ask_1",
+		ToolName:        "AskUserQuestion",
+		InputJSON:       `{"questions":[{"question":"选择方案？"}]}`,
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	h.events <- contracts.CanonicalEvent{
+		Kind:            contracts.CanonicalEventApprovalRequested,
+		TurnID:          ack1.GetTurnId(),
+		ApprovalID:      "apr_ask_1",
+		ToolCallID:      "toolu_ask_1",
+		ToolName:        "AskUserQuestion",
+		InputJSON:       `{"questions":[{"question":"选择方案？"}]}`,
+		SupportsRewrite: true,
+		TimestampUnixMs: time.Now().UnixMilli(),
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if a.SnapshotRuntimeState().GetWaitingForDecision() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if rt := a.SnapshotRuntimeState(); !rt.GetWaitingForDecision() {
+		t.Fatalf("expected waitingForDecision=true after AskUserQuestion ApprovalRequested, got %+v", rt)
+	}
+
+	// 提交 ResolveApproval 裁决后，waitingForDecision 必须立刻清零
+	_, err = a.SendCommand(ctx, &corev1.SendSessionCommandRequest{
+		SessionId:   rec.SessionID,
+		ClientCmdId: "cmd-resolve-ask-1",
+		Command: &corev1.SendSessionCommandRequest_ResolveApproval{
+			ResolveApproval: &corev1.ResolveApprovalCommand{
+				ApprovalId:       "apr_ask_1",
+				Decision:         corev1.ApprovalDecisionKind_APPROVAL_DECISION_KIND_ALLOW,
+				UpdatedInputJson: `{"answers":{"选择方案？":"方案 A"}}`,
+				SelectedValue:    "方案 A",
+			},
+		},
+	}, ClientIdentity{Kind: "desktop", ID: "alice"})
+	if err != nil {
+		t.Fatalf("ResolveApproval failed: %v", err)
+	}
+	if rt := a.SnapshotRuntimeState(); rt.GetWaitingForDecision() {
+		t.Fatalf("expected waitingForDecision=false right after ResolveApproval for AskUserQuestion, got %+v", rt)
+	}
+}
