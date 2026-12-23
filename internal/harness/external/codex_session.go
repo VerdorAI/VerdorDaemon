@@ -102,6 +102,7 @@ type codexSession struct {
 	hasLastTotalUsage   bool
 	toolNames           map[string]string
 	toolStartTimes      map[string]time.Time
+	collabSubagentIDs   map[string]string // collabAgentToolCall item.ID -> 稳定的规范 SubagentID，防止 started/completed 双 ID 分裂
 	pendingApprovals    map[string]codexPendingServerReq
 	compactWaitCh       chan struct{}
 
@@ -921,13 +922,20 @@ func (s *codexSession) handleItemStarted(item codexItemEntry) {
 		if len(item.ReceiverThreads) > 0 && strings.TrimSpace(item.ReceiverThreads[0]) != "" {
 			subID = "codex-thread:" + strings.TrimSpace(item.ReceiverThreads[0])
 		}
+		s.stateMu.Lock()
+		if s.collabSubagentIDs == nil {
+			s.collabSubagentIDs = make(map[string]string)
+		}
+		s.collabSubagentIDs[item.ID] = subID
+		s.stateMu.Unlock()
 		s.emitter.Emit(contracts.CanonicalEvent{
-			Kind:             contracts.CanonicalEventSubagentUpdated,
-			SubagentID:       subID,
-			ParentToolCallID: item.ID,
-			RecognitionTier:  "acp_native",
-			SubagentTitle:    utility.FirstNonBlank(item.Tool, "Codex Subagent"),
-			SubagentState:    "running",
+			Kind:                contracts.CanonicalEventSubagentUpdated,
+			SubagentID:          subID,
+			ParentToolCallID:    item.ID,
+			RecognitionTier:     "acp_native",
+			SubagentTitle:       utility.FirstNonBlank(item.Tool, "Codex Subagent"),
+			SubagentDescription: strings.TrimSpace(item.Prompt),
+			SubagentState:       "running",
 		})
 	case "subAgentActivity":
 		subID := "codex-thread:" + utility.FirstNonBlank(item.AgentThreadID, item.ID)
@@ -991,17 +999,24 @@ func (s *codexSession) handleItemCompleted(item codexItemEntry) {
 	case "webSearch":
 		s.recordToolEnd(item.ID, "web_search", item.Query, false, nil)
 	case "collabAgentToolCall":
-		subID := "codex-collab:" + item.ID
-		if len(item.ReceiverThreads) > 0 && strings.TrimSpace(item.ReceiverThreads[0]) != "" {
-			subID = "codex-thread:" + strings.TrimSpace(item.ReceiverThreads[0])
+		s.stateMu.Lock()
+		subID := s.collabSubagentIDs[item.ID]
+		delete(s.collabSubagentIDs, item.ID)
+		s.stateMu.Unlock()
+		if subID == "" {
+			subID = "codex-collab:" + item.ID
+			if len(item.ReceiverThreads) > 0 && strings.TrimSpace(item.ReceiverThreads[0]) != "" {
+				subID = "codex-thread:" + strings.TrimSpace(item.ReceiverThreads[0])
+			}
 		}
+		subState, idleReason := resolveCodexCollabCompletedState(item)
 		s.emitter.Emit(contracts.CanonicalEvent{
 			Kind:               contracts.CanonicalEventSubagentUpdated,
 			SubagentID:         subID,
 			ParentToolCallID:   item.ID,
 			RecognitionTier:    "acp_native",
-			SubagentState:      "idle",
-			SubagentIdleReason: utility.FirstNonBlank(item.Status, "completed"),
+			SubagentState:      subState,
+			SubagentIdleReason: idleReason,
 		})
 	case "contextCompaction":
 		s.emitter.Emit(contracts.CanonicalEvent{
@@ -1013,6 +1028,26 @@ func (s *codexSession) handleItemCompleted(item codexItemEntry) {
 			},
 		})
 	}
+}
+
+func resolveCodexCollabCompletedState(item codexItemEntry) (state string, idleReason string) {
+	itemStatus := strings.ToLower(strings.TrimSpace(item.Status))
+	if itemStatus == "failed" || itemStatus == "declined" {
+		return "failed", itemStatus
+	}
+	if itemStatus == "cancelled" || itemStatus == "canceled" {
+		return "cancelled", "cancelled"
+	}
+	for _, st := range item.AgentsStates {
+		agentStatus := strings.ToLower(strings.TrimSpace(st.Status))
+		if agentStatus == "running" || agentStatus == "pending_init" || agentStatus == "in_progress" {
+			return "running", ""
+		}
+		if agentStatus == "errored" || agentStatus == "failed" {
+			return "failed", agentStatus
+		}
+	}
+	return "idle", utility.FirstNonBlank(item.Status, "completed")
 }
 
 func (s *codexSession) recordToolStart(id, name, inputJSON string) {

@@ -88,6 +88,7 @@ type claudeSession struct {
 	toolNames         map[string]string
 	toolStartTimes    map[string]time.Time
 	toolArgTracker    *harness.ToolArgStreamTracker
+	asyncSubagents    map[string]string // 后台异步子代理 agentId/task_id -> 规范 SubagentID（"claude-task:<toolUseID>"）
 	pendingApprovals  map[string]claudePendingApproval
 	redoStack         []contracts.RollbackRedoToken
 	procDoneCh        chan struct{}
@@ -109,6 +110,7 @@ func newClaudeSession(sup *supervisor.ProcessSupervisor, cfg claudeLaunchConfig)
 		toolNames:         make(map[string]string),
 		toolStartTimes:    make(map[string]time.Time),
 		toolArgTracker:    harness.NewToolArgStreamTracker(harness.ToolArgStreamTrackerOptions{}),
+		asyncSubagents:    make(map[string]string),
 		pendingApprovals:  make(map[string]claudePendingApproval),
 	}
 	if s.externalSessionID != "" {
@@ -1082,6 +1084,10 @@ func (s *claudeSession) handleSystemFrame(frame claudeInboundFrame) {
 		})
 		return
 	}
+	if isClaudeSubagentTaskType(frame.TaskType) || s.isKnownAsyncSubagentTaskID(frame.TaskID) {
+		s.handleClaudeSubagentSystemFrame(frame)
+		return
+	}
 	if s.bgAdapter != nil {
 		switch frame.Subtype {
 		case "task_started":
@@ -1091,6 +1097,103 @@ func (s *claudeSession) handleSystemFrame(frame claudeInboundFrame) {
 		case "task_notification":
 			s.bgAdapter.OnSystemTaskNotification(frame.TaskID, frame.TaskType, frame.Status, frame.Summary, frame.OutputFile, frame.ExitCode)
 		}
+	}
+}
+
+func isClaudeSubagentTaskType(taskType string) bool {
+	switch strings.ToLower(strings.TrimSpace(taskType)) {
+	case "local_agent", "remote_agent", "in_process_teammate":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *claudeSession) isKnownAsyncSubagentTaskID(taskID string) bool {
+	clean := strings.TrimSpace(taskID)
+	if clean == "" {
+		return false
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	_, ok := s.asyncSubagents[clean]
+	return ok
+}
+
+func (s *claudeSession) resolveClaudeAsyncSubagentID(taskID, toolUseID string) string {
+	cleanTaskID := strings.TrimSpace(taskID)
+	cleanToolUseID := strings.TrimSpace(toolUseID)
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.asyncSubagents == nil {
+		s.asyncSubagents = make(map[string]string)
+	}
+	if cleanTaskID != "" {
+		if existing := s.asyncSubagents[cleanTaskID]; existing != "" {
+			return existing
+		}
+	}
+	if cleanToolUseID != "" {
+		subID := "claude-task:" + cleanToolUseID
+		if cleanTaskID != "" {
+			s.asyncSubagents[cleanTaskID] = subID
+		}
+		return subID
+	}
+	if cleanTaskID != "" {
+		subID := "claude-agent:" + cleanTaskID
+		s.asyncSubagents[cleanTaskID] = subID
+		return subID
+	}
+	return ""
+}
+
+func (s *claudeSession) handleClaudeSubagentSystemFrame(frame claudeInboundFrame) {
+	subID := s.resolveClaudeAsyncSubagentID(frame.TaskID, frame.ToolUseID)
+	if subID == "" {
+		return
+	}
+	parentTCID := strings.TrimSpace(frame.ToolUseID)
+	if parentTCID == "" && strings.HasPrefix(subID, "claude-task:") {
+		parentTCID = strings.TrimPrefix(subID, "claude-task:")
+	}
+	switch frame.Subtype {
+	case "task_started", "task_progress":
+		s.emitter.Emit(contracts.CanonicalEvent{
+			Kind:                contracts.CanonicalEventSubagentUpdated,
+			SubagentID:          subID,
+			ParentToolCallID:    parentTCID,
+			RecognitionTier:     "meta_transcript",
+			SubagentTitle:       strings.TrimSpace(frame.Description),
+			SubagentDescription: strings.TrimSpace(frame.Summary),
+			SubagentState:       "running",
+		})
+	case "task_notification":
+		state := "idle"
+		idleReason := "end_turn"
+		switch strings.ToLower(strings.TrimSpace(frame.Status)) {
+		case "failed", "error":
+			state = "failed"
+			idleReason = "error"
+		case "stopped", "cancelled", "canceled", "killed":
+			state = "cancelled"
+			idleReason = "cancelled"
+		}
+		if cleanTaskID := strings.TrimSpace(frame.TaskID); cleanTaskID != "" {
+			s.stateMu.Lock()
+			delete(s.asyncSubagents, cleanTaskID)
+			s.stateMu.Unlock()
+		}
+		s.emitter.Emit(contracts.CanonicalEvent{
+			Kind:                contracts.CanonicalEventSubagentUpdated,
+			SubagentID:          subID,
+			ParentToolCallID:    parentTCID,
+			RecognitionTier:     "meta_transcript",
+			SubagentTitle:       strings.TrimSpace(frame.Description),
+			SubagentDescription: strings.TrimSpace(frame.Summary),
+			SubagentState:       state,
+			SubagentIdleReason:  idleReason,
+		})
 	}
 }
 
@@ -1119,15 +1222,27 @@ func (s *claudeSession) handleStreamEventFrame(frame claudeInboundFrame) {
 		if blk == nil || blk.Type != "tool_use" || strings.TrimSpace(blk.ID) == "" {
 			return
 		}
+		isSpawner := parentTU == "" && isClaudeSubagentSpawnerTool(blk.Name)
 		s.stateMu.Lock()
 		turnID := s.activeTurnID
 		events := s.ensureToolArgTrackerLocked().Start(streamKey, blk.ID, blk.Name, turnID, subID, parentTU)
 		s.stateMu.Unlock()
 		for _, ev := range events {
-			if subID != "" && ev.RecognitionTier == "" {
+			if (subID != "" || isSpawner) && ev.RecognitionTier == "" {
 				ev.RecognitionTier = "meta_transcript"
 			}
 			s.emitter.Emit(ev)
+		}
+		if isSpawner {
+			// 在流式工具块刚打开时即宣告运行中子代理，避免模型生成长 Prompt 期间看板空白直到终态才出现。
+			s.emitter.Emit(contracts.CanonicalEvent{
+				Kind:             contracts.CanonicalEventSubagentUpdated,
+				SubagentID:       "claude-task:" + blk.ID,
+				ParentToolCallID: blk.ID,
+				RecognitionTier:  "meta_transcript",
+				SubagentTitle:    strings.TrimSpace(blk.Name),
+				SubagentState:    "running",
+			})
 		}
 		return
 
@@ -1264,13 +1379,35 @@ func (s *claudeSession) handleUserFrame(frame claudeInboundFrame) {
 		}
 
 		if parentTU == "" && isClaudeSubagentSpawnerTool(toolName) {
+			subID := "claude-task:" + block.ToolUseID
+			if !block.IsError {
+				if isAsync, asyncAgentID := parseClaudeAsyncSubagentResult(frame.ToolUseResult, outStr); isAsync {
+					if asyncAgentID != "" {
+						s.stateMu.Lock()
+						if s.asyncSubagents == nil {
+							s.asyncSubagents = make(map[string]string)
+						}
+						s.asyncSubagents[asyncAgentID] = subID
+						s.stateMu.Unlock()
+					}
+					// 后台异步子代理（run_in_background）此时仅完成拉起，保持 running 等待 system/task_notification 收口。
+					s.emitter.Emit(contracts.CanonicalEvent{
+						Kind:             contracts.CanonicalEventSubagentUpdated,
+						SubagentID:       subID,
+						ParentToolCallID: block.ToolUseID,
+						RecognitionTier:  "meta_transcript",
+						SubagentState:    "running",
+					})
+					continue
+				}
+			}
 			idleReason := "end_turn"
 			if block.IsError {
 				idleReason = "error"
 			}
 			s.emitter.Emit(contracts.CanonicalEvent{
 				Kind:               contracts.CanonicalEventSubagentUpdated,
-				SubagentID:         "claude-task:" + block.ToolUseID,
+				SubagentID:         subID,
 				ParentToolCallID:   block.ToolUseID,
 				RecognitionTier:    "meta_transcript",
 				SubagentState:      "idle",
@@ -1520,6 +1657,32 @@ func extractClaudeSubagentTitle(raw json.RawMessage, fallback string) string {
 		}
 	}
 	return fallback
+}
+
+func parseClaudeAsyncSubagentResult(rawResult json.RawMessage, outputText string) (bool, string) {
+	var parsed struct {
+		IsAsync bool   `json:"isAsync"`
+		Status  string `json:"status"`
+		AgentID string `json:"agentId"`
+		TaskID  string `json:"taskId"`
+	}
+	for _, candidate := range [][]byte{rawResult, []byte(strings.TrimSpace(outputText))} {
+		if len(candidate) == 0 || candidate[0] != '{' {
+			continue
+		}
+		if json.Unmarshal(candidate, &parsed) != nil {
+			continue
+		}
+		statusLower := strings.ToLower(strings.TrimSpace(parsed.Status))
+		if parsed.IsAsync || statusLower == "async_launched" || statusLower == "running" {
+			agentID := strings.TrimSpace(parsed.AgentID)
+			if agentID == "" {
+				agentID = strings.TrimSpace(parsed.TaskID)
+			}
+			return true, agentID
+		}
+	}
+	return false, ""
 }
 
 func extractClaudeToolResultText(raw json.RawMessage) string {

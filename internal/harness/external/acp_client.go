@@ -423,10 +423,13 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 		if len(newTerminalIDs) > 0 {
 			allTerminalIDs = mergeUniqueStrings(allTerminalIDs, newTerminalIDs)
 		}
+		updTitle, _ := upd.Title.Value()
+		updTitle = strings.TrimSpace(updTitle)
+		prevWasGenericName := toolName == "" || (toolKind != "" && toolName == string(toolKind))
 		if n, ok := upd.Name.Value(); ok && strings.TrimSpace(n) != "" {
 			toolName = strings.TrimSpace(n)
-		} else if t, ok := upd.Title.Value(); ok && toolName == "" && strings.TrimSpace(t) != "" {
-			toolName = strings.TrimSpace(t)
+		} else if updTitle != "" && prevWasGenericName {
+			toolName = updTitle
 		}
 		if effectiveSubID == "" && cc.IsSubagent && linkedSubID == "" && !nativeActive {
 			linkedSubID = "meta:" + tcID
@@ -438,6 +441,15 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			candidate := mergeACPToolInput(prevInput, rawIn, locs)
 			if candidate != "" && candidate != "{}" && candidate != prevInput {
 				enrichedInput = candidate
+			}
+		}
+		promotedHeuristic := false
+		if effectiveSubID == "" && linkedSubID == "" && recTier == "" && !isMetaStart {
+			if isHeuristicSubagentTool(toolName, updTitle, rawIn) {
+				recTier = "heuristic"
+				if tracked == nil || !isHeuristicSubagentTool(tracked.Name, "", json.RawMessage(prevInput)) {
+					promotedHeuristic = true
+				}
 			}
 		}
 		if tracked == nil {
@@ -518,7 +530,7 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			sess.ensureMetaSubagentAnnounced(linkedSubID, tcID, toolName, nowMs)
 		}
 
-		if enrichedInput != "" || (linkedSubID != "" && recTier == "acp_native") {
+		if enrichedInput != "" || (linkedSubID != "" && recTier == "acp_native") || promotedHeuristic {
 			sess.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventToolCallStarted,
 				ToolCallID:       tcID,
