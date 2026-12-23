@@ -28,6 +28,7 @@ type Paths struct {
 	PluginsDir        string // Verdor 用户级插件发现目录，通常为 ~/.verdor/daemon/plugins
 	PluginDataDir     string // Verdor 插件隔离数据目录，通常为 ~/.verdor/daemon/plugin-data
 	ProjectsDir       string // 虚拟项目软链投影根目录，通常为 ~/.verdor/daemon/p
+	ArtifactsDir      string // 产物子系统独立 CAS 内容根目录，通常为 ~/.verdor/daemon/artifacts
 	HostHash          string // 机器标识 SHA-256 摘要的 16 字符小写十六进制前缀
 }
 

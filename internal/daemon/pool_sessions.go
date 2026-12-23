@@ -353,6 +353,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 	p.openingSessions[sessionID] = openingSessionContext{
 		projectID:       wsCtx.projectID,
 		workspaceRoot:   wsCtx.wsRoot,
+		effectiveCWD:    wsCtx.effectiveCWD,
 		projectionDir:   wsCtx.projectionDir,
 		parentSessionID: parentID,
 		subSessionDepth: subDepth,
@@ -461,6 +462,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 			NativeExternalPlugins:  p.resolveNativeExternalPlugins(ctx),
 			IsolationMode:          isolationMode,
 			MCPBridge:              mcpSpec,
+			ArtifactTools:          p.artifactToolRouter(),
 		})
 		if err != nil {
 			cCtx, cancel := newCleanupCtx()
@@ -718,6 +720,7 @@ func (p *DaemonCorePool) createSessionWithObserver(
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		OnComputerTurnEnded:           p.revokeComputerTurn,
 		OnBrowserTurnEnded:            p.standbyBrowserSession,
+		OnArtifactTurnEnded:           p.releaseArtifactTurnLocks,
 		OnIssueAutonomousComputerTurn: p.issueAutonomousComputerTurn,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
@@ -1995,6 +1998,16 @@ func (p *DaemonCorePool) ForkSession(ctx context.Context, req *corev1.ForkSessio
 
 	if err := p.store.CreateSession(ctx, newRec); err != nil {
 		return nil, mapDomainError(err)
+	}
+
+	if artRepo, ok := p.store.(contracts.ArtifactRepository); ok && artRepo != nil {
+		if copyErr := artRepo.CopySessionArtifactLinks(ctx, sourceID, newSessionID, nowMs); copyErr != nil {
+			slog.Warn("copy session artifact links on fork failed",
+				"source_session_id", sourceID,
+				"forked_session_id", newSessionID,
+				"error", copyErr,
+			)
+		}
 	}
 
 	if len(sourceRec.Tags) > 0 {

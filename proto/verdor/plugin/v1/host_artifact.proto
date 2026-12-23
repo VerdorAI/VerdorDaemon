@@ -1,0 +1,296 @@
+syntax = "proto3";
+
+package verdor.plugin.v1;
+
+import "verdor/plugin/v1/errors.proto";
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1;pluginv1";
+
+// -----------------------------------------------------------------------------
+// artifact.type@v1 (provides) & host.artifact@v1 (uses)
+// All RPCs MUST remain strictly Unary (no stream) to match wazero 64 MiB linear
+// memory ABI and 16 MiB HostCallbackHub gRPC frame limits. EraseArtifact is
+// permanently forbidden on the plugin host callback surface.
+// -----------------------------------------------------------------------------
+
+message PluginArtifactFile {
+  string path = 1;
+  string blob_sha256 = 2;
+  uint64 size_bytes = 3;
+  string mime_type = 4;
+  // Optional inline UTF-8/binary preview for small text files (<= 256 KiB).
+  bytes inline_preview = 5;
+}
+
+message PluginArtifactSummary {
+  string artifact_id = 1;
+  string project_id = 2;
+  string title = 3;
+  string type_name = 4;
+  string provider_plugin_id = 5;
+  uint64 head_version = 6;
+  uint64 seen_version = 7;
+  int64 created_unix_ms = 8;
+  int64 updated_unix_ms = 9;
+  int64 deleted_unix_ms = 10;
+}
+
+message PluginArtifactVersionMeta {
+  string artifact_id = 1;
+  uint64 version = 2;
+  string type_name = 3;
+  uint32 format_version = 4;
+  string note = 5;
+  uint32 file_count = 6;
+  uint64 total_bytes = 7;
+  int64 created_unix_ms = 8;
+}
+
+message PluginArtifactFileInput {
+  string path = 1;
+  bytes inline_content = 2;
+  string blob_sha256 = 3;
+  string mime_type = 4;
+}
+
+message PluginArtifactDiffEntry {
+  string path = 1;
+  string change_kind = 2; // "added" | "removed" | "modified"
+  string section_label = 3;
+  uint32 block_index = 4;
+  string before_excerpt = 5;
+  string after_excerpt = 6;
+}
+
+message PluginCommentEntry {
+  string comment_id = 1;
+  uint32 seq = 2;
+  string author_kind = 3; // "user" | "agent"
+  string body = 4;
+  int64 created_unix_ms = 5;
+}
+
+message PluginCommentThread {
+  string thread_id = 1;
+  string target_kind = 2; // "artifact" | "workspace_file"
+  string target_id = 3;
+  string anchor_json = 4;
+  string status = 5; // "open" | "resolved"
+  int64 created_unix_ms = 6;
+  int64 updated_unix_ms = 7;
+  repeated PluginCommentEntry entries = 8;
+}
+
+// --- artifact.type@v1 plugin callbacks (Daemon -> Plugin) ---
+
+message GetArtifactTypeGuidanceRequest {
+  string type_name = 1;
+  string reference_name = 2;
+  string locale = 3;
+}
+
+message GetArtifactTypeGuidanceResponse {
+  string type_name = 1;
+  uint32 format_version = 2;
+  string guidance_markdown = 3;
+  string reference_name = 4;
+  string reference_markdown = 5;
+  PluginErrorInfo error = 6;
+}
+
+message ValidateArtifactRequest {
+  string type_name = 1;
+  uint32 format_version = 2;
+  repeated PluginArtifactFile files = 3;
+  string locale = 4;
+}
+
+message ValidateArtifactResponse {
+  bool valid = 1;
+  repeated string issues = 2;
+  PluginErrorInfo error = 3;
+}
+
+message DiffArtifactRequest {
+  string type_name = 1;
+  uint32 from_format_version = 2;
+  uint32 to_format_version = 3;
+  repeated PluginArtifactFile from_files = 4;
+  repeated PluginArtifactFile to_files = 5;
+  string locale = 6;
+}
+
+message DiffArtifactResponse {
+  repeated PluginArtifactDiffEntry entries = 1;
+  PluginErrorInfo error = 2;
+}
+
+message MigrateArtifactRequest {
+  string type_name = 1;
+  uint32 from_format_version = 2;
+  uint32 to_format_version = 3;
+  repeated PluginArtifactFile files = 4;
+  string locale = 5;
+}
+
+message MigrateArtifactResponse {
+  bool migrated = 1;
+  uint32 new_format_version = 2;
+  repeated PluginArtifactFileInput files = 3;
+  string failure_reason = 4;
+  PluginErrorInfo error = 5;
+}
+
+message ExportArtifactRequest {
+  string artifact_id = 1;
+  uint64 version = 2;
+  string type_name = 3;
+  uint32 format_version = 4;
+  string export_format = 5;
+  repeated PluginArtifactFile files = 6;
+  string locale = 7;
+}
+
+message ExportArtifactResponse {
+  // Large export payloads MUST be written via UploadPluginArtifactBlobChunk first,
+  // returning only blob_sha256, mime_type, and suggested_filename here.
+  string blob_sha256 = 1;
+  string mime_type = 2;
+  string suggested_filename = 3;
+  uint64 size_bytes = 4;
+  PluginErrorInfo error = 5;
+}
+
+// --- host.artifact@v1 host callbacks (Plugin -> Daemon, strictly Unary) ---
+
+message ListScopedArtifactsRequest {
+  string type_name = 1;
+  uint32 page_size = 2;
+  string cursor = 3;
+}
+
+message ListScopedArtifactsResponse {
+  repeated PluginArtifactSummary artifacts = 1;
+  string next_cursor = 2;
+  PluginErrorInfo error = 3;
+}
+
+message GetScopedArtifactRequest {
+  string artifact_id = 1;
+}
+
+message GetScopedArtifactResponse {
+  PluginArtifactSummary artifact = 1;
+  PluginArtifactVersionMeta head_version = 2;
+  repeated PluginArtifactFile head_files = 3;
+  PluginErrorInfo error = 4;
+}
+
+message GetScopedArtifactVersionRequest {
+  string artifact_id = 1;
+  uint64 version = 2;
+}
+
+message GetScopedArtifactVersionResponse {
+  PluginArtifactVersionMeta version_meta = 1;
+  repeated PluginArtifactFile files = 2;
+  PluginErrorInfo error = 3;
+}
+
+message ReadArtifactBlobChunkRequest {
+  string artifact_id = 1;
+  string blob_sha256 = 2;
+  uint64 offset = 3;
+  // Capped at 1 MiB (1048576 bytes) to fit WASM linear memory and gRPC limits.
+  uint32 max_bytes = 4;
+}
+
+message ReadArtifactBlobChunkResponse {
+  string blob_sha256 = 1;
+  uint64 offset = 2;
+  uint64 total_bytes = 3;
+  bytes chunk = 4;
+  bool eof = 5;
+  PluginErrorInfo error = 6;
+}
+
+message UploadPluginArtifactBlobChunkRequest {
+  string upload_id = 1;
+  uint64 offset = 2;
+  // Capped at 1 MiB (1048576 bytes) per Unary chunk.
+  bytes chunk = 3;
+  uint64 total_bytes = 4;
+  string expected_sha256 = 5;
+  bool is_final = 6;
+}
+
+message UploadPluginArtifactBlobChunkResponse {
+  string upload_id = 1;
+  uint64 received_bytes = 2;
+  bool finalized = 3;
+  string blob_sha256 = 4;
+  uint64 size_bytes = 5;
+  PluginErrorInfo error = 6;
+}
+
+message CreatePluginArtifactRequest {
+  string title = 1;
+  string type_name = 2;
+  string note = 3;
+  repeated PluginArtifactFileInput files = 4;
+}
+
+message CreatePluginArtifactResponse {
+  PluginArtifactSummary artifact = 1;
+  PluginArtifactVersionMeta version_meta = 2;
+  PluginErrorInfo error = 3;
+}
+
+message UpdatePluginArtifactRequest {
+  string artifact_id = 1;
+  uint64 base_version = 2;
+  string title = 3;
+  string note = 4;
+  bool replace_all_files = 5;
+  repeated PluginArtifactFileInput files = 6;
+  repeated string delete_paths = 7;
+}
+
+message UpdatePluginArtifactResponse {
+  PluginArtifactSummary artifact = 1;
+  PluginArtifactVersionMeta version_meta = 2;
+  bool conflict = 3;
+  uint64 latest_version = 4;
+  repeated string changed_paths = 5;
+  PluginErrorInfo error = 6;
+}
+
+message ListScopedCommentsRequest {
+  string artifact_id = 1;
+  bool include_resolved = 2;
+}
+
+message ListScopedCommentsResponse {
+  repeated PluginCommentThread threads = 1;
+  PluginErrorInfo error = 2;
+}
+
+message ReplyScopedCommentRequest {
+  string thread_id = 1;
+  string body = 2;
+}
+
+message ReplyScopedCommentResponse {
+  PluginCommentThread thread = 1;
+  PluginErrorInfo error = 2;
+}
+
+message ResolveScopedCommentRequest {
+  string thread_id = 1;
+  bool resolved = 2;
+}
+
+message ResolveScopedCommentResponse {
+  PluginCommentThread thread = 1;
+  PluginErrorInfo error = 2;
+}

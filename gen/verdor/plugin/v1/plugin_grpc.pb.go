@@ -19,20 +19,25 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	VerdorPluginService_Handshake_FullMethodName             = "/verdor.plugin.v1.VerdorPluginService/Handshake"
-	VerdorPluginService_HealthCheck_FullMethodName           = "/verdor.plugin.v1.VerdorPluginService/HealthCheck"
-	VerdorPluginService_CallTool_FullMethodName              = "/verdor.plugin.v1.VerdorPluginService/CallTool"
-	VerdorPluginService_GetView_FullMethodName               = "/verdor.plugin.v1.VerdorPluginService/GetView"
-	VerdorPluginService_InvokeAction_FullMethodName          = "/verdor.plugin.v1.VerdorPluginService/InvokeAction"
-	VerdorPluginService_RenderTui_FullMethodName             = "/verdor.plugin.v1.VerdorPluginService/RenderTui"
-	VerdorPluginService_ResolveLinkCard_FullMethodName       = "/verdor.plugin.v1.VerdorPluginService/ResolveLinkCard"
-	VerdorPluginService_GetBoardStatus_FullMethodName        = "/verdor.plugin.v1.VerdorPluginService/GetBoardStatus"
-	VerdorPluginService_OnEvent_FullMethodName               = "/verdor.plugin.v1.VerdorPluginService/OnEvent"
-	VerdorPluginService_ListSlashCommands_FullMethodName     = "/verdor.plugin.v1.VerdorPluginService/ListSlashCommands"
-	VerdorPluginService_InvokeSlashCommand_FullMethodName    = "/verdor.plugin.v1.VerdorPluginService/InvokeSlashCommand"
-	VerdorPluginService_CompletePluginMention_FullMethodName = "/verdor.plugin.v1.VerdorPluginService/CompletePluginMention"
-	VerdorPluginService_ResolvePluginMention_FullMethodName  = "/verdor.plugin.v1.VerdorPluginService/ResolvePluginMention"
-	VerdorPluginService_SuggestCommitMessage_FullMethodName  = "/verdor.plugin.v1.VerdorPluginService/SuggestCommitMessage"
+	VerdorPluginService_Handshake_FullMethodName               = "/verdor.plugin.v1.VerdorPluginService/Handshake"
+	VerdorPluginService_HealthCheck_FullMethodName             = "/verdor.plugin.v1.VerdorPluginService/HealthCheck"
+	VerdorPluginService_CallTool_FullMethodName                = "/verdor.plugin.v1.VerdorPluginService/CallTool"
+	VerdorPluginService_GetView_FullMethodName                 = "/verdor.plugin.v1.VerdorPluginService/GetView"
+	VerdorPluginService_InvokeAction_FullMethodName            = "/verdor.plugin.v1.VerdorPluginService/InvokeAction"
+	VerdorPluginService_RenderTui_FullMethodName               = "/verdor.plugin.v1.VerdorPluginService/RenderTui"
+	VerdorPluginService_ResolveLinkCard_FullMethodName         = "/verdor.plugin.v1.VerdorPluginService/ResolveLinkCard"
+	VerdorPluginService_GetBoardStatus_FullMethodName          = "/verdor.plugin.v1.VerdorPluginService/GetBoardStatus"
+	VerdorPluginService_OnEvent_FullMethodName                 = "/verdor.plugin.v1.VerdorPluginService/OnEvent"
+	VerdorPluginService_ListSlashCommands_FullMethodName       = "/verdor.plugin.v1.VerdorPluginService/ListSlashCommands"
+	VerdorPluginService_InvokeSlashCommand_FullMethodName      = "/verdor.plugin.v1.VerdorPluginService/InvokeSlashCommand"
+	VerdorPluginService_CompletePluginMention_FullMethodName   = "/verdor.plugin.v1.VerdorPluginService/CompletePluginMention"
+	VerdorPluginService_ResolvePluginMention_FullMethodName    = "/verdor.plugin.v1.VerdorPluginService/ResolvePluginMention"
+	VerdorPluginService_SuggestCommitMessage_FullMethodName    = "/verdor.plugin.v1.VerdorPluginService/SuggestCommitMessage"
+	VerdorPluginService_GetArtifactTypeGuidance_FullMethodName = "/verdor.plugin.v1.VerdorPluginService/GetArtifactTypeGuidance"
+	VerdorPluginService_ValidateArtifact_FullMethodName        = "/verdor.plugin.v1.VerdorPluginService/ValidateArtifact"
+	VerdorPluginService_DiffArtifact_FullMethodName            = "/verdor.plugin.v1.VerdorPluginService/DiffArtifact"
+	VerdorPluginService_MigrateArtifact_FullMethodName         = "/verdor.plugin.v1.VerdorPluginService/MigrateArtifact"
+	VerdorPluginService_ExportArtifact_FullMethodName          = "/verdor.plugin.v1.VerdorPluginService/ExportArtifact"
 )
 
 // VerdorPluginServiceClient is the client API for VerdorPluginService service.
@@ -58,6 +63,12 @@ type VerdorPluginServiceClient interface {
 	CompletePluginMention(ctx context.Context, in *CompletePluginMentionRequest, opts ...grpc.CallOption) (*CompletePluginMentionResponse, error)
 	ResolvePluginMention(ctx context.Context, in *ResolvePluginMentionRequest, opts ...grpc.CallOption) (*ResolvePluginMentionResponse, error)
 	SuggestCommitMessage(ctx context.Context, in *SuggestCommitMessageRequest, opts ...grpc.CallOption) (*SuggestCommitMessageResponse, error)
+	// Artifact subsystem (design/0071): artifact.type@v1 strictly Unary callbacks.
+	GetArtifactTypeGuidance(ctx context.Context, in *GetArtifactTypeGuidanceRequest, opts ...grpc.CallOption) (*GetArtifactTypeGuidanceResponse, error)
+	ValidateArtifact(ctx context.Context, in *ValidateArtifactRequest, opts ...grpc.CallOption) (*ValidateArtifactResponse, error)
+	DiffArtifact(ctx context.Context, in *DiffArtifactRequest, opts ...grpc.CallOption) (*DiffArtifactResponse, error)
+	MigrateArtifact(ctx context.Context, in *MigrateArtifactRequest, opts ...grpc.CallOption) (*MigrateArtifactResponse, error)
+	ExportArtifact(ctx context.Context, in *ExportArtifactRequest, opts ...grpc.CallOption) (*ExportArtifactResponse, error)
 }
 
 type verdorPluginServiceClient struct {
@@ -208,6 +219,56 @@ func (c *verdorPluginServiceClient) SuggestCommitMessage(ctx context.Context, in
 	return out, nil
 }
 
+func (c *verdorPluginServiceClient) GetArtifactTypeGuidance(ctx context.Context, in *GetArtifactTypeGuidanceRequest, opts ...grpc.CallOption) (*GetArtifactTypeGuidanceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetArtifactTypeGuidanceResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_GetArtifactTypeGuidance_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) ValidateArtifact(ctx context.Context, in *ValidateArtifactRequest, opts ...grpc.CallOption) (*ValidateArtifactResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ValidateArtifactResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_ValidateArtifact_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) DiffArtifact(ctx context.Context, in *DiffArtifactRequest, opts ...grpc.CallOption) (*DiffArtifactResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DiffArtifactResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_DiffArtifact_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) MigrateArtifact(ctx context.Context, in *MigrateArtifactRequest, opts ...grpc.CallOption) (*MigrateArtifactResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MigrateArtifactResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_MigrateArtifact_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *verdorPluginServiceClient) ExportArtifact(ctx context.Context, in *ExportArtifactRequest, opts ...grpc.CallOption) (*ExportArtifactResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExportArtifactResponse)
+	err := c.cc.Invoke(ctx, VerdorPluginService_ExportArtifact_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // VerdorPluginServiceServer is the server API for VerdorPluginService service.
 // All implementations must embed UnimplementedVerdorPluginServiceServer
 // for forward compatibility.
@@ -231,6 +292,12 @@ type VerdorPluginServiceServer interface {
 	CompletePluginMention(context.Context, *CompletePluginMentionRequest) (*CompletePluginMentionResponse, error)
 	ResolvePluginMention(context.Context, *ResolvePluginMentionRequest) (*ResolvePluginMentionResponse, error)
 	SuggestCommitMessage(context.Context, *SuggestCommitMessageRequest) (*SuggestCommitMessageResponse, error)
+	// Artifact subsystem (design/0071): artifact.type@v1 strictly Unary callbacks.
+	GetArtifactTypeGuidance(context.Context, *GetArtifactTypeGuidanceRequest) (*GetArtifactTypeGuidanceResponse, error)
+	ValidateArtifact(context.Context, *ValidateArtifactRequest) (*ValidateArtifactResponse, error)
+	DiffArtifact(context.Context, *DiffArtifactRequest) (*DiffArtifactResponse, error)
+	MigrateArtifact(context.Context, *MigrateArtifactRequest) (*MigrateArtifactResponse, error)
+	ExportArtifact(context.Context, *ExportArtifactRequest) (*ExportArtifactResponse, error)
 	mustEmbedUnimplementedVerdorPluginServiceServer()
 }
 
@@ -282,6 +349,21 @@ func (UnimplementedVerdorPluginServiceServer) ResolvePluginMention(context.Conte
 }
 func (UnimplementedVerdorPluginServiceServer) SuggestCommitMessage(context.Context, *SuggestCommitMessageRequest) (*SuggestCommitMessageResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SuggestCommitMessage not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) GetArtifactTypeGuidance(context.Context, *GetArtifactTypeGuidanceRequest) (*GetArtifactTypeGuidanceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetArtifactTypeGuidance not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) ValidateArtifact(context.Context, *ValidateArtifactRequest) (*ValidateArtifactResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ValidateArtifact not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) DiffArtifact(context.Context, *DiffArtifactRequest) (*DiffArtifactResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DiffArtifact not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) MigrateArtifact(context.Context, *MigrateArtifactRequest) (*MigrateArtifactResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MigrateArtifact not implemented")
+}
+func (UnimplementedVerdorPluginServiceServer) ExportArtifact(context.Context, *ExportArtifactRequest) (*ExportArtifactResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ExportArtifact not implemented")
 }
 func (UnimplementedVerdorPluginServiceServer) mustEmbedUnimplementedVerdorPluginServiceServer() {}
 func (UnimplementedVerdorPluginServiceServer) testEmbeddedByValue()                             {}
@@ -556,6 +638,96 @@ func _VerdorPluginService_SuggestCommitMessage_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VerdorPluginService_GetArtifactTypeGuidance_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetArtifactTypeGuidanceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).GetArtifactTypeGuidance(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_GetArtifactTypeGuidance_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).GetArtifactTypeGuidance(ctx, req.(*GetArtifactTypeGuidanceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_ValidateArtifact_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ValidateArtifactRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).ValidateArtifact(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_ValidateArtifact_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).ValidateArtifact(ctx, req.(*ValidateArtifactRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_DiffArtifact_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DiffArtifactRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).DiffArtifact(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_DiffArtifact_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).DiffArtifact(ctx, req.(*DiffArtifactRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_MigrateArtifact_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MigrateArtifactRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).MigrateArtifact(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_MigrateArtifact_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).MigrateArtifact(ctx, req.(*MigrateArtifactRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VerdorPluginService_ExportArtifact_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExportArtifactRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VerdorPluginServiceServer).ExportArtifact(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VerdorPluginService_ExportArtifact_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VerdorPluginServiceServer).ExportArtifact(ctx, req.(*ExportArtifactRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // VerdorPluginService_ServiceDesc is the grpc.ServiceDesc for VerdorPluginService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -619,51 +791,81 @@ var VerdorPluginService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "SuggestCommitMessage",
 			Handler:    _VerdorPluginService_SuggestCommitMessage_Handler,
 		},
+		{
+			MethodName: "GetArtifactTypeGuidance",
+			Handler:    _VerdorPluginService_GetArtifactTypeGuidance_Handler,
+		},
+		{
+			MethodName: "ValidateArtifact",
+			Handler:    _VerdorPluginService_ValidateArtifact_Handler,
+		},
+		{
+			MethodName: "DiffArtifact",
+			Handler:    _VerdorPluginService_DiffArtifact_Handler,
+		},
+		{
+			MethodName: "MigrateArtifact",
+			Handler:    _VerdorPluginService_MigrateArtifact_Handler,
+		},
+		{
+			MethodName: "ExportArtifact",
+			Handler:    _VerdorPluginService_ExportArtifact_Handler,
+		},
 	},
 	Streams:  []grpc.StreamDesc{},
 	Metadata: "verdor/plugin/v1/plugin.proto",
 }
 
 const (
-	HostCallbackService_HttpFetch_FullMethodName                  = "/verdor.plugin.v1.HostCallbackService/HttpFetch"
-	HostCallbackService_GetSecret_FullMethodName                  = "/verdor.plugin.v1.HostCallbackService/GetSecret"
-	HostCallbackService_GetSetting_FullMethodName                 = "/verdor.plugin.v1.HostCallbackService/GetSetting"
-	HostCallbackService_EmitUiEffect_FullMethodName               = "/verdor.plugin.v1.HostCallbackService/EmitUiEffect"
-	HostCallbackService_SendSessionPrompt_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/SendSessionPrompt"
-	HostCallbackService_SetSetting_FullMethodName                 = "/verdor.plugin.v1.HostCallbackService/SetSetting"
-	HostCallbackService_DeleteSetting_FullMethodName              = "/verdor.plugin.v1.HostCallbackService/DeleteSetting"
-	HostCallbackService_ListSettings_FullMethodName               = "/verdor.plugin.v1.HostCallbackService/ListSettings"
-	HostCallbackService_EmitPluginLog_FullMethodName              = "/verdor.plugin.v1.HostCallbackService/EmitPluginLog"
-	HostCallbackService_GetSessionContext_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/GetSessionContext"
-	HostCallbackService_GetSessionRuntimeState_FullMethodName     = "/verdor.plugin.v1.HostCallbackService/GetSessionRuntimeState"
-	HostCallbackService_ListScopedSessions_FullMethodName         = "/verdor.plugin.v1.HostCallbackService/ListScopedSessions"
-	HostCallbackService_GetSessionRecap_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/GetSessionRecap"
-	HostCallbackService_ListSessionCommands_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/ListSessionCommands"
-	HostCallbackService_ListSubSessions_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/ListSubSessions"
-	HostCallbackService_GetProjectTopology_FullMethodName         = "/verdor.plugin.v1.HostCallbackService/GetProjectTopology"
-	HostCallbackService_ListWorkspaceDirectory_FullMethodName     = "/verdor.plugin.v1.HostCallbackService/ListWorkspaceDirectory"
-	HostCallbackService_ReadWorkspaceFile_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/ReadWorkspaceFile"
-	HostCallbackService_CompleteWorkspaceMention_FullMethodName   = "/verdor.plugin.v1.HostCallbackService/CompleteWorkspaceMention"
-	HostCallbackService_ProposeWorkspaceEdit_FullMethodName       = "/verdor.plugin.v1.HostCallbackService/ProposeWorkspaceEdit"
-	HostCallbackService_ApplyApprovedWorkspaceEdit_FullMethodName = "/verdor.plugin.v1.HostCallbackService/ApplyApprovedWorkspaceEdit"
-	HostCallbackService_GetGitSummary_FullMethodName              = "/verdor.plugin.v1.HostCallbackService/GetGitSummary"
-	HostCallbackService_GetWorkspaceFileDiff_FullMethodName       = "/verdor.plugin.v1.HostCallbackService/GetWorkspaceFileDiff"
-	HostCallbackService_ListWorktreeTopology_FullMethodName       = "/verdor.plugin.v1.HostCallbackService/ListWorktreeTopology"
-	HostCallbackService_RequestGitOperation_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/RequestGitOperation"
-	HostCallbackService_GetUsageSummary_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/GetUsageSummary"
-	HostCallbackService_GetProviderQuota_FullMethodName           = "/verdor.plugin.v1.HostCallbackService/GetProviderQuota"
-	HostCallbackService_RequestQuotaRefresh_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/RequestQuotaRefresh"
-	HostCallbackService_GetHostCatalog_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/GetHostCatalog"
-	HostCallbackService_ResolveModelMetadata_FullMethodName       = "/verdor.plugin.v1.HostCallbackService/ResolveModelMetadata"
-	HostCallbackService_ListAvailableSkills_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/ListAvailableSkills"
-	HostCallbackService_ReadSkillResource_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/ReadSkillResource"
-	HostCallbackService_ListMcpCatalog_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/ListMcpCatalog"
-	HostCallbackService_ListBackgroundTaskStatus_FullMethodName   = "/verdor.plugin.v1.HostCallbackService/ListBackgroundTaskStatus"
-	HostCallbackService_UpdateEventSubscription_FullMethodName    = "/verdor.plugin.v1.HostCallbackService/UpdateEventSubscription"
-	HostCallbackService_GetEventRecoveryState_FullMethodName      = "/verdor.plugin.v1.HostCallbackService/GetEventRecoveryState"
-	HostCallbackService_DeliverSessionTurn_FullMethodName         = "/verdor.plugin.v1.HostCallbackService/DeliverSessionTurn"
-	HostCallbackService_GetDeliveryResult_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/GetDeliveryResult"
-	HostCallbackService_GetDeliveryQueue_FullMethodName           = "/verdor.plugin.v1.HostCallbackService/GetDeliveryQueue"
+	HostCallbackService_HttpFetch_FullMethodName                     = "/verdor.plugin.v1.HostCallbackService/HttpFetch"
+	HostCallbackService_GetSecret_FullMethodName                     = "/verdor.plugin.v1.HostCallbackService/GetSecret"
+	HostCallbackService_GetSetting_FullMethodName                    = "/verdor.plugin.v1.HostCallbackService/GetSetting"
+	HostCallbackService_EmitUiEffect_FullMethodName                  = "/verdor.plugin.v1.HostCallbackService/EmitUiEffect"
+	HostCallbackService_SendSessionPrompt_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/SendSessionPrompt"
+	HostCallbackService_SetSetting_FullMethodName                    = "/verdor.plugin.v1.HostCallbackService/SetSetting"
+	HostCallbackService_DeleteSetting_FullMethodName                 = "/verdor.plugin.v1.HostCallbackService/DeleteSetting"
+	HostCallbackService_ListSettings_FullMethodName                  = "/verdor.plugin.v1.HostCallbackService/ListSettings"
+	HostCallbackService_EmitPluginLog_FullMethodName                 = "/verdor.plugin.v1.HostCallbackService/EmitPluginLog"
+	HostCallbackService_GetSessionContext_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/GetSessionContext"
+	HostCallbackService_GetSessionRuntimeState_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/GetSessionRuntimeState"
+	HostCallbackService_ListScopedSessions_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/ListScopedSessions"
+	HostCallbackService_GetSessionRecap_FullMethodName               = "/verdor.plugin.v1.HostCallbackService/GetSessionRecap"
+	HostCallbackService_ListSessionCommands_FullMethodName           = "/verdor.plugin.v1.HostCallbackService/ListSessionCommands"
+	HostCallbackService_ListSubSessions_FullMethodName               = "/verdor.plugin.v1.HostCallbackService/ListSubSessions"
+	HostCallbackService_GetProjectTopology_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/GetProjectTopology"
+	HostCallbackService_ListWorkspaceDirectory_FullMethodName        = "/verdor.plugin.v1.HostCallbackService/ListWorkspaceDirectory"
+	HostCallbackService_ReadWorkspaceFile_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/ReadWorkspaceFile"
+	HostCallbackService_CompleteWorkspaceMention_FullMethodName      = "/verdor.plugin.v1.HostCallbackService/CompleteWorkspaceMention"
+	HostCallbackService_ProposeWorkspaceEdit_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/ProposeWorkspaceEdit"
+	HostCallbackService_ApplyApprovedWorkspaceEdit_FullMethodName    = "/verdor.plugin.v1.HostCallbackService/ApplyApprovedWorkspaceEdit"
+	HostCallbackService_GetGitSummary_FullMethodName                 = "/verdor.plugin.v1.HostCallbackService/GetGitSummary"
+	HostCallbackService_GetWorkspaceFileDiff_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/GetWorkspaceFileDiff"
+	HostCallbackService_ListWorktreeTopology_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/ListWorktreeTopology"
+	HostCallbackService_RequestGitOperation_FullMethodName           = "/verdor.plugin.v1.HostCallbackService/RequestGitOperation"
+	HostCallbackService_GetUsageSummary_FullMethodName               = "/verdor.plugin.v1.HostCallbackService/GetUsageSummary"
+	HostCallbackService_GetProviderQuota_FullMethodName              = "/verdor.plugin.v1.HostCallbackService/GetProviderQuota"
+	HostCallbackService_RequestQuotaRefresh_FullMethodName           = "/verdor.plugin.v1.HostCallbackService/RequestQuotaRefresh"
+	HostCallbackService_GetHostCatalog_FullMethodName                = "/verdor.plugin.v1.HostCallbackService/GetHostCatalog"
+	HostCallbackService_ResolveModelMetadata_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/ResolveModelMetadata"
+	HostCallbackService_ListAvailableSkills_FullMethodName           = "/verdor.plugin.v1.HostCallbackService/ListAvailableSkills"
+	HostCallbackService_ReadSkillResource_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/ReadSkillResource"
+	HostCallbackService_ListMcpCatalog_FullMethodName                = "/verdor.plugin.v1.HostCallbackService/ListMcpCatalog"
+	HostCallbackService_ListBackgroundTaskStatus_FullMethodName      = "/verdor.plugin.v1.HostCallbackService/ListBackgroundTaskStatus"
+	HostCallbackService_UpdateEventSubscription_FullMethodName       = "/verdor.plugin.v1.HostCallbackService/UpdateEventSubscription"
+	HostCallbackService_GetEventRecoveryState_FullMethodName         = "/verdor.plugin.v1.HostCallbackService/GetEventRecoveryState"
+	HostCallbackService_DeliverSessionTurn_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/DeliverSessionTurn"
+	HostCallbackService_GetDeliveryResult_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/GetDeliveryResult"
+	HostCallbackService_GetDeliveryQueue_FullMethodName              = "/verdor.plugin.v1.HostCallbackService/GetDeliveryQueue"
+	HostCallbackService_ListScopedArtifacts_FullMethodName           = "/verdor.plugin.v1.HostCallbackService/ListScopedArtifacts"
+	HostCallbackService_GetScopedArtifact_FullMethodName             = "/verdor.plugin.v1.HostCallbackService/GetScopedArtifact"
+	HostCallbackService_GetScopedArtifactVersion_FullMethodName      = "/verdor.plugin.v1.HostCallbackService/GetScopedArtifactVersion"
+	HostCallbackService_ReadArtifactBlobChunk_FullMethodName         = "/verdor.plugin.v1.HostCallbackService/ReadArtifactBlobChunk"
+	HostCallbackService_UploadPluginArtifactBlobChunk_FullMethodName = "/verdor.plugin.v1.HostCallbackService/UploadPluginArtifactBlobChunk"
+	HostCallbackService_CreatePluginArtifact_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/CreatePluginArtifact"
+	HostCallbackService_UpdatePluginArtifact_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/UpdatePluginArtifact"
+	HostCallbackService_ListScopedComments_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/ListScopedComments"
+	HostCallbackService_ReplyScopedComment_FullMethodName            = "/verdor.plugin.v1.HostCallbackService/ReplyScopedComment"
+	HostCallbackService_ResolveScopedComment_FullMethodName          = "/verdor.plugin.v1.HostCallbackService/ResolveScopedComment"
 )
 
 // HostCallbackServiceClient is the client API for HostCallbackService service.
@@ -722,6 +924,17 @@ type HostCallbackServiceClient interface {
 	DeliverSessionTurn(ctx context.Context, in *DeliverSessionTurnRequest, opts ...grpc.CallOption) (*DeliverSessionTurnResponse, error)
 	GetDeliveryResult(ctx context.Context, in *GetDeliveryResultRequest, opts ...grpc.CallOption) (*GetDeliveryResultResponse, error)
 	GetDeliveryQueue(ctx context.Context, in *GetDeliveryQueueRequest, opts ...grpc.CallOption) (*GetDeliveryQueueResponse, error)
+	// Artifact subsystem (design/0071): host.artifact@v1 strictly Unary callbacks (no EraseArtifact).
+	ListScopedArtifacts(ctx context.Context, in *ListScopedArtifactsRequest, opts ...grpc.CallOption) (*ListScopedArtifactsResponse, error)
+	GetScopedArtifact(ctx context.Context, in *GetScopedArtifactRequest, opts ...grpc.CallOption) (*GetScopedArtifactResponse, error)
+	GetScopedArtifactVersion(ctx context.Context, in *GetScopedArtifactVersionRequest, opts ...grpc.CallOption) (*GetScopedArtifactVersionResponse, error)
+	ReadArtifactBlobChunk(ctx context.Context, in *ReadArtifactBlobChunkRequest, opts ...grpc.CallOption) (*ReadArtifactBlobChunkResponse, error)
+	UploadPluginArtifactBlobChunk(ctx context.Context, in *UploadPluginArtifactBlobChunkRequest, opts ...grpc.CallOption) (*UploadPluginArtifactBlobChunkResponse, error)
+	CreatePluginArtifact(ctx context.Context, in *CreatePluginArtifactRequest, opts ...grpc.CallOption) (*CreatePluginArtifactResponse, error)
+	UpdatePluginArtifact(ctx context.Context, in *UpdatePluginArtifactRequest, opts ...grpc.CallOption) (*UpdatePluginArtifactResponse, error)
+	ListScopedComments(ctx context.Context, in *ListScopedCommentsRequest, opts ...grpc.CallOption) (*ListScopedCommentsResponse, error)
+	ReplyScopedComment(ctx context.Context, in *ReplyScopedCommentRequest, opts ...grpc.CallOption) (*ReplyScopedCommentResponse, error)
+	ResolveScopedComment(ctx context.Context, in *ResolveScopedCommentRequest, opts ...grpc.CallOption) (*ResolveScopedCommentResponse, error)
 }
 
 type hostCallbackServiceClient struct {
@@ -1122,6 +1335,106 @@ func (c *hostCallbackServiceClient) GetDeliveryQueue(ctx context.Context, in *Ge
 	return out, nil
 }
 
+func (c *hostCallbackServiceClient) ListScopedArtifacts(ctx context.Context, in *ListScopedArtifactsRequest, opts ...grpc.CallOption) (*ListScopedArtifactsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListScopedArtifactsResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListScopedArtifacts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetScopedArtifact(ctx context.Context, in *GetScopedArtifactRequest, opts ...grpc.CallOption) (*GetScopedArtifactResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetScopedArtifactResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetScopedArtifact_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) GetScopedArtifactVersion(ctx context.Context, in *GetScopedArtifactVersionRequest, opts ...grpc.CallOption) (*GetScopedArtifactVersionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetScopedArtifactVersionResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_GetScopedArtifactVersion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ReadArtifactBlobChunk(ctx context.Context, in *ReadArtifactBlobChunkRequest, opts ...grpc.CallOption) (*ReadArtifactBlobChunkResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadArtifactBlobChunkResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ReadArtifactBlobChunk_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) UploadPluginArtifactBlobChunk(ctx context.Context, in *UploadPluginArtifactBlobChunkRequest, opts ...grpc.CallOption) (*UploadPluginArtifactBlobChunkResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UploadPluginArtifactBlobChunkResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_UploadPluginArtifactBlobChunk_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) CreatePluginArtifact(ctx context.Context, in *CreatePluginArtifactRequest, opts ...grpc.CallOption) (*CreatePluginArtifactResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CreatePluginArtifactResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_CreatePluginArtifact_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) UpdatePluginArtifact(ctx context.Context, in *UpdatePluginArtifactRequest, opts ...grpc.CallOption) (*UpdatePluginArtifactResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdatePluginArtifactResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_UpdatePluginArtifact_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ListScopedComments(ctx context.Context, in *ListScopedCommentsRequest, opts ...grpc.CallOption) (*ListScopedCommentsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListScopedCommentsResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ListScopedComments_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ReplyScopedComment(ctx context.Context, in *ReplyScopedCommentRequest, opts ...grpc.CallOption) (*ReplyScopedCommentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReplyScopedCommentResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ReplyScopedComment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostCallbackServiceClient) ResolveScopedComment(ctx context.Context, in *ResolveScopedCommentRequest, opts ...grpc.CallOption) (*ResolveScopedCommentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveScopedCommentResponse)
+	err := c.cc.Invoke(ctx, HostCallbackService_ResolveScopedComment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // HostCallbackServiceServer is the server API for HostCallbackService service.
 // All implementations must embed UnimplementedHostCallbackServiceServer
 // for forward compatibility.
@@ -1178,6 +1491,17 @@ type HostCallbackServiceServer interface {
 	DeliverSessionTurn(context.Context, *DeliverSessionTurnRequest) (*DeliverSessionTurnResponse, error)
 	GetDeliveryResult(context.Context, *GetDeliveryResultRequest) (*GetDeliveryResultResponse, error)
 	GetDeliveryQueue(context.Context, *GetDeliveryQueueRequest) (*GetDeliveryQueueResponse, error)
+	// Artifact subsystem (design/0071): host.artifact@v1 strictly Unary callbacks (no EraseArtifact).
+	ListScopedArtifacts(context.Context, *ListScopedArtifactsRequest) (*ListScopedArtifactsResponse, error)
+	GetScopedArtifact(context.Context, *GetScopedArtifactRequest) (*GetScopedArtifactResponse, error)
+	GetScopedArtifactVersion(context.Context, *GetScopedArtifactVersionRequest) (*GetScopedArtifactVersionResponse, error)
+	ReadArtifactBlobChunk(context.Context, *ReadArtifactBlobChunkRequest) (*ReadArtifactBlobChunkResponse, error)
+	UploadPluginArtifactBlobChunk(context.Context, *UploadPluginArtifactBlobChunkRequest) (*UploadPluginArtifactBlobChunkResponse, error)
+	CreatePluginArtifact(context.Context, *CreatePluginArtifactRequest) (*CreatePluginArtifactResponse, error)
+	UpdatePluginArtifact(context.Context, *UpdatePluginArtifactRequest) (*UpdatePluginArtifactResponse, error)
+	ListScopedComments(context.Context, *ListScopedCommentsRequest) (*ListScopedCommentsResponse, error)
+	ReplyScopedComment(context.Context, *ReplyScopedCommentRequest) (*ReplyScopedCommentResponse, error)
+	ResolveScopedComment(context.Context, *ResolveScopedCommentRequest) (*ResolveScopedCommentResponse, error)
 	mustEmbedUnimplementedHostCallbackServiceServer()
 }
 
@@ -1304,6 +1628,36 @@ func (UnimplementedHostCallbackServiceServer) GetDeliveryResult(context.Context,
 }
 func (UnimplementedHostCallbackServiceServer) GetDeliveryQueue(context.Context, *GetDeliveryQueueRequest) (*GetDeliveryQueueResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetDeliveryQueue not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListScopedArtifacts(context.Context, *ListScopedArtifactsRequest) (*ListScopedArtifactsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListScopedArtifacts not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetScopedArtifact(context.Context, *GetScopedArtifactRequest) (*GetScopedArtifactResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetScopedArtifact not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) GetScopedArtifactVersion(context.Context, *GetScopedArtifactVersionRequest) (*GetScopedArtifactVersionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetScopedArtifactVersion not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ReadArtifactBlobChunk(context.Context, *ReadArtifactBlobChunkRequest) (*ReadArtifactBlobChunkResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadArtifactBlobChunk not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) UploadPluginArtifactBlobChunk(context.Context, *UploadPluginArtifactBlobChunkRequest) (*UploadPluginArtifactBlobChunkResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UploadPluginArtifactBlobChunk not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) CreatePluginArtifact(context.Context, *CreatePluginArtifactRequest) (*CreatePluginArtifactResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreatePluginArtifact not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) UpdatePluginArtifact(context.Context, *UpdatePluginArtifactRequest) (*UpdatePluginArtifactResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdatePluginArtifact not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ListScopedComments(context.Context, *ListScopedCommentsRequest) (*ListScopedCommentsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListScopedComments not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ReplyScopedComment(context.Context, *ReplyScopedCommentRequest) (*ReplyScopedCommentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReplyScopedComment not implemented")
+}
+func (UnimplementedHostCallbackServiceServer) ResolveScopedComment(context.Context, *ResolveScopedCommentRequest) (*ResolveScopedCommentResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveScopedComment not implemented")
 }
 func (UnimplementedHostCallbackServiceServer) mustEmbedUnimplementedHostCallbackServiceServer() {}
 func (UnimplementedHostCallbackServiceServer) testEmbeddedByValue()                             {}
@@ -2028,6 +2382,186 @@ func _HostCallbackService_GetDeliveryQueue_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostCallbackService_ListScopedArtifacts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListScopedArtifactsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListScopedArtifacts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListScopedArtifacts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListScopedArtifacts(ctx, req.(*ListScopedArtifactsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetScopedArtifact_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetScopedArtifactRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetScopedArtifact(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetScopedArtifact_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetScopedArtifact(ctx, req.(*GetScopedArtifactRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_GetScopedArtifactVersion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetScopedArtifactVersionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).GetScopedArtifactVersion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_GetScopedArtifactVersion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).GetScopedArtifactVersion(ctx, req.(*GetScopedArtifactVersionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ReadArtifactBlobChunk_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadArtifactBlobChunkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ReadArtifactBlobChunk(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ReadArtifactBlobChunk_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ReadArtifactBlobChunk(ctx, req.(*ReadArtifactBlobChunkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_UploadPluginArtifactBlobChunk_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UploadPluginArtifactBlobChunkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).UploadPluginArtifactBlobChunk(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_UploadPluginArtifactBlobChunk_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).UploadPluginArtifactBlobChunk(ctx, req.(*UploadPluginArtifactBlobChunkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_CreatePluginArtifact_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreatePluginArtifactRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).CreatePluginArtifact(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_CreatePluginArtifact_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).CreatePluginArtifact(ctx, req.(*CreatePluginArtifactRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_UpdatePluginArtifact_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdatePluginArtifactRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).UpdatePluginArtifact(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_UpdatePluginArtifact_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).UpdatePluginArtifact(ctx, req.(*UpdatePluginArtifactRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ListScopedComments_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListScopedCommentsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ListScopedComments(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ListScopedComments_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ListScopedComments(ctx, req.(*ListScopedCommentsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ReplyScopedComment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReplyScopedCommentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ReplyScopedComment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ReplyScopedComment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ReplyScopedComment(ctx, req.(*ReplyScopedCommentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostCallbackService_ResolveScopedComment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveScopedCommentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostCallbackServiceServer).ResolveScopedComment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostCallbackService_ResolveScopedComment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostCallbackServiceServer).ResolveScopedComment(ctx, req.(*ResolveScopedCommentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // HostCallbackService_ServiceDesc is the grpc.ServiceDesc for HostCallbackService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -2190,6 +2724,46 @@ var HostCallbackService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetDeliveryQueue",
 			Handler:    _HostCallbackService_GetDeliveryQueue_Handler,
+		},
+		{
+			MethodName: "ListScopedArtifacts",
+			Handler:    _HostCallbackService_ListScopedArtifacts_Handler,
+		},
+		{
+			MethodName: "GetScopedArtifact",
+			Handler:    _HostCallbackService_GetScopedArtifact_Handler,
+		},
+		{
+			MethodName: "GetScopedArtifactVersion",
+			Handler:    _HostCallbackService_GetScopedArtifactVersion_Handler,
+		},
+		{
+			MethodName: "ReadArtifactBlobChunk",
+			Handler:    _HostCallbackService_ReadArtifactBlobChunk_Handler,
+		},
+		{
+			MethodName: "UploadPluginArtifactBlobChunk",
+			Handler:    _HostCallbackService_UploadPluginArtifactBlobChunk_Handler,
+		},
+		{
+			MethodName: "CreatePluginArtifact",
+			Handler:    _HostCallbackService_CreatePluginArtifact_Handler,
+		},
+		{
+			MethodName: "UpdatePluginArtifact",
+			Handler:    _HostCallbackService_UpdatePluginArtifact_Handler,
+		},
+		{
+			MethodName: "ListScopedComments",
+			Handler:    _HostCallbackService_ListScopedComments_Handler,
+		},
+		{
+			MethodName: "ReplyScopedComment",
+			Handler:    _HostCallbackService_ReplyScopedComment_Handler,
+		},
+		{
+			MethodName: "ResolveScopedComment",
+			Handler:    _HostCallbackService_ResolveScopedComment_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -271,6 +271,46 @@ func (s *Server) SuggestCommitMessage(ctx context.Context, req *pluginv1.Suggest
 	return s.cfg.CommitMessage.SuggestCommitMessage(ctx, s.hostForContext(ctx), req)
 }
 
+// GetArtifactTypeGuidance 将自定义产物类型写作规范按需披露委派给已注册的 [ArtifactTypeProvider]。
+func (s *Server) GetArtifactTypeGuidance(ctx context.Context, req *pluginv1.GetArtifactTypeGuidanceRequest) (*pluginv1.GetArtifactTypeGuidanceResponse, error) {
+	if s.cfg.ArtifactTypes == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not provide artifact.type@v1")
+	}
+	return s.cfg.ArtifactTypes.GetArtifactTypeGuidance(ctx, s.hostForContext(ctx), req)
+}
+
+// ValidateArtifact 将自定义产物校验委派给已注册的 [ArtifactTypeProvider]。
+func (s *Server) ValidateArtifact(ctx context.Context, req *pluginv1.ValidateArtifactRequest) (*pluginv1.ValidateArtifactResponse, error) {
+	if s.cfg.ArtifactTypes == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not provide artifact.type@v1")
+	}
+	return s.cfg.ArtifactTypes.ValidateArtifact(ctx, s.hostForContext(ctx), req)
+}
+
+// DiffArtifact 将自定义产物真实内容 Diff 委派给已注册的 [ArtifactTypeProvider]。
+func (s *Server) DiffArtifact(ctx context.Context, req *pluginv1.DiffArtifactRequest) (*pluginv1.DiffArtifactResponse, error) {
+	if s.cfg.ArtifactTypes == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not provide artifact.type@v1")
+	}
+	return s.cfg.ArtifactTypes.DiffArtifact(ctx, s.hostForContext(ctx), req)
+}
+
+// MigrateArtifact 将自定义产物逐级格式迁移委派给已注册的 [ArtifactTypeProvider]。
+func (s *Server) MigrateArtifact(ctx context.Context, req *pluginv1.MigrateArtifactRequest) (*pluginv1.MigrateArtifactResponse, error) {
+	if s.cfg.ArtifactTypes == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not provide artifact.type@v1")
+	}
+	return s.cfg.ArtifactTypes.MigrateArtifact(ctx, s.hostForContext(ctx), req)
+}
+
+// ExportArtifact 将自定义产物导出转换委派给已注册的 [ArtifactTypeProvider]。
+func (s *Server) ExportArtifact(ctx context.Context, req *pluginv1.ExportArtifactRequest) (*pluginv1.ExportArtifactResponse, error) {
+	if s.cfg.ArtifactTypes == nil {
+		return nil, status.Error(codes.Unimplemented, "plugin does not provide artifact.type@v1")
+	}
+	return s.cfg.ArtifactTypes.ExportArtifact(ctx, s.hostForContext(ctx), req)
+}
+
 // ==============================
 // 私有能力推导辅助函数
 // ==============================
@@ -303,6 +343,9 @@ func collectProvidedAbilities(cfg ServeConfig) []string {
 	}
 	if cfg.CommitMessage != nil {
 		provided = append(provided, AbilityGitCommitMessage)
+	}
+	if cfg.ArtifactTypes != nil {
+		provided = append(provided, AbilityArtifactType)
 	}
 	return provided
 }

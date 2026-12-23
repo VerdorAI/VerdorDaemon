@@ -151,6 +151,8 @@ type DaemonCorePool struct {
 	computerBackend         contracts.ComputerBackend            // 在线本机 Computer Use 控制仲裁后端（受 mu 保护，仅本机 UDS 可达）
 	automationObserver      contracts.AutomationSessionTurnObserver // 可选自动化运行回合终态观测器（受 mu 保护）
 	automationRepo          contracts.AutomationRepository          // 可选自动化仓储（受 mu 保护，用于识别自动化起源会话）
+	artifactTools           contracts.MCPToolRouter                 // 产物与统一评论 13 工具路由器，供内生 Bamboo 注入（受 mu 保护）
+	artifactTurnLockObs     contracts.ArtifactTurnLockObserver      // 产物 Turn 级局部占用锁释放观测器（受 mu 保护）
 	background              *background.BackgroundManager        // 后台 PTY 进程管理器
 	bgSink                  contracts.SessionBackgroundSink      // 后台异步任务与只读日志观测接收器（受 mu 保护）
 	noticeBus               *NoticeBus                           // 守护进程全局通知总线
@@ -204,6 +206,7 @@ type DaemonCorePool struct {
 type openingSessionContext struct {
 	projectID       string
 	workspaceRoot   string
+	effectiveCWD    string
 	projectionDir   string
 	parentSessionID string
 	subSessionDepth uint32
@@ -580,6 +583,148 @@ func (p *DaemonCorePool) standbyBrowserSession(ctx context.Context, sessionID, r
 	if bb := p.BrowserBackend(); bb != nil {
 		bb.StandbySession(ctx, sessionID, reason)
 	}
+}
+
+// 编译期接口契约断言：确保 DaemonCorePool 完整实现 contracts.SessionContextResolver。
+var _ contracts.SessionContextResolver = (*DaemonCorePool)(nil)
+
+// SetArtifactTools 注入产物与统一评论 13 工具路由器，供所有新开/恢复/续接会话传入 OpenSessionOptions（内生 Bamboo 直连）。
+func (p *DaemonCorePool) SetArtifactTools(router contracts.MCPToolRouter) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.artifactTools = router
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) artifactToolRouter() contracts.MCPToolRouter {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.artifactTools
+}
+
+// SetArtifactTurnLockObserver 注入产物 Turn 级局部占用锁释放观测器，供 SessionActor 全部 7 处回合终结路径回调释放。
+func (p *DaemonCorePool) SetArtifactTurnLockObserver(obs contracts.ArtifactTurnLockObserver) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.artifactTurnLockObs = obs
+	p.mu.Unlock()
+}
+
+func (p *DaemonCorePool) releaseArtifactTurnLocks(sessionID, turnID, reason string) {
+	if p == nil {
+		return
+	}
+	p.mu.RLock()
+	obs := p.artifactTurnLockObs
+	p.mu.RUnlock()
+	if obs != nil {
+		obs.ReleaseTurnLocks(sessionID, turnID, reason)
+	}
+}
+
+// ResolveArtifactSessionContext 实现 [contracts.SessionContextResolver]，按已鉴权 sessionID
+// 实时解析权威 (projectID, workspaceRoot, activeTurnID, authorizedMounts) 供产物工具与工作区导入使用。
+func (p *DaemonCorePool) ResolveArtifactSessionContext(ctx context.Context, sessionID string) (*contracts.ArtifactSessionContext, error) {
+	if p == nil {
+		return nil, contracts.ErrPreconditionFailed
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return nil, fmt.Errorf("%w: session_id is required", contracts.ErrInvalidArgument)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	p.mu.RLock()
+	actor := p.actors[sid]
+	opening, isOpening := p.openingSessions[sid]
+	p.mu.RUnlock()
+
+	var (
+		projectID     string
+		workspaceRoot string
+		activeTurnID  string
+	)
+	switch {
+	case actor != nil:
+		projectID = actor.ProjectID()
+		workspaceRoot = actor.WorkspaceRoot()
+		if projectID == "" {
+			if eff := strings.TrimSpace(actor.EffectiveCWD()); eff != "" {
+				workspaceRoot = eff
+			}
+		}
+		activeTurnID = actor.ActiveTurnID()
+	case isOpening:
+		projectID = opening.projectID
+		workspaceRoot = opening.workspaceRoot
+		if projectID == "" {
+			if eff := strings.TrimSpace(opening.effectiveCWD); eff != "" {
+				workspaceRoot = eff
+			}
+		}
+	case p.store != nil:
+		rec, err := p.store.GetSession(ctx, sid)
+		if err != nil {
+			return nil, err
+		}
+		if rec == nil {
+			return nil, contracts.ErrNotFound
+		}
+		projectID = rec.ProjectID
+		workspaceRoot = rec.WorkspaceRoot
+		if projectID == "" {
+			if eff := strings.TrimSpace(rec.EffectiveCWD); eff != "" {
+				workspaceRoot = eff
+			}
+		}
+		activeTurnID = rec.ActiveTurnID
+	default:
+		return nil, contracts.ErrNotFound
+	}
+
+	var mounts []contracts.ArtifactMountInfo
+	if projectID != "" {
+		if pm := p.projectManager(); pm != nil {
+			if details, err := pm.GetProject(ctx, projectID); err == nil && details != nil {
+				mounts = make([]contracts.ArtifactMountInfo, 0, len(details.Mounts))
+				for _, m := range details.Mounts {
+					if m == nil || m.Status == contracts.MountStatusDetached || m.Status == contracts.MountStatusMissing {
+						continue
+					}
+					targetPath := strings.TrimSpace(m.ActiveTargetPath)
+					if targetPath == "" {
+						targetPath = strings.TrimSpace(m.OriginRootPath)
+					}
+					if targetPath == "" {
+						continue
+					}
+					mounts = append(mounts, contracts.ArtifactMountInfo{
+						MountID:          m.MountID,
+						RepoID:           m.RepoID,
+						MountAlias:       m.MountAlias,
+						ActiveTargetPath: targetPath,
+					})
+				}
+			}
+		}
+	}
+
+	return &contracts.ArtifactSessionContext{
+		SessionID:        sid,
+		ProjectID:        projectID,
+		WorkspaceRoot:    workspaceRoot,
+		ActiveTurnID:     activeTurnID,
+		AuthorizedMounts: mounts,
+	}, nil
 }
 
 // SetProjectManager 动态挂载或替换虚拟项目管理器，并自动向其注册活跃写锁检查回调。
@@ -1449,6 +1594,7 @@ func (p *DaemonCorePool) restoreDormantActorSingleflight(ctx context.Context, se
 		OnFirstUserPrompt:             p.scheduleAutoSessionTitle,
 		OnComputerTurnEnded:           p.revokeComputerTurn,
 		OnBrowserTurnEnded:            p.standbyBrowserSession,
+		OnArtifactTurnEnded:           p.releaseArtifactTurnLocks,
 		OnIssueAutonomousComputerTurn: p.issueAutonomousComputerTurn,
 		RollbackFactory:               p.rollbackFactory,
 		WorkspaceCheckpointer:         p.workspaceCheckpointer,
@@ -1620,6 +1766,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		p.openingSessions[rec.SessionID] = openingSessionContext{
 			projectID:       rec.ProjectID,
 			workspaceRoot:   rec.WorkspaceRoot,
+			effectiveCWD:    rec.EffectiveCWD,
 			projectionDir:   projectionDir,
 			parentSessionID: rec.ParentSessionID,
 			subSessionDepth: rec.SubSessionDepth,
@@ -1702,6 +1849,7 @@ func (p *DaemonCorePool) reopenSessionHarnessWithLRU(
 		NativeExternalPlugins:  nativePlugins,
 		IsolationMode:          isolationMode,
 		MCPBridge:              mcpSpec,
+		ArtifactTools:          p.artifactToolRouter(),
 	})
 	if err != nil {
 		p.revokeMCPBridgeTokenIfMatch(rec.SessionID, mcpSpec)

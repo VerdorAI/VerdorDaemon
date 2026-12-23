@@ -266,6 +266,9 @@ func (b *Broker) dispatchPluginEvent(ctx context.Context, auth *PluginSessionAut
 		}
 		return client.OnEvent(withOutgoingPluginLocale(ctx, i18n.LocaleFromContext(ctx)), req)
 	case "wasm":
+		if err := b.wasmRT.Precompile(context.Background(), dp.entrypoint); err != nil {
+			return nil, err
+		}
 		var resp pluginv1.OnEventResponse
 		if err := b.wasmRT.Invoke(ctx, auth, dp.entrypoint, wasmFnOnEvent, req, &resp); err != nil {
 			return nil, err

@@ -50,6 +50,7 @@ message NoticeFrame {
     ComputerControlStateNotice computer_control_state = 32;
     SessionRightSideChangedNotice session_right_side_changed = 33;
     AutomationChangedNotice automation_changed = 34;
+    ArtifactChangedNotice artifact_changed = 35;
   }
 }
 
@@ -275,4 +276,16 @@ message AutomationChangedNotice {
   string state = 5;
   string schedule_title = 6;
   string session_id = 7;
+}
+
+// ArtifactChangedNotice broadcasts lightweight artifact metadata/seen watermark changes without blob bytes.
+message ArtifactChangedNotice {
+  string artifact_id = 1;
+  string project_id = 2;
+  string session_id = 3;
+  string action = 4; // "created" | "updated" | "restored" | "renamed" | "deleted" | "undeleted" | "erased" | "seen" | "comment_changed"
+  string type_name = 5;
+  string title = 6;
+  uint64 head_version = 7;
+  uint64 seen_version = 8;
 }

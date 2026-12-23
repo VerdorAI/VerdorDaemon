@@ -49,10 +49,11 @@ type SessionPromptSink interface {
 // InvocationScope 绑定插件单次宿主回调所处的业务作用域与授权修订号（design/0014 §7.1.1）。
 // 所有会话、工作区、Git 与项目回调均以此为唯一真源校验资源归属，杜绝插件伪造跨作用域 ID。
 type InvocationScope struct {
-	ProjectID       string   // 当前授权虚拟项目 ID（空表示全局无项目绑定）
-	BoundSessionID  string   // 当前调用绑定的会话 ID（空表示未绑定单会话）
-	AllowedMountIDs []string // 当前允许访问的 Mount ID 白名单
-	GrantRevision   uint64   // 签发该上下文时的授权修订号，用于瞬时撤权校验
+	ProjectID        string   // 当前授权虚拟项目 ID（空表示全局无项目绑定）
+	BoundSessionID   string   // 当前调用绑定的会话 ID（空表示未绑定单会话）
+	AllowedMountIDs  []string // 当前允许访问的 Mount ID 白名单
+	TargetArtifactID string   // 当前单产物视图或回调绑定的目标产物 ID（供只读产物回调放行）
+	GrantRevision    uint64   // 签发该上下文时的授权修订号，用于瞬时撤权校验
 }
 
 // PluginSessionAuth 描述绑定至单个运行中插件令牌或 WASM 调用上下文的权限与作用域上下文。
@@ -80,6 +81,9 @@ func (a *PluginSessionAuth) WithInvocationScope(scope InvocationScope) *PluginSe
 	}
 	if len(scope.AllowedMountIDs) > 0 {
 		cp.Scope.AllowedMountIDs = append([]string(nil), scope.AllowedMountIDs...)
+	}
+	if scope.TargetArtifactID != "" {
+		cp.Scope.TargetArtifactID = strings.TrimSpace(scope.TargetArtifactID)
 	}
 	if scope.GrantRevision > 0 {
 		cp.Scope.GrantRevision = scope.GrantRevision
@@ -127,9 +131,13 @@ type HostCallbackHub struct {
 	quotaCooldowns  map[string]time.Time                         // 按 (pluginID, providerID) 记录最近一次配额刷新时间
 	deliveryMu      sync.Mutex                                   // 保护插件自有投递记录映射
 	ownDeliveries   map[string]*ownedPluginDelivery              // 按 (pluginID, sessionID, idempotencyKey) 记录本插件投递
-	proposalMu      sync.Mutex                                   // 保护两阶段工作区写回建议表
-	editProposals   map[string]*workspaceEditProposal            // 按 proposal_id 索引的待审批/已审批写回建议
-	logMu           sync.Mutex                                   // 保护结构化插件诊断日志环缓存
+	proposalMu           sync.Mutex                            // 保护两阶段工作区写回建议表
+	editProposals        map[string]*workspaceEditProposal     // 按 proposal_id 索引的待审批/已审批写回建议
+	artifactUploadMu     sync.Mutex                            // 保护插件产物分片上传归属与已上传 Blob 凭据表
+	artifactUploadOwners map[string]artifactUploadOwnerRecord  // 按 upload_id 绑定发起插件 ID 与活跃时间，防止劫持与泄漏
+	pluginUploadedBlobs  map[string]map[string]time.Time       // 按 pluginID -> sha256 -> expireAt 登记该插件真实上传完成的 CAS Blob
+	nowFn                func() time.Time                      // 可选时间函数（默认 time.Now，供单测验证 TTL 清理）
+	logMu                sync.Mutex                            // 保护结构化插件诊断日志环缓存
 	logs            []PluginLogEntry                             // 最近插件日志条目缓存（供 L3 诊断视图读取）
 	logSink         func(PluginLogEntry)                         // 可选日志接收回调
 
@@ -222,6 +230,11 @@ func (h *HostCallbackHub) Close() error {
 	h.tokens = make(map[string]*PluginSessionAuth)
 	h.mu.Unlock()
 
+	h.artifactUploadMu.Lock()
+	h.artifactUploadOwners = nil
+	h.pluginUploadedBlobs = nil
+	h.artifactUploadMu.Unlock()
+
 	if srv != nil {
 		srv.Stop()
 	}
@@ -279,6 +292,33 @@ func (h *HostCallbackHub) RevokeToken(token string) {
 	h.mu.Lock()
 	delete(h.tokens, token)
 	h.mu.Unlock()
+}
+
+// UpdateTokenScope 以无竞态克隆方式更新活跃回调令牌的 InvocationScope，
+// 确保复用的热 gRPC 插件子进程每次回调均严格绑定当前调用作用域。
+func (h *HostCallbackHub) UpdateTokenScope(token string, scope InvocationScope) {
+	if token == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	existing := h.tokens[token]
+	if existing == nil {
+		return
+	}
+	cp := *existing
+	cp.GrantedPermissions = append([]string(nil), existing.GrantedPermissions...)
+	cp.Scope = InvocationScope{
+		ProjectID:        strings.TrimSpace(scope.ProjectID),
+		BoundSessionID:   strings.TrimSpace(scope.BoundSessionID),
+		AllowedMountIDs:  append([]string(nil), scope.AllowedMountIDs...),
+		TargetArtifactID: strings.TrimSpace(scope.TargetArtifactID),
+		GrantRevision:    existing.Scope.GrantRevision,
+	}
+	if scope.GrantRevision > cp.Scope.GrantRevision {
+		cp.Scope.GrantRevision = scope.GrantRevision
+	}
+	h.tokens[token] = &cp
 }
 
 // IssueToken 为 auth 签发 256 位随机十六进制回调令牌，用于校验来自 gRPC 子进程的入站请求。

@@ -12,7 +12,7 @@ import (
 // 进程内零网络宿主回调直通适配器
 // ==============================
 
-// 编译期守卫：严禁匿名嵌入 HostCallbackServiceClient，强制确保 35 个开放 RPC 零漏接。
+// 编译期守卫：严禁匿名嵌入 HostCallbackServiceClient，强制确保 49 个开放 RPC 零漏接。
 var _ pluginv1.HostCallbackServiceClient = (*inProcessHostCallbackClient)(nil)
 
 // inProcessHostCallbackClient 将进程内官方内置插件的 HostCallbackService 请求
@@ -187,4 +187,44 @@ func (c *inProcessHostCallbackClient) GetDeliveryResult(ctx context.Context, in 
 
 func (c *inProcessHostCallbackClient) GetDeliveryQueue(ctx context.Context, in *pluginv1.GetDeliveryQueueRequest, _ ...grpc.CallOption) (*pluginv1.GetDeliveryQueueResponse, error) {
 	return c.hub.GetDeliveryQueueForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) ListScopedArtifacts(ctx context.Context, in *pluginv1.ListScopedArtifactsRequest, _ ...grpc.CallOption) (*pluginv1.ListScopedArtifactsResponse, error) {
+	return c.hub.ListScopedArtifactsForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) GetScopedArtifact(ctx context.Context, in *pluginv1.GetScopedArtifactRequest, _ ...grpc.CallOption) (*pluginv1.GetScopedArtifactResponse, error) {
+	return c.hub.GetScopedArtifactForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) GetScopedArtifactVersion(ctx context.Context, in *pluginv1.GetScopedArtifactVersionRequest, _ ...grpc.CallOption) (*pluginv1.GetScopedArtifactVersionResponse, error) {
+	return c.hub.GetScopedArtifactVersionForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) ReadArtifactBlobChunk(ctx context.Context, in *pluginv1.ReadArtifactBlobChunkRequest, _ ...grpc.CallOption) (*pluginv1.ReadArtifactBlobChunkResponse, error) {
+	return c.hub.ReadArtifactBlobChunkForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) UploadPluginArtifactBlobChunk(ctx context.Context, in *pluginv1.UploadPluginArtifactBlobChunkRequest, _ ...grpc.CallOption) (*pluginv1.UploadPluginArtifactBlobChunkResponse, error) {
+	return c.hub.UploadPluginArtifactBlobChunkForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) CreatePluginArtifact(ctx context.Context, in *pluginv1.CreatePluginArtifactRequest, _ ...grpc.CallOption) (*pluginv1.CreatePluginArtifactResponse, error) {
+	return c.hub.CreatePluginArtifactForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) UpdatePluginArtifact(ctx context.Context, in *pluginv1.UpdatePluginArtifactRequest, _ ...grpc.CallOption) (*pluginv1.UpdatePluginArtifactResponse, error) {
+	return c.hub.UpdatePluginArtifactForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) ListScopedComments(ctx context.Context, in *pluginv1.ListScopedCommentsRequest, _ ...grpc.CallOption) (*pluginv1.ListScopedCommentsResponse, error) {
+	return c.hub.ListScopedCommentsForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) ReplyScopedComment(ctx context.Context, in *pluginv1.ReplyScopedCommentRequest, _ ...grpc.CallOption) (*pluginv1.ReplyScopedCommentResponse, error) {
+	return c.hub.ReplyScopedCommentForAuth(ctx, c.auth, in)
+}
+
+func (c *inProcessHostCallbackClient) ResolveScopedComment(ctx context.Context, in *pluginv1.ResolveScopedCommentRequest, _ ...grpc.CallOption) (*pluginv1.ResolveScopedCommentResponse, error) {
+	return c.hub.ResolveScopedCommentForAuth(ctx, c.auth, in)
 }

@@ -1160,6 +1160,120 @@ CREATE INDEX IF NOT EXISTS idx_schedules_created_by_session
 			return nil
 		},
 	},
+	{
+		// v32 预留给 design/0075（plan/0082），产物子系统与统一评论线程顺排占用 v33（spec/0006 §4 · design/0071 §3.1）。
+		version: 33,
+		name:    "artifacts_and_unified_comments",
+		sql: `
+-- artifacts 主表不建立指向 sessions 的 ON DELETE CASCADE 外键，确保删除会话绝不级联删除跨会话产物本体。
+CREATE TABLE IF NOT EXISTS artifacts (
+	artifact_id          TEXT PRIMARY KEY,
+	project_id           TEXT NOT NULL DEFAULT '',
+	creator_session_id   TEXT NOT NULL DEFAULT '',
+	latest_session_id    TEXT NOT NULL DEFAULT '',
+	title                TEXT NOT NULL,
+	type_name            TEXT NOT NULL,
+	provider_plugin_id   TEXT NOT NULL DEFAULT '',
+	head_version         INTEGER NOT NULL DEFAULT 0,
+	seen_version         INTEGER NOT NULL DEFAULT 0,
+	linked_mount_id      TEXT NOT NULL DEFAULT '',
+	linked_relative_path TEXT NOT NULL DEFAULT '',
+	created_unix_ms      INTEGER NOT NULL,
+	updated_unix_ms      INTEGER NOT NULL,
+	deleted_unix_ms      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_project_updated
+	ON artifacts(project_id, deleted_unix_ms, updated_unix_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_session_updated
+	ON artifacts(latest_session_id, deleted_unix_ms, updated_unix_ms DESC);
+
+CREATE TABLE IF NOT EXISTS artifact_session_links (
+	session_id      TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+	artifact_id     TEXT NOT NULL REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
+	touched_unix_ms INTEGER NOT NULL,
+	PRIMARY KEY (session_id, artifact_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifact_session_links_session
+	ON artifact_session_links(session_id, touched_unix_ms DESC);
+
+CREATE TABLE IF NOT EXISTS artifact_versions (
+	artifact_id       TEXT NOT NULL REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
+	version           INTEGER NOT NULL,
+	type_name         TEXT NOT NULL,
+	format_version    INTEGER NOT NULL,
+	author_session_id TEXT NOT NULL DEFAULT '',
+	note              TEXT NOT NULL DEFAULT '',
+	file_count        INTEGER NOT NULL,
+	total_bytes       INTEGER NOT NULL,
+	created_unix_ms   INTEGER NOT NULL,
+	PRIMARY KEY (artifact_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS artifact_version_files (
+	artifact_id TEXT NOT NULL,
+	version     INTEGER NOT NULL,
+	path        TEXT NOT NULL,
+	blob_sha256 TEXT NOT NULL,
+	size_bytes  INTEGER NOT NULL,
+	mime_type   TEXT NOT NULL,
+	PRIMARY KEY (artifact_id, version, path),
+	FOREIGN KEY (artifact_id, version) REFERENCES artifact_versions(artifact_id, version) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifact_version_files_blob
+	ON artifact_version_files(blob_sha256);
+
+CREATE TABLE IF NOT EXISTS artifact_blobs (
+	sha256                TEXT PRIMARY KEY,
+	size_bytes            INTEGER NOT NULL,
+	created_unix_ms       INTEGER NOT NULL,
+	last_verified_unix_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS comment_threads (
+	thread_id          TEXT PRIMARY KEY,
+	target_kind        INTEGER NOT NULL,
+	target_id          TEXT NOT NULL,
+	creator_session_id TEXT NOT NULL DEFAULT '',
+	anchor_json        TEXT NOT NULL DEFAULT '{}',
+	status             INTEGER NOT NULL DEFAULT 1,
+	sent_session_id    TEXT NOT NULL DEFAULT '',
+	sent_unix_ms       INTEGER NOT NULL DEFAULT 0,
+	created_unix_ms    INTEGER NOT NULL,
+	updated_unix_ms    INTEGER NOT NULL,
+	resolved_unix_ms   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_comment_threads_target
+	ON comment_threads(target_kind, target_id, status, created_unix_ms ASC);
+
+CREATE INDEX IF NOT EXISTS idx_comment_threads_unsent
+	ON comment_threads(creator_session_id, sent_unix_ms, status);
+
+CREATE TABLE IF NOT EXISTS comment_entries (
+	comment_id        TEXT PRIMARY KEY,
+	thread_id         TEXT NOT NULL REFERENCES comment_threads(thread_id) ON DELETE CASCADE,
+	seq               INTEGER NOT NULL,
+	author_kind       INTEGER NOT NULL,
+	author_session_id TEXT NOT NULL DEFAULT '',
+	body              TEXT NOT NULL,
+	sent_unix_ms      INTEGER NOT NULL DEFAULT 0,
+	created_unix_ms   INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_comment_entries_thread_seq
+	ON comment_entries(thread_id, seq ASC);
+
+CREATE TRIGGER IF NOT EXISTS trg_artifacts_delete_comments
+AFTER DELETE ON artifacts
+BEGIN
+	DELETE FROM comment_threads WHERE target_kind = 1 AND target_id = OLD.artifact_id;
+END;
+`,
+	},
 }
 
 // ==============================

@@ -615,6 +615,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		if a.drainingTurnID != "" && ev.TurnID != "" && ev.TurnID == a.drainingTurnID {
 			a.endComputerTurn(ctx, turnID, "turn_drained")
 			a.standbyBrowserTurn(ctx, "turn_drained")
+			a.releaseArtifactTurnLocks(turnID, "turn_drained")
 			a.drainingTurnID = ""
 			if a.session.ActiveTurnID == "" {
 				a.maybeResumeDeferredSendNow(ctx)
@@ -732,6 +733,7 @@ func (a *SessionActor) handleHarnessEvent(ev contracts.CanonicalEvent) {
 		a.session.UpdatedUnixMs = nowMs
 		a.endComputerTurn(ctx, turnID, "turn_settled_"+finalStatus.String())
 		a.standbyBrowserTurn(ctx, "turn_settled_"+finalStatus.String())
+		a.releaseArtifactTurnLocks(turnID, "turn_settled_"+finalStatus.String())
 		a.turnUsageEmitted = false
 		a.activeToolCalls = make(map[string]struct{})
 		a.toolStartUnixMs = make(map[string]int64)

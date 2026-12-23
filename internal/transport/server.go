@@ -44,6 +44,7 @@ type Services struct {
 	Usage      corev1.UsageServiceServer      // 已登录智能体实时订阅配额与本地用量台账服务
 	Browser    corev1.BrowserServiceServer    // Browser Use 在线桌面端双向控制桥与状态查询服务（design/0061）
 	Automation corev1.AutomationServiceServer // 持久化自动化计划管理、预览与立即触发服务（design/0065）
+	Artifact   corev1.ArtifactServiceServer   // 产物子系统 CAS、版本、跨机分块同步与统一评论服务（design/0071）
 }
 
 // UDSPluginConfig 描述绑定到原子 UDS 监听器的 bamboo-base xGrpc Worker 插件配置。
@@ -108,6 +109,9 @@ func RegisterAllServices(s *grpc.Server, svcs Services) {
 	}
 	if svcs.Automation != nil {
 		corev1.RegisterAutomationServiceServer(s, svcs.Automation)
+	}
+	if svcs.Artifact != nil {
+		corev1.RegisterArtifactServiceServer(s, svcs.Artifact)
 	}
 }
 

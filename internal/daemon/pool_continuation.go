@@ -1743,6 +1743,7 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 		p.openingSessions[srcRec.SessionID] = openingSessionContext{
 			projectID:       srcRec.ProjectID,
 			workspaceRoot:   srcRec.WorkspaceRoot,
+			effectiveCWD:    srcRec.EffectiveCWD,
 			projectionDir:   projectionDir,
 			parentSessionID: srcRec.ParentSessionID,
 			subSessionDepth: srcRec.SubSessionDepth,
@@ -1801,6 +1802,7 @@ func (p *DaemonCorePool) openContinuationCandidateHarness(
 		NativeExternalPlugins:  p.resolveNativeExternalPlugins(ctx),
 		IsolationMode:          isolationMode,
 		MCPBridge:              mcpSpec,
+		ArtifactTools:          p.artifactToolRouter(),
 	})
 	if err != nil {
 		p.revokeMCPBridgeTokenIfMatch(srcRec.SessionID, mcpSpec)

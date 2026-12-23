@@ -69,6 +69,9 @@ func (b *Broker) ListPluginSlashCommands(ctx context.Context, req *corev1.ListPl
 		if b.requireExecutable(dp) != nil || !dp.manifest.HasProvidedAbility(pluginsdk.AbilityCommandSlash) {
 			continue
 		}
+		if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+			continue
+		}
 		callCtx, cancel := context.WithTimeout(ctx, slashListTimeout)
 		auth := b.resolveAuthWithHint(callCtx, dp, wsRoot, projectID, sessionID)
 		pResp, err := b.dispatchListSlashCommands(callCtx, dp, auth, &pluginv1.ListSlashCommandsRequest{
@@ -129,6 +132,10 @@ func (b *Broker) InvokePluginSlashCommand(ctx context.Context, req *corev1.Invok
 		))
 	}
 
+	if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+		return nil, status.Errorf(codes.Internal, "plugin %q precompile wasm failed: %v", dp.manifest.ID, err)
+	}
+
 	callCtx, cancel := context.WithTimeout(ctx, slashInvokeTimeout)
 	defer cancel()
 	auth := b.resolveAuthWithHint(callCtx, dp, req.GetWorkspaceRoot(), req.GetProjectId(), req.GetSessionId())
@@ -180,6 +187,9 @@ func (b *Broker) CompletePluginMention(ctx context.Context, req *corev1.Complete
 		if b.requireExecutable(dp) != nil || !dp.manifest.HasProvidedAbility(pluginsdk.AbilityContextMention) {
 			continue
 		}
+		if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+			continue
+		}
 		callCtx, cancel := context.WithTimeout(ctx, mentionCompleteTimeout)
 		auth := b.resolveAuthWithHint(callCtx, dp, wsRoot, projectID, sessionID)
 		pResp, err := b.dispatchCompleteMention(callCtx, dp, auth, &pluginv1.CompletePluginMentionRequest{
@@ -228,6 +238,10 @@ func (b *Broker) ResolvePluginMention(ctx context.Context, req *corev1.ResolvePl
 	}
 	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityContextMention) {
 		return nil, status.Errorf(codes.Unimplemented, "plugin %q does not provide context.mention@v1", dp.manifest.ID)
+	}
+
+	if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+		return nil, status.Errorf(codes.Internal, "plugin %q precompile wasm failed: %v", dp.manifest.ID, err)
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, mentionResolveTimeout)
@@ -286,6 +300,10 @@ func (b *Broker) SuggestPluginCommitMessage(ctx context.Context, req *corev1.Sug
 		if target == nil {
 			return nil, status.Error(codes.NotFound, "no enabled git.commit_message@v1 plugin available")
 		}
+	}
+
+	if err := b.precompileWasmPlugin(ctx, target); err != nil {
+		return nil, status.Errorf(codes.Internal, "plugin %q precompile wasm failed: %v", target.manifest.ID, err)
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, commitSuggestTimeout)

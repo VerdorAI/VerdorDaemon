@@ -110,10 +110,21 @@ const (
 	ReasonConfigDaemonLocked                ErrorReason = "CONFIG_DAEMON_LOCKED"
 
 	// Task / Background 域（design/0081 只读安全硬门禁与历史清理）。
-	ReasonTaskReadOnlyNotInteractive ErrorReason = "TASK_READ_ONLY_NOT_INTERACTIVE"
-	ReasonTaskViewportNotResizable   ErrorReason = "TASK_VIEWPORT_NOT_RESIZABLE"
-	ReasonTaskNotDirectlyStoppable   ErrorReason = "TASK_NOT_DIRECTLY_STOPPABLE"
+	ReasonTaskReadOnlyNotInteractive  ErrorReason = "TASK_READ_ONLY_NOT_INTERACTIVE"
+	ReasonTaskViewportNotResizable    ErrorReason = "TASK_VIEWPORT_NOT_RESIZABLE"
+	ReasonTaskNotDirectlyStoppable    ErrorReason = "TASK_NOT_DIRECTLY_STOPPABLE"
 	ReasonTaskStillActiveCannotDelete ErrorReason = "TASK_STILL_ACTIVE_CANNOT_DELETE"
+
+	// Artifact & Comment 域（design/0071 产物子系统与统一评论线程）。
+	ReasonArtifactNotFound             ErrorReason = "ARTIFACT_NOT_FOUND"
+	ReasonArtifactVersionConflict      ErrorReason = "ARTIFACT_VERSION_CONFLICT"
+	ReasonArtifactHeldByTurn           ErrorReason = "ARTIFACT_HELD_BY_TURN"
+	ReasonArtifactInvalidPath          ErrorReason = "ARTIFACT_INVALID_PATH"
+	ReasonArtifactSizeLimitExceeded    ErrorReason = "ARTIFACT_SIZE_LIMIT_EXCEEDED"
+	ReasonArtifactBlobChecksumMismatch ErrorReason = "ARTIFACT_BLOB_CHECKSUM_MISMATCH"
+	ReasonArtifactTypeUnavailable      ErrorReason = "ARTIFACT_TYPE_UNAVAILABLE"
+	ReasonCommentThreadNotFound        ErrorReason = "COMMENT_THREAD_NOT_FOUND"
+	ReasonCommentLimitExceeded         ErrorReason = "COMMENT_LIMIT_EXCEEDED"
 )
 
 // AllErrorReasons 返回本仓统一登记的全部结构化错误原因码副本，供 CI 与 i18n 词典对称性测试对账。
@@ -215,4 +226,13 @@ var allRegisteredErrorReasons = []ErrorReason{
 	ReasonTaskViewportNotResizable,
 	ReasonTaskNotDirectlyStoppable,
 	ReasonTaskStillActiveCannotDelete,
+	ReasonArtifactNotFound,
+	ReasonArtifactVersionConflict,
+	ReasonArtifactHeldByTurn,
+	ReasonArtifactInvalidPath,
+	ReasonArtifactSizeLimitExceeded,
+	ReasonArtifactBlobChecksumMismatch,
+	ReasonArtifactTypeUnavailable,
+	ReasonCommentThreadNotFound,
+	ReasonCommentLimitExceeded,
 }

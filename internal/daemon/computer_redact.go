@@ -79,6 +79,13 @@ func (a *SessionActor) standbyBrowserTurn(ctx context.Context, reason string) {
 	a.onBrowserTurnEnded(endCtx, a.sessionID, reason)
 }
 
+func (a *SessionActor) releaseArtifactTurnLocks(turnID, reason string) {
+	if a == nil || a.onArtifactTurnEnded == nil {
+		return
+	}
+	a.onArtifactTurnEnded(a.sessionID, turnID, reason)
+}
+
 // ==============================
 // Computer Use 持久化与历史广播强制脱敏助手（C5 红线）
 // ==============================

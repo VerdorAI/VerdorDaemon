@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
@@ -262,6 +263,9 @@ func (b *Broker) ExecuteAITool(ctx context.Context, workspaceRoot, sessionID, qu
 	if !dp.manifest.HasProvidedAbility(pluginsdk.AbilityAITools) {
 		return "", fmt.Errorf("plugin %q does not provide ai.tools@v1", pluginID)
 	}
+	if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+		return "", err
+	}
 
 	callCtx, cancel := context.WithTimeout(ctx, toolCallTimeout)
 	defer cancel()
@@ -355,6 +359,16 @@ func readPluginMarketID(pluginDir string) string {
 	return sourceID + "/" + listingID
 }
 
+func (b *Broker) precompileWasmPlugin(ctx context.Context, dp *discoveredPlugin) error {
+	if b == nil || b.wasmRT == nil || dp == nil || dp.builtinServer != nil || dp.manifest == nil {
+		return nil
+	}
+	if dp.manifest.Runtime.Kind != "wasm" || strings.TrimSpace(dp.entrypoint) == "" {
+		return nil
+	}
+	return b.wasmRT.Precompile(ctx, dp.entrypoint)
+}
+
 func (b *Broker) resolveAuthForCall(ctx context.Context, dp *discoveredPlugin, workspaceRoot, sessionID string) *PluginSessionAuth {
 	auth := dp.sessionAuth()
 	if strings.TrimSpace(sessionID) != "" {
@@ -415,11 +429,95 @@ func (b *Broker) dispatchCallTool(ctx context.Context, dp *discoveredPlugin, req
 	}
 }
 
+// parseArtifactViewID 解析形如 "artifact:<art_id>@v<ver>" 或 "artifact:<art_id>" 的产物视图标识。
+func parseArtifactViewID(viewID string) (string, bool) {
+	v := strings.TrimSpace(viewID)
+	rest, ok := strings.CutPrefix(v, "artifact:")
+	if !ok || rest == "" {
+		return "", false
+	}
+	artID := rest
+	if idx := strings.Index(rest, "@"); idx >= 0 {
+		verPart := rest[idx+1:]
+		if !strings.HasPrefix(verPart, "v") || len(verPart) < 2 {
+			return "", false
+		}
+		for i := 1; i < len(verPart); i++ {
+			if verPart[i] < '0' || verPart[i] > '9' {
+				return "", false
+			}
+		}
+		artID = rest[:idx]
+	}
+	artID = strings.TrimSpace(artID)
+	if artID == "" || strings.ContainsAny(artID, " \t\r\n/\\") {
+		return "", false
+	}
+	return artID, true
+}
+
+func manifestProvidesArtifactType(m *Manifest, art *corev1.ArtifactSummary) bool {
+	if m == nil || art == nil || !m.HasProvidedAbility(pluginsdk.AbilityArtifactType) {
+		return false
+	}
+	typeName := strings.TrimSpace(art.GetTypeName())
+	if typeName == "" {
+		return false
+	}
+	providerID := strings.TrimSpace(art.GetProviderPluginId())
+	if providerID != "" && providerID != m.ID {
+		return false
+	}
+	for _, at := range m.ArtifactTypes {
+		if strings.EqualFold(strings.TrimSpace(at.TypeName), typeName) {
+			return true
+		}
+	}
+	return false
+}
+
+// attachArtifactViewScope 为打开单产物 SDUI 视图（PluginArtifactViewer）的 GetView / InvokeAction
+// 注入目标产物 TargetArtifactID，确保未携带 session_id/workspace_root 时只读产物回调可安全放行。
+func (b *Broker) attachArtifactViewScope(ctx context.Context, dp *discoveredPlugin, auth *PluginSessionAuth, viewID string) *PluginSessionAuth {
+	if b == nil || b.callback == nil || dp == nil || dp.manifest == nil || auth == nil {
+		return auth
+	}
+	artID, ok := parseArtifactViewID(viewID)
+	if !ok || !dp.manifest.HasProvidedAbility(pluginsdk.AbilityArtifactType) {
+		return auth
+	}
+	facade := b.callback.domainProviders().Artifacts
+	if facade == nil {
+		return auth
+	}
+	artResp, err := facade.GetArtifact(ctx, &corev1.GetArtifactRequest{
+		ArtifactId:     artID,
+		IncludeDeleted: false,
+	})
+	if err != nil || artResp == nil || artResp.GetArtifact() == nil {
+		return auth
+	}
+	art := artResp.GetArtifact()
+	if !manifestProvidesArtifactType(dp.manifest, art) {
+		return auth
+	}
+	// 若当前调用已绑定明确 ProjectID，严禁借 view_id 跨项目访问其他项目的产物。
+	scopeProj := strings.TrimSpace(auth.Scope.ProjectID)
+	artProj := strings.TrimSpace(art.GetProjectId())
+	if scopeProj != "" && artProj != "" && scopeProj != artProj {
+		return auth
+	}
+	return auth.WithInvocationScope(InvocationScope{
+		TargetArtifactID: artID,
+	})
+}
+
 func (b *Broker) dispatchGetView(ctx context.Context, dp *discoveredPlugin, req *pluginv1.GetViewRequest) (*pluginv1.GetViewResponse, error) {
 	loc := resolvePluginLocale(ctx, req.GetLocale())
 	req.Locale = loc
 	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	auth = b.attachArtifactViewScope(ctx, dp, auth, req.GetViewId())
 	if dp.builtinServer != nil {
 		return dp.builtinServer.GetView(b.withBuiltinHost(ctx, auth), req)
 	}
@@ -446,6 +544,7 @@ func (b *Broker) dispatchInvokeAction(ctx context.Context, dp *discoveredPlugin,
 	req.Locale = loc
 	ctx = withOutgoingPluginLocale(i18n.WithLocale(ctx, loc), loc)
 	auth := b.resolveAuthForCall(ctx, dp, req.GetWorkspaceRoot(), req.GetSessionId())
+	auth = b.attachArtifactViewScope(ctx, dp, auth, req.GetViewId())
 	if dp.builtinServer != nil {
 		return dp.builtinServer.InvokeAction(b.withBuiltinHost(ctx, auth), req)
 	}

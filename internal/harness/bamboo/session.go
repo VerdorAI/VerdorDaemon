@@ -532,6 +532,9 @@ func (s *BambooSession) makePermissionHandler(turnID, permMode string) bambooage
 		if strings.HasPrefix(toolName, computerToolPrefix) {
 			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "computer use confirmed locally on desktop"}, nil
 		}
+		if strings.HasPrefix(toolName, artifactToolPrefix) || strings.HasPrefix(toolName, commentToolPrefix) {
+			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "artifact and comment tools are isolated from workspace repository writes"}, nil
+		}
 		if permMode == "yolo" {
 			return bambooagent.PermissionResult{Behavior: bambooagent.PermissionAllow, Reason: "yolo mode"}, nil
 		}

@@ -666,6 +666,7 @@ func resolvePathsWithMeta(cfg options) (contracts.Paths, string, string, error) 
 		PluginsDir:        joinPathForOS(daemonDir, "plugins", targetOS),
 		PluginDataDir:     joinPathForOS(daemonDir, "plugin-data", targetOS),
 		ProjectsDir:       joinPathForOS(daemonDir, "p", targetOS),
+		ArtifactsDir:      joinPathForOS(daemonDir, "artifacts", targetOS),
 		HostHash:          hostHash,
 	}
 

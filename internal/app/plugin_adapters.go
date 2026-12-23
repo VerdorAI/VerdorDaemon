@@ -43,6 +43,10 @@ func (r *Runtime) buildPluginDomainProviders(
 		modelCatalog: modelCatalog,
 		watchPaths:   make(map[string][]string),
 	}
+	var artifactsFacade contracts.ArtifactServiceFacade
+	if r.artifactSvc != nil {
+		artifactsFacade = r.artifactSvc
+	}
 	return plugin.HostDomainProviders{
 		ScopeResolver:    adapter,
 		SessionReader:    adapter,
@@ -55,7 +59,74 @@ func (r *Runtime) buildPluginDomainProviders(
 		WorkspaceWriter:  adapter,
 		GitWriter:        adapter,
 		WorkspaceWatcher: adapter,
+		Artifacts:        artifactsFacade,
 	}
+}
+
+// appArtifactTypeRegistry 延迟桥接 *Runtime.pluginBroker 到 [contracts.ArtifactTypeRegistry]，
+// 破除 artifact.Service（需要读取插件产物类型目录）与 plugin.Broker（需要注入 HostDomainProviders.Artifacts）的构造顺序环。
+type appArtifactTypeRegistry struct {
+	rt *Runtime
+}
+
+var _ contracts.ArtifactTypeRegistry = (*appArtifactTypeRegistry)(nil)
+
+func (a *appArtifactTypeRegistry) broker() *plugin.Broker {
+	if a == nil || a.rt == nil {
+		return nil
+	}
+	a.rt.mu.RLock()
+	b := a.rt.pluginBroker
+	a.rt.mu.RUnlock()
+	return b
+}
+
+func (a *appArtifactTypeRegistry) ListPluginArtifactTypes(ctx context.Context, workspaceRoot string) []*corev1.ArtifactTypeDescriptor {
+	b := a.broker()
+	if b == nil {
+		return nil
+	}
+	return b.ListPluginArtifactTypes(ctx, workspaceRoot)
+}
+
+func (a *appArtifactTypeRegistry) GetPluginArtifactTypeGuidance(ctx context.Context, typeName, referenceName, workspaceRoot, locale string) (*corev1.GetArtifactTypeGuidanceResponse, error) {
+	b := a.broker()
+	if b == nil {
+		return nil, contracts.ErrNotFound
+	}
+	return b.GetPluginArtifactTypeGuidance(ctx, typeName, referenceName, workspaceRoot, locale)
+}
+
+func (a *appArtifactTypeRegistry) ValidatePluginArtifact(ctx context.Context, pluginID, typeName string, formatVersion uint32, files []contracts.ArtifactTypeFilePreview, locale string) (*contracts.ArtifactTypeValidationResult, error) {
+	b := a.broker()
+	if b == nil {
+		return nil, contracts.ErrNotFound
+	}
+	return b.ValidatePluginArtifact(ctx, pluginID, typeName, formatVersion, files, locale)
+}
+
+func (a *appArtifactTypeRegistry) DiffPluginArtifact(ctx context.Context, pluginID, typeName string, fromFormat, toFormat uint32, fromFiles, toFiles []contracts.ArtifactTypeFilePreview, locale string) ([]*corev1.ArtifactDiffEntry, error) {
+	b := a.broker()
+	if b == nil {
+		return nil, contracts.ErrNotFound
+	}
+	return b.DiffPluginArtifact(ctx, pluginID, typeName, fromFormat, toFormat, fromFiles, toFiles, locale)
+}
+
+func (a *appArtifactTypeRegistry) MigratePluginArtifact(ctx context.Context, pluginID, typeName string, fromFormat, toFormat uint32, files []contracts.ArtifactTypeFilePreview, locale string) (bool, uint32, []*corev1.ArtifactFileInput, error) {
+	b := a.broker()
+	if b == nil {
+		return false, fromFormat, nil, contracts.ErrNotFound
+	}
+	return b.MigratePluginArtifact(ctx, pluginID, typeName, fromFormat, toFormat, files, locale)
+}
+
+func (a *appArtifactTypeRegistry) ExportPluginArtifact(ctx context.Context, pluginID, artifactID string, version uint64, typeName string, formatVersion uint32, exportFormat string, files []contracts.ArtifactTypeFilePreview, locale string) (*contracts.ArtifactTypeExportResult, error) {
+	b := a.broker()
+	if b == nil {
+		return nil, contracts.ErrNotFound
+	}
+	return b.ExportPluginArtifact(ctx, pluginID, artifactID, version, typeName, formatVersion, exportFormat, files, locale)
 }
 
 type pluginHostAdapter struct {

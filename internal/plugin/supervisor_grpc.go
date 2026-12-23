@@ -133,6 +133,10 @@ func (s *GrpcSupervisor) EnsureClient(
 	if p.running && p.client != nil && p.entrypoint == entrypoint {
 		revMatch := p.auth != nil && p.auth.Scope.GrantRevision == auth.Scope.GrantRevision
 		if revMatch {
+			if s.callback != nil && p.token != "" {
+				s.callback.UpdateTokenScope(p.token, auth.Scope)
+			}
+			p.auth = auth
 			p.lastUsed = time.Now()
 			return p.client, p.handshake, nil
 		}
@@ -142,6 +146,86 @@ func (s *GrpcSupervisor) EnsureClient(
 		return nil, nil, err
 	}
 	return p.client, p.handshake, nil
+}
+
+// GetArtifactTypeGuidance 以受控超时调用 gRPC 插件的 `GetArtifactTypeGuidance` 回调（继承 60s/3 次崩溃熔断保护）。
+func (s *GrpcSupervisor) GetArtifactTypeGuidance(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	entrypoint string,
+	req *pluginv1.GetArtifactTypeGuidanceRequest,
+) (*pluginv1.GetArtifactTypeGuidanceResponse, error) {
+	callCtx, cancel := withBoundedTimeout(ctx, defaultArtifactGuidanceTimeout)
+	defer cancel()
+	client, _, err := s.EnsureClient(callCtx, auth, entrypoint)
+	if err != nil {
+		return nil, err
+	}
+	return client.GetArtifactTypeGuidance(callCtx, req)
+}
+
+// ValidateArtifact 以受控超时调用 gRPC 插件的 `ValidateArtifact` 回调（继承 60s/3 次崩溃熔断保护）。
+func (s *GrpcSupervisor) ValidateArtifact(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	entrypoint string,
+	req *pluginv1.ValidateArtifactRequest,
+) (*pluginv1.ValidateArtifactResponse, error) {
+	callCtx, cancel := withBoundedTimeout(ctx, defaultArtifactValidateTimeout)
+	defer cancel()
+	client, _, err := s.EnsureClient(callCtx, auth, entrypoint)
+	if err != nil {
+		return nil, err
+	}
+	return client.ValidateArtifact(callCtx, req)
+}
+
+// DiffArtifact 以受控超时调用 gRPC 插件的 `DiffArtifact` 回调（继承 60s/3 次崩溃熔断保护）。
+func (s *GrpcSupervisor) DiffArtifact(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	entrypoint string,
+	req *pluginv1.DiffArtifactRequest,
+) (*pluginv1.DiffArtifactResponse, error) {
+	callCtx, cancel := withBoundedTimeout(ctx, defaultArtifactDiffTimeout)
+	defer cancel()
+	client, _, err := s.EnsureClient(callCtx, auth, entrypoint)
+	if err != nil {
+		return nil, err
+	}
+	return client.DiffArtifact(callCtx, req)
+}
+
+// MigrateArtifact 以受控超时调用 gRPC 插件的 `MigrateArtifact` 回调（继承 60s/3 次崩溃熔断保护）。
+func (s *GrpcSupervisor) MigrateArtifact(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	entrypoint string,
+	req *pluginv1.MigrateArtifactRequest,
+) (*pluginv1.MigrateArtifactResponse, error) {
+	callCtx, cancel := withBoundedTimeout(ctx, defaultArtifactMigrateTimeout)
+	defer cancel()
+	client, _, err := s.EnsureClient(callCtx, auth, entrypoint)
+	if err != nil {
+		return nil, err
+	}
+	return client.MigrateArtifact(callCtx, req)
+}
+
+// ExportArtifact 以受控超时调用 gRPC 插件的 `ExportArtifact` 回调（继承 60s/3 次崩溃熔断保护）。
+func (s *GrpcSupervisor) ExportArtifact(
+	ctx context.Context,
+	auth *PluginSessionAuth,
+	entrypoint string,
+	req *pluginv1.ExportArtifactRequest,
+) (*pluginv1.ExportArtifactResponse, error) {
+	callCtx, cancel := withBoundedTimeout(ctx, defaultArtifactExportTimeout)
+	defer cancel()
+	client, _, err := s.EnsureClient(callCtx, auth, entrypoint)
+	if err != nil {
+		return nil, err
+	}
+	return client.ExportArtifact(callCtx, req)
 }
 
 // StopPlugin 优雅停止单个正在运行的插件子进程并吊销其回调令牌；未运行时静默返回。
@@ -179,13 +263,28 @@ func (s *GrpcSupervisor) Close() error {
 // 私有熔断阈值、空闲回收与计数辅助
 // ==============================
 
-// gRPC 插件子进程握手、空闲回收与崩溃熔断默认参数。
+// gRPC 插件子进程握手、空闲回收、崩溃熔断与 artifact.type@v1 调用超时默认参数。
 const (
-	defaultGrpcHandshakeTimeout = 10 * time.Second // 进程启动到完成 Handshake RPC 的默认超时
-	defaultGrpcIdleTimeout      = 10 * time.Minute // 非 KeepAlive 子进程的默认空闲回收时长
-	defaultCrashWindow          = 60 * time.Second // 崩溃计数滑动窗口默认时长
-	defaultCrashTripThreshold   = 3                // 滑动窗口内触发熔断的默认崩溃次数
+	defaultGrpcHandshakeTimeout    = 10 * time.Second // 进程启动到完成 Handshake RPC 的默认超时
+	defaultGrpcIdleTimeout         = 10 * time.Minute // 非 KeepAlive 子进程的默认空闲回收时长
+	defaultCrashWindow             = 60 * time.Second // 崩溃计数滑动窗口默认时长
+	defaultCrashTripThreshold      = 3                // 滑动窗口内触发熔断的默认崩溃次数
+	defaultArtifactGuidanceTimeout = 5 * time.Second  // artifact.type@v1 写作规范渐进披露调用超时上限
+	defaultArtifactValidateTimeout = 10 * time.Second // artifact.type@v1 内容校验调用超时上限
+	defaultArtifactDiffTimeout     = 15 * time.Second // artifact.type@v1 语义差异计算调用超时上限
+	defaultArtifactMigrateTimeout  = 20 * time.Second // artifact.type@v1 逐级格式迁移调用超时上限
+	defaultArtifactExportTimeout   = 30 * time.Second // artifact.type@v1 导出转换调用超时上限
 )
+
+func withBoundedTimeout(ctx context.Context, maxTimeout time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= maxTimeout {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, maxTimeout)
+}
 
 func procKey(workspaceRoot, pluginID string) string {
 	return strings.TrimSpace(workspaceRoot) + "\x00" + strings.TrimSpace(pluginID)

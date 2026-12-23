@@ -128,6 +128,9 @@ func (b *Broker) SetPluginTrust(ctx context.Context, req *corev1.SetPluginTrustR
 		// 授权变更后停止旧子进程以便下次调用使用新 GrantRevision 与新权限集合重新握手签发令牌。
 		b.grpcSup.StopPlugin(target.workspaceRoot, target.manifest.ID)
 		b.grpcSup.ResetCircuit(target.workspaceRoot, target.manifest.ID)
+		if target.manifest.Runtime.Kind == "wasm" && strings.TrimSpace(target.entrypoint) != "" && b.wasmRT != nil {
+			b.wasmRT.PrecompileAsync(target.entrypoint)
+		}
 	}
 
 	// 使用新落盘的授权记录原地刷新插件视图信息；用户刚刚针对当前 manifestHash 提交了显式决策，
@@ -424,6 +427,10 @@ func (b *Broker) GetPluginView(ctx context.Context, req *corev1.GetPluginViewReq
 		Locale:          resolvePluginLocale(ctx, ""),
 	}
 
+	if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+		return nil, status.Errorf(codes.Internal, "plugin %q GetView failed: %v", dp.manifest.ID, err)
+	}
+
 	callCtx, cancel := context.WithTimeout(ctx, viewFetchTimeout)
 	defer cancel()
 
@@ -477,6 +484,10 @@ func (b *Broker) InvokePluginAction(ctx context.Context, req *corev1.InvokePlugi
 		Cursor:        req.GetCursor(),
 		PageSize:      req.GetPageSize(),
 		Locale:        resolvePluginLocale(ctx, ""),
+	}
+
+	if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+		return nil, status.Errorf(codes.Internal, "plugin %q InvokeAction failed: %v", dp.manifest.ID, err)
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, actionInvokeTimeout)
@@ -543,6 +554,10 @@ func (b *Broker) RenderPluginTui(ctx context.Context, req *corev1.RenderPluginTu
 		Locale:        resolvePluginLocale(ctx, ""),
 	}
 
+	if err := b.precompileWasmPlugin(ctx, dp); err != nil {
+		return nil, status.Errorf(codes.Internal, "plugin %q RenderTui failed: %v", dp.manifest.ID, err)
+	}
+
 	callCtx, cancel := context.WithTimeout(ctx, tuiRenderTimeout)
 	defer cancel()
 
@@ -584,6 +599,9 @@ func (b *Broker) ListPluginBoardStatus(ctx context.Context, req *corev1.ListPlug
 
 	for _, dp := range all {
 		if b.requireExecutable(dp) != nil || !dp.manifest.HasProvidedAbility(pluginsdk.AbilityBoardStatus) {
+			continue
+		}
+		if err := b.precompileWasmPlugin(ctx, dp); err != nil {
 			continue
 		}
 		callCtx, cancel := context.WithTimeout(ctx, boardStatusTimeout)
@@ -633,13 +651,19 @@ func (b *Broker) ResolveLinkCard(ctx context.Context, req *corev1.PreviewLinkReq
 			continue
 		}
 
-		callCtx, cancel := context.WithTimeout(ctx, linkCardTimeout)
-		pResp, err := b.dispatchResolveLinkCard(callCtx, dp, &pluginv1.ResolveLinkCardRequest{
-			Url:           rawURL,
-			WorkspaceRoot: req.GetWorkspaceId(),
-			Locale:        resolvePluginLocale(ctx, req.GetLocale()),
-		})
-		cancel()
+		var (
+			pResp *pluginv1.ResolveLinkCardResponse
+			err   error
+		)
+		if err = b.precompileWasmPlugin(ctx, dp); err == nil {
+			callCtx, cancel := context.WithTimeout(ctx, linkCardTimeout)
+			pResp, err = b.dispatchResolveLinkCard(callCtx, dp, &pluginv1.ResolveLinkCardRequest{
+				Url:           rawURL,
+				WorkspaceRoot: req.GetWorkspaceId(),
+				Locale:        resolvePluginLocale(ctx, req.GetLocale()),
+			})
+			cancel()
+		}
 		if err != nil {
 			reason, meta := rpcerr.ExtractErrorReason(err)
 			if reason == "" {

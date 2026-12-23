@@ -46,6 +46,19 @@ func buildSessionTools(opts contracts.OpenSessionOptions) []bambootool.Tool {
 		tools = append(tools, &proposeRepoRenameTool{propose: opts.ProposeRepoRename})
 	}
 
+	if opts.ArtifactTools != nil {
+		if defs, err := opts.ArtifactTools.ListTools(context.Background(), opts.SessionID); err == nil {
+			for _, def := range defs {
+				tools = append(tools, &artifactBridgeTool{
+					def:       def,
+					router:    opts.ArtifactTools,
+					sessionID: opts.SessionID,
+					readOnly:  isReadOnlyArtifactTool(def.Name),
+				})
+			}
+		}
+	}
+
 	if opts.PluginRuntime != nil && len(opts.PluginTools) > 0 {
 		for _, spec := range opts.PluginTools {
 			tools = append(tools, &pluginBridgeTool{
@@ -494,6 +507,89 @@ func (t *pluginBridgeTool) Execute(ctx context.Context, input json.RawMessage) (
 	return &bambootool.ToolResult{
 		Content: output,
 		IsError: false,
+	}, nil
+}
+
+// ==============================
+// 产物与统一评论 13 工具进程内桥接（design/0071 §3.3）
+// ==============================
+
+const (
+	artifactToolPrefix = "verdor_artifact_"
+	commentToolPrefix  = "verdor_comment_"
+)
+
+// artifactBridgeTool 将 [contracts.MCPToolRouter] 暴露的 13 项产物与评论工具直接桥接为
+// 内生 Bamboo [bambootool.Tool]，只读工具声明并发安全，写工具按序串行执行。
+type artifactBridgeTool struct {
+	def       contracts.MCPToolDefinition
+	router    contracts.MCPToolRouter
+	sessionID string
+	readOnly  bool
+}
+
+var (
+	_ bambootool.Tool                = (*artifactBridgeTool)(nil)
+	_ bambootool.ConcurrencySafeTool = (*artifactBridgeTool)(nil)
+)
+
+func isReadOnlyArtifactTool(name string) bool {
+	switch strings.TrimSpace(name) {
+	case "verdor_artifact_list",
+		"verdor_artifact_read",
+		"verdor_artifact_versions",
+		"verdor_artifact_list_types",
+		"verdor_artifact_read_type",
+		"verdor_comment_read":
+		return true
+	default:
+		return false
+	}
+}
+
+func (t *artifactBridgeTool) IsConcurrencySafe(_ json.RawMessage) bool {
+	return t.readOnly
+}
+
+func (t *artifactBridgeTool) Info() bambootool.ToolInfo {
+	schema := bambootool.InputSchema{Type: "object"}
+	if strings.TrimSpace(t.def.InputSchemaJSON) != "" {
+		_ = json.Unmarshal([]byte(t.def.InputSchemaJSON), &schema)
+		if schema.Type == "" {
+			schema.Type = "object"
+		}
+	}
+	return bambootool.ToolInfo{
+		Name:               t.def.Name,
+		Description:        t.def.Description,
+		Parameters:         schema,
+		MaxResultSizeChars: 120000,
+	}
+}
+
+func (t *artifactBridgeTool) Execute(ctx context.Context, input json.RawMessage) (*bambootool.ToolResult, error) {
+	if t.router == nil {
+		return &bambootool.ToolResult{Content: "artifact tool router unavailable", IsError: true}, nil
+	}
+	argsJSON := strings.TrimSpace(string(input))
+	if argsJSON == "" || argsJSON == "null" {
+		argsJSON = "{}"
+	}
+	res, err := t.router.CallTool(ctx, contracts.MCPToolCallRequest{
+		SessionID:     t.sessionID,
+		ToolName:      t.def.Name,
+		ArgumentsJSON: argsJSON,
+	})
+	if err != nil {
+		msg := strings.TrimSpace(res.Content)
+		if msg == "" {
+			msg = err.Error()
+		}
+		return &bambootool.ToolResult{Content: msg, IsError: true}, nil
+	}
+	return &bambootool.ToolResult{
+		Content: res.Content,
+		IsError: res.IsError,
 	}, nil
 }
 

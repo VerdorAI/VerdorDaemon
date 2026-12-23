@@ -102,7 +102,16 @@
     "TASK_READ_ONLY_NOT_INTERACTIVE": "This task is read-only. You can view, search, and quote logs, but interactive input is disabled.",
     "TASK_VIEWPORT_NOT_RESIZABLE": "This task is a read-only log view and does not support resizing or claiming terminal viewport control.",
     "TASK_NOT_DIRECTLY_STOPPABLE": "This task is managed internally by the agent engine and cannot be stopped directly. Ask the agent to stop it in chat.",
-    "TASK_STILL_ACTIVE_CANNOT_DELETE": "Running or scheduled tasks cannot be cleared until they finish."
+    "TASK_STILL_ACTIVE_CANNOT_DELETE": "Running or scheduled tasks cannot be cleared until they finish.",
+    "ARTIFACT_NOT_FOUND": "The requested artifact or version could not be found. It may have been deleted.",
+    "ARTIFACT_VERSION_CONFLICT": "This artifact was updated elsewhere. Review the latest changes before saving.",
+    "ARTIFACT_HELD_BY_TURN": "The agent is currently editing this section. You can keep reading and commenting, and edit once it finishes.",
+    "ARTIFACT_INVALID_PATH": "The artifact file path contains invalid characters or naming conflicts.",
+    "ARTIFACT_SIZE_LIMIT_EXCEEDED": "The artifact content exceeds the file or version size limit. Reduce its size or import from the workspace.",
+    "ARTIFACT_BLOB_CHECKSUM_MISMATCH": "Artifact content verification failed and corrupted data was discarded. Please retry the transfer.",
+    "ARTIFACT_TYPE_UNAVAILABLE": "The plugin required for this artifact type is not installed or enabled. You can still inspect the raw files.",
+    "COMMENT_THREAD_NOT_FOUND": "The requested comment thread could not be found.",
+    "COMMENT_LIMIT_EXCEEDED": "The comment count or message length limit has been reached."
   },
   "session": {
     "new_chat": "New Chat",

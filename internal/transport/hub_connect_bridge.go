@@ -141,6 +141,9 @@ func NewConnectHTTP1HandlerWithOptions(svcs Services, opts ConnectHTTP1Options) 
 	if svcs.Automation != nil {
 		h.registerService(&corev1.AutomationService_ServiceDesc, svcs.Automation)
 	}
+	if svcs.Artifact != nil {
+		h.registerService(&corev1.ArtifactService_ServiceDesc, svcs.Artifact)
+	}
 
 	return h
 }
@@ -199,8 +202,10 @@ const (
 	connectFlagCompressed    = 0x01 // 压缩标记位（本桥接层不启用压缩）
 	connectFlagEndStream     = 0x02 // 流结束标记位（携带 {} 或 {"error":...}）
 
-	defaultConnectReadBodyTimeout = 30 * time.Second // 单次请求体读取默认超时，读完后立即解除
-	maxConnectEnvelopeInitBuf     = 64 * 1024        // Envelope 载荷初始预分配上限，防止声明超大长度触发盲分配
+	defaultConnectReadBodyTimeout    = 30 * time.Second // 单次请求体读取默认超时，读完后立即解除
+	minArtifactUploadReadBodyTimeout = 60 * time.Second // 分片上传 UploadArtifactBlobChunk 在弱网中继下的最小请求体读超时（design/0071）
+	artifactUploadChunkProcedure     = "/verdor.core.v1.ArtifactService/UploadArtifactBlobChunk"
+	maxConnectEnvelopeInitBuf        = 64 * 1024        // Envelope 载荷初始预分配上限，防止声明超大长度触发盲分配
 )
 
 var (
@@ -267,8 +272,12 @@ func (h *ConnectHTTP1Handler) serveUnary(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	readTimeout := h.readBodyTimeout
+	if r.URL.Path == artifactUploadChunkProcedure && readTimeout < minArtifactUploadReadBodyTimeout {
+		readTimeout = minArtifactUploadReadBodyTimeout
+	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(h.readBodyTimeout))
+	_ = rc.SetReadDeadline(time.Now().Add(readTimeout))
 	rawBody, err := readBoundedBody(r.Body, h.maxRecvMsgBytes)
 	if err != nil {
 		// 请求体读取失败（含读超时或超限）时关闭连接并立即冲刷错误响应，
@@ -330,8 +339,12 @@ func (h *ConnectHTTP1Handler) serveStream(w http.ResponseWriter, r *http.Request
 		reqPayload []byte
 		readErr    error
 	)
+	readTimeout := h.readBodyTimeout
+	if r.URL.Path == artifactUploadChunkProcedure && readTimeout < minArtifactUploadReadBodyTimeout {
+		readTimeout = minArtifactUploadReadBodyTimeout
+	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(h.readBodyTimeout))
+	_ = rc.SetReadDeadline(time.Now().Add(readTimeout))
 	if enveloped {
 		reqPayload, readErr = readConnectEnvelopeRequest(r.Body, h.maxRecvMsgBytes)
 	} else {
@@ -420,6 +433,9 @@ func (s *connectServerStream) SendHeader(md metadata.MD) error {
 	}
 	s.headerMD = metadata.Join(s.headerMD, md)
 	s.writeHeadersLocked()
+	if s.flusher != nil {
+		s.flusher.Flush()
+	}
 	return nil
 }
 

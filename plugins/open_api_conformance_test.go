@@ -9,9 +9,11 @@ import (
 	"testing"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/plugin"
-	builtinplugins "github.com/VerdorAI/VerdorDaemon/plugins"
 	"github.com/VerdorAI/VerdorDaemon/pkg/pluginsdk"
+	builtinplugins "github.com/VerdorAI/VerdorDaemon/plugins"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -45,12 +47,33 @@ func newStubGitHubHTTPClient() *http.Client {
 }
 
 // TestOpenPluginAPIConformance 串联真实 plugin.Broker、HostCallbackHub、PluginEventRouter、
-// PluginActionApprovalBroker、内置 verdor-github（覆盖 17 项开放 Ability）与测试探针（覆盖剩余 6 项），
-// 端到端核验 spec/0005 登记的全部 23 项开放插件 API。
+// PluginActionApprovalBroker、内置 verdor-github（覆盖 17 项开放 Ability）与测试探针（覆盖剩余 8 项，
+// 含 artifact.type@v1 与 host.artifact@v1），端到端核验 spec/0005 登记的全部 25 项开放插件 API
+// 与 49 个 HostCallbackService 开放 Unary RPC（39 项既有 + 10 项 host.artifact@v1，严禁暴露 EraseArtifact）。
 func TestOpenPluginAPIConformance(t *testing.T) {
 	ctx := context.Background()
 	domains := &stubConformanceDomains{}
+	artifactFacade := newStubConformanceArtifactFacade()
 	notices := &spyNoticePublisher{}
+
+	// 0. 核验开放 Ability 注册表（25 项）与 HostCallbackService RPC 数量（49 个全 Unary：39 项既有 + 10 项 host.artifact@v1，永久无 EraseArtifact）。
+	if got := len(plugin.KnownOpenAbilities); got != 25 {
+		t.Fatalf("expected 25 KnownOpenAbilities per spec/0005, got %d", got)
+	}
+	if got := len(plugin.HostSupportedAbilities); got != 25 {
+		t.Fatalf("expected 25 HostSupportedAbilities per spec/0005, got %d", got)
+	}
+	if got := len(pluginv1.HostCallbackService_ServiceDesc.Methods); got != 49 {
+		t.Fatalf("expected 49 open HostCallbackService RPCs (all Unary), got %d", got)
+	}
+	if got := len(pluginv1.HostCallbackService_ServiceDesc.Streams); got != 0 {
+		t.Fatalf("HostCallbackService must remain strictly Unary (0 streams), got %d", got)
+	}
+	for _, m := range pluginv1.HostCallbackService_ServiceDesc.Methods {
+		if strings.Contains(strings.ToLower(m.MethodName), "erase") {
+			t.Fatalf("forbidden irreversible erase RPC %q found on HostCallbackService", m.MethodName)
+		}
+	}
 
 	broker := plugin.NewBroker(plugin.BrokerConfig{
 		PluginDataDir: t.TempDir(),
@@ -68,6 +91,7 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 			WorkspaceWriter:  domains,
 			GitWriter:        domains,
 			WorkspaceWatcher: domains,
+			Artifacts:        artifactFacade,
 		},
 		CallbackOptions: []plugin.HostCallbackOption{
 			plugin.WithCallbackHTTPClientForTest(newStubGitHubHTTPClient()),
@@ -76,7 +100,7 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 	})
 	defer func() { _ = broker.Close() }()
 
-	// 注册全部生产内置插件（verdor-github）与测试探针，并确认 23 项开放 Ability 全覆盖。
+	// 注册全部生产内置插件（verdor-github）与测试探针，并确认 25 项开放 Ability 全覆盖。
 	covered := make(map[string]bool)
 	for _, spec := range builtinplugins.BuiltinSpecs() {
 		var m plugin.Manifest
@@ -171,7 +195,7 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 		t.Fatalf("verdor-github SuggestPluginCommitMessage failed: %+v err=%v", cmResp, err)
 	}
 
-	// 3. 端到端验证探针补齐的剩余 6 项开放 Ability（iframe / tui_canvas / session / delivery / usage / catalog / 两阶段审批写回）。
+	// 3. 端到端验证探针补齐的剩余 8 项开放 Ability（iframe / tui_canvas / session / delivery / usage / catalog / host.artifact@v1 / artifact.type@v1）。
 	assetResp, err := broker.ReadPluginAsset(ctx, &corev1.ReadPluginAssetRequest{PluginId: "verdor-conformance-probe", AssetPath: "index.html"})
 	if err != nil || !strings.Contains(string(assetResp.GetContent()), "iframe-ok") {
 		t.Fatalf("ui.iframe@v1 embedded read failed: %+v err=%v", assetResp, err)
@@ -188,6 +212,7 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 		ProposalID   string `json:"proposal_id"`
 		EditApproval string `json:"edit_approval"`
 		GitApproval  string `json:"git_approval"`
+		ArtifactID   string `json:"artifact_id"`
 	}
 	if err := json.Unmarshal([]byte(probeOut), &approvals); err != nil {
 		t.Fatalf("unmarshal probe approvals: %v", err)
@@ -201,10 +226,42 @@ func TestOpenPluginAPIConformance(t *testing.T) {
 		t.Fatalf("apply_approved failed: out=%q err=%v", appliedOut, err)
 	}
 
-	// 4. 跨会话作用域隔离断言（SCOPE_MISMATCH）与关闭即时撤权断言。
+	// 4. 端到端验证 artifact.type@v1 注册表与 5 项插件回调（List/Guidance/Validate/Diff/Migrate/Export）。
+	types := broker.ListPluginArtifactTypes(ctx, "")
+	if len(types) != 1 || types[0].GetTypeName() != "probe-diagram" || types[0].GetViewerKind() != "sdui" {
+		t.Fatalf("expected 1 probe-diagram artifact type, got %+v", types)
+	}
+	guidanceResp, err := broker.GetPluginArtifactTypeGuidance(ctx, "probe-diagram", "syntax", "", "zh-CN")
+	if err != nil || !strings.Contains(guidanceResp.GetGuidanceMarkdown(), "Dynamic Guidance") || !strings.Contains(guidanceResp.GetReferenceMarkdown(), "graph TD") {
+		t.Fatalf("GetPluginArtifactTypeGuidance failed: resp=%+v err=%v", guidanceResp, err)
+	}
+	valRes, err := broker.ValidatePluginArtifact(ctx, "verdor-conformance-probe", "probe-diagram", 1, []contracts.ArtifactTypeFilePreview{{Path: "diagram.mmd"}}, "zh-CN")
+	if err != nil || !valRes.Valid {
+		t.Fatalf("ValidatePluginArtifact failed: res=%+v err=%v", valRes, err)
+	}
+	diffEntries, err := broker.DiffPluginArtifact(ctx, "verdor-conformance-probe", "probe-diagram", 1, 1,
+		[]contracts.ArtifactTypeFilePreview{{Path: "diagram.mmd"}},
+		[]contracts.ArtifactTypeFilePreview{{Path: "diagram.mmd"}}, "zh-CN")
+	if err != nil || len(diffEntries) != 1 || diffEntries[0].GetChangeKind() != corev1.ArtifactDiffChangeKind_ARTIFACT_DIFF_CHANGE_KIND_MODIFIED {
+		t.Fatalf("DiffPluginArtifact failed: entries=%+v err=%v", diffEntries, err)
+	}
+	migrated, newFmt, outFiles, err := broker.MigratePluginArtifact(ctx, "verdor-conformance-probe", "probe-diagram", 1, 2,
+		[]contracts.ArtifactTypeFilePreview{{Path: "diagram.mmd"}}, "zh-CN")
+	if err != nil || !migrated || newFmt != 2 || len(outFiles) != 1 {
+		t.Fatalf("MigratePluginArtifact failed: migrated=%v fmt=%d files=%+v err=%v", migrated, newFmt, outFiles, err)
+	}
+	expRes, err := broker.ExportPluginArtifact(ctx, "verdor-conformance-probe", approvals.ArtifactID, 2, "probe-diagram", 1, "svg",
+		[]contracts.ArtifactTypeFilePreview{{Path: "diagram.mmd"}}, "zh-CN")
+	if err != nil || expRes.BlobSHA256 == "" || expRes.MimeType != "image/svg+xml" || expRes.SuggestedFilename != "diagram.svg" {
+		t.Fatalf("ExportPluginArtifact failed: res=%+v err=%v", expRes, err)
+	}
+
+	// 5. 跨作用域隔离断言（session + artifact + cross-artifact blob probing 全部 SCOPE_MISMATCH）与关闭即时撤权断言。
 	scopeOut, err := broker.ExecuteAITool(ctx, "", "sess-1", "plugin__verdor-conformance-probe__cross_scope_probe", `{}`)
-	if err != nil || !strings.Contains(scopeOut, "SCOPE_MISMATCH") {
-		t.Fatalf("expected SCOPE_MISMATCH on cross-session access, got out=%q err=%v", scopeOut, err)
+	if err != nil || !strings.Contains(scopeOut, "session=PLUGIN_ERROR_CODE_SCOPE_MISMATCH") ||
+		!strings.Contains(scopeOut, "artifact=PLUGIN_ERROR_CODE_SCOPE_MISMATCH") ||
+		!strings.Contains(scopeOut, "blob=PLUGIN_ERROR_CODE_SCOPE_MISMATCH") {
+		t.Fatalf("expected SCOPE_MISMATCH on cross-scope session/artifact/blob probes, got out=%q err=%v", scopeOut, err)
 	}
 	if _, err := broker.SetPluginTrust(ctx, &corev1.SetPluginTrustRequest{
 		PluginId:           "verdor-github",

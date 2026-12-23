@@ -3,6 +3,7 @@ syntax = "proto3";
 package verdor.plugin.v1;
 
 import "verdor/plugin/v1/events.proto";
+import "verdor/plugin/v1/host_artifact.proto";
 import "verdor/plugin/v1/host_catalog.proto";
 import "verdor/plugin/v1/host_session.proto";
 import "verdor/plugin/v1/host_storage.proto";
@@ -32,6 +33,13 @@ service VerdorPluginService {
   rpc CompletePluginMention(CompletePluginMentionRequest) returns (CompletePluginMentionResponse);
   rpc ResolvePluginMention(ResolvePluginMentionRequest) returns (ResolvePluginMentionResponse);
   rpc SuggestCommitMessage(SuggestCommitMessageRequest) returns (SuggestCommitMessageResponse);
+
+  // Artifact subsystem (design/0071): artifact.type@v1 strictly Unary callbacks.
+  rpc GetArtifactTypeGuidance(GetArtifactTypeGuidanceRequest) returns (GetArtifactTypeGuidanceResponse);
+  rpc ValidateArtifact(ValidateArtifactRequest) returns (ValidateArtifactResponse);
+  rpc DiffArtifact(DiffArtifactRequest) returns (DiffArtifactResponse);
+  rpc MigrateArtifact(MigrateArtifactRequest) returns (MigrateArtifactResponse);
+  rpc ExportArtifact(ExportArtifactRequest) returns (ExportArtifactResponse);
 }
 
 // HostCallbackService is exposed by VerdorDaemon to plugins over an authenticated
@@ -94,6 +102,18 @@ service HostCallbackService {
   rpc DeliverSessionTurn(DeliverSessionTurnRequest) returns (DeliverSessionTurnResponse);
   rpc GetDeliveryResult(GetDeliveryResultRequest) returns (GetDeliveryResultResponse);
   rpc GetDeliveryQueue(GetDeliveryQueueRequest) returns (GetDeliveryQueueResponse);
+
+  // Artifact subsystem (design/0071): host.artifact@v1 strictly Unary callbacks (no EraseArtifact).
+  rpc ListScopedArtifacts(ListScopedArtifactsRequest) returns (ListScopedArtifactsResponse);
+  rpc GetScopedArtifact(GetScopedArtifactRequest) returns (GetScopedArtifactResponse);
+  rpc GetScopedArtifactVersion(GetScopedArtifactVersionRequest) returns (GetScopedArtifactVersionResponse);
+  rpc ReadArtifactBlobChunk(ReadArtifactBlobChunkRequest) returns (ReadArtifactBlobChunkResponse);
+  rpc UploadPluginArtifactBlobChunk(UploadPluginArtifactBlobChunkRequest) returns (UploadPluginArtifactBlobChunkResponse);
+  rpc CreatePluginArtifact(CreatePluginArtifactRequest) returns (CreatePluginArtifactResponse);
+  rpc UpdatePluginArtifact(UpdatePluginArtifactRequest) returns (UpdatePluginArtifactResponse);
+  rpc ListScopedComments(ListScopedCommentsRequest) returns (ListScopedCommentsResponse);
+  rpc ReplyScopedComment(ReplyScopedCommentRequest) returns (ReplyScopedCommentResponse);
+  rpc ResolveScopedComment(ResolveScopedCommentRequest) returns (ResolveScopedCommentResponse);
 }
 
 message HandshakeRequest {

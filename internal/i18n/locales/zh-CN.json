@@ -102,7 +102,16 @@
     "TASK_READ_ONLY_NOT_INTERACTIVE": "当前任务为只读状态，仅支持查看、搜索与引用日志，不支持输入",
     "TASK_VIEWPORT_NOT_RESIZABLE": "当前任务为只读日志视图，不支持调整或接管终端窗口尺寸",
     "TASK_NOT_DIRECTLY_STOPPABLE": "该任务由执行引擎内部托管，无法直接终止，请在对话中引导智能体停止",
-    "TASK_STILL_ACTIVE_CANNOT_DELETE": "正在运行或计划中的任务无法清除记录，请等待结束后再清理"
+    "TASK_STILL_ACTIVE_CANNOT_DELETE": "正在运行或计划中的任务无法清除记录，请等待结束后再清理",
+    "ARTIFACT_NOT_FOUND": "找不到指定的产物或版本，可能已被删除",
+    "ARTIFACT_VERSION_CONFLICT": "产物已被更新，请查看最新变更后再合并保存",
+    "ARTIFACT_HELD_BY_TURN": "智能体正在修改此部分，完成后即可编辑，您仍可正常阅读和添加评论",
+    "ARTIFACT_INVALID_PATH": "产物文件路径不符合安全命名规范，请检查路径后重试",
+    "ARTIFACT_SIZE_LIMIT_EXCEEDED": "产物内容超出单文件或版本大小限制，请拆减体积或通过工作区文件导入",
+    "ARTIFACT_BLOB_CHECKSUM_MISMATCH": "产物文件内容校验未通过，已放弃损坏数据，请重新同步或上传",
+    "ARTIFACT_TYPE_UNAVAILABLE": "未安装或未启用对应查看插件，当前仅可查看原始文件列表",
+    "COMMENT_THREAD_NOT_FOUND": "找不到指定的评论线程，可能已被删除",
+    "COMMENT_LIMIT_EXCEEDED": "评论数量或单条字数已达上限，请精简后再试"
   },
   "session": {
     "new_chat": "新对话",

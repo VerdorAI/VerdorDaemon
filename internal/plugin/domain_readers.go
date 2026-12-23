@@ -4,6 +4,7 @@ import (
 	"context"
 
 	pluginv1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/plugin/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 )
 
 // ==============================
@@ -104,4 +105,5 @@ type HostDomainProviders struct {
 	WorkspaceWriter  PluginWorkspaceWriter
 	GitWriter        PluginGitWriter
 	WorkspaceWatcher PluginWorkspaceWatcherBridge
+	Artifacts        contracts.ArtifactServiceFacade
 }

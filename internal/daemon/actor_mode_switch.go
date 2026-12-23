@@ -219,6 +219,7 @@ func (a *SessionActor) executeMidTurnModeCutover(ctx context.Context) error {
 		a.session.UpdatedUnixMs = nowMs
 		a.endComputerTurn(ctx, oldTurnID, "turn_cutover")
 		a.standbyBrowserTurn(ctx, "turn_cutover")
+		a.releaseArtifactTurnLocks(oldTurnID, "turn_cutover")
 	}
 
 	// 2. BUG 0108: 将旧句柄中断、关闭与 onReopenHarness + 自动续跑迁出 Actor 主循环，杜绝冻结会话控制面。
@@ -307,6 +308,9 @@ func (a *SessionActor) reopenHarnessInPlace(ctx context.Context, targetMode stri
 		a.session.ProjectID = recSnapshot.ProjectID
 		a.session.WorkspaceRoot = recSnapshot.WorkspaceRoot
 		a.session.EffectiveCWD = recSnapshot.EffectiveCWD
+		a.metaMu.Lock()
+		a.effectiveCWD = strings.TrimSpace(recSnapshot.EffectiveCWD)
+		a.metaMu.Unlock()
 	}
 	capsChanged := a.syncAuthoritativeCapabilities(newHarness)
 	if extID := strings.TrimSpace(newHarness.ExternalSessionID()); extID != "" {

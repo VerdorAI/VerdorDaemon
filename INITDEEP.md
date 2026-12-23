@@ -22,6 +22,7 @@ VerdorDaemon/
 └── internal/
     ├── contracts/                 # 纯领域模型、哨兵错误、Origin/权限/标签契约与跨模块接口
     ├── app/                       # bamboo-base 装配、HostLock、InstallProbe、HubRelay 控制、锁接力重启与 CLI
+    ├── artifact/                  # 产物（Artifact）子系统：SHA-256 CAS（0700/0600 拒软链）、分片上传、真实 Diff、Turn 占用锁与统一评论重锚
     ├── config/                    # ~/.verdor/daemon/ 布局、0700/0600 权限、snake_case、Hub 配置与 ConfigService
     ├── storage/                   # 单拥有者 SQLite WAL 持久化、writeMu 串行写与向前迁移（v1–v8）
     ├── transport/                 # 原子 UDS、Direct TLS 1.3、Origin 标记与 Hub Noise NK/yamux/Connect 桥接
@@ -55,7 +56,8 @@ VerdorDaemon/
 | 修改会话 Actor、闲置休眠、更新或 gRPC | [`internal/daemon/INITDEEP.md`](./internal/daemon/INITDEEP.md) | `SessionActor`、三层闲置治理、`ApprovalBroker`、`UpdateDaemon` |
 | 接入或调试内生/外部执行引擎 | [`internal/harness/INITDEEP.md`](./internal/harness/INITDEEP.md) | `bamboo/` + ACP（含复用池/SubAgent）/ Antigravity / Pi / Claude Code / Codex |
 | 调整模型元数据目录或平台 AI 轻调用 | `internal/modelcatalog/` + `internal/platformai/` | `models.dev` ETag 缓存与 `ToolChoice="none"` 无污染轻调用 |
-| 调整内嵌 MCP 网关、打标工具或 Skill | `internal/mcpbridge/` + `internal/skills/` | 32 字节会话 Bearer Token、`verdor_manage_session_tags`、`os.OpenRoot` |
+| 调整内嵌 MCP 网关、打标工具或 Skill | `internal/mcpbridge/` + `internal/skills/` | 32 字节会话 Bearer Token、`verdor_manage_session_tags`、13 项 `verdor_artifact_*`/`verdor_comment_*` 工具、`os.OpenRoot` |
+| 修改产物 CAS 存储、版本 Diff 或统一评论重锚 | `internal/artifact/` | `<DaemonDir>/artifacts/blobs/`（`0700`/`0600` 拒符号链接）、乐观锁 + Turn 占用锁 TTL、`comment_threads` 跨版本重锚 |
 | 修改插件宿主、外部导入或隔离凭据 | [`internal/plugin/INITDEEP.md`](./internal/plugin/INITDEEP.md) | `Broker`、`GrantManager`、`HostCallbackHub`、`importer/`、`secrets.json` |
 | 调整链接卡片与 SSRF 防护 | `internal/preview/` | 插件优先 → 内置实体 → 网页四重 SSRF 抓取（支持 opt-in 同域 Cookie 复用与 `anon:`/`auth:` 缓存隔离） |
 | 调整受控共享 Cookie 存储 | `internal/browser/` | 仅在 `allow_internal_cookies` 开启时持久化同步桌面浏览器 Cookie 并执行精确域名/路径/`Secure` 过滤 |

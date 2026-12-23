@@ -31,7 +31,7 @@ const (
 	MaxTuiFrameBytes       = 256 * 1024      // 单次 RenderTui 帧允许的最大 ANSI/UTF-8 字节长度（256 KiB）
 )
 
-// KnownOpenAbilities 枚举 spec/0005 登记的全部 23 项开放能力标识符（首批 11 项 + 第二批域级聚合 12 项）及其合法声明方向（provides 或 uses）。
+// KnownOpenAbilities 枚举 spec/0005 登记的全部 25 项开放能力标识符（首批 11 项 + 第二批域级聚合 12 项 + 产物子系统 2 项）及其合法声明方向（provides 或 uses）。
 var KnownOpenAbilities = map[string]string{
 	// 首批 11 项基础 Ability。
 	pluginsdk.AbilityAITools:      "provides",
@@ -59,6 +59,10 @@ var KnownOpenAbilities = map[string]string{
 	pluginsdk.AbilityCommandSlash:        "provides",
 	pluginsdk.AbilityContextMention:      "provides",
 	pluginsdk.AbilityGitCommitMessage:    "provides",
+
+	// 产物子系统 2 项开放 Ability（spec/0005 §4.3 · design/0071）。
+	pluginsdk.AbilityArtifactType: "provides",
+	pluginsdk.AbilityHostArtifact: "uses",
 }
 
 // HostSupportedAbilities 列出当前 VerdorDaemon 版本支持并向插件握手返回的全部宿主能力清单。
@@ -87,6 +91,16 @@ var HostSupportedAbilities = []string{
 	pluginsdk.AbilityCommandSlash,
 	pluginsdk.AbilityContextMention,
 	pluginsdk.AbilityGitCommitMessage,
+	pluginsdk.AbilityArtifactType,
+	pluginsdk.AbilityHostArtifact,
+}
+
+// AllowedArtifactPermissions 枚举 host.artifact@v1 允许声明的细粒度产物权限白名单（spec/0005 §4.3 · design/0071）。
+// 严禁通配符 artifact:* 以及任何不可逆硬抹除权限（如 artifact:erase）。
+var AllowedArtifactPermissions = map[string]struct{}{
+	"artifact:read":    {},
+	"artifact:write":   {},
+	"artifact:comment": {},
 }
 
 // AllowedEventDomains 枚举 host.events@v1 允许显式订阅的 11 个真实业务事件域（全部具备宿主生产者，严禁 events:* 通配符）。
@@ -106,7 +120,7 @@ var AllowedEventDomains = map[string]struct{}{
 }
 
 // IsSensitivePermission 报告 perm 是否属于 spec/0005 §6.1 与 design/0014 §7.1 规定的敏感业务权限。
-// 所有敏感权限对全局插件与工作区插件统一实行 Default-Deny，必须由用户显式授权。
+// 所有敏感权限（含 artifact:*）对全局插件与工作区插件统一实行 Default-Deny，必须由用户显式授权。
 func IsSensitivePermission(perm string) bool {
 	p := strings.ToLower(strings.TrimSpace(perm))
 	switch {
@@ -120,7 +134,8 @@ func IsSensitivePermission(perm string) bool {
 		strings.HasPrefix(p, "skills:"),
 		strings.HasPrefix(p, "mcp:"),
 		strings.HasPrefix(p, "background:"),
-		strings.HasPrefix(p, "events:"):
+		strings.HasPrefix(p, "events:"),
+		strings.HasPrefix(p, "artifact:"):
 		return true
 	default:
 		return false
@@ -197,8 +212,34 @@ type Manifest struct {
 	Abilities     AbilitiesConfig         `json:"abilities"`             // 声明提供与使用的开放能力列表
 	Permissions   []string                `json:"permissions,omitempty"` // 申请的细粒度宿主权限列表（如 network:host、secret:key）
 	Links         []LinkRuleConfig        `json:"links,omitempty"`       // 声明用于 link.card@v1 匹配的 URL 规则列表
-	RightSide     *RightSideConfig        `json:"rightSide,omitempty"`   // 可选的右侧栏页签与视图宿主配置
-	Tools         []ToolConfig            `json:"tools,omitempty"`       // 声明暴露给模型调用的静态 AI 工具描述列表
+	RightSide     *RightSideConfig        `json:"rightSide,omitempty"`     // 可选的右侧栏页签与视图宿主配置
+	Tools         []ToolConfig            `json:"tools,omitempty"`         // 声明暴露给模型调用的静态 AI 工具描述列表
+	ArtifactTypes []ArtifactTypeManifest  `json:"artifactTypes,omitempty"` // 声明由 artifact.type@v1 注册的自定义产物类型包列表（统一 camelCase）
+}
+
+// ArtifactTypeManifest 声明由 `artifact.type@v1` 插件提供的自定义产物类型包静态元数据（design/0071 · spec/0005 §4.3）。
+type ArtifactTypeManifest struct {
+	TypeName      string                    `json:"typeName"`                // 全局唯一自定义产物类型标识（禁止覆盖内置 document/web 或使用保留前缀）
+	DisplayName   string                    `json:"displayName,omitempty"`   // 面向用户的产物类型展示名（空时默认回退为 TypeName）
+	Description   string                    `json:"description,omitempty"`   // 产物类型简要用途说明
+	FormatVersion uint32                    `json:"formatVersion,omitempty"` // 格式版本号（0 时归一化为 1）
+	EntryFile     string                    `json:"entryFile,omitempty"`     // 主入口相对文件路径（如 diagram.mmd）
+	Guidance      string                    `json:"guidance,omitempty"`      // 静态兜底写作规范 Markdown（插件未实现动态回调时返回）
+	References    []ArtifactTypeReference   `json:"references,omitempty"`    // 按需渐进披露的静态参考页目录
+	Viewer        *ArtifactTypeViewerConfig `json:"viewer,omitempty"`        // 可选的客户端查看器模式声明
+}
+
+// ArtifactTypeReference 描述自定义产物类型清单声明的单条渐进式披露参考页。
+type ArtifactTypeReference struct {
+	Name    string `json:"name"`              // 参考页唯一标识（供 reference_name 按需拉取）
+	Title   string `json:"title,omitempty"`   // 面向用户的参考页标题（空时默认回退为 Name）
+	Content string `json:"content,omitempty"` // 可选内联参考页 Markdown 正文
+	Path    string `json:"path,omitempty"`    // 可选相对插件根目录的只读参考文档路径
+}
+
+// ArtifactTypeViewerConfig 声明自定义产物类型在客户端的查看器渲染模式。
+type ArtifactTypeViewerConfig struct {
+	Kind string `json:"kind,omitempty"` // 查看器渲染模式："sdui"、"iframe" 或 "fallback"
 }
 
 // ManifestI18n 描述插件清单按 BCP-47 语言标签提供的可选本地化展示文本覆盖（保持老格式 100% 兼容）。
@@ -353,6 +394,15 @@ func IsReservedPluginID(id string) bool {
 		}
 	}
 	return false
+}
+
+// IsReservedArtifactTypeName 报告 typeName 是否命中内核内置产物类型（document / web）或官方保留前缀。
+func IsReservedArtifactTypeName(typeName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(typeName))
+	if lower == "document" || lower == "web" {
+		return true
+	}
+	return IsReservedPluginID(lower)
 }
 
 // ClampSheetWidthRatio 将请求的右侧 Sheet 宽度比例限制在 [0.45, 0.80] 之间；
@@ -598,13 +648,93 @@ func ValidateManifest(m *Manifest, allowReserved bool) error {
 		}
 	}
 
+	// spec/0005 §4.3：严禁 mcp / assets 运行时声明 artifact.type@v1 或 host.artifact@v1。
+	if m.Runtime.Kind == "mcp" || m.Runtime.Kind == "assets" {
+		if m.HasProvidedAbility(pluginsdk.AbilityArtifactType) {
+			return fmt.Errorf("ability %q is forbidden for runtime.kind=%q (only grpc, wasm, or builtin allowed)", pluginsdk.AbilityArtifactType, m.Runtime.Kind)
+		}
+		if m.HasUsedAbility(pluginsdk.AbilityHostArtifact) {
+			return fmt.Errorf("ability %q is forbidden for runtime.kind=%q (only grpc, wasm, or builtin allowed)", pluginsdk.AbilityHostArtifact, m.Runtime.Kind)
+		}
+	}
+
+	if m.HasProvidedAbility(pluginsdk.AbilityArtifactType) && len(m.ArtifactTypes) == 0 {
+		return fmt.Errorf("ability %q requires at least one entry in artifactTypes", pluginsdk.AbilityArtifactType)
+	}
+	seenArtifactTypes := make(map[string]struct{}, len(m.ArtifactTypes))
+	for i := range m.ArtifactTypes {
+		at := &m.ArtifactTypes[i]
+		typeName := strings.TrimSpace(at.TypeName)
+		if !artifactTypeNameRegex.MatchString(typeName) {
+			return fmt.Errorf("invalid artifactTypes[%d].typeName %q (must match %s)", i, at.TypeName, artifactTypeNameRegex.String())
+		}
+		if IsReservedArtifactTypeName(typeName) {
+			return fmt.Errorf("artifactTypes[%d].typeName %q is reserved (cannot override built-in document/web or use reserved prefix)", i, typeName)
+		}
+		if _, dup := seenArtifactTypes[typeName]; dup {
+			return fmt.Errorf("duplicate artifactTypes typeName %q", typeName)
+		}
+		seenArtifactTypes[typeName] = struct{}{}
+		at.TypeName = typeName
+		if strings.TrimSpace(at.DisplayName) == "" {
+			at.DisplayName = typeName
+		}
+		if at.FormatVersion == 0 {
+			at.FormatVersion = 1
+		}
+		if entry := strings.TrimSpace(at.EntryFile); entry != "" {
+			if filepath.IsAbs(entry) || strings.HasPrefix(entry, "/") || strings.Contains(entry, `\`) || strings.ContainsRune(entry, '\x00') || strings.Contains(filepath.ToSlash(entry), "..") {
+				return fmt.Errorf("artifactTypes[%d].entryFile %q must be a safe relative path", i, at.EntryFile)
+			}
+			if strings.HasPrefix(strings.ToLower(strings.TrimPrefix(filepath.ToSlash(entry), "./")), "_verdor") {
+				return fmt.Errorf("artifactTypes[%d].entryFile %q uses reserved _verdor prefix", i, at.EntryFile)
+			}
+		}
+		if at.Viewer != nil {
+			kind := strings.ToLower(strings.TrimSpace(at.Viewer.Kind))
+			switch kind {
+			case "", "sdui", "iframe", "fallback":
+				at.Viewer.Kind = kind
+			default:
+				return fmt.Errorf("artifactTypes[%d].viewer.kind %q must be sdui, iframe, or fallback", i, at.Viewer.Kind)
+			}
+		}
+		seenRefs := make(map[string]struct{}, len(at.References))
+		for j := range at.References {
+			ref := &at.References[j]
+			rName := strings.TrimSpace(ref.Name)
+			if rName == "" {
+				return fmt.Errorf("artifactTypes[%d].references[%d].name is required", i, j)
+			}
+			if _, dup := seenRefs[rName]; dup {
+				return fmt.Errorf("duplicate reference name %q in artifactTypes[%d]", rName, i)
+			}
+			seenRefs[rName] = struct{}{}
+			ref.Name = rName
+			if strings.TrimSpace(ref.Title) == "" {
+				ref.Title = rName
+			}
+			if rPath := strings.TrimSpace(ref.Path); rPath != "" {
+				if filepath.IsAbs(rPath) || strings.HasPrefix(rPath, "/") || strings.Contains(rPath, `\`) || strings.ContainsRune(rPath, '\x00') || strings.Contains(filepath.ToSlash(rPath), "..") {
+					return fmt.Errorf("artifactTypes[%d].references[%d].path %q must be a safe relative path", i, j, ref.Path)
+				}
+			}
+		}
+	}
+
 	for _, perm := range m.Permissions {
 		trimmed := strings.TrimSpace(perm)
 		if trimmed == "" {
 			return errors.New("manifest permissions must not contain empty entries")
 		}
-		if strings.EqualFold(trimmed, "events:*") || (strings.HasPrefix(strings.ToLower(trimmed), "events:") && strings.Contains(trimmed, "*")) {
+		lowerPerm := strings.ToLower(trimmed)
+		if strings.EqualFold(trimmed, "events:*") || (strings.HasPrefix(lowerPerm, "events:") && strings.Contains(trimmed, "*")) {
 			return fmt.Errorf("wildcard event permission %q is forbidden; declare explicit event domains", perm)
+		}
+		if strings.HasPrefix(lowerPerm, "artifact:") {
+			if _, ok := AllowedArtifactPermissions[trimmed]; !ok {
+				return fmt.Errorf("unsupported artifact permission %q (allowed: artifact:read, artifact:write, artifact:comment)", perm)
+			}
 		}
 	}
 
@@ -738,10 +868,11 @@ func MatchURLPattern(pattern, rawURL string) bool {
 // ==============================
 
 var (
-	pluginIDRegex    = regexp.MustCompile(`^[a-z][a-z0-9-]{1,47}$`)                          // 合法插件 ID 格式正则
-	abilityRegex     = regexp.MustCompile(`^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*@v[1-9][0-9]*$`) // 开放能力标识符格式正则
-	toolNameRegex    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)                         // 插件工具名称格式正则
-	reservedPrefixes = []string{"verdor-", "core-", "builtin-", "system-"}                   // 仅允许内置插件通道使用的保留前缀
+	pluginIDRegex         = regexp.MustCompile(`^[a-z][a-z0-9-]{1,47}$`)                          // 合法插件 ID 格式正则
+	abilityRegex          = regexp.MustCompile(`^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*@v[1-9][0-9]*$`) // 开放能力标识符格式正则
+	toolNameRegex         = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)                         // 插件工具名称格式正则
+	artifactTypeNameRegex = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,47}$`)                         // 自定义产物类型标识格式正则
+	reservedPrefixes      = []string{"verdor-", "core-", "builtin-", "system-"}                   // 仅允许内置插件通道使用的保留前缀
 )
 
 func splitPathSegments(p string) []string {

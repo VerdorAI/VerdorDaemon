@@ -303,3 +303,99 @@ func (w *WasmRuntime) registerWave4WasmHostBridges(builder wazero.HostModuleBuil
 		},
 	)
 }
+
+func (w *WasmRuntime) registerArtifactWasmHostBridges(builder wazero.HostModuleBuilder) {
+	// host.artifact@v1（全部 10 项全 Unary 作用域回调，永不暴露 EraseArtifact）。
+	registerWasmHostBridge(w, builder, "host_list_scoped_artifacts",
+		func() *pluginv1.ListScopedArtifactsRequest { return &pluginv1.ListScopedArtifactsRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.ListScopedArtifactsResponse {
+			return &pluginv1.ListScopedArtifactsResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ListScopedArtifactsRequest) (*pluginv1.ListScopedArtifactsResponse, error) {
+			return w.callback.ListScopedArtifactsForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_get_scoped_artifact",
+		func() *pluginv1.GetScopedArtifactRequest { return &pluginv1.GetScopedArtifactRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.GetScopedArtifactResponse {
+			return &pluginv1.GetScopedArtifactResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.GetScopedArtifactRequest) (*pluginv1.GetScopedArtifactResponse, error) {
+			return w.callback.GetScopedArtifactForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_get_scoped_artifact_version",
+		func() *pluginv1.GetScopedArtifactVersionRequest { return &pluginv1.GetScopedArtifactVersionRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.GetScopedArtifactVersionResponse {
+			return &pluginv1.GetScopedArtifactVersionResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.GetScopedArtifactVersionRequest) (*pluginv1.GetScopedArtifactVersionResponse, error) {
+			return w.callback.GetScopedArtifactVersionForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_read_artifact_blob_chunk",
+		func() *pluginv1.ReadArtifactBlobChunkRequest { return &pluginv1.ReadArtifactBlobChunkRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.ReadArtifactBlobChunkResponse {
+			return &pluginv1.ReadArtifactBlobChunkResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ReadArtifactBlobChunkRequest) (*pluginv1.ReadArtifactBlobChunkResponse, error) {
+			return w.callback.ReadArtifactBlobChunkForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_upload_plugin_artifact_blob_chunk",
+		func() *pluginv1.UploadPluginArtifactBlobChunkRequest {
+			return &pluginv1.UploadPluginArtifactBlobChunkRequest{}
+		},
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.UploadPluginArtifactBlobChunkResponse {
+			return &pluginv1.UploadPluginArtifactBlobChunkResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.UploadPluginArtifactBlobChunkRequest) (*pluginv1.UploadPluginArtifactBlobChunkResponse, error) {
+			return w.callback.UploadPluginArtifactBlobChunkForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_create_plugin_artifact",
+		func() *pluginv1.CreatePluginArtifactRequest { return &pluginv1.CreatePluginArtifactRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.CreatePluginArtifactResponse {
+			return &pluginv1.CreatePluginArtifactResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.CreatePluginArtifactRequest) (*pluginv1.CreatePluginArtifactResponse, error) {
+			return w.callback.CreatePluginArtifactForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_update_plugin_artifact",
+		func() *pluginv1.UpdatePluginArtifactRequest { return &pluginv1.UpdatePluginArtifactRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.UpdatePluginArtifactResponse {
+			return &pluginv1.UpdatePluginArtifactResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.UpdatePluginArtifactRequest) (*pluginv1.UpdatePluginArtifactResponse, error) {
+			return w.callback.UpdatePluginArtifactForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_list_scoped_comments",
+		func() *pluginv1.ListScopedCommentsRequest { return &pluginv1.ListScopedCommentsRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.ListScopedCommentsResponse {
+			return &pluginv1.ListScopedCommentsResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ListScopedCommentsRequest) (*pluginv1.ListScopedCommentsResponse, error) {
+			return w.callback.ListScopedCommentsForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_reply_scoped_comment",
+		func() *pluginv1.ReplyScopedCommentRequest { return &pluginv1.ReplyScopedCommentRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.ReplyScopedCommentResponse {
+			return &pluginv1.ReplyScopedCommentResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ReplyScopedCommentRequest) (*pluginv1.ReplyScopedCommentResponse, error) {
+			return w.callback.ReplyScopedCommentForAuth(ctx, auth, req)
+		},
+	)
+	registerWasmHostBridge(w, builder, "host_resolve_scoped_comment",
+		func() *pluginv1.ResolveScopedCommentRequest { return &pluginv1.ResolveScopedCommentRequest{} },
+		func(e *pluginv1.PluginErrorInfo) *pluginv1.ResolveScopedCommentResponse {
+			return &pluginv1.ResolveScopedCommentResponse{Error: e}
+		},
+		func(ctx context.Context, auth *PluginSessionAuth, req *pluginv1.ResolveScopedCommentRequest) (*pluginv1.ResolveScopedCommentResponse, error) {
+			return w.callback.ResolveScopedCommentForAuth(ctx, auth, req)
+		},
+	)
+}

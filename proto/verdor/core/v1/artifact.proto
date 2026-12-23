@@ -1,0 +1,569 @@
+syntax = "proto3";
+
+package verdor.core.v1;
+
+option go_package = "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1;corev1";
+
+// ArtifactService manages persistent content-addressed artifacts, version history,
+// E2EE chunked blob transfer, unified comment threads, and open artifact type catalogs.
+service ArtifactService {
+  // Listing, inspection, version history, and authoritative content diff.
+  rpc ListArtifacts(ListArtifactsRequest) returns (ListArtifactsResponse);
+  rpc GetArtifact(GetArtifactRequest) returns (GetArtifactResponse);
+  rpc ListArtifactVersions(ListArtifactVersionsRequest) returns (ListArtifactVersionsResponse);
+  rpc GetArtifactVersion(GetArtifactVersionRequest) returns (GetArtifactVersionResponse);
+  rpc GetArtifactDiff(GetArtifactDiffRequest) returns (GetArtifactDiffResponse);
+
+  // Dual-runtime (gRPC + Connect HTTP/1.1) chunked blob transfer and mutations.
+  rpc UploadArtifactBlobChunk(UploadArtifactBlobChunkRequest) returns (UploadArtifactBlobChunkResponse);
+  rpc AbortArtifactBlobUpload(AbortArtifactBlobUploadRequest) returns (AbortArtifactBlobUploadResponse);
+  rpc PullArtifactBlob(PullArtifactBlobRequest) returns (stream PullArtifactBlobResponse);
+  rpc CreateArtifact(CreateArtifactRequest) returns (CreateArtifactResponse);
+  rpc UpdateArtifact(UpdateArtifactRequest) returns (UpdateArtifactResponse);
+  rpc RestoreArtifactVersion(RestoreArtifactVersionRequest) returns (RestoreArtifactVersionResponse);
+  rpc RenameArtifact(RenameArtifactRequest) returns (RenameArtifactResponse);
+  rpc DeleteArtifact(DeleteArtifactRequest) returns (DeleteArtifactResponse);
+  rpc RestoreDeletedArtifact(RestoreDeletedArtifactRequest) returns (RestoreDeletedArtifactResponse);
+  rpc EraseArtifact(EraseArtifactRequest) returns (EraseArtifactResponse);
+  rpc PurgeExpiredArtifacts(PurgeExpiredArtifactsRequest) returns (PurgeExpiredArtifactsResponse);
+
+  // Cross-device read watermark and real-time event stream.
+  rpc MarkArtifactSeen(MarkArtifactSeenRequest) returns (MarkArtifactSeenResponse);
+  rpc WatchArtifactEvents(WatchArtifactEventsRequest) returns (stream WatchArtifactEventsResponse);
+
+  // Unified persistent comment threads (shared by Artifacts and workspace Markdown files).
+  rpc ListCommentThreads(ListCommentThreadsRequest) returns (ListCommentThreadsResponse);
+  rpc CreateCommentThread(CreateCommentThreadRequest) returns (CreateCommentThreadResponse);
+  rpc ReplyCommentThread(ReplyCommentThreadRequest) returns (ReplyCommentThreadResponse);
+  rpc SetCommentThreadResolved(SetCommentThreadResolvedRequest) returns (SetCommentThreadResolvedResponse);
+  rpc DeleteCommentThread(DeleteCommentThreadRequest) returns (DeleteCommentThreadResponse);
+  rpc DeleteUnsentComment(DeleteUnsentCommentRequest) returns (DeleteUnsentCommentResponse);
+  rpc MarkCommentsSent(MarkCommentsSentRequest) returns (MarkCommentsSentResponse);
+
+  // Built-in and open plugin artifact type catalog and progressive-disclosure guidance.
+  rpc ListArtifactTypes(ListArtifactTypesRequest) returns (ListArtifactTypesResponse);
+  rpc GetArtifactTypeGuidance(GetArtifactTypeGuidanceRequest) returns (GetArtifactTypeGuidanceResponse);
+}
+
+enum CommentTargetKind {
+  COMMENT_TARGET_KIND_UNSPECIFIED = 0;
+  COMMENT_TARGET_KIND_ARTIFACT = 1;
+  COMMENT_TARGET_KIND_WORKSPACE_FILE = 2;
+}
+
+enum CommentThreadStatus {
+  COMMENT_THREAD_STATUS_UNSPECIFIED = 0;
+  COMMENT_THREAD_STATUS_OPEN = 1;
+  COMMENT_THREAD_STATUS_RESOLVED = 2;
+}
+
+enum CommentAuthorKind {
+  COMMENT_AUTHOR_KIND_UNSPECIFIED = 0;
+  COMMENT_AUTHOR_KIND_USER = 1;
+  COMMENT_AUTHOR_KIND_AGENT = 2;
+}
+
+enum ArtifactDiffChangeKind {
+  ARTIFACT_DIFF_CHANGE_KIND_UNSPECIFIED = 0;
+  ARTIFACT_DIFF_CHANGE_KIND_ADDED = 1;
+  ARTIFACT_DIFF_CHANGE_KIND_REMOVED = 2;
+  ARTIFACT_DIFF_CHANGE_KIND_MODIFIED = 3;
+}
+
+message ArtifactHoldState {
+  string artifact_id = 1;
+  string session_id = 2;
+  string turn_id = 3;
+  repeated string pieces = 4;
+  int64 updated_unix_ms = 5;
+}
+
+message ArtifactSummary {
+  string artifact_id = 1;
+  string daemon_id = 2;
+  string project_id = 3;
+  string creator_session_id = 4;
+  string latest_session_id = 5;
+  string title = 6;
+  string type_name = 7;
+  string provider_plugin_id = 8;
+  uint64 head_version = 9;
+  uint64 seen_version = 10;
+  string linked_mount_id = 11;
+  string linked_relative_path = 12;
+  int64 created_unix_ms = 13;
+  int64 updated_unix_ms = 14;
+  int64 deleted_unix_ms = 15;
+  uint32 open_comment_count = 16;
+  uint32 unsent_comment_count = 17;
+  ArtifactHoldState active_hold = 18;
+}
+
+message ArtifactVersionSummary {
+  string artifact_id = 1;
+  uint64 version = 2;
+  string type_name = 3;
+  uint32 format_version = 4;
+  string author_session_id = 5;
+  string note = 6;
+  uint32 file_count = 7;
+  uint64 total_bytes = 8;
+  int64 created_unix_ms = 9;
+}
+
+message ArtifactVersionFile {
+  string path = 1;
+  string blob_sha256 = 2;
+  uint64 size_bytes = 3;
+  string mime_type = 4;
+}
+
+message ArtifactFileInput {
+  string path = 1;
+  // Exactly one of inline_content, blob_sha256, or workspace source_path is set.
+  bytes inline_content = 2;
+  string blob_sha256 = 3;
+  string source_mount_id = 4;
+  string source_relative_path = 5;
+  string mime_type = 6;
+}
+
+message ArtifactTextEdit {
+  string path = 1;
+  string old_text = 2;
+  string new_text = 3;
+  bool replace_all = 4;
+}
+
+message ArtifactDiffEntry {
+  string path = 1;
+  ArtifactDiffChangeKind change_kind = 2;
+  string section_label = 3;
+  uint32 block_index = 4;
+  string before_excerpt = 5;
+  string after_excerpt = 6;
+  string from_sha256 = 7;
+  string to_sha256 = 8;
+  uint64 from_bytes = 9;
+  uint64 to_bytes = 10;
+}
+
+message ListArtifactsRequest {
+  string project_id = 1;
+  string session_id = 2;
+  string type_name = 3;
+  bool include_deleted = 4;
+  bool only_deleted = 5;
+  string query = 6;
+  uint32 page_size = 7;
+  string cursor = 8;
+}
+
+message ListArtifactsResponse {
+  repeated ArtifactSummary artifacts = 1;
+  string next_cursor = 2;
+}
+
+message GetArtifactRequest {
+  string artifact_id = 1;
+  bool include_deleted = 2;
+}
+
+message GetArtifactResponse {
+  ArtifactSummary artifact = 1;
+  ArtifactVersionSummary head_version_meta = 2;
+  repeated ArtifactVersionFile head_files = 3;
+}
+
+message ListArtifactVersionsRequest {
+  string artifact_id = 1;
+  uint32 page_size = 2;
+  string cursor = 3;
+}
+
+message ListArtifactVersionsResponse {
+  repeated ArtifactVersionSummary versions = 1;
+  string next_cursor = 2;
+}
+
+message GetArtifactVersionRequest {
+  string artifact_id = 1;
+  uint64 version = 2;
+}
+
+message GetArtifactVersionResponse {
+  ArtifactVersionSummary version_meta = 1;
+  repeated ArtifactVersionFile files = 2;
+}
+
+message GetArtifactDiffRequest {
+  string artifact_id = 1;
+  uint64 from_version = 2;
+  uint64 to_version = 3;
+}
+
+message GetArtifactDiffResponse {
+  string artifact_id = 1;
+  uint64 from_version = 2;
+  uint64 to_version = 3;
+  repeated ArtifactDiffEntry entries = 4;
+  repeated string changed_paths = 5;
+}
+
+message UploadArtifactBlobChunkRequest {
+  // Empty on the first chunk to allocate a new upload session; required on subsequent chunks.
+  string upload_id = 1;
+  uint64 offset = 2;
+  bytes chunk = 3;
+  uint64 total_bytes = 4;
+  string expected_sha256 = 5;
+  bool is_final = 6;
+}
+
+message UploadArtifactBlobChunkResponse {
+  string upload_id = 1;
+  uint64 received_bytes = 2;
+  bool finalized = 3;
+  string blob_sha256 = 4;
+  uint64 size_bytes = 5;
+}
+
+message AbortArtifactBlobUploadRequest {
+  string upload_id = 1;
+}
+
+message AbortArtifactBlobUploadResponse {
+  bool aborted = 1;
+}
+
+message PullArtifactBlobRequest {
+  string blob_sha256 = 1;
+  uint64 offset = 2;
+  uint32 chunk_bytes = 3;
+}
+
+message PullArtifactBlobResponse {
+  string blob_sha256 = 1;
+  uint64 offset = 2;
+  uint64 total_bytes = 3;
+  bytes chunk = 4;
+  bool eof = 5;
+}
+
+message CreateArtifactRequest {
+  string project_id = 1;
+  string session_id = 2;
+  string title = 3;
+  string type_name = 4;
+  string note = 5;
+  repeated ArtifactFileInput files = 6;
+  string linked_mount_id = 7;
+  string linked_relative_path = 8;
+}
+
+message CreateArtifactResponse {
+  ArtifactSummary artifact = 1;
+  ArtifactVersionSummary version_meta = 2;
+  repeated ArtifactVersionFile files = 3;
+}
+
+message UpdateArtifactRequest {
+  string artifact_id = 1;
+  uint64 base_version = 2;
+  string session_id = 3;
+  string title = 4;
+  string note = 5;
+  // When replace_all_files is true, files represent the full new version snapshot;
+  // otherwise files/edits/delete_paths patch the base_version snapshot.
+  bool replace_all_files = 6;
+  repeated ArtifactFileInput files = 7;
+  repeated ArtifactTextEdit edits = 8;
+  repeated string delete_paths = 9;
+  string linked_expected_sha256 = 10;
+}
+
+message UpdateArtifactResponse {
+  ArtifactSummary artifact = 1;
+  ArtifactVersionSummary version_meta = 2;
+  repeated ArtifactVersionFile files = 3;
+  bool conflict = 4;
+  uint64 latest_version = 5;
+  repeated string changed_paths = 6;
+}
+
+message RestoreArtifactVersionRequest {
+  string artifact_id = 1;
+  uint64 target_version = 2;
+  uint64 base_version = 3;
+  string session_id = 4;
+  string note = 5;
+}
+
+message RestoreArtifactVersionResponse {
+  ArtifactSummary artifact = 1;
+  ArtifactVersionSummary version_meta = 2;
+  repeated ArtifactVersionFile files = 3;
+}
+
+message RenameArtifactRequest {
+  string artifact_id = 1;
+  string title = 2;
+}
+
+message RenameArtifactResponse {
+  ArtifactSummary artifact = 1;
+}
+
+message DeleteArtifactRequest {
+  string artifact_id = 1;
+}
+
+message DeleteArtifactResponse {
+  ArtifactSummary artifact = 1;
+}
+
+message RestoreDeletedArtifactRequest {
+  string artifact_id = 1;
+}
+
+message RestoreDeletedArtifactResponse {
+  ArtifactSummary artifact = 1;
+}
+
+message EraseArtifactRequest {
+  string artifact_id = 1;
+}
+
+message EraseArtifactResponse {
+  bool erased = 1;
+  uint64 purged_blobs = 2;
+}
+
+message PurgeExpiredArtifactsRequest {
+  int64 retention_ms = 1;
+}
+
+message PurgeExpiredArtifactsResponse {
+  uint64 purged_artifacts = 1;
+  uint64 purged_blobs = 2;
+  uint64 reclaimed_bytes = 3;
+}
+
+message MarkArtifactSeenRequest {
+  string artifact_id = 1;
+  uint64 version = 2;
+}
+
+message MarkArtifactSeenResponse {
+  string artifact_id = 1;
+  uint64 seen_version = 2;
+}
+
+message WatchArtifactEventsRequest {
+  string project_id = 1;
+  string session_id = 2;
+  string artifact_id = 3;
+}
+
+message ArtifactWritingEvent {
+  string artifact_id = 1;
+  string session_id = 2;
+  string turn_id = 3;
+  string call_id = 4;
+  string place = 5;
+  string path = 6;
+  bool live = 7;
+  int64 timestamp_unix_ms = 8;
+}
+
+message ArtifactVersionChangedEvent {
+  ArtifactSummary artifact = 1;
+  string action = 2; // "created" | "updated" | "restored" | "renamed" | "deleted" | "undeleted" | "erased" | "seen"
+}
+
+message ArtifactHoldChangedEvent {
+  string artifact_id = 1;
+  bool held = 2;
+  ArtifactHoldState hold = 3;
+}
+
+message CommentThreadChangedEvent {
+  CommentTargetKind target_kind = 1;
+  string target_id = 2;
+  string action = 3; // "created" | "replied" | "resolved" | "reopened" | "deleted" | "sent" | "reanchored"
+  CommentThread thread = 4;
+  string deleted_thread_id = 5;
+}
+
+message WatchArtifactEventsResponse {
+  uint64 event_seq = 1;
+  int64 timestamp_unix_ms = 2;
+  oneof event {
+    ArtifactVersionChangedEvent version_changed = 10;
+    ArtifactWritingEvent writing = 11;
+    ArtifactHoldChangedEvent hold_changed = 12;
+    CommentThreadChangedEvent comment_changed = 13;
+  }
+}
+
+message CommentAnchor {
+  // Artifact anchor fields.
+  string artifact_id = 1;
+  uint64 version = 2;
+  string path = 3;
+  uint32 block_index = 4;
+  string block_text_hash = 5;
+  string quote_text = 6;
+  uint32 offset = 7;
+  string element_tag = 8;
+  bool missing = 9;
+
+  // Workspace file anchor fields.
+  string mount_id = 10;
+  string relative_path = 11;
+  string content_sha256 = 12;
+  string anchor_kind = 13; // "line" | "paragraph"
+  uint32 start_line = 14;
+  uint32 end_line = 15;
+  uint32 start_block = 16;
+  uint32 end_block = 17;
+}
+
+message CommentEntry {
+  string comment_id = 1;
+  string thread_id = 2;
+  uint32 seq = 3;
+  CommentAuthorKind author_kind = 4;
+  string author_session_id = 5;
+  string body = 6;
+  int64 sent_unix_ms = 7;
+  int64 created_unix_ms = 8;
+}
+
+message CommentThread {
+  string thread_id = 1;
+  CommentTargetKind target_kind = 2;
+  string target_id = 3;
+  string creator_session_id = 4;
+  CommentAnchor anchor = 5;
+  CommentThreadStatus status = 6;
+  string sent_session_id = 7;
+  int64 sent_unix_ms = 8;
+  int64 created_unix_ms = 9;
+  int64 updated_unix_ms = 10;
+  int64 resolved_unix_ms = 11;
+  repeated CommentEntry entries = 12;
+}
+
+message ListCommentThreadsRequest {
+  CommentTargetKind target_kind = 1;
+  string target_id = 2;
+  string creator_session_id = 3;
+  bool include_resolved = 4;
+  bool only_unsent = 5;
+}
+
+message ListCommentThreadsResponse {
+  repeated CommentThread threads = 1;
+}
+
+message CreateCommentThreadRequest {
+  CommentTargetKind target_kind = 1;
+  string target_id = 2;
+  string creator_session_id = 3;
+  CommentAnchor anchor = 4;
+  string body = 5;
+}
+
+message CreateCommentThreadResponse {
+  CommentThread thread = 1;
+}
+
+message ReplyCommentThreadRequest {
+  string thread_id = 1;
+  CommentAuthorKind author_kind = 2;
+  string author_session_id = 3;
+  string body = 4;
+}
+
+message ReplyCommentThreadResponse {
+  CommentThread thread = 1;
+  CommentEntry entry = 2;
+}
+
+message SetCommentThreadResolvedRequest {
+  string thread_id = 1;
+  bool resolved = 2;
+}
+
+message SetCommentThreadResolvedResponse {
+  CommentThread thread = 1;
+}
+
+message DeleteCommentThreadRequest {
+  string thread_id = 1;
+}
+
+message DeleteCommentThreadResponse {
+  bool deleted = 1;
+}
+
+message DeleteUnsentCommentRequest {
+  string comment_id = 1;
+}
+
+message DeleteUnsentCommentResponse {
+  bool deleted = 1;
+  bool thread_deleted = 2;
+}
+
+message MarkCommentsSentRequest {
+  repeated string thread_ids = 1;
+  string session_id = 2;
+}
+
+message MarkCommentsSentResponse {
+  uint32 marked_threads = 1;
+  int64 sent_unix_ms = 2;
+}
+
+message ArtifactTypeReferenceSummary {
+  string name = 1;
+  string title = 2;
+}
+
+message ArtifactTypeDescriptor {
+  string type_name = 1;
+  string display_name = 2;
+  uint32 format_version = 3;
+  string entry_file = 4;
+  bool builtin = 5;
+  string provider_plugin_id = 6;
+  string viewer_kind = 7; // "builtin_document" | "builtin_web" | "sdui" | "iframe" | "fallback"
+  bool available = 8;
+  string description = 9;
+  repeated ArtifactTypeReferenceSummary references = 10;
+}
+
+message ListArtifactTypesRequest {
+  string workspace_root = 1;
+}
+
+message ListArtifactTypesResponse {
+  repeated ArtifactTypeDescriptor types = 1;
+}
+
+message GetArtifactTypeGuidanceRequest {
+  string type_name = 1;
+  string reference_name = 2;
+  string workspace_root = 3;
+}
+
+message GetArtifactTypeGuidanceResponse {
+  string type_name = 1;
+  uint32 format_version = 2;
+  string guidance_markdown = 3;
+  string reference_name = 4;
+  string reference_markdown = 5;
+  repeated ArtifactTypeReferenceSummary references = 6;
+}

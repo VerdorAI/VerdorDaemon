@@ -38,6 +38,9 @@ func (c *HostClient) Catalog() *CatalogClient { return &CatalogClient{host: c} }
 // Events 返回 `host.events@v1` 统一事件订阅领域客户端。
 func (c *HostClient) Events() *EventsClient { return &EventsClient{host: c} }
 
+// Artifact 返回 `host.artifact@v1` 作用域产物与评论读写领域客户端（全 Unary）。
+func (c *HostClient) Artifact() *ArtifactClient { return &ArtifactClient{host: c} }
+
 // ==============================
 // StorageClient（host.storage@v1）
 // ==============================
@@ -374,6 +377,85 @@ func (e *EventsClient) GetRecoveryState(ctx context.Context, req *pluginv1.GetEv
 		return nil, err
 	}
 	return e.host.client.GetEventRecoveryState(e.host.withToken(ctx), req)
+}
+
+// ==============================
+// ArtifactClient（host.artifact@v1 · 全 Unary）
+// ==============================
+
+// ArtifactClient 封装 `host.artifact@v1` 作用域产物与统一评论回调（全 Unary，不含硬抹除）。
+type ArtifactClient struct {
+	host *HostClient
+}
+
+func (a *ArtifactClient) ListScopedArtifacts(ctx context.Context, req *pluginv1.ListScopedArtifactsRequest) (*pluginv1.ListScopedArtifactsResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.ListScopedArtifacts(a.host.withToken(ctx), req)
+}
+
+func (a *ArtifactClient) GetScopedArtifact(ctx context.Context, req *pluginv1.GetScopedArtifactRequest) (*pluginv1.GetScopedArtifactResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.GetScopedArtifact(a.host.withToken(ctx), req)
+}
+
+func (a *ArtifactClient) GetScopedArtifactVersion(ctx context.Context, req *pluginv1.GetScopedArtifactVersionRequest) (*pluginv1.GetScopedArtifactVersionResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.GetScopedArtifactVersion(a.host.withToken(ctx), req)
+}
+
+func (a *ArtifactClient) ReadBlobChunk(ctx context.Context, req *pluginv1.ReadArtifactBlobChunkRequest) (*pluginv1.ReadArtifactBlobChunkResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.ReadArtifactBlobChunk(a.host.withToken(ctx), req)
+}
+
+func (a *ArtifactClient) UploadBlobChunk(ctx context.Context, req *pluginv1.UploadPluginArtifactBlobChunkRequest) (*pluginv1.UploadPluginArtifactBlobChunkResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.UploadPluginArtifactBlobChunk(a.host.withToken(ctx), req)
+}
+
+func (a *ArtifactClient) CreateArtifact(ctx context.Context, req *pluginv1.CreatePluginArtifactRequest) (*pluginv1.CreatePluginArtifactResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.CreatePluginArtifact(a.host.withToken(ctx), req)
+}
+
+func (a *ArtifactClient) UpdateArtifact(ctx context.Context, req *pluginv1.UpdatePluginArtifactRequest) (*pluginv1.UpdatePluginArtifactResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.UpdatePluginArtifact(a.host.withToken(ctx), req)
+}
+
+func (a *ArtifactClient) ListScopedComments(ctx context.Context, req *pluginv1.ListScopedCommentsRequest) (*pluginv1.ListScopedCommentsResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.ListScopedComments(a.host.withToken(ctx), req)
+}
+
+func (a *ArtifactClient) ReplyScopedComment(ctx context.Context, req *pluginv1.ReplyScopedCommentRequest) (*pluginv1.ReplyScopedCommentResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.ReplyScopedComment(a.host.withToken(ctx), req)
+}
+
+func (a *ArtifactClient) ResolveScopedComment(ctx context.Context, req *pluginv1.ResolveScopedCommentRequest) (*pluginv1.ResolveScopedCommentResponse, error) {
+	if err := a.host.requireConnected(); err != nil {
+		return nil, err
+	}
+	return a.host.client.ResolveScopedComment(a.host.withToken(ctx), req)
 }
 
 // ==============================

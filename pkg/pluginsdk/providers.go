@@ -80,6 +80,20 @@ type CommitMessageProvider interface {
 	SuggestCommitMessage(ctx context.Context, host *HostClient, req *pluginv1.SuggestCommitMessageRequest) (*pluginv1.SuggestCommitMessageResponse, error)
 }
 
+// ArtifactTypeProvider 由对外提供 [AbilityArtifactType] 能力的插件实现（全部为 Unary 回调）。
+type ArtifactTypeProvider interface {
+	// GetArtifactTypeGuidance 返回自定义产物类型的写作规范与参考页（渐进披露）。
+	GetArtifactTypeGuidance(ctx context.Context, host *HostClient, req *pluginv1.GetArtifactTypeGuidanceRequest) (*pluginv1.GetArtifactTypeGuidanceResponse, error)
+	// ValidateArtifact 校验即将入库的自定义产物文件清单与内容合法性。
+	ValidateArtifact(ctx context.Context, host *HostClient, req *pluginv1.ValidateArtifactRequest) (*pluginv1.ValidateArtifactResponse, error)
+	// DiffArtifact 基于两个版本的真实文件计算语义级差异条目。
+	DiffArtifact(ctx context.Context, host *HostClient, req *pluginv1.DiffArtifactRequest) (*pluginv1.DiffArtifactResponse, error)
+	// MigrateArtifact 执行旧格式版本向当前格式版本的逐级迁移。
+	MigrateArtifact(ctx context.Context, host *HostClient, req *pluginv1.MigrateArtifactRequest) (*pluginv1.MigrateArtifactResponse, error)
+	// ExportArtifact 将产物导出为目标格式；大体积结果应经 host.Artifact().UploadBlobChunk 写入后仅返回 blob_sha256。
+	ExportArtifact(ctx context.Context, host *HostClient, req *pluginv1.ExportArtifactRequest) (*pluginv1.ExportArtifactResponse, error)
+}
+
 // ==============================
 // 服务运行配置
 // ==============================
@@ -101,6 +115,7 @@ type ServeConfig struct {
 	SlashCommands SlashCommandProvider  // [AbilityCommandSlash] 能力实现；为 nil 时 ListSlashCommands 返回空列表
 	Mentions      MentionProvider       // [AbilityContextMention] 能力实现；为 nil 时 CompletePluginMention 返回空列表
 	CommitMessage CommitMessageProvider // [AbilityGitCommitMessage] 能力实现；为 nil 时 SuggestCommitMessage 返回 Unimplemented
+	ArtifactTypes ArtifactTypeProvider  // [AbilityArtifactType] 能力实现；为 nil 时对应回调返回 Unimplemented
 
 	OnHandshake func(ctx context.Context, host *HostClient, req *pluginv1.HandshakeRequest) error // 握手建连完成后的可选钩子，返回错误将导致 Handshake 失败
 	Stdout      io.Writer                                                                         // 输出首行握手串的目标写入器，为 nil 时默认使用 os.Stdout

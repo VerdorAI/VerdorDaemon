@@ -16,6 +16,7 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/artifact"
 	"github.com/VerdorAI/VerdorDaemon/internal/automation"
 	"github.com/VerdorAI/VerdorDaemon/internal/background"
 	"github.com/VerdorAI/VerdorDaemon/internal/browser"
@@ -150,6 +151,8 @@ type Runtime struct {
 	browserHub      *browser.ClientBridgeHub      // 在线桌面端 Browser Use 双向控制枢纽（design/0061）
 	computerHub     *computer.BridgeHub           // 在线桌面端 Computer Use 本机控制中枢（design/0062）
 	automationSvc   *automation.Service           // 常驻自动化计划管理与调度业务服务（design/0065）
+	artifactSvc     *artifact.Service             // 产物子系统 CAS、版本与统一评论领域服务（design/0071）
+	artifactTools   *mcpbridge.ArtifactToolProvider // 产物与统一评论 13 工具提供者（MCP 网关与内生 Bamboo 共用）
 	gitTrigger      *automation.GitTriggerWatcher // 常驻本地 Git 分支推进监听器（零 .git/hooks，仅非 --ephemeral 启用）
 	webhookCtrl     *transport.WebhookServerController // 可选独立通用 Webhook HTTP 监听控制器（默认关闭，仅非 --ephemeral 启用）
 	hubCtrl         *hubRelayController           // 可热重载的 VerdorHub 中继插件生命周期控制器
@@ -262,6 +265,11 @@ func (r *Runtime) Supervisor() *supervisor.ProcessSupervisor {
 // AutomationService 返回初始化完成后的自动化计划管理服务；未配置持久化仓储时可能为 nil。
 func (r *Runtime) AutomationService() *automation.Service {
 	return r.automationSvc
+}
+
+// ArtifactService 返回初始化完成后的产物子系统领域服务；未配置持久化仓储时可能为 nil。
+func (r *Runtime) ArtifactService() *artifact.Service {
+	return r.artifactSvc
 }
 
 // AutomationWebhookAddr 返回独立通用 Webhook 监听器当前实际绑定地址；未开启或临时边车模式返回空串。
@@ -716,6 +724,55 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		r.corePool.SetBrowserBackend(browserHub)
 		r.corePool.SetComputerBackend(computerHub)
 	}
+	if artRepo, okArt := r.deps.Store.(contracts.ArtifactRepository); okArt && artRepo != nil {
+		if cmtRepo, okCmt := r.deps.Store.(contracts.CommentRepository); okCmt && cmtRepo != nil {
+			var casDir string
+			if r.deps.Ephemeral {
+				tmpArtDir, tmpErr := os.MkdirTemp("", "verdor-ephemeral-artifacts-*")
+				if tmpErr != nil {
+					return fmt.Errorf("app: create ephemeral artifacts dir: %w", tmpErr)
+				}
+				_ = os.Chmod(tmpArtDir, 0o700)
+				defer func() { _ = os.RemoveAll(tmpArtDir) }()
+				casDir = tmpArtDir
+			} else {
+				casDir = strings.TrimSpace(paths.ArtifactsDir)
+				if casDir == "" && strings.TrimSpace(paths.DaemonDir) != "" {
+					casDir = filepath.Join(paths.DaemonDir, "artifacts")
+				}
+			}
+			casStore, casErr := artifact.NewCASStore(casDir)
+			if casErr != nil {
+				return fmt.Errorf("app: initialize artifact cas store: %w", casErr)
+			}
+			artSvc, artErr := artifact.NewService(artifact.Config{
+				DaemonID:        r.daemonID,
+				ArtifactRepo:    artRepo,
+				CommentRepo:     cmtRepo,
+				BlobStore:       casStore,
+				TypeRegistry:    &appArtifactTypeRegistry{rt: r},
+				SessionResolver: r.corePool,
+				NoticePublisher: r.noticeBus.PublishArtifactChanged,
+				WorkspaceSyncer: r.syncLinkedArtifactWorkspaceFile,
+			})
+			if artErr != nil {
+				return fmt.Errorf("app: initialize artifact service: %w", artErr)
+			}
+			r.artifactSvc = artSvc
+			artTools, tErr := mcpbridge.NewArtifactToolProvider(mcpbridge.ArtifactToolProviderOptions{
+				Service:  artSvc,
+				Resolver: r.corePool,
+			})
+			if tErr != nil {
+				return fmt.Errorf("app: initialize artifact mcp tools: %w", tErr)
+			}
+			r.artifactTools = artTools
+			if r.corePool != nil {
+				r.corePool.SetArtifactTurnLockObserver(artSvc)
+				r.corePool.SetArtifactTools(artTools)
+			}
+		}
+	}
 	if autoRepo, ok := r.deps.Store.(contracts.AutomationRepository); ok && autoRepo != nil {
 		autoCfgReader := func() *contracts.AutomationConfig {
 			cfg, sErr := r.deps.Config.Settings(context.Background())
@@ -1164,6 +1221,14 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		})
 	}
 
+	var artifactFacade contracts.ArtifactServiceFacade
+	if r.artifactSvc != nil {
+		artifactFacade = r.artifactSvc
+	}
+	var automationFacade contracts.AutomationService
+	if r.automationSvc != nil {
+		automationFacade = r.automationSvc
+	}
 	svcs := transport.Services{
 		Node: daemon.NewNodeServer(daemon.NodeServerConfig{
 			Config:               r.deps.Config,
@@ -1192,7 +1257,8 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		Project:    projServer,
 		Usage:      daemon.NewUsageServer(usageMgr),
 		Browser:    daemon.NewBrowserServer(browserHub),
-		Automation: daemon.NewAutomationServer(r.automationSvc),
+		Automation: daemon.NewAutomationServer(automationFacade),
+		Artifact:   daemon.NewArtifactServer(artifactFacade),
 	}
 	r.hubCtrl.SetServices(svcs)
 
@@ -1221,6 +1287,54 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 
 	stopQuotaAutoRefresh := usageMgr.StartAutoRefresh(ctx, usage.DefaultAutoRefreshInterval)
 	defer stopQuotaAutoRefresh()
+
+	// 仅在常驻获排他锁且非 --ephemeral 模式下启动每日过期回收与孤儿 blob GC 协程（design/0071 §2.2）。
+	if !r.deps.Ephemeral && r.artifactSvc != nil {
+		r.mu.RLock()
+		hasHostLock := r.hostLock != nil
+		r.mu.RUnlock()
+		if hasHostLock {
+			baseCtx := ctx
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			gcCtx, gcCancel := context.WithCancel(baseCtx)
+			gcDone := make(chan struct{})
+			artSvc := r.artifactSvc
+			go func() {
+				defer close(gcDone)
+				ticker := time.NewTicker(24 * time.Hour)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-gcCtx.Done():
+						return
+					case <-r.stopGuard:
+						return
+					case <-ticker.C:
+						resp, gcErr := artSvc.PurgeExpiredArtifacts(gcCtx, &corev1.PurgeExpiredArtifactsRequest{})
+						if gcErr != nil {
+							if gcCtx.Err() == nil {
+								slog.Warn("app: daily artifact gc failed", "error", gcErr)
+							}
+							continue
+						}
+						if resp != nil && (resp.GetPurgedArtifacts() > 0 || resp.GetPurgedBlobs() > 0) {
+							slog.Info("app: daily artifact gc completed",
+								"purged_artifacts", resp.GetPurgedArtifacts(),
+								"purged_blobs", resp.GetPurgedBlobs(),
+								"reclaimed_bytes", resp.GetReclaimedBytes(),
+							)
+						}
+					}
+				}
+			}()
+			defer func() {
+				gcCancel()
+				<-gcDone
+			}()
+		}
+	}
 
 	appErr := baseApp.Run()
 	r.guardOnce.Do(func() { close(r.stopGuard) })
@@ -1390,6 +1504,16 @@ func (r *Runtime) buildDefaultMCPBridge() (contracts.MCPBridge, *mcpbridge.Exter
 			Prefix:   mcpbridge.ComputerToolPrefix,
 			Provider: computerProv,
 			Executor: computerProv,
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if r.artifactTools != nil {
+		if err := router.RegisterProvider(mcpbridge.ToolProviderEntry{
+			Name:     "artifacts",
+			Provider: r.artifactTools,
+			Executor: r.artifactTools,
 		}); err != nil {
 			return nil, nil, err
 		}
@@ -1644,4 +1768,104 @@ func (r *Runtime) watchEphemeralParent() {
 			}
 		}
 	}
+}
+
+// syncLinkedArtifactWorkspaceFile 为关联工作区 Markdown 文件的 document 产物提供生产级双向同步写回（P0-7）：
+// 严格核验 mountID 确属当前 (projectID, sessionID) 授权挂载，取出 ActiveTargetPath，
+// 并以 ExpectedSha256 乐观锁 + ForceOverwrite=false 调用 WorkspaceManager.WriteWorkspaceFile。
+func (r *Runtime) syncLinkedArtifactWorkspaceFile(
+	ctx context.Context,
+	projectID, sessionID, mountID, relativePath, expectedSHA256 string,
+	content []byte,
+) (string, error) {
+	if r == nil || r.deps.Workspace == nil {
+		return "", fmt.Errorf("%w: workspace manager is unavailable for linked artifact sync", contracts.ErrPreconditionFailed)
+	}
+	wantMount := strings.TrimSpace(mountID)
+	relPath := strings.TrimSpace(relativePath)
+	if wantMount == "" || relPath == "" {
+		return "", fmt.Errorf("%w: mount_id and relative_path are required", contracts.ErrInvalidArgument)
+	}
+	cleanRel, err := artifact.ValidateRelativePath(relPath)
+	if err != nil {
+		return "", err
+	}
+	lowerExt := strings.ToLower(filepath.Ext(cleanRel))
+	if lowerExt != ".md" && lowerExt != ".markdown" {
+		return "", contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonArtifactInvalidPath,
+			fmt.Sprintf("linked_relative_path %q must end with .md or .markdown", cleanRel),
+			map[string]string{"relative_path": cleanRel},
+		)
+	}
+
+	targetRoot, err := r.resolveLinkedArtifactMountRoot(ctx, strings.TrimSpace(projectID), strings.TrimSpace(sessionID), wantMount)
+	if err != nil {
+		return "", err
+	}
+
+	expected := strings.TrimSpace(expectedSHA256)
+	resp, err := r.deps.Workspace.WriteWorkspaceFile(ctx, targetRoot, cleanRel, string(content), expected, contracts.WriteWorkspaceFileOptions{
+		CreateIfMissing: false,
+		ForceOverwrite:  false,
+	})
+	if err != nil && expected == "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, contracts.ErrNotFound)) {
+		resp, err = r.deps.Workspace.WriteWorkspaceFile(ctx, targetRoot, cleanRel, string(content), "", contracts.WriteWorkspaceFileOptions{
+			CreateIfMissing: true,
+			ForceOverwrite:  false,
+		})
+	}
+	if err != nil {
+		return "", err
+	}
+	if resp.GetConflict() {
+		return "", fmt.Errorf("%w: linked workspace file %q changed externally (latest_sha256=%s)",
+			contracts.ErrWorkspaceExternalDrift, cleanRel, resp.GetLatestSha256())
+	}
+	return resp.GetSha256(), nil
+}
+
+func (r *Runtime) resolveLinkedArtifactMountRoot(ctx context.Context, projectID, sessionID, wantMount string) (string, error) {
+	if sessionID != "" && r.corePool != nil {
+		sc, err := r.corePool.ResolveArtifactSessionContext(ctx, sessionID)
+		if err != nil || sc == nil {
+			return "", fmt.Errorf("%w: unable to resolve authorized mounts for session %q", contracts.ErrPermissionDenied, sessionID)
+		}
+		if projectID != "" && strings.TrimSpace(sc.ProjectID) != "" && strings.TrimSpace(sc.ProjectID) != projectID {
+			return "", fmt.Errorf("%w: session %q does not belong to project %q", contracts.ErrPermissionDenied, sessionID, projectID)
+		}
+		for _, m := range sc.AuthorizedMounts {
+			if m.MountID == wantMount || m.MountAlias == wantMount {
+				if root := strings.TrimSpace(m.ActiveTargetPath); root != "" {
+					return root, nil
+				}
+			}
+		}
+		return "", fmt.Errorf("%w: mount %q is not authorized for session %q", contracts.ErrPermissionDenied, wantMount, sessionID)
+	}
+
+	if projectID != "" && r.projects != nil {
+		details, err := r.projects.GetProject(ctx, projectID)
+		if err != nil || details == nil {
+			return "", fmt.Errorf("%w: unable to resolve mounts for project %q", contracts.ErrPermissionDenied, projectID)
+		}
+		for _, m := range details.Mounts {
+			if m == nil || m.Status == contracts.MountStatusDetached || m.Status == contracts.MountStatusMissing {
+				continue
+			}
+			if m.MountID == wantMount || m.MountAlias == wantMount {
+				root := strings.TrimSpace(m.ActiveTargetPath)
+				if root == "" {
+					root = strings.TrimSpace(m.OriginRootPath)
+				}
+				if root != "" {
+					return root, nil
+				}
+			}
+		}
+		return "", fmt.Errorf("%w: mount %q is not attached to project %q", contracts.ErrPermissionDenied, wantMount, projectID)
+	}
+
+	return "", fmt.Errorf("%w: authorized project_id or session_id is required to sync linked workspace file", contracts.ErrPermissionDenied)
 }

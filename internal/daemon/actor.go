@@ -64,6 +64,7 @@ type SessionActorConfig struct {
 	OnFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string) // 首轮用户发言受理后触发的轻量非阻塞回调（供平台内置自动标题等增强能力使用）
 	OnComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string) // 受控 Computer Use 回合结算、中断或脱离时同步撤销租约与逐轮凭据的回调
 	OnBrowserTurnEnded            func(ctx context.Context, sessionID, reason string)         // 受控 Browser Use 回合结算、中断或脱离时将活跃受控标签切换为灰色待命锁定态的回调
+	OnArtifactTurnEnded           func(sessionID, turnID, reason string)                      // 回合结算、中断、切模式、脱离或关闭时统一释放该会话 Turn 级产物局部占用锁的回调（design/0071）
 	OnIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool) // 顶层 Bamboo 回合在总开关开启时按需签发自主 Computer Use 逐轮凭据的回调
 	RollbackFactory               contracts.RollbackCoordinatorFactory              // 可选回退薄封装协调器工厂（由 internal/app 注入，保持 daemon 与 harness 零包耦合）
 	WorkspaceCheckpointer         contracts.WorkspaceCheckpointer                   // 可选宿主工作区文件检查点引擎（由 internal/app 注入，design/0043）
@@ -121,6 +122,7 @@ type SessionActor struct {
 	onFirstUserPrompt             func(sessionID, currentTitle, firstPrompt string, titleIsPreview bool, reqLocale string)
 	onComputerTurnEnded           func(ctx context.Context, sessionID, turnID, reason string)
 	onBrowserTurnEnded            func(ctx context.Context, sessionID, reason string)
+	onArtifactTurnEnded           func(sessionID, turnID, reason string)
 	onIssueAutonomousComputerTurn func(ctx context.Context, sessionID, turnID string) (*contracts.ComputerTurnCredential, bool)
 	onResolveMaxCheckpoints       func() int
 	onPurgeQueued                 func()
@@ -194,8 +196,9 @@ type SessionActor struct {
 	activeSegmentIDMirror      uint64                      // 当前活跃运行段编号镜像（供跨协程无锁读及回退事务段版本守卫读取）
 	segmentCountMirror         uint32                      // 当前累计运行段数量镜像
 	continuationReadOnlyMirror bool                        // 只读核对态镜像
-	projectID                  string                      // 关联虚拟项目 ID 镜像
+	projectID          string                      // 关联虚拟项目 ID 镜像
 	workspaceRoot      string                      // 会话主工作区根目录镜像
+	effectiveCWD       string                      // 会话实际工作目录镜像（单仓 Worktree 模式下为 Worktree 根路径）
 	projectionDir      string                      // 虚拟项目投影目录镜像
 	projectStateDirty  bool                        // 标记 SyncProjectState/QueueTopologyUpdate 已更新项目绑定（含解绑清空）
 	topoEpoch          uint64                      // 单调递增的挂载/项目拓扑快照代次，供懒唤醒挂入句柄前校验撤权竞态
@@ -388,6 +391,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		onFirstUserPrompt:             cfg.OnFirstUserPrompt,
 		onComputerTurnEnded:           cfg.OnComputerTurnEnded,
 		onBrowserTurnEnded:            cfg.OnBrowserTurnEnded,
+		onArtifactTurnEnded:           cfg.OnArtifactTurnEnded,
 		onIssueAutonomousComputerTurn: cfg.OnIssueAutonomousComputerTurn,
 		onResolveMaxCheckpoints:       cfg.OnResolveMaxCheckpoints,
 		onPurgeQueued:                 cfg.OnPurgeQueued,
@@ -421,6 +425,7 @@ func NewSessionActor(cfg SessionActorConfig) *SessionActor {
 		continuationReadOnlyMirror:    cfg.ContinuationReadOnly,
 		projectID:                     rec.ProjectID,
 		workspaceRoot:                 rec.WorkspaceRoot,
+		effectiveCWD:                  strings.TrimSpace(rec.EffectiveCWD),
 		projectionDir:                 projDir,
 		activeTurnIDMirror:            rec.ActiveTurnID,
 		subSessionState:               rec.SubSessionState,
@@ -1047,6 +1052,13 @@ func (a *SessionActor) WorkspaceRoot() string {
 	return a.workspaceRoot
 }
 
+// EffectiveCWD 返回当前会话实际生效的工作目录镜像（单仓 Worktree 模式下为 Worktree 根路径）。
+func (a *SessionActor) EffectiveCWD() string {
+	a.metaMu.RLock()
+	defer a.metaMu.RUnlock()
+	return a.effectiveCWD
+}
+
 // ActiveTurnID 返回当前正在执行的回合 ID（空闲时为空字符串），供写锁检查无阻塞读取。
 func (a *SessionActor) ActiveTurnID() string {
 	a.metaMu.RLock()
@@ -1242,6 +1254,7 @@ func (a *SessionActor) SetProjectBinding(projectID, projectionDir string) {
 	}
 	if projectionDir != "" {
 		a.projectionDir = projectionDir
+		a.effectiveCWD = projectionDir
 	}
 	a.metaMu.Unlock()
 }
@@ -1338,6 +1351,9 @@ func (a *SessionActor) SyncProjectState(projectID string, latest *contracts.Proj
 	if latest != nil {
 		if latest.Project != nil {
 			a.projectionDir = latest.Project.ProjectionDir
+			if latest.Project.ProjectionDir != "" {
+				a.effectiveCWD = latest.Project.ProjectionDir
+			}
 		}
 		if primary := primaryActiveMount(latest.Mounts); primary != nil {
 			a.workspaceRoot = primary.OriginRootPath
@@ -1347,6 +1363,7 @@ func (a *SessionActor) SyncProjectState(projectID string, latest *contracts.Proj
 	} else if a.projectID == "" {
 		a.projectionDir = ""
 		a.workspaceRoot = ""
+		a.effectiveCWD = ""
 	}
 	a.latestSandboxPaths = append([]string(nil), paths...)
 	h := a.harness
@@ -1620,6 +1637,7 @@ func (a *SessionActor) loop() {
 		}
 		a.endComputerTurn(context.Background(), a.activeComputerTurnID, "actor_closed")
 		a.standbyBrowserTurn(context.Background(), "actor_closed")
+		a.releaseArtifactTurnLocks("", "actor_closed")
 		a.stopWorkspaceSyncTimer()
 		a.finishReopenWaiter()
 		a.shutdownBgQueueInLoop()
