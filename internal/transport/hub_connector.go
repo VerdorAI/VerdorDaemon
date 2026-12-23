@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/apperr"
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/ctxkey"
@@ -95,8 +96,9 @@ type HubRelayPluginConfig struct {
 	HandshakeTimeout time.Duration                                // 可选 Noise 握手超时
 	InitialBackoff      time.Duration                                // 可选初始重连退避时长
 	MaxBackoff          time.Duration                                // 可选最大重连退避时长
-	DisableHTTP1Connect bool                                         // 可选回滚开关：为 true 时禁用 HTTP/1.1 Connect JSON Bridge，仅保留 HTTP/2 gRPC 分流
-	OnStateChange       func(state HubConnectorState, reason string) // 可选状态变更观测回调
+	DisableHTTP1Connect    bool                                         // 可选回滚开关：为 true 时禁用 HTTP/1.1 Connect JSON Bridge，仅保留 HTTP/2 gRPC 分流
+	SettingsLocaleProvider rpcerr.SettingsLocaleProvider                // 可选节点持久化默认语言提供器（design/0080）
+	OnStateChange          func(state HubConnectorState, reason string) // 可选状态变更观测回调
 }
 
 // ==============================
@@ -832,8 +834,16 @@ func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 		xGrpc.WithName("VerdorGRPC_HubRelay"),
 		xGrpc.WithReflection(false),
 		xGrpc.WithServerOptions(DefaultServerOptions()...),
-		xGrpc.WithUnaryInterceptors(OriginUnaryInterceptor(OriginHubRelay)),
-		xGrpc.WithStreamInterceptors(OriginStreamInterceptor(OriginHubRelay)),
+		xGrpc.WithUnaryInterceptors(
+			RecoveryUnaryInterceptor(),
+			OriginUnaryInterceptor(OriginHubRelay),
+			rpcerr.UnaryServerInterceptor(p.cfg.SettingsLocaleProvider),
+		),
+		xGrpc.WithStreamInterceptors(
+			RecoveryStreamInterceptor(),
+			OriginStreamInterceptor(OriginHubRelay),
+			rpcerr.StreamServerInterceptor(p.cfg.SettingsLocaleProvider),
+		),
 		xGrpc.WithListenerFactory(func(_ context.Context) (net.Listener, error) {
 			return ln, nil
 		}),
@@ -868,8 +878,9 @@ func (p *hubRelayPlugin) Start(ctx context.Context) *apperr.Error {
 		httpCtx, httpCtxCancel = context.WithCancel(context.Background())
 		httpSrv = &http.Server{
 			Handler: NewConnectHTTP1HandlerWithOptions(p.cfg.Services, ConnectHTTP1Options{
-				Logger: logger,
-				Origin: OriginHubRelay,
+				Logger:                 logger,
+				Origin:                 OriginHubRelay,
+				SettingsLocaleProvider: p.cfg.SettingsLocaleProvider,
 			}),
 			ReadHeaderTimeout: defaultHubHTTPReadHeaderTimeout,
 			BaseContext: func(net.Listener) context.Context {

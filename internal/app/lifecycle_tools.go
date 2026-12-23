@@ -46,14 +46,19 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 		return nil, err
 	}
 
+	settingsLocaleProvider := func(ctx context.Context) string {
+		return readSettingsLocaleFromConfig(ctx, r.deps.Config)
+	}
+
 	udsInfo, udsFactory := transport.NewUDSPlugin(transport.UDSPluginConfig{
 		Key:        transport.PluginKeyUDS,
 		SocketPath: sockPath,
 		// 常驻套接字遵守绝不盲删公共路径约束；临时边车仅在设备号与 inode 仍归属自身时清理临时套接字。
-		UnlinkOwnOnClose: r.deps.Ephemeral,
-		Services:         svcs,
-		LocalComputer:    r.localComputerServer(),
-		Requires:         []ctxkey.Key{pluginKeyRuntimeCore},
+		UnlinkOwnOnClose:       r.deps.Ephemeral,
+		Services:               svcs,
+		LocalComputer:          r.localComputerServer(),
+		SettingsLocaleProvider: settingsLocaleProvider,
+		Requires:               []ctxkey.Key{pluginKeyRuntimeCore},
 	})
 	if err := baseApp.RegisterWorker(udsInfo, udsFactory); err != nil {
 		return nil, err
@@ -79,8 +84,9 @@ func (r *Runtime) assembleBaseApp(svcs transport.Services, sockPath string, sett
 				}
 				return authCfg.Direct.BearerToken, nil
 			},
-			Services: svcs,
-			Requires: []ctxkey.Key{pluginKeyRuntimeCore},
+			Services:               svcs,
+			SettingsLocaleProvider: settingsLocaleProvider,
+			Requires:               []ctxkey.Key{pluginKeyRuntimeCore},
 			OnListen: func(addr net.Addr) {
 				r.mu.Lock()
 				r.directAddr = addr.String()
@@ -266,4 +272,21 @@ func (t *endpointPublisherTool) Stop(_ context.Context) *apperr.Error {
 		}
 	}
 	return nil
+}
+
+type cachedSettingsLocaleProvider interface {
+	CurrentLocale() string
+}
+
+func readSettingsLocaleFromConfig(ctx context.Context, cfg contracts.ConfigManager) string {
+	if cfg == nil {
+		return ""
+	}
+	if cached, ok := cfg.(cachedSettingsLocaleProvider); ok {
+		return cached.CurrentLocale()
+	}
+	if s, err := cfg.Settings(ctx); err == nil && s != nil {
+		return s.Locale
+	}
+	return ""
 }

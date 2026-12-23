@@ -189,6 +189,9 @@ func (c *hubRelayController) ReloadHubRelay(ctx context.Context) error {
 				return "", nil
 			},
 			Services: svcs,
+			SettingsLocaleProvider: func(cctx context.Context) string {
+				return readSettingsLocaleFromConfig(cctx, c.cfgMgr)
+			},
 			OnStateChange: func(st transport.HubConnectorState, reason string) {
 				c.mu.Lock()
 				defer c.mu.Unlock()

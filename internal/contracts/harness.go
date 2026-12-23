@@ -173,11 +173,14 @@ type CanonicalEvent struct {
 	ContextWindow          *ContextWindowSnapshot        // 当前单步或压缩校准后的真实上下文窗口占用快照（与累计用量解耦）
 	TurnStatus                 corev1.TurnStatus             // 回合结算后的最终状态
 	ErrorMessage               string                        // 回合失败或系统异常时的错误消息
+	ErrorReason                ErrorReason                   // 可选结构化机器可读错误原因码（design/0079）
+	ErrorMetadata              map[string]string             // 可选结构化错误白名单元数据（经 internal/redact 脱敏）
 	PreserveWaitingForDecision bool                          // 用于 turn_settled(FAILED)：true 表示上游因未决提问拒单，Actor 须恢复并广播 waitingForDecision（BUG 0159）
-	UndoCount              uint32                        // 当前可回退检查点数量
-	NoticeLevel            string                        // 系统通知等级（如 info、warn、error）
-	NoticeCode             string                        // 系统通知机器可读代码
-	NoticeMessage          string                        // 系统通知面向用户展示的消息内容
+	UndoCount                  uint32                        // 当前可回退检查点数量
+	NoticeLevel                string                        // 系统通知等级（如 info、warn、error）
+	NoticeCode                 string                        // 系统通知机器可读代码
+	NoticeMessage              string                        // 系统通知面向用户展示的消息内容
+	NoticeParams               map[string]string             // 可选系统通知白名单插值参数（design/0079）
 	ExternalSessionID      string                        // 外部执行引擎更新或回传的会话 ID
 	ConfigOptions          []*corev1.SessionConfigOption // 更新后的全量动态配置项列表（用于 config_options_updated）
 	SubagentID             string                        // 非空表示该事件产生于指定外部子代理（L1 childSessionID 或 L2 "meta:<tcID>"），SessionActor 严禁将其混入父正文

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -346,27 +347,61 @@ func ValidateNamedPipePath(pipePath string) error {
 func ValidateSocketPath(socketPath string) error {
 	trimmed := strings.TrimSpace(socketPath)
 	if trimmed == "" {
-		return fmt.Errorf("%w: socket path cannot be empty", contracts.ErrInvalidArgument)
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonConfigInvalid,
+			"socket path cannot be empty",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigInvalid, nil))
 	}
 	if runtime.GOOS == "windows" {
 		return ValidateNamedPipePath(trimmed)
 	}
 	if !filepath.IsAbs(trimmed) {
-		return fmt.Errorf("%w: socket path %q must be absolute", contracts.ErrInvalidArgument, trimmed)
+		return contracts.NewCodedError(
+			contracts.ErrInvalidArgument,
+			contracts.ReasonConfigInvalid,
+			"socket path must be absolute",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigInvalid, nil))
 	}
 	cleaned := filepath.Clean(trimmed)
 	if len(cleaned) >= MaxSocketPathBytes {
-		return fmt.Errorf("%w: socket path length %d bytes >= %d byte limit (%s)",
-			contracts.ErrSocketPathTooLong, len(cleaned), MaxSocketPathBytes, cleaned)
+		meta := map[string]string{
+			"limit":  strconv.Itoa(MaxSocketPathBytes),
+			"actual": strconv.Itoa(len(cleaned)),
+		}
+		return contracts.NewCodedError(
+			contracts.ErrSocketPathTooLong,
+			contracts.ReasonConfigSocketPathTooLong,
+			fmt.Sprintf("socket path length %d bytes >= %d byte limit", len(cleaned), MaxSocketPathBytes),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigSocketPathTooLong, meta))
 	}
 	if !FitsUnixSocketBudget(cleaned) {
-		return fmt.Errorf("%w: socket path %q exceeds <%d byte budget with takeover/temp suffixes",
-			contracts.ErrSocketPathTooLong, cleaned, MaxSocketPathBytes)
+		meta := map[string]string{
+			"limit":  strconv.Itoa(MaxSocketPathBytes),
+			"actual": strconv.Itoa(len(cleaned)),
+		}
+		return contracts.NewCodedError(
+			contracts.ErrSocketPathTooLong,
+			contracts.ReasonConfigSocketPathTooLong,
+			fmt.Sprintf("socket path exceeds <%d byte budget with takeover/temp suffixes", MaxSocketPathBytes),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigSocketPathTooLong, meta))
 	}
 	tmpPath := TempTakeoverSocketPath(cleaned, os.Getpid())
 	if len(tmpPath) >= MaxSocketPathBytes {
-		return fmt.Errorf("%w: temporary takeover socket path length %d bytes >= %d byte limit (%s)",
-			contracts.ErrSocketPathTooLong, len(tmpPath), MaxSocketPathBytes, tmpPath)
+		meta := map[string]string{
+			"limit":  strconv.Itoa(MaxSocketPathBytes),
+			"actual": strconv.Itoa(len(tmpPath)),
+		}
+		return contracts.NewCodedError(
+			contracts.ErrSocketPathTooLong,
+			contracts.ReasonConfigSocketPathTooLong,
+			fmt.Sprintf("temporary takeover socket path length %d bytes >= %d byte limit", len(tmpPath), MaxSocketPathBytes),
+			meta,
+		).WithViolations(contracts.NewFieldViolation("socket_path", contracts.ReasonConfigSocketPathTooLong, meta))
 	}
 	return nil
 }

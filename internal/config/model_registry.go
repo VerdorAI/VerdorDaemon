@@ -13,6 +13,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
@@ -319,13 +320,15 @@ func collectModelRegistryOverview(
 		}
 	}
 
+	loc := configLocaleOrLegacyZh(ctx)
+
 	// 2. Codex config.toml（宿主机默认 + 全部托管非默认账号）
 	if defCodex := readCodexCached(""); defCodex != nil {
 		for _, m := range defCodex.ConfiguredModels() {
 			candidates = append(candidates, observedModelCandidate{
 				ScopeProviderID: "codex",
 				ModelID:         m.ModelID,
-				SourceLabel:     "Codex 本机配置",
+				SourceLabel:     i18n.T(loc, "config.registry_codex_local", nil),
 			})
 		}
 	}
@@ -337,7 +340,7 @@ func collectModelRegistryOverview(
 				continue
 			}
 			if acctCodex := readCodexCached(aid); acctCodex != nil {
-				label := "Codex 账号 · " + utility.FirstNonBlank(acct.Label, aid)
+				label := i18n.T(loc, "config.registry_codex_account", map[string]string{"label": utility.FirstNonBlank(acct.Label, aid)})
 				for _, m := range acctCodex.ConfiguredModels() {
 					candidates = append(candidates, observedModelCandidate{
 						ScopeProviderID: "codex",
@@ -354,12 +357,12 @@ func collectModelRegistryOverview(
 	if strings.TrimSpace(paths.HomeDir) != "" {
 		hostClaudePath := filepath.Join(paths.HomeDir, ".claude", "settings.json")
 		hostDoc := readJSONObjectBestEffortNoSymlink(hostClaudePath)
-		_, hostModels := ExtractClaudeConfiguredModels(hostDoc, nil, true)
+		_, hostModels := ExtractClaudeConfiguredModelsLocalized(hostDoc, nil, true, loc)
 		for _, m := range hostModels {
 			candidates = append(candidates, observedModelCandidate{
 				ScopeProviderID: "claude-code",
 				ModelID:         m.ModelID,
-				SourceLabel:     "Claude Code 本机配置",
+				SourceLabel:     i18n.T(loc, "config.registry_claude_local", nil),
 			})
 		}
 	}
@@ -375,11 +378,11 @@ func collectModelRegistryOverview(
 				acctDoc = readJSONObjectBestEffortNoSymlink(filepath.Join(acctDir, "settings.json"))
 			}
 			envOverlay := extractClaudeAccountModelEnvOverlay(acct, authCfg)
-			_, acctModels := ExtractClaudeConfiguredModels(acctDoc, envOverlay, false)
+			_, acctModels := ExtractClaudeConfiguredModelsLocalized(acctDoc, envOverlay, false, loc)
 			if len(acctModels) == 0 {
 				continue
 			}
-			label := "Claude Code 账号 · " + utility.FirstNonBlank(acct.Label, aid)
+			label := i18n.T(loc, "config.registry_claude_account", map[string]string{"label": utility.FirstNonBlank(acct.Label, aid)})
 			for _, m := range acctModels {
 				candidates = append(candidates, observedModelCandidate{
 					ScopeProviderID: "claude-code",
@@ -397,7 +400,7 @@ func collectModelRegistryOverview(
 			candidates = append(candidates, observedModelCandidate{
 				ScopeProviderID: "pi",
 				ModelID:         m.ModelID,
-				SourceLabel:     "Pi 本机配置",
+				SourceLabel:     i18n.T(loc, "config.registry_pi_local", nil),
 			})
 		}
 	}
@@ -426,7 +429,7 @@ func collectModelRegistryOverview(
 					ScopeProviderID: scope,
 					AccountID:       normalizeBindingAccountID(sess.AccountID),
 					ModelID:         mid,
-					SourceLabel:     "近期会话",
+					SourceLabel:     i18n.T(loc, "config.registry_recent_session", nil),
 					LastSeenUnixMs:  ts,
 				})
 			}
@@ -441,7 +444,7 @@ func collectModelRegistryOverview(
 				ScopeProviderID: obs.ScopeProviderID,
 				AccountID:       obs.AccountID,
 				ModelID:         mid,
-				SourceLabel:     "近期调用",
+				SourceLabel:     i18n.T(loc, "config.registry_recent_call", nil),
 				LastSeenUnixMs:  obs.LastSeenUnixMs,
 			})
 		}
@@ -775,4 +778,14 @@ func canonicalizePiObservedModelID(scope, rawModel string, piCfg *PiNativeModelC
 		return strings.TrimSpace(bare)
 	}
 	return mid
+}
+
+func configLocaleOrLegacyZh(ctx context.Context) string {
+	if loc, ok := i18n.CachedLocaleFromContext(ctx); ok {
+		return loc
+	}
+	if loc, ok := i18n.HeaderLocaleFromContext(ctx); ok {
+		return loc
+	}
+	return i18n.LocaleZhCN
 }

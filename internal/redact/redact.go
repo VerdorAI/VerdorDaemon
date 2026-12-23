@@ -102,10 +102,12 @@ var (
 	reCookieHeader = regexp.MustCompile(`(?i)\b(?:Set-)?Cookie\s*:\s*[^\r\n]+`)
 	// Bearer / Basic 认证令牌片段。
 	reBearerOrBasic = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+[^\s"',;)\]}]+`)
-	// URL 内嵌 user:pass@host 凭据。
-	reURLUserInfo = regexp.MustCompile(`(?i)\b((?:https?|wss?|socks5h?|ssh|ftp)://)([^/\s@:]+):([^/\s@]+)@`)
+	// URL 内嵌 user:pass@host 凭据（涵盖 HTTP/WS/代理/SSH/FTP 及常见数据库与消息队列连接串）。
+	reURLUserInfo = regexp.MustCompile(`(?i)\b((?:https?|wss?|socks5h?|ssh|ftp|postgres(?:ql)?|mysql|rediss?|mongodb(?:\+srv)?|amqps?)://)([^/\s@:]*):([^/\s@]+)@`)
 	// verdor://hub/pair 魔术链接中的敏感查询参数。
 	reVerdorPairParam = regexp.MustCompile(`(?i)(verdor://hub/pair[^\s"'<>]*?[?&](?:code|token|pairing_code)=)([^&\s"'<>]+)`)
+	// 通用 URL 查询串敏感参数（仅替换参数值部分，保留键名并显式匹配 [REDACTED] 保障幂等性）。
+	reURLQuerySecret = regexp.MustCompile(`(?i)([?&](?:token|access_token|api_key|apikey|key|auth|secret)=)(\[REDACTED\]|[^&\s"'<>#)\]}]+)`)
 	// JSON / slog / QueryString 中的敏感键值对（显式整体匹配已脱敏的 [REDACTED] 以保障幂等性）。
 	reKVSecret = regexp.MustCompile(`(?i)\b(access_token|refresh_token|id_token|api_key|apikey|client_secret|session_token|oauth_token|password|passwd|secret|webhook_secret|pairing_code|pairingCode|auth_code|authCode|code_verifier|codeVerifier|ticket|private_key|x-verdor-token)("?\s*[:=]\s*"?)(\[REDACTED\]|[^\s"',;&}\]]+)`)
 	// 常见云厂商、Hub 与智能体前缀密钥及 JWT。
@@ -156,6 +158,15 @@ func sanitizeSecretsOnly(raw string) (string, int) {
 	out = reVerdorPairParam.ReplaceAllStringFunc(out, func(match string) string {
 		parts := reVerdorPairParam.FindStringSubmatch(match)
 		if len(parts) < 3 || strings.EqualFold(parts[2], Placeholder) {
+			return match
+		}
+		total++
+		return parts[1] + Placeholder
+	})
+
+	out = reURLQuerySecret.ReplaceAllStringFunc(out, func(match string) string {
+		parts := reURLQuerySecret.FindStringSubmatch(match)
+		if len(parts) < 3 || strings.EqualFold(parts[2], Placeholder) || parts[2] == "" {
 			return match
 		}
 		total++

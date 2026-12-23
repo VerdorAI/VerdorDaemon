@@ -45,6 +45,7 @@ var forbiddenCamelCaseKeys = map[string]struct{}{
 	"accessToken":                   {},
 	"refreshToken":                  {},
 	"bambooCapabilities":            {},
+	"outputLocale":                  {},
 	"displayName":                   {},
 	"presetId":                      {},
 	"authOptional":                  {},
@@ -347,14 +348,24 @@ func validateNoForbiddenCamelCase(obj map[string]any, prefix string, skipSubtree
 
 func validateDefaultModelReference(settingsCfg *contracts.SettingsConfig, modelsCfg *contracts.ModelsConfig) error {
 	if settingsCfg.DefaultModel != "" && settingsCfg.DefaultProvider == "" {
-		return fmt.Errorf("default_model %q set without default_provider", settingsCfg.DefaultModel)
+		return contracts.NewCodedError(
+			contracts.ErrConfigInvalid,
+			contracts.ReasonConfigDefaultModelMissingProvider,
+			fmt.Sprintf("default_model %q set without default_provider", settingsCfg.DefaultModel),
+			map[string]string{"model_id": settingsCfg.DefaultModel},
+		).WithViolations(contracts.NewFieldViolation("default_provider", contracts.ReasonConfigDefaultModelMissingProvider, nil))
 	}
 	if settingsCfg.DefaultProvider == "" {
 		return nil
 	}
 	prov, ok := modelsCfg.Providers[settingsCfg.DefaultProvider]
 	if !ok {
-		return fmt.Errorf("default_provider %q not found in models.json", settingsCfg.DefaultProvider)
+		return contracts.NewCodedError(
+			contracts.ErrConfigInvalid,
+			contracts.ReasonConfigInvalid,
+			fmt.Sprintf("default_provider %q not found in models.json", settingsCfg.DefaultProvider),
+			map[string]string{"provider_id": settingsCfg.DefaultProvider},
+		).WithViolations(contracts.NewFieldViolation("default_provider", contracts.ReasonConfigInvalid, nil))
 	}
 	if settingsCfg.DefaultModel == "" {
 		return nil
@@ -364,5 +375,13 @@ func validateDefaultModelReference(settingsCfg *contracts.SettingsConfig, models
 			return nil
 		}
 	}
-	return fmt.Errorf("default_model %q not found under provider %q", settingsCfg.DefaultModel, settingsCfg.DefaultProvider)
+	return contracts.NewCodedError(
+		contracts.ErrConfigInvalid,
+		contracts.ReasonConfigInvalid,
+		fmt.Sprintf("default_model %q not found under provider %q", settingsCfg.DefaultModel, settingsCfg.DefaultProvider),
+		map[string]string{
+			"provider_id": settingsCfg.DefaultProvider,
+			"model_id":    settingsCfg.DefaultModel,
+		},
+	).WithViolations(contracts.NewFieldViolation("default_model", contracts.ReasonConfigInvalid, nil))
 }

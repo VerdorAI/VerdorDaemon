@@ -9,6 +9,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/bamboo-services/bamboo-base-go/application/v2"
 	"github.com/bamboo-services/bamboo-base-go/foundation/v2/ctxkey"
 	xGrpc "github.com/bamboo-services/bamboo-base-go/plugins/grpc/v2"
@@ -52,8 +53,9 @@ type UDSPluginConfig struct {
 	UnlinkOwnOnClose  bool                       // 关闭时是否在 inode 仍归属本监听器时删除套接字文件
 	Services          Services                   // 待注册的公共 gRPC 服务实现集合
 	LocalComputer     corev1.ComputerServiceServer // 仅限本机端点暴露的 ComputerService（严禁加入 Services/RegisterAllServices）
-	LocalPeerVerifier LocalPeerSessionVerifier   // 可选本机对端内核/图形会话校验器（默认 DefaultLocalPeerSessionVerifier）
-	Requires          []ctxkey.Key               // 前置依赖插件键列表
+	LocalPeerVerifier      LocalPeerSessionVerifier      // 可选本机对端内核/图形会话校验器（默认 DefaultLocalPeerSessionVerifier）
+	SettingsLocaleProvider rpcerr.SettingsLocaleProvider // 可选节点持久化默认语言提供器（design/0080）
+	Requires               []ctxkey.Key                  // 前置依赖插件键列表
 	OnListen          func(addr net.Addr)        // 监听器绑定成功后的可选回调，接收最终监听地址
 }
 
@@ -63,8 +65,9 @@ type DirectTLSPluginConfig struct {
 	ListenAddr    string                                                        // TCP 监听地址（host:port）
 	TLSBundle     func(ctx context.Context) (*contracts.DirectTLSBundle, error) // 动态加载或生成 TLS 1.3 证书包的回调
 	TokenProvider TokenProvider                                                 // 常量时间 Bearer 鉴权令牌提供函数
-	Services      Services                                                      // 待注册的 gRPC 服务实现集合
-	Requires      []ctxkey.Key                                                  // 前置依赖插件键列表
+	Services               Services                      // 待注册的 gRPC 服务实现集合
+	SettingsLocaleProvider rpcerr.SettingsLocaleProvider // 可选节点持久化默认语言提供器（design/0080）
+	Requires               []ctxkey.Key                  // 前置依赖插件键列表
 	OnListen      func(addr net.Addr)                                           // 监听器绑定成功后的可选回调，接收实际 TCP 地址
 }
 
@@ -169,8 +172,8 @@ func NewUDSPlugin(cfg UDSPluginConfig) (application.PluginInfo, func() applicati
 		xGrpc.WithName("VerdorGRPC_UDS"),
 		xGrpc.WithReflection(false),
 		xGrpc.WithServerOptions(append(DefaultServerOptions(), grpc.Creds(NewLocalPeerCredentials(cfg.LocalPeerVerifier)))...),
-		xGrpc.WithUnaryInterceptors(RecoveryUnaryInterceptor(), OriginUnaryInterceptor(OriginLocalUDS), LocalPeerUnaryInterceptor()),
-		xGrpc.WithStreamInterceptors(RecoveryStreamInterceptor(), OriginStreamInterceptor(OriginLocalUDS), LocalPeerStreamInterceptor()),
+		xGrpc.WithUnaryInterceptors(RecoveryUnaryInterceptor(), OriginUnaryInterceptor(OriginLocalUDS), LocalPeerUnaryInterceptor(), rpcerr.UnaryServerInterceptor(cfg.SettingsLocaleProvider)),
+		xGrpc.WithStreamInterceptors(RecoveryStreamInterceptor(), OriginStreamInterceptor(OriginLocalUDS), LocalPeerStreamInterceptor(), rpcerr.StreamServerInterceptor(cfg.SettingsLocaleProvider)),
 		xGrpc.WithListenerFactory(func(_ context.Context) (net.Listener, error) {
 			ln, err := ListenLocalEndpoint(cfg.SocketPath, UDSListenOptions{
 				UnlinkOwnOnClose: cfg.UnlinkOwnOnClose,
@@ -213,11 +216,13 @@ func NewDirectTLSPlugin(cfg DirectTLSPluginConfig) (application.PluginInfo, func
 			RecoveryUnaryInterceptor(),
 			OriginUnaryInterceptor(OriginDirectTLS),
 			BearerUnaryInterceptor(cfg.TokenProvider),
+			rpcerr.UnaryServerInterceptor(cfg.SettingsLocaleProvider),
 		),
 		xGrpc.WithStreamInterceptors(
 			RecoveryStreamInterceptor(),
 			OriginStreamInterceptor(OriginDirectTLS),
 			BearerStreamInterceptor(cfg.TokenProvider),
+			rpcerr.StreamServerInterceptor(cfg.SettingsLocaleProvider),
 		),
 		xGrpc.WithListenerFactory(func(ctx context.Context) (net.Listener, error) {
 			var bundle *contracts.DirectTLSBundle

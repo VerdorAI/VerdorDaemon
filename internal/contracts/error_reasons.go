@@ -1,0 +1,208 @@
+package contracts
+
+// ==============================
+// 全局结构化错误原因码权威注册表（design/0079 §3.3）
+// ==============================
+
+// 既有已上线的全局错误原因码（严格原名冻结，严禁破坏性改名）。
+const (
+	ReasonMountOutcomeUnknown           ErrorReason = "MOUNT_OUTCOME_UNKNOWN"
+	ReasonPresetRevisionMismatch        ErrorReason = "PRESET_REVISION_MISMATCH"
+	ReasonPresetNameTaken               ErrorReason = "PRESET_NAME_TAKEN"
+	ReasonSubSessionPresetForbidden     ErrorReason = "SUBSESSION_PRESET_FORBIDDEN"
+	ReasonComputerUsePermissionDenied   ErrorReason = "COMPUTER_USE_PERMISSION_DENIED"
+	ReasonComputerUsePreconditionFailed ErrorReason = "COMPUTER_USE_PRECONDITION_FAILED"
+	ReasonComputerUseUnavailable        ErrorReason = "COMPUTER_USE_UNAVAILABLE"
+	ReasonPermissionDenied              ErrorReason = "PERMISSION_DENIED"
+	ReasonNotFound                      ErrorReason = "NOT_FOUND"
+	ReasonAlreadyExists                 ErrorReason = "ALREADY_EXISTS"
+	ReasonConfigInvalid                 ErrorReason = "CONFIG_INVALID"
+	ReasonInvalidArgument               ErrorReason = "INVALID_ARGUMENT"
+	ReasonUnsupported                   ErrorReason = "UNSUPPORTED"
+	ReasonWorktreeDirty                 ErrorReason = "WORKTREE_DIRTY"
+	ReasonWorkspaceExternalDrift        ErrorReason = "WORKSPACE_EXTERNAL_DRIFT"
+	ReasonInstructionLoadFailed         ErrorReason = "INSTRUCTION_LOAD_FAILED"
+	ReasonHarnessIsolationProfileConflict ErrorReason = "HARNESS_ISOLATION_PROFILE_CONFLICT"
+	ReasonPreconditionFailed            ErrorReason = "PRECONDITION_FAILED"
+	ReasonCanceled                      ErrorReason = "CANCELED"
+	ReasonDeadlineExceeded              ErrorReason = "DEADLINE_EXCEEDED"
+	ReasonInternal                      ErrorReason = "INTERNAL"
+	ReasonUnknown                       ErrorReason = "UNKNOWN"
+
+	// 既有会话与流控冻结原因码。
+	ReasonSessionRunning              ErrorReason = "SESSION_RUNNING"
+	ReasonTurnChanged                 ErrorReason = "TURN_CHANGED"
+	ReasonSessionArchivedReadOnly     ErrorReason = "SESSION_ARCHIVED_READ_ONLY"
+	ReasonSessionBusyConfirmRequired  ErrorReason = "SESSION_BUSY_CONFIRM_REQUIRED"
+	ReasonSessionHasPendingDeliveries ErrorReason = "SESSION_HAS_PENDING_DELIVERIES"
+	ReasonSessionNeedsAttention       ErrorReason = "SESSION_NEEDS_ATTENTION"
+	ReasonWorktreeMissing             ErrorReason = "WORKTREE_MISSING"
+
+	// 既有归档与快照冻结原因码。
+	ReasonArchiveParentRequired           ErrorReason = "ARCHIVE_PARENT_REQUIRED"
+	ReasonArchiveTurnStopTimeout          ErrorReason = "ARCHIVE_TURN_STOP_TIMEOUT"
+	ReasonArchiveBatchTimeout             ErrorReason = "ARCHIVE_BATCH_TIMEOUT"
+	ReasonArchiveDirUnavailable           ErrorReason = "ARCHIVE_DIR_UNAVAILABLE"
+	ReasonArchiveMountChanged             ErrorReason = "ARCHIVE_MOUNT_CHANGED"
+	ReasonArchiveMountNotFound            ErrorReason = "ARCHIVE_MOUNT_NOT_FOUND"
+	ReasonArchivePatchInvalidUTF8         ErrorReason = "ARCHIVE_PATCH_INVALID_UTF8"
+	ReasonArchivePatchTooLarge            ErrorReason = "ARCHIVE_PATCH_TOO_LARGE"
+	ReasonArchivePatchUnavailable         ErrorReason = "ARCHIVE_PATCH_UNAVAILABLE"
+	ReasonArchiveReclaimNotEligible       ErrorReason = "ARCHIVE_RECLAIM_NOT_ELIGIBLE"
+	ReasonArchiveReclaimUnavailable       ErrorReason = "ARCHIVE_RECLAIM_UNAVAILABLE"
+	ReasonArchiveSkippedFilesBlockReclaim ErrorReason = "ARCHIVE_SKIPPED_FILES_BLOCK_RECLAIM"
+	ReasonArchiveSnapshotFailed           ErrorReason = "ARCHIVE_SNAPSHOT_FAILED"
+	ReasonArchiveSnapshotMissingDir       ErrorReason = "ARCHIVE_SNAPSHOT_MISSING_DIR"
+	ReasonArchiveSnapshotNestedRepo       ErrorReason = "ARCHIVE_SNAPSHOT_NESTED_REPO"
+	ReasonArchiveSnapshotPatchTooLarge    ErrorReason = "ARCHIVE_SNAPSHOT_PATCH_TOO_LARGE"
+	ReasonArchiveSnapshotTimeout          ErrorReason = "ARCHIVE_SNAPSHOT_TIMEOUT"
+	ReasonArchiveSnapshotUnsupportedFile  ErrorReason = "ARCHIVE_SNAPSHOT_UNSUPPORTED_FILE"
+	ReasonArchiveVerifyFailed             ErrorReason = "ARCHIVE_VERIFY_FAILED"
+	ReasonArchiveWorktreeContainsRepo     ErrorReason = "ARCHIVE_WORKTREE_CONTAINS_REPO"
+	ReasonArchiveWorktreeDirty            ErrorReason = "ARCHIVE_WORKTREE_DIRTY"
+	ReasonArchiveWorktreeShared           ErrorReason = "ARCHIVE_WORKTREE_SHARED"
+	ReasonArchiveWorktreeUnmanaged        ErrorReason = "ARCHIVE_WORKTREE_UNMANAGED"
+)
+
+// 新增业务域细粒度错误原因码（遵循 <DOMAIN>_<SUBJECT>_<CONDITION> 命名约定）。
+const (
+	// Project 域。
+	ReasonProjectPathContainsVerdorRoot ErrorReason = "PROJECT_PATH_CONTAINS_VERDOR_ROOT"
+	ReasonProjectPathInsideVerdorRoot   ErrorReason = "PROJECT_PATH_INSIDE_VERDOR_ROOT"
+	ReasonProjectPathNotFound           ErrorReason = "PROJECT_PATH_NOT_FOUND"
+	ReasonProjectPathNotDirectory       ErrorReason = "PROJECT_PATH_NOT_DIRECTORY"
+	ReasonProjectPathSymlinkForbidden   ErrorReason = "PROJECT_PATH_SYMLINK_FORBIDDEN"
+	ReasonProjectPathImmutable          ErrorReason = "PROJECT_PATH_IMMUTABLE"
+	ReasonProjectRepoInUse              ErrorReason = "PROJECT_REPO_IN_USE"
+	ReasonProjectNotGitRepo             ErrorReason = "PROJECT_NOT_GIT_REPO"
+	ReasonProjectDisplayNameRequired    ErrorReason = "PROJECT_DISPLAY_NAME_REQUIRED"
+	ReasonProjectRepoNotFound           ErrorReason = "PROJECT_REPO_NOT_FOUND"
+	ReasonProjectRepoAlreadyExists      ErrorReason = "PROJECT_REPO_ALREADY_EXISTS"
+
+	// Git 域。
+	ReasonGitBranchAlreadyExists ErrorReason = "GIT_BRANCH_ALREADY_EXISTS"
+	ReasonGitBranchNotFound      ErrorReason = "GIT_BRANCH_NOT_FOUND"
+	ReasonGitBranchInvalidName   ErrorReason = "GIT_BRANCH_INVALID_NAME"
+	ReasonGitRemoteFailed        ErrorReason = "GIT_REMOTE_FAILED"
+	ReasonGitConflict            ErrorReason = "GIT_CONFLICT"
+
+	// Session 域新增。
+	ReasonSessionPendingQuestionTextOnly   ErrorReason = "SESSION_PENDING_QUESTION_TEXT_ONLY"
+	ReasonSessionNotFound                  ErrorReason = "SESSION_NOT_FOUND"
+	ReasonSessionModeSwitchRequiresRestart ErrorReason = "SESSION_MODE_SWITCH_REQUIRES_RESTART"
+	ReasonSessionAuthRequired              ErrorReason = "SESSION_AUTH_REQUIRED"
+
+	// Plugin 域。
+	ReasonPluginSecretRequired       ErrorReason = "PLUGIN_SECRET_REQUIRED"
+	ReasonPluginPermissionDenied     ErrorReason = "PLUGIN_PERMISSION_DENIED"
+	ReasonPluginNotFound             ErrorReason = "PLUGIN_NOT_FOUND"
+	ReasonPluginDisabled             ErrorReason = "PLUGIN_DISABLED"
+	ReasonPluginUntrusted            ErrorReason = "PLUGIN_UNTRUSTED"
+	ReasonPluginManifestHashMismatch ErrorReason = "PLUGIN_MANIFEST_HASH_MISMATCH"
+
+	// Config 域新增。
+	ReasonConfigSocketPathTooLong           ErrorReason = "CONFIG_SOCKET_PATH_TOO_LONG"
+	ReasonConfigRemoteUpdateForbidden       ErrorReason = "CONFIG_REMOTE_UPDATE_FORBIDDEN"
+	ReasonConfigDefaultModelMissingProvider ErrorReason = "CONFIG_DEFAULT_MODEL_MISSING_PROVIDER"
+	ReasonConfigRollbackLimitOutOfRange     ErrorReason = "CONFIG_ROLLBACK_LIMIT_OUT_OF_RANGE"
+	ReasonConfigAutomationLimitOutOfRange   ErrorReason = "CONFIG_AUTOMATION_LIMIT_OUT_OF_RANGE"
+	ReasonConfigCapabilityDisabled          ErrorReason = "CONFIG_CAPABILITY_DISABLED"
+	ReasonConfigDaemonLocked                ErrorReason = "CONFIG_DAEMON_LOCKED"
+)
+
+// AllErrorReasons 返回本仓统一登记的全部结构化错误原因码副本，供 CI 与 i18n 词典对称性测试对账。
+func AllErrorReasons() []ErrorReason {
+	return append([]ErrorReason(nil), allRegisteredErrorReasons...)
+}
+
+// ==============================
+// 私有注册清单
+// ==============================
+
+var allRegisteredErrorReasons = []ErrorReason{
+	ReasonMountOutcomeUnknown,
+	ReasonPresetRevisionMismatch,
+	ReasonPresetNameTaken,
+	ReasonSubSessionPresetForbidden,
+	ReasonComputerUsePermissionDenied,
+	ReasonComputerUsePreconditionFailed,
+	ReasonComputerUseUnavailable,
+	ReasonPermissionDenied,
+	ReasonNotFound,
+	ReasonAlreadyExists,
+	ReasonConfigInvalid,
+	ReasonInvalidArgument,
+	ReasonUnsupported,
+	ReasonWorktreeDirty,
+	ReasonWorkspaceExternalDrift,
+	ReasonInstructionLoadFailed,
+	ReasonHarnessIsolationProfileConflict,
+	ReasonPreconditionFailed,
+	ReasonCanceled,
+	ReasonDeadlineExceeded,
+	ReasonInternal,
+	ReasonUnknown,
+	ReasonSessionRunning,
+	ReasonTurnChanged,
+	ReasonSessionArchivedReadOnly,
+	ReasonSessionBusyConfirmRequired,
+	ReasonSessionHasPendingDeliveries,
+	ReasonSessionNeedsAttention,
+	ReasonWorktreeMissing,
+	ReasonArchiveParentRequired,
+	ReasonArchiveTurnStopTimeout,
+	ReasonArchiveBatchTimeout,
+	ReasonArchiveDirUnavailable,
+	ReasonArchiveMountChanged,
+	ReasonArchiveMountNotFound,
+	ReasonArchivePatchInvalidUTF8,
+	ReasonArchivePatchTooLarge,
+	ReasonArchivePatchUnavailable,
+	ReasonArchiveReclaimNotEligible,
+	ReasonArchiveReclaimUnavailable,
+	ReasonArchiveSkippedFilesBlockReclaim,
+	ReasonArchiveSnapshotFailed,
+	ReasonArchiveSnapshotMissingDir,
+	ReasonArchiveSnapshotNestedRepo,
+	ReasonArchiveSnapshotPatchTooLarge,
+	ReasonArchiveSnapshotTimeout,
+	ReasonArchiveSnapshotUnsupportedFile,
+	ReasonArchiveVerifyFailed,
+	ReasonArchiveWorktreeContainsRepo,
+	ReasonArchiveWorktreeDirty,
+	ReasonArchiveWorktreeShared,
+	ReasonArchiveWorktreeUnmanaged,
+	ReasonProjectPathContainsVerdorRoot,
+	ReasonProjectPathInsideVerdorRoot,
+	ReasonProjectPathNotFound,
+	ReasonProjectPathNotDirectory,
+	ReasonProjectPathSymlinkForbidden,
+	ReasonProjectPathImmutable,
+	ReasonProjectRepoInUse,
+	ReasonProjectNotGitRepo,
+	ReasonProjectDisplayNameRequired,
+	ReasonProjectRepoNotFound,
+	ReasonProjectRepoAlreadyExists,
+	ReasonGitBranchAlreadyExists,
+	ReasonGitBranchNotFound,
+	ReasonGitBranchInvalidName,
+	ReasonGitRemoteFailed,
+	ReasonGitConflict,
+	ReasonSessionPendingQuestionTextOnly,
+	ReasonSessionNotFound,
+	ReasonSessionModeSwitchRequiresRestart,
+	ReasonSessionAuthRequired,
+	ReasonPluginSecretRequired,
+	ReasonPluginPermissionDenied,
+	ReasonPluginNotFound,
+	ReasonPluginDisabled,
+	ReasonPluginUntrusted,
+	ReasonPluginManifestHashMismatch,
+	ReasonConfigSocketPathTooLong,
+	ReasonConfigRemoteUpdateForbidden,
+	ReasonConfigDefaultModelMissingProvider,
+	ReasonConfigRollbackLimitOutOfRange,
+	ReasonConfigAutomationLimitOutOfRange,
+	ReasonConfigCapabilityDisabled,
+	ReasonConfigDaemonLocked,
+}

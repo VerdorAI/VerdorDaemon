@@ -56,8 +56,77 @@ func HarnessIsolationModeFromProto(mode corev1.HarnessIsolationMode) (string, bo
 	}
 }
 
+// ==============================
+// 语言偏好设置常量与归一化助手（design/0080）
+// ==============================
+
+// 守护进程顶层语言偏好与平台 AI 输出语言的受控取值常量。
+const (
+	SettingsLocaleSystem = "system"    // 跟随操作系统语言或客户端请求头
+	SettingsLocaleZhCN   = "zh-CN"     // 简体中文
+	SettingsLocaleEnUS   = "en-US"     // 美式英文
+	OutputLocaleFollowUI = "follow_ui" // 跟随当前界面/请求语言（默认）
+)
+
+// NormalizeSettingsLocale 将 settings.json 顶层 locale 归一化为受控存储值（"" | "system" | "zh-CN" | "en-US"）。
+// 空串保持为空串以便 omitempty 兼容旧配置；未知取值安全回落至 [SettingsLocaleSystem]。
+func NormalizeSettingsLocale(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	switch strings.ToLower(strings.ReplaceAll(trimmed, "_", "-")) {
+	case "system":
+		return SettingsLocaleSystem
+	case "zh-cn":
+		return SettingsLocaleZhCN
+	case "en-us":
+		return SettingsLocaleEnUS
+	default:
+		return SettingsLocaleSystem
+	}
+}
+
+// ResolveSettingsLocale 将可选顶层 locale 解析为生效配置值（空串或未知值返回 "system"）。
+func ResolveSettingsLocale(raw string) string {
+	norm := NormalizeSettingsLocale(raw)
+	if norm == "" {
+		return SettingsLocaleSystem
+	}
+	return norm
+}
+
+// NormalizeOutputLocale 将 bamboo_capabilities.output_locale 归一化为受控存储值（"" | "follow_ui" | "zh-CN" | "en-US"）。
+// 空串保持为空串以防止局部更新零值覆写；未知取值安全回落至 [OutputLocaleFollowUI]。
+func NormalizeOutputLocale(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	switch strings.ToLower(strings.ReplaceAll(trimmed, "_", "-")) {
+	case "follow-ui", "follow_ui":
+		return OutputLocaleFollowUI
+	case "zh-cn":
+		return SettingsLocaleZhCN
+	case "en-us":
+		return SettingsLocaleEnUS
+	default:
+		return OutputLocaleFollowUI
+	}
+}
+
+// ResolveOutputLocale 将可选 AI 输出语言配置解析为生效值（空串或未知值返回 "follow_ui"）。
+func ResolveOutputLocale(raw string) string {
+	norm := NormalizeOutputLocale(raw)
+	if norm == "" {
+		return OutputLocaleFollowUI
+	}
+	return norm
+}
+
 // SettingsConfig 映射 ~/.verdor/daemon/settings.json 的全局配置结构（严格使用 snake_case 键名且不含明文密钥）。
 type SettingsConfig struct {
+	Locale                   string `json:"locale,omitempty"`                      // 节点默认界面与服务语言偏好："" | "system" | "zh-CN" | "en-US"（design/0080）
 	MergeSteering            bool   `json:"merge_steering,omitempty"`              // 合并插队消息；默认逐条处理
 	MergeFollowUp            bool   `json:"merge_follow_up,omitempty"`             // 合并排队消息；默认逐条处理
 	AutoArchiveIdleDays      uint32 `json:"auto_archive_idle_days,omitempty"`      // 0 关闭，仅支持 7、14、30 天
@@ -417,6 +486,7 @@ type BambooCapabilitiesConfig struct {
 	ModelID       string          `json:"model_id,omitempty"`       // 高阶能力默认轻量模型 ID；设置时须同时配置 ProviderID
 	ThinkingLevel string          `json:"thinking_level,omitempty"` // 可选默认思考强度（高阶轻任务通常为 "off" 或 "low"）
 	Features      map[string]bool `json:"features,omitempty"`       // 按子能力键名索引的细粒度开关（如 auto_title、auto_tag）
+	OutputLocale  string          `json:"output_locale,omitempty"`  // 平台内置高阶能力输出语言："" | "follow_ui" | "zh-CN" | "en-US"（design/0080）
 }
 
 // DeleteModelProviderResult 描述删除模型提供商及其关联认证与默认引用清理的结果。
@@ -685,6 +755,7 @@ type ModelProviderAuthConfig struct {
 
 // SettingsPatch 对 settings.json 执行选择性局部更新；仅非 nil 字段会被写入覆盖。
 type SettingsPatch struct {
+	Locale                      *string // 非 nil 时更新顶层语言偏好（"" | "system" | "zh-CN" | "en-US"，未知回落 "system"）
 	MergeSteering               *bool
 	MergeFollowUp               *bool
 	AutoArchiveIdleDays         *uint32

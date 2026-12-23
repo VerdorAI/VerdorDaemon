@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -134,6 +135,13 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		return nil, err
 	}
 
+	if patch.Locale != nil {
+		prevLocale := contracts.ResolveSettingsLocale(cfg.Locale)
+		cfg.Locale = contracts.NormalizeSettingsLocale(*patch.Locale)
+		if contracts.ResolveSettingsLocale(cfg.Locale) != prevLocale {
+			m.assistanceRevision.Add(1)
+		}
+	}
 	if patch.DefaultProvider != nil {
 		cfg.DefaultProvider = strings.TrimSpace(*patch.DefaultProvider)
 	}
@@ -171,11 +179,19 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		cfg.Hub.Endpoint = strings.TrimSpace(*patch.HubEndpoint)
 	}
 	if patch.BambooCapabilities != nil {
+		outputLocale := ""
+		if cfg.BambooCapabilities != nil {
+			outputLocale = cfg.BambooCapabilities.OutputLocale
+		}
+		if strings.TrimSpace(patch.BambooCapabilities.OutputLocale) != "" {
+			outputLocale = contracts.NormalizeOutputLocale(patch.BambooCapabilities.OutputLocale)
+		}
 		bc := &contracts.BambooCapabilitiesConfig{
 			Enabled:       patch.BambooCapabilities.Enabled,
 			ProviderID:    strings.TrimSpace(patch.BambooCapabilities.ProviderID),
 			ModelID:       strings.TrimSpace(patch.BambooCapabilities.ModelID),
 			ThinkingLevel: strings.TrimSpace(patch.BambooCapabilities.ThinkingLevel),
+			OutputLocale:  outputLocale,
 		}
 		if cfg.BambooCapabilities != nil {
 			bc.Features = maps.Clone(cfg.BambooCapabilities.Features)
@@ -224,7 +240,16 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 	if patch.MaxRollbackCheckpoints != nil {
 		v := int(*patch.MaxRollbackCheckpoints)
 		if v > contracts.MaxRollbackCheckpointsLimit {
-			return nil, fmt.Errorf("%w: rollback.max_checkpoints must be between 0 and %d (got %d)", contracts.ErrConfigInvalid, contracts.MaxRollbackCheckpointsLimit, v)
+			meta := map[string]string{
+				"limit":  strconv.Itoa(contracts.MaxRollbackCheckpointsLimit),
+				"actual": strconv.Itoa(v),
+			}
+			return nil, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonConfigRollbackLimitOutOfRange,
+				fmt.Sprintf("rollback.max_checkpoints must be between 0 and %d (got %d)", contracts.MaxRollbackCheckpointsLimit, v),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("max_rollback_checkpoints", contracts.ReasonConfigRollbackLimitOutOfRange, meta))
 		}
 		if cfg.Rollback == nil {
 			cfg.Rollback = &contracts.RollbackConfig{}
@@ -317,8 +342,16 @@ func (m *Manager) UpdateSettings(_ context.Context, patch contracts.SettingsPatc
 		if patch.AutomationMaxConcurrentRuns != nil {
 			v := int(*patch.AutomationMaxConcurrentRuns)
 			if v < 1 || v > contracts.MaxAutomationConcurrentRunsLimit {
-				return nil, fmt.Errorf("%w: automation.max_concurrent_runs must be between 1 and %d (got %d)",
-					contracts.ErrConfigInvalid, contracts.MaxAutomationConcurrentRunsLimit, v)
+				meta := map[string]string{
+					"limit":  strconv.Itoa(contracts.MaxAutomationConcurrentRunsLimit),
+					"actual": strconv.Itoa(v),
+				}
+				return nil, contracts.NewCodedError(
+					contracts.ErrConfigInvalid,
+					contracts.ReasonConfigAutomationLimitOutOfRange,
+					fmt.Sprintf("automation.max_concurrent_runs must be between 1 and %d (got %d)", contracts.MaxAutomationConcurrentRunsLimit, v),
+					meta,
+				).WithViolations(contracts.NewFieldViolation("automation_max_concurrent_runs", contracts.ReasonConfigAutomationLimitOutOfRange, meta))
 			}
 			cfg.Automation.MaxConcurrentRuns = &v
 		}
@@ -1008,6 +1041,13 @@ func (m *Manager) readSettingsUnlocked() (*contracts.SettingsConfig, error) {
 	if err := validateSettingsStruct(&cfg); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(cfg.Locale) != "" {
+		cfg.Locale = contracts.NormalizeSettingsLocale(cfg.Locale)
+	}
+	if cfg.BambooCapabilities != nil && strings.TrimSpace(cfg.BambooCapabilities.OutputLocale) != "" {
+		cfg.BambooCapabilities.OutputLocale = contracts.NormalizeOutputLocale(cfg.BambooCapabilities.OutputLocale)
+	}
+	m.localeCache.Store(contracts.ResolveSettingsLocale(cfg.Locale))
 	if cfg.Update != nil && strings.TrimSpace(cfg.Update.Channel) != "" {
 		if ch, chErr := contracts.NormalizeUpdateChannel(cfg.Update.Channel); chErr == nil {
 			cfg.Update.Channel = ch
@@ -1029,7 +1069,13 @@ func (m *Manager) writeSettingsUnlocked(cfg *contracts.SettingsConfig) error {
 		return fmt.Errorf("marshal settings.json: %w", err)
 	}
 	raw = append(raw, '\n')
-	return WriteFileAtomically(m.paths.SettingsFile, raw, sensitiveFilePerm)
+	if err := WriteFileAtomically(m.paths.SettingsFile, raw, sensitiveFilePerm); err != nil {
+		return err
+	}
+	if cfg != nil {
+		m.localeCache.Store(contracts.ResolveSettingsLocale(cfg.Locale))
+	}
+	return nil
 }
 
 func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
@@ -1037,10 +1083,20 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 		return nil
 	}
 	if cfg.DefaultModel != "" && cfg.DefaultProvider == "" {
-		return fmt.Errorf("%w: default_model requires default_provider", contracts.ErrConfigInvalid)
+		return contracts.NewCodedError(
+			contracts.ErrConfigInvalid,
+			contracts.ReasonConfigDefaultModelMissingProvider,
+			"default_model requires default_provider",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("default_provider", contracts.ReasonConfigDefaultModelMissingProvider, nil))
 	}
 	if cfg.BambooCapabilities != nil && cfg.BambooCapabilities.ModelID != "" && cfg.BambooCapabilities.ProviderID == "" {
-		return fmt.Errorf("%w: bamboo_capabilities.model_id requires bamboo_capabilities.provider_id", contracts.ErrConfigInvalid)
+		return contracts.NewCodedError(
+			contracts.ErrConfigInvalid,
+			contracts.ReasonConfigDefaultModelMissingProvider,
+			"bamboo_capabilities.model_id requires bamboo_capabilities.provider_id",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("bamboo_capabilities.provider_id", contracts.ReasonConfigDefaultModelMissingProvider, nil))
 	}
 	if strings.TrimSpace(cfg.SocketPath) != "" {
 		if err := ValidateSocketPath(cfg.SocketPath); err != nil {
@@ -1056,7 +1112,12 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 	switch cfg.AutoArchiveIdleDays {
 	case 0, 7, 14, 30:
 	default:
-		return fmt.Errorf("%w: auto_archive_idle_days must be 0, 7, 14 or 30", contracts.ErrConfigInvalid)
+		return contracts.NewCodedError(
+			contracts.ErrConfigInvalid,
+			contracts.ReasonConfigInvalid,
+			"auto_archive_idle_days must be 0, 7, 14 or 30",
+			nil,
+		).WithViolations(contracts.NewFieldViolation("auto_archive_idle_days", contracts.ReasonConfigInvalid, nil))
 	}
 	if err := contracts.ValidateRollbackConfig(cfg.Rollback); err != nil {
 		return err
@@ -1064,8 +1125,16 @@ func validateSettingsStruct(cfg *contracts.SettingsConfig) error {
 	if cfg.Automation != nil && cfg.Automation.MaxConcurrentRuns != nil {
 		v := *cfg.Automation.MaxConcurrentRuns
 		if v < 1 || v > contracts.MaxAutomationConcurrentRunsLimit {
-			return fmt.Errorf("%w: automation.max_concurrent_runs must be between 1 and %d (got %d)",
-				contracts.ErrConfigInvalid, contracts.MaxAutomationConcurrentRunsLimit, v)
+			meta := map[string]string{
+				"limit":  strconv.Itoa(contracts.MaxAutomationConcurrentRunsLimit),
+				"actual": strconv.Itoa(v),
+			}
+			return contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonConfigAutomationLimitOutOfRange,
+				fmt.Sprintf("automation.max_concurrent_runs must be between 1 and %d (got %d)", contracts.MaxAutomationConcurrentRunsLimit, v),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("automation_max_concurrent_runs", contracts.ReasonConfigAutomationLimitOutOfRange, meta))
 		}
 	}
 	return nil

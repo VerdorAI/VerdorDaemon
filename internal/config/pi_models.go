@@ -15,6 +15,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -118,6 +119,12 @@ func (c *PiNativeModelConfig) HasProviderModel(subProvider, bareModel string) bo
 // 本函数兼容 Pi 标准的 camelCase 字段（contextWindow、maxTokens、baseUrl、apiKey）与 snake_case 写法，
 // 绝不向宿主机 ~/.pi/agent/ 写入或创建任何文件。
 func ReadPiNativeModelConfig(homeDir string) (*PiNativeModelConfig, error) {
+	return ReadPiNativeModelConfigLocalized(homeDir, i18n.LocaleZhCN)
+}
+
+// ReadPiNativeModelConfigLocalized 按目标 locale 读取宿主机 ~/.pi/agent/models.json 并渲染告警文案。
+func ReadPiNativeModelConfigLocalized(homeDir, locale string) (*PiNativeModelConfig, error) {
+	loc := i18n.ResolveLocale(locale)
 	cleanHome := strings.TrimSpace(homeDir)
 	out := &PiNativeModelConfig{}
 	if cleanHome == "" {
@@ -125,7 +132,7 @@ func ReadPiNativeModelConfig(homeDir string) (*PiNativeModelConfig, error) {
 	}
 	out.ConfigPath = filepath.Join(cleanHome, ".pi", "agent", "models.json")
 
-	raw, exists, warn, err := readPiModelsFileNoSymlink(cleanHome)
+	raw, exists, warn, err := readPiModelsFileNoSymlink(cleanHome, loc)
 	out.Exists = exists
 	out.Warning = warn
 	if err != nil {
@@ -139,7 +146,7 @@ func ReadPiNativeModelConfig(homeDir string) (*PiNativeModelConfig, error) {
 		Providers map[string]rawPiProvider `json:"providers"`
 	}
 	if uerr := json.Unmarshal(raw, &doc); uerr != nil {
-		out.Warning = "本机 Pi 配置文件 models.json 格式异常，请检查后再重新扫描"
+		out.Warning = i18n.T(loc, "config.pi_models_invalid_json", nil)
 		return out, nil
 	}
 	if len(doc.Providers) == 0 {
@@ -272,7 +279,7 @@ type rawPiModel struct {
 
 // readPiModelsFileNoSymlink 遵循 incidents/0007，经 os.OpenRoot(homeDir) 对 .pi、.pi/agent
 // 与 .pi/agent/models.json 逐层执行 Lstat 校验并安全读取文件内容。
-func readPiModelsFileNoSymlink(homeDir string) (data []byte, exists bool, warning string, err error) {
+func readPiModelsFileNoSymlink(homeDir, loc string) (data []byte, exists bool, warning string, err error) {
 	root, openErr := os.OpenRoot(homeDir)
 	if openErr != nil {
 		if errors.Is(openErr, os.ErrNotExist) {
@@ -288,13 +295,13 @@ func readPiModelsFileNoSymlink(homeDir string) (data []byte, exists bool, warnin
 			if errors.Is(lerr, os.ErrNotExist) {
 				return nil, false, "", nil
 			}
-			return nil, false, "无法安全检查本机 Pi 配置目录", fmt.Errorf("%w: lstat %q: %v", contracts.ErrConfigInvalid, dirRel, lerr)
+			return nil, false, i18n.T(loc, "config.pi_dir_stat_failed", nil), fmt.Errorf("%w: lstat %q: %v", contracts.ErrConfigInvalid, dirRel, lerr)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, true, "目标配置父目录为符号链接，已出于安全原因拒绝读取", fmt.Errorf("%w: refusing to follow symlink directory %q", contracts.ErrConfigInvalid, dirRel)
+			return nil, true, i18n.T(loc, "config.pi_dir_symlink_rejected", nil), fmt.Errorf("%w: refusing to follow symlink directory %q", contracts.ErrConfigInvalid, dirRel)
 		}
 		if !info.IsDir() {
-			return nil, true, "目标配置父路径不是常规目录", fmt.Errorf("%w: %q is not a directory", contracts.ErrConfigInvalid, dirRel)
+			return nil, true, i18n.T(loc, "config.pi_dir_not_dir", nil), fmt.Errorf("%w: %q is not a directory", contracts.ErrConfigInvalid, dirRel)
 		}
 	}
 
@@ -304,30 +311,30 @@ func readPiModelsFileNoSymlink(homeDir string) (data []byte, exists bool, warnin
 		if errors.Is(lerr, os.ErrNotExist) {
 			return nil, false, "", nil
 		}
-		return nil, false, "无法安全读取本机 Pi 配置文件", fmt.Errorf("%w: lstat %q: %v", contracts.ErrConfigInvalid, relFile, lerr)
+		return nil, false, i18n.T(loc, "config.pi_file_stat_failed", nil), fmt.Errorf("%w: lstat %q: %v", contracts.ErrConfigInvalid, relFile, lerr)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, true, "目标配置文件为符号链接，已出于安全原因拒绝读取", fmt.Errorf("%w: refusing to follow symlink %q", contracts.ErrConfigInvalid, relFile)
+		return nil, true, i18n.T(loc, "config.pi_file_symlink_rejected", nil), fmt.Errorf("%w: refusing to follow symlink %q", contracts.ErrConfigInvalid, relFile)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, true, "目标配置路径不是常规文件", fmt.Errorf("%w: %q is not a regular file", contracts.ErrConfigInvalid, relFile)
+		return nil, true, i18n.T(loc, "config.pi_file_not_regular", nil), fmt.Errorf("%w: %q is not a regular file", contracts.ErrConfigInvalid, relFile)
 	}
 	if info.Size() > maxNativeHarnessConfigBytes {
-		return nil, true, "目标配置文件超过 1MB 上限", fmt.Errorf("%w: %q exceeds max size", contracts.ErrConfigInvalid, relFile)
+		return nil, true, i18n.T(loc, "config.pi_file_too_large", nil), fmt.Errorf("%w: %q exceeds max size", contracts.ErrConfigInvalid, relFile)
 	}
 
 	f, ferr := root.Open(relFile)
 	if ferr != nil {
-		return nil, true, "无法读取本机 Pi 配置文件", fmt.Errorf("%w: open %q: %v", contracts.ErrConfigInvalid, relFile, ferr)
+		return nil, true, i18n.T(loc, "config.pi_file_open_failed", nil), fmt.Errorf("%w: open %q: %v", contracts.ErrConfigInvalid, relFile, ferr)
 	}
 	defer func() { _ = f.Close() }()
 
 	raw, rerr := io.ReadAll(io.LimitReader(f, maxNativeHarnessConfigBytes+1))
 	if rerr != nil {
-		return nil, true, "读取本机 Pi 配置文件失败", fmt.Errorf("read %q: %w", relFile, rerr)
+		return nil, true, i18n.T(loc, "config.pi_file_read_failed", nil), fmt.Errorf("read %q: %w", relFile, rerr)
 	}
 	if int64(len(raw)) > maxNativeHarnessConfigBytes {
-		return nil, true, "目标配置文件超过 1MB 上限", fmt.Errorf("%w: %q exceeds max size", contracts.ErrConfigInvalid, relFile)
+		return nil, true, i18n.T(loc, "config.pi_file_too_large", nil), fmt.Errorf("%w: %q exceeds max size", contracts.ErrConfigInvalid, relFile)
 	}
 	return raw, true, "", nil
 }

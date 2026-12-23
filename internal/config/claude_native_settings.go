@@ -10,6 +10,7 @@ import (
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
 )
 
@@ -42,12 +43,23 @@ type ClaudeConfiguredModel struct {
 }
 
 // ExtractClaudeConfiguredModels 从已净化的 `settings.json`、账号/配置环境变量覆盖与（可选）宿主机进程环境中
-// 汇总所有声明的自定义与第三方模型条目，并按 Claude Code 原生优先级解析默认模型。
+// 汇总所有声明的自定义与第三方模型条目，并按 Claude Code 原生优先级解析默认模型（保持中文默认兼容）。
 func ExtractClaudeConfiguredModels(
 	sanitized map[string]any,
 	envOverlay map[string]string,
 	includeProcessEnv bool,
 ) (defaultModel string, models []ClaudeConfiguredModel) {
+	return ExtractClaudeConfiguredModelsLocalized(sanitized, envOverlay, includeProcessEnv, i18n.LocaleZhCN)
+}
+
+// ExtractClaudeConfiguredModelsLocalized 按目标 locale 提取 Claude Code 自定义模型及描述标签。
+func ExtractClaudeConfiguredModelsLocalized(
+	sanitized map[string]any,
+	envOverlay map[string]string,
+	includeProcessEnv bool,
+	locale string,
+) (defaultModel string, models []ClaudeConfiguredModel) {
+	locale = i18n.ResolveLocale(locale)
 	effectiveEnv := make(map[string]string)
 	envKeysOfInterest := []string{
 		"ANTHROPIC_MODEL",
@@ -131,7 +143,7 @@ func ExtractClaudeConfiguredModels(
 			ModelID:     envModel,
 			DisplayName: envModel,
 			Slot:        "ANTHROPIC_MODEL",
-			Description: "环境变量默认模型",
+			Description: i18n.T(locale, "config.claude_env_default_model", nil),
 			IsDefault:   strings.EqualFold(envModel, defaultModel),
 		})
 	}
@@ -140,7 +152,7 @@ func ExtractClaudeConfiguredModels(
 			ModelID:     settingsModel,
 			DisplayName: settingsModel,
 			Slot:        "model",
-			Description: "配置文件默认模型",
+			Description: i18n.T(locale, "config.claude_settings_default_model", nil),
 			IsDefault:   strings.EqualFold(settingsModel, defaultModel),
 		})
 	}
@@ -151,7 +163,7 @@ func ExtractClaudeConfiguredModels(
 		}
 		desc := strings.TrimSpace(effectiveEnv["ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"])
 		if desc == "" {
-			desc = "自定义选项模型"
+			desc = i18n.T(locale, "config.claude_custom_option_model", nil)
 		}
 		addModel(ClaudeConfiguredModel{
 			ModelID:     customOpt,
@@ -166,18 +178,18 @@ func ExtractClaudeConfiguredModels(
 			ModelID:     m,
 			DisplayName: m,
 			Slot:        "availableModels",
-			Description: "自定义可选模型",
+			Description: i18n.T(locale, "config.claude_custom_available_model", nil),
 			IsDefault:   strings.EqualFold(m, defaultModel),
 		})
 	}
 	slotEntries := []struct {
-		key  string
-		desc string
+		key     string
+		descKey string
 	}{
-		{"ANTHROPIC_DEFAULT_OPUS_MODEL", "Opus 别名映射"},
-		{"ANTHROPIC_DEFAULT_SONNET_MODEL", "Sonnet 别名映射"},
-		{"ANTHROPIC_DEFAULT_HAIKU_MODEL", "Haiku 别名映射"},
-		{"ANTHROPIC_SMALL_FAST_MODEL", "快速小模型映射"},
+		{"ANTHROPIC_DEFAULT_OPUS_MODEL", "config.claude_opus_alias"},
+		{"ANTHROPIC_DEFAULT_SONNET_MODEL", "config.claude_sonnet_alias"},
+		{"ANTHROPIC_DEFAULT_HAIKU_MODEL", "config.claude_haiku_alias"},
+		{"ANTHROPIC_SMALL_FAST_MODEL", "config.claude_small_fast_alias"},
 	}
 	for _, se := range slotEntries {
 		if m := strings.TrimSpace(effectiveEnv[se.key]); m != "" {
@@ -185,7 +197,7 @@ func ExtractClaudeConfiguredModels(
 				ModelID:     m,
 				DisplayName: m,
 				Slot:        se.key,
-				Description: se.desc,
+				Description: i18n.T(locale, se.descKey, nil),
 				IsDefault:   strings.EqualFold(m, defaultModel),
 			})
 		}
@@ -206,6 +218,17 @@ func ReadClaudeNativeModelConfigWithEnv(
 	envOverlay map[string]string,
 	includeProcessEnv bool,
 ) (*corev1.HarnessThirdPartyModelsConfig, error) {
+	return ReadClaudeNativeModelConfigWithEnvLocalized(accountID, path, envOverlay, includeProcessEnv, i18n.LocaleZhCN)
+}
+
+// ReadClaudeNativeModelConfigWithEnvLocalized 按目标 locale 读取 Claude Code `settings.json` 并构造脱敏视图。
+func ReadClaudeNativeModelConfigWithEnvLocalized(
+	accountID, path string,
+	envOverlay map[string]string,
+	includeProcessEnv bool,
+	locale string,
+) (*corev1.HarnessThirdPartyModelsConfig, error) {
+	loc := i18n.ResolveLocale(locale)
 	out := &corev1.HarnessThirdPartyModelsConfig{
 		ProviderId:      "claude-code",
 		AccountId:       contracts.NormalizeAccountID(accountID),
@@ -231,13 +254,13 @@ func ReadClaudeNativeModelConfigWithEnv(
 		out.Providers = []*corev1.HarnessThirdPartyProviderEntry{
 			{
 				Id:          "anthropic",
-				DisplayName: "Anthropic 兼容接口",
+				DisplayName: i18n.T(loc, "config.claude_anthropic_compat", nil),
 				EnvKey:      "ANTHROPIC_AUTH_TOKEN",
 			},
 		}
 	} else {
 		if uerr := json.Unmarshal(raw, &doc); uerr != nil {
-			out.Warning = "本机 Claude Code 配置文件 JSON 格式异常，请修复后再保存"
+			out.Warning = i18n.T(loc, "config.claude_settings_invalid_json", nil)
 			return out, nil
 		}
 
@@ -262,7 +285,7 @@ func ReadClaudeNativeModelConfigWithEnv(
 		out.Providers = []*corev1.HarnessThirdPartyProviderEntry{
 			{
 				Id:              "anthropic",
-				DisplayName:     "Anthropic 兼容接口",
+				DisplayName:     i18n.T(loc, "config.claude_anthropic_compat", nil),
 				BaseUrl:         baseURL,
 				EnvKey:          tokenKey,
 				HasInlineToken:  tokenVal != "",
@@ -288,7 +311,7 @@ func ReadClaudeNativeModelConfigWithEnv(
 	}
 
 	if doc != nil || len(envOverlay) > 0 || includeProcessEnv {
-		defModel, models := ExtractClaudeConfiguredModels(doc, envOverlay, includeProcessEnv)
+		defModel, models := ExtractClaudeConfiguredModelsLocalized(doc, envOverlay, includeProcessEnv, loc)
 		out.DefaultModel = defModel
 		for _, m := range models {
 			out.Models = append(out.Models, &corev1.HarnessThirdPartyModelEntry{

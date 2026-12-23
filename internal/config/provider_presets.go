@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/i18n"
 )
 
 // ==============================
@@ -35,8 +36,14 @@ func NormalizeProviderAPI(raw string) string {
 }
 
 // DefaultProviderPresets 返回 VerdorDaemon 权威维护的预置模型服务商模板深拷贝列表，
-// 供 Desktop、Web、CLI 与 Mobile 多端共享一致的默认端点、协议与推荐环境变量名。
+// 供 Desktop、Web、CLI 与 Mobile 多端共享一致的默认端点、协议与推荐环境变量名（保持默认中文兼容）。
 func DefaultProviderPresets() []*corev1.ProviderPreset {
+	return DefaultProviderPresetsLocalized(i18n.LocaleZhCN)
+}
+
+// DefaultProviderPresetsLocalized 按目标 locale 返回预置模型服务商模板深拷贝列表。
+func DefaultProviderPresetsLocalized(locale string) []*corev1.ProviderPreset {
+	loc := i18n.ResolveLocale(locale)
 	return []*corev1.ProviderPreset{
 		{
 			PresetId:             "openai",
@@ -110,7 +117,7 @@ func DefaultProviderPresets() []*corev1.ProviderPreset {
 		},
 		{
 			PresetId:             "custom_openai",
-			DisplayName:          "自定义接口（OpenAI 兼容）",
+			DisplayName:          i18n.T(loc, "config.preset_custom_openai", nil),
 			DefaultApi:           APIOpenAICompletions,
 			SupportedApis:        []string{APIOpenAICompletions, APIOpenAIResponses},
 			DefaultBaseUrl:       "",
@@ -120,7 +127,7 @@ func DefaultProviderPresets() []*corev1.ProviderPreset {
 		},
 		{
 			PresetId:             "custom_anthropic",
-			DisplayName:          "自定义接口（Anthropic 协议）",
+			DisplayName:          i18n.T(loc, "config.preset_custom_anthropic", nil),
 			DefaultApi:           APIAnthropicMessages,
 			SupportedApis:        []string{APIAnthropicMessages},
 			DefaultBaseUrl:       "",
@@ -130,7 +137,7 @@ func DefaultProviderPresets() []*corev1.ProviderPreset {
 		},
 		{
 			PresetId:             "custom_google",
-			DisplayName:          "自定义接口（Gemini 协议）",
+			DisplayName:          i18n.T(loc, "config.preset_custom_google", nil),
 			DefaultApi:           APIGoogleGenerativeAI,
 			SupportedApis:        []string{APIGoogleGenerativeAI},
 			DefaultBaseUrl:       "",

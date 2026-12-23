@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,9 @@ import (
 	"time"
 
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"github.com/VerdorAI/VerdorDaemon/internal/utility"
+	_ "google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -44,6 +47,8 @@ type ConnectHTTP1Options struct {
 	Logger *slog.Logger
 	// Origin 标识通过本桥接处理器进入的传输来源；为空时默认使用 [OriginHubRelay]。
 	Origin RequestOrigin
+	// SettingsLocaleProvider 返回节点持久化的默认顶层语言偏好（供未携带 x-verdor-locale 的请求兜底）。
+	SettingsLocaleProvider rpcerr.SettingsLocaleProvider
 }
 
 // ConnectHTTP1Handler 基于 Go 标准库 `net/http` 与 `protojson` 实现零新增第三方依赖的
@@ -63,6 +68,7 @@ type ConnectHTTP1Handler struct {
 	readBodyTimeout time.Duration
 	logger          *slog.Logger
 	origin          RequestOrigin
+	settingsLocale  rpcerr.SettingsLocaleProvider
 }
 
 var _ http.Handler = (*ConnectHTTP1Handler)(nil)
@@ -95,6 +101,7 @@ func NewConnectHTTP1HandlerWithOptions(svcs Services, opts ConnectHTTP1Options) 
 		readBodyTimeout: readBodyTimeout,
 		logger:          opts.Logger,
 		origin:          origin,
+		settingsLocale:  opts.SettingsLocaleProvider,
 	}
 
 	if svcs.Node != nil {
@@ -217,9 +224,16 @@ type connectStreamRoute struct {
 	handler grpc.StreamHandler
 }
 
+type connectErrorDetail struct {
+	Type  string          `json:"type"`
+	Value string          `json:"value"`
+	Debug json.RawMessage `json:"debug,omitempty"`
+}
+
 type connectErrorBody struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    string               `json:"code"`
+	Message string               `json:"message"`
+	Details []connectErrorDetail `json:"details,omitempty"`
 }
 
 type connectEndStreamBody struct {
@@ -266,13 +280,14 @@ func (h *ConnectHTTP1Handler) serveUnary(w http.ResponseWriter, r *http.Request,
 	}
 	_ = rc.SetReadDeadline(time.Time{})
 
-	ctx := WithRequestOrigin(incomingContextFromHTTP(r), h.origin)
+	ctx := h.withRequestContext(r)
 	dec := func(v any) error {
 		return unmarshalProtoJSON(rawBody, v)
 	}
 
 	resp, callErr := route.handler(route.impl, ctx, dec, nil)
 	if callErr != nil {
+		callErr = rpcerr.EnrichStatus(ctx, callErr)
 		writeMappedGRPCError(w, callErr)
 		return
 	}
@@ -345,7 +360,7 @@ func (h *ConnectHTTP1Handler) serveStream(w http.ResponseWriter, r *http.Request
 	}
 	_ = rc.SetReadDeadline(time.Time{})
 
-	ctx := WithRequestOrigin(incomingContextFromHTTP(r), h.origin)
+	ctx := h.withRequestContext(r)
 	stream := &connectServerStream{
 		ctx:        ctx,
 		reqPayload: reqPayload,
@@ -355,7 +370,16 @@ func (h *ConnectHTTP1Handler) serveStream(w http.ResponseWriter, r *http.Request
 	}
 
 	callErr := route.handler(route.impl, stream)
+	if callErr != nil {
+		callErr = rpcerr.EnrichStatus(ctx, callErr)
+	}
 	stream.finish(callErr)
+}
+
+func (h *ConnectHTTP1Handler) withRequestContext(r *http.Request) context.Context {
+	ctx := WithRequestOrigin(incomingContextFromHTTP(r), h.origin)
+	ctx, _ = rpcerr.ResolveContextLocale(ctx, h.settingsLocale)
+	return ctx
 }
 
 // connectServerStream 实现轻量内存 [grpc.ServerStream] 适配器，
@@ -661,11 +685,8 @@ func writeConnectEnvelopeFrame(w io.Writer, flags byte, payload []byte) error {
 func writeConnectEndStreamFrame(w io.Writer, flusher http.Flusher, callErr error) error {
 	var body connectEndStreamBody
 	if callErr != nil {
-		_, codeStr, msg := mapGRPCErrorToConnect(callErr)
-		body.Error = &connectErrorBody{
-			Code:    codeStr,
-			Message: msg,
-		}
+		_, errBody := mapGRPCErrorToConnect(callErr)
+		body.Error = &errBody
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -681,15 +702,19 @@ func writeConnectEndStreamFrame(w io.Writer, flusher http.Flusher, callErr error
 }
 
 func writeMappedGRPCError(w http.ResponseWriter, err error) {
-	httpStatus, codeStr, msg := mapGRPCErrorToConnect(err)
-	writeConnectJSONError(w, httpStatus, codeStr, msg)
+	httpStatus, errBody := mapGRPCErrorToConnect(err)
+	writeConnectJSONErrorBody(w, httpStatus, errBody)
 }
 
 func writeConnectJSONError(w http.ResponseWriter, httpStatus int, codeStr, msg string) {
-	payload, err := json.Marshal(connectErrorBody{
+	writeConnectJSONErrorBody(w, httpStatus, connectErrorBody{
 		Code:    codeStr,
 		Message: msg,
 	})
+}
+
+func writeConnectJSONErrorBody(w http.ResponseWriter, httpStatus int, body connectErrorBody) {
+	payload, err := json.Marshal(body)
 	if err != nil {
 		payload = []byte(`{"code":"internal","message":"encode error failed"}`)
 	}
@@ -698,23 +723,66 @@ func writeConnectJSONError(w http.ResponseWriter, httpStatus int, codeStr, msg s
 	_, _ = w.Write(payload)
 }
 
-// mapGRPCErrorToConnect 按 Connect Protocol v1 规范将 gRPC 状态码或上下文错误映射为 HTTP 状态码与 Connect 错误码字符串。
-func mapGRPCErrorToConnect(err error) (httpStatus int, connectCode string, message string) {
+// mapGRPCErrorToConnect 按 Connect Protocol v1 规范将 gRPC 状态码、details 与上下文错误映射为 HTTP 状态码与 Connect 错误体。
+func mapGRPCErrorToConnect(err error) (httpStatus int, body connectErrorBody) {
 	if err == nil {
-		return http.StatusOK, "", ""
+		return http.StatusOK, connectErrorBody{}
 	}
 	if st, ok := status.FromError(err); ok {
-		httpStatus, connectCode = grpcCodeToConnect(st.Code())
-		return httpStatus, connectCode, st.Message()
+		httpStatus, connectCode := grpcCodeToConnect(st.Code())
+		return httpStatus, connectErrorBody{
+			Code:    connectCode,
+			Message: st.Message(),
+			Details: encodeConnectErrorDetails(st),
+		}
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
-		return http.StatusRequestTimeout, "canceled", err.Error()
+		return http.StatusRequestTimeout, connectErrorBody{Code: "canceled", Message: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
-		return http.StatusRequestTimeout, "deadline_exceeded", err.Error()
+		return http.StatusRequestTimeout, connectErrorBody{Code: "deadline_exceeded", Message: err.Error()}
 	default:
-		return http.StatusInternalServerError, "unknown", err.Error()
+		return http.StatusInternalServerError, connectErrorBody{Code: "unknown", Message: err.Error()}
 	}
+}
+
+// encodeConnectErrorDetails 按 Connect Protocol v1 规范将 google.rpc.Status.details 编码为 JSON details[]：
+// type 剥离 type.googleapis.com/ 前缀，value 采用无填充 base64.RawStdEncoding，debug 采用 protojson 对象。
+func encodeConnectErrorDetails(st *status.Status) []connectErrorDetail {
+	if st == nil {
+		return nil
+	}
+	rawDetails := st.Proto().GetDetails()
+	if len(rawDetails) == 0 {
+		return nil
+	}
+	out := make([]connectErrorDetail, 0, len(rawDetails))
+	for _, anyMsg := range rawDetails {
+		if anyMsg == nil {
+			continue
+		}
+		typeName := strings.TrimPrefix(anyMsg.GetTypeUrl(), "type.googleapis.com/")
+		if slash := strings.LastIndex(typeName, "/"); slash >= 0 {
+			typeName = typeName[slash+1:]
+		}
+		if typeName == "" {
+			continue
+		}
+		item := connectErrorDetail{
+			Type:  typeName,
+			Value: base64.RawStdEncoding.EncodeToString(anyMsg.GetValue()),
+		}
+		if decoded, err := anyMsg.UnmarshalNew(); err == nil && decoded != nil {
+			if rawDebug, mErr := connectProtoMarshalOpts.Marshal(decoded); mErr == nil && len(rawDebug) > 0 {
+				item.Debug = json.RawMessage(rawDebug)
+			}
+		}
+		out = append(out, item)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func grpcCodeToConnect(code codes.Code) (int, string) {

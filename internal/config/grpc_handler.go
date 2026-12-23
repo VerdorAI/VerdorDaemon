@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	corev1 "github.com/VerdorAI/VerdorDaemon/gen/verdor/core/v1"
 	"github.com/VerdorAI/VerdorDaemon/internal/contracts"
 	"github.com/VerdorAI/VerdorDaemon/internal/modelcatalog"
+	"github.com/VerdorAI/VerdorDaemon/internal/rpcerr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -307,7 +309,7 @@ func (h *ConfigServiceHandler) GetConfigSummary(ctx context.Context, _ *corev1.G
 	}
 	summary, err := h.manager.ConfigSummary(ctx)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	if h.modelCatalog != nil {
 		h.modelCatalog.EnsureFreshAsync(ctx)
@@ -323,10 +325,11 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		return nil, status.Error(codes.Internal, "config manager not configured")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is nil")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is nil", nil))
 	}
 
 	patch := contracts.SettingsPatch{
+		Locale:               req.Locale,
 		MergeSteering:        req.MergeSteering,
 		MergeFollowUp:        req.MergeFollowUp,
 		DefaultProvider:      req.DefaultProvider,
@@ -344,6 +347,7 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 			ProviderID:    strings.TrimSpace(bcReq.GetProviderId()),
 			ModelID:       strings.TrimSpace(bcReq.GetModelId()),
 			ThinkingLevel: strings.TrimSpace(bcReq.GetThinkingLevel()),
+			OutputLocale:  strings.TrimSpace(bcReq.GetOutputLocale()),
 		}
 		if len(bcReq.GetFeatures()) > 0 {
 			bc.Features = make(map[string]bool, len(bcReq.GetFeatures()))
@@ -358,18 +362,32 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 		if contracts.IsRemoteOrigin(ctx) {
 			currentSettings, sErr := h.manager.Settings(ctx)
 			if sErr != nil {
-				return nil, mapConfigError(sErr)
+				return nil, mapConfigErrorCtx(ctx, sErr)
 			}
 			_, allowRemote := contracts.ResolveUpdateConfig(currentSettings.Update)
 			if !allowRemote {
-				return nil, status.Error(codes.PermissionDenied, "remote update channel modification is disabled by host settings")
+				return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+					contracts.ErrRemoteForbidden,
+					contracts.ReasonConfigRemoteUpdateForbidden,
+					"remote update channel modification is disabled by host settings",
+					nil,
+				).WithViolations(contracts.NewFieldViolation("update_channel", contracts.ReasonConfigRemoteUpdateForbidden, nil)))
 			}
 		}
 		patch.UpdateChannel = req.UpdateChannel
 	}
 	if req.MaxRollbackCheckpoints != nil {
 		if *req.MaxRollbackCheckpoints > contracts.MaxRollbackCheckpointsLimit {
-			return nil, status.Errorf(codes.InvalidArgument, "max_rollback_checkpoints must be between 0 and %d", contracts.MaxRollbackCheckpointsLimit)
+			meta := map[string]string{
+				"limit":  strconv.Itoa(contracts.MaxRollbackCheckpointsLimit),
+				"actual": strconv.FormatUint(uint64(*req.MaxRollbackCheckpoints), 10),
+			}
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonConfigRollbackLimitOutOfRange,
+				fmt.Sprintf("max_rollback_checkpoints must be between 0 and %d", contracts.MaxRollbackCheckpointsLimit),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("max_rollback_checkpoints", contracts.ReasonConfigRollbackLimitOutOfRange, meta)))
 		}
 		patch.MaxRollbackCheckpoints = req.MaxRollbackCheckpoints
 	}
@@ -424,14 +442,23 @@ func (h *ConfigServiceHandler) UpdateSettings(ctx context.Context, req *corev1.U
 	}
 	if req.AutomationMaxConcurrentRuns != nil {
 		if *req.AutomationMaxConcurrentRuns < 1 || *req.AutomationMaxConcurrentRuns > contracts.MaxAutomationConcurrentRunsLimit {
-			return nil, status.Errorf(codes.InvalidArgument, "automation_max_concurrent_runs must be between 1 and %d", contracts.MaxAutomationConcurrentRunsLimit)
+			meta := map[string]string{
+				"limit":  strconv.Itoa(contracts.MaxAutomationConcurrentRunsLimit),
+				"actual": strconv.FormatUint(uint64(*req.AutomationMaxConcurrentRuns), 10),
+			}
+			return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(
+				contracts.ErrConfigInvalid,
+				contracts.ReasonConfigAutomationLimitOutOfRange,
+				fmt.Sprintf("automation_max_concurrent_runs must be between 1 and %d", contracts.MaxAutomationConcurrentRunsLimit),
+				meta,
+			).WithViolations(contracts.NewFieldViolation("automation_max_concurrent_runs", contracts.ReasonConfigAutomationLimitOutOfRange, meta)))
 		}
 		patch.AutomationMaxConcurrentRuns = req.AutomationMaxConcurrentRuns
 		automationMutated = true
 	}
 
 	if _, err := h.manager.UpdateSettings(ctx, patch); err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	rev := h.settingsRevision.Add(1)
 	h.notifyConfigMutated()
@@ -551,7 +578,7 @@ func (h *ConfigServiceHandler) UpsertModelProvider(ctx context.Context, req *cor
 
 	updated, err := h.manager.UpsertModelProvider(ctx, providerID, cfg)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	// BUG 0115：仅在 provider 配置校验并落盘成功后才原子写入内联 API Key，彻底杜绝配置失败遗留孤儿凭据。
 	if inlineKey := strings.TrimSpace(req.GetInlineApiKey().GetApiKey()); inlineKey != "" {
@@ -559,14 +586,14 @@ func (h *ConfigServiceHandler) UpsertModelProvider(ctx context.Context, req *cor
 			Type: "api_key",
 			Key:  inlineKey,
 		}); authErr != nil {
-			return nil, mapConfigError(authErr)
+			return nil, mapConfigErrorCtx(ctx, authErr)
 		}
 	}
 	h.notifyConfigMutated()
 
 	authCfg, err := h.manager.Auth(ctx)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	summary := buildProviderSummary(providerID, *updated, authCfg)
 	if h.modelCatalog != nil {
@@ -590,7 +617,7 @@ func (h *ConfigServiceHandler) DeleteModelProvider(ctx context.Context, req *cor
 
 	res, err := h.manager.DeleteModelProvider(ctx, req.GetProviderId(), req.GetDeleteAuth())
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	h.notifyConfigMutated()
 	return &corev1.DeleteModelProviderResponse{
@@ -644,7 +671,7 @@ func (h *ConfigServiceHandler) SetProviderAuth(ctx context.Context, req *corev1.
 	}
 
 	if err := h.manager.SetProviderAuth(ctx, providerID, authRec); err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	h.notifyConfigMutated()
 	return &corev1.SetProviderAuthResponse{
@@ -666,7 +693,7 @@ func (h *ConfigServiceHandler) DeleteProviderAuth(ctx context.Context, req *core
 	}
 	deleted, err := h.manager.DeleteProviderAuth(ctx, req.GetProviderId())
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	h.notifyConfigMutated()
 	return &corev1.DeleteProviderAuthResponse{Deleted: deleted}, nil
@@ -680,7 +707,7 @@ func (h *ConfigServiceHandler) TestProviderConnection(ctx context.Context, req *
 		return nil, status.Error(codes.Internal, "config manager not configured")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is nil")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is nil", nil))
 	}
 
 	prov, authRec, modelID, resolveErr := h.resolveProviderTargetForProbe(
@@ -727,7 +754,7 @@ func (h *ConfigServiceHandler) FetchProviderModels(ctx context.Context, req *cor
 		return nil, status.Error(codes.Internal, "config manager not configured")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is nil")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is nil", nil))
 	}
 
 	prov, authRec, _, resolveErr := h.resolveProviderTargetForProbe(
@@ -782,7 +809,7 @@ func (h *ConfigServiceHandler) ListMcpServers(ctx context.Context, _ *corev1.Lis
 	}
 	servers, err := h.manager.ListMcpServers(ctx)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 
 	runtimeFn, _, pluginFn, _ := h.snapshotMCPHooks()
@@ -853,7 +880,7 @@ func (h *ConfigServiceHandler) UpsertMcpServer(ctx context.Context, req *corev1.
 		return nil, status.Error(codes.Internal, "config manager not configured")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is nil")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is nil", nil))
 	}
 	if err := h.checkRemoteHostMutationAllowed(ctx, "remote MCP server configuration mutation is disabled by host settings"); err != nil {
 		return nil, err
@@ -886,7 +913,7 @@ func (h *ConfigServiceHandler) UpsertMcpServer(ctx context.Context, req *corev1.
 		Enabled:           req.GetEnabled(),
 	})
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	h.notifyConfigMutated()
 	h.notifyMCPRefresh(ctx)
@@ -920,7 +947,7 @@ func (h *ConfigServiceHandler) DeleteMcpServer(ctx context.Context, req *corev1.
 
 	deleted, err := mcpMgr.DeleteMcpServer(ctx, name)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	if deleted {
 		h.notifyConfigMutated()
@@ -952,7 +979,7 @@ func (h *ConfigServiceHandler) SetMcpServerEnabled(ctx context.Context, req *cor
 				return nil, status.Errorf(codes.FailedPrecondition, "mcp server %q is managed by plugin %q; toggle the plugin instead", name, pluginID)
 			}
 		}
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	h.notifyConfigMutated()
 	h.notifyMCPRefresh(ctx)
@@ -979,7 +1006,7 @@ func (h *ConfigServiceHandler) ReconnectMcpServer(ctx context.Context, req *core
 
 	snap, err := reconnectFn(ctx, name)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	if strings.TrimSpace(snap.Name) == "" {
 		snap.Name = name
@@ -1022,7 +1049,7 @@ func (h *ConfigServiceHandler) UpdateHarnessConfig(ctx context.Context, req *cor
 		return nil, status.Error(codes.Internal, "config manager not configured")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is nil")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is nil", nil))
 	}
 	rawProviderID := strings.TrimSpace(req.GetProviderId())
 	if rawProviderID == "" && req.GetKind() == corev1.HarnessKind_HARNESS_KIND_UNSPECIFIED {
@@ -1061,7 +1088,7 @@ func (h *ConfigServiceHandler) UpdateHarnessConfig(ctx context.Context, req *cor
 		updated, err = h.manager.UpdateHarnessConfig(ctx, req.GetKind(), patch)
 	}
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 
 	effectiveKind := req.GetKind()
@@ -1082,7 +1109,7 @@ func (h *ConfigServiceHandler) UpsertCustomAcpProvider(ctx context.Context, req 
 		return nil, status.Error(codes.Internal, "config manager not configured")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is nil")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is nil", nil))
 	}
 	if err := h.checkRemoteHostMutationAllowed(ctx, "remote custom ACP provider registration is disabled by host settings"); err != nil {
 		return nil, err
@@ -1102,7 +1129,7 @@ func (h *ConfigServiceHandler) UpsertCustomAcpProvider(ctx context.Context, req 
 		Enabled:           req.GetEnabled(),
 	})
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	h.notifyConfigMutated()
 	if h.onCustomACPChanged != nil {
@@ -1134,7 +1161,7 @@ func (h *ConfigServiceHandler) DeleteCustomAcpProvider(ctx context.Context, req 
 	}
 	deleted, resolvedID, err := pm.DeleteCustomACPProvider(ctx, req.GetProviderId())
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	if deleted {
 		h.notifyConfigMutated()
@@ -1153,7 +1180,7 @@ func (h *ConfigServiceHandler) GetIdentity(ctx context.Context, _ *corev1.GetIde
 	}
 	id, err := h.manager.Identity(ctx)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	certFP, _ := ReadDirectCertSHA256(h.manager.Paths())
 	if certFP == "" {
@@ -1178,7 +1205,7 @@ func (h *ConfigServiceHandler) GetDiagnostics(ctx context.Context, _ *corev1.Get
 	}
 	diag, err := h.manager.Diagnostics(ctx, h.store)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	return diag, nil
 }
@@ -1243,7 +1270,7 @@ func (h *ConfigServiceHandler) ListModelRegistryOverview(ctx context.Context, _ 
 	}
 	resp, err := collectModelRegistryOverview(ctx, h.manager, h.store, h.modelCatalog, h.unmatchedRing)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	return resp, nil
 }
@@ -1322,7 +1349,7 @@ func (h *ConfigServiceHandler) UpsertModelCatalogBinding(ctx context.Context, re
 
 	saved, err := bindingMgr.UpsertModelCatalogBinding(ctx, rec)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	h.notifyConfigMutated()
 
@@ -1347,7 +1374,7 @@ func (h *ConfigServiceHandler) DeleteModelCatalogBinding(ctx context.Context, re
 
 	deleted, err := bindingMgr.DeleteModelCatalogBinding(ctx, req.GetBindingId())
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	if deleted {
 		h.notifyConfigMutated()
@@ -1496,11 +1523,16 @@ func (h *ConfigServiceHandler) checkRemoteHostMutationAllowed(ctx context.Contex
 	}
 	currentSettings, err := h.manager.Settings(ctx)
 	if err != nil {
-		return mapConfigError(err)
+		return mapConfigErrorCtx(ctx, err)
 	}
 	_, allowRemote := contracts.ResolveUpdateConfig(currentSettings.Update)
 	if !allowRemote {
-		return status.Error(codes.PermissionDenied, msg)
+		return rpcerr.ToStatus(ctx, contracts.NewCodedError(
+			contracts.ErrRemoteForbidden,
+			contracts.ReasonConfigRemoteUpdateForbidden,
+			msg,
+			nil,
+		))
 	}
 	return nil
 }
@@ -1613,27 +1645,11 @@ func redactError(err error, secret string) string {
 }
 
 func mapConfigError(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, contracts.ErrInvalidArgument),
-		errors.Is(err, contracts.ErrConfigInvalid),
-		errors.Is(err, contracts.ErrSocketPathTooLong):
-		return status.Error(codes.InvalidArgument, err.Error())
-	case errors.Is(err, contracts.ErrNotFound):
-		return status.Error(codes.NotFound, err.Error())
-	case errors.Is(err, contracts.ErrAlreadyExists):
-		return status.Error(codes.AlreadyExists, err.Error())
-	case errors.Is(err, contracts.ErrPreconditionFailed),
-		errors.Is(err, contracts.ErrInstructionLoad),
-		errors.Is(err, contracts.ErrDaemonLocked),
-		errors.Is(err, contracts.ErrCapabilityDisabled):
-		return status.Error(codes.FailedPrecondition, err.Error())
-	case errors.Is(err, contracts.ErrUnsupported):
-		return status.Error(codes.Unimplemented, err.Error())
-	default:
-		return status.Error(codes.Internal, err.Error())
-	}
+	return rpcerr.ToStatusWithoutLocale(err)
+}
+
+func mapConfigErrorCtx(ctx context.Context, err error) error {
+	return rpcerr.ToStatus(ctx, err)
 }
 
 // SetHubRelayConfig 写入、替换或清空 VerdorHub 中继端点与长期 vhub_ 节点凭据，并即时热启/重载/停止对应 HubConnector。
@@ -1642,7 +1658,7 @@ func (h *ConfigServiceHandler) SetHubRelayConfig(ctx context.Context, req *corev
 		return nil, status.Error(codes.Internal, "config manager not configured")
 	}
 	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is nil")
+		return nil, rpcerr.ToStatus(ctx, contracts.NewCodedError(contracts.ErrInvalidArgument, contracts.ReasonInvalidArgument, "request is nil", nil))
 	}
 	if h.ephemeral {
 		return nil, status.Error(codes.FailedPrecondition, "ephemeral daemon cannot bind persistent VerdorHub relay")
@@ -1659,7 +1675,7 @@ func (h *ConfigServiceHandler) SetHubRelayConfig(ctx context.Context, req *corev
 		ReplaceHubEndpoint: req.GetReplaceHubEndpoint(),
 	}
 	if err := configurator.ConfigureHubRelayMutation(ctx, mut); err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	h.notifyConfigMutated()
 
@@ -1683,11 +1699,11 @@ func (h *ConfigServiceHandler) GetHubRelayStatus(ctx context.Context, _ *corev1.
 	}
 	settingsCfg, err := h.manager.Settings(ctx)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 	authCfg, err := h.manager.Auth(ctx)
 	if err != nil {
-		return nil, mapConfigError(err)
+		return nil, mapConfigErrorCtx(ctx, err)
 	}
 
 	relays := ResolveConfiguredHubRelays(settingsCfg, authCfg)

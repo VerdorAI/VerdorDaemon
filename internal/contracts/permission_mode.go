@@ -116,11 +116,40 @@ func HarnessOptionsForPermissionMode(mode string) map[string]string {
 	return out
 }
 
+// ModeSwitchResumePrompt 按目标 locale 返回轮次内安全边界重启至新权限模式后自动下发的续跑指令。
+func ModeSwitchResumePrompt(locale string) string {
+	if isChineseLocale(locale) {
+		return DefaultModeSwitchResumePrompt
+	}
+	return "Continue the unfinished workflow above"
+}
+
 // EnsureYOLOPermissionModeOption 确保会话配置项中存在权限模式选项且提供 YOLO 切换项，
-// 若 preferredMode 非空则同步更新其当前值并返回深拷贝切片。
+// 若 preferredMode 非空则同步更新其当前值并返回深拷贝切片（保持向后兼容的中文默认文案）。
 func EnsureYOLOPermissionModeOption(opts []*corev1.SessionConfigOption, preferredMode string) []*corev1.SessionConfigOption {
+	return EnsureYOLOPermissionModeOptionLocalized(opts, preferredMode, "zh-CN")
+}
+
+// EnsureYOLOPermissionModeOptionLocalized 按目标 locale 确保会话配置项中存在权限模式选项且提供 YOLO 切换项，
+// 若 preferredMode 非空则同步更新其当前值并返回深拷贝切片。
+func EnsureYOLOPermissionModeOptionLocalized(opts []*corev1.SessionConfigOption, preferredMode, locale string) []*corev1.SessionConfigOption {
 	cloned := CloneSessionConfigOptions(opts)
 	preferred := strings.TrimSpace(preferredMode)
+
+	optName := "Permission Mode"
+	optDesc := "Control approval policy for file edits and command execution"
+	defaultLabel := "Default (Ask on Demand)"
+	defaultDesc := "Ask for confirmation before editing files or running risky commands"
+	yoloLabel := "Full Permissions"
+	yoloDesc := "Skip routine tool approvals and run edits and commands automatically"
+	if isChineseLocale(locale) {
+		optName = "权限模式"
+		optDesc = "控制文件修改与命令执行的审批策略"
+		defaultLabel = "默认（按需确认）"
+		defaultDesc = "修改文件或执行高风险命令前征求确认"
+		yoloLabel = "完全权限"
+		yoloDesc = "跳过常规工具审批，全程自动执行编辑与命令"
+	}
 
 	var modeOpt *corev1.SessionConfigOption
 	for _, opt := range cloned {
@@ -137,21 +166,21 @@ func EnsureYOLOPermissionModeOption(opts []*corev1.SessionConfigOption, preferre
 		}
 		modeOpt = &corev1.SessionConfigOption{
 			Id:           DefaultPermissionModeOptionID,
-			Name:         "权限模式",
-			Description:  "控制文件修改与命令执行的审批策略",
+			Name:         optName,
+			Description:  optDesc,
 			Category:     "mode",
 			Kind:         "select",
 			CurrentValue: currentVal,
 			Choices: []*corev1.SessionConfigChoice{
 				{
 					Value:       DefaultPermissionModeDefaultValue,
-					Label:       "默认（按需确认）",
-					Description: "修改文件或执行高风险命令前征求确认",
+					Label:       defaultLabel,
+					Description: defaultDesc,
 				},
 				{
 					Value:       DefaultYOLOModeValue,
-					Label:       "完全权限",
-					Description: "跳过常规工具审批，全程自动执行编辑与命令",
+					Label:       yoloLabel,
+					Description: yoloDesc,
 				},
 			},
 		}
@@ -170,8 +199,8 @@ func EnsureYOLOPermissionModeOption(opts []*corev1.SessionConfigOption, preferre
 		yoloChoiceVal = DefaultYOLOModeValue
 		modeOpt.Choices = append(modeOpt.Choices, &corev1.SessionConfigChoice{
 			Value:       DefaultYOLOModeValue,
-			Label:       "完全权限",
-			Description: "跳过常规工具审批，全程自动执行编辑与命令",
+			Label:       yoloLabel,
+			Description: yoloDesc,
 		})
 	}
 
@@ -194,4 +223,13 @@ func EnsureYOLOPermissionModeOption(opts []*corev1.SessionConfigOption, preferre
 	}
 
 	return cloned
+}
+
+func isChineseLocale(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if idx := strings.IndexAny(s, ".@"); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(s, "_", "-")))
+	return s == "zh" || strings.HasPrefix(s, "zh-")
 }

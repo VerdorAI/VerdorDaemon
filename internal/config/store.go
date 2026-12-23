@@ -30,11 +30,24 @@ type Manager struct {
 	now                func() time.Time // 可注入的当前时钟源函数
 
 	assistanceRevision atomic.Uint64
-	configMu           sync.Mutex // 进程内互斥锁，与跨进程 .config.lock flock 配合串行化配置访问
+	localeCache        atomic.Value // 缓存最近一次读写的规范化顶层 locale（string），供拦截器无锁读取
+	configMu           sync.Mutex   // 进程内互斥锁，与跨进程 .config.lock flock 配合串行化配置访问
 }
 
 // AssistanceRevision 用于识别同一节点上授权撤销后恢复的旧任务。
 func (m *Manager) AssistanceRevision() uint64 { return m.assistanceRevision.Load() }
+
+// CurrentLocale 返回当前内存缓存的节点顶层语言偏好（"" | "system" | "zh-CN" | "en-US"）。
+// 供传输层语言协商拦截器无锁读取，避免在 RPC 热路径上持有文件锁或触发磁盘 I/O。
+func (m *Manager) CurrentLocale() string {
+	if m == nil {
+		return ""
+	}
+	if v, ok := m.localeCache.Load().(string); ok {
+		return v
+	}
+	return ""
+}
 
 // NewManager 解析配置目录布局，按 0700 权限初始化 ~/.verdor/daemon/ 与宿主机目录
 // （刻意不创建 AGENTS.md 或 ~/.verdor/desktop/），并返回就绪的 [Manager] 实例。
@@ -47,13 +60,19 @@ func NewManager(opts ...Option) (*Manager, error) {
 	if err := EnsureLayout(paths); err != nil {
 		return nil, err
 	}
-	return &Manager{
+	mgr := &Manager{
 		paths:              paths,
 		hostname:           hostname,
 		machineFingerprint: fp,
 		extraTLSSANs:       append([]string(nil), cfg.extraTLSSANs...),
 		now:                cfg.now,
-	}, nil
+	}
+	if s, readErr := mgr.readSettingsUnlocked(); readErr == nil && s != nil {
+		mgr.localeCache.Store(contracts.ResolveSettingsLocale(s.Locale))
+	} else {
+		mgr.localeCache.Store(contracts.SettingsLocaleSystem)
+	}
+	return mgr, nil
 }
 
 // Paths 返回管理器在初始化阶段解析完成的不可变路径布局副本。
@@ -296,6 +315,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 		DefaultProvider:             settingsCfg.DefaultProvider,
 		DefaultModel:                settingsCfg.DefaultModel,
 		DefaultThinkingLevel:        settingsCfg.DefaultThinkingLevel,
+		Locale:                      contracts.ResolveSettingsLocale(settingsCfg.Locale),
 		SocketPath:                  socketPath,
 		UpdateChannel:               updateChannel,
 		AllowRemoteUpdate:           allowRemoteUpdate,
@@ -402,6 +422,7 @@ func (m *Manager) buildConfigSummaryUnlocked() (*corev1.GetConfigSummaryResponse
 			ProviderId:    settingsCfg.BambooCapabilities.ProviderID,
 			ModelId:       settingsCfg.BambooCapabilities.ModelID,
 			ThinkingLevel: settingsCfg.BambooCapabilities.ThinkingLevel,
+			OutputLocale:  contracts.ResolveOutputLocale(settingsCfg.BambooCapabilities.OutputLocale),
 		}
 		if len(settingsCfg.BambooCapabilities.Features) > 0 {
 			bc.Features = make(map[string]bool, len(settingsCfg.BambooCapabilities.Features))
