@@ -367,6 +367,7 @@ func (s *acpSession) rebindExternalSession(
 	s.nativeSubagentsActive = false
 	s.toolCallToL1Child = nil
 	s.metaSubagents = nil
+	s.agySubagents = nil
 	s.compactions = nil
 	if modeState != nil {
 		s.availableModes = append([]acp.SessionMode(nil), modeState.AvailableModes...)

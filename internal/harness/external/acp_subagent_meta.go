@@ -107,15 +107,16 @@ func extractLinkedSubagentID(content []acp.ToolCallContent) string {
 }
 
 // isHeuristicSubagentTool 依据已知委派工具名称与入参特征执行 L3 启发式识别。
-// 支持直接工具名与带命名空间前缀形式（如 `default_api:invoke_subagent`、`collaboration.spawn_agent`、`mcp__verdor__spawn_subsession`），
-// 命中 `invoke_subagent`、`spawn_agent`、`spawn_subsession`、`create_subsession`、`create_sub_session`、
-// `codebase_investigator`、`subagent`、`sub_agent`、`task`，或 `agent` 且 rawInput 包含有效委派参数时返回 true。
+// 支持直接工具名、带命名空间前缀形式（如 `default_api:invoke_subagent`、`collaboration.spawn_agent`、`mcp__verdor__spawn_subsession`）
+// 以及 ACP Title 前导动词形式（如 `Run invoke_subagent`、`Call spawn_agent`），
+// 命中 `invoke_subagent`、`browser_subagent`、`spawn_agent`、`spawn_subsession`、`create_subsession`、`create_sub_session`、
+// `codebase_investigator`、`subagent`、`sub_agent`、`task`，或 `agent` / `swarm(action="add")` 且 rawInput 包含有效委派参数时返回 true。
 func isHeuristicSubagentTool(name, title string, rawInput json.RawMessage) bool {
 	if matchesHeuristicSubagentCandidate(normalizeHeuristicToolName(name), rawInput) {
 		return true
 	}
-	if firstWord := extractTitleFirstWord(title); firstWord != "" {
-		return matchesHeuristicSubagentCandidate(normalizeHeuristicToolName(firstWord), rawInput)
+	if cand := extractTitleToolCandidate(title); cand != "" {
+		return matchesHeuristicSubagentCandidate(normalizeHeuristicToolName(cand), rawInput)
 	}
 	return false
 }
@@ -137,6 +138,7 @@ func normalizeHeuristicToolName(raw string) string {
 func matchesHeuristicSubagentCandidate(candidate string, rawInput json.RawMessage) bool {
 	switch candidate {
 	case "invoke_subagent",
+		"browser_subagent",
 		"spawn_agent",
 		"spawn_subsession",
 		"create_subsession",
@@ -148,18 +150,37 @@ func matchesHeuristicSubagentCandidate(candidate string, rawInput json.RawMessag
 		return true
 	case "agent":
 		return hasHeuristicSubagentInputField(rawInput)
+	case "swarm":
+		return hasSwarmAddAction(rawInput)
 	default:
 		return false
 	}
 }
 
-func extractTitleFirstWord(title string) string {
+func extractTitleToolCandidate(title string) string {
 	fields := strings.Fields(strings.TrimSpace(title))
 	if len(fields) == 0 {
 		return ""
 	}
-	word := strings.TrimRight(fields[0], ":;,")
-	return strings.ToLower(word)
+	first := strings.ToLower(strings.TrimRight(fields[0], ":;,"))
+	if len(fields) >= 2 && (first == "run" || first == "call" || first == "execute" || first == "invoke") {
+		if second := strings.ToLower(strings.TrimRight(fields[1], ":;,")); second != "" {
+			return second
+		}
+	}
+	return first
+}
+
+func hasSwarmAddAction(rawInput json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(rawInput)
+	if len(trimmed) < 2 || trimmed[0] != '{' {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || len(obj) == 0 {
+		return false
+	}
+	return strings.EqualFold(readJSONStringField(obj, "action", "Action"), "add")
 }
 
 func hasHeuristicSubagentInputField(rawInput json.RawMessage) bool {

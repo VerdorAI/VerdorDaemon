@@ -157,6 +157,7 @@ type acpSession struct {
 	nativeSubagentsActive bool                                        // 一旦收到真实 L1 subagent_update 即置 true，用于压制同会话 L2 虚拟条目防双卡片
 	toolCallToL1Child     map[string]string                           // 父 toolCallId 到已关联 L1 子会话 ID 的映射表（用于 L1/L2 去重）
 	metaSubagents         map[string]struct{}                         // 已宣告过的 L2 虚拟子代理 ID（"meta:<tcID>"）集合
+	agySubagents          *agySubagentTracker                         // Antigravity 工具派生子代理的实时生命周期追踪器（受 mu 保护）
 	compactions           map[string]*acpCompactionState              // 按 compactionId 追踪中的结构化上下文压缩状态与摘要缓冲
 	availableCommands     []acp.AvailableCommand                      // 代理经 available_commands_update 上报的动态斜杠命令列表
 	managedTerminals      map[string]struct{}                         // 本逻辑会话当前存活的 ACP terminal/* 受管终端 ID 集合
@@ -704,7 +705,15 @@ func (s *acpSession) settleTurnWithOptions(
 			s.activeTurn = nil
 			s.promptGroup = nil
 		}
+		var agySubSettleEvents []contracts.CanonicalEvent
+		if s.agySubagents != nil {
+			agySubSettleEvents = s.agySubagents.onTurnSettledLocked(status, time.Now().UnixMilli())
+		}
 		s.mu.Unlock()
+		for _, subEv := range agySubSettleEvents {
+			subEv.TurnID = turn.id
+			s.emit(subEv)
+		}
 		s.emit(contracts.CanonicalEvent{
 			Kind:                       contracts.CanonicalEventTurnSettled,
 			TurnID:                     turn.id,
@@ -723,8 +732,11 @@ func (s *acpSession) FollowUp(_ context.Context, _ string) error {
 	return contracts.ErrUnsupported
 }
 
-// IsUnusable 报告当前 ACP 会话是否因连接退出或边界停止超时残留而不可继续复用（BUG 0098）。
+// IsUnusable 报告当前 ACP 会话是否因连接退出、共享父进程失效或边界停止超时残留而不可继续复用（BUG 0098）。
 func (s *acpSession) IsUnusable() bool {
+	if s.sharedConn != nil && s.sharedConn.isDead() {
+		return true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.closed || s.exited || (s.boundary != nil && s.activeTurn == nil)
@@ -1658,6 +1670,68 @@ func (s *acpSession) initBGTracker(promoteAfter time.Duration, clock bgtrack.Clo
 	if s.kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY || contracts.NormalizeProviderID(s.providerID) == "antigravity" {
 		s.agyAdapter = bgtrack.NewAgyAdapter(tr)
 	}
+}
+
+func (s *acpSession) isAntigravitySession() bool {
+	if s == nil {
+		return false
+	}
+	return s.kind == corev1.HarnessKind_HARNESS_KIND_ANTIGRAVITY ||
+		contracts.NormalizeProviderID(s.providerID) == "antigravity"
+}
+
+func (s *acpSession) observeAgySubagentToolStart(
+	tcID, toolName, toolTitle, inputJSON, effectiveSubID, linkedSubID string,
+	isMetaStart, nativeActive bool,
+	nowMs int64,
+) []contracts.CanonicalEvent {
+	if !s.isAntigravitySession() || effectiveSubID != "" || linkedSubID != "" || isMetaStart || nativeActive {
+		return nil
+	}
+	s.mu.Lock()
+	if s.nativeSubagentsActive {
+		s.mu.Unlock()
+		return nil
+	}
+	if s.agySubagents == nil {
+		s.agySubagents = &agySubagentTracker{}
+	}
+	events := s.agySubagents.onToolStartLocked(tcID, toolName, toolTitle, inputJSON, nowMs)
+	s.mu.Unlock()
+	return events
+}
+
+func (s *acpSession) observeAgySubagentToolEnd(
+	tcID, toolName, toolTitle, inputJSON, output string,
+	isError bool,
+	effectiveSubID string,
+	nowMs int64,
+) []contracts.CanonicalEvent {
+	if !s.isAntigravitySession() || effectiveSubID != "" {
+		return nil
+	}
+	s.mu.Lock()
+	if s.agySubagents == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	events := s.agySubagents.onToolEndLocked(tcID, toolName, toolTitle, inputJSON, output, isError, nowMs)
+	s.mu.Unlock()
+	return events
+}
+
+func (s *acpSession) dismissAgySubagentForParentToolCall(tcID string, nowMs int64) []contracts.CanonicalEvent {
+	if !s.isAntigravitySession() {
+		return nil
+	}
+	s.mu.Lock()
+	if s.agySubagents == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	events := s.agySubagents.dismissForParentToolCallLocked(tcID, nowMs)
+	s.mu.Unlock()
+	return events
 }
 
 func (s *acpSession) closeBGTracker() {

@@ -136,6 +136,7 @@ func IsSubagentToolName(name string) bool {
 	case "agent",
 		"task",
 		"invoke_subagent",
+		"browser_subagent",
 		"spawn_agent",
 		"spawn_subagent",
 		"spawn_subsession",

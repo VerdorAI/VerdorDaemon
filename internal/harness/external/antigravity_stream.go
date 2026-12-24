@@ -213,7 +213,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 		toolCallID := utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID)
 		inputJSON := rawJSONToString(env.Input)
 		s.recordToolStart(toolCallID)
-		s.rememberToolName(toolCallID, toolName)
+		s.rememberToolCall(toolCallID, toolName, inputJSON)
 		recTier := ""
 		if subID != "" {
 			recTier = "meta_transcript"
@@ -230,6 +230,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 			RecognitionTier:  recTier,
 			TimestampUnixMs:  nowMs,
 		})
+		s.observeAgySubagentToolStart(toolCallID, toolName, inputJSON, subID, nowMs)
 		if s.agyAdapter != nil {
 			s.agyAdapter.OnToolStart(toolCallID, toolName, inputJSON, subID)
 		}
@@ -237,7 +238,8 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 	case "tool_result":
 		output := utility.FirstNonBlank(extractStringFromRaw(env.Output), extractStringFromRaw(env.Content), env.Result)
 		toolCallID := utility.FirstNonBlank(env.ToolCallID, env.ToolUseID, env.ID)
-		toolName := utility.FirstNonBlank(env.ToolName, env.Name, s.consumeToolName(toolCallID))
+		savedName, savedInput := s.consumeToolCallMeta(toolCallID)
+		toolName := utility.FirstNonBlank(env.ToolName, env.Name, savedName)
 		durMs := s.consumeToolDurationMs(toolCallID)
 		s.emit(contracts.CanonicalEvent{
 			Kind:            contracts.CanonicalEventToolCallCompleted,
@@ -249,6 +251,7 @@ func (s *antigravityStreamSession) handleNDJSONLine(line []byte) {
 			SubagentID:      subID,
 			TimestampUnixMs: nowMs,
 		})
+		s.observeAgySubagentToolEnd(toolCallID, toolName, savedInput, output, env.IsError, subID, nowMs)
 		if s.agyAdapter != nil {
 			s.agyAdapter.OnToolEnd(toolCallID, toolName, output, env.IsError)
 		}
@@ -418,13 +421,15 @@ func (s *antigravityStreamSession) handleContentBlockStart(index int, raw json.R
 	events := s.ensureToolArgTrackerLocked().Start(agyToolStreamKey(subID, index), blk.ID, blk.Name, turnID, subID, parentTCID)
 	s.mu.Unlock()
 
+	nowMs := time.Now().UnixMilli()
 	for _, ev := range events {
 		if subID != "" && ev.RecognitionTier == "" {
 			ev.RecognitionTier = "meta_transcript"
 		}
 		s.emit(ev)
 		if ev.Kind == contracts.CanonicalEventToolCallStarted && ev.ToolCallID != "" {
-			s.rememberToolName(ev.ToolCallID, ev.ToolName)
+			s.rememberToolCall(ev.ToolCallID, ev.ToolName, ev.InputJSON)
+			s.observeAgySubagentToolStart(ev.ToolCallID, ev.ToolName, ev.InputJSON, ev.SubagentID, nowMs)
 			if s.agyAdapter != nil {
 				s.agyAdapter.OnToolStart(ev.ToolCallID, ev.ToolName, ev.InputJSON, ev.SubagentID)
 			}
@@ -439,13 +444,15 @@ func (s *antigravityStreamSession) handleContentBlockStop(index int, subID strin
 		events = s.toolArgTracker.StopEvents(agyToolStreamKey(subID, index))
 	}
 	s.mu.Unlock()
+	nowMs := time.Now().UnixMilli()
 	for _, ev := range events {
 		if subID != "" && ev.RecognitionTier == "" {
 			ev.RecognitionTier = "meta_transcript"
 		}
 		s.emit(ev)
 		if ev.Kind == contracts.CanonicalEventToolCallStarted && ev.ToolCallID != "" {
-			s.rememberToolName(ev.ToolCallID, ev.ToolName)
+			s.rememberToolCall(ev.ToolCallID, ev.ToolName, ev.InputJSON)
+			s.observeAgySubagentToolStart(ev.ToolCallID, ev.ToolName, ev.InputJSON, ev.SubagentID, nowMs)
 			if s.agyAdapter != nil {
 				s.agyAdapter.OnToolStart(ev.ToolCallID, ev.ToolName, ev.InputJSON, ev.SubagentID)
 			}
@@ -584,7 +591,7 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 		case "tool_use":
 			inputJSON := rawJSONToString(blk.Input)
 			s.recordToolStart(blk.ID)
-			s.rememberToolName(blk.ID, blk.Name)
+			s.rememberToolCall(blk.ID, blk.Name, inputJSON)
 			recTier := ""
 			if subID != "" {
 				recTier = "meta_transcript"
@@ -601,6 +608,7 @@ func (s *antigravityStreamSession) handleAssistantMessage(env streamJSONEnvelope
 				RecognitionTier:  recTier,
 				TimestampUnixMs:  nowMs,
 			})
+			s.observeAgySubagentToolStart(blk.ID, blk.Name, inputJSON, subID, nowMs)
 			if s.agyAdapter != nil {
 				s.agyAdapter.OnToolStart(blk.ID, blk.Name, inputJSON, subID)
 			}

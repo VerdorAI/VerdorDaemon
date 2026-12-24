@@ -322,6 +322,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			RecognitionTier:  recTier,
 			TimestampUnixMs:  nowMs,
 		})
+		for _, subEv := range sess.observeAgySubagentToolStart(tcID, toolName, tc.Title, inputJSON, effectiveSubID, linkedSubID, isMetaStart, nativeActive, nowMs) {
+			sess.emit(subEv)
+		}
 		replayEarlySubagentUpdates(sess, linkedBinding, linkedEarly)
 
 		if tc.Status == acp.ToolCallStatusCompleted || tc.Status == acp.ToolCallStatusFailed {
@@ -343,6 +346,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				LinkedSubagentID: linkedSubID,
 				TimestampUnixMs:  nowMs,
 			})
+			for _, subEv := range sess.observeAgySubagentToolEnd(tcID, toolName, tc.Title, inputJSON, out, tc.Status == acp.ToolCallStatusFailed, effectiveSubID, nowMs) {
+				sess.emit(subEv)
+			}
 			if isMetaStart && !cc.IsAsync {
 				endState := "idle"
 				if tc.Status == acp.ToolCallStatusFailed {
@@ -499,6 +505,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			linkedEarly   []acp.SessionNotification
 		)
 		if linkedSubID != "" && !strings.HasPrefix(linkedSubID, "meta:") {
+			for _, dismissEv := range sess.dismissAgySubagentForParentToolCall(tcID, nowMs) {
+				sess.emit(dismissEv)
+			}
 			var shouldAnnounceLinked bool
 			linkedBinding, shouldAnnounceLinked, linkedEarly = sess.ensureLinkedSubagentRegistered(
 				effectiveSubID,
@@ -530,18 +539,22 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 			sess.ensureMetaSubagentAnnounced(linkedSubID, tcID, toolName, nowMs)
 		}
 
+		effectiveInput := utility.FirstNonBlank(enrichedInput, prevInput)
 		if enrichedInput != "" || (linkedSubID != "" && recTier == "acp_native") || promotedHeuristic {
 			sess.emit(contracts.CanonicalEvent{
 				Kind:             contracts.CanonicalEventToolCallStarted,
 				ToolCallID:       tcID,
 				ToolName:         toolName,
-				InputJSON:        utility.FirstNonBlank(enrichedInput, prevInput),
+				InputJSON:        effectiveInput,
 				SubagentID:       effectiveSubID,
 				ParentToolCallID: parentTCID,
 				LinkedSubagentID: linkedSubID,
 				RecognitionTier:  recTier,
 				TimestampUnixMs:  nowMs,
 			})
+		}
+		for _, subEv := range sess.observeAgySubagentToolStart(tcID, toolName, updTitle, effectiveInput, effectiveSubID, linkedSubID, isMetaStart, nativeActive, nowMs) {
+			sess.emit(subEv)
 		}
 		replayEarlySubagentUpdates(sess, linkedBinding, linkedEarly)
 
@@ -574,6 +587,9 @@ func handleACPSessionUpdate(sess *acpSession, sub *acpSubagentBinding, params ac
 				LinkedSubagentID: linkedSubID,
 				TimestampUnixMs:  nowMs,
 			})
+			for _, subEv := range sess.observeAgySubagentToolEnd(tcID, toolName, updTitle, effectiveInput, outText, status == acp.ToolCallStatusFailed, effectiveSubID, nowMs) {
+				sess.emit(subEv)
+			}
 			if isMetaStart && !cc.IsAsync && linkedSubID != "" {
 				endState := "idle"
 				if status == acp.ToolCallStatusFailed {

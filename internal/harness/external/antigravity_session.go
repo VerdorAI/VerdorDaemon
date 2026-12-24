@@ -58,9 +58,11 @@ type antigravityStreamSession struct {
 	activeTurn        *activeTurnState                 // 当前活跃交互回合；空闲时为 nil
 	lastContextWindow *contracts.ContextWindowSnapshot // 最近单步真实上下文窗口占用快照
 	metaSubagents     map[string]struct{}              // 已宣告过的 stream-json L2 虚拟子代理 ID（"meta:<parentToolUseId>"）集合
+	agySubagents      *agySubagentTracker              // stream-json 模式下 Antigravity 子代理实时生命周期追踪器（受 mu 保护）
 	toolArgTracker    *harness.ToolArgStreamTracker    // 工具参数流式追踪器（首字节占位、路径补全与长编辑进度节流）
 	toolStartTimes    map[string]time.Time             // 工具调用真实起始时间表（保留自参数流首个分片开始的耗时）
 	toolCallNames     map[string]string                // 工具调用 ID 到工具名的映射表（供省略 tool_name 的 tool_result 归因）
+	toolCallInputs    map[string]string                // 工具调用 ID 到原始入参 JSON 的映射表（供 manage_subagents/swarm 收尾归因）
 	closing           bool                             // 标记会话正在执行 Close
 	closed            bool                             // 标记会话已停止并关闭事件发送
 	exited            bool                             // 标记底层子进程已结束运行
@@ -478,7 +480,15 @@ func (s *antigravityStreamSession) settleTurn(turn *activeTurnState, status core
 				}
 			}
 		}
+		var agySubSettleEvents []contracts.CanonicalEvent
+		if s.agySubagents != nil {
+			agySubSettleEvents = s.agySubagents.onTurnSettledLocked(status, time.Now().UnixMilli())
+		}
 		s.mu.Unlock()
+		for _, subEv := range agySubSettleEvents {
+			subEv.TurnID = turn.id
+			s.emit(subEv)
+		}
 		// 先释放驱动槽位，再允许 Actor 在整轮终态后启动追问。
 		s.clearTurn(turn)
 		s.emit(contracts.CanonicalEvent{
@@ -593,28 +603,69 @@ func (s *antigravityStreamSession) closeBGTracker() {
 	}
 }
 
-func (s *antigravityStreamSession) rememberToolName(toolCallID, toolName string) {
+func (s *antigravityStreamSession) rememberToolCall(toolCallID, toolName, inputJSON string) {
 	tcID := strings.TrimSpace(toolCallID)
 	name := strings.TrimSpace(toolName)
-	if s == nil || tcID == "" || name == "" {
+	if s == nil || tcID == "" {
 		return
 	}
 	s.mu.Lock()
-	if s.toolCallNames == nil {
-		s.toolCallNames = make(map[string]string)
+	if name != "" {
+		if s.toolCallNames == nil {
+			s.toolCallNames = make(map[string]string)
+		}
+		s.toolCallNames[tcID] = name
 	}
-	s.toolCallNames[tcID] = name
+	if strings.TrimSpace(inputJSON) != "" {
+		if s.toolCallInputs == nil {
+			s.toolCallInputs = make(map[string]string)
+		}
+		s.toolCallInputs[tcID] = inputJSON
+	}
 	s.mu.Unlock()
 }
 
-func (s *antigravityStreamSession) consumeToolName(toolCallID string) string {
+func (s *antigravityStreamSession) consumeToolCallMeta(toolCallID string) (string, string) {
 	tcID := strings.TrimSpace(toolCallID)
 	if s == nil || tcID == "" {
-		return ""
+		return "", ""
 	}
 	s.mu.Lock()
 	name := s.toolCallNames[tcID]
+	inputJSON := s.toolCallInputs[tcID]
 	delete(s.toolCallNames, tcID)
+	delete(s.toolCallInputs, tcID)
 	s.mu.Unlock()
-	return name
+	return name, inputJSON
+}
+
+func (s *antigravityStreamSession) observeAgySubagentToolStart(tcID, toolName, inputJSON, subID string, nowMs int64) {
+	if s == nil || subID != "" {
+		return
+	}
+	s.mu.Lock()
+	if s.agySubagents == nil {
+		s.agySubagents = &agySubagentTracker{}
+	}
+	events := s.agySubagents.onToolStartLocked(tcID, toolName, "", inputJSON, nowMs)
+	s.mu.Unlock()
+	for _, ev := range events {
+		s.emit(ev)
+	}
+}
+
+func (s *antigravityStreamSession) observeAgySubagentToolEnd(tcID, toolName, inputJSON, output string, isError bool, subID string, nowMs int64) {
+	if s == nil || subID != "" {
+		return
+	}
+	s.mu.Lock()
+	if s.agySubagents == nil {
+		s.mu.Unlock()
+		return
+	}
+	events := s.agySubagents.onToolEndLocked(tcID, toolName, "", inputJSON, output, isError, nowMs)
+	s.mu.Unlock()
+	for _, ev := range events {
+		s.emit(ev)
+	}
 }
